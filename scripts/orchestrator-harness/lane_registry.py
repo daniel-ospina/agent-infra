@@ -757,7 +757,8 @@ def _cache_file_lock(target: str, deadline: float):
     if _fcntl is None:                                   # pragma: no cover - non-POSIX
         yield
         return
-    fd = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o600)
+    flags = os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(lock_path, flags, 0o600)
     try:
         while True:
             try:
@@ -815,6 +816,15 @@ def _is_regular_marker(path: str) -> bool:
         return False
 
 
+def _lstat_target(target: str) -> Tuple[str, Optional[os.stat_result]]:
+    """Strip trailing path separators and `lstat` `target` without following leaf symlinks."""
+    probe = target.rstrip(os.sep) or target
+    try:
+        return probe, os.lstat(probe)
+    except FileNotFoundError:
+        return probe, None
+
+
 def _write_cache_marker(target: str) -> None:
     """Create or rewrite `CACHE_MARKER` inside `target` without following symlinks."""
     marker = os.path.join(target, CACHE_MARKER)
@@ -856,13 +866,17 @@ def _validate_cache_paths(root: str, target: str) -> Optional[str]:
             return "cache root %s is inside protected path %s" % (root, prot)
     if os.path.exists(root) and not os.path.isdir(root):
         return "cache root %s is not a directory" % root
-    if os.path.lexists(target):
-        if os.path.islink(target) or not os.path.isdir(target):
+    try:
+        probe, st = _lstat_target(target)
+    except OSError as exc:
+        return "cache target %s is unreadable: %s" % (target, exc)
+    if st is not None:
+        if not stat.S_ISDIR(st.st_mode):
             return "cache target %s is not a directory" % target
-        marker = os.path.join(target, CACHE_MARKER)
+        marker = os.path.join(probe, CACHE_MARKER)
         if not _is_regular_marker(marker):
             try:
-                entries = os.listdir(target)
+                entries = os.listdir(probe)
             except OSError as exc:
                 return "cache target %s is unreadable: %s" % (target, exc)
             # Re-check after listdir: a concurrent process creating target -> marker between our
@@ -899,11 +913,7 @@ def _init_bare_marked(target: str, deadline: float) -> None:
 
 def _wipe_and_init_cache_locked(target: str, deadline: float) -> None:
     _require_remaining(deadline, ["init", "--bare", target])
-    probe = target.rstrip(os.sep) or target
-    try:
-        st = os.lstat(probe)
-    except FileNotFoundError:
-        st = None
+    probe, st = _lstat_target(target)
     if st is not None:
         if not stat.S_ISDIR(st.st_mode):
             raise _CacheFallback("cache target is not a directory")
@@ -916,24 +926,25 @@ def _wipe_and_init_cache_locked(target: str, deadline: float) -> None:
                 shutil.rmtree(entry.path)
             else:
                 os.unlink(entry.path)
-    _init_bare_marked(target, deadline)
+    _init_bare_marked(probe, deadline)
 
 
 def _ensure_cache_locked(target: str, deadline: float) -> None:
     """Marker-owned cache state machine; only called while locks are held and path is validated."""
-    if not os.path.lexists(target):
-        _init_bare_marked(target, deadline)
+    probe, st = _lstat_target(target)
+    if st is None:
+        _init_bare_marked(probe, deadline)
         return
-    if os.path.islink(target) or not os.path.isdir(target):
+    if not stat.S_ISDIR(st.st_mode):
         raise _CacheFallback("cache target is not a directory")
-    marker = os.path.join(target, CACHE_MARKER)
+    marker = os.path.join(probe, CACHE_MARKER)
     if not _is_regular_marker(marker):
-        if os.listdir(target):
+        if os.listdir(probe):
             raise _CacheFallback("cache target is non-empty without ownership marker")
-        _init_bare_marked(target, deadline)
+        _init_bare_marked(probe, deadline)
         return
-    if not _cache_looks_valid(target):
-        _wipe_and_init_cache_locked(target, deadline)
+    if not _cache_looks_valid(probe):
+        _wipe_and_init_cache_locked(probe, deadline)
 
 
 def _for_each_ref_lane_map(repo: str, deadline: float) -> Dict[str, str]:

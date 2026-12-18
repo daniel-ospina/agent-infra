@@ -1807,7 +1807,7 @@ def test_T37f_symlink_marker_rejected_and_never_followed(box, tmp_path):
         assert exc_info.value.errno == errno.ELOOP
     assert victim.read_text(encoding="utf-8") == "do-not-truncate"
 
-    # 4. Pre-planted symlink at target itself -> ext_dir is rejected cleanly via lexists/islink.
+    # 4. Pre-planted symlink at target itself -> ext_dir is rejected cleanly via _lstat_target.
     shutil.rmtree(target)
     ext_dir = tmp_path / "ext-target"
     ext_dir.mkdir()
@@ -1852,3 +1852,50 @@ def test_T37f_symlink_marker_rejected_and_never_followed(box, tmp_path):
     mod._wipe_and_init_cache_locked(fresh_target, time.monotonic() + 20.0)
     assert mod._cache_looks_valid(fresh_target)
     assert stat.S_ISREG(os.lstat(os.path.join(fresh_target, mod.CACHE_MARKER)).st_mode)
+
+    # 6a. Trailing-slash symlink target is rejected cleanly by _validate_cache_paths and _ensure_cache_locked (#4778).
+    rej_slash = mod._validate_cache_paths(root, target + os.sep)
+    assert rej_slash is not None and "not a directory" in rej_slash, rej_slash
+    with pytest.raises(mod._CacheFallback, match="not a directory"):
+        mod._ensure_cache_locked(target + os.sep, time.monotonic() + 20.0)
+    assert os.listdir(ext_dir) == []
+    assert os.path.islink(target)
+
+    rej_dang = mod._validate_cache_paths(str(tmp_path), dangling_target + os.sep)
+    assert rej_dang is not None and "not a directory" in rej_dang, rej_dang
+    with pytest.raises(mod._CacheFallback, match="not a directory"):
+        mod._ensure_cache_locked(dangling_target + os.sep, time.monotonic() + 20.0)
+    assert not os.path.lexists(dangling_dst)
+    assert os.path.islink(dangling_target)
+
+    # 7a. _cache_file_lock refuses pre-planted dangling & existing symlinks via O_NOFOLLOW (#4778).
+    lock_target = str(tmp_path / "lock-cache" / "l.git")
+    os.makedirs(os.path.dirname(lock_target))
+    lock_dst = tmp_path / "lock-dangling-absent"
+    os.symlink(str(lock_dst), lock_target + ".lock")
+    with pytest.raises(OSError) as exc_lock1:
+        with mod._cache_file_lock(lock_target, time.monotonic() + 20.0):
+            pass
+    if hasattr(os, "O_NOFOLLOW"):
+        assert exc_lock1.value.errno == errno.ELOOP
+    assert not os.path.lexists(lock_dst)
+
+    os.unlink(lock_target + ".lock")
+    os.symlink(str(victim), lock_target + ".lock")
+    with pytest.raises(OSError) as exc_lock2:
+        with mod._cache_file_lock(lock_target, time.monotonic() + 20.0):
+            pass
+    if hasattr(os, "O_NOFOLLOW"):
+        assert exc_lock2.value.errno == errno.ELOOP
+    assert victim.read_text(encoding="utf-8") == "do-not-truncate"
+
+    # 7b. End-to-end _read_remote_from falls back cleanly when <target>.lock is a dangling symlink.
+    os.unlink(target)
+    e2e_lock_dst = tmp_path / "e2e-lock-absent"
+    os.symlink(str(e2e_lock_dst), target + ".lock")
+    assert mod._validate_cache_paths(root, target) is None
+    ok3, detail3, records3, corrupt3 = mod._read_remote_from(origin, 20.0)
+    assert ok3 and not corrupt3 and len(records3) == 50, (ok3, detail3, corrupt3)
+    assert not os.path.lexists(e2e_lock_dst)
+    assert not os.path.lexists(target)
+    assert os.path.islink(target + ".lock")
