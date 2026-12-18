@@ -1,0 +1,42 @@
+{
+  "_ref": "refs/lanes/pi-cell-4.kbg-w3b2-event-parity-ep-leak-1797608329-p556433-3848b61a",
+  "_sha": "602fc29f00f475bb7b6e29568d3a709929a47bd4",
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/w3b2-event-parity-ep-leak.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/event-parity-and-definitional-ep-leak"
+    },
+    {
+      "kind": "sha",
+      "value": "47a7799c7198f191d533e322ce9dd75227a96493"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/cl-15769-final/.worktrees/w3b2-event-parity-ep-leak"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 1008,
+  "ended_at": 1797609337,
+  "exit_code": 0,
+  "heartbeat_at": 1797609337,
+  "host": "pi-cell-4",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-4.kbg-w3b2-event-parity-ep-leak-1797608329-p556433-3848b61a",
+  "lease_until": 1797645937,
+  "pid": 556433,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797608329,
+  "state": "DONE",
+  "tag": "w3b2-event-parity-ep-leak",
+  "worktree": "/home/cmux/cl-15769-final/.worktrees/w3b2-event-parity-ep-leak"
+}
