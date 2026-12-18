@@ -984,8 +984,19 @@ STUBROOT
     check "#4733 bare root --install REFUSES (rc=1)" 1 "$?"
     grep -q 'REPAIR_ALLOW_ROOT=1' "$TMP/root-bare.out"         && ok "…names REPAIR_ALLOW_ROOT=1 opt-in"         || bad "…missing REPAIR_ALLOW_ROOT=1 opt-in"
 
-    env PATH="$TMP/rootbin:$TMP/stubbin:$PATH" UNIT_DIR="$TMP/rootunit" SYSTEMCTL="$TMP/userbin/systemctl"         "$INSTALLER" --uninstall >"$TMP/root-uninst.out" 2>&1
+    printf '[Service]\nUser=cmux\n' >"$TMP/rootunit/eldato-pr-repair.service"
+    env PATH="$TMP/rootbin:$TMP/stubbin:$PATH" UNIT_DIR="$TMP/rootunit" SYSTEMCTL="$TMP/userbin/systemctl" \
+        STUB_ACTIVE=inactive STUB_ENABLED=not-found \
+        "$INSTALLER" --uninstall >"$TMP/root-uninst.out" 2>&1
     check "#4733 bare root --uninstall REFUSES (rc=1)" 1 "$?"
+    if grep -q 'REFUSING to uninstall as root' "$TMP/root-uninst.out" \
+        && grep -q 'REPAIR_ALLOW_ROOT=1' "$TMP/root-uninst.out" \
+        && [ -f "$TMP/rootunit/eldato-pr-repair.service" ]; then
+        ok "…names root refusal and preserves sentinel unit file"
+    else
+        bad "…root --uninstall guard did not refuse or deleted sentinel"
+    fi
+    rm -f "$TMP/rootunit/eldato-pr-repair.service"
 
     env PATH="$TMP/rootbin:$TMP/stubbin:$PATH" UNIT_DIR="$TMP/rootunit" SYSTEMCTL="$TMP/userbin/systemctl"         STUB_USER=root REPAIR_ALLOW_ROOT=1 PR_REPAIR_SCRIPTS="$TMP/farmfull"         TEMPLATES_DIR="$ROOT/templates/systemd" PR_DOCTOR_REPO=daniel-ospina/tortoise         PR_DOCTOR_REPO_DIR="$TMP/co-t3"         "$INSTALLER" --install >"$TMP/root-allow.out" 2>&1
     check "#4733 REPAIR_ALLOW_ROOT=1 overrides uid-0 refusal and root readback (rc=0)" 0 "$?"
@@ -1037,6 +1048,11 @@ STUBROOT
     env PATH="$TMP/stubbin:$PATH" UNIT_DIR=/etc/systemd/system SYSTEMCTL="$TMP/userbin/systemctl"         STUB_USER="" STUB_WD="$TMP/co-t3" PR_REPAIR_SCRIPTS="$TMP/farmfull"         "$INSTALLER" --status >"$TMP/rb-empty-sysuser.out" 2>&1
     check "#4733 --status refuses empty User= in /etc/systemd/system (rc=1)" 1 "$?"
     grep -qi 'defaults to root' "$TMP/rb-empty-sysuser.out"         && ok "…empty system User= refusal names root default"         || bad "…missing root default wording"
+
+    env PATH="$TMP/stubbin:$PATH" UNIT_DIR=/etc/systemd/user SYSTEMCTL="$TMP/userbin/systemctl" \
+        STUB_USER="" STUB_WD="$TMP/co-t3" PR_REPAIR_SCRIPTS="$TMP/farmfull" \
+        "$INSTALLER" --status >"$TMP/rb-empty-etcuser.out" 2>&1
+    check "#4733 --status allows empty User= in /etc/systemd/user (rc=0)" 0 "$?"
 
     # --status with unrelated ambient REPO must pass readback "" instead of false-red mismatch.
     env PATH="$TMP/stubbin:$PATH" UNIT_DIR="$TMP/rbunit" SYSTEMCTL="$TMP/userbin/systemctl"         STUB_USER=cmux STUB_WD="$TMP/co-t3" PR_REPAIR_SCRIPTS="$TMP/farmfull"         REPO="$TMP/other-ambient" PR_DOCTOR_REPO_DIR=""         "$INSTALLER" --status >"$TMP/status-ambient.out" 2>&1

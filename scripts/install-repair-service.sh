@@ -152,7 +152,7 @@ die() { err "$*"; exit 1; }
 
 _is_system_unit_dir() {
     case "${1:-}" in
-        /etc/systemd*|/usr/lib/systemd*|/lib/systemd*|/run/systemd*) return 0 ;;
+        /etc/systemd/system*|/usr/lib/systemd/system*|/lib/systemd/system*|/run/systemd/system*) return 0 ;;
         *) return 1 ;;
     esac
 }
