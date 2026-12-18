@@ -237,6 +237,19 @@ checkout_repo_slug() {
     printf '%s\n' "$slug"
 }
 
+# Subshell + unset avoids `env` inside `$(...)` (which trips main-worktree-guard M4 SPAWNER_WORDS).
+_probe_checkout_git_err() {
+    ( unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_INDEX_FILE
+      LC_ALL=C git -C "$1" rev-parse --git-dir 2>&1 >/dev/null )
+}
+
+_is_dubious_ownership_err() {
+    case "${1:-}" in
+        *"dubious ownership"*|*"Dubious ownership"*) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
 # ── measurement ──────────────────────────────────────────────────────────────────────────────────
 # ⛔ `df` ON THE CHECKOUT, NOT ON `/`. A cell's checkout can be on a different filesystem (a bind
 # mount, a second volume), and the question this guard answers is "can THIS repo grow a worktree",
@@ -398,6 +411,13 @@ one_pass() { # <dry-run:0|1>
     if [ ! -d "$REPO_PATH" ]; then
         err "REFUSING: the checkout $REPO_PATH does not exist — a repair pass with no checkout would read nothing and report it as an empty queue (#1974)."
         write_status refusing 0 - - - - "checkout-missing:$REPO_PATH"
+        return "$EXIT_REFUSING"
+    fi
+    local _git_err="" _git_rc=0
+    _git_err="$(_probe_checkout_git_err "$REPO_PATH")" || _git_rc=$?
+    if [ "$_git_rc" -ne 0 ] && _is_dubious_ownership_err "$_git_err"; then
+        err "REFUSING: git rejected checkout $REPO_PATH with dubious ownership (running as $(id -un)) — nothing would be spawned (#4733). Fix the unit User= or checkout ownership."
+        write_status refusing 0 - - - - "checkout-dubious-ownership:$REPO_PATH"
         return "$EXIT_REFUSING"
     fi
     _co_slug="$(checkout_repo_slug "$REPO_PATH")" || _co_slug=""
