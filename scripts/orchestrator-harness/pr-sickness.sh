@@ -620,8 +620,9 @@ ps_gates() {
 # ps_park_head <pr> <sha> <reason> -> 0 landed, 1 failed
 # ⛔ REASON FIRST, AUTHOR SECOND, HEAD LAST — ONE ATOMIC CONTRACT (#4126 r7-r9 / #4754).
 # Grouped `{ ...; } 2>/dev/null` prevents bash redirect stderr leaks on directory targets.
-# If step 3 (parked-<PR>) fails after step 2 wrote parkorigin-<PR>, roll back parkorigin-<PR>
-# so no orphaned "<sha> harness" stamp survives to outrank a later hand-written human park.
+# If step 2 (parkorigin-<PR>) fails after step 1 wrote parkreason-<PR>, roll back parkreason-<PR>.
+# If step 3 (parked-<PR>) fails after steps 1-2 wrote them, roll back both parkorigin-<PR> and
+# parkreason-<PR> so neither an orphaned "<sha> harness" stamp nor stale prose survives.
 ps_park_head() {
   local pr="${1:-}" sha="${2:-}" reason="${3:-}" _psd
   case "$pr" in ''|*[!0-9]*) return 1 ;; esac
@@ -631,9 +632,12 @@ ps_park_head() {
   [ -n "$_psd" ] || return 1
   mkdir -p "$_psd" 2>/dev/null || return 1
   { printf '%s\n' "$reason" > "$_psd/parkreason-$pr"; } 2>/dev/null || return 1
-  { printf '%s %s\n' "$sha" 'harness' > "$_psd/parkorigin-$pr"; } 2>/dev/null || return 1
+  if ! { printf '%s %s\n' "$sha" 'harness' > "$_psd/parkorigin-$pr"; } 2>/dev/null; then
+    rm -f "$_psd/parkreason-$pr" 2>/dev/null || true
+    return 1
+  fi
   if ! { printf '%s\n' "$sha" > "$_psd/parked-$pr"; } 2>/dev/null; then
-    rm -f "$_psd/parkorigin-$pr" 2>/dev/null || true
+    rm -f "$_psd/parkorigin-$pr" "$_psd/parkreason-$pr" 2>/dev/null || true
     return 1
   fi
   return 0
@@ -1133,7 +1137,7 @@ Recorded by \`scripts/orchestrator-harness/pr-sickness.sh\` (agent-infra#4011)."
 # record, or a record for an older head, and none of those may print a line on every pass. The arm
 # speaks only when it acts or refuses.
 ps_review_decide() {
-  local repo="$1" pr="$2" sha="$3" br="$4" rec rverdict rhead rfindings revidence rnote brief tag bcnt max book
+  local repo="$1" pr="$2" sha="$3" br="$4" rec rverdict rhead rfindings revidence rnote brief tag bcnt maxtries max book
   rec="$(ps_record_for "$repo" "$pr")" || return 2
   rverdict="$(printf '%s' "$rec" | cut -f1)"
   case "${rverdict:-}" in
@@ -1159,6 +1163,11 @@ ps_review_decide() {
   # ── the SAME three gates as a red head, from the one home ─────────────────────────────────────
   ps_gates "$repo" "$pr" "$sha" || return 1
   bcnt="${PS_BCNT:-0}"
+  maxtries="$(ps_maxtries "${PS_MAX_TRIES:-}")"
+  if [ "$maxtries" -eq 0 ]; then
+    printf 'skip #%s: pr-sickness review-fix budget disabled (PS_MAX_TRIES=0 — nothing spawned, nothing parked)\n' "$pr"
+    return 1
+  fi
 
   # ── BOUND 1: this HEAD's repair budget (shared with the red path — a cap on a TREE, not a reason) ─
   if ps_review_cap_hit "$bcnt"; then
