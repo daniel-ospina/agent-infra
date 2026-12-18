@@ -3346,8 +3346,9 @@ def _drop_worktree_record(path: str) -> None:
 #   1. A REVIEWER that reads a PR through `gh` holds no worktree branch, so it reads UN-OWNED.
 #      That over-counts the work queue, which is the SAFE direction here: more PR work, never less.
 #   2. A probe that reads NOTHING is UNKNOWN, not "nothing is owned" — but the two are
-#      indistinguishable downstream, so the caller treats it as un-owned AND says `scan=UNREADABLE`.
-#      New issue work is then SKIPPED (`issue_work`), which is the direction the owner's rule asks.
+#      indistinguishable downstream, so the caller treats every non-surface PR as un-owned AND
+#      says `scan=UNREADABLE`. Proven `ASK-USER` (`skipped-surface`) PRs are excluded from
+#      `un_owned`, so new issue work stays SKIPPED (`issue_work`) whenever any non-surface PR exists.
 #   3. A NUMBER token can still over-claim when a worktree name carries an unrelated number
 #      (`.worktrees/wip-2026-10-18`, a date; `.worktrees/fix-42-attempt2` -> {42, 2}). Fixed only
 #      for the GLUED case (`pr-doctor-exit2` no longer reads as #2, and neither does a substring
@@ -3366,7 +3367,7 @@ def _drop_worktree_record(path: str) -> None:
 #      (`scripts/orchestrator-harness/live-ownership.sh`) carries no `issue_work` read either, which
 #      is why the dispatch block at the foot of this file calls the field PUBLISHED AND UNREAD. The
 #      direction that stays safe is still the
-#      other one (#2: a probe that reads nothing counts everything un-owned), and the branch arm of
+#      other one (#2: a probe that reads nothing counts every non-surface PR un-owned), and the branch arm of
 #      the LIVE `pr-first` module -- `scripts/orchestrator-harness/live-ownership.sh` (`git worktree
 #      list` + head-ref match, landed in agent-infra#2129) -- is what closes this one. Until THIS
 #      file calls it, `ELIGIBLE` is a claim about the two arms this file has, not about the fleet.
@@ -3499,7 +3500,7 @@ def live_owners(prs: list) -> tuple[dict, str]:
     Ownership is PROVED, never inferred from a claim: the process table is the population, and a
     PR is owned when a live process sits in a checkout holding its head branch (or in a worktree
     whose name carries its number). `err` is non-empty ONLY when the probe could not answer at all
-    -- callers must treat that as "every PR un-owned, and say so", never as a clean fleet (see the
+    -- callers must treat that as "every non-surface PR un-owned, and say so", never as a clean fleet (see the
     module docstring's residual note).
 
     Two arms, and NEITHER needs to read the repo (measured: launchd cannot):
@@ -6387,6 +6388,7 @@ def run_pass(args, rubric_note: str = "") -> int:
     # classify everything first, then dispatch highest-value first
     classified = []
     skipped = {}
+    surface_held_idx: set[int] = set()
     causes = []          # WHY a read was blind, captured AT the failure, not after the loop
     # ⛔ THE SURFACE CAUSES GET THEIR OWN LIST (#2136 review round 3). Printable under the
     # "UNREADABLE checks" header they were indistinguishable from a check-run failure, so an
@@ -6398,7 +6400,7 @@ def run_pass(args, rubric_note: str = "") -> int:
     # keep a heartbeat pass from ever finishing. Bounded here; the PRs are still HELD, never
     # dispatched, and the pass still refuses -- the bound changes cost, not safety.
     file_read_failures = 0
-    for p in prs:
+    for idx, p in enumerate(prs):
         # The cause slot is scoped per PR: `per_pr_checks()` resets it, but a classifier that
         # raises BEFORE that call would otherwise report the previous PR's error (#1872 r4).
         setattr(CLASSIFIER, "GH_LAST_ERROR", "")
@@ -6409,7 +6411,7 @@ def run_pass(args, rubric_note: str = "") -> int:
             # This used to log and `continue`, which left the pass summary empty and the exit code
             # 0 -- so a bad `OBJECTIVE_GH` or a timeout produced "dispatched 0" with no
             # skipped-unreadable token at all.
-            log("#%s classify failed: %s" % (p["number"], e))
+            log("#%s classify failed: %s" % (p.get("number"), e))
             skipped["unreadable"] = skipped.get("unreadable", 0) + 1
             _gh = (getattr(CLASSIFIER, "GH_LAST_ERROR", "") or "").strip()
             _c = str(e) + ((" | " + _gh) if _gh and _gh not in str(e) else "")
@@ -6518,8 +6520,9 @@ def run_pass(args, rubric_note: str = "") -> int:
             p["files"] = _files
         if CLASSIFIER.touches_surface(p):
             log("ASK-USER #%s (%s) -- the diff touches the SDK/MCP surface; a human decides"
-                % (p["number"], k))
+                % (p.get("number"), k))
             skipped["surface"] = skipped.get("surface", 0) + 1
+            surface_held_idx.add(idx)
             continue
         classified.append((p, k, why, cr))
 
@@ -6573,7 +6576,28 @@ def run_pass(args, rubric_note: str = "") -> int:
     # consume a budget slot ahead of an un-worked one, which is how the queue grew while every lane
     # was "busy". Ownership is a LIVE PROCESS fact (`live_owners`), never a claim.
     owners, own_err = live_owners(prs)
-    un_owned = [p for p in prs if p.get("number") not in owners]
+    trusted_owners = {} if own_err else owners
+
+    def _is_owned(p) -> bool:
+        n = p.get("number")
+        return isinstance(n, int) and not isinstance(n, bool) and n in trusted_owners
+
+    def _sort_pr_num(p) -> tuple[int, int]:
+        n = p.get("number")
+        return (0, n) if isinstance(n, int) and not isinstance(n, bool) else (1, 0)
+
+    # ⛔ PROVEN `skipped-surface` (ASK-USER) PRs ARE EXCLUDED FROM `un_owned` (agent-infra#4735).
+    # `pr-doctor` refuses to dispatch them by policy (`touches_surface()` on a readable, complete
+    # file list), so counting them as blocking "un-owned PRs" published `issues: SKIPPED` right
+    # above `skipped-surface=N` and `held for a HUMAN (ASK-USER)`.
+    # ⛔ BLINDNESS AND IN-FLIGHT CHECKS ARE NEVER EXCLUDED (#2136 r2): `unreadable`, `running`,
+    # `surface_unreadable`, `surface_partial`, and `surface_abandoned` never enter
+    # `surface_held_idx`, so blind reads stay fail-closed (`SKIPPED`).
+    non_surface_prs = [p for i, p in enumerate(prs) if i not in surface_held_idx]
+    un_owned = [p for i, p in enumerate(prs) if i not in surface_held_idx and not _is_owned(p)]
+    surface_excluded = [p for i, p in enumerate(prs)
+                        if i in surface_held_idx and not _is_owned(p)]
+    owned_in_prs = sum(1 for p in prs if _is_owned(p))
     if OWNERSHIP_NOTE:
         # ⛔ A DECLARED DEGRADATION, NOT A SILENT ONE (measured: launchd cannot read ~/Documents, so
         # `git worktree list` fails there while it succeeds interactively). The predicate still
@@ -6581,11 +6605,20 @@ def run_pass(args, rubric_note: str = "") -> int:
         log("ownership: %s" % OWNERSHIP_NOTE)
     if own_err:
         # ⛔ AN UNREADABLE PROBE IS NOT "NOTHING IS OWNED", and it is not "everything is owned"
-        # either. The owner's rule makes the safe direction explicit: prove ownership or treat the
-        # PR as un-owned. Say the blindness out loud so a reader can tell this pass's ordering from
-        # a measured one.
-        log("OWNERSHIP READ FAILED -- every PR counts as UN-OWNED (the probe could not read): %s"
-            % own_err)
+        # either. The owner's rule makes the safe direction explicit: prove ownership or treat
+        # every non-surface PR as un-owned. Say the blindness out loud so a reader can tell this
+        # pass's ordering from a measured one.
+        if not surface_held_idx:
+            log("OWNERSHIP READ FAILED -- every PR counts as UN-OWNED (the probe could not read): %s"
+                % own_err)
+        elif non_surface_prs:
+            log("OWNERSHIP READ FAILED -- every non-surface PR counts as UN-OWNED "
+                "(%d ASK-USER surface-held excluded; the probe could not read): %s"
+                % (len(surface_held_idx), own_err))
+        else:
+            log("OWNERSHIP READ FAILED -- 0 non-surface PR(s) to check "
+                "(all %d open PR(s) are ASK-USER surface-held; the probe could not read): %s"
+                % (len(prs), own_err))
     # ⛔ A DECISION IS PUBLISHED HERE, AND SINCE agent-infra#1874 NOTHING READS IT. `pr-doctor` opens
     # no issues; the retired dispatcher (`scripts/orchestrator-harness/retired/queue-dispatch.py`)
     # used to, and it refused new issue work while this sidecar said `SKIPPED`.
@@ -6603,18 +6636,33 @@ def run_pass(args, rubric_note: str = "") -> int:
     # rule needs would conclude the rule is enforced while nothing consults it.
     if un_owned:
         issue_work = "SKIPPED"
-        log("issues: SKIPPED (un-owned PRs exist) -- %d of %d open PR(s) have no live process%s"
-            % (len(un_owned), len(prs),
-               " (ownership UNREADABLE)" if own_err else ""))
-    elif own_err:
-        issue_work = "SKIPPED"
-        log("issues: SKIPPED (ownership UNREADABLE -- un-owned PRs cannot be excluded)")
+        if not surface_excluded:
+            log("issues: SKIPPED (un-owned PRs exist) -- %d of %d open PR(s) have no live process%s"
+                % (len(un_owned), len(prs),
+                   " (ownership UNREADABLE)" if own_err else ""))
+        else:
+            log("issues: SKIPPED (un-owned PRs exist) -- %d of %d open PR(s) are un-owned and "
+                "not ASK-USER surface-held (%d un-owned ASK-USER surface-held excluded)%s"
+                % (len(un_owned), len(prs), len(surface_excluded),
+                   " (ownership UNREADABLE)" if own_err else ""))
     else:
         issue_work = "ELIGIBLE"
-        log("issues: ELIGIBLE (no un-owned PRs) -- every one of %d open PR(s) has a live holder"
-            % len(prs))
-    classified.sort(key=lambda t: (0 if t[0].get("number") not in owners else 1,
-                                   ranked.get(t[1], 8), t[0]["number"]))
+        if own_err:
+            log("issues: ELIGIBLE (no un-owned PRs) -- all %d open PR(s) are held for a HUMAN "
+                "(ASK-USER surface); 0 non-surface PRs remain (ownership UNREADABLE)"
+                % len(prs))
+        elif not surface_excluded:
+            log("issues: ELIGIBLE (no un-owned PRs) -- every one of %d open PR(s) has a live holder"
+                % len(prs))
+        elif owned_in_prs == 0:
+            log("issues: ELIGIBLE (no un-owned PRs) -- all %d open PR(s) are held for a HUMAN "
+                "(ASK-USER surface)" % len(prs))
+        else:
+            log("issues: ELIGIBLE (no un-owned PRs) -- %d of %d open PR(s) have a live holder "
+                "and %d un-owned PR(s) held for a HUMAN (ASK-USER surface)"
+                % (owned_in_prs, len(prs), len(surface_excluded)))
+    classified.sort(key=lambda t: (0 if not _is_owned(t[0]) else 1,
+                                   ranked.get(t[1], 8), _sort_pr_num(t[0])))
 
     # ⛔ THE CAP COMES FROM THE MACHINE, NOT FROM THIS SOURCE. `capacity()` reads MAX_FIX /
     # MAX_REVIEW from the environment or the orchestrator plist that `install.sh` renders (the
@@ -7421,7 +7469,9 @@ def run_pass(args, rubric_note: str = "") -> int:
                            open_prs=queue_n,
                            dry_run=bool(args.dry_run),
                            issue_work=issue_work,
-                           un_owned=len(un_owned), owned=len(owners),
+                           un_owned=len(un_owned), owned=owned_in_prs,
+                           surface_held=len(surface_held_idx),
+                           surface_excluded=len(surface_excluded),
                            undeliverable=undeliv, unreadable=unread,
                            verdict=verdict, no_capacity=len(no_room), refusal_bound=bound,
                            room=room,

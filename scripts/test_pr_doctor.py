@@ -6427,7 +6427,7 @@ def test_the_cascade_both_population_arm_prints_the_TOTAL_not_the_ask_user_count
 
     _rc, joined, payload = _drive_pass(monkeypatch, [_pr(78), _pr(79)], _classify)
     assert payload.get("unreadable") == 1, payload
-    # the surface hold is not a sidecar field; it is asserted on the two lines that carry it
+    # surface_held/surface_excluded are also in payload; the cascade lines are asserted below
     assert "ASK-USER #79" in joined, joined
     casc = [ln for ln in joined.splitlines() if ln.startswith("cascade: ")]
     assert len(casc) == 1, joined
@@ -7360,6 +7360,178 @@ def test_an_unreadable_ownership_probe_counts_every_pr_as_un_owned(monkeypatch):
     assert "OWNERSHIP READ FAILED" in joined, joined
     assert "issues: SKIPPED" in joined and "UNREADABLE" in joined, joined
     assert payload.get("ownership_read_failed"), payload
+
+
+def test_issue_work_is_ELIGIBLE_when_all_open_prs_are_proven_surface_held(monkeypatch):
+    """#4735: proven ASK-USER surface-held PRs cannot be dispatched by policy and do not block `issue_work`."""
+    prs = [dict(_pr(n), files=[{"path": "tortoise/sdk.py"}]) for n in (1, 2, 3, 4)]
+    monkeypatch.setattr(pr, "live_owners", lambda prs: ({}, ""))
+    rc, joined, payload = _drive_pass(monkeypatch, prs, ("record-review", "why", []))
+    assert rc == 0, joined
+    assert "issues: ELIGIBLE (no un-owned PRs) -- all 4 open PR(s) are held for a HUMAN (ASK-USER surface)" in joined, joined
+    assert "issues: SKIPPED" not in joined, joined
+    assert "has a live holder" not in joined, joined
+    assert payload.get("issue_work") == "ELIGIBLE", payload
+    assert payload.get("un_owned") == 0 and payload.get("owned") == 0, payload
+    assert payload.get("surface_held") == 4 and payload.get("surface_excluded") == 4, payload
+
+
+def test_issue_work_is_SKIPPED_when_un_owned_non_surface_pr_exists_beside_surface_holds(monkeypatch):
+    prs = [
+        dict(_pr(1), files=[{"path": "tortoise/sdk.py"}]),
+        dict(_pr(2), files=[{"path": "tortoise/sdk.py"}]),
+        _pr(3),
+    ]
+    monkeypatch.setattr(pr, "live_owners", lambda prs: ({}, ""))
+    rc, joined, payload = _drive_pass(monkeypatch, prs, ("fix-ci", "r", []))
+    assert rc == 0, joined
+    assert ("issues: SKIPPED (un-owned PRs exist) -- 1 of 3 open PR(s) are un-owned and "
+            "not ASK-USER surface-held (2 un-owned ASK-USER surface-held excluded)") in joined, joined
+    assert payload.get("issue_work") == "SKIPPED", payload
+    assert payload.get("un_owned") == 1 and payload.get("owned") == 0, payload
+    assert payload.get("surface_held") == 2 and payload.get("surface_excluded") == 2, payload
+
+
+def test_issue_work_is_ELIGIBLE_for_mixed_owned_and_un_owned_surface_prs(monkeypatch):
+    prs = [
+        _pr(1),
+        dict(_pr(2), files=[{"path": "tortoise/sdk.py"}]),
+        dict(_pr(3), files=[{"path": "tortoise/sdk.py"}]),
+    ]
+    monkeypatch.setattr(pr, "live_owners", lambda prs: ({1: "live-1", 2: "live-2"}, ""))
+    rc, joined, payload = _drive_pass(monkeypatch, prs, ("record-review", "why", []))
+    assert rc == 0, joined
+    assert ("issues: ELIGIBLE (no un-owned PRs) -- 2 of 3 open PR(s) have a live holder "
+            "and 1 un-owned PR(s) held for a HUMAN (ASK-USER surface)") in joined, joined
+    assert payload.get("issue_work") == "ELIGIBLE", payload
+    assert payload.get("owned") == 2 and payload.get("un_owned") == 0, payload
+    assert payload.get("surface_held") == 2 and payload.get("surface_excluded") == 1, payload
+    assert payload["owned"] + payload["un_owned"] + payload["surface_excluded"] == len(prs), payload
+
+
+def test_blind_and_running_holds_never_exclude_from_un_owned(monkeypatch):
+    """Fail-closed (#2136 r2): blind/partial/abandoned file lists, unreadable checks, and running PRs stay in `un_owned`."""
+    monkeypatch.setattr(pr, "live_owners", lambda prs: ({}, ""))
+
+    # 1a. all unreadable checks -> early refusal before issue_work even when files touch SURFACE_PATHS
+    rc, joined, payload = _drive_pass(
+        monkeypatch, [dict(_pr(11), files=[{"path": "tortoise/sdk.py"}])], lambda p: None)
+    assert rc == 2 and payload.get("unreadable") == 1, (rc, payload)
+    assert payload.get("issue_work") is None and "issues: ELIGIBLE" not in joined, (joined, payload)
+
+    # 1b. unreadable PR beside a proven surface-held PR -> reaches issue_work, stays fail-closed SKIPPED
+    rc, _joined, payload = _drive_pass(
+        monkeypatch,
+        [dict(_pr(10), files=[{"path": "tortoise/sdk.py"}]),
+         dict(_pr(11), files=[{"path": "tortoise/sdk.py"}])],
+        lambda p: None if p["number"] == 11 else ("record-review", "why", []),
+    )
+    assert rc == 2 and payload.get("issue_work") == "SKIPPED", (rc, payload)
+    assert payload.get("unreadable") == 1 and payload.get("un_owned") == 1, payload
+    assert payload.get("surface_held") == 1 and payload.get("surface_excluded") == 1, payload
+
+    # 2. surface_partial (100-file page)
+    monkeypatch.setattr(pr, "SURFACE_BLIND", False)
+    page = [{"path": "docs/%d.md" % i} for i in range(99)] + [{"path": "tortoise/sdk.py"}]
+    assert len(page) == 100 and page[-1]["path"] in pr.CLASSIFIER.SURFACE_PATHS
+    _rc, _joined, payload = _drive_pass(monkeypatch, [dict(_pr(12), files=page)], ("record-review", "why", []))
+    assert payload.get("issue_work") == "SKIPPED" and payload.get("surface_partial") == 1, payload
+    assert payload.get("un_owned") == 1 and payload.get("surface_held") == 0 and payload.get("surface_excluded") == 0, payload
+
+    # 3. surface_unreadable & surface_abandoned (2-strike + 3rd abandoned)
+    monkeypatch.setattr(pr, "SURFACE_BLIND", True)
+    monkeypatch.setattr(pr, "_rest_files", lambda n: None, raising=False)
+    _rc, _joined, payload = _drive_pass(
+        monkeypatch, [_pr(13), _pr(14), _pr(15)], ("record-review", "why", []))
+    assert payload.get("issue_work") == "SKIPPED", payload
+    assert payload.get("surface_unreadable") == 2 and payload.get("surface_abandoned") == 1, payload
+    assert payload.get("un_owned") == 3 and payload.get("surface_held") == 0 and payload.get("surface_excluded") == 0, payload
+
+    # 4. running PR whose file list touches SURFACE_PATHS stays fail-closed (skipped before touches_surface)
+    monkeypatch.setattr(pr, "SURFACE_BLIND", False)
+    _rc, _joined, payload = _drive_pass(
+        monkeypatch, [dict(_pr(16), files=[{"path": "tortoise/sdk.py"}])], ("running", None, []))
+    assert payload.get("issue_work") == "SKIPPED", payload
+    assert payload.get("un_owned") == 1 and payload.get("surface_held") == 0 and payload.get("surface_excluded") == 0, payload
+
+
+def test_own_err_with_surface_holds_is_fail_closed_and_consistent(monkeypatch):
+    """When `own_err` is set, partial `owners` stubs are discarded and non-surface PRs keep `issue_work=SKIPPED`."""
+    mixed = [dict(_pr(1), files=[{"path": "tortoise/sdk.py"}]), _pr(2)]
+    for partial in ({2: "live"}, {1: "live"}):
+        monkeypatch.setattr(pr, "live_owners", lambda prs, _o=partial: (_o, "lsof failed"))
+        rc, joined, payload = _drive_pass(monkeypatch, mixed, ("fix-ci", "r", []))
+        assert rc == 0, joined
+        assert "every non-surface PR counts as UN-OWNED (1 ASK-USER surface-held excluded; the probe could not read): lsof failed" in joined, joined
+        assert ("issues: SKIPPED (un-owned PRs exist) -- 1 of 2 open PR(s) are un-owned and "
+                "not ASK-USER surface-held (1 un-owned ASK-USER surface-held excluded) (ownership UNREADABLE)") in joined, joined
+        assert payload.get("issue_work") == "SKIPPED", payload
+        assert payload.get("un_owned") == 1 and payload.get("owned") == 0, payload
+        assert payload.get("surface_held") == 1 and payload.get("surface_excluded") == 1, payload
+        assert payload.get("ownership_read_failed") == "lsof failed", payload
+
+    # All proven surface-held + own_err -> ELIGIBLE with explicit ownership UNREADABLE log
+    all_surf = [dict(_pr(1), files=[{"path": "tortoise/sdk.py"}]),
+                dict(_pr(2), files=[{"path": "tortoise/sdk.py"}])]
+    monkeypatch.setattr(pr, "live_owners", lambda prs: ({1: "live"}, "lsof failed"))
+    rc, joined, payload = _drive_pass(monkeypatch, all_surf, ("record-review", "why", []))
+    assert rc == 0, joined
+    assert "OWNERSHIP READ FAILED -- 0 non-surface PR(s) to check (all 2 open PR(s) are ASK-USER surface-held; the probe could not read): lsof failed" in joined, joined
+    assert "issues: ELIGIBLE (no un-owned PRs) -- all 2 open PR(s) are held for a HUMAN (ASK-USER surface); 0 non-surface PRs remain (ownership UNREADABLE)" in joined, joined
+    assert payload.get("issue_work") == "ELIGIBLE", payload
+    assert payload.get("un_owned") == 0 and payload.get("owned") == 0, payload
+    assert payload.get("surface_held") == 2 and payload.get("surface_excluded") == 2, payload
+    assert payload.get("ownership_read_failed") == "lsof failed", payload
+
+
+def test_surface_exclusion_and_sort_handle_malformed_duplicate_and_extra_owner_inputs(monkeypatch):
+    """Index tracking and strict int predicates prevent fail-open on None/bool/list/duplicate PR entries."""
+    # (a) Two number=None PRs (one surface, one non-surface): index exclusion must NOT drop sibling None
+    p_none_surf = {**dict(_pr(1)), "number": None, "files": [{"path": "tortoise/sdk.py"}]}
+    p_none_norm = {**dict(_pr(2)), "number": None, "files": []}
+    monkeypatch.setattr(pr, "live_owners", lambda prs: ({None: "stale"}, ""))
+    rc, joined, payload = _drive_pass(monkeypatch, [p_none_surf, p_none_norm], ("fix-ci", "r", []))
+    assert rc == 0, joined
+    assert payload.get("issue_work") == "SKIPPED", payload
+    assert payload.get("surface_held") == 1 and payload.get("surface_excluded") == 1, payload
+    assert payload.get("un_owned") == 1 and payload.get("owned") == 0, payload
+
+    # (b) Two None-numbered PRs + one int-numbered PR in classified -> total-order sort dispatches int first without TypeError
+    dispatched_nums = []
+    p_none_1 = {**dict(_pr(1)), "number": None, "headRefOid": "b" * 40}
+    p_none_2 = {**dict(_pr(2)), "number": None, "headRefOid": "c" * 40}
+    p_int = _pr(7, "d" * 40)
+    monkeypatch.setattr(pr, "live_owners", lambda prs: ({}, ""))
+    rc, joined, payload = _drive_pass(
+        monkeypatch, [p_none_1, p_int, p_none_2], ("fix-ci", "r", []),
+        dispatch=lambda p, a, t, dry, *_rest: dispatched_nums.append(p.get("number")) or (True, "spawned", False),
+    )
+    assert rc == 0 and dispatched_nums == [7, None, None], (rc, dispatched_nums, joined)
+
+    # (c) bool number=True must NOT match owner key 1, non-int str sorts safely, and unhashable [] runs safely
+    p_bool = {**dict(_pr(1)), "number": True, "headRefOid": "e" * 40}
+    p_str = {**dict(_pr(2)), "number": "abc", "headRefOid": "f" * 40}
+    monkeypatch.setattr(pr, "live_owners", lambda prs: ({1: "live"}, ""))
+    rc, joined, payload = _drive_pass(monkeypatch, [p_bool, p_str], ("fix-ci", "r", []))
+    assert rc == 0, joined
+    assert payload.get("owned") == 0 and payload.get("un_owned") == 2, payload
+    assert payload.get("issue_work") == "SKIPPED", payload
+
+    p_list = {**dict(_pr(3)), "number": []}
+    rc, joined, payload = _drive_pass(monkeypatch, [p_list], ("running", None, []))
+    assert rc == 0, joined
+    assert payload.get("owned") == 0 and payload.get("un_owned") == 1, payload
+    assert payload.get("issue_work") == "SKIPPED", payload
+
+    # (d) Duplicate PR entries + out-of-prs owners key still close arithmetically
+    dup = [dict(_pr(5), files=[{"path": "tortoise/sdk.py"}]),
+           dict(_pr(5), files=[{"path": "tortoise/sdk.py"}])]
+    monkeypatch.setattr(pr, "live_owners", lambda prs: ({999: "live"}, ""))
+    rc, joined, payload = _drive_pass(monkeypatch, dup, ("record-review", "why", []))
+    assert rc == 0, joined
+    assert payload.get("owned") == 0 and payload.get("un_owned") == 0, payload
+    assert payload.get("surface_held") == 2 and payload.get("surface_excluded") == 2, payload
+    assert payload["owned"] + payload["un_owned"] + payload["surface_excluded"] == len(dup), payload
 
 
 def test_ownership_requires_a_live_process_in_the_pr_branch(monkeypatch):
