@@ -63,7 +63,14 @@ case " $* " in
         q="${PR_QUEUE:-}"
         if [ -n "$q" ] && [ -s "$q" ]; then
           l="$(head -1 "$q")"; tail -n +2 "$q" > "$q.tmp" 2>/dev/null && mv "$q.tmp" "$q"
-          printf '%s\n' "$l"
+          case "$l" in
+            RC1:*) printf '%s\n' "${l#RC1:}"; exit 1 ;;
+          esac
+          if [ "${PR_QUEUE_ESC:-0}" = "1" ]; then
+            printf '%b\n' "$l"
+          else
+            printf '%s\n' "$l"
+          fi
         fi ;;
       *merge_commit_sha*)  # the MERGE-SHA read (merged_confirmed): a distinct stub, so a payload
                             # that silently reports the HEAD instead of the merge commit is visible
@@ -2587,6 +2594,81 @@ ck "a STALE contract home still names the RED check in FIX_REQUIRED (the guard d
    $([ "$RC" = 10 ] && grep -qF 'required checks are RED: docs' <<<"$OUT" && echo 0 || echo 1)
 ck "…and no bare 'command not found' reaches the operator's surface" \
    $(! grep -qi 'command not found' <<<"$OUT" && echo 0 || echo 1)
+# ── #4749: mid-wait external MERGED / CLOSED exit in check-wait loop ───────────────────────────
+printf 'TOTAL\t1\nci\tin_progress\t\t10\tgithub-actions\n' > "$T/checks-pend-4749.tsv"
+
+# 1) Mid-wait MERGED on poll 2 stops before check-runs poll 2 and before deadline
+new_o "$T/pr4749-m.tsv"
+printf 'open||head123|clean\nclosed|2026-10-18T00:00:00Z|head123|clean\n' > "$T/pq4749-m"
+: > "$T/gh4749.log"
+OUT="$(PATH="$BIN:$PATH" GH_LOG="$T/gh4749.log" O="$OT" HOME="$T/home" \
+      REPO_PATH="${REPO_PATH:-$RUN_REPO}" CHECKS_STUB="$T/checks-pend-4749.tsv" \
+      PR_QUEUE="$T/pq4749-m" MERGED_AT_STUB="2026-10-18T00:00:00Z" MERGE_SHA_STUB="mergedsha99" \
+      LANE_MERGE_WAIT=25 LANE_MERGE_INTERVAL=5 LANE_MERGE_ELAPSED_S="" \
+      LANE_BOUND_IDLE_S=0 LANE_MERGE_POLL=0 \
+      bash "$SCRIPT" 4701 --repo o/r 2>&1)"; RC=$?
+ck "#4749 mid-wait MERGED -> exit 0, verdict MERGED mergedsha99, stops after 1 check-runs poll" \
+   $([ "$RC" = 0 ] && [ "$(verdict_of 4701)" = "MERGED mergedsha99" ] && [ "$(grep -c 'check-runs' "$T/gh4749.log" 2>/dev/null || echo 0)" -eq 1 ] && echo 0 || echo 1)
+
+# 2) Mid-wait CLOSED unmerged on poll 2 -> BLOCKED_CLOSED (14) and stops after 1 check-runs poll
+new_o "$T/pr4749-c.tsv"
+printf 'open||head123|clean\nclosed||head123|clean\n' > "$T/pq4749-c"
+: > "$T/gh4749.log"
+OUT="$(PATH="$BIN:$PATH" GH_LOG="$T/gh4749.log" O="$OT" HOME="$T/home" \
+      REPO_PATH="${REPO_PATH:-$RUN_REPO}" CHECKS_STUB="$T/checks-pend-4749.tsv" \
+      PR_QUEUE="$T/pq4749-c" \
+      LANE_MERGE_WAIT=25 LANE_MERGE_INTERVAL=5 LANE_MERGE_ELAPSED_S="" \
+      LANE_BOUND_IDLE_S=0 LANE_MERGE_POLL=0 \
+      bash "$SCRIPT" 4702 --repo o/r 2>&1)"; RC=$?
+ck "#4749 mid-wait CLOSED unmerged -> exit 14 BLOCKED_CLOSED, stops after 1 check-runs poll" \
+   $([ "$RC" = 14 ] && [ "$(verdict_of 4702 | cut -d' ' -f1)" = "BLOCKED_CLOSED" ] && [ "$(grep -c 'check-runs' "$T/gh4749.log" 2>/dev/null || echo 0)" -eq 1 ] && echo 0 || echo 1)
+
+# 3) Mid-wait fail-safe matrix (LANE_MERGE_WAIT=4, LANE_MERGE_INTERVAL=5 -> deterministic 2 polls)
+_fs_idx=0
+for _fs_line in \
+  'closed|||behind' \
+  'closed|err' \
+  'closed|2026-10-18T00:00:00Z||behind' \
+  'closed|2026-10-18T00:00:00Z|head123|clean|extra' \
+  'RC1:closed|2026-10-18T00:00:00Z|head123|clean' \
+  'MULTILINE' \
+  'EMPTY'; do
+  _fs_idx=$(( _fs_idx + 1 ))
+  new_o "$T/pr4749-fs-${_fs_idx}.tsv"
+  : > "$T/gh4749.log"
+  _fs_esc=0
+  if [ "$_fs_line" = "MULTILINE" ]; then
+    printf 'open||head123|clean\nclosed|2026-10-18T00:00:00Z|head123|clean\\nextra\n' > "$T/pq4749-fs"
+    _fs_esc=1
+  elif [ "$_fs_line" = "EMPTY" ]; then
+    printf 'open||head123|clean\n' > "$T/pq4749-fs"
+  else
+    printf 'open||head123|clean\n%s\n' "$_fs_line" > "$T/pq4749-fs"
+  fi
+  OUT="$(PATH="$BIN:$PATH" GH_LOG="$T/gh4749.log" O="$OT" HOME="$T/home" \
+        REPO_PATH="${REPO_PATH:-$RUN_REPO}" CHECKS_STUB="$T/checks-pend-4749.tsv" \
+        PR_QUEUE="$T/pq4749-fs" PR_QUEUE_ESC="$_fs_esc" \
+        LANE_MERGE_WAIT=4 LANE_MERGE_INTERVAL=5 LANE_MERGE_ELAPSED_S="" \
+        LANE_BOUND_IDLE_S=0 LANE_MERGE_POLL=0 \
+        bash "$SCRIPT" "$(( 4710 + _fs_idx ))" --repo o/r 2>&1)"; RC=$?
+  _cr_n="$(grep -c 'check-runs' "$T/gh4749.log" 2>/dev/null || echo 0)"
+  ck "#4749 fail-safe poll-2 ignores invalid PR read ($_fs_line) -> rc=11, 2 check-runs, no handoff comment" \
+     $([ "$RC" = 11 ] && [ "$_cr_n" -eq 2 ] && ! grep -q 'BODY-BEGIN' "$T/gh4749.log" 2>/dev/null && echo 0 || echo 1)
+done
+
+# 4) Single-shot LANE_MERGE_WAIT=0 reads pr_read exactly once (zero extra calls)
+new_o "$T/pr4749-once.tsv"
+printf 'open||head123|clean\nclosed|2026-10-18T00:00:00Z|head123|clean\n' > "$T/pq4749-once"
+: > "$T/gh4749.log"
+OUT="$(PATH="$BIN:$PATH" GH_LOG="$T/gh4749.log" O="$OT" HOME="$T/home" \
+      REPO_PATH="${REPO_PATH:-$RUN_REPO}" CHECKS_STUB="$T/checks-pend-4749.tsv" \
+      PR_QUEUE="$T/pq4749-once" \
+      LANE_MERGE_WAIT=0 LANE_MERGE_INTERVAL=5 LANE_MERGE_ELAPSED_S="" \
+      LANE_BOUND_IDLE_S=0 LANE_MERGE_POLL=0 \
+      bash "$SCRIPT" 4720 --repo o/r 2>&1)"; RC=$?
+ck "#4749 single-shot LANE_MERGE_WAIT=0 reads pr_read exactly once" \
+   $([ "$RC" = 11 ] && [ "$(grep -c 'join(' "$T/gh4749.log" 2>/dev/null || echo 0)" -eq 1 ] && echo 0 || echo 1)
+
 echo
 if [ "$fail" -eq 0 ]; then
   printf '\033[32mALL %d lane-merge checks passed\033[0m\n' "$pass"
