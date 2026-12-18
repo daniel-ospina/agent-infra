@@ -81,10 +81,10 @@
 # about the SHIPPED population read it from the SUT itself (`eval "$(grep -m1 '^REPOS=' "$SUT")"`), so a
 # later change to the shipped list cannot silently leave the aggregate arms measuring this fixture.
 # ⛔ THAT PATH-ONLY ROW NOW READS `unattributed`, AND THAT IS THE FIX, NOT A REGRESSION (review round 5,
-# P0). Its path is `/Users/danielospina/Documents/GitHub/agent-infra/...`, which names a DIRECTORY called
-# `agent-infra` and no owner: on this box that directory is a clone whose `origin` resolves the owner, so
-# the live actuator attributes it; in THIS suite the path does not exist, so there is no clone to ask and
-# the honest answer is UNKNOWN — a bare directory name is exactly the evidence that produced the
+# P0). Its path is `/nonexistent-clone/agent-infra/...`, which names a DIRECTORY called `agent-infra` and
+# no owner: unlike `/Users/danielospina/Documents/GitHub/agent-infra/...` (which exists on developer macOS
+# hosts and resolves `origin` via `slug_from_clone`), no clone exists under `/nonexistent-clone`, so the
+# honest answer everywhere is UNKNOWN — a bare directory name is exactly the evidence that produced the
 # basename defect. Path attribution is pinned positively, against a REAL temp clone with a remote, in
 # "THE IDENTITY IS owner/name" below.
 set -u
@@ -165,7 +165,7 @@ bad() { echo "FAIL: $*"; fail=1; }
 
 # ══ THE CAPTURED POPULATION ═══════════════════════════════════════════════════════════════════════════
 TABLE="$(cat <<'ROWS'
-bash /Users/danielospina/Documents/GitHub/agent-infra/.worktrees/rail-exit-after-verdict/scripts/admin-merge.sh 42 --main-runs 10 --dry-run
+bash /nonexistent-clone/agent-infra/.worktrees/rail-exit-after-verdict/scripts/admin-merge.sh 42 --main-runs 10 --dry-run
 bash /Users/danielospina/rail-hub/scripts/admin-merge.sh 3054 --repo daniel-ospina/agent-infra --any-workflow
 bash /Users/danielospina/rail-hub/scripts/admin-merge.sh 3055 --repo daniel-ospina/agent-infra --any-workflow
 bash /Users/danielospina/rail-hub/scripts/admin-merge.sh 3057 --repo daniel-ospina/agent-infra --any-workflow
@@ -294,7 +294,7 @@ loop_call=$(sed -n 's/^[[:space:]]*if candidate_deferred \(.*\); then$/\1/p' "$S
 guard_call=$(sed -n 's/^[[:space:]]*rail_already_running \(.*\); _rail_rc=\$?$/\1/p' "$SUT")
 [ "$guard_call" = '"$repo" "$pr"' ] \
   || bad "the loop must ASK rail_already_running about THIS REPO's #pr (got 'rail_already_running $guard_call') — a guard asked about the number alone skips the wrong repo's candidate"
-skip_sites=$(sed -n 's/^[[:space:]]*\(if\|elif\) rail_says_skip "\(.*\)"; then$/\2/p' "$SUT")
+skip_sites=$(sed -nE 's/^[[:space:]]*(if|elif) rail_says_skip "(.*)"; then$/\2/p' "$SUT")
 skip_n=$(printf '%s\n' "$skip_sites" | grep -c . | tr -d ' ')
 # No `sort -u`: it de-duplicates ARGUMENTS, not call sites, so a third site spelled with one of these two
 # variables collapsed to a count of 2 and a third site that OMITS the guard never appeared at all. The
