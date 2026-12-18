@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/w1b-10133.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/10133-capture-org-limit"
+    },
+    {
+      "kind": "sha",
+      "value": "877e47a1c7b13f64c3842ea09befa6518cca5bed"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/w1b-10133"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 1816,
+  "ended_at": 1797625693,
+  "exit_code": 0,
+  "heartbeat_at": 1797625693,
+  "host": "pi-cell-5",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-5.kbg-w1b-10133-1797623877-p2405948-19680380",
+  "lease_until": 1797662293,
+  "pid": 2405948,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797623877,
+  "state": "DONE",
+  "tag": "w1b-10133",
+  "worktree": "/home/cmux/tortoise/.worktrees/w1b-10133"
+}
