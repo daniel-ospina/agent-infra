@@ -372,6 +372,8 @@ printf 'GATEKEY=%s\n' "$(if [ -n "${AI_REVIEW_GATE_KEY:-}" ]; then printf presen
 # comment calls an untagged refusal an observability defect and records that KIND was once mistagged
 # with a VERDICT, yet nothing read KIND/TAG — deleting the export left every assertion green.
 printf 'KIND=%s\nTAG=%s\n' "${KIND:-<unset>}" "${TAG:-<unset>}" >> "$TMP/pi-env.txt"
+printf 'PI_SKIP_VERSION_CHECK=%s\nSKILL_ENFORCER_DISABLED=%s\nLOOP_ENFORCER_DISABLED=%s\nSLACK_BRIDGE_DISABLE=%s\nVISION_INTERCEPTOR_DISABLED=%s\n' \
+  "${PI_SKIP_VERSION_CHECK:-<unset>}" "${SKILL_ENFORCER_DISABLED:-<unset>}" "${LOOP_ENFORCER_DISABLED:-<unset>}" "${SLACK_BRIDGE_DISABLE:-<unset>}" "${VISION_INTERCEPTOR_DISABLED:-<unset>}" >> "$TMP/pi-env.txt"
 # A BASE retarget during the review: the head sha is untouched, the three-dot diff is not.
 [ "${FIXTURE_FLIP_DIFF:-0}" = "1" ] && printf 'diff --git a/x b/x\n+BASE RETARGETED\n' > "$TMP/diff-body"
 # A head move DURING the review (the caller must refuse to record it).
@@ -7291,7 +7293,25 @@ if cmp -s "$SRC" "$MUT_CI9"; then fail "§CI tail open_odd plain mutant missed";
 fi
 
 rm -f "$MUT_CI1" "$MUT_CI2" "$MUT_CI3" "$MUT_CI4" "$MUT_CI5" "$MUT_CI6" "$MUT_CI7" "$MUT_CI8" "$MUT_CI9"; reset
-[ "$(( PASS - _AT_ENV_ASSERTIONS ))" -ge 1754 ]; ck $? "assertion-count pin: >= 1754 assertions outside the env-dependent §AT dialect loop (section loss tripwire)"
+# ── §CJ (#4740): headless child disables match merge-one.sh even when poisoned to 0 in caller env ──
+echo; echo "§CJ (#4740): reviewer child disables (merge-one.sh parity)"
+reset; printf 'CLEAN\n' > "$TMP/reviewer-out"
+PI_SKIP_VERSION_CHECK=0 SKILL_ENFORCER_DISABLED=0 LOOP_ENFORCER_DISABLED=0 SLACK_BRIDGE_DISABLE=0 VISION_INTERCEPTOR_DISABLED=0 run "$SRC" 2284
+[ "$(rc_of)" = "0" ]; ck $? "§CJ clean run exits 0 with poisoned headless-disable caller env (rc=$(rc_of))"
+for _cj_var in PI_SKIP_VERSION_CHECK SKILL_ENFORCER_DISABLED LOOP_ENFORCER_DISABLED SLACK_BRIDGE_DISABLE VISION_INTERCEPTOR_DISABLED; do
+  grep -qx "${_cj_var}=1" "$TMP/pi-env.txt"; ck $? "§CJ reviewer child inherits ${_cj_var}=1"
+done
+MUT_CJ="$TMP/mutant-4740-headless-env.sh"
+sed 's/^export PI_SKIP_VERSION_CHECK=1 SKILL_ENFORCER_DISABLED=1 LOOP_ENFORCER_DISABLED=1 SLACK_BRIDGE_DISABLE=1 VISION_INTERCEPTOR_DISABLED=1$/# MUT_CJ stripped/' "$SRC" > "$MUT_CJ"; chmod +x "$MUT_CJ"
+if cmp -s "$SRC" "$MUT_CJ"; then fail "§CJ headless env mutant missed"; else
+  pass "§CJ headless env mutant applied"
+  reset; printf 'CLEAN\n' > "$TMP/reviewer-out"
+  PI_SKIP_VERSION_CHECK=0 SKILL_ENFORCER_DISABLED=0 LOOP_ENFORCER_DISABLED=0 SLACK_BRIDGE_DISABLE=0 VISION_INTERCEPTOR_DISABLED=0 run "$MUT_CJ" 2284
+  ! grep -qx 'LOOP_ENFORCER_DISABLED=1' "$TMP/pi-env.txt"; ck $? "§CJ mutant lets poisoned LOOP_ENFORCER_DISABLED=0 leak to reviewer child"
+fi
+rm -f "$MUT_CJ"; reset
+
+[ "$(( PASS - _AT_ENV_ASSERTIONS ))" -ge 1762 ]; ck $? "assertion-count pin: >= 1762 assertions outside the env-dependent §AT dialect loop (section loss tripwire)"
 
 echo "================ RESULT: $PASS passed, $FAIL failed ================"
 [ "$FAIL" -eq 0 ]
