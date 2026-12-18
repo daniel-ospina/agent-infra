@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/dmeer-1814-bip-rollup-dec18.log"
+    },
+    {
+      "kind": "branch",
+      "value": "feat/1814-bip-rollup-and-editorial"
+    },
+    {
+      "kind": "sha",
+      "value": "92ce83d59ccff91b9df3b7199014cfcce60c7f83"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/DMeer/.worktrees/dmeer-1814-bip-rollup-dec18"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 4200,
+  "duration_s": 1696,
+  "ended_at": 1797603632,
+  "exit_code": 0,
+  "heartbeat_at": 1797603632,
+  "host": "pi-cell-3",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-3.kbg-dmeer-1814-bip-rollup-dec18-1797601936-p1596688-1bbcb433",
+  "lease_until": 1797607832,
+  "pid": 1596688,
+  "reason": null,
+  "repo": "daniel-ospina/DMeer",
+  "schema": 1,
+  "started_at": 1797601936,
+  "state": "DONE",
+  "tag": "dmeer-1814-bip-rollup-dec18",
+  "worktree": "/home/cmux/DMeer/.worktrees/dmeer-1814-bip-rollup-dec18"
+}
