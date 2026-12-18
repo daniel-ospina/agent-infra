@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/p0-13722-skos-seed.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/13722-skos-seed-batching"
+    },
+    {
+      "kind": "sha",
+      "value": "d0417e3e3e65529741676590b9023bbb1201b102"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise-legacy-20261105/.worktrees/p0-13722-skos-seed"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 4200,
+  "duration_s": 1776,
+  "ended_at": 1797633535,
+  "exit_code": 0,
+  "heartbeat_at": 1797633535,
+  "host": "pi-cell-2",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-2.kbg-p0-13722-skos-seed-1797631759-p3698062-af019747",
+  "lease_until": 1797637735,
+  "pid": 3698062,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797631759,
+  "state": "DONE",
+  "tag": "p0-13722-skos-seed",
+  "worktree": "/home/cmux/tortoise-legacy-20261105/.worktrees/p0-13722-skos-seed"
+}
