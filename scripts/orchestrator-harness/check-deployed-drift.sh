@@ -1257,7 +1257,7 @@ if [ "$SURFACE" -eq 1 ]; then
   # the verdict is the process's own path, because a record that agrees with itself is exactly what
   # the measured false green had.
   _pin_dir=""
-  if [ -n "${HARNESS_PIN_FILE:-}" ] && [ -r "$HARNESS_PIN_FILE" ]; then
+  if [ -n "${HARNESS_PIN_FILE:-}" ] && [ -f "$HARNESS_PIN_FILE" ] && [ -r "$HARNESS_PIN_FILE" ]; then
     _pin_dir="$(head -1 "$HARNESS_PIN_FILE" 2>/dev/null)"
   fi
   while IFS="$(printf '\t')" read -r _pid _sp; do
@@ -1295,10 +1295,20 @@ if [ "$SURFACE" -eq 1 ]; then
   if [ -n "${HARNESS_PIN_FILE:-}" ]; then
     case "$(hu_path_state "$HARNESS_PIN_FILE")" in
       path)
-        if [ -r "$HARNESS_PIN_FILE" ]; then
-          _f="$(head -1 "$HARNESS_PIN_FILE" 2>/dev/null)"; [ -n "$_f" ] && printf '%s\n' "${_f%/}" >> "$TMPD/cand-raw"
+        if [ -f "$HARNESS_PIN_FILE" ]; then
+          if [ -r "$HARNESS_PIN_FILE" ]; then
+            _f="$(head -1 "$HARNESS_PIN_FILE" 2>/dev/null)" || {
+              brk "the pin DIR record $HARNESS_PIN_FILE could not be read — cannot verify it (never a pass)"
+              _f=""
+            }
+            [ -n "$_f" ] && printf '%s\n' "${_f%/}" >> "$TMPD/cand-raw"
+          else
+            brk "the pin DIR record $HARNESS_PIN_FILE is not readable, so the tree this box names as its harness cannot be identified — cannot verify it (never a pass)"
+          fi
+        elif [ -e "$HARNESS_PIN_FILE" ]; then
+          brk "the pin DIR record $HARNESS_PIN_FILE is NOT A REGULAR FILE (a FIFO/device blocks on open) — cannot verify it (never a pass)"
         else
-          brk "the pin DIR record $HARNESS_PIN_FILE is not readable, so the tree this box names as its harness cannot be identified — cannot verify it (never a pass)"
+          brk "the pin DIR record $HARNESS_PIN_FILE disappeared before it could be read — cannot verify it (never a pass)"
         fi ;;
       absent) : ;;
       *) brk "the pin DIR record $HARNESS_PIN_FILE cannot be examined (a symlink with no resolvable target, or an unsearchable ancestor) — cannot verify the tree this box names (never a pass)" ;;
