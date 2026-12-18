@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/p0-impl-15094.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/15094-skos-seed-savepoint"
+    },
+    {
+      "kind": "sha",
+      "value": "fb4333d16b0a8f9b3b2be14a3635f0dd28c4a66c"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/p0-impl-15094"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 3000,
+  "duration_s": 660,
+  "ended_at": 1797623725,
+  "exit_code": 0,
+  "heartbeat_at": 1797623725,
+  "host": "pi-cell-1",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-1.kbg-p0-impl-15094-1797623065-p946197-1f92f42a",
+  "lease_until": 1797626725,
+  "pid": 946197,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797623065,
+  "state": "DONE",
+  "tag": "p0-impl-15094",
+  "worktree": "/home/cmux/tortoise/.worktrees/p0-impl-15094"
+}
