@@ -2163,6 +2163,91 @@ PCEOF
   fi
   rm -rf "$_pcat"
 
+  # ── THE HEADLESS SWEPT FALLBACK NEVER EXCLUDES PARKED PRs (#4756) ────────────────────────────
+  # `SEL_ROWS` carries no head SHA (and marks every row `UNKNOWN` when `LO_SCAN=0`), so a
+  # marker-existence park check in the swept fallback fails open on stale/empty markers and owned
+  # parked PRs. Extract [select-population:begin..end] and drive both the absence pin and all
+  # population branches directly against the shipped code (fail if extraction is empty).
+  _SEL_POP_BLOCK="$(sed -n '/^ *# \[select-population:begin\]/,/^ *# \[select-population:end\]/p' "$ORCH")"
+  if grep -q 'POP=swept' <<<"$_SEL_POP_BLOCK"; then
+    echo "  ok #4756 select-population block was extracted from the controller"; PASS=$((PASS+1))
+    _sel_pop_code="$(awk '!/^[[:space:]]*#/' <<<"$_SEL_POP_BLOCK")"
+    if grep -q 'POP=swept' <<<"$_sel_pop_code" && ! grep -q 'parked-' <<<"$_sel_pop_code"; then
+      echo "  ok #4756 [select-population] contains no marker-existence parked-* check"; PASS=$((PASS+1))
+    else
+      echo "  ❌ #4756 [select-population] still references parked-* (or stripped code empty)"; FAIL=$((FAIL+1))
+    fi
+    mkdir -p "$TMP/selpopO/state"
+    _selpop() { # _selpop <nrows> <upn> <open_n> <sel_rows> <marker:__ABSENT__|''|sha> [pre_parked]
+      ( set -u
+        O="$TMP/selpopO"
+        rm -f "$TMP/selpopO/state/parked-42"
+        case "${5-__ABSENT__}" in
+          __ABSENT__) : ;;
+          '') : > "$TMP/selpopO/state/parked-42" ;;
+          *)  printf '%s\n' "$5" > "$TMP/selpopO/state/parked-42" ;;
+        esac
+        _nrows="${1-}"
+        UPN="${2-}"
+        OPEN_N="${3-}"
+        SEL_ROWS="${4-}"
+        if [ "${6-}" = "__UNSET__" ]; then
+          unset SEL_PARKED
+        else
+          SEL_PARKED="${6-0}"
+        fi
+        eval "$_SEL_POP_BLOCK"
+        rm -f "$TMP/selpopO/state/parked-42"
+        printf 'POP=%s SEL_TOTAL=%s OWN_N=%s UPN_WORK=%s SEL_PARKED=%s SEL_UNOWNED=%s FLOOR=%s\n' \
+          "$POP" "$SEL_TOTAL" "$OWN_N" "$UPN_WORK" "$SEL_PARKED" "$SEL_UNOWNED" "${FLOOR_NOTE:+yes}" )
+    }
+    _sp_ck() { # _sp_ck <label> <expected> <args...>
+      local _lbl="$1" _exp="$2" _got
+      shift 2
+      _got="$(_selpop "$@")"
+      if [ "$_got" = "$_exp" ]; then
+        echo "  ok $_lbl"; PASS=$((PASS+1))
+      else
+        echo "  ❌ $_lbl (got '$_got', want '$_exp')"; FAIL=$((FAIL+1))
+      fi
+    }
+    _sp_row_u="$(printf '42\tfix/a\tfalse\tUNOWNED')"
+    _sp_row_k="$(printf '42\tfix/a\tfalse\tUNKNOWN')"
+    _sp_rows_mix="$(printf '41\tfix/o\tfalse\tOWN\n42\tfix/u\tfalse\tUNOWNED')"
+    _sp_ck "#4756 swept + stale parked-42 stays fail-closed (UPN_WORK=1, SEL_PARKED=0)" \
+      "POP=swept SEL_TOTAL=1 OWN_N=0 UPN_WORK=1 SEL_PARKED=0 SEL_UNOWNED=1 FLOOR=" \
+      0 0 0 "$_sp_row_u" oldsha 0
+    _sp_ck "#4756 swept + empty parked-42 stays fail-closed (UPN_WORK=1, SEL_PARKED=0)" \
+      "POP=swept SEL_TOTAL=1 OWN_N=0 UPN_WORK=1 SEL_PARKED=0 SEL_UNOWNED=1 FLOOR=" \
+      0 0 0 "$_sp_row_u" '' 0
+    _sp_ck "#4756 swept + matching-head parked-42 stays fail-closed (headless SEL_ROWS)" \
+      "POP=swept SEL_TOTAL=1 OWN_N=0 UPN_WORK=1 SEL_PARKED=0 SEL_UNOWNED=1 FLOOR=" \
+      0 0 0 "$_sp_row_u" aaaa1111 0
+    _sp_ck "#4756 swept LO_SCAN=0 UNKNOWN row + parked-42 stays fail-closed" \
+      "POP=swept SEL_TOTAL=1 OWN_N=0 UPN_WORK=1 SEL_PARKED=0 SEL_UNOWNED=1 FLOOR=" \
+      0 0 0 "$_sp_row_k" aaaa1111 0
+    _sp_ck "#4756 swept floored arm closes arithmetic with SEL_PARKED=0" \
+      "POP=swept SEL_TOTAL=3 OWN_N=0 UPN_WORK=3 SEL_PARKED=0 SEL_UNOWNED=1 FLOOR=yes" \
+      0 3 3 "$_sp_rows_mix" aaaa1111 0
+    _sp_ck "#4756 open-rows preserves pre-computed SEL_PARKED=1" \
+      "POP=open-rows SEL_TOTAL=1 OWN_N=0 UPN_WORK=0 SEL_PARKED=1 SEL_UNOWNED=1 FLOOR=" \
+      1 1 1 "$_sp_row_u" __ABSENT__ 1
+    _sp_ck "#4756 open-rows tolerates unset SEL_PARKED under set -u" \
+      "POP=open-rows SEL_TOTAL=1 OWN_N=0 UPN_WORK=1 SEL_PARKED=0 SEL_UNOWNED=0 FLOOR=" \
+      1 1 1 "" __ABSENT__ __UNSET__
+    _sp_ck "#4756 _nrows>0 with non-numeric UPN zeroes SEL_PARKED across POP=swept" \
+      "POP=swept SEL_TOTAL=1 OWN_N=0 UPN_WORK=1 SEL_PARKED=0 SEL_UNOWNED=1 FLOOR=" \
+      1 abc 1 "$_sp_row_u" __ABSENT__ 2
+    _sp_ck "#4756 fallback zeroes pre-seeded SEL_PARKED" \
+      "POP=fallback SEL_TOTAL=2 OWN_N=0 UPN_WORK=2 SEL_PARKED=0 SEL_UNOWNED=0 FLOOR=" \
+      0 2 2 "" __ABSENT__ 5
+    _sp_ck "#4756 _nrows>0 with non-numeric UPN & empty SEL_ROWS zeroes SEL_PARKED in fallback" \
+      "POP=fallback SEL_TOTAL=2 OWN_N=0 UPN_WORK=abc SEL_PARKED=0 SEL_UNOWNED=0 FLOOR=" \
+      1 abc 2 "" __ABSENT__ 2
+  else
+    echo "  ❌ could not extract select-population block from controller"; FAIL=$((FAIL+1))
+  fi
+
   # ── THE FUNNEL'S ARITHMETIC CLOSES IN THE FLOOR BRANCH (review cycle 3, P2) ─────────────────
   # In the fail-closed floor the population IS the listing, so the swept set's parked count must not
   # be printed as an extra part: `26 PRs: 26 un-owned (0 owned, 5 parked)` does not add up.
