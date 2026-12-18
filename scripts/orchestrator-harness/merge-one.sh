@@ -1362,7 +1362,7 @@ def snap(p):
     except FileNotFoundError:
         return ("missing", b"", 0o644)
 def wr(p, data):
-    fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o644)
+    fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0), 0o644)
     try:
         mv = memoryview(data); off = 0
         while off < len(mv):

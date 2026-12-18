@@ -1207,11 +1207,6 @@ def resolve_writable_park_state_dir() -> Optional[str]:
 
 def check_orch_harness_parity(repo_harness_dir: Optional[Path] = None) -> bool:
     """Compare all 6 ORCH_PARITY_FILES byte-for-byte between repo and deployed $O."""
-    src_dir = (
-        Path(repo_harness_dir)
-        if repo_harness_dir is not None
-        else Path(__file__).resolve().parent
-    )
     orch = resolve_orch_dir()
     if not orch:
         # Only True when neither O/ORCH_DIR is set AND ~/orchestrator does not exist.
@@ -1219,6 +1214,17 @@ def check_orch_harness_parity(repo_harness_dir: Optional[Path] = None) -> bool:
     orch_path = Path(orch)
     if not orch_path.is_dir():
         return False
+    if repo_harness_dir is not None:
+        src_dir = Path(repo_harness_dir)
+    else:
+        src_dir = Path(__file__).resolve().parent
+        # When executing from the deployed $O copy itself, avoid comparing $O to itself
+        # by preferring AGENT_INFRA_PATH/scripts/orchestrator-harness when present (#4811).
+        if src_dir.resolve() == orch_path.resolve():
+            ai_root = os.environ.get("AGENT_INFRA_PATH", "").strip()
+            cand = Path(ai_root) / "scripts" / "orchestrator-harness" if ai_root else None
+            if cand is not None and cand.is_dir():
+                src_dir = cand
     for fname in ORCH_PARITY_FILES:
         src = src_dir / fname
         dst = orch_path / fname
@@ -1404,6 +1410,7 @@ def evaluate_surface_policy(
     """Evaluate Option A+ surface policy.
 
     Returns (surface_verdict, surface_guard_state, surface_files_state).
+    PR 2 (objective.py / pr-doctor.py) enables enforce_orch_parity=True after the Deploy Gate.
     """
     if head_sha is not None:
         head_sha = _require_non_empty_str(head_sha, "head_sha")
@@ -1568,7 +1575,8 @@ def ensure_auto_disabled(
 
 
 def _write_exact(path: str, data: bytes) -> None:
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o644)
+    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(path, flags, 0o644)
     try:
         view = memoryview(data)
         total = 0
@@ -1699,6 +1707,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     p_eval.add_argument("--pr", required=True, type=int)
     p_eval.add_argument("--head-sha", default=None)
     p_eval.add_argument("--expected-base-ref", default=None)
+    p_eval.add_argument("--enforce-orch-parity", action="store_true")
 
     p_mg = sub.add_parser("matches-guard")
     p_mg.add_argument("--name", required=True)
@@ -1730,6 +1739,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 args.pr,
                 head_sha=args.head_sha,
                 expected_base_ref=args.expected_base_ref,
+                enforce_orch_parity=args.enforce_orch_parity,
             )
             print(verdict)
             if args.require_pass:

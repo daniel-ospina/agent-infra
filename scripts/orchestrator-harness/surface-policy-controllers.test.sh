@@ -241,6 +241,34 @@ has "$green_blk" 'if [ "${SURF_VERDICT:-}" != "PASS" ]; then' "T2j-green: GREEN 
 has "$pending_blk" 'if [ "${SURF_VERDICT:-}" != "PASS" ]; then' "T2j-pending: PENDING arm checks SURF_VERDICT != PASS"
 has "$pending_blk" 'elif [ "${_sp_active:-0}" = "0" ]; then' "T2k: PENDING unpinned --auto restricted to _sp_active=0"
 
+# [P2] #1: sweep gate initializes SURF_VERDICT="" and fails closed when _SP_PY is missing
+sweep_blk="$(sed -n '/OPTION A+ SURFACE POLICY GATE (#4747)/,/is-active --repo/p' "$ORCH")"
+has "$sweep_blk" 'SURF_VERDICT=""' "T2l: sweep gate initializes SURF_VERDICT empty (never PASS)"
+has "$sweep_blk" 'SURFACE-POLICY-MISSING' "T2l: sweep gate logs SURFACE-POLICY-MISSING when _SP_PY absent"
+has "$sweep_blk" 'continue' "T2l: sweep gate fails closed with continue when _SP_PY absent"
+
+# [P2] #2: drive extracted PENDING arm with baseRefName retargeted (main -> release) -> zero --auto
+sed -n '/^      PENDING:\*)$/,/^      FAILED:\*)$/p' "$ORCH" | sed '$d' | sed '$s/ ;;$//' | sed '1d' > "$TMP/t2m_pending.sh"
+: > "$TMP/t2m.spy"; : > "$TMP/t2m.log"
+( PR=1770; OR="daniel-ospina/tortoise"; MERGE_AUTHORITY="gate"; V="PENDING:ci"; HEAD_N="$SHA1"
+  _sp_active=1; SURF_VERDICT="PASS"; BASE_BR="main"; LOG="$TMP/t2m.log"; O="$TMP/t2-O"
+  stg_lvl_start() { :; }
+  disp() { :; }
+  gh_bounded() {
+    printf 'GH %s\n' "$*" >> "$TMP/t2m.spy"
+    case " $* " in
+      *"baseRefName"*) printf 'release\n'; return 0 ;;
+    esac
+    return 0
+  }
+  . "$TMP/t2m_pending.sh" ) >/dev/null 2>&1
+if grep -q -- '--auto' "$TMP/t2m.spy"; then
+  bad "T2m: PENDING armed --auto despite baseRefName retarget (main -> release): $(tr '\n' ';' < "$TMP/t2m.spy")"
+else
+  ok "T2m: PENDING blocks --auto when live baseRefName changed (main -> release)"
+fi
+has "$(cat "$TMP/t2m.log")" "PENDING auto-merge blocked: baseRefName changed" "T2m: PENDING logs baseRefName retarget refusal"
+
 echo "=== T3: pr-sickness.sh ps_decide + ps_review_decide + PS_DRY_RUN + HOLD_INFLIGHT + missing ==="
 # Drive ps_decide AND ps_review_decide directly with PARK_HUMAN_BASELINE
 T3_SD="$TMP/t3-dec"

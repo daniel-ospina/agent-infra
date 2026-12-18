@@ -4514,7 +4514,7 @@ def snap(p):
     except FileNotFoundError:
         return ("missing", b"", 0o644)
 def wr(p, data):
-    fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o644)
+    fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0), 0o644)
     try:
         mv = memoryview(data); off = 0
         while off < len(mv):
@@ -7081,19 +7081,24 @@ while true; do
          continue ;;
     esac
     # ── OPTION A+ SURFACE POLICY GATE (#4747) — runs BEFORE [redfix], [parked-guard], and action arms ──
-    SURF_VERDICT="PASS"
+    SURF_VERDICT=""
     BASE_BR=""
     _sp_active=0
-    if [ -n "${_SP_PY:-}" ] && [ -f "$_SP_PY" ]; then
-      _sp_act_rc=0
-      python3 "$_SP_PY" is-active --repo "$OR" >/dev/null 2>&1 || _sp_act_rc=$?
-      if [ "$_sp_act_rc" -eq 0 ]; then
-        _sp_active=1
-      elif [ "$_sp_act_rc" -ne 1 ]; then
-        echo "#$PR SURFACE-CONFIG-ERROR (is-active rc=$_sp_act_rc) — fail-closed" >>"$LOG"
-        disp "$PR" "${HEAD_N:--}" surface-config wait "surface-policy config error (fail-closed)"
-        continue
-      fi
+    if [ -z "${_SP_PY:-}" ] || [ ! -f "$_SP_PY" ]; then
+      echo "#$PR SURFACE-POLICY-MISSING: surface_policy.py absent (fail-closed)" >>"$LOG"
+      disp "$PR" "${HEAD_N:--}" surface-missing wait "surface_policy.py missing (fail-closed)"
+      continue
+    fi
+    _sp_act_rc=0
+    python3 "$_SP_PY" is-active --repo "$OR" >/dev/null 2>&1 || _sp_act_rc=$?
+    if [ "$_sp_act_rc" -eq 0 ]; then
+      _sp_active=1
+    elif [ "$_sp_act_rc" -eq 1 ]; then
+      SURF_VERDICT="PASS"
+    else
+      echo "#$PR SURFACE-CONFIG-ERROR (is-active rc=$_sp_act_rc) — fail-closed" >>"$LOG"
+      disp "$PR" "${HEAD_N:--}" surface-config wait "surface-policy config error (fail-closed)"
+      continue
     fi
     if [ "$_sp_active" = "1" ]; then
       if [ -n "${HEAD_N:-}" ] \
@@ -7955,34 +7960,45 @@ while true; do
             echo "#$PR PENDING auto-merge blocked by surface-policy verdict='${SURF_VERDICT:-<unset>}'" >>"$LOG"
             disp "$PR" "${HEAD_N:-}" "$V" wait "surface-policy held (${SURF_VERDICT:-<unset>})"
           else
-            _am_ok=0
-            _am_is40=0
-            case "${HEAD_N:-}" in
-              [0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f])
-                _am_is40=1 ;;
-            esac
-            if [ "$_am_is40" = "1" ]; then
-              _am_err=""
-              if _am_err="$(gh_bounded pr merge "$PR" --repo "$OR" --squash --auto --match-head-commit "$HEAD_N" 2>&1)"; then
-                _am_ok=1
-              else
-                printf '%s\n' "$_am_err" >>"$LOG"
-                _pr_nid="$(gh_bounded pr view "$PR" --repo "$OR" --json id --jq .id 2>/dev/null)"
-                if [ -n "${_pr_nid:-}" ] && gh_bounded api graphql \
-                     -f query='mutation($id:ID!,$oid:GitObjectID!){enablePullRequestAutoMerge(input:{pullRequestId:$id,expectedHeadOid:$oid,mergeMethod:SQUASH}){pullRequest{number}}}' \
-                     -f id="$_pr_nid" -f oid="$HEAD_N" >>"$LOG" 2>&1; then
+            _live_base_ok=1
+            if [ "${_sp_active:-0}" = "1" ]; then
+              _lb="$(gh_bounded pr view "$PR" --repo "$OR" --json baseRefName --jq .baseRefName 2>/dev/null)"
+              if [ -z "${_lb:-}" ] || [ "$_lb" != "${BASE_BR:-}" ]; then
+                _live_base_ok=0
+                echo "#$PR PENDING auto-merge blocked: baseRefName changed (${BASE_BR:-?} -> ${_lb:-<empty>})" >>"$LOG"
+                disp "$PR" "${HEAD_N:-}" "$V" wait "baseRefName changed before auto-merge (fail-closed)"
+              fi
+            fi
+            if [ "$_live_base_ok" = "1" ]; then
+              _am_ok=0
+              _am_is40=0
+              case "${HEAD_N:-}" in
+                [0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f])
+                  _am_is40=1 ;;
+              esac
+              if [ "$_am_is40" = "1" ]; then
+                _am_err=""
+                if _am_err="$(gh_bounded pr merge "$PR" --repo "$OR" --squash --auto --match-head-commit "$HEAD_N" 2>&1)"; then
+                  _am_ok=1
+                else
+                  printf '%s\n' "$_am_err" >>"$LOG"
+                  _pr_nid="$(gh_bounded pr view "$PR" --repo "$OR" --json id --jq .id 2>/dev/null)"
+                  if [ -n "${_pr_nid:-}" ] && gh_bounded api graphql \
+                       -f query='mutation($id:ID!,$oid:GitObjectID!){enablePullRequestAutoMerge(input:{pullRequestId:$id,expectedHeadOid:$oid,mergeMethod:SQUASH}){pullRequest{number}}}' \
+                       -f id="$_pr_nid" -f oid="$HEAD_N" >>"$LOG" 2>&1; then
+                    _am_ok=1
+                  fi
+                fi
+              elif [ "${_sp_active:-0}" = "0" ]; then
+                if gh_bounded pr merge "$PR" --repo "$OR" --squash --auto >>"$LOG" 2>&1; then
                   _am_ok=1
                 fi
               fi
-            elif [ "${_sp_active:-0}" = "0" ]; then
-              if gh_bounded pr merge "$PR" --repo "$OR" --squash --auto >>"$LOG" 2>&1; then
-                _am_ok=1
+              if [ "$_am_ok" = "1" ]; then
+                echo "#$PR auto-armed" >>"$LOG"; disp "$PR" "${HEAD_N:-}" "$V" act "auto-merge armed (gate authority)"
+              else
+                disp "$PR" "${HEAD_N:-}" "$V" wait "auto-merge arm FAILED (retried next cycle; never unpinned)"
               fi
-            fi
-            if [ "$_am_ok" = "1" ]; then
-              echo "#$PR auto-armed" >>"$LOG"; disp "$PR" "${HEAD_N:-}" "$V" act "auto-merge armed (gate authority)"
-            else
-              disp "$PR" "${HEAD_N:-}" "$V" wait "auto-merge arm FAILED (retried next cycle; never unpinned)"
             fi
           fi
         else

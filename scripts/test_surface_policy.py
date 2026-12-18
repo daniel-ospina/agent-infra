@@ -958,6 +958,83 @@ def test_row_surface_blocked(monkeypatch):
 # ── Atomic park_write, Rollback, Locking & Preserve Guards ────────────────────────────────────────
 
 
+def test_orch_parity_deployed_self_dir_and_cli_flag(monkeypatch, tmp_path):
+    _clean_env(monkeypatch)
+    # Build a fake canonical repo harness dir and a divergent deployed $O dir containing a copy of surface_policy.py
+    repo_root = tmp_path / "repo"
+    repo_h = repo_root / "scripts" / "orchestrator-harness"
+    dep_o = tmp_path / "deployed-O"
+    repo_h.mkdir(parents=True)
+    dep_o.mkdir(parents=True)
+    for fname in sp.ORCH_PARITY_FILES:
+        src = SP_PATH.parent / fname
+        content = src.read_bytes()
+        (repo_h / fname).write_bytes(content)
+        (dep_o / fname).write_bytes(content)
+    # Diverge one parity file inside deployed $O
+    (dep_o / "park-human.sh").write_bytes((repo_h / "park-human.sh").read_bytes() + b"\n# skew\n")
+
+    # Load surface_policy.py directly from deployed $O — must NOT compare $O to itself when AGENT_INFRA_PATH is set
+    spec = importlib.util.spec_from_file_location("sp_from_deployed_o", dep_o / "surface_policy.py")
+    assert spec is not None and spec.loader is not None
+    dep_mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(dep_mod)
+
+    monkeypatch.setenv("O", str(dep_o))
+    monkeypatch.setenv("AGENT_INFRA_PATH", str(repo_root))
+    assert dep_mod.check_orch_harness_parity() is False
+
+    # CLI evaluate --enforce-orch-parity must return HOLD_DEPLOY_SKEW against fake gh
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir()
+    fake_gh = fake_bin / "gh"
+    fake_gh.write_text(
+        "#!/usr/bin/env bash\n"
+        'args=" $* "\n'
+        'case "$1:$2" in\n'
+        '  pr:view) printf \'{"headRefOid":"%s","baseRefName":"main","baseRefOid":"%s","changedFiles":1}\\n\' "'
+        + H1
+        + '" "'
+        + B1
+        + '" ;;\n'
+        '  pr:diff) printf \'diff --git a/tortoise/sdk.py b/tortoise/sdk.py\\n--- a/tortoise/sdk.py\\n+++ b/tortoise/sdk.py\\n@@ -1 +1 @@\\n-a\\n+b\\n\' ;;\n'
+        '  api:*) printf \'{"total_count":1,"check_runs":[{"id":1,"name":"surface-guard","status":"completed","conclusion":"success","app":{"slug":"github-actions"},"check_suite":{"id":10}}]}\\n\' ;;\n'
+        '  *) exit 1 ;;\n'
+        'esac\n',
+        encoding="utf-8",
+    )
+    fake_gh.chmod(0o755)
+    env = dict(
+        os.environ,
+        PATH=f"{fake_bin}:{os.environ['PATH']}",
+        O=str(dep_o),
+        AGENT_INFRA_PATH=str(repo_root),
+        SURFACE_POLICY_CACHE_DIR=str(tmp_path / "cache"),
+    )
+    r = subprocess.run(
+        [
+            sys.executable,
+            str(dep_o / "surface_policy.py"),
+            "evaluate",
+            "--enforce-orch-parity",
+            "--repo",
+            REPO,
+            "--pr",
+            "12",
+            "--head-sha",
+            H1,
+            "--expected-base-ref",
+            "main",
+        ],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert r.returncode == 0, r.stderr
+    assert r.stdout.strip() == "HOLD_DEPLOY_SKEW", r.stdout
+
+
 def test_park_write_validation_preserve_and_rollback(tmp_path):
     sd = tmp_path / "state"
 
@@ -1010,18 +1087,28 @@ def test_park_write_validation_preserve_and_rollback(tmp_path):
     assert not (sd4 / "parkorigin-30").exists()
     assert (sd4 / "parked-30").is_dir()
 
-    # Rollback preserves pre-existing symlink (never unlinks "other" kind)
+    # Rollback preserves pre-existing symlink and O_NOFOLLOW never mutates symlink target bytes
     sd_sym = tmp_path / "state_sym"
     sd_sym.mkdir()
     target = tmp_path / "sym_target"
     target.write_text("keep\n", encoding="utf-8")
     (sd_sym / "parkreason-50").symlink_to(target)
-    (sd_sym / "parked-50").mkdir()
     with pytest.raises(OSError):
         sp.park_write(str(sd_sym), 50, H1, "new reason", origin="human")
     assert (sd_sym / "parkreason-50").is_symlink()
+    assert target.read_text(encoding="utf-8") == "keep\n"
     assert not (sd_sym / "parkorigin-50").exists()
-    assert (sd_sym / "parked-50").is_dir()
+    assert not (sd_sym / "parked-50").exists()
+
+    target2 = tmp_path / "sym_target2"
+    target2.write_text("keep2\n", encoding="utf-8")
+    (sd_sym / "parked-51").symlink_to(target2)
+    with pytest.raises(OSError):
+        sp.park_write(str(sd_sym), 51, H1, "new reason 2", origin="human")
+    assert (sd_sym / "parked-51").is_symlink()
+    assert target2.read_text(encoding="utf-8") == "keep2\n"
+    assert not (sd_sym / "parkreason-51").exists()
+    assert not (sd_sym / "parkorigin-51").exists()
 
     # Rollback on chmod 444 write-2 failure (non-root)
     if hasattr(os, "geteuid") and os.geteuid() != 0:

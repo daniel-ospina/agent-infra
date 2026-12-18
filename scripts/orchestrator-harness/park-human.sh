@@ -12,12 +12,12 @@
 # then read the machine park's own stamp (per-PR, outliving the park it described) and REBASED a head a
 # human had deliberately frozen: the one direction the marker was documented never to be wrong in.
 #
-# WHAT IT WRITES, AND IN WHAT ORDER
+# WHAT IT WRITES, AND IN WHAT ORDER (delegated atomically to surface_policy.py park-write, #4747)
 #   1. `state/parkreason-<PR>`  the reason (the operator's record; the exit-5 refusals print it verbatim)
-#   2. `state/parked-<PR>`      the head the park is keyed to
-#   3. `state/parkorigin-<PR>`  `<head> human` — LAST, so a partial write leaves no attribution at all
-#                               and the guard fails closed on the prose path instead of trusting a
-#                               half-written park.
+#   2. `state/parkorigin-<PR>`  `<head> human`
+#   3. `state/parked-<PR>`      the head the park is keyed to — LAST, under per-PR `fcntl.flock`, with
+#                               3-file snapshot rollback so a failed write leaves no partial park behind
+#                               and `O_NOFOLLOW` prevents mutating symlink targets.
 # The marker is `<head> <author>`, and a park written by hand with `printf` still lands on the guard's
 # migration path: unrecognised prose => *a human decision stands* (fail closed). The residual is a
 # hand-written reason at EXACTLY the head a machine park already stamped — use this tool, not `printf`.

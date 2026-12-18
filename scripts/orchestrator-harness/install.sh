@@ -767,7 +767,7 @@ python3 -c 'import ast,sys; ast.parse(open(sys.argv[1]).read())' "$HERE/merge-re
 # stderr discarded, and EVERY PR classifies `V=""` — no merge, no fixer, no reviewer — with no signal.
 # UNGUARDED, like their neighbours: a `[ -f ]` guard made a MISSING file pass a gate that exists to
 # catch a broken one.
-for _py in check-class.py nochk-resolve.py; do
+for _py in check-class.py nochk-resolve.py surface_policy.py; do
   command -v python3 >/dev/null 2>&1 \
     || die "python3 is not on PATH — the NOCHECKS arm ($_py) cannot run without it"
   python3 -c 'import ast,sys; ast.parse(open(sys.argv[1]).read())' "$HERE/$_py" 2>/dev/null \

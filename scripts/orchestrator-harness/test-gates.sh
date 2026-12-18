@@ -879,12 +879,15 @@ _au_hits=0; AUTHORITY_UNKNOWN=1
 sed -nE '/^    _pr_row="\$\(gh(_bounded)? pr view/,/AUTHORITY_UNKNOWN:-0.*] && /p' "$ORCH" > "$TMP/aublock.sh"
 if [ -s "$TMP/aublock.sh" ] && bash -n "$TMP/aublock.sh" 2>/dev/null; then
   mkdir -p "$TMP/auO/state"
-  _au_run() { # _au_run <flag> [<claim-verdict rc>] -> prints how many PRs passed the guard
+  _au_run() { # _au_run <flag> [<claim-verdict rc>] [<_SP_PY override>] -> prints how many PRs passed the guard
     _c=0
     _clv_rc="${2:-0}"
+    _sp_ovr_set=0
+    if [ $# -ge 3 ]; then _sp_ovr_set=1; _sp_ovr="$3"; fi
     _ghsave="$(declare -f gh 2>/dev/null)"
     for PR in 1111 2222; do
       AUTHORITY_UNKNOWN="$1"; OR=daniel-ospina/agent-infra; O="$TMP/auO"; LOG="$TMP/auO/guard.log"
+      if [ "$_sp_ovr_set" -eq 1 ]; then _SP_PY="$_sp_ovr"; else _SP_PY="$HERE/surface_policy.py"; fi
       mkdir -p "$O/state"; : > "$LOG"
       gh() { case "$1 $2" in "pr view") echo deadbeef ;; *) return 1 ;; esac; }
       # the shipped pre-classifier block reads HEAD_N through `gh_bounded` (agent-infra#2028)
@@ -918,6 +921,9 @@ if [ -s "$TMP/aublock.sh" ] && bash -n "$TMP/aublock.sh" 2>/dev/null; then
     || { echo "  ❌ a claim-held PR was acted on — two cells can take the same PR"; FAIL=$((FAIL+1)); }
   [ "$(_au_run 0 2)" = "0" ] && { echo "  ✅ a claim-UNREADABLE registry SKIPS the PR too (an absent answer is not freedom)"; PASS=$((PASS+1)); } \
     || { echo "  ❌ an unreadable registry let a PR through — the fail-open this change removes"; FAIL=$((FAIL+1)); }
+  [ "$(_au_run 0 0 '')" = "0" ] && grep -q 'SURFACE-POLICY-MISSING' "$TMP/auO/guard.log" \
+    && { echo "  ✅ a missing surface_policy.py SKIPS the PR fail-closed (#4811 P2)"; PASS=$((PASS+1)); } \
+    || { echo "  ❌ a missing surface_policy.py let a PR through (fail-open)"; FAIL=$((FAIL+1)); }
 else
   echo "  ❌ could not extract the shipped AUTHORITY_UNKNOWN block from orch-loop.sh"; FAIL=$((FAIL+1))
 fi
