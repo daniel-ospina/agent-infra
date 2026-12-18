@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/prd-daniel-ospina-tortoise-16741.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/15521-eval-canonical-routes-and-decision-link"
+    },
+    {
+      "kind": "sha",
+      "value": "58a4cae2499c5a24dc9d4b9dec5d2ea0e57f836c"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/prd-16741"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 619,
+  "ended_at": 1797571894,
+  "exit_code": 0,
+  "heartbeat_at": 1797571894,
+  "host": "pi-cell-1",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "pi-cell-1.kprfix-prd-daniel-ospina-tortoise-16741-1797571275-p143730-786a6eac",
+  "lease_until": 1797608494,
+  "pid": 143730,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797571275,
+  "state": "DONE",
+  "tag": "prd-daniel-ospina-tortoise-16741",
+  "worktree": "/home/cmux/tortoise/.worktrees/prd-16741"
+}
