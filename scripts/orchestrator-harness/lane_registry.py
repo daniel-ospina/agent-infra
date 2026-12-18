@@ -899,8 +899,15 @@ def _init_bare_marked(target: str, deadline: float) -> None:
 
 def _wipe_and_init_cache_locked(target: str, deadline: float) -> None:
     _require_remaining(deadline, ["init", "--bare", target])
-    if os.path.isdir(target) and not os.path.islink(target):
-        with os.scandir(target) as it:
+    probe = target.rstrip(os.sep) or target
+    try:
+        st = os.lstat(probe)
+    except FileNotFoundError:
+        st = None
+    if st is not None:
+        if not stat.S_ISDIR(st.st_mode):
+            raise _CacheFallback("cache target is not a directory")
+        with os.scandir(probe) as it:
             entries = list(it)
         for entry in entries:
             if entry.name == CACHE_MARKER and entry.is_file(follow_symlinks=False):
