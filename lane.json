@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/w2c-9710.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/9710-source-on-create-record-parity"
+    },
+    {
+      "kind": "sha",
+      "value": "faed6814c9a1a2d6e8165036383a352f8b942181"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/fx15583/.worktrees/w2c-9710"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 1465,
+  "ended_at": 1797630347,
+  "exit_code": 0,
+  "heartbeat_at": 1797630347,
+  "host": "pi-cell-3",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-3.kbg-w2c-9710-1797628882-p2391328-e4ab5197",
+  "lease_until": 1797666947,
+  "pid": 2391328,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797628882,
+  "state": "DONE",
+  "tag": "w2c-9710",
+  "worktree": "/home/cmux/fx15583/.worktrees/w2c-9710"
+}
