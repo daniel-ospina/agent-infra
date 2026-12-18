@@ -246,6 +246,7 @@ run_merge() { # run_merge [env assignments…] — drives the SHIPPED worker; lo
               fi ;;
             open)         printf 'open||%s\n' "$FAKE_HEAD" ;;
             emptyhead)    printf 'closed||\n' ;;
+            emptyheadmerged) printf 'closed|2026-10-18T00:00:00Z|\n' ;;
             trailingpipe) printf 'closed|2026-10-18T00:00:00Z|%s|\n' "$FAKE_HEAD" ;;
             multiline)    printf 'closed|2026-10-18T00:00:00Z|%s\ngarbage\n' "$FAKE_HEAD" ;;
             extrafield)   printf 'closed|2026-10-18T00:00:00Z|%s|extra\n' "$FAKE_HEAD" ;;
@@ -255,7 +256,7 @@ run_merge() { # run_merge [env assignments…] — drives the SHIPPED worker; lo
           return 0 ;;
         *"pr merge"*)
           printf 'merge\n' >> "$MRG/merge.log"
-          return 0 ;;
+          return "${PR_MERGE_RC:-0}" ;;
         *) return 0 ;;
       esac
     }
@@ -277,6 +278,7 @@ run_merge() { # run_merge [env assignments…] — drives the SHIPPED worker; lo
       MRG="$MRG" FAKE_HEAD="$HEAD" FAKE_REQ="${FAKE_REQ:-ai-review-gate}" \
       PRCHECKS_MODE="${PRCHECKS_MODE:-success}" RM_LOG="$MRG/rm.log" \
       PR_STATE_MODE="${PR_STATE_MODE:-}" \
+      PR_MERGE_RC="${PR_MERGE_RC:-0}" \
       REVIEW_GATE="${REVIEW_GATE:-ai-review-gate}" \
       $gate_env \
       "$@" \
@@ -1074,6 +1076,92 @@ for _fsm in open emptyhead trailingpipe multiline extrafield failvalid; do
     && ok "§19f fail-safe PR_STATE_MODE=$_fsm: runs all 3 polls -> rc=4, nothing merged" \
     || bad "§19f fail-safe PR_STATE_MODE=$_fsm: rc=$rc polls=$n"
 done
+
+# ── §20 #4752 external PR MERGED/CLOSED on gh pr merge failure after gate=SUCCESS ───────────────
+# a) External MERGE after gate=SUCCESS: gh pr merge fails -> logs MERGED, touches merged-7.done, exits 0
+mkmrg
+out="$(run_merge PRCHECKS_MODE=success PR_MERGE_RC=1 PR_STATE_MODE=merged)"; rc=$?
+log="$(mrglog)"
+[ "$rc" -eq 0 ] && [ -s "$MRG/merge.log" ] && q 'gate=SUCCESS (try 1)' <<<"$log" \
+  && q '^\[merge 7\] MERGED ' <<<"$log" && q 'already merged externally' <<<"$log" \
+  && nq 'merge command failed' <<<"$log" && [ -f "$MRG/o/state/merged-$PR.done" ] \
+  && ok "§20a step-4 PR_MERGED on merge failure: exits 0, records merged marker, skips merge-failed line" \
+  || bad "§20a step-4 PR_MERGED: rc=$rc log=$(tr '\n' ' ' <<<"$log")"
+
+# b) External CLOSE without merge after gate=SUCCESS: gh pr merge fails -> exits 4, no markers
+mkmrg
+out="$(run_merge PRCHECKS_MODE=success PR_MERGE_RC=1 PR_STATE_MODE=closed)"; rc=$?
+log="$(mrglog)"
+[ "$rc" -eq 4 ] && [ -s "$MRG/merge.log" ] && q 'gate=SUCCESS (try 1)' <<<"$log" \
+  && q 'ABORT: PR #7 closed without merge' <<<"$log" \
+  && nq '^\[merge 7\] MERGED ' <<<"$log" && nq 'merge command failed' <<<"$log" \
+  && [ ! -e "$MRG/o/state/merged-$PR.done" ] && [ ! -e "$MRG/o/state/parked-$PR" ] \
+  && ok "§20b step-4 PR_CLOSED on merge failure: exits 4, no merged marker, no park" \
+  || bad "§20b step-4 PR_CLOSED: rc=$rc log=$(tr '\n' ' ' <<<"$log")"
+
+# c) Still-OPEN PR where gh pr merge fails: preserves existing merge-command-failed fallthrough (exit 0)
+mkmrg
+out="$(run_merge PRCHECKS_MODE=success PR_MERGE_RC=1 PR_STATE_MODE=open)"; rc=$?
+log="$(mrglog)"
+[ "$rc" -eq 0 ] && [ -s "$MRG/merge.log" ] && q 'gate=SUCCESS (try 1)' <<<"$log" \
+  && qF 'merge command failed' <<<"$log" && nq '^\[merge 7\] MERGED ' <<<"$log" \
+  && nq 'ABORT: PR #7 closed without merge' <<<"$log" \
+  && [ ! -e "$MRG/o/state/merged-$PR.done" ] && [ ! -e "$MRG/o/state/parked-$PR" ] \
+  && ok "§20c step-4 open PR on merge failure: preserves merge-command-failed fallthrough (exit 0)" \
+  || bad "§20c step-4 open PR: rc=$rc log=$(tr '\n' ' ' <<<"$log")"
+
+# d) Fail-safe matrix: malformed/empty/failing REST reads fail closed to merge-command-failed
+for _fsm in emptyhead emptyheadmerged trailingpipe multiline extrafield failvalid ""; do
+  mkmrg
+  _fsm_lbl="${_fsm:-<empty>}"
+  out="$(run_merge PRCHECKS_MODE=success PR_MERGE_RC=1 PR_STATE_MODE="$_fsm")"; rc=$?
+  log="$(mrglog)"
+  [ "$rc" -eq 0 ] && [ -s "$MRG/merge.log" ] && q 'gate=SUCCESS (try 1)' <<<"$log" \
+    && qF 'merge command failed' <<<"$log" && nq '^\[merge 7\] MERGED ' <<<"$log" \
+    && nq 'ABORT: PR #7 closed without merge' <<<"$log" \
+    && [ ! -e "$MRG/o/state/merged-$PR.done" ] && [ ! -e "$MRG/o/state/parked-$PR" ] \
+    && ok "§20d step-4 fail-safe PR_STATE_MODE=$_fsm_lbl: fails closed -> merge command failed (rc=0)" \
+    || bad "§20d step-4 fail-safe PR_STATE_MODE=$_fsm_lbl: rc=$rc log=$(tr '\n' ' ' <<<"$log")"
+done
+
+# e) Non-vacuity control: reverting Step 4's else branch to pre-#4752 drops merged-7.done AND exits 0 on closed
+rm -rf "$TMP/mut-step4"
+mkdir -p "$TMP/mut-step4"
+_m_dir="$(cd "$(dirname "$MERGE")" && pwd)"
+for _ent in "$_m_dir"/*; do
+  [ -e "$_ent" ] || [ -L "$_ent" ] || continue
+  ln -sf "$_ent" "$TMP/mut-step4/"
+done
+rm -f "$TMP/mut-step4/merge-one.sh"
+MUT_STEP4="$TMP/mut-step4/merge-one.sh"
+python3 - "$MERGE" "$MUT_STEP4" <<'EOP'
+import sys
+src, dst = sys.argv[1], sys.argv[2]
+s = open(src).read()
+i = s.index("      # Parity with Step 3's #4749 terminal-state read:")
+j = s.index("    fi\n    ;;", i)
+repl = '      echo "[merge $PR] merge command failed" >> "$L.log"\n'
+open(dst, "w").write(s[:i] + repl + s[j:])
+EOP
+if [ -s "$MUT_STEP4" ] && ! diff -q "$MERGE" "$MUT_STEP4" >/dev/null 2>&1; then
+  mkmrg
+  out="$(MERGE="$MUT_STEP4" run_merge PRCHECKS_MODE=success PR_MERGE_RC=1 PR_STATE_MODE=merged)"; rc=$?
+  log="$(mrglog)"
+  [ "$rc" -eq 0 ] && [ -s "$MRG/merge.log" ] && qF 'merge command failed' <<<"$log" \
+    && nq '^\[merge 7\] MERGED ' <<<"$log" && [ ! -e "$MRG/o/state/merged-$PR.done" ] \
+    && ok "§20e mutant (merged): reverted Step 4 loses merged-7.done and logs merge command failed (§20a fails)" \
+    || bad "§20e mutant (merged): unexpected result rc=$rc log=$(tr '\n' ' ' <<<"$log")"
+
+  mkmrg
+  out="$(MERGE="$MUT_STEP4" run_merge PRCHECKS_MODE=success PR_MERGE_RC=1 PR_STATE_MODE=closed)"; rc=$?
+  log="$(mrglog)"
+  [ "$rc" -eq 0 ] && [ -s "$MRG/merge.log" ] && qF 'merge command failed' <<<"$log" \
+    && nq 'ABORT: PR #7 closed without merge' <<<"$log" && [ ! -e "$MRG/o/state/merged-$PR.done" ] \
+    && ok "§20e mutant (closed): reverted Step 4 exits 0 instead of 4 (§20b fails)" \
+    || bad "§20e mutant (closed): unexpected result rc=$rc log=$(tr '\n' ' ' <<<"$log")"
+else
+  bad "§20e step-4 non-vacuity mutation did not apply — inconclusive"
+fi
 
 printf '\n%s\n' "──────────────────────────────────────────────"
 if [ "$FAIL" -eq 0 ]; then
