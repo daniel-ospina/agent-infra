@@ -491,16 +491,33 @@ def _slug_from_remote(url: str) -> str:
     return slug if _SLUG_RE.fullmatch(slug) else ""
 
 
+def _is_dubious_ownership(text: str) -> bool:
+    return "dubious ownership" in (text or "").lower()
+
+
+def _format_git_err_for_origin(err: str, rc: int) -> str:
+    txt = (err or "").strip()
+    if _is_dubious_ownership(txt):
+        for line in txt.splitlines():
+            if _is_dubious_ownership(line):
+                return line.strip()[:120]
+    return txt[:120] or ("rc=%s" % rc)
+
+
 def _origin_slug(checkout: str) -> tuple[str, str]:
     """The `owner/name` a checkout PROVES it is, or ("", why it proves nothing)."""
     if not checkout:
         return "", "no checkout was named"
     if not os.path.isdir(checkout):
         return "", "%s is not a directory" % checkout
-    out, err, rc = sh_err(["git", "-C", checkout, "remote", "get-url", "origin"], timeout=30)
+    out, err, rc = sh_err(
+        ["git", "-C", checkout, "remote", "get-url", "origin"],
+        timeout=30,
+        env={**os.environ, "LC_ALL": "C"},
+    )
     if rc != 0:
         return "", "%s has no readable 'origin' remote (%s)" % (
-            checkout, (err or "").strip()[:120] or "rc=%s" % rc)
+            checkout, _format_git_err_for_origin(err, rc))
     slug = _slug_from_remote(out)
     if not slug:
         return "", "%s's 'origin' remote (%s) names no GitHub repository" % (
@@ -548,6 +565,12 @@ def _checkout_that_proves(slug: str, env: dict) -> tuple[str, str]:
         got, why = _origin_slug(cand)
         if got and got.lower() == slug.lower():
             return cand, ""
+        # Intentionally check dubious ownership only on explicit REPO, not ambient cwd,
+        # so `--repo owner/other` from a foreign-owned cwd still grades read-only.
+        if src == "REPO" and _is_dubious_ownership(why):
+            raise RepoUnresolved(
+                "REPO=%s failed git ownership verification: %s -- refusing silent checkout=NONE (#4733)"
+                % (cand, why))
         notes.append("%s=%s is %s" % (src, cand, "a checkout of %s" % got if got else why))
     return "", "; ".join(notes)
 
@@ -621,6 +644,10 @@ def resolve_repo(explicit: str | None = None, env: dict | None = None,
             got, why = _origin_slug(checkout_hint)
             if got and got.lower() == slug.lower():
                 return slug, checkout_hint, src + "+checkout", ""
+            if _is_dubious_ownership(why):
+                raise RepoUnresolved(
+                    "%s (%s) failed git ownership verification: %s -- refusing silent checkout=NONE (#4733)"
+                    % (src, checkout_hint, why))
             # ⛔ A PROVEN DISAGREEMENT IS REFUSED FOR THAT ENTRY -- adopting it would grade the other
             # repo (the whole defect), and ignoring it silently would hide a launcher
             # misconfiguration. An UNREADABLE checkout is not a proven disagreement: it is the same
@@ -654,6 +681,10 @@ def resolve_repo(explicit: str | None = None, env: dict | None = None,
             got, why = _origin_slug(repo_env)
             if got and got.lower() == slug.lower():
                 return slug, repo_env, "OR+REPO", ""
+            if _is_dubious_ownership(why):
+                raise RepoUnresolved(
+                    "REPO=%s (with OR=%s) failed git ownership verification: %s -- refusing silent checkout=NONE (#4733)"
+                    % (repo_env, slug, why))
             if got:
                 raise RepoUnresolved(
                     "the launcher named two different repos: OR=%s but REPO=%s is a checkout of "

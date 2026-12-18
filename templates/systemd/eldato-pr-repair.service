@@ -35,6 +35,8 @@ StartLimitBurst=3
 [Service]
 Type=simple
 User={{USER}}
+# Verified absolute checkout path (never %h); prevents fallback to / or dubious-ownership mismatches (#4733).
+WorkingDirectory={{REPO_PATH}}
 Environment=HOME={{CELL_HOME}}
 Environment=CELL_HOME={{CELL_HOME}}
 Environment=ENV_FILE={{ENV_FILE}}

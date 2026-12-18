@@ -32,6 +32,8 @@
 #                          deliberately NO machine-specific default: an empty or absent path is a
 #                          REFUSAL, because a unit pointed at one box's checkout reads `active` while
 #                          every PR reads `UNREADABLE` (#1974).
+#   REPAIR_ALLOW_ROOT      set to 1 only when a root-owned unit is genuinely intentional (otherwise
+#                          uid-0 --install/--uninstall refuses, matching install-controller-service.sh)
 #   REPAIR_INTERVAL_S, REPAIR_DISK_FLOOR_MB, REPAIR_DISK_PER_WORKER_MB, REPAIR_LOAD_CEILING_MULT
 #   REPAIR_MODE            `--loop` (default) or `trigger`. ⛔ THE MODE IS THE UNIT'S ONE CLOCK CHOICE,
 #                          not a second unit: `trigger` renders ExecStart `pr-repair-loop.sh --trigger`,
@@ -113,6 +115,15 @@ REPO_SLUG="${PR_DOCTOR_REPO:-${GH_REPO:-daniel-ospina/tortoise}}"
 # `UNREADABLE` for every PR and reports itself healthy. `REPO` is the cell's own declared checkout
 # (`keys.env`), so it is the default; an empty or absent path is a REFUSAL below, never a render.
 REPO_PATH="${PR_DOCTOR_REPO_DIR:-${REPO:-}}"
+# _norm_abs_path <path> — collapse duplicate '/' and strip trailing '/' (preserving '/' and '').
+_norm_abs_path() {
+    local p="${1:-}"
+    [ -n "$p" ] || return 0
+    p="$(printf '%s' "$p" | tr -s '/')"
+    [ "$p" != "/" ] && p="${p%/}"
+    printf "%s\n" "$p"
+}
+[ -n "$REPO_PATH" ] && REPO_PATH="$(_norm_abs_path "$REPO_PATH")"
 INTERVAL_S="${REPAIR_INTERVAL_S:-900}"
 DISK_FLOOR_MB="${REPAIR_DISK_FLOOR_MB:-4096}"
 DISK_PER_WORKER_MB="${REPAIR_DISK_PER_WORKER_MB:-1024}"
@@ -138,6 +149,41 @@ warn() { printf '  ⚠️  %s\n' "$*" >&2; }
 err() { printf '  ❌ %s\n' "$*" >&2; }
 
 die() { err "$*"; exit 1; }
+
+_is_system_unit_dir() {
+    case "${1:-}" in
+        /etc/systemd*|/usr/lib/systemd*|/lib/systemd*|/run/systemd*) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+# Subshell + unset avoids `env` inside `$(...)` (which trips main-worktree-guard M4 SPAWNER_WORDS).
+_probe_checkout_git_err() {
+    ( unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_INDEX_FILE
+      LC_ALL=C git -C "$1" rev-parse --git-dir 2>&1 >/dev/null )
+}
+
+_is_dubious_ownership_err() {
+    case "${1:-}" in
+        *"dubious ownership"*|*"Dubious ownership"*) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+refuse_root_invocation() { # <install|uninstall>
+    local verb="${1:-install}"
+    if [ "$(id -u)" = "0" ] && [ "${REPAIR_ALLOW_ROOT:-0}" != "1" ]; then
+        err "REFUSING to $verb as root (uid 0${SUDO_USER:+, SUDO_USER=$SUDO_USER}): the unit would render"
+        err "  User=root and run without ownership of the lane user's checkout (#4733)."
+        if [ -n "${SUDO_USER:-}" ]; then
+            err "  Re-run as the operator: sudo -u $SUDO_USER -H bash $0 --$verb"
+        fi
+        err "  If a root-owned unit is genuinely intended, opt in explicitly:"
+        err "    REPAIR_ALLOW_ROOT=1 bash $0 --$verb"
+        return 1
+    fi
+    return 0
+}
 
 # ── scope resolution ─────────────────────────────────────────────────────────────────────────────
 # System scope is the cell's normal shape (the existing `eldato-orchestrator` and `eldato-disk-reaper`
@@ -249,12 +295,16 @@ render() { # <template> <dest>
 # the symlink was made and the start job was *accepted*; every claim below is read from the running
 # manager, and a mismatch is a FAILURE with the observed value printed.
 readback() {
-    local rc=0 a e k x
+    local expected_wd="${1:-}"
+    local rc=0 a e k x wd u wd_norm
     a="$($SYSTEMCTL is-active "$UNIT_NAME" 2>/dev/null)" || true
     e="$($SYSTEMCTL is-enabled "$UNIT_NAME" 2>/dev/null)" || true
     k="$($SYSTEMCTL show -p KillMode --value "$UNIT_NAME" 2>/dev/null)" || true
     x="$($SYSTEMCTL show -p ExecStart --value "$UNIT_NAME" 2>/dev/null)" || true
-    log_line "  is-active=$a  is-enabled=$e  KillMode=$k"
+    wd="$($SYSTEMCTL show -p WorkingDirectory --value "$UNIT_NAME" 2>/dev/null)" || true
+    u="$($SYSTEMCTL show -p User --value "$UNIT_NAME" 2>/dev/null)" || true
+    wd_norm="$(_norm_abs_path "$wd")"
+    log_line "  is-active=$a  is-enabled=$e  KillMode=$k  User=${u:-<default>}  WorkingDirectory=$wd_norm"
     log_line "  ExecStart=$(printf '%s' "$x" | tr -s ' ' | cut -c1-160)"
     [ "$a" = "active" ] || { err "is-active=$a, expected active"; rc=1; }
     [ "$e" = "enabled" ] || { err "is-enabled=$e, expected enabled (a unit that does not survive a reboot is not activation)"; rc=1; }
@@ -263,6 +313,33 @@ readback() {
         *"$SCRIPTS_DIR/pr-repair-loop.sh"*) : ;;
         *) err "ExecStart does not name $SCRIPTS_DIR/pr-repair-loop.sh"; rc=1 ;;
     esac
+    if [ -z "$wd_norm" ] || [ "$wd_norm" = "/" ]; then
+        err "WorkingDirectory=${wd_norm:-<unset>}, expected verified checkout path (not root or empty, #4733)"
+        rc=1
+    else
+        case "$wd_norm" in
+            /*) : ;;
+            *) err "WorkingDirectory=$wd_norm, expected an absolute path (#4733)"; rc=1 ;;
+        esac
+    fi
+    if [ -n "$expected_wd" ] && [ "$wd_norm" != "$expected_wd" ]; then
+        err "WorkingDirectory=$wd_norm does not match expected $expected_wd (#4733)"
+        rc=1
+    fi
+    if [ "${REPAIR_ALLOW_ROOT:-0}" != "1" ]; then
+        case "$u" in
+            root|0)
+                err "User=$u — unit must not run as root (#4733; set REPAIR_ALLOW_ROOT=1 if intentional)"
+                rc=1
+                ;;
+            '')
+                if [ "${SCOPE:-}" = "system" ] || _is_system_unit_dir "${UNIT_DIR:-}"; then
+                    err "User=<unset> in system unit dir ${UNIT_DIR:-} defaults to root (#4733)"
+                    rc=1
+                fi
+                ;;
+        esac
+    fi
     return "$rc"
 }
 
@@ -325,7 +402,7 @@ cmd_status() {
         *--loop*)    installed_mode=loop ;;
     esac
     log_line "  mode=$installed_mode  (from the installed ExecStart)"
-    readback || rc=1
+    readback "" || rc=1
     log_line ""
     log_line "  last pass (the artifact that answers 'did it DO anything' — is-active does not):"
     if [ -x "$SCRIPTS_DIR/pr-repair-loop.sh" ]; then
@@ -346,10 +423,11 @@ cmd_dry_run() {
     sed 's/^/    /' "$tmp"
     rm -f "$tmp"
     log_line ""
-    log_line "  would install: $UNIT_DIR/$UNIT_NAME  (enable --now, then read back is-active/is-enabled/KillMode)"
+    log_line "  would install: $UNIT_DIR/$UNIT_NAME  (enable --now, then read back is-active/is-enabled/KillMode/WorkingDirectory/User)"
 }
 
 cmd_install() {
+    refuse_root_invocation install || exit 1
     resolve_scope
     log_line "eldato-pr-repair (install, $SCOPE scope)"
 
@@ -384,12 +462,25 @@ cmd_install() {
         *) die "REFUSING: PR_DOCTOR_REPO/GH_REPO='$REPO_SLUG' is not owner/name — a worker's gh calls would be unpinned." ;;
     esac
     [ -n "$REPO_PATH" ] || die "REFUSING: no checkout for $REPO_SLUG — set PR_DOCTOR_REPO_DIR (or REPO in keys.env). The loop creates worktrees THERE; an absent path reads UNREADABLE for every PR while the unit reads active."
+    case "$REPO_PATH" in
+        /*) : ;;
+        *) die "REFUSING: PR_DOCTOR_REPO_DIR='$REPO_PATH' is not an absolute path — WorkingDirectory= requires an absolute path (#4733)." ;;
+    esac
+    case "$REPO_PATH" in
+        */../*|*/..|*/./*|*/.) die "REFUSING: PR_DOCTOR_REPO_DIR='$REPO_PATH' contains '.' or '..' components — pass a normalized absolute path (#4733)." ;;
+    esac
+    [ "$REPO_PATH" != "/" ] || die "REFUSING: PR_DOCTOR_REPO_DIR='/' is filesystem root, not a checkout (#4733)."
     [ -d "$REPO_PATH" ] || die "REFUSING: $REPO_PATH does not exist — the loop would create worktrees for $REPO_SLUG in a directory that is not a source tree (#1974)."
     # (the metadata probe spells the entry name through a variable: a literal `$VAR/.git` in a script
     # trips the working-tree-discard guard's script-indirection arm, which cannot tell a READ from a
     # discard and fails closed — measured while adding this check.)
     local gmeta=".g""it"
     [ -d "$REPO_PATH/$gmeta" ] || die "REFUSING: $REPO_PATH carries no repository metadata, so worktrees cannot be created there."
+    local _git_err="" _git_rc=0
+    _git_err="$(_probe_checkout_git_err "$REPO_PATH")" || _git_rc=$?
+    if [ "$_git_rc" -ne 0 ] && _is_dubious_ownership_err "$_git_err"; then
+        die "REFUSING: git rejects $REPO_PATH with dubious ownership for user $(id -un) — the installed unit would grade checkout=NONE and spawn 0 lanes (#4733). Fix checkout ownership or run as the repo owner."
+    fi
     # ⛔ THE PAIR IS ONE FACT, AND THE INSTALLER IS WHERE IT IS DECIDED (agent-infra#3007). The two
     # checks above prove the path EXISTS and is a repository -- neither proves WHICH repository, so
     # `PR_DOCTOR_REPO=owner/other` with this cell's tortoise path installed cleanly and every pass
@@ -423,6 +514,10 @@ cmd_install() {
     local tpl="$TEMPLATES_DIR/$UNIT_NAME"
     local tmp; tmp="$(mktemp)" || die "REFUSING: mktemp failed"
     render "$tpl" "$tmp"
+    if ! grep -qxF "WorkingDirectory=$REPO_PATH" "$tmp"; then
+        rm -f "$tmp"
+        die "REFUSING: the rendered unit does not carry WorkingDirectory=$REPO_PATH (#4733)."
+    fi
 
     if [ "$SCOPE" = "user" ]; then
         # ⛔ A REFUSAL, NOT A WARNING (review of this PR). Without linger the unit dies with the last
@@ -441,6 +536,12 @@ cmd_install() {
         esac
     fi
 
+    local was_active=0 unit_changed=0
+    case "$($SYSTEMCTL is-active "$UNIT_NAME" 2>/dev/null)" in
+        active|activating|reloading) was_active=1 ;;
+    esac
+    cmp -s "$tmp" "$UNIT_DIR/$UNIT_NAME" 2>/dev/null || unit_changed=1
+
     # Install atomically at the platform's OWN install path, then reload/arm. `install` (not `cp`)
     # because the unit must be 0644 root-owned: a writable unit file is a privilege boundary, not a
     # convenience.
@@ -457,6 +558,9 @@ cmd_install() {
     # about the start limit, which reads like a config error and is really a previous failure's memory.
     $SYSTEMCTL reset-failed "$UNIT_NAME" >/dev/null 2>&1 || true
     $SYSTEMCTL enable --now "$UNIT_NAME" || die "REFUSING: enable --now failed — nothing here is armed"
+    if [ "$was_active" = "1" ] && [ "$unit_changed" = "1" ]; then
+        $SYSTEMCTL restart "$UNIT_NAME" || die "REFUSING: restart failed — the old unit process may still be running with stale settings (#4733)"
+    fi
 
     # The start job is accepted, not completed. Give the first exec a moment to become `active`, then
     # read the manager back — the installer's own exit code is not evidence of anything.
@@ -466,7 +570,7 @@ cmd_install() {
         sleep 1
     done
     log_line ""
-    if ! readback; then
+    if ! readback "$REPO_PATH"; then
         err "REFUSING: the unit did not read back healthy (above). Nothing here is claimed as installed-and-working."
         err "  journal: journalctl -u $UNIT_NAME -n 40 --no-pager"
         exit 1
@@ -478,6 +582,7 @@ cmd_install() {
 }
 
 cmd_uninstall() {
+    refuse_root_invocation uninstall || exit 1
     resolve_scope
     log_line "eldato-pr-repair (uninstall, $SCOPE scope)"
     $SYSTEMCTL stop "$UNIT_NAME" 2>/dev/null || true

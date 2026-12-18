@@ -10795,3 +10795,84 @@ def test_unreadable_bg_reservation_dir_refuses_the_pass(monkeypatch):
     import json as _j
     payload = _j.load(open(pr.STATUS))
     assert "unreadable-reservations" in payload["reason"], payload
+
+
+def test_origin_slug_passes_lc_all_c_and_preserves_dubious_ownership_past_120_chars(
+        monkeypatch, tmp_path):
+    """_origin_slug forces LC_ALL=C and keeps the dubious-ownership line even after long warnings."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    seen_envs = []
+
+    def fake_sh_err(argv, timeout=180, cwd=None, env=None, capture=True):
+        seen_envs.append(env)
+        long_warn = "warning: unable to access '/root/.config/git/config': Permission denied " + ("x" * 90)
+        return ("", long_warn + "\nfatal: detected dubious ownership in repository at '%s'\n" % repo, 128)
+
+    monkeypatch.setattr(pr, "sh_err", fake_sh_err)
+    got, why = pr._origin_slug(str(repo))
+    assert got == ""
+    assert "dubious ownership" in why.lower(), why
+    assert seen_envs and seen_envs[0].get("LC_ALL") == "C", seen_envs
+    assert seen_envs[0].get("PATH") == os.environ.get("PATH"), seen_envs
+
+
+def _dubious_sh_err(target_repo):
+    def _fn(argv, timeout=180, cwd=None, env=None, capture=True):
+        return ("", "fatal: detected dubious ownership in repository at '%s'\n" % target_repo, 128)
+    return _fn
+
+
+def test_resolve_repo_refuses_dubious_ownership_on_PR_DOCTOR_REPO_DIR(monkeypatch, tmp_path):
+    _neutral_cwd(monkeypatch, tmp_path)
+    _isolate_state(monkeypatch, tmp_path)
+    repo = _checkout(tmp_path, "co-dub", _REPO_A)
+    monkeypatch.setenv("PR_DOCTOR_REPO", _REPO_A)
+    monkeypatch.setenv("PR_DOCTOR_REPO_DIR", str(repo))
+    monkeypatch.setattr(pr, "sh_err", _dubious_sh_err(repo))
+    with pytest.raises(pr.RepoUnresolved) as ei:
+        pr.resolve_repo()
+    assert "dubious ownership" in str(ei.value).lower(), ei.value
+    monkeypatch.setattr(sys, "argv", ["pr-doctor.py"])
+    assert pr.main() == pr.EXIT_REFUSING
+
+
+def test_resolve_repo_refuses_dubious_ownership_on_explicit_repo_hint(monkeypatch, tmp_path):
+    _neutral_cwd(monkeypatch, tmp_path)
+    repo = _checkout(tmp_path, "co-dub-hint", _REPO_A)
+    monkeypatch.setattr(pr, "sh_err", _dubious_sh_err(repo))
+    with pytest.raises(pr.RepoUnresolved) as ei:
+        pr.resolve_repo(explicit=_REPO_A, env={}, checkout_hint=str(repo))
+    assert "dubious ownership" in str(ei.value).lower(), ei.value
+
+
+def test_resolve_repo_refuses_dubious_ownership_on_OR_plus_REPO(monkeypatch, tmp_path):
+    _neutral_cwd(monkeypatch, tmp_path)
+    repo = _checkout(tmp_path, "co-dub-or", _REPO_B)
+    monkeypatch.setenv("OR", _REPO_B)
+    monkeypatch.setenv("REPO", str(repo))
+    monkeypatch.setattr(pr, "sh_err", _dubious_sh_err(repo))
+    with pytest.raises(pr.RepoUnresolved) as ei:
+        pr.resolve_repo()
+    assert "dubious ownership" in str(ei.value).lower(), ei.value
+
+
+def test_checkout_that_proves_refuses_dubious_ownership_on_REPO_seam(monkeypatch, tmp_path):
+    _neutral_cwd(monkeypatch, tmp_path)
+    _isolate_state(monkeypatch, tmp_path)
+    repo = _checkout(tmp_path, "co-dub-seam", _REPO_A)
+    monkeypatch.setenv("PR_DOCTOR_REPO", _REPO_A)
+    monkeypatch.setenv("REPO", str(repo))
+    monkeypatch.setattr(pr, "sh_err", _dubious_sh_err(repo))
+    with pytest.raises(pr.RepoUnresolved) as ei:
+        pr.resolve_repo()
+    assert "dubious ownership" in str(ei.value).lower(), ei.value
+
+
+def test_dubious_ownership_on_ambient_cwd_keeps_explicit_repo_read_only(monkeypatch, tmp_path):
+    cwd_repo = _checkout(tmp_path, "co-foreign", _REPO_B)
+    monkeypatch.chdir(cwd_repo)
+    monkeypatch.setattr(pr, "sh_err", _dubious_sh_err(cwd_repo))
+    slug, checkout, source, why = pr.resolve_repo(explicit=_REPO_A, env={})
+    assert (slug, checkout, source) == (_REPO_A, "", "--repo"), (slug, checkout, source)
+    assert "dubious ownership" in why.lower(), why
