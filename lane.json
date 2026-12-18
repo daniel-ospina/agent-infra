@@ -1,0 +1,42 @@
+{
+  "_ref": "refs/lanes/pi-cell-4.kbg-p0-plan-13034-1797570190-p3484195-8ffb5907",
+  "_sha": "3eefd71d9a3331d639d8045826364565fca4376d",
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/p0-plan-13034.log"
+    },
+    {
+      "kind": "branch",
+      "value": "plan/p0-13034-20261218"
+    },
+    {
+      "kind": "sha",
+      "value": "e1c4440fee3ec8b63bd542005665ff0fcb7ee496"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/cl-15769-final/.worktrees/p0-plan-13034"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 3300,
+  "duration_s": 732,
+  "ended_at": 1797570922,
+  "exit_code": 0,
+  "heartbeat_at": 1797570922,
+  "host": "pi-cell-4",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-4.kbg-p0-plan-13034-1797570190-p3484195-8ffb5907",
+  "lease_until": 1797574222,
+  "pid": 3484195,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797570190,
+  "state": "DONE",
+  "tag": "p0-plan-13034",
+  "worktree": "/home/cmux/cl-15769-final/.worktrees/p0-plan-13034"
+}
