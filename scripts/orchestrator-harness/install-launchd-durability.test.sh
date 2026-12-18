@@ -1815,7 +1815,7 @@ if [ -n "${STAGE:-}" ] && [ -f "$STAGE/install.sh" ] && type -t ORUN >/dev/null 
   j8out="$(HARNESS_PIN_DIR="$T/" ORUN 2>&1)"; j8rc=$?
   # ⛔ THE MESSAGE IS THE ASSERTION AND rc IS CORROBORATION (review finding). `rc -ne 0` alone PASSES on any
   # refusal — and this installer has an earlier gate that can abort before the render stage at all
-  # (`merge-reminder.py does not parse` needs python3 >= 3.12; a 3.9 host reds §F/§G/§H and aborts here),
+  # (`merge-reminder.py does not parse` needs python3 >= 3.9; an older host aborts here),
   # so an rc-only arm reported PASS for a refusal that has nothing to do with `$HARNESS_PIN_DIR`: the exact
   # false-PASS shape this hunk exists to argue against. A host that cannot reach the render stage is
   # DECLARED as a skip, never counted as a pass.
@@ -1827,7 +1827,7 @@ if [ -n "${STAGE:-}" ] && [ -f "$STAGE/install.sh" ] && type -t ORUN >/dev/null 
   # gates (`bash -n` on the seeded entrypoint included), so the short form would attribute a different
   # abort to python3 3.12. The skip still stays loud either way — it can never be a pass.
   if grep -qF 'merge-reminder.py is missing or does not parse' <<<"$j8out"; then
-    skipd "§J8 — SKIPPED, NOT A PASS: the installer aborted at its python3 parse gate ($(command -v python3) — merge-reminder.py needs 3.12+) before reaching the render stage, so the pin-root refusal was NOT exercised here. Re-run with a 3.12+ python3 first on PATH (CI has one)."
+    skipd "§J8 — SKIPPED, NOT A PASS: the installer aborted at its python3 parse gate ($(command -v python3) — merge-reminder.py needs 3.9+) before reaching the render stage, so the pin-root refusal was NOT exercised here. Re-run with a 3.9+ python3 first on PATH."
   else
     assert_contains "$j8out" "INSIDE the harness pin root" "install.sh REFUSES a program INSIDE \$HARNESS_PIN_DIR — with the operator's path written as '$T/' (trailing slash; the guard used to be skipped silently)"
     assert_contains "$j8out" "Nothing was installed" "…and says nothing was installed"

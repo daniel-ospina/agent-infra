@@ -3463,6 +3463,138 @@ ck "§28 ...naming the mismatch and what it would have read" \
 ck "§28 NOTHING was dispatched on evidence from another repo" "$([ ! -e "$FX/rail-argv.txt" ] && echo 0 || echo 1)"
 git -C "$REPO_SRC" remote set-url origin "$TMP/origin.git"
 
+# ═══ §29 Python >= 3.9 compatibility, full PEP 701/grammar CI pin, & floor guard (#3265) ═══════
+_py_s29_check_py39_compat() {
+  "$PY3" -B - "$1" <<'PYMOD'
+import ast
+import io
+import pathlib
+import re
+import sys
+import tokenize
+
+path = pathlib.Path(sys.argv[1])
+src = path.read_text(encoding="utf-8")
+tree = ast.parse(src, filename=str(path), feature_version=(3, 8))
+
+if sys.version_info >= (3, 12):
+    for node in ast.walk(tree):
+        if isinstance(node, ast.FormattedValue):
+            seg = ast.get_source_segment(src, node.value) or ""
+            if "\\" in seg:
+                raise SystemExit(
+                    f"PEP 701 backslash in f-string expression at {path}:{node.lineno}: {seg!r}"
+                )
+
+    delim_re = re.compile("^[fFrRuUbB]*(" + chr(34) * 3 + "|" + chr(39) * 3 + "|" + chr(34) + "|" + chr(39) + ")")
+    stack = []  # [delim, is_triple, expr_depth]
+    for tok in tokenize.generate_tokens(io.StringIO(src).readline):
+        ttype, tstr = tok.type, tok.string
+        in_expr = bool(stack and stack[-1][2] > 0)
+        outer_non_triple = any((not f[1]) and f[2] > 0 for f in stack)
+
+        if ttype == tokenize.FSTRING_START:
+            m = delim_re.match(tstr)
+            if not m:
+                raise SystemExit(f"unrecognised FSTRING_START at {path}:{tok.start[0]}: {tstr!r}")
+            delim = m.group(1)
+            if in_expr and any(delim == d or (len(d) == 1 and delim[0] == d) for d, _, _ in stack):
+                raise SystemExit(
+                    f"PEP 701 reused quote delimiter {delim!r} in f-string at {path}:{tok.start[0]}"
+                )
+            stack.append([delim, len(delim) == 3, 0])
+        elif ttype == tokenize.FSTRING_END:
+            if stack:
+                stack.pop()
+        elif ttype == tokenize.OP and stack:
+            if tstr == "{":
+                stack[-1][2] += 1
+            elif tstr == "}" and stack[-1][2] > 0:
+                stack[-1][2] -= 1
+        elif ttype == tokenize.STRING and in_expr:
+            m = delim_re.match(tstr)
+            delim = m.group(1) if m else ""
+            if delim and any(delim == d or (len(d) == 1 and delim[0] == d) for d, _, _ in stack):
+                raise SystemExit(
+                    f"PEP 701 reused quote delimiter {delim!r} in f-string at {path}:{tok.start[0]}"
+                )
+            if outer_non_triple and "\n" in tstr:
+                raise SystemExit(
+                    f"PEP 701 multiline string inside single-quoted f-string at {path}:{tok.start[0]}"
+                )
+        elif ttype == tokenize.FSTRING_MIDDLE:
+            if outer_non_triple and "\n" in tstr:
+                raise SystemExit(
+                    f"PEP 701 multiline nested f-string inside single-quoted f-string at {path}:{tok.start[0]}"
+                )
+        elif ttype == tokenize.COMMENT and in_expr:
+            raise SystemExit(
+                f"PEP 701 comment inside f-string expression at {path}:{tok.start[0]}"
+            )
+        elif ttype in (tokenize.NL, tokenize.NEWLINE) and outer_non_triple:
+            raise SystemExit(
+                f"PEP 701 newline inside single-quoted f-string expression at {path}:{tok.start[0]}"
+            )
+PYMOD
+}
+
+_py_s29_floor_probe() {
+  "$PY3" -B - "$1" <<'PYMOD'
+import runpy
+import sys
+
+sys.version_info = (3, 8, 18, "final", 0)
+runpy.run_path(sys.argv[1], run_name="__main__")
+PYMOD
+}
+
+_py_s29_make_mutants() {
+  "$PY3" -B - "$1" "$2" "$3" <<'PYMOD'
+import pathlib
+import sys
+
+src = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8")
+assert src.count("{harness_note}") == 1, "missing {harness_note} anchor"
+bs_expr = "{'' if (not harness_main or harness_main == main_sha) else f' (the harness repo\\'s `origin/main` — what goal 2 compares a box against, NOT `{slug}`\\'s)'}"
+pathlib.Path(sys.argv[2]).write_text(src.replace("{harness_note}", bs_expr, 1), encoding="utf-8")
+
+q_needle = "{r['verdict']}"
+assert src.count(q_needle) == 1, "missing {r['verdict']} anchor"
+pathlib.Path(sys.argv[3]).write_text(src.replace(q_needle, '{r["verdict"]}', 1), encoding="utf-8")
+PYMOD
+}
+
+echo "-- §29 Python >= 3.9 syntax/PEP 701 CI pin & declared floor refusal (#3265)"
+_py_s29_check_py39_compat "$SUT" >"$TMP/s29a.out" 2>&1; rc29a=$?
+s29a_out="$(cat "$TMP/s29a.out")"
+ck "§29a merge-reminder.py satisfies Python 3.9 AST and PEP 701 restrictions (rc=$rc29a)" \
+   "$([ "$rc29a" -eq 0 ] && echo 0 || echo 1)"
+if [ -x /usr/bin/python3 ]; then
+  /usr/bin/python3 -c 'import py_compile, sys; py_compile.compile(sys.argv[1], cfile=sys.argv[2], doraise=True)' \
+    "$SUT" "$TMP/merge-reminder.cpython.pyc" >"$TMP/s29a-pyc.out" 2>&1; rc29p=$?
+  ck "§29a /usr/bin/python3 py_compile succeeds into \$TMP without polluting \$HERE (rc=$rc29p)" \
+     "$([ "$rc29p" -eq 0 ] && [ -s "$TMP/merge-reminder.cpython.pyc" ] && echo 0 || echo 1)"
+fi
+
+_py_s29_floor_probe "$SUT" >"$TMP/s29b.out" 2>"$TMP/s29b.err"; rc29b=$?
+s29b_err="$(cat "$TMP/s29b.err")"
+ck "§29b sub-floor interpreter exits 2 cleanly without traceback (rc=$rc29b)" \
+   "$([ "$rc29b" -eq 2 ] && [ ! -s "$TMP/s29b.out" ] && nq 'Traceback' "$s29b_err" && echo 0 || echo 1)"
+ck "§29b ...and names the required Python >= 3.9 floor and observed 3.8 version" \
+   "$(qF 'merge-reminder.py requires Python >= 3.9' "$s29b_err" && qF 'got 3.8' "$s29b_err" && echo 0 || echo 1)"
+
+_py_s29_make_mutants "$SUT" "$TMP/mut-bs.py" "$TMP/mut-quote.py" >"$TMP/s29c-mk.out" 2>&1; rc29mk=$?
+ck "§29c non-vacuity mutant fixture needles resolved cleanly (rc=$rc29mk)" \
+   "$([ "$rc29mk" -eq 0 ] && echo 0 || echo 1)"
+_py_s29_check_py39_compat "$TMP/mut-bs.py" >"$TMP/s29c-bs.out" 2>&1; rc29bs=$?
+s29c_bs="$(cat "$TMP/s29c-bs.out")"
+ck "§29c mutant restoring L2399 backslash-in-f-string FAILS compat check (rc=$rc29bs)" \
+   "$([ "$rc29bs" -ne 0 ] && (qF 'PEP 701' "$s29c_bs" || qF 'SyntaxError' "$s29c_bs") && echo 0 || echo 1)"
+_py_s29_check_py39_compat "$TMP/mut-quote.py" >"$TMP/s29c-q.out" 2>&1; rc29q=$?
+s29c_q="$(cat "$TMP/s29c-q.out")"
+ck "§29c mutant reusing quote delimiters in f-string FAILS compat check (rc=$rc29q)" \
+   "$([ "$rc29q" -ne 0 ] && (qF 'PEP 701' "$s29c_q" || qF 'SyntaxError' "$s29c_q") && echo 0 || echo 1)"
+
 echo
 echo "PASS=$PASS FAIL=$FAIL"
 [ "$FAIL" -eq 0 ] || exit 1

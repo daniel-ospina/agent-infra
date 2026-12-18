@@ -10,7 +10,7 @@
 # Exit: 0 = the cycle RAN (a reminder was written; whether it dispatched or not)
 #       3 = the cycle was SKIPPED — named, and never passed off as "nothing to do"
 #           (rate-limited, an unreadable read, a timer it could not install)
-#       2 = usage
+#       2 = usage (or Python < 3.9)
 #       1 = internal error
 #
 # ── WHAT THIS IS (and what it deliberately is not) ───────────────────────────────────────────────
@@ -128,17 +128,29 @@
 # `claim=UNREADABLE` and refuses (a GO on an unread claim store is how two landers happen).
 from __future__ import annotations
 
-import argparse
-import json
-import os
-import re
-import shutil
-import subprocess
 import sys
-import time
-import urllib.parse
-from datetime import datetime, timezone
-from pathlib import Path
+
+# Declare the Python floor before the remaining imports so a < 3.9 interpreter fails loudly once
+# with exit 2 instead of crashing inside newer syntax or library features (runner_autoscale.py).
+MIN_PYTHON = (3, 9)
+if sys.version_info < MIN_PYTHON:  # noqa: UP036 — intentional RUNTIME guard
+    print(
+        f"merge-reminder.py requires Python >= {MIN_PYTHON[0]}.{MIN_PYTHON[1]} "
+        f"(got {sys.version_info[0]}.{sys.version_info[1]}) — run it with python3 >= {MIN_PYTHON[0]}.{MIN_PYTHON[1]}",
+        file=sys.stderr,
+    )
+    raise SystemExit(2)
+
+import argparse  # noqa: E402
+import json  # noqa: E402
+import os  # noqa: E402
+import re  # noqa: E402
+import shutil  # noqa: E402
+import subprocess  # noqa: E402
+import time  # noqa: E402
+import urllib.parse  # noqa: E402
+from datetime import datetime, timezone  # noqa: E402
+from pathlib import Path  # noqa: E402
 
 REST_BUDGET = 9          # metered REST calls per run (rate_limit is exempt); see the header
 REST_RESERVE = 200       # below this core budget the run is SKIPPED, not rendered as "nothing to do"
@@ -2393,10 +2405,15 @@ def compose(md: Path, slug: str, main_sha: str, budget: Budget,
         "- **GOALS UNMEASURED** — this cycle did not reach the goal read (see the SKIPPED line).")
     do_block = chr(10).join(f"{i}. {a}" for i, a in enumerate(goal_actions or [], start=1)) or (
         "1. Both goals are UNMEASURED this cycle — repair the read before acting on the table below.")
+    harness_note = (
+        ""
+        if (not harness_main or harness_main == main_sha)
+        else f" (the harness repo's `origin/main` — what goal 2 compares a box against, NOT `{slug}`'s)"
+    )
     body = f"""# Merge reminder — {now_iso()}
 
 **Target:** `{slug}` · **origin/main:** `{main_sha[:12] or 'UNREADABLE'}` ·
-**harness main:** `{(harness_main or 'UNRESOLVED')[:12]}`{'' if (not harness_main or harness_main == main_sha) else f' (the harness repo\'s `origin/main` — what goal 2 compares a box against, NOT `{slug}`\'s)'} ·
+**harness main:** `{(harness_main or 'UNRESOLVED')[:12]}`{harness_note} ·
 **REST:** {budget.calls}/{REST_BUDGET} metered (+1 exempt `rate_limit`) ·
 **search:** {budget.search_calls}/{GOAL_SEARCH_BUDGET} (the goal readings; a SEPARATE quota) ·
 **core:** {(str(budget.core_remaining) + '/' + str(budget.core_limit)) if budget.core_limit else 'UNREADABLE (rate_limit was not reached)'}
