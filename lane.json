@@ -1,0 +1,21 @@
+{
+  "artifacts": [],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 620,
+  "exit_code": null,
+  "heartbeat_at": 1797624245,
+  "host": "pi-cell-1",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-1.kbg-bgok-1797624245-p2291994-7058808b",
+  "lease_until": 1797624865,
+  "pid": 2291994,
+  "reason": null,
+  "repo": "owner/repo",
+  "schema": 1,
+  "started_at": 1797624245,
+  "state": "RUNNING",
+  "tag": "bgok",
+  "worktree": "/tmp/tmp.Itul4mQP84/wt"
+}
