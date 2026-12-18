@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/p0-14910-c25-resume.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/14910-c25-containment-proposals-v2"
+    },
+    {
+      "kind": "sha",
+      "value": "157a913fd85636eb601f065b0811fb2e3e9c7726"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/fx15583/.worktrees/p0-14910-c25-resume"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 4200,
+  "duration_s": 576,
+  "ended_at": 1797632271,
+  "exit_code": 0,
+  "heartbeat_at": 1797632271,
+  "host": "pi-cell-3",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-3.kbg-p0-14910-c25-resume-1797631695-p2938491-4bb9086c",
+  "lease_until": 1797636471,
+  "pid": 2938491,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797631695,
+  "state": "DONE",
+  "tag": "p0-14910-c25-resume",
+  "worktree": "/home/cmux/fx15583/.worktrees/p0-14910-c25-resume"
+}
