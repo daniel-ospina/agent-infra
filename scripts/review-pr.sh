@@ -1491,6 +1491,8 @@ fi
 # turns. The bash watchdog mirrors merge-one.sh's run_agent because macOS ships
 # no `timeout`, and one hung review would otherwise hold this command forever.
 export PI_MCP_SERVERS=none   # headless reviewer needs no MCP servers (merge-one.sh's bound)
+# #4740: match merge-one.sh headless child disables so loop-enforcer/slack-bridge cannot inject followUp turns.
+export PI_SKIP_VERSION_CHECK=1 SKILL_ENFORCER_DISABLED=1 LOOP_ENFORCER_DISABLED=1 SLACK_BRIDGE_DISABLE=1 VISION_INTERCEPTOR_DISABLED=1
 # The spawn-point gate's ledger (spawn-gate.sh) records the caller's KIND/TAG; unset, a
 # refusal lands as `untagged` and the operator cannot tell which seam was refused
 # (P2, fresh review of PR #2288). merge-one.sh exports the same pair for its reviewer.
