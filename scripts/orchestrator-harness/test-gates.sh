@@ -2226,9 +2226,9 @@ PCEOF
     _sp_ck "#4756 swept LO_SCAN=0 UNKNOWN row + parked-42 stays fail-closed" \
       "POP=swept SEL_TOTAL=1 OWN_N=0 UPN_WORK=1 SEL_PARKED=0 SEL_UNOWNED=1 FLOOR=" \
       0 0 0 "$_sp_row_k" aaaa1111 0
-    _sp_ck "#4756 swept floored arm closes arithmetic with SEL_PARKED=0" \
-      "POP=swept SEL_TOTAL=3 OWN_N=0 UPN_WORK=3 SEL_PARKED=0 SEL_UNOWNED=1 FLOOR=yes" \
-      0 3 3 "$_sp_rows_mix" aaaa1111 0
+    _sp_ck "#4756 swept floor boundary: parked-42 must NOT falsely trigger floor when UPN==SEL_UNOWNED" \
+      "POP=swept SEL_TOTAL=2 OWN_N=1 UPN_WORK=1 SEL_PARKED=0 SEL_UNOWNED=1 FLOOR=" \
+      0 1 1 "$_sp_rows_mix" aaaa1111 0
     _sp_ck "#4756 open-rows preserves pre-computed SEL_PARKED=1" \
       "POP=open-rows SEL_TOTAL=1 OWN_N=0 UPN_WORK=0 SEL_PARKED=1 SEL_UNOWNED=1 FLOOR=" \
       1 1 1 "$_sp_row_u" __ABSENT__ 1

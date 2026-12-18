@@ -4822,9 +4822,9 @@ cascade_level() {
   # ⛔ STATED RESIDUAL, NOT A CLAIM OF ZERO FORK (review P2, fix round). After the head-keyed park
   # check in the loop below skips parked PRs (0 forks on unparked PRs via `-f`), the loop calls
   # `pr_owned` once per unparked listed PR, and `pr_owned` falls through to `claim_foreign_live`
-  # (a fork) on the widened predicate — so this walk pays a fork per unparked un-owned PR, and on a box with room it
-  # re-walks the ownership `unowned_scan` already measured this very cycle (its answer is already in
-  # `UPN_WORK`). The comment here used to claim "pure `case` matching … must not add one per PR per
+  # (a fork) on the widened predicate — so this walk pays a fork per unparked un-owned PR,
+  # and on a box with room it re-walks the ownership `unowned_scan` already measured this very
+  # cycle (its answer is already in `UPN_WORK`). The comment here used to claim "pure `case` matching … must not add one per PR per
   # cycle": true of the class-file join, FALSE of the walk around it, and a future reader must not
   # size the fork budget from it. Bounded (once per cycle, and only when the cascade runs at all,
   # i.e. `slots > 0`), which is why it is a residual and not a defect repaired here: memoising would
