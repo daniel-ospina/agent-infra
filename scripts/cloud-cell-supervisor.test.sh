@@ -2186,10 +2186,15 @@ prunesup --caches --exclude-root="$R/repo-wt"
                                  || bad "prune --exclude-root swept a root it was told to spare"
 [ -e "$R/repo/.pytest_cache" ] && bad "prune --exclude-root: a root the caller did NOT exclude was left unswept (an exclusion list must not narrow coverage)" \
                                || ok "prune --exclude-root: a root the caller did NOT name is still swept (exclusion, never inclusion)"
-case "$PR_OUT" in
-  *"NOT swept at $R/repo-wt"*) ok "prune --exclude-root: the skip is REPORTED by path, never silent" ;;
-  *) bad "prune --exclude-root: the excluded root was skipped without saying so — $PR_OUT" ;;
-esac
+R_WT_REAL="$(cd "$R/repo-wt" 2>/dev/null && pwd -P)"
+if [ -n "$R_WT_REAL" ]; then
+  case "$PR_OUT" in
+    *"NOT swept at $R_WT_REAL"*) ok "prune --exclude-root: the skip is REPORTED by path, never silent" ;;
+    *) bad "prune --exclude-root: the excluded root was skipped without saying so — $PR_OUT" ;;
+  esac
+else
+  bad "prune --exclude-root: could not resolve canonical path of $R/repo-wt"
+fi
 # A ROOT CAN BE THE MAIN CHECKOUT, and the cache loop reaches it through a SECOND call site (the
 # `sweep_root_caches "$r"` line). Excluding only the linked-worktree loop would leave that one armed.
 mkdir -p "$R/repo/node_modules"; printf 'x\n' > "$R/repo/node_modules/marker"
