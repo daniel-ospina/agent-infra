@@ -1,0 +1,42 @@
+{
+  "_ref": "refs/lanes/pi-cell-4.kprfix-fix-16726-review-r9-1797617752-p604659-1f5937bf",
+  "_sha": "f4e63129b6d4fddc4eba7d68f108b3b08d41e0e9",
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/fix-16726-review-r9.log"
+    },
+    {
+      "kind": "branch",
+      "value": "feat/16698-cache-rehydration"
+    },
+    {
+      "kind": "sha",
+      "value": "20df05e4de61989e216c8d7d1bd1a9b0d715cf12"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/cl-15769-final/.worktrees/feat-16698-cache-rehydrate"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 1800,
+  "duration_s": 339,
+  "ended_at": 1797618091,
+  "exit_code": 0,
+  "heartbeat_at": 1797618091,
+  "host": "pi-cell-4",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "pi-cell-4.kprfix-fix-16726-review-r9-1797617752-p604659-1f5937bf",
+  "lease_until": 1797619891,
+  "pid": 604659,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797617752,
+  "state": "DONE",
+  "tag": "fix-16726-review-r9",
+  "worktree": "/home/cmux/cl-15769-final/.worktrees/feat-16698-cache-rehydrate"
+}
