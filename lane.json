@@ -1,0 +1,42 @@
+{
+  "_ref": "refs/lanes/pi-cell-4.kbg-p0-impl-14691-1797573213-p2306772-54d2459b",
+  "_sha": "5e936ce023e50ab13947094702d527efe7c6d3e6",
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/p0-impl-14691.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/14691-t1-t2-t3-noise-validation"
+    },
+    {
+      "kind": "sha",
+      "value": "1b37a72637ad02265cdc3815a6956c545facfea8"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/cl-15769-final/.worktrees/p0-impl-14691"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 4200,
+  "duration_s": 2952,
+  "ended_at": 1797576165,
+  "exit_code": 0,
+  "heartbeat_at": 1797576165,
+  "host": "pi-cell-4",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-4.kbg-p0-impl-14691-1797573213-p2306772-54d2459b",
+  "lease_until": 1797580365,
+  "pid": 2306772,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797573213,
+  "state": "DONE",
+  "tag": "p0-impl-14691",
+  "worktree": "/home/cmux/cl-15769-final/.worktrees/p0-impl-14691"
+}
