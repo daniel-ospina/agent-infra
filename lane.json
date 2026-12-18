@@ -1,0 +1,42 @@
+{
+  "_ref": "refs/lanes/pi-cell-4.kbg-p0-impl-14691-w2a-1797623100-p3969157-60213b5c",
+  "_sha": "c648c26b33576e9f275e2bb8ef46f58427c3b135",
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/p0-impl-14691-w2a.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/14691-wave2-fold-and-admission"
+    },
+    {
+      "kind": "sha",
+      "value": "0a72a97dd257c8c6ddf57cb9bfc4b3538e0848af"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/cl-15769-final/.worktrees/p0-impl-14691-w2a"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 4200,
+  "duration_s": 1344,
+  "ended_at": 1797624444,
+  "exit_code": 0,
+  "heartbeat_at": 1797624444,
+  "host": "pi-cell-4",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-4.kbg-p0-impl-14691-w2a-1797623100-p3969157-60213b5c",
+  "lease_until": 1797628644,
+  "pid": 3969157,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797623100,
+  "state": "DONE",
+  "tag": "p0-impl-14691-w2a",
+  "worktree": "/home/cmux/cl-15769-final/.worktrees/p0-impl-14691-w2a"
+}
