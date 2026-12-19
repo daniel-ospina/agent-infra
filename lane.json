@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/16914-min-scores-floors.log"
+    },
+    {
+      "kind": "branch",
+      "value": "feat/16914-per-arm-min-scores"
+    },
+    {
+      "kind": "sha",
+      "value": "fe93508bdaeae8617c4d6ac2c4c06fc2996f5c8e"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise-legacy-20261105/.worktrees/16914-min-scores-floors"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 1904,
+  "ended_at": 1797699679,
+  "exit_code": 0,
+  "heartbeat_at": 1797699679,
+  "host": "pi-cell-2",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-2.kbg-16914-min-scores-floors-1797697775-p1434255-a3ef1e55",
+  "lease_until": 1797736279,
+  "pid": 1434255,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797697775,
+  "state": "DONE",
+  "tag": "16914-min-scores-floors",
+  "worktree": "/home/cmux/tortoise-legacy-20261105/.worktrees/16914-min-scores-floors"
+}
