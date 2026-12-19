@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/14186-coalescing-embedder-budget.log"
+    },
+    {
+      "kind": "branch",
+      "value": "feat/14186-coalescing-embedder-budget"
+    },
+    {
+      "kind": "sha",
+      "value": "47707d28b629906b941344af47f40f5aecd6312c"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/fx15583/.worktrees/14186-coalescing-embedder-budget"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 410,
+  "ended_at": 1797699976,
+  "exit_code": 0,
+  "heartbeat_at": 1797699976,
+  "host": "pi-cell-3",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-3.kbg-14186-coalescing-embedder-budget-1797699566-p808331-25bdf286",
+  "lease_until": 1797736576,
+  "pid": 808331,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797699566,
+  "state": "DONE",
+  "tag": "14186-coalescing-embedder-budget",
+  "worktree": "/home/cmux/fx15583/.worktrees/14186-coalescing-embedder-budget"
+}
