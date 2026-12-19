@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/prd-daniel-ospina-tortoise-16899.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/16893-capture-slot-stall-and-intake"
+    },
+    {
+      "kind": "sha",
+      "value": "8c034b1f4d09470aa0b6510786ef7708bdd95448"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/prd-16899"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 2859,
+  "ended_at": 1797700599,
+  "exit_code": 0,
+  "heartbeat_at": 1797700599,
+  "host": "pi-cell-1",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "pi-cell-1.kprfix-prd-daniel-ospina-tortoise-16899-1797697740-p1213868-ac9a3348",
+  "lease_until": 1797737199,
+  "pid": 1213868,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797697740,
+  "state": "DONE",
+  "tag": "prd-daniel-ospina-tortoise-16899",
+  "worktree": "/home/cmux/tortoise/.worktrees/prd-16899"
+}
