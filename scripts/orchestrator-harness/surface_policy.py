@@ -1210,28 +1210,22 @@ def resolve_writable_park_state_dir() -> Optional[str]:
     return None
 
 
-def _probe_harness_dir(d: Path) -> tuple[bool, bool]:
-    """Return (all_parity_files_present, permission_denied) using os.stat."""
+def _probe_harness_dir(d: Path) -> bool:
+    """Return True iff d is a directory carrying all ORCH_PARITY_FILES as regular files."""
     try:
         st = os.stat(d)
-    except PermissionError:
-        return (False, True)
-    except OSError as exc:
-        return (False, exc.errno in (errno.EACCES, errno.EPERM))
+    except OSError:
+        return False
     if not stat.S_ISDIR(st.st_mode):
-        return (False, False)
+        return False
     for fname in ORCH_PARITY_FILES:
         try:
             fst = os.stat(d / fname)
-        except PermissionError:
-            return (False, True)
-        except OSError as exc:
-            if exc.errno in (errno.EACCES, errno.EPERM):
-                return (False, True)
-            return (False, False)
+        except OSError:
+            return False
         if not stat.S_ISREG(fst.st_mode):
-            return (False, False)
-    return (True, False)
+            return False
+    return True
 
 
 def _read_harness_pin_dir(pin_file: Path) -> Optional[Path]:
@@ -1244,10 +1238,10 @@ def _read_harness_pin_dir(pin_file: Path) -> Optional[Path]:
     if not raw or not os.path.isabs(raw):
         return None
     base = Path(raw)
-    if _probe_harness_dir(base)[0]:
+    if _probe_harness_dir(base):
         return base
     nested = base / "scripts" / "orchestrator-harness"
-    if _probe_harness_dir(nested)[0]:
+    if _probe_harness_dir(nested):
         return nested
     return None
 
@@ -1256,53 +1250,67 @@ def _resolve_auto_parity_source_dir(
     self_dir: Path,
     orch_resolved: Path,
 ) -> tuple[Optional[Path], bool]:
-    """Resolve the authoritative harness dir and whether self surface_policy.py must match it."""
+    """Resolve the authoritative harness dir and whether self surface_policy.py must match it.
+
+    Precedence matches cell-dispatch-recv.sh / orch-pin-exec.sh / docs/ops/controller-service.md:
+    1. Complete self dir outside $O (repo checkout / worktree / pinned harness dir).
+    2. Authoritative pin record (HARNESS_PIN_FILE when non-empty, else $HOME/.harness-path if present).
+       A present-but-broken pin fails closed rather than falling back to a stale checkout.
+    3. AGENT_INFRA_PATH/scripts/orchestrator-harness ONLY when no pin record exists.
+    """
     try:
         self_resolved = self_dir.resolve()
     except OSError:
         return (None, True)
-    if self_resolved != orch_resolved and _probe_harness_dir(self_dir)[0]:
+    if self_resolved != orch_resolved and _probe_harness_dir(self_dir):
         return (self_dir, False)
 
-    if "HARNESS_PIN_FILE" in os.environ:
-        env_pin = os.environ["HARNESS_PIN_FILE"].strip()
-        if env_pin:
-            cand = _read_harness_pin_dir(Path(env_pin))
-            if cand is not None:
-                try:
-                    if cand.resolve() != orch_resolved:
-                        return (cand, True)
-                except OSError:
-                    return (None, True)
-            return (None, True)
-
-    ai_root = os.environ.get("AGENT_INFRA_PATH", "").strip()
-    ai_perm_denied = False
-    if ai_root:
-        if not os.path.isabs(ai_root):
-            return (None, True)
-        cand = Path(ai_root) / "scripts" / "orchestrator-harness"
-        ok, perm_denied = _probe_harness_dir(cand)
-        if ok:
-            try:
-                if cand.resolve() != orch_resolved:
-                    return (cand, True)
-            except OSError:
-                return (None, True)
-            return (None, True)
-        if perm_denied:
-            ai_perm_denied = True
-        else:
-            return (None, True)
-
-    if "HARNESS_PIN_FILE" not in os.environ and (not ai_root or ai_perm_denied):
-        cand = _read_harness_pin_dir(Path.home() / ".harness-path")
+    env_pin = os.environ.get("HARNESS_PIN_FILE", "").strip()
+    if env_pin:
+        cand = _read_harness_pin_dir(Path(env_pin))
         if cand is not None:
             try:
                 if cand.resolve() != orch_resolved:
                     return (cand, True)
             except OSError:
                 return (None, True)
+        return (None, True)
+
+    default_pin = Path.home() / ".harness-path"
+    pin_exists = False
+    try:
+        os.lstat(default_pin)
+        pin_exists = True
+    except FileNotFoundError:
+        pin_exists = False
+    except OSError as exc:
+        if exc.errno == errno.ENOTDIR:
+            pin_exists = False
+        else:
+            return (None, True)
+
+    if pin_exists:
+        cand = _read_harness_pin_dir(default_pin)
+        if cand is not None:
+            try:
+                if cand.resolve() != orch_resolved:
+                    return (cand, True)
+            except OSError:
+                return (None, True)
+        return (None, True)
+
+    ai_root = os.environ.get("AGENT_INFRA_PATH", "").strip()
+    if ai_root:
+        if not os.path.isabs(ai_root):
+            return (None, True)
+        cand = Path(ai_root) / "scripts" / "orchestrator-harness"
+        if _probe_harness_dir(cand):
+            try:
+                if cand.resolve() != orch_resolved:
+                    return (cand, True)
+            except OSError:
+                return (None, True)
+        return (None, True)
 
     return (None, True)
 
