@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/16919-choice-sets-eventid.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/16919-choice-sets-eventid"
+    },
+    {
+      "kind": "sha",
+      "value": "7f84f3a313027edebf4ac4dda9ae2bbe6dacade5"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise-legacy-20261105/.worktrees/16919-choice-sets-eventid"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 1071,
+  "ended_at": 1797698682,
+  "exit_code": 0,
+  "heartbeat_at": 1797698682,
+  "host": "pi-cell-2",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-2.kbg-16919-choice-sets-eventid-1797697611-p1392002-bf981f95",
+  "lease_until": 1797735282,
+  "pid": 1392002,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797697611,
+  "state": "DONE",
+  "tag": "16919-choice-sets-eventid",
+  "worktree": "/home/cmux/tortoise-legacy-20261105/.worktrees/16919-choice-sets-eventid"
+}
