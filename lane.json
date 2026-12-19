@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/prd-daniel-ospina-tortoise-16841.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/16791-claude-probe-fail-closed"
+    },
+    {
+      "kind": "sha",
+      "value": "75fe7208befcfdc3db547db59691db97ff324325"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/prd-16841"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 2740,
+  "ended_at": 1797644400,
+  "exit_code": 0,
+  "heartbeat_at": 1797644400,
+  "host": "pi-cell-2",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "pi-cell-2.kprfix-prd-daniel-ospina-tortoise-16841-1797641660-p234887-73fb7b1b",
+  "lease_until": 1797681000,
+  "pid": 234887,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797641660,
+  "state": "DONE",
+  "tag": "prd-daniel-ospina-tortoise-16841",
+  "worktree": "/home/cmux/tortoise/.worktrees/prd-16841"
+}
