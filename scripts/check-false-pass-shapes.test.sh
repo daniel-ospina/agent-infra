@@ -2583,10 +2583,13 @@ cat > "$D/scripts/j7a.sh" <<'EOS'
 cat <<EOF
 line1 \
 EOF
-`whoami`
+`echo EXECUTED_AFTER_FAKE_EOF`
 EOF
 EOS
 bash -n "$D/scripts/j7a.sh" || fail "J7a fixture is not bash -n clean"
+j7a_run="$(bash "$D/scripts/j7a.sh" 2>&1)"
+grep -q 'EXECUTED_AFTER_FAKE_EOF' <<<"$j7a_run" \
+  || fail "J7a empirical assumption failed: bash unexpectedly terminated heredoc after line1 \\"
 out="$(run_check "$D")"; rc=$?
 [ "$rc" -eq 1 ] && grep -q 'scripts/j7a.sh:5: unquoted-heredoc-backtick' <<<"$out" && grep -qE '0 partial scan\(s\)' <<<"$out"
 ck $? "J7a trailing backslash before EOF in an unquoted heredoc continues the body so the next line is still scanned"

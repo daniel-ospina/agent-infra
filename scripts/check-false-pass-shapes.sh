@@ -895,46 +895,6 @@ function split_stmts(line,   i, n, ch, prev, dq, sqm, par, start, cnt) {
     if (ch == "\\") { i += 2; continue }
     if (ch == "#" && (i == 1 || prev ~ /[ \t;]/)) { n = i - 1; break }
     if (ch == "\"") { dq = 1; i++; continue }
-    if (ch == "$" && i < n && substr(line, i + 1, 1) == "\"") { i++; continue }
-    if (ch == "$" && i < n && substr(line, i + 1, 1) == sq) {
-      HEREDOC_Q = 1; i += 2
-      while (i <= n && substr(line, i, 1) != sq) {
-        if (substr(line, i, 1) == "\\") {
-          if (i == n) return ""
-          nc = substr(line, i + 1, 1)
-          if (nc == sq || nc == "\"" || nc == "\\" || nc == "?") { name = name nc; i += 2; continue }
-          if (nc == "a") { name = name sprintf("%c", 7); i += 2; continue }
-          if (nc == "b") { name = name sprintf("%c", 8); i += 2; continue }
-          if (nc == "e" || nc == "E") { name = name sprintf("%c", 27); i += 2; continue }
-          if (nc == "f") { name = name sprintf("%c", 12); i += 2; continue }
-          if (nc == "n") { name = name "\n"; i += 2; continue }
-          if (nc == "r") { name = name "\r"; i += 2; continue }
-          if (nc == "t") { name = name "\t"; i += 2; continue }
-          if (nc == "v") { name = name sprintf("%c", 11); i += 2; continue }
-          if (nc ~ /^[0-7]$/) {
-            ov = 0; od = 0
-            while (od < 3 && i + 1 + od <= n && substr(line, i + 1 + od, 1) ~ /^[0-7]$/) {
-              ov = ov * 8 + (substr(line, i + 1 + od, 1) + 0); od++
-            }
-            name = name sprintf("%c", ov % 256); i += 1 + od; continue
-          }
-          if (nc == "x") {
-            hv = 0; hd = 0
-            while (hd < 2 && i + 2 + hd <= n) {
-              hx = index("0123456789abcdef", tolower(substr(line, i + 2 + hd, 1)))
-              if (hx == 0) break
-              hv = hv * 16 + (hx - 1); hd++
-            }
-            if (hd > 0) { name = name sprintf("%c", hv % 256); i += 2 + hd; continue }
-            name = name "\\x"; i += 2; continue
-          }
-          name = name "\\" nc; i += 2; continue
-        }
-        name = name substr(line, i, 1); i++
-      }
-      if (i > n) return ""
-      i++; continue
-    }
     if (ch == sq) { sqm = ((i > 1 && substr(line, i - 1, 1) == "$") ? 2 : 1); i++; continue }
     if (ch == "(") { par++; i++; continue }
     if (ch == ")") { if (par > 0) par--; i++; continue }
@@ -1292,7 +1252,10 @@ FNR == 1 { QN = 1; QK[1] = "top"; QD[1] = 0; QS[1] = 0; QP[1] = 0; QA[1] = 0; QH
     t = $0
     if (heredoc_dash) sub(/^\t+/, "", t)
     # ⛔ THE NEXT QUEUED HEREDOC TAKES OVER HERE (#2121 review round 4, P0), unless the previous
-    # unquoted body line ended with an odd backslash run (line continuation joins the terminator).
+    # unquoted body line ended with an odd backslash run. Empirically in GNU Bash (3.2 and 5.x),
+    # backslash-newline line continuation applies while reading an unquoted heredoc body, so
+    # `line1 \` followed by `EOF` joins into `line1 EOF` and does NOT terminate the heredoc
+    # (verified dynamically by J7a in check-false-pass-shapes.test.sh).
     if (!heredoc_cont && t == heredoc) { heredoc_pop(); next }
     # A QUOTED body is DATA (a fixture, a template, a test case) — skipped entirely.
     if (heredoc_quoted) next
