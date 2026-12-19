@@ -15,12 +15,13 @@
 # caught, a missing OBSERVATION is not. Nineteen open issues are instances of that one defect
 # wearing different clothes (#1743, #1663, #1843, #2036, #2041, #2059, #1917, #1926, #1797,
 # #1956, #1414, …), and review produced all nineteen — so the remedy is not more review, it is
-# a check. Three of the six banned shapes are LEXICALLY detectable; those three are here. The
+# a check. Four lexically detectable shapes are here (seven rule ids total,
+# including three non-baselineable scan/exemption rules). The
 # semantic remainder (aggregate laundering, silent truncation, idle-equals-dead) stays a
 # review responsibility and is OUT OF SCOPE, stated rather than implied.
 #
-# THE THREE SHAPES (each pinned by a positive AND a near-miss fixture in the suite)
-# --------------------------------------------------------------------------------
+# THE FOUR SHAPES (each pinned by a positive AND a near-miss fixture in the suite)
+# -------------------------------------------------------------------------------
 #   discarded-status          a DECLARATION builtin taking a command substitution:
 #                             `local x=$(cmd)`, and the declare/typeset/export/readonly forms.
 #                             What `$?` holds afterwards is the BUILTIN's status, so a FAILED
@@ -178,12 +179,19 @@
 # this repo actually writes must read as a guard, because a linter that reds correct code is deleted
 # from CI within a week — taking the class with it. The suite pins one fixture per spelling
 # (`"$x"`, `"${x}"`, `${x}`, `-gt`, `(( … ))`, `[ "$x" = 0 ]`).
-# A GREEN RUN MEANS "the three recognised idioms are absent from the SCANNED SET (see
+#   unquoted-heredoc-backtick an unescaped backtick inside an unquoted heredoc
+#                             body (`<<EOF`, `<<-EOF`, non-alnum delimiters).
+#                             Bash runs command substitution on unquoted heredoc
+#                             lines even when they begin with `#`, executing
+#                             prose tokens or truncating briefs at runtime while
+#                             `bash -n` stays green (#4838).
+# A GREEN RUN MEANS "the four recognised idioms are absent from the SCANNED SET (see
 # --list-targets) or baselined" — never "no false-PASS risk exists in this repo". The set is
-# `scripts/*.sh` and `scripts/orchestrator-harness/*.sh`; other subtrees are not covered. How much
-# of the set each glob contributes is pinned by the suite (`--list-targets` must still carry at
-# least one target from each glob), because a renamed subtree would otherwise shrink coverage
-# silently: the count is the only other signal and nothing compares it.
+# `scripts/*.sh`, `scripts/orchestrator-harness/*.sh`, `scripts/harness-{up,down,status}`,
+# `scripts/orchestrator-harness/gh-{rest,limit}/gh`, and `scripts/orchestrator-harness/retired/*.sh`;
+# other subtrees are not covered (#4857 tracks derived target discovery). Every entry in
+# `SCAN_GLOBS` is pinned by the suite (`--list-targets` must carry at least one target from each
+# entry), because a renamed subtree would otherwise shrink coverage silently.
 #
 # THE BASELINE IS A SET OF CLAIMS, KEYED BY (file, rule, COUNT) — never by line number
 # ----------------------------------------------------------------------------------
@@ -255,22 +263,24 @@ UPDATE_BASELINE=0
 
 # ── the scan set (ONE declaration; --list-targets prints exactly this) ──────────
 # `scripts/*.sh` is the repo's top-level gates and helpers; `scripts/orchestrator-harness/*.sh`
-# is the lane/rail machinery that prints most of the fleet's verdicts. Test suites are
+# is the lane/rail machinery that prints most of the fleet's verdicts, plus its extensionless and
+# subdir scripts (`harness-{up,down,status}`, `gh-{rest,limit}/gh`, `retired/*.sh`). Listed
+# explicitly (no quoted brace expressions) so `"$ROOT"/$p` expands every entry. Test suites are
 # INCLUDED on purpose — a false PASS inside a suite is how a broken gate ships green.
-SCAN_GLOBS=("scripts/*.sh" "scripts/orchestrator-harness/*.sh")
-RULES=("discarded-status" "empty-as-pass" "pre-existing-as-evidence" "marker-without-justification" "unterminated-heredoc" "unterminated-quote")
+SCAN_GLOBS=("scripts/*.sh" "scripts/orchestrator-harness/*.sh" "scripts/harness-up" "scripts/harness-down" "scripts/harness-status" "scripts/orchestrator-harness/gh-rest/gh" "scripts/orchestrator-harness/gh-limit/gh" "scripts/orchestrator-harness/retired/*.sh")
+RULES=("discarded-status" "empty-as-pass" "pre-existing-as-evidence" "unquoted-heredoc-backtick" "marker-without-justification" "unterminated-heredoc" "unterminated-quote")
 # ⛔ THE SPLIT LIVES BESIDE THE LIST, not in a second copy of it (#2121 review round 5, P2). These
-# two are NOT shapes a lane may accept: one is a scan that did not finish (UNKNOWN), the other is an
-# exemption nobody can read. Grandfathering either certifies an absence nobody observed, which is
-# the whole class this check exists to catch — so they are always FINDINGs, and --update-baseline
-# never writes a row for them.
+# three are NOT shapes a lane may accept: two mean a scan did not finish (UNKNOWN), and the third is
+# an exemption nobody can read. Grandfathering any of them certifies an absence nobody observed,
+# which is the whole class this check exists to catch — so they are always FINDINGs, and
+# --update-baseline never writes a row for them.
 NON_BASELINEABLE=("unterminated-heredoc" "unterminated-quote" "marker-without-justification")
 
 # Prints the header block (lines starting with `#`, from line 2) and exits 2 for a USAGE ERROR.
 # The range is COMPUTED, never a hardcoded line window: a window that outruns the header prints
 # implementation as help, and one that stops early hides part of the contract (both measured in
 # review round 1 against a hardcoded '2,112p').
-usage() { awk 'NR > 1 { if ($0 !~ /^#/) exit; sub(/^# ?/, ""); print }' "${BASH_SOURCE[0]}"; exit 2; }
+usage() { LC_ALL=C awk 'NR > 1 { if ($0 !~ /^#/) exit; sub(/^# ?/, ""); print }' "${BASH_SOURCE[0]}"; exit 2; }
 
 while [ "$#" -gt 0 ]; do
   case "$1" in
@@ -323,102 +333,110 @@ done
 # program is an expansion (`awk "$PROG" file`) is refused by the worktree discard guard
 # (#1228 class) because its effect cannot be read statically. An inline literal can.
 scan_file() {
-  awk '
-function heredoc_at(line, p,   i, n, ch, name, after) {
-  # A heredoc whose delimiter is QUOTED suppresses expansion, so its body is DATA (a fixture, a
-  # template, a test case) rather than statements bash runs. Returned WITHOUT the quotes.
-  # `sq` (set in BEGIN via sprintf) is the single-quote character, written that way because this
-  # whole program lives inside a shell single-quoted string.
+  LC_ALL=C awk '
+function heredoc_at(line, p,   i, n, ch, name, end_w, had_ws, after, nc) {
+  # A heredoc whose delimiter is QUOTED (anywhere in the delimiter word) suppresses expansion, so its
+  # body is DATA rather than statements bash runs. Returned WITHOUT the quotes.
+  # `sq` / `bt` (set in BEGIN via sprintf) are single-quote and backtick characters, written that way
+  # because this whole program lives inside a shell single-quoted string.
   #
   # ⛔ THE OPENER POSITION IS DECIDED BY THE WALK, NOT BY A SUBSTRING SEARCH (#2121 review round 3,
-  # P1). This function used to find the FIRST `<<` on the line with `index()`, with no idea whether
-  # it sat in a comment, a quoted string, an arithmetic expansion or a `[[ … ]]` test — so
-  #   note="write it with cat <<EOF"
-  # opened a PHANTOM heredoc that swallowed everything up to the next bare `EOF`, including a real
-  # function header; the body of that function was then scanned at top level, where `empty-as-pass` is
-  # structurally unreportable, and the run printed PASS with no note. And `x=$(( 1 << n ))` — a
-  # bit-shift — became an unterminated heredoc whose delimiter was `n`, a loud false red on a
-  # `bash -n`-clean file. `brace_delta` already models comments, quotes and the `$( )`/backtick
-  # context stack, so IT records the position of the first `<<` that is genuinely at command
-  # position (HD_POS) and this half only extracts the delimiter token from there.
-  #
-  # ⛔ A COMMENT IS NOT CODE. A trailing comment that mentions an opener (`cmd # cat <<EOF`) opens
-  # nothing either; the walk breaks at the comment before it can see the `<<`. The whole-line
-  # comment form is skipped a level up (`is_comment`).
+  # P1). `brace_delta` records the position of every `<<` genuinely at command position (`HD_POSA`),
+  # and this half parses the full shell delimiter word from there (#4838).
   i = p + 2; n = length(line)
   if (i <= n && substr(line, i, 1) == "-") i++
   while (i <= n && (substr(line, i, 1) == " " || substr(line, i, 1) == "\t")) i++
   if (i > n) return ""
-  # ⛔ AN UNQUOTED DELIMITER IS STILL A HEREDOC (#2121 review, P0/P1). This returned "" for every
-  # unquoted opener, which meant its body was never recognised as a body at all: the lines were walked
-  # as CODE, so a single quote, a double quote or a backtick inside prose or a template moved the quote
-  # carry and, with it, the brace depth — measured on scripts/orchestrator-harness/reviewer-preflight.sh:111, whose `cat <<BRIEF`
-  # markdown body (with apostrophes and escaped backticks) left its function open to EOF, attributing
-  # the rest of the file to a phantom scope. `HEREDOC_Q` records the quoting so the caller can tell
-  # DATA (quoted: skipped entirely) from a generated-script template (unquoted: the line rules still
-  # run, but the body is expanded like a double-quoted string, so the carry must NOT move).
-  ch = substr(line, i, 1)
-  if (ch == "\"" || ch == "\\" || ch == sq) { HEREDOC_Q = 1; i++ }
-  else HEREDOC_Q = 0
-  # ⛔ A DIGIT IS A BIT-SHIFT, NOT A DELIMITER (#2121 review). Now that an UNQUOTED opener is tracked,
-  # `$(( (RANDOM << 15) % 900000 ))` parsed `<< 15` as an opener whose delimiter was `15` and swallowed
-  # the rest of the file (measured: scripts/orchestrator-harness/test-claims.sh:225 became an
-  # unterminated-heredoc finding). No live heredoc in this tree uses a numeric delimiter.
-  if (substr(line, i, 1) ~ /[0-9]/) return ""
-  name = ""
+  HEREDOC_Q = 0; name = ""
   while (i <= n) {
     ch = substr(line, i, 1)
-    if (ch ~ /[A-Za-z0-9_]/) { name = name ch; i++ } else break
+    if (ch == " " || ch == "\t" || ch == ">" || ch == "<" || ch == "|" || ch == ";" || ch == "&" || ch == "(" || ch == ")") break
+    if (ch == "#" && name == "" && !HEREDOC_Q) break
+    if (ch == sq) {
+      HEREDOC_Q = 1; i++
+      while (i <= n && substr(line, i, 1) != sq) { name = name substr(line, i, 1); i++ }
+      if (i > n) return ""
+      i++; continue
+    }
+    if (ch == "\"") {
+      HEREDOC_Q = 1; i++
+      while (i <= n && substr(line, i, 1) != "\"") {
+        if (substr(line, i, 1) == "\\") {
+          if (i == n) return ""
+          nc = substr(line, i + 1, 1)
+          if (nc == "\"" || nc == "\\" || nc == "$" || nc == bt) { name = name nc; i += 2; continue }
+          name = name "\\"; i++; continue
+        }
+        name = name substr(line, i, 1); i++
+      }
+      if (i > n) return ""
+      i++; continue
+    }
+    if (ch == "\\") {
+      if (i == n) return ""
+      HEREDOC_Q = 1; name = name substr(line, i + 1, 1); i += 2; continue
+    }
+    name = name ch; i++
   }
   if (name == "") return ""
-  # The CLOSING quote belongs to the delimiter token, not to a following redirect — without this
-  # the after-test below rejects every quoted opener (the opener ends WITH its quote).
-  # ⛔ ONLY A QUOTED DELIMITER HAS A CLOSING QUOTE (#2121 review round 3, P1). This consumed a quote
-  # after an UNQUOTED delimiter too, so `note="… <<EOF"` — which the walk now rejects — and
-  # `cat <<EOF"` were read as openers whose delimiter ended at the quote.
-  if (HEREDOC_Q && i <= n) {
-    ch = substr(line, i, 1)
-    if (ch == "\"" || ch == "\\" || ch == sq) i++
-  }
+  # ⛔ A DIGIT IS A BIT-SHIFT, NOT A DELIMITER (#2121 review): `$(( (RANDOM << 15) % 900000 ))`.
+  if (!HEREDOC_Q && name ~ /^[0-9]+$/) return ""
+  end_w = i
   while (i <= n && (substr(line, i, 1) == " " || substr(line, i, 1) == "\t")) i++
+  had_ws = (i > end_w)
   after = (i > n) ? "" : substr(line, i, 1)
-  # ⛔ A TRAILING COMMENT AFTER THE OPENER DOES NOT CANCEL IT (#2121 review round 4, P3). The `after`
-  # test rejected anything but a redirect/separator, so `cat <<BRIEF   # sticky note` was NOT recorded:
-  # its body was then walked as CODE, and a single apostrophe in prose opened the quote carry — turning
-  # a CORRECT file into a loud partial FAIL that named the wrong opener line. `#` is end-of-line here, on
-  # the SAME word-boundary rule strip_comment uses (so `<<A#B`, where `#` is part of the delimiter
-  # word, is still rejected rather than silently read as delimiter `A`).
-  if (after == "#" && (i == 1 || substr(line, i - 1, 1) ~ /[ \t;]/)) return name
-  # ⛔ A SECOND OPENER ON THE SAME LINE IS A REDIRECT, NOT A REJECTION (#2121 review round 4, P0).
-  # `cat <<A <<B` was rejected outright, so NEITHER body was recorded and both were walked as code.
-  # `<` is as much an operand boundary as `>` is.
-  if (after != "" && after != ">" && after != "<" && after != "|" && after != ";" && after != ")" && after != "&") return ""
+  # After whitespace, any token (comment, `2>&1`, `arg`, `-`) is valid in bash (#4838).
+  if (after == "#" && had_ws) return name
+  if (!had_ws && after != "" && after != ">" && after != "<" && after != "|" && after != ";" && after != ")" && after != "&") return ""
   return name
 }
-function heredoc_push(dm, dash, q, ln) {
+function has_unescaped_backtick(s,   i, n, ch, esc) {
+  n = length(s); esc = 0
+  for (i = 1; i <= n; i++) {
+    ch = substr(s, i, 1)
+    if (esc) { esc = 0; continue }
+    if (ch == "\\") { esc = 1; continue }
+    if (ch == bt) return 1
+  }
+  return 0
+}
+function ends_odd_backslash(s,   i, k) {
+  i = length(s); k = 0
+  while (i >= 1 && substr(s, i, 1) == "\\") { k++; i-- }
+  return (k % 2 == 1)
+}
+function heredoc_push(dm, dash, q, ln, ex) {
   # ⛔ ONE LINE MAY OPEN MORE THAN ONE HEREDOC, AND THEIR BODIES ARRIVE IN ORDER (#2121 review
-  # round 4, P0). `cat <<A <<B` reads the body of A first and the body of B second, so a single `heredoc` slot
-  # made the second body unrecorded: it was walked as CODE, its prose moved the quote carry and the
-  # scan of the file desynchronised. The openers are therefore QUEUED in the order the walk met them,
-  # and the terminator of one promotes the next to the active slot.
+  # round 4, P0). Each opener carries its own `q` and `ex` (`# verified:` on/above the opener line,
+  # scoped strictly to `unquoted-heredoc-backtick`).
   if (heredoc == "" && HQN == 0) {
-    heredoc = dm; heredoc_dash = dash; heredoc_quoted = q; heredoc_line = ln
+    heredoc = dm; heredoc_dash = dash; heredoc_quoted = q; heredoc_line = ln; heredoc_exempt = ex; heredoc_cont = 0
     return
   }
-  HQN++; HQ_D[HQN] = dm; HQ_DASH[HQN] = dash; HQ_Q[HQN] = q; HQ_LINE[HQN] = ln
+  HQN++; HQ_D[HQN] = dm; HQ_DASH[HQN] = dash; HQ_Q[HQN] = q; HQ_LINE[HQN] = ln; HQ_EXEMPT[HQN] = ex
+}
+function push_heredocs(rawline, ln, ex,   hk, delim) {
+  if (HD_PUSHED || HD_N <= 0) return
+  HD_PUSHED = 1
+  for (hk = 1; hk <= HD_N; hk++) {
+    delim = heredoc_at(rawline, HD_POSA[hk])
+    if (delim == "") continue
+    heredoc_push(delim, (substr(rawline, HD_POSA[hk] + 2, 1) == "-"), HEREDOC_Q, ln, ex)
+  }
 }
 function heredoc_pop(   k) {
   # The active heredoc terminated: the next queued one (if any) takes its place. Its body starts on
   # the FOLLOWING line, which is exactly what the `next` in the caller does.
+  heredoc_cont = 0
   if (HQN > 0) {
-    heredoc = HQ_D[1]; heredoc_dash = HQ_DASH[1]; heredoc_quoted = HQ_Q[1]; heredoc_line = HQ_LINE[1]
+    heredoc = HQ_D[1]; heredoc_dash = HQ_DASH[1]; heredoc_quoted = HQ_Q[1]; heredoc_line = HQ_LINE[1]; heredoc_exempt = HQ_EXEMPT[1]
     for (k = 2; k <= HQN; k++) {
       HQ_D[k - 1] = HQ_D[k]; HQ_DASH[k - 1] = HQ_DASH[k]
-      HQ_Q[k - 1] = HQ_Q[k]; HQ_LINE[k - 1] = HQ_LINE[k]
+      HQ_Q[k - 1] = HQ_Q[k]; HQ_LINE[k - 1] = HQ_LINE[k]; HQ_EXEMPT[k - 1] = HQ_EXEMPT[k]
     }
-    delete HQ_D[HQN]; delete HQ_DASH[HQN]; delete HQ_Q[HQN]; delete HQ_LINE[HQN]
+    delete HQ_D[HQN]; delete HQ_DASH[HQN]; delete HQ_Q[HQN]; delete HQ_LINE[HQN]; delete HQ_EXEMPT[HQN]
     HQN--
-  } else { heredoc = ""; heredoc_dash = 0; heredoc_quoted = 0 }
+  } else { heredoc = ""; heredoc_dash = 0; heredoc_quoted = 0; heredoc_exempt = 0 }
 }
 function has_listing_cmd(left,   t) {
   # A LISTING COMMAND, at a command position — not the substring `ls` inside `labels`/`signals`
@@ -689,7 +707,7 @@ function brace_delta(line,   i, n, c, d, qk, has_sh) {
     # (QA[]). Neither can contain a brace, so their state never affects the brace count.
     if (has_sh && QD[QN] == 0 && QS[QN] == 0) {
       if (QH[QN] > 0) {
-        if (c == ")" && substr(line, i + 1, 1) == ")") { QH[QN]--; i += 2; continue }
+        if (QH[QN] == 1 && c == ")" && substr(line, i + 1, 1) == ")") { QH[QN] = 0; i += 2; continue }
         if (c == ")" && QH[QN] > 1) { QH[QN]--; i++; continue }
         if (c == "(") { QH[QN]++; i++; continue }
         i++; continue
@@ -1123,8 +1141,9 @@ BEGIN { prev_marker = 0; prev_marker_bad = 0; prev_marker_line = -1
         fn = ""; fn_line = 0; fn_loop = ""; fn_loop_line = 0; fn_counter = ""; fn_flagret = ""
         NESTED_N = 0
         depth = 0; end_fn = 0; BR_END = 0
-        heredoc = ""; heredoc_dash = 0; heredoc_line = 0; heredoc_quoted = 0; sq = sprintf("%c", 39)
-        HQN = 0; HD_N = 0; PDEPTH = 0; PARAM_D = 0
+        heredoc = ""; heredoc_dash = 0; heredoc_line = 0; heredoc_quoted = 0; heredoc_exempt = 0; heredoc_cont = 0
+        sq = sprintf("%c", 39); bt = sprintf("%c", 96)
+        HQN = 0; HD_N = 0; HD_PUSHED = 0; PDEPTH = 0; PARAM_D = 0
         QN = 1; QK[1] = "top"; QD[1] = 0; QS[1] = 0; QP[1] = 0; QA[1] = 0; QH[1] = 0; QR[1] = 0; QL[1] = 0; BR_HIDDEN = 0; in_hbody = 0
         split("", fcaptured); split("", farrcap); split("", flistcnt)
         split("", arrcap); split("", listcnt); split("", declared); PARTIAL_SCOPE = 0
@@ -1139,7 +1158,7 @@ BEGIN { prev_marker = 0; prev_marker_bad = 0; prev_marker_line = -1
 FNR == 1 { QN = 1; QK[1] = "top"; QD[1] = 0; QS[1] = 0; QP[1] = 0; QA[1] = 0; QH[1] = 0; QR[1] = 0; QL[1] = 0
            # the heredoc queue and the walked-`${…}` carry belong to the FILE as well: a previous
            # unterminated state must not leak into this one (each file is a fresh scan).
-           heredoc = ""; heredoc_dash = 0; heredoc_quoted = 0; HQN = 0; PDEPTH = 0; PARAM_D = 0
+           heredoc = ""; heredoc_dash = 0; heredoc_quoted = 0; heredoc_exempt = 0; heredoc_cont = 0; HQN = 0; PDEPTH = 0; PARAM_D = 0
            # the FILE-scope maps belong to the file, not to the function (see is_cap)
            split("", fcaptured); split("", farrcap); split("", flistcnt)
            split("", arrcap); split("", listcnt); split("", declared) }
@@ -1162,15 +1181,20 @@ FNR == 1 { QN = 1; QK[1] = "top"; QD[1] = 0; QS[1] = 0; QP[1] = 0; QA[1] = 0; QH
   sub(/\r$/, "", RAW)
   $0 = RAW
   if (heredoc != "") {
-    # `<<-` strips leading TABS from the terminator, so the comparison must too — otherwise a
-    # tab-indented terminator never matches and the heredoc swallows the rest of the file.
+    # `<<-` strips leading TABS only from the terminator (POSIX/bash never strip spaces).
     t = $0
-    if (heredoc_dash) sub(/^[ \t]+/, "", t)
-    # ⛔ THE NEXT QUEUED HEREDOC TAKES OVER HERE (#2121 review round 4, P0): `cat <<A <<B` reads the
-    # body of A and then the body of B, and both must be recognised as DATA.
-    if (t == heredoc) { heredoc_pop(); next }
+    if (heredoc_dash) sub(/^\t+/, "", t)
+    # ⛔ THE NEXT QUEUED HEREDOC TAKES OVER HERE (#2121 review round 4, P0), unless the previous
+    # unquoted body line ended with an odd backslash run (line continuation joins the terminator).
+    if (!heredoc_cont && t == heredoc) { heredoc_pop(); next }
     # A QUOTED body is DATA (a fixture, a template, a test case) — skipped entirely.
     if (heredoc_quoted) next
+    # Evaluate `unquoted-heredoc-backtick` directly on `RAW` (before `is_comment` / `strip_comment`)
+    # so `#`-prefixed lines and inline `#` comments cannot hide live backticks (#4838).
+    if (!heredoc_exempt && has_unescaped_backtick(RAW))
+      printf "%s\t%d\t%s\t%s\n", FILENAME, FNR, "unquoted-heredoc-backtick", \
+        "an unescaped backtick inside an unquoted heredoc executes command substitution at run time (even on `#` lines); escape literal backticks or quote the delimiter"
+    heredoc_cont = ends_odd_backslash(RAW)
     # AN UNQUOTED body is generated bash: the LINE rules still run on it (a shape may genuinely live
     # there), but bash expands it like a double-quoted string and never re-parses quoting or braces,
     # so the carry and the brace depth stay where the opener left them.
@@ -1185,7 +1209,20 @@ FNR == 1 { QN = 1; QK[1] = "top"; QD[1] = 0; QS[1] = 0; QP[1] = 0; QA[1] = 0; QH
   # comment, a quote, a `$( … )`, a `${…}`, an arithmetic expansion or a `[[ … ]]` test. It is
   # therefore only consulted while no heredoc is open, and the opener is recorded from the walk itself
   # (brace_delta) — see heredoc_at.
-  HD_N = 0
+  HD_N = 0; HD_PUSHED = 0
+  # Read `# verified:` on `RAW` BEFORE any header/closing-brace truncation so an opener like
+  # `f() { cat <<EOF; } # verified: reason` keeps its exemption (#4838). Rules 1-6 still honour
+  # per-line `# verified:` inside `in_hbody` (generated bash).
+  has_marker = 0; marker_bad = 0
+  if (match(RAW, /(^|[ \t])#[ \t]*verified:/) && !inside_quotes(RAW, RSTART + RLENGTH - 7)) {
+    has_marker = 1
+    reason = RAW; sub(/.*#[ \t]*verified:[ \t]*/, "", reason); sub(/[ \t]+$/, "", reason)
+    if (reason == "" || reason ~ /^([Tt][Oo][Dd][Oo]|\?|\.\.\.|x)$/) marker_bad = 1
+  }
+  exempt = ((has_marker && !marker_bad) || (prev_marker && !prev_marker_bad && prev_marker_line == FNR - 1))
+  if (has_marker && marker_bad)
+    printf "%s\t%d\t%s\t%s\n", FILENAME, FNR, "marker-without-justification", \
+      "`# verified:` carries no reason, so it does not exempt the code below and an exemption nobody can read is an exemption nobody reviewed"
   # ⛔ A COMMENT IS NOT CODE, and that is decided HERE — BEFORE the brace bookkeeping — so a comment
   # that merely QUOTES a brace (`# }`) can neither close a function nor open a block.
   # ⛔ BUT A `#` INSIDE AN OPEN QUOTE IS NOT A COMMENT (#2121 review round 4). The whole line used to be
@@ -1250,8 +1287,8 @@ FNR == 1 { QN = 1; QK[1] = "top"; QD[1] = 0; QS[1] = 0; QP[1] = 0; QA[1] = 0; QH
     # printed; and a brace-less header under a carry never reached TOPPEND at all. Counting the hidden
     # brace lets the closer close the body, and the `index(...) > 0` test sends a genuinely brace-less
     # header to the pending recovery where the comment already said it belonged.
-    else if (BR_HIDDEN) { depth = 1; next }
-    else { TOPPEND = 1; next }
+    else if (BR_HIDDEN) { push_heredocs(RAW, FNR, exempt); depth = 1; next }
+    else { push_heredocs(RAW, FNR, exempt); TOPPEND = 1; next }
   }
   # ⛔ ANY FUNCTION HEADER MET INSIDE AN OPEN BODY IS A NESTED HELPER, NOT A NEW FUNCTION (#2121
   # review round 5, P1). The round-4 fix guarded only the INDENTED spelling, so a helper written at
@@ -1296,8 +1333,8 @@ FNR == 1 { QN = 1; QK[1] = "top"; QD[1] = 0; QS[1] = 0; QP[1] = 0; QA[1] = 0; QH
     # because depth returned to 0 and no partial note is printed. BR_OPEN > 0 implies the raw first
     # brace is the counted one (the walk stops at a comment and skips ${…}).
     if (BR_OPEN > 0 && index($0, "{") > 0) { $0 = substr($0, index($0, "{") + 1); opened = 1 }
-    else if (BR_HIDDEN) { next }   # a carry hid the brace: the body stays attributed (round 11)
-    else { TOPPEND = 1; next }
+    else if (BR_HIDDEN) { push_heredocs(RAW, FNR, exempt); next }   # a carry hid the brace: the body stays attributed (round 11)
+    else { push_heredocs(RAW, FNR, exempt); TOPPEND = 1; next }
   }
   # ⛔ AND A TOP-LEVEL HEADER WHOSE COUNTED BRACE NEVER ARRIVES MUST NOT BECOME A PHANTOM FUNCTION
   # (#2121 review round 10, P1). Taking `next` with `fn` already set left the header open with no
@@ -1346,36 +1383,15 @@ FNR == 1 { QN = 1; QK[1] = "top"; QD[1] = 0; QS[1] = 0; QP[1] = 0; QA[1] = 0; QH
   # ⛔ THE OPENER LINE IS RECORDED, not inferred from FNR in the END block (#2121 review round 5,
   # P2): FNR there is the LAST line of the file, so the row a human was asked to justify pointed at the
   # bottom of the file instead of the heredoc that blinded the scan.
-  if (!is_comment && !in_hbody && HD_N > 0) {
-    for (hk = 1; hk <= HD_N; hk++) {
-      delim = heredoc_at(RAW, HD_POSA[hk])
-      if (delim == "") continue
-      heredoc_push(delim, (substr(RAW, HD_POSA[hk] + 2, 1) == "-"), HEREDOC_Q, FNR)
-    }
-  }
+  if (!is_comment && !in_hbody && HD_N > 0) push_heredocs(RAW, FNR, exempt)
   # ⛔ A COMMENT IS NOT CODE, for the RULES and the bookkeeping too. Bookkeeping over comment text
   # let a comment containing `wc -l` silently DISABLE empty-as-pass for a whole function, while a
   # comment quoting a loop reported the comment line itself as the finding (round 2). A comment
-  # can still carry the MARKER — that is where an exemption lives — so markers are read below.
+  # can still carry the MARKER — that is where an exemption lives — so markers are read above on RAW.
   line = $0
-  # ⛔ THE RULES READ THE CODE PART ONLY (#2121 review round 3, P2) — see strip_comment. The MARKER is
-  # read from `line`, because that is exactly where an exemption lives (in a comment). The walk is
+  # ⛔ THE RULES READ THE CODE PART ONLY (#2121 review round 3, P2) — see strip_comment. The walk is
   # skipped when the line carries no `#` at all, which is most code (one index() instead of a pass).
   code = (index(line, "#") > 0) ? strip_comment(line) : line
-  has_marker = 0; marker_bad = 0
-  # The marker must sit at a WORD BOUNDARY and OUTSIDE QUOTES: a printed string that mentions it
-  # must not manufacture an exemption (round 2).
-  if (match(line, /(^|[ \t])#[ \t]*verified:/) && !inside_quotes(line, RSTART + RLENGTH - 7)) {
-    has_marker = 1
-    reason = line; sub(/.*#[ \t]*verified:[ \t]*/, "", reason); sub(/[ \t]+$/, "", reason)
-    if (reason == "" || reason ~ /^([Tt][Oo][Dd][Oo]|\?|\.\.\.|x)$/) marker_bad = 1
-  }
-  # A valid marker exempts its OWN line and the NEXT one (the marker sits above the code).
-  # An INVALID marker exempts nothing — and is reported as its own finding.
-  exempt = ((has_marker && !marker_bad) || (prev_marker && !prev_marker_bad && prev_marker_line == FNR - 1))
-  if (has_marker && marker_bad)
-    printf "%s\t%d\t%s\t%s\n", FILENAME, FNR, "marker-without-justification", \
-      "`# verified:` carries no reason, so it does not exempt the code below and an exemption nobody can read is an exemption nobody reviewed"
 
   if (!exempt && !is_comment) {
     # `="?` — an OPTIONAL opening quote: `local x="$(cmd)"` masks the status exactly as the
@@ -1545,7 +1561,9 @@ FNR == 1 { QN = 1; QK[1] = "top"; QD[1] = 0; QS[1] = 0; QP[1] = 0; QA[1] = 0; QH
   # A function that ENDED on this line is flushed only AFTER the line rules have run on the
   # part of it that is still body (see the brace-depth block above).
   if (end_fn) flush_fn()
-  prev_marker = has_marker; prev_marker_bad = marker_bad; prev_marker_line = FNR
+  # Do not let an opener line `# verified:` bleed into body line 1 for rules 1-6 (it already set `heredoc_exempt`).
+  if (!HD_PUSHED) { prev_marker = has_marker; prev_marker_bad = marker_bad; prev_marker_line = FNR }
+  else { prev_marker = 0; prev_marker_bad = 0; prev_marker_line = -1 }
 }
 END {
       # ⛔ AN OPEN QUOTE CARRY AT END OF FILE IS PROOF THAT THE WALK DESYNCHRONISED (#2121 review
@@ -1576,7 +1594,7 @@ END {
       # tail reported NOTHING while the run printed PASS. So for THIS scope the counter gate is dropped
       # (the attribution of the count is exactly what the drift destroyed) and the finding is reported
       # with the drift named. The flag/verdict gates stay: they are the only evidence the shape exists.
-      if (depth > 0 || fn != "") {
+      if (depth > 0 || (fn != "" && !TOPPEND)) {
         PARTIAL_SCOPE = 1
         printf "note: %s: a block opened at line %d did not close by end of file — the scan of this file is PARTIAL (the trailing part is attributed to that block), reported as a note because the brace count is a heuristic and not a parser\n", FILENAME, (fn_line > 0 ? fn_line : FNR) > "/dev/stderr"
       }
@@ -1671,7 +1689,7 @@ fi
 # rather than a regex substitution: a checkout path legitimately contains `.`, `+` and `[`, and
 # a regex would rewrite the wrong span of a path that merely LOOKS like the root.
 if [ -s "$FINDINGS" ]; then
-  awk -F'\t' -v OFS='\t' -v root="$ROOT/" '
+  LC_ALL=C awk -F'\t' -v OFS='\t' -v root="$ROOT/" '
     { if (index($1, root) == 1) $1 = substr($1, length(root) + 1); print }
   ' "$FINDINGS" > "$FINDINGS.rel" && mv -f "$FINDINGS.rel" "$FINDINGS"
 fi
@@ -1700,7 +1718,7 @@ if [ "$UPDATE_BASELINE" -eq 1 ]; then
     # remedy for a red run is `--update-baseline`, so a generator that writes EVERY rule turns one
     # truncated file (`unterminated-heredoc`) into a permanently blind file under a green check. They
     # stay findings; the one home for the list is $NON_BASELINEABLE, passed through here.
-    awk -F'\t' -v nonbase="${NON_BASELINEABLE[*]}" '
+    LC_ALL=C awk -F'\t' -v nonbase="${NON_BASELINEABLE[*]}" '
       BEGIN { nbn = split(nonbase, nbt, " "); for (nbi = 1; nbi <= nbn; nbi++) nonb[nbt[nbi]] = 1 }
       NR == FNR { if ($0 ~ /^#/ || NF < 3) next; note[$1 SUBSEP $2] = ($4 == "" ? "" : $4); next }
       { if ($3 in nonb) next; c[$1 SUBSEP $3]++ }
@@ -1744,7 +1762,7 @@ fi
 # different fact and is refused (see base_for_join): "I could not read which findings you exempt"
 # is not "you exempt none".
 base_for_join || exit 1
-awk -F'\t' -v nonbase="${NON_BASELINEABLE[*]}" '
+LC_ALL=C awk -F'\t' -v nonbase="${NON_BASELINEABLE[*]}" '
   BEGIN { nbn = split(nonbase, nbt, " "); for (nbi = 1; nbi <= nbn; nbi++) nonb[nbt[nbi]] = 1 }
   NR == FNR {
     if ($0 ~ /^#/ || NF < 3) next
@@ -1825,7 +1843,7 @@ partials=0
 if [ -s "$TMPDIR_RUN/scan-notes" ]; then
   # The count is read ONCE, by one reader, with its status checked: `sort -u … | grep -c . || true` reports
   # `0 partial scan(s)` when the pipeline itself fails — the count-reads-zero shape, inside the counter.
-  if ! partials="$(sort -u "$TMPDIR_RUN/scan-notes" | awk 'NF { n++ } END { print n + 0 }')"; then
+  if ! partials="$(sort -u "$TMPDIR_RUN/scan-notes" | LC_ALL=C awk 'NF { n++ } END { print n + 0 }')"; then
     echo "FAIL: the partial-scan notes could not be READ — an unreadable count of unscanned regions is not zero of them" >&2
     exit 1
   fi
@@ -1845,5 +1863,5 @@ if [ "$findings" -gt 0 ] || [ "$unjustified" -gt 0 ] || [ "$malformed" -gt 0 ] |
   echo "FAIL: no verdict without an observation (#2096). Fix the shape, or exempt one line with '# verified: <why it is not the shape>'."
   exit 1
 fi
-echo "PASS: no finding in the SCANNED SET ($scanned file(s); see --list-targets) — the three shapes are absent there, or baselined against an open tracking issue."
+echo "PASS: no finding in the SCANNED SET ($scanned file(s); see --list-targets) — the four shapes are absent there, or baselined against an open tracking issue."
 exit 0

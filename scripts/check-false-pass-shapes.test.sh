@@ -1329,11 +1329,12 @@ ck $? "E2 a nonexistent --root is a usage error, never a clean PASS"
 # can never be grandfathered must also be a published rule id (a rule the join refuses that
 # --list-rules does not name is unusable to a consumer).
 out="$(bash "$CHECK" --list-rules 2>&1)"
-# THREE SHAPES plus three kinds that FAIL the run and must therefore be enumerable: the ids are
+# FOUR SHAPES plus three kinds that FAIL the run and must therefore be enumerable: the ids are
 # reported by the scanner, so a consumer that classifies findings by rule id cannot represent a kind
-# this list omits. Of the six, the last three can never be grandfathered (E3b).
-[ "$(printf '%s\n' "$out" | wc -l | tr -d ' ')" = "6" ] && grep -q '^discarded-status$' <<<"$out" \
+# this list omits. Of the seven, the last three can never be grandfathered (E3b).
+[ "$(printf '%s\n' "$out" | wc -l | tr -d ' ')" = "7" ] && grep -q '^discarded-status$' <<<"$out" \
   && grep -q '^empty-as-pass$' <<<"$out" && grep -q '^pre-existing-as-evidence$' <<<"$out" \
+  && grep -q '^unquoted-heredoc-backtick$' <<<"$out" \
   && grep -q '^marker-without-justification$' <<<"$out" && grep -q '^unterminated-heredoc$' <<<"$out" \
   && grep -q '^unterminated-quote$' <<<"$out"
 ck $? "E3 --list-rules publishes every rule id the scanner can emit (the doc reads THIS)"
@@ -1608,12 +1609,20 @@ out="$(run_check "$D")"; rc=$?
 [ "$rc" -ne 0 ] && grep -q 'discarded-status' <<<"$out"
 ck $? "G6 a ONE-LINE body under the 'function name' spelling reaches the LINE rules (an empty-as-pass verdict cannot be recorded on a one-line body — declared in the header)"
 
-# Every declared glob must still contribute targets: a renamed/moved subtree silently shrinks the
-# scan set, and the only other signal is a count nobody compares.
+# Every declared SCAN_GLOBS entry must still contribute targets: a renamed/moved subtree silently
+# shrinks the scan set, and the only other signal is a count nobody compares.
 targets="$(bash "$CHECK" --list-targets 2>/dev/null)"
 n="$(printf '%s\n' "$targets" | grep -c .)"
-[ "$n" -ge 100 ] && grep -q '^scripts/orchestrator-harness/' <<<"$targets" && grep -q '^scripts/[a-z]' <<<"$targets"
-ck $? "G7 both SCAN_GLOBS still contribute targets, and the scan set has not silently shrunk ($n files)"
+[ "$n" -ge 100 ] \
+  && grep -qE '^scripts/[^/]+\.sh$' <<<"$targets" \
+  && grep -qE '^scripts/orchestrator-harness/[^/]+\.sh$' <<<"$targets" \
+  && grep -qxF 'scripts/harness-up' <<<"$targets" \
+  && grep -qxF 'scripts/harness-down' <<<"$targets" \
+  && grep -qxF 'scripts/harness-status' <<<"$targets" \
+  && grep -qxF 'scripts/orchestrator-harness/gh-rest/gh' <<<"$targets" \
+  && grep -qxF 'scripts/orchestrator-harness/gh-limit/gh' <<<"$targets" \
+  && grep -qE '^scripts/orchestrator-harness/retired/[^/]+\.sh$' <<<"$targets"
+ck $? "G7 every SCAN_GLOBS entry still contributes targets, and the scan set has not silently shrunk ($n files)"
 
 # ⛔ ROUND 5, P1 (fail-open): the `|| return` arm only required the two SUBSTRINGS `$(` and `|| return`,
 # with no requirement that the substitution was ASSIGNED to anything — so an ordinary precondition that
@@ -2432,6 +2441,458 @@ bash -n "$D/scripts/i12.sh" || fail "I12 fixture is not bash -n clean (the fixtu
 out="$(run_check "$D")"; rc=$?
 [ "$rc" -eq 1 ] && grep -q 'empty-as-pass' <<<"$out" && grep -qE '0 partial scan\(s\)' <<<"$out"
 ck $? "I12 a \"\${…}\" that spans physical lines keeps its nesting: its closers are not block braces"
+
+# ── J. unquoted-heredoc-backtick (#4838) ────────────────────────────────────
+hdr "J. unquoted-heredoc-backtick: delimiters, line continuation, comments, exemptions, parity, and mutants (#4838)"
+
+# J1: basic positive + `#` heading + inline `#` (all three lines must fire).
+D="$(fixture j1)"
+cat > "$D/scripts/j1.sh" <<'EOS'
+#!/bin/bash
+cat <<EOF
+# Run `whoami`
+text # comment `id`
+`date`
+EOF
+EOS
+bash -n "$D/scripts/j1.sh" || fail "J1 fixture is not bash -n clean"
+out="$(run_check "$D")"; rc=$?
+[ "$rc" -eq 1 ] \
+  && grep -q 'scripts/j1.sh:3: unquoted-heredoc-backtick' <<<"$out" \
+  && grep -q 'scripts/j1.sh:4: unquoted-heredoc-backtick' <<<"$out" \
+  && grep -q 'scripts/j1.sh:5: unquoted-heredoc-backtick' <<<"$out" \
+  && grep -qE '0 partial scan\(s\)' <<<"$out"
+ck $? "J1 unquoted heredoc flags bare backticks on plain, '#'-prefixed, and inline-'#' lines"
+
+# J2: single unpaired backtick (no bash -n: an unpaired backtick in an unquoted heredoc is a bash syntax error).
+D="$(fixture j2)"
+cat > "$D/scripts/j2.sh" <<'EOS'
+#!/bin/bash
+cat <<EOF
+lone backtick ` here
+EOF
+EOS
+out="$(run_check "$D")"; rc=$?
+[ "$rc" -eq 1 ] && grep -q 'scripts/j2.sh:3: unquoted-heredoc-backtick' <<<"$out"
+ck $? "J2 a single unpaired backtick inside an unquoted heredoc is flagged"
+
+# J3: backslash parity (odd escapes are safe; even escapes are live).
+D="$(fixture j3a)"
+cat > "$D/scripts/j3a.sh" <<'EOS'
+#!/bin/bash
+cat <<EOF
+escaped \`safe\`
+triple \\\`safe\\\`
+EOF
+EOS
+bash -n "$D/scripts/j3a.sh" || fail "J3a fixture is not bash -n clean"
+out="$(run_check "$D")"; rc=$?
+[ "$rc" -eq 0 ] && grep -qE '0 finding\(s\)' <<<"$out" && grep -qE '0 partial scan\(s\)' <<<"$out"
+ck $? "J3a odd backslash runs before backticks (1 and 3) are escaped and pass"
+
+D="$(fixture j3b)"
+cat > "$D/scripts/j3b.sh" <<'EOS'
+#!/bin/bash
+cat <<EOF
+even \\`live`
+EOF
+EOS
+bash -n "$D/scripts/j3b.sh" || fail "J3b fixture is not bash -n clean"
+out="$(run_check "$D")"; rc=$?
+[ "$rc" -eq 1 ] && grep -q 'scripts/j3b.sh:3: unquoted-heredoc-backtick' <<<"$out"
+ck $? "J3b even backslash run before a backtick (2) leaves it live and fails"
+
+# J4: quoted, partially quoted, empty-quoted, backslash-escaped delimiters (including double-quote backslash escapes).
+D="$(fixture j4)"
+cat > "$D/scripts/j4.sh" <<'EOS'
+#!/bin/bash
+cat <<'EOF'
+`cmd1`
+EOF
+cat <<"EOF"
+`cmd2`
+EOF
+cat <<\EOF
+`cmd3`
+EOF
+cat <<E'O'F
+`cmd4`
+EOF
+cat <<E"O"F
+`cmd5`
+EOF
+cat <<EOF''
+`cmd6`
+EOF
+cat <<''EOF
+`cmd7`
+EOF
+cat <<E"\""F
+`cmd8`
+E"F
+cat <<E"\\"F
+`cmd9`
+E\F
+cat <<E"\n"F
+`cmd10`
+E\nF
+EOS
+bash -n "$D/scripts/j4.sh" || fail "J4 fixture is not bash -n clean"
+out="$(run_check "$D")"; rc=$?
+[ "$rc" -eq 0 ] && grep -qE '0 finding\(s\)' <<<"$out" && grep -qE '0 partial scan\(s\)' <<<"$out"
+ck $? "J4 fully, partially, empty-quoted, and backslash-escaped delimiters suppress expansion and terminate cleanly"
+
+# J5: unclosed quote in delimiter (no bash -n: bash rejects unclosed quote in delimiter).
+D="$(fixture j5)"
+cat > "$D/scripts/j5.sh" <<'EOS'
+#!/bin/bash
+cat <<E'OF
+body
+EOF
+EOS
+out="$(run_check "$D")"; rc=$?
+[ "$rc" -eq 1 ] && grep -q 'unterminated-quote' <<<"$out" && ! grep -q '^PASS' <<<"$out"
+ck $? "J5 an unclosed quote in a heredoc delimiter fails loudly with unterminated-quote"
+
+# J6: `<<-` strips leading tabs only, never spaces.
+D="$(fixture j6a)"
+printf '#!/bin/bash\ncat <<-EOF\n\tbody line\n\tEOF\necho done\n' > "$D/scripts/j6a.sh"
+bash -n "$D/scripts/j6a.sh" || fail "J6a fixture is not bash -n clean"
+out="$(run_check "$D")"; rc=$?
+[ "$rc" -eq 0 ] && grep -qE '0 finding\(s\)' <<<"$out" && grep -qE '0 partial scan\(s\)' <<<"$out"
+ck $? "J6a <<- terminates on a tab-indented delimiter"
+
+D="$(fixture j6b)"
+printf '#!/bin/bash\ncat <<-EOF\n\t`id`\n\tEOF\n' > "$D/scripts/j6b.sh"
+bash -n "$D/scripts/j6b.sh" || fail "J6b fixture is not bash -n clean"
+out="$(run_check "$D")"; rc=$?
+[ "$rc" -eq 1 ] && grep -q 'scripts/j6b.sh:3: unquoted-heredoc-backtick' <<<"$out"
+ck $? "J6b <<- flags bare backticks inside the body"
+
+D="$(fixture j6c)"
+printf '#!/bin/bash\ncat <<-EOF\n  EOF\n`whoami`\n\tEOF\n' > "$D/scripts/j6c.sh"
+bash -n "$D/scripts/j6c.sh" || fail "J6c fixture is not bash -n clean"
+out="$(run_check "$D")"; rc=$?
+[ "$rc" -eq 1 ] && grep -q 'scripts/j6c.sh:4: unquoted-heredoc-backtick' <<<"$out" && grep -qE '0 partial scan\(s\)' <<<"$out"
+ck $? "J6c <<- does not terminate on a space-indented delimiter (subsequent backtick is still flagged)"
+
+# J7: trailing backslash line continuation in unquoted vs quoted heredoc.
+D="$(fixture j7a)"
+cat > "$D/scripts/j7a.sh" <<'EOS'
+#!/bin/bash
+cat <<EOF
+line1 \
+EOF
+`whoami`
+EOF
+EOS
+bash -n "$D/scripts/j7a.sh" || fail "J7a fixture is not bash -n clean"
+out="$(run_check "$D")"; rc=$?
+[ "$rc" -eq 1 ] && grep -q 'scripts/j7a.sh:5: unquoted-heredoc-backtick' <<<"$out" && grep -qE '0 partial scan\(s\)' <<<"$out"
+ck $? "J7a trailing backslash before EOF in an unquoted heredoc continues the body so the next line is still scanned"
+
+D="$(fixture j7b)"
+cat > "$D/scripts/j7b.sh" <<'EOS'
+#!/bin/bash
+cat <<'EOF'
+line1 \
+EOF
+echo ok
+EOS
+bash -n "$D/scripts/j7b.sh" || fail "J7b fixture is not bash -n clean"
+out="$(run_check "$D")"; rc=$?
+[ "$rc" -eq 0 ] && grep -qE '0 finding\(s\)' <<<"$out" && grep -qE '0 partial scan\(s\)' <<<"$out"
+ck $? "J7b trailing backslash before EOF in a quoted heredoc still terminates normally"
+
+# J8: non-alnum unquoted delimiters.
+D="$(fixture j8)"
+cat > "$D/scripts/j8.sh" <<'EOS'
+#!/bin/bash
+cat <<END.OF.FILE
+`id`
+END.OF.FILE
+cat <<EOF-1
+`id`
+EOF-1
+EOS
+bash -n "$D/scripts/j8.sh" || fail "J8 fixture is not bash -n clean"
+out="$(run_check "$D")"; rc=$?
+[ "$rc" -eq 1 ] \
+  && grep -q 'scripts/j8.sh:3: unquoted-heredoc-backtick' <<<"$out" \
+  && grep -q 'scripts/j8.sh:6: unquoted-heredoc-backtick' <<<"$out" \
+  && grep -qE '0 partial scan\(s\)' <<<"$out"
+ck $? "J8 non-alnum unquoted delimiters (dots, hyphens) are tracked and scanned"
+
+# J9: trailing arguments / redirects after delimiter.
+D="$(fixture j9)"
+cat > "$D/scripts/j9.sh" <<'EOS'
+#!/bin/bash
+cat <<EOF 2>&1
+`id`
+EOF
+cat <<EOF > /tmp/x
+`id`
+EOF
+cat <<EOF -
+`id`
+EOF
+EOS
+bash -n "$D/scripts/j9.sh" || fail "J9 fixture is not bash -n clean"
+out="$(run_check "$D")"; rc=$?
+[ "$rc" -eq 1 ] \
+  && grep -q 'scripts/j9.sh:3: unquoted-heredoc-backtick' <<<"$out" \
+  && grep -q 'scripts/j9.sh:6: unquoted-heredoc-backtick' <<<"$out" \
+  && grep -q 'scripts/j9.sh:9: unquoted-heredoc-backtick' <<<"$out" \
+  && grep -qE '0 partial scan\(s\)' <<<"$out"
+ck $? "J9 trailing redirects and arguments after delimiter (2>&1, > /tmp/x, -) still scan the heredoc"
+
+# J10: nested parens inside arithmetic `(( ... ))`.
+D="$(fixture j10)"
+cat > "$D/scripts/j10.sh" <<'EOS'
+#!/bin/bash
+(( (1 + (2)) )) && cat <<EOF
+`id`
+EOF
+EOS
+bash -n "$D/scripts/j10.sh" || fail "J10 fixture is not bash -n clean"
+out="$(run_check "$D")"; rc=$?
+[ "$rc" -eq 1 ] && grep -q 'scripts/j10.sh:3: unquoted-heredoc-backtick' <<<"$out" && grep -qE '0 partial scan\(s\)' <<<"$out"
+ck $? "J10 nested parens inside (( ... )) before an opener do not hide the heredoc"
+
+# J11: subshell function header (TOPPEND path) + `# verified:` + bare `# verified:`.
+D="$(fixture j11a)"
+cat > "$D/scripts/j11a.sh" <<'EOS'
+#!/bin/bash
+f() ( cat <<EOF )
+`id`
+EOF
+EOS
+bash -n "$D/scripts/j11a.sh" || fail "J11a fixture is not bash -n clean"
+out="$(run_check "$D")"; rc=$?
+[ "$rc" -eq 1 ] && grep -q 'scripts/j11a.sh:3: unquoted-heredoc-backtick' <<<"$out" && grep -qE '0 partial scan\(s\)' <<<"$out"
+ck $? "J11a subshell function header f() ( cat <<EOF ) still tracks and scans its heredoc"
+
+D="$(fixture j11b)"
+cat > "$D/scripts/j11b.sh" <<'EOS'
+#!/bin/bash
+f() ( cat <<EOF ) # verified: intentional
+`id`
+EOF
+EOS
+bash -n "$D/scripts/j11b.sh" || fail "J11b fixture is not bash -n clean"
+out="$(run_check "$D")"; rc=$?
+[ "$rc" -eq 0 ] && grep -qE '0 finding\(s\)' <<<"$out" && grep -qE '0 partial scan\(s\)' <<<"$out"
+ck $? "J11b subshell function header with justified '# verified:' exempts its heredoc"
+
+D="$(fixture j11c)"
+cat > "$D/scripts/j11c.sh" <<'EOS'
+#!/bin/bash
+f() ( cat <<EOF ) # verified:
+`id`
+EOF
+EOS
+bash -n "$D/scripts/j11c.sh" || fail "J11c fixture is not bash -n clean"
+out="$(run_check "$D")"; rc=$?
+[ "$rc" -eq 1 ] \
+  && grep -q 'scripts/j11c.sh:2: marker-without-justification' <<<"$out" \
+  && grep -q 'scripts/j11c.sh:3: unquoted-heredoc-backtick' <<<"$out"
+ck $? "J11c subshell function header with bare '# verified:' emits both marker-without-justification and unquoted-heredoc-backtick"
+
+# J12: one-line brace function opener with '# verified:'.
+D="$(fixture j12)"
+cat > "$D/scripts/j12.sh" <<'EOS'
+#!/bin/bash
+f() { cat <<EOF; } # verified: intentional test
+`id`
+EOF
+EOS
+bash -n "$D/scripts/j12.sh" || fail "J12 fixture is not bash -n clean"
+out="$(run_check "$D")"; rc=$?
+[ "$rc" -eq 0 ] && grep -qE '0 finding\(s\)' <<<"$out" && grep -qE '0 partial scan\(s\)' <<<"$out"
+ck $? "J12 one-line brace function opener keeps its '# verified:' exemption across its heredoc"
+
+# J13: opener `# verified:` scoping and non-bleed.
+D="$(fixture j13a)"
+cat > "$D/scripts/j13a.sh" <<'EOS'
+#!/bin/bash
+cat <<EOF # verified: intentional
+`id`
+EOF
+EOS
+bash -n "$D/scripts/j13a.sh" || fail "J13a fixture is not bash -n clean"
+out="$(run_check "$D")"; rc=$?
+[ "$rc" -eq 0 ] && grep -qE '0 finding\(s\)' <<<"$out"
+ck $? "J13a justified '# verified:' on the opener line exempts unquoted-heredoc-backtick"
+
+D="$(fixture j13b)"
+cat > "$D/scripts/j13b.sh" <<'EOS'
+#!/bin/bash
+# verified: intentional
+cat <<EOF
+`id`
+EOF
+EOS
+bash -n "$D/scripts/j13b.sh" || fail "J13b fixture is not bash -n clean"
+out="$(run_check "$D")"; rc=$?
+[ "$rc" -eq 0 ] && grep -qE '0 finding\(s\)' <<<"$out"
+ck $? "J13b justified '# verified:' on the line above the opener exempts unquoted-heredoc-backtick"
+
+D="$(fixture j13c)"
+cat > "$D/scripts/j13c.sh" <<'EOS'
+#!/bin/bash
+cat <<EOF # verified:
+`id`
+EOF
+EOS
+bash -n "$D/scripts/j13c.sh" || fail "J13c fixture is not bash -n clean"
+out="$(run_check "$D")"; rc=$?
+[ "$rc" -eq 1 ] \
+  && grep -q 'scripts/j13c.sh:2: marker-without-justification' <<<"$out" \
+  && grep -q 'scripts/j13c.sh:3: unquoted-heredoc-backtick' <<<"$out"
+ck $? "J13c bare '# verified:' on the opener line emits both marker-without-justification and unquoted-heredoc-backtick"
+
+D="$(fixture j13d)"
+cat > "$D/scripts/j13d.sh" <<'EOS'
+#!/bin/bash
+cat <<EOF # verified: intentional
+local x=$(cmd)
+`id`
+EOF
+EOS
+bash -n "$D/scripts/j13d.sh" || fail "J13d fixture is not bash -n clean"
+out="$(run_check "$D")"; rc=$?
+[ "$rc" -eq 1 ] \
+  && grep -q 'scripts/j13d.sh:3: discarded-status' <<<"$out" \
+  && ! grep -q 'unquoted-heredoc-backtick' <<<"$out"
+ck $? "J13d opener '# verified:' exempts unquoted-heredoc-backtick without bleeding into body line 1 for rules 1-6"
+
+D="$(fixture j13e)"
+cat > "$D/scripts/j13e.sh" <<'EOS'
+#!/bin/bash
+cat <<EOF
+local x=$(cmd) # verified: intentional
+`id` # verified: intentional
+EOF
+EOS
+bash -n "$D/scripts/j13e.sh" || fail "J13e fixture is not bash -n clean"
+out="$(run_check "$D")"; rc=$?
+[ "$rc" -eq 1 ] \
+  && ! grep -q 'discarded-status' <<<"$out" \
+  && grep -q 'scripts/j13e.sh:4: unquoted-heredoc-backtick' <<<"$out"
+ck $? "J13e per-line '# verified:' inside an unquoted heredoc exempts generated-bash rules but not unquoted-heredoc-backtick"
+
+# J14: multiple heredocs on one line (mixed quoted/unquoted in both orders).
+D="$(fixture j14a)"
+cat > "$D/scripts/j14a.sh" <<'EOS'
+#!/bin/bash
+cat <<'A' <<B
+`safe_in_A`
+A
+`live_in_B`
+B
+EOS
+bash -n "$D/scripts/j14a.sh" || fail "J14a fixture is not bash -n clean"
+out="$(run_check "$D")"; rc=$?
+[ "$rc" -eq 1 ] \
+  && ! grep -q 'scripts/j14a.sh:3:' <<<"$out" \
+  && grep -q 'scripts/j14a.sh:5: unquoted-heredoc-backtick' <<<"$out" \
+  && grep -qE '0 partial scan\(s\)' <<<"$out"
+ck $? "J14a cat <<'A' <<B ignores backticks in quoted A and flags backticks in unquoted B"
+
+D="$(fixture j14b)"
+cat > "$D/scripts/j14b.sh" <<'EOS'
+#!/bin/bash
+cat <<A <<'B'
+`live_in_A`
+A
+`safe_in_B`
+B
+EOS
+bash -n "$D/scripts/j14b.sh" || fail "J14b fixture is not bash -n clean"
+out="$(run_check "$D")"; rc=$?
+[ "$rc" -eq 1 ] \
+  && grep -q 'scripts/j14b.sh:3: unquoted-heredoc-backtick' <<<"$out" \
+  && ! grep -q 'scripts/j14b.sh:5:' <<<"$out" \
+  && grep -qE '0 partial scan\(s\)' <<<"$out"
+ck $? "J14b cat <<A <<'B' flags backticks in unquoted A and ignores backticks in quoted B"
+
+# J15: normal `$(...)` and `${VAR}` inside an unquoted heredoc are NOT flagged.
+D="$(fixture j15)"
+cat > "$D/scripts/j15.sh" <<'EOS'
+#!/bin/bash
+cat <<EOF
+stamp=$(date +%H%M)
+value=${VAR}
+EOF
+EOS
+bash -n "$D/scripts/j15.sh" || fail "J15 fixture is not bash -n clean"
+out="$(run_check "$D")"; rc=$?
+[ "$rc" -eq 0 ] && grep -qE '0 finding\(s\)' <<<"$out" && grep -qE '0 partial scan\(s\)' <<<"$out"
+ck $? "J15 ordinary \$(...) and \${VAR} expansions in an unquoted heredoc are not flagged"
+
+# J16: UTF-8 multibyte text under a UTF-8 locale (no BSD awk towc multibyte conversion error).
+D="$(fixture j16)"
+cat > "$D/scripts/j16.sh" <<'EOS'
+#!/bin/bash
+# ── ⛔ ✅ multibyte prose
+cat <<EOF
+header ── ⛔ ✅
+`id`
+EOF
+EOS
+bash -n "$D/scripts/j16.sh" || fail "J16 fixture is not bash -n clean"
+_j16_locales="$(locale -a 2>/dev/null || true)"
+_j16_utf8="$(awk '/^(en_US|C)\.(UTF-8|utf8)$/ { print; exit }' <<<"$_j16_locales")"
+[ -n "$_j16_utf8" ] || _j16_utf8="$(awk '/[Uu][Tt][Ff]-?8$/ { print; exit }' <<<"$_j16_locales")"
+if [ -n "$_j16_utf8" ]; then
+  out="$(export LC_ALL="$_j16_utf8"; run_check "$D")"; rc=$?
+else
+  out="$(run_check "$D")"; rc=$?
+fi
+[ "$rc" -eq 1 ] \
+  && grep -q 'scripts/j16.sh:5: unquoted-heredoc-backtick' <<<"$out" \
+  && grep -qE '0 partial scan\(s\)' <<<"$out" \
+  && ! grep -qiE 'towc|multibyte conversion' <<<"$out"
+ck $? "J16 UTF-8 multibyte input scans cleanly under UTF-8 locale (${_j16_utf8:-default})"
+
+# J17: unquoted-heredoc-backtick is baselineable with count ratcheting.
+D="$(fixture j17)"
+cat > "$D/scripts/j17.sh" <<'EOS'
+#!/bin/bash
+cat <<EOF
+`one`
+EOF
+EOS
+: > "$D/base.tsv"
+bash "$CHECK" --root "$D" --baseline "$D/base.tsv" --update-baseline >/dev/null 2>&1
+out="$(run_check "$D" --baseline "$D/base.tsv")"; rc_unjust=$?
+printf 'scripts/j17.sh\tunquoted-heredoc-backtick\t1\t#9999 — fixture justification\n' > "$D/base.tsv"
+out_pass="$(run_check "$D" --baseline "$D/base.tsv")"; rc_pass=$?
+cat > "$D/scripts/j17.sh" <<'EOS'
+#!/bin/bash
+cat <<EOF
+`one`
+`two`
+EOF
+EOS
+out_two="$(run_check "$D" --baseline "$D/base.tsv")"; rc_two=$?
+[ "$rc_unjust" -eq 1 ] && grep -q 'without a justification' <<<"$out" \
+  && [ "$rc_pass" -eq 0 ] && grep -q '^PASS:' <<<"$out_pass" \
+  && [ "$rc_two" -eq 1 ] && grep -q 'unquoted-heredoc-backtick' <<<"$out_two"
+ck $? "J17 unquoted-heredoc-backtick supports --update-baseline, requires justification, and ratchets on count increase"
+
+# J18: transferred selftest.sh:6895-6900 real-file merge-one.sh `-maxdepth` mutant.
+D="$(fixture j18)"
+mkdir -p "$D/scripts/orchestrator-harness"
+MERGE_SRC="$ROOT/scripts/orchestrator-harness/merge-one.sh"
+sed 's/\\`-maxdepth\\`/`-maxdepth`/' "$MERGE_SRC" > "$D/scripts/orchestrator-harness/merge-one.sh"
+if cmp -s "$MERGE_SRC" "$D/scripts/orchestrator-harness/merge-one.sh"; then
+  fail "J18 mutation did not change merge-one.sh (missing escaped -maxdepth)"
+else
+  out="$(run_check "$D" --baseline /dev/null)"; rc=$?
+  [ "$rc" -eq 1 ] && grep -qE 'scripts/orchestrator-harness/merge-one\.sh:[0-9]+: unquoted-heredoc-backtick' <<<"$out"
+  ck $? "J18 mutated real merge-one.sh (unescaped -maxdepth) fails with unquoted-heredoc-backtick"
+fi
 
 # ── F. the real tree ────────────────────────────────────────────────────────hdr "F. the repo's own scan set is clean under the shipped baseline (this is what CI enforces)"
 
