@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/16917-privacy-ops-hardening.log"
+    },
+    {
+      "kind": "branch",
+      "value": "feat/16917-privacy-ops-hardening"
+    },
+    {
+      "kind": "sha",
+      "value": "4cdf951c7693ef56eebb149a6acf6165a30a7cdf"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise-legacy-20261105/.worktrees/16917-privacy-ops-hardening"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 1411,
+  "ended_at": 1797699143,
+  "exit_code": 0,
+  "heartbeat_at": 1797699143,
+  "host": "pi-cell-2",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-2.kbg-16917-privacy-ops-hardening-1797697732-p1431514-2b4e572f",
+  "lease_until": 1797735743,
+  "pid": 1431514,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797697732,
+  "state": "DONE",
+  "tag": "16917-privacy-ops-hardening",
+  "worktree": "/home/cmux/tortoise-legacy-20261105/.worktrees/16917-privacy-ops-hardening"
+}
