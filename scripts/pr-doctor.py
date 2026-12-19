@@ -1048,7 +1048,7 @@ GH_LAYER_ENV = dict(getattr(CLASSIFIER, "GH_LAYER_ENV", {}) or {})
 # is agent-infra#2518; one doctor instance per repo is #2281.
 # ⚠️ DECLARED RESIDUAL: the seams are MACHINE-wide, so one `--all-repos` set cannot describe two
 # repos at once -- a set grading a repo whose rubric was not supplied is read-only by design.
-def _rubric_seams() -> tuple[bool, bool]:
+def _rubric_seams(slug: str = "") -> tuple[bool, bool]:
     """`(required declared, surface declared)` -- the two seams are INDEPENDENT everywhere else.
 
     ⛔ NOT ONE FLAG, BECAUSE `objective.py` DOES NOT BIND THEM AS ONE: `REQUIRED =
@@ -1057,20 +1057,30 @@ def _rubric_seams() -> tuple[bool, bool]:
     operator's contexts judged against the built-ins' surface paths). Asking "were both supplied?"
     is therefore not the same question as "did the operator declare a rubric?" (#2280 review
     cycle 4, P2).
+
+    `OBJECTIVE_SURFACE_BASELINE` is consumed only by `surface_policy` on active repos, so it counts
+    as declaring the surface seam only when `slug` is an active repo (#4828 R2 P2).
     """
-    return (bool((os.environ.get("OBJECTIVE_REQUIRED") or "").strip()),
-            bool((os.environ.get("OBJECTIVE_SURFACE") or "").strip()
-                 or (os.environ.get("OBJECTIVE_SURFACE_BASELINE") or "").strip()))
+    req = bool((os.environ.get("OBJECTIVE_REQUIRED") or "").strip())
+    surf = bool((os.environ.get("OBJECTIVE_SURFACE") or "").strip())
+    if not surf and slug and (os.environ.get("OBJECTIVE_SURFACE_BASELINE") or "").strip():
+        _sp = _load_surface_policy()
+        try:
+            if _sp.is_active_repo(slug):
+                surf = True
+        except _sp.ConfigError:
+            pass
+    return (req, surf)
 
 
-def _rubric_supplied() -> bool:
+def _rubric_supplied(slug: str = "") -> bool:
     """True when the operator supplied a rubric through `objective.py`'s own seams.
 
     Same rule as `objective._required_from_env()`: an EMPTY or whitespace-only value is "not
     supplied", never "this repo requires nothing" -- the latter would make every PR
     `call-rail`-eligible.
     """
-    required, surface = _rubric_seams()
+    required, surface = _rubric_seams(slug)
     return required and surface
 
 
@@ -1089,7 +1099,7 @@ def contract_note(slug: str) -> str:
     """
     if not slug:
         return ""                       # nothing is being graded: no rubric to be wrong about
-    required_seam, surface_seam = _rubric_seams()
+    required_seam, surface_seam = _rubric_seams(slug)
     if required_seam != surface_seam:
         # ⛔ HALF A DECLARATION IS NOT A DECLARATION, AND IT IS NOT THE BUILT-INS EITHER. With one
         # seam set, `objective.py` holds the operator's value for that half and its own built-in
@@ -1107,7 +1117,7 @@ def contract_note(slug: str) -> str:
                 % ("OBJECTIVE_REQUIRED" if required_seam else "OBJECTIVE_SURFACE",
                    "set" if required_seam else "unset",
                    "set" if surface_seam else "unset"))
-    if _rubric_supplied():
+    if _rubric_supplied(slug):
         # ⛔ "THE OPERATOR DECLARED IT" IS ONLY AN ANSWER FOR A REPO THE DECLARATION CAN NAME.
         # The seams are MACHINE-wide (`OBJECTIVE_REQUIRED`/`OBJECTIVE_SURFACE` carry values, not a
         # slug), so one declaration can describe exactly one repo -- and it says nothing about
@@ -1184,7 +1194,7 @@ def rubric_report(note: str = "") -> str:
     return ("rubric: required=%s surface=%s (from %s)"
             % (",".join(getattr(CLASSIFIER, "REQUIRED", ()) or ()) or "none",
                ",".join(getattr(CLASSIFIER, "SURFACE_PATHS", ()) or ()) or "none",
-               "the OBJECTIVE_* seams" if _rubric_supplied() else "objective.py built-ins"))
+               "the OBJECTIVE_* seams" if _rubric_supplied(REPO) else "objective.py built-ins"))
 
 # Guards
 COOLDOWN_S = 45 * 60          # do not re-dispatch the same PR inside this window
@@ -2361,6 +2371,7 @@ def _open_prs_rest():
                               "CONFLICTING" if p.get("mergeable") is False else "UNKNOWN"),
                 "headRefOid": head.get("sha") or "",
                 "headRefName": head.get("ref") or "",
+                "baseRefName": (p["base"].get("ref") if isinstance(p.get("base"), dict) and isinstance(p["base"].get("ref"), str) else ""),
                 # ⛔ MAPPED, NOT OMITTED -- and it is not recoverable at the call sites, because
                 # nothing else in this dict (or in the element) carries the fork discriminator.
                 # See `_rest_is_cross_repository()` for who reads it and why "unknown" answers
@@ -2501,7 +2512,7 @@ def open_prs() -> list[dict]:
                            # positive CONFLICTING answer is the trigger even when the state word is
                            # not DIRTY), `isCrossRepository` is main's. Neither may be dropped.
                            "--json", "number,title,isDraft,mergeStateStatus,mergeable,headRefOid,"
-                           "headRefName,isCrossRepository,files"])
+                           "headRefName,baseRefName,isCrossRepository,files"])
     parsed = True
     why = ""
     try:
@@ -5087,13 +5098,13 @@ def set_rubric_note(entries: list[str]) -> str:
     A set of ONE is attributable and does not refuse: `--all-repos` with a single entry grades one
     repo, and the operator's declaration is that repo's by construction.
     """
-    if not _rubric_supplied():
-        return ""                       # nothing declared: `contract_note()` decides per slug
     slugs = set()
     for entry in entries or ():
         slug = _normalize_slug(split_repo_entry(entry)[0])
         if slug:
             slugs.add(slug.lower())
+    if not any(_rubric_supplied(s) for s in slugs) and not _rubric_supplied():
+        return ""                       # nothing declared: `contract_note()` decides per slug
     if len(slugs) <= 1:
         return ""                       # one repo in the set: the declaration can only be its own
     return ("this pass grades %d repos (%s) and the operator's rubric declaration is MACHINE-wide "

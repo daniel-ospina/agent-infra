@@ -1833,14 +1833,18 @@ def touches_surface(p):
             if isinstance(f, dict)
             else (str(f),)
         )
+        saw_any = False
         for raw in candidates:
             if raw is None:
                 continue
+            saw_any = True
             norm = sp.normalize_pr_path(raw)
             if norm is None:
                 return True
             if any(sp.path_matches_pattern(norm, pat) for pat in norm_pats):
                 return True
+        if not saw_any:
+            return True
     return False
 
 
@@ -2845,6 +2849,7 @@ def _rest_pr(p):
                       "CONFLICTING" if m is False else "UNKNOWN"),
         "mergeStateStatus": state,
         "headRefOid": ((p.get("head") or {}).get("sha") or ""),
+        "baseRefName": (p["base"].get("ref") if isinstance(p.get("base"), dict) and isinstance(p["base"].get("ref"), str) else ""),
         "files": [],
     }
 
@@ -3107,7 +3112,7 @@ def queue():
     #     deadline, and never re-sampled. The residual (no serialisation) is accepted and named.
     argv = [GH_BIN, "pr", "list", "--repo", REPO, "--state", "open",
             "--limit", str(QUEUE_PRIMARY_LIMIT), "--json",
-            "number,isDraft,mergeable,mergeStateStatus,headRefOid,files"]
+            "number,isDraft,mergeable,mergeStateStatus,headRefOid,baseRefName,files"]
     sample = None
     reads = 0
     resample_failed = 0

@@ -2024,13 +2024,13 @@ def test_the_rest_payload_is_mapped_to_the_gh_pr_list_shape(monkeypatch):
          "files": [{"path": "x"}]},
         # ...and a PER-PR payload, which is the only shape that carries them.
         {"number": 8, "draft": False, "mergeable": True, "mergeable_state": "clean",
-         "head": {"sha": "def456", "ref": "lane-8"}}])
+         "head": {"sha": "def456", "ref": "lane-8"}, "base": {"ref": "main"}}])
     prs = objective._queue_rest()
     assert prs == [
         {"number": 7, "isDraft": True, "mergeable": "UNKNOWN",
-         "mergeStateStatus": None, "headRefOid": "abc123", "files": []},
+         "mergeStateStatus": None, "headRefOid": "abc123", "baseRefName": "", "files": []},
         {"number": 8, "isDraft": False, "mergeable": "MERGEABLE",
-         "mergeStateStatus": "CLEAN", "headRefOid": "def456", "files": []}], prs
+         "mergeStateStatus": "CLEAN", "headRefOid": "def456", "baseRefName": "main", "files": []}], prs
 
 
 def test_the_token_comes_from_ghs_own_config_and_absence_fails_closed(tmp_path, monkeypatch):
@@ -2388,7 +2388,7 @@ def test_the_graphql_field_list_matches_what_the_rest_mapping_provides(monkeypat
     assert seen, "the queue read never ran"
     fields = seen[0][seen[0].index("--json") + 1].split(",")
     assert fields == ["number", "isDraft", "mergeable", "mergeStateStatus",
-                      "headRefOid", "files"], fields
+                      "headRefOid", "baseRefName", "files"], fields
     assert set(fields) == set(objective._rest_pr({})), (fields, sorted(objective._rest_pr({})))
 
 
@@ -4067,8 +4067,10 @@ def test_surface_defaults_single_source_and_touches_surface_normalized(monkeypat
     assert objective.touches_surface(
         {"files": [{"previous_filename": "tortoise/tool_registry.py", "path": "docs/moved.md"}]}
     ) is True
-    # Malformed path fails closed to True.
+    # Malformed path or empty/null dict fails closed to True.
     assert objective.touches_surface({"files": [{"path": "../escape.py"}]}) is True
+    assert objective.touches_surface({"files": [{}]}) is True
+    assert objective.touches_surface({"files": [{"path": None}]}) is True
     assert objective.touches_surface({"files": [{"path": "README.md"}]}) is False
 
 
@@ -4148,6 +4150,24 @@ def test_classify_one_active_repo_surface_policy_matrix(monkeypatch, tmp_path):
     k, _why, _cr = objective.classify_one(_pr_item(["tortoise/sdk.py"]))
     assert seen_verdicts[-1] == "PARK_HUMAN_SURFACE_GUARD"
     assert k == "running"
+
+    # Real _rest_pr() output carries baseRefName, so zero fetch_pr_meta (_surface_gh_text) calls fire.
+    rest_item = objective._rest_pr(
+        {
+            "number": 45,
+            "draft": False,
+            "mergeable": True,
+            "mergeable_state": "clean",
+            "head": {"sha": "a" * 40},
+            "base": {"ref": "main"},
+        }
+    )
+    rest_item["files"] = [{"path": "tortoise/sdk.py"}]
+    monkeypatch.setattr(objective, "per_pr_checks", lambda head: _sg_cr("success"))
+    k, _why, _cr = objective.classify_one(rest_item)
+    assert rest_item["baseRefName"] == "main"
+    assert seen_verdicts[-1] == "PASS"
+    assert k == "call-rail"
 
 
 def test_classify_one_surface_blind_gql_fallback_and_gh_text(monkeypatch, tmp_path):

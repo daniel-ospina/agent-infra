@@ -5638,7 +5638,7 @@ def test_rest_path_files_are_empty_and_no_caller_treats_them_as_an_error(monkeyp
                       # both repo objects, as the LIST endpoint really sends them: SAME repo, so
                       # this is NOT a fork (the fork direction is pinned by its own test below)
                       "repo": {"id": 101, "full_name": pr.REPO}},
-             "base": {"repo": {"id": 101, "full_name": pr.REPO}},
+             "base": {"ref": "main", "repo": {"id": 101, "full_name": pr.REPO}},
              "files": [{"path": "tortoise/sdk.py"}]}]   # REST's list endpoint has no files
 
     def _urlopen(req, timeout=None):
@@ -5662,7 +5662,8 @@ def test_rest_path_files_are_empty_and_no_caller_treats_them_as_an_error(monkeyp
     assert _REAL_OPEN_PRS_REST() == [{"number": 7, "title": "t7", "isDraft": False,
                                     "mergeStateStatus": "CLEAN", "mergeable": "UNKNOWN",
                                     "headRefOid": head,
-                                    "headRefName": "fix/seven", "isCrossRepository": False,
+                                    "headRefName": "fix/seven", "baseRefName": "main",
+                                    "isCrossRepository": False,
                                     "files": []}]
     # ⛔ THE WHOLE URL, NOT ITS SUFFIX (#2136 review round 6). `endswith(...)` passes for ANY host
     # and ANY scheme: the one-line mutation `https://` -> `http://` put the fleet's `gho_*`
@@ -11606,7 +11607,11 @@ def test_surface_policy_rubric_seams_and_contract_note_rollback(monkeypatch):
     monkeypatch.setenv("OBJECTIVE_REQUIRED", "pricing-artifact")
     monkeypatch.delenv("OBJECTIVE_SURFACE", raising=False)
     monkeypatch.setenv("OBJECTIVE_SURFACE_BASELINE", "extra/baseline.yml")
-    assert pr._rubric_seams() == (True, True)
+    assert pr._rubric_seams("daniel-ospina/tortoise") == (True, True)
+    assert pr.contract_note("daniel-ospina/tortoise") == ""
+    assert pr._rubric_seams("daniel-ospina/agent-infra") == (True, False)
+    assert pr.contract_note("daniel-ospina/agent-infra") != ""
+    assert pr._rubric_seams() == (True, False)
 
     monkeypatch.delenv("OBJECTIVE_REQUIRED", raising=False)
     monkeypatch.delenv("OBJECTIVE_SURFACE", raising=False)
@@ -12128,3 +12133,54 @@ def test_surface_policy_rest_recovered_pass_dispatches_call_rail(monkeypatch, tm
     assert dispatched == [], joined
     assert "ASK-USER #52" not in joined, joined
     assert not (park_dir / "parked-52").exists()
+
+    # Pass 3: PR dict built via real _REAL_OPEN_PRS_REST carries baseRefName, so zero fetch_pr_meta calls fire.
+    import urllib.request
+    head_53 = "5" * 40
+    monkeypatch.setenv("PR_REVIEW_GATED_REPOS", "daniel-ospina/tortoise")
+    monkeypatch.setattr(pr, "REPO", "daniel-ospina/tortoise")
+    monkeypatch.setattr(pr, "_gh_token", lambda: "gho_FAKE_TOKEN_FOR_TESTS", raising=False)
+    monkeypatch.setattr(
+        pr,
+        "_sp_gh_text",
+        lambda args, timeout=60: (_ for _ in ()).throw(AssertionError(f"unexpected _sp_gh_text call: {args}")),
+    )
+    monkeypatch.setattr(
+        urllib.request,
+        "urlopen",
+        lambda req, timeout=None: _FakeHTTPResponse(
+            [
+                {
+                    "number": 53,
+                    "title": "t53",
+                    "draft": False,
+                    "mergeable": True,
+                    "mergeable_state": "clean",
+                    "head": {
+                        "sha": head_53,
+                        "ref": "fix/53",
+                        "repo": {"id": 101, "full_name": "daniel-ospina/tortoise"},
+                    },
+                    "base": {
+                        "ref": "main",
+                        "repo": {"id": 101, "full_name": "daniel-ospina/tortoise"},
+                    },
+                }
+            ]
+        ),
+    )
+    real_rest_prs = _REAL_OPEN_PRS_REST()
+    assert real_rest_prs and real_rest_prs[0]["baseRefName"] == "main"
+    fetched_map[53] = ("OK", [{"filename": "tortoise/sdk.py", "status": "modified"}])
+    monkeypatch.setattr(pr.CLASSIFIER, "attestation_clean", lambda n, h: True)
+    monkeypatch.setattr(pr.CLASSIFIER, "per_pr_checks", lambda head: _sg_cr())
+    dispatched.clear()
+    rc, joined, _payload = _drive_pass(
+        monkeypatch,
+        real_rest_prs,
+        pr.evaluate,
+        dispatch=lambda p, a, t, dry, *_r: dispatched.append((p["number"], a)) or (True, "spawned", False),
+        argv=("pr-doctor.py", "--repo", "daniel-ospina/tortoise"),
+    )
+    assert rc == pr.EXIT_CLEAN, joined
+    assert dispatched == [(53, "call-rail")], joined
