@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/16916-token-budget-chunking.log"
+    },
+    {
+      "kind": "branch",
+      "value": "feat/16916-token-budget-chunking"
+    },
+    {
+      "kind": "sha",
+      "value": "a497825469debeaa16aebabf9a7dbfc574fd8431"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise-legacy-20261105/.worktrees/16916-token-budget-chunking"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 890,
+  "ended_at": 1797698597,
+  "exit_code": 0,
+  "heartbeat_at": 1797698597,
+  "host": "pi-cell-2",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-2.kbg-16916-token-budget-chunking-1797697707-p1429248-964d4a16",
+  "lease_until": 1797735197,
+  "pid": 1429248,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797697707,
+  "state": "DONE",
+  "tag": "16916-token-budget-chunking",
+  "worktree": "/home/cmux/tortoise-legacy-20261105/.worktrees/16916-token-budget-chunking"
+}
