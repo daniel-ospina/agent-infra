@@ -100,8 +100,8 @@ FX_SHA="$(git -C "$FX" rev-parse HEAD 2>/dev/null)"
 # The installer is driven from a STAGE copy, so nothing it does can reach this checkout's neighbours
 # and its own `bash -n` sweep sees only what is under test.
 STAGE="$T/stage"; mkdir -p "$STAGE"
-# ⛔ `merge-reminder.py`, `check-class.py` AND `nochk-resolve.py` ARE STAGED, NOT STUBBED (main's
-# install.sh gates on them; agent-infra#2603, #2719). The installer parses each with `ast.parse` and DIES
+# ⛔ `merge-reminder.py`, `check-class.py`, `nochk-resolve.py` AND `surface_policy.py` ARE STAGED, NOT STUBBED (main's
+# install.sh gates on them; agent-infra#2603, #2719, #4747). The installer parses each with `ast.parse` and DIES
 # when one is absent — deliberately unguarded, because a `[ -f ]` guard once let a MISSING file read as
 # "parses fine" while the timer/classifier had no script. Without them in the stage, every arm stops at
 # that gate instead of at its own assertion (measured: 66 arms red on a tree whose real defect was the
@@ -116,7 +116,7 @@ STAGE="$T/stage"; mkdir -p "$STAGE"
 # one under test.
 cp "$INSTALL" "$HARNESS/launchd-cycle.sh" "$TEMPLATE" "$HARNESS/refresh-candidates.sh" \
    "$HARNESS/merge-reminder.py" "$HARNESS/check-class.py" "$HARNESS/nochk-resolve.py" \
-   "$HARNESS/orch-pin-exec.sh" "$STAGE/" 2>/dev/null
+   "$HARNESS/surface_policy.py" "$HARNESS/orch-pin-exec.sh" "$STAGE/" 2>/dev/null
 # ⛔ THE STAGE MUST CARRY IT, OR EVERY ARM READS AS A CONTRACT FAILURE (asserted, not assumed): a silent
 # `cp` failure would re-create the same 24 reds with a misleading cause.
 [ -f "$STAGE/orch-pin-exec.sh" ] || bad "fixture: orch-pin-exec.sh was not staged into $STAGE — the installer cannot seed the stable program and every arm below reads as a contract failure"
@@ -670,7 +670,7 @@ ck "$(has "$out" "REFUSED (pin)" && echo 0 || echo 1)" "…and the refusal is th
 # rendered, so the backstop is proved against the shape that actually recurred.
 STAGE_OLD="$T/stage-old"; mkdir -p "$STAGE_OLD"
 cp "$STAGE/install.sh" "$STAGE/launchd-cycle.sh" "$STAGE/refresh-candidates.sh" "$STAGE/merge-reminder.py" \
-   "$STAGE/check-class.py" "$STAGE/nochk-resolve.py" "$STAGE/orch-pin-exec.sh" "$STAGE_OLD/" 2>/dev/null
+   "$STAGE/check-class.py" "$STAGE/nochk-resolve.py" "$STAGE/surface_policy.py" "$STAGE/orch-pin-exec.sh" "$STAGE_OLD/" 2>/dev/null
 sed 's|<string>__PROGRAM__</string>|<string>__HARNESS__/__ENTRY__</string>|' "$TEMPLATE" > "$STAGE_OLD/launchd.plist.template"
 # ⛔ AND THE MUTATION IS ASSERTED, or a template whose token was renamed makes this arm refuse for the
 # WRONG reason (`__PROGRAM__` rendered literally) and still look green.
