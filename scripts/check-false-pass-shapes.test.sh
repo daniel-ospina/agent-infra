@@ -2928,6 +2928,125 @@ out="$(run_check "$D")"; rc=$?
   && grep -q '^PASS:' <<<"$out"
 ck $? "J20 a rejected << (numeric delimiter) preserves prev_marker for the next line"
 
+# J21a: ANSI-C ($'...') and locale ($"...") quoted heredoc delimiters suppress expansion.
+D="$(fixture j21a)"
+{
+  printf '#!/bin/bash\n'
+  printf "cat <<\$'EOF'\n\`id\`\nEOF\n"
+  printf 'cat <<$"EOF"\n`id`\nEOF\n'
+  printf "cat <<E\$'O'F\n\`id\`\nEOF\n"
+  printf 'cat <<E$"O"F\n`id`\nEOF\n'
+  printf "cat <<\$'E\\\\'F'\n\`id\`\nE'F\n"
+  printf "cat <<\$'E\\\\tF'\n\`id\`\nE\tF\n"
+  printf "cat <<\$'E\\\\x41F'\n\`id\`\nEAF\n"
+} > "$D/scripts/j21a.sh"
+bash -n "$D/scripts/j21a.sh" || fail "J21a fixture is not bash -n clean"
+out="$(run_check "$D")"; rc=$?
+[ "$rc" -eq 0 ] \
+  && grep -qE '0 finding\(s\)' <<<"$out" \
+  && grep -qE '0 partial scan\(s\)' <<<"$out" \
+  && grep -q '^PASS:' <<<"$out"
+ck $? "J21a ANSI-C (\$'...') and locale (\$\"...\") heredoc delimiters suppress expansion and decode escapes"
+
+# J21b: unquoted <<$EOF (no quote after $) is still unquoted and flagged.
+D="$(fixture j21b)"
+cat > "$D/scripts/j21b.sh" <<'EOS'
+#!/bin/bash
+cat <<$EOF
+`id`
+$EOF
+EOS
+bash -n "$D/scripts/j21b.sh" || fail "J21b fixture is not bash -n clean"
+out="$(run_check "$D")"; rc=$?
+[ "$rc" -eq 1 ] \
+  && grep -q 'scripts/j21b.sh:3: unquoted-heredoc-backtick' <<<"$out" \
+  && grep -qE '0 partial scan\(s\)' <<<"$out"
+ck $? "J21b unquoted <<\$EOF stays unquoted and flags bare backticks"
+
+# J22a: backslash-newline continuations on heredoc opener/delimiter lines stay unquoted and report exact body lines.
+D="$(fixture j22a)"
+cat > "$D/scripts/j22a.sh" <<'EOS'
+#!/bin/bash
+cat <<EO\
+F
+`id`
+EOF
+cat <<\
+EOF
+`id`
+EOF
+cat <<E\
+O\
+F
+`id`
+EOF
+cat <\
+<EOF
+`id`
+EOF
+EOS
+bash -n "$D/scripts/j22a.sh" || fail "J22a fixture is not bash -n clean"
+out="$(run_check "$D")"; rc=$?
+[ "$rc" -eq 1 ] \
+  && grep -q 'scripts/j22a.sh:4: unquoted-heredoc-backtick' <<<"$out" \
+  && grep -q 'scripts/j22a.sh:8: unquoted-heredoc-backtick' <<<"$out" \
+  && grep -q 'scripts/j22a.sh:13: unquoted-heredoc-backtick' <<<"$out" \
+  && grep -q 'scripts/j22a.sh:17: unquoted-heredoc-backtick' <<<"$out" \
+  && grep -qE '0 partial scan\(s\)' <<<"$out"
+ck $? "J22a backslash-newline continuations in <<EO\\, <<\\, multi-line <<E\\O\\F, and <\\<EOF catch live backticks"
+
+# J22b: continuation line after <<EOF stays opener code (not body), and <<\\\nEOF stays quoted.
+D="$(fixture j22b)"
+cat > "$D/scripts/j22b.sh" <<'EOS'
+#!/bin/bash
+cat <<EOF \
+  > '/tmp/out`x`'
+clean
+EOF
+cat <<\\\
+EOF
+`id`
+\EOF
+EOS
+bash -n "$D/scripts/j22b.sh" || fail "J22b fixture is not bash -n clean"
+out="$(run_check "$D")"; rc=$?
+[ "$rc" -eq 0 ] \
+  && grep -qE '0 finding\(s\)' <<<"$out" \
+  && grep -qE '0 partial scan\(s\)' <<<"$out" \
+  && grep -q '^PASS:' <<<"$out"
+ck $? "J22b continued opener redirection stays outside heredoc body and <<\\\\\\nEOF remains quoted"
+
+# J22c: trailing backslash in a comment is NOT a continuation, and prev_marker applies across a continued opener.
+D="$(fixture j22c1)"
+cat > "$D/scripts/j22c1.sh" <<'EOS'
+#!/bin/bash
+cat <<EOF # note \
+`id`
+EOF
+EOS
+bash -n "$D/scripts/j22c1.sh" || fail "J22c1 fixture is not bash -n clean"
+out="$(run_check "$D")"; rc=$?
+[ "$rc" -eq 1 ] \
+  && grep -q 'scripts/j22c1.sh:3: unquoted-heredoc-backtick' <<<"$out" \
+  && grep -qE '0 partial scan\(s\)' <<<"$out"
+ck $? "J22c1 trailing backslash inside a trailing comment does not join the body line"
+
+D="$(fixture j22c2)"
+cat > "$D/scripts/j22c2.sh" <<'EOS'
+#!/bin/bash
+# verified: intentional
+cat <<EO\
+F
+`id`
+EOF
+EOS
+bash -n "$D/scripts/j22c2.sh" || fail "J22c2 fixture is not bash -n clean"
+out="$(run_check "$D")"; rc=$?
+[ "$rc" -eq 0 ] \
+  && grep -qE '0 finding\(s\)' <<<"$out" \
+  && grep -q '^PASS:' <<<"$out"
+ck $? "J22c2 justified '# verified:' above a continued opener exempts unquoted-heredoc-backtick"
+
 # ── F. the real tree ────────────────────────────────────────────────────────hdr "F. the repo's own scan set is clean under the shipped baseline (this is what CI enforces)"
 
 out="$(bash "$CHECK" 2>&1)"; rc=$?

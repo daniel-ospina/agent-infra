@@ -32,7 +32,7 @@
 #                             `done <<<`, `for x in $(cmd)`) — OR over a variable CAPTURED from
 #                             one, `out="$(cmd)"` then `for x in $out`, which is the same feeder
 #                             one assignment earlier and is the spelling an independent scan of
-#                             the same three shapes found its instances in — and returns a flag
+#                             the same four shapes found its instances in — and returns a flag
 #                             defaulted to SUCCESS, with no iteration count and no guard on the
 #                             feeder's captured output. The loop can iterate ZERO times and the
 #                             function still reports PASS. `verify_targets` in
@@ -334,7 +334,7 @@ done
 # (#1228 class) because its effect cannot be read statically. An inline literal can.
 scan_file() {
   LC_ALL=C awk '
-function heredoc_at(line, p,   i, n, ch, name, end_w, had_ws, after, nc) {
+function heredoc_at(line, p,   i, n, ch, name, end_w, had_ws, after, nc, ov, od, hv, hd, hx) {
   # A heredoc whose delimiter is QUOTED (anywhere in the delimiter word) suppresses expansion, so its
   # body is DATA rather than statements bash runs. Returned WITHOUT the quotes.
   # `sq` / `bt` (set in BEGIN via sprintf) are single-quote and backtick characters, written that way
@@ -352,6 +352,46 @@ function heredoc_at(line, p,   i, n, ch, name, end_w, had_ws, after, nc) {
     ch = substr(line, i, 1)
     if (ch == " " || ch == "\t" || ch == ">" || ch == "<" || ch == "|" || ch == ";" || ch == "&" || ch == "(" || ch == ")") break
     if (ch == "#" && name == "" && !HEREDOC_Q) break
+    if (ch == "$" && i < n && substr(line, i + 1, 1) == "\"") { i++; continue }
+    if (ch == "$" && i < n && substr(line, i + 1, 1) == sq) {
+      HEREDOC_Q = 1; i += 2
+      while (i <= n && substr(line, i, 1) != sq) {
+        if (substr(line, i, 1) == "\\") {
+          if (i == n) return ""
+          nc = substr(line, i + 1, 1)
+          if (nc == sq || nc == "\"" || nc == "\\" || nc == "?") { name = name nc; i += 2; continue }
+          if (nc == "a") { name = name sprintf("%c", 7); i += 2; continue }
+          if (nc == "b") { name = name sprintf("%c", 8); i += 2; continue }
+          if (nc == "e" || nc == "E") { name = name sprintf("%c", 27); i += 2; continue }
+          if (nc == "f") { name = name sprintf("%c", 12); i += 2; continue }
+          if (nc == "n") { name = name "\n"; i += 2; continue }
+          if (nc == "r") { name = name "\r"; i += 2; continue }
+          if (nc == "t") { name = name "\t"; i += 2; continue }
+          if (nc == "v") { name = name sprintf("%c", 11); i += 2; continue }
+          if (nc ~ /^[0-7]$/) {
+            ov = 0; od = 0
+            while (od < 3 && i + 1 + od <= n && substr(line, i + 1 + od, 1) ~ /^[0-7]$/) {
+              ov = ov * 8 + (substr(line, i + 1 + od, 1) + 0); od++
+            }
+            name = name sprintf("%c", ov % 256); i += 1 + od; continue
+          }
+          if (nc == "x") {
+            hv = 0; hd = 0
+            while (hd < 2 && i + 2 + hd <= n) {
+              hx = index("0123456789abcdef", tolower(substr(line, i + 2 + hd, 1)))
+              if (hx == 0) break
+              hv = hv * 16 + (hx - 1); hd++
+            }
+            if (hd > 0) { name = name sprintf("%c", hv % 256); i += 2 + hd; continue }
+            name = name "\\x"; i += 2; continue
+          }
+          name = name "\\" nc; i += 2; continue
+        }
+        name = name substr(line, i, 1); i++
+      }
+      if (i > n) return ""
+      i++; continue
+    }
     if (ch == sq) {
       HEREDOC_Q = 1; i++
       while (i <= n && substr(line, i, 1) != sq) { name = name substr(line, i, 1); i++ }
@@ -404,6 +444,25 @@ function ends_odd_backslash(s,   i, k) {
   i = length(s); k = 0
   while (i >= 1 && substr(s, i, 1) == "\\") { k++; i-- }
   return (k % 2 == 1)
+}
+function is_line_cont(s,   i, n, ch, dq, sqm) {
+  if (!ends_odd_backslash(s)) return 0
+  dq = 0; sqm = 0; n = length(s)
+  for (i = 1; i <= n; i++) {
+    ch = substr(s, i, 1)
+    if (sqm == 1) { if (ch == sq) sqm = 0; continue }
+    if (sqm == 2) { if (ch == "\\") { i++; continue } if (ch == sq) sqm = 0; continue }
+    if (dq) {
+      if (ch == "\\") { i++; continue }
+      if (ch == "\"") dq = 0
+      continue
+    }
+    if (ch == "\\") { i++; continue }
+    if (ch == "\"") { dq = 1; continue }
+    if (ch == sq) { sqm = ((i > 1 && substr(s, i - 1, 1) == "$") ? 2 : 1); continue }
+    if (ch == "#" && (i == 1 || substr(s, i - 1, 1) ~ /[ \t;]/)) return 0
+  }
+  return (sqm == 0)
 }
 function heredoc_push(dm, dash, q, ln, ex) {
   # ⛔ ONE LINE MAY OPEN MORE THAN ONE HEREDOC, AND THEIR BODIES ARRIVE IN ORDER (#2121 review
@@ -836,6 +895,46 @@ function split_stmts(line,   i, n, ch, prev, dq, sqm, par, start, cnt) {
     if (ch == "\\") { i += 2; continue }
     if (ch == "#" && (i == 1 || prev ~ /[ \t;]/)) { n = i - 1; break }
     if (ch == "\"") { dq = 1; i++; continue }
+    if (ch == "$" && i < n && substr(line, i + 1, 1) == "\"") { i++; continue }
+    if (ch == "$" && i < n && substr(line, i + 1, 1) == sq) {
+      HEREDOC_Q = 1; i += 2
+      while (i <= n && substr(line, i, 1) != sq) {
+        if (substr(line, i, 1) == "\\") {
+          if (i == n) return ""
+          nc = substr(line, i + 1, 1)
+          if (nc == sq || nc == "\"" || nc == "\\" || nc == "?") { name = name nc; i += 2; continue }
+          if (nc == "a") { name = name sprintf("%c", 7); i += 2; continue }
+          if (nc == "b") { name = name sprintf("%c", 8); i += 2; continue }
+          if (nc == "e" || nc == "E") { name = name sprintf("%c", 27); i += 2; continue }
+          if (nc == "f") { name = name sprintf("%c", 12); i += 2; continue }
+          if (nc == "n") { name = name "\n"; i += 2; continue }
+          if (nc == "r") { name = name "\r"; i += 2; continue }
+          if (nc == "t") { name = name "\t"; i += 2; continue }
+          if (nc == "v") { name = name sprintf("%c", 11); i += 2; continue }
+          if (nc ~ /^[0-7]$/) {
+            ov = 0; od = 0
+            while (od < 3 && i + 1 + od <= n && substr(line, i + 1 + od, 1) ~ /^[0-7]$/) {
+              ov = ov * 8 + (substr(line, i + 1 + od, 1) + 0); od++
+            }
+            name = name sprintf("%c", ov % 256); i += 1 + od; continue
+          }
+          if (nc == "x") {
+            hv = 0; hd = 0
+            while (hd < 2 && i + 2 + hd <= n) {
+              hx = index("0123456789abcdef", tolower(substr(line, i + 2 + hd, 1)))
+              if (hx == 0) break
+              hv = hv * 16 + (hx - 1); hd++
+            }
+            if (hd > 0) { name = name sprintf("%c", hv % 256); i += 2 + hd; continue }
+            name = name "\\x"; i += 2; continue
+          }
+          name = name "\\" nc; i += 2; continue
+        }
+        name = name substr(line, i, 1); i++
+      }
+      if (i > n) return ""
+      i++; continue
+    }
     if (ch == sq) { sqm = ((i > 1 && substr(line, i - 1, 1) == "$") ? 2 : 1); i++; continue }
     if (ch == "(") { par++; i++; continue }
     if (ch == ")") { if (par > 0) par--; i++; continue }
@@ -1180,6 +1279,13 @@ FNR == 1 { QN = 1; QK[1] = "top"; QD[1] = 0; QS[1] = 0; QP[1] = 0; QA[1] = 0; QH
   # NOWHERE and the run printed PASS. The carriage return is stripped ONCE, here, before any arm or
   # terminator compares it.
   sub(/\r$/, "", RAW)
+  start_fnr = FNR
+  if (heredoc == "" && QS[QN] == 0 && QD[QN] == 0 && is_line_cont(RAW) && (index(RAW, "<<") > 0 || (length(RAW) >= 2 && substr(RAW, length(RAW) - 1, 1) == "<"))) {
+    while (is_line_cont(RAW) && (getline nxt) > 0) {
+      sub(/\r$/, "", nxt)
+      RAW = substr(RAW, 1, length(RAW) - 1) nxt
+    }
+  }
   $0 = RAW
   if (heredoc != "") {
     # `<<-` strips leading TABS only from the terminator (POSIX/bash never strip spaces).
@@ -1220,7 +1326,7 @@ FNR == 1 { QN = 1; QK[1] = "top"; QD[1] = 0; QS[1] = 0; QP[1] = 0; QA[1] = 0; QH
     reason = RAW; sub(/.*#[ \t]*verified:[ \t]*/, "", reason); sub(/[ \t]+$/, "", reason)
     if (reason == "" || reason ~ /^([Tt][Oo][Dd][Oo]|\?|\.\.\.|x)$/) marker_bad = 1
   }
-  exempt = ((has_marker && !marker_bad) || (prev_marker && !prev_marker_bad && prev_marker_line == FNR - 1))
+  exempt = ((has_marker && !marker_bad) || (prev_marker && !prev_marker_bad && prev_marker_line == start_fnr - 1))
   if (has_marker && marker_bad)
     printf "%s\t%d\t%s\t%s\n", FILENAME, FNR, "marker-without-justification", \
       "`# verified:` carries no reason, so it does not exempt the code below and an exemption nobody can read is an exemption nobody reviewed"
@@ -1288,8 +1394,8 @@ FNR == 1 { QN = 1; QK[1] = "top"; QD[1] = 0; QS[1] = 0; QP[1] = 0; QA[1] = 0; QH
     # printed; and a brace-less header under a carry never reached TOPPEND at all. Counting the hidden
     # brace lets the closer close the body, and the `index(...) > 0` test sends a genuinely brace-less
     # header to the pending recovery where the comment already said it belonged.
-    else if (BR_HIDDEN) { push_heredocs(RAW, FNR, exempt); depth = 1; next }
-    else { push_heredocs(RAW, FNR, exempt); TOPPEND = 1; next }
+    else if (BR_HIDDEN) { push_heredocs(RAW, start_fnr, exempt); depth = 1; next }
+    else { push_heredocs(RAW, start_fnr, exempt); TOPPEND = 1; next }
   }
   # ⛔ ANY FUNCTION HEADER MET INSIDE AN OPEN BODY IS A NESTED HELPER, NOT A NEW FUNCTION (#2121
   # review round 5, P1). The round-4 fix guarded only the INDENTED spelling, so a helper written at
@@ -1334,8 +1440,8 @@ FNR == 1 { QN = 1; QK[1] = "top"; QD[1] = 0; QS[1] = 0; QP[1] = 0; QA[1] = 0; QH
     # because depth returned to 0 and no partial note is printed. BR_OPEN > 0 implies the raw first
     # brace is the counted one (the walk stops at a comment and skips ${…}).
     if (BR_OPEN > 0 && index($0, "{") > 0) { $0 = substr($0, index($0, "{") + 1); opened = 1 }
-    else if (BR_HIDDEN) { push_heredocs(RAW, FNR, exempt); next }   # a carry hid the brace: the body stays attributed (round 11)
-    else { push_heredocs(RAW, FNR, exempt); TOPPEND = 1; next }
+    else if (BR_HIDDEN) { push_heredocs(RAW, start_fnr, exempt); next }   # a carry hid the brace: the body stays attributed (round 11)
+    else { push_heredocs(RAW, start_fnr, exempt); TOPPEND = 1; next }
   }
   # ⛔ AND A TOP-LEVEL HEADER WHOSE COUNTED BRACE NEVER ARRIVES MUST NOT BECOME A PHANTOM FUNCTION
   # (#2121 review round 10, P1). Taking `next` with `fn` already set left the header open with no
@@ -1384,7 +1490,7 @@ FNR == 1 { QN = 1; QK[1] = "top"; QD[1] = 0; QS[1] = 0; QP[1] = 0; QA[1] = 0; QH
   # ⛔ THE OPENER LINE IS RECORDED, not inferred from FNR in the END block (#2121 review round 5,
   # P2): FNR there is the LAST line of the file, so the row a human was asked to justify pointed at the
   # bottom of the file instead of the heredoc that blinded the scan.
-  if (!is_comment && !in_hbody && HD_N > 0) push_heredocs(RAW, FNR, exempt)
+  if (!is_comment && !in_hbody && HD_N > 0) push_heredocs(RAW, start_fnr, exempt)
   # ⛔ A COMMENT IS NOT CODE, for the RULES and the bookkeeping too. Bookkeeping over comment text
   # let a comment containing `wc -l` silently DISABLE empty-as-pass for a whole function, while a
   # comment quoting a loop reported the comment line itself as the finding (round 2). A comment
