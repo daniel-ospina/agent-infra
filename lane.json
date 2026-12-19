@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/prd-daniel-ospina-tortoise-16874.log"
+    },
+    {
+      "kind": "branch",
+      "value": "docs/track-c-ontology-v3.49"
+    },
+    {
+      "kind": "sha",
+      "value": "32af37e5915bd78d02700aee1fc8b3fc5308e60a"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/prd-16874"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 4706,
+  "ended_at": 1797694069,
+  "exit_code": 0,
+  "heartbeat_at": 1797694069,
+  "host": "pi-cell-1",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "pi-cell-1.kprfix-prd-daniel-ospina-tortoise-16874-1797689363-p2335273-358c1579",
+  "lease_until": 1797730669,
+  "pid": 2335273,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797689363,
+  "state": "DONE",
+  "tag": "prd-daniel-ospina-tortoise-16874",
+  "worktree": "/home/cmux/tortoise/.worktrees/prd-16874"
+}
