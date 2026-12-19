@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/fix-14910-integration-next.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/14910-integration-next"
+    },
+    {
+      "kind": "sha",
+      "value": "d9483bd924e84756ef0a2d172de0e46a94f4b147"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/fix-14910-integration-next"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 1305,
+  "ended_at": 1797706736,
+  "exit_code": 0,
+  "heartbeat_at": 1797706736,
+  "host": "pi-cell-5",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-5.kbg-fix-14910-integration-next-1797705431-p2198501-6f0ec3a1",
+  "lease_until": 1797743336,
+  "pid": 2198501,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797705431,
+  "state": "DONE",
+  "tag": "fix-14910-integration-next",
+  "worktree": "/home/cmux/tortoise/.worktrees/fix-14910-integration-next"
+}
