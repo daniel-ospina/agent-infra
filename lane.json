@@ -1,0 +1,36 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/prd-daniel-ospina-tortoise-16842.log"
+    },
+    {
+      "kind": "sha",
+      "value": "19095cecbc4e77f75052d5e410a323eba28b8a15"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/fix-16747-extractor-pins"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 22413,
+  "ended_at": 1797658592,
+  "exit_code": 0,
+  "heartbeat_at": 1797658592,
+  "host": "pi-cell-1",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "pi-cell-1.kprfix-prd-daniel-ospina-tortoise-16842-1797636179-p1263670-e8d373a4",
+  "lease_until": 1797695192,
+  "pid": 1263670,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797636179,
+  "state": "DONE",
+  "tag": "prd-daniel-ospina-tortoise-16842",
+  "worktree": "/home/cmux/tortoise/.worktrees/fix-16747-extractor-pins"
+}
