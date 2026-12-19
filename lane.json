@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/prd-daniel-ospina-tortoise-16878.log"
+    },
+    {
+      "kind": "branch",
+      "value": "feat/16871-track-c3-core-risk-and-packs"
+    },
+    {
+      "kind": "sha",
+      "value": "46541101a1c0f59960bdff5f00e78c50f9b6e5e8"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/prd-16878"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 9391,
+  "ended_at": 1797671421,
+  "exit_code": 0,
+  "heartbeat_at": 1797671421,
+  "host": "pi-cell-1",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "pi-cell-1.kprfix-prd-daniel-ospina-tortoise-16878-1797662030-p2981137-0dedbc19",
+  "lease_until": 1797708021,
+  "pid": 2981137,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797662030,
+  "state": "DONE",
+  "tag": "prd-daniel-ospina-tortoise-16878",
+  "worktree": "/home/cmux/tortoise/.worktrees/prd-16878"
+}
