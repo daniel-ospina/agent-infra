@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/fix-14431-batch-needs-extraction.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/14431-batch-doc-needs-extraction"
+    },
+    {
+      "kind": "sha",
+      "value": "f3df8d82902b1dceb122e8ed7b867c4d51dd1650"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/fix-14431-batch-needs-extraction"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 4200,
+  "duration_s": 1183,
+  "ended_at": 1797638780,
+  "exit_code": 0,
+  "heartbeat_at": 1797638780,
+  "host": "pi-cell-1",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-1.kbg-fix-14431-batch-needs-extraction-1797637597-p2874088-5a009ae3",
+  "lease_until": 1797642980,
+  "pid": 2874088,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797637597,
+  "state": "DONE",
+  "tag": "fix-14431-batch-needs-extraction",
+  "worktree": "/home/cmux/tortoise/.worktrees/fix-14431-batch-needs-extraction"
+}
