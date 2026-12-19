@@ -157,23 +157,30 @@ SH
     "$REAL_GIT" -C "$repo" remote set-url origin "https://github.com/$LANE_OR.git"
 }
 
+# _wt_shq <val> — POSIX single-quote escaping safe across bash 3.2, bash 5.x, and dash.
+_wt_shq() {
+    printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"
+}
+
 # mk_failing_git <dir> <repo> <branch> — a `git` that performs the real `worktree add`, then makes
 # the result the MEASURED residue (lock = initializing, files missing) and exits 1. Everything else
 # is passed straight through, so `wt_rollback` runs against real git.
 mk_failing_git() {
     local dir="$1" repo="$2" br="$3"
-    cat >"$dir/git-fail-add" <<SH
-#!/bin/bash
-real='$REAL_GIT'
-"\$real" "\$@"; rc=\$?
-# The library invokes git as `git -C <repo> worktree add …`, so the verb is NOT \$1/\$2 — a wrapper
+    {
+        printf '#!/bin/bash\n'
+        printf 'real=%s\n' "$(_wt_shq "$REAL_GIT")"
+        printf 'repo=%s\n' "$(_wt_shq "$repo")"
+        cat <<'SH'
+"$real" "$@"; rc=$?
+# The library invokes git as `git -C <repo> worktree add …`, so the verb is NOT $1/$2 — a wrapper
 # that tested those positions would never fire and the fixture would pass while proving nothing.
 prev=""; is_add=0
-for a in "\$@"; do
-  [ "\$prev" = worktree ] && [ "\$a" = add ] && is_add=1
-  prev="\$a"
+for a in "$@"; do
+  [ "$prev" = worktree ] && [ "$a" = add ] && is_add=1
+  prev="$a"
 done
-if [ "\$is_add" = 1 ]; then
+if [ "$is_add" = 1 ]; then
   # ⛔ THE DEAD `gd=` LINE IS GONE ON PURPOSE. It was a dead assignment whose glob+quoting
   # (`-C '$repo/.worktrees/'*' rev-parse …`) made the GENERATED script a syntax error: bash runs
   # lines 1..N before it parses the broken one, so the real `worktree add` DID run, then the wrapper
@@ -181,15 +188,16 @@ if [ "\$is_add" = 1 ]; then
   # residue and reported a failure the library had not caused, which is the opposite of a fixture.
   # Verified with `bash -n` on the generated file (asserted below).
   # The record git leaves while the checkout is in flight, and a partially materialised tree.
-  for d in '$repo'/.git/worktrees/*; do
-    [ -d "\$d" ] || continue
-    echo initializing >"\$d/locked" 2>/dev/null || true
+  for d in "$repo"/.git/worktrees/*; do
+    [ -d "$d" ] || continue
+    echo initializing >"$d/locked" 2>/dev/null || true
   done
-  rm -f '$repo'/.worktrees/*/keep.txt 2>/dev/null || true
+  rm -f "$repo"/.worktrees/*/keep.txt 2>/dev/null || true
   exit 1
 fi
-exit \$rc
+exit $rc
 SH
+    } >"$dir/git-fail-add"
     chmod +x "$dir/git-fail-add"
     printf '%s\n' "$dir/git-fail-add"
 }
@@ -216,7 +224,14 @@ assert_contains "$OUT" "WT_RESULT=reused" "W1 the second call REUSES (it does no
 # Before: the branch survives with 0 commits ahead, the directory is half-materialised, the record
 # is registered and locked. After: no branch, no directory, no record — verified by the function.
 ENV=W2; REPO="$(mk_repo $ENV)"
-FAILGIT="$(mk_failing_git "$T/$ENV/bin" "$REPO" feat/2-tm)"
+# Feed invalid bash syntax on stdin so any unquoted `bash -n` inside mk_failing_git fails loudly instead of blocking on a TTY (#4801).
+FAILGIT="$(printf 'if then\n' | mk_failing_git "$T/$ENV/bin" "$REPO" feat/2-tm 2>"$T/$ENV/mk_failing_git.err")"
+[ ! -s "$T/$ENV/mk_failing_git.err" ] \
+    && ok "W2 mk_failing_git emitted zero stderr (no heredoc backtick expansion)" \
+    || bad "W2 mk_failing_git emitted stderr: $(cat "$T/$ENV/mk_failing_git.err")"
+grep -qF -- '`bash -n`' "$FAILGIT" \
+    && ok "W2 mk_failing_git preserved literal backticks in generated script" \
+    || bad "W2 mk_failing_git stripped or executed backticks in generated script"
 OUT="$( cd "$REPO" && WT_GIT="$FAILGIT" bash -c ". '$WTL' || exit 99; wt_provision '$REPO' .worktrees/tm-2 feat/2-tm origin/main; echo rc=\$?; echo \"WT_RESULT=\$WT_RESULT\"" )"
 assert_contains "$OUT" "rc=1" "W2 a failed add reports failure (not success)"
 assert_contains "$OUT" "worktree add failed" "W2 the result names the failed add"
@@ -228,7 +243,9 @@ assert_unregistered "$REPO" "$REPO/.worktrees/tm-2" "W2 no admin record survives
 # quote: it was a syntax error, so the wrapper died on EVERY call (after running the real verb), the
 # library was blamed for the resulting state, and the arm "failed" for a reason unrelated to the code
 # under test. A one-line parse check makes a broken fixture name itself.
-bash -n "$FAILGIT" && ok "W2 the failing-git fixture itself parses" || bad "W2 the failing-git fixture does not parse"
+bash -n "$FAILGIT" 2>"$T/$ENV/parse.err" && [ ! -s "$T/$ENV/parse.err" ] \
+    && ok "W2 the failing-git fixture itself parses" \
+    || bad "W2 the failing-git fixture does not parse: $(cat "$T/$ENV/parse.err" 2>/dev/null)"
 # the FALSIFIER: the same wrapper run directly DOES leave the residue, so the assertions above are
 # about the rollback and not about a fixture that never made any.
 grep -q . "$FAILGIT" && ok "W2 falsifier: the failing-git fixture exists"
