@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/prd-daniel-ospina-tortoise-16852.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/11157-sentry-sdk-3x-migration"
+    },
+    {
+      "kind": "sha",
+      "value": "48cb24c0b519fa943e8834aff7e148c20b7c4559"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/fix-11157-sentry-3x"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 1221,
+  "ended_at": 1797640755,
+  "exit_code": 0,
+  "heartbeat_at": 1797640755,
+  "host": "pi-cell-1",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "pi-cell-1.kprfix-prd-daniel-ospina-tortoise-16852-1797639534-p3713259-5fa82285",
+  "lease_until": 1797677355,
+  "pid": 3713259,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797639534,
+  "state": "DONE",
+  "tag": "prd-daniel-ospina-tortoise-16852",
+  "worktree": "/home/cmux/tortoise/.worktrees/fix-11157-sentry-3x"
+}
