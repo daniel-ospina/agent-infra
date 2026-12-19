@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/fix-16229-raw-turns-status.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/16229-raw-turns-search-status"
+    },
+    {
+      "kind": "sha",
+      "value": "241f52fb034e3eda753d4348673a1340f4d7beaf"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise-legacy-20261105/.worktrees/fix-16229-raw-turns-status"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 1405,
+  "ended_at": 1797706853,
+  "exit_code": 0,
+  "heartbeat_at": 1797706853,
+  "host": "pi-cell-2",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-2.kbg-fix-16229-raw-turns-status-1797705448-p4008898-fd61bf97",
+  "lease_until": 1797743453,
+  "pid": 4008898,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797705448,
+  "state": "DONE",
+  "tag": "fix-16229-raw-turns-status",
+  "worktree": "/home/cmux/tortoise-legacy-20261105/.worktrees/fix-16229-raw-turns-status"
+}
