@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/prd-daniel-ospina-tortoise-16974.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/16972-client-disconnect-format-exception-stall"
+    },
+    {
+      "kind": "sha",
+      "value": "f31859c91080e73d50e13e15ea885663e3968dc6"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/prd-16974"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 994,
+  "ended_at": 1797722989,
+  "exit_code": 0,
+  "heartbeat_at": 1797722989,
+  "host": "pi-cell-1",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "pi-cell-1.kprfix-prd-daniel-ospina-tortoise-16974-1797721995-p3240404-2bb4d6ff",
+  "lease_until": 1797759589,
+  "pid": 3240404,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797721995,
+  "state": "DONE",
+  "tag": "prd-daniel-ospina-tortoise-16974",
+  "worktree": "/home/cmux/tortoise/.worktrees/prd-16974"
+}
