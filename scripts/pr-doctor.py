@@ -1059,7 +1059,7 @@ def _rubric_seams(slug: str = "") -> tuple[bool, bool]:
     cycle 4, P2).
 
     `OBJECTIVE_SURFACE_BASELINE` is consumed only by `surface_policy` on active repos, so it counts
-    as declaring the surface seam only when `slug` is an active repo (#4828 R2 P2).
+    as declaring the surface seam only when `slug` is an active repo (#4747).
     """
     req = bool((os.environ.get("OBJECTIVE_REQUIRED") or "").strip())
     surf = bool((os.environ.get("OBJECTIVE_SURFACE") or "").strip())
@@ -2604,7 +2604,7 @@ def evaluate(pr: dict) -> tuple:
         try:
             return CLASSIFIER.classify_one(pr, surface_blind=True)
         except TypeError as exc:
-            if "surface_blind" not in str(exc):
+            if "unexpected keyword argument" not in str(exc) or "'surface_blind'" not in str(exc):
                 raise
             return CLASSIFIER.classify_one(pr)
     return CLASSIFIER.classify_one(pr)
@@ -6931,7 +6931,10 @@ def run_pass(args, rubric_note: str = "") -> int:
                             p, surface_blind=False, cr=cr, surface_verdict=_sp_verdict
                         )
                     except TypeError as _rc_exc:
-                        if not any(tok in str(_rc_exc) for tok in ("surface_blind", "surface_verdict", "cr")):
+                        if (
+                            "unexpected keyword argument" not in str(_rc_exc)
+                            or not any(tok in str(_rc_exc) for tok in ("'surface_blind'", "'surface_verdict'", "'cr'"))
+                        ):
                             raise
                 if k == "running":
                     skipped["running"] = skipped.get("running", 0) + 1

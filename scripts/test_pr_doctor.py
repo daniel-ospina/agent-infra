@@ -12231,3 +12231,26 @@ def test_surface_policy_recompute_tolerates_legacy_one_arg_classify_one(monkeypa
     )
     assert rc == pr.EXIT_CLEAN, joined
     assert dispatched == [], joined
+
+    # Non-vacuity: an internal TypeError mentioning 'cr' (not unexpected keyword argument) is NOT swallowed.
+    def _bad_cr_classify(p, *, surface_blind=False, cr=None, surface_verdict=None):
+        if surface_verdict is not None:
+            raise TypeError("bad cr value")
+        return ("running", None, sg_cr)
+
+    rest_pr_2 = dict(
+        _pr(61, head="7" * 40),
+        baseRefName="main",
+        mergeable="MERGEABLE",
+        body="",
+        files=[],
+    )
+    monkeypatch.setattr(pr.CLASSIFIER, "classify_one", _bad_cr_classify)
+    with pytest.raises(TypeError, match="bad cr value"):
+        _drive_pass(
+            monkeypatch,
+            [rest_pr_2],
+            pr.evaluate,
+            dispatch=lambda p, a, t, dry, *_r: dispatched.append((p["number"], a)) or (True, "spawned", False),
+            argv=("pr-doctor.py", "--repo", "daniel-ospina/tortoise"),
+        )
