@@ -2864,10 +2864,70 @@ _wt_classify_remote_close_err() {
 # local close requires `--workspace` or `--window` alongside `--surface <id> --force`; remote uses
 # `cmux vm terminal close`. When `force_close != 1` and machine attribution is unambiguous, skips
 # closing if `WT_WS_PY ... surface` proves the terminal is already `absent` or `dead`.
+# Truncate $1 to at most $2 UTF-8-safe bytes (default 220), appending "..." if truncated.
+# Sets REPLY with 0 forks and restores caller LC_ALL. Compatible with Bash 3.2.57+ and 5.3+.
+_wt_trunc_utf8_bytes() {
+  local LC_ALL=C
+  local input="$1" max_bytes="${2:-220}"
+  if (( max_bytes <= 0 )); then
+    REPLY=""
+    return 0
+  fi
+  if (( ${#input} <= max_bytes )); then
+    REPLY="$input"
+    return 0
+  fi
+  if (( max_bytes <= 3 )); then
+    local dots="..."
+    REPLY="${dots:0:max_bytes}"
+    return 0
+  fi
+  local cut=$(( max_bytes - 3 ))
+  local s="${input:0:cut}"
+  local n=${#s}
+  local d b keep=$n
+  printf -v d '%d' "'${s:n-1:1}"
+  b=$(( d & 255 ))
+  if (( b < 0x80 )); then
+    keep=$n
+  elif (( b >= 0xC0 )); then
+    keep=$(( n - 1 ))
+  else
+    local cont=0 idx=$(( n - 1 )) expected=0
+    while (( idx >= 0 )); do
+      printf -v d '%d' "'${s:idx:1}"
+      b=$(( d & 255 ))
+      (( b >= 0x80 && b <= 0xBF )) || break
+      cont=$(( cont + 1 ))
+      idx=$(( idx - 1 ))
+    done
+    if (( idx >= 0 )); then
+      printf -v d '%d' "'${s:idx:1}"
+      b=$(( d & 255 ))
+      if (( b >= 0xC2 && b <= 0xDF )); then expected=2
+      elif (( b >= 0xE0 && b <= 0xEF )); then expected=3
+      elif (( b >= 0xF0 && b <= 0xF4 )); then expected=4
+      fi
+    fi
+    local have=$(( cont + 1 ))
+    if (( expected > 0 )); then
+      if (( have == expected )); then keep=$n
+      elif (( have < expected )); then keep=$idx
+      else keep=$(( idx + expected ))
+      fi
+    else
+      local drop=$cont
+      if (( drop > 3 )); then drop=3; fi
+      keep=$(( n - drop ))
+    fi
+  fi
+  REPLY="${s:0:keep}..."
+}
+
 _wt_surface_close_id() {
   local id="" mach="" force_close="0" _ambig_mach="0" _ls_json="" _ls_rc=0 _wout="" _wrc=0 _st=""
   local _k="" _v="" _ws_list="" _win_list="" _surf_list="" _wid="" _winid="" _sid="" _closed_via_ws=0 _pass=1
-  local _rc_out="" _rc_err=0 _rc_cls="" _rc_detail=""
+  local _rc_out="" _rc_err=0 _rc_cls="" _rc_detail="" REPLY=""
   id="${1:-}"
   force_close="${3:-0}"
   _wt_safe_tok "$id" || return 0
@@ -2935,8 +2995,9 @@ EOF
     _rc_detail="${_rc_detail% }"
     if [ -z "$_rc_detail" ]; then
       _rc_detail="(no output)"
-    elif [ "${#_rc_detail}" -gt 220 ]; then
-      _rc_detail="${_rc_detail:0:217}..."
+    else
+      _wt_trunc_utf8_bytes "$_rc_detail" 220
+      _rc_detail="$REPLY"
     fi
     # Omit leading "REFUSED " so wt_warn does not append a spurious spawn-refused.tsv row.
     wt_warn "CLOSE-FAILED surface '$id' on '$mach' [$_rc_cls, rc=$_rc_err]: $_rc_detail"
