@@ -137,8 +137,10 @@ case "${1:-}" in
     fi
     exit 0 ;;
   images)
-    [ -n "${DK_IMAGES_FAIL:-}" ] && exit 1
+    # DK_IMAGES_FAIL still emits the listing before failing: a mutant that ignores the rc must
+    # then be able to reach `image rm`, or the zero-rm assertion below proves nothing.
     cat "$DK_STATE/images" 2>/dev/null
+    [ -n "${DK_IMAGES_FAIL:-}" ] && exit 1
     exit 0 ;;
   volume)
     case "${2:-}" in
@@ -603,6 +605,8 @@ case_k() { # <owner-script>
     b_ifail="$(mk_state "$T/k-imgfail")"
     printf 'Total reclaimed space: 0B\n' >"$b_ifail/image.out"
     printf 'Images\t0B (0%%)\n' >"$b_ifail/df"
+    printf 'sha256:img1\ttortoise-selfhost:smoke-123\n' >>"$b_ifail/images"
+    printf '%s\t\n' "$ANCIENT" >"$b_ifail/imeta.sha256:img1"
     out="$(DK_IMG_MODE=1 DK_IMAGES_FAIL=1 RD_OWNER="$owner" run_owner "$b_ifail" --apply)"; rc=$?
     case_check "$([ "$rc" = 0 ] && echo 0 || echo 1)" "K(images-fail) exits 0 with partial census (rc=$rc)"
     case_check "$(grep -qF 'census=partial' <<<"$out" && echo 0 || echo 1)" "K(images-fail) marks census=partial"
@@ -693,6 +697,7 @@ MUT_I_SCOPE="$MUT_DIR/i-scope.sh"
 MUT_J_SEAM="$MUT_DIR/j-seam.sh"
 MUT_K_PERSIST="$MUT_DIR/k-persist.sh"
 MUT_K_INUSE="$MUT_DIR/k-inuse.sh"
+MUT_K_IMGFAIL="$MUT_DIR/k-imgfail-guard.sh"
 
 mut_ok=1
 apply_mutation "$OWNER" "$MUT_A_AGE" 's/^        if \[ "\$age" -lt "\$REAP_DOCKER_BUILDX_MIN_AGE_SECONDS" \]; then$/        if false; then/' \
@@ -733,6 +738,8 @@ apply_mutation "$OWNER" "$MUT_K_PERSIST" 's/^        if \[ "\$persist" = "true" 
     || { printf '  ❌ mutation K(ci.persist) could not be applied\n'; mut_ok=0; }
 apply_mutation "$OWNER" "$MUT_K_INUSE" 's/^        if _image_in_use "\$img_id" "\$refs" "\$used_img_ids" "\$used_img_refs"; then$/        if false; then/' \
     || { printf '  ❌ mutation K(in-use) could not be applied\n'; mut_ok=0; }
+apply_mutation "$OWNER" "$MUT_K_IMGFAIL" '/^arm4_reap_aged_unused_images() {/,/^}/ s/^    if \[ "\$_irc" -ne 0 \]; then$/    if false; then/' \
+    || { printf '  ❌ mutation K(images-fail guard) could not be applied (the images rc guard moved)\n'; mut_ok=0; }
 [ "$mut_ok" = 1 ] || bad "one or more mutations could not be applied — the cases they back cover nothing"
 
 printf '── reap-docker.test.sh ──────────────────────────────────────────────\n'
@@ -774,6 +781,7 @@ expect_fail "J mutant: the leading-zero refusal removed (octal read as decimal)"
 expect_pass "K  Docker 29 null-label fallback reaps aged unused image and respects guards" case_k "$OWNER"
 expect_fail "K mutant: ci.persist check neutered (persisted image removed)"                case_k "$MUT_K_PERSIST"
 expect_fail "K mutant: container-reference check neutered (in-use image removed)"          case_k "$MUT_K_INUSE"
+expect_fail "K mutant: images-fail rc guard removed (unreadable listing proceeds to image rm)" case_k "$MUT_K_IMGFAIL"
 
 printf '\n──────────────────────────────\n'
 printf 'passed: %s   failed: %s\n' "$PASS" "$FAIL"
