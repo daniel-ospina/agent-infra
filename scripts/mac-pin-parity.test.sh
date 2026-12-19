@@ -990,12 +990,14 @@ done
 # ── G. hermeticity: provenance-attributed real-$HOME audit + exported-canary self-check ────────
 # ⛔ TWO HALVES, BOTH NEEDED (#3762, #4827):
 #   1. Provenance-attributed real-$HOME audit: on shared runners (ai-cell1, HOME=/home/cmux),
-#      concurrent auto-deploys legitimately update ~/.harness-path and HARNESS-PIN mid-run, so raw
-#      cksum inequality produces false reds. When a record changes, inspect provenance against
-#      this suite's own temp root ($T / $T_PHYS) and recorded fixture commit SHAs (independent of
-#      $REPO_ROOT depth) — failing on any suite-attributed write or unreadable/nonregular change,
-#      and passing on unrelated external updates. Also unconditionally sweep $HOME/harness/<sha12>
-#      (including dangling symlinks) so HARNESS_PIN_DIR leaks are caught even if records match.
+#      concurrent auto-deploys legitimately update ~/.harness-path and HARNESS-PIN mid-run via
+#      atomic temp+`mv -f`, so raw cksum inequality produces false reds. When a record changes,
+#      fail closed on removal, empty/invalid values, non-worktree paths, non-SHA values, or
+#      unreadable/nonregular entries, and inspect provenance against this suite's own temp root
+#      ($T / $T_PHYS) and recorded fixture commit SHAs (independent of $REPO_ROOT depth) —
+#      failing on any suite-attributed write and passing only on valid unrelated external git
+#      worktree / 40-hex-SHA updates. Also unconditionally sweep $HOME/harness/<sha12> (including
+#      dangling symlinks) so HARNESS_PIN_DIR leaks are caught even if records match.
 #   2. Exported-canary self-re-exec: in a clean CI shell with no exported HARNESS_PIN* variables,
 #      deleting the header unset still leaves real $HOME untouched (every arm passes HOME=$SHOME*).
 #      Re-execing $SELF_SCRIPT with all 7 guarded variables exported pointing into a disposable
@@ -1047,19 +1049,25 @@ _sha_is_fixture() { # <sha-or-prefix> -> 0 iff valid hex (len>=12) matches recor
   grep -iq -- "^${_s}" "$FIXTURE_SHAS_FILE" 2>/dev/null
 }
 
+_is_full_sha() { # <str> -> 0 iff exactly 40 hex chars
+  case "$1" in ''|*[!0-9a-fA-F]*) return 1 ;; esac
+  [ "${#1}" -eq 40 ]
+}
+
 # G1: $HOME/.harness-path
 _hp_file="$HOME/.harness-path"
 _hp_got="$(_snap_pin_file "$_hp_file")"
 if [ "$HERMETIC_SNAP_PATH" = "$_hp_got" ]; then
   ok "$_hp_file is UNCHANGED"
 elif [ "$_hp_got" = "absent" ]; then
-  ok "$_hp_file was removed externally during run (not attributed to suite)"
+  bad "$_hp_file disappeared during run (was '$HERMETIC_SNAP_PATH') — concurrent deploys write atomically via mv -f and never remove live records"
 elif [ "$_hp_got" = "nonregular" ]; then
   bad "$_hp_file changed to unreadable/non-regular entry — cannot verify provenance (was '$HERMETIC_SNAP_PATH')"
 else
   _rec_path="$(head -n1 "$_hp_file" 2>/dev/null | tr -d '\r' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
   while [ "${#_rec_path}" -gt 1 ] && [ "${_rec_path%/}" != "$_rec_path" ]; do _rec_path="${_rec_path%/}"; done
   _hp_leak=""
+  _rhead=""
   if _in_suite_tmp "$_rec_path"; then
     _hp_leak="points into suite temp dir ($T)"
   fi
@@ -1097,7 +1105,16 @@ else
   if [ -n "$_hp_leak" ]; then
     bad "$_hp_file leaked suite provenance: $_hp_leak (value='$_rec_path')"
   else
-    ok "$_hp_file updated externally during run (value='$_rec_path', not suite temp or fixture commit)"
+    case "$_rec_path" in
+      /*)
+        if [ -d "$_rec_path" ] && _is_full_sha "$_rhead"; then
+          ok "$_hp_file updated externally during run (value='$_rec_path', commit='$_rhead', not suite temp or fixture commit)"
+        else
+          bad "$_hp_file changed to non-worktree/invalid path (value='${_rec_path:-<empty>}', was '$HERMETIC_SNAP_PATH') — cannot attribute to an external deploy"
+        fi ;;
+      *)
+        bad "$_hp_file changed to empty or relative path (value='${_rec_path:-<empty>}', was '$HERMETIC_SNAP_PATH') — cannot attribute to an external deploy" ;;
+    esac
   fi
 fi
 
@@ -1107,15 +1124,17 @@ _pin_got="$(_snap_pin_file "$_pin_file")"
 if [ "$HERMETIC_SNAP_PIN" = "$_pin_got" ]; then
   ok "$_pin_file is UNCHANGED"
 elif [ "$_pin_got" = "absent" ]; then
-  ok "$_pin_file was removed externally during run (not attributed to suite)"
+  bad "$_pin_file disappeared during run (was '$HERMETIC_SNAP_PIN') — concurrent deploys write atomically via mv -f and never remove live records"
 elif [ "$_pin_got" = "nonregular" ]; then
   bad "$_pin_file changed to unreadable/non-regular entry — cannot verify provenance (was '$HERMETIC_SNAP_PIN')"
 else
   _pin_sha="$(head -n1 "$_pin_file" 2>/dev/null | tr -d '[:space:]')"
   if _sha_is_fixture "$_pin_sha"; then
     bad "$_pin_file leaked fixture commit SHA '$_pin_sha'"
-  else
+  elif _is_full_sha "$_pin_sha"; then
     ok "$_pin_file updated externally during run (sha='$_pin_sha', not a fixture commit)"
+  else
+    bad "$_pin_file changed to empty or non-SHA value '${_pin_sha:-<empty>}' (was '$HERMETIC_SNAP_PIN') — cannot attribute to an external deploy"
   fi
 fi
 
@@ -1154,7 +1173,7 @@ _c_out="$(env HOME="$_c_shome" \
   MAC_PIN_CANARY_FX="$FX3" \
   MAC_PIN_CANARY_BIN="$BIN" \
   MAC_PIN_CANARY_O="$_c_o" \
-  MAC_PIN_CANARY_LABEL="com.eldato.orchestrator-loop-test" \
+  MAC_PIN_CANARY_LABEL="$LABEL" \
   HARNESS_PIN_FILE="$_c_poison/harness-path" \
   HARNESS_PIN_DIR="$_c_poison/pin-dir" \
   HARNESS_PIN="$_c_poison/HARNESS-PIN" \
