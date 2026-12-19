@@ -232,6 +232,16 @@ case "${1:-}" in
   vm)
     if [ "${2:-}" = "terminal" ] && [ "${3:-}" = "close" ]; then
       printf '%s\n' "vm terminal close ${4:-} ${5:-}" >> "${CMUX_CLOSED:-/dev/null}"
+      if [ -n "${CMUX_VM_CLOSE_OUT:-}" ]; then
+        printf '%s\n' "$CMUX_VM_CLOSE_OUT"
+      fi
+      if [ -n "${CMUX_VM_CLOSE_ERR:-}" ] && [ "${CMUX_VM_CLOSE_RC:-1}" != "0" ]; then
+        printf '%s\n' "$CMUX_VM_CLOSE_ERR" >&2
+        exit "${CMUX_VM_CLOSE_RC:-1}"
+      fi
+      if [ "${CMUX_VM_CLOSE_RC:-0}" != "0" ]; then
+        exit "$CMUX_VM_CLOSE_RC"
+      fi
       exit 0
     fi
     ;;
@@ -3644,6 +3654,138 @@ for exp in "unattr_alive=alive" "unattr_close_rc=1 unattr_rec=kept" "reset_loc=d
   case "$out" in *"$exp"*) : ;; *) rc=1; echo "      missing '$exp' in: $out" ;; esac
 done
 ck "unattributable kind=terminal fails closed in wt_table/wt_close, and _surf_had_out resets across remote->local fallback" $rc
+
+# 6. Remote `cmux vm terminal close` failure propagation/classification & local CLOSE-FAILED pin (#4816)
+cat > "$TMP/t_close_classify.sh" <<'SH'
+set -u
+PATH="$2:$PATH"; O="$3"; WT_DIR="$O/state"; WT_TABLE_TTL=0; mkdir -p "$WT_DIR"
+export CMUX_HOST=1 CMUX_LOG="$4" CMUX_CLOSED="$5" CMUX_CLOSE_SURFACE_REQ_WS=1
+export CMUX_TREE_RAW='{"active":{},"caller":{},"windows":[]}'
+: > "$CMUX_LOG"; : > "$CMUX_CLOSED"
+. "$1"
+unset WT_MACHINE
+
+run_rem_close() {
+  local tag="$1" id="$2" rc_val="$3" err_val="$4" out_val="${5:-}" out="" rc=0
+  out="$(CMUX_SURFACE_LS='{"machines":[{"id":"vm-r","status":"running","local":false,"link_state":"connected"}],"resources":[]}' \
+    CMUX_VM_CLOSE_RC="$rc_val" CMUX_VM_CLOSE_ERR="$err_val" CMUX_VM_CLOSE_OUT="$out_val" \
+    _wt_surface_close_id "$id" "vm-r" 1 2>&1)" || rc=$?
+  printf '%s_rc=%s\n' "$tag" "$rc"
+  printf '%s_out=%s\n' "$tag" "$out"
+}
+
+run_rem_close "t142" "UUID-T142" "142" ""
+run_rem_close "t124" "UUID-T124" "124" ""
+run_rem_close "tprec" "UUID-TPREC" "142" "Terminal not found"
+run_rem_close "unsup" "UUID-UNSUP" "1" "Error: Unsupported: closing terminals on local."
+run_rem_close "dest" "UUID-DEST" "1" "Destination not found: vm-r."
+run_rem_close "nconn" "UUID-NCONN" "1" "This machine is not connected: vm-r."
+run_rem_close "hub" "UUID-HUB" "1" "The Cloud hub could not reach the VM port: connection refused."
+run_rem_close "linke" "UUID-LINKE" "1" "link error: closed"
+run_rem_close "uterm" "UUID-UTERM" "1" "Terminal not found"
+run_rem_close "usurf" "UUID-USURF" "1" "Unknown surface UUID-USURF."
+run_rem_close "mtid" "UUID-MTID" "1" "Missing or invalid terminal_id"
+run_rem_close "sym" "UUID-SYM" "1" "permission denied on symlink"
+run_rem_close "emp1" "UUID-EMP1" "1" ""
+
+# Sanitization & bounding: multiline + tab + ESC + UTF-8 + >220 chars + stdout capture
+_long="$(printf 'line1\t\033[31mred\033[0m — …\nline2 %0260d' 0)"
+run_rem_close "san" "UUID-SAN" "1" "$_long"
+run_rem_close "so" "UUID-SO" "1" "" "stdout-diag: Destination not found: vm-r"
+
+# Verify raw control bytes absent and truncation bounded inside the logged detail
+san_line="$(CMUX_SURFACE_LS='{"machines":[{"id":"vm-r","status":"running","local":false,"link_state":"connected"}],"resources":[]}' \
+  CMUX_VM_CLOSE_RC="1" CMUX_VM_CLOSE_ERR="$_long" _wt_surface_close_id "UUID-SAN2" "vm-r" 1 2>&1 || true)"
+san_detail="${san_line#*: }"
+san_lines="$(printf '%s\n' "$san_line" | wc -l | tr -d ' ')"
+printf 'san_lines=%s san_len=%s\n' "$san_lines" "${#san_detail}"
+case "$san_line" in *$'\t'*|*$'\r'*|*$'\033'*) echo "san_ctrl=BAD" ;; *) echo "san_ctrl=OK" ;; esac
+case "$san_detail" in *"— …"*'...') echo "san_utf8_trunc=OK" ;; *) echo "san_utf8_trunc=BAD" ;; esac
+
+# Verify none of the direct remote close failure arms wrote a phantom spawn-refused.tsv row
+pre_ref_rows="$( [ -f "$WT_DIR/spawn-refused.tsv" ] && wc -l < "$WT_DIR/spawn-refused.tsv" | tr -d ' ' || echo 0 )"
+echo "pre_ref_rows=$pre_ref_rows"
+
+# wt_spawn remote rollback failure propagates CLOSE-FAILED + rollback WARNING and logs exactly 1 spawn-refused.tsv row
+rm -f "$WT_DIR/spawn-refused.tsv"
+mkdir -p "$WT_DIR/worker-lane-rem-rb"
+rb_rem_rc=0
+rb_rem_out="$(WT_MACHINE=vm-r \
+  CMUX_SURFACE_LS='{"machines":[{"id":"vm-r","status":"running","local":false,"link_state":"connected"}],"resources":[]}' \
+  CMUX_SURFACE_OUT='OK resource=vm-r/terminal/UUID-REMRB terminal=UUID-REMRB' \
+  CMUX_VM_CLOSE_RC=1 CMUX_VM_CLOSE_ERR='This machine is not connected: vm-r.' \
+  wt_spawn "lane-rem-rb" "/tmp" "echo rb" 2>&1)" || rb_rem_rc=$?
+echo "rb_rem_rc=$rb_rem_rc"
+printf '%s\n' "$rb_rem_out"
+echo "rb_rem_ref_rows=$( [ -f "$WT_DIR/spawn-refused.tsv" ] && wc -l < "$WT_DIR/spawn-refused.tsv" | tr -d ' ' || echo 0 ) rb_rem_ref_row1=$(awk -F'\t' 'NR==1{print $1}' "$WT_DIR/spawn-refused.tsv" 2>/dev/null)"
+
+# wt_close remote failure surfaces classified warning, keeps record while wt_alive is true, removes once dead
+printf 'kind=terminal\nid=UUID-RCLS\nworkspace=\ngrammar=surface\nmachine=vm-r\n' > "$WT_DIR/worker-lane-rcls"
+cat > "$O/rcls1.1.out" <<'JSON'
+{"machines":[{"id":"vm-r","status":"running","local":false,"link_state":"connected"}],"resources":[{"kind":"terminal","machine":"vm-r","id":"vm-r/terminal/UUID-RCLS","lifecycle":"running"}]}
+JSON
+cat > "$O/rcls1.2.out" <<'JSON'
+{"machines":[{"id":"vm-r","status":"running","local":false,"link_state":"connected"}],"resources":[{"kind":"terminal","machine":"vm-r","id":"vm-r/terminal/UUID-RCLS","lifecycle":"running"}]}
+JSON
+rm -f "$O/rcls1.n"
+rcls1_rc=0
+rcls1_out="$(CMUX_SURFACE_LS_SEQ="$O/rcls1" CMUX_VM_CLOSE_RC=142 CMUX_VM_CLOSE_ERR="" wt_close "lane-rcls" 2>&1)" || rcls1_rc=$?
+echo "rcls1_rc=$rcls1_rc rcls1_rec=$([ -f "$WT_DIR/worker-lane-rcls" ] && echo kept || echo gone)"
+printf '%s\n' "$rcls1_out"
+cat > "$O/rcls2.1.out" <<'JSON'
+{"machines":[{"id":"vm-r","status":"running","local":false,"link_state":"connected"}],"resources":[{"kind":"terminal","machine":"vm-r","id":"vm-r/terminal/UUID-RCLS","lifecycle":"running"}]}
+JSON
+cat > "$O/rcls2.2.out" <<'JSON'
+{"machines":[{"id":"vm-r","status":"running","local":false,"link_state":"connected"}],"resources":[]}
+JSON
+rm -f "$O/rcls2.n"
+rcls2_rc=0
+CMUX_SURFACE_LS_SEQ="$O/rcls2" CMUX_VM_CLOSE_RC=142 CMUX_VM_CLOSE_ERR="" wt_close "lane-rcls" >/dev/null 2>&1 || rcls2_rc=$?
+echo "rcls2_rc=$rcls2_rc rcls2_rec=$([ -f "$WT_DIR/worker-lane-rcls" ] && echo kept || echo gone)"
+
+# Local CLOSE-FAILED pin (#4816#issuecomment-7857962928): projected local surface with CMUX_CLOSE_SURFACE_FAIL=1
+rm -f "$WT_DIR/spawn-refused.tsv"
+printf 'kind=terminal\nid=UUID-LFAIL\nworkspace=\ngrammar=surface\nmachine=local\n' > "$WT_DIR/worker-lane-lfail"
+lfail_ls='{"machines":[{"id":"local","status":"running","local":true,"link_state":"n/a"}],"resources":[{"kind":"terminal","machine":"local","id":"local/terminal/UUID-LFAIL","lifecycle":"running"}],"projections":[{"id":"p-lf","workspace_id":"ws-fail","surface_id":"UUID-LFAIL","resource_id":"local/terminal/UUID-LFAIL"}]}'
+lf_direct_rc=0
+lf_direct_out="$(CMUX_SURFACE_LS="$lfail_ls" CMUX_CLOSE_SURFACE_FAIL=1 _wt_surface_close_id "UUID-LFAIL" "local" 1 2>&1)" || lf_direct_rc=$?
+echo "lf_direct_rc=$lf_direct_rc"
+printf '%s\n' "$lf_direct_out"
+lf_close_rc=0
+lf_close_out="$(CMUX_SURFACE_LS="$lfail_ls" CMUX_CLOSE_SURFACE_FAIL=1 wt_close "lane-lfail" 2>&1)" || lf_close_rc=$?
+echo "lf_close_rc=$lf_close_rc lf_close_rec=$([ -f "$WT_DIR/worker-lane-lfail" ] && echo kept || echo gone)"
+printf '%s\n' "$lf_close_out"
+echo "lf_ref_rows=$( [ -f "$WT_DIR/spawn-refused.tsv" ] && wc -l < "$WT_DIR/spawn-refused.tsv" | tr -d ' ' || echo 0 )"
+SH
+out="$(bash "$TMP/t_close_classify.sh" "$LIB" "$TMP/bin-host" "$TMP/Ot6" "$TMP/cmux_t6.log" "$TMP/closed_t6.log" 2>&1)"
+rc=0
+for exp in \
+  "t142_rc=1" "CLOSE-FAILED surface 'UUID-T142' on 'vm-r' [timeout, rc=142]: (no output)" \
+  "t124_rc=1" "CLOSE-FAILED surface 'UUID-T124' on 'vm-r' [timeout, rc=124]: (no output)" \
+  "tprec_rc=1" "CLOSE-FAILED surface 'UUID-TPREC' on 'vm-r' [timeout, rc=142]: Terminal not found" \
+  "unsup_rc=1" "CLOSE-FAILED surface 'UUID-UNSUP' on 'vm-r' [unsupported, rc=1]: Error: Unsupported: closing terminals on local." \
+  "dest_rc=1" "CLOSE-FAILED surface 'UUID-DEST' on 'vm-r' [vm-unreachable, rc=1]: Destination not found: vm-r." \
+  "nconn_rc=1" "CLOSE-FAILED surface 'UUID-NCONN' on 'vm-r' [vm-unreachable, rc=1]: This machine is not connected: vm-r." \
+  "hub_rc=1" "CLOSE-FAILED surface 'UUID-HUB' on 'vm-r' [vm-unreachable, rc=1]: The Cloud hub could not reach the VM port: connection refused." \
+  "linke_rc=1" "CLOSE-FAILED surface 'UUID-LINKE' on 'vm-r' [vm-unreachable, rc=1]: link error: closed" \
+  "uterm_rc=1" "CLOSE-FAILED surface 'UUID-UTERM' on 'vm-r' [unknown-terminal, rc=1]: Terminal not found" \
+  "usurf_rc=1" "CLOSE-FAILED surface 'UUID-USURF' on 'vm-r' [unknown-terminal, rc=1]: Unknown surface UUID-USURF." \
+  "mtid_rc=1" "CLOSE-FAILED surface 'UUID-MTID' on 'vm-r' [unknown-terminal, rc=1]: Missing or invalid terminal_id" \
+  "sym_rc=1" "CLOSE-FAILED surface 'UUID-SYM' on 'vm-r' [close-failed, rc=1]: permission denied on symlink" \
+  "emp1_rc=1" "CLOSE-FAILED surface 'UUID-EMP1' on 'vm-r' [close-failed, rc=1]: (no output)" \
+  "san_rc=1" "san_lines=1 san_len=220" "san_ctrl=OK" "san_utf8_trunc=OK" \
+  "so_rc=1" "CLOSE-FAILED surface 'UUID-SO' on 'vm-r' [vm-unreachable, rc=1]: stdout-diag: Destination not found: vm-r" \
+  "pre_ref_rows=0" \
+  "rb_rem_rc=1" "CLOSE-FAILED surface 'UUID-REMRB' on 'vm-r' [vm-unreachable, rc=1]: This machine is not connected: vm-r." \
+  "WARNING lane-rem-rb: rollback could not close terminal 'UUID-REMRB' on 'vm-r'" "rb_rem_ref_rows=1 rb_rem_ref_row1=lane-rem-rb" \
+  "rcls1_rc=1 rcls1_rec=kept" "CLOSE-FAILED surface 'UUID-RCLS' on 'vm-r' [timeout, rc=142]: (no output)" \
+  "rcls2_rc=0 rcls2_rec=gone" \
+  "lf_direct_rc=1" "CLOSE-FAILED surface 'UUID-LFAIL' on local: projected close-surface failed" \
+  "lf_close_rc=1 lf_close_rec=kept" "lf_ref_rows=0"
+do
+  case "$out" in *"$exp"*) : ;; *) rc=1; echo "      missing '$exp' in: $out" ;; esac
+done
+ck "remote cmux vm terminal close failure propagation/classification, sanitization, rollback/wt_close wiring, and local CLOSE-FAILED pin work" $rc
 
 printf '  %d passed, %d failed\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ] || exit 1
