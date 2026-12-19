@@ -2429,67 +2429,71 @@ EOF
 # what the comparison needs and all it can justify.
 #
 # Return code: 0 the signature was taken; 1 the walk could not be completed => caller FAILS the removal.
-evidence_signature() {
-    local path="$1" r sig tgt prc
+_evidence_signature_emit() {
+    local path="$1" r tgt prc
     shift
-    sig="$(
-        for r in "$@"; do
-            # `*/*` is unreachable by construction (`is_lane_evidence_entry` requires a ROOT name, so a
-            # nested entry can never make a row clean — it is `ignored-artifact` ⇒ PRESERVE upstream), and
-            # `''`/`<none>` are the no-evidence encodings. Skipped rather than signed: a name with a slash
-            # would silently narrow the digest if that seam ever changed.
-            case "$r" in ''|'<none>'|*/*) continue ;; esac
-            # ⛔ THE LINK TEST COMES FIRST, because `fs_exists_bounded` deliberately says TRUE for a
-            # DANGLING symlink (`-e || -L`), so testing existence before link-ness sent a broken link
-            # into the `cksum` arm and red'd every pass (review of #3422 round 11, P2).
-            # ⛔ BOUNDED, like every other stat on this path (review of #3422 round 12, P3): a bare
-            # `[ -L ]`/`readlink` on a checkout whose mount has hung wedges the whole pass, and the
-            # oneshot unit has no timeout — so the doctrine stated above `lane_evidence_present` has to
-            # hold HERE too. A `readlink` that fails is a walk that could not complete (RED), not a
-            # `link r -> ` line that compares equal to itself forever.
-            #
-            # ⛔ AND "COULD NOT ANSWER" IS NOT "ABSENT" HERE EITHER (review of #3422 rounds 13/14). The
-            # probes are pure predicates, so their ONLY legitimate non-zero answer is 1 ("not a link" /
-            # "not a dir" / "absent"). Whitelisting just `124|125` was not enough: `lib/bounded.sh` can
-            # also surface 137 (its sentinel could not be written, so the watchdog SIGKILLs without one),
-            # 126/127 from `timeout`, or a killed child — and every one of those read as "absent" drops
-            # the root from the digest with rc 0, i.e. an INERT comparison that compares equal to itself
-            # forever (measured: two trees, one appended to, both digesting to `4294967295 0`).
-            prc=0
-            fs_link_bounded "$REAP_WT_REMOVE_TIMEOUT" "$path/$r" || prc=$?
-            case "$prc" in
-                0)
-                    tgt="$(fs_bounded_out "$REAP_WT_REMOVE_TIMEOUT" readlink "$path/$r")" || exit 3
-                    printf 'link %s -> %s\n' "$r" "$tgt"
-                    continue ;;
-                1) : ;;                       # the only legitimate "no"
-                *) exit 3 ;;                  # never answered (124/125/137/126/127/…) => RED
-            esac
-            prc=0
-            fs_isdir_bounded "$REAP_WT_REMOVE_TIMEOUT" "$path/$r" || prc=$?
-            case "$prc" in
-                0)
-                    # `-type f` for content, PLUS `-type l` for the links inside the root: `tar` stores an
-                    # inner link as a link, so retargeting one during the archive is a change the file
-                    # listing cannot see (review of #3422 round 12, P3). `cksum` would follow such a link,
-                    # so the link arm prints the link's own target — and a `readlink` that fails there
-                    # reds the pass (round 13, P2) instead of emitting `link <path> -> ` forever.
-                    fs_bounded_out "$REAP_WT_REMOVE_TIMEOUT" "$FIND_BIN" "$path/$r/" \
-                        \( -type f -exec cksum {} + \) -o \
-                        \( -type l -exec sh -c 'for l; do t="$(readlink "$l")" || exit 3; printf "link %s -> %s\n" "$l" "$t"; done' sh {} + \) || exit 3
-                    continue ;;
-                1) : ;;
-                *) exit 3 ;;
-            esac
-            prc=0
-            fs_exists_bounded "$REAP_WT_REMOVE_TIMEOUT" "$path/$r" || prc=$?
-            case "$prc" in
-                0) fs_bounded_out "$REAP_WT_REMOVE_TIMEOUT" cksum "$path/$r" || exit 3 ;;
-                1) : ;;
-                *) exit 3 ;;
-            esac
-        done | sed '/^$/d' | sort -u | cksum
-    )" || return 1
+    for r in "$@"; do
+        # `*/*` is unreachable by construction (`is_lane_evidence_entry` requires a ROOT name, so a
+        # nested entry can never make a row clean — it is `ignored-artifact` ⇒ PRESERVE upstream), and
+        # `''`/`<none>` are the no-evidence encodings. Skipped rather than signed: a name with a slash
+        # would silently narrow the digest if that seam ever changed.
+        case "$r" in ''|'<none>'|*/*) continue ;; esac
+        # ⛔ THE LINK TEST COMES FIRST, because `fs_exists_bounded` deliberately says TRUE for a
+        # DANGLING symlink (`-e || -L`), so testing existence before link-ness sent a broken link
+        # into the `cksum` arm and red'd every pass (review of #3422 round 11, P2).
+        # ⛔ BOUNDED, like every other stat on this path (review of #3422 round 12, P3): a bare
+        # `[ -L ]`/`readlink` on a checkout whose mount has hung wedges the whole pass, and the
+        # oneshot unit has no timeout — so the doctrine stated above `lane_evidence_present` has to
+        # hold HERE too. A `readlink` that fails is a walk that could not complete (RED), not a
+        # `link r -> ` line that compares equal to itself forever.
+        #
+        # ⛔ AND "COULD NOT ANSWER" IS NOT "ABSENT" HERE EITHER (review of #3422 rounds 13/14). The
+        # probes are pure predicates, so their ONLY legitimate non-zero answer is 1 ("not a link" /
+        # "not a dir" / "absent"). Whitelisting just `124|125` was not enough: `lib/bounded.sh` can
+        # also surface 137 (its sentinel could not be written, so the watchdog SIGKILLs without one),
+        # 126/127 from `timeout`, or a killed child — and every one of those read as "absent" drops
+        # the root from the digest with rc 0, i.e. an INERT comparison that compares equal to itself
+        # forever (measured: two trees, one appended to, both digesting to `4294967295 0`).
+        prc=0
+        fs_link_bounded "$REAP_WT_REMOVE_TIMEOUT" "$path/$r" || prc=$?
+        case "$prc" in
+            0)
+                tgt="$(fs_bounded_out "$REAP_WT_REMOVE_TIMEOUT" readlink "$path/$r")" || exit 3
+                printf 'link %s -> %s\n' "$r" "$tgt"
+                continue ;;
+            1) : ;;                       # the only legitimate "no"
+            *) exit 3 ;;                  # never answered (124/125/137/126/127/…) => RED
+        esac
+        prc=0
+        fs_isdir_bounded "$REAP_WT_REMOVE_TIMEOUT" "$path/$r" || prc=$?
+        case "$prc" in
+            0)
+                # `-type f` for content, PLUS `-type l` for the links inside the root: `tar` stores an
+                # inner link as a link, so retargeting one during the archive is a change the file
+                # listing cannot see (review of #3422 round 12, P3). `cksum` would follow such a link,
+                # so the link arm prints the link's own target — and a `readlink` that fails there
+                # reds the pass (round 13, P2) instead of emitting `link <path> -> ` forever.
+                fs_bounded_out "$REAP_WT_REMOVE_TIMEOUT" "$FIND_BIN" "$path/$r/" \
+                    \( -type f -exec cksum {} + \) -o \
+                    \( -type l -exec sh -c 'for l; do t="$(readlink "$l")" || exit 3; printf "link %s -> %s\n" "$l" "$t"; done' sh {} + \) || exit 3
+                continue ;;
+            1) : ;;
+            *) exit 3 ;;
+        esac
+        prc=0
+        fs_exists_bounded "$REAP_WT_REMOVE_TIMEOUT" "$path/$r" || prc=$?
+        case "$prc" in
+            0) fs_bounded_out "$REAP_WT_REMOVE_TIMEOUT" cksum "$path/$r" || exit 3 ;;
+            1) : ;;
+            *) exit 3 ;;
+        esac
+    done
+}
+
+evidence_signature() {
+    local path="$1" sig
+    shift
+    sig="$(_evidence_signature_emit "$path" "$@" | sed '/^$/d' | sort -u | cksum)" || return 1
     printf '%s' "$sig"
     return 0
 }
