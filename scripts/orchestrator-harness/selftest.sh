@@ -4767,7 +4767,7 @@ ck "…while the one act that ADDS a run to the queue — the CI rerun — is st
 ck "both merge spawn sites (the review order review-<PR> + rail-mode GREEN merge-<PR>) carry the load gate" $rc
 [ "$review_site" = "1" ] && rc=0 || rc=1
 ck "the review-fix spawn carries the load gate" $rc
-grep -qE 'gh(_bounded)? pr merge "\$PR" --repo "\$OR" --squash >>"\$LOG"' "$LOOP" && rc=0 || rc=1
+grep -qE '^[[:space:]]*(if|elif) gh(_bounded)? pr merge "\$PR" --repo "\$OR" --squash( \$\{_m_pin\[@\]\+"\$\{_m_pin\[@\]\}"\})? >>"\$LOG"' "$LOOP" && rc=0 || rc=1
 ck "the cheap merge path stays ungated" $rc
 
 # ── refresh-candidates.sh: the pool is ordered by SEVERITY, not by issue number ─────
