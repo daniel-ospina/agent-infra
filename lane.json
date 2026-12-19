@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/prd-daniel-ospina-tortoise-16818.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/16804-p0-mcp-write-hang-and-isolation"
+    },
+    {
+      "kind": "sha",
+      "value": "aed1a2f970aa56474216d6d9c50519ecab736d8f"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/prd-16818"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 36018,
+  "ended_at": 1797667163,
+  "exit_code": 143,
+  "heartbeat_at": 1797667163,
+  "host": "pi-cell-2",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "pi-cell-2.kprfix-prd-daniel-ospina-tortoise-16818-1797631145-p3475379-61d2e76e",
+  "lease_until": 1797703763,
+  "pid": 3475379,
+  "reason": "bound:exceeded-wallclock",
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797631145,
+  "state": "FAILED",
+  "tag": "prd-daniel-ospina-tortoise-16818",
+  "worktree": "/home/cmux/tortoise/.worktrees/prd-16818"
+}
