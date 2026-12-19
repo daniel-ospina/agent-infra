@@ -41,57 +41,73 @@ RESET="$((NOW + 720))"
 # ── the stub "real" gh ─────────────────────────────────────────────────────────────────────────────
 # Scenario decides what the BUDGET meter says and whether GraphQL answers; everything else is a fixed
 # REST/GraphQL payload, so a difference in the output can only come from the layer under test.
-cat >"$TMP/gh" <<STUB
+_gcf_shq() { local s="${1:-}" q="'"; printf "'%s'" "${s//$q/$q\\$q$q}"; }
+mkdir -p "$TMP/canary_bin"
+for _cn in gh graphqldead reviews pr-list; do
+  cat >"$TMP/canary_bin/$_cn" <<'CANARY'
 #!/usr/bin/env bash
-printf '%s\n' "\$*" >> "\$GH_TEST_LOG"
-case "\$1 \$2" in
+printf 'hit\n' >> "${CANARY_HIT:?}"
+echo "canary executed" >&2
+exit 99
+CANARY
+  chmod +x "$TMP/canary_bin/$_cn"
+done
+(
+  CANARY_HIT="$TMP/canary.hit"
+  PATH="$TMP/canary_bin:$PATH"
+  {
+    printf '#!/usr/bin/env bash\n'
+    printf 'RESET=%s\n' "$(_gcf_shq "$RESET")"
+    cat <<'STUB'
+printf '%s\n' "$*" >> "$GH_TEST_LOG"
+case "$1 $2" in
   "api rate_limit")
     # core: EMPTY (the incident). graphql: 4745 of 5000 (the headroom that existed and went unused).
-    if [ "\${GH_TEST_SCENARIO:-}" = "coreok" ]; then
-      printf '{"resources":{"core":{"limit":5000,"remaining":3000,"reset":$RESET,"used":2000},"graphql":{"limit":5000,"remaining":4000,"reset":$RESET,"used":1000}}}\n'
-    elif [ "\${GH_TEST_SCENARIO:-}" = "shl" ]; then
-      printf '{"resources":{"core":{"limit":5000,"remaining":3000,"reset":$RESET,"used":2000},"graphql":{"limit":5000,"remaining":4000,"reset":$RESET,"used":1000}}}\n'
-    elif [ "\${GH_TEST_SCENARIO:-}" = "secondary" ]; then
-      printf '{"resources":{"core":{"limit":5000,"remaining":3200,"reset":$RESET,"used":1800},"graphql":{"limit":5000,"remaining":4000,"reset":$RESET,"used":1000}}}\n'
-    elif [ "\${GH_TEST_SCENARIO:-}" = "low" ]; then
+    if [ "${GH_TEST_SCENARIO:-}" = "coreok" ]; then
+      printf '%s\n' '{"resources":{"core":{"limit":5000,"remaining":3000,"reset":'"$RESET"',"used":2000},"graphql":{"limit":5000,"remaining":4000,"reset":'"$RESET"',"used":1000}}}'
+    elif [ "${GH_TEST_SCENARIO:-}" = "shl" ]; then
+      printf '%s\n' '{"resources":{"core":{"limit":5000,"remaining":3000,"reset":'"$RESET"',"used":2000},"graphql":{"limit":5000,"remaining":4000,"reset":'"$RESET"',"used":1000}}}'
+    elif [ "${GH_TEST_SCENARIO:-}" = "secondary" ]; then
+      printf '%s\n' '{"resources":{"core":{"limit":5000,"remaining":3200,"reset":'"$RESET"',"used":1800},"graphql":{"limit":5000,"remaining":4000,"reset":'"$RESET"',"used":1000}}}'
+    elif [ "${GH_TEST_SCENARIO:-}" = "low" ]; then
       # 50 left: inside the low-water band, NOT empty.
-      printf '{"resources":{"core":{"limit":5000,"remaining":50,"reset":$RESET,"used":4950},"graphql":{"limit":5000,"remaining":4000,"reset":$RESET,"used":1000}}}\n'
-    elif [ "\${GH_TEST_SCENARIO:-}" = "floor" ]; then
+      printf '%s\n' '{"resources":{"core":{"limit":5000,"remaining":50,"reset":'"$RESET"',"used":4950},"graphql":{"limit":5000,"remaining":4000,"reset":'"$RESET"',"used":1000}}}'
+    elif [ "${GH_TEST_SCENARIO:-}" = "floor" ]; then
       # 400 left: ABOVE the pre-#2342 reserve (100) and BELOW the #2342 floor (800) — exactly the
       # window in which the fleet used to spend the reserve on polling (#2342).
-      printf '{"resources":{"core":{"limit":5000,"remaining":400,"reset":$RESET,"used":4600},"graphql":{"limit":5000,"remaining":4000,"reset":$RESET,"used":1000}}}\n'
+      printf '%s\n' '{"resources":{"core":{"limit":5000,"remaining":400,"reset":'"$RESET"',"used":4600},"graphql":{"limit":5000,"remaining":4000,"reset":'"$RESET"',"used":1000}}}'
     else
-      printf '{"resources":{"core":{"limit":5000,"remaining":0,"reset":$RESET,"used":5000},"graphql":{"limit":5000,"remaining":4745,"reset":$RESET,"used":255}}}\n'
+      printf '%s\n' '{"resources":{"core":{"limit":5000,"remaining":0,"reset":'"$RESET"',"used":5000},"graphql":{"limit":5000,"remaining":4745,"reset":'"$RESET"',"used":255}}}'
     fi
     ;;
   "api graphql")
-    if [ "\${GH_TEST_SCENARIO:-}" = "graphqldead" ]; then
+    if [ "${GH_TEST_SCENARIO:-}" = "graphqldead" ]; then
       printf 'API rate limit exceeded for user ID 81560491.\n' >&2
       exit 1
     fi
     # ⛔ THE REAL FAILURE SHAPE (#2342 review, P2). `gh api graphql` prints its ERROR DOCUMENT on
     # STDOUT, not stderr — so a fixture that only writes stderr (`graphqldead` above) cannot see a
     # failover arm that copies that body to the caller. This arm is the measured shape.
-    if [ "\${GH_TEST_SCENARIO:-}" = "graphqldeadbody" ]; then
+    if [ "${GH_TEST_SCENARIO:-}" = "graphqldeadbody" ]; then
       printf '{"data":null,"errors":[{"type":"RATE_LIMITED","message":"API rate limit exceeded"}]}\n'
       exit 1
     fi
     # Round-4 review: a CONNECTION that is absent, and one that is TRUNCATED, must not be answered as
     # if it were complete (a missing `reviews` key answered rc 0 with an empty list; 150 reviews
     # answered the first 100 as if that were all of them).
-    if [ "\${GH_TEST_SCENARIO:-}" = "noreviews" ]; then
+    if [ "${GH_TEST_SCENARIO:-}" = "noreviews" ]; then
       printf '{"data":{"repository":{"pullRequest":{"number":7,"state":"OPEN"}}}}\n'
       exit 0
     fi
-    if [ "\${GH_TEST_SCENARIO:-}" = "reviewsnext" ]; then
+    if [ "${GH_TEST_SCENARIO:-}" = "reviewsnext" ]; then
       printf '{"data":{"repository":{"pullRequest":{"reviews":{"pageInfo":{"hasNextPage":true},"nodes":[{"databaseId":1,"state":"APPROVED"}]}}}}}\n'
       exit 0
     fi
-    if [ "\${GH_TEST_SCENARIO:-}" = "nopi" ]; then
+    if [ "${GH_TEST_SCENARIO:-}" = "nopi" ]; then
       printf '{"data":{"repository":{"pullRequest":{"reviews":{"nodes":[{"databaseId":1,"state":"APPROVED"}]}}}}}\n'
       exit 0
     fi
-    if [ "\${GH_TEST_SCENARIO:-}" = "reviewsok" ]; then
+    if [ "${GH_TEST_SCENARIO:-}" = "reviewsok" ]; then
       printf '{"data":{"repository":{"pullRequest":{"reviews":{"pageInfo":{"hasNextPage":false},"nodes":[{"databaseId":1,"state":"APPROVED","body":"b","submittedAt":"x","commit":{"oid":"c1"},"author":{"login":"daniel-ospina"}}]}}}}}\n'
       exit 0
     fi
@@ -99,10 +115,8 @@ case "\$1 \$2" in
     ;;
   "api repos/o/r/pulls/7")
     # core is EMPTY in every scenario but coreok: a REST read is REFUSED, exactly like 14:03Z.
-    # NOTE: no backticks anywhere inside this heredoc — it is UNQUOTED, so they would be
-    # command-substituted and the stub's comment would lose the span (measured: a stray
-    # "coreok: command not found" on stderr at generation time).
-    if [ "\${GH_TEST_SCENARIO:-}" != "coreok" ]; then
+    # NOTE: this heredoc is quoted (`<<'STUB'`), so backticks in comments are literal (#4812).
+    if [ "${GH_TEST_SCENARIO:-}" != "coreok" ]; then
       printf 'API rate limit exceeded for user ID 81560491.\n' >&2
       exit 1
     fi
@@ -132,11 +146,11 @@ case "\$1 \$2" in
     # conditional_fetch frames its GETs with --include. The "secondary" scenario answers a BURST
     # refusal the way GitHub does: 403, a phrase, and x-ratelimit-remaining still ABOVE zero.
     # "shl" is the same burst WITHOUT a remaining counter at all — absent must read as UNKNOWN.
-    # NOTE: no backticks in this heredoc — it is unquoted, so they would be command-substituted.
-    if [ "\${GH_TEST_SCENARIO:-}" = "secondary" ] || [ "\${GH_TEST_SCENARIO:-}" = "shl" ]; then
+    # NOTE: this heredoc is quoted (`<<'STUB'`), so backticks in comments are literal (#4812).
+    if [ "${GH_TEST_SCENARIO:-}" = "secondary" ] || [ "${GH_TEST_SCENARIO:-}" = "shl" ]; then
       # AND IT MUST EXIT NON-ZERO: a real gh fails on a 403, and a 0-exit stub would be read as a
       # SUCCESS (the body emitted, rc 0) — the exact “a refusal looks like an answer” shape.
-      if [ "\${GH_TEST_SCENARIO:-}" = "shl" ]; then
+      if [ "${GH_TEST_SCENARIO:-}" = "shl" ]; then
         printf 'HTTP/2.0 403 Forbidden\r\nRetry-After: 1\r\nX-RateLimit-Reset: %s\r\n\r\n{"message":"You have exceeded a secondary rate limit"}\r\n' "$RESET"
       else
         printf 'HTTP/2.0 403 Forbidden\r\nX-RateLimit-Remaining: 3200\r\nX-RateLimit-Reset: %s\r\n\r\n{"message":"You have exceeded a secondary rate limit"}\r\n' "$RESET"
@@ -145,9 +159,9 @@ case "\$1 \$2" in
       printf 'gh: You have exceeded a secondary rate limit (HTTP 403)\n' >&2
       exit 1
     else
-      case "\$*" in
+      case "$*" in
         *If-None-Match*)
-          if [ "\${GH_TEST_SCENARIO:-}" = "etagchg" ]; then
+          if [ "${GH_TEST_SCENARIO:-}" = "etagchg" ]; then
             # the resource CHANGED, so the conditional GET is NOT free: this is the case that used to be
             # retried into the pool the layer had measured as empty
             printf 'HTTP/2.0 200 OK\r\nETag: "e2"\r\nContent-Type: application/json\r\n\r\n{"contexts":["pipeline-compliance"]}\r\n'
@@ -163,12 +177,21 @@ case "\$1 \$2" in
     fi
     ;;
   *)
-    printf 'stub gh: unexpected argv: %s\n' "\$*" >&2
+    printf 'stub gh: unexpected argv: %s\n' "$*" >&2
     exit 42
     ;;
 esac
 STUB
+  }
+) >"$TMP/gh" 2>"$TMP/gen_gh.err"
 chmod +x "$TMP/gh"
+ck "(stub) gh stub generation emits zero stderr (#4812)" $([ ! -s "$TMP/gen_gh.err" ] && echo 0 || echo 1)
+ck "(stub) gh stub generation never executed PATH canaries" $([ ! -e "$TMP/canary.hit" ] && echo 0 || echo 1)
+ck "(stub) generated gh stub passes bash -n" $(bash -n "$TMP/gh" >/dev/null 2>&1 && echo 0 || echo 1)
+ck "(stub) generated gh stub preserves all 4 literal backtick spans" \
+   $(grep -Fq '`gh api graphql`' "$TMP/gh" && grep -Fq '`graphqldead`' "$TMP/gh" && grep -Fq '`reviews`' "$TMP/gh" && grep -Fq '`pr-list`' "$TMP/gh" && echo 0 || echo 1)
+ck "(stub) generated gh stub binds RESET preamble" $(grep -Fq "RESET='$RESET'" "$TMP/gh" && echo 0 || echo 1)
+ck "(stub) generated gh stub leaves zero unexpanded :\$RESET inside JSON" $(grep -Fq ':$RESET' "$TMP/gh" && echo 1 || echo 0)
 
 # isolated state dir per scenario: no scenario can inherit another's cache, budget snapshot or health
 reset_env() {

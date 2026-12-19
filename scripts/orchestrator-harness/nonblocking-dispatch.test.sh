@@ -244,82 +244,102 @@ except OSError:
 if dest:
     sys.stdout.write(dest)
 PYTRACE
-cat > "$R/bin/git" <<EOS
+_nbd_shq() { local s="${1:-}" q="'"; printf "'%s'" "${s//$q/$q\\$q$q}"; }
+mkdir -p "$R/canary_bin"
+cat > "$R/canary_bin/none" <<'CANARY'
 #!/usr/bin/env bash
-real_git='$REAL_GIT'
-trace_py='$R/bin/trace_dest.py'
-log="\${GIT_CALL_LOG:-/dev/null}"
-{ printf 'GIT_CALL'; for a in "\$@"; do printf '\\t%s' "\$a"; done; printf '\\n'; } >> "\$log"
+printf 'hit\n' >> "${CANARY_HIT:?}"
+echo "canary executed" >&2
+exit 99
+CANARY
+chmod +x "$R/canary_bin/none"
+(
+  CANARY_HIT="$R/canary.hit"
+  PATH="$R/canary_bin:$PATH"
+  {
+    printf '#!/usr/bin/env bash\n'
+    printf 'real_git=%s\n' "$(_nbd_shq "$REAL_GIT")"
+    printf 'trace_py=%s\n' "$(_nbd_shq "$R/bin/trace_dest.py")"
+    cat <<'EOS'
+log="${GIT_CALL_LOG:-/dev/null}"
+{ printf 'GIT_CALL'; for a in "$@"; do printf '\t%s' "$a"; done; printf '\n'; } >> "$log"
 # Observe the physical repository selected by each ACTUAL saved-ref read (via git Trace2's file
 # transport upload-pack destination, handling both child-argv forms and paths with spaces) and the
 # number of reads. Resolution-only commands (remote get-url, ls-remote --get-url) are never reads.
-selected="\$(pwd -P)"; prev=""; is_ls=0; resolution_only=0
-for a in "\$@"; do
-  if [ "\$prev" = "-C" ]; then
-    case "\$a" in /*) _p="\$a" ;; *) _p="\$selected/\$a" ;; esac
-    if [ -d "\$_p" ]; then selected="\$(cd -P -- "\$_p" 2>/dev/null && pwd -P)"; else selected="UNRESOLVED"; fi
+selected="$(pwd -P)"; prev=""; is_ls=0; resolution_only=0
+for a in "$@"; do
+  if [ "$prev" = "-C" ]; then
+    case "$a" in /*) _p="$a" ;; *) _p="$selected/$a" ;; esac
+    if [ -d "$_p" ]; then selected="$(cd -P -- "$_p" 2>/dev/null && pwd -P)"; else selected="UNRESOLVED"; fi
   fi
-  case "\$a" in
+  case "$a" in
     ls-remote) is_ls=1 ;;
     --get-url|--help) resolution_only=1 ;;
   esac
-  prev="\$a"
+  prev="$a"
 done
 _fail_origin_read=0; _prev_arg=""; _has_config=0; _has_origin_url=0
-for _a in "\$@"; do
-  [ "\$_prev_arg" = "remote" ] && [ "\$_a" = "get-url" ] && _fail_origin_read=1
-  [ "\$_a" = "config" ] && _has_config=1
-  [ "\$_a" = "remote.origin.url" ] && _has_origin_url=1
-  _prev_arg="\$_a"
+for _a in "$@"; do
+  [ "$_prev_arg" = "remote" ] && [ "$_a" = "get-url" ] && _fail_origin_read=1
+  [ "$_a" = "config" ] && _has_config=1
+  [ "$_a" = "remote.origin.url" ] && _has_origin_url=1
+  _prev_arg="$_a"
 done
-[ "\$_has_config" = 1 ] && [ "\$_has_origin_url" = 1 ] && _fail_origin_read=1
-if [ "\$_fail_origin_read" = 1 ] && [ -n "\${FAIL_ORIGIN_READ_WT:-}" ] \
-   && [ "\$selected" = "\$(cd -P -- "\$FAIL_ORIGIN_READ_WT" 2>/dev/null && pwd -P)" ]; then
+[ "$_has_config" = 1 ] && [ "$_has_origin_url" = 1 ] && _fail_origin_read=1
+if [ "$_fail_origin_read" = 1 ] && [ -n "${FAIL_ORIGIN_READ_WT:-}" ] \
+   && [ "$selected" = "$(cd -P -- "$FAIL_ORIGIN_READ_WT" 2>/dev/null && pwd -P)" ]; then
   exit 128
 fi
 # Transition after the dispatcher has durably recorded its foreground admission (the .started stamp)
 # and before the worker grades: anchor on the observed stamp, not on a particular git command spelling.
-if [ -n "\${AFTER_ADMIT_ORIGIN_TO:-}" ] && [ -n "\${AFTER_ADMIT_STAMP:-}" ] \
-   && [ -n "\${AFTER_ADMIT_WT:-}" ] && [ -n "\${AFTER_ADMIT_MARKER:-}" ] \
-   && [ -f "\$AFTER_ADMIT_STAMP" ] && [ ! -f "\$AFTER_ADMIT_MARKER" ] \
-   && [ "\$selected" = "\$(cd -P -- "\$AFTER_ADMIT_WT" 2>/dev/null && pwd -P)" ]; then
-  "\$real_git" -C "\$selected" remote set-url origin "\$AFTER_ADMIT_ORIGIN_TO" \
-    || "\$real_git" -C "\$selected" remote add origin "\$AFTER_ADMIT_ORIGIN_TO"
-  : > "\$AFTER_ADMIT_MARKER"
+if [ -n "${AFTER_ADMIT_ORIGIN_TO:-}" ] && [ -n "${AFTER_ADMIT_STAMP:-}" ] \
+   && [ -n "${AFTER_ADMIT_WT:-}" ] && [ -n "${AFTER_ADMIT_MARKER:-}" ] \
+   && [ -f "$AFTER_ADMIT_STAMP" ] && [ ! -f "$AFTER_ADMIT_MARKER" ] \
+   && [ "$selected" = "$(cd -P -- "$AFTER_ADMIT_WT" 2>/dev/null && pwd -P)" ]; then
+  "$real_git" -C "$selected" remote set-url origin "$AFTER_ADMIT_ORIGIN_TO" \
+    || "$real_git" -C "$selected" remote add origin "$AFTER_ADMIT_ORIGIN_TO"
+  : > "$AFTER_ADMIT_MARKER"
 fi
 # Break the worktree's .git after the dispatcher durably recorded its foreground admission: the
 # worker's re-check must refuse the now-unreadable checkout, never admit it as the recorded `none`.
-if [ -n "\${AFTER_ADMIT_BREAK_GIT:-}" ] && [ -n "\${AFTER_ADMIT_STAMP:-}" ] \
-   && [ -n "\${AFTER_ADMIT_MARKER:-}" ] \
-   && [ -f "\$AFTER_ADMIT_STAMP" ] && [ ! -f "\$AFTER_ADMIT_MARKER" ]; then
-  if [ -e "\$AFTER_ADMIT_BREAK_GIT/.git" ]; then
-    mv "\$AFTER_ADMIT_BREAK_GIT/.git" "\$AFTER_ADMIT_BREAK_GIT/.git.broken-4152"
+if [ -n "${AFTER_ADMIT_BREAK_GIT:-}" ] && [ -n "${AFTER_ADMIT_STAMP:-}" ] \
+   && [ -n "${AFTER_ADMIT_MARKER:-}" ] \
+   && [ -f "$AFTER_ADMIT_STAMP" ] && [ ! -f "$AFTER_ADMIT_MARKER" ]; then
+  if [ -e "$AFTER_ADMIT_BREAK_GIT/.git" ]; then
+    mv "$AFTER_ADMIT_BREAK_GIT/.git" "$AFTER_ADMIT_BREAK_GIT/.git.broken-4152"
   fi
-  : > "\$AFTER_ADMIT_MARKER"
+  : > "$AFTER_ADMIT_MARKER"
 fi
-if [ "\$is_ls" = 1 ] && [ "\$resolution_only" = 0 ]; then
-  _tf="\$(mktemp "\${TMPDIR:-/tmp}/nb-git-trace.XXXXXX")"
-  GIT_TRACE2_EVENT="\$_tf" "\$real_git" "\$@"; rc=\$?
-  _dest="\$(python3 "\$trace_py" "\$_tf" 2>/dev/null || true)"
-  rm -f "\$_tf"
-  printf 'GIT_LS_READ\\t%s\\t%s\\t%s\\n' "\$selected" "\$_dest" "\$rc" >> "\$log"
-  if [ "\$rc" -eq 0 ] && [ -n "\${LATE_REF_ORIGIN:-}" ] && [ ! -f "\${LATE_REF_MARKER:?}" ] \
-     && [ "\$selected" = "\$(cd -P -- "\${LATE_REF_WT:?}" 2>/dev/null && pwd -P)" ]; then
-    sha="\$(printf 'late\\n' | "\$real_git" -C "\$LATE_REF_ORIGIN" hash-object -w --stdin)"
-    "\$real_git" -C "\$LATE_REF_ORIGIN" update-ref "\${LATE_REF_NAME:-refs/wip/issue-4152-late}" "\$sha"
-    : > "\$LATE_REF_MARKER"
+if [ "$is_ls" = 1 ] && [ "$resolution_only" = 0 ]; then
+  _tf="$(mktemp "${TMPDIR:-/tmp}/nb-git-trace.XXXXXX")"
+  GIT_TRACE2_EVENT="$_tf" "$real_git" "$@"; rc=$?
+  _dest="$(python3 "$trace_py" "$_tf" 2>/dev/null || true)"
+  rm -f "$_tf"
+  printf 'GIT_LS_READ\t%s\t%s\t%s\n' "$selected" "$_dest" "$rc" >> "$log"
+  if [ "$rc" -eq 0 ] && [ -n "${LATE_REF_ORIGIN:-}" ] && [ ! -f "${LATE_REF_MARKER:?}" ] \
+     && [ "$selected" = "$(cd -P -- "${LATE_REF_WT:?}" 2>/dev/null && pwd -P)" ]; then
+    sha="$(printf 'late\n' | "$real_git" -C "$LATE_REF_ORIGIN" hash-object -w --stdin)"
+    "$real_git" -C "$LATE_REF_ORIGIN" update-ref "${LATE_REF_NAME:-refs/wip/issue-4152-late}" "$sha"
+    : > "$LATE_REF_MARKER"
   fi
-  if [ -n "\${LATE_ORIGIN_TO:-}" ] && [ ! -f "\${LATE_ORIGIN_MARKER:?}" ] \
-     && [ "\$selected" = "\$(cd -P -- "\${LATE_ORIGIN_WT:?}" 2>/dev/null && pwd -P)" ]; then
-    "\$real_git" -C "\$LATE_ORIGIN_WT" remote set-url origin "\$LATE_ORIGIN_TO" \
-      || "\$real_git" -C "\$LATE_ORIGIN_WT" remote add origin "\$LATE_ORIGIN_TO"
-    : > "\$LATE_ORIGIN_MARKER"
+  if [ -n "${LATE_ORIGIN_TO:-}" ] && [ ! -f "${LATE_ORIGIN_MARKER:?}" ] \
+     && [ "$selected" = "$(cd -P -- "${LATE_ORIGIN_WT:?}" 2>/dev/null && pwd -P)" ]; then
+    "$real_git" -C "$LATE_ORIGIN_WT" remote set-url origin "$LATE_ORIGIN_TO" \
+      || "$real_git" -C "$LATE_ORIGIN_WT" remote add origin "$LATE_ORIGIN_TO"
+    : > "$LATE_ORIGIN_MARKER"
   fi
-  exit "\$rc"
+  exit "$rc"
 fi
-exec "\$real_git" "\$@"
+exec "$real_git" "$@"
 EOS
+  }
+) >"$R/bin/git" 2>"$R/gen_git.err"
 chmod 755 "$R/bin/git"
+[ ! -s "$R/gen_git.err" ] && ok "git stub generation emits zero stderr (#4812)" || bad "git stub generation emitted stderr: $(cat "$R/gen_git.err")"
+[ ! -e "$R/canary.hit" ] && ok "git stub generation never executed PATH none canary" || bad "git stub generation executed PATH none canary"
+bash -n "$R/bin/git" 2>/dev/null && ok "generated git stub passes bash -n" || bad "generated git stub failed bash -n"
+grep -Fq '`none`' "$R/bin/git" && ok "generated git stub preserves literal \`none\`" || bad "generated git stub lost literal \`none\`"
+grep -Fq "'late\n'" "$R/bin/git" && ok "generated git stub preserves unescaped 'late\\n'" || bad "generated git stub lost unescaped 'late\\n'"
 mkdir -p "$R/pyguard"
 cat > "$R/pyguard/sitecustomize.py" <<'EOS'
 import os, sys

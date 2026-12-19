@@ -3154,15 +3154,29 @@ if need "$TMP/reapw.sh" "the reaper is extracted from the shipped loop"; then
   R2="$TMP/R2"; rm -rf "$R2"; mkdir -p "$R2/state" "$R2/logs" "$R2/bin"
   printf 'kind=terminal\nid=term_live9\nworkspace=ws_live9\ncwd=/tmp\n' > "$R2/state/worker-merge-9009"
   : > "$R2/logs/merge-9009.log"; touch -t 202601010000 "$R2/logs/merge-9009.log"
-  cat > "$R2/bin/cmux" <<SH
+  _s15a2_shq() { local s="${1:-}" q="'"; printf "'%s'" "${s//$q/$q\\$q$q}"; }
+  mkdir -p "$R2/canary_bin"
+  cat > "$R2/canary_bin/wt_close" <<'CANARY'
 #!/usr/bin/env bash
+printf 'hit\n' >> "${CANARY_HIT:?}"
+echo "canary executed" >&2
+exit 99
+CANARY
+  chmod +x "$R2/canary_bin/wt_close"
+  (
+    CANARY_HIT="$R2/canary.hit"
+    PATH="$R2/canary_bin:$PATH"
+    {
+      printf '#!/usr/bin/env bash\n'
+      printf 'R2=%s\n' "$(_s15a2_shq "$R2")"
+      cat <<'SH'
 # 1st read: the record's terminal is NOT in the tree (the pass-entry table says dead).
 # 2nd+ reads: it IS there and running (the worker is alive NOW).
-_n=\$(cat "$R2/n" 2>/dev/null || echo 0); _n=\$((_n+1)); printf '%s\n' "\$_n" > "$R2/n"
-case "\${1:-}" in
+_n=$(cat "$R2/n" 2>/dev/null || echo 0); _n=$((_n+1)); printf '%s\n' "$_n" > "$R2/n"
+case "${1:-}" in
   tree)
-    printf '%s\n' "\$*" >> "$R2/calls.log"
-    if [ "\$_n" -le 1 ]; then
+    printf '%s\n' "$*" >> "$R2/calls.log"
+    if [ "$_n" -le 1 ]; then
       printf '%s\n' '{"workspaces":[{"id":"ws_live9","name":"wt-merge-9009"}],"screens":[],"tabs":[],"terminals":[]}'
     else
       printf '%s\n' '{"workspaces":[{"id":"ws_live9","name":"wt-merge-9009"}],"screens":[],"tabs":[],"terminals":[{"id":"term_live9","running":true}]}'
@@ -3171,11 +3185,21 @@ case "\${1:-}" in
   # re-read that keeps the record does not undo a surface it already destroyed. This is the artifact the
   # arm asserts on: a reaper that trusts the pass-entry table CLOSES a live worker even when it then
   # decides to keep the record.
-  terminal|workspace) printf '%s\n' "\$*" >> "$R2/closed.log" ;;
+  terminal|workspace) printf '%s\n' "$*" >> "$R2/closed.log" ;;
 esac
 exit 0
 SH
+    }
+  ) >"$R2/bin/cmux" 2>"$R2/gen_cmux.err"
   chmod +x "$R2/bin/cmux"; : > "$R2/calls.log"; : > "$R2/closed.log"; rm -f "$R2/n"
+  [ ! -s "$R2/gen_cmux.err" ] && rc=0 || rc=1
+  ck "15a2: cmux stub generation emits zero stderr (#4812)" $rc
+  [ ! -e "$R2/canary.hit" ] && rc=0 || rc=1
+  ck "15a2: cmux stub generation never executed PATH wt_close canary" $rc
+  bash -n "$R2/bin/cmux" 2>/dev/null && rc=0 || rc=1
+  ck "15a2: generated cmux stub passes bash -n" $rc
+  grep -Fq '`wt_close`' "$R2/bin/cmux" && rc=0 || rc=1
+  ck "15a2: generated cmux stub preserves literal \`wt_close\`" $rc
   (
     tmux() { :; }
     export PATH="$R2/bin:$PATH"

@@ -200,17 +200,22 @@ WORK="$(mktemp -d "${TMPDIR:-/tmp}/clp-test.XXXXXX")" || exit 1
 trap 'rm -rf "$WORK"' EXIT
 
 # ── stub builders ────────────────────────────────────────────────────────────────────────────────
+_clp_shq() { local s="${1:-}" q="'"; printf "'%s'" "${s//$q/$q\\$q$q}"; }
+
 # make_stub <dir> <mode>; writes <dir>/bin/pi
 make_stub() {
   local d="$1" mode="$2"
   mkdir -p "$d/bin"
-  cat >"$d/bin/pi" <<STUB
-#!/usr/bin/env bash
-case "\$1" in --version) echo "9.9.9-stub"; exit 0 ;; esac
-echo "\$@" >>"$d/invocations"
-echo "stub-home=\$HOME"
+  {
+    printf '#!/usr/bin/env bash\n'
+    printf 'd=%s\n' "$(_clp_shq "$d")"
+    printf 'mode=%s\n' "$(_clp_shq "$mode")"
+    cat <<'STUB'
+case "$1" in --version) echo "9.9.9-stub"; exit 0 ;; esac
+echo "$@" >>"$d/invocations"
+echo "stub-home=$HOME"
 # 4 KB of extension banner, like every box emits in the first 1-2 s
-i=0; while [ \$i -lt 60 ]; do echo "[stub-extension] banner line \$i — nothing to do with the answer"; i=\$((i+1)); done
+i=0; while [ $i -lt 60 ]; do echo "[stub-extension] banner line $i — nothing to do with the answer"; i=$((i+1)); done
 case "$mode" in
   answer)        echo "PF_OK_4f2c"; exit 0 ;;
   answer-noret)  echo "PF_OK_4f2c"; sleep 600; exit 0 ;;
@@ -220,14 +225,15 @@ case "$mode" in
   # hangs before the answer on the FIRST sample, fails fast on the second: a blip that wore a hang's
   # shape once. The counter lives in the stub's own directory, so arms cannot contaminate each other.
   hang-then-fail)
-      f="$d/count"; n=\$(cat "\$f" 2>/dev/null || echo 0); n=\$((n+1)); echo "\$n" > "\$f"
-      [ "\$n" -gt 1 ] && { echo "connection reset" >&2; exit 1; }
+      f="$d/count"; n=$(cat "$f" 2>/dev/null || echo 0); n=$((n+1)); echo "$n" > "$f"
+      [ "$n" -gt 1 ] && { echo "connection reset" >&2; exit 1; }
       sleep 600; exit 0 ;;
   # spawns a CHILD, then hangs: the shape a real `pi` has (tool/extension children), and the one the
   # orphan leak was measured in.
-  child-hang)    sleep 3131 & echo "started child \$!"; sleep 600; exit 0 ;;
+  child-hang)    sleep 3131 & echo "started child $!"; sleep 600; exit 0 ;;
 esac
 STUB
+  } >"$d/bin/pi"
   chmod +x "$d/bin/pi"
 }
 # make_keys <dir> [extra-line]
@@ -844,6 +850,23 @@ make_keys "$WORK/a37"
 A37_ERR="$(CELL_HOME="$WORK/a37" HOME="$WORK/a37" PATH="$WORK/a37/bin:$PATH" \
   bash "$TARGET" --keys "$WORK/a37/keys.env" --bound 10 --attempts 2 2>&1 >/dev/null || true)"
 assert_has "A37 emits degraded WARN on stderr when hygiene absent" "WARN why=no-answer with http-pool-hygiene=absent" "$A37_ERR"
+
+# A38 — make_stub uses a quoted heredoc so literal backticks are inert (#4812)
+T_stub="$WORK/a38-heredoc"; mkdir -p "$T_stub/bin" "$T_stub/canary_bin"
+cat >"$T_stub/canary_bin/pi" <<'CANARY'
+#!/usr/bin/env bash
+printf 'hit\n' >> "${CANARY_HIT:?}"
+echo "canary executed" >&2
+exit 99
+CANARY
+chmod +x "$T_stub/canary_bin/pi"
+printf 'if then\n' >"$T_stub/bad.stdin"
+( CANARY_HIT="$T_stub/canary.hit"; PATH="$T_stub/canary_bin:$PATH"; make_stub "$T_stub" "answer" ) <"$T_stub/bad.stdin" 2>"$T_stub/gen.err"
+[ ! -s "$T_stub/gen.err" ] && ok "A38 make_stub emitted zero stderr under poisoned PATH" || bad "A38 make_stub emitted stderr: $(cat "$T_stub/gen.err")"
+[ ! -e "$T_stub/canary.hit" ] && ok "A38 make_stub never executed PATH pi canary" || bad "A38 make_stub executed PATH pi canary"
+bash -n "$T_stub/bin/pi" 2>/dev/null && ok "A38 generated pi stub passes bash -n" || bad "A38 generated pi stub failed bash -n"
+grep -Fq '`pi`' "$T_stub/bin/pi" && ok "A38 generated pi stub preserves literal \`pi\`" || bad "A38 generated pi stub lost literal \`pi\`"
+[ "$(_clp_shq "a'b")" = "'a'\''b'" ] && ok "A38 _clp_shq escapes single quotes cleanly" || bad "A38 _clp_shq failed: $(_clp_shq "a'b")"
 
 printf '\ncell-lane-preflight: %d passed, %d failed\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]
