@@ -82,11 +82,9 @@ over it), so a file whose planned head is no longer the live head refuses the wh
 from __future__ import annotations
 
 import argparse
-import importlib.util
 import os
 import re
 import sys
-from pathlib import Path
 
 _LANDING_DIR = os.path.dirname(os.path.abspath(__file__))
 if _LANDING_DIR not in sys.path:
@@ -97,16 +95,7 @@ import landability  # noqa: E402
 
 
 def _load_surface_policy():
-    if "surface_policy" in sys.modules:
-        return sys.modules["surface_policy"]
-    sp_path = Path(__file__).resolve().parent.parent / "orchestrator-harness" / "surface_policy.py"
-    spec = importlib.util.spec_from_file_location("surface_policy", sp_path)
-    if spec is None or spec.loader is None:
-        raise RuntimeError(f"cannot load surface_policy.py from {sp_path}")
-    mod = importlib.util.module_from_spec(spec)
-    sys.modules["surface_policy"] = mod
-    spec.loader.exec_module(mod)
-    return mod
+    return landability._load_surface_policy()
 
 PR_COL = re.compile(r"^\s*(\d+)\b")
 # The rail's own words for the refusals that only a NEW HEAD can change — `auto-rail.sh`'s
@@ -455,9 +444,9 @@ def drive_review_gated(land, args, repo, repo_dir=None, normalizer=None):
                 bad.append(pr)
                 continue
         # Live Option A+ re-check right before direct merge (#4747): never trust a stale surface_verdict.
-        _sp = _load_surface_policy()
         effective_repo = r.get("repo") or repo
         try:
+            _sp = _load_surface_policy()
             sp_active = _sp.is_active_repo(effective_repo)
         except Exception as exc:
             write_out(args, repo, pr, f"BATCH-RAIL pr={pr} mode=review-gated head={head} state=refused rc=2 confirmed_merged=false\nSURFACE-POLICY-REFUSED error={exc}\n")

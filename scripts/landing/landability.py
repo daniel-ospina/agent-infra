@@ -81,21 +81,31 @@ import os
 import re
 import subprocess
 import sys
+import threading
 from datetime import datetime, timezone
 from pathlib import Path
 
 
+_SURFACE_POLICY_LOCK = threading.Lock()
+
+
 def _load_surface_policy():
-    if "surface_policy" in sys.modules:
-        return sys.modules["surface_policy"]
-    sp_path = Path(__file__).resolve().parent.parent / "orchestrator-harness" / "surface_policy.py"
-    spec = importlib.util.spec_from_file_location("surface_policy", sp_path)
-    if spec is None or spec.loader is None:
-        raise Failure(f"cannot load surface_policy.py from {sp_path}")
-    mod = importlib.util.module_from_spec(spec)
-    sys.modules["surface_policy"] = mod
-    spec.loader.exec_module(mod)
-    return mod
+    with _SURFACE_POLICY_LOCK:
+        existing = sys.modules.get("surface_policy")
+        if existing is not None:
+            return existing
+        sp_path = Path(__file__).resolve().parent.parent / "orchestrator-harness" / "surface_policy.py"
+        spec = importlib.util.spec_from_file_location("surface_policy", sp_path)
+        if spec is None or spec.loader is None:
+            raise Failure(f"cannot load surface_policy.py from {sp_path}")
+        mod = importlib.util.module_from_spec(spec)
+        try:
+            spec.loader.exec_module(mod)
+        except Exception as exc:
+            sys.modules.pop("surface_policy", None)
+            raise Failure(f"cannot load surface_policy.py from {sp_path}: {exc}") from exc
+        sys.modules["surface_policy"] = mod
+        return mod
 
 # Mirrors ACCEPTED_VERDICTS in atomic-land.sh and
 # extensions/review-enforcer/index.ts. If that list widens, widen this one too.
@@ -731,6 +741,8 @@ def check(pr, repo, repo_dir, normalizer, require_hmac=False):
     surface_guard_state = None
     surface_files_state = None
     if state == "OPEN" and not draft:
+        if not isinstance(head, str) or not head.strip():
+            raise Failure(f"gh pr view {pr} returned missing or invalid headRefOid")
         r = gh_bytes(
             ["api", f"repos/{repo}/pulls/{pr}",
              "-H", "Accept: application/vnd.github.v3.diff"],

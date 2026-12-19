@@ -63,9 +63,20 @@ def plan(targets, repo_dir, repo, normalizer, jobs=8):
     return out
 PY
 cat > "$FARM/scripts/landing/landability.py" <<'PY'
-import os
+import importlib.util, os, sys
+from pathlib import Path
 class Failure(Exception):
     pass
+def _load_surface_policy():
+    existing = sys.modules.get("surface_policy")
+    if existing is not None:
+        return existing
+    sp_path = Path(__file__).resolve().parent.parent / "orchestrator-harness" / "surface_policy.py"
+    spec = importlib.util.spec_from_file_location("surface_policy", sp_path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    sys.modules["surface_policy"] = mod
+    return mod
 def resolve_repo(explicit, repo_dir):
     return explicit or "owner/repo"
 def resolve_normalizer(repo_dir):

@@ -451,5 +451,64 @@ ck("UNMEASURED" in _out
    "report(): an UNMEASURED read refuses — never an empty partition, even with a readable tip",
    _out[-400:])
 
+# ⛔ ROUND 8 [P2]: `_load_surface_policy()` must serialize cold concurrent loads and never publish
+# or leave a partially-executed module in `sys.modules`; failed `exec_module` must raise `Failure`.
+import importlib.util as _ilu, sys as _sys, threading as _thr
+for _trial in range(5):
+    _sys.modules.pop("surface_policy", None)
+    _bar = _thr.Barrier(8)
+    _mods = []
+    _errs = []
+    _res_lock = _thr.Lock()
+    def _worker():
+        try:
+            _bar.wait()
+            _loaded = m._load_surface_policy()
+            _has = hasattr(_loaded, "fetch_rest_check_runs") and hasattr(_loaded, "evaluate_surface_policy")
+            with _res_lock:
+                _mods.append((_loaded, _has))
+        except Exception as _exc:
+            with _res_lock:
+                _errs.append(_exc)
+    _threads = [_thr.Thread(target=_worker) for _ in range(8)]
+    for _t in _threads:
+        _t.start()
+    for _t in _threads:
+        _t.join()
+    ck(not _errs and len(_mods) == 8 and all(_h for _, _h in _mods)
+       and len({id(_mo) for _mo, _ in _mods}) == 1,
+       f"_load_surface_policy(): concurrent cold load trial {_trial} returns one initialized module",
+       (_errs, len(_mods)))
+
+_sys.modules.pop("surface_policy", None)
+_orig_spec_from_file = _ilu.spec_from_file_location
+_missing_sp = os.path.join(_tmp, "does-not-exist-surface_policy.py")
+try:
+    _ilu.spec_from_file_location = lambda name, path, *a, **kw: _orig_spec_from_file(name, _missing_sp, *a, **kw)
+    _exec_err = None
+    try:
+        m._load_surface_policy()
+    except Exception as _exc:
+        _exec_err = _exc
+    ck(isinstance(_exec_err, m.Failure) and "surface_policy" not in _sys.modules,
+       "_load_surface_policy(): failed exec_module raises Failure and leaves sys.modules clean",
+       (_exec_err, "surface_policy" in _sys.modules))
+finally:
+    _ilu.spec_from_file_location = _orig_spec_from_file
+_recovered = m._load_surface_policy()
+ck(hasattr(_recovered, "fetch_rest_check_runs") and hasattr(_recovered, "evaluate_surface_policy"),
+   "_load_surface_policy(): subsequent load succeeds cleanly after exec_module failure",
+   _recovered)
+
+# ⛔ ROUND 8 [P3]: missing headRefOid must raise Failure, not ConfigError from fetch_rest_check_runs.
+_head_err = None
+try:
+    run_check(pr={"headRefOid": ""})
+except Exception as _exc:
+    _head_err = _exc
+ck(isinstance(_head_err, m.Failure),
+   "check(): missing headRefOid raises Failure (not ConfigError/ValueError)",
+   (type(_head_err).__name__ if _head_err else None, str(_head_err)))
+
 print(f"── landability.test.sh: {ok} assertions passed ──")
 PY
