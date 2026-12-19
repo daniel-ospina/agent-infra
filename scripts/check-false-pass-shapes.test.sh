@@ -3139,6 +3139,26 @@ out="$(run_check "$D")"; rc=$?
 [ "$rc" -eq 0 ] && grep -qE '0 finding\(s\)' <<<"$out" && grep -qE '0 partial scan\(s\)' <<<"$out"
 ck $? "J24 ANSI-C \\uHHHH and \\UHHHHHHHH escapes decode the quoted heredoc delimiter"
 
+# J25: ANSI-C \cX TOCTRL for non-letter ASCII chars and per-segment NUL truncation.
+D="$(fixture j25)"
+{
+  printf '#!/bin/bash\n'
+  printf "cat <<\$'E\\\\c]F'\n\`id\`\nE\035F\n"
+  printf "cat <<\$'E\\\\c^F'\n\`id\`\nE\036F\n"
+  printf "cat <<\$'a\\\\x00b'\n\`id\`\na\n"
+  printf "cat <<\$'a\\\\0b'\n\`id\`\na\n"
+  printf "cat <<\$'a\\\\c@b'\n\`id\`\na\n"
+  printf "cat <<\$'a\\\\u0000b'\n\`id\`\na\n"
+  printf "cat <<\$'a\\\\x00b'c\n\`id\`\nac\n"
+} > "$D/scripts/j25.sh"
+bash -n "$D/scripts/j25.sh" || fail "J25 fixture is not bash -n clean"
+out="$(run_check "$D")"; rc=$?
+[ "$rc" -eq 0 ] \
+  && grep -qE '0 finding\(s\)' <<<"$out" \
+  && grep -qE '0 partial scan\(s\)' <<<"$out" \
+  && grep -q '^PASS:' <<<"$out"
+ck $? "J25 ANSI-C \\cX TOCTRL and per-segment NUL truncation decode quoted heredoc delimiters"
+
 # ── F. the real tree ────────────────────────────────────────────────────────hdr "F. the repo's own scan set is clean under the shipped baseline (this is what CI enforces)"
 
 out="$(bash "$CHECK" 2>&1)"; rc=$?

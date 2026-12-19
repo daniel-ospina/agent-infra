@@ -341,7 +341,7 @@ function utf8_of(cp) {
   if (cp < 65536) return sprintf("%c%c%c", 224 + int(cp / 4096), 128 + int(cp / 64) % 64, 128 + (cp % 64))
   return sprintf("%c%c%c%c", 240 + int(cp / 262144), 128 + int(cp / 4096) % 64, 128 + int(cp / 64) % 64, 128 + (cp % 64))
 }
-function heredoc_at(line, p,   i, n, ch, name, end_w, had_ws, after, nc, ov, od, hv, hd, hx, up, cu) {
+function heredoc_at(line, p,   i, n, ch, name, end_w, had_ws, after, nc, ov, od, hv, hd, hx, up, cu, nul_hit, rawc, cv) {
   # A heredoc whose delimiter is QUOTED (anywhere in the delimiter word) suppresses expansion, so its
   # body is DATA rather than statements bash runs. Returned WITHOUT the quotes.
   # `sq` / `bt` (set in BEGIN via sprintf) are single-quote and backtick characters, written that way
@@ -361,26 +361,28 @@ function heredoc_at(line, p,   i, n, ch, name, end_w, had_ws, after, nc, ov, od,
     if (ch == "#" && name == "" && !HEREDOC_Q) break
     if (ch == "$" && i < n && substr(line, i + 1, 1) == "\"") { i++; continue }
     if (ch == "$" && i < n && substr(line, i + 1, 1) == sq) {
-      HEREDOC_Q = 1; i += 2
+      HEREDOC_Q = 1; nul_hit = 0; i += 2
       while (i <= n && substr(line, i, 1) != sq) {
         if (substr(line, i, 1) == "\\") {
           if (i == n) return ""
           nc = substr(line, i + 1, 1)
-          if (nc == sq || nc == "\"" || nc == "\\" || nc == "?") { name = name nc; i += 2; continue }
-          if (nc == "a") { name = name sprintf("%c", 7); i += 2; continue }
-          if (nc == "b") { name = name sprintf("%c", 8); i += 2; continue }
-          if (nc == "e" || nc == "E") { name = name sprintf("%c", 27); i += 2; continue }
-          if (nc == "f") { name = name sprintf("%c", 12); i += 2; continue }
-          if (nc == "n") { name = name "\n"; i += 2; continue }
-          if (nc == "r") { name = name "\r"; i += 2; continue }
-          if (nc == "t") { name = name "\t"; i += 2; continue }
-          if (nc == "v") { name = name sprintf("%c", 11); i += 2; continue }
+          if (nc == sq || nc == "\"" || nc == "\\" || nc == "?") { if (!nul_hit) name = name nc; i += 2; continue }
+          if (nc == "a") { if (!nul_hit) name = name sprintf("%c", 7); i += 2; continue }
+          if (nc == "b") { if (!nul_hit) name = name sprintf("%c", 8); i += 2; continue }
+          if (nc == "e" || nc == "E") { if (!nul_hit) name = name sprintf("%c", 27); i += 2; continue }
+          if (nc == "f") { if (!nul_hit) name = name sprintf("%c", 12); i += 2; continue }
+          if (nc == "n") { if (!nul_hit) name = name "\n"; i += 2; continue }
+          if (nc == "r") { if (!nul_hit) name = name "\r"; i += 2; continue }
+          if (nc == "t") { if (!nul_hit) name = name "\t"; i += 2; continue }
+          if (nc == "v") { if (!nul_hit) name = name sprintf("%c", 11); i += 2; continue }
           if (nc ~ /^[0-7]$/) {
             ov = 0; od = 0
             while (od < 3 && i + 1 + od <= n && substr(line, i + 1 + od, 1) ~ /^[0-7]$/) {
               ov = ov * 8 + (substr(line, i + 1 + od, 1) + 0); od++
             }
-            name = name sprintf("%c", ov % 256); i += 1 + od; continue
+            if (ov % 256 == 0) nul_hit = 1
+            else if (!nul_hit) name = name sprintf("%c", ov % 256)
+            i += 1 + od; continue
           }
           if (nc == "x") {
             hv = 0; hd = 0
@@ -389,8 +391,13 @@ function heredoc_at(line, p,   i, n, ch, name, end_w, had_ws, after, nc, ov, od,
               if (hx == 0) break
               hv = hv * 16 + (hx - 1); hd++
             }
-            if (hd > 0) { name = name sprintf("%c", hv % 256); i += 2 + hd; continue }
-            name = name "\\x"; i += 2; continue
+            if (hd > 0) {
+              if (hv % 256 == 0) nul_hit = 1
+              else if (!nul_hit) name = name sprintf("%c", hv % 256)
+              i += 2 + hd; continue
+            }
+            if (!nul_hit) name = name "\\x"
+            i += 2; continue
           }
           if (nc == "u" || nc == "U") {
             hv = 0; hd = 0; up = (nc == "u" ? 4 : 8)
@@ -399,21 +406,35 @@ function heredoc_at(line, p,   i, n, ch, name, end_w, had_ws, after, nc, ov, od,
               if (hx == 0) break
               hv = hv * 16 + (hx - 1); hd++
             }
-            if (hd > 0) { name = name utf8_of(hv); i += 2 + hd; continue }
-            name = name "\\" nc; i += 2; continue
+            if (hd > 0) {
+              if (hv == 0) nul_hit = 1
+              else if (!nul_hit) name = name utf8_of(hv)
+              i += 2 + hd; continue
+            }
+            if (!nul_hit) name = name "\\" nc
+            i += 2; continue
           }
           if (nc == "c") {
-            if (i + 2 > n) { name = name "\\c"; i += 2; continue }
-            cu = toupper(substr(line, i + 2, 1))
-            if (cu >= "A" && cu <= "Z") name = name sprintf("%c", index("ABCDEFGHIJKLMNOPQRSTUVWXYZ", cu))
-            else if (cu == "[") name = name sprintf("%c", 27)
-            else if (cu == "?") name = name sprintf("%c", 127)
-            else name = name "\\c" substr(line, i + 2, 1)
+            if (i + 2 > n) { if (!nul_hit) name = name "\\c"; i += 2; continue }
+            rawc = substr(line, i + 2, 1)
+            if (rawc == "\\" && i + 3 <= n && substr(line, i + 3, 1) == "\\") {
+              if (!nul_hit) name = name sprintf("%c", 28)
+              i += 4; continue
+            }
+            cu = toupper(rawc)
+            if (cu == "?") cv = 127
+            else if (cu in ORD) cv = ORD[cu] % 32
+            else cv = -1
+            if (cv == 0) nul_hit = 1
+            else if (cv > 0) { if (!nul_hit) name = name sprintf("%c", cv) }
+            else { if (!nul_hit) name = name "\\c" rawc }
             i += 3; continue
           }
-          name = name "\\" nc; i += 2; continue
+          if (!nul_hit) name = name "\\" nc
+          i += 2; continue
         }
-        name = name substr(line, i, 1); i++
+        if (!nul_hit) name = name substr(line, i, 1)
+        i++
       }
       if (i > n) return ""
       i++; continue
@@ -1240,7 +1261,8 @@ BEGIN { prev_marker = 0; prev_marker_bad = 0; prev_marker_line = -1
         for (ci = 65; ci <= 90; ci++) ALPHA[sprintf("%c", ci)] = 1
         for (ci = 97; ci <= 122; ci++) ALPHA[sprintf("%c", ci)] = 1
         for (ci in ALPHA) NUMCH[ci] = 1
-        for (ci = 48; ci <= 57; ci++) NUMCH[sprintf("%c", ci)] = 1 }
+        for (ci = 48; ci <= 57; ci++) NUMCH[sprintf("%c", ci)] = 1
+        for (ci = 1; ci < 256; ci++) ORD[sprintf("%c", ci)] = ci }
 FNR == 1 { QN = 1; QK[1] = "top"; QD[1] = 0; QS[1] = 0; QP[1] = 0; QA[1] = 0; QH[1] = 0; QR[1] = 0; QL[1] = 0
            # the heredoc queue and the walked-`${…}` carry belong to the FILE as well: a previous
            # unterminated state must not leak into this one (each file is a fresh scan).
