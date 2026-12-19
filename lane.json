@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/14927-hybrid-s1a-scan-chunking.log"
+    },
+    {
+      "kind": "branch",
+      "value": "feat/14927-hybrid-s1a-scan-chunking"
+    },
+    {
+      "kind": "sha",
+      "value": "9073c946a08b1c4750b9a83d97a49cde8957c072"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise-legacy-20261105/.worktrees/14927-hybrid-s1a-scan-chunking"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 522,
+  "ended_at": 1797700059,
+  "exit_code": 0,
+  "heartbeat_at": 1797700059,
+  "host": "pi-cell-2",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-2.kbg-14927-hybrid-s1a-scan-chunking-1797699537-p1915690-595923ad",
+  "lease_until": 1797736659,
+  "pid": 1915690,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797699537,
+  "state": "DONE",
+  "tag": "14927-hybrid-s1a-scan-chunking",
+  "worktree": "/home/cmux/tortoise-legacy-20261105/.worktrees/14927-hybrid-s1a-scan-chunking"
+}
