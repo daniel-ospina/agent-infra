@@ -11878,6 +11878,8 @@ def test_surface_policy_active_repo_missing_files_routing_and_outrank(monkeypatc
     assert (park_dir / "parked-32").read_text().strip() == "c" * 40
     assert (park_dir / "parkorigin-32").read_text().strip() == "%s human" % ("c" * 40)
     assert "PARK_HUMAN_SURFACE_GUARD" in (park_dir / "parkreason-32").read_text()
+    assert "wait=3" in joined and "surface=1" in joined and "held=4" in joined, joined
+    assert "wait=4" not in joined and "held=5" not in joined, joined
     assert rc != pr.EXIT_CLEAN, (rc, payload)
 
 
@@ -12184,3 +12186,48 @@ def test_surface_policy_rest_recovered_pass_dispatches_call_rail(monkeypatch, tm
     )
     assert rc == pr.EXIT_CLEAN, joined
     assert dispatched == [(53, "call-rail")], joined
+
+
+def test_surface_policy_recompute_tolerates_legacy_one_arg_classify_one(monkeypatch, tmp_path):
+    """PR 2 (#4828 R4 P2): stale 1-arg classify_one must not crash run_pass on SURFACE_BLIND recompute."""
+    sp = pr._load_surface_policy()
+    monkeypatch.delenv("SURFACE_POLICY_REPOS", raising=False)
+    monkeypatch.delenv("OBJECTIVE_SURFACE_BASELINE", raising=False)
+    monkeypatch.delenv("OBJECTIVE_SURFACE", raising=False)
+    monkeypatch.setenv("SURFACE_POLICY_CACHE_DIR", str(tmp_path / "sp-cache"))
+    monkeypatch.setattr(sp, "resolve_orch_dir", lambda: "")
+    monkeypatch.setattr(pr, "SURFACE_BLIND", True)
+    monkeypatch.setattr(sp, "ensure_auto_disabled", lambda repo, pr_num, gh_text_fn=None: None)
+    sg_cr = [
+        {
+            "id": 701,
+            "name": "surface-guard",
+            "status": "completed",
+            "conclusion": "success",
+            "app": {"slug": "github-actions"},
+            "check_suite": {"id": 601},
+        }
+    ]
+    monkeypatch.setattr(pr.CLASSIFIER, "classify_one", lambda p: ("running", None, sg_cr))
+    monkeypatch.setattr(
+        sp,
+        "fetch_pr_changed_files",
+        lambda repo, pr_num, **kw: ("OK", [{"filename": "tortoise/sdk.py", "status": "modified"}]),
+    )
+    rest_pr = dict(
+        _pr(60, head="6" * 40),
+        baseRefName="main",
+        mergeable="MERGEABLE",
+        body="",
+        files=[],
+    )
+    dispatched = []
+    rc, joined, _payload = _drive_pass(
+        monkeypatch,
+        [rest_pr],
+        pr.evaluate,
+        dispatch=lambda p, a, t, dry, *_r: dispatched.append((p["number"], a)) or (True, "spawned", False),
+        argv=("pr-doctor.py", "--repo", "daniel-ospina/tortoise"),
+    )
+    assert rc == pr.EXIT_CLEAN, joined
+    assert dispatched == [], joined

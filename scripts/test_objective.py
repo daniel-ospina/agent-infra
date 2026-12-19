@@ -4067,6 +4067,9 @@ def test_surface_defaults_single_source_and_touches_surface_normalized(monkeypat
     assert objective.touches_surface(
         {"files": [{"previous_filename": "tortoise/tool_registry.py", "path": "docs/moved.md"}]}
     ) is True
+    assert objective.touches_surface(
+        {"files": [{"previousFilename": "config/surface-manifest.yml", "path": "docs/moved.md"}]}
+    ) is True
     # Malformed path or empty/null dict fails closed to True.
     assert objective.touches_surface({"files": [{"path": "../escape.py"}]}) is True
     assert objective.touches_surface({"files": [{}]}) is True

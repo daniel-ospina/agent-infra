@@ -1829,7 +1829,7 @@ def touches_surface(p):
     norm_pats = tuple(sp.normalize_config_pattern(pat) for pat in SURFACE_PATHS)
     for f in (p.get("files") or []):
         candidates = (
-            (f.get("path"), f.get("filename"), f.get("previous_filename"))
+            (f.get("path"), f.get("filename"), f.get("previous_filename"), f.get("previousFilename"))
             if isinstance(f, dict)
             else (str(f),)
         )
@@ -1977,7 +1977,11 @@ def classify_pr(pr, cr, att_clean, stalled=(), flight_stalled=(), *,
         if surface_verdict is not None:
             if _load_surface_policy().verdict_allows_land(surface_verdict):
                 return "call-rail"
-            return "running"
+            _rail = rail_block_reason(red, flight, seen)
+            if _rail and _rail in red:
+                return "blocked-by-rail"
+            if not gated_red and surface_verdict != "HOLD_MISSING_CHECK":
+                return "running"
         else:
             _sg_blocked = False
             for _nm, _c in newest_attempts(cr):
@@ -2016,12 +2020,12 @@ def classify_pr(pr, cr, att_clean, stalled=(), flight_stalled=(), *,
     #    head before this arm is reached, so there is no DIRTY check left in here: a second one
     #    could never fire.
     if not nongreen and att_clean:
-        if surface_verdict is not None and not _load_surface_policy().verdict_allows_land(surface_verdict):
-            return "running"
         _rail = rail_block_reason(red, flight, seen)
         if _rail:
             if _rail in red:
                 return "blocked-by-rail"
+            return "running"
+        if surface_verdict is not None and not _load_surface_policy().verdict_allows_land(surface_verdict):
             return "running"
         return "call-rail"
     # 3. rerun-checks -- NO required check has REPORTED at this head, and nothing is executing.

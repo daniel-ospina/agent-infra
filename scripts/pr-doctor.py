@@ -6795,6 +6795,9 @@ def run_pass(args, rubric_note: str = "") -> int:
             _file_status = "UNREADABLE"
             _eff_files = None
             _fetched_fresh = False
+            _unusable_bucket = None
+            _unusable_cause = None
+            _unusable_log = None
             _raw_files = p.get("files")
             _need_fetch = (
                 "files" not in p
@@ -6807,16 +6810,19 @@ def run_pass(args, rubric_note: str = "") -> int:
                 _eff_files = _raw_files
             elif isinstance(_raw_files, list) and len(_raw_files) >= 100:
                 _file_status = "TRUNCATED"
-                skipped["surface_partial"] = skipped.get("surface_partial", 0) + 1
-                surface_causes.append("#%s: the changed-file list is a partial page (100+ files)"
-                                      % _pr_num)
-                log("ASK-USER #%s (%s) -- the changed-file list is a partial page (100+ files), so "
-                    "the surface gate cannot be answered; a human decides" % (_pr_num, k))
+                _unusable_bucket = "surface_partial"
+                _unusable_cause = "#%s: the changed-file list is a partial page (100+ files)" % _pr_num
+                _unusable_log = (
+                    "ASK-USER #%s (%s) -- the changed-file list is a partial page (100+ files), so "
+                    "the surface gate cannot be answered; a human decides" % (_pr_num, k)
+                )
             elif file_read_failures >= 2:
                 _file_status = "UNREADABLE"
-                skipped["surface_abandoned"] = skipped.get("surface_abandoned", 0) + 1
-                log("ASK-USER #%s (%s) -- changed-file read ABANDONED after two failures this "
-                    "pass; a human decides" % (_pr_num, k))
+                _unusable_bucket = "surface_abandoned"
+                _unusable_log = (
+                    "ASK-USER #%s (%s) -- changed-file read ABANDONED after two failures this "
+                    "pass; a human decides" % (_pr_num, k)
+                )
             else:
                 _fst, _fetched = _sp.fetch_pr_changed_files(
                     REPO,
@@ -6830,20 +6836,22 @@ def run_pass(args, rubric_note: str = "") -> int:
                 )
                 if _fst == "TRUNCATED":
                     _file_status = "TRUNCATED"
-                    skipped["surface_partial"] = skipped.get("surface_partial", 0) + 1
-                    surface_causes.append("#%s: the changed-file list is a partial page (100+ files)"
-                                          % _pr_num)
-                    log("ASK-USER #%s (%s) -- the changed-file list is a partial page (100+ files), so "
-                        "the surface gate cannot be answered; a human decides" % (_pr_num, k))
+                    _unusable_bucket = "surface_partial"
+                    _unusable_cause = "#%s: the changed-file list is a partial page (100+ files)" % _pr_num
+                    _unusable_log = (
+                        "ASK-USER #%s (%s) -- the changed-file list is a partial page (100+ files), so "
+                        "the surface gate cannot be answered; a human decides" % (_pr_num, k)
+                    )
                 elif _fst != "OK" or _fetched is None:
                     _file_status = "UNREADABLE"
                     file_read_failures += 1
-                    skipped["surface_unreadable"] = skipped.get("surface_unreadable", 0) + 1
+                    _unusable_bucket = "surface_unreadable"
                     _where = " on this REST-recovered pass" if SURFACE_BLIND else " on the primary read"
-                    surface_causes.append("#%s: the changed-file list could not be read (%s)"
-                                          % (_pr_num, _where.strip()))
-                    log("ASK-USER #%s (%s) -- the changed-file list could not be read%s; a human "
-                        "decides" % (_pr_num, k, _where))
+                    _unusable_cause = "#%s: the changed-file list could not be read (%s)" % (_pr_num, _where.strip())
+                    _unusable_log = (
+                        "ASK-USER #%s (%s) -- the changed-file list could not be read%s; a human "
+                        "decides" % (_pr_num, k, _where)
+                    )
                 else:
                     _file_status = "OK"
                     _eff_files = _fetched
@@ -6895,6 +6903,12 @@ def run_pass(args, rubric_note: str = "") -> int:
                                 log("WARN #%s: surface-policy park_write failed in %s: %s"
                                     % (_pr_num, _park_dir, _pw_exc))
                 continue
+            if _unusable_bucket:
+                skipped[_unusable_bucket] = skipped.get(_unusable_bucket, 0) + 1
+                if _unusable_cause:
+                    surface_causes.append(_unusable_cause)
+                if _unusable_log:
+                    log(_unusable_log)
             if _sp_verdict.startswith("HOLD_"):
                 if _sp_verdict == "HOLD_UNREADABLE_FILES":
                     if _file_status == "OK":
@@ -6917,7 +6931,7 @@ def run_pass(args, rubric_note: str = "") -> int:
                             p, surface_blind=False, cr=cr, surface_verdict=_sp_verdict
                         )
                     except TypeError as _rc_exc:
-                        if "surface_verdict" not in str(_rc_exc) and "cr" not in str(_rc_exc):
+                        if not any(tok in str(_rc_exc) for tok in ("surface_blind", "surface_verdict", "cr")):
                             raise
                 if k == "running":
                     skipped["running"] = skipped.get("running", 0) + 1
