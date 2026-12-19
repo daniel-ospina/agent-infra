@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/prd-daniel-ospina-tortoise-16845.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/16839-skos-seed-fastpath-and-record-write-57014"
+    },
+    {
+      "kind": "sha",
+      "value": "796d70a732064c36611148958a2a9f6b6507ba71"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/prd-16845"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 1983,
+  "ended_at": 1797639283,
+  "exit_code": 0,
+  "heartbeat_at": 1797639283,
+  "host": "pi-cell-1",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "pi-cell-1.kprfix-prd-daniel-ospina-tortoise-16845-1797637300-p2537178-2a458d8d",
+  "lease_until": 1797675883,
+  "pid": 2537178,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797637300,
+  "state": "DONE",
+  "tag": "prd-daniel-ospina-tortoise-16845",
+  "worktree": "/home/cmux/tortoise/.worktrees/prd-16845"
+}
