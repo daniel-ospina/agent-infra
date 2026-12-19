@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/prd-daniel-ospina-tortoise-16830.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/16806-recovered-intake-limits"
+    },
+    {
+      "kind": "sha",
+      "value": "2cf60176880da5b4daec2388958f57765b4aebfb"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/prd-16830"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 20334,
+  "ended_at": 1797654248,
+  "exit_code": 0,
+  "heartbeat_at": 1797654248,
+  "host": "pi-cell-1",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "pi-cell-1.kprfix-prd-daniel-ospina-tortoise-16830-1797633914-p2737882-7d515b4f",
+  "lease_until": 1797690848,
+  "pid": 2737882,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797633914,
+  "state": "DONE",
+  "tag": "prd-daniel-ospina-tortoise-16830",
+  "worktree": "/home/cmux/tortoise/.worktrees/prd-16830"
+}
