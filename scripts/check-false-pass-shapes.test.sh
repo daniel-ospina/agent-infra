@@ -3371,6 +3371,30 @@ out="$(run_check "$D")"; rc=$?
   && grep -q '^PASS:' <<<"$out"
 ck $? "J29a comment-start metacharacters (| & && || )) suppress backticks in \$(...) comments and block line continuation"
 
+# J29d: the line-continuation blocking is DISCRIMINATING — `|#`/`&#` comments are followed by a
+# real heredoc opener whose body carries a live backtick. Reverting `is_line_cont`'s comment-start
+# metacharacter class to `[ \t;]` joins the continuation line into the comment, hides the opener,
+# and drops the finding from 1 to 0.
+D="$(fixture j29d)"
+cat > "$D/scripts/j29d.sh" <<'EOS'
+#!/bin/bash
+echo ok |# comment <<EOF \
+cat <<EOF
+`echo LIVE_CONT`
+EOF
+echo ok &# comment <<EOF \
+cat <<EOF
+`echo LIVE_CONT2`
+EOF
+EOS
+bash -n "$D/scripts/j29d.sh" || fail "J29d fixture is not bash -n clean"
+out="$(run_check "$D")"; rc=$?
+[ "$rc" -eq 1 ] \
+  && grep -q 'scripts/j29d.sh:4: unquoted-heredoc-backtick' <<<"$out" \
+  && grep -q 'scripts/j29d.sh:8: unquoted-heredoc-backtick' <<<"$out" \
+  && grep -qE '0 partial scan\(s\)' <<<"$out"
+ck $? "J29d |#/&# comments block line continuation so the next line's heredoc body backticks are flagged"
+
 # J29b: `|#` inside `[[ ... ]]` regex is NOT a comment, so following backticks stay live.
 D="$(fixture j29b)"
 cat > "$D/scripts/j29b.sh" <<'EOS'
