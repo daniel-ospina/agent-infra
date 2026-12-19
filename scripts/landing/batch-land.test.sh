@@ -26,7 +26,12 @@ for f in "$DRIVER_SRC" "$RAILBG_SRC" "$REPO_ROOT/pi-bootstrap/setup.sh"; do
   [ -r "$f" ] || { echo "FATAL: missing $f" >&2; exit 2; }
 done
 
-T="$(mktemp -d "${TMPDIR:-/tmp}/batch-land-test.XXXXXX")"
+_tmp_base="${TMPDIR:-/tmp}"
+while [ "$_tmp_base" != "/" ] && [ "${_tmp_base%/}" != "$_tmp_base" ]; do
+  _tmp_base="${_tmp_base%/}"
+done
+if [ "$_tmp_base" = "/" ]; then _tmp_base=""; fi
+T="$(mktemp -d "${_tmp_base}/batch-land-test.XXXXXX")"
 cleanup() { for p in "${SLEEP_PID:-}" "${FENCED_PID:-}" "${UNFENCED_PID:-}"; do [ -n "$p" ] && kill -9 "$p" 2>/dev/null; done; rm -rf "$T"; }
 trap cleanup EXIT
 pass=0 fail=0
