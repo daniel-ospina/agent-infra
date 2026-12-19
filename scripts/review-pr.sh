@@ -3287,10 +3287,7 @@ function clause_before(pre,   parts, n) {
   # verb opening the clause exempted a live count inside a relative clause — `fixed the guard that leaves 2
   # blocking defects unresolved` recorded a signed clean record — and the same leak sat behind `so` and
   # `because`, which the reviewer named as an out-of-scope residual. Both are the same boundary defect.)
-  # ⛔ EM/EN-DASH BOUNDARY (#4797): `|—|–` is an alternation, NEVER a `[—–]` bracket class —
-  # multi-byte UTF-8 inside `[...]` fails or mis-ranges under gawk / `LC_ALL=C` (matching
-  # `BLOCK_SPAN_AWK`). Splits cross-dash non-[P3] repairs (`We fixed the guard — a defect.`).
-  n = split(pre, parts, /[.;:,!?()]|—|–|[[:space:]](and|but|however|yet|while|although|though|whereas|whilst|even though|that|which|who|whose|where|when|if|so|because|since)([[:space:]]|$)/)
+  n = split(pre, parts, /[.;:,!?()]|[[:space:]](and|but|however|yet|while|although|though|whereas|whilst|even though|that|which|who|whose|where|when|if|so|because|since)([[:space:]]|$)/)
   return parts[n]
 }
 function _is_live(win,   live) {
@@ -3456,14 +3453,17 @@ function p3_blank_abbrevs(s) {
   gsub(/\.\.\./, " ", s)
   return s
 }
-function p3_neg_clause(cl, frag, cue,   _nc_post) {
+function p3_neg_clause(cl, frag, cue,   _nc_parts, _nc_n, _nc_pre, _nc_post) {
   # ⛔ [P3] BARE NEGATED NOUN GATE (#4797, Option 2 Default-Deny): confined to non-smeared
   # [P3] notes (`p3note && !p3_smear && arm == 1`), separate from BLOCK_SPAN_AWK `negpre`
   # (unify-contract-keep-drivers: `negpre` governs bare `[Pp][0-2]` tokens; this helper handles
   # `[P3]` bare `not a|an <noun>` only and keeps non-[P3] `This is not a pre-existing bug.`
-  # fail-closed at §CI(5)).
+  # fail-closed at §CI(5)). Splits `cl` on `—`/`–` alternation (never `[—–]`) locally so
+  # non-[P3] `clause_before()` / `repair_led()` behavior is untouched.
   if (frag !~ ("^[^[:alnum:]()]*(a|an)[[:space:]-]+(" noun ")$")) return 0
-  if (cl !~ /(^|[^[:alnum:]])not[[:space:]]*$/ || cl ~ p3_live_re) return 0
+  _nc_n = split(cl, _nc_parts, /—|–/)
+  _nc_pre = _nc_parts[_nc_n]
+  if (_nc_pre !~ /(^|[^[:alnum:]])not[[:space:]]*$/ || _nc_pre ~ p3_live_re) return 0
   _nc_post = p3_blank_abbrevs(cue)
   sub(/([;!?]|—|–|\.[[:space:]]).*$/, "", _nc_post)
   return (_nc_post !~ p3_live_re)
@@ -3610,9 +3610,8 @@ BEGIN {
       # `fixed the P3 nit (2 blocking defects remain)` recorded clean because the parenthesis belongs to
       # the MATCH, so the prefix still held the repair and the clause split never saw the boundary).
       cl = (substr(_head, 1, 1) == "(") ? "" : clause_before(pre)
-      # …and one stated at the head of THIS clause is not either — UNLESS a live cue follows
-      # in this clause (#4797 Round 1 P1: `We fixed the guard — fixed 2 blocking defects remain.`).
-      if (!mut_row && repair_led(cl) && _cue !~ /^[^.;:,!?()]*(remain|remains|still|open|unresolved|unfixed|outstanding|reopened|left)([^[:alnum:]]|$)/) continue
+      # …and one stated at the head of THIS clause is not either
+      if (!mut_row && repair_led(cl)) continue
       # ⛔ AN INDEFINITE ARTICLE NEEDS THE REPAIR ANYWHERE IN THE CLAUSE (P2, eighth fresh review of
       # #2288 — MEASURED over-block, the direction that costs a PAID run: `a` is a numeral here, so
       # `**Verdict:** CLEAN — a bug in the retry path was fixed in round 2.` refused once this branch
