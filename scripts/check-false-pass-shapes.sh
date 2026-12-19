@@ -231,9 +231,12 @@
 # THE OPT-OUT MARKER — `# verified: <why this is NOT the shape>`
 # ----------------------------------------------------------------------------------
 # A genuine exception (correct-but-unusual code) is exempted with a marker on the finding's
-# line or the line immediately above it. The marker is AUDITABLE: a marker with no
-# justification (bare `# verified:`, or `TODO`/`?`/`x`) does NOT grant an exemption and is
-# itself a finding — an unexplained exemption is an exemption nobody reviewed.
+# line or the line immediately above it — except for `unquoted-heredoc-backtick`, where `#`
+# inside a heredoc body is data (not a shell comment), so the marker MUST sit on the heredoc
+# OPENER line (or the line immediately above the opener); markers inside a heredoc body are
+# ignored. The marker is AUDITABLE: a marker with no justification (bare `# verified:`, or
+# `TODO`/`?`/`x`) does NOT grant an exemption and is itself a finding — an unexplained
+# exemption is an exemption nobody reviewed.
 #
 # CONTRACT
 #   bash scripts/check-false-pass-shapes.sh [--baseline <file>] [--root <dir>]
@@ -777,6 +780,46 @@ function skip_param(line, i,   n, j, c, d, qm) {
   PARAM_D = d
   return -1
 }
+function skip_arr_sub(line, i,   n, k, id_start, pre, j, bd, qm, ch) {
+  # Bash evaluates array subscripts in assignment position (`a[1<<2]=v`, `a[b[0]<<2]+=v`,
+  # `FOO=1 a[1<<2]=v`) in an arithmetic context, so `<<` inside `[...]` is a bit-shift, not
+  # a heredoc opener. Only skip when `[` immediately follows an identifier at assignment
+  # position AND has a matching `]=` or `]+=` on this line with no command substitution
+  # inside `[...]` (so `echo a[1<<2]=v`, `a[ <<EOF`, and `a[$(cat <<EOF...)]=v` stay exact).
+  n = length(line)
+  k = i - 1
+  while (k >= 1 && (substr(line, k, 1) in NUMCH)) k--
+  id_start = k + 1
+  if (id_start > i - 1 || !(substr(line, id_start, 1) in ALPHA)) return -1
+  pre = substr(line, 1, id_start - 1)
+  sub(/[ \t]+$/, "", pre)
+  while (match(pre, /(^|[ \t;&|({})])[A-Za-z_][A-Za-z0-9_]*=[^ \t;&|()]*$/)) {
+    pre = substr(pre, 1, RSTART - 1) (substr(pre, RSTART, 1) ~ /[ \t;&|({})]/ ? substr(pre, RSTART, 1) : "")
+    sub(/[ \t]+$/, "", pre)
+  }
+  if (pre != "" && pre !~ /([;&|({})]|(^|[ \t;&|({})])(then|do|else|elif|!))$/) return -1
+  j = i + 1; bd = 1; qm = 0
+  while (j <= n) {
+    ch = substr(line, j, 1)
+    if (qm == 1) { if (ch == sq) qm = 0; j++; continue }
+    if (qm == 2) { if (ch == "\\") { j += 2; continue } if (ch == sq) qm = 0; j++; continue }
+    if (qm == 3) { if (ch == "\\") { j += 2; continue } if (ch == "\"") qm = 0; j++; continue }
+    if (ch == "\\") { j += 2; continue }
+    if (ch == "\"") { qm = 3; j++; continue }
+    if (ch == sq) { qm = ((j > 1 && substr(line, j - 1, 1) == "$") ? 2 : 1); j++; continue }
+    if (ch == bt || (ch == "$" && substr(line, j + 1, 1) == "(" && substr(line, j + 2, 1) != "(")) return -1
+    if (ch == "[") { bd++; j++; continue }
+    if (ch == "]") {
+      bd--
+      if (bd == 0) {
+        if (substr(line, j + 1, 1) == "=" || substr(line, j + 1, 2) == "+=") return j + 1
+        return -1
+      }
+    }
+    j++
+  }
+  return -1
+}
 function push_ctx(k) {
   # ⛔ A QUOTING CONTEXT IS A STACK, NOT TWO BOOLEANS (#2121 review, P0). Bash parses `$( … )` and a
   # ``` ` … ` ``` substitution as a FRESH quoting context: a single quote inside them opens a
@@ -795,7 +838,7 @@ function push_ctx(k) {
 function pop_ctx() {
   if (QN > 1) { QK[QN] = ""; QD[QN] = 0; QS[QN] = 0; QP[QN] = 0; QA[QN] = 0; QH[QN] = 0; QR[QN] = 0; QL[QN] = 0; QN-- }
 }
-function brace_delta(line,   i, n, c, d, qk, has_sh) {
+function brace_delta(line,   i, j, n, c, d, qk, has_sh) {
   # Net brace depth change of one scanned line, OUTSIDE quotes, comments and `${…}` expansions.
   # Sets BR_END to the position of the LAST closing brace seen, which is where a function body
   # that ends on this line ends (the caller truncates there and still scans what precedes it).
@@ -858,6 +901,11 @@ function brace_delta(line,   i, n, c, d, qk, has_sh) {
       if (substr(line, i + 2, 1) == "(") QA[QN] = 1
       i += 2; continue
     }
+    if (c == "$" && substr(line, i + 1, 1) == "[") {
+      push_ctx("br")
+      QA[QN] = 1
+      i += 2; continue
+    }
     if (c == "`") { if (QK[QN] == "bt") pop_ctx(); else push_ctx("bt"); i++; continue }
     # ⛔ A `)` INSIDE A QUOTED REGION OF THE SUBSTITUTION IS LITERAL, AND A NESTED SUB-SHELL HAS ITS
     # OWN PARENS (#2121 review). The pop fired on any `)` while a substitution was open, so a
@@ -887,7 +935,11 @@ function brace_delta(line,   i, n, c, d, qk, has_sh) {
       # counter below must see (it is what pops the context at `))`); consuming it here left the
       # substitution context open for the rest of the file.
       if (QA[QN] == 0 && c == "(" && substr(line, i + 1, 1) == "(") { QH[QN] = 1; i += 2; continue }
-      if (c == "[" && substr(line, i + 1, 1) == "[") { QR[QN] = 1; i += 2; continue }
+      if (QA[QN] == 0 && c == "[" && substr(line, i + 1, 1) == "[") { QR[QN] = 1; i += 2; continue }
+      if (QA[QN] == 0 && c == "[" && substr(line, i + 1, 1) != "[") {
+        j = skip_arr_sub(line, i)
+        if (j > 0) { i = j; continue }
+      }
       # ⛔ THE HEREDOC OPENER IS RECORDED HERE, by the walk that already knows what is code (#2121
       # review round 3, P1). The CURRENT context must be code — not inside a quote of this context,
       # not inside a `$(( … ))`, a `(( … ))` or a `[[ … ]]` — which is exactly where `<<` is a heredoc.
@@ -907,6 +959,12 @@ function brace_delta(line,   i, n, c, d, qk, has_sh) {
     }
     if (c == "(" && QK[QN] == "sub" && QD[QN] == 0) { QP[QN]++; i++; continue }
     if (c == ")" && QK[QN] == "sub" && QD[QN] == 0) {
+      if (QP[QN] > 0) QP[QN]--
+      else pop_ctx()
+      i++; continue
+    }
+    if (c == "[" && QK[QN] == "br" && QD[QN] == 0) { QP[QN]++; i++; continue }
+    if (c == "]" && QK[QN] == "br" && QD[QN] == 0) {
       if (QP[QN] > 0) QP[QN]--
       else pop_ctx()
       i++; continue
@@ -1386,7 +1444,7 @@ FNR == 1 { QN = 1; QK[1] = "top"; QD[1] = 0; QS[1] = 0; QP[1] = 0; QA[1] = 0; QH
     # so `#`-prefixed lines and inline `#` comments cannot hide live backticks (#4838).
     if (!heredoc_exempt && has_unescaped_backtick(RAW))
       printf "%s\t%d\t%s\t%s\n", FILENAME, start_fnr, "unquoted-heredoc-backtick", \
-        "an unescaped backtick inside an unquoted heredoc executes command substitution at run time (even on `#` lines); escape literal backticks or quote the delimiter"
+        "an unescaped backtick inside an unquoted heredoc executes command substitution at run time (even on `#` lines); escape literal backticks, quote the delimiter, or place `# verified: <reason>` on the heredoc opener line"
     # AN UNQUOTED body is generated bash: the LINE rules still run on it (a shape may genuinely live
     # there), but bash expands it like a double-quoted string and never re-parses quoting or braces,
     # so the carry and the brace depth stay where the opener left them.
@@ -2052,7 +2110,7 @@ if [ "$partials" -gt 0 ]; then
   exit 1
 fi
 if [ "$findings" -gt 0 ] || [ "$unjustified" -gt 0 ] || [ "$malformed" -gt 0 ] || [ "$ungrandfathered" -gt 0 ] || [ "$overrecorded" -gt 0 ]; then
-  echo "FAIL: no verdict without an observation (#2096). Fix the shape, or exempt one line with '# verified: <why it is not the shape>'."
+  echo "FAIL: no verdict without an observation (#2096). Fix the shape, or exempt one line with '# verified: <why it is not the shape>' (for unquoted heredoc backticks, place the marker on the heredoc opener line or the line above it)."
   exit 1
 fi
 echo "PASS: no finding in the SCANNED SET ($scanned file(s); see --list-targets) — the four shapes are absent there, or baselined against an open tracking issue."

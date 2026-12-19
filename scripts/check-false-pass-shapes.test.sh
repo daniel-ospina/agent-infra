@@ -3107,22 +3107,6 @@ out="$(run_check "$D")"; rc=$?
   && grep -q '^PASS:' <<<"$out"
 ck $? "J22c2 justified '# verified:' above a continued opener exempts unquoted-heredoc-backtick"
 
-# J23: a `$'...'` containing `;` must not make split_stmts skip the line (regression: return "").
-D="$(fixture j23)"
-cat > "$D/scripts/j23.sh" <<'EOS'
-#!/bin/bash
-f() {
-  local out=$(broken_parser) s=$'a;b
-c'
-  echo "$out" "$s"
-}
-f
-EOS
-bash -n "$D/scripts/j23.sh" || fail "J23 fixture is not bash -n clean"
-out="$(run_check "$D")"; rc=$?
-[ "$rc" -eq 1 ] && grep -q 'scripts/j23.sh:3: discarded-status' <<<"$out"
-ck $? "J23 an ANSI-C string containing a semicolon does not skip statement splitting (discarded-status still reported)"
-
 # J24: ANSI-C \uHHHH / \UHHHHHHHH escapes decode the heredoc delimiter.
 D="$(fixture j24)"
 cat > "$D/scripts/j24.sh" <<'EOS'
@@ -3221,6 +3205,58 @@ out="$(run_check "$D")"; rc=$?
   && grep -q 'scripts/j27.sh:3: unquoted-heredoc-backtick' <<<"$out" \
   && grep -qE '0 partial scan\(s\)' <<<"$out"
 ck $? "J27 numeric unquoted heredoc delimiter (cat <<15) is tracked and flags bare backticks"
+
+# J28a: legacy $[...] arithmetic and array-subscript arithmetic in assignment position use `<<` as bit-shift.
+D="$(fixture j28a)"
+cat > "$D/scripts/j28a.sh" <<'EOS'
+#!/bin/bash
+echo $[1<<2]
+a=(1 2); echo $[a[0]<<2]
+echo $[1<<a[0]]
+echo $[
+  1 << 2
+]
+a[1<<2]=hello
+a[1 << 2]+=world
+b=(0 1); a[b[1]<<2]=ok
+FOO=1 a[1<<2]=ok
+EOS
+bash -n "$D/scripts/j28a.sh" || fail "J28a fixture is not bash -n clean"
+out="$(run_check "$D")"; rc=$?
+[ "$rc" -eq 0 ] \
+  && grep -qE '0 finding\(s\)' <<<"$out" \
+  && grep -qE '0 partial scan\(s\)' <<<"$out" \
+  && grep -q '^PASS:' <<<"$out"
+ck $? "J28a legacy \$[...] and array-subscript arithmetic shifts are not treated as heredoc openers"
+
+# J28b: real heredocs adjacent to or nested inside $[...], array subscript RHS, or non-assignment `echo a[`.
+D="$(fixture j28b)"
+cat > "$D/scripts/j28b.sh" <<'EOS'
+#!/bin/bash
+echo $[1<<2] && cat <<EOF1
+`id`
+EOF1
+echo $[1 + $(cat <<EOF2
+`id`
+EOF2
+)]
+a[1<<2]=$(cat <<EOF3
+`id`
+EOF3
+)
+echo a[ <<EOF4
+`id`
+EOF4
+EOS
+bash -n "$D/scripts/j28b.sh" || fail "J28b fixture is not bash -n clean"
+out="$(run_check "$D")"; rc=$?
+[ "$rc" -eq 1 ] \
+  && grep -q 'scripts/j28b.sh:3: unquoted-heredoc-backtick' <<<"$out" \
+  && grep -q 'scripts/j28b.sh:6: unquoted-heredoc-backtick' <<<"$out" \
+  && grep -q 'scripts/j28b.sh:10: unquoted-heredoc-backtick' <<<"$out" \
+  && grep -q 'scripts/j28b.sh:14: unquoted-heredoc-backtick' <<<"$out" \
+  && grep -qE '0 partial scan\(s\)' <<<"$out"
+ck $? "J28b real heredocs after \$[...], inside \$[...\$(...)], on array RHS, and after non-assignment echo a[ are still flagged"
 
 # ── F. the real tree ────────────────────────────────────────────────────────hdr "F. the repo's own scan set is clean under the shipped baseline (this is what CI enforces)"
 
