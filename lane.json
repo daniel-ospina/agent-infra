@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/16915-bulk-delete-retract.log"
+    },
+    {
+      "kind": "branch",
+      "value": "feat/16915-bulk-delete-retract"
+    },
+    {
+      "kind": "sha",
+      "value": "1abdc12372a44b05937227d267c013302ea24927"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise-legacy-20261105/.worktrees/16915-bulk-delete-retract"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 1497,
+  "ended_at": 1797701033,
+  "exit_code": 0,
+  "heartbeat_at": 1797701033,
+  "host": "pi-cell-2",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-2.kbg-16915-bulk-delete-retract-1797699536-p1907650-2f4c78f1",
+  "lease_until": 1797737633,
+  "pid": 1907650,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797699536,
+  "state": "DONE",
+  "tag": "16915-bulk-delete-retract",
+  "worktree": "/home/cmux/tortoise-legacy-20261105/.worktrees/16915-bulk-delete-retract"
+}
