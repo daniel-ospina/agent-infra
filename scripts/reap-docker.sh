@@ -790,6 +790,180 @@ arm3_anonymous_prune() {
     return 0
 }
 
+# _image_in_use <img-id> <refs-nl> <used-ids-nl> <used-refs-nl> — 0 when any container references
+# the image by ID (full or sha256-stripped) or by one of its repo:tag refs.
+_image_in_use() {
+    local img_id="$1" refs="$2" used_ids="$3" used_refs="$4" ref bare_id
+    bare_id="${img_id#sha256:}"
+    if [ -n "$used_ids" ]; then
+        if grep -Fxq -- "$img_id" <<<"$used_ids"; then return 0; fi
+        if [ -n "$bare_id" ] && grep -Fxq -- "$bare_id" <<<"$used_ids"; then return 0; fi
+    fi
+    if [ -n "$used_refs" ]; then
+        if grep -Fxq -- "$img_id" <<<"$used_refs"; then return 0; fi
+        if [ -n "$bare_id" ] && grep -Fxq -- "$bare_id" <<<"$used_refs"; then return 0; fi
+        while IFS= read -r ref; do
+            [ -n "$ref" ] || continue
+            if grep -Fxq -- "$ref" <<<"$used_refs"; then return 0; fi
+        done <<<"$refs"
+    fi
+    return 1
+}
+
+# arm4_reap_aged_unused_images <dry|apply> — Docker 29 (io.containerd.snapshotter.v1) returns 0B from
+# `docker image prune -af --filter label!=ci.persist=true` whenever Config.Labels is null (which is true
+# for CI smoke and base images). This enumerates images explicitly, excludes every image referenced by
+# any container (fail-closed if `docker ps -a` fails), honors `ci.persist=true`, enforces the RFC3339
+# age floor (fail-closed on zero/sentinel/unparseable Created), re-probes the process table before
+# removal, and invokes `docker image rm` without `-f` so the daemon atomically refuses in-use images.
+arm4_reap_aged_unused_images() {
+    local mode="$1" img_listing _irc=0 used_cids _pcrc=0 used_img_refs _prrc=0 used_img_ids=""
+    local _cid _cid_arr=() seen_ids="" img_id repo_tag refs ref meta ts persist epoch age min_age_s
+    local disp_ref rm_out _rmrc=0 img_removed=0
+    img_listing="$(dk images --no-trunc --format '{{.ID}}	{{.Repository}}:{{.Tag}}' 2>/dev/null)"; _irc=$?
+    if [ "$_irc" -ne 0 ]; then
+        UNMEASURABLE=$((UNMEASURABLE + 1))
+        log_line "reap-docker: ⚠️  ARM4 explicit image scan NOT measured — 'docker images' failed (rc=${_irc})"
+        return 0
+    fi
+    [ -n "$img_listing" ] || return 0
+
+    used_cids="$(dk ps -a --no-trunc --format '{{.ID}}' 2>/dev/null)"; _pcrc=$?
+    if [ "$_pcrc" -ne 0 ]; then
+        UNMEASURABLE=$((UNMEASURABLE + 1))
+        log_line "reap-docker: ⚠️  ARM4 explicit image scan SKIPPED — 'docker ps -a' IDs unreadable (rc=${_pcrc}); refusing to delete images"
+        return 0
+    fi
+    used_img_refs="$(dk ps -a --no-trunc --format '{{.Image}}' 2>/dev/null)"; _prrc=$?
+    if [ "$_prrc" -ne 0 ]; then
+        UNMEASURABLE=$((UNMEASURABLE + 1))
+        log_line "reap-docker: ⚠️  ARM4 explicit image scan SKIPPED — 'docker ps -a' images unreadable (rc=${_prrc}); refusing to delete images"
+        return 0
+    fi
+    while IFS= read -r _cid; do
+        [ -n "$_cid" ] && _cid_arr+=("$_cid")
+    done <<<"$used_cids"
+    if [ "${#_cid_arr[@]}" -gt 0 ]; then
+        used_img_ids="$(dk inspect --format '{{.Image}}' "${_cid_arr[@]}" 2>/dev/null)" || {
+            UNMEASURABLE=$((UNMEASURABLE + 1))
+            log_line "reap-docker: ⚠️  ARM4 explicit image scan SKIPPED — 'docker inspect' on containers failed; refusing to delete images"
+            return 0
+        }
+    fi
+
+    min_age_s=$((REAP_DOCKER_IMAGE_MIN_AGE_HOURS * 3600))
+    # Collect unique image IDs (bash 3.2 compatible; no associative arrays).
+    while IFS='	' read -r img_id repo_tag; do
+        [ -n "$img_id" ] || continue
+        if [ -z "$seen_ids" ] || ! grep -Fxq -- "$img_id" <<<"$seen_ids"; then
+            seen_ids="${seen_ids}${img_id}"$'\n'
+        fi
+    done <<<"$img_listing"
+
+    while IFS= read -r img_id; do
+        [ -n "$img_id" ] || continue
+        refs=""
+        while IFS='	' read -r _id repo_tag; do
+            [ "$_id" = "$img_id" ] || continue
+            [ -n "$repo_tag" ] || continue
+            case "$repo_tag" in
+                '<none>:<none>'|*':<none>'|'<none>:'*) continue ;;
+            esac
+            if [ -z "$refs" ] || ! grep -Fxq -- "$repo_tag" <<<"$refs"; then
+                refs="${refs}${repo_tag}"$'\n'
+            fi
+        done <<<"$img_listing"
+
+        if _image_in_use "$img_id" "$refs" "$used_img_ids" "$used_img_refs"; then
+            continue
+        fi
+
+        meta="$(dk inspect --format '{{.Created}}	{{if and .Config .Config.Labels}}{{index .Config.Labels "ci.persist"}}{{end}}' "$img_id" 2>/dev/null | head -1)"
+        IFS='	' read -r ts persist <<<"$meta"
+        if [ "$persist" = "true" ]; then
+            KEPT=$((KEPT + 1))
+            log_line "reap-docker: KEPT   image:${img_id} reason=ci.persist"
+            continue
+        fi
+
+        epoch="$(created_epoch "$ts")" || epoch=""
+        if [ -z "$epoch" ]; then
+            UNMEASURABLE=$((UNMEASURABLE + 1))
+            KEPT=$((KEPT + 1))
+            log_line "reap-docker: KEPT   image:${img_id} reason=unmeasurable-created (docker reported '${ts:-<empty>}' — a zero/sentinel/unparseable creation time is NOT proof of age)"
+            continue
+        fi
+
+        age=$((NOW - epoch))
+        if [ "$age" -lt "$min_age_s" ]; then
+            continue
+        fi
+
+        disp_ref="${refs%%$'\n'*}"
+        [ -n "$disp_ref" ] || disp_ref="$img_id"
+        if [ "$mode" = "dry" ]; then
+            CANDIDATES=$((CANDIDATES + 1))
+            log_line "reap-docker: WOULD-REMOVE image:${disp_ref} kind=aged-unused-image age=${age}s floor=${min_age_s}s"
+            continue
+        fi
+
+        if ! ps_read; then
+            UNMEASURABLE=$((UNMEASURABLE + 1))
+            KEPT=$((KEPT + 1))
+            log_line "reap-docker: KEPT   image:${disp_ref} reason=toctou:ps-unreadable (the census could not be re-read immediately before image removal)"
+            continue
+        fi
+        if [ -n "$refs" ] && ps_holds_any "$refs"; then
+            KEPT=$((KEPT + 1))
+            log_line "reap-docker: KEPT   image:${disp_ref} reason=toctou:live-process (a process table entry names this image tag)"
+            continue
+        fi
+
+        img_removed=0
+        if [ -n "$refs" ]; then
+            while IFS= read -r ref; do
+                [ -n "$ref" ] || continue
+                rm_out="$(dk image rm "$ref" 2>&1)"; _rmrc=$?
+                if [ "$_rmrc" -eq 0 ]; then
+                    case "$rm_out" in *Deleted:*) RECLAIMED_ANY=1 ;; esac
+                    img_removed=1
+                    log_line "reap-docker: REAPED image:${ref} kind=aged-unused-image"
+                else
+                    case "$rm_out" in
+                        *"in use"*|*"is using"*|*"conflict"*|*"dependent"*)
+                            KEPT=$((KEPT + 1))
+                            log_line "reap-docker: KEPT   image:${ref} reason=in-use-refused" ;;
+                        *)
+                            FAILED=$((FAILED + 1))
+                            log_line "reap-docker: ERR    image:${ref} reason=remove-failed rc=${_rmrc} ($(printf '%s' "$rm_out" | head -1))" ;;
+                    esac
+                fi
+            done <<<"$refs"
+        else
+            rm_out="$(dk image rm "$img_id" 2>&1)"; _rmrc=$?
+            if [ "$_rmrc" -eq 0 ]; then
+                case "$rm_out" in *Deleted:*) RECLAIMED_ANY=1 ;; esac
+                img_removed=1
+                log_line "reap-docker: REAPED image:${img_id} kind=aged-unused-image"
+            else
+                case "$rm_out" in
+                    *"in use"*|*"is using"*|*"conflict"*|*"dependent"*)
+                        KEPT=$((KEPT + 1))
+                        log_line "reap-docker: KEPT   image:${img_id} reason=in-use-refused" ;;
+                    *)
+                        FAILED=$((FAILED + 1))
+                        log_line "reap-docker: ERR    image:${img_id} reason=remove-failed rc=${_rmrc} ($(printf '%s' "$rm_out" | head -1))" ;;
+                esac
+            fi
+        fi
+        if [ "$img_removed" = 1 ]; then
+            CANDIDATES=$((CANDIDATES + 1))
+            REAPED=$((REAPED + 1))
+        fi
+    done <<<"$seen_ids"
+    return 0
+}
+
 # arm4_report_dry — the READ-ONLY half of arm 4. `docker system df` is a measurement, not a prune, and a
 # WOULD-PRUNE line is emitted ONLY when the daemon itself reports reclaimable space: a blanket "would
 # prune" on a box with nothing to free is the cry-wolf shape that trains an operator to ignore the line.
@@ -813,6 +987,7 @@ arm4_report_dry() {
                 log_line "reap-docker: WOULD-PRUNE kind=build-cache reclaimable=${dft_reclaim} (would run: builder prune -af --filter until=${REAP_DOCKER_CACHE_MIN_AGE_HOURS}h)" ;;
         esac
     done <<<"$dft"
+    arm4_reap_aged_unused_images dry
     return 0
 }
 
@@ -838,6 +1013,9 @@ arm4_images_and_cache() {
     else
         log_line "reap-docker: nothing to prune kind=images (docker reported 0B — every image is newer than ${REAP_DOCKER_IMAGE_MIN_AGE_HOURS}h or in use)"
     fi
+    # Docker 29 / containerd snapshotter returns 0B from `label!=ci.persist=true` for images whose
+    # Config.Labels is null; explicitly check and remove aged unused unlabelled images.
+    arm4_reap_aged_unused_images apply
     cache_log="$(dk builder prune -af --filter "until=${REAP_DOCKER_CACHE_MIN_AGE_HOURS}h" 2>&1)"; _crc=$?
     if [ "$_crc" -ne 0 ]; then
         FAILED=$((FAILED + 1))

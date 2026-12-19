@@ -2115,7 +2115,7 @@ lane_bound_lib() {
 # marker is what tells a reclaim pass to REFUSE that worktree.
 lane_end_push() {
   local label="$1" log="$2" root="$3" br="$4" unpushed="$5" uok="$6"
-  local sym rc out lib
+  local sym rc out lib _kill_why=""
   # ⛔ "ONLY ON THIS DISK" IS NOT WHAT THE COUNT MEASURES — see LANE_END_LOCAL_SCOPE at the top of this
   # block. Bound to a shorter local name only because these lines read as prose; the VALUE is the shared
   # constant, never a copy.
@@ -2379,7 +2379,11 @@ lane_end_push() {
     # this exit path cannot establish, in the durable verdict every fleet consumer reads.
     case "$rc" in 124|137)
       LANE_END_PUSH="push-killed"
-      echo "[lane-exit] ⛔ label=$label: PUSH CLIENT KILLED (rc=$rc) — $(case "$rc" in 124) printf 'the timer fired at its bound';; 137) printf 'the client was SIGKILLed, and WHICH signal sent it is not measurable from here (an OOM kill on a full disk looks identical), so the 15s bound is NOT proven to have fired';; esac), so this terminal did NOT establish whether origin received the $unpushed commit(s) on $br. The push may have been applied server-side before the kill, and it may not: this is NOT a rejection and NOT a measured absence. Re-run \`git -C $root ls-remote --heads ${pushurl:-origin} refs/heads/$sym\` before re-pushing, and do NOT reap this worktree until that read answers" >> "$log" 2>/dev/null || true
+      case "$rc" in
+        124) _kill_why='the timer fired at its bound' ;;
+        137) _kill_why='the client was SIGKILLed, and WHICH signal sent it is not measurable from here (an OOM kill on a full disk looks identical), so the 15s bound is NOT proven to have fired' ;;
+      esac
+      echo "[lane-exit] ⛔ label=$label: PUSH CLIENT KILLED (rc=$rc) — ${_kill_why}, so this terminal did NOT establish whether origin received the $unpushed commit(s) on $br. The push may have been applied server-side before the kill, and it may not: this is NOT a rejection and NOT a measured absence. Re-run \`git -C $root ls-remote --heads ${pushurl:-origin} refs/heads/$sym\` before re-pushing, and do NOT reap this worktree until that read answers" >> "$log" 2>/dev/null || true
       declare -F tb_bound_cleanup >/dev/null 2>&1 && tb_bound_cleanup
       return 0 ;;
     esac
@@ -2543,6 +2547,7 @@ lane_end_push_repo() {
 # lane_end_next — the NEXT STEP, derived mechanically from what this run MEASURED. Never a promise:
 # each arm names the artifact or the command the next reader needs, and an unknown state says so.
 lane_end_next() {
+  local _rescue_note=""
   case "${LANE_END_TREE:-}" in
     not-a-worktree)
       # ⛔ THE ONE TREE VALUE WITH NO ARM (review cycle 14, P2 — REPRODUCED). `not-a-worktree` fell through
@@ -2771,9 +2776,14 @@ lane_end_next() {
   # still NAMES the archive so the reader can recover what WAS captured.
   case "${LANE_END_TREE:-}" in
     cannot-verify)
+      case "${LANE_END_RESCUE:-}" in
+        refs/wip/*) _rescue_note=" — the archive is ${LANE_END_RESCUE} (its tree is NOT PROVEN to be the worktree as it was left — a tracked file git cannot read lands in NEITHER the archive NOR the list the callee reports as skipped and still exits 0 — and the paths the INCOMPLETE listing never saw are in NEITHER)" ;;
+        archived-local) _rescue_note=" — AND the archive is the LOCAL pin ${LANE_END_REF:-refs/wip-local/<slug>}, which this row does NOT establish to be the only copy (bg-rescue-wip.sh exits 2 for a failed push, for a PARTIAL archive whose push SUCCEEDED, and for a chain failure that leaves refs/wip/<slug> at an EARLIER commit than this pin — so a ref found there may be an older snapshot: compare shas), and it cannot cover the paths the incomplete listing never saw${ARCHIVE_MAY_BE_PARTIAL}" ;;
+        *) _rescue_note="" ;;
+      esac
       printf 'MANUAL — the tree at %s measured cannot-verify (rescue=%s): the listing was not PROVEN complete, so this terminal did NOT certify the tree and the rescue did not certify it either — which is NOT the same as the tree being clean. Do NOT reap %s on the strength of this row — read the [wip] line in the lane log%s%s\n' \
         "${LANE_END_ROOT:-<unknown>}" "${LANE_END_RESCUE:-not-yet-run}" "${LANE_END_ROOT:-<unknown>}" \
-        "$(case "${LANE_END_RESCUE:-}" in refs/wip/*) printf ' — the archive is %s (its tree is NOT PROVEN to be the worktree as it was left — a tracked file git cannot read lands in NEITHER the archive NOR the list the callee reports as skipped and still exits 0 — and the paths the INCOMPLETE listing never saw are in NEITHER)' "${LANE_END_RESCUE}" ;; archived-local) printf ' — AND the archive is the LOCAL pin %s, which this row does NOT establish to be the only copy (bg-rescue-wip.sh exits 2 for a failed push, for a PARTIAL archive whose push SUCCEEDED, and for a chain failure that leaves refs/wip/<slug> at an EARLIER commit than this pin — so a ref found there may be an older snapshot: compare shas), and it cannot cover the paths the incomplete listing never saw%s' "${LANE_END_REF:-refs/wip-local/<slug>}" "$ARCHIVE_MAY_BE_PARTIAL" ;; esac)" \
+        "$_rescue_note" \
         "$(lane_end_push_caveat)"; return 0 ;;
   esac
   # ⛔ THE REFUSED-PUSH ARMS SIT **ABOVE** THE `archived-local` REPORTER (review cycle 12, P1 — REPRODUCED).

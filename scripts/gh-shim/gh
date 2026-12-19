@@ -101,10 +101,11 @@
 #   - a shim killed with SIGKILL while its `gh` child is still running releases its slot
 #     by PID reaping (the child is not counted). Concurrency can therefore exceed the cap
 #     by at most the number of children orphaned that way, until they exit.
-#   - a mutex `mkdir` is a best-effort lock: a process killed between `mkdir` and writing
-#     its pid is stolen after the stale window below, and a steal can race a re-acquire.
-#     The failure mode is a momentary over/under-count, never a permanent deadlock.
-#     A mutex whose pid file cannot be WRITTEN is released and reported unavailable
+#   - the gate mutex uses an atomic Bash `set -C` sibling file (`$lock.gate`, `O_WRONLY|O_CREAT|O_EXCL`)
+#     rather than bare `mkdir` (non-atomic on Ubuntu 26.04 `uutils coreutils 0.10.0`, #4404/#4822),
+#     materializes `$lock/` with `$lock/pid` for rolling-deploy compatibility, releases in reverse order
+#     with ownership checks, and reclaims dead/stale locks in reverse-acquire order (`$lock` before
+#     `$lock.gate`). A mutex whose pid file cannot be WRITTEN is released and reported unavailable
 #     rather than entered unowned.
 #   - ⛔ WHICH CREDENTIAL THE EVIDENCE IS ABOUT. The exempt read in `discharge_window` runs
 #     `"$REAL" api rate_limit` with THIS process's environment untouched — no `GH_TOKEN` is set,
@@ -813,55 +814,191 @@ on_exit() {
   return 0
 }
 
-# Move an abandoned mutex aside, verifying it is still the one we judged abandoned.
-# The verify-after-move is what keeps a steal from discarding a lock a third process
-# legitimately re-acquired in the window between our `cat` and our `mv`.
-reap_lock() {
-  local lock="$1" want="$2" tomb="$lock.reap.$$" got=""
-  mv "$lock" "$tomb" 2>/dev/null || return 0
-  got="$(cat "$tomb/pid" 2>/dev/null)"
-  if [ "$got" != "$want" ]; then
-    # Judge a re-acquire by the LOCK, not by the tomb: `mv dir1 dir2` with dir2 an existing
-    # DIRECTORY moves the tomb INSIDE the new holder's lock, leaving junk in it and hiding the
-    # fact that the steal raced. If the lock is back, our tomb is simply dropped.
-    if [ -e "$lock" ]; then rm -rf "$tomb" 2>/dev/null; else mv "$tomb" "$lock" 2>/dev/null; fi
-    return 0
+# Inline Option B1-Slim sibling-gate `set -C` mutex primitives (#4404 row 14 / #4822).
+# Zero external sources, Bash 3.2.57 + 5.x safe, 0-fork contended fast path.
+_gate_try_acquire() {
+  local _ld="$1" _gf="$2" _tok="$3" _t="" _try=0 _sub_rc=0
+  # Fast path detects regular files, symlinks, FIFOs, sockets, and pre-seeded dirs without opening.
+  if [ -e "$_gf" ] || [ -L "$_gf" ] || [ -d "$_ld" ]; then
+    return 1
   fi
-  rm -rf "$tomb" 2>/dev/null
+  # Kernel-atomic O_WRONLY|O_CREAT|O_EXCL inside subshell (does not leak `set -C`).
+  # Exit 3 = ENOSPC/EIO after creation (unique creator removes its own orphan); retry once if exit 1
+  # coincides with fast release (neither $_gf nor $_ld exists right afterward).
+  while [ "$_try" -lt 2 ]; do
+    _sub_rc=0
+    ( set -C; exec 3>"$_gf" || exit 1; printf '%s\n' "$_tok" >&3 || { rm -f "$_gf"; exit 3; }; exec 3>&- ) 2>/dev/null || _sub_rc=$?
+    if [ "$_sub_rc" -eq 0 ]; then
+      break
+    elif [ "$_sub_rc" -eq 3 ]; then
+      return 2
+    elif [ -e "$_gf" ] || [ -L "$_gf" ] || [ -d "$_ld" ]; then
+      return 1
+    fi
+    _try=$(( _try + 1 ))
+  done
+  [ "$_sub_rc" -eq 0 ] || return 2
+  # Re-check pre-existing $_ld after winning $_gf (`mkdir -p` succeeds on an existing directory).
+  if [ -d "$_ld" ]; then
+    _t=""
+    [ -f "$_gf" ] && [ ! -L "$_gf" ] && IFS= read -r _t 2>/dev/null < "$_gf" || true
+    [ "$_t" = "$_tok" ] && rm -f "$_gf" 2>/dev/null || true
+    return 1
+  fi
+  if ! mkdir -p "$_ld" 2>/dev/null; then
+    _t=""
+    [ -f "$_gf" ] && [ ! -L "$_gf" ] && IFS= read -r _t 2>/dev/null < "$_gf" || true
+    [ "$_t" = "$_tok" ] && rm -f "$_gf" 2>/dev/null || true
+    return 2
+  fi
+  _t=""
+  [ -f "$_gf" ] && [ ! -L "$_gf" ] && IFS= read -r _t 2>/dev/null < "$_gf" || true
+  [ "$_t" = "$_tok" ] || return 1
   return 0
 }
 
-# The gate's own mutex. `mkdir` is atomic on every filesystem we run on, which is what
-# makes slot admission exact rather than approximate.
+# Reverse-order ownership-checked release: remove $_ld BEFORE $_gf so no newcomer can win `set -C`
+# while $_ld still exists on disk.
+_gate_release() {
+  local _ld="$1" _gf="$2" _tok="$3" _t=""
+  if [ -f "$_gf" ] && [ ! -L "$_gf" ]; then
+    IFS= read -r _t 2>/dev/null < "$_gf" || true
+  fi
+  if [ "$_t" = "$_tok" ]; then
+    rm -rf "$_ld" 2>/dev/null || true
+    rm -f "$_gf" 2>/dev/null || true
+  fi
+  return 0
+}
+
+# Acquire sibling-gate lock AND record `$$` in `$lock/pid` (shared by lock_acquire and both arms
+# of single_flight_acquire so no retry path can forget the pid write or its cleanup).
+_gate_acquire_with_pid() {
+  local _ld="$1" _rc=0
+  _gate_try_acquire "$_ld" "$_ld.gate" "$$" || _rc=$?
+  [ "$_rc" -eq 0 ] || return "$_rc"
+  if ! printf '%s\n' "$$" 2>/dev/null > "$_ld/pid"; then
+    lock_release "$_ld"
+    return 2
+  fi
+  return 0
+}
+
+# Strict reverse-acquire two-object stale reclaim (#4404/#4822):
+#   Step A ($had_dir=1): move/verify/remove `$lock` FIRST while `$lock.gate` blocks newcomers.
+#     Skipped when `$had_dir=0` so orphan `.gate` files never permanently deadlock.
+#   Step B ($had_gate=1): move/verify/remove `$lock.gate` SECOND, guarding reads with `[ -f ] && [ ! -L ]`
+#     and restoring mismatches non-clobberingly via `set -C`.
+reap_lock() {
+  local lock="$1" want="$2" had_dir="${3:-1}" had_gate="${4:-0}" exp_tok="${5:-}"
+  local gf="$lock.gate" tomb="$lock.reap.$$" gtomb="$lock.gate.reap.$$"
+  local got="" _gt="" _cur="" _tm="" _gm="" _now="" _mismatch=0
+  if [ "$had_dir" = "1" ]; then
+    mv "$lock" "$tomb" 2>/dev/null || return 1
+    if [ -f "$tomb/pid" ] && [ ! -L "$tomb/pid" ]; then
+      IFS= read -r got 2>/dev/null < "$tomb/pid" || true
+      case "$got" in ''|*[!0-9]*) got="" ;; esac
+    fi
+    _mismatch=0
+    if [ "$got" != "$want" ]; then
+      _mismatch=1
+    elif [ -z "$want" ]; then
+      _tm="$(mtime_ms "$tomb")" || _tm=""
+      _now="$(now_ms)"
+      if [ -z "$_tm" ] || [ "$_now" -lt $(( _tm + 5000 )) ]; then
+        _mismatch=1
+      fi
+    fi
+    if [ "$_mismatch" -eq 1 ]; then
+      # Non-nesting restore: if a newcomer recreated `$lock`, `mv` would nest `$tomb` inside it.
+      if [ ! -e "$lock" ] && [ ! -L "$lock" ]; then
+        mv "$tomb" "$lock" 2>/dev/null || true
+      fi
+      rm -rf "$lock/${tomb##*/}" "$tomb" 2>/dev/null || true
+      return 1
+    fi
+    rm -rf "$tomb" 2>/dev/null || true
+  fi
+  if [ "$had_gate" = "1" ]; then
+    if [ "$had_dir" = "0" ] && [ -d "$lock" ]; then
+      return 1
+    fi
+    if [ -n "$exp_tok" ] && [ -f "$gf" ] && [ ! -L "$gf" ]; then
+      IFS= read -r _cur 2>/dev/null < "$gf" || true
+      [ "$_cur" = "$exp_tok" ] || return 1
+    fi
+    mv "$gf" "$gtomb" 2>/dev/null || return 1
+    if [ -f "$gtomb" ] && [ ! -L "$gtomb" ]; then
+      IFS= read -r _gt 2>/dev/null < "$gtomb" || true
+    fi
+    _mismatch=0
+    if [ "$_gt" != "$exp_tok" ]; then
+      _mismatch=1
+    elif [ -z "$exp_tok" ]; then
+      _gm="$(mtime_ms "$gtomb")" || _gm=""
+      _now="$(now_ms)"
+      if [ -z "$_gm" ] || [ "$_now" -lt $(( _gm + 5000 )) ]; then
+        _mismatch=1
+      fi
+    fi
+    if [ "$_mismatch" -eq 1 ]; then
+      if [ ! -e "$gf" ] && [ ! -L "$gf" ] && [ -f "$gtomb" ] && [ ! -L "$gtomb" ]; then
+        ( set -C; cat "$gtomb" > "$gf" ) 2>/dev/null && touch -c -r "$gtomb" "$gf" 2>/dev/null || true
+      fi
+      rm -f "$gtomb" 2>/dev/null || true
+      return 1
+    fi
+    rm -f "$gtomb" 2>/dev/null || true
+    return 0
+  fi
+  if [ -e "$gf" ] || [ -L "$gf" ]; then
+    return 1
+  fi
+  return 0
+}
+
+# The gate's own mutex: Bash `set -C` sibling gate (`O_WRONLY|O_CREAT|O_EXCL`) avoids Ubuntu 26.04
+# `uutils coreutils 0.10.0` non-atomic `mkdir` (#4404/#4822), while keeping `$lock/pid` for legacy
+# callers and fixtures.
 lock_acquire() {
-  local lock="$1" deadline now pid stale
+  local lock="$1" gf="$1.gate" deadline now pid gtok had_dir had_gate stale rc
   deadline=$(( $(now_ms) + LOCK_TIMEOUT_MS ))
   while :; do
-    if mkdir "$lock" 2>/dev/null; then
-      # An UNRECORDED holder is not a holder: if the pid cannot be written, a later reader
-      # cannot tell us from a dead lock, and two processes could sit in the critical section
-      # at once. Give it back and report the mutex unavailable (the caller fails OPEN, loudly).
-      if ! printf '%s\n' "$$" 2>/dev/null > "$lock/pid"; then
-        rm -rf "$lock" 2>/dev/null
-        return 1
-      fi
-      return 0
-    fi
+    rc=0
+    _gate_acquire_with_pid "$lock" || rc=$?
+    [ "$rc" -eq 0 ] && return 0
+    [ "$rc" -eq 2 ] && return 1
     now="$(now_ms)"
-    pid="$(cat "$lock/pid" 2>/dev/null)"
-    case "$pid" in ''|*[!0-9]*) pid="" ;; esac
+    had_dir=0; had_gate=0; pid=""; gtok=""
+    if [ -e "$lock" ] || [ -L "$lock" ]; then had_dir=1; fi
+    if [ -e "$gf" ] || [ -L "$gf" ]; then had_gate=1; fi
+    if [ -f "$lock/pid" ] && [ ! -L "$lock/pid" ]; then
+      IFS= read -r pid 2>/dev/null < "$lock/pid" || true
+      case "$pid" in ''|*[!0-9]*) pid="" ;; esac
+    fi
+    if [ "$had_gate" = "1" ] && [ -f "$gf" ] && [ ! -L "$gf" ]; then
+      IFS= read -r gtok 2>/dev/null < "$gf" || true
+    fi
+    if [ -z "$pid" ]; then
+      case "$gtok" in ''|*[!0-9]*) ;; *) pid="$gtok" ;; esac
+    fi
     if [ -n "$pid" ]; then
       if ! kill -0 "$pid" 2>/dev/null; then
-        reap_lock "$lock" "$pid"
-        continue
+        local want_dir=""
+        [ -f "$lock/pid" ] && [ ! -L "$lock/pid" ] && IFS= read -r want_dir 2>/dev/null < "$lock/pid" || true
+        case "$want_dir" in ''|*[!0-9]*) want_dir="" ;; esac
+        reap_lock "$lock" "$want_dir" "$had_dir" "$had_gate" "$gtok" && continue
       fi
     else
-      # No readable pid: the holder may be in the mkdir→write window (microseconds) or
-      # may be gone. Only a lock that is clearly older than that window is touched.
-      stale="$(mtime_ms "$lock")" || stale=""
+      # Unrecorded holder: inspect `$lock` age (falling back to `$lock.gate` only for orphan gates)
+      # and fail closed if unreadable or younger than 5000ms.
+      if [ "$had_dir" = "1" ]; then
+        stale="$(mtime_ms "$lock")" || stale=""
+      else
+        stale="$(mtime_ms "$gf")" || stale=""
+      fi
       if [ -n "$stale" ] && [ "$now" -ge $(( stale + 5000 )) ]; then
-        reap_lock "$lock" ""
-        continue
+        reap_lock "$lock" "" "$had_dir" "$had_gate" "$gtok" && continue
       fi
     fi
     [ "$now" -ge "$deadline" ] && return 1
@@ -869,7 +1006,7 @@ lock_acquire() {
   done
 }
 
-lock_release() { rm -rf "$1" 2>/dev/null; return 0; }
+lock_release() { _gate_release "$1" "$1.gate" "$$"; }
 
 # Read the shared refusal window. Files are named `cooldown.<deadline_ms>.<pid>` so the
 # window is MONOTONIC under concurrent writers without a lock: a later refusal adds a
@@ -1195,26 +1332,38 @@ retry_after_live() { window_kind_live retry-after.window; }
 # second request at the contention peak. A dead holder is reaped by its recorded pid, so a killed
 # shim cannot wedge revalidation off forever.
 single_flight_acquire() {
-  local lock="$1" pid stale now
-  if ! mkdir "$lock" 2>/dev/null; then
-    pid="$(cat "$lock/pid" 2>/dev/null)"
-    case "$pid" in ''|*[!0-9]*) pid="" ;; esac
-    if [ -n "$pid" ]; then
-      kill -0 "$pid" 2>/dev/null && return 1
-    else
-      # Unrecorded holder: it may be in the mkdir→write window (microseconds) or gone, so only a
-      # lock clearly older than that window is touched.
+  local lock="$1" gf="$1.gate" pid gtok want_dir had_dir had_gate stale now rc=0
+  _gate_acquire_with_pid "$lock" || rc=$?
+  [ "$rc" -eq 0 ] && return 0
+  [ "$rc" -eq 2 ] && return 1
+  had_dir=0; had_gate=0; pid=""; gtok=""; want_dir=""
+  if [ -e "$lock" ] || [ -L "$lock" ]; then had_dir=1; fi
+  if [ -e "$gf" ] || [ -L "$gf" ]; then had_gate=1; fi
+  if [ -f "$lock/pid" ] && [ ! -L "$lock/pid" ]; then
+    IFS= read -r want_dir 2>/dev/null < "$lock/pid" || true
+    case "$want_dir" in ''|*[!0-9]*) want_dir="" ;; esac
+    pid="$want_dir"
+  fi
+  if [ "$had_gate" = "1" ] && [ -f "$gf" ] && [ ! -L "$gf" ]; then
+    IFS= read -r gtok 2>/dev/null < "$gf" || true
+  fi
+  if [ -z "$pid" ]; then
+    case "$gtok" in ''|*[!0-9]*) ;; *) pid="$gtok" ;; esac
+  fi
+  if [ -n "$pid" ]; then
+    kill -0 "$pid" 2>/dev/null && return 1
+  else
+    # Unrecorded holder: fail closed if mtime is unreadable or younger than the 5000ms grace window.
+    if [ "$had_dir" = "1" ]; then
       stale="$(mtime_ms "$lock")" || stale=""
-      now="$(now_ms)"
-      [ -n "$stale" ] && [ "$now" -lt $(( stale + 5000 )) ] && return 1
+    else
+      stale="$(mtime_ms "$gf")" || stale=""
     fi
-    rm -rf "$lock" 2>/dev/null
-    mkdir "$lock" 2>/dev/null || return 1
+    now="$(now_ms)"
+    [ -z "$stale" ] || [ "$now" -lt $(( stale + 5000 )) ] && return 1
   fi
-  if ! printf '%s\n' "$$" 2>/dev/null > "$lock/pid"; then
-    rm -rf "$lock" 2>/dev/null
-    return 1
-  fi
+  reap_lock "$lock" "$want_dir" "$had_dir" "$had_gate" "$gtok" || return 1
+  _gate_acquire_with_pid "$lock" || return 1
   return 0
 }
 
@@ -1443,12 +1592,12 @@ discharge_window() {
   done
   outf="$WORKDIR/revalidate.$$"
   if ! run_bounded "$REVALIDATE_TIMEOUT_MS" "$outf" "$REAL" api rate_limit; then
-    rm -rf "$rlock" 2>/dev/null
+    lock_release "$rlock"
     rm -f "$outf" 2>/dev/null
     gate_note "could not re-derive the shared rate-limit window (the exempt /rate_limit read failed or exceeded ${REVALIDATE_TIMEOUT_MS}ms) — honouring it"
     return 1
   fi
-  rm -rf "$rlock" 2>/dev/null
+  lock_release "$rlock"
   # ⛔ CAPTURE THE VERDICT — NEVER LET IT REACH STDOUT. `rate_limit_verdict` PRINTS its `OK lowest=…`
   # line, and uncaptured it lands on the caller's stdout AHEAD OF THE REAL ANSWER, so every consumer
   # that parses the shim's bytes breaks on a call that SUCCEEDED. MEASURED:
@@ -1598,7 +1747,7 @@ admit_slot() {
       sleep_ms 50
       continue
     fi
-    # A mutex we cannot take is not worth waiting ACQUIRE_TIMEOUT for: `mkdir` being REFUSED
+    # A mutex we cannot take is not worth waiting ACQUIRE_TIMEOUT for: the gate mutex being unavailable
     # does not become possible with time, and `lock_acquire` has ALREADY spent LOCK_TIMEOUT_MS
     # trying. Re-looping to the admission deadline turned a courtesy gate into a 299 s in-shim
     # block (measured, default knobs) that consumed the bounded caller's own 60-420 s budget and

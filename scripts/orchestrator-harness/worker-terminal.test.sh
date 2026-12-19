@@ -3693,12 +3693,13 @@ _long="$(printf 'line1\t\033[31mred\033[0m — …\nline2 %0260d' 0)"
 run_rem_close "san" "UUID-SAN" "1" "$_long"
 run_rem_close "so" "UUID-SO" "1" "" "stdout-diag: Destination not found: vm-r"
 
-# Verify raw control bytes absent and truncation bounded inside the logged detail
+# Verify raw control bytes absent and truncation bounded in bytes under LC_ALL=C
 san_line="$(CMUX_SURFACE_LS='{"machines":[{"id":"vm-r","status":"running","local":false,"link_state":"connected"}],"resources":[]}' \
   CMUX_VM_CLOSE_RC="1" CMUX_VM_CLOSE_ERR="$_long" _wt_surface_close_id "UUID-SAN2" "vm-r" 1 2>&1 || true)"
 san_detail="${san_line#*: }"
 san_lines="$(printf '%s\n' "$san_line" | wc -l | tr -d ' ')"
-printf 'san_lines=%s san_len=%s\n' "$san_lines" "${#san_detail}"
+_san_bytes="$(LC_ALL=C; printf '%s' "${#san_detail}")"
+printf 'san_lines=%s san_len=%s\n' "$san_lines" "$_san_bytes"
 case "$san_line" in *$'\t'*|*$'\r'*|*$'\033'*) echo "san_ctrl=BAD" ;; *) echo "san_ctrl=OK" ;; esac
 case "$san_detail" in *"— …"*'...') echo "san_utf8_trunc=OK" ;; *) echo "san_utf8_trunc=BAD" ;; esac
 
@@ -3786,6 +3787,111 @@ do
   case "$out" in *"$exp"*) : ;; *) rc=1; echo "      missing '$exp' in: $out" ;; esac
 done
 ck "remote cmux vm terminal close failure propagation/classification, sanitization, rollback/wt_close wiring, and local CLOSE-FAILED pin work" $rc
+
+# #4840: UTF-8-safe byte truncation under LC_ALL=C (and locale invariance vs UTF-8 locale)
+cat > "$TMP/t_utf8_trunc.sh" <<'SH'
+set -euo pipefail
+LIB="$1"; BIN="$2"; O="$3"
+PATH="$BIN:$PATH"
+WT_DIR="$O/wt_utf8"; mkdir -p "$WT_DIR"
+source "$LIB"
+
+check_case() {
+  local label="$1" input="$2" exp_bytes="$3" exp_hex="$4" strict_utf8="$5"
+  local REPLY="sentinel"
+  _wt_trunc_utf8_bytes "$input" 220
+  local out="$REPLY"
+  python3 - "$label" "$out" "$exp_bytes" "$exp_hex" "$strict_utf8" <<'PY'
+import sys
+label, out, exp_bytes, exp_hex, strict_utf8 = sys.argv[1:]
+raw = out.encode("utf-8", "surrogateescape")
+if len(raw) != int(exp_bytes):
+    print(f"FAIL {label}: got {len(raw)} bytes, expected {exp_bytes}")
+    sys.exit(1)
+if not raw.endswith(b"..."):
+    print(f"FAIL {label}: missing ellipsis suffix")
+    sys.exit(1)
+if exp_hex and raw.hex() != exp_hex:
+    print(f"FAIL {label}: hex mismatch got={raw.hex()[-32:]} exp={exp_hex[-32:]}")
+    sys.exit(1)
+if strict_utf8 == "1":
+    try:
+        raw.decode("utf-8", "strict")
+    except UnicodeDecodeError as exc:
+        print(f"FAIL {label}: invalid UTF-8: {exc}")
+        sys.exit(1)
+print(f"OK {label}")
+PY
+}
+
+# Build raw test vectors in bash via printf so surrogateescape round-trips exact bytes.
+a212="$(printf '%212s' '' | tr ' ' 'a')"
+a214="${a212}aa"
+a215="${a214}a"
+a216="${a215}a"
+em="$(printf '\342\200\224')"       # U+2014 (3 bytes: e2 80 94)
+eacute="$(printf '\303\251')"       # U+00E9 (2 bytes: c3 a9)
+grin="$(printf '\360\237\230\200')" # U+1F600 (4 bytes: f0 9f 98 80)
+em80=""; for _i in $(seq 1 80); do em80="${em80}${em}"; done
+b_ff="$(printf '\377')"
+b_80="$(printf '\200')"
+
+# 1. Exact complete 3-byte char ending at byte 217 (221B input -> 220B output, preserves em-dash)
+check_case "complete-3b" "${a214}${em}xxxx" 220 "$(python3 -c 'import sys; print((b"a"*214 + b"\xe2\x80\x94...").hex())')" 1
+# 2. Split 2-byte char (e9 straddles byte 217 -> 219B)
+check_case "split-2b" "${a216}${eacute}xxxx" 219 "$(python3 -c 'print((b"a"*216 + b"...").hex())')" 1
+# 3. Split 3-byte char at both offsets (215 -> 218B, 216 -> 219B)
+check_case "split-3b-o1" "${a215}${em}xxxx" 218 "$(python3 -c 'print((b"a"*215 + b"...").hex())')" 1
+check_case "split-3b-o2" "${a216}${em}xxxx" 219 "$(python3 -c 'print((b"a"*216 + b"...").hex())')" 1
+# 4. Split 4-byte emoji at all 3 offsets (214 -> 217B, 215 -> 218B, 216 -> 219B)
+check_case "split-4b-o1" "${a214}${grin}xxxx" 217 "$(python3 -c 'print((b"a"*214 + b"...").hex())')" 1
+check_case "split-4b-o2" "${a215}${grin}xxxx" 218 "$(python3 -c 'print((b"a"*215 + b"...").hex())')" 1
+check_case "split-4b-o3" "${a216}${grin}xxxx" 219 "$(python3 -c 'print((b"a"*216 + b"...").hex())')" 1
+# 5. Pure multibyte (<=220 chars, >220 bytes): 80*em (240B) -> 72*em + "..." (219B) under BOTH LC_ALL=C and en_US.UTF-8
+check_case "pure-mb-c" "$em80" 219 "$(python3 -c 'print((b"\xe2\x80\x94"*72 + b"...").hex())')" 1
+locales="$(locale -a 2>/dev/null || true)"
+utf8_loc="$(awk 'tolower($0) ~ /^(en_us|c)\.utf-?8$/ { if (!found) { print; found=1 } }' <<<"$locales")"
+if [ -n "$utf8_loc" ]; then
+  (
+    export LC_ALL="$utf8_loc"
+    check_case "pure-mb-utf8" "$em80" 219 "$(python3 -c 'print((b"\xe2\x80\x94"*72 + b"...").hex())')" 1
+    _wt_trunc_utf8_bytes "$em80" 220
+    [ "${LC_ALL:-}" = "$utf8_loc" ] || { echo "FAIL lc-all-clobber: ${LC_ALL:-}"; exit 1; }
+  )
+fi
+# 6. Malformed boundaries (216+\xff, 215+\x80\x80, 212+grin+\x80 preserves intact grin)
+check_case "bad-ff" "${a216}${b_ff}xxxx" 219 "$(python3 -c 'print((b"a"*216 + b"...").hex())')" 1
+check_case "bad-cont2" "${a215}${b_80}${b_80}xxxx" 218 "$(python3 -c 'print((b"a"*215 + b"...").hex())')" 1
+check_case "grin-plus-cont" "${a212}${grin}${b_80}xxxx" 219 "$(python3 -c 'print((b"a"*212 + b"\xf0\x9f\x98\x80...").hex())')" 1
+# 7. Edge max_bytes bounds (0 and 2) — separate lines so a bash-3.2 expansion error cannot skip the check
+REPLY="x"
+_wt_trunc_utf8_bytes "abcdef" 0
+[ "$REPLY" = "" ] || { echo "FAIL max0"; exit 1; }
+REPLY="x"
+_wt_trunc_utf8_bytes "abcdef" 2
+[ "$REPLY" = ".." ] || { echo "FAIL max2"; exit 1; }
+# 8. End-to-end _wt_surface_close_id wiring under LC_ALL=C with split 3-byte char + caller REPLY preserved
+REPLY="caller-reply"
+e2e_rc=0
+CMUX_SURFACE_LS='{"machines":[{"id":"vm-r","status":"running","local":false,"link_state":"connected"}],"resources":[]}' \
+  CMUX_VM_CLOSE_RC="1" CMUX_VM_CLOSE_ERR="${a215}${em}xxxx" \
+  _wt_surface_close_id "UUID-UTF8" "vm-r" 1 >"$O/e2e.out" 2>&1 || e2e_rc=$?
+[ "$e2e_rc" -eq 1 ] || { echo "FAIL e2e-rc=$e2e_rc"; exit 1; }
+[ "$REPLY" = "caller-reply" ] || { echo "FAIL reply-clobber: $REPLY"; exit 1; }
+e2e_line="$(cat "$O/e2e.out")"
+e2e_detail="${e2e_line#*: }"
+python3 - "$e2e_detail" <<'PY'
+import sys
+raw = sys.argv[1].encode("utf-8", "surrogateescape")
+assert raw == b"a" * 215 + b"...", f"unexpected e2e detail len={len(raw)} tail={raw[-12:]!r}"
+raw.decode("utf-8", "strict")
+print("OK e2e-close-id-utf8")
+PY
+SH
+_utf8_rc=0
+_utf8_out="$(LC_ALL=C bash "$TMP/t_utf8_trunc.sh" "$LIB" "$TMP/bin-host" "$TMP/Ot6" 2>&1)" || _utf8_rc=$?
+[ "$_utf8_rc" -eq 0 ] || echo "      $_utf8_out"
+ck "LC_ALL=C UTF-8-safe byte truncation covers 2/3/4-byte splits, pure multibyte locale invariance, malformed boundaries, and _wt_surface_close_id wiring (#4840)" $_utf8_rc
 
 printf '  %d passed, %d failed\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ] || exit 1

@@ -2232,6 +2232,31 @@ case_scope() {
 expect_pass "E only a directory carrying bin/Runner.Listener is ever touched" case_scope
 expect_fail "E mutant: the install marker test deleted"                 case_scope "$MUT_E"
 
+# ── ZY: per-file too-young _diag lines are capped at 20 while KEPT count stays exact ───────────────
+case_zy() { # <owner-script>
+    local owner="$1" base inst out rc i young_lines kept_cnt
+    base="$(mktemp -d "$T/zy.XXXXXX")"
+    inst="$base/gh-runner-zy"
+    mk_install "$inst"
+    for i in $(seq 1 30); do printf 'x\n' >"$inst/_diag/Runner_y${i}.log"; done
+    idle_work "$inst"
+    mk_ps "$base/ps" "$inst" idle
+    out="$(RC_TEST_PS_TABLE="$base/ps" REAP_RC_PS_BIN="$PS_STUB" \
+           REAP_RC_GLOBS="$base/gh-runner-*" REAP_RC_EXPLICIT=1 \
+           REAP_RC_SHARED_GLOBS="$base/no-shared" REAP_RC_STATE_DIR="$base/state" \
+           bash "$owner" --apply --log-days 7 2>&1)"; rc=$?
+    [ -n "${DRC_DEBUG:-}" ] && printf '%s\n' "$out" >&2
+    young_lines="$(printf '%s\n' "$out" | grep -c 'reason=too-young (newer than 7d)$' || true)"
+    kept_cnt="$(printf '%s\n' "$out" | grep '^reap-runner-cache: SUMMARY ' | sed -n 's/.* kept=\([0-9]*\).*/\1/p' | tail -1)"
+    case_check "$([ "$rc" = 0 ] && echo 0 || echo 1)" "the pass exits 0 (rc=$rc)"
+    case_check "$([ "$young_lines" = 20 ] && echo 0 || echo 1)" "per-file too-young lines capped at 20 (got $young_lines)"
+    case_check "$(grep -qF 'summary_too_young_suppressed=10' <<<"$out" && echo 0 || echo 1)" \
+               "summary discloses suppressed=10"
+    case_check "$([ "$kept_cnt" = 30 ] && echo 0 || echo 1)" "exact kept=30 preserved (got ${kept_cnt:-?})"
+    return $((CASE_FAIL > 0))
+}
+expect_pass "ZY >25 young _diag logs cap per-file output at 20 with exact KEPT count" case_zy "$OWNER"
+
 printf '\n──────────────────────────────\n'
 printf 'passed: %s   failed: %s\n' "$PASS" "$FAIL"
 [ "$FAIL" = 0 ] || exit 1

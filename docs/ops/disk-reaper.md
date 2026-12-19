@@ -1087,7 +1087,7 @@ unwritable token, refused headroom, missing library/bad dial), `4` (a scratch re
 and `5` (a dry run with candidates) pass through unchanged.
 
 ⛔ **The repack bound is PER REPO, and the class bound is the backstop.** `REAP_GP_REPACK_TIMEOUT_SECONDS`
-(600) bounds ONE `git repack`, and the owner is invoked once with every `--repo` — so a cell with several
+(1200) bounds ONE `git repack`, and the owner is invoked once with every `--repo` — so a cell with several
 object stores over threshold can still reach `DISK_REAPER_CLASS_TIMEOUT` (1800). The owner therefore
 traps `TERM`/`INT`: on a class-watchdog kill it NAMES the interruption, prints its `SUMMARY` for the
 repos it did handle, and exits `3` (fail-closed) — so the kill arrives as a red, attributable pass
@@ -1407,7 +1407,7 @@ gate is reported `cache_mb=not-measured(<why>)` and counted in `cache_mb_unmeasu
 `cache_mb=` is then a LOWER BOUND and the record says so rather than implying a measured total.
 
 `templates/systemd/eldato-disk-reaper.{service,timer}` — hourly
-(`OnCalendar=hourly`, `Persistent=true`), installed and enabled by
+(`OnCalendar=*:05:00`, `Persistent=true`), installed and enabled by
 `cloud-cell-bringup.sh --check` through
 `scripts/install-disk-reaper-timer.sh` (idempotent: a second install is a no-op).
 The installer tries a **system unit** via passwordless sudo, then a **user unit**,
@@ -1884,7 +1884,7 @@ the box has:
 
 | platform | artifact | cadence |
 |---|---|---|
-| Linux | `eldato-disk-reaper.service` + `.timer` (systemd) | `OnCalendar=hourly`, `Persistent=true` |
+| Linux | `eldato-disk-reaper.service` + `.timer` (systemd) | `OnCalendar=*:05:00`, `Persistent=true` |
 | macOS | `~/Library/LaunchAgents/com.eldato.disk-reaper.plist` (launchd) | `StartInterval=3600` (+ one pass at load) |
 
 On macOS the job is started with the checkout's own interpreter through
