@@ -3789,9 +3789,7 @@ done
 ck "remote cmux vm terminal close failure propagation/classification, sanitization, rollback/wt_close wiring, and local CLOSE-FAILED pin work" $rc
 
 # #4840: UTF-8-safe byte truncation under LC_ALL=C (and locale invariance vs UTF-8 locale)
-_utf8_rc=0
-_utf8_out="$(
-  LC_ALL=C bash - "$LIB" "$TMP/bin-host" "$TMP/Ot6" <<'SH' 2>&1
+cat > "$TMP/t_utf8_trunc.sh" <<'SH'
 set -euo pipefail
 LIB="$1"; BIN="$2"; O="$3"
 PATH="$BIN:$PATH"
@@ -3876,7 +3874,8 @@ raw.decode("utf-8", "strict")
 print("OK e2e-close-id-utf8")
 PY
 SH
-)" || _utf8_rc=$?
+_utf8_rc=0
+_utf8_out="$(LC_ALL=C bash "$TMP/t_utf8_trunc.sh" "$LIB" "$TMP/bin-host" "$TMP/Ot6" 2>&1)" || _utf8_rc=$?
 [ "$_utf8_rc" -eq 0 ] || echo "      $_utf8_out"
 ck "LC_ALL=C UTF-8-safe byte truncation covers 2/3/4-byte splits, pure multibyte locale invariance, malformed boundaries, and _wt_surface_close_id wiring (#4840)" $_utf8_rc
 
