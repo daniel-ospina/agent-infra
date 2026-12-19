@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/prd-daniel-ospina-tortoise-16832.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/15132-backup-driver-list-snapshot"
+    },
+    {
+      "kind": "sha",
+      "value": "bdc6ff21e4928e13ada8d4353ddfd3fcf4f30a16"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/prd-16832"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 2573,
+  "ended_at": 1797640997,
+  "exit_code": 0,
+  "heartbeat_at": 1797640997,
+  "host": "pi-cell-2",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "pi-cell-2.kprfix-prd-daniel-ospina-tortoise-16832-1797638424-p2061824-f6fd2fd6",
+  "lease_until": 1797677597,
+  "pid": 2061824,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797638424,
+  "state": "DONE",
+  "tag": "prd-daniel-ospina-tortoise-16832",
+  "worktree": "/home/cmux/tortoise/.worktrees/prd-16832"
+}
