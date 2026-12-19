@@ -1,0 +1,36 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/tmp/tmp.Zq0naXwpAI/pi.log"
+    },
+    {
+      "kind": "sha",
+      "value": "f1ee77f8381675a8496226da0d01fd2ef601d9b1"
+    },
+    {
+      "kind": "worktree",
+      "value": "/tmp/tmp.Zq0naXwpAI/lbwt2"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 605,
+  "duration_s": 7,
+  "ended_at": 1797702892,
+  "exit_code": 0,
+  "heartbeat_at": 1797702892,
+  "host": "pi-cell-1",
+  "issue": 80,
+  "kind": "prfix",
+  "lane_id": "pi-cell-1.kprfix-80-1797702885-p2251204-08c63571",
+  "lease_until": 1797703497,
+  "pid": 2251204,
+  "reason": "cap-hit:rc=0",
+  "repo": "daniel-ospina/agent-infra",
+  "schema": 1,
+  "started_at": 1797702885,
+  "state": "FAILED",
+  "tag": "80",
+  "worktree": "/tmp/tmp.Zq0naXwpAI/lbwt2"
+}
