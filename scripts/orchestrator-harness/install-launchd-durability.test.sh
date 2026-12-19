@@ -460,7 +460,15 @@ for _m in $_GUARD_NAMES; do
   if _guard_covers "$DRIFT_LIST" "$_m"; then ok "the drift list covers the push guard's $_m"
   else bad "the drift list omits $_m — a \$O without it has no push gate (or no hook template to install one from)"; fi
 done
-_GUARD_OMITTED="$(for _n in $(drift_names "$DRIFT_LIST"); do case " $_GUARD_NAMES " in *" $_n "*) ;; *) printf '%s ' "$_n" ;; esac; done)"
+# Compute outside $(...): bash 3.2's command-substitution scanner terminates $(...) on an
+# unparenthesized case-pattern `)` (#4820), passing `bash -n` but crashing at runtime.
+_GUARD_OMITTED=""
+for _n in $(drift_names "$DRIFT_LIST"); do
+  case " $_GUARD_NAMES " in
+    *" $_n "*) ;;
+    *) _GUARD_OMITTED="$_GUARD_OMITTED $_n" ;;
+  esac
+done
 _GUARD_STILL=0
 for _m in $_GUARD_NAMES; do _guard_covers "$_GUARD_OMITTED" "$_m" && _GUARD_STILL=1; done
 _GUARD_N_LIST="$(drift_names "$DRIFT_LIST" | grep -c . || true)"
