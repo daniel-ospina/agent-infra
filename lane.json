@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/fix-16302-batch-extracted-from.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/16302-batch-extracted-from-rebuild"
+    },
+    {
+      "kind": "sha",
+      "value": "26bf3bbf370667b5a370e6c6fd6db1c0d8adf5f5"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/fix-16302-batch-extracted-from"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 4200,
+  "duration_s": 2254,
+  "ended_at": 1797639752,
+  "exit_code": 0,
+  "heartbeat_at": 1797639752,
+  "host": "pi-cell-1",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-1.kbg-fix-16302-batch-extracted-from-1797637498-p2721084-2f8ee657",
+  "lease_until": 1797643952,
+  "pid": 2721084,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797637498,
+  "state": "DONE",
+  "tag": "fix-16302-batch-extracted-from",
+  "worktree": "/home/cmux/tortoise/.worktrees/fix-16302-batch-extracted-from"
+}
