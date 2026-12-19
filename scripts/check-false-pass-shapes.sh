@@ -44,6 +44,12 @@
 #                             a line count) with no recency filter. It proves the directory is
 #                             populated, not that this run did anything. (#2041: a deploy
 #                             announced "convergence COMPLETE" while cp had copied nothing.)
+#   unquoted-heredoc-backtick an unescaped backtick inside an unquoted heredoc
+#                             body (`<<EOF`, `<<-EOF`, non-alnum delimiters,
+#                             numeric delimiters). Bash runs command substitution
+#                             on unquoted heredoc lines even when they begin with
+#                             `#`, executing prose tokens or truncating briefs at
+#                             runtime while `bash -n` stays green (#4838).
 #
 # WHAT THIS GUARD DOES NOT COVER (deliberate, so no green run is over-read)
 # -----------------------------------------------------------------------------------
@@ -179,12 +185,6 @@
 # this repo actually writes must read as a guard, because a linter that reds correct code is deleted
 # from CI within a week — taking the class with it. The suite pins one fixture per spelling
 # (`"$x"`, `"${x}"`, `${x}`, `-gt`, `(( … ))`, `[ "$x" = 0 ]`).
-#   unquoted-heredoc-backtick an unescaped backtick inside an unquoted heredoc
-#                             body (`<<EOF`, `<<-EOF`, non-alnum delimiters).
-#                             Bash runs command substitution on unquoted heredoc
-#                             lines even when they begin with `#`, executing
-#                             prose tokens or truncating briefs at runtime while
-#                             `bash -n` stays green (#4838).
 # A GREEN RUN MEANS "the four recognised idioms are absent from the SCANNED SET (see
 # --list-targets) or baselined" — never "no false-PASS risk exists in this repo". The set is
 # `scripts/*.sh`, `scripts/orchestrator-harness/*.sh`, `scripts/harness-{up,down,status}`,
@@ -466,8 +466,6 @@ function heredoc_at(line, p,   i, n, ch, name, end_w, had_ws, after, nc, ov, od,
     name = name ch; i++
   }
   if (name == "") return ""
-  # ⛔ A DIGIT IS A BIT-SHIFT, NOT A DELIMITER (#2121 review): `$(( (RANDOM << 15) % 900000 ))`.
-  if (!HEREDOC_Q && name ~ /^[0-9]+$/) return ""
   end_w = i
   while (i <= n && (substr(line, i, 1) == " " || substr(line, i, 1) == "\t")) i++
   had_ws = (i > end_w)
@@ -477,15 +475,76 @@ function heredoc_at(line, p,   i, n, ch, name, end_w, had_ws, after, nc, ov, od,
   if (!had_ws && after != "" && after != ">" && after != "<" && after != "|" && after != ";" && after != ")" && after != "&") return ""
   return name
 }
-function has_unescaped_backtick(s,   i, n, ch, esc) {
-  n = length(s); esc = 0
-  for (i = 1; i <= n; i++) {
+function has_unescaped_backtick(s,   i, n, ch, found) {
+  # Stack-based scanner for unquoted heredoc bodies (#4838): at body top level (HB_N == 0),
+  # single/double quotes and `${...}` do NOT suppress backtick execution in bash (only `\` and
+  # nested `$(...)` quoting do). `HB_*` persists across body lines so multi-line `$(...)` keeps
+  # its quoting state; reset on heredoc_push/heredoc_pop. Always walks the full line (sets `found`
+  # instead of returning early) so carried state stays accurate on following lines.
+  n = length(s); found = 0; i = 1
+  while (i <= n) {
     ch = substr(s, i, 1)
-    if (esc) { esc = 0; continue }
-    if (ch == "\\") { esc = 1; continue }
-    if (ch == bt) return 1
+    if (HB_N == 0) {
+      if (ch == "\\") { i += 2; continue }
+      if (ch == bt) { found = 1; i++; continue }
+      if (ch == "$" && substr(s, i + 1, 1) == "(") {
+        HB_N++
+        HB_AR[HB_N] = (substr(s, i + 2, 1) == "(" ? 1 : 0)
+        HB_DQ[HB_N] = 0; HB_SQ[HB_N] = 0; HB_PAR[HB_N] = 0
+        i += (HB_AR[HB_N] ? 3 : 2); continue
+      }
+      i++; continue
+    }
+    if (HB_AR[HB_N]) {
+      if (ch == "\\") { i += 2; continue }
+      if (ch == bt) { found = 1; i++; continue }
+      if (ch == "$" && substr(s, i + 1, 1) == "(") {
+        HB_N++
+        HB_AR[HB_N] = (substr(s, i + 2, 1) == "(" ? 1 : 0)
+        HB_DQ[HB_N] = 0; HB_SQ[HB_N] = 0; HB_PAR[HB_N] = 0
+        i += (HB_AR[HB_N] ? 3 : 2); continue
+      }
+      if (ch == "(") { HB_PAR[HB_N]++; i++; continue }
+      if (ch == ")") {
+        if (HB_PAR[HB_N] > 0) { HB_PAR[HB_N]--; i++; continue }
+        if (substr(s, i + 1, 1) == ")") { HB_N--; i += 2; continue }
+      }
+      i++; continue
+    }
+    if (HB_SQ[HB_N] == 1) { if (ch == sq) HB_SQ[HB_N] = 0; i++; continue }
+    if (HB_SQ[HB_N] == 2) { if (ch == "\\") { i += 2; continue } if (ch == sq) HB_SQ[HB_N] = 0; i++; continue }
+    if (HB_DQ[HB_N]) {
+      if (ch == "\\") { i += 2; continue }
+      if (ch == "\"") { HB_DQ[HB_N] = 0; i++; continue }
+      if (ch == bt) { found = 1; i++; continue }
+      if (ch == "$" && substr(s, i + 1, 1) == "(") {
+        HB_N++
+        HB_AR[HB_N] = (substr(s, i + 2, 1) == "(" ? 1 : 0)
+        HB_DQ[HB_N] = 0; HB_SQ[HB_N] = 0; HB_PAR[HB_N] = 0
+        i += (HB_AR[HB_N] ? 3 : 2); continue
+      }
+      i++; continue
+    }
+    if (ch == "\\") { i += 2; continue }
+    if (ch == "#" && (i == 1 || substr(s, i - 1, 1) ~ /[ \t;(]/)) break
+    if (ch == "\"") { HB_DQ[HB_N] = 1; i++; continue }
+    if (ch == sq) { HB_SQ[HB_N] = ((i > 1 && substr(s, i - 1, 1) == "$") ? 2 : 1); i++; continue }
+    if (ch == bt) { found = 1; i++; continue }
+    if (ch == "$" && substr(s, i + 1, 1) == "(") {
+      HB_N++
+      HB_AR[HB_N] = (substr(s, i + 2, 1) == "(" ? 1 : 0)
+      HB_DQ[HB_N] = 0; HB_SQ[HB_N] = 0; HB_PAR[HB_N] = 0
+      i += (HB_AR[HB_N] ? 3 : 2); continue
+    }
+    if (ch == "(") { HB_PAR[HB_N]++; i++; continue }
+    if (ch == ")") {
+      if (HB_PAR[HB_N] > 0) HB_PAR[HB_N]--
+      else HB_N--
+      i++; continue
+    }
+    i++
   }
-  return 0
+  return found
 }
 function ends_odd_backslash(s,   i, k) {
   i = length(s); k = 0
@@ -516,7 +575,7 @@ function heredoc_push(dm, dash, q, ln, ex) {
   # round 4, P0). Each opener carries its own `q` and `ex` (`# verified:` on/above the opener line,
   # scoped strictly to `unquoted-heredoc-backtick`).
   if (heredoc == "" && HQN == 0) {
-    heredoc = dm; heredoc_dash = dash; heredoc_quoted = q; heredoc_line = ln; heredoc_exempt = ex; heredoc_prefix = ""; heredoc_over = 0
+    heredoc = dm; heredoc_dash = dash; heredoc_quoted = q; heredoc_line = ln; heredoc_exempt = ex; heredoc_prefix = ""; heredoc_over = 0; HB_N = 0
     return
   }
   HQN++; HQ_D[HQN] = dm; HQ_DASH[HQN] = dash; HQ_Q[HQN] = q; HQ_LINE[HQN] = ln; HQ_EXEMPT[HQN] = ex
@@ -534,7 +593,7 @@ function push_heredocs(rawline, ln, ex,   hk, delim) {
 function heredoc_pop(   k) {
   # The active heredoc terminated: the next queued one (if any) takes its place. Its body starts on
   # the FOLLOWING line, which is exactly what the `next` in the caller does.
-  heredoc_prefix = ""; heredoc_over = 0
+  heredoc_prefix = ""; heredoc_over = 0; HB_N = 0
   if (HQN > 0) {
     heredoc = HQ_D[1]; heredoc_dash = HQ_DASH[1]; heredoc_quoted = HQ_Q[1]; heredoc_line = HQ_LINE[1]; heredoc_exempt = HQ_EXEMPT[1]
     for (k = 2; k <= HQN; k++) {
@@ -1248,7 +1307,7 @@ BEGIN { prev_marker = 0; prev_marker_bad = 0; prev_marker_line = -1
         fn = ""; fn_line = 0; fn_loop = ""; fn_loop_line = 0; fn_counter = ""; fn_flagret = ""
         NESTED_N = 0
         depth = 0; end_fn = 0; BR_END = 0
-        heredoc = ""; heredoc_dash = 0; heredoc_line = 0; heredoc_quoted = 0; heredoc_exempt = 0; heredoc_prefix = ""; heredoc_over = 0
+        heredoc = ""; heredoc_dash = 0; heredoc_line = 0; heredoc_quoted = 0; heredoc_exempt = 0; heredoc_prefix = ""; heredoc_over = 0; HB_N = 0
         sq = sprintf("%c", 39); bt = sprintf("%c", 96)
         HQN = 0; HD_N = 0; HD_DONE = 0; HD_PUSHED = 0; PDEPTH = 0; PARAM_D = 0
         QN = 1; QK[1] = "top"; QD[1] = 0; QS[1] = 0; QP[1] = 0; QA[1] = 0; QH[1] = 0; QR[1] = 0; QL[1] = 0; BR_HIDDEN = 0; in_hbody = 0
@@ -1266,7 +1325,7 @@ BEGIN { prev_marker = 0; prev_marker_bad = 0; prev_marker_line = -1
 FNR == 1 { QN = 1; QK[1] = "top"; QD[1] = 0; QS[1] = 0; QP[1] = 0; QA[1] = 0; QH[1] = 0; QR[1] = 0; QL[1] = 0
            # the heredoc queue and the walked-`${…}` carry belong to the FILE as well: a previous
            # unterminated state must not leak into this one (each file is a fresh scan).
-           heredoc = ""; heredoc_dash = 0; heredoc_quoted = 0; heredoc_exempt = 0; heredoc_prefix = ""; heredoc_over = 0; HQN = 0; PDEPTH = 0; PARAM_D = 0
+           heredoc = ""; heredoc_dash = 0; heredoc_quoted = 0; heredoc_exempt = 0; heredoc_prefix = ""; heredoc_over = 0; HB_N = 0; HQN = 0; PDEPTH = 0; PARAM_D = 0
            # the FILE-scope maps belong to the file, not to the function (see is_cap)
            split("", fcaptured); split("", farrcap); split("", flistcnt)
            split("", arrcap); split("", listcnt); split("", declared) }

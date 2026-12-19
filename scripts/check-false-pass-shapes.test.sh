@@ -2542,7 +2542,7 @@ out="$(run_check "$D")"; rc=$?
 [ "$rc" -eq 0 ] && grep -qE '0 finding\(s\)' <<<"$out" && grep -qE '0 partial scan\(s\)' <<<"$out"
 ck $? "J4 fully, partially, empty-quoted, and backslash-escaped delimiters suppress expansion and terminate cleanly"
 
-# J5: unclosed quote in delimiter (no bash -n: bash rejects unclosed quote in delimiter).
+# J5: unclosed quote in delimiter (pins the combined unterminated-quote contract; no bash -n because bash rejects unclosed quote in delimiter).
 D="$(fixture j5)"
 cat > "$D/scripts/j5.sh" <<'EOS'
 #!/bin/bash
@@ -2974,19 +2974,19 @@ out="$(run_check "$D")"; rc=$?
   && grep -qE '0 partial scan\(s\)' <<<"$out"
 ck $? "J19b valid unquoted delimiter E}F is still tracked and scanned"
 
-# J20: a line whose only `<<` is rejected (numeric delimiter) must not clear prev_marker.
-# (No bash -n: `<<15` would trigger bash's unterminated here-document syntax/warning.)
+# J20: a line whose only `<<` is rejected (empty delimiter before comment) must not clear prev_marker.
+# (No bash -n: `true <<` is a bash syntax error.)
 D="$(fixture j20)"
 cat > "$D/scripts/j20.sh" <<'EOS'
 #!/bin/bash
-true <<15 # verified: intentional
+true << # verified: intentional
 local x=$(cmd)
 EOS
 out="$(run_check "$D")"; rc=$?
 [ "$rc" -eq 0 ] \
   && grep -qE '0 finding\(s\)' <<<"$out" \
   && grep -q '^PASS:' <<<"$out"
-ck $? "J20 a rejected << (numeric delimiter) preserves prev_marker for the next line"
+ck $? "J20 a rejected << (empty delimiter before comment) preserves prev_marker for the next line"
 
 # J21a: ANSI-C ($'...') and locale ($"...") quoted heredoc delimiters suppress expansion.
 D="$(fixture j21a)"
@@ -3158,6 +3158,69 @@ out="$(run_check "$D")"; rc=$?
   && grep -qE '0 partial scan\(s\)' <<<"$out" \
   && grep -q '^PASS:' <<<"$out"
 ck $? "J25 ANSI-C \\cX TOCTRL and per-segment NUL truncation decode quoted heredoc delimiters"
+
+# J26a: backticks quoted inside nested `$(...)` in an unquoted heredoc body are literal and must PASS.
+D="$(fixture j26a)"
+cat > "$D/scripts/j26a.sh" <<'EOS'
+#!/bin/bash
+cat <<EOF
+$(printf '%s\n' '`id`')
+$(echo $'`id`')
+$(echo "$(printf '%s' '`id`')")
+$(echo ok # `id`
+)
+$(printf '%s\n' '`id`'
+)
+EOF
+EOS
+bash -n "$D/scripts/j26a.sh" || fail "J26a fixture is not bash -n clean"
+out="$(run_check "$D")"; rc=$?
+[ "$rc" -eq 0 ] \
+  && grep -qE '0 finding\(s\)' <<<"$out" \
+  && grep -qE '0 partial scan\(s\)' <<<"$out" \
+  && grep -q '^PASS:' <<<"$out"
+ck $? "J26a backticks single-quoted or commented inside nested \$(...) in an unquoted heredoc are not flagged"
+
+# J26b: forms that stay live in an unquoted heredoc body (double-quoted in $(...), top-level quotes, ${...}, \$(...)).
+D="$(fixture j26b)"
+cat > "$D/scripts/j26b.sh" <<'EOS'
+#!/bin/bash
+cat <<EOF
+$(echo "`id`")
+echo '`id`'
+${UNSET:-'`id`'}
+\$(echo '`id`')
+$(echo ok) `id`
+EOF
+EOS
+bash -n "$D/scripts/j26b.sh" || fail "J26b fixture is not bash -n clean"
+out="$(run_check "$D")"; rc=$?
+[ "$rc" -eq 1 ] \
+  && grep -q 'scripts/j26b.sh:3: unquoted-heredoc-backtick' <<<"$out" \
+  && grep -q 'scripts/j26b.sh:4: unquoted-heredoc-backtick' <<<"$out" \
+  && grep -q 'scripts/j26b.sh:5: unquoted-heredoc-backtick' <<<"$out" \
+  && grep -q 'scripts/j26b.sh:6: unquoted-heredoc-backtick' <<<"$out" \
+  && grep -q 'scripts/j26b.sh:7: unquoted-heredoc-backtick' <<<"$out" \
+  && grep -qE '0 partial scan\(s\)' <<<"$out"
+ck $? "J26b live backticks in double-quoted \$(...), top-level quotes, \${...}, \\\$(...), and after \$(...) all fail"
+
+# J27: numeric heredoc delimiter (`cat <<15`) is a real heredoc outside arithmetic/test contexts.
+D="$(fixture j27)"
+cat > "$D/scripts/j27.sh" <<'EOS'
+#!/bin/bash
+cat <<15
+`echo RAN_NUM`
+15
+EOS
+bash -n "$D/scripts/j27.sh" || fail "J27 fixture is not bash -n clean"
+j27_run="$(bash "$D/scripts/j27.sh" 2>&1)"
+grep -qx 'RAN_NUM' <<<"$j27_run" \
+  || fail "J27 empirical assumption failed: bash did not run cat <<15 heredoc"
+out="$(run_check "$D")"; rc=$?
+[ "$rc" -eq 1 ] \
+  && grep -q 'scripts/j27.sh:3: unquoted-heredoc-backtick' <<<"$out" \
+  && grep -qE '0 partial scan\(s\)' <<<"$out"
+ck $? "J27 numeric unquoted heredoc delimiter (cat <<15) is tracked and flags bare backticks"
 
 # ── F. the real tree ────────────────────────────────────────────────────────hdr "F. the repo's own scan set is clean under the shipped baseline (this is what CI enforces)"
 
