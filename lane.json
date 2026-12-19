@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/prd-daniel-ospina-tortoise-16968.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/16061-batch-eviction-probe-and-resolver"
+    },
+    {
+      "kind": "sha",
+      "value": "0f335bde20d97bd1af94172a7057c02876da9727"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/prd-16968"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 1630,
+  "ended_at": 1797712302,
+  "exit_code": 0,
+  "heartbeat_at": 1797712302,
+  "host": "pi-cell-1",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "pi-cell-1.kprfix-prd-daniel-ospina-tortoise-16968-1797710672-p1139654-df0d2130",
+  "lease_until": 1797748902,
+  "pid": 1139654,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797710672,
+  "state": "DONE",
+  "tag": "prd-daniel-ospina-tortoise-16968",
+  "worktree": "/home/cmux/tortoise/.worktrees/prd-16968"
+}
