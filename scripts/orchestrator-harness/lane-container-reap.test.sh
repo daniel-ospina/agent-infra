@@ -866,6 +866,32 @@ std_ps
 : > "$T/ps.fixture"
 : > "$T/new.names"
 
+echo "== --help: quoted heredoc preserves literal backticks with zero stderr (#4812) =="
+mkdir -p "$T/canary_bin"
+for _cn in ci Runner.Worker; do
+    cat > "$T/canary_bin/$_cn" <<'CANARY'
+#!/usr/bin/env bash
+printf 'hit\n' >> "${CANARY_HIT:?}"
+echo "canary executed" >&2
+exit 99
+CANARY
+    chmod +x "$T/canary_bin/$_cn"
+done
+rm -f "$T/canary.hit"
+rc=0
+CANARY_HIT="$T/canary.hit" PATH="$T/canary_bin:$PATH" "${BASH:-bash}" "$REAPER" --help >"$T/help.out" 2>"$T/help.err" || rc=$?
+eq "$rc" "0" "--help exits 0 under poisoned PATH"
+if [ ! -s "$T/help.err" ]; then ok "--help emits zero stderr"; else bad "--help emitted stderr: $(cat "$T/help.err")"; fi
+if [ ! -e "$T/canary.hit" ]; then ok "--help never executed PATH canaries (ci / Runner.Worker)"; else bad "--help executed a PATH canary"; fi
+_help_txt="$(cat "$T/help.out")"
+has "$_help_txt" "lane-container-reap.sh" "--help interpolates SCRIPT_NAME"
+has "$_help_txt" "#2868" "--help interpolates ISSUE_REF"
+if grep -Fq '`ci`' "$T/help.out" && grep -Fq '`Runner.Worker`' "$T/help.out"; then
+    ok "--help preserves literal \`ci\` and \`Runner.Worker\`"
+else
+    bad "--help lost literal backtick tokens"
+fi
+
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
 [ "$FAIL" = 0 ] || exit 1
 exit 0
