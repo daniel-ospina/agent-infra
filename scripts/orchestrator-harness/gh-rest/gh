@@ -310,15 +310,16 @@ die() { echo "gh-rest: $*" >&2; exit 1; }
 # `gh pr view --json stateReason` is NOT a valid field (gh rejects it client-side: "Unknown JSON
 # field: \"stateReason\"", rc=1), so it stays out of PR_FIELDS — the allow-list is per-kind, not
 # global, and REST must not invent a key gh would refuse.
-PR_FIELDS="number title body state url headRefName baseRefName headRefOid isDraft mergeable mergeStateStatus createdAt updatedAt author labels assignees"
+PR_FIELDS="number title body state url headRefName baseRefName headRefOid baseRefOid autoMergeRequest isDraft mergeable mergeStateStatus createdAt updatedAt author labels assignees"
 ISSUE_FIELDS="number title body state url createdAt updatedAt labels assignees stateReason"
 CHECK_FIELDS="name state workflow link status conclusion bucket event startedAt completedAt"
 # `comments` is servable for VIEW (fetched as an array) but NOT for LIST (REST returns a COUNT).
+# `changedFiles` is likewise servable for VIEW only (REST `/pulls` list omits `changed_files`).
 fields_ok() { # <pr|prview|issue|issueview>
   local f allowed
   case "$1" in
     pr)         allowed="$PR_FIELDS" ;;
-    prview)     allowed="$PR_FIELDS comments" ;;
+    prview)     allowed="$PR_FIELDS comments changedFiles" ;;
     issue)      allowed="$ISSUE_FIELDS" ;;
     issueview)  allowed="$ISSUE_FIELDS comments" ;;
     checks)     allowed="$CHECK_FIELDS" ;;
@@ -470,6 +471,9 @@ M={"number":lambda o:o.get("number"),"title":lambda o:o.get("title"),"body":lamb
    "headRefName":lambda o:(o.get("head") or {}).get("ref"),
    "baseRefName":lambda o:(o.get("base") or {}).get("ref"),
    "headRefOid":lambda o:(o.get("head") or {}).get("sha"),
+   "baseRefOid":lambda o:(o.get("base") or {}).get("sha"),
+   "changedFiles":lambda o:o.get("changed_files"),
+   "autoMergeRequest":lambda o:o.get("auto_merge"),
    "isDraft":lambda o:bool(o.get("draft")),
    "mergeable":mg,"mergeStateStatus":lambda o:(o.get("mergeable_state") or "").upper(),
    "createdAt":lambda o:o.get("created_at"),"updatedAt":lambda o:o.get("updated_at"),

@@ -75,12 +75,37 @@ from __future__ import annotations
 import argparse
 import hashlib
 import hmac
+import importlib.util
 import json
 import os
 import re
 import subprocess
 import sys
+import threading
 from datetime import datetime, timezone
+from pathlib import Path
+
+
+_SURFACE_POLICY_LOCK = threading.Lock()
+
+
+def _load_surface_policy():
+    with _SURFACE_POLICY_LOCK:
+        existing = sys.modules.get("surface_policy")
+        if existing is not None:
+            return existing
+        sp_path = Path(__file__).resolve().parent.parent / "orchestrator-harness" / "surface_policy.py"
+        spec = importlib.util.spec_from_file_location("surface_policy", sp_path)
+        if spec is None or spec.loader is None:
+            raise Failure(f"cannot load surface_policy.py from {sp_path}")
+        mod = importlib.util.module_from_spec(spec)
+        try:
+            spec.loader.exec_module(mod)
+        except Exception as exc:
+            sys.modules.pop("surface_policy", None)
+            raise Failure(f"cannot load surface_policy.py from {sp_path}: {exc}") from exc
+        sys.modules["surface_policy"] = mod
+        return mod
 
 # Mirrors ACCEPTED_VERDICTS in atomic-land.sh and
 # extensions/review-enforcer/index.ts. If that list widens, widen this one too.
@@ -676,7 +701,7 @@ def check(pr, repo, repo_dir, normalizer, require_hmac=False):
     rc, out, err = gh_text(
         [
             "pr", "view", str(pr), "--repo", repo,
-            "--json", "state,isDraft,headRefOid,mergeable,mergeStateStatus,headRefName,baseRefName,body",
+            "--json", "state,isDraft,headRefOid,mergeable,mergeStateStatus,headRefName,baseRefName,body,changedFiles,baseRefOid",
         ],
         repo_dir,
     )
@@ -712,7 +737,12 @@ def check(pr, repo, repo_dir, normalizer, require_hmac=False):
     base_repointed = False
     checks_base = ([], [], False)
     checks_base_tip = None
+    surface_verdict = None
+    surface_guard_state = None
+    surface_files_state = None
     if state == "OPEN" and not draft:
+        if not isinstance(head, str) or not head.strip():
+            raise Failure(f"gh pr view {pr} returned missing or invalid headRefOid")
         r = gh_bytes(
             ["api", f"repos/{repo}/pulls/{pr}",
              "-H", "Accept: application/vnd.github.v3.diff"],
@@ -743,21 +773,36 @@ def check(pr, repo, repo_dir, normalizer, require_hmac=False):
             repo, pr, d.get("body") or "", comments, head=head, live_diff=live_diff
         )
         record, record_file = _select_record(local_rec, local_file, remote_channels, head, live_diff=live_diff)
-        # `filter=all` is required: the default is not all, and it has returned
-        # 26 of 40 on a real commit. `--paginate` merges every page (gh applies
-        # --jq per page, so this is NDJSON); a truncated page reads as absent
-        # checks, which is how "are the checks terminal?" becomes a false yes.
-        rc, out, err = gh_text(
-            ["api", f"repos/{repo}/commits/{head}/check-runs?per_page=100&filter=all",
-             "--paginate", "--jq", ".check_runs[]"],
-            repo_dir,
+        # Sole paginated REST check-runs fetcher (#4747): validates total_count (rejects bool/short).
+        _sp = _load_surface_policy()
+        _last_gh_err = []
+
+        def _land_gh_text(gh_args):
+            _rc, _out, _err = gh_text(list(gh_args), repo_dir)
+            if _rc != 0:
+                _msg = _err.strip()[:200] or _out.strip()[:200] or "no stderr"
+                _last_gh_err.append(_msg)
+                raise RuntimeError(_msg)
+            return _out
+
+        runs, runs_complete = _sp.fetch_rest_check_runs(repo, head, gh_text_fn=_land_gh_text)
+        if not runs_complete:
+            _detail = _last_gh_err[-1] if _last_gh_err else "incomplete or invalid check-runs pagination"
+            raise Failure(f"could not read the check-runs at {head[:12]}: {_detail}")
+        surface_verdict, surface_guard_state, surface_files_state = _sp.evaluate_surface_policy(
+            repo,
+            pr,
+            head_sha=head,
+            expected_base_ref=base,
+            live_head_sha=head,
+            live_base_ref=base,
+            base_sha=d.get("baseRefOid"),
+            changed_files=d.get("changedFiles"),
+            diff_text=raw.decode("utf-8", "replace"),
+            check_runs=runs,
+            check_runs_complete=runs_complete,
+            gh_text_fn=_land_gh_text,
         )
-        if rc != 0:
-            raise Failure(
-                f"could not read the check-runs at {head[:12]}: "
-                f"{err.strip()[:200] or 'no stderr'}"
-            )
-        runs = parse_ndjson(out)
         groups, in_flight, failed, untested, not_tested = check_state(runs)
         # ⛔ ONLY WHEN THERE IS A RED, so the common green path pays NO extra API call: a PR with
         # no failing check has no base-relative question to ask. One call, never one per check.
@@ -846,6 +891,9 @@ def check(pr, repo, repo_dir, normalizer, require_hmac=False):
         "base_repointed": base_repointed,
         "checks_base": checks_base,  # (started_before_base_move, started_after_or_unknown, measured)
         "checks_base_tip": checks_base_tip,
+        "surface_verdict": surface_verdict,
+        "surface_guard_state": surface_guard_state,
+        "surface_files_state": surface_files_state,
         "binding": binding,
         "verdict": verdict,
     }

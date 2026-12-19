@@ -84,65 +84,150 @@ def test_objective_review_first_and_review_gated_pure(monkeypatch):
 def test_batch_land_review_gated_plan_and_drive(monkeypatch, tmp_path):
     sys.path.insert(0, str(ROOT / "scripts" / "landing"))
     bl = _load_module("batch_land", ROOT / "scripts" / "landing" / "batch-land.py")
+    monkeypatch.setenv("SURFACE_POLICY_CACHE_DIR", str(tmp_path / "sp-cache"))
+    repo = "daniel-ospina/tortoise"
 
     rows = [
-        {"pr": "10", "head": "a" * 40, "verdict": "BLOCKED(checks-failed)", "binding": "AT", "failed": ["test (a)"], "in_flight": [], "untested": [], "not_tested": []},
-        {"pr": "11", "head": "b" * 40, "verdict": "BLOCKED(checks-in-flight)", "binding": "CARRY", "failed": [], "in_flight": ["test (b)"], "untested": [], "not_tested": []},
-        {"pr": "12", "head": "c" * 40, "verdict": "BLOCKED(checks-failed)", "binding": "AT", "failed": ["surface-guard"], "in_flight": [], "untested": [], "not_tested": []},
-        {"pr": "13", "head": "d" * 40, "verdict": "BLOCKED(checks-in-flight)", "binding": "AT", "failed": [], "in_flight": ["surface-guard"], "untested": [], "not_tested": []},
-        {"pr": "14", "head": "e" * 40, "verdict": "BLOCKED(checks-failed)", "binding": "AT", "failed": ["test (a)"], "in_flight": [], "untested": [], "not_tested": ["surface-guard"]},
-        {"pr": "15", "head": "f" * 40, "verdict": "BLOCKED(checks-unmeasured)", "binding": "AT", "failed": [], "in_flight": [], "untested": [], "not_tested": []},
-        {"pr": "16", "head": "0" * 40, "verdict": "BLOCKED(merge-conflict)", "binding": "AT", "failed": [], "in_flight": [], "untested": [], "not_tested": []},
-        {"pr": "17", "head": "1" * 40, "verdict": "BLOCKED(checks-failed)", "binding": "NEEDS-REVIEW", "failed": ["test (a)"], "in_flight": [], "untested": [], "not_tested": []},
-        {"pr": "20", "head": "4" * 40, "verdict": "CARRY", "binding": "CARRY", "failed": [], "in_flight": [], "untested": [], "not_tested": ["surface-guard"]},
+        {"pr": "10", "repo": repo, "base": "main", "surface_verdict": "PASS", "head": "a" * 40, "verdict": "BLOCKED(checks-failed)", "binding": "AT", "failed": ["test (a)"], "in_flight": [], "untested": [], "not_tested": []},
+        {"pr": "11", "repo": repo, "base": "main", "surface_verdict": "PASS", "head": "b" * 40, "verdict": "BLOCKED(checks-in-flight)", "binding": "CARRY", "failed": [], "in_flight": ["test (b)"], "untested": [], "not_tested": []},
+        {"pr": "12", "repo": repo, "base": "main", "surface_verdict": "PARK_HUMAN_SURFACE_GUARD", "head": "c" * 40, "verdict": "BLOCKED(checks-failed)", "binding": "AT", "failed": ["surface-guard"], "in_flight": [], "untested": [], "not_tested": []},
+        {"pr": "13", "repo": repo, "base": "main", "surface_verdict": "HOLD_INFLIGHT", "head": "d" * 40, "verdict": "BLOCKED(checks-in-flight)", "binding": "AT", "failed": [], "in_flight": ["surface-guard"], "untested": [], "not_tested": []},
+        {"pr": "14", "repo": repo, "base": "main", "surface_verdict": "PARK_HUMAN_SURFACE_GUARD", "head": "e" * 40, "verdict": "BLOCKED(checks-failed)", "binding": "AT", "failed": ["test (a)"], "in_flight": [], "untested": [], "not_tested": ["surface-guard"]},
+        {"pr": "15", "repo": repo, "base": "main", "surface_verdict": "HOLD_MISSING_CHECK", "head": "f" * 40, "verdict": "BLOCKED(checks-unmeasured)", "binding": "AT", "failed": [], "in_flight": [], "untested": [], "not_tested": []},
+        {"pr": "16", "repo": repo, "base": "main", "surface_verdict": "PASS", "head": "0" * 40, "verdict": "BLOCKED(merge-conflict)", "binding": "AT", "failed": [], "in_flight": [], "untested": [], "not_tested": []},
+        {"pr": "17", "repo": repo, "base": "main", "surface_verdict": "PASS", "head": "1" * 40, "verdict": "BLOCKED(checks-failed)", "binding": "NEEDS-REVIEW", "failed": ["test (a)"], "in_flight": [], "untested": [], "not_tested": []},
+        {"pr": "20", "repo": repo, "base": "main", "surface_verdict": "PARK_HUMAN_BASELINE", "head": "4" * 40, "verdict": "CARRY", "binding": "CARRY", "failed": [], "in_flight": [], "untested": [], "not_tested": []},
+        {"pr": "21", "repo": repo, "base": "main", "head": "5" * 40, "verdict": "AT", "binding": "AT", "failed": [], "in_flight": [], "untested": [], "not_tested": []},
+        {"pr": "22", "head": "6" * 40, "surface_verdict": "PASS", "verdict": "AT", "binding": "AT", "failed": [], "in_flight": [], "untested": [], "not_tested": []},
     ]
+    # review_gated=False still enforces Option A+ (blocks PARK_HUMAN_BASELINE, missing verdict, empty repo).
     land_strict, ref_strict, _, _ = bl.plan_rows(rows, {}, review_gated=False)
-    assert [r["pr"] for r in land_strict] == ["20"]
-    assert len(ref_strict) == 8
+    assert land_strict == []
+    assert len(ref_strict) == 11
 
-    land_rg, ref_rg, _, _ = bl.plan_rows(rows, {}, review_gated=True)
-    assert [r["pr"] for r in land_rg] == ["10", "11"]
-    assert [p for p, _ in ref_rg] == ["12", "13", "14", "15", "16", "17", "20"]
+    land_rg, ref_rg, _, _ = bl.plan_rows(rows, {}, review_gated=True, repo=repo)
+    assert [r["pr"] for r in land_rg] == ["10", "11", "22"]
+    assert [p for p, _ in ref_rg] == ["12", "13", "14", "15", "16", "17", "20", "21"]
 
-    # Drive review-gated: verifies API read-back confirmation (#1549), rc=1 CONFLICTED refusal,
-    # rc=0-but-OPEN refusal, and CARRY re-validation via plan_rows (rejecting base-repointed).
+    # Empty repo with no fallback fails closed even when surface_verdict == PASS.
+    land_empty_repo, ref_empty_repo, _, _ = bl.plan_rows(
+        [{"pr": "22", "head": "6" * 40, "surface_verdict": "PASS", "verdict": "AT", "binding": "AT"}],
+        {},
+        review_gated=False,
+        repo="",
+    )
+    assert land_empty_repo == [] and ref_empty_repo[0][0] == "22"
+
+    # Drive review-gated: live evaluate_surface_policy re-check, stale PASS rejected on live failure/in-flight,
+    # empty/malformed repo refused, API read-back confirmation (#1549), rc=1 CONFLICTED, rc=0-but-OPEN,
+    # and CARRY re-validation via plan_rows (rejecting base-repointed).
     drive_rows = [
-        {"pr": "10", "head": "a" * 40, "verdict": "BLOCKED(checks-failed)", "binding": "AT"},
-        {"pr": "11", "head": "b" * 40, "verdict": "BLOCKED(checks-in-flight)", "binding": "CARRY"},
-        {"pr": "18", "head": "2" * 40, "verdict": "BLOCKED(checks-failed)", "binding": "AT"},
-        {"pr": "19", "head": "3" * 40, "verdict": "BLOCKED(checks-failed)", "binding": "AT"},
+        {"pr": "10", "repo": repo, "base": "main", "surface_verdict": "PASS", "head": "a" * 40, "verdict": "BLOCKED(checks-failed)", "binding": "AT"},
+        {"pr": "11", "repo": repo, "base": "main", "surface_verdict": "PASS", "head": "b" * 40, "verdict": "BLOCKED(checks-in-flight)", "binding": "CARRY"},
+        {"pr": "18", "repo": repo, "base": "main", "surface_verdict": "PASS", "head": "2" * 40, "verdict": "BLOCKED(checks-failed)", "binding": "AT"},
+        {"pr": "19", "repo": repo, "base": "main", "surface_verdict": "PASS", "head": "3" * 40, "verdict": "BLOCKED(checks-failed)", "binding": "AT"},
+        {"pr": "23", "repo": repo, "base": "main", "surface_verdict": "PASS", "head": "7" * 40, "verdict": "BLOCKED(checks-failed)", "binding": "AT"},
     ]
+    heads = {"10": "a" * 40, "11": "b" * 40, "18": "2" * 40, "19": "3" * 40, "23": "7" * 40}
 
     def fake_run(cmd, env=None, timeout=None):
-        pr = cmd[3]
         if cmd[:3] == ["gh", "pr", "merge"]:
+            pr = cmd[3]
             if pr == "18":
                 return subprocess.CompletedProcess(cmd, 1, "", "Pull request is not mergeable (DIRTY)")
             return subprocess.CompletedProcess(cmd, 0, "merged", "")
         if cmd[:3] == ["gh", "pr", "view"]:
+            pr = cmd[3]
+            jfields = cmd[cmd.index("--json") + 1] if "--json" in cmd else ""
+            if "changedFiles" in jfields:
+                return subprocess.CompletedProcess(
+                    cmd,
+                    0,
+                    json.dumps(
+                        {
+                            "headRefOid": heads[pr],
+                            "baseRefName": "main",
+                            "baseRefOid": "9" * 40,
+                            "changedFiles": 1,
+                        }
+                    ),
+                    "",
+                )
             if pr == "10":
                 return subprocess.CompletedProcess(cmd, 0, json.dumps({"state": "MERGED", "mergedAt": "2026-12-10T22:00:00Z"}), "")
             return subprocess.CompletedProcess(cmd, 0, json.dumps({"state": "OPEN", "mergedAt": None}), "")
+        if cmd[:3] == ["gh", "pr", "diff"]:
+            return subprocess.CompletedProcess(
+                cmd,
+                0,
+                "diff --git a/README.md b/README.md\n--- a/README.md\n+++ b/README.md\n@@ -1 +1 @@\n-a\n+b\n",
+                "",
+            )
+        if cmd[:2] == ["gh", "api"] and "check-runs" in cmd[2]:
+            conc = "cancelled" if heads["23"] in cmd[2] else "success"
+            return subprocess.CompletedProcess(
+                cmd,
+                0,
+                json.dumps(
+                    {
+                        "total_count": 1,
+                        "check_runs": [
+                            {
+                                "id": 1,
+                                "name": "surface-guard",
+                                "status": "completed",
+                                "conclusion": conc,
+                                "app": {"slug": "github-actions"},
+                                "check_suite": {"id": 10},
+                            }
+                        ],
+                    }
+                ),
+                "",
+            )
         raise AssertionError(f"unexpected cmd: {cmd}")
 
-    # Simulate sibling #10 landing and repointing base for CARRY row #11 (BLOCKED(base-repointed)).
-    def fake_check(pr, repo, repo_dir, normalizer):
-        return {"pr": pr, "head": "b" * 40, "binding": "CARRY", "verdict": "BLOCKED(base-repointed)", "failed": [], "in_flight": [], "untested": [], "not_tested": []}
+    def fake_check(pr, repo_arg, repo_dir, normalizer):
+        return {
+            "pr": pr,
+            "repo": repo_arg,
+            "base": "main",
+            "surface_verdict": "PASS",
+            "head": "b" * 40,
+            "binding": "CARRY",
+            "verdict": "BLOCKED(base-repointed)",
+            "failed": [],
+            "in_flight": [],
+            "untested": [],
+            "not_tested": [],
+        }
 
     monkeypatch.setattr(bl, "run", fake_run)
     monkeypatch.setattr(bl.landability, "check", fake_check)
     args = types.SimpleNamespace(rail_max=120, out_dir=str(tmp_path), _out={})
-    landed, bad = bl.drive_review_gated(drive_rows, args, "daniel-ospina/tortoise", repo_dir=str(tmp_path), normalizer="norm.py")
+    landed, bad = bl.drive_review_gated(drive_rows, args, repo, repo_dir=str(tmp_path), normalizer="norm.py")
     assert landed == ["10"]
-    assert bad == ["11", "18", "19"]
+    assert bad == ["11", "18", "19", "23"]
     out10 = (tmp_path / "batch-land-daniel-ospina-tortoise-10.out").read_text()
     out11 = (tmp_path / "batch-land-daniel-ospina-tortoise-11.out").read_text()
     out18 = (tmp_path / "batch-land-daniel-ospina-tortoise-18.out").read_text()
     out19 = (tmp_path / "batch-land-daniel-ospina-tortoise-19.out").read_text()
+    out23 = (tmp_path / "batch-land-daniel-ospina-tortoise-23.out").read_text()
     assert "confirmed_merged=true" in out10
     assert "CARRY-STALE" in out11 and "BLOCKED(base-repointed)" in out11
     assert "CONFLICTED" in out18
     assert "state=refused rc=0 confirmed_merged=false" in out19
+    assert "SURFACE-POLICY-REFUSED verdict=PARK_HUMAN_SURFACE_GUARD" in out23
+
+    # Empty/malformed repo in drive_review_gated fails closed (ConfigError caught, appended to bad).
+    landed_bad, bad_repo = bl.drive_review_gated(
+        [{"pr": "24", "head": "8" * 40, "surface_verdict": "PASS", "verdict": "AT", "binding": "AT"}],
+        args,
+        "",
+        repo_dir=str(tmp_path),
+        normalizer="norm.py",
+    )
+    assert landed_bad == [] and bad_repo == ["24"]
 
 
 def test_worker_terminal_shipped_spawn_parses_uuid(tmp_path):
@@ -292,9 +377,23 @@ def test_landability_remote_hmac_record_fallback(monkeypatch, tmp_path):
         "mergeStateStatus": "BLOCKED",
         "headRefName": "fix/remote",
         "baseRefName": "main",
+        "baseRefOid": "9" * 40,
+        "changedFiles": 1,
         "body": "plain PR body",
     }
-    check_run = json.dumps({"name": "surface-guard", "status": "completed", "conclusion": "success", "id": 1})
+    check_run = json.dumps({
+        "total_count": 1,
+        "check_runs": [
+            {
+                "name": "surface-guard",
+                "status": "completed",
+                "conclusion": "success",
+                "id": 1,
+                "app": {"slug": "github-actions"},
+                "check_suite": {"id": 100},
+            }
+        ],
+    })
     rest_comment = json.dumps({"author_association": "OWNER", "body": valid_clean})
 
     def fake_gh_text(args, cwd):
@@ -310,7 +409,12 @@ def test_landability_remote_hmac_record_fallback(monkeypatch, tmp_path):
         raise AssertionError(f"unexpected gh_text: {args}")
 
     def fake_gh_bytes(args, cwd):
-        return subprocess.CompletedProcess(args, 0, b"diff --git a/x b/x\n+hi\n", b"")
+        return subprocess.CompletedProcess(
+            args,
+            0,
+            b"diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1 +1 @@\n-a\n+hi\n",
+            b"",
+        )
 
     monkeypatch.setattr(land, "gh_text", fake_gh_text)
     monkeypatch.setattr(land, "gh_bytes", fake_gh_bytes)
@@ -365,15 +469,15 @@ def test_verify_admin_merge_evidence_review_gated_hmac(tmp_path):
         "    print(json.dumps({\n"
         "        'state': 'OPEN', 'isDraft': False, 'headRefOid': st['head'],\n"
         "        'mergeable': 'MERGEABLE', 'mergeStateStatus': 'BLOCKED',\n"
-        "        'headRefName': 'feat/test', 'baseRefName': 'main', 'body': st['body'],\n"
+        "        'headRefName': 'feat/test', 'baseRefName': 'main',\n"
+        "        'baseRefOid': '9' * 40, 'changedFiles': 1, 'body': st['body'],\n"
         "    })); sys.exit(0)\n"
         "if args[:1] == ['api'] and '/pulls/' in args[1]:\n"
         "    print('diff --git a/x.py b/x.py\\n--- a/x.py\\n+++ b/x.py\\n@@ -1 +1 @@\\n-a\\n+b'); sys.exit(0)\n"
         "if args[:1] == ['api'] and '/comments' in args[1]:\n"
         "    sys.exit(0)\n"
         "if args[:1] == ['api'] and '/check-runs' in args[1]:\n"
-        "    for cr in st['checks']:\n"
-        "        print(json.dumps(cr))\n"
+        "    print(json.dumps({'total_count': len(st['checks']), 'check_runs': st['checks']}))\n"
         "    sys.exit(0)\n"
         "sys.stderr.write(f'unexpected stub args: {args}\\n'); sys.exit(2)\n",
         encoding="utf-8",
@@ -422,11 +526,11 @@ def test_verify_admin_merge_evidence_review_gated_hmac(tmp_path):
         )
 
     ok_checks = [
-        {"id": 1, "name": "surface-guard", "status": "completed", "conclusion": "success"},
-        {"id": 2, "name": "test (a)", "status": "completed", "conclusion": "failure"},
+        {"id": 1, "name": "surface-guard", "status": "completed", "conclusion": "success", "app": {"slug": "github-actions"}, "check_suite": {"id": 100}},
+        {"id": 2, "name": "test (a)", "status": "completed", "conclusion": "failure", "app": {"slug": "github-actions"}, "check_suite": {"id": 100}},
     ]
     bad_sg_checks = [
-        {"id": 1, "name": "surface-guard", "status": "completed", "conclusion": "failure"},
+        {"id": 1, "name": "surface-guard", "status": "completed", "conclusion": "failure", "app": {"slug": "github-actions"}, "check_suite": {"id": 100}},
     ]
 
     # 1. Opt-out default (no REVIEW_GATED_REPOS) -> REFUSED.
@@ -469,7 +573,7 @@ def test_verify_admin_merge_evidence_review_gated_hmac(tmp_path):
     assert "review-gated HMAC attestation verified" in res_ok.stderr
     # 7. Opted-in repo + failing surface-guard -> REFUSED.
     res_sg = run_v(signed_clean, bad_sg_checks, rg_repos="daniel-ospina/tortoise")
-    assert res_sg.returncode == 1 and "surface-guard" in res_sg.stderr
+    assert res_sg.returncode == 1 and "PARK_HUMAN_SURFACE_GUARD" in res_sg.stderr
     # 8. Opted-in repo + head mismatch -> REFUSED.
     assert run_v(signed_clean, ok_checks, rg_repos="daniel-ospina/tortoise", pr_head="1" * 40).returncode == 1
     # 9. --body-file offline mode NEVER enters review-gated path even with REVIEW_GATED_REPOS set -> REFUSED.

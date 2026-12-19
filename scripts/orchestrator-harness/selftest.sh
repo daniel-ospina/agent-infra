@@ -4767,7 +4767,7 @@ ck "…while the one act that ADDS a run to the queue — the CI rerun — is st
 ck "both merge spawn sites (the review order review-<PR> + rail-mode GREEN merge-<PR>) carry the load gate" $rc
 [ "$review_site" = "1" ] && rc=0 || rc=1
 ck "the review-fix spawn carries the load gate" $rc
-grep -qE 'gh(_bounded)? pr merge "\$PR" --repo "\$OR" --squash >>"\$LOG"' "$LOOP" && rc=0 || rc=1
+grep -qE '^[[:space:]]*(if|elif) gh(_bounded)? pr merge "\$PR" --repo "\$OR" --squash( \$\{_m_pin\[@\]\+"\$\{_m_pin\[@\]\}"\})? >>"\$LOG"' "$LOOP" && rc=0 || rc=1
 ck "the cheap merge path stays ungated" $rc
 
 # ── refresh-candidates.sh: the pool is ordered by SEVERITY, not by issue number ─────
@@ -6478,7 +6478,7 @@ fi
 CSS="$HERE/check-single-source.sh"
 if [ -f "$CSS" ]; then
   CSD="$TMP/css"; mkdir -p "$CSD/good"
-  for f in "$HERE"/*.sh; do [ -f "$f" ] && cp "$f" "$CSD/good/"; done
+  for f in "$HERE"/*.sh "$HERE"/*.py; do [ -f "$f" ] && cp "$f" "$CSD/good/"; done
   bash "$CSS" --require-target --o "$CSD/good" >/dev/null 2>&1
   ck "check-single-source: an identical deployed copy passes" $?
   printf '%s\n' '# drift' >> "$CSD/good/spawn-gate.sh"
@@ -6492,7 +6492,7 @@ if [ -f "$CSS" ]; then
   mkdir -p "$CSD/payload"; cp -a "$HERE"/. "$CSD/payload"/
   bash "$CSS" --require-target --o "$CSD/payload" >/dev/null 2>&1
   ck "check-single-source: a full PAYLOAD copy (non-.sh included) is identical" $?
-  for _nf in gh-limit.py gh-rest/gh gh-limit/gh; do
+  for _nf in gh-limit.py surface_policy.py gh-rest/gh gh-limit/gh; do
     printf '\n# STALE\n' >> "$CSD/payload/$_nf"
     bash "$CSS" --o "$CSD/payload" >/dev/null 2>&1; rc=$?
     [ "$rc" -eq 1 ] && rc=0 || { rc=1; echo "      a divergence in $_nf exited $rc (is the *.sh glob back?)"; }
@@ -6512,7 +6512,7 @@ if [ -f "$CSS" ]; then
   ck "check-single-source: a divergence in a shipped file whose NAME holds a space is refused (rc 1)" $rc
   rm -rf "$TMP/spc"
   mkdir -p "$CSD/execmissing"
-  for f in "$HERE"/*.sh; do
+  for f in "$HERE"/*.sh "$HERE"/*.py; do
     [ -f "$f" ] || continue
     [ "$(basename "$f")" = "merged-not-closed.sh" ] && continue
     cp "$f" "$CSD/execmissing/"
@@ -6533,6 +6533,12 @@ if [ -f "$CSS" ]; then
   if [ "$rc" -eq 1 ]; then rc=0; else echo "      a deployed copy missing park-human.sh exited $rc (want 1) — the human producer of parkorigin can vanish with this gate still green"; rc=1; fi
   ck "check-single-source: a copy missing park-human.sh is a DIVERGENCE (the human park producer is presence-required)" $rc
   rm -rf "$CSD/exec-ph"
+  rm -rf "$CSD/exec-sp"; mkdir -p "$CSD/exec-sp"
+  cp -a "$HERE"/. "$CSD/exec-sp"/; rm -f "$CSD/exec-sp/surface_policy.py"
+  bash "$CSS" --o "$CSD/exec-sp" >/dev/null 2>&1; rc=$?
+  if [ "$rc" -eq 1 ]; then rc=0; else echo "      a deployed copy missing surface_policy.py exited $rc (want 1) — the Option A+ surface-policy helper can vanish with this gate still green"; rc=1; fi
+  ck "check-single-source: a copy missing surface_policy.py is a DIVERGENCE (the Option A+ policy helper is presence-required)" $rc
+  rm -rf "$CSD/exec-sp"
   # …and the list `install.sh` reconciles against `$O` must carry it too, because dropping the name there
   # loses the same arm one step earlier and reds nothing otherwise. Pinned on the LOOP LINE, not a bare
   # `grep park-human`, because the file's own prose mention of it (`install.sh`, just BELOW the loop) would
