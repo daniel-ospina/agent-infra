@@ -81,6 +81,76 @@ def test_objective_review_first_and_review_gated_pure(monkeypatch):
     assert objective.classify_pr(dirty_pr, cr_sg_ok, att_clean=True, review_gated=True) == "resolve-conflict"
 
 
+def test_objective_classify_pr_surface_verdict_gate(monkeypatch):
+    sys.path.insert(0, str(ROOT / "scripts"))
+    import objective
+
+    monkeypatch.setattr(objective, "REQUIRED", ("docs",))
+    monkeypatch.setattr(objective, "GATED_CHECKS", ("docs",))
+    pr = {
+        "number": 15801,
+        "headRefOid": "b" * 40,
+        "mergeable": "MERGEABLE",
+        "mergeStateStatus": "CLEAN",
+        "body": "",
+    }
+    cr_sg_ok = [
+        {"name": "surface-guard", "status": "COMPLETED", "conclusion": "SUCCESS"},
+        {"name": "test (a)", "status": "IN_PROGRESS", "conclusion": ""},
+    ]
+    cr_all_green = [
+        {"name": "docs", "status": "COMPLETED", "conclusion": "SUCCESS"},
+        {"name": "surface-guard", "status": "COMPLETED", "conclusion": "SUCCESS"},
+    ]
+    blocked_verdicts = (
+        "HOLD_DEPLOY_SKEW",
+        "HOLD_INFLIGHT",
+        "PARK_HUMAN_BASELINE",
+        "PARK_HUMAN_SURFACE_GUARD",
+    )
+
+    assert objective.classify_pr(
+        pr, cr_sg_ok, att_clean=True, review_gated=True, surface_verdict="PASS"
+    ) == "call-rail"
+    for verdict in blocked_verdicts:
+        assert objective.classify_pr(
+            pr, cr_sg_ok, att_clean=True, review_gated=True, surface_verdict=verdict
+        ) == "running", verdict
+
+    assert objective.classify_pr(
+        pr, cr_all_green, att_clean=True, review_gated=False, surface_verdict="PASS"
+    ) == "call-rail"
+    for verdict in blocked_verdicts:
+        assert objective.classify_pr(
+            pr, cr_all_green, att_clean=True, review_gated=False, surface_verdict=verdict
+        ) == "running", verdict
+
+    # Round 4 (#4828 P2): blocked surface verdict must never mask repair/re-trigger work.
+    cr_docs_red = [
+        {"name": "docs", "status": "COMPLETED", "conclusion": "FAILURE"},
+        {"name": "surface-guard", "status": "IN_PROGRESS", "conclusion": ""},
+    ]
+    for sv in ("HOLD_INFLIGHT", "HOLD_MISSING_CHECK"):
+        assert objective.classify_pr(
+            pr, cr_docs_red, att_clean=True, review_gated=True, surface_verdict=sv
+        ) == "fix-ci", sv
+
+    cr_rail_red = [
+        {"name": "docs", "status": "COMPLETED", "conclusion": "SUCCESS"},
+        {"name": "drift-guard", "status": "COMPLETED", "conclusion": "FAILURE"},
+        {"name": "surface-guard", "status": "IN_PROGRESS", "conclusion": ""},
+    ]
+    for rg in (True, False):
+        assert objective.classify_pr(
+            pr, cr_rail_red, att_clean=True, review_gated=rg, surface_verdict="HOLD_INFLIGHT"
+        ) == "blocked-by-rail", rg
+
+    cr_unrelated_only = [{"name": "lint", "status": "COMPLETED", "conclusion": "SUCCESS"}]
+    assert objective.classify_pr(
+        pr, cr_unrelated_only, att_clean=True, review_gated=True, surface_verdict="HOLD_MISSING_CHECK"
+    ) == "rerun-checks"
+
+
 def test_batch_land_review_gated_plan_and_drive(monkeypatch, tmp_path):
     sys.path.insert(0, str(ROOT / "scripts" / "landing"))
     bl = _load_module("batch_land", ROOT / "scripts" / "landing" / "batch-land.py")

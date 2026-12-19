@@ -183,6 +183,7 @@ def _clean_env(monkeypatch, tmp_path_factory):
     # `_claim_fleet` tests below.
     monkeypatch.setattr(pr, "pr_claim_gate", lambda p, dry=False: (None, "0" * 40), raising=False)
     monkeypatch.setattr(pr, "pr_claim_release", lambda p, commit: True, raising=False)
+    monkeypatch.setattr(pr.CLASSIFIER, "_LAST_REST_CR_INCOMPLETE", False, raising=False)
 
 
 # ── 1. the machine's config reaches capacity() ────────────────────────────────────────────
@@ -5637,7 +5638,7 @@ def test_rest_path_files_are_empty_and_no_caller_treats_them_as_an_error(monkeyp
                       # both repo objects, as the LIST endpoint really sends them: SAME repo, so
                       # this is NOT a fork (the fork direction is pinned by its own test below)
                       "repo": {"id": 101, "full_name": pr.REPO}},
-             "base": {"repo": {"id": 101, "full_name": pr.REPO}},
+             "base": {"ref": "main", "repo": {"id": 101, "full_name": pr.REPO}},
              "files": [{"path": "tortoise/sdk.py"}]}]   # REST's list endpoint has no files
 
     def _urlopen(req, timeout=None):
@@ -5661,7 +5662,8 @@ def test_rest_path_files_are_empty_and_no_caller_treats_them_as_an_error(monkeyp
     assert _REAL_OPEN_PRS_REST() == [{"number": 7, "title": "t7", "isDraft": False,
                                     "mergeStateStatus": "CLEAN", "mergeable": "UNKNOWN",
                                     "headRefOid": head,
-                                    "headRefName": "fix/seven", "isCrossRepository": False,
+                                    "headRefName": "fix/seven", "baseRefName": "main",
+                                    "isCrossRepository": False,
                                     "files": []}]
     # ⛔ THE WHOLE URL, NOT ITS SUFFIX (#2136 review round 6). `endswith(...)` passes for ANY host
     # and ANY scheme: the one-line mutation `https://` -> `http://` put the fleet's `gho_*`
@@ -11596,3 +11598,897 @@ def test_4734_slow_exit_past_timeout_and_reopened_pr_cooldown(monkeypatch, tmp_p
     )
     assert rc == pr.EXIT_CLEAN
     assert dispatched == [505], (dispatched, payload)
+
+
+def test_surface_policy_rubric_seams_and_contract_note_rollback(monkeypatch):
+    """PR 2 (#4747): _RUBRIC_REPO is removed; baseline seam counts; rollback stays safe."""
+    assert hasattr(pr, "_RUBRIC_REPO") is False
+
+    monkeypatch.delenv("SURFACE_POLICY_REPOS", raising=False)
+    monkeypatch.setenv("OBJECTIVE_REQUIRED", "pricing-artifact")
+    monkeypatch.delenv("OBJECTIVE_SURFACE", raising=False)
+    monkeypatch.setenv("OBJECTIVE_SURFACE_BASELINE", "extra/baseline.yml")
+    assert pr._rubric_seams("daniel-ospina/tortoise") == (True, True)
+    assert pr.contract_note("daniel-ospina/tortoise") == ""
+    assert pr._rubric_seams("daniel-ospina/agent-infra") == (True, False)
+    assert pr.contract_note("daniel-ospina/agent-infra") != ""
+    assert pr._rubric_seams() == (True, False)
+
+    monkeypatch.delenv("OBJECTIVE_REQUIRED", raising=False)
+    monkeypatch.delenv("OBJECTIVE_SURFACE", raising=False)
+    monkeypatch.delenv("OBJECTIVE_SURFACE_BASELINE", raising=False)
+
+    # Rollback safety: SURFACE_POLICY_REPOS=none must NOT break contract_note for default repo.
+    monkeypatch.setenv("SURFACE_POLICY_REPOS", "none")
+    assert pr.contract_note("daniel-ospina/tortoise") == ""
+
+    monkeypatch.delenv("SURFACE_POLICY_REPOS", raising=False)
+    note = pr.contract_note("daniel-ospina/agent-infra")
+    assert "daniel-ospina/tortoise" in note, note
+
+
+def test_surface_policy_active_repo_pass_dispatch_hold_and_park(monkeypatch, tmp_path):
+    """PR 2 (#4747): active repo routes surface gate through surface_policy with parity + park."""
+    sp = pr._load_surface_policy()
+    monkeypatch.delenv("SURFACE_POLICY_REPOS", raising=False)
+    monkeypatch.delenv("OBJECTIVE_SURFACE_BASELINE", raising=False)
+    monkeypatch.setenv("SURFACE_POLICY_CACHE_DIR", str(tmp_path / "sp-cache"))
+    monkeypatch.setattr(sp, "resolve_orch_dir", lambda: "")
+
+    def _sg_cr(conclusion="success", status="completed"):
+        return [
+            {
+                "id": 301,
+                "name": "surface-guard",
+                "status": status,
+                "conclusion": conclusion,
+                "app": {"slug": "github-actions"},
+                "check_suite": {"id": 201},
+            }
+        ]
+
+    def _active_pr(number, files, head="a" * 40):
+        item = dict(_pr(number, head=head), baseRefName="main")
+        if files is None:
+            item.pop("files", None)
+        else:
+            item["files"] = files
+        return item
+
+    # 1. Code-only + surface-guard=completed/success + parity=True -> dispatched, 0 ASK-USER, 0 park_write.
+    order = []
+    park_calls = []
+    disarm_calls = []
+    real_park_write = sp.park_write
+    monkeypatch.setattr(
+        sp,
+        "ensure_auto_disabled",
+        lambda repo, pr_num, gh_text_fn=None: (order.append("ensure_auto_disabled"), disarm_calls.append((repo, pr_num)))[1],
+    )
+    monkeypatch.setattr(
+        sp,
+        "park_write",
+        lambda *a, **kw: (order.append("park_write"), park_calls.append((a, kw)), real_park_write(*a, **kw))[2],
+    )
+    park_dir = tmp_path / "park-state"
+    park_dir.mkdir()
+    monkeypatch.setattr(sp, "resolve_writable_park_state_dir", lambda: str(park_dir))
+    dispatched = []
+    rc, joined, _payload = _drive_pass(
+        monkeypatch,
+        [_active_pr(10, [{"path": "tortoise/sdk.py"}])],
+        ("call-rail", None, _sg_cr("success")),
+        dispatch=lambda p, a, t, dry, *_r: dispatched.append(p["number"]) or (True, "spawned", False),
+        argv=("pr-doctor.py", "--repo", "daniel-ospina/tortoise"),
+    )
+    assert rc == pr.EXIT_CLEAN, joined
+    assert dispatched == [10], joined
+    assert "ASK-USER" not in joined, joined
+    assert park_calls == []
+    assert disarm_calls == []
+
+    # 2. Code-only + surface-guard=completed/success + parity=False -> HOLD_DEPLOY_SKEW, 0 ASK-USER, 0 park_write.
+    monkeypatch.setattr(sp, "resolve_orch_dir", lambda: str(tmp_path / "missing-orch"))
+    dispatched = []
+    park_calls.clear()
+    disarm_calls.clear()
+    order.clear()
+    rc, joined, _payload = _drive_pass(
+        monkeypatch,
+        [_active_pr(11, [{"path": "tortoise/sdk.py"}])],
+        ("call-rail", None, _sg_cr("success")),
+        dispatch=lambda p, a, t, dry, *_r: dispatched.append(p["number"]) or (True, "spawned", False),
+        argv=("pr-doctor.py", "--repo", "daniel-ospina/tortoise"),
+    )
+    assert rc == pr.EXIT_CLEAN, joined
+    assert dispatched == [], joined
+    assert "HOLD #11" in joined and "HOLD_DEPLOY_SKEW" in joined, joined
+    assert "ASK-USER" not in joined, joined
+    assert park_calls == []
+    assert disarm_calls == []
+
+    # 3a. Baseline + surface-guard=completed/success + writable park dir + real pass ->
+    #     ensure_auto_disabled BEFORE park_write(origin="human", preserve_human=True).
+    monkeypatch.setattr(sp, "resolve_orch_dir", lambda: "")
+    dispatched = []
+    park_calls.clear()
+    disarm_calls.clear()
+    order.clear()
+    head_20 = "b" * 40
+    rc, joined, _payload = _drive_pass(
+        monkeypatch,
+        [_active_pr(20, [{"path": "config/surface-manifest.yml"}], head=head_20)],
+        ("call-rail", None, _sg_cr("success")),
+        dispatch=lambda p, a, t, dry, *_r: dispatched.append(p["number"]) or (True, "spawned", False),
+        argv=("pr-doctor.py", "--repo", "daniel-ospina/tortoise"),
+    )
+    assert rc == pr.EXIT_CLEAN, joined
+    assert dispatched == [], joined
+    assert "ASK-USER #20" in joined and "PARK_HUMAN_BASELINE" in joined, joined
+    assert order == ["ensure_auto_disabled", "park_write"], order
+    assert disarm_calls == [("daniel-ospina/tortoise", 20)], disarm_calls
+    assert len(park_calls) == 1, park_calls
+    assert park_calls[0][1].get("origin") == "human"
+    assert park_calls[0][1].get("preserve_human") is True
+    assert (park_dir / "parked-20").read_text().strip() == head_20
+    assert (park_dir / "parkorigin-20").read_text().strip() == f"{head_20} human"
+    assert "PARK_HUMAN_BASELINE" in (park_dir / "parkreason-20").read_text()
+
+    # 3a-ii. Re-pass at the same head preserves a human-authored parkreason-<PR>.
+    (park_dir / "parkreason-20").write_text("owner note: hold until Q1\n")
+    park_calls.clear()
+    disarm_calls.clear()
+    order.clear()
+    rc, joined, _payload = _drive_pass(
+        monkeypatch,
+        [_active_pr(20, [{"path": "config/surface-manifest.yml"}], head=head_20)],
+        ("call-rail", None, _sg_cr("success")),
+        dispatch=lambda p, a, t, dry, *_r: dispatched.append(p["number"]) or (True, "spawned", False),
+        argv=("pr-doctor.py", "--repo", "daniel-ospina/tortoise"),
+    )
+    assert rc == pr.EXIT_CLEAN, joined
+    assert (park_dir / "parkreason-20").read_text() == "owner note: hold until Q1\n"
+
+    # 3b. Same baseline PR with resolve_writable_park_state_dir -> None -> disarm still runs, 0 park_write calls.
+    monkeypatch.setattr(sp, "resolve_writable_park_state_dir", lambda: None)
+    dispatched = []
+    park_calls.clear()
+    disarm_calls.clear()
+    order.clear()
+    rc, joined, _payload = _drive_pass(
+        monkeypatch,
+        [_active_pr(21, [{"path": "config/surface-manifest.yml"}])],
+        ("call-rail", None, _sg_cr("success")),
+        dispatch=lambda p, a, t, dry, *_r: dispatched.append(p["number"]) or (True, "spawned", False),
+        argv=("pr-doctor.py", "--repo", "daniel-ospina/tortoise"),
+    )
+    assert rc == pr.EXIT_CLEAN, joined
+    assert dispatched == [], joined
+    assert "ASK-USER #21" in joined and "PARK_HUMAN_BASELINE" in joined, joined
+    assert disarm_calls == [("daniel-ospina/tortoise", 21)], disarm_calls
+    assert park_calls == []
+
+    # 3c. Same baseline PR with writable park dir + --dry-run -> 0 ensure_auto_disabled, 0 park_write calls.
+    monkeypatch.setattr(sp, "resolve_writable_park_state_dir", lambda: str(park_dir))
+    dispatched = []
+    park_calls.clear()
+    disarm_calls.clear()
+    order.clear()
+    rc, joined, _payload = _drive_pass(
+        monkeypatch,
+        [_active_pr(22, [{"path": "config/surface-manifest.yml"}])],
+        ("call-rail", None, _sg_cr("success")),
+        dispatch=lambda p, a, t, dry, *_r: dispatched.append(p["number"]) or (True, "spawned", False),
+        argv=("pr-doctor.py", "--dry-run", "--repo", "daniel-ospina/tortoise"),
+    )
+    assert rc == pr.EXIT_CLEAN, joined
+    assert dispatched == [], joined
+    assert "ASK-USER #22" in joined and "PARK_HUMAN_BASELINE" in joined, joined
+    assert disarm_calls == []
+    assert park_calls == []
+
+    # 3d. ensure_auto_disabled raising fails closed (EXIT_REFUSING/unreadable) and STILL writes human park files.
+    head_23 = "9" * 40
+    park_calls.clear()
+    monkeypatch.setattr(
+        sp,
+        "ensure_auto_disabled",
+        lambda repo, pr_num, gh_text_fn=None: (_ for _ in ()).throw(RuntimeError("disable-auto 500")),
+    )
+    rc, joined, payload = _drive_pass(
+        monkeypatch,
+        [_active_pr(23, [{"path": "config/surface-manifest.yml"}], head=head_23)],
+        ("call-rail", None, _sg_cr("success")),
+        dispatch=lambda p, a, t, dry, *_r: dispatched.append(p["number"]) or (True, "spawned", False),
+        argv=("pr-doctor.py", "--repo", "daniel-ospina/tortoise"),
+    )
+    assert rc == pr.EXIT_REFUSING, joined
+    assert payload.get("unreadable") == 1, payload
+    assert "REFUSING #23" in joined and "ensure_auto_disabled failed" in joined and "disable-auto 500" in joined, joined
+    assert "ASK-USER #23" not in joined, joined
+    assert (park_dir / "parked-23").read_text().strip() == head_23
+    assert (park_dir / "parkorigin-23").read_text().strip() == f"{head_23} human"
+
+
+def test_surface_policy_active_repo_missing_files_routing_and_outrank(monkeypatch, tmp_path):
+    """PR 2 (#4747): missing files route through fetch_pr_changed_files; guard failure outranks unreadable."""
+    sp = pr._load_surface_policy()
+    monkeypatch.delenv("SURFACE_POLICY_REPOS", raising=False)
+    monkeypatch.delenv("OBJECTIVE_SURFACE_BASELINE", raising=False)
+    monkeypatch.setenv("SURFACE_POLICY_CACHE_DIR", str(tmp_path / "sp-cache"))
+    monkeypatch.setattr(sp, "resolve_orch_dir", lambda: "")
+    park_dir = tmp_path / "park-state"
+    park_dir.mkdir()
+    monkeypatch.setattr(sp, "resolve_writable_park_state_dir", lambda: str(park_dir))
+    monkeypatch.setattr(sp, "ensure_auto_disabled", lambda repo, pr_num, gh_text_fn=None: None)
+    monkeypatch.setattr(
+        pr,
+        "_rest_files",
+        lambda n: (_ for _ in ()).throw(AssertionError(f"active repo must not call _rest_files({n})")),
+    )
+
+    def _sg_cr(conclusion="success"):
+        return [
+            {
+                "id": 401,
+                "name": "surface-guard",
+                "status": "completed",
+                "conclusion": conclusion,
+                "app": {"slug": "github-actions"},
+                "check_suite": {"id": 301},
+            }
+        ]
+
+    def _missing_pr(number, head="c" * 40):
+        item = dict(_pr(number, head=head), baseRefName="main")
+        item.pop("files", None)
+        return item
+
+    # TRUNCATED -> surface_partial, UNREADABLE x2 -> surface_unreadable, 3rd PR -> surface_abandoned.
+    # On PR 32 (UNREADABLE + surface-guard=failure), PARK_HUMAN_SURFACE_GUARD outranks HOLD_UNREADABLE_FILES.
+    fetch_calls = []
+    outcomes = {
+        30: ("TRUNCATED", None),
+        31: ("UNREADABLE", None),
+        32: ("UNREADABLE", None),
+    }
+
+    def _fake_fetch(repo, pr_num, **kw):
+        fetch_calls.append(pr_num)
+        return outcomes[pr_num]
+
+    monkeypatch.setattr(sp, "fetch_pr_changed_files", _fake_fetch)
+
+    def _cls(p):
+        if p["number"] == 32:
+            return ("fix-ci", "red", _sg_cr("failure"))
+        return ("call-rail", None, _sg_cr("success"))
+
+    dispatched = []
+    rc, joined, payload = _drive_pass(
+        monkeypatch,
+        [_missing_pr(30), _missing_pr(31), _missing_pr(32), _missing_pr(33)],
+        _cls,
+        dispatch=lambda p, a, t, dry, *_r: dispatched.append(p["number"]) or (True, "spawned", False),
+        argv=("pr-doctor.py", "--repo", "daniel-ospina/tortoise"),
+    )
+    assert fetch_calls == [30, 31, 32], fetch_calls
+    assert dispatched == [], dispatched
+    assert "ASK-USER #30" in joined and "partial page" in joined, joined
+    assert "ASK-USER #31" in joined and "could not be read" in joined, joined
+    assert "ASK-USER #32" in joined and "PARK_HUMAN_SURFACE_GUARD" in joined, joined
+    assert "ASK-USER #33" in joined and "ABANDONED" in joined, joined
+    assert (park_dir / "parked-32").read_text().strip() == "c" * 40
+    assert (park_dir / "parkorigin-32").read_text().strip() == "%s human" % ("c" * 40)
+    assert "PARK_HUMAN_SURFACE_GUARD" in (park_dir / "parkreason-32").read_text()
+    assert "wait=3" in joined and "surface=1" in joined and "held=4" in joined, joined
+    assert "wait=4" not in joined and "held=5" not in joined, joined
+    assert rc != pr.EXIT_CLEAN, (rc, payload)
+
+
+def test_surface_policy_sp_gh_text_uses_GH_and_raises_on_error(monkeypatch):
+    """PR 2 (#4747): _sp_gh_text uses pr.GH (not undefined GH_BIN) and raises on non-zero rc."""
+    seen = []
+
+    def _fake_sh_err(argv, timeout=180):
+        seen.append(list(argv))
+        if len(seen) == 1:
+            return ("ok-body", "", 0)
+        return ("", "rate limited", 1)
+
+    monkeypatch.setattr(pr, "GH", "/custom/gh")
+    monkeypatch.setattr(pr, "sh_err", _fake_sh_err)
+    assert pr._sp_gh_text(["api", "repos/o/r"]) == "ok-body"
+    assert seen[0] == ["/custom/gh", "api", "repos/o/r"]
+    with pytest.raises(RuntimeError, match="gh failed rc=1: rate limited"):
+        pr._sp_gh_text(["api", "repos/o/r"])
+
+
+def test_surface_policy_end_to_end_real_classify_one_and_clean_non_surface_work(monkeypatch, tmp_path):
+    """PR 2 (#4747): real classify_one -> pr-doctor parks even when k=='running'; clean HOLD still allows non-land work."""
+    sp = pr._load_surface_policy()
+    monkeypatch.delenv("SURFACE_POLICY_REPOS", raising=False)
+    monkeypatch.delenv("OBJECTIVE_SURFACE_BASELINE", raising=False)
+    monkeypatch.delenv("OBJECTIVE_SURFACE", raising=False)
+    monkeypatch.setenv("SURFACE_POLICY_CACHE_DIR", str(tmp_path / "sp-cache"))
+    monkeypatch.setattr(sp, "resolve_orch_dir", lambda: "")
+    park_dir = tmp_path / "park-state"
+    park_dir.mkdir()
+    monkeypatch.setattr(sp, "resolve_writable_park_state_dir", lambda: str(park_dir))
+    monkeypatch.setattr(sp, "ensure_auto_disabled", lambda repo, pr_num, gh_text_fn=None: None)
+    monkeypatch.setattr(pr.CLASSIFIER, "stalled_flight", lambda cr, **kw: [])
+    monkeypatch.setattr(
+        pr.CLASSIFIER,
+        "_surface_gh_text",
+        lambda args, timeout=60: (_ for _ in ()).throw(AssertionError(f"unexpected gh call: {args}")),
+    )
+
+    def _sg_cr(conclusion="success", status="completed"):
+        return [
+            {
+                "id": 501,
+                "name": "surface-guard",
+                "status": status,
+                "conclusion": conclusion,
+                "app": {"slug": "github-actions"},
+                "check_suite": {"id": 401},
+            }
+        ]
+
+    def _active_pr(number, paths, head):
+        return dict(
+            _pr(number, head=head),
+            baseRefName="main",
+            mergeable="MERGEABLE",
+            body="",
+            files=[{"path": p} for p in paths],
+        )
+
+    # 1. Baseline PR + surface-guard=success + att_clean=True (review_gated): real classify_one returns 'running',
+    #    and pr-doctor STILL emits ASK-USER + writes human park.
+    head_40 = "d" * 40
+    monkeypatch.setenv("PR_REVIEW_GATED_REPOS", "daniel-ospina/tortoise")
+    monkeypatch.delenv("PR_REVIEW_FIRST_REPOS", raising=False)
+    monkeypatch.setattr(pr.CLASSIFIER, "attestation_clean", lambda n, h: True)
+    monkeypatch.setattr(pr.CLASSIFIER, "per_pr_checks", lambda head: _sg_cr("success", "completed"))
+    dispatched = []
+    rc, joined, _payload = _drive_pass(
+        monkeypatch,
+        [_active_pr(40, ["config/surface-manifest.yml"], head_40)],
+        pr.evaluate,
+        dispatch=lambda p, a, t, dry, *_r: dispatched.append((p["number"], a)) or (True, "spawned", False),
+        argv=("pr-doctor.py", "--repo", "daniel-ospina/tortoise"),
+    )
+    assert rc == pr.EXIT_CLEAN, joined
+    assert dispatched == [], joined
+    assert "ASK-USER #40 (running)" in joined and "PARK_HUMAN_BASELINE" in joined, joined
+    assert (park_dir / "parked-40").read_text().strip() == head_40
+    assert (park_dir / "parkorigin-40").read_text().strip() == f"{head_40} human"
+
+    # 2. Code-only PR + surface-guard=failure + att_clean=True (review_gated): real classify_one returns 'running',
+    #    and pr-doctor STILL emits ASK-USER + writes human park.
+    head_41 = "e" * 40
+    monkeypatch.setattr(pr.CLASSIFIER, "per_pr_checks", lambda head: _sg_cr("failure", "completed"))
+    dispatched.clear()
+    rc, joined, _payload = _drive_pass(
+        monkeypatch,
+        [_active_pr(41, ["tortoise/sdk.py"], head_41)],
+        pr.evaluate,
+        dispatch=lambda p, a, t, dry, *_r: dispatched.append((p["number"], a)) or (True, "spawned", False),
+        argv=("pr-doctor.py", "--repo", "daniel-ospina/tortoise"),
+    )
+    assert rc == pr.EXIT_CLEAN, joined
+    assert dispatched == [], joined
+    assert "ASK-USER #41 (running)" in joined and "PARK_HUMAN_SURFACE_GUARD" in joined, joined
+    assert (park_dir / "parked-41").read_text().strip() == head_41
+    assert (park_dir / "parkorigin-41").read_text().strip() == f"{head_41} human"
+
+    # 3. Clean non-surface PR + surface-guard=in_progress + att_clean=False (PR_REVIEW_FIRST_REPOS):
+    #    real classify_one returns 'record-review', and pr-doctor DISPATCHES it despite HOLD_INFLIGHT.
+    head_42 = "f" * 40
+    monkeypatch.delenv("PR_REVIEW_GATED_REPOS", raising=False)
+    monkeypatch.setenv("PR_REVIEW_FIRST_REPOS", "daniel-ospina/tortoise")
+    monkeypatch.setattr(pr.CLASSIFIER, "attestation_clean", lambda n, h: False)
+    monkeypatch.setattr(pr.CLASSIFIER, "per_pr_checks", lambda head: _sg_cr("", "in_progress"))
+    dispatched.clear()
+    rc, joined, _payload = _drive_pass(
+        monkeypatch,
+        [_active_pr(42, ["README.md"], head_42)],
+        pr.evaluate,
+        dispatch=lambda p, a, t, dry, *_r: dispatched.append((p["number"], a)) or (True, "spawned", False),
+        argv=("pr-doctor.py", "--repo", "daniel-ospina/tortoise"),
+    )
+    assert rc == pr.EXIT_CLEAN, joined
+    assert dispatched == [(42, "record-review")], joined
+    assert "ASK-USER" not in joined, joined
+    assert not (park_dir / "parked-42").exists()
+
+    # 4. Code-only PR + surface-guard=in_progress + att_clean=False (PR_REVIEW_FIRST_REPOS):
+    #    pr-doctor HOLDS without ASK-USER or park_write.
+    head_43 = "1" * 40
+    dispatched.clear()
+    rc, joined, _payload = _drive_pass(
+        monkeypatch,
+        [_active_pr(43, ["tortoise/sdk.py"], head_43)],
+        pr.evaluate,
+        dispatch=lambda p, a, t, dry, *_r: dispatched.append((p["number"], a)) or (True, "spawned", False),
+        argv=("pr-doctor.py", "--repo", "daniel-ospina/tortoise"),
+    )
+    assert rc == pr.EXIT_CLEAN, joined
+    assert dispatched == [], joined
+    assert "HOLD #43" in joined and "HOLD_INFLIGHT" in joined, joined
+    assert "ASK-USER" not in joined, joined
+    assert not (park_dir / "parked-43").exists()
+
+
+def test_surface_policy_rest_recovered_pass_dispatches_call_rail(monkeypatch, tmp_path):
+    """PR 2 (#4828 R1 P1): SURFACE_BLIND=True pass recomputes k after fetching files so call-rail dispatches."""
+    sp = pr._load_surface_policy()
+    monkeypatch.delenv("SURFACE_POLICY_REPOS", raising=False)
+    monkeypatch.delenv("OBJECTIVE_SURFACE_BASELINE", raising=False)
+    monkeypatch.delenv("OBJECTIVE_SURFACE", raising=False)
+    monkeypatch.setenv("SURFACE_POLICY_CACHE_DIR", str(tmp_path / "sp-cache"))
+    monkeypatch.setattr(sp, "resolve_orch_dir", lambda: "")
+    monkeypatch.setattr(pr, "SURFACE_BLIND", True)
+    park_dir = tmp_path / "park-state"
+    park_dir.mkdir()
+    monkeypatch.setattr(sp, "resolve_writable_park_state_dir", lambda: str(park_dir))
+    disarm_calls = []
+    monkeypatch.setattr(
+        sp,
+        "ensure_auto_disabled",
+        lambda repo, pr_num, gh_text_fn=None: disarm_calls.append((repo, pr_num)),
+    )
+    monkeypatch.setattr(pr.CLASSIFIER, "stalled_flight", lambda cr, **kw: [])
+    monkeypatch.setattr(
+        pr.CLASSIFIER,
+        "_surface_gh_text",
+        lambda args, timeout=60: (_ for _ in ()).throw(AssertionError(f"unexpected gh call: {args}")),
+    )
+
+    def _sg_cr(extra=()):
+        return [
+            {
+                "id": 601,
+                "name": "surface-guard",
+                "status": "completed",
+                "conclusion": "success",
+                "app": {"slug": "github-actions"},
+                "check_suite": {"id": 501},
+            },
+            *extra,
+        ]
+
+    fetched_map = {
+        50: ("OK", [{"filename": "tortoise/sdk.py", "status": "modified"}]),
+        51: ("OK", [{"filename": "config/surface-manifest.yml", "status": "modified"}]),
+        52: ("OK", [{"filename": "tortoise/sdk.py", "status": "modified"}]),
+    }
+    monkeypatch.setattr(sp, "fetch_pr_changed_files", lambda repo, pr_num, **kw: fetched_map[pr_num])
+
+    def _rest_pr(number, head):
+        return dict(
+            _pr(number, head=head),
+            baseRefName="main",
+            mergeable="MERGEABLE",
+            body="",
+            files=[],
+        )
+
+    # Pass 1 (review_gated=True, att_clean=True): PR 50 dispatches call-rail with 1 per_pr_checks call;
+    # PR 51 (baseline) is still disarmed and human-parked.
+    head_50, head_51 = "2" * 40, "3" * 40
+    check_calls = []
+    monkeypatch.setenv("PR_REVIEW_GATED_REPOS", "daniel-ospina/tortoise")
+    monkeypatch.delenv("PR_REVIEW_FIRST_REPOS", raising=False)
+    monkeypatch.setattr(pr.CLASSIFIER, "attestation_clean", lambda n, h: True)
+    monkeypatch.setattr(
+        pr.CLASSIFIER,
+        "per_pr_checks",
+        lambda head: (check_calls.append(head), _sg_cr())[1],
+    )
+    dispatched = []
+    rc, joined, _payload = _drive_pass(
+        monkeypatch,
+        [_rest_pr(50, head_50), _rest_pr(51, head_51)],
+        pr.evaluate,
+        dispatch=lambda p, a, t, dry, *_r: dispatched.append((p["number"], a)) or (True, "spawned", False),
+        argv=("pr-doctor.py", "--repo", "daniel-ospina/tortoise"),
+    )
+    assert rc == pr.EXIT_CLEAN, joined
+    assert check_calls.count(head_50) == 1, check_calls
+    assert check_calls.count(head_51) == 1, check_calls
+    assert dispatched == [(50, "call-rail")], joined
+    assert "ASK-USER #50" not in joined, joined
+    assert "ASK-USER #51" in joined and "PARK_HUMAN_BASELINE" in joined, joined
+    assert disarm_calls == [("daniel-ospina/tortoise", 51)], disarm_calls
+    assert (park_dir / "parked-51").read_text().strip() == head_51
+    assert (park_dir / "parkorigin-51").read_text().strip() == f"{head_51} human"
+
+    # Pass 2 (non-review-gated, att_clean=False, required check genuinely in flight): stays 'running', not dispatched.
+    head_52 = "4" * 40
+    monkeypatch.delenv("PR_REVIEW_GATED_REPOS", raising=False)
+    monkeypatch.delenv("PR_REVIEW_FIRST_REPOS", raising=False)
+    monkeypatch.setattr(pr.CLASSIFIER, "attestation_clean", lambda n, h: False)
+    monkeypatch.setattr(
+        pr.CLASSIFIER,
+        "per_pr_checks",
+        lambda head: _sg_cr(
+            extra=(
+                {
+                    "id": 602,
+                    "name": "pricing-artifact",
+                    "status": "in_progress",
+                    "conclusion": None,
+                    "app": {"slug": "github-actions"},
+                    "check_suite": {"id": 501},
+                },
+            )
+        ),
+    )
+    dispatched.clear()
+    rc, joined, _payload = _drive_pass(
+        monkeypatch,
+        [_rest_pr(52, head_52)],
+        pr.evaluate,
+        dispatch=lambda p, a, t, dry, *_r: dispatched.append((p["number"], a)) or (True, "spawned", False),
+        argv=("pr-doctor.py", "--repo", "daniel-ospina/tortoise"),
+    )
+    assert rc == pr.EXIT_CLEAN, joined
+    assert dispatched == [], joined
+    assert "ASK-USER #52" not in joined, joined
+    assert not (park_dir / "parked-52").exists()
+
+    # Pass 3: _REAL_OPEN_PRS_REST maps base.ref -> baseRefName (asserted below) and feeds a clean REST-recovered pass.
+    import urllib.request
+    head_53 = "5" * 40
+    monkeypatch.setenv("PR_REVIEW_GATED_REPOS", "daniel-ospina/tortoise")
+    monkeypatch.setattr(pr, "REPO", "daniel-ospina/tortoise")
+    monkeypatch.setattr(pr, "_gh_token", lambda: "gho_FAKE_TOKEN_FOR_TESTS", raising=False)
+    monkeypatch.setattr(
+        pr,
+        "_sp_gh_text",
+        lambda args, timeout=60: (_ for _ in ()).throw(AssertionError(f"unexpected _sp_gh_text call: {args}")),
+    )
+    monkeypatch.setattr(
+        urllib.request,
+        "urlopen",
+        lambda req, timeout=None: _FakeHTTPResponse(
+            [
+                {
+                    "number": 53,
+                    "title": "t53",
+                    "draft": False,
+                    "mergeable": True,
+                    "mergeable_state": "clean",
+                    "head": {
+                        "sha": head_53,
+                        "ref": "fix/53",
+                        "repo": {"id": 101, "full_name": "daniel-ospina/tortoise"},
+                    },
+                    "base": {
+                        "ref": "main",
+                        "repo": {"id": 101, "full_name": "daniel-ospina/tortoise"},
+                    },
+                }
+            ]
+        ),
+    )
+    real_rest_prs = _REAL_OPEN_PRS_REST()
+    assert real_rest_prs and real_rest_prs[0]["baseRefName"] == "main"
+    fetched_map[53] = ("OK", [{"filename": "tortoise/sdk.py", "status": "modified"}])
+    monkeypatch.setattr(pr.CLASSIFIER, "attestation_clean", lambda n, h: True)
+    monkeypatch.setattr(pr.CLASSIFIER, "per_pr_checks", lambda head: _sg_cr())
+    dispatched.clear()
+    rc, joined, _payload = _drive_pass(
+        monkeypatch,
+        real_rest_prs,
+        pr.evaluate,
+        dispatch=lambda p, a, t, dry, *_r: dispatched.append((p["number"], a)) or (True, "spawned", False),
+        argv=("pr-doctor.py", "--repo", "daniel-ospina/tortoise"),
+    )
+    assert rc == pr.EXIT_CLEAN, joined
+    assert dispatched == [(53, "call-rail")], joined
+
+
+def test_surface_policy_recompute_tolerates_legacy_one_arg_classify_one(monkeypatch, tmp_path):
+    """PR 2 (#4828 R4 P2): stale 1-arg classify_one must not crash run_pass on SURFACE_BLIND recompute."""
+    sp = pr._load_surface_policy()
+    monkeypatch.delenv("SURFACE_POLICY_REPOS", raising=False)
+    monkeypatch.delenv("OBJECTIVE_SURFACE_BASELINE", raising=False)
+    monkeypatch.delenv("OBJECTIVE_SURFACE", raising=False)
+    monkeypatch.setenv("SURFACE_POLICY_CACHE_DIR", str(tmp_path / "sp-cache"))
+    monkeypatch.setattr(sp, "resolve_orch_dir", lambda: "")
+    monkeypatch.setattr(pr, "SURFACE_BLIND", True)
+    monkeypatch.setattr(sp, "ensure_auto_disabled", lambda repo, pr_num, gh_text_fn=None: None)
+    sg_cr = [
+        {
+            "id": 701,
+            "name": "surface-guard",
+            "status": "completed",
+            "conclusion": "success",
+            "app": {"slug": "github-actions"},
+            "check_suite": {"id": 601},
+        }
+    ]
+    monkeypatch.setattr(pr.CLASSIFIER, "classify_one", lambda p: ("running", None, sg_cr))
+    monkeypatch.setattr(
+        sp,
+        "fetch_pr_changed_files",
+        lambda repo, pr_num, **kw: ("OK", [{"filename": "tortoise/sdk.py", "status": "modified"}]),
+    )
+    rest_pr = dict(
+        _pr(60, head="6" * 40),
+        baseRefName="main",
+        mergeable="MERGEABLE",
+        body="",
+        files=[],
+    )
+    dispatched = []
+    rc, joined, _payload = _drive_pass(
+        monkeypatch,
+        [rest_pr],
+        pr.evaluate,
+        dispatch=lambda p, a, t, dry, *_r: dispatched.append((p["number"], a)) or (True, "spawned", False),
+        argv=("pr-doctor.py", "--repo", "daniel-ospina/tortoise"),
+    )
+    assert rc == pr.EXIT_CLEAN, joined
+    assert dispatched == [], joined
+
+    # Non-vacuity: an internal TypeError mentioning 'cr' (not unexpected keyword argument) is NOT swallowed.
+    def _bad_cr_classify(p, *, surface_blind=False, cr=None, surface_verdict=None):
+        if surface_verdict is not None:
+            raise TypeError("bad cr value")
+        return ("running", None, sg_cr)
+
+    rest_pr_2 = dict(
+        _pr(61, head="7" * 40),
+        baseRefName="main",
+        mergeable="MERGEABLE",
+        body="",
+        files=[],
+    )
+    monkeypatch.setattr(pr.CLASSIFIER, "classify_one", _bad_cr_classify)
+    with pytest.raises(TypeError, match="bad cr value"):
+        _drive_pass(
+            monkeypatch,
+            [rest_pr_2],
+            pr.evaluate,
+            dispatch=lambda p, a, t, dry, *_r: dispatched.append((p["number"], a)) or (True, "spawned", False),
+            argv=("pr-doctor.py", "--repo", "daniel-ospina/tortoise"),
+        )
+
+
+def test_surface_policy_config_error_marks_unreadable_without_crash(monkeypatch, tmp_path):
+    """PR 2 (#4828 R6): malformed OBJECTIVE_SURFACE_BASELINE yields EXIT_REFUSING, not uncaught ConfigError."""
+    sp = pr._load_surface_policy()
+    monkeypatch.delenv("SURFACE_POLICY_REPOS", raising=False)
+    monkeypatch.setenv("OBJECTIVE_SURFACE_BASELINE", "/abs")
+    monkeypatch.delenv("OBJECTIVE_SURFACE", raising=False)
+    monkeypatch.setenv("SURFACE_POLICY_CACHE_DIR", str(tmp_path / "sp-cache"))
+    monkeypatch.setattr(sp, "resolve_orch_dir", lambda: "")
+    sg_cr = [
+        {
+            "id": 710,
+            "name": "surface-guard",
+            "status": "completed",
+            "conclusion": "success",
+            "app": {"slug": "github-actions"},
+            "check_suite": {"id": 610},
+        }
+    ]
+    pr_item = dict(
+        _pr(62, head="8" * 40),
+        baseRefName="main",
+        mergeable="MERGEABLE",
+        body="",
+        files=[{"path": "README.md"}],
+    )
+    dispatched = []
+
+    # 1. Real pr.evaluate -> objective.classify_one catches ConfigError and returns None.
+    monkeypatch.setattr(pr.CLASSIFIER, "per_pr_checks", lambda head: sg_cr)
+    rc, joined, payload = _drive_pass(
+        monkeypatch,
+        [pr_item],
+        pr.evaluate,
+        dispatch=lambda p, a, t, dry, *_r: dispatched.append((p["number"], a)) or (True, "spawned", False),
+        argv=("pr-doctor.py", "--repo", "daniel-ospina/tortoise"),
+    )
+    assert rc == pr.EXIT_REFUSING, joined
+    assert dispatched == [], joined
+    assert payload.get("unreadable") == 1, payload
+    assert "surface-policy config error" in joined, joined
+
+    # 2. Stubbed classify returning call-rail -> run_pass active-block catches ConfigError directly.
+    monkeypatch.setattr(pr.CLASSIFIER, "classify_one", lambda p, **kw: ("call-rail", None, sg_cr))
+    rc2, joined2, payload2 = _drive_pass(
+        monkeypatch,
+        [dict(pr_item, number=63)],
+        pr.evaluate,
+        dispatch=lambda p, a, t, dry, *_r: dispatched.append((p["number"], a)) or (True, "spawned", False),
+        argv=("pr-doctor.py", "--repo", "daniel-ospina/tortoise"),
+    )
+    assert rc2 == pr.EXIT_REFUSING, joined2
+    assert dispatched == [], joined2
+    assert payload2.get("unreadable") == 1, payload2
+    assert "#63 surface-policy config error" in joined2, joined2
+
+
+def test_surface_policy_park_write_skip_emits_warn(monkeypatch, tmp_path):
+    """PR 2 (#4828 R10): skipping park_write on missing dir or invalid SHA logs WARN."""
+    sp = pr._load_surface_policy()
+    monkeypatch.delenv("SURFACE_POLICY_REPOS", raising=False)
+    monkeypatch.delenv("OBJECTIVE_SURFACE_BASELINE", raising=False)
+    monkeypatch.delenv("OBJECTIVE_SURFACE", raising=False)
+    monkeypatch.setenv("SURFACE_POLICY_CACHE_DIR", str(tmp_path / "sp-cache"))
+    monkeypatch.setattr(sp, "resolve_orch_dir", lambda: "")
+    monkeypatch.setattr(sp, "ensure_auto_disabled", lambda repo, pr_num, gh_text_fn=None: None)
+    monkeypatch.setattr(
+        sp,
+        "evaluate_surface_policy",
+        lambda *a, **kw: ("PARK_HUMAN_MANIFEST", "success", ("config/surface-manifest.yml",)),
+    )
+    sg_cr = [
+        {
+            "id": 720,
+            "name": "surface-guard",
+            "status": "completed",
+            "conclusion": "success",
+            "app": {"slug": "github-actions"},
+            "check_suite": {"id": 620},
+        }
+    ]
+    monkeypatch.setattr(pr.CLASSIFIER, "classify_one", lambda p, **kw: ("call-rail", None, sg_cr))
+
+    # 1. Missing writable park state dir.
+    monkeypatch.setattr(sp, "resolve_writable_park_state_dir", lambda: None)
+    pr_valid = dict(
+        _pr(64, head="9" * 40),
+        baseRefName="main",
+        mergeable="MERGEABLE",
+        body="",
+        files=[{"path": "config/surface-manifest.yml"}],
+    )
+    dispatched = []
+    rc1, joined1, _payload1 = _drive_pass(
+        monkeypatch,
+        [pr_valid],
+        pr.evaluate,
+        dispatch=lambda p, a, t, dry, *_r: dispatched.append((p["number"], a)) or (True, "spawned", False),
+        argv=("pr-doctor.py", "--repo", "daniel-ospina/tortoise"),
+    )
+    assert rc1 == pr.EXIT_CLEAN, joined1
+    assert dispatched == [], joined1
+    assert "WARN #64: surface-policy park_write skipped: no writable park state dir" in joined1, joined1
+
+    # 2. Invalid head SHA (not 40 chars).
+    monkeypatch.setattr(sp, "resolve_writable_park_state_dir", lambda: str(tmp_path / "park"))
+    pr_bad_sha = dict(
+        _pr(65, head="short-sha"),
+        baseRefName="main",
+        mergeable="MERGEABLE",
+        body="",
+        files=[{"path": "config/surface-manifest.yml"}],
+    )
+    rc2, joined2, _payload2 = _drive_pass(
+        monkeypatch,
+        [pr_bad_sha],
+        pr.evaluate,
+        dispatch=lambda p, a, t, dry, *_r: dispatched.append((p["number"], a)) or (True, "spawned", False),
+        argv=("pr-doctor.py", "--repo", "daniel-ospina/tortoise"),
+    )
+    assert rc2 == pr.EXIT_CLEAN, joined2
+    assert dispatched == [], joined2
+    assert "WARN #65: surface-policy park_write skipped: invalid head SHA" in joined2, joined2
+
+
+def test_surface_policy_graphql_rename_fetches_rest_and_malformed_escalates_ask_user(monkeypatch, tmp_path):
+    """PR 2 (#4828 R11): GraphQL rename/copy triggers REST fetch; unusable OK list escalates ASK-USER."""
+    sp = pr._load_surface_policy()
+    monkeypatch.delenv("SURFACE_POLICY_REPOS", raising=False)
+    monkeypatch.delenv("OBJECTIVE_SURFACE_BASELINE", raising=False)
+    monkeypatch.delenv("OBJECTIVE_SURFACE", raising=False)
+    monkeypatch.setenv("SURFACE_POLICY_CACHE_DIR", str(tmp_path / "sp-cache"))
+    monkeypatch.setattr(sp, "resolve_orch_dir", lambda: "")
+    monkeypatch.setattr(sp, "ensure_auto_disabled", lambda repo, pr_num, gh_text_fn=None: None)
+    park_calls = []
+    monkeypatch.setattr(sp, "resolve_writable_park_state_dir", lambda: str(tmp_path / "park"))
+    monkeypatch.setattr(
+        sp,
+        "park_write",
+        lambda park_dir, pr_num, head, reason, origin="human", preserve_human=True: park_calls.append(
+            (pr_num, head, reason, origin, preserve_human)
+        ),
+    )
+    sg_cr = [
+        {
+            "id": 730,
+            "name": "surface-guard",
+            "status": "completed",
+            "conclusion": "success",
+            "app": {"slug": "github-actions"},
+            "check_suite": {"id": 630},
+        }
+    ]
+    monkeypatch.setattr(pr.CLASSIFIER, "classify_one", lambda p, **kw: ("call-rail", None, sg_cr))
+
+    # 1. GraphQL RENAMED without previousFilename -> fetches REST; clean rename dispatches.
+    fetch_calls = []
+    rest_by_pr = {
+        66: ("OK", [{"filename": "docs/new.md", "status": "renamed", "previous_filename": "docs/old.md"}]),
+        67: ("OK", [{"filename": "docs/moved.md", "status": "renamed", "previous_filename": "config/surface-manifest.yml"}]),
+    }
+
+    def _fake_fetch(repo, pr_num, **kw):
+        fetch_calls.append(pr_num)
+        return rest_by_pr[pr_num]
+
+    monkeypatch.setattr(sp, "fetch_pr_changed_files", _fake_fetch)
+    pr_clean_rename = dict(
+        _pr(66, head="1" * 40),
+        baseRefName="main",
+        mergeable="MERGEABLE",
+        body="",
+        files=[{"path": "docs/new.md", "changeType": "RENAMED"}],
+    )
+    dispatched = []
+    rc1, joined1, payload1 = _drive_pass(
+        monkeypatch,
+        [pr_clean_rename],
+        pr.evaluate,
+        dispatch=lambda p, a, t, dry, *_r: dispatched.append((p["number"], a)) or (True, "spawned", False),
+        argv=("pr-doctor.py", "--repo", "daniel-ospina/tortoise"),
+    )
+    assert fetch_calls == [66], fetch_calls
+    assert rc1 == pr.EXIT_CLEAN, joined1
+    assert dispatched == [(66, "call-rail")], (dispatched, joined1)
+    assert "ASK-USER" not in joined1, joined1
+    assert payload1.get("running", 0) == 0, payload1
+
+    # 2. GraphQL RENAMED from baseline path -> fetches REST; triggers PARK_HUMAN_BASELINE.
+    pr_base_rename = dict(
+        _pr(67, head="2" * 40),
+        baseRefName="main",
+        mergeable="MERGEABLE",
+        body="",
+        files=[{"path": "docs/moved.md", "changeType": "RENAMED"}],
+    )
+    dispatched.clear()
+    park_calls.clear()
+    rc2, joined2, _payload2 = _drive_pass(
+        monkeypatch,
+        [pr_base_rename],
+        pr.evaluate,
+        dispatch=lambda p, a, t, dry, *_r: dispatched.append((p["number"], a)) or (True, "spawned", False),
+        argv=("pr-doctor.py", "--repo", "daniel-ospina/tortoise"),
+    )
+    assert fetch_calls == [66, 67], fetch_calls
+    assert rc2 == pr.EXIT_CLEAN, joined2
+    assert dispatched == [], joined2
+    assert "ASK-USER #67" in joined2 and "PARK_HUMAN_BASELINE" in joined2, joined2
+    assert len(park_calls) == 1 and park_calls[0][0] == 67, park_calls
+
+    # 3. Malformed path entry with _file_status == "OK" -> escalates to surface_unreadable ASK-USER (not running).
+    pr_bad_entry = dict(
+        _pr(68, head="3" * 40),
+        baseRefName="main",
+        mergeable="MERGEABLE",
+        body="",
+        files=[{"path": "../escape.py"}],
+    )
+    dispatched.clear()
+    park_calls.clear()
+    rc3, joined3, payload3 = _drive_pass(
+        monkeypatch,
+        [pr_bad_entry],
+        pr.evaluate,
+        dispatch=lambda p, a, t, dry, *_r: dispatched.append((p["number"], a)) or (True, "spawned", False),
+        argv=("pr-doctor.py", "--repo", "daniel-ospina/tortoise"),
+    )
+    assert fetch_calls == [66, 67], fetch_calls
+    assert dispatched == [], joined3
+    assert "ASK-USER #68" in joined3 and "HOLD_UNREADABLE_FILES" in joined3, joined3
+    assert "HELD for an unusable changed-file list" in joined3, joined3
+    assert payload3.get("running", 0) == 0, payload3
+    assert "unusable" in joined3 or "filelist=" in joined3, joined3
