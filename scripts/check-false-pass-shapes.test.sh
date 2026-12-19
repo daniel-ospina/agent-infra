@@ -3386,6 +3386,65 @@ out="$(run_check "$D")"; rc=$?
   && grep -qE '0 partial scan\(s\)' <<<"$out"
 ck $? "J29b |# inside [[ ... ]] regex is not treated as a comment so trailing backtick is still flagged"
 
+# J30a: escaped `\$'` (and odd-backslash `\\\$'`) inside heredoc-body `$(...)` is POSIX single-quoted, not ANSI-C `$'...'`.
+D="$(fixture j30a)"
+cat > "$D/scripts/j30a.sh" <<'EOS'
+#!/bin/bash
+cat <<EOF
+$(echo \$'a\' `echo LIVE_SQ`)
+$(echo \\\$'a\' `echo LIVE_SQ3`)
+EOF
+EOS
+bash -n "$D/scripts/j30a.sh" || fail "J30a fixture is not bash -n clean"
+j30a_run="$(bash "$D/scripts/j30a.sh" 2>&1)"
+grep -q 'LIVE_SQ' <<<"$j30a_run" && grep -q 'LIVE_SQ3' <<<"$j30a_run" \
+  || fail "J30a empirical assumption failed: bash did not run live backticks after escaped \\\$'"
+out="$(run_check "$D")"; rc=$?
+[ "$rc" -eq 1 ] \
+  && grep -q 'scripts/j30a.sh:3: unquoted-heredoc-backtick' <<<"$out" \
+  && grep -q 'scripts/j30a.sh:4: unquoted-heredoc-backtick' <<<"$out" \
+  && grep -qE '0 partial scan\(s\)' <<<"$out"
+ck $? "J30a escaped \\\$' and \\\\\\\$' inside heredoc-body \$(...) are POSIX quotes so trailing backticks are flagged"
+
+# J30b: space-preceded `#` inside `[[ ... ]]` or after plain `echo [[` starts a comment.
+D="$(fixture j30b)"
+cat > "$D/scripts/j30b.sh" <<'EOS'
+#!/bin/bash
+cat <<EOF
+$( [[ -n x # `id`
+]] )
+$( echo [[ # `id`
+)
+EOF
+echo [[ # comment <<EOF \
+echo ok
+EOS
+bash -n "$D/scripts/j30b.sh" || fail "J30b fixture is not bash -n clean"
+out="$(run_check "$D")"; rc=$?
+[ "$rc" -eq 0 ] \
+  && grep -qE '0 finding\(s\)' <<<"$out" \
+  && grep -qE '0 partial scan\(s\)' <<<"$out" \
+  && grep -q '^PASS:' <<<"$out"
+ck $? "J30b space-preceded # inside [[ ... ]] or after plain echo [[ suppresses commented backticks and line continuation"
+
+# J30c: even-backslash `\\$'` (Bash 4+) is ANSI-C `$'...'` so `\'` stays escaped and backticks inside stay literal.
+D="$(fixture j30c)"
+cat > "$D/scripts/j30c.sh" <<'EOS'
+#!/bin/bash
+cat <<EOF
+$(echo \\$'a\' `id`')
+EOF
+EOS
+if [ "${BASH_VERSINFO[0]:-0}" -ge 4 ]; then
+  bash -n "$D/scripts/j30c.sh" || fail "J30c fixture is not bash -n clean"
+fi
+out="$(run_check "$D")"; rc=$?
+[ "$rc" -eq 0 ] \
+  && grep -qE '0 finding\(s\)' <<<"$out" \
+  && grep -qE '0 partial scan\(s\)' <<<"$out" \
+  && grep -q '^PASS:' <<<"$out"
+ck $? "J30c even-backslash \\\\\\$' inside heredoc-body \$(...) stays ANSI-C so escaped quotes keep backticks literal"
+
 # ── F. the real tree ────────────────────────────────────────────────────────hdr "F. the repo's own scan set is clean under the shipped baseline (this is what CI enforces)"
 
 out="$(bash "$CHECK" 2>&1)"; rc=$?

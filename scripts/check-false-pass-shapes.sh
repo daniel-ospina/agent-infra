@@ -481,6 +481,14 @@ function heredoc_at(line, p,   i, n, ch, name, end_w, had_ws, after, nc, ov, od,
   if (!had_ws && after != "" && after != ">" && after != "<" && after != "|" && after != ";" && after != ")" && after != "&") return ""
   return name
 }
+function is_ansic_quote(s, pos,   k, bs) {
+  # True iff the single quote at `pos` is preceded by an UNESCAPED `$` (even count of
+  # immediately preceding backslashes): backslash-dollar-sq is POSIX, double-backslash-dollar-sq is ANSI-C.
+  if (pos < 2 || substr(s, pos - 1, 1) != "$") return 0
+  k = pos - 2; bs = 0
+  while (k >= 1 && substr(s, k, 1) == "\\") { bs++; k-- }
+  return (bs % 2 == 0)
+}
 function has_unescaped_backtick(s,   i, n, ch, found) {
   # Stack-based scanner for unquoted heredoc bodies (#4838): at body top level (HB_N == 0),
   # single/double quotes and `${...}` do NOT suppress backtick execution in bash (only `\` and
@@ -534,12 +542,13 @@ function has_unescaped_backtick(s,   i, n, ch, found) {
     if (ch == "\\") { i += 2; continue }
     if (HB_BR[HB_N]) {
       if (ch == "]" && substr(s, i + 1, 1) == "]") { HB_BR[HB_N] = 0; i += 2; continue }
+      if (ch == "#" && (i == 1 || substr(s, i - 1, 1) ~ /[ \t]/)) break
     } else {
       if (ch == "[" && substr(s, i + 1, 1) == "[" && (i == 1 || substr(s, i - 1, 1) ~ /[ \t;|&()]/)) { HB_BR[HB_N] = 1; i += 2; continue }
       if (ch == "#" && (i == 1 || substr(s, i - 1, 1) ~ /[ \t;|&()<>]/)) break
     }
     if (ch == "\"") { HB_DQ[HB_N] = 1; i++; continue }
-    if (ch == sq) { HB_SQ[HB_N] = ((i > 1 && substr(s, i - 1, 1) == "$") ? 2 : 1); i++; continue }
+    if (ch == sq) { HB_SQ[HB_N] = (is_ansic_quote(s, i) ? 2 : 1); i++; continue }
     if (ch == bt) { found = 1; i++; continue }
     if (ch == "$" && substr(s, i + 1, 1) == "(") {
       HB_N++
@@ -576,9 +585,10 @@ function is_line_cont(s,   i, n, ch, dq, sqm, in_br) {
     }
     if (ch == "\\") { i++; continue }
     if (ch == "\"") { dq = 1; continue }
-    if (ch == sq) { sqm = ((i > 1 && substr(s, i - 1, 1) == "$") ? 2 : 1); continue }
+    if (ch == sq) { sqm = (is_ansic_quote(s, i) ? 2 : 1); continue }
     if (in_br) {
       if (ch == "]" && substr(s, i + 1, 1) == "]") { in_br = 0; i++; continue }
+      if (ch == "#" && (i == 1 || substr(s, i - 1, 1) ~ /[ \t]/)) return 0
       continue
     }
     if (ch == "[" && substr(s, i + 1, 1) == "[" && (i == 1 || substr(s, i - 1, 1) ~ /[ \t;|&()]/)) { in_br = 1; i++; continue }
@@ -647,7 +657,7 @@ function inside_quotes(line, pos,   i, c, n, dq, sqm) {
     if (sqm == 2) { if (c == "\\") { i++; continue } if (c == sq) sqm = 0; continue }
     if (c == "\\") { i++; continue }
     if (c == "\"" && sqm == 0) { dq = !dq; continue }
-    if (c == sq && dq == 0) { sqm = ((i > 1 && substr(line, i - 1, 1) == "$") ? 2 : 1) }
+    if (c == sq && dq == 0) { sqm = (is_ansic_quote(line, i) ? 2 : 1) }
   }
   return (dq || sqm != 0)
 }
@@ -778,7 +788,7 @@ function skip_param(line, i,   n, j, c, d, qm) {
     if (qm == 3) { if (c == "\\") { j += 2; continue } if (c == "\"") qm = 0; j++; continue }
     if (c == "\\") { j += 2; continue }
     if (c == "\"") { qm = 3; j++; continue }
-    if (c == sq) { qm = ((j > 1 && substr(line, j - 1, 1) == "$") ? 2 : 1); j++; continue }
+    if (c == sq) { qm = (is_ansic_quote(line, j) ? 2 : 1); j++; continue }
     if (c == "$" && substr(line, j + 1, 1) == "{") { d++; j += 2; continue }
     if (c == "{") { d++; j++; continue }
     if (c == "}") { d--; if (d == 0) return j + 1 }
@@ -809,7 +819,7 @@ function skip_paren_span(line, start, limit,   p, pd, qm, ch) {
     }
     if (ch == "\\") { p += 2; continue }
     if (ch == "\"") { qm = 3; p++; continue }
-    if (ch == sq) { qm = ((p > 1 && substr(line, p - 1, 1) == "$") ? 2 : 1); p++; continue }
+    if (ch == sq) { qm = (is_ansic_quote(line, p) ? 2 : 1); p++; continue }
     if (ch == "(") { pd++; p++; continue }
     if (ch == ")") { pd--; p++; continue }
     p++
@@ -834,7 +844,7 @@ function scan_shell_word(line, start, limit,   p, qm, bd, brd, ch, id_only, j) {
     }
     if (ch == "\\") { id_only = 0; p += 2; continue }
     if (ch == "\"") { id_only = 0; qm = 3; p++; continue }
-    if (ch == sq) { id_only = 0; qm = ((p > 1 && substr(line, p - 1, 1) == "$") ? 2 : 1); p++; continue }
+    if (ch == sq) { id_only = 0; qm = (is_ansic_quote(line, p) ? 2 : 1); p++; continue }
     if (ch == "$" && substr(line, p + 1, 1) == "(") { id_only = 0; p = skip_paren_span(line, p + 1, limit); continue }
     if (ch == "$" && substr(line, p + 1, 1) == "{") {
       id_only = 0; p += 2; brd = 1
@@ -863,7 +873,7 @@ function scan_shell_word(line, start, limit,   p, qm, bd, brd, ch, id_only, j) {
         }
         if (ch == "\\") { j += 2; continue }
         if (ch == "\"") { qm = 3; j++; continue }
-        if (ch == sq) { qm = ((j > 1 && substr(line, j - 1, 1) == "$") ? 2 : 1); j++; continue }
+        if (ch == sq) { qm = (is_ansic_quote(line, j) ? 2 : 1); j++; continue }
         if (ch == "$" && substr(line, j + 1, 1) == "(") { j = skip_paren_span(line, j + 1, limit); continue }
         if (ch == bt) { j++; while (j < limit) { if (substr(line, j, 1) == "\\") { j += 2; continue } if (substr(line, j, 1) == bt) break; j++ }; j++; continue }
         if (ch == "[") bd++
@@ -905,7 +915,7 @@ function is_assign_word(tok,   n, j, bd, qm, ch) {
     }
     if (ch == "\\") { j += 2; continue }
     if (ch == "\"") { qm = 3; j++; continue }
-    if (ch == sq) { qm = ((j > 1 && substr(tok, j - 1, 1) == "$") ? 2 : 1); j++; continue }
+    if (ch == sq) { qm = (is_ansic_quote(tok, j) ? 2 : 1); j++; continue }
     if (ch == "$" && substr(tok, j + 1, 1) == "(") { j = skip_paren_span(tok, j + 1, n + 1); continue }
     if (ch == bt) { j++; while (j <= n) { if (substr(tok, j, 1) == "\\") { j += 2; continue } if (substr(tok, j, 1) == bt) break; j++ }; j++; continue }
     if (ch == "[") bd++
@@ -1020,7 +1030,7 @@ function skip_arr_sub(line, i, in_arr_lit, start_pos,   n, k, id_start, j, bd, q
     }
     if (ch == "\\") { j += 2; continue }
     if (ch == "\"") { qm = 3; j++; continue }
-    if (ch == sq) { qm = ((j > 1 && substr(line, j - 1, 1) == "$") ? 2 : 1); j++; continue }
+    if (ch == sq) { qm = (is_ansic_quote(line, j) ? 2 : 1); j++; continue }
     if (ch == ";") return -1
     if (ch == "$" && substr(line, j + 1, 1) == "(") {
       if (substr(line, j + 2, 1) != "(") has_sub = 1
@@ -1111,7 +1121,7 @@ function brace_delta(line,   i, j, n, c, d, qk, has_sh, has_sub) {
     if (QS[QN] == 1) { if (c == sq) QS[QN] = 0; i++; continue }
     if (c == "\\") { i += 2; continue }
     if (c == "\"" && QS[QN] == 0) { QD[QN] = !QD[QN]; if (QD[QN] && QL[QN] == 0) QL[QN] = FNR; i++; continue }
-    if (c == sq && QD[QN] == 0) { QS[QN] = ((i > 1 && substr(line, i - 1, 1) == "$") ? 2 : 1); QL[QN] = FNR; i++; continue }
+    if (c == sq && QD[QN] == 0) { QS[QN] = (is_ansic_quote(line, i) ? 2 : 1); QL[QN] = FNR; i++; continue }
     # a TRAILING comment: `#` at a word boundary starts prose, and prose is not braces. A `#` inside
     # a `$( … )` that itself sits inside a double-quoted string IS a comment, which is why this tests
     # the quote state of the CURRENT context and not the outermost one.
@@ -1120,7 +1130,7 @@ function brace_delta(line,   i, j, n, c, d, qk, has_sh, has_sub) {
     # walked `${…}`, a fresh context has QPD[QN] == 0 and bash DOES treat `#` as a comment;
     # suppressing it there read the prose as code and a body apostrophe opened a quote carry the
     # shell never opened (loud false red on a correct file).
-    if (QD[QN] == 0 && QPD[QN] == 0 && QA[QN] == 0 && QR[QN] == 0 && c == "#" && (i == 1 || (has_sh ? substr(line, i - 1, 1) ~ /[ \t;|&()<>]/ : substr(line, i - 1, 1) ~ /[ \t;]/))) break
+    if (QD[QN] == 0 && QPD[QN] == 0 && QA[QN] == 0 && c == "#" && (i == 1 || (has_sh && QR[QN] == 0 ? substr(line, i - 1, 1) ~ /[ \t;|&()<>]/ : substr(line, i - 1, 1) ~ /[ \t;]/))) break
     # ⛔ `$((` IS AN ARITHMETIC EXPANSION, NOT A COMMAND SUBSTITUTION, AND IT IS MARKED AS SUCH
     # (#2121 review round 3, P1). Both push a fresh quoting context, but a `<<` inside arithmetic is a
     # BIT-SHIFT and inside a command substitution it is a REAL heredoc — so the opener test needs to
@@ -1276,7 +1286,7 @@ function split_stmts(line,   i, n, ch, prev, dq, sqm, par, start, cnt) {
     if (ch == "\\") { i += 2; continue }
     if (ch == "#" && (i == 1 || prev ~ /[ \t;]/)) { n = i - 1; break }
     if (ch == "\"") { dq = 1; i++; continue }
-    if (ch == sq) { sqm = ((i > 1 && substr(line, i - 1, 1) == "$") ? 2 : 1); i++; continue }
+    if (ch == sq) { sqm = (is_ansic_quote(line, i) ? 2 : 1); i++; continue }
     if (ch == "(") { par++; i++; continue }
     if (ch == ")") { if (par > 0) par--; i++; continue }
     if (par == 0 && (ch == ";" || (ch == "&" && substr(line, i + 1, 1) == "&") || (ch == "|" && substr(line, i + 1, 1) == "|"))) {
@@ -1307,7 +1317,7 @@ function strip_comment(line,   i, n, c, dq, sqm) {
     if (sqm == 2) { if (c == "\\") { i++; continue } if (c == sq) sqm = 0; continue }
     if (c == "\\") { i++; continue }
     if (c == "\"" && sqm == 0) { dq = !dq; continue }
-    if (c == sq && dq == 0) { sqm = ((i > 1 && substr(line, i - 1, 1) == "$") ? 2 : 1); continue }
+    if (c == sq && dq == 0) { sqm = (is_ansic_quote(line, i) ? 2 : 1); continue }
     if (dq == 0 && c == "#" && (i == 1 || substr(line, i - 1, 1) ~ /[ \t;]/)) return substr(line, 1, i - 1)
   }
   return line
