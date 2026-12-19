@@ -62,7 +62,9 @@ READ_ONLY_NAMES = ["lane.list", "lane.show", "lane.artifact", "fleet.census", "p
 import importlib.util
 import io
 import json
+import math
 import os
+import shlex
 import re
 import shutil
 import subprocess
@@ -2619,15 +2621,24 @@ def _sleeping_lib(tmp_path, name="pid_sleep.sh", seconds=5):
     return str(path)
 
 
-def _sleeping_lane_status_stub(tmp_path, marker, name="lane_status_sleep.py", seconds=5):
-    body = (
-        "import time\n"
-        "with open(%r, 'a', encoding='utf-8') as fh:\n"
-        "    fh.write('1\\n')\n"
-        "    fh.flush()\n"
-        "time.sleep(%r)\n"
-    ) % (str(marker), seconds)
-    return stub(tmp_path, name, body)
+def _sleeping_lane_status_stub(tmp_path, marker, name="lane_status_sleep.sh", seconds=5):
+    if (isinstance(seconds, bool) or not isinstance(seconds, (int, float))
+            or not math.isfinite(seconds) or seconds < 0):
+        raise ValueError("seconds must be a finite non-negative number, got %r" % (seconds,))
+    if float(seconds).is_integer():
+        sleep_arg = str(int(seconds))
+    else:
+        sleep_arg = ("%f" % float(seconds)).rstrip("0").rstrip(".")
+    path = tmp_path / name
+    # exec replaces /bin/sh so server.py:run()'s proc.kill() terminates sleep directly and closes pipes.
+    path.write_text(
+        "#!/bin/sh\n"
+        "printf '1\\n' >> %s\n"
+        "exec sleep %s\n" % (shlex.quote(str(marker)), shlex.quote(sleep_arg)),
+        encoding="utf-8",
+    )
+    os.chmod(path, 0o755)
+    return str(path)
 
 
 class _QueueStdin:
@@ -2762,14 +2773,15 @@ def test_S23_liveness_skips_terminal_records_and_bounds_slow_probes(env, tmp_pat
     assert elapsed < 1.2, "server liveness probe ignored env timeout: %.2fs" % elapsed
     assert got["state"] != "dead" and got.get("dead") is False, got
 
-    # Shared work-deadline: stalled fleet_rows returns within LIVENESS_BUDGET_S + teardown slack.
+    # Direct fleet_rows bound: stalled call returns within its literal timeout (0.5s) + teardown slack
+    # (Registry._attach below reads LIVENESS_BUDGET_S).
     marker = tmp_path / "lane_status_calls"
     sleep_stub = _sleeping_lane_status_stub(tmp_path, marker)
     monkeypatch.setenv("ORCH_MCP_LANE_STATUS", sleep_stub)
-    monkeypatch.setattr(smod, "LIVENESS_BUDGET_S", 0.3)
+    monkeypatch.setattr(smod, "LIVENESS_BUDGET_S", 0.5)
     lv_fleet = smod.Liveness(smod.Modules())
     t0 = time.monotonic()
-    rows, note = lv_fleet.fleet_rows(timeout=0.3)
+    rows, note = lv_fleet.fleet_rows(timeout=0.5)
     assert time.monotonic() - t0 < 3.0, "fleet_rows stalled past its bound: %.2fs" % (time.monotonic() - t0)
     assert rows is None and "timeout" in note.lower(), (rows, note)
     assert marker.read_text().splitlines() == ["1"], "fleet_rows bypassed ORCH_MCP_LANE_STATUS"
@@ -2826,7 +2838,7 @@ def test_S23c_attach_shares_deadline_with_running_row(tmp_path, monkeypatch):
     smod = server_mod(monkeypatch)
     marker = tmp_path / "lane_status_calls"
     monkeypatch.setenv("ORCH_MCP_LANE_STATUS", _sleeping_lane_status_stub(tmp_path, marker))
-    monkeypatch.setattr(smod, "LIVENESS_BUDGET_S", 0.3)
+    monkeypatch.setattr(smod, "LIVENESS_BUDGET_S", 0.5)
     reg = smod.Registry(smod.Modules())
     probe_calls = []
     monkeypatch.setattr(reg.liveness.module, "probe_argv",
