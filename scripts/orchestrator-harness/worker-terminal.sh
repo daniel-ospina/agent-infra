@@ -2830,6 +2830,35 @@ EOF
 # mutation and exits 0 on a full volume); so the count is the number the daemon was ASKED to remove and
 # the line states what the RE-READ still finds, including `could NOT confirm` when the census cannot be
 # read at all.
+# _wt_classify_remote_close_err <rc> <raw_err>
+# Classify a non-zero `cmux vm terminal close` exit using :1148 timeout codes first, then
+# empirically observed `cmux 0.65.2` error text (Bash 3.2-safe; no `${var,,}`, no `case` in `$(...)`).
+_wt_classify_remote_close_err() {
+  local _rc="${1:-}"
+  local _lc=""
+  case "$_rc" in
+    142|124)
+      printf '%s\n' timeout  # portability-ok: literal classification label, not the timeout binary
+      return 0
+      ;;
+  esac
+  _lc="$(printf '%s' "${2:-}" | LC_ALL=C tr '[:upper:]' '[:lower:]')"
+  case "$_lc" in
+    *"unsupported"*)
+      printf '%s\n' unsupported
+      ;;
+    *"destination not found"*|*"machine not found"*|*"vm not found"*|*"not connected"*|*"host unreachable"*|*"unreachable"*|*"could not reach"*|*"connection refused"*|*"is unavailable"*|*"offline"*|*"disconnected"*|*"link error"*|*"link down"*|*"link closed"*|*"link failed"*|*"link_error"*|*"unavailable_link"*|*"vm link"*|*"cloud link"*)
+      printf '%s\n' vm-unreachable
+      ;;
+    *"terminal not found"*|*"unknown surface"*|*"unknown terminal"*|*"no such terminal"*|*"missing or invalid terminal_id"*)
+      printf '%s\n' unknown-terminal
+      ;;
+    *)
+      printf '%s\n' close-failed
+      ;;
+  esac
+}
+
 # _wt_surface_close_id <id> [machine] [force_close=0]
 # Close a `grammar=surface` durable terminal on `machine` (default `local`). Host `cmux 0.65.2`
 # local close requires `--workspace` or `--window` alongside `--surface <id> --force`; remote uses
@@ -2838,6 +2867,7 @@ EOF
 _wt_surface_close_id() {
   local id="" mach="" force_close="0" _ambig_mach="0" _ls_json="" _ls_rc=0 _wout="" _wrc=0 _st=""
   local _k="" _v="" _ws_list="" _win_list="" _surf_list="" _wid="" _winid="" _sid="" _closed_via_ws=0 _pass=1
+  local _rc_out="" _rc_err=0 _rc_cls="" _rc_detail=""
   id="${1:-}"
   force_close="${3:-0}"
   _wt_safe_tok "$id" || return 0
@@ -2894,8 +2924,23 @@ EOF
     done
   fi
   if [ "$mach" != "local" ]; then
-    _wt_run_cmux "${WT_TREE_TIMEOUT:-15}" vm terminal close "$mach" "$id" >/dev/null 2>&1 || true
-    return 0
+    _rc_err=0
+    _rc_out="$(_wt_run_cmux "${WT_TREE_TIMEOUT:-15}" vm terminal close "$mach" "$id" 2>&1)" || _rc_err=$?
+    if [ "$_rc_err" -eq 0 ]; then
+      return 0
+    fi
+    _rc_cls="$(_wt_classify_remote_close_err "$_rc_err" "$_rc_out")"
+    _rc_detail="$(printf '%s' "$_rc_out" | LC_ALL=C tr '[:cntrl:]' ' ' | LC_ALL=C tr -s ' ')"
+    _rc_detail="${_rc_detail# }"
+    _rc_detail="${_rc_detail% }"
+    if [ -z "$_rc_detail" ]; then
+      _rc_detail="(no output)"
+    elif [ "${#_rc_detail}" -gt 220 ]; then
+      _rc_detail="${_rc_detail:0:217}..."
+    fi
+    # Omit leading "REFUSED " so wt_warn does not append a spurious spawn-refused.tsv row.
+    wt_warn "CLOSE-FAILED surface '$id' on '$mach' [$_rc_cls, rc=$_rc_err]: $_rc_detail"
+    return 1
   fi
   if [ -n "$_ws_list" ]; then
     while IFS= read -r _wid; do
