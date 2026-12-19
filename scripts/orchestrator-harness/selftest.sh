@@ -3164,7 +3164,7 @@ exit 99
 CANARY
   chmod +x "$R2/canary_bin/wt_close"
   (
-    CANARY_HIT="$R2/canary.hit"
+    export CANARY_HIT="$R2/canary.hit"
     PATH="$R2/canary_bin:$PATH"
     {
       printf '#!/usr/bin/env bash\n'

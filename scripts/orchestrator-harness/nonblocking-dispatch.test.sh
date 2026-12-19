@@ -254,7 +254,7 @@ exit 99
 CANARY
 chmod +x "$R/canary_bin/none"
 (
-  CANARY_HIT="$R/canary.hit"
+  export CANARY_HIT="$R/canary.hit"
   PATH="$R/canary_bin:$PATH"
   {
     printf '#!/usr/bin/env bash\n'

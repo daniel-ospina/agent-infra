@@ -53,7 +53,7 @@ CANARY
   chmod +x "$TMP/canary_bin/$_cn"
 done
 (
-  CANARY_HIT="$TMP/canary.hit"
+  export CANARY_HIT="$TMP/canary.hit"
   PATH="$TMP/canary_bin:$PATH"
   {
     printf '#!/usr/bin/env bash\n'

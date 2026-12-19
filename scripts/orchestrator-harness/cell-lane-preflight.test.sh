@@ -861,7 +861,7 @@ exit 99
 CANARY
 chmod +x "$T_stub/canary_bin/pi"
 printf 'if then\n' >"$T_stub/bad.stdin"
-( CANARY_HIT="$T_stub/canary.hit"; PATH="$T_stub/canary_bin:$PATH"; make_stub "$T_stub" "answer" ) <"$T_stub/bad.stdin" 2>"$T_stub/gen.err"
+( export CANARY_HIT="$T_stub/canary.hit"; PATH="$T_stub/canary_bin:$PATH"; make_stub "$T_stub" "answer" ) <"$T_stub/bad.stdin" 2>"$T_stub/gen.err"
 [ ! -s "$T_stub/gen.err" ] && ok "A38 make_stub emitted zero stderr under poisoned PATH" || bad "A38 make_stub emitted stderr: $(cat "$T_stub/gen.err")"
 [ ! -e "$T_stub/canary.hit" ] && ok "A38 make_stub never executed PATH pi canary" || bad "A38 make_stub executed PATH pi canary"
 bash -n "$T_stub/bin/pi" 2>/dev/null && ok "A38 generated pi stub passes bash -n" || bad "A38 generated pi stub failed bash -n"
