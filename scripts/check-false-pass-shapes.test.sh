@@ -3267,6 +3267,11 @@ a=(1 2) b[1<<2]=w
 x="$(a[1<<2]=v)"
 x="$(A="x y" a[1<<2]=v)"
 >/dev/null a[1<<2]=v
+a[$(echo 1)<<2]=v
+a[`echo 1`<<2]=v
+a[$(echo 1)<<2]=v b[$(echo 1)<<2]=w
+a[$(echo 1)+b[$(echo 0)]<<2]=v
+x="$(a[$(echo 1)<<2]=v)"
 EOS
 bash -n "$D/scripts/j28a.sh" || fail "J28a fixture is not bash -n clean"
 out="$(run_check "$D")"; rc=$?
@@ -3297,6 +3302,10 @@ EOF4
 echo a[1<<2]=v
 `id`
 2]=v
+a[$(cat <<EOF5
+`id`
+EOF5
+)<<2]=v
 EOS
 bash -n "$D/scripts/j28b.sh" || fail "J28b fixture is not bash -n clean"
 out="$(run_check "$D")"; rc=$?
@@ -3306,6 +3315,7 @@ out="$(run_check "$D")"; rc=$?
   && grep -q 'scripts/j28b.sh:10: unquoted-heredoc-backtick' <<<"$out" \
   && grep -q 'scripts/j28b.sh:14: unquoted-heredoc-backtick' <<<"$out" \
   && grep -q 'scripts/j28b.sh:17: unquoted-heredoc-backtick' <<<"$out" \
+  && grep -q 'scripts/j28b.sh:20: unquoted-heredoc-backtick' <<<"$out" \
   && grep -qE '0 partial scan\(s\)' <<<"$out"
 ck $? "J28b real heredocs after \$[...], inside \$[...\$(...)], on array RHS, and after non-assignment echo a[ are still flagged"
 
@@ -3314,6 +3324,7 @@ D="$(fixture j28c)"
 cat > "$D/scripts/j28c.sh" <<'EOS'
 #!/bin/bash
 a=([1<<2]=hello)
+a=([$(echo 1)<<2]=v)
 declare -a a=([1<<2]=v)
 f() { local a=([1<<2]=v); }
 a=(
@@ -3330,6 +3341,50 @@ out="$(run_check "$D")"; rc=$?
   && grep -qE '0 partial scan\(s\)' <<<"$out" \
   && grep -q '^PASS:' <<<"$out"
 ck $? "J28c keyed compound array literals and nested \$(...) in \${...} inside \$(...) pass cleanly"
+
+# J29a: comment-start metacharacters (|, &, &&, ||, )) suppress backticks inside $(...) comments and stop line continuation.
+D="$(fixture j29a)"
+cat > "$D/scripts/j29a.sh" <<'EOS'
+#!/bin/bash
+cat <<EOF
+$(echo ok |# `id`
+cat)
+$(echo ok &# `id`
+wait)
+$(true &&# `id`
+echo ok)
+$(false ||# `id`
+echo ok)
+$( (echo ok)# `id`
+)
+EOF
+echo ok |# comment <<EOF \
+cat
+echo ok &# comment <<EOF \
+wait
+EOS
+bash -n "$D/scripts/j29a.sh" || fail "J29a fixture is not bash -n clean"
+out="$(run_check "$D")"; rc=$?
+[ "$rc" -eq 0 ] \
+  && grep -qE '0 finding\(s\)' <<<"$out" \
+  && grep -qE '0 partial scan\(s\)' <<<"$out" \
+  && grep -q '^PASS:' <<<"$out"
+ck $? "J29a comment-start metacharacters (| & && || )) suppress backticks in \$(...) comments and block line continuation"
+
+# J29b: `|#` inside `[[ ... ]]` regex is NOT a comment, so following backticks stay live.
+D="$(fixture j29b)"
+cat > "$D/scripts/j29b.sh" <<'EOS'
+#!/bin/bash
+cat <<EOF
+$([[ "#b" =~ (a|#b) ]] && echo `id`)
+EOF
+EOS
+bash -n "$D/scripts/j29b.sh" || fail "J29b fixture is not bash -n clean"
+out="$(run_check "$D")"; rc=$?
+[ "$rc" -eq 1 ] \
+  && grep -q 'scripts/j29b.sh:3: unquoted-heredoc-backtick' <<<"$out" \
+  && grep -qE '0 partial scan\(s\)' <<<"$out"
+ck $? "J29b |# inside [[ ... ]] regex is not treated as a comment so trailing backtick is still flagged"
 
 # ── F. the real tree ────────────────────────────────────────────────────────hdr "F. the repo's own scan set is clean under the shipped baseline (this is what CI enforces)"
 

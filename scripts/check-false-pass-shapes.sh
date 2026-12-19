@@ -268,11 +268,11 @@ BASELINE=""          # resolved AFTER --root is known (the default lives beside 
 UPDATE_BASELINE=0
 
 # ── the scan set (ONE declaration; --list-targets prints exactly this) ──────────
-# `scripts/*.sh` is the repo's top-level gates and helpers; `scripts/orchestrator-harness/*.sh`
-# is the lane/rail machinery that prints most of the fleet's verdicts, plus its extensionless and
-# subdir scripts (`harness-{up,down,status}`, `gh-{rest,limit}/gh`, `retired/*.sh`). Listed
-# explicitly (no quoted brace expressions) so `"$ROOT"/$p` expands every entry. Test suites are
-# INCLUDED on purpose — a false PASS inside a suite is how a broken gate ships green.
+# `scripts/*.sh` (plus extensionless `scripts/harness-{up,down,status}`) are the repo's
+# top-level gates and helpers; `scripts/orchestrator-harness/*.sh` (plus `gh-{rest,limit}/gh`
+# and `retired/*.sh`) is the lane/rail machinery that prints most of the fleet's verdicts.
+# Listed explicitly (no quoted brace expressions) so `"$ROOT"/$p` expands every entry. Test
+# suites are INCLUDED on purpose — a false PASS inside a suite is how a broken gate ships green.
 SCAN_GLOBS=("scripts/*.sh" "scripts/orchestrator-harness/*.sh" "scripts/harness-up" "scripts/harness-down" "scripts/harness-status" "scripts/orchestrator-harness/gh-rest/gh" "scripts/orchestrator-harness/gh-limit/gh" "scripts/orchestrator-harness/retired/*.sh")
 RULES=("discarded-status" "empty-as-pass" "pre-existing-as-evidence" "unquoted-heredoc-backtick" "marker-without-justification" "unterminated-heredoc" "unterminated-quote")
 # ⛔ THE SPLIT LIVES BESIDE THE LIST, not in a second copy of it (#2121 review round 5, P2). These
@@ -496,7 +496,7 @@ function has_unescaped_backtick(s,   i, n, ch, found) {
       if (ch == "$" && substr(s, i + 1, 1) == "(") {
         HB_N++
         HB_AR[HB_N] = (substr(s, i + 2, 1) == "(" ? 1 : 0)
-        HB_DQ[HB_N] = 0; HB_SQ[HB_N] = 0; HB_PAR[HB_N] = 0
+        HB_DQ[HB_N] = 0; HB_SQ[HB_N] = 0; HB_PAR[HB_N] = 0; HB_BR[HB_N] = 0
         i += (HB_AR[HB_N] ? 3 : 2); continue
       }
       i++; continue
@@ -507,7 +507,7 @@ function has_unescaped_backtick(s,   i, n, ch, found) {
       if (ch == "$" && substr(s, i + 1, 1) == "(") {
         HB_N++
         HB_AR[HB_N] = (substr(s, i + 2, 1) == "(" ? 1 : 0)
-        HB_DQ[HB_N] = 0; HB_SQ[HB_N] = 0; HB_PAR[HB_N] = 0
+        HB_DQ[HB_N] = 0; HB_SQ[HB_N] = 0; HB_PAR[HB_N] = 0; HB_BR[HB_N] = 0
         i += (HB_AR[HB_N] ? 3 : 2); continue
       }
       if (ch == "(") { HB_PAR[HB_N]++; i++; continue }
@@ -526,20 +526,25 @@ function has_unescaped_backtick(s,   i, n, ch, found) {
       if (ch == "$" && substr(s, i + 1, 1) == "(") {
         HB_N++
         HB_AR[HB_N] = (substr(s, i + 2, 1) == "(" ? 1 : 0)
-        HB_DQ[HB_N] = 0; HB_SQ[HB_N] = 0; HB_PAR[HB_N] = 0
+        HB_DQ[HB_N] = 0; HB_SQ[HB_N] = 0; HB_PAR[HB_N] = 0; HB_BR[HB_N] = 0
         i += (HB_AR[HB_N] ? 3 : 2); continue
       }
       i++; continue
     }
     if (ch == "\\") { i += 2; continue }
-    if (ch == "#" && (i == 1 || substr(s, i - 1, 1) ~ /[ \t;(]/)) break
+    if (HB_BR[HB_N]) {
+      if (ch == "]" && substr(s, i + 1, 1) == "]") { HB_BR[HB_N] = 0; i += 2; continue }
+    } else {
+      if (ch == "[" && substr(s, i + 1, 1) == "[" && (i == 1 || substr(s, i - 1, 1) ~ /[ \t;|&()]/)) { HB_BR[HB_N] = 1; i += 2; continue }
+      if (ch == "#" && (i == 1 || substr(s, i - 1, 1) ~ /[ \t;|&()<>]/)) break
+    }
     if (ch == "\"") { HB_DQ[HB_N] = 1; i++; continue }
     if (ch == sq) { HB_SQ[HB_N] = ((i > 1 && substr(s, i - 1, 1) == "$") ? 2 : 1); i++; continue }
     if (ch == bt) { found = 1; i++; continue }
     if (ch == "$" && substr(s, i + 1, 1) == "(") {
       HB_N++
       HB_AR[HB_N] = (substr(s, i + 2, 1) == "(" ? 1 : 0)
-      HB_DQ[HB_N] = 0; HB_SQ[HB_N] = 0; HB_PAR[HB_N] = 0
+      HB_DQ[HB_N] = 0; HB_SQ[HB_N] = 0; HB_PAR[HB_N] = 0; HB_BR[HB_N] = 0
       i += (HB_AR[HB_N] ? 3 : 2); continue
     }
     if (ch == "(") { HB_PAR[HB_N]++; i++; continue }
@@ -557,9 +562,9 @@ function ends_odd_backslash(s,   i, k) {
   while (i >= 1 && substr(s, i, 1) == "\\") { k++; i-- }
   return (k % 2 == 1)
 }
-function is_line_cont(s,   i, n, ch, dq, sqm) {
+function is_line_cont(s,   i, n, ch, dq, sqm, in_br) {
   if (!ends_odd_backslash(s)) return 0
-  dq = 0; sqm = 0; n = length(s)
+  dq = 0; sqm = 0; in_br = 0; n = length(s)
   for (i = 1; i <= n; i++) {
     ch = substr(s, i, 1)
     if (sqm == 1) { if (ch == sq) sqm = 0; continue }
@@ -572,7 +577,12 @@ function is_line_cont(s,   i, n, ch, dq, sqm) {
     if (ch == "\\") { i++; continue }
     if (ch == "\"") { dq = 1; continue }
     if (ch == sq) { sqm = ((i > 1 && substr(s, i - 1, 1) == "$") ? 2 : 1); continue }
-    if (ch == "#" && (i == 1 || substr(s, i - 1, 1) ~ /[ \t;]/)) return 0
+    if (in_br) {
+      if (ch == "]" && substr(s, i + 1, 1) == "]") { in_br = 0; i++; continue }
+      continue
+    }
+    if (ch == "[" && substr(s, i + 1, 1) == "[" && (i == 1 || substr(s, i - 1, 1) ~ /[ \t;|&()]/)) { in_br = 1; i++; continue }
+    if (ch == "#" && (i == 1 || substr(s, i - 1, 1) ~ /[ \t;|&()<>]/)) return 0
   }
   return (sqm == 0)
 }
@@ -804,6 +814,7 @@ function skip_paren_span(line, start, limit,   p, pd, qm, ch) {
     if (ch == ")") { pd--; p++; continue }
     p++
   }
+  SP_OPEN = (pd > 0)
   return (p > limit ? limit : p)
 }
 function scan_shell_word(line, start, limit,   p, qm, bd, brd, ch, id_only, j) {
@@ -837,11 +848,24 @@ function scan_shell_word(line, start, limit,   p, qm, bd, brd, ch, id_only, j) {
       continue
     }
     if (id_only && p > start && ch == "[") {
-      # Consume balanced `[...]` inside an assignment word like `a[1 << 2]="x y"`.
-      j = p + 1; bd = 1; id_only = 0
+      # Consume balanced `[...]` inside an assignment word like `a[1 << 2]="x y"` or `a[$(echo "]")<<2]=v`.
+      j = p + 1; bd = 1; qm = 0; id_only = 0
       while (j < limit && bd > 0) {
         ch = substr(line, j, 1)
+        if (qm == 1) { if (ch == sq) qm = 0; j++; continue }
+        if (qm == 2) { if (ch == "\\") { j += 2; continue } if (ch == sq) qm = 0; j++; continue }
+        if (qm == 3) {
+          if (ch == "\\") { j += 2; continue }
+          if (ch == "$" && substr(line, j + 1, 1) == "(") { j = skip_paren_span(line, j + 1, limit); continue }
+          if (ch == bt) { j++; while (j < limit) { if (substr(line, j, 1) == "\\") { j += 2; continue } if (substr(line, j, 1) == bt) break; j++ }; j++; continue }
+          if (ch == "\"") qm = 0
+          j++; continue
+        }
         if (ch == "\\") { j += 2; continue }
+        if (ch == "\"") { qm = 3; j++; continue }
+        if (ch == sq) { qm = ((j > 1 && substr(line, j - 1, 1) == "$") ? 2 : 1); j++; continue }
+        if (ch == "$" && substr(line, j + 1, 1) == "(") { j = skip_paren_span(line, j + 1, limit); continue }
+        if (ch == bt) { j++; while (j < limit) { if (substr(line, j, 1) == "\\") { j += 2; continue } if (substr(line, j, 1) == bt) break; j++ }; j++; continue }
         if (ch == "[") bd++
         else if (ch == "]") bd--
         j++
@@ -872,10 +896,18 @@ function is_assign_word(tok,   n, j, bd, qm, ch) {
     ch = substr(tok, j, 1)
     if (qm == 1) { if (ch == sq) qm = 0; j++; continue }
     if (qm == 2) { if (ch == "\\") { j += 2; continue } if (ch == sq) qm = 0; j++; continue }
-    if (qm == 3) { if (ch == "\\") { j += 2; continue } if (ch == "\"") qm = 0; j++; continue }
+    if (qm == 3) {
+      if (ch == "\\") { j += 2; continue }
+      if (ch == "$" && substr(tok, j + 1, 1) == "(") { j = skip_paren_span(tok, j + 1, n + 1); continue }
+      if (ch == bt) { j++; while (j <= n) { if (substr(tok, j, 1) == "\\") { j += 2; continue } if (substr(tok, j, 1) == bt) break; j++ }; j++; continue }
+      if (ch == "\"") qm = 0
+      j++; continue
+    }
     if (ch == "\\") { j += 2; continue }
     if (ch == "\"") { qm = 3; j++; continue }
     if (ch == sq) { qm = ((j > 1 && substr(tok, j - 1, 1) == "$") ? 2 : 1); j++; continue }
+    if (ch == "$" && substr(tok, j + 1, 1) == "(") { j = skip_paren_span(tok, j + 1, n + 1); continue }
+    if (ch == bt) { j++; while (j <= n) { if (substr(tok, j, 1) == "\\") { j += 2; continue } if (substr(tok, j, 1) == bt) break; j++ }; j++; continue }
     if (ch == "[") bd++
     else if (ch == "]") bd--
     j++
@@ -949,7 +981,7 @@ function is_arr_lit_open(line, i,   k, e, s) {
   if (!(substr(line, s, 1) in ALPHA)) return 0
   return (s == 1 || substr(line, s - 1, 1) ~ /[ \t;&|({})]/)
 }
-function skip_arr_sub(line, i, in_arr_lit, start_pos,   n, k, id_start, j, bd, qm, ch) {
+function skip_arr_sub(line, i, in_arr_lit, start_pos,   n, k, id_start, j, bd, qm, ch, has_sub) {
   # Bash evaluates array subscripts in assignment position (`a[1<<2]=v`, `if a[1<<2]=v`,
   # `A="x y" a[1<<2]=v`, `a[1<<2]=v b[1<<2]=w`, `a=(1 2) b[1<<2]=w`, `>/dev/null a[1<<2]=v`)
   # and keyed elements inside compound array literals (`a=([1<<2]=v)`, `declare -a a=([1<<2]=v)`)
@@ -964,22 +996,50 @@ function skip_arr_sub(line, i, in_arr_lit, start_pos,   n, k, id_start, j, bd, q
     if (id_start > i - 1 || !(substr(line, id_start, 1) in ALPHA)) return -1
     if (!is_assign_pos(line, id_start, start_pos)) return -1
   }
-  j = i + 1; bd = 1; qm = 0
+  j = i + 1; bd = 1; qm = 0; has_sub = 0
   while (j <= n) {
     ch = substr(line, j, 1)
     if (qm == 1) { if (ch == sq) qm = 0; j++; continue }
     if (qm == 2) { if (ch == "\\") { j += 2; continue } if (ch == sq) qm = 0; j++; continue }
-    if (qm == 3) { if (ch == "\\") { j += 2; continue } if (ch == "\"") qm = 0; j++; continue }
+    if (qm == 3) {
+      if (ch == "\\") { j += 2; continue }
+      if (ch == "$" && substr(line, j + 1, 1) == "(") {
+        if (substr(line, j + 2, 1) != "(") has_sub = 1
+        j = skip_paren_span(line, j + 1, n + 1)
+        if (SP_OPEN) return -2
+        continue
+      }
+      if (ch == bt) {
+        has_sub = 1; j++
+        while (j <= n) { if (substr(line, j, 1) == "\\") { j += 2; continue } if (substr(line, j, 1) == bt) break; j++ }
+        if (j > n) return -2
+        j++; continue
+      }
+      if (ch == "\"") qm = 0
+      j++; continue
+    }
     if (ch == "\\") { j += 2; continue }
     if (ch == "\"") { qm = 3; j++; continue }
     if (ch == sq) { qm = ((j > 1 && substr(line, j - 1, 1) == "$") ? 2 : 1); j++; continue }
-    if (ch == ";" || ch == bt || (ch == "$" && substr(line, j + 1, 1) == "(" && substr(line, j + 2, 1) != "(")) return -1
+    if (ch == ";") return -1
+    if (ch == "$" && substr(line, j + 1, 1) == "(") {
+      if (substr(line, j + 2, 1) != "(") has_sub = 1
+      j = skip_paren_span(line, j + 1, n + 1)
+      if (SP_OPEN) return -2
+      continue
+    }
+    if (ch == bt) {
+      has_sub = 1; j++
+      while (j <= n) { if (substr(line, j, 1) == "\\") { j += 2; continue } if (substr(line, j, 1) == bt) break; j++ }
+      if (j > n) return -2
+      j++; continue
+    }
     if (ch == "#" && j > 1 && substr(line, j - 1, 1) ~ /[ \t]/) return -1
     if (ch == "[") { bd++; j++; continue }
     if (ch == "]") {
       bd--
       if (bd == 0) {
-        if (substr(line, j + 1, 1) == "=" || substr(line, j + 1, 2) == "+=") return j + 1
+        if (substr(line, j + 1, 1) == "=" || substr(line, j + 1, 2) == "+=") return (has_sub ? -2 : j + 1)
         return -1
       }
     }
@@ -1005,7 +1065,7 @@ function push_ctx(k, st) {
 function pop_ctx() {
   if (QN > 1) { QK[QN] = ""; QD[QN] = 0; QS[QN] = 0; QP[QN] = 0; QA[QN] = 0; QH[QN] = 0; QR[QN] = 0; QL[QN] = 0; QPD[QN] = 0; QAL[QN] = 0; QST[QN] = 1; QN-- }
 }
-function brace_delta(line,   i, j, n, c, d, qk, has_sh) {
+function brace_delta(line,   i, j, n, c, d, qk, has_sh, has_sub) {
   # Net brace depth change of one scanned line, OUTSIDE quotes, comments and `${…}` expansions.
   # Sets BR_END to the position of the LAST closing brace seen, which is where a function body
   # that ends on this line ends (the caller truncates there and still scans what precedes it).
@@ -1036,6 +1096,7 @@ function brace_delta(line,   i, j, n, c, d, qk, has_sh) {
   # exactly what the scanner did before — balanced either way. One `index()` per line instead of a
   # per-character test on every line of every file: measured 4.6 s of a 23 s scan-set run.
   has_sh = (index(line, "<<") > 0)
+  has_sub = (index(line, "$(") > 0 || index(line, bt) > 0)
   while (i <= n) {
     c = substr(line, i, 1)
     # ⛔ ANSI-C QUOTING IS A SECOND SINGLE-QUOTE MODE, AND ITS ESCAPES COUNT (#2121 review round 3,
@@ -1054,11 +1115,12 @@ function brace_delta(line,   i, j, n, c, d, qk, has_sh) {
     # a TRAILING comment: `#` at a word boundary starts prose, and prose is not braces. A `#` inside
     # a `$( … )` that itself sits inside a double-quoted string IS a comment, which is why this tests
     # the quote state of the CURRENT context and not the outermost one.
-    # ⛔ `PDEPTH == 0 || QN > 1` — the break is suppressed only for the expansion word itself (#2121
-    # review round 4, P2). Inside a `$( … )` nested in a walked `${…}`, QN > 1 and bash DOES treat `#`
-    # as a comment; suppressing it there read the prose as code and a body apostrophe opened a quote
-    # carry the shell never opened (loud false red on a correct file).
-    if (QD[QN] == 0 && QPD[QN] == 0 && c == "#" && (i == 1 || substr(line, i - 1, 1) ~ /[ \t;]/)) break
+    # ⛔ `QPD[QN] == 0` — the break is suppressed only for the expansion word itself (#2121
+    # review round 4, P2; promoted to per-context QPD[] in #4838). Inside a `$( … )` nested in a
+    # walked `${…}`, a fresh context has QPD[QN] == 0 and bash DOES treat `#` as a comment;
+    # suppressing it there read the prose as code and a body apostrophe opened a quote carry the
+    # shell never opened (loud false red on a correct file).
+    if (QD[QN] == 0 && QPD[QN] == 0 && QA[QN] == 0 && QR[QN] == 0 && c == "#" && (i == 1 || (has_sh ? substr(line, i - 1, 1) ~ /[ \t;|&()<>]/ : substr(line, i - 1, 1) ~ /[ \t;]/))) break
     # ⛔ `$((` IS AN ARITHMETIC EXPANSION, NOT A COMMAND SUBSTITUTION, AND IT IS MARKED AS SUCH
     # (#2121 review round 3, P1). Both push a fresh quoting context, but a `<<` inside arithmetic is a
     # BIT-SHIFT and inside a command substitution it is a REAL heredoc — so the opener test needs to
@@ -1130,6 +1192,7 @@ function brace_delta(line,   i, j, n, c, d, qk, has_sh) {
       if (QA[QN] == 0 && c == "[" && substr(line, i + 1, 1) != "[") {
         j = skip_arr_sub(line, i, QAL[QN], QST[QN])
         if (j > 0) { i = j; continue }
+        if (j == -2) { push_ctx("br", i + 1); QA[QN] = 1; i++; continue }
       }
       # ⛔ THE HEREDOC OPENER IS RECORDED HERE, by the walk that already knows what is code (#2121
       # review round 3, P1). The CURRENT context must be code — not inside a quote of this context,
@@ -1147,6 +1210,8 @@ function brace_delta(line,   i, j, n, c, d, qk, has_sh) {
         if (substr(line, i + 2, 1) == "<") { i += 3; continue }
         HD_N++; HD_POSA[HD_N] = i; i += 2; continue
       }
+    } else if (has_sub && QD[QN] == 0 && QS[QN] == 0 && QA[QN] == 0 && c == "[" && substr(line, i + 1, 1) != "[") {
+      if (skip_arr_sub(line, i, QAL[QN], QST[QN]) == -2) { push_ctx("br", i + 1); QA[QN] = 1; i++; continue }
     }
     if (QD[QN] == 0 && QA[QN] == 0 && c == "(" && is_arr_lit_open(line, i)) QAL[QN]++
     if (QD[QN] == 0 && c == ")" && QAL[QN] > 0) QAL[QN]--
