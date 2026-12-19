@@ -1355,11 +1355,11 @@ export const STALL_TERM_REGISTRY: readonly StallTerm[] = [
   {
     name: "REAP_GP_REPACK_TIMEOUT_SECONDS",
     owners: ["scripts/reap-git-packs.sh"],
-    value: "${REAP_GP_REPACK_TIMEOUT_SECONDS:-600}",
+    value: "${REAP_GP_REPACK_TIMEOUT_SECONDS:-1200}",
     axis: "reap",
     guardedBy:
       "scripts/reap-git-packs.test.sh case (f) — every repack in the suite runs under this bound and through the SAME `tb_timeout` site the shipped default feeds, and the three `--cruft`/legacy paths are each driven end to end; a repack that never returned would starve the suite's own wall clock rather than passing silently",
-    note: "#4451 — the wall-clock bound on ONE `git repack`, resolved through `scripts/lib/bounded.sh` (`timeout` -> `gtimeout` -> the internal watchdog, 124 == timeout). ⛔ IT IS DELIBERATELY BELOW `disk-reaper.sh`'s `DISK_REAPER_CLASS_TIMEOUT` (1800 s): if the class bound were the longer one, a slow object store would be killed by the ENTRY POINT's watchdog and the class would never get to say WHY it stopped — the failure would arrive as an opaque rc 124 from a process that never printed its own ledger. At 600 s the class always reports the timeout itself and maps it to its own `action failed` code (4).",
+    note: "#4451 — the wall-clock bound on ONE `git repack`, resolved through `scripts/lib/bounded.sh` (`timeout` -> `gtimeout` -> the internal watchdog, 124 == timeout). ⛔ IT IS DELIBERATELY BELOW `disk-reaper.sh`'s `DISK_REAPER_CLASS_TIMEOUT` (1800 s): if the class bound were the longer one, a slow object store would be killed by the ENTRY POINT's watchdog and the class would never get to say WHY it stopped — the failure would arrive as an opaque rc 124 from a process that never printed its own ledger. At 1200 s the class always reports the timeout itself and maps it to its own `action failed` code (4).",
   },
   {
     name: "REAP_GP_LOCK_STALE_SECONDS",

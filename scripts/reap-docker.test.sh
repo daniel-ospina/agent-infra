@@ -157,7 +157,11 @@ case "${1:-}" in
   image)
     if [ "${2:-}" = "rm" ]; then
       [ -n "${DK_IMAGE_RM_FAIL:-}" ] && { printf '%s\n' "$DK_IMAGE_RM_FAIL" >&2; exit 1; }
-      printf 'Untagged: %s\n' "${3:-}"
+      if [ -n "${DK_IMAGE_RM_OUT:-}" ]; then
+        printf '%s\n' "$DK_IMAGE_RM_OUT"
+      else
+        printf 'Untagged: %s\nDeleted: sha256:stub\n' "${3:-}"
+      fi
       exit 0
     fi
     cat "$DK_STATE/image.out" 2>/dev/null || printf 'Total reclaimed space: 0B\n'; exit 0 ;;
@@ -223,6 +227,10 @@ mk_state() {
     : >"$d/ps-table2"
     : >"$d/vols"
     : >"$d/df"
+    : >"$d/calls"
+    : >"$d/images"
+    : >"$d/ps-cids"
+    : >"$d/ps-images"
     printf 'Total reclaimed space: 0B\n' >"$d/image.out"
     printf 'Total:\t0B\n' >"$d/builder.out"
     printf '0' >"$d/ps-seq-n"
@@ -587,6 +595,82 @@ case_k() { # <owner-script>
                "K logs ci.persist keep reason"
     case_check "$(grep -qF 'unmeasurable=1' <<<"$out" && echo 0 || echo 1)" \
                "K counts sentinel Created as unmeasurable=1"
+    case_check "$(grep -qF 'reclaimed_any=1' <<<"$out" && echo 0 || echo 1)" \
+               "K sets reclaimed_any=1 when image rm emits Deleted:"
+
+    # (6) docker images failure -> fail-closed (unmeasurable>=1, zero image rm)
+    local b_ifail
+    b_ifail="$(mk_state "$T/k-imgfail")"
+    printf 'Total reclaimed space: 0B\n' >"$b_ifail/image.out"
+    printf 'Images\t0B (0%%)\n' >"$b_ifail/df"
+    out="$(DK_IMG_MODE=1 DK_IMAGES_FAIL=1 RD_OWNER="$owner" run_owner "$b_ifail" --apply)"; rc=$?
+    case_check "$([ "$rc" = 0 ] && echo 0 || echo 1)" "K(images-fail) exits 0 with partial census (rc=$rc)"
+    case_check "$(grep -qF 'census=partial' <<<"$out" && echo 0 || echo 1)" "K(images-fail) marks census=partial"
+    case_check "$(grep -qF 'ARM4 explicit image scan NOT measured' <<<"$out" && echo 0 || echo 1)" "K(images-fail) logs fail-closed reason"
+    case_check "$(called "$b_ifail" 'image rm' && echo 1 || echo 0)" "K(images-fail) invokes zero image rm calls"
+
+    # (7) docker ps -a failure -> fail-closed (unmeasurable>=1, zero image rm)
+    local b_pfail
+    b_pfail="$(mk_state "$T/k-psfail")"
+    printf 'Total reclaimed space: 0B\n' >"$b_pfail/image.out"
+    printf 'Images\t0B (0%%)\n' >"$b_pfail/df"
+    printf 'sha256:img1\ttortoise-selfhost:smoke-123\n' >>"$b_pfail/images"
+    printf '%s\t\n' "$ANCIENT" >"$b_pfail/imeta.sha256:img1"
+    out="$(DK_IMG_MODE=1 DK_PS_FAIL=1 RD_OWNER="$owner" run_owner "$b_pfail" --apply)"; rc=$?
+    case_check "$([ "$rc" = 0 ] && echo 0 || echo 1)" "K(ps-fail) exits 0 with partial census (rc=$rc)"
+    case_check "$(grep -qF 'census=partial' <<<"$out" && echo 0 || echo 1)" "K(ps-fail) marks census=partial"
+    case_check "$(grep -qF 'ARM4 explicit image scan SKIPPED' <<<"$out" && echo 0 || echo 1)" "K(ps-fail) logs fail-closed reason"
+    case_check "$(called "$b_pfail" 'image rm' && echo 1 || echo 0)" "K(ps-fail) invokes zero image rm calls"
+
+    # (8) TOCTOU live-process ref appearing on re-probe -> KEPT, zero image rm
+    local b_toctou
+    b_toctou="$(mk_state "$T/k-toctou")"
+    printf 'Total reclaimed space: 0B\n' >"$b_toctou/image.out"
+    printf 'Images\t0B (0%%)\n' >"$b_toctou/df"
+    printf 'sha256:img1\ttortoise-selfhost:smoke-123\n' >>"$b_toctou/images"
+    printf '%s\t\n' "$ANCIENT" >"$b_toctou/imeta.sha256:img1"
+    : >"$b_toctou/ps-table"
+    printf '  9912 docker run --rm tortoise-selfhost:smoke-123\n' >"$b_toctou/ps-table2"
+    out="$(DK_IMG_MODE=1 RD_PS="$PS_SEQ_STUB" RD_OWNER="$owner" run_owner "$b_toctou" --apply)"; rc=$?
+    case_check "$([ "$rc" = 0 ] && echo 0 || echo 1)" "K(toctou) exits 0 (rc=$rc)"
+    case_check "$(called "$b_toctou" 'image rm' && echo 1 || echo 0)" "K(toctou) keeps image when re-probe sees live process"
+    case_check "$(grep -qF 'reason=toctou:live-process' <<<"$out" && echo 0 || echo 1)" "K(toctou) logs reason=toctou:live-process"
+
+    # (9) image rm conflict -> KEPT in-use-refused, rc=0
+    local b_conf
+    b_conf="$(mk_state "$T/k-conflict")"
+    printf 'Total reclaimed space: 0B\n' >"$b_conf/image.out"
+    printf 'Images\t0B (0%%)\n' >"$b_conf/df"
+    printf 'sha256:img1\ttortoise-selfhost:smoke-123\n' >>"$b_conf/images"
+    printf '%s\t\n' "$ANCIENT" >"$b_conf/imeta.sha256:img1"
+    out="$(DK_IMG_MODE=1 DK_IMAGE_RM_FAIL='Error response from daemon: conflict: image is being used' RD_OWNER="$owner" run_owner "$b_conf" --apply)"; rc=$?
+    case_check "$([ "$rc" = 0 ] && echo 0 || echo 1)" "K(rm-conflict) exits 0 (rc=$rc)"
+    case_check "$(grep -qF 'reason=in-use-refused' <<<"$out" && echo 0 || echo 1)" "K(rm-conflict) logs reason=in-use-refused"
+    case_check "$(grep -qF 'failed=0' <<<"$out" && echo 0 || echo 1)" "K(rm-conflict) leaves failed=0"
+
+    # (10) image rm hard error -> ERR, failed=1, rc=4
+    local b_err
+    b_err="$(mk_state "$T/k-err")"
+    printf 'Total reclaimed space: 0B\n' >"$b_err/image.out"
+    printf 'Images\t0B (0%%)\n' >"$b_err/df"
+    printf 'sha256:img1\ttortoise-selfhost:smoke-123\n' >>"$b_err/images"
+    printf '%s\t\n' "$ANCIENT" >"$b_err/imeta.sha256:img1"
+    out="$(DK_IMG_MODE=1 DK_IMAGE_RM_FAIL='permission denied' RD_OWNER="$owner" run_owner "$b_err" --apply)"; rc=$?
+    case_check "$([ "$rc" = 4 ] && echo 0 || echo 1)" "K(rm-error) exits 4 (rc=$rc)"
+    case_check "$(grep -qF 'reason=remove-failed' <<<"$out" && echo 0 || echo 1)" "K(rm-error) logs reason=remove-failed"
+    case_check "$(grep -qF 'failed=1' <<<"$out" && echo 0 || echo 1)" "K(rm-error) increments failed=1"
+
+    # (11) tag-only Untagged: removal (no Deleted:) -> REAPED logged, reclaimed_any=0
+    local b_tag
+    b_tag="$(mk_state "$T/k-tagonly")"
+    printf 'Total reclaimed space: 0B\n' >"$b_tag/image.out"
+    printf 'Images\t0B (0%%)\n' >"$b_tag/df"
+    printf 'sha256:img1\ttortoise-selfhost:smoke-123\n' >>"$b_tag/images"
+    printf '%s\t\n' "$ANCIENT" >"$b_tag/imeta.sha256:img1"
+    out="$(DK_IMG_MODE=1 DK_IMAGE_RM_OUT='Untagged: tortoise-selfhost:smoke-123' RD_OWNER="$owner" run_owner "$b_tag" --apply)"; rc=$?
+    case_check "$([ "$rc" = 0 ] && echo 0 || echo 1)" "K(tag-only) exits 0 (rc=$rc)"
+    case_check "$(grep -qF 'REAPED image:tortoise-selfhost:smoke-123' <<<"$out" && echo 0 || echo 1)" "K(tag-only) logs REAPED"
+    case_check "$(grep -qF 'reclaimed_any=0' <<<"$out" && echo 0 || echo 1)" "K(tag-only) leaves reclaimed_any=0 without Deleted:"
     return $((CASE_FAIL > 0))
 }
 

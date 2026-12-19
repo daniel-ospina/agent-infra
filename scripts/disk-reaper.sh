@@ -4225,7 +4225,7 @@ fi
 # could drift). `reap-docker.sh` reports `census=absent` cleanly on boxes without Docker (#4165).
 want_class docker && { WANT_DOCKER=1; reap_docker; heartbeat_lock; }
 # ⛔ git-pack runs LAST OF ALL (#4451). It is the only class that executes a MULTI-MINUTE `git repack`
-# (bounded by its own REAP_GP_REPACK_TIMEOUT_SECONDS, default 600 — PER REPO, so a cell with several
+# (bounded by its own REAP_GP_REPACK_TIMEOUT_SECONDS, default 1200 — PER REPO, so a cell with several
 # object stores over threshold can still reach CLASS_TIMEOUT; the owner traps TERM and prints its
 # SUMMARY before exiting 3 there, which is what keeps a watchdog kill from arriving as an opaque rc 124
 # with no ledger), and scheduling it last means a slow object store can never be the reason a bigger arm

@@ -1302,7 +1302,7 @@ sweep_install() { # <install-dir>
 # ── the installs' own SCRATCH sink, swept AFTER every cache (see the deferral's reason above) ────
 sweep_scratch() { # <install-dir>
     local d="$1" cutoff_s cutoff_l f fm sz newest_log newest_lm _lm _kb _bad _sf _f _one _want _got
-    local i=0 line part _need_du=0 _fb0 _fu0
+    local i=0 line part _need_du=0 _fb0 _fu0 diag_young_logged diag_young_suppressed
     local -a logs=() log_mt=() log_kb=() chunk=() _cmt=() _ckb=()
     # ⛔ THE FALLBACK COUNTERS ARE PASS-GLOBAL, SO THIS INSTALL REPORTS ITS OWN DELTA (#4361 review round
     # 2, P2): reading them raw printed the CUMULATIVE number once per install, so a clean install after a

@@ -925,7 +925,7 @@ arm4_reap_aged_unused_images() {
                 [ -n "$ref" ] || continue
                 rm_out="$(dk image rm "$ref" 2>&1)"; _rmrc=$?
                 if [ "$_rmrc" -eq 0 ]; then
-                    RECLAIMED_ANY=1
+                    case "$rm_out" in *Deleted:*) RECLAIMED_ANY=1 ;; esac
                     img_removed=1
                     log_line "reap-docker: REAPED image:${ref} kind=aged-unused-image"
                 else
@@ -942,7 +942,7 @@ arm4_reap_aged_unused_images() {
         else
             rm_out="$(dk image rm "$img_id" 2>&1)"; _rmrc=$?
             if [ "$_rmrc" -eq 0 ]; then
-                RECLAIMED_ANY=1
+                case "$rm_out" in *Deleted:*) RECLAIMED_ANY=1 ;; esac
                 img_removed=1
                 log_line "reap-docker: REAPED image:${img_id} kind=aged-unused-image"
             else
@@ -968,7 +968,7 @@ arm4_reap_aged_unused_images() {
 # WOULD-PRUNE line is emitted ONLY when the daemon itself reports reclaimable space: a blanket "would
 # prune" on a box with nothing to free is the cry-wolf shape that trains an operator to ignore the line.
 arm4_report_dry() {
-    local dft dft_kind dft_reclaim saw_images_reclaim=0
+    local dft dft_kind dft_reclaim
     dft="$(dk system df --format '{{.Type}}	{{.Reclaimable}}' 2>/dev/null)"
     if [ -z "$dft" ]; then
         UNMEASURABLE=$((UNMEASURABLE + 1))
@@ -980,7 +980,6 @@ arm4_report_dry() {
         [ "$(_size_nonzero "${dft_reclaim%% *}")" = 1 ] || continue
         case "$dft_kind" in
             Images)
-                saw_images_reclaim=1
                 CANDIDATES=$((CANDIDATES + 1))
                 log_line "reap-docker: WOULD-PRUNE kind=images reclaimable=${dft_reclaim} (would run: image prune -af --filter until=${REAP_DOCKER_IMAGE_MIN_AGE_HOURS}h --filter label!=ci.persist=true)" ;;
             'Build Cache')
@@ -988,9 +987,7 @@ arm4_report_dry() {
                 log_line "reap-docker: WOULD-PRUNE kind=build-cache reclaimable=${dft_reclaim} (would run: builder prune -af --filter until=${REAP_DOCKER_CACHE_MIN_AGE_HOURS}h)" ;;
         esac
     done <<<"$dft"
-    if [ "$saw_images_reclaim" = 0 ]; then
-        arm4_reap_aged_unused_images dry
-    fi
+    arm4_reap_aged_unused_images dry
     return 0
 }
 
