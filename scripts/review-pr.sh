@@ -3287,7 +3287,10 @@ function clause_before(pre,   parts, n) {
   # verb opening the clause exempted a live count inside a relative clause — `fixed the guard that leaves 2
   # blocking defects unresolved` recorded a signed clean record — and the same leak sat behind `so` and
   # `because`, which the reviewer named as an out-of-scope residual. Both are the same boundary defect.)
-  n = split(pre, parts, /[.;:,!?()]|[[:space:]](and|but|however|yet|while|although|though|whereas|whilst|even though|that|which|who|whose|where|when|if|so|because|since)([[:space:]]|$)/)
+  # ⛔ EM/EN-DASH BOUNDARY (#4797): `|—|–` is an alternation, NEVER a `[—–]` bracket class —
+  # multi-byte UTF-8 inside `[...]` fails or mis-ranges under gawk / `LC_ALL=C` (matching
+  # `BLOCK_SPAN_AWK`). Splits cross-dash non-[P3] repairs (`We fixed the guard — a defect.`).
+  n = split(pre, parts, /[.;:,!?()]|—|–|[[:space:]](and|but|however|yet|while|although|though|whereas|whilst|even though|that|which|who|whose|where|when|if|so|because|since)([[:space:]]|$)/)
   return parts[n]
 }
 function _is_live(win,   live) {
@@ -3448,6 +3451,23 @@ function repair_led(cl,   n, w, i, low) {
   }
   return 0
 }
+function p3_blank_abbrevs(s) {
+  gsub(/(^|[^[:alnum:]])(e\.g|i\.e|etc|vs)\./, " ", s)
+  gsub(/\.\.\./, " ", s)
+  return s
+}
+function p3_neg_clause(cl, frag, cue,   _nc_post) {
+  # ⛔ [P3] BARE NEGATED NOUN GATE (#4797, Option 2 Default-Deny): confined to non-smeared
+  # [P3] notes (`p3note && !p3_smear && arm == 1`), separate from BLOCK_SPAN_AWK `negpre`
+  # (unify-contract-keep-drivers: `negpre` governs bare `[Pp][0-2]` tokens; this helper handles
+  # `[P3]` bare `not a|an <noun>` only and keeps non-[P3] `This is not a pre-existing bug.`
+  # fail-closed at §CI(5)).
+  if (frag !~ ("^[^[:alnum:]()]*(a|an)[[:space:]-]+(" noun ")$")) return 0
+  if (cl !~ /(^|[^[:alnum:]])not[[:space:]]*$/ || cl ~ p3_live_re) return 0
+  _nc_post = p3_blank_abbrevs(cue)
+  sub(/([;!?]|—|–|\.[[:space:]]).*$/, "", _nc_post)
+  return (_nc_post !~ p3_live_re)
+}
 BEGIN {
   # (the same class the severity scanner uses, so the two readers cannot drift: §BI-2 asserts it)
   num = "[0-9]+|a|an|couple([[:space:]-]+of)?|half([[:space:]-]+a)?[[:space:]-]+dozen|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|dozen|single|sole|lone|several|multiple|many"
@@ -3493,6 +3513,11 @@ BEGIN {
   # review of #2288 — MEASURED: the slots were `[0-9]+`, so `P1 × two remain` and `P1s: two` were not
   # counts at all and recorded signed clean records, while `P1 × 2` refused)
   mul = "(^|[^[:alnum:]])((" PN ")[[:space:]]*(×|x|\\*|times)[[:space:]]*(p[0-3]s?)|(p[0-3]s?)[[:space:]]*(×|x|\\*|times)[[:space:]]*(" PN ")|p[0-3]s[[:space:]]*[:=][[:space:]]*(" PN "))"
+  # ⛔ [P3] LIVENESS & NEGATION-QUALIFIER CONSTANTS (#4797): `p3_live_re` includes `remaining`
+  # (matching the [P3] gate below); kept distinct from `_is_live()`/`_cue` (§BV(6), #4821) so
+  # the §BV(6) regex-extraction pin stays intact.
+  p3_live_re = "(^|[^[:alnum:]])(remain|remains|remaining|still|open|unresolved|unfixed|outstanding|reopened|left)([^[:alnum:]]|$)"
+  p3_neg_qual_re = "code|present|correctness|real|actual|genuine|new|security|runtime|functional|logic|syntax|type"
 }
 {
   # ⛔ CASE-FOLDED, because awk match() honours no -i (P0, seventh fresh review of #2288 — MEASURED:
@@ -3623,22 +3648,27 @@ BEGIN {
       #   (2) `frag !~ non_art_num` — the fragment must NOT match the `num` class with `a`/`an` removed,
       #       so a real count whose spelled numeral contains a standalone `a` (`half a dozen defects`,
       #       `a couple of issues`, `a dozen defects`) still refuses;
-      #   (3) the cue test is anchored on both sides (`(^|[^[:alnum:]])…([^[:alnum:]]|$)`) and still
-      #       reads `cl " " frag " " _cue`, so an article that carries a live cue (`a defect remains`)
-      #       or any count on a line that smears a blocking signal still refuses — a [P3] tag cannot
-      #       smuggle a blocking count past the reader. Confined to [P3]-leading lines: every non-P3
-      #       line is read exactly as before.
+      #   (3) the cue test is anchored on both sides (`(^|[^[:alnum:]])…([^[:alnum:]]|$)`) and
+      #       reads `cl " " frag " " _p3cue` against `p3_live_re` (plus `_not_qual_ok` / `p3_neg_qual_re`
+      #       when `cl` ends in `not`, and `p3_neg_clause()` for bare `not a|an <noun>`), so an article
+      #       that carries a live cue (`a defect remains`) or any count on a line that smears a blocking
+      #       signal still refuses — a [P3] tag cannot smuggle a blocking count past the reader. Confined
+      #       to [P3]-leading lines: every non-P3 line is read exactly as before.
       # ⛔ BOUND [P3] CUE TO CURRENT CLAUSE/SENTENCE (agent-infra#4665): `[P3] ... Not a correctness issue; the old path still runs.`
       # must not let a live cue in a LATER clause/sentence refute an earlier non-blocking mention.
-      # Blank common abbreviations (`e.g.`, `i.e.`, `etc.`, `vs.`) and ellipses (`...`) first so in-token dots
-      # (`parser.py`, `obj.validate()`, `v2.0`) never truncate `_p3cue` prematurely under POSIX/BSD awk.
-      # ⚠️ DECLARED RESIDUAL: `[P3] a defect; still open.` / `[P3] a defect. Still open.` (or past an unlisted
-      # abbreviation + space) treats text after `;`/`. ` as a separate clause, matching the suffix-repair and indefinite-article repair gates above.
-      _p3cue = _cue
-      gsub(/(^|[^[:alnum:]])(e\.g|i\.e|etc|vs)\./, " ", _p3cue)
-      gsub(/\.\.\./, " ", _p3cue)
+      # `p3_blank_abbrevs()` (shared with `p3_neg_clause()`) blanks common abbreviations (`e.g.`, `i.e.`,
+      # `etc.`, `vs.`) and ellipses (`...`) first so in-token dots (`parser.py`, `obj.validate()`, `v2.0`)
+      # never truncate `_p3cue` prematurely under POSIX/BSD awk.
+      # ⚠️ DECLARED RESIDUALS: `[P3] a defect; still open.` / `[P3] a defect. Still open.` (or past an unlisted
+      # abbreviation + space) treats text after `;`/`. ` as a separate clause, matching the suffix-repair and
+      # indefinite-article repair gates above. In `p3_neg_clause()` (#4797), `—`/`–` also ends the post window
+      # (so `[P3] not a defect — still open.` skips `— still open`, whereas `[P3] a defect — still open.`
+      # without `not` stays `rc=7` via the line below, kept verbatim for `MUT_CI2`).
+      if (p3note && !p3_smear && arm == 1 && p3_neg_clause(cl, frag, _cue)) continue
+      _p3cue = p3_blank_abbrevs(_cue)
       sub(/([;!?]|\.[[:space:]]).*$/, "", _p3cue)
-      if (p3note && !p3_smear && arm == 1 && frag ~ /^[^[:alnum:]()]*(a|an)[[:space:]-]/ && frag !~ ("(^|[^[:alnum:]])(" non_art_num ")([^[:alnum:]]|$)") && (cl " " frag " " _p3cue) !~ /(^|[^[:alnum:]])(remain|remains|remaining|still|open|unresolved|unfixed|outstanding|reopened|left)([^[:alnum:]]|$)/) continue
+      _not_qual_ok = (cl !~ /(^|[^[:alnum:]])not[[:space:]]*$/ || frag ~ ("^[^[:alnum:]()]*(a|an)[[:space:]-]+((" p3_neg_qual_re ")[[:space:]-]+)*(" noun ")$"))
+      if (p3note && !p3_smear && arm == 1 && _not_qual_ok && frag ~ /^[^[:alnum:]()]*(a|an)[[:space:]-]/ && frag !~ ("(^|[^[:alnum:]])(" non_art_num ")([^[:alnum:]]|$)") && (cl " " frag " " _p3cue) !~ p3_live_re) continue
       print frag
     }
   }
