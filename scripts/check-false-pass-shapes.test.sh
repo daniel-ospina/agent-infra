@@ -3050,6 +3050,38 @@ out="$(run_check "$D")"; rc=$?
   && grep -q '^PASS:' <<<"$out"
 ck $? "J22c2 justified '# verified:' above a continued opener exempts unquoted-heredoc-backtick"
 
+# J23: a `$'...'` containing `;` must not make split_stmts skip the line (regression: return "").
+D="$(fixture j23)"
+cat > "$D/scripts/j23.sh" <<'EOS'
+#!/bin/bash
+f() {
+  local out=$(broken_parser) s=$'a;b
+c'
+  echo "$out" "$s"
+}
+f
+EOS
+bash -n "$D/scripts/j23.sh" || fail "J23 fixture is not bash -n clean"
+out="$(run_check "$D")"; rc=$?
+[ "$rc" -eq 1 ] && grep -q 'scripts/j23.sh:3: discarded-status' <<<"$out"
+ck $? "J23 an ANSI-C string containing a semicolon does not skip statement splitting (discarded-status still reported)"
+
+# J24: ANSI-C \uHHHH / \UHHHHHHHH escapes decode the heredoc delimiter.
+D="$(fixture j24)"
+cat > "$D/scripts/j24.sh" <<'EOS'
+#!/bin/bash
+cat <<$'a\u0041'
+`cmd1`
+aA
+cat <<$'a\U00000041'
+`cmd2`
+aA
+EOS
+bash -n "$D/scripts/j24.sh" || fail "J24 fixture is not bash -n clean"
+out="$(run_check "$D")"; rc=$?
+[ "$rc" -eq 0 ] && grep -qE '0 finding\(s\)' <<<"$out" && grep -qE '0 partial scan\(s\)' <<<"$out"
+ck $? "J24 ANSI-C \\uHHHH and \\UHHHHHHHH escapes decode the quoted heredoc delimiter"
+
 # ── F. the real tree ────────────────────────────────────────────────────────hdr "F. the repo's own scan set is clean under the shipped baseline (this is what CI enforces)"
 
 out="$(bash "$CHECK" 2>&1)"; rc=$?

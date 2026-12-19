@@ -334,7 +334,14 @@ done
 # (#1228 class) because its effect cannot be read statically. An inline literal can.
 scan_file() {
   LC_ALL=C awk '
-function heredoc_at(line, p,   i, n, ch, name, end_w, had_ws, after, nc, ov, od, hv, hd, hx) {
+function utf8_of(cp) {
+  # Encode a code point as UTF-8 bytes under LC_ALL=C, for ANSI-C \uHHHH / \UHHHHHHHH (#4838).
+  if (cp < 128) return sprintf("%c", cp)
+  if (cp < 2048) return sprintf("%c%c", 192 + int(cp / 64), 128 + (cp % 64))
+  if (cp < 65536) return sprintf("%c%c%c", 224 + int(cp / 4096), 128 + int(cp / 64) % 64, 128 + (cp % 64))
+  return sprintf("%c%c%c%c", 240 + int(cp / 262144), 128 + int(cp / 4096) % 64, 128 + int(cp / 64) % 64, 128 + (cp % 64))
+}
+function heredoc_at(line, p,   i, n, ch, name, end_w, had_ws, after, nc, ov, od, hv, hd, hx, up, cu) {
   # A heredoc whose delimiter is QUOTED (anywhere in the delimiter word) suppresses expansion, so its
   # body is DATA rather than statements bash runs. Returned WITHOUT the quotes.
   # `sq` / `bt` (set in BEGIN via sprintf) are single-quote and backtick characters, written that way
@@ -384,6 +391,25 @@ function heredoc_at(line, p,   i, n, ch, name, end_w, had_ws, after, nc, ov, od,
             }
             if (hd > 0) { name = name sprintf("%c", hv % 256); i += 2 + hd; continue }
             name = name "\\x"; i += 2; continue
+          }
+          if (nc == "u" || nc == "U") {
+            hv = 0; hd = 0; up = (nc == "u" ? 4 : 8)
+            while (hd < up && i + 2 + hd <= n) {
+              hx = index("0123456789abcdef", tolower(substr(line, i + 2 + hd, 1)))
+              if (hx == 0) break
+              hv = hv * 16 + (hx - 1); hd++
+            }
+            if (hd > 0) { name = name utf8_of(hv); i += 2 + hd; continue }
+            name = name "\\" nc; i += 2; continue
+          }
+          if (nc == "c") {
+            if (i + 2 > n) { name = name "\\c"; i += 2; continue }
+            cu = toupper(substr(line, i + 2, 1))
+            if (cu >= "A" && cu <= "Z") name = name sprintf("%c", index("ABCDEFGHIJKLMNOPQRSTUVWXYZ", cu))
+            else if (cu == "[") name = name sprintf("%c", 27)
+            else if (cu == "?") name = name sprintf("%c", 127)
+            else name = name "\\c" substr(line, i + 2, 1)
+            i += 3; continue
           }
           name = name "\\" nc; i += 2; continue
         }
@@ -1262,7 +1288,7 @@ FNR == 1 { QN = 1; QK[1] = "top"; QD[1] = 0; QS[1] = 0; QP[1] = 0; QA[1] = 0; QH
     # Evaluate `unquoted-heredoc-backtick` directly on `RAW` (before `is_comment` / `strip_comment`)
     # so `#`-prefixed lines and inline `#` comments cannot hide live backticks (#4838).
     if (!heredoc_exempt && has_unescaped_backtick(RAW))
-      printf "%s\t%d\t%s\t%s\n", FILENAME, FNR, "unquoted-heredoc-backtick", \
+      printf "%s\t%d\t%s\t%s\n", FILENAME, start_fnr, "unquoted-heredoc-backtick", \
         "an unescaped backtick inside an unquoted heredoc executes command substitution at run time (even on `#` lines); escape literal backticks or quote the delimiter"
     heredoc_cont = ends_odd_backslash(RAW)
     # AN UNQUOTED body is generated bash: the LINE rules still run on it (a shape may genuinely live
@@ -1291,7 +1317,7 @@ FNR == 1 { QN = 1; QK[1] = "top"; QD[1] = 0; QS[1] = 0; QP[1] = 0; QA[1] = 0; QH
   }
   exempt = ((has_marker && !marker_bad) || (prev_marker && !prev_marker_bad && prev_marker_line == start_fnr - 1))
   if (has_marker && marker_bad)
-    printf "%s\t%d\t%s\t%s\n", FILENAME, FNR, "marker-without-justification", \
+    printf "%s\t%d\t%s\t%s\n", FILENAME, start_fnr, "marker-without-justification", \
       "`# verified:` carries no reason, so it does not exempt the code below and an exemption nobody can read is an exemption nobody reviewed"
   # ⛔ A COMMENT IS NOT CODE, and that is decided HERE — BEFORE the brace bookkeeping — so a comment
   # that merely QUOTES a brace (`# }`) can neither close a function nor open a block.
@@ -1468,7 +1494,7 @@ FNR == 1 { QN = 1; QK[1] = "top"; QD[1] = 0; QS[1] = 0; QP[1] = 0; QA[1] = 0; QH
     # unquoted form does, and it is the spelling this fleet mostly uses. `is_cmd_subst` keeps
     # `$((arith))` out of the rule (see its comment).
     if (decl_masks_status(code))
-      printf "%s\t%d\t%s\t%s\n", FILENAME, FNR, "discarded-status", \
+      printf "%s\t%d\t%s\t%s\n", FILENAME, start_fnr, "discarded-status", \
         "the declaration builtin masks the exit status of the command substitution, so a FAILED read and an EMPTY one are indistinguishable"
 
     # ⛔ A LISTING COMMAND AT A COMMAND POSITION, never the substring `ls` in labels/signals or
@@ -1476,7 +1502,7 @@ FNR == 1 { QN = 1; QK[1] = "top"; QD[1] = 0; QS[1] = 0; QP[1] = 0; QA[1] = 0; QH
     lpos = index(code, "wc -l")
     if (lpos > 0 && has_listing_cmd(substr(code, 1, lpos - 1))) {
       if (is_verdict_line(code) && !has_recency(code))
-        printf "%s\t%d\t%s\t%s\n", FILENAME, FNR, "pre-existing-as-evidence", \
+        printf "%s\t%d\t%s\t%s\n", FILENAME, start_fnr, "pre-existing-as-evidence", \
           "a count of state that existed BEFORE this run is printed as the evidence for the verdict, so it does not prove this run did anything"
     } else if (expands_listcnt(code) && is_verdict_line(code) && !has_recency(code)) {
       # ⛔ THE COUNT AND THE VERDICT MAY BE ON DIFFERENT LINES (#2121 review, P2). `n=$(ls -1 "$DST" |
@@ -1484,7 +1510,7 @@ FNR == 1 { QN = 1; QK[1] = "top"; QD[1] = 0; QS[1] = 0; QP[1] = 0; QA[1] = 0; QH
       # and the arm — which only ever looked at a single line — reported nothing. `track_capture`
       # registers a variable that was CAPTURED from a listing piped into `wc -l`, and a later verdict
       # line that EXPANDS it is the shape (see expands_listcnt).
-      printf "%s\t%d\t%s\t%s\n", FILENAME, FNR, "pre-existing-as-evidence", \
+      printf "%s\t%d\t%s\t%s\n", FILENAME, start_fnr, "pre-existing-as-evidence", \
         "a count of state that existed BEFORE this run, captured on an earlier line, is printed as the evidence for the verdict, so it does not prove this run did anything"
     }
   }
