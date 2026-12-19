@@ -235,7 +235,7 @@ case "${1:-}" in
       if [ -n "${CMUX_VM_CLOSE_OUT:-}" ]; then
         printf '%s\n' "$CMUX_VM_CLOSE_OUT"
       fi
-      if [ -n "${CMUX_VM_CLOSE_ERR:-}" ]; then
+      if [ -n "${CMUX_VM_CLOSE_ERR:-}" ] && [ "${CMUX_VM_CLOSE_RC:-1}" != "0" ]; then
         printf '%s\n' "$CMUX_VM_CLOSE_ERR" >&2
         exit "${CMUX_VM_CLOSE_RC:-1}"
       fi
@@ -3702,7 +3702,12 @@ printf 'san_lines=%s san_len=%s\n' "$san_lines" "${#san_detail}"
 case "$san_line" in *$'\t'*|*$'\r'*|*$'\033'*) echo "san_ctrl=BAD" ;; *) echo "san_ctrl=OK" ;; esac
 case "$san_detail" in *"— …"*'...') echo "san_utf8_trunc=OK" ;; *) echo "san_utf8_trunc=BAD" ;; esac
 
+# Verify none of the direct remote close failure arms wrote a phantom spawn-refused.tsv row
+pre_ref_rows="$( [ -f "$WT_DIR/spawn-refused.tsv" ] && wc -l < "$WT_DIR/spawn-refused.tsv" | tr -d ' ' || echo 0 )"
+echo "pre_ref_rows=$pre_ref_rows"
+
 # wt_spawn remote rollback failure propagates CLOSE-FAILED + rollback WARNING and logs exactly 1 spawn-refused.tsv row
+rm -f "$WT_DIR/spawn-refused.tsv"
 mkdir -p "$WT_DIR/worker-lane-rem-rb"
 rb_rem_rc=0
 rb_rem_out="$(WT_MACHINE=vm-r \
@@ -3712,7 +3717,7 @@ rb_rem_out="$(WT_MACHINE=vm-r \
   wt_spawn "lane-rem-rb" "/tmp" "echo rb" 2>&1)" || rb_rem_rc=$?
 echo "rb_rem_rc=$rb_rem_rc"
 printf '%s\n' "$rb_rem_out"
-echo "rb_rem_ref_rows=$(awk -F'\t' '$1=="lane-rem-rb"{c++} END{print c+0}' "$WT_DIR/spawn-refused.tsv" 2>/dev/null)"
+echo "rb_rem_ref_rows=$( [ -f "$WT_DIR/spawn-refused.tsv" ] && wc -l < "$WT_DIR/spawn-refused.tsv" | tr -d ' ' || echo 0 ) rb_rem_ref_row1=$(awk -F'\t' 'NR==1{print $1}' "$WT_DIR/spawn-refused.tsv" 2>/dev/null)"
 
 # wt_close remote failure surfaces classified warning, keeps record while wt_alive is true, removes once dead
 printf 'kind=terminal\nid=UUID-RCLS\nworkspace=\ngrammar=surface\nmachine=vm-r\n' > "$WT_DIR/worker-lane-rcls"
@@ -3739,6 +3744,7 @@ CMUX_SURFACE_LS_SEQ="$O/rcls2" CMUX_VM_CLOSE_RC=142 CMUX_VM_CLOSE_ERR="" wt_clos
 echo "rcls2_rc=$rcls2_rc rcls2_rec=$([ -f "$WT_DIR/worker-lane-rcls" ] && echo kept || echo gone)"
 
 # Local CLOSE-FAILED pin (#4816#issuecomment-7857962928): projected local surface with CMUX_CLOSE_SURFACE_FAIL=1
+rm -f "$WT_DIR/spawn-refused.tsv"
 printf 'kind=terminal\nid=UUID-LFAIL\nworkspace=\ngrammar=surface\nmachine=local\n' > "$WT_DIR/worker-lane-lfail"
 lfail_ls='{"machines":[{"id":"local","status":"running","local":true,"link_state":"n/a"}],"resources":[{"kind":"terminal","machine":"local","id":"local/terminal/UUID-LFAIL","lifecycle":"running"}],"projections":[{"id":"p-lf","workspace_id":"ws-fail","surface_id":"UUID-LFAIL","resource_id":"local/terminal/UUID-LFAIL"}]}'
 lf_direct_rc=0
@@ -3749,7 +3755,7 @@ lf_close_rc=0
 lf_close_out="$(CMUX_SURFACE_LS="$lfail_ls" CMUX_CLOSE_SURFACE_FAIL=1 wt_close "lane-lfail" 2>&1)" || lf_close_rc=$?
 echo "lf_close_rc=$lf_close_rc lf_close_rec=$([ -f "$WT_DIR/worker-lane-lfail" ] && echo kept || echo gone)"
 printf '%s\n' "$lf_close_out"
-echo "lf_ref_rows=$(awk -F'\t' '$1=="lane-lfail"{c++} END{print c+0}' "$WT_DIR/spawn-refused.tsv" 2>/dev/null)"
+echo "lf_ref_rows=$( [ -f "$WT_DIR/spawn-refused.tsv" ] && wc -l < "$WT_DIR/spawn-refused.tsv" | tr -d ' ' || echo 0 )"
 SH
 out="$(bash "$TMP/t_close_classify.sh" "$LIB" "$TMP/bin-host" "$TMP/Ot6" "$TMP/cmux_t6.log" "$TMP/closed_t6.log" 2>&1)"
 rc=0
@@ -3769,8 +3775,9 @@ for exp in \
   "emp1_rc=1" "CLOSE-FAILED surface 'UUID-EMP1' on 'vm-r' [close-failed, rc=1]: (no output)" \
   "san_rc=1" "san_lines=1 san_len=220" "san_ctrl=OK" "san_utf8_trunc=OK" \
   "so_rc=1" "CLOSE-FAILED surface 'UUID-SO' on 'vm-r' [vm-unreachable, rc=1]: stdout-diag: Destination not found: vm-r" \
+  "pre_ref_rows=0" \
   "rb_rem_rc=1" "CLOSE-FAILED surface 'UUID-REMRB' on 'vm-r' [vm-unreachable, rc=1]: This machine is not connected: vm-r." \
-  "WARNING lane-rem-rb: rollback could not close terminal 'UUID-REMRB' on 'vm-r'" "rb_rem_ref_rows=1" \
+  "WARNING lane-rem-rb: rollback could not close terminal 'UUID-REMRB' on 'vm-r'" "rb_rem_ref_rows=1 rb_rem_ref_row1=lane-rem-rb" \
   "rcls1_rc=1 rcls1_rec=kept" "CLOSE-FAILED surface 'UUID-RCLS' on 'vm-r' [timeout, rc=142]: (no output)" \
   "rcls2_rc=0 rcls2_rec=gone" \
   "lf_direct_rc=1" "CLOSE-FAILED surface 'UUID-LFAIL' on local: projected close-surface failed" \
