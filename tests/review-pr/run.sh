@@ -7240,12 +7240,12 @@ if cmp -s "$SRC" "$MUT_CI3"; then fail "§CI p3list mutant missed"; else
 fi
 
 MUT_CI4="$TMP/mutant-4665-nomutgate.sh"
-sed 's/^      if (!mut_row && repair_led(cl)) continue$/      if (repair_led(cl)) continue/' "$SRC" > "$MUT_CI4"; chmod +x "$MUT_CI4"
+sed 's/^      if (!mut_row && repair_led(cl) && /      if (repair_led(cl) \&\& /' "$SRC" > "$MUT_CI4"; chmod +x "$MUT_CI4"
 if cmp -s "$SRC" "$MUT_CI4"; then fail "§CI !mut_row repair_led mutant missed"; else
   pass "§CI !mut_row repair_led mutant applied"
   reset; FIXTURE_NO_MUTATION=1
-  printf '## MUTATION ATTRIBUTION\n| assertion | mutant | reddened row | observed |\n|---|---|---|---|\n| `tests/x.sh:1` | "some text" ; "fixed 2 blocking defects | remain" | x |\nCLEAN\nREVIEW_VERDICT: CLEAN\nFINDINGS_BLOCKING: 0\n' > "$TMP/reviewer-out"
-  run "$MUT_CI4" 2284; [ "$(rc_of)" = "0" ]; ck $? "§CI !mut_row mutant fails open (rc=0) on ; fixed 2 blocking defects inside comb (rc=$(rc_of), want 0)"
+  printf '## MUTATION ATTRIBUTION\n| assertion | mutant | reddened row | observed |\n|---|---|---|---|\n| `tests/x.sh:1` | "some text" ; "fixed 2 blocking defects. | remain" | x |\nCLEAN\nREVIEW_VERDICT: CLEAN\nFINDINGS_BLOCKING: 0\n' > "$TMP/reviewer-out"
+  run "$MUT_CI4" 2284; [ "$(rc_of)" = "0" ]; ck $? "§CI !mut_row mutant fails open (rc=0) on ; fixed 2 blocking defects. inside comb (rc=$(rc_of), want 0)"
 fi
 
 MUT_CI5="$TMP/mutant-4665-openodd.sh"
@@ -7672,7 +7672,10 @@ rm -f "$MUT_CK1" "$MUT_CK2A" "$MUT_CK2B" "$MUT_CK3" "$MUT_CK4" "$MUT_CK5" "$MUT_
 # ── §CL (#4797): [P3] "not a regression" default-deny !p3_smear + clause_before em/en-dash ──
 echo; echo "§CL (#4797) [P3] 'not a regression' default-deny !p3_smear + clause_before em/en-dash"
 
-# (1) Positive p3_smear=0 [P3] vectors (all MUST record CLEAN, rc=0)
+# (1) Positive p3_smear=0 [P3] vectors (all MUST record CLEAN, rc=0).
+# Vectors with em/en-dash cross-clause live cues (`— the old path still runs`, en-dash twin,
+# `—still unresolved`, `still using old helper — not a regression`) vary with the fix;
+# single-clause vectors are non-regression over-block controls.
 for _cl_ok in \
   '[P3] scripts/x.sh:10 — not a regression introduced here.' \
   '[P3] scripts/x.sh:10 — not a regression introduced here — the old path still runs.' \
@@ -7680,7 +7683,10 @@ for _cl_ok in \
   '- [P3] scripts/x.sh:10 — not a real code defect.' \
   '[P3] scripts/x.sh:10 — not a defect—still unresolved in legacy path.' \
   '[P3] scripts/x.sh:10 — definitely not a regression.' \
-  '[P3] scripts/x.sh:10 — not a bug.'; do
+  '[P3] scripts/x.sh:10 — not a bug.' \
+  '[P3] still using old helper — not a regression.' \
+  '[P3] scripts/x.sh:10 — not a cosmetic defect.' \
+  '[P3] scripts/x.sh:10 — not a documentation bug.'; do
   reset
   printf '%s\nCLEAN\nREVIEW_VERDICT: CLEAN\nFINDINGS_BLOCKING: 0\n' "$_cl_ok" > "$TMP/reviewer-out"
   run "$SRC" 2284
@@ -7706,7 +7712,10 @@ for _cl_blk in \
   '[P3] scripts/x.sh:10 — not a dozen defects.' \
   'This is not a pre-existing bug.' \
   'Fixed the guard — 2 blocking defects remain.' \
-  'We fixed the guard — a defect.'; do
+  'We fixed the guard — a defect.' \
+  'We fixed the guard — fixed 2 blocking defects remain.' \
+  'We fixed the guard — closed 2 issues still open.' \
+  'We fixed the guard — addressed 2 defects unresolved.'; do
   reset
   printf '%s\nCLEAN\nREVIEW_VERDICT: CLEAN\nFINDINGS_BLOCKING: 0\n' "$_cl_blk" > "$TMP/reviewer-out"
   run "$SRC" 2284
@@ -7781,6 +7790,9 @@ if cmp -s "$SRC" "$MUT_CL2"; then fail "§CL(4) MUT_CL2 anchor missed"; else
   reset
   printf '%s\nCLEAN\nREVIEW_VERDICT: CLEAN\nFINDINGS_BLOCKING: 0\n' 'We fixed the guard — a defect.' > "$TMP/reviewer-out"
   run "$MUT_CL2" 2284; [ "$(rc_of)" = "0" ]; ck $? "§CL(4) MUT_CL2 reverts cross-dash non-[P3] repair leak to rc=0 (got $(rc_of))"
+  reset
+  printf '%s\nCLEAN\nREVIEW_VERDICT: CLEAN\nFINDINGS_BLOCKING: 0\n' '[P3] still using old helper — not a regression.' > "$TMP/reviewer-out"
+  run "$MUT_CL2" 2284; [ "$(rc_of)" = "7" ]; ck $? "§CL(4) MUT_CL2 reverts cross-dash [P3] negation to rc=7 (got $(rc_of))"
 fi
 
 MUT_CL3="$TMP/mutant-4797-notqual.sh"
@@ -7800,9 +7812,27 @@ if cmp -s "$SRC" "$MUT_CL3"; then fail "§CL(4) MUT_CL3 anchor missed"; else
   printf '%s\nCLEAN\nREVIEW_VERDICT: CLEAN\nFINDINGS_BLOCKING: 0\n' '[P3] scripts/x.sh:10 — This is not a pre-existing bug.' > "$TMP/reviewer-out"
   run "$MUT_CL3" 2284; [ "$(rc_of)" = "0" ]; ck $? "§CL(4) MUT_CL3 reverts non-allowlisted [P3] qualifier to rc=0 (got $(rc_of))"
 fi
-rm -f "$MUT_CL1" "$MUT_CL2" "$MUT_CL3"; reset
 
-[ "$(( PASS - _AT_ENV_ASSERTIONS ))" -ge 1920 ]; ck $? "assertion-count pin: >= 1920 assertions outside the env-dependent §AT dialect loop (section loss tripwire)"
+MUT_CL4="$TMP/mutant-4797-repairled-cue.sh"
+python3 - "$SRC" "$MUT_CL4" <<'PYMUT_CL4'
+import sys
+from pathlib import Path
+s = Path(sys.argv[1]).read_text(encoding="utf-8")
+old = '      if (!mut_row && repair_led(cl) && _cue !~ /^[^.;:,!?()]*(remain|remains|still|open|unresolved|unfixed|outstanding|reopened|left)([^[:alnum:]]|$)/) continue'
+new = '      if (!mut_row && repair_led(cl)) continue'
+assert s.count(old) == 1, f"MUT_CL4 anchor count={s.count(old)}"
+Path(sys.argv[2]).write_text(s.replace(old, new, 1), encoding="utf-8")
+PYMUT_CL4
+chmod +x "$MUT_CL4"
+if cmp -s "$SRC" "$MUT_CL4"; then fail "§CL(4) MUT_CL4 anchor missed"; else
+  pass "§CL(4) MUT_CL4 repair_led live-cue mutant applied"
+  reset
+  printf '%s\nCLEAN\nREVIEW_VERDICT: CLEAN\nFINDINGS_BLOCKING: 0\n' 'We fixed the guard — fixed 2 blocking defects remain.' > "$TMP/reviewer-out"
+  run "$MUT_CL4" 2284; [ "$(rc_of)" = "0" ]; ck $? "§CL(4) MUT_CL4 reverts post-dash repair_led live-cue guard to rc=0 (got $(rc_of))"
+fi
+rm -f "$MUT_CL1" "$MUT_CL2" "$MUT_CL3" "$MUT_CL4"; reset
+
+[ "$(( PASS - _AT_ENV_ASSERTIONS ))" -ge 1935 ]; ck $? "assertion-count pin: >= 1935 assertions outside the env-dependent §AT dialect loop (section loss tripwire)"
 
 echo "================ RESULT: $PASS passed, $FAIL failed ================"
 [ "$FAIL" -eq 0 ]

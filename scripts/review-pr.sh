@@ -3517,7 +3517,7 @@ BEGIN {
   # (matching the [P3] gate below); kept distinct from `_is_live()`/`_cue` (§BV(6), #4821) so
   # the §BV(6) regex-extraction pin stays intact.
   p3_live_re = "(^|[^[:alnum:]])(remain|remains|remaining|still|open|unresolved|unfixed|outstanding|reopened|left)([^[:alnum:]]|$)"
-  p3_neg_qual_re = "code|present|correctness|real|actual|genuine|new|security|runtime|functional|logic|syntax|type"
+  p3_neg_qual_re = "code|present|correctness|real|actual|genuine|new|security|runtime|functional|logic|syntax|type|minor|cosmetic|documentation|doc|style|stylistic"
 }
 {
   # ⛔ CASE-FOLDED, because awk match() honours no -i (P0, seventh fresh review of #2288 — MEASURED:
@@ -3610,8 +3610,9 @@ BEGIN {
       # `fixed the P3 nit (2 blocking defects remain)` recorded clean because the parenthesis belongs to
       # the MATCH, so the prefix still held the repair and the clause split never saw the boundary).
       cl = (substr(_head, 1, 1) == "(") ? "" : clause_before(pre)
-      # …and one stated at the head of THIS clause is not either
-      if (!mut_row && repair_led(cl)) continue
+      # …and one stated at the head of THIS clause is not either — UNLESS a live cue follows
+      # in this clause (#4797 Round 1 P1: `We fixed the guard — fixed 2 blocking defects remain.`).
+      if (!mut_row && repair_led(cl) && _cue !~ /^[^.;:,!?()]*(remain|remains|still|open|unresolved|unfixed|outstanding|reopened|left)([^[:alnum:]]|$)/) continue
       # ⛔ AN INDEFINITE ARTICLE NEEDS THE REPAIR ANYWHERE IN THE CLAUSE (P2, eighth fresh review of
       # #2288 — MEASURED over-block, the direction that costs a PAID run: `a` is a numeral here, so
       # `**Verdict:** CLEAN — a bug in the retry path was fixed in round 2.` refused once this branch
