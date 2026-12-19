@@ -6752,6 +6752,7 @@ def run_pass(args, rubric_note: str = "") -> int:
         # The cause slot is scoped per PR: `per_pr_checks()` resets it, but a classifier that
         # raises BEFORE that call would otherwise report the previous PR's error (#1872 r4).
         setattr(CLASSIFIER, "GH_LAST_ERROR", "")
+        setattr(CLASSIFIER, "_LAST_REST_CR_INCOMPLETE", False)
         try:
             k, why, cr = classify(p)
         except Exception as e:
@@ -6782,6 +6783,7 @@ def run_pass(args, rubric_note: str = "") -> int:
             _pr_base = (p.get("baseRefName") or "").strip() or None
             _file_status = "UNREADABLE"
             _eff_files = None
+            _fetched_fresh = False
             _raw_files = p.get("files")
             _need_fetch = (
                 "files" not in p
@@ -6835,6 +6837,7 @@ def run_pass(args, rubric_note: str = "") -> int:
                     _file_status = "OK"
                     _eff_files = _fetched
                     p["files"] = _fetched
+                    _fetched_fresh = True
             _cr_ok = _sp_rest_check_runs_complete(cr)
             _sp_verdict, _sp_guard, _sp_files = _sp.evaluate_surface_policy(
                 REPO,
@@ -6859,20 +6862,27 @@ def run_pass(args, rubric_note: str = "") -> int:
                     % (_pr_num, k, _sp_verdict, _sp_guard, _sp_files))
                 skipped["surface"] = skipped.get("surface", 0) + 1
                 surface_held_idx.add(idx)
-                if not args.dry_run and _pr_head and len(_pr_head) == 40:
-                    _park_dir = _sp.resolve_writable_park_state_dir()
-                    if _park_dir:
-                        try:
-                            _sp.park_write(
-                                _park_dir,
-                                int(_pr_num),
-                                _pr_head.lower(),
-                                "surface-policy: %s (human decision required)" % _sp_verdict,
-                                origin="human",
-                            )
-                        except Exception as _pw_exc:
-                            log("WARN #%s: surface-policy park_write failed in %s: %s"
-                                % (_pr_num, _park_dir, _pw_exc))
+                if not args.dry_run:
+                    try:
+                        _sp.ensure_auto_disabled(REPO, int(_pr_num), gh_text_fn=_sp_gh_text)
+                    except Exception as _da_exc:
+                        log("WARN #%s: surface-policy ensure_auto_disabled failed: %s"
+                            % (_pr_num, _da_exc))
+                    if _pr_head and len(_pr_head) == 40:
+                        _park_dir = _sp.resolve_writable_park_state_dir()
+                        if _park_dir:
+                            try:
+                                _sp.park_write(
+                                    _park_dir,
+                                    int(_pr_num),
+                                    _pr_head.lower(),
+                                    "surface-policy: %s (human decision required)" % _sp_verdict,
+                                    origin="human",
+                                    preserve_human=True,
+                                )
+                            except Exception as _pw_exc:
+                                log("WARN #%s: surface-policy park_write failed in %s: %s"
+                                    % (_pr_num, _park_dir, _pw_exc))
                 continue
             if _sp_verdict.startswith("HOLD_"):
                 if _sp_verdict == "HOLD_UNREADABLE_FILES":
@@ -6889,9 +6899,18 @@ def run_pass(args, rubric_note: str = "") -> int:
                 if k == "running":
                     skipped["running"] = skipped.get("running", 0) + 1
                     continue
-            elif k == "running":
-                skipped["running"] = skipped.get("running", 0) + 1
-                continue
+            else:
+                if _fetched_fresh and k == "running" and _sp.verdict_allows_land(_sp_verdict) and classify is evaluate:
+                    try:
+                        k, why, cr = CLASSIFIER.classify_one(
+                            p, surface_blind=False, cr=cr, surface_verdict=_sp_verdict
+                        )
+                    except TypeError as _rc_exc:
+                        if "surface_verdict" not in str(_rc_exc) and "cr" not in str(_rc_exc):
+                            raise
+                if k == "running":
+                    skipped["running"] = skipped.get("running", 0) + 1
+                    continue
         else:
             if k == "running":
                 skipped["running"] = skipped.get("running", 0) + 1

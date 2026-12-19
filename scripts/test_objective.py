@@ -4242,3 +4242,51 @@ def test_classify_one_surface_blind_gql_fallback_and_gh_text(monkeypatch, tmp_pa
     assert run_calls[0][1] is not None and run_calls[0][1].get("GH_LAYER_TEST") == "1"
     with pytest.raises(RuntimeError, match="gh failed rc=1: boom"):
         objective._surface_gh_text(["api", "repos/o/r"])
+
+
+def test_gh_paginate_check_runs_completeness_fail_closed(monkeypatch):
+    """PR 2 (#4828 R1 P2): objective.gh(paginate=True) fails closed on missing/bool/truncated total_count."""
+    import types as _types
+
+    rest_cr = {
+        "id": 901,
+        "name": "surface-guard",
+        "status": "completed",
+        "conclusion": "success",
+        "app": {"slug": "github-actions"},
+        "check_suite": {"id": 801},
+    }
+
+    def _run_pages(pages):
+        monkeypatch.setattr(
+            objective.subprocess,
+            "run",
+            lambda *a, **kw: _types.SimpleNamespace(returncode=0, stdout=json.dumps(pages), stderr=""),
+        )
+        monkeypatch.setattr(objective, "_LAST_REST_CR_INCOMPLETE", False)
+        return objective.gh("repos/daniel-ospina/tortoise/commits/abc/check-runs", paginate=True)
+
+    # Valid complete page -> _LAST_REST_CR_INCOMPLETE False, _rest_check_runs_complete True.
+    cr = _run_pages([{"total_count": 1, "check_runs": [rest_cr]}])
+    assert objective._LAST_REST_CR_INCOMPLETE is False
+    assert objective._rest_check_runs_complete(cr) is True
+
+    # Missing total_count -> fail closed.
+    cr = _run_pages([{"check_runs": [rest_cr]}])
+    assert objective._LAST_REST_CR_INCOMPLETE is True
+    assert objective._rest_check_runs_complete(cr) is False
+
+    # Bool total_count -> fail closed.
+    cr = _run_pages([{"total_count": True, "check_runs": [rest_cr]}])
+    assert objective._LAST_REST_CR_INCOMPLETE is True
+    assert objective._rest_check_runs_complete(cr) is False
+
+    # Truncated page (len < total_count) -> fail closed.
+    cr = _run_pages([{"total_count": 2, "check_runs": [rest_cr]}])
+    assert objective._LAST_REST_CR_INCOMPLETE is True
+    assert objective._rest_check_runs_complete(cr) is False
+
+    # Non-check-runs page mixed into paginated response -> fail closed.
+    cr = _run_pages([{"total_count": 1, "check_runs": [rest_cr]}, []])
+    assert objective._LAST_REST_CR_INCOMPLETE is True
+    assert objective._rest_check_runs_complete(cr) is False

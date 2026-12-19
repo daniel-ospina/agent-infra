@@ -717,21 +717,27 @@ def gh(*args, paginate=False):
         saw_check_runs = False
         bad_total = False
         max_total = 0
+        non_cr_page = False
         for page in d:
             if isinstance(page, dict) and "check_runs" in page:
                 saw_check_runs = True
-                if "total_count" in page:
-                    tc = page.get("total_count")
-                    if isinstance(tc, int) and not isinstance(tc, bool) and tc >= 0:
-                        if tc > max_total:
-                            max_total = tc
-                    else:
-                        bad_total = True
-                flat += page["check_runs"]
+                tc = page.get("total_count")
+                if isinstance(tc, int) and not isinstance(tc, bool) and tc >= 0:
+                    if tc > max_total:
+                        max_total = tc
+                else:
+                    bad_total = True
+                if isinstance(page["check_runs"], list):
+                    flat += page["check_runs"]
+                else:
+                    bad_total = True
             elif isinstance(page, list):
+                non_cr_page = True
                 flat += page
+            else:
+                non_cr_page = True
         if saw_check_runs:
-            _LAST_REST_CR_INCOMPLETE = bad_total or (max_total > 0 and len(flat) < max_total)
+            _LAST_REST_CR_INCOMPLETE = bad_total or non_cr_page or (len(flat) < max_total)
         return flat
     return d
 
@@ -2099,7 +2105,7 @@ def _review_policy_for_repo(repo):
     return rf, rg
 
 
-def classify_one(p, *, surface_blind=False):
+def classify_one(p, *, surface_blind=False, cr=None, surface_verdict=None):
     """(class, why, cr) for ONE non-draft PR -- THE SINGLE CLASSIFIER, one read of the evidence.
 
     Both readers go through here: `classify_queue()` below (the beat's per-class counts) and
@@ -2131,10 +2137,11 @@ def classify_one(p, *, surface_blind=False):
     `classify_pr`'s alone. Without it every PR would spend a run read per never-started child on
     every pass, on a shared and rate-limited token.
     """
-    global _LAST_REST_CR_INCOMPLETE
-    _LAST_REST_CR_INCOMPLETE = False
     head = p.get("headRefOid") or ""
-    cr = per_pr_checks(head)
+    if cr is None:
+        global _LAST_REST_CR_INCOMPLETE
+        _LAST_REST_CR_INCOMPLETE = False
+        cr = per_pr_checks(head)
     now = time.time()
     clock = _pass_run_clock()
     stalled, flight_stalled, gated_absent = [], [], []
@@ -2152,8 +2159,8 @@ def classify_one(p, *, surface_blind=False):
                                             collapse=False)
     _rf, _rg = _review_policy_for_repo(REPO)
     _sp = _load_surface_policy()
-    _surface_verdict = None
-    if REPO and REPO.strip() and _sp.is_active_repo(REPO):
+    _surface_verdict = surface_verdict
+    if _surface_verdict is None and REPO and REPO.strip() and _sp.is_active_repo(REPO):
         _pr_num = p.get("number")
         if isinstance(_pr_num, int) and not isinstance(_pr_num, bool) and _pr_num > 0:
             _f_status = None
