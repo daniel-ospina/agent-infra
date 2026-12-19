@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/tmp/tmp.0OspCAbQCK/O/logs/landing.log"
+    },
+    {
+      "kind": "branch",
+      "value": "master"
+    },
+    {
+      "kind": "sha",
+      "value": "037cc0a657f843bf5d7564c190d311bb41e4f8b1"
+    },
+    {
+      "kind": "worktree",
+      "value": "/tmp/tmp.0OspCAbQCK/wt4"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 900,
+  "duration_s": 7,
+  "ended_at": 1797710442,
+  "exit_code": 0,
+  "heartbeat_at": 1797710442,
+  "host": "pi-cell-1",
+  "issue": 2834,
+  "kind": "lane",
+  "lane_id": "pi-cell-1.klane-2834-1797710435-p953715-c28d45e1",
+  "lease_until": 1797711342,
+  "pid": 953715,
+  "reason": null,
+  "repo": null,
+  "schema": 1,
+  "started_at": 1797710435,
+  "state": "DONE",
+  "tag": "2834",
+  "worktree": "/tmp/tmp.0OspCAbQCK/wt4"
+}
