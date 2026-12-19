@@ -796,15 +796,15 @@ _image_in_use() {
     local img_id="$1" refs="$2" used_ids="$3" used_refs="$4" ref bare_id
     bare_id="${img_id#sha256:}"
     if [ -n "$used_ids" ]; then
-        if printf '%s\n' "$used_ids" | grep -Fxq -- "$img_id"; then return 0; fi
-        if [ -n "$bare_id" ] && printf '%s\n' "$used_ids" | grep -Fxq -- "$bare_id"; then return 0; fi
+        if grep -Fxq -- "$img_id" <<<"$used_ids"; then return 0; fi
+        if [ -n "$bare_id" ] && grep -Fxq -- "$bare_id" <<<"$used_ids"; then return 0; fi
     fi
     if [ -n "$used_refs" ]; then
-        if printf '%s\n' "$used_refs" | grep -Fxq -- "$img_id"; then return 0; fi
-        if [ -n "$bare_id" ] && printf '%s\n' "$used_refs" | grep -Fxq -- "$bare_id"; then return 0; fi
+        if grep -Fxq -- "$img_id" <<<"$used_refs"; then return 0; fi
+        if [ -n "$bare_id" ] && grep -Fxq -- "$bare_id" <<<"$used_refs"; then return 0; fi
         while IFS= read -r ref; do
             [ -n "$ref" ] || continue
-            if printf '%s\n' "$used_refs" | grep -Fxq -- "$ref"; then return 0; fi
+            if grep -Fxq -- "$ref" <<<"$used_refs"; then return 0; fi
         done <<<"$refs"
     fi
     return 1
@@ -855,7 +855,7 @@ arm4_reap_aged_unused_images() {
     # Collect unique image IDs (bash 3.2 compatible; no associative arrays).
     while IFS='	' read -r img_id repo_tag; do
         [ -n "$img_id" ] || continue
-        if [ -z "$seen_ids" ] || ! printf '%s\n' "$seen_ids" | grep -Fxq -- "$img_id"; then
+        if [ -z "$seen_ids" ] || ! grep -Fxq -- "$img_id" <<<"$seen_ids"; then
             seen_ids="${seen_ids}${img_id}"$'\n'
         fi
     done <<<"$img_listing"
@@ -869,7 +869,7 @@ arm4_reap_aged_unused_images() {
             case "$repo_tag" in
                 '<none>:<none>'|*':<none>'|'<none>:'*) continue ;;
             esac
-            if [ -z "$refs" ] || ! printf '%s\n' "$refs" | grep -Fxq -- "$repo_tag"; then
+            if [ -z "$refs" ] || ! grep -Fxq -- "$repo_tag" <<<"$refs"; then
                 refs="${refs}${repo_tag}"$'\n'
             fi
         done <<<"$img_listing"
@@ -899,7 +899,7 @@ arm4_reap_aged_unused_images() {
             continue
         fi
 
-        disp_ref="$(printf '%s\n' "$refs" | sed '/^$/d' | head -1)"
+        disp_ref="${refs%%$'\n'*}"
         [ -n "$disp_ref" ] || disp_ref="$img_id"
         if [ "$mode" = "dry" ]; then
             CANDIDATES=$((CANDIDATES + 1))
