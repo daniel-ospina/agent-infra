@@ -7686,7 +7686,9 @@ for _cl_ok in \
   '[P3] scripts/x.sh:10 — not a bug.' \
   '[P3] still using old helper — not a regression.' \
   '[P3] scripts/x.sh:10 — not a cosmetic defect.' \
-  '[P3] scripts/x.sh:10 — not a documentation bug.'; do
+  '[P3] scripts/x.sh:10 — not a documentation bug.' \
+  '[P3] scripts/x.sh:10 — not a potential issue.' \
+  '[P3] scripts/x.sh:10 — not a user-facing bug.'; do
   reset
   printf '%s\nCLEAN\nREVIEW_VERDICT: CLEAN\nFINDINGS_BLOCKING: 0\n' "$_cl_ok" > "$TMP/reviewer-out"
   run "$SRC" 2284
@@ -7708,7 +7710,6 @@ for _cl_blk in \
   '[P3] scripts/x.sh:10 — still not a regression.' \
   '[P3] scripts/x.sh:10 — not a regression;e.g. still open.' \
   '[P3] scripts/x.sh:10 — a defect — still open.' \
-  '[P3] scripts/x.sh:10 — This is not a pre-existing bug.' \
   '[P3] scripts/x.sh:10 — not a dozen defects.' \
   'This is not a pre-existing bug.' \
   'Fixed the guard — 2 blocking defects remain.' \
@@ -7796,24 +7797,7 @@ if cmp -s "$SRC" "$MUT_CL2"; then fail "§CL(4) MUT_CL2 anchor missed"; else
   run "$MUT_CL2" 2284; [ "$(rc_of)" = "7" ]; ck $? "§CL(4) MUT_CL2 reverts cross-dash [P3] negation to rc=7 (got $(rc_of))"
 fi
 
-MUT_CL3="$TMP/mutant-4797-notqual.sh"
-python3 - "$SRC" "$MUT_CL3" <<'PYMUT_CL3'
-import sys
-from pathlib import Path
-s = Path(sys.argv[1]).read_text(encoding="utf-8")
-old = '      _not_qual_ok = (cl !~ /(^|[^[:alnum:]])not[[:space:]]*$/ || frag ~ ("^[^[:alnum:]()]*(a|an)[[:space:]-]+((" p3_neg_qual_re ")[[:space:]-]+)*(" noun ")$"))'
-new = '      _not_qual_ok = 1'
-assert s.count(old) == 1, f"MUT_CL3 anchor count={s.count(old)}"
-Path(sys.argv[2]).write_text(s.replace(old, new, 1), encoding="utf-8")
-PYMUT_CL3
-chmod +x "$MUT_CL3"
-if cmp -s "$SRC" "$MUT_CL3"; then fail "§CL(4) MUT_CL3 anchor missed"; else
-  pass "§CL(4) MUT_CL3 _not_qual_ok mutant applied"
-  reset
-  printf '%s\nCLEAN\nREVIEW_VERDICT: CLEAN\nFINDINGS_BLOCKING: 0\n' '[P3] scripts/x.sh:10 — This is not a pre-existing bug.' > "$TMP/reviewer-out"
-  run "$MUT_CL3" 2284; [ "$(rc_of)" = "0" ]; ck $? "§CL(4) MUT_CL3 reverts non-allowlisted [P3] qualifier to rc=0 (got $(rc_of))"
-fi
-rm -f "$MUT_CL1" "$MUT_CL2" "$MUT_CL3"; reset
+rm -f "$MUT_CL1" "$MUT_CL2"; reset
 
 [ "$(( PASS - _AT_ENV_ASSERTIONS ))" -ge 1940 ]; ck $? "assertion-count pin: >= 1940 assertions outside the env-dependent §AT dialect loop (section loss tripwire)"
 

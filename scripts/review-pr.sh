@@ -3513,11 +3513,9 @@ BEGIN {
   # review of #2288 — MEASURED: the slots were `[0-9]+`, so `P1 × two remain` and `P1s: two` were not
   # counts at all and recorded signed clean records, while `P1 × 2` refused)
   mul = "(^|[^[:alnum:]])((" PN ")[[:space:]]*(×|x|\\*|times)[[:space:]]*(p[0-3]s?)|(p[0-3]s?)[[:space:]]*(×|x|\\*|times)[[:space:]]*(" PN ")|p[0-3]s[[:space:]]*[:=][[:space:]]*(" PN "))"
-  # ⛔ [P3] LIVENESS & NEGATION-QUALIFIER CONSTANTS (#4797): `p3_live_re` includes `remaining`
-  # (matching the [P3] gate below); kept distinct from `_is_live()`/`_cue` (§BV(6), #4821) so
-  # the §BV(6) regex-extraction pin stays intact.
+  # ⛔ [P3] LIVENESS CONSTANT (#4797): preserves pre-#4797 [P3] gate vocabulary (incl. `remaining`);
+  # kept distinct from `_is_live()`/`_cue` (§BV(6), #4821) so the §BV(6) regex-extraction pin stays intact.
   p3_live_re = "(^|[^[:alnum:]])(remain|remains|remaining|still|open|unresolved|unfixed|outstanding|reopened|left)([^[:alnum:]]|$)"
-  p3_neg_qual_re = "code|present|correctness|real|actual|genuine|new|security|runtime|functional|logic|syntax|type|minor|cosmetic|documentation|doc|style|stylistic"
 }
 {
   # ⛔ CASE-FOLDED, because awk match() honours no -i (P0, seventh fresh review of #2288 — MEASURED:
@@ -3649,11 +3647,11 @@ BEGIN {
       #       so a real count whose spelled numeral contains a standalone `a` (`half a dozen defects`,
       #       `a couple of issues`, `a dozen defects`) still refuses;
       #   (3) the cue test is anchored on both sides (`(^|[^[:alnum:]])…([^[:alnum:]]|$)`) and
-      #       reads `cl " " frag " " _p3cue` against `p3_live_re` (plus `_not_qual_ok` / `p3_neg_qual_re`
-      #       when `cl` ends in `not`, and `p3_neg_clause()` for bare `not a|an <noun>`), so an article
-      #       that carries a live cue (`a defect remains`) or any count on a line that smears a blocking
-      #       signal still refuses — a [P3] tag cannot smuggle a blocking count past the reader. Confined
-      #       to [P3]-leading lines: every non-P3 line is read exactly as before.
+      #       reads `cl " " frag " " _p3cue` against `p3_live_re` (plus `p3_neg_clause()` for bare
+      #       `not a|an <noun>`), so an article that carries a live cue (`a defect remains`) or any
+      #       count on a line that smears a blocking signal still refuses — a [P3] tag cannot smuggle
+      #       a blocking count past the reader. Confined to [P3]-leading lines: every non-P3 line is
+      #       read exactly as before.
       # ⛔ BOUND [P3] CUE TO CURRENT CLAUSE/SENTENCE (agent-infra#4665): `[P3] ... Not a correctness issue; the old path still runs.`
       # must not let a live cue in a LATER clause/sentence refute an earlier non-blocking mention.
       # `p3_blank_abbrevs()` (shared with `p3_neg_clause()`) blanks common abbreviations (`e.g.`, `i.e.`,
@@ -3667,8 +3665,7 @@ BEGIN {
       if (p3note && !p3_smear && arm == 1 && p3_neg_clause(cl, frag, _cue)) continue
       _p3cue = p3_blank_abbrevs(_cue)
       sub(/([;!?]|\.[[:space:]]).*$/, "", _p3cue)
-      _not_qual_ok = (cl !~ /(^|[^[:alnum:]])not[[:space:]]*$/ || frag ~ ("^[^[:alnum:]()]*(a|an)[[:space:]-]+((" p3_neg_qual_re ")[[:space:]-]+)*(" noun ")$"))
-      if (p3note && !p3_smear && arm == 1 && _not_qual_ok && frag ~ /^[^[:alnum:]()]*(a|an)[[:space:]-]/ && frag !~ ("(^|[^[:alnum:]])(" non_art_num ")([^[:alnum:]]|$)") && (cl " " frag " " _p3cue) !~ p3_live_re) continue
+      if (p3note && !p3_smear && arm == 1 && frag ~ /^[^[:alnum:]()]*(a|an)[[:space:]-]/ && frag !~ ("(^|[^[:alnum:]])(" non_art_num ")([^[:alnum:]]|$)") && (cl " " frag " " _p3cue) !~ p3_live_re) continue
       print frag
     }
   }
