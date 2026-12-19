@@ -11,7 +11,7 @@
 # (disk-reaper.sh, ONE entry point over the three sinks) was scheduled on Linux only, so the Mac had
 # no consolidated pass at all and the venv class had NO periodic owner there — the exact gap this
 # consolidates. This installer now converges the same pass on either platform:
-#   Linux  eldato-disk-reaper.service + .timer   — hourly (OnCalendar=hourly, Persistent=true)
+#   Linux  eldato-disk-reaper.service + .timer   — hourly at :05 (OnCalendar=*:05:00, Persistent=true)
 #   macOS  com.eldato.disk-reaper LaunchAgent    — hourly (StartInterval=3600)
 # It does NOT re-implement either scheduler: the plist is rendered here and bootstrapped with
 # launchctl, exactly as the systemd units are rendered here and enabled with systemctl.
