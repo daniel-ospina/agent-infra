@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/fix-14655-source-read-filter.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/14655-source-filter-read-doors"
+    },
+    {
+      "kind": "sha",
+      "value": "899a085f0bd3d4a95f469a0e857e8c381e41adb8"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/fix-14655-source-read-filter"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 4200,
+  "duration_s": 1089,
+  "ended_at": 1797638633,
+  "exit_code": 0,
+  "heartbeat_at": 1797638633,
+  "host": "pi-cell-1",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-1.kbg-fix-14655-source-read-filter-1797637544-p2794297-16ba7f4c",
+  "lease_until": 1797642833,
+  "pid": 2794297,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797637544,
+  "state": "DONE",
+  "tag": "fix-14655-source-read-filter",
+  "worktree": "/home/cmux/tortoise/.worktrees/fix-14655-source-read-filter"
+}
