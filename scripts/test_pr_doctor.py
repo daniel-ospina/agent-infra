@@ -11604,6 +11604,7 @@ def test_surface_policy_rubric_seams_and_contract_note_rollback(monkeypatch):
     """PR 2 (#4747): _RUBRIC_REPO is removed; baseline seam counts; rollback stays safe."""
     assert hasattr(pr, "_RUBRIC_REPO") is False
 
+    monkeypatch.delenv("SURFACE_POLICY_REPOS", raising=False)
     monkeypatch.setenv("OBJECTIVE_REQUIRED", "pricing-artifact")
     monkeypatch.delenv("OBJECTIVE_SURFACE", raising=False)
     monkeypatch.setenv("OBJECTIVE_SURFACE_BASELINE", "extra/baseline.yml")
@@ -12378,3 +12379,114 @@ def test_surface_policy_park_write_skip_emits_warn(monkeypatch, tmp_path):
     assert rc2 == pr.EXIT_CLEAN, joined2
     assert dispatched == [], joined2
     assert "WARN #65: surface-policy park_write skipped: invalid head SHA" in joined2, joined2
+
+
+def test_surface_policy_graphql_rename_fetches_rest_and_malformed_escalates_ask_user(monkeypatch, tmp_path):
+    """PR 2 (#4828 R11): GraphQL rename/copy triggers REST fetch; unusable OK list escalates ASK-USER."""
+    sp = pr._load_surface_policy()
+    monkeypatch.delenv("SURFACE_POLICY_REPOS", raising=False)
+    monkeypatch.delenv("OBJECTIVE_SURFACE_BASELINE", raising=False)
+    monkeypatch.delenv("OBJECTIVE_SURFACE", raising=False)
+    monkeypatch.setenv("SURFACE_POLICY_CACHE_DIR", str(tmp_path / "sp-cache"))
+    monkeypatch.setattr(sp, "resolve_orch_dir", lambda: "")
+    monkeypatch.setattr(sp, "ensure_auto_disabled", lambda repo, pr_num, gh_text_fn=None: None)
+    park_calls = []
+    monkeypatch.setattr(sp, "resolve_writable_park_state_dir", lambda: str(tmp_path / "park"))
+    monkeypatch.setattr(
+        sp,
+        "park_write",
+        lambda park_dir, pr_num, head, reason, origin="human", preserve_human=True: park_calls.append(
+            (pr_num, head, reason, origin, preserve_human)
+        ),
+    )
+    sg_cr = [
+        {
+            "id": 730,
+            "name": "surface-guard",
+            "status": "completed",
+            "conclusion": "success",
+            "app": {"slug": "github-actions"},
+            "check_suite": {"id": 630},
+        }
+    ]
+    monkeypatch.setattr(pr.CLASSIFIER, "classify_one", lambda p, **kw: ("call-rail", None, sg_cr))
+
+    # 1. GraphQL RENAMED without previousFilename -> fetches REST; clean rename dispatches.
+    fetch_calls = []
+    rest_by_pr = {
+        66: ("OK", [{"filename": "docs/new.md", "status": "renamed", "previous_filename": "docs/old.md"}]),
+        67: ("OK", [{"filename": "docs/moved.md", "status": "renamed", "previous_filename": "config/surface-manifest.yml"}]),
+    }
+
+    def _fake_fetch(repo, pr_num, **kw):
+        fetch_calls.append(pr_num)
+        return rest_by_pr[pr_num]
+
+    monkeypatch.setattr(sp, "fetch_pr_changed_files", _fake_fetch)
+    pr_clean_rename = dict(
+        _pr(66, head="1" * 40),
+        baseRefName="main",
+        mergeable="MERGEABLE",
+        body="",
+        files=[{"path": "docs/new.md", "changeType": "RENAMED"}],
+    )
+    dispatched = []
+    rc1, joined1, payload1 = _drive_pass(
+        monkeypatch,
+        [pr_clean_rename],
+        pr.evaluate,
+        dispatch=lambda p, a, t, dry, *_r: dispatched.append((p["number"], a)) or (True, "spawned", False),
+        argv=("pr-doctor.py", "--repo", "daniel-ospina/tortoise"),
+    )
+    assert fetch_calls == [66], fetch_calls
+    assert rc1 == pr.EXIT_CLEAN, joined1
+    assert dispatched == [(66, "call-rail")], (dispatched, joined1)
+    assert "ASK-USER" not in joined1, joined1
+    assert payload1.get("running", 0) == 0, payload1
+
+    # 2. GraphQL RENAMED from baseline path -> fetches REST; triggers PARK_HUMAN_BASELINE.
+    pr_base_rename = dict(
+        _pr(67, head="2" * 40),
+        baseRefName="main",
+        mergeable="MERGEABLE",
+        body="",
+        files=[{"path": "docs/moved.md", "changeType": "RENAMED"}],
+    )
+    dispatched.clear()
+    park_calls.clear()
+    rc2, joined2, _payload2 = _drive_pass(
+        monkeypatch,
+        [pr_base_rename],
+        pr.evaluate,
+        dispatch=lambda p, a, t, dry, *_r: dispatched.append((p["number"], a)) or (True, "spawned", False),
+        argv=("pr-doctor.py", "--repo", "daniel-ospina/tortoise"),
+    )
+    assert fetch_calls == [66, 67], fetch_calls
+    assert rc2 == pr.EXIT_CLEAN, joined2
+    assert dispatched == [], joined2
+    assert "ASK-USER #67" in joined2 and "PARK_HUMAN_BASELINE" in joined2, joined2
+    assert len(park_calls) == 1 and park_calls[0][0] == 67, park_calls
+
+    # 3. Malformed path entry with _file_status == "OK" -> escalates to surface_unreadable ASK-USER (not running).
+    pr_bad_entry = dict(
+        _pr(68, head="3" * 40),
+        baseRefName="main",
+        mergeable="MERGEABLE",
+        body="",
+        files=[{"path": "../escape.py"}],
+    )
+    dispatched.clear()
+    park_calls.clear()
+    rc3, joined3, payload3 = _drive_pass(
+        monkeypatch,
+        [pr_bad_entry],
+        pr.evaluate,
+        dispatch=lambda p, a, t, dry, *_r: dispatched.append((p["number"], a)) or (True, "spawned", False),
+        argv=("pr-doctor.py", "--repo", "daniel-ospina/tortoise"),
+    )
+    assert fetch_calls == [66, 67], fetch_calls
+    assert dispatched == [], joined3
+    assert "ASK-USER #68" in joined3 and "HOLD_UNREADABLE_FILES" in joined3, joined3
+    assert "HELD for an unusable changed-file list" in joined3, joined3
+    assert payload3.get("running", 0) == 0, payload3
+    assert "unusable" in joined3 or "filelist=" in joined3, joined3

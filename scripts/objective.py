@@ -121,6 +121,23 @@ def _surface_gh_text(args, timeout=60):
         raise RuntimeError(f"gh failed rc={r.returncode}: {(r.stderr or '').strip()[:240]}")
     return r.stdout or ""
 
+
+def _files_missing_rename_source(files):
+    """True when GraphQL file entries mark a rename/copy without previous_filename."""
+    if not isinstance(files, list):
+        return False
+    for entry in files:
+        if not isinstance(entry, dict):
+            continue
+        status = str(entry.get("status") or entry.get("changeType") or "").strip().lower()
+        if (
+            status in ("renamed", "copied")
+            and entry.get("previous_filename") is None
+            and entry.get("previousFilename") is None
+        ):
+            return True
+    return False
+
 # ⛔ THE REPO IS READ, NOT ASSUMED, AND IT MUST BE READ HERE FIRST (agent-infra#1989). This file is
 # the fleet's ONE classifier -- `pr-doctor.py` calls `classify_one()` here rather than carrying a
 # second predicate (#1872) -- but it hardcoded tortoise, so a consumer standing in ANY other repo
@@ -2198,6 +2215,8 @@ def classify_one(p, *, surface_blind=False, cr=None, surface_verdict=None):
                             _f_status, _f_list = "UNREADABLE", None
                         elif len(_f_list) >= 100:
                             _f_status, _f_list = "TRUNCATED", None
+                        elif _files_missing_rename_source(_f_list):
+                            _f_status, _f_list = None, None
                         else:
                             _f_status = "OK"
                     else:

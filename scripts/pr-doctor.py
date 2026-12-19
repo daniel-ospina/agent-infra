@@ -158,6 +158,23 @@ def _sp_rest_check_runs_complete(cr) -> bool:
             for c in cr
         )
     )
+
+
+def _files_missing_rename_source(files):
+    """True when GraphQL file entries mark a rename/copy without previous_filename."""
+    if not isinstance(files, list):
+        return False
+    for entry in files:
+        if not isinstance(entry, dict):
+            continue
+        status = str(entry.get("status") or entry.get("changeType") or "").strip().lower()
+        if (
+            status in ("renamed", "copied")
+            and entry.get("previous_filename") is None
+            and entry.get("previousFilename") is None
+        ):
+            return True
+    return False
 import signal
 import stat
 import subprocess
@@ -6810,6 +6827,7 @@ def run_pass(args, rubric_note: str = "") -> int:
                 or not isinstance(_raw_files, list)
                 or (SURFACE_BLIND and not _raw_files)
                 or len(_raw_files) >= 100
+                or _files_missing_rename_source(_raw_files)
             )
             if not _need_fetch:
                 _file_status = "OK"
@@ -6930,9 +6948,13 @@ def run_pass(args, rubric_note: str = "") -> int:
             if _sp_verdict.startswith("HOLD_"):
                 if _sp_verdict == "HOLD_UNREADABLE_FILES":
                     if _file_status == "OK":
-                        log("HOLD #%s (%s) -- surface-policy %s (guard=%s files=%s); not parked and not dispatched"
-                            % (_pr_num, k, _sp_verdict, _sp_guard, _sp_files))
-                        skipped["running"] = skipped.get("running", 0) + 1
+                        skipped["surface_unreadable"] = skipped.get("surface_unreadable", 0) + 1
+                        surface_causes.append(
+                            "#%s: the changed-file list carried an unusable entry (surface-policy %s)"
+                            % (_pr_num, _sp_verdict)
+                        )
+                        log("ASK-USER #%s (%s) -- changed-file list unusable (surface-policy %s, files=%s); "
+                            "a human decides" % (_pr_num, k, _sp_verdict, _sp_files))
                     continue
                 if k == "call-rail" or _sp_files == "TOUCHES_CODE_ONLY":
                     log("HOLD #%s (%s) -- surface-policy %s (guard=%s files=%s); not parked and not dispatched"

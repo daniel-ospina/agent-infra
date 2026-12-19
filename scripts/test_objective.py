@@ -4475,3 +4475,74 @@ def test_classify_queue_counts_active_repo_park_human_verdicts_in_surface_teleme
     assert classes is not None
     assert surface == 2
     assert surface_prs == [91, 92]
+
+
+def test_classify_one_active_repo_graphql_rename_falls_back_to_diff_or_rest(monkeypatch, tmp_path):
+    """PR 2 (#4828 R11): GraphQL rename/copy without previousFilename delegates to diff/REST."""
+    sp = objective._load_surface_policy()
+    monkeypatch.delenv("SURFACE_POLICY_REPOS", raising=False)
+    monkeypatch.delenv("OBJECTIVE_SURFACE_BASELINE", raising=False)
+    monkeypatch.delenv("OBJECTIVE_SURFACE", raising=False)
+    monkeypatch.setenv("PR_REVIEW_GATED_REPOS", "daniel-ospina/tortoise")
+    monkeypatch.setenv("SURFACE_POLICY_CACHE_DIR", str(tmp_path / "sp-cache"))
+    monkeypatch.setattr(sp, "resolve_orch_dir", lambda: "")
+    monkeypatch.setattr(objective, "REPO", "daniel-ospina/tortoise")
+    monkeypatch.setattr(objective, "REQUIRED_SUPPLIED", False)
+    monkeypatch.setattr(objective, "attestation_clean", lambda n, h: True)
+    monkeypatch.setattr(objective, "stalled_flight", lambda cr, **kw: [])
+    sg_cr = [
+        {
+            "id": 901,
+            "name": "surface-guard",
+            "status": "completed",
+            "conclusion": "success",
+            "app": {"slug": "github-actions"},
+            "check_suite": {"id": 840},
+        }
+    ] + [
+        {
+            "id": 910 + i,
+            "name": ctx,
+            "status": "completed",
+            "conclusion": "success",
+            "app": {"slug": "github-actions"},
+            "check_suite": {"id": 840},
+        }
+        for i, ctx in enumerate(objective.REQUIRED)
+    ]
+    monkeypatch.setattr(objective, "per_pr_checks", lambda head: sg_cr)
+
+    calls = []
+
+    def _mk_pr(num, head):
+        return {
+            "number": num,
+            "headRefOid": head,
+            "baseRefName": "main",
+            "baseRefOid": "b" * 40,
+            "mergeable": "MERGEABLE",
+            "mergeStateStatus": "CLEAN",
+            "body": "",
+            "files": [{"path": "docs/new.md", "changeType": "RENAMED"}],
+        }
+
+    # 1. Diff/REST reports clean non-surface -> call-rail.
+    monkeypatch.setattr(
+        sp,
+        "classify_pr_files_from_diff_or_rest",
+        lambda *a, **kw: calls.append(("clean", kw.get("head_sha"))) or "CLEAN_NON_SURFACE",
+    )
+    k1, _why1, _cr1 = objective.classify_one(_mk_pr(101, "4" * 40))
+    assert k1 == "call-rail", (k1, objective._LAST_SURFACE_VERDICT)
+    assert calls == [("clean", "4" * 40)], calls
+
+    # 2. Diff/REST reports baseline rename -> running + PARK_HUMAN_BASELINE.
+    monkeypatch.setattr(
+        sp,
+        "classify_pr_files_from_diff_or_rest",
+        lambda *a, **kw: calls.append(("base", kw.get("head_sha"))) or "TOUCHES_BASELINE",
+    )
+    k2, _why2, _cr2 = objective.classify_one(_mk_pr(102, "5" * 40))
+    assert k2 == "running", (k2, objective._LAST_SURFACE_VERDICT)
+    assert objective._LAST_SURFACE_VERDICT == "PARK_HUMAN_BASELINE"
+    assert calls == [("clean", "4" * 40), ("base", "5" * 40)], calls
