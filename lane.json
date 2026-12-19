@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/14198-hide-temporal-hints-nli.log"
+    },
+    {
+      "kind": "branch",
+      "value": "feat/14198-hide-temporal-hints-nli"
+    },
+    {
+      "kind": "sha",
+      "value": "81a03bb4f225898d957e2344acedba1eb94643a2"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise-legacy-20261105/.worktrees/14198-hide-temporal-hints-nli"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 1541,
+  "ended_at": 1797704660,
+  "exit_code": 0,
+  "heartbeat_at": 1797704660,
+  "host": "pi-cell-2",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-2.kbg-14198-hide-temporal-hints-nli-1797703119-p3070144-f83bddaa",
+  "lease_until": 1797741260,
+  "pid": 3070144,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797703119,
+  "state": "DONE",
+  "tag": "14198-hide-temporal-hints-nli",
+  "worktree": "/home/cmux/tortoise-legacy-20261105/.worktrees/14198-hide-temporal-hints-nli"
+}
