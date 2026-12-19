@@ -3833,7 +3833,6 @@ em="$(printf '\342\200\224')"       # U+2014 (3 bytes: e2 80 94)
 eacute="$(printf '\303\251')"       # U+00E9 (2 bytes: c3 a9)
 grin="$(printf '\360\237\230\200')" # U+1F600 (4 bytes: f0 9f 98 80)
 em80=""; for _i in $(seq 1 80); do em80="${em80}${em}"; done
-em72=""; for _i in $(seq 1 72); do em72="${em72}${em}"; done
 b_ff="$(printf '\377')"
 b_80="$(printf '\200')"
 
@@ -3850,21 +3849,36 @@ check_case "split-4b-o2" "${a215}${grin}xxxx" 218 "$(python3 -c 'print((b"a"*215
 check_case "split-4b-o3" "${a216}${grin}xxxx" 219 "$(python3 -c 'print((b"a"*216 + b"...").hex())')" 1
 # 5. Pure multibyte (<=220 chars, >220 bytes): 80*em (240B) -> 72*em + "..." (219B) under BOTH LC_ALL=C and en_US.UTF-8
 check_case "pure-mb-c" "$em80" 219 "$(python3 -c 'print((b"\xe2\x80\x94"*72 + b"...").hex())')" 1
-if locale -a 2>/dev/null | grep -qiE '^en_US\.UTF-?8$'; then
-  LC_ALL=en_US.UTF-8 check_case "pure-mb-utf8" "$em80" 219 "$(python3 -c 'print((b"\xe2\x80\x94"*72 + b"...").hex())')" 1
+locales="$(locale -a 2>/dev/null || true)"
+utf8_loc="$(awk 'tolower($0) ~ /^(en_us|c)\.utf-?8$/ { if (!found) { print; found=1 } }' <<<"$locales")"
+if [ -n "$utf8_loc" ]; then
+  (
+    export LC_ALL="$utf8_loc"
+    check_case "pure-mb-utf8" "$em80" 219 "$(python3 -c 'print((b"\xe2\x80\x94"*72 + b"...").hex())')" 1
+    _wt_trunc_utf8_bytes "$em80" 220
+    [ "${LC_ALL:-}" = "$utf8_loc" ] || { echo "FAIL lc-all-clobber: ${LC_ALL:-}"; exit 1; }
+  )
 fi
 # 6. Malformed boundaries (216+\xff, 215+\x80\x80, 212+grin+\x80 preserves intact grin)
 check_case "bad-ff" "${a216}${b_ff}xxxx" 219 "$(python3 -c 'print((b"a"*216 + b"...").hex())')" 1
 check_case "bad-cont2" "${a215}${b_80}${b_80}xxxx" 218 "$(python3 -c 'print((b"a"*215 + b"...").hex())')" 1
 check_case "grin-plus-cont" "${a212}${grin}${b_80}xxxx" 219 "$(python3 -c 'print((b"a"*212 + b"\xf0\x9f\x98\x80...").hex())')" 1
-# 7. Edge max_bytes bounds (0 and 2)
-REPLY="x"; _wt_trunc_utf8_bytes "abcdef" 0; [ "$REPLY" = "" ] || { echo "FAIL max0"; exit 1; }
-REPLY="x"; _wt_trunc_utf8_bytes "abcdef" 2; [ "$REPLY" = ".." ] || { echo "FAIL max2"; exit 1; }
+# 7. Edge max_bytes bounds (0 and 2) — separate lines so a bash-3.2 expansion error cannot skip the check
+REPLY="x"
+_wt_trunc_utf8_bytes "abcdef" 0
+[ "$REPLY" = "" ] || { echo "FAIL max0"; exit 1; }
+REPLY="x"
+_wt_trunc_utf8_bytes "abcdef" 2
+[ "$REPLY" = ".." ] || { echo "FAIL max2"; exit 1; }
 # 8. End-to-end _wt_surface_close_id wiring under LC_ALL=C with split 3-byte char + caller REPLY preserved
 REPLY="caller-reply"
-e2e_line="$(CMUX_SURFACE_LS='{"machines":[{"id":"vm-r","status":"running","local":false,"link_state":"connected"}],"resources":[]}' \
-  CMUX_VM_CLOSE_RC="1" CMUX_VM_CLOSE_ERR="${a215}${em}xxxx" _wt_surface_close_id "UUID-UTF8" "vm-r" 1 2>&1 || true)"
+e2e_rc=0
+CMUX_SURFACE_LS='{"machines":[{"id":"vm-r","status":"running","local":false,"link_state":"connected"}],"resources":[]}' \
+  CMUX_VM_CLOSE_RC="1" CMUX_VM_CLOSE_ERR="${a215}${em}xxxx" \
+  _wt_surface_close_id "UUID-UTF8" "vm-r" 1 >"$O/e2e.out" 2>&1 || e2e_rc=$?
+[ "$e2e_rc" -eq 1 ] || { echo "FAIL e2e-rc=$e2e_rc"; exit 1; }
 [ "$REPLY" = "caller-reply" ] || { echo "FAIL reply-clobber: $REPLY"; exit 1; }
+e2e_line="$(cat "$O/e2e.out")"
 e2e_detail="${e2e_line#*: }"
 python3 - "$e2e_detail" <<'PY'
 import sys
