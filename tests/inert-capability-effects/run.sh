@@ -178,6 +178,8 @@ if [ "$MUTATIONS" -eq 1 ]; then
     # this arm can never pass (measured — the first draft of this block reported "stale proof"
     # about a mutation that was in fact correct).
     cp "$ROOT/scripts/objective.py" "$mut_dir/objective.py"
+    mkdir -p "$mut_dir/orchestrator-harness"
+    cp "$ROOT/scripts/orchestrator-harness/surface_policy.py" "$mut_dir/orchestrator-harness/surface_policy.py"
     mut_got="$(repo_probe "$A" "$mut_dir/pr-loop.py")"
     if [ "$mut_got" = "REPO:daniel-ospina/tortoise" ]; then
         ok "§1 --mutations: with the binding replaced by the literal default, the checkout is read as tortoise — the assertion above is LIVE"
@@ -561,6 +563,10 @@ fi
 mkdir -p "$WORK/allbad"
 cp "$ROOT/scripts/pr-doctor.py" "$WORK/allbad/pr-doctor.py"
 cp "$ROOT/scripts/objective.py" "$WORK/allbad/objective.py" 2>/dev/null || true
+# objective.py loads orchestrator-harness/surface_policy.py beside itself (#4747); copy ONLY
+# that module so brief-gate.sh remains absent for ARM 5's no-gradable-copy isolation.
+mkdir -p "$WORK/allbad/orchestrator-harness"
+cp "$ROOT/scripts/orchestrator-harness/surface_policy.py" "$WORK/allbad/orchestrator-harness/surface_policy.py"
 mv "$FARM/brief-gate.sh" "$WORK/farm-brief-gate.hold"
 out_allbad="$(brief_probe "$WORK/allbad/pr-doctor.py" "$ORCH")"
 brief_of "$out_allbad" "$WORK/brief-allbad.txt"
@@ -585,6 +591,8 @@ if [ "$MUTATIONS" -eq 1 ]; then
     stale_gate "$ORCH" new
     mkdir -p "$WORK/mut4"
     cp "$ROOT/scripts/objective.py" "$WORK/mut4/objective.py"
+    mkdir -p "$WORK/mut4/orchestrator-harness"
+    cp "$ROOT/scripts/orchestrator-harness/surface_policy.py" "$WORK/mut4/orchestrator-harness/surface_policy.py"
     sed 's|^        ok, why, graded = _section_admitted(section, paths)$|        ok, why, graded = True, "", len(paths)   # MUTANT: the pre-fix presence test|' \
         "$ROOT/scripts/pr-doctor.py" >"$WORK/mut4/pr-doctor.py"
     if cmp -s "$ROOT/scripts/pr-doctor.py" "$WORK/mut4/pr-doctor.py"; then
@@ -610,6 +618,8 @@ if [ "$MUTATIONS" -eq 1 ]; then
     # the arm credited a mutant that never ran. A mutant fixture has to be as complete as the shipped
     # file or its silence is indistinguishable from the effect it is supposed to prove.
     cp "$ROOT/scripts/objective.py" "$WORK/mut4b/objective.py"
+    mkdir -p "$WORK/mut4b/orchestrator-harness"
+    cp "$ROOT/scripts/orchestrator-harness/surface_policy.py" "$WORK/mut4b/orchestrator-harness/surface_policy.py"
     sed 's|^        if out.returncode in _GATE_UNGRADABLE_RCS or not said:$|        if False:  # MUTANT: pre-fix — any non-zero is a refusal|' \
         "$ROOT/scripts/pr-doctor.py" >"$WORK/mut4b/pr-doctor.py"
     if cmp -s "$ROOT/scripts/pr-doctor.py" "$WORK/mut4b/pr-doctor.py"; then
