@@ -115,7 +115,7 @@ def test_objective_classify_pr_surface_verdict_gate(monkeypatch):
     for verdict in blocked_verdicts:
         assert objective.classify_pr(
             pr, cr_sg_ok, att_clean=True, review_gated=True, surface_verdict=verdict
-        ) != "call-rail", verdict
+        ) == "running", verdict
 
     assert objective.classify_pr(
         pr, cr_all_green, att_clean=True, review_gated=False, surface_verdict="PASS"
@@ -123,7 +123,7 @@ def test_objective_classify_pr_surface_verdict_gate(monkeypatch):
     for verdict in blocked_verdicts:
         assert objective.classify_pr(
             pr, cr_all_green, att_clean=True, review_gated=False, surface_verdict=verdict
-        ) != "call-rail", verdict
+        ) == "running", verdict
 
 
 def test_batch_land_review_gated_plan_and_drive(monkeypatch, tmp_path):
