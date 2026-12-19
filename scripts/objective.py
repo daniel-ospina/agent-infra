@@ -1181,11 +1181,12 @@ SURFACE_PATHS_DEFAULT = _SP.SURFACE_PATHS_DEFAULT
 
 def _surface_from_env():
     raw = os.environ.get("OBJECTIVE_SURFACE") or ""
-    paths = tuple(_SP.normalize_config_pattern(p) for p in raw.split(",") if p.strip())
+    paths = tuple(p.strip() for p in raw.split(",") if p.strip())
     return paths or SURFACE_PATHS_DEFAULT
 
 
 SURFACE_PATHS = _surface_from_env()
+_LAST_SURFACE_VERDICT = None
 # The owner-designed class vocabulary (2026-10-10): the ACTION classes in
 # cheapest-and-highest-payoff FIRST, plus `running`, which is a first-match STATE and never an
 # action. Reading this tuple as a class->action map is what sent lanes to "fix" a suite that was
@@ -1831,13 +1832,17 @@ def touches_surface(p):
     if not isinstance(raw_files, list):
         return True
     sp = _load_surface_policy()
-    norm_pats = tuple(sp.normalize_config_pattern(pat) for pat in SURFACE_PATHS)
+    try:
+        norm_pats = tuple(sp.normalize_config_pattern(pat) for pat in SURFACE_PATHS)
+    except sp.ConfigError:
+        return True
     for f in raw_files:
-        candidates = (
-            (f.get("path"), f.get("filename"), f.get("previous_filename"), f.get("previousFilename"))
-            if isinstance(f, dict)
-            else (str(f),)
-        )
+        if isinstance(f, dict):
+            candidates = (f.get("path"), f.get("filename"), f.get("previous_filename"), f.get("previousFilename"))
+        elif isinstance(f, str):
+            candidates = (f,)
+        else:
+            return True
         saw_any = False
         for raw in candidates:
             if raw is None:
@@ -2150,6 +2155,8 @@ def classify_one(p, *, surface_blind=False, cr=None, surface_verdict=None):
     `classify_pr`'s alone. Without it every PR would spend a run read per never-started child on
     every pass, on a shared and rate-limited token.
     """
+    global _LAST_SURFACE_VERDICT
+    _LAST_SURFACE_VERDICT = None
     head = p.get("headRefOid") or ""
     if cr is None:
         global _LAST_REST_CR_INCOMPLETE
@@ -2215,6 +2222,7 @@ def classify_one(p, *, surface_blind=False, cr=None, surface_verdict=None):
         global GH_LAST_ERROR
         GH_LAST_ERROR = f"surface-policy config error: {_cfg_exc}"
         return None, None, cr
+    _LAST_SURFACE_VERDICT = _surface_verdict
     k = classify_pr(p, cr, attestation_clean(p.get("number"), head), stalled, flight_stalled,
                     review_first=_rf, review_gated=_rg, surface_verdict=_surface_verdict)
     why = None
@@ -2281,17 +2289,20 @@ def classify_queue(non, *, surface_blind=False):
     partition is worse than no token at all). FIRST MATCH is what makes the buckets a partition, so
     the sum is asserted here rather than assumed.
     """
+    global _LAST_SURFACE_VERDICT
     classes, surface, unread = defaultdict(int), 0, 0
     by_class = defaultdict(list)
     surface_prs = []
     for p in non:
+        _LAST_SURFACE_VERDICT = None
         k, why, _cr = classify_one(p, surface_blind=True) if surface_blind else classify_one(p)
+        _sv = _LAST_SURFACE_VERDICT
         if k is None:
             unread += 1
         else:
             classes[k] += 1
             by_class[k].append((p["number"], why))
-        if touches_surface(p):
+        if touches_surface(p) or (isinstance(_sv, str) and _sv.startswith("PARK_HUMAN_")):
             surface += 1
             surface_prs.append(p.get("number"))
     if unread or sum(classes[k] for k in CLASS_ORDER) != len(non):

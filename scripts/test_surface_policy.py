@@ -1500,6 +1500,8 @@ def test_orch_parity_farm_layout_and_harness_pin_file(monkeypatch, tmp_path):
     assert farm_mod.check_orch_harness_parity() is True
     monkeypatch.setenv("AGENT_INFRA_PATH", str(tmp_path / "no-such-repo"))
     assert farm_mod.check_orch_harness_parity() is False
+    monkeypatch.setenv("AGENT_INFRA_PATH", "relative/repo")
+    assert farm_mod.check_orch_harness_parity() is False
 
     # 8. macOS launchd TCC PermissionError on AGENT_INFRA_PATH falls back to $HOME/.harness-path.
     tcc_repo = tmp_path / "tcc-repo"

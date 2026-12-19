@@ -1279,6 +1279,8 @@ def _resolve_auto_parity_source_dir(
     ai_root = os.environ.get("AGENT_INFRA_PATH", "").strip()
     ai_perm_denied = False
     if ai_root:
+        if not os.path.isabs(ai_root):
+            return (None, True)
         cand = Path(ai_root) / "scripts" / "orchestrator-harness"
         ok, perm_denied = _probe_harness_dir(cand)
         if ok:

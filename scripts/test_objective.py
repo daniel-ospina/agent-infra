@@ -4074,6 +4074,8 @@ def test_surface_defaults_single_source_and_touches_surface_normalized(monkeypat
     assert objective.touches_surface({"files": [{"path": "../escape.py"}]}) is True
     assert objective.touches_surface({"files": [{}]}) is True
     assert objective.touches_surface({"files": [{"path": None}]}) is True
+    assert objective.touches_surface({"files": [None]}) is True
+    assert objective.touches_surface({"files": [123]}) is True
     assert objective.touches_surface({"files": "oops"}) is True
     assert objective.touches_surface({"files": {"path": "README.md"}}) is True
     assert objective.touches_surface({"files": None}) is False
@@ -4357,3 +4359,110 @@ def test_classify_one_and_queue_handle_surface_config_error(monkeypatch, tmp_pat
     assert by_class == {}
     assert surface == 0
     assert surface_prs == []
+
+
+def test_malformed_OBJECTIVE_SURFACE_does_not_crash_import_and_fails_closed(monkeypatch, tmp_path):
+    """PR 2 (#4828 R7): malformed OBJECTIVE_SURFACE never crashes import and fails closed at use."""
+    monkeypatch.delenv("SURFACE_POLICY_REPOS", raising=False)
+    monkeypatch.setenv("OBJECTIVE_SURFACE", "/abs, ../escape")
+    monkeypatch.setenv("SURFACE_POLICY_CACHE_DIR", str(tmp_path / "cache"))
+    spec = importlib.util.spec_from_file_location(
+        "objective_bad_surface_env", pathlib.Path(__file__).with_name("objective.py")
+    )
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    assert mod.touches_surface({"files": [{"path": "README.md"}]}) is True
+
+    cr = [
+        {
+            "id": 920,
+            "name": "surface-guard",
+            "status": "completed",
+            "conclusion": "success",
+            "app": {"slug": "github-actions"},
+            "check_suite": {"id": 820},
+        }
+    ]
+    mod.REPO = "daniel-ospina/tortoise"
+    mod.REQUIRED_SUPPLIED = False
+    mod.GH_LAST_ERROR = ""
+    mod.per_pr_checks = lambda head: cr
+    pr_item = {
+        "number": 90,
+        "headRefOid": "d" * 40,
+        "baseRefName": "main",
+        "mergeable": "MERGEABLE",
+        "mergeStateStatus": "CLEAN",
+        "body": "",
+        "files": [{"path": "README.md"}],
+    }
+    assert mod.classify_one(pr_item) == (None, None, cr)
+    assert "surface-policy config error" in mod.GH_LAST_ERROR
+
+
+def test_classify_queue_counts_active_repo_park_human_verdicts_in_surface_telemetry(monkeypatch, tmp_path):
+    """PR 2 (#4828 R7): classify_queue counts PARK_HUMAN_* verdicts in surface telemetry."""
+    sp = objective._load_surface_policy()
+    monkeypatch.delenv("SURFACE_POLICY_REPOS", raising=False)
+    monkeypatch.delenv("OBJECTIVE_SURFACE", raising=False)
+    monkeypatch.setenv("OBJECTIVE_SURFACE_BASELINE", "extra/custom-gate.yml")
+    monkeypatch.setenv("SURFACE_POLICY_CACHE_DIR", str(tmp_path / "cache"))
+    monkeypatch.setattr(sp, "resolve_orch_dir", lambda: "")
+    monkeypatch.setattr(objective, "REPO", "daniel-ospina/tortoise")
+    monkeypatch.setattr(objective, "REQUIRED_SUPPLIED", False)
+    monkeypatch.setattr(objective, "SURFACE_PATHS", objective.SURFACE_PATHS_DEFAULT)
+    monkeypatch.setattr(objective, "attestation_clean", lambda n, h: True)
+    monkeypatch.setattr(objective, "stalled_flight", lambda cr, **kw: [])
+
+    def _sg(conclusion):
+        return [
+            {
+                "id": 930,
+                "name": "surface-guard",
+                "status": "completed",
+                "conclusion": conclusion,
+                "app": {"slug": "github-actions"},
+                "check_suite": {"id": 830},
+            }
+        ]
+
+    checks_by_head = {
+        "1" * 40: _sg("success"),
+        "2" * 40: _sg("failure"),
+        "3" * 40: _sg("success"),
+    }
+    monkeypatch.setattr(objective, "per_pr_checks", lambda head: checks_by_head[head])
+    non = [
+        {
+            "number": 91,
+            "headRefOid": "1" * 40,
+            "baseRefName": "main",
+            "mergeable": "MERGEABLE",
+            "mergeStateStatus": "CLEAN",
+            "body": "",
+            "files": [{"path": "extra/custom-gate.yml"}],
+        },
+        {
+            "number": 92,
+            "headRefOid": "2" * 40,
+            "baseRefName": "main",
+            "mergeable": "MERGEABLE",
+            "mergeStateStatus": "CLEAN",
+            "body": "",
+            "files": [{"path": "README.md"}],
+        },
+        {
+            "number": 93,
+            "headRefOid": "3" * 40,
+            "baseRefName": "main",
+            "mergeable": "MERGEABLE",
+            "mergeStateStatus": "CLEAN",
+            "body": "",
+            "files": [{"path": "README.md"}],
+        },
+    ]
+    classes, surface, _by_class, surface_prs = objective.classify_queue(non)
+    assert classes is not None
+    assert surface == 2
+    assert surface_prs == [91, 92]
