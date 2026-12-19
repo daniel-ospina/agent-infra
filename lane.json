@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/prd-daniel-ospina-tortoise-16897.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/16061-eviction-scan-subdeadline"
+    },
+    {
+      "kind": "sha",
+      "value": "62127269e2cbfd18e01697a396353e9b0aaed58d"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/prd-16897"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 5702,
+  "ended_at": 1797695101,
+  "exit_code": 0,
+  "heartbeat_at": 1797695101,
+  "host": "pi-cell-1",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "pi-cell-1.kprfix-prd-daniel-ospina-tortoise-16897-1797689399-p2370203-ec35fa2a",
+  "lease_until": 1797731701,
+  "pid": 2370203,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797689399,
+  "state": "DONE",
+  "tag": "prd-daniel-ospina-tortoise-16897",
+  "worktree": "/home/cmux/tortoise/.worktrees/prd-16897"
+}
