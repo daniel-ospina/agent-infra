@@ -4058,9 +4058,18 @@ def test_surface_defaults_single_source_and_touches_surface_normalized(monkeypat
     sp = objective._load_surface_policy()
     assert objective.SURFACE_CODE_PATHS_DEFAULT == sp.SURFACE_CODE_PATHS_DEFAULT
     assert objective.SURFACE_BASELINE_ALL_DEFAULT == sp.SURFACE_BASELINE_ALL_DEFAULT
-    assert objective.SURFACE_PATHS_DEFAULT == sp.SURFACE_PATHS_DEFAULT
+    assert objective.SURFACE_PATHS_DEFAULT == (
+        "tortoise/sdk.py",
+        "tortoise/tool_registry.py",
+        "config/surface-manifest.yml",
+    )
+    assert objective.SURFACE_PATHS_DEFAULT == (
+        sp.SURFACE_CODE_PATHS_DEFAULT + (sp.SURFACE_BASELINE_PATHS_DEFAULT[0],)
+    )
 
-    monkeypatch.setattr(objective, "SURFACE_PATHS", sp.SURFACE_PATHS_DEFAULT)
+    monkeypatch.setattr(objective, "SURFACE_PATHS", objective.SURFACE_PATHS_DEFAULT)
+    assert objective.touches_surface({"files": [{"path": ".github/workflows/ci.yml"}]}) is False
+    assert objective.touches_surface({"files": [{"path": "tools/surface-guard.py"}]}) is False
     assert objective.touches_surface({"files": [{"path": "./tortoise/sdk.py"}]}) is True
     assert objective.touches_surface({"files": [{"path": "TORTOISE/SDK.PY"}]}) is True
     assert objective.touches_surface({"files": [{"filename": "config/surface-manifest.yml"}]}) is True

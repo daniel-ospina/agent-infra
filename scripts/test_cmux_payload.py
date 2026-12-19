@@ -1325,6 +1325,12 @@ def _cadence_home(tmp_path, screen_text, previous_line):
     for name in ("objective.py",):
         (scripts / name).write_text(open(os.path.join(_SCRIPTS_DIR, name), encoding="utf-8").read(),
                                     encoding="utf-8")
+    (scripts / "orchestrator-harness").mkdir(parents=True, exist_ok=True)
+    (scripts / "orchestrator-harness" / "surface_policy.py").write_text(
+        open(os.path.join(_SCRIPTS_DIR, "orchestrator-harness", "surface_policy.py"),
+             encoding="utf-8").read(),
+        encoding="utf-8",
+    )
     (scripts / "lib" / "cmux_payload.py").write_text(
         open(os.path.join(_SCRIPTS_DIR, "lib", "cmux_payload.py"), encoding="utf-8").read(),
         encoding="utf-8")

@@ -1540,5 +1540,7 @@ def test_orch_parity_farm_layout_and_harness_pin_file(monkeypatch, tmp_path):
     assert farm_mod.check_orch_harness_parity() is True
     monkeypatch.setenv("AGENT_INFRA_PATH", str(tmp_path / "no-such-repo"))
     assert farm_mod.check_orch_harness_parity() is False
-    monkeypatch.setenv("AGENT_INFRA_PATH", "relative/repo")
+    monkeypatch.chdir(pin_repo.parent)
+    monkeypatch.setenv("AGENT_INFRA_PATH", pin_repo.name)
+    assert (Path(pin_repo.name) / "scripts" / "orchestrator-harness" / "surface_policy.py").is_file()
     assert farm_mod.check_orch_harness_parity() is False

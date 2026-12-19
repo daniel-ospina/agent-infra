@@ -6914,6 +6914,12 @@ def run_pass(args, rubric_note: str = "") -> int:
                             except Exception as _pw_exc:
                                 log("WARN #%s: surface-policy park_write failed in %s: %s"
                                     % (_pr_num, _park_dir, _pw_exc))
+                        else:
+                            log("WARN #%s: surface-policy park_write skipped: no writable park state dir"
+                                % _pr_num)
+                    else:
+                        log("WARN #%s: surface-policy park_write skipped: invalid head SHA %r"
+                            % (_pr_num, _pr_head))
                 continue
             if _unusable_bucket:
                 skipped[_unusable_bucket] = skipped.get(_unusable_bucket, 0) + 1

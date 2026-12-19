@@ -1176,7 +1176,12 @@ def _gh_retry(argv, attempts=3, timeout=120, deadline=None):
 _SP = _load_surface_policy()
 SURFACE_CODE_PATHS_DEFAULT = _SP.SURFACE_CODE_PATHS_DEFAULT
 SURFACE_BASELINE_ALL_DEFAULT = _SP.SURFACE_BASELINE_ALL_DEFAULT
-SURFACE_PATHS_DEFAULT = _SP.SURFACE_PATHS_DEFAULT
+# Inactive-repo legacy default stays at the 3 tortoise-specific paths so non-active repos
+# (e.g. agent-infra) never get ASK-USER-held on generic guard-integrity paths like
+# `.github/workflows/`; active Option A+ repos use `evaluate_surface_policy()` directly.
+SURFACE_PATHS_DEFAULT = (
+    _SP.SURFACE_CODE_PATHS_DEFAULT + (_SP.SURFACE_BASELINE_PATHS_DEFAULT[0],)
+)
 
 
 def _surface_from_env():

@@ -12310,3 +12310,71 @@ def test_surface_policy_config_error_marks_unreadable_without_crash(monkeypatch,
     assert dispatched == [], joined2
     assert payload2.get("unreadable") == 1, payload2
     assert "#63 surface-policy config error" in joined2, joined2
+
+
+def test_surface_policy_park_write_skip_emits_warn(monkeypatch, tmp_path):
+    """PR 2 (#4828 R10): skipping park_write on missing dir or invalid SHA logs WARN."""
+    sp = pr._load_surface_policy()
+    monkeypatch.delenv("SURFACE_POLICY_REPOS", raising=False)
+    monkeypatch.delenv("OBJECTIVE_SURFACE_BASELINE", raising=False)
+    monkeypatch.delenv("OBJECTIVE_SURFACE", raising=False)
+    monkeypatch.setenv("SURFACE_POLICY_CACHE_DIR", str(tmp_path / "sp-cache"))
+    monkeypatch.setattr(sp, "resolve_orch_dir", lambda: "")
+    monkeypatch.setattr(sp, "ensure_auto_disabled", lambda repo, pr_num, gh_text_fn=None: None)
+    monkeypatch.setattr(
+        sp,
+        "evaluate_surface_policy",
+        lambda *a, **kw: ("PARK_HUMAN_MANIFEST", "success", ("config/surface-manifest.yml",)),
+    )
+    sg_cr = [
+        {
+            "id": 720,
+            "name": "surface-guard",
+            "status": "completed",
+            "conclusion": "success",
+            "app": {"slug": "github-actions"},
+            "check_suite": {"id": 620},
+        }
+    ]
+    monkeypatch.setattr(pr.CLASSIFIER, "classify_one", lambda p, **kw: ("call-rail", None, sg_cr))
+
+    # 1. Missing writable park state dir.
+    monkeypatch.setattr(sp, "resolve_writable_park_state_dir", lambda: None)
+    pr_valid = dict(
+        _pr(64, head="9" * 40),
+        baseRefName="main",
+        mergeable="MERGEABLE",
+        body="",
+        files=[{"path": "config/surface-manifest.yml"}],
+    )
+    dispatched = []
+    rc1, joined1, _payload1 = _drive_pass(
+        monkeypatch,
+        [pr_valid],
+        pr.evaluate,
+        dispatch=lambda p, a, t, dry, *_r: dispatched.append((p["number"], a)) or (True, "spawned", False),
+        argv=("pr-doctor.py", "--repo", "daniel-ospina/tortoise"),
+    )
+    assert rc1 == pr.EXIT_CLEAN, joined1
+    assert dispatched == [], joined1
+    assert "WARN #64: surface-policy park_write skipped: no writable park state dir" in joined1, joined1
+
+    # 2. Invalid head SHA (not 40 chars).
+    monkeypatch.setattr(sp, "resolve_writable_park_state_dir", lambda: str(tmp_path / "park"))
+    pr_bad_sha = dict(
+        _pr(65, head="short-sha"),
+        baseRefName="main",
+        mergeable="MERGEABLE",
+        body="",
+        files=[{"path": "config/surface-manifest.yml"}],
+    )
+    rc2, joined2, _payload2 = _drive_pass(
+        monkeypatch,
+        [pr_bad_sha],
+        pr.evaluate,
+        dispatch=lambda p, a, t, dry, *_r: dispatched.append((p["number"], a)) or (True, "spawned", False),
+        argv=("pr-doctor.py", "--repo", "daniel-ospina/tortoise"),
+    )
+    assert rc2 == pr.EXIT_CLEAN, joined2
+    assert dispatched == [], joined2
+    assert "WARN #65: surface-policy park_write skipped: invalid head SHA" in joined2, joined2
