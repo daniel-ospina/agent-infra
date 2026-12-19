@@ -7184,6 +7184,112 @@ grep -qF "SYMLINK" <<<"$T8B_OUT" \
   && ok "…and left symlink intact on unchanged path" \
   || bad "cmd_apply unchanged path altered symlink or target"
 
+# (9) #4800: harness_apply preserves umask-derived O_CREAT mode (0666 & ~umask) instead of mktemp's fixed 0600
+_mode_of() {
+  stat -c '%a' "$1" 2>/dev/null || stat -f '%Lp' "$1" 2>/dev/null
+}
+mkdir -p "$FP/pin-m022-file" "$FP/pin-m077-file" "$FP/pin-m027-file"
+(
+  umask 022
+  tb_timeout 10 env PATH="$FP/bin:$PATH" CELL_HOME="$FP/home" ENV_FILE="$FP/keys.env" O="$FP/o" \
+    REPO="$FP/repo" OR="daniel-ospina/agent-infra" SCOPE=own HARNESS="$FP/untracked" HARNESS_REPO="$AI" HARNESS_FETCH=0 \
+    HARNESS_PIN_DIR="$FP/pin-m022" HARNESS_PIN_FILE="$FP/pin-m022-file/.harness-path" bash "$SUP" apply >"$FP/t9a.out" 2>&1
+)
+T9A_RC=$?; T9A_MODE="$(_mode_of "$FP/pin-m022-file/.harness-path" 2>/dev/null || true)"
+[ "$T9A_RC" -eq 0 ] && [ "$T9A_MODE" = "644" ] \
+  && ok "cmd_apply honors umask 022 -> mode 644 (not mktemp 600)" \
+  || bad "cmd_apply under umask 022 got rc=$T9A_RC mode=$T9A_MODE: $(cat "$FP/t9a.out" 2>/dev/null)"
+grep -q '/scripts/orchestrator-harness$' "$FP/pin-m022-file/.harness-path" 2>/dev/null \
+  && ok "…and wrote the applied harness path" \
+  || bad "cmd_apply did not write harness path under umask 022"
+
+(
+  umask 077
+  tb_timeout 10 env PATH="$FP/bin:$PATH" CELL_HOME="$FP/home" ENV_FILE="$FP/keys.env" O="$FP/o" \
+    REPO="$FP/repo" OR="daniel-ospina/agent-infra" SCOPE=own HARNESS="$FP/untracked" HARNESS_REPO="$AI" HARNESS_FETCH=0 \
+    HARNESS_PIN_DIR="$FP/pin-m077" HARNESS_PIN_FILE="$FP/pin-m077-file/.harness-path" bash "$SUP" apply >"$FP/t9b.out" 2>&1
+)
+T9B_RC=$?; T9B_MODE="$(_mode_of "$FP/pin-m077-file/.harness-path" 2>/dev/null || true)"
+[ "$T9B_RC" -eq 0 ] && [ "$T9B_MODE" = "600" ] \
+  && ok "cmd_apply honors umask 077 -> mode 600 (not hardcoded 644)" \
+  || bad "cmd_apply under umask 077 got rc=$T9B_RC mode=$T9B_MODE: $(cat "$FP/t9b.out" 2>/dev/null)"
+
+printf '%s\n' "$FP_H" > "$FP/pin-m027-file/.harness-path"
+chmod 600 "$FP/pin-m027-file/.harness-path"
+(
+  umask 027
+  tb_timeout 10 env PATH="$FP/bin:$PATH" CELL_HOME="$FP/home" ENV_FILE="$FP/keys.env" O="$FP/o" \
+    REPO="$FP/repo" OR="daniel-ospina/agent-infra" SCOPE=own HARNESS="$FP/untracked" HARNESS_REPO="$AI" HARNESS_FETCH=0 \
+    HARNESS_PIN_DIR="$FP/pin-m027" HARNESS_PIN_FILE="$FP/pin-m027-file/.harness-path" bash "$SUP" apply >"$FP/t9c.out" 2>&1
+)
+T9C_RC=$?; T9C_MODE="$(_mode_of "$FP/pin-m027-file/.harness-path" 2>/dev/null || true)"
+[ "$T9C_RC" -eq 0 ] && [ "$T9C_MODE" = "640" ] \
+  && ok "cmd_apply overwriting 600 under umask 027 -> mode 640" \
+  || bad "cmd_apply overwriting 600 under umask 027 got rc=$T9C_RC mode=$T9C_MODE: $(cat "$FP/t9c.out" 2>/dev/null)"
+
+# (10) #4800: _rpr_had_slash rejects trailing slash over a regular file across check, prune, and status
+printf '%s\n' "$FP_H" > "$FP/reg-pin"
+tb_timeout 10 env PATH="$FP/bin:$PATH" CELL_HOME="$FP/home" ENV_FILE="$FP/keys.env" O="$FP/o" \
+  REPO="$FP/repo" OR="daniel-ospina/agent-infra" SCOPE=own HARNESS="" HARNESS_PIN_DIR="$FP/pin" \
+  HARNESS_PIN_FILE="$FP/reg-pin/" bash "$SUP" check >"$FP/t10a.out" 2>&1
+T10A_RC=$?; T10A_OUT="$(cat "$FP/t10a.out")"
+[ "$T10A_RC" -ne 0 ] && [ "$T10A_RC" -ne 124 ] && grep -qF "NOT A REGULAR FILE" <<<"$T10A_OUT" \
+  && ok "cmd_check rejects trailing-slash regular HARNESS_PIN_FILE (_rpr_had_slash, rc=$T10A_RC)" \
+  || bad "cmd_check accepted trailing-slash regular HARNESS_PIN_FILE (rc=$T10A_RC): $T10A_OUT"
+
+tb_timeout 10 env PATH="$FP/bin:$PATH" CELL_HOME="$FP/home" ENV_FILE="$FP/keys.env" O="$FP/o" \
+  REPO="$FP/repo" OR="daniel-ospina/agent-infra" SCOPE=own HARNESS="$FP_H" HARNESS_REPO="$AI" HARNESS_FETCH=0 \
+  PIN_PROC_ROOT="$FP/proc-neutral" HARNESS_PIN_DIR="$FP/pin" HARNESS_PIN_FILE="$FP/reg-pin//" \
+  bash "$SUP" prune --caches >"$FP/t10b.out" 2>&1
+T10B_RC=$?; T10B_OUT="$(cat "$FP/t10b.out")"
+[ "$T10B_RC" -ne 0 ] && [ "$T10B_RC" -ne 124 ] && grep -qF "NOT A REGULAR FILE" <<<"$T10B_OUT" && [ -d "$FP/pin/$FP_DEAD" ] \
+  && ok "cmd_prune rejects trailing-slash regular HARNESS_PIN_FILE and spares pins (rc=$T10B_RC)" \
+  || bad "cmd_prune accepted trailing-slash regular HARNESS_PIN_FILE (rc=$T10B_RC): $T10B_OUT"
+
+tb_timeout 10 env PATH="$FP/bin:$PATH" CELL_HOME="$FP/home" ENV_FILE="$FP/keys.env" O="$FP/o" \
+  REPO="$FP/repo" OR="daniel-ospina/agent-infra" SCOPE=own HARNESS="$FP_H" HARNESS_PIN_DIR="$FP/pin" \
+  HARNESS_PIN_FILE="$FP/absent-pin" HARNESS_PIN="$FP/reg-pin/" bash "$SUP" status >"$FP/t10c.out" 2>&1
+T10C_RC=$?; T10C_OUT="$(cat "$FP/t10c.out")"
+[ "$T10C_RC" -eq 0 ] && grep -qF "PIN NOT A REGULAR FILE" <<<"$T10C_OUT" \
+  && ok "cmd_status reports PIN NOT A REGULAR FILE for trailing-slash regular HARNESS_PIN (rc=0)" \
+  || bad "cmd_status mishandled trailing-slash regular HARNESS_PIN (rc=$T10C_RC): $T10C_OUT"
+
+# (11) #4800: _hpf_had_slash rejects trailing slash on nonexistent (changed) and existing (unchanged) HARNESS_PIN_FILE
+tb_timeout 10 env PATH="$FP/bin:$PATH" CELL_HOME="$FP/home" ENV_FILE="$FP/keys.env" O="$FP/o" \
+  REPO="$FP/repo" OR="daniel-ospina/agent-infra" SCOPE=own HARNESS="$FP/untracked" HARNESS_REPO="$AI" HARNESS_FETCH=0 \
+  HARNESS_PIN_DIR="$FP/pin-hpf-new" HARNESS_PIN_FILE="$FP/new-pin/" bash "$SUP" apply >"$FP/t11a.out" 2>&1
+T11A_RC=$?; T11A_OUT="$(cat "$FP/t11a.out")"
+[ "$T11A_RC" -ne 0 ] && [ "$T11A_RC" -ne 124 ] && grep -qF "NOT A REGULAR FILE" <<<"$T11A_OUT" \
+  && [ ! -e "$FP/new-pin" ] && [ -z "$(ls -A "$FP/pin-hpf-new" 2>/dev/null)" ] \
+  && ok "cmd_apply changed path rejects trailing-slash nonexistent HARNESS_PIN_FILE before worktree creation (rc=$T11A_RC)" \
+  || bad "cmd_apply mishandled trailing-slash nonexistent HARNESS_PIN_FILE (rc=$T11A_RC): $T11A_OUT"
+
+printf 'keep\n' > "$FP/reg-keep"
+tb_timeout 10 env PATH="$FP/bin:$PATH" CELL_HOME="$FP/home" ENV_FILE="$FP/keys.env" O="$FP/o" \
+  REPO="$FP/repo" OR="daniel-ospina/agent-infra" SCOPE=own HARNESS="$FP_H" HARNESS_REPO="$AI" HARNESS_FETCH=0 \
+  HARNESS_PIN_DIR="$FP/pin-hpf-keep" HARNESS_PIN_FILE="$FP/reg-keep/" bash "$SUP" apply >"$FP/t11b.out" 2>&1
+T11B_RC=$?; T11B_OUT="$(cat "$FP/t11b.out")"
+[ "$T11B_RC" -ne 0 ] && [ "$T11B_RC" -ne 124 ] && grep -qF "NOT A REGULAR FILE" <<<"$T11B_OUT" \
+  && [ "$(cat "$FP/reg-keep" 2>/dev/null)" = "keep" ] && [ -z "$(ls -A "$FP/pin-hpf-keep" 2>/dev/null)" ] \
+  && ok "cmd_apply unchanged path rejects trailing-slash regular HARNESS_PIN_FILE without altering target (rc=$T11B_RC)" \
+  || bad "cmd_apply unchanged path mishandled trailing-slash regular HARNESS_PIN_FILE (rc=$T11B_RC): $T11B_OUT"
+
+# (12) #4800: empty HARNESS_PIN_FILE (set AFTER sourcing to bypass :1980 defaulting) dies before worktree creation
+mkdir -p "$FP/pin-empty"
+T12_OUT="$(
+  set -- status
+  export PATH="$FP/bin:$PATH" CELL_HOME="$FP/home" ENV_FILE="$FP/keys.env" O="$FP/o" \
+         REPO="$FP/repo" OR="daniel-ospina/agent-infra" SCOPE=own HARNESS="$FP/untracked" \
+         HARNESS_REPO="$AI" HARNESS_FETCH=0 HARNESS_PIN_DIR="$FP/pin-empty"
+  . "$SUP" >/dev/null 2>&1
+  HARNESS_PIN_FILE=""
+  harness_apply 2>&1
+)"
+T12_RC=$?
+[ "$T12_RC" -ne 0 ] && grep -qF "HARNESS_PIN_FILE is empty" <<<"$T12_OUT" && [ -z "$(ls -A "$FP/pin-empty" 2>/dev/null)" ] \
+  && ok "harness_apply refuses empty HARNESS_PIN_FILE before worktree creation (rc=$T12_RC)" \
+  || bad "harness_apply mishandled empty HARNESS_PIN_FILE (rc=$T12_RC): $T12_OUT"
+
 echo "── Summary ───────────────────────────────────────────────────────"
 echo "  PASS=$PASS FAIL=$FAIL"
 [ "$FAIL" -eq 0 ] || { echo "  ❌ FAILURES — fix and re-run"; exit 1; }

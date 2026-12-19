@@ -2562,7 +2562,7 @@ harness_apply() {
   # The fetch is about how FRESH the local ref is; `want` is what gets pinned, and pinning a local
   # commit needs no network. Only an unresolvable ref is fatal.
   local want dir cur fetch_failed=0
-  local _hpf_p="" _hpf_dir="" _hpf_tmp="" _hpf_unused="" _hpf_rc=0 _hpf_had_slash=0
+  local _hpf_p="" _hpf_dir="" _hpf_tmp="" _hpf_unused="" _hpf_rc=0 _hpf_had_slash=0 _hpf_umask="" _hpf_mode=""
   if [ "$HARNESS_FETCH" = 1 ]; then
     git -C "$HARNESS_REPO" fetch --quiet origin main >/dev/null 2>&1 || fetch_failed=1
   fi
@@ -2632,7 +2632,18 @@ harness_apply() {
       || die "cannot record the applied harness path in $HARNESS_PIN_FILE"
     _hpf_tmp="$(mktemp "${_hpf_dir%/}/.harness-path.tmp.XXXXXX" 2>/dev/null)" \
       || die "cannot record the applied harness path in $HARNESS_PIN_FILE"
-    printf '%s\n' "$HARNESS" > "$_hpf_tmp" && mv -f "$_hpf_tmp" "$_hpf_p" \
+    printf '%s\n' "$HARNESS" > "$_hpf_tmp" \
+      || { rm -f "$_hpf_tmp" 2>/dev/null; die "cannot record the applied harness path in $HARNESS_PIN_FILE"; }
+    # Apply umask-derived O_CREAT mode (0666 & ~umask) after writing so read-only umasks do not fail the write
+    # and mktemp's fixed 0600 does not leak onto HARNESS_PIN_FILE (#4800; matches stamp_write()).
+    _hpf_umask="$(umask)"
+    case "$_hpf_umask" in
+      ''|*[!0-7]*) _hpf_mode="0644" ;;
+      *) _hpf_mode="$(printf '%04o' $(( 0666 & ~0$_hpf_umask )))" ;;
+    esac
+    chmod "$_hpf_mode" "$_hpf_tmp" \
+      || { rm -f "$_hpf_tmp" 2>/dev/null; die "cannot set permissions on applied harness path in $HARNESS_PIN_FILE"; }
+    mv -f "$_hpf_tmp" "$_hpf_p" \
       || { rm -f "$_hpf_tmp" 2>/dev/null; die "cannot record the applied harness path in $HARNESS_PIN_FILE"; }
     HARNESS_APPLIED=changed
   fi
