@@ -416,12 +416,13 @@ function heredoc_push(dm, dash, q, ln, ex) {
   HQN++; HQ_D[HQN] = dm; HQ_DASH[HQN] = dash; HQ_Q[HQN] = q; HQ_LINE[HQN] = ln; HQ_EXEMPT[HQN] = ex
 }
 function push_heredocs(rawline, ln, ex,   hk, delim) {
-  if (HD_PUSHED || HD_N <= 0) return
-  HD_PUSHED = 1
+  if (HD_DONE || HD_N <= 0) return
+  HD_DONE = 1
   for (hk = 1; hk <= HD_N; hk++) {
     delim = heredoc_at(rawline, HD_POSA[hk])
     if (delim == "") continue
     heredoc_push(delim, (substr(rawline, HD_POSA[hk] + 2, 1) == "-"), HEREDOC_Q, ln, ex)
+    HD_PUSHED = 1
   }
 }
 function heredoc_pop(   k) {
@@ -734,7 +735,7 @@ function brace_delta(line,   i, n, c, d, qk, has_sh) {
       # `read -r e <<< "herestring"` was read as a heredoc whose delimiter was `herestring`, which never
       # terminated — a loud `unterminated-heredoc` FAIL on a `bash -n`-clean file. The token is skipped
       # as a unit, so there is no second position to misread.
-      if (QA[QN] == 0 && c == "<" && substr(line, i + 1, 1) == "<") {
+      if (QA[QN] == 0 && (PDEPTH == 0 || QN > 1) && c == "<" && substr(line, i + 1, 1) == "<") {
         if (substr(line, i + 2, 1) == "<") { i += 3; continue }
         HD_N++; HD_POSA[HD_N] = i; i += 2; continue
       }
@@ -1143,7 +1144,7 @@ BEGIN { prev_marker = 0; prev_marker_bad = 0; prev_marker_line = -1
         depth = 0; end_fn = 0; BR_END = 0
         heredoc = ""; heredoc_dash = 0; heredoc_line = 0; heredoc_quoted = 0; heredoc_exempt = 0; heredoc_cont = 0
         sq = sprintf("%c", 39); bt = sprintf("%c", 96)
-        HQN = 0; HD_N = 0; HD_PUSHED = 0; PDEPTH = 0; PARAM_D = 0
+        HQN = 0; HD_N = 0; HD_DONE = 0; HD_PUSHED = 0; PDEPTH = 0; PARAM_D = 0
         QN = 1; QK[1] = "top"; QD[1] = 0; QS[1] = 0; QP[1] = 0; QA[1] = 0; QH[1] = 0; QR[1] = 0; QL[1] = 0; BR_HIDDEN = 0; in_hbody = 0
         split("", fcaptured); split("", farrcap); split("", flistcnt)
         split("", arrcap); split("", listcnt); split("", declared); PARTIAL_SCOPE = 0
@@ -1209,7 +1210,7 @@ FNR == 1 { QN = 1; QK[1] = "top"; QD[1] = 0; QS[1] = 0; QP[1] = 0; QA[1] = 0; QH
   # comment, a quote, a `$( … )`, a `${…}`, an arithmetic expansion or a `[[ … ]]` test. It is
   # therefore only consulted while no heredoc is open, and the opener is recorded from the walk itself
   # (brace_delta) — see heredoc_at.
-  HD_N = 0; HD_PUSHED = 0
+  HD_N = 0; HD_DONE = 0; HD_PUSHED = 0
   # Read `# verified:` on `RAW` BEFORE any header/closing-brace truncation so an opener like
   # `f() { cat <<EOF; } # verified: reason` keeps its exemption (#4838). Rules 1-6 still honour
   # per-line `# verified:` inside `in_hbody` (generated bash).

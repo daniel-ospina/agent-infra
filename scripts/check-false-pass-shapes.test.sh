@@ -2830,16 +2830,10 @@ out="$(run_check "$D")"; rc=$?
 [ "$rc" -eq 0 ] && grep -qE '0 finding\(s\)' <<<"$out" && grep -qE '0 partial scan\(s\)' <<<"$out"
 ck $? "J15 ordinary \$(...) and \${VAR} expansions in an unquoted heredoc are not flagged"
 
-# J16: UTF-8 multibyte text under a UTF-8 locale (no BSD awk towc multibyte conversion error).
+# J16: invalid UTF-8 bytes inside an unquoted heredoc under a UTF-8 locale
+# (triggers BSD awk towc multibyte conversion failure when LC_ALL=C is absent).
 D="$(fixture j16)"
-cat > "$D/scripts/j16.sh" <<'EOS'
-#!/bin/bash
-# ── ⛔ ✅ multibyte prose
-cat <<EOF
-header ── ⛔ ✅
-`id`
-EOF
-EOS
+printf '#!/bin/bash\ncat <<EOF\n\377\376 `id`\nEOF\n' > "$D/scripts/j16.sh"
 bash -n "$D/scripts/j16.sh" || fail "J16 fixture is not bash -n clean"
 _j16_locales="$(locale -a 2>/dev/null || true)"
 _j16_utf8="$(awk '/^(en_US|C)\.(UTF-8|utf8)$/ { print; exit }' <<<"$_j16_locales")"
@@ -2850,10 +2844,10 @@ else
   out="$(run_check "$D")"; rc=$?
 fi
 [ "$rc" -eq 1 ] \
-  && grep -q 'scripts/j16.sh:5: unquoted-heredoc-backtick' <<<"$out" \
+  && grep -q 'scripts/j16.sh:3: unquoted-heredoc-backtick' <<<"$out" \
   && grep -qE '0 partial scan\(s\)' <<<"$out" \
-  && ! grep -qiE 'towc|multibyte conversion' <<<"$out"
-ck $? "J16 UTF-8 multibyte input scans cleanly under UTF-8 locale (${_j16_utf8:-default})"
+  && ! grep -qiE 'could not be scanned|towc|multibyte conversion' <<<"$out"
+ck $? "J16 invalid UTF-8 bytes scan cleanly under UTF-8 locale (${_j16_utf8:-default})"
 
 # J17: unquoted-heredoc-backtick is baselineable with count ratcheting.
 D="$(fixture j17)"
@@ -2893,6 +2887,46 @@ else
   [ "$rc" -eq 1 ] && grep -qE 'scripts/orchestrator-harness/merge-one\.sh:[0-9]+: unquoted-heredoc-backtick' <<<"$out"
   ck $? "J18 mutated real merge-one.sh (unescaped -maxdepth) fails with unquoted-heredoc-backtick"
 fi
+
+# J19a: literal `<<` inside a `${...}` expansion word (outside `$(...)`) is NOT a heredoc opener.
+D="$(fixture j19a)"
+printf '#!/bin/bash\nx=${y:-$(echo a)<<b}\nz=${y:-$(echo a)\n<<b\n}\n' > "$D/scripts/j19a.sh"
+bash -n "$D/scripts/j19a.sh" || fail "J19a fixture is not bash -n clean"
+out="$(run_check "$D")"; rc=$?
+[ "$rc" -eq 0 ] \
+  && grep -qE '0 finding\(s\)' <<<"$out" \
+  && grep -qE '0 partial scan\(s\)' <<<"$out" \
+  && grep -q '^PASS:' <<<"$out"
+ck $? "J19a literal << inside \${...} expansion word (single- and multi-line) opens no heredoc"
+
+# J19b: valid bash unquoted delimiter containing `}` (`cat <<E}F`) is still tracked and scanned.
+D="$(fixture j19b)"
+cat > "$D/scripts/j19b.sh" <<'EOS'
+#!/bin/bash
+cat <<E}F
+`id`
+E}F
+EOS
+bash -n "$D/scripts/j19b.sh" || fail "J19b fixture is not bash -n clean"
+out="$(run_check "$D")"; rc=$?
+[ "$rc" -eq 1 ] \
+  && grep -q 'scripts/j19b.sh:3: unquoted-heredoc-backtick' <<<"$out" \
+  && grep -qE '0 partial scan\(s\)' <<<"$out"
+ck $? "J19b valid unquoted delimiter E}F is still tracked and scanned"
+
+# J20: a line whose only `<<` is rejected (numeric delimiter) must not clear prev_marker.
+# (No bash -n: `<<15` would trigger bash's unterminated here-document syntax/warning.)
+D="$(fixture j20)"
+cat > "$D/scripts/j20.sh" <<'EOS'
+#!/bin/bash
+true <<15 # verified: intentional
+local x=$(cmd)
+EOS
+out="$(run_check "$D")"; rc=$?
+[ "$rc" -eq 0 ] \
+  && grep -qE '0 finding\(s\)' <<<"$out" \
+  && grep -q '^PASS:' <<<"$out"
+ck $? "J20 a rejected << (numeric delimiter) preserves prev_marker for the next line"
 
 # ── F. the real tree ────────────────────────────────────────────────────────hdr "F. the repo's own scan set is clean under the shipped baseline (this is what CI enforces)"
 
