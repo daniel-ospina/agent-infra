@@ -1825,9 +1825,14 @@ def attestation_clean(number, head_sha):
 
 def touches_surface(p):
     """True iff the diff touches a file in SURFACE_PATHS (thin wrapper for telemetry/inactive callers)."""
+    raw_files = p.get("files")
+    if raw_files is None:
+        return False
+    if not isinstance(raw_files, list):
+        return True
     sp = _load_surface_policy()
     norm_pats = tuple(sp.normalize_config_pattern(pat) for pat in SURFACE_PATHS)
-    for f in (p.get("files") or []):
+    for f in raw_files:
         candidates = (
             (f.get("path"), f.get("filename"), f.get("previous_filename"), f.get("previousFilename"))
             if isinstance(f, dict)
@@ -2168,42 +2173,48 @@ def classify_one(p, *, surface_blind=False, cr=None, surface_verdict=None):
     _rf, _rg = _review_policy_for_repo(REPO)
     _sp = _load_surface_policy()
     _surface_verdict = surface_verdict
-    if _surface_verdict is None and REPO and REPO.strip() and _sp.is_active_repo(REPO):
-        _pr_num = p.get("number")
-        if isinstance(_pr_num, int) and not isinstance(_pr_num, bool) and _pr_num > 0:
-            _f_status = None
-            _f_list = p.get("files")
-            if "files" in p:
-                if isinstance(_f_list, list):
-                    if surface_blind and not _f_list:
-                        _f_status, _f_list = "UNREADABLE", None
-                    elif len(_f_list) >= 100:
-                        _f_status, _f_list = "TRUNCATED", None
+    try:
+        _is_sp_active = _surface_verdict is None and bool(REPO and REPO.strip()) and _sp.is_active_repo(REPO)
+        if _is_sp_active:
+            _pr_num = p.get("number")
+            if isinstance(_pr_num, int) and not isinstance(_pr_num, bool) and _pr_num > 0:
+                _f_status = None
+                _f_list = p.get("files")
+                if "files" in p:
+                    if isinstance(_f_list, list):
+                        if surface_blind and not _f_list:
+                            _f_status, _f_list = "UNREADABLE", None
+                        elif len(_f_list) >= 100:
+                            _f_status, _f_list = "TRUNCATED", None
+                        else:
+                            _f_status = "OK"
                     else:
-                        _f_status = "OK"
-                else:
-                    _f_status, _f_list = "UNREADABLE", None
-            _base_ref = (p.get("baseRefName") or "").strip() or None
-            _cr_ok = _rest_check_runs_complete(cr)
-            _surface_verdict, _sg_st, _sf_st = _sp.evaluate_surface_policy(
-                REPO,
-                _pr_num,
-                head_sha=head or None,
-                expected_base_ref=_base_ref,
-                live_head_sha=head or None,
-                live_base_ref=_base_ref,
-                base_sha=(p.get("baseRefOid") or "").strip() or None,
-                changed_files=p.get("changedFiles"),
-                file_status=_f_status,
-                files=_f_list,
-                check_runs=(cr if _cr_ok else None),
-                check_runs_complete=_cr_ok,
-                legacy_surface_raw=os.environ.get("OBJECTIVE_SURFACE"),
-                enforce_orch_parity=True,
-                gh_text_fn=_surface_gh_text,
-            )
-        else:
-            _surface_verdict = "HOLD_UNREADABLE_FILES"
+                        _f_status, _f_list = "UNREADABLE", None
+                _base_ref = (p.get("baseRefName") or "").strip() or None
+                _cr_ok = _rest_check_runs_complete(cr)
+                _surface_verdict, _sg_st, _sf_st = _sp.evaluate_surface_policy(
+                    REPO,
+                    _pr_num,
+                    head_sha=head or None,
+                    expected_base_ref=_base_ref,
+                    live_head_sha=head or None,
+                    live_base_ref=_base_ref,
+                    base_sha=(p.get("baseRefOid") or "").strip() or None,
+                    changed_files=p.get("changedFiles"),
+                    file_status=_f_status,
+                    files=_f_list,
+                    check_runs=(cr if _cr_ok else None),
+                    check_runs_complete=_cr_ok,
+                    legacy_surface_raw=os.environ.get("OBJECTIVE_SURFACE"),
+                    enforce_orch_parity=True,
+                    gh_text_fn=_surface_gh_text,
+                )
+            else:
+                _surface_verdict = "HOLD_UNREADABLE_FILES"
+    except _sp.ConfigError as _cfg_exc:
+        global GH_LAST_ERROR
+        GH_LAST_ERROR = f"surface-policy config error: {_cfg_exc}"
+        return None, None, cr
     k = classify_pr(p, cr, attestation_clean(p.get("number"), head), stalled, flight_stalled,
                     review_first=_rf, review_gated=_rg, surface_verdict=_surface_verdict)
     why = None

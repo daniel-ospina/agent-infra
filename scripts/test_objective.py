@@ -4074,6 +4074,10 @@ def test_surface_defaults_single_source_and_touches_surface_normalized(monkeypat
     assert objective.touches_surface({"files": [{"path": "../escape.py"}]}) is True
     assert objective.touches_surface({"files": [{}]}) is True
     assert objective.touches_surface({"files": [{"path": None}]}) is True
+    assert objective.touches_surface({"files": "oops"}) is True
+    assert objective.touches_surface({"files": {"path": "README.md"}}) is True
+    assert objective.touches_surface({"files": None}) is False
+    assert objective.touches_surface({}) is False
     assert objective.touches_surface({"files": [{"path": "README.md"}]}) is False
 
 
@@ -4313,3 +4317,43 @@ def test_gh_paginate_check_runs_completeness_fail_closed(monkeypatch):
     cr = _run_pages([{"total_count": 1, "check_runs": [rest_cr]}, []])
     assert objective._LAST_REST_CR_INCOMPLETE is True
     assert objective._rest_check_runs_complete(cr) is False
+
+
+def test_classify_one_and_queue_handle_surface_config_error(monkeypatch, tmp_path):
+    """PR 2 (#4828 R6): malformed OBJECTIVE_SURFACE_BASELINE yields unreadable verdict, not crash."""
+    monkeypatch.delenv("SURFACE_POLICY_REPOS", raising=False)
+    monkeypatch.setenv("OBJECTIVE_SURFACE_BASELINE", "/abs")
+    monkeypatch.delenv("OBJECTIVE_SURFACE", raising=False)
+    monkeypatch.setenv("SURFACE_POLICY_CACHE_DIR", str(tmp_path / "sp-cache"))
+    monkeypatch.setattr(objective, "REPO", "daniel-ospina/tortoise")
+    monkeypatch.setattr(objective, "REQUIRED_SUPPLIED", False)
+    monkeypatch.setattr(objective, "GH_LAST_ERROR", "")
+    cr = [
+        {
+            "id": 910,
+            "name": "surface-guard",
+            "status": "completed",
+            "conclusion": "success",
+            "app": {"slug": "github-actions"},
+            "check_suite": {"id": 810},
+        }
+    ]
+    pr_item = {
+        "number": 88,
+        "headRefOid": "c" * 40,
+        "baseRefName": "main",
+        "mergeable": "MERGEABLE",
+        "mergeStateStatus": "CLEAN",
+        "body": "",
+        "files": [{"path": "README.md"}],
+    }
+    monkeypatch.setattr(objective, "per_pr_checks", lambda head: cr)
+    k, why, got_cr = objective.classify_one(pr_item)
+    assert (k, why, got_cr) == (None, None, cr)
+    assert "surface-policy config error" in objective.GH_LAST_ERROR
+
+    classes, surface, by_class, surface_prs = objective.classify_queue([pr_item])
+    assert classes is None
+    assert by_class == {}
+    assert surface == 0
+    assert surface_prs == []

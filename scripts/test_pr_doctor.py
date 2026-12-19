@@ -12136,7 +12136,7 @@ def test_surface_policy_rest_recovered_pass_dispatches_call_rail(monkeypatch, tm
     assert "ASK-USER #52" not in joined, joined
     assert not (park_dir / "parked-52").exists()
 
-    # Pass 3: PR dict built via real _REAL_OPEN_PRS_REST carries baseRefName, so zero fetch_pr_meta calls fire.
+    # Pass 3: _REAL_OPEN_PRS_REST maps base.ref -> baseRefName (asserted below) and feeds a clean REST-recovered pass.
     import urllib.request
     head_53 = "5" * 40
     monkeypatch.setenv("PR_REVIEW_GATED_REPOS", "daniel-ospina/tortoise")
@@ -12254,3 +12254,59 @@ def test_surface_policy_recompute_tolerates_legacy_one_arg_classify_one(monkeypa
             dispatch=lambda p, a, t, dry, *_r: dispatched.append((p["number"], a)) or (True, "spawned", False),
             argv=("pr-doctor.py", "--repo", "daniel-ospina/tortoise"),
         )
+
+
+def test_surface_policy_config_error_marks_unreadable_without_crash(monkeypatch, tmp_path):
+    """PR 2 (#4828 R6): malformed OBJECTIVE_SURFACE_BASELINE yields EXIT_REFUSING, not uncaught ConfigError."""
+    sp = pr._load_surface_policy()
+    monkeypatch.delenv("SURFACE_POLICY_REPOS", raising=False)
+    monkeypatch.setenv("OBJECTIVE_SURFACE_BASELINE", "/abs")
+    monkeypatch.delenv("OBJECTIVE_SURFACE", raising=False)
+    monkeypatch.setenv("SURFACE_POLICY_CACHE_DIR", str(tmp_path / "sp-cache"))
+    monkeypatch.setattr(sp, "resolve_orch_dir", lambda: "")
+    sg_cr = [
+        {
+            "id": 710,
+            "name": "surface-guard",
+            "status": "completed",
+            "conclusion": "success",
+            "app": {"slug": "github-actions"},
+            "check_suite": {"id": 610},
+        }
+    ]
+    pr_item = dict(
+        _pr(62, head="8" * 40),
+        baseRefName="main",
+        mergeable="MERGEABLE",
+        body="",
+        files=[{"path": "README.md"}],
+    )
+    dispatched = []
+
+    # 1. Real pr.evaluate -> objective.classify_one catches ConfigError and returns None.
+    monkeypatch.setattr(pr.CLASSIFIER, "per_pr_checks", lambda head: sg_cr)
+    rc, joined, payload = _drive_pass(
+        monkeypatch,
+        [pr_item],
+        pr.evaluate,
+        dispatch=lambda p, a, t, dry, *_r: dispatched.append((p["number"], a)) or (True, "spawned", False),
+        argv=("pr-doctor.py", "--repo", "daniel-ospina/tortoise"),
+    )
+    assert rc == pr.EXIT_REFUSING, joined
+    assert dispatched == [], joined
+    assert payload.get("unreadable") == 1, payload
+    assert "surface-policy config error" in joined, joined
+
+    # 2. Stubbed classify returning call-rail -> run_pass active-block catches ConfigError directly.
+    monkeypatch.setattr(pr.CLASSIFIER, "classify_one", lambda p, **kw: ("call-rail", None, sg_cr))
+    rc2, joined2, payload2 = _drive_pass(
+        monkeypatch,
+        [dict(pr_item, number=63)],
+        pr.evaluate,
+        dispatch=lambda p, a, t, dry, *_r: dispatched.append((p["number"], a)) or (True, "spawned", False),
+        argv=("pr-doctor.py", "--repo", "daniel-ospina/tortoise"),
+    )
+    assert rc2 == pr.EXIT_REFUSING, joined2
+    assert dispatched == [], joined2
+    assert payload2.get("unreadable") == 1, payload2
+    assert "#63 surface-policy config error" in joined2, joined2

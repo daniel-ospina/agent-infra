@@ -6787,7 +6787,13 @@ def run_pass(args, rubric_note: str = "") -> int:
                 causes.append(_c[:200])
             continue
         _sp = _load_surface_policy()
-        _active_sp = bool(REPO and REPO.strip()) and _sp.is_active_repo(REPO)
+        try:
+            _active_sp = bool(REPO and REPO.strip()) and _sp.is_active_repo(REPO)
+        except _sp.ConfigError as _cfg_exc:
+            log("#%s surface-policy config error: %s" % (p.get("number"), _cfg_exc))
+            skipped["unreadable"] = skipped.get("unreadable", 0) + 1
+            causes.append(str(_cfg_exc)[:200])
+            continue
         if _active_sp:
             _pr_num = p.get("number")
             _pr_head = (p.get("headRefOid") or "").strip() or None
@@ -6858,24 +6864,30 @@ def run_pass(args, rubric_note: str = "") -> int:
                     p["files"] = _fetched
                     _fetched_fresh = True
             _cr_ok = _sp_rest_check_runs_complete(cr)
-            _sp_verdict, _sp_guard, _sp_files = _sp.evaluate_surface_policy(
-                REPO,
-                _pr_num,
-                file_status=_file_status,
-                files=_eff_files,
-                head_sha=_pr_head,
-                expected_base_ref=_pr_base,
-                live_head_sha=_pr_head,
-                live_base_ref=_pr_base,
-                base_sha=(p.get("baseRefOid") or "").strip() or None,
-                changed_files=p.get("changedFiles"),
-                rollup=p.get("statusCheckRollup"),
-                check_runs=(cr if _cr_ok else None),
-                check_runs_complete=_cr_ok,
-                legacy_surface_raw=os.environ.get("OBJECTIVE_SURFACE"),
-                enforce_orch_parity=True,
-                gh_text_fn=_sp_gh_text,
-            )
+            try:
+                _sp_verdict, _sp_guard, _sp_files = _sp.evaluate_surface_policy(
+                    REPO,
+                    _pr_num,
+                    file_status=_file_status,
+                    files=_eff_files,
+                    head_sha=_pr_head,
+                    expected_base_ref=_pr_base,
+                    live_head_sha=_pr_head,
+                    live_base_ref=_pr_base,
+                    base_sha=(p.get("baseRefOid") or "").strip() or None,
+                    changed_files=p.get("changedFiles"),
+                    rollup=p.get("statusCheckRollup"),
+                    check_runs=(cr if _cr_ok else None),
+                    check_runs_complete=_cr_ok,
+                    legacy_surface_raw=os.environ.get("OBJECTIVE_SURFACE"),
+                    enforce_orch_parity=True,
+                    gh_text_fn=_sp_gh_text,
+                )
+            except _sp.ConfigError as _cfg_exc:
+                log("#%s surface-policy config error: %s" % (p.get("number"), _cfg_exc))
+                skipped["unreadable"] = skipped.get("unreadable", 0) + 1
+                causes.append(str(_cfg_exc)[:200])
+                continue
             if _sp_verdict.startswith("PARK_HUMAN_"):
                 log("ASK-USER #%s (%s) -- surface-policy %s (guard=%s files=%s); a human decides"
                     % (_pr_num, k, _sp_verdict, _sp_guard, _sp_files))
