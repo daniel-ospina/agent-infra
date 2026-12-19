@@ -2607,6 +2607,63 @@ out="$(run_check "$D")"; rc=$?
 [ "$rc" -eq 0 ] && grep -qE '0 finding\(s\)' <<<"$out" && grep -qE '0 partial scan\(s\)' <<<"$out"
 ck $? "J7b trailing backslash before EOF in a quoted heredoc still terminates normally"
 
+# J7c1: a lone `\` line followed by `EOF` joins to `EOF` and DOES terminate in bash (fail-open regression).
+D="$(fixture j7c1)"
+cat > "$D/scripts/j7c1.sh" <<'EOS'
+#!/bin/bash
+cat <<EOF
+\
+EOF
+verify() {
+  local bad=0 t
+  for t in $(list_targets); do
+    [ -e "$t" ] || bad=1
+  done
+  return "$bad"
+}
+cat <<EOF
+ok
+EOF
+EOS
+bash -n "$D/scripts/j7c1.sh" || fail "J7c1 fixture is not bash -n clean"
+j7c1_run="$(bash "$D/scripts/j7c1.sh" 2>&1)"
+grep -qx 'ok' <<<"$j7c1_run" \
+  || fail "J7c1 empirical assumption failed: bash did not terminate first heredoc after lone backslash"
+out="$(run_check "$D")"; rc=$?
+[ "$rc" -eq 1 ] \
+  && grep -q 'empty-as-pass' <<<"$out" \
+  && ! grep -q 'unterminated-heredoc' <<<"$out" \
+  && grep -qE '0 partial scan\(s\)' <<<"$out"
+ck $? "J7c1 lone backslash line before EOF terminates the unquoted heredoc so the shape after it is reported"
+
+# J7c2: split terminator `EO\` + `F` and `<<-` `\t\` + `\tEOF` both terminate in bash.
+D="$(fixture j7c2)"
+printf '#!/bin/bash\ncat <<EOF\nEO\\\nF\necho AFTER_SPLIT_EOF\ncat <<-EOF\n\t\\\n\tEOF\necho AFTER_TAB_LONE_BS\n' > "$D/scripts/j7c2.sh"
+bash -n "$D/scripts/j7c2.sh" || fail "J7c2 fixture is not bash -n clean"
+j7c2_run="$(bash "$D/scripts/j7c2.sh" 2>&1)"
+grep -qx 'AFTER_SPLIT_EOF' <<<"$j7c2_run" && grep -qx 'AFTER_TAB_LONE_BS' <<<"$j7c2_run" \
+  || fail "J7c2 empirical assumption failed: bash did not terminate split/tab-continued heredocs"
+out="$(run_check "$D")"; rc=$?
+[ "$rc" -eq 0 ] \
+  && grep -qE '0 finding\(s\)' <<<"$out" \
+  && grep -qE '0 partial scan\(s\)' <<<"$out" \
+  && grep -q '^PASS:' <<<"$out"
+ck $? "J7c2 split terminator (EO\\ + F) and <<- (tab\\ + tabEOF) terminate cleanly"
+
+# J7c3: `<<-` with `E\` + `\tOF` and `\` + `  EOF` do NOT terminate early in bash.
+D="$(fixture j7c3)"
+printf '#!/bin/bash\ncat <<-EOF\nE\\\n\tOF\n`echo RAN_J7C3`\n\tEOF\ncat <<-EOF\n\\\n  EOF\n`echo RAN_J7C4`\n\tEOF\n' > "$D/scripts/j7c3.sh"
+bash -n "$D/scripts/j7c3.sh" || fail "J7c3 fixture is not bash -n clean"
+j7c3_run="$(bash "$D/scripts/j7c3.sh" 2>&1)"
+grep -q 'RAN_J7C3' <<<"$j7c3_run" && grep -q 'RAN_J7C4' <<<"$j7c3_run" \
+  || fail "J7c3 empirical assumption failed: bash unexpectedly terminated heredoc early"
+out="$(run_check "$D")"; rc=$?
+[ "$rc" -eq 1 ] \
+  && grep -q 'scripts/j7c3.sh:5: unquoted-heredoc-backtick' <<<"$out" \
+  && grep -q 'scripts/j7c3.sh:10: unquoted-heredoc-backtick' <<<"$out" \
+  && grep -qE '0 partial scan\(s\)' <<<"$out"
+ck $? "J7c3 <<- with E\\ + tabOF and lone\\ + space-EOF stays open and flags subsequent backticks"
+
 # J8: non-alnum unquoted delimiters.
 D="$(fixture j8)"
 cat > "$D/scripts/j8.sh" <<'EOS'

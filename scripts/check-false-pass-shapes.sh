@@ -495,7 +495,7 @@ function heredoc_push(dm, dash, q, ln, ex) {
   # round 4, P0). Each opener carries its own `q` and `ex` (`# verified:` on/above the opener line,
   # scoped strictly to `unquoted-heredoc-backtick`).
   if (heredoc == "" && HQN == 0) {
-    heredoc = dm; heredoc_dash = dash; heredoc_quoted = q; heredoc_line = ln; heredoc_exempt = ex; heredoc_cont = 0
+    heredoc = dm; heredoc_dash = dash; heredoc_quoted = q; heredoc_line = ln; heredoc_exempt = ex; heredoc_prefix = ""; heredoc_over = 0
     return
   }
   HQN++; HQ_D[HQN] = dm; HQ_DASH[HQN] = dash; HQ_Q[HQN] = q; HQ_LINE[HQN] = ln; HQ_EXEMPT[HQN] = ex
@@ -513,7 +513,7 @@ function push_heredocs(rawline, ln, ex,   hk, delim) {
 function heredoc_pop(   k) {
   # The active heredoc terminated: the next queued one (if any) takes its place. Its body starts on
   # the FOLLOWING line, which is exactly what the `next` in the caller does.
-  heredoc_cont = 0
+  heredoc_prefix = ""; heredoc_over = 0
   if (HQN > 0) {
     heredoc = HQ_D[1]; heredoc_dash = HQ_DASH[1]; heredoc_quoted = HQ_Q[1]; heredoc_line = HQ_LINE[1]; heredoc_exempt = HQ_EXEMPT[1]
     for (k = 2; k <= HQN; k++) {
@@ -1227,7 +1227,7 @@ BEGIN { prev_marker = 0; prev_marker_bad = 0; prev_marker_line = -1
         fn = ""; fn_line = 0; fn_loop = ""; fn_loop_line = 0; fn_counter = ""; fn_flagret = ""
         NESTED_N = 0
         depth = 0; end_fn = 0; BR_END = 0
-        heredoc = ""; heredoc_dash = 0; heredoc_line = 0; heredoc_quoted = 0; heredoc_exempt = 0; heredoc_cont = 0
+        heredoc = ""; heredoc_dash = 0; heredoc_line = 0; heredoc_quoted = 0; heredoc_exempt = 0; heredoc_prefix = ""; heredoc_over = 0
         sq = sprintf("%c", 39); bt = sprintf("%c", 96)
         HQN = 0; HD_N = 0; HD_DONE = 0; HD_PUSHED = 0; PDEPTH = 0; PARAM_D = 0
         QN = 1; QK[1] = "top"; QD[1] = 0; QS[1] = 0; QP[1] = 0; QA[1] = 0; QH[1] = 0; QR[1] = 0; QL[1] = 0; BR_HIDDEN = 0; in_hbody = 0
@@ -1244,7 +1244,7 @@ BEGIN { prev_marker = 0; prev_marker_bad = 0; prev_marker_line = -1
 FNR == 1 { QN = 1; QK[1] = "top"; QD[1] = 0; QS[1] = 0; QP[1] = 0; QA[1] = 0; QH[1] = 0; QR[1] = 0; QL[1] = 0
            # the heredoc queue and the walked-`${…}` carry belong to the FILE as well: a previous
            # unterminated state must not leak into this one (each file is a fresh scan).
-           heredoc = ""; heredoc_dash = 0; heredoc_quoted = 0; heredoc_exempt = 0; heredoc_cont = 0; HQN = 0; PDEPTH = 0; PARAM_D = 0
+           heredoc = ""; heredoc_dash = 0; heredoc_quoted = 0; heredoc_exempt = 0; heredoc_prefix = ""; heredoc_over = 0; HQN = 0; PDEPTH = 0; PARAM_D = 0
            # the FILE-scope maps belong to the file, not to the function (see is_cap)
            split("", fcaptured); split("", farrcap); split("", flistcnt)
            split("", arrcap); split("", listcnt); split("", declared) }
@@ -1274,23 +1274,38 @@ FNR == 1 { QN = 1; QK[1] = "top"; QD[1] = 0; QS[1] = 0; QP[1] = 0; QA[1] = 0; QH
   }
   $0 = RAW
   if (heredoc != "") {
-    # `<<-` strips leading TABS only from the terminator (POSIX/bash never strip spaces).
-    t = $0
-    if (heredoc_dash) sub(/^\t+/, "", t)
-    # ⛔ THE NEXT QUEUED HEREDOC TAKES OVER HERE (#2121 review round 4, P0), unless the previous
-    # unquoted body line ended with an odd backslash run. Empirically in GNU Bash (3.2 and 5.x),
-    # backslash-newline line continuation applies while reading an unquoted heredoc body, so
-    # `line1 \` followed by `EOF` joins into `line1 EOF` and does NOT terminate the heredoc
-    # (verified dynamically by J7a in check-false-pass-shapes.test.sh).
-    if (!heredoc_cont && t == heredoc) { heredoc_pop(); next }
-    # A QUOTED body is DATA (a fixture, a template, a test case) — skipped entirely.
-    if (heredoc_quoted) next
+    if (heredoc_quoted) {
+      t = $0
+      if (heredoc_dash) sub(/^\t+/, "", t)
+      if (t == heredoc) { heredoc_pop(); next }
+      next
+    }
+    # Empirically in GNU Bash (3.2 and 5.x), backslash-newline continuation applies while reading
+    # an unquoted heredoc body, so join continuation prefixes (`heredoc_prefix`, bounded to
+    # `length(heredoc)` via `heredoc_over`) before comparing against `heredoc`:
+    #   - `\` + `EOF` or `EO\` + `F` joins to `EOF` -> terminates;
+    #   - `line1 \` + `EOF` joins to `line1 EOF` -> does NOT terminate (verified dynamically in J7a/J7c).
+    if (ends_odd_backslash(RAW)) {
+      if (!heredoc_over) {
+        heredoc_prefix = heredoc_prefix substr(RAW, 1, length(RAW) - 1)
+        if (heredoc_dash) sub(/^\t+/, "", heredoc_prefix)
+        if (length(heredoc_prefix) > length(heredoc)) { heredoc_over = 1; heredoc_prefix = "" }
+      }
+    } else {
+      if (!heredoc_over) {
+        t = heredoc_prefix RAW
+        if (heredoc_dash) sub(/^\t+/, "", t)
+        heredoc_prefix = ""; heredoc_over = 0
+        if (t == heredoc) { heredoc_pop(); next }
+      } else {
+        heredoc_prefix = ""; heredoc_over = 0
+      }
+    }
     # Evaluate `unquoted-heredoc-backtick` directly on `RAW` (before `is_comment` / `strip_comment`)
     # so `#`-prefixed lines and inline `#` comments cannot hide live backticks (#4838).
     if (!heredoc_exempt && has_unescaped_backtick(RAW))
       printf "%s\t%d\t%s\t%s\n", FILENAME, start_fnr, "unquoted-heredoc-backtick", \
         "an unescaped backtick inside an unquoted heredoc executes command substitution at run time (even on `#` lines); escape literal backticks or quote the delimiter"
-    heredoc_cont = ends_odd_backslash(RAW)
     # AN UNQUOTED body is generated bash: the LINE rules still run on it (a shape may genuinely live
     # there), but bash expands it like a double-quoted string and never re-parses quoting or braces,
     # so the carry and the brace depth stay where the opener left them.
