@@ -3206,6 +3206,41 @@ out="$(run_check "$D")"; rc=$?
   && grep -qE '0 partial scan\(s\)' <<<"$out"
 ck $? "J27 numeric unquoted heredoc delimiter (cat <<15) is tracked and flags bare backticks"
 
+# J19c: `${...}` with literal `<<` inside `$(...)` and backtick contexts opens no heredoc.
+D="$(fixture j19c)"
+cat > "$D/scripts/j19c.sh" <<'EOS'
+#!/bin/bash
+x=$(echo ${y:-<<z})
+x=$(echo ${y:-$(echo a)<<b})
+x=$(echo ${y:-
+  <<z
+})
+x=`echo ${y:-<<z}`
+EOS
+bash -n "$D/scripts/j19c.sh" || fail "J19c fixture is not bash -n clean"
+out="$(run_check "$D")"; rc=$?
+[ "$rc" -eq 0 ] \
+  && grep -qE '0 finding\(s\)' <<<"$out" \
+  && grep -qE '0 partial scan\(s\)' <<<"$out" \
+  && grep -q '^PASS:' <<<"$out"
+ck $? "J19c literal << inside \${...} in \$(...) and backtick contexts opens no heredoc"
+
+# J19d: real heredoc inside `$(...)` nested inside `${...}` inside `$(...)`.
+D="$(fixture j19d)"
+cat > "$D/scripts/j19d.sh" <<'EOS'
+#!/bin/bash
+x=$(echo ${y:-$(cat <<EOF
+`id`
+EOF
+)})
+EOS
+bash -n "$D/scripts/j19d.sh" || fail "J19d fixture is not bash -n clean"
+out="$(run_check "$D")"; rc=$?
+[ "$rc" -eq 1 ] \
+  && grep -q 'scripts/j19d.sh:3: unquoted-heredoc-backtick' <<<"$out" \
+  && grep -qE '0 partial scan\(s\)' <<<"$out"
+ck $? "J19d real heredoc inside \$(...) nested in \${...} inside \$(...) is still flagged"
+
 # J28a: legacy $[...] arithmetic and array-subscript arithmetic in assignment position use `<<` as bit-shift.
 D="$(fixture j28a)"
 cat > "$D/scripts/j28a.sh" <<'EOS'
@@ -3220,6 +3255,18 @@ a[1<<2]=hello
 a[1 << 2]+=world
 b=(0 1); a[b[1]<<2]=ok
 FOO=1 a[1<<2]=ok
+if a[1<<2]=v; then :; fi
+while a[1<<2]=v; do break; done
+until a[1<<2]=v; do break; done
+time a[1<<2]=v
+time -p a[1<<2]=v
+A="x y" a[1<<2]=v
+a[1<<2]=v b[1<<2]=w
+a[1 << 2]="x y" b[1<<2]=w
+a=(1 2) b[1<<2]=w
+x="$(a[1<<2]=v)"
+x="$(A="x y" a[1<<2]=v)"
+>/dev/null a[1<<2]=v
 EOS
 bash -n "$D/scripts/j28a.sh" || fail "J28a fixture is not bash -n clean"
 out="$(run_check "$D")"; rc=$?
@@ -3247,6 +3294,9 @@ EOF3
 echo a[ <<EOF4
 `id`
 EOF4
+echo a[1<<2]=v
+`id`
+2]=v
 EOS
 bash -n "$D/scripts/j28b.sh" || fail "J28b fixture is not bash -n clean"
 out="$(run_check "$D")"; rc=$?
@@ -3255,8 +3305,31 @@ out="$(run_check "$D")"; rc=$?
   && grep -q 'scripts/j28b.sh:6: unquoted-heredoc-backtick' <<<"$out" \
   && grep -q 'scripts/j28b.sh:10: unquoted-heredoc-backtick' <<<"$out" \
   && grep -q 'scripts/j28b.sh:14: unquoted-heredoc-backtick' <<<"$out" \
+  && grep -q 'scripts/j28b.sh:17: unquoted-heredoc-backtick' <<<"$out" \
   && grep -qE '0 partial scan\(s\)' <<<"$out"
 ck $? "J28b real heredocs after \$[...], inside \$[...\$(...)], on array RHS, and after non-assignment echo a[ are still flagged"
+
+# J28c: Bash 4+ keyed compound array literals and nested `$(...)` inside `${...}` inside `$(...)`.
+D="$(fixture j28c)"
+cat > "$D/scripts/j28c.sh" <<'EOS'
+#!/bin/bash
+a=([1<<2]=hello)
+declare -a a=([1<<2]=v)
+f() { local a=([1<<2]=v); }
+a=(
+  [1<<2]=hello
+)
+x=$(echo ${y:-$(echo a))})
+EOS
+if [ "${BASH_VERSINFO[0]:-0}" -ge 4 ]; then
+  bash -n "$D/scripts/j28c.sh" || fail "J28c fixture is not bash -n clean"
+fi
+out="$(run_check "$D")"; rc=$?
+[ "$rc" -eq 0 ] \
+  && grep -qE '0 finding\(s\)' <<<"$out" \
+  && grep -qE '0 partial scan\(s\)' <<<"$out" \
+  && grep -q '^PASS:' <<<"$out"
+ck $? "J28c keyed compound array literals and nested \$(...) in \${...} inside \$(...) pass cleanly"
 
 # ── F. the real tree ────────────────────────────────────────────────────────hdr "F. the repo's own scan set is clean under the shipped baseline (this is what CI enforces)"
 

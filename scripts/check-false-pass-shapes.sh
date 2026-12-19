@@ -153,7 +153,7 @@
 #         quote closes it again the tail is mis-attributed with NO note — a SILENT PASS over that
 #         region. That is the one remaining silent direction in the quoting model, stated so a green
 #         run is not read as proof about such a file.
-#       – a `${…}` expansion that spans PHYSICAL lines: its remaining nesting is carried in `PDEPTH`
+#       – a `${…}` expansion that spans PHYSICAL lines: its remaining nesting is carried in `QPD[]`
 #         and its braces are refused until it closes, but the body is only WALKED when it holds a
 #         `$(` (otherwise the rest of the line is skipped, since nothing there can open a heredoc).
 #         CONSEQUENCE: a `<<` inside a multi-line expansion that carries NO `$(` is not seen, so a
@@ -231,12 +231,15 @@
 # THE OPT-OUT MARKER — `# verified: <why this is NOT the shape>`
 # ----------------------------------------------------------------------------------
 # A genuine exception (correct-but-unusual code) is exempted with a marker on the finding's
-# line or the line immediately above it — except for `unquoted-heredoc-backtick`, where `#`
-# inside a heredoc body is data (not a shell comment), so the marker MUST sit on the heredoc
-# OPENER line (or the line immediately above the opener); markers inside a heredoc body are
-# ignored. The marker is AUDITABLE: a marker with no justification (bare `# verified:`, or
-# `TODO`/`?`/`x`) does NOT grant an exemption and is itself a finding — an unexplained
-# exemption is an exemption nobody reviewed.
+# line or the line immediately above it — except across a heredoc boundary: for
+# `unquoted-heredoc-backtick`, `#` inside a heredoc body is data (not a shell comment), so
+# the marker MUST sit on the heredoc OPENER line (or the line immediately above the opener)
+# and markers inside a heredoc body are ignored; conversely, a `# verified:` marker on a
+# heredoc opener line exempts only `unquoted-heredoc-backtick` and does NOT bleed into body
+# line 1 for the other rules (exempt generated-bash findings inside an unquoted body on the
+# body line itself or the body line above it). The marker is AUDITABLE: a marker with no
+# justification (bare `# verified:`, or `TODO`/`?`/`x`) does NOT grant an exemption and is
+# itself a finding — an unexplained exemption is an exemption nobody reviewed.
 #
 # CONTRACT
 #   bash scripts/check-false-pass-shapes.sh [--baseline <file>] [--root <dir>]
@@ -780,24 +783,187 @@ function skip_param(line, i,   n, j, c, d, qm) {
   PARAM_D = d
   return -1
 }
-function skip_arr_sub(line, i,   n, k, id_start, pre, j, bd, qm, ch) {
-  # Bash evaluates array subscripts in assignment position (`a[1<<2]=v`, `a[b[0]<<2]+=v`,
-  # `FOO=1 a[1<<2]=v`) in an arithmetic context, so `<<` inside `[...]` is a bit-shift, not
-  # a heredoc opener. Only skip when `[` immediately follows an identifier at assignment
-  # position AND has a matching `]=` or `]+=` on this line with no command substitution
-  # inside `[...]` (so `echo a[1<<2]=v`, `a[ <<EOF`, and `a[$(cat <<EOF...)]=v` stay exact).
-  n = length(line)
-  k = i - 1
-  while (k >= 1 && (substr(line, k, 1) in NUMCH)) k--
-  id_start = k + 1
-  if (id_start > i - 1 || !(substr(line, id_start, 1) in ALPHA)) return -1
-  pre = substr(line, 1, id_start - 1)
-  sub(/[ \t]+$/, "", pre)
-  while (match(pre, /(^|[ \t;&|({})])[A-Za-z_][A-Za-z0-9_]*=[^ \t;&|()]*$/)) {
-    pre = substr(pre, 1, RSTART - 1) (substr(pre, RSTART, 1) ~ /[ \t;&|({})]/ ? substr(pre, RSTART, 1) : "")
-    sub(/[ \t]+$/, "", pre)
+function skip_paren_span(line, start, limit,   p, pd, qm, ch) {
+  # Consume a balanced `(...)` span starting at `start` (`substr(line, start, 1) == "("`),
+  # quote-aware, stopping no later than `limit`. Returns the index just past the closing `)`.
+  p = start + 1; pd = 1; qm = 0
+  while (p < limit && pd > 0) {
+    ch = substr(line, p, 1)
+    if (qm == 1) { if (ch == sq) qm = 0; p++; continue }
+    if (qm == 2) { if (ch == "\\") { p += 2; continue } if (ch == sq) qm = 0; p++; continue }
+    if (qm == 3) {
+      if (ch == "\\") { p += 2; continue }
+      if (ch == "$" && substr(line, p + 1, 1) == "(") { p = skip_paren_span(line, p + 1, limit); continue }
+      if (ch == "\"") qm = 0
+      p++; continue
+    }
+    if (ch == "\\") { p += 2; continue }
+    if (ch == "\"") { qm = 3; p++; continue }
+    if (ch == sq) { qm = ((p > 1 && substr(line, p - 1, 1) == "$") ? 2 : 1); p++; continue }
+    if (ch == "(") { pd++; p++; continue }
+    if (ch == ")") { pd--; p++; continue }
+    p++
   }
-  if (pre != "" && pre !~ /([;&|({})]|(^|[ \t;&|({})])(then|do|else|elif|!))$/) return -1
+  return (p > limit ? limit : p)
+}
+function scan_shell_word(line, start, limit,   p, qm, bd, brd, ch, id_only, j) {
+  # Consume ONE shell word starting at `start` up to `limit`, respecting quotes, escapes,
+  # balanced `$(...)`, `${...}`, and leading `name[...]` array-subscript assignments (where
+  # spaces inside `[...]` belong to the assignment word, e.g. `a[1 << 2]="x y"`).
+  p = start; qm = 0; id_only = 1
+  while (p < limit) {
+    ch = substr(line, p, 1)
+    if (qm == 1) { if (ch == sq) qm = 0; p++; continue }
+    if (qm == 2) { if (ch == "\\") { p += 2; continue } if (ch == sq) qm = 0; p++; continue }
+    if (qm == 3) {
+      if (ch == "\\") { p += 2; continue }
+      if (ch == "$" && substr(line, p + 1, 1) == "(") { p = skip_paren_span(line, p + 1, limit); continue }
+      if (ch == "\"") qm = 0
+      p++; continue
+    }
+    if (ch == "\\") { id_only = 0; p += 2; continue }
+    if (ch == "\"") { id_only = 0; qm = 3; p++; continue }
+    if (ch == sq) { id_only = 0; qm = ((p > 1 && substr(line, p - 1, 1) == "$") ? 2 : 1); p++; continue }
+    if (ch == "$" && substr(line, p + 1, 1) == "(") { id_only = 0; p = skip_paren_span(line, p + 1, limit); continue }
+    if (ch == "$" && substr(line, p + 1, 1) == "{") {
+      id_only = 0; p += 2; brd = 1
+      while (p < limit && brd > 0) {
+        ch = substr(line, p, 1)
+        if (ch == "\\") { p += 2; continue }
+        if (ch == "{") brd++
+        else if (ch == "}") brd--
+        p++
+      }
+      continue
+    }
+    if (id_only && p > start && ch == "[") {
+      # Consume balanced `[...]` inside an assignment word like `a[1 << 2]="x y"`.
+      j = p + 1; bd = 1; id_only = 0
+      while (j < limit && bd > 0) {
+        ch = substr(line, j, 1)
+        if (ch == "\\") { j += 2; continue }
+        if (ch == "[") bd++
+        else if (ch == "]") bd--
+        j++
+      }
+      if (bd == 0 && (substr(line, j, 1) == "=" || substr(line, j, 2) == "+=")) { p = j; continue }
+      p++; continue
+    }
+    if (ch == " " || ch == "\t" || ch == ";" || ch == "&" || ch == "|" || ch == "(" || ch == ")" || ch == "<" || ch == ">") break
+    if (id_only) {
+      if (p == start) { if (!(ch in ALPHA)) id_only = 0 }
+      else if (!(ch in NUMCH)) id_only = 0
+    }
+    p++
+  }
+  return (p > limit ? limit : p)
+}
+function is_assign_word(tok,   n, j, bd, qm, ch) {
+  n = length(tok)
+  if (n < 2 || !(substr(tok, 1, 1) in ALPHA)) return 0
+  j = 2
+  while (j <= n && (substr(tok, j, 1) in NUMCH)) j++
+  if (j > n) return 0
+  ch = substr(tok, j, 1)
+  if (ch == "=" || substr(tok, j, 2) == "+=") return 1
+  if (ch != "[") return 0
+  j++; bd = 1; qm = 0
+  while (j <= n && bd > 0) {
+    ch = substr(tok, j, 1)
+    if (qm == 1) { if (ch == sq) qm = 0; j++; continue }
+    if (qm == 2) { if (ch == "\\") { j += 2; continue } if (ch == sq) qm = 0; j++; continue }
+    if (qm == 3) { if (ch == "\\") { j += 2; continue } if (ch == "\"") qm = 0; j++; continue }
+    if (ch == "\\") { j += 2; continue }
+    if (ch == "\"") { qm = 3; j++; continue }
+    if (ch == sq) { qm = ((j > 1 && substr(tok, j - 1, 1) == "$") ? 2 : 1); j++; continue }
+    if (ch == "[") bd++
+    else if (ch == "]") bd--
+    j++
+  }
+  if (bd != 0) return 0
+  return (substr(tok, j, 1) == "=" || substr(tok, j, 2) == "+=")
+}
+function is_assign_pos(line, limit, start_pos,   p, assign_pos, saw_time, ch, ch2, rd, k, s, tok) {
+  # Walk the current context slice `start_pos .. limit-1` left-to-right, tracking whether
+  # `limit` is at Bash assignment position (after line start, separators, command-prefix
+  # keywords `if|then|elif|else|while|until|do|!|time [-p|--]|coproc`, redirections, or prior
+  # scalar/quoted/array-subscript/compound assignments).
+  assign_pos = 1; saw_time = 0; p = start_pos
+  while (p < limit) {
+    while (p < limit && (substr(line, p, 1) == " " || substr(line, p, 1) == "\t")) p++
+    if (p >= limit) break
+    ch = substr(line, p, 1); ch2 = substr(line, p + 1, 1)
+    if (ch == ";" || ch == "|" || ch == "(" || ch == ")" || ch == "{" || ch == "}" || (ch == "&" && ch2 != ">")) {
+      assign_pos = 1; saw_time = 0; p++; continue
+    }
+    rd = 0
+    if (ch == "<" || ch == ">" || (ch == "&" && ch2 == ">")) rd = p
+    else if (ch ~ /[0-9]/) {
+      k = p
+      while (k < limit && substr(line, k, 1) ~ /[0-9]/) k++
+      if (k < limit && (substr(line, k, 1) == "<" || substr(line, k, 1) == ">")) rd = k
+    }
+    if (rd > 0) {
+      p = rd
+      if (substr(line, p, 2) == "&>") { p += 2; if (substr(line, p, 1) == ">") p++ }
+      else {
+        p++
+        if (substr(line, p, 1) ~ /[<>|&]/) p++
+        if (substr(line, p, 1) ~ /[<-]/) p++
+      }
+      while (p < limit && (substr(line, p, 1) == " " || substr(line, p, 1) == "\t")) p++
+      if (p < limit) p = scan_shell_word(line, p, limit)
+      continue
+    }
+    s = p
+    p = scan_shell_word(line, s, limit)
+    if (p <= s) { p++; continue }
+    tok = substr(line, s, p - s)
+    if (assign_pos && p < limit && substr(line, p, 1) == "(" && tok ~ /^[A-Za-z_][A-Za-z0-9_]*\+?=$/) {
+      p = skip_paren_span(line, p, limit)
+      saw_time = 0
+      continue
+    }
+    if (assign_pos) {
+      if (saw_time && (tok == "-p" || tok == "--")) {
+        if (tok == "--") saw_time = 0
+        continue
+      }
+      saw_time = 0
+      if (tok == "time") { saw_time = 1; continue }
+      if (tok == "if" || tok == "then" || tok == "elif" || tok == "else" || tok == "while" || tok == "until" || tok == "do" || tok == "!" || tok == "coproc") continue
+      if (is_assign_word(tok)) continue
+      assign_pos = 0
+    }
+  }
+  return assign_pos
+}
+function is_arr_lit_open(line, i,   k, e, s) {
+  # True iff `(` at `i` opens a compound array assignment (`name=(` or `name+=(`).
+  if (i < 3 || substr(line, i - 1, 1) != "=") return 0
+  e = (i >= 4 && substr(line, i - 2, 1) == "+") ? i - 3 : i - 2
+  if (e < 1 || !(substr(line, e, 1) in NUMCH)) return 0
+  k = e
+  while (k >= 1 && (substr(line, k, 1) in NUMCH)) k--
+  s = k + 1
+  if (!(substr(line, s, 1) in ALPHA)) return 0
+  return (s == 1 || substr(line, s - 1, 1) ~ /[ \t;&|({})]/)
+}
+function skip_arr_sub(line, i, in_arr_lit, start_pos,   n, k, id_start, j, bd, qm, ch) {
+  # Bash evaluates array subscripts in assignment position (`a[1<<2]=v`, `if a[1<<2]=v`,
+  # `A="x y" a[1<<2]=v`, `a[1<<2]=v b[1<<2]=w`, `a=(1 2) b[1<<2]=w`, `>/dev/null a[1<<2]=v`)
+  # and keyed elements inside compound array literals (`a=([1<<2]=v)`, `declare -a a=([1<<2]=v)`)
+  # in an arithmetic context, so `<<` inside `[...]` is a bit-shift, not a heredoc opener.
+  n = length(line)
+  if (in_arr_lit > 0 && (i == 1 || substr(line, i - 1, 1) ~ /[ \t(]/)) {
+    # Keyed compound array literal element `[expr]=val` / `[expr]+=val` inside `name=( ... )`.
+  } else {
+    k = i - 1
+    while (k >= 1 && (substr(line, k, 1) in NUMCH)) k--
+    id_start = k + 1
+    if (id_start > i - 1 || !(substr(line, id_start, 1) in ALPHA)) return -1
+    if (!is_assign_pos(line, id_start, start_pos)) return -1
+  }
   j = i + 1; bd = 1; qm = 0
   while (j <= n) {
     ch = substr(line, j, 1)
@@ -807,7 +973,8 @@ function skip_arr_sub(line, i,   n, k, id_start, pre, j, bd, qm, ch) {
     if (ch == "\\") { j += 2; continue }
     if (ch == "\"") { qm = 3; j++; continue }
     if (ch == sq) { qm = ((j > 1 && substr(line, j - 1, 1) == "$") ? 2 : 1); j++; continue }
-    if (ch == bt || (ch == "$" && substr(line, j + 1, 1) == "(" && substr(line, j + 2, 1) != "(")) return -1
+    if (ch == ";" || ch == bt || (ch == "$" && substr(line, j + 1, 1) == "(" && substr(line, j + 2, 1) != "(")) return -1
+    if (ch == "#" && j > 1 && substr(line, j - 1, 1) ~ /[ \t]/) return -1
     if (ch == "[") { bd++; j++; continue }
     if (ch == "]") {
       bd--
@@ -820,7 +987,7 @@ function skip_arr_sub(line, i,   n, k, id_start, pre, j, bd, qm, ch) {
   }
   return -1
 }
-function push_ctx(k) {
+function push_ctx(k, st) {
   # ⛔ A QUOTING CONTEXT IS A STACK, NOT TWO BOOLEANS (#2121 review, P0). Bash parses `$( … )` and a
   # ``` ` … ` ``` substitution as a FRESH quoting context: a single quote inside them opens a
   # single-quoted string even when the substitution sits inside a double-quoted string. Two global
@@ -833,10 +1000,10 @@ function push_ctx(k) {
   # the run still printed PASS. Measured: 12-line fixture reported nothing, the same file without the
   # nested quotes reported `empty-as-pass`.
   QN++
-  QK[QN] = k; QD[QN] = 0; QS[QN] = 0; QP[QN] = 0; QA[QN] = 0; QH[QN] = 0; QR[QN] = 0; QL[QN] = 0
+  QK[QN] = k; QD[QN] = 0; QS[QN] = 0; QP[QN] = 0; QA[QN] = 0; QH[QN] = 0; QR[QN] = 0; QL[QN] = 0; QPD[QN] = 0; QAL[QN] = 0; QST[QN] = (st > 0 ? st : 1)
 }
 function pop_ctx() {
-  if (QN > 1) { QK[QN] = ""; QD[QN] = 0; QS[QN] = 0; QP[QN] = 0; QA[QN] = 0; QH[QN] = 0; QR[QN] = 0; QL[QN] = 0; QN-- }
+  if (QN > 1) { QK[QN] = ""; QD[QN] = 0; QS[QN] = 0; QP[QN] = 0; QA[QN] = 0; QH[QN] = 0; QR[QN] = 0; QL[QN] = 0; QPD[QN] = 0; QAL[QN] = 0; QST[QN] = 1; QN-- }
 }
 function brace_delta(line,   i, j, n, c, d, qk, has_sh) {
   # Net brace depth change of one scanned line, OUTSIDE quotes, comments and `${…}` expansions.
@@ -861,7 +1028,7 @@ function brace_delta(line,   i, j, n, c, d, qk, has_sh) {
   # drift this file exists to catch. A genuinely multi-line arithmetic command is therefore treated as
   # ending at the newline, which is declared in the header. (A multi-line `$(( … ))` is unaffected: it
   # is an arithmetic CONTEXT, tracked by QA[] and the context stack, not by these counters.)
-  for (qk = 1; qk <= QN; qk++) { QH[qk] = 0; QR[qk] = 0 }
+  for (qk = 1; qk <= QN; qk++) { QH[qk] = 0; QR[qk] = 0; QST[qk] = 1 }
   # ⛔ THE OPENER SEARCH IS THE ONLY REASON TO TRACK ARITHMETIC AND `[[ … ]]` HERE, SO IT RUNS ONLY ON A
   # LINE THAT COULD HOLD AN OPENER (#2121 review round 3, P1). The block below consumes `(( … ))` and
   # `[[ … ]]` characters so a `<<` inside them is never recorded; with no `<<` on the line there is
@@ -891,22 +1058,46 @@ function brace_delta(line,   i, j, n, c, d, qk, has_sh) {
     # review round 4, P2). Inside a `$( … )` nested in a walked `${…}`, QN > 1 and bash DOES treat `#`
     # as a comment; suppressing it there read the prose as code and a body apostrophe opened a quote
     # carry the shell never opened (loud false red on a correct file).
-    if (QD[QN] == 0 && c == "#" && (PDEPTH == 0 || QN > 1) && (i == 1 || substr(line, i - 1, 1) ~ /[ \t;]/)) break
+    if (QD[QN] == 0 && QPD[QN] == 0 && c == "#" && (i == 1 || substr(line, i - 1, 1) ~ /[ \t;]/)) break
     # ⛔ `$((` IS AN ARITHMETIC EXPANSION, NOT A COMMAND SUBSTITUTION, AND IT IS MARKED AS SUCH
     # (#2121 review round 3, P1). Both push a fresh quoting context, but a `<<` inside arithmetic is a
     # BIT-SHIFT and inside a command substitution it is a REAL heredoc — so the opener test needs to
     # tell them apart. QA[] marks the arithmetic form.
     if (c == "$" && substr(line, i + 1, 1) == "(") {
-      push_ctx("sub")
+      push_ctx("sub", i + 2)
       if (substr(line, i + 2, 1) == "(") QA[QN] = 1
       i += 2; continue
     }
     if (c == "$" && substr(line, i + 1, 1) == "[") {
-      push_ctx("br")
+      push_ctx("br", i + 2)
       QA[QN] = 1
       i += 2; continue
     }
-    if (c == "`") { if (QK[QN] == "bt") pop_ctx(); else push_ctx("bt"); i++; continue }
+    if (c == "`") { if (QK[QN] == "bt") pop_ctx(); else push_ctx("bt", i + 1); i++; continue }
+    # Track `${...}` per context (`QPD[QN]`), not only at `QN == 1`, so `x=$(echo ${y:-<<z})`
+    # and ``x=`echo ${y:-<<z}` `` skip literal `<<` inside expansion words while still walking
+    # nested `$(...)` / backticks inside `${...}` (#4838 review round 8).
+    if (QD[QN] == 0 && QS[QN] == 0) {
+      if (QPD[QN] == 0 && c == "$" && substr(line, i + 1, 1) == "{") {
+        j = skip_param(line, i)
+        if (j < 0) {
+          if (index(substr(line, i + 2), "$(") > 0 || index(substr(line, i + 2), bt) > 0) { QPD[QN] = 1; i += 2; continue }
+          QPD[QN] = PARAM_D
+          i = n + 1; continue
+        }
+        if (index(substr(line, i + 2, j - i - 2), "$(") > 0 || index(substr(line, i + 2, j - i - 2), bt) > 0) {
+          QPD[QN] = 1
+          i += 2; continue
+        }
+        i = j; continue
+      }
+      if (QPD[QN] > 0) {
+        if (c == "$" && substr(line, i + 1, 1) == "{") { QPD[QN]++; i += 2; continue }
+        if (c == "{") { QPD[QN]++; i++; continue }
+        if (c == "}") { QPD[QN]--; i++; continue }
+        i++; continue
+      }
+    }
     # ⛔ A `)` INSIDE A QUOTED REGION OF THE SUBSTITUTION IS LITERAL, AND A NESTED SUB-SHELL HAS ITS
     # OWN PARENS (#2121 review). The pop fired on any `)` while a substitution was open, so a
     # multi-line `x=$("$PY" -c "` … python source …`"")` — whose source is a double-quoted string
@@ -937,7 +1128,7 @@ function brace_delta(line,   i, j, n, c, d, qk, has_sh) {
       if (QA[QN] == 0 && c == "(" && substr(line, i + 1, 1) == "(") { QH[QN] = 1; i += 2; continue }
       if (QA[QN] == 0 && c == "[" && substr(line, i + 1, 1) == "[") { QR[QN] = 1; i += 2; continue }
       if (QA[QN] == 0 && c == "[" && substr(line, i + 1, 1) != "[") {
-        j = skip_arr_sub(line, i)
+        j = skip_arr_sub(line, i, QAL[QN], QST[QN])
         if (j > 0) { i = j; continue }
       }
       # ⛔ THE HEREDOC OPENER IS RECORDED HERE, by the walk that already knows what is code (#2121
@@ -952,11 +1143,13 @@ function brace_delta(line,   i, j, n, c, d, qk, has_sh) {
       # `read -r e <<< "herestring"` was read as a heredoc whose delimiter was `herestring`, which never
       # terminated — a loud `unterminated-heredoc` FAIL on a `bash -n`-clean file. The token is skipped
       # as a unit, so there is no second position to misread.
-      if (QA[QN] == 0 && (PDEPTH == 0 || QN > 1) && c == "<" && substr(line, i + 1, 1) == "<") {
+      if (QA[QN] == 0 && c == "<" && substr(line, i + 1, 1) == "<") {
         if (substr(line, i + 2, 1) == "<") { i += 3; continue }
         HD_N++; HD_POSA[HD_N] = i; i += 2; continue
       }
     }
+    if (QD[QN] == 0 && QA[QN] == 0 && c == "(" && is_arr_lit_open(line, i)) QAL[QN]++
+    if (QD[QN] == 0 && c == ")" && QAL[QN] > 0) QAL[QN]--
     if (c == "(" && QK[QN] == "sub" && QD[QN] == 0) { QP[QN]++; i++; continue }
     if (c == ")" && QK[QN] == "sub" && QD[QN] == 0) {
       if (QP[QN] > 0) QP[QN]--
@@ -970,47 +1163,6 @@ function brace_delta(line,   i, j, n, c, d, qk, has_sh) {
       i++; continue
     }
     if (QN == 1 && QD[1] == 0 && QS[1] == 0) {
-      # ⛔ PDEPTH == 0 GATES THE JUMP ARM ONLY (#2121 review round 4, P0). A NESTED `${…}` inside an
-      # expansion already being walked must reach the PDEPTH++ arm BELOW, not re-enter here: re-arming
-      # them reset the nesting, so the outer `}` was counted as a BLOCK brace and closed the enclosing
-      # function early — `${A:-${B:-$(echo hi)}}` in a body made `empty-as-pass` structurally
-      # unreportable while depth returned to 0, i.e. a SILENT PASS with no partial note.
-      if (PDEPTH == 0 && c == "$" && substr(line, i + 1, 1) == "{") {
-        # ⛔ A `${…}` EXPANSION IS SKIPPED BECAUSE ITS BRACES ARE NOT BLOCK BRACES — BUT ITS BODY IS
-        # STILL CODE WHEN IT CARRIES A COMMAND SUBSTITUTION (#2121 review round 4, P0). Jumping the
-        # whole expansion hid the opener in
-        #     note=${NOTE:-$(cat <<EOF … EOF)}
-        # so the heredoc was never recorded, its BODY was walked as code, a body apostrophe opened the
-        # quote carry and the file ended desynchronised — exit 0, 0 findings, PASS over a real
-        # `empty-as-pass`. When the expansion contains a `$(`, it is now WALKED (the quote/`$(`/
-        # opener arms above all run) with every brace inside it refused: PDEPTH counts the nesting that
-        # is still open inside the expansion, so the braces that made skip_param necessary stay
-        # uncounted — on this line and on any later one the expansion runs into.
-        j = skip_param(line, i)
-        if (j < 0) {
-          # ⛔ THE WALK PATH CARRIES THE OUTER DEPTH, NOT PARAM_D (#2121 review round 5, P1). PARAM_D
-          # already counts every `${`/`{` in the rest of the line; re-walking that same region adds
-          # them a second time, so the carry ended at 2*PARAM_D - 1 and the surplus `}` ate the
-          # enclosing block closer — a LOUD partial FAIL on a correct file.
-          if (index(substr(line, i + 2), "$(") > 0) { PDEPTH = 1; i += 2; continue }
-          PDEPTH = PARAM_D
-          i = n + 1; continue
-        }
-        if (index(substr(line, i + 2, j - i - 2), "$(") > 0) {
-          PDEPTH = 1
-          i += 2; continue
-        }
-        i = j; continue
-      }
-      # inside an expansion the walk is reading: its braces are not BLOCK braces, so `${x:-{a,b}}`,
-      # `${x:-$(echo "}")}` and a nested `${A[@]+"${A[@]}"}` all stay balanced. Quotes and `$( … )` are
-      # handled by the arms ABOVE this one, which is how the opener inside such an expansion is seen.
-      if (PDEPTH > 0) {
-        if (c == "$" && substr(line, i + 1, 1) == "{") { PDEPTH++; i += 2; continue }
-        if (c == "{") { PDEPTH++; i++; continue }
-        if (c == "}") { PDEPTH--; i++; continue }
-        i++; continue
-      }
       if (c == "{") { d++; BR_OPEN++; i++; continue }
       if (c == "}") { d--; BR_END = i; i++; continue }
     } else if (c == "{") BR_HIDDEN = 1
@@ -1367,8 +1519,8 @@ BEGIN { prev_marker = 0; prev_marker_bad = 0; prev_marker_line = -1
         depth = 0; end_fn = 0; BR_END = 0
         heredoc = ""; heredoc_dash = 0; heredoc_line = 0; heredoc_quoted = 0; heredoc_exempt = 0; heredoc_prefix = ""; heredoc_over = 0; HB_N = 0
         sq = sprintf("%c", 39); bt = sprintf("%c", 96)
-        HQN = 0; HD_N = 0; HD_DONE = 0; HD_PUSHED = 0; PDEPTH = 0; PARAM_D = 0
-        QN = 1; QK[1] = "top"; QD[1] = 0; QS[1] = 0; QP[1] = 0; QA[1] = 0; QH[1] = 0; QR[1] = 0; QL[1] = 0; BR_HIDDEN = 0; in_hbody = 0
+        HQN = 0; HD_N = 0; HD_DONE = 0; HD_PUSHED = 0; PARAM_D = 0
+        QN = 1; QK[1] = "top"; QD[1] = 0; QS[1] = 0; QP[1] = 0; QA[1] = 0; QH[1] = 0; QR[1] = 0; QL[1] = 0; QPD[1] = 0; QAL[1] = 0; QST[1] = 1; BR_HIDDEN = 0; in_hbody = 0
         split("", fcaptured); split("", farrcap); split("", flistcnt)
         split("", arrcap); split("", listcnt); split("", declared); PARTIAL_SCOPE = 0
         # ⛔ CHARACTER CLASSES AS TABLES, NOT REGEXES (#2121 review round 3, P1). The per-character
@@ -1380,10 +1532,10 @@ BEGIN { prev_marker = 0; prev_marker_bad = 0; prev_marker_line = -1
         for (ci in ALPHA) NUMCH[ci] = 1
         for (ci = 48; ci <= 57; ci++) NUMCH[sprintf("%c", ci)] = 1
         for (ci = 1; ci < 256; ci++) ORD[sprintf("%c", ci)] = ci }
-FNR == 1 { QN = 1; QK[1] = "top"; QD[1] = 0; QS[1] = 0; QP[1] = 0; QA[1] = 0; QH[1] = 0; QR[1] = 0; QL[1] = 0
+FNR == 1 { QN = 1; QK[1] = "top"; QD[1] = 0; QS[1] = 0; QP[1] = 0; QA[1] = 0; QH[1] = 0; QR[1] = 0; QL[1] = 0; QPD[1] = 0; QAL[1] = 0; QST[1] = 1
            # the heredoc queue and the walked-`${…}` carry belong to the FILE as well: a previous
            # unterminated state must not leak into this one (each file is a fresh scan).
-           heredoc = ""; heredoc_dash = 0; heredoc_quoted = 0; heredoc_exempt = 0; heredoc_prefix = ""; heredoc_over = 0; HB_N = 0; HQN = 0; PDEPTH = 0; PARAM_D = 0
+           heredoc = ""; heredoc_dash = 0; heredoc_quoted = 0; heredoc_exempt = 0; heredoc_prefix = ""; heredoc_over = 0; HB_N = 0; HQN = 0; PARAM_D = 0
            # the FILE-scope maps belong to the file, not to the function (see is_cap)
            split("", fcaptured); split("", farrcap); split("", flistcnt)
            split("", arrcap); split("", listcnt); split("", declared) }
