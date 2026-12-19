@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/prd-daniel-ospina-tortoise-16940.log"
+    },
+    {
+      "kind": "branch",
+      "value": "feat/14927-hybrid-s1a-scan-chunking"
+    },
+    {
+      "kind": "sha",
+      "value": "487c7af6e5c06784f667a6990d60deb0296d06c7"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/prd-16940"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 1370,
+  "ended_at": 1797703926,
+  "exit_code": 0,
+  "heartbeat_at": 1797703926,
+  "host": "pi-cell-2",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "pi-cell-2.kprfix-prd-daniel-ospina-tortoise-16940-1797702556-p2929886-b46df94a",
+  "lease_until": 1797740526,
+  "pid": 2929886,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797702556,
+  "state": "DONE",
+  "tag": "prd-daniel-ospina-tortoise-16940",
+  "worktree": "/home/cmux/tortoise/.worktrees/prd-16940"
+}
