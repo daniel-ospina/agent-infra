@@ -81,6 +81,51 @@ def test_objective_review_first_and_review_gated_pure(monkeypatch):
     assert objective.classify_pr(dirty_pr, cr_sg_ok, att_clean=True, review_gated=True) == "resolve-conflict"
 
 
+def test_objective_classify_pr_surface_verdict_gate(monkeypatch):
+    sys.path.insert(0, str(ROOT / "scripts"))
+    import objective
+
+    monkeypatch.setattr(objective, "REQUIRED", ("docs",))
+    monkeypatch.setattr(objective, "GATED_CHECKS", ("docs",))
+    pr = {
+        "number": 15801,
+        "headRefOid": "b" * 40,
+        "mergeable": "MERGEABLE",
+        "mergeStateStatus": "CLEAN",
+        "body": "",
+    }
+    cr_sg_ok = [
+        {"name": "surface-guard", "status": "COMPLETED", "conclusion": "SUCCESS"},
+        {"name": "test (a)", "status": "IN_PROGRESS", "conclusion": ""},
+    ]
+    cr_all_green = [
+        {"name": "docs", "status": "COMPLETED", "conclusion": "SUCCESS"},
+        {"name": "surface-guard", "status": "COMPLETED", "conclusion": "SUCCESS"},
+    ]
+    blocked_verdicts = (
+        "HOLD_DEPLOY_SKEW",
+        "HOLD_INFLIGHT",
+        "PARK_HUMAN_BASELINE",
+        "PARK_HUMAN_SURFACE_GUARD",
+    )
+
+    assert objective.classify_pr(
+        pr, cr_sg_ok, att_clean=True, review_gated=True, surface_verdict="PASS"
+    ) == "call-rail"
+    for verdict in blocked_verdicts:
+        assert objective.classify_pr(
+            pr, cr_sg_ok, att_clean=True, review_gated=True, surface_verdict=verdict
+        ) != "call-rail", verdict
+
+    assert objective.classify_pr(
+        pr, cr_all_green, att_clean=True, review_gated=False, surface_verdict="PASS"
+    ) == "call-rail"
+    for verdict in blocked_verdicts:
+        assert objective.classify_pr(
+            pr, cr_all_green, att_clean=True, review_gated=False, surface_verdict=verdict
+        ) != "call-rail", verdict
+
+
 def test_batch_land_review_gated_plan_and_drive(monkeypatch, tmp_path):
     sys.path.insert(0, str(ROOT / "scripts" / "landing"))
     bl = _load_module("batch_land", ROOT / "scripts" / "landing" / "batch-land.py")

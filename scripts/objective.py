@@ -86,9 +86,40 @@ EXIT (agent-infra#2710 -- a refusal is a verdict, and UNKNOWN is never a pass):
    crash (the heartbeat calls this every tick): a refusal is a printed line AND a code.
 """
 from __future__ import annotations
-import json, os, re, subprocess, sys, time
+import importlib.util, json, os, re, subprocess, sys, threading, time
 from collections import Counter, defaultdict
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+
+_SURFACE_POLICY_LOCK = threading.Lock()
+
+
+def _load_surface_policy():
+    with _SURFACE_POLICY_LOCK:
+        existing = sys.modules.get("surface_policy")
+        if existing is not None:
+            return existing
+        sp_path = Path(__file__).resolve().parent / "orchestrator-harness" / "surface_policy.py"
+        spec = importlib.util.spec_from_file_location("surface_policy", sp_path)
+        if spec is None or spec.loader is None:
+            raise RuntimeError(f"cannot load surface_policy.py from {sp_path}")
+        mod = importlib.util.module_from_spec(spec)
+        try:
+            spec.loader.exec_module(mod)
+        except Exception as exc:
+            sys.modules.pop("surface_policy", None)
+            raise RuntimeError(f"cannot load surface_policy.py from {sp_path}: {exc}") from exc
+        sys.modules["surface_policy"] = mod
+        return mod
+
+
+def _surface_gh_text(args, timeout=60):
+    r = subprocess.run([GH_BIN, *args], capture_output=True, text=True, timeout=timeout,
+                       env={**os.environ, **GH_LAYER_ENV} if GH_LAYER_ENV else None)
+    if r.returncode != 0:
+        raise RuntimeError(f"gh failed rc={r.returncode}: {(r.stderr or '').strip()[:240]}")
+    return r.stdout or ""
 
 # ⛔ THE REPO IS READ, NOT ASSUMED, AND IT MUST BE READ HERE FIRST (agent-infra#1989). This file is
 # the fleet's ONE classifier -- `pr-doctor.py` calls `classify_one()` here rather than carrying a
@@ -639,6 +670,23 @@ GH_LAYER_ENV = ({"GH_REST_REAL_GH": GH_REAL_PIN, "GH_LIMIT_REAL_GH": GH_REAL_PIN
 os.environ.setdefault("GH_LIMIT_NO_WAIT", "1")
 
 
+_LAST_REST_CR_INCOMPLETE = False
+
+
+def _rest_check_runs_complete(cr):
+    return (
+        isinstance(cr, list)
+        and bool(cr)
+        and not _LAST_REST_CR_INCOMPLETE
+        and all(
+            isinstance(c, dict)
+            and isinstance(c.get("app"), dict)
+            and isinstance(c.get("check_suite"), dict)
+            for c in cr
+        )
+    )
+
+
 def gh(*args, paginate=False):
     """A REST read. Records WHY it failed, but never declares the fleet blind by itself.
 
@@ -648,7 +696,7 @@ def gh(*args, paginate=False):
     degraded metric read as a total blackout and the verdict stayed GH-BLOCKED while main's
     red was fully visible.
     """
-    global GH_LAST_ERROR
+    global GH_LAST_ERROR, _LAST_REST_CR_INCOMPLETE
     cmd = [GH_BIN, "api"] + (["--paginate", "--slurp"] if paginate else []) + list(args)
     r = subprocess.run(cmd, capture_output=True, text=True, timeout=90,
                        env={**os.environ, **GH_LAYER_ENV} if GH_LAYER_ENV else None)
@@ -666,11 +714,24 @@ def gh(*args, paginate=False):
         return None
     if paginate and isinstance(d, list):
         flat = []
+        saw_check_runs = False
+        bad_total = False
+        max_total = 0
         for page in d:
             if isinstance(page, dict) and "check_runs" in page:
+                saw_check_runs = True
+                if "total_count" in page:
+                    tc = page.get("total_count")
+                    if isinstance(tc, int) and not isinstance(tc, bool) and tc >= 0:
+                        if tc > max_total:
+                            max_total = tc
+                    else:
+                        bad_total = True
                 flat += page["check_runs"]
             elif isinstance(page, list):
                 flat += page
+        if saw_check_runs:
+            _LAST_REST_CR_INCOMPLETE = bad_total or (max_total > 0 and len(flat) < max_total)
         return flat
     return d
 
@@ -1106,13 +1167,15 @@ def _gh_retry(argv, attempts=3, timeout=120, deadline=None):
 # unset/empty means "not supplied" and the shipped default is kept, so the laptop's answer does not
 # change. ⚠️ The seam removes the hardcoded path list, NOT the obligation to supply one: a repo that
 # never sets it is still gated on tortoise's paths, which on that repo is nothing.
-SURFACE_PATHS_DEFAULT = ("tortoise/sdk.py", "tortoise/tool_registry.py",
-                         "config/surface-manifest.yml")
+_SP = _load_surface_policy()
+SURFACE_CODE_PATHS_DEFAULT = _SP.SURFACE_CODE_PATHS_DEFAULT
+SURFACE_BASELINE_ALL_DEFAULT = _SP.SURFACE_BASELINE_ALL_DEFAULT
+SURFACE_PATHS_DEFAULT = _SP.SURFACE_PATHS_DEFAULT
 
 
 def _surface_from_env():
     raw = os.environ.get("OBJECTIVE_SURFACE") or ""
-    paths = tuple(p.strip() for p in raw.split(",") if p.strip())
+    paths = tuple(_SP.normalize_config_pattern(p) for p in raw.split(",") if p.strip())
     return paths or SURFACE_PATHS_DEFAULT
 
 
@@ -1755,16 +1818,28 @@ def attestation_clean(number, head_sha):
 
 
 def touches_surface(p):
-    """True iff the diff touches a file only the USER may authorise a change to."""
+    """True iff the diff touches a file in SURFACE_PATHS (thin wrapper for telemetry/inactive callers)."""
+    sp = _load_surface_policy()
+    norm_pats = tuple(sp.normalize_config_pattern(pat) for pat in SURFACE_PATHS)
     for f in (p.get("files") or []):
-        path = f.get("path") if isinstance(f, dict) else str(f)
-        if path in SURFACE_PATHS:
-            return True
+        candidates = (
+            (f.get("path"), f.get("filename"), f.get("previous_filename"))
+            if isinstance(f, dict)
+            else (str(f),)
+        )
+        for raw in candidates:
+            if raw is None:
+                continue
+            norm = sp.normalize_pr_path(raw)
+            if norm is None:
+                return True
+            if any(sp.path_matches_pattern(norm, pat) for pat in norm_pats):
+                return True
     return False
 
 
 def classify_pr(pr, cr, att_clean, stalled=(), flight_stalled=(), *,
-                review_first=False, review_gated=False):
+                review_first=False, review_gated=False, surface_verdict=None):
     """The ONE action class for a non-draft PR, FIRST MATCH in a stated order, or None if unread.
 
     The order below is CLASS_ORDER with ONE refinement: `resolve-conflict` is checked ahead of
@@ -1889,16 +1964,21 @@ def classify_pr(pr, cr, att_clean, stalled=(), flight_stalled=(), *,
     # completed with conclusion `success` (blocking failed, in-flight, cancelled/stale, skipped,
     # and neutral — matching `auto-rail.sh` and `batch-land.py`). `classify_pr` stays pure.
     if review_gated and att_clean and cr:
-        _sg_blocked = False
-        for _nm, _c in newest_attempts(cr):
-            if "surface-guard" in (_nm or "").lower():
-                _st = (_c.get("status") or "").lower()
-                _co = (_c.get("conclusion") or "").lower()
-                if _st != "completed" or _co != "success":
-                    _sg_blocked = True
-                    break
-        if not _sg_blocked:
-            return "call-rail"
+        if surface_verdict is not None:
+            if _load_surface_policy().verdict_allows_land(surface_verdict):
+                return "call-rail"
+            return "running"
+        else:
+            _sg_blocked = False
+            for _nm, _c in newest_attempts(cr):
+                if "surface-guard" in (_nm or "").lower():
+                    _st = (_c.get("status") or "").lower()
+                    _co = (_c.get("conclusion") or "").lower()
+                    if _st != "completed" or _co != "success":
+                        _sg_blocked = True
+                        break
+            if not _sg_blocked:
+                return "call-rail"
     if (review_first or review_gated) and not att_clean:
         return "record-review"
     # 2. call-rail -- every required check EXCEPT `ai-review-gate` is green AND a clean
@@ -1926,6 +2006,8 @@ def classify_pr(pr, cr, att_clean, stalled=(), flight_stalled=(), *,
     #    head before this arm is reached, so there is no DIRTY check left in here: a second one
     #    could never fire.
     if not nongreen and att_clean:
+        if surface_verdict is not None and not _load_surface_policy().verdict_allows_land(surface_verdict):
+            return "running"
         _rail = rail_block_reason(red, flight, seen)
         if _rail:
             if _rail in red:
@@ -2017,7 +2099,7 @@ def _review_policy_for_repo(repo):
     return rf, rg
 
 
-def classify_one(p):
+def classify_one(p, *, surface_blind=False):
     """(class, why, cr) for ONE non-draft PR -- THE SINGLE CLASSIFIER, one read of the evidence.
 
     Both readers go through here: `classify_queue()` below (the beat's per-class counts) and
@@ -2049,6 +2131,8 @@ def classify_one(p):
     `classify_pr`'s alone. Without it every PR would spend a run read per never-started child on
     every pass, on a shared and rate-limited token.
     """
+    global _LAST_REST_CR_INCOMPLETE
+    _LAST_REST_CR_INCOMPLETE = False
     head = p.get("headRefOid") or ""
     cr = per_pr_checks(head)
     now = time.time()
@@ -2067,8 +2151,46 @@ def classify_one(p):
             flight_stalled = stalled_flight(cr, now=now, run_clock=clock, restrict=None,
                                             collapse=False)
     _rf, _rg = _review_policy_for_repo(REPO)
+    _sp = _load_surface_policy()
+    _surface_verdict = None
+    if REPO and REPO.strip() and _sp.is_active_repo(REPO):
+        _pr_num = p.get("number")
+        if isinstance(_pr_num, int) and not isinstance(_pr_num, bool) and _pr_num > 0:
+            _f_status = None
+            _f_list = p.get("files")
+            if "files" in p:
+                if isinstance(_f_list, list):
+                    if surface_blind and not _f_list:
+                        _f_status, _f_list = "UNREADABLE", None
+                    elif len(_f_list) >= 100:
+                        _f_status, _f_list = "TRUNCATED", None
+                    else:
+                        _f_status = "OK"
+                else:
+                    _f_status, _f_list = "UNREADABLE", None
+            _base_ref = (p.get("baseRefName") or "").strip() or None
+            _cr_ok = _rest_check_runs_complete(cr)
+            _surface_verdict, _sg_st, _sf_st = _sp.evaluate_surface_policy(
+                REPO,
+                _pr_num,
+                head_sha=head or None,
+                expected_base_ref=_base_ref,
+                live_head_sha=head or None,
+                live_base_ref=_base_ref,
+                base_sha=(p.get("baseRefOid") or "").strip() or None,
+                changed_files=p.get("changedFiles"),
+                file_status=_f_status,
+                files=_f_list,
+                check_runs=(cr if _cr_ok else None),
+                check_runs_complete=_cr_ok,
+                legacy_surface_raw=os.environ.get("OBJECTIVE_SURFACE"),
+                enforce_orch_parity=True,
+                gh_text_fn=_surface_gh_text,
+            )
+        else:
+            _surface_verdict = "HOLD_UNREADABLE_FILES"
     k = classify_pr(p, cr, attestation_clean(p.get("number"), head), stalled, flight_stalled,
-                    review_first=_rf, review_gated=_rg)
+                    review_first=_rf, review_gated=_rg, surface_verdict=_surface_verdict)
     why = None
     if cr and k == "rerun-checks":
         # The REASON is the object of the action: WHICH check, in which state, for how long. Both
@@ -2118,7 +2240,7 @@ def classify_one(p):
     return k, why, cr
 
 
-def classify_queue(non):
+def classify_queue(non, *, surface_blind=False):
     """(Counter of CLASS_ORDER, surface_count, by_class, surface_prs), or
     (None, surface_count, {}, surface_prs) when the buckets are NOT a usable partition.
 
@@ -2137,7 +2259,7 @@ def classify_queue(non):
     by_class = defaultdict(list)
     surface_prs = []
     for p in non:
-        k, why, _cr = classify_one(p)
+        k, why, _cr = classify_one(p, surface_blind=True) if surface_blind else classify_one(p)
         if k is None:
             unread += 1
         else:
@@ -3221,7 +3343,7 @@ def queue():
     prs, non, ms = sample["prs"], sample["non"], sample["ms"]
     unknown = sample["unknown"]
     source = sample.get("source") or "graphql"
-    classes, surface, by_class, surface_prs = classify_queue(non)
+    classes, surface, by_class, surface_prs = classify_queue(non, surface_blind=(source == "rest"))
     blind = _queue_read_is_blind(unknown, len(non), source)
     # ⛔ AN UNREAD MERGE STATE IS *ALWAYS* None, not only when the whole read is blind (#2138).
     # A REST-sourced sample is never BLIND -- the list was read -- but its `mergeable_state` is

@@ -4051,3 +4051,194 @@ def test_a_RED_reusable_workflow_gate_is_SEEN(monkeypatch):
     monkeypatch.setattr(objective, "rollup_checks",
                         lambda cr: (set(), {"main-health / legal-e2e"}))
     assert objective.main_health("abc") == ("FLIGHT", [])
+
+
+def test_surface_defaults_single_source_and_touches_surface_normalized(monkeypatch):
+    """PR 2 (#4747): objective.py re-exports surface_policy defaults and normalizes touches_surface."""
+    sp = objective._load_surface_policy()
+    assert objective.SURFACE_CODE_PATHS_DEFAULT == sp.SURFACE_CODE_PATHS_DEFAULT
+    assert objective.SURFACE_BASELINE_ALL_DEFAULT == sp.SURFACE_BASELINE_ALL_DEFAULT
+    assert objective.SURFACE_PATHS_DEFAULT == sp.SURFACE_PATHS_DEFAULT
+
+    monkeypatch.setattr(objective, "SURFACE_PATHS", sp.SURFACE_PATHS_DEFAULT)
+    assert objective.touches_surface({"files": [{"path": "./tortoise/sdk.py"}]}) is True
+    assert objective.touches_surface({"files": [{"path": "TORTOISE/SDK.PY"}]}) is True
+    assert objective.touches_surface({"files": [{"filename": "config/surface-manifest.yml"}]}) is True
+    assert objective.touches_surface(
+        {"files": [{"previous_filename": "tortoise/tool_registry.py", "path": "docs/moved.md"}]}
+    ) is True
+    # Malformed path fails closed to True.
+    assert objective.touches_surface({"files": [{"path": "../escape.py"}]}) is True
+    assert objective.touches_surface({"files": [{"path": "README.md"}]}) is False
+
+
+def test_classify_one_active_repo_surface_policy_matrix(monkeypatch, tmp_path):
+    """PR 2 (#4747): classify_one gates active repos via evaluate_surface_policy(enforce_orch_parity=True)."""
+    sp = objective._load_surface_policy()
+    monkeypatch.delenv("SURFACE_POLICY_REPOS", raising=False)
+    monkeypatch.delenv("OBJECTIVE_SURFACE_BASELINE", raising=False)
+    monkeypatch.delenv("OBJECTIVE_SURFACE", raising=False)
+    monkeypatch.setenv("PR_REVIEW_GATED_REPOS", "daniel-ospina/tortoise")
+    monkeypatch.setenv("SURFACE_POLICY_CACHE_DIR", str(tmp_path / "sp-cache"))
+    monkeypatch.setattr(objective, "REPO", "daniel-ospina/tortoise")
+    monkeypatch.setattr(objective, "REQUIRED_SUPPLIED", False)
+    monkeypatch.setattr(objective, "attestation_clean", lambda n, h: True)
+    monkeypatch.setattr(objective, "stalled_flight", lambda cr, **kw: [])
+    monkeypatch.setattr(
+        objective,
+        "_surface_gh_text",
+        lambda args, timeout=60: (_ for _ in ()).throw(AssertionError(f"unexpected gh call: {args}")),
+    )
+
+    real_eval = sp.evaluate_surface_policy
+    seen_verdicts = []
+
+    def _spy_eval(*args, **kwargs):
+        assert kwargs.get("enforce_orch_parity") is True
+        res = real_eval(*args, **kwargs)
+        seen_verdicts.append(res[0])
+        return res
+
+    monkeypatch.setattr(sp, "evaluate_surface_policy", _spy_eval)
+
+    def _pr_item(paths):
+        return {
+            "number": 42,
+            "headRefOid": "a" * 40,
+            "baseRefName": "main",
+            "mergeable": "MERGEABLE",
+            "mergeStateStatus": "CLEAN",
+            "body": "",
+            "files": [{"path": p} for p in paths],
+        }
+
+    def _sg_cr(conclusion="success", status="completed"):
+        return [
+            {
+                "id": 201,
+                "name": "surface-guard",
+                "status": status,
+                "conclusion": conclusion,
+                "app": {"slug": "github-actions"},
+                "check_suite": {"id": 101},
+            }
+        ]
+
+    # Code-only + surface-guard=completed/success + parity=True -> call-rail (PASS).
+    monkeypatch.setattr(sp, "resolve_orch_dir", lambda: "")
+    monkeypatch.setattr(objective, "per_pr_checks", lambda head: _sg_cr("success"))
+    k, _why, _cr = objective.classify_one(_pr_item(["tortoise/sdk.py"]))
+    assert seen_verdicts[-1] == "PASS"
+    assert k == "call-rail"
+
+    # Code-only + surface-guard=completed/success + parity=False -> HOLD_DEPLOY_SKEW -> running.
+    monkeypatch.setattr(sp, "resolve_orch_dir", lambda: str(tmp_path / "missing-orch"))
+    k, _why, _cr = objective.classify_one(_pr_item(["tortoise/sdk.py"]))
+    assert seen_verdicts[-1] == "HOLD_DEPLOY_SKEW"
+    assert k == "running"
+
+    # Baseline + surface-guard=completed/success + parity=False -> PARK_HUMAN_BASELINE -> running.
+    k, _why, _cr = objective.classify_one(_pr_item(["config/surface-manifest.yml"]))
+    assert seen_verdicts[-1] == "PARK_HUMAN_BASELINE"
+    assert k == "running"
+
+    # Code-only + surface-guard=completed/cancelled + parity=True -> PARK_HUMAN_SURFACE_GUARD -> running.
+    monkeypatch.setattr(sp, "resolve_orch_dir", lambda: "")
+    monkeypatch.setattr(objective, "per_pr_checks", lambda head: _sg_cr("cancelled"))
+    k, _why, _cr = objective.classify_one(_pr_item(["tortoise/sdk.py"]))
+    assert seen_verdicts[-1] == "PARK_HUMAN_SURFACE_GUARD"
+    assert k == "running"
+
+
+def test_classify_one_surface_blind_gql_fallback_and_gh_text(monkeypatch, tmp_path):
+    """PR 2 (#4747): surface_blind fails closed; incomplete/GQL check-runs fall back to REST; GH_LAYER_ENV forwarded."""
+    import json as _json
+    import types as _types
+
+    sp = objective._load_surface_policy()
+    monkeypatch.delenv("SURFACE_POLICY_REPOS", raising=False)
+    monkeypatch.delenv("OBJECTIVE_SURFACE_BASELINE", raising=False)
+    monkeypatch.delenv("OBJECTIVE_SURFACE", raising=False)
+    monkeypatch.setenv("PR_REVIEW_GATED_REPOS", "daniel-ospina/tortoise")
+    monkeypatch.setenv("SURFACE_POLICY_CACHE_DIR", str(tmp_path / "sp-cache"))
+    monkeypatch.setattr(objective, "REPO", "daniel-ospina/tortoise")
+    monkeypatch.setattr(objective, "REQUIRED_SUPPLIED", False)
+    monkeypatch.setattr(objective, "attestation_clean", lambda n, h: True)
+    monkeypatch.setattr(objective, "stalled_flight", lambda cr, **kw: [])
+    monkeypatch.setattr(sp, "resolve_orch_dir", lambda: "")
+
+    real_eval = sp.evaluate_surface_policy
+    seen_verdicts = []
+
+    def _spy_eval(*args, **kwargs):
+        res = real_eval(*args, **kwargs)
+        seen_verdicts.append(res[0])
+        return res
+
+    monkeypatch.setattr(sp, "evaluate_surface_policy", _spy_eval)
+
+    # 1. surface_blind=True with files=[] and surface-guard=success -> HOLD_UNREADABLE_FILES -> running.
+    sg_rest = [
+        {
+            "id": 201,
+            "name": "surface-guard",
+            "status": "completed",
+            "conclusion": "success",
+            "app": {"slug": "github-actions"},
+            "check_suite": {"id": 101},
+        }
+    ]
+    monkeypatch.setattr(objective, "per_pr_checks", lambda head: sg_rest)
+    monkeypatch.setattr(
+        objective,
+        "_surface_gh_text",
+        lambda args, timeout=60: (_ for _ in ()).throw(AssertionError(f"unexpected gh call: {args}")),
+    )
+    blind_pr = {
+        "number": 43,
+        "headRefOid": "b" * 40,
+        "baseRefName": "main",
+        "mergeable": "MERGEABLE",
+        "mergeStateStatus": "CLEAN",
+        "body": "",
+        "files": [],
+    }
+    k, _why, _cr = objective.classify_one(blind_pr, surface_blind=True)
+    assert seen_verdicts[-1] == "HOLD_UNREADABLE_FILES"
+    assert k == "running"
+
+    # 2. GraphQL-shaped cr (lacking app/check_suite) is NOT passed as check_runs_complete=True
+    #    and triggers _surface_gh_text REST check-runs fallback.
+    gql_cr = [{"id": 202, "name": "surface-guard", "status": "COMPLETED", "conclusion": "SUCCESS"}]
+    gh_calls = []
+
+    def _fake_gh_text(args, timeout=60):
+        gh_calls.append(list(args))
+        return _json.dumps({"total_count": 1, "check_runs": sg_rest})
+
+    monkeypatch.setattr(objective, "per_pr_checks", lambda head: gql_cr)
+    monkeypatch.setattr(objective, "_surface_gh_text", _fake_gh_text)
+    ok_pr = dict(blind_pr, number=44, files=[{"path": "tortoise/sdk.py"}])
+    k, _why, _cr = objective.classify_one(ok_pr, surface_blind=False)
+    assert gh_calls and any("check-runs" in " ".join(c) for c in gh_calls), gh_calls
+    assert seen_verdicts[-1] == "PASS"
+    assert k == "call-rail"
+
+    # 3. _surface_gh_text uses GH_BIN, passes GH_LAYER_ENV, and raises RuntimeError on non-zero rc.
+    monkeypatch.undo()
+    run_calls = []
+
+    def _fake_run(argv, capture_output=True, text=True, timeout=60, env=None):
+        run_calls.append((argv, env))
+        if len(run_calls) == 1:
+            return _types.SimpleNamespace(returncode=0, stdout='{"ok": true}', stderr="")
+        return _types.SimpleNamespace(returncode=1, stdout="", stderr="boom")
+
+    monkeypatch.setattr(objective, "GH_BIN", "/custom/gh")
+    monkeypatch.setattr(objective, "GH_LAYER_ENV", {"GH_LAYER_TEST": "1"})
+    monkeypatch.setattr(objective.subprocess, "run", _fake_run)
+    assert objective._surface_gh_text(["api", "repos/o/r"]) == '{"ok": true}'
+    assert run_calls[0][0] == ["/custom/gh", "api", "repos/o/r"]
+    assert run_calls[0][1] is not None and run_calls[0][1].get("GH_LAYER_TEST") == "1"
+    with pytest.raises(RuntimeError, match="gh failed rc=1: boom"):
+        objective._surface_gh_text(["api", "repos/o/r"])
