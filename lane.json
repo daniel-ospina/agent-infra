@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/fix-16846-14691-residuals.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/16846-14691-wave2-residuals"
+    },
+    {
+      "kind": "sha",
+      "value": "598dd50b2899c58b338624e3d27962373f20458a"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/fix-16846-14691-residuals"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 2016,
+  "ended_at": 1797707401,
+  "exit_code": 0,
+  "heartbeat_at": 1797707401,
+  "host": "pi-cell-5",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-5.kbg-fix-16846-14691-residuals-1797705385-p2188621-1f7dbb9b",
+  "lease_until": 1797744001,
+  "pid": 2188621,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797705385,
+  "state": "DONE",
+  "tag": "fix-16846-14691-residuals",
+  "worktree": "/home/cmux/tortoise/.worktrees/fix-16846-14691-residuals"
+}
