@@ -7669,7 +7669,137 @@ if cmp -s "$SRC" "$MUT_CK7"; then fail "§CK(5) MUT_CK7 anchor missed"; else
 fi
 rm -f "$MUT_CK1" "$MUT_CK2A" "$MUT_CK2B" "$MUT_CK3" "$MUT_CK4" "$MUT_CK5" "$MUT_CK6" "$MUT_CK7"; reset
 
-[ "$(( PASS - _AT_ENV_ASSERTIONS ))" -ge 1861 ]; ck $? "assertion-count pin: >= 1861 assertions outside the env-dependent §AT dialect loop (section loss tripwire)"
+# ── §CL (#4797): [P3] "not a regression" default-deny !p3_smear (isolated to [P3]) ──
+echo; echo "§CL (#4797) [P3] 'not a regression' default-deny !p3_smear (isolated to [P3])"
+
+# (1) Positive p3_smear=0 [P3] vectors (all MUST record CLEAN, rc=0).
+# Vectors with em/en-dash cross-clause live cues (`— the old path still runs`, en-dash twin,
+# `—still unresolved`, `still using old helper — not a regression`) vary with the fix;
+# single-clause vectors are non-regression over-block controls.
+for _cl_ok in \
+  '[P3] scripts/x.sh:10 — not a regression introduced here.' \
+  '[P3] scripts/x.sh:10 — not a regression introduced here — the old path still runs.' \
+  '[P3] scripts/x.sh:10 — not a regression introduced here – the old path still runs.' \
+  '- [P3] scripts/x.sh:10 — not a real code defect.' \
+  '[P3] scripts/x.sh:10 — not a defect—still unresolved in legacy path.' \
+  '[P3] scripts/x.sh:10 — definitely not a regression.' \
+  '[P3] scripts/x.sh:10 — not a bug.' \
+  '[P3] still using old helper — not a regression.' \
+  '[P3] scripts/x.sh:10 — not a cosmetic defect.' \
+  '[P3] scripts/x.sh:10 — not a documentation bug.' \
+  '[P3] scripts/x.sh:10 — not a potential issue.' \
+  '[P3] scripts/x.sh:10 — not a user-facing bug.'; do
+  reset
+  printf '%s\nCLEAN\nREVIEW_VERDICT: CLEAN\nFINDINGS_BLOCKING: 0\n' "$_cl_ok" > "$TMP/reviewer-out"
+  run "$SRC" 2284
+  [ "$(rc_of)" = "0" ]; ck $? "§CL(1) [P3] negated mention records rc=0 (got $(rc_of): $_cl_ok)"
+  [ -f "$TMP/record-argv.txt" ]; ck $? "  ...and signed record was written"
+done
+
+# (2) Adversarial fail-closed controls (all MUST refuse rc=7, nothing recorded)
+for _cl_blk in \
+  '[P3] scripts/x.sh:10 — a regression remains.' \
+  '[P1] scripts/x.sh:10 — a regression.' \
+  '[P3] scripts/x.sh:10 — not a blocker.' \
+  '[P3] scripts/x.sh:10 — p0–p2 not a regression.' \
+  '[P3] scripts/x.sh:10 — not a regression, still open.' \
+  '[P3] scripts/x.sh:10 — not a regression: still broken.' \
+  '[P3] scripts/x.sh:10 — not a regression (still open).' \
+  '[P3] scripts/x.sh:10 — not a regression — 1 open finding.' \
+  '[P3] scripts/x.sh:10 — not a regression; 1 finding left.' \
+  '[P3] scripts/x.sh:10 — still not a regression.' \
+  '[P3] scripts/x.sh:10 — not a regression;e.g. still open.' \
+  '[P3] scripts/x.sh:10 — a defect — still open.' \
+  '[P3] scripts/x.sh:10 — not a dozen defects.' \
+  'This is not a pre-existing bug.' \
+  'Fixed the guard — 2 blocking defects remain.' \
+  'We fixed the guard — fixed 2 blocking defects remain.' \
+  'We fixed the guard — closed 2 issues still open.' \
+  'We fixed the guard — addressed 2 defects unresolved.' \
+  'We fixed the guard — fixed 2 blocking defects remaining.' \
+  'We fixed the guard — fixed 2 blocking defects, still open.' \
+  'We fixed the guard — fixed 2 blocking defects (still open).' \
+  'We fixed the guard — fixed 2 blocking defects. Still open.' \
+  'We fixed the guard — resolved 2 issues remaining.'; do
+  reset
+  printf '%s\nCLEAN\nREVIEW_VERDICT: CLEAN\nFINDINGS_BLOCKING: 0\n' "$_cl_blk" > "$TMP/reviewer-out"
+  run "$SRC" 2284
+  [ "$(rc_of)" = "7" ]; ck $? "§CL(2) adversarial/non-[P3] line refuses rc=7 (got $(rc_of): $_cl_blk)"
+  no_record; ck $? "  ...nothing recorded"
+done
+
+# (3) Multi-dialect + LC_ALL=C aggregated checks (1 ck per probe, outside §AT)
+_cl_dialects="${AWKS_TRIED:-awk}"
+_cl_probe() {
+  local _want="$1" _label="$2" _line="$3" _a _bin _loc _fails="" _dir
+  _dir="$TMP/cl-awk-bin"
+  for _a in $_cl_dialects; do
+    _bin="$(command -v "$_a" 2>/dev/null || true)"
+    [ -n "$_bin" ] || continue
+    rm -rf "$_dir"; mkdir -p "$_dir"
+    ln -s "$_bin" "$_dir/awk"
+    for _loc in "" "C"; do
+      reset
+      RUN_LC_ALL="$_loc"
+      printf '%s\nCLEAN\nREVIEW_VERDICT: CLEAN\nFINDINGS_BLOCKING: 0\n' "$_line" > "$TMP/reviewer-out"
+      PATH="$_dir:$PATH" run "$SRC" 2284
+      if [ "$(rc_of)" != "$_want" ]; then
+        _fails="${_fails} ${_a}/LC_ALL=${_loc:-default}=$(rc_of)"
+      fi
+    done
+  done
+  rm -rf "$_dir"
+  [ -z "$_fails" ]; ck $? "§CL(3) ${_label} across [${_cl_dialects}] x {default,LC_ALL=C} want rc=${_want} (bad:${_fails:- none})"
+}
+_cl_probe 0 "repro em-dash" '[P3] scripts/x.sh:10 — not a regression introduced here — the old path still runs.'
+_cl_probe 0 "repro en-dash" '[P3] scripts/x.sh:10 — not a regression introduced here – the old path still runs.'
+_cl_probe 0 "[P3] cross-dash negation" '[P3] still using old helper — not a regression.'
+_cl_probe 7 "[P3] comma live cue" '[P3] scripts/x.sh:10 — not a regression, still open.'
+
+# (4) Non-vacuity mutants (exact count==1 replacement + cmp -s non-equal)
+MUT_CL1="$TMP/mutant-4797-negclause.sh"
+python3 - "$SRC" "$MUT_CL1" <<'PYMUT_CL1'
+import sys
+from pathlib import Path
+s = Path(sys.argv[1]).read_text(encoding="utf-8")
+old = '      if (p3note && !p3_smear && arm == 1 && p3_neg_clause(cl, frag, _cue)) continue'
+new = '      if (0 && p3note && !p3_smear && arm == 1 && p3_neg_clause(cl, frag, _cue)) continue'
+assert s.count(old) == 1, f"MUT_CL1 anchor count={s.count(old)}"
+Path(sys.argv[2]).write_text(s.replace(old, new, 1), encoding="utf-8")
+PYMUT_CL1
+chmod +x "$MUT_CL1"
+if cmp -s "$SRC" "$MUT_CL1"; then fail "§CL(4) MUT_CL1 anchor missed"; else
+  pass "§CL(4) MUT_CL1 p3_neg_clause mutant applied"
+  for _cl_m1 in \
+    '[P3] scripts/x.sh:10 — not a regression introduced here — the old path still runs.' \
+    '[P3] scripts/x.sh:10 — not a regression introduced here – the old path still runs.'; do
+    reset
+    printf '%s\nCLEAN\nREVIEW_VERDICT: CLEAN\nFINDINGS_BLOCKING: 0\n' "$_cl_m1" > "$TMP/reviewer-out"
+    run "$MUT_CL1" 2284; [ "$(rc_of)" = "7" ]; ck $? "§CL(4) MUT_CL1 reverts to rc=7 (got $(rc_of): $_cl_m1)"
+  done
+fi
+
+MUT_CL2="$TMP/mutant-4797-ncpre-dash.sh"
+python3 - "$SRC" "$MUT_CL2" <<'PYMUT_CL2'
+import sys
+from pathlib import Path
+s = Path(sys.argv[1]).read_text(encoding="utf-8")
+old = '  _nc_pre = _nc_parts[_nc_n]'
+new = '  _nc_pre = cl'
+assert s.count(old) == 1, f"MUT_CL2 anchor count={s.count(old)}"
+Path(sys.argv[2]).write_text(s.replace(old, new, 1), encoding="utf-8")
+PYMUT_CL2
+chmod +x "$MUT_CL2"
+if cmp -s "$SRC" "$MUT_CL2"; then fail "§CL(4) MUT_CL2 anchor missed"; else
+  pass "§CL(4) MUT_CL2 p3_neg_clause em/en-dash pre-split mutant applied"
+  reset
+  printf '%s\nCLEAN\nREVIEW_VERDICT: CLEAN\nFINDINGS_BLOCKING: 0\n' '[P3] still using old helper — not a regression.' > "$TMP/reviewer-out"
+  run "$MUT_CL2" 2284; [ "$(rc_of)" = "7" ]; ck $? "§CL(4) MUT_CL2 reverts cross-dash [P3] negation to rc=7 (got $(rc_of))"
+fi
+
+rm -f "$MUT_CL1" "$MUT_CL2"; reset
+
+[ "$(( PASS - _AT_ENV_ASSERTIONS ))" -ge 1940 ]; ck $? "assertion-count pin: >= 1940 assertions outside the env-dependent §AT dialect loop (section loss tripwire)"
 
 echo "================ RESULT: $PASS passed, $FAIL failed ================"
 [ "$FAIL" -eq 0 ]
