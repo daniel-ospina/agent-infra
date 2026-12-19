@@ -219,13 +219,13 @@ case "${1:-}" in
     fi
     ;;
   close-surface)
-    printf '%s\n' "close-surface $*" >> "${CMUX_CLOSED:-/dev/null}"
     if [ -n "${CMUX_CLOSE_SURFACE_REQ_WS:-}" ]; then
       case " $* " in
         *" --workspace "*|*" --window "*) : ;;
         *) echo "Error: close-surface requires --workspace or --window with explicit --surface" >&2; exit 1 ;;
       esac
     fi
+    printf '%s\n' "close-surface $*" >> "${CMUX_CLOSED:-/dev/null}"
     [ "${CMUX_CLOSE_SURFACE_FAIL:-0}" = "1" ] && exit 1
     exit 0
     ;;
@@ -288,6 +288,10 @@ case "${1:-}" in
     esac
     ;;
   terminal)
+    if [ "${CMUX_HOST:-0}" = "1" ]; then
+      echo "Error: Unknown command 'terminal'" >&2
+      exit 1
+    fi
     [ "${2:-}" = "close" ] && printf '%s\n' "${3:-}" >> "${CMUX_CLOSED:-/dev/null}"
     ;;
   workspace)
@@ -3502,11 +3506,47 @@ export CMUX_TREE_RAW='{"active":{},"caller":{},"windows":[]}'
 unset WT_MACHINE
 wt_spawn "lane-t1" "/tmp" "echo hi"
 echo "spawn_rc=$? id=$(sed -n 's/^id=//p' "$WT_DIR/worker-lane-t1") mach=$(sed -n 's/^machine=//p' "$WT_DIR/worker-lane-t1")"
-# Rollback force_close even when surface ls reports absent
+# (a) Unprojected rollback fails closed (no bare close-surface/terminal close, single spawn-refused.tsv row, triggers --refresh)
 mkdir -p "$WT_DIR/worker-lane-rb"
 export CMUX_SURFACE_LS_ABS='{"machines":[{"id":"local","status":"running","local":true,"link_state":"n/a"}],"resources":[]}'
-CMUX_SURFACE_LS="$CMUX_SURFACE_LS_ABS" CMUX_SURFACE_OUT='OK resource=local/terminal/UUID-RB terminal=UUID-RB' wt_spawn "lane-rb" "/tmp" "echo rb" >/dev/null 2>&1
-echo "rb_rc=$?"
+rb_out="$(CMUX_SURFACE_LS="$CMUX_SURFACE_LS_ABS" CMUX_SURFACE_OUT='OK resource=local/terminal/UUID-RB terminal=UUID-RB' wt_spawn "lane-rb" "/tmp" "echo rb" 2>&1)"
+rb_rc=$?
+echo "rb_rc=$rb_rc"
+printf '%s\n' "$rb_out"
+rb_ref_rows="$(awk -F'\t' '$1=="lane-rb"{c++} END{print c+0}' "$WT_DIR/spawn-refused.tsv" 2>/dev/null)"
+echo "rb_ref_rows=$rb_ref_rows"
+# (b) Projected rollback succeeds via --workspace close-surface
+mkdir -p "$WT_DIR/worker-lane-rbp"
+export CMUX_SURFACE_LS_RBP='{"machines":[{"id":"local","status":"running","local":true,"link_state":"n/a"}],"resources":[{"kind":"terminal","machine":"local","id":"local/terminal/UUID-RBP","lifecycle":"running"}],"projections":[{"id":"p-rbp","workspace_id":"ws-rbp","surface_id":"UUID-RBP","resource_id":"local/terminal/UUID-RBP"}]}'
+CMUX_SURFACE_LS="$CMUX_SURFACE_LS_RBP" CMUX_SURFACE_OUT='OK resource=local/terminal/UUID-RBP terminal=UUID-RBP' wt_spawn "lane-rbp" "/tmp" "echo rbp" >/dev/null 2>&1
+echo "rbp_rc=$?"
+# (c) Pass-2 --refresh recovery closes a local terminal whose projection only appears on --refresh
+printf 'kind=terminal\nid=UUID-REF\nworkspace=\ngrammar=surface\nmachine=local\n' > "$WT_DIR/worker-lane-ref"
+cat > "$O/refseq.1.out" <<'JSON'
+{"machines":[{"id":"local","status":"running","local":true,"link_state":"n/a"}],"resources":[{"kind":"terminal","machine":"local","id":"local/terminal/UUID-REF","lifecycle":"running"}],"projections":[]}
+JSON
+cat > "$O/refseq.2.out" <<'JSON'
+{"machines":[{"id":"local","status":"running","local":true,"link_state":"n/a"}],"resources":[{"kind":"terminal","machine":"local","id":"local/terminal/UUID-REF","lifecycle":"running"}],"projections":[{"id":"p-ref","workspace_id":"ws-ref","surface_id":"UUID-REF","resource_id":"local/terminal/UUID-REF"}]}
+JSON
+cat > "$O/refseq.3.out" <<'JSON'
+{"machines":[{"id":"local","status":"running","local":true,"link_state":"n/a"}],"resources":[]}
+JSON
+rm -f "$O/refseq.n"
+CMUX_SURFACE_LS_SEQ="$O/refseq" wt_close "lane-ref"
+echo "close_ref_rc=$? ref_rec=$([ -f "$WT_DIR/worker-lane-ref" ] && echo kept || echo gone)"
+# (d) Unprojected live local wt_close fails closed (rc=1, record kept, CLOSE-UNSUPPORTED, zero bare closes)
+printf 'kind=terminal\nid=UUID-UNPROJ\nworkspace=\ngrammar=surface\nmachine=local\n' > "$WT_DIR/worker-lane-unproj"
+: > "$O/unproj_closed.log"
+unproj_out="$(CMUX_CLOSED="$O/unproj_closed.log" CMUX_SURFACE_LS='{"machines":[{"id":"local","status":"running","local":true,"link_state":"n/a"}],"resources":[{"kind":"terminal","machine":"local","id":"local/terminal/UUID-UNPROJ","lifecycle":"running"}],"projections":[]}' wt_close "lane-unproj" 2>&1)"
+unproj_rc=$?
+echo "unproj_rc=$unproj_rc unproj_rec=$([ -f "$WT_DIR/worker-lane-unproj" ] && echo kept || echo gone) unproj_closed=$(wc -l < "$O/unproj_closed.log" | tr -d ' ')"
+printf '%s\n' "$unproj_out"
+# (e) Ambiguous-machine (_ambig_mach=1) close omits bare close-surface/terminal close calls
+printf 'kind=terminal\nid=UUID-AMB\nworkspace=\ngrammar=surface\n' > "$WT_DIR/worker-lane-amb"
+: > "$O/amb_closed.log"; : > "$O/amb_log.log"
+WT_MACHINE=vm-r CMUX_LOG="$O/amb_log.log" CMUX_CLOSED="$O/amb_closed.log" CMUX_SURFACE_LS='{"machines":[{"id":"vm-r","status":"running","local":false,"link_state":"connected"}],"resources":[]}' wt_close "lane-amb" >/dev/null 2>&1 || true
+echo "amb_closed=$(tr '\n' ';' < "$O/amb_closed.log")"
+echo "amb_bare=$(awk '/^CMUX (close-surface|terminal close)/{c++} END{print c+0}' "$O/amb_log.log" 2>/dev/null)"
 # Unsafe WT_MACHINE=-evil refused before calling cmux
 WT_MACHINE=-evil wt_spawn "lane-evil" "/tmp" "echo evil" >/dev/null 2>&1
 echo "evil_rc=$?"
@@ -3555,17 +3595,22 @@ out="$(bash "$TMP/t_spawn_close.sh" "$LIB" "$TMP/bin-host" "$TMP/Ot4" "$TMP/cmux
 closed="$(cat "$TMP/closed_t4.log" 2>/dev/null || true)"
 cmux_calls="$(cat "$TMP/cmux_t4.log" 2>/dev/null || true)"
 rc=0
-for exp in "spawn_rc=0 id=UUID-1234 mach=local" "rb_rc=1" "evil_rc=1" "close_loc_rc=0 rec=gone" "close_win_rc=0 win_rec=gone" "done_rc=0 done_calls=0" "close_rem_rc=0 rem_rec=gone"; do
+for exp in "spawn_rc=0 id=UUID-1234 mach=local" "rb_rc=1" "rb_ref_rows=1" "rbp_rc=1" "close_ref_rc=0 ref_rec=gone" "unproj_rc=1 unproj_rec=kept unproj_closed=0" "amb_closed=vm terminal close vm-r UUID-AMB;" "amb_bare=0" "evil_rc=1" "close_loc_rc=0 rec=gone" "close_win_rc=0 win_rec=gone" "done_rc=0 done_calls=0" "close_rem_rc=0 rem_rec=gone" "CLOSE-UNSUPPORTED surface 'UUID-RB'" "rollback could not close terminal 'UUID-RB'" "CLOSE-UNSUPPORTED surface 'UUID-UNPROJ'"; do
   case "$out" in *"$exp"*) : ;; *) rc=1; echo "      missing '$exp' in: $out" ;; esac
 done
 case "$out" in *"IDLE SWEEP"*) rc=1; echo "      unexpected IDLE SWEEP warn on GUI tree: $out" ;; esac
 case "$cmux_calls" in *"-evil"*) rc=1; echo "      unsafe WT_MACHINE reached cmux CLI: $cmux_calls" ;; esac
+case "$cmux_calls" in *"surface ls local --refresh --json"*) : ;; *) rc=1; echo "      missing --refresh re-probe: $cmux_calls" ;; esac
 case "$closed" in *"close-surface --workspace ws-joined --surface UUID-1234 --force"*) : ;; *) rc=1; echo "      missing --workspace ws-joined close: $closed" ;; esac
+case "$closed" in *"close-surface --workspace ws-rbp --surface UUID-RBP --force"*) : ;; *) rc=1; echo "      missing projected rollback close-surface ws-rbp: $closed" ;; esac
+case "$closed" in *"close-surface --workspace ws-ref --surface UUID-REF --force"*) : ;; *) rc=1; echo "      missing --refresh recovery close-surface ws-ref: $closed" ;; esac
 case "$closed" in *"close-surface --window win-7 --surface UUID-WIN --force"*) : ;; *) rc=1; echo "      missing --window win-7 close: $closed" ;; esac
 case "$closed" in *"ws-wrong"*) rc=1; echo "      matched wrong projection ws-wrong: $closed" ;; esac
-case "$closed" in *"UUID-RB"*) : ;; *) rc=1; echo "      rollback did not attempt force close of UUID-RB: $closed" ;; esac
+if grep -qE '^CMUX terminal close' <<<"$cmux_calls"; then rc=1; echo "      unsupported terminal close invoked: $cmux_calls"; fi
+if grep -qE '^CMUX close-surface --surface UUID-(RB|UNPROJ)([^P]|$)' <<<"$cmux_calls"; then rc=1; echo "      unsupported bare close-surface invoked: $cmux_calls"; fi
+if grep -qE 'UUID-RB([^P]|$)' <<<"$closed"; then rc=1; echo "      bare/unsupported close logged for unprojected UUID-RB: $closed"; fi
 case "$closed" in *"vm terminal close vm-r UUID-REM"*) : ;; *) rc=1; echo "      missing vm terminal close: $closed" ;; esac
-ck "wt_spawn ID priority, WT_MACHINE guard, rollback force-close, projection ws/win close-surface, remote close, fast-skip, and silent GUI sweep work" $rc
+ck "wt_spawn ID priority, WT_MACHINE guard, projected vs unprojected rollback, --refresh retry, _ambig_mach hygiene, projection ws/win close-surface, remote close, fast-skip, and silent GUI sweep work" $rc
 
 # 5. Unattributable kind=terminal resource fails closed end-to-end (wt_table -> unknown, wt_close keeps record) & _surf_had_out reset across probes
 cat > "$TMP/t_unattr_and_reset.sh" <<'SH'

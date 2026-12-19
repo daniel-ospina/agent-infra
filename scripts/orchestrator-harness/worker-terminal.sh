@@ -2752,10 +2752,13 @@ PY
       "$id" "${ws:-}" "$grammar" "$cwd" "$runf" "$(date +%s)" > "$dir/worker-$name" 2>/dev/null && _rec_ok=1
   fi
   if [ "$_rec_ok" -ne 1 ]; then
-    wt_warn "REFUSED $name: created terminal '$id' but could not record it in $dir — closing that terminal rather than leaving an untrackable worker behind"
     if [ "$grammar" = "surface" ]; then
-      _wt_surface_close_id "$id" "$_wt_mach" 1
+      wt_warn "REFUSED $name: created terminal '$id' but could not record it in $dir — attempting to close that terminal rather than leaving an untrackable worker behind"
+      if ! _wt_surface_close_id "$id" "$_wt_mach" 1; then
+        wt_warn "WARNING $name: rollback could not close terminal '$id' on '$_wt_mach' (check cmux)"
+      fi
     else
+      wt_warn "REFUSED $name: created terminal '$id' but could not record it in $dir — closing that terminal rather than leaving an untrackable worker behind"
       [ -n "$id" ] && cmux terminal close "$id" >/dev/null 2>&1
       [ -n "${ws:-}" ] && cmux workspace rm "$ws" >/dev/null 2>&1
     fi
@@ -2834,7 +2837,7 @@ EOF
 # closing if `WT_WS_PY ... surface` proves the terminal is already `absent` or `dead`.
 _wt_surface_close_id() {
   local id="" mach="" force_close="0" _ambig_mach="0" _ls_json="" _ls_rc=0 _wout="" _wrc=0 _st=""
-  local _k="" _v="" _ws_list="" _win_list="" _surf_list="" _wid="" _winid="" _sid="" _closed_via_ws=0
+  local _k="" _v="" _ws_list="" _win_list="" _surf_list="" _wid="" _winid="" _sid="" _closed_via_ws=0 _pass=1
   id="${1:-}"
   force_close="${3:-0}"
   _wt_safe_tok "$id" || return 0
@@ -2849,41 +2852,49 @@ _wt_surface_close_id() {
   _wt_safe_tok "$mach" || return 0
   command -v cmux >/dev/null 2>&1 || return 0
   if { [ "$force_close" != "1" ] && [ "$_ambig_mach" != "1" ]; } || [ "$mach" = "local" ]; then
-    if [ "$mach" = "local" ]; then
-      _ls_json="$(_wt_run_cmux "${WT_TREE_TIMEOUT:-15}" surface ls local --json 2>/dev/null)" || _ls_rc=$?
-    else
-      _ls_json="$(_wt_run_cmux "${WT_TREE_TIMEOUT:-15}" surface ls --json 2>/dev/null)" || _ls_rc=$?
-    fi
-    if [ "$_ls_rc" -eq 0 ] && [ -n "$_ls_json" ]; then
-      _wout="$(printf '%s\n' "$_ls_json" | python3 -c "$WT_WS_PY" "$id" surface "$mach" 2>/dev/null)" || _wrc=$?
-      if [ "$_wrc" -eq 0 ] && [ -n "$_wout" ]; then
-        while IFS="$(printf '\t')" read -r _k _v; do
-          case "$_k" in
-            state) _st="$_v" ;;
-            ws)    _ws_list="${_ws_list}${_ws_list:+
+    for _pass in 1 2; do
+      _ls_json=""; _ls_rc=0; _wout=""; _wrc=0; _st=""
+      _ws_list=""; _win_list=""; _surf_list=""
+      if [ "$mach" = "local" ]; then
+        if [ "$_pass" -eq 1 ]; then
+          _ls_json="$(_wt_run_cmux "${WT_TREE_TIMEOUT:-15}" surface ls local --json 2>/dev/null)" || _ls_rc=$?
+        else
+          _ls_json="$(_wt_run_cmux "${WT_TREE_TIMEOUT:-15}" surface ls local --refresh --json 2>/dev/null)" || _ls_rc=$?
+        fi
+      else
+        _ls_json="$(_wt_run_cmux "${WT_TREE_TIMEOUT:-15}" surface ls --json 2>/dev/null)" || _ls_rc=$?
+      fi
+      if [ "$_ls_rc" -eq 0 ] && [ -n "$_ls_json" ]; then
+        _wout="$(printf '%s\n' "$_ls_json" | python3 -c "$WT_WS_PY" "$id" surface "$mach" 2>/dev/null)" || _wrc=$?
+        if [ "$_wrc" -eq 0 ] && [ -n "$_wout" ]; then
+          while IFS="$(printf '\t')" read -r _k _v; do
+            case "$_k" in
+              state) _st="$_v" ;;
+              ws)    _ws_list="${_ws_list}${_ws_list:+
 }$_v" ;;
-            win)   _win_list="${_win_list}${_win_list:+
+              win)   _win_list="${_win_list}${_win_list:+
 }$_v" ;;
-            surf)  _surf_list="${_surf_list}${_surf_list:+
+              surf)  _surf_list="${_surf_list}${_surf_list:+
 }$_v" ;;
-          esac
-        done <<EOF
+            esac
+          done <<EOF
 $_wout
 EOF
-        if [ "$force_close" != "1" ] && [ "$_ambig_mach" != "1" ]; then
-          case "$_st" in
-            absent|dead) return 0 ;;
-          esac
+          if [ "$force_close" != "1" ] && [ "$_ambig_mach" != "1" ]; then
+            case "$_st" in
+              absent|dead) return 0 ;;
+            esac
+          fi
         fi
       fi
-    fi
+      # On local, retry once with --refresh if pass 1 found no projection (covers index lag on spawn rollback).
+      if [ "$mach" != "local" ] || [ -n "$_ws_list" ] || [ -n "$_win_list" ]; then
+        break
+      fi
+    done
   fi
   if [ "$mach" != "local" ]; then
     _wt_run_cmux "${WT_TREE_TIMEOUT:-15}" vm terminal close "$mach" "$id" >/dev/null 2>&1 || true
-    if [ "$_ambig_mach" = "1" ]; then
-      _wt_run_cmux "${WT_TREE_TIMEOUT:-15}" close-surface --surface "$id" --force >/dev/null 2>&1 || true
-      _wt_run_cmux "${WT_TREE_TIMEOUT:-15}" terminal close "$id" >/dev/null 2>&1 || true
-    fi
     return 0
   fi
   if [ -n "$_ws_list" ]; then
@@ -2917,8 +2928,14 @@ $_win_list
 EOF
   fi
   if [ "$_closed_via_ws" -eq 0 ]; then
-    _wt_run_cmux "${WT_TREE_TIMEOUT:-15}" close-surface --surface "$id" --force >/dev/null 2>&1 || true
-    _wt_run_cmux "${WT_TREE_TIMEOUT:-15}" terminal close "$id" >/dev/null 2>&1 || true
+    # cmux 0.65.2 has no --surface-only close and no `terminal` scope; never fall back to unsupported bare calls (#4805).
+    # Omit leading "REFUSED " so wt_warn does not append a spurious spawn-refused.tsv row.
+    if [ -n "$_ws_list" ] || [ -n "$_win_list" ]; then
+      wt_warn "CLOSE-FAILED surface '$id' on local: projected close-surface failed"
+    else
+      wt_warn "CLOSE-UNSUPPORTED surface '$id' on local: no workspace/window projection found (cmux close-surface requires --workspace or --window)"
+    fi
+    return 1
   fi
   return 0
 }
@@ -3023,7 +3040,7 @@ wt_close() {
       ;;
     terminal)
       if [ "$grammar" = "surface" ]; then
-        _wt_surface_close_id "$id" "$machine" 0
+        _wt_surface_close_id "$id" "$machine" 0 || true
       else
         [ -n "$id" ] && cmux terminal close "$id" >/dev/null 2>&1
         [ -n "$ws" ] && cmux workspace rm "$ws" >/dev/null 2>&1
