@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/16949-bulk-delete-exact-node.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/16949-bulk-delete-exact-node"
+    },
+    {
+      "kind": "sha",
+      "value": "230cb2fba0c2ca4362b89d9dd42474294ad47612"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/fx15583/.worktrees/16949-bulk-delete-exact-node"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 419,
+  "ended_at": 1797703575,
+  "exit_code": 0,
+  "heartbeat_at": 1797703575,
+  "host": "pi-cell-3",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-3.kbg-16949-bulk-delete-exact-node-1797703156-p1903916-2b3e6ff9",
+  "lease_until": 1797740175,
+  "pid": 1903916,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797703156,
+  "state": "DONE",
+  "tag": "16949-bulk-delete-exact-node",
+  "worktree": "/home/cmux/fx15583/.worktrees/16949-bulk-delete-exact-node"
+}
