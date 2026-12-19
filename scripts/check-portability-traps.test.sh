@@ -251,6 +251,12 @@ mk live/t4-case-comsub-contexts.sh '#!/usr/bin/env bash' \
 mk live/t5-case-comsub-prefix-sub.sh '#!/usr/bin/env bash' \
   'x="$(! case a in a) echo 1 ;; esac)"' \
   'x="$(case a in (a) ((echo 1); case b in b) echo 2 ;; esac) ;; esac)"'
+mk live/t6-case-comsub-backtick-bracket.sh '#!/usr/bin/env bash' \
+  'x="`echo $(case a in a) echo ok ;; esac)`"' \
+  'x="$(echo `echo $(case a in a) echo ok ;; esac)`)"' \
+  'x="`echo \$(case a in a) echo ok ;; esac)`"' \
+  'x="`echo \"$(case a in a) echo ok ;; esac)\"`"' \
+  'x="$(case a in [a) echo 1 ;; b) echo 2 ;; esac)"'
 
 for pair in \
   "cpu-count-single-mechanism live/a-cpu.sh" \
@@ -306,13 +312,18 @@ for triple in \
   "live/t2-case-comsub-mixed.sh 1" \
   "live/t3-case-comsub-multiline.sh 2" \
   "live/t4-case-comsub-contexts.sh 5" \
-  "live/t5-case-comsub-prefix-sub.sh 2"
+  "live/t5-case-comsub-prefix-sub.sh 2" \
+  "live/t6-case-comsub-backtick-bracket.sh 6"
 do
   set -- $triple
   flags_count "bash32-case-in-comsub" "$1" "$2" "$A" \
     && ok "A: caught bash32-case-in-comsub ($2x) in $1" \
     || bad "A: MISSED expected bash32-case-in-comsub ($2x) in $1"
 done
+printf 'live/t6-case-comsub-backtick-bracket.sh\n' >"$TMP/t6-target"
+not_flags "context-unbalanced" "$TMP/t6-target" && not_flags "heredoc-unterminated" "$TMP/t6-target" \
+  && ok "A: live/t6-case-comsub-backtick-bracket.sh has zero context-unbalanced or heredoc-unterminated regressions" \
+  || bad "A: live/t6-case-comsub-backtick-bracket.sh hit context-unbalanced or heredoc-unterminated"
 
 # ── B. GUARDED USE IS **NOT** FLAGGED — the false-positive control the brief requires ───────────
 # ⛔ THIS IS THE SECTION THAT DECIDES WHETHER THE GATE SURVIVES. A detector that reds on correct
@@ -363,7 +374,13 @@ mk2 guarded/13-case-comsub-safe.sh '#!/usr/bin/env bash' \
   'x="$(case "$c" in ([[:alpha:]]) echo ok ;; esac)"' \
   'x="$(case "]" in (["a]b"]) echo ok ;; esac)"' \
   'x="$(case a in (a) (( y = z << 1 )) ;; esac)"' \
-  'x="$(case a in (a) echo 1 ;; esac>/dev/null)"'
+  'x="$(case a in (a) echo 1 ;; esac>/dev/null)"' \
+  'x="$(case a in ([a) echo ok ;; esac)"' \
+  'x="$(case "[" in ([) echo ok ;; esac)"' \
+  'x="$(case "#" in ([#]) echo ok ;; esac)"' \
+  'x="`echo $(case a in (a) echo ok ;; esac)`"' \
+  'x="`echo '\''$(case a in a) echo ok ;; esac)'\''`"' \
+  'x="`echo \"don'\''t\"`"'
 
 for pair in \
   "cpu-count-single-mechanism guarded/1-chain.sh" \

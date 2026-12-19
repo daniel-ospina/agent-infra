@@ -352,10 +352,10 @@ function fail(msg) { print "❌ " msg > "/dev/stderr"; exit 2 }
 #   SN[d]  1 when the span opened at stack depth d had literal content (the `@@` marker above).
 #   PD[d]  the paren/brace depth of the substitution opened at stack depth d.
 function st_top() { return (length(ST) > 0) ? substr(ST, length(ST), 1) : "" }
-function st_push(ch,   d) { ST = ST ch; d = length(ST); SN[d] = 0; PD[d] = 0; AR[d] = 0; CD[d] = 0 }
+function st_push(ch,   d) { ST = ST ch; d = length(ST); SN[d] = 0; PD[d] = 0; AR[d] = 0; CD[d] = 0; KD[d] = 0; KS[d] = 0 }
 function st_pop() { ST = substr(ST, 1, length(ST) - 1) }
 
-function strip_code(line,   i, n, c, out, prev, d, top, ansi, cd, rest2) {
+function strip_code(line,   i, n, c, out, prev, d, top, ansi, cd, rest2, in_dq, nc) {
   n = length(line); out = ""; _case_comsub_hits = 0
   # ⛔ CMT_AT — THE OFFSET WHERE THE TOP-LEVEL COMMENT ON THIS LINE STARTS, 0 WHEN THERE IS NONE (review
   # cycle-18 P2). It exists because the `# portability-ok:` hatch below used to be matched against
@@ -443,30 +443,47 @@ function strip_code(line,   i, n, c, out, prev, d, top, ansi, cd, rest2) {
     }
     # ── inside a backtick substitution: code; a backtick closes it
     if (top == "K") {
+      d = length(ST); in_dq = (d > 1 && substr(ST, d - 1, 1) == "D")
+      if (c == "\\" && i < n) {
+        nc = substr(line, i + 1, 1)
+        if (nc == "\\" && KD[d]) {
+          if (substr(line, i + 2, 1) == "$") { i += 2; continue }
+          if (in_dq && substr(line, i + 2, 1) == "\\" && substr(line, i + 3, 1) == "\"") { i += 3; continue }
+          if (!in_dq && substr(line, i + 2, 1) == "\"") { i += 2; continue }
+        }
+        if (nc == "\\" || nc == "`") { i++; continue }
+        if (nc == "\"" && in_dq && !KS[d]) { KD[d] = !KD[d]; out = out "\\\""; i++; continue }
+        if (nc == "$") { out = out c; continue }
+        if (!KS[d] && !KD[d]) { i++; continue }
+        out = out c; continue
+      }
       if (c == "`") { out = out "`"; st_pop(); continue }
-      # ⛔ A `#` AT WORD START IS A COMMENT INSIDE A SUBSTITUTION TOO (review cycle-1 P1). The first
-      # version modelled comments only at top level, so `x="$( # do not reorder` read the apostrophe
-      # the prose as an OPEN QUOTE and swallowed the rest of the file — every later finding gone,
-      # gate green, and the baseline reported the loss as a "fixed finding". A comment inside `$( … )`
-      # or inside backticks is as real as one at top level.
-      if (c == "#" && cmt_start(line, i)) { CMT_AT = i; break }
+      if (KS[d]) {
+        if (c == SQ) KS[d] = 0
+        out = out c; continue
+      }
+      if (!KD[d]) {
+        if (c == SQ) { KS[d] = 1; out = out SQ; continue }
+        # ⛔ A `#` AT WORD START IS A COMMENT INSIDE A SUBSTITUTION TOO (review cycle-1 P1). The first
+        # version modelled comments only at top level, so `x="$( # do not reorder` read the apostrophe
+        # the prose as an OPEN QUOTE and swallowed the rest of the file — every later finding gone,
+        # gate green, and the baseline reported the loss as a "fixed finding". A comment inside `$( … )`
+        # or inside backticks is as real as one at top level.
+        if (c == "#" && cmt_start(line, i)) { CMT_AT = i; break }
+      }
+      if (c == "\"") { KD[d] = !KD[d]; out = out "\""; continue }
+      if (c == "$" && substr(line, i + 1, 1) == "(") {
+        if (substr(line, i + 2, 1) == "(") { st_push("C"); AR[length(ST)] = 1; PD[length(ST)] = 2; out = out "$(("; i += 2; continue }
+        st_push("C"); PD[length(ST)] = 1; out = out "$("; i++; continue
+      }
+      if (c == "$" && substr(line, i + 1, 1) == "{") { st_push("B"); PD[length(ST)] = 1; out = out "${"; i++; continue }
       out = out c; continue
     }
     # ── inside `$( … )`: code, with nested quotes and parens of its own
     if (top == "C") {
       d = length(ST); cd = CD[d]
-      # Step 1: backslash escape. Preserve `out` inside CS_BR > 0 and leave state unchanged on `\<newline>`.
+      # Step 1: backslash escape. Leave state unchanged on trailing line-continuation backslash.
       if (c == "\\") {
-        if (cd > 0 && CS_ST[d, cd] == "P" && CS_BR[d, cd] > 0) {
-          if (i < n) {
-            out = out substr(line, i, 2)
-            if (CS_BR[d, cd] == 1 || CS_BR[d, cd] == 2) CS_BR[d, cd] = 3
-            i++
-          } else {
-            out = out c
-          }
-          continue
-        }
         if (cd > 0 && i < n) {
           if (CS_ST[d, cd] == "W") CS_SUBJ[d, cd] = 1
           else if (CS_ST[d, cd] == "P") CS_AS[d, cd] = 1
@@ -478,10 +495,8 @@ function strip_code(line,   i, n, c, out, prev, d, top, ansi, cd, rest2) {
       if (c == "\"" || c == SQ || c == "`" || (c == "$" && (substr(line, i + 1, 1) == "(" || substr(line, i + 1, 1) == "{"))) {
         if (cd > 0) {
           if (CS_ST[d, cd] == "W") CS_SUBJ[d, cd] = 1
-          else if (CS_ST[d, cd] == "P") {
-            CS_AS[d, cd] = 1
-            if (CS_BR[d, cd] == 1 || CS_BR[d, cd] == 2) CS_BR[d, cd] = 3
-          } else if (CS_ST[d, cd] == "B") CS_B0[d, cd] = 0
+          else if (CS_ST[d, cd] == "P") CS_AS[d, cd] = 1
+          else if (CS_ST[d, cd] == "B") CS_B0[d, cd] = 0
         }
         if (c == "\"") { st_push("D"); SN[length(ST)] = 0; out = out "\""; continue }
         if (c == SQ) { ansi = (i > 1 && substr(line, i - 1, 1) == "$"); st_push("S"); AC[length(ST)] = ansi; SN[length(ST)] = 0; out = out SQ; continue }
@@ -492,22 +507,9 @@ function strip_code(line,   i, n, c, out, prev, d, top, ansi, cd, rest2) {
         if (c == "$" && substr(line, i + 1, 1) == "{") { st_push("B"); PD[length(ST)] = 1; out = out "${"; i++; continue }
         if (c == "`") { st_push("K"); out = out "`"; continue }
       }
-      # Step 3: inside `[...]` bracket class in a `case` pattern header (suppresses `#`, `(`, `)`).
-      if (cd > 0 && CS_ST[d, cd] == "P" && CS_BR[d, cd] > 0) {
-        if (c == "[" && match(substr(line, i), /^\[(:[^:\]]+:\]|\.[^.\]]+\.\]|=[^=\]]+=\])/)) {
-          CS_BR[d, cd] = 3
-          out = out substr(line, i, RLENGTH)
-          i += RLENGTH - 1
-          continue
-        }
-        if (CS_BR[d, cd] == 1 && (c == "!" || c == "^")) { CS_BR[d, cd] = 2; out = out c; continue }
-        if (CS_BR[d, cd] == 1 || CS_BR[d, cd] == 2) { CS_BR[d, cd] = 3; out = out c; continue }
-        if (c == "]") { CS_BR[d, cd] = 0; out = out "]"; continue }
-        out = out c; continue
-      }
-      # Step 4: comment `#`.
+      # Step 3: comment `#`.
       if (c == "#" && cmt_start(line, i)) { CMT_AT = i; break }
-      # Step 5: per-C nested `case` state machine (`W` -> `P` -> `B`) for bash32-case-in-comsub (#4833).
+      # Step 4: per-C nested `case` state machine (`W` -> `P` -> `B`) for bash32-case-in-comsub (#4833).
       # ⛔ A `case` ARM LABEL `)` DOES NOT CLOSE THE SUBSTITUTION (review cycle-3 P0), and a counter
       # per substitution depth prevents inner `esac` from clobbering outer arms (review cycle-4 P0).
       if (!AR[d] && (cd == 0 || CS_ST[d, cd] == "B") && c ~ /[A-Za-z]/ && (cmd_boundary(line, i) || (cd > 0 && CS_B0[d, cd]))) {
@@ -516,14 +518,14 @@ function strip_code(line,   i, n, c, out, prev, d, top, ansi, cd, rest2) {
           if (cd > 0) CS_B0[d, cd] = 0
           CD[d]++; cd = CD[d]
           CS_ST[d, cd] = "W"; CS_SUBJ[d, cd] = 0; CS_AS[d, cd] = 0; CS_AP[d, cd] = 0
-          CS_EP[d, cd] = 0; CS_BP[d, cd] = 0; CS_B0[d, cd] = 0; CS_BR[d, cd] = 0
+          CS_EP[d, cd] = 0; CS_BP[d, cd] = 0; CS_B0[d, cd] = 0
           out = out "case"; i += 3; continue
         }
       }
       if (cd > 0 && CS_ST[d, cd] == "W") {
         if (c ~ /[ \t]/) { out = out c; continue }
         if (CS_SUBJ[d, cd] == 1 && substr(line, i) ~ /^in([ \t;)(|&<>]|$)/ && (i == 1 || substr(line, i - 1, 1) ~ /[ \t]/)) {
-          CS_ST[d, cd] = "P"; CS_AS[d, cd] = 0; CS_AP[d, cd] = 0; CS_EP[d, cd] = 0; CS_BR[d, cd] = 0
+          CS_ST[d, cd] = "P"; CS_AS[d, cd] = 0; CS_AP[d, cd] = 0; CS_EP[d, cd] = 0
           out = out "in"; i += 1; continue
         }
         CS_SUBJ[d, cd] = 1; out = out c; continue
@@ -533,7 +535,6 @@ function strip_code(line,   i, n, c, out, prev, d, top, ansi, cd, rest2) {
         if (CS_AS[d, cd] == 0 && substr(line, i) ~ /^esac([ \t;)(|&<>]|$)/) {
           CD[d]--; out = out "esac"; i += 3; continue
         }
-        if (c == "[") { CS_AS[d, cd] = 1; CS_BR[d, cd] = 1; out = out "["; continue }
         if (c == "(") {
           if (CS_AS[d, cd] == 0) { CS_AS[d, cd] = 1; CS_AP[d, cd] = 1 }
           else CS_EP[d, cd]++
@@ -568,11 +569,11 @@ function strip_code(line,   i, n, c, out, prev, d, top, ansi, cd, rest2) {
         }
         if (CS_BP[d, cd] == 0) {
           if (substr(line, i, 3) == ";;&") {
-            CS_ST[d, cd] = "P"; CS_AS[d, cd] = 0; CS_AP[d, cd] = 0; CS_EP[d, cd] = 0; CS_BR[d, cd] = 0; CS_B0[d, cd] = 0
+            CS_ST[d, cd] = "P"; CS_AS[d, cd] = 0; CS_AP[d, cd] = 0; CS_EP[d, cd] = 0; CS_B0[d, cd] = 0
             out = out ";;&"; i += 2; continue
           }
           if (substr(line, i, 2) == ";;" || substr(line, i, 2) == ";&") {
-            CS_ST[d, cd] = "P"; CS_AS[d, cd] = 0; CS_AP[d, cd] = 0; CS_EP[d, cd] = 0; CS_BR[d, cd] = 0; CS_B0[d, cd] = 0
+            CS_ST[d, cd] = "P"; CS_AS[d, cd] = 0; CS_AP[d, cd] = 0; CS_EP[d, cd] = 0; CS_B0[d, cd] = 0
             out = out substr(line, i, 2); i += 1; continue
           }
           if (c ~ /[A-Za-z]/ && (cmd_boundary(line, i) || CS_B0[d, cd]) && substr(line, i) ~ /^esac([ \t;)(|&<>]|$)/) {
