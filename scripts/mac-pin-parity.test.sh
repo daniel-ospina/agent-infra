@@ -55,12 +55,56 @@ set -uo pipefail
 # A suite that can be RED on a correct tree by inheritance is a false FAIL; one that writes the live
 # record is worse than that. So the records are cleared HERE, and every arm supplies its own under its
 # sandbox `$HOME`. §G below re-reads the real records at exit and reddens if anything here touched them.
-HERMETIC_SNAP_PATH="$(cksum <"$HOME/.harness-path" 2>/dev/null || printf 'absent')"
-HERMETIC_SNAP_PIN="$(cksum <"$HOME/.pi/agent/state/HARNESS-PIN" 2>/dev/null || printf 'absent')"
+_snap_pin_file() { # <path> -> 'absent' | 'nonregular' | cksum output
+  if [ ! -e "$1" ] && [ ! -L "$1" ]; then
+    printf 'absent'
+  elif [ ! -f "$1" ] || [ ! -r "$1" ]; then
+    printf 'nonregular'
+  else
+    cksum <"$1" 2>/dev/null || printf 'nonregular'
+  fi
+}
+HERMETIC_SNAP_PATH="$(_snap_pin_file "$HOME/.harness-path")"
+HERMETIC_SNAP_PIN="$(_snap_pin_file "$HOME/.pi/agent/state/HARNESS-PIN")"
 unset HARNESS_PIN_FILE HARNESS_PIN_DIR HARNESS_PIN HARNESS_REPO HARNESS_REF \
       HARNESS_MATERIALISER CELL_HOME
 
+# Controlled canary probe (#4827): invoked from §G with all 7 guarded variables exported
+# pointing into a disposable poison dir. Runs strictly AFTER the unset above and exits
+# before mktemp / §A–§G so it proves the unset guard works even on clean CI shells.
+if [ "${MAC_PIN_CANARY_PROBE:-0}" = "1" ]; then
+  _c_rc=0
+  for _req in MAC_PIN_CANARY_SHOME MAC_PIN_CANARY_STAGE MAC_PIN_CANARY_FX \
+              MAC_PIN_CANARY_BIN MAC_PIN_CANARY_O MAC_PIN_CANARY_LABEL; do
+    if [ -z "${!_req:-}" ]; then
+      printf 'CANARY FAIL: missing %s\n' "$_req" >&2
+      exit 1
+    fi
+  done
+  for _cv in HARNESS_PIN_FILE HARNESS_PIN_DIR HARNESS_PIN HARNESS_REPO HARNESS_REF \
+             HARNESS_MATERIALISER CELL_HOME; do
+    if [ -n "${!_cv+x}" ]; then
+      printf 'CANARY FAIL: %s remained set after header unset\n' "$_cv" >&2
+      _c_rc=1
+    fi
+  done
+  if ! env -u HARNESS -u HARNESS_ENTRY \
+        HOME="$MAC_PIN_CANARY_SHOME" O="$MAC_PIN_CANARY_O" \
+        REPO="$MAC_PIN_CANARY_FX" OR="acme/widget" \
+        HARNESS_REPO="$MAC_PIN_CANARY_FX" \
+        LABEL_OVERRIDE="$MAC_PIN_CANARY_LABEL" \
+        ELDATO_ALLOW_NON_DARWIN=1 ELDATO_ALLOW_TEST_HOME=1 \
+        LC_SETTLE=1 START_TIMEOUT=2 \
+        PATH="$MAC_PIN_CANARY_SHOME/.local/share/pi-node/current/bin:$MAC_PIN_CANARY_BIN:$PATH" \
+        "${BASH:-bash}" "$MAC_PIN_CANARY_STAGE/install.sh"; then
+    printf 'CANARY FAIL: install.sh exited non-zero under canary sandbox\n' >&2
+    _c_rc=1
+  fi
+  exit "$_c_rc"
+fi
+
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SELF_SCRIPT="$HERE/$(basename "${BASH_SOURCE[0]}")"
 REPO_ROOT="$(cd "$HERE/.." && pwd)"
 HARNESS="$HERE/orchestrator-harness"
 INSTALL="$HARNESS/install.sh"
@@ -78,6 +122,15 @@ need() { [ -e "$1" ] || { bad "missing fixture: $1"; return 1; }; }
 
 T="$(mktemp -d "${TMPDIR:-/tmp}/macpin.XXXXXX")" || { echo "mac-pin-parity: cannot create a temp dir" >&2; exit 2; }
 trap 'rm -rf "$T"' EXIT
+T_PHYS="$(cd -P "$T" 2>/dev/null && pwd -P || printf '%s' "$T")"
+FIXTURE_SHAS_FILE="$T/fixture-shas.txt"
+: > "$FIXTURE_SHAS_FILE"
+record_fixture_shas() {
+  local _r
+  for _r in "$@"; do
+    [ -d "$_r" ] && git -C "$_r" rev-list --all 2>/dev/null >> "$FIXTURE_SHAS_FILE" || true
+  done
+}
 
 sec "A. the rendered job's program is STABLE and RESOLVES to the PINNED tree"
 # ── fixture: a real git repo carrying a harness, so "is a worktree at a commit" is TRUE for it and
@@ -96,6 +149,7 @@ mkdir -p "$FX/scripts/orchestrator-harness"
 FXH="$FX/scripts/orchestrator-harness"
 need "$FXH/orch-loop.sh" || true
 FX_SHA="$(git -C "$FX" rev-parse HEAD 2>/dev/null)"
+record_fixture_shas "$FX"
 
 # The installer is driven from a STAGE copy, so nothing it does can reach this checkout's neighbours
 # and its own `bash -n` sweep sees only what is under test.
@@ -298,6 +352,7 @@ OTHER="$T/other"; git -C "$FX" worktree add --detach "$OTHER" "$FX_SHA" >/dev/nu
 printf 'second\n' > "$FX/scripts/orchestrator-harness/claims.sh"
 git -C "$FX" -c user.email=t@t -c user.name=t commit -qam second >/dev/null 2>&1
 FX_SHA2="$(git -C "$FX" rev-parse HEAD 2>/dev/null)"
+record_fixture_shas "$FX"
 SHOME3="$T/home3"; mkdir -p "$SHOME3/Library/LaunchAgents" "$SHOME3/.pi/agent/state"
 printf '%s\n' "$FX_SHA2" > "$SHOME3/.pi/agent/state/HARNESS-PIN"
 out="$(env HOME="$SHOME3" O="$T/o3" REPO="$FX" OR="acme/widget" HARNESS="$OTHER/scripts/orchestrator-harness" \
@@ -366,6 +421,7 @@ FX3="$T/repo3"; mkdir -p "$FX3/scripts/orchestrator-harness"
 ) >/dev/null 2>&1
 FX3H="$FX3/scripts/orchestrator-harness"
 FX3_SHA="$(git -C "$FX3" rev-parse HEAD 2>/dev/null)"
+record_fixture_shas "$FX3"
 SHOME3P="$T/home-a3"; mkdir -p "$SHOME3P/Library/LaunchAgents"
 O3P="$T/o-a3"; mkdir -p "$O3P"
 out="$(env HOME="$SHOME3P" O="$O3P" REPO="$FX3" OR="acme/widget" HARNESS_REPO="$FX3" \
@@ -443,6 +499,7 @@ ck "$([ "$rc" -eq 0 ] && [ -n "$S4_OLD" ] && echo 0 || echo 1)" "A4 setup: the f
   git -c user.email=t@t -c user.name=t commit -qam advance >/dev/null 2>&1
   git update-ref refs/remotes/origin/main HEAD ) >/dev/null 2>&1
 S4_NEW="$(git -C "$FX3" rev-parse HEAD 2>/dev/null)"
+record_fixture_shas "$FX3"
 rm -f "$SHOME4P/.harness-path"
 out="$(_prog4)"; rc=$?
 ck "$([ "$rc" -eq 0 ] && echo 0 || echo 1)" "A4: a superseded sha + no dir record INSTALLS (rc=$rc, was a post-materialise DISAGREE; out=$(printf %s "$out" | tail -2 | tr "\n" " "))"
@@ -548,6 +605,7 @@ mkdir -p "$FXH2"
   && cp "$FXH"/*.sh "$FXH2/" && printf '#!/bin/bash\necho wrapper\n' > "$FXH2/launchd-controller.sh" \
   && git add -A >/dev/null 2>&1 && git -c user.email=t@t -c user.name=t commit -qm base >/dev/null 2>&1 \
   && git update-ref refs/remotes/origin/main HEAD ) >/dev/null 2>&1
+record_fixture_shas "$T/repo2"
 SHOME8="$T/home8"; mkdir -p "$SHOME8/Library/LaunchAgents"
 out="$(env HOME="$SHOME8" O="$O7" REPO="$T/repo2" OR="acme/widget" HARNESS="$FXH2" \
         ELDATO_ALLOW_NON_DARWIN=1 ELDATO_ALLOW_TEST_HOME=1 \
@@ -637,6 +695,7 @@ ck "$([ "$rc" -eq 78 ] && echo 0 || echo 1)" "a ONE-LINE \`Program\` plist is st
 ck "$(has "$out" "LIVE-ONLY entrypoint" && echo 0 || echo 1)" "…and the live-only entrypoint is named"
 # A pin whose path contains a SPACE: the rendered program must survive the post-render assertion.
 FXSP="$T/pin dir"; mkdir -p "$FXSP"; cp -r "$FX"/. "$FXSP"/ 2>/dev/null
+record_fixture_shas "$FXSP"
 SHOME7h="$T/home7h"; mkdir -p "$SHOME7h/Library/LaunchAgents"
 out="$(env HOME="$SHOME7h" O="$T/o7h" REPO="$FXSP" OR="acme/widget" HARNESS_REPO="$FXSP" \
         HARNESS="$FXSP/scripts/orchestrator-harness" \
@@ -738,6 +797,7 @@ BROKEN_STUB
   git add -A >/dev/null 2>&1
   git -c user.email=t@t -c user.name=t commit -qm base >/dev/null 2>&1
   git update-ref refs/remotes/origin/main HEAD ) >/dev/null 2>&1
+record_fixture_shas "$BX"
 BXH="$BX/scripts/orchestrator-harness"
 SHOME_8B="$T/home-8b"; mkdir -p "$SHOME_8B/Library/LaunchAgents"
 out="$(env HOME="$SHOME_8B" O="$T/o-8b" REPO="$BX" OR="acme/widget" HARNESS_REPO="$BX" HARNESS="$BXH" \
@@ -927,25 +987,198 @@ for f in "$HERE/harness-up" "$HERE/orchestrator-bringup.sh" "$INSTALL" "$HERE/ma
   portability_scan "$f" || true
 done
 
-# ── G. the suite did not touch this box's OWN pin records ─────────────────────────────────────
-# ⛔ THE ARM THAT MAKES §THE-HEADER A PROPERTY RATHER THAN A COMMENT (agent-infra#3762). The defect this
-# pins is not "a variable was inherited" — it is that a hermetic suite could leave a LIVE box pointed at
-# a deleted fixture and still print a verdict. Deleting the `unset` above restores exactly that, and
-# this arm is what reddens for it. It snapshots the real `$HOME` records captured BEFORE the unset.
-# ⛔ IT COVERS TWO PATHS, NOT "THE NEXT LEAK" (review cycle 10, P2-3). An earlier revision of this
-# comment said it "catches the next leak (a new record path, a new consumer) without needing to name
-# which variable carried it". That is TRUE for `HARNESS_PIN_FILE` and `HARNESS_PIN`, and FALSE for the
-# third path `install.sh` defaults — `HARNESS_PIN_DIR` (`install.sh:907`) — which materialises a
-# `$HOME/harness/<sha12>/…` TREE rather than writing a record file, so a regression that leaked only
-# that variable would leave both arms green. The `unset` above covers it today; THIS ARM DOES NOT, and
-# the difference matters to anyone who reads a green run as a hermeticity proof.
-sec "G. HERMETIC: the real \$HOME pin records are byte-identical to what they were at start"
-for _herm in "$HOME/.harness-path" "$HOME/.pi/agent/state/HARNESS-PIN"; do
-  _want="$HERMETIC_SNAP_PATH"; [ "$_herm" = "$HOME/.harness-path" ] || _want="$HERMETIC_SNAP_PIN"
-  _got="$(cksum <"$_herm" 2>/dev/null || printf 'absent')"
-  ck "$([ "$_want" = "$_got" ] && echo 0 || echo 1)" \
-     "$_herm is UNCHANGED (a suite that writes the operator's pin record retargets a live controller) — was '$_want', now '$_got'"
+# ── G. hermeticity: provenance-attributed real-$HOME audit + exported-canary self-check ────────
+# ⛔ TWO HALVES, BOTH NEEDED (#3762, #4827):
+#   1. Provenance-attributed real-$HOME audit: on shared runners (ai-cell1, HOME=/home/cmux),
+#      concurrent auto-deploys legitimately update ~/.harness-path and HARNESS-PIN mid-run, so raw
+#      cksum inequality produces false reds. When a record changes, inspect provenance against
+#      this suite's own temp root ($T / $T_PHYS) and recorded fixture commit SHAs (independent of
+#      $REPO_ROOT depth) — failing on any suite-attributed write or unreadable/nonregular change,
+#      and passing on unrelated external updates. Also unconditionally sweep $HOME/harness/<sha12>
+#      (including dangling symlinks) so HARNESS_PIN_DIR leaks are caught even if records match.
+#   2. Exported-canary self-re-exec: in a clean CI shell with no exported HARNESS_PIN* variables,
+#      deleting the header unset still leaves real $HOME untouched (every arm passes HOME=$SHOME*).
+#      Re-execing $SELF_SCRIPT with all 7 guarded variables exported pointing into a disposable
+#      poison dir proves the header unset is load-bearing in every shell.
+sec "G. HERMETIC: no suite-attributed leak in real \$HOME + exported-canary unset check"
+if [ -s "$FIXTURE_SHAS_FILE" ]; then
+  sort -u "$FIXTURE_SHAS_FILE" > "$FIXTURE_SHAS_FILE.u" 2>/dev/null && mv -f "$FIXTURE_SHAS_FILE.u" "$FIXTURE_SHAS_FILE"
+fi
+
+_in_suite_tmp() { # <path> -> 0 iff path/symlink/nearest existing ancestor resolves into $T or $T_PHYS
+  local _p="$1" _tgt _cur _phys
+  [ -n "$_p" ] || return 1
+  while [ "${#_p}" -gt 1 ] && [ "${_p%/}" != "$_p" ]; do _p="${_p%/}"; done
+  case "$_p" in
+    "$T"|"$T"/*|"$T_PHYS"|"$T_PHYS"/*) return 0 ;;
+  esac
+  if [ -L "$_p" ]; then
+    _tgt="$(readlink "$_p" 2>/dev/null || true)"
+    case "$_tgt" in
+      /*) ;;
+      *)  [ -n "$_tgt" ] && _tgt="$(dirname "$_p")/$_tgt" ;;
+    esac
+    case "$_tgt" in
+      "$T"|"$T"/*|"$T_PHYS"|"$T_PHYS"/*) return 0 ;;
+    esac
+  fi
+  _cur="$_p"
+  while [ -n "$_cur" ] && [ "$_cur" != "/" ] && [ "$_cur" != "." ]; do
+    if [ -d "$_cur" ]; then
+      _phys="$(cd -P "$_cur" 2>/dev/null && pwd -P || true)"
+      case "$_phys" in
+        "$T"|"$T"/*|"$T_PHYS"|"$T_PHYS"/*) return 0 ;;
+      esac
+      break
+    fi
+    _cur="$(dirname "$_cur")"
+  done
+  return 1
+}
+
+_sha_is_fixture() { # <sha-or-prefix> -> 0 iff valid hex (len>=12) matches recorded fixture SHAs
+  local _s="$1"
+  case "$_s" in ''|*[!0-9a-fA-F]*) return 1 ;; esac
+  [ "${#_s}" -ge 12 ] || return 1
+  [ -s "$FIXTURE_SHAS_FILE" ] || return 1
+  if grep -iqxF -- "$_s" "$FIXTURE_SHAS_FILE" 2>/dev/null; then
+    return 0
+  fi
+  grep -iq -- "^${_s}" "$FIXTURE_SHAS_FILE" 2>/dev/null
+}
+
+# G1: $HOME/.harness-path
+_hp_file="$HOME/.harness-path"
+_hp_got="$(_snap_pin_file "$_hp_file")"
+if [ "$HERMETIC_SNAP_PATH" = "$_hp_got" ]; then
+  ok "$_hp_file is UNCHANGED"
+elif [ "$_hp_got" = "absent" ]; then
+  ok "$_hp_file was removed externally during run (not attributed to suite)"
+elif [ "$_hp_got" = "nonregular" ]; then
+  bad "$_hp_file changed to unreadable/non-regular entry — cannot verify provenance (was '$HERMETIC_SNAP_PATH')"
+else
+  _rec_path="$(head -n1 "$_hp_file" 2>/dev/null | tr -d '\r' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
+  while [ "${#_rec_path}" -gt 1 ] && [ "${_rec_path%/}" != "$_rec_path" ]; do _rec_path="${_rec_path%/}"; done
+  _hp_leak=""
+  if _in_suite_tmp "$_rec_path"; then
+    _hp_leak="points into suite temp dir ($T)"
+  fi
+  if [ -z "$_hp_leak" ]; then
+    _old_ifs="$IFS"
+    set -f
+    IFS='/'
+    for _seg in $_rec_path; do
+      if _sha_is_fixture "$_seg"; then
+        _hp_leak="path component matches fixture commit ($_seg)"
+        break
+      fi
+    done
+    IFS="$_old_ifs"
+    set +f
+  fi
+  if [ -z "$_hp_leak" ] && [ -d "$_rec_path" ]; then
+    for _gf in --git-dir --git-common-dir; do
+      _gd="$(git -C "$_rec_path" rev-parse "$_gf" 2>/dev/null || true)"
+      if [ -n "$_gd" ]; then
+        case "$_gd" in /*) ;; *) _gd="$_rec_path/$_gd" ;; esac
+        if _in_suite_tmp "$_gd"; then
+          _hp_leak="$_gf resolves into suite temp dir ($_gd)"
+          break
+        fi
+      fi
+    done
+    if [ -z "$_hp_leak" ]; then
+      _rhead="$(git -C "$_rec_path" rev-parse --verify --quiet 'HEAD^{commit}' 2>/dev/null || true)"
+      if _sha_is_fixture "$_rhead"; then
+        _hp_leak="HEAD matches fixture commit ($_rhead)"
+      fi
+    fi
+  fi
+  if [ -n "$_hp_leak" ]; then
+    bad "$_hp_file leaked suite provenance: $_hp_leak (value='$_rec_path')"
+  else
+    ok "$_hp_file updated externally during run (value='$_rec_path', not suite temp or fixture commit)"
+  fi
+fi
+
+# G2: $HOME/.pi/agent/state/HARNESS-PIN
+_pin_file="$HOME/.pi/agent/state/HARNESS-PIN"
+_pin_got="$(_snap_pin_file "$_pin_file")"
+if [ "$HERMETIC_SNAP_PIN" = "$_pin_got" ]; then
+  ok "$_pin_file is UNCHANGED"
+elif [ "$_pin_got" = "absent" ]; then
+  ok "$_pin_file was removed externally during run (not attributed to suite)"
+elif [ "$_pin_got" = "nonregular" ]; then
+  bad "$_pin_file changed to unreadable/non-regular entry — cannot verify provenance (was '$HERMETIC_SNAP_PIN')"
+else
+  _pin_sha="$(head -n1 "$_pin_file" 2>/dev/null | tr -d '[:space:]')"
+  if _sha_is_fixture "$_pin_sha"; then
+    bad "$_pin_file leaked fixture commit SHA '$_pin_sha'"
+  else
+    ok "$_pin_file updated externally during run (sha='$_pin_sha', not a fixture commit)"
+  fi
+fi
+
+# G3: unconditional $HOME/harness/<fixture_sha12> sweep (catches trees and dangling symlinks)
+_dir_leak=""
+if [ -s "$FIXTURE_SHAS_FILE" ]; then
+  while IFS= read -r _fsha; do
+    [ -n "$_fsha" ] || continue
+    _hcand="$HOME/harness/${_fsha:0:12}"
+    if [ -e "$_hcand" ] || [ -L "$_hcand" ]; then
+      _dir_leak="${_dir_leak}${_dir_leak:+, }$_hcand"
+    fi
+  done < "$FIXTURE_SHAS_FILE"
+fi
+ck "$([ -z "$_dir_leak" ] && echo 0 || echo 1)" \
+   "real \$HOME/harness contains no fixture pin tree${_dir_leak:+ (found: $_dir_leak)}"
+
+# G4: exported-canary self-re-exec proves the header unset works even in clean CI shells
+_c_dir="$T/canary"
+_c_poison="$_c_dir/poison"
+_c_shome="$_c_dir/shome"
+_c_o="$_c_dir/o"
+mkdir -p "$_c_poison" "$_c_shome/Library/LaunchAgents" "$_c_shome/.local/share/pi-node/current/bin" "$_c_o"
+printf '#!/usr/bin/env bash\nexit 0\n' > "$_c_shome/.local/share/pi-node/current/bin/pi"
+chmod +x "$_c_shome/.local/share/pi-node/current/bin/pi"
+cat > "$_c_poison/materialiser.sh" <<CANARY_MAT
+#!/usr/bin/env bash
+printf 'ran\n' > "$_c_poison/materialiser-ran"
+exit 1
+CANARY_MAT
+chmod +x "$_c_poison/materialiser.sh"
+_c_out="$(env HOME="$_c_shome" \
+  MAC_PIN_CANARY_PROBE=1 \
+  MAC_PIN_CANARY_SHOME="$_c_shome" \
+  MAC_PIN_CANARY_STAGE="$STAGE" \
+  MAC_PIN_CANARY_FX="$FX3" \
+  MAC_PIN_CANARY_BIN="$BIN" \
+  MAC_PIN_CANARY_O="$_c_o" \
+  MAC_PIN_CANARY_LABEL="com.eldato.orchestrator-loop-test" \
+  HARNESS_PIN_FILE="$_c_poison/harness-path" \
+  HARNESS_PIN_DIR="$_c_poison/pin-dir" \
+  HARNESS_PIN="$_c_poison/HARNESS-PIN" \
+  HARNESS_REPO="$_c_poison/repo" \
+  HARNESS_REF="refs/heads/canary-poison" \
+  HARNESS_MATERIALISER="$_c_poison/materialiser.sh" \
+  CELL_HOME="$_c_poison/cell-home" \
+  "${BASH:-bash}" "$SELF_SCRIPT" 2>&1)"; _c_rc=$?
+ck "$([ "$_c_rc" -eq 0 ] && echo 0 || echo 1)" \
+   "canary self-re-exec cleared all 7 exported pin vars and installed under sandbox (rc=$_c_rc$([ "$_c_rc" -eq 0 ] || printf '; out=%s' "$(printf %s "$_c_out" | tail -3 | tr '\n' ' ')"))"
+_c_poison_hit=""
+for _pf in harness-path pin-dir HARNESS-PIN materialiser-ran cell-home; do
+  if [ -e "$_c_poison/$_pf" ] || [ -L "$_c_poison/$_pf" ]; then
+    _c_poison_hit="${_c_poison_hit}${_c_poison_hit:+, }$_pf"
+  fi
 done
+ck "$([ -z "$_c_poison_hit" ] && echo 0 || echo 1)" \
+   "canary poison dir remained untouched${_c_poison_hit:+ (leaked: $_c_poison_hit)}"
+_c_hp="$(head -n1 "$_c_shome/.harness-path" 2>/dev/null || true)"
+_c_plist="$(plist_at "$_c_shome")"
+ck "$([ -n "$S4_NEW" ] && [ -f "$_c_shome/.harness-path" ] && [ -f "$_c_shome/.pi/agent/state/HARNESS-PIN" ] \
+      && [ -d "$_c_shome/harness/${S4_NEW:0:12}" ] && [ -f "$_c_plist" ] \
+      && has "$_c_hp" "$_c_shome/harness/" && echo 0 || echo 1)" \
+   "canary install materialized records and plist under sandbox HOME (S4_NEW='${S4_NEW:-empty}', hp='$_c_hp')"
 
 sec "summary"
 printf '\n==> %d passed, %d failed, %d skipped\n' "$PASS" "$FAIL" "$SKIP"
