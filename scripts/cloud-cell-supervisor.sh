@@ -2690,6 +2690,10 @@ seed_and_stamp() {
   if [ -f "$HARNESS/lane_registry.py" ]; then
     seed_one "$HARNESS/lane_registry.py" "$O/lane_registry.py"
   fi
+  # ── the Option A+ surface-policy helper (#4747) ──────────────────────────────────────────────
+  if [ -f "$HARNESS/surface_policy.py" ]; then
+    seed_one "$HARNESS/surface_policy.py" "$O/surface_policy.py"
+  fi
   # ── the gh-limit layer (#1988) ────────────────────────────────────────────────────────────────
   # Four boxes act as ONE GitHub account, so an unserialised, un-backoff'd box spends everyone's
   # quota. The layer is a `gh` shim on the controller's PATH plus the ONE python helper the Mac

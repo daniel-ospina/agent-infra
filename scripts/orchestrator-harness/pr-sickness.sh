@@ -617,30 +617,87 @@ ps_gates() {
   return 0
 }
 
+# Resolve surface_policy.py at call time via BASH_SOURCE[0] (NOT $0 — pr-sickness.test.sh sources
+# mutant copies from $TMP and supplies AGENT_INFRA_PATH at call time). Do NOT fall back to $HOME/.pi/agent
+# so farmed copies cannot mask missing-file fail-closed behavior.
+ps_surface_policy_py() {
+  local _ps_self_dir
+  _ps_self_dir="$(python3 -c 'import os,sys; print(os.path.dirname(os.path.realpath(sys.argv[1])))' "${BASH_SOURCE[0]:-$0}" 2>/dev/null || true)"
+  if [ -n "${_ps_self_dir:-}" ] && [ -f "$_ps_self_dir/surface_policy.py" ]; then
+    printf '%s\n' "$_ps_self_dir/surface_policy.py"; return 0
+  fi
+  if [ -n "${O:-}" ] && [ -f "$O/surface_policy.py" ]; then
+    printf '%s\n' "$O/surface_policy.py"; return 0
+  fi
+  if [ -n "${AGENT_INFRA_PATH:-}" ] && [ -f "$AGENT_INFRA_PATH/scripts/orchestrator-harness/surface_policy.py" ]; then
+    printf '%s\n' "$AGENT_INFRA_PATH/scripts/orchestrator-harness/surface_policy.py"; return 0
+  fi
+  return 1
+}
+
+# ps_surface_gate <repo> <pr> <sha> [group] -> 0 allowed, 1 refused/parked
+# Unconditional Option A+ gate (#4747): delegates repo opt-in to surface_policy.py (no bash check).
+# Note: ps_decide's $4 is headRefName, not baseRefName, so --expected-base-ref is intentionally omitted.
+ps_surface_gate() {
+  local repo="${1:-}" pr="${2:-}" sha="${3:-}" grp="${4:-}" _ps_sp="" _ps_sv="" _da_rc=0 _mg_rc=0 _mg_out=""
+  _ps_sp="$(ps_surface_policy_py 2>/dev/null || true)"
+  if [ -z "${_ps_sp:-}" ] || [ ! -f "$_ps_sp" ]; then
+    printf 'skip #%s: surface_policy.py missing (fail-closed)\n' "$pr"
+    return 1
+  fi
+  if ! _ps_sv="$(python3 "$_ps_sp" evaluate --repo "$repo" --pr "$pr" --head-sha "$sha")"; then
+    printf 'skip #%s: surface-policy evaluate failed (fail-closed)\n' "$pr"
+    return 1
+  fi
+  case "${_ps_sv:-}" in
+    PASS)
+      return 0 ;;
+    PARK_HUMAN_*)
+      if [ "${PS_DRY_RUN:-0}" = "1" ]; then
+        printf 'skip #%s: surface-policy %s (dry-run: no park written, no disarm)\n' "$pr" "$_ps_sv"
+        return 1
+      fi
+      _da_rc=0
+      python3 "$_ps_sp" ensure-auto-disabled --repo "$repo" --pr "$pr" >/dev/null 2>&1 || _da_rc=$?
+      if [ "$_da_rc" -ne 0 ]; then
+        printf 'WARN #%s: surface-policy %s ensure-auto-disabled failed (rc=%s) — continuing to park\n' "$pr" "$_ps_sv" "$_da_rc"
+      fi
+      if ! python3 "$_ps_sp" park-write --state-dir "$(ps_state_dir)" --pr "$pr" --head "$sha" \
+           --reason "surface-policy: $_ps_sv (human decision required)" --origin human --preserve-human >/dev/null 2>&1; then
+        printf 'skip #%s: surface-policy %s park-write failed (fail-closed)\n' "$pr" "$_ps_sv"
+      else
+        printf 'skip #%s: surface-policy %s — parked (human)\n' "$pr" "$_ps_sv"
+      fi
+      return 1 ;;
+    HOLD_*)
+      if [ -n "$grp" ]; then
+        _mg_rc=0
+        _mg_out="$(python3 "$_ps_sp" matches-guard --name "$grp" 2>/dev/null)" || _mg_rc=$?
+        if [ "$_mg_rc" -ne 10 ] || [ "$_mg_out" != "NOMATCH" ]; then
+          printf 'skip #%s: surface-policy %s blocks guard fixer (%s, matches-guard rc=%s)\n' "$pr" "$_ps_sv" "$grp" "$_mg_rc"
+          return 1
+        fi
+      fi
+      return 0 ;;
+    *)
+      printf 'skip #%s: unknown surface-policy verdict (%s) (fail-closed)\n' "$pr" "${_ps_sv:-<empty>}"
+      return 1 ;;
+  esac
+}
+
 # ps_park_head <pr> <sha> <reason> -> 0 landed, 1 failed
-# ⛔ REASON FIRST, AUTHOR SECOND, HEAD LAST — ONE ATOMIC CONTRACT (#4126 r7-r9 / #4754).
-# Grouped `{ ...; } 2>/dev/null` prevents bash redirect stderr leaks on directory targets.
-# If step 2 (parkorigin-<PR>) fails after step 1 wrote parkreason-<PR>, roll back parkreason-<PR>.
-# If step 3 (parked-<PR>) fails after steps 1-2 wrote them, roll back both parkorigin-<PR> and
-# parkreason-<PR> so neither an orphaned "<sha> harness" stamp nor stale prose survives.
+# Delegates atomically (fcntl.flock + parkreason -> parkorigin -> parked + 3-file rollback) to surface_policy.py (#4747).
 ps_park_head() {
-  local pr="${1:-}" sha="${2:-}" reason="${3:-}" _psd
+  local pr="${1:-}" sha="${2:-}" reason="${3:-}" _psd _ps_sp=""
   case "$pr" in ''|*[!0-9]*) return 1 ;; esac
   case "$sha" in ''|*[[:space:]]*) return 1 ;; esac
   [ -n "$reason" ] || return 1
   _psd="$(ps_state_dir)"
   [ -n "$_psd" ] || return 1
-  mkdir -p "$_psd" 2>/dev/null || return 1
-  { printf '%s\n' "$reason" > "$_psd/parkreason-$pr"; } 2>/dev/null || return 1
-  if ! { printf '%s %s\n' "$sha" 'harness' > "$_psd/parkorigin-$pr"; } 2>/dev/null; then
-    rm -f "$_psd/parkreason-$pr" 2>/dev/null || true
-    return 1
-  fi
-  if ! { printf '%s\n' "$sha" > "$_psd/parked-$pr"; } 2>/dev/null; then
-    rm -f "$_psd/parkorigin-$pr" "$_psd/parkreason-$pr" 2>/dev/null || true
-    return 1
-  fi
-  return 0
+  _ps_sp="$(ps_surface_policy_py 2>/dev/null || true)"
+  [ -n "${_ps_sp:-}" ] && [ -f "$_ps_sp" ] || return 1
+  python3 "$_ps_sp" park-write --state-dir "$_psd" --pr "$pr" --head "$sha" \
+    --reason "$reason" --origin harness --preserve-human >/dev/null 2>&1
 }
 
 # ps_spawn_fixer <or> <pr> <sha> <br> <bcnt> <tag> -> 0 spawned
@@ -735,6 +792,7 @@ ps_decide() {
   # file's header bans for the queue gate. `ps_gates` prints the refusal line and returns 1 when the
   # head is not free; on 0 it publishes the booked count as PS_BCNT.
   ps_gates "$repo" "$pr" "$sha" || return 1
+  ps_surface_gate "$repo" "$pr" "$sha" "$group" || return 1
   bcnt="${PS_BCNT:-0}"
   maxtries="$(ps_maxtries "$PS_MAX_TRIES")"
   if [ "$maxtries" -eq 0 ]; then
@@ -1162,6 +1220,7 @@ ps_review_decide() {
 
   # ── the SAME three gates as a red head, from the one home ─────────────────────────────────────
   ps_gates "$repo" "$pr" "$sha" || return 1
+  ps_surface_gate "$repo" "$pr" "$sha" "" || return 1
   bcnt="${PS_BCNT:-0}"
   maxtries="$(ps_maxtries "${PS_MAX_TRIES:-}")"
   if [ "$maxtries" -eq 0 ]; then

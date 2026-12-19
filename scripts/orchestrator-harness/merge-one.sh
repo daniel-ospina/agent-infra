@@ -1127,14 +1127,19 @@ rail_attempt() {
     if [ "$(cat "$O/state/parked-$PR" 2>/dev/null)" != "${HEAD:-}" ]; then
       echo "[merge $PR] PARKED — the rail refused $RC_N time(s) at head=${HEAD:-?}; a new push re-arms it" >> "$L.log"
     fi
-    echo "${HEAD:-}" > "$O/state/parked-$PR"
-    # ⛔ THIS PARK CARRIES NO REASON, SO IT MUST CARRY ITS AUTHOR (#4126 P2): the guard's `''` arm —
-    # "the rail's own park, which writes no reason at all" — is the state this site creates, and a
-    # previous head's reason may still be sitting beside it. Stamped only when no reason survives, so a
-    # HUMAN reason left at an earlier head is never relabelled as this harness's. `pr-sickness.sh`'s
-    # escalations write the same marker. `<head> harness`, not a bare token (#4126 round 7): the guard
-    # trusts a stamp only for the head it names, so this one cannot outlive the park it describes.
-    [ -s "$O/state/parkreason-$PR" ] || [ -z "${HEAD:-}" ] || printf '%s %s\n' "$HEAD" 'harness' > "$O/state/parkorigin-$PR" 2>/dev/null || true
+    _m1_sp_c=""
+    _m1_self_dir="$(python3 -c 'import os,sys; print(os.path.dirname(os.path.realpath(sys.argv[1])))' "${BASH_SOURCE[0]:-$0}" 2>/dev/null || true)"
+    for _c in "${O:-}/surface_policy.py" "${_M1_MOD:-}/surface_policy.py" "${_m1_self_dir:-}/surface_policy.py"; do
+      if [ -n "$_c" ] && [ -f "$_c" ]; then _m1_sp_c="$_c"; break; fi
+    done
+    if [ -n "$_m1_sp_c" ] && [ -n "${HEAD:-}" ]; then
+      python3 "$_m1_sp_c" park-write --state-dir "$O/state" --pr "$PR" --head "$HEAD" \
+        --reason "rail refused $RC_N time(s) at head=$HEAD" --origin harness \
+        --preserve-human --preserve-existing-reason >/dev/null 2>&1 || true
+    else
+      echo "${HEAD:-}" > "$O/state/parked-$PR"
+      [ -s "$O/state/parkreason-$PR" ] || [ -z "${HEAD:-}" ] || printf '%s %s\n' "$HEAD" 'harness' > "$O/state/parkorigin-$PR" 2>/dev/null || true
+    fi
     exit 0
   fi
   RC_N=$((RC_N + 1)); printf '%s %s\n' "${HEAD:-}" "$RC_N" > "$RC_F"
@@ -1330,46 +1335,76 @@ fi
 park() { # park <reason…>
   local why="$*"
   local landed=1
-  # ⛔ THE REASON BELONGS TO THE HEAD THIS PARK IS KEYED TO. An EMPTY HEAD means the
-  # unresolvable-head branch below (a transient `gh` blip) reached park() while an earlier park at a
-  # real head is still in place: it writes no marker, and re-writing the reason there would replace
-  # the real, actionable cause with the transient one — so when gh recovers the worker matches the
-  # park, exits 5, and the exit-5 log (the only in-band remedy on the chain-<N>/fix-one.sh paths)
-  # would name the wrong cause. With no head there is no new park to describe, so the first reason
-  # wins. A NON-EMPTY HEAD is a fresh park — a moved head re-arms the PR and the already-parked
-  # guard cannot have fired for it — so its reason must REPLACE a stale one from an earlier head.
+  local _sp_p="" _sp_dir="" _sp_c=""
+  _sp_dir="$(python3 -c 'import os,sys; print(os.path.dirname(os.path.realpath(sys.argv[1])))' "${BASH_SOURCE[0]:-$0}" 2>/dev/null || true)"
+  for _sp_c in "${O:-}/surface_policy.py" "${_M1_MOD:-}/surface_policy.py" "${_sp_dir:-}/surface_policy.py"; do
+    if [ -n "$_sp_c" ] && [ -f "$_sp_c" ]; then _sp_p="$_sp_c"; break; fi
+  done
   if [ -n "${HEAD:-}" ]; then
-    # ⛔ THE PARK NAMES ITS AUTHOR (fresh-context review, P2, agent-infra#4126). The controller's
-    # parked-guard has to answer ONE question about a `CONFLICTING` head — does a rebase settle this
-    # park? — and it used to answer it by matching substrings of THIS prose, with a fail-closed
-    # default. Seven reasons written here matched no arm (measured; `Review attempts at head=… are
-    # exhausted` is the worst, being the park the review chain writes most often), so those heads were
-    # read as HUMAN decisions and the conflict router never ran for them. The author is now a fact
-    # stamped beside the reason, so a wording added here can never silently become "a human decided".
-    # ⛔ AND IT IS WRITTEN WITH THE REASON, NEVER WITHOUT IT (the guarded block above): the first
-    # reason wins when there is no head to key a new park to, and stamping the author then would
-    # attribute the SURVIVING reason — possibly a human's — to this worker. `<head> harness` (#4126
-    # round 7): the guard trusts the stamp only for the head it names, and a park with no head has
-    # nothing to name, so it writes no marker at all rather than a head-less one.
-    # ⛔ REASON FIRST, AUTHOR SECOND, HEAD LAST — ONE CHAIN (fresh-context review, P3, agent-infra#4126
-    # round 9). The three writes used to be INDEPENDENT, with the author written FIRST under
-    # `2>/dev/null || true`: this file is `set -u` only (no `-e`), so a failed `parkreason` write (an
-    # unwritable or full `state/` — the hazard this file parks for BY NAME at its own
-    # `diffreadcount-`/`redsurfacecount-` arms) did not abort. Execution fell through, the author was
-    # stamped, `parked-<PR>` landed at THIS head — and the reason left behind was the PREVIOUS one,
-    # possibly a human's. The guard then reads `harness` at this head and rebases a head a human froze,
-    # i.e. the marker's one forbidden direction, reached through the very failure this file documents.
-    # Chaining enforces the invariant `park-human.sh` states for the same reason: a partial write lands
-    # NO park at all, which fails CLOSED (the controller re-spawns and this run retries) instead of
-    # attributing a surviving reason to this worker. `park_ctrl` in orch-loop.sh already chains.
-    if ! { printf '%s\n' "$why" > "$O/state/parkreason-$PR" 2>/dev/null \
-         && printf '%s %s\n' "$HEAD" 'harness' > "$O/state/parkorigin-$PR" 2>/dev/null \
-         && printf '%s\n' "$HEAD" > "$O/state/parked-$PR" 2>/dev/null; }; then
-      echo "[merge $PR] WARN: the park files could NOT be written in full at head=$HEAD ($O/state/parkreason-$PR, parkorigin-$PR, parked-$PR) — NO park was landed, so this head is not frozen and the next run retries it. Make $O/state writable (a stray DIRECTORY at one of those names is the usual cause); nothing was lost, and no author was stamped over a reason this run did not write" >> "$L.log"
+    # Keep literal parkorigin- marker visible for extraction test (pr-dispatch.test.sh:1187).
+    if [ -n "$_sp_p" ]; then
+      if ! python3 "$_sp_p" park-write --state-dir "$O/state" --pr "$PR" --head "$HEAD" \
+           --reason "$why" --origin harness --preserve-human >/dev/null 2>&1; then
+        echo "[merge $PR] WARN: the park files could NOT be written in full at head=$HEAD ($O/state/parkreason-$PR, parkorigin-$PR, parked-$PR) — NO park was landed" >> "$L.log"
+        landed=0
+      fi
+    elif ! python3 -c '
+import fcntl, os, stat, sys
+sd, pr, head, reason = sys.argv[1:5]
+if not pr.isdigit() or int(pr) <= 0 or not reason.strip() or not head or any(c.isspace() for c in head):
+    sys.exit(2)
+os.makedirs(sd, exist_ok=True)
+def snap(p):
+    try:
+        st = os.lstat(p)
+        if not stat.S_ISREG(st.st_mode): return ("other", b"", 0o644)
+        with open(p, "rb") as f: return ("reg", f.read(), stat.S_IMODE(st.st_mode))
+    except FileNotFoundError:
+        return ("missing", b"", 0o644)
+def wr(p, data):
+    fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0), 0o644)
+    try:
+        mv = memoryview(data); off = 0
+        while off < len(mv):
+            w = os.write(fd, mv[off:])
+            if w <= 0: raise OSError("short write")
+            off += w
+    finally:
+        os.close(fd)
+def restore(snaps):
+    for p, k, b, m in snaps:
+        if k == "reg":
+            try: wr(p, b); os.chmod(p, m)
+            except OSError: pass
+        elif k == "missing":
+            try: os.unlink(p)
+            except OSError: pass
+rp = os.path.join(sd, "parkreason-" + pr)
+op = os.path.join(sd, "parkorigin-" + pr)
+pp = os.path.join(sd, "parked-" + pr)
+lfd = os.open(os.path.join(sd, ".park-" + pr + ".lock"), os.O_RDWR | os.O_CREAT, 0o644)
+try:
+    fcntl.flock(lfd, fcntl.LOCK_EX)
+    sr, so, sp = snap(rp), snap(op), snap(pp)
+    cp = sp[1].decode("utf-8", "replace").strip() if sp[0] == "reg" else ""
+    co = so[1].decode("utf-8", "replace").strip() if so[0] == "reg" else ""
+    if cp == head and co == head + " human":
+        sys.exit(0)
+    snaps = ((rp, sr[0], sr[1], sr[2]), (op, so[0], so[1], so[2]), (pp, sp[0], sp[1], sp[2]))
+    try:
+        wr(rp, (reason + "\n").encode("utf-8"))
+        wr(op, (head + " harness\n").encode("utf-8"))
+        wr(pp, (head + "\n").encode("utf-8"))
+    except BaseException:
+        restore(snaps)
+        raise
+finally:
+    os.close(lfd)
+' "$O/state" "$PR" "$HEAD" "$why" 2>/dev/null; then
+      echo "[merge $PR] WARN: the park files could NOT be written in full at head=$HEAD ($O/state/parkreason-$PR, parkorigin-$PR, parked-$PR) — NO park was landed" >> "$L.log"
       landed=0
     fi
   elif [ ! -s "$O/state/parked-$PR" ]; then
-    # No head to key a park to AND no park in place: the reason alone is advisory (see above).
     printf '%s\n' "$why" > "$O/state/parkreason-$PR" 2>/dev/null || true
   fi
   if [ "$landed" = "1" ]; then
@@ -3452,10 +3487,62 @@ else:
       echo "[merge $PR] ABORT: rail mode reached the raw merge step — the merge authority must not be downgraded to gh pr merge (agent-infra#1825/#1764)" >> "$L.log"
       exit 8
     fi
+    if [ "$gate_verdict" != "PR_MERGED" ]; then
+      _m1_sp=""
+      _m1_self_d="$(python3 -c 'import os,sys; print(os.path.dirname(os.path.realpath(sys.argv[1])))' "${BASH_SOURCE[0]:-$0}" 2>/dev/null || true)"
+      for _c in "${O:-}/surface_policy.py" "${_M1_MOD:-}/surface_policy.py" "${_m1_self_d:-}/surface_policy.py"; do
+        if [ -n "$_c" ] && [ -f "$_c" ]; then _m1_sp="$_c"; break; fi
+      done
+      _m1_act_rc=0; _m1_act_out=""
+      if [ -z "$_m1_sp" ]; then
+        echo "[merge $PR] ABORT: surface_policy.py missing — refusing unguarded direct merge" >> "$L.log"
+        exit 4
+      fi
+      _m1_act_out="$(python3 "$_m1_sp" is-active --repo "$OR" 2>/dev/null)" || _m1_act_rc=$?
+      if [ "$_m1_act_rc" -eq 10 ] && [ "$_m1_act_out" = "INACTIVE" ]; then
+        :
+      elif [ "$_m1_act_rc" -ne 0 ] || [ "$_m1_act_out" != "ACTIVE" ]; then
+        echo "[merge $PR] ABORT: surface-policy is-active error (rc=$_m1_act_rc out=${_m1_act_out:-<empty>})" >> "$L.log"
+        exit 4
+      fi
+      if [ "$_m1_act_rc" -eq 0 ] && [ "$_m1_act_out" = "ACTIVE" ]; then
+        _m1_base_br="$(gh pr view "$PR" --repo "$OR" --json baseRefName --jq .baseRefName 2>/dev/null)"
+        if [ -z "${_m1_base_br:-}" ]; then
+          echo "[merge $PR] ABORT: surface-policy could not read baseRefName (fail-closed)" >> "$L.log"
+          exit 4
+        fi
+        _sp_rc=0
+        _m1_sv="$(python3 "$_m1_sp" evaluate --require-pass --repo "$OR" --pr "$PR" --head-sha "$HEAD" --expected-base-ref "$_m1_base_br")" || _sp_rc=$?
+        if [ "$_sp_rc" -ne 0 ] || [ "${_m1_sv:-}" != "PASS" ]; then
+          _da_rc=0
+          python3 "$_m1_sp" ensure-auto-disabled --repo "$OR" --pr "$PR" >> "$L.log" 2>&1 || _da_rc=$?
+          if [ "$_da_rc" -ne 0 ]; then
+            echo "[merge $PR] WARN: ensure-auto-disabled failed (rc=$_da_rc)" >> "$L.log"
+          fi
+          case "${_m1_sv:-}" in
+            PARK_HUMAN_*)
+              _m1_pd="$(python3 "$_m1_sp" resolve-park-state-dir 2>/dev/null)" || _m1_pd=""
+              if [ -n "$_m1_pd" ]; then
+                if ! python3 "$_m1_sp" park-write --state-dir "$_m1_pd" --pr "$PR" --head "$HEAD" \
+                     --reason "surface-policy: $_m1_sv (human decision required)" --origin human --preserve-human >> "$L.log" 2>&1; then
+                  echo "[merge $PR] WARN: surface-policy park-write failed in $_m1_pd" >> "$L.log"
+                fi
+              fi ;;
+          esac
+          echo "[merge $PR] ABORT: surface-policy refused merge (verdict=${_m1_sv:-<error>} rc=$_sp_rc da_rc=$_da_rc)" >> "$L.log"
+          exit 4
+        fi
+        _m1_lb="$(gh pr view "$PR" --repo "$OR" --json baseRefName --jq .baseRefName 2>/dev/null)"
+        if [ -z "${_m1_lb:-}" ] || [ "$_m1_lb" != "$_m1_base_br" ]; then
+          echo "[merge $PR] ABORT: baseRefName changed before merge ($_m1_base_br -> ${_m1_lb:-<empty>})" >> "$L.log"
+          exit 4
+        fi
+      fi
+    fi
     if [ "$gate_verdict" = "PR_MERGED" ]; then
       echo "[merge $PR] MERGED $(date) (already merged externally during gate wait)" >> "$L.log"
       touch "$O/state/merged-$PR.done"
-    elif gh pr merge "$PR" --repo "$OR" --squash >> "$L.log" 2>&1; then
+    elif gh pr merge "$PR" --repo "$OR" --squash --match-head-commit "$HEAD" >> "$L.log" 2>&1; then
       echo "[merge $PR] MERGED $(date)" >> "$L.log"
       touch "$O/state/merged-$PR.done"
     else
