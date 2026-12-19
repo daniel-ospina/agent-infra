@@ -2723,6 +2723,191 @@ esac
   && pass "  …and it still runs (the gate fails OPEN after the wait, never onto the caller's timeout)" \
   || fail "  …but the ungated fallback did not run the call (rc=$_e_rc)"
 
+# ── 18. ATOMIC `set -C` SIBLING-GATE MUTEX UNDER NON-ATOMIC `mkdir` (#4822/#4404) ──
+# Ubuntu 26.04 ships `uutils coreutils 0.10.0` as `/usr/bin/mkdir`, which violates POSIX
+# `EEXIST` atomicity under concurrency (25/200 and 88/200 dual-winners measured in #4404/#4429).
+# These arms inject a deterministic broken-`mkdir` shim on PATH (modeling bare `mkdir *.lock`
+# returning rc=0 to concurrent racers) and pin the full Option B1-Slim lifecycle contract.
+echo "== 18. atomic set-C sibling-gate mutex under non-atomic mkdir (#4822/#4404) =="
+_BMKDIR="$TMP/broken-mkdir-bin"; rm -rf "$_BMKDIR"; mkdir -p "$_BMKDIR"
+_REAL_MKDIR="$(command -v mkdir)"
+{
+  printf '#!/usr/bin/env bash\n'
+  printf 'REAL_MKDIR=%q\n' "$_REAL_MKDIR"
+  cat <<'EOF'
+if [ "$#" -eq 1 ] && [ "${1#-}" = "$1" ]; then
+  case "$1" in
+    *.lock) sleep 0.05; exec "$REAL_MKDIR" -p "$1" ;;
+  esac
+fi
+exec "$REAL_MKDIR" "$@"
+EOF
+} > "$_BMKDIR/mkdir"
+chmod +x "$_BMKDIR/mkdir"
+
+# (18a) Negative control: prove the broken-mkdir shim breaks bare `mkdir` mutual exclusion.
+_NC_DIR="$TMP/bmkdir-nc"; rm -rf "$_NC_DIR"; mkdir -p "$_NC_DIR"; : > "$_NC_DIR/wins"
+for _i in 1 2 3 4; do
+  ( PATH="$_BMKDIR:$PATH" mkdir "$_NC_DIR/race.lock" 2>/dev/null && printf 'w\n' >> "$_NC_DIR/wins" ) &  # portability-ok: intentional negative-control probe
+done
+wait
+_nc_wins="$(wc -l < "$_NC_DIR/wins" | tr -d ' ')"
+[ "${_nc_wins:-0}" -ge 2 ] \
+  && pass "18a negative control: broken-mkdir shim breaks bare mkdir ($_nc_wins/4 won)" \
+  || fail "18a negative control failed: only ${_nc_wins:-0}/4 won under broken-mkdir shim (vacuous)"
+
+# Helper stub that counts active concurrent real-gh children before sleep and cleans up before exit.
+_GREAL_18="$TMP/gate-real-18"
+cat > "$_GREAL_18" <<'GHEOF'
+#!/usr/bin/env bash
+: > "$GACTIVE18/$$"
+echo "$(ls "$GACTIVE18" | wc -l | tr -d ' ')" >> "$GSEEN18"
+sleep 0.25
+rm -f "$GACTIVE18/$$"
+exit 0
+GHEOF
+chmod +x "$_GREAL_18"
+
+# (18b) NO_WAIT MAX_INFLIGHT=1 6-way burst under broken-mkdir shim.
+GDIR="$(gate_dir b18_nw)"; _GA18="$TMP/g18-nw-act"; _GS18="$TMP/g18-nw-seen"
+rm -rf "$_GA18"; mkdir -p "$_GA18"; : > "$_GS18"
+_until=$(( $(date +%s) * 1000 + 5000 ))
+printf '%s\n' "$_until" > "$GDIR/cooldown.$_until.$$"
+for _i in 1 2 3 4 5 6; do
+  PATH="$_BMKDIR:$PATH" AGENT_GH_GATE_MAX_INFLIGHT=1 AGENT_GH_GATE_NO_WAIT=1 \
+    AGENT_GH_GATE_INTERVAL_MS=0 AGENT_GH_REAL="$_GREAL_18" AGENT_GH_GATE_DIR="$GDIR" \
+    GACTIVE18="$_GA18" GSEEN18="$_GS18" bash "$SHIM" api user >/dev/null 2>&1 &
+done
+wait
+_m18=0; _s18=0
+while read -r _n; do
+  case "$_n" in ''|*[!0-9]*) continue ;; esac
+  _s18=$(( _s18 + 1 )); [ "$_n" -gt "$_m18" ] && _m18="$_n"
+done < "$_GS18"
+[ "$_s18" -eq 6 ] && [ "$_m18" -eq 1 ] \
+  && pass "18b NO_WAIT MAX_INFLIGHT=1 6-way burst holds under broken mkdir (max=$_m18, seen=$_s18)" \
+  || fail "18b NO_WAIT MAX_INFLIGHT=1 burst broke under broken mkdir (max=$_m18, seen=$_s18)"
+[ ! -e "$GDIR/admit.lock" ] && [ ! -e "$GDIR/admit.lock.gate" ] && [ -z "$(ls "$GDIR/slots" 2>/dev/null | head -1)" ] \
+  && pass "18b   …and no residual admit.lock, admit.lock.gate, or slots" \
+  || fail "18b   …but residual admit lock/gate/slot remained"
+
+# (18c) MAX_INFLIGHT=2 6-way burst under broken-mkdir shim.
+GDIR="$(gate_dir b18_m2)"; _GA18="$TMP/g18-m2-act"; _GS18="$TMP/g18-m2-seen"
+rm -rf "$_GA18"; mkdir -p "$_GA18"; : > "$_GS18"
+for _i in 1 2 3 4 5 6; do
+  PATH="$_BMKDIR:$PATH" AGENT_GH_GATE_MAX_INFLIGHT=2 AGENT_GH_GATE_INTERVAL_MS=0 \
+    AGENT_GH_REAL="$_GREAL_18" AGENT_GH_GATE_DIR="$GDIR" \
+    GACTIVE18="$_GA18" GSEEN18="$_GS18" bash "$SHIM" api user >/dev/null 2>&1 &
+done
+wait
+_m18=0; _s18=0
+while read -r _n; do
+  case "$_n" in ''|*[!0-9]*) continue ;; esac
+  _s18=$(( _s18 + 1 )); [ "$_n" -gt "$_m18" ] && _m18="$_n"
+done < "$_GS18"
+[ "$_s18" -eq 6 ] && [ "$_m18" -le 2 ] && [ "$_m18" -ge 1 ] \
+  && pass "18c MAX_INFLIGHT=2 6-way burst holds under broken mkdir (max=$_m18, seen=$_s18)" \
+  || fail "18c MAX_INFLIGHT=2 burst broke under broken mkdir (max=$_m18, seen=$_s18)"
+[ ! -e "$GDIR/admit.lock" ] && [ ! -e "$GDIR/admit.lock.gate" ] && [ -z "$(ls "$GDIR/slots" 2>/dev/null | head -1)" ] \
+  && pass "18c   …and no residual admit.lock, admit.lock.gate, or slots" \
+  || fail "18c   …but residual admit lock/gate/slot remained"
+
+# (18d) pace_tick leaves zero residual tick.lock or tick.lock.gate.
+GDIR="$(gate_dir b18_tick)"
+_GREAL_OK="$TMP/gate-real-18ok"
+printf '#!/usr/bin/env bash\necho ok\n' > "$_GREAL_OK"; chmod +x "$_GREAL_OK"
+AGENT_GH_GATE_INTERVAL_MS=10 AGENT_GH_REAL="$_GREAL_OK" AGENT_GH_GATE_DIR="$GDIR" \
+  bash "$SHIM" api user >/dev/null 2>&1
+[ ! -e "$GDIR/tick.lock" ] && [ ! -e "$GDIR/tick.lock.gate" ] \
+  && pass "18d pace_tick leaves zero residual tick.lock or tick.lock.gate" \
+  || fail "18d pace_tick left residual tick.lock or tick.lock.gate"
+
+# (18e) Orphan `.gate`-only dead PID recovery (no permanent deadlock).
+GDIR="$(gate_dir b18_orphan)"
+( exit 0 ) & _DEAD_PID=$!; wait "$_DEAD_PID"
+printf '%s\n' "$_DEAD_PID" > "$GDIR/admit.lock.gate"
+_o18_s=$(date +%s)
+AGENT_GH_GATE_INTERVAL_MS=0 AGENT_GH_GATE_LOCK_TIMEOUT_MS=2000 AGENT_GH_REAL="$_GREAL_OK" \
+  AGENT_GH_GATE_DIR="$GDIR" bash "$SHIM" api user >/dev/null 2>&1; _o18_rc=$?
+_o18_e=$(date +%s)
+[ "$_o18_rc" -eq 0 ] && [ $(( _o18_e - _o18_s )) -lt 5 ] \
+  && [ ! -e "$GDIR/admit.lock" ] && [ ! -e "$GDIR/admit.lock.gate" ] \
+  && [ ! -s "$GDIR/events.log" ] \
+  && pass "18e orphan admit.lock.gate (dead pid) reaped cleanly without deadlock ($(( _o18_e - _o18_s ))s)" \
+  || fail "18e orphan admit.lock.gate recovery failed (rc=$_o18_rc, elapsed=$(( _o18_e - _o18_s ))s, log=$(cat "$GDIR/events.log" 2>/dev/null))"
+
+# (18f) Ownership-checked lock_release refuses to delete another holder's lock/gate.
+GDIR="$(gate_dir b18_own)"
+_LOCKLIB="$TMP/gh_lock_lib18.sh"
+awk '
+  /^_gate_try_acquire\(\) \{/,/^\}$/ { print }
+  /^_gate_release\(\) \{/,/^\}$/ { print }
+  /^lock_release\(\) \{/ { print }
+' "$SHIM" > "$_LOCKLIB"
+mkdir -p "$GDIR/own.lock"
+printf '%s\n' "foreign-tok" > "$GDIR/own.lock/pid"
+printf '%s\n' "foreign-tok" > "$GDIR/own.lock.gate"
+(
+  # shellcheck disable=SC1090
+  . "$_LOCKLIB"
+  lock_release "$GDIR/own.lock"
+)
+[ -d "$GDIR/own.lock" ] && [ -f "$GDIR/own.lock.gate" ] \
+  && pass "18f lock_release refuses to delete another holder's lock and gate" \
+  || fail "18f lock_release deleted a foreign holder's lock or gate"
+(
+  # shellcheck disable=SC1090
+  . "$_LOCKLIB"
+  _gate_release "$GDIR/own.lock" "$GDIR/own.lock.gate" "foreign-tok"
+)
+[ ! -e "$GDIR/own.lock" ] && [ ! -e "$GDIR/own.lock.gate" ] \
+  && pass "18f   …and removes both in reverse order when token matches" \
+  || fail "18f   …but matching _gate_release left lock or gate behind"
+
+# (18g) FIFO at admit.lock.gate does not hang.
+GDIR="$(gate_dir b18_fifo)"
+mkfifo "$GDIR/admit.lock.gate"
+_f18_s=$(date +%s)
+AGENT_GH_GATE_INTERVAL_MS=0 AGENT_GH_GATE_LOCK_TIMEOUT_MS=200 AGENT_GH_REAL="$_GREAL_OK" \
+  AGENT_GH_GATE_DIR="$GDIR" bash "$SHIM" api user >/dev/null 2>&1; _f18_rc=$?
+_f18_e=$(date +%s)
+rm -f "$GDIR/admit.lock.gate"
+[ "$_f18_rc" -eq 0 ] && [ $(( _f18_e - _f18_s )) -le 5 ] \
+  && pass "18g FIFO at admit.lock.gate does not hang (elapsed=$(( _f18_e - _f18_s ))s)" \
+  || fail "18g FIFO at admit.lock.gate failed or stalled (rc=$_f18_rc, elapsed=$(( _f18_e - _f18_s ))s)"
+
+# (18h) single_flight_acquire fails closed on young empty orphan revalidate.lock.gate,
+#       reaps dead-pid orphan revalidate.lock.gate, and discharge_window cleans both objects.
+GDIR="$(gate_dir b18_sf)"; _GSF18="$TMP/g18-sf-calls"; : > "$_GSF18"
+_GREAL_SF18="$TMP/gate-real-sf18"
+cat > "$_GREAL_SF18" <<'GHEOF'
+#!/usr/bin/env bash
+case "$*" in
+  *rate_limit*)
+    n=$(cat "$GSFC18" 2>/dev/null || echo 0); n=$(( n + 1 )); printf '%s' "$n" > "$GSFC18"
+    printf '%s\n' '{"resources":{"core":{"limit":5000,"remaining":4684},"graphql":{"limit":5000,"remaining":4976},"search":{"limit":30,"remaining":30}}}'
+    exit 0 ;;
+esac
+exit 0
+GHEOF
+chmod +x "$_GREAL_SF18"
+_until=$(( $(date +%s) * 1000 + 60000 ))
+printf '%s\n' "$_until" > "$GDIR/cooldown.$_until.$$"
+: > "$GDIR/revalidate.lock.gate"
+AGENT_GH_GATE_WAIT_BUDGET=1 AGENT_GH_GATE_INTERVAL_MS=0 AGENT_GH_REAL="$_GREAL_SF18" \
+  AGENT_GH_GATE_DIR="$GDIR" GSFC18="$_GSF18" bash "$SHIM" api user >/dev/null 2>&1; _sf18_rc=$?
+[ "$_sf18_rc" -eq 75 ] && [ ! -s "$_GSF18" ] \
+  && pass "18h single_flight fails closed on young empty orphan revalidate.lock.gate (rc=75, 0 reads)" \
+  || fail "18h single_flight failed open on young empty orphan gate (rc=$_sf18_rc, reads=$(cat "$_GSF18" 2>/dev/null))"
+printf '%s\n' "$_DEAD_PID" > "$GDIR/revalidate.lock.gate"
+: > "$_GSF18"
+AGENT_GH_GATE_WAIT_BUDGET=1 AGENT_GH_GATE_INTERVAL_MS=0 AGENT_GH_REAL="$_GREAL_SF18" \
+  AGENT_GH_GATE_DIR="$GDIR" GSFC18="$_GSF18" bash "$SHIM" api user >/dev/null 2>&1; _sf18_rc2=$?
+[ "$_sf18_rc2" -eq 0 ] && [ "$(cat "$_GSF18" 2>/dev/null || echo 0)" -eq 1 ] \
+  && [ ! -e "$GDIR/revalidate.lock" ] && [ ! -e "$GDIR/revalidate.lock.gate" ] \
+  && pass "18h   …and reaps dead orphan gate, revalidates once, and cleans both objects" \
+  || fail "18h   …dead orphan gate recovery/cleanup failed (rc=$_sf18_rc2, reads=$(cat "$_GSF18" 2>/dev/null))"
+
 if [ "$failures" -gt 0 ]; then
   echo "❌ $failures of $checks gh-shim test(s) failed"
   exit 1

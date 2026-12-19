@@ -7,7 +7,7 @@
     "scripts/scratch-worktree.sh": "45c8672e2ea2c84a288f89e211577c515cbfeb11c7eb018e875aa0ca97f19db5",
     "scripts/record-review.sh": "bf773bebb52303a6f30f34e410b4765785bddc6be859b3235f7e0182e08dbbd6",
     "scripts/admin-merge.sh": "c8069d819f46c7264e0bc3607f50e700d80b534e35e69291d5c47f9999b902d3",
-    "scripts/gh-shim/gh": "e1505380fd89eed4340ea393898ef5bf7b94d4bf1eba34bd3e323b3684d775e9"
+    "scripts/gh-shim/gh": "693cbd56c89c865bcd8f0dbc1a25fc076b462d6c7bf5db775221c605c03e8785"
   },
   "delegates": {
     "scripts/admin-merge.sh": "c8069d819f46c7264e0bc3607f50e700d80b534e35e69291d5c47f9999b902d3",
@@ -19,7 +19,7 @@
     "scripts/ci-failure-set.sh": "97072b9fb111030dfec0e45416892bb68ae70428755aa21fc757f86b7a54adfb",
     "scripts/ci-workflow-pr-evaluable.sh": "9db2703be4442e2cd11ccb983d5312cb62934e9cbfd51d20e7fd6fb5c0430bb3",
     "scripts/ci_exemption.py": "af412eb3d97ce3b2cb02f0a06e87c294c73dc086c5ecaf749357aff84f0f5c44",
-    "scripts/gh-shim/gh": "e1505380fd89eed4340ea393898ef5bf7b94d4bf1eba34bd3e323b3684d775e9",
+    "scripts/gh-shim/gh": "693cbd56c89c865bcd8f0dbc1a25fc076b462d6c7bf5db775221c605c03e8785",
     "scripts/landing/batch-land.py": "619f98d4b64a057572ba347c30c28bdac6cf8d06d9b1fc15d6abc428cd68444d",
     "scripts/landing/bulk.py": "6319878003e7e39a3a3dc8dfec8a5a341158468ec9476082f2b5b6a04079b5da",
     "scripts/landing/landability.py": "a98286f80c53b375ebf01b3aaf0485b06f10f1d23fe3851a40991a97005c5f41",
