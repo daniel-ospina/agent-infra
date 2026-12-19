@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/prd-daniel-ospina-tortoise-16946.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/16939-skos-backfill-fixture-shelled-module"
+    },
+    {
+      "kind": "sha",
+      "value": "9d9221b5699c3ebf46b94ba185f96a4c5b435f91"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/prd-16946"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 3438,
+  "ended_at": 1797707052,
+  "exit_code": 0,
+  "heartbeat_at": 1797707052,
+  "host": "pi-cell-2",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "pi-cell-2.kprfix-prd-daniel-ospina-tortoise-16946-1797703614-p3246545-0a018f49",
+  "lease_until": 1797743652,
+  "pid": 3246545,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797703614,
+  "state": "DONE",
+  "tag": "prd-daniel-ospina-tortoise-16946",
+  "worktree": "/home/cmux/tortoise/.worktrees/prd-16946"
+}
