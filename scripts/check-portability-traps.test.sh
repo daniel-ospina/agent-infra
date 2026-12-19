@@ -360,7 +360,7 @@ mk2 guarded/13-case-comsub-safe.sh '#!/usr/bin/env bash' \
   '  (a) echo 1 ;; esac)"' \
   'x="$(case "$v" in (a) echo 1 ;; \' \
   '  esac)"' \
-  'x="$(case "$c" in ([[:alpha:])]) echo ok ;; esac)"' \
+  'x="$(case "$c" in ([[:alpha:]]) echo ok ;; esac)"' \
   'x="$(case "]" in (["a]b"]) echo ok ;; esac)"' \
   'x="$(case a in (a) (( y = z << 1 )) ;; esac)"' \
   'x="$(case a in (a) echo 1 ;; esac>/dev/null)"'
