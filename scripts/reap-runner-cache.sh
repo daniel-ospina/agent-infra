@@ -1404,6 +1404,8 @@ sweep_scratch() { # <install-dir>
             [ "$_lm" -gt "$newest_lm" ] && { newest_lm="$_lm"; newest_log="$f"; }
         done
         i=0
+        diag_young_logged=0
+        diag_young_suppressed=0
         for f in "${logs[@]}"; do
             fm="${log_mt[$i]}"; _kb="${log_kb[$i]}"
             i=$(( i + 1 ))
@@ -1437,7 +1439,12 @@ sweep_scratch() { # <install-dir>
             fi
             if [ "$fm" -gt "$cutoff_l" ]; then
                 KEPT=$((KEPT + 1))
-                log_line "KEPT   $f reason=too-young (newer than ${LOG_DAYS}d)"
+                if [ "$diag_young_logged" -lt 20 ]; then
+                    diag_young_logged=$((diag_young_logged + 1))
+                    log_line "KEPT   $f reason=too-young (newer than ${LOG_DAYS}d)"
+                else
+                    diag_young_suppressed=$((diag_young_suppressed + 1))
+                fi
                 continue
             fi
             if [ -n "$newest_log" ] && [ "$f" = "$newest_log" ]; then
@@ -1448,6 +1455,9 @@ sweep_scratch() { # <install-dir>
             [ "$_need_du" = 1 ] && { sz="$(du_mb "$f")" || sz=""; }
             reap_one "$f" "${sz:-?}" diag "$d"
         done
+        if [ "$diag_young_suppressed" -gt 0 ]; then
+            log_line "KEPT   $d/_diag summary_too_young_suppressed=$diag_young_suppressed reason=too-young (newer than ${LOG_DAYS}d — capped per-file log lines at 20 to prevent syslog bloat)"
+        fi
     fi
     return 0
 }

@@ -117,10 +117,28 @@ case "${1:-}" in
     exit 0 ;;
   ps)
     [ -n "${DK_PS_FAIL:-}" ] && exit 1
-    cat "$DK_STATE/ps-a" 2>/dev/null
+    case "$*" in
+      *"--no-trunc --format {{.ID}}"*) cat "$DK_STATE/ps-cids" 2>/dev/null ;;
+      *"--no-trunc --format {{.Image}}"*) cat "$DK_STATE/ps-images" 2>/dev/null ;;
+      *) cat "$DK_STATE/ps-a" 2>/dev/null ;;
+    esac
     exit 0 ;;
-  inspect)   # inspect --format <fmt> <id>
-    cat "$DK_STATE/created.${4:-}" 2>/dev/null
+  inspect)   # inspect --format <fmt> <id...>
+    if [ -n "${DK_IMG_MODE:-}" ]; then
+      shift 2
+      for _arg in "$@"; do
+        if [ -f "$DK_STATE/cimg.$_arg" ]; then cat "$DK_STATE/cimg.$_arg";
+        elif [ -f "$DK_STATE/imeta.$_arg" ]; then cat "$DK_STATE/imeta.$_arg";
+        elif [ -f "$DK_STATE/created.$_arg" ]; then cat "$DK_STATE/created.$_arg";
+        fi
+      done
+    else
+      cat "$DK_STATE/created.${4:-}" 2>/dev/null
+    fi
+    exit 0 ;;
+  images)
+    [ -n "${DK_IMAGES_FAIL:-}" ] && exit 1
+    cat "$DK_STATE/images" 2>/dev/null
     exit 0 ;;
   volume)
     case "${2:-}" in
@@ -136,7 +154,13 @@ case "${1:-}" in
     cat "$DK_STATE/df" 2>/dev/null
     exit 0 ;;
   rm) exit "${DK_RM_RC:-0}" ;;
-  image)  cat "$DK_STATE/image.out" 2>/dev/null || printf 'Total reclaimed space: 0B\n'; exit 0 ;;
+  image)
+    if [ "${2:-}" = "rm" ]; then
+      [ -n "${DK_IMAGE_RM_FAIL:-}" ] && { printf '%s\n' "$DK_IMAGE_RM_FAIL" >&2; exit 1; }
+      printf 'Untagged: %s\n' "${3:-}"
+      exit 0
+    fi
+    cat "$DK_STATE/image.out" 2>/dev/null || printf 'Total reclaimed space: 0B\n'; exit 0 ;;
   builder) cat "$DK_STATE/builder.out" 2>/dev/null || printf 'Total:\t0B\n'; exit 0 ;;
 esac
 exit 0
@@ -507,6 +531,65 @@ case_j() { # <owner-script>
     return $((CASE_FAIL > 0))
 }
 
+# ── K: Docker 29 containerd explicit aged-unused image fallback (Config.Labels=null) ─────────
+case_k() { # <owner-script>
+    local owner="$1" base out rc
+    base="$(mk_state "$T/k")"
+    # Simulate Docker 29 returning 0B from image prune while 5 images exist:
+    printf 'Total reclaimed space: 0B\n' >"$base/image.out"
+    printf 'Images\t0B (0%%)\n' >"$base/df"
+    # (1) aged unlabelled smoke image -> MUST BE REAPED
+    printf 'sha256:img1\ttortoise-selfhost:smoke-123\n' >>"$base/images"
+    printf '%s\t\n' "$ANCIENT" >"$base/imeta.sha256:img1"
+    # (2) aged image with ci.persist=true -> MUST BE KEPT
+    printf 'sha256:img2\tbase-keep:latest\n' >>"$base/images"
+    printf '%s\ttrue\n' "$ANCIENT" >"$base/imeta.sha256:img2"
+    # (3) young unlabelled image -> MUST BE KEPT
+    printf 'sha256:img3\ttortoise-selfhost:smoke-999\n' >>"$base/images"
+    printf '%s\t\n' "$(RECENT_DATE_NOW)" >"$base/imeta.sha256:img3"
+    # (4) aged unlabelled image with zero/sentinel Created -> MUST BE KEPT + unmeasurable
+    printf 'sha256:img4\tbad-ts:latest\n' >>"$base/images"
+    printf '0001-01-01T00:00:00Z\t\n' >"$base/imeta.sha256:img4"
+    # (5) aged unlabelled image referenced by a container -> MUST BE KEPT
+    printf 'sha256:img5\tactive-db:16\n' >>"$base/images"
+    printf '%s\t\n' "$ANCIENT" >"$base/imeta.sha256:img5"
+    printf 'cid-db\n' >"$base/ps-cids"
+    printf 'sha256:img5\n' >"$base/cimg.cid-db"
+    printf 'active-db:16\n' >"$base/ps-images"
+
+    # Dry run surfaces only img1 without calling `image rm`
+    out="$(DK_IMG_MODE=1 RD_OWNER="$owner" run_owner "$base" --dry-run)"; rc=$?
+    case_check "$([ "$rc" = 5 ] && echo 0 || echo 1)" "K dry-run exits 5 when aged unused image exists (rc=$rc)"
+    case_check "$(grep -qF 'WOULD-REMOVE image:tortoise-selfhost:smoke-123' <<<"$out" && echo 0 || echo 1)" \
+               "K dry-run reports aged unlabelled smoke image"
+    case_check "$(called "$base" 'image rm' && echo 1 || echo 0)" \
+               "K dry-run invokes zero 'image rm' calls"
+
+    : >"$base/calls"
+    out="$(DK_IMG_MODE=1 RD_OWNER="$owner" run_owner "$base" --apply)"; rc=$?
+    [ -n "${DRD_DEBUG:-}" ] && printf '%s\n' "$out" >&2
+    case_check "$([ "$rc" = 0 ] && echo 0 || echo 1)" "K apply exits 0 (rc=$rc)"
+    case_check "$(called "$base" 'image rm tortoise-selfhost:smoke-123' && echo 0 || echo 1)" \
+               "K aged unlabelled smoke image IS removed (no -f)"
+    case_check "$(called "$base" 'image rm -f' && echo 1 || echo 0)" \
+               "K never passes -f to docker image rm"
+    case_check "$(called "$base" 'image rm base-keep:latest' && echo 1 || echo 0)" \
+               "K ci.persist=true image is NOT removed"
+    case_check "$(called "$base" 'image rm tortoise-selfhost:smoke-999' && echo 1 || echo 0)" \
+               "K young image is NOT removed"
+    case_check "$(called "$base" 'image rm bad-ts:latest' && echo 1 || echo 0)" \
+               "K zero/sentinel Created image is NOT removed"
+    case_check "$(called "$base" 'image rm active-db:16' && echo 1 || echo 0)" \
+               "K container-referenced image is NOT removed"
+    case_check "$(grep -qF 'REAPED image:tortoise-selfhost:smoke-123' <<<"$out" && echo 0 || echo 1)" \
+               "K logs REAPED for smoke image"
+    case_check "$(grep -qF 'reason=ci.persist' <<<"$out" && echo 0 || echo 1)" \
+               "K logs ci.persist keep reason"
+    case_check "$(grep -qF 'unmeasurable=1' <<<"$out" && echo 0 || echo 1)" \
+               "K counts sentinel Created as unmeasurable=1"
+    return $((CASE_FAIL > 0))
+}
+
 # ── mutations ────────────────────────────────────────────────────────────────────────────────
 MUT_DIR="$T/mut"; mkdir -p "$MUT_DIR"
 MUT_A_AGE="$MUT_DIR/a-age.sh"
@@ -524,6 +607,8 @@ MUT_G_CENSUS="$MUT_DIR/g-census.sh"
 MUT_H_REPROBE="$MUT_DIR/h-reprobe.sh"
 MUT_I_SCOPE="$MUT_DIR/i-scope.sh"
 MUT_J_SEAM="$MUT_DIR/j-seam.sh"
+MUT_K_PERSIST="$MUT_DIR/k-persist.sh"
+MUT_K_INUSE="$MUT_DIR/k-inuse.sh"
 
 mut_ok=1
 apply_mutation "$OWNER" "$MUT_A_AGE" 's/^        if \[ "\$age" -lt "\$REAP_DOCKER_BUILDX_MIN_AGE_SECONDS" \]; then$/        if false; then/' \
@@ -560,6 +645,10 @@ apply_mutation "$OWNER" "$MUT_I_SCOPE" 's/^is_buildx_state_volume() {$/is_buildx
     || { printf '  ❌ mutation I(volume scope) could not be applied\n'; mut_ok=0; }
 apply_mutation "$OWNER" "$MUT_J_SEAM" 's/^        0\*) printf /        x*) printf /' \
     || { printf '  ❌ mutation J(leading zero) could not be applied\n'; mut_ok=0; }
+apply_mutation "$OWNER" "$MUT_K_PERSIST" 's/^        if \[ "\$persist" = "true" \]; then$/        if false; then/' \
+    || { printf '  ❌ mutation K(ci.persist) could not be applied\n'; mut_ok=0; }
+apply_mutation "$OWNER" "$MUT_K_INUSE" 's/^        if _image_in_use "\$img_id" "\$refs" "\$used_img_ids" "\$used_img_refs"; then$/        if false; then/' \
+    || { printf '  ❌ mutation K(in-use) could not be applied\n'; mut_ok=0; }
 [ "$mut_ok" = 1 ] || bad "one or more mutations could not be applied — the cases they back cover nothing"
 
 printf '── reap-docker.test.sh ──────────────────────────────────────────────\n'
@@ -597,6 +686,10 @@ expect_fail "I mutant: the buildx-state predicate widened (falkordb_data removed
 
 expect_pass "J  a leading-zero / non-numeric / zero age floor is REFUSED at startup"      case_j "$OWNER"
 expect_fail "J mutant: the leading-zero refusal removed (octal read as decimal)"          case_j "$MUT_J_SEAM"
+
+expect_pass "K  Docker 29 null-label fallback reaps aged unused image and respects guards" case_k "$OWNER"
+expect_fail "K mutant: ci.persist check neutered (persisted image removed)"                case_k "$MUT_K_PERSIST"
+expect_fail "K mutant: container-reference check neutered (in-use image removed)"          case_k "$MUT_K_INUSE"
 
 printf '\n──────────────────────────────\n'
 printf 'passed: %s   failed: %s\n' "$PASS" "$FAIL"
