@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/prd-daniel-ospina-tortoise-16851.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/11616-openclaw-readme-env-key"
+    },
+    {
+      "kind": "sha",
+      "value": "6bd479ccb3a2170ffcbe64119b664a5c6c6eb2f3"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/fix-11616-openclaw-readme"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 19226,
+  "ended_at": 1797657656,
+  "exit_code": 0,
+  "heartbeat_at": 1797657656,
+  "host": "pi-cell-1",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "pi-cell-1.kprfix-prd-daniel-ospina-tortoise-16851-1797638430-p3631358-fc7bd8a8",
+  "lease_until": 1797694256,
+  "pid": 3631358,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797638430,
+  "state": "DONE",
+  "tag": "prd-daniel-ospina-tortoise-16851",
+  "worktree": "/home/cmux/tortoise/.worktrees/fix-11616-openclaw-readme"
+}
