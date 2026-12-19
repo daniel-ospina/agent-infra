@@ -11787,7 +11787,7 @@ def test_surface_policy_active_repo_pass_dispatch_hold_and_park(monkeypatch, tmp
     assert disarm_calls == []
     assert park_calls == []
 
-    # 3d. ensure_auto_disabled raising logs WARN and STILL writes human park files.
+    # 3d. ensure_auto_disabled raising fails closed (EXIT_REFUSING/unreadable) and STILL writes human park files.
     head_23 = "9" * 40
     park_calls.clear()
     monkeypatch.setattr(
@@ -11795,15 +11795,17 @@ def test_surface_policy_active_repo_pass_dispatch_hold_and_park(monkeypatch, tmp
         "ensure_auto_disabled",
         lambda repo, pr_num, gh_text_fn=None: (_ for _ in ()).throw(RuntimeError("disable-auto 500")),
     )
-    rc, joined, _payload = _drive_pass(
+    rc, joined, payload = _drive_pass(
         monkeypatch,
         [_active_pr(23, [{"path": "config/surface-manifest.yml"}], head=head_23)],
         ("call-rail", None, _sg_cr("success")),
         dispatch=lambda p, a, t, dry, *_r: dispatched.append(p["number"]) or (True, "spawned", False),
         argv=("pr-doctor.py", "--repo", "daniel-ospina/tortoise"),
     )
-    assert rc == pr.EXIT_CLEAN, joined
-    assert "WARN #23: surface-policy ensure_auto_disabled failed: disable-auto 500" in joined, joined
+    assert rc == pr.EXIT_REFUSING, joined
+    assert payload.get("unreadable") == 1, payload
+    assert "REFUSING #23" in joined and "ensure_auto_disabled failed" in joined and "disable-auto 500" in joined, joined
+    assert "ASK-USER #23" not in joined, joined
     assert (park_dir / "parked-23").read_text().strip() == head_23
     assert (park_dir / "parkorigin-23").read_text().strip() == f"{head_23} human"
 

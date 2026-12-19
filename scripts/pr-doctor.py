@@ -6907,16 +6907,12 @@ def run_pass(args, rubric_note: str = "") -> int:
                 causes.append(str(_cfg_exc)[:200])
                 continue
             if _sp_verdict.startswith("PARK_HUMAN_"):
-                log("ASK-USER #%s (%s) -- surface-policy %s (guard=%s files=%s); a human decides"
-                    % (_pr_num, k, _sp_verdict, _sp_guard, _sp_files))
-                skipped["surface"] = skipped.get("surface", 0) + 1
-                surface_held_idx.add(idx)
+                _da_err = None
                 if not args.dry_run:
                     try:
                         _sp.ensure_auto_disabled(REPO, int(_pr_num), gh_text_fn=_sp_gh_text)
                     except Exception as _da_exc:
-                        log("WARN #%s: surface-policy ensure_auto_disabled failed: %s"
-                            % (_pr_num, _da_exc))
+                        _da_err = _da_exc
                     if _pr_head and len(_pr_head) == 40:
                         _park_dir = _sp.resolve_writable_park_state_dir()
                         if _park_dir:
@@ -6938,6 +6934,18 @@ def run_pass(args, rubric_note: str = "") -> int:
                     else:
                         log("WARN #%s: surface-policy park_write skipped: invalid head SHA %r"
                             % (_pr_num, _pr_head))
+                if _da_err is not None:
+                    log("REFUSING #%s (%s) -- surface-policy %s: ensure_auto_disabled failed (%s); "
+                        "GitHub auto-merge may remain armed"
+                        % (_pr_num, k, _sp_verdict, _da_err))
+                    skipped["unreadable"] = skipped.get("unreadable", 0) + 1
+                    causes.append("#%s: surface-policy ensure_auto_disabled failed: %s"
+                                  % (_pr_num, _da_err))
+                else:
+                    log("ASK-USER #%s (%s) -- surface-policy %s (guard=%s files=%s); a human decides"
+                        % (_pr_num, k, _sp_verdict, _sp_guard, _sp_files))
+                    skipped["surface"] = skipped.get("surface", 0) + 1
+                    surface_held_idx.add(idx)
                 continue
             if _unusable_bucket:
                 skipped[_unusable_bucket] = skipped.get(_unusable_bucket, 0) + 1

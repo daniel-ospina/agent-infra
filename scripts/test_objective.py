@@ -3866,7 +3866,7 @@ def test_the_deriver_is_SOURCED_and_actually_READS_a_checkout(tmp_path):
     assert objective._checkout_repo(str(bare)) == (None, "underivable")
 
 
-def test_a_deployment_WITHOUT_the_deriver_says_so_instead_of_guessing(tmp_path):
+def test_a_deployment_WITHOUT_the_deriver_says_so_instead_of_guessing(monkeypatch, tmp_path):
     """A deployment that did not carry `repo-slug.sh` says `deriver-missing`, not a guess.
 
     ⛔ NOT THE FARM: the farm copy (`~/.pi/agent/scripts/`) DOES carry the deriver since ai#1552, so
@@ -3876,13 +3876,16 @@ def test_a_deployment_WITHOUT_the_deriver_says_so_instead_of_guessing(tmp_path):
     """
     import importlib.util as ilu
     import shutil as sh
+    import sys
     src = pathlib.Path(__file__).with_name("objective.py")
     lone = tmp_path / "scripts"
     lone.mkdir()
     sh.copy2(src, lone / "objective.py")          # deliberately NOT the deriver
+    monkeypatch.delitem(sys.modules, "surface_policy", raising=False)
     spec = ilu.spec_from_file_location("objective_lone", lone / "objective.py")
     mod = ilu.module_from_spec(spec)
     spec.loader.exec_module(mod)
+    assert sys.modules.get("surface_policy") is None
     assert mod._checkout_repo(str(tmp_path)) == (None, "deriver-missing")
     _slug, src_kind, refusal, check = mod.resolve_repo(env="acme/widget", checkout=None)
     assert (src_kind, refusal) == ("env", "")

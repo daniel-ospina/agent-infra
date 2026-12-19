@@ -1190,15 +1190,24 @@ def _gh_retry(argv, attempts=3, timeout=120, deadline=None):
 # unset/empty means "not supplied" and the shipped default is kept, so the laptop's answer does not
 # change. ⚠️ The seam removes the hardcoded path list, NOT the obligation to supply one: a repo that
 # never sets it is still gated on tortoise's paths, which on that repo is nothing.
-_SP = _load_surface_policy()
-SURFACE_CODE_PATHS_DEFAULT = _SP.SURFACE_CODE_PATHS_DEFAULT
-SURFACE_BASELINE_ALL_DEFAULT = _SP.SURFACE_BASELINE_ALL_DEFAULT
 # Inactive-repo legacy default stays at the 3 tortoise-specific paths so non-active repos
 # (e.g. agent-infra) never get ASK-USER-held on generic guard-integrity paths like
-# `.github/workflows/`; active Option A+ repos use `evaluate_surface_policy()` directly.
+# `.github/workflows/`, and a lone copy of `objective.py` still imports without
+# `orchestrator-harness/surface_policy.py` present (#4747). Active Option A+ repos load
+# `surface_policy.py` lazily in `classify_one()` / `touches_surface()` / `__getattr__()`.
 SURFACE_PATHS_DEFAULT = (
-    _SP.SURFACE_CODE_PATHS_DEFAULT + (_SP.SURFACE_BASELINE_PATHS_DEFAULT[0],)
+    "tortoise/sdk.py",
+    "tortoise/tool_registry.py",
+    "config/surface-manifest.yml",
 )
+
+
+def __getattr__(name):
+    if name == "SURFACE_CODE_PATHS_DEFAULT":
+        return _load_surface_policy().SURFACE_CODE_PATHS_DEFAULT
+    if name == "SURFACE_BASELINE_ALL_DEFAULT":
+        return _load_surface_policy().SURFACE_BASELINE_ALL_DEFAULT
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 def _surface_from_env():
