@@ -2124,6 +2124,87 @@ run_paced() {
   exit "$rc"
 }
 
+# #4704 — a descendant shell can override/unset KIND, but an ancestor prfix
+# worker process keeps KIND=prfix in its own environment (/proc or ps).
+prfix_ancestor() {
+  local pid="${PPID:-0}" depth=0 ppid entry statline _pps
+  while [ -n "$pid" ] && [ "$pid" -gt 1 ] 2>/dev/null && [ "$depth" -lt 64 ]; do
+    if [ -r "/proc/$pid/environ" ]; then # portability-ok: /proc only when readable on Linux; else branch is the portable ps path
+      while IFS= read -r -d '' entry; do
+        case "$entry" in [Kk][Ii][Nn][Dd]=[Pp][Rr][Ff][Ii][Xx]) return 0 ;; esac
+      done < "/proc/$pid/environ" # portability-ok: guarded by the /proc readability test above
+      statline=""
+      IFS= read -r statline < "/proc/$pid/stat" 2>/dev/null || true # portability-ok: guarded by the /proc readability test above
+      statline="${statline##*) }"
+      statline="${statline#* }"
+      ppid="${statline%% *}"
+    else
+      _pps="$(ps eww -p "$pid" 2>/dev/null || true)"
+      case " $_pps " in *[[:space:]][Kk][Ii][Nn][Dd]=[Pp][Rr][Ff][Ii][Xx][[:space:]]*) return 0 ;; esac
+      ppid="$(ps -o ppid= -p "$pid" 2>/dev/null | tr -d '[:space:]' || true)"
+    fi
+    case "$ppid" in ''|*[!0-9]*) return 1;; esac
+    [ "$ppid" = "$pid" ] && return 1
+    pid="$ppid"; depth=$((depth + 1))
+  done
+  return 1
+}
+
+# ── #4704: a KIND=prfix worker pushes fix commits and NEVER merges ──────────
+# Refused at argv level (like the admin-merge gate) so a repair worker cannot
+# bypass pending required checks through a plain `gh pr merge`.
+PRFIX_KIND="$(printf '%s' "${KIND:-}" | tr '[:upper:]' '[:lower:]')"
+if [ "$PRFIX_KIND" != "prfix" ] && prfix_ancestor; then PRFIX_KIND="prfix"; fi
+if [ "$PRFIX_KIND" = "prfix" ]; then
+  PRFIX_MERGE=0
+  if [ "$CMD" = "pr" ] && [ "$SUB" = "merge" ]; then
+    PRFIX_MERGE=1
+  elif [ "$CMD" = "api" ]; then
+    api_graphql=0
+    api_method=""
+    api_has_fields=0
+    api_prev_method=0
+    for tok in "$@"; do
+      if [ "$api_prev_method" -eq 1 ]; then
+        api_method="$(printf '%s' "$tok" | tr '[:upper:]' '[:lower:]')"
+        api_prev_method=0
+        continue
+      fi
+      tok_lc="$(printf '%s' "$tok" | tr '[:upper:]' '[:lower:]')"
+      case "$tok_lc" in
+        graphql) api_graphql=1 ;;
+        -x|--method) api_prev_method=1 ;;
+        --method=*) api_method="${tok_lc#--method=}" ;;
+        -x?*) api_method="${tok_lc#-x}" ;;
+        -f|-F|--field|--raw-field|--input) api_has_fields=1 ;;
+        -f*|-F*|--field=*|--raw-field=*|--input=*) api_has_fields=1 ;;
+      esac
+    done
+    if [ -z "$api_method" ]; then
+      if [ "$api_has_fields" -eq 1 ]; then api_method="post"; else api_method="get"; fi
+    fi
+    api_readonly=0
+    case "$api_method" in get|head) api_readonly=1 ;; esac
+    for tok in "$@"; do
+      tok_lc="$(printf '%s' "$tok" | tr '[:upper:]' '[:lower:]')"
+      case "$tok_lc" in *mergepullrequest*) PRFIX_MERGE=1 ;; esac
+      api_path="${tok%%\?*}"; api_path="${api_path%%#*}"
+      api_path="$(printf '%s' "$api_path" | tr '[:upper:]' '[:lower:]')"
+      if [ "$api_readonly" -eq 0 ]; then
+        case "$api_path" in */merge|*/merge/*) PRFIX_MERGE=1 ;; esac
+      fi
+      if [ "$api_graphql" -eq 1 ]; then
+        case "$tok" in *@*|--input|--input=*) PRFIX_MERGE=1 ;; esac
+      fi
+    done
+  fi
+  if [ "$PRFIX_MERGE" -eq 1 ]; then
+    printf 'gh-shim: ✗ REFUSED — KIND=prfix worker may not merge (admin or not).\n' >&2
+    printf 'gh-shim:   A prfix worker pushes fix commits only; leave the PR open for independent review.\n' >&2
+    exit 1
+  fi
+fi
+
 # Everything that is not an admin merge is not this shim's business.
 if [ "$IS_ADMIN" -eq 0 ]; then
   run_paced "$@"

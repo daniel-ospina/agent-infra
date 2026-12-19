@@ -207,6 +207,38 @@
 
 set -uo pipefail
 
+# #4704 — this suite cannot run under a KIND=prfix worker. The KIND=prfix ancestor guard
+# reads /proc/<pid>/environ, the EXEC-TIME environment block (proc_pid_environ(5)), so a
+# shell `unset KIND` cannot scrub it: every rail vector here would be refused by the guard
+# under test. Refuse up front (EX_CONFIG) instead of failing wholesale.
+_prfix_ancestor() {
+  local pid="${PPID:-0}" depth=0 ppid entry statline _pps
+  while [ -n "$pid" ] && [ "$pid" -gt 1 ] 2>/dev/null && [ "$depth" -lt 64 ]; do
+    if [ -r "/proc/$pid/environ" ]; then # portability-ok: /proc only when readable on Linux; else branch is the portable ps path
+      while IFS= read -r -d '' entry; do
+        case "$entry" in [Kk][Ii][Nn][Dd]=[Pp][Rr][Ff][Ii][Xx]) return 0 ;; esac
+      done < "/proc/$pid/environ" # portability-ok: guarded by the /proc readability test above
+      statline=""
+      IFS= read -r statline < "/proc/$pid/stat" 2>/dev/null || true # portability-ok: guarded by the /proc readability test above
+      statline="${statline##*) }"
+      statline="${statline#* }"
+      ppid="${statline%% *}"
+    else
+      _pps="$(ps eww -p "$pid" 2>/dev/null || true)"
+      case " $_pps " in *[[:space:]][Kk][Ii][Nn][Dd]=[Pp][Rr][Ff][Ii][Xx][[:space:]]*) return 0 ;; esac
+      ppid="$(ps -o ppid= -p "$pid" 2>/dev/null | tr -d '[:space:]' || true)"
+    fi
+    case "$ppid" in ''|*[!0-9]*) return 1 ;; esac
+    [ "$ppid" = "$pid" ] && return 1
+    pid="$ppid"; depth=$((depth + 1))
+  done
+  return 1
+}
+if _prfix_ancestor; then
+  printf '\n❌ %s REFUSES TO RUN UNDER A KIND=prfix WORKER\n\n   The #4704 ancestor guard reads /proc/<pid>/environ (the EXEC-TIME environment block),\n   so `unset KIND` cannot scrub it — every rail vector here would be refused by the\n   guard under test. Run this suite from a non-prfix shell (a lane/fixer worker or CI),\n   not from inside a KIND=prfix repair worker.\n' "tests/admin-merge/run.sh" >&2
+  exit 78   # EX_CONFIG — a refusal, not a test failure
+fi
+
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 CFS="$ROOT/scripts/ci-failure-set.sh"
 ADM="${ADMIN_MERGE_SUITE_ADM:-$ROOT/scripts/admin-merge.sh}"
@@ -248,6 +280,15 @@ fail() { checks=$((checks + 1)); echo "   ❌ $1"; failures=$((failures + 1)); }
 # once, and a scenario that needs an ambient value sets it for its own invocation
 # (the run_* helpers pass it through when it is present).
 unset GH_REPO
+
+# ── #4704: KIND=prfix refuses the rail before any API call or merge ─────────
+_prfix_rc=0
+_prfix_out="$(KIND=prfix bash "$ADM" 1 2>&1)" || _prfix_rc=$?
+if [ "$_prfix_rc" -eq 1 ] && case "$_prfix_out" in *"#4704 REFUSED"*) true;; *) false;; esac; then
+  pass "#4704 KIND=prfix is refused by admin-merge.sh (rc=1, refusal names #4704)"
+else
+  fail "#4704 KIND=prfix should be refused by admin-merge.sh (rc=$_prfix_rc out=$_prfix_out)"
+fi
 
 # ── fake gh ───────────────────────────────────────────────
 # Driven entirely by files under $SCEN (the scenario dir). Records every

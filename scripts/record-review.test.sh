@@ -26,6 +26,39 @@
 
 set -euo pipefail
 
+# #4704 — this suite cannot run under a KIND=prfix worker. The KIND=prfix ancestor guard
+# reads /proc/<pid>/environ, the EXEC-TIME environment block (proc_pid_environ(5)), so a
+# shell `unset KIND` cannot scrub it. Every clean-family vector here would be refused by
+# the guard under test (`KIND=prfix REFUSED`), failing the whole suite for a reason that
+# has nothing to do with the code. Refuse up front (EX_CONFIG).
+_prfix_ancestor() {
+  local pid="${PPID:-0}" depth=0 ppid entry statline _pps
+  while [ -n "$pid" ] && [ "$pid" -gt 1 ] 2>/dev/null && [ "$depth" -lt 64 ]; do
+    if [ -r "/proc/$pid/environ" ]; then # portability-ok: /proc only when readable on Linux; else branch is the portable ps path
+      while IFS= read -r -d '' entry; do
+        case "$entry" in [Kk][Ii][Nn][Dd]=[Pp][Rr][Ff][Ii][Xx]) return 0 ;; esac
+      done < "/proc/$pid/environ" # portability-ok: guarded by the /proc readability test above
+      statline=""
+      IFS= read -r statline < "/proc/$pid/stat" 2>/dev/null || true # portability-ok: guarded by the /proc readability test above
+      statline="${statline##*) }"
+      statline="${statline#* }"
+      ppid="${statline%% *}"
+    else
+      _pps="$(ps eww -p "$pid" 2>/dev/null || true)"
+      case " $_pps " in *[[:space:]][Kk][Ii][Nn][Dd]=[Pp][Rr][Ff][Ii][Xx][[:space:]]*) return 0 ;; esac
+      ppid="$(ps -o ppid= -p "$pid" 2>/dev/null | tr -d '[:space:]' || true)"
+    fi
+    case "$ppid" in ''|*[!0-9]*) return 1 ;; esac
+    [ "$ppid" = "$pid" ] && return 1
+    pid="$ppid"; depth=$((depth + 1))
+  done
+  return 1
+}
+if _prfix_ancestor; then
+  printf '\n❌ %s REFUSES TO RUN UNDER A KIND=prfix WORKER\n\n   The #4704 ancestor guard reads /proc/<pid>/environ (the EXEC-TIME environment block),\n   so `unset KIND` cannot scrub it — every clean-family/merge vector here would be\n   refused by the guard under test. Run this suite from a non-prfix shell (a lane/fixer\n   worker or CI), not from inside a KIND=prfix repair worker.\n' "${0##*/}" >&2
+  exit 78   # EX_CONFIG — a refusal, not a test failure
+fi
+
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 RECORD="$SCRIPT_DIR/record-review.sh"
 
@@ -100,7 +133,10 @@ trap cleanup EXIT
 # §11.13i) exist precisely to assert the REPO-LESS behaviour — with it exported the
 # suite reported 5 failures on an unmodified tree, and with it unset the same tree
 # passed, which is a false red in one direction and a false green in the other.
-unset GH_REPO
+# ⛔ `unset KIND` drops the env for the SUBJECT, but it cannot scrub an ancestor's
+# /proc/<pid>/environ (exec-time), so an ambient KIND=prfix worker is refused by the
+# preflight guard at the top of this file rather than isolated here.
+unset GH_REPO KIND
 SHA="$(printf 'a%.0s' $(seq 1 40))" # 40×a — matches the stub's head answer
 
 # Stubbed gh: answers the stale-sha head query + PR-body read/PATCH + the
@@ -184,7 +220,7 @@ if [ "$1" = "api" ]; then
     # (singular, with an id) and are a different surface.
     #   STUB_COMMENTS         → the list read's `.[].body` answer (already-posed
     #                           markers, for the idempotency pin).
-    #   STUB_COMMENTS_FAIL=1  → a transient READ failure: the comment post must
+    #   STUB_COMMENTS_FAIL_POSTREAD=1  → a transient READ failure: the comment post must
     #                           then be SKIPPED, not duplicated.
     #   STUB_COMMENT_POST_FAIL=1 → the POST is refused (the 403 / spent-token arm).
     #                           ⛔ MODELLED IN THIS ARM TOO (#3168 merge resolution):
@@ -210,6 +246,7 @@ if [ "$1" = "api" ]; then
     if grep -qE -- "/issues/[0-9]+/comments" <<<"$*"; then
         if grep -qF -- "--jq" <<<"$*"; then
             [ "${STUB_COMMENTS_FAIL:-0}" = "1" ] && exit 1
+            if [ "${STUB_COMMENTS_FAIL_POSTREAD:-0}" = "1" ] && ! grep -qF -- "Accept: application/vnd.github+json" <<<"$*"; then exit 1; fi
             # ⛔ THE FAILURE ARM IS THE LOAD-BEARING ONE: `gh api` writes a NON-EMPTY
             # JSON error body to STDOUT *and* exits non-zero, so a producer that
             # captured stdout without testing the exit status would read
@@ -798,19 +835,9 @@ L="$F_HOME/.pi/agent/reviews/424244.json"
 # default ref IS passed, and there is no repo to read it from.
 assert_contains "$RECORD_ERR" "without a repo" "repo-less refusal names the remedy (pass owner/repo)"
 run_record_verdict clean-micro "" 424244
-[ -f "$L" ] && ok "repo-less record at legacy key (clean-micro path)" || bad "repo-less record at legacy key ($L)"
-if grep -q '"repo"' "$L"; then bad "repo-less record has no repo field"; else ok "repo-less record has no repo field"; fi
-# ⛔ AND IT MUST PARSE, WITH ITS SLOTS ALIGNED. The record printf has TWO branches
-# (repo / no-repo) whose slot counts differ, and the no-repo branch is reachable in
-# production — a lane with no repo context mints here. "a file exists and it has no
-# repo key" is satisfied by a record whose fields have SHIFTED one slot: MEASURED, in
-# review of this merge, by dropping `"$DELTA_FIELDS"` from the no-repo argument list —
-# BOTH suites stayed green while the minted record did not parse, which is the #3400
-# "an unparseable record is NO RECORD" shape arriving on a successful exit. Asserting
-# the parse is what makes the slot count actually covered rather than counted by eye.
-python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); assert d["verdict"]=="clean-micro", d.get("verdict"); assert d["pr"]==424244, d.get("pr"); assert "head_sha" in d' "$L" 2>/dev/null \
-    && ok "repo-less record PARSES with verdict/pr slots aligned (no-repo printf branch covered)" \
-    || bad "repo-less record is MALFORMED or misaligned: $(cat "$L" 2>/dev/null)"
+[ "$RECORD_RC" = "3" ] && ok "repo-less clean-micro refused (rc 3 — auto-rail veto unverifiable)" || bad "repo-less clean-micro (rc=$RECORD_RC, want 3)"
+[ ! -f "$L" ] && ok "repo-less clean-micro writes no legacy record" || bad "repo-less clean-micro wrote $L"
+assert_contains "$RECORD_ERR" "repo/gh unavailable" "repo-less clean-micro refusal names the unverifiable veto"
 
 echo "── 5. Unparseable legacy (formatted JSON) is never deleted ─────"
 UNPARSEABLE="$F_HOME/.pi/agent/reviews/424245.json"
@@ -983,7 +1010,7 @@ unset Q14STRIP Q14TERM
 # A FAILED LIST READ IS NOT "NO COMMENTS": posting on it would duplicate the
 # evidence on every transient API error, so the post must be skipped instead.
 Q1224E="$T/p1224-comment-3.json"; : > "$Q1224E"
-STUB_COMMENTS_FAIL=1 STUB_COMMENT_CAPTURE="$Q1224E" run_record "daniel-ospina/agent-infra" 424246
+STUB_COMMENTS_FAIL_POSTREAD=1 STUB_COMMENT_CAPTURE="$Q1224E" run_record "daniel-ospina/agent-infra" 424246
 if [ -s "$Q1224E" ]; then
     bad "#1224 an unreadable comment list was treated as 'no comment' and the evidence was re-posted — a transient 5xx duplicates evidence"
 else
@@ -1004,7 +1031,7 @@ else
     bad "#1224 a body-read failure did not use the comment channel (rc=$RECORD_RC, comment_posted=$([ -s "$Q1224H" ] && echo yes || echo no)) — either a review that IS evidenced reports failure, or it reports success with nothing delivered"
 fi
 Q1224I="$T/p1224-comment-7.json"; : > "$Q1224I"
-STUB_BODY_FAIL=1 STUB_COMMENTS_FAIL=1 STUB_COMMENT_CAPTURE="$Q1224I" run_record_rc "daniel-ospina/agent-infra" 424249 "$SHA"
+STUB_BODY_FAIL=1 STUB_COMMENTS_FAIL_POSTREAD=1 STUB_COMMENT_CAPTURE="$Q1224I" run_record_rc "daniel-ospina/agent-infra" 424249 "$SHA"
 Q1224I_PENDING="$F_HOME/.pi/agent/reviews/pending/daniel-ospina__agent-infra-424249.marker"
 if [ "$RECORD_RC" = "5" ] && [ ! -s "$Q1224I" ] && [ -f "$Q1224I_PENDING" ]; then
     ok "#1224 with NEITHER channel available the run exits 5 (body-marker-unposted) and KEEPS the pending marker — a failed delivery is a named state, never a warning on a zero exit"
@@ -1282,10 +1309,10 @@ assert_contains "$OUT" "#42" "parser: parity scan resolves a MID-SENTENCE '_clos
 OUT="$(refs_for_any "daniel-ospina/agent-infra" "This is a foo_closes #42 reference.")"
 [ -z "$OUT" ] && ok "parser: parity scan ignores 'foo_closes #42' (intra-word underscore)" || bad "parser: parity scan must ignore 'foo_closes #42' (got: $OUT)"
 
-# 8.12 repo-less clean-micro → arm (c) fail-open (no repo to tier-bind).
+# 8.12 repo-less clean-micro → refused fail-closed (auto-rail veto unverifiable).
 run_record_verdict clean-micro "" 424316
-[ "$RECORD_RC" = "0" ] && ok "repo-less clean-micro fails open (rc 0)" || bad "repo-less clean-micro (rc=$RECORD_RC)"
-assert_contains "$RECORD_ERR" "UNVERIFIED" "repo-less clean-micro warns the tier is unverified"
+[ "$RECORD_RC" = "3" ] && ok "repo-less clean-micro fails closed (rc 3)" || bad "repo-less clean-micro (rc=$RECORD_RC, want 3)"
+assert_contains "$RECORD_ERR" "repo/gh unavailable" "repo-less clean-micro refusal names the unverifiable veto"
 
 # 8.13 cross-script byte-identity pin (#1012 r2, extended #1336) — the REFCTX
 # positional prefix, the CLOSING_KW keyword class AND the CLOSING_KW_BOUNDARY
@@ -7809,6 +7836,7 @@ run_record_633() { # <pr> <sha> <check-runs-json> [extra record args…]
         # (a NON-EMPTY error body on STDOUT plus a non-zero exit), and capture the
         # posted comment body for the idempotency vector.
         export STUB_COMMENT_BODIES="${STUB_COMMENT_BODIES:-}"
+        export STUB_COMMENTS_FAIL_POSTREAD="${STUB_COMMENTS_FAIL_POSTREAD:-}"
         # #3168 re-review P3: the ENVELOPE fixture the stub applies the caller's own
         # `--jq` to. Without it the admission constant could only be pinned as SOURCE
         # TEXT (measured: the drop-the-filter mutant stayed GREEN).
@@ -7905,13 +7933,13 @@ fi
 #     → :2482 :4186 :6501 :6613, plus a comment mention at :2356) and the
 #     same four PREDICATE sites are at head
 #     (`grep -n 'grep -qxF' scripts/record-review.sh` prints all four PREDICATE lines at head —
-#     CITE-CHECK: :5018 :6887 :9428 :9602, plus a comment mention at :4887; `14.1c-CITE` below
+#     CITE-CHECK: :5082 :6970 :9547 :9721, plus a comment mention at :4913; `14.1c-CITE` below
 #     re-derives these numbers, so they cannot rot silently): in #3168's diff the only
 #     hunk at `post_marker()` (:4972) ADDS A COMMENT — this PR does not touch
 #     `post_marker()` at all — and the
-#     predicate line beside it (CITE-CHECK: :5018) is CONTEXT, not a change.
+#     predicate line beside it (CITE-CHECK: :5082) is CONTEXT, not a change.
 #     WHAT THE VECTOR BELOW ACTUALLY PINS: the BODY-APPEND site
-#     (`if ! grep -qxF -- "$MARKER" <<<"$BODY"`; on main at bd1b205d :6501 — at head CITE-CHECK: :9428). It is a
+#     (`if ! grep -qxF -- "$MARKER" <<<"$BODY"`; on main at bd1b205d :6501 — at head CITE-CHECK: :9547). It is a
 #     MAIN-REGRESSION pin — reverting this PR leaves 14.1c GREEN, and 14.10f is a
 #     main-regression pin for the same reason. Keeping them is right (main's
 #     anchoring should not silently regress); calling them evidence about this diff
@@ -7937,7 +7965,7 @@ fi
 #     `:6625` / `:6770` at `dc7e3ae99`, `:6634` / `:6779` at `921109de2` and `:6639` / `:6796` at
 #     `17551325e` as comment blocks were added above them, while the CITES beside them still read
 #     `:6625` / `:6770` at all three — that divergence IS the rot this paragraph describes — and at
-#     this head the predicates are `:9428` / `:9602` — CITE-CHECK: :9428 :9602 — re-derived by the
+#     this head the predicates are `:9547` / `:9721` — CITE-CHECK: :9547 :9721 — re-derived by the
 #     guard below, like every other head cite of a predicate). One
 #     lane's response was to delete the numbers — which removes the rot but also removes the
 #     reader's target. Both intents are kept here: the number stays, and it is CHECKED.
@@ -8128,7 +8156,7 @@ assert_not_contains "$RECORD_OUT633" "re-triggers the gate" \
 # (c) READ-FAILURE: `gh api` writes a NON-EMPTY error body to STDOUT and exits
 #     non-zero. The durable post must be SKIPPED (never read as "no comment" ⇒
 #     post), the warning must name it, and the record must still succeed.
-STUB_COMMENTS_FAIL=1 STUB_COMMENT_CAPTURE="$T/ccap_c" run_record_633 "$DC_PR" "$SHA" "$DC_CRUNS"
+STUB_COMMENTS_FAIL_POSTREAD=1 STUB_COMMENT_CAPTURE="$T/ccap_c" run_record_633 "$DC_PR" "$SHA" "$DC_CRUNS"
 assert_eq "$(dc_posts "$DC_PR")" "0" "14.1d a FAILED comment read does not post (an error body is not 'no comment exists')"
 assert_contains "$RECORD_ERR" "could not READ the PR comments" "14.1d …and the failure is reported loudly, not swallowed"
 # ⛔ AND IT PROMISES NO RETRY IT CANNOT HONOUR (#3168 review cycle 4). "The verb that
@@ -8200,7 +8228,7 @@ STUB_BODY_FAIL=1 STUB_BODY_FAIL_TEXT='gh: Not Found (HTTP 404)' STUB_COMMENT_CAP
     run_record_633 "$DC_PR" "$SHA" "$DC_CRUNS"
 assert_eq "$(dc_posts "$DC_PR")" "1" "14.1d a failed body read still ATTEMPTS the durable comment — the channel exists for exactly this failure"
 assert_eq "$RECORD_RC" "0" "14.1d …and a comment that LANDED makes the run a success (a posted comment IS admitted evidence)"
-STUB_BODY_FAIL=1 STUB_BODY_FAIL_TEXT='gh: Not Found (HTTP 404)' STUB_COMMENTS_FAIL=1 \
+STUB_BODY_FAIL=1 STUB_BODY_FAIL_TEXT='gh: Not Found (HTTP 404)' STUB_COMMENTS_FAIL_POSTREAD=1 \
     STUB_COMMENT_CAPTURE="$T/ccap_e2" run_record_633 "$DC_PR" "$SHA" "$DC_CRUNS"
 assert_eq "$RECORD_RC" "5" "14.1d …but a comment that did NOT land is still a NAMED failure (rc 5) — neither channel carries the marker [err: $(printf '%s' "$RECORD_ERR" | tr '\n' ' ')]"
 assert_not_contains "$RECORD_ERR" "nothing carries the marker yet" "14.1d …and does not claim an ABSENCE it cannot know (a previous run's comment may carry it)"
@@ -8319,7 +8347,7 @@ assert_contains "$RECORD_ERR" "TRY --flush-pending" \
 assert_contains "$RECORD_ERR" "findings/note, the diff and a signature" \
     "14.1d(i) …and the identity test it hands the operator on THIS arm enumerates the same inputs as its exit-5 sibling, findings=/note= included — round 10 added the clause to BOTH sites and only the exit-5 one was pinned (#3712 review at 1dece6108, FINDING 1)"
 PERSIST_PR2=424363
-STUB_BODY_FAIL=1 STUB_BODY_FAIL_TEXT='gh: Not Found (HTTP 404)' STUB_COMMENTS_FAIL=1 \
+STUB_BODY_FAIL=1 STUB_BODY_FAIL_TEXT='gh: Not Found (HTTP 404)' STUB_COMMENTS_FAIL_POSTREAD=1 \
     run_record_633 "$PERSIST_PR2" "$SHA" "$DC_CRUNS"
 assert_eq "$RECORD_RC" "5" \
     "14.1d(i) …and with the comment failing too the arm is still a NAMED failure (rc 5) [err: $(printf '%s' "$RECORD_ERR" | tr '\n' ' ')]"
@@ -8418,7 +8446,7 @@ assert_not_contains "$RECORD_ERR" "or post the body copy with --flush-pending, t
 # path still un-makeable (a FILE where the directory belongs). RED pre-fix: the negative
 # (the false universal) AND the positive (that silence is dispositive).
 PATCH_CMT_FAIL_PR=424367
-STUB_PATCH_FAIL=1 STUB_BODY="PR body — no review evidence yet" STUB_COMMENTS_FAIL=1 \
+STUB_PATCH_FAIL=1 STUB_BODY="PR body — no review evidence yet" STUB_COMMENTS_FAIL_POSTREAD=1 \
     run_record_633 "$PATCH_CMT_FAIL_PR" "$SHA" "$DC_CRUNS"
 assert_eq "$RECORD_RC" "5" \
     "14.1d(j3) a refused PATCH with a refused durable comment is still a NAMED failure (rc 5) [err: $(printf '%s' "$RECORD_ERR" | tr '\n' ' ')]"
@@ -8798,22 +8826,22 @@ assert_eq "$EMPTY_RC" "5" "14.10d an EMPTY pending marker fails closed (rc 5) [o
 if [ -f "$PEND14" ]; then ok "14.10d …and the (corrupt) pending file is KEPT, not silently deleted"; else bad "14.10d the empty pending file was deleted — the marker is now unrecoverable"; fi
 if grep -qF -- "-X PATCH" "$LOG"; then bad "14.10d an empty marker was PATCHed (log: $(cat "$LOG"))"; else ok "14.10d …and nothing was posted"; fi
 rm -f "$PEND14"
-# 14.10e the gh-MISSING arm must not persist an empty marker (cycle-2 P1: MARKER is
-#       built inside the gh-available block, so the old write persisted a 1-byte
-#       file that a later flush "delivered" and deleted).
+# 14.10e the gh-MISSING arm refuses clean-micro fail-closed before any write
+#       (the #4704 auto-rail veto cannot be verified without gh). The old empty-marker
+#       persistence is thereby unreachable: nothing is written and no marker is posted.
 if declare -F run_record_no_gh >/dev/null 2>&1; then
     run_record_no_gh clean-micro "daniel-ospina/agent-infra" 424332 || true
-    assert_eq "$RECORD_RC" "5" "14.10e with gh missing the record is written but the exit is a NAMED failure (rc 5) [err: $(printf '%s' "$RECORD_ERR" | tr '\n' ' ')]"
-    assert_contains "$RECORD_ERR" "gh CLI is missing" "14.10e …and the message names the cause"
-    # ⛔ AND IT MUST NOT CALL IT SIGNED (#3168 re-review, cycle 2): no gate key means
-    #   nothing was signed, and MARKER is built inside the gh-available block, so on
-    #   THIS arm no marker exists at all — "the signed marker" was false twice over.
-    #   Pinned on the vector that already drives the arm, so the third instance of
-    #   the class cannot come back unnoticed.
+    assert_eq "$RECORD_RC" "3" "14.10e with gh missing clean-micro is refused (rc 3) [err: $(printf '%s' "$RECORD_ERR" | tr '\n' ' ')]"
+    assert_contains "$RECORD_ERR" "repo/gh unavailable" "14.10e …and the message names the unverifiable veto"
     assert_not_contains "$RECORD_ERR" "the signed marker" \
         "14.10e …and does not call a marker it never built 'the signed marker'"
-    assert_contains "$RECORD_ERR" "so no marker for daniel-ospina/agent-infra#424332 was posted" \
-        "14.10e …saying instead that no marker was posted (the honest state on this arm)"
+    assert_contains "$RECORD_ERR" "no record written, no marker posted" \
+        "14.10e …saying instead that nothing was written or posted"
+    if [ -f "$F_HOME/.pi/agent/reviews/daniel-ospina-agent-infra-424332.json" ]; then
+        bad "14.10e the gh-missing arm wrote a clean-micro record despite the unverifiable veto"
+    else
+        ok "14.10e …and no record was written"
+    fi
     if [ -e "$F_HOME/.pi/agent/reviews/pending/daniel-ospina__agent-infra-424332.marker" ]; then
         bad "14.10e the gh-missing arm persisted a pending marker (it cannot have built one — MARKER is set inside the gh block)"
     else
@@ -8846,7 +8874,7 @@ assert_eq "$REC_BEFORE_14B" "$(cat "$F_HOME/.pi/agent/reviews/daniel-ospina-agen
 #       next reader does not mistake it for evidence about this diff. The predicate must
 #       match the gate's line-anchored `^…$` admission, exactly like the three other
 #       sites already anchored on main (bd1b205d :4186 :6501 :6613) — the same four that the grep
-#       above prints at head, CITE-CHECK: :6887 :9428 :9602 (`14.1c-CITE` re-derives the triple).
+#       above prints at head, CITE-CHECK: :6970 :9547 :9721 (`14.1c-CITE` re-derives the triple).
 #       ⛔ ASSERTS THE TRANSPORT (a PATCH was issued), not the exit code: the destructive
 #       mutant also exited 0.
 if [ -n "${QB_LINE:-}" ]; then
@@ -15773,6 +15801,171 @@ ci_record_rawz 425521 "$CI_C2" "$CI_C3" 1
 [ ! -f "$(Q2 425521)" ] && ok "22.18 no record written from a diff framing this parser could not read" || bad "22.18 a record was written over an unparsed diff framing"
 rm -f "$(Q2 425520)" "$(Q2 425521)"
 
+
+# ══════════════════════════════════════════════════════════════════════════════════════════════════
+# #4704 — KIND=prfix self-attestation refusal + head-bound auto-rail review-found-issues veto
+# ══════════════════════════════════════════════════════════════════════════════════════════════════
+
+# Guard A: KIND=prfix may never mint a clean-family record (fresh or delta).
+for _pv in clean clean-micro clean-low; do
+    _ppr=470400
+    [ "$_pv" = "clean-micro" ] && _ppr=470401
+    [ "$_pv" = "clean-low" ] && _ppr=470402
+    rm -f "$(Q2 "$_ppr")"
+    KIND=prfix run_record_verdict "$_pv" "daniel-ospina/agent-infra" "$_ppr"
+    assert_eq "$RECORD_RC" "3" "#4704 KIND=prfix refuses a '$_pv' record (exit 3)"
+    assert_contains "$RECORD_ERR" "KIND=prfix REFUSED" "#4704 …and names the prfix refusal"
+    assert_contains "$RECORD_ERR" "only pushes fix commits" "#4704 …explaining prfix never self-attests"
+    [ ! -f "$(Q2 "$_ppr")" ] && ok "#4704 no local record written for prfix $_pv" || bad "#4704 a prfix $_pv record was written"
+    if grep -qE -- "(-X PATCH .*pulls/|-X POST .*issues/.*/comments)" "$LOG" 2>/dev/null; then
+        bad "#4704 a prfix $_pv run posted a body marker or evidence comment"
+    else
+        ok "#4704 no body/comment marker posted for prfix $_pv"
+    fi
+done
+
+# Guard A allows not-clean (a prfix worker may record found issues).
+NCPR=470403
+rm -f "$(Q2 "$NCPR")"; : > "$LOG"
+(
+    export HOME="$F_HOME" PATH="$T/bin:$PATH" GH_STUB_LOG="$LOG" KIND=prfix
+    export STUB_EVIDENCE_PR="$NCPR" STUB_EVIDENCE_REPO="daniel-ospina/agent-infra"
+    rc=0
+    bash "$RECORD" "$NCPR" "$SHA" not-clean daniel-ospina/agent-infra --findings 1 --evidence comment:7391001 2>"$T/err-4704-nc" || rc=$?
+    printf '%s' "$rc" > "$T/rc-4704-nc"
+)
+NC_RC="$(cat "$T/rc-4704-nc" 2>/dev/null || echo 99)"
+NC_ERR="$(cat "$T/err-4704-nc" 2>/dev/null || true)"
+assert_eq "$NC_RC" "0" "#4704 KIND=prfix ALLOWS a not-clean verdict (exit 0)"
+assert_contains "$(cat "$(Q2 "$NCPR")" 2>/dev/null || true)" '"verdict":"not-clean"' "#4704 …and writes the not-clean record"
+assert_not_contains "$NC_ERR" "KIND=prfix REFUSED" "#4704 …no prfix refusal on the not-clean path"
+
+# Guard A also blocks the minting/delivery modes for prfix (--delta, --recover-body, --flush-pending).
+for _pair in "470411:--delta" "470412:--recover-body" "470413:--flush-pending"; do
+    _ppr="${_pair%%:*}"; _pflag="${_pair#*:}"
+    rm -f "$(Q2 "$_ppr")"; : > "$LOG"
+    (
+        export HOME="$F_HOME" PATH="$T/bin:$PATH" GH_STUB_LOG="$LOG" KIND=prfix
+        export STUB_EVIDENCE_PR="$_ppr" STUB_EVIDENCE_REPO="daniel-ospina/agent-infra"
+        rc=0
+        bash "$RECORD" "$_ppr" daniel-ospina/agent-infra "$_pflag" 2>"$T/err-4704-mode" || rc=$?
+        printf '%s' "$rc" > "$T/rc-4704-mode"
+    )
+    assert_eq "$(cat "$T/rc-4704-mode" 2>/dev/null || echo 99)" "3" "#4704 KIND=prfix refuses $_pflag (exit 3)"
+    assert_contains "$(cat "$T/err-4704-mode" 2>/dev/null || true)" "KIND=prfix REFUSED" "#4704 …and names the prfix refusal for $_pflag"
+    [ ! -f "$(Q2 "$_ppr")" ] && ok "#4704 no local record written for prfix $_pflag" || bad "#4704 a prfix $_pflag record was written"
+done
+
+# Ancestor guard: clearing KIND in the child cannot evade an ancestor prfix process.
+ARP=470414
+rm -f "$(Q2 "$ARP")"; : > "$LOG"
+(
+    export HOME="$F_HOME" PATH="$T/bin:$PATH" GH_STUB_LOG="$LOG"
+    export STUB_EVIDENCE_PR="$ARP" STUB_EVIDENCE_REPO="daniel-ospina/agent-infra"
+    rc=0
+    env KIND=prfix bash -c 'bash -c "unset KIND; bash \"$1\" \"$2\" \"$3\" clean daniel-ospina/agent-infra --evidence comment:7391001"; exit $?' _ "$RECORD" "$ARP" "$SHA" 2>"$T/err-4704-anc" || rc=$?
+    printf '%s' "$rc" > "$T/rc-4704-anc"
+) 2>/dev/null
+assert_eq "$(cat "$T/rc-4704-anc" 2>/dev/null || echo 99)" "3" "#4704 ancestor KIND=prfix blocks clean mint even after child unset KIND"
+assert_contains "$(cat "$T/err-4704-anc" 2>/dev/null || true)" "KIND=prfix REFUSED" "#4704 …and names the prfix refusal"
+[ ! -f "$(Q2 "$ARP")" ] && ok "#4704 no record written under ancestor prfix guard" || bad "#4704 a record was written despite ancestor prfix"
+
+# Ancestor climb: immediate parent scrubbed with env -u KIND; grandparent still prfix.
+ARPC=470416
+rm -f "$(Q2 "$ARPC")"; : > "$LOG"
+(
+    export HOME="$F_HOME" PATH="$T/bin:$PATH" GH_STUB_LOG="$LOG"
+    export STUB_EVIDENCE_PR="$ARPC" STUB_EVIDENCE_REPO="daniel-ospina/agent-infra"
+    rc=0
+    env KIND=prfix bash -c 'env -u KIND bash -c "bash \"$1\" \"$2\" \"$3\" clean daniel-ospina/agent-infra --evidence comment:7391001; exit \$?"; exit $?' _ "$RECORD" "$ARPC" "$SHA" 2>"$T/err-4704-anc2" || rc=$?
+    printf '%s' "$rc" > "$T/rc-4704-anc2"
+) 2>/dev/null
+assert_eq "$(cat "$T/rc-4704-anc2" 2>/dev/null || echo 99)" "3" "#4704 ancestor climb blocks clean mint when immediate parent has no KIND (exit 3)"
+assert_contains "$(cat "$T/err-4704-anc2" 2>/dev/null || true)" "KIND=prfix REFUSED" "#4704 …and climb refusal names prfix"
+[ ! -f "$(Q2 "$ARPC")" ] && ok "#4704 no record written under ancestor climb guard" || bad "#4704 a record was written despite ancestor climb"
+
+# Guard B: a trusted-author auto-rail review-found-issues marker for the target head vetoes clean*.
+AR_SHA_MARKER="<!-- auto-rail-review:review-found-issues:$SHA -->"
+ARR=470404
+rm -f "$(Q2 "$ARR")"; : > "$LOG"
+STUB_COMMENTS="OWNER"$'\037'"$AR_SHA_MARKER"$'\036' run_record_verdict clean "daniel-ospina/agent-infra" "$ARR" "$SHA"
+assert_eq "$RECORD_RC" "3" "#4704 trusted auto-rail review-found-issues for \$SHA vetoes a fresh clean record (exit 3)"
+assert_contains "$RECORD_ERR" "auto-rail veto" "#4704 …and names the auto-rail veto"
+assert_contains "$RECORD_ERR" "fix commit (new head)" "#4704 …explaining a fix commit/new head is required"
+[ ! -f "$(Q2 "$ARR")" ] && ok "#4704 no record written under the veto" || bad "#4704 a record was written under the auto-rail veto"
+if grep -qE -- "(-X PATCH .*pulls/|-X POST .*issues/.*/comments)" "$LOG" 2>/dev/null; then
+    bad "#4704 a vetoed run posted a body marker or evidence comment"
+else
+    ok "#4704 a vetoed run posts no body/comment marker"
+fi
+
+# Untrusted author does NOT veto.
+ARR2=470405
+rm -f "$(Q2 "$ARR2")"
+STUB_COMMENTS="NONE"$'\037'"$AR_SHA_MARKER"$'\036' run_record_rc "daniel-ospina/agent-infra" "$ARR2" "$SHA"
+assert_eq "$RECORD_RC" "0" "#4704 an untrusted author's review-found-issues marker does NOT veto"
+[ -f "$(Q2 "$ARR2")" ] && ok "#4704 …and the clean record is written" || bad "#4704 record missing for untrusted-author control"
+
+# Marker for an OLDER sha does NOT veto this head.
+ARR3=470406
+rm -f "$(Q2 "$ARR3")"
+STUB_COMMENTS="OWNER"$'\037'"<!-- auto-rail-review:review-found-issues:$STALE -->"$'\036' run_record_rc "daniel-ospina/agent-infra" "$ARR3" "$SHA"
+assert_eq "$RECORD_RC" "0" "#4704 a review-found-issues marker for an OLDER head does NOT veto the current head"
+[ -f "$(Q2 "$ARR3")" ] && ok "#4704 …and the clean record is written" || bad "#4704 record missing for older-sha control"
+
+# API read failure fails CLOSED.
+ARR4=470407
+rm -f "$(Q2 "$ARR4")"; : > "$LOG"
+STUB_COMMENTS_FAIL=1 run_record_verdict clean "daniel-ospina/agent-infra" "$ARR4" "$SHA"
+assert_eq "$RECORD_RC" "3" "#4704 unreadable comment API FAILS CLOSED (exit 3)"
+assert_contains "$RECORD_ERR" "cannot verify absence of blocking auto-rail review verdict" "#4704 …naming the unverifiable veto state"
+assert_contains "$RECORD_ERR" "API unreadable; retry rather than record" "#4704 …and advising retry rather than record"
+[ ! -f "$(Q2 "$ARR4")" ] && ok "#4704 no record written when the veto read fails" || bad "#4704 a record was written despite unreadable auto-rail check"
+
+# The :record-basis form auto-rail publishes for a not-clean record also vetoes.
+ARR5=470409
+rm -f "$(Q2 "$ARR5")"; : > "$LOG"
+STUB_COMMENTS="OWNER"$'\037'"<!-- auto-rail-review:review-found-issues:$SHA:record -->"$'\036' run_record_verdict clean "daniel-ospina/agent-infra" "$ARR5" "$SHA"
+assert_eq "$RECORD_RC" "3" "#4704 a trusted :record-basis review-found-issues marker for \$SHA vetoes a fresh clean record (exit 3)"
+assert_contains "$RECORD_ERR" "auto-rail veto" "#4704 …and names the :record-basis auto-rail veto"
+[ ! -f "$(Q2 "$ARR5")" ] && ok "#4704 no record written under the :record-basis veto" || bad "#4704 a record was written under the :record-basis auto-rail veto"
+
+# --recover-body also consults the head-bound auto-rail veto.
+ARP2=470415
+rb_clear
+_STUB_BODY_SAVE="${STUB_BODY-__unset__}"
+_STUB_COMMENTS_SAVE="${STUB_COMMENTS-__unset__}"
+RB_AR_MARK="<!-- auto-rail-review:review-found-issues:$RB_HEAD -->"
+STUB_COMMENTS="OWNER"$'\037'"$RB_AR_MARK"$'\036'
+STUB_BODY="body
+
+$(rb_marker "$ARP2" "review recorded: reviews/$ARP2.json verdict=clean @ $RB_HEAD diff=$RB_DIFF ($RB_REPO)")"
+export STUB_COMMENTS STUB_BODY
+run_recover "$ARP2" "$RB_REPO"
+assert_eq "$RB_RC" "3" "#4704 --recover-body is vetoed by a trusted auto-rail marker for its head (exit 3)"
+assert_contains "$(cat "$T/rb-err" 2>/dev/null || true)" "auto-rail veto" "#4704 …and names the recover-body auto-rail veto"
+[ ! -f "$RB_RDIR/daniel-ospina-agent-infra-$ARP2.json" ] && ok "#4704 no recovered record written under the veto" || bad "#4704 a recovered record was written under the vetoo"
+[ "$_STUB_BODY_SAVE" = "__unset__" ] && unset STUB_BODY || STUB_BODY="$_STUB_BODY_SAVE"
+[ "$_STUB_COMMENTS_SAVE" = "__unset__" ] && unset STUB_COMMENTS || STUB_COMMENTS="$_STUB_COMMENTS_SAVE"
+unset _STUB_BODY_SAVE _STUB_COMMENTS_SAVE RB_AR_MARK
+
+# A trusted comment that QUOTES the marker inline (not on its own line) does NOT veto.
+ARR6=470410
+rm -f "$(Q2 "$ARR6")"
+STUB_COMMENTS="OWNER"$'\037'"Reviewer note: <!-- auto-rail-review:review-found-issues:$SHA --> is the marker."$'\036' run_record_rc "daniel-ospina/agent-infra" "$ARR6" "$SHA"
+assert_eq "$RECORD_RC" "0" "#4704 a trusted comment QUOTING the marker inline does NOT veto"
+[ -f "$(Q2 "$ARR6")" ] && ok "#4704 …and the clean record is written" || bad "#4704 record missing for quoted-marker control"
+
+# Carry onto target current head is vetoed too.
+ARRC=470408
+rm -f "$(Q2 "$ARRC")"; : > "$LOG"
+PRIOR_AR="review recorded: reviews/$ARRC.json verdict=clean @ $STALE diff=$DH (daniel-ospina/agent-infra) sig=$(printf '%s' "review recorded: reviews/$ARRC.json verdict=clean @ $STALE diff=$DH (daniel-ospina/agent-infra)" | openssl dgst -sha256 -hmac "$TEST_GATE_KEY" | awk '{print $NF}')"
+STUB_COMMENTS="OWNER"$'\037'"$AR_SHA_MARKER"$'\036' run_record_diff "$ARRC" "$STALE" "body
+
+$PRIOR_AR" "$D_F"
+assert_eq "$RECORD_RC" "3" "#4704 a carry onto \$SHA is vetoed by a trusted review-found-issues marker for \$SHA (exit 3)"
+assert_contains "$RECORD_ERR" "auto-rail veto" "#4704 …and names the carry-target auto-rail veto"
+[ ! -f "$(Q2 "$ARRC")" ] && ok "#4704 no carried record written under the veto" || bad "#4704 a carried record was written under the auto-rail veto"
 
 cd "$ORIG_PWD" 2>/dev/null || cd "$T" || true
 echo ""

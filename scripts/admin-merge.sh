@@ -994,6 +994,32 @@
 
 set -uo pipefail
 
+# #4704 — a descendant shell can override/unset KIND, but an ancestor prfix
+# worker process keeps KIND=prfix in its own environment (/proc or ps).
+prfix_ancestor() {
+  local pid="${PPID:-0}" depth=0 ppid entry statline _pps
+  while [ -n "$pid" ] && [ "$pid" -gt 1 ] 2>/dev/null && [ "$depth" -lt 64 ]; do
+    if [ -r "/proc/$pid/environ" ]; then # portability-ok: /proc only when readable on Linux; else branch is the portable ps path
+      while IFS= read -r -d '' entry; do
+        case "$entry" in [Kk][Ii][Nn][Dd]=[Pp][Rr][Ff][Ii][Xx]) return 0 ;; esac
+      done < "/proc/$pid/environ" # portability-ok: guarded by the /proc readability test above
+      statline=""
+      IFS= read -r statline < "/proc/$pid/stat" 2>/dev/null || true # portability-ok: guarded by the /proc readability test above
+      statline="${statline##*) }"
+      statline="${statline#* }"
+      ppid="${statline%% *}"
+    else
+      _pps="$(ps eww -p "$pid" 2>/dev/null || true)"
+      case " $_pps " in *[[:space:]][Kk][Ii][Nn][Dd]=[Pp][Rr][Ff][Ii][Xx][[:space:]]*) return 0 ;; esac
+      ppid="$(ps -o ppid= -p "$pid" 2>/dev/null | tr -d '[:space:]' || true)"
+    fi
+    case "$ppid" in ''|*[!0-9]*) return 1;; esac
+    [ "$ppid" = "$pid" ] && return 1
+    pid="$ppid"; depth=$((depth + 1))
+  done
+  return 1
+}
+
 # ⛔ THE RESERVE IS SPENT BY LANDINGS ONLY — AND "THE RESERVE" IS NOT THIS SCRIPT (#2342 review, P1).
 # `gh-limit.py` keeps a reserve below `GH_LIMIT_CORE_FLOOR` (default 800) and refuses a core-only read
 # that could not be served from GraphQL. This file used to carry a file-scope
@@ -10135,6 +10161,10 @@ validate_rail_bounds() {
 }
 
 main() {
+  if [ "$(printf '%s' "${KIND:-}" | tr '[:upper:]' '[:lower:]')" = "prfix" ] || prfix_ancestor; then
+    echo "⛔ #4704 REFUSED — a KIND=prfix worker pushes fix commits only and must not run admin-merge.sh." >&2
+    exit 1
+  fi
   local PR="" MAIN_RUNS="${MAIN_RUNS:-10}" REPO="" DRY_RUN=0 NO_RERUN=0
   local WORKFLOW="${CI_FAILURE_SET_WORKFLOW:-python-ci.yml}" ANY_WORKFLOW=0
   # ── #4301: WAS THE LANE NAMED, OR MERELY DEFAULTED? ──────────────────────

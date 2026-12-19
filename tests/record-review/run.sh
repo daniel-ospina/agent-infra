@@ -1782,6 +1782,7 @@ cat > "$T30/bin/gh" <<'EOF'
 # rendered: `pulls/<n>` -> head/base/count, `compare/...` -> mb line + rows.
 for x in "$@"; do
   case "$x" in
+    *"/issues/"*"/comments"*) exit 0 ;;
     *"/pulls/"*)   if [ -n "${FIX_META_RC:-}" ] && [ "$FIX_META_RC" != "0" ]; then
                        # #2628 — the pulls read now KEEPS its status, so a
                        # fixture that only sets an exit code cannot model it: the
@@ -2064,6 +2065,7 @@ T30H="$T30/home"; rm -rf "$T30H"; mkdir -p "$T30H"
 printf '%s\n' '#!/usr/bin/env bash' \
   'for x in "$@"; do' \
   '  case "$x" in' \
+  '    *"/issues/"*"/comments"*) exit 0 ;;' \
   '    *"/pulls/"*)' \
   '      case "$*" in' \
   '        *"@tsv"*) printf "%s\t%s\t%s\n" "${FIX_HEAD}" "${FIX_BASE}" "${FIX_COUNT}"; exit 0 ;;' \

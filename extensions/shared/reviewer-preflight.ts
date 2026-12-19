@@ -32,7 +32,7 @@
  *   self      a lane (or interactive session) that lands its own PR: dispatch → fix → record at the
  *             CURRENT head → rail. Carries the no-`task`-tool override for a launcher that exports
  *             no `KIND` (see `NO_MARKER_HEDGE`).
- *   harness   a worker that PUSHES CODE (`KIND=lane|fixer|bg`): `merge-one.sh` mints the
+ *   harness   a worker that PUSHES CODE (`KIND=lane|fixer|bg|prfix`): `merge-one.sh` mints the
  *             attestation, so the worker pushes its FINAL head and NEVER merges.
  *   reviewer  `merge-one.sh`'s own reviewer session (`KIND=reviewer`): it OWNS the verdict comment
  *             and must not push, record or merge — those three are merge-one.sh's.
@@ -72,7 +72,7 @@ export const REVIEWER_PREFLIGHT_TAG = "[gate]";
 /**
  * Who mints the attestation for this session — the audience the disclosure is addressed to.
  *   self      the session lands its own PR through the rail: dispatch, record, rail
- *   harness   a harness WORKER (`KIND=lane|fixer|bg`) that pushes code; `merge-one.sh` reviews and
+ *   harness   a harness WORKER (`KIND=lane|fixer|bg|prfix`) that pushes code; `merge-one.sh` reviews and
  *             mints the attestation, so the worker's duty is a stable final head and NO merge
  *   reviewer  the harness REVIEWER itself (`KIND=reviewer`, dispatched by `merge-one.sh`). It posts
  *             the verdict as a PR comment and reports `CLEAN <comment-url>`; it must not push, must
