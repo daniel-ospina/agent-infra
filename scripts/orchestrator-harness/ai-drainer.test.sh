@@ -1370,7 +1370,19 @@ check "(i3) …and it is not a permanent block: with the probe available again i
 # keep every tree for ever on a Linux box, because the /proc witness answers the same question without it.
 reset_run
 _i2_plant i3c
-_i2_run i3c "$DRAINER" WTL="$ROOT/no-such-wt-lifecycle.sh"
+I3C_PROC=""
+if [ ! -d /proc ]; then
+  # macOS lacks /proc; synthesize PROC_ROOT (with a 1/cwd baseline entry so removing $I2_HOLD yields rc=1, not rc=2).
+  I3C_PROC="$ROOT/fake-proc-i3c"
+  mkdir -p "$I3C_PROC/1" "$I3C_PROC/$I2_HOLD"
+  ln -sfn / "$I3C_PROC/1/cwd"
+  ln -sfn "$(cd "$I2_WT" && pwd -P)" "$I3C_PROC/$I2_HOLD/cwd"
+fi
+if [ -n "$I3C_PROC" ]; then
+  _i2_run i3c "$DRAINER" WTL="$ROOT/no-such-wt-lifecycle.sh" PROC_ROOT="$I3C_PROC"
+else
+  _i2_run i3c "$DRAINER" WTL="$ROOT/no-such-wt-lifecycle.sh"
+fi
 check "(i3) a stale/missing wt-lifecycle.sh does NOT disarm the gate — the /proc witness still sees the holder" \
   '[ -d "$I2_WT" ] && grep -q "cwd-inside-the-worktree" "$LAST_AI/logs/ai-drainer.log"' \
   "$(grep -E 'KEEP' "$LAST_AI/logs/ai-drainer.log" 2>/dev/null | tail -1)"
@@ -1380,7 +1392,12 @@ check "(i3) a stale/missing wt-lifecycle.sh does NOT disarm the gate — the /pr
 # elsewhere. The old code let witness B's "none" overwrite witness A's "I could not tell" and deleted the
 # tree; the docs and the header both promised it would not.
 kill "$I2_HOLD" 2>/dev/null; wait "$I2_HOLD" 2>/dev/null; sleep 0.4
-_i2_run i3c "$DRAINER" WTL="$ROOT/no-such-wt-lifecycle.sh"
+if [ -n "$I3C_PROC" ]; then
+  rm -rf "$I3C_PROC/$I2_HOLD"
+  _i2_run i3c "$DRAINER" WTL="$ROOT/no-such-wt-lifecycle.sh" PROC_ROOT="$I3C_PROC"
+else
+  _i2_run i3c "$DRAINER" WTL="$ROOT/no-such-wt-lifecycle.sh"
+fi
 check "(i3) ⛔ witness B's 'none' does NOT override witness A being unevaluable — the tree is KEPT" \
   '[ -d "$I2_WT" ]' "a stale module silently dropped the argv witness and the tree was removed"
 check "(i3) …and the KEEP line names the stale module, with its remedy" \
@@ -1403,8 +1420,10 @@ mkdir -p "$I3_O/bg" "$I3_AI/state/lanes"
 I3_NAME="ai-drain-010234-999004-1"
 I3_WT="$I3_AI/wt-drainer-$I3_NAME"
 git -C "$SEED" worktree add -f "$I3_WT" "$SEED_REF" >/dev/null 2>&1
-# the holder: cwd is the SUITE's dir, not the tree; its argv names the tree
-( cd "$ROOT" && exec sh -c 'sleep 300' drainer-argv-holder "$I3_WT/brief.md" ) &
+I3_WT_CANON="$(cd "$I3_WT" && pwd -P)"
+# the holder: cwd is the SUITE's dir, not the tree; its argv names the canonical tree path.
+# Single-process python3 avoids macOS /bin/sh tail-exec optimization and prevents orphan sleep children on SIGTERM (#4803).
+( cd "$ROOT" && exec python3 -c 'import time; time.sleep(300)' "$I3_WT_CANON/brief.md" ) &
 I3_HOLD=$!
 echo "$I3_HOLD" >>"$ROOT/pids"
 sleep 0.3
