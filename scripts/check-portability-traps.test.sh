@@ -232,6 +232,25 @@ mk live/s13-sedcai-wrappers.sh '#!/usr/bin/env bash' \
 # a heredoc whose marker never appears again: the file ends INSIDE the body, which must be REPORTED
 # (the reader that swallowed the rest of a file silently was cycle-1 P1; this asserts the rule fires)
 mk live/r-heredoc.sh    '#!/usr/bin/env bash' "cat <<'DOC' > notes.txt" 'echo hi'
+# unparenthesized `case` arms inside `$(...)` pass `bash -n` inside double quotes / ${...} / here-strings
+# yet fail at runtime on macOS bash 3.2 (#4833).
+mk live/t-case-comsub.sh '#!/usr/bin/env bash' 'x="$(case a in a) echo ok ;; esac)"'
+mk live/t2-case-comsub-mixed.sh '#!/usr/bin/env bash' 'x="$(case a in (a) echo 1 ;; b) echo 2 ;; esac)"'
+mk live/t3-case-comsub-multiline.sh '#!/usr/bin/env bash' \
+  'x="$(case "$v" in' \
+  '  a) echo 1 ;;' \
+  '  b|c) echo 2 ;;' \
+  'esac)"'
+mk live/t4-case-comsub-contexts.sh '#!/usr/bin/env bash' \
+  'shopt -s extglob' \
+  'x=${v:-$(case a in a) echo 1 ;; esac)}' \
+  'cat <<< "$(case a in a) echo 1 ;; esac)"' \
+  'x="$(f() { case a in a) echo 1 ;; esac; }; echo hi)"' \
+  'x="$(case a in @(a|b)) echo 1 ;; esac)"' \
+  'x="$(if true; then case a in a) echo 1 ;; esac; fi)"'
+mk live/t5-case-comsub-prefix-sub.sh '#!/usr/bin/env bash' \
+  'x="$(! case a in a) echo 1 ;; esac)"' \
+  'x="$(case a in (a) ((echo 1); case b in b) echo 2 ;; esac) ;; esac)"'
 
 for pair in \
   "cpu-count-single-mechanism live/a-cpu.sh" \
@@ -252,6 +271,7 @@ for pair in \
   "bash4-wait-n live/p-waitn.sh" \
   "sed-in-place-bsd live/q-sedbsd.sh" \
   "sed-cai-inline live/s-sedcai.sh" \
+  "bash32-case-in-comsub live/t-case-comsub.sh" \
   "heredoc-unterminated live/r-heredoc.sh"
 do
   set -- $pair
@@ -278,6 +298,20 @@ do
   flags_count "sed-cai-inline" "$1" "$2" "$A" \
     && ok "A: caught sed-cai-inline ($2x) in $1" \
     || bad "A: MISSED expected sed-cai-inline ($2x) in $1"
+done
+
+# Exact-count edge assertions for bash32-case-in-comsub (#4833).
+for triple in \
+  "live/t-case-comsub.sh 1" \
+  "live/t2-case-comsub-mixed.sh 1" \
+  "live/t3-case-comsub-multiline.sh 2" \
+  "live/t4-case-comsub-contexts.sh 5" \
+  "live/t5-case-comsub-prefix-sub.sh 2"
+do
+  set -- $triple
+  flags_count "bash32-case-in-comsub" "$1" "$2" "$A" \
+    && ok "A: caught bash32-case-in-comsub ($2x) in $1" \
+    || bad "A: MISSED expected bash32-case-in-comsub ($2x) in $1"
 done
 
 # ── B. GUARDED USE IS **NOT** FLAGGED — the false-positive control the brief requires ───────────
@@ -313,6 +347,23 @@ mk2 guarded/12-sedcai-exp-concat-safe.sh '#!/usr/bin/env bash' \
   'sed '\''1c\'\''$'\''\n'\''"$var" f.txt' \
   'sed '\''s/a/b/'\'' dir/a\ file.txt' \
   'echo env sed '\''/x/c\foo'\'''
+mk2 guarded/13-case-comsub-safe.sh '#!/usr/bin/env bash' \
+  'shopt -s extglob' \
+  'x="$(case a in (a) echo ok ;; esac)"' \
+  'x="$(case a in (a|b) echo ok ;; esac)"' \
+  'x="$(case x in (*"x"*) echo 1 ;; (*) echo 0 ;; esac)"' \
+  'x="$(case a in (@(a|b)) echo ok ;; esac)"' \
+  'x="$(case a in (!(x)) echo ok ;; esac)"' \
+  'x="$(echo case)"' \
+  'x="$(case a in (a) esac)"' \
+  'x="$(case "$v" in \' \
+  '  (a) echo 1 ;; esac)"' \
+  'x="$(case "$v" in (a) echo 1 ;; \' \
+  '  esac)"' \
+  'x="$(case "$c" in ([[:alpha:])]) echo ok ;; esac)"' \
+  'x="$(case "]" in (["a]b"]) echo ok ;; esac)"' \
+  'x="$(case a in (a) (( y = z << 1 )) ;; esac)"' \
+  'x="$(case a in (a) echo 1 ;; esac>/dev/null)"'
 
 for pair in \
   "cpu-count-single-mechanism guarded/1-chain.sh" \
@@ -326,11 +377,16 @@ for pair in \
   "sed-cai-inline guarded/9-sedcai-in-sub.sh" \
   "sed-cai-inline guarded/10-sedcai-ansic-posix.sh" \
   "sed-cai-inline guarded/11-sedcai-dq-custom-cmt.sh" \
-  "sed-cai-inline guarded/12-sedcai-exp-concat-safe.sh"
+  "sed-cai-inline guarded/12-sedcai-exp-concat-safe.sh" \
+  "bash32-case-in-comsub guarded/13-case-comsub-safe.sh"
 do
   set -- $pair
   not_flags "$1" "$G" && ok "B: guarded use NOT flagged — $1 in $2" || bad "B: FALSE POSITIVE — $1 flagged on the guarded form in $2"
 done
+printf 'guarded/13-case-comsub-safe.sh\n' >"$TMP/g13-target"
+not_flags "context-unbalanced" "$TMP/g13-target" && not_flags "heredoc-unterminated" "$TMP/g13-target" \
+  && ok "B: guarded/13-case-comsub-safe.sh has zero context-unbalanced or heredoc-unterminated regressions" \
+  || bad "B: guarded/13-case-comsub-safe.sh hit context-unbalanced or heredoc-unterminated"
 
 # ── B8. THE GUARD LOOKBACK WINDOW IS 8 CODE LINES, AND A SKIPPED LINE STILL COUNTS (agent-infra#4210)
 # ⛔ THE DEFECT THIS PINS, MEASURED. The trigger prefilter records `hist` on the skip path, and its
@@ -1485,6 +1541,7 @@ mutants() {
     'bash4-wait-n|live/p-waitn.sh|bash4-wait-n' \
     'sed-in-place-bsd|live/q-sedbsd.sh|sed-in-place-bsd' \
     'sed-cai-inline|live/s-sedcai.sh|sed-cai-inline' \
+    'bash32-case-in-comsub|live/t-case-comsub.sh|bash32-case-in-comsub' \
     'heredoc-unterminated|live/r-heredoc.sh|heredoc-unterminated'
 }
 
@@ -1515,6 +1572,7 @@ dispatch_line() {
     bash4-wait-n)               printf '%s\n' 'hit("bash4-wait-n"' ;;
     sed-in-place-bsd)           printf '%s\n' 'hit("sed-in-place-bsd"' ;;
     sed-cai-inline)             printf '%s\n' 'hit("sed-cai-inline"' ;;
+    bash32-case-in-comsub)      printf '%s\n' 'hit("bash32-case-in-comsub"' ;;
     heredoc-unterminated)       printf '%s\n' 'hit("heredoc-unterminated"' ;;
   esac
 }

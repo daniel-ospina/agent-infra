@@ -233,6 +233,7 @@ bash4-mapfile	`mapfile` / `readarray`	bash 3.2 has neither — `while IFS= read 
 bash4-case-modify	`${var,,}` / `${var^^}` (case modification)	bash 3.2 has none — `tr '[:upper:]' '[:lower:]'`
 bash4-append-amp	`&>>` (append both streams)	bash 3.2: `>>f 2>&1`
 bash4-wait-n	`wait -n` (wait for any one child)	bash 3.2 has none — poll with `kill -0`
+bash32-case-in-comsub	unparenthesized `case` arm inside `$(...)` passes `bash -n` but fails at runtime on macOS bash 3.2	prefix every arm pattern with `(` — e.g. `(pat) ... ;;` — or move the `case` into a helper function / prior variable
 heredoc-unterminated	a heredoc opener this reader cannot close, so every following line is unreachable — INCLUDING the over-block polarity: a COMPUTED marker (`cat <<$M`, `cat <<"$M"`) is not tracked, so such a body is read as CODE (a trap inside it is flagged, and a valid quoted marker can report this rule)	close the heredoc, or declare the file `# portability: off <reason>` — an unreachable span is an unscanned span
 context-unbalanced	a quote or substitution this reader cannot close, so the tail of the file was read as DATA and nothing there can be flagged	close the quote, or declare the file `# portability: off <reason>` — a silent truncation is the false-CLEAN this file exists to prevent
 RULES
@@ -354,8 +355,8 @@ function st_top() { return (length(ST) > 0) ? substr(ST, length(ST), 1) : "" }
 function st_push(ch,   d) { ST = ST ch; d = length(ST); SN[d] = 0; PD[d] = 0; AR[d] = 0; CD[d] = 0 }
 function st_pop() { ST = substr(ST, 1, length(ST) - 1) }
 
-function strip_code(line,   i, n, c, out, prev, d, top, ansi) {
-  n = length(line); out = ""
+function strip_code(line,   i, n, c, out, prev, d, top, ansi, cd, rest2) {
+  n = length(line); out = ""; _case_comsub_hits = 0
   # ⛔ CMT_AT — THE OFFSET WHERE THE TOP-LEVEL COMMENT ON THIS LINE STARTS, 0 WHEN THERE IS NONE (review
   # cycle-18 P2). It exists because the `# portability-ok:` hatch below used to be matched against
   # `raw`, which cannot tell a comment from a `#` inside a QUOTED string: a line carrying real
@@ -453,43 +454,136 @@ function strip_code(line,   i, n, c, out, prev, d, top, ansi) {
     }
     # ── inside `$( … )`: code, with nested quotes and parens of its own
     if (top == "C") {
-      if (c == "\\") { i++; continue }
-      # ⛔ A `case` ARM LABEL `)` DOES NOT CLOSE THE SUBSTITUTION, AND MISSING THAT MADE A REAL
-      # COMMENT LOOK GLUED (review cycle-3 P0). The `)` of `y)` popped the substitution and set
-      # LAST_POP, so the `#` after it was declared DATA by cmt_start — while bash starts a comment
-      # there. The consequence was not cosmetic: an apostrophe in that prose opened a phantom
-      # single-quote span, and two LIVE traps below it (`sed -i`, `stat -c`) went unreported with the
-      # run exiting 0 (“if the quotes balance, the scan is silently CLEAN”). The mirror of the CD state
-      # the suite pin already carries, so the two models cannot drift.
-      if (c ~ /[A-Za-z]/ && cmd_boundary(line, i)) {
-        rest2 = substr(line, i)
-        # ⛔ `i += 3`, NOT 4: this loop advances `i` in its own `for (i = 1; i <= n; i++)`, so an
-        # extra `i++` consumes exactly one more byte (the same trap the heredoc branch documents).
-        # With 4, the character AFTER the keyword was skipped — measured: the scan desynchronised and
-        # invented 5 findings across ci_runner_pool.sh and cloud-cell-bringup.sh.
-        # ⛔ AND A COUNTER, NOT A BOOLEAN (review cycle-4 P0): two `case`s can nest at the SAME
-        # substitution depth (`$( case a in x) case b in … esac ;; y)# comment … esac )`), where a
-        # per-depth boolean is cleared by the INNER `esac` — the outer arm label then pops the
-        # substitution, becomes LAST_POP, and the `#` after it is read as DATA, with the same silent
-        # green over live traps.
-        if (rest2 ~ /^case([ \t;)(|&]|$)/) { CD[length(ST)]++; out = out "case"; i += 3; continue }
-        if (rest2 ~ /^esac([ \t;)(|&]|$)/) { if (CD[length(ST)] > 0) CD[length(ST)]--; out = out "esac"; i += 3; continue }
+      d = length(ST); cd = CD[d]
+      # Step 1: backslash escape. Preserve `out` inside CS_BR > 0 and leave state unchanged on `\<newline>`.
+      if (c == "\\") {
+        if (cd > 0 && CS_ST[d, cd] == "P" && CS_BR[d, cd] > 0) {
+          if (i < n) {
+            out = out substr(line, i, 2)
+            if (CS_BR[d, cd] == 1 || CS_BR[d, cd] == 2) CS_BR[d, cd] = 3
+            i++
+          } else {
+            out = out c
+          }
+          continue
+        }
+        if (cd > 0 && i < n) {
+          if (CS_ST[d, cd] == "W") CS_SUBJ[d, cd] = 1
+          else if (CS_ST[d, cd] == "P") CS_AS[d, cd] = 1
+          else if (CS_ST[d, cd] == "B") CS_B0[d, cd] = 0
+        }
+        i++; continue
       }
+      # Step 2: quotes and expansions tokenize BEFORE glob `[...]` bracket classes (POSIX order).
+      if (c == "\"" || c == SQ || c == "`" || (c == "$" && (substr(line, i + 1, 1) == "(" || substr(line, i + 1, 1) == "{"))) {
+        if (cd > 0) {
+          if (CS_ST[d, cd] == "W") CS_SUBJ[d, cd] = 1
+          else if (CS_ST[d, cd] == "P") {
+            CS_AS[d, cd] = 1
+            if (CS_BR[d, cd] == 1 || CS_BR[d, cd] == 2) CS_BR[d, cd] = 3
+          } else if (CS_ST[d, cd] == "B") CS_B0[d, cd] = 0
+        }
+        if (c == "\"") { st_push("D"); SN[length(ST)] = 0; out = out "\""; continue }
+        if (c == SQ) { ansi = (i > 1 && substr(line, i - 1, 1) == "$"); st_push("S"); AC[length(ST)] = ansi; SN[length(ST)] = 0; out = out SQ; continue }
+        if (c == "$" && substr(line, i + 1, 1) == "(") {
+          if (substr(line, i + 2, 1) == "(") { st_push("C"); AR[length(ST)] = 1; PD[length(ST)] = 2; out = out "$(("; i += 2; continue }
+          st_push("C"); PD[length(ST)] = 1; out = out "$("; i++; continue
+        }
+        if (c == "$" && substr(line, i + 1, 1) == "{") { st_push("B"); PD[length(ST)] = 1; out = out "${"; i++; continue }
+        if (c == "`") { st_push("K"); out = out "`"; continue }
+      }
+      # Step 3: inside `[...]` bracket class in a `case` pattern header (suppresses `#`, `(`, `)`).
+      if (cd > 0 && CS_ST[d, cd] == "P" && CS_BR[d, cd] > 0) {
+        if (c == "[" && match(substr(line, i), /^\[(:[^:\]]+:\]|\.[^.\]]+\.\]|=[^=\]]+=\])/)) {
+          CS_BR[d, cd] = 3
+          out = out substr(line, i, RLENGTH)
+          i += RLENGTH - 1
+          continue
+        }
+        if (CS_BR[d, cd] == 1 && (c == "!" || c == "^")) { CS_BR[d, cd] = 2; out = out c; continue }
+        if (CS_BR[d, cd] == 1 || CS_BR[d, cd] == 2) { CS_BR[d, cd] = 3; out = out c; continue }
+        if (c == "]") { CS_BR[d, cd] = 0; out = out "]"; continue }
+        out = out c; continue
+      }
+      # Step 4: comment `#`.
       if (c == "#" && cmt_start(line, i)) { CMT_AT = i; break }
-      if (c == "\"") { st_push("D"); SN[length(ST)] = 0; out = out "\""; continue }
-      if (c == SQ) { ansi = (i > 1 && substr(line, i - 1, 1) == "$"); st_push("S"); AC[length(ST)] = ansi; SN[length(ST)] = 0; out = out SQ; continue }
-      if (c == "$" && substr(line, i + 1, 1) == "(") {
-        if (substr(line, i + 2, 1) == "(") { st_push("C"); AR[length(ST)] = 1; PD[length(ST)] = 2; out = out "$(("; i += 2; continue }
-        st_push("C"); PD[length(ST)] = 1; out = out "$("; i++; continue
+      # Step 5: per-C nested `case` state machine (`W` -> `P` -> `B`) for bash32-case-in-comsub (#4833).
+      # ⛔ A `case` ARM LABEL `)` DOES NOT CLOSE THE SUBSTITUTION (review cycle-3 P0), and a counter
+      # per substitution depth prevents inner `esac` from clobbering outer arms (review cycle-4 P0).
+      if (!AR[d] && (cd == 0 || CS_ST[d, cd] == "B") && c ~ /[A-Za-z]/ && (cmd_boundary(line, i) || (cd > 0 && CS_B0[d, cd]))) {
+        rest2 = substr(line, i)
+        if (rest2 ~ /^case([ \t;)(|&<>]|$)/) {
+          if (cd > 0) CS_B0[d, cd] = 0
+          CD[d]++; cd = CD[d]
+          CS_ST[d, cd] = "W"; CS_SUBJ[d, cd] = 0; CS_AS[d, cd] = 0; CS_AP[d, cd] = 0
+          CS_EP[d, cd] = 0; CS_BP[d, cd] = 0; CS_B0[d, cd] = 0; CS_BR[d, cd] = 0
+          out = out "case"; i += 3; continue
+        }
       }
-      # ⛔ `${…}` PUSHES ITS OWN CONTEXT, OR ITS `#` READS AS A COMMENT: `"$(… ${#n} …)"` — a string
-      # LENGTH inside an arithmetic expansion inside a double-quoted substitution, which bash uses
-      # constantly — hit the `#`-at-word-start test, broke the line early, and left the DOUBLE QUOTE
-      # unclosed. Every following line was then read as that string data: ~100 lines of
-      # `tests/inert-capability-effects/run.sh` went unscanned (measured on this tree, via the
-      # `context-unbalanced` rule added in the same round — the rule is what made it visible).
-      if (c == "$" && substr(line, i + 1, 1) == "{") { st_push("B"); PD[length(ST)] = 1; out = out "${"; i++; continue }
-      if (c == "`") { st_push("K"); out = out "`"; continue }
+      if (cd > 0 && CS_ST[d, cd] == "W") {
+        if (c ~ /[ \t]/) { out = out c; continue }
+        if (CS_SUBJ[d, cd] == 1 && substr(line, i) ~ /^in([ \t;)(|&<>]|$)/ && (i == 1 || substr(line, i - 1, 1) ~ /[ \t]/)) {
+          CS_ST[d, cd] = "P"; CS_AS[d, cd] = 0; CS_AP[d, cd] = 0; CS_EP[d, cd] = 0; CS_BR[d, cd] = 0
+          out = out "in"; i += 1; continue
+        }
+        CS_SUBJ[d, cd] = 1; out = out c; continue
+      }
+      if (cd > 0 && CS_ST[d, cd] == "P") {
+        if (c ~ /[ \t]/) { out = out c; continue }
+        if (CS_AS[d, cd] == 0 && substr(line, i) ~ /^esac([ \t;)(|&<>]|$)/) {
+          CD[d]--; out = out "esac"; i += 3; continue
+        }
+        if (c == "[") { CS_AS[d, cd] = 1; CS_BR[d, cd] = 1; out = out "["; continue }
+        if (c == "(") {
+          if (CS_AS[d, cd] == 0) { CS_AS[d, cd] = 1; CS_AP[d, cd] = 1 }
+          else CS_EP[d, cd]++
+          out = out "("; continue
+        }
+        if (c == ")") {
+          if (CS_EP[d, cd] > 0) CS_EP[d, cd]--
+          else {
+            if (CS_AP[d, cd] == 0) _case_comsub_hits++
+            CS_ST[d, cd] = "B"; CS_BP[d, cd] = 0; CS_B0[d, cd] = 1
+          }
+          out = out ")"; continue
+        }
+        CS_AS[d, cd] = 1; out = out c; continue
+      }
+      if (cd > 0 && CS_ST[d, cd] == "B") {
+        if (c ~ /[ \t]/) { out = out c; continue }
+        # Heredoc opener inside a case arm body (e.g., all) cat <<EOF).
+        if (c == "<" && substr(line, i + 1, 1) == "<") {
+          CS_B0[d, cd] = 0
+          if (substr(line, i + 2, 1) == "<") { i += 2; continue }
+          if (!AR[d]) {
+            m = hd_name(line, i + 2)
+            if (m != "") { HD_AT = m; HD_AT_STRIP = HD_STRIP; i += 1; continue }
+          }
+          out = out c; continue
+        }
+        if (c == "(" && substr(line, i + 1, 1) == "(" && substr(line, i + 2) ~ /^[^;)]*\)\)/) {
+          CS_B0[d, cd] = 0
+          st_push("C"); AR[length(ST)] = 1; PD[length(ST)] = 2
+          out = out "(("; i++; continue
+        }
+        if (CS_BP[d, cd] == 0) {
+          if (substr(line, i, 3) == ";;&") {
+            CS_ST[d, cd] = "P"; CS_AS[d, cd] = 0; CS_AP[d, cd] = 0; CS_EP[d, cd] = 0; CS_BR[d, cd] = 0; CS_B0[d, cd] = 0
+            out = out ";;&"; i += 2; continue
+          }
+          if (substr(line, i, 2) == ";;" || substr(line, i, 2) == ";&") {
+            CS_ST[d, cd] = "P"; CS_AS[d, cd] = 0; CS_AP[d, cd] = 0; CS_EP[d, cd] = 0; CS_BR[d, cd] = 0; CS_B0[d, cd] = 0
+            out = out substr(line, i, 2); i += 1; continue
+          }
+          if (c ~ /[A-Za-z]/ && (cmd_boundary(line, i) || CS_B0[d, cd]) && substr(line, i) ~ /^esac([ \t;)(|&<>]|$)/) {
+            CD[d]--; out = out "esac"; i += 3; continue
+          }
+        }
+        if (c == "(") { CS_B0[d, cd] = 0; CS_BP[d, cd]++; out = out "("; continue }
+        if (c == ")" && CS_BP[d, cd] > 0) { CS_B0[d, cd] = 0; CS_BP[d, cd]--; out = out ")"; continue }
+        if (c != ")") { CS_B0[d, cd] = 0; out = out c; continue }
+        # c == ")" with CS_BP == 0: fall through to outer PD[d]-- pop so an unclosed case never swallows closing paren.
+      }
       # ⛔ A HEREDOC CAN OPEN INSIDE A SUBSTITUTION, AND IT IS STILL A HEREDOC (review cycle-1 P2):
       # `out="$(python3 - "$f" <<\047PY\047 2>&1 ... PY ... )"` is a real shape — 4 sites in
       # `tests/actionlint/run.sh` alone. The top-level walk cannot see it (the `<<` is inside a quoted
@@ -512,15 +606,10 @@ function strip_code(line,   i, n, c, out, prev, d, top, ansi) {
           if (m != "") { HD_AT = m; HD_AT_STRIP = HD_STRIP; i += 1; continue }
         }
       }
-      d = length(ST)
-      # ⛔ A `(` INSIDE AN ARM IS AN EXTGLOB/PATTERN PAREN, NOT A SUBSTITUTION PAREN (review cycle-4
-      # P2): `@(a|b))` incremented PD without a matching `)`, and a VALID file gained a spurious
-      # `context-unbalanced` — a false red on correct code, and the row `--emit-baseline` would mint as
-      # permanent. Inside an arm, `(` is consumed with its label `)` and PD is left alone.
       if (c == "(") { if (CD[d] == 0) PD[d]++ }
       else if (c == ")") {
         # an arm label: data, and it must not become LAST_POP (see the case note above)
-        if (CD[d] > 0) { out = out ")"; continue }
+        if (CD[d] > 0 && CS_ST[d, CD[d]] != "B") { out = out ")"; continue }
         PD[d]--; if (PD[d] <= 0) { LAST_POP = i; out = out ")"; st_pop(); continue }
       }
       out = out c; continue
@@ -1420,7 +1509,7 @@ heredoc == "" && HDU == 0 && ST == "" && /^# *portability:/ {
   # stopped guarding and portable code reded (measured; pinned by arm B8 in the suite). The window IS
   # `hist`, so the write position decides it — and because the fast path and `--no-trigger-prefilter`
   # both carried the same shift, the F10 equivalence comparison could never see it.
-  if (pfast + 0 != 0 && _sed_hits == 0 && raw !~ TRIG) {
+  if (pfast + 0 != 0 && _sed_hits == 0 && _case_comsub_hits == 0 && raw !~ TRIG) {
     p = (FNR - 1) % 8
     hist[p] = code
     next
@@ -1517,6 +1606,7 @@ heredoc == "" && HDU == 0 && ST == "" && /^# *portability:/ {
   # demanded a space after the flag. A rule that only fires on `wait -n 2>/dev/null` measures almost
   # nothing.
   if (cp(code, "wait") && code ~ /wait[ \t]+-[A-Za-z]*n([^A-Za-z]|$)/) hit("bash4-wait-n", 1, "poll with kill -0")
+  hit("bash32-case-in-comsub", _case_comsub_hits, "prefix every arm pattern with ( — e.g. (pat) ... ;; — or move the case into a helper function / prior variable")
 
   # ── guard lookback: a `command -v <tool>` probe within the previous 8 CODE lines guards the call
   # ⛔ THE HISTORY IS RECORDED HERE, AFTER THE RULE BLOCK, AND THE POSITION IS THE WINDOW: the
