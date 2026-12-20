@@ -333,7 +333,7 @@ So the last step of every implementation brief is this, in this order — not a 
    --evidence comment:<comment-id>`. A record bound to an older head is STALE and the rail refuses it, so
    record AFTER the last push, and re-check `gh pr view <PR> --json headRefOid` first: keepers push while
    reviewers read.
-5. **Then** the rail: `bash scripts/admin-merge.sh <PR>` with the **literal digits** (a loop or `$p` is
+5. **Then** the rail: `bash ~/.pi/agent/scripts/admin-merge.sh <PR>` with the **literal digits** (a loop or `$p` is
    refused), and **no `timeout` wrapper** — the rail's own budget is 3900 s, so a 1200 s wrapper kills it
    mid-flight and the PR stays open forever.
 
@@ -418,7 +418,7 @@ one `task(...)` call and it buys the whole session. It is also worth having: a t
 current head is exactly the artifact the batch model exists to protect.
 
 Two corollaries, both measured:
-- **Keep the rail invocation bare and literal:** `bash scripts/admin-merge.sh 10406` on its own line — no
+- **Keep the rail invocation bare and literal:** `bash ~/.pi/agent/scripts/admin-merge.sh 10406` on its own line — no
   `cd … &&`, no pipe, no redirect, no `$VAR`, no glob. Those shapes *close* the path in which a record could
   have been used, and the refusal then blames the record.
 - **A refusal you can quote beats a merge you forced.** If the floor still refuses after a genuine dispatch,

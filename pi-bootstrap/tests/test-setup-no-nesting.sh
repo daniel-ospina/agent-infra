@@ -859,31 +859,33 @@ check_farm_arrays() { # <repo-root> <label>
 # Format: `kind:name`, kind ∈ script | lib | state | foreign | other.
 LANE_PRODUCERS_CANONICAL="
 script:admin-merge.sh script:ai_pr_status.py script:ask-owner.py script:atomic-land.sh script:beta-progress.py
-script:bg-rescue-wip.sh script:brief-gate.sh script:cadence-nudge.sh script:cloud-cell-doctor.sh
-script:cloud-cell-supervisor.sh script:cmux_dispatch.py script:conflict-rebase-timer.sh
-script:conflict-rebase.py script:disk-reaper-run.sh script:disk-reaper.sh script:fleet-cost-report.sh
-script:fleet-schedule.py script:goal-state.py script:harness-apply-pass.sh script:heartbeat-loop.sh
-script:install-ci-runner-x64.sh script:install-controller-service.sh script:landing/batch-land.py
-script:lane-actions.py script:lane-bound.sh script:lane-container-reap.sh script:lane-guard.py
-script:lane-relaunch.py script:lane-route.py script:lane-scan-fallback.sh script:lane-status.py
-script:lane-watchdog.py script:lane_registry.py script:merge-queue.py script:objective.py
-script:orchestrator-harness/gate-policy.sh script:orchestrator-heartbeat.sh script:pi-cache-reap.sh
-script:pi-reap-worktrees-launchd.py script:pi-reap-worktrees.sh script:pr-doctor-trigger.py script:pr-doctor.py
-script:pr-repair-loop.sh script:publish-live-workspaces.py script:reap-lane-venvs.sh
-script:reap-runner-orphans.py script:record-review.sh script:registry-sync.sh script:repo-slug.sh
-script:repo-target.sh script:runner_autoscale.py script:session-postmortem.sh script:tortoise_graph_client.py
-script:turn-classify.py script:turn-end.py script:undelivered-answers.py script:venv-real-cost.py
-script:watch-truncation.sh script:wip-sweep.sh
+script:bg-rescue-wip.sh script:brief-gate.sh script:cadence-nudge.sh script:ci_exemption.py
+script:cloud-cell-doctor.sh script:cloud-cell-supervisor.sh script:cmux_dispatch.py
+script:conflict-rebase-timer.sh script:conflict-rebase.py script:disk-reaper-run.sh script:disk-reaper.sh
+script:fleet-cost-report.sh script:fleet-schedule.py script:goal-state.py script:harness-apply-pass.sh
+script:heartbeat-loop.sh script:install-ci-runner-x64.sh script:install-controller-service.sh
+script:landing/batch-land.py script:lane-actions.py script:lane-bound.sh script:lane-container-reap.sh
+script:lane-guard.py script:lane-relaunch.py script:lane-route.py script:lane-scan-fallback.sh
+script:lane-status.py script:lane-watchdog.py script:lane_registry.py script:merge-queue.py
+script:objective.py script:orchestrator-harness/gate-policy.sh script:orchestrator-heartbeat.sh
+script:pi-cache-reap.sh script:pi-reap-worktrees-launchd.py script:pi-reap-worktrees.sh
+script:pr-doctor-trigger.py script:pr-doctor.py script:pr-repair-loop.sh script:publish-live-workspaces.py
+script:reap-lane-venvs.sh script:reap-runner-orphans.py script:record-review.sh script:registry-sync.sh
+script:repo-slug.sh script:repo-target.sh script:runner_autoscale.py script:session-postmortem.sh
+script:tortoise_graph_client.py script:turn-classify.py script:turn-end.py script:undelivered-answers.py
+script:venv-real-cost.py script:watch-truncation.sh script:wip-sweep.sh
 lib:beat-pair.sh lib:bounded.sh lib:box.sh lib:cell-dns-diag.sh lib:cell-home.sh lib:cmux-dispatch-path.sh
 lib:cmux_payload.py lib:code-identity.py lib:diff-normalize.py lib:live-paths.sh lib:pid-identity.sh
-lib:systemd-unit-parse.sh
-lib:transcript-patterns.sh
+lib:systemd-unit-parse.sh lib:transcript-patterns.sh
 state:lane-confirm.py state:lane-triage.py state:lane-verdict.py
 foreign:nonblocking-dispatch.sh foreign:orch-loop.sh
 other:landing/batch-land.py other:orchestrator-harness/brief-gate.sh other:orchestrator-harness/capacity.sh
 other:orchestrator-harness/cloud-cell-doctor.sh other:orchestrator-harness/repo-slug.sh
 "
 
+# RE-CUT 2026-12-20 (#3567, computed by --cut from the CODE, never hand-typed): ONE pin line added,
+# `script:ci_exemption.py` (already farmed in `merge_gate_srcs`, setup.sh:1369; exposed to F2 via
+# `$(dirname -- "$_cfs_real")/ci_exemption.py` in `admin-merge.sh`), nothing removed.
 # RE-CUT 2026-12-11 (#3372, computed by `--cut` from the CODE, never hand-typed): ONE pin line added,
 # `script:lane-container-reap.sh`, nothing removed. It is the reaper the new hourly unit runs; before the
 # farm entry existed the REAPER was a producer the scanned population could not see, so the unit could

@@ -319,10 +319,28 @@ def test_every_head_read_that_is_assigned_is_guarded():
 # pass just as happily if the rail refused EVERYTHING, including good values.
 
 def _run_rail(env_overrides: dict) -> subprocess.CompletedProcess:
+    import shutil, tempfile
+    from pathlib import Path
     env = dict(os.environ, ADMIN_MERGE_GH="/bin/false", ADMIN_MERGE_POLL_INTERVAL="0",
                **env_overrides)
-    return subprocess.run(["bash", RAIL, "42", "--main-runs", "1"], capture_output=True,
-                          text=True, env=env, cwd=REPO_ROOT, timeout=60, check=False)
+    # Stage the 6 authority files in a flat temp dir (preserving relative subdirs) so the rail
+    # executes the PR's exact bytes even when pytest runs inside a linked worktree (#3567).
+    with tempfile.TemporaryDirectory(prefix="adm-head-sut-") as tmpdir:
+        src_scripts = Path(RAIL).resolve().parent
+        dst_scripts = Path(tmpdir) / "scripts"
+        for rel in (
+            "admin-merge.sh",
+            "ci-failure-set.sh",
+            "ci_exemption.py",
+            "ci-workflow-pr-evaluable.sh",
+            "lib/worktree-trust.sh",
+            "orchestrator-harness/surface_policy.py",
+        ):
+            dst = dst_scripts / rel
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src_scripts / rel, dst)
+        return subprocess.run(["bash", str(dst_scripts / "admin-merge.sh"), "42", "--main-runs", "1"],
+                              capture_output=True, text=True, env=env, cwd=REPO_ROOT, timeout=60, check=False)
 
 
 def test_a_bad_retry_budget_is_refused_BY_NAME_not_as_an_unreadable_head():
