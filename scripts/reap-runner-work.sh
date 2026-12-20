@@ -98,6 +98,7 @@
 #   REAP_RW_GLOBS       space-separated globs of `_work` roots (same as --glob; `disk-reaper.sh` passes
 #                       its own DISK_REAPER_RUNNER_GLOBS down here). Default:
 #                           /opt/gh-runner*/_work $HOME/actions-runner*/_work $HOME/actions-runner/*/_work
+#                           /home/*/actions-runner*/_work /home/*/actions-runner/*/_work
 #                           /tmp/actions-runner*/_work /tmp/actions-runner/*/_work
 #                       ⛔ BOTH DEPTHS, AND THE NESTED PAIR IS NOT OPTIONAL. Globs are expanded ONE level,
 #                       as written, so a flat pattern cannot reach a layout that nests the install one

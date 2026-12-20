@@ -212,12 +212,14 @@
 # Env seams (each validated at startup; a garbage value is a refusal, never a default):
 #   REAP_RC_GLOBS          space-separated globs naming the runner INSTALL dirs
 #                          (default: /opt/gh-runner* $HOME/actions-runner* $HOME/actions-runner/*
+#                          /home/*/actions-runner* /home/*/actions-runner/*
 #                          /tmp/actions-runner* /tmp/actions-runner/*). ⛔ SET-BUT-EMPTY IS A REFUSAL:
 #                          `${X:-default}` would substitute the WIDEST list for an operator who emptied
 #                          the seam to turn the class off, which is the delete direction.
 #   REAP_RC_SHARED_GLOBS   space-separated globs naming the ONE per-box cache root
 #                          (default: /tmp/actions-runner/_cache $HOME/actions-runner/_cache
-#                          ${RUNNER_ROOT:-/tmp/actions-runner}/_cache). ⛔ THE GLOBS ARE NOT THE ONLY
+#                          /home/*/actions-runner/_cache
+#                          ${RUNNER_ROOT:+$RUNNER_ROOT/_cache}). ⛔ THE GLOBS ARE NOT THE ONLY
 #                          SOURCE AND THEY ARE NOT THE AUTHORITATIVE ONE: every discovered install's
 #                          PARENT is also asked for `_cache` (see `add_shared_dir`), because that is the
 #                          pool's own default (`CACHE_ROOT=${RUNNER_CACHE_ROOT-$RUNNER_ROOT/_cache}`, with

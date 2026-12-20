@@ -448,7 +448,8 @@ headroom.
 `scripts/reap-runner-work.sh` owns the rule; the class only runs it and accounts per filesystem.
 
 * **Discovery** is a bounded, documented glob list — `/opt/gh-runner*/_work`,
-  `$HOME/actions-runner*/_work`, `$HOME/actions-runner/*/_work`, `/tmp/actions-runner*/_work`,
+  `$HOME/actions-runner*/_work`, `$HOME/actions-runner/*/_work`, `/home/*/actions-runner*/_work`,
+  `/home/*/actions-runner/*/_work`, `/tmp/actions-runner*/_work`,
   `/tmp/actions-runner/*/_work` — as `DISK_REAPER_RUNNER_GLOBS`
   (space-separated, handed down as `REAP_RW_GLOBS`). A SET-but-EMPTY value is a **refusal at startup**
   (exit 3), the rule `BOUNDED_LIB` already gets: `${X:-default}` would silently substitute the WIDEST

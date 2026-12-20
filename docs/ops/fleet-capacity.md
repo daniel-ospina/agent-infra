@@ -920,9 +920,9 @@ report contains a DEAD listener, an ORPHANED registration, or a `defect tmpdir-m
 effective temp root — the `.env`-named path, else `$instance/_tmp` — does not exist, so a runner started
 from now on inherits a TMPDIR nobody created) · 4 name not available (that name is taken; try another) · 5 this
 name could not be REGISTERED (config.sh failed, or left no `.runner` — a PER-NAME failure, so the pass
-tries the next name instead of ending: `/tmp` is where `RUNNER_ROOT` lives, so a reboot erases every
+tries the next name instead of ending: on legacy `/tmp/actions-runner` boxes, `/tmp` is where `RUNNER_ROOT` lives, so a reboot erases every
 local `.runner` while GitHub keeps every registration, and the first name minted after a reboot is
-always taken) · 6 PROVABLY ORPHANED — the listener started and GitHub refused the session because the
+always taken; durable home defaults per `#1698` avoid reboot erasure, while legacy boxes still rely on this per-name fallback) · 6 PROVABLY ORPHANED — the listener started and GitHub refused the session because the
 registration no longer exists server-side (`restart`, `reconcile`); nothing was measured wrongly and no
 gate refused it, so a scheduler can branch on "repair with `reclaim`". ⛔ **4 is checked before 3**: a name that is already taken reports 4 even on a box that
 is also at a gate, because the name condition is a fact about the request, not about the box — a

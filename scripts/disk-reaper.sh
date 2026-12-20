@@ -198,30 +198,33 @@
 #   DISK_REAPER_RUNNER_GLOBS   space-separated globs naming the CI runners' `_work` roots, handed to
 #                              the runner-work owner (default: /opt/gh-runner*/_work,
 #                              $HOME/actions-runner*/_work, $HOME/actions-runner/*/_work,
+#                              /home/*/actions-runner*/_work, /home/*/actions-runner/*/_work,
 #                              /tmp/actions-runner*/_work, /tmp/actions-runner/*/_work). ⛔ BOTH
 #                              DEPTHS ARE SHIPPED and the nested pair is not optional: `ci_runner_pool.sh`
-#                              defaults `RUNNER_ROOT=/tmp/actions-runner` and copies the template into
-#                              `$RUNNER_ROOT/<name>`, so the pooled layout puts `_work` ONE LEVEL DEEPER
-#                              (`/tmp/actions-runner/<name>/_work`) than the flat `/opt/gh-runner*/_work`
-#                              installs — a flat-only default missed every pooled instance, published
-#                              `roots=0 census=ok`, and left the class INERT ON A CELL WHILE READING
-#                              HEALTHY (#3057 review, measured). A SET-but-EMPTY value is a REFUSAL at
-#                              startup, never "scan nothing": an emptied seam would otherwise report a
-#                              measured zero for a sink nothing looked at
+#                              resolves `RUNNER_ROOT` to a durable home default (#1698; legacy `/tmp/actions-runner`)
+#                              and copies the template into `$RUNNER_ROOT/<name>`, so the pooled layout
+#                              puts `_work` ONE LEVEL DEEPER (`$RUNNER_ROOT/<name>/_work`) than the flat
+#                              `/opt/gh-runner*/_work` installs — a flat-only default missed every pooled
+#                              instance, published `roots=0 census=ok`, and left the class INERT ON A CELL
+#                              WHILE READING HEALTHY (#3057 review, measured). A SET-but-EMPTY value is a
+#                              REFUSAL at startup, never "scan nothing": an emptied seam would otherwise
+#                              report a measured zero for a sink nothing looked at
 #   DISK_REAPER_RUNNER_MIN_AGE the runner-work mtime floor in seconds (default 7200 — the only
 #                              empirically validated floor, see the class note below): a `_work` entry
 #                              whose NEWEST content is older than this is reapable
 #   DISK_REAPER_RUNNER_CACHE_GLOBS            space-separated globs naming the runner INSTALL dirs
 #                              whose `.cache` this class owns (default: /opt/gh-runner*,
-#                              $HOME/actions-runner*, $HOME/actions-runner/*, /tmp/actions-runner*,
+#                              $HOME/actions-runner*, $HOME/actions-runner/*, /home/*/actions-runner*,
+#                              /home/*/actions-runner/*, /tmp/actions-runner*,
 #                              /tmp/actions-runner/*). An entry is an INSTALL only when it carries
 #                              `bin/Runner.Listener`, so a wide list costs a stat and no delete surface.
 #                              A SET-BUT-EMPTY value is a REFUSAL at startup, never "scan nothing"
 #                              (same rule as DISK_REAPER_RUNNER_GLOBS)
 #   DISK_REAPER_RUNNER_CACHE_SHARED_GLOBS     space-separated globs naming the ONE per-box cache root
 #                              that pool-started runners get as `XDG_CACHE_HOME` (default:
-#                              /tmp/actions-runner/_cache, $HOME/actions-runner/_cache, and
-#                              ${RUNNER_ROOT:-/tmp/actions-runner}/_cache — the third is DERIVED from
+#                              /tmp/actions-runner/_cache, $HOME/actions-runner/_cache,
+#                              /home/*/actions-runner/_cache, and
+#                              ${RUNNER_ROOT:+$RUNNER_ROOT/_cache} — the fourth is DERIVED from
 #                              the same variable `ci_runner_pool.sh` derives its root from, so the two
 #                              tools cannot disagree on a `RUNNER_ROOT=/opt` box, the layout this repo
 #                              documents as live). A SET-BUT-EMPTY
