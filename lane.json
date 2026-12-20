@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/prd-daniel-ospina-tortoise-16991.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/16987-business-spine-kind-hygiene-and-fixture"
+    },
+    {
+      "kind": "sha",
+      "value": "e976c9328f0f0d5197534aa3f6bc81606c6d4e62"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/prd-16991"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 3093,
+  "ended_at": 1797735557,
+  "exit_code": 0,
+  "heartbeat_at": 1797735557,
+  "host": "pi-cell-1",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "pi-cell-1.kprfix-prd-daniel-ospina-tortoise-16991-1797732464-p403768-36e16b9d",
+  "lease_until": 1797772157,
+  "pid": 403768,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797732464,
+  "state": "DONE",
+  "tag": "prd-daniel-ospina-tortoise-16991",
+  "worktree": "/home/cmux/tortoise/.worktrees/prd-16991"
+}
