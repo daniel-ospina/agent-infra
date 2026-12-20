@@ -3749,7 +3749,11 @@ ln -sfn "$DUR_VOL/sym-ar-target" "$DUR_CELL/actions-runner"
 out="$(FIXTURE_MEM_MB=12000 FIXTURE_NCPU=8 env -u RUNNER_ROOT -u RUNNER_ALLOW_VOLATILE_ROOT RUNNER_VOLATILE_ROOTS="$DUR_VOL" TMPDIR="$T/no-match-tmp-1698" CELL_HOME="$DUR_CELL" HOME="$DUR_HOME" RUNNER_TEMPLATE="$TEMPLATE" RUNNER_TOKEN=tok PATH="$SUBBIN_DUR_1698:$PATH" bash "$POOL" add --name pi-runner-symar --dry-run 2>&1)"; rc=$?
 assert_eq "$rc" "0" "#4889 symlinked CELL_HOME/actions-runner -> volatile skips to durable HOME (out=$out)"
 assert_contains "$out" "$DUR_HOME_PHYS/actions-runner/pi-runner-symar" "#4889 dry-run falls through to durable HOME/actions-runner"
-out="$(FIXTURE_MEM_MB=12000 FIXTURE_NCPU=8 env -u RUNNER_ROOT -u RUNNER_ALLOW_VOLATILE_ROOT -u USER RUNNER_VOLATILE_ROOTS="$DUR_VOL" TMPDIR="$T/no-match-tmp-1698" CELL_HOME="$DUR_CELL" HOME="$DUR_CELL" PATH="$SUBBIN_1698:$PATH" bash "$POOL" status --all 2>&1)"; rc=$?
+# $SUBBIN_NOPS/ps was switched to a live-listener stub above, and the bare $SUBBIN_1698
+# shim has no ps at all (the host's real process table leaks in) — reset it to a
+# no-listener stub so this row does not depend on the host having no live Runner.Listener.
+printf '#!/bin/sh\nprintf "    1 /sbin/launchd\\n"\n' > "$SUBBIN_NOPS/ps"
+out="$(FIXTURE_MEM_MB=12000 FIXTURE_NCPU=8 env -u RUNNER_ROOT -u RUNNER_ALLOW_VOLATILE_ROOT -u USER RUNNER_VOLATILE_ROOTS="$DUR_VOL" TMPDIR="$T/no-match-tmp-1698" CELL_HOME="$DUR_CELL" HOME="$DUR_CELL" PATH="$SUBBIN_NOPS:$PATH" bash "$POOL" status --all 2>&1)"; rc=$?
 assert_eq "$rc" "2" "#4889 only candidate home with volatile actions-runner symlink exits 2 (out=$out)"
 assert_contains "$out" "why=runner-root-unresolvable" "#4889 only candidate home with volatile actions-runner symlink reports runner-root-unresolvable"
 MUT_SYMAR="$T/mut-symar.sh"
