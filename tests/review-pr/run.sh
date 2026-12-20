@@ -8378,7 +8378,42 @@ run "$TMP/mut-cm-pad-spaces.sh" 2284; [ "$(rc_of)" = "7" ]; ck $? "§CM(3) MUT c
 
 rm -f "$TMP"/mut-cm-*.sh; reset
 
-[ "$(( PASS - _AT_ENV_ASSERTIONS ))" -ge 2238 ]; ck $? "assertion-count pin: >= 2238 assertions outside the env-dependent §AT dialect loop (section loss tripwire)"
+# ── §CN: #4888 negated severity list/range prose summaries ──────────────────────────────────
+for _cn_ok in \
+  'No blocking (P0/P1/P2) findings. The durable-resolution helpers look solid.' \
+  'Zero (P0/P1/P2) blockers found.' \
+  'No (P0, P1, or P2) issues remain.' \
+  'No blocking (P0-P2) findings in scripts/ci_runner_pool.sh:389.' \
+  'No blocking P0-P2 findings.' \
+  'No blocking P0, P1, P2 findings.'; do
+  reset; printf '%s\nCLEAN\nREVIEW_VERDICT: CLEAN\nFINDINGS_BLOCKING: 0\n' "$_cn_ok" > "$TMP/reviewer-out"
+  run "$SRC" 2284
+  [ "$(rc_of)" = "0" ]; ck $? "§CN(1) negated severity summary stays CLEAN rc=0 (got $(rc_of): $_cn_ok)"
+done
+
+for _cn_bad in \
+  'No blocking (P0/P1/P2) findings; P1: scripts/x.sh:12 returns 0 on error.' \
+  'No blocking (P0/P1/P2) findings — [P1] scripts/x.sh:12 fails.' \
+  'No blocking (P0/P1/P2): scripts/x.sh:12 returns 0.' \
+  'Found blocking (P0/P1/P2) findings in scripts/x.sh:12.' \
+  'No P2 problems found; P1: the guard returns 0.' \
+  'No blocking (P0/P1/P2) — actually P1: scripts/x.sh:12 fails.' \
+  'No blocking P1 — the guard returns 0.' \
+  'No blocking P1 - the guard returns 0.'; do
+  reset; printf '%s\nCLEAN\nREVIEW_VERDICT: CLEAN\nFINDINGS_BLOCKING: 0\n' "$_cn_bad" > "$TMP/reviewer-out"
+  run "$SRC" 2284
+  [ "$(rc_of)" = "7" ]; ck $? "§CN(2) fail-closed negative control refuses rc=7 (got $(rc_of): $_cn_bad)"
+  no_record; ck $? "§CN(2)   ...nothing recorded"
+done
+
+# Mutation attribution: reverting _neg_pre back to the bare immediate-word check re-breaks §CN(1).
+_cm_mut "cn-negpre" '      negpre = _neg_pre(pre, post)' '      negpre = (pre ~ /(^|[^[:alnum:]])(no|not|none|nil|zero|without|0)[[:space:]*_`]*$/)'
+reset; printf 'No blocking (P0/P1/P2) findings. The durable-resolution helpers look solid.\nCLEAN\nREVIEW_VERDICT: CLEAN\nFINDINGS_BLOCKING: 0\n' > "$TMP/reviewer-out"
+run "$TMP/mut-cn-negpre.sh" 2284
+[ "$(rc_of)" = "7" ]; ck $? "§CN(3) MUT cn-negpre reverts #4888 fix to false-positive rc=7 (got $(rc_of))"
+rm -f "$TMP"/mut-cn-*.sh; reset
+
+[ "$(( PASS - _AT_ENV_ASSERTIONS ))" -ge 2259 ]; ck $? "assertion-count pin: >= 2259 assertions outside the env-dependent §AT dialect loop (section loss tripwire)"
 
 echo "================ RESULT: $PASS passed, $FAIL failed ================"
 [ "$FAIL" -eq 0 ]
