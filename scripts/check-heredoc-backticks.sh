@@ -488,6 +488,16 @@ def _strip_hdoc_delim_quotes(tok: str):
     return "".join(out), quoted
 
 
+def _odd_trailing_backslashes(s: str) -> bool:
+    """True iff `s` ends in an odd run of backslashes (a bash backslash-newline continuation)."""
+    n = 0
+    k = len(s) - 1
+    while k >= 0 and s[k] == "\\":
+        n += 1
+        k -= 1
+    return n % 2 == 1
+
+
 def scan_parse_error_fallback(rel: str):
     """Conservative heredoc scanner for files Stage A could not parse via shfmt."""
     path = rel if os.path.isabs(rel) else os.path.join(root, rel)
@@ -514,12 +524,29 @@ def scan_parse_error_fallback(rel: str):
             for opener_line, dash, delim, is_quoted in queue:
                 while j < len(lines):
                     body = lines[j]
-                    if (body.lstrip("\t") if dash else body) == delim:
+                    if is_quoted:
+                        # Quoted delimiter: the body is literal, so backticks never execute
+                        # and there is no backslash-newline continuation.
+                        if (body.lstrip("\t") if dash else body) == delim:
+                            j += 1
+                            break
+                        j += 1
+                        continue
+                    # Unquoted delimiter: bash removes backslash-newline inside the body, so
+                    # logical lines join across trailing-backslash continuations BEFORE the
+                    # terminator is compared — `body\` + `EOF` is `bodyEOF`, not the end.
+                    start_j = j
+                    logical = body.lstrip("\t") if dash else body
+                    while _odd_trailing_backslashes(logical) and j + 1 < len(lines):
+                        j += 1
+                        nxt = lines[j].lstrip("\t") if dash else lines[j]
+                        logical = logical[:-1] + nxt
+                    if logical == delim:
                         j += 1
                         break
-                    if not is_quoted:
-                        for col in _unescaped_backtick_spans(body):
-                            hits.append((rel, opener_line, j + 1, col))
+                    for k in range(start_j, j + 1):
+                        for col in _unescaped_backtick_spans(lines[k]):
+                            hits.append((rel, opener_line, k + 1, col))
                     j += 1
             i = j
             continue
