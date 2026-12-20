@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/fix-16979-falkor-max-pending-queries.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/16979-falkor-max-pending-queries"
+    },
+    {
+      "kind": "sha",
+      "value": "a0624902c3c62cf14440a4a2ba002c0e702b4227"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise-legacy-20261105/.worktrees/fix-16979-falkor-max-pending-queries"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 1189,
+  "ended_at": 1797728499,
+  "exit_code": 0,
+  "heartbeat_at": 1797728499,
+  "host": "pi-cell-2",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-2.kbg-fix-16979-falkor-max-pending-queries-1797727310-p2818058-4eb8b9ef",
+  "lease_until": 1797765099,
+  "pid": 2818058,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797727310,
+  "state": "DONE",
+  "tag": "fix-16979-falkor-max-pending-queries",
+  "worktree": "/home/cmux/tortoise-legacy-20261105/.worktrees/fix-16979-falkor-max-pending-queries"
+}
