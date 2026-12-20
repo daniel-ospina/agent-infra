@@ -252,220 +252,56 @@ else
   bad "parse-error: expected rc=1 + parse-error, got rc=$LAST_RC: $LAST_OUT"
 fi
 
-# Baselined parse-error must NOT blind heredoc scanning (#4859 review finding):
-# (a) Real fix-one.sh unmutated with baselined L1035 parse-error passes rc=0.
+# Baselined parse-error uses a SHA-256 immutability lock (zero regex fallback, #4859):
+# (a) Unmutated fix-one.sh matching its exact sha256:<64hex> lock passes rc=0.
 cp "$ROOT/scripts/orchestrator-harness/fix-one.sh" "$FIX/clean-fix-one.sh"
+FIXONE_SHA="$(python3 -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$FIX/clean-fix-one.sh")"
 BASE_FIXONE_CLEAN="$TMPD/base-fixone-clean.tsv"
-printf 'clean-fix-one.sh\tparse-error\t1\t#4475 simulated baselined parse error\n' > "$BASE_FIXONE_CLEAN"
+printf 'clean-fix-one.sh\tparse-error\tsha256:%s\t#4475 simulated sha256 lock\n' "$FIXONE_SHA" > "$BASE_FIXONE_CLEAN"
 LAST_OUT="$(CHECK_HEREDOC_BACKTICKS_ROOT="$FIX" CHECK_HEREDOC_BACKTICKS_BASELINE="$BASE_FIXONE_CLEAN" bash "$GUARD" clean-fix-one.sh 2>&1)"
 LAST_RC=$?
 if [ "$LAST_RC" -eq 0 ]; then
-  ok "parse-error fallback: unmutated fix-one.sh with baselined parse-error passes (rc=0)"
+  ok "parse-error sha256 lock: unmutated fix-one.sh matching lock passes (rc=0)"
 else
-  bad "parse-error fallback: unmutated fix-one.sh expected rc=0, got rc=$LAST_RC: $LAST_OUT"
+  bad "parse-error sha256 lock: unmutated fix-one.sh expected rc=0, got rc=$LAST_RC: $LAST_OUT"
 fi
 
-# (b) Real fix-one.sh mutated to unescape a backtick in L1253 prompt heredoc MUST fail rc=1 even when L1035 parse-error is baselined.
+# (b) Mutating fix-one.sh (unescaping a backtick in L1253 prompt heredoc) MUST fail rc=1 against the lock.
 sed 's/\\`\$BR\\`/`$BR`/' "$ROOT/scripts/orchestrator-harness/fix-one.sh" > "$FIX/mut-fix-one.sh"
 if cmp -s "$ROOT/scripts/orchestrator-harness/fix-one.sh" "$FIX/mut-fix-one.sh"; then
-  bad "parse-error fallback: fix-one.sh prompt mutant anchor did not match"
+  bad "parse-error sha256 lock: fix-one.sh prompt mutant anchor did not match"
 else
   BASE_FIXONE_MUT="$TMPD/base-fixone-mut.tsv"
-  printf 'mut-fix-one.sh\tparse-error\t1\t#4475 simulated baselined parse error\n' > "$BASE_FIXONE_MUT"
+  printf 'mut-fix-one.sh\tparse-error\tsha256:%s\t#4475 simulated sha256 lock\n' "$FIXONE_SHA" > "$BASE_FIXONE_MUT"
   LAST_OUT="$(CHECK_HEREDOC_BACKTICKS_ROOT="$FIX" CHECK_HEREDOC_BACKTICKS_BASELINE="$BASE_FIXONE_MUT" bash "$GUARD" mut-fix-one.sh 2>&1)"
   LAST_RC=$?
-  if [ "$LAST_RC" -eq 1 ] && grep -q 'unquoted-heredoc-backtick' <<<"$LAST_OUT"; then
-    ok "parse-error fallback: mutated fix-one.sh prompt heredoc caught despite baselined parse-error (rc=1)"
+  if [ "$LAST_RC" -eq 1 ] && grep -q 'modified while carrying a baselined shfmt parse-error' <<<"$LAST_OUT"; then
+    ok "parse-error sha256 lock: mutated fix-one.sh rejected rc=1"
   else
-    bad "parse-error fallback: mutated fix-one.sh expected rc=1 + unquoted-heredoc-backtick, got rc=$LAST_RC: $LAST_OUT"
+    bad "parse-error sha256 lock: mutated fix-one.sh expected rc=1 + modified notice, got rc=$LAST_RC: $LAST_OUT"
   fi
 fi
 
-# (c) Synthetic parse-error file with a quoted heredoc containing `cat <<EOF` + backtick must stay clean (no false positive).
-cat > "$FIX/pe_quoted.sh" <<'FIXEOF'
-echo "oops `foo (bar)`"
-cat <<'QEOF'
-cat <<EOF
-`id`
-EOF
-QEOF
-FIXEOF
-BASE_PEQ="$TMPD/base-peq.tsv"
-printf 'pe_quoted.sh\tparse-error\t1\t#4859 synthetic baselined parse error\n' > "$BASE_PEQ"
-LAST_OUT="$(CHECK_HEREDOC_BACKTICKS_ROOT="$FIX" CHECK_HEREDOC_BACKTICKS_BASELINE="$BASE_PEQ" bash "$GUARD" pe_quoted.sh 2>&1)"
+# (c) A clean file carrying a parse-error sha256 lock fails rc=1 as stale baseline.
+BASE_PE_STALE="$TMPD/base-pe-stale.tsv"
+printf 'bare.sh\tparse-error\tsha256:%s\t#4859 stale parse-error lock\n' "$FIXONE_SHA" > "$BASE_PE_STALE"
+LAST_OUT="$(CHECK_HEREDOC_BACKTICKS_ROOT="$FIX" CHECK_HEREDOC_BACKTICKS_BASELINE="$BASE_PE_STALE" bash "$GUARD" bare.sh 2>&1)"
 LAST_RC=$?
-if [ "$LAST_RC" -eq 0 ]; then
-  ok "parse-error fallback: quoted heredoc containing literal <<EOF + backtick stays clean (rc=0)"
+if [ "$LAST_RC" -eq 1 ] && grep -q 'stale baseline' <<<"$LAST_OUT"; then
+  ok "parse-error sha256 lock: clean file with parse-error lock fails rc=1 (stale baseline)"
 else
-  bad "parse-error fallback: quoted heredoc expected rc=0, got rc=$LAST_RC: $LAST_OUT"
+  bad "parse-error sha256 lock: stale parse-error lock expected rc=1, got rc=$LAST_RC: $LAST_OUT"
 fi
 
-# (d) Synthetic parse-error file with heredoc inside double-quoted command substitution MUST be caught.
-cat > "$FIX/pe_dq_comsub.sh" <<'FIXEOF'
-echo "oops `foo (bar)`"
-x="$(cat <<INNER
-`id`
-INNER
-)"
-FIXEOF
-BASE_PEDQ="$TMPD/base-pedq.tsv"
-printf 'pe_dq_comsub.sh\tparse-error\t1\t#4859 synthetic baselined parse error\n' > "$BASE_PEDQ"
-LAST_OUT="$(CHECK_HEREDOC_BACKTICKS_ROOT="$FIX" CHECK_HEREDOC_BACKTICKS_BASELINE="$BASE_PEDQ" bash "$GUARD" pe_dq_comsub.sh 2>&1)"
+# (d) Bare integer count for a parse-error row is rejected rc=1 (immutability lock required).
+BASE_PE_INT="$TMPD/base-pe-int.tsv"
+printf 'clean-fix-one.sh\tparse-error\t1\t#4475 bare count must be rejected\n' > "$BASE_PE_INT"
+LAST_OUT="$(CHECK_HEREDOC_BACKTICKS_ROOT="$FIX" CHECK_HEREDOC_BACKTICKS_BASELINE="$BASE_PE_INT" bash "$GUARD" clean-fix-one.sh 2>&1)"
 LAST_RC=$?
-if [ "$LAST_RC" -eq 1 ] && grep -q 'unquoted-heredoc-backtick' <<<"$LAST_OUT"; then
-  ok "parse-error fallback: heredoc inside double-quoted \$(...) caught despite baselined parse-error (rc=1)"
+if [ "$LAST_RC" -eq 1 ] && grep -q 'bare counts rejected' <<<"$LAST_OUT"; then
+  ok "parse-error sha256 lock: bare integer count rejected rc=1"
 else
-  bad "parse-error fallback: double-quoted \$(...) expected rc=1 + unquoted-heredoc-backtick, got rc=$LAST_RC: $LAST_OUT"
-fi
-
-# (e) Multiple heredocs on the same line in a parse-error file (`cat <<'A' <<B`): B MUST still be scanned.
-cat > "$FIX/pe_two_hdocs.sh" <<'FIXEOF'
-echo "oops `foo (bar)`"
-cat <<'A' <<B
-safe in A
-A
-`id`
-B
-FIXEOF
-BASE_PET="$TMPD/base-pet.tsv"
-printf 'pe_two_hdocs.sh\tparse-error\t1\t#4859 synthetic baselined parse error\n' > "$BASE_PET"
-LAST_OUT="$(CHECK_HEREDOC_BACKTICKS_ROOT="$FIX" CHECK_HEREDOC_BACKTICKS_BASELINE="$BASE_PET" bash "$GUARD" pe_two_hdocs.sh 2>&1)"
-LAST_RC=$?
-if [ "$LAST_RC" -eq 1 ] && grep -q 'unquoted-heredoc-backtick' <<<"$LAST_OUT"; then
-  ok "parse-error fallback: second heredoc on same line (cat <<'A' <<B) caught (rc=1)"
-else
-  bad "parse-error fallback: cat <<'A' <<B expected rc=1 + unquoted-heredoc-backtick, got rc=$LAST_RC: $LAST_OUT"
-fi
-
-# (f) Closing quote of a multi-line string before heredoc opener in a parse-error file MUST stay fail-closed.
-cat > "$FIX/pe_ml_quote.sh" <<'FIXEOF'
-echo "oops `foo (bar)`"
-x="line1
-line2"; cat <<B
-`id`
-B
-FIXEOF
-BASE_PEML="$TMPD/base-peml.tsv"
-printf 'pe_ml_quote.sh\tparse-error\t1\t#4859 synthetic baselined parse error\n' > "$BASE_PEML"
-LAST_OUT="$(CHECK_HEREDOC_BACKTICKS_ROOT="$FIX" CHECK_HEREDOC_BACKTICKS_BASELINE="$BASE_PEML" bash "$GUARD" pe_ml_quote.sh 2>&1)"
-LAST_RC=$?
-if [ "$LAST_RC" -eq 1 ] && grep -q 'unquoted-heredoc-backtick' <<<"$LAST_OUT"; then
-  ok "parse-error fallback: heredoc after multi-line closing quote caught (rc=1)"
-else
-  bad "parse-error fallback: multi-line closing quote expected rc=1 + unquoted-heredoc-backtick, got rc=$LAST_RC: $LAST_OUT"
-fi
-
-# (g) A trailing backslash joins body lines in an unquoted heredoc (bash removes backslash-newline),
-#     so a raw `EOF` right after `body\` is NOT the terminator — the live backtick below MUST be caught.
-cat > "$FIX/pe_cont.sh" <<'FIXEOF'
-echo "oops `foo (bar)`"
-cat <<EOF
-body\
-EOF
-`id`
-EOF
-FIXEOF
-BASE_PEC="$TMPD/base-pec.tsv"
-printf 'pe_cont.sh\tparse-error\t1\t#4859 synthetic baselined parse error\n' > "$BASE_PEC"
-LAST_OUT="$(CHECK_HEREDOC_BACKTICKS_ROOT="$FIX" CHECK_HEREDOC_BACKTICKS_BASELINE="$BASE_PEC" bash "$GUARD" pe_cont.sh 2>&1)"
-LAST_RC=$?
-if [ "$LAST_RC" -eq 1 ] && grep -q 'unquoted-heredoc-backtick' <<<"$LAST_OUT"; then
-  ok "parse-error fallback: backslash-continued heredoc body (body\\ then EOF) catches backtick (rc=1)"
-else
-  bad "parse-error fallback: backslash-continued heredoc body expected rc=1 + unquoted-heredoc-backtick, got rc=$LAST_RC: $LAST_OUT"
-fi
-
-# (h) Prior-line closing quote straddling a later quoted arg (`b"; cat <<EOF > "$out"`) MUST be caught.
-cat > "$FIX/pe_ml_straddle.sh" <<'FIXEOF'
-echo "oops `foo (bar)`"
-x="a
-b"; cat <<EOF > "$out"
-`echo LIVE-3`
-EOF
-FIXEOF
-BASE_PESTR="$TMPD/base-pestr.tsv"
-printf 'pe_ml_straddle.sh\tparse-error\t1\t#4859 synthetic baselined parse error\n' > "$BASE_PESTR"
-LAST_OUT="$(CHECK_HEREDOC_BACKTICKS_ROOT="$FIX" CHECK_HEREDOC_BACKTICKS_BASELINE="$BASE_PESTR" bash "$GUARD" pe_ml_straddle.sh 2>&1)"
-LAST_RC=$?
-if [ "$LAST_RC" -eq 1 ] && grep -q 'unquoted-heredoc-backtick' <<<"$LAST_OUT"; then
-  ok "parse-error fallback: straddling quotes (b\"; cat <<EOF > \"\$out\") caught (rc=1)"
-else
-  bad "parse-error fallback: straddling quotes expected rc=1 + unquoted-heredoc-backtick, got rc=$LAST_RC: $LAST_OUT"
-fi
-
-# (i) Single-line arithmetic shift `$((1<<2))` in a parse-error file must NOT open a phantom heredoc.
-cat > "$FIX/pe_arith_shift.sh" <<'FIXEOF'
-oops="foo `bar (baz)`"
-echo $((1<<2))
-# use `date`
-FIXEOF
-BASE_PEAR="$TMPD/base-pear.tsv"
-printf 'pe_arith_shift.sh\tparse-error\t1\t#4859 synthetic baselined parse error\n' > "$BASE_PEAR"
-LAST_OUT="$(CHECK_HEREDOC_BACKTICKS_ROOT="$FIX" CHECK_HEREDOC_BACKTICKS_BASELINE="$BASE_PEAR" bash "$GUARD" pe_arith_shift.sh 2>&1)"
-LAST_RC=$?
-if [ "$LAST_RC" -eq 0 ]; then
-  ok "parse-error fallback: \$((1<<2)) does not open a phantom heredoc (rc=0)"
-else
-  bad "parse-error fallback: \$((1<<2)) expected rc=0, got rc=$LAST_RC: $LAST_OUT"
-fi
-
-# (j) Literal `<<EOF` inside quotes (`grep -q '<<EOF' x`) must NOT swallow a following unquoted heredoc.
-cat > "$FIX/pe_grep_literal.sh" <<'FIXEOF'
-oops="foo `bar (baz)`"
-grep -q '<<EOF' x
-awk '/<<EOF/' /dev/null
-cat <<END
-`id`
-END
-FIXEOF
-BASE_PEGL="$TMPD/base-pegl.tsv"
-printf 'pe_grep_literal.sh\tparse-error\t1\t#4859 synthetic baselined parse error\n' > "$BASE_PEGL"
-LAST_OUT="$(CHECK_HEREDOC_BACKTICKS_ROOT="$FIX" CHECK_HEREDOC_BACKTICKS_BASELINE="$BASE_PEGL" bash "$GUARD" pe_grep_literal.sh 2>&1)"
-LAST_RC=$?
-if [ "$LAST_RC" -eq 1 ] && grep -q 'unquoted-heredoc-backtick' <<<"$LAST_OUT"; then
-  ok "parse-error fallback: literal '<<EOF' in grep/awk does not hide later heredoc (rc=1)"
-else
-  bad "parse-error fallback: literal '<<EOF' expected rc=1 + unquoted-heredoc-backtick, got rc=$LAST_RC: $LAST_OUT"
-fi
-
-# (k) Quoted delimiter containing whitespace (`cat <<'EOF x'`) terminates on `EOF x`, never swallowing later heredoc.
-cat > "$FIX/pe_quoted_ws.sh" <<'FIXEOF'
-oops="foo `bar (baz)`"
-cat <<'EOF x'
-`safe`
-EOF x
-cat <<END
-`id`
-END
-FIXEOF
-BASE_PEQWS="$TMPD/base-peqws.tsv"
-printf 'pe_quoted_ws.sh\tparse-error\t1\t#4859 synthetic baselined parse error\n' > "$BASE_PEQWS"
-LAST_OUT="$(CHECK_HEREDOC_BACKTICKS_ROOT="$FIX" CHECK_HEREDOC_BACKTICKS_BASELINE="$BASE_PEQWS" bash "$GUARD" pe_quoted_ws.sh 2>&1)"
-LAST_RC=$?
-if [ "$LAST_RC" -eq 1 ] && grep -q 'unquoted-heredoc-backtick' <<<"$LAST_OUT"; then
-  ok "parse-error fallback: quoted delimiter with space terminates cleanly and catches later heredoc (rc=1)"
-else
-  bad "parse-error fallback: quoted delimiter with space expected rc=1 + unquoted-heredoc-backtick, got rc=$LAST_RC: $LAST_OUT"
-fi
-
-# (l) `<<-` strips leading tabs only at the logical line start, never on a continuation line:
-#     `EO\` + `\tF` joins to `EO\tF` (not `EOF`), so the heredoc stays open and the backtick executes.
-{
-  printf 'echo "oops `foo (bar)`"\n'
-  printf 'cat > out.txt <<-EOF\n'
-  printf 'EO\\\n'
-  printf '\tF\n'
-  printf '`echo LIVE`\n'
-  printf '\tEOF\n'
-} > "$FIX/pe_cont_dash.sh"
-BASE_PECD="$TMPD/base-pecd.tsv"
-printf 'pe_cont_dash.sh\tparse-error\t1\t#4859 synthetic baselined parse error\n' > "$BASE_PECD"
-LAST_OUT="$(CHECK_HEREDOC_BACKTICKS_ROOT="$FIX" CHECK_HEREDOC_BACKTICKS_BASELINE="$BASE_PECD" bash "$GUARD" pe_cont_dash.sh 2>&1)"
-LAST_RC=$?
-if [ "$LAST_RC" -eq 1 ] && grep -q 'unquoted-heredoc-backtick' <<<"$LAST_OUT"; then
-  ok "parse-error fallback: <<- continuation keeps the continuation line's tab (EO\\ + tab-F is not EOF) catches backtick (rc=1)"
-else
-  bad "parse-error fallback: <<- continuation tab case expected rc=1 + unquoted-heredoc-backtick, got rc=$LAST_RC: $LAST_OUT"
+  bad "parse-error sha256 lock: bare integer count expected rc=1, got rc=$LAST_RC: $LAST_OUT"
 fi
 
 BASE_OK="$TMPD/base-ok.tsv"

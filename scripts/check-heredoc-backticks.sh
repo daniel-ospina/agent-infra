@@ -20,11 +20,12 @@
 #   4. Stage C: emits JSON only for Stage B hit files and walks the full AST in
 #      Python 3 stdlib to check `Redirect.Word` quoting and collect exact
 #      `(file, opener_line, backtick_line, col)` findings.
-#   5. Parse-error fallback (fail-closed): files that Stage A reported as
-#      `parse-error` are NOT skipped — a conservative line-based unquoted-heredoc
-#      scanner still inspects them and emits `unquoted-heredoc-backtick` findings,
-#      so a baselined `parse-error` cannot hide a bare backtick added elsewhere
-#      in the file (e.g., `fix-one.sh:1253` below its baselined L1035 error).
+#   5. Parse-error immutability lock (zero regex fallback): any file that Stage A
+#      reports as `parse-error` cannot be AST-scanned. Grandfathered entries in
+#      `heredoc-backticks-baseline.tsv` MUST pin `sha256:<64hex>` of the exact
+#      file bytes (bare integer counts are rejected). Modifying a locked
+#      `parse-error` file fails rc=1 until its parse error is fixed, making it
+#      impossible to add an unscanned heredoc backtick behind a baselined error.
 #
 # Opt-out: `# verified: <non-empty reason>` on the heredoc opener line (trailing
 # comment) or immediately above the opener line. Bare `# verified:` or comments
@@ -149,6 +150,7 @@ done
 
 # ── Orchestrate canary + Stage A + pre-filter + Stage B + Stage C + baseline ────────
 exec python3 - "$ROOT" "$IMAGE" "$USE_DOCKER" "${SHFMT_BIN:-}" "$BASELINE" "${REL_TARGETS[@]}" <<'PY'
+import hashlib
 import json
 import os
 import re
@@ -165,6 +167,7 @@ PARSE_ERR_RE = re.compile(r"^(.+?):([0-9]+):([0-9]+): ")
 VERIFIED_INLINE_RE = re.compile(r"(?:^|[ \t])#[ \t]*verified:[ \t]*\S")
 VERIFIED_ABOVE_RE = re.compile(r"^[ \t]*#[ \t]*verified:[ \t]*\S")
 ISSUE_REF_RE = re.compile(r"#[0-9]+")
+SHA256_LOCK_RE = re.compile(r"^sha256:([0-9a-f]{64})$")
 VALID_RULES = {"unquoted-heredoc-backtick", "parse-error"}
 
 # Shared POSIX sh pipeline run either inside ONE docker container or locally via SHFMT_BIN.
@@ -348,179 +351,13 @@ def walk_ast(node, rel, hits, hdoc_line=None):
             walk_ast(item, rel, hits, hdoc_line)
 
 
-HEREDOC_OP_RE = re.compile(r"(?<!<)<<(?!<)(-?)")
-
-
-ARITH_SPAN_RE = re.compile(r"\$\(\([^)]*\)\)")
-
-
-def _unescaped_backtick_spans(line: str):
-    """Return starting 1-based column of each unescaped backtick pair (or lone unclosed backtick)."""
-    cols = []
-    i = 0
-    n = len(line)
-    while i < n:
-        if line[i] == "`":
-            bs = 0
-            j = i - 1
-            while j >= 0 and line[j] == "\\":
-                bs += 1
-                j -= 1
-            if bs % 2 == 0:
-                cols.append(i + 1)
-        i += 1
-    return [cols[k] for k in range(0, len(cols), 2)]
-
-
-def _read_hdoc_delim(line: str, pos: int):
-    """Read a bash heredoc delimiter word starting at `pos` (right after `<<`/`<<-`).
-
-    Returns (delim, is_quoted, valid). Unclosed quotes or trailing backslashes return
-    valid=False so fragments like `grep -q '<<EOF'` or `awk '/<<EOF/'` are never read
-    as quoted heredocs, while quoted delimiters with spaces (`cat <<'EOF x'`) stay intact.
-    """
-    n = len(line)
-    i = pos
-    while i < n and line[i] in " \t":
-        i += 1
-    out = []
-    quoted = False
-    while i < n and line[i] not in " \t|&;<>#()":
-        ch = line[i]
-        if ch == "\\":
-            if i + 1 >= n:
-                return "", False, False
-            quoted = True
-            out.append(line[i + 1])
-            i += 2
-        elif ch == "$" and i + 1 < n and line[i + 1] in ("'", '"'):
-            quoted = True
-            q = line[i + 1]
-            i += 2
-            closed = False
-            while i < n:
-                if line[i] == q:
-                    closed = True
-                    i += 1
-                    break
-                if q == "'" and line[i] == "\\" and i + 1 < n:
-                    out.append(line[i + 1])
-                    i += 2
-                elif q == '"' and line[i] == "\\" and i + 1 < n and line[i + 1] in ('"', "\\", "$", "`"):
-                    out.append(line[i + 1])
-                    i += 2
-                else:
-                    out.append(line[i])
-                    i += 1
-            if not closed:
-                return "", False, False
-        elif ch in ("'", '"'):
-            quoted = True
-            q = ch
-            i += 1
-            closed = False
-            while i < n:
-                if line[i] == q:
-                    closed = True
-                    i += 1
-                    break
-                if q == '"' and line[i] == "\\" and i + 1 < n and line[i + 1] in ('"', "\\", "$", "`"):
-                    out.append(line[i + 1])
-                    i += 2
-                else:
-                    out.append(line[i])
-                    i += 1
-            if not closed:
-                return "", False, False
-        else:
-            out.append(ch)
-            i += 1
-    delim = "".join(out)
-    return (delim, quoted, True) if delim else ("", False, False)
-
-
-def _odd_trailing_backslashes(s: str) -> bool:
-    """True iff `s` ends in an odd run of backslashes (a bash backslash-newline continuation)."""
-    n = 0
-    k = len(s) - 1
-    while k >= 0 and s[k] == "\\":
-        n += 1
-        k -= 1
-    return n % 2 == 1
-
-
-def scan_parse_error_fallback(rel: str):
-    """Fail-closed heredoc scanner for files Stage A could not parse via shfmt.
-
-    Deliberately does NOT attempt quote-pairing on unparseable lines (so a closing quote
-    from a prior line can never straddle and hide an opener like `b"; cat <<EOF > "$out"`).
-    Only full-line `#` comments and single-line `$((...))` arithmetic spans are skipped.
-    """
+def file_sha256(rel: str) -> str:
     path = rel if os.path.isabs(rel) else os.path.join(root, rel)
     try:
-        with open(path, "r", encoding="utf-8", errors="replace") as fh:
-            lines = fh.read().splitlines()
+        with open(path, "rb") as fh:
+            return hashlib.sha256(fh.read()).hexdigest()
     except OSError as exc:
-        die_py(f"cannot read parse-error file '{rel}': {exc}", 2)
-    hits = []
-    i = 0
-    while i < len(lines):
-        ln = lines[i]
-        if ln.lstrip().startswith("#"):
-            i += 1
-            continue
-        scan_ln = ARITH_SPAN_RE.sub(" ", ln)
-        # Queue ALL heredocs opened on this line in FIFO order (e.g. `cat <<'A' <<B`).
-        queue = []
-        for m in HEREDOC_OP_RE.finditer(scan_ln):
-            dash = m.group(1)
-            delim, is_quoted, valid = _read_hdoc_delim(scan_ln, m.end())
-            if valid:
-                queue.append((i + 1, dash, delim, is_quoted))
-        if queue:
-            j = i + 1
-            all_terminated = True
-            for opener_line, dash, delim, is_quoted in queue:
-                found_term = False
-                while j < len(lines):
-                    body = lines[j]
-                    if is_quoted:
-                        # Quoted delimiter: the body is literal, so backticks never execute
-                        # and there is no backslash-newline continuation.
-                        if (body.lstrip("\t") if dash else body) == delim:
-                            found_term = True
-                            j += 1
-                            break
-                        j += 1
-                        continue
-                    # Unquoted delimiter: bash removes backslash-newline inside the body, so
-                    # logical lines join across trailing-backslash continuations BEFORE the
-                    # terminator is compared — `body\` + `EOF` is `bodyEOF`, not the end.
-                    start_j = j
-                    logical = body.lstrip("\t") if dash else body
-                    while _odd_trailing_backslashes(logical) and j + 1 < len(lines):
-                        j += 1
-                        # `<<-` strips leading tabs only at the logical line start, never on
-                        # a continuation line, so keep the continuation's tabs verbatim.
-                        logical = logical[:-1] + lines[j]
-                    if logical == delim:
-                        found_term = True
-                        j += 1
-                        break
-                    for k in range(start_j, j + 1):
-                        for col in _unescaped_backtick_spans(lines[k]):
-                            hits.append((rel, opener_line, k + 1, col))
-                    j += 1
-                if not found_term:
-                    all_terminated = False
-                    break
-            # Only advance past the body when every queued heredoc matched a real terminator;
-            # an unmatched/phantom heredoc must never swallow the rest of the file unscanned.
-            if all_terminated:
-                i = j
-                continue
-        i += 1
-    return hits
+        die_py(f"cannot hash '{rel}': {exc}", 2)
 
 
 def is_verified_exempt(rel, opener_line):
@@ -553,15 +390,26 @@ def load_baseline(path):
                 continue
             parts = line.split("\t")
             if len(parts) != 4:
-                errors.append(f"{path}:{lineno}: expected 4 tab-separated columns (file, rule, count, reason), got {len(parts)}")
+                errors.append(f"{path}:{lineno}: expected 4 tab-separated columns (file, rule, count_or_sha256, reason), got {len(parts)}")
                 continue
-            bf, rule, count_s, reason = parts
+            bf, rule, val_s, reason = parts
             if not bf or rule not in VALID_RULES:
                 errors.append(f"{path}:{lineno}: invalid file or rule '{rule}'")
                 continue
-            if not count_s.isdigit() or int(count_s) < 1:
-                errors.append(f"{path}:{lineno}: count must be a positive integer, got '{count_s}'")
-                continue
+            if rule == "parse-error":
+                m_sha = SHA256_LOCK_RE.match(val_s)
+                if not m_sha:
+                    errors.append(
+                        f"{path}:{lineno}: parse-error baseline must use sha256:<64hex> immutability lock "
+                        f"(bare counts rejected), got '{val_s}'"
+                    )
+                    continue
+                entry = ("sha256", m_sha.group(1), reason)
+            else:
+                if not val_s.isdigit() or int(val_s) < 1:
+                    errors.append(f"{path}:{lineno}: count must be a positive integer, got '{val_s}'")
+                    continue
+                entry = ("count", int(val_s), reason)
             if not reason.strip() or not ISSUE_REF_RE.search(reason):
                 errors.append(f"{path}:{lineno}: reason must be non-empty and cite a tracking issue (#<num>)")
                 continue
@@ -569,7 +417,7 @@ def load_baseline(path):
             if key in base:
                 errors.append(f"{path}:{lineno}: duplicate baseline entry for {bf} ({rule})")
                 continue
-            base[key] = (int(count_s), reason)
+            base[key] = entry
     return base, errors
 
 
@@ -630,9 +478,6 @@ if rc != 0:
 if unexpected_stderr:
     die_py("unexpected shfmt output: " + "; ".join(unexpected_stderr[:3]), 2)
 
-for rel in sorted({r for r, _, _ in parse_errors}):
-    raw_hits.extend(scan_parse_error_fallback(rel))
-
 # Deduplicate (rel, opener_line, bt_line, col) and apply `# verified: <reason>` opt-out.
 findings = []
 exempt_count = 0
@@ -677,22 +522,50 @@ regressions = []
 stale = []
 baselined_ok = 0
 for key in sorted(set(actual_counts) | set(baseline)):
+    rel, rule = key
     act = actual_counts.get(key, 0)
-    exp, reason = baseline.get(key, (0, ""))
+    if rule == "parse-error":
+        if key not in baseline:
+            regressions.append((key, act, "unbaselined", details.get(key, [])))
+        elif act == 0:
+            _, exp_hex, reason = baseline[key]
+            stale.append((key, 0, f"sha256:{exp_hex[:12]}…", reason))
+        else:
+            _, exp_hex, reason = baseline[key]
+            actual_hex = file_sha256(rel)
+            if actual_hex != exp_hex:
+                regressions.append((
+                    key,
+                    act,
+                    f"sha256:{exp_hex[:12]}…",
+                    [
+                        f"{rel} was modified while carrying a baselined shfmt parse-error "
+                        f"(expected sha256:{exp_hex[:12]}…, got sha256:{actual_hex[:12]}…); "
+                        f"its heredocs cannot be AST-scanned — fix the parse error ({reason}) "
+                        f"instead of editing an unscannable file"
+                    ] + details.get(key, []),
+                ))
+            else:
+                baselined_ok += 1
+        continue
+    if key in baseline:
+        _, exp, reason = baseline[key]
+    else:
+        exp, reason = 0, ""
     if act > exp:
-        regressions.append((key, act, exp, details.get(key, [])))
+        regressions.append((key, act, str(exp), details.get(key, [])))
     elif act < exp:
-        stale.append((key, act, exp, reason))
+        stale.append((key, act, str(exp), reason))
     else:
         baselined_ok += act
 
 if regressions or stale:
-    for (rel, rule), act, exp, msgs in regressions:
-        print(f"❌ {rule}: {rel} has {act} finding(s) (baseline={exp})", file=sys.stderr)
+    for (rel, rule), act, exp_label, msgs in regressions:
+        print(f"❌ {rule}: {rel} has {act} finding(s) (baseline={exp_label})", file=sys.stderr)
         for m in msgs:
             print(f"     {m}", file=sys.stderr)
-    for (rel, rule), act, exp, reason in stale:
-        print(f"❌ stale baseline: {rel} ({rule}) has {act} finding(s), baseline expects {exp} — shrink/remove entry ({reason})", file=sys.stderr)
+    for (rel, rule), act, exp_label, reason in stale:
+        print(f"❌ stale baseline: {rel} ({rule}) has {act} finding(s), baseline expects {exp_label} — shrink/remove entry ({reason})", file=sys.stderr)
     print(f"❌ heredoc-backticks: {len(regressions)} regression(s), {len(stale)} stale baseline entr(y/ies) across {len(rel_targets)} file(s)", file=sys.stderr)
     sys.exit(1)
 
