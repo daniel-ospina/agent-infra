@@ -330,7 +330,7 @@ def spend_destructive_flags(question: str, context: str = "") -> List[str]:
 _UX_COPY_TEXT_RE = re.compile(
     r"\b(?:ui|ux|user[- ]facing|user\s+experience|copywriting|"
     r"(?:pricing|website|onboarding|product|marketing|ui|ux)\s+copy|"
-    r"(?:copy|label|message)\s+(?:for|on|in)\s+(?:the\s+)?(?:ui|app|page|screen|site|website)|"
+    r"(?:copy|label|message)\s+(?:for|on|in)\s+(?:the\s+)?(?:[\w-]+\s+){0,2}(?:ui|app|page|screen|site|website)|"
     r"(?:button|ui|field|form)\s+label|(?:error|status|help|empty[- ]state|user)\s+message|"
     r"onboarding\s+(?:screen|flow|copy|experience)|empty[- ]state|"
     r"error[- ]message|landing[- ]page|headline|button|layout|screen|tone|"
@@ -370,7 +370,9 @@ _TRIVIAL_DANGER = re.compile(
     r"\b(?:ontology|contract|public\s+(?:tool|api|method)|surface|ux|ui|user[- ]facing|copywriting|"
     r"copy|screen|layout|tone|label|message|onboarding|headline|empty[- ]state|"
     r"production|deploy|delete|drop|remove|rename|spend|budget|pay|secret|credential|key|"
-    r"security|owner|decision|p0|irreversible|which|choose|pick|prefer|decide|option|whether|vs)\b", re.I)
+    r"security|owner|decision|p0|irreversible|which|choose|pick|prefer|decide|option|whether|vs|"
+    r"or\s+(?:refactor|rewrite|migrate|redesign|implement|build|replace|delete|remove|choose|pick|"
+    r"decide|change|update|upgrade|add|create|draft|design))\b", re.I)
 
 
 def is_trivial_ask(question: str, context: str = "") -> bool:
@@ -1537,12 +1539,16 @@ def submit_brief(brief: Optional[Dict[str, Any]] = None, *,
         }]
         return _ax_refusal(failure, receipt_id=receipt_id or None)
     elif not route:
-        wf_low = required_workflow.lower()
-        daniel_tokens = (
-            "tortoise_light", "tortoise_full", "tortoise-decide:light", "tortoise-decide:full",
-            "tortoise_decide_revisit", "human_approval", "research_options", "criteria_check",
-            "approval", "decision", "reopen")
-        if not any(tok in wf_low for tok in daniel_tokens):
+        wf_low = " ".join(required_workflow.lower().split())
+        daniel_exact = {
+            "tortoise_light", "tortoise_full", "tortoise_light_plus_tech_validation",
+            "tortoise_full_plus_tech_validation", "tortoise_decide_revisit", "human_approval",
+            "research_options", "criteria_check", "approval", "decision", "reopen",
+            "tortoise-decide:light", "tortoise-decide:full", "tortoise-decide:revisit",
+        }
+        daniel_prefixes = ("tortoise-decide:light ", "tortoise-decide:full ",
+                           "tortoise-decide:revisit ")
+        if not (wf_low in daniel_exact or wf_low.startswith(daniel_prefixes)):
             failure = [{
                 "code": "route_does_not_reach_daniel", "field": "required_workflow",
                 "message": "required_workflow %r does not map to a Daniel-reaching workflow"

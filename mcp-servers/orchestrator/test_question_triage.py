@@ -349,6 +349,8 @@ def test_trivial_patterns_are_whole_text_and_do_not_override_questions(tmp_path)
     # the positive control: a genuine whole-text trivial ask still auto-continues
     assert qt.is_trivial_ask("Should I continue with the next step?") is True
     assert qt.is_trivial_ask("Please run the tests or the linter.") is True
+    assert qt.is_trivial_ask("Please fix the typo or refactor the module.") is False
+    assert qt.is_trivial_ask("Please run the tests or rewrite the entire module.") is False
     r_ok = qt.triage("Should I continue with the next step?", transport=_transport_for(sig),
                      store=_store(tmp_path), persist=False)
     assert r_ok["route"] == "AUTO_DO", r_ok
@@ -679,6 +681,9 @@ def test_text_guard_flags_guard_degraded_prose_without_files(tmp_path):
               "Please rewrite the user-facing copy on the pricing page.",
               "What should the error message say when login fails?",
               "Rewrite the copy on the landing page.",
+              "Rewrite the copy for the settings page.",
+              "Update the copy on the checkout page.",
+              "Should we tweak the copy for the settings page?",
               "Should we add a new public MCP tool for reminders?"):
         r = qt.triage(q, store=_store(tmp_path), persist=False)
         assert r["degraded"] is True
@@ -717,7 +722,8 @@ def test_submit_brief_unknown_receipt_and_missing_route_are_refused(tmp_path):
     assert b["refused"] is True and any(f["code"] == "missing_stage1_route"
                                         for f in b["exact_failures"]), b
     for wf in ("auto-continue", "decide-locally", "auto-fix-process",
-               "research-then-recheck", "clarify-or-research-before-asking"):
+               "research-then-recheck", "clarify-or-research-before-asking",
+               "auto_approval", "no-decision-needed", "pending-approval"):
         c = qt.submit_brief(good, required_workflow=wf, store=_store(tmp_path))
         assert c["refused"] is True and any(f["code"] == "route_does_not_reach_daniel"
                                             for f in c["exact_failures"]), (wf, c)

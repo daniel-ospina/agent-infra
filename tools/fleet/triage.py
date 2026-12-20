@@ -688,13 +688,18 @@ _DONE_CLAUSE = re.compile(
     r"\b(?:merged|landed|fixed|chose|chosen|shipped|deployed|completed|finished|recorded|"
     r"approved|decided|recommended|implemented|updated|added|removed|verified|ran|passed|"
     r"wrote|posted|closed|pushed|committed|sent|opened|signed|released|replied|responded)\b", re.I)
-# Owner-decision request cues in declarative (no '?') form.
+# Owner-decision request cues in declarative (no '?') form. Imperative at the
+# clause start or an owner-addressed request — never a bare report verb like
+# "the bench results recommend that…".
 _DECLARATIVE_CUE = re.compile(
-    r"\b(?:please\s+)?(?:approve|recommend|pick|choose|decide|select|rule\s+on|sign\s*off)"
-    r"\b|\b(?:need|needs|want|wants)\s+you\s+to\s+(?:approve|recommend|pick|choose|decide|"
+    r"^\s*(?:please\s+|then\s+|now\s+)?(?:approve|recommend|pick|choose|decide|select|"
+    r"rule\s+on|sign\s*off)\b|"
+    r"^\s*i\s+(?:recommend|suggest|propose)\s+(?:option|that)\b|"
+    r"^\s*option\s+[A-Za-z0-9]\b|"
+    r"\b(?:need|needs|want|wants)\s+you\s+to\s+(?:approve|recommend|pick|choose|decide|"
     r"select|confirm|rule)\b|\b(?:we\s+should|should\s+(?:we|i)|shall\s+(?:we|i)|"
     r"can\s+we|do\s+we)\b|\bwhich\s+(?:option|one|approach|path)\b|"
-    r"\bchoose\s+between\b|\bpick\s+(?:one|between|option)\b|"
+    r"\bchoose\s+between\b|\b(?:pick|choose)\s+option\b|\bgo\s+with\s+option\b|"
     r"\bdecide\s+(?:whether|between)\b|\bneeds?\s+(?:your\s+)?(?:approval|decision|call)\b|"
     r"\b(?:approval|decision|sign[- ]?off)\s+(?:needed|required)\b", re.I)
 
@@ -764,11 +769,9 @@ def ask_signal_detail(text: str, *, context: str = "", transport=None,
             signal = ASKED
     elif opaque:
         # Live classifier opacity is trusted; in DEGRADED mode mechanical signals alone (a bare
-        # path in a finished report, for example) are not proof the turn asked anything.
-        opaque_shape = bool(re.search(
-            r"\b(?:blocked\s+on\b|choose\s+(?:between|option)|pick\s+option|go\s+with\s+option|"
-            r"recommend\s+(?:option|that)|needs?\s+a\s+choice|which\s+option)\b", body, re.I))
-        if res.get("degraded") and mech != ASKED and not (opaque_shape or ask_shape):
+        # path in a finished report, for example) are not proof the turn asked anything. The same
+        # completion-disarmed declarative-ask detector decides whether an opaque tail is an ask.
+        if res.get("degraded") and mech != ASKED and not ask_shape:
             signal = NOT_ASKED
         else:
             signal = ASKED
