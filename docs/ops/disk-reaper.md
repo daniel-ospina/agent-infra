@@ -448,15 +448,16 @@ headroom.
 `scripts/reap-runner-work.sh` owns the rule; the class only runs it and accounts per filesystem.
 
 * **Discovery** is a bounded, documented glob list — `/opt/gh-runner*/_work`,
-  `$HOME/actions-runner*/_work`, `$HOME/actions-runner/*/_work`, `/tmp/actions-runner*/_work`,
+  `$HOME/actions-runner*/_work`, `$HOME/actions-runner/*/_work`, `/home/*/actions-runner*/_work`,
+  `/home/*/actions-runner/*/_work`, `/tmp/actions-runner*/_work`,
   `/tmp/actions-runner/*/_work` — as `DISK_REAPER_RUNNER_GLOBS`
   (space-separated, handed down as `REAP_RW_GLOBS`). A SET-but-EMPTY value is a **refusal at startup**
   (exit 3), the rule `BOUNDED_LIB` already gets: `${X:-default}` would silently substitute the WIDEST
   sweep for an emptied seam, which is the delete direction. A glob that matches nothing is ordinary; a
   glob list set EXPLICITLY that matches NOTHING is `misconfigured` + `?` (see below).
   ⛔ **BOTH DEPTHS SHIP, AND THE NESTED PAIR IS NOT OPTIONAL.** Globs expand ONE level as written, and
-  this repo's own `scripts/ci_runner_pool.sh` defaults `RUNNER_ROOT=/tmp/actions-runner` and copies the
-  template into `$RUNNER_ROOT/<name>` — so a POOLED runner's `_work` is `/tmp/actions-runner/<name>/_work`,
+  this repo's own `scripts/ci_runner_pool.sh` resolves `RUNNER_ROOT` to a durable home default (`$CELL_HOME`/`$HOME`/passwd `actions-runner`, #1698; legacy `/tmp/actions-runner`) and copies the
+  template into `$RUNNER_ROOT/<name>` — so a POOLED runner's `_work` is `$RUNNER_ROOT/<name>/_work` (legacy `/tmp/actions-runner/<name>/_work`),
   one level deeper than a flat `/opt/gh-runner-x64/_work` install. A flat-only default matched nothing on
   a pooled cell, and this class reads a default-glob miss as a MEASURED EMPTY POPULATION (`roots=0
   census=ok`, exit 0) by design — so the class was **INERT ON A CELL WHILE REPORTING HEALTHY**, which is
@@ -964,9 +965,9 @@ AN ENVIRONMENT VARIABLE.** The reaper asks every **discovered install's parent**
 pool's own layout makes that the pool's cache root (`CACHE_ROOT=${RUNNER_CACHE_ROOT-$RUNNER_ROOT/_cache}`
 with the installs at `$RUNNER_ROOT/gh-runner-*`) — so on the `RUNNER_ROOT=/opt` box this repo documents
 as live the class reaches `/opt/_cache` **whatever** the invoking shell or a scheduled unit does or does
-not export. The list's third entry still derives from `${RUNNER_ROOT:-/tmp/actions-runner}/_cache` as a
+not export. The list's fourth entry derives from `${RUNNER_ROOT:+$RUNNER_ROOT/_cache}` (#1698) as a
 compat net, but ⛔ deriving from that variable alone was **not** one source: neither scheduled artifact
-renders `RUNNER_ROOT`, so on a cell the reaper saw `/tmp/actions-runner/_cache`, matched nothing, and
+renders `RUNNER_ROOT`, so on a cell the reaper saw legacy `/tmp/actions-runner/_cache`, matched nothing, and
 reported `ok` while the pool filled a directory no glob covered. `case P` of the suite pins the
 derivation AND reads the pool's own `CACHE_ROOT=` expression to assert the two resolve to the SAME
 directory — the cross-tool check this paragraph used to promise in prose only. `shared_root=derived (…)`

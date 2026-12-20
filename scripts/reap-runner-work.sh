@@ -98,12 +98,14 @@
 #   REAP_RW_GLOBS       space-separated globs of `_work` roots (same as --glob; `disk-reaper.sh` passes
 #                       its own DISK_REAPER_RUNNER_GLOBS down here). Default:
 #                           /opt/gh-runner*/_work $HOME/actions-runner*/_work $HOME/actions-runner/*/_work
+#                           /home/*/actions-runner*/_work /home/*/actions-runner/*/_work
 #                           /tmp/actions-runner*/_work /tmp/actions-runner/*/_work
 #                       ⛔ BOTH DEPTHS, AND THE NESTED PAIR IS NOT OPTIONAL. Globs are expanded ONE level,
 #                       as written, so a flat pattern cannot reach a layout that nests the install one
 #                       directory deeper — and that is the layout this repo's own `ci_runner_pool.sh`
-#                       CREATES: `RUNNER_ROOT` defaults to `/tmp/actions-runner`, `add` copies the template
-#                       into `$RUNNER_ROOT/<name>`, so `_work` lands at `/tmp/actions-runner/<name>/_work`.
+#                       CREATES: `RUNNER_ROOT` resolves to a durable home default (`$CELL_HOME`/`$HOME`/passwd
+#                       `actions-runner`, #1698; legacy `/tmp/actions-runner`), `add` copies the template
+#                       into `$RUNNER_ROOT/<name>`, so `_work` lands at `$RUNNER_ROOT/<name>/_work`.
 #                       A flat-only default matched nothing there, which this class correctly reads as a
 #                       MEASURED EMPTY POPULATION (`census=ok`) — so the sink filled while the class
 #                       reported healthy (#3057 review, measured). A custom `RUNNER_ROOT` still needs its
@@ -167,7 +169,7 @@ EXPLICIT="${REAP_RW_EXPLICIT-0}"
 # ⛔ BOTH DEPTHS — see the `REAP_RW_GLOBS` note above: the nested pair is the POOLED layout this repo's
 # own `ci_runner_pool.sh` creates (`$RUNNER_ROOT/<name>/_work`), and a flat-only default missed it and
 # read the miss as a measured empty population.
-GLOBS="${REAP_RW_GLOBS-/opt/gh-runner*/_work $HOME/actions-runner*/_work $HOME/actions-runner/*/_work /tmp/actions-runner*/_work /tmp/actions-runner/*/_work}"
+GLOBS="${REAP_RW_GLOBS-/opt/gh-runner*/_work $HOME/actions-runner*/_work $HOME/actions-runner/*/_work /home/*/actions-runner*/_work /home/*/actions-runner/*/_work /tmp/actions-runner*/_work /tmp/actions-runner/*/_work}"
 RUNNER_WORK_MIN_AGE="${REAP_RW_MIN_AGE:-7200}"
 DU_TIMEOUT="${REAP_RW_DU_TIMEOUT:-120}"
 FIND_TIMEOUT="${REAP_RW_FIND_TIMEOUT:-120}"
