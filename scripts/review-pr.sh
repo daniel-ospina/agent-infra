@@ -3378,10 +3378,10 @@ FENCED_FINDINGS="$(cat "$RUN_DIR/fenced-findings.txt" 2>/dev/null)" || {
 }
 FENCED_FINDING_N=0
 if has_nonspace "$FENCED_FINDINGS"; then
-  FENCED_FINDING_N="$(wc -l < "$RUN_DIR/fenced-findings.txt" 2>/dev/null | tr -d ' ')" || FENCED_FINDING_N=""
+  FENCED_FINDING_N="$(wc -l < "$RUN_DIR/fenced-findings.pre" 2>/dev/null | tr -d ' ')" || FENCED_FINDING_N=""
   case "$FENCED_FINDING_N" in
     ''|0|*[!0-9]*)
-      err "$PROG: the fenced-findings count could not be MEASURED ($RUN_DIR/fenced-findings.txt -> '${FENCED_FINDING_N:-<empty>}') — refusing to silently omit disclosure."
+      err "$PROG: the fenced-findings count could not be MEASURED ($RUN_DIR/fenced-findings.pre -> '${FENCED_FINDING_N:-<empty>}') — refusing to silently omit disclosure."
       die "$E_SCAN" "the fenced-findings count was unreadable (transcript: $TRANSCRIPT)" ;;
   esac
 fi
@@ -4841,7 +4841,7 @@ if [ "$VERDICT" = clean ]; then
       fi
     fi
     if [ "${FENCED_FINDING_N:-0}" -gt 0 ]; then
-      printf '⚠️ **Quoted severity lines exempted:** the reviewer transcript contained %s severity-tagged line(s) inside closed Markdown code fences that would have contradicted a clean verdict if unquoted. By the fenced-quote exemption (#2670/#4807), fenced blocks are treated as quotations rather than findings and were excluded from the contradiction scan; the raw fenced lines are not reproduced in this evidence comment and are preserved only in the reviewer transcript.\n\n' "$FENCED_FINDING_N"
+      printf '⚠️ **Quoted severity lines exempted:** the reviewer transcript contained %s severity-tagged line(s) inside closed Markdown code fences that would have contradicted a clean verdict if unquoted. By the fenced-quote exemption (#2670/#4807), fenced blocks are treated as quotations rather than findings and were excluded from the contradiction scan; the raw fenced lines are not reproduced in this verdict comment — any the reviewer also emitted as notes may appear verbatim in the non-blocking notes comment, and nothing else retains them once this run’s scratch transcript is removed on a clean exit.\n\n' "$FENCED_FINDING_N"
       printf 'The reviewer reported no unquoted HIGH-confidence blocking findings at this revision. '
     else
       printf 'The reviewer reported no HIGH-confidence blocking findings at this revision. '

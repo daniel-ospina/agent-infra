@@ -2217,6 +2217,12 @@ run "$SRC" 2284
 grep -qF '1 fenced severity-tagged line(s) exempted' "$TMP/comment.md"; ck $? "  …fenced-only body discloses 1 exempted line"
 grep -qF 'Quoted severity lines exempted:' "$TMP/comment.md"; ck $? "  …fenced-only body carries disclosure banner"
 ! grep -qF '[P1]' "$TMP/comment.md"; ck $? "  …fenced-only body never echoes [P1]"
+# …and the disclosure count is the TRANSCRIPT's line count, not the deduplicated distinct count:
+# two identical fenced severity lines are two exempted lines, not one.
+reset; printf '```\n[P1] scripts/x.sh:42 — the guard returns 0 on a failed read\n```\n...repeated...\n```\n[P1] scripts/x.sh:42 — the guard returns 0 on a failed read\n```\nCLEAN\n' > "$TMP/reviewer-out"
+run "$SRC" 2284
+[ "$(rc_of)" = "0" ]; ck $? "…duplicate fenced severity lines still record CLEAN (rc=$(rc_of))"
+grep -qF '2 fenced severity-tagged line(s) exempted' "$TMP/comment.md"; ck $? "  …duplicate fenced lines are counted as two transcript lines, not one distinct"
 # #2469: NOTES_CID-empty fenced severity cues (BLOCK_SPAN_AWK catches them, SEV_RE does not).
 reset; printf '```\nFinding [P1]: scripts/x.sh:42 — the guard returns 0 on a failed read\n```\nCLEAN\n' > "$TMP/reviewer-out"
 run "$SRC" 2284
