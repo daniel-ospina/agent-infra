@@ -641,19 +641,20 @@ def route_gate(row, session_path=None):
 
 
 def _send_opaque_bounce(lane: str, row: dict, sid: str, size, route,
-                        dry_run: bool, now: int) -> None:
+                        dry_run: bool, now: int) -> bool:
     """Return an opaque question to its lane with the 3-part AX refusal (#4897)."""
     bounce_msg = route.reason
     if dry_run:
         print(f"--- WOULD BOUNCE {lane} (opaque question) ---\n{bounce_msg}")
-        return
+        return True
     flat = " ".join(bounce_msg.split())
     rc2, out2 = sh(["cmux", "send", "--workspace", row["ws"], flat + "\n"], timeout=45)
     if rc2 == 0:
         write_marker(lane, sid=sid, size=size, last=now)
         log(f"BOUNCE {lane} opaque question returned with 3-part AX refusal")
-    else:
-        log(f"ERR bounce {lane} rc={rc2} :: {out2.strip()[:140]}")
+        return True
+    log(f"ERR bounce {lane} rc={rc2} :: {out2.strip()[:140]}")
+    return False
 
 
 def main(argv: list[str]) -> int:
@@ -754,7 +755,9 @@ def main(argv: list[str]) -> int:
                 _may, _route = route_gate(r, f)
                 if not _may:
                     if _route.subcase == "opaque":
-                        _send_opaque_bounce(lane, r, sid, size, _route, a.dry_run, int(now)); continue
+                        if _send_opaque_bounce(lane, r, sid, size, _route, a.dry_run, int(now)):
+                            sent += 1
+                        continue
                     suppress_and_route(lane, _route, pending=asking_rows if
                                        _route.route == "user-question" else None, row=r)
                     continue

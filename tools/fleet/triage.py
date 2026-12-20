@@ -711,14 +711,33 @@ def ask_signal_detail(text: str, *, context: str = "", transport=None,
                 "error": "%s: %s" % (type(exc).__name__, exc)}
     route = res.get("route")
     opaque = bool(res.get("opaque"))
+    whole_trivial = False
+    try:
+        whole_trivial = bool(qt.is_trivial_ask(body, context))
+    except Exception:                                             # noqa: BLE001
+        whole_trivial = False
     if route == "AUTO_DO":
-        signal = NOT_ASKED          # trivial/obvious yes -> auto-continue
+        # Only downgrade a mechanical ask when the WHOLE tail is a trivial ask; a mixed
+        # "please fix the lint. Should we migrate?" must stay a question.
+        if res.get("classifier_tier") == "deterministic" or whole_trivial or mech != ASKED:
+            signal = NOT_ASKED      # trivial/obvious yes -> auto-continue
+        else:
+            signal = ASKED
     elif opaque:
         signal = ASKED              # opaque still asks: bounce it back to the lane
     elif mech == ASKED:
         signal = ASKED
     elif mech == UNREAD:
         signal = UNREAD
+    elif (res.get("human_gate") is True
+          or route in getattr(qt, "REACHES_DANIEL", ())):
+        # A classifier route that requires Daniel must not be nudged with "continue" when the
+        # lane's own tail asks a decision-shaped question even without '?'.
+        if re.search(r"\b(?:should|shall|which|whether|choose|pick|decide|approve|recommend|"
+                     r"option|can\s+we|do\s+we|need\s+to\s+decide)\b", body, re.I):
+            signal = ASKED
+        else:
+            signal = NOT_ASKED
     else:
         signal = NOT_ASKED
     detail = {

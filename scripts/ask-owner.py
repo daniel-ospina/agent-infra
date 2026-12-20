@@ -1528,6 +1528,8 @@ def score_text(text, repeat=1):
 
 
 def main(argv):
+    if os.environ.get("ASK_OWNER_SILENCE_DEPRECATION") != "1":
+        print(DEPRECATION_NOTICE, file=sys.stderr)
     if len(argv) < 1:
         print(__doc__)
         return 2

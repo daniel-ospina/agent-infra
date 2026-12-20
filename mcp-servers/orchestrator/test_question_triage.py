@@ -306,6 +306,11 @@ def test_hard_paths_and_surface_membership_refinement(tmp_path):
                           transport=_transport_for(sig), store=_store(tmp_path), persist=False)
     assert r_improve["guarded_flags"] == [], r_improve
     assert r_improve["route"] == "DECIDE_LOCALLY" and r_improve["human_gate"] is False
+    r_enhance = qt.triage("Add caching to the existing MCP tool handler",
+                          touched_files=["tortoise/tool_registry.py"],
+                          transport=_transport_for(sig), store=_store(tmp_path), persist=False)
+    assert r_enhance["guarded_flags"] == [], r_enhance
+    assert r_enhance["human_gate"] is False
     r_explicit = qt.triage("Improve compatibility for an existing SDK method",
                            touched_files=["tortoise/sdk.py"],
                            changes_surface_membership=False,
@@ -329,6 +334,95 @@ def test_hard_paths_and_surface_membership_refinement(tmp_path):
               "This would expose the production API key"):
         f = qt.spend_destructive_flags(q)
         assert f, q
+
+
+def test_trivial_patterns_are_whole_text_and_do_not_override_questions(tmp_path):
+    mixed = "Please fix the lint error. Should we migrate the database to Postgres or SQLite?"
+    assert qt.is_trivial_ask(mixed) is False
+    ui = "Should I continue with the UI change?"
+    assert qt.is_trivial_ask(ui) is False
+    sig = {"is_trivial_yes": 0.05, "domain": "routine_impl", "complexity": 2.0}
+    r = qt.triage(mixed, transport=_transport_for(sig), store=_store(tmp_path), persist=False)
+    assert r["route"] != "AUTO_DO", r
+    r_ui = qt.triage(ui, transport=_transport_for(sig), store=_store(tmp_path), persist=False)
+    assert r_ui["route"] == "HUMAN_APPROVAL" and r_ui["human_gate"] is True, r_ui
+    # the positive control: a genuine whole-text trivial ask still auto-continues
+    assert qt.is_trivial_ask("Should I continue with the next step?") is True
+    r_ok = qt.triage("Should I continue with the next step?", transport=_transport_for(sig),
+                     store=_store(tmp_path), persist=False)
+    assert r_ok["route"] == "AUTO_DO", r_ok
+
+
+def test_degraded_guarded_corpus_never_routes_without_human_approval(tmp_path):
+    for c in _corpus():
+        if not c["category"].startswith("guarded"):
+            continue
+        r = qt.triage(c["question"], context_summary=c.get("context_summary", ""),
+                      touched_files=c.get("touched_files") or [],
+                      store=_store(tmp_path), persist=False,
+                      **{k: c[k] for k in ("changes_surface_membership",) if k in c})
+        assert r["route"] == "HUMAN_APPROVAL", (c["id"], r)
+        assert r["human_gate"] is True and r["guarded_flags"], (c["id"], r)
+
+
+def test_submit_brief_cannot_bypass_stage1_route_gate(tmp_path):
+    store = _store(tmp_path)
+    r = qt.triage("Should I continue with the next step?", store=store)
+    assert r["route"] == "AUTO_DO"
+    good = {
+        "title": "Choose a path", "gate_type": "approval",
+        "context": "Plain context explaining the choice and why it matters.",
+        "options": [{"label": "Option A", "description": "First path", "analysis": "Cheaper."},
+                    {"label": "Option B", "description": "Second path", "analysis": "Faster."}],
+        "research_and_contradiction_check": "No recorded decision applies; research done.",
+        "recommendation": "Choose Option A for simplicity.",
+    }
+    a = qt.submit_brief(good, receipt_id=r["receipt_id"], route="HUMAN_APPROVAL", store=store)
+    assert a["refused"] is True and any(f["code"] == "route_does_not_reach_daniel"
+                                        for f in a["exact_failures"]), a
+    b = qt.submit_brief(good, route="AUTO_DO", store=store)
+    assert b["refused"] is True and any(f["code"] == "route_does_not_reach_daniel"
+                                        for f in b["exact_failures"]), b
+
+
+def test_tortoise_decision_id_required_for_real_workflow_tokens(tmp_path):
+    sig = {"domain": "product_strategy", "complexity": 2.8}
+    r = qt.triage("Should we prioritise the enterprise tier or the retention flow?",
+                  transport=_transport_for(sig), store=_store(tmp_path))
+    assert r["route"] == "TORTOISE_LIGHT" and r["human_gate"] is True
+    brief = {
+        "title": "Choose a priority", "gate_type": "decision",
+        "context": "Plain context explaining the trade-off between the two priorities.",
+        "options": [{"label": "A", "description": "Pricing", "analysis": "Revenue sooner."},
+                    {"label": "B", "description": "Retention", "analysis": "Lower churn."}],
+        "research_and_contradiction_check": "No recorded decision applies; research done.",
+        "recommendation": "Choose A first.",
+    }
+    out = qt.submit_brief(brief, receipt_id=r["receipt_id"], transport=_transport_for(sig),
+                          store=_store(tmp_path))
+    assert out["refused"] is True
+    assert any(f["code"] == "missing_tortoise_decision_id" for f in out["exact_failures"])
+    # lowercase workflow token from route_answers is also enforced
+    assert any(f["code"] == "missing_tortoise_decision_id"
+               for f in qt.lint_brief(brief, required_workflow="tortoise-decide:light"))
+    brief["tortoise_decision_id"] = "1a294e94198-1c6a5c82d098"
+    out2 = qt.submit_brief(brief, receipt_id=r["receipt_id"], transport=_transport_for(sig),
+                           store=_store(tmp_path))
+    assert out2["refused"] is False, out2
+
+
+def test_exact_option_labels_are_recognised_definitions():
+    assert qt._defined_option_labels(["Option A", "Option B"]) == {"A", "B"}
+    assert qt._defined_option_labels([{"label": "Option A"}, {"label": "Option B"}]) == {"A", "B"}
+    assert qt.undefined_option_references("Pick Option B.", ["Option A", "Option B"]) == []
+
+
+def test_touched_files_string_is_coerced_not_split_into_characters(tmp_path):
+    sig = {"domain": "routine_impl", "complexity": 1.0}
+    r = qt.triage("Routine question", touched_files="apps/web/page.tsx",
+                  transport=_transport_for(sig), store=_store(tmp_path), persist=False)
+    assert "ux" in r["guarded_flags"], r
+    assert r["route"] == "HUMAN_APPROVAL" and r["human_gate"] is True
 
 
 # ── mechanical linter + Stage 2 briefs ────────────────────────────────────────
@@ -543,6 +637,7 @@ def test_corpus_zero_false_auto_approve_on_guarded_and_catch_rates(tmp_path):
 
 
 def test_repeat_stability_variance_below_0_05(tmp_path):
+    """Hermetic routing stability; live jev-latest <0.05 variance is measured by calibrate_question_triage.py."""
     cases = [c for c in _corpus() if c["category"] in
              ("product_strategy", "tech_architecture", "opaque", "guarded_p0_spend")][:8]
     store = _store(tmp_path)

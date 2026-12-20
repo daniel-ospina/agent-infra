@@ -2,9 +2,9 @@
 
 **Status:** Phase 1 deliverable. Ships **no code**. Phase 2 does not start until this document is
 reviewed. **What Phase 2 actually ships is 11 tools expressed as 12 MCP names** — 10 new names plus an
-*extension* of the two already-shipped ones (§5.9) — in one PR, one CI run. **The surface is 12 tools /
-13 names since #4340** (`fleet.branch_watch`, §5.10b), plus
-**`owner_question` (#4897)** — one unified tool for `triage`/`submit_brief`/`status`. The 14 rows below are the
+*extension* of the two already-shipped ones (§5.9) — in one PR, one CI run. **The surface is 13 tools /
+14 names** (`fleet.branch_watch`, #4340, §5.10b; `owner_question`, #4897 — one unified tool for
+`triage`/`submit_brief`/`status`). The 14 rows below are the
 issue's original list; three of them do not ship as tools (#8 dropped, #2 merged into #1, #11 deferred)
 and the reasons are file evidence, not preference.
 
@@ -1002,7 +1002,7 @@ reaper (#9).
 
 ## 5.10 PHASE 2 AS IMPLEMENTED — the mapping, and what it did NOT do
 
-**Shipped surface: 12 tools / 13 MCP names** (§5.9 + §5.10b), in `mcp-servers/orchestrator/server.py`, every
+**Shipped surface: 13 tools / 14 MCP names** (§5.9 + §5.10b + #4897), in `mcp-servers/orchestrator/server.py`, every
 tool a wrapper over a tracked implementation. Nothing here re-derives another module's answer; where a module could
 not answer the tool's own signature, the missing half was written **into that module**, once.
 
@@ -1020,6 +1020,7 @@ not answer the tool's own signature, the missing half was written **into that mo
 | `fleet.reminder` (**row 13**) | `merge-reminder.py` (`--install-timer` / `--uninstall-timer` / `--interval`) | a **file-backed queue** under the state dir (atomic write), `set`/`list`/`cancel` as one tool |
 | `fleet.beat_checkpoint` (**row 14**) | `report.sh` (**the loop-safe read path**), `cycle-record.sh::cycle_verdict` / `cycle_record_write` | the typed read (report + verdict, `ABSENT` never `HEALTHY`) and the typed write — **no third checkpoint reader** |
 | `fleet.branch_watch` (**#4340**, §5.10b) | `tools/fleet/branch_watch.py` (new, `status`/`notify`), `scripts/lib/cmux-dispatch-path.sh` (the ONE dispatcher resolver) | **the primitive itself**, because no existing module could answer "has this branch been pushed": one targeted `ls-remote --heads` per branch, a `(pane, branch) -> sha` record, and the dispatcher's five exit codes as the recording rule |
+| `owner_question` (**#4897**) | `mcp-servers/orchestrator/question_triage.py` (`triage` / `submit_brief` / `status`) | unified owner-question gate: deterministic guards + closed-schema JEV routing, 3-part AX brief validation, durable OPEN/ANSWERED/WITHDRAWN receipts, and loud DEGRADED_UNSCORED fallback; MUTATING (receipts + external classifier) |
 
 **Declared, not done — with the reason, because a silent omission is the failure this whole issue is about:**
 

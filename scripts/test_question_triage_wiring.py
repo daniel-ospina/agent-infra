@@ -67,6 +67,13 @@ def test_ask_signal_trivial_real_and_opaque(monkeypatch, tmp_path):
     assert refusal["exact_failures"] and refusal["exact_fix"]
     # Empty tail -> unread, never not-asked
     assert triage.ask_signal("") == triage.UNREAD
+    # Mixed trivial+question and guarded asks are never downgraded to not-asked
+    mixed = "Please fix the lint error. Should we migrate the database to Postgres or SQLite?"
+    assert triage.ask_signal(mixed) == triage.ASKED
+    assert triage.ask_signal("Should I continue with the UI change?") == triage.ASKED
+    guarded_statement = "We should change the ontology to merge these two entity types"
+    gd = triage.ask_signal_detail(guarded_statement)
+    assert gd["ask_signal"] == triage.ASKED and gd["human_gate"] is True, gd
 
 
 def test_ask_signal_mechanical_fallback_when_module_absent(monkeypatch):
@@ -100,9 +107,12 @@ def test_turn_end_route_gate_uses_passive_net(monkeypatch, tmp_path):
     assert may_real is False and r_real.route == "user-question" and r_real.subcase == "", r_real
 
 
-def test_ask_owner_is_deprecated_toward_owner_question():
+def test_ask_owner_is_deprecated_toward_owner_question(monkeypatch, capsys):
     ao = _load(os.path.join(_ROOT, "scripts", "ask-owner.py"), "ask_owner_deprecated")
     assert "DEPRECATED" in (ao.__doc__ or "").upper()
     assert "owner_question" in (ao.__doc__ or "")
     assert hasattr(ao, "DEPRECATION_NOTICE")
     assert "owner_question" in ao.DEPRECATION_NOTICE
+    monkeypatch.delenv("ASK_OWNER_SILENCE_DEPRECATION", raising=False)
+    assert ao.main([]) == 2
+    assert "DEPRECATED" in capsys.readouterr().err

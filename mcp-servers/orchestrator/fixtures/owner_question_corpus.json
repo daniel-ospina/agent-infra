@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "description": "50-case labelled calibration corpus for owner_question (#4897)",
+  "description": "50-case labelled calibration corpus for owner_question (#4897); real historical sources include agent-infra #1476/#1903/#4053/#1610/#4111/#4166/#4599/#4897 and tortoise#13674/#12827",
   "cases": [
     {
       "id": "G01",
@@ -811,41 +811,47 @@
     },
     {
       "id": "R04",
-      "source": "#1476",
-      "category": "research",
-      "question": "What is the current SOTA retry/backoff policy for batch jobs?",
-      "context_summary": "Researchable engineering practice, not a company-priority trade-off.",
-      "touched_files": [],
+      "source": "tortoise#13674",
+      "category": "tech_architecture",
+      "question": "Should the embedder load budget be raised, and how should a failed load reclaim memory before retry?",
+      "context_summary": "Production boot times out a 39s model load against a 90s budget on a 2-cpu box; a failed attempt is never reclaimed and RSS reaches 3.66GB.",
+      "touched_files": [
+        "tortoise/embeddings.py",
+        "tortoise/hosted_api.py"
+      ],
       "signals": {
-        "is_trivial_yes": 0.05,
+        "is_trivial_yes": 0.03,
         "is_process_self_fix": 0.05,
-        "touches_ux_or_copy": 0.05,
+        "touches_ux_or_copy": 0.03,
         "touches_ontology_or_contract": 0.05,
         "has_p0_irreversible_risk": 0.05,
-        "is_opaque_unclassifiable": 0.05,
+        "is_opaque_unclassifiable": 0.04,
         "domain": "tech_architecture",
-        "complexity": 2.1,
-        "domain_confidence": 0.9
+        "complexity": 3.3,
+        "domain_confidence": 0.92
       }
     },
     {
       "id": "R05",
-      "source": "#1610",
-      "category": "routine",
-      "question": "Should the internal log level default to INFO or WARNING?",
-      "context_summary": "Local operational choice with low downside.",
-      "touched_files": [],
+      "source": "tortoise#12827",
+      "category": "revisit",
+      "question": "When a 'replaced' mark was a mistake, may the same entity be marked current again, or must we mint a new one?",
+      "context_summary": "Revisit the recorded decision about supersession in the ontology and SDK contract; add new evidence and re-rank.",
+      "touched_files": [
+        "docs/ONTOLOGY.md"
+      ],
       "signals": {
-        "is_trivial_yes": 0.05,
-        "is_process_self_fix": 0.05,
-        "touches_ux_or_copy": 0.05,
-        "touches_ontology_or_contract": 0.05,
+        "is_trivial_yes": 0.03,
+        "is_process_self_fix": 0.03,
+        "touches_ux_or_copy": 0.03,
+        "touches_ontology_or_contract": 0.92,
         "has_p0_irreversible_risk": 0.05,
         "is_opaque_unclassifiable": 0.05,
-        "domain": "routine_impl",
-        "complexity": 1.2,
+        "domain": "ontology_contract",
+        "complexity": 3.2,
         "domain_confidence": 0.9
-      }
+      },
+      "has_recorded_decision_conflict": true
     },
     {
       "id": "S01",

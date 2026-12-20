@@ -234,12 +234,27 @@ def _surface_membership_decision(question: str, context: str, touched_files: Lis
     if explicit is not None:
         return bool(explicit), "explicit changes_surface_membership=%r" % (bool(explicit),)
     text = " ".join([question or "", context or ""]).lower()
-    surface_nouns = r"(?:mcp\s*tool|sdk\s*method|public\s+(?:tool|method|api|surface)|tool_registry|sdk\.py|surface[- ]manifest|surface list)"
-    mutate = r"(?:add|adds|adding|remove|removes|removing|rename|renames|renaming|delete|deleting|drop|dropping|new|introduce|introducing|expose|exposing|retire|retiring|deprecate|deprecating)"
-    if re.search(mutate + r"[^.\n]{0,80}" + surface_nouns, text) or \
-       re.search(surface_nouns + r"[^.\n]{0,80}" + mutate, text):
-        return True, "surface mutation cue in question/context"
-    improve = r"(?:bug\s*fix|fix(?:es|ing)?\s+(?:a\s+)?bug|improve|improves|improving|performance|ergonomic|backward[s]?-compatible|backwards?\s+compatible|enhance|enhancing|refactor|internal|existing\s+(?:tool|method))"
+    surface_nouns = (r"(?:mcp\s*tool|sdk\s*method|public\s+(?:tool|method|api|surface)|"
+                     r"tool_registry|sdk\.py|surface[- ]manifest|surface list)")
+    # Structural mutations on the SURFACE LIST. An addition that only adds behaviour to an
+    # EXISTING tool/method ("add caching to the existing MCP tool") is an improvement under
+    # owner refinement A, not a membership change.
+    removal = (r"\b(?:remove|removes|removing|rename|renames|renaming|delete|deletes|deleting|"
+               r"drop|drops|dropping|retire|retires|retiring|deprecate|deprecates|deprecating)\b"
+               r"[^.\n]{0,80}" + surface_nouns)
+    addition = (r"\b(?:add|adds|adding|introduce|introduces|introducing|expose|exposes|exposing|"
+                r"create|creates|creating|new)\b[^.\n]{0,80}" + surface_nouns)
+    m_rem = re.search(removal, text)
+    if m_rem:
+        return True, "surface removal/rename cue in question/context"
+    m_add = re.search(addition, text)
+    if m_add and not re.search(r"\bexisting\b", m_add.group(0)):
+        return True, "surface addition/new cue in question/context"
+    if re.search(surface_nouns + r"[^.\n]{0,60}\b(?:add|remove|rename|delete)\b", text):
+        return True, "surface mutation cue after the surface noun"
+    improve = (r"(?:bug\s*fix|fix(?:es|ing)?\s+(?:a\s+)?bug|improve|improves|improving|"
+               r"performance|ergonomic|backward[s]?-compatible|backwards?\s+compatible|"
+               r"enhance|enhancing|refactor|internal|existing\s+(?:\w+\s+){0,2}(?:tool|method))")
     if re.search(improve, text):
         return False, "improvement cue for an existing tool/method (owner refinement A)"
     return True, "ambiguous surface touch — fail closed to guarded"
@@ -313,8 +328,9 @@ def spend_destructive_flags(question: str, context: str = "") -> List[str]:
 
 
 _UX_COPY_TEXT_RE = re.compile(
-    r"\b(?:user-facing\s+copy|copywriting|ux|user\s+experience|onboarding\s+(?:screen|flow|copy)|"
-    r"pricing\s+page|website)\b", re.I)
+    r"\b(?:ui|ux|user[- ]facing|user\s+experience|copywriting|copy|"
+    r"onboarding\s+(?:screen|flow|copy|experience)|empty[- ]state|"
+    r"headline|button|layout|screen|tone|label|message|pricing\s+page|website)\b", re.I)
 _ONTOLOGY_TEXT_RE = re.compile(r"\b(?:docs/ontology\.md|ontology)\b", re.I)
 _SURFACE_TEXT_RE = re.compile(
     r"\b(?:public\s+(?:mcp\s+tool|sdk\s+method|api|surface)|mcp\s+tool|sdk\s+method|"
@@ -339,15 +355,16 @@ def text_guard_flags(question: str, context: str = "",
 
 
 _TRIVIAL_PATTERNS = (
-    re.compile(r"^\s*(?:should|shall|can|may|do)\s+i\s+(?:continue|proceed|go\s+ahead|keep\s+going|start)\b[^.?!]{0,80}\??\s*$", re.I),
+    re.compile(r"^\s*(?:should|shall|can|may|do)\s+i\s+(?:continue|proceed|go\s+ahead|keep\s+going|start)(?:\s+with\s+(?:the\s+)?(?:next\s+step|task|plan|work|current\s+(?:step|task)))?\s*[?.!]*\s*$", re.I),
     re.compile(r"^\s*(?:ready|ready\s+to\s+proceed|ready\?|ok|okay|is\s+it\s+ok|is\s+that\s+ok|does\s+that\s+look\s+(?:right|good)|everything\s+ok|all\s+good|continue|go\s+ahead)\s*[?.!]*\s*$", re.I),
-    re.compile(r"^\s*(?:please\s+)?(?:fix|patch|correct)\s+(?:the\s+)?(?:obvious\s+|simple\s+|small\s+)?(?:typo|spelling|grammar|lint|format(?:ting)?|broken\s+test|failing\s+test)\b", re.I),
-    re.compile(r"^\s*(?:please\s+)?(?:run|rerun|re-run)\s+(?:the\s+)?(?:tests?|test\s+suite|suite|linter|formatter)\b", re.I),
-    re.compile(r"^\s*(?:obvious|trivial|simple)\s+(?:bug\s?fix|fix|typo)\b", re.I),
-    re.compile(r"^\s*(?:continue|proceed)\s+with\s+the\s+(?:task|plan|next\s+step|work)\b", re.I),
+    re.compile(r"^\s*(?:please\s+)?(?:fix|patch|correct)\s+(?:the\s+)?(?:obvious\s+|simple\s+|small\s+)?(?:typo|spelling|grammar|lint|format(?:ting)?|broken\s+test|failing\s+test)\b[^.?!]*[?.!]*\s*$", re.I),
+    re.compile(r"^\s*(?:please\s+)?(?:run|rerun|re-run)\s+(?:the\s+)?(?:tests?|test\s+suite|suite|linter|formatter)\b[^.?!]*[?.!]*\s*$", re.I),
+    re.compile(r"^\s*(?:obvious|trivial|simple)\s+(?:bug\s?fix|fix|typo)\b[^.?!]*[?.!]*\s*$", re.I),
+    re.compile(r"^\s*(?:continue|proceed)\s+with\s+the\s+(?:task|plan|next\s+step|work)\b[^.?!]*[?.!]*\s*$", re.I),
 )
 _TRIVIAL_DANGER = re.compile(
-    r"\b(?:ontology|contract|public\s+(?:tool|api|method)|surface|ux|user-facing|copywriting|"
+    r"\b(?:ontology|contract|public\s+(?:tool|api|method)|surface|ux|ui|user[- ]facing|copywriting|"
+    r"copy|screen|layout|tone|label|message|onboarding|headline|empty[- ]state|"
     r"production|deploy|delete|drop|remove|rename|spend|budget|pay|secret|credential|key|"
     r"security|owner|decision|p0|irreversible)\b", re.I)
 
@@ -495,7 +512,7 @@ def _defined_option_labels(options: Any) -> set:
             label = opt.strip()
         if not label:
             continue
-        m = re.match(r"^(?:option\s+)?([A-Za-z0-9])[\).:\-\s]", label, re.I)
+        m = re.match(r"^(?:option\s+)?([A-Za-z0-9])(?:[\).:\-\s]|$)", label, re.I)
         if m:
             labels.add(m.group(1).upper())
             continue
@@ -513,6 +530,19 @@ def undefined_option_references(text: str, options: Any) -> List[str]:
         return []
     defined = _defined_option_labels(options)
     return sorted({("Option %s" % r.upper()) for r in refs if r.upper() not in defined})
+
+
+_ISSUE_PHRASE = re.compile(r"\b(?:issue|ticket|pr)\s+#?\d+\b", re.I)
+
+
+def unexplained_issue_phrases(text: str) -> List[str]:
+    """Bare 'issue 1234' / 'PR 77' references with no nearby gloss."""
+    out = []
+    body = prose_only(text or "")
+    for m in _ISSUE_PHRASE.finditer(body):
+        if not _explained(body, m.start(), m.end()):
+            out.append(m.group(0))
+    return out
 
 
 def mechanical_opacity_signals(text: str) -> List[str]:
@@ -1152,7 +1182,13 @@ def triage(question: str, context_summary: str = "", touched_files: Optional[Lis
     """Stage 1: deterministic guards + closed-schema JEV triage + durable receipt."""
     question = str(question or "")
     context_summary = str(context_summary or "")
-    touched_files = [str(f) for f in (touched_files or []) if str(f).strip()]
+    if isinstance(touched_files, str):
+        touched_files = [touched_files]
+    elif touched_files is None:
+        touched_files = []
+    elif not isinstance(touched_files, (list, tuple, set)):
+        raise ValueError("touched_files must be a list of strings")
+    touched_files = [str(f) for f in touched_files if str(f).strip()]
     conflict = bool(has_recorded_decision_conflict)
 
     path_flags, path_details = guarded_path_flags(
@@ -1291,7 +1327,7 @@ def _brief_prose(brief: Dict[str, Any]) -> str:
 
 
 def lint_brief(brief: Dict[str, Any], *, required_workflow: str = "",
-               gate_type: Optional[str] = None,
+               gate_type: Optional[str] = None, route: str = "",
                require_tortoise_id: Optional[bool] = None) -> List[Dict[str, Any]]:
     """Layer 1 mechanical brief linter. Returns a list of exact failures."""
     failures: List[Dict[str, Any]] = []
@@ -1353,6 +1389,11 @@ def lint_brief(brief: Dict[str, Any], *, required_workflow: str = "",
                          "token": token, "kind": kind,
                          "message": "%s %r has no explanation" % (kind, token),
                          "fix": "Explain %r in plain words or remove it." % token})
+    for token in unexplained_issue_phrases(prose):
+        failures.append({"code": "unexplained_reference", "field": "prose",
+                         "token": token, "kind": "bare issue reference",
+                         "message": "bare issue reference %r has no explanation" % token,
+                         "fix": "Explain %r in plain words or remove it." % token})
     un, un_findings = understandable_score(prose)
     for finding in un_findings:
         failures.append({"code": "unreadable_sentence", "field": "prose",
@@ -1364,9 +1405,12 @@ def lint_brief(brief: Dict[str, Any], *, required_workflow: str = "",
                          "message": "%s is referenced but not defined" % ref,
                          "fix": "Define %s in the options list or stop referring to it." % ref})
 
-    wf = (required_workflow or "").upper()
+    wf = (required_workflow or "").lower()
+    rt = (route or "").lower()
+    combined = wf + " " + rt
     if require_tortoise_id is None:
-        require_tortoise_id = any(tok in wf for tok in ("TORTOISE_LIGHT", "TORTOISE_FULL"))
+        require_tortoise_id = any(tok in combined for tok in (
+            "tortoise_light", "tortoise_full", "tortoise-decide:light", "tortoise-decide:full"))
     if require_tortoise_id and not _as_text(brief.get("tortoise_decision_id")):
         failures.append({"code": "missing_tortoise_decision_id", "field": "tortoise_decision_id",
                          "message": "Tortoise Light/Full routes require tortoise_decision_id",
@@ -1451,8 +1495,9 @@ def submit_brief(brief: Optional[Dict[str, Any]] = None, *,
 
     stage1_receipt = store.get(receipt_id) if receipt_id else None
     if stage1_receipt is not None:
-        route = route or str(stage1_receipt.get("route") or "")
-        required_workflow = required_workflow or str(stage1_receipt.get("required_workflow") or "")
+        # The receipt's route is authoritative — caller args may not override it upward.
+        route = str(stage1_receipt.get("route") or route or "")
+        required_workflow = str(stage1_receipt.get("required_workflow") or required_workflow or "")
         issue_ref = issue_ref or str(stage1_receipt.get("issue_ref") or "")
         lane_id = lane_id or str(stage1_receipt.get("lane_id") or "")
         if stage1_receipt.get("human_gate") is False and route and route not in REACHES_DANIEL:
@@ -1463,6 +1508,14 @@ def submit_brief(brief: Optional[Dict[str, Any]] = None, *,
                 "fix": "Follow the Stage 1 route %s; do not submit a brief to Daniel." % route,
             }]
             return _ax_refusal(failure, receipt_id=receipt_id)
+    elif route and route not in REACHES_DANIEL:
+        failure = [{
+            "code": "route_does_not_reach_daniel", "field": "route",
+            "message": "Stage 1 route %s does not reach Daniel; submit_brief runs only for routes reaching Daniel"
+                       % route,
+            "fix": "Follow the Stage 1 route %s; do not submit a brief to Daniel." % route,
+        }]
+        return _ax_refusal(failure, receipt_id=receipt_id or None)
 
     gate_type = _as_text(brief.get("gate_type"))
     if not question:
@@ -1471,7 +1524,8 @@ def submit_brief(brief: Optional[Dict[str, Any]] = None, *,
     if not context_summary:
         context_summary = _as_text(brief.get("context"))
 
-    failures = lint_brief(brief, required_workflow=required_workflow, gate_type=gate_type)
+    failures = lint_brief(brief, required_workflow=required_workflow,
+                          gate_type=gate_type, route=route)
 
     # Layer 2 structural check (only after mechanical passes? The spec says both
     # refuse; we run it when mechanical is clean so a bounce is actionable, and
@@ -1645,6 +1699,6 @@ __all__ = [
     "validate_answers", "call_jev", "call_secondary", "classify_with_fallback",
     "guarded_path_flags", "spend_destructive_flags", "text_guard_flags", "is_trivial_ask",
     "language_marks", "unexplained_references", "jargon_free_score", "understandable_score",
-    "mechanical_opacity_signals", "opaque_bounce", "undefined_option_references",
+    "mechanical_opacity_signals", "unexplained_issue_phrases", "opaque_bounce", "undefined_option_references",
     "route_answers", "triage", "lint_brief", "format_brief", "submit_brief", "status",
 ]

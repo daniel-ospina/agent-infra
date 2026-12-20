@@ -286,45 +286,43 @@ TOOLS: List[Dict[str, Any]] = [
     {
         "name": "lane.dispatch",
         "description": (
-            "Launch ONE lane via nonblocking-dispatch.sh; typed refusals; reads pid from .pid. MUTATING."
+            "Launch ONE lane via `nonblocking-dispatch.sh` (load gate, watchdog and walltime belong to "
+            "the launcher). REFUSALS ARE TYPED (80 brief, 73 fork, 77 disk, 75 load, 74 land backlog, "
+            "78 cannot-verify, 72 repo target, plus no-pid/branch-exists); AMBIGUOUS carries "
+            "retry_safe:false. Reads pid from the `.pid` file. MUTATING."
         ),
         "inputSchema": {
             "type": "object",
             "properties": {
-                "name": {"type": "string", "description": "the lane name"},
-                "worktree": {"type": "string", "description": "the lane's worktree directory"},
-                "brief": {"type": "string", "description": "path to the brief file"},
-                "backstop_s": {"type": "integer", "description": "absolute wall-clock backstop"},
-                "kind": {"type": "string", "description": "what is being spawned (default bg)"},
-                "branch": {"type": "string",
-                           "description": "refuse if branch exists"},
-                "env": {"type": "object", "additionalProperties": {"type": "string"},
-                        "description": "environment for the agent process"},
+                "name": {"type": "string"},
+                "worktree": {"type": "string"},
+                "brief": {"type": "string"},
+                "backstop_s": {"type": "integer"},
+                "kind": {"type": "string"},
+                "branch": {"type": "string"},
+                "env": {"type": "object", "additionalProperties": {"type": "string"}},
                 # ── #4386: the optional REMOTE target. Every one is optional, so an existing local
                 # caller is unaffected; `box` is the discriminator and the rest are remote-only.
-                "box": {"type": "string",
-                        "description": "target cell (NAME/LABEL)"},
-                "repo": {"type": "string",
-                         "description": "remote: owner/name checkout"},
-                "base": {"type": "string", "description": "remote-only: base branch (default main)"},
-                "create_worktree": {"type": "boolean",
-                                    "description": "remote: create worktree"},
-                "reuse_worktree": {"type": "boolean",
-                                   "description": "remote: reuse worktree"},
-                "provider": {"type": "string", "description": "lane provider; WITH model"},
-                "model": {"type": "string", "description": "lane model; WITH provider"},
-                "settle_s": {"type": "integer", "description": "settle wait seconds (2..30)"},
-            },
+                "box": {"type": "string"},
+                "repo": {"type": "string"},
+                "base": {"type": "string"},
+                "create_worktree": {"type": "boolean"},
+                "reuse_worktree": {"type": "boolean"},
+                "provider": {"type": "string"},
+                "model": {"type": "string"},
+                "settle_s": {"type": "integer"}},
             "required": ["name", "brief"],
-            "additionalProperties": False,
-        },
+            "additionalProperties": False},
         "annotations": {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False,
-                        "openWorldHint": True},
-    },
+                        "openWorldHint": True}},
     {
         "name": "box.exec",
         "description": (
-            "Run ONE allowlisted command over cmux vm exec; argv array, no shell; returns {rc,stdout,stderr,timed_out,truncated,outcome}. Branch on outcome/refused/unmeasured, never rc alone. MUTATING."
+            "Run ONE allowlisted command over `cmux vm exec`; returns {rc, stdout, stderr, timed_out, "
+            "truncated, outcome}. `argv` IS AN ARRAY — no shell string; non-allowlisted is a TYPED "
+            "REFUSAL. timed_out/truncated are CHANNEL facts. Link refusal is outcome CHANNEL-REFUSED "
+            "+ channel_refused plus fail_open. Branch on `outcome`, read `refused`/`unmeasured` "
+            "first, NEVER on `rc` alone. MUTATING."
         ),
         "inputSchema": {
             "type": "object",
@@ -3466,8 +3464,21 @@ def _owner_question(mods: Modules, args: Dict[str, Any],
                       "triage, submit_brief, status", "action": action}
     if read_only and (action in ("triage", "submit_brief")
                       or (action == "status" and args.get("state"))):
-        return True, {"refused": True, "reason": "read-only",
+        return True, {"refused": "read-only", "reason": "read-only",
                       "error": "read-only mode refuses owner_question mutation (action=%s)" % action}
+    raw_touched = args.get("touched_files")
+    if raw_touched is None:
+        touched = []
+    elif isinstance(raw_touched, str):
+        touched = [raw_touched]
+    elif isinstance(raw_touched, list) and all(isinstance(f, str) for f in raw_touched):
+        touched = raw_touched
+    else:
+        return True, {"refused": True,
+                      "exact_failures": [{"code": "invalid_touched_files", "field": "touched_files",
+                                          "message": "touched_files must be an array of paths",
+                                          "fix": "Pass touched_files as an array of strings."}],
+                      "exact_fix": "Pass touched_files as an array of strings."}
     try:
         qt = _load_question_triage(mods)
     except Exception as exc:                       # noqa: BLE001
@@ -3478,7 +3489,7 @@ def _owner_question(mods: Modules, args: Dict[str, Any],
             payload = qt.triage(
                 question=args.get("question") or "",
                 context_summary=args.get("context_summary") or "",
-                touched_files=args.get("touched_files") or [],
+                touched_files=touched,
                 issue_ref=args.get("issue_ref") or "",
                 has_recorded_decision_conflict=args.get("has_recorded_decision_conflict"),
                 changes_surface_membership=args.get("changes_surface_membership"),
@@ -3501,7 +3512,7 @@ def _owner_question(mods: Modules, args: Dict[str, Any],
                 lane_id=args.get("lane_id") or "",
                 question=args.get("question") or "",
                 context_summary=args.get("context_summary") or "",
-                touched_files=args.get("touched_files") or [],
+                touched_files=touched,
             )
             return bool(payload.get("refused")), payload
         payload = qt.status(

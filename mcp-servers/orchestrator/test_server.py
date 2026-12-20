@@ -1546,12 +1546,18 @@ def test_T_read_only_mode_refuses_every_mutating_tool(tmp_path, monkeypatch):
     """The §13 Q5 seam: one switch, and every mutating tool refuses with a TYPED refusal."""
     monkeypatch.setenv("ORCH_MCP_READ_ONLY", "1")
     mod = server_mod(monkeypatch)
-    for name, args in (("lane.dispatch", {"name": "L", "worktree": "/tmp", "brief": "/tmp/x"}),
-                       ("box.exec", {"box": "b", "argv": ["uname"]}),
-                       ("fleet.reminder", {"action": "set", "message": "m"}),
-                       ("fleet.beat_checkpoint", {"action": "write", "state": {"a": "b"}}),
-                       ("fleet.branch_watch", {"op": "notify", "repo": "/tmp", "branches": ["b"],
-                                              "workspace": "w"})):
+    calls = {
+        "lane.dispatch": {"name": "L", "worktree": "/tmp", "brief": "/tmp/x"},
+        "box.exec": {"box": "b", "argv": ["uname"]},
+        "fleet.reminder": {"action": "set", "message": "m"},
+        "fleet.beat_checkpoint": {"action": "write", "state": {"a": "b"}},
+        "fleet.branch_watch": {"op": "notify", "repo": "/tmp", "branches": ["b"],
+                               "workspace": "w"},
+        "owner_question": {"action": "triage", "question": "Should I continue?"},
+    }
+    assert set(calls) == set(mod.MUTATING_TOOL_NAMES), (
+        "every mutating tool must be exercised by the read-only refusal test")
+    for name, args in calls.items():
         is_err, payload = one(mod, name, args)
         assert is_err and payload["refused"] == "read-only", (name, payload)
 
@@ -3263,6 +3269,12 @@ def test_S22_owner_question_triage_trivial_and_degraded_guarded(env, monkeypatch
     assert "DEGRADED_UNSCORED" == guarded["status"], guarded
     assert guarded["banner"] == "[UNSCORED — classifier unavailable]", guarded
 
+    # A string touched_files is coerced to one path, never iterated by character.
+    is_err, coerced = call(mod, "owner_question", {
+        "action": "triage", "question": "Routine change", "touched_files": "apps/web/page.tsx"},
+    )
+    assert coerced["route"] == "HUMAN_APPROVAL" and "ux" in coerced["guarded_flags"], coerced
+
 
 def test_S22_owner_question_submit_brief_refusal_and_degraded_pass(env, monkeypatch, tmp_path):
     mod = env[0]
@@ -3311,6 +3323,9 @@ def test_S22_owner_question_read_only_refuses_mutations(env, monkeypatch, tmp_pa
     _owner_env(monkeypatch, tmp_path)
     server_mod = _load(_SERVER, "orchestrator_mcp_owner_readonly")
     server = server_mod.Server(server_mod.Modules(), read_only=True)
-    is_err, payload = server.call("owner_question", {
-        "action": "triage", "question": "Should I continue?"})
-    assert is_err is True and payload["reason"] == "read-only", payload
+    for args in ({"action": "triage", "question": "Should I continue?"},
+                 {"action": "submit_brief", "title": "T", "gate_type": "decision"},
+                 {"action": "status", "receipt_id": "x", "state": "ANSWERED"}):
+        is_err, payload = server.call("owner_question", args)
+        assert is_err is True and payload["reason"] == "read-only", (args, payload)
+        assert payload["refused"] == "read-only"
