@@ -24,8 +24,16 @@ bad() { FAIL=$((FAIL + 1)); printf '  FAIL: %s\n' "$1"; }
 
 SELF_REL="scripts/test-git-isolation-guard.test.sh"
 ISO_RE='insteadOf|pushInsteadOf|http\.proxy|GIT_SSH_COMMAND=false'
-ORIGIN_RE='remote[[:space:]]+(add|set-url)[[:space:]]+origin.*github\.com'
-BARE_SETURL_RE='(^|[^[:alnum:]_-])git[[:space:]]+remote[[:space:]]+set-url([[:space:]]|$)'
+ORIGIN_RE='(remote[[:space:]]+(add|set-url)[[:space:]]+origin.*github\.com|git([[:space:]]+-[Cc][[:space:]]+[^[:space:]]+)*[[:space:]]+config([[:space:]]+--[a-z-]+)*[[:space:]]+remote\.origin\.url[[:space:]]+.*github\.com)'
+BARE_SETURL_RE='(^|[^[:alnum:]_-])git([[:space:]]+-c[[:space:]]+[^[:space:]]+)*[[:space:]]+remote[[:space:]]+set-url([[:space:]]|$)'
+BARE_CFGURL_RE='(^|[^[:alnum:]_-])git([[:space:]]+-c[[:space:]]+[^[:space:]]+)*[[:space:]]+config([[:space:]]+--local)?[[:space:]]+remote\.origin\.url[[:space:]]+'
+BARE_ADD_ORIGIN_RE='(^|[^[:alnum:]_-])git([[:space:]]+-c[[:space:]]+[^[:space:]]+)*[[:space:]]+remote[[:space:]]+add[[:space:]]+origin([[:space:]]|$)'
+# Audited partial-isolation ratchet (#4884): isolated files that still carry github.com
+# origin sites outside +-15 lines of ISO_RE. Zero growth and zero stale counts allowed.
+PARTIAL_ISO_RATCHET="scripts/orchestrator-harness/cell-dispatch-recv.test.sh:1
+scripts/orchestrator-harness/refresh-provision.test.sh:1
+scripts/orchestrator-harness/selftest.sh:6
+scripts/record-review.test.sh:7"
 
 GRANDFATHER_34="scripts/checkout-hygiene/hub-state-check.test.sh
 scripts/cloud-cell-bringup.test.sh
@@ -62,10 +70,80 @@ tests/inert-capability-effects/run.sh
 tests/pi-shim/run.sh
 tests/review-pr/run.sh"
 
+join_continuations() {
+  # Join trailing backslash line continuations into logical lines (POSIX awk, SIGPIPE-safe).
+  # Emits "start_lineno<TAB>logical_line" with blank lines preserved for line-number parity.
+  awk '
+    {
+      raw = $0
+      if (buf == "") start_ln = NR
+      if (raw ~ /\\$/ && raw !~ /\\\\$/) {
+        sub(/\\$/, "", raw)
+        buf = buf raw " "
+      } else {
+        buf = buf raw
+        printf "%d\t%s\n", start_ln, buf
+        buf = ""
+      }
+    }
+    END { if (buf != "") printf "%d\t%s\n", start_ln, buf }
+  ' "$1" 2>/dev/null || true
+}
+
 strip_comments() {
-  # Remove lines whose first non-space char is '#'.
+  # Join continuations, then remove lines whose first non-space char is '#'.
   local file="$1"
-  grep -vE '^[[:space:]]*#' "$file" 2>/dev/null || true
+  join_continuations "$file" | sed 's/^[0-9][0-9]*	//' | grep -vE '^[[:space:]]*#' 2>/dev/null || true
+}
+
+check_rule1c() {
+  # Per-site ±15-line proximity check across non-grandfathered isolated files (#4884).
+  # cleanup-stale-branches.test.sh is covered by Rule 1b ($REPO3 http.proxy).
+  local root="$1" gf_list="$2" ratchet="$3" files rel abs noncmt raw_total
+  local ln_num txt lo hi win cnt expected errs seen_ratchet entry r_rel r_cnt
+  errs=""
+  seen_ratchet=""
+  files="$(discover_tests "$root")"
+  while IFS= read -r rel; do
+    [ -n "$rel" ] || continue
+    [ "$rel" = "scripts/cleanup-stale-branches.test.sh" ] && continue
+    if grep -Fxq -- "$rel" <<<"$gf_list"; then continue; fi
+    abs="$root/$rel"
+    noncmt="$(strip_comments "$abs")"
+    grep -qE "$ORIGIN_RE" <<<"$noncmt" || continue
+    grep -qE "$ISO_RE" <<<"$noncmt" || continue
+    raw_total="$(wc -l < "$abs" | tr -d ' ')"
+    cnt=0
+    while IFS=$'\t' read -r ln_num txt; do
+      [ -n "$ln_num" ] || continue
+      lo=$((ln_num - 15)); [ "$lo" -lt 1 ] && lo=1
+      hi=$((ln_num + 15)); [ "$hi" -gt "$raw_total" ] && hi="$raw_total"
+      win="$(sed -n "${lo},${hi}p" "$abs" | grep -vE '^[[:space:]]*#' || true)"
+      if ! grep -qE "$ISO_RE" <<<"$win"; then
+        cnt=$((cnt + 1))
+      fi
+    done < <(join_continuations "$abs" | awk -F'\t' -v re="$ORIGIN_RE" '$2 !~ /^[[:space:]]*#/ && $2 ~ re { print }')
+    if [ "$cnt" -gt 0 ]; then
+      expected="$(awk -F: -v f="$rel" '$1==f{print $2; exit}' <<<"$ratchet")"
+      if [ -z "$expected" ]; then
+        errs="${errs}partial-iso-unratcheted:${rel}:${cnt};"
+      elif [ "$cnt" -ne "$expected" ]; then
+        errs="${errs}partial-iso-count-drift:${rel}:got=${cnt}:want=${expected};"
+      fi
+      seen_ratchet="${seen_ratchet}${rel}"$'\n'
+    fi
+  done <<<"$files"
+  while IFS= read -r entry; do
+    [ -n "$entry" ] || continue
+    r_rel="${entry%%:*}"
+    r_cnt="${entry#*:}"
+    if ! grep -Fxq -- "$r_rel" <<<"$seen_ratchet"; then
+      errs="${errs}stale-partial-ratchet:${r_rel}:${r_cnt};"
+    fi
+  done <<<"$ratchet"
+  [ -z "$errs" ] && return 0
+  printf '%s' "$errs"
+  return 1
 }
 
 discover_tests() {
@@ -187,17 +265,35 @@ check_rule1b() {
 }
 
 check_rule2() {
-  local root="$1" files rel abs noncmt errs hits
+  local root="$1" files rel abs errs ln_num txt lo hi ctx
   errs=""
   files="$(discover_tests "$root")"
   while IFS= read -r rel; do
     [ -n "$rel" ] || continue
     abs="$root/$rel"
-    noncmt="$(strip_comments "$abs")"
-    hits="$(grep -nE "$BARE_SETURL_RE" <<<"$noncmt" || true)"
-    if [ -n "$hits" ]; then
-      errs="${errs}bare-set-url:${rel};"
-    fi
+    while IFS=$'\t' read -r ln_num txt; do
+      [ -n "$ln_num" ] || continue
+      if grep -qE "$BARE_SETURL_RE" <<<"$txt"; then
+        errs="${errs}bare-set-url:${rel};"
+        break
+      fi
+      if grep -qE "$BARE_CFGURL_RE" <<<"$txt"; then
+        if ! grep -qE 'git[[:space:]]+(-C|--git-dir)([[:space:]=]|$)' <<<"$txt" \
+           && ! grep -qE '^[[:space:]]*\*".*remote\.origin\.url' <<<"$txt"; then
+          errs="${errs}bare-config-url:${rel};"
+          break
+        fi
+      fi
+      if grep -qE "$BARE_ADD_ORIGIN_RE" <<<"$txt"; then
+        lo=$((ln_num - 35)); [ "$lo" -lt 1 ] && lo=1
+        hi=$((ln_num + 1)); ctx="$(sed -n "${lo},${hi}p" "$abs" 2>/dev/null | grep -vE '^[[:space:]]*#' || true)"
+        if ! grep -qE '(^|[^[:alnum:]_])cd[[:space:]]+' <<<"$txt" \
+           && ! grep -qE '(^|[^[:alnum:]_])cd[[:space:]]+' <<<"$ctx"; then
+          errs="${errs}bare-add-origin:${rel}:${ln_num};"
+          break
+        fi
+      fi
+    done < <(join_continuations "$abs" | awk -F'\t' -v r1="$BARE_SETURL_RE" -v r2="$BARE_CFGURL_RE" -v r3="$BARE_ADD_ORIGIN_RE" '$2 !~ /^[[:space:]]*#/ && ($2 ~ r1 || $2 ~ r2 || $2 ~ r3) { print }')
   done <<<"$files"
   [ -z "$errs" ] && return 0
   printf '%s' "$errs"
@@ -264,9 +360,16 @@ else
   bad "Rule 1b failed: $r1b_out"
 fi
 
+r1c_out=""; r1c_out="$(check_rule1c "$REPO_ROOT" "$GRANDFATHER_34" "$PARTIAL_ISO_RATCHET")"; r1c_rc=$?
+if [ "$r1c_rc" -eq 0 ]; then
+  ok "Rule 1c: per-site ±15-line isolation across partially-isolated files matches exact ratchet with zero stale entries"
+else
+  bad "Rule 1c failed: $r1c_out"
+fi
+
 r2_out=""; r2_out="$(check_rule2 "$REPO_ROOT")"; r2_rc=$?
 if [ "$r2_rc" -eq 0 ]; then
-  ok "Rule 2: zero bare 'git remote set-url' calls without -C"
+  ok "Rule 2: zero bare 'git remote set-url', 'git -c ... remote set-url', 'git config remote.origin.url', or non-cd 'git remote add origin'"
 else
   bad "Rule 2 failed: $r2_out"
 fi
@@ -323,14 +426,40 @@ else
   bad "mutant M1b did not fail as expected (rc=$m_rc out=$m_out)"
 fi
 
-# M2: bare git remote set-url without -C
+# M2: bare git remote set-url without -C, plus -c, config url, line continuation, and non-cd remote add origin
 mkdir -p "$TMPM/m2/scripts"
 printf '( cd "$R" && git remote set-url origin /tmp/x.git )\n' > "$TMPM/m2/scripts/bare.test.sh"
+printf 'git -c foo=bar remote set-url origin /tmp/x.git\n' > "$TMPM/m2/scripts/dashc.test.sh"
+printf 'git config remote.origin.url /tmp/x.git\n' > "$TMPM/m2/scripts/cfg.test.sh"
+printf 'git \\\n  remote set-url origin /tmp/x.git\n' > "$TMPM/m2/scripts/cont.test.sh"
+printf 'git remote add origin /tmp/local.git\n' > "$TMPM/m2/scripts/add.test.sh"
+printf '# cd "$R"\ngit remote add origin /tmp/local.git\n' > "$TMPM/m2/scripts/cmtcd.test.sh"
 m_out=""; m_out="$(check_rule2 "$TMPM/m2")"; m_rc=$?
-if [ "$m_rc" -ne 0 ] && grep -q 'bare-set-url:scripts/bare.test.sh' <<<"$m_out"; then
-  ok "mutant M2 catches bare 'git remote set-url' without -C"
+if [ "$m_rc" -ne 0 ] \
+   && grep -q 'bare-set-url:scripts/bare.test.sh' <<<"$m_out" \
+   && grep -q 'bare-set-url:scripts/dashc.test.sh' <<<"$m_out" \
+   && grep -q 'bare-config-url:scripts/cfg.test.sh' <<<"$m_out" \
+   && grep -q 'bare-set-url:scripts/cont.test.sh' <<<"$m_out" \
+   && grep -q 'bare-add-origin:scripts/add.test.sh:1' <<<"$m_out" \
+   && grep -q 'bare-add-origin:scripts/cmtcd.test.sh:2' <<<"$m_out"; then
+  ok "mutant M2 catches bare set-url, -c set-url, config remote.origin.url, line-continuation set-url, non-cd add origin, and commented-cd add origin"
 else
   bad "mutant M2 did not fail as expected (rc=$m_rc out=$m_out)"
+fi
+
+# M1c: second unisolated site in a partially-isolated file
+mkdir -p "$TMPM/m1c/scripts"
+{
+  printf 'git -C "$R" config http.proxy http://127.0.0.1:9\n'
+  printf 'git -C "$R" remote add origin https://github.com/owner/a.git\n'
+  for _ in $(seq 1 20); do printf 'true\n'; done
+  printf 'git -C "$R" remote add origin https://github.com/owner/b.git\n'
+} > "$TMPM/m1c/scripts/partial.test.sh"
+m_out=""; m_out="$(check_rule1c "$TMPM/m1c" "" "")"; m_rc=$?
+if [ "$m_rc" -ne 0 ] && grep -q 'partial-iso-unratcheted:scripts/partial.test.sh:1' <<<"$m_out"; then
+  ok "mutant M1c catches a second unisolated github.com origin outside ±15 lines in a partially-isolated file"
+else
+  bad "mutant M1c did not fail as expected (rc=$m_rc out=$m_out)"
 fi
 
 # M3: run-bash-shards missing top-level export + cell-dispatch-recv missing preserve

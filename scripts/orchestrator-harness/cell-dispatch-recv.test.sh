@@ -2277,6 +2277,51 @@ _rc2329=$?
 ck "T2329 _recv_find_repo refuses enclosing outer repo even when GIT_CEILING_DIRECTORIES is unset (rc=$_rc2329 outcome=$(jsonf outcome "$_out2329"))" \
    "$([ "$_rc2329" -eq 5 ] && [ "$(jsonf outcome "$_out2329")" = "repo-checkout-not-found" ] && echo 0 || echo 1)"
 
+# T2329b: nested candidate WITH a `.git` file pointing at the enclosing outer repo (core.worktree=$OUTER2329b)
+# so `[ -e "$cand/.git" ]` is true and only `[ "$top" = "$root" ]` inside `_wt_exact_root` stops admission.
+OUTER2329B="$T/outer-2329b"
+mkdir -p "$OUTER2329B/cell/repos/spoof" "$OUTER2329B/o"
+: > "$OUTER2329B/cell/keys.env"
+git -C "$OUTER2329B" init -q -b main
+git -C "$OUTER2329B" remote add origin https://github.com/daniel-ospina/outer-2329b.git
+git -C "$OUTER2329B" config http.proxy "http://127.0.0.1:9"
+OUTER2329B_PHYS="$(cd "$OUTER2329B" && pwd -P)"
+git -C "$OUTER2329B" config core.worktree "$OUTER2329B_PHYS"
+printf 'gitdir: %s/.git\n' "$OUTER2329B_PHYS" > "$OUTER2329B/cell/repos/spoof/.git"
+printf 'outer spoof checkout test\n' > "$OUTER2329B/b2329b.md"
+_b2329b="$(gzip -c "$OUTER2329B/b2329b.md" | base64 | tr -d '\n')"
+_sha2329b="$(shasum -a 256 "$OUTER2329B/b2329b.md" 2>/dev/null | awk '{print $1}')"
+[ -n "$_sha2329b" ] || _sha2329b="$(sha256sum "$OUTER2329B/b2329b.md" | awk '{print $1}')"
+_did2329b="2329000011113333"
+env -u GIT_DIR -u GIT_CONFIG_GLOBAL -u GIT_WORK_TREE -u GIT_CEILING_DIRECTORIES \
+    -u O_WORK -u ENV_FILE -u AGENT_INFRA_PATH \
+    CELL_HOME="$OUTER2329B/cell" RECV_HARNESS_DIR="$FH" O="$OUTER2329B/o" TMUX_TMPDIR="$TMPDIR_RECV" \
+    bash "$RECV" stage-chunk --dispatch-id "$_did2329b" --name spoof-lane --seq 0 --total 1 \
+    --brief-gz-b64 "$_b2329b" >/dev/null 2>&1
+_out2329b="$(env -u GIT_DIR -u GIT_CONFIG_GLOBAL -u GIT_WORK_TREE -u GIT_CEILING_DIRECTORIES \
+    -u O_WORK -u ENV_FILE -u AGENT_INFRA_PATH \
+    CELL_HOME="$OUTER2329B/cell" RECV_HARNESS_DIR="$FH" O="$OUTER2329B/o" TMUX_TMPDIR="$TMPDIR_RECV" \
+    bash "$RECV" stage --dispatch-id "$_did2329b" --name spoof-lane --brief-sha256 "$_sha2329b" \
+    --repo daniel-ospina/outer-2329b --branch fix/x --base main 2>/dev/null)"
+_rc2329b=$?
+ck "T2329b _recv_find_repo refuses nested spoof dir carrying .git pointing to enclosing outer repo (rc=$_rc2329b outcome=$(jsonf outcome "$_out2329b"))" \
+   "$([ -e "$OUTER2329B/cell/repos/spoof/.git" ] && [ "$_rc2329b" -eq 5 ] && [ "$(jsonf outcome "$_out2329b")" = "repo-checkout-not-found" ] && echo 0 || echo 1)"
+
+# Mutation attribution: removing `[ "$top" = "$root" ]` from `_wt_exact_root` admits spoof!
+MUT2329_DIR="$T/mut-2329/scripts/orchestrator-harness"
+mkdir -p "$MUT2329_DIR"
+ln -s "$(cd "$HERE/.." && pwd -P)/lib" "$T/mut-2329/scripts/lib"
+MUT2329_RECV="$MUT2329_DIR/cell-dispatch-recv.sh"
+sed 's/\[ "\$top" = "\$root" \] || { _WT_ROOT_ERR="nested-worktree-path"; return 1; }/: # mutated/' "$RECV" > "$MUT2329_RECV"
+_out2329m="$(env -u GIT_DIR -u GIT_CONFIG_GLOBAL -u GIT_WORK_TREE -u GIT_CEILING_DIRECTORIES \
+    -u O_WORK -u ENV_FILE -u AGENT_INFRA_PATH \
+    CELL_HOME="$OUTER2329B/cell" RECV_HARNESS_DIR="$FH" O="$OUTER2329B/o" TMUX_TMPDIR="$TMPDIR_RECV" \
+    bash "$MUT2329_RECV" stage --dispatch-id "$_did2329b" --name spoof-lane --brief-sha256 "$_sha2329b" \
+    --repo daniel-ospina/outer-2329b --branch fix/x --base main 2>/dev/null)"
+_rc2329m=$?
+ck "T2329c MUT: deleting [ \"\$top\" = \"\$root\" ] lets spoof pass _recv_find_repo (rc=$_rc2329m outcome=$(jsonf outcome "$_out2329m"))" \
+   "$([ "$(jsonf outcome "$_out2329m")" != "repo-checkout-not-found" ] && echo 0 || echo 1)"
+
 echo
 echo "── results: $PASS passed, $FAIL failed ──"
 [ "$FAIL" -eq 0 ] || exit 1
