@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/prd-daniel-ospina-tortoise-16993.log"
+    },
+    {
+      "kind": "branch",
+      "value": "feat/16989-onboarding-website-spine-seed"
+    },
+    {
+      "kind": "sha",
+      "value": "036d02155a0ff812d1e036bf4e976c6d2357d59a"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/prd-16993"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 9389,
+  "ended_at": 1797743385,
+  "exit_code": 0,
+  "heartbeat_at": 1797743385,
+  "host": "pi-cell-2",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "pi-cell-2.kprfix-prd-daniel-ospina-tortoise-16993-1797733996-p680582-a4e41945",
+  "lease_until": 1797779985,
+  "pid": 680582,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797733996,
+  "state": "DONE",
+  "tag": "prd-daniel-ospina-tortoise-16993",
+  "worktree": "/home/cmux/tortoise/.worktrees/prd-16993"
+}
