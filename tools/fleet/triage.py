@@ -58,6 +58,7 @@ THE TWO RULES THE ARMS ARE BUILT ON
 
 from __future__ import annotations
 
+import importlib.util
 import os
 import re
 import sys
@@ -631,6 +632,116 @@ def asks_owner(text: str) -> str:
     return NOT_ASKED
 
 
+# ── passive question safety net (#4897) ────────────────────────────────────────────────────────
+# The mechanical detector above answers ONE question ("did the tail end by asking?") and cannot
+# tell a trivial auto-continue from a genuine owner decision or an opaque brief. `question_triage`
+# supplies that missing judgement: trivial asks auto-continue, opaque asks bounce with the 3-part
+# AX refusal, and real questions route to the question lane. The dependency is resolved from the
+# checkout/AGENT_INFRA_PATH, with a LOGGED mechanical fallback so a farmed box without the module
+# keeps the old guard rather than going silent.
+_QT_CACHE = {"path": None, "mod": None, "tried": False}
+
+
+def _question_triage_path():
+    here = HERE
+    repo = os.path.dirname(os.path.dirname(here))
+    candidates = [
+        os.environ.get("ORCH_QUESTION_TRIAGE_MODULE", ""),
+        os.path.join(repo, "mcp-servers", "orchestrator", "question_triage.py"),
+        os.path.join(os.environ.get("AGENT_INFRA_PATH", ""),
+                     "mcp-servers", "orchestrator", "question_triage.py"),
+        os.path.join(os.environ.get("HOME", os.path.expanduser("~")),
+                     ".pi", "agent", "mcp-servers", "orchestrator", "question_triage.py"),
+    ]
+    for cand in candidates:
+        if cand and os.path.isfile(cand):
+            return os.path.abspath(cand)
+    return None
+
+
+def question_triage_module():
+    """Load the shared question_triage module once; None + a log line when unavailable."""
+    path = _question_triage_path()
+    if path is None:
+        if not _QT_CACHE["tried"]:
+            _QT_CACHE["tried"] = True
+            print("NOTE question_triage unavailable — passive question net falls back to "
+                  "mechanical asks_owner only", file=sys.stderr)
+        return None
+    if _QT_CACHE["path"] == path and _QT_CACHE["mod"] is not None:
+        return _QT_CACHE["mod"]
+    try:
+        spec = importlib.util.spec_from_file_location("question_triage_shared", path)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        _QT_CACHE.update({"path": path, "mod": mod, "tried": True})
+        return mod
+    except Exception as exc:                                      # noqa: BLE001
+        print("WARN question_triage failed to load (%s: %s) — falling back to mechanical "
+              "asks_owner" % (type(exc).__name__, exc), file=sys.stderr)
+        _QT_CACHE.update({"path": path, "mod": None, "tried": True})
+        return None
+
+
+def ask_signal_detail(text: str, *, context: str = "", transport=None,
+                      fallback_transport=None, key=None) -> dict:
+    """Question-triage view of a lane's last turn: `{ask_signal, route, opaque, ...}`.
+
+    Empty/unreadable text is `unread`. The shared `question_triage.triage` runs only when the
+    module is present; its verdict is mapped to the existing `asked`/`not-asked`/`unread`
+    vocabulary without ever downgrading a mechanical ask to `not-asked` unless triage
+    positively classifies it as a trivial auto-continue.
+    """
+    body = (text or "").strip()
+    mech = asks_owner(text) if body else UNREAD
+    if not body:
+        return {"ask_signal": UNREAD, "route": None, "opaque": False,
+                "source": "mechanical", "mechanical": mech}
+    qt = question_triage_module()
+    if qt is None:
+        return {"ask_signal": mech, "route": None, "opaque": False,
+                "source": "mechanical", "mechanical": mech, "unavailable": True}
+    try:
+        res = qt.triage(question=body, context_summary=context or "lane last turn",
+                        transport=transport, fallback_transport=fallback_transport,
+                        key=key, persist=False)
+    except Exception as exc:                                      # noqa: BLE001
+        return {"ask_signal": mech, "route": None, "opaque": False,
+                "source": "mechanical", "mechanical": mech,
+                "error": "%s: %s" % (type(exc).__name__, exc)}
+    route = res.get("route")
+    opaque = bool(res.get("opaque"))
+    if route == "AUTO_DO":
+        signal = NOT_ASKED          # trivial/obvious yes -> auto-continue
+    elif opaque:
+        signal = ASKED              # opaque still asks: bounce it back to the lane
+    elif mech == ASKED:
+        signal = ASKED
+    elif mech == UNREAD:
+        signal = UNREAD
+    else:
+        signal = NOT_ASKED
+    detail = {
+        "ask_signal": signal,
+        "route": route,
+        "opaque": opaque,
+        "opaque_signals": res.get("opaque_signals") or [],
+        "human_gate": res.get("human_gate"),
+        "degraded": res.get("degraded"),
+        "classifier_tier": res.get("classifier_tier"),
+        "mechanical": mech,
+        "source": "question_triage",
+    }
+    if opaque:
+        detail["refusal"] = qt.opaque_bounce(body, context, res.get("opaque_signals"))
+    return detail
+
+
+def ask_signal(text: str, *, context: str = "", **kw) -> str:
+    """`asked`/`not-asked`/`unread` for a lane tail, using question_triage when available."""
+    return ask_signal_detail(text, context=context, **kw)["ask_signal"]
+
+
 # ── a lane RETRYING the model is a wedge subcase with its own remedy ──────────────────────────
 # ⛔ THIS NEEDED A PRODUCER (fresh-context review, #4046). The subcase was DECLARED and reached only
 # by a hand-built fixture — `grep -rn model_retry` found nothing that set it — so it certified a
@@ -718,6 +829,7 @@ class Evidence:
     turn: Optional["liveness.Turn"] = None
     last_text: str = ""
     ask_signal: str = ""
+    question_triage: Optional[dict] = None
     lane_verdict: str = ""
     child_state: str = ""
     steerable: Optional[bool] = None
@@ -777,6 +889,18 @@ def _turn_resting(ev: Evidence) -> bool:
 
 
 def _question(ev: Evidence) -> str:
+    # Passive question-triage net (#4897): a trivial ask classified as AUTO_DO is the one
+    # positive downgrade from mechanical `asked` (auto-continue); an opaque ask stays `asked`
+    # so its route triggers the 3-part AX bounce rather than reaching the owner raw.
+    qt = ev.question_triage if isinstance(ev.question_triage, dict) else None
+    if qt:
+        qsig = (qt.get("ask_signal") or "").strip().lower()
+        if qt.get("route") == "AUTO_DO" and qsig == NOT_ASKED:
+            return NOT_ASKED
+        if qsig == ASKED:
+            return ASKED
+        if qsig == UNREAD:
+            return UNREAD
     mech = asks_owner(ev.last_text) if ev.last_text else UNREAD
     supplied = (ev.ask_signal or "").strip().lower()
     if supplied == ASKED or mech == ASKED:
@@ -1067,6 +1191,7 @@ def route_rows(rows: Sequence[dict]) -> list:
             turn=row.get("turn"),
             last_text=row.get("last_text", "") or "",
             ask_signal=row.get("ask_signal", "") or "",
+            question_triage=row.get("question_triage"),
             lane_verdict=row.get("verdict", "") or "",
             child_state=row.get("child_state", "") or "",
             steerable=row.get("steerable"),

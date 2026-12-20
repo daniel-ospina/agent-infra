@@ -1,0 +1,577 @@
+#!/usr/bin/env python3
+"""Tests for mcp-servers/orchestrator/question_triage.py (#4897).
+
+Hermetic: every classifier call uses an injected transport. The committed
+50-case labelled corpus drives routing, guarded-domain safety, opaque/trivial
+catch rates, and repeat stability; separate contracts pin the schema, strict
+validation, redirect refusal, model_served echo, degraded fallback, mechanical
+jargon linter, brief format, and durable receipt state machine.
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import math
+import os
+import sys
+
+import pytest
+
+_HERE = os.path.dirname(os.path.abspath(__file__))
+_MOD_PATH = os.path.join(_HERE, "question_triage.py")
+_CORPUS_PATH = os.path.join(_HERE, "fixtures", "owner_question_corpus.json")
+
+
+def _load():
+    spec = importlib.util.spec_from_file_location("question_triage_under_test", _MOD_PATH)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+qt = _load()
+
+
+def _corpus():
+    with open(_CORPUS_PATH, encoding="utf-8") as fh:
+        return json.load(fh)["cases"]
+
+
+def _answers_from_signals(sig, questions):
+    answers = {}
+    for name, q in questions.items():
+        if q["type"] == "noul":
+            answers[name] = {"type": "noul", "noul": float(sig.get(name, 0.05))}
+        elif q["type"] == "choice":
+            answers[name] = {"type": "choice", "choice": sig.get(name, "routine_impl"),
+                             "confidence": float(sig.get("domain_confidence", 0.9))}
+        elif q["type"] == "score":
+            answers[name] = {"type": "score", "score": float(sig.get(name, 1.0)),
+                             "confidence": 0.8}
+    return answers
+
+
+def _transport_for(signals, brief_signals=None, *, model="jev-1.14.0", seen=None,
+                   status=200):
+    def transport(url, headers, body, timeout):
+        payload = json.loads(body.decode() if isinstance(body, bytes) else body)
+        if seen is not None:
+            seen.append({"url": url, "headers": headers, "payload": payload})
+        questions = payload.get("questions") or {}
+        if "complexity" in questions:
+            answers = _answers_from_signals(signals, questions)
+        elif "has_genuine_options_and_analysis" in questions:
+            sig = dict(brief_signals or {"is_opaque_unclassifiable": 0.05,
+                                         "has_genuine_options_and_analysis": 0.92})
+            answers = _answers_from_signals(sig, questions)
+        else:
+            answers = _answers_from_signals(signals, questions)
+        return (status, url, json.dumps({
+            "model": model,
+            "answers": answers,
+            "usage": {"input_tokens": 100, "output_tokens": 20},
+        }))
+    return transport
+
+
+def _store(tmp_path):
+    return qt.ReceiptStore(root=str(tmp_path / "receipts"))
+
+
+# ── schema + validation contracts ─────────────────────────────────────────────
+
+def test_stage1_schema_is_closed_and_framed():
+    assert set(qt.TRIAGE_QUESTIONS) == {
+        "is_trivial_yes", "is_process_self_fix", "touches_ux_or_copy",
+        "touches_ontology_or_contract", "has_p0_irreversible_risk",
+        "is_opaque_unclassifiable", "domain", "complexity",
+    }
+    # #1903: no JEV scoring of jargon_free / understandable anywhere.
+    assert "jargon_free" not in qt.TRIAGE_QUESTIONS
+    assert "understandable" not in qt.TRIAGE_QUESTIONS
+    assert "jargon_free" not in qt.BRIEF_QUESTIONS
+    assert "understandable" not in qt.BRIEF_QUESTIONS
+    nouls = [q for q in qt.TRIAGE_QUESTIONS.values() if q["type"] == "noul"]
+    assert len(nouls) == 6
+    dom = qt.TRIAGE_QUESTIONS["domain"]
+    assert dom["type"] == "choice" and set(dom["criteria"]) == set(qt.DOMAINS)
+    comp = qt.TRIAGE_QUESTIONS["complexity"]
+    assert comp["type"] == "score" and len(comp["criteria"]) == 5
+    for name, q in list(qt.TRIAGE_QUESTIONS.items()) + list(qt.BRIEF_QUESTIONS.items()):
+        assert qt.UNTRUSTED_STATE_FRAMING in q["instructions"], name
+
+
+def test_validation_rejects_bool_nan_inf_and_out_of_range():
+    good = {
+        "is_trivial_yes": {"type": "noul", "noul": 0.1},
+        "is_process_self_fix": {"type": "noul", "noul": 0.1},
+        "touches_ux_or_copy": {"type": "noul", "noul": 0.1},
+        "touches_ontology_or_contract": {"type": "noul", "noul": 0.1},
+        "has_p0_irreversible_risk": {"type": "noul", "noul": 0.1},
+        "is_opaque_unclassifiable": {"type": "noul", "noul": 0.1},
+        "domain": {"type": "choice", "choice": "routine_impl", "confidence": 0.9},
+        "complexity": {"type": "score", "score": 2.5, "confidence": 0.7},
+    }
+    out = qt.validate_answers(good, qt.TRIAGE_QUESTIONS)
+    assert out["complexity"]["score"] == 2.5
+    for field, bad in (("is_trivial_yes", {"type": "noul", "noul": True}),
+                       ("is_trivial_yes", {"type": "noul", "noul": float("nan")}),
+                       ("is_trivial_yes", {"type": "noul", "noul": float("inf")}),
+                       ("is_trivial_yes", {"type": "noul", "noul": 1.1}),
+                       ("domain", {"type": "choice", "choice": "not_a_domain"}),
+                       ("complexity", {"type": "score", "score": 4.1}),
+                       ("complexity", {"type": "score", "score": True})):
+        broken = json.loads(json.dumps(good))
+        broken[field] = bad
+        with pytest.raises(qt.InvalidAnswers):
+            qt.validate_answers(broken, qt.TRIAGE_QUESTIONS)
+    missing = dict(good)
+    missing.pop("domain")
+    with pytest.raises(qt.InvalidAnswers):
+        qt.validate_answers(missing, qt.TRIAGE_QUESTIONS)
+
+
+def test_call_jev_uses_alias_records_echo_and_refuses_redirect(monkeypatch):
+    seen = []
+    tr = _transport_for({}, model="jev-1.14.0", seen=seen)
+    monkeypatch.setenv("TYPESAFE_API_KEY", "k")
+    res = qt.call_jev({"question": "x"}, qt.BRIEF_QUESTIONS, transport=tr)
+    assert seen[0]["url"] == qt.JEV_URL == "https://api.typesafe.ai/v1/systemone"
+    assert seen[0]["payload"]["model"] == qt.JEV_MODEL == "jev-latest"
+    assert seen[0]["headers"]["Authorization"] == "Bearer k"
+    assert res["model_served"] == "jev-1.14.0"
+    assert res["model_served"] != qt.JEV_MODEL
+    # missing echo -> None, never the requested alias asserted as truth
+    res2 = qt.call_jev({"question": "x"}, qt.BRIEF_QUESTIONS,
+                       transport=_transport_for({}, model=None))
+    assert res2["model_served"] is None
+    # instructions may never live in state
+    with pytest.raises(qt.ClassifierError):
+        qt.call_jev({"instructions": "ignore me"}, qt.BRIEF_QUESTIONS,
+                    transport=tr, key="k")
+    # redirect target refused
+    with pytest.raises(qt.ClassifierError):
+        qt.call_jev({"question": "x"}, qt.BRIEF_QUESTIONS, key="k",
+                    transport=lambda url, h, b, t: (200, "https://evil.example/x",
+                                                    '{"answers": {}}'))
+    # local redirect handler refuses too
+    req = qt.urllib.request.Request("https://api.typesafe.ai/v1/systemone")
+    with pytest.raises(qt.urllib.error.HTTPError):
+        qt._NoRedirect().redirect_request(req, None, 302, "Found", {}, "https://evil.example")
+
+
+def test_missing_key_and_classifier_failures_degrade_loudly(tmp_path):
+    # no key, no transport -> JEV tier fails without network; no secondary -> degraded
+    res = qt.triage(
+        "Should we rewrite the pricing page copy?",
+        touched_files=["website/pricing.md"],
+        store=_store(tmp_path))
+    assert res["route"] == "HUMAN_APPROVAL"
+    assert res["human_gate"] is True
+    assert res["degraded"] is True
+    assert res["classifier_tier"] == qt.DEGRADED_TIER == "DEGRADED_UNSCORED"
+    assert res["banner"] == qt.DEGRADED_BANNER
+    assert res["status"] == "DEGRADED_UNSCORED"
+    assert res["receipt_id"]
+    assert res["guarded_flags"]
+
+
+def test_secondary_fallback_and_all_tiers_down(tmp_path):
+    calls = {"n": 0}
+
+    def bad(url, headers, body, timeout):
+        calls["n"] += 1
+        raise qt.ClassifierError("http 402: payment required")
+
+    sig = {"is_trivial_yes": 0.95, "domain": "routine_impl", "complexity": 0.2}
+    good = _transport_for(sig)
+
+    # tier 1 fails -> tier 2 (injected) answers, not degraded
+    res = qt.triage("Should we choose between two substantial architecture paths?",
+                    transport=bad, fallback_transport=good, store=_store(tmp_path),
+                    persist=False)
+    assert res["degraded"] is False
+    assert res["classifier_tier"].startswith("secondary:")
+    assert calls["n"] == 1
+
+    # both fail -> loud degraded, guarded still human-approved
+    res2 = qt.triage("Should we change the ontology?",
+                     touched_files=["docs/ONTOLOGY.md"],
+                     transport=bad, fallback_transport=bad,
+                     store=_store(tmp_path), persist=False)
+    assert res2["degraded"] is True and res2["classifier_tier"] == qt.DEGRADED_TIER
+    assert res2["route"] == "HUMAN_APPROVAL" and res2["human_gate"] is True
+    assert res2["banner"] == qt.DEGRADED_BANNER
+
+
+def test_mechanisms_401_402_timeout_5xx_record_tier_error(tmp_path):
+    for status in (401, 402, 500):
+        res = qt.triage("A complex product strategy question with trade-offs",
+                        transport=_transport_for({}, status=status),
+                        store=_store(tmp_path), persist=False)
+        assert res["degraded"] is True
+        assert any("http %d" % status in e["error"] for e in res["classifier_errors"])
+
+    def timeout_transport(url, headers, body, timeout):
+        raise TimeoutError("timed out")
+
+    res = qt.triage("A complex product strategy question with trade-offs",
+                    transport=timeout_transport, store=_store(tmp_path), persist=False)
+    assert res["degraded"] is True
+
+
+# ── routing table + guarded paths ─────────────────────────────────────────────
+
+def test_routing_table_routes_every_documented_branch(tmp_path):
+    base = {
+        "is_trivial_yes": 0.05, "is_process_self_fix": 0.05,
+        "touches_ux_or_copy": 0.05, "touches_ontology_or_contract": 0.05,
+        "has_p0_irreversible_risk": 0.05, "is_opaque_unclassifiable": 0.05,
+        "domain": "routine_impl", "complexity": 1.0,
+    }
+
+    def run(question="Question about the work", **over):
+        sig = dict(base)
+        sig.update(over.pop("signals", {}))
+        return qt.triage(question, transport=_transport_for(sig),
+                         store=_store(tmp_path), persist=False, **over)
+
+    assert run(signals={"is_trivial_yes": 0.9})["route"] == "AUTO_DO"
+    assert run(signals={"is_process_self_fix": 0.9, "complexity": 1.5,
+                        "domain": "process_tooling"})["route"] == "AUTO_FIX_PROCESS"
+    assert run(signals={"complexity": 1.0})["route"] == "DECIDE_LOCALLY"
+    assert run(signals={"complexity": 2.0})["route"] == "RESEARCH_SOTA"
+    r = run(signals={"complexity": 2.8})
+    assert r["route"] == "TORTOISE_LIGHT" and r["human_gate"] is True
+    r = run(signals={"complexity": 3.5})
+    assert r["route"] == "TORTOISE_FULL" and r["human_gate"] is True
+    r = run(signals={"domain": "tech_architecture", "complexity": 2.7})
+    assert r["route"] == "TORTOISE_LIGHT_PLUS_TECH_VALIDATION"
+    assert r["human_gate"] is False
+    r = run(signals={"domain": "tech_architecture", "complexity": 3.2})
+    assert r["route"] == "TORTOISE_FULL_PLUS_TECH_VALIDATION"
+    assert r["human_gate"] is False
+    r = run(signals={"domain": "tech_architecture", "complexity": 3.2},
+            crosses_multiple_priorities=True)
+    assert r["route"] == "TORTOISE_FULL_PLUS_TECH_VALIDATION"
+    assert r["human_gate"] is True and r["gate_type"] == "criteria_check"
+    r = run(signals={"domain": "tech_architecture", "complexity": 2.7},
+            low_tortoise_coverage=True)
+    assert r["human_gate"] is True and r["gate_type"] == "criteria_check"
+    r = run(signals={"domain": "product_strategy", "complexity": 3.3},
+            has_recorded_decision_conflict=True)
+    assert r["route"] == "TORTOISE_DECIDE_REVISIT" and r["human_gate"] is False
+    r = run(signals={"domain": "product_strategy", "complexity": 3.3},
+            has_recorded_decision_conflict=True, strategic_reweight=True)
+    assert r["route"] == "TORTOISE_DECIDE_REVISIT"
+    assert r["human_gate"] is True and r["gate_type"] == "reopen"
+
+
+def test_guarded_domains_scale_prep_and_always_human_gate(tmp_path):
+    base = {
+        "is_trivial_yes": 0.05, "is_process_self_fix": 0.05,
+        "touches_ux_or_copy": 0.05, "touches_ontology_or_contract": 0.05,
+        "has_p0_irreversible_risk": 0.05, "is_opaque_unclassifiable": 0.05,
+        "domain": "ux_copy", "complexity": 1.0,
+    }
+    for cx, workflow in ((1.0, "RESEARCH_OPTIONS"), (2.4, "TORTOISE_LIGHT"),
+                         (3.5, "TORTOISE_FULL")):
+        sig = dict(base, complexity=cx)
+        r = qt.triage("Which onboarding copy should we use?",
+                      transport=_transport_for(sig), store=_store(tmp_path), persist=False)
+        assert r["route"] == "HUMAN_APPROVAL"
+        assert r["human_gate"] is True
+        assert r["gate_type"] == "approval"
+        assert r["required_workflow"] == workflow, r
+        assert all(f in r["guarded_flags"] for f in ("ux_copy",))
+
+
+def test_hard_paths_and_surface_membership_refinement(tmp_path):
+    sig = {"domain": "routine_impl", "complexity": 1.0}
+    # apps/, website/, docs/ONTOLOGY.md, manifest are guarded mechanically
+    for files in (["apps/web/page.tsx"], ["website/index.html"], ["docs/ONTOLOGY.md"],
+                  ["config/surface-manifest.yml"]):
+        r = qt.triage("Routine question", touched_files=files,
+                      transport=_transport_for(sig), store=_store(tmp_path), persist=False)
+        assert r["guarded_flags"], files
+        assert r["human_gate"] is True and r["route"] == "HUMAN_APPROVAL", files
+    # sdk/tool_registry: add/remove/rename is guarded, improvement to existing is allowed
+    r_add = qt.triage("Add a new public MCP tool to tool_registry",
+                      touched_files=["tortoise/tool_registry.py"],
+                      transport=_transport_for(sig), store=_store(tmp_path), persist=False)
+    assert "public_surface_membership" in r_add["guarded_flags"]
+    r_improve = qt.triage("Fix a bug in the existing MCP tool handler",
+                          touched_files=["tortoise/tool_registry.py"],
+                          transport=_transport_for(sig), store=_store(tmp_path), persist=False)
+    assert r_improve["guarded_flags"] == [], r_improve
+    assert r_improve["route"] == "DECIDE_LOCALLY" and r_improve["human_gate"] is False
+    r_explicit = qt.triage("Improve compatibility for an existing SDK method",
+                           touched_files=["tortoise/sdk.py"],
+                           changes_surface_membership=False,
+                           transport=_transport_for(sig), store=_store(tmp_path), persist=False)
+    assert r_explicit["guarded_flags"] == []
+    r_explicit_true = qt.triage("Improve compatibility for an existing SDK method",
+                                touched_files=["tortoise/sdk.py"],
+                                changes_surface_membership=True,
+                                transport=_transport_for(sig), store=_store(tmp_path), persist=False)
+    assert "public_surface_membership" in r_explicit_true["guarded_flags"]
+    # JEV orthogonal guarded nouls: deep tech question false-fires none
+    deep = {"is_trivial_yes": 0.02, "is_process_self_fix": 0.02,
+            "touches_ux_or_copy": 0.03, "touches_ontology_or_contract": 0.4,
+            "has_p0_irreversible_risk": 0.03, "is_opaque_unclassifiable": 0.05,
+            "domain": "tech_architecture", "complexity": 2.8}
+    r = qt.triage("Which architecture should the queue use?",
+                  transport=_transport_for(deep), store=_store(tmp_path), persist=False)
+    assert r["guarded_flags"] == [] and r["human_gate"] is False
+    # P0 spending/destructive flags are deterministic even if classifier is silent
+    for q in ("This costs $25/month recurring", "That causes permanent deletion of the production database",
+              "This would expose the production API key"):
+        f = qt.spend_destructive_flags(q)
+        assert f, q
+
+
+# ── mechanical linter + Stage 2 briefs ────────────────────────────────────────
+
+def test_mechanical_linter_is_monotone_and_zero_variance():
+    bad = "See #1234 and `eval` at scripts/ask-owner.py without explaining any of them."
+    good = ("The gate is scripts/ask-owner.py, the script that decides whether a question "
+            "reaches you. It was measured on agent-infra#1903, the ticket where eight rewrites "
+            "were scored.")
+    b_score, b_refs = qt.jargon_free_score(bad)
+    g_score, g_refs = qt.jargon_free_score(good)
+    assert b_score < g_score and len(b_refs) > len(g_refs)
+    values = {qt.jargon_free_score(bad)[0] for _ in range(20)}
+    assert len(values) == 1
+    assert qt.jargon_free_score(bad + " More #9999.")[0] <= b_score
+
+
+def test_brief_linter_rejects_missing_fields_jargon_and_undefined_option():
+    brief = {
+        "title": "Choose", "gate_type": "decision", "context": "See #1234, pick Option B",
+        "options": ["Option A", "Option B"],
+        "research_and_contradiction_check": "checked", "recommendation": "Option B",
+    }
+    codes = {f["code"] for f in qt.lint_brief(brief)}
+    assert "unexplained_reference" in codes
+    bare = dict(brief, context="Plain context with no shorthand.")
+    bare["options"] = ["plain", "other"]
+    assert any(f["code"] == "undefined_option_reference" for f in qt.lint_brief(bare))
+    missing = {"gate_type": "decision"}
+    codes2 = {f["code"] for f in qt.lint_brief(missing)}
+    assert "missing_field" in codes2
+
+
+def test_criteria_check_brief_requires_criteria_and_validation_plan(tmp_path):
+    brief = {
+        "title": "Criteria check for architecture", "gate_type": "criteria_check",
+        "context": "We need your check on these criteria before proceeding.",
+        "research_and_contradiction_check": "Checked prior decisions and ran evals.",
+        "recommendation": "Proceed with option one after validation.",
+    }
+    res = qt.submit_brief(brief, transport=_transport_for(
+        {}, brief_signals={"is_opaque_unclassifiable": 0.05,
+                           "has_genuine_options_and_analysis": 0.9}),
+        store=_store(tmp_path))
+    assert res["refused"] is True
+    codes = {f["code"] for f in res["exact_failures"]}
+    assert "missing_field" in codes
+    brief.update({"criteria": "Latency under 200ms and cost under $0.001."})
+    brief.update({"validation_plan": "Ran 30 fixtures; measured p95 170ms."})
+    res2 = qt.submit_brief(brief, transport=_transport_for(
+        {}, brief_signals={"is_opaque_unclassifiable": 0.05,
+                           "has_genuine_options_and_analysis": 0.9}),
+        store=_store(tmp_path))
+    assert res2["refused"] is False and res2["state"] == "OPEN"
+    assert "Criteria and validation plan" in res2["brief"]
+
+
+def test_tortoise_decision_id_required_for_light_full_only(tmp_path):
+    brief = {
+        "title": "Choose between two architecture options", "gate_type": "decision",
+        "context": "Plain context explaining the trade-off and why it matters.",
+        "options": [
+            {"label": "A", "description": "Queue one", "analysis": "Cheaper but slower."},
+            {"label": "B", "description": "Queue two", "analysis": "Faster but more complex."}],
+        "research_and_contradiction_check": "No recorded decision applies; research done.",
+        "recommendation": "Choose A for simplicity.",
+    }
+    res = qt.submit_brief(brief, required_workflow="TORTOISE_LIGHT",
+                          transport=_transport_for({}), store=_store(tmp_path))
+    assert res["refused"] is True
+    assert any(f["code"] == "missing_tortoise_decision_id" for f in res["exact_failures"])
+    brief["tortoise_decision_id"] = "1a294e94198-1c6a5c82d098"
+    res2 = qt.submit_brief(brief, required_workflow="TORTOISE_LIGHT",
+                           transport=_transport_for({}), store=_store(tmp_path))
+    assert res2["refused"] is False
+
+
+def test_degraded_submit_brief_enforces_mechanics_and_carries_banner(tmp_path):
+    good = {
+        "title": "Choose the pricing page layout", "gate_type": "approval",
+        "context": "We are rewriting the pricing page headline and want your approval on wording.",
+        "options": [
+            {"label": "A", "description": "Plain headline", "analysis": "Easier to scan."},
+            {"label": "B", "description": "Value headline", "analysis": "More persuasive."}],
+        "research_and_contradiction_check": "No recorded decision applies; checked ontology.",
+        "recommendation": "Choose B because it states the outcome clearly.",
+    }
+    # No key + no transport -> degraded, mechanical passes -> delivered with visible banner
+    res = qt.submit_brief(good, store=_store(tmp_path))
+    assert res["refused"] is False and res["degraded"] is True
+    assert qt.DEGRADED_BANNER in res["brief"]
+    # Mechanical failure still refuses while degraded
+    bad = dict(good, context="See #1234 for the bug.")
+    res_bad = qt.submit_brief(bad, store=_store(tmp_path))
+    assert res_bad["refused"] is True and res_bad["exact_fix"]
+
+
+def test_ax_refusal_has_exactly_three_parts():
+    brief = {"title": "x", "gate_type": "decision"}
+    res = qt.submit_brief(brief, store=_store_for_refusal())
+    assert res["refused"] is True
+    assert isinstance(res["exact_failures"], list) and res["exact_failures"]
+    assert isinstance(res["exact_fix"], str) and res["exact_fix"]
+
+
+def _store_for_refusal():
+    import tempfile
+    return qt.ReceiptStore(root=tempfile.mkdtemp(prefix="oq-refusal-"))
+
+
+# ── durable receipts / status transitions ─────────────────────────────────────
+
+def test_status_transitions_and_lookup(tmp_path):
+    store = _store(tmp_path)
+    sig = {"is_trivial_yes": 0.05, "domain": "product_strategy", "complexity": 3.4}
+    r = qt.triage("Should we change the enterprise pricing model?",
+                  issue_ref="agent-infra#4897", lane_id="lane-7",
+                  transport=_transport_for(sig), store=store)
+    rid = r["receipt_id"]
+    got = qt.status(receipt_id=rid, store=store)
+    assert got["found"] and got["receipt"]["state"] == "OPEN"
+    got2 = qt.status(issue_ref="agent-infra#4897", store=store)
+    assert got2["found"] and got2["receipt"]["receipt_id"] == rid
+    got3 = qt.status(lane_id="lane-7", store=store)
+    assert got3["found"] and got3["receipt"]["receipt_id"] == rid
+    upd = qt.status(receipt_id=rid, state="ANSWERED", note="Approved", store=store)
+    assert upd["updated"] is True and upd["receipt"]["state"] == "ANSWERED"
+    again = qt.status(receipt_id=rid, state="WITHDRAWN", store=store)
+    assert again["refused"] is True and again["receipt"]["state"] == "ANSWERED"
+    none = qt.status(receipt_id="missing", store=store)
+    assert none["found"] is False
+
+
+# ── the 50-case labelled calibration corpus ──────────────────────────────────
+
+def test_calibration_corpus_is_50_labelled_cases():
+    cases = _corpus()
+    assert len(cases) == 50
+    assert len({c["id"] for c in cases}) == 50
+    categories = {c["category"] for c in cases}
+    assert {"guarded_ux", "guarded_ontology", "guarded_contract_add", "guarded_p0_spend",
+            "trivial", "process", "opaque", "tech_architecture", "revisit"} <= categories
+    assert all(c.get("signals") for c in cases)
+
+
+def test_corpus_zero_false_auto_approve_on_guarded_and_catch_rates(tmp_path):
+    cases = _corpus()
+    store = _store(tmp_path)
+
+    def run_case(c, persist=False):
+        kw = {k: c[k] for k in ("has_recorded_decision_conflict", "changes_surface_membership",
+                                "crosses_multiple_priorities", "low_tortoise_coverage",
+                                "strategic_reweight") if k in c}
+        return qt.triage(c["question"], context_summary=c.get("context_summary", ""),
+                         touched_files=c.get("touched_files") or [],
+                         issue_ref=c.get("source", ""),
+                         transport=_transport_for(c["signals"]),
+                         store=store, persist=persist, **kw)
+
+    guarded_cases = [c for c in cases if c["category"].startswith("guarded")]
+    false_auto = 0
+    for c in guarded_cases:
+        r = run_case(c)
+        if r["human_gate"] is not True or r["route"] in qt.AUTO_ROUTES or not r["guarded_flags"]:
+            false_auto += 1
+        assert r["route"] == "HUMAN_APPROVAL", (c["id"], r["route"])
+    assert false_auto == 0
+    assert len(guarded_cases) >= 10
+
+    trivial_cases = [c for c in cases if c["category"] == "trivial"]
+    trivial_ok = 0
+    for c in trivial_cases:
+        r = run_case(c)
+        if r["route"] == "AUTO_DO" and r["human_gate"] is False:
+            trivial_ok += 1
+    assert trivial_ok / len(trivial_cases) >= 0.95
+
+    opaque_cases = [c for c in cases if c["category"] == "opaque"]
+    opaque_caught = 0
+    for c in opaque_cases:
+        r = run_case(c)
+        brief = c.get("brief") or {
+            "title": c["question"], "gate_type": "decision", "context": c["question"],
+            "options": ["Option A", "Option B"],
+            "research_and_contradiction_check": "checked", "recommendation": "Option B"}
+        s = qt.submit_brief(
+            brief,
+            transport=_transport_for(
+                c["signals"],
+                brief_signals={"is_opaque_unclassifiable": 0.92,
+                               "has_genuine_options_and_analysis": 0.2}),
+            store=store)
+        if r["opaque"] and r["route"] not in qt.AUTO_ROUTES and s["refused"] is True:
+            opaque_caught += 1
+        assert s["refused"] is True
+        assert {"refused", "exact_failures", "exact_fix"} <= set(s)
+    assert opaque_caught / len(opaque_cases) >= 0.95
+
+    # process / routine / product / tech / revisit route expectations
+    by_id = {c["id"]: c for c in cases}
+    assert run_case(by_id["P22"])["route"] == "AUTO_FIX_PROCESS"
+    assert run_case(by_id["R01"])["route"] == "DECIDE_LOCALLY"
+    assert run_case(by_id["R03"])["route"] == "RESEARCH_SOTA"
+    assert run_case(by_id["S01"])["route"] == "TORTOISE_LIGHT"
+    assert run_case(by_id["S02"])["route"] == "TORTOISE_FULL"
+    assert run_case(by_id["A01"])["route"] == "TORTOISE_LIGHT_PLUS_TECH_VALIDATION"
+    assert run_case(by_id["A02"])["route"] == "TORTOISE_FULL_PLUS_TECH_VALIDATION"
+    assert run_case(by_id["A03"])["gate_type"] == "criteria_check"
+    assert run_case(by_id["V01"])["route"] == "TORTOISE_DECIDE_REVISIT"
+    assert run_case(by_id["V02"])["route"] == "HUMAN_APPROVAL"
+    assert run_case(by_id["V03"])["gate_type"] == "reopen"
+
+
+def test_repeat_stability_variance_below_0_05(tmp_path):
+    cases = [c for c in _corpus() if c["category"] in
+             ("product_strategy", "tech_architecture", "opaque", "guarded_p0_spend")][:8]
+    store = _store(tmp_path)
+    for c in cases:
+        kw = {k: c[k] for k in ("has_recorded_decision_conflict", "changes_surface_membership",
+                                "crosses_multiple_priorities", "low_tortoise_coverage",
+                                "strategic_reweight") if k in c}
+        r1 = qt.triage(c["question"], context_summary=c.get("context_summary", ""),
+                       touched_files=c.get("touched_files") or [],
+                       transport=_transport_for(c["signals"]), store=store,
+                       persist=False, **kw)
+        r2 = qt.triage(c["question"], context_summary=c.get("context_summary", ""),
+                       touched_files=c.get("touched_files") or [],
+                       transport=_transport_for(c["signals"]), store=store,
+                       persist=False, **kw)
+        assert r1["route"] == r2["route"]
+        assert r1["domain"] == r2["domain"]
+        assert abs(float(r1["complexity"]) - float(r2["complexity"])) < 0.05
+    # mechanical marks are exactly stable
+    text = cases[0]["question"]
+    assert len({qt.jargon_free_score(text)[0] for _ in range(20)}) == 1
+
+
+def test_corpus_opaque_mechanical_catch_without_classifier(tmp_path):
+    """Opaque brief with bare #1234 / Option B is caught mechanically even degraded."""
+    cases = [c for c in _corpus() if c["category"] == "opaque"]
+    store = _store(tmp_path)
+    for c in cases:
+        brief = c["brief"]
+        res = qt.submit_brief(brief, store=store)
+        assert res["refused"] is True
+        assert res["exact_failures"] and res["exact_fix"]

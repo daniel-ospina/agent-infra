@@ -11,6 +11,13 @@ aboutObjects: agent-infra, issue-2642, ask-owner, owner-decision, cloud-cell-bri
 
 # The decision gate (#2642)
 
+> **Superseded (#4897):** new work uses the tracked `orchestrator:owner_question` MCP tool
+> (`mcp-servers/orchestrator/question_triage.py`, reference `docs/ops/owner-question.md`).
+> `scripts/ask-owner.py` remains as the legacy compatibility shim; the credential provisioning
+> below still applies because `owner_question` reads the same TypeSafe key.
+
+
+
 `scripts/ask-owner.py` is the gate that decides whether a lane's question earns the
 `owner-decision` label — **the queue the owner actually reads**. It scores a question with the
 TypeSafe (formerly "JEV") API and either labels it into the queue, bounces it back with a template,

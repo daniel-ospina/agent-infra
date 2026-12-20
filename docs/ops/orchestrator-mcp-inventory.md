@@ -3,7 +3,8 @@
 **Status:** Phase 1 deliverable. Ships **no code**. Phase 2 does not start until this document is
 reviewed. **What Phase 2 actually ships is 11 tools expressed as 12 MCP names** — 10 new names plus an
 *extension* of the two already-shipped ones (§5.9) — in one PR, one CI run. **The surface is 12 tools /
-13 names since #4340** (`fleet.branch_watch`, §5.10b). The 14 rows below are the
+13 names since #4340** (`fleet.branch_watch`, §5.10b), plus
+**`owner_question` (#4897)** — one unified tool for `triage`/`submit_brief`/`status` The 14 rows below are the
 issue's original list; three of them do not ship as tools (#8 dropped, #2 merged into #1, #11 deferred)
 and the reasons are file evidence, not preference.
 

@@ -572,6 +572,20 @@ def _apply_question_route(lane: str, timeout: int = 120) -> None:
     _apply_question_routes([{"lane": lane}], timeout=timeout)
 
 
+def _ax_bounce_text(lane: str, refusal: dict) -> str:
+    failures = refusal.get("exact_failures") or []
+    lines = []
+    for f in failures:
+        if isinstance(f, dict):
+            lines.append("%s: %s" % (f.get("code") or f.get("field") or "failure",
+                                     f.get("message") or f))
+        else:
+            lines.append(str(f))
+    return ("[owner_question BOUNCE] refused=true. exact_failures=%s. exact_fix=%s"
+            % ("; ".join(lines) or "opaque/unclassifiable question",
+               refusal.get("exact_fix") or "Add plain context, defined options, research and a recommendation."))
+
+
 def route_gate(row, session_path=None):
     """`(may_nudge, Route)` for a `lane-status.py` row — the ONE place this file asks the router.
 
@@ -585,15 +599,61 @@ def route_gate(row, session_path=None):
     exactly `pi`, so the argv probe alone answers `None` for every ordinary lane — which made this file
     nudge nobody. See `triage.steerable`'s docstring for the second, affirmative proof (an interactive
     session bound to a workspace) and why a `pi -p --no-session` lane cannot satisfy either.
+
+    ⛔ PASSIVE QUESTION SAFETY NET (#4897). When the shared question_triage module is available,
+    its triage resolves the mechanical ask: trivial asks become `not-asked` (auto-continue), opaque
+    asks become a 3-part AX bounce, and genuine asks stay user-questions. A missing module falls
+    back to the mechanical detector (logged by triage), never silent.
     """
-    ev = _triage.Evidence(
-        lane=row.get("lane") or "",
-        turn=_liveness.turn_from_jsonl(session_path) if session_path else None,
-        last_text=_triage.last_text_from_jsonl(session_path) if session_path else "",
-        lane_verdict=row.get("verdict") or "",
-        steerable=_triage.steerable(row.get("sid"), ws=row.get("ws"), session_path=session_path),
-    )
+    last_text = _triage.last_text_from_jsonl(session_path) if session_path else ""
+    detail = None
+    if (_triage is not None and hasattr(_triage, "ask_signal_detail")
+            and os.environ.get("ORCH_QUESTION_TRIAGE_PASSIVE", "1") != "0"):
+        try:
+            detail = _triage.ask_signal_detail(last_text, context="lane last turn")
+        except Exception as exc:                                   # noqa: BLE001
+            log(f"WARN question triage passive net failed ({type(exc).__name__}: {exc}) — "
+                f"falling back to mechanical asks_owner")
+    ev_kwargs = {
+        "lane": row.get("lane") or "",
+        "turn": _liveness.turn_from_jsonl(session_path) if session_path else None,
+        "last_text": last_text,
+        "ask_signal": (detail or {}).get("ask_signal") or "",
+        "lane_verdict": row.get("verdict") or "",
+        "steerable": _triage.steerable(row.get("sid"), ws=row.get("ws"), session_path=session_path),
+    }
+    if detail is not None:
+        ev_kwargs["question_triage"] = detail
+    ev = _triage.Evidence(**ev_kwargs)
+    if detail and detail.get("opaque") and detail.get("ask_signal") == _triage.ASKED:
+        may, r = _triage.may_continue(ev)
+        if r.route == "user-question":
+            msg = _ax_bounce_text(row.get("lane") or "", detail.get("refusal") or {})
+            try:
+                bounced = _triage.Route(
+                    route=r.route, action=r.action, proof=r.proof,
+                    reason=(r.reason + " — opaque question bounced back with 3-part AX refusal: " + msg),
+                    subcase="opaque", evidence=r.evidence)
+            except Exception:                                      # noqa: BLE001
+                bounced = r
+            return may, bounced
     return _triage.may_continue(ev)
+
+
+def _send_opaque_bounce(lane: str, row: dict, sid: str, size, route,
+                        dry_run: bool, now: int) -> None:
+    """Return an opaque question to its lane with the 3-part AX refusal (#4897)."""
+    bounce_msg = route.reason
+    if dry_run:
+        print(f"--- WOULD BOUNCE {lane} (opaque question) ---\n{bounce_msg}")
+        return
+    flat = " ".join(bounce_msg.split())
+    rc2, out2 = sh(["cmux", "send", "--workspace", row["ws"], flat + "\n"], timeout=45)
+    if rc2 == 0:
+        write_marker(lane, sid=sid, size=size, last=now)
+        log(f"BOUNCE {lane} opaque question returned with 3-part AX refusal")
+    else:
+        log(f"ERR bounce {lane} rc={rc2} :: {out2.strip()[:140]}")
 
 
 def main(argv: list[str]) -> int:
@@ -693,6 +753,8 @@ def main(argv: list[str]) -> int:
             if _triage is not None:
                 _may, _route = route_gate(r, f)
                 if not _may:
+                    if _route.subcase == "opaque":
+                        _send_opaque_bounce(lane, r, sid, size, _route, a.dry_run, int(now)); continue
                     suppress_and_route(lane, _route, pending=asking_rows if
                                        _route.route == "user-question" else None, row=r)
                     continue

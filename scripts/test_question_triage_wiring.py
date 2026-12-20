@@ -1,0 +1,108 @@
+"""Wiring tests for the passive owner-question safety net (#4897).
+
+Pins:
+  * `tools/fleet/triage.py` exposes `ask_signal` / `ask_signal_detail` through the shared
+    `question_triage` module (trivial -> not-asked / auto-continue; opaque -> asked + 3-part AX
+    refusal; real ask stays asked; mechanical fallback when the module is absent).
+  * `scripts/turn-end.py` `route_gate` uses that net: trivial asks route `idle-continue`,
+    opaque asks route `user-question`/subcase `opaque` without sending "continue".
+  * `scripts/ask-owner.py` is marked deprecated and points at `orchestrator:owner_question`.
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import os
+import sys
+
+_HERE = os.path.dirname(os.path.abspath(__file__))
+_ROOT = os.path.dirname(_HERE)
+
+
+def _load(path, name):
+    spec = importlib.util.spec_from_file_location(name, path)
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[name] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _no_key(monkeypatch, tmp_path):
+    monkeypatch.delenv("TYPESAFE_API_KEY", raising=False)
+    monkeypatch.delenv("JEV_API_KEY", raising=False)
+    monkeypatch.delenv("ORCH_QUESTION_FALLBACK_URL", raising=False)
+    monkeypatch.delenv("CELL_HOME", raising=False)
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("ORCH_QUESTION_RECEIPT_DIR", str(tmp_path / "receipts"))
+
+
+def _session(tmp_path, text):
+    path = tmp_path / "session.jsonl"
+    with open(path, "w") as fh:
+        fh.write(json.dumps({"type": "message", "message": {
+            "role": "user", "content": "go"}}) + "\n")
+        fh.write(json.dumps({"type": "message", "message": {
+            "role": "assistant", "stopReason": "stop",
+            "content": [{"type": "text", "text": text}]}}) + "\n")
+    return str(path)
+
+
+def test_ask_signal_trivial_real_and_opaque(monkeypatch, tmp_path):
+    _no_key(monkeypatch, tmp_path)
+    triage = _load(os.path.join(_ROOT, "tools", "fleet", "triage.py"), "fleet_triage_wiring")
+
+    # Trivial ask -> auto-continue (not a question for the owner)
+    assert triage.ask_signal("Should I continue with the next step?") == triage.NOT_ASKED
+    # Genuine question -> asked
+    assert triage.ask_signal("Which onboarding copy should we use for the launch?") == triage.ASKED
+    # Opaque ask -> asked, with the 3-part AX refusal attached
+    detail = triage.ask_signal_detail("issue 1234 blocked, I recommend option B")
+    assert detail["ask_signal"] == triage.ASKED
+    assert detail["opaque"] is True
+    refusal = detail["refusal"]
+    assert refusal["refused"] is True
+    assert refusal["exact_failures"] and refusal["exact_fix"]
+    # Empty tail -> unread, never not-asked
+    assert triage.ask_signal("") == triage.UNREAD
+
+
+def test_ask_signal_mechanical_fallback_when_module_absent(monkeypatch):
+    triage = _load(os.path.join(_ROOT, "tools", "fleet", "triage.py"), "fleet_triage_fallback")
+    monkeypatch.setattr(triage, "question_triage_module", lambda: None)
+    assert triage.ask_signal("Should I merge?", context="") == triage.ASKED
+    assert triage.ask_signal("Landed it; tests green.") == triage.NOT_ASKED
+
+
+def test_turn_end_route_gate_uses_passive_net(monkeypatch, tmp_path):
+    _no_key(monkeypatch, tmp_path)
+    # turn-end imports `triage` from $SCRIPTS/fleet; point that import at THIS checkout's copy
+    # (earlier tests may already have imported the installed copy under the bare name `triage`).
+    repo_fleet = os.path.join(_ROOT, "tools", "fleet")
+    if repo_fleet not in sys.path:
+        sys.path.insert(0, repo_fleet)
+    sys.modules.pop("triage", None)
+    _load(os.path.join(repo_fleet, "triage.py"), "triage")
+    te = _load(os.path.join(_ROOT, "scripts", "turn-end.py"), "turn_end_wiring")
+    row = {"lane": "L", "verdict": "WIP-IDLE", "sid": None, "ws": "ws", "cwd": "/tmp"}
+
+    may_trivial, r_trivial = te.route_gate(row, _session(tmp_path, "Should I continue with the next step?"))
+    assert may_trivial is True and r_trivial.route == "idle-continue", r_trivial
+
+    may_opaque, r_opaque = te.route_gate(row, _session(tmp_path, "issue 1234 blocked, I recommend option B"))
+    assert may_opaque is False
+    assert r_opaque.route == "user-question" and r_opaque.subcase == "opaque", r_opaque
+    assert "refused=true" in r_opaque.reason and "exact_fix=" in r_opaque.reason, r_opaque
+
+    may_real, r_real = te.route_gate(row, _session(tmp_path, "Which onboarding copy should we use?"))
+    assert may_real is False and r_real.route == "user-question" and r_real.subcase == "", r_real
+
+
+def test_ask_owner_is_deprecated_toward_owner_question():
+    ao = _load(os.path.join(_ROOT, "scripts", "ask-owner.py"), "ask_owner_deprecated")
+    assert "DEPRECATED" in (ao.__doc__ or "").upper()
+    assert "owner_question" in (ao.__doc__ or "")
+    assert hasattr(ao, "DEPRECATION_NOTICE")
+    assert "owner_question" in ao.DEPRECATION_NOTICE
