@@ -1,0 +1,21 @@
+{
+  "artifacts": [],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 605,
+  "exit_code": null,
+  "heartbeat_at": 1797768315,
+  "host": "Daniels-MacBook-Air-new",
+  "issue": 104,
+  "kind": "lane",
+  "lane_id": "Daniels-MacBook-Air-new.klane-104-1797768315-p784-ec7fa564",
+  "lease_until": 1797768920,
+  "pid": 784,
+  "reason": null,
+  "repo": null,
+  "schema": 1,
+  "started_at": 1797768315,
+  "state": "RUNNING",
+  "tag": "104",
+  "worktree": "/private/var/folders/lh/4zv9grjx0958bnrclvkt8dv40000gn/T/tmp.IjSMnQoGKW/lbwt"
+}
