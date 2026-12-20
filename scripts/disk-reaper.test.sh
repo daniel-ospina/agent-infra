@@ -142,7 +142,7 @@ export DISK_REAPER_RUNNER_GLOBS
 # ⛔ AND THE `runner-cache` CLASS, WHICH WAS THE ONE OWNER LEFT UNPINNED — A CORRECTNESS BUG, NOT
 # TIDINESS (#4169 review, P1). Everything above redirected HOME and pinned the other destructive
 # owners, but this class kept its DEFAULTS: `/opt/gh-runner*` and `/tmp/actions-runner*`, i.e. the
-# cells' REAL installs (`ci_runner_pool.sh:235` defaults `RUNNER_ROOT=/tmp/actions-runner`). Several
+# cells' REAL installs (legacy pre-#1698 `ci_runner_pool.sh` defaulted `RUNNER_ROOT=/tmp/actions-runner`; now defaults to durable `${CELL_HOME:-$HOME}/actions-runner`). Several
 # cases here run the DEFAULT class list with `--apply`, so T2 reaped the real >=256 MB `.cache`
 # directories, aged out real `_work/_temp`/`_diag` entries and emptied the real shared root
 # `/tmp/actions-runner/_cache` on whichever box ran the suite — refuting this file's own guarantee
@@ -316,7 +316,7 @@ ENVNAME=""
 # ⛔ THE `runner-cache` CLASS IS PINNED TOO, AND THAT PIN IS A CORRECTNESS FIX, NOT TIDINESS (#4169
 # review, P1). This suite redirected HOME but NOT the class's own globs, so the class inherited its
 # defaults — `/opt/gh-runner*` and `/tmp/actions-runner*`, the cells' REAL installs
-# (`ci_runner_pool.sh:235` defaults `RUNNER_ROOT=/tmp/actions-runner`) — and an unpinned `--apply` case
+# (`ci_runner_pool.sh` legacy pre-#1698 default was `RUNNER_ROOT=/tmp/actions-runner`; now defaults to durable `${CELL_HOME:-$HOME}/actions-runner`) — and an unpinned `--apply` case
 # (T2) reaped the real >=256 MB `.cache` directories, aged out real `_work/_temp`/`_diag` entries and
 # emptied the real shared root `/tmp/actions-runner/_cache` on the box running the tests. That refutes
 # this file's own guarantee at drtest.sh:82/178 ("Nothing here can read or write the real box's state").

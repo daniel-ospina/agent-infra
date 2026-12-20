@@ -32,8 +32,8 @@
 # ⛔ ONE COMPLETE RUNNER INSTALL PER INSTANCE DIR — this is GitHub's layout, not a preference.
 #   `config.sh` resolves its OWN directory (`DIR="$(cd -P "$(dirname "$SOURCE")" && pwd)"; cd "$DIR"`)
 #   and `run.sh` does the same, so config writes `.runner` beside ITSELF and the listener runs from
-#   there — the caller's cwd is ignored. Measured on the box: `/opt/actions-runner/pi-runner-cell1-x64-1/`
-#   (legacy default was `/tmp/actions-runner`) holds config.sh, run.sh, env.sh, bin/, and the live listener is
+#   there — the caller's cwd is ignored. Measured on the box: `/tmp/actions-runner/pi-runner-cell1-x64-1/`
+#   (legacy pre-#1698 install; `/opt` installs use `/opt/gh-runner-*`) holds config.sh, run.sh, env.sh, bin/, and the live listener is
 #   `<root>/pi-runner-cell1-x64-1/bin/Runner.Listener run`. So `add` COPIES
 #   `RUNNER_TEMPLATE` (one pristine unpacked release) into `$RUNNER_ROOT/<name>` and configures THERE.
 #   A single shared install with per-name instance dirs would register runners whose `.runner` never
@@ -389,6 +389,7 @@ resolve_default_runner_root() {
     cand_phys="$(phys_path "$cand")" || continue
     [ "$cand_phys" != "/" ] || continue
     if is_volatile_path "$cand_phys"; then continue; fi
+    if is_volatile_path "$cand_phys/actions-runner"; then continue; fi
     RUNNER_ROOT="$cand_phys/actions-runner"
     return 0
   done

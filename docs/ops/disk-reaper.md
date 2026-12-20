@@ -967,7 +967,7 @@ with the installs at `$RUNNER_ROOT/gh-runner-*`) — so on the `RUNNER_ROOT=/opt
 as live the class reaches `/opt/_cache` **whatever** the invoking shell or a scheduled unit does or does
 not export. The list's fourth entry derives from `${RUNNER_ROOT:+$RUNNER_ROOT/_cache}` (#1698) as a
 compat net, but ⛔ deriving from that variable alone was **not** one source: neither scheduled artifact
-renders `RUNNER_ROOT`, so on a cell the reaper saw legacy `/tmp/actions-runner/_cache`, matched nothing, and
+renders `RUNNER_ROOT`, so before `#1698` switched to `:+` (replacing the earlier `:-` default), on a cell the reaper saw legacy `/tmp/actions-runner/_cache`, matched nothing, and
 reported `ok` while the pool filled a directory no glob covered. `case P` of the suite pins the
 derivation AND reads the pool's own `CACHE_ROOT=` expression to assert the two resolve to the SAME
 directory — the cross-tool check this paragraph used to promise in prose only. `shared_root=derived (…)`

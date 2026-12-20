@@ -729,7 +729,7 @@ case_f() { # <entry-point> <owner>
     # the glob seam cannot pin — its subject IS the default list — so its old form was a `grep -qF` for the
     # literal strings, which stayed GREEN on a default that NAMED the roots and could not MATCH them. That
     # is exactly what shipped: the flat `/tmp/actions-runner*/_work` never reaches the POOLED layout this
-    # repo's own `ci_runner_pool.sh` creates (`RUNNER_ROOT=/tmp/actions-runner`, instances one level down),
+    # repo's own `ci_runner_pool.sh` creates (legacy pre-#1698 `RUNNER_ROOT=/tmp/actions-runner`, now durable `${CELL_HOME:-$HOME}/actions-runner`, instances one level down),
     # so a pooled cell published `roots=0 candidates=0 census=ok` on an ARMED pass while the sink filled.
     # The check EXTRACTS the shipped default string and expands it against a FIXTURE shaped like that
     # layout, so it is falsifiable on a laptop, a cell, and under MUT_F5 alike — and it never reads,
