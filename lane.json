@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/prd-daniel-ospina-tortoise-17016.log"
+    },
+    {
+      "kind": "branch",
+      "value": "feat/pack-manifest-hygiene-and-cross-pack-bridges"
+    },
+    {
+      "kind": "sha",
+      "value": "392be60fe76bfcfefec191903ff33e60c679f6ff"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/prd-17016"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 840,
+  "ended_at": 1797800211,
+  "exit_code": 0,
+  "heartbeat_at": 1797800211,
+  "host": "pi-cell-1",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "pi-cell-1.kprfix-prd-daniel-ospina-tortoise-17016-1797799371-p1199465-c245a5d8",
+  "lease_until": 1797836811,
+  "pid": 1199465,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797799371,
+  "state": "DONE",
+  "tag": "prd-daniel-ospina-tortoise-17016",
+  "worktree": "/home/cmux/tortoise/.worktrees/prd-17016"
+}
