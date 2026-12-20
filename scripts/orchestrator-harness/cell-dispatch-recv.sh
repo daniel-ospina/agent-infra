@@ -396,16 +396,24 @@ _wt_origin_git() {
       -u GIT_CONFIG_SYSTEM \
       GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null GIT_CONFIG_NOSYSTEM=1 git "$@"
 }
+_wt_exact_root() { # <path> <git_fn> -> sets _WT_ROOT, _WT_ROOT_ERR
+  _WT_ROOT=""; _WT_ROOT_ERR=""
+  local p="$1" git_fn="$2" root top
+  [ -n "$p" ] && [ -d "$p" ] || { _WT_ROOT_ERR="missing"; return 1; }
+  root="$(CDPATH= cd -P -- "$p" 2>/dev/null && pwd -P)" || { _WT_ROOT_ERR="path-unresolvable"; return 1; }
+  top="$("$git_fn" -C "$p" rev-parse --show-toplevel 2>/dev/null)" || { _WT_ROOT_ERR="not-a-worktree"; return 1; }
+  top="$(CDPATH= cd -P -- "$top" 2>/dev/null && pwd -P)" || { _WT_ROOT_ERR="root-unresolvable"; return 1; }
+  [ "$top" = "$root" ] || { _WT_ROOT_ERR="nested-worktree-path"; return 1; }
+  _WT_ROOT="$root"
+  return 0
+}
 _wt_origin_identity() { # <worktree>
-  local _root _top _raw _u _d _cfg_rc _vcs_rc _gd _ls_u
+  local _root _raw _u _d _cfg_rc _vcs_rc _gd _ls_u _WT_ROOT _WT_ROOT_ERR
   # ⛔ THE CHECKOUT MUST BE THE EXACT PHYSICAL ROOT, NEVER AN ENCLOSING REPO. A nested linked worktree
   # whose `.git` file vanished lets `rev-parse` walk up to the primary, so `--show-toplevel` must equal
   # the physical root — that fails the walk-up closed instead of admitting the primary's origin.
-  [ -d "$1" ] || { printf 'unreadable:origin-read\n'; return 0; }
-  _root="$(CDPATH= cd -P -- "$1" 2>/dev/null && pwd -P)" || { printf 'unreadable:origin-read\n'; return 0; }
-  _top="$(_wt_origin_git -C "$1" rev-parse --show-toplevel 2>/dev/null)" || { printf 'unreadable:origin-read\n'; return 0; }
-  _top="$(CDPATH= cd -P -- "$_top" 2>/dev/null && pwd -P)" || { printf 'unreadable:origin-read\n'; return 0; }
-  [ "$_top" = "$_root" ] || { printf 'unreadable:origin-read\n'; return 0; }
+  _wt_exact_root "$1" _wt_origin_git || { printf 'unreadable:origin-read\n'; return 0; }
+  _root="$_WT_ROOT"
   # Gate on the EFFECTIVE final `remote.origin.url` entry BEFORE hashing: `config --get --includes`
   # returns only the last value — a trailing empty `url =` reset reads empty with rc=0 (instead of
   # letting `remote get-url` print the literal `origin`), an unset/URL-less remote is `none`, and a
@@ -443,12 +451,12 @@ _wt_origin_identity() { # <worktree>
   return 0
 }
 _wt_identity() {
-  local p="$1" root top gd head sym rc
-  [ -d "$p" ] || { printf 'MISSING\n'; return 0; }
-  root="$(CDPATH= cd -P -- "$p" 2>/dev/null && pwd -P)" || { printf 'BAD\npath-unresolvable\n'; return 0; }
-  top="$(_wt_git -C "$p" rev-parse --show-toplevel 2>/dev/null)" || { printf 'BAD\nnot-a-worktree\n'; return 0; }
-  top="$(CDPATH= cd -P -- "$top" 2>/dev/null && pwd -P)" || { printf 'BAD\nroot-unresolvable\n'; return 0; }
-  [ "$top" = "$root" ] || { printf 'BAD\nnested-worktree-path\n'; return 0; }
+  local p="$1" root gd head sym rc _WT_ROOT _WT_ROOT_ERR
+  _wt_exact_root "$p" _wt_git || {
+    [ "$_WT_ROOT_ERR" = "missing" ] && printf 'MISSING\n' || printf 'BAD\n%s\n' "$_WT_ROOT_ERR"
+    return 0
+  }
+  root="$_WT_ROOT"
   gd="$(_wt_git -C "$p" rev-parse --absolute-git-dir 2>/dev/null)" || { printf 'BAD\ngit-dir-unreadable\n'; return 0; }
   [ -n "$gd" ] && [ -d "$gd" ] || { printf 'BAD\ngit-dir-unreadable\n'; return 0; }
   gd="$(CDPATH= cd -P -- "$gd" 2>/dev/null && pwd -P)" || { printf 'BAD\ngit-dir-unresolvable\n'; return 0; }
@@ -666,21 +674,29 @@ _has_tmux() { command -v tmux >/dev/null 2>&1; }
 # The cell holds several checkouts; `repo_target_slug` is the ONE reader that answers "what GitHub
 # repo is this directory", so matching is done through it rather than by directory name (a checkout may
 # be named anything). Roots are bounded (`$CELL_HOME` and its `repos/`), never a filesystem walk.
+_recv_is_checkout_root() {
+  local cand="$1" _WT_ROOT _WT_ROOT_ERR
+  [ -d "$cand" ] && [ -e "$cand/.git" ] && _wt_exact_root "$cand" _wt_git
+}
 _recv_find_repo() {
   local want got r d
   want="$(printf '%s' "${1:-}" | tr 'A-Z' 'a-z')"
   [ -n "$want" ] || return 1
   for r in "$CELL_HOME" "$CELL_HOME/repos"; do
     [ -d "$r" ] || continue
-    got="$(repo_target_slug "$r" 2>/dev/null || true)"
-    if [ -n "$got" ] && [ "$(printf '%s' "$got" | tr 'A-Z' 'a-z')" = "$want" ]; then
-      printf '%s\n' "$r"; return 0
+    if _recv_is_checkout_root "$r"; then
+      got="$(repo_target_slug "$r" 2>/dev/null || true)"
+      if [ -n "$got" ] && [ "$(printf '%s' "$got" | tr 'A-Z' 'a-z')" = "$want" ]; then
+        printf '%s\n' "$r"; return 0
+      fi
     fi
     for d in "$r"/*/; do
       [ -d "$d" ] || continue
-      got="$(repo_target_slug "${d%/}" 2>/dev/null || true)"
-      if [ -n "$got" ] && [ "$(printf '%s' "$got" | tr 'A-Z' 'a-z')" = "$want" ]; then
-        printf '%s\n' "${d%/}"; return 0
+      if _recv_is_checkout_root "${d%/}"; then
+        got="$(repo_target_slug "${d%/}" 2>/dev/null || true)"
+        if [ -n "$got" ] && [ "$(printf '%s' "$got" | tr 'A-Z' 'a-z')" = "$want" ]; then
+          printf '%s\n' "${d%/}"; return 0
+        fi
       fi
     done
   done
