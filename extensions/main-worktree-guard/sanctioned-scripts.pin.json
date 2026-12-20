@@ -18,7 +18,7 @@
     "scripts/checkout-hygiene/ignored-collision.sh": "e419ff70f83f202ca52d5c75deb381e7aa84decd44934755475c1621153a52e2",
     "scripts/ci-failure-set.sh": "97072b9fb111030dfec0e45416892bb68ae70428755aa21fc757f86b7a54adfb",
     "scripts/ci-workflow-pr-evaluable.sh": "9db2703be4442e2cd11ccb983d5312cb62934e9cbfd51d20e7fd6fb5c0430bb3",
-    "scripts/ci_exemption.py": "af412eb3d97ce3b2cb02f0a06e87c294c73dc086c5ecaf749357aff84f0f5c44",
+    "scripts/ci_exemption.py": "d359ee304804c3b228ab95b3e0d51536d0c4e36db6a4d074278228e54b1f2b93",
     "scripts/gh-shim/gh": "693cbd56c89c865bcd8f0dbc1a25fc076b462d6c7bf5db775221c605c03e8785",
     "scripts/landing/batch-land.py": "619f98d4b64a057572ba347c30c28bdac6cf8d06d9b1fc15d6abc428cd68444d",
     "scripts/landing/bulk.py": "6319878003e7e39a3a3dc8dfec8a5a341158468ec9476082f2b5b6a04079b5da",
