@@ -1102,7 +1102,7 @@ if [ -r "$_nudge_lib" ] && . "$_nudge_lib" 2>/dev/null && command -v cmux_nudge_
 else
   # Inline missing-library fallback (initializes every set -u variable and sanitizes CR/LF).
   _no_verdict=0; delivered="UNVERIFIED"; verdict="NO-USABLE-CHECKER"; _vdiag=" diag=[payload checker unavailable: missing $_nudge_lib]"
-  err=$(cmux send --workspace "$ORCH_WS" --surface "$ORCH_SURFACE" "$MSG\n" 2>&1); rc=$?
+  err=$(cmux send --workspace "$ORCH_WS" --surface "$ORCH_SURFACE" "${MSG:-}\n" 2>&1); rc=$?
   _err_s="$(printf '%s' "$err" | tr '\r\n' ' ')"
   if [ "$rc" -ne 0 ]; then cmux send --workspace "$ORCH_WS" --surface "$ORCH_SURFACE" '\n' >/dev/null 2>&1; fi
   if [ "$rc" -ne 0 ] && [ -n "$_err_s" ]; then _vdiag=" diag=[payload checker unavailable: missing $_nudge_lib; cmux=[$(printf '%s' "$_err_s" | tail -c 200)]] rc=$rc"; else _vdiag=" diag=[payload checker unavailable: missing $_nudge_lib] rc=$rc"; fi
