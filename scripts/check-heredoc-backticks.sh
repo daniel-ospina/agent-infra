@@ -351,49 +351,81 @@ def walk_ast(node, rel, hits, hdoc_line=None):
 HEREDOC_OP_RE = re.compile(r"(?<!<)<<(?!<)(-?)[ \t]*([^\s|&;<>#()]+)")
 
 
-def _unquoted_at(line: str, pos: int) -> bool:
-    """Return True iff `pos` is in unquoted command position (handles $(...) inside double quotes)."""
-    # Stack frames: "cmd" (top-level or inside $(...)), "dq" (inside "..."), "sq" (inside '...').
-    stack = ["cmd"]
+def _inside_matched_quotes_or_comment(line: str, pos: int) -> bool:
+    """Return True iff `pos` sits inside a comment or a SAME-LINE matched quote pair (outside $(...)).
+
+    A quote that opened on an earlier line (closing quote of a multi-line string) must NOT
+    hide a heredoc opener later on the line, so unmatched leading quotes stay fail-closed.
+    """
+    n = len(line)
+    # Find matched single/double-quoted spans on this line; ignore $(...) inside double quotes.
+    # Also stop at an unquoted `#` comment introducer.
     i = 0
-    while i < pos:
+    matched_spans = []
+    while i < n:
         ch = line[i]
-        top = stack[-1]
-        if top == "sq":
-            if ch == "'":
-                stack.pop()
-            i += 1
-        elif top == "dq":
-            if ch == "\\":
-                i += 2
-            elif ch == '"':
-                stack.pop()
+        if ch == "#" and (i == 0 or line[i - 1] in " \t;|&()"):
+            return pos >= i
+        if ch == "\\":
+            i += 2
+            continue
+        if ch == "'":
+            end = line.find("'", i + 1)
+            if end < 0:
+                # Unmatched quote on this line (could be closing a multi-line literal): fail-closed, keep scanning.
                 i += 1
-            elif ch == "$" and i + 1 < pos and line[i + 1] == "(":
-                stack.append("cmd")
-                i += 2
-            else:
+                continue
+            matched_spans.append((i, end))
+            i = end + 1
+            continue
+        if ch == '"':
+            j = i + 1
+            end = -1
+            comsub_ranges = []
+            while j < n:
+                c = line[j]
+                if c == "\\":
+                    j += 2
+                    continue
+                if c == "$" and j + 1 < n and line[j + 1] == "(":
+                    # Track nested $(...) inside double quotes as live command context.
+                    depth = 1
+                    k = j + 2
+                    while k < n and depth > 0:
+                        if line[k] == "\\":
+                            k += 2
+                            continue
+                        if line[k] == "$" and k + 1 < n and line[k + 1] == "(":
+                            depth += 1
+                            k += 2
+                            continue
+                        if line[k] == "(":
+                            depth += 1
+                        elif line[k] == ")":
+                            depth -= 1
+                        k += 1
+                    comsub_ranges.append((j + 2, k - 1 if depth == 0 else k))
+                    j = k
+                    continue
+                if c == '"':
+                    end = j
+                    break
+                j += 1
+            if end < 0:
                 i += 1
-        else:
-            if ch == "#" and (i == 0 or line[i - 1] in " \t;|&()"):
-                return False
-            if ch == "\\":
-                i += 2
-            elif ch == "'":
-                stack.append("sq")
-                i += 1
-            elif ch == '"':
-                stack.append("dq")
-                i += 1
-            elif ch == "$" and i + 1 < pos and line[i + 1] == "(":
-                stack.append("cmd")
-                i += 2
-            elif ch == ")" and len(stack) > 1 and stack[-2] in ("dq", "cmd"):
-                stack.pop()
-                i += 1
-            else:
-                i += 1
-    return stack[-1] == "cmd"
+                continue
+            # Only treat the quote span as inert outside its $(...) command substitutions.
+            cur = i
+            for cs, ce in comsub_ranges:
+                if cur < cs:
+                    matched_spans.append((cur, cs))
+                cur = ce
+            if cur < end:
+                matched_spans.append((cur, end))
+            i = end + 1
+            continue
+        i += 1
+    return any(s <= pos < e for s, e in matched_spans)
 
 
 def _unescaped_backtick_spans(line: str):
@@ -468,27 +500,29 @@ def scan_parse_error_fallback(rel: str):
     i = 0
     while i < len(lines):
         ln = lines[i]
-        found_op = None
+        # Queue ALL heredocs opened on this line in FIFO order (e.g. `cat <<'A' <<B`).
+        queue = []
         for m in HEREDOC_OP_RE.finditer(ln):
-            if not _unquoted_at(ln, m.start()):
+            if _inside_matched_quotes_or_comment(ln, m.start()):
                 continue
             dash, raw_tok = m.group(1), m.group(2)
             delim, is_quoted = _strip_hdoc_delim_quotes(raw_tok)
             if delim:
-                found_op = (dash, delim, is_quoted)
-                break
-        if found_op is not None:
-            dash, delim, is_quoted = found_op
+                queue.append((i + 1, dash, delim, is_quoted))
+        if queue:
             j = i + 1
-            while j < len(lines):
-                body = lines[j]
-                if (body.lstrip("\t") if dash else body) == delim:
-                    break
-                if not is_quoted:
-                    for col in _unescaped_backtick_spans(body):
-                        hits.append((rel, i + 1, j + 1, col))
-                j += 1
+            for opener_line, dash, delim, is_quoted in queue:
+                while j < len(lines):
+                    body = lines[j]
+                    if (body.lstrip("\t") if dash else body) == delim:
+                        j += 1
+                        break
+                    if not is_quoted:
+                        for col in _unescaped_backtick_spans(body):
+                            hits.append((rel, opener_line, j + 1, col))
+                    j += 1
             i = j
+            continue
         i += 1
     return hits
 

@@ -73,7 +73,7 @@ FIXEOF
 
 for f in bare.sh tab.sh comment_line.sh even_bs.sh inside_cmdsubst.sh nested_unquoted.sh nested_in_unquoted.sh; do
   run_guard "$FIX" "$f"
-  if [ "$LAST_RC" -eq 1 ] && printf '%s' "$LAST_OUT" | grep -q 'unquoted-heredoc-backtick'; then
+  if [ "$LAST_RC" -eq 1 ] && grep -q 'unquoted-heredoc-backtick' <<<"$LAST_OUT"; then
     ok "positive: $f caught (rc=1)"
   else
     bad "positive: $f expected rc=1 + unquoted-heredoc-backtick, got rc=$LAST_RC: $LAST_OUT"
@@ -86,7 +86,7 @@ if cmp -s "$ROOT/scripts/orchestrator-harness/merge-one.sh" "$FIX/mut-merge.sh";
   bad "positive: merge-one.sh -maxdepth mutant anchor did not match"
 else
   run_guard "$FIX" "mut-merge.sh"
-  if [ "$LAST_RC" -eq 1 ] && printf '%s' "$LAST_OUT" | grep -q 'unquoted-heredoc-backtick'; then
+  if [ "$LAST_RC" -eq 1 ] && grep -q 'unquoted-heredoc-backtick' <<<"$LAST_OUT"; then
     ok "positive: real merge-one.sh unescaped \`-maxdepth\` mutant caught (rc=1)"
   else
     bad "positive: merge-one.sh mutant expected rc=1, got rc=$LAST_RC: $LAST_OUT"
@@ -173,7 +173,17 @@ echo $((1 << 2))
 echo `date`
 FIXEOF
 
-for f in quoted_single.sh quoted_double.sh quoted_bs.sh quoted_tab.sh quoted_partial.sh quoted_ansic.sh quoted_locale.sh escaped_bt.sh odd_bs.sh plain_cmdsubst.sh outside_code.sh herestring.sh arith_shift.sh; do
+cat > "$NEG/arith_shift_tight.sh" <<'FIXEOF'
+echo $((1<<15))
+echo `date`
+FIXEOF
+
+cat > "$NEG/awk_literal_hdoc.sh" <<'FIXEOF'
+awk '/<<EOF/' /dev/null
+echo `date`
+FIXEOF
+
+for f in quoted_single.sh quoted_double.sh quoted_bs.sh quoted_tab.sh quoted_partial.sh quoted_ansic.sh quoted_locale.sh escaped_bt.sh odd_bs.sh plain_cmdsubst.sh outside_code.sh herestring.sh arith_shift.sh arith_shift_tight.sh awk_literal_hdoc.sh; do
   run_guard "$NEG" "$f"
   if [ "$LAST_RC" -eq 0 ]; then
     ok "negative: $f accepted (rc=0)"
@@ -224,7 +234,7 @@ done
 
 for f in bare.sh body.sh; do
   run_guard "$OPT" "$f"
-  if [ "$LAST_RC" -eq 1 ] && printf '%s' "$LAST_OUT" | grep -q 'unquoted-heredoc-backtick'; then
+  if [ "$LAST_RC" -eq 1 ] && grep -q 'unquoted-heredoc-backtick' <<<"$LAST_OUT"; then
     ok "opt-out: $f still rejected (rc=1)"
   else
     bad "opt-out: $f expected rc=1, got rc=$LAST_RC: $LAST_OUT"
@@ -236,7 +246,7 @@ cat > "$FIX/parse_err.sh" <<'FIXEOF'
 echo "oops `foo (bar)`"
 FIXEOF
 run_guard "$FIX" "parse_err.sh"
-if [ "$LAST_RC" -eq 1 ] && printf '%s' "$LAST_OUT" | grep -q 'parse-error'; then
+if [ "$LAST_RC" -eq 1 ] && grep -q 'parse-error' <<<"$LAST_OUT"; then
   ok "parse-error: broken syntax fails rc=1"
 else
   bad "parse-error: expected rc=1 + parse-error, got rc=$LAST_RC: $LAST_OUT"
@@ -264,7 +274,7 @@ else
   printf 'mut-fix-one.sh\tparse-error\t1\t#4475 simulated baselined parse error\n' > "$BASE_FIXONE_MUT"
   LAST_OUT="$(CHECK_HEREDOC_BACKTICKS_ROOT="$FIX" CHECK_HEREDOC_BACKTICKS_BASELINE="$BASE_FIXONE_MUT" bash "$GUARD" mut-fix-one.sh 2>&1)"
   LAST_RC=$?
-  if [ "$LAST_RC" -eq 1 ] && printf '%s' "$LAST_OUT" | grep -q 'unquoted-heredoc-backtick'; then
+  if [ "$LAST_RC" -eq 1 ] && grep -q 'unquoted-heredoc-backtick' <<<"$LAST_OUT"; then
     ok "parse-error fallback: mutated fix-one.sh prompt heredoc caught despite baselined parse-error (rc=1)"
   else
     bad "parse-error fallback: mutated fix-one.sh expected rc=1 + unquoted-heredoc-backtick, got rc=$LAST_RC: $LAST_OUT"
@@ -302,10 +312,47 @@ BASE_PEDQ="$TMPD/base-pedq.tsv"
 printf 'pe_dq_comsub.sh\tparse-error\t1\t#4859 synthetic baselined parse error\n' > "$BASE_PEDQ"
 LAST_OUT="$(CHECK_HEREDOC_BACKTICKS_ROOT="$FIX" CHECK_HEREDOC_BACKTICKS_BASELINE="$BASE_PEDQ" bash "$GUARD" pe_dq_comsub.sh 2>&1)"
 LAST_RC=$?
-if [ "$LAST_RC" -eq 1 ] && printf '%s' "$LAST_OUT" | grep -q 'unquoted-heredoc-backtick'; then
+if [ "$LAST_RC" -eq 1 ] && grep -q 'unquoted-heredoc-backtick' <<<"$LAST_OUT"; then
   ok "parse-error fallback: heredoc inside double-quoted \$(...) caught despite baselined parse-error (rc=1)"
 else
   bad "parse-error fallback: double-quoted \$(...) expected rc=1 + unquoted-heredoc-backtick, got rc=$LAST_RC: $LAST_OUT"
+fi
+
+# (e) Multiple heredocs on the same line in a parse-error file (`cat <<'A' <<B`): B MUST still be scanned.
+cat > "$FIX/pe_two_hdocs.sh" <<'FIXEOF'
+echo "oops `foo (bar)`"
+cat <<'A' <<B
+safe in A
+A
+`id`
+B
+FIXEOF
+BASE_PET="$TMPD/base-pet.tsv"
+printf 'pe_two_hdocs.sh\tparse-error\t1\t#4859 synthetic baselined parse error\n' > "$BASE_PET"
+LAST_OUT="$(CHECK_HEREDOC_BACKTICKS_ROOT="$FIX" CHECK_HEREDOC_BACKTICKS_BASELINE="$BASE_PET" bash "$GUARD" pe_two_hdocs.sh 2>&1)"
+LAST_RC=$?
+if [ "$LAST_RC" -eq 1 ] && grep -q 'unquoted-heredoc-backtick' <<<"$LAST_OUT"; then
+  ok "parse-error fallback: second heredoc on same line (cat <<'A' <<B) caught (rc=1)"
+else
+  bad "parse-error fallback: cat <<'A' <<B expected rc=1 + unquoted-heredoc-backtick, got rc=$LAST_RC: $LAST_OUT"
+fi
+
+# (f) Closing quote of a multi-line string before heredoc opener in a parse-error file MUST stay fail-closed.
+cat > "$FIX/pe_ml_quote.sh" <<'FIXEOF'
+echo "oops `foo (bar)`"
+x="line1
+line2"; cat <<B
+`id`
+B
+FIXEOF
+BASE_PEML="$TMPD/base-peml.tsv"
+printf 'pe_ml_quote.sh\tparse-error\t1\t#4859 synthetic baselined parse error\n' > "$BASE_PEML"
+LAST_OUT="$(CHECK_HEREDOC_BACKTICKS_ROOT="$FIX" CHECK_HEREDOC_BACKTICKS_BASELINE="$BASE_PEML" bash "$GUARD" pe_ml_quote.sh 2>&1)"
+LAST_RC=$?
+if [ "$LAST_RC" -eq 1 ] && grep -q 'unquoted-heredoc-backtick' <<<"$LAST_OUT"; then
+  ok "parse-error fallback: heredoc after multi-line closing quote caught (rc=1)"
+else
+  bad "parse-error fallback: multi-line closing quote expected rc=1 + unquoted-heredoc-backtick, got rc=$LAST_RC: $LAST_OUT"
 fi
 
 BASE_OK="$TMPD/base-ok.tsv"
@@ -329,7 +376,7 @@ BASE_LOW="$TMPD/base-low.tsv"
 printf 'bare2.sh\tunquoted-heredoc-backtick\t1\t#4838 lower than actual\n' > "$BASE_LOW"
 LAST_OUT="$(CHECK_HEREDOC_BACKTICKS_ROOT="$FIX" CHECK_HEREDOC_BACKTICKS_BASELINE="$BASE_LOW" bash "$GUARD" bare2.sh 2>&1)"
 LAST_RC=$?
-if [ "$LAST_RC" -eq 1 ] && printf '%s' "$LAST_OUT" | grep -q 'regression'; then
+if [ "$LAST_RC" -eq 1 ] && grep -q 'regression' <<<"$LAST_OUT"; then
   ok "baseline: count+1 regression fails rc=1"
 else
   bad "baseline: regression expected rc=1, got rc=$LAST_RC: $LAST_OUT"
@@ -340,7 +387,7 @@ BASE_STALE="$TMPD/base-stale.tsv"
 printf 'bare.sh\tunquoted-heredoc-backtick\t2\t#4838 stale entry\n' > "$BASE_STALE"
 LAST_OUT="$(CHECK_HEREDOC_BACKTICKS_ROOT="$FIX" CHECK_HEREDOC_BACKTICKS_BASELINE="$BASE_STALE" bash "$GUARD" bare.sh 2>&1)"
 LAST_RC=$?
-if [ "$LAST_RC" -eq 1 ] && printf '%s' "$LAST_OUT" | grep -q 'stale baseline'; then
+if [ "$LAST_RC" -eq 1 ] && grep -q 'stale baseline' <<<"$LAST_OUT"; then
   ok "baseline: stale entry fails rc=1"
 else
   bad "baseline: stale expected rc=1, got rc=$LAST_RC: $LAST_OUT"
@@ -351,7 +398,7 @@ BASE_BAD="$TMPD/base-bad.tsv"
 printf 'bare.sh\tunquoted-heredoc-backtick\t1\tno issue reference here\n' > "$BASE_BAD"
 LAST_OUT="$(CHECK_HEREDOC_BACKTICKS_ROOT="$FIX" CHECK_HEREDOC_BACKTICKS_BASELINE="$BASE_BAD" bash "$GUARD" bare.sh 2>&1)"
 LAST_RC=$?
-if [ "$LAST_RC" -eq 1 ] && printf '%s' "$LAST_OUT" | grep -q 'tracking issue'; then
+if [ "$LAST_RC" -eq 1 ] && grep -q 'tracking issue' <<<"$LAST_OUT"; then
   ok "baseline: missing #<issue> fails rc=1"
 else
   bad "baseline: missing #<issue> expected rc=1, got rc=$LAST_RC: $LAST_OUT"
@@ -373,7 +420,7 @@ EOF
 chmod +x "$TMPD/fake-shfmt"
 LAST_OUT="$(SHFMT_BIN="$TMPD/fake-shfmt" bash "$GUARD" "$FIX/bare.sh" 2>&1)"
 LAST_RC=$?
-if [ "$LAST_RC" -eq 2 ] && printf '%s' "$LAST_OUT" | grep -q 'CANARY'; then
+if [ "$LAST_RC" -eq 2 ] && grep -q 'CANARY' <<<"$LAST_OUT"; then
   ok "fail-closed: fake SHFMT_BIN failing canary exits 2"
 else
   bad "fail-closed: fake SHFMT_BIN expected rc=2 + CANARY, got rc=$LAST_RC: $LAST_OUT"
@@ -396,7 +443,7 @@ printf '#!/usr/bin/env python3\nprint("not bash")\n' > "$MD/bin/harness"
 git -C "$MD" add a.sh bin/harness
 LAST_OUT="$(CHECK_HEREDOC_BACKTICKS_ROOT="$MD" bash "$GUARD" 2>&1)"
 LAST_RC=$?
-if [ "$LAST_RC" -eq 2 ] && printf '%s' "$LAST_OUT" | grep -q 'bin/harness'; then
+if [ "$LAST_RC" -eq 2 ] && grep -q 'bin/harness' <<<"$LAST_OUT"; then
   ok "fail-closed: broken MUST_DERIVE exits 2"
 else
   bad "fail-closed: broken MUST_DERIVE expected rc=2 + bin/harness, got rc=$LAST_RC: $LAST_OUT"
