@@ -226,7 +226,7 @@ flag does either.
 4. Only then run the rail:
 
    ```
-   scripts/admin-merge.sh <PR>
+   ~/.pi/agent/scripts/admin-merge.sh <PR>
    ```
 
    ⛔ **NOT INSIDE A BLOCKING TOOL CALL.** Your tool call is capped at 1800s while the rail's own
@@ -235,8 +235,8 @@ flag does either.
    detached and poll instead:
 
    ```bash
-   bash scripts/rail-run.sh start  <PR> ARGS...   # returns at once, prints the run id + log
-   bash scripts/rail-run.sh status <PR> (--repo owner/repo) --run <run-id>
+   bash ~/.pi/agent/scripts/rail-run.sh start  <PR> ARGS...   # returns at once, prints the run id + log
+   bash ~/.pi/agent/scripts/rail-run.sh status <PR> (--repo owner/repo) --run <run-id>
    ```
    `status` exits 10 running · 0 landed · 20 refused · 21 killed · 22 gone-without-verdict · 25 unknown
    (an evidence read abstained) — a run that produced NO verdict is never reported as a landing, and
@@ -257,7 +257,7 @@ flag does either.
    to a `$` is what the enforcer's admin-merge detector reads as a fail-closed guess (#1776):
 
    ```bash
-   RAIL="scripts/$(printf 'a%s' 'dmin')-$(printf 'mer%s' 'ge').sh"
+   RAIL="$HOME/.pi/agent/scripts/$(printf 'a%s' 'dmin')-$(printf 'mer%s' 'ge').sh"
    ```
 
 ⛔ **Never edit the PR body after recording to add or reword prose.** `record-review.sh --evidence`

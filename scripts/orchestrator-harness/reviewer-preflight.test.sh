@@ -83,7 +83,7 @@ record_cmd_present "$LINE"; ck $? "…naming the record command WITH --evidence 
 # in agent-infra's own checkout, so every other lane would copy a command that cannot run.
 case "$LINE" in *" scripts/record-review.sh"*) rc=1;; *) rc=0;; esac
 ck $rc "⛔ …and NOT a repo-relative path (a content repo has no scripts/record-review.sh)"
-case "$LINE" in *"scripts/admin-merge.sh <PR>"*) rc=0;; *) rc=1;; esac; ck $rc "…naming the rail command"
+case "$LINE" in *"~/.pi/agent/scripts/admin-merge.sh <PR>"*) rc=0;; *) rc=1;; esac; ck $rc "…naming the rail command"
 case "$LINE" in *"no \`task\` tool"*) rc=0;; *) rc=1;; esac
 ck $rc "the self line names the condition that OVERRIDES it (a harness lane with no task tool, review P1)"
 case "$LINE" in *"AFTER the last push"*) rc=0;; *) rc=1;; esac
@@ -219,7 +219,7 @@ ck $? "…stating the requirement in the shared wording"
 # character class and silently never match (the vacuous-green shape this suite exists to avoid).
 grep -qF 'scripts/record-review.sh <PR> <HEAD> clean [owner/repo] --evidence comment:' "$BRIEF_FILE" 2>/dev/null
 ck $? "…naming the record command WITH --evidence (the invocation that actually mints a record)"
-grep -q 'scripts/admin-merge.sh <PR>' "$BRIEF_FILE" 2>/dev/null; ck $? "…naming the rail command"
+grep -qF '~/.pi/agent/scripts/admin-merge.sh <PR>' "$BRIEF_FILE" 2>/dev/null; ck $? "…naming the rail command"
 grep -q 'do NOT dispatch it' "$BRIEF_FILE" 2>/dev/null; ck $? "…in the HARNESS role (this lane's reviewer is merge-one.sh)"
 # The brief must keep the pre-existing content it had before #2148 — an insertion that displaced a
 # line would be invisible to every check above.
@@ -291,7 +291,7 @@ grep -q 'must dispatch a reviewer and record an attestation at the final head be
 ck $? "the template states the requirement verbatim"
 grep -qF '~/.pi/agent/scripts/record-review.sh <PR> <HEAD> clean [owner/repo] --evidence comment:' "$TEMPLATE" 2>/dev/null
 ck $? "…names the record command WITH --evidence (the invocation that actually mints a record)"
-grep -q 'scripts/admin-merge.sh <PR>' "$TEMPLATE" 2>/dev/null; ck $? "…names the rail command"
+grep -qF '~/.pi/agent/scripts/admin-merge.sh <PR>' "$TEMPLATE" 2>/dev/null; ck $? "…names the rail command"
 grep -q '## Reviewer step' "$TEMPLATE" 2>/dev/null; ck $? "…and carries it as its own section, not a footnote"
 # the carry rule a controller copies (#2343 review, P2 — the template is the controller's artifact)
 grep -q 'A CARRY IS NOT A RE-REVIEW' "$TEMPLATE" 2>/dev/null; ck $? "…and carries the CARRY rule"

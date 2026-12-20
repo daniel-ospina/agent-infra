@@ -65,6 +65,17 @@ epoch_builtin_ok() {
 }
 
 T="$(mktemp -d "${TMPDIR:-/tmp}/rail-run-test.XXXXXX")"
+# Stage a flat SUT copy when running inside a linked worktree (#3567).
+ORIG_RR="$RR"
+. "$SCRIPT_DIR/lib/worktree-trust.sh"
+if [ "$(wt_tree_kind "$SCRIPT_DIR")" = "linked" ]; then
+  mkdir -p "$T/sut/lib"
+  cp "$SCRIPT_DIR/rail-run.sh" "$T/sut/rail-run.sh"
+  cp "$SCRIPT_DIR/lib/pid-identity.sh" "$T/sut/lib/pid-identity.sh"
+  cp "$SCRIPT_DIR/lib/worktree-trust.sh" "$T/sut/lib/worktree-trust.sh"
+  chmod +x "$T/sut/rail-run.sh"
+  RR="$T/sut/rail-run.sh"
+fi
 PIDS=()
 cleanup() {
   local p
@@ -1786,6 +1797,77 @@ OUT="$(poll 5 --repo "")"; assert_rc 2 "${OUT%%|*}" "ARGS: the two-token EMPTY -
 # ── Z: a stale TERMINAL run does not block a new start ─────────────────────
 OUT="$(GH_MODE=open call start 105)"; RC="${OUT%%|*}"
 assert_rc 0 "$RC" "STALE: a finished earlier run does not block a new start (its dir is evidence, not a lock)"
+
+# ── (#3567) fail-closed linked/unknown/symlink/tampered-rail trust checks ────
+WT_R="$T/wt-trust-3567"
+mkdir -p "$WT_R/main/scripts/lib" "$WT_R/flat/scripts/lib" "$WT_R/corrupt/scripts/lib" "$WT_R/state"
+git -C "$WT_R/main" init -q -b main
+git -C "$WT_R/main" config user.email test@example.com
+git -C "$WT_R/main" config user.name test
+for _rf in rail-run.sh lib/pid-identity.sh lib/worktree-trust.sh; do
+  cp "$SCRIPT_DIR/$_rf" "$WT_R/main/scripts/$_rf"
+  cp "$SCRIPT_DIR/$_rf" "$WT_R/flat/scripts/$_rf"
+  cp "$SCRIPT_DIR/$_rf" "$WT_R/corrupt/scripts/$_rf"
+done
+printf '#!/bin/sh\nexit 0\n' > "$WT_R/main/scripts/admin-merge.sh"
+chmod +x "$WT_R/main/scripts/rail-run.sh" "$WT_R/main/scripts/admin-merge.sh" "$WT_R/flat/scripts/rail-run.sh" "$WT_R/corrupt/scripts/rail-run.sh"
+cp "$WT_R/main/scripts/admin-merge.sh" "$WT_R/flat/scripts/admin-merge.sh"
+cp "$WT_R/main/scripts/admin-merge.sh" "$WT_R/corrupt/scripts/admin-merge.sh"
+git -C "$WT_R/main" add scripts
+git -C "$WT_R/main" commit -q -m init
+git -C "$WT_R/main" worktree add -q -b feat/rr-linked "$WT_R/linked" HEAD
+printf 'gitdir: /nonexistent/does-not-exist\n' > "$WT_R/corrupt/.git"
+ln -s "$WT_R/linked/scripts/rail-run.sh" "$WT_R/flat/rr-link.sh"
+# 1. linked worktree start refused exit 2 with no claim/run dir created
+_o="$(RAIL_RUN_DIR="$WT_R/state" RAIL_RUN_GH="$T/bin/gh" "$BASH_BIN" "$WT_R/linked/scripts/rail-run.sh" start 901 --repo fake/repo 2>&1)"; _rc=$?
+assert_rc 2 "$_rc" "(#3567) linked rail-run.sh start refused exit 2"
+assert_contains "$_o" "kind=linked" "(#3567) linked refusal names kind=linked"
+if [ -z "$(find "$WT_R/state" -mindepth 1 2>/dev/null)" ]; then ok "(#3567) linked refusal created 0 claim/run dirs"
+else bad "(#3567) linked refusal left state behind"; fi
+# 2. symlink into linked worktree refused exit 2
+_o="$(RAIL_RUN_DIR="$WT_R/state" RAIL_RUN_GH="$T/bin/gh" "$BASH_BIN" "$WT_R/flat/rr-link.sh" start 902 --repo fake/repo 2>&1)"; _rc=$?
+assert_rc 2 "$_rc" "(#3567) flat symlink into linked rail-run.sh refused exit 2"
+# 3. flat rail-run.sh with linked RAIL_RUN_RAIL refused exit 2
+_o="$(RAIL_RUN_DIR="$WT_R/state" RAIL_RUN_GH="$T/bin/gh" RAIL_RUN_RAIL="$WT_R/linked/scripts/admin-merge.sh" "$BASH_BIN" "$WT_R/flat/scripts/rail-run.sh" start 903 --repo fake/repo 2>&1)"; _rc=$?
+assert_rc 2 "$_rc" "(#3567) flat rail-run.sh refuses linked RAIL_RUN_RAIL (exit 2)"
+assert_contains "$_o" "kind=linked" "(#3567) linked RAIL_RUN_RAIL refusal names kind=linked"
+# 4. tampered $rd/rail pointing to linked worktree in __exec writes rc=2 atomically so status reports refused (20)
+_trd="$WT_R/state/fake-repo/pr-904/run-tampered"
+mkdir -p "$_trd"
+printf '%s\n' "$WT_R/linked/scripts/admin-merge.sh" > "$_trd/rail"
+printf '%s\n' "fake/repo" > "$_trd/slug"
+printf '%s\n' "github.com" > "$_trd/host"
+printf '%s\n' "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef" > "$_trd/head"
+: > "$_trd/log"
+RAIL_RUN_DIR="$WT_R/state" RAIL_RUN_GH="$T/bin/gh" "$BASH_BIN" "$WT_R/flat/scripts/rail-run.sh" __exec "$_trd" >/dev/null 2>&1; _rc=$?
+assert_rc 2 "$_rc" "(#3567) __exec refuses tampered linked \$rd/rail (exit 2)"
+_rcc=""; IFS= read -r _rcc < "$_trd/rc" || true
+assert_rc 2 "${_rcc:-missing}" "(#3567) __exec writes 2 atomically to \$rd/rc"
+assert_contains "$(cat "$_trd/log")" "refusing __exec of untrusted rail" "(#3567) __exec logs refusal to \$rd/log"
+_st="$(GH_MODE=open RAIL_RUN_DIR="$WT_R/state" RAIL_RUN_GH="$T/bin/gh" "$BASH_BIN" "$WT_R/flat/scripts/rail-run.sh" status 904 --repo fake/repo --run run-tampered 2>&1)"; _src=$?
+assert_rc 20 "$_src" "(#3567) status after refused __exec reports exit 20 (refused, not gone-without-verdict)"
+assert_state "$_st" "refused" "(#3567) status state is refused"
+# 5. corrupt parent .git classifies unknown and refuses exit 2
+_o="$(RAIL_RUN_DIR="$WT_R/state" RAIL_RUN_GH="$T/bin/gh" "$BASH_BIN" "$WT_R/corrupt/scripts/rail-run.sh" start 905 --repo fake/repo 2>&1)"; _rc=$?
+assert_rc 2 "$_rc" "(#3567) corrupt parent .git rail-run.sh start refused exit 2"
+assert_contains "$_o" "kind=unknown" "(#3567) corrupt parent .git reports kind=unknown (never flat)"
+# 6. canonical parity with lane-merge.sh:_lm_tree_kind (main, linked, flat, corrupt $d/.git file)
+#    plus stricter independent assertion for corrupt parent .git (unknown vs flat)
+_lm_fn="$(awk '/^_lm_tree_kind\(\)/{f=1} f{print} f && /^\}$/{exit}' "$SCRIPT_DIR/orchestrator-harness/lane-merge.sh")"
+_bad_root="$WT_R/bad-dotgit"; mkdir -p "$_bad_root"; printf 'not a gitdir\n' > "$_bad_root/.git"
+for _case_d in "$WT_R/main" "$WT_R/linked" "$WT_R/flat" "$_bad_root"; do
+  _wt_k="$(wt_tree_kind "$_case_d")"
+  _lm_k="$(bash -c "$_lm_fn; _lm_tree_kind \"\$1\"" _ "$_case_d")"
+  if [ "$_wt_k" = "$_lm_k" ]; then ok "(#3567) parity vs _lm_tree_kind on $(basename "$_case_d") ($_wt_k)"
+  else bad "(#3567) parity drift on $_case_d: wt=$_wt_k lm=$_lm_k"; fi
+done
+if [ "$(wt_tree_kind "$WT_R/corrupt/scripts")" = "unknown" ]; then ok "(#3567) wt_tree_kind catches corrupt parent .git subdir as unknown"
+else bad "(#3567) wt_tree_kind missed corrupt parent .git subdir"; fi
+# 7. flat renamed symlink launcher (different dir + basename) still spawns __exec via $SELF_REAL
+mkdir -p "$WT_R/alias"
+ln -s "$WT_R/flat/scripts/rail-run.sh" "$WT_R/alias/rr"
+_o="$(GH_MODE=open RAIL_RUN_DIR="$WT_R/state" RAIL_RUN_GH="$T/bin/gh" "$BASH_BIN" "$WT_R/alias/rr" start 906 --repo fake/repo 2>&1)"; _rc=$?
+assert_rc 0 "$_rc" "(#3567) flat renamed symlink launcher starts cleanly via SELF_REAL"
 
 printf '\n=== %d passed, %d failed ===\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]
