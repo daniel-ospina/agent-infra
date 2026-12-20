@@ -3281,3 +3281,197 @@ def test_orchestrator_heartbeat_empty_helper_lib_falls_back_cleanly(tmp_path):
     assert "delivered=UNVERIFIED" in log_text and "verdict=NO-USABLE-CHECKER" in log_text, log_text
 
 
+
+
+# ── #4881: deliver_verified, caller fallback (surface=None only), resolve_verify_timeout ──────────
+def test_resolve_verify_timeout_clamps_and_rejects_bad_values(P, monkeypatch):
+    monkeypatch.delenv("X_VT", raising=False)
+    assert P.resolve_verify_timeout("X_VT", 45.0, 60.0) == 45.0
+    monkeypatch.setenv("X_VT", "120")
+    assert P.resolve_verify_timeout("X_VT", 45.0, 60.0) == 60.0
+    monkeypatch.setenv("X_VT", "12.5")
+    assert P.resolve_verify_timeout("X_VT", 45.0, 60.0) == 12.5
+    for bad in ("abc", "-5", "nan", "inf"):
+        monkeypatch.setenv("X_VT", bad)
+        assert P.resolve_verify_timeout("X_VT", 45.0, 60.0) == 45.0
+
+
+def test_caller_session_fallback_only_when_surface_is_none(P, tmp_path):
+    tfile = tmp_path / "sess.jsonl"
+    tfile.write_text('{"msg":"prior"}\n', encoding="utf-8")
+    base = tfile.stat().st_size
+
+    def run_no_id(argv, timeout=45):
+        if argv[1:4] == ["surface", "resume", "show"]:
+            return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
+        if argv[1] == "send" and argv[-1] == "\n":
+            with open(tfile, "a", encoding="utf-8") as fh:
+                fh.write('{"msg":"' + LONG + '"}\n')
+            return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
+        if argv[1] == "send":
+            return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
+        if argv[1] == "read-screen":
+            return subprocess.CompletedProcess(argv, 0, stdout=LONG, stderr="")
+        return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
+
+    v_ok, _ = P.send_verified(
+        "ws-1", LONG, run=run_no_id, sleep=_noop_sleep, timeout_s=0,
+        session_file=str(tfile), session_base=base,
+    )
+    assert v_ok == P.VERIFIED
+
+    # With explicit surface != None, caller fallback MUST NOT certify (#3795).
+    base2 = tfile.stat().st_size
+    v_sf, _ = P.send_verified(
+        "ws-1", LONG, surface="sf-1", run=run_no_id, sleep=_noop_sleep, timeout_s=0,
+        session_file=str(tfile), session_base=base2,
+    )
+    assert v_sf == P.PANE_ONLY
+
+
+def test_deliver_verified_submit_failed_retries_enter_once(P, tmp_path):
+    tfile = tmp_path / "sess.jsonl"
+    tfile.write_text('{"msg":"prior"}\n', encoding="utf-8")
+    base = tfile.stat().st_size
+    enters = []
+
+    def run_confirm(argv, timeout=45):
+        if argv[1:4] == ["surface", "resume", "show"]:
+            return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
+        if argv[1] == "send" and argv[-1] == "\n":
+            enters.append(argv)
+            if len(enters) == 1:
+                return subprocess.CompletedProcess(argv, 2, stdout="", stderr="enter busy")
+            with open(tfile, "a", encoding="utf-8") as fh:
+                fh.write('{"msg":"' + LONG + '"}\n')
+            return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
+        if argv[1] == "read-screen":
+            return subprocess.CompletedProcess(argv, 0, stdout=LONG, stderr="")
+        return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
+
+    verdict, diag = P.deliver_verified(
+        "ws-1", LONG, run=run_confirm, sleep=_noop_sleep, timeout_s=0, poll_s=0,
+        session_file=str(tfile), session_base=base,
+    )
+    assert verdict == P.VERIFIED and "resubmit_confirmed=yes" in diag and len(enters) == 2
+
+    # When retry Enter still fails, verdict remains SUBMIT_FAILED (never VERIFIED).
+    enters2 = []
+
+    def run_still_fail(argv, timeout=45):
+        if argv[1:4] == ["surface", "resume", "show"]:
+            return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
+        if argv[1] == "send" and argv[-1] == "\n":
+            enters2.append(argv)
+            return subprocess.CompletedProcess(argv, 2, stdout="", stderr="enter dead")
+        if argv[1] == "read-screen":
+            return subprocess.CompletedProcess(argv, 0, stdout=LONG, stderr="")
+        return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
+
+    verdict2, diag2 = P.deliver_verified(
+        "ws-1", LONG, run=run_still_fail, sleep=_noop_sleep, timeout_s=0, poll_s=0,
+        session_file=str(tfile), session_base=tfile.stat().st_size,
+    )
+    assert verdict2 == P.SUBMIT_FAILED and "resubmit_rc=2" in diag2 and len(enters2) == 2
+
+    # When retry Enter exits 0 WITHOUT transcript confirmation while the tail is on the pane,
+    # verdict must be PANE_ONLY (never SUBMIT_FAILED — Enter succeeded).
+    enters3 = []
+
+    def run_rc0_no_transcript(argv, timeout=45):
+        if argv[1:4] == ["surface", "resume", "show"]:
+            return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
+        if argv[1] == "send" and argv[-1] == "\n":
+            enters3.append(argv)
+            return subprocess.CompletedProcess(argv, 0 if len(enters3) == 2 else 2, stdout="", stderr="")
+        if argv[1] == "read-screen":
+            return subprocess.CompletedProcess(argv, 0, stdout=LONG, stderr="")
+        return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
+
+    verdict3, diag3 = P.deliver_verified(
+        "ws-1", LONG, run=run_rc0_no_transcript, sleep=_noop_sleep, timeout_s=0, poll_s=0,
+        session_file=str(tfile), session_base=tfile.stat().st_size,
+    )
+    assert (verdict3 == P.PANE_ONLY and "resubmit_rc=0" in diag3
+            and "resubmit_confirmed=no" in diag3 and len(enters3) == 2)
+
+    # When retry Enter exits 0 WITHOUT pane tail or transcript confirmation, verdict is UNVERIFIED.
+    enters4 = []
+
+    def run_rc0_no_pane_no_transcript(argv, timeout=45):
+        if argv[1:4] == ["surface", "resume", "show"]:
+            return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
+        if argv[1] == "send" and argv[-1] == "\n":
+            enters4.append(argv)
+            return subprocess.CompletedProcess(argv, 0 if len(enters4) == 2 else 2, stdout="", stderr="")
+        if argv[1] == "read-screen":
+            return subprocess.CompletedProcess(argv, 0, stdout="unrelated screen", stderr="")
+        return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
+
+    verdict4, diag4 = P.deliver_verified(
+        "ws-1", LONG, run=run_rc0_no_pane_no_transcript, sleep=_noop_sleep, timeout_s=0, poll_s=0,
+        session_file=str(tfile), session_base=tfile.stat().st_size,
+    )
+    assert (verdict4 == P.UNVERIFIED and "resubmit_rc=0" in diag4
+            and "resubmit_confirmed=no" in diag4 and len(enters4) == 2)
+
+
+def test_deliver_verified_submit_failed_retry_polls_until_transcript_flushes(P, tmp_path, monkeypatch):
+    tfile = tmp_path / "flush-sess.jsonl"
+    tfile.write_text('{"msg":"prior"}\n', encoding="utf-8")
+    base = tfile.stat().st_size
+    monkeypatch.setattr(P, "_send_verified_with_target",
+                        lambda *a, **k: (P.SUBMIT_FAILED, LONG, str(tfile), base, None))
+    clock = {"t": 100.0}
+    sleeps = []
+    monkeypatch.setattr(P.time, "monotonic", lambda: clock["t"])
+
+    def fake_sleep(s):
+        sleeps.append(s)
+        clock["t"] += s
+        if len(sleeps) == 2:
+            with open(tfile, "a", encoding="utf-8") as fh:
+                fh.write('{"msg":"' + LONG + '"}\n')
+
+    def run_retry(argv, timeout=45):
+        if argv[1] == "send" and argv[-1] == "\n":
+            return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
+        return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
+
+    verdict, diag = P.deliver_verified(
+        "ws-1", LONG, run=run_retry, sleep=fake_sleep, timeout_s=10.0, poll_s=1.0,
+    )
+    assert verdict == P.VERIFIED and "resubmit_confirmed=yes" in diag
+    assert len(sleeps) == 2 and all(s == 1.0 for s in sleeps)
+
+
+def test_deliver_verified_submit_failed_retry_resolves_new_session_file(P, tmp_path, monkeypatch):
+    tfile = tmp_path / "new-sess.jsonl"
+    monkeypatch.setattr(P, "_send_verified_with_target",
+                        lambda *a, **k: (P.SUBMIT_FAILED, "", None, None, "sid-new"))
+    monkeypatch.setattr(P, "session_file_for",
+                        lambda sid: str(tfile) if sid == "sid-new" and tfile.exists() else None)
+
+    def run_retry(argv, timeout=45):
+        if argv[1] == "send" and argv[-1] == "\n":
+            tfile.write_text('{"msg":"' + LONG + '"}\n', encoding="utf-8")
+            return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
+        return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
+
+    verdict, diag = P.deliver_verified(
+        "ws-1", LONG, run=run_retry, sleep=_noop_sleep, timeout_s=0, poll_s=0
+    )
+    assert verdict == P.VERIFIED and "resubmit_confirmed=yes" in diag
+
+
+def test_deliver_verified_normalizes_unexpected_and_exception_to_no_verdict(P, monkeypatch):
+    monkeypatch.setattr(P, "_send_verified_with_target", lambda *a, **k: ("", "", None, None, None))
+    v1, d1 = P.deliver_verified("ws-1", LONG, sleep=_noop_sleep)
+    assert v1 == P.NO_VERDICT and "unexpected verdict" in d1
+
+    def boom(*a, **k):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(P, "_send_verified_with_target", boom)
+    v2, d2 = P.deliver_verified("ws-1", LONG, sleep=_noop_sleep)
+    assert v2 == P.NO_VERDICT and "RuntimeError" in d2
