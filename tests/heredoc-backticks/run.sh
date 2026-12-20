@@ -355,6 +355,40 @@ else
   bad "parse-error fallback: multi-line closing quote expected rc=1 + unquoted-heredoc-backtick, got rc=$LAST_RC: $LAST_OUT"
 fi
 
+# (g) Prior-line closing quote straddling a later quoted arg (`b"; cat <<EOF > "$out"`) MUST be caught.
+cat > "$FIX/pe_ml_straddle.sh" <<'FIXEOF'
+echo "oops `foo (bar)`"
+x="a
+b"; cat <<EOF > "$out"
+`echo LIVE-3`
+EOF
+FIXEOF
+BASE_PESTR="$TMPD/base-pestr.tsv"
+printf 'pe_ml_straddle.sh\tparse-error\t1\t#4859 synthetic baselined parse error\n' > "$BASE_PESTR"
+LAST_OUT="$(CHECK_HEREDOC_BACKTICKS_ROOT="$FIX" CHECK_HEREDOC_BACKTICKS_BASELINE="$BASE_PESTR" bash "$GUARD" pe_ml_straddle.sh 2>&1)"
+LAST_RC=$?
+if [ "$LAST_RC" -eq 1 ] && grep -q 'unquoted-heredoc-backtick' <<<"$LAST_OUT"; then
+  ok "parse-error fallback: straddling quotes (b\"; cat <<EOF > \"\$out\") caught (rc=1)"
+else
+  bad "parse-error fallback: straddling quotes expected rc=1 + unquoted-heredoc-backtick, got rc=$LAST_RC: $LAST_OUT"
+fi
+
+# (h) Single-line arithmetic shift `$((1<<2))` in a parse-error file must NOT open a phantom heredoc.
+cat > "$FIX/pe_arith_shift.sh" <<'FIXEOF'
+oops="foo `bar (baz)`"
+echo $((1<<2))
+# use `date`
+FIXEOF
+BASE_PEAR="$TMPD/base-pear.tsv"
+printf 'pe_arith_shift.sh\tparse-error\t1\t#4859 synthetic baselined parse error\n' > "$BASE_PEAR"
+LAST_OUT="$(CHECK_HEREDOC_BACKTICKS_ROOT="$FIX" CHECK_HEREDOC_BACKTICKS_BASELINE="$BASE_PEAR" bash "$GUARD" pe_arith_shift.sh 2>&1)"
+LAST_RC=$?
+if [ "$LAST_RC" -eq 0 ]; then
+  ok "parse-error fallback: \$((1<<2)) does not open a phantom heredoc (rc=0)"
+else
+  bad "parse-error fallback: \$((1<<2)) expected rc=0, got rc=$LAST_RC: $LAST_OUT"
+fi
+
 BASE_OK="$TMPD/base-ok.tsv"
 printf 'bare.sh\tunquoted-heredoc-backtick\t1\t#4838 exact baseline fixture\n' > "$BASE_OK"
 LAST_OUT="$(CHECK_HEREDOC_BACKTICKS_ROOT="$FIX" CHECK_HEREDOC_BACKTICKS_BASELINE="$BASE_OK" bash "$GUARD" bare.sh 2>&1)"

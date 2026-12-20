@@ -351,81 +351,7 @@ def walk_ast(node, rel, hits, hdoc_line=None):
 HEREDOC_OP_RE = re.compile(r"(?<!<)<<(?!<)(-?)[ \t]*([^\s|&;<>#()]+)")
 
 
-def _inside_matched_quotes_or_comment(line: str, pos: int) -> bool:
-    """Return True iff `pos` sits inside a comment or a SAME-LINE matched quote pair (outside $(...)).
-
-    A quote that opened on an earlier line (closing quote of a multi-line string) must NOT
-    hide a heredoc opener later on the line, so unmatched leading quotes stay fail-closed.
-    """
-    n = len(line)
-    # Find matched single/double-quoted spans on this line; ignore $(...) inside double quotes.
-    # Also stop at an unquoted `#` comment introducer.
-    i = 0
-    matched_spans = []
-    while i < n:
-        ch = line[i]
-        if ch == "#" and (i == 0 or line[i - 1] in " \t;|&()"):
-            return pos >= i
-        if ch == "\\":
-            i += 2
-            continue
-        if ch == "'":
-            end = line.find("'", i + 1)
-            if end < 0:
-                # Unmatched quote on this line (could be closing a multi-line literal): fail-closed, keep scanning.
-                i += 1
-                continue
-            matched_spans.append((i, end))
-            i = end + 1
-            continue
-        if ch == '"':
-            j = i + 1
-            end = -1
-            comsub_ranges = []
-            while j < n:
-                c = line[j]
-                if c == "\\":
-                    j += 2
-                    continue
-                if c == "$" and j + 1 < n and line[j + 1] == "(":
-                    # Track nested $(...) inside double quotes as live command context.
-                    depth = 1
-                    k = j + 2
-                    while k < n and depth > 0:
-                        if line[k] == "\\":
-                            k += 2
-                            continue
-                        if line[k] == "$" and k + 1 < n and line[k + 1] == "(":
-                            depth += 1
-                            k += 2
-                            continue
-                        if line[k] == "(":
-                            depth += 1
-                        elif line[k] == ")":
-                            depth -= 1
-                        k += 1
-                    comsub_ranges.append((j + 2, k - 1 if depth == 0 else k))
-                    j = k
-                    continue
-                if c == '"':
-                    end = j
-                    break
-                j += 1
-            if end < 0:
-                i += 1
-                continue
-            # Only treat the quote span as inert outside its $(...) command substitutions.
-            cur = i
-            for cs, ce in comsub_ranges:
-                if cur < cs:
-                    matched_spans.append((cur, cs))
-                cur = ce
-            if cur < end:
-                matched_spans.append((cur, end))
-            i = end + 1
-            continue
-        i += 1
-    return any(s <= pos < e for s, e in matched_spans)
+ARITH_SPAN_RE = re.compile(r"\$\(\([^)]*\)\)")
 
 
 def _unescaped_backtick_spans(line: str):
@@ -489,7 +415,12 @@ def _strip_hdoc_delim_quotes(tok: str):
 
 
 def scan_parse_error_fallback(rel: str):
-    """Conservative heredoc scanner for files Stage A could not parse via shfmt."""
+    """Fail-closed heredoc scanner for files Stage A could not parse via shfmt.
+
+    Deliberately does NOT attempt quote-pairing on unparseable lines (so a closing quote
+    from a prior line can never straddle and hide an opener like `b"; cat <<EOF > "$out"`).
+    Only full-line `#` comments and single-line `$((...))` arithmetic spans are skipped.
+    """
     path = rel if os.path.isabs(rel) else os.path.join(root, rel)
     try:
         with open(path, "r", encoding="utf-8", errors="replace") as fh:
@@ -500,11 +431,13 @@ def scan_parse_error_fallback(rel: str):
     i = 0
     while i < len(lines):
         ln = lines[i]
+        if ln.lstrip().startswith("#"):
+            i += 1
+            continue
+        scan_ln = ARITH_SPAN_RE.sub(" ", ln)
         # Queue ALL heredocs opened on this line in FIFO order (e.g. `cat <<'A' <<B`).
         queue = []
-        for m in HEREDOC_OP_RE.finditer(ln):
-            if _inside_matched_quotes_or_comment(ln, m.start()):
-                continue
+        for m in HEREDOC_OP_RE.finditer(scan_ln):
             dash, raw_tok = m.group(1), m.group(2)
             delim, is_quoted = _strip_hdoc_delim_quotes(raw_tok)
             if delim:
