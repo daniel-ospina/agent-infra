@@ -3636,14 +3636,15 @@ out="$(FIXTURE_MEM_MB=12000 FIXTURE_NCPU=8 env -u RUNNER_ALLOW_VOLATILE_ROOT RUN
 assert_eq "$rc" "2" "#1698 --dry-run with volatile RUNNER_ROOT still refused rc 2"
 assert_contains "$out" "why=runner-root-volatile" "#1698 --dry-run volatile emits runner-root-volatile"
 
-out="$(FIXTURE_MEM_MB=12000 FIXTURE_NCPU=8 env -u RUNNER_ALLOW_VOLATILE_ROOT TMPDIR="$T/custom-tmp-1698" RUNNER_ROOT="$T/custom-tmp-1698/absent/tail" bash "$POOL" add --name pi-runner-tmp 2>&1)"; rc=$?
+out="$(FIXTURE_MEM_MB=12000 FIXTURE_NCPU=8 env -u RUNNER_ALLOW_VOLATILE_ROOT RUNNER_VOLATILE_ROOTS=/var/tmp TMPDIR="$T/custom-tmp-1698" RUNNER_ROOT="$T/custom-tmp-1698/absent/tail" bash "$POOL" add --name pi-runner-tmp 2>&1)"; rc=$?
 assert_eq "$rc" "2" "#1698 non-existent TMPDIR tail refused rc 2"
 assert_contains "$out" "why=runner-root-volatile" "#1698 non-existent TMPDIR tail emits runner-root-volatile"
 
-ln -sfn /tmp "$T/sym-to-tmp-1698"
-out="$(FIXTURE_MEM_MB=12000 FIXTURE_NCPU=8 env -u RUNNER_ALLOW_VOLATILE_ROOT TMPDIR="$T/no-match-tmp-1698" RUNNER_ROOT="$T/sym-to-tmp-1698/actions-runner-1698" bash "$POOL" add --name pi-runner-sym 2>&1)"; rc=$?
-assert_eq "$rc" "2" "#1698 symlink into /tmp refused rc 2"
-assert_contains "$out" "why=runner-root-volatile" "#1698 symlink into /tmp emits runner-root-volatile"
+mkdir -p "$T/vol-target-1698"
+ln -sfn "$T/vol-target-1698" "$T/sym-to-tmp-1698"
+out="$(FIXTURE_MEM_MB=12000 FIXTURE_NCPU=8 env -u RUNNER_ALLOW_VOLATILE_ROOT RUNNER_VOLATILE_ROOTS="$T/vol-target-1698" TMPDIR="$T/no-match-tmp-1698" RUNNER_ROOT="$T/sym-to-tmp-1698/actions-runner-1698" bash "$POOL" add --name pi-runner-sym 2>&1)"; rc=$?
+assert_eq "$rc" "2" "#1698 symlink into volatile root refused rc 2"
+assert_contains "$out" "why=runner-root-volatile" "#1698 symlink into volatile root emits runner-root-volatile"
 
 # /tmp/../durable lexical escape is NOT flagged as volatile
 out="$(FIXTURE_MEM_MB=12000 FIXTURE_NCPU=8 env -u RUNNER_ALLOW_VOLATILE_ROOT TMPDIR="$T/no-match-tmp-1698" RUNNER_ROOT="/tmp/../durable-1698-nonexist/actions-runner" RUNNER_TEMPLATE="$TEMPLATE" RUNNER_TOKEN=tok bash "$POOL" add --name pi-runner-lex --dry-run 2>&1)"; rc=$?
@@ -3741,6 +3742,26 @@ printf '#!/bin/sh\nprintf "  4242 /opt/gh-runner-x64-1/bin/Runner.Listener run\\
 out="$(FIXTURE_MEM_MB=12000 FIXTURE_NCPU=8 env -u RUNNER_ROOT -u CELL_HOME -u HOME -u USER PATH="$SUBBIN_NOPS:$PATH" bash "$POOL" status 2>&1)"; rc=$?
 assert_eq "$rc" "2" "#1698 unresolvable home + live /opt listener: status exits 2"
 assert_contains "$out" "pool-root-incomplete root=<unresolvable> outside=/opt/gh-runner-x64-1 — " "#1698 unresolvable status emits exact pool-root-incomplete format for derive_root"
+
+# Symlinked actions-runner inside a durable CELL_HOME pointing into a volatile root is skipped by resolve_default_runner_root()
+mkdir -p "$DUR_VOL/sym-ar-target"
+ln -sfn "$DUR_VOL/sym-ar-target" "$DUR_CELL/actions-runner"
+out="$(FIXTURE_MEM_MB=12000 FIXTURE_NCPU=8 env -u RUNNER_ROOT -u RUNNER_ALLOW_VOLATILE_ROOT RUNNER_VOLATILE_ROOTS="$DUR_VOL" TMPDIR="$T/no-match-tmp-1698" CELL_HOME="$DUR_CELL" HOME="$DUR_HOME" RUNNER_TEMPLATE="$TEMPLATE" RUNNER_TOKEN=tok PATH="$SUBBIN_DUR_1698:$PATH" bash "$POOL" add --name pi-runner-symar --dry-run 2>&1)"; rc=$?
+assert_eq "$rc" "0" "#4889 symlinked CELL_HOME/actions-runner -> volatile skips to durable HOME (out=$out)"
+assert_contains "$out" "$DUR_HOME_PHYS/actions-runner/pi-runner-symar" "#4889 dry-run falls through to durable HOME/actions-runner"
+# $SUBBIN_NOPS/ps was switched to a live-listener stub above, and the bare $SUBBIN_1698
+# shim has no ps at all (the host's real process table leaks in) — reset it to a
+# no-listener stub so this row does not depend on the host having no live Runner.Listener.
+printf '#!/bin/sh\nprintf "    1 /sbin/launchd\\n"\n' > "$SUBBIN_NOPS/ps"
+out="$(FIXTURE_MEM_MB=12000 FIXTURE_NCPU=8 env -u RUNNER_ROOT -u RUNNER_ALLOW_VOLATILE_ROOT -u USER RUNNER_VOLATILE_ROOTS="$DUR_VOL" TMPDIR="$T/no-match-tmp-1698" CELL_HOME="$DUR_CELL" HOME="$DUR_CELL" PATH="$SUBBIN_NOPS:$PATH" bash "$POOL" status --all 2>&1)"; rc=$?
+assert_eq "$rc" "2" "#4889 only candidate home with volatile actions-runner symlink exits 2 (out=$out)"
+assert_contains "$out" "why=runner-root-unresolvable" "#4889 only candidate home with volatile actions-runner symlink reports runner-root-unresolvable"
+MUT_SYMAR="$T/mut-symar.sh"
+sed 's/if is_volatile_path "\$cand_phys\/actions-runner"; then continue; fi/:/' "$POOL" > "$MUT_SYMAR"
+out="$(FIXTURE_MEM_MB=12000 FIXTURE_NCPU=8 env -u RUNNER_ROOT -u RUNNER_ALLOW_VOLATILE_ROOT RUNNER_VOLATILE_ROOTS="$DUR_VOL" TMPDIR="$T/no-match-tmp-1698" CELL_HOME="$DUR_CELL" HOME="$DUR_HOME" RUNNER_TEMPLATE="$TEMPLATE" RUNNER_TOKEN=tok PATH="$SUBBIN_DUR_1698:$PATH" bash "$MUT_SYMAR" add --name pi-runner-symar --dry-run 2>&1)"; rc=$?
+assert_eq "$rc" "2" "#4889 MUT: removing volatile actions-runner check fails rc 2 instead of falling through (out=$out)"
+assert_contains "$out" "why=runner-root-volatile" "#4889 MUT: removing volatile actions-runner check hits runner-root-volatile"
+rm -f "$DUR_CELL/actions-runner" "$MUT_SYMAR"
 
 # 5. Mutation control: disabling volatile check turns refusal off
 MUT_VOL="$T/mut-novol.sh"
