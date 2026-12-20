@@ -381,7 +381,7 @@ rm -f "$T/row-7.txt" "$T/rc-7.txt" "$T/row-8.txt" "$T/rc-8.txt"
 # mislabelled a disagreement and collapsed to 25, on the one path a partial install must name itself.
 out="$(wait_arm 42 78 '')"; rc=$?
 assert_contains "$out" 'RECOMMEND: 42 ERROR (rc=78' "a no-row 78 is an ERROR, not a disagreement"
-assert_contains "$out" 'pid-identity.sh is missing' "…and the reason names the missing library"
+assert_contains "$out" 'pid-identity.sh or scripts/lib/worktree-trust.sh is missing' "…and the reason names both missing libraries"
 assert_rc 78 "$rc" "…and 78 is KEPT (a partial install still names itself), not collapsed to 25"
 assert_not_contains "$out" 'disagree' "…and it is NOT called a code/row disagreement (there was no row)"
 

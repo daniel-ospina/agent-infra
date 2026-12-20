@@ -1033,7 +1033,40 @@ RAIL_AMBIENT_GH_REPO="${GH_REPO:-}"
 # routes its FAILED-id parsing through ci_exemption.py — so this adds no new
 # dependency, and it is the portable reader (`date -d` is GNU-only).
 if command -v python3 >/dev/null 2>&1; then PYTHON_BIN=python3; else PYTHON_BIN=python; fi
-SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+_am_self_p="${BASH_SOURCE[0]}"
+_am_self_hops=0
+SELF_REAL=""
+while [ -n "$_am_self_p" ]; do
+  if [ -L "$_am_self_p" ]; then
+    _am_self_hops=$((_am_self_hops + 1))
+    [ "$_am_self_hops" -le 40 ] || { _am_self_p=""; break; }
+    _am_self_link="$(readlink -- "$_am_self_p" 2>/dev/null || true)"
+    [ -n "$_am_self_link" ] || { _am_self_p=""; break; }
+    case "$_am_self_link" in
+      /*) _am_self_p="$_am_self_link" ;;
+      *) _am_self_p="$(dirname -- "$_am_self_p")/$_am_self_link" ;;
+    esac
+    continue
+  fi
+  if [ -e "$_am_self_p" ]; then
+    _am_self_dir="$(CDPATH= cd -P -- "$(dirname -- "$_am_self_p")" 2>/dev/null && pwd -P)" || { _am_self_p=""; break; }
+    _am_self_base="$(basename -- "$_am_self_p")"
+    if [ "$_am_self_dir" = "/" ]; then _am_self_p="/$_am_self_base"; else _am_self_p="$_am_self_dir/$_am_self_base"; fi
+    if [ -L "$_am_self_p" ]; then continue; fi
+    SELF_REAL="$_am_self_p"
+    break
+  fi
+  break
+done
+unset _am_self_p _am_self_hops _am_self_link _am_self_dir _am_self_base
+if [ -n "$SELF_REAL" ]; then
+  SELF_DIR="$(dirname -- "$SELF_REAL")"
+else
+  SELF_DIR="$(CDPATH= cd -P -- "$(dirname -- "${BASH_SOURCE[0]}")" 2>/dev/null && pwd -P)" || SELF_DIR=""
+fi
+# Literal $SELF_DIR/lib/worktree-trust.sh spelling so sanctioned-pin-tree.mjs captures it in delegates.
+# shellcheck source=lib/worktree-trust.sh
+. "$SELF_DIR/lib/worktree-trust.sh" 2>/dev/null || true
 CFS="${ADMIN_MERGE_FAILURE_SET_SH:-$SELF_DIR/ci-failure-set.sh}"
 EXEMPTION_PY="$SELF_DIR/ci_exemption.py"
 POLL_INTERVAL="${ADMIN_MERGE_POLL_INTERVAL:-10}"
@@ -10134,7 +10167,80 @@ validate_rail_bounds() {
   return 0
 }
 
+require_trusted_rail_authority() {
+  if ! declare -f wt_resolve_real_path wt_tree_kind wt_root_trusted wt_resolve_main_worktree >/dev/null 2>&1; then
+    say_err "admin-merge: ✗ refusing to run — $SELF_DIR/lib/worktree-trust.sh is missing or incomplete (fail-closed; #3567). Run ~/.pi/agent/scripts/admin-merge.sh instead."
+    exit 2
+  fi
+  local _self_check="" _cfs_real="" _cfs_ex="" _f="" _label="" _real="" _pdir="" _kind="" _main=""
+  if [ -z "$SELF_REAL" ]; then
+    say_err "admin-merge: ✗ refusing to run — could not physically resolve ${BASH_SOURCE[0]} (symlink loop or unreadable path; #3567). Run ~/.pi/agent/scripts/admin-merge.sh instead."
+    exit 2
+  fi
+  _self_check="$(wt_resolve_real_path "$SELF_REAL" 2>/dev/null || true)"
+  if [ -z "$_self_check" ]; then
+    say_err "admin-merge: ✗ refusing to run — could not physically resolve $SELF_REAL (#3567). Run ~/.pi/agent/scripts/admin-merge.sh instead."
+    exit 2
+  fi
+  _cfs_real="$(wt_resolve_real_path "$CFS" 2>/dev/null || true)"
+  if [ -z "$_cfs_real" ]; then
+    say_err "admin-merge: ✗ refusing to run — authority file ci-failure-set.sh ($CFS) could not be physically resolved (#3567). Run ~/.pi/agent/scripts/admin-merge.sh instead."
+    exit 2
+  fi
+  _cfs_ex="$(dirname -- "$_cfs_real")/ci_exemption.py"
+  local _pair
+  for _pair in \
+    "admin-merge.sh:$_self_check" \
+    "ci-failure-set.sh:$CFS" \
+    "ci_exemption.py:$EXEMPTION_PY" \
+    "ci-workflow-pr-evaluable.sh:$SELF_DIR/ci-workflow-pr-evaluable.sh" \
+    "surface_policy.py:$SELF_DIR/orchestrator-harness/surface_policy.py"; do
+    _label="${_pair%%:*}"
+    _f="${_pair#*:}"
+    _real="$(wt_resolve_real_path "$_f" 2>/dev/null || true)"
+    if [ -z "$_real" ]; then
+      if [ "$_label" = "ci_exemption.py" ] && [ ! -e "$_f" ] && [ ! -L "$_f" ]; then
+        say_err "admin-merge: ✗ the exemption decision module is ABSENT at $_f."
+        say_err "   The rail refuses to fall back to presence-based subtraction — that is the"
+        say_err "   #3756 category-A defect (a PR that breaks a test main once flaked gets"
+        say_err "   excused and the gate reports GREEN). Restore the agent-infra checkout."
+        exit 2
+      fi
+      say_err "admin-merge: ✗ refusing to run — authority file $_label ($_f) is missing or unresolvable (#3567). Run ~/.pi/agent/scripts/admin-merge.sh instead."
+      exit 2
+    fi
+    _pdir="$(dirname -- "$_real")"
+    _kind="$(wt_tree_kind "$_pdir")"
+    if ! wt_root_trusted "$_pdir"; then
+      _main="$(wt_resolve_main_worktree "$_pdir" 2>/dev/null || true)"
+      say_err "admin-merge: ✗ refusing to run from untrusted checkout (kind=$_kind) for $_label at $_real (#3567)."
+      say_err "  Use ~/.pi/agent/scripts/admin-merge.sh${_main:+ or $_main/scripts/admin-merge.sh} instead."
+      exit 2
+    fi
+  done
+  # Check sibling ci_exemption.py beside resolved CFS whenever present or a symlink (including
+  # dangling symlinks): closes sibling-symlink injection while allowing flat temp wrapper stubs.
+  if [ -e "$_cfs_ex" ] || [ -L "$_cfs_ex" ]; then
+    _real="$(wt_resolve_real_path "$_cfs_ex" 2>/dev/null || true)"
+    if [ -z "$_real" ]; then
+      say_err "admin-merge: ✗ refusing to run — authority file sibling ci_exemption.py ($_cfs_ex) is unresolvable (#3567). Run ~/.pi/agent/scripts/admin-merge.sh instead."
+      exit 2
+    fi
+    _pdir="$(dirname -- "$_real")"
+    _kind="$(wt_tree_kind "$_pdir")"
+    if ! wt_root_trusted "$_pdir"; then
+      _main="$(wt_resolve_main_worktree "$_pdir" 2>/dev/null || true)"
+      say_err "admin-merge: ✗ refusing to run from untrusted checkout (kind=$_kind) for sibling ci_exemption.py at $_real (#3567)."
+      say_err "  Use ~/.pi/agent/scripts/admin-merge.sh${_main:+ or $_main/scripts/admin-merge.sh} instead."
+      exit 2
+    fi
+  fi
+  return 0
+}
+
 main() {
+  case "${1:-}" in -h|--help) usage; exit 0 ;; esac
+  require_trusted_rail_authority
   local PR="" MAIN_RUNS="${MAIN_RUNS:-10}" REPO="" DRY_RUN=0 NO_RERUN=0
   local WORKFLOW="${CI_FAILURE_SET_WORKFLOW:-python-ci.yml}" ANY_WORKFLOW=0
   # ── #4301: WAS THE LANE NAMED, OR MERELY DEFAULTED? ──────────────────────

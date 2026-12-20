@@ -37,8 +37,8 @@ lane could not tell "still running" from "refused" from "killed".
 ## Use
 
 ```bash
-bash scripts/rail-run.sh start  <PR> ARGS...                              # returns at once
-bash scripts/rail-run.sh status <PR> (--repo owner/repo) (--run <run-id>)        # poll
+bash ~/.pi/agent/scripts/rail-run.sh start  <PR> ARGS...                              # returns at once
+bash ~/.pi/agent/scripts/rail-run.sh status <PR> (--repo owner/repo) (--run <run-id>)        # poll
 ```
 
 `start` launches the rail in its own session with its own log and its own recorded exit status,
