@@ -109,7 +109,7 @@ export const REVIEWER_PREFLIGHT_DISPATCH_CMD =
 // `--evidence` fix removed, one element over.
 export const REVIEWER_PREFLIGHT_RECORD_CMD =
   "~/.pi/agent/scripts/record-review.sh <PR> <HEAD> clean [owner/repo] --evidence comment:<review-comment-id>";
-export const REVIEWER_PREFLIGHT_RAIL_CMD = "scripts/admin-merge.sh <PR>";
+export const REVIEWER_PREFLIGHT_RAIL_CMD = "~/.pi/agent/scripts/admin-merge.sh <PR>";
 
 /**
  * The CARRY, disclosed because the code has supported it all along and the line never said so (#2343).

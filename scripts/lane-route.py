@@ -88,6 +88,38 @@ def _cmux(argv, timeout=45):
         return 1, "", "cmux-unavailable"
 
 
+_CMUX_PAYLOAD_CACHE = None
+
+
+def _load_cmux_payload():
+    """Load `scripts/lib/cmux_payload.py` (repo-first, then $AGENT_INFRA_PATH, then farmed $SCRIPTS)."""
+    global _CMUX_PAYLOAD_CACHE
+    import importlib.util
+    here = os.path.dirname(os.path.abspath(__file__))
+    candidates = [os.path.join(here, "lib", "cmux_payload.py")]
+    infra = os.environ.get("AGENT_INFRA_PATH", "")
+    if infra:
+        candidates.append(os.path.join(infra, "scripts", "lib", "cmux_payload.py"))
+    candidates.append(os.path.join(SCRIPTS, "lib", "cmux_payload.py"))
+    for path in candidates:
+        if not os.path.isfile(path):
+            continue
+        try:
+            mtime_ns = os.stat(path).st_mtime_ns
+            if _CMUX_PAYLOAD_CACHE and _CMUX_PAYLOAD_CACHE[0] == path and _CMUX_PAYLOAD_CACHE[1] == mtime_ns:
+                return _CMUX_PAYLOAD_CACHE[2]
+            spec = importlib.util.spec_from_file_location("_cmux_payload_lib", path)
+            if spec and spec.loader:
+                mod = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(mod)
+                if hasattr(mod, "deliver_verified"):
+                    _CMUX_PAYLOAD_CACHE = (path, mtime_ns, mod)
+                    return mod
+        except Exception:                                      # noqa: BLE001
+            continue
+    return None
+
+
 class CmuxSurface(triage_arms.Surface):
     """The real surface. Every failure to answer is `None`/`False` — never a success-shaped default.
 
@@ -105,6 +137,8 @@ class CmuxSurface(triage_arms.Surface):
         # check degenerates into a self-check in production while reading as a property.
         # The payload is the FLATTENED form (one line: a newline in `cmux send` submits its own turn).
         self.last_sent = {}
+        self.last_verdict = {}
+        self.last_diag = {}
 
 
     def list_workspaces(self):
@@ -135,15 +169,36 @@ class CmuxSurface(triage_arms.Surface):
         return rc == 0
 
     def send(self, ws, text):
-        # ⛔ ONE LINE ONLY: a newline in the payload IS Enter, so a multi-line body arrives as
-        # several separate turns (`cadence-nudge.sh` records the owner's "it's a mess" report).
+        # ⛔ ONE LINE ONLY + verified delivery (#1187 / #4881): fail closed on
+        # anything other than VERIFIED so mandate/continue checks never credit a
+        # truncated, unsubmitted, or unverified send.
         flat = " ".join((text or "").split())
-        rc, _, _ = _cmux(["send", "--workspace", ws, flat + "\n"])
-        if rc == 0:
-            # Recorded only on a successful send: a refused send typed nothing, and claiming a record
-            # for it would let the mandate check read text the lane never received.
+        mod = _load_cmux_payload()
+        if mod is None:
+            rc, _, err = _cmux(["send", "--workspace", ws, flat + "\n"])
+            self.last_verdict[ws] = "NO-USABLE-CHECKER"
+            self.last_diag[ws] = " diag=[payload checker unavailable; rc=%d %s]" % (
+                rc, " ".join((err or "").split())[:120])
+            return False
+        vtimeout = mod.resolve_verify_timeout(
+            "LANE_ROUTE_VERIFY_TIMEOUT", mod.DEFAULT_VERIFY_TIMEOUT_S, 180.0
+        )
+        verdict, diag = mod.deliver_verified(
+            ws,
+            text,
+            timeout_s=vtimeout,
+            session_file=self.sessions.get(ws),
+            session_base=self.transcript_size(ws),
+        )
+        verdict = verdict or "NO-VERDICT"
+        self.last_verdict[ws] = verdict
+        self.last_diag[ws] = diag
+        if verdict == "VERIFIED":
             self.last_sent[ws] = flat
-        return rc == 0
+            return True
+        if verdict == "PANE_ONLY":
+            self.last_sent[ws] = flat
+        return False
 
     def transcript_size(self, ws):
         path = self.sessions.get(ws)
@@ -463,20 +518,36 @@ def main(argv):
                 except (OSError, ValueError):
                     old = {}
                 old_res = (old.get("result") or {})
+                old_art = old_res.get("artifact") or {}
+                same_brief = (old.get("route") == r.route
+                              and old_art.get("brief_sha") == triage_arms._digest(payload))
                 # ⛔ AND THE PRIOR ROUTE MUST HAVE BEEN VERIFIED (round 5, #4046 P1). The artifact
                 # carries `brief_sha` on EVERY path after workspace resolution, including a FAILED
                 # send — so matching on route+digest alone replayed an unverified attempt as
                 # `already-routed, verified: true` forever: the question was never re-sent and the
-                # record asserted it had been delivered. A prior `verified: false` is a RETRY.
-                if (old.get("route") == r.route
-                        and old_res.get("verified") is True
-                        and (old_res.get("artifact") or {}).get("brief_sha")
-                        == triage_arms._digest(payload)):
+                # record asserted it had been delivered. A prior `verified: false` is a RETRY,
+                # except when `PANE_ONLY` already confirmed the full mandate queued on the pane
+                # at the target index (mid-turn queueing; never re-send duplicates).
+                if same_brief and old_res.get("verified") is True:
                     item["result"] = {"action": "already-routed", "proof": r.proof,
                                       "verified": True, "asserts_lane": False,
                                       "detail": "this exact brief is already on the question lane "
                                                 "(%s) — not re-sent" % (old_res.get("detail") or ""),
                                       "sent": False, "artifact": {"dedupe": "brief_sha"}}
+                    out.append(item)
+                    continue
+                if (same_brief
+                        and old_art.get("send_verdict") == "PANE_ONLY"
+                        and old_art.get("moved") is True
+                        and old_art.get("pane_missing") == []):
+                    item["result"] = {"action": "already-queued", "proof": r.proof,
+                                      "verified": False, "asserts_lane": False,
+                                      "detail": "this exact brief is already queued on the question lane "
+                                                "(verdict=PANE_ONLY; %s) — not re-sent"
+                                                % (old_res.get("detail") or ""),
+                                      "sent": False,
+                                      "artifact": {"dedupe": "brief_sha_pane_only",
+                                                   "send_verdict": "PANE_ONLY"}}
                     out.append(item)
                     continue
             # ⛔ ONE PAYLOAD FILE PER LANE PER PROCESS (round 5, #4046 P2). This was a single shared

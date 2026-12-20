@@ -238,7 +238,7 @@ report() {
       2)  why="rail-run reported a usage/configuration error" ;;
       3)  why="a start was refused — rail-run's line above names the cause and, where removing a claim by hand is the remedy, prints the exact rm -rf" ;;
       5)  why="the launch did not start: no pid was recorded, or the run's latest pointer could not be published — its line above says which" ;;
-      78) why="rail-run refused to guess liveness: scripts/lib/pid-identity.sh is missing" ;;
+      78) why="rail-run refused to guess liveness: scripts/lib/pid-identity.sh or scripts/lib/worktree-trust.sh is missing" ;;
       *)  why="rail-run produced no state row, so there is nothing to transcribe" ;;
     esac
     printf 'RECOMMEND: %s ERROR (rc=%s — %s)\n' "$pr" "$rc" "$why"

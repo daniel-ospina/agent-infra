@@ -692,7 +692,7 @@ ruling that there is no lane ceiling tied to cpu count.
 - **One complete runner install per instance dir**, which is GitHub's own layout, not a preference:
   `config.sh` and `run.sh` resolve **their own** directory (`DIR="$(cd -P … )"; cd "$DIR"`), so
   `.runner` is written beside the script and the caller's cwd is ignored. `RUNNER_ROOT` defaults to
-  the measured `/tmp/actions-runner`, `RUNNER_TEMPLATE` holds one pristine unpacked release, and each
+  the durable home default (`$CELL_HOME`/`$HOME`/passwd `actions-runner`, #1698; legacy `/tmp/actions-runner`), `RUNNER_TEMPLATE` holds one pristine unpacked release, and each
   `add` **copies** it — a shared install with per-name dirs would register runners whose `.runner`
   never appears where the tool looks.
 - **Every instance gets its OWN private temp root, and the listener is started with it**
@@ -731,7 +731,7 @@ ruling that there is no lane ceiling tied to cpu count.
   restart`), or give the unit `Environment=TMPDIR=$instance/_tmp` (plus `TMP`/`TEMP`).
 - **The pool is every LIVE runner ON THE BOX, not every directory under one root.** `RUNNER_ROOT` must be
 the directory that **CONTAINS** the instance dirs (one level above them) — its default
-`/tmp/actions-runner` is where this tool puts what it creates, and on a hand-provisioned box the
+resolves a durable home (`$CELL_HOME`/`$HOME`/passwd `actions-runner`, #1698; legacy `/tmp/actions-runner`) where this tool puts what it creates, and on a hand-provisioned box the
 installs may live elsewhere (measured: three live listeners under `/opt/gh-runner-*` while the
 default root held one dir). A listing under a root that excludes a LIVE listener is a **partial**
 count of a per-BOX budget — memory and cores do not partition by directory — so the tool reads the
@@ -920,9 +920,9 @@ report contains a DEAD listener, an ORPHANED registration, or a `defect tmpdir-m
 effective temp root — the `.env`-named path, else `$instance/_tmp` — does not exist, so a runner started
 from now on inherits a TMPDIR nobody created) · 4 name not available (that name is taken; try another) · 5 this
 name could not be REGISTERED (config.sh failed, or left no `.runner` — a PER-NAME failure, so the pass
-tries the next name instead of ending: `/tmp` is where `RUNNER_ROOT` lives, so a reboot erases every
+tries the next name instead of ending: on legacy `/tmp/actions-runner` boxes, `/tmp` is where `RUNNER_ROOT` lives, so a reboot erases every
 local `.runner` while GitHub keeps every registration, and the first name minted after a reboot is
-always taken) · 6 PROVABLY ORPHANED — the listener started and GitHub refused the session because the
+always taken; durable home defaults per `#1698` avoid reboot erasure, while legacy boxes still rely on this per-name fallback) · 6 PROVABLY ORPHANED — the listener started and GitHub refused the session because the
 registration no longer exists server-side (`restart`, `reconcile`); nothing was measured wrongly and no
 gate refused it, so a scheduler can branch on "repair with `reclaim`". ⛔ **4 is checked before 3**: a name that is already taken reports 4 even on a box that
 is also at a gate, because the name condition is a fact about the request, not about the box — a
@@ -998,7 +998,7 @@ for answers "nothing to do".
 
 **Retiring a surplus is an OPERATIONAL step with a human decision in it** — no verb in this repo
 removes a live registration, and the drain below is not one. ⚠️ **`RUNNER_ROOT` must be passed**: its
-default is `/tmp/actions-runner`, while the installs this section is about live under `/opt`, and a
+default resolves a durable home (`$CELL_HOME`/`$HOME`/passwd `actions-runner`, #1698; legacy `/tmp/actions-runner`), while the installs this section is about live under `/opt`, and a
 root that excludes a **LIVE** listener is a hard refusal
 (`cannot-measure why=pool-root-incomplete`, rc 2) — ⚠️ `status` prints the table it could see and
 *then* refuses. ⛔ That refusal fires **only for a LIVE listener**: when every listener outside the
@@ -1053,7 +1053,7 @@ REMOVE_TOKEN="$(gh api -X POST repos/daniel-ospina/tortoise/actions/runners/remo
 ```
 
 **Revert** is the ordinary add path, already floor- and ceiling-gated — and it needs the same
-`RUNNER_ROOT`, or it creates the runner under `/tmp/actions-runner` instead of `/opt`:
+`RUNNER_ROOT`, or it creates the runner under the durable home default instead of `/opt`:
 `RUNNER_ROOT=/opt bash scripts/ci_runner_pool.sh add --name <name>`. ⚠️ On a box whose pristine
 release still sits under the OLD root, `add` also needs `RUNNER_TEMPLATE`: it defaults to
 `$RUNNER_ROOT/_template`, and a missing `<template>/config.sh` is `cannot-act

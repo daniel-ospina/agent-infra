@@ -2196,9 +2196,70 @@ reset; printf 'Here is the contract I was given:\n```\n  [P0|P1|P2] <file>:<line
 run "$SRC" 2284
 [ "$(rc_of)" = "0" ]; ck $? "a FENCED quote of a severity line does not contradict CLEAN (rc=$(rc_of))"
 [ -f "$TMP/record-argv.txt" ]; ck $? "  …and the review is recorded"
+# #2469: producer-side disclosure when fenced severity-tagged lines are exempted (preserving #4807 rc=0).
+grep -qF '**Verdict:** CLEAN — no unquoted blocking findings (2 fenced severity-tagged line(s) exempted).' "$TMP/comment.md"; ck $? "  …clean headline discloses 2 exempted fenced severity-tagged lines"
+grep -qF 'Quoted severity lines exempted:' "$TMP/comment.md"; ck $? "  …clean body carries Quoted severity lines exempted disclosure"
+! grep -qF 'CLEAN — no blocking findings.' "$TMP/comment.md"; ck $? "  …clean headline is not left unqualified when fenced severity lines exist"
+! grep -qE '\[P[0-2]\]|P0\|P1\|P2' "$TMP/comment.md"; ck $? "  …disclosure never echoes raw [P0-2] or P0|P1|P2 tags"
+# Verify the disclosed clean comment itself stays veto-safe against brief-gate, RECORDER_VETO_RE, and recorder_veto2_hit.
+_rv_gate="${ROOT}/scripts/orchestrator-harness/brief-gate.sh"
+[ -z "$(bash "$_rv_gate" --mutation-missing "$TMP/comment.md" 2>&1)" ]; ck $? "  …disclosed clean comment passes brief-gate --mutation-missing"
+_rv_re="$(awk -F"'" '/^RECORDER_VETO_RE=/{print $2; exit}' "$SRC")"
+[ -n "$_rv_re" ] && ! grep -qiE "$_rv_re" "$TMP/comment.md"; ck $? "  …disclosed clean comment matches no RECORDER_VETO_RE phrase"
+(
+  # Source only recorder_veto2_hit from SRC to verify arm (1a)/(1c) safety directly.
+  eval "$(awk '/^_RECORDER_OC_NBSP=/{f=1} f{print} f && /^\}$/{exit}' "$SRC")"
+  declare -f recorder_veto2_hit >/dev/null && [ -z "$(recorder_veto2_hit "$TMP/comment.md")" ]
+); ck $? "  …disclosed clean comment triggers no recorder_veto2_hit arm"
 reset; printf '```\n[P1] scripts/x.sh:42 — the guard returns 0 on a failed read\n```\nCLEAN\n' > "$TMP/reviewer-out"
 run "$SRC" 2284
 [ "$(rc_of)" = "0" ]; ck $? "…and a fenced-only severity line records too (rc=$(rc_of))"
+grep -qF '1 fenced severity-tagged line(s) exempted' "$TMP/comment.md"; ck $? "  …fenced-only body discloses 1 exempted line"
+grep -qF 'Quoted severity lines exempted:' "$TMP/comment.md"; ck $? "  …fenced-only body carries disclosure banner"
+! grep -qF '[P1]' "$TMP/comment.md"; ck $? "  …fenced-only body never echoes [P1]"
+# …and the disclosure count is the TRANSCRIPT's line count, not the deduplicated distinct count:
+# two identical fenced severity lines are two exempted lines, not one.
+reset; printf '```\n[P1] scripts/x.sh:42 — the guard returns 0 on a failed read\n```\n...repeated...\n```\n[P1] scripts/x.sh:42 — the guard returns 0 on a failed read\n```\nCLEAN\n' > "$TMP/reviewer-out"
+run "$SRC" 2284
+[ "$(rc_of)" = "0" ]; ck $? "…duplicate fenced severity lines still record CLEAN (rc=$(rc_of))"
+grep -qF '2 fenced severity-tagged line(s) exempted' "$TMP/comment.md"; ck $? "  …duplicate fenced lines are counted as two transcript lines, not one distinct"
+# #2469: NOTES_CID-empty fenced severity cues (BLOCK_SPAN_AWK catches them, SEV_RE does not).
+reset; printf '```\nFinding [P1]: scripts/x.sh:42 — the guard returns 0 on a failed read\n```\nCLEAN\n' > "$TMP/reviewer-out"
+run "$SRC" 2284
+[ "$(rc_of)" = "0" ]; ck $? "NOTES_CID-empty fenced Finding [P1]: still records CLEAN (rc=$(rc_of))"
+[ ! -f "$TMP/comment-2.md" ]; ck $? "  …no notes comment posted when SEV_RE misses"
+grep -qF '1 fenced severity-tagged line(s) exempted' "$TMP/comment.md"; ck $? "  …evidence comment still discloses 1 exempted fenced line"
+grep -qF 'Quoted severity lines exempted:' "$TMP/comment.md"; ck $? "  …evidence comment carries disclosure banner without NOTES_CID"
+! grep -qF '[P1]' "$TMP/comment.md"; ck $? "  …evidence comment never echoes [P1]"
+reset; printf '```\n[High] scripts/x.sh:42 — the guard returns 0 on a failed read\n```\nCLEAN\n' > "$TMP/reviewer-out"
+run "$SRC" 2284
+[ "$(rc_of)" = "0" ]; ck $? "NOTES_CID-empty fenced [High] still records CLEAN (rc=$(rc_of))"
+[ ! -f "$TMP/comment-2.md" ]; ck $? "  …no notes comment posted for fenced [High]"
+grep -qF '1 fenced severity-tagged line(s) exempted' "$TMP/comment.md"; ck $? "  …fenced [High] still discloses 1 exempted line"
+grep -qF 'Quoted severity lines exempted:' "$TMP/comment.md"; ck $? "  …fenced [High] carries disclosure banner"
+! grep -qiF '[High]' "$TMP/comment.md"; ck $? "  …fenced [High] never echoes [High]"
+# #2469 counter-direction: fenced P3 nit + fenced zero-count table row do NOT trigger disclosure.
+reset; printf '```\n[P3] scripts/x.sh:10 — comment typo\n| P0 | 0 |\n```\nCLEAN\n' > "$TMP/reviewer-out"
+run "$SRC" 2284
+[ "$(rc_of)" = "0" ]; ck $? "fenced P3 nit and zero-count row record CLEAN (rc=$(rc_of))"
+grep -qF '**Verdict:** CLEAN — no blocking findings.' "$TMP/comment.md"; ck $? "  …counter-direction keeps unconditional CLEAN headline"
+! grep -qF 'Quoted severity lines exempted' "$TMP/comment.md"; ck $? "  …counter-direction emits no exemption disclosure"
+# #2469 unmatched trailing fence info-string unit check (direct FENCED_SCAN=1 call): must NOT count it.
+_bsa_prog="$(awk "/^BLOCK_SPAN_AWK='/{f=1; next} f && /^'\$/{exit} f{print}" "$SRC")"
+_unmatched_out="$(printf '```\n[P1] a.sh:1\n```\n```[P1] b.sh:2 — trailing unmatched fence\n' | MS_START=0 MS_END=0 FENCED_SCAN=1 awk "$_bsa_prog")"
+[ "$(printf '%s\n' "$_unmatched_out" | grep -c . || true)" = "1" ]; ck $? "FENCED_SCAN=1 skips unmatched trailing fence info-string"
+# #2469 non-vacuous mutation check: mutating FENCED_SCAN=1 -> FENCED_SCAN=0 drops disclosure on BOTH NOTES_CID-present and NOTES_CID-empty cases.
+_mut_src="$TMP/review-pr-mut-2469.sh"
+sed 's/run_block_span_scan 0 0 1 "fenced-findings"/run_block_span_scan 0 0 0 "fenced-findings"/' "$SRC" > "$_mut_src"
+chmod +x "$_mut_src"
+! cmp -s "$SRC" "$_mut_src"; ck $? "  …mutant tripwire: FENCED_SCAN=1->0 actually changed source bytes"
+reset; printf 'Here is the contract I was given:\n```\n  [P0|P1|P2] <file>:<line> — <what is wrong>\n[P1] scripts/x.sh:42 — the guard returns 0 on a failed read\n```\nCLEAN\n' > "$TMP/reviewer-out"
+run "$_mut_src" 2284
+! grep -qF 'Quoted severity lines exempted:' "$TMP/comment.md"; ck $? "  …mutant drops disclosure on NOTES_CID-present fenced case"
+reset; printf '```\nFinding [P1]: scripts/x.sh:42 — the guard returns 0 on a failed read\n```\nCLEAN\n' > "$TMP/reviewer-out"
+run "$_mut_src" 2284
+! grep -qF 'Quoted severity lines exempted:' "$TMP/comment.md"; ck $? "  …mutant drops disclosure on NOTES_CID-empty fenced case"
+rm -f "$_mut_src"
 # ⛔ AN UNCLOSED FENCE MUST NOT SWALLOW THE REST (fail-closed; VGATE caught the balancing bug before it
 # shipped). A bare toggle made an unterminated fence skip every remaining line — and this scan is the
 # ONLY source of BLOCKING_FINDINGS, so a reviewer who quoted a hunk and forgot the closing fence would
@@ -5832,7 +5893,7 @@ run "$SRC" 2284
 # (22) MUTATION: the exemption is what makes §BX(1) pass — force it off and the SAME transcript is
 # refused again, so the control cannot be satisfied by the fixture.
 MUT_BX="$TMP/mutant-no-mut-section-exemption.sh"
-sed 's/^    if (_in_mut && !_row_states_finding(scan_raw)) continue$/    if (0) continue/' "$SRC" > "$MUT_BX"
+sed 's/^    if (!fenced_scan && _in_mut && !_row_states_finding(scan_raw)) continue$/    if (0) continue/' "$SRC" > "$MUT_BX"
 chmod +x "$MUT_BX"
 if cmp -s "$SRC" "$MUT_BX"; then
   fail "§BX(22) the mutation did not apply — the anchored exemption line changed shape, so this control proves NOTHING"
@@ -8317,7 +8378,42 @@ run "$TMP/mut-cm-pad-spaces.sh" 2284; [ "$(rc_of)" = "7" ]; ck $? "§CM(3) MUT c
 
 rm -f "$TMP"/mut-cm-*.sh; reset
 
-[ "$(( PASS - _AT_ENV_ASSERTIONS ))" -ge 1940 ]; ck $? "assertion-count pin: >= 1940 assertions outside the env-dependent §AT dialect loop (section loss tripwire)"
+# ── §CN: #4888 negated severity list/range prose summaries ──────────────────────────────────
+for _cn_ok in \
+  'No blocking (P0/P1/P2) findings. The durable-resolution helpers look solid.' \
+  'Zero (P0/P1/P2) blockers found.' \
+  'No (P0, P1, or P2) issues remain.' \
+  'No blocking (P0-P2) findings in scripts/ci_runner_pool.sh:389.' \
+  'No blocking P0-P2 findings.' \
+  'No blocking P0, P1, P2 findings.'; do
+  reset; printf '%s\nCLEAN\nREVIEW_VERDICT: CLEAN\nFINDINGS_BLOCKING: 0\n' "$_cn_ok" > "$TMP/reviewer-out"
+  run "$SRC" 2284
+  [ "$(rc_of)" = "0" ]; ck $? "§CN(1) negated severity summary stays CLEAN rc=0 (got $(rc_of): $_cn_ok)"
+done
+
+for _cn_bad in \
+  'No blocking (P0/P1/P2) findings; P1: scripts/x.sh:12 returns 0 on error.' \
+  'No blocking (P0/P1/P2) findings — [P1] scripts/x.sh:12 fails.' \
+  'No blocking (P0/P1/P2): scripts/x.sh:12 returns 0.' \
+  'Found blocking (P0/P1/P2) findings in scripts/x.sh:12.' \
+  'No P2 problems found; P1: the guard returns 0.' \
+  'No blocking (P0/P1/P2) — actually P1: scripts/x.sh:12 fails.' \
+  'No blocking P1 — the guard returns 0.' \
+  'No blocking P1 - the guard returns 0.'; do
+  reset; printf '%s\nCLEAN\nREVIEW_VERDICT: CLEAN\nFINDINGS_BLOCKING: 0\n' "$_cn_bad" > "$TMP/reviewer-out"
+  run "$SRC" 2284
+  [ "$(rc_of)" = "7" ]; ck $? "§CN(2) fail-closed negative control refuses rc=7 (got $(rc_of): $_cn_bad)"
+  no_record; ck $? "§CN(2)   ...nothing recorded"
+done
+
+# Mutation attribution: reverting _neg_pre back to the bare immediate-word check re-breaks §CN(1).
+_cm_mut "cn-negpre" '      negpre = _neg_pre(pre, post)' '      negpre = (pre ~ /(^|[^[:alnum:]])(no|not|none|nil|zero|without|0)[[:space:]*_`]*$/)'
+reset; printf 'No blocking (P0/P1/P2) findings. The durable-resolution helpers look solid.\nCLEAN\nREVIEW_VERDICT: CLEAN\nFINDINGS_BLOCKING: 0\n' > "$TMP/reviewer-out"
+run "$TMP/mut-cn-negpre.sh" 2284
+[ "$(rc_of)" = "7" ]; ck $? "§CN(3) MUT cn-negpre reverts #4888 fix to false-positive rc=7 (got $(rc_of))"
+rm -f "$TMP"/mut-cn-*.sh; reset
+
+[ "$(( PASS - _AT_ENV_ASSERTIONS ))" -ge 2259 ]; ck $? "assertion-count pin: >= 2259 assertions outside the env-dependent §AT dialect loop (section loss tripwire)"
 
 echo "================ RESULT: $PASS passed, $FAIL failed ================"
 [ "$FAIL" -eq 0 ]

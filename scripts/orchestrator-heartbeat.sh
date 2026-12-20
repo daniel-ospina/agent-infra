@@ -57,7 +57,6 @@ SD="$HOME/.pi/agent/sessions"
 
 ORCH_WS="C2C97E96-0CBC-4DFE-BC91-FEF44F09B5BD"
 ORCH_SURFACE="1510BE3B-AFFD-4BDB-80BC-A15BC599D698"
-ORCH_MARK="01a102a3"
 
 STALE_MIN=12   # >= this, with a spinner  => WEDGE SUSPECT
 IDLE_MIN=9     # >= this, with no spinner => finished/idle
@@ -495,7 +494,7 @@ esac
 
 # -- rate limit (grep, not rg) ------------------------------------------------
 RL=0
-LAST=$(grep -o 'NUDGE at=[0-9]*' "$LOG" 2>/dev/null | tail -1 | cut -d= -f2)
+LAST=$(awk '/^[0-9][0-9]-[0-9][0-9] [0-9][0-9]:[0-9][0-9]:[0-9][0-9] NUDGE at=[0-9]+ delivered=/ { s=$4; sub(/^at=/, "", s); last=s } END { if (last != "") print last }' "$LOG" 2>/dev/null)
 if [ -n "${LAST:-}" ]; then
   GAP=$(( (NOW - LAST) / 60 ))
   if [ "$GAP" -lt "$MIN_GAP_MIN" ] && [ "$DRY" != "1" ]; then
@@ -1432,70 +1431,68 @@ if cmux read-screen --workspace "$ORCH_WS" --lines 6 2>/dev/null | grep -q "Work
   fi
 fi
 
-# capture the REAL error — the first version discarded stderr and logged only
-# "ERR send failed", which made a diagnosable failure undiagnosable for two ticks.
-# ⛔ ONE CALL, TEXT + THE LITERAL \n. This is the ONLY form that both writes AND submits.
-# A text-only send PARKS in the composer and needs a SECOND call to release it -- and when
-# that second call times out (rc=1, which the notes below say happens routinely), the text
-# stays sitting in the box, unsent. That is the "written but not sent" the owner reported on
-# 2026-10-01: a tick visible in the composer that never arrived. MEASURED across the whole of
-# 2026-10-01's dispatch session -- the single-call form "text\n" reliably starts a turn; a bare
-# text send parks, and the parking is invisible to every check this script performs.
-err=$(cmux send --workspace "$ORCH_WS" --surface "$ORCH_SURFACE" "$MSG\n" 2>&1)
-rc=$?
-# ⛔ rc != 0 is NOT proof the message failed to land. `cmux send` returns non-zero when
-# it gives up waiting for confirmation (`Error: Command timed out`) — and MEASURED
-# 2026-09-28 the message arrives anyway: EVERY heartbeat the orchestrator received
-# between 06:58 and 08:19 (07:08:39, 07:26:02, 07:41:18, 07:59:52) logged
-# `ERR send/enter rc=1` here and was delivered regardless.
-#
-# The old `exit 0` meant those four never reached the verification poll below, so the
-# log recorded a delivery FAILURE for messages that had arrived. That is why NUDGE
-# lines (194) are outnumbered by ERR lines (221), and why an 80-minute "silence"
-# appeared in a window that was never silent. A delivery log that lies in the
-# direction of apparent failure is worse than no log: it manufactures outages.
-#
-# So: log the rc, then FALL THROUGH and let the poll decide. That poll is the only
-# thing that can answer "did it land", and it already carries the correct verdict
-# (`delivered=UNVERIFIED ... may still have landed`) — it simply never got to run.
-if [ "$rc" -ne 0 ]; then log "WARN send rc=$rc :: $(printf '%s' "$err" | head -1)"; fi
-# RECOVERY ONLY -- never the primary path. If the atomic send above reported non-zero there
-# may be text parked in the composer (an earlier tick's, or a partial write); a bare \n is the
-# only thing that releases it. Harmless when the composer is empty (a no-op), and gating it on
-# rc keeps the normal path a single send so a parked composer cannot be CREATED here.
-if [ "$rc" -ne 0 ]; then
-  e2=$(cmux send --workspace "$ORCH_WS" --surface "$ORCH_SURFACE" '\n' 2>&1)
-  r2=$?
-  log "WARN enter rc=$r2 :: $(printf '%s' "$e2" | head -1)"
-fi
-
-# Poll rather than check once: this session file is ~18 MB and its append is not
-# instantaneous, so a single check after a fixed sleep reads a file the message
-# has not reached yet and reports delivered=UNVERIFIED on a message that arrived.
-# The message was already confirmed present in the file — the 3s sleep was the bug.
-of=$(cmux surface resume show --workspace "$ORCH_WS" 2>/dev/null | head -1 \
-     | sed -n "s/.*--session' *'\([0-9a-f-]\{36\}\)'.*/\1/p" | head -1)
-if [ -n "$of" ]; then of=$(ls -1t "$SD"/*/*"$of"*.jsonl 2>/dev/null | head -1); else of=""; fi
-[ -z "$of" ] && of=$(ls -1t "$SD"/*/*"$ORCH_MARK"*.jsonl 2>/dev/null | head -1)
-seen=0
-i=0
-while [ "$i" -lt 20 ]; do
-  # grep the WHOLE file, not a tail window: an 18 MB session can append records
-  # large enough to push a heartbeat out of any fixed tail, which made this
-  # report UNVERIFIED on messages that had demonstrably arrived.
-  if [ -n "$of" ] && grep -q "HEARTBEAT ${TS}" "$of" 2>/dev/null; then
-    seen=1; break
+# ── verified delivery via shared cmux-nudge-send.sh (#1187) ──────────────────────────────────
+# Replaces raw `cmux send` + `surface resume show` / ORCH_MARK grep with `cmux_payload.py verify`
+# (which sends payload text and terminating Enter as two separate calls and verifies transcript append).
+# Budget against `scripts/heartbeat-loop.sh:729` (`run_bounded $((TARGET - IN_PASS_RESERVE))` = 390s):
+# `cmux_payload.py verify` worst-case fixed overhead is 275s pre-tail (3x45s surface reads + 1s sleeps
+# + 45s workspace fallback + 45s send + 2s + 45s Enter + 2s) plus 48s tail overrun (3s poll_s + 45s
+# read-screen when timeout > 0) = 323s, plus 7s post-verify logging headroom = 330s reserved.
+# Remaining tail ceiling = max(0, 390 - 330 - _pre_send) = max(0, 60 - _pre_send); default capped at
+# 30s (and <= ceiling). Residual: if pre-send scan alone exceeds 70s, even `--timeout 0` (320s worst
+# case if every sequential cmux call hits its 45s subprocess timeout) can exceed 390s; on responsive
+# cmux `--timeout 0` still runs one full send + Enter + read-screen + transcript check (~5s).
+_send_t0="$(date +%s)"
+_pre_send=$(( _send_t0 - NOW ))
+[ "$_pre_send" -lt 0 ] && _pre_send=0
+_hb_tmax=$(( 390 - 330 - _pre_send ))
+[ "$_hb_tmax" -lt 0 ] && _hb_tmax=0
+_hb_tdef=30
+[ "$_hb_tdef" -gt "$_hb_tmax" ] && _hb_tdef="$_hb_tmax"
+_nudge_lib="$SCRIPTS/lib/cmux-nudge-send.sh"
+# shellcheck source=/dev/null
+if [ -r "$_nudge_lib" ] && . "$_nudge_lib" 2>/dev/null && command -v cmux_nudge_send >/dev/null 2>&1; then
+  cmux_nudge_send "$ORCH_WS" "$ORCH_SURFACE" "$MSG" "ORCH_HEARTBEAT_VERIFY_TIMEOUT" "$_hb_tmax" "$_hb_tdef"
+  _no_verdict="$CMUX_NUDGE_NO_VERDICT"; delivered="$CMUX_NUDGE_DELIVERED"; verdict="$CMUX_NUDGE_VERDICT"; _vdiag="$CMUX_NUDGE_VDIAG"
+  if [ "$CMUX_NUDGE_RAW_ATTEMPTED" = "1" ] && [ "${CMUX_NUDGE_RAW_RC:-0}" -ne 0 ]; then
+    log "WARN send rc=${CMUX_NUDGE_RAW_RC:-?} :: ${CMUX_NUDGE_RAW_ERR%%$'\n'*}"
   fi
-  i=$((i+1)); sleep 5
-done
-if [ "$MQ_ALERT" -eq 1 ]; then printf '%s\n' "$NOW" > "$MQ_ALERTFILE" 2>/dev/null; fi
-if [ "$seen" -eq 1 ]; then
-  log "NUDGE at=$NOW delivered=yes ($((i*5))s) queue=[${QUEUE}] alerts=[${ALERTS}] ask=[${ASK_EV}]"
+  if [ "$CMUX_NUDGE_ENTER_ATTEMPTED" = "1" ]; then
+    log "WARN enter rc=${CMUX_NUDGE_ENTER_RC:-?} :: ${CMUX_NUDGE_ENTER_ERR%%$'\n'*}"
+  fi
 else
-  # Measured: a message sent at T landed in this session file at T+53s. The
-  # orchestrator's session flushes lazily — the file is 18 MB and is written when
-  # the process next persists, not on send. So UNVERIFIED here means "not seen
-  # within 100s", NOT "not delivered": an immediate re-send would duplicate.
-  log "NUDGE at=$NOW delivered=UNVERIFIED (not seen in 100s; may still have landed) queue=[${QUEUE}] alerts=[${ALERTS}] ask=[${ASK_EV}]"
+  # Inline missing-library fallback (initializes every set -u variable and sanitizes CR/LF).
+  # capture the REAL error — the first version discarded stderr and logged only
+  # "ERR send failed", which made a diagnosable failure undiagnosable for two ticks.
+  # ⛔ ONE CALL, TEXT + THE LITERAL \n. This is the ONLY form that both writes AND submits.
+  # A text-only send PARKS in the composer and needs a SECOND call to release it -- and when
+  # that second call times out (rc=1, which the notes below say happens routinely), the text
+  # stays sitting in the box, unsent. That is the "written but not sent" the owner reported on
+  # 2026-10-01: a tick visible in the composer that never arrived. MEASURED across the whole of
+  # 2026-10-01's dispatch session -- the single-call form "text\n" reliably starts a turn; a bare
+  # text send parks, and the parking is invisible to every check this script performs.
+  _no_verdict=0; delivered="UNVERIFIED"; verdict="NO-USABLE-CHECKER"; _vdiag=" diag=[payload checker unavailable: missing $_nudge_lib]"
+  err=$(cmux send --workspace "$ORCH_WS" --surface "$ORCH_SURFACE" "$MSG\n" 2>&1); rc=$?
+  _err_s="$(printf '%s' "$err" | tr '\r\n' ' ')"
+  if [ "$rc" -ne 0 ]; then
+    log "WARN send rc=$rc :: $_err_s"
+    e2=$(cmux send --workspace "$ORCH_WS" --surface "$ORCH_SURFACE" '\n' 2>&1); r2=$?
+    _e2_s="$(printf '%s' "$e2" | tr '\r\n' ' ')"
+    log "WARN enter rc=$r2 :: $_e2_s"
+  fi
+  if [ "$rc" -ne 0 ] && [ -n "$_err_s" ]; then _vdiag=" diag=[payload checker unavailable: missing $_nudge_lib; cmux=[$(printf '%s' "$_err_s" | tail -c 200)]] rc=$rc"; else _vdiag=" diag=[payload checker unavailable: missing $_nudge_lib] rc=$rc"; fi
+fi
+elapsed=$(( $(date +%s) - _send_t0 ))
+QUEUE="$(printf '%s' "${QUEUE:-}" | tr '\r\n' ' ')"
+ALERTS="$(printf '%s' "${ALERTS:-}" | tr '\r\n' ' ')"
+ASK_EV="$(printf '%s' "${ASK_EV:-}" | tr '\r\n' ' ')"
+if [ "${_no_verdict:-0}" = "1" ]; then
+  log "HEARTBEAT NOT CERTIFIED verdict=NO-VERDICT${_vdiag} — no verdict was received from the checker (it printed none, or died before its stdout flushed), so delivery is UNPROVEN; the next tick retries (#1187)."
+  exit 0
+fi
+if [ "$MQ_ALERT" -eq 1 ]; then printf '%s\n' "$NOW" > "$MQ_ALERTFILE" 2>/dev/null; fi
+log "NUDGE at=$NOW delivered=$delivered (${elapsed}s) queue=[${QUEUE}] alerts=[${ALERTS}] ask=[${ASK_EV}] verdict=$verdict${_vdiag}"
+if [ "$delivered" != "yes" ]; then
+  log "HEARTBEAT NOT CERTIFIED verdict=$verdict${_vdiag} — the nudge was NOT proven delivered; check the orchestrator pane before assuming the beat arrived (#1187)."
 fi
 exit 0

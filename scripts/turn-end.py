@@ -71,8 +71,13 @@ USAGE
     python3 turn-end.py [--dry-run] [--limit-seconds 30]
 
 EXIT
-    0 always when it ran; 1 only for a usage/lock problem. A nudge that cannot be
-    delivered is logged and NOT marked, so the next tick retries it.
+    0 always when it ran; 1 only for a usage/lock problem. `PANE_ONLY` and
+    `SUBMIT_FAILED` claim the current `(sid, size)` with `delivered=False` and
+    `send_verdict` so a payload already on the pane/composer is never re-sent;
+    `UNVERIFIED`, `NO-VERDICT`, and unlanded `NO-USABLE-CHECKER` record
+    `last_attempt`/`delivered=False`/`send_verdict` without claiming `(sid, size)`
+    or overwriting `turn-classify.py`'s shared `verdict`/`last` keys so the next
+    tick retries after `MIN_GAP_S`.
 """
 
 from __future__ import annotations
@@ -299,6 +304,56 @@ def write_marker(lane: str, **kw) -> None:
         os.replace(tmp, marker_path(lane))
     except Exception as exc:                                   # noqa: BLE001
         log(f"ERR could not write marker for {lane}: {exc}")
+
+
+_CMUX_PAYLOAD_CACHE = None
+
+
+def _load_cmux_payload():
+    """Load `scripts/lib/cmux_payload.py` (repo-first, then $AGENT_INFRA_PATH, then farmed $SCRIPTS)."""
+    global _CMUX_PAYLOAD_CACHE
+    import importlib.util
+    here = os.path.dirname(os.path.abspath(__file__))
+    candidates = [os.path.join(here, "lib", "cmux_payload.py")]
+    infra = os.environ.get("AGENT_INFRA_PATH", "")
+    if infra:
+        candidates.append(os.path.join(infra, "scripts", "lib", "cmux_payload.py"))
+    candidates.append(os.path.join(os.path.expanduser("~"), ".pi", "agent", "scripts", "lib", "cmux_payload.py"))
+    for path in candidates:
+        if not os.path.isfile(path):
+            continue
+        try:
+            mtime_ns = os.stat(path).st_mtime_ns
+            if _CMUX_PAYLOAD_CACHE and _CMUX_PAYLOAD_CACHE[0] == path and _CMUX_PAYLOAD_CACHE[1] == mtime_ns:
+                return _CMUX_PAYLOAD_CACHE[2]
+            spec = importlib.util.spec_from_file_location("_cmux_payload_lib", path)
+            if spec and spec.loader:
+                mod = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(mod)
+                if hasattr(mod, "deliver_verified"):
+                    _CMUX_PAYLOAD_CACHE = (path, mtime_ns, mod)
+                    return mod
+        except Exception:                                      # noqa: BLE001
+            continue
+    return None
+
+
+def _deliver_via_payload(ws: str, msg: str, session_file: str | None,
+                         pre: int | None) -> tuple[str, str, int]:
+    """Route nudge delivery through `cmux_payload.deliver_verified`, with raw `NO-USABLE-CHECKER` fallback."""
+    mod = _load_cmux_payload()
+    if mod is not None:
+        vtimeout = mod.resolve_verify_timeout(
+            "TURN_END_VERIFY_TIMEOUT", max(LAND_TIMEOUT_S, mod.DEFAULT_VERIFY_TIMEOUT_S), 180.0
+        )
+        verdict, diag = mod.deliver_verified(
+            ws, msg, timeout_s=vtimeout, session_file=session_file, session_base=pre
+        )
+        return (verdict or "NO-VERDICT"), diag, 0
+    flat = " ".join(msg.split())
+    rc2, out2 = sh(["cmux", "send", "--workspace", ws, flat + "\n"], timeout=45)
+    err = " ".join((out2 or "").split())[:140]
+    return "NO-USABLE-CHECKER", f" diag=[payload checker unavailable; cmux={err}] rc={rc2}", rc2
 
 
 def wait_for_landing(f: str, before_size: int | None) -> bool:
@@ -667,7 +722,7 @@ def main(argv: list[str]) -> int:
             m = read_marker(lane)
             if m.get("sid") == sid and m.get("size") == size:
                 continue                      # already spoken to this exact state
-            if now - (m.get("last") or 0) < MIN_GAP_S:
+            if now - max(m.get("last") or 0, m.get("last_attempt") or 0) < MIN_GAP_S:
                 continue                      # spoke recently; let it breathe
             if sent >= MAX_PER_TICK:
                 log(f"CAP reached at {MAX_PER_TICK}; {lane} deferred to next tick")
@@ -706,41 +761,27 @@ def main(argv: list[str]) -> int:
                 continue
 
             os.makedirs(STATE, exist_ok=True)
-            brief = f"/tmp/turn-end-{os.getpid()}.txt"
-            with open(brief, "w") as fh:
-                fh.write(msg)
             pre = None
             if f:
                 try:
                     pre = os.path.getsize(f)
                 except Exception:
                     pre = None
-            # ── DELIVERY MECHANISM ────────────────────────────────────────────
-            # QUEUEING send, NOT tools/cmux_dispatch.py. Third instance of the same
-            # defect (see turn-classify.py and ask-owner.py, both fixed 2026-09-27):
-            # the dispatcher requires the message to become the pane's latest
-            # SUBMITTED message, which needs a FREE COMPOSER, so on a lane that is
-            # mid-turn -- i.e. every lane that is actually working -- it waits out
-            # its 180s timeout and returns non-zero. A plain `cmux send` QUEUES and
-            # pi consumes it when the turn ends, which is what a nudge wants.
-            # MEASURED: after the turn-classify fix, the queueing send delivered to
-            # `1 Capture` (+27.8 KB, 0.0 min) and `8 Hosted` (+31.8 KB, 0.1 min)
-            # where the dispatcher had reported SENT-BUT-NOT-CONFIRMED and delivered
-            # nothing (46 min / 277 min unchanged).
-            # ⛔ ONE LINE ONLY: a newline in the payload IS Enter; a multi-line
-            # message would be submitted as several turns and arrive as fragments.
-            flat = " ".join(msg.split())
-            rc2, out2 = sh(["cmux", "send", "--workspace", r["ws"], flat + "\n"],
-                           timeout=45)
-            try:
-                os.unlink(brief)
-            except Exception:
-                pass
-            # The exit code is a HINT; the transcript is the verdict (see
-            # NUDGE_SENTINEL). A lane that did not really receive the brief must
-            # not be recorded as woken, or it is never spoken to again; a lane that
-            # did receive it must be, or it is spoken to twice.
-            ok = rc2 == 0 or (f is not None and wait_for_landing(f, pre))
+            # ── DELIVERY MECHANISM (#1187 / #4881) ───────────────────────────
+            # Route through scripts/lib/cmux_payload.py deliver_verified (not
+            # tools/cmux_dispatch.py's 180s free-composer gate), keeping the
+            # fail-closed VERIFIED-only delivery rule. If the checker is absent
+            # or unusable, fall back to raw queueing send + wait_for_landing.
+            verdict, diag, rc2 = _deliver_via_payload(r["ws"], msg, f, pre)
+            if verdict == "VERIFIED":
+                ok = True
+                note = f" verdict=VERIFIED{diag}"
+            elif verdict == "NO-USABLE-CHECKER":
+                ok = f is not None and wait_for_landing(f, pre)
+                note = f" verdict=NO-USABLE-CHECKER (transcript confirmed){diag}" if ok else ""
+            else:
+                ok = False
+                note = ""
             if ok:
                 landed_size = size
                 if f:
@@ -748,12 +789,18 @@ def main(argv: list[str]) -> int:
                         landed_size = os.path.getsize(f)
                     except Exception:
                         pass
-                write_marker(lane, sid=sid, size=landed_size, last=int(now))
-                note = "" if rc2 == 0 else " (dispatcher false-negative; transcript confirmed)"
+                write_marker(lane, sid=sid, size=landed_size, last=int(now),
+                             delivered=True, send_verdict=verdict)
                 log(f"NUDGE {lane} delivered (quiet {int(stale//60)}m){note}")
                 sent += 1
+            elif verdict in ("PANE_ONLY", "SUBMIT_FAILED"):
+                write_marker(lane, sid=sid, size=size, last=int(now),
+                             delivered=False, send_verdict=verdict)
+                log(f"ERR nudge {lane} verdict={verdict} rc={rc2}{diag}")
             else:
-                log(f"ERR nudge {lane} rc={rc2} :: {out2.strip()[:140]}")
+                write_marker(lane, last_attempt=int(now), delivered=False,
+                             send_verdict=verdict)
+                log(f"ERR nudge {lane} verdict={verdict} rc={rc2}{diag}")
         if asking_rows:
             _apply_question_routes(asking_rows)
         if sent == 0:

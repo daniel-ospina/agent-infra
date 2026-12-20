@@ -5451,6 +5451,119 @@ def test_one_block_one_trailer_keeps_its_exception_class(tmp_path):
     ), out
 
 
+# ── #9331 · timestamps, tracked-file counts and tree-shifted `path:line` cites ──
+#
+# Measured on tortoise #16985: three `test_10893_pre_handler_parts` rows embed
+# `server_code`'s payload, whose `process_started_at`/`baseline_at` timestamps and
+# `tracked` file count differ on every run; and `test_deploy_workflow`'s census
+# assertion prints `path.ext:LINE` for every site, so a PR that inserts N lines
+# above any listed file moves the numbers. Both are the substrate, not the
+# failure — without masking them, same id + same assertion + main 11/15 red
+# still BLOCKs as "a DIFFERENT failure".
+_PR_16985_SERVER_CODE_A = (
+    "AssertionError: {'body': {'jsonrpc': '2.0', 'id': 1, 'result': {'_meta': "
+    "{'fastmcp': {'wrap_result': True}, 'tortoise': {'server_code': {'stale': False, "
+    "'process_started_at': '2026-12-20T10:11:20Z', 'baseline_at': '2026-12-20T10:11:20Z', "
+    "'tracked': 186, ...}}}, 'content': [{'text': '[]', 'type': 'text'}], "
+    "'isError': False, 'structuredContent': {'result': []}}}}"
+)
+_PR_16985_SERVER_CODE_B = (
+    "AssertionError: {'body': {'jsonrpc': '2.0', 'id': 1, 'result': {'_meta': "
+    "{'fastmcp': {'wrap_result': True}, 'tortoise': {'server_code': {'stale': False, "
+    "'process_started_at': '2026-12-20T07:59:30Z', 'baseline_at': '2026-12-20T07:59:30Z', "
+    "'tracked': 220, ...}}}, 'content': [{'text': '[]', 'type': 'text'}], "
+    "'isError': False, 'structuredContent': {'result': []}}}}"
+)
+_PR_16985_CENSUS_A = (
+    "AssertionError: the census note's `app.current_org_id` count is not the 38 "
+    "this tree returns (tortoise/record_projection.py:11887, "
+    "tortoise/record_projection.py:12151, tools/record_tenant_count.py:12): "
+    "a count with no tree pin re-stales on the next main-side edit"
+)
+_PR_16985_CENSUS_B = (
+    "AssertionError: the census note's `app.current_org_id` count is not the 38 "
+    "this tree returns (tortoise/record_projection.py:11896, "
+    "tortoise/record_projection.py:12160, tools/record_tenant_count.py:21): "
+    "a count with no tree pin re-stales on the next main-side edit"
+)
+
+
+def test_9331_timestamps_and_tracked_count_in_server_code_are_one_signature():
+    """The `test_10893` payload pair must collapse to one signature AND exempt."""
+    a = ci_exemption.normalize_signature(_PR_16985_SERVER_CODE_A)
+    b = ci_exemption.normalize_signature(_PR_16985_SERVER_CODE_B)
+    assert "<TS>" in a and "2026-12-20" not in a, a
+    assert "'tracked': <N>" in a, a
+    assert a == b, f"the server_code substrate is still in the signature: {a!r} vs {b!r}"
+    # normalisation is idempotent (the writer and the row reader normalise the
+    # same text — a second pass must be a no-op)
+    assert ci_exemption.normalize_signature(a) == a
+
+    decision = decide(
+        {ID: _f(1, 1, b)},
+        {ID: Rate(11, 15)},
+        main_signatures={ID: frozenset({a})},
+        k_pr=1,
+    )
+    assert not decision.any_blocked, (
+        "same id + same server_code payload must EXEMPT; got "
+        f"{[v.reason for v in decision.blocked]}"
+    )
+    assert len(decision.exempt) == 1
+
+
+def test_9331_a_shifted_path_line_citation_is_one_signature():
+    """A PR's inserted lines must not turn main's census red into a new failure."""
+    a = ci_exemption.normalize_signature(_PR_16985_CENSUS_A)
+    b = ci_exemption.normalize_signature(_PR_16985_CENSUS_B)
+    assert "tortoise/record_projection.py:<LINE>" in a, a
+    assert "11887" not in a and "12151" not in a, a
+    assert a == b, f"the line numbers are still in the signature: {a!r} vs {b!r}"
+    assert ci_exemption.normalize_signature(a) == a
+
+    decision = decide(
+        {ID: _f(1, 1, b)},
+        {ID: Rate(13, 17)},
+        main_signatures={ID: frozenset({a})},
+        k_pr=1,
+    )
+    assert not decision.any_blocked, (
+        "a tree-shifted path:line citation must EXEMPT; got "
+        f"{[v.reason for v in decision.blocked]}"
+    )
+
+
+def test_9331_the_new_masks_stay_CONTEXT_GATED_and_keep_signal():
+    """Fail-open controls: only the measured volatiles are masked, never data."""
+    n = ci_exemption.normalize_signature
+    # a bare date or a bare clock is not a wall-clock reading of the substrate
+    for text in (
+        "AssertionError: deadline 2026-12-20 missed",
+        "AssertionError: expected 12:34:56, got 00:00:00",
+    ):
+        assert n(text) == text, text
+    # a `tracked` key OUTSIDE a server_code payload is data, not the freshness count
+    left = "AssertionError: {'tracked': 5} != {'tracked': 6}"
+    right = "AssertionError: {'tracked': 9} != {'tracked': 6}"
+    assert n(left) == left and n(left) != n(right), (
+        "a generic tracked count was masked — that is the fail-OPEN direction"
+    )
+    # the server_code `stale` flag is the failure's SUBJECT, not substrate
+    stale = _PR_16985_SERVER_CODE_A.replace("'stale': False", "'stale': True")
+    assert n(stale) != n(_PR_16985_SERVER_CODE_A), (
+        "the server_code freshness flag was masked into the same signature"
+    )
+    # a line number NOT attached to a recognised source path stays signal
+    for left, right in (
+        ("AssertionError: lines [39922, 39976]", "AssertionError: lines [39931, 39985]"),
+        ("AssertionError: at not-a-file:12", "AssertionError: at not-a-file:34"),
+        ("AssertionError: v1.2.3:45 differs", "AssertionError: v1.2.3:99 differs"),
+    ):
+        assert n(left) != n(right), (
+            f"line numbers outside a path:line citation collapsed: {left!r} vs {right!r}"
+        )
+
+
 def test_a_chained_exception_keeps_its_propagated_type(tmp_path):
     """GUARD ARM: the propagated exception type is part of the signature.
 

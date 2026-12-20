@@ -2720,6 +2720,26 @@ function noun() { return "(findings?|blockers?|issues?|defects?|bugs?|severity|p
 function numwords() { return "(one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|a|an|couple([[:space:]-]+of)?|half([[:space:]-]+a)?[[:space:]-]+dozen|dozen|single|sole|lone|several|multiple|many)" }
 function nittag(s) { return (s ~ /^[[:space:]]*[*_`]*(\()?\[(nit|note|optional|informational|suggestion)[)\]][[:space:]]*:/ || s ~ /^[[:space:]]*[*_`]*\((nit|note|optional|informational|suggestion)\)/) }
 function sepafter(s) { return (s ~ /^[[:space:]*_`]*[][):.,;—–-]/) }
+function _neg_pre(pre, post,   neg_lead, neg_mod, neg_mods, sep, post_tail, post_lc) {
+  neg_lead = "(no|not|none|nil|zero|without|0)"
+  if (pre ~ ("(^|[^[:alnum:]])" neg_lead "[[:space:]*_`]*$")) return 1
+  neg_mod = "(blocking|new|open|remaining|unresolved|unquoted|actionable|real|actual|additional|further|other|live|verified|confirmed)"
+  neg_mods = "([[:space:]*_`]+" neg_mod ")?([[:space:]*_`]+" neg_mod ")?"
+  sep = "(/|–|-|,([[:space:]]*(or|and|nor))?[[:space:]]*|[[:space:]]+(or|and|nor)[[:space:]]+)"
+  post_tail = "([[:space:]*_`]*" sep "[[:space:]*_`]*p[0-2])*"
+  post_lc = tolower(post)
+  if (pre ~ ("(^|[^[:alnum:]])" neg_lead neg_mods "[[:space:]*_`]*[([]" "[[:space:]*_`]*(p[0-2][[:space:]*_`]*" sep "[[:space:]*_`]*)*$")) {
+    if (post_lc ~ ("^" post_tail "[[:space:]*_`]*[])]([[:space:]]|$|[.,;]|—|–|-)") && post_lc !~ ("^" post_tail "[[:space:]*_`]*[])][[:space:]]*:")) return 1
+  }
+  if (pre ~ ("(^|[^[:alnum:]])" neg_lead neg_mods "[[:space:]*_`]+(p[0-2][[:space:]*_`]*" sep "[[:space:]*_`]*)*$")) {
+    if (post_lc !~ ("^" post_tail "[[:space:]*_`]*(:|—|–)")) {
+      # ASCII `-`: a terminator only when it is prose — `-P2` is a severity RANGE (P0-P2), not a slot
+      if (post_lc !~ ("^" post_tail "[[:space:]*_`]*-")) return 1
+      if (post_lc ~ ("^" post_tail "[[:space:]*_`]*-[[:space:]*_`]*p[0-2]")) return 1
+    }
+  }
+  return 0
+}
 function label(s,   a, b, pre, post, sl, rs, deco, negpre, is_upper, end_b) {
   LS = 0; LE = 0; DEC = 0; NOUN_CUE = 0
   # (a) DECORATED shapes — bracketed, parenthesised, bolded/italicised
@@ -2820,7 +2840,7 @@ function label(s,   a, b, pre, post, sl, rs, deco, negpre, is_upper, end_b) {
       # guard means the `0` in `10`, `20` or `P10` is preceded by an alphanumeric and never
       # matches, and only the IMMEDIATELY preceding token is consulted, so `0 P1, 1 P2` still
       # blocks on the P2.
-      negpre = (pre ~ /(^|[^[:alnum:]])(no|not|none|nil|zero|without|0)[[:space:]*_`]*$/)
+      negpre = _neg_pre(pre, post)
       # #4791: lowercase bare `p0`–`p2` require strong context (leading-pipe `_pN_`, standalone table
       # cell, first pipe-less cell before `|`, em/en-dash separator, `pN: path:line`, or count + finding
       # noun) so code identifiers (`RUNNING(pid p1,p2)`, `p1 -> p2`, `def f(p1: int)`) stay CLEAN.
@@ -3103,6 +3123,7 @@ END {
   # reader uses it: `-v` applies its own escape processing to the value). Absent or malformed means
   # `0`, which makes the exemption unreachable — the fail-closed default.
   ms_start = ENVIRON["MS_START"] + 0; ms_end = ENVIRON["MS_END"] + 0
+  fenced_scan = ENVIRON["FENCED_SCAN"] + 0
   # ⛔ A FENCED BLOCK IS QUOTATION, NOT A FINDING (P2, sixth fresh review): a genuinely clean review
   # that quotes this tool own output contract (`  [P0|P1|P2] <file>:<line> — …`) or reproduces a
   # fixture inside a ``` fence was read as a blocking finding, so its CLEAN contradicted it and the
@@ -3124,8 +3145,9 @@ END {
     if (raw ~ /^[[:space:]]*```/) {
       seen++
       if (seen <= matched) { fence = !fence; continue }
+      if (fenced_scan) continue
       # an unmatched (trailing) marker: no skip opens or closes here, so fall through and scan it
-    } else if (fence) continue
+    } else if (fenced_scan ? !fence : fence) continue
     _raw_tbl = raw
     _in_mut = (gsub(/\|/, "|", _raw_tbl) >= 2 && ms_start > 0 && i >= ms_start && i <= ms_end)
     scan_raw = prep_sev_line(raw, _in_mut)
@@ -3192,7 +3214,7 @@ END {
     # ⚠️ STATED RESIDUAL (over-block direction, a paid re-run, never a record over a blocker): a
     # reference spelling outside the bounded forms below — e.g. `the P1/mutant pair` — is not stripped,
     # so the row blocks. That is the direction this file always chooses when shape and meaning disagree.
-    if (_in_mut && !_row_states_finding(scan_raw)) continue
+    if (!fenced_scan && _in_mut && !_row_states_finding(scan_raw)) continue
     # ⛔ A TABLE SCAFFOLD IS NOT A FINDING (P3, fresh review of #2288 — over-block: a paid review
     # discarded). A clean report that closes with `| P0 | P1 | P2 |` / `|---|---|---|` /
     # `| 0 | 0 | 0 |` was refused: the HEADER row leads with a severity token and sits in a table,
@@ -3272,7 +3294,6 @@ FINDINGS="$(grep -aiE "$SEV_RE" "$LOG" 2>/dev/null | grep -avE "$SUMMARY_ROW_RE"
 # blocking findings" — a `clean` record over a transcript nothing actually read. This is the same
 # class the file already refuses elsewhere ("A FAILED READ IS NOT AN EMPTY VALUE"): the scanner's
 # own exit status is checked, and a non-zero one REFUSES (exit 10, no record) instead of certifying.
-BLOCK_SCAN_FILE="$RUN_DIR/blocking-findings.raw"
 # ⛔ THE REVIEWER'S OWN MUTATION-ATTRIBUTION RANGE, SO ITS ROWS ARE NOT READ AS FINDINGS (issue #4233,
 # the third shape — MEASURED on PR #4261's preserved transcript: a CLEAN review over a mutation table
 # naming `MUTATION (P1)` / `that P1 row` / `use the P2 mutant` was refused as a `self-contradicting
@@ -3312,51 +3333,78 @@ case "${MS_END:-}" in ''|*[!0-9]*) MS_END=0 ;; esac
 MUT_ROWS_FILE="$RUN_DIR/mutation-rows.txt"
 : > "$MUT_ROWS_FILE"
 if [ "$MS_START" -gt 0 ]; then sed -n "${MS_START},${MS_END}p" "$LOG" >> "$MUT_ROWS_FILE" 2>/dev/null || true; fi
+# ── SHARED 4-STAGE FAIL-CLOSED BLOCK_SPAN_AWK RUNNER (#2469) ───────────────────────────────────
+# Runs BLOCK_SPAN_AWK once with the caller's MS_START/MS_END/FENCED_SCAN, applies SUMMARY_ROW_RE
+# filtering and LC_ALL=C sort -u, and verifies the resulting list is readable — exiting E_SCAN on
+# any failure so a failed scan is never treated as empty output.
+run_block_span_scan() {
+  local _ms_start="$1" _ms_end="$2" _fenced="$3" _stem="$4" _tag="$5" _noun="$6"
+  local _raw="$RUN_DIR/${_stem}.raw" _pre="$RUN_DIR/${_stem}.pre" _txt="$RUN_DIR/${_stem}.txt"
+  local _err="$RUN_DIR/${_stem}.err" _ferr="$RUN_DIR/${_stem}-filter.err"
+  local _rc=0 _frc=0 _src=0
+  MS_START="$_ms_start" MS_END="$_ms_end" FENCED_SCAN="$_fenced" \
+    awk "$BLOCK_SPAN_AWK" "$LOG" > "$_raw" 2>"$_err"
+  _rc=$?
+  if [ "$_rc" -ne 0 ]; then
+    err "$PROG: the ${_tag} SCANNER failed (awk rc=$_rc) — the reviewer's transcript could not be read for ${_noun} findings, so a clean verdict cannot be certified."
+    err "  This is a tool failure, NOT a clean review: no comment was posted and NO record was written."
+    err "  Scanner stderr: $(head -3 "$_err" 2>/dev/null | tr '\n' ' ')"
+    die "$E_SCAN" "the ${_noun} scan did not run — re-run where awk works (transcript: $TRANSCRIPT)"
+  fi
+  # ⛔ AND THE SAME INVARIANT ONE STAGE LATER (P1, seventh fresh review): the post-filter pipeline ended
+  # in `|| true`, so a failing `grep` or `sort` produced an EMPTY list that the contradiction check
+  # reads as "no blocking findings" — the only chokepoint between a reported blocker and a `clean`
+  # record, failing open. Both stages are now measured: `grep` exit 1 is "no line matched", which is a
+  # legitimate empty result and is NOT a failure.
+  grep -avE "$SUMMARY_ROW_RE" "$_raw" > "$_pre" 2>"$_ferr"
+  _frc=$?
+  if [ "$_frc" -gt 1 ]; then
+    err "$PROG: the ${_tag} FILTER failed (grep rc=$_frc) — the scanner's output could not be read, so a clean verdict cannot be certified."
+    err "  This is a tool failure, NOT a clean review: no comment was posted and NO record was written."
+    die "$E_SCAN" "the ${_noun} filter did not run (transcript: $TRANSCRIPT)"
+  fi
+  LC_ALL=C sort -u "$_pre" > "$_txt" 2>>"$_ferr"
+  _src=$?
+  if [ "$_src" -ne 0 ]; then
+    err "$PROG: the ${_tag} SORT failed (sort rc=$_src) — the findings could not be counted, so a clean verdict cannot be certified."
+    err "  This is a tool failure, NOT a clean review: no comment was posted and NO record was written."
+    die "$E_SCAN" "the ${_noun} sort did not run (transcript: $TRANSCRIPT)"
+  fi
+  # ⛔ THE READ OF THE FINDINGS LIST IS MEASURED LIKE THE THREE STAGES THAT BUILT IT (P2, fresh
+  # review of #2288). Every awk/grep/sort stage above refuses on a non-zero rc — "a failed scan is
+  # not an empty one" — but this FINAL read was unchecked, and the script does not run under `set
+  # -e`: a run directory that vanished or became unreadable between `sort` and here (the mid-run
+  # directory loss this file already MEASURED, defended at the recorder redirect but not here, or
+  # any TMPDIR cleaner) yielded "" and the contradiction gate read that as "no blocking findings".
+  # A clean artifact and a signed record over a transcript that carried `[P1]` is the whole fail-open
+  # class this section exists to prevent, so the invariant is applied one stage further.
+  if [ ! -r "$_txt" ]; then
+    err "$PROG: the ${_tag}s list could not be READ ($_txt) — the findings are unknown, so a clean verdict cannot be certified."
+    err "  This is a tool failure, NOT a clean review: no comment was posted and NO record was written."
+    die "$E_SCAN" "the findings list was unreadable (transcript: $TRANSCRIPT)"
+  fi
+}
 # ⛔ CAPTURE THE STATUS BEFORE NEGATING IT (P3, fifth fresh review): inside `if ! cmd; then`, `$?`
 # is the NEGATED status — 0 — so the one message whose job is to name a tool failure reported
 # "awk rc=0". Measure first, then test.
-MS_START="$MS_START" MS_END="$MS_END" \
-  awk "$BLOCK_SPAN_AWK" "$LOG" > "$BLOCK_SCAN_FILE" 2>"$RUN_DIR/blocking-findings.err"
-BLOCK_SCAN_RC=$?
-if [ "$BLOCK_SCAN_RC" -ne 0 ]; then
-  err "$PROG: the blocking-finding SCANNER failed (awk rc=$BLOCK_SCAN_RC) — the reviewer's transcript could not be read for P0/P1/P2 findings, so a clean verdict cannot be certified."
-  err "  This is a tool failure, NOT a clean review: no comment was posted and NO record was written."
-  err "  Scanner stderr: $(head -3 "$RUN_DIR/blocking-findings.err" 2>/dev/null | tr '\n' ' ')"
-  die "$E_SCAN" "the P0/P1/P2 scan did not run — re-run where awk works (transcript: $TRANSCRIPT)"
-fi
-# ⛔ AND THE SAME INVARIANT ONE STAGE LATER (P1, seventh fresh review): the post-filter pipeline ended
-# in `|| true`, so a failing `grep` or `sort` produced an EMPTY list that the contradiction check
-# reads as "no blocking findings" — the only chokepoint between a reported blocker and a `clean`
-# record, failing open. Both stages are now measured: `grep` exit 1 is "no line matched", which is a
-# legitimate empty result and is NOT a failure.
-grep -avE "$SUMMARY_ROW_RE" "$BLOCK_SCAN_FILE" > "$RUN_DIR/blocking-findings.pre" 2>"$RUN_DIR/blocking-filter.err"
-BLOCK_FILTER_RC=$?
-if [ "$BLOCK_FILTER_RC" -gt 1 ]; then
-  err "$PROG: the blocking-finding FILTER failed (grep rc=$BLOCK_FILTER_RC) — the scanner's output could not be read, so a clean verdict cannot be certified."
-  err "  This is a tool failure, NOT a clean review: no comment was posted and NO record was written."
-  die "$E_SCAN" "the P0/P1/P2 filter did not run (transcript: $TRANSCRIPT)"
-fi
-LC_ALL=C sort -u "$RUN_DIR/blocking-findings.pre" > "$RUN_DIR/blocking-findings.txt" 2>>"$RUN_DIR/blocking-filter.err"
-BLOCK_SORT_RC=$?
-if [ "$BLOCK_SORT_RC" -ne 0 ]; then
-  err "$PROG: the blocking-finding SORT failed (sort rc=$BLOCK_SORT_RC) — the findings could not be counted, so a clean verdict cannot be certified."
-  err "  This is a tool failure, NOT a clean review: no comment was posted and NO record was written."
-  die "$E_SCAN" "the P0/P1/P2 sort did not run (transcript: $TRANSCRIPT)"
-fi
-# ⛔ THE READ OF THE FINDINGS LIST IS MEASURED LIKE THE THREE STAGES THAT BUILT IT (P2, fresh
-# review of #2288). Every awk/grep/sort stage above refuses on a non-zero rc — "a failed scan is
-# not an empty one" — but this FINAL read was unchecked, and the script does not run under `set
-# -e`: a run directory that vanished or became unreadable between `sort` and here (the mid-run
-# directory loss this file already MEASURED, defended at the recorder redirect but not here, or
-# any TMPDIR cleaner) yielded "" and the contradiction gate read that as "no blocking findings".
-# A clean artifact and a signed record over a transcript that carried `[P1]` is the whole fail-open
-# class this section exists to prevent, so the invariant is applied one stage further.
-if [ ! -r "$RUN_DIR/blocking-findings.txt" ]; then
-  err "$PROG: the blocking-findings list could not be READ ($RUN_DIR/blocking-findings.txt) — the findings are unknown, so a clean verdict cannot be certified."
-  err "  This is a tool failure, NOT a clean review: no comment was posted and NO record was written."
-  die "$E_SCAN" "the findings list was unreadable (transcript: $TRANSCRIPT)"
-fi
+run_block_span_scan "$MS_START" "$MS_END" 0 "blocking-findings" "blocking-finding" "P0/P1/P2"
 BLOCKING_FINDINGS="$(cat "$RUN_DIR/blocking-findings.txt")"
+# Same BLOCK_SPAN_AWK grammar inverted (`FENCED_SCAN=1`) to count exempted fenced severity-tagged
+# lines for honest producer-side disclosure in clean evidence comments (#2469, preserving #4807).
+run_block_span_scan 0 0 1 "fenced-findings" "fenced-finding" "fenced severity"
+FENCED_FINDINGS="$(cat "$RUN_DIR/fenced-findings.txt" 2>/dev/null)" || {
+  err "$PROG: the fenced-findings list could not be READ ($RUN_DIR/fenced-findings.txt) — refusing to silently omit disclosure."
+  die "$E_SCAN" "the fenced-findings list was unreadable (transcript: $TRANSCRIPT)"
+}
+FENCED_FINDING_N=0
+if has_nonspace "$FENCED_FINDINGS"; then
+  FENCED_FINDING_N="$(wc -l < "$RUN_DIR/fenced-findings.pre" 2>/dev/null | tr -d ' ')" || FENCED_FINDING_N=""
+  case "$FENCED_FINDING_N" in
+    ''|0|*[!0-9]*)
+      err "$PROG: the fenced-findings count could not be MEASURED ($RUN_DIR/fenced-findings.pre -> '${FENCED_FINDING_N:-<empty>}') — refusing to silently omit disclosure."
+      die "$E_SCAN" "the fenced-findings count was unreadable (transcript: $TRANSCRIPT)" ;;
+  esac
+fi
 # ⛔ THE COUNT IS THE NUMBER AFTER `ISSUES` (P3, tenth fresh review): scraping every digit
 # turned `ISSUES — 1 × P1, 2 × P3` into 1123 and told the operator "found 1123 blocking
 # issue(s)" in a public comment.
@@ -4771,7 +4819,11 @@ if [ "$VERDICT" = clean ]; then
   # only fires when no `Outcome:` field is present) never sees this as ambiguous.
   {
     printf '## Code review — %s#%s @ `%s`\n\n' "$REPO" "$PR" "${HEAD:0:12}"
-    printf '**Verdict:** CLEAN — no blocking findings.\n\n'
+    if [ "${FENCED_FINDING_N:-0}" -gt 0 ]; then
+      printf '**Verdict:** CLEAN — no unquoted blocking findings (%s fenced severity-tagged line(s) exempted).\n\n' "$FENCED_FINDING_N"
+    else
+      printf '**Verdict:** CLEAN — no blocking findings.\n\n'
+    fi
     printf '| | |\n|---|---|\n'
     printf '| Repo | `%s` |\n| Head | `%s` |\n| Reviewer | fresh-context `pi -p` (%s/%s, `--no-session`) — no shared context with the author |\n| Produced by | `scripts/review-pr.sh %s` |\n\n' "$REPO" "$HEAD" "$LANE_PROVIDER" "$LANE_MODEL" "$PR"
     # `**Outcome: clean**`: record-review.sh's explicit-outcome anchor is
@@ -4808,7 +4860,12 @@ if [ "$VERDICT" = clean ]; then
         printf '⚠️ **Scope of this review:** the diff exceeded the single-argument prompt budget and was TRUNCATED to its first %s characters in the reviewer prompt; the reviewer was told to fetch the remainder itself and the `diff-tail:` digest was verified against this diff before this comment existed — it is the SHA-256 of this run’s random nonce followed by the full diff’s final line, so it cannot be precomputed from the prompt or from any text the PR supplies, which establishes that the reviewer held the fetched tail line. It cannot establish that the remainder was READ (the producer it names prints 64 hex, not the diff), so treat the verdict as covering the diff the reviewer reports against, while the RECORD binds the full diff hash.\n\n' "$DIFF_CAP"
       fi
     fi
-    printf 'The reviewer reported no HIGH-confidence blocking findings at this revision. '
+    if [ "${FENCED_FINDING_N:-0}" -gt 0 ]; then
+      printf '⚠️ **Quoted severity lines exempted:** the reviewer transcript contained %s severity-tagged line(s) inside closed Markdown code fences that would have contradicted a clean verdict if unquoted. By the fenced-quote exemption (#2670/#4807), fenced blocks are treated as quotations rather than findings and were excluded from the contradiction scan; the raw fenced lines are not reproduced in this verdict comment — any the reviewer also emitted as notes may appear verbatim in the non-blocking notes comment, and nothing else retains them once this run’s scratch transcript is removed on a clean exit.\n\n' "$FENCED_FINDING_N"
+      printf 'The reviewer reported no unquoted HIGH-confidence blocking findings at this revision. '
+    else
+      printf 'The reviewer reported no HIGH-confidence blocking findings at this revision. '
+    fi
     printf 'Its findings are its own output, posted verbatim (in this comment, or in the non-blocking notes comment named below).\n'
     # ⛔ THE NOTES ARE QUOTED BY REFERENCE, NOT BY CONTENT (P3, fresh review of PR #2288).
     # The evidence body is what record-review.sh's veto scans, and its arm-(1) markers
@@ -4817,8 +4874,13 @@ if [ "$VERDICT" = clean ]; then
     # refuse a genuinely clean verdict (exit 9, after the review was paid for). The notes
     # are posted as their own comment instead; the artifact names that comment.
     if [ -n "$NOTES_CID" ]; then
-      printf 'The reviewer also left %s non-blocking note(s), quoted verbatim in comment %s on this PR — the `follow_up` disposition, not a verdict input (a note may repeat a severity label the reviewer quoted; it never blocks).\n' \
-        "$(printf '%s\n' "$FINDINGS" | grep -c . )" "$NOTES_CID"
+      if [ "${FENCED_FINDING_N:-0}" -gt 0 ]; then
+        printf 'The reviewer also left %s line(s) matching severity-label prefixes, quoted verbatim in comment %s on this PR (non-blocking notes and/or fenced quotations — not a verdict input; it never blocks).\n' \
+          "$(printf '%s\n' "$FINDINGS" | grep -c . )" "$NOTES_CID"
+      else
+        printf 'The reviewer also left %s non-blocking note(s), quoted verbatim in comment %s on this PR — the `follow_up` disposition, not a verdict input (a note may repeat a severity label the reviewer quoted; it never blocks).\n' \
+          "$(printf '%s\n' "$FINDINGS" | grep -c . )" "$NOTES_CID"
+      fi
     fi
     # ── THE NON-VACUITY BLOCK, IN THE ARTIFACT (agent-infra#3987) ───────────────────────────
     # `record-review.sh` will not mint a clean record over an artifact without it (#3442), and this

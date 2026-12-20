@@ -37,8 +37,8 @@ lane could not tell "still running" from "refused" from "killed".
 ## Use
 
 ```bash
-bash scripts/rail-run.sh start  <PR> ARGS...                              # returns at once
-bash scripts/rail-run.sh status <PR> (--repo owner/repo) (--run <run-id>)        # poll
+bash ~/.pi/agent/scripts/rail-run.sh start  <PR> ARGS...                              # returns at once
+bash ~/.pi/agent/scripts/rail-run.sh status <PR> (--repo owner/repo) (--run <run-id>)        # poll
 ```
 
 `start` launches the rail in its own session with its own log and its own recorded exit status,
@@ -141,7 +141,7 @@ IS the remedy. The causes are deliberately not listed here: `rail-run.sh` gains 
 review finds a real one (its earlier list in this very sentence was accurate until review round 3 added
 two), so a list in documentation goes stale while the tool's own line cannot. `5` the launch did not start — rail-run's line names the step
 (no pid recorded, or `latest` could not be published), and when it leaves state behind it names the
-exact removal to perform. `78` the identity library is missing.
+exact removal to perform. `78` the identity library (`pid-identity.sh`) or worktree-trust library (`worktree-trust.sh`) is missing.
 
 Every poll prints its evidence on one line — `pid`, `rail_pid`, `rc`, `pr_state`, `merged`,
 `started`, `log_bytes`, `log_age_s`, `verdict` — followed by reason lines.
@@ -266,8 +266,8 @@ bash scripts/rail-run.test.sh      # no network, no real gh, no real rail
 bash scripts/landing/rail-bg.test.sh   # the CLI over it: delegation + no second verdict rule (#2905)
 ```
 
-**307 passed, 0 failed** on bash **4.2+** (`bash scripts/rail-run.test.sh`, no network; the only
-number asserted anywhere is the pass/fail line). On bash 3.2 (macOS) the suite reports 301, because the
+**333 passed, 0 failed** on bash **4.2+** (`bash scripts/rail-run.test.sh`, no network; the only
+number asserted anywhere is the pass/fail line). On bash 3.2 (macOS) the suite reports 327, because the
 `CONCURRENT/STARVED` and `CLOCK` arms **skip themselves** there — the fork-free clock they grade
 (`printf '%(…)T`) does not exist in that shell (the fallback there *is* `date`, so the defect `CLOCK`
 grades is not one a bash-3.2 run can reproduce) — and a skip records neither a pass nor a failure. Note

@@ -3663,7 +3663,9 @@ else
   # script itself. Neutralise capacity/preflight confounders so this arm tests the wall-clock bound.
   cat > "$TMP/ra.sh" <<SH
 mkdir -p "$TMP/ra-bin" "$TMP/ra-o/state" "$TMP/ra-repo"
+git init -q --bare -b main "$TMP/ra-origin.git"
 git init -q "$TMP/ra-repo" && git -C "$TMP/ra-repo" remote add origin https://github.com/owner/repo.git
+git -C "$TMP/ra-repo" config url."$TMP/ra-origin.git".insteadOf https://github.com/owner/repo.git
 printf '#!/bin/sh\nsleep 60\n' > "$TMP/ra-bin/pi"; chmod +x "$TMP/ra-bin/pi"
 printf '#!/bin/sh\ncase "\$*" in *state=open*) echo 0 ;; *state=closed*) : ;; *) exit 1 ;; esac\n' > "$TMP/ra-bin/gh"; chmod +x "$TMP/ra-bin/gh"
 export PATH="$TMP/ra-bin:\$PATH" O="$TMP/ra-o" KIND=reviewer LANE_PREFLIGHT=0 LANE_REGISTRY=0

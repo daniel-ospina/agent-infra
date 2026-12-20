@@ -240,7 +240,7 @@ fi
 RUNNER_ROOT=${RUNNER_ROOT:-$ROOT_CALLER}
 RUNNER_ROOT=${RUNNER_ROOT%/}; [ -n "$RUNNER_ROOT" ] || RUNNER_ROOT=/
 # EXPORTED: ci_runner_pool.sh is a CHILD and reads RUNNER_ROOT from its env — unexported, it falls
-# back to its own `/tmp/actions-runner` default and installs somewhere this file never looks.
+# back to its own durable default (`$CELL_HOME`/`$HOME`/passwd `actions-runner`, #1698; legacy `/tmp/actions-runner`) and installs somewhere this file never looks.
 export RUNNER_ROOT
 
 # ── the base and the slot NAME: `_next_free_slot`'s numbering, not ours (contract facts 2 and 3) ──

@@ -198,30 +198,33 @@
 #   DISK_REAPER_RUNNER_GLOBS   space-separated globs naming the CI runners' `_work` roots, handed to
 #                              the runner-work owner (default: /opt/gh-runner*/_work,
 #                              $HOME/actions-runner*/_work, $HOME/actions-runner/*/_work,
+#                              /home/*/actions-runner*/_work, /home/*/actions-runner/*/_work,
 #                              /tmp/actions-runner*/_work, /tmp/actions-runner/*/_work). ⛔ BOTH
 #                              DEPTHS ARE SHIPPED and the nested pair is not optional: `ci_runner_pool.sh`
-#                              defaults `RUNNER_ROOT=/tmp/actions-runner` and copies the template into
-#                              `$RUNNER_ROOT/<name>`, so the pooled layout puts `_work` ONE LEVEL DEEPER
-#                              (`/tmp/actions-runner/<name>/_work`) than the flat `/opt/gh-runner*/_work`
-#                              installs — a flat-only default missed every pooled instance, published
-#                              `roots=0 census=ok`, and left the class INERT ON A CELL WHILE READING
-#                              HEALTHY (#3057 review, measured). A SET-but-EMPTY value is a REFUSAL at
-#                              startup, never "scan nothing": an emptied seam would otherwise report a
-#                              measured zero for a sink nothing looked at
+#                              resolves `RUNNER_ROOT` to a durable home default (#1698; legacy `/tmp/actions-runner`)
+#                              and copies the template into `$RUNNER_ROOT/<name>`, so the pooled layout
+#                              puts `_work` ONE LEVEL DEEPER (`$RUNNER_ROOT/<name>/_work`) than the flat
+#                              `/opt/gh-runner*/_work` installs — a flat-only default missed every pooled
+#                              instance, published `roots=0 census=ok`, and left the class INERT ON A CELL
+#                              WHILE READING HEALTHY (#3057 review, measured). A SET-but-EMPTY value is a
+#                              REFUSAL at startup, never "scan nothing": an emptied seam would otherwise
+#                              report a measured zero for a sink nothing looked at
 #   DISK_REAPER_RUNNER_MIN_AGE the runner-work mtime floor in seconds (default 7200 — the only
 #                              empirically validated floor, see the class note below): a `_work` entry
 #                              whose NEWEST content is older than this is reapable
 #   DISK_REAPER_RUNNER_CACHE_GLOBS            space-separated globs naming the runner INSTALL dirs
 #                              whose `.cache` this class owns (default: /opt/gh-runner*,
-#                              $HOME/actions-runner*, $HOME/actions-runner/*, /tmp/actions-runner*,
+#                              $HOME/actions-runner*, $HOME/actions-runner/*, /home/*/actions-runner*,
+#                              /home/*/actions-runner/*, /tmp/actions-runner*,
 #                              /tmp/actions-runner/*). An entry is an INSTALL only when it carries
 #                              `bin/Runner.Listener`, so a wide list costs a stat and no delete surface.
 #                              A SET-BUT-EMPTY value is a REFUSAL at startup, never "scan nothing"
 #                              (same rule as DISK_REAPER_RUNNER_GLOBS)
 #   DISK_REAPER_RUNNER_CACHE_SHARED_GLOBS     space-separated globs naming the ONE per-box cache root
 #                              that pool-started runners get as `XDG_CACHE_HOME` (default:
-#                              /tmp/actions-runner/_cache, $HOME/actions-runner/_cache, and
-#                              ${RUNNER_ROOT:-/tmp/actions-runner}/_cache — the third is DERIVED from
+#                              /tmp/actions-runner/_cache, $HOME/actions-runner/_cache,
+#                              /home/*/actions-runner/_cache, and
+#                              ${RUNNER_ROOT:+$RUNNER_ROOT/_cache} — the fourth is DERIVED from
 #                              the same variable `ci_runner_pool.sh` derives its root from, so the two
 #                              tools cannot disagree on a `RUNNER_ROOT=/opt` box, the layout this repo
 #                              documents as live). A SET-BUT-EMPTY
@@ -339,12 +342,12 @@ VENV_MIN_AGE="${DISK_REAPER_VENV_MIN_AGE:-1800}"
 # glob list to "turn the class off" would instead get the WIDEST possible sweep — the delete direction.
 # This is the same rule BOUNDED_LIB gets: a set value is authoritative, and a wrong one is loud.
 # ⛔ BOTH DEPTHS: a flat install (`/opt/gh-runner-x64/_work`, cell c1) and the POOLED layout
-# `ci_runner_pool.sh` creates (`$RUNNER_ROOT/<name>/_work`, RUNNER_ROOT defaulting to
+# `ci_runner_pool.sh` creates (`$RUNNER_ROOT/<name>/_work`, durable home default per #1698, legacy
 # `/tmp/actions-runner`). Only the flat form shipped first, and on a pooled cell it matched nothing —
 # which the class is designed to read as a MEASURED EMPTY POPULATION (`census=ok`), so the sink filled
 # while the hourly pass read healthy. The owner's basename-is-`_work` gate makes the wider patterns safe
 # and `SEEN_ROOTS` dedupes the overlap, so widening costs one comparison and no deletion surface.
-RUNNER_GLOBS="${DISK_REAPER_RUNNER_GLOBS-/opt/gh-runner*/_work $HOME/actions-runner*/_work $HOME/actions-runner/*/_work /tmp/actions-runner*/_work /tmp/actions-runner/*/_work}"
+RUNNER_GLOBS="${DISK_REAPER_RUNNER_GLOBS-/opt/gh-runner*/_work $HOME/actions-runner*/_work $HOME/actions-runner/*/_work /home/*/actions-runner*/_work /home/*/actions-runner/*/_work /tmp/actions-runner*/_work /tmp/actions-runner/*/_work}"
 RUNNER_GLOBS_EXPLICIT=0
 if [ -n "${DISK_REAPER_RUNNER_GLOBS+set}" ]; then RUNNER_GLOBS_EXPLICIT=1; fi
 # The floor: a `_work` entry whose NEWEST CONTENT is older than this is reapable. ⛔ THE SHIPPED VALUE IS
@@ -363,10 +366,10 @@ RUNNER_MIN_AGE="${DISK_REAPER_RUNNER_MIN_AGE:-7200}"
 # what an install is by its `bin/Runner.Listener` marker — never by what the glob matched. A seam ONE
 # COMPONENT SHORT has already swept a runner install tree in this family (`REAPED …/gh-runner-x//bin`,
 # recorded in docs/ops/disk-reaper.md), so the marker is the gate and the glob is only a search.
-RUNNER_CACHE_GLOBS="${DISK_REAPER_RUNNER_CACHE_GLOBS-/opt/gh-runner* $HOME/actions-runner* $HOME/actions-runner/* /tmp/actions-runner* /tmp/actions-runner/*}"
+RUNNER_CACHE_GLOBS="${DISK_REAPER_RUNNER_CACHE_GLOBS-/opt/gh-runner* $HOME/actions-runner* $HOME/actions-runner/* /home/*/actions-runner* /home/*/actions-runner/* /tmp/actions-runner* /tmp/actions-runner/*}"
 RUNNER_CACHE_GLOBS_EXPLICIT=0
 if [ -n "${DISK_REAPER_RUNNER_CACHE_GLOBS+set}" ]; then RUNNER_CACHE_GLOBS_EXPLICIT=1; fi
-RUNNER_CACHE_SHARED_GLOBS="${DISK_REAPER_RUNNER_CACHE_SHARED_GLOBS-/tmp/actions-runner/_cache $HOME/actions-runner/_cache ${RUNNER_ROOT:-/tmp/actions-runner}/_cache}"
+RUNNER_CACHE_SHARED_GLOBS="${DISK_REAPER_RUNNER_CACHE_SHARED_GLOBS-/tmp/actions-runner/_cache $HOME/actions-runner/_cache /home/*/actions-runner/_cache ${RUNNER_ROOT:+$RUNNER_ROOT/_cache}}"
 # ⛔ THE GLOBS ABOVE ARE NOT THE ONLY SOURCE OF THE SHARED ROOT (#4169 review, BLOCKING). The owner also
 # asks every DISCOVERED install's parent for `_cache`, because that is the pool's own default
 # (`ci_runner_pool.sh`: `CACHE_ROOT=${RUNNER_CACHE_ROOT-$RUNNER_ROOT/_cache}`, installs at

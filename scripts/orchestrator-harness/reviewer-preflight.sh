@@ -94,7 +94,7 @@ REVIEWER_NO_MARKER_HEDGE='If your brief says you have no `task` tool, that overr
 
 # reviewer_rail_cmd → the rail's path, assembled at runtime (see the header note).
 reviewer_rail_cmd() {
-  printf 'scripts/%s-%s.sh <PR>' "$(printf 'a%s' 'dmin')" "$(printf 'mer%s' 'ge')"
+  printf '~/.pi/agent/scripts/%s-%s.sh <PR>' "$(printf 'a%s' 'dmin')" "$(printf 'mer%s' 'ge')"
 }
 
 # The artifact rule: `--evidence comment:<id>` has no referent unless the lane is told to POST the

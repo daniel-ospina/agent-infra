@@ -242,8 +242,24 @@ fi
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 CFS="$ROOT/scripts/ci-failure-set.sh"
 ADM="${ADMIN_MERGE_SUITE_ADM:-$ROOT/scripts/admin-merge.sh}"
+ORIG_ADM="$ADM"
 DETECTOR="$ROOT/.github/workflows/admin-merge-detector.yml"
 TMP="$(mktemp -d "${TMPDIR:-/tmp}/admin-merge-suite.XXXXXX")"
+# Stage a flat SUT copy from $ROOT/scripts (preserving subdirs, never symlinks) when $ORIG_ADM lives in a linked worktree
+# so behavioral tests exercise this branch's bytes while direct refusal tests hit $ORIG_ADM (#3567).
+if [ -z "${ADMIN_MERGE_SUITE_ADM:-}" ] && [ -f "$ROOT/scripts/lib/worktree-trust.sh" ]; then
+  . "$ROOT/scripts/lib/worktree-trust.sh"
+  if [ "$(wt_tree_kind "$(dirname -- "$ORIG_ADM")")" = "linked" ]; then
+    SUT_SCRIPTS="$TMP/sut/scripts"
+    mkdir -p "$SUT_SCRIPTS/lib" "$SUT_SCRIPTS/orchestrator-harness"
+    for _sut_f in admin-merge.sh ci-failure-set.sh ci_exemption.py ci-workflow-pr-evaluable.sh lib/worktree-trust.sh orchestrator-harness/surface_policy.py; do
+      cp "$ROOT/scripts/$_sut_f" "$SUT_SCRIPTS/$_sut_f"
+    done
+    chmod +x "$SUT_SCRIPTS/admin-merge.sh"
+    ADM="$SUT_SCRIPTS/admin-merge.sh"
+    CFS="$SUT_SCRIPTS/ci-failure-set.sh"
+  fi
+fi
 # ⛔ THE SUITE MUST NOT TOUCH THE MACHINE-GLOBAL LEASE ROOT (#3194, review cycle 3 finding 5).
 # The rail now takes a per-PR lease; without this, every one of this suite's ~1843 rail
 # invocations would lease the REAL `$HOME/.pi/agent/state/rail-locks/agent-infra-42`, so two
@@ -263,6 +279,15 @@ failures=0
 # nobody chose. A test that wants the wait sets SUITE_* on run_admin.
 export ADMIN_MERGE_FIRST_CHECKS_WAIT="${ADMIN_MERGE_FIRST_CHECKS_WAIT:-0}"
 export ADMIN_MERGE_MERGE_REF_WAIT="${ADMIN_MERGE_MERGE_REF_WAIT:-0}"
+
+stage_adm_trust_deps() { # stage sibling trust/authority files for flat mutant dirs (#3567)
+  local _d="$1" _src
+  _src="$(dirname -- "$ADM")"
+  mkdir -p "$_d/lib" "$_d/orchestrator-harness"
+  cp "$_src/lib/worktree-trust.sh" "$_d/lib/worktree-trust.sh"
+  cp "$_src/orchestrator-harness/surface_policy.py" "$_d/orchestrator-harness/surface_policy.py"
+  [ -f "$_d/ci-workflow-pr-evaluable.sh" ] || cp "$_src/ci-workflow-pr-evaluable.sh" "$_d/ci-workflow-pr-evaluable.sh"
+}
 
 cleanup() { rm -rf "$TMP"; }
 trap cleanup EXIT
@@ -6400,8 +6425,10 @@ rc=$?
 # always reports CLEAN), and an ABSENT module must be a LOUD refusal — never a
 # fallback to the presence-based subtraction, which is the defect itself.
 echo "== 31. an absent decision module is a loud refusal, not a union fallback =="
-NOMOD="$TMP/nomodule"; rm -rf "$NOMOD"; mkdir -p "$NOMOD"
-cp "$ADM" "$CFS" "$NOMOD/"
+NOMOD="$TMP/nomodule"; rm -rf "$NOMOD"; mkdir -p "$NOMOD/lib" "$NOMOD/orchestrator-harness"
+cp "$ADM" "$CFS" "$(dirname -- "$ADM")/ci-workflow-pr-evaluable.sh" "$NOMOD/"
+cp "$(dirname -- "$ADM")/lib/worktree-trust.sh" "$NOMOD/lib/worktree-trust.sh"
+cp "$(dirname -- "$ADM")/orchestrator-harness/surface_policy.py" "$NOMOD/orchestrator-harness/surface_policy.py"
 new_scen nomodule
 HEAD_NM="cccc222200000000000000000000000000000000"
 printf '%s\n' "$HEAD_NM" > "$SCEN/head"
@@ -16491,6 +16518,7 @@ awk '
   { print }
 ' "$ADM" > "$MUTD2/admin-merge.sh"
 cp "$CFS" "$ROOT/scripts/ci_exemption.py" "$MUTD2/"
+stage_adm_trust_deps "$MUTD2"
 bash -n "$MUTD2/admin-merge.sh" \
   && pass "(n2) the mutant (equivalence deleted) is still valid bash" \
   || fail "(n2) the mutant does not parse — the mutation is not a clean arm deletion"
@@ -16532,6 +16560,7 @@ awk '
   { print }
 ' "$ADM" > "$MUTD3/admin-merge.sh"
 cp "$CFS" "$ROOT/scripts/ci_exemption.py" "$MUTD3/"
+stage_adm_trust_deps "$MUTD3"
 bash -n "$MUTD3/admin-merge.sh" \
   && pass "(n3) the prefix-widened mutant is still valid bash" \
   || fail "(n3) the mutant does not parse — the mutation is not a clean pattern widening"
@@ -16571,6 +16600,7 @@ grep -q "NO BASE COUNTERPART FOR THIS CHECK" "$SCEN_UNMAPPED/px-err" 2>/dev/null
 MUTD="$TMP/mut-named"; rm -rf "$MUTD"; mkdir -p "$MUTD"
 grep -v 'named_unattributable_runs "$TMP/pr-unattributed.txt"' "$ADM" > "$MUTD/admin-merge.sh"
 cp "$CFS" "$ROOT/scripts/ci_exemption.py" "$MUTD/"
+stage_adm_trust_deps "$MUTD"
 bash -n "$MUTD/admin-merge.sh" \
   && pass "(m) the mutant (naming arm deleted) is still valid bash" \
   || fail "(m) the mutant does not parse — the mutation is not a clean arm deletion"
@@ -17361,6 +17391,7 @@ awk '
   { print }
 ' "$ADM" > "$MUTD3/admin-merge.sh"
 cp "$CFS" "$ROOT/scripts/ci_exemption.py" "$ROOT/scripts/ci-workflow-pr-evaluable.sh" "$MUTD3/"
+stage_adm_trust_deps "$MUTD3"
 bash -n "$MUTD3/admin-merge.sh" \
   && pass "(e) the mutant (base-owned exclusion deleted) is still valid bash" \
   || fail "(e) the mutant does not parse — the mutation is not a clean arm deletion"
@@ -18203,6 +18234,95 @@ else
     fail "(q) $JQ_BAD rail --jq program(s) do not compile — gh fails EVERY read that uses one"
   fi
 fi
+
+# ── (#3567) fail-closed linked/unknown/symlink/delegate authority-checkout guard ──
+WT_T="$TMP/wt-trust-3567"
+mkdir -p "$WT_T/main" "$WT_T/flat/scripts/lib" "$WT_T/flat/scripts/orchestrator-harness" "$WT_T/corrupt/scripts/lib" "$WT_T/corrupt/scripts/orchestrator-harness" "$WT_T/bin"
+git -C "$WT_T/main" init -q -b main
+git -C "$WT_T/main" config user.email test@example.com
+git -C "$WT_T/main" config user.name test
+mkdir -p "$WT_T/main/scripts/lib" "$WT_T/main/scripts/orchestrator-harness"
+for _tf in admin-merge.sh ci-failure-set.sh ci_exemption.py ci-workflow-pr-evaluable.sh lib/worktree-trust.sh orchestrator-harness/surface_policy.py; do
+  cp "$ROOT/scripts/$_tf" "$WT_T/main/scripts/$_tf"
+  cp "$ROOT/scripts/$_tf" "$WT_T/flat/scripts/$_tf"
+  cp "$ROOT/scripts/$_tf" "$WT_T/corrupt/scripts/$_tf"
+done
+chmod +x "$WT_T/main/scripts/admin-merge.sh" "$WT_T/flat/scripts/admin-merge.sh" "$WT_T/corrupt/scripts/admin-merge.sh"
+git -C "$WT_T/main" add scripts
+git -C "$WT_T/main" commit -q -m init
+git -C "$WT_T/main" worktree add -q -b feat/linked "$WT_T/linked" HEAD
+printf 'gitdir: /nonexistent/does-not-exist\n' > "$WT_T/corrupt/.git"
+WT_GH_LOG="$WT_T/gh.log"; : > "$WT_GH_LOG"
+cat > "$WT_T/bin/gh" <<EOF
+#!/bin/sh
+printf '%s\n' "\$*" >> "$WT_GH_LOG"
+exit 1
+EOF
+chmod +x "$WT_T/bin/gh"
+ln -s "$WT_T/linked/scripts/admin-merge.sh" "$WT_T/flat/adm-link.sh"
+# 1. main allowed past trust check (hits gh/knob, never exit 2 untrusted-checkout)
+_out="$(ADMIN_MERGE_GH="$WT_T/bin/gh" ADMIN_MERGE_HEAD_ATTEMPTS=1 ADMIN_MERGE_HEAD_READ_SLEEP=0 bash "$WT_T/main/scripts/admin-merge.sh" 42 --main-runs 1 2>&1)"; _rc=$?
+if [ "$_rc" -ne 2 ] && ! printf '%s' "$_out" | grep -qF 'refusing to run from untrusted checkout'; then
+  pass "(#3567) primary main worktree passes trust guard (rc=$_rc)"
+else
+  fail "(#3567) primary main worktree was wrongly refused (rc=$_rc): $_out"
+fi
+# 2. flat allowed past trust check
+_out="$(ADMIN_MERGE_GH="$WT_T/bin/gh" ADMIN_MERGE_HEAD_ATTEMPTS=1 ADMIN_MERGE_HEAD_READ_SLEEP=0 bash "$WT_T/flat/scripts/admin-merge.sh" 42 --main-runs 1 2>&1)"; _rc=$?
+if [ "$_rc" -ne 2 ] && ! printf '%s' "$_out" | grep -qF 'refusing to run from untrusted checkout'; then
+  pass "(#3567) flat non-git runtime passes trust guard (rc=$_rc)"
+else
+  fail "(#3567) flat non-git runtime was wrongly refused (rc=$_rc): $_out"
+fi
+# 3. linked refused exit 2 with 0 gh calls and actionable remedy
+: > "$WT_GH_LOG"
+_out="$(ADMIN_MERGE_GH="$WT_T/bin/gh" bash "$WT_T/linked/scripts/admin-merge.sh" 42 --main-runs 1 2>&1)"; _rc=$?
+if [ "$_rc" -eq 2 ] && [ ! -s "$WT_GH_LOG" ] \
+   && printf '%s' "$_out" | grep -qF 'kind=linked' \
+   && printf '%s' "$_out" | grep -qF '~/.pi/agent/scripts/admin-merge.sh' \
+   && printf '%s' "$_out" | grep -qF 'main/scripts/admin-merge.sh'; then
+  pass "(#3567) linked worktree refused exit 2 with 0 gh calls and actionable paths"
+else
+  fail "(#3567) linked worktree refusal failed (rc=$_rc, gh=$(wc -l < "$WT_GH_LOG")): $_out"
+fi
+# 4. flat symlink into linked refused exit 2
+: > "$WT_GH_LOG"
+_out="$(ADMIN_MERGE_GH="$WT_T/bin/gh" bash "$WT_T/flat/adm-link.sh" 42 --main-runs 1 2>&1)"; _rc=$?
+if [ "$_rc" -eq 2 ] && [ ! -s "$WT_GH_LOG" ] && printf '%s' "$_out" | grep -qF 'kind=linked'; then
+  pass "(#3567) flat symlink targeting linked worktree refused exit 2"
+else
+  fail "(#3567) flat symlink into linked was not refused (rc=$_rc): $_out"
+fi
+# 5. corrupt parent .git classifies as unknown (NOT flat) and refuses exit 2
+: > "$WT_GH_LOG"
+_out="$(ADMIN_MERGE_GH="$WT_T/bin/gh" bash "$WT_T/corrupt/scripts/admin-merge.sh" 42 --main-runs 1 2>&1)"; _rc=$?
+if [ "$_rc" -eq 2 ] && [ ! -s "$WT_GH_LOG" ] && printf '%s' "$_out" | grep -qF 'kind=unknown'; then
+  pass "(#3567) corrupt parent .git classified unknown (never flat) and refused exit 2"
+else
+  fail "(#3567) corrupt parent .git was not refused as unknown (rc=$_rc): $_out"
+fi
+# 6. flat rail with ADMIN_MERGE_FAILURE_SET_SH pointing into linked worktree refused exit 2
+: > "$WT_GH_LOG"
+_out="$(ADMIN_MERGE_GH="$WT_T/bin/gh" ADMIN_MERGE_FAILURE_SET_SH="$WT_T/linked/scripts/ci-failure-set.sh" bash "$WT_T/flat/scripts/admin-merge.sh" 42 --main-runs 1 2>&1)"; _rc=$?
+if [ "$_rc" -eq 2 ] && [ ! -s "$WT_GH_LOG" ] && printf '%s' "$_out" | grep -qF 'ci-failure-set.sh' && printf '%s' "$_out" | grep -qF 'kind=linked'; then
+  pass "(#3567) flat rail with linked ADMIN_MERGE_FAILURE_SET_SH refused exit 2"
+else
+  fail "(#3567) linked ADMIN_MERGE_FAILURE_SET_SH was not refused (rc=$_rc): $_out"
+fi
+# 7. flat rail whose surface_policy.py is symlinked into linked worktree refused exit 2
+mkdir -p "$WT_T/symsp/scripts/lib" "$WT_T/symsp/scripts/orchestrator-harness"
+for _tf in admin-merge.sh ci-failure-set.sh ci_exemption.py ci-workflow-pr-evaluable.sh lib/worktree-trust.sh; do
+  cp "$ROOT/scripts/$_tf" "$WT_T/symsp/scripts/$_tf"
+done
+ln -s "$WT_T/linked/scripts/orchestrator-harness/surface_policy.py" "$WT_T/symsp/scripts/orchestrator-harness/surface_policy.py"
+: > "$WT_GH_LOG"
+_out="$(ADMIN_MERGE_GH="$WT_T/bin/gh" bash "$WT_T/symsp/scripts/admin-merge.sh" 42 --main-runs 1 2>&1)"; _rc=$?
+if [ "$_rc" -eq 2 ] && [ ! -s "$WT_GH_LOG" ] && printf '%s' "$_out" | grep -qF 'surface_policy.py' && printf '%s' "$_out" | grep -qF 'kind=linked'; then
+  pass "(#3567) flat rail with surface_policy.py symlinked into linked worktree refused exit 2"
+else
+  fail "(#3567) symlinked surface_policy.py was not refused (rc=$_rc): $_out"
+fi
+rm -rf "$WT_T"
 
 if [ "$failures" -gt 0 ]; then
   echo "❌ $failures of $checks admin-merge test(s) failed"

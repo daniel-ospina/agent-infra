@@ -1455,6 +1455,70 @@ bash "$RR" "$T/subroot/wt/sub" >/dev/null 2>&1; RCVO=$?
   && ok "V10c plain mode still exits 1 for a subdirectory — the mode is ADDITIVE" \
   || bad "V10c plain-mode exit moved for a subdirectory (rc=$RCVO, want 1)"
 
+# ── (#3484) T6–T8: windowed identical-tree dedup, fail-closed origin check, SKIPPED exit 2 ────────
+mk_repo dedup3484 || { echo "❌ fixture failed (dedup3484)"; exit 1; }
+echo "same-tree-payload" > "$T/dedup3484/wt/work.txt"
+D1="$(bash "$RR" "$T/dedup3484/wt" "first" 2>&1)"; R1=$?
+SHA1="$(git -C "$T/dedup3484/origin.git" rev-parse refs/wip/fix-lane-one)"
+[ "$R1" -eq 0 ] && [ -n "$SHA1" ] && ok "T6a first rescue pushed $SHA1" || bad "T6a first rescue failed rc=$R1: $D1"
+D2="$(bash "$RR" "$T/dedup3484/wt" "second" 2>&1)"; R2=$?
+SHA2="$(git -C "$T/dedup3484/origin.git" rev-parse refs/wip/fix-lane-one)"
+CNT2="$(git -C "$T/dedup3484/origin.git" rev-list --count refs/wip/fix-lane-one)"
+[ "$R2" -eq 0 ] && [ "$SHA2" = "$SHA1" ] && [ "$CNT2" = "2" ] \
+  && case "$D2" in *"bg-rescue-wip: unchanged "*"refs/wip/fix-lane-one ($SHA1)"*) true ;; *) false ;; esac \
+  && ok "T6b identical-tree rescue inside dedup window keeps SHA unchanged (commits=$CNT2)" \
+  || bad "T6b dedup failed rc=$R2 sha1=$SHA1 sha2=$SHA2 cnt=$CNT2: $D2"
+# T6e: divergent local-only refs/wip-local pin must NOT be overwritten during dedup
+DIV_SHA="$(git -C "$T/dedup3484/wt" -c user.name=test -c user.email=test@example.com commit-tree "${SHA1}^{tree}" -m "divergent-local-only")"
+git -C "$T/dedup3484/wt" update-ref refs/wip-local/fix-lane-one "$DIV_SHA"
+D2E="$(bash "$RR" "$T/dedup3484/wt" "div-pin" 2>&1)"; R2E=$?
+AFTER_DIV="$(git -C "$T/dedup3484/wt" rev-parse --verify -q refs/wip-local/fix-lane-one 2>/dev/null || true)"
+[ "$R2E" -eq 0 ] && [ "$AFTER_DIV" = "$DIV_SHA" ] \
+  && case "$D2E" in *"bg-rescue-wip: unchanged "*) true ;; *) false ;; esac \
+  && case "$D2E" in *"keeping divergent local pin"*) true ;; *) false ;; esac \
+  && ok "T6e dedup keeps divergent local-only refs/wip-local pin ($DIV_SHA)" \
+  || bad "T6e dedup overwrote divergent pin rc=$R2E div=$DIV_SHA after=$AFTER_DIV: $D2E"
+git -C "$T/dedup3484/wt" update-ref refs/wip-local/fix-lane-one "$SHA1"
+D3="$(BG_RESCUE_DEDUP_SECONDS=0 bash "$RR" "$T/dedup3484/wt" "third" 2>&1)"; R3=$?
+SHA3="$(git -C "$T/dedup3484/origin.git" rev-parse refs/wip/fix-lane-one)"
+[ "$R3" -eq 0 ] && [ -n "$SHA3" ] && [ "$SHA3" != "$SHA1" ] \
+  && ok "T6c BG_RESCUE_DEDUP_SECONDS=0 disables dedup even in same second" \
+  || bad "T6c BG_RESCUE_DEDUP_SECONDS=0 did not disable dedup rc=$R3 sha1=$SHA1 sha3=$SHA3: $D3"
+echo "changed-tree-payload" > "$T/dedup3484/wt/work.txt"
+D4="$(bash "$RR" "$T/dedup3484/wt" "fourth" 2>&1)"; R4=$?
+SHA4="$(git -C "$T/dedup3484/origin.git" rev-parse refs/wip/fix-lane-one)"
+[ "$R4" -eq 0 ] && [ -n "$SHA4" ] && [ "$SHA4" != "$SHA3" ] \
+  && ok "T6d changed tree advances SHA inside dedup window" \
+  || bad "T6d changed tree did not advance SHA rc=$R4 sha3=$SHA3 sha4=$SHA4: $D4"
+# T7: deleted origin ref must NOT dedup-skip even when stale refs/wip-remote matches the live tree
+git -C "$T/dedup3484/wt" update-ref refs/wip-remote/fix-lane-one "$SHA4"
+git -C "$T/dedup3484/origin.git" update-ref -d refs/wip/fix-lane-one
+D5="$(bash "$RR" "$T/dedup3484/wt" "recreate" 2>&1)"; R5=$?
+SHA5="$(git -C "$T/dedup3484/origin.git" rev-parse --verify -q refs/wip/fix-lane-one 2>/dev/null || true)"
+[ "$R5" -eq 0 ] && [ -n "$SHA5" ] \
+  && case "$D5" in *"bg-rescue-wip: unchanged "*) false ;; *) true ;; esac \
+  && ok "T7a deleted origin ref fails closed and re-pushes ($SHA5)" \
+  || bad "T7a deleted origin ref was dedup-skipped rc=$R5 sha5='$SHA5': $D5"
+# T7b: unreachable origin must NOT exit 0 via dedup even when stale refs/wip-remote matches the live tree
+[ -n "$SHA5" ] && git -C "$T/dedup3484/wt" update-ref refs/wip-remote/fix-lane-one "$SHA5"
+git -C "$T/dedup3484/wt" remote set-url origin "$T/dedup3484/no-such-origin.git"
+D6="$(bash "$RR" "$T/dedup3484/wt" "offline" 2>&1)"; R6=$?
+[ "$R6" -eq 2 ] \
+  && ok "T7b unreachable origin fails closed (exit 2, never dedup-skips)" \
+  || bad "T7b unreachable origin exited $R6 (want 2): $D6"
+git -C "$T/dedup3484/wt" remote set-url origin "$T/dedup3484/origin.git"
+# T8: identical tree + SKIPPED unreadable nested dir still exits 2 (partial archive)
+if [ "$(id -u)" -ne 0 ]; then
+  mkdir -p "$T/dedup3484/wt/unr-sub"
+  echo "secret" > "$T/dedup3484/wt/unr-sub/f.txt"
+  chmod 000 "$T/dedup3484/wt/unr-sub"
+  D7="$(bash "$RR" "$T/dedup3484/wt" "partial" 2>&1)"; R7=$?
+  chmod 755 "$T/dedup3484/wt/unr-sub"
+  [ "$R7" -eq 2 ] && case "$D7" in *"bg-rescue-wip: unchanged "*PARTIAL*) true ;; *) false ;; esac \
+    && ok "T8 identical tree with SKIPPED unreadable path still exits 2 (partial)" \
+    || bad "T8 SKIPPED + unchanged tree exited $R7 (want 2 with PARTIAL): $D7"
+fi
+
 echo; echo "── Summary ───────────────────────────────────────────────────────"
 echo "  PASS=$PASS FAIL=$FAIL SKIP=$SKIP"
 [ "$FAIL" -eq 0 ] || { echo "  ❌ FAILURES — fix and re-run"; exit 1; }

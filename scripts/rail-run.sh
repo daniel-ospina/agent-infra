@@ -90,9 +90,44 @@
 # theoretical.
 set -uo pipefail
 
-SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-SELF="$SELF_DIR/$(basename "${BASH_SOURCE[0]}")"
+_rr_self_p="${BASH_SOURCE[0]}"
+_rr_self_hops=0
+SELF_REAL=""
+while [ -n "$_rr_self_p" ]; do
+  if [ -L "$_rr_self_p" ]; then
+    _rr_self_hops=$((_rr_self_hops + 1))
+    [ "$_rr_self_hops" -le 40 ] || { _rr_self_p=""; break; }
+    _rr_self_link="$(readlink -- "$_rr_self_p" 2>/dev/null || true)"
+    [ -n "$_rr_self_link" ] || { _rr_self_p=""; break; }
+    case "$_rr_self_link" in
+      /*) _rr_self_p="$_rr_self_link" ;;
+      *) _rr_self_p="$(dirname -- "$_rr_self_p")/$_rr_self_link" ;;
+    esac
+    continue
+  fi
+  if [ -e "$_rr_self_p" ]; then
+    _rr_self_dir="$(CDPATH= cd -P -- "$(dirname -- "$_rr_self_p")" 2>/dev/null && pwd -P)" || { _rr_self_p=""; break; }
+    _rr_self_base="$(basename -- "$_rr_self_p")"
+    if [ "$_rr_self_dir" = "/" ]; then _rr_self_p="/$_rr_self_base"; else _rr_self_p="$_rr_self_dir/$_rr_self_base"; fi
+    if [ -L "$_rr_self_p" ]; then continue; fi
+    SELF_REAL="$_rr_self_p"
+    break
+  fi
+  break
+done
+unset _rr_self_p _rr_self_hops _rr_self_link _rr_self_dir _rr_self_base
+if [ -n "$SELF_REAL" ]; then
+  SELF_DIR="$(dirname -- "$SELF_REAL")"
+else
+  SELF_DIR="$(CDPATH= cd -P -- "$(dirname -- "${BASH_SOURCE[0]}")" 2>/dev/null && pwd -P)" || SELF_DIR=""
+fi
+if [ -n "$SELF_REAL" ]; then
+  SELF="$SELF_REAL"
+else
+  SELF="$SELF_DIR/$(basename "${BASH_SOURCE[0]}")"
+fi
 LIB="$SELF_DIR/lib/pid-identity.sh"
+WT_TRUST_LIB="$SELF_DIR/lib/worktree-trust.sh"
 RUN_ROOT="${RAIL_RUN_DIR:-${O:-$HOME/orchestrator}/state/rail-run}"
 RAIL="${RAIL_RUN_RAIL:-$SELF_DIR/admin-merge.sh}"
 GH="${RAIL_RUN_GH:-gh}"
@@ -635,7 +670,29 @@ start_rail() {
   if [ "$id_from_argv" = "1" ] && [ -z "$slug" ]; then
     die "--repo needs a value (owner/repo) — it was given an EMPTY one, which names no repository"
   fi
+  # #3567: verify both rail-run.sh and the target $RAIL reside in main|flat before taking any claim.
+  local _self_r="" _rail_r="" _pdir="" _kind="" _main=""
+  _self_r="$(wt_resolve_real_path "${SELF_REAL:-}" 2>/dev/null || true)"
+  if [ -z "$_self_r" ]; then
+    die "could not physically resolve rail-run.sh (${SELF_REAL:-<empty>}) — refusing (#3567); use ~/.pi/agent/scripts/rail-run.sh"
+  fi
+  _pdir="$(dirname -- "$_self_r")"
+  if ! wt_root_trusted "$_pdir"; then
+    _kind="$(wt_tree_kind "$_pdir")"
+    _main="$(wt_resolve_main_worktree "$_pdir" 2>/dev/null || true)"
+    die "refusing to run rail-run.sh from untrusted checkout (kind=$_kind) at $_self_r (#3567) — use ~/.pi/agent/scripts/rail-run.sh${_main:+ or $_main/scripts/rail-run.sh}"
+  fi
   [ -f "$RAIL" ] || die "no rail at $RAIL — set RAIL_RUN_RAIL, or run this beside admin-merge.sh"
+  _rail_r="$(wt_resolve_real_path "$RAIL" 2>/dev/null || true)"
+  if [ -z "$_rail_r" ]; then
+    die "could not physically resolve rail ($RAIL) — refusing (#3567); use ~/.pi/agent/scripts/admin-merge.sh"
+  fi
+  _pdir="$(dirname -- "$_rail_r")"
+  if ! wt_root_trusted "$_pdir"; then
+    _kind="$(wt_tree_kind "$_pdir")"
+    _main="$(wt_resolve_main_worktree "$_pdir" 2>/dev/null || true)"
+    die "refusing to launch untrusted rail (kind=$_kind) at $_rail_r (#3567) — use ~/.pi/agent/scripts/admin-merge.sh${_main:+ or $_main/scripts/admin-merge.sh}"
+  fi
   # The identity is RECORDED, not assumed at read time: `--repo` overrides, otherwise it comes from
   # `origin`. If neither yields one the run still starts (it can still merge) but its artifact reads
   # abstain, and `status` says which flag supplies it.
@@ -1656,13 +1713,6 @@ exec_rail() {
   # the RAIL is still recorded — the rail's own status comes back as 128+N — which is what makes
   # `killed` a real state rather than a theoretical one.
   trap '' HUP TERM INT
-  # `start` BEFORE `pid`: `pid` is the "this run is live" flag every reader keys on, so it must be
-  # the LAST of the pair to land, or a poll could see a pid with no incarnation and abstain on a run
-  # that is perfectly healthy.
-  local s
-  s="$(numeric_or_empty "$(pid_start_epoch "$$" 2>/dev/null || true)")"
-  printf '%s\n' "${s:-0}" > "$rd/start"
-  printf '%s\n' "$$" > "$rd/pid"
   local rail
   # ⛔ THE READ THAT DECIDES WHETHER THE RAIL RUNS AT ALL MUST NOT FORK EITHER. `file_or_empty` execs `tr`,
   # so on a box whose forks are failing this read answered EMPTY, the recorder logged "the rail vanished:"
@@ -1670,14 +1720,50 @@ exec_rail() {
   # caller was told a run had begun and NOTHING ever ran a rail (measured, review round 8; origin/main has
   # the same shape). That is the same "a read that failed was used as an answer" defect this change fixes
   # in the claim, one level down, on the one value that decides whether any merging happens.
+  # Validate BEFORE writing `$rd/start` and `$rd/pid` so healthy starts incur zero extra latency
+  # between `$rd/pid` and `$rd/railpid`, while refusals still log and write `rc=2` atomically.
   rail=""; IFS= read -r rail 2>/dev/null < "$rd/rail" || true
-  [ -f "$rail" ] || printf 'rail-run: ✗ the rail vanished: %s\n' "$rail" >> "$rd/log"
+  if [ ! -f "$rail" ]; then
+    printf 'rail-run: ✗ the rail vanished: %s\n' "$rail" >> "$rd/log"
+    printf '2\n' > "$rd/.rc.tmp" 2>/dev/null && mv -f "$rd/.rc.tmp" "$rd/rc" 2>/dev/null
+    exit 2
+  fi
+  # #3567: re-validate BOTH self and persisted local $rail (not global $RAIL) before exec.
+  local _eself_r="" _erail_r="" _epdir="" _ekind="" _emain=""
+  _eself_r="$(wt_resolve_real_path "${SELF_REAL:-}" 2>/dev/null || true)"
+  if [ -z "$_eself_r" ] || ! wt_root_trusted "$(dirname -- "$_eself_r")"; then
+    _ekind="$(wt_tree_kind "$(dirname -- "${_eself_r:-/}")")"
+    printf 'rail-run: ✗ refusing __exec from untrusted rail-run.sh (kind=%s) at %s (#3567)\n' "$_ekind" "${_eself_r:-<unresolvable>}" >> "$rd/log"
+    printf '2\n' > "$rd/.rc.tmp" 2>/dev/null && mv -f "$rd/.rc.tmp" "$rd/rc" 2>/dev/null
+    exit 2
+  fi
+  _erail_r="$(wt_resolve_real_path "$rail" 2>/dev/null || true)"
+  if [ -z "$_erail_r" ]; then
+    printf 'rail-run: ✗ refusing __exec — could not physically resolve %s (#3567)\n' "$rail" >> "$rd/log"
+    printf '2\n' > "$rd/.rc.tmp" 2>/dev/null && mv -f "$rd/.rc.tmp" "$rd/rc" 2>/dev/null
+    exit 2
+  fi
+  _epdir="$(dirname -- "$_erail_r")"
+  if ! wt_root_trusted "$_epdir"; then
+    _ekind="$(wt_tree_kind "$_epdir")"
+    _emain="$(wt_resolve_main_worktree "$_epdir" 2>/dev/null || true)"
+    printf 'rail-run: ✗ refusing __exec of untrusted rail (kind=%s) at %s (#3567) — use ~/.pi/agent/scripts/admin-merge.sh%s\n' "$_ekind" "$_erail_r" "${_emain:+ or $_emain/scripts/admin-merge.sh}" >> "$rd/log"
+    printf '2\n' > "$rd/.rc.tmp" 2>/dev/null && mv -f "$rd/.rc.tmp" "$rd/rc" 2>/dev/null
+    exit 2
+  fi
+  # `start` BEFORE `pid`: `pid` is the "this run is live" flag every reader keys on, so it must be
+  # the LAST of the pair to land, or a poll could see a pid with no incarnation and abstain on a run
+  # that is perfectly healthy.
+  local s
+  s="$(numeric_or_empty "$(pid_start_epoch "$$" 2>/dev/null || true)")"
+  printf '%s\n' "${s:-0}" > "$rd/start"
+  printf '%s\n' "$$" > "$rd/pid"
   # ⛔ THE IGNORED SIGNALS MUST NOT BE INHERITED BY THE RAIL: an inherited SIG_IGN cannot be
   # un-ignored by the child, so a `kill -TERM` aimed at the rail would be swallowed and `killed`
   # would become unreachable — the same silent-absence defect, one level down. `trap -` in the
   # SUBSHELL restores the default dispositions for the rail only.
   # ⛔ AND THE RAIL'S OWN PID IS RECORDED: the recorder can be SIGKILLed while the rail lives on.
-  ( trap - HUP TERM INT; exec bash "$rail" "$@" ) >> "$rd/log" 2>&1 < /dev/null &
+  ( trap - HUP TERM INT; exec bash "$_erail_r" "$@" ) >> "$rd/log" 2>&1 < /dev/null &
   local railpid=$!
   printf '%s\n' "$railpid" > "$rd/railpid"
   printf '%s\n' "$(numeric_or_empty "$(pid_start_epoch "$railpid" 2>/dev/null || true)")" > "$rd/railstart"
@@ -1695,6 +1781,16 @@ if [ ! -f "$LIB" ]; then
 fi
 # shellcheck source=lib/pid-identity.sh
 . "$LIB"
+if [ ! -f "$WT_TRUST_LIB" ]; then
+  printf 'rail-run: ✗ %s is missing — refusing to run: without scripts/lib/worktree-trust.sh this launcher cannot verify its authority checkout (#3567)\n' "$WT_TRUST_LIB" >&2
+  exit 78
+fi
+# shellcheck source=lib/worktree-trust.sh
+. "$WT_TRUST_LIB"
+if ! declare -f wt_resolve_real_path wt_tree_kind wt_root_trusted wt_resolve_main_worktree >/dev/null 2>&1; then
+  printf 'rail-run: ✗ %s is incomplete — refusing to run (#3567)\n' "$WT_TRUST_LIB" >&2
+  exit 78
+fi
 
 case "${1:-}" in
   start) shift; [ $# -ge 1 ] || { usage; exit 2; }; start_rail "$@" ;;
