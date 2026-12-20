@@ -6,20 +6,25 @@
 # pattern as scripts/check-bash32-parse.sh and scripts/check-workflow-actionlint.sh).
 #
 # Architecture (single container invocation, 3 stages):
-#   1. Startup canary (fail-closed exit 2): verifies positive unquoted heredoc
-#      with backtick triggers hdoc.awk and quoted heredoc with backtick does not.
+#   1. Startup canary (fail-closed exit 2): verifies shfmt emits `Hdoc` and
+#      `Backquotes: true` for an unquoted heredoc with a backtick, and emits
+#      `Hdoc` + `SglQuoted` for a single-quoted heredoc delimiter.
 #   2. Stage A (parse all targets): `shfmt -l -ln bash` parses every target in Go;
 #      file:line:col stderr errors become `parse-error` findings (unexpected stderr
 #      or non-parse failure exits 2).
-#   3. Sound pre-filter + Stage B (N-way POSIX worker pool): only unparsed-error-free
+#   3. Sound pre-filter + Stage B (N-way POSIX worker pool): only parse-error-free
 #      files matching `(?<!<)<<(?!<)-?[ \t]*(?!['"]|\$['"]|\\[^\r\n])` followed later
 #      by a backtick are inspected (sorted largest-first for LPT scheduling). Workers
-#      pipe `shfmt --to-json -ln bash` directly to `grep -Fq '"Backquotes": true'`
-#      and then `hdoc.awk` — zero multi-tens-of-MB JSON leaves the container unless
-#      the file actually contains a backtick inside an Hdoc AST node.
-#   4. Stage C: emits JSON only for Stage B hit files and walks the full AST in
-#      Python 3 stdlib to check `Redirect.Word` quoting and collect exact
-#      `(file, opener_line, backtick_line, col)` findings.
+#      run `shfmt --to-json -ln bash` once per candidate, check its exit code, save
+#      JSON once, and keep files matching `grep -Fq '"Hdoc": {'` — zero multi-tens-of-MB
+#      JSON leaves the container unless the file contains an Hdoc AST node.
+#   4. Stage C: emits the saved JSON for Stage B hit files and walks the full AST in
+#      Python 3 stdlib: universal AST-vs-POSIX heredoc terminator verifier (normalizing
+#      line continuations and CRLF on the delimiter; checking `<<-` tab stripping and
+#      preceding odd trailing backslashes), `CmdSubst` backquote detection, and
+#      `SglQuoted`-under-`in_dquote` unescaped-backtick detection (because bash treats
+#      unquoted heredoc bodies as double-quote context, resetting on `$(...)` and
+#      re-entering on `DblQuoted`). Emits exact `(file, opener_line, backtick_line, col)`.
 #   5. Parse-error immutability lock (zero regex fallback): any file that Stage A
 #      reports as `parse-error` cannot be AST-scanned. Grandfathered entries in
 #      `heredoc-backticks-baseline.tsv` MUST pin `sha256:<64hex>` of the exact
@@ -164,6 +169,7 @@ use_docker = use_docker_s == "1"
 
 UNQUOTED_HDOC_RE = re.compile(rb"(?<!<)<<(?!<)-?[ \t]*(?!['\"]|\$['\"]|\\[^\r\n])")
 ODD_BS_RE = re.compile(rb"(?<!\\)(?:\\\\)*\\$")
+UNESCAPED_BT_RE = re.compile(r"(?<!\\)(?:\\\\)*`")
 PARSE_ERR_RE = re.compile(r"^(.+?):([0-9]+):([0-9]+): ")
 VERIFIED_INLINE_RE = re.compile(r"(?:^|[ \t])#[ \t]*verified:[ \t]*\S")
 VERIFIED_ABOVE_RE = re.compile(r"^[ \t]*#[ \t]*verified:[ \t]*\S")
@@ -326,38 +332,64 @@ def is_quoted_hdoc_word(word):
     return False
 
 
-def walk_ast(node, rel, raw_data, raw_lines, hits, desyncs, hdoc_line=None):
+def walk_ast(node, rel, raw_data, raw_lines, hits, desyncs, hdoc_line=None, in_dquote=False):
     if isinstance(node, dict):
         if node.get("Hdoc") is not None and node.get("Word") is not None:
             if not is_quoted_hdoc_word(node["Word"]):
                 op = node.get("Op")
                 op_line = node.get("OpPos", {}).get("Line", 0)
+                w_end_line = node["Word"].get("End", {}).get("Line", op_line)
                 end_line = node["Hdoc"].get("End", {}).get("Line", 0)
                 w_pos = node["Word"].get("Pos", {}).get("Offset", -1)
                 w_end = node["Word"].get("End", {}).get("Offset", -1)
                 if op not in ("<<", "<<-") or not (0 <= w_pos < w_end <= len(raw_data)) or not (1 <= end_line <= len(raw_lines)):
                     desyncs.append((rel, op_line, end_line, f"L{op_line} unverifiable heredoc AST bounds (op={op!r}, end_line={end_line})"))
                 else:
-                    delim = raw_data[w_pos:w_end]
+                    delim = raw_data[w_pos:w_end].replace(b"\\\r\n", b"").replace(b"\\\n", b"").rstrip(b"\r")
                     raw_end = raw_lines[end_line - 1]
                     is_tab = op == "<<-"
                     matched = (raw_end.lstrip(b"\t") == delim) if is_tab else (raw_end == delim)
-                    prev_odd = (end_line - 1 > op_line) and bool(ODD_BS_RE.search(raw_lines[end_line - 2]))
+                    prev_odd = (end_line - 1 > w_end_line) and bool(ODD_BS_RE.search(raw_lines[end_line - 2]))
                     if not matched or prev_odd:
                         desyncs.append((rel, op_line, end_line, f"L{op_line} unquoted {op} heredoc closed by shfmt at L{end_line} where bash keeps it open"))
-                walk_ast(node["Hdoc"], rel, raw_data, raw_lines, hits, desyncs, op_line)
+                walk_ast(node["Hdoc"], rel, raw_data, raw_lines, hits, desyncs, op_line, True)
             for k, v in node.items():
                 if k != "Hdoc":
-                    walk_ast(v, rel, raw_data, raw_lines, hits, desyncs, hdoc_line)
+                    walk_ast(v, rel, raw_data, raw_lines, hits, desyncs, hdoc_line, in_dquote)
             return
-        if node.get("Type") == "CmdSubst" and node.get("Backquotes") is True and hdoc_line is not None:
-            pos = node.get("Pos", {})
-            hits.append((rel, hdoc_line, pos.get("Line", 0), pos.get("Col", 0)))
+        ntype = node.get("Type")
+        if ntype == "CmdSubst":
+            if node.get("Backquotes") is True and hdoc_line is not None:
+                pos = node.get("Pos", {})
+                hits.append((rel, hdoc_line, pos.get("Line", 0), pos.get("Col", 0)))
+            for v in node.values():
+                walk_ast(v, rel, raw_data, raw_lines, hits, desyncs, hdoc_line, False)
+            return
+        if ntype == "DblQuoted":
+            for v in node.values():
+                walk_ast(v, rel, raw_data, raw_lines, hits, desyncs, hdoc_line, True)
+            return
+        if ntype == "SglQuoted":
+            if hdoc_line is not None and in_dquote:
+                val = node.get("Value") or ""
+                m = UNESCAPED_BT_RE.search(val)
+                if m:
+                    pos = node.get("Pos", {})
+                    prefix = val[:m.end() - 1]
+                    nl_count = prefix.count("\n")
+                    bt_line = pos.get("Line", 0) + nl_count
+                    if nl_count == 0:
+                        lead = 2 if node.get("Dollar") else 1
+                        bt_col = pos.get("Col", 0) + lead + len(prefix)
+                    else:
+                        bt_col = len(prefix.rsplit("\n", 1)[1]) + 1
+                    hits.append((rel, hdoc_line, bt_line, bt_col))
+            return
         for v in node.values():
-            walk_ast(v, rel, raw_data, raw_lines, hits, desyncs, hdoc_line)
+            walk_ast(v, rel, raw_data, raw_lines, hits, desyncs, hdoc_line, in_dquote)
     elif isinstance(node, list):
         for item in node:
-            walk_ast(item, rel, raw_data, raw_lines, hits, desyncs, hdoc_line)
+            walk_ast(item, rel, raw_data, raw_lines, hits, desyncs, hdoc_line, in_dquote)
 
 
 def file_sha256(rel: str) -> str:

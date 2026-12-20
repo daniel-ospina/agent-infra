@@ -111,6 +111,54 @@ for df in tab_bs_cont.sh tab_bs_only.sh exp_brace_delim.sh exp_cmdsub_delim.sh e
   fi
 done
 
+# Single-quoted spans inside unquoted heredoc expansions (bash keeps double-quote context!)
+cat > "$FIX/sgl_param_default.sh" <<'FIXEOF'
+cat <<EOF
+${x:-'`id`'}
+EOF
+FIXEOF
+cat > "$FIX/sgl_param_nested.sh" <<'FIXEOF'
+cat <<EOF
+${x:-${y:-'`id`'}}
+EOF
+FIXEOF
+cat > "$FIX/sgl_arith.sh" <<'FIXEOF'
+cat <<EOF
+$((1 + '`id`'))
+EOF
+FIXEOF
+cat > "$FIX/sgl_ansic_raw.sh" <<'FIXEOF'
+cat <<EOF
+${x:-$'`id`'}
+EOF
+FIXEOF
+cat > "$FIX/sgl_double_bs.sh" <<'FIXEOF'
+cat <<EOF
+${x:-'\\`id\\`'}
+EOF
+FIXEOF
+cat > "$FIX/sgl_cmdsub_dbl.sh" <<'FIXEOF'
+cat <<EOF
+$(printf '%s' "${x:-'`id`'}")
+EOF
+FIXEOF
+for sf in sgl_param_default.sh sgl_param_nested.sh sgl_arith.sh sgl_ansic_raw.sh sgl_double_bs.sh sgl_cmdsub_dbl.sh; do
+  run_guard "$FIX" "$sf"
+  if [ "$LAST_RC" -eq 1 ] && grep -q 'unquoted-heredoc-backtick' <<<"$LAST_OUT"; then
+    ok "positive: SglQuoted-in-dquote $sf caught (rc=1)"
+  else
+    bad "positive: SglQuoted-in-dquote $sf expected rc=1 + unquoted-heredoc-backtick, got rc=$LAST_RC: $LAST_OUT"
+  fi
+done
+
+printf 'cat <<EO\\\nF\n`id`\nEOF\n' > "$FIX/sgl_delim_linecont.sh"
+run_guard "$FIX" "sgl_delim_linecont.sh"
+if [ "$LAST_RC" -eq 1 ] && grep -q 'unquoted-heredoc-backtick' <<<"$LAST_OUT" && ! grep -q 'heredoc-parser-desync' <<<"$LAST_OUT"; then
+  ok "positive: line-continued delimiter sgl_delim_linecont.sh reports backtick without spurious desync (rc=1)"
+else
+  bad "positive: sgl_delim_linecont.sh expected rc=1 + unquoted-heredoc-backtick (no desync), got rc=$LAST_RC: $LAST_OUT"
+fi
+
 echo "── 2. Negative controls (must exit 0) ──"
 NEG="$TMPD/neg"
 mkdir -p "$NEG"
@@ -138,6 +186,36 @@ if [ "$LAST_RC" -eq 0 ]; then
 else
   bad "negative: exp_brace_quoted.sh expected rc=0, got rc=$LAST_RC: $LAST_OUT"
 fi
+
+cat > "$NEG/sgl_cmdsub_safe.sh" <<'FIXEOF'
+cat <<EOF
+$(printf '%s' '`id`')
+EOF
+FIXEOF
+cat > "$NEG/sgl_param_cmdsub_safe.sh" <<'FIXEOF'
+cat <<EOF
+${x:-$(printf '%s' '`id`')}
+EOF
+FIXEOF
+cat > "$NEG/sgl_escaped_bt.sh" <<'FIXEOF'
+cat <<EOF
+${x:-'\`id\`'}
+EOF
+FIXEOF
+cat > "$NEG/sgl_ansic_escaped_bt.sh" <<'FIXEOF'
+cat <<EOF
+${x:-$'\`id\`'}
+EOF
+FIXEOF
+printf 'cat <<EOF\r\nhello world\r\nEOF\r\n' > "$NEG/hdoc_crlf_clean.sh"
+for snf in sgl_cmdsub_safe.sh sgl_param_cmdsub_safe.sh sgl_escaped_bt.sh sgl_ansic_escaped_bt.sh hdoc_crlf_clean.sh; do
+  run_guard "$NEG" "$snf"
+  if [ "$LAST_RC" -eq 0 ]; then
+    ok "negative: $snf accepted (rc=0)"
+  else
+    bad "negative: $snf expected rc=0, got rc=$LAST_RC: $LAST_OUT"
+  fi
+done
 
 cat > "$NEG/quoted_single.sh" <<'FIXEOF'
 cat <<'QEOF'
