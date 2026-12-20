@@ -251,8 +251,10 @@ lbgh_shape "$TMP/lbgh-nopr"    81  0   15 0 "bug" "a normal issue" 0
 # A worktree whose origin names a real GitHub slug — the gate DERIVES the repo (there is no `LB_REPO`
 # env over-ride on purpose: pointing it at an empty repo would be a bypass). No commits needed; the
 # gate only reads `remote.origin.url`.
+git init -q --bare -b main "$TMP/lb-origin.git" >/dev/null 2>&1
 LBWT="$TMP/lbwt"; mkdir -p "$LBWT"
 ( cd "$LBWT" && git init -q . && git remote add origin https://github.com/daniel-ospina/agent-infra.git \
+    && git config url."$TMP/lb-origin.git".insteadOf https://github.com/daniel-ospina/agent-infra.git \
     && git -c user.email=t@t -c user.name=t commit -q --allow-empty -m init && git checkout -q --detach ) >/dev/null 2>&1
 # ⛔ THE LANE'S CWD MUST BE THE TARGET REPO (agent-infra#2724/#2694). lane.sh now asserts the
 # worktree's origin against the repo it was dispatched for and REFUSES (72) when they disagree — the
@@ -261,12 +263,14 @@ LBWT="$TMP/lbwt"; mkdir -p "$LBWT"
 # assertion exists to catch, and the suite would report gate regressions that are not regressions.
 LANECWD="$TMP/lanecwd"; mkdir -p "$LANECWD"
 ( cd "$LANECWD" && git init -q . && git remote add origin https://github.com/daniel-ospina/agent-infra.git \
+    && git config url."$TMP/lb-origin.git".insteadOf https://github.com/daniel-ospina/agent-infra.git \
     && git -c user.email=t@t -c user.name=t commit -q --allow-empty -m init && git checkout -q --detach ) >/dev/null 2>&1
 # A SECOND fixture WITH A COMMIT (and therefore a branch name). `git rev-parse --abbrev-ref HEAD` is
 # what the `prfix` evidence reads, and it fails on a repo with no commits — so the positive arm needs a
 # tree a branch can be named in, while the negative arm must be a real "branch exists, no PR" case.
 LBWT2="$TMP/lbwt2"; mkdir -p "$LBWT2"
 ( cd "$LBWT2" && git init -q . && git remote add origin https://github.com/daniel-ospina/agent-infra.git \
+    && git config url."$TMP/lb-origin.git".insteadOf https://github.com/daniel-ospina/agent-infra.git \
     && git -c user.email=t@t -c user.name=t commit -q --allow-empty -m init && git checkout -q --detach ) >/dev/null 2>&1
 
 # The AUTHORITATIVE stubs: exported functions (see the header). Each records that it answered, so a

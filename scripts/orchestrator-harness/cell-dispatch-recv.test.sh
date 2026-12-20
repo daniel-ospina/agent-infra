@@ -67,8 +67,16 @@ HOME="$T/home"; TMPDIR="$T/tmp"; export HOME TMPDIR
 # fixture's gh-rest/gh-limit PATH pair, ENV_FILE overrides the fixture cell's keys.env, and an
 # ambient AGENT_INFRA_PATH loads another checkout's lib.
 for _v in $(compgen -e 2>/dev/null | grep -E '^(GIT_|O_WORK$|ENV_FILE$|RECV_HARNESS_DIR$|AGENT_INFRA_PATH$|CELL_HOME$|GH_REPO$|LANE_REGISTRY_REPO$|HARNESS_REPO$|REPO$|CLAIM_REPO$|WORKTREE$)' 2>/dev/null || true); do
+  case "$_v" in GIT_CEILING_DIRECTORIES) continue ;; esac
   unset "$_v"
 done
+_ceil_add="$T:$(dirname "$T")"
+if [ -n "${GIT_CEILING_DIRECTORIES:-}" ]; then
+  GIT_CEILING_DIRECTORIES="${GIT_CEILING_DIRECTORIES}:${_ceil_add}"
+else
+  GIT_CEILING_DIRECTORIES="$_ceil_add"
+fi
+export GIT_CEILING_DIRECTORIES
 TMPDIR_RECV="$T/tmuxsock"; mkdir -p "$TMPDIR_RECV"
 _cleanup() {
   # A tmux server started by THIS suite is killed by its own socket dir going away; be explicit so a
@@ -2243,6 +2251,31 @@ ck "T4703f mutation attribution: reverting the -b arm reddens the remote-only ca
       && [ "$mrc" -eq 78 ] && [ "$(jsonf outcome "$mout")" = "cannot-verify" ] \
       && [ "$(jsonf detail "$mout")" = "git worktree add failed for reuse" ] \
       && [ "$_mut47_left" -eq 0 ] && echo 0 || echo 1)"
+
+# ── #2329: _recv_find_repo refuses an enclosing outer checkout even without GIT_CEILING_DIRECTORIES ──
+OUTER2329="$T/outer-2329"
+mkdir -p "$OUTER2329/cell/repos/plain" "$OUTER2329/o"
+: > "$OUTER2329/cell/keys.env"
+git -C "$OUTER2329" init -q -b main
+git -C "$OUTER2329" remote add origin https://github.com/daniel-ospina/outer-2329.git
+printf 'outer checkout test\n' > "$OUTER2329/b2329.md"
+_b2329="$(gzip -c "$OUTER2329/b2329.md" | base64 | tr -d '\n')"
+_sha2329="$(shasum -a 256 "$OUTER2329/b2329.md" 2>/dev/null | awk '{print $1}')"
+[ -n "$_sha2329" ] || _sha2329="$(sha256sum "$OUTER2329/b2329.md" | awk '{print $1}')"
+_did2329="2329000011112222"
+env -u GIT_DIR -u GIT_CONFIG_GLOBAL -u GIT_WORK_TREE -u GIT_CEILING_DIRECTORIES \
+    -u O_WORK -u ENV_FILE -u AGENT_INFRA_PATH \
+    CELL_HOME="$OUTER2329/cell" RECV_HARNESS_DIR="$FH" O="$OUTER2329/o" TMUX_TMPDIR="$TMPDIR_RECV" \
+    bash "$RECV" stage-chunk --dispatch-id "$_did2329" --name outer-lane --seq 0 --total 1 \
+    --brief-gz-b64 "$_b2329" >/dev/null 2>&1
+_out2329="$(env -u GIT_DIR -u GIT_CONFIG_GLOBAL -u GIT_WORK_TREE -u GIT_CEILING_DIRECTORIES \
+    -u O_WORK -u ENV_FILE -u AGENT_INFRA_PATH \
+    CELL_HOME="$OUTER2329/cell" RECV_HARNESS_DIR="$FH" O="$OUTER2329/o" TMUX_TMPDIR="$TMPDIR_RECV" \
+    bash "$RECV" stage --dispatch-id "$_did2329" --name outer-lane --brief-sha256 "$_sha2329" \
+    --repo daniel-ospina/outer-2329 --branch fix/x --base main 2>/dev/null)"
+_rc2329=$?
+ck "T2329 _recv_find_repo refuses enclosing outer repo even when GIT_CEILING_DIRECTORIES is unset (rc=$_rc2329 outcome=$(jsonf outcome "$_out2329"))" \
+   "$([ "$_rc2329" -eq 5 ] && [ "$(jsonf outcome "$_out2329")" = "repo-checkout-not-found" ] && echo 0 || echo 1)"
 
 echo
 echo "── results: $PASS passed, $FAIL failed ──"

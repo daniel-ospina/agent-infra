@@ -7,6 +7,20 @@
 # treats it as "this process is not a dispatch", and a suite that wants to GRADE the recorder clears it
 # explicitly and points `BRIEF_GATE_TELEMETRY_LOG` at its own temp file (`brief-gate.test.sh` §L).
 export BRIEF_GATE_NO_TELEMETRY=1
+# ⛔ CEILING THE SHARD TEMP ROOTS (agent-infra#2329). Prevents any test running under `/tmp`,
+# `/var/tmp`, `/var/folders`, `$TMPDIR`, or `$RUNNER_TEMP` from walking up into an enclosing git repo.
+_shard_ceil="/tmp:/private/tmp:/var/tmp:/private/var/tmp:/var/folders:/private/var/folders"
+for _shard_cand in "${TMPDIR:-}" "${RUNNER_TEMP:-}"; do
+  [ -n "$_shard_cand" ] && [ -d "$_shard_cand" ] || continue
+  _shard_cand_p="$(CDPATH= cd -P -- "$_shard_cand" 2>/dev/null && pwd -P)" || continue
+  case ":$_shard_ceil:" in *":$_shard_cand_p:"*) ;; *) _shard_ceil="${_shard_ceil}:$_shard_cand_p" ;; esac
+done
+if [ -n "${GIT_CEILING_DIRECTORIES:-}" ]; then
+  GIT_CEILING_DIRECTORIES="${GIT_CEILING_DIRECTORIES}:${_shard_ceil}"
+else
+  GIT_CEILING_DIRECTORIES="$_shard_ceil"
+fi
+export GIT_CEILING_DIRECTORIES
 # run-bash-shards.sh — #1369: THE single list of bash shards. Both lanes call this script.
 #
 # WHY THIS FILE EXISTS (the design, not just the code)

@@ -1489,7 +1489,9 @@ chmod +x "$TMP/bin/gh"
 # 82 passed / 14 failed, all "rc=74 started=0"). A fixture with a GitHub origin makes the reading
 # explicit, exactly as `capacity-transfer.test.sh` §LB does — the arms then test their SUBJECT.
 FIXREPO="$TMP/repofix"; mkdir -p "$FIXREPO"
+git init -q --bare -b main "$TMP/repofix-origin.git"
 git init -q "$FIXREPO" && git -C "$FIXREPO" remote add origin https://github.com/owner/repo.git
+git -C "$FIXREPO" config url."$TMP/repofix-origin.git".insteadOf https://github.com/owner/repo.git
 
 # drive <load> <label> [<max-load>] — runs the SHIPPED run_agent under a controlled reading. `load1`
 # is re-declared AFTER sourcing, which is the seam described at the top. `pi` is a stub; every
@@ -1709,7 +1711,9 @@ git -C "$RREPO" init -q -b main
 # now assert the worktree's origin against the target slug and refuse (72) when it differs or is
 # unreadable — so a fixture with no origin would be refused by the REPO gate and every load/disk arm
 # below would assert a gate that never ran.
+git init -q --bare -b main "$RIG/origin.git"
 git -C "$RREPO" remote add origin https://github.com/daniel-ospina/agent-infra.git
+git -C "$RREPO" config url."$RIG/origin.git".insteadOf https://github.com/daniel-ospina/agent-infra.git
 git -C "$RREPO" -c user.email=t@t -c user.name=t commit -q --allow-empty -m init
 git -C "$RREPO" branch work
 git -C "$RREPO" branch adoptbranch   # adopt-fix gets its OWN branch: `work` is already checked out
@@ -6298,7 +6302,9 @@ ck "…and NAMES the cap and the preserved snapshot, so the loss is visible in t
 # the cap still fires, the snapshot still genuinely fails, and the status must still say so.
 NWT="$CAPRIG/norepo-wt"; mkdir -p "$NWT"
 git -C "$NWT" init -q -b main
+git init -q --bare -b main "$CAPRIG/nwt-origin.git"
 git -C "$NWT" remote add origin https://github.com/owner/repo.git
+git -C "$NWT" config url."$CAPRIG/nwt-origin.git".insteadOf https://github.com/owner/repo.git
 git -C "$NWT" -c user.email=t@t -c user.name=t commit -q --allow-empty -m init
 pi() { sleep 30; }
 export -f pi
@@ -6703,7 +6709,9 @@ ck "T2-6 tail= cannot spoof net_class/net_code in AGENT_PREFLIGHT_WHY (got: $_t2
 echo
 echo "=== #4416: KIND=reviewer policy, shared primitives, preflight AGENT_STARTED, rc=127 ==="
 _r44="$TMP/r4416"; mkdir -p "$_r44/O/state" "$_r44/O/logs" "$_r44/bin" "$_r44/repo"
+git init -q --bare -b main "$_r44/origin.git"
 git init -q "$_r44/repo" && git -C "$_r44/repo" remote add origin https://github.com/owner/repo.git
+git -C "$_r44/repo" config url."$_r44/origin.git".insteadOf https://github.com/owner/repo.git
 git -C "$_r44/repo" -c user.name=t -c user.email=t@t commit --allow-empty -q -m init
 printf '#!/bin/sh\necho "PI_RAN_4416" >> "$PI_LOG"\nexit 0\n' > "$_r44/bin/pi"; chmod +x "$_r44/bin/pi"
 printf '#!/bin/sh\ncase "$*" in *state=open*) echo 0 ;; *state=closed*) : ;; *) exit 1 ;; esac\n' > "$_r44/bin/gh"; chmod +x "$_r44/bin/gh"
