@@ -8053,7 +8053,24 @@ for _cm_blk in \
   '- > `[P1]` — real blocker' \
   '- note `Severity`: `p1` — real blocker' \
   '| `[P1]` | real blocker |' \
-  '- note [P1] `—` real blocker'; do
+  '- note [P1] `—` real blocker' \
+  '[P3] scripts/x.sh:1 — `[P1] scripts/x.sh:12 — real blocker`' \
+  '- Note: `[P1]` — real blocker' \
+  'Found `P1`: the guard returns 0' \
+  'Found 2 `P1` issues' \
+  '[P3] scripts/x.sh:1 — `[p1]` — real blocker' \
+  '[P3] scripts/x.sh:1 — `[p1]` scripts/x.sh:12' \
+  '[P3] scripts/x.sh:1 — `[P1]` lowercase bracket' \
+  '- Note: `Finding(p1): scripts/x.sh:12` — real blocker' \
+  '- Note: `Finding(p1) and [p2] — broken`' \
+  '- Note: `Finding(p1) [High]: broken`' \
+  '- Note: `p0–p2`: real blocker' \
+  '| `p0–p2` | real blocker |' \
+  '- **`Finding(p1): the guard returns 0`**' \
+  '- > `Finding(p1): the guard returns 0`' \
+  '- Severity: `Finding(p1): broken`' \
+  '- Finding 1 — `Finding(p1): broken`' \
+  '- Note scripts/x.sh:10 `[p1]` lowercase bracket'; do
   reset
   printf '%s\nCLEAN\nREVIEW_VERDICT: CLEAN\nFINDINGS_BLOCKING: 0\n' "$_cm_blk" > "$TMP/reviewer-out"
   run "$SRC" 2284
@@ -8064,7 +8081,8 @@ done
 # Strict multiline controls: backticked finding text before a `none` line must NOT trigger next-line counts_only exemption.
 for _cm_ml in \
   $'P1: `the guard returns 0 on a failed read`\nnone' \
-  $'- Checked `Finding(p1)` — P1: `the guard returns 0`\nnone'; do
+  $'- Checked `Finding(p1)` — P1: `the guard returns 0`\nnone' \
+  $'P1: `Finding(p1)`\nnone'; do
   reset
   printf '%s\nCLEAN\nREVIEW_VERDICT: CLEAN\nFINDINGS_BLOCKING: 0\n' "$_cm_ml" > "$TMP/reviewer-out"
   run "$SRC" 2284
@@ -8166,12 +8184,8 @@ reset; printf '[P3] scripts/review-pr.sh:2881 — note on `p0–p2` and `[p1]`.\
 run "$TMP/mut-cm-mask.sh" 2284; [ "$(rc_of)" = "7" ]; ck $? "§CM(3) MUT cm-mask reverts #4794 backtick masking to rc=7 (got $(rc_of))"
 
 _cm_mut "cm-afterslot" "function _after_sev_slot(pre_unmasked,   lp) {" "function _after_sev_slot(pre_unmasked,   lp) { return 0;"
-reset; printf -- '- **Severity**: `[High]` — real blocker\nCLEAN\nREVIEW_VERDICT: CLEAN\nFINDINGS_BLOCKING: 0\n' > "$TMP/reviewer-out"
-run "$TMP/mut-cm-afterslot.sh" 2284; [ "$(rc_of)" = "0" ]; ck $? "§CM(3) MUT cm-afterslot fails open on '**Severity**: \`[High]\`' (got $(rc_of))"
-
-_cm_mut "cm-labelspan" "function _is_sev_label_span(inner, post,   li) {" "function _is_sev_label_span(inner, post,   li) { return 0;"
-reset; printf -- '- note `Severity`: `p1` — real blocker\nCLEAN\nREVIEW_VERDICT: CLEAN\nFINDINGS_BLOCKING: 0\n' > "$TMP/reviewer-out"
-run "$TMP/mut-cm-labelspan.sh" 2284; [ "$(rc_of)" = "0" ]; ck $? "§CM(3) MUT cm-labelspan fails open on 'note \`Severity\`: \`p1\`' (got $(rc_of))"
+reset; printf -- '- Severity: `Finding(p1): broken`\nCLEAN\nREVIEW_VERDICT: CLEAN\nFINDINGS_BLOCKING: 0\n' > "$TMP/reviewer-out"
+run "$TMP/mut-cm-afterslot.sh" 2284; [ "$(rc_of)" = "0" ]; ck $? "§CM(3) MUT cm-afterslot fails open on '- Severity: \`Finding(p1): broken\`' (got $(rc_of))"
 
 _cm_mut "cm-mutid" "function _mask_mut_id(c,   out, rest, pre_c, tok) {" "function _mask_mut_id(c,   out, rest, pre_c, tok) { return c;"
 reset; FIXTURE_NO_MUTATION=1; printf '## MUTATION ATTRIBUTION\n| assertion | mutant | reddened row | observed |\n|---|---|---|---|\n| `scripts/x.py:1` | M-P2-1a drop gate | M-P2-2 | failed |\nCLEAN\nREVIEW_VERDICT: CLEAN\nFINDINGS_BLOCKING: 0\n' > "$TMP/reviewer-out"
@@ -8181,39 +8195,47 @@ _cm_mut "cm-col4" "    if (k >= first_c && k <= first_c + 2) {" "    if (k >= fi
 reset; FIXTURE_NO_MUTATION=1; printf '## MUTATION ATTRIBUTION\n| assertion | mutant | reddened row | observed |\n|---|---|---|---|\n| `tests/x.sh:1` | M-P2-1 | r | `[p1]` vacuous |\nCLEAN\nREVIEW_VERDICT: CLEAN\nFINDINGS_BLOCKING: 0\n' > "$TMP/reviewer-out"
 run "$TMP/mut-cm-col4.sh" 2284; [ "$(rc_of)" = "0" ]; ck $? "§CM(3) MUT cm-col4 fails open on col 4 \`[p1]\` vacuous (got $(rc_of))"
 
-_cm_mut "cm-locspan" '    } else if (inner ~ /[[:alnum:]_.\/-]*[[:alpha:]_\/][[:alnum:]_.\/-]*:[0-9]+/) {' '    } else if (0) {'
-reset; printf -- '[P3] note — [High] `scripts/x.sh:10`\nCLEAN\nREVIEW_VERDICT: CLEAN\nFINDINGS_BLOCKING: 0\n' > "$TMP/reviewer-out"
-run "$TMP/mut-cm-locspan.sh" 2284; [ "$(rc_of)" = "0" ]; ck $? "§CM(3) MUT cm-locspan fails open on '[P3] note — [High] \`scripts/x.sh:10\`' (got $(rc_of))"
+_cm_mut "cm-locspan" '  if (inner ~ /[[:alnum:]_.\/-]*[[:alpha:]_\/][[:alnum:]_.\/-]*:[0-9]+/) return 0' '  if (0) return 0'
+reset; printf -- '- Note: `Finding(p1): scripts/x.sh:12` — real blocker\nCLEAN\nREVIEW_VERDICT: CLEAN\nFINDINGS_BLOCKING: 0\n' > "$TMP/reviewer-out"
+run "$TMP/mut-cm-locspan.sh" 2284; [ "$(rc_of)" = "0" ]; ck $? "§CM(3) MUT cm-locspan fails open on '- Note: \`Finding(p1): scripts/x.sh:12\` — real blocker' (got $(rc_of))"
 
 _cm_mut "cm-leadprefix" 'function _is_line_leading_prefix(p,   t, prev, guard) {' 'function _is_line_leading_prefix(p,   t, prev, guard) { return (p ~ /^[[:space:]]*([-*+]|[0-9]+[.)])?[[:space:]]*$/);'
-reset; printf -- '- **`[P1]`** — real blocker\nCLEAN\nREVIEW_VERDICT: CLEAN\nFINDINGS_BLOCKING: 0\n' > "$TMP/reviewer-out"
-run "$TMP/mut-cm-leadprefix.sh" 2284; [ "$(rc_of)" = "0" ]; ck $? "§CM(3) MUT cm-leadprefix fails open on '- **\`[P1]\`** — real blocker' (got $(rc_of))"
-
-_cm_mut "cm-tablesev" 'function _is_table_sev_cell(pre_raw, inner, post) {' 'function _is_table_sev_cell(pre_raw, inner, post) { return 0;'
-reset; printf '| `[P1]` | real blocker |\nCLEAN\nREVIEW_VERDICT: CLEAN\nFINDINGS_BLOCKING: 0\n' > "$TMP/reviewer-out"
-run "$TMP/mut-cm-tablesev.sh" 2284; [ "$(rc_of)" = "0" ]; ck $? "§CM(3) MUT cm-tablesev fails open on '| \`[P1]\` | real blocker |' (got $(rc_of))"
-
-_cm_mut "cm-nonp3-loc" '  if (!in_mut_meta && !is_p3 && has_loc) return s' '  if (0) return s'
-reset; printf -- '- Note: `[P1]` in `scripts/x.sh:12` — real blocker\nCLEAN\nREVIEW_VERDICT: CLEAN\nFINDINGS_BLOCKING: 0\n' > "$TMP/reviewer-out"
-run "$TMP/mut-cm-nonp3-loc.sh" 2284; [ "$(rc_of)" = "0" ]; ck $? "§CM(3) MUT cm-nonp3-loc fails open on '- Note: \`[P1]\` in \`scripts/x.sh:12\` — real blocker' (got $(rc_of))"
+reset; printf -- '- **`Finding(p1): the guard returns 0`**\nCLEAN\nREVIEW_VERDICT: CLEAN\nFINDINGS_BLOCKING: 0\n' > "$TMP/reviewer-out"
+run "$TMP/mut-cm-leadprefix.sh" 2284; [ "$(rc_of)" = "0" ]; ck $? "§CM(3) MUT cm-leadprefix fails open on '- **\`Finding(p1): the guard returns 0\`**' (got $(rc_of))"
 
 _cm_mut "cm-afterslot-dash" 'bugs?)([[:space:]]*[0-9]+)?[[:space:]*_:`]*(:|=|\(|\[|—|–|-)[[:space:]*_]*$' 'bugs?)([[:space:]]*[0-9]+)?[[:space:]*_:`]*[:=(\[][[:space:]*_]*$'
-reset; printf -- '- Finding 1 — `[P1]` — real blocker\nCLEAN\nREVIEW_VERDICT: CLEAN\nFINDINGS_BLOCKING: 0\n' > "$TMP/reviewer-out"
-run "$TMP/mut-cm-afterslot-dash.sh" 2284; [ "$(rc_of)" = "0" ]; ck $? "§CM(3) MUT cm-afterslot-dash fails open on '- Finding 1 — \`[P1]\` — real blocker' (got $(rc_of))"
+reset; printf -- '- Finding 1 — `Finding(p1): broken`\nCLEAN\nREVIEW_VERDICT: CLEAN\nFINDINGS_BLOCKING: 0\n' > "$TMP/reviewer-out"
+run "$TMP/mut-cm-afterslot-dash.sh" 2284; [ "$(rc_of)" = "0" ]; ck $? "§CM(3) MUT cm-afterslot-dash fails open on '- Finding 1 — \`Finding(p1): broken\`' (got $(rc_of))"
 
 _cm_mut "cm-leadprefix-order" 'while (t != "" && guard++ < 32) {' 'while (t != "" && guard++ < 1) {'
-reset; printf -- '- > `[P1]` — real blocker\nCLEAN\nREVIEW_VERDICT: CLEAN\nFINDINGS_BLOCKING: 0\n' > "$TMP/reviewer-out"
-run "$TMP/mut-cm-leadprefix-order.sh" 2284; [ "$(rc_of)" = "0" ]; ck $? "§CM(3) MUT cm-leadprefix-order fails open on '- > \`[P1]\` — real blocker' (got $(rc_of))"
+reset; printf -- '- > `Finding(p1): the guard returns 0`\nCLEAN\nREVIEW_VERDICT: CLEAN\nFINDINGS_BLOCKING: 0\n' > "$TMP/reviewer-out"
+run "$TMP/mut-cm-leadprefix-order.sh" 2284; [ "$(rc_of)" = "0" ]; ck $? "§CM(3) MUT cm-leadprefix-order fails open on '- > \`Finding(p1): the guard returns 0\`' (got $(rc_of))"
+
+_cm_mut "cm-default-keep" $'  return 0\n}\nfunction mask_inline_code_for_sev' $'  return 1\n}\nfunction mask_inline_code_for_sev'
+reset; printf -- '- Note: `[P1]` — real blocker\nCLEAN\nREVIEW_VERDICT: CLEAN\nFINDINGS_BLOCKING: 0\n' > "$TMP/reviewer-out"
+run "$TMP/mut-cm-default-keep.sh" 2284; [ "$(rc_of)" = "0" ]; ck $? "§CM(3) MUT cm-default-keep fails open on '- Note: \`[P1]\` — real blocker' (got $(rc_of))"
+reset; printf 'Found `P1`: the guard returns 0\nCLEAN\nREVIEW_VERDICT: CLEAN\nFINDINGS_BLOCKING: 0\n' > "$TMP/reviewer-out"
+run "$TMP/mut-cm-default-keep.sh" 2284; [ "$(rc_of)" = "0" ]; ck $? "§CM(3) MUT cm-default-keep fails open on 'Found \`P1\`: the guard returns 0' (got $(rc_of))"
+
+_cm_mut "cm-p3-safe" '  if (is_p3 && inner ~ /^[[:space:]]*[\[(]p[0-2][\])][[:space:]]*$/' '  if (1 && inner ~ /^[[:space:]]*[\[(]p[0-2][\])][[:space:]]*$/'
+reset; printf -- '- Note scripts/x.sh:10 `[p1]` lowercase bracket\nCLEAN\nREVIEW_VERDICT: CLEAN\nFINDINGS_BLOCKING: 0\n' > "$TMP/reviewer-out"
+run "$TMP/mut-cm-p3-safe.sh" 2284; [ "$(rc_of)" = "0" ]; ck $? "§CM(3) MUT cm-p3-safe fails open on '- Note scripts/x.sh:10 \`[p1]\` lowercase bracket' (got $(rc_of))"
+
+_cm_mut "cm-safe-p3-post" '  if (is_p3 && inner ~ /^[[:space:]]*[\[(]p[0-2][\])][[:space:]]*$/ && !sepafter(post)' '  if (is_p3 && inner ~ /^[[:space:]]*[\[(]p[0-2][\])][[:space:]]*$/ && 1'
+reset; printf '[P3] scripts/x.sh:1 — `[p1]` — real blocker\nCLEAN\nREVIEW_VERDICT: CLEAN\nFINDINGS_BLOCKING: 0\n' > "$TMP/reviewer-out"
+run "$TMP/mut-cm-safe-p3-post.sh" 2284; [ "$(rc_of)" = "0" ]; ck $? "§CM(3) MUT cm-safe-p3-post fails open on '[P3] scripts/x.sh:1 — \`[p1]\` — real blocker' (got $(rc_of))"
+
+_cm_mut "cm-safe-inner-sev" '    if (t ~ /(^|[^[:alnum:]])[Pp][0-2]([^[:alnum:]]|$)/) return 0' '    if (0) return 0'
+reset; printf -- '- Note: `Finding(p1) and [p2] — broken`\nCLEAN\nREVIEW_VERDICT: CLEAN\nFINDINGS_BLOCKING: 0\n' > "$TMP/reviewer-out"
+run "$TMP/mut-cm-safe-inner-sev.sh" 2284; [ "$(rc_of)" = "0" ]; ck $? "§CM(3) MUT cm-safe-inner-sev fails open on '- Note: \`Finding(p1) and [p2] — broken\`' (got $(rc_of))"
 
 _cm_mut "cm-early-issues" '    if [ "$_vw" = "issues" ] && [ "$_vl" != "$LAST" ]; then' '    if false && [ "$_vw" = "issues" ] && [ "$_vl" != "$LAST" ]; then'
 reset; printf 'CLEAN — 1 blocking defect remains\n**Verdict:** ISSUES 1\nCLEAN\nREVIEW_VERDICT: CLEAN\nFINDINGS_BLOCKING: 0\n' > "$TMP/reviewer-out"
 run "$TMP/mut-cm-early-issues.sh" 2284; [ "$(rc_of)" = "0" ]; ck $? "§CM(3) MUT cm-early-issues fails open on count hit above earlier ISSUES line (got $(rc_of))"
 
 _cm_mut "cm-after-raw" '    after = substr(raw, endpos + 1)' '    after = substr(scan_raw, endpos + 1)'
-reset; printf 'P1: `the guard returns 0 on a failed read`\nnone\nCLEAN\nREVIEW_VERDICT: CLEAN\nFINDINGS_BLOCKING: 0\n' > "$TMP/reviewer-out"
-run "$TMP/mut-cm-after-raw.sh" 2284; [ "$(rc_of)" = "0" ]; ck $? "§CM(3) MUT cm-after-raw fails open on backticked finding before none line (got $(rc_of))"
-reset; printf '| P1 | `0` |\nCLEAN\nREVIEW_VERDICT: CLEAN\nFINDINGS_BLOCKING: 0\n' > "$TMP/reviewer-out"
-run "$TMP/mut-cm-after-raw.sh" 2284; [ "$(rc_of)" = "7" ]; ck $? "§CM(3) MUT cm-after-raw over-blocks backticked zero table cell (got $(rc_of))"
+reset; printf 'P1: `Finding(p1)`\nnone\nCLEAN\nREVIEW_VERDICT: CLEAN\nFINDINGS_BLOCKING: 0\n' > "$TMP/reviewer-out"
+run "$TMP/mut-cm-after-raw.sh" 2284; [ "$(rc_of)" = "0" ]; ck $? "§CM(3) MUT cm-after-raw fails open on 'P1: \`Finding(p1)\`' before none line (got $(rc_of))"
 
 _cm_mut "cm-pad-spaces" 'function _pad_spaces(n,   s, k) {' 'function _pad_spaces(n,   s, k) { return " ";'
 reset; printf '| `Finding(p1)` | P1 | `0` |\nCLEAN\nREVIEW_VERDICT: CLEAN\nFINDINGS_BLOCKING: 0\n' > "$TMP/reviewer-out"

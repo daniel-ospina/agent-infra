@@ -2952,13 +2952,16 @@ function _row_states_finding(l,   s, _ls, _le, _de, _dec, _noun, _r) {
   LS = _ls; LE = _le; DE = _de; DEC = _dec; NOUN_CUE = _noun
   return _r
 }
-# #4807: inline-code masking applies only inside MUTATION ATTRIBUTION cols 1-3 (in_mut_meta=1),
-# inside [P3]-leading non-blocking notes (_is_p3_line), or on lines carrying no path:line location.
-# Non-[P3], non-mutation-metadata lines with any path:line bypass masking completely (parity with main).
-# When masking runs, paired CommonMark spans (k-run parity; unclosed = fail-closed) are masked while
-# keeping line-leading spans (unless in_mut_meta=1), standalone non-mutation table severity cells,
-# and explicit severity/finding label slots unmasked, and replacing path:line spans with exact-length
-# " a:0 " + spaces (and other masked spans / mutant IDs with exact-length spaces) so endpos aligns with raw.
+# #4807: fail-closed default-keep inline-code masking. Inside MUTATION ATTRIBUTION cols 1-3
+# (in_mut_meta=1), paired CommonMark spans are masked with exact-length spaces (preserving
+# " a:0 " + spaces for path:line spans; col 4 remains 100% unmasked). Outside cols 1-3
+# (in_mut_meta=0), every backtick span stays UNMASKED by default unless _is_safe_code_span()
+# proves it is not line-leading, not after a severity slot, carries no path:line, and matches
+# one of three narrow lowercase code-literal shapes: (1) p0-p2 range literal with no trailing
+# separator/pipe, (2) standalone lowercase [p0-2]/(p0-2) on a [P3]-leading line with no trailing
+# separator/pipe/location, or (3) identifier-attached lowercase ident(p0-2)/ident[p0-2] whose
+# remainder carries no bounded [Pp][0-2] and no label() severity word (unquoted forms stay
+# pinned by §CK(4a)). Exact-length masking keeps endpos aligned with raw.
 function _pad_spaces(n,   s, k) {
   s = ""
   for (k = 0; k < n; k++) s = s " "
@@ -2971,17 +2974,6 @@ function _is_p3_line(s,   t) {
   sub(/^([-*+]|[0-9]+[.)])[[:space:]]+/, "", t)
   sub(/^[*_`]+/, "", t)
   return (tolower(t) ~ /^\[p3\]([^[:alnum:]]|$)/)
-}
-function _is_pure_sev_inner(inner,   li) {
-  li = tolower(inner)
-  return (li ~ /^[[:space:]*_(\[]*(p[0-2]|critical|high|major|blocker|blocking|medium)[[:space:]*_)\]]*$/)
-}
-function _is_table_sev_cell(pre_raw, inner, post) {
-  return (pre_raw ~ /\|[[:space:]*_]*$/ && post ~ /^[[:space:]*_]*(\||$)/ && _is_pure_sev_inner(inner))
-}
-function _is_sev_label_span(inner, post,   li) {
-  li = tolower(inner)
-  return (li ~ /^[[:space:]]*(severity|priority|findings?|blockers?|issues?|defects?|bugs?)([[:space:]]*[0-9]+)?[[:space:]]*$/ && post ~ /^[[:space:]*_]*[:=]/)
 }
 function _after_sev_slot(pre_unmasked,   lp) {
   lp = tolower(pre_unmasked)
@@ -3004,10 +2996,24 @@ function _is_line_leading_prefix(p,   t, prev, guard) {
   }
   return (t == "")
 }
-function mask_inline_code_for_sev(s, in_mut_meta,   is_p3, has_loc, n, i, j, k, cpos, ck, found, pre_raw, inner, post, res, bt_run) {
+function _is_safe_code_span(is_p3, pre_raw, inner, post,   t, lo) {
+  if (_is_line_leading_prefix(pre_raw)) return 0
+  if (_after_sev_slot(pre_raw)) return 0
+  if (inner ~ /[[:alnum:]_.\/-]*[[:alpha:]_\/][[:alnum:]_.\/-]*:[0-9]+/) return 0
+  if (inner ~ /^[[:space:]]*p[0-2]([[:space:]]*(–|-|\.\.|\/)[[:space:]]*p?[0-2])+[[:space:]]*$/ && !sepafter(post) && post !~ /^[[:space:]*_`]*\|/) return 1
+  if (is_p3 && inner ~ /^[[:space:]]*[\[(]p[0-2][\])][[:space:]]*$/ && !sepafter(post) && post !~ /^[[:space:]*_`]*\|/ && post !~ /[[:alnum:]_.\/-]*[[:alpha:]_\/][[:alnum:]_.\/-]*:[0-9]+/) return 1
+  if (inner ~ /[[:alnum:]_][\[(]p[0-2][\])]/) {
+    t = inner
+    gsub(/[[:alnum:]_]+[\[(]p[0-2][\])]/, " ", t)
+    if (t ~ /(^|[^[:alnum:]])[Pp][0-2]([^[:alnum:]]|$)/) return 0
+    lo = tolower(t)
+    if (lo ~ /(^|[^[:alnum:]])(critical|high|major|blocker|medium)([^[:alnum:]]|$)/) return 0
+    return 1
+  }
+  return 0
+}
+function mask_inline_code_for_sev(s, in_mut_meta,   is_p3, n, i, j, k, cpos, ck, found, pre_raw, inner, post, res, bt_run) {
   is_p3 = _is_p3_line(s)
-  has_loc = (s ~ /[[:alnum:]_.\/-]*[[:alpha:]_\/][[:alnum:]_.\/-]*:[0-9]+/)
-  if (!in_mut_meta && !is_p3 && has_loc) return s
   n = length(s); i = 1; res = ""
   while (i <= n) {
     if (substr(s, i, 1) != "`") {
@@ -3034,12 +3040,16 @@ function mask_inline_code_for_sev(s, in_mut_meta,   is_p3, has_loc, n, i, j, k, 
     inner = substr(s, j, cpos - j)
     post = substr(s, cpos + k)
     bt_run = substr(s, i, cpos + k - i)
-    if ((!in_mut_meta && (_is_line_leading_prefix(pre_raw) || _is_table_sev_cell(pre_raw, inner, post))) || _after_sev_slot(res) || _is_sev_label_span(inner, post)) {
-      res = res bt_run
-    } else if (inner ~ /[[:alnum:]_.\/-]*[[:alpha:]_\/][[:alnum:]_.\/-]*:[0-9]+/) {
-      res = res " a:0 " _pad_spaces(length(bt_run) - 5)
-    } else {
+    if (in_mut_meta) {
+      if (inner ~ /[[:alnum:]_.\/-]*[[:alpha:]_\/][[:alnum:]_.\/-]*:[0-9]+/) {
+        res = res " a:0 " _pad_spaces(length(bt_run) - 5)
+      } else {
+        res = res _pad_spaces(length(bt_run))
+      }
+    } else if (_is_safe_code_span(is_p3, pre_raw, inner, post)) {
       res = res _pad_spaces(length(bt_run))
+    } else {
+      res = res bt_run
     }
     i = cpos + k
   }
