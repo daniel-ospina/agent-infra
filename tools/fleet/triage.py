@@ -687,19 +687,21 @@ def question_triage_module():
 _DONE_CLAUSE = re.compile(
     r"\b(?:merged|landed|fixed|chose|chosen|shipped|deployed|completed|finished|recorded|"
     r"approved|decided|recommended|implemented|updated|added|removed|verified|ran|passed|"
-    r"wrote|posted|closed|pushed|committed|sent|opened|signed|released|replied|responded)\b", re.I)
+    r"wrote|posted|closed|pushed|committed|sent|opened|signed|released|replied|responded|"
+    r"won|led|reduced|increased|saved|worked|held|stayed|remained)\b", re.I)
 # Owner-decision request cues in declarative (no '?') form. Imperative at the
 # clause start or an owner-addressed request — never a bare report verb like
 # "the bench results recommend that…".
 _DECLARATIVE_CUE = re.compile(
     r"^\s*(?:please\s+|then\s+|now\s+)?(?:approve|recommend|pick|choose|decide|select|"
     r"rule\s+on|sign\s*off)\b|"
-    r"^\s*i\s+(?:recommend|suggest|propose)\s+(?:option|that)\b|"
-    r"^\s*option\s+[A-Za-z0-9]\b|"
+    r"^\s*(?:i|we|the\s+lane)\s+(?:recommend|suggest|propose)\s+(?:option|that)\b|"
     r"\b(?:need|needs|want|wants)\s+you\s+to\s+(?:approve|recommend|pick|choose|decide|"
     r"select|confirm|rule)\b|\b(?:we\s+should|should\s+(?:we|i)|shall\s+(?:we|i)|"
     r"can\s+we|do\s+we)\b|\bwhich\s+(?:option|one|approach|path)\b|"
-    r"\bchoose\s+between\b|\b(?:pick|choose)\s+option\b|\bgo\s+with\s+option\b|"
+    r"\b(?:choose|choice|decision)\s+between\b|\bneeds?\s+a\s+(?:choice|decision)\b|"
+    r"\b(?:pick|choose)\s+option\b|\bgo\s+with\s+option\b|"
+    r"\boption\s+[A-Za-z0-9]\b[^.]{0,40}\b(?:vs|better|prefer|instead|recommend|choose|pick)\b|"
     r"\bdecide\s+(?:whether|between)\b|\bneeds?\s+(?:your\s+)?(?:approval|decision|call)\b|"
     r"\b(?:approval|decision|sign[- ]?off)\s+(?:needed|required)\b", re.I)
 

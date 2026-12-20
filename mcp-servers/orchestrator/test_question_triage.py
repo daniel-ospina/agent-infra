@@ -350,6 +350,7 @@ def test_trivial_patterns_are_whole_text_and_do_not_override_questions(tmp_path)
     assert qt.is_trivial_ask("Should I continue with the next step?") is True
     assert qt.is_trivial_ask("Please run the tests or the linter.") is True
     assert qt.is_trivial_ask("Please fix the typo or refactor the module.") is False
+    assert qt.is_trivial_ask("Please fix the typo or update the snapshot.") is True
     assert qt.is_trivial_ask("Please run the tests or rewrite the entire module.") is False
     r_ok = qt.triage("Should I continue with the next step?", transport=_transport_for(sig),
                      store=_store(tmp_path), persist=False)
@@ -684,6 +685,10 @@ def test_text_guard_flags_guard_degraded_prose_without_files(tmp_path):
               "Rewrite the copy for the settings page.",
               "Update the copy on the checkout page.",
               "Should we tweak the copy for the settings page?",
+              "Rewrite the copy on the new user settings page.",
+              "Update the copy on the checkout form.",
+              "Tweak the label in the settings panel.",
+              "Update the message in the landing modal.",
               "Should we add a new public MCP tool for reminders?"):
         r = qt.triage(q, store=_store(tmp_path), persist=False)
         assert r["degraded"] is True
@@ -723,7 +728,8 @@ def test_submit_brief_unknown_receipt_and_missing_route_are_refused(tmp_path):
                                         for f in b["exact_failures"]), b
     for wf in ("auto-continue", "decide-locally", "auto-fix-process",
                "research-then-recheck", "clarify-or-research-before-asking",
-               "auto_approval", "no-decision-needed", "pending-approval"):
+               "auto_approval", "no-decision-needed", "pending-approval",
+               "tortoise-decide:full auto-approval"):
         c = qt.submit_brief(good, required_workflow=wf, store=_store(tmp_path))
         assert c["refused"] is True and any(f["code"] == "route_does_not_reach_daniel"
                                             for f in c["exact_failures"]), (wf, c)

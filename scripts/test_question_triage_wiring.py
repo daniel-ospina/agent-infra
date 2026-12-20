@@ -133,12 +133,17 @@ def test_completed_reports_are_not_misread_as_asks(monkeypatch, tmp_path):
         "Blocked on the migration, fixed it. See docs/ops/owner-question.md.",
         "I was blocked on the review; it is done now. See docs/ops/owner-question.md.",
         "The bench results recommend that we keep Option A. See docs/ops/owner-question.md.",
+        "Option A won after benchmarking. See #1234.",
     ):
         d = triage.ask_signal_detail(report)
         assert d["ask_signal"] == triage.NOT_ASKED, (report, d)
     # genuine degraded opaque asks are still ASKED (and carry the bounce refusal)
     for opaque in (
         "issue 1234 blocked, I recommend option B",
+        "issue 1234 blocked, we recommend option B",
+        "issue 1234 is blocked on option A vs option B",
+        "issue 1234 blocked on the choice between A and B",
+        "issue 1234 blocked, this needs a choice between A and B",
         "PR #4897 needs a choice, choose option A or B",
         "See #1610 and pick option B",
         "ticket #4166 blocked, go with option A",
