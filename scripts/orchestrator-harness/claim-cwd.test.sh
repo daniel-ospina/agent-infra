@@ -421,9 +421,9 @@ R11B="$(mk_box c11b)" || { echo "❌ could not build the C11b fixture"; exit 2; 
 mkdir -p "$R11A/sub" "$R11B/sub" "$T/c11-decoy/target"
 ln -s "$R11A/sub" "$R11B/link_to_a_sub"
 ln -s "$R11B/sub" "$R11A/link_to_b_sub"
-"$REAL_GIT" -C "$R11A" commit -q --allow-empty -m "wip-a"
+"$REAL_GIT" -C "$R11A" -c user.name=test -c user.email=test@example.com commit -q --allow-empty -m "wip-a"
 "$REAL_GIT" -C "$R11A" push -q origin HEAD:refs/wip/issue-4800-a
-"$REAL_GIT" -C "$R11B" commit -q --allow-empty -m "wip-b"
+"$REAL_GIT" -C "$R11B" -c user.name=test -c user.email=test@example.com commit -q --allow-empty -m "wip-b"
 "$REAL_GIT" -C "$R11B" push -q origin HEAD:refs/wip/issue-4801-b
 # T1: claim_wip_line resolves symlink+'..' physically (both directions)
 out11a="$(CLAIM_REPO="$R11B/link_to_a_sub/.." bash -c '. "$1"; claim_wip_line 4800' _ "$CLAIMS_SH")"
@@ -476,8 +476,8 @@ ck "T4b empty CLAIM_REPO returns UNMEASURED despite valid cwd/REPO (got: $out11e
 [ "$rc" -eq 2 ]; ck "T4c brief-gate.sh --wip-refs exits 2 on set-empty CLAIM_REPO (rc=$rc)" $?
 (cd "$R11A" && REPO="$R11A" CLAIM_REPO="$T/no-such-repo-3484" bash "$BG_SH" --wip-refs 4800 >/dev/null 2>&1); rc=$?
 [ "$rc" -eq 2 ]; ck "T4d brief-gate.sh --wip-refs exits 2 on nonexistent CLAIM_REPO (rc=$rc)" $?
-# T5: option-like CLAIM_REPO="-P" -> UNMEASURED
-out11opt="$(cd "$R11A" && CLAIM_REPO="-P" bash -c '. "$1"; claim_wip_line 4800' _ "$CLAIMS_SH")"
+# T5: option-like CLAIM_REPO="-P" -> UNMEASURED (HOME=$R11A makes removing `--` hit a real repo non-vacuously)
+out11opt="$(cd "$R11A" && HOME="$R11A" CLAIM_REPO="-P" bash -c '. "$1"; claim_wip_line 4800' _ "$CLAIMS_SH")"
 case "$out11opt" in UNMEASURED*) rc=0 ;; *) rc=1 ;; esac
 ck "T5 option-like CLAIM_REPO='-P' returns UNMEASURED (got: $out11opt)" $rc
 

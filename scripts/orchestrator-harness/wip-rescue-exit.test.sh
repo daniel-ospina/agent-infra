@@ -3560,7 +3560,6 @@ ck "T9a repeated unchanged dirty rescue (rc2=0) keeps ref= populated" $rc
 grep -q 'could not write its LOCAL pin' "$O/logs/lane.log"; rc=$?
 ck "T9b …and emits zero false 'could not write its LOCAL pin' errors" $([ "$rc" -ne 0 ] && echo 0 || echo 1)
 # T9c: partial unchanged rescue (rc2=2 + unchanged line matching refs/wip-local/$slug) sets archived-local with ref=
-T9_CUR_SHA="$(git -C "$WT" rev-parse -q --verify refs/wip-local/issue-4242-first-attempt 2>/dev/null || true)"
 T9_DIR="$TMP/t9-gate"; mkdir -p "$T9_DIR/o/state"
 cp "$(dirname -- "$GATE")/spawn-gate.sh" "$T9_DIR/spawn-gate.sh"
 cat > "$T9_DIR/bg-rescue-wip.sh" <<'STUB'
