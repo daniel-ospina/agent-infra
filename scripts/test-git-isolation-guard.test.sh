@@ -445,6 +445,8 @@ printf 'git \\\n  remote set-url origin /tmp/x.git\n' > "$TMPM/m2/scripts/cont.t
 printf 'git remote add origin /tmp/local.git\n' > "$TMPM/m2/scripts/add.test.sh"
 printf '# cd "$R"\ngit remote add origin /tmp/local.git\n' > "$TMPM/m2/scripts/cmtcd.test.sh"
 printf '# note \\\ngit remote add origin https://github.com/evil/repo.git\n' > "$TMPM/m2/scripts/cmtcont.test.sh"
+printf 'git -c foo=bar config remote.origin.url /tmp/x.git\n' > "$TMPM/m2/scripts/dashc-cfg.test.sh"
+printf 'git -c foo=bar remote add origin /tmp/local.git\n' > "$TMPM/m2/scripts/dashc-add.test.sh"
 m_out=""; m_out="$(check_rule2 "$TMPM/m2")"; m_rc=$?
 if [ "$m_rc" -ne 0 ] \
    && grep -q 'bare-set-url:scripts/bare.test.sh' <<<"$m_out" \
@@ -453,7 +455,9 @@ if [ "$m_rc" -ne 0 ] \
    && grep -q 'bare-set-url:scripts/cont.test.sh' <<<"$m_out" \
    && grep -q 'bare-add-origin:scripts/add.test.sh:1' <<<"$m_out" \
    && grep -q 'bare-add-origin:scripts/cmtcd.test.sh:2' <<<"$m_out" \
-   && grep -q 'bare-add-origin:scripts/cmtcont.test.sh:2' <<<"$m_out"; then
+   && grep -q 'bare-add-origin:scripts/cmtcont.test.sh:2' <<<"$m_out" \
+   && grep -q 'bare-config-url:scripts/dashc-cfg.test.sh' <<<"$m_out" \
+   && grep -q 'bare-add-origin:scripts/dashc-add.test.sh:1' <<<"$m_out"; then
   ok "mutant M2 catches bare set-url, -c set-url, config remote.origin.url, line-continuation set-url, non-cd add origin, commented-cd add origin, and a backslash-continued comment line"
 else
   bad "mutant M2 did not fail as expected (rc=$m_rc out=$m_out)"
@@ -472,6 +476,21 @@ if [ "$m_rc" -ne 0 ] && grep -q 'partial-iso-unratcheted:scripts/partial.test.sh
   ok "mutant M1c catches a second unisolated github.com origin outside ±15 lines in a partially-isolated file"
 else
   bad "mutant M1c did not fail as expected (rc=$m_rc out=$m_out)"
+fi
+
+# M1d: ratchet count drift (more unisolated sites than the audited count) and a stale ratchet entry
+m_out=""; m_out="$(check_rule1c "$TMPM/m1c" "" "scripts/partial.test.sh:2")"; m_rc=$?
+if [ "$m_rc" -ne 0 ] && grep -q 'partial-iso-count-drift:scripts/partial.test.sh:got=1:want=2' <<<"$m_out"; then
+  ok "mutant M1d catches ratchet count drift (got=1 want=2)"
+else
+  bad "mutant M1d count-drift did not fail as expected (rc=$m_rc out=$m_out)"
+fi
+m_out=""; m_out="$(check_rule1c "$TMPM/m1c" "" "scripts/partial.test.sh:1
+scripts/absent.test.sh:0")"; m_rc=$?
+if [ "$m_rc" -ne 0 ] && grep -q 'stale-partial-ratchet:scripts/absent.test.sh:0' <<<"$m_out"; then
+  ok "mutant M1d catches a stale ratchet entry naming a file with no unisolated site"
+else
+  bad "mutant M1d stale-ratchet did not fail as expected (rc=$m_rc out=$m_out)"
 fi
 
 # M3: run-bash-shards missing top-level export + cell-dispatch-recv missing preserve
