@@ -575,3 +575,14 @@ def test_corpus_opaque_mechanical_catch_without_classifier(tmp_path):
         res = qt.submit_brief(brief, store=store)
         assert res["refused"] is True
         assert res["exact_failures"] and res["exact_fix"]
+
+
+def test_text_guard_flags_guard_degraded_prose_without_files(tmp_path):
+    # Even with no classifier and no touched_files, obvious guarded-domain prose stays guarded.
+    for q in ("Should we change the ontology vocabulary?",
+              "Please rewrite the user-facing copy on the pricing page.",
+              "Should we add a new public MCP tool for reminders?"):
+        r = qt.triage(q, store=_store(tmp_path), persist=False)
+        assert r["degraded"] is True
+        assert r["route"] == "HUMAN_APPROVAL", (q, r)
+        assert r["human_gate"] is True and r["guarded_flags"], (q, r)

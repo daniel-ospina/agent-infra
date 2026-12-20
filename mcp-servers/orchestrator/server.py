@@ -187,7 +187,7 @@ TOOLS: List[Dict[str, Any]] = [
     {
         "name": "lane.show",
         "description": (
-            "One lane's state record (+liveness/tree/content options); missing id is NOT-FOUND, a lookup outcome. Read-only."
+            "One lane's state record (+options); missing id is NOT-FOUND, a lookup outcome. Read-only."
         ),
         "inputSchema": {
             "type": "object",
@@ -449,7 +449,7 @@ TOOLS: List[Dict[str, Any]] = [
     {
         "name": "owner_question",
         "description": (
-            "Unified owner-question gate (#4897): triage|submit_brief|status. Deterministic guarded guards + closed-schema JEV routing, brief validation with 3-part AX refusal, durable receipts, loud DEGRADED_UNSCORED fallback. MUTATING."
+            "Unified owner-question gate (#4897): triage|submit_brief|status. Guarded-domain guards + closed-schema JEV routing, brief validation with 3-part AX refusal, durable receipts, loud DEGRADED_UNSCORED fallback. MUTATING."
         ),
         "inputSchema": {
             "type": "object",

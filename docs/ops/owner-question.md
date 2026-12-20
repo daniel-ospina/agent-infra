@@ -64,4 +64,5 @@ falls back to the mechanical detector with a logged note.
 
 `mcp-servers/orchestrator/fixtures/owner_question_corpus.json` — 50 labelled cases across guarded,
 trivial, process, opaque, routine, product-strategy, deep-tech, and revisit categories. Tests:
-`mcp-servers/orchestrator/test_question_triage.py`.
+`mcp-servers/orchestrator/test_question_triage.py`; optional live harness:
+`mcp-servers/orchestrator/calibrate_question_triage.py`.

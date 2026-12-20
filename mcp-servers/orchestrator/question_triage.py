@@ -312,6 +312,32 @@ def spend_destructive_flags(question: str, context: str = "") -> List[str]:
     return sorted(set(flags))
 
 
+_UX_COPY_TEXT_RE = re.compile(
+    r"\b(?:user-facing\s+copy|copywriting|ux|user\s+experience|onboarding\s+(?:screen|flow|copy)|"
+    r"pricing\s+page|website)\b", re.I)
+_ONTOLOGY_TEXT_RE = re.compile(r"\b(?:docs/ontology\.md|ontology)\b", re.I)
+_SURFACE_TEXT_RE = re.compile(
+    r"\b(?:public\s+(?:mcp\s+tool|sdk\s+method|api|surface)|mcp\s+tool|sdk\s+method|"
+    r"tool_registry|sdk\.py|surface[- ]manifest)\b", re.I)
+
+
+def text_guard_flags(question: str, context: str = "",
+                     changes_surface_membership: Optional[bool] = None) -> List[str]:
+    """Mechanical guarded-domain cues from prose, for the degraded/offline path."""
+    text = " ".join([question or "", context or ""])
+    flags: List[str] = []
+    if _ONTOLOGY_TEXT_RE.search(text):
+        flags.append("ontology")
+    if _UX_COPY_TEXT_RE.search(text):
+        flags.append("ux_copy")
+    if _SURFACE_TEXT_RE.search(text):
+        mutate, _why = _surface_membership_decision(
+            question, context, [], changes_surface_membership)
+        if mutate:
+            flags.append("public_surface_membership")
+    return sorted(set(flags))
+
+
 _TRIVIAL_PATTERNS = (
     re.compile(r"^\s*(?:should|shall|can|may|do)\s+i\s+(?:continue|proceed|go\s+ahead|keep\s+going|start)\b[^.?!]{0,80}\??\s*$", re.I),
     re.compile(r"^\s*(?:ready|ready\s+to\s+proceed|ready\?|ok|okay|is\s+it\s+ok|is\s+that\s+ok|does\s+that\s+look\s+(?:right|good)|everything\s+ok|all\s+good|continue|go\s+ahead)\s*[?.!]*\s*$", re.I),
@@ -544,13 +570,14 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
                                      "redirect refused (%s)" % msg, headers, fp)
 
 
-def _check_response_url(url: str) -> None:
+def _check_response_url(url: str, expected_url: str = JEV_URL) -> None:
     try:
         from urllib.parse import urlparse
         u = urlparse(url)
+        e = urlparse(expected_url)
     except Exception as exc:  # noqa: BLE001
         raise ClassifierError("unparseable response URL: %r (%s)" % (url, exc))
-    if u.scheme != "https" or u.hostname != JEV_HOST:
+    if u.scheme != "https" or u.hostname != (e.hostname or JEV_HOST):
         raise ClassifierError("redirect/response host refused: %s" % url)
 
 
@@ -714,7 +741,7 @@ def call_jev(state: Any, questions: Dict[str, Dict[str, Any]], *,
         raise
     except Exception as exc:  # noqa: BLE001
         raise ClassifierError("transport failed: %s: %s" % (type(exc).__name__, exc))
-    _check_response_url(resp_url)
+    _check_response_url(resp_url, url)
     if 300 <= status < 400:
         raise ClassifierError("redirect refused: HTTP %s" % status)
     if status != 200:
@@ -781,7 +808,7 @@ def call_secondary(state: Any, questions: Dict[str, Dict[str, Any]], *,
     except Exception as exc:  # noqa: BLE001
         raise ClassifierError("secondary transport failed: %s: %s" % (type(exc).__name__, exc))
     if resp_url != url:
-        _check_response_url(resp_url)
+        _check_response_url(resp_url, url)
     if 300 <= status < 400:
         raise ClassifierError("secondary redirect refused: HTTP %s" % status)
     if status != 200:
@@ -1131,7 +1158,8 @@ def triage(question: str, context_summary: str = "", touched_files: Optional[Lis
     path_flags, path_details = guarded_path_flags(
         touched_files, question, context_summary, changes_surface_membership)
     spend_flags = spend_destructive_flags(question, context_summary)
-    layer1_guarded = sorted(set(path_flags) | set(spend_flags))
+    text_flags = text_guard_flags(question, context_summary, changes_surface_membership)
+    layer1_guarded = sorted(set(path_flags) | set(spend_flags) | set(text_flags))
     trivial_l1 = is_trivial_ask(question, context_summary) and not layer1_guarded
 
     state = {
@@ -1615,7 +1643,7 @@ __all__ = [
     "TRIAGE_QUESTIONS", "BRIEF_QUESTIONS", "COMPLEXITY_CRITERIA",
     "ClassifierError", "InvalidAnswers", "ReceiptStore",
     "validate_answers", "call_jev", "call_secondary", "classify_with_fallback",
-    "guarded_path_flags", "spend_destructive_flags", "is_trivial_ask",
+    "guarded_path_flags", "spend_destructive_flags", "text_guard_flags", "is_trivial_ask",
     "language_marks", "unexplained_references", "jargon_free_score", "understandable_score",
     "mechanical_opacity_signals", "opaque_bounce", "undefined_option_references",
     "route_answers", "triage", "lint_brief", "format_brief", "submit_brief", "status",
