@@ -163,6 +163,8 @@ rel_targets = sys.argv[6:]
 use_docker = use_docker_s == "1"
 
 UNQUOTED_HDOC_RE = re.compile(rb"(?<!<)<<(?!<)-?[ \t]*(?!['\"]|\$['\"]|\\[^\r\n])")
+UNQUOTED_TAB_HDOC_RE = re.compile(rb"(?<!<)<<-(?![ \t]*['\"]|[ \t]*\$['\"]|[ \t]*\\[^\r\n])")
+ODD_BS_TAB_CONT_RE = re.compile(rb"(?<!\\)(?:\\\\)*\\\r?\n\t")
 PARSE_ERR_RE = re.compile(r"^(.+?):([0-9]+):([0-9]+): ")
 VERIFIED_INLINE_RE = re.compile(r"(?:^|[ \t])#[ \t]*verified:[ \t]*\S")
 VERIFIED_ABOVE_RE = re.compile(r"^[ \t]*#[ \t]*verified:[ \t]*\S")
@@ -306,6 +308,7 @@ def die_py(msg: str, code: int = 2) -> None:
 
 def prefilter_candidates(rels):
     cands = []
+    tab_cont_hits = []
     for rel in rels:
         path = rel if os.path.isabs(rel) else os.path.join(root, rel)
         try:
@@ -316,9 +319,15 @@ def prefilter_candidates(rels):
         m = UNQUOTED_HDOC_RE.search(data)
         if m and b"`" in data[m.end():]:
             cands.append((len(data), rel))
+        m_tab = UNQUOTED_TAB_HDOC_RE.search(data)
+        if m_tab and b"`" in data[m_tab.end():]:
+            m_cont = ODD_BS_TAB_CONT_RE.search(data, m_tab.end())
+            if m_cont:
+                lineno = data[:m_cont.start()].count(b"\n") + 1
+                tab_cont_hits.append((rel, lineno))
     # Largest files first so workers do not tail-wait on a single huge script.
     cands.sort(key=lambda item: (-item[0], item[1]))
-    return [rel for _, rel in cands]
+    return [rel for _, rel in cands], tab_cont_hits
 
 
 def is_quoted_hdoc_word(word):
@@ -421,7 +430,7 @@ def load_baseline(path):
     return base, errors
 
 
-cands = prefilter_candidates(rel_targets)
+cands, tab_cont_hits = prefilter_candidates(rel_targets)
 stdin_payload = "".join(f"T:{r}\n" for r in rel_targets) + "".join(f"C:{r}\n" for r in cands)
 
 if use_docker:
@@ -494,6 +503,15 @@ for rel, opener_line, bt_line, col in sorted(raw_hits):
 
 for rel, lineno, eline in sorted(parse_errors):
     findings.append((rel, "parse-error", lineno, eline))
+
+for rel, lineno in sorted(tab_cont_hits):
+    findings.append((
+        rel,
+        "heredoc-tab-continuation",
+        lineno,
+        f"{rel}:{lineno}: unquoted <<- heredoc followed by odd-backslash line continuation into a tab-indented line "
+        f"(shfmt v3.15.0 closes <<- early where bash keeps it open; rewrite without trailing backslash before tab line)",
+    ))
 
 # Aggregate actual counts per (file, rule)
 actual_counts = {}

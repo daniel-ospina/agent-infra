@@ -93,9 +93,34 @@ else
   fi
 fi
 
+# shfmt v3.15.0 closes <<- early on a tab-indented delimiter after an odd backslash-newline (#4859)
+printf 'cat > out.txt <<-EOF\nbody\\\n\tEOF\n`echo LIVE`\n\tEOF\n' > "$FIX/tab_bs_cont.sh"
+run_guard "$FIX" "tab_bs_cont.sh"
+if [ "$LAST_RC" -eq 1 ] && grep -q 'heredoc-tab-continuation' <<<"$LAST_OUT"; then
+  ok "positive: <<- odd-backslash tab continuation caught fail-closed (rc=1)"
+else
+  bad "positive: tab_bs_cont.sh expected rc=1 + heredoc-tab-continuation, got rc=$LAST_RC: $LAST_OUT"
+fi
+
 echo "── 2. Negative controls (must exit 0) ──"
 NEG="$TMPD/neg"
 mkdir -p "$NEG"
+
+printf 'cat > out.txt <<-EOF\nbody\\\\\n\tEOF\n`echo LIVE`\n' > "$NEG/tab_even_bs.sh"
+run_guard "$NEG" "tab_even_bs.sh"
+if [ "$LAST_RC" -eq 0 ]; then
+  ok "negative: tab_even_bs.sh accepted (rc=0)"
+else
+  bad "negative: tab_even_bs.sh expected rc=0, got rc=$LAST_RC: $LAST_OUT"
+fi
+
+printf "cat > out.txt <<-'EOF'\nbody\\\\\n\tEOF\n\`echo LIVE\`\n\tEOF\n" > "$NEG/tab_bs_quoted.sh"
+run_guard "$NEG" "tab_bs_quoted.sh"
+if [ "$LAST_RC" -eq 0 ]; then
+  ok "negative: tab_bs_quoted.sh accepted (rc=0)"
+else
+  bad "negative: tab_bs_quoted.sh expected rc=0, got rc=$LAST_RC: $LAST_OUT"
+fi
 
 cat > "$NEG/quoted_single.sh" <<'FIXEOF'
 cat <<'QEOF'
