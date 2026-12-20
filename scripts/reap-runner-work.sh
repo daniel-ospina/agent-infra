@@ -168,7 +168,7 @@ EXPLICIT="${REAP_RW_EXPLICIT-0}"
 # ⛔ BOTH DEPTHS — see the `REAP_RW_GLOBS` note above: the nested pair is the POOLED layout this repo's
 # own `ci_runner_pool.sh` creates (`$RUNNER_ROOT/<name>/_work`), and a flat-only default missed it and
 # read the miss as a measured empty population.
-GLOBS="${REAP_RW_GLOBS-/opt/gh-runner*/_work $HOME/actions-runner*/_work $HOME/actions-runner/*/_work /tmp/actions-runner*/_work /tmp/actions-runner/*/_work}"
+GLOBS="${REAP_RW_GLOBS-/opt/gh-runner*/_work $HOME/actions-runner*/_work $HOME/actions-runner/*/_work /home/*/actions-runner*/_work /home/*/actions-runner/*/_work /tmp/actions-runner*/_work /tmp/actions-runner/*/_work}"
 RUNNER_WORK_MIN_AGE="${REAP_RW_MIN_AGE:-7200}"
 DU_TIMEOUT="${REAP_RW_DU_TIMEOUT:-120}"
 FIND_TIMEOUT="${REAP_RW_FIND_TIMEOUT:-120}"

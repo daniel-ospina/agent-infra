@@ -3654,48 +3654,46 @@ out="$(FIXTURE_MEM_MB=12000 FIXTURE_NCPU=8 env -u RUNNER_ALLOW_VOLATILE_ROOT TMP
 assert_eq "$(grep -cF 'why=runner-root-volatile' <<<"$out")" "0" "#1698 /tmp/../durable is NOT flagged as volatile"
 
 # 3. Durable precedence: CELL_HOME -> HOME (skipping volatile CELL_HOME) + defaulted first add mkdir placement
-DUR_CELL="$T/dur-cell-1698"; DUR_HOME="$T/dur-home-1698"
-mkdir -p "$DUR_CELL" "$DUR_HOME" "$T/no-match-tmp-1698"
-out="$(FIXTURE_MEM_MB=12000 FIXTURE_NCPU=8 env -u RUNNER_ROOT -u RUNNER_ALLOW_VOLATILE_ROOT TMPDIR="$T/no-match-tmp-1698" CELL_HOME="$DUR_CELL" HOME="$DUR_HOME" RUNNER_TEMPLATE="$TEMPLATE" RUNNER_TOKEN=tok bash "$POOL" add --name pi-runner-d1 --dry-run 2>&1)"; rc=$?
-assert_eq "$rc" "0" "#1698 defaulted dry-run on durable CELL_HOME exits 0"
-assert_contains "$out" "$(cd "$DUR_CELL" && pwd -P)/actions-runner/pi-runner-d1" "#1698 defaulted CELL_HOME wins over HOME"
-if [ -e "$DUR_CELL/actions-runner" ]; then bad "#1698 --dry-run must NOT create defaulted RUNNER_ROOT"; else ok "#1698 --dry-run leaves defaulted RUNNER_ROOT uncreated"; fi
-
-out="$(FIXTURE_MEM_MB=12000 FIXTURE_NCPU=8 env -u RUNNER_ROOT -u RUNNER_ALLOW_VOLATILE_ROOT -u RUNNER_TOKEN TMPDIR="$T/no-match-tmp-1698" CELL_HOME="$DUR_CELL" HOME="$DUR_HOME" RUNNER_TEMPLATE="$TEMPLATE" FIXTURE_GH_NO_TOKEN=1 bash "$POOL" add --name pi-runner-d1 2>&1)"; rc=$?
-if [ "$rc" -ne 0 ] && [ ! -e "$DUR_CELL/actions-runner" ]; then
-  ok "#1698 token-mint failure leaves defaulted RUNNER_ROOT uncreated"
-elif [ "$rc" -eq 0 ]; then
-  # Existing gh stub may mint a token unconditionally; test empty token via GH_CMD=false instead
-  rm -rf "$DUR_CELL/actions-runner"
-  out="$(FIXTURE_MEM_MB=12000 FIXTURE_NCPU=8 env -u RUNNER_ROOT -u RUNNER_ALLOW_VOLATILE_ROOT -u RUNNER_TOKEN TMPDIR="$T/no-match-tmp-1698" CELL_HOME="$DUR_CELL" HOME="$DUR_HOME" RUNNER_TEMPLATE="$TEMPLATE" GH_CMD=false bash "$POOL" add --name pi-runner-d1 2>&1)"; rc=$?
-  if [ "$rc" -ne 0 ] && [ ! -e "$DUR_CELL/actions-runner" ]; then ok "#1698 token-mint failure leaves defaulted RUNNER_ROOT uncreated"; else bad "#1698 expected rc!=0 and no mkdir on failed token mint (rc=$rc)"; fi
-else
-  ok "#1698 token-mint failure leaves defaulted RUNNER_ROOT uncreated"
-fi
-
-# Defaulted RUNNER_ROOT leaves RUNNER_ROOT unset in env, so BIN/ps's `${RUNNER_ROOT:?}/` filter would hide the listener.
+# Override RUNNER_VOLATILE_ROOTS so Linux CI (where $T sits under /tmp) treats $DUR_CELL/$DUR_HOME as durable.
+DUR_CELL="$T/dur-cell-1698"; DUR_HOME="$T/dur-home-1698"; DUR_VOL="$T/vol-1698"
+mkdir -p "$DUR_CELL" "$DUR_HOME" "$DUR_VOL" "$T/no-match-tmp-1698"
 SUBBIN_DUR_1698="$T/subbin-dur-1698"; mkdir -p "$SUBBIN_DUR_1698"
 DUR_CELL_PHYS="$(cd "$DUR_CELL" && pwd -P)"
+DUR_HOME_PHYS="$(cd "$DUR_HOME" && pwd -P)"
 cat > "$SUBBIN_DUR_1698/ps" <<EOF
 #!/usr/bin/env bash
 out="\$(/bin/ps "\$@")" || { printf '%s\n' "\$out" >&2; exit 1; }
 printf '%s\n' "\$out" | while IFS= read -r line; do
   case "\$line" in
-    *"$DUR_CELL_PHYS/actions-runner/"*) printf '%s\n' "\$line" ;;
+    *"$DUR_CELL_PHYS/actions-runner/"*|*"$DUR_HOME_PHYS/actions-runner/"*) printf '%s\n' "\$line" ;;
   esac
 done
 printf '    %s /sbin/init\n' 1
 EOF
 chmod +x "$SUBBIN_DUR_1698/ps"
+
+out="$(FIXTURE_MEM_MB=12000 FIXTURE_NCPU=8 env -u RUNNER_ROOT -u RUNNER_ALLOW_VOLATILE_ROOT RUNNER_VOLATILE_ROOTS="$DUR_VOL" TMPDIR="$T/no-match-tmp-1698" CELL_HOME="$DUR_CELL" HOME="$DUR_HOME" RUNNER_TEMPLATE="$TEMPLATE" RUNNER_TOKEN=tok PATH="$SUBBIN_DUR_1698:$PATH" bash "$POOL" add --name pi-runner-d1 --dry-run 2>&1)"; rc=$?
+assert_eq "$rc" "0" "#1698 defaulted dry-run on durable CELL_HOME exits 0 (out=$out)"
+assert_contains "$out" "$DUR_CELL_PHYS/actions-runner/pi-runner-d1" "#1698 defaulted CELL_HOME wins over HOME"
+if [ -e "$DUR_CELL/actions-runner" ]; then bad "#1698 --dry-run must NOT create defaulted RUNNER_ROOT"; else ok "#1698 --dry-run leaves defaulted RUNNER_ROOT uncreated"; fi
+
 rm -rf "$DUR_CELL/actions-runner"
-out="$(FIXTURE_MEM_MB=12000 FIXTURE_NCPU=8 env -u RUNNER_ROOT -u RUNNER_ALLOW_VOLATILE_ROOT TMPDIR="$T/no-match-tmp-1698" CELL_HOME="$DUR_CELL" HOME="$DUR_HOME" RUNNER_TEMPLATE="$TEMPLATE" RUNNER_TOKEN=tok PATH="$SUBBIN_DUR_1698:$PATH" bash "$POOL" add --name pi-runner-d1 2>&1)"; rc=$?
+out="$(FIXTURE_MEM_MB=12000 FIXTURE_NCPU=8 env -u RUNNER_ROOT -u RUNNER_ALLOW_VOLATILE_ROOT -u RUNNER_TOKEN RUNNER_VOLATILE_ROOTS="$DUR_VOL" TMPDIR="$T/no-match-tmp-1698" CELL_HOME="$DUR_CELL" HOME="$DUR_HOME" RUNNER_TEMPLATE="$TEMPLATE" RUNNER_POOL_GH=false PATH="$SUBBIN_DUR_1698:$PATH" bash "$POOL" add --name pi-runner-d1 2>&1)"; rc=$?
+assert_eq "$rc" "2" "#1698 token-mint failure exits 2 (out=$out)"
+assert_contains "$out" "why=no-registration-token" "#1698 token-mint failure names no-registration-token"
+if [ -e "$DUR_CELL/actions-runner" ]; then bad "#1698 token-mint failure must NOT create defaulted RUNNER_ROOT"; else ok "#1698 token-mint failure leaves defaulted RUNNER_ROOT uncreated"; fi
+
+rm -rf "$DUR_CELL/actions-runner"
+out="$(FIXTURE_MEM_MB=12000 FIXTURE_NCPU=8 env -u RUNNER_ROOT -u RUNNER_ALLOW_VOLATILE_ROOT RUNNER_VOLATILE_ROOTS="$DUR_VOL" TMPDIR="$T/no-match-tmp-1698" CELL_HOME="$DUR_CELL" HOME="$DUR_HOME" RUNNER_TEMPLATE="$TEMPLATE" RUNNER_TOKEN=tok PATH="$SUBBIN_DUR_1698:$PATH" bash "$POOL" add --name pi-runner-d1 2>&1)"; rc=$?
 assert_eq "$rc" "0" "#1698 defaulted real add creates RUNNER_ROOT and exits 0 (out=$out)"
 if [ -d "$DUR_CELL/actions-runner" ]; then ok "#1698 defaulted real add created \$CELL_HOME/actions-runner"; else bad "#1698 defaulted real add did not create \$CELL_HOME/actions-runner"; fi
+kill_fixture_listeners
+rm -rf "$DUR_CELL/actions-runner"
 
 # Volatile CELL_HOME is skipped in favor of durable HOME
-out="$(FIXTURE_MEM_MB=12000 FIXTURE_NCPU=8 env -u RUNNER_ROOT -u RUNNER_ALLOW_VOLATILE_ROOT TMPDIR="$T/no-match-tmp-1698" CELL_HOME="/tmp" HOME="$DUR_HOME" RUNNER_TEMPLATE="$TEMPLATE" RUNNER_TOKEN=tok bash "$POOL" add --name pi-runner-h1 --dry-run 2>&1)"; rc=$?
-assert_eq "$rc" "0" "#1698 volatile CELL_HOME falls back to durable HOME"
-assert_contains "$out" "$(cd "$DUR_HOME" && pwd -P)/actions-runner/pi-runner-h1" "#1698 volatile CELL_HOME skipped for durable HOME"
+out="$(FIXTURE_MEM_MB=12000 FIXTURE_NCPU=8 env -u RUNNER_ROOT -u RUNNER_ALLOW_VOLATILE_ROOT RUNNER_VOLATILE_ROOTS="$DUR_VOL" TMPDIR="$T/no-match-tmp-1698" CELL_HOME="$DUR_VOL" HOME="$DUR_HOME" RUNNER_TEMPLATE="$TEMPLATE" RUNNER_TOKEN=tok PATH="$SUBBIN_DUR_1698:$PATH" bash "$POOL" add --name pi-runner-h1 --dry-run 2>&1)"; rc=$?
+assert_eq "$rc" "0" "#1698 volatile CELL_HOME falls back to durable HOME (out=$out)"
+assert_contains "$out" "$DUR_HOME_PHYS/actions-runner/pi-runner-h1" "#1698 volatile CELL_HOME skipped for durable HOME"
 
 # 4. Unresolvable home matrix via temporary $subbin/id shim
 SUBBIN_1698="$T/subbin-1698"; mkdir -p "$SUBBIN_1698"

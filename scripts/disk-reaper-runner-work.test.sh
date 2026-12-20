@@ -240,9 +240,11 @@ status_of() { cat "$1/disk-reaper.status" 2>/dev/null; }
 # `compgen -G` is a builtin (bash 3.2 included) and each pattern is probed ALONE, so one present root is
 # enough to take the documented skip.
 has_real_runner_root() {
-    compgen -G '/opt/gh-runner*/_work'       >/dev/null 2>&1 && return 0
-    compgen -G "$HOME/actions-runner*/_work" >/dev/null 2>&1 && return 0
-    compgen -G '/tmp/actions-runner*/_work'  >/dev/null 2>&1 && return 0
+    compgen -G '/opt/gh-runner*/_work'           >/dev/null 2>&1 && return 0
+    compgen -G "$HOME/actions-runner*/_work"     >/dev/null 2>&1 && return 0
+    compgen -G '/home/*/actions-runner*/_work'   >/dev/null 2>&1 && return 0
+    compgen -G '/home/*/actions-runner/*/_work'  >/dev/null 2>&1 && return 0
+    compgen -G '/tmp/actions-runner*/_work'      >/dev/null 2>&1 && return 0
     return 1
 }
 
@@ -758,6 +760,12 @@ case_f() { # <entry-point> <owner>
     case " $_dg " in *' /opt/gh-runner*/_work '*) _flat=0 ;; esac
     case_check "$_flat" \
                "… and still names the FLAT /opt runner installs, so covering the pool must not narrow it (both depths ship)"
+    _passwd=1
+    case " $_dg " in *' /home/*/actions-runner*/_work '*)
+        case " $_dg " in *' /home/*/actions-runner/*/_work '*) _passwd=0 ;; esac ;;
+    esac
+    case_check "$_passwd" \
+               "… and covers the passwd-home /home/* runner layout at both depths (#1698)"
     if has_real_runner_root; then
         # ⛔ `skip`, NOT `case_check 0` — the arm did NOT run, so it must not be reported as one that did.
         # The case's own status still comes from assertions that DID run (the reach arm above), so the tally
@@ -1631,12 +1639,12 @@ MUT_F2='s/^    if \[ "\$_rw_census" = "no-roots" \]; then/    if false; then/'
 # `ci_runner_pool.sh` creates, so a pooled cell published `roots=0 census=ok` on an ARMED pass. The edit
 # strips BOTH nested patterns and leaves the flat ones, so only the reach assertion can redden — which is
 # what makes it an assertion about REACH rather than about the presence of a string.
-MUT_F5='s| \$HOME/actions-runner/\*/_work||; s| /tmp/actions-runner/\*/_work||'
+MUT_F5='s| \$HOME/actions-runner/\*/_work||; s| /home/\*/actions-runner/\*/_work||; s| /tmp/actions-runner/\*/_work||'
 # (f)'s FOURTH arm, on the OWNER rather than the entry point: `MUT_F5` strips only the entry point's nested
 # patterns, so the OWNER's documented default could be reverted to flat-only — the same P1, one layer down —
 # and the suite still reported a clean run (measured in review). This edit reverts exactly that list, and the
 # owner-driven reach assertion above must redden.
-MUT_F5B='s|^GLOBS="\${REAP_RW_GLOBS-/opt/gh-runner\*/_work \$HOME/actions-runner\*/_work \$HOME/actions-runner/\*/_work /tmp/actions-runner\*/_work /tmp/actions-runner/\*/_work}"$|GLOBS="${REAP_RW_GLOBS-/opt/gh-runner*/_work $HOME/actions-runner*/_work /tmp/actions-runner*/_work}"|'
+MUT_F5B='s|^GLOBS="\${REAP_RW_GLOBS-/opt/gh-runner\*/_work \$HOME/actions-runner\*/_work \$HOME/actions-runner/\*/_work /home/\*/actions-runner\*/_work /home/\*/actions-runner/\*/_work /tmp/actions-runner\*/_work /tmp/actions-runner/\*/_work}"$|GLOBS="${REAP_RW_GLOBS-/opt/gh-runner*/_work $HOME/actions-runner*/_work /tmp/actions-runner*/_work}"|'
 # (f4)'s arm: restore the PRE-FIX gate — the alert suppressed whenever ANY class went unmeasured, rather
 # than gated on the measured subset. If this survives, one unrelated measurement failure can switch the
 # near-full-disk alarm off again on a pass that demonstrably did not keep up.

@@ -151,7 +151,7 @@
 #                                                 # cannot be revived, then add to the ceiling
 #
 # ENV: RUNNER_ROOT (the directory that CONTAINS the instance dirs, one level above them; default
-#        `$RUNNER_ROOT` (durable home default; legacy `/tmp/actions-runner`), where this tool puts what it creates — a root that excludes a LIVE
+#        `$CELL_HOME`/`$HOME`/passwd `actions-runner` (legacy `/tmp/actions-runner`), where this tool puts what it creates — a root that excludes a LIVE
 #        listener is refused as pool-root-incomplete)
 #      RUNNER_TEMPLATE (pristine unpacked release to copy; default $RUNNER_ROOT/_template)
 #      RUNNER_MEM_FLOOR_MB (3584 = the 3.5 GB the gate refused at) · RUNNER_CORES_PER_SLOT (3)
@@ -971,7 +971,7 @@ listener_pid() {
 # rc 0 = measured (one dir per line, possibly none) · rc 2 = CANNOT MEASURE.
 # ⛔ THE POOL IS EVERY RUNNER ON THE BOX, NOT EVERY DIRECTORY UNDER ONE ROOT (#2381 review, P1).
 # A box whose registrations live under a DIFFERENT parent (measured: three live listeners under
-# /opt/gh-runner-*, while the shipped default root is /tmp/actions-runner) made `slots` read 1 where
+# /opt/gh-runner-*, while the legacy default root was /tmp/actions-runner) made `slots` read 1 where
 # the box carried 3 — so `reconcile` would ADD onto a box already at the owner's 3-slot ceiling
 # (memory and cores are per BOX, not per root), and `restart` answered "no registration … (add it
 # first)" for a registration that was right there. Both are ACTIONS taken from a listing that was
@@ -1920,12 +1920,6 @@ cmd_add() {
     log_line "dry-run: would copy $RUNNER_TEMPLATE to $dir, register name=$name and start its listener"; return 0
   fi
 
-  if [ "${RUNNER_ROOT_DEFAULTED:-0}" = 1 ] && [ "$DRY" = 0 ] && [ ! -e "$RUNNER_ROOT" ] && [ ! -L "$RUNNER_ROOT" ]; then
-    mkdir -m 755 "$RUNNER_ROOT" 2>/dev/null || [ -d "$RUNNER_ROOT" ] || {
-      err "cannot-act why=runner-root-mkdir-failed root=$RUNNER_ROOT"; return 2
-    }
-  fi
-
   token="${RUNNER_TOKEN:-}"
   if [ -z "$token" ]; then
     # A registration token is single-use and expires in ~1h, so it is minted per add and never stored.
@@ -1934,6 +1928,12 @@ cmd_add() {
   case "$token" in
     ''|null|*[[:space:]]*) err "cannot-act why=no-registration-token repo=$POOL_REPO (set RUNNER_TOKEN, or authenticate $GH_CMD)"; return 2 ;;
   esac
+
+  if [ "${RUNNER_ROOT_DEFAULTED:-0}" = 1 ] && [ "$DRY" = 0 ] && [ ! -e "$RUNNER_ROOT" ] && [ ! -L "$RUNNER_ROOT" ]; then
+    mkdir -m 755 "$RUNNER_ROOT" 2>/dev/null || [ -d "$RUNNER_ROOT" ] || {
+      err "cannot-act why=runner-root-mkdir-failed root=$RUNNER_ROOT"; return 2
+    }
+  fi
 
   # ONE COMPLETE INSTALL PER INSTANCE (see the header): config.sh writes `.runner` beside ITSELF.
   # ⛔ THE CLAIM IS ATOMIC. `mkdir` is the only filesystem verb here that FAILS when another pass has

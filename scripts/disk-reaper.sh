@@ -339,12 +339,12 @@ VENV_MIN_AGE="${DISK_REAPER_VENV_MIN_AGE:-1800}"
 # glob list to "turn the class off" would instead get the WIDEST possible sweep — the delete direction.
 # This is the same rule BOUNDED_LIB gets: a set value is authoritative, and a wrong one is loud.
 # ⛔ BOTH DEPTHS: a flat install (`/opt/gh-runner-x64/_work`, cell c1) and the POOLED layout
-# `ci_runner_pool.sh` creates (`$RUNNER_ROOT/<name>/_work`, RUNNER_ROOT defaulting to
+# `ci_runner_pool.sh` creates (`$RUNNER_ROOT/<name>/_work`, durable home default per #1698, legacy
 # `/tmp/actions-runner`). Only the flat form shipped first, and on a pooled cell it matched nothing —
 # which the class is designed to read as a MEASURED EMPTY POPULATION (`census=ok`), so the sink filled
 # while the hourly pass read healthy. The owner's basename-is-`_work` gate makes the wider patterns safe
 # and `SEEN_ROOTS` dedupes the overlap, so widening costs one comparison and no deletion surface.
-RUNNER_GLOBS="${DISK_REAPER_RUNNER_GLOBS-/opt/gh-runner*/_work $HOME/actions-runner*/_work $HOME/actions-runner/*/_work /tmp/actions-runner*/_work /tmp/actions-runner/*/_work}"
+RUNNER_GLOBS="${DISK_REAPER_RUNNER_GLOBS-/opt/gh-runner*/_work $HOME/actions-runner*/_work $HOME/actions-runner/*/_work /home/*/actions-runner*/_work /home/*/actions-runner/*/_work /tmp/actions-runner*/_work /tmp/actions-runner/*/_work}"
 RUNNER_GLOBS_EXPLICIT=0
 if [ -n "${DISK_REAPER_RUNNER_GLOBS+set}" ]; then RUNNER_GLOBS_EXPLICIT=1; fi
 # The floor: a `_work` entry whose NEWEST CONTENT is older than this is reapable. ⛔ THE SHIPPED VALUE IS
@@ -363,10 +363,10 @@ RUNNER_MIN_AGE="${DISK_REAPER_RUNNER_MIN_AGE:-7200}"
 # what an install is by its `bin/Runner.Listener` marker — never by what the glob matched. A seam ONE
 # COMPONENT SHORT has already swept a runner install tree in this family (`REAPED …/gh-runner-x//bin`,
 # recorded in docs/ops/disk-reaper.md), so the marker is the gate and the glob is only a search.
-RUNNER_CACHE_GLOBS="${DISK_REAPER_RUNNER_CACHE_GLOBS-/opt/gh-runner* $HOME/actions-runner* $HOME/actions-runner/* /tmp/actions-runner* /tmp/actions-runner/*}"
+RUNNER_CACHE_GLOBS="${DISK_REAPER_RUNNER_CACHE_GLOBS-/opt/gh-runner* $HOME/actions-runner* $HOME/actions-runner/* /home/*/actions-runner* /home/*/actions-runner/* /tmp/actions-runner* /tmp/actions-runner/*}"
 RUNNER_CACHE_GLOBS_EXPLICIT=0
 if [ -n "${DISK_REAPER_RUNNER_CACHE_GLOBS+set}" ]; then RUNNER_CACHE_GLOBS_EXPLICIT=1; fi
-RUNNER_CACHE_SHARED_GLOBS="${DISK_REAPER_RUNNER_CACHE_SHARED_GLOBS-/tmp/actions-runner/_cache $HOME/actions-runner/_cache ${RUNNER_ROOT:+$RUNNER_ROOT/_cache}}"
+RUNNER_CACHE_SHARED_GLOBS="${DISK_REAPER_RUNNER_CACHE_SHARED_GLOBS-/tmp/actions-runner/_cache $HOME/actions-runner/_cache /home/*/actions-runner/_cache ${RUNNER_ROOT:+$RUNNER_ROOT/_cache}}"
 # ⛔ THE GLOBS ABOVE ARE NOT THE ONLY SOURCE OF THE SHARED ROOT (#4169 review, BLOCKING). The owner also
 # asks every DISCOVERED install's parent for `_cache`, because that is the pool's own default
 # (`ci_runner_pool.sh`: `CACHE_ROOT=${RUNNER_CACHE_ROOT-$RUNNER_ROOT/_cache}`, installs at

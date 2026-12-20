@@ -320,7 +320,7 @@ RC_GLOBS="${REAP_RC_GLOBS-}"
 RC_GLOBS_SET=0
 [ -n "${REAP_RC_GLOBS+set}" ] && RC_GLOBS_SET=1
 if [ "$RC_GLOBS_SET" = 0 ]; then
-    RC_GLOBS="/opt/gh-runner* $HOME/actions-runner* $HOME/actions-runner/* /tmp/actions-runner* /tmp/actions-runner/*"
+    RC_GLOBS="/opt/gh-runner* $HOME/actions-runner* $HOME/actions-runner/* /home/*/actions-runner* /home/*/actions-runner/* /tmp/actions-runner* /tmp/actions-runner/*"
 fi
 RC_EXPLICIT="${REAP_RC_EXPLICIT:-$RC_GLOBS_SET}"
 SHARED_GLOBS="${REAP_RC_SHARED_GLOBS-}"
@@ -337,7 +337,7 @@ if [ "$SHARED_GLOBS_SET" = 0 ]; then
     # it was the review's falsified "one source". THE REAL COUPLING IS THE LAYOUT: every discovered
     # install's parent is asked for `_cache` (see the derivation at the shared-dir collection), which
     # cannot disagree with the pool whatever an environment says.
-    SHARED_GLOBS="/tmp/actions-runner/_cache $HOME/actions-runner/_cache ${RUNNER_ROOT:+$RUNNER_ROOT/_cache}"
+    SHARED_GLOBS="/tmp/actions-runner/_cache $HOME/actions-runner/_cache /home/*/actions-runner/_cache ${RUNNER_ROOT:+$RUNNER_ROOT/_cache}"
 fi
 MIN_CACHE_MB="${REAP_RC_MIN_CACHE_MB:-256}"
 SCRATCH_DAYS="${REAP_RC_SCRATCH_DAYS:-7}"
