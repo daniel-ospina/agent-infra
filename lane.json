@@ -1,0 +1,21 @@
+{
+  "artifacts": [],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 605,
+  "exit_code": null,
+  "heartbeat_at": 1797768371,
+  "host": "Daniels-MacBook-Air-new",
+  "issue": 81,
+  "kind": "prfix",
+  "lane_id": "Daniels-MacBook-Air-new.kprfix-81-1797768371-p37900-5f30c1d0",
+  "lease_until": 1797768976,
+  "pid": 37900,
+  "reason": null,
+  "repo": null,
+  "schema": 1,
+  "started_at": 1797768371,
+  "state": "RUNNING",
+  "tag": "81",
+  "worktree": "/private/var/folders/lh/4zv9grjx0958bnrclvkt8dv40000gn/T/tmp.IjSMnQoGKW/lbdet"
+}
