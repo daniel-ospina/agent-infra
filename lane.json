@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/prd-daniel-ospina-tortoise-17017.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/17017-main-red-carry-consistency"
+    },
+    {
+      "kind": "sha",
+      "value": "702d5fd0a272dc1b6f039bb1ddde4271e22f486a"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/prd-17017"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 2682,
+  "ended_at": 1797800983,
+  "exit_code": 0,
+  "heartbeat_at": 1797800983,
+  "host": "pi-cell-1",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "pi-cell-1.kprfix-prd-daniel-ospina-tortoise-17017-1797798301-p585694-2045d01b",
+  "lease_until": 1797837583,
+  "pid": 585694,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797798301,
+  "state": "DONE",
+  "tag": "prd-daniel-ospina-tortoise-17017",
+  "worktree": "/home/cmux/tortoise/.worktrees/prd-17017"
+}
