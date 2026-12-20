@@ -82,7 +82,7 @@ def main(argv=None) -> int:
             if first["opaque"] and first["route"] not in qt.AUTO_ROUTES:
                 opaque_ok += 1
             if brief:
-                s = qt.submit_brief(brief, store=store)
+                s = qt.submit_brief(brief, route="HUMAN_APPROVAL", store=store)
                 if not s.get("refused"):
                     opaque_ok -= 1
                     failures.append("%s: opaque brief was NOT refused" % case["id"])

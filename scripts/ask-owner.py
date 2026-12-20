@@ -1528,7 +1528,7 @@ def score_text(text, repeat=1):
 
 
 def main(argv):
-    if os.environ.get("ASK_OWNER_SILENCE_DEPRECATION") != "1":
+    if os.environ.get("ASK_OWNER_SILENCE_DEPRECATION") != "1" and "--scan" not in argv:
         print(DEPRECATION_NOTICE, file=sys.stderr)
     if len(argv) < 1:
         print(__doc__)

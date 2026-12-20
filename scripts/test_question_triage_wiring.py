@@ -107,6 +107,46 @@ def test_turn_end_route_gate_uses_passive_net(monkeypatch, tmp_path):
     assert may_real is False and r_real.route == "user-question" and r_real.subcase == "", r_real
 
 
+def test_completed_reports_are_not_misread_as_asks(monkeypatch, tmp_path):
+    _no_key(monkeypatch, tmp_path)
+    triage = _load(os.path.join(_ROOT, "tools", "fleet", "triage.py"), "fleet_triage_reports")
+    for report in (
+        "Merged the fix; the error message now mentions the recommended option.",
+        "Landed the onboarding copy; chose which variant to ship.",
+        "Landed scripts/ask-owner.py; tests green.",
+        "Done — updated the docs in docs/ops/owner-question.md and the tests are green.",
+    ):
+        d = triage.ask_signal_detail(report)
+        assert d["ask_signal"] == triage.NOT_ASKED, (report, d)
+    # the guarded declarative question still asks
+    d = triage.ask_signal_detail("We should change the ontology to merge these two entity types")
+    assert d["ask_signal"] == triage.ASKED, d
+
+
+def test_passive_net_verdict_reaches_lane_route_evidence(monkeypatch, tmp_path):
+    _no_key(monkeypatch, tmp_path)
+    repo_fleet = os.path.join(_ROOT, "tools", "fleet")
+    if repo_fleet not in sys.path:
+        sys.path.insert(0, repo_fleet)
+    sys.modules.pop("triage", None)
+    _load(os.path.join(repo_fleet, "triage.py"), "triage")
+    lr = _load(os.path.join(_ROOT, "scripts", "lane-route.py"), "lane_route_wiring")
+    path = _session(tmp_path, "We should change the ontology to merge these two entity types")
+    monkeypatch.setattr(lr.liveness, "session_file_for",
+                        lambda sid, cwd: path if sid == "s1" else None)
+    row = {"lane": "L", "verdict": "WIP-IDLE", "sid": "s1", "ws": "ws", "cwd": "/tmp"}
+    ev, _extra = lr.evidence_for(row, read_text=True)
+    route = lr.triage.route(ev)
+    assert route.route == "user-question", route
+    # and a completed report stays idle-continue (no silent route mismatch)
+    report_dir = tmp_path / "report"
+    report_dir.mkdir()
+    path2 = _session(report_dir, "Landed scripts/ask-owner.py; tests green.")
+    monkeypatch.setattr(lr.liveness, "session_file_for", lambda sid, cwd: path2)
+    ev2, _ = lr.evidence_for(row, read_text=True)
+    assert lr.triage.route(ev2).route == "idle-continue"
+
+
 def test_ask_owner_is_deprecated_toward_owner_question(monkeypatch, capsys):
     ao = _load(os.path.join(_ROOT, "scripts", "ask-owner.py"), "ask_owner_deprecated")
     assert "DEPRECATED" in (ao.__doc__ or "").upper()

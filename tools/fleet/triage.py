@@ -716,6 +716,13 @@ def ask_signal_detail(text: str, *, context: str = "", transport=None,
         whole_trivial = bool(qt.is_trivial_ask(body, context))
     except Exception:                                             # noqa: BLE001
         whole_trivial = False
+    # A tight question-shape cue: first-person/decision modals, not a loose keyword scan of the
+    # whole body (which mis-read a finished report that merely mentions an option/message).
+    ask_shape = bool(re.search(
+        r"\b(?:should\s+(?:we|i)|shall\s+(?:we|i)|we\s+should|do\s+we|can\s+we|"
+        r"need\s+to\s+(?:choose|decide|pick)|which\s+(?:option|one|approach|path)|"
+        r"choose\s+between|pick\s+(?:one|between)|decide\s+(?:whether|between))\b",
+        body, re.I))
     if route == "AUTO_DO":
         # Only downgrade a mechanical ask when the WHOLE tail is a trivial ask; a mixed
         # "please fix the lint. Should we migrate?" must stay a question.
@@ -724,20 +731,23 @@ def ask_signal_detail(text: str, *, context: str = "", transport=None,
         else:
             signal = ASKED
     elif opaque:
-        signal = ASKED              # opaque still asks: bounce it back to the lane
+        # Live classifier opacity is trusted; in DEGRADED mode mechanical signals alone (a bare
+        # path in a finished report, for example) are not proof the turn asked anything.
+        opaque_shape = bool(re.search(
+            r"\b(?:blocked|choose\s+(?:between|option)|pick\s+option|option\s+[A-Za-z0-9]|"
+            r"recommend\s+(?:option|that)|needs?\s+a\s+choice|which\s+option)\b", body, re.I))
+        if res.get("degraded") and mech != ASKED and not (opaque_shape or ask_shape):
+            signal = NOT_ASKED
+        else:
+            signal = ASKED
     elif mech == ASKED:
         signal = ASKED
     elif mech == UNREAD:
         signal = UNREAD
-    elif (res.get("human_gate") is True
-          or route in getattr(qt, "REACHES_DANIEL", ())):
-        # A classifier route that requires Daniel must not be nudged with "continue" when the
-        # lane's own tail asks a decision-shaped question even without '?'.
-        if re.search(r"\b(?:should|shall|which|whether|choose|pick|decide|approve|recommend|"
-                     r"option|can\s+we|do\s+we|need\s+to\s+decide)\b", body, re.I):
-            signal = ASKED
-        else:
-            signal = NOT_ASKED
+    elif ((res.get("human_gate") is True
+           or route in getattr(qt, "REACHES_DANIEL", ())) and ask_shape):
+        # A guarded/decision route in declarative-question form must not be nudged with "continue".
+        signal = ASKED
     else:
         signal = NOT_ASKED
     detail = {

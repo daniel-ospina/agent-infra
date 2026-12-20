@@ -3283,7 +3283,7 @@ def test_S22_owner_question_submit_brief_refusal_and_degraded_pass(env, monkeypa
     is_err, refused = call(mod, "owner_question", {
         "action": "submit_brief", "title": "Blocked",
         "gate_type": "decision", "context": "issue #1234 is blocked, pick Option B",
-        "options": ["Option A", "Option B"],
+        "options": ["Option A", "Option B"], "route": "HUMAN_APPROVAL",
         "research_and_contradiction_check": "checked",
         "recommendation": "Option B"})
     assert is_err is True and refused["refused"] is True, refused
@@ -3294,7 +3294,7 @@ def test_S22_owner_question_submit_brief_refusal_and_degraded_pass(env, monkeypa
     good = {
         "action": "submit_brief",
         "title": "Choose the pricing page layout",
-        "gate_type": "approval",
+        "gate_type": "approval", "route": "HUMAN_APPROVAL",
         "context": "We are rewriting the pricing page headline and want your approval on the wording.",
         "options": [
             {"label": "A", "description": "Plain headline", "analysis": "Easier to scan but less distinctive."},

@@ -293,7 +293,14 @@ def evidence_for(row, read_text=True, read_screen=False, surface=None):
         if boot is None:
             boot = None
     last_text = triage.last_text_from_jsonl(path) if read_text else ""
-    return triage.Evidence(
+    detail = None
+    if (read_text and last_text and hasattr(triage, "ask_signal_detail")
+            and os.environ.get("ORCH_QUESTION_TRIAGE_PASSIVE", "1") != "0"):
+        try:
+            detail = triage.ask_signal_detail(last_text, context="lane last turn")
+        except Exception:                                         # noqa: BLE001
+            detail = None
+    ev_kwargs = dict(
         lane=row.get("lane") or "",
         turn=turn,
         last_text=last_text,
@@ -310,7 +317,11 @@ def evidence_for(row, read_text=True, read_screen=False, surface=None):
         tool_in_flight=tool_in_flight,
         tool_budget_open=budget_open,
         tool_budget_read=budget_read,
-    ), {"ws": row.get("ws") or "", "child": child, "sid": sid}
+    )
+    if detail is not None:
+        ev_kwargs["ask_signal"] = detail.get("ask_signal") or ""
+        ev_kwargs["question_triage"] = detail
+    return triage.Evidence(**ev_kwargs), {"ws": row.get("ws") or "", "child": child, "sid": sid}
 
 
 # ── arms' injected helpers ────────────────────────────────────────────────────────────────────

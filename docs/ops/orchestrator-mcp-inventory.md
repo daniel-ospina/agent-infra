@@ -990,7 +990,7 @@ already produce**, and it must be expressible as a delta rather than a re-implem
 `4 → DELIVERED-NOT-CONSUMED` carry-forward (§5.0 V8). ⛔ **`lane_status` is therefore not a 12th name and
 not a 13th tool** — it is the delta on the pair, which is why the counts for Phase 2 are "11 tools /
 12 names" and never "12 tools" or "13 tools". (#4340 adds a genuine twelfth tool later — see §5.10b —
-so the CURRENT surface is 12 / 13; the arithmetic above is Phase 2's and is left as it was decided.)
+so the CURRENT surface is 13 / 14; the arithmetic above is Phase 2's and is left as it was decided.)
 
 **What this saves, stated concretely:** one tool that would have been a third delivery path (#8), one tool
 that is a rendering of another (#2), one tool that would have been a second lane-state vocabulary (#1 as a new

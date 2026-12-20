@@ -328,9 +328,10 @@ def spend_destructive_flags(question: str, context: str = "") -> List[str]:
 
 
 _UX_COPY_TEXT_RE = re.compile(
-    r"\b(?:ui|ux|user[- ]facing|user\s+experience|copywriting|copy|"
+    r"\b(?:ui|ux|user[- ]facing|user\s+experience|copywriting|"
+    r"(?:pricing|website|onboarding|product|marketing|ui|ux)\s+copy|"
     r"onboarding\s+(?:screen|flow|copy|experience)|empty[- ]state|"
-    r"headline|button|layout|screen|tone|label|message|pricing\s+page|website)\b", re.I)
+    r"headline|button|layout|screen|tone|pricing\s+page|website)\b", re.I)
 _ONTOLOGY_TEXT_RE = re.compile(r"\b(?:docs/ontology\.md|ontology)\b", re.I)
 _SURFACE_TEXT_RE = re.compile(
     r"\b(?:public\s+(?:mcp\s+tool|sdk\s+method|api|surface)|mcp\s+tool|sdk\s+method|"
@@ -366,7 +367,7 @@ _TRIVIAL_DANGER = re.compile(
     r"\b(?:ontology|contract|public\s+(?:tool|api|method)|surface|ux|ui|user[- ]facing|copywriting|"
     r"copy|screen|layout|tone|label|message|onboarding|headline|empty[- ]state|"
     r"production|deploy|delete|drop|remove|rename|spend|budget|pay|secret|credential|key|"
-    r"security|owner|decision|p0|irreversible)\b", re.I)
+    r"security|owner|decision|p0|irreversible|which|choose|pick|prefer|decide|option|whether|vs|or)\b", re.I)
 
 
 def is_trivial_ask(question: str, context: str = "") -> bool:
@@ -512,7 +513,7 @@ def _defined_option_labels(options: Any) -> set:
             label = opt.strip()
         if not label:
             continue
-        m = re.match(r"^(?:option\s+)?([A-Za-z0-9])(?:[\).:\-\s]|$)", label, re.I)
+        m = re.match(r"^(?:option\s+)?([A-Za-z0-9])(?:\s*[\).:\-]|$)", label, re.I)
         if m:
             labels.add(m.group(1).upper())
             continue
@@ -1493,7 +1494,16 @@ def submit_brief(brief: Optional[Dict[str, Any]] = None, *,
         brief.setdefault(k, v)
     store = store or ReceiptStore()
 
-    stage1_receipt = store.get(receipt_id) if receipt_id else None
+    stage1_receipt = None
+    if receipt_id:
+        stage1_receipt = store.get(receipt_id)
+        if stage1_receipt is None:
+            failure = [{
+                "code": "receipt_not_found", "field": "receipt_id",
+                "message": "Stage 1 receipt %r was not found" % receipt_id,
+                "fix": "Call owner_question action=triage first, or omit receipt_id and pass the Stage 1 route.",
+            }]
+            return _ax_refusal(failure, receipt_id=receipt_id)
     if stage1_receipt is not None:
         # The receipt's route is authoritative — caller args may not override it upward.
         route = str(stage1_receipt.get("route") or route or "")
@@ -1514,6 +1524,13 @@ def submit_brief(brief: Optional[Dict[str, Any]] = None, *,
             "message": "Stage 1 route %s does not reach Daniel; submit_brief runs only for routes reaching Daniel"
                        % route,
             "fix": "Follow the Stage 1 route %s; do not submit a brief to Daniel." % route,
+        }]
+        return _ax_refusal(failure, receipt_id=receipt_id or None)
+    elif not route and not required_workflow:
+        failure = [{
+            "code": "missing_stage1_route", "field": "route",
+            "message": "submit_brief requires a Stage 1 receipt or an explicit route/required_workflow",
+            "fix": "Call owner_question action=triage first and pass receipt_id, or pass the Stage 1 route/required_workflow.",
         }]
         return _ax_refusal(failure, receipt_id=receipt_id or None)
 

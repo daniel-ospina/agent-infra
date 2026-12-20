@@ -463,7 +463,7 @@ def test_criteria_check_brief_requires_criteria_and_validation_plan(tmp_path):
         "research_and_contradiction_check": "Checked prior decisions and ran evals.",
         "recommendation": "Proceed with option one after validation.",
     }
-    res = qt.submit_brief(brief, transport=_transport_for(
+    res = qt.submit_brief(brief, route="HUMAN_APPROVAL", transport=_transport_for(
         {}, brief_signals={"is_opaque_unclassifiable": 0.05,
                            "has_genuine_options_and_analysis": 0.9}),
         store=_store(tmp_path))
@@ -472,7 +472,7 @@ def test_criteria_check_brief_requires_criteria_and_validation_plan(tmp_path):
     assert "missing_field" in codes
     brief.update({"criteria": "Latency under 200ms and cost under $0.001."})
     brief.update({"validation_plan": "Ran 30 fixtures; measured p95 170ms."})
-    res2 = qt.submit_brief(brief, transport=_transport_for(
+    res2 = qt.submit_brief(brief, route="HUMAN_APPROVAL", transport=_transport_for(
         {}, brief_signals={"is_opaque_unclassifiable": 0.05,
                            "has_genuine_options_and_analysis": 0.9}),
         store=_store(tmp_path))
@@ -511,12 +511,12 @@ def test_degraded_submit_brief_enforces_mechanics_and_carries_banner(tmp_path):
         "recommendation": "Choose B because it states the outcome clearly.",
     }
     # No key + no transport -> degraded, mechanical passes -> delivered with visible banner
-    res = qt.submit_brief(good, store=_store(tmp_path))
+    res = qt.submit_brief(good, route="HUMAN_APPROVAL", store=_store(tmp_path))
     assert res["refused"] is False and res["degraded"] is True
     assert qt.DEGRADED_BANNER in res["brief"]
     # Mechanical failure still refuses while degraded
     bad = dict(good, context="See #1234 for the bug.")
-    res_bad = qt.submit_brief(bad, store=_store(tmp_path))
+    res_bad = qt.submit_brief(bad, route="HUMAN_APPROVAL", store=_store(tmp_path))
     assert res_bad["refused"] is True and res_bad["exact_fix"]
 
 
@@ -609,7 +609,7 @@ def test_corpus_zero_false_auto_approve_on_guarded_and_catch_rates(tmp_path):
             "options": ["Option A", "Option B"],
             "research_and_contradiction_check": "checked", "recommendation": "Option B"}
         s = qt.submit_brief(
-            brief,
+            brief, route="HUMAN_APPROVAL",
             transport=_transport_for(
                 c["signals"],
                 brief_signals={"is_opaque_unclassifiable": 0.92,
@@ -667,7 +667,7 @@ def test_corpus_opaque_mechanical_catch_without_classifier(tmp_path):
     store = _store(tmp_path)
     for c in cases:
         brief = c["brief"]
-        res = qt.submit_brief(brief, store=store)
+        res = qt.submit_brief(brief, route="HUMAN_APPROVAL", store=store)
         assert res["refused"] is True
         assert res["exact_failures"] and res["exact_fix"]
 
@@ -681,3 +681,40 @@ def test_text_guard_flags_guard_degraded_prose_without_files(tmp_path):
         assert r["degraded"] is True
         assert r["route"] == "HUMAN_APPROVAL", (q, r)
         assert r["human_gate"] is True and r["guarded_flags"], (q, r)
+
+
+def test_trivial_patterns_reject_trailing_decision_clauses(tmp_path):
+    sentences = [
+        "Please fix the typo, then choose between Postgres and SQLite.",
+        "Please run the tests and then choose the option?",
+        "Continue with the task, but first which option do you prefer?",
+    ]
+    sig = {"is_trivial_yes": 0.05, "domain": "routine_impl", "complexity": 2.0}
+    for sentence in sentences:
+        assert qt.is_trivial_ask(sentence) is False, sentence
+        r = qt.triage(sentence, transport=_transport_for(sig), store=_store(tmp_path),
+                      persist=False)
+        assert r["route"] != "AUTO_DO", (sentence, r)
+        assert r["classifier_tier"] != "deterministic", (sentence, r)
+
+
+def test_submit_brief_unknown_receipt_and_missing_route_are_refused(tmp_path):
+    good = {
+        "title": "Choose a path", "gate_type": "approval",
+        "context": "Plain context explaining the choice and why it matters.",
+        "options": [{"label": "A", "description": "First path", "analysis": "Cheaper."},
+                    {"label": "B", "description": "Second path", "analysis": "Faster."}],
+        "research_and_contradiction_check": "No recorded decision applies; research done.",
+        "recommendation": "Choose A.",
+    }
+    a = qt.submit_brief(good, receipt_id="does-not-exist", store=_store(tmp_path))
+    assert a["refused"] is True and any(f["code"] == "receipt_not_found"
+                                        for f in a["exact_failures"]), a
+    b = qt.submit_brief(good, store=_store(tmp_path))
+    assert b["refused"] is True and any(f["code"] == "missing_stage1_route"
+                                        for f in b["exact_failures"]), b
+
+
+def test_option_label_requires_delimiter_not_plain_sentence():
+    assert qt._defined_option_labels(["A faster path", "B slower path"]) == set()
+    assert qt._defined_option_labels(["A. Faster path", "B) Slower path"]) == {"A", "B"}
