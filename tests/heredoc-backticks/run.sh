@@ -151,6 +151,56 @@ for sf in sgl_param_default.sh sgl_param_nested.sh sgl_arith.sh sgl_ansic_raw.sh
   fi
 done
 
+# Arithmetic, index, and slice expansion slots nested inside $(...) inside an unquoted heredoc
+cat > "$FIX/sgl_cmdsub_arith.sh" <<'FIXEOF'
+cat <<EOF
+$(echo $((1 + '`id`')))
+EOF
+FIXEOF
+cat > "$FIX/sgl_cmdsub_bracket_arith.sh" <<'FIXEOF'
+cat <<EOF
+$(echo $[1 + '`id`'])
+EOF
+FIXEOF
+cat > "$FIX/sgl_cmdsub_arithcmd.sh" <<'FIXEOF'
+cat <<EOF
+$( ((1 + '`id`')) )
+EOF
+FIXEOF
+cat > "$FIX/sgl_cmdsub_for_arith.sh" <<'FIXEOF'
+cat <<EOF
+$(for ((i=0; i<'`id`'; i++)); do :; done)
+EOF
+FIXEOF
+cat > "$FIX/sgl_cmdsub_param_idx.sh" <<'FIXEOF'
+cat <<EOF
+$(a=(0 1); echo ${a['`id`']})
+EOF
+FIXEOF
+cat > "$FIX/sgl_cmdsub_param_slice.sh" <<'FIXEOF'
+cat <<EOF
+$(x=abc; echo ${x:'`id`':1})
+EOF
+FIXEOF
+cat > "$FIX/sgl_cmdsub_assign_idx.sh" <<'FIXEOF'
+cat <<EOF
+$(a['`id`']=1)
+EOF
+FIXEOF
+cat > "$FIX/sgl_cmdsub_array_elem_idx.sh" <<'FIXEOF'
+cat <<EOF
+$(a=(['`id`']=1))
+EOF
+FIXEOF
+for af in sgl_cmdsub_arith.sh sgl_cmdsub_bracket_arith.sh sgl_cmdsub_arithcmd.sh sgl_cmdsub_for_arith.sh sgl_cmdsub_param_idx.sh sgl_cmdsub_param_slice.sh sgl_cmdsub_assign_idx.sh sgl_cmdsub_array_elem_idx.sh; do
+  run_guard "$FIX" "$af"
+  if [ "$LAST_RC" -eq 1 ] && grep -q 'unquoted-heredoc-backtick' <<<"$LAST_OUT"; then
+    ok "positive: SglQuoted-in-expansion $af caught (rc=1)"
+  else
+    bad "positive: SglQuoted-in-expansion $af expected rc=1 + unquoted-heredoc-backtick, got rc=$LAST_RC: $LAST_OUT"
+  fi
+done
+
 printf 'cat <<EO\\\nF\n`id`\nEOF\n' > "$FIX/sgl_delim_linecont.sh"
 run_guard "$FIX" "sgl_delim_linecont.sh"
 if [ "$LAST_RC" -eq 1 ] && grep -q 'unquoted-heredoc-backtick' <<<"$LAST_OUT" && ! grep -q 'heredoc-parser-desync' <<<"$LAST_OUT"; then
@@ -214,6 +264,35 @@ for snf in sgl_cmdsub_safe.sh sgl_param_cmdsub_safe.sh sgl_escaped_bt.sh sgl_ans
     ok "negative: $snf accepted (rc=0)"
   else
     bad "negative: $snf expected rc=0, got rc=$LAST_RC: $LAST_OUT"
+  fi
+done
+
+cat > "$NEG/sgl_cmdsub_param_safe.sh" <<'FIXEOF'
+cat <<EOF
+$(echo ${x:-'`id`'})
+EOF
+FIXEOF
+cat > "$NEG/sgl_arith_cmdsub_safe.sh" <<'FIXEOF'
+cat <<EOF
+$((1 + $(printf '%s' '`id`')))
+EOF
+FIXEOF
+cat > "$NEG/sgl_cmdsub_arith_esc.sh" <<'FIXEOF'
+cat <<EOF
+$(echo $((1 + '\`id\`')))
+EOF
+FIXEOF
+cat > "$NEG/sgl_for_body_safe.sh" <<'FIXEOF'
+cat <<EOF
+$(for ((i=0; i<1; i++)); do printf '%s' '`id`'; done)
+EOF
+FIXEOF
+for anf in sgl_cmdsub_param_safe.sh sgl_arith_cmdsub_safe.sh sgl_cmdsub_arith_esc.sh sgl_for_body_safe.sh; do
+  run_guard "$NEG" "$anf"
+  if [ "$LAST_RC" -eq 0 ]; then
+    ok "negative: $anf accepted (rc=0)"
+  else
+    bad "negative: $anf expected rc=0, got rc=$LAST_RC: $LAST_OUT"
   fi
 done
 

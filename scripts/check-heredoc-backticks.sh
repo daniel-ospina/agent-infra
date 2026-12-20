@@ -22,9 +22,11 @@
 #      Python 3 stdlib: universal AST-vs-POSIX heredoc terminator verifier (normalizing
 #      line continuations and CRLF on the delimiter; checking `<<-` tab stripping and
 #      preceding odd trailing backslashes), `CmdSubst` backquote detection, and
-#      `SglQuoted`-under-`in_dquote` unescaped-backtick detection (because bash treats
-#      unquoted heredoc bodies as double-quote context, resetting on `$(...)` and
-#      re-entering on `DblQuoted`). Emits exact `(file, opener_line, backtick_line, col)`.
+#      `SglQuoted`-under-`in_dquote` unescaped-backtick detection (unquoted heredoc
+#      bodies start in double-quote/expansion context, `$(...)` resets it, and
+#      `DblQuoted`, `ArithmExp`, `ArithmCmd`, `CStyleLoop`, and `Index`/`Slice`
+#      arithmetic slots on `ParamExp`/`Assign`/`ArrayElem` re-enter it). Emits
+#      exact `(file, opener_line, backtick_line, col)`.
 #   5. Parse-error immutability lock (zero regex fallback): any file that Stage A
 #      reports as `parse-error` cannot be AST-scanned. Grandfathered entries in
 #      `heredoc-backticks-baseline.tsv` MUST pin `sha256:<64hex>` of the exact
@@ -365,7 +367,7 @@ def walk_ast(node, rel, raw_data, raw_lines, hits, desyncs, hdoc_line=None, in_d
             for v in node.values():
                 walk_ast(v, rel, raw_data, raw_lines, hits, desyncs, hdoc_line, False)
             return
-        if ntype == "DblQuoted":
+        if ntype in ("DblQuoted", "ArithmExp", "ArithmCmd", "CStyleLoop"):
             for v in node.values():
                 walk_ast(v, rel, raw_data, raw_lines, hits, desyncs, hdoc_line, True)
             return
@@ -385,8 +387,8 @@ def walk_ast(node, rel, raw_data, raw_lines, hits, desyncs, hdoc_line=None, in_d
                         bt_col = len(prefix.rsplit("\n", 1)[1]) + 1
                     hits.append((rel, hdoc_line, bt_line, bt_col))
             return
-        for v in node.values():
-            walk_ast(v, rel, raw_data, raw_lines, hits, desyncs, hdoc_line, in_dquote)
+        for k, v in node.items():
+            walk_ast(v, rel, raw_data, raw_lines, hits, desyncs, hdoc_line, True if k in ("Index", "Slice") else in_dquote)
     elif isinstance(node, list):
         for item in node:
             walk_ast(item, rel, raw_data, raw_lines, hits, desyncs, hdoc_line, in_dquote)
