@@ -196,6 +196,8 @@ class CmuxSurface(triage_arms.Surface):
         if verdict == "VERIFIED":
             self.last_sent[ws] = flat
             return True
+        if verdict == "PANE_ONLY":
+            self.last_sent[ws] = flat
         return False
 
     def transcript_size(self, ws):
@@ -516,20 +518,36 @@ def main(argv):
                 except (OSError, ValueError):
                     old = {}
                 old_res = (old.get("result") or {})
+                old_art = old_res.get("artifact") or {}
+                same_brief = (old.get("route") == r.route
+                              and old_art.get("brief_sha") == triage_arms._digest(payload))
                 # ⛔ AND THE PRIOR ROUTE MUST HAVE BEEN VERIFIED (round 5, #4046 P1). The artifact
                 # carries `brief_sha` on EVERY path after workspace resolution, including a FAILED
                 # send — so matching on route+digest alone replayed an unverified attempt as
                 # `already-routed, verified: true` forever: the question was never re-sent and the
-                # record asserted it had been delivered. A prior `verified: false` is a RETRY.
-                if (old.get("route") == r.route
-                        and old_res.get("verified") is True
-                        and (old_res.get("artifact") or {}).get("brief_sha")
-                        == triage_arms._digest(payload)):
+                # record asserted it had been delivered. A prior `verified: false` is a RETRY,
+                # except when `PANE_ONLY` already confirmed the full mandate queued on the pane
+                # at the target index (mid-turn queueing; never re-send duplicates).
+                if same_brief and old_res.get("verified") is True:
                     item["result"] = {"action": "already-routed", "proof": r.proof,
                                       "verified": True, "asserts_lane": False,
                                       "detail": "this exact brief is already on the question lane "
                                                 "(%s) — not re-sent" % (old_res.get("detail") or ""),
                                       "sent": False, "artifact": {"dedupe": "brief_sha"}}
+                    out.append(item)
+                    continue
+                if (same_brief
+                        and old_art.get("send_verdict") == "PANE_ONLY"
+                        and old_art.get("moved") is True
+                        and old_art.get("pane_missing") == []):
+                    item["result"] = {"action": "already-queued", "proof": r.proof,
+                                      "verified": False, "asserts_lane": False,
+                                      "detail": "this exact brief is already queued on the question lane "
+                                                "(verdict=PANE_ONLY; %s) — not re-sent"
+                                                % (old_res.get("detail") or ""),
+                                      "sent": False,
+                                      "artifact": {"dedupe": "brief_sha_pane_only",
+                                                   "send_verdict": "PANE_ONLY"}}
                     out.append(item)
                     continue
             # ⛔ ONE PAYLOAD FILE PER LANE PER PROCESS (round 5, #4046 P2). This was a single shared

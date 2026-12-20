@@ -1316,8 +1316,11 @@ def main(argv: list[str]) -> int:
             # FIRST eligible tick, because a no-action claim minutes earlier had set the
             # marker. Gate on the verdict that means "we sent this lane to look for work".
             last_idle = int(m.get("last") or 0) if m.get("verdict") == "idle_next_work" else 0
-            if time.time() - last_idle < IDLE_GAP_S:
-                log(f"SKIP {lane}: {verdict}, next-work nudge within {IDLE_GAP_S}s")
+            idle_gap = (IDLE_GAP_S if (m.get("acted", True)
+                        or str(m.get("result") or "").startswith("NOT-SUBMITTED"))
+                        else MIN_GAP_S)
+            if time.time() - last_idle < idle_gap:
+                log(f"SKIP {lane}: {verdict}, next-work nudge within {idle_gap}s")
                 continue
             if a.dry_run:
                 log(f"{lane}: {verdict} -> WOULD-SEND idle_next_work")
@@ -1335,15 +1338,25 @@ def main(argv: list[str]) -> int:
             result = send(lane, r["ws"], msg, f, size, False)
             after = os.path.getsize(f) if f and os.path.exists(f) else size
             verified = (result == "SENT" or result.startswith("SENT "))
-            write_marker(lane, sid=sid, size=(after if verified else size), last=int(time.time()),
-                         verdict="idle_next_work", acted=verified, result=result)
             if verified:
+                write_marker(lane, sid=sid, size=after, last=int(time.time()),
+                             verdict="idle_next_work", acted=True, result=result)
                 sent += 1
+            elif result.startswith("NOT-SUBMITTED"):
+                write_marker(lane, sid=sid, size=size, last=int(time.time()),
+                             verdict="idle_next_work", acted=False, result=result)
+            else:
+                write_marker(lane, last=int(time.time()),
+                             verdict="idle_next_work", acted=False, result=result)
             log(f"{lane}: {verdict} -> idle_next_work :: {result}")
             continue
 
         if m.get("sid") == sid and m.get("size") == size:
             continue                       # this exact turn is already claimed
+        if (m.get("acted") is False
+                and str(m.get("result") or "").startswith(("UNVERIFIED", "SENT-FAILED"))
+                and time.time() - (m.get("last") or 0) < MIN_GAP_S):
+            continue
 
         turn = last_turn_text(f)
         if a.print_turn:
@@ -1406,7 +1419,7 @@ def main(argv: list[str]) -> int:
 
         now = time.time()
         gap = IDLE_GAP_S if kind == "idle_next_work" else MIN_GAP_S
-        if now - (m.get("last") or 0) < gap and m.get("verdict") == choice:
+        if m.get("acted", True) and now - (m.get("last") or 0) < gap and m.get("verdict") == choice:
             log(f"SKIP {lane}: {kind} already sent recently "
                 f"(model={meta.get('model')})")
             if not a.dry_run:
@@ -1419,10 +1432,16 @@ def main(argv: list[str]) -> int:
         after = os.path.getsize(f) if os.path.exists(f) else size
         verified = (result == "SENT" or result.startswith("SENT "))
         if not a.dry_run:
-            write_marker(lane, sid=sid, size=(after if verified else size), last=int(now),
-                         verdict=choice, acted=verified, result=result)
             if verified:
+                write_marker(lane, sid=sid, size=after, last=int(now),
+                             verdict=choice, acted=True, result=result)
                 sent += 1
+            elif result.startswith("NOT-SUBMITTED"):
+                write_marker(lane, sid=sid, size=size, last=int(now),
+                             verdict=choice, acted=False, result=result)
+            else:
+                write_marker(lane, last=int(now),
+                             verdict=choice, acted=False, result=result)
         else:
             sent += 1
         spend = (f"cost=${meta['cost_usd']}" if "cost_usd" in meta

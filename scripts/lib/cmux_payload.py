@@ -787,14 +787,17 @@ def deliver_verified(workspace: str, text: str, *,
     """High-level verified delivery returning `(verdict, diag)`.
 
     Normalizes empty or unexpected verdicts to `NO-VERDICT`, retries bare Enter once on
-    `SUBMIT_FAILED` with a bounded transcript re-check against the pre-send offset, and
-    never upgrades `PANE_ONLY`, `SUBMIT_FAILED`, `UNVERIFIED`, or `NO-VERDICT` to `VERIFIED`
-    without transcript evidence.
+    `SUBMIT_FAILED`, and never upgrades `PANE_ONLY`, `SUBMIT_FAILED`, `UNVERIFIED`, or
+    `NO-VERDICT` to `VERIFIED` without transcript evidence. When the retry Enter exits
+    `rc == 0`, polls the transcript (and pane tail if not yet seen) up to `timeout_s`,
+    returning `VERIFIED` if confirmed, `PANE_ONLY` if the tail is visible on the pane
+    without transcript confirmation, or `UNVERIFIED` otherwise. Returns `SUBMIT_FAILED`
+    only when the retry Enter itself exits non-zero or raises.
     """
     run = run or _default_run
     flat = flatten(text)
     try:
-        verdict, _, resolved_file, resolved_base, new_file_sid = _send_verified_with_target(
+        verdict, last_screen, resolved_file, resolved_base, new_file_sid = _send_verified_with_target(
             workspace,
             text,
             run=run,
@@ -822,15 +825,36 @@ def deliver_verified(workspace: str, text: str, *,
             err = f"{type(exc).__name__}: {exc}"[:120]
         diag = f" resubmit_rc={rc}" + (f" resubmit_err={err}" if err else "")
         if rc == 0:
-            sleep(min(2.0, poll_s))
-            if resolved_file is None and new_file_sid:
-                resolved_file = session_file_for(new_file_sid)
-                resolved_base = 0 if resolved_file else None
-            if (resolved_file and resolved_base is not None
-                    and transcript_has_payload(
-                        resolved_file, flat, tail_chars, since_offset=resolved_base
-                    )):
-                return VERIFIED, diag + " resubmit_confirmed=yes"
+            deadline = time.monotonic() + max(0.0, float(timeout_s))
+            saw_tail = screen_has_payload(last_screen, text, tail_chars)
+            while True:
+                if resolved_file is None and new_file_sid:
+                    resolved_file = session_file_for(new_file_sid)
+                    if resolved_file:
+                        resolved_base = 0
+                if (resolved_file and resolved_base is not None
+                        and transcript_has_payload(
+                            resolved_file, flat, tail_chars, since_offset=resolved_base
+                        )):
+                    return VERIFIED, diag + " resubmit_confirmed=yes"
+                if not saw_tail:
+                    try:
+                        proc = run(
+                            ["cmux", "read-screen", *target, "--lines", str(screen_lines)],
+                            timeout=45,
+                        )
+                        saw_tail = screen_has_payload(
+                            getattr(proc, "stdout", "") or "", text, tail_chars
+                        )
+                    except Exception:                          # noqa: BLE001
+                        pass
+                remaining = deadline - time.monotonic()
+                if remaining <= 0 or poll_s <= 0:
+                    break
+                sleep(min(poll_s, remaining))
+            if saw_tail:
+                return PANE_ONLY, diag + " resubmit_confirmed=no"
+            return UNVERIFIED, diag + " resubmit_confirmed=no"
         return SUBMIT_FAILED, diag
     return verdict, ""
 

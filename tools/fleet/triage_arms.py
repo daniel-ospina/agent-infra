@@ -379,24 +379,31 @@ def arm_user_question(ws: str, lane: str, question: str, surface: Surface,
             # and the suite could not see it because every fixture passed a 1-arg stub.
             (nap or time.sleep)(1.0)
 
+    send_verdict = getattr(surface, "last_verdict", {}).get(qws)
+    sent_ok = bool(sent)
+    queued = (not sent_ok) and send_verdict == "PANE_ONLY"
     moved = bool(moved_rc) and idx == QUESTION_LANE_INDEX
-    verified = bool(sent and moved and pane is not None and not pane_missing)
+    verified = bool(sent_ok and moved and pane is not None and not pane_missing)
     reason = ("landed at index %d with the full mandate visible on the pane" % (idx,)
               if verified else
               "move reported %r but the listing puts the lane at index %r (want %d)"
               % (moved_rc, idx, QUESTION_LANE_INDEX) if not moved else
-              "send failed" if not sent else
+              "queued on pane at index %d (verdict=PANE_ONLY; full mandate visible, transcript not yet confirmed)"
+              % (idx,) if (queued and pane is not None and not pane_missing) else
+              "send failed" + (" (verdict=%s)" % send_verdict if send_verdict else "")
+              if (not sent_ok and not queued) else
               "the question pane could not be read — a lane nothing can read is not a routed "
               "question" if pane is None else
               "the PANE lacks mandate tokens: %s" % ", ".join(pane_missing))
     return Proof("route-to-question-lane", triage.PROOFS["route-to-question-lane"], verified, reason,
                  {"lane": lane, "owner_ws": ws, "question_ws": qws, "created": created,
                   "index": idx, "index_want": QUESTION_LANE_INDEX, "move_rc": moved_rc,
-                  "moved": moved, "sent": sent, "brief_sha": _digest(brief),
+                  "moved": moved, "sent": sent_ok, "queued": queued,
+                  "send_verdict": send_verdict, "brief_sha": _digest(brief),
                   "pane_missing": pane_missing, "qid": qid,
                   "sent_text_missing": mandate_missing(sent_text),
                   "owner_lane_sent_anything": _sent_to(surface, ws)},
-                 sent=sent)
+                 sent=bool(sent_ok or queued))
 
 
 # ── arm 2: idle-continue, with resumption proof ────────────────────────────────────────────────
@@ -416,14 +423,20 @@ def arm_continue(ws: str, lane: str, surface: Surface, bound_s: float = RESUME_B
                      "no readable transcript before the send — a send could not be verified, so it "
                      "was not made", {"lane": lane, "ws": ws})
     sent = surface.send(ws, "continue")
+    send_verdict = getattr(surface, "last_verdict", {}).get(ws)
+    accepted = bool(sent or send_verdict == "PANE_ONLY")
     after = poll(ws, before, bound_s) if poll else surface.transcript_size(ws)
     grew = after is not None and after > before
-    return Proof("send-continue", triage.PROOFS["send-continue"], bool(sent and grew),
+    verified = bool(accepted and grew)
+    return Proof("send-continue", triage.PROOFS["send-continue"], verified,
                  ("transcript advanced %d -> %d bytes inside %ss" % (before, after, int(bound_s))
-                  if grew else
+                  if verified else
+                  "send failed (verdict=%s) — transcript growth not credited"
+                  % (send_verdict or "unknown") if not accepted else
                   "sent but the transcript did NOT advance inside %ss — escalate, do not mark BUSY"
                   % int(bound_s)),
-                 {"lane": lane, "ws": ws, "before": before, "after": after}, sent=sent)
+                 {"lane": lane, "ws": ws, "before": before, "after": after,
+                  "send_verdict": send_verdict}, sent=accepted)
 
 
 # ── arm 3: the wedged subcases ────────────────────────────────────────────────────────────────

@@ -3374,7 +3374,8 @@ def test_deliver_verified_submit_failed_retries_enter_once(P, tmp_path):
     )
     assert verdict2 == P.SUBMIT_FAILED and "resubmit_rc=2" in diag2 and len(enters2) == 2
 
-    # When retry Enter exits 0 WITHOUT transcript confirmation, verdict stays SUBMIT_FAILED.
+    # When retry Enter exits 0 WITHOUT transcript confirmation while the tail is on the pane,
+    # verdict must be PANE_ONLY (never SUBMIT_FAILED — Enter succeeded).
     enters3 = []
 
     def run_rc0_no_transcript(argv, timeout=45):
@@ -3391,7 +3392,57 @@ def test_deliver_verified_submit_failed_retries_enter_once(P, tmp_path):
         "ws-1", LONG, run=run_rc0_no_transcript, sleep=_noop_sleep, timeout_s=0, poll_s=0,
         session_file=str(tfile), session_base=tfile.stat().st_size,
     )
-    assert verdict3 == P.SUBMIT_FAILED and "resubmit_rc=0" in diag3 and len(enters3) == 2
+    assert (verdict3 == P.PANE_ONLY and "resubmit_rc=0" in diag3
+            and "resubmit_confirmed=no" in diag3 and len(enters3) == 2)
+
+    # When retry Enter exits 0 WITHOUT pane tail or transcript confirmation, verdict is UNVERIFIED.
+    enters4 = []
+
+    def run_rc0_no_pane_no_transcript(argv, timeout=45):
+        if argv[1:4] == ["surface", "resume", "show"]:
+            return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
+        if argv[1] == "send" and argv[-1] == "\n":
+            enters4.append(argv)
+            return subprocess.CompletedProcess(argv, 0 if len(enters4) == 2 else 2, stdout="", stderr="")
+        if argv[1] == "read-screen":
+            return subprocess.CompletedProcess(argv, 0, stdout="unrelated screen", stderr="")
+        return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
+
+    verdict4, diag4 = P.deliver_verified(
+        "ws-1", LONG, run=run_rc0_no_pane_no_transcript, sleep=_noop_sleep, timeout_s=0, poll_s=0,
+        session_file=str(tfile), session_base=tfile.stat().st_size,
+    )
+    assert (verdict4 == P.UNVERIFIED and "resubmit_rc=0" in diag4
+            and "resubmit_confirmed=no" in diag4 and len(enters4) == 2)
+
+
+def test_deliver_verified_submit_failed_retry_polls_until_transcript_flushes(P, tmp_path, monkeypatch):
+    tfile = tmp_path / "flush-sess.jsonl"
+    tfile.write_text('{"msg":"prior"}\n', encoding="utf-8")
+    base = tfile.stat().st_size
+    monkeypatch.setattr(P, "_send_verified_with_target",
+                        lambda *a, **k: (P.SUBMIT_FAILED, LONG, str(tfile), base, None))
+    clock = {"t": 100.0}
+    sleeps = []
+    monkeypatch.setattr(P.time, "monotonic", lambda: clock["t"])
+
+    def fake_sleep(s):
+        sleeps.append(s)
+        clock["t"] += s
+        if len(sleeps) == 2:
+            with open(tfile, "a", encoding="utf-8") as fh:
+                fh.write('{"msg":"' + LONG + '"}\n')
+
+    def run_retry(argv, timeout=45):
+        if argv[1] == "send" and argv[-1] == "\n":
+            return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
+        return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
+
+    verdict, diag = P.deliver_verified(
+        "ws-1", LONG, run=run_retry, sleep=fake_sleep, timeout_s=10.0, poll_s=1.0,
+    )
+    assert verdict == P.VERIFIED and "resubmit_confirmed=yes" in diag
+    assert len(sleeps) == 2 and all(s == 1.0 for s in sleeps)
 
 
 def test_deliver_verified_submit_failed_retry_resolves_new_session_file(P, tmp_path, monkeypatch):

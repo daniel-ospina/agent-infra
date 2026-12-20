@@ -134,7 +134,7 @@ def test_lane_route_surface_send_verdicts(monkeypatch, verdict, expected_ok):
     ok = surf.send("ws-1", "hello\nworld")
     assert ok is expected_ok
     assert surf.last_verdict["ws-1"] == (verdict or "NO-VERDICT")
-    if expected_ok:
+    if expected_ok or verdict == "PANE_ONLY":
         assert surf.last_sent["ws-1"] == "hello world"
     else:
         assert "ws-1" not in surf.last_sent
@@ -189,8 +189,74 @@ def test_turn_classify_main_stamps_honest_marker_on_idle_and_jev_paths(
         monkeypatch.setattr(tc, "sh", lambda argv, timeout=75: (0, status_json))
         assert tc.main([]) == 0
         assert len(markers) == 1, (path_kind, send_result, markers)
-        assert markers[0][1]["acted"] is expect_acted, (path_kind, send_result, markers)
-        assert markers[0][1]["result"] == send_result, (path_kind, send_result, markers)
+        m = markers[0][1]
+        assert m["acted"] is expect_acted, (path_kind, send_result, markers)
+        assert m["result"] == send_result, (path_kind, send_result, markers)
+        if expect_acted or send_result.startswith("NOT-SUBMITTED"):
+            assert m["sid"] == "sid-1" and m["size"] == sess.stat().st_size, (path_kind, send_result, m)
+        else:
+            assert "sid" not in m and "size" not in m, (path_kind, send_result, m)
+
+
+def test_turn_classify_jev_retries_unverified_after_cooldown(tmp_path, monkeypatch):
+    import json
+
+    sess = tmp_path / "tc-retry.jsonl"
+    sess.write_text('{"role":"assistant"}\n', encoding="utf-8")
+    size = sess.stat().st_size
+    tc = _load_script("_tc_retry_4881", "turn-classify.py")
+    state = {}
+    now_box = {"t": 10000.0}
+    outcomes = iter(["UNVERIFIED (verdict=UNVERIFIED)", "SENT (verdict=VERIFIED)"])
+    jev_calls = []
+    send_calls = []
+
+    monkeypatch.setattr(tc, "KILL", str(tmp_path / "no-kill"))
+    monkeypatch.setattr(tc, "STATE", str(tmp_path / "tc-st"))
+    monkeypatch.setattr(tc, "LOCK", str(tmp_path / "tc-lk"))
+    monkeypatch.setattr(tc, "LOG", str(tmp_path / "tc-lg"))
+    monkeypatch.setattr(tc, "registry", lambda: [{"lane": "L1", "ws": "ws-1", "issue_label": "lbl"}])
+    monkeypatch.setattr(tc, "lanes_with_open_question", lambda labels: (set(), True))
+    monkeypatch.setattr(tc, "read_marker", lambda lane: dict(state))
+    monkeypatch.setattr(tc, "write_marker", lambda lane, **kw: state.update(kw))
+    monkeypatch.setattr(tc, "lane_cwd", lambda f: None)
+    monkeypatch.setattr(tc, "consumable_now", lambda ws, lane: (True, "ok"))
+    monkeypatch.setattr(tc, "last_turn_text", lambda f: "Work remains in this lane.")
+    monkeypatch.setattr(tc.time, "time", lambda: now_box["t"])
+
+    def fake_jev(prompt):
+        jev_calls.append(now_box["t"])
+        return "stopped_with_work_left", {"confidence": 0.95, "model": "m"}
+
+    def fake_send(*a, **k):
+        res = next(outcomes)
+        send_calls.append(res)
+        return res
+
+    monkeypatch.setattr(tc, "jev_choice", fake_jev)
+    monkeypatch.setattr(tc, "send", fake_send)
+    status_json = json.dumps([
+        {"lane": "L1", "sid": "sid-1", "size": size, "file": str(sess), "verdict": "STOPPED"}
+    ])
+    monkeypatch.setattr(tc, "sh", lambda argv, timeout=75: (0, status_json))
+
+    # Tick 1: UNVERIFIED leaves sid/size unstamped with acted=False.
+    assert tc.main([]) == 0
+    assert send_calls == ["UNVERIFIED (verdict=UNVERIFIED)"]
+    assert len(jev_calls) == 1
+    assert state["acted"] is False and "sid" not in state and "size" not in state
+
+    # Tick 2 within MIN_GAP_S: skips BEFORE calling jev_choice or send.
+    now_box["t"] += tc.MIN_GAP_S - 10
+    assert tc.main([]) == 0
+    assert len(jev_calls) == 1 and len(send_calls) == 1
+
+    # Tick 3 after MIN_GAP_S: retries, delivers, and claims sid/size with acted=True.
+    now_box["t"] += 20
+    assert tc.main([]) == 0
+    assert len(jev_calls) == 2
+    assert send_calls == ["UNVERIFIED (verdict=UNVERIFIED)", "SENT (verdict=VERIFIED)"]
+    assert state["acted"] is True and state["sid"] == "sid-1" and state["size"] == size
 
 
 @pytest.mark.parametrize("verdict,landed,expect_delivered", [
@@ -229,8 +295,193 @@ def test_turn_end_main_stamps_honest_marker_on_every_attempt(
     monkeypatch.setattr(te, "sh", lambda argv, timeout=300: (0, json.dumps(rows)))
     assert te.main([]) == 0
     assert len(markers) == 1, (verdict, landed, markers)
-    assert markers[0][1]["delivered"] is expect_delivered, (verdict, landed, markers)
-    assert markers[0][1]["verdict"] == verdict, (verdict, landed, markers)
+    m = markers[0][1]
+    assert m["delivered"] is expect_delivered, (verdict, landed, markers)
+    assert m["verdict"] == verdict, (verdict, landed, markers)
+    if expect_delivered or verdict in ("PANE_ONLY", "SUBMIT_FAILED"):
+        assert m["sid"] == "sid-1" and m["size"] == sess.stat().st_size, (verdict, landed, m)
+    else:
+        assert "sid" not in m and "size" not in m and "last" in m, (verdict, landed, m)
+
+
+def test_turn_end_retries_unverified_and_claims_pane_only(tmp_path, monkeypatch):
+    import json
+
+    sess = tmp_path / "te-retry.jsonl"
+    sess.write_text('{"role":"assistant"}\n', encoding="utf-8")
+    size = sess.stat().st_size
+    te = _load_script("_te_retry_4881", "turn-end.py")
+    state = {}
+    now_box = {"t": 20000.0}
+    verdicts = iter(["UNVERIFIED", "VERIFIED"])
+    calls = []
+
+    monkeypatch.setattr(te, "NUDGE_KILL", str(tmp_path / "no-kill"))
+    monkeypatch.setattr(te, "STATE", str(tmp_path / "te-st"))
+    monkeypatch.setattr(te, "LOCK", str(tmp_path / "te-lk"))
+    monkeypatch.setattr(te, "LOG", str(tmp_path / "te-lg"))
+    monkeypatch.setattr(te, "_triage", None)
+    monkeypatch.setattr(te, "lanes_with_open_question", lambda: set())
+    monkeypatch.setattr(te, "read_marker", lambda lane: dict(state))
+    monkeypatch.setattr(te, "write_marker", lambda lane, **kw: state.update(kw))
+    monkeypatch.setattr(te, "session_path", lambda sid: str(sess))
+    monkeypatch.setattr(te.time, "time", lambda: now_box["t"])
+    monkeypatch.setattr(te, "_deliver_via_payload", lambda ws, msg, sf, pre: (
+        (v := next(verdicts)), calls.append(v) or "", 0
+    ))
+    rows = [
+        {"lane": "L1", "ws": "ws-1", "issue_label": "lbl", "verdict": "WIP-IDLE",
+         "stale_s": te.IDLE_MIN_S + 60, "sid": "sid-1", "size": size, "recent": []}
+    ]
+    monkeypatch.setattr(te, "sh", lambda argv, timeout=300: (0, json.dumps(rows)))
+
+    # Tick 1: UNVERIFIED stamps cooldown without claiming (sid, size).
+    assert te.main([]) == 0
+    assert calls == ["UNVERIFIED"]
+    assert state["delivered"] is False and "sid" not in state and "size" not in state
+
+    # Tick 2 within MIN_GAP_S: skipped due to cooldown.
+    now_box["t"] += te.MIN_GAP_S - 10
+    assert te.main([]) == 0
+    assert calls == ["UNVERIFIED"]
+
+    # Tick 3 after MIN_GAP_S: retried and delivered.
+    now_box["t"] += 20
+    assert te.main([]) == 0
+    assert calls == ["UNVERIFIED", "VERIFIED"]
+    assert state["delivered"] is True and state["sid"] == "sid-1" and state["size"] == size
+
+    # Separate check: PANE_ONLY claims (sid, size) so Tick 2 after MIN_GAP_S does NOT re-send.
+    state.clear()
+    po_calls = []
+    monkeypatch.setattr(te, "_deliver_via_payload", lambda ws, msg, sf, pre: (
+        po_calls.append("PANE_ONLY") or "PANE_ONLY", "", 0
+    ))
+    now_box["t"] += te.MIN_GAP_S + 10
+    assert te.main([]) == 0
+    assert po_calls == ["PANE_ONLY"]
+    assert state["delivered"] is False and state["sid"] == "sid-1" and state["size"] == size
+    now_box["t"] += te.MIN_GAP_S + 10
+    assert te.main([]) == 0
+    assert po_calls == ["PANE_ONLY"]
+
+
+def test_lane_route_dedupes_pane_only_and_retries_failed(tmp_path, monkeypatch):
+    import io
+    import json
+    import contextlib
+
+    lr = _load_script("_lr_dedupe_4881", "lane-route.py")
+    ta = lr.triage_arms
+    rows_file = tmp_path / "rows.json"
+    rows_file.write_text(json.dumps([{"lane": "lane-q"}]), encoding="utf-8")
+    ev = lr.triage.Evidence(
+        lane="lane-q",
+        last_text="Should I merge, or hold?",
+        lane_verdict="WIP-IDLE",
+        steerable=True,
+    )
+
+    class _StubSurface(ta.Surface):
+        def __init__(self, verdict):
+            self.verdict = verdict
+            self.sends = []
+            self.last_sent = {}
+            self.last_verdict = {}
+            self._spaces = [{"id": "ws_owner", "name": "lane-q", "index": 3}]
+
+        def list_workspaces(self):
+            return list(self._spaces)
+
+        def new_workspace(self, name):
+            sp = {"id": "ws_q", "name": name, "index": len(self._spaces)}
+            self._spaces.append(sp)
+            return "ws_q"
+
+        def move_workspace(self, ws, index):
+            for sp in self._spaces:
+                if sp["id"] == ws:
+                    sp["index"] = index
+                    return True
+            return False
+
+        def send(self, ws, text):
+            self.sends.append((ws, text))
+            self.last_verdict[ws] = self.verdict
+            if self.verdict in ("VERIFIED", "PANE_ONLY"):
+                self.last_sent[ws] = " ".join((text or "").split())
+            return self.verdict == "VERIFIED"
+
+        def screen_tail(self, ws, lines=40):
+            return self.last_sent.get(ws, "")
+
+    def _run_apply(surf, state_dir):
+        monkeypatch.setattr(lr, "CmuxSurface", lambda sessions=None: surf)
+        monkeypatch.setattr(lr, "evidence_for", lambda row, **kw: (ev, {"ws": "ws_owner", "child": {}}))
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            rc = lr.main(["--apply", "--json", "--stdin", str(rows_file), "--state", str(state_dir)])
+        assert rc == 0
+        return json.loads(out.getvalue())[0]["result"]
+
+    # PANE_ONLY queued mid-turn: tick 1 records queued/PANE_ONLY, tick 2 dedupes without re-sending.
+    st_po = tmp_path / "st-po"
+    surf_po = _StubSurface("PANE_ONLY")
+    res1 = _run_apply(surf_po, st_po)
+    assert res1["verified"] is False and res1["sent"] is True
+    assert res1["artifact"]["send_verdict"] == "PANE_ONLY"
+    assert res1["artifact"]["queued"] is True
+    assert res1["artifact"]["moved"] is True and res1["artifact"]["pane_missing"] == []
+    assert len(surf_po.sends) == 1
+
+    res2 = _run_apply(surf_po, st_po)
+    assert res2["action"] == "already-queued"
+    assert res2["verified"] is False and res2["sent"] is False
+    assert len(surf_po.sends) == 1
+
+    # UNVERIFIED and SUBMIT_FAILED must NOT dedupe: tick 2 retries send().
+    for bad_verdict in ("UNVERIFIED", "SUBMIT_FAILED"):
+        st_bad = tmp_path / f"st-{bad_verdict}"
+        surf_bad = _StubSurface(bad_verdict)
+        r1 = _run_apply(surf_bad, st_bad)
+        assert r1["verified"] is False and r1["sent"] is False
+        assert len(surf_bad.sends) == 1
+        _run_apply(surf_bad, st_bad)
+        assert len(surf_bad.sends) == 2
+
+
+def test_arm_continue_handles_pane_only_and_unverified():
+    lr = _load_script("_lr_cont_4881", "lane-route.py")
+    ta = lr.triage_arms
+
+    class _ContSurface(ta.Surface):
+        def __init__(self, verdict, before, after):
+            self.verdict = verdict
+            self.before = before
+            self.after = after
+            self.calls = 0
+            self.last_verdict = {}
+
+        def transcript_size(self, ws):
+            self.calls += 1
+            return self.before if self.calls == 1 else self.after
+
+        def send(self, ws, text):
+            self.last_verdict[ws] = self.verdict
+            return self.verdict == "VERIFIED"
+
+    p_grow = ta.arm_continue("ws-1", "L1", _ContSurface("PANE_ONLY", 100, 150))
+    assert p_grow.verified is True and p_grow.sent is True
+    assert p_grow.artifact["send_verdict"] == "PANE_ONLY"
+
+    p_flat = ta.arm_continue("ws-1", "L1", _ContSurface("PANE_ONLY", 100, 100))
+    assert p_flat.verified is False and p_flat.sent is True
+    assert p_flat.artifact["send_verdict"] == "PANE_ONLY"
+
+    p_fail = ta.arm_continue("ws-1", "L1", _ContSurface("UNVERIFIED", 100, 150))
+    assert p_fail.verified is False and p_fail.sent is False
+    assert "send failed" in p_fail.detail
+    assert p_fail.artifact["send_verdict"] == "UNVERIFIED"
 
 
 @pytest.mark.parametrize("filename,env_name,invoke", [

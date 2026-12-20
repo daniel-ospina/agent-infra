@@ -71,8 +71,11 @@ USAGE
     python3 turn-end.py [--dry-run] [--limit-seconds 30]
 
 EXIT
-    0 always when it ran; 1 only for a usage/lock problem. A nudge that cannot be
-    delivered is logged and NOT marked, so the next tick retries it.
+    0 always when it ran; 1 only for a usage/lock problem. `PANE_ONLY` and
+    `SUBMIT_FAILED` claim the current `(sid, size)` with `delivered=False` so a
+    payload already on the pane/composer is never re-sent; `UNVERIFIED`,
+    `NO-VERDICT`, and unlanded `NO-USABLE-CHECKER` record `last`/`delivered=False`
+    without claiming `(sid, size)` so the next tick retries after `MIN_GAP_S`.
 """
 
 from __future__ import annotations
@@ -788,9 +791,12 @@ def main(argv: list[str]) -> int:
                              delivered=True, verdict=verdict)
                 log(f"NUDGE {lane} delivered (quiet {int(stale//60)}m){note}")
                 sent += 1
-            else:
+            elif verdict in ("PANE_ONLY", "SUBMIT_FAILED"):
                 write_marker(lane, sid=sid, size=size, last=int(now),
                              delivered=False, verdict=verdict)
+                log(f"ERR nudge {lane} verdict={verdict} rc={rc2}{diag}")
+            else:
+                write_marker(lane, last=int(now), delivered=False, verdict=verdict)
                 log(f"ERR nudge {lane} verdict={verdict} rc={rc2}{diag}")
         if asking_rows:
             _apply_question_routes(asking_rows)
