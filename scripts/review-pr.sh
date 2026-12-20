@@ -3848,6 +3848,23 @@ refuse_counted_clean() {
   # MEASURED: under `set -uo pipefail` without `-e` a redirect failure skips the loop body, the function
   # returns 0, and the guard passes exactly as if it had read zero counted lines). The sibling file gets
   # the same explicit invariant at its own read site; this one gets it here.
+  # (b) an EARLIER verdict-shaped line that says ISSUES is a contradiction, whatever its count.
+  # Runs as its OWN unconditional pass over $VERDICT_LINES_FILE BEFORE the count-classifier loop so
+  # an earlier COUNT_SCAN_AWK hit (which Option A can demote to advisory) can never short-circuit
+  # this structural veto via `break` (#4807).
+  [ -r "$VERDICT_LINES_FILE" ] \
+    || die "$E_SCAN" "the transcript-analysis file $VERDICT_LINES_FILE is missing or unreadable — the count guard cannot be shown to have run, so no verdict is recorded (transcript: $TRANSCRIPT)"
+  while IFS= read -r _vl; do
+    [ -n "$_vl" ] || continue
+    _vw="$(printf '%s' "$_vl" | grep -oiE '(clean|issues)' | head -1 | tr 'A-Z' 'a-z')"
+    if [ "$_vw" = "issues" ] && [ "$_vl" != "$LAST" ]; then
+      err "$PROG: the transcript states ISSUES on an earlier verdict-shaped line and a CLEAN verdict last — a reviewer that reported issues and then closed with a bare CLEAN has not reviewed this revision clean."
+      err "  earlier verdict line: $_vl"
+      err "  accepted verdict line: $LAST"
+      err "  Nothing was posted as a review artifact and NO record was written (transcript: $TRANSCRIPT)."
+      die "$E_ISSUES" "a self-contradicting transcript (an ISSUES verdict line, then CLEAN) is never recorded — re-run the review"
+    fi
+  done < "$VERDICT_LINES_FILE"
   for _src in "$SURVIVORS_FILE" "$VERDICT_LINES_FILE"; do
   [ -r "$_src" ] \
     || die "$E_SCAN" "the transcript-analysis file $_src is missing or unreadable — the count guard cannot be shown to have run, so no verdict is recorded (transcript: $TRANSCRIPT)"
@@ -3871,20 +3888,6 @@ refuse_counted_clean() {
     if [ "$_src" != "$VERDICT_LINES_FILE" ] && [ -s "$MUT_ROWS_FILE" ] && grep -Fxq -f "$MUT_ROWS_FILE" <<<"$_vl" 2>/dev/null; then
       if [[ "$_vl" != *'"'* ]]; then continue; fi
       _mut_flag=1
-    fi
-    # (b) an EARLIER verdict-shaped line that says ISSUES is a contradiction, whatever its count.
-    # ONLY ON A VERDICT-SHAPED LINE: the count channel is the whole survivor set (a count can hide on
-    # an unshaped line), but a bare mention of the word "issues" in prose is not a verdict — so this
-    # half of the guard reads the verdict-shaped subset only.
-    if [ "$_src" = "$VERDICT_LINES_FILE" ]; then
-    _vw="$(printf '%s' "$_vl" | grep -oiE '(clean|issues)' | head -1 | tr 'A-Z' 'a-z')"
-    if [ "$_vw" = "issues" ] && [ "$_vl" != "$LAST" ]; then
-      err "$PROG: the transcript states ISSUES on an earlier verdict-shaped line and a CLEAN verdict last — a reviewer that reported issues and then closed with a bare CLEAN has not reviewed this revision clean."
-      err "  earlier verdict line: $_vl"
-      err "  accepted verdict line: $LAST"
-      err "  Nothing was posted as a review artifact and NO record was written (transcript: $TRANSCRIPT)."
-      die "$E_ISSUES" "a self-contradicting transcript (an ISSUES verdict line, then CLEAN) is never recorded — re-run the review"
-    fi
     fi
     # (a) a non-zero count of findings on ANY verdict-shaped line.
     # ⛔ THE QUANTIFIER REACHES THE NOUN, AND A COPULA IS A PARTICIPLE (kept from the concurrent fix

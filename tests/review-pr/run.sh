@@ -8069,6 +8069,13 @@ run "$SRC" 2284
 [ "$(rc_of)" = "7" ]; ck $? "§CM(2) earlier ISSUES line above CLEAN refuses rc=7 (got $(rc_of))"
 no_record; ck $? "§CM(2)   ...nothing recorded"
 
+# Count-word hit ABOVE an earlier ISSUES verdict line + CLEAN + valid marker -> hard rc=7 (no break short-circuit)
+reset
+printf 'CLEAN — 1 blocking defect remains\n**Verdict:** ISSUES 1\nCLEAN\nREVIEW_VERDICT: CLEAN\nFINDINGS_BLOCKING: 0\n' > "$TMP/reviewer-out"
+run "$SRC" 2284
+[ "$(rc_of)" = "7" ]; ck $? "§CM(2) count hit above earlier ISSUES line still refuses rc=7 WITH valid marker (got $(rc_of))"
+no_record; ck $? "§CM(2)   ...nothing recorded"
+
 # FINDINGS_BLOCKING: 1 -> hard rc=7
 reset
 printf 'CLEAN\nREVIEW_VERDICT: CLEAN\nFINDINGS_BLOCKING: 1\n' > "$TMP/reviewer-out"
@@ -8155,6 +8162,10 @@ run "$TMP/mut-cm-afterslot-dash.sh" 2284; [ "$(rc_of)" = "0" ]; ck $? "§CM(3) M
 _cm_mut "cm-leadprefix-order" 'while (t != "" && guard++ < 32) {' 'while (t != "" && guard++ < 1) {'
 reset; printf -- '- > `[P1]` — real blocker\nCLEAN\nREVIEW_VERDICT: CLEAN\nFINDINGS_BLOCKING: 0\n' > "$TMP/reviewer-out"
 run "$TMP/mut-cm-leadprefix-order.sh" 2284; [ "$(rc_of)" = "0" ]; ck $? "§CM(3) MUT cm-leadprefix-order fails open on '- > \`[P1]\` — real blocker' (got $(rc_of))"
+
+_cm_mut "cm-early-issues" '    if [ "$_vw" = "issues" ] && [ "$_vl" != "$LAST" ]; then' '    if false && [ "$_vw" = "issues" ] && [ "$_vl" != "$LAST" ]; then'
+reset; printf 'CLEAN — 1 blocking defect remains\n**Verdict:** ISSUES 1\nCLEAN\nREVIEW_VERDICT: CLEAN\nFINDINGS_BLOCKING: 0\n' > "$TMP/reviewer-out"
+run "$TMP/mut-cm-early-issues.sh" 2284; [ "$(rc_of)" = "0" ]; ck $? "§CM(3) MUT cm-early-issues fails open on count hit above earlier ISSUES line (got $(rc_of))"
 
 rm -f "$TMP"/mut-cm-*.sh; reset
 
