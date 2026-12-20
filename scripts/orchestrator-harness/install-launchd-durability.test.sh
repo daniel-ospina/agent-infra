@@ -460,7 +460,15 @@ for _m in $_GUARD_NAMES; do
   if _guard_covers "$DRIFT_LIST" "$_m"; then ok "the drift list covers the push guard's $_m"
   else bad "the drift list omits $_m — a \$O without it has no push gate (or no hook template to install one from)"; fi
 done
-_GUARD_OMITTED="$(for _n in $(drift_names "$DRIFT_LIST"); do case " $_GUARD_NAMES " in *" $_n "*) ;; *) printf '%s ' "$_n" ;; esac; done)"
+# Compute outside $(...): bash 3.2's command-substitution scanner terminates $(...) on an
+# unparenthesized case-pattern `)` (#4820), passing `bash -n` but crashing at runtime.
+_GUARD_OMITTED=""
+for _n in $(drift_names "$DRIFT_LIST"); do
+  case " $_GUARD_NAMES " in
+    *" $_n "*) ;;
+    *) _GUARD_OMITTED="$_GUARD_OMITTED $_n" ;;
+  esac
+done
 _GUARD_STILL=0
 for _m in $_GUARD_NAMES; do _guard_covers "$_GUARD_OMITTED" "$_m" && _GUARD_STILL=1; done
 _GUARD_N_LIST="$(drift_names "$DRIFT_LIST" | grep -c . || true)"
@@ -942,12 +950,12 @@ fi
 # The installer is driven from a STAGE copy so it cannot reach this checkout's neighbours, and so
 # the only scripts its `bash -n` sweep sees are the ones under test.
 STAGE="$T/stage"; mkdir -p "$STAGE"
-# ⛔ EVERY FILE THE INSTALLER GATES ON MUST BE STAGED (agent-infra#2719). `install.sh` parse-gates
-# `check-class.py` and `nochk-resolve.py` (the controller cannot classify a single PR without the
+# ⛔ EVERY FILE THE INSTALLER GATES ON MUST BE STAGED (agent-infra#2719, #4747). `install.sh` parse-gates
+# `check-class.py`, `nochk-resolve.py`, and `surface_policy.py` (the controller cannot classify a single PR without the
 # first), so a fixture that stages four files makes the installer DIE — measured: §F went 31 red the
 # moment that gate landed, and the gate was right, the fixture was incomplete.
 cp "$INSTALL" "$LIB" "$HARNESS/launchd.plist.template" "$HARNESS/merge-reminder.py" \
-   "$HARNESS/check-class.py" "$HARNESS/nochk-resolve.py" "$STAGE/" 2>/dev/null
+   "$HARNESS/check-class.py" "$HARNESS/nochk-resolve.py" "$HARNESS/surface_policy.py" "$STAGE/" 2>/dev/null
 SHOME="$T/home"; mkdir -p "$SHOME/Library/LaunchAgents" "$SHOME/.local/share/pi-node/current/bin" \
   "$SHOME/.pi/agent/scripts"
 # install.sh probes the real binaries: gh (network), tmux, pi, uv.
@@ -1815,7 +1823,7 @@ if [ -n "${STAGE:-}" ] && [ -f "$STAGE/install.sh" ] && type -t ORUN >/dev/null 
   j8out="$(HARNESS_PIN_DIR="$T/" ORUN 2>&1)"; j8rc=$?
   # ⛔ THE MESSAGE IS THE ASSERTION AND rc IS CORROBORATION (review finding). `rc -ne 0` alone PASSES on any
   # refusal — and this installer has an earlier gate that can abort before the render stage at all
-  # (`merge-reminder.py does not parse` needs python3 >= 3.12; a 3.9 host reds §F/§G/§H and aborts here),
+  # (`merge-reminder.py does not parse` needs python3 >= 3.9; an older host aborts here),
   # so an rc-only arm reported PASS for a refusal that has nothing to do with `$HARNESS_PIN_DIR`: the exact
   # false-PASS shape this hunk exists to argue against. A host that cannot reach the render stage is
   # DECLARED as a skip, never counted as a pass.
@@ -1827,7 +1835,7 @@ if [ -n "${STAGE:-}" ] && [ -f "$STAGE/install.sh" ] && type -t ORUN >/dev/null 
   # gates (`bash -n` on the seeded entrypoint included), so the short form would attribute a different
   # abort to python3 3.12. The skip still stays loud either way — it can never be a pass.
   if grep -qF 'merge-reminder.py is missing or does not parse' <<<"$j8out"; then
-    skipd "§J8 — SKIPPED, NOT A PASS: the installer aborted at its python3 parse gate ($(command -v python3) — merge-reminder.py needs 3.12+) before reaching the render stage, so the pin-root refusal was NOT exercised here. Re-run with a 3.12+ python3 first on PATH (CI has one)."
+    skipd "§J8 — SKIPPED, NOT A PASS: the installer aborted at its python3 parse gate ($(command -v python3) — merge-reminder.py needs 3.9+) before reaching the render stage, so the pin-root refusal was NOT exercised here. Re-run with a 3.9+ python3 first on PATH."
   else
     assert_contains "$j8out" "INSIDE the harness pin root" "install.sh REFUSES a program INSIDE \$HARNESS_PIN_DIR — with the operator's path written as '$T/' (trailing slash; the guard used to be skipped silently)"
     assert_contains "$j8out" "Nothing was installed" "…and says nothing was installed"

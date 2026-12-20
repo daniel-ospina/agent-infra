@@ -3566,10 +3566,17 @@ assert_contains "$(footer $ENV)" "REMOVED=0" "A21n ...nothing was removed"
 # intercepts the reaper's own `sh -c` predicates), so the invariant is pinned at the source instead:
 # every probe arm must end in a catch-all, and the presence probe must mean exactly 1 by "absent".
 # Removing either turns this RED (verified against both mutants).
-SIGFN="$(awk '/^evidence_signature\(\) \{/{f=1} f{print} f&&/^}$/{exit}' "$REAPER")"
-if [ -z "$SIGFN" ]; then
-    bad "A21o could not extract evidence_signature from the reaper — the assertion below would be vacuous"
+SIGWRAP="$(awk '/^evidence_signature\(\) \{/{f=1} f{print} f&&/^}$/{exit}' "$REAPER")"
+SIGFN="$(awk '/^_evidence_signature_emit\(\) \{/{f=1} f{print} f&&/^}$/{exit}' "$REAPER")"
+if [ -z "$SIGWRAP" ] || [ -z "$SIGFN" ]; then
+    bad "A21o could not extract evidence_signature / _evidence_signature_emit from the reaper — the assertion below would be vacuous"
 else
+    case "$SIGWRAP" in
+        *'_evidence_signature_emit '*)
+            ok "A21o evidence_signature delegates to _evidence_signature_emit" ;;
+        *)
+            bad "A21o evidence_signature no longer delegates to _evidence_signature_emit — checking the helper alone would be vacuous" ;;
+    esac
     n_catch="$(printf '%s\n' "$SIGFN" | grep -cE '^ *\*\) exit 3 ;;' || true)"
     assert_eq "$n_catch" "3" "A21o all THREE probe arms end in a catch-all (any non-0/1 status is RED, not 'absent')"
     # `case`, not `printf | grep -q`: a quiet grep exits at the first match, the producer takes SIGPIPE,
@@ -3591,7 +3598,7 @@ else
         *"$READLINK_GUARD"*)
             ok "A21o an inner link's readlink that FAILS is a walk failure (RED), not a 'link -> ' line that compares equal to itself" ;;
         *)
-            bad "A21o the inner link's `readlink` fallback is GONE — a failing readlink would emit 'link X -> ' forever, equal to itself" ;;
+            bad "A21o the inner link's \`readlink\` fallback is GONE — a failing readlink would emit 'link X -> ' forever, equal to itself" ;;
     esac
 fi
 LANEFN="$(awk '/^lane_evidence_present\(\) \{/{f=1} f{print} f&&/^}$/{exit}' "$REAPER")"

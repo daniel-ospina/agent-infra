@@ -1865,6 +1865,34 @@ MK_COUNT_SCAN
     die "$E_ISSUES" "a self-contradicting CLEAN verdict (an earlier marker line reports $MK_WORST_COUNT blocking findings) is never recorded — re-run the review"
   fi
 }
+# ── Option A (#4807, OVERRIDES #2670 prose veto): non-mutating check for a valid post-verdict
+# structured clean marker (REVIEW_VERDICT: CLEAN|ISSUES + FINDINGS_BLOCKING: 0, zero non-zero
+# FINDINGS_BLOCKING lines anywhere in the accepted region). Returns 0 iff valid, 1 otherwise.
+has_valid_clean_marker() {
+  local _mk_l _mk_n
+  [ -n "${MK_VERDICT_LINE:-}" ] || return 1
+  case "${MK_VERDICT:-}" in clean|issues) ;; *) return 1 ;; esac
+  case "${V_LINENO:-}" in ''|*[!0-9]*) return 1 ;; esac
+  case "${M_LINENO:-}" in ''|*[!0-9]*) return 1 ;; esac
+  [ "$M_LINENO" -gt "$V_LINENO" ] || return 1
+  [ -n "${MK_COUNT_LINE:-}" ] || return 1
+  case "${MK_COUNT:-}" in ''|*[!0-9]*) return 1 ;; esac
+  [ "$MK_COUNT" -eq 0 ] 2>/dev/null || return 1
+  [ "${MK_ISSUES_BLOCK:-0}" != "1" ] || return 1
+  [ "${VERDICT_QUOTED:-0}" = "0" ] || return 1
+  [ -r "${SURVIVORS_FILE:-}" ] || return 1
+  while IFS= read -r _mk_l || [ -n "${_mk_l:-}" ]; do
+    [ -n "${_mk_l:-}" ] || continue
+    _mk_n="$(marker_field_num "$_mk_l")"
+    case "${_mk_n:-}" in ''|*[!0-9]*) continue ;; esac
+    if [ "$_mk_n" -gt 0 ] 2>/dev/null; then
+      return 1
+    fi
+  done <<MK_VALID_SCAN
+$(grep -aE "$VD_MK_COUNT" "$SURVIVORS_FILE" 2>/dev/null)
+MK_VALID_SCAN
+  return 0
+}
 # ⛔ A VERDICT INSIDE A CODE FENCE IS A QUOTATION, NOT A VERDICT (P1, fresh review of #2288).
 # The scan took the last verdict-SHAPED line anywhere in the transcript, so a transcript that
 # QUOTED a verdict — the most natural thing in the world, because the clean artifact this tool
@@ -2622,6 +2650,7 @@ function has_bare_sev(s,   rs, a, b) {
   rs = 1
   while (rs <= length(s) && match(substr(s, rs), /[Pp][0-2]/)) {
     a = rs + RSTART - 1; b = a + 1
+    if (substr(s, a, 1) == "p" && _sev_bounded(s, a, b)) { rs = b + 1; continue }
     if (_sev_bounded(s, a, b)) return 1
     rs = b + 1
   }
@@ -2691,10 +2720,16 @@ function noun() { return "(findings?|blockers?|issues?|defects?|bugs?|severity|p
 function numwords() { return "(one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|a|an|couple([[:space:]-]+of)?|half([[:space:]-]+a)?[[:space:]-]+dozen|dozen|single|sole|lone|several|multiple|many)" }
 function nittag(s) { return (s ~ /^[[:space:]]*[*_`]*(\()?\[(nit|note|optional|informational|suggestion)[)\]][[:space:]]*:/ || s ~ /^[[:space:]]*[*_`]*\((nit|note|optional|informational|suggestion)\)/) }
 function sepafter(s) { return (s ~ /^[[:space:]*_`]*[][):.,;—–-]/) }
-function label(s,   a, b, pre, post, sl, rs, deco, negpre) {
+function label(s,   a, b, pre, post, sl, rs, deco, negpre, is_upper, end_b) {
   LS = 0; LE = 0; DEC = 0; NOUN_CUE = 0
   # (a) DECORATED shapes — bracketed, parenthesised, bolded/italicised
-  if (match(s, /[\[(][Pp][0-2][\])]/)) { LS = RSTART; LE = RSTART + RLENGTH - 1; DEC = 1 }
+  # #4791: skip call/subscript lowercase forms (`foo(p1)`, `arr[p2]`) when preceded by `[[:alnum:]_]`.
+  rs = 1
+  while (rs <= length(s) && match(substr(s, rs), /[\[(][Pp][0-2][\])]/)) {
+    a = rs + RSTART - 1; b = a + RLENGTH - 1
+    if (substr(s, a + 1, 1) == "p" && a > 1 && substr(s, 1, a - 1) ~ /[[:alnum:]_]$/) { rs = b + 1; continue }
+    LS = a; LE = b; DEC = 1; break
+  }
   rs = 1
   while (rs <= length(s) && match(substr(s, rs), /(\*\*[[:space:]]*[Pp][0-2][[:space:]]*\*\*|__[[:space:]]*[Pp][0-2][[:space:]]*__)/)) {
     a = rs + RSTART - 1; b = a + RLENGTH - 1
@@ -2719,7 +2754,7 @@ function label(s,   a, b, pre, post, sl, rs, deco, negpre) {
     a = RSTART; b = RSTART + RLENGTH - 1
     if ((substr(sl, b + 1) ~ /^[[:space:]]*[]):.,;—–-]/ || substr(sl, b + 1) ~ /[[:alnum:]_\/.-]+:[0-9]+/) && (LS == 0 || a < LS)) { LS = a; LE = b; DEC = 1 }
   }
-  if (match(sl, /(severity|priority)[[:space:]]*[:=][[:space:]]*[`*_]*(critical|high|major|blocker|medium)([^[:alnum:]]|$)/)) {
+  if (match(sl, /(severity|priority)[[:space:]*_`]*[:=][[:space:]*_`]*[\[(]?[[:space:]]*(critical|high|major|blocker|medium)([^[:alnum:]]|$)/)) {
     a = RSTART; b = RSTART + RLENGTH - 1
     if (LS == 0 || a < LS) { LS = a; LE = b; DEC = 1 }
   }
@@ -2761,8 +2796,17 @@ function label(s,   a, b, pre, post, sl, rs, deco, negpre) {
       # #4729/#4732: bare [Pp][0-2] must pass _sev_bounded().
       if (!_sev_bounded(s, a, b)) { rs = b + 1; continue }
       pre = substr(s, 1, a - 1); post = substr(s, b + 1)
+      is_upper = (substr(s, a, 1) == "P")
+      end_b = b
       deco = 0
-      if (pre ~ /[\[(]$/ && post ~ /^[\])]/) deco = 1
+      if (pre ~ /[\[(]$/ && post ~ /^[\])]/) {
+        if (!is_upper && pre ~ /[[:alnum:]_][\[(]$/) {
+          sub(/^[\])]/, "", post)
+          end_b = b + 1
+        } else {
+          deco = 1
+        }
+      }
       if ((pre ~ /\*\*$/ && post ~ /^\*\*/) || (pre ~ /__$/ && post ~ /^__/)) deco = 1
       if (deco) { rs = b + 1; continue }
       pre = tolower(pre)
@@ -2777,9 +2821,16 @@ function label(s,   a, b, pre, post, sl, rs, deco, negpre) {
       # matches, and only the IMMEDIATELY preceding token is consulted, so `0 P1, 1 P2` still
       # blocks on the P2.
       negpre = (pre ~ /(^|[^[:alnum:]])(no|not|none|nil|zero|without|0)[[:space:]*_`]*$/)
-      if (s ~ /^[[:space:]]*\|/) { LS = a; LE = b; NOUN_CUE = 1; return 1 }
-      if (!negpre && pre ~ (noun() "([[:space:]]*[0-9]+)?[[:space:]]*[:=—–][[:space:]]*[`*_]*[[:space:]]*$")) { LS = a; LE = b; NOUN_CUE = 1; return 1 }
-      if (!negpre && pre ~ (noun() "([[:space:]]*[0-9]+)?[[:space:]]*[(\[*_`]*$") && sepafter(post)) { LS = a; LE = b; NOUN_CUE = 1; return 1 }
+      # #4791: lowercase bare `p0`–`p2` require strong context (leading-pipe `_pN_`, standalone table
+      # cell, first pipe-less cell before `|`, em/en-dash separator, `pN: path:line`, or count + finding
+      # noun) so code identifiers (`RUNNING(pid p1,p2)`, `p1 -> p2`, `def f(p1: int)`) stay CLEAN.
+      # Declared residuals: bare `Found a p1: guard returns 0` (no `path:line`) and
+      # `Found a p1 in scripts/x.sh:12` (no `:`, `—`, `–`, or `sepafter`) stay unblocked;
+      # uppercase `P0`–`P2`, `tail_blocks()`, and `p3_smear` keep 100% of existing rules.
+      if (is_upper && s ~ /^[[:space:]]*\|/) { LS = a; LE = b; NOUN_CUE = 1; return 1 }
+      if (!is_upper && ((s ~ /^[[:space:]]*\|/ && pre ~ /_$/ && post ~ /^_/) || (pre ~ /\|[[:space:]*_`]*$/ && post ~ /^[[:space:]*_`]*(\||$)/) || (pre ~ /^[[:space:]*_`]*(([0-9]+[.)]|[>+*-])[[:space:]*_`]*)?$/ && post ~ /^[[:space:]*_`]*\|/))) { LS = a; LE = end_b; NOUN_CUE = 1; return 1 }
+      if (!negpre && pre ~ (noun() "([[:space:]]*[0-9]+)?[[:space:]*_`]*[:=—–][[:space:]*_`]*$")) { LS = a; LE = end_b; NOUN_CUE = 1; return 1 }
+      if (!negpre && pre ~ (noun() "([[:space:]]*[0-9]+)?[[:space:]*_`(\[]*$") && sepafter(post)) { LS = a; LE = end_b; NOUN_CUE = 1; return 1 }
       # (b2) A bare token with a SLOT SEPARATOR right after it, whatever precedes it (`Found a P1: …`,
       # `One P1 — …`). Third fresh review P1, measured end-to-end: without the noun the arm above
       # requires, these recorded `clean` over a reported blocker. The remainder still goes through
@@ -2789,7 +2840,8 @@ function label(s,   a, b, pre, post, sl, rs, deco, negpre) {
       # bracket rule in counts_only() fires only AFTER a count is read. Left declared: exempting a
       # leading bracket unconditionally would also exempt `P1 (actually 2 blockers)`, which is the
       # fail-open direction. A wall costs a re-run; a miss records clean over a real defect.
-      if (!negpre && sepafter(post)) { LS = a; LE = b; NOUN_CUE = 1; return 1 }
+      if (is_upper && !negpre && sepafter(post)) { LS = a; LE = b; NOUN_CUE = 1; return 1 }
+      if (!is_upper && !negpre && post ~ /^[[:space:]*_`]*(—|–)/) { LS = a; LE = end_b; NOUN_CUE = 1; return 1 }
       # ⛔ A RANGE INSIDE A BRACKET EXPRESSION IS A COMPILE ERROR, NOT A SET (P1, fresh review of
       # PR #2288). This separator class was written `[—–-,(\[]` — read as a RANGE from `–` to `-`,
       # whose end sorts BELOW its start, so gawk ([[:alpha:]]awk) refuses the WHOLE PROGRAM at parse
@@ -2799,7 +2851,8 @@ function label(s,   a, b, pre, post, sl, rs, deco, negpre) {
       # failed. A class is not a list of literals: an ALTERNATION says what was meant with nothing
       # left positional, and it is the same regex under mawk and gawk (`tests/review-pr/run.sh` §AO
       # parses this program with the awk on PATH, so one dialect cannot hide it again).
-      if (!negpre && s ~ /[[:alnum:]_\/.-]+:[0-9]+/ && pre ~ /(—|–|-|,|\(|\[)[[:space:]]*[`*_]*$/) { LS = a; LE = b; NOUN_CUE = 1; return 1 }
+      if (is_upper && !negpre && s ~ /[[:alnum:]_\/.-]+:[0-9]+/ && pre ~ /(—|–|-|,|\(|\[)[[:space:]]*[`*_]*$/) { LS = a; LE = b; NOUN_CUE = 1; return 1 }
+      if (!is_upper && !negpre && s ~ /[[:alnum:]_\/.-]+:[0-9]+/ && pre ~ /(—|–)[[:space:]]*[`*_]*$/ && post ~ /^[[:space:]*_`]*(:|—|–|$)/) { LS = a; LE = end_b; NOUN_CUE = 1; return 1 }
       # (b3) A NUMERIC MULTIPLIER DIRECTLY ON THE TOKEN — `2 × P1`, `3x P2` (P2, fresh review of
       # #2288). The COUNT extractor already reads this form as the own count of the verdict
       # (`grep -oE '[0-9]+[[:space:]]*[×x]'`, pinned by §AM (`ISSUES — 2`)), while the severity
@@ -2830,7 +2883,8 @@ function label(s,   a, b, pre, post, sl, rs, deco, negpre) {
       # numerals are included, and the bridge is written as OPTIONAL GROUPS rather than `{0,3}` because
       # mawk does not support interval expressions (measured: a `{0,3}` here compiles everywhere and
       # matches nothing under mawk, silently fail-open).
-      if (!negpre && pre ~ ("(^|[^[:alnum:]])(" numwords() "|[1-9][0-9]*)([[:space:]-]+[[:alpha:]][[:alpha:]-]*)?" "([[:space:]-]+[[:alpha:]][[:alpha:]-]*)?" "([[:space:]-]+[[:alpha:]][[:alpha:]-]*)?" "[[:space:]-]*[(]?[[:space:]-]*$")) { LS = a; LE = b; NOUN_CUE = 1; return 1 }
+      if (is_upper && !negpre && pre ~ ("(^|[^[:alnum:]])(" numwords() "|[1-9][0-9]*)([[:space:]-]+[[:alpha:]][[:alpha:]-]*)?" "([[:space:]-]+[[:alpha:]][[:alpha:]-]*)?" "([[:space:]-]+[[:alpha:]][[:alpha:]-]*)?" "[[:space:]-]*[(]?[[:space:]-]*$")) { LS = a; LE = b; NOUN_CUE = 1; return 1 }
+      if (!is_upper && !negpre && pre ~ ("(^|[^[:alnum:]])(" numwords() "|[1-9][0-9]*)([[:space:]-]+[[:alpha:]][[:alpha:]-]*)?" "([[:space:]-]+[[:alpha:]][[:alpha:]-]*)?" "([[:space:]-]+[[:alpha:]][[:alpha:]-]*)?" "[[:space:]-]*[(]?[[:space:]-]*$") && tolower(post) ~ ("^[[:space:]*_`]*(" noun() ")([^[:alnum:]]|$)")) { LS = a; LE = end_b; NOUN_CUE = 1; return 1 }
       # (c) A bare token with a LOCATION ANYWHERE AFTER IT — direction, not a bridge alphabet:
       # `Found one P1 in scripts/x.sh:12`, `Finding P1 at scripts/x.sh:12`, `P1: scripts/x.sh:12`,
       # `P1, in scripts/x.sh:12`, `P1 (see scripts/x.sh:12)`. Measured FAIL-OPEN (TWO fresh reviews
@@ -2840,7 +2894,8 @@ function label(s,   a, b, pre, post, sl, rs, deco, negpre) {
       # `:<digits>` run whose token contains a PATH character (a letter, `_` or `/`), which also
       # keeps a clock time or a ratio (`P1 at 10:30`, `3:1`) out of the label class. The pinned clean
       # twin keeps its only location BEFORE the token, so nothing location-bearing follows it.
-      if (!negpre && post ~ /[[:alnum:]_.\/-]*[[:alpha:]_\/][[:alnum:]_.\/-]*:[0-9]+/) { LS = a; LE = b; NOUN_CUE = 1; return 1 }
+      if (is_upper && !negpre && post ~ /[[:alnum:]_.\/-]*[[:alpha:]_\/][[:alnum:]_.\/-]*:[0-9]+/) { LS = a; LE = b; NOUN_CUE = 1; return 1 }
+      if (!is_upper && !negpre && post ~ /^[[:space:]*_`]*(:|—|–)[[:space:]*_`]*[[:alnum:]_.\/-]*[[:alpha:]_\/][[:alnum:]_.\/-]*:[0-9]+/) { LS = a; LE = end_b; NOUN_CUE = 1; return 1 }
       rs = b + 1
     }
   }
@@ -2849,7 +2904,7 @@ function label(s,   a, b, pre, post, sl, rs, deco, negpre) {
 # is a label NOUN (with an optional ordinal and decoration) immediately before the token?
 function noun_before(s,   pre) {
   pre = tolower(substr(s, 1, LS - 1))
-  return (pre ~ (noun() "([[:space:]]*[0-9]+)?[[:space:]]*[:=—–]?[[:space:]]*[(\[*_`]*$"))
+  return (pre ~ (noun() "([[:space:]]*[0-9]+)?[[:space:]*_`]*[:=—–]?[[:space:]*_`(\[]*$"))
 }
 function leads(s) {
   DE = 0
@@ -2897,6 +2952,151 @@ function _row_states_finding(l,   s, _ls, _le, _de, _dec, _noun, _r) {
   LS = _ls; LE = _le; DE = _de; DEC = _dec; NOUN_CUE = _noun
   return _r
 }
+# #4807: fail-closed default-keep inline-code masking. Inside MUTATION ATTRIBUTION cols 1-3
+# (in_mut_meta=1), paired CommonMark spans are masked with exact-length spaces (preserving
+# " a:0 " + spaces for path:line spans; col 4 remains 100% unmasked). Outside cols 1-3
+# (in_mut_meta=0), every backtick span stays UNMASKED by default unless _is_safe_code_span()
+# proves it is not line-leading, not after a severity slot, carries no path:line, and matches
+# one of three narrow lowercase code-literal shapes: (1) p0-p2 range literal with no trailing
+# separator/pipe, (2) standalone lowercase [p0-2]/(p0-2) on a [P3]-leading line with no trailing
+# separator/pipe/location, or (3) identifier-attached lowercase ident(p0-2)/ident[p0-2] whose
+# remainder carries no bounded [Pp][0-2] and no label() severity word (unquoted forms stay
+# pinned by §CK(4a)). Exact-length masking keeps endpos aligned with raw.
+function _pad_spaces(n,   s, k) {
+  s = ""
+  for (k = 0; k < n; k++) s = s " "
+  return s
+}
+function _is_p3_line(s,   t) {
+  t = s
+  while (sub(/^[[:space:]]*>/, "", t)) {}
+  sub(/^[[:space:]]+/, "", t)
+  sub(/^([-*+]|[0-9]+[.)])[[:space:]]+/, "", t)
+  sub(/^[*_`]+/, "", t)
+  return (tolower(t) ~ /^\[p3\]([^[:alnum:]]|$)/)
+}
+function _after_sev_slot(pre_unmasked,   lp) {
+  lp = tolower(pre_unmasked)
+  if (lp ~ /(^|[^[:alnum:]])(severity|priority)([[:space:]]*[0-9]+)?[[:space:]*_:`]*(:|=|\(|\[|—|–|-)?[[:space:]*_]*$/) return 1
+  if (lp ~ /(^|[^[:alnum:]])(findings?|blockers?|issues?|defects?|bugs?)([[:space:]]*[0-9]+)?[[:space:]*_:`]*(:|=|\(|\[|—|–|-)[[:space:]*_]*$/) return 1
+  return 0
+}
+function _is_line_leading_prefix(p,   t, prev, guard) {
+  t = p; guard = 0
+  while (t != "" && guard++ < 32) {
+    prev = t
+    sub(/^[[:space:]]+/, "", t)
+    sub(/^>/, "", t)
+    sub(/^#+[[:space:]]+/, "", t)
+    if (sub(/^([-*+]|[0-9]+[.)])([[:space:]]+|$)/, "", t)) {
+      sub(/^\[[[:space:]xX]\]([[:space:]]+|$)/, "", t)
+    }
+    sub(/^[*_]+/, "", t)
+    if (t == prev) break
+  }
+  return (t == "")
+}
+function _is_safe_code_span(is_p3, pre_raw, inner, post,   t, lo) {
+  if (_is_line_leading_prefix(pre_raw)) return 0
+  if (_after_sev_slot(pre_raw)) return 0
+  if (inner ~ /[[:alnum:]_.\/-]*[[:alpha:]_\/][[:alnum:]_.\/-]*:[0-9]+/) return 0
+  if (inner ~ /^[[:space:]]*p[0-2]([[:space:]]*(–|-|\.\.|\/)[[:space:]]*p?[0-2])+[[:space:]]*$/ && !sepafter(post) && post !~ /^[[:space:]*_`]*\|/) return 1
+  if (is_p3 && inner ~ /^[[:space:]]*[\[(]p[0-2][\])][[:space:]]*$/ && !sepafter(post) && post !~ /^[[:space:]*_`]*\|/ && post !~ /[[:alnum:]_.\/-]*[[:alpha:]_\/][[:alnum:]_.\/-]*:[0-9]+/) return 1
+  if (inner ~ /[[:alnum:]_][\[(]p[0-2][\])]/) {
+    t = inner
+    gsub(/[[:alnum:]_]+[\[(]p[0-2][\])]/, " ", t)
+    if (t ~ /(^|[^[:alnum:]])[Pp][0-2]([^[:alnum:]]|$)/) return 0
+    lo = tolower(t)
+    if (lo ~ /(^|[^[:alnum:]])(critical|high|major|blocker|medium)([^[:alnum:]]|$)/) return 0
+    return 1
+  }
+  return 0
+}
+function mask_inline_code_for_sev(s, in_mut_meta,   is_p3, n, i, j, k, cpos, ck, found, pre_raw, inner, post, res, bt_run) {
+  is_p3 = _is_p3_line(s)
+  n = length(s); i = 1; res = ""
+  while (i <= n) {
+    if (substr(s, i, 1) != "`") {
+      res = res substr(s, i, 1); i++; continue
+    }
+    j = i
+    while (j <= n && substr(s, j, 1) == "`") j++
+    k = j - i
+    # Find matching closing run of EXACT length k.
+    found = 0; cpos = j
+    while (cpos <= n) {
+      if (substr(s, cpos, 1) != "`") { cpos++; continue }
+      ck = 0
+      while (cpos + ck <= n && substr(s, cpos + ck, 1) == "`") ck++
+      if (ck == k) { found = 1; break }
+      cpos += ck
+    }
+    if (!found) {
+      # Unclosed backtick run: fail-closed, leave remainder unmasked.
+      res = res substr(s, i)
+      break
+    }
+    pre_raw = substr(s, 1, i - 1)
+    inner = substr(s, j, cpos - j)
+    post = substr(s, cpos + k)
+    bt_run = substr(s, i, cpos + k - i)
+    if (in_mut_meta) {
+      if (inner ~ /[[:alnum:]_.\/-]*[[:alpha:]_\/][[:alnum:]_.\/-]*:[0-9]+/) {
+        res = res " a:0 " _pad_spaces(length(bt_run) - 5)
+      } else {
+        res = res _pad_spaces(length(bt_run))
+      }
+    } else if (_is_safe_code_span(is_p3, pre_raw, inner, post)) {
+      res = res _pad_spaces(length(bt_run))
+    } else {
+      res = res bt_run
+    }
+    i = cpos + k
+  }
+  return res
+}
+function _mask_mut_id(c,   out, rest, pre_c, tok) {
+  # Mask explicit mutant-label IDs like M-P2-1a / M-P2-2 in MUTATION ATTRIBUTION cols 1-3 (#4828 R5).
+  out = ""; rest = c
+  while (match(rest, /(^|[^[:alnum:]_])[Mm]-[Pp][0-2]-[0-9][0-9A-Za-z_-]*/)) {
+    pre_c = substr(rest, 1, RSTART - 1)
+    tok = substr(rest, RSTART, RLENGTH)
+    if (substr(tok, 1, 1) ~ /[^[:alnum:]_]/) {
+      out = out pre_c substr(tok, 1, 1) _pad_spaces(RLENGTH - 1)
+    } else {
+      out = out pre_c _pad_spaces(RLENGTH)
+    }
+    rest = substr(rest, RSTART + RLENGTH)
+  }
+  return out rest
+}
+function _sev_split_cells(s, arr,   i, n, ch, start, k) {
+  k = 1; n = length(s); start = 1
+  for (i = 1; i <= n; i++) {
+    ch = substr(s, i, 1)
+    if (ch == "\\") { i++; continue }
+    if (ch == "|") {
+      arr[k++] = substr(s, start, i - start)
+      start = i + 1
+    }
+  }
+  arr[k] = substr(s, start)
+  return k
+}
+function prep_sev_line(raw, in_mut_table,   _t, cells, nc, k, first_c, out) {
+  if (!in_mut_table) return mask_inline_code_for_sev(raw, 0)
+  _t = raw; sub(/^[[:space:]]+/, "", _t)
+  nc = _sev_split_cells(raw, cells)
+  first_c = (substr(_t, 1, 1) == "|") ? 2 : 1
+  out = ""
+  for (k = 1; k <= nc; k++) {
+    if (k >= first_c && k <= first_c + 2) {
+      cells[k] = _mask_mut_id(mask_inline_code_for_sev(cells[k], 1))
+    }
+    out = (k == 1) ? cells[k] : (out "|" cells[k])
+  }
+  return out
+}
 { L[NR] = $0 }
 END {
   # ⛔ THE SECTION RANGE ARRIVES THROUGH ENVIRON, NOT `-v` (the same measured reason the section
@@ -2926,8 +3126,11 @@ END {
       if (seen <= matched) { fence = !fence; continue }
       # an unmatched (trailing) marker: no skip opens or closes here, so fall through and scan it
     } else if (fence) continue
-    has = label(raw)
-    lead = leads(raw)
+    _raw_tbl = raw
+    _in_mut = (gsub(/\|/, "|", _raw_tbl) >= 2 && ms_start > 0 && i >= ms_start && i <= ms_end)
+    scan_raw = prep_sev_line(raw, _in_mut)
+    has = label(scan_raw)
+    lead = leads(scan_raw)
     if (!has && !lead) continue
     endpos = 0
     if (has) endpos = LE
@@ -2989,8 +3192,7 @@ END {
     # ⚠️ STATED RESIDUAL (over-block direction, a paid re-run, never a record over a blocker): a
     # reference spelling outside the bounded forms below — e.g. `the P1/mutant pair` — is not stripped,
     # so the row blocks. That is the direction this file always chooses when shape and meaning disagree.
-    _row = raw
-    if (gsub(/\|/, "|", _row) >= 2 && ms_start > 0 && i >= ms_start && i <= ms_end && !_row_states_finding(raw)) continue
+    if (_in_mut && !_row_states_finding(scan_raw)) continue
     # ⛔ A TABLE SCAFFOLD IS NOT A FINDING (P3, fresh review of #2288 — over-block: a paid review
     # discarded). A clean report that closes with `| P0 | P1 | P2 |` / `|---|---|---|` /
     # `| 0 | 0 | 0 |` was refused: the HEADER row leads with a severity token and sits in a table,
@@ -3002,7 +3204,7 @@ END {
       if (t ~ /^(\|(\*\*|__)?P[0-3](\*\*|__)?)+\|$/) continue
       if (t ~ /^(\|[-:]+)+\|$/) continue
     }
-    cue   = (lead || loc || table || NOUN_CUE == 1 || (DEC == 1 && (noun_before(raw) || sepafter(after))))
+    cue   = (lead || loc || table || NOUN_CUE == 1 || (DEC == 1 && (noun_before(scan_raw) || sepafter(after))))
     if (cue) print raw
   }
 }
@@ -3264,8 +3466,8 @@ function clause_before(pre,   parts, n) {
   return parts[n]
 }
 function _is_live(win,   live) {
-  # ⛔ SINGLE LIVENESS VOCABULARY DEFINITION — must stay identical to `_cue` below (§BV(6)).
-  live = (win ~ /(remain|remains|still|open|unresolved|unfixed|outstanding|reopened|left)([^[:alnum:]]|$)/)
+  # ⛔ SINGLE LIVENESS VOCABULARY DEFINITION (#4821) — derived from `live_words` in BEGIN (§BV(6)).
+  live = (win ~ live_re)
   return live
 }
 function _split_cells(s, arr,   i, n, ch, start, k) {
@@ -3421,6 +3623,26 @@ function repair_led(cl,   n, w, i, low) {
   }
   return 0
 }
+function p3_blank_abbrevs(s) {
+  gsub(/(^|[^[:alnum:]])(e\.g|i\.e|etc|vs)\./, " ", s)
+  gsub(/\.\.\./, " ", s)
+  return s
+}
+function p3_neg_clause(cl, frag, cue,   _nc_parts, _nc_n, _nc_pre, _nc_post) {
+  # ⛔ [P3] BARE NEGATED NOUN GATE (#4797, Option 2 Default-Deny): confined to non-smeared
+  # [P3] notes (`p3note && !p3_smear && arm == 1`), separate from BLOCK_SPAN_AWK `negpre`
+  # (unify-contract-keep-drivers: `negpre` governs bare `[Pp][0-2]` tokens; this helper handles
+  # `[P3]` bare `not a|an <noun>` only and keeps non-[P3] `This is not a pre-existing bug.`
+  # fail-closed at §CI(5)). Splits `cl` on `—`/`–` alternation (never `[—–]`) locally so
+  # non-[P3] `clause_before()` / `repair_led()` behavior is untouched.
+  if (frag !~ ("^[^[:alnum:]()]*(a|an)[[:space:]-]+(" noun ")$")) return 0
+  _nc_n = split(cl, _nc_parts, /—|–/)
+  _nc_pre = _nc_parts[_nc_n]
+  if (_nc_pre !~ /(^|[^[:alnum:]])not[[:space:]]*$/ || _nc_pre ~ p3_live_re) return 0
+  _nc_post = p3_blank_abbrevs(cue)
+  sub(/([;!?]|—|–|\.[[:space:]]).*$/, "", _nc_post)
+  return (_nc_post !~ p3_live_re)
+}
 BEGIN {
   # (the same class the severity scanner uses, so the two readers cannot drift: §BI-2 asserts it)
   num = "[0-9]+|a|an|couple([[:space:]-]+of)?|half([[:space:]-]+a)?[[:space:]-]+dozen|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|dozen|single|sole|lone|several|multiple|many"
@@ -3466,6 +3688,11 @@ BEGIN {
   # review of #2288 — MEASURED: the slots were `[0-9]+`, so `P1 × two remain` and `P1s: two` were not
   # counts at all and recorded signed clean records, while `P1 × 2` refused)
   mul = "(^|[^[:alnum:]])((" PN ")[[:space:]]*(×|x|\\*|times)[[:space:]]*(p[0-3]s?)|(p[0-3]s?)[[:space:]]*(×|x|\\*|times)[[:space:]]*(" PN ")|p[0-3]s[[:space:]]*[:=][[:space:]]*(" PN "))"
+  # ⛔ UNIFIED LIVENESS VOCABULARY (#4821): one BEGIN declaration drives _is_live(), p3_live_re, and both _cue checks (§BV(6)).
+  live_words = "remain|remains|remaining|still|open|unresolved|unfixed|outstanding|reopened|left"
+  live_re = "(^|[^[:alnum:]])(" live_words ")([^[:alnum:]]|$)"
+  cue_live_re = "^([^.;:,!?()]*[^[:alnum:].;:,!?()])?(" live_words ")([^[:alnum:]]|$)"
+  p3_live_re = live_re
 }
 {
   # ⛔ CASE-FOLDED, because awk match() honours no -i (P0, seventh fresh review of #2288 — MEASURED:
@@ -3553,7 +3780,7 @@ BEGIN {
       # verdict — refused. A false refusal costs a paid re-run.)
       _cue = _after0
       gsub(/left[[:space:]-]+(unchanged|as-is|alone|intact|untouched|behind)/, " ", _cue)
-      if (!mut_row && frag ~ ("(" repair ")$") && _cue !~ /^[^.;:,!?()]*(remain|remains|still|open|unresolved|unfixed|outstanding|reopened|left)([^[:alnum:]]|$)/) continue
+      if (!mut_row && frag ~ ("(" repair ")$") && _cue !~ cue_live_re) continue
       # ⛔ AN OPENING PAREN STARTS A NEW CLAUSE (P1, ninth fresh review of #2288 — MEASURED:
       # `fixed the P3 nit (2 blocking defects remain)` recorded clean because the parenthesis belongs to
       # the MATCH, so the prefix still held the repair and the clause split never saw the boundary).
@@ -3578,7 +3805,7 @@ BEGIN {
       # remains after the fix to the retry path`, `after the fix a blocking defect remains`, `a blocking
       # defect remains and needs a fix`, `a blocking defect that round 1 fixed still remains` all recorded a
       # signed clean record, while their numeral twins refused.)
-      if (!mut_row && frag ~ /^([^[:alnum:]]*)(a|an)([[:space:]-]|$)/ && _cue !~ /^[^.;:,!?()]*(remain|remains|still|open|unresolved|unfixed|outstanding|reopened|left)([^[:alnum:]]|$)/ && (cl " " _aftcl) ~ ("(^|[^[:alnum:]])(" repair ")([^[:alnum:]]|$)")) continue
+      if (!mut_row && frag ~ /^([^[:alnum:]]*)(a|an)([[:space:]-]|$)/ && _cue !~ cue_live_re && (cl " " _aftcl) ~ ("(^|[^[:alnum:]])(" repair ")([^[:alnum:]]|$)")) continue
       # ⛔ THE [P3] NOTE GATE (issue #4233, fourth shape — see `p3note`/`p3_smear` above): on a line
       # the reviewer tagged non-blocking, a count-shaped substring is the NOTE speaking, not a reported
       # blocker — EXCEPT it must never swallow a REAL count. The gate therefore skips, on a
@@ -3596,22 +3823,26 @@ BEGIN {
       #   (2) `frag !~ non_art_num` — the fragment must NOT match the `num` class with `a`/`an` removed,
       #       so a real count whose spelled numeral contains a standalone `a` (`half a dozen defects`,
       #       `a couple of issues`, `a dozen defects`) still refuses;
-      #   (3) the cue test is anchored on both sides (`(^|[^[:alnum:]])…([^[:alnum:]]|$)`) and still
-      #       reads `cl " " frag " " _cue`, so an article that carries a live cue (`a defect remains`)
-      #       or any count on a line that smears a blocking signal still refuses — a [P3] tag cannot
-      #       smuggle a blocking count past the reader. Confined to [P3]-leading lines: every non-P3
-      #       line is read exactly as before.
+      #   (3) the cue test is anchored on both sides (`(^|[^[:alnum:]])…([^[:alnum:]]|$)`) and
+      #       reads `cl " " frag " " _p3cue` against `p3_live_re` (plus `p3_neg_clause()` for bare
+      #       `not a|an <noun>`), so an article that carries a live cue (`a defect remains`) or any
+      #       count on a line that smears a blocking signal still refuses — a [P3] tag cannot smuggle
+      #       a blocking count past the reader. Confined to [P3]-leading lines: every non-P3 line is
+      #       read exactly as before.
       # ⛔ BOUND [P3] CUE TO CURRENT CLAUSE/SENTENCE (agent-infra#4665): `[P3] ... Not a correctness issue; the old path still runs.`
       # must not let a live cue in a LATER clause/sentence refute an earlier non-blocking mention.
-      # Blank common abbreviations (`e.g.`, `i.e.`, `etc.`, `vs.`) and ellipses (`...`) first so in-token dots
-      # (`parser.py`, `obj.validate()`, `v2.0`) never truncate `_p3cue` prematurely under POSIX/BSD awk.
-      # ⚠️ DECLARED RESIDUAL: `[P3] a defect; still open.` / `[P3] a defect. Still open.` (or past an unlisted
-      # abbreviation + space) treats text after `;`/`. ` as a separate clause, matching the suffix-repair and indefinite-article repair gates above.
-      _p3cue = _cue
-      gsub(/(^|[^[:alnum:]])(e\.g|i\.e|etc|vs)\./, " ", _p3cue)
-      gsub(/\.\.\./, " ", _p3cue)
+      # `p3_blank_abbrevs()` (shared with `p3_neg_clause()`) blanks common abbreviations (`e.g.`, `i.e.`,
+      # `etc.`, `vs.`) and ellipses (`...`) first so in-token dots (`parser.py`, `obj.validate()`, `v2.0`)
+      # never truncate `_p3cue` prematurely under POSIX/BSD awk.
+      # ⚠️ DECLARED RESIDUALS: `[P3] a defect; still open.` / `[P3] a defect. Still open.` (or past an unlisted
+      # abbreviation + space) treats text after `;`/`. ` as a separate clause, matching the suffix-repair and
+      # indefinite-article repair gates above. In `p3_neg_clause()` (#4797), `—`/`–` also ends the post window
+      # (so `[P3] not a defect — still open.` skips `— still open`, whereas `[P3] a defect — still open.`
+      # without `not` stays `rc=7` via the line below, kept verbatim for `MUT_CI2`).
+      if (p3note && !p3_smear && arm == 1 && p3_neg_clause(cl, frag, _cue)) continue
+      _p3cue = p3_blank_abbrevs(_cue)
       sub(/([;!?]|\.[[:space:]]).*$/, "", _p3cue)
-      if (p3note && !p3_smear && arm == 1 && frag ~ /^[^[:alnum:]()]*(a|an)[[:space:]-]/ && frag !~ ("(^|[^[:alnum:]])(" non_art_num ")([^[:alnum:]]|$)") && (cl " " frag " " _p3cue) !~ /(^|[^[:alnum:]])(remain|remains|remaining|still|open|unresolved|unfixed|outstanding|reopened|left)([^[:alnum:]]|$)/) continue
+      if (p3note && !p3_smear && arm == 1 && frag ~ /^[^[:alnum:]()]*(a|an)[[:space:]-]/ && frag !~ ("(^|[^[:alnum:]])(" non_art_num ")([^[:alnum:]]|$)") && (cl " " frag " " _p3cue) !~ p3_live_re) continue
       print frag
     }
   }
@@ -3633,6 +3864,23 @@ refuse_counted_clean() {
   # MEASURED: under `set -uo pipefail` without `-e` a redirect failure skips the loop body, the function
   # returns 0, and the guard passes exactly as if it had read zero counted lines). The sibling file gets
   # the same explicit invariant at its own read site; this one gets it here.
+  # (b) an EARLIER verdict-shaped line that says ISSUES is a contradiction, whatever its count.
+  # Runs as its OWN unconditional pass over $VERDICT_LINES_FILE BEFORE the count-classifier loop so
+  # an earlier COUNT_SCAN_AWK hit (which Option A can demote to advisory) can never short-circuit
+  # this structural veto via `break` (#4807).
+  [ -r "$VERDICT_LINES_FILE" ] \
+    || die "$E_SCAN" "the transcript-analysis file $VERDICT_LINES_FILE is missing or unreadable — the count guard cannot be shown to have run, so no verdict is recorded (transcript: $TRANSCRIPT)"
+  while IFS= read -r _vl; do
+    [ -n "$_vl" ] || continue
+    _vw="$(printf '%s' "$_vl" | grep -oiE '(clean|issues)' | head -1 | tr 'A-Z' 'a-z')"
+    if [ "$_vw" = "issues" ] && [ "$_vl" != "$LAST" ]; then
+      err "$PROG: the transcript states ISSUES on an earlier verdict-shaped line and a CLEAN verdict last — a reviewer that reported issues and then closed with a bare CLEAN has not reviewed this revision clean."
+      err "  earlier verdict line: $_vl"
+      err "  accepted verdict line: $LAST"
+      err "  Nothing was posted as a review artifact and NO record was written (transcript: $TRANSCRIPT)."
+      die "$E_ISSUES" "a self-contradicting transcript (an ISSUES verdict line, then CLEAN) is never recorded — re-run the review"
+    fi
+  done < "$VERDICT_LINES_FILE"
   for _src in "$SURVIVORS_FILE" "$VERDICT_LINES_FILE"; do
   [ -r "$_src" ] \
     || die "$E_SCAN" "the transcript-analysis file $_src is missing or unreadable — the count guard cannot be shown to have run, so no verdict is recorded (transcript: $TRANSCRIPT)"
@@ -3656,20 +3904,6 @@ refuse_counted_clean() {
     if [ "$_src" != "$VERDICT_LINES_FILE" ] && [ -s "$MUT_ROWS_FILE" ] && grep -Fxq -f "$MUT_ROWS_FILE" <<<"$_vl" 2>/dev/null; then
       if [[ "$_vl" != *'"'* ]]; then continue; fi
       _mut_flag=1
-    fi
-    # (b) an EARLIER verdict-shaped line that says ISSUES is a contradiction, whatever its count.
-    # ONLY ON A VERDICT-SHAPED LINE: the count channel is the whole survivor set (a count can hide on
-    # an unshaped line), but a bare mention of the word "issues" in prose is not a verdict — so this
-    # half of the guard reads the verdict-shaped subset only.
-    if [ "$_src" = "$VERDICT_LINES_FILE" ]; then
-    _vw="$(printf '%s' "$_vl" | grep -oiE '(clean|issues)' | head -1 | tr 'A-Z' 'a-z')"
-    if [ "$_vw" = "issues" ] && [ "$_vl" != "$LAST" ]; then
-      err "$PROG: the transcript states ISSUES on an earlier verdict-shaped line and a CLEAN verdict last — a reviewer that reported issues and then closed with a bare CLEAN has not reviewed this revision clean."
-      err "  earlier verdict line: $_vl"
-      err "  accepted verdict line: $LAST"
-      err "  Nothing was posted as a review artifact and NO record was written (transcript: $TRANSCRIPT)."
-      die "$E_ISSUES" "a self-contradicting transcript (an ISSUES verdict line, then CLEAN) is never recorded — re-run the review"
-    fi
     fi
     # (a) a non-zero count of findings on ANY verdict-shaped line.
     # ⛔ THE QUANTIFIER REACHES THE NOUN, AND A COPULA IS A PARTICIPLE (kept from the concurrent fix
@@ -3764,6 +3998,14 @@ refuse_counted_clean() {
   done < "$_src"
   done
   if [ -n "$CLEAN_COUNT_WORDS" ]; then
+    # Option A (#4807, OVERRIDES #2670): when a valid post-verdict structured verdict marker
+    # confirms CLEAN / 0 blocking findings (and zero earlier ISSUES lines fired above), demote
+    # COUNT_SCAN_AWK prose-count heuristics to an advisory stderr warning rather than rc=7.
+    # Markerless or invalid-marker CLEAN transcripts keep the hard rc=7 refusal below.
+    if has_valid_clean_marker; then
+      err "$PROG: advisory (COUNT_SCAN_AWK prose heuristic, #4807 overrides #2670; structured verdict marker confirmed CLEAN / 0 blocking): line=\"${CLEAN_COUNT_LINE:-$LAST}\" phrase=\"$CLEAN_COUNT_WORDS\""
+      return 0
+    fi
     # ⛔ THE REFUSAL MUST NAME THE LINES IT RECONCILED — AND MUST NOT CLAIM A SHAPE IT NEVER SAW
     # (issue #4233, REOPENED — the #4251 shape). The old wording asserted `a verdict-shaped line ALSO
     # reports a non-zero count` about EVERY counted-clean refusal. Measured on PR #4251 the count sat
@@ -3868,8 +4110,7 @@ case "$VWORD" in
       # (P0, fresh review at a8656b9; the full rationale lives on the function). That function now also
       # reads EVERY verdict-shaped line in the accepted region, not only $LAST (P1/P2, fresh review of
       # #2288: a counted CLEAN, or an `ISSUES 2`, one line above a bare `CLEAN`, recorded clean).
-      refuse_counted_clean
-
+      # Invoked once below the case for both clean and ISSUES 0 paths so advisory notices print once.
       VERDICT=clean   # a CLEAN line carries no count of its own
     fi ;;
   issues)

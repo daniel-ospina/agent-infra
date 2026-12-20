@@ -283,12 +283,13 @@ write_status() {
 }
 
 usage() {
-    cat <<EOF
-$SCRIPT_NAME — remove a lane's private test-DB container only when the lane is provably gone ($ISSUE_REF)
-
-Usage:
-  $SCRIPT_NAME [--dry-run] [--repo PATH] [--min-age S] [--json]   report what WOULD be removed
-  $SCRIPT_NAME --apply [--repo PATH] [--min-age S] [--json]       armed pass
+    printf '%s\n' \
+        "$SCRIPT_NAME — remove a lane's private test-DB container only when the lane is provably gone ($ISSUE_REF)" \
+        "" \
+        "Usage:" \
+        "  $SCRIPT_NAME [--dry-run] [--repo PATH] [--min-age S] [--json]   report what WOULD be removed" \
+        "  $SCRIPT_NAME --apply [--repo PATH] [--min-age S] [--json]       armed pass"
+    cat <<'EOF'
 
   --dry-run     report only (the default)
   --apply       arm deletion (or env LANE_CONTAINER_DRY_RUN=0)

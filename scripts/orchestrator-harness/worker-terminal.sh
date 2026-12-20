@@ -1260,14 +1260,15 @@ wt_forget() {
 }
 
 # ── the census: who exists, and is it alive ───────────────────────────────────────────────────
-# ONE daemon read per table, not one per question: the controller asks ~12 times a cycle (five spawn
-# sites, two ceilings each, plus the log line). `cmux tree --json` answers workspace → screens →
-# tabs → terminal ids in a single call, so the whole census is one round trip.
+# ONE O(1) daemon read per grammar family per table (up to two when a state dir mixes active
+# surface and layout workers — see `wt_table`):
+#   * `layout` (guest cmux 0.1.0): `cmux tree --json` answers workspace → screens → tabs → terminals;
+#   * `surface` (host cmux 0.65.x, agent-infra#4726): `cmux surface ls [<machine>|local] --json`
+#     answers `{machines, resources, projections}` while `cmux tree --json` emits `{active, caller, windows}`
+#     (GUI layout with no terminal liveness).
 #
-# The workspace NAME carries the worker identity (`wt-<worker>`), which is what makes the census
-# independent of this file's own records: a worker whose record was lost (a wiped $O/state, a lane
-# spawned by an older harness) is still counted and still reaped. A ledger-only census would leak
-# exactly those.
+# The workspace NAME carries the worker identity (`wt-<worker>`), which is what makes the layout
+# census independent of this file's own records.
 # The program is held in a variable and passed with `-c`, NOT fed to python through a heredoc:
 # stdin carries the daemon's JSON, and a heredoc here consumes it, leaving `json.load` to read the
 # program text. Measured: the census silently returned nothing, which reads exactly like "no workers".
@@ -1281,20 +1282,167 @@ wt_forget() {
 # (box log: `controller … alive but the heartbeat is 3652s old`). `bash -n` PASSES on the broken
 # form — it is a runtime mis-parse, not a syntax error — so nothing catches it until a macOS box
 # sources the file. Function-body-then-substitute parses identically under 3.2 and 5.x; keep it.
+# Both `WT_TREE_PY` and `WT_WS_PY` prepend `_wt_py_common()` so surface/GUI schema validation,
+# machine-health rules, prefix-agreement checks, and lifecycle vocabularies stay ONE definition
+# without introducing a 3rd `WT_*_PY` global (`orch-loop.sh` & `ai-drainer.sh` source guards).
+_wt_py_common() { cat <<'PY'
+import json, sys
+
+_LIVE_STATES = ("launching", "running")
+_DEAD_STATES = ("exited",)
+_RANK = {"alive": 3, "unknown": 2, "dead": 1}
+
+def _safe_tok(v):
+    return (
+        isinstance(v, str)
+        and bool(v)
+        and not v.startswith("-")
+        and "\\" not in v
+        and not any(ch.isspace() for ch in v)
+    )
+
+def _is_gui_tree(d):
+    return (
+        isinstance(d, dict)
+        and isinstance(d.get("windows"), list)
+        and ("active" in d or "caller" in d)
+        and not any(k in d for k in ("screens", "terminals", "workspaces", "tabs"))
+    )
+
+def _extract_ref(val):
+    if val is None or val == "":
+        return (None, None, False)
+    if not isinstance(val, str):
+        return (None, None, True)
+    if "/terminal/" in val:
+        pm, tk = val.split("/terminal/", 1)
+        pm_ok = _safe_tok(pm)
+        tk_ok = _safe_tok(tk)
+        return (pm if pm_ok else None, tk if tk_ok else None, not (pm_ok and tk_ok))
+    if _safe_tok(val):
+        return (None, val, False)
+    return (None, None, True)
+
+def _parse_surface_catalog(d):
+    if not isinstance(d, dict):
+        sys.exit(3)
+    machines = d.get("machines")
+    resources = d.get("resources")
+    if not isinstance(machines, list) or not isinstance(resources, list):
+        sys.exit(3)
+    if not all(isinstance(m, dict) for m in machines):
+        sys.exit(3)
+    if not all(isinstance(r, dict) for r in resources):
+        sys.exit(3)
+    if "projections" in d:
+        proj = d.get("projections")
+        if proj is None:
+            proj = []
+        elif not isinstance(proj, list) or not all(isinstance(p, dict) for p in proj):
+            sys.exit(3)
+    else:
+        proj = []
+
+    mhealth = {}
+    for m in machines:
+        mid = m.get("id")
+        if mid is None or mid == "":
+            mid = m.get("machine")
+        if mid is None or mid == "":
+            mid = m.get("machine_id")
+        if not _safe_tok(mid):
+            sys.exit(3)
+        if mid == "local":
+            ok = (
+                m.get("status") == "running"
+                and m.get("local") is not False
+                and m.get("link_state") in ("n/a", "connected")
+            )
+        else:
+            ok = (
+                m.get("status") == "running"
+                and m.get("local") is not True
+                and m.get("link_state") == "connected"
+            )
+        mhealth[mid] = mhealth.get(mid, True) and ok
+
+    terms = {}
+    matched_res = {}
+
+    def _merge(key, st):
+        prev = terms.get(key)
+        if prev is None or _RANK[st] > _RANK[prev]:
+            terms[key] = st
+
+    for r in resources:
+        kind = r.get("kind")
+        if not isinstance(kind, str) or not kind:
+            sys.exit(3)
+        if kind != "terminal":
+            continue
+        rmach = r.get("machine")
+        if rmach is None or rmach == "":
+            rmach = r.get("machine_id")
+        rmach_ok = _safe_tok(rmach)
+        pairs = []
+        any_bad = False
+        for field in ("key", "id"):
+            pm, tk, bad = _extract_ref(r.get(field))
+            if bad:
+                any_bad = True
+            if tk is not None or pm is not None:
+                pairs.append((pm, tk))
+        cand_machs = set()
+        if rmach_ok:
+            cand_machs.add(rmach)
+        for pm, _ in pairs:
+            if _safe_tok(pm):
+                cand_machs.add(pm)
+        toks = set(tk for _, tk in pairs if _safe_tok(tk))
+        if not cand_machs or not toks:
+            sys.exit(3)
+        mismatch = (
+            (not rmach_ok)
+            or any_bad
+            or len(toks) > 1
+            or any(pm is not None and pm != rmach for pm, _ in pairs)
+        )
+        lc = r.get("lifecycle")
+        base_st = "alive" if lc in _LIVE_STATES else ("dead" if lc in _DEAD_STATES else "unknown")
+        if mismatch:
+            for cm in cand_machs:
+                for tk in toks:
+                    _merge((cm, tk), "unknown")
+        else:
+            st = base_st if mhealth.get(rmach, False) else "unknown"
+            for tk in toks:
+                _merge((rmach, tk), st)
+                matched_res.setdefault((rmach, tk), []).append(r)
+    return mhealth, terms, matched_res, proj
+# _wt_py_common end
+PY
+}
+
 _wt_tree_py_body() { cat <<'PY'
-import json,sys
+mode = sys.argv[1] if len(sys.argv) > 1 else "layout"
 try:
-    d=json.load(sys.stdin)
+    d = json.load(sys.stdin)
 except Exception:
+    sys.exit(3)
+if mode == "surface":
+    mhealth, terms, _, _ = _parse_surface_catalog(d)
+    for mid, ok in sorted(mhealth.items()):
+        print("m:%s\t%s" % (mid, "healthy" if ok else "unhealthy"))
+    for (rmach, tk), st in sorted(terms.items()):
+        print("t:%s/%s\t%s" % (rmach, tk, st))
+    sys.exit(0)
+if mode != "layout":
     sys.exit(3)
 # ⛔ SHAPE, NOT JUST SYNTAX. `json.load` accepts any document whose top-level keys we then `.get()`
 # past — so a reply that PARSES but no longer carries the tree (an envelope like {"data": {...}}, a
-# renamed `terminals`) produced a non-empty table of `dead` rows with the probe reporting success:
-# the caps stopped binding and `wt_close` deleted a live worker's record. The header already records
-# that the id shape differs between cmux builds, so a drifted document is a live risk, not a
-# hypothetical. `screens` and `terminals` are the load-bearing pair: require them present and every
-# key we read to be a LIST when present. A genuinely idle daemon answers all four as [].
-if not isinstance(d, dict):
+# host 0.65.x GUI `{active, caller, windows}` tree, a renamed `terminals`) exits 3 cleanly instead
+# of reading missing keys as `dead`. `screens` and `terminals` are required lists for layout mode.
+if not isinstance(d, dict) or _is_gui_tree(d):
     sys.exit(3)
 for _k in ("screens", "terminals"):
     if not isinstance(d.get(_k), list):
@@ -1302,168 +1450,270 @@ for _k in ("screens", "terminals"):
 for _k in ("workspaces", "tabs"):
     if _k in d and not isinstance(d.get(_k), list):
         sys.exit(3)
-ws={w.get("id"):(w.get("name") or "") for w in d.get("workspaces",[]) or []}
-tabs={t.get("id"):t.get("content_id") for t in d.get("tabs",[]) or []}
-run={t.get("id"):bool(t.get("running")) for t in d.get("terminals",[]) or []}
-state={}
-for s in d.get("screens",[]) or []:
-    wname=ws.get(s.get("workspace_id") or "","")
+ws = {w.get("id"): (w.get("name") or "") for w in d.get("workspaces", []) or []}
+tabs = {t.get("id"): t.get("content_id") for t in d.get("tabs", []) or []}
+run = {t.get("id"): bool(t.get("running")) for t in d.get("terminals", []) or []}
+state = {}
+for s in d.get("screens", []) or []:
+    wname = ws.get(s.get("workspace_id") or "", "")
     if not wname.startswith("wt-"):
         continue
-    ids=[]
-    stack=[((s.get("layout") or {}).get("root") or {})]
+    ids = []
+    stack = [((s.get("layout") or {}).get("root") or {})]
     while stack:
-        n=stack.pop()
-        if not isinstance(n,dict): continue
+        n = stack.pop()
+        if not isinstance(n, dict):
+            continue
         ids.extend(n.get("tab_ids") or [])
         stack.extend(n.get("children") or [])
-    alive=any(run.get(tabs.get(t) or "",False) for t in ids) if ids else False
-    state[wname]=state.get(wname,False) or alive
-# TWO key spaces, because the two grammars name a worker differently:
-#   w:<worker>      the workspace name (`wt-<worker>`), which only the LAYOUT grammar sets;
-#   t:<terminal-id> every terminal in the tree — the only handle a `surface new-terminal` spawn has
-#                   (that primitive takes no name), and the authority for a terminal RECORD.
-# Without the second, a surface-grammar worker is untrackable: the census could never return it, so
-# it read DEAD, `wt_count` stopped counting it and `wt_alive` re-spawned the same PR every cycle.
-for n,v in sorted(state.items()):
+    alive = any(run.get(tabs.get(t) or "", False) for t in ids) if ids else False
+    state[wname] = state.get(wname, False) or alive
+# THREE key spaces across the two grammars:
+#   w:<worker>             layout workspace name (`wt-<worker>`);
+#   t:<terminal-id>        layout terminal id;
+#   m:<machine> & t:<machine>/<token>   surface-catalog machine health + scoped terminal verdict.
+for n, v in sorted(state.items()):
     print("w:%s\t%s" % (n[3:], "alive" if v else "dead"))
-for tid,v in sorted(run.items()):
+for tid, v in sorted(run.items()):
     print("t:%s\t%s" % (tid, "alive" if v else "dead"))
 PY
 }
-WT_TREE_PY="$(_wt_tree_py_body)"
-wt_tree_probe() { # stdin: `cmux tree --json`; stdout: "w:<worker>"|"t:<terminal-id>" TAB verdict
-  python3 -c "$WT_TREE_PY" 2>/dev/null
+WT_TREE_PY="$(_wt_py_common; _wt_tree_py_body)"
+wt_tree_probe() { # [layout|surface]; stdin: cmux JSON; stdout: "m:"/"w:"/"t:" TAB verdict
+  python3 -c "$WT_TREE_PY" "${1:-layout}" 2>/dev/null
 }
 
-# The SURFACE half of a close: given a worker NAME, print `ws<TAB><workspace-id>` and
-# `term<TAB><terminal-id>` for its `wt-<name>` workspace. Needed because the census counts a worker
-# whose RECORD is gone (a wiped $O/state, a lane from an older harness) — and a reap that cannot
-# resolve that worker leaves it holding a slot forever while logging "could NOT be proven gone".
-# ⛔ AND ITS `liveness` MODE IS WHAT THE SWEEP READS (agent-infra#2312). The default shape answers
-# "which surfaces belong to this worker"; the daemon happily offers SEVERAL workspaces for one name,
-# and a close that resolves only the recorded one leaves the rest unreachable for ever. So the sweep
-# needs the same parse with the ONE fact the default shape drops — whether each workspace still holds
-# a RUNNING terminal — as `ws<TAB><id><TAB>live|idle|empty`. THREE values, not two: a workspace with
-# no terminal at all is a create IN FLIGHT (or a create that failed before its surface existed), and
-# folding it into `idle` would let a sweep delete the workspace another spawn is about to fill.
+# The SURFACE half of a close & sweep:
+#   * `""` / `"liveness"` (guest layout JSON on `cmux tree --json`): resolves `wt-<name>` workspaces
+#     or returns clean empty / exit 4 when host `0.65.x` GUI `{active, caller, windows}` tree answers;
+#   * `"surface"` (host `cmux surface ls --json`): resolves `<id>` on `<machine>` -> `state	<st>` plus
+#     `ws`/`win`/`surf` targets for `cmux close-surface`.
 # ⛔ FUNCTION BODY, NOT AN INLINE HEREDOC IN THE SUBSTITUTION — see the bash 3.2 note above (#2248).
-# ⛔ AND IT STAYS ONE PROGRAM: a second module-level `WT_*_PY` variable has to be added to
-# orch-loop.sh's startup guard (and to the test that pins that guard's exact text) or a macOS 3.2
-# mis-parse that empties it turns the sweep into a silent no-op — an enforcer that never fires.
+# ⛔ AND IT STAYS ONE PROGRAM (`WT_WS_PY`): orch-loop.sh / ai-drainer.sh source guards pin only
+# `WT_TREE_PY` and `WT_WS_PY`.
 _wt_ws_py_body() { cat <<'PY'
-import json,sys
-name=sys.argv[1]
-mode=sys.argv[2] if len(sys.argv)>2 else ""
+name = sys.argv[1] if len(sys.argv) > 1 else ""
+mode = sys.argv[2] if len(sys.argv) > 2 else ""
 try:
-    d=json.load(sys.stdin)
+    d = json.load(sys.stdin)
 except Exception:
+    if mode == "surface":
+        print("state\tunknown")
     sys.exit(3)
-if mode=="liveness" and not isinstance(d.get("terminals"),list):
+if mode == "surface":
+    target_id = name
+    target_mach = sys.argv[3] if len(sys.argv) > 3 else ""
+    if not _safe_tok(target_id) or not _safe_tok(target_mach):
+        print("state\tunknown")
+        sys.exit(3)
+    try:
+        mhealth, terms, matched_res, proj = _parse_surface_catalog(d)
+    except SystemExit as e:
+        if e.code:
+            print("state\tunknown")
+        raise
+    if not mhealth.get(target_mach, False):
+        print("state\tunknown")
+        sys.exit(3)
+    st = terms.get((target_mach, target_id))
+    if st is None:
+        print("state\tabsent")
+        sys.exit(0)
+    print("state\t%s" % st)
+    res_list = matched_res.get((target_mach, target_id), [])
+    ws_ids = []
+    win_ids = []
+    surf_ids = []
+    open_sids = set()
+    def _add(lst, val):
+        if _safe_tok(val) and val not in lst:
+            lst.append(val)
+    for r in res_list:
+        ow = r.get("open_workspace_ids")
+        if isinstance(ow, list):
+            for v in ow:
+                _add(ws_ids, v)
+        os_ = r.get("open_surface_ids")
+        if isinstance(os_, list):
+            for v in os_:
+                if _safe_tok(v):
+                    open_sids.add(v)
+                    _add(surf_ids, v)
+    for p in proj:
+        pmach = p.get("machine")
+        if pmach is None or pmach == "":
+            pmach = p.get("machine_id")
+        if pmach is not None and pmach != "" and pmach != target_mach:
+            continue
+        explicit_refs = []
+        for rk in ("resource", "resource_id", "resource_key", "terminal_id"):
+            rv = p.get(rk)
+            if rv is not None and rv != "":
+                explicit_refs.append(rv)
+        pid = p.get("id")
+        if isinstance(pid, str) and "/terminal/" in pid:
+            explicit_refs.append(pid)
+        if explicit_refs:
+            matched_ref = False
+            for rv in explicit_refs:
+                pm2, tk2, bad2 = _extract_ref(rv)
+                if not bad2 and tk2 == target_id and (pm2 is None or pm2 == target_mach):
+                    matched_ref = True
+                    break
+            if not matched_ref:
+                continue
+        else:
+            psid = p.get("surface_id")
+            ppid = p.get("panel_id")
+            if not (
+                (isinstance(psid, str) and (psid in open_sids or psid == target_id))
+                or (isinstance(ppid, str) and (ppid in open_sids or ppid == target_id))
+            ):
+                continue
+        _add(ws_ids, p.get("workspace_id"))
+        _add(win_ids, p.get("window_id"))
+        _add(surf_ids, p.get("surface_id"))
+        _add(surf_ids, p.get("panel_id"))
+    for v in ws_ids:
+        print("ws\t%s" % v)
+    for v in win_ids:
+        print("win\t%s" % v)
+    for v in surf_ids:
+        print("surf\t%s" % v)
+    sys.exit(0)
+if _is_gui_tree(d):
+    sys.exit(4 if mode == "liveness" else 0)
+if not isinstance(d, dict):
+    sys.exit(3)
+if mode == "liveness" and not isinstance(d.get("terminals"), list):
     # A DELETION DECISION IS NOT TAKEN ON A SHAPE THIS PROGRAM CANNOT READ.
     sys.exit(3)
-ws={w.get("id"):(w.get("name") or "") for w in d.get("workspaces",[]) or []}
-tabs={t.get("id"):t.get("content_id") for t in d.get("tabs",[]) or []}
+ws = {w.get("id"): (w.get("name") or "") for w in d.get("workspaces", []) or []}
+tabs = {t.get("id"): t.get("content_id") for t in d.get("tabs", []) or []}
 # ⛔ A RECORD THAT DOES NOT STATE LIVENESS IS NOT AN EXITED ONE (review rounds 2 and 3).
-# `bool(t.get("running"))` mapped an ABSENT key to `False`, i.e. to "this terminal exited", so a build
-# that renamed the field (`"state": "running"`, measured) made every tab read as NOT RUNNING; and testing
-# only for key PRESENCE still let a value that states NOTHING (`null`, `""`) fall through `bool()` to the
-# same `False` (measured: `running:null` and `running:""` both ran `workspace rm`). Both then satisfied
-# the accounting below and assigned `idle` — the ONE value the sweep DELETES on — for a workspace that may
-# be live. The census tolerates an absent key in the SAFE direction elsewhere (`wt_tree_probe` reads it
-# dead, which costs a re-spawn); on the deletion path it must be UNREADABLE, so anything that is not a
-# boolean or a number is `None` and `exit(3)` is taken below. 0/1 stays READABLE on purpose: a numeric
-# encoding is a plausible build difference, and folding it into `None` would turn this sweep into an
-# enforcer that can never fire.
 def _live(v):
-    if isinstance(v,bool):
+    if isinstance(v, bool):
         return v
-    if isinstance(v,(int,float)):
+    if isinstance(v, (int, float)):
         return bool(v)
     return None
-run={t.get("id"):_live(t.get("running")) for t in d.get("terminals",[]) or []}
-seen=[]
-# ⛔ LIVENESS MODE IS PER WORKSPACE, NOT PER SCREEN (agent-infra#2312 fix-round review, reproduced).
-# `screens` is MANY-TO-ONE on `workspace_id` — a workspace holds panes/tabs, each carrying its own
-# `screen_id` in the upstream model, and this module's own default shape already dedupes a workspace
-# through `seen` for exactly that reason. Printing one verdict PER SCREEN made the sweep act on a row
-# that is not a workspace: a workspace whose s1 held a RUNNING terminal and whose s2 held an EXITED one
-# emitted `ws <id> idle`, and `wt_sweep_idle_workspaces` ran `cmux workspace rm` on a LIVE lane — the one
-# thing this file says it never does, printed as "their terminals had ALL exited". It also double-counted
-# a purely idle workspace (two screens ⇒ two `rm` calls and "asked the daemon to remove 2" for one).
-# So: the MOST PROTECTIVE verdict over a workspace's screens wins (`live` > `empty` > `idle`, and any
-# unreadable screen exits 3 before anything is printed), and ONE row per workspace is emitted.
-lv={}
-LV_ORDER=["idle","empty","live"]   # index = strength; a workspace keeps the STRONGEST one
+run = {t.get("id"): _live(t.get("running")) for t in d.get("terminals", []) or []}
+seen = []
+lv = {}
+LV_ORDER = ["idle", "empty", "live"]   # index = strength; a workspace keeps the STRONGEST one
 
-def add(k,v):
-    if v and (k,v) not in seen: seen.append((k,v))
-for s in d.get("screens",[]) or []:
-    wid=s.get("workspace_id") or ""
-    wname=ws.get(wid,"")
-    # ⛔ THE PREFIX IS REQUIRED, AND AN EMPTY NAME MEANS "EVERY `wt-*`" (the sweep's whole-registry
-    # form). Without both, an empty name matched only workspaces with NO name — a guaranteed no-op that
-    # reads exactly like "nothing to free". Every caller passes a real `wt-<name>` today, so the
-    # prefix test changes no existing answer; it only stops a future caller's typo from addressing a
-    # workspace this launcher never made.
+def add(k, v):
+    if v and (k, v) not in seen:
+        seen.append((k, v))
+for s in d.get("screens", []) or []:
+    wid = s.get("workspace_id") or ""
+    wname = ws.get(wid, "")
     if not wname.startswith("wt-"):
         continue
     if name and wname != name:
         continue
-    ids=[]
-    stack=[((s.get("layout") or {}).get("root") or {})]
+    ids = []
+    stack = [((s.get("layout") or {}).get("root") or {})]
     while stack:
-        n=stack.pop()
-        if not isinstance(n,dict): continue
+        n = stack.pop()
+        if not isinstance(n, dict):
+            continue
         ids.extend(n.get("tab_ids") or [])
         stack.extend(n.get("children") or [])
-    if mode=="liveness":
+    if mode == "liveness":
         if not ids:
-            st="empty"
+            st = "empty"
         else:
-            # ⛔ AN ACCOUNTING, NOT A TYPE (agent-infra#2312 review P1). Proving `terminals` is a LIST
-            # says nothing about the tabs a screen NAMES: `run.get(tabs.get(t) or "", False)` answers
-            # "not running" for a tab whose content_id has NO terminal record, so a document that is
-            # type-valid but does not account for its own tabs (a drifted `terminals[]`/id shape across
-            # a cmux upgrade — the header already records that the id shape differs between builds — or a
-            # partial `terminals: []`) read EVERY workspace as `idle`, and the sweep then ran
-            # `cmux workspace rm` on workspaces that may hold a RUNNING lane. That is the one thing this
-            # file says it never does, and the `live` arm of the suite cannot see it because it builds a
-            # resolvable `terminals` list. So a screen whose tabs do NOT all resolve to a terminal record
-            # is UNREADABLE (exit 3, the same answer as a document that will not parse), never `idle`. The
-            # MEASURED idle shape still resolves (`running:false` records PRESENT — 124 of 134 workspaces
-            # on the cell this change was measured on), so the case the sweep exists for keeps working
-            # and the drift case removes nothing instead of removing everything.
-            recs=[run.get(tabs.get(t) or "") for t in ids]
-            # A resolved RUNNING record is decisive on its own — a lane is live whatever else the
-            # document does or does not account for.
+            recs = [run.get(tabs.get(t) or "") for t in ids]
             if any(recs):
-                st="live"
+                st = "live"
             elif any(r is None for r in recs):
-                # …and `idle` is the only value that DELETES, so it requires the FULL accounting: every
-                # tab resolved to a terminal record, none of them running. Anything less is `exit(3)`,
-                # the same answer as a document that will not parse. This is also what makes the swept
-                # line's claim ("their terminals had ALL exited") true of the document it read, instead
-                # of an assertion about tabs the census never mentioned.
                 sys.exit(3)
             else:
-                st="idle"
-        keep=lv.get(wid)
+                st = "idle"
+        keep = lv.get(wid)
         if keep is None or LV_ORDER.index(st) > LV_ORDER.index(keep):
-            lv[wid]=st
+            lv[wid] = st
         continue
-    add("ws",wid)
+    add("ws", wid)
     for t in ids:
-        add("term",tabs.get(t))
-if mode=="liveness":
+        add("term", tabs.get(t))
+if mode == "liveness":
     for wid_ in sorted(lv):
-        print("ws\t%s\t%s" % (wid_,lv[wid_]))
+        print("ws\t%s\t%s" % (wid_, lv[wid_]))
     sys.exit(0)
-for k,v in seen:
-    print("%s\t%s" % (k,v))
+for k, v in seen:
+    print("%s\t%s" % (k, v))
 PY
 }
-WT_WS_PY="$(_wt_ws_py_body)"
+WT_WS_PY="$(_wt_py_common; _wt_ws_py_body)"
+
+# Safe identifier predicate (prefixed `_wt_` — never `wt_` — per wt-lifecycle.test.sh §L9).
+# Rejects empty, leading hyphen (CLI option confusion), whitespace/tabs/newlines, and backslash.
+_wt_safe_tok() {
+  case "${1:-}" in
+    ''|-*|*[[:space:]]*|*\\*) return 1 ;;
+  esac
+  return 0
+}
+
+# Bound external `cmux` binary calls via `wt_bounded`, while calling `cmux "$@" ` directly when a
+# test fixture stubs `cmux()` as a shell function (`perl exec` cannot invoke shell functions).
+_wt_run_cmux() {
+  local _wt_t=""
+  _wt_t="${1:-15}"
+  shift || true
+  if declare -F cmux >/dev/null 2>&1; then
+    cmux "$@"
+  else
+    wt_bounded "$_wt_t" cmux "$@"
+  fi
+}
+
+# Two-sample daemon-absence confirmation shared by layout (`cmux tree`) and local surface (`cmux surface ls`)
+# paths in `wt_table()` so `.wt-absent-since` timing, clock guards, and `$$` unwritable latches are ONE implementation.
+_wt_absent_confirm() {
+  local _wac_dir="" _wac_err="" absent_now="" absent_since="" absent_last="" _cont="" _wl="" _wac_rc=1
+  _wac_dir="${1:-}"
+  _wac_err="${2:-}"
+  case "$_wac_err" in
+    *'Connection refused'*|*'no server running'*)
+      absent_now="$(date +%s 2>/dev/null)" || absent_now=""
+      case "$absent_now" in ''|*[!0-9]*) absent_now="" ;; esac
+      if [ -n "$absent_now" ]; then
+        absent_since=""; absent_last=""
+        if [ -f "$_wac_dir/.wt-absent-since" ]; then
+          read -r absent_since absent_last < "$_wac_dir/.wt-absent-since" 2>/dev/null || true
+        fi
+        case "$absent_since" in ''|*[!0-9]*) absent_since="" ;; esac
+        case "$absent_last"  in ''|*[!0-9]*) absent_last=""  ;; esac
+        if [ -n "$absent_last" ]; then absent_last=$(( 10#$absent_last )); fi
+        absent_now=$(( 10#${absent_now:-0} ))
+        if [ -n "$absent_since" ]; then absent_since=$(( 10#$absent_since )); fi
+        _cont="${absent_last:-$absent_since}"
+        case "$_cont" in
+          '') : ;;
+          *)  if [ "$_cont" -gt "$absent_now" ] \
+                 || [ $(( absent_now - _cont )) -gt "$WT_ABSENT_STALE_MIN" ]; then
+                absent_since=""; absent_last=""
+              fi ;;
+        esac
+        if [ -z "$absent_since" ]; then
+          { printf '%s %s\n' "$absent_now" "$absent_now" > "$_wac_dir/.wt-absent-since"; } 2>/dev/null \
+            && rm -f "${TMPDIR:-/tmp}/.wt-warned-absent-window.$$" 2>/dev/null \
+            || { _wl="${TMPDIR:-/tmp}/.wt-warned-absent-window.$$"
+                 [ -e "$_wl" ] || { : >"$_wl" 2>/dev/null || true; wt_warn "census absent-window UNWRITABLE at $_wac_dir/.wt-absent-since — the review/fix caps cannot free until $_wac_dir is writable (the absent owner is real but cannot be CONFIRMED); logged once per process"; }; }
+          absent_since="$absent_now"; absent_last="$absent_now"
+        else
+          { printf '%s %s\n' "$absent_since" "$absent_now" > "$_wac_dir/.wt-absent-since"; } 2>/dev/null || true
+          absent_last="$absent_now"
+        fi
+        [ $(( absent_now - absent_since )) -ge "$WT_ABSENT_CONFIRM" ] && _wac_rc=0
+      fi ;;
+    *) rm -f "$_wac_dir/.wt-absent-since" 2>/dev/null || true ;;
+  esac
+  return "$_wac_rc"
+}
 
 # The tmux half of the census: session names, read once. Exact membership (`grep -qx`), never `-t`
 # prefix matching — `tmux has-session -t fix-82` matches `fix-820`, which is how a healthy worker
@@ -1586,8 +1836,39 @@ esac
 WT_ABSENT_STALE_MIN=$(( 4 * CYCN ))
 [ "$WT_ABSENT_STALE_MIN" -ge $(( 2 * WT_ABSENT_CONFIRM )) ] || WT_ABSENT_STALE_MIN=$(( 2 * WT_ABSENT_CONFIRM ))
 WT_CENSUS=""
+# One-probe surface catalog helper (used inside wt_table for all-machines and remote->local fallback).
+_wt_table_surface_probe() {
+  local _wts_arg="${1:-}"
+  surf_out=""; surf_err=""; surf_rc=0; surf_raw=""; surf_ok=0; _surf_had_out=0
+  if [ -n "$_wts_arg" ]; then
+    if { : >"$_stfile"; } 2>/dev/null; then
+      surf_out="$(_wt_run_cmux "${WT_TREE_TIMEOUT:-15}" surface ls "$_wts_arg" --json 2>"$_stfile")" || surf_rc=$?
+      surf_err="$(cat "$_stfile" 2>/dev/null || true)"
+      rm -f "$_stfile" 2>/dev/null || true
+    else
+      surf_out="$(_wt_run_cmux "${WT_TREE_TIMEOUT:-15}" surface ls "$_wts_arg" --json 2>/dev/null)" || surf_rc=$?
+      surf_err=""
+    fi
+  else
+    if { : >"$_stfile"; } 2>/dev/null; then
+      surf_out="$(_wt_run_cmux "${WT_TREE_TIMEOUT:-15}" surface ls --json 2>"$_stfile")" || surf_rc=$?
+      surf_err="$(cat "$_stfile" 2>/dev/null || true)"
+      rm -f "$_stfile" 2>/dev/null || true
+    else
+      surf_out="$(_wt_run_cmux "${WT_TREE_TIMEOUT:-15}" surface ls --json 2>/dev/null)" || surf_rc=$?
+      surf_err=""
+    fi
+  fi
+  [ -n "$surf_out" ] && _surf_had_out=1
+  if [ "$surf_rc" -eq 0 ] && [ -n "$surf_out" ]; then
+    if surf_raw="$(printf '%s\n' "$surf_out" | wt_tree_probe surface)"; then surf_ok=1; else surf_raw=""; fi
+  fi
+}
+
 wt_table() {
-  local now ttl dir cache hdr _wat _wtook _wttl _w2 _wend _wdur tree tree_err tfile absent_now absent_since absent_last _cont _mage _wl nrc names probe_ok raw="" tbl="" f name kind id st
+  local now ttl dir cache hdr _wat _wtook _wttl _w2 _wend _wdur tree="" tree_err="" tfile _mage nrc names probe_ok=0 raw="" tbl="" f name kind id st
+  local grammar="" machine="" mach="" _bad=0 _m_st="" _t_st="" _wt_def_mach="" _has_surface=0 _surface_local=0 _surface_remote=0 _has_layout_or_legacy=0 _tree_probed=0 _tree_parsed=0
+  local surf_out="" surf_err="" surf_rc=0 surf_raw="" surf_ok=0 surf_absent_ok=0 _surf_had_out=0 _stfile=""
   # ⛔ A FAILED OR BACKWARDS CLOCK MUST NOT FREEZE THE MEMO (review round 13 of #2653, P2). `|| echo 0`
   # is the idiom round 12 removed from the absent arm: with `now=0` (or after a backwards clock step)
   # `now - at` is NEGATIVE, which is `< ttl`, so a memo is served FOREVER instead of for 10 s — the
@@ -1688,183 +1969,97 @@ wt_table() {
   # is exactly ONE branch: stdout → `tree`, stderr → `tree_err`. If even that cannot be created, the
   # probe still runs with stderr discarded and the absent-owner signal is simply UNOBSERVABLE — the
   # census stays UNKNOWN and the caps binding, which is the pre-change behaviour and the safe side.
-  tfile="${TMPDIR:-/tmp}/.wt-tree-err.$$"
-  # ⛔ NOT `wt_bounded`, AND THE REASON IS RECORDED SO IT IS NOT "TIDIED" IN (measured 2026-11-10).
-  # `wt_bounded` bounds with `perl -e 'alarm shift; exec @ARGV'`, i.e. an `exec` — and `exec` cannot
-  # run a shell FUNCTION. Every rig in this repo stubs the surface as a `cmux()` FUNCTION (this suite's
-  # own `sess()` arm among them), so wrapping this call made the census read an EMPTY tree and turned
-  # two `sess()` assertions red: a stub is not a binary, and the bound silently replaced the stub with
-  # "command not found". Bounding this probe needs those ribs converted to PATH binaries first, which is
-  # a change to the FIXTURES (and to the arms whose `cmux()` stub is currently exercised through it),
-  # not a one-line addition here. Recorded on #3585 rather than left as a trap for the next reader.
-  if { : >"$tfile"; } 2>/dev/null; then
-    tree="$(cmux tree --json 2>"$tfile")" || tree=""
-    tree_err="$(cat "$tfile" 2>/dev/null || true)"
-    rm -f "$tfile" 2>/dev/null || true
-  else
-    tree="$(cmux tree --json 2>/dev/null)" || tree=""
-    tree_err=""
+  _wt_def_mach="local"
+  if [ -n "${WT_MACHINE:-}" ] && [ "${WT_MACHINE:-}" != "local" ]; then
+    _wt_def_mach="$WT_MACHINE"
   fi
-  # ⛔ READABILITY IS THE PROBE'S ANSWER, NOT "the daemon printed something". A reply the parser
-  # cannot decode (a banner line before the JSON, a shape that drifted between cmux builds — the
-  # header already records that the id shape differs) yields an EMPTY table while `$tree` is
-  # non-empty, and treating that as a successful read concluded `dead` for every terminal record:
-  # the caps stopped binding and `wt_close` deleted a live worker's record. `probe_ok` is what the
-  # polarity rule below gates on, so an unparseable answer is UNKNOWN — alive, caps binding, and a
-  # close that cannot be proven.
-  probe_ok=0
+  for f in "$dir"/worker-*; do
+    [ -f "$f" ] || continue
+    name="${f##*/worker-}"
+    case "$name" in ''|*[!A-Za-z0-9-]*) continue ;; esac
+    kind="$(sed -n 's/^kind=//p' "$f" 2>/dev/null | head -1)"
+    [ "$kind" = "terminal" ] || continue
+    grammar="$(sed -n 's/^grammar=//p' "$f" 2>/dev/null | head -1)"
+    if [ "$grammar" = "surface" ]; then
+      _has_surface=1
+      machine="$(sed -n 's/^machine=//p' "$f" 2>/dev/null | head -1)"
+      if [ -n "$machine" ]; then
+        mach="$machine"
+      elif [ "$_wt_def_mach" = "local" ]; then
+        mach="local"
+      else
+        mach="$_wt_def_mach"
+      fi
+      if [ "$mach" = "local" ]; then
+        _surface_local=1
+      else
+        _surface_remote=1
+      fi
+    else
+      _has_layout_or_legacy=1
+    fi
+  done
+
+  if [ "$_has_surface" = "1" ] && command -v cmux >/dev/null 2>&1; then
+    _stfile="${TMPDIR:-/tmp}/.wt-surf-err.$$"
+    if [ "$_surface_remote" = "1" ]; then
+      _wt_table_surface_probe ""
+      if [ "$surf_ok" -eq 0 ] && [ "$_surface_local" = "1" ]; then
+        _wt_table_surface_probe "local"
+      fi
+    else
+      _wt_table_surface_probe "local"
+    fi
+  fi
+
+  tfile="${TMPDIR:-/tmp}/.wt-tree-err.$$"
+  # ⛔ `cmux tree --json` runs iff layout/legacy records exist, no surface records exist (legacy
+  # daemon/workspace census & zero-record fast check), or `cmux surface ls` returned rc=0 with empty
+  # stdout (preserves §I stub compat while avoiding unnecessary `0.65.x` GUI tree calls).
+  if [ "$_has_layout_or_legacy" = "1" ] || [ "$_has_surface" = "0" ] \
+     || { [ "$surf_rc" -eq 0 ] && [ "$_surf_had_out" = "0" ]; }; then
+    _tree_probed=1
+    # ⛔ NOT `wt_bounded` when `cmux` is a shell function (`perl -e 'exec @ARGV'` cannot exec functions;
+    # see §S / #3585). `wt_table` preserves direct `cmux tree --json` invocation so existing function stubs work.
+    if { : >"$tfile"; } 2>/dev/null; then
+      tree="$(cmux tree --json 2>"$tfile")" || tree=""
+      tree_err="$(cat "$tfile" 2>/dev/null || true)"
+      rm -f "$tfile" 2>/dev/null || true
+    else
+      tree="$(cmux tree --json 2>/dev/null)" || tree=""
+      tree_err=""
+    fi
+  fi
   names=""; nrc=3
   if command -v tmux >/dev/null 2>&1; then names="$(wt_tmux_names)" && nrc=0 || nrc=3; else nrc=0; fi
   if [ -n "$tree" ]; then
-    if raw="$(printf '%s\n' "$tree" | wt_tree_probe)"; then probe_ok=1; else raw=""; fi
-  else
-    # NOTHING IS LISTENING => NOTHING IS RUNNING. ⛔ ONLY THE TWO SHAPES THAT NAME AN ABSENT SERVER
-    # COUNT — `Connection refused` (measured: a socket file with no listener, `os error 111`) and
-    # `no server running` (the CLI's own semantic answer, the same polarity `wt_tmux_names` gives).
-    # ⛔ AND **NOT** THE WRAPPER (`cannot connect to session socket …`): it is errno-agnostic, so it
-    # also carries `No such file or directory` (a repointed HOME, a wrong/unlinked socket path) and
-    # `Permission denied` — BOTH reachable while the daemon and its terminals are ALIVE. Emptying the
-    # census on those deletes a lived worker's record and stops every cap binding, which is the P1
-    # incident the tmux half's header records (`error connecting` = unreadable). A banner, a drifted
-    # shape, `cmux: cannot read`, a missing binary (127) or any other failure stays UNKNOWN too.
-    # ⛔ AND ONE SAMPLE IS NOT A STATE (review round 5 of #2653; this repo's own rule: "a measurement
-    # artifact is not a state — never take a destructive action from a first-match reading"). Terminal
-    # records carry no pid, so once this read concludes `dead` the record can only be judged by the
-    # owner: a HARD-KILLED daemon never closes its ptys or signals its children, so an orphaned worker
-    # could still be running while the harness frees its slot and deletes its handle — and a restart
-    # window is seconds. So the absent answer is CONFIRMED by two samples at least WT_ABSENT_CONFIRM
-    # apart; the first one only opens the window (still UNKNOWN, caps binding), and a readable census
-    # closes it. Two controller cycles (CYC=240) always span the default, so the 26h stall is fixed
-    # while a single refusal sample cannot empty the census.
-    case "$tree_err" in
-      *'Connection refused'*|*'no server running'*)
-        # ⛔ A FAILED CLOCK MUST NOT BECOME THE LITERAL `0` (review round 12 of #2653, P1): `|| echo 0`
-        # handed a failure STRAIGHT THROUGH the digit guard below, PERSISTED `0` as the stamp, and the
-        # already-elapsed arm then confirmed on ONE real sample with zero elapsed window — the exact P1
-        # the two-sample rule exists to prevent, on the state that survives the process. Capture the
-        # STATUS, so a failure lands in the fail-closed `-z` branch.
-        absent_now="$(date +%s 2>/dev/null)" || absent_now=""
-        # ⛔ A FAILED CLOCK MUST NOT EMPTY THE CENSUS OR POISON THE STAMP (review round 11 of #2653, P2):
-        # a `date` printing a diagnostic makes `$(( 10#… ))` error — `wt_table` aborts before printing,
-        # and an empty table is read as "no workers" — and the failure would then PERSIST the stamp `0`,
-        # which the read arm treats as an already-elapsed window, confirming on ONE real sample. Guard it
-        # and refuse to open a window on an unusable clock: the record stays UNKNOWN (fail-closed).
-        case "$absent_now" in ''|*[!0-9]*) absent_now="" ;; esac
-        if [ -z "$absent_now" ]; then :; else
-        # ⛔ TWO VALUES, BECAUSE ONE COULD NOT TELL "A GAP" FROM "STILL ABSENT" (review round 14 of
-        # #2653, P2). The file used to hold only FIRST-SEEN. With a single value, a CONTINUOUS outage
-        # longer than `WT_ABSENT_STALE_MIN` looked like a gap: the stamp aged past the bound, the
-        # staleness rule re-opened the window, and the rows flipped `dead` → `unknown` for a full
-        # `WT_ABSENT_CONFIRM` before confirming again — so the release was a DUTY CYCLE (measured at the
-        # defaults: ~900s dead, ~60s unknown, repeating), i.e. the 26h stall reduced to one cycle in four
-        # rather than ended. Format: "<first_seen> <last_absent>". A legacy single-value file (an older
-        # harness) reads as first_seen with an empty last_absent → continuity is judged on first_seen (so a
-        # deploy that restarts the controller MID-OUTAGE still releases rather than starting the clock
-        # again), which is the safe reading for a file this build did not write.
-        absent_since=""; absent_last=""
-        if [ -f "$dir/.wt-absent-since" ]; then
-          read -r absent_since absent_last < "$dir/.wt-absent-since" 2>/dev/null || true
-        fi
-        case "$absent_since" in ''|*[!0-9]*) absent_since="" ;; esac
-        case "$absent_last"  in ''|*[!0-9]*) absent_last=""  ;; esac
-        # ⛔ AND IT IS `10#`-NORMALISED TOO (review round 15 of #2653, P1): `_cont` is used as a bare
-        # arithmetic VARIABLE, which re-parses its value as an expression — `08` is read as OCTAL, the
-        # expansion errors, and `wt_table` ABORTS BEFORE IT PRINTS. Every later read hits the same field
-        # (nothing repairs the file during an outage), so the census stays EMPTY: `wt_count` 0 (caps stop
-        # binding) and `wt_alive` "not alive", so `wt_close` deletes a record it never looked at. This is
-        # the field BOTH writers emit, so it is the normal case — the guard existed one line away for
-        # field 1 and not for field 2.
-        if [ -n "$absent_last" ]; then absent_last=$(( 10#$absent_last )); fi
-        # ⛔ `08` PASSES THE DIGIT GUARD AND THEN ABORTS THE ARITHMETIC (review round 8 of #2653, P2):
-        # `$(( … ))` reads a leading zero as OCTAL, `08` is not octal, the expansion errors and the
-        # FUNCTION ABORTS before printing a table — an EMPTY census, which every consumer reads as "the
-        # box has no workers" (caps stop binding, `wt_close` deletes a record it never looked at). The
-        # `10#` normalisation is the same one `floor_norm` uses, and it is also why `is_num` refuses a
-        # leading zero. ⛔ AND IT APPLIES ONLY TO A STAMP THAT EXISTS — normalising an EMPTY stamp would
-        # turn it into `0` (an already-elapsed window) and confirm on the FIRST sample, which is the
-        # single-sample conclusion this whole rule forbids.
-        absent_now=$(( 10#${absent_now:-0} ))
-        # ⛔ NORMALISE A PRESENT STAMP BEFORE ANY ARITHMETIC (see the `08` note below): the stale check
-        # immediately below does subtraction, so an `08` would abort here instead of there.
-        if [ -n "$absent_since" ]; then absent_since=$(( 10#$absent_since )); fi
-        # ⛔ A STALE STAMP IS NOT CONTINUITY (review round 9 of #2653, P1). The stamp records when an
-        # absent owner was FIRST seen; nothing requires it to belong to the CURRENT outage. If the owner
-        # was absent at T0, came back while NOTHING read the census (a deploy restarted the controller, a
-        # cycle froze in a hung probe), and went absent again, the first sample of the later outage found
-        # an ancient stamp and confirmed immediately — a single-sample `dead`, which frees every cap and
-        # lets `wt_close` delete a live worker's record.
-        # ⛔ AND A FUTURE STAMP IS NOT CONTINUITY EITHER (review round 10 of #2653): after an NTP step or
-        # a VM snapshot restore the subtraction is negative, so neither the staleness check nor the
-        # confirm test fires and the release is pinned for the whole skew — the stall this change ends,
-        # in the fail-closed direction. A non-monotonic stamp is discarded like a stale one.
-        # ⛔ AND THE EMPTINESS TEST IS A `case`, NOT `[ … -gt 0 ]` (review round 10): `[` on an empty
-        # value prints its own diagnostic on EVERY window opening — the per-read bash noise silenced
-        # everywhere else in this file. A stamp of literally `0` IS an already-elapsed window, kept.
-        # ⛔ AND A `0` STAMP IS NOT A SPECIAL CASE (review round 12 of #2653): the old `0) : ;;` arm kept
-        # it as an "already-elapsed window", which is exactly what let a failed clock (persisted as 0)
-        # confirm on the next sample. Judged by the ordinary staleness rule a `0` is older than
-        # `WT_ABSENT_STALE_MIN` on any real clock, so it is discarded → first sample → fail-closed, and
-        # epoch-zero / NTP-step inputs are covered by the same rule. (No suite writes a `0` stamp: every
-        # fixture writes `now - N`.)
-        # The continuity datum is `last_absent` when the file carries two values (this build), else
-        # `first_seen` (a legacy stamp). A FUTURE value, or one older than the bound, breaks continuity.
-        _cont="${absent_last:-$absent_since}"
-        case "$_cont" in
-          '') : ;;
-          *)  if [ "$_cont" -gt "$absent_now" ] \
-                 || [ $(( absent_now - _cont )) -gt "$WT_ABSENT_STALE_MIN" ]; then
-                absent_since=""; absent_last=""
-              fi ;;
-        esac
-        if [ -z "$absent_since" ]; then
-          # ⛔ NAMED, NOT SWALLOWED (review round 6 of #2653, P2): if the window cannot be persisted
-          # every sample restarts it, the comparison never elapses, and the census stays UNKNOWN for
-          # ever — exactly the 26h stall this change exists to end, with nothing saying so. `wt_warn`
-          # writes to stderr AND `$LOG`, which is where that stall would have been visible.
-          # ⛔ LATCHED (review round 9 of #2653, P2): the write fails on EVERY attempt, so an unlatched
-          # warning is ~250 B per census read (~12/cycle, ~1 MB/day) into the append-only, never-rotated
-          # log — the same hazard this file just removed bash's own per-read diagnostic for. Named once
-          # per process; the state is still visible in stderr and `$LOG`.
-          # A successful write RE-ARMS the warning (the next inability to confirm is a new fact).
-          { printf '%s %s\n' "$absent_now" "$absent_now" > "$dir/.wt-absent-since"; } 2>/dev/null \
-            && rm -f "${TMPDIR:-/tmp}/.wt-warned-absent-window.$$" 2>/dev/null \
-            || { _wl="${TMPDIR:-/tmp}/.wt-warned-absent-window.$$"
-                 # ⛔ THE LATCH IS A FILE, NOT A VARIABLE (review round 10 of #2653, P2): every consumer
-                 # calls `wt_table` in a COMMAND SUBSTITUTION (`$(wt_table)`, `wt_table | awk`), i.e. in a
-                 # subshell, so an in-process variable was assigned and discarded on every read — the
-                 # warning fired per read, ~12/cycle, ~1 MB/day into the append-only log. `$$` is the
-                 # parent's pid and is stable across those subshells, so this file latches.
-                 [ -e "$_wl" ] || { : >"$_wl" 2>/dev/null || true; wt_warn "census absent-window UNWRITABLE at $dir/.wt-absent-since — the review/fix caps cannot free until $dir is writable (the absent owner is real but cannot be CONFIRMED); logged once per process"; }; }
-          absent_since="$absent_now"; absent_last="$absent_now"
-        else
-          # CONTINUOUS absence: refresh ONLY the continuity datum, so the window never ages past the
-          # staleness bound while the outage lasts — and keep `first_seen`, which is what the two-sample
-          # confirmation measures.
-          { printf '%s %s\n' "$absent_since" "$absent_now" > "$dir/.wt-absent-since"; } 2>/dev/null || true
-          absent_last="$absent_now"
-        fi
-        # ONE comparison, always: an ALREADY-ELAPSED stamp confirms on THIS sample — that is how an
-        # operator declares "this outage has lasted", and how the fixtures say it. ⛔ THE KNOB'S `0` DOES
-        # NOT: it is coerced to 60 above (review round 7), because zero would confirm on one sample.
-        # This comment claimed the suites set the knob to 0 — they did exactly the opposite, BECAUSE of
-        # round 7, and a reader looking for that debugging switch would think the knob was broken
-        # (review round 13).
-        [ $(( absent_now - absent_since )) -ge "$WT_ABSENT_CONFIRM" ] && probe_ok=1
-        fi ;;
-      # ⛔ ANY OTHER ANSWER CLOSES THE WINDOW TOO (review round 8 of #2653, P2). It used to close only
-      # on a READABLE tree, so an answer that proves nothing either way — the
-      # `cannot connect … No such file or directory` wrapper this module deliberately treats as UNKNOWN,
-      # a banner — left an ANCIENT stamp standing; the next absent sample then confirmed immediately, a
-      # single-sample conclusion reached through a recovery path. Closing here means an outage whose
-      # messages alternate restarts the timer: the fail-CLOSED direction (caps bind longer).
-      *) rm -f "$dir/.wt-absent-since" 2>/dev/null || true ;;
-    esac
+    if raw="$(printf '%s\n' "$tree" | wt_tree_probe layout)"; then
+      probe_ok=1
+      _tree_parsed=1
+    else
+      raw=""
+    fi
   fi
-  # …and a readable census closes it as well (the owner answered).
-  [ -n "$tree" ] && rm -f "$dir/.wt-absent-since" 2>/dev/null || true
-  # Records. A terminal record is resolved by its TERMINAL ID first (the only handle the surface
-  # grammar has), then by the workspace name (the layout grammar, and records predating the id).
-  # An unreadable probe is UNKNOWN — never dead: see the polarity rule in the header.
+
+  # Unified `.wt-absent-since` lifecycle: any non-empty daemon answer closes the window BEFORE any
+  # absent-owner confirmation runs (prevents false dead in mixed dirs).
+  if [ "$_surf_had_out" = "1" ] || [ -n "$tree" ]; then
+    rm -f "$dir/.wt-absent-since" 2>/dev/null || true
+  elif [ "$_tree_probed" = "1" ]; then
+    if _wt_absent_confirm "$dir" "$tree_err"; then
+      probe_ok=1
+      if [ "$_has_surface" = "1" ] && [ "$_surface_local" = "1" ] && [ "$surf_rc" -ne 0 ]; then
+        surf_absent_ok=1
+      fi
+    fi
+  elif [ "$_has_surface" = "1" ] && [ "$_surface_local" = "1" ] && [ "$surf_rc" -ne 0 ]; then
+    if _wt_absent_confirm "$dir" "$surf_err"; then
+      surf_absent_ok=1
+    fi
+  fi
+  # Records: `grammar=surface` evaluates `surf_raw` (`m:<mach>` health + `t:<mach>/<id>`, falling back to
+  # `surf_absent_ok` for `local` or `§I` stub compat when `surf_rc==0` with empty stdout & parsed layout tree);
+  # `grammar != surface` evaluates `probe_ok` + `t:<id>` / `w:<name>` from `raw`. Unknown always stays alive.
   # Remote-cell workers (#4066): batch liveness queries per unique VM (O(VMs), not O(workers)),
   # failing closed to `unknown` whenever crd_remote_alive_table is absent or the VM is unreadable.
   local _rc_vms="" _rc_table="" _rc_vm _rc_rname _rc_names _rc_out _rc_k _rc_v _rc_f _rc_n _rc_kind
@@ -1916,7 +2111,7 @@ wt_table() {
     kind="$(sed -n 's/^kind=//p' "$f" 2>/dev/null | head -1)"
     id="$(sed -n 's/^id=//p' "$f" 2>/dev/null | head -1)"
     if [ "$kind" = "remote-cell" ]; then
-      st="$(awk -F'\t' -v n="$name" '$1==n{print $2; exit}' <<<"$_rc_table")"
+      st="$(WT_K="$name" awk -F'\t' '$1==ENVIRON["WT_K"]{print $2; exit}' <<<"$_rc_table")"
       case "$st" in alive|dead) : ;; *) st=unknown ;; esac
     elif [ "$kind" = "tmux" ]; then
       if [ "$nrc" -ne 0 ]; then st=unknown
@@ -1926,13 +2121,56 @@ wt_table() {
       elif grep -qx -- "$name" <<<"$names"; then st=alive
       else st=dead; fi
     else
-      if [ "$probe_ok" = "1" ]; then st=dead; else st=unknown; fi
-      if [ -n "$id" ]; then
-        case "$(printf '%s\n' "$raw" | awk -F'\t' -v n="t:$id" '$1==n{print $2; exit}')" in
-          alive) st=alive ;; dead) st=dead ;; esac
+      grammar="$(sed -n 's/^grammar=//p' "$f" 2>/dev/null | head -1)"
+      if [ "$grammar" = "surface" ]; then
+        machine="$(sed -n 's/^machine=//p' "$f" 2>/dev/null | head -1)"
+        _bad=0
+        _wt_safe_tok "$id" || _bad=1
+        if [ -n "$machine" ]; then
+          mach="$machine"
+        elif [ "$_wt_def_mach" = "local" ]; then
+          mach="local"
+        else
+          mach=""
+          _bad=1
+        fi
+        if [ "$_bad" -eq 0 ]; then
+          _wt_safe_tok "$mach" || _bad=1
+        fi
+        if [ "$_bad" -ne 0 ]; then
+          st=unknown
+        elif [ "$surf_ok" = "1" ]; then
+          _m_st="$(WT_K="m:$mach" awk -F'\t' '$1==ENVIRON["WT_K"]{print $2; exit}' <<<"$surf_raw")"
+          if [ "$_m_st" = "healthy" ]; then
+            _t_st="$(WT_K="t:$mach/$id" awk -F'\t' '$1==ENVIRON["WT_K"]{print $2; exit}' <<<"$surf_raw")"
+            case "$_t_st" in
+              alive) st=alive ;;
+              dead) st=dead ;;
+              unknown) st=unknown ;;
+              *) st=dead ;;
+            esac
+          else
+            st=unknown
+          fi
+        elif [ "$surf_absent_ok" = "1" ] && [ "$mach" = "local" ]; then
+          st=dead
+        elif [ "$surf_rc" -eq 0 ] && [ "$_surf_had_out" = "0" ] && [ "$_tree_parsed" = "1" ]; then
+          st=unknown
+          case "$(WT_K="t:$id" awk -F'\t' '$1==ENVIRON["WT_K"]{print $2; exit}' <<<"$raw")" in
+            alive) st=alive ;; dead) st=dead ;;
+          esac
+        else
+          st=unknown
+        fi
+      else
+        if [ "$probe_ok" = "1" ]; then st=dead; else st=unknown; fi
+        if _wt_safe_tok "$id"; then
+          case "$(WT_K="t:$id" awk -F'\t' '$1==ENVIRON["WT_K"]{print $2; exit}' <<<"$raw")" in
+            alive) st=alive ;; dead) st=dead ;; unknown) st=unknown ;; esac
+        fi
+        case "$(WT_K="w:$name" awk -F'\t' '$1==ENVIRON["WT_K"]{print $2; exit}' <<<"$raw")" in
+          alive) st=alive ;; dead) st=dead ;; unknown) st=unknown ;; esac
       fi
-      case "$(printf '%s\n' "$raw" | awk -F'\t' -v n="w:$name" '$1==n{print $2; exit}')" in
-        alive) st=alive ;; dead) st=dead ;; esac
     fi
     tbl="$tbl
 $name	$st"
@@ -2120,7 +2358,7 @@ wt_runfile() { # <name> <cwd> <envfile> <command> -> prints the path
 }
 
 wt_spawn() { # wt_spawn <name> <cwd> <command...>  -> 0 spawned, 1 not spawned (reason on stderr)
-  local name cwd cmd kind grammar dir envf runf doc out id ws home envpfx srv_val srv_pvar srv_pval pre_rc preout premsg pre_fault pre_where spout spmsg _larc _lamsg _recovered _ensrc _ensclaim _enscmd
+  local name cwd cmd kind grammar dir envf runf doc out id ws home envpfx srv_val srv_pvar srv_pval pre_rc preout premsg pre_fault pre_where spout spmsg _larc _lamsg _recovered _ensrc _ensclaim _enscmd _wt_mach="" _rec_ok=0
   [ "$#" -ge 3 ] || { wt_warn "wt_spawn needs <name> <cwd> <command>"; return 1; }
   name="$1"; cwd="$2"; shift 2; cmd="$*"
   wt_name_ok "$name" || { wt_warn "refusing a worker name with anything but [A-Za-z0-9-]: '$name'"; return 1; }
@@ -2336,18 +2574,29 @@ wt_spawn() { # wt_spawn <name> <cwd> <command...>  -> 0 spawned, 1 not spawned (
     # 2026-10-29 on the Mac: 6 spawns refused in one pass while the controller read healthy and
     # simply never started a worker. `local` is the machine this process runs on, i.e. exactly
     # what the omitted flag used to mean; an explicit WT_MACHINE still wins.
-    set -- "$@" --machine "${WT_MACHINE:-local}"
+    _wt_mach="${WT_MACHINE:-local}"
+    if ! _wt_safe_tok "$_wt_mach"; then
+      wt_warn "REFUSED $name: unsafe WT_MACHINE '$_wt_mach'"
+      rm -f "$envf" "$runf"
+      return 1
+    fi
+    set -- "$@" --machine "$_wt_mach"
     set -- "$@" --cwd "$cwd" --no-open -- /bin/bash "$runf"
     out="$(cmux "$@" 2>&1)" || { wt_warn "REFUSED $name: cmux surface new-terminal failed: $(printf '%s' "$out" | tr '\n' ' ' | cut -c1-300)"; rm -f "$envf" "$runf"; return 1; }
-    id="$(printf '%s\n' "$out" | grep -oE 'term_[A-Za-z0-9]+|surface:[0-9]+' | head -1)"
-    # Current cmux CLI prints `OK resource=local/terminal/<UUID> terminal=<UUID>` (measured 2026-12-10).
-    if [ -z "$id" ]; then
-      id="$(printf '%s\n' "$out" | sed -nE 's/.*(^|[[:space:]])terminal=([A-Za-z0-9_-]+).*/\2/p' | head -1)"
-    fi
+    # Prefer modern `terminal=<UUID>` / `resource=<m>/terminal/<UUID>` over legacy `surface:<n>`.
+    id="$(printf '%s\n' "$out" | sed -nE 's/.*(^|[[:space:]])terminal=([A-Za-z0-9_-]+).*/\2/p' | head -1)"
     if [ -z "$id" ]; then
       id="$(printf '%s\n' "$out" | sed -nE 's/.*resource=[^[:space:]]*\/terminal\/([A-Za-z0-9_-]+).*/\1/p' | head -1)"
     fi
-    [ -n "$id" ] || { wt_warn "REFUSED $name: cmux surface new-terminal printed no terminal id (nothing to track or reap): $(printf '%s' "$out" | tr '\n' ' ' | cut -c1-300)"; rm -f "$envf" "$runf"; rm -f "$(wt_dir)/.wt-absent-since" 2>/dev/null || true; return 1; }
+    if [ -z "$id" ]; then
+      id="$(printf '%s\n' "$out" | grep -oE 'term_[A-Za-z0-9]+|surface:[0-9]+' | head -1)"
+    fi
+    if [ -z "$id" ] || ! _wt_safe_tok "$id"; then
+      wt_warn "REFUSED $name: cmux surface new-terminal printed no valid terminal id (nothing to track or reap): $(printf '%s' "$out" | tr '\n' ' ' | cut -c1-300)"
+      rm -f "$envf" "$runf"
+      rm -f "$(wt_dir)/.wt-absent-since" 2>/dev/null || true
+      return 1
+    fi
     ws=""
   else
     # The guest CLI's equivalent (see the header): one terminal surface, the run script typed into it.
@@ -2492,11 +2741,27 @@ PY
   # and clearing only on the success tail left the ancient stamp standing — a second route to a
   # one-sample confirmation (review round 9 of #2653, P2).
   rm -f "$(wt_dir)/.wt-absent-since" 2>/dev/null || true
-  if ! printf 'kind=terminal\nid=%s\nworkspace=%s\ngrammar=%s\ncwd=%s\nrun=%s\ncreated=%s\n' \
-    "$id" "${ws:-}" "$grammar" "$cwd" "$runf" "$(date +%s)" > "$dir/worker-$name" 2>/dev/null; then
-    wt_warn "REFUSED $name: created terminal '$id' but could not record it in $dir — closing that terminal rather than leaving an untrackable worker behind"
-    [ -n "$id" ] && cmux terminal close "$id" >/dev/null 2>&1
-    [ -n "${ws:-}" ] && cmux workspace rm "$ws" >/dev/null 2>&1
+  # Shared `state/worker-<name>` contract (`worker-terminal.sh` writes tmux/terminal; `cell-remote-dispatch.sh`
+  # writes remote-cell): `kind=terminal` + `grammar=surface` persists `machine=$_wt_mach` for census/close.
+  _rec_ok=0
+  if [ "$grammar" = "surface" ]; then
+    printf 'kind=terminal\nid=%s\nworkspace=%s\ngrammar=%s\nmachine=%s\ncwd=%s\nrun=%s\ncreated=%s\n' \
+      "$id" "${ws:-}" "$grammar" "$_wt_mach" "$cwd" "$runf" "$(date +%s)" > "$dir/worker-$name" 2>/dev/null && _rec_ok=1
+  else
+    printf 'kind=terminal\nid=%s\nworkspace=%s\ngrammar=%s\ncwd=%s\nrun=%s\ncreated=%s\n' \
+      "$id" "${ws:-}" "$grammar" "$cwd" "$runf" "$(date +%s)" > "$dir/worker-$name" 2>/dev/null && _rec_ok=1
+  fi
+  if [ "$_rec_ok" -ne 1 ]; then
+    if [ "$grammar" = "surface" ]; then
+      wt_warn "REFUSED $name: created terminal '$id' but could not record it in $dir — attempting to close that terminal rather than leaving an untrackable worker behind"
+      if ! _wt_surface_close_id "$id" "$_wt_mach" 1; then
+        wt_warn "WARNING $name: rollback could not close terminal '$id' on '$_wt_mach' (check cmux)"
+      fi
+    else
+      wt_warn "REFUSED $name: created terminal '$id' but could not record it in $dir — closing that terminal rather than leaving an untrackable worker behind"
+      [ -n "$id" ] && cmux terminal close "$id" >/dev/null 2>&1
+      [ -n "${ws:-}" ] && cmux workspace rm "$ws" >/dev/null 2>&1
+    fi
     rm -f "$envf" "$runf" 2>/dev/null || true
     wt_forget
     return 1
@@ -2565,8 +2830,224 @@ EOF
 # mutation and exits 0 on a full volume); so the count is the number the daemon was ASKED to remove and
 # the line states what the RE-READ still finds, including `could NOT confirm` when the census cannot be
 # read at all.
+# _wt_classify_remote_close_err <rc> <raw_err>
+# Classify a non-zero `cmux vm terminal close` exit using :1148 timeout codes first, then
+# empirically observed `cmux 0.65.2` error text (Bash 3.2-safe; no `${var,,}`, no `case` in `$(...)`).
+_wt_classify_remote_close_err() {
+  local _rc="${1:-}"
+  local _lc=""
+  case "$_rc" in
+    142|124)
+      printf '%s\n' timeout  # portability-ok: literal classification label, not the timeout binary
+      return 0
+      ;;
+  esac
+  _lc="$(printf '%s' "${2:-}" | LC_ALL=C tr '[:upper:]' '[:lower:]')"
+  case "$_lc" in
+    *"unsupported"*)
+      printf '%s\n' unsupported
+      ;;
+    *"destination not found"*|*"machine not found"*|*"vm not found"*|*"not connected"*|*"host unreachable"*|*"unreachable"*|*"could not reach"*|*"connection refused"*|*"is unavailable"*|*"offline"*|*"disconnected"*|*"link error"*|*"link down"*|*"link closed"*|*"link failed"*|*"link_error"*|*"unavailable_link"*|*"vm link"*|*"cloud link"*)
+      printf '%s\n' vm-unreachable
+      ;;
+    *"terminal not found"*|*"unknown surface"*|*"unknown terminal"*|*"no such terminal"*|*"missing or invalid terminal_id"*)
+      printf '%s\n' unknown-terminal
+      ;;
+    *)
+      printf '%s\n' close-failed
+      ;;
+  esac
+}
+
+# _wt_surface_close_id <id> [machine] [force_close=0]
+# Close a `grammar=surface` durable terminal on `machine` (default `local`). Host `cmux 0.65.2`
+# local close requires `--workspace` or `--window` alongside `--surface <id> --force`; remote uses
+# `cmux vm terminal close`. When `force_close != 1` and machine attribution is unambiguous, skips
+# closing if `WT_WS_PY ... surface` proves the terminal is already `absent` or `dead`.
+# Truncate $1 to at most $2 UTF-8-safe bytes (default 220), appending "..." if truncated.
+# Sets REPLY with 0 forks and restores caller LC_ALL. Compatible with Bash 3.2.57+ and 5.3+.
+_wt_trunc_utf8_bytes() {
+  local LC_ALL=C
+  local input="$1" max_bytes="${2:-220}"
+  if (( max_bytes <= 0 )); then
+    REPLY=""
+    return 0
+  fi
+  if (( ${#input} <= max_bytes )); then
+    REPLY="$input"
+    return 0
+  fi
+  if (( max_bytes <= 3 )); then
+    local dots="..."
+    REPLY="${dots:0:max_bytes}"
+    return 0
+  fi
+  local cut=$(( max_bytes - 3 ))
+  local s="${input:0:cut}"
+  local n=${#s}
+  local d b keep=$n
+  printf -v d '%d' "'${s:n-1:1}"
+  b=$(( d & 255 ))
+  if (( b < 0x80 )); then
+    keep=$n
+  elif (( b >= 0xC0 )); then
+    keep=$(( n - 1 ))
+  else
+    local cont=0 idx=$(( n - 1 )) expected=0
+    while (( idx >= 0 )); do
+      printf -v d '%d' "'${s:idx:1}"
+      b=$(( d & 255 ))
+      (( b >= 0x80 && b <= 0xBF )) || break
+      cont=$(( cont + 1 ))
+      idx=$(( idx - 1 ))
+    done
+    if (( idx >= 0 )); then
+      printf -v d '%d' "'${s:idx:1}"
+      b=$(( d & 255 ))
+      if (( b >= 0xC2 && b <= 0xDF )); then expected=2
+      elif (( b >= 0xE0 && b <= 0xEF )); then expected=3
+      elif (( b >= 0xF0 && b <= 0xF4 )); then expected=4
+      fi
+    fi
+    local have=$(( cont + 1 ))
+    if (( expected > 0 )); then
+      if (( have == expected )); then keep=$n
+      elif (( have < expected )); then keep=$idx
+      else keep=$(( idx + expected ))
+      fi
+    else
+      local drop=$cont
+      if (( drop > 3 )); then drop=3; fi
+      keep=$(( n - drop ))
+    fi
+  fi
+  REPLY="${s:0:keep}..."
+}
+
+_wt_surface_close_id() {
+  local id="" mach="" force_close="0" _ambig_mach="0" _ls_json="" _ls_rc=0 _wout="" _wrc=0 _st=""
+  local _k="" _v="" _ws_list="" _win_list="" _surf_list="" _wid="" _winid="" _sid="" _closed_via_ws=0 _pass=1
+  local _rc_out="" _rc_err=0 _rc_cls="" _rc_detail="" REPLY=""
+  id="${1:-}"
+  force_close="${3:-0}"
+  _wt_safe_tok "$id" || return 0
+  if [ -n "${2:-}" ]; then
+    mach="$2"
+  elif [ -z "${WT_MACHINE:-}" ] || [ "${WT_MACHINE:-}" = "local" ]; then
+    mach="local"
+  else
+    mach="$WT_MACHINE"
+    _ambig_mach="1"
+  fi
+  _wt_safe_tok "$mach" || return 0
+  command -v cmux >/dev/null 2>&1 || return 0
+  if { [ "$force_close" != "1" ] && [ "$_ambig_mach" != "1" ]; } || [ "$mach" = "local" ]; then
+    for _pass in 1 2; do
+      _ls_json=""; _ls_rc=0; _wout=""; _wrc=0; _st=""
+      _ws_list=""; _win_list=""; _surf_list=""
+      if [ "$mach" = "local" ]; then
+        if [ "$_pass" -eq 1 ]; then
+          _ls_json="$(_wt_run_cmux "${WT_TREE_TIMEOUT:-15}" surface ls local --json 2>/dev/null)" || _ls_rc=$?
+        else
+          _ls_json="$(_wt_run_cmux "${WT_TREE_TIMEOUT:-15}" surface ls local --refresh --json 2>/dev/null)" || _ls_rc=$?
+        fi
+      else
+        _ls_json="$(_wt_run_cmux "${WT_TREE_TIMEOUT:-15}" surface ls --json 2>/dev/null)" || _ls_rc=$?
+      fi
+      if [ "$_ls_rc" -eq 0 ] && [ -n "$_ls_json" ]; then
+        _wout="$(printf '%s\n' "$_ls_json" | python3 -c "$WT_WS_PY" "$id" surface "$mach" 2>/dev/null)" || _wrc=$?
+        if [ "$_wrc" -eq 0 ] && [ -n "$_wout" ]; then
+          while IFS="$(printf '\t')" read -r _k _v; do
+            case "$_k" in
+              state) _st="$_v" ;;
+              ws)    _ws_list="${_ws_list}${_ws_list:+
+}$_v" ;;
+              win)   _win_list="${_win_list}${_win_list:+
+}$_v" ;;
+              surf)  _surf_list="${_surf_list}${_surf_list:+
+}$_v" ;;
+            esac
+          done <<EOF
+$_wout
+EOF
+          if [ "$force_close" != "1" ] && [ "$_ambig_mach" != "1" ]; then
+            case "$_st" in
+              absent|dead) return 0 ;;
+            esac
+          fi
+        fi
+      fi
+      # On local, retry once with --refresh if pass 1 found no projection (covers index lag on spawn rollback).
+      if [ "$mach" != "local" ] || [ -n "$_ws_list" ] || [ -n "$_win_list" ]; then
+        break
+      fi
+    done
+  fi
+  if [ "$mach" != "local" ]; then
+    _rc_err=0
+    _rc_out="$(_wt_run_cmux "${WT_TREE_TIMEOUT:-15}" vm terminal close "$mach" "$id" 2>&1)" || _rc_err=$?
+    if [ "$_rc_err" -eq 0 ]; then
+      return 0
+    fi
+    _rc_cls="$(_wt_classify_remote_close_err "$_rc_err" "$_rc_out")"
+    _rc_detail="$(printf '%s' "$_rc_out" | LC_ALL=C tr '[:cntrl:]' ' ' | LC_ALL=C tr -s ' ')"
+    _rc_detail="${_rc_detail# }"
+    _rc_detail="${_rc_detail% }"
+    if [ -z "$_rc_detail" ]; then
+      _rc_detail="(no output)"
+    else
+      _wt_trunc_utf8_bytes "$_rc_detail" 220
+      _rc_detail="$REPLY"
+    fi
+    # Omit leading "REFUSED " so wt_warn does not append a spurious spawn-refused.tsv row.
+    wt_warn "CLOSE-FAILED surface '$id' on '$mach' [$_rc_cls, rc=$_rc_err]: $_rc_detail"
+    return 1
+  fi
+  if [ -n "$_ws_list" ]; then
+    while IFS= read -r _wid; do
+      [ -n "$_wid" ] || continue
+      if _wt_run_cmux "${WT_TREE_TIMEOUT:-15}" close-surface --workspace "$_wid" --surface "$id" --force >/dev/null 2>&1; then
+        _closed_via_ws=1
+      elif [ -n "$_surf_list" ]; then
+        while IFS= read -r _sid; do
+          [ -n "$_sid" ] || continue
+          [ "$_sid" = "$id" ] && continue
+          if _wt_run_cmux "${WT_TREE_TIMEOUT:-15}" close-surface --workspace "$_wid" --surface "$_sid" --force >/dev/null 2>&1; then
+            _closed_via_ws=1
+          fi
+        done <<EOF
+$_surf_list
+EOF
+      fi
+    done <<EOF
+$_ws_list
+EOF
+  fi
+  if [ "$_closed_via_ws" -eq 0 ] && [ -n "$_win_list" ]; then
+    while IFS= read -r _winid; do
+      [ -n "$_winid" ] || continue
+      if _wt_run_cmux "${WT_TREE_TIMEOUT:-15}" close-surface --window "$_winid" --surface "$id" --force >/dev/null 2>&1; then
+        _closed_via_ws=1
+      fi
+    done <<EOF
+$_win_list
+EOF
+  fi
+  if [ "$_closed_via_ws" -eq 0 ]; then
+    # cmux 0.65.2 has no --surface-only close and no `terminal` scope; never fall back to unsupported bare calls (#4805).
+    # Omit leading "REFUSED " so wt_warn does not append a spurious spawn-refused.tsv row.
+    if [ -n "$_ws_list" ] || [ -n "$_win_list" ]; then
+      wt_warn "CLOSE-FAILED surface '$id' on local: projected close-surface failed"
+    else
+      wt_warn "CLOSE-UNSUPPORTED surface '$id' on local: no workspace/window projection found (cmux close-surface requires --workspace or --window)"
+    fi
+    return 1
+  fi
+  return 0
+}
+
 wt_sweep_idle_workspaces() {
-  local name="" tree rows k id st n=0 max left re nleft
+  local name="" tree rows k id st n=0 max left re nleft _ws_rc=0
   [ "${WT_IDLE_SWEEP:-1}" = "0" ] && return 0
   command -v cmux >/dev/null 2>&1 || return 0
   # The name rule is `wt_name_ok`'s: anything else is not a workspace this launcher could have made.
@@ -2574,14 +3055,11 @@ wt_sweep_idle_workspaces() {
   max="${WT_IDLE_SWEEP_MAX:-50}"; case "$max" in ''|*[!0-9]*|0*) max=50 ;; esac
   tree="$(wt_bounded "${WT_TREE_TIMEOUT:-15}" cmux tree --json 2>/dev/null)" || return 0
   [ -n "$tree" ] || return 0
-  # ⛔ AN UNREADABLE READING IS NOT AN EMPTY ONE — AT THE READ THAT DECIDES WHETHER THIS RUNS AT ALL
-  # (review P2). Discarding python's status here made an `exit(3)` refusal — the shape the liveness
-  # accounting exists for — BYTE-IDENTICAL to "there was nothing to free": same silence, same rc 0. One
-  # drifted tab (a `terminals[]`/id-shape difference across builds, the file's own recorded risk) then
-  # disarmed the sweep for that name for ever while every operator surface read healthy, and `wt_spawn`
-  # went on adding one workspace per dispatch — the leak this change exists to stop, resumed in silence.
-  # It now SAYS SO and frees nothing: a refusal is a reading about the CENSUS, not a clearance.
-  if ! rows="$(printf '%s\n' "$tree" | python3 -c "$WT_WS_PY" "$name" liveness 2>/dev/null)"; then
+  # Host cmux 0.65.x GUI tree returns exit 4 -> clean no-op; unreadable/drifted layout returns exit 3 -> warn.
+  rows="$(printf '%s\n' "$tree" | python3 -c "$WT_WS_PY" "$name" liveness 2>/dev/null)" || _ws_rc=$?
+  if [ "$_ws_rc" -eq 4 ]; then
+    return 0
+  elif [ "$_ws_rc" -ne 0 ]; then
     wt_warn "IDLE SWEEP ${name:-<all wt-*>}: the census could NOT be read for liveness (an unreadable or drifted document) — nothing was freed, and this is not a 'nothing to free' reading"
     return 0
   fi
@@ -2633,12 +3111,18 @@ EOF
 # then it KEEPS the record so a later cycle retries: "closed" is a claim about reality, and a reaper
 # that reports a kill it did not verify is the same class of lie as a spawn that never happened.
 wt_close() {
-  local name dir f kind id ws pid
+  local name dir f kind id ws pid grammar="" machine=""
   name="${1:-}"; [ -n "$name" ] || return 1
   case "$name" in *[!A-Za-z0-9-]*) return 1 ;; esac
   dir="$(wt_dir)"; f="$dir/worker-$name"
   kind=tmux; id=""; ws=""
-  [ -f "$f" ] && { kind="$(sed -n 's/^kind=//p' "$f" | head -1)"; id="$(sed -n 's/^id=//p' "$f" | head -1)"; ws="$(sed -n 's/^workspace=//p' "$f" | head -1)"; }
+  [ -f "$f" ] && {
+    kind="$(sed -n 's/^kind=//p' "$f" | head -1)"
+    id="$(sed -n 's/^id=//p' "$f" | head -1)"
+    ws="$(sed -n 's/^workspace=//p' "$f" | head -1)"
+    grammar="$(sed -n 's/^grammar=//p' "$f" | head -1)"
+    machine="$(sed -n 's/^machine=//p' "$f" | head -1)"
+  }
   # ⛔ ONE INVALIDATE, AND IT IS THE ONE AFTER THE CLOSE (#3585, MEASURED). This function used
   # to call `wt_forget` twice — here and again immediately before the verification below. Two calls, one
   # effect: neither tree reader in the arms below consults the memo (`wt_close_named_surface` and
@@ -2661,11 +3145,15 @@ wt_close() {
       fi
       ;;
     terminal)
-      [ -n "$id" ] && cmux terminal close "$id" >/dev/null 2>&1
-      [ -n "$ws" ] && cmux workspace rm "$ws" >/dev/null 2>&1
-      # A record with neither field (an older harness) has nothing to address by id: fall back to
-      # the workspace name, the same handle the census uses.
-      [ -z "$id" ] && [ -z "$ws" ] && wt_close_named_surface "$name"
+      if [ "$grammar" = "surface" ]; then
+        _wt_surface_close_id "$id" "$machine" 0 || true
+      else
+        [ -n "$id" ] && cmux terminal close "$id" >/dev/null 2>&1
+        [ -n "$ws" ] && cmux workspace rm "$ws" >/dev/null 2>&1
+        # A record with neither field (an older harness) has nothing to address by id: fall back to
+        # the workspace name, the same handle the census uses.
+        [ -z "$id" ] && [ -z "$ws" ] && wt_close_named_surface "$name"
+      fi
       # ⛔ AND EVERY OTHER `wt-<name>` WORKSPACE, NOT ONLY THE RECORDED ONE (agent-infra#2312). The
       # record is PER NAME, so each spawn OVERWRITES the previous one's workspace id: the closed id is
       # the newest, and every older surface of that name became unreachable for ever — no record names

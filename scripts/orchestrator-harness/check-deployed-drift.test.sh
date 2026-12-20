@@ -36,9 +36,13 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "$HERE/../.." && pwd)"
 DRIFT="$HERE/check-deployed-drift.sh"
 SHARDS="$ROOT/scripts/run-bash-shards.sh"
-for f in "$DRIFT" "$SHARDS"; do
+BOUNDED="$ROOT/scripts/lib/bounded.sh"
+for f in "$DRIFT" "$SHARDS" "$BOUNDED"; do
   [ -s "$f" ] || { echo "❌ missing $f — this suite grades the shipped file, so it cannot run"; exit 2; }
 done
+# shellcheck source=scripts/lib/bounded.sh
+. "$BOUNDED"
+TB_TIMEOUT_FORCE_INTERNAL=1 tb_resolve_timeout
 command -v git >/dev/null 2>&1 || { echo "❌ git not found — cannot build the fixture repo"; exit 2; }
 # ⛔ THE FIXTURE MUST HASH THE WAY THE GRADED SCRIPT DOES. Measured on the pre-change fixture with
 # `sha256sum` absent from PATH: the payload came out EMPTY (both the inner and the outer hash use the same
@@ -59,7 +63,7 @@ qF() { grep -qF -- "$1" <<<"${2:-}"; }   # ⛔ FIXED STRINGS for filenames: 'b.s
                                           # wrong reason (measured in review round 1).
 echo "==> check-deployed-drift delta self-test ($HERE)"
 
-TMP="$(mktemp -d "${TMPDIR:-/tmp}/deployed-drift.XXXXXX")"; trap 'rm -rf "$TMP"' EXIT
+TMP="$(mktemp -d "${TMPDIR:-/tmp}/deployed-drift.XXXXXX")"; trap 'tb_watchdogs_reap; tb_bound_cleanup; rm -rf "$TMP"' EXIT
 REPO="$TMP/repo"; O="$TMP/O"
 G="git -c user.email=t@t -c user.name=t -c commit.gpgsign=false"
 git init -q -b main "$REPO" >/dev/null 2>&1 || { echo "❌ git init failed"; exit 2; }
@@ -927,6 +931,31 @@ ck "10m: …and the run does NOT print the 'every harness dir … matches' green
    "$(qF "every harness dir on this box matches" "$OUT" && echo 1 || echo 0)"
 ck "10m: …and the token names the GONE dir, not the clean copy beside it" \
    "$(qF "harness=executes:$GONE" "$OUT" && echo 0 || echo 1)"
+
+# (10n) FIFO HARNESS_PIN_FILE must fail closed loudly (rc 2) without blocking on head -1 (#2941).
+# A clean candidate dir ($D2) is supplied so a regression that silently drops the FIFO path goes green
+# (rc 0 + "every harness dir on this box matches") rather than failing with empty-candidates (rc 2).
+: > "$TMP/ps-empty"
+_fifo_pin="$TMP/fifo-pin"
+rm -f "$_fifo_pin"
+mkfifo "$_fifo_pin"
+_fifo_out="$TMP/fifo-10n.out"
+_old_cwd="$PWD"
+cd "$TMP" || exit 2
+tb_timeout 10 env HOME="$EMPTYHOME6" CELL_HOME="" HARNESS="$D2" HARNESS_PIN_DIR="" \
+  HARNESS_PIN_FILE="$_fifo_pin" DRIFT_PS="$PSH" PS_TABLE="$TMP/ps-empty" \
+  bash "$DRIFT" --o "$TMP/no-such-deployed" --repo "$R2" --ref main \
+       --rel scripts/orchestrator-harness --no-fetch --surface >"$_fifo_out" 2>&1
+RC=$?
+cd "$_old_cwd" || exit 2
+OUT="$(cat "$_fifo_out")"
+rm -f "$_fifo_pin" "$_fifo_out"
+ck "10n: a FIFO HARNESS_PIN_FILE refuses loudly without hanging (rc=$RC != 124, want 2)" \
+   "$([ "$RC" -eq 2 ] && echo 0 || echo 1)"
+ck "10n: …and reports NOT A REGULAR FILE" \
+   "$(qF "NOT A REGULAR FILE" "$OUT" && echo 0 || echo 1)"
+ck "10n: …and does NOT print 'every harness dir on this box matches' over an unverified FIFO pin" \
+   "$(qF "every harness dir on this box matches" "$OUT" && echo 1 || echo 0)"
 
 echo
 echo "── §11 A POST-DEPLOY LOSS OF THE EXEC BIT IS DRIFT, NAMED — a blob has no mode (#4003) ──"

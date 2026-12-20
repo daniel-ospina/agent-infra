@@ -231,7 +231,7 @@ EOF2
 # remedy that is actually available on this box. Never exits non-zero: this is a report, and a report
 # that fails closed when the cache is unreadable is the same blind spot in a new costume.
 uv_env_report() { # [--estate DIR]
-  local estate="" cache cache_kb cache_mb mode cold state kind bonds
+  local estate="" cache cache_kb cache_mb mode cold state kind bonds _cache_mb_str="" _def_str=""
   while [ $# -gt 0 ]; do
     case "$1" in
       --estate) [ -n "${2:-}" ] && { estate="$2"; shift 2; } || shift ;;
@@ -251,10 +251,15 @@ uv_env_report() { # [--estate DIR]
     *)        cache_mb="UNMEASURABLE" ;;
   esac
 
-  printf '[uv-env] cache=%s %s link_mode=%s%s\n' "$cache" \
-    "$(case "$cache_mb" in absent|UNMEASURABLE) printf '%s' "$cache_mb" ;; *) printf '%sMB' "$cache_mb" ;; esac)" \
-    "$mode" \
-    "$(case "${UV_ENV_DEFAULTED:-none}" in none|'') printf '' ;; *) printf ' (defaulted: %s)' "$UV_ENV_DEFAULTED" ;; esac)"
+  case "$cache_mb" in
+    absent|UNMEASURABLE) _cache_mb_str="$cache_mb" ;;
+    *) _cache_mb_str="${cache_mb}MB" ;;
+  esac
+  case "${UV_ENV_DEFAULTED:-none}" in
+    none|'') _def_str="" ;;
+    *) _def_str=" (defaulted: ${UV_ENV_DEFAULTED})" ;;
+  esac
+  printf '[uv-env] cache=%s %s link_mode=%s%s\n' "$cache" "$_cache_mb_str" "$mode" "$_def_str"
 
   if [ "$mode" != "hardlink" ]; then
     # A deliberate non-hardlink pin is not a defect of this file — it is an operator decision (a

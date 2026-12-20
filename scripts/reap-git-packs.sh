@@ -113,7 +113,7 @@
 #
 # Env seams:
 #   REAP_GP_TMP_MIN_AGE_MINUTES   how old orphaned `tmp_*` scratch must be (default 120)
-#   REAP_GP_REPACK_TIMEOUT_SECONDS  wall-clock bound on ONE `git repack` (default 600). It is below
+#   REAP_GP_REPACK_TIMEOUT_SECONDS  wall-clock bound on ONE `git repack` (default 1200). It is below
 #                                 `disk-reaper.sh`'s DISK_REAPER_CLASS_TIMEOUT=1800 so a SINGLE slow
 #                                 repack is reported by this owner rather than killed by the entry
 #                                 point's watchdog — ⛔ the bound is PER REPO, not per pass: a cell
@@ -158,7 +158,7 @@ fi
 # registers the four time/age bounds and its forward check requires exactly one declaration line per
 # owner file, so the normalised values live in differently-named (lower-case) variables below.
 REAP_GP_TMP_MIN_AGE_MINUTES="${REAP_GP_TMP_MIN_AGE_MINUTES:-120}"
-REAP_GP_REPACK_TIMEOUT_SECONDS="${REAP_GP_REPACK_TIMEOUT_SECONDS:-600}"
+REAP_GP_REPACK_TIMEOUT_SECONDS="${REAP_GP_REPACK_TIMEOUT_SECONDS:-1200}"
 REAP_GP_LOCK_STALE_SECONDS="${REAP_GP_LOCK_STALE_SECONDS:-1800}"
 # ⛔ DECLARED, NOT MERELY READ. `PROBE_TIMEOUT="${REAP_GP_TIMEOUT_SECONDS:-120}"` is not a declaration of
 # the symbol — the LHS names something else — so the registry's forward/reverse scans could not see a
@@ -537,9 +537,10 @@ repack_repo() {
         if [ "$count" -ge 1000 ]; then
             # ⛔ A 22k-pack directory at the default window/depth does not finish inside any sane
             # bound; `--window=2 --depth=10` keeps delta compression ON (never `-f`/no-reuse) while
-            # making the pass linear. The first run pays for consolidation, the rest are cheap.
+            # making the pass linear. `pack.threads=2` avoids single-thread 600s timeouts on
+            # multi-thousand-pack partial clones (Git 2.43 rejects `--geometric` with `--stdin-packs`).
             tb_timeout "$repack_bound" git -C "$repo" \
-                -c pack.threads=1 -c pack.windowMemory=256m -c gc.auto=0 -c repack.writeBitmaps=false \
+                -c pack.threads=2 -c pack.windowMemory=256m -c gc.auto=0 -c repack.writeBitmaps=false \
                 repack -d --cruft --cruft-expiration=2.weeks.ago --quiet --window=2 --depth=10
         else
             tb_timeout "$repack_bound" git -C "$repo" \

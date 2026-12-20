@@ -224,7 +224,7 @@ cell, `REAP_VENV_LOG` defaults to `$HOME/.pi/agent/state/reap-lane-venvs.log`.
 ## Declared residuals
 
 * **A scheduled GC DOES run — on installed cells.** `eldato-disk-reaper.timer`
-  (`OnCalendar=hourly`) runs `disk-reaper.sh --apply`, which calls this reaper as
+  (`OnCalendar=*:05:00`) runs `disk-reaper.sh --apply`, which calls this reaper as
   `--gc --repo <r> --min-age 1800 --apply` (armed by #2032; see
   `docs/ops/disk-reaper.md`). The runner's own teardown remains the PRIMARY half — it
   needs no clock and knows the lane is done — but an operator must not read "no

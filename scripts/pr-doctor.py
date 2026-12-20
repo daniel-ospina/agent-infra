@@ -113,6 +113,68 @@ import os
 import plistlib
 import re
 import shutil
+import threading
+from pathlib import Path
+
+
+_SURFACE_POLICY_LOCK = threading.Lock()
+
+
+def _load_surface_policy():
+    with _SURFACE_POLICY_LOCK:
+        existing = sys.modules.get("surface_policy")
+        if existing is not None:
+            return existing
+        sp_path = Path(__file__).resolve().parent / "orchestrator-harness" / "surface_policy.py"
+        spec = importlib.util.spec_from_file_location("surface_policy", sp_path)
+        if spec is None or spec.loader is None:
+            raise RuntimeError(f"cannot load surface_policy.py from {sp_path}")
+        mod = importlib.util.module_from_spec(spec)
+        try:
+            spec.loader.exec_module(mod)
+        except Exception as exc:
+            sys.modules.pop("surface_policy", None)
+            raise RuntimeError(f"cannot load surface_policy.py from {sp_path}: {exc}") from exc
+        sys.modules["surface_policy"] = mod
+        return mod
+
+
+def _sp_gh_text(args, timeout=60):
+    out, err, rc = sh_err([GH, *args], timeout=timeout)
+    if rc != 0:
+        raise RuntimeError(f"gh failed rc={rc}: {(err or '').strip()[:240]}")
+    return out or ""
+
+
+def _sp_rest_check_runs_complete(cr) -> bool:
+    return (
+        isinstance(cr, list)
+        and bool(cr)
+        and not bool(getattr(CLASSIFIER, "_LAST_REST_CR_INCOMPLETE", False))
+        and all(
+            isinstance(c, dict)
+            and isinstance(c.get("app"), dict)
+            and isinstance(c.get("check_suite"), dict)
+            for c in cr
+        )
+    )
+
+
+def _files_missing_rename_source(files):
+    """True when GraphQL file entries mark a rename/copy without previous_filename."""
+    if not isinstance(files, list):
+        return False
+    for entry in files:
+        if not isinstance(entry, dict):
+            continue
+        status = str(entry.get("status") or entry.get("changeType") or "").strip().lower()
+        if (
+            status in ("renamed", "copied")
+            and entry.get("previous_filename") is None
+            and entry.get("previousFilename") is None
+        ):
+            return True
+    return False
 import signal
 import stat
 import subprocess
@@ -780,7 +842,7 @@ def apply_repo(slug: str, checkout: str = "", multi: bool = False, source: str =
     repo is graded in one process, so two repos' PR #42 cannot share a cooldown row.
 
     ⛔ AND THE RUBRIC IS A SECOND FACT ABOUT A REPO, WHICH THIS FUNCTION CANNOT INVENT (see the
-    block comment on `_RUBRIC_REPO`). `objective.py`'s `REQUIRED` / `GATED_CHECKS` /
+    block comment on `_rubric_seams()`). `objective.py`'s `REQUIRED` / `GATED_CHECKS` /
     `SURFACE_PATHS` are that repo's declaration; moving `REPO` without them made a pass for repo B
     judge B's queue by tortoise's declaration. So the rubric is NOT moved here -- an invented one
     would be the same defect mirrored -- `contract_note()` decides OUT LOUD whether the rubric in
@@ -1003,10 +1065,7 @@ GH_LAYER_ENV = dict(getattr(CLASSIFIER, "GH_LAYER_ENV", {}) or {})
 # is agent-infra#2518; one doctor instance per repo is #2281.
 # ⚠️ DECLARED RESIDUAL: the seams are MACHINE-wide, so one `--all-repos` set cannot describe two
 # repos at once -- a set grading a repo whose rubric was not supplied is read-only by design.
-_RUBRIC_REPO = "daniel-ospina/tortoise"      # the repo `REQUIRED_DEFAULT` describes, NOT a target
-
-
-def _rubric_seams() -> tuple[bool, bool]:
+def _rubric_seams(slug: str = "") -> tuple[bool, bool]:
     """`(required declared, surface declared)` -- the two seams are INDEPENDENT everywhere else.
 
     ⛔ NOT ONE FLAG, BECAUSE `objective.py` DOES NOT BIND THEM AS ONE: `REQUIRED =
@@ -1015,19 +1074,30 @@ def _rubric_seams() -> tuple[bool, bool]:
     operator's contexts judged against the built-ins' surface paths). Asking "were both supplied?"
     is therefore not the same question as "did the operator declare a rubric?" (#2280 review
     cycle 4, P2).
+
+    `OBJECTIVE_SURFACE_BASELINE` is consumed only by `surface_policy` on active repos, so it counts
+    as declaring the surface seam only when `slug` is an active repo (#4747).
     """
-    return (bool((os.environ.get("OBJECTIVE_REQUIRED") or "").strip()),
-            bool((os.environ.get("OBJECTIVE_SURFACE") or "").strip()))
+    req = bool((os.environ.get("OBJECTIVE_REQUIRED") or "").strip())
+    surf = bool((os.environ.get("OBJECTIVE_SURFACE") or "").strip())
+    if not surf and slug and (os.environ.get("OBJECTIVE_SURFACE_BASELINE") or "").strip():
+        _sp = _load_surface_policy()
+        try:
+            if _sp.is_active_repo(slug):
+                surf = True
+        except _sp.ConfigError:
+            pass
+    return (req, surf)
 
 
-def _rubric_supplied() -> bool:
+def _rubric_supplied(slug: str = "") -> bool:
     """True when the operator supplied a rubric through `objective.py`'s own seams.
 
     Same rule as `objective._required_from_env()`: an EMPTY or whitespace-only value is "not
     supplied", never "this repo requires nothing" -- the latter would make every PR
     `call-rail`-eligible.
     """
-    required, surface = _rubric_seams()
+    required, surface = _rubric_seams(slug)
     return required and surface
 
 
@@ -1046,11 +1116,11 @@ def contract_note(slug: str) -> str:
     """
     if not slug:
         return ""                       # nothing is being graded: no rubric to be wrong about
-    required_seam, surface_seam = _rubric_seams()
+    required_seam, surface_seam = _rubric_seams(slug)
     if required_seam != surface_seam:
         # ⛔ HALF A DECLARATION IS NOT A DECLARATION, AND IT IS NOT THE BUILT-INS EITHER. With one
         # seam set, `objective.py` holds the operator's value for that half and its own built-in
-        # for the other, so the rubric in force describes NO repo -- not even `_RUBRIC_REPO`, whose
+        # for the other, so the rubric in force describes NO repo -- not even the default rubric repo, whose
         # premise below is that BOTH halves are the built-ins. Measured before this guard: with
         # `OBJECTIVE_REQUIRED=python-ci-gate` and no surface seam, a tortoise pass reported
         # `required=python-ci-gate surface=tortoise/sdk.py,... (from objective.py built-ins)` and
@@ -1064,7 +1134,7 @@ def contract_note(slug: str) -> str:
                 % ("OBJECTIVE_REQUIRED" if required_seam else "OBJECTIVE_SURFACE",
                    "set" if required_seam else "unset",
                    "set" if surface_seam else "unset"))
-    if _rubric_supplied():
+    if _rubric_supplied(slug):
         # ⛔ "THE OPERATOR DECLARED IT" IS ONLY AN ANSWER FOR A REPO THE DECLARATION CAN NAME.
         # The seams are MACHINE-wide (`OBJECTIVE_REQUIRED`/`OBJECTIVE_SURFACE` carry values, not a
         # slug), so one declaration can describe exactly one repo -- and it says nothing about
@@ -1075,15 +1145,22 @@ def contract_note(slug: str) -> str:
         # pass; this branch stays the answer for a single-repo pass, where the declaration is
         # attributable by construction.
         return ""
-    if slug.strip().lower() == _RUBRIC_REPO:
+    _sp = _load_surface_policy()
+    _default_repos = _sp.SURFACE_POLICY_REPOS_DEFAULT
+    try:
+        _is_default_repo = _sp.normalize_repo(slug) in _default_repos
+    except _sp.ConfigError:
+        _is_default_repo = False
+    if _is_default_repo:
         return ""                       # the built-ins ARE this repo's rubrics by construction
+    _default_desc = ", ".join(_default_repos)
     return ("the required-check set and human-gated surface paths %s is judged by are NOT supplied "
             "to the classifier, and inheriting %s's would grade every PR by a declaration nobody "
             "read (every green PR would classify `rerun-checks`, and `touches_surface()` would be "
             "always False, so a surface-touching diff would go to the automated lander). Nothing "
             "is dispatched for %s; its queue is still graded. Fix: supply "
             "OBJECTIVE_REQUIRED='<ctx>,<ctx>' and OBJECTIVE_SURFACE='<path>,<path>'. "
-            "Tracked: agent-infra#2518" % (slug, _RUBRIC_REPO, slug))
+            "Tracked: agent-infra#2518" % (slug, _default_desc, slug))
 
 
 # ⛔ THE RUBRIC REFUSAL HAS A NAME, AND THE VERDICT LINE MUST BE ABLE TO SEE IT (#4009).
@@ -1134,7 +1211,7 @@ def rubric_report(note: str = "") -> str:
     return ("rubric: required=%s surface=%s (from %s)"
             % (",".join(getattr(CLASSIFIER, "REQUIRED", ()) or ()) or "none",
                ",".join(getattr(CLASSIFIER, "SURFACE_PATHS", ()) or ()) or "none",
-               "the OBJECTIVE_* seams" if _rubric_supplied() else "objective.py built-ins"))
+               "the OBJECTIVE_* seams" if _rubric_supplied(REPO) else "objective.py built-ins"))
 
 # Guards
 COOLDOWN_S = 45 * 60          # do not re-dispatch the same PR inside this window
@@ -2311,6 +2388,7 @@ def _open_prs_rest():
                               "CONFLICTING" if p.get("mergeable") is False else "UNKNOWN"),
                 "headRefOid": head.get("sha") or "",
                 "headRefName": head.get("ref") or "",
+                "baseRefName": (p["base"].get("ref") if isinstance(p.get("base"), dict) and isinstance(p["base"].get("ref"), str) else ""),
                 # ⛔ MAPPED, NOT OMITTED -- and it is not recoverable at the call sites, because
                 # nothing else in this dict (or in the element) carries the fork discriminator.
                 # See `_rest_is_cross_repository()` for who reads it and why "unknown" answers
@@ -2451,7 +2529,7 @@ def open_prs() -> list[dict]:
                            # positive CONFLICTING answer is the trigger even when the state word is
                            # not DIRTY), `isCrossRepository` is main's. Neither may be dropped.
                            "--json", "number,title,isDraft,mergeStateStatus,mergeable,headRefOid,"
-                           "headRefName,isCrossRepository,files"])
+                           "headRefName,baseRefName,isCrossRepository,files"])
     parsed = True
     why = ""
     try:
@@ -2539,6 +2617,13 @@ def evaluate(pr: dict) -> tuple:
     names what the class is about (the refusing rail gate, the red required checks); `cr` is the
     evidence it was decided on, so a brief never has to read the world a second time.
     """
+    if SURFACE_BLIND:
+        try:
+            return CLASSIFIER.classify_one(pr, surface_blind=True)
+        except TypeError as exc:
+            if "unexpected keyword argument" not in str(exc) or "'surface_blind'" not in str(exc):
+                raise
+            return CLASSIFIER.classify_one(pr)
     return CLASSIFIER.classify_one(pr)
 
 
@@ -5030,13 +5115,13 @@ def set_rubric_note(entries: list[str]) -> str:
     A set of ONE is attributable and does not refuse: `--all-repos` with a single entry grades one
     repo, and the operator's declaration is that repo's by construction.
     """
-    if not _rubric_supplied():
-        return ""                       # nothing declared: `contract_note()` decides per slug
     slugs = set()
     for entry in entries or ():
         slug = _normalize_slug(split_repo_entry(entry)[0])
         if slug:
             slugs.add(slug.lower())
+    if not any(_rubric_supplied(s) for s in slugs) and not _rubric_supplied():
+        return ""                       # nothing declared: `contract_note()` decides per slug
     if len(slugs) <= 1:
         return ""                       # one repo in the set: the declaration can only be its own
     return ("this pass grades %d repos (%s) and the operator's rubric declaration is MACHINE-wide "
@@ -6695,6 +6780,7 @@ def run_pass(args, rubric_note: str = "") -> int:
         # The cause slot is scoped per PR: `per_pr_checks()` resets it, but a classifier that
         # raises BEFORE that call would otherwise report the previous PR's error (#1872 r4).
         setattr(CLASSIFIER, "GH_LAST_ERROR", "")
+        setattr(CLASSIFIER, "_LAST_REST_CR_INCOMPLETE", False)
         try:
             k, why, cr = classify(p)
         except Exception as e:
@@ -6717,104 +6803,232 @@ def run_pass(args, rubric_note: str = "") -> int:
             if _c:
                 causes.append(_c[:200])
             continue
-        # A required check is still IN FLIGHT: nothing to do this pass. It is a class, not a gap
-        # (#1872) -- and `objective.py`'s arm is deliberately BROADER than the old predicate here:
-        # it also covers a required gate that has NOT YET REPORTED (`python-ci-gate` is absent
-        # while its matrix children run) and it yields to a RED required check, which IS work.
-        if k == "running":
-            skipped["running"] = skipped.get("running", 0) + 1
+        _sp = _load_surface_policy()
+        try:
+            _active_sp = bool(REPO and REPO.strip()) and _sp.is_active_repo(REPO)
+        except _sp.ConfigError as _cfg_exc:
+            log("#%s surface-policy config error: %s" % (p.get("number"), _cfg_exc))
+            skipped["unreadable"] = skipped.get("unreadable", 0) + 1
+            causes.append(str(_cfg_exc)[:200])
             continue
-        # ⛔ THE ONLY HUMAN GATE. A diff that touches the SDK/MCP surface may not be landed by an
-        # automatic chain: the surface is a contract, and changing it needs the owner's approval
-        # first. `objective.py` already computes this overlay for the beat's `ASK-USER:` count;
-        # the dispatcher reads the SAME predicate instead of carrying its own file list.
-        #
-        # ⛔ A REST-RECOVERED PASS ARRIVES HERE WITH NO FILE LIST, AND THAT IS NOT A "no surface"
-        # ANSWER (agent-infra #2136 review). `files: []` makes the predicate return False, so the gate would
-        # fail OPEN on exactly the passes this fallback creates -- a PR editing `tortoise/sdk.py`
-        # would be handed to an automated lane with no owner decision. So the list is READ here,
-        # for candidates only, and a PR whose list cannot be read is HELD: an unread surface is
-        # never "touches nothing", and this is the one gate that may not be blind.
-        # ⛔ THE GUARD KEYS ON THE FIELD BEING UNUSABLE, NOT JUST ON THE PASS (#2136 rounds 3-7).
-        # A valid list of PRs that OMITS `files`, or renders it `null`, or hands over a TRUTHY
-        # NON-LIST (`"oops"`, `{...}`, `5`), would otherwise reach the predicate as "no files"
-        # and answer False -- the identical fail-open on the identical gate, on the PRIMARY read
-        # (`for f in "oops"` yields characters, so no SURFACE_PATHS entry ever matches; `for f in
-        # 5` raises out of `main()` into `record_exit(4, "UNCAUGHT TypeError")`). A real
-        # `files: []` from a successful read stays a legitimate answer and is not re-read.
-        # ⛔ AND A FULL 100-ENTRY PAGE IS UNUSABLE TOO, ON BOTH ARMS (#2136 round 7). `gh`'s `files`
-        # connection is `files(first: 100)` with NO totalCount, so the PRIMARY read cannot see file
-        # 101 either -- and it was the arm that failed OPEN SILENTLY: an SDK-surface change beyond
-        # the page was dispatched with no ASK-USER, `surface_partial=0`, `rc=0`, in the delivered
-        # list. `_rest_files()` already refuses the same shape; this makes the two arms agree by
-        # routing the primary one through that same hold (one bucket, one wording, one source).
-        if ("files" not in p or not isinstance(p.get("files"), list)
-                or (SURFACE_BLIND and not p.get("files"))
-                or len(p.get("files") or []) >= 100):
-            _asked = file_read_failures < 2
-            # ⛔ WHEN THE SHAPE IN HAND ALREADY ANSWERS "partial page", DO NOT ASK REST (#2136 r8).
-            # A full 100-entry PRIMARY page is truncated by construction, and `/pulls/<n>/files` on
-            # the same PR can only return `FILES_TRUNCATED` or `None` -- so the call cannot improve
-            # the answer, and if REST is refused (core bucket exhausted / 403, i.e. the incident's
-            # own state) it FABRICATES a failed read: the wrong bucket (`surface_unreadable`, not
-            # `surface_partial`), a wasted bucket-wide strike, and later candidates labelled
-            # "ABANDONED" for a failure that never happened on a list that was read fine.
-            if isinstance(p.get("files"), list) and len(p["files"]) >= 100:
-                _files = FILES_TRUNCATED
+        if _active_sp:
+            _pr_num = p.get("number")
+            _pr_head = (p.get("headRefOid") or "").strip() or None
+            _pr_base = (p.get("baseRefName") or "").strip() or None
+            _file_status = "UNREADABLE"
+            _eff_files = None
+            _fetched_fresh = False
+            _unusable_bucket = None
+            _unusable_cause = None
+            _unusable_log = None
+            _raw_files = p.get("files")
+            _need_fetch = (
+                "files" not in p
+                or not isinstance(_raw_files, list)
+                or (SURFACE_BLIND and not _raw_files)
+                or len(_raw_files) >= 100
+                or _files_missing_rename_source(_raw_files)
+            )
+            if not _need_fetch:
+                _file_status = "OK"
+                _eff_files = _raw_files
+            elif isinstance(_raw_files, list) and len(_raw_files) >= 100:
+                _file_status = "TRUNCATED"
+                _unusable_bucket = "surface_partial"
+                _unusable_cause = "#%s: the changed-file list is a partial page (100+ files)" % _pr_num
+                _unusable_log = (
+                    "ASK-USER #%s (%s) -- the changed-file list is a partial page (100+ files), so "
+                    "the surface gate cannot be answered; a human decides" % (_pr_num, k)
+                )
+            elif file_read_failures >= 2:
+                _file_status = "UNREADABLE"
+                _unusable_bucket = "surface_abandoned"
+                _unusable_log = (
+                    "ASK-USER #%s (%s) -- changed-file read ABANDONED after two failures this "
+                    "pass; a human decides" % (_pr_num, k)
+                )
             else:
-                _files = (_rest_files(p.get("number")) if _asked else None)
-            if _files is FILES_TRUNCATED:
-                # A SUCCESSFUL read this gate cannot use (#2136 round 5). Held, but NOT counted as
-                # a failure -- and it gets its OWN counter (#2136 round 6): folding it into
-                # `surface_unreadable` made the pass line report "3 read and failed" for three
-                # HTTP 200 responses, i.e. it sent the operator after a token/403 that never
-                # existed while the action the fact calls for (open the 100+-file PR and review its
-                # surface by hand) went unsuggested.
-                skipped["surface_partial"] = skipped.get("surface_partial", 0) + 1
-                surface_causes.append("#%s: the changed-file list is a partial page (100+ files)"
-                                      % p.get("number"))
-                log("ASK-USER #%s (%s) -- the changed-file list is a partial page (100+ files), so "
-                    "the surface gate cannot be answered; a human decides" % (p.get("number"), k))
-                continue
-            if _files is None:
-                # ⛔ THIS IS A FAILED READ, NOT A GATE VERDICT (agent-infra #2136 review round 2). Counting it
-                # into `skipped["surface"]` made it indistinguishable from "the diff touches the
-                # SDK surface, a human decides" -- so an all-unreadable REST pass exited 0 with
-                # `reason: "nothing to do"` and the beat printed `PR-DOCTOR(last run): ok` while
-                # NO PR was dispatchable and the only human gate never ran. Its own bucket, and
-                # `_finish` counts it as blindness exactly like an unreadable check-run read.
-                if _asked:
+                _fst, _fetched = _sp.fetch_pr_changed_files(
+                    REPO,
+                    _pr_num,
+                    head_sha=_pr_head,
+                    expected_base_ref=_pr_base,
+                    changed_files=p.get("changedFiles"),
+                    live_head_sha=_pr_head,
+                    live_base_ref=_pr_base,
+                    gh_text_fn=_sp_gh_text,
+                )
+                if _fst == "TRUNCATED":
+                    _file_status = "TRUNCATED"
+                    _unusable_bucket = "surface_partial"
+                    _unusable_cause = "#%s: the changed-file list is a partial page (100+ files)" % _pr_num
+                    _unusable_log = (
+                        "ASK-USER #%s (%s) -- the changed-file list is a partial page (100+ files), so "
+                        "the surface gate cannot be answered; a human decides" % (_pr_num, k)
+                    )
+                elif _fst != "OK" or _fetched is None:
+                    _file_status = "UNREADABLE"
                     file_read_failures += 1
-                    skipped["surface_unreadable"] = skipped.get("surface_unreadable", 0) + 1
+                    _unusable_bucket = "surface_unreadable"
+                    _where = " on this REST-recovered pass" if SURFACE_BLIND else " on the primary read"
+                    _unusable_cause = "#%s: the changed-file list could not be read (%s)" % (_pr_num, _where.strip())
+                    _unusable_log = (
+                        "ASK-USER #%s (%s) -- the changed-file list could not be read%s; a human "
+                        "decides" % (_pr_num, k, _where)
+                    )
                 else:
-                    # ⛔ COUNTED SEPARATELY (#2136 review round 5): this PR's read was never
-                    # ATTEMPTED, so folding it into the unreadable count made 2 real failures
-                    # report as up to 60 -- the same inference-as-fact the per-PR wording was
-                    # fixed for, one level up. It is still HELD and still on the blindness axis.
-                    skipped["surface_abandoned"] = skipped.get("surface_abandoned", 0) + 1
-                # ⛔ THE LOG NAMES ONLY WHAT HAPPENED TO THIS PR (#2136 review rounds 3-4). After
-                # the two-strike bound no request is made, and saying "could not be read" for it
-                # would hand an operator a failure that never occurred; and naming "this REST
-                # pass" when the PRIMARY read is what omitted `files` sends them after the
-                # token/rate-limit split instead of after the shape of the body they were given.
-                # The HOLD is identical in all three cases; only the wording differs.
-                _where = " on this REST-recovered pass" if SURFACE_BLIND else " on the primary read"
-                if not _asked:
-                    log("ASK-USER #%s (%s) -- changed-file read ABANDONED after two failures this "
-                        "pass; a human decides" % (p.get("number"), k))
-                else:
-                    surface_causes.append("#%s: the changed-file list could not be read (%s)"
-                                          % (p.get("number"), _where.strip()))
-                    log("ASK-USER #%s (%s) -- the changed-file list could not be read%s; a human "
-                        "decides" % (p.get("number"), k, _where))
+                    _file_status = "OK"
+                    _eff_files = _fetched
+                    p["files"] = _fetched
+                    _fetched_fresh = True
+            _cr_ok = _sp_rest_check_runs_complete(cr)
+            try:
+                _sp_verdict, _sp_guard, _sp_files = _sp.evaluate_surface_policy(
+                    REPO,
+                    _pr_num,
+                    file_status=_file_status,
+                    files=_eff_files,
+                    head_sha=_pr_head,
+                    expected_base_ref=_pr_base,
+                    live_head_sha=_pr_head,
+                    live_base_ref=_pr_base,
+                    base_sha=(p.get("baseRefOid") or "").strip() or None,
+                    changed_files=p.get("changedFiles"),
+                    rollup=p.get("statusCheckRollup"),
+                    check_runs=(cr if _cr_ok else None),
+                    check_runs_complete=_cr_ok,
+                    legacy_surface_raw=os.environ.get("OBJECTIVE_SURFACE"),
+                    enforce_orch_parity=True,
+                    gh_text_fn=_sp_gh_text,
+                )
+            except _sp.ConfigError as _cfg_exc:
+                log("#%s surface-policy config error: %s" % (p.get("number"), _cfg_exc))
+                skipped["unreadable"] = skipped.get("unreadable", 0) + 1
+                causes.append(str(_cfg_exc)[:200])
                 continue
-            p["files"] = _files
-        if CLASSIFIER.touches_surface(p):
-            log("ASK-USER #%s (%s) -- the diff touches the SDK/MCP surface; a human decides"
-                % (p.get("number"), k))
-            skipped["surface"] = skipped.get("surface", 0) + 1
-            surface_held_idx.add(idx)
-            continue
+            if _sp_verdict.startswith("PARK_HUMAN_"):
+                _da_err = None
+                if not args.dry_run:
+                    try:
+                        _sp.ensure_auto_disabled(REPO, int(_pr_num), gh_text_fn=_sp_gh_text)
+                    except Exception as _da_exc:
+                        _da_err = _da_exc
+                    if _pr_head and len(_pr_head) == 40:
+                        _park_dir = _sp.resolve_writable_park_state_dir()
+                        if _park_dir:
+                            try:
+                                _sp.park_write(
+                                    _park_dir,
+                                    int(_pr_num),
+                                    _pr_head.lower(),
+                                    "surface-policy: %s (human decision required)" % _sp_verdict,
+                                    origin="human",
+                                    preserve_human=True,
+                                )
+                            except Exception as _pw_exc:
+                                log("WARN #%s: surface-policy park_write failed in %s: %s"
+                                    % (_pr_num, _park_dir, _pw_exc))
+                        else:
+                            log("WARN #%s: surface-policy park_write skipped: no writable park state dir"
+                                % _pr_num)
+                    else:
+                        log("WARN #%s: surface-policy park_write skipped: invalid head SHA %r"
+                            % (_pr_num, _pr_head))
+                if _da_err is not None:
+                    log("REFUSING #%s (%s) -- surface-policy %s: ensure_auto_disabled failed (%s); "
+                        "GitHub auto-merge may remain armed"
+                        % (_pr_num, k, _sp_verdict, _da_err))
+                    skipped["unreadable"] = skipped.get("unreadable", 0) + 1
+                    causes.append("#%s: surface-policy ensure_auto_disabled failed: %s"
+                                  % (_pr_num, _da_err))
+                else:
+                    log("ASK-USER #%s (%s) -- surface-policy %s (guard=%s files=%s); a human decides"
+                        % (_pr_num, k, _sp_verdict, _sp_guard, _sp_files))
+                    skipped["surface"] = skipped.get("surface", 0) + 1
+                    surface_held_idx.add(idx)
+                continue
+            if _unusable_bucket:
+                skipped[_unusable_bucket] = skipped.get(_unusable_bucket, 0) + 1
+                if _unusable_cause:
+                    surface_causes.append(_unusable_cause)
+                if _unusable_log:
+                    log(_unusable_log)
+            if _sp_verdict.startswith("HOLD_"):
+                if _sp_verdict == "HOLD_UNREADABLE_FILES":
+                    if _file_status == "OK":
+                        skipped["surface_unreadable"] = skipped.get("surface_unreadable", 0) + 1
+                        surface_causes.append(
+                            "#%s: the changed-file list carried an unusable entry (surface-policy %s)"
+                            % (_pr_num, _sp_verdict)
+                        )
+                        log("ASK-USER #%s (%s) -- changed-file list unusable (surface-policy %s, files=%s); "
+                            "a human decides" % (_pr_num, k, _sp_verdict, _sp_files))
+                    continue
+                if k == "call-rail" or _sp_files == "TOUCHES_CODE_ONLY":
+                    log("HOLD #%s (%s) -- surface-policy %s (guard=%s files=%s); not parked and not dispatched"
+                        % (_pr_num, k, _sp_verdict, _sp_guard, _sp_files))
+                    skipped["running"] = skipped.get("running", 0) + 1
+                    continue
+                if k == "running":
+                    skipped["running"] = skipped.get("running", 0) + 1
+                    continue
+            else:
+                if _fetched_fresh and k == "running" and _sp.verdict_allows_land(_sp_verdict) and classify is evaluate:
+                    try:
+                        k, why, cr = CLASSIFIER.classify_one(
+                            p, surface_blind=False, cr=cr, surface_verdict=_sp_verdict
+                        )
+                    except TypeError as _rc_exc:
+                        if (
+                            "unexpected keyword argument" not in str(_rc_exc)
+                            or not any(tok in str(_rc_exc) for tok in ("'surface_blind'", "'surface_verdict'", "'cr'"))
+                        ):
+                            raise
+                if k == "running":
+                    skipped["running"] = skipped.get("running", 0) + 1
+                    continue
+        else:
+            if k == "running":
+                skipped["running"] = skipped.get("running", 0) + 1
+                continue
+            if ("files" not in p or not isinstance(p.get("files"), list)
+                    or (SURFACE_BLIND and not p.get("files"))
+                    or len(p.get("files") or []) >= 100):
+                _asked = file_read_failures < 2
+                if isinstance(p.get("files"), list) and len(p["files"]) >= 100:
+                    _files = FILES_TRUNCATED
+                else:
+                    _files = (_rest_files(p.get("number")) if _asked else None)
+                if _files is FILES_TRUNCATED:
+                    skipped["surface_partial"] = skipped.get("surface_partial", 0) + 1
+                    surface_causes.append("#%s: the changed-file list is a partial page (100+ files)"
+                                          % p.get("number"))
+                    log("ASK-USER #%s (%s) -- the changed-file list is a partial page (100+ files), so "
+                        "the surface gate cannot be answered; a human decides" % (p.get("number"), k))
+                    continue
+                if _files is None:
+                    if _asked:
+                        file_read_failures += 1
+                        skipped["surface_unreadable"] = skipped.get("surface_unreadable", 0) + 1
+                    else:
+                        skipped["surface_abandoned"] = skipped.get("surface_abandoned", 0) + 1
+                    _where = " on this REST-recovered pass" if SURFACE_BLIND else " on the primary read"
+                    if not _asked:
+                        log("ASK-USER #%s (%s) -- changed-file read ABANDONED after two failures this "
+                            "pass; a human decides" % (p.get("number"), k))
+                    else:
+                        surface_causes.append("#%s: the changed-file list could not be read (%s)"
+                                              % (p.get("number"), _where.strip()))
+                        log("ASK-USER #%s (%s) -- the changed-file list could not be read%s; a human "
+                            "decides" % (p.get("number"), k, _where))
+                    continue
+                p["files"] = _files
+            if CLASSIFIER.touches_surface(p):
+                log("ASK-USER #%s (%s) -- the diff touches the SDK/MCP surface; a human decides"
+                    % (p.get("number"), k))
+                skipped["surface"] = skipped.get("surface", 0) + 1
+                surface_held_idx.add(idx)
+                continue
         classified.append((p, k, why, cr))
 
     # ⛔ A BLIND CHECK-RUN READ MUST SAY WHY (#1872). `objective` records the last `gh` failure in

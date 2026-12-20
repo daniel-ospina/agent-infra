@@ -3154,15 +3154,29 @@ if need "$TMP/reapw.sh" "the reaper is extracted from the shipped loop"; then
   R2="$TMP/R2"; rm -rf "$R2"; mkdir -p "$R2/state" "$R2/logs" "$R2/bin"
   printf 'kind=terminal\nid=term_live9\nworkspace=ws_live9\ncwd=/tmp\n' > "$R2/state/worker-merge-9009"
   : > "$R2/logs/merge-9009.log"; touch -t 202601010000 "$R2/logs/merge-9009.log"
-  cat > "$R2/bin/cmux" <<SH
+  _s15a2_shq() { local s="${1:-}" q="'"; printf "'%s'" "${s//$q/$q\\$q$q}"; }
+  mkdir -p "$R2/canary_bin"
+  cat > "$R2/canary_bin/wt_close" <<'CANARY'
 #!/usr/bin/env bash
+printf 'hit\n' >> "${CANARY_HIT:?}"
+echo "canary executed" >&2
+exit 99
+CANARY
+  chmod +x "$R2/canary_bin/wt_close"
+  (
+    export CANARY_HIT="$R2/canary.hit"
+    PATH="$R2/canary_bin:$PATH"
+    {
+      printf '#!/usr/bin/env bash\n'
+      printf 'R2=%s\n' "$(_s15a2_shq "$R2")"
+      cat <<'SH'
 # 1st read: the record's terminal is NOT in the tree (the pass-entry table says dead).
 # 2nd+ reads: it IS there and running (the worker is alive NOW).
-_n=\$(cat "$R2/n" 2>/dev/null || echo 0); _n=\$((_n+1)); printf '%s\n' "\$_n" > "$R2/n"
-case "\${1:-}" in
+_n=$(cat "$R2/n" 2>/dev/null || echo 0); _n=$((_n+1)); printf '%s\n' "$_n" > "$R2/n"
+case "${1:-}" in
   tree)
-    printf '%s\n' "\$*" >> "$R2/calls.log"
-    if [ "\$_n" -le 1 ]; then
+    printf '%s\n' "$*" >> "$R2/calls.log"
+    if [ "$_n" -le 1 ]; then
       printf '%s\n' '{"workspaces":[{"id":"ws_live9","name":"wt-merge-9009"}],"screens":[],"tabs":[],"terminals":[]}'
     else
       printf '%s\n' '{"workspaces":[{"id":"ws_live9","name":"wt-merge-9009"}],"screens":[],"tabs":[],"terminals":[{"id":"term_live9","running":true}]}'
@@ -3171,11 +3185,21 @@ case "\${1:-}" in
   # re-read that keeps the record does not undo a surface it already destroyed. This is the artifact the
   # arm asserts on: a reaper that trusts the pass-entry table CLOSES a live worker even when it then
   # decides to keep the record.
-  terminal|workspace) printf '%s\n' "\$*" >> "$R2/closed.log" ;;
+  terminal|workspace) printf '%s\n' "$*" >> "$R2/closed.log" ;;
 esac
 exit 0
 SH
+    }
+  ) >"$R2/bin/cmux" 2>"$R2/gen_cmux.err"
   chmod +x "$R2/bin/cmux"; : > "$R2/calls.log"; : > "$R2/closed.log"; rm -f "$R2/n"
+  [ ! -s "$R2/gen_cmux.err" ] && rc=0 || rc=1
+  ck "15a2: cmux stub generation emits zero stderr (#4812)" $rc
+  [ ! -e "$R2/canary.hit" ] && rc=0 || rc=1
+  ck "15a2: cmux stub generation never executed PATH wt_close canary" $rc
+  bash -n "$R2/bin/cmux" 2>/dev/null && rc=0 || rc=1
+  ck "15a2: generated cmux stub passes bash -n" $rc
+  grep -Fq '`wt_close`' "$R2/bin/cmux" && rc=0 || rc=1
+  ck "15a2: generated cmux stub preserves literal \`wt_close\`" $rc
   (
     tmux() { :; }
     export PATH="$R2/bin:$PATH"
@@ -4767,7 +4791,7 @@ ck "…while the one act that ADDS a run to the queue — the CI rerun — is st
 ck "both merge spawn sites (the review order review-<PR> + rail-mode GREEN merge-<PR>) carry the load gate" $rc
 [ "$review_site" = "1" ] && rc=0 || rc=1
 ck "the review-fix spawn carries the load gate" $rc
-grep -qE 'gh(_bounded)? pr merge "\$PR" --repo "\$OR" --squash >>"\$LOG"' "$LOOP" && rc=0 || rc=1
+grep -qE '^[[:space:]]*(if|elif) gh(_bounded)? pr merge "\$PR" --repo "\$OR" --squash( \$\{_m_pin\[@\]\+"\$\{_m_pin\[@\]\}"\})? >>"\$LOG"' "$LOOP" && rc=0 || rc=1
 ck "the cheap merge path stays ungated" $rc
 
 # ── refresh-candidates.sh: the pool is ordered by SEVERITY, not by issue number ─────
@@ -6478,7 +6502,7 @@ fi
 CSS="$HERE/check-single-source.sh"
 if [ -f "$CSS" ]; then
   CSD="$TMP/css"; mkdir -p "$CSD/good"
-  for f in "$HERE"/*.sh; do [ -f "$f" ] && cp "$f" "$CSD/good/"; done
+  for f in "$HERE"/*.sh "$HERE"/*.py; do [ -f "$f" ] && cp "$f" "$CSD/good/"; done
   bash "$CSS" --require-target --o "$CSD/good" >/dev/null 2>&1
   ck "check-single-source: an identical deployed copy passes" $?
   printf '%s\n' '# drift' >> "$CSD/good/spawn-gate.sh"
@@ -6492,7 +6516,7 @@ if [ -f "$CSS" ]; then
   mkdir -p "$CSD/payload"; cp -a "$HERE"/. "$CSD/payload"/
   bash "$CSS" --require-target --o "$CSD/payload" >/dev/null 2>&1
   ck "check-single-source: a full PAYLOAD copy (non-.sh included) is identical" $?
-  for _nf in gh-limit.py gh-rest/gh gh-limit/gh; do
+  for _nf in gh-limit.py surface_policy.py gh-rest/gh gh-limit/gh; do
     printf '\n# STALE\n' >> "$CSD/payload/$_nf"
     bash "$CSS" --o "$CSD/payload" >/dev/null 2>&1; rc=$?
     [ "$rc" -eq 1 ] && rc=0 || { rc=1; echo "      a divergence in $_nf exited $rc (is the *.sh glob back?)"; }
@@ -6512,7 +6536,7 @@ if [ -f "$CSS" ]; then
   ck "check-single-source: a divergence in a shipped file whose NAME holds a space is refused (rc 1)" $rc
   rm -rf "$TMP/spc"
   mkdir -p "$CSD/execmissing"
-  for f in "$HERE"/*.sh; do
+  for f in "$HERE"/*.sh "$HERE"/*.py; do
     [ -f "$f" ] || continue
     [ "$(basename "$f")" = "merged-not-closed.sh" ] && continue
     cp "$f" "$CSD/execmissing/"
@@ -6533,6 +6557,12 @@ if [ -f "$CSS" ]; then
   if [ "$rc" -eq 1 ]; then rc=0; else echo "      a deployed copy missing park-human.sh exited $rc (want 1) — the human producer of parkorigin can vanish with this gate still green"; rc=1; fi
   ck "check-single-source: a copy missing park-human.sh is a DIVERGENCE (the human park producer is presence-required)" $rc
   rm -rf "$CSD/exec-ph"
+  rm -rf "$CSD/exec-sp"; mkdir -p "$CSD/exec-sp"
+  cp -a "$HERE"/. "$CSD/exec-sp"/; rm -f "$CSD/exec-sp/surface_policy.py"
+  bash "$CSS" --o "$CSD/exec-sp" >/dev/null 2>&1; rc=$?
+  if [ "$rc" -eq 1 ]; then rc=0; else echo "      a deployed copy missing surface_policy.py exited $rc (want 1) — the Option A+ surface-policy helper can vanish with this gate still green"; rc=1; fi
+  ck "check-single-source: a copy missing surface_policy.py is a DIVERGENCE (the Option A+ policy helper is presence-required)" $rc
+  rm -rf "$CSD/exec-sp"
   # …and the list `install.sh` reconciles against `$O` must carry it too, because dropping the name there
   # loses the same arm one step earlier and reds nothing otherwise. Pinned on the LOOP LINE, not a bare
   # `grep park-human`, because the file's own prose mention of it (`install.sh`, just BELOW the loop) would
@@ -6742,19 +6772,13 @@ echo
 # `UNVERIFIED` — and `bash -n` does NOT catch it (the script is syntactically valid; the bug is what
 # the shell DOES with it).
 #
-# TWO checks, because each is blind to a class the other covers (agent-infra#1835 review, P2: with
-# only the execution check, a bare `git add -A` PASSED here while git really ran, because `git` had
-# never been added to the stub list):
-#   (1) TEXTUAL and NAME-BLIND — in each prompt heredoc, count backticks against backslash-escaped
-#       backticks; a bare one makes them differ. This also covers a command that CANNOT be stubbed
-#       (`-maxdepth` -> "command not found"): it executes, erases prompt text, and an execution-only
-#       rig sees an EMPTY tripwire.
-#   (2) EXECUTION — expand each shipped heredoc with a stub for every command its backtick spans
-#       name, so a bare backtick's command writes to a tripwire file. This exercises the real
-#       expansion path, and catches a command whose output happens to equal the literal it replaced.
-# The last blocks are NON-VACUITY controls: the execution rig against a deliberately unescaped
-# heredoc (a STUBBED command, and the `git` class that passed before this fix), and the textual
-# check against a name no stub can intercept. A rig that cannot fire proves nothing.
+# The static, name-blind unquoted-heredoc backtick scan (including the real-file `-maxdepth` mutant)
+# moved to `scripts/check-heredoc-backticks.sh` (`unquoted-heredoc-backtick`) and `tests/heredoc-backticks/run.sh` (#4838),
+# keeping static tree linting off `harness-up`'s production pre-start path. This section retains the
+# EXECUTION rig: expand each shipped heredoc with a stub for every command its backtick spans name,
+# so a bare backtick's command writes to a tripwire file (catching a command whose output happens to
+# equal the literal it replaced), plus its non-vacuity controls against deliberately unescaped
+# heredocs (a STUBBED command, and the `git` class that passed before #1835).
 NB="$TMP/nb"; mkdir -p "$NB/bin" "$NB/repo/.venv/bin" "$NB/o/logs"
 : > "$NB/trip"
 # The population is every first-word that appears in a backtick span of the three prompts — the
@@ -6771,12 +6795,6 @@ chmod +x "$NB/repo/.venv/bin/python"
 # Extracts a script's FIRST prompt heredoc verbatim: the opening `cat > ... <<EOF`, the body, `EOF`.
 nb_extract() { # nb_extract <script> <out-file>
   awk '/^cat > .*<<EOF$/{f=1; print; next} f&&/^EOF$/{print; exit} f{print}' "$1" > "$2"
-}
-nb_ticks_escaped() { # nb_ticks_escaped <script> -> 0 iff EVERY backtick in its heredoc is escaped
-  nb_extract "$1" "$NB/snip.sh"
-  [ -s "$NB/snip.sh" ] || return 1
-  set -- $(awk '{n+=gsub(/`/,"&"); m+=gsub(/\\`/,"&")} END{printf "%d %d\n", n+0, m+0}' "$NB/snip.sh")
-  [ "${1:-0}" -gt 0 ] && [ "${1:-0}" -eq "${2:-0}" ]
 }
 # Expands the script's first prompt heredoc the way a real run does: SOURCED into a shell carrying
 # the same variables (the shipped scripts use unexported $L/$O/$N in the heredoc target).
@@ -6835,11 +6853,6 @@ ck "fix-one.sh's prompt keeps its test command AND forbids searching for an inte
 [ -s "$NB/trip" ] && rc=1 || rc=0
 [ "$rc" -eq 0 ] || { echo "      a stub EXECUTED at prompt-build time: $(sort -u "$NB/trip" | tr '\n' ' ')"; }
 ck "no command inside the three prompts' backtick spans ran at prompt-build time (unescaped backtick)" $rc
-rc=0
-for f in "$MERGE" "$HERE/lane.sh" "$HERE/fix-one.sh"; do
-  nb_ticks_escaped "$f" || { rc=1; echo "      $(basename "$f"): a BARE backtick in the prompt heredoc — command substitution at prompt-build time"; }
-done
-ck "every backtick in the three prompt heredocs is ESCAPED (name-blind — covers commands no stub can intercept)" $rc
 # NON-VACUITY (execution): the identical rig on a deliberately unescaped heredoc MUST fire, or the
 # check above proves nothing (a rig that can never fire is the "test that cannot fail" class).
 : > "$NB/trip"
@@ -6862,12 +6875,6 @@ NEG
 NEGOUT="$NB/neg-git.out" NEGPATH="$NB/bin" bash -c 'set +u; PATH="$NEGPATH:$PATH"; NEGOUT="$NEGOUT"; . "$1"' _ "$NB/neg-git.sh" >/dev/null 2>&1
 { [ -s "$NB/trip" ] && grep -qxF 'git' "$NB/trip"; }; rc=$?
 ck "non-vacuity: the tripwire FIRES on a bare \`git\` span (the class that passed before this fix)" $rc
-# NON-VACUITY (textual): `-maxdepth` is not a command and cannot be stubbed, so the execution rig
-# is blind to it — but unescaped it erases prompt text. Mutate the REAL merge-one.sh prompt and the
-# name-blind census must go unequal.
-sed 's/\\`-maxdepth\\`/`-maxdepth`/' "$MERGE" > "$NB/mut-merge.sh"
-nb_ticks_escaped "$NB/mut-merge.sh" && rc=1 || rc=0
-ck "non-vacuity: the name-blind check FIRES on a bare \`-maxdepth\` that no stub can intercept" $rc
 
 # NOTE (BP0, tortoise#8468 — reconciled onto main, NOT shipped): the tortoise fork's P0
 # merge-priority override and its `.prio` rank map are NOT carried here. main's drain rule is

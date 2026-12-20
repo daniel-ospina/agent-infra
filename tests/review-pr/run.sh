@@ -1196,10 +1196,14 @@ run "$SRC" 2284
 [ "$(rc_of)" = "7" ]; ck $? "exit 7 when the verdict says CLEAN but a [P1] line is present (rc=$(rc_of))"
 no_comment; ck $? "NO comment posted — the refusal runs BEFORE the artifact exists (a fail-closed check placed after the side effect fails open)"
 err_has "self-contradicting"; ck $? "…naming the contradiction"
-err_has "a blocking finding on a DIFFERENT line"; ck $? "…and naming WHICH contradiction: a blocking finding on a different line, not an unreconcilable read (§BV(5)'s arm keeps the mild sentence)"
 err_has "[P1] scripts/x.sh:42"; ck $? "…and printing the finding it refused to record over"
 no_record; ck $? "NO record written"
 no_record && [ ! -f "$TMP/home/.pi/agent/reviews/daniel-ospina-agent-infra-2284.json" ]; ck $? "…and no record file exists"
+reset; printf '[P1] scripts/x.sh:42 — a real blocking bug\nCLEAN\n' > "$TMP/reviewer-out"; FIXTURE_NO_MARKER=1
+run "$SRC" 2284
+[ "$(rc_of)" = "7" ]; ck $? "markerless CLEAN with [P1] line still refuses via COUNT_SCAN_AWK (rc=$(rc_of))"
+err_has "a blocking finding on a DIFFERENT line"; ck $? "…and naming WHICH contradiction: a blocking finding on a different line, not an unreconcilable read (§BV(5)'s arm keeps the mild sentence)"
+no_record; ck $? "…markerless run wrote no record"
 
 # ── §M the recorder said rc=0 but the BODY MARKER never landed ───────────────
 echo; echo "§M rc=0 without the body marker => exit 9, no false success"
@@ -1656,10 +1660,12 @@ run "$SRC" 2284
 # `**Verdict:** CLEAN — …` exited 7 and recorded nothing. Both spellings are pinned, so a future
 # edit cannot re-open one of them by moving the guard back into an arm.
 reset; printf 'ISSUES 0 — note that one blocking finding is pre-existing and out of scope.\n' > "$TMP/reviewer-out"
+FIXTURE_NO_MARKER=1
 run "$SRC" 2284
 [ "$(rc_of)" = "7" ]; ck $? "ISSUES 0 that ALSO reports 'one blocking finding' is refused, never converted to clean (rc=$(rc_of))"
 no_record; ck $? "  …nothing recorded"
 reset; printf '**Verdict:** CLEAN — note that one blocking finding is pre-existing and out of scope.\n' > "$TMP/reviewer-out"
+FIXTURE_NO_MARKER=1
 run "$SRC" 2284
 [ "$(rc_of)" = "7" ]; ck $? "…and its CLEAN spelling refuses the same way (the guard is keyed on the VERDICT, not on the arm) (rc=$(rc_of))"
 no_record; ck $? "  …nothing recorded"
@@ -2641,6 +2647,7 @@ echo; echo "§AV a CLEAN that counts its blocking findings in WORDS is refused (
 # literal word `issues`, and no P-token was on the line, so nothing else could see it either.
 for w in one two three several multiple a; do
   reset; printf '**Verdict:** CLEAN — %s blocking finding remains, in a file outside this diff.\n' "$w" > "$TMP/reviewer-out"
+  FIXTURE_NO_MARKER=1
   run "$SRC" 2284
   [ "$(rc_of)" = "7" ]; ck $? "  a CLEAN reporting '$w blocking finding(s)' is refused, not recorded (rc=$(rc_of))"
   no_record; ck $? "    …nothing recorded"
@@ -2793,10 +2800,12 @@ echo; echo "§BB the contradiction guard reads every verdict-shaped line, not ju
 # read $LAST only, so a counted CLEAN — or an `ISSUES 2` — one line above a bare `CLEAN` was never
 # re-read. Both are ordinary transcripts: a reviewer summarises, then signs off.
 reset; printf '**Verdict:** CLEAN — 1 blocking finding remains, in a file outside this diff.\nCLEAN\n' > "$TMP/reviewer-out"
+FIXTURE_NO_MARKER=1
 run "$SRC" 2284
 [ "$(rc_of)" = "7" ]; ck $? "a counted CLEAN followed by a bare CLEAN is refused (rc=$(rc_of))"
 no_record; ck $? "  …nothing recorded"
 reset; printf '**Verdict:** ISSUES 2\nCLEAN\n' > "$TMP/reviewer-out"
+FIXTURE_NO_MARKER=1
 run "$SRC" 2284
 [ "$(rc_of)" = "7" ]; ck $? "an ISSUES line followed by a bare CLEAN is refused (rc=$(rc_of))"
 no_record; ck $? "  …nothing recorded"
@@ -2806,9 +2815,11 @@ run "$SRC" 2284
 [ "$(rc_of)" = "0" ]; ck $? "  …while a clean report keeps recording (rc=$(rc_of))"
 # …and the widened vocabulary: 'single' / 'half a dozen' are counts too.
 reset; printf '**Verdict:** CLEAN — a single blocking finding remains.\n' > "$TMP/reviewer-out"
+FIXTURE_NO_MARKER=1
 run "$SRC" 2284
 [ "$(rc_of)" = "7" ]; ck $? "  …'a single blocking finding' is a count (rc=$(rc_of))"
 reset; printf '**Verdict:** CLEAN — half a dozen blocking findings remain.\n' > "$TMP/reviewer-out"
+FIXTURE_NO_MARKER=1
 run "$SRC" 2284
 [ "$(rc_of)" = "7" ]; ck $? "  …'half a dozen blocking findings' is a count (rc=$(rc_of))"
 reset
@@ -2890,6 +2901,7 @@ for _sp in \
   'ISSUES 0 — note that one blocking defect is pre-existing and out of scope.'
 do
   reset; printf '%s\n' "$_sp" > "$TMP/reviewer-out"
+  FIXTURE_NO_MARKER=1
   run "$SRC" 2284
   [ "$(rc_of)" = "7" ]; ck $? "refused: $_sp (rc=$(rc_of))"
   no_record; ck $? "    ...nothing recorded"
@@ -2898,6 +2910,7 @@ done
 # `I found two blocking issues:` then a bare `CLEAN` recorded clean, because the counted line carries
 # no verdict word). A reported count anywhere in the accepted region is a finding.
 reset; printf 'I found two blocking issues:\n**Verdict:** CLEAN\n' > "$TMP/reviewer-out"
+FIXTURE_NO_MARKER=1
 run "$SRC" 2284
 [ "$(rc_of)" = "7" ]; ck $? "a count on an UNSHAPED line above a bare CLEAN is refused (rc=$(rc_of))"
 no_record; ck $? "  ...nothing recorded"
@@ -3010,6 +3023,7 @@ done
 # guessing wrong mints a signed clean record over a reported blocker. The remedy is in the refusal
 # message, and the line above shows the exempt shape that follows it.
 reset; printf '**Verdict:** CLEAN — the 2 defects reported in #123 are fixed on this branch.\n' > "$TMP/reviewer-out"
+FIXTURE_NO_MARKER=1
 run "$SRC" 2284
 [ "$(rc_of)" = "7" ]; ck $? "RESIDUAL: a later-sentence repair on a verdict line is refused (rc=$(rc_of))"
 err_has "resolved participle"; ck $? "    ...and the refusal names the remedy"
@@ -3021,6 +3035,7 @@ for _cl in \
   '**Verdict:** CLEAN — 2 defects remain in scripts/x.sh.'
 do
   reset; printf '%s\n' "$_cl" > "$TMP/reviewer-out"
+  FIXTURE_NO_MARKER=1
   run "$SRC" 2284
   [ "$(rc_of)" = "7" ]; ck $? "refused (live-finding cue): $_cl (rc=$(rc_of))"
   no_record; ck $? "    ...nothing recorded"
@@ -3029,10 +3044,12 @@ done
 # `P1 × 2` recorded clean on BOTH revisions, while this file already parses `3 × P1` for an ISSUES
 # verdict, so the multiplier is a spelling a reviewer is entitled to write).
 reset; printf '**Verdict:** CLEAN — P1 × 2 in scripts/x.sh.\n' > "$TMP/reviewer-out"
+FIXTURE_NO_MARKER=1
 run "$SRC" 2284
 [ "$(rc_of)" = "7" ]; ck $? "…'P1 × 2' is a count, not a clean summary (rc=$(rc_of))"
 no_record; ck $? "  ...nothing recorded"
 reset; printf '**Verdict:** CLEAN — 2 × P2 in scripts/x.sh.\n' > "$TMP/reviewer-out"
+FIXTURE_NO_MARKER=1
 run "$SRC" 2284
 [ "$(rc_of)" = "7" ]; ck $? "  ...and so is '2 × P2' (rc=$(rc_of))"
 # ⛔ AND THE MULTIPLIER IS NOT ONLY THE `×` GLYPH (P1, fifth fresh review of #2288 — MEASURED fail-OPEN:
@@ -3041,6 +3058,7 @@ run "$SRC" 2284
 for _mv in 'P1 x 2' 'P1 * 2' 'P1 times 2' '3x P2' 'P2 X 4'
 do
   reset; printf '**Verdict:** CLEAN — %s in scripts/x.sh.\n' "$_mv" > "$TMP/reviewer-out"
+  FIXTURE_NO_MARKER=1
   run "$SRC" 2284
   [ "$(rc_of)" = "7" ]; ck $? "  ...'$_mv' is a count too (rc=$(rc_of))"
   no_record; ck $? "    ...nothing recorded"
@@ -3065,6 +3083,7 @@ do
 done
 # …and the blanking must not swallow a REAL count on the same line.
 reset; printf '**Verdict:** CLEAN — 1 defect remains; 3 bug fixes applied.\n' > "$TMP/reviewer-out"
+FIXTURE_NO_MARKER=1
 run "$SRC" 2284
 [ "$(rc_of)" = "7" ]; ck $? "  ...while a real count beside an attributive pair still refuses (rc=$(rc_of))"
 reset
@@ -3081,6 +3100,7 @@ for _cl in \
 **Verdict:** CLEAN'
 do
   reset; printf '%s\n' "$_cl" > "$TMP/reviewer-out"
+  FIXTURE_NO_MARKER=1
   run "$SRC" 2284
   [ "$(rc_of)" = "7" ]; ck $? "refused (no cue word at all): $_cl (rc=$(rc_of))"
   no_record; ck $? "    ...nothing recorded"
@@ -3097,6 +3117,7 @@ for _cl in \
   '**Verdict:** CLEAN — problems = 1, in the retry path.'
 do
   reset; printf '%s\n' "$_cl" > "$TMP/reviewer-out"
+  FIXTURE_NO_MARKER=1
   run "$SRC" 2284
   [ "$(rc_of)" = "7" ]; ck $? "refused (mirror form): $_cl (rc=$(rc_of))"
   no_record; ck $? "    ...nothing recorded"
@@ -3123,6 +3144,7 @@ for _cl in \
 **Verdict:** CLEAN'
 do
   reset; printf '%s\n' "$_cl" > "$TMP/reviewer-out"
+  FIXTURE_NO_MARKER=1
   run "$SRC" 2284
   [ "$(rc_of)" = "7" ]; ck $? "refused (repair in another clause): $_cl (rc=$(rc_of))"
   no_record; ck $? "    ...nothing recorded"
@@ -3150,6 +3172,7 @@ for _cl in \
   '**Verdict:** CLEAN — defects remaining: two (scripts/x.sh:42, scripts/y.sh:7).'
 do
   reset; printf '%s\n' "$_cl" > "$TMP/reviewer-out"
+  FIXTURE_NO_MARKER=1
   run "$SRC" 2284
   [ "$(rc_of)" = "7" ]; ck $? "refused (word-numeral mirror): $_cl (rc=$(rc_of))"
   no_record; ck $? "    ...nothing recorded"
@@ -3169,6 +3192,7 @@ for _cl in \
   '**Verdict:** CLEAN — one P1 finding remains.'
 do
   reset; printf '%s\n' "$_cl" > "$TMP/reviewer-out"
+  FIXTURE_NO_MARKER=1
   run "$SRC" 2284
   [ "$(rc_of)" = "7" ]; ck $? "refused (severity between the count and the noun): $_cl (rc=$(rc_of))"
   no_record; ck $? "    ...nothing recorded"
@@ -3196,6 +3220,7 @@ reset; printf '**Verdict:** CLEAN — a bug in the retry path was fixed in round
 run "$SRC" 2284
 [ "$(rc_of)" = "0" ]; ck $? "…while 'a bug … was fixed in round 2' records (rc=$(rc_of))"
 reset; printf '**Verdict:** CLEAN — a bug remains in the retry path.\n' > "$TMP/reviewer-out"
+FIXTURE_NO_MARKER=1
 run "$SRC" 2284
 [ "$(rc_of)" = "7" ]; ck $? "  ...and 'a bug remains' still refuses (rc=$(rc_of))"
 reset
@@ -3210,6 +3235,7 @@ for _cl in \
   '**Verdict:** CLEAN — 2 (P1) defects remain.'
 do
   reset; printf '%s\n' "$_cl" > "$TMP/reviewer-out"
+  FIXTURE_NO_MARKER=1
   run "$SRC" 2284
   [ "$(rc_of)" = "7" ]; ck $? "refused (parenthesised count): $_cl (rc=$(rc_of))"
   no_record; ck $? "    ...nothing recorded"
@@ -3226,6 +3252,7 @@ for _cl in \
   '**Verdict:** CLEAN — resolved the P3 nit whereas 2 blocking defects remain.'
 do
   reset; printf '%s\n' "$_cl" > "$TMP/reviewer-out"
+  FIXTURE_NO_MARKER=1
   run "$SRC" 2284
   [ "$(rc_of)" = "7" ]; ck $? "refused (repair in an earlier sentence): $_cl (rc=$(rc_of))"
   no_record; ck $? "    ...nothing recorded"
@@ -3286,6 +3313,7 @@ for _cl in \
   '**Verdict:** CLEAN — a blocking defect that round 1 fixed still remains.'
 do
   reset; printf '%s\n' "$_cl" > "$TMP/reviewer-out"
+  FIXTURE_NO_MARKER=1
   run "$SRC" 2284
   [ "$(rc_of)" = "7" ]; ck $? "refused (a repair NOUN is not a repair): $_cl (rc=$(rc_of))"
   no_record; ck $? "    ...nothing recorded"
@@ -3303,6 +3331,7 @@ do
 done
 reset
 reset; printf '**Verdict:** CLEAN\n- Summary\n      - 2 blocking defects remain in scripts/x.sh\n' > "$TMP/reviewer-out"
+FIXTURE_NO_MARKER=1
 run "$SRC" 2284
 [ "$(rc_of)" = "7" ]; ck $? "…an indented nested-list count is refused (rc=$(rc_of))"
 no_record; ck $? "  ...nothing recorded"
@@ -3422,11 +3451,13 @@ echo; echo "§AP count-in-words CLEAN, heading CLEAN, credential redaction, no o
 # clean arm read a count ONLY out of the `ISSUES` token, so a CLEAN that reported a blocking finding
 # in WORDS recorded clean with nothing for the severity scan to see.
 reset; printf '**Verdict:** CLEAN — 1 blocking finding remains, in a file outside this diff.\n' > "$TMP/reviewer-out"
+FIXTURE_NO_MARKER=1
 run "$SRC" 2284
 [ "$(rc_of)" = "7" ]; ck $? "a CLEAN that reports '1 blocking finding remains' is refused, not recorded (rc=$(rc_of))"
 no_record; ck $? "  ...nothing recorded"
 no_comment; ck $? "  ...and nothing posted"
 reset; printf '**Verdict:** CLEAN — 3 blockers, all pre-existing.\n' > "$TMP/reviewer-out"
+FIXTURE_NO_MARKER=1
 run "$SRC" 2284
 [ "$(rc_of)" = "7" ]; ck $? "  ...the same for a bare '3 blockers' (rc=$(rc_of))"
 no_record; ck $? "    ...nothing recorded"
@@ -3451,6 +3482,7 @@ run "$SRC" 2284
 # what proves a SINGLE pinned form teaches the grammar nothing.
 while IFS= read -r _sp; do
   reset; printf '%s\n' "$_sp" > "$TMP/reviewer-out"
+  FIXTURE_NO_MARKER=1
   run "$SRC" 2284
   [ "$(rc_of)" = "7" ]; ck $? "a CLEAN that reports a blocker as '$_sp' is refused (rc=$(rc_of))"
   no_record; ck $? "  ...nothing recorded"
@@ -3493,23 +3525,37 @@ if cmp -s "$SRC" "$MC"; then
   fail "the count-arm mutation did not apply - this control proves NOTHING"
 else
   reset; printf '**Verdict:** CLEAN — 1 blocking finding remains, in a file outside this diff.\n' > "$TMP/reviewer-out"
+  FIXTURE_NO_MARKER=1
+  run "$SRC" 2284
+  [ "$(rc_of)" = "7" ]; ck $? "unmutated SUT refuses the markerless count-in-words CLEAN (rc=$(rc_of), want 7)"
+  no_record; ck $? "  ...nothing recorded"
+  reset; printf '**Verdict:** CLEAN — 1 blocking finding remains, in a file outside this diff.\n' > "$TMP/reviewer-out"
+  FIXTURE_NO_MARKER=1
   run "$MC" 2284
-  [ "$(rc_of)" = "0" ]; ck $? "the MUTANT records the count-in-words CLEAN - so the arm is what refuses it"
-  [ -f "$TMP/record-argv.txt" ]; ck $? "  ...and writes the false clean, the fail-open §AP catches"
+  [ "$(rc_of)" = "6" ]; ck $? "the MUTANT skips refuse_counted_clean on the markerless count-in-words CLEAN and hits require_verdict_marker (rc=$(rc_of), want 6)"
+  no_record; ck $? "  ...nothing recorded"
+  err_has "no structured verdict marker"; ck $? "  ...stopped by require_verdict_marker, NOT the count-classifier"
 fi
-# ⛔ MUTATION: the POST-CONVERSION CALL made unfindable => the `ISSUES 0` + words scenario RECORDS
-# (P0, fresh review at a8656b9). This is the mutation that proves the call below the case — not the
-# `clean)` arm's own call — is what refuses the CONVERTED verdict. Only the two-space call is
-# rewritten; the arm's own call is indented four spaces and must stay live for the control above.
+# ⛔ MUTATION: the POST-CONVERSION CALL made unfindable => the `ISSUES 0` + words scenario skips
+# refuse_counted_clean and hits require_verdict_marker (rc=6 when markerless). Under Option A, only
+# the single shared two-space call below the case exists (the redundant four-space call inside
+# `clean)` was removed so the advisory notice prints once).
 MC0="$TMP/mutant-conversion-call.sh"
 sed 's/^  refuse_counted_clean$/  :/' "$SRC" > "$MC0"; chmod +x "$MC0"
 if cmp -s "$SRC" "$MC0"; then
   fail "the post-conversion-call mutation did not apply - this control proves NOTHING"
 else
   reset; printf 'ISSUES 0 — note that one blocking finding is pre-existing and out of scope.\n' > "$TMP/reviewer-out"
+  FIXTURE_NO_MARKER=1
+  run "$SRC" 2284
+  [ "$(rc_of)" = "7" ]; ck $? "unmutated SUT refuses the markerless CONVERTED count-in-words CLEAN (rc=$(rc_of), want 7)"
+  no_record; ck $? "  ...nothing recorded"
+  reset; printf 'ISSUES 0 — note that one blocking finding is pre-existing and out of scope.\n' > "$TMP/reviewer-out"
+  FIXTURE_NO_MARKER=1
   run "$MC0" 2284
-  [ "$(rc_of)" = "0" ]; ck $? "the MUTANT records the CONVERTED count-in-words CLEAN - so the call below the case is what refuses it"
-  [ -f "$TMP/record-argv.txt" ]; ck $? "  ...and writes the false clean, the fail-open the P0 pin catches"
+  [ "$(rc_of)" = "6" ]; ck $? "the MUTANT skips refuse_counted_clean on the markerless CONVERTED count-in-words CLEAN and hits require_verdict_marker (rc=$(rc_of), want 6)"
+  no_record; ck $? "  ...nothing recorded"
+  err_has "no structured verdict marker"; ck $? "  ...stopped by require_verdict_marker, NOT the count-classifier"
 fi
 # ⛔ A HEADING IS A VERDICT SPELLING (P3, measured): `### CLEAN` was exit 6 while `### Verdict: CLEAN`
 # recorded, so a model that closes with a heading lost a paid review.
@@ -3529,6 +3575,7 @@ GH_TOKEN_SHAPE="ghp_$(printf 'A%.0s' $(seq 1 36))"
 export GH_TOKEN
 reset; printf '[P1] scripts/x.sh:7 - the guard reads env: GH_TOKEN=%s\nand a raw token %s\n**Verdict:** ISSUES 1\n' \
   "$SECRET_FIX" "$GH_TOKEN_SHAPE" > "$TMP/reviewer-out"
+FIXTURE_NO_MARKER=1
 run "$SRC" 2284
 unset GH_TOKEN
 [ "$(rc_of)" = "7" ]; ck $? "a reviewer that prints a credential still yields the not-clean verdict (rc=$(rc_of))"
@@ -4920,6 +4967,7 @@ run "$SRC" 2284
 [ "$(rc_of)" = "0" ]; ck $? "the measured #4251 mutation row no longer invents a finding: the review RECORDS (rc=$(rc_of), want 0)"
 [ -f "$TMP/record-argv.txt" ]; ck $? "  ...a record was written, so a paid review is not discarded over a quotation"
 err_not_has "self-contradicting"; ck $? "  ...and nothing in the run asserts the reviewer contradicted itself"
+err_not_has "advisory (COUNT_SCAN_AWK prose heuristic"; ck $? "  ...and COUNT_SCAN_AWK did NOT fire (no advisory emitted)"
 
 # (2) MUTATION CONTROL: the blanking is what makes (1) pass. Remove it entirely and the SAME transcript
 # is the pre-fix refusal again, naming the pre-fix fragment byte for byte.
@@ -4942,6 +4990,22 @@ else
 
 CLEAN
 BVMEASURED
+  FIXTURE_NO_MARKER=1
+  run "$SRC" 2284
+  [ "$(rc_of)" = "6" ]; ck $? "unmutated SUT skips refuse_counted_clean on the markerless #4251 row and hits require_verdict_marker (rc=$(rc_of), want 6)"
+  no_record; ck $? "  ...nothing recorded"
+  err_has "no structured verdict marker"; ck $? "  ...stopped by require_verdict_marker, NOT COUNT_SCAN_AWK"
+  reset; FIXTURE_NO_MUTATION=1
+  cat > "$TMP/reviewer-out" <<'BVMEASURED'
+## MUTATION ATTRIBUTION
+
+| assertion | mutant (the edit that reverts the fix) | reddened row | observed |
+|---|---|---|---|
+| `scripts/activate-harness.test.sh:581` — "no shipped template is an unmapped declaration error" | drop `\|eldato-disk-reaper-cache` from `installer_for()` | T1 `:581` | author-measured pre-fix output carries `DECLARATION ERROR … must UNKNOWN`; UNVERIFIED here — `bash scripts/activate-harness.test.sh` |
+
+CLEAN
+BVMEASURED
+  FIXTURE_NO_MARKER=1
   run "$BV" 2284
   [ "$(rc_of)" = "7" ]; ck $? "the MUTANT without the blanking refuses the same row again (rc=$(rc_of), want 7) - so the blanking is load-bearing"
   err_has "an unmapped declaration error"; ck $? "  ...naming the SAME fragment the pre-fix seam printed (the fixture reproduces the reported defect, not a lookalike)"
@@ -4953,6 +5017,7 @@ fi
 # is anchored at `^[[:space:]]*` on a CLEAN/ISSUES/`Verdict:` token, while a table row begins `|`). So
 # `CLEAN — "3 blocking defects …"` is read exactly as the pre-#4253 seam read it, on every pass.
 reset; printf '**Verdict:** CLEAN — "3 blocking defects in the parser".\n' > "$TMP/reviewer-out"
+FIXTURE_NO_MARKER=1
 run "$SRC" 2284
 [ "$(rc_of)" = "7" ]; ck $? "a verdict-shaped line QUOTING a count is still refused (rc=$(rc_of), want 7) - blanking cannot un-refuse the verdict channel"
 no_record; ck $? "  ...nothing recorded"
@@ -4964,6 +5029,7 @@ err_has "The count sits ON the verdict-shaped line above"; ck $? "  ...and the m
 # prose would be unblanked and would refuse for a reason this row could not attribute). A reviewer that
 # smuggles its blocker into quotes still gets refused by the quotation's own words.
 reset; printf '| assertion "2 blocking defects remain in the parser" | x |\nCLEAN\n' > "$TMP/reviewer-out"
+FIXTURE_NO_MARKER=1
 run "$SRC" 2284
 [ "$(rc_of)" = "7" ]; ck $? "a quoted phrase saying the defects REMAIN is still a finding (rc=$(rc_of), want 7)"
 no_record; ck $? "  ...nothing recorded"
@@ -4983,6 +5049,7 @@ no_record; ck $? "  ...nothing recorded"
 # ⚠️ NON-VACUITY: RED at `896b4a96` (the head that carries the defect) and GREEN after the window fix;
 # it also goes RED under `win = span` (blanking on the span's own words), which is what pins the window.
 reset; printf '| the suite reports "2 blocking defects" still open |\nCLEAN\n' > "$TMP/reviewer-out"
+FIXTURE_NO_MARKER=1
 run "$SRC" 2284
 [ "$(rc_of)" = "7" ]; ck $? "a quoted count whose LIVENESS CUE is outside the quotation still refuses (rc=$(rc_of), want 7)"
 no_record; ck $? "  ...nothing recorded, so no signed clean is minted over it"
@@ -4994,6 +5061,7 @@ err_has '2 blocking defects'; ck $? "  ...and the count it refused over is print
 # ENFORCED the fail-open — a later fix would have had to change a test to close it. The residual that
 # remains is table-row-only, and §BV(1) pins its recording side while (4)/(4b) pin the refusal side.
 reset; printf 'The parser has "3 blocking defects in it".\nCLEAN\n' > "$TMP/reviewer-out"
+FIXTURE_NO_MARKER=1
 run "$SRC" 2284
 [ "$(rc_of)" = "7" ]; ck $? "a quoted count on an ORDINARY line is a reported finding again (rc=$(rc_of), want 7) - the declared fail-open is CLOSED"
 no_record; ck $? "  ...nothing recorded, so no signed clean is minted over it"
@@ -5005,6 +5073,7 @@ err_has '3 blocking defects'; ck $? "  ...and the count it refused over is print
 # with no verdict word at all. This is the reopened issue's demand — `the parser could not reconcile a
 # count with a verdict, which is the parser's problem to name, not the reviewer's fault to blame for`.
 reset; printf 'Summary: I found two blocking defects:\n- one in the parser\nCLEAN\n' > "$TMP/reviewer-out"
+FIXTURE_NO_MARKER=1
 run "$SRC" 2284
 [ "$(rc_of)" = "7" ]; ck $? "a live count on an ordinary line still refuses (rc=$(rc_of), want 7) - the direction is unchanged"
 err_not_has "a verdict-shaped line ALSO reports"; ck $? "  ...and it no longer claims the count sat on a verdict-shaped line (that line carried no verdict word)"
@@ -5025,18 +5094,20 @@ err_not_has "self-contradicting"; ck $? "  ...and the terminal refusal does NOT 
 # `_cue` test decides what survives the articles arm; if one gains a word the other lacks, a quotation
 # is live to one reader and dead to the other — the drift MEMORY.md records for VD_ISSUES, one grammar
 # over. Both are derived from the SUT, so an edit to either alone is red.
-_BV_UNQ_LINE="$(grep -n 'live = (win ~' "$SRC" | head -1 | cut -d: -f1)"
-[ -n "$_BV_UNQ_LINE" ]; ck $? "the quotation reader's liveness line was located (line ${_BV_UNQ_LINE:-<none>})"
-_BV_UNQ_VOC="$(awk 'index($0,"live = (win ~ /("){ p="live = (win ~ /("; s=substr($0,index($0,p)+length(p)); print substr(s,1,index(s,")")-1) }' "$SRC" | head -1)"
-_BV_CUE_VOC="$(awk 'index($0,"_cue !~ /^[^.;:,!?()]*("){ p="_cue !~ /^[^.;:,!?()]*("; s=substr($0,index($0,p)+length(p)); print substr(s,1,index(s,")")-1) }' "$SRC" | head -1)"
-[ -n "$_BV_UNQ_VOC" ] && [ -n "$_BV_CUE_VOC" ]; ck $? "both liveness vocabularies were extracted live from the script (quotation='${_BV_UNQ_VOC:-<none>}')"
-[ "$_BV_UNQ_VOC" = "$_BV_CUE_VOC" ]; ck $? "  ...and they are IDENTICAL, so no word can be live to one reader and dead to the other (cue='${_BV_CUE_VOC:-<none>}')"
-# ⛔ THE EXACT SET, NOT ITS TWO ENDS (P3, fresh review at `0dd5e5519`): the previous row was
-# `case "$_BV_UNQ_VOC" in remain\|*\|left)`, whose `\|` are LITERAL — it only required the string to
-# BEGIN `remain|` and END `|left`, so deleting `still|open|unresolved|unfixed|outstanding|reopened`
-# from BOTH readers kept it green (measured: `remainXleft` → 0; the shortened set → 0). The vocabulary
-# decides which quotations survive blanking, so a silent shrink re-grades reviews unseen.
-[ "$_BV_UNQ_VOC" = 'remain|remains|still|open|unresolved|unfixed|outstanding|reopened|left' ]; ck $? "  ...and it is EXACTLY the expected cue set, so no word can be dropped from both readers at once (got '${_BV_UNQ_VOC}')"
+# #4821: single BEGIN declaration (`live_words`) drives live_re, cue_live_re, and p3_live_re — no duplicate literal anywhere.
+_BV_LV_WORDS="$(awk 'match($0, /^[[:space:]]*live_words = "[^"]+"/){ s=substr($0, RSTART, RLENGTH); sub(/^[[:space:]]*live_words = "/, "", s); sub(/"$/, "", s); print s }' "$SRC")"
+[ "$_BV_LV_WORDS" = 'remain|remains|remaining|still|open|unresolved|unfixed|outstanding|reopened|left' ]; ck $? "live_words in BEGIN is the exact unified #4821 cue set (got '${_BV_LV_WORDS:-<none>}')"
+_BV_LIVE_RE="$(grep -c 'live_re = "(^|\[^\[:alnum:\]\])(" live_words ")(\[^\[:alnum:\]\]|\$)"' "$SRC" || true)"
+[ "$_BV_LIVE_RE" = "1" ]; ck $? "live_re derives from live_words with left word boundary (count=$_BV_LIVE_RE)"
+_BV_CUE_RE="$(grep -c 'cue_live_re = "\^(\[\^.;:,!?()\]\*\[^\[:alnum:\].;:,!?()\])?(" live_words ")(\[^\[:alnum:\]\]|\$)"' "$SRC" || true)"
+[ "$_BV_CUE_RE" = "1" ]; ck $? "cue_live_re derives from live_words with non-alnum boundary (count=$_BV_CUE_RE)"
+_BV_P3_RE="$(grep -c 'p3_live_re = live_re' "$SRC" || true)"
+[ "$_BV_P3_RE" = "1" ]; ck $? "p3_live_re aliases live_re (count=$_BV_P3_RE)"
+_BV_ISLIVE="$(grep -c 'live = (win ~ live_re)' "$SRC" || true)"
+_BV_CUE_USES="$(grep -c '_cue !~ cue_live_re' "$SRC" || true)"
+[ "$_BV_ISLIVE" = "1" ] && [ "$_BV_CUE_USES" = "2" ]; ck $? "_is_live() and both _cue checks consume live_re / cue_live_re (is_live=$_BV_ISLIVE cue_uses=$_BV_CUE_USES)"
+_BV_P3_USES="$(grep -c '[! ]~ p3_live_re' "$SRC" || true)"
+[ "$_BV_P3_USES" = "3" ]; ck $? "all 3 p3_live_re consumer sites consume p3_live_re (count=$_BV_P3_USES)"
 
 # (7) ⛔ THE MEASURED FAIL-OPEN, PINNED (P1, fresh review at `f3875382b204`). This is the line the review
 # ran against the head: blanking EVERY quotation turned a STATED non-zero count of blocking findings
@@ -5046,6 +5117,7 @@ _BV_CUE_VOC="$(awk 'index($0,"_cue !~ /^[^.;:,!?()]*("){ p="_cue !~ /^[^.;:,!?()
 # (measured there: the span was replaced before the three arms, so this line reported nothing while its
 # unquoted twin still refused) and GREEN here; §BV(8) is the mutant that re-opens it.
 reset; printf 'I found "3 blocking defects" in the parser.\nCLEAN\n' > "$TMP/reviewer-out"
+FIXTURE_NO_MARKER=1
 run "$SRC" 2284
 [ "$(rc_of)" = "7" ]; ck $? "a QUOTED count on an ordinary prose line is still a finding (rc=$(rc_of), want 7) - the P1 fail-open"
 no_record; ck $? "  ...nothing recorded, so no signed clean is minted over a stated blocker"
@@ -5056,6 +5128,7 @@ err_has '3 blocking defects'; ck $? "  ...and the count is printed, not blanked 
 # contains a shell pipeline). `I found "3 blocking defects"` must refuse wherever it is written, so the
 # stricter test is pinned here and (9) shows what the cheaper one would have cost.
 reset; printf 'The suite runs `grep x | wc -l` and found "3 blocking defects" in the parser.\nCLEAN\n' > "$TMP/reviewer-out"
+FIXTURE_NO_MARKER=1
 run "$SRC" 2284
 [ "$(rc_of)" = "7" ]; ck $? "a quoted count in prose that happens to contain a PIPE is still a finding (rc=$(rc_of), want 7)"
 
@@ -5068,8 +5141,11 @@ if cmp -s "$SRC" "$BV2"; then
   fail "the table-row-gate mutation did not apply - this control proves NOTHING"
 else
   reset; printf 'I found "3 blocking defects" in the parser.\nCLEAN\n' > "$TMP/reviewer-out"
+  FIXTURE_NO_MARKER=1
   run "$BV2" 2284
-  [ "$(rc_of)" = "0" ]; ck $? "the MUTANT that blanks EVERY line records the same prose count (rc=$(rc_of), want 0) - so the table-row gate is what refuses it"
+  [ "$(rc_of)" = "6" ]; ck $? "the MUTANT that blanks EVERY line skips refuse_counted_clean on the markerless prose count and hits require_verdict_marker (rc=$(rc_of), want 6)"
+  no_record; ck $? "  ...nothing recorded"
+  err_has "no structured verdict marker"; ck $? "  ...stopped by require_verdict_marker, NOT the count-classifier"
   reset; FIXTURE_NO_MUTATION=1
   cat > "$TMP/reviewer-out" <<'BVMEASURED'
 ## MUTATION ATTRIBUTION
@@ -5093,8 +5169,11 @@ if cmp -s "$SRC" "$BV3"; then
   fail "the any-pipe-gate mutation did not apply - this control proves NOTHING"
 else
   reset; printf 'The suite runs `grep x | wc -l` and found "3 blocking defects" in the parser.\nCLEAN\n' > "$TMP/reviewer-out"
+  FIXTURE_NO_MARKER=1
   run "$BV3" 2284
-  [ "$(rc_of)" = "0" ]; ck $? "the MUTANT with the cheap any-pipe gate RECORDS that prose count (rc=$(rc_of), want 0) - so anchoring the gate to the line start is load-bearing"
+  [ "$(rc_of)" = "6" ]; ck $? "the MUTANT with the cheap any-pipe gate skips refuse_counted_clean on the markerless prose count and hits require_verdict_marker (rc=$(rc_of), want 6)"
+  no_record; ck $? "  ...nothing recorded"
+  err_has "no structured verdict marker"; ck $? "  ...stopped by require_verdict_marker, NOT the count-classifier"
 fi
 rm -f "$BV" "$BV2" "$BV3"; reset
 # ══ end §BV ══
@@ -5753,7 +5832,7 @@ run "$SRC" 2284
 # (22) MUTATION: the exemption is what makes §BX(1) pass — force it off and the SAME transcript is
 # refused again, so the control cannot be satisfied by the fixture.
 MUT_BX="$TMP/mutant-no-mut-section-exemption.sh"
-sed 's/^    if (gsub(.*) continue$/    if (0) continue/' "$SRC" > "$MUT_BX"
+sed 's/^    if (_in_mut && !_row_states_finding(scan_raw)) continue$/    if (0) continue/' "$SRC" > "$MUT_BX"
 chmod +x "$MUT_BX"
 if cmp -s "$SRC" "$MUT_BX"; then
   fail "§BX(22) the mutation did not apply — the anchored exemption line changed shape, so this control proves NOTHING"
@@ -5799,6 +5878,7 @@ FIXTURE_NO_MARKER=1; FIXTURE_NO_MUTATION=1
 run "$SRC" 2284
 [ "$(rc_of)" = "0" ]; ck $? "§BX(25) a mutation row naming '§BX(5)–(7) findings' is not a reported count (rc=$(rc_of), want 0)"
 [ -f "$TMP/record-argv.txt" ]; ck $? "§BX(26) …and the record IS written"
+err_not_has "advisory (COUNT_SCAN_AWK prose heuristic"; ck $? "§BX(26b) …and COUNT_SCAN_AWK emitted NO advisory warning (MUT_ROWS_FILE suppression stayed non-vacuous)"
 
 # …and the same sentence OUTSIDE the mutation table is still a reported count: the exemption is the
 # block, not the phrasing.
@@ -5813,8 +5893,6 @@ cat > "$TMP/reviewer-out" <<'§BX_COUNTOUT'
 Found yesterday, out of scope: –(7) findings still open.
 
 CLEAN
-REVIEW_VERDICT: CLEAN
-FINDINGS_BLOCKING: 0
 §BX_COUNTOUT
 FIXTURE_NO_MARKER=1; FIXTURE_NO_MUTATION=1
 run "$SRC" 2284
@@ -6706,33 +6784,39 @@ run "$SRC" 2284
 [ "$(rc_of)" = "0" ]; ck $? "a [P3] note whose prose contains 'a live failure' RECORDS (rc=$(rc_of), want 0)"
 [ -f "$TMP/record-argv.txt" ]; ck $? "  ...a record was written"
 err_not_has "self-contradicting"; ck $? "  ...and nothing claims the reviewer contradicted itself"
+err_not_has "advisory (COUNT_SCAN_AWK prose heuristic"; ck $? "  ...and COUNT_SCAN_AWK did NOT fire (no advisory emitted)"
 
 # (2) the dated-filename shape: a digit run inside a plan filename is not a count of findings.
 reset; printf '[P3] docs/plans/2026-12-15-issue-16154-held-input-timing.md:9 — the reviewer was discussing duplicate document metadata.\nCLEAN\n' > "$TMP/reviewer-out"
 run "$SRC" 2284
 [ "$(rc_of)" = "0" ]; ck $? "a [P3] note with a dated filename (-15-issue) RECORDS (rc=$(rc_of), want 0)"
 [ -f "$TMP/record-argv.txt" ]; ck $? "  ...a record was written"
+err_not_has "advisory (COUNT_SCAN_AWK prose heuristic"; ck $? "  ...and COUNT_SCAN_AWK did NOT fire (no advisory emitted)"
 
 # (3) the hypothetical-article shape: "reports an error" describes a scenario, not one error finding.
 reset; printf '[P3] scripts/x.sh:3 — a cleanup assertion can obscure the original failure when teardown also reports an error.\nCLEAN\n' > "$TMP/reviewer-out"
 run "$SRC" 2284
 [ "$(rc_of)" = "0" ]; ck $? "a [P3] note whose prose contains 'an error' RECORDS (rc=$(rc_of), want 0)"
 [ -f "$TMP/record-argv.txt" ]; ck $? "  ...a record was written"
+err_not_has "advisory (COUNT_SCAN_AWK prose heuristic"; ck $? "  ...and COUNT_SCAN_AWK did NOT fire (no advisory emitted)"
 
 # (4) SMUGGLING CONTROL: a [P3] tag must not smuggle a blocking count past the reader.
 reset; printf '[P3] scripts/x.sh:1 — 1 blocking defect remains.\nCLEAN\n' > "$TMP/reviewer-out"
+FIXTURE_NO_MARKER=1
 run "$SRC" 2284
 [ "$(rc_of)" = "7" ]; ck $? "a [P3] note smuggling '1 blocking defect remains' still REFUSES (rc=$(rc_of), want 7)"
 no_record; ck $? "  ...nothing recorded"
 
 # (5) SMUGGLING CONTROL: a P0-P2 severity token in a multiplier is a blocking signal.
 reset; printf '[P3] scripts/x.sh:1 — P1 x 2.\nCLEAN\n' > "$TMP/reviewer-out"
+FIXTURE_NO_MARKER=1
 run "$SRC" 2284
 [ "$(rc_of)" = "7" ]; ck $? "a [P3] note smuggling 'P1 x 2' still REFUSES (rc=$(rc_of), want 7)"
 no_record; ck $? "  ...nothing recorded"
 
 # (6) SMUGGLING CONTROL: a P2 token bound to a non-zero count is a blocking signal.
 reset; printf '[P3] scripts/x.sh:1 — 2 P2 issues unresolved.\nCLEAN\n' > "$TMP/reviewer-out"
+FIXTURE_NO_MARKER=1
 run "$SRC" 2284
 [ "$(rc_of)" = "7" ]; ck $? "a [P3] note smuggling '2 P2 issues unresolved' still REFUSES (rc=$(rc_of), want 7)"
 no_record; ck $? "  ...nothing recorded"
@@ -6740,12 +6824,14 @@ no_record; ck $? "  ...nothing recorded"
 # (6a) SMUGGLING CONTROL: a P1 token in the PRE-count slot (mirror arm) smears the line — the
 # fragment-only gate never read the text before the count, so this smuggled blocker slipped through.
 reset; printf '[P3] scripts/x.sh:1 — P1 defects remaining: 2.\nCLEAN\n' > "$TMP/reviewer-out"
+FIXTURE_NO_MARKER=1
 run "$SRC" 2284
 [ "$(rc_of)" = "7" ]; ck $? "a [P3] note smuggling a PRE-count P1 ('P1 defects remaining: 2') still REFUSES (rc=$(rc_of), want 7)"
 no_record; ck $? "  ...nothing recorded"
 
 # (6b) SMUGGLING CONTROL: a P2 token in the PRE-count slot smears the line.
 reset; printf '[P3] scripts/x.sh:1 — P2 issues remaining: 2.\nCLEAN\n' > "$TMP/reviewer-out"
+FIXTURE_NO_MARKER=1
 run "$SRC" 2284
 [ "$(rc_of)" = "7" ]; ck $? "a [P3] note smuggling a PRE-count P2 ('P2 issues remaining: 2') still REFUSES (rc=$(rc_of), want 7)"
 no_record; ck $? "  ...nothing recorded"
@@ -6753,12 +6839,14 @@ no_record; ck $? "  ...nothing recorded"
 # (6c) SMUGGLING CONTROL: a P1 token AFTER the count smears the line — the fragment-only gate never
 # read the text after the count, so this smuggled blocker slipped through.
 reset; printf '[P3] scripts/x.sh:1 — 2 defects remain (P1).\nCLEAN\n' > "$TMP/reviewer-out"
+FIXTURE_NO_MARKER=1
 run "$SRC" 2284
 [ "$(rc_of)" = "7" ]; ck $? "a [P3] note smuggling a POST-count (P1) ('2 defects remain (P1)') still REFUSES (rc=$(rc_of), want 7)"
 no_record; ck $? "  ...nothing recorded"
 
 # (6d) SMUGGLING CONTROL: the word blocking AFTER the count smears the line.
 reset; printf '[P3] scripts/x.sh:1 — 2 defects remain, blocking.\nCLEAN\n' > "$TMP/reviewer-out"
+FIXTURE_NO_MARKER=1
 run "$SRC" 2284
 [ "$(rc_of)" = "7" ]; ck $? "a [P3] note smuggling a POST-count 'blocking' ('2 defects remain, blocking') still REFUSES (rc=$(rc_of), want 7)"
 no_record; ck $? "  ...nothing recorded"
@@ -6769,11 +6857,13 @@ reset; printf '[P3] scripts/x.sh:1 — non-blocking note: displays an error.\nCL
 run "$SRC" 2284
 [ "$(rc_of)" = "0" ]; ck $? "a [P3] note saying 'non-blocking' RECORDS (rc=$(rc_of), want 0)"
 [ -f "$TMP/record-argv.txt" ]; ck $? "  ...a record was written"
+err_not_has "advisory (COUNT_SCAN_AWK prose heuristic"; ck $? "  ...and COUNT_SCAN_AWK did NOT fire (no advisory emitted)"
 
 # (6e) SMUGGLING CONTROLS: PLURAL blocking tokens smear the line (the singular-only regex missed
 # them and each recorded a signed clean over a reported blocker).
 for _plural in '2 blockers remain' 'blockers remaining: 2' 'P1s: 2' 'P1s x 2'; do
   reset; printf '[P3] scripts/x.sh:1 — %s.\nCLEAN\n' "$_plural" > "$TMP/reviewer-out"
+  FIXTURE_NO_MARKER=1
   run "$SRC" 2284
   [ "$(rc_of)" = "7" ]; ck $? "a [P3] note smuggling the plural form '$_plural' still REFUSES (rc=$(rc_of), want 7)"
   no_record; ck $? "  ...nothing recorded"
@@ -6786,6 +6876,7 @@ done
 # never a countable noun — the count classifier's `noun` list must stay main's exact string.
 for _sev in '2 critical defects remain' '2 high-severity issues remain' '2 major bugs remain' '2 medium issues remain'; do
   reset; printf '[P3] scripts/x.sh:1 — %s.\nCLEAN\n' "$_sev" > "$TMP/reviewer-out"
+  FIXTURE_NO_MARKER=1
   run "$SRC" 2284
   [ "$(rc_of)" = "7" ]; ck $? "a [P3] note smuggling a word-severity count '$_sev' still REFUSES (rc=$(rc_of), want 7)"
   no_record; ck $? "  ...nothing recorded"
@@ -6796,18 +6887,21 @@ reset; printf '[P3] scripts/x.sh:1 — non-blockers note: displays an error.\nCL
 run "$SRC" 2284
 [ "$(rc_of)" = "0" ]; ck $? "a [P3] note saying 'non-blockers' RECORDS (rc=$(rc_of), want 0)"
 [ -f "$TMP/record-argv.txt" ]; ck $? "  ...a record was written"
+err_not_has "advisory (COUNT_SCAN_AWK prose heuristic"; ck $? "  ...and COUNT_SCAN_AWK did NOT fire (no advisory emitted)"
 
 # (3d) NEGATED WORD SEVERITY: 'non-critical' is stripped before the smear test, so the note records.
 reset; printf '[P3] scripts/x.sh:1 — non-critical note: displays an error.\nCLEAN\n' > "$TMP/reviewer-out"
 run "$SRC" 2284
 [ "$(rc_of)" = "0" ]; ck $? "a [P3] note saying 'non-critical' RECORDS (rc=$(rc_of), want 0)"
 [ -f "$TMP/record-argv.txt" ]; ck $? "  ...a record was written"
+err_not_has "advisory (COUNT_SCAN_AWK prose heuristic"; ck $? "  ...and COUNT_SCAN_AWK did NOT fire (no advisory emitted)"
 
 # (7b) ANCHOR CONTROL: a [P3] tag that is NOT the line's first token is not a non-blocking note, so
 # its article count is read as before. The fixture is an ARTICLE count (`an issue`, no live cue) —
 # the only shape the gate would skip — so it discriminates: the correct line-leading anchor refuses it
 # and the widened-anchor mutant (8b) records it (rc 0), the fail-open the anchor exists to prevent.
 reset; printf 'Found an issue (see [P3] note).\nCLEAN\n' > "$TMP/reviewer-out"
+FIXTURE_NO_MARKER=1
 run "$SRC" 2284
 [ "$(rc_of)" = "7" ]; ck $? "a MID-LINE [P3] with an article count ('Found an issue (see [P3] note)') still REFUSES (rc=$(rc_of), want 7)"
 no_record; ck $? "  ...nothing recorded"
@@ -6817,6 +6911,7 @@ no_record; ck $? "  ...nothing recorded"
 # gate would skip, so it discriminates the confinement: a mutant with p3note forced on would skip it
 # (rc 0); a numeric count (`2 defects remain`) would refuse through the numeric path and prove nothing.
 reset; printf 'Summary: an issue in the parser.\nCLEAN\n' > "$TMP/reviewer-out"
+FIXTURE_NO_MARKER=1
 run "$SRC" 2284
 [ "$(rc_of)" = "7" ]; ck $? "an article-count NON-[P3] line ('Summary: an issue in the parser.') still REFUSES (rc=$(rc_of), want 7)"
 no_record; ck $? "  ...nothing recorded"
@@ -6829,11 +6924,13 @@ reset; printf 'CLEAN — 2 major refactors applied.\n' > "$TMP/reviewer-out"
 run "$SRC" 2284
 [ "$(rc_of)" = "0" ]; ck $? "a non-[P3] line 'CLEAN — 2 major refactors applied.' RECORDS (rc=$(rc_of), want 0)"
 [ -f "$TMP/record-argv.txt" ]; ck $? "  ...a record was written"
+err_not_has "advisory (COUNT_SCAN_AWK prose heuristic"; ck $? "  ...and COUNT_SCAN_AWK did NOT fire (no advisory emitted)"
 
 reset; printf 'The 2 critical paths are covered by tests.\nCLEAN\n' > "$TMP/reviewer-out"
 run "$SRC" 2284
 [ "$(rc_of)" = "0" ]; ck $? "a non-[P3] line 'The 2 critical paths are covered by tests.' RECORDS (rc=$(rc_of), want 0)"
 [ -f "$TMP/record-argv.txt" ]; ck $? "  ...a record was written"
+err_not_has "advisory (COUNT_SCAN_AWK prose heuristic"; ck $? "  ...and COUNT_SCAN_AWK did NOT fire (no advisory emitted)"
 
 # (7d) SEVERITY-LESS LIVE COUNTS ON A [P3] LINE STILL REFUSE (issue #4233, round-6 [P1] — MEASURED:
 # the blanket `!p3_smear` skip suppressed the count reader's finding nouns — `defects`/`errors`/
@@ -6842,6 +6939,7 @@ run "$SRC" 2284
 # skips only an indefinite article with no live cue; a severity-less numeric count still refuses.
 for _count in '2 defects remain' '2 errors remain' '2 findings remain' '2 vulnerabilities remain'; do
   reset; printf '[P3] %s.\nCLEAN\n' "$_count" > "$TMP/reviewer-out"
+  FIXTURE_NO_MARKER=1
   run "$SRC" 2284
   [ "$(rc_of)" = "7" ]; ck $? "a [P3] note reporting the severity-less count '$_count' still REFUSES (rc=$(rc_of), want 7)"
   no_record; ck $? "  ...nothing recorded"
@@ -6850,6 +6948,7 @@ done
 # (7e) AN INDEFINITE ARTICLE STILL REFUSES WHEN THE LINE CARRIES A LIVE CUE — the article-skip reads
 # the clause + fragment + following text, so `a defect remains` (cue AFTER the noun) is not swallowed.
 reset; printf '[P3] a defect remains.\nCLEAN\n' > "$TMP/reviewer-out"
+FIXTURE_NO_MARKER=1
 run "$SRC" 2284
 [ "$(rc_of)" = "7" ]; ck $? "a [P3] note with an article + live cue ('a defect remains') still REFUSES (rc=$(rc_of), want 7)"
 no_record; ck $? "  ...nothing recorded"
@@ -6859,6 +6958,7 @@ no_record; ck $? "  ...nothing recorded"
 # regardless of p3_smear; removing e.g. `blocking` from the alternation would not redden the suite).
 for _art in 'a critical error' 'a blocking defect' 'a blocker' 'a high issue' 'a major bug' 'a medium issue' 'a P1 issue'; do
   reset; printf '[P3] %s.\nCLEAN\n' "$_art" > "$TMP/reviewer-out"
+  FIXTURE_NO_MARKER=1
   run "$SRC" 2284
   [ "$(rc_of)" = "7" ]; ck $? "a [P3] note with an article + smear word ('$_art') still REFUSES (rc=$(rc_of), want 7)"
   no_record; ck $? "  ...nothing recorded"
@@ -6872,6 +6972,7 @@ done
 # forward-arm fragment whose numeral IS the bare article.
 for _num in 'half a dozen defects' 'a couple of issues' 'a dozen defects' 'defects: half a dozen' '(a) defect'; do
   reset; printf '[P3] %s.\nCLEAN\n' "$_num" > "$TMP/reviewer-out"
+  FIXTURE_NO_MARKER=1
   run "$SRC" 2284
   [ "$(rc_of)" = "7" ]; ck $? "a [P3] note reporting a spelled/compound numeral ('$_num') still REFUSES (rc=$(rc_of), want 7)"
   no_record; ck $? "  ...nothing recorded"
@@ -6884,6 +6985,13 @@ if cmp -s "$SRC" "$CG_MUT"; then
   fail "the p3note mutation did not apply - this control proves NOTHING"
 else
   reset; printf '[P3] tools/fleet/remote_dispatch.py:195 — It is a one-line revert to a live failure mode.\nCLEAN\n' > "$TMP/reviewer-out"
+  FIXTURE_NO_MARKER=1
+  run "$SRC" 2284
+  [ "$(rc_of)" = "6" ]; ck $? "unmutated SUT skips refuse_counted_clean on the markerless [P3] line and hits require_verdict_marker (rc=$(rc_of), want 6)"
+  no_record; ck $? "  ...nothing recorded"
+  err_has "no structured verdict marker"; ck $? "  ...stopped by require_verdict_marker, NOT COUNT_SCAN_AWK"
+  reset; printf '[P3] tools/fleet/remote_dispatch.py:195 — It is a one-line revert to a live failure mode.\nCLEAN\n' > "$TMP/reviewer-out"
+  FIXTURE_NO_MARKER=1
   run "$CG_MUT" 2284
   [ "$(rc_of)" = "7" ]; ck $? "the MUTANT with p3note forced off refuses the same [P3] line (rc=$(rc_of), want 7) - so the gate is load-bearing"
   err_has "a live failure"; ck $? "  ...naming the same fragment the pre-fix seam printed"
@@ -6892,18 +7000,25 @@ fi
 rm -f "$CG_MUT"; reset
 
 # (8b) ANCHOR MUTATION CONTROL (round-7 [P2]): widen the anchor to `line ~ /\[p3\]/` (recognise a
-# mid-line [P3] as a note) and the article-count anchor fixture records — the fail-open the
-# line-leading anchor exists to prevent. This is what makes (7b) discriminating rather than a
-# numeric-count tautology.
+# mid-line [P3] as a note) and the article-count anchor fixture skips refuse_counted_clean (hitting
+# require_verdict_marker rc=6 when markerless) — the fail-open the line-leading anchor exists to
+# prevent. This is what makes (7b) discriminating rather than a numeric-count tautology.
 CG_ANCHOR_MUT="$TMP/mutant-p3note-anchor.sh"
 sed 's#^  p3note = .*#  p3note = (line ~ /\\[p3\\]/)#' "$SRC" > "$CG_ANCHOR_MUT"
 if cmp -s "$SRC" "$CG_ANCHOR_MUT"; then
   fail "the p3note-anchor mutation did not apply - this control proves NOTHING"
 else
   reset; printf 'Found an issue (see [P3] note).\nCLEAN\n' > "$TMP/reviewer-out"
+  FIXTURE_NO_MARKER=1
+  run "$SRC" 2284
+  [ "$(rc_of)" = "7" ]; ck $? "unmutated SUT refuses the markerless mid-line [P3] article count (rc=$(rc_of), want 7)"
+  no_record; ck $? "  ...nothing recorded"
+  reset; printf 'Found an issue (see [P3] note).\nCLEAN\n' > "$TMP/reviewer-out"
+  FIXTURE_NO_MARKER=1
   run "$CG_ANCHOR_MUT" 2284
-  [ "$(rc_of)" = "0" ]; ck $? "the MUTANT with a widened p3note anchor RECORDS the mid-line [P3] article count (rc=$(rc_of), want 0) - so the line-leading anchor is load-bearing"
-  [ -f "$TMP/record-argv.txt" ]; ck $? "  ...a record was written (the false clean the anchor prevents)"
+  [ "$(rc_of)" = "6" ]; ck $? "the MUTANT with a widened p3note anchor skips refuse_counted_clean on the markerless mid-line [P3] article count (rc=$(rc_of), want 6)"
+  no_record; ck $? "  ...nothing recorded"
+  err_has "no structured verdict marker"; ck $? "  ...stopped by require_verdict_marker, NOT COUNT_SCAN_AWK"
 fi
 rm -f "$CG_ANCHOR_MUT"; reset
 
@@ -7124,6 +7239,7 @@ for _ci_row in \
   run "$SRC" 2284
   [ "$(rc_of)" = "0" ]; ck $? "§CI(1) quote-bearing MUTATION ATTRIBUTION row records CLEAN (rc=$(rc_of), want 0)"
   [ -f "$TMP/record-argv.txt" ]; ck $? "  ...a record was written"
+  err_not_has "advisory (COUNT_SCAN_AWK prose heuristic"; ck $? "  ...and COUNT_SCAN_AWK did NOT fire (no advisory emitted)"
 done
 
 # (2) Pipe-less quote-bearing MUTATION ATTRIBUTION row (§BX(20) parity) & unbalanced benign `"` record CLEAN
@@ -7132,18 +7248,21 @@ printf '## MUTATION ATTRIBUTION\nassertion | mutant | reddened row | observed\n-
 run "$SRC" 2284
 [ "$(rc_of)" = "0" ]; ck $? "§CI(2a) pipe-less quote-bearing MUTATION ATTRIBUTION row records CLEAN (rc=$(rc_of), want 0)"
 [ -f "$TMP/record-argv.txt" ]; ck $? "  ...a record was written"
+err_not_has "advisory (COUNT_SCAN_AWK prose heuristic"; ck $? "  ...and COUNT_SCAN_AWK did NOT fire (no advisory emitted)"
 
 reset; FIXTURE_NO_MUTATION=1
 printf '## MUTATION ATTRIBUTION\n| assertion | mutant | reddened row | observed |\n|---|---|---|---|\n| `sed '\''s/"//'\''` | 503 counts a failure | `sed '\''s/"//'\''` | UNVERIFIED |\nCLEAN\nREVIEW_VERDICT: CLEAN\nFINDINGS_BLOCKING: 0\n' > "$TMP/reviewer-out"
 run "$SRC" 2284
 [ "$(rc_of)" = "0" ]; ck $? "§CI(2b) benign unbalanced single-quote in code cell + unquoted metadata records CLEAN (rc=$(rc_of), want 0)"
 [ -f "$TMP/record-argv.txt" ]; ck $? "  ...a record was written"
+err_not_has "advisory (COUNT_SCAN_AWK prose heuristic"; ck $? "  ...and COUNT_SCAN_AWK did NOT fire (no advisory emitted)"
 
 reset; FIXTURE_NO_MUTATION=1
 printf '## MUTATION ATTRIBUTION\n| assertion | mutant | reddened row | observed |\n|---|---|---|---|\n| `tests/x.sh:1` — 503 counts a failure (`"usage unavailable"` absent) | guard still runs | T1 | UNVERIFIED |\nCLEAN\nREVIEW_VERDICT: CLEAN\nFINDINGS_BLOCKING: 0\n' > "$TMP/reviewer-out"
 run "$SRC" 2284
 [ "$(rc_of)" = "0" ]; ck $? "§CI(2c) cue-less unquoted metadata + cue-less quoted span on quote-bearing row records CLEAN (rc=$(rc_of), want 0)"
 [ -f "$TMP/record-argv.txt" ]; ck $? "  ...a record was written"
+err_not_has "advisory (COUNT_SCAN_AWK prose heuristic"; ck $? "  ...and COUNT_SCAN_AWK did NOT fire (no advisory emitted)"
 
 # (3) Real-world #4665 [P3] list-prefixed & cross-clause semicolon/sentence notes record CLEAN
 for _ci_p3 in \
@@ -7157,9 +7276,10 @@ for _ci_p3 in \
   run "$SRC" 2284
   [ "$(rc_of)" = "0" ]; ck $? "§CI(3) [P3] list-prefix / cross-clause note records CLEAN (rc=$(rc_of): $_ci_p3)"
   [ -f "$TMP/record-argv.txt" ]; ck $? "  ...a record was written"
+  err_not_has "advisory (COUNT_SCAN_AWK prose heuristic"; ck $? "  ...and COUNT_SCAN_AWK did NOT fire (no advisory emitted)"
 done
 
-# (4) Adversarial fail-closed controls inside MUTATION ATTRIBUTION rows (all MUST refuse rc=7)
+# (4) Adversarial fail-closed controls inside MUTATION ATTRIBUTION rows (markerless via FIXTURE_NO_MARKER=1; all MUST refuse rc=7)
 for _ci_mut_blk in \
   '| `tests/x.sh:1` | "2 blocking defects remain" | r | o |' \
   '| `tests/x.sh:1` | "2 blocking defects" still open | r | o |' \
@@ -7185,13 +7305,14 @@ for _ci_mut_blk in \
   '| 2 blocking defects | mutant | "foo | still open |' \
   '| 2 blocking defects | "foo | bar" | still open |'; do
   reset; FIXTURE_NO_MUTATION=1
-  printf '## MUTATION ATTRIBUTION\n| assertion | mutant | reddened row | observed |\n|---|---|---|---|\n%s\nCLEAN\nREVIEW_VERDICT: CLEAN\nFINDINGS_BLOCKING: 0\n' "$_ci_mut_blk" > "$TMP/reviewer-out"
+  printf '## MUTATION ATTRIBUTION\n| assertion | mutant | reddened row | observed |\n|---|---|---|---|\n%s\nCLEAN\n' "$_ci_mut_blk" > "$TMP/reviewer-out"
+  FIXTURE_NO_MARKER=1
   run "$SRC" 2284
   [ "$(rc_of)" = "7" ]; ck $? "§CI(4) adversarial MUTATION ATTRIBUTION blocker still refuses rc=7 (got $(rc_of): $_ci_mut_blk)"
   no_record; ck $? "  ...nothing recorded"
 done
 
-# (5) Adversarial fail-closed controls on [P3], p3_smear, and non-[P3] contrastive negation (all MUST refuse rc=7)
+# (5) Adversarial fail-closed controls on [P3], p3_smear, and non-[P3] contrastive negation (markerless via FIXTURE_NO_MARKER=1; all MUST refuse rc=7)
 for _ci_p3_blk in \
   '- [P3] scripts/x.sh:1 — 2 defects remain.' \
   '- [P3] scripts/x.sh:1 — a blocking defect.' \
@@ -7205,7 +7326,8 @@ for _ci_p3_blk in \
   'This is not a pre-existing bug.' \
   'This is not a blocking defect.'; do
   reset
-  printf '%s\nCLEAN\nREVIEW_VERDICT: CLEAN\nFINDINGS_BLOCKING: 0\n' "$_ci_p3_blk" > "$TMP/reviewer-out"
+  printf '%s\nCLEAN\n' "$_ci_p3_blk" > "$TMP/reviewer-out"
+  FIXTURE_NO_MARKER=1
   run "$SRC" 2284
   [ "$(rc_of)" = "7" ]; ck $? "§CI(5) adversarial [P3] / contrastive-negation line refuses rc=7 (got $(rc_of): $_ci_p3_blk)"
   no_record; ck $? "  ...nothing recorded"
@@ -7216,81 +7338,111 @@ MUT_CI1="$TMP/mutant-4665-mutflag.sh"
 sed 's/^      _mut_flag=1$/      _mut_flag=0/' "$SRC" > "$MUT_CI1"; chmod +x "$MUT_CI1"
 if cmp -s "$SRC" "$MUT_CI1"; then fail "§CI mut_flag mutant missed"; else
   pass "§CI mut_flag mutant applied"
-  reset; FIXTURE_NO_MUTATION=1
-  printf '## MUTATION ATTRIBUTION\n| assertion | mutant | reddened row | observed |\n|---|---|---|---|\n| `tests/test_index_docs_api.py` — 503 counts a failure (`"usage unavailable"` absent) | drop | T1 | UNVERIFIED |\nCLEAN\nREVIEW_VERDICT: CLEAN\nFINDINGS_BLOCKING: 0\n' > "$TMP/reviewer-out"
+  reset; FIXTURE_NO_MUTATION=1; FIXTURE_NO_MARKER=1
+  printf '## MUTATION ATTRIBUTION\n| assertion | mutant | reddened row | observed |\n|---|---|---|---|\n| `tests/test_index_docs_api.py` — 503 counts a failure (`"usage unavailable"` absent) | drop | T1 | UNVERIFIED |\nCLEAN\n' > "$TMP/reviewer-out"
+  run "$SRC" 2284; [ "$(rc_of)" = "6" ]; ck $? "§CI unmutated SUT skips refuse_counted_clean on markerless mut_flag row (rc=$(rc_of), want 6)"
+  no_record; ck $? "  ...nothing recorded"
+  err_has "no structured verdict marker"; ck $? "  ...stopped by require_verdict_marker, NOT COUNT_SCAN_AWK"
+  reset; FIXTURE_NO_MUTATION=1; FIXTURE_NO_MARKER=1
+  printf '## MUTATION ATTRIBUTION\n| assertion | mutant | reddened row | observed |\n|---|---|---|---|\n| `tests/test_index_docs_api.py` — 503 counts a failure (`"usage unavailable"` absent) | drop | T1 | UNVERIFIED |\nCLEAN\n' > "$TMP/reviewer-out"
   run "$MUT_CI1" 2284; [ "$(rc_of)" = "7" ]; ck $? "§CI mut_flag mutant reverts to rc=7 on 503 counts a failure (rc=$(rc_of), want 7)"
+  no_record; ck $? "  ...nothing recorded"
 fi
 
 MUT_CI2="$TMP/mutant-4665-p3cue.sh"
 sed 's/^      sub(.*_p3cue)$/      _p3cue = _cue/' "$SRC" > "$MUT_CI2"; chmod +x "$MUT_CI2"
 if cmp -s "$SRC" "$MUT_CI2"; then fail "§CI p3cue mutant missed"; else
   pass "§CI p3cue mutant applied"
-  reset
-  printf '[P3] scripts/x.sh:10 — Not a correctness issue; the old path still runs.\nCLEAN\nREVIEW_VERDICT: CLEAN\nFINDINGS_BLOCKING: 0\n' > "$TMP/reviewer-out"
+  reset; FIXTURE_NO_MARKER=1
+  printf '[P3] scripts/x.sh:10 — Not a correctness issue; the old path still runs.\nCLEAN\n' > "$TMP/reviewer-out"
+  run "$SRC" 2284; [ "$(rc_of)" = "6" ]; ck $? "§CI unmutated SUT skips refuse_counted_clean on markerless cross-clause [P3] note (rc=$(rc_of), want 6)"
+  no_record; ck $? "  ...nothing recorded"
+  err_has "no structured verdict marker"; ck $? "  ...stopped by require_verdict_marker, NOT COUNT_SCAN_AWK"
+  reset; FIXTURE_NO_MARKER=1
+  printf '[P3] scripts/x.sh:10 — Not a correctness issue; the old path still runs.\nCLEAN\n' > "$TMP/reviewer-out"
   run "$MUT_CI2" 2284; [ "$(rc_of)" = "7" ]; ck $? "§CI p3cue mutant reverts to rc=7 on cross-clause [P3] note (rc=$(rc_of), want 7)"
+  no_record; ck $? "  ...nothing recorded"
 fi
 
 MUT_CI3="$TMP/mutant-4665-p3list.sh"
 sed 's#^  p3note = .*#  p3note = (line ~ /^[[:space:]]*\\[p3\\]([^[:alnum:]]|$)/)#' "$SRC" > "$MUT_CI3"; chmod +x "$MUT_CI3"
 if cmp -s "$SRC" "$MUT_CI3"; then fail "§CI p3list mutant missed"; else
   pass "§CI p3list mutant applied"
-  reset
-  printf -- '- [P3] scripts/x.sh:10 — so this is a body overstatement, not a code defect.\nCLEAN\nREVIEW_VERDICT: CLEAN\nFINDINGS_BLOCKING: 0\n' > "$TMP/reviewer-out"
+  reset; FIXTURE_NO_MARKER=1
+  printf -- '- [P3] scripts/x.sh:10 — so this is a body overstatement, not a code defect.\nCLEAN\n' > "$TMP/reviewer-out"
+  run "$SRC" 2284; [ "$(rc_of)" = "6" ]; ck $? "§CI unmutated SUT skips refuse_counted_clean on markerless bulleted [P3] note (rc=$(rc_of), want 6)"
+  no_record; ck $? "  ...nothing recorded"
+  err_has "no structured verdict marker"; ck $? "  ...stopped by require_verdict_marker, NOT COUNT_SCAN_AWK"
+  reset; FIXTURE_NO_MARKER=1
+  printf -- '- [P3] scripts/x.sh:10 — so this is a body overstatement, not a code defect.\nCLEAN\n' > "$TMP/reviewer-out"
   run "$MUT_CI3" 2284; [ "$(rc_of)" = "7" ]; ck $? "§CI p3list mutant reverts to rc=7 on bulleted [P3] note (rc=$(rc_of), want 7)"
+  no_record; ck $? "  ...nothing recorded"
 fi
 
 MUT_CI4="$TMP/mutant-4665-nomutgate.sh"
 sed 's/^      if (!mut_row && repair_led(cl)) continue$/      if (repair_led(cl)) continue/' "$SRC" > "$MUT_CI4"; chmod +x "$MUT_CI4"
 if cmp -s "$SRC" "$MUT_CI4"; then fail "§CI !mut_row repair_led mutant missed"; else
   pass "§CI !mut_row repair_led mutant applied"
-  reset; FIXTURE_NO_MUTATION=1
-  printf '## MUTATION ATTRIBUTION\n| assertion | mutant | reddened row | observed |\n|---|---|---|---|\n| `tests/x.sh:1` | "some text" ; "fixed 2 blocking defects | remain" | x |\nCLEAN\nREVIEW_VERDICT: CLEAN\nFINDINGS_BLOCKING: 0\n' > "$TMP/reviewer-out"
-  run "$MUT_CI4" 2284; [ "$(rc_of)" = "0" ]; ck $? "§CI !mut_row mutant fails open (rc=0) on ; fixed 2 blocking defects inside comb (rc=$(rc_of), want 0)"
+  reset; FIXTURE_NO_MUTATION=1; FIXTURE_NO_MARKER=1
+  printf '## MUTATION ATTRIBUTION\n| assertion | mutant | reddened row | observed |\n|---|---|---|---|\n| `tests/x.sh:1` | "some text" ; "fixed 2 blocking defects | remain" | x |\nCLEAN\n' > "$TMP/reviewer-out"
+  run "$MUT_CI4" 2284; [ "$(rc_of)" = "6" ]; ck $? "§CI !mut_row mutant bypasses refuse_counted_clean (hits require_verdict_marker rc=6) on ; fixed 2 blocking defects inside comb (rc=$(rc_of), want 6)"
+  no_record; ck $? "  ...nothing recorded"
+  err_has "no structured verdict marker"; ck $? "  ...stopped by require_verdict_marker, NOT the count-classifier"
 fi
 
 MUT_CI5="$TMP/mutant-4665-openodd.sh"
 sed 's/^          open_odd = comb$/          open_odd = ""/' "$SRC" > "$MUT_CI5"; chmod +x "$MUT_CI5"
 if cmp -s "$SRC" "$MUT_CI5"; then fail "§CI open_odd mutant missed"; else
   pass "§CI open_odd mutant applied"
-  reset; FIXTURE_NO_MUTATION=1
-  printf '## MUTATION ATTRIBUTION\n| assertion | mutant | reddened row | observed |\n|---|---|---|---|\n| `sed '\''s/"//'\''` | "2 blocking defects | remain" | `sed '\''s/"//'\''` |\nCLEAN\nREVIEW_VERDICT: CLEAN\nFINDINGS_BLOCKING: 0\n' > "$TMP/reviewer-out"
-  run "$MUT_CI5" 2284; [ "$(rc_of)" = "0" ]; ck $? "§CI open_odd reset mutant fails open (rc=0) on benign odd quote before split live quote (rc=$(rc_of), want 0)"
+  reset; FIXTURE_NO_MUTATION=1; FIXTURE_NO_MARKER=1
+  printf '## MUTATION ATTRIBUTION\n| assertion | mutant | reddened row | observed |\n|---|---|---|---|\n| `sed '\''s/"//'\''` | "2 blocking defects | remain" | `sed '\''s/"//'\''` |\nCLEAN\n' > "$TMP/reviewer-out"
+  run "$MUT_CI5" 2284; [ "$(rc_of)" = "6" ]; ck $? "§CI open_odd reset mutant bypasses refuse_counted_clean (hits require_verdict_marker rc=6) on benign odd quote before split live quote (rc=$(rc_of), want 6)"
+  no_record; ck $? "  ...nothing recorded"
+  err_has "no structured verdict marker"; ck $? "  ...stopped by require_verdict_marker, NOT the count-classifier"
 fi
 
 MUT_CI6="$TMP/mutant-4665-tailodd.sh"
 sed 's/^  if (mut_row && open_odd != "" && _is_live(s)) {$/  if (0) {/' "$SRC" > "$MUT_CI6"; chmod +x "$MUT_CI6"
 if cmp -s "$SRC" "$MUT_CI6"; then fail "§CI tail open_odd mutant missed"; else
   pass "§CI tail open_odd mutant applied"
-  reset; FIXTURE_NO_MUTATION=1
-  printf '## MUTATION ATTRIBUTION\n| assertion | mutant | reddened row | observed |\n|---|---|---|---|\n| `tests/x.sh:1` | "2 blocking defects | still open | x |\nCLEAN\nREVIEW_VERDICT: CLEAN\nFINDINGS_BLOCKING: 0\n' > "$TMP/reviewer-out"
-  run "$MUT_CI6" 2284; [ "$(rc_of)" = "0" ]; ck $? "§CI tail open_odd mutant fails open (rc=0) on single odd quote followed by even live cell (rc=$(rc_of), want 0)"
+  reset; FIXTURE_NO_MUTATION=1; FIXTURE_NO_MARKER=1
+  printf '## MUTATION ATTRIBUTION\n| assertion | mutant | reddened row | observed |\n|---|---|---|---|\n| `tests/x.sh:1` | "2 blocking defects | still open | x |\nCLEAN\n' > "$TMP/reviewer-out"
+  run "$MUT_CI6" 2284; [ "$(rc_of)" = "6" ]; ck $? "§CI tail open_odd mutant bypasses refuse_counted_clean (hits require_verdict_marker rc=6) on single odd quote followed by even live cell (rc=$(rc_of), want 6)"
+  no_record; ck $? "  ...nothing recorded"
+  err_has "no structured verdict marker"; ck $? "  ...stopped by require_verdict_marker, NOT the count-classifier"
 fi
 
 MUT_CI7="$TMP/mutant-4665-unqlive.sh"
 sed 's/^      if (_is_live(unq)) /      if (0) /' "$SRC" > "$MUT_CI7"; chmod +x "$MUT_CI7"
 if cmp -s "$SRC" "$MUT_CI7"; then fail "§CI _is_live(unq) mutant missed"; else
   pass "§CI _is_live(unq) mutant applied"
-  reset; FIXTURE_NO_MUTATION=1
-  printf '## MUTATION ATTRIBUTION\n| assertion | mutant | reddened row | observed |\n|---|---|---|---|\n| `tests/x.sh:1` | 2 blocking defects remain | "usage unavailable" | o |\nCLEAN\nREVIEW_VERDICT: CLEAN\nFINDINGS_BLOCKING: 0\n' > "$TMP/reviewer-out"
-  run "$MUT_CI7" 2284; [ "$(rc_of)" = "0" ]; ck $? "§CI _is_live(unq) mutant fails open (rc=0) on unquoted live blocker in cue-less-quote row (rc=$(rc_of), want 0)"
+  reset; FIXTURE_NO_MUTATION=1; FIXTURE_NO_MARKER=1
+  printf '## MUTATION ATTRIBUTION\n| assertion | mutant | reddened row | observed |\n|---|---|---|---|\n| `tests/x.sh:1` | 2 blocking defects remain | "usage unavailable" | o |\nCLEAN\n' > "$TMP/reviewer-out"
+  run "$MUT_CI7" 2284; [ "$(rc_of)" = "6" ]; ck $? "§CI _is_live(unq) mutant bypasses refuse_counted_clean (hits require_verdict_marker rc=6) on unquoted live blocker in cue-less-quote row (rc=$(rc_of), want 6)"
+  no_record; ck $? "  ...nothing recorded"
+  err_has "no structured verdict marker"; ck $? "  ...stopped by require_verdict_marker, NOT the count-classifier"
 fi
 
 MUT_CI8="$TMP/mutant-4665-livequote-plain.sh"
 sed 's/^  if (mut_row && emit_plain) {$/  if (0) {/' "$SRC" > "$MUT_CI8"; chmod +x "$MUT_CI8"
 if cmp -s "$SRC" "$MUT_CI8"; then fail "§CI emit_plain mutant missed"; else
   pass "§CI emit_plain mutant applied"
-  reset; FIXTURE_NO_MUTATION=1
-  printf '## MUTATION ATTRIBUTION\n| assertion | mutant | reddened row | observed |\n|---|---|---|---|\n| `tests/x.sh:1` | 2 blocking defects | "still open" | o |\nCLEAN\nREVIEW_VERDICT: CLEAN\nFINDINGS_BLOCKING: 0\n' > "$TMP/reviewer-out"
-  run "$MUT_CI8" 2284; [ "$(rc_of)" = "0" ]; ck $? "§CI emit_plain mutant fails open (rc=0) when blocker count is unquoted and live cue is quoted (rc=$(rc_of), want 0)"
+  reset; FIXTURE_NO_MUTATION=1; FIXTURE_NO_MARKER=1
+  printf '## MUTATION ATTRIBUTION\n| assertion | mutant | reddened row | observed |\n|---|---|---|---|\n| `tests/x.sh:1` | 2 blocking defects | "still open" | o |\nCLEAN\n' > "$TMP/reviewer-out"
+  run "$MUT_CI8" 2284; [ "$(rc_of)" = "6" ]; ck $? "§CI emit_plain mutant bypasses refuse_counted_clean (hits require_verdict_marker rc=6) when blocker count is unquoted and live cue is quoted (rc=$(rc_of), want 6)"
+  no_record; ck $? "  ...nothing recorded"
+  err_has "no structured verdict marker"; ck $? "  ...stopped by require_verdict_marker, NOT the count-classifier"
 fi
 
 MUT_CI9="$TMP/mutant-4665-tailodd-plain.sh"
 sed 's/^    emit_plain = 1$/    emit_plain = emit_plain/' "$SRC" > "$MUT_CI9"; chmod +x "$MUT_CI9"
 if cmp -s "$SRC" "$MUT_CI9"; then fail "§CI tail open_odd plain mutant missed"; else
   pass "§CI tail open_odd plain mutant applied"
-  reset; FIXTURE_NO_MUTATION=1
-  printf '## MUTATION ATTRIBUTION\n| assertion | mutant | reddened row | observed |\n|---|---|---|---|\n| 2 blocking defects | mutant | "foo | still open |\nCLEAN\nREVIEW_VERDICT: CLEAN\nFINDINGS_BLOCKING: 0\n' > "$TMP/reviewer-out"
-  run "$MUT_CI9" 2284; [ "$(rc_of)" = "0" ]; ck $? "§CI tail open_odd plain mutant fails open (rc=0) when blocker count precedes unmatched odd quote (rc=$(rc_of), want 0)"
+  reset; FIXTURE_NO_MUTATION=1; FIXTURE_NO_MARKER=1
+  printf '## MUTATION ATTRIBUTION\n| assertion | mutant | reddened row | observed |\n|---|---|---|---|\n| 2 blocking defects | mutant | "foo | still open |\nCLEAN\n' > "$TMP/reviewer-out"
+  run "$MUT_CI9" 2284; [ "$(rc_of)" = "6" ]; ck $? "§CI tail open_odd plain mutant bypasses refuse_counted_clean (hits require_verdict_marker rc=6) when blocker count precedes unmatched odd quote (rc=$(rc_of), want 6)"
+  no_record; ck $? "  ...nothing recorded"
+  err_has "no structured verdict marker"; ck $? "  ...stopped by require_verdict_marker, NOT the count-classifier"
 fi
 
 rm -f "$MUT_CI1" "$MUT_CI2" "$MUT_CI3" "$MUT_CI4" "$MUT_CI5" "$MUT_CI6" "$MUT_CI7" "$MUT_CI8" "$MUT_CI9"; reset
@@ -7312,7 +7464,860 @@ if cmp -s "$SRC" "$MUT_CJ"; then fail "§CJ headless env mutant missed"; else
 fi
 rm -f "$MUT_CJ"; reset
 
-[ "$(( PASS - _AT_ENV_ASSERTIONS ))" -ge 1762 ]; ck $? "assertion-count pin: >= 1762 assertions outside the env-dependent §AT dialect loop (section loss tripwire)"
+# ── §CK (#4791): case-aware bare lowercase p0–p2 discrimination & call/subscript skip ──
+echo; echo "§CK (#4791): bare lowercase p0–p2 code-literal discrimination"
+
+# (1) Positive CLEAN: exact measured PR #4790 row + attribution-referenced sibling + unquoted + pipe-less
+reset; FIXTURE_NO_MUTATION=1
+cat > "$TMP/reviewer-out" <<'§CK_4790'
+## MUTATION ATTRIBUTION
+
+| assertion | mutant | reddened row | observed |
+|---|---|---|---|
+| Case 2 "multiple controller pids are comma-joined in RUNNING(pid p1,p2)" | change `tr ' ' ','` to `tr ' ' ' '` when printing `controller: RUNNING(pid …)` | `multiple controller pids are comma-joined in RUNNING(pid p1,p2)` | UNVERIFIED by execution; expected `[FAIL]` (`grep -Fx 'controller: RUNNING(pid 3999991,3999992)'` misses a space-joined line) |
+
+CLEAN
+REVIEW_VERDICT: CLEAN
+FINDINGS_BLOCKING: 0
+§CK_4790
+run "$SRC" 2284
+[ "$(rc_of)" = "0" ]; ck $? "§CK(1a) measured PR #4790 MUTATION ATTRIBUTION row with 'RUNNING(pid p1,p2)' records CLEAN (rc=$(rc_of), want 0)"
+[ -f "$TMP/record-argv.txt" ]; ck $? "  ...a record was written"
+
+reset; FIXTURE_NO_MUTATION=1
+cat > "$TMP/reviewer-out" <<'§CK_4790_ATTR'
+## MUTATION ATTRIBUTION
+
+| assertion | mutant | reddened row | observed |
+|---|---|---|---|
+| Case 2 "multiple controller pids are comma-joined in RUNNING(pid p1,p2)" | change `tr ' ' ','` to `tr ' ' ' '` | that P1 row | UNVERIFIED |
+
+CLEAN
+REVIEW_VERDICT: CLEAN
+FINDINGS_BLOCKING: 0
+§CK_4790_ATTR
+run "$SRC" 2284
+[ "$(rc_of)" = "0" ]; ck $? "§CK(1b) attribution-referenced PR #4790 row exercising has_bare_sev() lowercase skip records CLEAN (rc=$(rc_of), want 0)"
+[ -f "$TMP/record-argv.txt" ]; ck $? "  ...a record was written"
+
+reset; FIXTURE_NO_MUTATION=1
+cat > "$TMP/reviewer-out" <<'§CK_UNQ'
+## MUTATION ATTRIBUTION
+
+| assertion | mutant | reddened row | observed |
+|---|---|---|---|
+| Case 2: RUNNING(pid p1,p2) | change tr | row | UNVERIFIED |
+
+CLEAN
+REVIEW_VERDICT: CLEAN
+FINDINGS_BLOCKING: 0
+§CK_UNQ
+run "$SRC" 2284
+[ "$(rc_of)" = "0" ]; ck $? "§CK(1c) unquoted table cell with RUNNING(pid p1,p2) records CLEAN (rc=$(rc_of), want 0)"
+[ -f "$TMP/record-argv.txt" ]; ck $? "  ...a record was written"
+
+reset; FIXTURE_NO_MUTATION=1
+cat > "$TMP/reviewer-out" <<'§CK_PIPELESS'
+## MUTATION ATTRIBUTION
+
+assertion | mutant | reddened row | observed
+---|---|---|---
+p1, p2 | drop | that P1 row | UNVERIFIED
+
+CLEAN
+REVIEW_VERDICT: CLEAN
+FINDINGS_BLOCKING: 0
+§CK_PIPELESS
+run "$SRC" 2284
+[ "$(rc_of)" = "0" ]; ck $? "§CK(1d) pipe-less row 'p1, p2 | drop | that P1 row | UNVERIFIED' records CLEAN (rc=$(rc_of), want 0)"
+[ -f "$TMP/record-argv.txt" ]; ck $? "  ...a record was written"
+
+# (2) Positive CLEAN: Tortoise/Python mutation rows & cross-cell path:line
+reset; FIXTURE_NO_MUTATION=1
+cat > "$TMP/reviewer-out" <<'§CK_TORT'
+## MUTATION ATTRIBUTION
+
+| assertion | mutant | reddened row | observed |
+|---|---|---|---|
+| hidden p1 does not leak via p2 | drop check | §1 | red |
+| two pids p1, p2 tracked separately | reverse condition | §2 | red |
+| `def f(p1: int, p2: str):` validates args | remove guard | §3 | red |
+| `foo(p1) and arr[p2]` handles bounds | return early | §4 | red |
+| verify edge p1 → p2 propagation | flip sign | §5 | red |
+| test p1 -> p2 handling | drop arm | §6 | scripts/x.sh:12 |
+
+CLEAN
+REVIEW_VERDICT: CLEAN
+FINDINGS_BLOCKING: 0
+§CK_TORT
+run "$SRC" 2284
+[ "$(rc_of)" = "0" ]; ck $? "§CK(2) Tortoise/Python lowercase p1, p2, def f(p1: int, p2: str), foo(p1), arr[p2], p1 -> p2 rows record CLEAN (rc=$(rc_of), want 0)"
+[ -f "$TMP/record-argv.txt" ]; ck $? "  ...a record was written"
+
+# (3) Positive CLEAN: outside-table prose + lowercase underscore prose parity
+for _ck_clean in \
+  'Checked RUNNING(pid p1,p2) in box-status.sh:46 — passes.' \
+  'Verified two pids p1, p2 and foo(p1), arr[p2] pass under bash 3.2.' \
+  'No _p1_ findings in this PR.' \
+  'Checked _p1_ in the config.' \
+  'Finding(p1): 0' \
+  'Finding(p1) [nit]: minor naming note' \
+  'Finding[p1] [nit]: minor naming note'; do
+  reset
+  printf '%s\nCLEAN\nREVIEW_VERDICT: CLEAN\nFINDINGS_BLOCKING: 0\n' "$_ck_clean" > "$TMP/reviewer-out"
+  run "$SRC" 2284
+  [ "$(rc_of)" = "0" ]; ck $? "§CK(3) outside-table CLEAN prose stays CLEAN (rc=$(rc_of), want 0: $_ck_clean)"
+  [ -f "$TMP/record-argv.txt" ]; ck $? "  ...a record was written"
+done
+
+# (3b) LE = end_b multi-line L[i+1] (:2805 + :2816) CLEAN pins (#4798)
+for _ck_ml in \
+  'Finding(p1):' \
+  'Finding[p1]:' \
+  'foo(p1) —' \
+  'arr[p1] —'; do
+  reset
+  printf '%s\nnone\nCLEAN\nREVIEW_VERDICT: CLEAN\nFINDINGS_BLOCKING: 0\n' "$_ck_ml" > "$TMP/reviewer-out"
+  run "$SRC" 2284
+  [ "$(rc_of)" = "0" ]; ck $? "§CK(3b) LE=end_b multi-line '$_ck_ml' + 'none' stays CLEAN (rc=$(rc_of), want 0)"
+  [ -f "$TMP/record-argv.txt" ]; ck $? "  ...a record was written"
+done
+
+# (4) Adversarial fail-closed controls outside & inside tables (all MUST refuse rc=7, nothing recorded)
+for _ck_blk in \
+  '- Finding: [p1] — broken' \
+  'foo(p1) and [p2] — broken' \
+  '- foo(p1) — the guard returns 0' \
+  'Finding foo(p1): scripts/x.sh:12 — broken' \
+  '| arr[p1] — blocker |' \
+  'Finding(p1): the guard returns 0' \
+  '| foo | p1 | real blocker |' \
+  'a | b | c | p1' \
+  'Found p1: scripts/x.sh:12' \
+  'Found a p1 — broken' \
+  'scripts/x.sh:12 — p1: broken' \
+  'CLEAN — 2 p2 findings.' \
+  '| Case 2 RUNNING(pid P1,P2) | drop | r | o |' \
+  'Finding(p1) [blocking]: minor naming note'; do
+  reset
+  printf '%s\nCLEAN\nREVIEW_VERDICT: CLEAN\nFINDINGS_BLOCKING: 0\n' "$_ck_blk" > "$TMP/reviewer-out"
+  run "$SRC" 2284
+  [ "$(rc_of)" = "7" ]; ck $? "§CK(4a) standalone fail-closed blocker refuses rc=7 (got $(rc_of): $_ck_blk)"
+  no_record; ck $? "  ...nothing recorded"
+done
+
+reset
+printf 'foo(p1) —\nthe guard returns 0\nCLEAN\nREVIEW_VERDICT: CLEAN\nFINDINGS_BLOCKING: 0\n' > "$TMP/reviewer-out"
+run "$SRC" 2284
+[ "$(rc_of)" = "7" ]; ck $? "§CK(4a) multi-line 'foo(p1) —' + 'the guard returns 0' refuses rc=7 (got $(rc_of))"
+no_record; ck $? "  ...nothing recorded"
+
+for _ck_mut_blk in \
+  '| P15 | sed | that P1 row | _p2_ |' \
+  '| assertion | mutant | that P1 row | [p1] vacuous |' \
+  '| assertion | mutant | that P1 row | p1: scripts/x.sh:12 — vacuous |' \
+  '| assertion | mutant | that P1 row | p1 — guard vacuous |' \
+  '| assertion | mutant | that P1 row | Severity: p1 |'; do
+  reset; FIXTURE_NO_MUTATION=1
+  printf '## MUTATION ATTRIBUTION\n| assertion | mutant | reddened row | observed |\n|---|---|---|---|\n%s\nCLEAN\nREVIEW_VERDICT: CLEAN\nFINDINGS_BLOCKING: 0\n' "$_ck_mut_blk" > "$TMP/reviewer-out"
+  run "$SRC" 2284
+  [ "$(rc_of)" = "7" ]; ck $? "§CK(4b) piped MUTATION ATTRIBUTION lowercase blocker refuses rc=7 (got $(rc_of): $_ck_mut_blk)"
+  no_record; ck $? "  ...nothing recorded"
+done
+
+for _ck_pipe_blk in \
+  'p1 | drop guard | that P1 row | UNVERIFIED' \
+  '- p1 | drop guard | that P1 row | UNVERIFIED' \
+  'P15 | sed | that P1 row | _p2_'; do
+  reset; FIXTURE_NO_MUTATION=1
+  printf '## MUTATION ATTRIBUTION\nassertion | mutant | reddened row | observed\n---|---|---|---\n%s\nCLEAN\nREVIEW_VERDICT: CLEAN\nFINDINGS_BLOCKING: 0\n' "$_ck_pipe_blk" > "$TMP/reviewer-out"
+  run "$SRC" 2284
+  [ "$(rc_of)" = "7" ]; ck $? "§CK(4c) pipe-less MUTATION ATTRIBUTION blocker refuses rc=7 (got $(rc_of): $_ck_pipe_blk)"
+  no_record; ck $? "  ...nothing recorded"
+done
+
+# (5) Six non-vacuity mutants (with cmp -s guards so drifted anchors fail loudly)
+MUT_CK1="$TMP/mutant-4791-hasbare.sh"
+python3 - "$SRC" "$MUT_CK1" <<'PYMUT1'
+import sys
+from pathlib import Path
+src_txt = Path(sys.argv[1]).read_text(encoding="utf-8")
+old_line = '    if (substr(s, a, 1) == "p" && _sev_bounded(s, a, b)) { rs = b + 1; continue }\n'
+assert src_txt.count(old_line) == 1
+Path(sys.argv[2]).write_text(src_txt.replace(old_line, "", 1), encoding="utf-8")
+PYMUT1
+chmod +x "$MUT_CK1"
+if cmp -s "$SRC" "$MUT_CK1"; then fail "§CK(5) MUT_CK1 anchor missed"; else
+  pass "§CK(5) MUT_CK1 has_bare_sev mutant applied"
+  reset; FIXTURE_NO_MUTATION=1
+  cat > "$TMP/reviewer-out" <<'§CK_MUT1'
+## MUTATION ATTRIBUTION
+
+| assertion | mutant | reddened row | observed |
+|---|---|---|---|
+| Case 2 "multiple controller pids are comma-joined in RUNNING(pid p1,p2)" | change `tr ' ' ','` to `tr ' ' ' '` | that P1 row | UNVERIFIED |
+
+CLEAN
+REVIEW_VERDICT: CLEAN
+FINDINGS_BLOCKING: 0
+§CK_MUT1
+  run "$MUT_CK1" 2284; [ "$(rc_of)" = "7" ]; ck $? "§CK(5) MUT_CK1 reverting has_bare_sev() lowercase skip reverts attr PR #4790 row to rc=7 (got $(rc_of))"
+fi
+
+MUT_CK2A="$TMP/mutant-4791-sepafter.sh"
+python3 - "$SRC" "$MUT_CK2A" <<'PYMUT2A'
+import sys
+from pathlib import Path
+src_txt = Path(sys.argv[1]).read_text(encoding="utf-8")
+old_s = '      if (!is_upper && !negpre && post ~ /^[[:space:]*_`]*(—|–)/) { LS = a; LE = end_b; NOUN_CUE = 1; return 1 }'
+new_s = '      if (!is_upper && !negpre && sepafter(post)) { LS = a; LE = end_b; NOUN_CUE = 1; return 1 }'
+assert src_txt.count(old_s) == 1
+Path(sys.argv[2]).write_text(src_txt.replace(old_s, new_s, 1), encoding="utf-8")
+PYMUT2A
+chmod +x "$MUT_CK2A"
+if cmp -s "$SRC" "$MUT_CK2A"; then fail "§CK(5) MUT_CK2a anchor missed"; else
+  pass "§CK(5) MUT_CK2a sepafter mutant applied"
+  reset
+  printf 'Checked RUNNING(pid p1,p2) in box-status.sh:46 — passes.\nCLEAN\nREVIEW_VERDICT: CLEAN\nFINDINGS_BLOCKING: 0\n' > "$TMP/reviewer-out"
+  run "$MUT_CK2A" 2284; [ "$(rc_of)" = "7" ]; ck $? "§CK(5) MUT_CK2a reverting label() !is_upper sepafter guard false-blocks outside-table RUNNING(pid p1,p2) (rc=$(rc_of), want 7)"
+fi
+
+MUT_CK2B="$TMP/mutant-4791-tableupper.sh"
+python3 - "$SRC" "$MUT_CK2B" <<'PYMUT2B'
+import sys
+from pathlib import Path
+src_txt = Path(sys.argv[1]).read_text(encoding="utf-8")
+old_u = '      if (is_upper && s ~ /^[[:space:]]*\\|/) { LS = a; LE = b; NOUN_CUE = 1; return 1 }'
+new_u = '      if (s ~ /^[[:space:]]*\\|/) { LS = a; LE = b; NOUN_CUE = 1; return 1 }'
+assert src_txt.count(old_u) == 1
+Path(sys.argv[2]).write_text(src_txt.replace(old_u, new_u, 1), encoding="utf-8")
+PYMUT2B
+chmod +x "$MUT_CK2B"
+if cmp -s "$SRC" "$MUT_CK2B"; then fail "§CK(5) MUT_CK2b anchor missed"; else
+  pass "§CK(5) MUT_CK2b table-row is_upper mutant applied"
+  reset; FIXTURE_NO_MUTATION=1
+  cat > "$TMP/reviewer-out" <<'§CK_MUT2B'
+## MUTATION ATTRIBUTION
+
+| assertion | mutant | reddened row | observed |
+|---|---|---|---|
+| Case 2: RUNNING(pid p1,p2) | change tr | row | UNVERIFIED |
+
+CLEAN
+REVIEW_VERDICT: CLEAN
+FINDINGS_BLOCKING: 0
+§CK_MUT2B
+  run "$MUT_CK2B" 2284; [ "$(rc_of)" = "7" ]; ck $? "§CK(5) MUT_CK2b dropping is_upper table guard false-blocks unquoted RUNNING(pid p1,p2) row (rc=$(rc_of), want 7)"
+fi
+
+MUT_CK3="$TMP/mutant-4791-decoloop.sh"
+python3 - "$SRC" "$MUT_CK3" <<'PYMUT3'
+import sys
+from pathlib import Path
+src_txt = Path(sys.argv[1]).read_text(encoding="utf-8")
+old_deco = (
+    '  rs = 1\n'
+    '  while (rs <= length(s) && match(substr(s, rs), /[\\[(][Pp][0-2][\\])]/)) {\n'
+    '    a = rs + RSTART - 1; b = a + RLENGTH - 1\n'
+    '    if (substr(s, a + 1, 1) == "p" && a > 1 && substr(s, 1, a - 1) ~ /[[:alnum:]_]$/) { rs = b + 1; continue }\n'
+    '    LS = a; LE = b; DEC = 1; break\n'
+    '  }'
+)
+new_deco = '  if (match(s, /[\\[(][Pp][0-2][\\])]/)) { LS = RSTART; LE = RSTART + RLENGTH - 1; DEC = 1 }'
+assert src_txt.count(old_deco) == 1
+Path(sys.argv[2]).write_text(src_txt.replace(old_deco, new_deco, 1), encoding="utf-8")
+PYMUT3
+chmod +x "$MUT_CK3"
+if cmp -s "$SRC" "$MUT_CK3"; then fail "§CK(5) MUT_CK3 anchor missed"; else
+  pass "§CK(5) MUT_CK3 single-match decorated mutant applied"
+  reset
+  printf 'foo(p1) and [p2] — broken\nCLEAN\nREVIEW_VERDICT: CLEAN\nFINDINGS_BLOCKING: 0\n' > "$TMP/reviewer-out"
+  run "$MUT_CK3" 2284; [ "$(rc_of)" = "0" ]; ck $? "§CK(5) MUT_CK3 single-match decorated mutant fails open on 'foo(p1) and [p2] — broken' (rc=$(rc_of), want 0)"
+fi
+
+MUT_CK4="$TMP/mutant-4791-cellonly.sh"
+python3 - "$SRC" "$MUT_CK4" <<'PYMUT4'
+import sys
+from pathlib import Path
+src_txt = Path(sys.argv[1]).read_text(encoding="utf-8")
+old_c = '      if (!is_upper && ((s ~ /^[[:space:]]*\\|/ && pre ~ /_$/ && post ~ /^_/) || (pre ~ /\\|[[:space:]*_`]*$/ && post ~ /^[[:space:]*_`]*(\\||$)/) || (pre ~ /^[[:space:]*_`]*(([0-9]+[.)]|[>+*-])[[:space:]*_`]*)?$/ && post ~ /^[[:space:]*_`]*\\|/))) { LS = a; LE = end_b; NOUN_CUE = 1; return 1 }'
+new_c = '      if (0) { LS = a; LE = end_b; NOUN_CUE = 1; return 1 }'
+assert src_txt.count(old_c) == 1
+Path(sys.argv[2]).write_text(src_txt.replace(old_c, new_c, 1), encoding="utf-8")
+PYMUT4
+chmod +x "$MUT_CK4"
+if cmp -s "$SRC" "$MUT_CK4"; then fail "§CK(5) MUT_CK4 anchor missed"; else
+  pass "§CK(5) MUT_CK4 standalone-cell / first-cell mutant applied"
+  reset
+  printf '| foo | p1 | real blocker |\nCLEAN\nREVIEW_VERDICT: CLEAN\nFINDINGS_BLOCKING: 0\n' > "$TMP/reviewer-out"
+  run "$MUT_CK4" 2284; [ "$(rc_of)" = "0" ]; ck $? "§CK(5) MUT_CK4 fails open on standalone table cell '| foo | p1 | real blocker |' (rc=$(rc_of), want 0)"
+  reset; FIXTURE_NO_MUTATION=1
+  printf '## MUTATION ATTRIBUTION\nassertion | mutant | reddened row | observed\n---|---|---|---\np1 | drop guard | that P1 row | UNVERIFIED\nCLEAN\nREVIEW_VERDICT: CLEAN\nFINDINGS_BLOCKING: 0\n' > "$TMP/reviewer-out"
+  run "$MUT_CK4" 2284; [ "$(rc_of)" = "0" ]; ck $? "§CK(5) MUT_CK4 fails open on pipe-less first-cell 'p1 | drop guard | that P1 row | UNVERIFIED' (rc=$(rc_of), want 0)"
+fi
+MUT_CK5="$TMP/mutant-4791-alnumdeco.sh"
+python3 - "$SRC" "$MUT_CK5" <<'PYMUT5'
+import sys
+from pathlib import Path
+src_txt = Path(sys.argv[1]).read_text(encoding="utf-8")
+old_a = '        if (!is_upper && pre ~ /[[:alnum:]_][\\[(]$/) {'
+new_a = '        if (0) {'
+assert src_txt.count(old_a) == 1
+Path(sys.argv[2]).write_text(src_txt.replace(old_a, new_a, 1), encoding="utf-8")
+PYMUT5
+chmod +x "$MUT_CK5"
+if cmp -s "$SRC" "$MUT_CK5"; then fail "§CK(5) MUT_CK5 anchor missed"; else
+  pass "§CK(5) MUT_CK5 alnum-preceded call/subscript bare-loop mutant applied"
+  reset
+  printf '%s\nCLEAN\nREVIEW_VERDICT: CLEAN\nFINDINGS_BLOCKING: 0\n' '- foo(p1) — the guard returns 0' > "$TMP/reviewer-out"
+  run "$MUT_CK5" 2284; [ "$(rc_of)" = "0" ]; ck $? "§CK(5) MUT_CK5 fails open on '- foo(p1) — the guard returns 0' (rc=$(rc_of), want 0)"
+  reset
+  printf 'Finding(p1): the guard returns 0\nCLEAN\nREVIEW_VERDICT: CLEAN\nFINDINGS_BLOCKING: 0\n' > "$TMP/reviewer-out"
+  run "$MUT_CK5" 2284; [ "$(rc_of)" = "0" ]; ck $? "§CK(5) MUT_CK5 fails open on 'Finding(p1): the guard returns 0' (rc=$(rc_of), want 0)"
+fi
+MUT_CK6="$TMP/mutant-4798-endb-noun.sh"
+python3 - "$SRC" "$MUT_CK6" <<'PYMUT6'
+import sys
+from pathlib import Path
+src_txt = Path(sys.argv[1]).read_text(encoding="utf-8")
+old_n = '      if (!negpre && pre ~ (noun() "([[:space:]]*[0-9]+)?[[:space:]*_`(\\[]*$") && sepafter(post)) { LS = a; LE = end_b; NOUN_CUE = 1; return 1 }'
+new_n = '      if (!negpre && pre ~ (noun() "([[:space:]]*[0-9]+)?[[:space:]*_`(\\[]*$") && sepafter(post)) { LS = a; LE = b; NOUN_CUE = 1; return 1 }'
+assert src_txt.count(old_n) == 1
+Path(sys.argv[2]).write_text(src_txt.replace(old_n, new_n, 1), encoding="utf-8")
+PYMUT6
+chmod +x "$MUT_CK6"
+if cmp -s "$SRC" "$MUT_CK6"; then fail "§CK(5) MUT_CK6 anchor missed"; else
+  pass "§CK(5) MUT_CK6 noun() LE=end_b mutant applied"
+  reset
+  printf '%s\nCLEAN\nREVIEW_VERDICT: CLEAN\nFINDINGS_BLOCKING: 0\n' 'Finding(p1) [nit]: minor naming note' > "$TMP/reviewer-out"
+  run "$MUT_CK6" 2284; [ "$(rc_of)" = "7" ]; ck $? "§CK(5) MUT_CK6 reverting noun() LE=end_b to LE=b false-blocks 'Finding(p1) [nit]: minor naming note' (rc=$(rc_of), want 7)"
+  reset
+  printf '%s\nCLEAN\nREVIEW_VERDICT: CLEAN\nFINDINGS_BLOCKING: 0\n' 'Finding[p1] [nit]: minor naming note' > "$TMP/reviewer-out"
+  run "$MUT_CK6" 2284; [ "$(rc_of)" = "7" ]; ck $? "§CK(5) MUT_CK6 reverting noun() LE=end_b to LE=b false-blocks 'Finding[p1] [nit]: minor naming note' (rc=$(rc_of), want 7)"
+  reset
+  printf 'Finding(p1):\nnone\nCLEAN\nREVIEW_VERDICT: CLEAN\nFINDINGS_BLOCKING: 0\n' > "$TMP/reviewer-out"
+  run "$MUT_CK6" 2284; [ "$(rc_of)" = "7" ]; ck $? "§CK(5) MUT_CK6 reverting noun() LE=end_b to LE=b false-blocks multi-line 'Finding(p1):' + 'none' (rc=$(rc_of), want 7)"
+fi
+
+MUT_CK7="$TMP/mutant-4798-endb-dash.sh"
+python3 - "$SRC" "$MUT_CK7" <<'PYMUT7'
+import sys
+from pathlib import Path
+src_txt = Path(sys.argv[1]).read_text(encoding="utf-8")
+old_d = '      if (!is_upper && !negpre && post ~ /^[[:space:]*_`]*(—|–)/) { LS = a; LE = end_b; NOUN_CUE = 1; return 1 }'
+new_d = '      if (!is_upper && !negpre && post ~ /^[[:space:]*_`]*(—|–)/) { LS = a; LE = b; NOUN_CUE = 1; return 1 }'
+assert src_txt.count(old_d) == 1
+Path(sys.argv[2]).write_text(src_txt.replace(old_d, new_d, 1), encoding="utf-8")
+PYMUT7
+chmod +x "$MUT_CK7"
+if cmp -s "$SRC" "$MUT_CK7"; then fail "§CK(5) MUT_CK7 anchor missed"; else
+  pass "§CK(5) MUT_CK7 em/en-dash LE=end_b mutant applied"
+  reset
+  printf 'foo(p1) —\nnone\nCLEAN\nREVIEW_VERDICT: CLEAN\nFINDINGS_BLOCKING: 0\n' > "$TMP/reviewer-out"
+  run "$MUT_CK7" 2284; [ "$(rc_of)" = "7" ]; ck $? "§CK(5) MUT_CK7 reverting dash LE=end_b to LE=b false-blocks multi-line 'foo(p1) —' + 'none' (rc=$(rc_of), want 7)"
+  reset
+  printf 'arr[p1] —\nnone\nCLEAN\nREVIEW_VERDICT: CLEAN\nFINDINGS_BLOCKING: 0\n' > "$TMP/reviewer-out"
+  run "$MUT_CK7" 2284; [ "$(rc_of)" = "7" ]; ck $? "§CK(5) MUT_CK7 reverting dash LE=end_b to LE=b false-blocks multi-line 'arr[p1] —' + 'none' (rc=$(rc_of), want 7)"
+fi
+rm -f "$MUT_CK1" "$MUT_CK2A" "$MUT_CK2B" "$MUT_CK3" "$MUT_CK4" "$MUT_CK5" "$MUT_CK6" "$MUT_CK7"; reset
+
+# ── §CL (#4797): [P3] "not a regression" default-deny !p3_smear (isolated to [P3]) ──
+echo; echo "§CL (#4797) [P3] 'not a regression' default-deny !p3_smear (isolated to [P3])"
+
+# (1) Positive p3_smear=0 [P3] vectors (all MUST record CLEAN, rc=0).
+# Vectors with em/en-dash cross-clause live cues (`— the old path still runs`, en-dash twin,
+# `—still unresolved`, `still using old helper — not a regression`) vary with the fix;
+# single-clause vectors are non-regression over-block controls.
+for _cl_ok in \
+  '[P3] scripts/x.sh:10 — not a regression introduced here.' \
+  '[P3] scripts/x.sh:10 — not a regression introduced here — the old path still runs.' \
+  '[P3] scripts/x.sh:10 — not a regression introduced here – the old path still runs.' \
+  '- [P3] scripts/x.sh:10 — not a real code defect.' \
+  '[P3] scripts/x.sh:10 — not a defect—still unresolved in legacy path.' \
+  '[P3] scripts/x.sh:10 — definitely not a regression.' \
+  '[P3] scripts/x.sh:10 — not a bug.' \
+  '[P3] still using old helper — not a regression.' \
+  '[P3] scripts/x.sh:10 — not a cosmetic defect.' \
+  '[P3] scripts/x.sh:10 — not a documentation bug.' \
+  '[P3] scripts/x.sh:10 — not a potential issue.' \
+  '[P3] scripts/x.sh:10 — not a user-facing bug.'; do
+  reset
+  printf '%s\nCLEAN\nREVIEW_VERDICT: CLEAN\nFINDINGS_BLOCKING: 0\n' "$_cl_ok" > "$TMP/reviewer-out"
+  run "$SRC" 2284
+  [ "$(rc_of)" = "0" ]; ck $? "§CL(1) [P3] negated mention records rc=0 (got $(rc_of): $_cl_ok)"
+  [ -f "$TMP/record-argv.txt" ]; ck $? "  ...and signed record was written"
+  err_not_has "advisory (COUNT_SCAN_AWK prose heuristic"; ck $? "  ...and COUNT_SCAN_AWK did NOT fire (no advisory emitted)"
+done
+
+# (2) Adversarial fail-closed controls (markerless via FIXTURE_NO_MARKER=1; all MUST refuse rc=7, nothing recorded)
+for _cl_blk in \
+  '[P3] scripts/x.sh:10 — a regression remains.' \
+  '[P1] scripts/x.sh:10 — a regression.' \
+  '[P3] scripts/x.sh:10 — not a blocker.' \
+  '[P3] scripts/x.sh:10 — p0–p2 not a regression.' \
+  '[P3] scripts/x.sh:10 — not a regression, still open.' \
+  '[P3] scripts/x.sh:10 — not a regression: still broken.' \
+  '[P3] scripts/x.sh:10 — not a regression (still open).' \
+  '[P3] scripts/x.sh:10 — not a regression — 1 open finding.' \
+  '[P3] scripts/x.sh:10 — not a regression; 1 finding left.' \
+  '[P3] scripts/x.sh:10 — still not a regression.' \
+  '[P3] scripts/x.sh:10 — not a regression;e.g. still open.' \
+  '[P3] scripts/x.sh:10 — a defect — still open.' \
+  '[P3] scripts/x.sh:10 — not a dozen defects.' \
+  'This is not a pre-existing bug.' \
+  'Fixed the guard — 2 blocking defects remain.' \
+  'We fixed the guard — fixed 2 blocking defects remain.' \
+  'We fixed the guard — closed 2 issues still open.' \
+  'We fixed the guard — addressed 2 defects unresolved.' \
+  'We fixed the guard — fixed 2 blocking defects remaining.' \
+  'We fixed the guard — fixed 2 blocking defects, still open.' \
+  'We fixed the guard — fixed 2 blocking defects (still open).' \
+  'We fixed the guard — fixed 2 blocking defects. Still open.' \
+  'We fixed the guard — resolved 2 issues remaining.'; do
+  reset
+  printf '%s\nCLEAN\n' "$_cl_blk" > "$TMP/reviewer-out"
+  FIXTURE_NO_MARKER=1
+  run "$SRC" 2284
+  [ "$(rc_of)" = "7" ]; ck $? "§CL(2) adversarial/non-[P3] line refuses rc=7 (got $(rc_of): $_cl_blk)"
+  no_record; ck $? "  ...nothing recorded"
+done
+
+# (3) Multi-dialect + LC_ALL=C aggregated checks (1 ck per probe, outside §AT)
+_cl_dialects="${AWKS_TRIED:-awk}"
+_cl_probe() {
+  local _want="$1" _label="$2" _line="$3" _a _bin _loc _fails="" _dir
+  _dir="$TMP/cl-awk-bin"
+  for _a in $_cl_dialects; do
+    _bin="$(command -v "$_a" 2>/dev/null || true)"
+    [ -n "$_bin" ] || continue
+    rm -rf "$_dir"; mkdir -p "$_dir"
+    ln -s "$_bin" "$_dir/awk"
+    for _loc in "" "C"; do
+      reset
+      RUN_LC_ALL="$_loc"
+      if [ "$_want" = "7" ]; then
+        FIXTURE_NO_MARKER=1
+        printf '%s\nCLEAN\n' "$_line" > "$TMP/reviewer-out"
+      else
+        printf '%s\nCLEAN\nREVIEW_VERDICT: CLEAN\nFINDINGS_BLOCKING: 0\n' "$_line" > "$TMP/reviewer-out"
+      fi
+      PATH="$_dir:$PATH" run "$SRC" 2284
+      if [ "$(rc_of)" != "$_want" ] || { [ "$_want" = "0" ] && grep -q 'advisory (COUNT_SCAN_AWK prose heuristic' "$TMP/err.txt"; }; then
+        _fails="${_fails} ${_a}/LC_ALL=${_loc:-default}=$(rc_of)"
+      fi
+    done
+  done
+  rm -rf "$_dir"
+  [ -z "$_fails" ]; ck $? "§CL(3) ${_label} across [${_cl_dialects}] x {default,LC_ALL=C} want rc=${_want} (bad:${_fails:- none})"
+}
+_cl_probe 0 "repro em-dash" '[P3] scripts/x.sh:10 — not a regression introduced here — the old path still runs.'
+_cl_probe 0 "repro en-dash" '[P3] scripts/x.sh:10 — not a regression introduced here – the old path still runs.'
+_cl_probe 0 "[P3] cross-dash negation" '[P3] still using old helper — not a regression.'
+_cl_probe 7 "[P3] comma live cue" '[P3] scripts/x.sh:10 — not a regression, still open.'
+
+# (4) Non-vacuity mutants (exact count==1 replacement + cmp -s non-equal)
+MUT_CL1="$TMP/mutant-4797-negclause.sh"
+python3 - "$SRC" "$MUT_CL1" <<'PYMUT_CL1'
+import sys
+from pathlib import Path
+s = Path(sys.argv[1]).read_text(encoding="utf-8")
+old = '      if (p3note && !p3_smear && arm == 1 && p3_neg_clause(cl, frag, _cue)) continue'
+new = '      if (0 && p3note && !p3_smear && arm == 1 && p3_neg_clause(cl, frag, _cue)) continue'
+assert s.count(old) == 1, f"MUT_CL1 anchor count={s.count(old)}"
+Path(sys.argv[2]).write_text(s.replace(old, new, 1), encoding="utf-8")
+PYMUT_CL1
+chmod +x "$MUT_CL1"
+if cmp -s "$SRC" "$MUT_CL1"; then fail "§CL(4) MUT_CL1 anchor missed"; else
+  pass "§CL(4) MUT_CL1 p3_neg_clause mutant applied"
+  for _cl_m1 in \
+    '[P3] scripts/x.sh:10 — not a regression introduced here — the old path still runs.' \
+    '[P3] scripts/x.sh:10 — not a regression introduced here – the old path still runs.'; do
+    reset; FIXTURE_NO_MARKER=1
+    printf '%s\nCLEAN\n' "$_cl_m1" > "$TMP/reviewer-out"
+    run "$SRC" 2284; [ "$(rc_of)" = "6" ]; ck $? "§CL(4) unmutated SUT skips refuse_counted_clean on markerless [P3] negation (got $(rc_of): $_cl_m1)"
+    no_record; ck $? "  ...nothing recorded"
+    err_has "no structured verdict marker"; ck $? "  ...stopped by require_verdict_marker, NOT COUNT_SCAN_AWK"
+    reset; FIXTURE_NO_MARKER=1
+    printf '%s\nCLEAN\n' "$_cl_m1" > "$TMP/reviewer-out"
+    run "$MUT_CL1" 2284; [ "$(rc_of)" = "7" ]; ck $? "§CL(4) MUT_CL1 reverts to rc=7 (got $(rc_of): $_cl_m1)"
+    no_record; ck $? "  ...nothing recorded"
+  done
+fi
+
+MUT_CL2="$TMP/mutant-4797-ncpre-dash.sh"
+python3 - "$SRC" "$MUT_CL2" <<'PYMUT_CL2'
+import sys
+from pathlib import Path
+s = Path(sys.argv[1]).read_text(encoding="utf-8")
+old = '  _nc_pre = _nc_parts[_nc_n]'
+new = '  _nc_pre = cl'
+assert s.count(old) == 1, f"MUT_CL2 anchor count={s.count(old)}"
+Path(sys.argv[2]).write_text(s.replace(old, new, 1), encoding="utf-8")
+PYMUT_CL2
+chmod +x "$MUT_CL2"
+if cmp -s "$SRC" "$MUT_CL2"; then fail "§CL(4) MUT_CL2 anchor missed"; else
+  pass "§CL(4) MUT_CL2 p3_neg_clause em/en-dash pre-split mutant applied"
+  reset; FIXTURE_NO_MARKER=1
+  printf '%s\nCLEAN\n' '[P3] still using old helper — not a regression.' > "$TMP/reviewer-out"
+  run "$SRC" 2284; [ "$(rc_of)" = "6" ]; ck $? "§CL(4) unmutated SUT skips refuse_counted_clean on markerless cross-dash [P3] negation (got $(rc_of))"
+  no_record; ck $? "  ...nothing recorded"
+  err_has "no structured verdict marker"; ck $? "  ...stopped by require_verdict_marker, NOT COUNT_SCAN_AWK"
+  reset; FIXTURE_NO_MARKER=1
+  printf '%s\nCLEAN\n' '[P3] still using old helper — not a regression.' > "$TMP/reviewer-out"
+  run "$MUT_CL2" 2284; [ "$(rc_of)" = "7" ]; ck $? "§CL(4) MUT_CL2 reverts cross-dash [P3] negation to rc=7 (got $(rc_of))"
+  no_record; ck $? "  ...nothing recorded"
+fi
+
+rm -f "$MUT_CL1" "$MUT_CL2"; reset
+
+# ── §CM (#4807 Option A + #4821): structured-marker prose demotion, inline-code masking, M-P2-* col 1-3, strict controls ──
+echo; echo "§CM (#4807/#4821): Option A prose demotion, inline-code masking, mutant-ID masking, strict controls & mutants"
+
+# (1) All 7 live false-block reproductions MUST pass rc=0 with a valid structured marker (REVIEW_VERDICT: CLEAN / FINDINGS_BLOCKING: 0).
+# (1a) #4806 shape 1: Verification bullet quoting `[blocking]` and `1 blocker remains` (COUNT_SCAN_AWK advisory, printed EXACTLY ONCE).
+reset
+cat > "$TMP/reviewer-out" <<'§CM_4806A'
+## Verification
+- Tested `§CK(4a)` fixture strings `[blocking]` and `1 blocker remains` in `tests/review-pr/run.sh`.
+
+CLEAN
+REVIEW_VERDICT: CLEAN
+FINDINGS_BLOCKING: 0
+§CM_4806A
+run "$SRC" 2284
+[ "$(rc_of)" = "0" ]; ck $? "§CM(1a) #4806 shape 1 (backticked '1 blocker remains') records rc=0 with valid marker (got $(rc_of))"
+[ -f "$TMP/record-argv.txt" ]; ck $? "§CM(1a)   ...record written"
+_cm_adv="$(grep -c 'advisory (COUNT_SCAN_AWK prose heuristic' "$TMP/err.txt" || true)"
+[ "$_cm_adv" = "1" ]; ck $? "§CM(1a)   ...advisory stderr warning printed EXACTLY ONCE (got $_cm_adv)"
+
+# (1b) #4806 shape 2: Verification bullet, [P3] note, and MUTATION ATTRIBUTION rows quoting Finding(p1)/Finding[p1]/arr[p1]/foo(p1)
+reset; FIXTURE_NO_MUTATION=1
+cat > "$TMP/reviewer-out" <<'§CM_4806B'
+## Verification
+- Checked `Finding(p1) [blocking]: minor naming note`, `foo(p1) —`, and `the guard returns 0`.
+[P3] tests/review-pr/run.sh:7448 — covers `Finding(p1) [blocking]: minor naming note`.
+
+## MUTATION ATTRIBUTION
+| assertion | mutant | reddened row | observed |
+|---|---|---|---|
+| `tests/review-pr/run.sh:7448` `Finding(p1) [blocking]: minor naming note` | remove `Finding(p1):` `arr[p1] —` | `Finding[p1]:` `foo(p1) —` | failed as expected |
+
+CLEAN
+REVIEW_VERDICT: CLEAN
+FINDINGS_BLOCKING: 0
+§CM_4806B
+run "$SRC" 2284
+[ "$(rc_of)" = "0" ]; ck $? "§CM(1b) #4806 shape 2 (backticked Finding(p1)/arr[p1]/foo(p1)) records rc=0 (got $(rc_of))"
+
+# (1c) #4794: [P3] note citing `p0–p2` and `[p1]` inside inline code spans
+reset
+cat > "$TMP/reviewer-out" <<'§CM_4794'
+[P3] scripts/review-pr.sh:2881 — note on `p0–p2` handling and §Q's `[p1]` lowercase bracket.
+
+CLEAN
+REVIEW_VERDICT: CLEAN
+FINDINGS_BLOCKING: 0
+§CM_4794
+run "$SRC" 2284
+[ "$(rc_of)" = "0" ]; ck $? "§CM(1c) #4794 backticked 'p0–p2' and '[p1]' in [P3] note records rc=0 (got $(rc_of))"
+
+# (1d) #4825: all 3 [P3] notes from comment 7860056989
+for _cm_4825 in \
+  '[P3] scripts/review-pr.sh:54 — example `[P3] … not a correctness issue — the old path still runs.` still refuse.' \
+  '[P3] scripts/review-pr.sh:47 — example `[P3] still open — not a regression.`' \
+  '[P3] scripts/review-pr.sh:44 — examples `[P3] not a regression — still open.` / `[P3] still open — not a regression.` / `[P3] a defect — still open.`'; do
+  reset
+  printf '%s\nCLEAN\nREVIEW_VERDICT: CLEAN\nFINDINGS_BLOCKING: 0\n' "$_cm_4825" > "$TMP/reviewer-out"
+  run "$SRC" 2284
+  [ "$(rc_of)" = "0" ]; ck $? "§CM(1d) #4825 live [P3] note records rc=0 (got $(rc_of): $_cm_4825)"
+done
+
+# (1e) #4826: Round 1 negated prose and Round 2 [P3] note containing `not a regression` + `blocker`
+reset
+cat > "$TMP/reviewer-out" <<'§CM_4826A'
+- Edge: `TMPDIR="///"` normalizes to `""` and thus `mktemp` at `/` (would fail unprivileged), which is semantically "root" and not a defect in the claimed behaviour; noted only, not blocking.
+
+CLEAN
+REVIEW_VERDICT: CLEAN
+FINDINGS_BLOCKING: 0
+§CM_4826A
+run "$SRC" 2284
+[ "$(rc_of)" = "0" ]; ck $? "§CM(1e) #4826 Round 1 negated prose records rc=0 (got $(rc_of))"
+
+reset
+cat > "$TMP/reviewer-out" <<'§CM_4826B'
+[P3] scripts/landing/batch-land.test.sh:33 — `TMPDIR=/` and `TMPDIR=///` normalise to `""`; this is not a regression and only contradicts the PR body's claim — a PR-body wording point, not a merge blocker.
+
+CLEAN
+REVIEW_VERDICT: CLEAN
+FINDINGS_BLOCKING: 0
+§CM_4826B
+run "$SRC" 2284
+[ "$(rc_of)" = "0" ]; ck $? "§CM(1e) #4826 Round 2 [P3] note records rc=0 (got $(rc_of))"
+
+# (1f) #4828 Round 3: [P3] note mentioning "A regression that returned..."
+reset
+cat > "$TMP/reviewer-out" <<'§CM_4828R3'
+[P3] scripts/test_pr_drain_gaps.py:104-126 — A regression that returned e.g. fix-ci for a blocked surface verdict would still pass this test.
+
+CLEAN
+REVIEW_VERDICT: CLEAN
+FINDINGS_BLOCKING: 0
+§CM_4828R3
+run "$SRC" 2284
+[ "$(rc_of)" = "0" ]; ck $? "§CM(1f) #4828 Round 3 [P3] note records rc=0 (got $(rc_of))"
+
+# (1g) #4828 Round 5: MUTATION ATTRIBUTION rows carrying M-P2-1a..M-P2-4 in cols 1-3
+reset; FIXTURE_NO_MUTATION=1
+cat > "$TMP/reviewer-out" <<'§CM_4828R5'
+## MUTATION ATTRIBUTION
+| assertion | mutant | reddened row | observed |
+|---|---|---|---|
+| `scripts/test_pr_drain_gaps.py:10` | M-P2-1a drop gate | M-P2-2 | failed as expected |
+| `scripts/test_pr_drain_gaps.py:20` | M-P2-3 flip return | M-P2-4 | failed as expected |
+
+CLEAN
+REVIEW_VERDICT: CLEAN
+FINDINGS_BLOCKING: 0
+§CM_4828R5
+run "$SRC" 2284
+[ "$(rc_of)" = "0" ]; ck $? "§CM(1g) #4828 Round 5 M-P2-* mutant IDs in cols 1-3 record rc=0 (got $(rc_of))"
+
+# (2) Strict fail-closed rc=7 controls WITH valid structured marker (BLOCK_SPAN_AWK & marker vetoes stay hard rc=7).
+for _cm_blk in \
+  '[P0] scripts/x.sh:10 — real blocker' \
+  '[P1] scripts/x.sh:10 — real blocker' \
+  '[P2] scripts/x.sh:10 — real blocker' \
+  '`[P1] scripts/x.sh:10 — real blocker inside line-leading backticks`' \
+  '- **Severity**: `[High]` — real blocker' \
+  '- **Finding 1** (`p1`): real blocker' \
+  '- `Severity`: `p1` — real blocker' \
+  '- note `scripts/x.sh:10 [P1]: unclosed backtick real blocker' \
+  '- [High] `scripts/x.sh:10`' \
+  '- **High** `scripts/x.sh:10`' \
+  'Blocker: `scripts/x.sh:12`' \
+  '- See `scripts/x.sh:10` — P1' \
+  'Found one P1 in `scripts/x.sh:12`' \
+  'p1: `scripts/x.sh:12`' \
+  '- **`[P1] scripts/x.sh:10`** — real blocker' \
+  '**`[P1] scripts/x.sh:10`** — real blocker' \
+  '## `[P1] scripts/x.sh:10` — real blocker' \
+  '> `[P1] scripts/x.sh:10` — real blocker' \
+  '- [ ] `[P1] scripts/x.sh:10` — real blocker' \
+  '> - [x] **`[P1] scripts/x.sh:10`** — real blocker' \
+  '| `[P1]` | `scripts/x.sh:12` | real blocker |' \
+  '| foo | `p1` | real blocker |' \
+  '| `p1` | real blocker |' \
+  '- Note: `[P1]` scripts/x.sh:12 — real blocker' \
+  '- Finding 1 — `[P1]` — real blocker' \
+  '- Finding 1 — `p1` — real blocker' \
+  '- Blocker — `[P1]` real blocker' \
+  '- > `[P1] scripts/x.sh:12 — real blocker`' \
+  '# > `[P1] scripts/x.sh:12 — real blocker`' \
+  '1. > `[P1] scripts/x.sh:12 — real blocker`' \
+  '- > - `[P1] scripts/x.sh:12 — real blocker`' \
+  '- [ ] > `[P1] scripts/x.sh:12 — real blocker`' \
+  '- Note: `[P1]` in `scripts/x.sh:12` — real blocker' \
+  '- Note: `[P1]` at scripts/x.sh:12 — real blocker' \
+  '- Note: `[P1]` found in scripts/x.sh:12' \
+  '- Note: `[P1] scripts/x.sh:12` — real blocker' \
+  '| `[P1] scripts/x.sh:12` | real blocker |' \
+  '[P3] note — [High] `scripts/x.sh:10`' \
+  '- **`[P1]`** — real blocker' \
+  '- > `[P1]` — real blocker' \
+  '- note `Severity`: `p1` — real blocker' \
+  '| `[P1]` | real blocker |' \
+  '- note [P1] `—` real blocker' \
+  '[P3] scripts/x.sh:1 — `[P1] scripts/x.sh:12 — real blocker`' \
+  '- Note: `[P1]` — real blocker' \
+  'Found `P1`: the guard returns 0' \
+  'Found 2 `P1` issues' \
+  '[P3] scripts/x.sh:1 — `[p1]` — real blocker' \
+  '[P3] scripts/x.sh:1 — `[p1]` scripts/x.sh:12' \
+  '[P3] scripts/x.sh:1 — `[P1]` lowercase bracket' \
+  '- Note: `Finding(p1): scripts/x.sh:12` — real blocker' \
+  '- Note: `Finding(p1) and [p2] — broken`' \
+  '- Note: `Finding(p1) [High]: broken`' \
+  '- Note: `p0–p2`: real blocker' \
+  '| `p0–p2` | real blocker |' \
+  '- **`Finding(p1): the guard returns 0`**' \
+  '- > `Finding(p1): the guard returns 0`' \
+  '- Severity: `Finding(p1): broken`' \
+  '- Finding 1 — `Finding(p1): broken`' \
+  '- Note scripts/x.sh:10 `[p1]` lowercase bracket'; do
+  reset
+  printf '%s\nCLEAN\nREVIEW_VERDICT: CLEAN\nFINDINGS_BLOCKING: 0\n' "$_cm_blk" > "$TMP/reviewer-out"
+  run "$SRC" 2284
+  [ "$(rc_of)" = "7" ]; ck $? "§CM(2) strict control refuses rc=7 WITH valid marker (got $(rc_of): $_cm_blk)"
+  no_record; ck $? "§CM(2)   ...nothing recorded"
+done
+
+# Strict multiline controls: backticked finding text before a `none` line must NOT trigger next-line counts_only exemption.
+for _cm_ml in \
+  $'P1: `the guard returns 0 on a failed read`\nnone' \
+  $'- Checked `Finding(p1)` — P1: `the guard returns 0`\nnone' \
+  $'P1: `Finding(p1)`\nnone'; do
+  reset
+  printf '%s\nCLEAN\nREVIEW_VERDICT: CLEAN\nFINDINGS_BLOCKING: 0\n' "$_cm_ml" > "$TMP/reviewer-out"
+  run "$SRC" 2284
+  [ "$(rc_of)" = "7" ]; ck $? "§CM(2) strict multiline control refuses rc=7 WITH valid marker (got $(rc_of): ${_cm_ml%%$'\n'*})"
+  no_record; ck $? "§CM(2)   ...nothing recorded"
+done
+
+# Backtick-formatted zero-count summaries must stay clean (rc=0) after slicing `after` from `raw`.
+for _cm_z in \
+  '| P1 | `0` |' \
+  '| P0 | `0` |' \
+  '| [P1] | `0` |' \
+  'P1: `0`, P2: `0`' \
+  '- [P1]: `0`' \
+  '**P1** `0`' \
+  '| P1 | `none` |' \
+  '| [P1] | `none` |'; do
+  reset
+  printf '%s\nCLEAN\nREVIEW_VERDICT: CLEAN\nFINDINGS_BLOCKING: 0\n' "$_cm_z" > "$TMP/reviewer-out"
+  run "$SRC" 2284
+  [ "$(rc_of)" = "0" ]; ck $? "§CM(1i) backtick-formatted zero count records rc=0 (got $(rc_of): $_cm_z)"
+done
+
+# Prior masked inline span must preserve offset so `after = substr(raw, endpos + 1)` aligns on the live severity token.
+reset
+printf -- '- Checked `Finding(p1)` — P1: `0`, P2: `0`\nCLEAN\nREVIEW_VERDICT: CLEAN\nFINDINGS_BLOCKING: 0\n' > "$TMP/reviewer-out"
+run "$SRC" 2284
+[ "$(rc_of)" = "0" ]; ck $? "§CM(1j) exact-length masking preserves offset for P1: \`0\`, P2: \`0\` (got $(rc_of))"
+reset
+printf '| `Finding(p1)` | P1 | `0` |\nCLEAN\nREVIEW_VERDICT: CLEAN\nFINDINGS_BLOCKING: 0\n' > "$TMP/reviewer-out"
+run "$SRC" 2284
+[ "$(rc_of)" = "0" ]; ck $? "§CM(1j) exact-length masking preserves offset in table row (got $(rc_of))"
+
+# Non-severity backticked table cell outside MUTATION ATTRIBUTION must stay clean (rc=0)
+reset
+printf '| `Finding(p1) [blocking]: minor naming note` | passed |\nCLEAN\nREVIEW_VERDICT: CLEAN\nFINDINGS_BLOCKING: 0\n' > "$TMP/reviewer-out"
+run "$SRC" 2284
+[ "$(rc_of)" = "0" ]; ck $? "§CM(1h) non-severity backticked table cell records rc=0 (got $(rc_of))"
+
+# Earlier ISSUES verdict line above CLEAN + valid marker -> hard rc=7 (MK_ISSUES_BLOCK / earlier ISSUES veto)
+reset
+printf 'ISSUES 1\nCLEAN\nREVIEW_VERDICT: CLEAN\nFINDINGS_BLOCKING: 0\n' > "$TMP/reviewer-out"
+run "$SRC" 2284
+[ "$(rc_of)" = "7" ]; ck $? "§CM(2) earlier ISSUES line above CLEAN refuses rc=7 (got $(rc_of))"
+no_record; ck $? "§CM(2)   ...nothing recorded"
+
+# Count-word hit ABOVE an earlier ISSUES verdict line + CLEAN + valid marker -> hard rc=7 (no break short-circuit)
+reset
+printf 'CLEAN — 1 blocking defect remains\n**Verdict:** ISSUES 1\nCLEAN\nREVIEW_VERDICT: CLEAN\nFINDINGS_BLOCKING: 0\n' > "$TMP/reviewer-out"
+run "$SRC" 2284
+[ "$(rc_of)" = "7" ]; ck $? "§CM(2) count hit above earlier ISSUES line still refuses rc=7 WITH valid marker (got $(rc_of))"
+no_record; ck $? "§CM(2)   ...nothing recorded"
+
+# FINDINGS_BLOCKING: 1 -> hard rc=7
+reset
+printf 'CLEAN\nREVIEW_VERDICT: CLEAN\nFINDINGS_BLOCKING: 1\n' > "$TMP/reviewer-out"
+run "$SRC" 2284
+[ "$(rc_of)" = "7" ]; ck $? "§CM(2) FINDINGS_BLOCKING: 1 refuses rc=7 (got $(rc_of))"
+no_record; ck $? "§CM(2)   ...nothing recorded"
+
+# Earlier FINDINGS_BLOCKING: 2 above FINDINGS_BLOCKING: 0 -> hard rc=7
+reset
+printf 'FINDINGS_BLOCKING: 2\nCLEAN\nREVIEW_VERDICT: CLEAN\nFINDINGS_BLOCKING: 0\n' > "$TMP/reviewer-out"
+run "$SRC" 2284
+[ "$(rc_of)" = "7" ]; ck $? "§CM(2) earlier FINDINGS_BLOCKING: 2 refuses rc=7 (got $(rc_of))"
+no_record; ck $? "§CM(2)   ...nothing recorded"
+
+# MUTATION ATTRIBUTION col 4 strict controls (must NOT be masked!)
+for _cm_c4 in \
+  '| `tests/x.sh:1` | M-P2-1 | r | [p1] vacuous mutant |' \
+  '| `tests/x.sh:1` | M-P2-1 | r | Severity: p1 real defect |' \
+  '| `tests/x.sh:1` | M-P2-1 | r | `[p1]` vacuous |'; do
+  reset; FIXTURE_NO_MUTATION=1
+  printf '## MUTATION ATTRIBUTION\n| assertion | mutant | reddened row | observed |\n|---|---|---|---|\n%s\nCLEAN\nREVIEW_VERDICT: CLEAN\nFINDINGS_BLOCKING: 0\n' "$_cm_c4" > "$TMP/reviewer-out"
+  run "$SRC" 2284
+  [ "$(rc_of)" = "7" ]; ck $? "§CM(2) MUTATION ATTRIBUTION col 4 refuses rc=7 (got $(rc_of): $_cm_c4)"
+  no_record; ck $? "§CM(2)   ...nothing recorded"
+done
+
+# (3) Non-vacuity mutants for #4807 guards (each must revert its target assertion!)
+_cm_mut() { # _cm_mut <name> <old> <new> -> creates $TMP/mut-$name.sh
+  python3 - "$SRC" "$TMP/mut-$1.sh" "$2" "$3" <<'PYCM'
+import sys
+from pathlib import Path
+s = Path(sys.argv[1]).read_text(encoding="utf-8")
+old, new = sys.argv[3], sys.argv[4]
+assert s.count(old) == 1, f"{sys.argv[2]} anchor count={s.count(old)}"
+Path(sys.argv[2]).write_text(s.replace(old, new, 1), encoding="utf-8")
+PYCM
+  chmod +x "$TMP/mut-$1.sh"
+}
+
+_cm_mut "cm-demote" "    if has_valid_clean_marker; then" "    if false && has_valid_clean_marker; then"
+reset; printf -- '- Tested `1 blocker remains` in fixture.\nCLEAN\nREVIEW_VERDICT: CLEAN\nFINDINGS_BLOCKING: 0\n' > "$TMP/reviewer-out"
+run "$TMP/mut-cm-demote.sh" 2284; [ "$(rc_of)" = "7" ]; ck $? "§CM(3) MUT cm-demote reverts advisory to rc=7 (got $(rc_of))"
+
+_cm_mut "cm-mask" "  if (!in_mut_table) return mask_inline_code_for_sev(raw, 0)" "  if (!in_mut_table) return raw"
+reset; printf '[P3] scripts/review-pr.sh:2881 — note on `p0–p2` and `[p1]`.\nCLEAN\nREVIEW_VERDICT: CLEAN\nFINDINGS_BLOCKING: 0\n' > "$TMP/reviewer-out"
+run "$TMP/mut-cm-mask.sh" 2284; [ "$(rc_of)" = "7" ]; ck $? "§CM(3) MUT cm-mask reverts #4794 backtick masking to rc=7 (got $(rc_of))"
+
+_cm_mut "cm-afterslot" "function _after_sev_slot(pre_unmasked,   lp) {" "function _after_sev_slot(pre_unmasked,   lp) { return 0;"
+reset; printf -- '- Severity: `Finding(p1): broken`\nCLEAN\nREVIEW_VERDICT: CLEAN\nFINDINGS_BLOCKING: 0\n' > "$TMP/reviewer-out"
+run "$TMP/mut-cm-afterslot.sh" 2284; [ "$(rc_of)" = "0" ]; ck $? "§CM(3) MUT cm-afterslot fails open on '- Severity: \`Finding(p1): broken\`' (got $(rc_of))"
+
+_cm_mut "cm-mutid" "function _mask_mut_id(c,   out, rest, pre_c, tok) {" "function _mask_mut_id(c,   out, rest, pre_c, tok) { return c;"
+reset; FIXTURE_NO_MUTATION=1; printf '## MUTATION ATTRIBUTION\n| assertion | mutant | reddened row | observed |\n|---|---|---|---|\n| `scripts/x.py:1` | M-P2-1a drop gate | M-P2-2 | failed |\nCLEAN\nREVIEW_VERDICT: CLEAN\nFINDINGS_BLOCKING: 0\n' > "$TMP/reviewer-out"
+run "$TMP/mut-cm-mutid.sh" 2284; [ "$(rc_of)" = "7" ]; ck $? "§CM(3) MUT cm-mutid reverts #4828 R5 M-P2-* masking to rc=7 (got $(rc_of))"
+
+_cm_mut "cm-col4" "    if (k >= first_c && k <= first_c + 2) {" "    if (k >= first_c && k <= first_c + 3) {"
+reset; FIXTURE_NO_MUTATION=1; printf '## MUTATION ATTRIBUTION\n| assertion | mutant | reddened row | observed |\n|---|---|---|---|\n| `tests/x.sh:1` | M-P2-1 | r | `[p1]` vacuous |\nCLEAN\nREVIEW_VERDICT: CLEAN\nFINDINGS_BLOCKING: 0\n' > "$TMP/reviewer-out"
+run "$TMP/mut-cm-col4.sh" 2284; [ "$(rc_of)" = "0" ]; ck $? "§CM(3) MUT cm-col4 fails open on col 4 \`[p1]\` vacuous (got $(rc_of))"
+
+_cm_mut "cm-locspan" '  if (inner ~ /[[:alnum:]_.\/-]*[[:alpha:]_\/][[:alnum:]_.\/-]*:[0-9]+/) return 0' '  if (0) return 0'
+reset; printf -- '- Note: `Finding(p1): scripts/x.sh:12` — real blocker\nCLEAN\nREVIEW_VERDICT: CLEAN\nFINDINGS_BLOCKING: 0\n' > "$TMP/reviewer-out"
+run "$TMP/mut-cm-locspan.sh" 2284; [ "$(rc_of)" = "0" ]; ck $? "§CM(3) MUT cm-locspan fails open on '- Note: \`Finding(p1): scripts/x.sh:12\` — real blocker' (got $(rc_of))"
+
+_cm_mut "cm-leadprefix" 'function _is_line_leading_prefix(p,   t, prev, guard) {' 'function _is_line_leading_prefix(p,   t, prev, guard) { return (p ~ /^[[:space:]]*([-*+]|[0-9]+[.)])?[[:space:]]*$/);'
+reset; printf -- '- **`Finding(p1): the guard returns 0`**\nCLEAN\nREVIEW_VERDICT: CLEAN\nFINDINGS_BLOCKING: 0\n' > "$TMP/reviewer-out"
+run "$TMP/mut-cm-leadprefix.sh" 2284; [ "$(rc_of)" = "0" ]; ck $? "§CM(3) MUT cm-leadprefix fails open on '- **\`Finding(p1): the guard returns 0\`**' (got $(rc_of))"
+
+_cm_mut "cm-afterslot-dash" 'bugs?)([[:space:]]*[0-9]+)?[[:space:]*_:`]*(:|=|\(|\[|—|–|-)[[:space:]*_]*$' 'bugs?)([[:space:]]*[0-9]+)?[[:space:]*_:`]*[:=(\[][[:space:]*_]*$'
+reset; printf -- '- Finding 1 — `Finding(p1): broken`\nCLEAN\nREVIEW_VERDICT: CLEAN\nFINDINGS_BLOCKING: 0\n' > "$TMP/reviewer-out"
+run "$TMP/mut-cm-afterslot-dash.sh" 2284; [ "$(rc_of)" = "0" ]; ck $? "§CM(3) MUT cm-afterslot-dash fails open on '- Finding 1 — \`Finding(p1): broken\`' (got $(rc_of))"
+
+_cm_mut "cm-leadprefix-order" 'while (t != "" && guard++ < 32) {' 'while (t != "" && guard++ < 1) {'
+reset; printf -- '- > `Finding(p1): the guard returns 0`\nCLEAN\nREVIEW_VERDICT: CLEAN\nFINDINGS_BLOCKING: 0\n' > "$TMP/reviewer-out"
+run "$TMP/mut-cm-leadprefix-order.sh" 2284; [ "$(rc_of)" = "0" ]; ck $? "§CM(3) MUT cm-leadprefix-order fails open on '- > \`Finding(p1): the guard returns 0\`' (got $(rc_of))"
+
+_cm_mut "cm-default-keep" $'  return 0\n}\nfunction mask_inline_code_for_sev' $'  return 1\n}\nfunction mask_inline_code_for_sev'
+reset; printf -- '- Note: `[P1]` — real blocker\nCLEAN\nREVIEW_VERDICT: CLEAN\nFINDINGS_BLOCKING: 0\n' > "$TMP/reviewer-out"
+run "$TMP/mut-cm-default-keep.sh" 2284; [ "$(rc_of)" = "0" ]; ck $? "§CM(3) MUT cm-default-keep fails open on '- Note: \`[P1]\` — real blocker' (got $(rc_of))"
+reset; printf 'Found `P1`: the guard returns 0\nCLEAN\nREVIEW_VERDICT: CLEAN\nFINDINGS_BLOCKING: 0\n' > "$TMP/reviewer-out"
+run "$TMP/mut-cm-default-keep.sh" 2284; [ "$(rc_of)" = "0" ]; ck $? "§CM(3) MUT cm-default-keep fails open on 'Found \`P1\`: the guard returns 0' (got $(rc_of))"
+
+_cm_mut "cm-p3-safe" '  if (is_p3 && inner ~ /^[[:space:]]*[\[(]p[0-2][\])][[:space:]]*$/' '  if (1 && inner ~ /^[[:space:]]*[\[(]p[0-2][\])][[:space:]]*$/'
+reset; printf -- '- Note scripts/x.sh:10 `[p1]` lowercase bracket\nCLEAN\nREVIEW_VERDICT: CLEAN\nFINDINGS_BLOCKING: 0\n' > "$TMP/reviewer-out"
+run "$TMP/mut-cm-p3-safe.sh" 2284; [ "$(rc_of)" = "0" ]; ck $? "§CM(3) MUT cm-p3-safe fails open on '- Note scripts/x.sh:10 \`[p1]\` lowercase bracket' (got $(rc_of))"
+
+_cm_mut "cm-safe-p3-post" '  if (is_p3 && inner ~ /^[[:space:]]*[\[(]p[0-2][\])][[:space:]]*$/ && !sepafter(post)' '  if (is_p3 && inner ~ /^[[:space:]]*[\[(]p[0-2][\])][[:space:]]*$/ && 1'
+reset; printf '[P3] scripts/x.sh:1 — `[p1]` — real blocker\nCLEAN\nREVIEW_VERDICT: CLEAN\nFINDINGS_BLOCKING: 0\n' > "$TMP/reviewer-out"
+run "$TMP/mut-cm-safe-p3-post.sh" 2284; [ "$(rc_of)" = "0" ]; ck $? "§CM(3) MUT cm-safe-p3-post fails open on '[P3] scripts/x.sh:1 — \`[p1]\` — real blocker' (got $(rc_of))"
+
+_cm_mut "cm-safe-inner-sev" '    if (t ~ /(^|[^[:alnum:]])[Pp][0-2]([^[:alnum:]]|$)/) return 0' '    if (0) return 0'
+reset; printf -- '- Note: `Finding(p1) and [p2] — broken`\nCLEAN\nREVIEW_VERDICT: CLEAN\nFINDINGS_BLOCKING: 0\n' > "$TMP/reviewer-out"
+run "$TMP/mut-cm-safe-inner-sev.sh" 2284; [ "$(rc_of)" = "0" ]; ck $? "§CM(3) MUT cm-safe-inner-sev fails open on '- Note: \`Finding(p1) and [p2] — broken\`' (got $(rc_of))"
+
+_cm_mut "cm-early-issues" '    if [ "$_vw" = "issues" ] && [ "$_vl" != "$LAST" ]; then' '    if false && [ "$_vw" = "issues" ] && [ "$_vl" != "$LAST" ]; then'
+reset; printf 'CLEAN — 1 blocking defect remains\n**Verdict:** ISSUES 1\nCLEAN\nREVIEW_VERDICT: CLEAN\nFINDINGS_BLOCKING: 0\n' > "$TMP/reviewer-out"
+run "$TMP/mut-cm-early-issues.sh" 2284; [ "$(rc_of)" = "0" ]; ck $? "§CM(3) MUT cm-early-issues fails open on count hit above earlier ISSUES line (got $(rc_of))"
+
+_cm_mut "cm-after-raw" '    after = substr(raw, endpos + 1)' '    after = substr(scan_raw, endpos + 1)'
+reset; printf 'P1: `Finding(p1)`\nnone\nCLEAN\nREVIEW_VERDICT: CLEAN\nFINDINGS_BLOCKING: 0\n' > "$TMP/reviewer-out"
+run "$TMP/mut-cm-after-raw.sh" 2284; [ "$(rc_of)" = "0" ]; ck $? "§CM(3) MUT cm-after-raw fails open on 'P1: \`Finding(p1)\`' before none line (got $(rc_of))"
+
+_cm_mut "cm-pad-spaces" 'function _pad_spaces(n,   s, k) {' 'function _pad_spaces(n,   s, k) { return " ";'
+reset; printf '| `Finding(p1)` | P1 | `0` |\nCLEAN\nREVIEW_VERDICT: CLEAN\nFINDINGS_BLOCKING: 0\n' > "$TMP/reviewer-out"
+run "$TMP/mut-cm-pad-spaces.sh" 2284; [ "$(rc_of)" = "7" ]; ck $? "§CM(3) MUT cm-pad-spaces shifts offset and breaks §CM(1j) table row (got $(rc_of))"
+
+rm -f "$TMP"/mut-cm-*.sh; reset
+
+[ "$(( PASS - _AT_ENV_ASSERTIONS ))" -ge 1940 ]; ck $? "assertion-count pin: >= 1940 assertions outside the env-dependent §AT dialect loop (section loss tripwire)"
 
 echo "================ RESULT: $PASS passed, $FAIL failed ================"
 [ "$FAIL" -eq 0 ]

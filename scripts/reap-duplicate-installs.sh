@@ -231,15 +231,14 @@ toctou_preserve() { # <canon> <copy-path> -> 0 = still removable, 1 = PRESERVE (
 }
 
 family() { # <parent-dir> <marker-rel>
-    local parent="$1" marker="$2" c copies="" n newest="" newest_mt=-1 mt age out cp_count=0 left other canon newest_tie=0
+    local parent="$1" marker="$2" c copies="" n=0 newest="" newest_mt=-1 mt age out cp_count=0 left other canon newest_tie=0
     for c in "$parent"/*/; do
         c="${c%/}"
         [ -d "$c" ] && [ ! -L "$c" ] || continue
         [ -f "$c/$marker" ] || continue
         copies="$copies$c"$'\n'
+        n=$((n + 1))
     done
-    n="$(printf '%s' "$copies" | sed '/^$/d' | wc -l | tr -d ' ')"
-    num "$n" || n=0
     # A single copy is not a duplicate: nothing to do, and nothing worth a line. The vast majority of
     # directories under a scratch root are not families at all, so this arm must stay silent.
     [ "$n" -ge 2 ] || return 0
@@ -376,19 +375,21 @@ if ! lp_census "$CENSUSDIR"; then
 fi
 log_line "reap-duplicate-installs: $(lp_description)"
 
-while IFS= read -r root; do
+IFS=':' read -r -a ROOT_LIST <<<"$ROOTS"
+IFS=':' read -r -a MARKER_LIST <<<"$MARKERS"
+for root in "${ROOT_LIST[@]}"; do
     [ -n "$root" ] || continue
     [ -d "$root" ] || { log_line "note: root $root does not exist — nothing to scan there"; continue; }
     for parent in "$root"/*/; do
         parent="${parent%/}"
         [ -d "$parent" ] && [ ! -L "$parent" ] || continue
-        while IFS= read -r marker; do
+        for marker in "${MARKER_LIST[@]}"; do
             [ -n "$marker" ] || continue
             # A family only exists when ≥2 children carry the marker; `family()` re-proves that.
             family "$parent" "$marker"
-        done <<<"$(printf '%s\n' "$MARKERS" | tr ':' '\n')"
+        done
     done
-done <<<"$(printf '%s\n' "$ROOTS" | tr ':' '\n')"
+done
 
 log_line "SUMMARY class=duplicate-install mode=$MODE_TEXT families=$FAMILIES candidates=$CAND reaped=$REAPED kept=$KEPT failed=$FAILED census=ok rows=$LP_CENSUS_ROWS pids=$LP_CENSUS_PIDS aged=${AGED_MINUTES}m"
 log "SUMMARY mode=$MODE_TEXT families=$FAMILIES candidates=$CAND reaped=$REAPED kept=$KEPT failed=$FAILED"

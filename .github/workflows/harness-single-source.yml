@@ -270,7 +270,7 @@ jobs:
           unset O
           [ -z "${O:-}" ] || { echo "FAIL: O is still set — this arm compares a copy it builds itself, not the box's deployment"; exit 1; }
           d="$(mktemp -d)"
-          cp scripts/orchestrator-harness/*.sh "$d"/
+          cp scripts/orchestrator-harness/*.sh scripts/orchestrator-harness/*.py "$d"/
           bash scripts/orchestrator-harness/check-single-source.sh --require-target --o "$d"
       - name: NON-VACUITY — a planted fork is refused
         # ⛔ THE SAME PREMISE, AND HERE IT IS A PROVEN FALSE PASS (#2726). `--fork` sets no `O_DIR`, so
@@ -304,7 +304,7 @@ jobs:
           unset O
           [ -z "${O:-}" ] || { echo "FAIL: O is still set — this arm grades the copy it diverges on purpose, not the box's deployment"; exit 1; }
           d="$(mktemp -d)"
-          cp scripts/orchestrator-harness/*.sh "$d"/
+          cp scripts/orchestrator-harness/*.sh scripts/orchestrator-harness/*.py "$d"/
           printf '%s\n' '# drift' >> "$d/spawn-gate.sh"
           rc=0
           bash scripts/orchestrator-harness/check-single-source.sh --o "$d" || rc=$?

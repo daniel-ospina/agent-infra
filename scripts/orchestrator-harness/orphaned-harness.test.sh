@@ -31,7 +31,18 @@ trap 'rm -rf "$T"' EXIT
 
 # Scenario files live under $T/scen; the stubs read them. Every path a unit is pinned to is
 # under $T so the verdict is hermetic (never touches the real filesystem's /tmp or /usr/local).
-mkdir -p "$T/scen" "$T/bin"
+mkdir -p "$T/scen" "$T/bin" "$T/sed-bin"
+# Enforce POSIX-strict sed on GNU platforms (`sed --posix` rejects BRE `\|`); BSD sed rejects it natively.
+REAL_SED="$(command -v sed)"
+SED_PATH="$PATH"
+if "$REAL_SED" --posix -n 'p' </dev/null >/dev/null 2>&1; then
+  cat > "$T/sed-bin/sed" <<EOF
+#!/usr/bin/env bash
+exec "$REAL_SED" --posix "\$@"
+EOF
+  chmod +x "$T/sed-bin/sed"
+  SED_PATH="$T/sed-bin:$PATH"
+fi
 
 write_stub() {  # <name> — write the stub from a here-doc supplied by the caller
   : # body appended below
@@ -85,7 +96,7 @@ write_scen() {
 # run_report [extra-env...] — run the report against the stubs; echo stdout + "RC=<n>".
 run_report() {
   local out rc
-  out="$( SCEN="$T/scen" TMUX_BIN="$T/bin/tmux" SYSTEMCTL_BIN="$T/bin/systemctl" \
+  out="$( PATH="$SED_PATH" SCEN="$T/scen" TMUX_BIN="$T/bin/tmux" SYSTEMCTL_BIN="$T/bin/systemctl" \
           PS_BIN="$T/bin/ps" SCRATCH_ROOTS="$T/wt-" "$@" bash "$REPORT" 2>&1 )"; rc=$?
   printf '%s\nRC=%s\n' "$out" "$rc"
 }
@@ -100,13 +111,19 @@ MID=$((NOW - 300))    # 300 s old -> not named unless the floor drops to 5 min o
 #   merge-10090 (OLD): pane 100 -> procs 100 bash (no pi descendant) -> DEAD
 #   merge-10091 (OLD): pane 200 -> procs 200 bash, 201 pi ppid 200 -> LIVE
 write_scen \
-  "merge-10090 $OLD\nmerge-10091 $OLD\n" \
-  "merge-10090 100\nmerge-10091 200\n" \
-  "100 bash 0\n200 bash 0\n201 pi 200\n" \
+  "merge-10090 $OLD\nfix-42 $OLD\nchain-7 $OLD\norphan-lane $OLD\nmerge-10091 $OLD\n" \
+  "merge-10090 100\nfix-42 101\nchain-7 102\norphan-lane 103\nmerge-10091 200\n" \
+  "100 bash 0\n101 bash 0\n102 bash 0\n103 bash 0\n200 bash 0\n201 pi 200\n" \
   "" ""
 OH12="$(run_report)"
 grep -q 'orphan:kind=tmux name=merge-10090 prs=10090 .*reason=no-live-agent-child' <<< "$OH12"
 ck "OH1 a dead harness lane (no live pi descendant, old) is named with its PR" $?
+grep -q 'orphan:kind=tmux name=fix-42 prs=42 .*reason=no-live-agent-child' <<< "$OH12"
+ck "OH1b a dead fix-<PR> harness lane is named with its PR (ERE alternation)" $?
+grep -q 'orphan:kind=tmux name=chain-7 prs=7 .*reason=no-live-agent-child' <<< "$OH12"
+ck "OH1c a dead chain-<PR> harness lane is named with its PR (ERE alternation)" $?
+grep -q 'orphan:kind=tmux name=orphan-lane prs=- .*reason=no-live-agent-child' <<< "$OH12"
+ck "OH1d a dead lane with no PR prefix still renders prs=-" $?
 if grep -q 'name=merge-10091' <<< "$OH12"; then
   bad "OH2 a live harness lane (live pi descendant) is NOT named"
 else
@@ -220,7 +237,7 @@ PY
       "merge-10090 $OLD\n" "merge-10090 100\n" "100 bash 0\n" \
       "eldato-dead.service loaded active running desc\n" \
       "eldato-dead.service { path=/bin/bash ; argv[]=/bin/bash $T/gone/script.sh ; }\n"
-    out="$( SCEN="$T/scen" TMUX_BIN="$T/bin/tmux" SYSTEMCTL_BIN="$T/bin/systemctl" \
+    out="$( PATH="$SED_PATH" SCEN="$T/scen" TMUX_BIN="$T/bin/tmux" SYSTEMCTL_BIN="$T/bin/systemctl" \
             PS_BIN="$T/bin/ps" SCRATCH_ROOTS="$T/wt-" bash "$mut_dir/report.sh" 2>&1 )"
     if grep -qF "$needle" <<< "$out"; then
       bad "MUTATION $name: INERT (reverted, the paired case is STILL reported)"
@@ -253,6 +270,11 @@ PY
       '"$age" -ge "${MIN_SESSION_AGE_S}"' \
       '"$age" -ge 1000000000' \
       "orphan:kind=tmux name=merge-10090"
+  # M4: revert ERE -En back to GNU BRE \| -> pr_from_name fails under BSD sed & GNU sed --posix.
+  mut "M4-posix-sed-ere" \
+      '  pr="$(printf '\''%s'\'' "$n" | sed -En '\''s/^(merge|fix|chain)-([0-9][0-9]*).*$/\2/p'\'')"' \
+      '  pr="$(printf '\''%s'\'' "$n" | sed -n '\''s/^\(merge\|fix\|chain\)-\([0-9][0-9]*\).*$/\2/p'\'')"' \
+      "orphan:kind=tmux name=merge-10090 prs=10090"
 
   rm -rf "$mut_dir"
 }

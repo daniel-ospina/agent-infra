@@ -52,7 +52,7 @@ host() { printf '%s' "${CLAIM_OWNER_HOST:-$(hostname -s 2>/dev/null || echo box)
 # The harness session naming: merge-<PR>, fix-<PR>, chain-<N> (N is a PR on the merge chain).
 pr_from_name() {
   local n="$1" pr=""
-  pr="$(printf '%s' "$n" | sed -n 's/^\(merge\|fix\|chain\)-\([0-9][0-9]*\).*$/\2/p')"
+  pr="$(printf '%s' "$n" | sed -En 's/^(merge|fix|chain)-([0-9][0-9]*).*$/\2/p')"
   printf '%s' "$pr"
 }
 
