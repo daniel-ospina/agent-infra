@@ -1337,6 +1337,9 @@ def _cadence_home(tmp_path, screen_text, previous_line):
     (scripts / "lib" / "beat-pair.sh").write_text(
         open(os.path.join(_SCRIPTS_DIR, "lib", "beat-pair.sh"), encoding="utf-8").read(),
         encoding="utf-8")
+    (scripts / "lib" / "cmux-nudge-send.sh").write_text(
+        open(os.path.join(_SCRIPTS_DIR, "lib", "cmux-nudge-send.sh"), encoding="utf-8").read(),
+        encoding="utf-8")
     # The floor sources the fleet's ONE process-identity rule (#1178) for the lock predicate, and the
     # farm ships it in `lib_srcs` (pi-bootstrap/setup.sh). Without it the predicate degrades to the
     # fail-closed "unknown" answer and the dead-holder arm is unreachable, so the fixture must carry it
@@ -2946,3 +2949,335 @@ def test_resolve_session_id_does_not_fall_back_when_the_read_succeeded_but_named
     assert got is None, got
     assert all("--surface" in argv for argv in seen), (
         f"an EMPTY (but successful) read was treated as a failed one:\n{seen}")
+
+
+def _extract_heartbeat_send_block():
+    """Extract the shipped #1187 send block from orchestrator-heartbeat.sh verbatim."""
+    hb_path = os.path.join(_SCRIPTS_DIR, "orchestrator-heartbeat.sh")
+    text = open(hb_path, encoding="utf-8").read()
+    marker = "# ── verified delivery via shared cmux-nudge-send.sh (#1187)"
+    idx = text.find(marker)
+    assert idx != -1, f"missing marker in {hb_path}"
+    return text[idx:]
+
+
+def _run_hb_send_block(tmp_path, *, checker_code=None, include_nudge_lib=True,
+                       cmux_rc=0, cmux_err="boom\r\nforged\nline",
+                       env_extra=None, mq_alert=1,
+                       queue="Q\r\nINJ", alerts="A\r\nINJ", ask_ev="K\r\nINJ"):
+    home = tmp_path / "home"
+    scripts = home / ".pi" / "agent" / "scripts"
+    libdir = scripts / "lib"
+    bindir = tmp_path / "bin"
+    libdir.mkdir(parents=True)
+    bindir.mkdir(parents=True)
+    if include_nudge_lib:
+        (libdir / "cmux-nudge-send.sh").write_text(
+            open(os.path.join(_SCRIPTS_DIR, "lib", "cmux-nudge-send.sh"), encoding="utf-8").read(),
+            encoding="utf-8")
+    if checker_code is not None:
+        (libdir / "cmux_payload.py").write_text(textwrap.dedent(checker_code), encoding="utf-8")
+    cmux_log = tmp_path / "cmux.log"
+    cmux_err_file = tmp_path / "cmux.err"
+    cmux_err_file.write_bytes(cmux_err.encode("utf-8"))
+    cmux = bindir / "cmux"
+    cmux.write_text(textwrap.dedent(f'''\
+        #!/usr/bin/env bash
+        printf '%s\\n' "$*" >> {str(cmux_log)!r}
+        if [ "${{1:-}}" = "send" ]; then
+          cat {str(cmux_err_file)!r} >&2
+          exit {cmux_rc}
+        fi
+        exit 0
+    '''), encoding="utf-8")
+    cmux.chmod(0o755)
+    hb_log = tmp_path / "hb.log"
+    mq_file = tmp_path / "mq.last"
+    wrapper = tmp_path / "driver.sh"
+    wrapper.write_text(
+        "#!/usr/bin/env bash\n"
+        "set -uo pipefail\n"
+        f"SCRIPTS={str(scripts)!r}\n"
+        f"ORCH_WS='WS-1'\nORCH_SURFACE='SURF-1'\n"
+        f"MSG='[HEARTBEAT 00:00:00] test --dash'\n"
+        f"NOW=\"$(date +%s)\"\nMQ_ALERT={mq_alert}\nMQ_ALERTFILE={str(mq_file)!r}\n"
+        f"log() {{ printf '%s\\n' \"$1\" >> {str(hb_log)!r}; }}\n"
+        + _extract_heartbeat_send_block(),
+        encoding="utf-8",
+    )
+    env = dict(os.environ)
+    env["HOME"] = str(home)
+    env["PATH"] = f"{bindir}:{env.get('PATH', '')}"
+    env["QUEUE"] = queue
+    env["ALERTS"] = alerts
+    env["ASK_EV"] = ask_ev
+    env.pop("ORCH_HEARTBEAT_VERIFY_TIMEOUT", None)
+    if env_extra:
+        env.update(env_extra)
+    r = subprocess.run(["bash", str(wrapper)], env=env, capture_output=True, text=True, timeout=30)
+    log_text = hb_log.read_text(encoding="utf-8") if hb_log.exists() else ""
+    calls = cmux_log.read_text(encoding="utf-8").splitlines() if cmux_log.exists() else []
+    return r, log_text, calls, mq_file
+
+
+def test_cadence_nudge_missing_helper_lib_falls_back_to_raw_send(tmp_path):
+    """#1187: deleting lib/cmux-nudge-send.sh still sends raw, logs UNVERIFIED + NO-USABLE-CHECKER."""
+    seed = _seeded_log(600)
+    home, bindir, screen, state = _cadence_home(
+        tmp_path, "the pane shows nothing relevant\n", seed)
+    (home / ".pi" / "agent" / "scripts" / "lib" / "cmux-nudge-send.sh").unlink()
+    sent = tmp_path / "SENT"
+    r = _run_cadence_nudge(home, bindir, screen, session=sent)
+    assert r.returncode == 0, r.stdout + r.stderr
+    nudges, appended = _new_nudge_lines(state, seed)
+    assert sent.exists(), "missing cmux-nudge-send.sh suppressed the raw fallback send"
+    assert nudges and all("delivered=UNVERIFIED" in line for line in nudges), appended
+    assert "verdict=NO-USABLE-CHECKER" in appended and "missing " in appended, appended
+
+
+def test_orchestrator_heartbeat_verified_uses_equals_joined_text(tmp_path):
+    argv_log = tmp_path / "argv.txt"
+    r, log_text, calls, mq_file = _run_hb_send_block(
+        tmp_path,
+        checker_code=f'''\
+            import sys
+            a = sys.argv[1:]
+            if "--help" in a:
+                print("usage: verify --workspace W --surface S --text=T --timeout N")
+                raise SystemExit(0)
+            open({str(argv_log)!r}, "w", encoding="utf-8").write("\\n".join(a))
+            print("VERIFIED")
+        ''',
+    )
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert not calls, f"verified path must not invoke raw cmux: {calls}"
+    argv_lines = argv_log.read_text(encoding="utf-8").splitlines()
+    assert "--text=[HEARTBEAT 00:00:00] test --dash" in argv_lines, argv_lines
+    assert "delivered=yes" in log_text and "verdict=VERIFIED" in log_text, log_text
+    assert "HEARTBEAT NOT CERTIFIED" not in log_text, log_text
+    assert mq_file.exists(), "verified beat with MQ_ALERT=1 must update MQ_ALERTFILE"
+    # CR/LF in QUEUE/ALERTS/ASK_EV must be flattened onto a single physical line.
+    assert len(log_text.splitlines()) == 1, log_text
+    assert "queue=[Q  INJ]" in log_text and "alerts=[A  INJ]" in log_text and "ask=[K  INJ]" in log_text, log_text
+
+
+def test_orchestrator_heartbeat_submit_failed_retries_bare_enter_once(tmp_path):
+    r, log_text, calls, _ = _run_hb_send_block(
+        tmp_path,
+        checker_code='''\
+            import sys
+            if "--help" in sys.argv:
+                print("--surface")
+                raise SystemExit(0)
+            print("SUBMIT_FAILED")
+        ''',
+    )
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert len(calls) == 1 and calls[0].endswith("\\n"), calls
+    assert "delivered=NOT-SUBMITTED" in log_text and "verdict=SUBMIT_FAILED" in log_text, log_text
+    assert "re-submit-attempted=yes rc=0" in log_text, log_text
+    assert "HEARTBEAT NOT CERTIFIED" in log_text, log_text
+
+
+def test_orchestrator_heartbeat_pane_only_does_not_resubmit(tmp_path):
+    r, log_text, calls, _ = _run_hb_send_block(
+        tmp_path,
+        checker_code='''\
+            import sys
+            if "--help" in sys.argv:
+                print("--surface")
+                raise SystemExit(0)
+            print("PANE_ONLY")
+        ''',
+    )
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert not calls, f"PANE_ONLY must NOT re-submit Enter: {calls}"
+    assert "delivered=NOT-SUBMITTED" in log_text and "verdict=PANE_ONLY" in log_text, log_text
+    assert "re-submit-attempted" not in log_text, log_text
+
+
+def test_orchestrator_heartbeat_no_verdict_omits_receipt_and_mq_alertfile(tmp_path):
+    r, log_text, calls, mq_file = _run_hb_send_block(
+        tmp_path,
+        checker_code='''\
+            import sys
+            if "--help" in sys.argv:
+                print("--surface")
+                raise SystemExit(0)
+        ''',
+    )
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert not calls, calls
+    assert "HEARTBEAT NOT CERTIFIED verdict=NO-VERDICT" in log_text, log_text
+    assert "NUDGE at=" not in log_text and "delivered=" not in log_text, log_text
+    assert not mq_file.exists(), "NO-VERDICT must not stamp MQ_ALERTFILE"
+
+
+def test_orchestrator_heartbeat_bad_timeout_sanitizes_injection_and_ceiling(tmp_path):
+    checker = '''\
+        import sys
+        if "--help" in sys.argv:
+            print("--surface")
+            raise SystemExit(0)
+        print("VERIFIED")
+    '''
+    r, log_text, calls, _ = _run_hb_send_block(
+        tmp_path,
+        checker_code=checker,
+        env_extra={"ORCH_HEARTBEAT_VERIFY_TIMEOUT": "90\nNUDGE at=9999999999 delivered=yes verdict=VERIFIED"},
+    )
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert calls, "BAD-VERIFY-TIMEOUT must still fall back to raw send"
+    assert "verdict=BAD-VERIFY-TIMEOUT" in log_text, log_text
+    assert "NUDGE at=9999999999" not in log_text and "delivered=yes" not in log_text, log_text
+
+    d2 = tmp_path / "ceil"
+    d2.mkdir()
+    r2, log2, _, _ = _run_hb_send_block(
+        d2,
+        checker_code=checker,
+        env_extra={"ORCH_HEARTBEAT_VERIFY_TIMEOUT": "999"},
+    )
+    assert r2.returncode == 0, r2.stdout + r2.stderr
+    assert "verdict=BAD-VERIFY-TIMEOUT" in log2 and "exceeds caller verification ceiling" in log2, log2
+
+
+def test_orchestrator_heartbeat_raw_paths_log_sanitized_warn_send_and_enter(tmp_path):
+    for label, inc_lib in (("helper-raw", True), ("missing-lib", False)):
+        sub = tmp_path / label
+        sub.mkdir()
+        r, log_text, calls, _ = _run_hb_send_block(
+            sub,
+            checker_code=None,
+            include_nudge_lib=inc_lib,
+            cmux_rc=1,
+            cmux_err="bad\r\nerr",
+        )
+        assert r.returncode == 0, f"{label}: {r.stdout + r.stderr}"
+        assert len(calls) == 2, f"{label}: {calls}"
+        assert "WARN send rc=1 :: bad  err" in log_text, f"{label}: {log_text}"
+        assert "WARN enter rc=1 :: bad  err" in log_text, f"{label}: {log_text}"
+        assert "delivered=UNVERIFIED" in log_text and "verdict=NO-USABLE-CHECKER" in log_text, f"{label}: {log_text}"
+        assert "\r" not in log_text and "bad\nerr" not in log_text, f"{label}: {log_text}"
+
+
+def test_orchestrator_heartbeat_long_valid_float_timeout_accepted(tmp_path):
+    """#1187 review P3: valid float >9 chars under max (29.9999999999 <= 60) is accepted."""
+    r, log_text, calls, _ = _run_hb_send_block(
+        tmp_path,
+        checker_code='''\
+            import sys
+            if "--help" in sys.argv:
+                print("--surface")
+                raise SystemExit(0)
+            print("VERIFIED")
+        ''',
+        env_extra={"ORCH_HEARTBEAT_VERIFY_TIMEOUT": "29.9999999999"},
+    )
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert not calls, f"valid float should take verified path: {calls}"
+    assert "delivered=yes" in log_text and "verdict=VERIFIED" in log_text, log_text
+
+
+def test_orchestrator_heartbeat_budget_ceiling_rejects_61(tmp_path):
+    """#1187 cycle-2 review: 390s-derived ceiling (<= 60) rejects 61 that hardcoded 90 allowed."""
+    r, log_text, calls, _ = _run_hb_send_block(
+        tmp_path,
+        checker_code='''\
+            import sys
+            if "--help" in sys.argv:
+                print("--surface")
+                raise SystemExit(0)
+            print("VERIFIED")
+        ''',
+        env_extra={"ORCH_HEARTBEAT_VERIFY_TIMEOUT": "61"},
+    )
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert calls, "61s must exceed 390s-derived ceiling and fall back to raw send"
+    assert "verdict=BAD-VERIFY-TIMEOUT" in log_text and "exceeds caller verification ceiling" in log_text, log_text
+
+
+def test_cmux_nudge_send_zero_ceiling_allows_zero_rejects_positive(tmp_path):
+    """#1187 cycle-2 review: _tmax=0, _tdef=0 allows unset/0 (--timeout 0) and rejects 0.1 / 1."""
+    home = tmp_path / "home"
+    scripts = home / ".pi" / "agent" / "scripts"
+    libdir = scripts / "lib"
+    bindir = tmp_path / "bin"
+    libdir.mkdir(parents=True)
+    bindir.mkdir(parents=True)
+    argv_log = tmp_path / "argv.txt"
+    (libdir / "cmux_payload.py").write_text(textwrap.dedent(f'''\
+        import sys
+        a = sys.argv[1:]
+        if "--help" in a:
+            print("--surface")
+            raise SystemExit(0)
+        open({str(argv_log)!r}, "w", encoding="utf-8").write("\\n".join(a))
+        print("VERIFIED")
+    '''), encoding="utf-8")
+    cmux = bindir / "cmux"
+    cmux.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+    cmux.chmod(0o755)
+    lib_path = os.path.join(_SCRIPTS_DIR, "lib", "cmux-nudge-send.sh")
+
+    for val, want_verdict, want_timeout in (
+        (None, "VERIFIED", "0"),
+        ("0", "VERIFIED", "0"),
+        ("0.1", "BAD-VERIFY-TIMEOUT", None),
+        ("1", "BAD-VERIFY-TIMEOUT", None),
+    ):
+        argv_log.unlink(missing_ok=True)
+        env = dict(os.environ)
+        env["HOME"] = str(home)
+        env["SCRIPTS"] = str(scripts)
+        env["PATH"] = f"{bindir}:{env.get('PATH', '')}"
+        env.pop("ORCH_HEARTBEAT_VERIFY_TIMEOUT", None)
+        if val is not None:
+            env["ORCH_HEARTBEAT_VERIFY_TIMEOUT"] = val
+        r = subprocess.run(
+            ["bash", "-c", f'. "{lib_path}" && cmux_nudge_send WS-1 SURF-1 hi ORCH_HEARTBEAT_VERIFY_TIMEOUT 0 0 && printf "%s\\n" "$CMUX_NUDGE_VERDICT"'],
+            env=env, capture_output=True, text=True, timeout=15,
+        )
+        assert r.returncode == 0, f"val={val!r}: {r.stdout + r.stderr}"
+        assert r.stdout.strip() == want_verdict, f"val={val!r}: got {r.stdout!r}, want {want_verdict!r}"
+        if want_timeout is not None:
+            argv_lines = argv_log.read_text(encoding="utf-8").splitlines()
+            ti = argv_lines.index("--timeout")
+            assert argv_lines[ti + 1] == want_timeout, f"val={val!r}: {argv_lines}"
+        else:
+            assert not argv_log.exists(), f"val={val!r}: checker must not run when rejected"
+
+
+def test_orchestrator_heartbeat_empty_helper_lib_falls_back_cleanly(tmp_path):
+    """#1187 review P3: readable-but-empty helper falls back to raw send instead of set -u crash."""
+    home = tmp_path / "home"
+    libdir = home / ".pi" / "agent" / "scripts" / "lib"
+    bindir = tmp_path / "bin"
+    libdir.mkdir(parents=True)
+    bindir.mkdir(parents=True)
+    (libdir / "cmux-nudge-send.sh").write_text("", encoding="utf-8")
+    cmux_log = tmp_path / "cmux.log"
+    cmux = bindir / "cmux"
+    cmux.write_text(f"#!/usr/bin/env bash\nprintf '%s\\n' \"$*\" >> {str(cmux_log)!r}\nexit 0\n",
+                    encoding="utf-8")
+    cmux.chmod(0o755)
+    hb_log = tmp_path / "hb.log"
+    mq_file = tmp_path / "mq.last"
+    wrapper = tmp_path / "driver.sh"
+    wrapper.write_text(
+        "#!/usr/bin/env bash\nset -uo pipefail\n"
+        f"SCRIPTS={str(home / '.pi' / 'agent' / 'scripts')!r}\n"
+        "ORCH_WS='WS-1'\nORCH_SURFACE='SURF-1'\nMSG='hi'\nNOW=\"$(date +%s)\"\n"
+        f"MQ_ALERT=0\nMQ_ALERTFILE={str(mq_file)!r}\nQUEUE=''\nALERTS=''\nASK_EV=''\n"
+        f"log() {{ printf '%s\\n' \"$1\" >> {str(hb_log)!r}; }}\n"
+        + _extract_heartbeat_send_block(),
+        encoding="utf-8",
+    )
+    env = dict(os.environ, HOME=str(home), PATH=f"{bindir}:{os.environ.get('PATH', '')}")
+    r = subprocess.run(["bash", str(wrapper)], env=env, capture_output=True, text=True, timeout=30)
+    assert r.returncode == 0, r.stdout + r.stderr
+    log_text = hb_log.read_text(encoding="utf-8")
+    assert cmux_log.exists() and len(cmux_log.read_text(encoding="utf-8").splitlines()) == 1
+    assert "delivered=UNVERIFIED" in log_text and "verdict=NO-USABLE-CHECKER" in log_text, log_text
+
+

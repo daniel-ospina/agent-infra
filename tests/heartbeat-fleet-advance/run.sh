@@ -88,7 +88,7 @@
 #
 #   ⛔ EXECUTION, NOT SPELLING. A static count sees how a send is WRITTEN; the cmux stub reports every
 #   invocation through an INHERITED FD (an unlinked fifo — no path to find, append-only so it can only
-#   fail closed), and each state asserts how many sends the tick actually MADE (1, or 2 on `rcfail`).
+#   fail closed), and each state asserts how many sends the tick actually MADE (2 on verified states — payload + Enter via `cmux_payload.py` — 1 on `missinglib`, and 2 on `rcfail`).
 #   Review defeated a substring count with `"$_cx" send` and with `cmux  send` inside a backgrounded
 #   brace group, both green — those are now a red twice over (the token `send` appears on six
 #   comment-stripped lines and exactly two of them spawn `cmux`; and the executed count is pinned).
@@ -179,7 +179,7 @@ lint(){ # lint <label> <got> <want>
 }
 lint 'MSG="${MSG} …" appends' "$_lint_appends" 7
 lint 'MSG= occurrences (anywhere in a line)' "$_lint_assigns" 10
-lint 'executable lines mentioning MSG' "$_lint_msg_lines" 11
+lint 'executable lines mentioning MSG' "$_lint_msg_lines" 12
 lint 'executable lines touching the order' "$_lint_order_lines" 10
 # ⛔ COMPOSITION, EXACTLY — AND THE EXPECTATIONS ARE FIXED HERE, NOT READ FROM THE SCRIPT.
 # "The variant carries the four sentences" permits ADDITION, and "the body is N bytes" permits an equal
@@ -214,16 +214,28 @@ fi
 # was measured green twice before this check existed. So: the message send in its exact shipped form
 # AND position, the recovery send in its exact shipped form, and no slicing/substitution of MSG
 # anywhere in the file.
-_egress="$(printf '%s\n' "$_nc" | grep -cE '^err=\$\(cmux send --workspace "\$ORCH_WS" --surface "\$ORCH_SURFACE" "\$MSG\\n" 2>&1\)$' || true)"
+_egress="$(printf '%s\n' "$_nc" | grep -cE '^  err=\$\(cmux send --workspace "\$ORCH_WS" --surface "\$ORCH_SURFACE" "\$MSG\\n" 2>&1\); rc=\$\?$' || true)"
 _slicing="$(printf '%s\n' "$_nc" | grep -cE '\$\{?MSG[:/%#]' || true)"
-lint 'send statements in their exact shipped form' "$_egress" 1
-# ⛔ THE SECOND SEND IS AN EGRESS TOO. There are TWO `cmux send` calls: the message, and the recovery
-# `'\n'` that releases a parked composer when the first one returned non-zero. The claim "exactly one
-# send" was false, and the recovery send's payload was constrained by nothing — review appended an
-# order-cancelling sentence to it and shipped green (it only runs when rc≠0, so the fixture has to be
-# able to fail a send for that path to be exercised at all).
-_egress2="$(printf '%s\n' "$_nc" | grep -cE "^  e2=\\\$\\(cmux send --workspace \"\\\$ORCH_WS\" --surface \"\\\$ORCH_SURFACE\" '\\\\n' 2>&1\\)$" || true)"
-lint 'recovery send statements in their exact shipped form' "$_egress2" 1
+lint 'missing-lib fallback send statements in their exact shipped form' "$_egress" 1
+# ⛔ THE SECOND SEND IS AN EGRESS TOO. There are TWO `cmux send` calls in the missing-lib fallback:
+# the message, and the recovery `'\n'` that releases a parked composer when the first one returned non-zero.
+_egress2="$(printf '%s\n' "$_nc" | grep -cE "^    e2=\\\$\\(cmux send --workspace \"\\\$ORCH_WS\" --surface \"\\\$ORCH_SURFACE\" '\\\\n' 2>&1\\); r2=\\\$\\?\$" || true)"
+lint 'missing-lib fallback recovery send statements in their exact shipped form' "$_egress2" 1
+# ⛔ ALSO PIN THE SHARED VERIFIED HELPER (`scripts/lib/cmux-nudge-send.sh`, #1187) DIRECTLY.
+_NUDGE_LIB="$ROOT/scripts/lib/cmux-nudge-send.sh"
+if [ -f "$_NUDGE_LIB" ]; then
+  _nl_nc="$(sed 's/^[[:space:]]*#.*//' "$_NUDGE_LIB")"
+  _nl_verify="$(printf '%s\n' "$_nl_nc" | grep -cF -- '--timeout "$_vtimeout" --text="$msg"' || true)"
+  _nl_raw="$(printf '%s\n' "$_nl_nc" | grep -cE 'cmux send --workspace "\$ws" --surface "\$surface" "\$msg\\n"' || true)"
+  _nl_ln="$(printf '%s\n' "$_nl_nc" | grep -cE "cmux send --workspace \"\\\$ws\" --surface \"\\\$surface\" '\\\\n'" || true)"
+  _nl_cmux="$(printf '%s\n' "$_nl_nc" | grep -cE '(^|[^[:alnum:]_])cmux[[:space:]]+send' || true)"
+  lint 'cmux-nudge-send.sh single =-joined --text="$msg" verify call' "$_nl_verify" 1
+  lint 'cmux-nudge-send.sh raw primary send lines' "$_nl_raw" 1
+  lint 'cmux-nudge-send.sh bare-Enter lines (SUBMIT_FAILED + raw recovery)' "$_nl_ln" 2
+  lint 'cmux-nudge-send.sh total cmux send lines' "$_nl_cmux" 3
+else
+  fail "missing shared helper $_NUDGE_LIB"
+fi
 # ⛔ THERE IS A THIRD WAY TO SEND: A NEW STATEMENT. The two lines above pin the two *known* sends by
 # text; they say nothing about a THIRD one added anywhere (review appended a backgrounded
 # `( sleep 1; cmux send … "CORRECTION: …" ) &` before the final exit and the suite stayed green — the
@@ -235,17 +247,13 @@ lint 'recovery send statements in their exact shipped form' "$_egress2" 1
 # property is the RUNTIME count below (every executed invocation is recorded and counted per state);
 # the token lint exists to catch the common spellings early and to make the known ones explicit.
 _send_word="$(printf '%s\n' "$_nc" | grep -cE '(^|[^[:alnum:]_])send([^[:alnum:]_]|$)' | tr -d ' ')"
-lint 'lines containing the token send (comment-stripped)' "$_send_word" 6
+lint 'lines containing the token send (comment-stripped)' "$_send_word" 8
 _send_cmux="$(printf '%s\n' "$_nc" | grep -E '(^|[^[:alnum:]_])send([^[:alnum:]_]|$)' \
   | grep -cE '(^|[^[:alnum:]_])cmux[[:space:]]+send' | tr -d ' ')"
 lint 'of those, lines that actually spawn cmux' "$_send_cmux" 2
 _bg="$(printf '%s\n' "$_nc" | grep -cE '\)[[:space:]]*&[[:space:]]*$' | tr -d ' ')"
 lint 'lines ENDING in & (one spelling of backgrounding; a `) & # comment` tail is NOT caught — residual (d))' "$_bg" 0
-# ⛔ AND THE PRIMARY SEND'S *POSITION*, NOT JUST ITS TEXT. Wrapping the send in
-# `if [ "$N_TOTAL" -lt 13 ]; then … fi` changes no count, leaves every golden intact, and silences the
-# beat on every fleet of 13+ lanes — measured green. The shipped shape is: a comment line, the send,
-# `rc=$?`, a comment. Pinning the two neighbours makes any inserted control line a red.
-_send_ln="$(printf '%s\n' "$_nc" | grep -nE '^err=\$\(cmux send --workspace' | head -1 | cut -d: -f1)"
+_send_ln="$(printf '%s\n' "$_nc" | grep -nE '^  cmux_nudge_send "\$ORCH_WS" "\$ORCH_SURFACE" "\$MSG" "ORCH_HEARTBEAT_VERIFY_TIMEOUT" "\$_hb_tmax" "\$_hb_tdef"$' | head -1 | cut -d: -f1)"
 if [ -n "${_send_ln:-}" ]; then
   # Read the NEIGHBOURS from the raw file: the line above the send is a COMMENT, and the comment-strip
   # used for the counts blanks it. Line numbers are the same in both because the strip only blanks.
@@ -281,7 +289,7 @@ _last_msg_ln="$(grep -nE '^[[:space:]]*MSG[+]?=' "$HB" | tail -1 | cut -d: -f1)"
 _depth_msg="$(_depth_at "${_last_msg_ln:-1}")"
 _depth_send="$(_depth_at "${_send_ln:-1}")"
 lint 'block depth at the last MSG= statement' "${_depth_msg:-?}" 25
-lint 'block depth at the send' "${_depth_send:-?}" 24
+lint 'block depth at the send' "${_depth_send:-?}" 25
 # ⛔ AND A WRAPPER KEYED ON A PREDICATE THAT HOLDS IN *EVERY VISITED STATE* IS INVISIBLE TO SAMPLING.
 # Review measured `if [ "$N_TOTAL" -le 4 ] || [ "$N_TOTAL" -ge 12 ]; then` wrapped around the send —
 # and then defeated two NET counts by paying for the wrapper with a compensating two-line rewrite. So
@@ -354,7 +362,7 @@ _blk_sig="$(grep -E '^[[:space:]]*(if|while|until|for|case|fi|done|esac)([[:spac
 # goes to the LOG, never to the payload), and both block depths are unmoved. The delivered beat was
 # already carrying the field — `ASK_EV` is the scan's own last line — so no golden changed either,
 # which the byte-for-byte golden assertions below prove rather than assume.
-lint 'block-keyword line signature (cksum of the opener/closer lines)' "$_blk_sig" "31830192925781"
+lint 'block-keyword line signature (cksum of the opener/closer lines)' "$_blk_sig" "4744455376055"
 # ⛔ AND THE FOOTER SIGNATURE MUST ACCEPT THE BUDGET pi ACTUALLY DRAWS (2026-10-31).
 # `_pane_has_pi` decides whether a pane is driven by pi from a footer marker, so a marker that
 # does not match the LIVE rendering reads a settled lane as unread/idle — the failure that cost a
@@ -377,25 +385,21 @@ done
 # extra line with no block keyword and no `send` token — `[ "$N_TOTAL" -le 4 ] || exit 0` — was measured
 # green, silencing the beat on every 5-11 lane fleet. So the number of executable lines is pinned.
 _exec_lines="$(printf '%s\n' "$_nc" | grep -c '[^[:space:]]' | tr -d ' ')"
-lint 'executable lines (comment-stripped, non-blank)' "$_exec_lines" 593
+lint 'executable lines (comment-stripped, non-blank)' "$_exec_lines" 608
 case "$_case_prev" in
-  '#'*) pass "the primary send has a comment immediately above it (no control line was inserted)" ;;
-  *)    fail "the line above the primary send is not a comment ('${_case_prev:0:60}') — a conditional was wrapped around the send, which silences the beat for whichever states fail it" ;;
+  'if [ -r "$_nudge_lib" ] && . "$_nudge_lib" 2>/dev/null && command -v cmux_nudge_send >/dev/null 2>&1; then') pass "the primary send sources \$_nudge_lib and verifies cmux_nudge_send immediately above it" ;;
+  *)    fail "the line above the primary send is unexpected ('${_case_prev:0:60}') — a conditional was wrapped around the send" ;;
 esac
-if [ "$_case_next" = 'rc=$?' ]; then
-  pass "the primary send is followed by rc=\$? (its result is captured unconditionally)"
-else
-  fail "the primary send is not followed by rc=\$? ('${_case_next:0:60}') — its result is now inside a conditional"
-fi
+case "$_case_next" in
+  '  _no_verdict="$CMUX_NUDGE_NO_VERDICT"'*) pass "the primary send outputs are captured unconditionally on the next line" ;;
+  *)    fail "the line after the primary send is unexpected ('${_case_next:0:60}') — its result is now inside a conditional" ;;
+esac
 lint 'slicing/substitution of MSG anywhere (${MSG…}, $MSG…) ' "$_slicing" 0
-# ⛔ EVERY OTHER USE OF MSG IS ALLOWED TO BE ONE OF TWO SHAPES. A `sed`/`printf` rewrite that pipes `$MSG`
-# through a filter needs no new line, changes no count, and was measured green once (the headline
-# became "DEFER ADVANCE" on every alert beat). So: drop the appends' own `${MSG}` prefix and the pinned
-# send from the source, and NOTHING may still mention MSG.
 _msg_other="$(printf '%s\n' "$_nc" \
   | grep -E '\$(\{)?MSG' \
   | grep -vE 'MSG(\+)?="\$(\{MSG\}|MSG) ' \
-  | grep -vE '^err=\$\(cmux send --workspace "\$ORCH_WS" --surface "\$ORCH_SURFACE" "\$MSG\\n" 2>&1\)$' \
+  | grep -vE '^  cmux_nudge_send "\$ORCH_WS" "\$ORCH_SURFACE" "\$MSG" "ORCH_HEARTBEAT_VERIFY_TIMEOUT" "\$_hb_tmax" "\$_hb_tdef"$' \
+  | grep -vE '^  err=\$\(cmux send --workspace "\$ORCH_WS" --surface "\$ORCH_SURFACE" "\$MSG\\n" 2>&1\); rc=\$\?$' \
   | wc -l | tr -d ' ')"
 if [ "${_msg_other:-0}" = "0" ]; then
   pass "no line reads MSG except the body appends and the pinned send (${_msg_other} other)"
@@ -420,7 +424,13 @@ sandbox(){ # sandbox <dir> <ask:0|1> [lanes:empty|busy|wait|cap|alert] [mq:none|
   # line makes it false. Only the `dead` state gets the prompt.
   local _screen="  idle at the prompt"
   [ "$lanes" = "dead" ] && _screen='user@box ~ % ' 
-  mkdir -p "$h/.pi/agent/scripts" "$h/.pi/agent/state" "$h/.pi/agent/sessions/s1" "$h/bin"
+  mkdir -p "$h/.pi/agent/scripts/lib" "$h/.pi/agent/state" "$h/.pi/agent/sessions/s1" "$h/bin"
+  if [ "${STAGE_NO_NUDGE_LIB:-0}" != "1" ]; then
+    cp "$ROOT/scripts/lib/cmux-nudge-send.sh" "$h/.pi/agent/scripts/lib/cmux-nudge-send.sh"
+  fi
+  if [ "${STAGE_NO_CHECKER:-0}" != "1" ]; then
+    cp "$ROOT/scripts/lib/cmux_payload.py" "$h/.pi/agent/scripts/lib/cmux_payload.py"
+  fi
   # The registry only has to be READABLE (the tick exits early without it) — its content is
   # never the subject of this suite.
   printf 'lane\tws\tsid\n' > "$h/.pi/agent/state/lane-registry.tsv"
@@ -513,23 +523,37 @@ sandbox(){ # sandbox <dir> <ask:0|1> [lanes:empty|busy|wait|cap|alert] [mq:none|
   # recorded verbatim into the session file the tick then greps to verify its own delivery.
   # ⛔ THE MATCH IS ON THE FIRST TWO WORDS AND EVERYTHING ELSE IS LOGGED. Matching only `$1`
   # meant `cmux sessions kill …` was modelled as a read and the beat still went out green.
-  # ⛔ THE RECORDER IS AN INHERITED FD, NOT A FILE PATH. It was a plain file in $TMP with its path
-  # EXPORTED (and baked into the stub) — review measured a third send that copied the ledger, sent, and
-  # restored the copy, so the count read 1 while a countermand had been typed into the pane in every
-  # state. A path the system under test can find is a path it can restore; an fd on an UNLINKED fifo is
-  # append-only and undiscoverable. Writing extra lines only INFLATES the count, which fails closed.
+  # ⛔ TAMPER-EVIDENT RECORDER ACROSS PYTHON `close_fds=True` (#1187 review cycle 1):
+  # `cmux_payload.py` spawns `cmux` via Python `subprocess.run(..., close_fds=True)`, which closes
+  # inherited fd 9 before reaching the stub. Instead, the stub writes each send event into a FIFO
+  # drained continuously by a background `cat` into an UNLINKED sink fifo on fd 9 in the parent.
+  # Copying/restoring the FIFO cannot un-send events already drained into fd 9; deleting or replacing
+  # it, or killing the drainer, fails the `[ -p "$_sends_pipe" ]` + `HARNESS-END` sentinel check.
   exec 9>&- 2>/dev/null || true
-  _sends_fifo="$TMP/sends.${h##*/}.fifo"
-  rm -f "$_sends_fifo"; mkfifo "$_sends_fifo"
-  exec 9<>"$_sends_fifo"
-  rm -f "$_sends_fifo"
+  exec 8>&- 2>/dev/null || true
+  if [ -n "${_sends_cat_pid:-}" ]; then
+    kill "$_sends_cat_pid" 2>/dev/null || true
+    wait "$_sends_cat_pid" 2>/dev/null || true
+    _sends_cat_pid=""
+  fi
+  if [ -n "${_sends_pipe:-}" ]; then rm -f "$_sends_pipe"; _sends_pipe=""; fi
+  _sends_sink="$TMP/sink.${h##*/}.fifo"
+  rm -f "$_sends_sink"; mkfifo "$_sends_sink"
+  exec 9<>"$_sends_sink"
+  rm -f "$_sends_sink"
+  _sends_pipe="$(mktemp -u "$TMP/pipe.XXXXXX")"
+  mkfifo "$_sends_pipe"
+  cat "$_sends_pipe" >&9 &
+  _sends_cat_pid=$!
+  exec 8>"$_sends_pipe"
   cat > "$h/bin/cmux" <<EOF
 #!/usr/bin/env bash
 case "\${1:-} \${2:-}" in
   "sessions list") echo "workspace=$ws pid_exists=yes label=orchestrator" ;;
   "read-screen --workspace") echo "$_screen" ;;
   "send "*) _last=""; for _a in "\$@"; do _last="\$_a"; done
-        printf 'send\n' >&9
+        printf 'send\n' > "$_sends_pipe"
+        printf '%s' "\$_last" | od -An -tx1 | tr -d ' \n' > "\$HOME/.last-send-hex"
         printf '%s' "\$_last" >> "\$HOME/.pi/agent/sessions/s1/hb-11111111-1111-1111-1111-111111111111.jsonl"
         # A FAIL-ABLE SEND. The rc!=0 path is ROUTINE in production (this script's own record: every
         # heartbeat in an 80-minute window logged an rc=1 send error and the text ARRIVED anyway),
@@ -590,11 +614,23 @@ beat(){ # beat <home> <script>; sets BEAT_MSG
   # Anything the SUT wrote before the sentinel is counted; a sentinel written early by the SUT lowers
   # the count, which fails; forged lines raise it, which also fails.
   _got_sends=0
-  printf 'HARNESS-END\n' >&9
+  _saw_end=0
+  if [ -n "${_sends_pipe:-}" ] && [ -p "$_sends_pipe" ]; then
+    printf 'HARNESS-END\n' > "$_sends_pipe"
+  fi
+  exec 8>&- 2>/dev/null || true
+  if [ -n "${_sends_cat_pid:-}" ]; then
+    wait "$_sends_cat_pid" 2>/dev/null || true
+    _sends_cat_pid=""
+  fi
+  if [ -n "${_sends_pipe:-}" ]; then rm -f "$_sends_pipe"; _sends_pipe=""; fi
   while IFS= read -r -t 5 -u 9 _sl; do
-    [ "$_sl" = "HARNESS-END" ] && break
+    if [ "$_sl" = "HARNESS-END" ]; then _saw_end=1; break; fi
     [ "$_sl" = "send" ] && _got_sends=$((_got_sends + 1))
   done
+  if [ "$_saw_end" -ne 1 ]; then
+    fail "${h##*/}: send recorder pipe did not deliver HARNESS-END (FIFO replaced, removed, or drainer killed)"
+  fi
   if [ "${_got_sends:-0}" = "$_want_sends" ]; then
     pass "${h##*/}: the tick made exactly ${_want_sends} cmux send invocation(s)"
   else
@@ -605,8 +641,9 @@ beat(){ # beat <home> <script>; sets BEAT_MSG
   # and still passed. `delivered=yes` is the tick's own receipt.
   # The tick's receipt lives in its own log ($STATE/orchestrator-heartbeat.log, i.e. under the sandbox
   # $HOME), not on stdout.
-  if ! grep -qs 'delivered=yes' "$h/.pi/agent/state/orchestrator-heartbeat.log" 2>/dev/null; then
-    fail "the tick never verified its delivery (no 'delivered=yes' in its log) — a stub drifted; the beat below may be recorded but was not confirmed"
+  local _want_deliv="${EXPECT_DELIVERED:-yes}"
+  if ! grep -qs "delivered=$_want_deliv" "$h/.pi/agent/state/orchestrator-heartbeat.log" 2>/dev/null; then
+    fail "the tick never logged expected 'delivered=$_want_deliv' in its log — a stub drifted or verification regressed"
   fi
   BEAT_MSG="$(cat "$h/.pi/agent/sessions/s1/hb-11111111-1111-1111-1111-111111111111.jsonl" 2>/dev/null)"
   # The tick sends `"$MSG\n"`, and the stub records argv verbatim, so the recording ends with the
@@ -734,16 +771,25 @@ order_check(){ # order_check <state> <delivered>
 BODY=""
 state(){ # state <name> <ask> <lanes> [mq] [obj]
   local name="$1"; shift
-  local h="$TMP/$name"; sandbox "$h" "$@"
-  # `rcfail` is the only state where the PRIMARY send returns non-zero, so the tick's recovery branch
-  # (`e2=$(cmux send … '\n')`) is actually entered and its own egress is exercised.
-  # ⛔ THE EXPECTED COUNT IS A HARNESS VARIABLE, NOT A FILE IN THE SANDBOX HOME. It used to be read
-  # from `$HOME/expect-sends` — the SUT's OWN home: review measured a mutant that added a third send
-  # and wrote `2` there, so the assertion compared the tick's record with the tick's own claim and went
-  # green. Nothing the system under test can write may set its own expectation.
-  EXPECT_SENDS=1
-  [ "$name" = "rcfail" ] && { : > "$h/fail-first-send"; EXPECT_SENDS=2; }
+  local h="$TMP/$name"
+  if [ "$name" = "rcfail" ]; then
+    STAGE_NO_CHECKER=1 STAGE_NO_NUDGE_LIB=0 sandbox "$h" "$@"
+    : > "$h/fail-first-send"
+    EXPECT_SENDS=2
+    EXPECT_DELIVERED=UNVERIFIED
+  else
+    STAGE_NO_CHECKER=0 STAGE_NO_NUDGE_LIB=0 sandbox "$h" "$@"
+    EXPECT_SENDS=2
+    EXPECT_DELIVERED=yes
+  fi
   beat "$h" "$SUT"
+  if [ "$name" != "rcfail" ]; then
+    if [ "$(cat "$h/.last-send-hex" 2>/dev/null)" = "0a" ]; then
+      pass "$name: verified send #2 is strictly 1-byte newline Enter (0x0a)"
+    else
+      fail "$name: verified send #2 was not strictly 1-byte newline Enter (hex='$(cat "$h/.last-send-hex" 2>/dev/null)')"
+    fi
+  fi
   BODY="$BEAT_MSG"
   # The sandbox HOME of the state being checked: `golden_check` reads the tick's OWN log from it
   # (e.g. what it classified), so a state cannot silently stop exercising the path it was added for.
@@ -782,7 +828,7 @@ for _s in quiet busy wait mid prod huge; do
   # The pulse states carry nothing after the order: it must be what the pane shows LAST. An exact
   # TAIL comparison, not a substring — `*"${ORDER[3]} "*` matches anywhere and a clause appended after
   # the order stayed green (measured, with the length compensated out of the short literal).
-  _want="${ORDER[3]} "
+  _want="${ORDER[3]}"
   if [ "${body: -${#_want}}" = "$_want" ]; then
     pass "$_s: ENDS with the order's closing sentence (nothing follows it)"
   else
@@ -804,7 +850,7 @@ if state cap 0 cap; then
   # "The order first, the detail it acts on second" is a claim in the script's own comment; it was
   # untested, and swapping the two clauses stayed green. TWO spaces: the order literal ends with a
   # space and the capacity append adds its own separator.
-  if hasi "$body" "$(printf '%s' "${ORDER[3]}" | tr '[:upper:]' '[:lower:]')  ⛔ capacity:"; then
+  if hasi "$body" "$(printf '%s' "${ORDER[3]}" | tr '[:upper:]' '[:lower:]') ⛔ capacity:"; then
     pass "cap: the order is immediately followed by the CAPACITY clause (order first, detail second)"
   else
     fail "cap: the CAPACITY clause does not immediately follow the order — the clauses were reordered"
@@ -849,7 +895,7 @@ if state alertcap 0 alertcap; then
   else
     fail "alertcap: did not carry both clauses — the state proves nothing about the full-body capacity path"
   fi
-  if hasi "$body" "$(printf '%s' "${ORDER[3]}" | tr '[:upper:]' '[:lower:]')  ⛔ capacity:"; then
+  if hasi "$body" "$(printf '%s' "${ORDER[3]}" | tr '[:upper:]' '[:lower:]') ⛔ capacity:"; then
     pass "alertcap: the order is immediately followed by the CAPACITY clause on the full body too"
   else
     fail "alertcap: the CAPACITY clause does not immediately follow the order on the full body"
@@ -903,8 +949,28 @@ for _pair in "alert:0:alert:none:ok" "bottleneck:0:empty:bottleneck:ok" "objecti
     else
       fail "rcfail: the tick never saw a failed send — this state no longer exercises the recovery branch"
     fi
+    if grep -qs 'verdict=NO-USABLE-CHECKER' "$STATE_HOME/.pi/agent/state/orchestrator-heartbeat.log" \
+       && grep -qs 'HEARTBEAT NOT CERTIFIED' "$STATE_HOME/.pi/agent/state/orchestrator-heartbeat.log"; then
+      pass "rcfail: missing checker logs verdict=NO-USABLE-CHECKER and HEARTBEAT NOT CERTIFIED"
+    else
+      fail "rcfail: missing checker did not log NO-USABLE-CHECKER and HEARTBEAT NOT CERTIFIED"
+    fi
   fi
 done
+
+# missing-lib fallback: cmux-nudge-send.sh absent -> inline raw send (EXPECT_SENDS=1, EXPECT_DELIVERED=UNVERIFIED)
+_mlh="$TMP/missinglib"
+STAGE_NO_NUDGE_LIB=1 STAGE_NO_CHECKER=1 sandbox "$_mlh" 0 empty
+EXPECT_SENDS=1 EXPECT_DELIVERED=UNVERIFIED beat "$_mlh" "$SUT"
+if grep -qs 'delivered=UNVERIFIED' "$_mlh/.pi/agent/state/orchestrator-heartbeat.log" \
+   && grep -qs 'verdict=NO-USABLE-CHECKER' "$_mlh/.pi/agent/state/orchestrator-heartbeat.log" \
+   && grep -qs 'HEARTBEAT NOT CERTIFIED' "$_mlh/.pi/agent/state/orchestrator-heartbeat.log" \
+   && grep -qs 'missing ' "$_mlh/.pi/agent/state/orchestrator-heartbeat.log"; then
+  pass "missinglib: inline fallback delivers UNVERIFIED with NO-USABLE-CHECKER and missing-lib diag"
+else
+  fail "missinglib: inline fallback did not log expected UNVERIFIED/NO-USABLE-CHECKER/missing diag"
+fi
+unset EXPECT_SENDS EXPECT_DELIVERED STAGE_NO_NUDGE_LIB STAGE_NO_CHECKER
 
 echo ""
 echo "3b. the UNSCORED state — the field the #2642 claim rests on, which NO other arm could produce"
@@ -1025,7 +1091,8 @@ worklist_case(){ # worklist_case <name> <ask> <lanes> ; sets WL_BODY
   local _h="$TMP/$1"; sandbox "$_h" "$2" "$3"
   printf '# Overnight worklist\n- [ ] land the funnel fix\n- [x] an already-ticked item\n- [ ] ship the worklist reminder\n' \
     > "$_h/.pi/agent/state/OVERNIGHT-WORKLIST.md"
-  EXPECT_SENDS=1
+  EXPECT_SENDS=2
+  EXPECT_DELIVERED=yes
   beat "$_h" "$SUT"
   WL_BODY="$BEAT_MSG"
 }
@@ -1101,7 +1168,7 @@ echo ""
 # ⛔ MIN_CHECKS IS THE SHIPPED COUNT, EXACTLY — no slack. The floor assertion itself does not increment
 # `checks` (it only ever fails), so the comparison is against the shipped total, and one removed check is
 # red. Earlier this sat one below the total and review deleted the `rcfail` recovery-payload guard green.
-MIN_CHECKS=197
+MIN_CHECKS=236
 if [ "$checks" -lt "$MIN_CHECKS" ]; then
   fail "only $checks assertions ran, below the shipped floor of $MIN_CHECKS — a check was removed"
 fi
