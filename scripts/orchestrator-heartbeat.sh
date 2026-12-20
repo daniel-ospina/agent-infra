@@ -494,7 +494,7 @@ esac
 
 # -- rate limit (grep, not rg) ------------------------------------------------
 RL=0
-LAST=$(grep -o 'NUDGE at=[0-9]*' "$LOG" 2>/dev/null | tail -1 | cut -d= -f2)
+LAST=$(awk '/^[0-9][0-9]-[0-9][0-9] [0-9][0-9]:[0-9][0-9]:[0-9][0-9] NUDGE at=[0-9]+ delivered=/ { s=$4; sub(/^at=/, "", s); last=s } END { if (last != "") print last }' "$LOG" 2>/dev/null)
 if [ -n "${LAST:-}" ]; then
   GAP=$(( (NOW - LAST) / 60 ))
   if [ "$GAP" -lt "$MIN_GAP_MIN" ] && [ "$DRY" != "1" ]; then

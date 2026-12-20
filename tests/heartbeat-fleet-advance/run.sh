@@ -1158,6 +1158,54 @@ else
 fi
 
 echo ""
+echo "7. #4887 anchored NUDGE at= rate-limit read & missing-lib unset MSG guard"
+_rl_line="$(grep -m1 '^LAST=' "$HB")"
+_rl_log="$TMP/nudge-anchor.log"
+printf '01-01 00:00:00 ALERT diag=[NUDGE at=9999999999 delivered=yes]\n' > "$_rl_log"
+_rl_got="$(LOG="$_rl_log" bash -c "set -euo pipefail; $_rl_line; printf '%s' \"\${LAST:-}\"")"
+if [ -z "$_rl_got" ]; then
+  pass "#4887 spoofed diag=[NUDGE at=...] substring is ignored by LAST="
+else
+  fail "#4887 spoofed diag=[NUDGE at=...] returned '$_rl_got' (expected empty)"
+fi
+printf '01-01 00:00:00 INFO prefix NUDGE at=8888888888 delivered=yes\n' >> "$_rl_log"
+_rl_got="$(LOG="$_rl_log" bash -c "set -euo pipefail; $_rl_line; printf '%s' \"\${LAST:-}\"")"
+if [ -z "$_rl_got" ]; then
+  pass "#4887 prefixed non-receipt NUDGE at= line is ignored by LAST="
+else
+  fail "#4887 prefixed non-receipt NUDGE at= returned '$_rl_got' (expected empty)"
+fi
+printf '01-01 00:01:00 NUDGE at=1700000123 delivered=yes (cadence-floor) gap=5m\n01-01 00:02:00 ALERT diag=[NUDGE at=9999999999 delivered=yes]\n' >> "$_rl_log"
+_rl_got="$(LOG="$_rl_log" bash -c "set -euo pipefail; $_rl_line; printf '%s' \"\${LAST:-}\"")"
+if [ "$_rl_got" = "1700000123" ]; then
+  pass "#4887 anchored receipt wins over trailing spoofed diag=[NUDGE at=...]"
+else
+  fail "#4887 anchored receipt returned '$_rl_got' (expected 1700000123)"
+fi
+_rl_mut="$(grep -o 'NUDGE at=[0-9]*' "$_rl_log" 2>/dev/null | tail -1 | cut -d= -f2)"
+if [ "$_rl_mut" = "9999999999" ]; then
+  pass "#4887 MUT: unanchored grep is spoofed to 9999999999 (discriminates)"
+else
+  fail "#4887 MUT: unanchored grep returned '$_rl_mut' (expected 9999999999)"
+fi
+_cn_fallback="$(grep -n 'err=$(cmux send --workspace "\$ORCH_WS" --surface "\$ORCH_SURFACE"' "$ROOT/scripts/cadence-nudge.sh" || true)"
+case "$_cn_fallback" in
+  *'${MSG:-}\n'*) pass "#4887 cadence-nudge missing-lib fallback guards unset MSG with \${MSG:-}" ;;
+  *) fail "#4887 cadence-nudge missing-lib fallback lacks \${MSG:-}: $_cn_fallback" ;;
+esac
+_cn_fb_line="$(sed -n 's/^[[:space:]]*//p' "$ROOT/scripts/cadence-nudge.sh" | grep -m1 '^err=\$(cmux send --workspace')"
+# Assert the INNER rc/err, not the wrapper's exit status: the fallback line ends in
+# `rc=$?`, so the wrapper exits 0 even when an unset `$MSG` aborts the command
+# substitution under `set -u` (measured: reverting the guard kept the old row green).
+_cn_fb_out="$(bash -c "set -u; ORCH_WS=w1; ORCH_SURFACE=s1; unset MSG; cmux() { printf '%s' \"\$*\"; }; $_cn_fb_line; printf 'rc=%s err=%s' \"\$rc\" \"\$err\"" 2>&1 || true)"
+case "$_cn_fb_out" in
+  "rc=0 err=send --workspace w1 --surface s1"*)
+    pass "#4887 cadence-nudge fallback line succeeds under set -u when MSG is unset" ;;
+  *)
+    fail "#4887 cadence-nudge fallback line failed under set -u with unset MSG (out=$_cn_fb_out)" ;;
+esac
+
+echo ""
 # ⛔ A FLOOR ON THE ASSERTION COUNT, SET TO THE SHIPPED COUNT EXACTLY. A lower number leaves slack in
 # which a single-check guard can be deleted while the suite still reports green (measured in review:
 # a 30-of-36 floor absorbed three such deletions). At the exact count any removal is red. Adding
@@ -1168,7 +1216,7 @@ echo ""
 # ⛔ MIN_CHECKS IS THE SHIPPED COUNT, EXACTLY — no slack. The floor assertion itself does not increment
 # `checks` (it only ever fails), so the comparison is against the shipped total, and one removed check is
 # red. Earlier this sat one below the total and review deleted the `rcfail` recovery-payload guard green.
-MIN_CHECKS=236
+MIN_CHECKS=243
 if [ "$checks" -lt "$MIN_CHECKS" ]; then
   fail "only $checks assertions ran, below the shipped floor of $MIN_CHECKS — a check was removed"
 fi
