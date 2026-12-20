@@ -3550,5 +3550,60 @@ grep -q 'ref=refs/wip-local/fix-4242-first-attempt@' "$O/logs/lane.log"; rc=$?
 ck "PW4 NON-VACUITY: the exit path does NOT name the branch-mangled ref the old divergent copy produced" \
    $([ "$rc" -ne 0 ] && echo 0 || echo 1)
 
+# ── T9 (#3484): terminal_wip_rescue handles unchanged dedup confirmation cleanly (rc2=0 and rc2=2) ──
+: > "$O/logs/lane.log"
+PATH="$TMP/bin:$PATH" PI_LOG="$O/pi.log" DISK_MIN_FREE_MB=1 DISK_LANE_TREE_MB=0 DISK_LANE_SELF_MB=0 DISK_LANE_RESERVE_MB=0 \
+  drive "$GATE" 301 "unchanged-ok" >/dev/null 2>&1
+arm "$O/logs/lane.log"
+grep -q 'ref=refs/wip-local/issue-4242-first-attempt@' "$O/logs/lane.log"; rc=$?
+ck "T9a repeated unchanged dirty rescue (rc2=0) keeps ref= populated" $rc
+grep -q 'could not write its LOCAL pin' "$O/logs/lane.log"; rc=$?
+ck "T9b …and emits zero false 'could not write its LOCAL pin' errors" $([ "$rc" -ne 0 ] && echo 0 || echo 1)
+# T9c: partial unchanged rescue (rc2=2 + unchanged line matching refs/wip-local/$slug) sets archived-local with ref=
+T9_DIR="$TMP/t9-gate"; mkdir -p "$T9_DIR/o/state"
+cp "$(dirname -- "$GATE")/spawn-gate.sh" "$T9_DIR/spawn-gate.sh"
+cat > "$T9_DIR/bg-rescue-wip.sh" <<'STUB'
+#!/bin/sh
+if [ "$1" = "--slug" ]; then printf 'issue-4242-first-attempt\n'; exit 0; fi
+if [ "$1" = "--verdict" ]; then printf 'verdict=dirty\n'; exit 0; fi
+sha="$(git -C "$1" rev-parse -q --verify refs/wip-local/issue-4242-first-attempt)"
+printf 'bg-rescue-wip: unchanged fix/4242-first-attempt — origin refs/wip/issue-4242-first-attempt (%s) already holds this tree (5s old, dedup window 300s)\n' "$sha"
+exit "${T9_STUB_RC:-2}"
+STUB
+chmod +x "$T9_DIR/bg-rescue-wip.sh"
+T9_PLOG="$T9_DIR/partial.log"; : > "$T9_PLOG"
+T9_PRES="$(T9_STUB_RC=2 bash -c '
+  set -u
+  source "$1" >/dev/null 2>&1
+  O="$2"; WIP_PATH="$3"; SCRIPTS="$4"; LANE_END_TSV="$2/state/lane-end.tsv"
+  wip_rescue_path() { printf "%s\n" "$SCRIPTS/bg-rescue-wip.sh"; }
+  terminal_wip_rescue "t9partial" 0 0 "$5"
+  printf "RESCUE=%s REF=%s\n" "${LANE_END_RESCUE:-}" "${LANE_END_REF:-}"
+' _ "$T9_DIR/spawn-gate.sh" "$T9_DIR/o" "$WT" "$T9_DIR" "$T9_PLOG")"
+case "$T9_PRES" in "RESCUE=archived-local REF=refs/wip-local/issue-4242-first-attempt@"*) rc=0 ;; *) rc=1 ;; esac
+ck "T9c partial unchanged rescue (rc2=2) sets archived-local with ref= (got: $T9_PRES)" $rc
+# T9d: non-vacuity control — SHA mismatch on unchanged line leaves LANE_END_REF empty and logs local-pin warning
+cat > "$T9_DIR/bg-rescue-wip.sh" <<'STUB'
+#!/bin/sh
+if [ "$1" = "--slug" ]; then printf 'issue-4242-first-attempt\n'; exit 0; fi
+if [ "$1" = "--verdict" ]; then printf 'verdict=dirty\n'; exit 0; fi
+printf 'bg-rescue-wip: ⚠ could not record refs/wip-local/issue-4242-first-attempt = 0000000000000000000000000000000000000000\n' >&2
+printf 'bg-rescue-wip: unchanged fix/4242-first-attempt — origin refs/wip/issue-4242-first-attempt (0000000000000000000000000000000000000000) already holds this tree (5s old, dedup window 300s)\n'
+exit 0
+STUB
+chmod +x "$T9_DIR/bg-rescue-wip.sh"
+T9_BLOG="$T9_DIR/badpin.log"; : > "$T9_BLOG"
+T9_BRES="$(bash -c '
+  set -u
+  source "$1" >/dev/null 2>&1
+  O="$2"; WIP_PATH="$3"; SCRIPTS="$4"; LANE_END_TSV="$2/state/lane-end.tsv"
+  wip_rescue_path() { printf "%s\n" "$SCRIPTS/bg-rescue-wip.sh"; }
+  terminal_wip_rescue "t9badpin" 0 0 "$5"
+  printf "RESCUE=%s REF=%s\n" "${LANE_END_RESCUE:-}" "${LANE_END_REF:-}"
+' _ "$T9_DIR/spawn-gate.sh" "$T9_DIR/o" "$WT" "$T9_DIR" "$T9_BLOG")"
+[ "$T9_BRES" = "RESCUE=refs/wip/issue-4242-first-attempt REF=" ]; ck "T9d non-vacuity: mismatched unchanged SHA leaves LANE_END_REF empty (got: $T9_BRES)" $?
+grep -q 'could not write its LOCAL pin' "$T9_BLOG"; ck "T9d …and still emits the local-pin warning" $?
+rm -rf "$T9_DIR"
+
 echo "================ RESULT: $PASS passed, $FAIL failed ================"
 [ "$FAIL" -eq 0 ]

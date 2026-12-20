@@ -414,5 +414,84 @@ STRAY10="$("$REAL_GIT" -C "$R10A" ls-remote origin 'refs/claims/*' 2>/dev/null)"
 [ -z "$STRAY10" ]; ck "C10 [RED→GREEN] nothing was pushed to the CWD repo's origin (no silent wrong-repo claim)" $?
 
 echo
+echo "── C11 (#3484): physical CLAIM_REPO, CDPATH decoy, relative source, empty/unresolvable/option-like ──"
+R11A="$(mk_box c11a)" || { echo "❌ could not build the C11a fixture"; exit 2; }
+R11B="$(mk_box c11b)" || { echo "❌ could not build the C11b fixture"; exit 2; }
+# Bidirectional symlink + '..' inversion: R11B/link_to_a_sub/.. physically resolves to R11A (not R11B).
+mkdir -p "$R11A/sub" "$R11B/sub" "$T/c11-decoy/target"
+ln -s "$R11A/sub" "$R11B/link_to_a_sub"
+ln -s "$R11B/sub" "$R11A/link_to_b_sub"
+"$REAL_GIT" -C "$R11A" -c user.name=test -c user.email=test@example.com commit -q --allow-empty -m "wip-a"
+"$REAL_GIT" -C "$R11A" push -q origin HEAD:refs/wip/issue-4800-a
+"$REAL_GIT" -C "$R11B" -c user.name=test -c user.email=test@example.com commit -q --allow-empty -m "wip-b"
+"$REAL_GIT" -C "$R11B" push -q origin HEAD:refs/wip/issue-4801-b
+# T1: claim_wip_line resolves symlink+'..' physically (both directions)
+out11a="$(CLAIM_REPO="$R11B/link_to_a_sub/.." bash -c '. "$1"; claim_wip_line 4800' _ "$CLAIMS_SH")"
+case "$out11a" in *refs/wip/issue-4800-a*) rc=0 ;; *) rc=1 ;; esac
+ck "T1a claim_wip_line resolves symlink+'..' physically to R11A (got: $out11a)" $rc
+out11b="$(CLAIM_REPO="$R11A/link_to_b_sub/.." bash -c '. "$1"; claim_wip_line 4801' _ "$CLAIMS_SH")"
+case "$out11b" in *refs/wip/issue-4801-b*) rc=0 ;; *) rc=1 ;; esac
+ck "T1b claim_wip_line resolves symlink+'..' physically to R11B (got: $out11b)" $rc
+out11_none="$(CLAIM_REPO="$R11B/link_to_a_sub/.." bash -c '. "$1"; claim_wip_line 4801' _ "$CLAIMS_SH")"
+case "$out11_none" in "none —"*) rc=0 ;; *) rc=1 ;; esac
+ck "T1c claim_wip_line does not cross-attribute R11B WIP onto R11A (got: $out11_none)" $rc
+# T1d: cr_wip_evidence resolves symlink+'..' physically too
+CR_SH="$(dirname -- "$CLAIMS_SH")/claim-reaper.sh"
+BG_SH="$(dirname -- "$CLAIMS_SH")/brief-gate.sh"
+out11cr="$(CLAIM_REPO="$R11B/link_to_a_sub/.." bash -c '
+  . "$1"
+  HERE="$(dirname -- "$2")"
+  eval "$(awk "/^cr_wip_evidence\\(\\) \\{/{f=1} f{print} f && /^\\} # MUT-ANCHOR:wip\$/{exit}" "$2")"
+  CR_ISSUE=4800; CR_REF=refs/claims/4800-x
+  cr_wip_evidence
+  printf "%s\n" "$CR_WIP"
+' _ "$CLAIMS_SH" "$CR_SH")"
+case "$out11cr" in *refs/wip/issue-4800-a*) rc=0 ;; *) rc=1 ;; esac
+ck "T1d cr_wip_evidence resolves symlink+'..' physically to R11A (got: $out11cr)" $rc
+# T1e: _git and _claim_repo_problem resolve symlink+'..' physically to match _claim_physical_dir
+R11A_PHYS="$(cd -P "$R11A" && pwd -P)"
+out11g="$(CLAIM_REPO="$R11B/link_to_a_sub/.." bash -c '. "$1"; _git rev-parse --show-toplevel' _ "$CLAIMS_SH")"
+out11g_phys="$(cd -P "$out11g" 2>/dev/null && pwd -P || true)"
+[ "$out11g_phys" = "$R11A_PHYS" ]; ck "T1e _git resolves symlink+'..' physically to R11A (got: $out11g)" $?
+# T2: CDPATH decoy does not hijack relative CLAIM_REPO or brief-gate.sh --wip-refs
+mkdir -p "$T/c11-real"
+"$REAL_GIT" -C "$R11A" clone -q --local "$R11A" "$T/c11-real/relrepo"
+"$REAL_GIT" -C "$T/c11-real/relrepo" remote set-url origin "$("$REAL_GIT" -C "$R11A" remote get-url origin)"
+"$REAL_GIT" -C "$R11B" clone -q --local "$R11B" "$T/c11-decoy/relrepo"
+"$REAL_GIT" -C "$T/c11-decoy/relrepo" remote set-url origin "$("$REAL_GIT" -C "$R11B" remote get-url origin)"
+out11cd="$(cd "$T/c11-real" && CDPATH="$T/c11-decoy" CLAIM_REPO="relrepo" bash -c '. "$1"; claim_wip_line 4800' _ "$CLAIMS_SH")"
+case "$out11cd" in *refs/wip/issue-4800-a*) rc=0 ;; *) rc=1 ;; esac
+ck "T2a claim_wip_line ignores CDPATH decoy (got: $out11cd)" $rc
+out11bgcd="$(cd "$T/c11-real" && CDPATH="$T/c11-decoy" CLAIM_REPO="relrepo" bash "$BG_SH" --wip-refs 4800 2>/dev/null)"
+case "$out11bgcd" in *refs/wip/issue-4800-a*) rc=0 ;; *) rc=1 ;; esac
+ck "T2b brief-gate.sh --wip-refs ignores CDPATH decoy (got: $out11bgcd)" $rc
+# T3: relative source of claims.sh still finds brief-gate.sh after cd /tmp
+REPO_ROOT_C11="$(cd "$(dirname -- "$CLAIMS_SH")/../.." && pwd)"
+out11rel="$(cd "$REPO_ROOT_C11" && CLAIM_REPO="$R11A" bash -c '. scripts/orchestrator-harness/claims.sh; claim_wip_line 4800')"
+case "$out11rel" in *refs/wip/issue-4800-a*) rc=0 ;; *) rc=1 ;; esac
+ck "T3 relative source of claims.sh resolves physical brief-gate.sh (got: $out11rel)" $rc
+# T4: nonexistent & empty CLAIM_REPO inside valid git checkout with REPO set -> UNMEASURED / exit 2
+out11ne="$(cd "$R11A" && REPO="$R11A" CLAIM_REPO="$T/no-such-repo-3484" bash -c '. "$1"; claim_wip_line 4800' _ "$CLAIMS_SH")"
+case "$out11ne" in UNMEASURED*) rc=0 ;; *) rc=1 ;; esac
+ck "T4a nonexistent CLAIM_REPO returns UNMEASURED despite valid cwd/REPO (got: $out11ne)" $rc
+out11emp="$(cd "$R11A" && REPO="$R11A" CLAIM_REPO="" bash -c '. "$1"; claim_wip_line 4800' _ "$CLAIMS_SH")"
+case "$out11emp" in UNMEASURED*) rc=0 ;; *) rc=1 ;; esac
+ck "T4b empty CLAIM_REPO returns UNMEASURED despite valid cwd/REPO (got: $out11emp)" $rc
+(cd "$R11A" && REPO="$R11A" CLAIM_REPO="" bash "$BG_SH" --wip-refs 4800 >/dev/null 2>&1); rc=$?
+[ "$rc" -eq 2 ]; ck "T4c brief-gate.sh --wip-refs exits 2 on set-empty CLAIM_REPO (rc=$rc)" $?
+(cd "$R11A" && REPO="$R11A" CLAIM_REPO="$T/no-such-repo-3484" bash "$BG_SH" --wip-refs 4800 >/dev/null 2>&1); rc=$?
+[ "$rc" -eq 2 ]; ck "T4d brief-gate.sh --wip-refs exits 2 on nonexistent CLAIM_REPO (rc=$rc)" $?
+# T5: option-like CLAIM_REPO="-P" -> UNMEASURED (HOME=$R11A makes removing `--` hit a real repo non-vacuously)
+out11opt="$(cd "$R11A" && HOME="$R11A" CLAIM_REPO="-P" bash -c '. "$1"; claim_wip_line 4800' _ "$CLAIMS_SH")"
+case "$out11opt" in UNMEASURED*) rc=0 ;; *) rc=1 ;; esac
+ck "T5 option-like CLAIM_REPO='-P' returns UNMEASURED (got: $out11opt)" $rc
+# T5b: CLAIM_REPO="-" must not resolve to $OLDPWD (`cd -- -` still does, even after `--`).
+out11dash="$(cd "$R11A" && OLDPWD="$R11A" CLAIM_REPO="-" bash -c '. "$1"; claim_wip_line 4800' _ "$CLAIMS_SH")"
+case "$out11dash" in UNMEASURED*) rc=0 ;; *) rc=1 ;; esac
+ck "T5b CLAIM_REPO='-' returns UNMEASURED, never \$OLDPWD (got: $out11dash)" $rc
+(cd "$R11A" && OLDPWD="$R11A" CLAIM_REPO="-" bash "$BG_SH" --wip-refs 4800 >/dev/null 2>&1); rc=$?
+[ "$rc" -eq 2 ]; ck "T5b brief-gate.sh --wip-refs exits 2 on CLAIM_REPO='-' (rc=$rc)" $?
+
+echo
 echo "================ RESULT: $PASS passed, $FAIL failed ================"
 [ "$FAIL" -eq 0 ]
