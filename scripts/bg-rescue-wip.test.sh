@@ -1479,14 +1479,17 @@ SHA4="$(git -C "$T/dedup3484/origin.git" rev-parse refs/wip/fix-lane-one)"
 [ "$R4" -eq 0 ] && [ -n "$SHA4" ] && [ "$SHA4" != "$SHA3" ] \
   && ok "T6d changed tree advances SHA inside dedup window" \
   || bad "T6d changed tree did not advance SHA rc=$R4 sha3=$SHA3 sha4=$SHA4: $D4"
-# T7: deleted origin ref must NOT dedup-skip (re-pushes fresh snapshot)
+# T7: deleted origin ref must NOT dedup-skip even when stale refs/wip-remote matches the live tree
+git -C "$T/dedup3484/wt" update-ref refs/wip-remote/fix-lane-one "$SHA4"
 git -C "$T/dedup3484/origin.git" update-ref -d refs/wip/fix-lane-one
 D5="$(bash "$RR" "$T/dedup3484/wt" "recreate" 2>&1)"; R5=$?
-SHA5="$(git -C "$T/dedup3484/origin.git" rev-parse refs/wip/fix-lane-one 2>/dev/null || true)"
+SHA5="$(git -C "$T/dedup3484/origin.git" rev-parse --verify -q refs/wip/fix-lane-one 2>/dev/null || true)"
 [ "$R5" -eq 0 ] && [ -n "$SHA5" ] \
+  && case "$D5" in *"bg-rescue-wip: unchanged "*) false ;; *) true ;; esac \
   && ok "T7a deleted origin ref fails closed and re-pushes ($SHA5)" \
-  || bad "T7a deleted origin ref was dedup-skipped rc=$R5: $D5"
-# T7b: unreachable origin must NOT exit 0 via dedup
+  || bad "T7a deleted origin ref was dedup-skipped rc=$R5 sha5='$SHA5': $D5"
+# T7b: unreachable origin must NOT exit 0 via dedup even when stale refs/wip-remote matches the live tree
+[ -n "$SHA5" ] && git -C "$T/dedup3484/wt" update-ref refs/wip-remote/fix-lane-one "$SHA5"
 git -C "$T/dedup3484/wt" remote set-url origin "$T/dedup3484/no-such-origin.git"
 D6="$(bash "$RR" "$T/dedup3484/wt" "offline" 2>&1)"; R6=$?
 [ "$R6" -eq 2 ] \

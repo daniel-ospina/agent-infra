@@ -448,6 +448,11 @@ out11cr="$(CLAIM_REPO="$R11B/link_to_a_sub/.." bash -c '
 ' _ "$CLAIMS_SH" "$CR_SH")"
 case "$out11cr" in *refs/wip/issue-4800-a*) rc=0 ;; *) rc=1 ;; esac
 ck "T1d cr_wip_evidence resolves symlink+'..' physically to R11A (got: $out11cr)" $rc
+# T1e: _git and _claim_repo_problem resolve symlink+'..' physically to match _claim_physical_dir
+R11A_PHYS="$(cd -P "$R11A" && pwd -P)"
+out11g="$(CLAIM_REPO="$R11B/link_to_a_sub/.." bash -c '. "$1"; _git rev-parse --show-toplevel' _ "$CLAIMS_SH")"
+out11g_phys="$(cd -P "$out11g" 2>/dev/null && pwd -P || true)"
+[ "$out11g_phys" = "$R11A_PHYS" ]; ck "T1e _git resolves symlink+'..' physically to R11A (got: $out11g)" $?
 # T2: CDPATH decoy does not hijack relative CLAIM_REPO or brief-gate.sh --wip-refs
 mkdir -p "$T/c11-real"
 "$REAL_GIT" -C "$R11A" clone -q --local "$R11A" "$T/c11-real/relrepo"

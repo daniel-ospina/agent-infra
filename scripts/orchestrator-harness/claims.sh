@@ -443,7 +443,7 @@ _claim_physical_dir() { # prints physical pwd -P of $1, or returns 1
 
 _git() {
   ( [ -n "${CLAIM_REPO:-}" ] || return 1
-    CDPATH= cd -- "${CLAIM_REPO}" 2>/dev/null || return 1
+    CDPATH= cd -P -- "${CLAIM_REPO}" 2>/dev/null || return 1
     git "$@" )
 }
 
@@ -464,7 +464,7 @@ _claim_repo_problem() {
     printf 'CLAIM_REPO is SET BUT EMPTY (cwd=%s) — set CLAIM_REPO (or REPO) to the checkout of the repo being claimed' "$cwd"
     return 0
   fi
-  if ! ( CDPATH= cd -- "$repo" 2>/dev/null ); then
+  if ! ( CDPATH= cd -P -- "$repo" 2>/dev/null ); then
     printf 'not a readable directory: CLAIM_REPO=%s (cwd=%s) — set CLAIM_REPO (or REPO) to the checkout of the repo being claimed' "$repo" "$cwd"
     return 0
   fi
