@@ -361,19 +361,84 @@ if [ "$TREE_RC" -ne 0 ] || [ -z "$TREE" ]; then
   loud "cannot write a tree for $WT — the work is STILL ONLY ON THIS DISK." "Nothing was archived."; exit 2
 fi
 
-# ── 4. Commit, parented so the archive ACCUMULATES ───────────────────────────────────────────────
-# The parents are HEAD *and* the previous archive commit. Without the second parent every rescue is a
-# SIBLING of the last one (HEAD never moves), so the second push is a non-fast-forward and is
-# REJECTED — which would silently strand everything the lane wrote during the grace period, and would
-# strand a whole lane whose branch name a previous lane already used.
+# ── 4. Fetch origin tip, dedup identical-tree snapshots inside window (#3484), else commit ────────
+# ⛔ NO FORCE: `refs/wip/<slug>` is keyed by branch name only, so a rescue from a different clone
+# may already have pushed a snapshot we do not hold locally. Fetching BEFORE commit-tree lets us
+# (a) skip minting a byte-identical commit when origin already holds this exact tree within
+# BG_RESCUE_DEDUP_SECONDS (default 300s; 0 disables), and (b) build a single ancestry-checked
+# commit-tree chaining onto origin's tip on miss so the push stays a fast-forward.
+BG_RESCUE_DEDUP_SECONDS="${BG_RESCUE_DEDUP_SECONDS:-300}"
+case "$BG_RESCUE_DEDUP_SECONDS" in
+  ''|0|0?*|*[!0-9]*|??????????*) DEDUP_WINDOW=0 ;;
+  *) DEDUP_WINDOW="$BG_RESCUE_DEDUP_SECONDS" ;;
+esac
+
+FETCHED="refs/wip-remote/$SLUG"
+bounded 25 git -C "$WT" fetch -q --no-tags origin "+refs/wip/$SLUG:$FETCHED" 2>/dev/null
+fetch_rc=$?
+REMOTE_TIP=""
+if [ "$fetch_rc" -eq 0 ]; then
+  REMOTE_TIP="$(git -C "$WT" rev-parse -q --verify "$FETCHED" 2>/dev/null || true)"
+fi
+
+if [ "$DEDUP_WINDOW" -gt 0 ] && [ "$fetch_rc" -eq 0 ] && [ -n "$REMOTE_TIP" ]; then
+  REMOTE_TREE="$(git -C "$WT" rev-parse -q --verify "${REMOTE_TIP}^{tree}" 2>/dev/null || true)"
+  if [ -n "$REMOTE_TREE" ] && [ "$REMOTE_TREE" = "$TREE" ]; then
+    now="$(date +%s 2>/dev/null || true)"
+    tip_ct="$(git -C "$WT" show -s --format=%ct "$REMOTE_TIP" 2>/dev/null || true)"
+    now_ok=0; tip_ok=0
+    case "$now" in ''|0?*|*[!0-9]*|?????????????*) ;; *) now_ok=1 ;; esac
+    case "$tip_ct" in ''|0?*|*[!0-9]*|?????????????*) ;; *) tip_ok=1 ;; esac
+    if [ "$now_ok" -eq 1 ] && [ "$tip_ok" -eq 1 ]; then
+      age=$(( now - tip_ct ))
+      if [ "$age" -ge 0 ] && [ "$age" -le "$DEDUP_WINDOW" ]; then
+        cur_local="$(git -C "$WT" rev-parse -q --verify "refs/wip-local/$SLUG" 2>/dev/null || true)"
+        if [ "$cur_local" != "$REMOTE_TIP" ]; then
+          if ! git -C "$WT" update-ref "refs/wip-local/$SLUG" "$REMOTE_TIP" 2>/dev/null \
+             || [ "$(git -C "$WT" rev-parse -q --verify "refs/wip-local/$SLUG" 2>/dev/null || true)" != "$REMOTE_TIP" ]; then
+            echo "bg-rescue-wip: ⚠ could not record refs/wip-local/$SLUG = $REMOTE_TIP" >&2
+          fi
+        fi
+        echo "bg-rescue-wip: unchanged $BR — origin refs/wip/$SLUG ($REMOTE_TIP) already holds this tree (${age}s old, dedup window ${DEDUP_WINDOW}s)"
+        if [ -z "$WIP_ISSUE" ]; then
+          echo "bg-rescue-wip: ⚠ refs/wip/$SLUG CARRIES NO ISSUE LINK — branch '$BR' does not follow <type>/<N>-<slug>, so nothing can map this rescue to an issue. Record it by hand (an issue comment naming refs/wip/$SLUG) or rename the branch and re-rescue (#3484)." >&2
+        fi
+        if [ "${#SKIPPED[@]}" -gt 0 ]; then
+          loud "the rescue above is PARTIAL — these paths are STILL ONLY ON THIS DISK:" ${SKIPPED[@]+"${SKIPPED[@]}"} \
+               "Retrieve them before this worktree is reaped."
+          exit 2
+        fi
+        exit 0
+      fi
+    fi
+  fi
+fi
+
+# The parents are HEAD *and* the previous archive commit (and origin's tip when not already an
+# ancestor of either). Without chaining every rescue is a SIBLING of the last one (HEAD never
+# moves), so the second push is a non-fast-forward and is REJECTED — stranding grace-period work.
 PREV="$(git -C "$WT" rev-parse -q --verify "refs/wip-local/$SLUG" 2>/dev/null)"
 MSG="wip: $NOTE — uncommitted state of $BR archived by bg-rescue-wip.sh at $(date -u '+%Y-%m-%dT%H:%M:%SZ') from $HERE_R, not for merge"
 PARENTS=()
 [ "$HEAD_OK" -eq 1 ] && PARENTS+=(-p HEAD)
 if [ -n "$PREV" ]; then
-  PARENTS+=(-p "$PREV")
+  if [ "$HEAD_OK" -ne 1 ] || ! git -C "$WT" merge-base --is-ancestor "$PREV" HEAD 2>/dev/null; then
+    PARENTS+=(-p "$PREV")
+  fi
 else
   echo "bg-rescue-wip: (first rescue for $SLUG in this repo — no previous snapshot to chain)" >&2
+fi
+if [ -n "$REMOTE_TIP" ]; then
+  _rt_anc=0
+  if [ "$HEAD_OK" -eq 1 ] && git -C "$WT" merge-base --is-ancestor "$REMOTE_TIP" HEAD 2>/dev/null; then
+    _rt_anc=1
+  elif [ -n "$PREV" ] && git -C "$WT" merge-base --is-ancestor "$REMOTE_TIP" "$PREV" 2>/dev/null; then
+    _rt_anc=1
+  fi
+  if [ "$_rt_anc" -eq 0 ]; then
+    echo "bg-rescue-wip: chaining onto origin's snapshot $REMOTE_TIP (not an ancestor of this archive)" >&2
+    PARENTS+=(-p "$REMOTE_TIP")
+  fi
 fi
 
 # ⛔ bash 3.2 (macOS /bin/bash) treats an EMPTY array as unbound under `set -u`, and an unborn HEAD has
@@ -401,35 +466,7 @@ else
 fi
 
 # ── 6. Push ─────────────────────────────────────────────────────────────────────────────────────
-# ⛔ NO FORCE, and the reason is the one case the local chain cannot cover. `refs/wip/<slug>` is keyed
-# by branch name only, so a rescue from a DIFFERENT clone — another machine, another lane on a reused
-# branch — has no local `refs/wip-local/<slug>` to chain on. A forced push there would REPLACE the
-# other clone's snapshot, and a bare remote keeps no reflog, so the overwritten commit is discarded at
-# the next gc. That is the single-disk condition #2045 exists to remove, reintroduced by the fix.
-# So: fetch the remote's snapshot first and chain onto IT, which makes the push a fast-forward and
-# keeps both. If the fetch finds nothing, there is genuinely nothing to overwrite.
-FETCHED="refs/wip-remote/$SLUG"
-bounded 25 git -C "$WT" fetch -q --no-tags origin "+refs/wip/$SLUG:$FETCHED" 2>/dev/null
-REMOTE_TIP="$(git -C "$WT" rev-parse -q --verify "$FETCHED" 2>/dev/null)"
-# ⛔ THE GATE IS "is the remote tip already an ancestor of my candidate?", NOT "do I have a local ref?".
-# Gating on `-z "$PREV"` fired only on a clone's FIRST rescue: once a peer pushed the same slug, every
-# later rescue from a clone that DID have a local ref omitted the remote parent, so the push was a
-# permanent non-fast-forward — retries included — and the grace-period work never left the disk.
-if [ -n "$REMOTE_TIP" ] && ! git -C "$WT" merge-base --is-ancestor "$REMOTE_TIP" "$C" 2>/dev/null; then
-  echo "bg-rescue-wip: chaining onto origin's snapshot $REMOTE_TIP (not an ancestor of this archive)" >&2
-  PARENTS+=(-p "$REMOTE_TIP")
-  C2="$(git -C "$WT" commit-tree "$TREE" ${PARENTS[@]+"${PARENTS[@]}"} -m "$MSG" 2>/dev/null)"
-  if [ -z "$C2" ]; then
-    # ⛔ Not "nothing was archived": the FIRST commit exists and refs/wip-local already points at it.
-    loud "could not chain the archive onto origin's snapshot — the work is STILL ONLY ON THIS DISK." \
-         "$BR → ${LOCAL_OK:+refs/wip-local/$SLUG = }$C (kept locally; the remote copy could not be updated)" \
-         "retry: bash '$HERE_R/$(basename "$0")' '$WT' 'rescue retry'"
-    exit 2
-  fi
-  C="$C2"
-  if git -C "$WT" update-ref "refs/wip-local/$SLUG" "$C" 2>/dev/null; then LOCAL_OK=1; fi
-  echo "bg-rescue-wip: archived $BR at $C ($N_PATHS changed/untracked path(s))" >&2
-fi
+# Already fetched and chained onto $REMOTE_TIP above so the push stays a fast-forward.
 
 # ⛔ THE CREDENTIAL THAT CAN PUSH, AND THE PREDICATE THAT TELLS ONE REFUSAL FROM ANOTHER (agent-infra#2292).
 # A fine-grained PAT without `Workflows: write` is refused by github.com for ANY snapshot that touches

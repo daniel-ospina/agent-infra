@@ -435,6 +435,12 @@ CLAIM_COMMIT_OUT=""; CLAIM_COMMIT_ERR=""
 # The failure TEXT is no longer generic: `_claim_repo_problem` below names the repo, the cwd and the
 # git error, and `_claim_commit` returns it to the caller (agent-infra#1990). These guards fail CLOSED
 # and now also fail LEGIBLY.
+_claim_physical_dir() { # prints physical pwd -P of $1, or returns 1
+  local p="${1-}"
+  [ -n "$p" ] || return 1
+  ( CDPATH= cd -P -- "$p" 2>/dev/null && pwd -P )
+}
+
 _git() {
   ( [ -n "${CLAIM_REPO:-}" ] || return 1
     CDPATH= cd -- "${CLAIM_REPO}" 2>/dev/null || return 1
@@ -2388,10 +2394,11 @@ claim_snapshot() {
 # population than the dispatch gate refuses on. This function only FORMATS. An unreadable `refs/wip`
 # is reported as UNMEASURED and never as "none": #3382 invariant 1 (`unknown != zero`).
 claim_wip_line() {
-  local issue="${1:-}" bg out rc line r s
+  local issue="${1:-}" bg="" bg_dir="" out rc line r s
   case "$issue" in ''|*[!0-9]*) printf 'n/a (this key carries no issue number)'; return 0 ;; esac
-  bg="$(dirname "${BASH_SOURCE[0]:-$0}")/brief-gate.sh"
-  if [ ! -f "$bg" ]; then
+  bg_dir="$(_claim_physical_dir "$(dirname -- "${BASH_SOURCE[0]:-$0}")")" || bg_dir=""
+  bg="${bg_dir:+$bg_dir/brief-gate.sh}"
+  if [ -z "$bg" ] || [ ! -f "$bg" ]; then
     printf 'UNMEASURED (brief-gate.sh is not beside this registry, so refs/wip cannot be read for #%s)' "$issue"
     return 0
   fi
@@ -2399,7 +2406,10 @@ claim_wip_line() {
   # supports `CLAIM_REPO="."` (a caller standing at a work-tree root); resolved from `/tmp` that path
   # names a DIFFERENT tree, so the clause read UNMEASURED on a box whose origin answered fine.
   local repo_abs=""
-  [ -n "${CLAIM_REPO:-}" ] && repo_abs="$(cd "$CLAIM_REPO" 2>/dev/null && pwd)"
+  if ! repo_abs="$(_claim_physical_dir "${CLAIM_REPO-}")" || [ -z "$repo_abs" ]; then
+    printf 'UNMEASURED (CLAIM_REPO="%s" could not be resolved, so refs/wip cannot be read for #%s — unknown is not zero)' "${CLAIM_REPO-}" "$issue"
+    return 0
+  fi
   out="$(cd "${TMPDIR:-/tmp}" 2>/dev/null && bash "$bg" --wip-refs "$issue" "$repo_abs" 2>/dev/null)"; rc=$?
   if [ "$rc" -ne 0 ]; then
     printf 'UNMEASURED (refs/wip could not be read for #%s — unknown is not zero)' "$issue"

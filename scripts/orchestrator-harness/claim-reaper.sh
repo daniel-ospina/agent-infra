@@ -148,7 +148,7 @@
 
 set -u
 
-HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+HERE="$(CDPATH= cd -P -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 O="${O:-$HOME/orchestrator}"
 
 # ── usage ────────────────────────────────────────────────────────────────────────────────────────
@@ -227,7 +227,7 @@ fi
 # ⛔ A REGISTRY THAT CANNOT ANSWER IS NOT EVIDENCE OF FREEDOM (the same rule the pre-flight states).
 # A stale `$O/claims.sh` predating `_lease_unparseable` would make every gate below silently pass —
 # and a reaper whose gates default to "pass" deletes live work.
-for _fn in _git _lease_of _lease_unparseable _lease_is_live _claim_commit_time claim_host claim_former_hosts; do
+for _fn in _git _claim_physical_dir _lease_of _lease_unparseable _lease_is_live _claim_commit_time claim_host claim_former_hosts; do
   if ! declare -f "$_fn" >/dev/null 2>&1; then
     printf '[claim-reaper] %s does not define %s — the registry PREDATES this tool, so no gate can be evaluated; refusing\n' "$CR_CLAIMS_SH" "$_fn" >&2
     exit 2
@@ -641,7 +641,10 @@ cr_wip_evidence() {
   # measured: the handover line read UNMEASURED on a box whose origin answered fine. Absent/unresolvable
   # stays EMPTY, so the probe still abstains rather than measuring the wrong repository.
   local repo_abs=""
-  [ -n "${CLAIM_REPO:-}" ] && repo_abs="$(cd "$CLAIM_REPO" 2>/dev/null && pwd)"
+  if ! repo_abs="$(_claim_physical_dir "${CLAIM_REPO-}")" || [ -z "$repo_abs" ]; then
+    CR_WIP="UNMEASURED (CLAIM_REPO=\"${CLAIM_REPO-}\" could not be resolved, so refs/wip cannot be read for #$CR_ISSUE — unknown is not zero)"
+    return 0
+  fi
   refs="$(cd "${TMPDIR:-/tmp}" 2>/dev/null && bash "$brief" --wip-refs "$CR_ISSUE" "$repo_abs" 2>/dev/null)"; rc=$?
   if [ "$rc" -ne 0 ]; then
     CR_WIP="UNMEASURED (refs/wip could not be read for #$CR_ISSUE — unknown is not zero)"

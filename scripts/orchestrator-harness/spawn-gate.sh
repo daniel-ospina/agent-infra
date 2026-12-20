@@ -3277,7 +3277,7 @@ lane_end_record() {
 terminal_wip_rescue() {
   local label="${1:-agent}" rc="${2:-0}" cap="${3:-0}" log="${4:-/dev/null}"
   local root out outf rc2 slug br note st_out st_rc head_ok unpushed=0 unpushed_ok=1 unpushed_col=0 at_risk=0 l local_ref=""
-  local local_ref_before="" local_ref_after=""
+  local local_ref_before="" local_ref_after="" unchanged_line=""
   local _slug_resc=""   # #3484: resolved inside the loop; declared here so it does not leak to the caller
   local st_errf="" st_noise=0 st_note="" cv_status=0 root_top root_real root_top_real why=""
   root="${WIP_PATH:-$PWD}"
@@ -3526,11 +3526,15 @@ terminal_wip_rescue() {
       # path, which is exactly where the rescue matters most. So read it BEFORE, read it AFTER, and
       # only a CHANGED sha counts as an archive this run produced.
       local_ref_before="$(git -C "$root" rev-parse -q --verify "refs/wip-local/$slug" 2>/dev/null)"
+      unchanged_line=""
       outf="$(mktemp "${TMPDIR:-/tmp}/wip-exit.XXXXXX" 2>/dev/null)"
       if [ -n "$outf" ]; then
         bash "$out" "$root" "$note" > "$outf" 2>&1; rc2=$?
         if [ -s "$outf" ]; then
-          while IFS= read -r l; do printf '[wip]   %s\n' "$l" >> "$log"; done < "$outf"
+          while IFS= read -r l; do
+            case "$l" in "bg-rescue-wip: unchanged "*) unchanged_line="$l" ;; esac
+            printf '[wip]   %s\n' "$l" >> "$log"
+          done < "$outf"
         fi
         rm -f "$outf"
       else
@@ -3556,8 +3560,15 @@ terminal_wip_rescue() {
       # reuse a sha — same tree, same note, same SECOND — under-claims as "nothing", which is the safe
       # direction: the ref still exists, and the replayed callee lines above show what happened.)
       local_ref_after="$(git -C "$root" rev-parse -q --verify "refs/wip-local/$slug" 2>/dev/null)"
-      if [ -n "$local_ref_after" ] && [ "$local_ref_after" != "$local_ref_before" ]; then
-        local_ref="refs/wip-local/$slug@$(git -C "$root" rev-parse --short "refs/wip-local/$slug" 2>/dev/null)"
+      if [ -n "$local_ref_after" ]; then
+        if [ "$local_ref_after" != "$local_ref_before" ]; then
+          local_ref="refs/wip-local/$slug@$(git -C "$root" rev-parse --short "refs/wip-local/$slug" 2>/dev/null)"
+        else
+          case "$unchanged_line" in
+            "bg-rescue-wip: unchanged "*"refs/wip/$slug ($local_ref_after)"*)
+              local_ref="refs/wip-local/$slug@$(git -C "$root" rev-parse --short "refs/wip-local/$slug" 2>/dev/null)" ;;
+          esac
+        fi
       fi
       if [ "$rc2" -eq 0 ] && [ -n "$local_ref" ]; then
         LANE_END_REF="$local_ref"; LANE_END_RESCUE="refs/wip/$slug"
