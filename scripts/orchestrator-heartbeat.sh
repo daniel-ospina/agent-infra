@@ -1431,24 +1431,28 @@ if cmux read-screen --workspace "$ORCH_WS" --lines 6 2>/dev/null | grep -q "Work
   fi
 fi
 
-# capture the REAL error — the first version discarded stderr and logged only
-# "ERR send failed", which made a diagnosable failure undiagnosable for two ticks.
-# ⛔ ONE CALL, TEXT + THE LITERAL \n. This is the ONLY form that both writes AND submits.
-# A text-only send PARKS in the composer and needs a SECOND call to release it -- and when
-# that second call times out (rc=1, which the notes below say happens routinely), the text
-# stays sitting in the box, unsent. That is the "written but not sent" the owner reported on
-# 2026-10-01: a tick visible in the composer that never arrived. MEASURED across the whole of
-# 2026-10-01's dispatch session -- the single-call form "text\n" reliably starts a turn; a bare
-# text send parks, and the parking is invisible to every check this script performs.
 # ── verified delivery via shared cmux-nudge-send.sh (#1187) ──────────────────────────────────
-# Replaces raw `cmux send` + `surface resume show` / ORCH_MARK grep with `cmux_payload.py verify`.
-# Interaction with `scripts/heartbeat-loop.sh:729`: the loop kills this script after
-# `TARGET - IN_PASS_RESERVE` (390s), so ORCH_HEARTBEAT_VERIFY_TIMEOUT is capped at max=90 (default=90).
+# Replaces raw `cmux send` + `surface resume show` / ORCH_MARK grep with `cmux_payload.py verify`
+# (which sends payload text and terminating Enter as two separate calls and verifies transcript append).
+# Budget against `scripts/heartbeat-loop.sh:729` (`run_bounded $((TARGET - IN_PASS_RESERVE))` = 390s):
+# `cmux_payload.py verify` worst-case fixed overhead is 275s pre-tail (3x45s surface reads + 1s sleeps
+# + 45s workspace fallback + 45s send + 2s + 45s Enter + 2s) plus 48s tail overrun (3s poll_s + 45s
+# read-screen when timeout > 0) = 323s, plus 7s post-verify logging headroom = 330s reserved.
+# Remaining tail ceiling = max(0, 390 - 330 - _pre_send) = max(0, 60 - _pre_send); default capped at
+# 30s (and <= ceiling). Residual: if pre-send scan alone exceeds 70s, even `--timeout 0` (320s worst
+# case if every sequential cmux call hits its 45s subprocess timeout) can exceed 390s; on responsive
+# cmux `--timeout 0` still runs one full send + Enter + read-screen + transcript check (~5s).
 _send_t0="$(date +%s)"
+_pre_send=$(( _send_t0 - NOW ))
+[ "$_pre_send" -lt 0 ] && _pre_send=0
+_hb_tmax=$(( 390 - 330 - _pre_send ))
+[ "$_hb_tmax" -lt 0 ] && _hb_tmax=0
+_hb_tdef=30
+[ "$_hb_tdef" -gt "$_hb_tmax" ] && _hb_tdef="$_hb_tmax"
 _nudge_lib="$SCRIPTS/lib/cmux-nudge-send.sh"
 # shellcheck source=/dev/null
 if [ -r "$_nudge_lib" ] && . "$_nudge_lib" 2>/dev/null && command -v cmux_nudge_send >/dev/null 2>&1; then
-  cmux_nudge_send "$ORCH_WS" "$ORCH_SURFACE" "$MSG" "ORCH_HEARTBEAT_VERIFY_TIMEOUT" 90 90
+  cmux_nudge_send "$ORCH_WS" "$ORCH_SURFACE" "$MSG" "ORCH_HEARTBEAT_VERIFY_TIMEOUT" "$_hb_tmax" "$_hb_tdef"
   _no_verdict="$CMUX_NUDGE_NO_VERDICT"; delivered="$CMUX_NUDGE_DELIVERED"; verdict="$CMUX_NUDGE_VERDICT"; _vdiag="$CMUX_NUDGE_VDIAG"
   if [ "$CMUX_NUDGE_RAW_ATTEMPTED" = "1" ] && [ "${CMUX_NUDGE_RAW_RC:-0}" -ne 0 ]; then
     log "WARN send rc=${CMUX_NUDGE_RAW_RC:-?} :: ${CMUX_NUDGE_RAW_ERR%%$'\n'*}"
@@ -1458,6 +1462,15 @@ if [ -r "$_nudge_lib" ] && . "$_nudge_lib" 2>/dev/null && command -v cmux_nudge_
   fi
 else
   # Inline missing-library fallback (initializes every set -u variable and sanitizes CR/LF).
+  # capture the REAL error — the first version discarded stderr and logged only
+  # "ERR send failed", which made a diagnosable failure undiagnosable for two ticks.
+  # ⛔ ONE CALL, TEXT + THE LITERAL \n. This is the ONLY form that both writes AND submits.
+  # A text-only send PARKS in the composer and needs a SECOND call to release it -- and when
+  # that second call times out (rc=1, which the notes below say happens routinely), the text
+  # stays sitting in the box, unsent. That is the "written but not sent" the owner reported on
+  # 2026-10-01: a tick visible in the composer that never arrived. MEASURED across the whole of
+  # 2026-10-01's dispatch session -- the single-call form "text\n" reliably starts a turn; a bare
+  # text send parks, and the parking is invisible to every check this script performs.
   _no_verdict=0; delivered="UNVERIFIED"; verdict="NO-USABLE-CHECKER"; _vdiag=" diag=[payload checker unavailable: missing $_nudge_lib]"
   err=$(cmux send --workspace "$ORCH_WS" --surface "$ORCH_SURFACE" "$MSG\n" 2>&1); rc=$?
   _err_s="$(printf '%s' "$err" | tr '\r\n' ' ')"

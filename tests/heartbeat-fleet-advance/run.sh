@@ -88,7 +88,7 @@
 #
 #   ⛔ EXECUTION, NOT SPELLING. A static count sees how a send is WRITTEN; the cmux stub reports every
 #   invocation through an INHERITED FD (an unlinked fifo — no path to find, append-only so it can only
-#   fail closed), and each state asserts how many sends the tick actually MADE (1, or 2 on `rcfail`).
+#   fail closed), and each state asserts how many sends the tick actually MADE (2 on verified states — payload + Enter via `cmux_payload.py` — 1 on `missinglib`, and 2 on `rcfail`).
 #   Review defeated a substring count with `"$_cx" send` and with `cmux  send` inside a backgrounded
 #   brace group, both green — those are now a red twice over (the token `send` appears on six
 #   comment-stripped lines and exactly two of them spawn `cmux`; and the executed count is pinned).
@@ -253,7 +253,7 @@ _send_cmux="$(printf '%s\n' "$_nc" | grep -E '(^|[^[:alnum:]_])send([^[:alnum:]_
 lint 'of those, lines that actually spawn cmux' "$_send_cmux" 2
 _bg="$(printf '%s\n' "$_nc" | grep -cE '\)[[:space:]]*&[[:space:]]*$' | tr -d ' ')"
 lint 'lines ENDING in & (one spelling of backgrounding; a `) & # comment` tail is NOT caught — residual (d))' "$_bg" 0
-_send_ln="$(printf '%s\n' "$_nc" | grep -nE '^  cmux_nudge_send "\$ORCH_WS" "\$ORCH_SURFACE" "\$MSG" "ORCH_HEARTBEAT_VERIFY_TIMEOUT" 90 90$' | head -1 | cut -d: -f1)"
+_send_ln="$(printf '%s\n' "$_nc" | grep -nE '^  cmux_nudge_send "\$ORCH_WS" "\$ORCH_SURFACE" "\$MSG" "ORCH_HEARTBEAT_VERIFY_TIMEOUT" "\$_hb_tmax" "\$_hb_tdef"$' | head -1 | cut -d: -f1)"
 if [ -n "${_send_ln:-}" ]; then
   # Read the NEIGHBOURS from the raw file: the line above the send is a COMMENT, and the comment-strip
   # used for the counts blanks it. Line numbers are the same in both because the strip only blanks.
@@ -385,7 +385,7 @@ done
 # extra line with no block keyword and no `send` token — `[ "$N_TOTAL" -le 4 ] || exit 0` — was measured
 # green, silencing the beat on every 5-11 lane fleet. So the number of executable lines is pinned.
 _exec_lines="$(printf '%s\n' "$_nc" | grep -c '[^[:space:]]' | tr -d ' ')"
-lint 'executable lines (comment-stripped, non-blank)' "$_exec_lines" 602
+lint 'executable lines (comment-stripped, non-blank)' "$_exec_lines" 608
 case "$_case_prev" in
   'if [ -r "$_nudge_lib" ] && . "$_nudge_lib" 2>/dev/null && command -v cmux_nudge_send >/dev/null 2>&1; then') pass "the primary send sources \$_nudge_lib and verifies cmux_nudge_send immediately above it" ;;
   *)    fail "the line above the primary send is unexpected ('${_case_prev:0:60}') — a conditional was wrapped around the send" ;;
@@ -398,7 +398,7 @@ lint 'slicing/substitution of MSG anywhere (${MSG…}, $MSG…) ' "$_slicing" 0
 _msg_other="$(printf '%s\n' "$_nc" \
   | grep -E '\$(\{)?MSG' \
   | grep -vE 'MSG(\+)?="\$(\{MSG\}|MSG) ' \
-  | grep -vE '^  cmux_nudge_send "\$ORCH_WS" "\$ORCH_SURFACE" "\$MSG" "ORCH_HEARTBEAT_VERIFY_TIMEOUT" 90 90$' \
+  | grep -vE '^  cmux_nudge_send "\$ORCH_WS" "\$ORCH_SURFACE" "\$MSG" "ORCH_HEARTBEAT_VERIFY_TIMEOUT" "\$_hb_tmax" "\$_hb_tdef"$' \
   | grep -vE '^  err=\$\(cmux send --workspace "\$ORCH_WS" --surface "\$ORCH_SURFACE" "\$MSG\\n" 2>&1\); rc=\$\?$' \
   | wc -l | tr -d ' ')"
 if [ "${_msg_other:-0}" = "0" ]; then

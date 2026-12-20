@@ -1079,15 +1079,10 @@ fi
 # dispatcher (`orch-send.sh`) uses — so the floor and the dispatcher hold ONE definition of "delivered",
 # not two hand-rolled ones.
 #
-# ⛔ BUT THIS FILE IS NOT THE LOG'S ONLY PRODUCER, AND THE OTHER ONE IS NOT HONEST YET (measured, #3795
-# final review). `scripts/orchestrator-heartbeat.sh` writes `NUDGE at=… delivered=yes` into THE SAME LOG
-# (`:53`, same `$STATE/orchestrator-heartbeat.log`) from its OWN predicate: a grep of the WHOLE
-# transcript for the message's OPENING token (`:1435` `grep -q "HEARTBEAT ${TS}" "$of"`, where
-# `:67` sets `TS` and the message OPENS with `[HEARTBEAT ${TS}]`), with NO pre-send baseline. A heartbeat
-# truncated to its first sentence therefore still matches and still writes `delivered=yes` — the exact
-# prefix-passes defect #1187 measured. That is OUT OF SCOPE here (a separate caller, a separate change)
-# and is recorded on #1187 rather than silently implied to be fixed; do not read this file's receipt as
-# proof that every `delivered=yes` in the log was earned this way.
+# Both producers of `$STATE/orchestrator-heartbeat.log` (`cadence-nudge.sh` and
+# `scripts/orchestrator-heartbeat.sh`) now share `scripts/lib/cmux-nudge-send.sh` ->
+# `scripts/lib/cmux_payload.py verify` (#1187), replacing the tick's earlier whole-transcript grep
+# for `HEARTBEAT ${TS}` so both enforce the same verified-delivery contract:
 #   VERIFIED      → delivered=yes          (tail appended to the pane's transcript after this send)
 #   PANE_ONLY     → delivered=NOT-SUBMITTED (on the surface, submission unproven)
 #   SUBMIT_FAILED → delivered=NOT-SUBMITTED (the terminating Enter failed)
@@ -1169,7 +1164,7 @@ printf '%s NUDGE at=%s delivered=%s (cadence-floor) gap=%sm queue=[%s] alerts=[]
 # without parsing the receipt above, and so the remedy is stated rather than implied. (It is NOT
 # backward compatible with the pre-#1187 `CADENCE-NUDGE rc=<n>` line, which this change removed: on the
 # no-usable-checker path the exit status is appended AFTER the closing bracket — `diag=[…] rc=<n>`, not
-# inside it (`_vdiag=" diag=[$_cause] rc=${rc:-?}"` above) — and on the checker path there is no `rc=`
+# inside it (`scripts/lib/cmux-nudge-send.sh` and the inline missing-library fallback above) — and on the checker path there is no `rc=`
 # FIELD at all, because the exit status of a checker that ran is not a delivery verdict (its stderr may
 # of course mention one).
 if [ "$delivered" != "yes" ]; then

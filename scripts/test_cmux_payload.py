@@ -3000,7 +3000,7 @@ def _run_hb_send_block(tmp_path, *, checker_code=None, include_nudge_lib=True,
         f"SCRIPTS={str(scripts)!r}\n"
         f"ORCH_WS='WS-1'\nORCH_SURFACE='SURF-1'\n"
         f"MSG='[HEARTBEAT 00:00:00] test --dash'\n"
-        f"NOW=1700000000\nMQ_ALERT={mq_alert}\nMQ_ALERTFILE={str(mq_file)!r}\n"
+        f"NOW=\"$(date +%s)\"\nMQ_ALERT={mq_alert}\nMQ_ALERTFILE={str(mq_file)!r}\n"
         f"log() {{ printf '%s\\n' \"$1\" >> {str(hb_log)!r}; }}\n"
         + _extract_heartbeat_send_block(),
         encoding="utf-8",
@@ -3162,7 +3162,7 @@ def test_orchestrator_heartbeat_raw_paths_log_sanitized_warn_send_and_enter(tmp_
 
 
 def test_orchestrator_heartbeat_long_valid_float_timeout_accepted(tmp_path):
-    """#1187 review P3: valid float >9 chars under max (89.9999999999 <= 90) is accepted."""
+    """#1187 review P3: valid float >9 chars under max (29.9999999999 <= 60) is accepted."""
     r, log_text, calls, _ = _run_hb_send_block(
         tmp_path,
         checker_code='''\
@@ -3172,11 +3172,80 @@ def test_orchestrator_heartbeat_long_valid_float_timeout_accepted(tmp_path):
                 raise SystemExit(0)
             print("VERIFIED")
         ''',
-        env_extra={"ORCH_HEARTBEAT_VERIFY_TIMEOUT": "89.9999999999"},
+        env_extra={"ORCH_HEARTBEAT_VERIFY_TIMEOUT": "29.9999999999"},
     )
     assert r.returncode == 0, r.stdout + r.stderr
     assert not calls, f"valid float should take verified path: {calls}"
     assert "delivered=yes" in log_text and "verdict=VERIFIED" in log_text, log_text
+
+
+def test_orchestrator_heartbeat_budget_ceiling_rejects_61(tmp_path):
+    """#1187 cycle-2 review: 390s-derived ceiling (<= 60) rejects 61 that hardcoded 90 allowed."""
+    r, log_text, calls, _ = _run_hb_send_block(
+        tmp_path,
+        checker_code='''\
+            import sys
+            if "--help" in sys.argv:
+                print("--surface")
+                raise SystemExit(0)
+            print("VERIFIED")
+        ''',
+        env_extra={"ORCH_HEARTBEAT_VERIFY_TIMEOUT": "61"},
+    )
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert calls, "61s must exceed 390s-derived ceiling and fall back to raw send"
+    assert "verdict=BAD-VERIFY-TIMEOUT" in log_text and "exceeds caller verification ceiling" in log_text, log_text
+
+
+def test_cmux_nudge_send_zero_ceiling_allows_zero_rejects_positive(tmp_path):
+    """#1187 cycle-2 review: _tmax=0, _tdef=0 allows unset/0 (--timeout 0) and rejects 0.1 / 1."""
+    home = tmp_path / "home"
+    scripts = home / ".pi" / "agent" / "scripts"
+    libdir = scripts / "lib"
+    bindir = tmp_path / "bin"
+    libdir.mkdir(parents=True)
+    bindir.mkdir(parents=True)
+    argv_log = tmp_path / "argv.txt"
+    (libdir / "cmux_payload.py").write_text(textwrap.dedent(f'''\
+        import sys
+        a = sys.argv[1:]
+        if "--help" in a:
+            print("--surface")
+            raise SystemExit(0)
+        open({str(argv_log)!r}, "w", encoding="utf-8").write("\\n".join(a))
+        print("VERIFIED")
+    '''), encoding="utf-8")
+    cmux = bindir / "cmux"
+    cmux.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+    cmux.chmod(0o755)
+    lib_path = os.path.join(_SCRIPTS_DIR, "lib", "cmux-nudge-send.sh")
+
+    for val, want_verdict, want_timeout in (
+        (None, "VERIFIED", "0"),
+        ("0", "VERIFIED", "0"),
+        ("0.1", "BAD-VERIFY-TIMEOUT", None),
+        ("1", "BAD-VERIFY-TIMEOUT", None),
+    ):
+        argv_log.unlink(missing_ok=True)
+        env = dict(os.environ)
+        env["HOME"] = str(home)
+        env["SCRIPTS"] = str(scripts)
+        env["PATH"] = f"{bindir}:{env.get('PATH', '')}"
+        env.pop("ORCH_HEARTBEAT_VERIFY_TIMEOUT", None)
+        if val is not None:
+            env["ORCH_HEARTBEAT_VERIFY_TIMEOUT"] = val
+        r = subprocess.run(
+            ["bash", "-c", f'. "{lib_path}" && cmux_nudge_send WS-1 SURF-1 hi ORCH_HEARTBEAT_VERIFY_TIMEOUT 0 0 && printf "%s\\n" "$CMUX_NUDGE_VERDICT"'],
+            env=env, capture_output=True, text=True, timeout=15,
+        )
+        assert r.returncode == 0, f"val={val!r}: {r.stdout + r.stderr}"
+        assert r.stdout.strip() == want_verdict, f"val={val!r}: got {r.stdout!r}, want {want_verdict!r}"
+        if want_timeout is not None:
+            argv_lines = argv_log.read_text(encoding="utf-8").splitlines()
+            ti = argv_lines.index("--timeout")
+            assert argv_lines[ti + 1] == want_timeout, f"val={val!r}: {argv_lines}"
+        else:
+            assert not argv_log.exists(), f"val={val!r}: checker must not run when rejected"
 
 
 def test_orchestrator_heartbeat_empty_helper_lib_falls_back_cleanly(tmp_path):
@@ -3198,7 +3267,7 @@ def test_orchestrator_heartbeat_empty_helper_lib_falls_back_cleanly(tmp_path):
     wrapper.write_text(
         "#!/usr/bin/env bash\nset -uo pipefail\n"
         f"SCRIPTS={str(home / '.pi' / 'agent' / 'scripts')!r}\n"
-        "ORCH_WS='WS-1'\nORCH_SURFACE='SURF-1'\nMSG='hi'\nNOW=1700000000\n"
+        "ORCH_WS='WS-1'\nORCH_SURFACE='SURF-1'\nMSG='hi'\nNOW=\"$(date +%s)\"\n"
         f"MQ_ALERT=0\nMQ_ALERTFILE={str(mq_file)!r}\nQUEUE=''\nALERTS=''\nASK_EV=''\n"
         f"log() {{ printf '%s\\n' \"$1\" >> {str(hb_log)!r}; }}\n"
         + _extract_heartbeat_send_block(),
