@@ -396,9 +396,11 @@ trap 'rm -rf "$TMPM"' EXIT
 # M1a-new: unisolated github.com origin file not in grandfather
 mkdir -p "$TMPM/m1a/scripts"
 printf 'git -C "$R" remote add origin https://github.com/example/leak.git\n' > "$TMPM/m1a/scripts/leak.test.sh"
+printf 'git -C "$R" config remote.origin.url https://github.com/example/cfg.git\n' > "$TMPM/m1a/scripts/cfgarm.test.sh"
 m_out=""; m_out="$(check_rule1a "$TMPM/m1a" "")"; m_rc=$?
-if [ "$m_rc" -ne 0 ] && grep -q 'unisolated:scripts/leak.test.sh' <<<"$m_out"; then
-  ok "mutant M1a-new catches unisolated github.com origin file"
+if [ "$m_rc" -ne 0 ] && grep -q 'unisolated:scripts/leak.test.sh' <<<"$m_out" \
+   && grep -q 'unisolated:scripts/cfgarm.test.sh' <<<"$m_out"; then
+  ok "mutant M1a-new catches unisolated github.com origin file (remote add and config remote.origin.url)"
 else
   bad "mutant M1a-new did not fail as expected (rc=$m_rc out=$m_out)"
 fi
