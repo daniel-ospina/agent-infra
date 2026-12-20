@@ -500,8 +500,9 @@ def scan_parse_error_fallback(rel: str):
                     logical = body.lstrip("\t") if dash else body
                     while _odd_trailing_backslashes(logical) and j + 1 < len(lines):
                         j += 1
-                        nxt = lines[j].lstrip("\t") if dash else lines[j]
-                        logical = logical[:-1] + nxt
+                        # `<<-` strips leading tabs only at the logical line start, never on
+                        # a continuation line, so keep the continuation's tabs verbatim.
+                        logical = logical[:-1] + lines[j]
                     if logical == delim:
                         found_term = True
                         j += 1

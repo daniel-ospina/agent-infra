@@ -448,6 +448,26 @@ else
   bad "parse-error fallback: quoted delimiter with space expected rc=1 + unquoted-heredoc-backtick, got rc=$LAST_RC: $LAST_OUT"
 fi
 
+# (l) `<<-` strips leading tabs only at the logical line start, never on a continuation line:
+#     `EO\` + `\tF` joins to `EO\tF` (not `EOF`), so the heredoc stays open and the backtick executes.
+{
+  printf 'echo "oops `foo (bar)`"\n'
+  printf 'cat > out.txt <<-EOF\n'
+  printf 'EO\\\n'
+  printf '\tF\n'
+  printf '`echo LIVE`\n'
+  printf '\tEOF\n'
+} > "$FIX/pe_cont_dash.sh"
+BASE_PECD="$TMPD/base-pecd.tsv"
+printf 'pe_cont_dash.sh\tparse-error\t1\t#4859 synthetic baselined parse error\n' > "$BASE_PECD"
+LAST_OUT="$(CHECK_HEREDOC_BACKTICKS_ROOT="$FIX" CHECK_HEREDOC_BACKTICKS_BASELINE="$BASE_PECD" bash "$GUARD" pe_cont_dash.sh 2>&1)"
+LAST_RC=$?
+if [ "$LAST_RC" -eq 1 ] && grep -q 'unquoted-heredoc-backtick' <<<"$LAST_OUT"; then
+  ok "parse-error fallback: <<- continuation keeps the continuation line's tab (EO\\ + tab-F is not EOF) catches backtick (rc=1)"
+else
+  bad "parse-error fallback: <<- continuation tab case expected rc=1 + unquoted-heredoc-backtick, got rc=$LAST_RC: $LAST_OUT"
+fi
+
 BASE_OK="$TMPD/base-ok.tsv"
 printf 'bare.sh\tunquoted-heredoc-backtick\t1\t#4838 exact baseline fixture\n' > "$BASE_OK"
 LAST_OUT="$(CHECK_HEREDOC_BACKTICKS_ROOT="$FIX" CHECK_HEREDOC_BACKTICKS_BASELINE="$BASE_OK" bash "$GUARD" bare.sh 2>&1)"
