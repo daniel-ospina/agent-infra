@@ -328,16 +328,16 @@ SHARED_GLOBS_SET=0
 [ -n "${REAP_RC_SHARED_GLOBS+set}" ] && SHARED_GLOBS_SET=1
 if [ "$SHARED_GLOBS_SET" = 0 ]; then
     # ⛔ THE LIST BELOW IS A LEGACY-COMPATIBILITY NET, NOT THE COUPLING (#4169 review, BLOCKING).
-    # `ci_runner_pool.sh` exports `XDG_CACHE_HOME=${RUNNER_CACHE_ROOT-$RUNNER_ROOT/_cache}` (its own
-    # `RUNNER_ROOT` default is `/tmp/actions-runner`), and on the layout this repo documents as LIVE —
+    # `ci_runner_pool.sh` exports `XDG_CACHE_HOME=${RUNNER_CACHE_ROOT-$RUNNER_ROOT/_cache}` (durable
+    # home default per #1698; legacy `/tmp/actions-runner`), and on the layout this repo documents as LIVE —
     # `RUNNER_ROOT=/opt`, where all four installs on `pi-cell-4` sit (`ci_runner_pool.sh` records the
     # measurement) — a hardcoded `/tmp/... $HOME/...` list matches NOTHING while the pool writes tens of
-    # GB into `/opt/_cache`. The derived `${RUNNER_ROOT:-…}/_cache` entry below agreed only when THIS
+    # GB into `/opt/_cache`. The derived `${RUNNER_ROOT:+$RUNNER_ROOT/_cache}` entry below agreed only when THIS
     # process' environment carried the same `RUNNER_ROOT`, and neither scheduled artifact renders it, so
     # it was the review's falsified "one source". THE REAL COUPLING IS THE LAYOUT: every discovered
     # install's parent is asked for `_cache` (see the derivation at the shared-dir collection), which
     # cannot disagree with the pool whatever an environment says.
-    SHARED_GLOBS="/tmp/actions-runner/_cache $HOME/actions-runner/_cache ${RUNNER_ROOT:-/tmp/actions-runner}/_cache"
+    SHARED_GLOBS="/tmp/actions-runner/_cache $HOME/actions-runner/_cache ${RUNNER_ROOT:+$RUNNER_ROOT/_cache}"
 fi
 MIN_CACHE_MB="${REAP_RC_MIN_CACHE_MB:-256}"
 SCRATCH_DAYS="${REAP_RC_SCRATCH_DAYS:-7}"

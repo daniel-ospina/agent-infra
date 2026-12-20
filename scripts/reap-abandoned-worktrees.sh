@@ -202,7 +202,8 @@ DIRTY_MODE="${REAP_AW_DIRTY:-keep}"
 INCLUDE_GITLESS=0
 # ⛔ A KEEP LIST IS NOT OPTIONAL. A gitless tree cannot be PROVEN to hold no work (there is no
 # branch, no remote ref, no PR to consult), so the paths a BOX depends on are named here and are
-# never candidates. `/tmp/actions-runner` is the CI runner install on every cell — removing it
+# never candidates. `/tmp/actions-runner` is the legacy CI runner install path (durable default per
+# #1698 is `$CELL_HOME`/`$HOME`/passwd `actions-runner`) — removing it
 # breaks every job on the box, which is a worse outcome than the space it holds.
 GITLESS_KEEP="${REAP_AW_GITLESS_KEEP:-/tmp/actions-runner:/tmp/venv-shared*}"
 # ⛔ THE CLASS'S EXPENSIVE PER-CANDIDATE WORK IS BOUNDED, PER ROOT, BY **ELAPSED TIME**

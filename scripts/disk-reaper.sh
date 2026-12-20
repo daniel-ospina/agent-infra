@@ -366,7 +366,7 @@ RUNNER_MIN_AGE="${DISK_REAPER_RUNNER_MIN_AGE:-7200}"
 RUNNER_CACHE_GLOBS="${DISK_REAPER_RUNNER_CACHE_GLOBS-/opt/gh-runner* $HOME/actions-runner* $HOME/actions-runner/* /tmp/actions-runner* /tmp/actions-runner/*}"
 RUNNER_CACHE_GLOBS_EXPLICIT=0
 if [ -n "${DISK_REAPER_RUNNER_CACHE_GLOBS+set}" ]; then RUNNER_CACHE_GLOBS_EXPLICIT=1; fi
-RUNNER_CACHE_SHARED_GLOBS="${DISK_REAPER_RUNNER_CACHE_SHARED_GLOBS-/tmp/actions-runner/_cache $HOME/actions-runner/_cache ${RUNNER_ROOT:-/tmp/actions-runner}/_cache}"
+RUNNER_CACHE_SHARED_GLOBS="${DISK_REAPER_RUNNER_CACHE_SHARED_GLOBS-/tmp/actions-runner/_cache $HOME/actions-runner/_cache ${RUNNER_ROOT:+$RUNNER_ROOT/_cache}}"
 # ⛔ THE GLOBS ABOVE ARE NOT THE ONLY SOURCE OF THE SHARED ROOT (#4169 review, BLOCKING). The owner also
 # asks every DISCOVERED install's parent for `_cache`, because that is the pool's own default
 # (`ci_runner_pool.sh`: `CACHE_ROOT=${RUNNER_CACHE_ROOT-$RUNNER_ROOT/_cache}`, installs at

@@ -32,9 +32,9 @@
 # ⛔ ONE COMPLETE RUNNER INSTALL PER INSTANCE DIR — this is GitHub's layout, not a preference.
 #   `config.sh` resolves its OWN directory (`DIR="$(cd -P "$(dirname "$SOURCE")" && pwd)"; cd "$DIR"`)
 #   and `run.sh` does the same, so config writes `.runner` beside ITSELF and the listener runs from
-#   there — the caller's cwd is ignored. Measured on the box: `/tmp/actions-runner/pi-runner-cell1-x64-1/`
-#   holds config.sh, run.sh, env.sh, bin/, and the live listener is
-#   `/tmp/actions-runner/pi-runner-cell1-x64-1/bin/Runner.Listener run`. So `add` COPIES
+#   there — the caller's cwd is ignored. Measured on the box: `/opt/actions-runner/pi-runner-cell1-x64-1/`
+#   (legacy default was `/tmp/actions-runner`) holds config.sh, run.sh, env.sh, bin/, and the live listener is
+#   `<root>/pi-runner-cell1-x64-1/bin/Runner.Listener run`. So `add` COPIES
 #   `RUNNER_TEMPLATE` (one pristine unpacked release) into `$RUNNER_ROOT/<name>` and configures THERE.
 #   A single shared install with per-name instance dirs would register runners whose `.runner` never
 #   appears where this script looks — and the suite would not have seen it, because a stub that
@@ -89,9 +89,10 @@
 #   runner. (Its session root is still built under the SHORTEST base it can find — `/private/tmp`, 12
 #   chars — by its own AF_UNIX rule, so socket paths stay short; that is tortoise's decision and this
 #   tool must not fight it.)
-#   ⛔ LENGTH, for consumers that DO build directly under the temp dir (macOS, `sun_path` ≈104 bytes):
-#   `…/<instance>/_tmp` is 46 and `…/<instance>/_work/_temp` is 53 for `RUNNER_ROOT=/tmp/actions-runner`
-#   with the fleet's longest instance name, so `_tmp` keeps 7 more bytes of that budget. It was a
+#   ⛔ LENGTH, for consumers that DO build directly under the temp dir (`sun_path` budget ≈104 B on macOS,
+#   108 B on Linux): `…/<instance>/_tmp` is 51 B under a typical Linux cell root and 62 B under a macOS
+#   home root with the fleet's longest instance name (legacy `/tmp/actions-runner` was 46 B vs 53 B for
+#   `_work/_temp`), so `_tmp` keeps 7 more bytes of that budget. It was a
 #   TIE-BREAK, not the reason — the reason is the existence/residency argument above.
 #   A STABLE root must be BOUNDED, so every START sweeps entries older than
 #   `RUNNER_TMP_MAX_AGE_MIN` (default 1440 = 24 h). A LIVE-repair pass creates and verifies the
@@ -126,7 +127,7 @@
 #   parser. ⛔ **THE POOL IS EVERY RUNNER ON THE BOX, NOT EVERY DIRECTORY UNDER ONE ROOT**: the same
 #   process table is read for LIVE listeners whose instance dir sits OUTSIDE `RUNNER_ROOT` (measured
 #   on the box this was written for: three live registrations under `/opt/gh-runner-*` while the
-#   default root is `/tmp/actions-runner`). A listing that excludes them is a PARTIAL count of a
+#   legacy default root was `/tmp/actions-runner`; current default resolves a durable home). A listing that excludes them is a PARTIAL count of a
 #   per-box budget, so `add` refuses (`why=pool-root-incomplete`) instead of putting a fourth runner
 #   on a three-slot box, and `restart` refuses instead of calling an existing registration missing.
 #   `RUNNER_ROOT` must be the directory that CONTAINS the instance dirs; set it to `/opt` and the same
@@ -150,7 +151,7 @@
 #                                                 # cannot be revived, then add to the ceiling
 #
 # ENV: RUNNER_ROOT (the directory that CONTAINS the instance dirs, one level above them; default
-#        /tmp/actions-runner, where this tool puts what it creates — a root that excludes a LIVE
+#        `$RUNNER_ROOT` (durable home default; legacy `/tmp/actions-runner`), where this tool puts what it creates — a root that excludes a LIVE
 #        listener is refused as pool-root-incomplete)
 #      RUNNER_TEMPLATE (pristine unpacked release to copy; default $RUNNER_ROOT/_template)
 #      RUNNER_MEM_FLOOR_MB (3584 = the 3.5 GB the gate refused at) · RUNNER_CORES_PER_SLOT (3)
@@ -232,7 +233,132 @@ CAPACITY_LIB="${CAPACITY_LIB:-$SELF_DIR/orchestrator-harness/capacity.sh}"
 # listener is ever restarted.
 SELF="$SELF_DIR/$(basename "${BASH_SOURCE[0]}")"
 
-RUNNER_ROOT="${RUNNER_ROOT:-/tmp/actions-runner}"
+# ── durable RUNNER_ROOT resolution (#1698) ────────────────────────────────────────────────────
+# Cross-reference: `CELL_HOME_VOLATILE_ROOTS` in `scripts/lib/cell-home.sh:90` (kept standalone here
+# so `ci_runner_pool.sh` does not require sourcing the cell-home library).
+RUNNER_VOLATILE_ROOTS="${RUNNER_VOLATILE_ROOTS:-/tmp:/private/tmp:/var/tmp:/private/var/tmp:/dev/shm}"
+
+strip_trailing_slash() {
+  local p="${1:-}"
+  while [ "${#p}" -gt 1 ] && [ "${p%/}" != "$p" ]; do
+    p="${p%/}"
+  done
+  printf '%s' "$p"
+}
+
+collapse_lex_path() {
+  local p="${1:-}" seg="" res="" rest
+  case "$p" in /*) ;; *) printf '%s' "$p"; return 0 ;; esac
+  rest="${p#/}"
+  while [ -n "$rest" ]; do
+    case "$rest" in
+      */*) seg="${rest%%/*}"; rest="${rest#*/}" ;;
+      *) seg="$rest"; rest="" ;;
+    esac
+    case "$seg" in
+      ''|'.') continue ;;
+      '..')
+        if [ -n "$res" ]; then
+          res="${res%/*}"
+        fi
+        ;;
+      *) res="${res}/${seg}" ;;
+    esac
+  done
+  printf '%s' "${res:-/}"
+}
+
+phys_path() {
+  local p="${1:-}" cur tail="" base resolved
+  case "$p" in /*) ;; *) return 1 ;; esac
+  cur="$(collapse_lex_path "$p")"
+  while [ "$cur" != "/" ] && ! (CDPATH='' cd -P -- "$cur" 2>/dev/null); do
+    base="${cur##*/}"
+    tail="/${base}${tail}"
+    cur="${cur%/*}"
+    [ -n "$cur" ] || cur="/"
+  done
+  resolved="$(CDPATH='' cd -P -- "$cur" 2>/dev/null && pwd -P)" || return 1
+  if [ "$resolved" = "/" ]; then
+    collapse_lex_path "${tail:-/}"
+  else
+    collapse_lex_path "${resolved}${tail}"
+  fi
+}
+
+is_volatile_path() {
+  local p="${1:-}" p_lex p_phys roots vr vr_raw vr_lex vr_phys rest cand_v
+  case "$p" in /*) ;; *) return 1 ;; esac
+  p_lex="$(collapse_lex_path "$p")"
+  p_phys="$(phys_path "$p")" || p_phys="$p_lex"
+  roots="${RUNNER_VOLATILE_ROOTS:-}"
+  if [ -n "${TMPDIR:-}" ]; then
+    roots="${roots:+${roots}:}${TMPDIR}"
+  fi
+  rest="$roots"
+  while [ -n "$rest" ]; do
+    case "$rest" in
+      *:*) vr="${rest%%:*}"; rest="${rest#*:}" ;;
+      *) vr="$rest"; rest="" ;;
+    esac
+    vr_raw="$(strip_trailing_slash "$vr")"
+    case "$vr_raw" in /*) ;; *) continue ;; esac
+    [ "$vr_raw" != "/" ] || continue
+    vr_lex="$(collapse_lex_path "$vr_raw")"
+    [ "$vr_lex" != "/" ] || continue
+    vr_phys="$(phys_path "$vr_raw")" || vr_phys="$vr_lex"
+    [ "$vr_phys" != "/" ] || continue
+    for cand_v in "$vr_raw" "$vr_lex" "$vr_phys"; do
+      case "$p_lex" in "$cand_v"|"$cand_v"/*) return 0 ;; esac
+      case "$p_phys" in "$cand_v"|"$cand_v"/*) return 0 ;; esac
+    done
+  done
+  return 1
+}
+
+passwd_home_for_user() {
+  local u h
+  u="$(id -un 2>/dev/null || printf '%s' "${USER:-}")"
+  [ -n "$u" ] || return 1
+  if command -v getent >/dev/null 2>&1; then
+    h="$(getent passwd "$u" 2>/dev/null | awk -F: 'NR==1{print $6}')" || h=""
+    if [ -n "$h" ]; then printf '%s' "$h"; return 0; fi
+  fi
+  if command -v dscl >/dev/null 2>&1; then
+    h="$(dscl . -read "/Users/$u" NFSHomeDirectory 2>/dev/null | awk '/^NFSHomeDirectory:/{sub(/^NFSHomeDirectory:[[:space:]]*/, ""); print; exit}')" || h=""
+    if [ -n "$h" ]; then printf '%s' "$h"; return 0; fi
+  fi
+  if [ -r /etc/passwd ]; then
+    h="$(awk -F: -v u="$u" '$1==u{print $6; exit}' /etc/passwd 2>/dev/null)" || h=""
+    if [ -n "$h" ]; then printf '%s' "$h"; return 0; fi
+  fi
+  return 1
+}
+
+RUNNER_ROOT_DEFAULTED=0
+RUNNER_ROOT_UNRESOLVABLE=0
+resolve_default_runner_root() {
+  local pw cand cand_phys
+  pw="$(passwd_home_for_user 2>/dev/null)" || pw=""
+  for cand in "${CELL_HOME:-}" "${HOME:-}" "$pw"; do
+    [ -n "$cand" ] || continue
+    case "$cand" in /*) ;; *) continue ;; esac
+    [ -d "$cand" ] || continue
+    cand_phys="$(phys_path "$cand")" || continue
+    [ "$cand_phys" != "/" ] || continue
+    if is_volatile_path "$cand_phys"; then continue; fi
+    RUNNER_ROOT="$cand_phys/actions-runner"
+    return 0
+  done
+  RUNNER_ROOT=""
+  RUNNER_ROOT_UNRESOLVABLE=1
+  return 0
+}
+
+if [ -z "${RUNNER_ROOT+x}" ]; then
+  RUNNER_ROOT_DEFAULTED=1
+  resolve_default_runner_root
+fi
 RUNNER_TEMPLATE="${RUNNER_TEMPLATE:-$RUNNER_ROOT/_template}"
 MEM_FLOOR_MB="${RUNNER_MEM_FLOOR_MB:-3584}"   # 3.5 GB, the floor the gate refused at (#2373)
 CORES_PER_SLOT="${RUNNER_CORES_PER_SLOT:-3}"  # 8 cores -> 3 slots, 4 cores -> 2 (owner sizing)
@@ -325,6 +451,26 @@ is_uint() {
 # succeeded, and `0` skipped the settle loop entirely and reported `listener-never-appeared` for a
 # listener that was running. Both are a one-character typo producing a wrong verdict.
 validate_operands() {
+  local verb="${1:-}" rr_phys
+  if [ "${RUNNER_ROOT_DEFAULTED:-0}" = 0 ]; then
+    case "${RUNNER_ROOT:-}" in
+      /*)
+        rr_phys="$(phys_path "$RUNNER_ROOT")" || rr_phys=""
+        if [ -z "$rr_phys" ] || [ "$rr_phys" = "/" ]; then
+          err "cannot-act why=runner-root-invalid value=${RUNNER_ROOT:-<empty>} (RUNNER_ROOT must be an absolute non-root path)"; return 2
+        fi
+        ;;
+      *)
+        err "cannot-act why=runner-root-invalid value=${RUNNER_ROOT:-<empty>} (RUNNER_ROOT must be an absolute non-root path)"; return 2
+        ;;
+    esac
+  elif [ "${RUNNER_ROOT_UNRESOLVABLE:-0}" = 1 ]; then
+    case "$verb" in
+      add|restart|reclaim|reconcile)
+        err "cannot-act why=runner-root-unresolvable (no durable non-volatile CELL_HOME, HOME, or passwd home found; set RUNNER_ROOT explicitly)"; return 2
+        ;;
+    esac
+  fi
   if ! is_uint "$SETTLE_S"; then
     err "cannot-measure why=settle-unreadable value=${SETTLE_S:-<empty>} (RUNNER_START_SETTLE_S must be a positive integer of seconds)"; return 2
   fi
@@ -852,9 +998,15 @@ outside_listener_dirs() {
   # every registration under it as "outside". ⛔ A ROOT OF `/` STAYS `/` — normalising it away made
   # the containment pattern `//*`, which no absolute dir matches, so every listener on the box
   # reported "outside" with a remedy the operator had already applied (#2381 review round 6).
-  root="$(cd "$RUNNER_ROOT" 2>/dev/null && pwd -P)" || root="$RUNNER_ROOT"
-  root="${root%/}"; [ -n "$root" ] || root="/"
-  lroot="${RUNNER_ROOT%/}"; [ -n "$lroot" ] || lroot="/"
+  # ⛔ UNRESOLVABLE DEFAULT ROOT (#1698): bypass `cd "$RUNNER_ROOT"` and containment loops so live
+  # listeners still surface in `outside=` instead of silently failing `cd ""` or matching `/*`.
+  if [ "${RUNNER_ROOT_UNRESOLVABLE:-0}" = 1 ]; then
+    root=""; lroot=""
+  else
+    root="$(cd "$RUNNER_ROOT" 2>/dev/null && pwd -P)" || root="$RUNNER_ROOT"
+    root="${root%/}"; [ -n "$root" ] || root="/"
+    lroot="${RUNNER_ROOT%/}"; [ -n "$lroot" ] || lroot="/"
+  fi
   while read -r pid args; do
     [ -n "${pid:-}" ] || continue
     # Same invocation anchor as `listener_pid`: the ` run` after the binary is what separates a
@@ -898,12 +1050,20 @@ outside_listener_dirs() {
       # shell syntax is `cannot-measure` (rc 2), never "inside".
       is_plain_path "$dir" || {
         err "cannot-measure why=instance-dir-unresolvable argv=$args (the instance dir '$dir' is not a plain path and does not resolve, so it cannot be judged against RUNNER_ROOT)"; return 2; }
+      if [ "${RUNNER_ROOT_UNRESOLVABLE:-0}" = 1 ]; then
+        printf '%s\n' "$dir"
+        continue
+      fi
       for cand in "$root" "$lroot"; do
         [ -n "$cand" ] || continue
         [ "$cand" = "/" ] && continue 2
         case "$dir" in "$cand"/*) continue 2 ;; esac
       done
       err "cannot-measure why=instance-dir-unresolvable argv=$args (the instance dir '$dir' does not resolve on this box, so it cannot be judged against RUNNER_ROOT)"; return 2
+    fi
+    if [ "${RUNNER_ROOT_UNRESOLVABLE:-0}" = 1 ]; then
+      printf '%s\n' "$dir"
+      continue
     fi
     # INSIDE = the PHYSICAL dir under the PHYSICAL or the LITERAL root (`/` contains every absolute path).
     for cand in "$root" "$lroot"; do
@@ -935,6 +1095,12 @@ join_lines() { local s; s="$(printf '%s' "$1" | tr '\n' ',')"; printf '%s' "${s%
 require_pool_complete() {
   local outside
   outside="$(outside_listener_dirs)" || return 2
+  if [ "${RUNNER_ROOT_UNRESOLVABLE:-0}" = 1 ]; then
+    if [ -n "$outside" ]; then
+      err "cannot-measure why=pool-root-incomplete root=<unresolvable> outside=$(join_lines "$outside") — live listener(s) run outside any resolved default RUNNER_ROOT; set RUNNER_ROOT explicitly"; return 2
+    fi
+    err "cannot-measure why=runner-root-unresolvable (no durable non-volatile CELL_HOME, HOME, or passwd home found; set RUNNER_ROOT explicitly)"; return 2
+  fi
   [ -z "$outside" ] && return 0
   err "cannot-measure why=pool-root-incomplete root=$RUNNER_ROOT outside=$(join_lines "$outside") — a LIVE listener runs from an instance dir OUTSIDE RUNNER_ROOT, so the pool listing (and the ceiling counted from it) is incomplete; set RUNNER_ROOT to the directory that CONTAINS every instance dir (one level above them) — $1 NOT attempted"
   return 2
@@ -1499,6 +1665,12 @@ cmd_status() {
   # ⛔ THE INCOMPLETE-POOL READ IS ITS OWN REFUSAL (#2381 review, P1): a report that counts only
   # `$RUNNER_ROOT` while live listeners run elsewhere is a partial count printed as the box's pool.
   outside="$(outside_listener_dirs)" || return 2
+  if [ "${RUNNER_ROOT_UNRESOLVABLE:-0}" = 1 ]; then
+    if [ -n "$outside" ]; then
+      err "cannot-measure why=pool-root-incomplete root=<unresolvable> outside=$(join_lines "$outside") — live listener(s) run outside any resolved default RUNNER_ROOT; set RUNNER_ROOT explicitly"; return 2
+    fi
+    err "cannot-measure why=runner-root-unresolvable (no durable non-volatile CELL_HOME, HOME, or passwd home found; set RUNNER_ROOT explicitly)"; return 2
+  fi
   # ONE listing, one count: `slots` (listing #1) and `dirs` (listing #2) could disagree while
   # registrations appeared, and the report then printed more DEAD rows than `slots=` (measured:
   # `live=0 dead=30 slots=17`). The rows and the count now come from the SAME read.
@@ -1681,6 +1853,9 @@ cmd_add() {
     # general contract as the second half so a caller still learns what a legal name looks like.
     err "usage: add --name <runner-name> — refused: $NAME_WHY (a name must be [A-Za-z0-9._-], must not start with '.', must not contain '/', and must not carry the reserved '.retired-' quarantine suffix)"; return 1
   fi
+  if [ "${RUNNER_ALLOW_VOLATILE_ROOT:-0}" != 1 ] && is_volatile_path "$RUNNER_ROOT"; then
+    err "cannot-act why=runner-root-volatile root=$RUNNER_ROOT (refusing volatile RUNNER_ROOT; set a durable root or RUNNER_ALLOW_VOLATILE_ROOT=1 for tests)"; return 2
+  fi
   # ⛔ THE NAME'S OWN VERDICT COMES BEFORE THE BOX'S. A name availability check placed AFTER the
   # floor/ceiling gates returned rc 3 on a box at its ceiling even when the name was already
   # registered — so a caller branching on the documented "4 = that name is taken, try another"
@@ -1743,6 +1918,12 @@ cmd_add() {
       err "cannot-act why=no-registration-token repo=$POOL_REPO (set RUNNER_TOKEN, or put $GH_CMD on PATH) — a preview cannot mint one"; return 2
     fi
     log_line "dry-run: would copy $RUNNER_TEMPLATE to $dir, register name=$name and start its listener"; return 0
+  fi
+
+  if [ "${RUNNER_ROOT_DEFAULTED:-0}" = 1 ] && [ "$DRY" = 0 ] && [ ! -e "$RUNNER_ROOT" ] && [ ! -L "$RUNNER_ROOT" ]; then
+    mkdir -m 755 "$RUNNER_ROOT" 2>/dev/null || [ -d "$RUNNER_ROOT" ] || {
+      err "cannot-act why=runner-root-mkdir-failed root=$RUNNER_ROOT"; return 2
+    }
   fi
 
   token="${RUNNER_TOKEN:-}"
@@ -2602,14 +2783,17 @@ main() {
   case "$verb" in
     ''|-h|--help|help) usage 0 ;;
   esac
-  validate_operands || return 2
+  case "$verb" in
+    status|add|restart|reclaim|reconcile) ;;
+    *) err "ci_runner_pool: unknown command '$verb' (try: status|add|restart|reclaim|reconcile)"; return 1 ;;
+  esac
+  validate_operands "$verb" || return 2
   case "$verb" in
     status)    cmd_status "$@" ;;
     add)       cmd_add "$@" ;;
     restart)   cmd_restart "$@" ;;
     reconcile) cmd_reconcile "$@" ;;
     reclaim)   cmd_reclaim "$@" ;;
-    *) err "ci_runner_pool: unknown command '$verb' (try: status|add|restart|reclaim|reconcile)"; return 1 ;;
   esac
 }
 
