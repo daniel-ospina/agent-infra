@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/prd-daniel-ospina-tortoise-17027.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/13880-skos-and-live-v4"
+    },
+    {
+      "kind": "sha",
+      "value": "6f97024ebb85baf420f47e3948e70bf422bda04f"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/fix-17027"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 490,
+  "ended_at": 1797806146,
+  "exit_code": 0,
+  "heartbeat_at": 1797806146,
+  "host": "pi-cell-1",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "pi-cell-1.kprfix-prd-daniel-ospina-tortoise-17027-1797805656-p542278-3d23b74b",
+  "lease_until": 1797842746,
+  "pid": 542278,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797805656,
+  "state": "DONE",
+  "tag": "prd-daniel-ospina-tortoise-17027",
+  "worktree": "/home/cmux/tortoise/.worktrees/fix-17027"
+}
