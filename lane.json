@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/prd-daniel-ospina-tortoise-16995.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/16977-sense-making-coalesce-and-goal-cascade-perf"
+    },
+    {
+      "kind": "sha",
+      "value": "b8ae486849228bf1e38d28bd1d44e5d17a8d2d59"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/prd-16995"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 3475,
+  "ended_at": 1797738071,
+  "exit_code": 0,
+  "heartbeat_at": 1797738071,
+  "host": "pi-cell-1",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "pi-cell-1.kprfix-prd-daniel-ospina-tortoise-16995-1797734596-p2121718-ee0c133c",
+  "lease_until": 1797774671,
+  "pid": 2121718,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797734596,
+  "state": "DONE",
+  "tag": "prd-daniel-ospina-tortoise-16995",
+  "worktree": "/home/cmux/tortoise/.worktrees/prd-16995"
+}
