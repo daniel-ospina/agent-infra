@@ -362,7 +362,7 @@ _blk_sig="$(grep -E '^[[:space:]]*(if|while|until|for|case|fi|done|esac)([[:spac
 # goes to the LOG, never to the payload), and both block depths are unmoved. The delivered beat was
 # already carrying the field — `ASK_EV` is the scan's own last line — so no golden changed either,
 # which the byte-for-byte golden assertions below prove rather than assume.
-lint 'block-keyword line signature (cksum of the opener/closer lines)' "$_blk_sig" "41037258055978"
+lint 'block-keyword line signature (cksum of the opener/closer lines)' "$_blk_sig" "4744455376055"
 # ⛔ AND THE FOOTER SIGNATURE MUST ACCEPT THE BUDGET pi ACTUALLY DRAWS (2026-10-31).
 # `_pane_has_pi` decides whether a pane is driven by pi from a footer marker, so a marker that
 # does not match the LIVE rendering reads a settled lane as unread/idle — the failure that cost a
@@ -385,9 +385,9 @@ done
 # extra line with no block keyword and no `send` token — `[ "$N_TOTAL" -le 4 ] || exit 0` — was measured
 # green, silencing the beat on every 5-11 lane fleet. So the number of executable lines is pinned.
 _exec_lines="$(printf '%s\n' "$_nc" | grep -c '[^[:space:]]' | tr -d ' ')"
-lint 'executable lines (comment-stripped, non-blank)' "$_exec_lines" 603
+lint 'executable lines (comment-stripped, non-blank)' "$_exec_lines" 602
 case "$_case_prev" in
-  '  . "$_nudge_lib"') pass "the primary send sources \$_nudge_lib immediately above it (no control line was inserted)" ;;
+  'if [ -r "$_nudge_lib" ] && . "$_nudge_lib" 2>/dev/null && command -v cmux_nudge_send >/dev/null 2>&1; then') pass "the primary send sources \$_nudge_lib and verifies cmux_nudge_send immediately above it" ;;
   *)    fail "the line above the primary send is unexpected ('${_case_prev:0:60}') — a conditional was wrapped around the send" ;;
 esac
 case "$_case_next" in
@@ -523,18 +523,37 @@ sandbox(){ # sandbox <dir> <ask:0|1> [lanes:empty|busy|wait|cap|alert] [mq:none|
   # recorded verbatim into the session file the tick then greps to verify its own delivery.
   # ⛔ THE MATCH IS ON THE FIRST TWO WORDS AND EVERYTHING ELSE IS LOGGED. Matching only `$1`
   # meant `cmux sessions kill …` was modelled as a read and the beat still went out green.
-  # ⛔ RECORDER NOTE (#1187): an inherited fd (fd 9) cannot cross Python's `subprocess.run(...,
-  # close_fds=True)` inside `cmux_payload.py`, so verified sends would silently lose their count.
-  # Residual: this uses a random-named unexported ledger file in $TMP outside $HOME, baked directly
-  # into the stub (not in env or $HOME), backed by §0's static egress pins on both scripts.
-  _SENDS_LEDGER="$(mktemp "$TMP/sends.XXXXXX")"
+  # ⛔ TAMPER-EVIDENT RECORDER ACROSS PYTHON `close_fds=True` (#1187 review cycle 1):
+  # `cmux_payload.py` spawns `cmux` via Python `subprocess.run(..., close_fds=True)`, which closes
+  # inherited fd 9 before reaching the stub. Instead, the stub writes each send event into a FIFO
+  # drained continuously by a background `cat` into an UNLINKED sink fifo on fd 9 in the parent.
+  # Copying/restoring the FIFO cannot un-send events already drained into fd 9; deleting or replacing
+  # it, or killing the drainer, fails the `[ -p "$_sends_pipe" ]` + `HARNESS-END` sentinel check.
+  exec 9>&- 2>/dev/null || true
+  exec 8>&- 2>/dev/null || true
+  if [ -n "${_sends_cat_pid:-}" ]; then
+    kill "$_sends_cat_pid" 2>/dev/null || true
+    wait "$_sends_cat_pid" 2>/dev/null || true
+    _sends_cat_pid=""
+  fi
+  if [ -n "${_sends_pipe:-}" ]; then rm -f "$_sends_pipe"; _sends_pipe=""; fi
+  _sends_sink="$TMP/sink.${h##*/}.fifo"
+  rm -f "$_sends_sink"; mkfifo "$_sends_sink"
+  exec 9<>"$_sends_sink"
+  rm -f "$_sends_sink"
+  _sends_pipe="$(mktemp -u "$TMP/pipe.XXXXXX")"
+  mkfifo "$_sends_pipe"
+  cat "$_sends_pipe" >&9 &
+  _sends_cat_pid=$!
+  exec 8>"$_sends_pipe"
   cat > "$h/bin/cmux" <<EOF
 #!/usr/bin/env bash
 case "\${1:-} \${2:-}" in
   "sessions list") echo "workspace=$ws pid_exists=yes label=orchestrator" ;;
   "read-screen --workspace") echo "$_screen" ;;
   "send "*) _last=""; for _a in "\$@"; do _last="\$_a"; done
-        printf 'send\n' >> "$_SENDS_LEDGER"
+        printf 'send\n' > "$_sends_pipe"
+        printf '%s' "\$_last" | od -An -tx1 | tr -d ' \n' > "\$HOME/.last-send-hex"
         printf '%s' "\$_last" >> "\$HOME/.pi/agent/sessions/s1/hb-11111111-1111-1111-1111-111111111111.jsonl"
         # A FAIL-ABLE SEND. The rc!=0 path is ROUTINE in production (this script's own record: every
         # heartbeat in an 80-minute window logged an rc=1 send error and the text ARRIVED anyway),
@@ -594,8 +613,24 @@ beat(){ # beat <home> <script>; sets BEAT_MSG
   # stop reading (a fractional `read -t` is not available on the macOS bash 3.2 this suite supports).
   # Anything the SUT wrote before the sentinel is counted; a sentinel written early by the SUT lowers
   # the count, which fails; forged lines raise it, which also fails.
-  _got_sends="$(grep -c '^send$' "$_SENDS_LEDGER" 2>/dev/null || true)"
-  rm -f "$_SENDS_LEDGER"
+  _got_sends=0
+  _saw_end=0
+  if [ -n "${_sends_pipe:-}" ] && [ -p "$_sends_pipe" ]; then
+    printf 'HARNESS-END\n' > "$_sends_pipe"
+  fi
+  exec 8>&- 2>/dev/null || true
+  if [ -n "${_sends_cat_pid:-}" ]; then
+    wait "$_sends_cat_pid" 2>/dev/null || true
+    _sends_cat_pid=""
+  fi
+  if [ -n "${_sends_pipe:-}" ]; then rm -f "$_sends_pipe"; _sends_pipe=""; fi
+  while IFS= read -r -t 5 -u 9 _sl; do
+    if [ "$_sl" = "HARNESS-END" ]; then _saw_end=1; break; fi
+    [ "$_sl" = "send" ] && _got_sends=$((_got_sends + 1))
+  done
+  if [ "$_saw_end" -ne 1 ]; then
+    fail "${h##*/}: send recorder pipe did not deliver HARNESS-END (FIFO replaced, removed, or drainer killed)"
+  fi
   if [ "${_got_sends:-0}" = "$_want_sends" ]; then
     pass "${h##*/}: the tick made exactly ${_want_sends} cmux send invocation(s)"
   else
@@ -749,11 +784,10 @@ state(){ # state <name> <ask> <lanes> [mq] [obj]
   fi
   beat "$h" "$SUT"
   if [ "$name" != "rcfail" ]; then
-    if [ "$(tail -c 1 "$h/.pi/agent/sessions/s1/hb-11111111-1111-1111-1111-111111111111.jsonl" 2>/dev/null | od -An -tx1 | tr -d ' \n')" = "0a" ] \
-       && [ "$(tail -c 2 "$h/.pi/agent/sessions/s1/hb-11111111-1111-1111-1111-111111111111.jsonl" 2>/dev/null)" != '\n' ]; then
-      pass "$name: verified send #2 is strictly 1-byte newline Enter"
+    if [ "$(cat "$h/.last-send-hex" 2>/dev/null)" = "0a" ]; then
+      pass "$name: verified send #2 is strictly 1-byte newline Enter (0x0a)"
     else
-      fail "$name: verified send #2 was not strictly 1-byte newline Enter"
+      fail "$name: verified send #2 was not strictly 1-byte newline Enter (hex='$(cat "$h/.last-send-hex" 2>/dev/null)')"
     fi
   fi
   BODY="$BEAT_MSG"

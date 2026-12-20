@@ -1100,9 +1100,8 @@ fi
 # refuses to certify a send whose delivery it could not check. So: send, then say honestly that it
 # could not be checked. Never: send, then claim it landed.
 _nudge_lib="$SCRIPTS/lib/cmux-nudge-send.sh"
-if [ -r "$_nudge_lib" ]; then
-  # shellcheck source=/dev/null
-  . "$_nudge_lib"
+# shellcheck source=/dev/null
+if [ -r "$_nudge_lib" ] && . "$_nudge_lib" 2>/dev/null && command -v cmux_nudge_send >/dev/null 2>&1; then
   cmux_nudge_send "$ORCH_WS" "$ORCH_SURFACE" "${MSG:-}" "CADENCE_NUDGE_VERIFY_TIMEOUT" 120 90
   _no_verdict="$CMUX_NUDGE_NO_VERDICT"; delivered="$CMUX_NUDGE_DELIVERED"; verdict="$CMUX_NUDGE_VERDICT"; _vdiag="$CMUX_NUDGE_VDIAG"
 else

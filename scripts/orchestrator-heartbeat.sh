@@ -1446,9 +1446,8 @@ fi
 # `TARGET - IN_PASS_RESERVE` (390s), so ORCH_HEARTBEAT_VERIFY_TIMEOUT is capped at max=90 (default=90).
 _send_t0="$(date +%s)"
 _nudge_lib="$SCRIPTS/lib/cmux-nudge-send.sh"
-if [ -r "$_nudge_lib" ]; then
-  # shellcheck source=/dev/null
-  . "$_nudge_lib"
+# shellcheck source=/dev/null
+if [ -r "$_nudge_lib" ] && . "$_nudge_lib" 2>/dev/null && command -v cmux_nudge_send >/dev/null 2>&1; then
   cmux_nudge_send "$ORCH_WS" "$ORCH_SURFACE" "$MSG" "ORCH_HEARTBEAT_VERIFY_TIMEOUT" 90 90
   _no_verdict="$CMUX_NUDGE_NO_VERDICT"; delivered="$CMUX_NUDGE_DELIVERED"; verdict="$CMUX_NUDGE_VERDICT"; _vdiag="$CMUX_NUDGE_VDIAG"
   if [ "$CMUX_NUDGE_RAW_ATTEMPTED" = "1" ] && [ "${CMUX_NUDGE_RAW_RC:-0}" -ne 0 ]; then

@@ -78,29 +78,25 @@ cmux_nudge_send() {
             ;;
         esac
         if [ -z "$_checker_broken" ]; then
-          if [ "${#_vtimeout}" -gt 9 ]; then
+          _vts_int="${_vtimeout%%.*}"
+          [ -n "$_vts_int" ] || _vts_int=0
+          _vts_int_no0="${_vts_int#"${_vts_int%%[!0]*}"}"
+          [ -n "$_vts_int_no0" ] || _vts_int_no0=0
+          if [ "${#_vts_int_no0}" -gt "${#_tmax}" ] || [ "$_vts_int_no0" -gt "$_tmax" ]; then
             _checker_broken="${_tenv} must be <= ${_tmax} s (exceeds caller verification ceiling), got '${_vts_echo}'"
-          else
-            _vts_int="${_vtimeout%%.*}"
-            [ -n "$_vts_int" ] || _vts_int=0
-            _vts_int_no0="${_vts_int#"${_vts_int%%[!0]*}"}"
-            [ -n "$_vts_int_no0" ] || _vts_int_no0=0
-            if [ "${#_vts_int_no0}" -gt "${#_tmax}" ] || [ "$_vts_int_no0" -gt "$_tmax" ]; then
-              _checker_broken="${_tenv} must be <= ${_tmax} s (exceeds caller verification ceiling), got '${_vts_echo}'"
-            elif [ "$_vts_int_no0" -eq "$_tmax" ]; then
-              case "$_vtimeout" in
-                *.*)
-                  _vts_frac="${_vtimeout#*.}"
-                  case "$_vts_frac" in
-                    ''|*[!0]*)
-                      if [ -n "$_vts_frac" ]; then
-                        _checker_broken="${_tenv} must be <= ${_tmax} s (exceeds caller verification ceiling), got '${_vts_echo}'"
-                      fi
-                      ;;
-                  esac
-                  ;;
-              esac
-            fi
+          elif [ "$_vts_int_no0" -eq "$_tmax" ]; then
+            case "$_vtimeout" in
+              *.*)
+                _vts_frac="${_vtimeout#*.}"
+                case "$_vts_frac" in
+                  ''|*[!0]*)
+                    if [ -n "$_vts_frac" ]; then
+                      _checker_broken="${_tenv} must be <= ${_tmax} s (exceeds caller verification ceiling), got '${_vts_echo}'"
+                    fi
+                    ;;
+                esac
+                ;;
+            esac
           fi
         fi
         ;;

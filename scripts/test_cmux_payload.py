@@ -3160,3 +3160,55 @@ def test_orchestrator_heartbeat_raw_paths_log_sanitized_warn_send_and_enter(tmp_
         assert "delivered=UNVERIFIED" in log_text and "verdict=NO-USABLE-CHECKER" in log_text, f"{label}: {log_text}"
         assert "\r" not in log_text and "bad\nerr" not in log_text, f"{label}: {log_text}"
 
+
+def test_orchestrator_heartbeat_long_valid_float_timeout_accepted(tmp_path):
+    """#1187 review P3: valid float >9 chars under max (89.9999999999 <= 90) is accepted."""
+    r, log_text, calls, _ = _run_hb_send_block(
+        tmp_path,
+        checker_code='''\
+            import sys
+            if "--help" in sys.argv:
+                print("--surface")
+                raise SystemExit(0)
+            print("VERIFIED")
+        ''',
+        env_extra={"ORCH_HEARTBEAT_VERIFY_TIMEOUT": "89.9999999999"},
+    )
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert not calls, f"valid float should take verified path: {calls}"
+    assert "delivered=yes" in log_text and "verdict=VERIFIED" in log_text, log_text
+
+
+def test_orchestrator_heartbeat_empty_helper_lib_falls_back_cleanly(tmp_path):
+    """#1187 review P3: readable-but-empty helper falls back to raw send instead of set -u crash."""
+    home = tmp_path / "home"
+    libdir = home / ".pi" / "agent" / "scripts" / "lib"
+    bindir = tmp_path / "bin"
+    libdir.mkdir(parents=True)
+    bindir.mkdir(parents=True)
+    (libdir / "cmux-nudge-send.sh").write_text("", encoding="utf-8")
+    cmux_log = tmp_path / "cmux.log"
+    cmux = bindir / "cmux"
+    cmux.write_text(f"#!/usr/bin/env bash\nprintf '%s\\n' \"$*\" >> {str(cmux_log)!r}\nexit 0\n",
+                    encoding="utf-8")
+    cmux.chmod(0o755)
+    hb_log = tmp_path / "hb.log"
+    mq_file = tmp_path / "mq.last"
+    wrapper = tmp_path / "driver.sh"
+    wrapper.write_text(
+        "#!/usr/bin/env bash\nset -uo pipefail\n"
+        f"SCRIPTS={str(home / '.pi' / 'agent' / 'scripts')!r}\n"
+        "ORCH_WS='WS-1'\nORCH_SURFACE='SURF-1'\nMSG='hi'\nNOW=1700000000\n"
+        f"MQ_ALERT=0\nMQ_ALERTFILE={str(mq_file)!r}\nQUEUE=''\nALERTS=''\nASK_EV=''\n"
+        f"log() {{ printf '%s\\n' \"$1\" >> {str(hb_log)!r}; }}\n"
+        + _extract_heartbeat_send_block(),
+        encoding="utf-8",
+    )
+    env = dict(os.environ, HOME=str(home), PATH=f"{bindir}:{os.environ.get('PATH', '')}")
+    r = subprocess.run(["bash", str(wrapper)], env=env, capture_output=True, text=True, timeout=30)
+    assert r.returncode == 0, r.stdout + r.stderr
+    log_text = hb_log.read_text(encoding="utf-8")
+    assert cmux_log.exists() and len(cmux_log.read_text(encoding="utf-8").splitlines()) == 1
+    assert "delivered=UNVERIFIED" in log_text and "verdict=NO-USABLE-CHECKER" in log_text, log_text
+
+
