@@ -121,7 +121,11 @@ if [ -n "$SELF_REAL" ]; then
 else
   SELF_DIR="$(CDPATH= cd -P -- "$(dirname -- "${BASH_SOURCE[0]}")" 2>/dev/null && pwd -P)" || SELF_DIR=""
 fi
-SELF="$SELF_DIR/$(basename "${BASH_SOURCE[0]}")"
+if [ -n "$SELF_REAL" ]; then
+  SELF="$SELF_REAL"
+else
+  SELF="$SELF_DIR/$(basename "${BASH_SOURCE[0]}")"
+fi
 LIB="$SELF_DIR/lib/pid-identity.sh"
 WT_TRUST_LIB="$SELF_DIR/lib/worktree-trust.sh"
 RUN_ROOT="${RAIL_RUN_DIR:-${O:-$HOME/orchestrator}/state/rail-run}"

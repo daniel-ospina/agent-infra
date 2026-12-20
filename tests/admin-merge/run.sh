@@ -213,7 +213,7 @@ ADM="${ADMIN_MERGE_SUITE_ADM:-$ROOT/scripts/admin-merge.sh}"
 ORIG_ADM="$ADM"
 DETECTOR="$ROOT/.github/workflows/admin-merge-detector.yml"
 TMP="$(mktemp -d "${TMPDIR:-/tmp}/admin-merge-suite.XXXXXX")"
-# Stage a flat SUT copy (preserving subdirs, never symlinks) when running inside a linked worktree
+# Stage a flat SUT copy from $ROOT/scripts (preserving subdirs, never symlinks) when $ORIG_ADM lives in a linked worktree
 # so behavioral tests exercise this branch's bytes while direct refusal tests hit $ORIG_ADM (#3567).
 if [ -z "${ADMIN_MERGE_SUITE_ADM:-}" ] && [ -f "$ROOT/scripts/lib/worktree-trust.sh" ]; then
   . "$ROOT/scripts/lib/worktree-trust.sh"

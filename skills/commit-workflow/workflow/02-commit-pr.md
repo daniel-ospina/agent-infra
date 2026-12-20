@@ -227,10 +227,11 @@ REFUSES a raw `--admin` merge that carries no head-bound evidence comment, and
 the evidence is bound to the head SHA — so **every push invalidates it**.
 
 ```bash
-# The MANDATED path. Computes the failing set, refuses a genuinely new failure,
+# The MANDATED path (linked worktrees must invoke the installed ~/.pi/agent copy, #3567).
+# Computes the failing set, refuses a genuinely new failure,
 # posts the head-bound evidence, and only then runs `gh pr merge --admin`.
 # Extra flags (--squash, --rebase, --delete-branch, …) pass through.
-scripts/admin-merge.sh <PR> --squash
+~/.pi/agent/scripts/admin-merge.sh <PR> --squash
 
 # Inside, it is:
 #   pr-fails.txt   ← scripts/ci-failure-set.sh --commit <head>   # the head SHA,

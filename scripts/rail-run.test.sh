@@ -1863,6 +1863,11 @@ for _case_d in "$WT_R/main" "$WT_R/linked" "$WT_R/flat" "$_bad_root"; do
 done
 if [ "$(wt_tree_kind "$WT_R/corrupt/scripts")" = "unknown" ]; then ok "(#3567) wt_tree_kind catches corrupt parent .git subdir as unknown"
 else bad "(#3567) wt_tree_kind missed corrupt parent .git subdir"; fi
+# 7. flat renamed symlink launcher (different dir + basename) still spawns __exec via $SELF_REAL
+mkdir -p "$WT_R/alias"
+ln -s "$WT_R/flat/scripts/rail-run.sh" "$WT_R/alias/rr"
+_o="$(GH_MODE=open RAIL_RUN_DIR="$WT_R/state" RAIL_RUN_GH="$T/bin/gh" "$BASH_BIN" "$WT_R/alias/rr" start 906 --repo fake/repo 2>&1)"; _rc=$?
+assert_rc 0 "$_rc" "(#3567) flat renamed symlink launcher starts cleanly via SELF_REAL"
 
 printf '\n=== %d passed, %d failed ===\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]

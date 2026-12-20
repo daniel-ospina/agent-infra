@@ -688,7 +688,7 @@ scripts/record-review.sh --print-diff-hash <pr>              # 1. what the gate 
 #                                                            2. ONE fresh-context review of the diff
 # 3. post the review as a comment on the PR, keep its id (REST: POST /repos/<o>/<r>/issues/<n>/comments)
 scripts/record-review.sh <pr> <head_sha> clean <owner/repo> --evidence comment:<id>   # 4. bind to the head
-bash scripts/admin-merge.sh <pr>                                                      # 5. land it, via the rail
+bash ~/.pi/agent/scripts/admin-merge.sh <pr>                                         # 5. land it, via the rail
 ```
 
 - `--evidence` missing ⇒ no `clean` record can be minted. A lane that skips step 3 **loops forever**: the gate says "no
@@ -797,7 +797,7 @@ batch's. ⛔ **The constituents will NOT close as merged.** The rail defaults to
 never become ancestors of `main`, so GitHub has no ancestry to close them on, and they stay **open**, closable only as
 "closed". So do exactly one of two things, and say which you did: **close them by hand** after confirming their
 content is in the batch commit, or land the batch with an explicit method —
-`bash scripts/admin-merge.sh <pr> -- --merge` (the pass-through is an allow-list, `:550-556`) — and only then may you
+`bash ~/.pi/agent/scripts/admin-merge.sh <pr> -- --merge` (the pass-through is an allow-list, `:550-556`) — and only then may you
 rely on ancestry. **Verify which actually happened; do not assume either.**
 
 **Traps**
