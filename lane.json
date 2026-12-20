@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/prd-daniel-ospina-tortoise-16994.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/16979-register-ci-surface"
+    },
+    {
+      "kind": "sha",
+      "value": "84079e2826da30dec8a0b2fbc5af2912c3fd65b5"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/prd-16994"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 392,
+  "ended_at": 1797734408,
+  "exit_code": 0,
+  "heartbeat_at": 1797734408,
+  "host": "pi-cell-2",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "pi-cell-2.kprfix-prd-daniel-ospina-tortoise-16994-1797734016-p689186-a9ef7251",
+  "lease_until": 1797771008,
+  "pid": 689186,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797734016,
+  "state": "DONE",
+  "tag": "prd-daniel-ospina-tortoise-16994",
+  "worktree": "/home/cmux/tortoise/.worktrees/prd-16994"
+}
