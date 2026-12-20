@@ -1075,8 +1075,12 @@ def consumable_now(ws: str, lane: str) -> tuple[bool, str]:
     return rc == 0, " ".join((out or "").split())[:160]
 
 
+_CMUX_PAYLOAD_CACHE = None
+
+
 def _load_cmux_payload():
     """Load `scripts/lib/cmux_payload.py` (repo-first, then $AGENT_INFRA_PATH, then farmed $SCRIPTS)."""
+    global _CMUX_PAYLOAD_CACHE
     import importlib.util
     candidates = [os.path.join(_HERE, "lib", "cmux_payload.py")]
     infra = os.environ.get("AGENT_INFRA_PATH", "")
@@ -1087,11 +1091,15 @@ def _load_cmux_payload():
         if not os.path.isfile(path):
             continue
         try:
+            mtime_ns = os.stat(path).st_mtime_ns
+            if _CMUX_PAYLOAD_CACHE and _CMUX_PAYLOAD_CACHE[0] == path and _CMUX_PAYLOAD_CACHE[1] == mtime_ns:
+                return _CMUX_PAYLOAD_CACHE[2]
             spec = importlib.util.spec_from_file_location("_cmux_payload_lib", path)
             if spec and spec.loader:
                 mod = importlib.util.module_from_spec(spec)
                 spec.loader.exec_module(mod)
                 if hasattr(mod, "deliver_verified"):
+                    _CMUX_PAYLOAD_CACHE = (path, mtime_ns, mod)
                     return mod
         except Exception:                                      # noqa: BLE001
             continue
@@ -1109,7 +1117,9 @@ def send(lane: str, ws: str, msg: str, f: str | None,
     # is unavailable (NO-USABLE-CHECKER), certified only by wait_for_landing.
     mod = _load_cmux_payload()
     if mod is not None:
-        vtimeout = mod.resolve_verify_timeout("TURN_CLASSIFY_VERIFY_TIMEOUT", LAND_TIMEOUT_S, 60.0)
+        vtimeout = mod.resolve_verify_timeout(
+            "TURN_CLASSIFY_VERIFY_TIMEOUT", max(LAND_TIMEOUT_S, mod.DEFAULT_VERIFY_TIMEOUT_S), 180.0
+        )
         verdict, diag = mod.deliver_verified(
             ws, msg, timeout_s=vtimeout, session_file=f, session_base=before_size
         )
@@ -1324,9 +1334,10 @@ def main(argv: list[str]) -> int:
             msg = build_message("idle_next_work", r.get("issue_label") or "")
             result = send(lane, r["ws"], msg, f, size, False)
             after = os.path.getsize(f) if f and os.path.exists(f) else size
-            if result == "SENT" or result.startswith("SENT "):
-                write_marker(lane, sid=sid, size=after, last=int(time.time()),
-                             verdict="idle_next_work", acted=True, result=result)
+            verified = (result == "SENT" or result.startswith("SENT "))
+            write_marker(lane, sid=sid, size=(after if verified else size), last=int(time.time()),
+                         verdict="idle_next_work", acted=verified, result=result)
+            if verified:
                 sent += 1
             log(f"{lane}: {verdict} -> idle_next_work :: {result}")
             continue
@@ -1406,11 +1417,13 @@ def main(argv: list[str]) -> int:
         msg = build_message(kind, r["issue_label"])
         result = send(lane, r["ws"], msg, f, size, a.dry_run)
         after = os.path.getsize(f) if os.path.exists(f) else size
-        if not a.dry_run and (result == "SENT" or result.startswith("SENT ")):
-            write_marker(lane, sid=sid, size=after, last=int(now),
-                         verdict=choice, acted=True, result=result)
-            sent += 1
-        elif a.dry_run:
+        verified = (result == "SENT" or result.startswith("SENT "))
+        if not a.dry_run:
+            write_marker(lane, sid=sid, size=(after if verified else size), last=int(now),
+                         verdict=choice, acted=verified, result=result)
+            if verified:
+                sent += 1
+        else:
             sent += 1
         spend = (f"cost=${meta['cost_usd']}" if "cost_usd" in meta
                  else f"tokens={meta.get('input_tokens')}/{meta.get('output_tokens')}")

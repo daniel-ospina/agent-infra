@@ -88,8 +88,12 @@ def _cmux(argv, timeout=45):
         return 1, "", "cmux-unavailable"
 
 
+_CMUX_PAYLOAD_CACHE = None
+
+
 def _load_cmux_payload():
     """Load `scripts/lib/cmux_payload.py` (repo-first, then $AGENT_INFRA_PATH, then farmed $SCRIPTS)."""
+    global _CMUX_PAYLOAD_CACHE
     import importlib.util
     here = os.path.dirname(os.path.abspath(__file__))
     candidates = [os.path.join(here, "lib", "cmux_payload.py")]
@@ -101,11 +105,15 @@ def _load_cmux_payload():
         if not os.path.isfile(path):
             continue
         try:
+            mtime_ns = os.stat(path).st_mtime_ns
+            if _CMUX_PAYLOAD_CACHE and _CMUX_PAYLOAD_CACHE[0] == path and _CMUX_PAYLOAD_CACHE[1] == mtime_ns:
+                return _CMUX_PAYLOAD_CACHE[2]
             spec = importlib.util.spec_from_file_location("_cmux_payload_lib", path)
             if spec and spec.loader:
                 mod = importlib.util.module_from_spec(spec)
                 spec.loader.exec_module(mod)
                 if hasattr(mod, "deliver_verified"):
+                    _CMUX_PAYLOAD_CACHE = (path, mtime_ns, mod)
                     return mod
         except Exception:                                      # noqa: BLE001
             continue
@@ -172,7 +180,9 @@ class CmuxSurface(triage_arms.Surface):
             self.last_diag[ws] = " diag=[payload checker unavailable; rc=%d %s]" % (
                 rc, " ".join((err or "").split())[:120])
             return False
-        vtimeout = mod.resolve_verify_timeout("LANE_ROUTE_VERIFY_TIMEOUT", 45.0, 60.0)
+        vtimeout = mod.resolve_verify_timeout(
+            "LANE_ROUTE_VERIFY_TIMEOUT", mod.DEFAULT_VERIFY_TIMEOUT_S, 180.0
+        )
         verdict, diag = mod.deliver_verified(
             ws,
             text,

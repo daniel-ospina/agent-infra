@@ -23,6 +23,7 @@ def _load_script(name: str, filename: str):
 
 def _fake_payload(verdict: str, diag: str = ""):
     mod = types.SimpleNamespace()
+    mod.DEFAULT_VERIFY_TIMEOUT_S = 90.0
     mod.calls = []
     mod.resolve_verify_timeout = lambda env, default_s, max_s: min(default_s, max_s)
 
@@ -149,7 +150,7 @@ def test_lane_route_missing_checker_fails_closed(monkeypatch):
     assert "ws-1" not in surf.last_sent
 
 
-@pytest.mark.parametrize("send_result,expect_marker", [
+@pytest.mark.parametrize("send_result,expect_acted", [
     ("SENT (verdict=VERIFIED)", True),
     ("SENT", True),
     ("SENT-FAILED (rc=1)", False),
@@ -158,8 +159,8 @@ def test_lane_route_missing_checker_fails_closed(monkeypatch):
     ("UNVERIFIED (verdict=UNVERIFIED)", False),
     ("UNVERIFIED (verdict=NO-VERDICT)", False),
 ])
-def test_turn_classify_main_skips_marker_on_unverified_idle_and_jev_paths(
-    tmp_path, monkeypatch, send_result, expect_marker
+def test_turn_classify_main_stamps_honest_marker_on_idle_and_jev_paths(
+    tmp_path, monkeypatch, send_result, expect_acted
 ):
     import json
 
@@ -187,10 +188,12 @@ def test_turn_classify_main_skips_marker_on_unverified_idle_and_jev_paths(
         ])
         monkeypatch.setattr(tc, "sh", lambda argv, timeout=75: (0, status_json))
         assert tc.main([]) == 0
-        assert (len(markers) == 1) is expect_marker, (path_kind, send_result, markers)
+        assert len(markers) == 1, (path_kind, send_result, markers)
+        assert markers[0][1]["acted"] is expect_acted, (path_kind, send_result, markers)
+        assert markers[0][1]["result"] == send_result, (path_kind, send_result, markers)
 
 
-@pytest.mark.parametrize("verdict,landed,expect_marker", [
+@pytest.mark.parametrize("verdict,landed,expect_delivered", [
     ("VERIFIED", False, True),
     ("PANE_ONLY", True, False),
     ("SUBMIT_FAILED", True, False),
@@ -199,8 +202,8 @@ def test_turn_classify_main_skips_marker_on_unverified_idle_and_jev_paths(
     ("NO-USABLE-CHECKER", False, False),
     ("NO-USABLE-CHECKER", True, True),
 ])
-def test_turn_end_main_skips_marker_on_unverified_send(
-    tmp_path, monkeypatch, verdict, landed, expect_marker
+def test_turn_end_main_stamps_honest_marker_on_every_attempt(
+    tmp_path, monkeypatch, verdict, landed, expect_delivered
 ):
     import json
 
@@ -225,7 +228,39 @@ def test_turn_end_main_skips_marker_on_unverified_send(
     ]
     monkeypatch.setattr(te, "sh", lambda argv, timeout=300: (0, json.dumps(rows)))
     assert te.main([]) == 0
-    assert (len(markers) == 1) is expect_marker, (verdict, landed, markers)
+    assert len(markers) == 1, (verdict, landed, markers)
+    assert markers[0][1]["delivered"] is expect_delivered, (verdict, landed, markers)
+    assert markers[0][1]["verdict"] == verdict, (verdict, landed, markers)
+
+
+@pytest.mark.parametrize("filename,env_name,invoke", [
+    ("turn-end.py", "TURN_END_VERIFY_TIMEOUT",
+     lambda m: m._deliver_via_payload("ws-1", "hi", None, None)),
+    ("turn-classify.py", "TURN_CLASSIFY_VERIFY_TIMEOUT",
+     lambda m: m.send("L1", "ws-1", "hi", None, None, False)),
+    ("ask-owner.py", "ASK_OWNER_VERIFY_TIMEOUT",
+     lambda m: m.notify_lane("L1", "ws-1", "o/r", 1, False)),
+    ("lane-route.py", "LANE_ROUTE_VERIFY_TIMEOUT",
+     lambda m: m.CmuxSurface(sessions={}).send("ws-1", "hi")),
+])
+def test_callers_use_90s_default_and_allow_120s_override(monkeypatch, filename, env_name, invoke):
+    cp = _load_script("_cp_real_4881", "lib/cmux_payload.py")
+    mod = _load_script(f"_tmo_{filename.replace('-', '_').replace('.', '_')}", filename)
+    captured = []
+    fp = types.SimpleNamespace(
+        DEFAULT_VERIFY_TIMEOUT_S=cp.DEFAULT_VERIFY_TIMEOUT_S,
+        resolve_verify_timeout=cp.resolve_verify_timeout,
+        deliver_verified=lambda ws, text, **kw: (captured.append(kw["timeout_s"]), ("VERIFIED", ""))[1],
+    )
+    monkeypatch.setattr(mod, "_load_cmux_payload", lambda: fp)
+    if filename == "ask-owner.py":
+        monkeypatch.setattr(mod, "lane_session_file", lambda ws: None)
+    monkeypatch.delenv(env_name, raising=False)
+    invoke(mod)
+    assert captured[-1] == 90.0, (filename, captured)
+    monkeypatch.setenv(env_name, "120")
+    invoke(mod)
+    assert captured[-1] == 120.0, (filename, captured)
 
 
 @pytest.mark.parametrize("filename", [

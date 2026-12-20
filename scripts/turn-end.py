@@ -301,8 +301,12 @@ def write_marker(lane: str, **kw) -> None:
         log(f"ERR could not write marker for {lane}: {exc}")
 
 
+_CMUX_PAYLOAD_CACHE = None
+
+
 def _load_cmux_payload():
     """Load `scripts/lib/cmux_payload.py` (repo-first, then $AGENT_INFRA_PATH, then farmed $SCRIPTS)."""
+    global _CMUX_PAYLOAD_CACHE
     import importlib.util
     here = os.path.dirname(os.path.abspath(__file__))
     candidates = [os.path.join(here, "lib", "cmux_payload.py")]
@@ -314,11 +318,15 @@ def _load_cmux_payload():
         if not os.path.isfile(path):
             continue
         try:
+            mtime_ns = os.stat(path).st_mtime_ns
+            if _CMUX_PAYLOAD_CACHE and _CMUX_PAYLOAD_CACHE[0] == path and _CMUX_PAYLOAD_CACHE[1] == mtime_ns:
+                return _CMUX_PAYLOAD_CACHE[2]
             spec = importlib.util.spec_from_file_location("_cmux_payload_lib", path)
             if spec and spec.loader:
                 mod = importlib.util.module_from_spec(spec)
                 spec.loader.exec_module(mod)
                 if hasattr(mod, "deliver_verified"):
+                    _CMUX_PAYLOAD_CACHE = (path, mtime_ns, mod)
                     return mod
         except Exception:                                      # noqa: BLE001
             continue
@@ -330,7 +338,9 @@ def _deliver_via_payload(ws: str, msg: str, session_file: str | None,
     """Route nudge delivery through `cmux_payload.deliver_verified`, with raw `NO-USABLE-CHECKER` fallback."""
     mod = _load_cmux_payload()
     if mod is not None:
-        vtimeout = mod.resolve_verify_timeout("TURN_END_VERIFY_TIMEOUT", LAND_TIMEOUT_S, 60.0)
+        vtimeout = mod.resolve_verify_timeout(
+            "TURN_END_VERIFY_TIMEOUT", max(LAND_TIMEOUT_S, mod.DEFAULT_VERIFY_TIMEOUT_S), 180.0
+        )
         verdict, diag = mod.deliver_verified(
             ws, msg, timeout_s=vtimeout, session_file=session_file, session_base=pre
         )
@@ -774,10 +784,13 @@ def main(argv: list[str]) -> int:
                         landed_size = os.path.getsize(f)
                     except Exception:
                         pass
-                write_marker(lane, sid=sid, size=landed_size, last=int(now))
+                write_marker(lane, sid=sid, size=landed_size, last=int(now),
+                             delivered=True, verdict=verdict)
                 log(f"NUDGE {lane} delivered (quiet {int(stale//60)}m){note}")
                 sent += 1
             else:
+                write_marker(lane, sid=sid, size=size, last=int(now),
+                             delivered=False, verdict=verdict)
                 log(f"ERR nudge {lane} verdict={verdict} rc={rc2}{diag}")
         if asking_rows:
             _apply_question_routes(asking_rows)
