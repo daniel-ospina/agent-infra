@@ -2720,6 +2720,22 @@ function noun() { return "(findings?|blockers?|issues?|defects?|bugs?|severity|p
 function numwords() { return "(one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|a|an|couple([[:space:]-]+of)?|half([[:space:]-]+a)?[[:space:]-]+dozen|dozen|single|sole|lone|several|multiple|many)" }
 function nittag(s) { return (s ~ /^[[:space:]]*[*_`]*(\()?\[(nit|note|optional|informational|suggestion)[)\]][[:space:]]*:/ || s ~ /^[[:space:]]*[*_`]*\((nit|note|optional|informational|suggestion)\)/) }
 function sepafter(s) { return (s ~ /^[[:space:]*_`]*[][):.,;—–-]/) }
+function _neg_pre(pre, post,   neg_lead, neg_mod, neg_mods, sep, post_tail, post_lc) {
+  neg_lead = "(no|not|none|nil|zero|without|0)"
+  if (pre ~ ("(^|[^[:alnum:]])" neg_lead "[[:space:]*_`]*$")) return 1
+  neg_mod = "(blocking|new|open|remaining|unresolved|unquoted|actionable|real|actual|additional|further|other|live|verified|confirmed)"
+  neg_mods = "([[:space:]*_`]+" neg_mod ")?([[:space:]*_`]+" neg_mod ")?"
+  sep = "(/|–|-|,([[:space:]]*(or|and|nor))?[[:space:]]*|[[:space:]]+(or|and|nor)[[:space:]]+)"
+  post_tail = "([[:space:]*_`]*" sep "[[:space:]*_`]*p[0-2])*"
+  post_lc = tolower(post)
+  if (pre ~ ("(^|[^[:alnum:]])" neg_lead neg_mods "[[:space:]*_`]*[([]" "[[:space:]*_`]*(p[0-2][[:space:]*_`]*" sep "[[:space:]*_`]*)*$")) {
+    if (post_lc ~ ("^" post_tail "[[:space:]*_`]*[])]([[:space:]]|$|[.,;]|—|–|-)") && post_lc !~ ("^" post_tail "[[:space:]*_`]*[])][[:space:]]*:")) return 1
+  }
+  if (pre ~ ("(^|[^[:alnum:]])" neg_lead neg_mods "[[:space:]*_`]+(p[0-2][[:space:]*_`]*" sep "[[:space:]*_`]*)*$")) {
+    if (post_lc !~ ("^" post_tail "[[:space:]*_`]*(:|—|–)")) return 1
+  }
+  return 0
+}
 function label(s,   a, b, pre, post, sl, rs, deco, negpre, is_upper, end_b) {
   LS = 0; LE = 0; DEC = 0; NOUN_CUE = 0
   # (a) DECORATED shapes — bracketed, parenthesised, bolded/italicised
@@ -2820,7 +2836,7 @@ function label(s,   a, b, pre, post, sl, rs, deco, negpre, is_upper, end_b) {
       # guard means the `0` in `10`, `20` or `P10` is preceded by an alphanumeric and never
       # matches, and only the IMMEDIATELY preceding token is consulted, so `0 P1, 1 P2` still
       # blocks on the P2.
-      negpre = (pre ~ /(^|[^[:alnum:]])(no|not|none|nil|zero|without|0)[[:space:]*_`]*$/)
+      negpre = _neg_pre(pre, post)
       # #4791: lowercase bare `p0`–`p2` require strong context (leading-pipe `_pN_`, standalone table
       # cell, first pipe-less cell before `|`, em/en-dash separator, `pN: path:line`, or count + finding
       # noun) so code identifiers (`RUNNING(pid p1,p2)`, `p1 -> p2`, `def f(p1: int)`) stay CLEAN.
