@@ -2955,26 +2955,39 @@ function _row_states_finding(l,   s, _ls, _le, _de, _dec, _noun, _r) {
 # #4807: mask paired CommonMark inline backtick code spans (k-run parity; unclosed = fail-closed)
 # while leaving line-leading spans (unless in_mut_meta=1) and explicit severity/finding label slots
 # unmasked so `- **Severity**: `[High]``, `- **Finding 1** (`p1`)`, and `- `Severity`: `p1`` stay strict.
+function _is_pure_sev_inner(inner,   li) {
+  li = tolower(inner)
+  return (li ~ /^[[:space:]*_(\[]*(p[0-2]|critical|high|major|blocker|blocking|medium)[[:space:]*_)\]]*$/)
+}
+function _is_table_sev_cell(pre_raw, inner, post) {
+  return (pre_raw ~ /\|[[:space:]*_]*$/ && post ~ /^[[:space:]*_]*(\||$)/ && _is_pure_sev_inner(inner))
+}
+function _is_sev_before_loc(inner, post) {
+  return (_is_pure_sev_inner(inner) && post ~ /^[[:space:]*_`(:]*((—|–|-)[[:space:]*_`]*)?[[:alnum:]_.\/-]*[[:alpha:]_\/][[:alnum:]_.\/-]*:[0-9]+/)
+}
 function _is_sev_label_span(inner, post,   li) {
   li = tolower(inner)
   return (li ~ /^[[:space:]]*(severity|priority|findings?|blockers?|issues?|defects?|bugs?)([[:space:]]*[0-9]+)?[[:space:]]*$/ && post ~ /^[[:space:]*_]*[:=]/)
 }
 function _after_sev_slot(pre_unmasked,   lp) {
   lp = tolower(pre_unmasked)
-  if (lp ~ /(^|[^[:alnum:]])(severity|priority)([[:space:]]*[0-9]+)?[[:space:]*_:`]*[:=(\[]?[[:space:]*_]*$/) return 1
-  if (lp ~ /(^|[^[:alnum:]])(findings?|blockers?|issues?|defects?|bugs?)([[:space:]]*[0-9]+)?[[:space:]*_:`]*[:=(\[][[:space:]*_]*$/) return 1
+  if (lp ~ /(^|[^[:alnum:]])(severity|priority)([[:space:]]*[0-9]+)?[[:space:]*_:`]*(:|=|\(|\[|—|–|-)?[[:space:]*_]*$/) return 1
+  if (lp ~ /(^|[^[:alnum:]])(findings?|blockers?|issues?|defects?|bugs?)([[:space:]]*[0-9]+)?[[:space:]*_:`]*(:|=|\(|\[|—|–|-)[[:space:]*_]*$/) return 1
   return 0
 }
-function _is_line_leading_prefix(p,   t) {
-  t = p
-  while (sub(/^[[:space:]]*>/, "", t)) {}
-  sub(/^[[:space:]]+/, "", t)
-  sub(/^#+[[:space:]]+/, "", t)
-  if (sub(/^([-*+]|[0-9]+[.)])([[:space:]]+|$)/, "", t)) {
-    sub(/^\[[[:space:]xX]\]([[:space:]]+|$)/, "", t)
+function _is_line_leading_prefix(p,   t, prev, guard) {
+  t = p; guard = 0
+  while (t != "" && guard++ < 32) {
+    prev = t
+    sub(/^[[:space:]]+/, "", t)
+    sub(/^>/, "", t)
     sub(/^#+[[:space:]]+/, "", t)
+    if (sub(/^([-*+]|[0-9]+[.)])([[:space:]]+|$)/, "", t)) {
+      sub(/^\[[[:space:]xX]\]([[:space:]]+|$)/, "", t)
+    }
+    sub(/^[*_]+/, "", t)
+    if (t == prev) break
   }
-  sub(/^[[:space:]*_]+/, "", t)
   return (t == "")
 }
 function mask_inline_code_for_sev(s, in_mut_meta,   n, i, j, k, cpos, ck, found, pre_raw, inner, post, res, bt_run) {
@@ -3004,7 +3017,7 @@ function mask_inline_code_for_sev(s, in_mut_meta,   n, i, j, k, cpos, ck, found,
     inner = substr(s, j, cpos - j)
     post = substr(s, cpos + k)
     bt_run = substr(s, i, cpos + k - i)
-    if ((!in_mut_meta && _is_line_leading_prefix(pre_raw)) || _after_sev_slot(res) || _is_sev_label_span(inner, post)) {
+    if ((!in_mut_meta && (_is_line_leading_prefix(pre_raw) || _is_table_sev_cell(pre_raw, inner, post) || _is_sev_before_loc(inner, post))) || _after_sev_slot(res) || _is_sev_label_span(inner, post)) {
       res = res bt_run
     } else if (inner ~ /[[:alnum:]_.\/-]*[[:alpha:]_\/][[:alnum:]_.\/-]*:[0-9]+/) {
       res = res " loc:0 "

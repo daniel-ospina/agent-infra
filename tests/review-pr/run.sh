@@ -8028,13 +8028,31 @@ for _cm_blk in \
   '## `[P1] scripts/x.sh:10` — real blocker' \
   '> `[P1] scripts/x.sh:10` — real blocker' \
   '- [ ] `[P1] scripts/x.sh:10` — real blocker' \
-  '> - [x] **`[P1] scripts/x.sh:10`** — real blocker'; do
+  '> - [x] **`[P1] scripts/x.sh:10`** — real blocker' \
+  '| `[P1]` | `scripts/x.sh:12` | real blocker |' \
+  '| foo | `p1` | real blocker |' \
+  '| `p1` | real blocker |' \
+  '- Note: `[P1]` scripts/x.sh:12 — real blocker' \
+  '- Finding 1 — `[P1]` — real blocker' \
+  '- Finding 1 — `p1` — real blocker' \
+  '- Blocker — `[P1]` real blocker' \
+  '- > `[P1] scripts/x.sh:12 — real blocker`' \
+  '# > `[P1] scripts/x.sh:12 — real blocker`' \
+  '1. > `[P1] scripts/x.sh:12 — real blocker`' \
+  '- > - `[P1] scripts/x.sh:12 — real blocker`' \
+  '- [ ] > `[P1] scripts/x.sh:12 — real blocker`'; do
   reset
   printf '%s\nCLEAN\nREVIEW_VERDICT: CLEAN\nFINDINGS_BLOCKING: 0\n' "$_cm_blk" > "$TMP/reviewer-out"
   run "$SRC" 2284
   [ "$(rc_of)" = "7" ]; ck $? "§CM(2) strict control refuses rc=7 WITH valid marker (got $(rc_of): $_cm_blk)"
   no_record; ck $? "§CM(2)   ...nothing recorded"
 done
+
+# Non-severity backticked table cell outside MUTATION ATTRIBUTION must stay clean (rc=0)
+reset
+printf '| `Finding(p1) [blocking]: minor naming note` | passed |\nCLEAN\nREVIEW_VERDICT: CLEAN\nFINDINGS_BLOCKING: 0\n' > "$TMP/reviewer-out"
+run "$SRC" 2284
+[ "$(rc_of)" = "0" ]; ck $? "§CM(1h) non-severity backticked table cell records rc=0 (got $(rc_of))"
 
 # Earlier ISSUES verdict line above CLEAN + valid marker -> hard rc=7 (MK_ISSUES_BLOCK / earlier ISSUES veto)
 reset
@@ -8110,9 +8128,25 @@ _cm_mut "cm-locspan" '    } else if (inner ~ /[[:alnum:]_.\/-]*[[:alpha:]_\/][[:
 reset; printf -- '- [High] `scripts/x.sh:10`\nCLEAN\nREVIEW_VERDICT: CLEAN\nFINDINGS_BLOCKING: 0\n' > "$TMP/reviewer-out"
 run "$TMP/mut-cm-locspan.sh" 2284; [ "$(rc_of)" = "0" ]; ck $? "§CM(3) MUT cm-locspan fails open on '- [High] \`scripts/x.sh:10\`' (got $(rc_of))"
 
-_cm_mut "cm-leadprefix" 'function _is_line_leading_prefix(p,   t) {' 'function _is_line_leading_prefix(p,   t) { return (p ~ /^[[:space:]]*([-*+]|[0-9]+[.)])?[[:space:]]*$/);'
+_cm_mut "cm-leadprefix" 'function _is_line_leading_prefix(p,   t, prev, guard) {' 'function _is_line_leading_prefix(p,   t, prev, guard) { return (p ~ /^[[:space:]]*([-*+]|[0-9]+[.)])?[[:space:]]*$/);'
 reset; printf -- '- **`[P1] scripts/x.sh:10`** — real blocker\nCLEAN\nREVIEW_VERDICT: CLEAN\nFINDINGS_BLOCKING: 0\n' > "$TMP/reviewer-out"
 run "$TMP/mut-cm-leadprefix.sh" 2284; [ "$(rc_of)" = "0" ]; ck $? "§CM(3) MUT cm-leadprefix fails open on '- **\`[P1] scripts/x.sh:10\`** — real blocker' (got $(rc_of))"
+
+_cm_mut "cm-tablesev" 'function _is_table_sev_cell(pre_raw, inner, post) {' 'function _is_table_sev_cell(pre_raw, inner, post) { return 0;'
+reset; printf '| `[P1]` | `scripts/x.sh:12` | real blocker |\nCLEAN\nREVIEW_VERDICT: CLEAN\nFINDINGS_BLOCKING: 0\n' > "$TMP/reviewer-out"
+run "$TMP/mut-cm-tablesev.sh" 2284; [ "$(rc_of)" = "0" ]; ck $? "§CM(3) MUT cm-tablesev fails open on '| \`[P1]\` | \`scripts/x.sh:12\` | real blocker |' (got $(rc_of))"
+
+_cm_mut "cm-sevloc" 'function _is_sev_before_loc(inner, post) {' 'function _is_sev_before_loc(inner, post) { return 0;'
+reset; printf -- '- Note: `[P1]` scripts/x.sh:12 — real blocker\nCLEAN\nREVIEW_VERDICT: CLEAN\nFINDINGS_BLOCKING: 0\n' > "$TMP/reviewer-out"
+run "$TMP/mut-cm-sevloc.sh" 2284; [ "$(rc_of)" = "0" ]; ck $? "§CM(3) MUT cm-sevloc fails open on '- Note: \`[P1]\` scripts/x.sh:12 — real blocker' (got $(rc_of))"
+
+_cm_mut "cm-afterslot-dash" 'bugs?)([[:space:]]*[0-9]+)?[[:space:]*_:`]*(:|=|\(|\[|—|–|-)[[:space:]*_]*$' 'bugs?)([[:space:]]*[0-9]+)?[[:space:]*_:`]*[:=(\[][[:space:]*_]*$'
+reset; printf -- '- Finding 1 — `[P1]` — real blocker\nCLEAN\nREVIEW_VERDICT: CLEAN\nFINDINGS_BLOCKING: 0\n' > "$TMP/reviewer-out"
+run "$TMP/mut-cm-afterslot-dash.sh" 2284; [ "$(rc_of)" = "0" ]; ck $? "§CM(3) MUT cm-afterslot-dash fails open on '- Finding 1 — \`[P1]\` — real blocker' (got $(rc_of))"
+
+_cm_mut "cm-leadprefix-order" 'while (t != "" && guard++ < 32) {' 'while (t != "" && guard++ < 1) {'
+reset; printf -- '- > `[P1] scripts/x.sh:12 — real blocker`\nCLEAN\nREVIEW_VERDICT: CLEAN\nFINDINGS_BLOCKING: 0\n' > "$TMP/reviewer-out"
+run "$TMP/mut-cm-leadprefix-order.sh" 2284; [ "$(rc_of)" = "0" ]; ck $? "§CM(3) MUT cm-leadprefix-order fails open on '- > \`[P1] scripts/x.sh:12 — real blocker\`' (got $(rc_of))"
 
 rm -f "$TMP"/mut-cm-*.sh; reset
 
