@@ -43,6 +43,7 @@ def _clean_env(monkeypatch):
         "SURFACE_GUARD_NAME",
         "SURFACE_POLICY_CACHE_DIR",
         "PARK_STATE_DIR",
+        "HARNESS_PIN_FILE",
         "O",
         "ORCH_DIR",
     ):
@@ -1007,6 +1008,9 @@ def test_orch_parity_deployed_self_dir_and_cli_flag(monkeypatch, tmp_path):
     spec.loader.exec_module(dep_mod)
 
     monkeypatch.setenv("O", str(dep_o))
+    no_pin_home = tmp_path / "no-pin-home"
+    no_pin_home.mkdir()
+    monkeypatch.setenv("HOME", str(no_pin_home))
     monkeypatch.setenv("AGENT_INFRA_PATH", str(repo_root))
     assert dep_mod.check_orch_harness_parity() is False
 
@@ -1424,3 +1428,119 @@ def test_audit_fixes_unregistered_load_gql_failure_and_eff_head(monkeypatch, tmp
 
     v, g, f = sp.evaluate_surface_policy(REPO, 77, gh_text_fn=gh_toctou)
     assert (v, g, f) == ("HOLD_UNREADABLE_FILES", "SUCCESS", "UNREADABLE_OR_TRUNCATED")
+
+
+def test_orch_parity_farm_layout_and_harness_pin_file(monkeypatch, tmp_path):
+    """PR 2 (#4747): farm-loaded surface_policy.py resolves complete parity source via pin/env."""
+    _clean_env(monkeypatch)
+    monkeypatch.delenv("AGENT_INFRA_PATH", raising=False)
+
+    farm_h = tmp_path / "farm" / "scripts" / "orchestrator-harness"
+    dep_o = tmp_path / "deployed-O"
+    pin_repo = tmp_path / "pin-repo"
+    pin_h = pin_repo / "scripts" / "orchestrator-harness"
+    fake_home = tmp_path / "home"
+    farm_h.mkdir(parents=True)
+    dep_o.mkdir(parents=True)
+    pin_h.mkdir(parents=True)
+    fake_home.mkdir(parents=True)
+
+    # Canonical pin and deployed $O carry all 6 ORCH_PARITY_FILES; farm carries only 2 (production layout).
+    saved_bytes = {}
+    for fname in sp.ORCH_PARITY_FILES:
+        content = (SP_PATH.parent / fname).read_bytes()
+        saved_bytes[fname] = content
+        (pin_h / fname).write_bytes(content)
+        (dep_o / fname).write_bytes(content)
+    for fname in ("surface_policy.py", "auto-rail.sh"):
+        (farm_h / fname).write_bytes(saved_bytes[fname])
+
+    spec = importlib.util.spec_from_file_location("sp_from_farm", farm_h / "surface_policy.py")
+    assert spec is not None and spec.loader is not None
+    farm_mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(farm_mod)
+
+    monkeypatch.setenv("O", str(dep_o))
+    monkeypatch.setenv("HOME", str(fake_home))
+
+    # 1. Explicit HARNESS_PIN_FILE pointing directly to canonical harness dir -> PASS.
+    pin_file = tmp_path / "custom.harness-path"
+    pin_file.write_text(f"{pin_h}\n", encoding="utf-8")
+    monkeypatch.setenv("HARNESS_PIN_FILE", str(pin_file))
+    assert farm_mod.check_orch_harness_parity() is True
+    assert farm_mod.apply_orch_parity_gate(REPO, "PASS") == "PASS"
+
+    # 2. Default $HOME/.harness-path pointing to repo root (nested scripts/orchestrator-harness)
+    #    with leading/trailing whitespace, CR, and diagnostic second line -> PASS.
+    monkeypatch.delenv("HARNESS_PIN_FILE", raising=False)
+    (fake_home / ".harness-path").write_bytes(f"  {pin_repo}  \r\n# diagnostic line\n".encode("utf-8"))
+    assert farm_mod.check_orch_harness_parity() is True
+
+    # 3. Skew in a non-farmed file inside $O (park-human.sh) -> HOLD_DEPLOY_SKEW.
+    (dep_o / "park-human.sh").write_bytes(saved_bytes["park-human.sh"] + b"\n# drift\n")
+    assert farm_mod.check_orch_harness_parity() is False
+    assert farm_mod.apply_orch_parity_gate(REPO, "PASS") == "HOLD_DEPLOY_SKEW"
+    (dep_o / "park-human.sh").write_bytes(saved_bytes["park-human.sh"])
+
+    # 4. Skew in farmed surface_policy.py itself vs canonical pin -> fail closed even if $O matches pin.
+    (farm_h / "surface_policy.py").write_bytes(saved_bytes["surface_policy.py"] + b"\n# farm drift\n")
+    assert farm_mod.check_orch_harness_parity() is False
+    (farm_h / "surface_policy.py").write_bytes(saved_bytes["surface_policy.py"])
+
+    # 5. HARNESS_PIN_FILE pointing to $O (self-comparison) -> fail closed.
+    pin_file.write_text(f"{dep_o}\n", encoding="utf-8")
+    monkeypatch.setenv("HARNESS_PIN_FILE", str(pin_file))
+    assert farm_mod.check_orch_harness_parity() is False
+
+    # 6. Relative path in HARNESS_PIN_FILE -> fail closed.
+    pin_file.write_text("scripts/orchestrator-harness\n", encoding="utf-8")
+    assert farm_mod.check_orch_harness_parity() is False
+
+    # 7. Authoritative $HOME/.harness-path wins over a stale AGENT_INFRA_PATH checkout (#4828 R8).
+    stale_repo = tmp_path / "stale-repo"
+    stale_h = stale_repo / "scripts" / "orchestrator-harness"
+    stale_h.mkdir(parents=True)
+    for fname in sp.ORCH_PARITY_FILES:
+        (stale_h / fname).write_bytes(saved_bytes[fname])
+    (stale_h / "park-human.sh").write_bytes(saved_bytes["park-human.sh"] + b"\n# stale checkout\n")
+    monkeypatch.delenv("HARNESS_PIN_FILE", raising=False)
+    monkeypatch.setenv("AGENT_INFRA_PATH", str(stale_repo))
+    assert farm_mod.check_orch_harness_parity() is True
+
+    # Empty-but-set HARNESS_PIN_FILE behaves identically to unset (still reads $HOME/.harness-path).
+    monkeypatch.setenv("HARNESS_PIN_FILE", "")
+    assert farm_mod.check_orch_harness_parity() is True
+    monkeypatch.delenv("HARNESS_PIN_FILE", raising=False)
+
+    # 8. Present-but-broken $HOME/.harness-path fails closed even when AGENT_INFRA_PATH is valid.
+    monkeypatch.setenv("AGENT_INFRA_PATH", str(pin_repo))
+    (fake_home / ".harness-path").write_text(f"{tmp_path / 'missing-pin'}\n", encoding="utf-8")
+    assert farm_mod.check_orch_harness_parity() is False
+    (fake_home / ".harness-path").write_text(f"{dep_o}\n", encoding="utf-8")
+    assert farm_mod.check_orch_harness_parity() is False
+
+    # 9. macOS launchd TCC PermissionError on AGENT_INFRA_PATH never blocks valid $HOME/.harness-path.
+    (fake_home / ".harness-path").write_bytes(f"  {pin_repo}  \r\n# diagnostic line\n".encode("utf-8"))
+    tcc_repo = tmp_path / "tcc-repo"
+    real_stat = os.stat
+
+    def _tcc_stat(path, *args, **kwargs):
+        if str(path).startswith(str(tcc_repo)):
+            raise PermissionError(1, "Operation not permitted", str(path))
+        return real_stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(farm_mod.os, "stat", _tcc_stat)
+    monkeypatch.setenv("AGENT_INFRA_PATH", str(tcc_repo))
+    assert farm_mod.check_orch_harness_parity() is True
+
+    # 10. With no $HOME/.harness-path present, AGENT_INFRA_PATH fallback handles valid/missing/relative.
+    (fake_home / ".harness-path").unlink()
+    monkeypatch.setattr(farm_mod.os, "stat", real_stat)
+    monkeypatch.setenv("AGENT_INFRA_PATH", str(pin_repo))
+    assert farm_mod.check_orch_harness_parity() is True
+    monkeypatch.setenv("AGENT_INFRA_PATH", str(tmp_path / "no-such-repo"))
+    assert farm_mod.check_orch_harness_parity() is False
+    monkeypatch.chdir(pin_repo.parent)
+    monkeypatch.setenv("AGENT_INFRA_PATH", pin_repo.name)
+    assert (Path(pin_repo.name) / "scripts" / "orchestrator-harness" / "surface_policy.py").is_file()
+    assert farm_mod.check_orch_harness_parity() is False

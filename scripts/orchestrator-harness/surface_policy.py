@@ -17,6 +17,7 @@ Contract highlights:
 from __future__ import annotations
 
 import argparse
+import errno
 import fcntl
 import hashlib
 import json
@@ -1209,8 +1210,113 @@ def resolve_writable_park_state_dir() -> Optional[str]:
     return None
 
 
+def _probe_harness_dir(d: Path) -> bool:
+    """Return True iff d is a directory carrying all ORCH_PARITY_FILES as regular files."""
+    try:
+        st = os.stat(d)
+    except OSError:
+        return False
+    if not stat.S_ISDIR(st.st_mode):
+        return False
+    for fname in ORCH_PARITY_FILES:
+        try:
+            fst = os.stat(d / fname)
+        except OSError:
+            return False
+        if not stat.S_ISREG(fst.st_mode):
+            return False
+    return True
+
+
+def _read_harness_pin_dir(pin_file: Path) -> Optional[Path]:
+    """Read a HARNESS_PIN_FILE / .harness-path record and return a complete harness dir."""
+    try:
+        with open(pin_file, "r", encoding="utf-8", errors="replace") as fh:
+            raw = fh.readline().rstrip("\r\n").strip()
+    except OSError:
+        return None
+    if not raw or not os.path.isabs(raw):
+        return None
+    base = Path(raw)
+    if _probe_harness_dir(base):
+        return base
+    nested = base / "scripts" / "orchestrator-harness"
+    if _probe_harness_dir(nested):
+        return nested
+    return None
+
+
+def _resolve_auto_parity_source_dir(
+    self_dir: Path,
+    orch_resolved: Path,
+) -> tuple[Optional[Path], bool]:
+    """Resolve the authoritative harness dir and whether self surface_policy.py must match it.
+
+    Precedence matches cell-dispatch-recv.sh / orch-pin-exec.sh / docs/ops/controller-service.md:
+    1. Complete self dir outside $O (repo checkout / worktree / pinned harness dir).
+    2. Authoritative pin record (HARNESS_PIN_FILE when non-empty, else $HOME/.harness-path if present).
+       A present-but-broken pin fails closed rather than falling back to a stale checkout.
+    3. AGENT_INFRA_PATH/scripts/orchestrator-harness ONLY when no pin record exists.
+    """
+    try:
+        self_resolved = self_dir.resolve()
+    except OSError:
+        return (None, True)
+    if self_resolved != orch_resolved and _probe_harness_dir(self_dir):
+        return (self_dir, False)
+
+    env_pin = os.environ.get("HARNESS_PIN_FILE", "").strip()
+    if env_pin:
+        cand = _read_harness_pin_dir(Path(env_pin))
+        if cand is not None:
+            try:
+                if cand.resolve() != orch_resolved:
+                    return (cand, True)
+            except OSError:
+                return (None, True)
+        return (None, True)
+
+    default_pin = Path.home() / ".harness-path"
+    pin_exists = False
+    try:
+        os.lstat(default_pin)
+        pin_exists = True
+    except FileNotFoundError:
+        pin_exists = False
+    except OSError as exc:
+        if exc.errno == errno.ENOTDIR:
+            pin_exists = False
+        else:
+            return (None, True)
+
+    if pin_exists:
+        cand = _read_harness_pin_dir(default_pin)
+        if cand is not None:
+            try:
+                if cand.resolve() != orch_resolved:
+                    return (cand, True)
+            except OSError:
+                return (None, True)
+        return (None, True)
+
+    ai_root = os.environ.get("AGENT_INFRA_PATH", "").strip()
+    if ai_root:
+        if not os.path.isabs(ai_root):
+            return (None, True)
+        cand = Path(ai_root) / "scripts" / "orchestrator-harness"
+        if _probe_harness_dir(cand):
+            try:
+                if cand.resolve() != orch_resolved:
+                    return (cand, True)
+            except OSError:
+                return (None, True)
+        return (None, True)
+
+    return (None, True)
+
+
 def check_orch_harness_parity(repo_harness_dir: Optional[Path] = None) -> bool:
-    """Compare all 6 ORCH_PARITY_FILES byte-for-byte between repo and deployed $O."""
+    """Compare all 6 ORCH_PARITY_FILES byte-for-byte between repo/pin and deployed $O."""
     orch = resolve_orch_dir()
     if not orch:
         # Only True when neither O/ORCH_DIR is set AND ~/orchestrator does not exist.
@@ -1218,20 +1324,36 @@ def check_orch_harness_parity(repo_harness_dir: Optional[Path] = None) -> bool:
     orch_path = Path(orch)
     if not orch_path.is_dir():
         return False
+    try:
+        orch_resolved = orch_path.resolve()
+    except OSError:
+        return False
+    require_self_match = False
+    self_file: Optional[Path] = None
     if repo_harness_dir is not None:
         src_dir = Path(repo_harness_dir)
     else:
-        src_dir = Path(__file__).resolve().parent
-        # When executing from the deployed $O copy itself, avoid comparing $O to itself
-        # by preferring AGENT_INFRA_PATH/scripts/orchestrator-harness when present (#4811).
-        if src_dir.resolve() == orch_path.resolve():
-            ai_root = os.environ.get("AGENT_INFRA_PATH", "").strip()
-            cand = Path(ai_root) / "scripts" / "orchestrator-harness" if ai_root else None
-            if cand is not None and cand.is_dir():
-                src_dir = cand
-        if src_dir.resolve() == orch_path.resolve():
-            # Cannot verify parity by comparing deployed $O to itself — fail closed (skew unverifiable).
+        # Executing from deployed $O OR from the partial farm (~/.pi/agent/scripts/orchestrator-harness/,
+        # which omits HARNESS_DIR_NOT_FARMED files): resolve the authoritative harness dir via
+        # HARNESS_PIN_FILE, AGENT_INFRA_PATH, or ~/.harness-path and verify self bytes match (#4747).
+        self_file = Path(__file__).resolve()
+        resolved_src, require_self_match = _resolve_auto_parity_source_dir(
+            self_file.parent, orch_resolved
+        )
+        if resolved_src is None:
             return False
+        src_dir = resolved_src
+        try:
+            if src_dir.resolve() == orch_resolved:
+                return False
+        except OSError:
+            return False
+        if require_self_match:
+            try:
+                if self_file.read_bytes() != (src_dir / "surface_policy.py").read_bytes():
+                    return False
+            except OSError:
+                return False
     for fname in ORCH_PARITY_FILES:
         src = src_dir / fname
         dst = orch_path / fname

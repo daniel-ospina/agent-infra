@@ -2024,13 +2024,13 @@ def test_the_rest_payload_is_mapped_to_the_gh_pr_list_shape(monkeypatch):
          "files": [{"path": "x"}]},
         # ...and a PER-PR payload, which is the only shape that carries them.
         {"number": 8, "draft": False, "mergeable": True, "mergeable_state": "clean",
-         "head": {"sha": "def456", "ref": "lane-8"}}])
+         "head": {"sha": "def456", "ref": "lane-8"}, "base": {"ref": "main"}}])
     prs = objective._queue_rest()
     assert prs == [
         {"number": 7, "isDraft": True, "mergeable": "UNKNOWN",
-         "mergeStateStatus": None, "headRefOid": "abc123", "files": []},
+         "mergeStateStatus": None, "headRefOid": "abc123", "baseRefName": "", "files": []},
         {"number": 8, "isDraft": False, "mergeable": "MERGEABLE",
-         "mergeStateStatus": "CLEAN", "headRefOid": "def456", "files": []}], prs
+         "mergeStateStatus": "CLEAN", "headRefOid": "def456", "baseRefName": "main", "files": []}], prs
 
 
 def test_the_token_comes_from_ghs_own_config_and_absence_fails_closed(tmp_path, monkeypatch):
@@ -2388,7 +2388,7 @@ def test_the_graphql_field_list_matches_what_the_rest_mapping_provides(monkeypat
     assert seen, "the queue read never ran"
     fields = seen[0][seen[0].index("--json") + 1].split(",")
     assert fields == ["number", "isDraft", "mergeable", "mergeStateStatus",
-                      "headRefOid", "files"], fields
+                      "headRefOid", "baseRefName", "files"], fields
     assert set(fields) == set(objective._rest_pr({})), (fields, sorted(objective._rest_pr({})))
 
 
@@ -3866,7 +3866,7 @@ def test_the_deriver_is_SOURCED_and_actually_READS_a_checkout(tmp_path):
     assert objective._checkout_repo(str(bare)) == (None, "underivable")
 
 
-def test_a_deployment_WITHOUT_the_deriver_says_so_instead_of_guessing(tmp_path):
+def test_a_deployment_WITHOUT_the_deriver_says_so_instead_of_guessing(monkeypatch, tmp_path):
     """A deployment that did not carry `repo-slug.sh` says `deriver-missing`, not a guess.
 
     ⛔ NOT THE FARM: the farm copy (`~/.pi/agent/scripts/`) DOES carry the deriver since ai#1552, so
@@ -3876,13 +3876,16 @@ def test_a_deployment_WITHOUT_the_deriver_says_so_instead_of_guessing(tmp_path):
     """
     import importlib.util as ilu
     import shutil as sh
+    import sys
     src = pathlib.Path(__file__).with_name("objective.py")
     lone = tmp_path / "scripts"
     lone.mkdir()
     sh.copy2(src, lone / "objective.py")          # deliberately NOT the deriver
+    monkeypatch.delitem(sys.modules, "surface_policy", raising=False)
     spec = ilu.spec_from_file_location("objective_lone", lone / "objective.py")
     mod = ilu.module_from_spec(spec)
     spec.loader.exec_module(mod)
+    assert sys.modules.get("surface_policy") is None
     assert mod._checkout_repo(str(tmp_path)) == (None, "deriver-missing")
     _slug, src_kind, refusal, check = mod.resolve_repo(env="acme/widget", checkout=None)
     assert (src_kind, refusal) == ("env", "")
@@ -4051,3 +4054,498 @@ def test_a_RED_reusable_workflow_gate_is_SEEN(monkeypatch):
     monkeypatch.setattr(objective, "rollup_checks",
                         lambda cr: (set(), {"main-health / legal-e2e"}))
     assert objective.main_health("abc") == ("FLIGHT", [])
+
+
+def test_surface_defaults_single_source_and_touches_surface_normalized(monkeypatch):
+    """PR 2 (#4747): objective.py re-exports surface_policy defaults and normalizes touches_surface."""
+    sp = objective._load_surface_policy()
+    assert objective.SURFACE_CODE_PATHS_DEFAULT == sp.SURFACE_CODE_PATHS_DEFAULT
+    assert objective.SURFACE_BASELINE_ALL_DEFAULT == sp.SURFACE_BASELINE_ALL_DEFAULT
+    assert objective.SURFACE_PATHS_DEFAULT == (
+        "tortoise/sdk.py",
+        "tortoise/tool_registry.py",
+        "config/surface-manifest.yml",
+    )
+    assert objective.SURFACE_PATHS_DEFAULT == (
+        sp.SURFACE_CODE_PATHS_DEFAULT + (sp.SURFACE_BASELINE_PATHS_DEFAULT[0],)
+    )
+
+    monkeypatch.setattr(objective, "SURFACE_PATHS", objective.SURFACE_PATHS_DEFAULT)
+    assert objective.touches_surface({"files": [{"path": ".github/workflows/ci.yml"}]}) is False
+    assert objective.touches_surface({"files": [{"path": "tools/surface-guard.py"}]}) is False
+    assert objective.touches_surface({"files": [{"path": "./tortoise/sdk.py"}]}) is True
+    assert objective.touches_surface({"files": [{"path": "TORTOISE/SDK.PY"}]}) is True
+    assert objective.touches_surface({"files": [{"filename": "config/surface-manifest.yml"}]}) is True
+    assert objective.touches_surface(
+        {"files": [{"previous_filename": "tortoise/tool_registry.py", "path": "docs/moved.md"}]}
+    ) is True
+    assert objective.touches_surface(
+        {"files": [{"previousFilename": "config/surface-manifest.yml", "path": "docs/moved.md"}]}
+    ) is True
+    # Malformed path or empty/null dict fails closed to True.
+    assert objective.touches_surface({"files": [{"path": "../escape.py"}]}) is True
+    assert objective.touches_surface({"files": [{}]}) is True
+    assert objective.touches_surface({"files": [{"path": None}]}) is True
+    assert objective.touches_surface({"files": [None]}) is True
+    assert objective.touches_surface({"files": [123]}) is True
+    assert objective.touches_surface({"files": "oops"}) is True
+    assert objective.touches_surface({"files": {"path": "README.md"}}) is True
+    assert objective.touches_surface({"files": None}) is False
+    assert objective.touches_surface({}) is False
+    assert objective.touches_surface({"files": [{"path": "README.md"}]}) is False
+
+
+def test_classify_one_active_repo_surface_policy_matrix(monkeypatch, tmp_path):
+    """PR 2 (#4747): classify_one gates active repos via evaluate_surface_policy(enforce_orch_parity=True)."""
+    sp = objective._load_surface_policy()
+    monkeypatch.delenv("SURFACE_POLICY_REPOS", raising=False)
+    monkeypatch.delenv("OBJECTIVE_SURFACE_BASELINE", raising=False)
+    monkeypatch.delenv("OBJECTIVE_SURFACE", raising=False)
+    monkeypatch.setenv("PR_REVIEW_GATED_REPOS", "daniel-ospina/tortoise")
+    monkeypatch.setenv("SURFACE_POLICY_CACHE_DIR", str(tmp_path / "sp-cache"))
+    monkeypatch.setattr(objective, "REPO", "daniel-ospina/tortoise")
+    monkeypatch.setattr(objective, "REQUIRED_SUPPLIED", False)
+    monkeypatch.setattr(objective, "attestation_clean", lambda n, h: True)
+    monkeypatch.setattr(objective, "stalled_flight", lambda cr, **kw: [])
+    monkeypatch.setattr(
+        objective,
+        "_surface_gh_text",
+        lambda args, timeout=60: (_ for _ in ()).throw(AssertionError(f"unexpected gh call: {args}")),
+    )
+
+    real_eval = sp.evaluate_surface_policy
+    seen_verdicts = []
+
+    def _spy_eval(*args, **kwargs):
+        assert kwargs.get("enforce_orch_parity") is True
+        res = real_eval(*args, **kwargs)
+        seen_verdicts.append(res[0])
+        return res
+
+    monkeypatch.setattr(sp, "evaluate_surface_policy", _spy_eval)
+
+    def _pr_item(paths):
+        return {
+            "number": 42,
+            "headRefOid": "a" * 40,
+            "baseRefName": "main",
+            "mergeable": "MERGEABLE",
+            "mergeStateStatus": "CLEAN",
+            "body": "",
+            "files": [{"path": p} for p in paths],
+        }
+
+    def _sg_cr(conclusion="success", status="completed"):
+        return [
+            {
+                "id": 201,
+                "name": "surface-guard",
+                "status": status,
+                "conclusion": conclusion,
+                "app": {"slug": "github-actions"},
+                "check_suite": {"id": 101},
+            }
+        ]
+
+    # Code-only + surface-guard=completed/success + parity=True -> call-rail (PASS).
+    monkeypatch.setattr(sp, "resolve_orch_dir", lambda: "")
+    monkeypatch.setattr(objective, "per_pr_checks", lambda head: _sg_cr("success"))
+    k, _why, _cr = objective.classify_one(_pr_item(["tortoise/sdk.py"]))
+    assert seen_verdicts[-1] == "PASS"
+    assert k == "call-rail"
+
+    # Code-only + surface-guard=completed/success + parity=False -> HOLD_DEPLOY_SKEW -> running.
+    monkeypatch.setattr(sp, "resolve_orch_dir", lambda: str(tmp_path / "missing-orch"))
+    k, _why, _cr = objective.classify_one(_pr_item(["tortoise/sdk.py"]))
+    assert seen_verdicts[-1] == "HOLD_DEPLOY_SKEW"
+    assert k == "running"
+
+    # Baseline + surface-guard=completed/success + parity=False -> PARK_HUMAN_BASELINE -> running.
+    k, _why, _cr = objective.classify_one(_pr_item(["config/surface-manifest.yml"]))
+    assert seen_verdicts[-1] == "PARK_HUMAN_BASELINE"
+    assert k == "running"
+
+    # Code-only + surface-guard=completed/cancelled + parity=True -> PARK_HUMAN_SURFACE_GUARD -> running.
+    monkeypatch.setattr(sp, "resolve_orch_dir", lambda: "")
+    monkeypatch.setattr(objective, "per_pr_checks", lambda head: _sg_cr("cancelled"))
+    k, _why, _cr = objective.classify_one(_pr_item(["tortoise/sdk.py"]))
+    assert seen_verdicts[-1] == "PARK_HUMAN_SURFACE_GUARD"
+    assert k == "running"
+
+    # Real _rest_pr() output carries baseRefName, so zero fetch_pr_meta (_surface_gh_text) calls fire.
+    rest_item = objective._rest_pr(
+        {
+            "number": 45,
+            "draft": False,
+            "mergeable": True,
+            "mergeable_state": "clean",
+            "head": {"sha": "a" * 40},
+            "base": {"ref": "main"},
+        }
+    )
+    rest_item["files"] = [{"path": "tortoise/sdk.py"}]
+    monkeypatch.setattr(objective, "per_pr_checks", lambda head: _sg_cr("success"))
+    k, _why, _cr = objective.classify_one(rest_item)
+    assert rest_item["baseRefName"] == "main"
+    assert seen_verdicts[-1] == "PASS"
+    assert k == "call-rail"
+
+
+def test_classify_one_surface_blind_gql_fallback_and_gh_text(monkeypatch, tmp_path):
+    """PR 2 (#4747): surface_blind fails closed; incomplete/GQL check-runs fall back to REST; GH_LAYER_ENV forwarded."""
+    import json as _json
+    import types as _types
+
+    sp = objective._load_surface_policy()
+    monkeypatch.delenv("SURFACE_POLICY_REPOS", raising=False)
+    monkeypatch.delenv("OBJECTIVE_SURFACE_BASELINE", raising=False)
+    monkeypatch.delenv("OBJECTIVE_SURFACE", raising=False)
+    monkeypatch.setenv("PR_REVIEW_GATED_REPOS", "daniel-ospina/tortoise")
+    monkeypatch.setenv("SURFACE_POLICY_CACHE_DIR", str(tmp_path / "sp-cache"))
+    monkeypatch.setattr(objective, "REPO", "daniel-ospina/tortoise")
+    monkeypatch.setattr(objective, "REQUIRED_SUPPLIED", False)
+    monkeypatch.setattr(objective, "attestation_clean", lambda n, h: True)
+    monkeypatch.setattr(objective, "stalled_flight", lambda cr, **kw: [])
+    monkeypatch.setattr(sp, "resolve_orch_dir", lambda: "")
+
+    real_eval = sp.evaluate_surface_policy
+    seen_verdicts = []
+
+    def _spy_eval(*args, **kwargs):
+        res = real_eval(*args, **kwargs)
+        seen_verdicts.append(res[0])
+        return res
+
+    monkeypatch.setattr(sp, "evaluate_surface_policy", _spy_eval)
+
+    # 1. surface_blind=True with files=[] and surface-guard=success -> HOLD_UNREADABLE_FILES -> running.
+    sg_rest = [
+        {
+            "id": 201,
+            "name": "surface-guard",
+            "status": "completed",
+            "conclusion": "success",
+            "app": {"slug": "github-actions"},
+            "check_suite": {"id": 101},
+        }
+    ]
+    monkeypatch.setattr(objective, "per_pr_checks", lambda head: sg_rest)
+    monkeypatch.setattr(
+        objective,
+        "_surface_gh_text",
+        lambda args, timeout=60: (_ for _ in ()).throw(AssertionError(f"unexpected gh call: {args}")),
+    )
+    blind_pr = {
+        "number": 43,
+        "headRefOid": "b" * 40,
+        "baseRefName": "main",
+        "mergeable": "MERGEABLE",
+        "mergeStateStatus": "CLEAN",
+        "body": "",
+        "files": [],
+    }
+    k, _why, _cr = objective.classify_one(blind_pr, surface_blind=True)
+    assert seen_verdicts[-1] == "HOLD_UNREADABLE_FILES"
+    assert k == "running"
+
+    # 2. GraphQL-shaped cr (lacking app/check_suite) is NOT passed as check_runs_complete=True
+    #    and triggers _surface_gh_text REST check-runs fallback.
+    gql_cr = [{"id": 202, "name": "surface-guard", "status": "COMPLETED", "conclusion": "SUCCESS"}]
+    gh_calls = []
+
+    def _fake_gh_text(args, timeout=60):
+        gh_calls.append(list(args))
+        return _json.dumps({"total_count": 1, "check_runs": sg_rest})
+
+    monkeypatch.setattr(objective, "per_pr_checks", lambda head: gql_cr)
+    monkeypatch.setattr(objective, "_surface_gh_text", _fake_gh_text)
+    ok_pr = dict(blind_pr, number=44, files=[{"path": "tortoise/sdk.py"}])
+    k, _why, _cr = objective.classify_one(ok_pr, surface_blind=False)
+    assert gh_calls and any("check-runs" in " ".join(c) for c in gh_calls), gh_calls
+    assert seen_verdicts[-1] == "PASS"
+    assert k == "call-rail"
+
+    # 3. _surface_gh_text uses GH_BIN, passes GH_LAYER_ENV, and raises RuntimeError on non-zero rc.
+    monkeypatch.undo()
+    run_calls = []
+
+    def _fake_run(argv, capture_output=True, text=True, timeout=60, env=None):
+        run_calls.append((argv, env))
+        if len(run_calls) == 1:
+            return _types.SimpleNamespace(returncode=0, stdout='{"ok": true}', stderr="")
+        return _types.SimpleNamespace(returncode=1, stdout="", stderr="boom")
+
+    monkeypatch.setattr(objective, "GH_BIN", "/custom/gh")
+    monkeypatch.setattr(objective, "GH_LAYER_ENV", {"GH_LAYER_TEST": "1"})
+    monkeypatch.setattr(objective.subprocess, "run", _fake_run)
+    assert objective._surface_gh_text(["api", "repos/o/r"]) == '{"ok": true}'
+    assert run_calls[0][0] == ["/custom/gh", "api", "repos/o/r"]
+    assert run_calls[0][1] is not None and run_calls[0][1].get("GH_LAYER_TEST") == "1"
+    with pytest.raises(RuntimeError, match="gh failed rc=1: boom"):
+        objective._surface_gh_text(["api", "repos/o/r"])
+
+
+def test_gh_paginate_check_runs_completeness_fail_closed(monkeypatch):
+    """PR 2 (#4828 R1 P2): objective.gh(paginate=True) fails closed on missing/bool/truncated total_count."""
+    import types as _types
+
+    rest_cr = {
+        "id": 901,
+        "name": "surface-guard",
+        "status": "completed",
+        "conclusion": "success",
+        "app": {"slug": "github-actions"},
+        "check_suite": {"id": 801},
+    }
+
+    def _run_pages(pages):
+        monkeypatch.setattr(
+            objective.subprocess,
+            "run",
+            lambda *a, **kw: _types.SimpleNamespace(returncode=0, stdout=json.dumps(pages), stderr=""),
+        )
+        monkeypatch.setattr(objective, "_LAST_REST_CR_INCOMPLETE", False)
+        return objective.gh("repos/daniel-ospina/tortoise/commits/abc/check-runs", paginate=True)
+
+    # Valid complete page -> _LAST_REST_CR_INCOMPLETE False, _rest_check_runs_complete True.
+    cr = _run_pages([{"total_count": 1, "check_runs": [rest_cr]}])
+    assert objective._LAST_REST_CR_INCOMPLETE is False
+    assert objective._rest_check_runs_complete(cr) is True
+
+    # Missing total_count -> fail closed.
+    cr = _run_pages([{"check_runs": [rest_cr]}])
+    assert objective._LAST_REST_CR_INCOMPLETE is True
+    assert objective._rest_check_runs_complete(cr) is False
+
+    # Bool total_count -> fail closed.
+    cr = _run_pages([{"total_count": True, "check_runs": [rest_cr]}])
+    assert objective._LAST_REST_CR_INCOMPLETE is True
+    assert objective._rest_check_runs_complete(cr) is False
+
+    # Truncated page (len < total_count) -> fail closed.
+    cr = _run_pages([{"total_count": 2, "check_runs": [rest_cr]}])
+    assert objective._LAST_REST_CR_INCOMPLETE is True
+    assert objective._rest_check_runs_complete(cr) is False
+
+    # Non-check-runs page mixed into paginated response -> fail closed.
+    cr = _run_pages([{"total_count": 1, "check_runs": [rest_cr]}, []])
+    assert objective._LAST_REST_CR_INCOMPLETE is True
+    assert objective._rest_check_runs_complete(cr) is False
+
+
+def test_classify_one_and_queue_handle_surface_config_error(monkeypatch, tmp_path):
+    """PR 2 (#4828 R6): malformed OBJECTIVE_SURFACE_BASELINE yields unreadable verdict, not crash."""
+    monkeypatch.delenv("SURFACE_POLICY_REPOS", raising=False)
+    monkeypatch.setenv("OBJECTIVE_SURFACE_BASELINE", "/abs")
+    monkeypatch.delenv("OBJECTIVE_SURFACE", raising=False)
+    monkeypatch.setenv("SURFACE_POLICY_CACHE_DIR", str(tmp_path / "sp-cache"))
+    monkeypatch.setattr(objective, "REPO", "daniel-ospina/tortoise")
+    monkeypatch.setattr(objective, "REQUIRED_SUPPLIED", False)
+    monkeypatch.setattr(objective, "GH_LAST_ERROR", "")
+    cr = [
+        {
+            "id": 910,
+            "name": "surface-guard",
+            "status": "completed",
+            "conclusion": "success",
+            "app": {"slug": "github-actions"},
+            "check_suite": {"id": 810},
+        }
+    ]
+    pr_item = {
+        "number": 88,
+        "headRefOid": "c" * 40,
+        "baseRefName": "main",
+        "mergeable": "MERGEABLE",
+        "mergeStateStatus": "CLEAN",
+        "body": "",
+        "files": [{"path": "README.md"}],
+    }
+    monkeypatch.setattr(objective, "per_pr_checks", lambda head: cr)
+    k, why, got_cr = objective.classify_one(pr_item)
+    assert (k, why, got_cr) == (None, None, cr)
+    assert "surface-policy config error" in objective.GH_LAST_ERROR
+
+    classes, surface, by_class, surface_prs = objective.classify_queue([pr_item])
+    assert classes is None
+    assert by_class == {}
+    assert surface == 0
+    assert surface_prs == []
+
+
+def test_malformed_OBJECTIVE_SURFACE_does_not_crash_import_and_fails_closed(monkeypatch, tmp_path):
+    """PR 2 (#4828 R7): malformed OBJECTIVE_SURFACE never crashes import and fails closed at use."""
+    monkeypatch.delenv("SURFACE_POLICY_REPOS", raising=False)
+    monkeypatch.setenv("OBJECTIVE_SURFACE", "/abs, ../escape")
+    monkeypatch.setenv("SURFACE_POLICY_CACHE_DIR", str(tmp_path / "cache"))
+    spec = importlib.util.spec_from_file_location(
+        "objective_bad_surface_env", pathlib.Path(__file__).with_name("objective.py")
+    )
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    assert mod.touches_surface({"files": [{"path": "README.md"}]}) is True
+
+    cr = [
+        {
+            "id": 920,
+            "name": "surface-guard",
+            "status": "completed",
+            "conclusion": "success",
+            "app": {"slug": "github-actions"},
+            "check_suite": {"id": 820},
+        }
+    ]
+    mod.REPO = "daniel-ospina/tortoise"
+    mod.REQUIRED_SUPPLIED = False
+    mod.GH_LAST_ERROR = ""
+    mod.per_pr_checks = lambda head: cr
+    pr_item = {
+        "number": 90,
+        "headRefOid": "d" * 40,
+        "baseRefName": "main",
+        "mergeable": "MERGEABLE",
+        "mergeStateStatus": "CLEAN",
+        "body": "",
+        "files": [{"path": "README.md"}],
+    }
+    assert mod.classify_one(pr_item) == (None, None, cr)
+    assert "surface-policy config error" in mod.GH_LAST_ERROR
+
+
+def test_classify_queue_counts_active_repo_park_human_verdicts_in_surface_telemetry(monkeypatch, tmp_path):
+    """PR 2 (#4828 R7): classify_queue counts PARK_HUMAN_* verdicts in surface telemetry."""
+    sp = objective._load_surface_policy()
+    monkeypatch.delenv("SURFACE_POLICY_REPOS", raising=False)
+    monkeypatch.delenv("OBJECTIVE_SURFACE", raising=False)
+    monkeypatch.setenv("OBJECTIVE_SURFACE_BASELINE", "extra/custom-gate.yml")
+    monkeypatch.setenv("SURFACE_POLICY_CACHE_DIR", str(tmp_path / "cache"))
+    monkeypatch.setattr(sp, "resolve_orch_dir", lambda: "")
+    monkeypatch.setattr(objective, "REPO", "daniel-ospina/tortoise")
+    monkeypatch.setattr(objective, "REQUIRED_SUPPLIED", False)
+    monkeypatch.setattr(objective, "SURFACE_PATHS", objective.SURFACE_PATHS_DEFAULT)
+    monkeypatch.setattr(objective, "attestation_clean", lambda n, h: True)
+    monkeypatch.setattr(objective, "stalled_flight", lambda cr, **kw: [])
+
+    def _sg(conclusion):
+        return [
+            {
+                "id": 930,
+                "name": "surface-guard",
+                "status": "completed",
+                "conclusion": conclusion,
+                "app": {"slug": "github-actions"},
+                "check_suite": {"id": 830},
+            }
+        ]
+
+    checks_by_head = {
+        "1" * 40: _sg("success"),
+        "2" * 40: _sg("failure"),
+        "3" * 40: _sg("success"),
+    }
+    monkeypatch.setattr(objective, "per_pr_checks", lambda head: checks_by_head[head])
+    non = [
+        {
+            "number": 91,
+            "headRefOid": "1" * 40,
+            "baseRefName": "main",
+            "mergeable": "MERGEABLE",
+            "mergeStateStatus": "CLEAN",
+            "body": "",
+            "files": [{"path": "extra/custom-gate.yml"}],
+        },
+        {
+            "number": 92,
+            "headRefOid": "2" * 40,
+            "baseRefName": "main",
+            "mergeable": "MERGEABLE",
+            "mergeStateStatus": "CLEAN",
+            "body": "",
+            "files": [{"path": "README.md"}],
+        },
+        {
+            "number": 93,
+            "headRefOid": "3" * 40,
+            "baseRefName": "main",
+            "mergeable": "MERGEABLE",
+            "mergeStateStatus": "CLEAN",
+            "body": "",
+            "files": [{"path": "README.md"}],
+        },
+    ]
+    classes, surface, _by_class, surface_prs = objective.classify_queue(non)
+    assert classes is not None
+    assert surface == 2
+    assert surface_prs == [91, 92]
+
+
+def test_classify_one_active_repo_graphql_rename_falls_back_to_diff_or_rest(monkeypatch, tmp_path):
+    """PR 2 (#4828 R11): GraphQL rename/copy without previousFilename delegates to diff/REST."""
+    sp = objective._load_surface_policy()
+    monkeypatch.delenv("SURFACE_POLICY_REPOS", raising=False)
+    monkeypatch.delenv("OBJECTIVE_SURFACE_BASELINE", raising=False)
+    monkeypatch.delenv("OBJECTIVE_SURFACE", raising=False)
+    monkeypatch.setenv("PR_REVIEW_GATED_REPOS", "daniel-ospina/tortoise")
+    monkeypatch.setenv("SURFACE_POLICY_CACHE_DIR", str(tmp_path / "sp-cache"))
+    monkeypatch.setattr(sp, "resolve_orch_dir", lambda: "")
+    monkeypatch.setattr(objective, "REPO", "daniel-ospina/tortoise")
+    monkeypatch.setattr(objective, "REQUIRED_SUPPLIED", False)
+    monkeypatch.setattr(objective, "attestation_clean", lambda n, h: True)
+    monkeypatch.setattr(objective, "stalled_flight", lambda cr, **kw: [])
+    sg_cr = [
+        {
+            "id": 901,
+            "name": "surface-guard",
+            "status": "completed",
+            "conclusion": "success",
+            "app": {"slug": "github-actions"},
+            "check_suite": {"id": 840},
+        }
+    ] + [
+        {
+            "id": 910 + i,
+            "name": ctx,
+            "status": "completed",
+            "conclusion": "success",
+            "app": {"slug": "github-actions"},
+            "check_suite": {"id": 840},
+        }
+        for i, ctx in enumerate(objective.REQUIRED)
+    ]
+    monkeypatch.setattr(objective, "per_pr_checks", lambda head: sg_cr)
+
+    calls = []
+
+    def _mk_pr(num, head):
+        return {
+            "number": num,
+            "headRefOid": head,
+            "baseRefName": "main",
+            "baseRefOid": "b" * 40,
+            "mergeable": "MERGEABLE",
+            "mergeStateStatus": "CLEAN",
+            "body": "",
+            "files": [{"path": "docs/new.md", "changeType": "RENAMED"}],
+        }
+
+    # 1. Diff/REST reports clean non-surface -> call-rail.
+    monkeypatch.setattr(
+        sp,
+        "classify_pr_files_from_diff_or_rest",
+        lambda *a, **kw: calls.append(("clean", kw.get("head_sha"))) or "CLEAN_NON_SURFACE",
+    )
+    k1, _why1, _cr1 = objective.classify_one(_mk_pr(101, "4" * 40))
+    assert k1 == "call-rail", (k1, objective._LAST_SURFACE_VERDICT)
+    assert calls == [("clean", "4" * 40)], calls
+
+    # 2. Diff/REST reports baseline rename -> running + PARK_HUMAN_BASELINE.
+    monkeypatch.setattr(
+        sp,
+        "classify_pr_files_from_diff_or_rest",
+        lambda *a, **kw: calls.append(("base", kw.get("head_sha"))) or "TOUCHES_BASELINE",
+    )
+    k2, _why2, _cr2 = objective.classify_one(_mk_pr(102, "5" * 40))
+    assert k2 == "running", (k2, objective._LAST_SURFACE_VERDICT)
+    assert objective._LAST_SURFACE_VERDICT == "PARK_HUMAN_BASELINE"
+    assert calls == [("clean", "4" * 40), ("base", "5" * 40)], calls
