@@ -254,11 +254,12 @@ fi
 
 # Baselined parse-error uses a SHA-256 immutability lock (zero regex fallback, #4859):
 # (a) Unmutated fix-one.sh matching its exact sha256:<64hex> lock passes rc=0.
-cp "$ROOT/scripts/orchestrator-harness/fix-one.sh" "$FIX/clean-fix-one.sh"
-FIXONE_SHA="$(python3 -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$FIX/clean-fix-one.sh")"
+# Temp fixture names avoid `fix-one.sh` so disk-admission.test.sh §J (D2) does not mistake `bash "$GUARD" ...` for calling fix-one.sh.
+cp "$ROOT/scripts/orchestrator-harness/fix-one.sh" "$FIX/clean-locked-fixture.sh"
+FIXONE_SHA="$(python3 -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$FIX/clean-locked-fixture.sh")"
 BASE_FIXONE_CLEAN="$TMPD/base-fixone-clean.tsv"
-printf 'clean-fix-one.sh\tparse-error\tsha256:%s\t#4475 simulated sha256 lock\n' "$FIXONE_SHA" > "$BASE_FIXONE_CLEAN"
-LAST_OUT="$(CHECK_HEREDOC_BACKTICKS_ROOT="$FIX" CHECK_HEREDOC_BACKTICKS_BASELINE="$BASE_FIXONE_CLEAN" bash "$GUARD" clean-fix-one.sh 2>&1)"
+printf 'clean-locked-fixture.sh\tparse-error\tsha256:%s\t#4475 simulated sha256 lock\n' "$FIXONE_SHA" > "$BASE_FIXONE_CLEAN"
+LAST_OUT="$(CHECK_HEREDOC_BACKTICKS_ROOT="$FIX" CHECK_HEREDOC_BACKTICKS_BASELINE="$BASE_FIXONE_CLEAN" bash "$GUARD" clean-locked-fixture.sh 2>&1)"
 LAST_RC=$?
 if [ "$LAST_RC" -eq 0 ]; then
   ok "parse-error sha256 lock: unmutated fix-one.sh matching lock passes (rc=0)"
@@ -267,13 +268,13 @@ else
 fi
 
 # (b) Mutating fix-one.sh (unescaping a backtick in L1253 prompt heredoc) MUST fail rc=1 against the lock.
-sed 's/\\`\$BR\\`/`$BR`/' "$ROOT/scripts/orchestrator-harness/fix-one.sh" > "$FIX/mut-fix-one.sh"
-if cmp -s "$ROOT/scripts/orchestrator-harness/fix-one.sh" "$FIX/mut-fix-one.sh"; then
+sed 's/\\`\$BR\\`/`$BR`/' "$ROOT/scripts/orchestrator-harness/fix-one.sh" > "$FIX/mut-locked-fixture.sh"
+if cmp -s "$ROOT/scripts/orchestrator-harness/fix-one.sh" "$FIX/mut-locked-fixture.sh"; then
   bad "parse-error sha256 lock: fix-one.sh prompt mutant anchor did not match"
 else
   BASE_FIXONE_MUT="$TMPD/base-fixone-mut.tsv"
-  printf 'mut-fix-one.sh\tparse-error\tsha256:%s\t#4475 simulated sha256 lock\n' "$FIXONE_SHA" > "$BASE_FIXONE_MUT"
-  LAST_OUT="$(CHECK_HEREDOC_BACKTICKS_ROOT="$FIX" CHECK_HEREDOC_BACKTICKS_BASELINE="$BASE_FIXONE_MUT" bash "$GUARD" mut-fix-one.sh 2>&1)"
+  printf 'mut-locked-fixture.sh\tparse-error\tsha256:%s\t#4475 simulated sha256 lock\n' "$FIXONE_SHA" > "$BASE_FIXONE_MUT"
+  LAST_OUT="$(CHECK_HEREDOC_BACKTICKS_ROOT="$FIX" CHECK_HEREDOC_BACKTICKS_BASELINE="$BASE_FIXONE_MUT" bash "$GUARD" mut-locked-fixture.sh 2>&1)"
   LAST_RC=$?
   if [ "$LAST_RC" -eq 1 ] && grep -q 'modified while carrying a baselined shfmt parse-error' <<<"$LAST_OUT"; then
     ok "parse-error sha256 lock: mutated fix-one.sh rejected rc=1"
@@ -295,8 +296,8 @@ fi
 
 # (d) Bare integer count for a parse-error row is rejected rc=1 (immutability lock required).
 BASE_PE_INT="$TMPD/base-pe-int.tsv"
-printf 'clean-fix-one.sh\tparse-error\t1\t#4475 bare count must be rejected\n' > "$BASE_PE_INT"
-LAST_OUT="$(CHECK_HEREDOC_BACKTICKS_ROOT="$FIX" CHECK_HEREDOC_BACKTICKS_BASELINE="$BASE_PE_INT" bash "$GUARD" clean-fix-one.sh 2>&1)"
+printf 'clean-locked-fixture.sh\tparse-error\t1\t#4475 bare count must be rejected\n' > "$BASE_PE_INT"
+LAST_OUT="$(CHECK_HEREDOC_BACKTICKS_ROOT="$FIX" CHECK_HEREDOC_BACKTICKS_BASELINE="$BASE_PE_INT" bash "$GUARD" clean-locked-fixture.sh 2>&1)"
 LAST_RC=$?
 if [ "$LAST_RC" -eq 1 ] && grep -q 'bare counts rejected' <<<"$LAST_OUT"; then
   ok "parse-error sha256 lock: bare integer count rejected rc=1"
