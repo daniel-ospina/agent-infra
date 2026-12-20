@@ -330,8 +330,11 @@ def spend_destructive_flags(question: str, context: str = "") -> List[str]:
 _UX_COPY_TEXT_RE = re.compile(
     r"\b(?:ui|ux|user[- ]facing|user\s+experience|copywriting|"
     r"(?:pricing|website|onboarding|product|marketing|ui|ux)\s+copy|"
+    r"(?:copy|label|message)\s+(?:for|on|in)\s+(?:the\s+)?(?:ui|app|page|screen|site|website)|"
+    r"(?:button|ui|field|form)\s+label|(?:error|status|help|empty[- ]state|user)\s+message|"
     r"onboarding\s+(?:screen|flow|copy|experience)|empty[- ]state|"
-    r"headline|button|layout|screen|tone|pricing\s+page|website)\b", re.I)
+    r"error[- ]message|landing[- ]page|headline|button|layout|screen|tone|"
+    r"pricing\s+page|website)\b", re.I)
 _ONTOLOGY_TEXT_RE = re.compile(r"\b(?:docs/ontology\.md|ontology)\b", re.I)
 _SURFACE_TEXT_RE = re.compile(
     r"\b(?:public\s+(?:mcp\s+tool|sdk\s+method|api|surface)|mcp\s+tool|sdk\s+method|"
@@ -367,7 +370,7 @@ _TRIVIAL_DANGER = re.compile(
     r"\b(?:ontology|contract|public\s+(?:tool|api|method)|surface|ux|ui|user[- ]facing|copywriting|"
     r"copy|screen|layout|tone|label|message|onboarding|headline|empty[- ]state|"
     r"production|deploy|delete|drop|remove|rename|spend|budget|pay|secret|credential|key|"
-    r"security|owner|decision|p0|irreversible|which|choose|pick|prefer|decide|option|whether|vs|or)\b", re.I)
+    r"security|owner|decision|p0|irreversible|which|choose|pick|prefer|decide|option|whether|vs)\b", re.I)
 
 
 def is_trivial_ask(question: str, context: str = "") -> bool:
@@ -1533,6 +1536,21 @@ def submit_brief(brief: Optional[Dict[str, Any]] = None, *,
             "fix": "Call owner_question action=triage first and pass receipt_id, or pass the Stage 1 route/required_workflow.",
         }]
         return _ax_refusal(failure, receipt_id=receipt_id or None)
+    elif not route:
+        wf_low = required_workflow.lower()
+        daniel_tokens = (
+            "tortoise_light", "tortoise_full", "tortoise-decide:light", "tortoise-decide:full",
+            "tortoise_decide_revisit", "human_approval", "research_options", "criteria_check",
+            "approval", "decision", "reopen")
+        if not any(tok in wf_low for tok in daniel_tokens):
+            failure = [{
+                "code": "route_does_not_reach_daniel", "field": "required_workflow",
+                "message": "required_workflow %r does not map to a Daniel-reaching workflow"
+                           % required_workflow,
+                "fix": "Pass the Stage 1 receipt/route, or a Daniel-reaching required_workflow "
+                       "(TORTOISE_LIGHT/FULL, HUMAN_APPROVAL, criteria_check, reopen).",
+            }]
+            return _ax_refusal(failure, receipt_id=receipt_id or None)
 
     gate_type = _as_text(brief.get("gate_type"))
     if not question:

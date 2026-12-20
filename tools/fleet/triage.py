@@ -683,6 +683,44 @@ def question_triage_module():
         return None
 
 
+# Past-tense/completion verbs that mark a clause as a REPORT, not a request to the owner.
+_DONE_CLAUSE = re.compile(
+    r"\b(?:merged|landed|fixed|chose|chosen|shipped|deployed|completed|finished|recorded|"
+    r"approved|decided|recommended|implemented|updated|added|removed|verified|ran|passed|"
+    r"wrote|posted|closed|pushed|committed|sent|opened|signed|released|replied|responded)\b", re.I)
+# Owner-decision request cues in declarative (no '?') form.
+_DECLARATIVE_CUE = re.compile(
+    r"\b(?:please\s+)?(?:approve|recommend|pick|choose|decide|select|rule\s+on|sign\s*off)"
+    r"\b|\b(?:need|needs|want|wants)\s+you\s+to\s+(?:approve|recommend|pick|choose|decide|"
+    r"select|confirm|rule)\b|\b(?:we\s+should|should\s+(?:we|i)|shall\s+(?:we|i)|"
+    r"can\s+we|do\s+we)\b|\bwhich\s+(?:option|one|approach|path)\b|"
+    r"\bchoose\s+between\b|\bpick\s+(?:one|between|option)\b|"
+    r"\bdecide\s+(?:whether|between)\b|\bneeds?\s+(?:your\s+)?(?:approval|decision|call)\b|"
+    r"\b(?:approval|decision|sign[- ]?off)\s+(?:needed|required)\b", re.I)
+
+
+def _declarative_ask(body: str) -> bool:
+    """Is this tail an owner-decision request in declarative/imperative form (no '?')?
+
+    Clauses that report completed work are disarmed, so a finished lane's
+    "Merged the fix; the error message now mentions the recommended option."
+    stays NOT_ASKED while "Approve the new UX copy variant." asks.
+    """
+    readable = readable_tail(body or "")
+    for sent in _sentences(readable):
+        for clause in _clauses(sent):
+            low = " ".join(clause.lower().split())
+            if not low or _DONE_CLAUSE.search(low):
+                continue
+            m = _DECLARATIVE_CUE.search(low)
+            if m is None:
+                continue
+            if _disarmed(low, m.start()):
+                continue
+            return True
+    return False
+
+
 def ask_signal_detail(text: str, *, context: str = "", transport=None,
                       fallback_transport=None, key=None) -> dict:
     """Question-triage view of a lane's last turn: `{ask_signal, route, opaque, ...}`.
@@ -716,13 +754,7 @@ def ask_signal_detail(text: str, *, context: str = "", transport=None,
         whole_trivial = bool(qt.is_trivial_ask(body, context))
     except Exception:                                             # noqa: BLE001
         whole_trivial = False
-    # A tight question-shape cue: first-person/decision modals, not a loose keyword scan of the
-    # whole body (which mis-read a finished report that merely mentions an option/message).
-    ask_shape = bool(re.search(
-        r"\b(?:should\s+(?:we|i)|shall\s+(?:we|i)|we\s+should|do\s+we|can\s+we|"
-        r"need\s+to\s+(?:choose|decide|pick)|which\s+(?:option|one|approach|path)|"
-        r"choose\s+between|pick\s+(?:one|between)|decide\s+(?:whether|between))\b",
-        body, re.I))
+    ask_shape = _declarative_ask(body)
     if route == "AUTO_DO":
         # Only downgrade a mechanical ask when the WHOLE tail is a trivial ask; a mixed
         # "please fix the lint. Should we migrate?" must stay a question.
@@ -734,7 +766,7 @@ def ask_signal_detail(text: str, *, context: str = "", transport=None,
         # Live classifier opacity is trusted; in DEGRADED mode mechanical signals alone (a bare
         # path in a finished report, for example) are not proof the turn asked anything.
         opaque_shape = bool(re.search(
-            r"\b(?:blocked|choose\s+(?:between|option)|pick\s+option|option\s+[A-Za-z0-9]|"
+            r"\b(?:blocked\s+on\b|choose\s+(?:between|option)|pick\s+option|go\s+with\s+option|"
             r"recommend\s+(?:option|that)|needs?\s+a\s+choice|which\s+option)\b", body, re.I))
         if res.get("degraded") and mech != ASKED and not (opaque_shape or ask_shape):
             signal = NOT_ASKED

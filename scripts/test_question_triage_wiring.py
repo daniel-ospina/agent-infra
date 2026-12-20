@@ -119,8 +119,20 @@ def test_completed_reports_are_not_misread_as_asks(monkeypatch, tmp_path):
         d = triage.ask_signal_detail(report)
         assert d["ask_signal"] == triage.NOT_ASKED, (report, d)
     # the guarded declarative question still asks
-    d = triage.ask_signal_detail("We should change the ontology to merge these two entity types")
-    assert d["ask_signal"] == triage.ASKED, d
+    for ask in ("We should change the ontology to merge these two entity types",
+                "Approve the new UX copy variant.",
+                "Recommend an option for the UX copy.",
+                "We need you to approve the UX copy."):
+        d = triage.ask_signal_detail(ask)
+        assert d["ask_signal"] == triage.ASKED, (ask, d)
+    # degraded completed reports with a blocked/option reference are NOT asks/bounces
+    for report in (
+        "Fixed the blocked migration; tests green. See scripts/foo.py.",
+        "Landed the fix for the blocked deploy; logs in docs/ops/owner-question.md.",
+        "Merged the PR; chose Option A after benchmarking. See #1234.",
+    ):
+        d = triage.ask_signal_detail(report)
+        assert d["ask_signal"] == triage.NOT_ASKED, (report, d)
 
 
 def test_passive_net_verdict_reaches_lane_route_evidence(monkeypatch, tmp_path):
