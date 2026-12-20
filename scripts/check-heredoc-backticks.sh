@@ -348,7 +348,7 @@ def walk_ast(node, rel, hits, hdoc_line=None):
             walk_ast(item, rel, hits, hdoc_line)
 
 
-HEREDOC_OP_RE = re.compile(r"(?<!<)<<(?!<)(-?)[ \t]*([^\s|&;<>#()]+)")
+HEREDOC_OP_RE = re.compile(r"(?<!<)<<(?!<)(-?)")
 
 
 ARITH_SPAN_RE = re.compile(r"\$\(\([^)]*\)\)")
@@ -372,46 +372,71 @@ def _unescaped_backtick_spans(line: str):
     return [cols[k] for k in range(0, len(cols), 2)]
 
 
-def _strip_hdoc_delim_quotes(tok: str):
-    """Return (delim_text, is_quoted) matching shell word quote stripping for heredoc delimiters."""
+def _read_hdoc_delim(line: str, pos: int):
+    """Read a bash heredoc delimiter word starting at `pos` (right after `<<`/`<<-`).
+
+    Returns (delim, is_quoted, valid). Unclosed quotes or trailing backslashes return
+    valid=False so fragments like `grep -q '<<EOF'` or `awk '/<<EOF/'` are never read
+    as quoted heredocs, while quoted delimiters with spaces (`cat <<'EOF x'`) stay intact.
+    """
+    n = len(line)
+    i = pos
+    while i < n and line[i] in " \t":
+        i += 1
     out = []
     quoted = False
-    i = 0
-    n = len(tok)
-    while i < n:
-        ch = tok[i]
-        if ch == "\\" and i + 1 < n:
+    while i < n and line[i] not in " \t|&;<>#()":
+        ch = line[i]
+        if ch == "\\":
+            if i + 1 >= n:
+                return "", False, False
             quoted = True
-            out.append(tok[i + 1])
+            out.append(line[i + 1])
             i += 2
-        elif ch == "$" and i + 1 < n and tok[i + 1] in ("'", '"'):
+        elif ch == "$" and i + 1 < n and line[i + 1] in ("'", '"'):
             quoted = True
-            q = tok[i + 1]
+            q = line[i + 1]
             i += 2
-            while i < n and tok[i] != q:
-                if q == "'" and tok[i] == "\\" and i + 1 < n:
-                    out.append(tok[i + 1])
+            closed = False
+            while i < n:
+                if line[i] == q:
+                    closed = True
+                    i += 1
+                    break
+                if q == "'" and line[i] == "\\" and i + 1 < n:
+                    out.append(line[i + 1])
+                    i += 2
+                elif q == '"' and line[i] == "\\" and i + 1 < n and line[i + 1] in ('"', "\\", "$", "`"):
+                    out.append(line[i + 1])
                     i += 2
                 else:
-                    out.append(tok[i])
+                    out.append(line[i])
                     i += 1
-            i += 1
+            if not closed:
+                return "", False, False
         elif ch in ("'", '"'):
             quoted = True
             q = ch
             i += 1
-            while i < n and tok[i] != q:
-                if q == '"' and tok[i] == "\\" and i + 1 < n and tok[i + 1] in ('"', "\\", "$", "`"):
-                    out.append(tok[i + 1])
+            closed = False
+            while i < n:
+                if line[i] == q:
+                    closed = True
+                    i += 1
+                    break
+                if q == '"' and line[i] == "\\" and i + 1 < n and line[i + 1] in ('"', "\\", "$", "`"):
+                    out.append(line[i + 1])
                     i += 2
                 else:
-                    out.append(tok[i])
+                    out.append(line[i])
                     i += 1
-            i += 1
+            if not closed:
+                return "", False, False
         else:
             out.append(ch)
             i += 1
-    return "".join(out), quoted
+    delim = "".join(out)
+    return (delim, quoted, True) if delim else ("", False, False)
 
 
 def _odd_trailing_backslashes(s: str) -> bool:
@@ -448,19 +473,22 @@ def scan_parse_error_fallback(rel: str):
         # Queue ALL heredocs opened on this line in FIFO order (e.g. `cat <<'A' <<B`).
         queue = []
         for m in HEREDOC_OP_RE.finditer(scan_ln):
-            dash, raw_tok = m.group(1), m.group(2)
-            delim, is_quoted = _strip_hdoc_delim_quotes(raw_tok)
-            if delim:
+            dash = m.group(1)
+            delim, is_quoted, valid = _read_hdoc_delim(scan_ln, m.end())
+            if valid:
                 queue.append((i + 1, dash, delim, is_quoted))
         if queue:
             j = i + 1
+            all_terminated = True
             for opener_line, dash, delim, is_quoted in queue:
+                found_term = False
                 while j < len(lines):
                     body = lines[j]
                     if is_quoted:
                         # Quoted delimiter: the body is literal, so backticks never execute
                         # and there is no backslash-newline continuation.
                         if (body.lstrip("\t") if dash else body) == delim:
+                            found_term = True
                             j += 1
                             break
                         j += 1
@@ -475,14 +503,21 @@ def scan_parse_error_fallback(rel: str):
                         nxt = lines[j].lstrip("\t") if dash else lines[j]
                         logical = logical[:-1] + nxt
                     if logical == delim:
+                        found_term = True
                         j += 1
                         break
                     for k in range(start_j, j + 1):
                         for col in _unescaped_backtick_spans(lines[k]):
                             hits.append((rel, opener_line, k + 1, col))
                     j += 1
-            i = j
-            continue
+                if not found_term:
+                    all_terminated = False
+                    break
+            # Only advance past the body when every queued heredoc matched a real terminator;
+            # an unmatched/phantom heredoc must never swallow the rest of the file unscanned.
+            if all_terminated:
+                i = j
+                continue
         i += 1
     return hits
 

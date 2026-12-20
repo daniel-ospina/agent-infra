@@ -409,6 +409,45 @@ else
   bad "parse-error fallback: \$((1<<2)) expected rc=0, got rc=$LAST_RC: $LAST_OUT"
 fi
 
+# (j) Literal `<<EOF` inside quotes (`grep -q '<<EOF' x`) must NOT swallow a following unquoted heredoc.
+cat > "$FIX/pe_grep_literal.sh" <<'FIXEOF'
+oops="foo `bar (baz)`"
+grep -q '<<EOF' x
+awk '/<<EOF/' /dev/null
+cat <<END
+`id`
+END
+FIXEOF
+BASE_PEGL="$TMPD/base-pegl.tsv"
+printf 'pe_grep_literal.sh\tparse-error\t1\t#4859 synthetic baselined parse error\n' > "$BASE_PEGL"
+LAST_OUT="$(CHECK_HEREDOC_BACKTICKS_ROOT="$FIX" CHECK_HEREDOC_BACKTICKS_BASELINE="$BASE_PEGL" bash "$GUARD" pe_grep_literal.sh 2>&1)"
+LAST_RC=$?
+if [ "$LAST_RC" -eq 1 ] && grep -q 'unquoted-heredoc-backtick' <<<"$LAST_OUT"; then
+  ok "parse-error fallback: literal '<<EOF' in grep/awk does not hide later heredoc (rc=1)"
+else
+  bad "parse-error fallback: literal '<<EOF' expected rc=1 + unquoted-heredoc-backtick, got rc=$LAST_RC: $LAST_OUT"
+fi
+
+# (k) Quoted delimiter containing whitespace (`cat <<'EOF x'`) terminates on `EOF x`, never swallowing later heredoc.
+cat > "$FIX/pe_quoted_ws.sh" <<'FIXEOF'
+oops="foo `bar (baz)`"
+cat <<'EOF x'
+`safe`
+EOF x
+cat <<END
+`id`
+END
+FIXEOF
+BASE_PEQWS="$TMPD/base-peqws.tsv"
+printf 'pe_quoted_ws.sh\tparse-error\t1\t#4859 synthetic baselined parse error\n' > "$BASE_PEQWS"
+LAST_OUT="$(CHECK_HEREDOC_BACKTICKS_ROOT="$FIX" CHECK_HEREDOC_BACKTICKS_BASELINE="$BASE_PEQWS" bash "$GUARD" pe_quoted_ws.sh 2>&1)"
+LAST_RC=$?
+if [ "$LAST_RC" -eq 1 ] && grep -q 'unquoted-heredoc-backtick' <<<"$LAST_OUT"; then
+  ok "parse-error fallback: quoted delimiter with space terminates cleanly and catches later heredoc (rc=1)"
+else
+  bad "parse-error fallback: quoted delimiter with space expected rc=1 + unquoted-heredoc-backtick, got rc=$LAST_RC: $LAST_OUT"
+fi
+
 BASE_OK="$TMPD/base-ok.tsv"
 printf 'bare.sh\tunquoted-heredoc-backtick\t1\t#4838 exact baseline fixture\n' > "$BASE_OK"
 LAST_OUT="$(CHECK_HEREDOC_BACKTICKS_ROOT="$FIX" CHECK_HEREDOC_BACKTICKS_BASELINE="$BASE_OK" bash "$GUARD" bare.sh 2>&1)"
