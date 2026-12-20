@@ -182,6 +182,20 @@ jobs:
         timeout-minutes: 5
         run: bash tests/bash32-parse/run.sh
 
+  heredoc-backticks:
+    # #4838 — real mvdan/shfmt AST guard for live backticks in unquoted heredocs (digest-pinned image).
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        timeout-minutes: 10
+      - name: Unquoted-heredoc backtick AST guard (#4838)
+        timeout-minutes: 5
+        run: bash scripts/check-heredoc-backticks.sh
+      - name: heredoc-backticks guard suite (fixtures, opt-out, baseline, fail-closed)
+        timeout-minutes: 5
+        run: bash tests/heredoc-backticks/run.sh
+
   search-cost:
     # #1069 — the ignore-blind recursive search that walks .worktrees/*/node_modules
     # (169 GB per checkout; three sessions at load ~18 on 10 CPUs for 80 minutes).

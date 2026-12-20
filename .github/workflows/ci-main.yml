@@ -869,6 +869,20 @@ jobs:
         timeout-minutes: 5
         run: bash tests/bash32-parse/run.sh
 
+  heredoc-backticks-guard:
+    # #4838 — post-merge re-check of the mvdan/shfmt AST guard for live backticks in unquoted heredocs.
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        timeout-minutes: 10
+      - name: Unquoted-heredoc backtick AST guard (#4838)
+        timeout-minutes: 5
+        run: bash scripts/check-heredoc-backticks.sh
+      - name: heredoc-backticks guard suite (fixtures, opt-out, baseline, fail-closed)
+        timeout-minutes: 5
+        run: bash tests/heredoc-backticks/run.sh
+
   pi-config-extensions-guard:
     # #498/#502 — post-merge re-check of the pi-config extension-farm parity gate
     # (issue #95 invariant): every TRACKED extensions/ top-level entry except
@@ -951,7 +965,7 @@ jobs:
     # backstop only, and it is kept ABOVE the step sum (the invariant
     # `scripts/check-ci-lane-parity.mjs` enforces for these files).
     timeout-minutes: 15
-    needs: [extension-tests, script-validate, script-validate-gate, skill-lint, cost-config-guard, pi-config-extensions-guard, sigpipe-grep-guard, bash32-parse-guard, python-ci]
+    needs: [extension-tests, script-validate, script-validate-gate, skill-lint, cost-config-guard, pi-config-extensions-guard, sigpipe-grep-guard, bash32-parse-guard, heredoc-backticks-guard, python-ci]
     if: failure() && github.ref == 'refs/heads/main'
     # ⛔ BOTH CLAUSES ARE LOAD-BEARING (#3131), in DIFFERENT directions.
     #   `failure()` must stay: the steps derive the failing set from `needs`, and the
