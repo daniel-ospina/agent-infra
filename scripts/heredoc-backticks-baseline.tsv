@@ -1,0 +1,15 @@
+# scripts/heredoc-backticks-baseline.tsv — grandfathered shfmt AST findings (#4838)
+#
+# FORMAT: <file>	<rule>	<count>	<tracking issue + reason>
+# Valid rules: unquoted-heredoc-backtick | parse-error
+# Removing/fixing a grandfathered site without shrinking this file fails (stale baseline).
+scripts/pi-reap-orphans.sh	unquoted-heredoc-backtick	1	#4855 — L284 <<EOF usage() contains unescaped backtick at L318
+scripts/pi-reap-worktrees.sh	unquoted-heredoc-backtick	1	#4855 — L1162 <<EOF usage() contains unescaped backtick at L1249
+scripts/install-runner-autoscale-timer.test.sh	parse-error	1	#4855 — L142 unquoted <<SYSTEMCTL_SHIM comment backticks break shfmt parse
+scripts/install-controller-service.test.sh	parse-error	1	#4866 — L3993 double-quoted backticks break shfmt parse (also unmasks #4855 L224/L235 once fixed)
+scripts/orchestrator-harness/fix-one.sh	parse-error	1	#4475 — L1035 double-quoted Python comment contains unescaped backticks
+scripts/orchestrator-harness/test-gates.sh	parse-error	1	#3176 — L246 double-quoted echo contains unescaped backticks
+scripts/check-pipeline-compliance.sh	parse-error	1	#4866 — L2488 double-quoted echo contains unescaped backticks
+scripts/orchestrator-harness/harness-refresh.test.sh	parse-error	1	#4866 — L1398 double-quoted ok() message contains unescaped backticks
+scripts/orchestrator-harness/retired/auto-loop.sh	parse-error	1	#4866 — L42 double-quoted python3 -c string contains unescaped backticks
+scripts/record-review.sh	parse-error	1	#4866 — L3332 [[ =~ ]] bracket expression with & rejected by shfmt v3.15.0 (accepted by Bash 3.2/5.3)

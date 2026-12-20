@@ -20,7 +20,7 @@
 #     assertion, and it is what actually broke the lanes.
 # A4  the rendered brief passes brief-gate.sh --section fixer.
 # A3  the script still parses after the template change.
-# (Static unquoted-heredoc backtick scanning moved from A1 to scripts/check-false-pass-shapes.sh
+# (Static unquoted-heredoc backtick scanning moved from A1 to scripts/check-heredoc-backticks.sh
 # `unquoted-heredoc-backtick`, #4838.)
 
 set -uo pipefail

@@ -6773,7 +6773,7 @@ echo
 # the shell DOES with it).
 #
 # The static, name-blind unquoted-heredoc backtick scan (including the real-file `-maxdepth` mutant)
-# moved to `scripts/check-false-pass-shapes.sh` (`unquoted-heredoc-backtick`) and its suite (#4838),
+# moved to `scripts/check-heredoc-backticks.sh` (`unquoted-heredoc-backtick`) and `tests/heredoc-backticks/run.sh` (#4838),
 # keeping static tree linting off `harness-up`'s production pre-start path. This section retains the
 # EXECUTION rig: expand each shipped heredoc with a stub for every command its backtick spans name,
 # so a bare backtick's command writes to a tripwire file (catching a command whose output happens to

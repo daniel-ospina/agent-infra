@@ -1,0 +1,349 @@
+#!/bin/bash
+# shard: off runs in a dedicated job in BOTH lanes (ci.yml `heredoc-backticks`, ci-main.yml `heredoc-backticks-guard`) — a shard here would be a second run site (#2439), and it uses the digest-pinned mvdan/shfmt docker image.
+# tests/heredoc-backticks/run.sh — #4838: AST guard for live backticks in unquoted heredocs.
+set -uo pipefail
+
+ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
+GUARD="$ROOT/scripts/check-heredoc-backticks.sh"
+TMPD="$(mktemp -d "${TMPDIR:-/tmp}/heredoc-backticks-test.XXXXXX")"
+trap 'rm -rf "$TMPD"' EXIT
+
+pass=0
+fail=0
+ok()  { printf '  ✅ %s\n' "$1"; pass=$((pass + 1)); }
+bad() { printf '  ❌ %s\n' "$1"; fail=$((fail + 1)); }
+
+run_guard() { # run_guard <root> <args...> -> sets LAST_RC, LAST_OUT
+  LAST_OUT="$(CHECK_HEREDOC_BACKTICKS_ROOT="$1" bash "$GUARD" "${@:2}" 2>&1)"
+  LAST_RC=$?
+}
+
+echo "── 1. Positive controls (must exit 1 and report unquoted-heredoc-backtick) ──"
+FIX="$TMPD/pos"
+mkdir -p "$FIX"
+
+cat > "$FIX/bare.sh" <<'FIXEOF'
+cat <<EOF
+`id`
+EOF
+FIXEOF
+
+cat > "$FIX/tab.sh" <<'FIXEOF'
+cat <<-EOF
+	`id`
+	EOF
+FIXEOF
+
+cat > "$FIX/comment_line.sh" <<'FIXEOF'
+cat <<EOF
+# `id` is live even on a hash line
+EOF
+FIXEOF
+
+cat > "$FIX/even_bs.sh" <<'FIXEOF'
+cat <<EOF
+\\`id`
+EOF
+FIXEOF
+
+cat > "$FIX/inside_cmdsubst.sh" <<'FIXEOF'
+cat <<EOF
+$(echo `id`)
+EOF
+FIXEOF
+
+cat > "$FIX/nested_unquoted.sh" <<'FIXEOF'
+cat <<'OUTER'
+safe outer
+OUTER
+x=$(cat <<INNER
+`id`
+INNER
+)
+FIXEOF
+
+cat > "$FIX/nested_in_unquoted.sh" <<'FIXEOF'
+cat <<OUTER
+$(cat <<INNER
+`id`
+INNER
+)
+OUTER
+FIXEOF
+
+for f in bare.sh tab.sh comment_line.sh even_bs.sh inside_cmdsubst.sh nested_unquoted.sh nested_in_unquoted.sh; do
+  run_guard "$FIX" "$f"
+  if [ "$LAST_RC" -eq 1 ] && printf '%s' "$LAST_OUT" | grep -q 'unquoted-heredoc-backtick'; then
+    ok "positive: $f caught (rc=1)"
+  else
+    bad "positive: $f expected rc=1 + unquoted-heredoc-backtick, got rc=$LAST_RC: $LAST_OUT"
+  fi
+done
+
+# Real-file mutant migrated from selftest.sh nb_ticks_escaped (#4838): unescape `-maxdepth` in merge-one.sh
+sed 's/\\`-maxdepth\\`/`-maxdepth`/' "$ROOT/scripts/orchestrator-harness/merge-one.sh" > "$FIX/mut-merge.sh"
+if cmp -s "$ROOT/scripts/orchestrator-harness/merge-one.sh" "$FIX/mut-merge.sh"; then
+  bad "positive: merge-one.sh -maxdepth mutant anchor did not match"
+else
+  run_guard "$FIX" "mut-merge.sh"
+  if [ "$LAST_RC" -eq 1 ] && printf '%s' "$LAST_OUT" | grep -q 'unquoted-heredoc-backtick'; then
+    ok "positive: real merge-one.sh unescaped \`-maxdepth\` mutant caught (rc=1)"
+  else
+    bad "positive: merge-one.sh mutant expected rc=1, got rc=$LAST_RC: $LAST_OUT"
+  fi
+fi
+
+echo "── 2. Negative controls (must exit 0) ──"
+NEG="$TMPD/neg"
+mkdir -p "$NEG"
+
+cat > "$NEG/quoted_single.sh" <<'FIXEOF'
+cat <<'QEOF'
+`id`
+QEOF
+FIXEOF
+
+cat > "$NEG/quoted_double.sh" <<'FIXEOF'
+cat <<"DQEOF"
+`id`
+DQEOF
+FIXEOF
+
+cat > "$NEG/quoted_bs.sh" <<'FIXEOF'
+cat <<\BEOF
+`id`
+BEOF
+FIXEOF
+
+cat > "$NEG/quoted_tab.sh" <<'FIXEOF'
+cat <<-'TEOF'
+	`id`
+	TEOF
+FIXEOF
+
+cat > "$NEG/quoted_partial.sh" <<'FIXEOF'
+cat <<E'O'F
+`id`
+EOF
+FIXEOF
+
+cat > "$NEG/quoted_ansic.sh" <<'FIXEOF'
+cat <<$'CEOF'
+`id`
+CEOF
+FIXEOF
+
+cat > "$NEG/quoted_locale.sh" <<'FIXEOF'
+cat <<$"LEOF"
+`id`
+LEOF
+FIXEOF
+
+cat > "$NEG/escaped_bt.sh" <<'FIXEOF'
+cat <<EOF
+\`id\`
+EOF
+FIXEOF
+
+cat > "$NEG/odd_bs.sh" <<'FIXEOF'
+cat <<EOF
+\\\`id\`
+EOF
+FIXEOF
+
+cat > "$NEG/plain_cmdsubst.sh" <<'FIXEOF'
+cat <<EOF
+$(date +%H%M)
+EOF
+FIXEOF
+
+cat > "$NEG/outside_code.sh" <<'FIXEOF'
+x=`date +%H%M`
+# `comment outside heredoc`
+echo "$x"
+FIXEOF
+
+cat > "$NEG/herestring.sh" <<'FIXEOF'
+grep -q foo <<< "bar"
+echo `date`
+FIXEOF
+
+cat > "$NEG/arith_shift.sh" <<'FIXEOF'
+echo $((1 << 2))
+echo `date`
+FIXEOF
+
+for f in quoted_single.sh quoted_double.sh quoted_bs.sh quoted_tab.sh quoted_partial.sh quoted_ansic.sh quoted_locale.sh escaped_bt.sh odd_bs.sh plain_cmdsubst.sh outside_code.sh herestring.sh arith_shift.sh; do
+  run_guard "$NEG" "$f"
+  if [ "$LAST_RC" -eq 0 ]; then
+    ok "negative: $f accepted (rc=0)"
+  else
+    bad "negative: $f expected rc=0, got rc=$LAST_RC: $LAST_OUT"
+  fi
+done
+
+echo "── 3. # verified: <reason> opt-out contract ──"
+OPT="$TMPD/opt"
+mkdir -p "$OPT"
+
+cat > "$OPT/opener.sh" <<'FIXEOF'
+cat <<EOF # verified: #4838 deliberate test fixture
+`id`
+EOF
+FIXEOF
+
+cat > "$OPT/above.sh" <<'FIXEOF'
+# verified: #4838 deliberate test fixture
+cat <<EOF
+`id`
+EOF
+FIXEOF
+
+cat > "$OPT/bare.sh" <<'FIXEOF'
+# verified:
+cat <<EOF
+`id`
+EOF
+FIXEOF
+
+cat > "$OPT/body.sh" <<'FIXEOF'
+cat <<EOF
+# verified: #4838 inside body must not exempt
+`id`
+EOF
+FIXEOF
+
+for f in opener.sh above.sh; do
+  run_guard "$OPT" "$f"
+  if [ "$LAST_RC" -eq 0 ]; then
+    ok "opt-out: $f exempted (rc=0)"
+  else
+    bad "opt-out: $f expected rc=0, got rc=$LAST_RC: $LAST_OUT"
+  fi
+done
+
+for f in bare.sh body.sh; do
+  run_guard "$OPT" "$f"
+  if [ "$LAST_RC" -eq 1 ] && printf '%s' "$LAST_OUT" | grep -q 'unquoted-heredoc-backtick'; then
+    ok "opt-out: $f still rejected (rc=1)"
+  else
+    bad "opt-out: $f expected rc=1, got rc=$LAST_RC: $LAST_OUT"
+  fi
+done
+
+echo "── 4. parse-error detection & baseline handling ──"
+cat > "$FIX/parse_err.sh" <<'FIXEOF'
+echo "oops `foo (bar)`"
+FIXEOF
+run_guard "$FIX" "parse_err.sh"
+if [ "$LAST_RC" -eq 1 ] && printf '%s' "$LAST_OUT" | grep -q 'parse-error'; then
+  ok "parse-error: broken syntax fails rc=1"
+else
+  bad "parse-error: expected rc=1 + parse-error, got rc=$LAST_RC: $LAST_OUT"
+fi
+
+BASE_OK="$TMPD/base-ok.tsv"
+printf 'bare.sh\tunquoted-heredoc-backtick\t1\t#4838 exact baseline fixture\n' > "$BASE_OK"
+LAST_OUT="$(CHECK_HEREDOC_BACKTICKS_ROOT="$FIX" CHECK_HEREDOC_BACKTICKS_BASELINE="$BASE_OK" bash "$GUARD" bare.sh 2>&1)"
+LAST_RC=$?
+if [ "$LAST_RC" -eq 0 ]; then
+  ok "baseline: exact match exits 0"
+else
+  bad "baseline: exact match expected rc=0, got rc=$LAST_RC: $LAST_OUT"
+fi
+
+# Count+1 regression
+cat > "$FIX/bare2.sh" <<'FIXEOF'
+cat <<EOF
+`id`
+`uname`
+EOF
+FIXEOF
+BASE_LOW="$TMPD/base-low.tsv"
+printf 'bare2.sh\tunquoted-heredoc-backtick\t1\t#4838 lower than actual\n' > "$BASE_LOW"
+LAST_OUT="$(CHECK_HEREDOC_BACKTICKS_ROOT="$FIX" CHECK_HEREDOC_BACKTICKS_BASELINE="$BASE_LOW" bash "$GUARD" bare2.sh 2>&1)"
+LAST_RC=$?
+if [ "$LAST_RC" -eq 1 ] && printf '%s' "$LAST_OUT" | grep -q 'regression'; then
+  ok "baseline: count+1 regression fails rc=1"
+else
+  bad "baseline: regression expected rc=1, got rc=$LAST_RC: $LAST_OUT"
+fi
+
+# Stale baseline (expected 2, actual 1)
+BASE_STALE="$TMPD/base-stale.tsv"
+printf 'bare.sh\tunquoted-heredoc-backtick\t2\t#4838 stale entry\n' > "$BASE_STALE"
+LAST_OUT="$(CHECK_HEREDOC_BACKTICKS_ROOT="$FIX" CHECK_HEREDOC_BACKTICKS_BASELINE="$BASE_STALE" bash "$GUARD" bare.sh 2>&1)"
+LAST_RC=$?
+if [ "$LAST_RC" -eq 1 ] && printf '%s' "$LAST_OUT" | grep -q 'stale baseline'; then
+  ok "baseline: stale entry fails rc=1"
+else
+  bad "baseline: stale expected rc=1, got rc=$LAST_RC: $LAST_OUT"
+fi
+
+# Malformed baseline (missing #<issue>)
+BASE_BAD="$TMPD/base-bad.tsv"
+printf 'bare.sh\tunquoted-heredoc-backtick\t1\tno issue reference here\n' > "$BASE_BAD"
+LAST_OUT="$(CHECK_HEREDOC_BACKTICKS_ROOT="$FIX" CHECK_HEREDOC_BACKTICKS_BASELINE="$BASE_BAD" bash "$GUARD" bare.sh 2>&1)"
+LAST_RC=$?
+if [ "$LAST_RC" -eq 1 ] && printf '%s' "$LAST_OUT" | grep -q 'tracking issue'; then
+  ok "baseline: missing #<issue> fails rc=1"
+else
+  bad "baseline: missing #<issue> expected rc=1, got rc=$LAST_RC: $LAST_OUT"
+fi
+
+echo "── 5. Fail-closed exit-2 arms ──"
+LAST_OUT="$(SHFMT_BIN="$TMPD/no-such-shfmt" bash "$GUARD" "$FIX/bare.sh" 2>&1)"
+LAST_RC=$?
+if [ "$LAST_RC" -eq 2 ]; then
+  ok "fail-closed: missing SHFMT_BIN exits 2"
+else
+  bad "fail-closed: missing SHFMT_BIN expected rc=2, got rc=$LAST_RC: $LAST_OUT"
+fi
+
+cat > "$TMPD/fake-shfmt" <<'EOF'
+#!/bin/sh
+exit 0
+EOF
+chmod +x "$TMPD/fake-shfmt"
+LAST_OUT="$(SHFMT_BIN="$TMPD/fake-shfmt" bash "$GUARD" "$FIX/bare.sh" 2>&1)"
+LAST_RC=$?
+if [ "$LAST_RC" -eq 2 ] && printf '%s' "$LAST_OUT" | grep -q 'CANARY'; then
+  ok "fail-closed: fake SHFMT_BIN failing canary exits 2"
+else
+  bad "fail-closed: fake SHFMT_BIN expected rc=2 + CANARY, got rc=$LAST_RC: $LAST_OUT"
+fi
+
+LAST_OUT="$(CHECK_HEREDOC_BACKTICKS_ROOT="$FIX" bash "$GUARD" "does-not-exist.sh" 2>&1)"
+LAST_RC=$?
+if [ "$LAST_RC" -eq 2 ]; then
+  ok "fail-closed: missing explicit file exits 2"
+else
+  bad "fail-closed: missing explicit file expected rc=2, got rc=$LAST_RC: $LAST_OUT"
+fi
+
+# Broken MUST_DERIVE in temp git repo
+MD="$TMPD/must-derive"
+mkdir -p "$MD/bin"
+git -C "$MD" init -q
+printf 'echo ok\n' > "$MD/a.sh"
+printf '#!/usr/bin/env python3\nprint("not bash")\n' > "$MD/bin/harness"
+git -C "$MD" add a.sh bin/harness
+LAST_OUT="$(CHECK_HEREDOC_BACKTICKS_ROOT="$MD" bash "$GUARD" 2>&1)"
+LAST_RC=$?
+if [ "$LAST_RC" -eq 2 ] && printf '%s' "$LAST_OUT" | grep -q 'bin/harness'; then
+  ok "fail-closed: broken MUST_DERIVE exits 2"
+else
+  bad "fail-closed: broken MUST_DERIVE expected rc=2 + bin/harness, got rc=$LAST_RC: $LAST_OUT"
+fi
+
+echo "── 6. Live repository sweep ──"
+LIVE_OUT="$(bash "$GUARD" 2>&1)"
+LIVE_RC=$?
+if [ "$LIVE_RC" -eq 0 ]; then
+  ok "live repo sweep exits 0: $LIVE_OUT"
+else
+  bad "live repo sweep expected rc=0, got rc=$LIVE_RC: $LIVE_OUT"
+fi
+
+echo "================ RESULT: $pass passed, $fail failed ================"
+[ "$fail" -eq 0 ]
