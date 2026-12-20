@@ -163,8 +163,7 @@ rel_targets = sys.argv[6:]
 use_docker = use_docker_s == "1"
 
 UNQUOTED_HDOC_RE = re.compile(rb"(?<!<)<<(?!<)-?[ \t]*(?!['\"]|\$['\"]|\\[^\r\n])")
-UNQUOTED_TAB_HDOC_RE = re.compile(rb"(?<!<)<<-(?![ \t]*['\"]|[ \t]*\$['\"]|[ \t]*\\[^\r\n])")
-ODD_BS_TAB_CONT_RE = re.compile(rb"(?<!\\)(?:\\\\)*\\\r?\n\t")
+ODD_BS_RE = re.compile(rb"(?<!\\)(?:\\\\)*\\$")
 PARSE_ERR_RE = re.compile(r"^(.+?):([0-9]+):([0-9]+): ")
 VERIFIED_INLINE_RE = re.compile(r"(?:^|[ \t])#[ \t]*verified:[ \t]*\S")
 VERIFIED_ABOVE_RE = re.compile(r"^[ \t]*#[ \t]*verified:[ \t]*\S")
@@ -180,15 +179,6 @@ SHFMT="$2"
 TMPD="$(mktemp -d "${TMPDIR:-/tmp}/hdoc-bt.XXXXXX")" || exit 2
 trap 'rm -rf "$TMPD"' EXIT
 
-cat > "$TMPD/hdoc.awk" <<'AWKEOF'
-!in_h && /^\t*"Hdoc": \{$/ { match($0, /^\t*/); ind = substr($0, 1, RLENGTH); in_h = 1; next }
-in_h {
-  if (index($0, "\"Backquotes\": true") > 0) { found = 1; exit 0 }
-  if (substr($0, 1, length(ind) + 1) == ind "}") { in_h = 0 }
-}
-END { exit (found ? 0 : 1) }
-AWKEOF
-
 # 1. Startup canary (fail-closed exit 2)
 printf 'cat <<EOF\n`id`\nEOF\n' | "$SHFMT" --to-json -ln bash > "$TMPD/cpos.json" 2>"$TMPD/c.err" || {
   printf 'CANARY_POS_FAILED: %s\n' "$(head -n 1 "$TMPD/c.err")" >&2
@@ -198,18 +188,18 @@ grep -Fq '"Backquotes": true' "$TMPD/cpos.json" || {
   echo "CANARY_MISSING_BACKQUOTES" >&2
   exit 2
 }
-awk -f "$TMPD/hdoc.awk" "$TMPD/cpos.json" || {
-  echo "CANARY_POS_HDOC_AWK_FAILED" >&2
+grep -Fq '"Hdoc": {' "$TMPD/cpos.json" || {
+  echo "CANARY_MISSING_HDOC" >&2
   exit 2
 }
 printf "cat <<'EOF'\n\`id\`\nEOF\n" | "$SHFMT" --to-json -ln bash > "$TMPD/cneg.json" 2>"$TMPD/c.err" || {
   printf 'CANARY_NEG_FAILED: %s\n' "$(head -n 1 "$TMPD/c.err")" >&2
   exit 2
 }
-if awk -f "$TMPD/hdoc.awk" "$TMPD/cneg.json"; then
-  echo "CANARY_NEG_HDOC_AWK_FIRED" >&2
+grep -Fq '"Hdoc": {' "$TMPD/cneg.json" && grep -Fq '"SglQuoted"' "$TMPD/cneg.json" || {
+  echo "CANARY_NEG_MISSING_FIELDS" >&2
   exit 2
-fi
+}
 
 # Read target list and pre-filtered candidate list (already size-sorted desc) from stdin.
 : > "$TMPD/targets.txt"
@@ -263,11 +253,18 @@ while [ "$w" -lt "$N" ]; do
   if [ -f "$TMPD/list.$w" ]; then
     (
       : > "$TMPD/be.$w"
+      idx=0
       while IFS= read -r f; do
-        if "$SHFMT" --to-json -ln bash < "$f" 2>>"$TMPD/be.$w" | grep -Fq '"Backquotes": true'; then
-          if "$SHFMT" --to-json -ln bash < "$f" 2>>"$TMPD/be.$w" | awk -f "$TMPD/hdoc.awk"; then
-            printf '%s\n' "$f" >> "$TMPD/hits.$w"
-          fi
+        idx=$((idx + 1))
+        outf="$TMPD/j.$w.$idx.json"
+        if ! "$SHFMT" --to-json -ln bash < "$f" > "$outf" 2>>"$TMPD/be.$w"; then
+          printf 'STAGE_B_SHFMT_FAILED %s\n' "$f" >&2
+          exit 2
+        fi
+        if grep -Fq '"Hdoc": {' "$outf"; then
+          printf '%s\t%s\n' "$f" "$outf" >> "$TMPD/hits.$w"
+        else
+          rm -f "$outf"
         fi
       done < "$TMPD/list.$w"
       if [ -s "$TMPD/be.$w" ]; then
@@ -285,17 +282,13 @@ for pid in $pids; do
 done
 [ "$wrc" -eq 0 ] || exit "$wrc"
 
-# 4. Stage C: emit JSON ONLY for Stage B hit files
+# 4. Stage C: emit ALREADY-parsed JSON files containing Hdoc nodes (single shfmt pass per candidate)
 if ls "$TMPD"/hits.* >/dev/null 2>&1; then
-  sort -u "$TMPD"/hits.* | while IFS= read -r f; do
+  sort -u "$TMPD"/hits.* | while IFS="$(printf '\t')" read -r f outf; do
     [ -n "$f" ] || continue
-    "$SHFMT" --to-json -ln bash < "$f" > "$TMPD/out.json" 2>"$TMPD/out.err" || {
-      printf 'STAGE_C_FAILED %s: %s\n' "$f" "$(head -n 1 "$TMPD/out.err")" >&2
-      exit 2
-    }
-    sz=$(wc -c < "$TMPD/out.json" | tr -d ' ')
+    sz=$(wc -c < "$outf" | tr -d ' ')
     printf 'JSON\t%s\t%s\n' "$f" "$sz"
-    cat "$TMPD/out.json"
+    cat "$outf"
   done || exit 2
 fi
 '''
@@ -308,7 +301,6 @@ def die_py(msg: str, code: int = 2) -> None:
 
 def prefilter_candidates(rels):
     cands = []
-    tab_cont_hits = []
     for rel in rels:
         path = rel if os.path.isabs(rel) else os.path.join(root, rel)
         try:
@@ -319,15 +311,9 @@ def prefilter_candidates(rels):
         m = UNQUOTED_HDOC_RE.search(data)
         if m and b"`" in data[m.end():]:
             cands.append((len(data), rel))
-        m_tab = UNQUOTED_TAB_HDOC_RE.search(data)
-        if m_tab and b"`" in data[m_tab.end():]:
-            m_cont = ODD_BS_TAB_CONT_RE.search(data, m_tab.end())
-            if m_cont:
-                lineno = data[:m_cont.start()].count(b"\n") + 1
-                tab_cont_hits.append((rel, lineno))
     # Largest files first so workers do not tail-wait on a single huge script.
     cands.sort(key=lambda item: (-item[0], item[1]))
-    return [rel for _, rel in cands], tab_cont_hits
+    return [rel for _, rel in cands]
 
 
 def is_quoted_hdoc_word(word):
@@ -340,24 +326,38 @@ def is_quoted_hdoc_word(word):
     return False
 
 
-def walk_ast(node, rel, hits, hdoc_line=None):
+def walk_ast(node, rel, raw_data, raw_lines, hits, desyncs, hdoc_line=None):
     if isinstance(node, dict):
         if node.get("Hdoc") is not None and node.get("Word") is not None:
             if not is_quoted_hdoc_word(node["Word"]):
+                op = node.get("Op")
                 op_line = node.get("OpPos", {}).get("Line", 0)
-                walk_ast(node["Hdoc"], rel, hits, op_line)
+                end_line = node["Hdoc"].get("End", {}).get("Line", 0)
+                w_pos = node["Word"].get("Pos", {}).get("Offset", -1)
+                w_end = node["Word"].get("End", {}).get("Offset", -1)
+                if op not in ("<<", "<<-") or not (0 <= w_pos < w_end <= len(raw_data)) or not (1 <= end_line <= len(raw_lines)):
+                    desyncs.append((rel, op_line, end_line, f"L{op_line} unverifiable heredoc AST bounds (op={op!r}, end_line={end_line})"))
+                else:
+                    delim = raw_data[w_pos:w_end]
+                    raw_end = raw_lines[end_line - 1]
+                    is_tab = op == "<<-"
+                    matched = (raw_end.lstrip(b"\t") == delim) if is_tab else (raw_end == delim)
+                    prev_odd = (end_line - 1 > op_line) and bool(ODD_BS_RE.search(raw_lines[end_line - 2]))
+                    if not matched or prev_odd:
+                        desyncs.append((rel, op_line, end_line, f"L{op_line} unquoted {op} heredoc closed by shfmt at L{end_line} where bash keeps it open"))
+                walk_ast(node["Hdoc"], rel, raw_data, raw_lines, hits, desyncs, op_line)
             for k, v in node.items():
                 if k != "Hdoc":
-                    walk_ast(v, rel, hits, hdoc_line)
+                    walk_ast(v, rel, raw_data, raw_lines, hits, desyncs, hdoc_line)
             return
         if node.get("Type") == "CmdSubst" and node.get("Backquotes") is True and hdoc_line is not None:
             pos = node.get("Pos", {})
             hits.append((rel, hdoc_line, pos.get("Line", 0), pos.get("Col", 0)))
         for v in node.values():
-            walk_ast(v, rel, hits, hdoc_line)
+            walk_ast(v, rel, raw_data, raw_lines, hits, desyncs, hdoc_line)
     elif isinstance(node, list):
         for item in node:
-            walk_ast(item, rel, hits, hdoc_line)
+            walk_ast(item, rel, raw_data, raw_lines, hits, desyncs, hdoc_line)
 
 
 def file_sha256(rel: str) -> str:
@@ -430,7 +430,7 @@ def load_baseline(path):
     return base, errors
 
 
-cands, tab_cont_hits = prefilter_candidates(rel_targets)
+cands = prefilter_candidates(rel_targets)
 stdin_payload = "".join(f"T:{r}\n" for r in rel_targets) + "".join(f"C:{r}\n" for r in cands)
 
 if use_docker:
@@ -445,12 +445,19 @@ else:
 
 proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
 assert proc.stdin is not None and proc.stdout is not None and proc.stderr is not None
-proc.stdin.write(stdin_payload.encode("utf-8"))
-proc.stdin.close()
+try:
+    proc.stdin.write(stdin_payload.encode("utf-8"))
+except BrokenPipeError:
+    pass
+try:
+    proc.stdin.close()
+except BrokenPipeError:
+    pass
 
 parse_errors = []
 unexpected_stderr = []
 raw_hits = []
+raw_desyncs = []
 json_files = 0
 
 while True:
@@ -474,9 +481,16 @@ while True:
         blob = proc.stdout.read(int(sz_s))
         if len(blob) != int(sz_s):
             die_py(f"truncated JSON stream for {rel}", 2)
+        raw_path = rel if os.path.isabs(rel) else os.path.join(root, rel)
+        try:
+            with open(raw_path, "rb") as fh:
+                raw_data = fh.read()
+        except OSError as exc:
+            die_py(f"cannot read '{rel}': {exc}", 2)
+        raw_lines = [ln[:-1] if ln.endswith(b"\r") else ln for ln in raw_data.split(b"\n")]
         json_files += 1
         obj = json.loads(blob)
-        walk_ast(obj, rel, raw_hits, None)
+        walk_ast(obj, rel, raw_data, raw_lines, raw_hits, raw_desyncs, None)
     else:
         unexpected_stderr.append(f"unexpected pipeline output: {line}")
 
@@ -504,14 +518,16 @@ for rel, opener_line, bt_line, col in sorted(raw_hits):
 for rel, lineno, eline in sorted(parse_errors):
     findings.append((rel, "parse-error", lineno, eline))
 
-for rel, lineno in sorted(tab_cont_hits):
-    findings.append((
-        rel,
-        "heredoc-tab-continuation",
-        lineno,
-        f"{rel}:{lineno}: unquoted <<- heredoc followed by odd-backslash line continuation into a tab-indented line "
-        f"(shfmt v3.15.0 closes <<- early where bash keeps it open; rewrite without trailing backslash before tab line)",
-    ))
+# Universal AST-vs-POSIX terminator mismatch check (intentionally outside VALID_RULES and
+# not `# verified:` exempt — catches shfmt v3.15.0 early-close bugs such as <<- odd-backslash
+# tab continuations, ${x}EOF, $(cmd)EOF, $((expr))EOF, and comment backticks after early close).
+seen_desyncs = set()
+for rel, op_line, end_line, msg in sorted(raw_desyncs):
+    dkey = (rel, op_line, end_line, msg)
+    if dkey in seen_desyncs:
+        continue
+    seen_desyncs.add(dkey)
+    findings.append((rel, "heredoc-parser-desync", op_line, msg))
 
 # Aggregate actual counts per (file, rule)
 actual_counts = {}

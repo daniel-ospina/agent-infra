@@ -93,14 +93,23 @@ else
   fi
 fi
 
-# shfmt v3.15.0 closes <<- early on a tab-indented delimiter after an odd backslash-newline (#4859)
+# Universal AST-vs-POSIX terminator mismatch checks (#4859): catch all shfmt v3.15.0 early-close bugs
+# (<<- odd-backslash tab continuation, backslash-only continuation, ${x}EOF, $(cmd)EOF, $((expr))EOF,
+# and backticks inside comments after an early close).
 printf 'cat > out.txt <<-EOF\nbody\\\n\tEOF\n`echo LIVE`\n\tEOF\n' > "$FIX/tab_bs_cont.sh"
-run_guard "$FIX" "tab_bs_cont.sh"
-if [ "$LAST_RC" -eq 1 ] && grep -q 'heredoc-tab-continuation' <<<"$LAST_OUT"; then
-  ok "positive: <<- odd-backslash tab continuation caught fail-closed (rc=1)"
-else
-  bad "positive: tab_bs_cont.sh expected rc=1 + heredoc-tab-continuation, got rc=$LAST_RC: $LAST_OUT"
-fi
+printf 'cat <<-EOF\n\\\n\tEOF\n`echo LIVE`\n\tEOF\n' > "$FIX/tab_bs_only.sh"
+printf 'cat <<EOF\n${x}EOF\n`echo LIVE`\nEOF\n' > "$FIX/exp_brace_delim.sh"
+printf 'cat <<EOF\n$(echo hi)EOF\n`echo LIVE`\nEOF\n' > "$FIX/exp_cmdsub_delim.sh"
+printf 'cat <<EOF\n$((1+1))EOF\n`echo LIVE`\nEOF\n' > "$FIX/exp_arith_delim.sh"
+printf 'cat <<EOF\n${x}EOF\n# `echo LIVE`\nEOF\n' > "$FIX/exp_comment_bt.sh"
+for df in tab_bs_cont.sh tab_bs_only.sh exp_brace_delim.sh exp_cmdsub_delim.sh exp_arith_delim.sh exp_comment_bt.sh; do
+  run_guard "$FIX" "$df"
+  if [ "$LAST_RC" -eq 1 ] && grep -q 'heredoc-parser-desync' <<<"$LAST_OUT"; then
+    ok "positive: desync $df caught fail-closed (rc=1)"
+  else
+    bad "positive: desync $df expected rc=1 + heredoc-parser-desync, got rc=$LAST_RC: $LAST_OUT"
+  fi
+done
 
 echo "── 2. Negative controls (must exit 0) ──"
 NEG="$TMPD/neg"
@@ -120,6 +129,14 @@ if [ "$LAST_RC" -eq 0 ]; then
   ok "negative: tab_bs_quoted.sh accepted (rc=0)"
 else
   bad "negative: tab_bs_quoted.sh expected rc=0, got rc=$LAST_RC: $LAST_OUT"
+fi
+
+printf "cat <<'EOF'\n\${x}EOF\n\`echo LIVE\`\nEOF\n" > "$NEG/exp_brace_quoted.sh"
+run_guard "$NEG" "exp_brace_quoted.sh"
+if [ "$LAST_RC" -eq 0 ]; then
+  ok "negative: exp_brace_quoted.sh accepted (rc=0)"
+else
+  bad "negative: exp_brace_quoted.sh expected rc=0, got rc=$LAST_RC: $LAST_OUT"
 fi
 
 cat > "$NEG/quoted_single.sh" <<'FIXEOF'
