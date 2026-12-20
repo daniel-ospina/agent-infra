@@ -2527,7 +2527,7 @@ run_checks() {
         # without a digest IS "no head-bound record" — and the second names what
         # was tried, so a lane with a pre-#2982 marker is not left guessing.
         fail c "no head-bound code-review record for $GH_REPO#$PR_NUMBER — check (c) accepts ONLY the record-review.sh artifact for THIS PR at the CURRENT head (${PR_HEAD:0:12}…). A phrase in the PR body or a commit message ('code-review', 'reviewer', 'VGATE', …) is NOT evidence — it names no review, no PR and no revision (#1825). [$REV_NONE]"
-        echo "       Carry check: the record for $GH_REPO#$PR_NUMBER is at an OLDER head (${C_NODIGEST_HEAD:0:12}…) and carries NO diff digest (`diff=<64hex>` predates it), so whether the reviewed diff is unchanged cannot be established."
+        echo "       Carry check: the record for $GH_REPO#$PR_NUMBER is at an OLDER head (${C_NODIGEST_HEAD:0:12}…) and carries NO diff digest (\`diff=<64hex>\` predates it), so whether the reviewed diff is unchanged cannot be established."
         echo "      Missing: the code-review record marker for this PR at this head (or an older-head marker carrying its diff digest)."
         echo "      Invoke:  re-record NAMING THE EARLIER head the record carries — record-review.sh $PR_NUMBER ${C_NODIGEST_HEAD} <same verdict> $GH_REPO — which is the producer's carry-forward (it re-binds the verified record to ${PR_HEAD:0:12}…), not a review cycle; naming the current head instead is a FRESH mint, which it refuses for a clean verdict without --evidence. Run the code-review skill only if the diff changed."
       else

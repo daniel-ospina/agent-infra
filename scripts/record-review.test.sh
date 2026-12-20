@@ -14652,7 +14652,7 @@ git -C "$DG" checkout -q pr >/dev/null 2>&1 || true
 #       ALONE decides: ACCEPTANCE. Without the `HEAD`/`@` alternatives the parser cannot see
 #       `BASE..HEAD` at all, the pair is never compared, `_any` stays 0, and an HONEST artifact is
 #       refused with "does not STATE the range" — a false block on the one spelling this arm adds.
-MUT="$(mk_mutant notipspell '[[:space:]]*([0-9a-fA-F]{4,40}|[Hh][Ee][Aa][Dd]|@)(@\{[^}]*\}|\{[^}]*\}|[^0-9A-Za-z_/+=$%&@~^{}-]|$|[0-9A-Za-z_/+=%$&@~^{}-]+) ]]; do' '[[:space:]]*([0-9a-fA-F]{4,40})(@\{[^}]*\}|\{[^}]*\}|[^0-9A-Za-z_/+=$%&@~^{}-]|$|[0-9A-Za-z_/+=%$&@~^{}-]+) ]]; do')"
+MUT="$(mk_mutant notipspell '[[:space:]]*([0-9a-fA-F]{4,40}|[Hh][Ee][Aa][Dd]|@)(@\{[^}]*\}|\{[^}]*\}|(&|[^0-9A-Za-z_/+=%$@~^{}-])|$|(&|[0-9A-Za-z_/+=%$@~^{}-])+) ]]; do' '[[:space:]]*([0-9a-fA-F]{4,40})(@\{[^}]*\}|\{[^}]*\}|[^0-9A-Za-z_/+=$%&@~^{}-]|$|[0-9A-Za-z_/+=%$&@~^{}-]+) ]]; do')"
 mut_check "M40 the tip spelling on the right of a parsed range" 425258 "$DG_HEAD" "delta:$DG_BASE..$DG_HEAD+comment:42525901" refused STUB_EVIDENCE_AT="2026-02-01T00:00:00Z" STUB_EVIDENCE_BODY="reviewed delta:${DG_BASE}..HEAD; no issues found."
 # M41 — THE TIP-RELATIVE SHAPE. Narrowing the shape test back to the literal `HEAD`/`head`/`@`
 #       list restores the pre-fix state exactly, so 20h50's `<head-sha>~1..<head-sha>` must be
@@ -14820,7 +14820,7 @@ fi
 # M60 — THE PARSER'S RIGHT-HAND TOKEN BOUNDARY (P1). Removing the continuation group restores the
 #       prefix match exactly, so `..HEADER` — a ref NAME at a mid commit — is truncated to the tip,
 #       compared as `$to`, and the narrowed claim is ACCEPTED with a signed `clean`. 20h73b's body.
-MUT="$(mk_mutant notipboundary '([0-9a-fA-F]{4,40}|[Hh][Ee][Aa][Dd]|@)(@\{[^}]*\}|\{[^}]*\}|[^0-9A-Za-z_/+=$%&@~^{}-]|$|[0-9A-Za-z_/+=%$&@~^{}-]+) ]]; do' '([0-9a-fA-F]{4,40}|[Hh][Ee][Aa][Dd]|@) ]]; do')"
+MUT="$(mk_mutant notipboundary '([0-9a-fA-F]{4,40}|[Hh][Ee][Aa][Dd]|@)(@\{[^}]*\}|\{[^}]*\}|(&|[^0-9A-Za-z_/+=%$@~^{}-])|$|(&|[0-9A-Za-z_/+=%$@~^{}-])+) ]]; do' '([0-9a-fA-F]{4,40}|[Hh][Ee][Aa][Dd]|@) ]]; do')"
 mut_check "M60 a tip spelling is a WHOLE token — the parser's right-hand boundary" 425378 "$DG_HEAD" "delta:$DG_BASE..$DG_HEAD+comment:42537901" accepted STUB_EVIDENCE_AT="2026-02-01T00:00:00Z" STUB_EVIDENCE_BODY="I only actually reviewed delta:${DG_BASE}..HEADER; the rest was not read."
 # M61 RETIRED (twenty-sixth cycle) — SUBSUMED, and the substitution is the improvement. The cell
 #       rewrote the case-variant arm to assume the tip; the vector still refused, because the arm that
@@ -14852,7 +14852,7 @@ I only actually reviewed deltatip..; the rest was not read."
 #       commit — is truncated to the tip, compared as `$to`, and the narrowed claim is ACCEPTED with a
 #       signed `clean`. 20h77's body, and 20h77b is the control that keeps the fix from being widened
 #       into a false block.
-MUT="$(mk_mutant notiprefalpha '([0-9a-fA-F]{4,40}|[Hh][Ee][Aa][Dd]|@)(@\{[^}]*\}|\{[^}]*\}|[^0-9A-Za-z_/+=$%&@~^{}-]|$|[0-9A-Za-z_/+=%$&@~^{}-]+) ]]; do' '([0-9a-fA-F]{4,40}|[Hh][Ee][Aa][Dd]|@)(@\{[^}]*\}|[^0-9A-Za-z_/-]|$) ]]; do')"
+MUT="$(mk_mutant notiprefalpha '([0-9a-fA-F]{4,40}|[Hh][Ee][Aa][Dd]|@)(@\{[^}]*\}|\{[^}]*\}|(&|[^0-9A-Za-z_/+=%$@~^{}-])|$|(&|[0-9A-Za-z_/+=%$@~^{}-])+) ]]; do' '([0-9a-fA-F]{4,40}|[Hh][Ee][Aa][Dd]|@)(@\{[^}]*\}|[^0-9A-Za-z_/-]|$) ]]; do')"
 mut_check "M65 a ref-legal continuation ('+') keeps the token a NAME — the parser's continuation class" 425400 "$DG_HEAD" "delta:$DG_BASE..$DG_HEAD+comment:42540101" accepted STUB_EVIDENCE_AT="2026-02-01T00:00:00Z" STUB_EVIDENCE_BODY="I only actually reviewed delta:${DG_BASE}..HEAD+1; the rest was not read."
 # M66 — A DIGIT-INITIAL REF NAME IS AN OPERAND (P1, twenty-third cycle). Restoring the letter-initial
 #       alternative makes the arm skip `3698-fix..` (matching the suffix `fix`, resolving nothing,
@@ -14877,7 +14877,7 @@ I re-read Head.. end to end."
 # M69 — A BRACE ON THE TIP IS A SELECTOR, AND IT IS DECIDED (twenty-third cycle). Removing the brace
 #       group from the boundary makes `..HEAD@{0}` unparseable again — the identity spelling the fix
 #       restores — so the cell must REFUSE under the mutant and the shipped vector accepts.
-MUT="$(mk_mutant nobraceboundary '(@\{[^}]*\}|\{[^}]*\}|[^0-9A-Za-z_/+=$%&@~^{}-]|$|[0-9A-Za-z_/+=%$&@~^{}-]+) ]]; do' '([^0-9A-Za-z_/+=$%&@~^{}-]|$) ]]; do')"
+MUT="$(mk_mutant nobraceboundary '(@\{[^}]*\}|\{[^}]*\}|(&|[^0-9A-Za-z_/+=%$@~^{}-])|$|(&|[0-9A-Za-z_/+=%$@~^{}-])+) ]]; do' '([^0-9A-Za-z_/+=$%&@~^{}-]|$) ]]; do')"
 mut_check "M69 an IDENTITY reflog brace on the tip is the attested head — the brace is a selector group, not a name character" 425416 "$DG_HEAD" "delta:$DG_BASE..$DG_HEAD+comment:42541701" refused STUB_EVIDENCE_AT="2026-02-01T00:00:00Z" STUB_EVIDENCE_BODY="reviewed delta:${DG_BASE}..HEAD@{0}, which is the same commit; no issues found."
 # M70 — THE BRACE DECIDES THE POSITION, THE OPERAND DECIDES THE NAME (twenty-fourth cycle, P1). Keying
 #       the brace branch on the SPELLING alone is the shipped-then-caught regression: with a tag `head`
@@ -14902,7 +14902,7 @@ mut_check "M71 a symbolic brace on the BARE operand is decided, not read as the 
 git -C "$DG" branch -f 'hEaD+1' "$DG_A1" >/dev/null 2>&1 || true
 MUT="$(mk_mutant nopeelfull '        _scand="${_straw}${_srun}"' '        _scand="$_straw"')"
 mut_check "M72 a tip-word base whose continuation IS a ref is resolved WHOLE, not read as the tip" 425436 "$DG_HEAD" "delta:$DG_BASE..$DG_HEAD+comment:42543701" accepted STUB_EVIDENCE_AT="2026-02-01T00:00:00Z" STUB_EVIDENCE_BODY="I only actually reviewed delta:${DG_BASE}..hEaD+1; the rest was not read."
-MUT="$(mk_mutant norunboundary '[^0-9A-Za-z_/+=$%&@~^{}-]|$|[0-9A-Za-z_/+=%$&@~^{}-]+) ]]; do' '[^0-9A-Za-z_/+=$%&@~^{}-]|$) ]]; do')"
+MUT="$(mk_mutant norunboundary '(&|[^0-9A-Za-z_/+=%$@~^{}-])|$|(&|[0-9A-Za-z_/+=%$@~^{}-])+) ]]; do' '[^0-9A-Za-z_/+=$%&@~^{}-]|$) ]]; do')"
 mut_check "M74 a name-legal run after the range is ADMITTED, so an artifact quoting its own evidence ref is not refused" 425438 "$DG_HEAD" "delta:$DG_BASE..$DG_HEAD+comment:42543901" refused STUB_EVIDENCE_AT="2026-02-01T00:00:00Z" STUB_EVIDENCE_BODY="reviewed delta:${DG_BASE}..${DG_HEAD}+comment:42543901; no issues found."
 # M83 — THE MIRROR OMISSION IS REFUSED (P1, twenty-eighth cycle). NUMBERED M80.
 #       Disabling the arm restores the fail-open: `..<head>` beside the honest range mints a signed clean over the whole range while
@@ -15148,7 +15148,7 @@ git -C "$DG" branch -D ce41c945 >/dev/null 2>&1 || true
 #       `%` from the run alternative puts it in neither class again — the endpoint can neither continue
 #       nor end a token — so the honest `..<HEAD>%3` is refused as unparseable. 20h85d's body. (It is
 #       M80, not M78, because the same cycle's selector cell above already took M78/M79.)
-MUT="$(mk_mutant nopercentrun '|$|[0-9A-Za-z_/+=%$&@~^{}-]+) ]]; do' '|$|[0-9A-Za-z_/+=$&@~^{}-]+) ]]; do')"
+MUT="$(mk_mutant nopercentrun '|$|(&|[0-9A-Za-z_/+=%$@~^{}-])+) ]]; do' '|$|[0-9A-Za-z_/+=$&@~^{}-]+) ]]; do')"
 mut_check "M80 a name-legal punctuation run ('%') continues the token, so the honest range parses" 425462 "$DG_HEAD" "delta:$DG_BASE..$DG_HEAD+comment:42546301" refused STUB_EVIDENCE_AT="2026-02-01T00:00:00Z" STUB_EVIDENCE_BODY="reviewed delta:${DG_BASE}..HEAD%3 of it; no issues found."
 
 # M81 — A SELECTOR IS PART OF THE TOKEN (P1, twenty-seventh cycle). NUMBERED M78 WHEN WRITTEN: a
@@ -15157,7 +15157,7 @@ mut_check "M80 a name-legal punctuation run ('%') continues the token, so the ho
 #       Taking `~ ^ { }` back out of the run
 #       class restores the one-character cut, so `..<B>^{commit}` peels onto `<B>^` — the PARENT — and
 #       the honest identity spelling is refused. 20h87's body.
-MUT="$(mk_mutant noselrun '[^0-9A-Za-z_/+=$%&@~^{}-]|$|[0-9A-Za-z_/+=%$&@~^{}-]+) ]]' '[^0-9A-Za-z_/+=$%&@-]|$|[0-9A-Za-z_/+=%$&@-]+) ]]')"
+MUT="$(mk_mutant noselrun '(&|[^0-9A-Za-z_/+=%$@~^{}-])|$|(&|[0-9A-Za-z_/+=%$@~^{}-])+) ]]' '[^0-9A-Za-z_/+=$%&@-]|$|[0-9A-Za-z_/+=%$&@-]+) ]]')"
 mut_check "M81 an identity selector on the endpoint is part of the token, not a one-character run" 425470 "$DG_HEAD" "delta:$DG_BASE..$DG_HEAD+comment:42547101" refused STUB_EVIDENCE_AT="2026-02-01T00:00:00Z" STUB_EVIDENCE_BODY="reviewed delta:${DG_BASE}..${DG_HEAD}^{commit}; no issues found."
 # M82 — THE OPERAND IS RESOLVED BEFORE THE IDENTITY SKIPS (P1, twenty-seventh cycle). NUMBERED M79.
 #       Disabling that resolution restores the fail-open: `afterhead^{commit}..HEAD` is an EMPTY range the arm never
