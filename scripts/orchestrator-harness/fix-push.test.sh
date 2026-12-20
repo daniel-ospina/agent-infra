@@ -125,13 +125,13 @@ ck "$(cat "$RECORDER_LOG")" "" "C: no re-mint is attempted"
 
 echo "── D. a FAILED push: git's own code, and no carry attempt ──"
 : > "$RECORDER_LOG"
-( cd "$T/wt" && git remote set-url origin "$T/nonexistent.git" )
+git -C "$T/wt" remote set-url origin "$T/nonexistent.git"
 out="$(CC_TOKEN=carry run_sut 2>&1)"; rc=$?
 [ "$rc" -ne 0 ] && ok "D: a failed push exits non-zero (git's code)" || bad "D: a failed push exited 0"
 ck "$(cat "$RECORDER_LOG")" "" "D: no record step was attempted after a failed push"
 grep -q 'NO record step was attempted' <<<"$out" && ok "D: it says nothing was attempted" \
   || bad "D: the failure does not say the record step was skipped"
-( cd "$T/wt" && git remote set-url origin "$T/origin.git" )
+git -C "$T/wt" remote set-url origin "$T/origin.git"
 
 echo "── E. an AMBIGUOUS head (origin moved) is refused, not re-bound ──"
 # The race is made deterministic with a `git` shim (the SUT shells out to `git` by NAME): `push` reports
