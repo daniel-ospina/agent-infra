@@ -1149,12 +1149,36 @@ def lane_landed(ws, before_size, sentinel, timeout=LAND_TIMEOUT_S):
     return False
 
 
+def _load_cmux_payload():
+    """Load `scripts/lib/cmux_payload.py` (repo-first, then $AGENT_INFRA_PATH, then farmed $SCRIPTS)."""
+    import importlib.util
+    here = os.path.dirname(os.path.abspath(__file__))
+    candidates = [os.path.join(here, "lib", "cmux_payload.py")]
+    infra = os.environ.get("AGENT_INFRA_PATH", "")
+    if infra:
+        candidates.append(os.path.join(infra, "scripts", "lib", "cmux_payload.py"))
+    candidates.append(os.path.join(os.path.expanduser("~"), ".pi", "agent", "scripts", "lib", "cmux_payload.py"))
+    for path in candidates:
+        if not os.path.isfile(path):
+            continue
+        try:
+            spec = importlib.util.spec_from_file_location("_cmux_payload_lib", path)
+            if spec and spec.loader:
+                mod = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(mod)
+                if hasattr(mod, "deliver_verified"):
+                    return mod
+        except Exception:                                      # noqa: BLE001
+            continue
+    return None
+
+
 def notify_lane(title, ws, repo, n, dry):
     """Tell the lane the owner answered. Returns a short verdict string.
 
-    Delivery goes through `tools/cmux_dispatch.py` rather than a bare `cmux send`,
-    because a send that never becomes a turn is the failure mode that already cost a
-    dispatch cycle (#5204) - and the caller here cannot see the pane.
+    Delivery goes through `scripts/lib/cmux_payload.py` deliver_verified rather
+    than a bare `cmux send`, preserving mid-turn queueing semantics while
+    refusing to report unverified sends as delivered (#1187 / #4881).
     """
     sentinel = f"The owner has answered your question on {repo}#{n}"
     body = (
@@ -1175,45 +1199,35 @@ def notify_lane(title, ws, repo, n, dry):
             before = os.path.getsize(f)
         except Exception:
             before = None
-    brief = f"/tmp/owner-answer-{os.getpid()}.txt"
-    with open(brief, "w") as fh:
-        fh.write(body)
-    # ── DELIVERY MECHANISM ────────────────────────────────────────────────────
-    # Use the QUEUEING send, NOT tools/cmux_dispatch.py. The dispatcher verifies
-    # delivery by requiring the message to become the pane's latest SUBMITTED
-    # message, which needs a free composer — so on a lane that is mid-turn (i.e.
-    # every lane that is actually working) it waits out its whole timeout and
-    # returns non-zero. Measured 2026-09-27: it timed out after 180s on
-    # `6 Durability core` while that lane was perfectly healthy, which converted an
-    # answer the scan had just found into an answer the lane never got.
-    # A plain send QUEUES, and pi consumes it when the current turn ends. The
-    # verification below does not depend on the dispatcher, so nothing is lost.
-    #
-    # ⛔ ONE LINE ONLY: a newline in the payload IS Enter, so a multi-line body
-    # would be submitted as several separate turns and arrive as fragments.
+    mod = _load_cmux_payload()
+    if mod is not None:
+        vtimeout = mod.resolve_verify_timeout("ASK_OWNER_VERIFY_TIMEOUT", LAND_TIMEOUT_S, 90.0)
+        verdict, diag = mod.deliver_verified(
+            ws, body, timeout_s=vtimeout, session_file=f, session_base=before
+        )
+        verdict = verdict or "NO-VERDICT"
+        if verdict == "VERIFIED":
+            return f"NOTIFIED {title} (verdict=VERIFIED){diag}"
+        if verdict == "SUBMIT_FAILED":
+            return (f"NOTIFY-NOT-SUBMITTED {title} verdict=SUBMIT_FAILED{diag} - "
+                    f"terminating Enter failed; submit in that pane rather than re-sending")
+        if verdict == "PANE_ONLY":
+            return (f"NOTIFY-PANE-ONLY {title} verdict=PANE_ONLY{diag} - "
+                    f"tail visible on pane, submission unproven within {int(vtimeout)}s")
+        return (f"NOTIFY-UNCONFIRMED {title} verdict={verdict}{diag} - "
+                f"payload tail not verified within {int(vtimeout)}s")
     flat = " ".join(body.split())
     rc, out, _ = sh_status(["cmux", "send", "--workspace", ws, flat + "\n"],
                            timeout=45)
-    try:
-        os.unlink(brief)
-    except Exception:
-        pass
-    if rc == 0:
-        return f"NOTIFIED {title}"
     landed = lane_landed(ws, before, sentinel)
     if landed:
-        return f"NOTIFIED {title} (dispatcher said rc={rc}; transcript confirms)"
+        return f"NOTIFIED {title} (checker unavailable; transcript confirms)"
     if landed is None:
-        return (f"NOTIFY-UNVERIFIABLE {title} rc={rc} - the pane has no session "
+        return (f"NOTIFY-UNVERIFIABLE {title} verdict=NO-USABLE-CHECKER rc={rc} - the pane has no session "
                 f"binding, so delivery cannot be checked from here")
-    # NOT "it did not arrive". The dispatcher's own check is known-unreliable (#5204),
-    # and this branch has already produced one false negative on a message that had
-    # demonstrably arrived. So the claim is limited to what is known: not confirmed
-    # within the window. `owner-answered` is applied either way, because spamming the
-    # lane every tick is worse than one human lookup.
-    return (f"NOTIFY-UNCONFIRMED {title} rc={rc} {out.strip()[:60]} - not seen in "
+    return (f"NOTIFY-UNCONFIRMED {title} verdict=NO-USABLE-CHECKER rc={rc} {out.strip()[:60]} - not seen in "
             f"the lane's transcript within {LAND_TIMEOUT_S}s. Check that pane before "
-            f"carrying it by hand; the dispatcher has reported this falsely before")
+            f"carrying it by hand; the checker was unavailable")
 
 
 def scan(dry):

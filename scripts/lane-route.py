@@ -88,6 +88,30 @@ def _cmux(argv, timeout=45):
         return 1, "", "cmux-unavailable"
 
 
+def _load_cmux_payload():
+    """Load `scripts/lib/cmux_payload.py` (repo-first, then $AGENT_INFRA_PATH, then farmed $SCRIPTS)."""
+    import importlib.util
+    here = os.path.dirname(os.path.abspath(__file__))
+    candidates = [os.path.join(here, "lib", "cmux_payload.py")]
+    infra = os.environ.get("AGENT_INFRA_PATH", "")
+    if infra:
+        candidates.append(os.path.join(infra, "scripts", "lib", "cmux_payload.py"))
+    candidates.append(os.path.join(SCRIPTS, "lib", "cmux_payload.py"))
+    for path in candidates:
+        if not os.path.isfile(path):
+            continue
+        try:
+            spec = importlib.util.spec_from_file_location("_cmux_payload_lib", path)
+            if spec and spec.loader:
+                mod = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(mod)
+                if hasattr(mod, "deliver_verified"):
+                    return mod
+        except Exception:                                      # noqa: BLE001
+            continue
+    return None
+
+
 class CmuxSurface(triage_arms.Surface):
     """The real surface. Every failure to answer is `None`/`False` — never a success-shaped default.
 
@@ -105,6 +129,8 @@ class CmuxSurface(triage_arms.Surface):
         # check degenerates into a self-check in production while reading as a property.
         # The payload is the FLATTENED form (one line: a newline in `cmux send` submits its own turn).
         self.last_sent = {}
+        self.last_verdict = {}
+        self.last_diag = {}
 
 
     def list_workspaces(self):
@@ -135,15 +161,32 @@ class CmuxSurface(triage_arms.Surface):
         return rc == 0
 
     def send(self, ws, text):
-        # ⛔ ONE LINE ONLY: a newline in the payload IS Enter, so a multi-line body arrives as
-        # several separate turns (`cadence-nudge.sh` records the owner's "it's a mess" report).
+        # ⛔ ONE LINE ONLY + verified delivery (#1187 / #4881): fail closed on
+        # anything other than VERIFIED so mandate/continue checks never credit a
+        # truncated, unsubmitted, or unverified send.
         flat = " ".join((text or "").split())
-        rc, _, _ = _cmux(["send", "--workspace", ws, flat + "\n"])
-        if rc == 0:
-            # Recorded only on a successful send: a refused send typed nothing, and claiming a record
-            # for it would let the mandate check read text the lane never received.
+        mod = _load_cmux_payload()
+        if mod is None:
+            rc, _, err = _cmux(["send", "--workspace", ws, flat + "\n"])
+            self.last_verdict[ws] = "NO-USABLE-CHECKER"
+            self.last_diag[ws] = " diag=[payload checker unavailable; rc=%d %s]" % (
+                rc, " ".join((err or "").split())[:120])
+            return False
+        vtimeout = mod.resolve_verify_timeout("LANE_ROUTE_VERIFY_TIMEOUT", 45.0, 60.0)
+        verdict, diag = mod.deliver_verified(
+            ws,
+            text,
+            timeout_s=vtimeout,
+            session_file=self.sessions.get(ws),
+            session_base=self.transcript_size(ws),
+        )
+        verdict = verdict or "NO-VERDICT"
+        self.last_verdict[ws] = verdict
+        self.last_diag[ws] = diag
+        if verdict == "VERIFIED":
             self.last_sent[ws] = flat
-        return rc == 0
+            return True
+        return False
 
     def transcript_size(self, ws):
         path = self.sessions.get(ws)

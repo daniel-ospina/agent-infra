@@ -65,6 +65,7 @@ from __future__ import annotations
 import argparse
 import glob
 import json
+import math
 import os
 import re
 import subprocess
@@ -96,6 +97,22 @@ PANE_ONLY = "PANE_ONLY"
 # pane-only send may have been submitted and merely not yet flushed, while this one demonstrably was
 # not — and the remedy is "press Enter in that pane", never "re-send" (#1881 review P2).
 SUBMIT_FAILED = "SUBMIT_FAILED"
+NO_VERDICT = "NO-VERDICT"
+_KNOWN_VERDICTS = frozenset((VERIFIED, PANE_ONLY, SUBMIT_FAILED, UNVERIFIED))
+
+
+def resolve_verify_timeout(env_name: str, default_s: float, max_s: float) -> float:
+    """Parse `env_name` as a finite non-negative timeout clamped to `max_s`."""
+    raw = os.environ.get(env_name, "").strip()
+    if not raw:
+        return min(float(default_s), float(max_s))
+    try:
+        val = float(raw)
+    except ValueError:
+        return min(float(default_s), float(max_s))
+    if not math.isfinite(val) or val < 0.0:
+        return min(float(default_s), float(max_s))
+    return min(val, float(max_s))
 
 
 def flatten(text: str) -> str:
@@ -556,36 +573,17 @@ def _warn(message: str) -> None:
         pass
 
 
-def send_verified(workspace: str, text: str, *, run=None, sleep=time.sleep,
-                  tail_chars: int = DEFAULT_TAIL_CHARS,
-                  screen_lines: int = DEFAULT_SCREEN_LINES,
-                  timeout_s: float = DEFAULT_VERIFY_TIMEOUT_S,
-                  poll_s: float = DEFAULT_POLL_S,
-                  surface: str | None = None) -> tuple[str, str]:
-    """Send `text` to `workspace`, then verify its tail on the pane.
-
-    Returns ``(VERIFIED|PANE_ONLY|SUBMIT_FAILED|UNVERIFIED, last_screen)``. Never raises on a clean
-    send failure — a non-zero `cmux` exit or an unreadable surface folds into
-    ``UNVERIFIED``, which is the loud verdict the caller must surface.
-
-    ``VERIFIED`` requires SUBMISSION evidence (the tail marker appended to the lane's transcript after
-    the pre-send baseline). ``PANE_ONLY`` means the tail is visible on the surface but nothing proves
-    it was submitted — a pane that still shows an earlier message with the same body, or a transcript
-    that could not be consulted. It is NOT a delivery verdict, and a caller that treats it as one
-    re-opens #1187. ``SUBMIT_FAILED`` means the terminating Enter failed (it raised, or `cmux` exited
-    non-zero): submission was never attempted, and the remedy is to submit in that pane, never to
-    re-send. A non-zero exit from the PAYLOAD send itself folds into ``UNVERIFIED`` — nothing was
-    typed, so there is no submission to reason about — and its cause is written to stderr, because the
-    caller's arm promises the operator those diagnostics.
-
-    ⛔ THE PAYLOAD IS FLATTENED HERE, IN THE SHARED SEAM (#1881 review P2). It used to be flattened in
-    `_main` only, so the module's own documented API — and every adopter the PR body names — still
-    submitted a multi-line order one Enter per line, re-opening #1799 one call level below the only
-    place that closed it.
-
-    `run` and `sleep` are seams so the send/verify loop can be exercised without
-    a live cmux.
-    """
+def _send_verified_with_target(workspace: str, text: str, *, run=None, sleep=time.sleep,
+                               tail_chars: int = DEFAULT_TAIL_CHARS,
+                               screen_lines: int = DEFAULT_SCREEN_LINES,
+                               timeout_s: float = DEFAULT_VERIFY_TIMEOUT_S,
+                               poll_s: float = DEFAULT_POLL_S,
+                               surface: str | None = None,
+                               session_file: str | None = None,
+                               session_base: int | None = None) -> tuple[str, str, str | None, int | None, str | None]:
+    """Internal implementation returning `(verdict, last_screen, resolved_file, resolved_base, new_file_sid)`."""
+    caller_session_file = session_file
+    caller_session_base = session_base
     run = run or _default_run
     text = flatten(text)
     # ⛔ THE TARGET IS A WORKSPACE **AND** AN OPTIONAL SURFACE, AND BOTH MUST BE THE CALLER'S (#1187
@@ -623,9 +621,24 @@ def send_verified(workspace: str, text: str, *, run=None, sleep=time.sleep,
     # reopen the search at offset 0. `session_files_state` reports unreadability as None, which never
     # licenses the 2 MB window.
     session_had_file = session_files_state(session_id)
-    session_file = session_file_for(session_id)
-    session_base = transcript_offset(session_file)
+    resolved_file = session_file_for(session_id)
+    resolved_base = transcript_offset(resolved_file)
     may_await_new_file = bool(session_id) and session_had_file is False
+    new_file_sid = session_id if may_await_new_file else None
+    # Caller fallback is strictly forbidden when `surface` is specified (#3795),
+    # when awaiting a newly created session file for a resolved id, or without a
+    # valid non-negative pre-send byte offset (never offset-0 / 2MB scan).
+    if (
+        surface is None
+        and (resolved_file is None or resolved_base is None)
+        and not may_await_new_file
+        and caller_session_file
+        and isinstance(caller_session_base, int)
+        and not isinstance(caller_session_base, bool)
+        and caller_session_base >= 0
+    ):
+        resolved_file = caller_session_file
+        resolved_base = caller_session_base
 
     try:
         sent = cmux("send", *target, text)
@@ -634,7 +647,7 @@ def send_verified(workspace: str, text: str, *, run=None, sleep=time.sleep,
         # operator "the checker's diagnostics below say which when it printed any", so this path must
         # print something: the alternative is a message promising evidence that does not exist.
         _warn(f"cmux send raised {type(exc).__name__}: {exc}")
-        return UNVERIFIED, ""
+        return UNVERIFIED, "", resolved_file, resolved_base, new_file_sid
     # ⛔ A NON-ZERO `cmux` EXIT IS NOT A SEND (#1881 review P2). `_default_run` does not raise on a
     # non-zero status, so the module's own docstring ("a non-zero `cmux` exit … folds into
     # UNVERIFIED") described a branch that did not exist: the payload send's status was never read,
@@ -644,7 +657,7 @@ def send_verified(workspace: str, text: str, *, run=None, sleep=time.sleep,
     if getattr(sent, "returncode", 1) != 0:
         _warn(f"cmux send exited {getattr(sent, 'returncode', 1)}: "
               f"{(getattr(sent, 'stderr', '') or '').strip()[:200]}")
-        return UNVERIFIED, ""
+        return UNVERIFIED, "", resolved_file, resolved_base, new_file_sid
 
     sleep(2)
     entered = True
@@ -694,10 +707,10 @@ def send_verified(workspace: str, text: str, *, run=None, sleep=time.sleep,
         # session id BEFORE the send and that id had no file yet, so every byte in a file that
         # appears now is this send's or later (baseline 0). The id is NOT re-resolved: a newly
         # appearing id could be a different session, and offset 0 there would search its history.
-        if may_await_new_file and session_file is None:
-            session_file = session_file_for(session_id)
-            if session_file:
-                session_base = 0
+        if may_await_new_file and resolved_file is None:
+            resolved_file = session_file_for(session_id)
+            if resolved_file:
+                resolved_base = 0
         # SUBMISSION EVIDENCE, in order of strength. The transcript is where a submitted message is
         # durably written, so it is the only source that can certify the act; the pane can only show
         # that the text reached the composer. Checking the pane FIRST (as this did) let the weaker
@@ -709,20 +722,117 @@ def send_verified(workspace: str, text: str, *, run=None, sleep=time.sleep,
         # prescribes) certified a LATER, truncated send. Passing None is the weaker read, and this is
         # the one call site where the weaker read is a false PASS, so it is refused here rather than
         # merely documented. Without a pre-send baseline the best available verdict is PANE_ONLY.
-        if (session_file and session_base is not None
-                and transcript_has_payload(session_file, text, tail_chars,
-                                           since_offset=session_base)):
-            return VERIFIED, screen
+        if (resolved_file and resolved_base is not None
+                and transcript_has_payload(resolved_file, text, tail_chars,
+                                           since_offset=resolved_base)):
+            return VERIFIED, screen, resolved_file, resolved_base, new_file_sid
         if time.monotonic() >= deadline:
             # A dropped Enter is reported as its own verdict: submission was never ATTEMPTED, so this
             # must not read like "typed but not yet flushed" — the operator's remedy is to press
             # Enter in that pane, not to re-send a message that is already sitting in the composer.
             if not entered:
-                return SUBMIT_FAILED, screen
+                return SUBMIT_FAILED, screen, resolved_file, resolved_base, new_file_sid
             if saw_tail:
-                return PANE_ONLY, screen
-            return UNVERIFIED, screen
+                return PANE_ONLY, screen, resolved_file, resolved_base, new_file_sid
+            return UNVERIFIED, screen, resolved_file, resolved_base, new_file_sid
         sleep(poll_s)
+
+
+def send_verified(workspace: str, text: str, *, run=None, sleep=time.sleep,
+                  tail_chars: int = DEFAULT_TAIL_CHARS,
+                  screen_lines: int = DEFAULT_SCREEN_LINES,
+                  timeout_s: float = DEFAULT_VERIFY_TIMEOUT_S,
+                  poll_s: float = DEFAULT_POLL_S,
+                  surface: str | None = None,
+                  session_file: str | None = None,
+                  session_base: int | None = None) -> tuple[str, str]:
+    """Send `text` to `workspace`, then verify its tail on the pane/transcript.
+
+    Returns ``(VERIFIED|PANE_ONLY|SUBMIT_FAILED|UNVERIFIED, last_screen)``. Never raises on a clean
+    send failure — a non-zero `cmux` exit or an unreadable surface folds into
+    ``UNVERIFIED``, which is the loud verdict the caller must surface.
+
+    ``VERIFIED`` requires SUBMISSION evidence (the tail marker appended to the lane's transcript after
+    the pre-send baseline). ``PANE_ONLY`` means the tail is visible on the surface but nothing proves
+    it was submitted. ``SUBMIT_FAILED`` means the terminating Enter failed. Optional
+    ``session_file``/``session_base`` act as a fallback transcript baseline ONLY when ``surface`` is
+    ``None`` and internal session resolution yielded no usable transcript baseline.
+    """
+    verdict, screen, _, _, _ = _send_verified_with_target(
+        workspace,
+        text,
+        run=run,
+        sleep=sleep,
+        tail_chars=tail_chars,
+        screen_lines=screen_lines,
+        timeout_s=timeout_s,
+        poll_s=poll_s,
+        surface=surface,
+        session_file=session_file,
+        session_base=session_base,
+    )
+    return verdict, screen
+
+
+def deliver_verified(workspace: str, text: str, *,
+                     surface: str | None = None,
+                     timeout_s: float = DEFAULT_VERIFY_TIMEOUT_S,
+                     poll_s: float = DEFAULT_POLL_S,
+                     tail_chars: int = DEFAULT_TAIL_CHARS,
+                     screen_lines: int = DEFAULT_SCREEN_LINES,
+                     session_file: str | None = None,
+                     session_base: int | None = None,
+                     run=None,
+                     sleep=time.sleep) -> tuple[str, str]:
+    """High-level verified delivery returning `(verdict, diag)`.
+
+    Normalizes empty or unexpected verdicts to `NO-VERDICT`, retries bare Enter once on
+    `SUBMIT_FAILED` with a bounded transcript re-check against the pre-send offset, and
+    never upgrades `PANE_ONLY`, `SUBMIT_FAILED`, `UNVERIFIED`, or `NO-VERDICT` to `VERIFIED`
+    without transcript evidence.
+    """
+    run = run or _default_run
+    flat = flatten(text)
+    try:
+        verdict, _, resolved_file, resolved_base, new_file_sid = _send_verified_with_target(
+            workspace,
+            text,
+            run=run,
+            sleep=sleep,
+            tail_chars=tail_chars,
+            screen_lines=screen_lines,
+            timeout_s=timeout_s,
+            poll_s=poll_s,
+            surface=surface,
+            session_file=session_file,
+            session_base=session_base,
+        )
+    except Exception as exc:                                   # noqa: BLE001
+        return NO_VERDICT, f" diag=[checker raised {type(exc).__name__}: {exc}]"
+    if not verdict or verdict not in _KNOWN_VERDICTS:
+        return NO_VERDICT, f" diag=[unexpected verdict={verdict!r}]"
+    if verdict == SUBMIT_FAILED:
+        target = ["--workspace", workspace, *(["--surface", surface] if surface else [])]
+        try:
+            enter = run(["cmux", "send", *target, "\n"], timeout=45)
+            rc = getattr(enter, "returncode", 1)
+            err = (getattr(enter, "stderr", "") or "").strip()[:120]
+        except Exception as exc:                               # noqa: BLE001
+            rc = 1
+            err = f"{type(exc).__name__}: {exc}"[:120]
+        diag = f" resubmit_rc={rc}" + (f" resubmit_err={err}" if err else "")
+        if rc == 0:
+            sleep(min(2.0, poll_s))
+            if resolved_file is None and new_file_sid:
+                resolved_file = session_file_for(new_file_sid)
+                resolved_base = 0 if resolved_file else None
+            if (resolved_file and resolved_base is not None
+                    and transcript_has_payload(
+                        resolved_file, flat, tail_chars, since_offset=resolved_base
+                    )):
+                return VERIFIED, diag + " resubmit_confirmed=yes"
+        return SUBMIT_FAILED, diag
+    return verdict, ""
 
 
 def _main(argv: list[str] | None = None) -> int:

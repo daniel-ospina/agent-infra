@@ -1075,57 +1075,57 @@ def consumable_now(ws: str, lane: str) -> tuple[bool, str]:
     return rc == 0, " ".join((out or "").split())[:160]
 
 
+def _load_cmux_payload():
+    """Load `scripts/lib/cmux_payload.py` (repo-first, then $AGENT_INFRA_PATH, then farmed $SCRIPTS)."""
+    import importlib.util
+    candidates = [os.path.join(_HERE, "lib", "cmux_payload.py")]
+    infra = os.environ.get("AGENT_INFRA_PATH", "")
+    if infra:
+        candidates.append(os.path.join(infra, "scripts", "lib", "cmux_payload.py"))
+    candidates.append(os.path.join(SCRIPTS, "lib", "cmux_payload.py"))
+    for path in candidates:
+        if not os.path.isfile(path):
+            continue
+        try:
+            spec = importlib.util.spec_from_file_location("_cmux_payload_lib", path)
+            if spec and spec.loader:
+                mod = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(mod)
+                if hasattr(mod, "deliver_verified"):
+                    return mod
+        except Exception:                                      # noqa: BLE001
+            continue
+    return None
+
+
 def send(lane: str, ws: str, msg: str, f: str | None,
          before_size: int | None, dry: bool) -> str:
     if dry:
         return "WOULD-SEND"
-    brief = f"/tmp/turn-classify-{os.getpid()}.txt"
-    try:
-        with open(brief, "w") as fh:
-            fh.write(msg)
-    except Exception as exc:                                     # noqa: BLE001
-        log(f"ERR could not write brief for {lane}: {exc}")
-        return "BRIEF-WRITE-FAILED"
-    # ── DELIVERY MECHANISM ────────────────────────────────────────────────────
-    # The dispatcher above is the WRONG instrument for a working lane, and this is
-    # the third instance of the same defect (see `ask-owner.py`, fixed 2026-09-27).
-    # `cmux_dispatch` verifies delivery by requiring the message to become the
-    # pane's latest SUBMITTED message, which needs a FREE COMPOSER — so on a lane
-    # that is mid-turn (i.e. every lane that is actually working) it waits out its
-    # full 180s timeout and returns non-zero. A plain `cmux send` QUEUES, and pi
-    # consumes it when the current turn ends, which is exactly the desired
-    # behaviour for an auto-continue nudge.
-    #
-    # MEASURED 2026-09-27 21:55: the STALE-CHILD fix below correctly classified
-    # `1 Capture` (stopped_with_work_left, conf 0.67) and `8 Hosted` (conf 0.86),
-    # reported SENT-BUT-NOT-CONFIRMED for both, and NEITHER lane's transcript moved
-    # (46 min / 277 min unchanged). The classification was right and the delivery
-    # silently ate it.
-    #
-    # ⛔ ONE LINE ONLY: a newline in the payload IS Enter, so a multi-line message
-    # would be submitted as several separate turns and arrive as fragments.
+    # ── DELIVERY MECHANISM (#1187 / #4881) ────────────────────────────────────
+    # Route through scripts/lib/cmux_payload.py deliver_verified (not
+    # tools/cmux_dispatch.py's 180s free-composer gate), failing closed on any
+    # verdict other than VERIFIED. Raw queueing send runs only when the checker
+    # is unavailable (NO-USABLE-CHECKER), certified only by wait_for_landing.
+    mod = _load_cmux_payload()
+    if mod is not None:
+        vtimeout = mod.resolve_verify_timeout("TURN_CLASSIFY_VERIFY_TIMEOUT", LAND_TIMEOUT_S, 60.0)
+        verdict, diag = mod.deliver_verified(
+            ws, msg, timeout_s=vtimeout, session_file=f, session_base=before_size
+        )
+        verdict = verdict or "NO-VERDICT"
+        if verdict == "VERIFIED":
+            return f"SENT (verdict=VERIFIED){diag}"
+        if verdict in ("PANE_ONLY", "SUBMIT_FAILED"):
+            return f"NOT-SUBMITTED (verdict={verdict}){diag}"
+        return f"UNVERIFIED (verdict={verdict}){diag}"
     flat = " ".join(msg.split())
     rc, out = sh(["cmux", "send", "--workspace", ws, flat + "\n"], timeout=45)
     landed = bool(f) and wait_for_landing(f, before_size)
-    if landed and rc != 0:
-        return "SENT (transcript confirms despite rc=%d)" % rc
     if landed:
-        return "SENT"
-    # ── rc == 0 IS SUCCESS: THE SEND QUEUED ───────────────────────────────────
-    # `cmux send` returns 0 once the text is handed to the pane. A message sent to
-    # a MID-TURN lane is QUEUED and consumed only when that turn ends -- which can
-    # be many minutes after LAND_TIMEOUT_S (45s) expires. Requiring the transcript
-    # to move inside that window conflates "not yet consumed" with "not
-    # delivered", which is the SAME defect that made the dispatcher's composer
-    # check useless (#5979). `turn-end.py` already gets this right; this caller was
-    # simply never given the same fix.
-    #
-    # MEASURED 2026-09-28 05:58: this path reported SENT-BUT-NOT-CONFIRMED for
-    # `1 Capture` -- a STOPPED lane holding P0 work -- while the identical send
-    # from `turn-end.py` succeeded. The ASYMMETRY, not the timeout, was the bug.
-    if rc == 0:
-        return "QUEUED (rc=0; not yet consumed)"
-    return "SENT-FAILED (rc=%d) %s" % (rc, " ".join(out.split())[:140])
+        return "SENT (checker unavailable; transcript confirms)"
+    return "UNVERIFIED (verdict=NO-USABLE-CHECKER) rc=%d %s" % (
+        rc, " ".join((out or "").split())[:140])
 
 
 def main(argv: list[str]) -> int:
@@ -1324,10 +1324,11 @@ def main(argv: list[str]) -> int:
             msg = build_message("idle_next_work", r.get("issue_label") or "")
             result = send(lane, r["ws"], msg, f, size, False)
             after = os.path.getsize(f) if f and os.path.exists(f) else size
-            write_marker(lane, sid=sid, size=after, last=int(time.time()),
-                         verdict="idle_next_work", acted=True, result=result)
+            if result == "SENT" or result.startswith("SENT "):
+                write_marker(lane, sid=sid, size=after, last=int(time.time()),
+                             verdict="idle_next_work", acted=True, result=result)
+                sent += 1
             log(f"{lane}: {verdict} -> idle_next_work :: {result}")
-            sent += 1
             continue
 
         if m.get("sid") == sid and m.get("size") == size:
@@ -1405,14 +1406,16 @@ def main(argv: list[str]) -> int:
         msg = build_message(kind, r["issue_label"])
         result = send(lane, r["ws"], msg, f, size, a.dry_run)
         after = os.path.getsize(f) if os.path.exists(f) else size
-        if not a.dry_run:
+        if not a.dry_run and (result == "SENT" or result.startswith("SENT ")):
             write_marker(lane, sid=sid, size=after, last=int(now),
                          verdict=choice, acted=True, result=result)
+            sent += 1
+        elif a.dry_run:
+            sent += 1
         spend = (f"cost=${meta['cost_usd']}" if "cost_usd" in meta
                  else f"tokens={meta.get('input_tokens')}/{meta.get('output_tokens')}")
         log(f"{lane}: {choice} -> {kind} :: {result} "
             f"(conf={conf}, model={meta.get('model')}, {spend})")
-        sent += 1
 
     if sent == 0 and not a.print_turn:
         log("OK no lane needed a message")
