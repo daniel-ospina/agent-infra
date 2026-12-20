@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/fix-16978-session-ep-visibility.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/16978-hosted-session-ep-visibility"
+    },
+    {
+      "kind": "sha",
+      "value": "f681b8bdfe385594b2f8cc859f2a1b3fc06b2526"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise-legacy-20261105/.worktrees/fix-16978-session-ep-visibility"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 1663,
+  "ended_at": 1797728823,
+  "exit_code": 0,
+  "heartbeat_at": 1797728823,
+  "host": "pi-cell-2",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-2.kbg-fix-16978-session-ep-visibility-1797727160-p2807542-8d6c6357",
+  "lease_until": 1797765423,
+  "pid": 2807542,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797727160,
+  "state": "DONE",
+  "tag": "fix-16978-session-ep-visibility",
+  "worktree": "/home/cmux/tortoise-legacy-20261105/.worktrees/fix-16978-session-ep-visibility"
+}
