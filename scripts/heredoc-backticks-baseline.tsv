@@ -5,7 +5,9 @@
 # Removing/fixing a grandfathered site without shrinking this file fails (stale baseline).
 scripts/pi-reap-orphans.sh	unquoted-heredoc-backtick	1	#4855 — L284 <<EOF usage() contains unescaped backtick at L318
 scripts/pi-reap-worktrees.sh	unquoted-heredoc-backtick	1	#4855 — L1162 <<EOF usage() contains unescaped backtick at L1249
+scripts/install-runner-autoscale-timer.test.sh	unquoted-heredoc-backtick	9	#4855 — L139 <<SYSTEMCTL_SHIM fallback scan finds 9 unescaped backtick spans across L142/143/144/152/155 while L142 blocks shfmt parse
 scripts/install-runner-autoscale-timer.test.sh	parse-error	1	#4855 — L142 unquoted <<SYSTEMCTL_SHIM comment backticks break shfmt parse
+scripts/install-controller-service.test.sh	unquoted-heredoc-backtick	2	#4855 — L190 <<STUB fallback scan finds 2 unescaped backtick spans at L224/235 while #4866 L3993 blocks shfmt parse
 scripts/install-controller-service.test.sh	parse-error	1	#4866 — L3993 double-quoted backticks break shfmt parse (also unmasks #4855 L224/L235 once fixed)
 scripts/orchestrator-harness/fix-one.sh	parse-error	1	#4475 — L1035 double-quoted Python comment contains unescaped backticks
 scripts/orchestrator-harness/test-gates.sh	parse-error	1	#3176 — L246 double-quoted echo contains unescaped backticks

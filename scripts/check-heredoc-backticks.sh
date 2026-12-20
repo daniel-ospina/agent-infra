@@ -20,6 +20,11 @@
 #   4. Stage C: emits JSON only for Stage B hit files and walks the full AST in
 #      Python 3 stdlib to check `Redirect.Word` quoting and collect exact
 #      `(file, opener_line, backtick_line, col)` findings.
+#   5. Parse-error fallback (fail-closed): files that Stage A reported as
+#      `parse-error` are NOT skipped — a conservative line-based unquoted-heredoc
+#      scanner still inspects them and emits `unquoted-heredoc-backtick` findings,
+#      so a baselined `parse-error` cannot hide a bare backtick added elsewhere
+#      in the file (e.g., `fix-one.sh:1253` below its baselined L1035 error).
 #
 # Opt-out: `# verified: <non-empty reason>` on the heredoc opener line (trailing
 # comment) or immediately above the opener line. Bare `# verified:` or comments
@@ -343,6 +348,151 @@ def walk_ast(node, rel, hits, hdoc_line=None):
             walk_ast(item, rel, hits, hdoc_line)
 
 
+HEREDOC_OP_RE = re.compile(r"(?<!<)<<(?!<)(-?)[ \t]*([^\s|&;<>#()]+)")
+
+
+def _unquoted_at(line: str, pos: int) -> bool:
+    """Return True iff `pos` is in unquoted command position (handles $(...) inside double quotes)."""
+    # Stack frames: "cmd" (top-level or inside $(...)), "dq" (inside "..."), "sq" (inside '...').
+    stack = ["cmd"]
+    i = 0
+    while i < pos:
+        ch = line[i]
+        top = stack[-1]
+        if top == "sq":
+            if ch == "'":
+                stack.pop()
+            i += 1
+        elif top == "dq":
+            if ch == "\\":
+                i += 2
+            elif ch == '"':
+                stack.pop()
+                i += 1
+            elif ch == "$" and i + 1 < pos and line[i + 1] == "(":
+                stack.append("cmd")
+                i += 2
+            else:
+                i += 1
+        else:
+            if ch == "#" and (i == 0 or line[i - 1] in " \t;|&()"):
+                return False
+            if ch == "\\":
+                i += 2
+            elif ch == "'":
+                stack.append("sq")
+                i += 1
+            elif ch == '"':
+                stack.append("dq")
+                i += 1
+            elif ch == "$" and i + 1 < pos and line[i + 1] == "(":
+                stack.append("cmd")
+                i += 2
+            elif ch == ")" and len(stack) > 1 and stack[-2] in ("dq", "cmd"):
+                stack.pop()
+                i += 1
+            else:
+                i += 1
+    return stack[-1] == "cmd"
+
+
+def _unescaped_backtick_spans(line: str):
+    """Return starting 1-based column of each unescaped backtick pair (or lone unclosed backtick)."""
+    cols = []
+    i = 0
+    n = len(line)
+    while i < n:
+        if line[i] == "`":
+            bs = 0
+            j = i - 1
+            while j >= 0 and line[j] == "\\":
+                bs += 1
+                j -= 1
+            if bs % 2 == 0:
+                cols.append(i + 1)
+        i += 1
+    return [cols[k] for k in range(0, len(cols), 2)]
+
+
+def _strip_hdoc_delim_quotes(tok: str):
+    """Return (delim_text, is_quoted) matching shell word quote stripping for heredoc delimiters."""
+    out = []
+    quoted = False
+    i = 0
+    n = len(tok)
+    while i < n:
+        ch = tok[i]
+        if ch == "\\" and i + 1 < n:
+            quoted = True
+            out.append(tok[i + 1])
+            i += 2
+        elif ch == "$" and i + 1 < n and tok[i + 1] in ("'", '"'):
+            quoted = True
+            q = tok[i + 1]
+            i += 2
+            while i < n and tok[i] != q:
+                if q == "'" and tok[i] == "\\" and i + 1 < n:
+                    out.append(tok[i + 1])
+                    i += 2
+                else:
+                    out.append(tok[i])
+                    i += 1
+            i += 1
+        elif ch in ("'", '"'):
+            quoted = True
+            q = ch
+            i += 1
+            while i < n and tok[i] != q:
+                if q == '"' and tok[i] == "\\" and i + 1 < n and tok[i + 1] in ('"', "\\", "$", "`"):
+                    out.append(tok[i + 1])
+                    i += 2
+                else:
+                    out.append(tok[i])
+                    i += 1
+            i += 1
+        else:
+            out.append(ch)
+            i += 1
+    return "".join(out), quoted
+
+
+def scan_parse_error_fallback(rel: str):
+    """Conservative heredoc scanner for files Stage A could not parse via shfmt."""
+    path = rel if os.path.isabs(rel) else os.path.join(root, rel)
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as fh:
+            lines = fh.read().splitlines()
+    except OSError as exc:
+        die_py(f"cannot read parse-error file '{rel}': {exc}", 2)
+    hits = []
+    i = 0
+    while i < len(lines):
+        ln = lines[i]
+        found_op = None
+        for m in HEREDOC_OP_RE.finditer(ln):
+            if not _unquoted_at(ln, m.start()):
+                continue
+            dash, raw_tok = m.group(1), m.group(2)
+            delim, is_quoted = _strip_hdoc_delim_quotes(raw_tok)
+            if delim:
+                found_op = (dash, delim, is_quoted)
+                break
+        if found_op is not None:
+            dash, delim, is_quoted = found_op
+            j = i + 1
+            while j < len(lines):
+                body = lines[j]
+                if (body.lstrip("\t") if dash else body) == delim:
+                    break
+                if not is_quoted:
+                    for col in _unescaped_backtick_spans(body):
+                        hits.append((rel, i + 1, j + 1, col))
+                j += 1
+            i = j
+        i += 1
+    return hits
+
+
 def is_verified_exempt(rel, opener_line):
     if opener_line < 1:
         return False
@@ -449,6 +599,9 @@ if rc != 0:
     die_py(f"shfmt pipeline failed (rc={rc}): {stderr_text or '<no stderr>'}", 2)
 if unexpected_stderr:
     die_py("unexpected shfmt output: " + "; ".join(unexpected_stderr[:3]), 2)
+
+for rel in sorted({r for r, _, _ in parse_errors}):
+    raw_hits.extend(scan_parse_error_fallback(rel))
 
 # Deduplicate (rel, opener_line, bt_line, col) and apply `# verified: <reason>` opt-out.
 findings = []

@@ -242,6 +242,72 @@ else
   bad "parse-error: expected rc=1 + parse-error, got rc=$LAST_RC: $LAST_OUT"
 fi
 
+# Baselined parse-error must NOT blind heredoc scanning (#4859 review finding):
+# (a) Real fix-one.sh unmutated with baselined L1035 parse-error passes rc=0.
+cp "$ROOT/scripts/orchestrator-harness/fix-one.sh" "$FIX/clean-fix-one.sh"
+BASE_FIXONE_CLEAN="$TMPD/base-fixone-clean.tsv"
+printf 'clean-fix-one.sh\tparse-error\t1\t#4475 simulated baselined parse error\n' > "$BASE_FIXONE_CLEAN"
+LAST_OUT="$(CHECK_HEREDOC_BACKTICKS_ROOT="$FIX" CHECK_HEREDOC_BACKTICKS_BASELINE="$BASE_FIXONE_CLEAN" bash "$GUARD" clean-fix-one.sh 2>&1)"
+LAST_RC=$?
+if [ "$LAST_RC" -eq 0 ]; then
+  ok "parse-error fallback: unmutated fix-one.sh with baselined parse-error passes (rc=0)"
+else
+  bad "parse-error fallback: unmutated fix-one.sh expected rc=0, got rc=$LAST_RC: $LAST_OUT"
+fi
+
+# (b) Real fix-one.sh mutated to unescape a backtick in L1253 prompt heredoc MUST fail rc=1 even when L1035 parse-error is baselined.
+sed 's/\\`\$BR\\`/`$BR`/' "$ROOT/scripts/orchestrator-harness/fix-one.sh" > "$FIX/mut-fix-one.sh"
+if cmp -s "$ROOT/scripts/orchestrator-harness/fix-one.sh" "$FIX/mut-fix-one.sh"; then
+  bad "parse-error fallback: fix-one.sh prompt mutant anchor did not match"
+else
+  BASE_FIXONE_MUT="$TMPD/base-fixone-mut.tsv"
+  printf 'mut-fix-one.sh\tparse-error\t1\t#4475 simulated baselined parse error\n' > "$BASE_FIXONE_MUT"
+  LAST_OUT="$(CHECK_HEREDOC_BACKTICKS_ROOT="$FIX" CHECK_HEREDOC_BACKTICKS_BASELINE="$BASE_FIXONE_MUT" bash "$GUARD" mut-fix-one.sh 2>&1)"
+  LAST_RC=$?
+  if [ "$LAST_RC" -eq 1 ] && printf '%s' "$LAST_OUT" | grep -q 'unquoted-heredoc-backtick'; then
+    ok "parse-error fallback: mutated fix-one.sh prompt heredoc caught despite baselined parse-error (rc=1)"
+  else
+    bad "parse-error fallback: mutated fix-one.sh expected rc=1 + unquoted-heredoc-backtick, got rc=$LAST_RC: $LAST_OUT"
+  fi
+fi
+
+# (c) Synthetic parse-error file with a quoted heredoc containing `cat <<EOF` + backtick must stay clean (no false positive).
+cat > "$FIX/pe_quoted.sh" <<'FIXEOF'
+echo "oops `foo (bar)`"
+cat <<'QEOF'
+cat <<EOF
+`id`
+EOF
+QEOF
+FIXEOF
+BASE_PEQ="$TMPD/base-peq.tsv"
+printf 'pe_quoted.sh\tparse-error\t1\t#4859 synthetic baselined parse error\n' > "$BASE_PEQ"
+LAST_OUT="$(CHECK_HEREDOC_BACKTICKS_ROOT="$FIX" CHECK_HEREDOC_BACKTICKS_BASELINE="$BASE_PEQ" bash "$GUARD" pe_quoted.sh 2>&1)"
+LAST_RC=$?
+if [ "$LAST_RC" -eq 0 ]; then
+  ok "parse-error fallback: quoted heredoc containing literal <<EOF + backtick stays clean (rc=0)"
+else
+  bad "parse-error fallback: quoted heredoc expected rc=0, got rc=$LAST_RC: $LAST_OUT"
+fi
+
+# (d) Synthetic parse-error file with heredoc inside double-quoted command substitution MUST be caught.
+cat > "$FIX/pe_dq_comsub.sh" <<'FIXEOF'
+echo "oops `foo (bar)`"
+x="$(cat <<INNER
+`id`
+INNER
+)"
+FIXEOF
+BASE_PEDQ="$TMPD/base-pedq.tsv"
+printf 'pe_dq_comsub.sh\tparse-error\t1\t#4859 synthetic baselined parse error\n' > "$BASE_PEDQ"
+LAST_OUT="$(CHECK_HEREDOC_BACKTICKS_ROOT="$FIX" CHECK_HEREDOC_BACKTICKS_BASELINE="$BASE_PEDQ" bash "$GUARD" pe_dq_comsub.sh 2>&1)"
+LAST_RC=$?
+if [ "$LAST_RC" -eq 1 ] && printf '%s' "$LAST_OUT" | grep -q 'unquoted-heredoc-backtick'; then
+  ok "parse-error fallback: heredoc inside double-quoted \$(...) caught despite baselined parse-error (rc=1)"
+else
+  bad "parse-error fallback: double-quoted \$(...) expected rc=1 + unquoted-heredoc-backtick, got rc=$LAST_RC: $LAST_OUT"
+fi
+
 BASE_OK="$TMPD/base-ok.tsv"
 printf 'bare.sh\tunquoted-heredoc-backtick\t1\t#4838 exact baseline fixture\n' > "$BASE_OK"
 LAST_OUT="$(CHECK_HEREDOC_BACKTICKS_ROOT="$FIX" CHECK_HEREDOC_BACKTICKS_BASELINE="$BASE_OK" bash "$GUARD" bare.sh 2>&1)"
