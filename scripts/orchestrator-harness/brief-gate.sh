@@ -853,26 +853,33 @@ END {
 #   3. `$REPO` — the controller's repo variable, present in the shells that dispatch lanes;
 #   4. `git rev-parse --show-toplevel` of the cwd, which is the truth inside a worktree.
 # Prints the path, or nothing when none is usable (the caller then reports UNMEASURED, never "none").
+# A literal `-` is refused: `cd -- -` still resolves to $OLDPWD.
+_brief_gate_phys() { # <path> -> physical path, or empty
+  local p="${1-}"
+  [ -n "$p" ] || return 0
+  [ "$p" != "-" ] || return 0
+  ( CDPATH= cd -P -- "$p" 2>/dev/null && pwd -P ) || true
+}
 brief_gate_repo() { # brief_gate_repo [explicit]
   local r="${1:-}" top=""
   # ⛔ AN EXPLICIT PATH IS TAKEN STRICTLY: a caller that names a repository it then cannot measure gets
   # UNMEASURED, never a silent fallback to some other tree. Falling back here would let a typo in a
   # dispatch path quietly measure a DIFFERENT repo and report "no rescued WIP" about it.
   if [ -n "$r" ]; then
-    ( CDPATH= cd -P -- "$r" 2>/dev/null && pwd -P ) || true
+    _brief_gate_phys "$r"
     return 0
   fi
   if [ "${CLAIM_REPO+set}" = set ]; then
-    [ -n "$CLAIM_REPO" ] && { ( CDPATH= cd -P -- "$CLAIM_REPO" 2>/dev/null && pwd -P ) || true; }
+    [ -n "$CLAIM_REPO" ] && _brief_gate_phys "$CLAIM_REPO"
     return 0
   fi
   if [ "${REPO+set}" = set ]; then
-    [ -n "$REPO" ] && { ( CDPATH= cd -P -- "$REPO" 2>/dev/null && pwd -P ) || true; }
+    [ -n "$REPO" ] && _brief_gate_phys "$REPO"
     return 0
   fi
   top="$(git rev-parse --show-toplevel 2>/dev/null)" || return 0
   [ -n "$top" ] || return 0
-  ( CDPATH= cd -P -- "$top" 2>/dev/null && pwd -P ) || true
+  _brief_gate_phys "$top"
   return 0
 }
 
@@ -939,7 +946,7 @@ brief_gate_wip_refs() { # brief_gate_wip_refs <issue> [repo]
   # `CLAIM_REPO="."` (a caller standing at a work-tree root), and a relative path resolved AFTER the
   # caller moved to a neutral cwd points somewhere else entirely — measured: `.` became `/tmp`, the
   # listing failed, and the handover line read UNMEASURED on a box whose origin answered fine.
-  repo="$(CDPATH= cd -P -- "$repo" 2>/dev/null && pwd -P)" || repo=""
+  repo="$(_brief_gate_phys "$repo")"
   if [ -z "$repo" ]; then
     printf '[brief-gate] --wip-refs: the repository path could not be resolved\n' >&2
     return 2

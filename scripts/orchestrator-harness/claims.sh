@@ -438,11 +438,14 @@ CLAIM_COMMIT_OUT=""; CLAIM_COMMIT_ERR=""
 _claim_physical_dir() { # prints physical pwd -P of $1, or returns 1
   local p="${1-}"
   [ -n "$p" ] || return 1
+  # `cd -- -` still resolves to $OLDPWD, so a literal "-" must be refused before cd.
+  [ "$p" != "-" ] || return 1
   ( CDPATH= cd -P -- "$p" 2>/dev/null && pwd -P )
 }
 
 _git() {
   ( [ -n "${CLAIM_REPO:-}" ] || return 1
+    [ "${CLAIM_REPO:-}" != "-" ] || return 1
     CDPATH= cd -P -- "${CLAIM_REPO}" 2>/dev/null || return 1
     git "$@" )
 }
@@ -464,7 +467,7 @@ _claim_repo_problem() {
     printf 'CLAIM_REPO is SET BUT EMPTY (cwd=%s) — set CLAIM_REPO (or REPO) to the checkout of the repo being claimed' "$cwd"
     return 0
   fi
-  if ! ( CDPATH= cd -P -- "$repo" 2>/dev/null ); then
+  if [ "$repo" = "-" ] || ! ( CDPATH= cd -P -- "$repo" 2>/dev/null ); then
     printf 'not a readable directory: CLAIM_REPO=%s (cwd=%s) — set CLAIM_REPO (or REPO) to the checkout of the repo being claimed' "$repo" "$cwd"
     return 0
   fi

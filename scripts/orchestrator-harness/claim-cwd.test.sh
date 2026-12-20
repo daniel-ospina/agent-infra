@@ -485,6 +485,12 @@ ck "T4b empty CLAIM_REPO returns UNMEASURED despite valid cwd/REPO (got: $out11e
 out11opt="$(cd "$R11A" && HOME="$R11A" CLAIM_REPO="-P" bash -c '. "$1"; claim_wip_line 4800' _ "$CLAIMS_SH")"
 case "$out11opt" in UNMEASURED*) rc=0 ;; *) rc=1 ;; esac
 ck "T5 option-like CLAIM_REPO='-P' returns UNMEASURED (got: $out11opt)" $rc
+# T5b: CLAIM_REPO="-" must not resolve to $OLDPWD (`cd -- -` still does, even after `--`).
+out11dash="$(cd "$R11A" && OLDPWD="$R11A" CLAIM_REPO="-" bash -c '. "$1"; claim_wip_line 4800' _ "$CLAIMS_SH")"
+case "$out11dash" in UNMEASURED*) rc=0 ;; *) rc=1 ;; esac
+ck "T5b CLAIM_REPO='-' returns UNMEASURED, never \$OLDPWD (got: $out11dash)" $rc
+(cd "$R11A" && OLDPWD="$R11A" CLAIM_REPO="-" bash "$BG_SH" --wip-refs 4800 >/dev/null 2>&1); rc=$?
+[ "$rc" -eq 2 ]; ck "T5b brief-gate.sh --wip-refs exits 2 on CLAIM_REPO='-' (rc=$rc)" $?
 
 echo
 echo "================ RESULT: $PASS passed, $FAIL failed ================"
