@@ -355,7 +355,27 @@ else
   bad "parse-error fallback: multi-line closing quote expected rc=1 + unquoted-heredoc-backtick, got rc=$LAST_RC: $LAST_OUT"
 fi
 
-# (g) Prior-line closing quote straddling a later quoted arg (`b"; cat <<EOF > "$out"`) MUST be caught.
+# (g) A trailing backslash joins body lines in an unquoted heredoc (bash removes backslash-newline),
+#     so a raw `EOF` right after `body\` is NOT the terminator — the live backtick below MUST be caught.
+cat > "$FIX/pe_cont.sh" <<'FIXEOF'
+echo "oops `foo (bar)`"
+cat <<EOF
+body\
+EOF
+`id`
+EOF
+FIXEOF
+BASE_PEC="$TMPD/base-pec.tsv"
+printf 'pe_cont.sh\tparse-error\t1\t#4859 synthetic baselined parse error\n' > "$BASE_PEC"
+LAST_OUT="$(CHECK_HEREDOC_BACKTICKS_ROOT="$FIX" CHECK_HEREDOC_BACKTICKS_BASELINE="$BASE_PEC" bash "$GUARD" pe_cont.sh 2>&1)"
+LAST_RC=$?
+if [ "$LAST_RC" -eq 1 ] && grep -q 'unquoted-heredoc-backtick' <<<"$LAST_OUT"; then
+  ok "parse-error fallback: backslash-continued heredoc body (body\\ then EOF) catches backtick (rc=1)"
+else
+  bad "parse-error fallback: backslash-continued heredoc body expected rc=1 + unquoted-heredoc-backtick, got rc=$LAST_RC: $LAST_OUT"
+fi
+
+# (h) Prior-line closing quote straddling a later quoted arg (`b"; cat <<EOF > "$out"`) MUST be caught.
 cat > "$FIX/pe_ml_straddle.sh" <<'FIXEOF'
 echo "oops `foo (bar)`"
 x="a
@@ -373,7 +393,7 @@ else
   bad "parse-error fallback: straddling quotes expected rc=1 + unquoted-heredoc-backtick, got rc=$LAST_RC: $LAST_OUT"
 fi
 
-# (h) Single-line arithmetic shift `$((1<<2))` in a parse-error file must NOT open a phantom heredoc.
+# (i) Single-line arithmetic shift `$((1<<2))` in a parse-error file must NOT open a phantom heredoc.
 cat > "$FIX/pe_arith_shift.sh" <<'FIXEOF'
 oops="foo `bar (baz)`"
 echo $((1<<2))
