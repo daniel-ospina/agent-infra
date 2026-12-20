@@ -616,7 +616,8 @@ git push -q origin main
 git branch old-redundant main          # redundant: selected as soon as a map parses
 # The gh path is reached only for a github.com origin; the fetch then FAILS here
 # (which is fine — section 8 covers that failure, and redundant needs no remote).
-git remote set-url origin https://github.com/example/example.git
+git -C "$REPO3" remote set-url origin https://github.com/example/example.git
+git -C "$REPO3" config http.proxy "http://127.0.0.1:9"
 
 FAKEBIN="$FIX/fakebin"
 mkdir -p "$FAKEBIN"
@@ -784,7 +785,7 @@ git checkout -q -b copy-before-break main
 echo c > c.txt; git add c.txt; old_commit "c"
 git push -q -u origin copy-before-break
 git checkout -q main
-git remote set-url origin "$FIX/does-not-exist.git"
+git -C "$REPO4" remote set-url origin "$FIX/does-not-exist.git"
 
 run_script bash "$FF_SCRIPT" --scope local --pr-map-file "$PR_MAP_OTHER"
 assert_eq "$RC" "0" "a failed fetch does not abort the pass"
