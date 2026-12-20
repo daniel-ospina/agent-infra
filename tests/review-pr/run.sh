@@ -8398,7 +8398,8 @@ for _cn_bad in \
   'Found blocking (P0/P1/P2) findings in scripts/x.sh:12.' \
   'No P2 problems found; P1: the guard returns 0.' \
   'No blocking (P0/P1/P2) — actually P1: scripts/x.sh:12 fails.' \
-  'No blocking P1 — the guard returns 0.'; do
+  'No blocking P1 — the guard returns 0.' \
+  'No blocking P1 - the guard returns 0.'; do
   reset; printf '%s\nCLEAN\nREVIEW_VERDICT: CLEAN\nFINDINGS_BLOCKING: 0\n' "$_cn_bad" > "$TMP/reviewer-out"
   run "$SRC" 2284
   [ "$(rc_of)" = "7" ]; ck $? "§CN(2) fail-closed negative control refuses rc=7 (got $(rc_of): $_cn_bad)"

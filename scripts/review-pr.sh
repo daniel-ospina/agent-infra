@@ -2732,7 +2732,11 @@ function _neg_pre(pre, post,   neg_lead, neg_mod, neg_mods, sep, post_tail, post
     if (post_lc ~ ("^" post_tail "[[:space:]*_`]*[])]([[:space:]]|$|[.,;]|—|–|-)") && post_lc !~ ("^" post_tail "[[:space:]*_`]*[])][[:space:]]*:")) return 1
   }
   if (pre ~ ("(^|[^[:alnum:]])" neg_lead neg_mods "[[:space:]*_`]+(p[0-2][[:space:]*_`]*" sep "[[:space:]*_`]*)*$")) {
-    if (post_lc !~ ("^" post_tail "[[:space:]*_`]*(:|—|–)")) return 1
+    if (post_lc !~ ("^" post_tail "[[:space:]*_`]*(:|—|–)")) {
+      # ASCII `-`: a terminator only when it is prose — `-P2` is a severity RANGE (P0-P2), not a slot
+      if (post_lc !~ ("^" post_tail "[[:space:]*_`]*-")) return 1
+      if (post_lc ~ ("^" post_tail "[[:space:]*_`]*-[[:space:]*_`]*p[0-2]")) return 1
+    }
   }
   return 0
 }
