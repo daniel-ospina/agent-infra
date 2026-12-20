@@ -964,7 +964,7 @@ AN ENVIRONMENT VARIABLE.** The reaper asks every **discovered install's parent**
 pool's own layout makes that the pool's cache root (`CACHE_ROOT=${RUNNER_CACHE_ROOT-$RUNNER_ROOT/_cache}`
 with the installs at `$RUNNER_ROOT/gh-runner-*`) — so on the `RUNNER_ROOT=/opt` box this repo documents
 as live the class reaches `/opt/_cache` **whatever** the invoking shell or a scheduled unit does or does
-not export. The list's third entry derives from `${RUNNER_ROOT:+$RUNNER_ROOT/_cache}` (#1698) as a
+not export. The list's fourth entry derives from `${RUNNER_ROOT:+$RUNNER_ROOT/_cache}` (#1698) as a
 compat net, but ⛔ deriving from that variable alone was **not** one source: neither scheduled artifact
 renders `RUNNER_ROOT`, so on a cell the reaper saw legacy `/tmp/actions-runner/_cache`, matched nothing, and
 reported `ok` while the pool filled a directory no glob covered. `case P` of the suite pins the

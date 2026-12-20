@@ -2804,15 +2804,11 @@ out="$(FIXTURE_MEM_MB=12000 FIXTURE_NCPU=8 FIXTURE_PS_EXTRA="$TWO_EXTRA" run sta
 assert_eq "$?" "2" "two outside listeners still refuse (rc 2)"
 assert_contains "$out" "outside=$OUTSIDE_DIR,$SECOND_OUT " "both dirs are comma-joined, with no glued em dash"
 
-# ⛔ A ROOT OF `/` CONTAINS EVERY ABSOLUTE DIR (#2524 review, P2): normalising `/` away made the
-#   containment pattern `//*`, so every listener on the box reported outside it — with a remedy the
-#   operator had already applied.
-fresh_pool rootslash
-register pi-runner-slash
-RUNNER_ROOT=/: out="$(FIXTURE_MEM_MB=12000 FIXTURE_NCPU=8 env RUNNER_ROOT=/ bash "$POOL" status --all 2>&1)"
-assert_eq "$(grep -cF 'pool-root-incomplete' <<<"$out")" "0" "RUNNER_ROOT=/ does not report a listener outside itself"
-# (rc is NOT asserted here: a listener whose instance dir was deleted under it is legitimately
-#  `instance-dir-unresolvable`, and earlier cases leave such fixtures behind.)
+# ⛔ RUNNER_ROOT=/ IS NOW REFUSED UP FRONT (#1698 supersedes #2524's CLI `/` path):
+#   `validate_operands` rejects `/` with `why=runner-root-invalid` before `outside_listener_dirs` runs.
+out="$(FIXTURE_MEM_MB=12000 FIXTURE_NCPU=8 env RUNNER_ROOT=/ bash "$POOL" status --all 2>&1)"; rc=$?
+assert_eq "$rc" "2" "RUNNER_ROOT=/ is refused up front (rc 2)"
+assert_contains "$out" "cannot-act why=runner-root-invalid" "RUNNER_ROOT=/ names runner-root-invalid before containment runs"
 
 # ══ (#2892) ORPHANED REGISTRATIONS — the state no verb could leave ═════════════════════════
 # Every arm below is a measured fact from `pi-cell-4` (2026-10-27T03:30–04:20Z), where two installs
@@ -3694,6 +3690,30 @@ rm -rf "$DUR_CELL/actions-runner"
 out="$(FIXTURE_MEM_MB=12000 FIXTURE_NCPU=8 env -u RUNNER_ROOT -u RUNNER_ALLOW_VOLATILE_ROOT RUNNER_VOLATILE_ROOTS="$DUR_VOL" TMPDIR="$T/no-match-tmp-1698" CELL_HOME="$DUR_VOL" HOME="$DUR_HOME" RUNNER_TEMPLATE="$TEMPLATE" RUNNER_TOKEN=tok PATH="$SUBBIN_DUR_1698:$PATH" bash "$POOL" add --name pi-runner-h1 --dry-run 2>&1)"; rc=$?
 assert_eq "$rc" "0" "#1698 volatile CELL_HOME falls back to durable HOME (out=$out)"
 assert_contains "$out" "$DUR_HOME_PHYS/actions-runner/pi-runner-h1" "#1698 volatile CELL_HOME skipped for durable HOME"
+
+# Symlink + '..' and symlink-loop regression cases (phys_path must follow symlinks before collapsing '..')
+mkdir -p "$DUR_VOL/sub"
+ln -sfn "$DUR_VOL/sub" "$DUR_CELL/sym-vol-sub"
+out="$(FIXTURE_MEM_MB=12000 FIXTURE_NCPU=8 env -u RUNNER_ALLOW_VOLATILE_ROOT RUNNER_VOLATILE_ROOTS="$DUR_VOL" TMPDIR="$T/no-match-tmp-1698" RUNNER_ROOT="$DUR_CELL/sym-vol-sub/../actions-runner" RUNNER_TEMPLATE="$TEMPLATE" RUNNER_TOKEN=tok PATH="$SUBBIN_DUR_1698:$PATH" bash "$POOL" add --name pi-runner-symdotdot 2>&1)"; rc=$?
+assert_eq "$rc" "2" "#1698 symlink into volatile subdir + '..' refused rc 2 (out=$out)"
+assert_contains "$out" "why=runner-root-volatile" "#1698 symlink into volatile subdir + '..' emits runner-root-volatile"
+if [ -e "$DUR_VOL/actions-runner" ]; then bad "#1698 symlink + '..' must NOT create volatile actions-runner"; else ok "#1698 symlink + '..' leaves volatile actions-runner uncreated"; fi
+
+ln -sfn "$DUR_VOL/no-such-sub" "$DUR_CELL/sym-vol-dangling"
+out="$(FIXTURE_MEM_MB=12000 FIXTURE_NCPU=8 env -u RUNNER_ALLOW_VOLATILE_ROOT RUNNER_VOLATILE_ROOTS="$DUR_VOL" TMPDIR="$T/no-match-tmp-1698" RUNNER_ROOT="$DUR_CELL/sym-vol-dangling/../actions-runner" RUNNER_TEMPLATE="$TEMPLATE" RUNNER_TOKEN=tok PATH="$SUBBIN_DUR_1698:$PATH" bash "$POOL" add --name pi-runner-symdang 2>&1)"; rc=$?
+assert_eq "$rc" "2" "#1698 dangling symlink into volatile subdir + '..' refused rc 2 (out=$out)"
+assert_contains "$out" "why=runner-root-volatile" "#1698 dangling symlink into volatile subdir + '..' emits runner-root-volatile"
+
+ln -sfn /usr "$DUR_CELL/sym-usr"
+out="$(FIXTURE_MEM_MB=12000 FIXTURE_NCPU=8 env -u RUNNER_ALLOW_VOLATILE_ROOT RUNNER_ROOT="$DUR_CELL/sym-usr/.." bash "$POOL" status --all 2>&1)"; rc=$?
+assert_eq "$rc" "2" "#1698 symlink + '..' escaping to / exits 2 (out=$out)"
+assert_contains "$out" "cannot-act why=runner-root-invalid" "#1698 symlink + '..' escaping to / emits runner-root-invalid"
+
+ln -sfn "$DUR_CELL/loop-b" "$DUR_CELL/loop-a"
+ln -sfn "$DUR_CELL/loop-a" "$DUR_CELL/loop-b"
+out="$(FIXTURE_MEM_MB=12000 FIXTURE_NCPU=8 env -u RUNNER_ALLOW_VOLATILE_ROOT RUNNER_ROOT="$DUR_CELL/loop-a/actions-runner" bash "$POOL" status --all 2>&1)"; rc=$?
+assert_eq "$rc" "2" "#1698 symlink loop exits 2 (out=$out)"
+assert_contains "$out" "cannot-act why=runner-root-invalid" "#1698 symlink loop emits runner-root-invalid"
 
 # 4. Unresolvable home matrix via temporary $subbin/id shim
 SUBBIN_1698="$T/subbin-1698"; mkdir -p "$SUBBIN_1698"

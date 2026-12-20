@@ -269,21 +269,63 @@ collapse_lex_path() {
 }
 
 phys_path() {
-  local p="${1:-}" cur tail="" base resolved
+  local p="${1:-}" cur="/" rest seg next target hops=0 existing=1
   case "$p" in /*) ;; *) return 1 ;; esac
-  cur="$(collapse_lex_path "$p")"
-  while [ "$cur" != "/" ] && ! (CDPATH='' cd -P -- "$cur" 2>/dev/null); do
-    base="${cur##*/}"
-    tail="/${base}${tail}"
-    cur="${cur%/*}"
-    [ -n "$cur" ] || cur="/"
+  rest="${p#/}"
+  while [ -n "$rest" ]; do
+    case "$rest" in
+      */*) seg="${rest%%/*}"; rest="${rest#*/}" ;;
+      *) seg="$rest"; rest="" ;;
+    esac
+    case "$seg" in
+      ''|'.') continue ;;
+      '..')
+        if [ "$existing" = 1 ]; then
+          if next="$(CDPATH='' cd -P -- "${cur%/}/.." 2>/dev/null && pwd -P)" && [ -n "$next" ]; then
+            cur="$next"
+            continue
+          fi
+        fi
+        if [ "$cur" != "/" ]; then
+          cur="${cur%/*}"
+          [ -n "$cur" ] || cur="/"
+        fi
+        if next="$(CDPATH='' cd -P -- "$cur" 2>/dev/null && pwd -P)" && [ -n "$next" ]; then
+          cur="$next"; existing=1
+        else
+          existing=0
+        fi
+        ;;
+      *)
+        if [ "$cur" = "/" ]; then next="/$seg"; else next="$cur/$seg"; fi
+        if [ "$existing" = 1 ]; then
+          if [ -L "$next" ]; then
+            hops=$((hops + 1))
+            [ "$hops" -le 40 ] || return 1
+            target="$(readlink "$next" 2>/dev/null)" || return 1
+            [ -n "$target" ] || return 1
+            case "$target" in
+              /*)
+                cur="/"
+                if [ -n "$rest" ]; then rest="${target#/}/$rest"; else rest="${target#/}"; fi
+                ;;
+              *)
+                if [ -n "$rest" ]; then rest="$target/$rest"; else rest="$target"; fi
+                ;;
+            esac
+            continue
+          elif [ -d "$next" ]; then
+            if cur="$(CDPATH='' cd -P -- "$next" 2>/dev/null && pwd -P)" && [ -n "$cur" ]; then
+              continue
+            fi
+          fi
+        fi
+        cur="$next"
+        existing=0
+        ;;
+    esac
   done
-  resolved="$(CDPATH='' cd -P -- "$cur" 2>/dev/null && pwd -P)" || return 1
-  if [ "$resolved" = "/" ]; then
-    collapse_lex_path "${tail:-/}"
-  else
-    collapse_lex_path "${resolved}${tail}"
-  fi
+  printf '%s' "$cur"
 }
 
 is_volatile_path() {
@@ -996,8 +1038,8 @@ outside_listener_dirs() {
   [ -n "$out" ] || { err "cannot-measure why=process-table-empty (ps listed no processes)"; return 2; }
   # The PHYSICAL root when it resolves, the literal one otherwise: a symlinked root must not report
   # every registration under it as "outside". ⛔ A ROOT OF `/` STAYS `/` — normalising it away made
-  # the containment pattern `//*`, which no absolute dir matches, so every listener on the box
-  # reported "outside" with a remedy the operator had already applied (#2381 review round 6).
+  # ⛔ validate_operands now rejects explicit RUNNER_ROOT=/ up front (#1698), while this guard stays
+  # defense-in-depth so `/` is never normalised away to `//*` if called with `/` directly (#2381 round 6).
   # ⛔ UNRESOLVABLE DEFAULT ROOT (#1698): bypass `cd "$RUNNER_ROOT"` and containment loops so live
   # listeners still surface in `outside=` instead of silently failing `cd ""` or matching `/*`.
   if [ "${RUNNER_ROOT_UNRESOLVABLE:-0}" = 1 ]; then
