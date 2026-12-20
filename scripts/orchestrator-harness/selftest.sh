@@ -6772,19 +6772,13 @@ echo
 # `UNVERIFIED` — and `bash -n` does NOT catch it (the script is syntactically valid; the bug is what
 # the shell DOES with it).
 #
-# TWO checks, because each is blind to a class the other covers (agent-infra#1835 review, P2: with
-# only the execution check, a bare `git add -A` PASSED here while git really ran, because `git` had
-# never been added to the stub list):
-#   (1) TEXTUAL and NAME-BLIND — in each prompt heredoc, count backticks against backslash-escaped
-#       backticks; a bare one makes them differ. This also covers a command that CANNOT be stubbed
-#       (`-maxdepth` -> "command not found"): it executes, erases prompt text, and an execution-only
-#       rig sees an EMPTY tripwire.
-#   (2) EXECUTION — expand each shipped heredoc with a stub for every command its backtick spans
-#       name, so a bare backtick's command writes to a tripwire file. This exercises the real
-#       expansion path, and catches a command whose output happens to equal the literal it replaced.
-# The last blocks are NON-VACUITY controls: the execution rig against a deliberately unescaped
-# heredoc (a STUBBED command, and the `git` class that passed before this fix), and the textual
-# check against a name no stub can intercept. A rig that cannot fire proves nothing.
+# The static, name-blind unquoted-heredoc backtick scan (including the real-file `-maxdepth` mutant)
+# moved to `scripts/check-false-pass-shapes.sh` (`unquoted-heredoc-backtick`) and its suite (#4838),
+# keeping static tree linting off `harness-up`'s production pre-start path. This section retains the
+# EXECUTION rig: expand each shipped heredoc with a stub for every command its backtick spans name,
+# so a bare backtick's command writes to a tripwire file (catching a command whose output happens to
+# equal the literal it replaced), plus its non-vacuity controls against deliberately unescaped
+# heredocs (a STUBBED command, and the `git` class that passed before #1835).
 NB="$TMP/nb"; mkdir -p "$NB/bin" "$NB/repo/.venv/bin" "$NB/o/logs"
 : > "$NB/trip"
 # The population is every first-word that appears in a backtick span of the three prompts — the
@@ -6801,12 +6795,6 @@ chmod +x "$NB/repo/.venv/bin/python"
 # Extracts a script's FIRST prompt heredoc verbatim: the opening `cat > ... <<EOF`, the body, `EOF`.
 nb_extract() { # nb_extract <script> <out-file>
   awk '/^cat > .*<<EOF$/{f=1; print; next} f&&/^EOF$/{print; exit} f{print}' "$1" > "$2"
-}
-nb_ticks_escaped() { # nb_ticks_escaped <script> -> 0 iff EVERY backtick in its heredoc is escaped
-  nb_extract "$1" "$NB/snip.sh"
-  [ -s "$NB/snip.sh" ] || return 1
-  set -- $(awk '{n+=gsub(/`/,"&"); m+=gsub(/\\`/,"&")} END{printf "%d %d\n", n+0, m+0}' "$NB/snip.sh")
-  [ "${1:-0}" -gt 0 ] && [ "${1:-0}" -eq "${2:-0}" ]
 }
 # Expands the script's first prompt heredoc the way a real run does: SOURCED into a shell carrying
 # the same variables (the shipped scripts use unexported $L/$O/$N in the heredoc target).
@@ -6865,11 +6853,6 @@ ck "fix-one.sh's prompt keeps its test command AND forbids searching for an inte
 [ -s "$NB/trip" ] && rc=1 || rc=0
 [ "$rc" -eq 0 ] || { echo "      a stub EXECUTED at prompt-build time: $(sort -u "$NB/trip" | tr '\n' ' ')"; }
 ck "no command inside the three prompts' backtick spans ran at prompt-build time (unescaped backtick)" $rc
-rc=0
-for f in "$MERGE" "$HERE/lane.sh" "$HERE/fix-one.sh"; do
-  nb_ticks_escaped "$f" || { rc=1; echo "      $(basename "$f"): a BARE backtick in the prompt heredoc — command substitution at prompt-build time"; }
-done
-ck "every backtick in the three prompt heredocs is ESCAPED (name-blind — covers commands no stub can intercept)" $rc
 # NON-VACUITY (execution): the identical rig on a deliberately unescaped heredoc MUST fire, or the
 # check above proves nothing (a rig that can never fire is the "test that cannot fail" class).
 : > "$NB/trip"
@@ -6892,12 +6875,6 @@ NEG
 NEGOUT="$NB/neg-git.out" NEGPATH="$NB/bin" bash -c 'set +u; PATH="$NEGPATH:$PATH"; NEGOUT="$NEGOUT"; . "$1"' _ "$NB/neg-git.sh" >/dev/null 2>&1
 { [ -s "$NB/trip" ] && grep -qxF 'git' "$NB/trip"; }; rc=$?
 ck "non-vacuity: the tripwire FIRES on a bare \`git\` span (the class that passed before this fix)" $rc
-# NON-VACUITY (textual): `-maxdepth` is not a command and cannot be stubbed, so the execution rig
-# is blind to it — but unescaped it erases prompt text. Mutate the REAL merge-one.sh prompt and the
-# name-blind census must go unequal.
-sed 's/\\`-maxdepth\\`/`-maxdepth`/' "$MERGE" > "$NB/mut-merge.sh"
-nb_ticks_escaped "$NB/mut-merge.sh" && rc=1 || rc=0
-ck "non-vacuity: the name-blind check FIRES on a bare \`-maxdepth\` that no stub can intercept" $rc
 
 # NOTE (BP0, tortoise#8468 — reconciled onto main, NOT shipped): the tortoise fork's P0
 # merge-priority override and its `.prio` rank map are NOT carried here. main's drain rule is

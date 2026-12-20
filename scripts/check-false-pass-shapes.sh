@@ -15,12 +15,13 @@
 # caught, a missing OBSERVATION is not. Nineteen open issues are instances of that one defect
 # wearing different clothes (#1743, #1663, #1843, #2036, #2041, #2059, #1917, #1926, #1797,
 # #1956, #1414, …), and review produced all nineteen — so the remedy is not more review, it is
-# a check. Three of the six banned shapes are LEXICALLY detectable; those three are here. The
+# a check. Four lexically detectable shapes are here (seven rule ids total,
+# including three non-baselineable scan/exemption rules). The
 # semantic remainder (aggregate laundering, silent truncation, idle-equals-dead) stays a
 # review responsibility and is OUT OF SCOPE, stated rather than implied.
 #
-# THE THREE SHAPES (each pinned by a positive AND a near-miss fixture in the suite)
-# --------------------------------------------------------------------------------
+# THE FOUR SHAPES (each pinned by a positive AND a near-miss fixture in the suite)
+# -------------------------------------------------------------------------------
 #   discarded-status          a DECLARATION builtin taking a command substitution:
 #                             `local x=$(cmd)`, and the declare/typeset/export/readonly forms.
 #                             What `$?` holds afterwards is the BUILTIN's status, so a FAILED
@@ -31,7 +32,7 @@
 #                             `done <<<`, `for x in $(cmd)`) — OR over a variable CAPTURED from
 #                             one, `out="$(cmd)"` then `for x in $out`, which is the same feeder
 #                             one assignment earlier and is the spelling an independent scan of
-#                             the same three shapes found its instances in — and returns a flag
+#                             the same four shapes found its instances in — and returns a flag
 #                             defaulted to SUCCESS, with no iteration count and no guard on the
 #                             feeder's captured output. The loop can iterate ZERO times and the
 #                             function still reports PASS. `verify_targets` in
@@ -43,6 +44,12 @@
 #                             a line count) with no recency filter. It proves the directory is
 #                             populated, not that this run did anything. (#2041: a deploy
 #                             announced "convergence COMPLETE" while cp had copied nothing.)
+#   unquoted-heredoc-backtick an unescaped backtick inside an unquoted heredoc
+#                             body (`<<EOF`, `<<-EOF`, non-alnum delimiters,
+#                             numeric delimiters). Bash runs command substitution
+#                             on unquoted heredoc lines even when they begin with
+#                             `#`, executing prose tokens or truncating briefs at
+#                             runtime while `bash -n` stays green (#4838).
 #
 # WHAT THIS GUARD DOES NOT COVER (deliberate, so no green run is over-read)
 # -----------------------------------------------------------------------------------
@@ -146,7 +153,7 @@
 #         quote closes it again the tail is mis-attributed with NO note — a SILENT PASS over that
 #         region. That is the one remaining silent direction in the quoting model, stated so a green
 #         run is not read as proof about such a file.
-#       – a `${…}` expansion that spans PHYSICAL lines: its remaining nesting is carried in `PDEPTH`
+#       – a `${…}` expansion that spans PHYSICAL lines: its remaining nesting is carried in `QPD[]`
 #         and its braces are refused until it closes, but the body is only WALKED when it holds a
 #         `$(` (otherwise the rest of the line is skipped, since nothing there can open a heredoc).
 #         CONSEQUENCE: a `<<` inside a multi-line expansion that carries NO `$(` is not seen, so a
@@ -178,12 +185,13 @@
 # this repo actually writes must read as a guard, because a linter that reds correct code is deleted
 # from CI within a week — taking the class with it. The suite pins one fixture per spelling
 # (`"$x"`, `"${x}"`, `${x}`, `-gt`, `(( … ))`, `[ "$x" = 0 ]`).
-# A GREEN RUN MEANS "the three recognised idioms are absent from the SCANNED SET (see
+# A GREEN RUN MEANS "the four recognised idioms are absent from the SCANNED SET (see
 # --list-targets) or baselined" — never "no false-PASS risk exists in this repo". The set is
-# `scripts/*.sh` and `scripts/orchestrator-harness/*.sh`; other subtrees are not covered. How much
-# of the set each glob contributes is pinned by the suite (`--list-targets` must still carry at
-# least one target from each glob), because a renamed subtree would otherwise shrink coverage
-# silently: the count is the only other signal and nothing compares it.
+# `scripts/*.sh`, `scripts/orchestrator-harness/*.sh`, `scripts/harness-{up,down,status}`,
+# `scripts/orchestrator-harness/gh-{rest,limit}/gh`, and `scripts/orchestrator-harness/retired/*.sh`;
+# other subtrees are not covered (#4857 tracks derived target discovery). Every entry in
+# `SCAN_GLOBS` is pinned by the suite (`--list-targets` must carry at least one target from each
+# entry), because a renamed subtree would otherwise shrink coverage silently.
 #
 # THE BASELINE IS A SET OF CLAIMS, KEYED BY (file, rule, COUNT) — never by line number
 # ----------------------------------------------------------------------------------
@@ -223,7 +231,13 @@
 # THE OPT-OUT MARKER — `# verified: <why this is NOT the shape>`
 # ----------------------------------------------------------------------------------
 # A genuine exception (correct-but-unusual code) is exempted with a marker on the finding's
-# line or the line immediately above it. The marker is AUDITABLE: a marker with no
+# line or the line immediately above it — except across a heredoc boundary: for
+# `unquoted-heredoc-backtick`, `#` inside a heredoc body is data (not a shell comment), so
+# the marker MUST sit on the heredoc OPENER line (or the line immediately above the opener)
+# and markers inside a heredoc body are ignored; conversely, a `# verified:` marker on a
+# heredoc opener line exempts only `unquoted-heredoc-backtick` and does NOT bleed into body
+# line 1 for the other rules (exempt generated-bash findings inside an unquoted body on the
+# body line itself or the body line above it). The marker is AUDITABLE: a marker with no
 # justification (bare `# verified:`, or `TODO`/`?`/`x`) does NOT grant an exemption and is
 # itself a finding — an unexplained exemption is an exemption nobody reviewed.
 #
@@ -254,23 +268,25 @@ BASELINE=""          # resolved AFTER --root is known (the default lives beside 
 UPDATE_BASELINE=0
 
 # ── the scan set (ONE declaration; --list-targets prints exactly this) ──────────
-# `scripts/*.sh` is the repo's top-level gates and helpers; `scripts/orchestrator-harness/*.sh`
-# is the lane/rail machinery that prints most of the fleet's verdicts. Test suites are
-# INCLUDED on purpose — a false PASS inside a suite is how a broken gate ships green.
-SCAN_GLOBS=("scripts/*.sh" "scripts/orchestrator-harness/*.sh")
-RULES=("discarded-status" "empty-as-pass" "pre-existing-as-evidence" "marker-without-justification" "unterminated-heredoc" "unterminated-quote")
+# `scripts/*.sh` (plus extensionless `scripts/harness-{up,down,status}`) are the repo's
+# top-level gates and helpers; `scripts/orchestrator-harness/*.sh` (plus `gh-{rest,limit}/gh`
+# and `retired/*.sh`) is the lane/rail machinery that prints most of the fleet's verdicts.
+# Listed explicitly (no quoted brace expressions) so `"$ROOT"/$p` expands every entry. Test
+# suites are INCLUDED on purpose — a false PASS inside a suite is how a broken gate ships green.
+SCAN_GLOBS=("scripts/*.sh" "scripts/orchestrator-harness/*.sh" "scripts/harness-up" "scripts/harness-down" "scripts/harness-status" "scripts/orchestrator-harness/gh-rest/gh" "scripts/orchestrator-harness/gh-limit/gh" "scripts/orchestrator-harness/retired/*.sh")
+RULES=("discarded-status" "empty-as-pass" "pre-existing-as-evidence" "unquoted-heredoc-backtick" "marker-without-justification" "unterminated-heredoc" "unterminated-quote")
 # ⛔ THE SPLIT LIVES BESIDE THE LIST, not in a second copy of it (#2121 review round 5, P2). These
-# two are NOT shapes a lane may accept: one is a scan that did not finish (UNKNOWN), the other is an
-# exemption nobody can read. Grandfathering either certifies an absence nobody observed, which is
-# the whole class this check exists to catch — so they are always FINDINGs, and --update-baseline
-# never writes a row for them.
+# three are NOT shapes a lane may accept: two mean a scan did not finish (UNKNOWN), and the third is
+# an exemption nobody can read. Grandfathering any of them certifies an absence nobody observed,
+# which is the whole class this check exists to catch — so they are always FINDINGs, and
+# --update-baseline never writes a row for them.
 NON_BASELINEABLE=("unterminated-heredoc" "unterminated-quote" "marker-without-justification")
 
 # Prints the header block (lines starting with `#`, from line 2) and exits 2 for a USAGE ERROR.
 # The range is COMPUTED, never a hardcoded line window: a window that outruns the header prints
 # implementation as help, and one that stops early hides part of the contract (both measured in
 # review round 1 against a hardcoded '2,112p').
-usage() { awk 'NR > 1 { if ($0 !~ /^#/) exit; sub(/^# ?/, ""); print }' "${BASH_SOURCE[0]}"; exit 2; }
+usage() { LC_ALL=C awk 'NR > 1 { if ($0 !~ /^#/) exit; sub(/^# ?/, ""); print }' "${BASH_SOURCE[0]}"; exit 2; }
 
 while [ "$#" -gt 0 ]; do
   case "$1" in
@@ -323,102 +339,296 @@ done
 # program is an expansion (`awk "$PROG" file`) is refused by the worktree discard guard
 # (#1228 class) because its effect cannot be read statically. An inline literal can.
 scan_file() {
-  awk '
-function heredoc_at(line, p,   i, n, ch, name, after) {
-  # A heredoc whose delimiter is QUOTED suppresses expansion, so its body is DATA (a fixture, a
-  # template, a test case) rather than statements bash runs. Returned WITHOUT the quotes.
-  # `sq` (set in BEGIN via sprintf) is the single-quote character, written that way because this
-  # whole program lives inside a shell single-quoted string.
+  LC_ALL=C awk '
+function utf8_of(cp) {
+  # Encode a code point as UTF-8 bytes under LC_ALL=C, for ANSI-C \uHHHH / \UHHHHHHHH (#4838).
+  if (cp < 128) return sprintf("%c", cp)
+  if (cp < 2048) return sprintf("%c%c", 192 + int(cp / 64), 128 + (cp % 64))
+  if (cp < 65536) return sprintf("%c%c%c", 224 + int(cp / 4096), 128 + int(cp / 64) % 64, 128 + (cp % 64))
+  return sprintf("%c%c%c%c", 240 + int(cp / 262144), 128 + int(cp / 4096) % 64, 128 + int(cp / 64) % 64, 128 + (cp % 64))
+}
+function heredoc_at(line, p,   i, n, ch, name, end_w, had_ws, after, nc, ov, od, hv, hd, hx, up, cu, nul_hit, rawc, cv) {
+  # A heredoc whose delimiter is QUOTED (anywhere in the delimiter word) suppresses expansion, so its
+  # body is DATA rather than statements bash runs. Returned WITHOUT the quotes.
+  # `sq` / `bt` (set in BEGIN via sprintf) are single-quote and backtick characters, written that way
+  # because this whole program lives inside a shell single-quoted string.
   #
   # ⛔ THE OPENER POSITION IS DECIDED BY THE WALK, NOT BY A SUBSTRING SEARCH (#2121 review round 3,
-  # P1). This function used to find the FIRST `<<` on the line with `index()`, with no idea whether
-  # it sat in a comment, a quoted string, an arithmetic expansion or a `[[ … ]]` test — so
-  #   note="write it with cat <<EOF"
-  # opened a PHANTOM heredoc that swallowed everything up to the next bare `EOF`, including a real
-  # function header; the body of that function was then scanned at top level, where `empty-as-pass` is
-  # structurally unreportable, and the run printed PASS with no note. And `x=$(( 1 << n ))` — a
-  # bit-shift — became an unterminated heredoc whose delimiter was `n`, a loud false red on a
-  # `bash -n`-clean file. `brace_delta` already models comments, quotes and the `$( )`/backtick
-  # context stack, so IT records the position of the first `<<` that is genuinely at command
-  # position (HD_POS) and this half only extracts the delimiter token from there.
-  #
-  # ⛔ A COMMENT IS NOT CODE. A trailing comment that mentions an opener (`cmd # cat <<EOF`) opens
-  # nothing either; the walk breaks at the comment before it can see the `<<`. The whole-line
-  # comment form is skipped a level up (`is_comment`).
+  # P1). `brace_delta` records the position of every `<<` genuinely at command position (`HD_POSA`),
+  # and this half parses the full shell delimiter word from there (#4838).
   i = p + 2; n = length(line)
   if (i <= n && substr(line, i, 1) == "-") i++
   while (i <= n && (substr(line, i, 1) == " " || substr(line, i, 1) == "\t")) i++
   if (i > n) return ""
-  # ⛔ AN UNQUOTED DELIMITER IS STILL A HEREDOC (#2121 review, P0/P1). This returned "" for every
-  # unquoted opener, which meant its body was never recognised as a body at all: the lines were walked
-  # as CODE, so a single quote, a double quote or a backtick inside prose or a template moved the quote
-  # carry and, with it, the brace depth — measured on scripts/orchestrator-harness/reviewer-preflight.sh:111, whose `cat <<BRIEF`
-  # markdown body (with apostrophes and escaped backticks) left its function open to EOF, attributing
-  # the rest of the file to a phantom scope. `HEREDOC_Q` records the quoting so the caller can tell
-  # DATA (quoted: skipped entirely) from a generated-script template (unquoted: the line rules still
-  # run, but the body is expanded like a double-quoted string, so the carry must NOT move).
-  ch = substr(line, i, 1)
-  if (ch == "\"" || ch == "\\" || ch == sq) { HEREDOC_Q = 1; i++ }
-  else HEREDOC_Q = 0
-  # ⛔ A DIGIT IS A BIT-SHIFT, NOT A DELIMITER (#2121 review). Now that an UNQUOTED opener is tracked,
-  # `$(( (RANDOM << 15) % 900000 ))` parsed `<< 15` as an opener whose delimiter was `15` and swallowed
-  # the rest of the file (measured: scripts/orchestrator-harness/test-claims.sh:225 became an
-  # unterminated-heredoc finding). No live heredoc in this tree uses a numeric delimiter.
-  if (substr(line, i, 1) ~ /[0-9]/) return ""
-  name = ""
+  HEREDOC_Q = 0; name = ""
   while (i <= n) {
     ch = substr(line, i, 1)
-    if (ch ~ /[A-Za-z0-9_]/) { name = name ch; i++ } else break
+    if (ch == " " || ch == "\t" || ch == ">" || ch == "<" || ch == "|" || ch == ";" || ch == "&" || ch == "(" || ch == ")") break
+    if (ch == "#" && name == "" && !HEREDOC_Q) break
+    if (ch == "$" && i < n && substr(line, i + 1, 1) == "\"") { i++; continue }
+    if (ch == "$" && i < n && substr(line, i + 1, 1) == sq) {
+      HEREDOC_Q = 1; nul_hit = 0; i += 2
+      while (i <= n && substr(line, i, 1) != sq) {
+        if (substr(line, i, 1) == "\\") {
+          if (i == n) return ""
+          nc = substr(line, i + 1, 1)
+          if (nc == sq || nc == "\"" || nc == "\\" || nc == "?") { if (!nul_hit) name = name nc; i += 2; continue }
+          if (nc == "a") { if (!nul_hit) name = name sprintf("%c", 7); i += 2; continue }
+          if (nc == "b") { if (!nul_hit) name = name sprintf("%c", 8); i += 2; continue }
+          if (nc == "e" || nc == "E") { if (!nul_hit) name = name sprintf("%c", 27); i += 2; continue }
+          if (nc == "f") { if (!nul_hit) name = name sprintf("%c", 12); i += 2; continue }
+          if (nc == "n") { if (!nul_hit) name = name "\n"; i += 2; continue }
+          if (nc == "r") { if (!nul_hit) name = name "\r"; i += 2; continue }
+          if (nc == "t") { if (!nul_hit) name = name "\t"; i += 2; continue }
+          if (nc == "v") { if (!nul_hit) name = name sprintf("%c", 11); i += 2; continue }
+          if (nc ~ /^[0-7]$/) {
+            ov = 0; od = 0
+            while (od < 3 && i + 1 + od <= n && substr(line, i + 1 + od, 1) ~ /^[0-7]$/) {
+              ov = ov * 8 + (substr(line, i + 1 + od, 1) + 0); od++
+            }
+            if (ov % 256 == 0) nul_hit = 1
+            else if (!nul_hit) name = name sprintf("%c", ov % 256)
+            i += 1 + od; continue
+          }
+          if (nc == "x") {
+            hv = 0; hd = 0
+            while (hd < 2 && i + 2 + hd <= n) {
+              hx = index("0123456789abcdef", tolower(substr(line, i + 2 + hd, 1)))
+              if (hx == 0) break
+              hv = hv * 16 + (hx - 1); hd++
+            }
+            if (hd > 0) {
+              if (hv % 256 == 0) nul_hit = 1
+              else if (!nul_hit) name = name sprintf("%c", hv % 256)
+              i += 2 + hd; continue
+            }
+            if (!nul_hit) name = name "\\x"
+            i += 2; continue
+          }
+          if (nc == "u" || nc == "U") {
+            hv = 0; hd = 0; up = (nc == "u" ? 4 : 8)
+            while (hd < up && i + 2 + hd <= n) {
+              hx = index("0123456789abcdef", tolower(substr(line, i + 2 + hd, 1)))
+              if (hx == 0) break
+              hv = hv * 16 + (hx - 1); hd++
+            }
+            if (hd > 0) {
+              if (hv == 0) nul_hit = 1
+              else if (!nul_hit) name = name utf8_of(hv)
+              i += 2 + hd; continue
+            }
+            if (!nul_hit) name = name "\\" nc
+            i += 2; continue
+          }
+          if (nc == "c") {
+            if (i + 2 > n) { if (!nul_hit) name = name "\\c"; i += 2; continue }
+            rawc = substr(line, i + 2, 1)
+            if (rawc == "\\" && i + 3 <= n && substr(line, i + 3, 1) == "\\") {
+              if (!nul_hit) name = name sprintf("%c", 28)
+              i += 4; continue
+            }
+            cu = toupper(rawc)
+            if (cu == "?") cv = 127
+            else if (cu in ORD) cv = ORD[cu] % 32
+            else cv = -1
+            if (cv == 0) nul_hit = 1
+            else if (cv > 0) { if (!nul_hit) name = name sprintf("%c", cv) }
+            else { if (!nul_hit) name = name "\\c" rawc }
+            i += 3; continue
+          }
+          if (!nul_hit) name = name "\\" nc
+          i += 2; continue
+        }
+        if (!nul_hit) name = name substr(line, i, 1)
+        i++
+      }
+      if (i > n) return ""
+      i++; continue
+    }
+    if (ch == sq) {
+      HEREDOC_Q = 1; i++
+      while (i <= n && substr(line, i, 1) != sq) { name = name substr(line, i, 1); i++ }
+      if (i > n) return ""
+      i++; continue
+    }
+    if (ch == "\"") {
+      HEREDOC_Q = 1; i++
+      while (i <= n && substr(line, i, 1) != "\"") {
+        if (substr(line, i, 1) == "\\") {
+          if (i == n) return ""
+          nc = substr(line, i + 1, 1)
+          if (nc == "\"" || nc == "\\" || nc == "$" || nc == bt) { name = name nc; i += 2; continue }
+          name = name "\\"; i++; continue
+        }
+        name = name substr(line, i, 1); i++
+      }
+      if (i > n) return ""
+      i++; continue
+    }
+    if (ch == "\\") {
+      if (i == n) return ""
+      HEREDOC_Q = 1; name = name substr(line, i + 1, 1); i += 2; continue
+    }
+    name = name ch; i++
   }
   if (name == "") return ""
-  # The CLOSING quote belongs to the delimiter token, not to a following redirect — without this
-  # the after-test below rejects every quoted opener (the opener ends WITH its quote).
-  # ⛔ ONLY A QUOTED DELIMITER HAS A CLOSING QUOTE (#2121 review round 3, P1). This consumed a quote
-  # after an UNQUOTED delimiter too, so `note="… <<EOF"` — which the walk now rejects — and
-  # `cat <<EOF"` were read as openers whose delimiter ended at the quote.
-  if (HEREDOC_Q && i <= n) {
-    ch = substr(line, i, 1)
-    if (ch == "\"" || ch == "\\" || ch == sq) i++
-  }
+  end_w = i
   while (i <= n && (substr(line, i, 1) == " " || substr(line, i, 1) == "\t")) i++
+  had_ws = (i > end_w)
   after = (i > n) ? "" : substr(line, i, 1)
-  # ⛔ A TRAILING COMMENT AFTER THE OPENER DOES NOT CANCEL IT (#2121 review round 4, P3). The `after`
-  # test rejected anything but a redirect/separator, so `cat <<BRIEF   # sticky note` was NOT recorded:
-  # its body was then walked as CODE, and a single apostrophe in prose opened the quote carry — turning
-  # a CORRECT file into a loud partial FAIL that named the wrong opener line. `#` is end-of-line here, on
-  # the SAME word-boundary rule strip_comment uses (so `<<A#B`, where `#` is part of the delimiter
-  # word, is still rejected rather than silently read as delimiter `A`).
-  if (after == "#" && (i == 1 || substr(line, i - 1, 1) ~ /[ \t;]/)) return name
-  # ⛔ A SECOND OPENER ON THE SAME LINE IS A REDIRECT, NOT A REJECTION (#2121 review round 4, P0).
-  # `cat <<A <<B` was rejected outright, so NEITHER body was recorded and both were walked as code.
-  # `<` is as much an operand boundary as `>` is.
-  if (after != "" && after != ">" && after != "<" && after != "|" && after != ";" && after != ")" && after != "&") return ""
+  # After whitespace, any token (comment, `2>&1`, `arg`, `-`) is valid in bash (#4838).
+  if (after == "#" && had_ws) return name
+  if (!had_ws && after != "" && after != ">" && after != "<" && after != "|" && after != ";" && after != ")" && after != "&") return ""
   return name
 }
-function heredoc_push(dm, dash, q, ln) {
+function is_ansic_quote(s, pos,   k, bs) {
+  # True iff the single quote at `pos` is preceded by an UNESCAPED `$` (even count of
+  # immediately preceding backslashes): backslash-dollar-sq is POSIX, double-backslash-dollar-sq is ANSI-C.
+  if (pos < 2 || substr(s, pos - 1, 1) != "$") return 0
+  k = pos - 2; bs = 0
+  while (k >= 1 && substr(s, k, 1) == "\\") { bs++; k-- }
+  return (bs % 2 == 0)
+}
+function has_unescaped_backtick(s,   i, n, ch, found) {
+  # Stack-based scanner for unquoted heredoc bodies (#4838): at body top level (HB_N == 0),
+  # single/double quotes and `${...}` do NOT suppress backtick execution in bash (only `\` and
+  # nested `$(...)` quoting do). `HB_*` persists across body lines so multi-line `$(...)` keeps
+  # its quoting state; reset on heredoc_push/heredoc_pop. Always walks the full line (sets `found`
+  # instead of returning early) so carried state stays accurate on following lines.
+  n = length(s); found = 0; i = 1
+  while (i <= n) {
+    ch = substr(s, i, 1)
+    if (HB_N == 0) {
+      if (ch == "\\") { i += 2; continue }
+      if (ch == bt) { found = 1; i++; continue }
+      if (ch == "$" && substr(s, i + 1, 1) == "(") {
+        HB_N++
+        HB_AR[HB_N] = (substr(s, i + 2, 1) == "(" ? 1 : 0)
+        HB_DQ[HB_N] = 0; HB_SQ[HB_N] = 0; HB_PAR[HB_N] = 0; HB_BR[HB_N] = 0
+        i += (HB_AR[HB_N] ? 3 : 2); continue
+      }
+      i++; continue
+    }
+    if (HB_AR[HB_N]) {
+      if (ch == "\\") { i += 2; continue }
+      if (ch == bt) { found = 1; i++; continue }
+      if (ch == "$" && substr(s, i + 1, 1) == "(") {
+        HB_N++
+        HB_AR[HB_N] = (substr(s, i + 2, 1) == "(" ? 1 : 0)
+        HB_DQ[HB_N] = 0; HB_SQ[HB_N] = 0; HB_PAR[HB_N] = 0; HB_BR[HB_N] = 0
+        i += (HB_AR[HB_N] ? 3 : 2); continue
+      }
+      if (ch == "(") { HB_PAR[HB_N]++; i++; continue }
+      if (ch == ")") {
+        if (HB_PAR[HB_N] > 0) { HB_PAR[HB_N]--; i++; continue }
+        if (substr(s, i + 1, 1) == ")") { HB_N--; i += 2; continue }
+      }
+      i++; continue
+    }
+    if (HB_SQ[HB_N] == 1) { if (ch == sq) HB_SQ[HB_N] = 0; i++; continue }
+    if (HB_SQ[HB_N] == 2) { if (ch == "\\") { i += 2; continue } if (ch == sq) HB_SQ[HB_N] = 0; i++; continue }
+    if (HB_DQ[HB_N]) {
+      if (ch == "\\") { i += 2; continue }
+      if (ch == "\"") { HB_DQ[HB_N] = 0; i++; continue }
+      if (ch == bt) { found = 1; i++; continue }
+      if (ch == "$" && substr(s, i + 1, 1) == "(") {
+        HB_N++
+        HB_AR[HB_N] = (substr(s, i + 2, 1) == "(" ? 1 : 0)
+        HB_DQ[HB_N] = 0; HB_SQ[HB_N] = 0; HB_PAR[HB_N] = 0; HB_BR[HB_N] = 0
+        i += (HB_AR[HB_N] ? 3 : 2); continue
+      }
+      i++; continue
+    }
+    if (ch == "\\") { i += 2; continue }
+    if (HB_BR[HB_N]) {
+      if (ch == "]" && substr(s, i + 1, 1) == "]") { HB_BR[HB_N] = 0; i += 2; continue }
+      if (ch == "#" && (i == 1 || substr(s, i - 1, 1) ~ /[ \t]/)) break
+    } else {
+      if (ch == "[" && substr(s, i + 1, 1) == "[" && (i == 1 || substr(s, i - 1, 1) ~ /[ \t;|&()]/)) { HB_BR[HB_N] = 1; i += 2; continue }
+      if (ch == "#" && (i == 1 || substr(s, i - 1, 1) ~ /[ \t;|&()<>]/)) break
+    }
+    if (ch == "\"") { HB_DQ[HB_N] = 1; i++; continue }
+    if (ch == sq) { HB_SQ[HB_N] = (is_ansic_quote(s, i) ? 2 : 1); i++; continue }
+    if (ch == bt) { found = 1; i++; continue }
+    if (ch == "$" && substr(s, i + 1, 1) == "(") {
+      HB_N++
+      HB_AR[HB_N] = (substr(s, i + 2, 1) == "(" ? 1 : 0)
+      HB_DQ[HB_N] = 0; HB_SQ[HB_N] = 0; HB_PAR[HB_N] = 0; HB_BR[HB_N] = 0
+      i += (HB_AR[HB_N] ? 3 : 2); continue
+    }
+    if (ch == "(") { HB_PAR[HB_N]++; i++; continue }
+    if (ch == ")") {
+      if (HB_PAR[HB_N] > 0) HB_PAR[HB_N]--
+      else HB_N--
+      i++; continue
+    }
+    i++
+  }
+  return found
+}
+function ends_odd_backslash(s,   i, k) {
+  i = length(s); k = 0
+  while (i >= 1 && substr(s, i, 1) == "\\") { k++; i-- }
+  return (k % 2 == 1)
+}
+function is_line_cont(s,   i, n, ch, dq, sqm, in_br) {
+  if (!ends_odd_backslash(s)) return 0
+  dq = 0; sqm = 0; in_br = 0; n = length(s)
+  for (i = 1; i <= n; i++) {
+    ch = substr(s, i, 1)
+    if (sqm == 1) { if (ch == sq) sqm = 0; continue }
+    if (sqm == 2) { if (ch == "\\") { i++; continue } if (ch == sq) sqm = 0; continue }
+    if (dq) {
+      if (ch == "\\") { i++; continue }
+      if (ch == "\"") dq = 0
+      continue
+    }
+    if (ch == "\\") { i++; continue }
+    if (ch == "\"") { dq = 1; continue }
+    if (ch == sq) { sqm = (is_ansic_quote(s, i) ? 2 : 1); continue }
+    if (in_br) {
+      if (ch == "]" && substr(s, i + 1, 1) == "]") { in_br = 0; i++; continue }
+      if (ch == "#" && (i == 1 || substr(s, i - 1, 1) ~ /[ \t]/)) return 0
+      continue
+    }
+    if (ch == "[" && substr(s, i + 1, 1) == "[" && (i == 1 || substr(s, i - 1, 1) ~ /[ \t;|&()]/)) { in_br = 1; i++; continue }
+    if (ch == "#" && (i == 1 || substr(s, i - 1, 1) ~ /[ \t;|&()<>]/)) return 0
+  }
+  return (sqm == 0)
+}
+function heredoc_push(dm, dash, q, ln, ex) {
   # ⛔ ONE LINE MAY OPEN MORE THAN ONE HEREDOC, AND THEIR BODIES ARRIVE IN ORDER (#2121 review
-  # round 4, P0). `cat <<A <<B` reads the body of A first and the body of B second, so a single `heredoc` slot
-  # made the second body unrecorded: it was walked as CODE, its prose moved the quote carry and the
-  # scan of the file desynchronised. The openers are therefore QUEUED in the order the walk met them,
-  # and the terminator of one promotes the next to the active slot.
+  # round 4, P0). Each opener carries its own `q` and `ex` (`# verified:` on/above the opener line,
+  # scoped strictly to `unquoted-heredoc-backtick`).
   if (heredoc == "" && HQN == 0) {
-    heredoc = dm; heredoc_dash = dash; heredoc_quoted = q; heredoc_line = ln
+    heredoc = dm; heredoc_dash = dash; heredoc_quoted = q; heredoc_line = ln; heredoc_exempt = ex; heredoc_prefix = ""; heredoc_over = 0; HB_N = 0
     return
   }
-  HQN++; HQ_D[HQN] = dm; HQ_DASH[HQN] = dash; HQ_Q[HQN] = q; HQ_LINE[HQN] = ln
+  HQN++; HQ_D[HQN] = dm; HQ_DASH[HQN] = dash; HQ_Q[HQN] = q; HQ_LINE[HQN] = ln; HQ_EXEMPT[HQN] = ex
+}
+function push_heredocs(rawline, ln, ex,   hk, delim) {
+  if (HD_DONE || HD_N <= 0) return
+  HD_DONE = 1
+  for (hk = 1; hk <= HD_N; hk++) {
+    delim = heredoc_at(rawline, HD_POSA[hk])
+    if (delim == "") continue
+    heredoc_push(delim, (substr(rawline, HD_POSA[hk] + 2, 1) == "-"), HEREDOC_Q, ln, ex)
+    HD_PUSHED = 1
+  }
 }
 function heredoc_pop(   k) {
   # The active heredoc terminated: the next queued one (if any) takes its place. Its body starts on
   # the FOLLOWING line, which is exactly what the `next` in the caller does.
+  heredoc_prefix = ""; heredoc_over = 0; HB_N = 0
   if (HQN > 0) {
-    heredoc = HQ_D[1]; heredoc_dash = HQ_DASH[1]; heredoc_quoted = HQ_Q[1]; heredoc_line = HQ_LINE[1]
+    heredoc = HQ_D[1]; heredoc_dash = HQ_DASH[1]; heredoc_quoted = HQ_Q[1]; heredoc_line = HQ_LINE[1]; heredoc_exempt = HQ_EXEMPT[1]
     for (k = 2; k <= HQN; k++) {
       HQ_D[k - 1] = HQ_D[k]; HQ_DASH[k - 1] = HQ_DASH[k]
-      HQ_Q[k - 1] = HQ_Q[k]; HQ_LINE[k - 1] = HQ_LINE[k]
+      HQ_Q[k - 1] = HQ_Q[k]; HQ_LINE[k - 1] = HQ_LINE[k]; HQ_EXEMPT[k - 1] = HQ_EXEMPT[k]
     }
-    delete HQ_D[HQN]; delete HQ_DASH[HQN]; delete HQ_Q[HQN]; delete HQ_LINE[HQN]
+    delete HQ_D[HQN]; delete HQ_DASH[HQN]; delete HQ_Q[HQN]; delete HQ_LINE[HQN]; delete HQ_EXEMPT[HQN]
     HQN--
-  } else { heredoc = ""; heredoc_dash = 0; heredoc_quoted = 0 }
+  } else { heredoc = ""; heredoc_dash = 0; heredoc_quoted = 0; heredoc_exempt = 0 }
 }
 function has_listing_cmd(left,   t) {
   # A LISTING COMMAND, at a command position — not the substring `ls` inside `labels`/`signals`
@@ -447,7 +657,7 @@ function inside_quotes(line, pos,   i, c, n, dq, sqm) {
     if (sqm == 2) { if (c == "\\") { i++; continue } if (c == sq) sqm = 0; continue }
     if (c == "\\") { i++; continue }
     if (c == "\"" && sqm == 0) { dq = !dq; continue }
-    if (c == sq && dq == 0) { sqm = ((i > 1 && substr(line, i - 1, 1) == "$") ? 2 : 1) }
+    if (c == sq && dq == 0) { sqm = (is_ansic_quote(line, i) ? 2 : 1) }
   }
   return (dq || sqm != 0)
 }
@@ -578,7 +788,7 @@ function skip_param(line, i,   n, j, c, d, qm) {
     if (qm == 3) { if (c == "\\") { j += 2; continue } if (c == "\"") qm = 0; j++; continue }
     if (c == "\\") { j += 2; continue }
     if (c == "\"") { qm = 3; j++; continue }
-    if (c == sq) { qm = ((j > 1 && substr(line, j - 1, 1) == "$") ? 2 : 1); j++; continue }
+    if (c == sq) { qm = (is_ansic_quote(line, j) ? 2 : 1); j++; continue }
     if (c == "$" && substr(line, j + 1, 1) == "{") { d++; j += 2; continue }
     if (c == "{") { d++; j++; continue }
     if (c == "}") { d--; if (d == 0) return j + 1 }
@@ -593,7 +803,261 @@ function skip_param(line, i,   n, j, c, d, qm) {
   PARAM_D = d
   return -1
 }
-function push_ctx(k) {
+function skip_paren_span(line, start, limit,   p, pd, qm, ch) {
+  # Consume a balanced `(...)` span starting at `start` (`substr(line, start, 1) == "("`),
+  # quote-aware, stopping no later than `limit`. Returns the index just past the closing `)`.
+  p = start + 1; pd = 1; qm = 0
+  while (p < limit && pd > 0) {
+    ch = substr(line, p, 1)
+    if (qm == 1) { if (ch == sq) qm = 0; p++; continue }
+    if (qm == 2) { if (ch == "\\") { p += 2; continue } if (ch == sq) qm = 0; p++; continue }
+    if (qm == 3) {
+      if (ch == "\\") { p += 2; continue }
+      if (ch == "$" && substr(line, p + 1, 1) == "(") { p = skip_paren_span(line, p + 1, limit); continue }
+      if (ch == "\"") qm = 0
+      p++; continue
+    }
+    if (ch == "\\") { p += 2; continue }
+    if (ch == "\"") { qm = 3; p++; continue }
+    if (ch == sq) { qm = (is_ansic_quote(line, p) ? 2 : 1); p++; continue }
+    if (ch == "(") { pd++; p++; continue }
+    if (ch == ")") { pd--; p++; continue }
+    p++
+  }
+  SP_OPEN = (pd > 0)
+  return (p > limit ? limit : p)
+}
+function scan_shell_word(line, start, limit,   p, qm, bd, brd, ch, id_only, j) {
+  # Consume ONE shell word starting at `start` up to `limit`, respecting quotes, escapes,
+  # balanced `$(...)`, `${...}`, and leading `name[...]` array-subscript assignments (where
+  # spaces inside `[...]` belong to the assignment word, e.g. `a[1 << 2]="x y"`).
+  p = start; qm = 0; id_only = 1
+  while (p < limit) {
+    ch = substr(line, p, 1)
+    if (qm == 1) { if (ch == sq) qm = 0; p++; continue }
+    if (qm == 2) { if (ch == "\\") { p += 2; continue } if (ch == sq) qm = 0; p++; continue }
+    if (qm == 3) {
+      if (ch == "\\") { p += 2; continue }
+      if (ch == "$" && substr(line, p + 1, 1) == "(") { p = skip_paren_span(line, p + 1, limit); continue }
+      if (ch == "\"") qm = 0
+      p++; continue
+    }
+    if (ch == "\\") { id_only = 0; p += 2; continue }
+    if (ch == "\"") { id_only = 0; qm = 3; p++; continue }
+    if (ch == sq) { id_only = 0; qm = (is_ansic_quote(line, p) ? 2 : 1); p++; continue }
+    if (ch == "$" && substr(line, p + 1, 1) == "(") { id_only = 0; p = skip_paren_span(line, p + 1, limit); continue }
+    if (ch == "$" && substr(line, p + 1, 1) == "{") {
+      id_only = 0; p += 2; brd = 1
+      while (p < limit && brd > 0) {
+        ch = substr(line, p, 1)
+        if (ch == "\\") { p += 2; continue }
+        if (ch == "{") brd++
+        else if (ch == "}") brd--
+        p++
+      }
+      continue
+    }
+    if (id_only && p > start && ch == "[") {
+      # Consume balanced `[...]` inside an assignment word like `a[1 << 2]="x y"` or `a[$(echo "]")<<2]=v`.
+      j = p + 1; bd = 1; qm = 0; id_only = 0
+      while (j < limit && bd > 0) {
+        ch = substr(line, j, 1)
+        if (qm == 1) { if (ch == sq) qm = 0; j++; continue }
+        if (qm == 2) { if (ch == "\\") { j += 2; continue } if (ch == sq) qm = 0; j++; continue }
+        if (qm == 3) {
+          if (ch == "\\") { j += 2; continue }
+          if (ch == "$" && substr(line, j + 1, 1) == "(") { j = skip_paren_span(line, j + 1, limit); continue }
+          if (ch == bt) { j++; while (j < limit) { if (substr(line, j, 1) == "\\") { j += 2; continue } if (substr(line, j, 1) == bt) break; j++ }; j++; continue }
+          if (ch == "\"") qm = 0
+          j++; continue
+        }
+        if (ch == "\\") { j += 2; continue }
+        if (ch == "\"") { qm = 3; j++; continue }
+        if (ch == sq) { qm = (is_ansic_quote(line, j) ? 2 : 1); j++; continue }
+        if (ch == "$" && substr(line, j + 1, 1) == "(") { j = skip_paren_span(line, j + 1, limit); continue }
+        if (ch == bt) { j++; while (j < limit) { if (substr(line, j, 1) == "\\") { j += 2; continue } if (substr(line, j, 1) == bt) break; j++ }; j++; continue }
+        if (ch == "[") bd++
+        else if (ch == "]") bd--
+        j++
+      }
+      if (bd == 0 && (substr(line, j, 1) == "=" || substr(line, j, 2) == "+=")) { p = j; continue }
+      p++; continue
+    }
+    if (ch == " " || ch == "\t" || ch == ";" || ch == "&" || ch == "|" || ch == "(" || ch == ")" || ch == "<" || ch == ">") break
+    if (id_only) {
+      if (p == start) { if (!(ch in ALPHA)) id_only = 0 }
+      else if (!(ch in NUMCH)) id_only = 0
+    }
+    p++
+  }
+  return (p > limit ? limit : p)
+}
+function is_assign_word(tok,   n, j, bd, qm, ch) {
+  n = length(tok)
+  if (n < 2 || !(substr(tok, 1, 1) in ALPHA)) return 0
+  j = 2
+  while (j <= n && (substr(tok, j, 1) in NUMCH)) j++
+  if (j > n) return 0
+  ch = substr(tok, j, 1)
+  if (ch == "=" || substr(tok, j, 2) == "+=") return 1
+  if (ch != "[") return 0
+  j++; bd = 1; qm = 0
+  while (j <= n && bd > 0) {
+    ch = substr(tok, j, 1)
+    if (qm == 1) { if (ch == sq) qm = 0; j++; continue }
+    if (qm == 2) { if (ch == "\\") { j += 2; continue } if (ch == sq) qm = 0; j++; continue }
+    if (qm == 3) {
+      if (ch == "\\") { j += 2; continue }
+      if (ch == "$" && substr(tok, j + 1, 1) == "(") { j = skip_paren_span(tok, j + 1, n + 1); continue }
+      if (ch == bt) { j++; while (j <= n) { if (substr(tok, j, 1) == "\\") { j += 2; continue } if (substr(tok, j, 1) == bt) break; j++ }; j++; continue }
+      if (ch == "\"") qm = 0
+      j++; continue
+    }
+    if (ch == "\\") { j += 2; continue }
+    if (ch == "\"") { qm = 3; j++; continue }
+    if (ch == sq) { qm = (is_ansic_quote(tok, j) ? 2 : 1); j++; continue }
+    if (ch == "$" && substr(tok, j + 1, 1) == "(") { j = skip_paren_span(tok, j + 1, n + 1); continue }
+    if (ch == bt) { j++; while (j <= n) { if (substr(tok, j, 1) == "\\") { j += 2; continue } if (substr(tok, j, 1) == bt) break; j++ }; j++; continue }
+    if (ch == "[") bd++
+    else if (ch == "]") bd--
+    j++
+  }
+  if (bd != 0) return 0
+  return (substr(tok, j, 1) == "=" || substr(tok, j, 2) == "+=")
+}
+function is_assign_pos(line, limit, start_pos,   p, assign_pos, saw_time, ch, ch2, rd, k, s, tok) {
+  # Walk the current context slice `start_pos .. limit-1` left-to-right, tracking whether
+  # `limit` is at Bash assignment position (after line start, separators, command-prefix
+  # keywords `if|then|elif|else|while|until|do|!|time [-p|--]|coproc`, redirections, or prior
+  # scalar/quoted/array-subscript/compound assignments).
+  assign_pos = 1; saw_time = 0; p = start_pos
+  while (p < limit) {
+    while (p < limit && (substr(line, p, 1) == " " || substr(line, p, 1) == "\t")) p++
+    if (p >= limit) break
+    ch = substr(line, p, 1); ch2 = substr(line, p + 1, 1)
+    if (ch == ";" || ch == "|" || ch == "(" || ch == ")" || ch == "{" || ch == "}" || (ch == "&" && ch2 != ">")) {
+      assign_pos = 1; saw_time = 0; p++; continue
+    }
+    rd = 0
+    if (ch == "<" || ch == ">" || (ch == "&" && ch2 == ">")) rd = p
+    else if (ch ~ /[0-9]/) {
+      k = p
+      while (k < limit && substr(line, k, 1) ~ /[0-9]/) k++
+      if (k < limit && (substr(line, k, 1) == "<" || substr(line, k, 1) == ">")) rd = k
+    }
+    if (rd > 0) {
+      p = rd
+      if (substr(line, p, 2) == "&>") { p += 2; if (substr(line, p, 1) == ">") p++ }
+      else {
+        p++
+        if (substr(line, p, 1) ~ /[<>|&]/) p++
+        if (substr(line, p, 1) ~ /[<-]/) p++
+      }
+      while (p < limit && (substr(line, p, 1) == " " || substr(line, p, 1) == "\t")) p++
+      if (p < limit) p = scan_shell_word(line, p, limit)
+      continue
+    }
+    s = p
+    p = scan_shell_word(line, s, limit)
+    if (p <= s) { p++; continue }
+    tok = substr(line, s, p - s)
+    if (assign_pos && p < limit && substr(line, p, 1) == "(" && tok ~ /^[A-Za-z_][A-Za-z0-9_]*\+?=$/) {
+      p = skip_paren_span(line, p, limit)
+      saw_time = 0
+      continue
+    }
+    if (assign_pos) {
+      if (saw_time && (tok == "-p" || tok == "--")) {
+        if (tok == "--") saw_time = 0
+        continue
+      }
+      saw_time = 0
+      if (tok == "time") { saw_time = 1; continue }
+      if (tok == "if" || tok == "then" || tok == "elif" || tok == "else" || tok == "while" || tok == "until" || tok == "do" || tok == "!" || tok == "coproc") continue
+      if (is_assign_word(tok)) continue
+      assign_pos = 0
+    }
+  }
+  return assign_pos
+}
+function is_arr_lit_open(line, i,   k, e, s) {
+  # True iff `(` at `i` opens a compound array assignment (`name=(` or `name+=(`).
+  if (i < 3 || substr(line, i - 1, 1) != "=") return 0
+  e = (i >= 4 && substr(line, i - 2, 1) == "+") ? i - 3 : i - 2
+  if (e < 1 || !(substr(line, e, 1) in NUMCH)) return 0
+  k = e
+  while (k >= 1 && (substr(line, k, 1) in NUMCH)) k--
+  s = k + 1
+  if (!(substr(line, s, 1) in ALPHA)) return 0
+  return (s == 1 || substr(line, s - 1, 1) ~ /[ \t;&|({})]/)
+}
+function skip_arr_sub(line, i, in_arr_lit, start_pos,   n, k, id_start, j, bd, qm, ch, has_sub) {
+  # Bash evaluates array subscripts in assignment position (`a[1<<2]=v`, `if a[1<<2]=v`,
+  # `A="x y" a[1<<2]=v`, `a[1<<2]=v b[1<<2]=w`, `a=(1 2) b[1<<2]=w`, `>/dev/null a[1<<2]=v`)
+  # and keyed elements inside compound array literals (`a=([1<<2]=v)`, `declare -a a=([1<<2]=v)`)
+  # in an arithmetic context, so `<<` inside `[...]` is a bit-shift, not a heredoc opener.
+  n = length(line)
+  if (in_arr_lit > 0 && (i == 1 || substr(line, i - 1, 1) ~ /[ \t(]/)) {
+    # Keyed compound array literal element `[expr]=val` / `[expr]+=val` inside `name=( ... )`.
+  } else {
+    k = i - 1
+    while (k >= 1 && (substr(line, k, 1) in NUMCH)) k--
+    id_start = k + 1
+    if (id_start > i - 1 || !(substr(line, id_start, 1) in ALPHA)) return -1
+    if (!is_assign_pos(line, id_start, start_pos)) return -1
+  }
+  j = i + 1; bd = 1; qm = 0; has_sub = 0
+  while (j <= n) {
+    ch = substr(line, j, 1)
+    if (qm == 1) { if (ch == sq) qm = 0; j++; continue }
+    if (qm == 2) { if (ch == "\\") { j += 2; continue } if (ch == sq) qm = 0; j++; continue }
+    if (qm == 3) {
+      if (ch == "\\") { j += 2; continue }
+      if (ch == "$" && substr(line, j + 1, 1) == "(") {
+        if (substr(line, j + 2, 1) != "(") has_sub = 1
+        j = skip_paren_span(line, j + 1, n + 1)
+        if (SP_OPEN) return -2
+        continue
+      }
+      if (ch == bt) {
+        has_sub = 1; j++
+        while (j <= n) { if (substr(line, j, 1) == "\\") { j += 2; continue } if (substr(line, j, 1) == bt) break; j++ }
+        if (j > n) return -2
+        j++; continue
+      }
+      if (ch == "\"") qm = 0
+      j++; continue
+    }
+    if (ch == "\\") { j += 2; continue }
+    if (ch == "\"") { qm = 3; j++; continue }
+    if (ch == sq) { qm = (is_ansic_quote(line, j) ? 2 : 1); j++; continue }
+    if (ch == ";") return -1
+    if (ch == "$" && substr(line, j + 1, 1) == "(") {
+      if (substr(line, j + 2, 1) != "(") has_sub = 1
+      j = skip_paren_span(line, j + 1, n + 1)
+      if (SP_OPEN) return -2
+      continue
+    }
+    if (ch == bt) {
+      has_sub = 1; j++
+      while (j <= n) { if (substr(line, j, 1) == "\\") { j += 2; continue } if (substr(line, j, 1) == bt) break; j++ }
+      if (j > n) return -2
+      j++; continue
+    }
+    if (ch == "#" && j > 1 && substr(line, j - 1, 1) ~ /[ \t]/) return -1
+    if (ch == "[") { bd++; j++; continue }
+    if (ch == "]") {
+      bd--
+      if (bd == 0) {
+        if (substr(line, j + 1, 1) == "=" || substr(line, j + 1, 2) == "+=") return (has_sub ? -2 : j + 1)
+        return -1
+      }
+    }
+    j++
+  }
+  return -1
+}
+function push_ctx(k, st) {
   # ⛔ A QUOTING CONTEXT IS A STACK, NOT TWO BOOLEANS (#2121 review, P0). Bash parses `$( … )` and a
   # ``` ` … ` ``` substitution as a FRESH quoting context: a single quote inside them opens a
   # single-quoted string even when the substitution sits inside a double-quoted string. Two global
@@ -606,12 +1070,12 @@ function push_ctx(k) {
   # the run still printed PASS. Measured: 12-line fixture reported nothing, the same file without the
   # nested quotes reported `empty-as-pass`.
   QN++
-  QK[QN] = k; QD[QN] = 0; QS[QN] = 0; QP[QN] = 0; QA[QN] = 0; QH[QN] = 0; QR[QN] = 0; QL[QN] = 0
+  QK[QN] = k; QD[QN] = 0; QS[QN] = 0; QP[QN] = 0; QA[QN] = 0; QH[QN] = 0; QR[QN] = 0; QL[QN] = 0; QPD[QN] = 0; QAL[QN] = 0; QST[QN] = (st > 0 ? st : 1)
 }
 function pop_ctx() {
-  if (QN > 1) { QK[QN] = ""; QD[QN] = 0; QS[QN] = 0; QP[QN] = 0; QA[QN] = 0; QH[QN] = 0; QR[QN] = 0; QL[QN] = 0; QN-- }
+  if (QN > 1) { QK[QN] = ""; QD[QN] = 0; QS[QN] = 0; QP[QN] = 0; QA[QN] = 0; QH[QN] = 0; QR[QN] = 0; QL[QN] = 0; QPD[QN] = 0; QAL[QN] = 0; QST[QN] = 1; QN-- }
 }
-function brace_delta(line,   i, n, c, d, qk, has_sh) {
+function brace_delta(line,   i, j, n, c, d, qk, has_sh, has_sub) {
   # Net brace depth change of one scanned line, OUTSIDE quotes, comments and `${…}` expansions.
   # Sets BR_END to the position of the LAST closing brace seen, which is where a function body
   # that ends on this line ends (the caller truncates there and still scans what precedes it).
@@ -634,7 +1098,7 @@ function brace_delta(line,   i, n, c, d, qk, has_sh) {
   # drift this file exists to catch. A genuinely multi-line arithmetic command is therefore treated as
   # ending at the newline, which is declared in the header. (A multi-line `$(( … ))` is unaffected: it
   # is an arithmetic CONTEXT, tracked by QA[] and the context stack, not by these counters.)
-  for (qk = 1; qk <= QN; qk++) { QH[qk] = 0; QR[qk] = 0 }
+  for (qk = 1; qk <= QN; qk++) { QH[qk] = 0; QR[qk] = 0; QST[qk] = 1 }
   # ⛔ THE OPENER SEARCH IS THE ONLY REASON TO TRACK ARITHMETIC AND `[[ … ]]` HERE, SO IT RUNS ONLY ON A
   # LINE THAT COULD HOLD AN OPENER (#2121 review round 3, P1). The block below consumes `(( … ))` and
   # `[[ … ]]` characters so a `<<` inside them is never recorded; with no `<<` on the line there is
@@ -642,6 +1106,7 @@ function brace_delta(line,   i, n, c, d, qk, has_sh) {
   # exactly what the scanner did before — balanced either way. One `index()` per line instead of a
   # per-character test on every line of every file: measured 4.6 s of a 23 s scan-set run.
   has_sh = (index(line, "<<") > 0)
+  has_sub = (index(line, "$(") > 0 || index(line, bt) > 0)
   while (i <= n) {
     c = substr(line, i, 1)
     # ⛔ ANSI-C QUOTING IS A SECOND SINGLE-QUOTE MODE, AND ITS ESCAPES COUNT (#2121 review round 3,
@@ -656,25 +1121,55 @@ function brace_delta(line,   i, n, c, d, qk, has_sh) {
     if (QS[QN] == 1) { if (c == sq) QS[QN] = 0; i++; continue }
     if (c == "\\") { i += 2; continue }
     if (c == "\"" && QS[QN] == 0) { QD[QN] = !QD[QN]; if (QD[QN] && QL[QN] == 0) QL[QN] = FNR; i++; continue }
-    if (c == sq && QD[QN] == 0) { QS[QN] = ((i > 1 && substr(line, i - 1, 1) == "$") ? 2 : 1); QL[QN] = FNR; i++; continue }
+    if (c == sq && QD[QN] == 0) { QS[QN] = (is_ansic_quote(line, i) ? 2 : 1); QL[QN] = FNR; i++; continue }
     # a TRAILING comment: `#` at a word boundary starts prose, and prose is not braces. A `#` inside
     # a `$( … )` that itself sits inside a double-quoted string IS a comment, which is why this tests
     # the quote state of the CURRENT context and not the outermost one.
-    # ⛔ `PDEPTH == 0 || QN > 1` — the break is suppressed only for the expansion word itself (#2121
-    # review round 4, P2). Inside a `$( … )` nested in a walked `${…}`, QN > 1 and bash DOES treat `#`
-    # as a comment; suppressing it there read the prose as code and a body apostrophe opened a quote
-    # carry the shell never opened (loud false red on a correct file).
-    if (QD[QN] == 0 && c == "#" && (PDEPTH == 0 || QN > 1) && (i == 1 || substr(line, i - 1, 1) ~ /[ \t;]/)) break
+    # ⛔ `QPD[QN] == 0` — the break is suppressed only for the expansion word itself (#2121
+    # review round 4, P2; promoted to per-context QPD[] in #4838). Inside a `$( … )` nested in a
+    # walked `${…}`, a fresh context has QPD[QN] == 0 and bash DOES treat `#` as a comment;
+    # suppressing it there read the prose as code and a body apostrophe opened a quote carry the
+    # shell never opened (loud false red on a correct file).
+    if (QD[QN] == 0 && QPD[QN] == 0 && QA[QN] == 0 && c == "#" && (i == 1 || (has_sh && QR[QN] == 0 ? substr(line, i - 1, 1) ~ /[ \t;|&()<>]/ : substr(line, i - 1, 1) ~ /[ \t;]/))) break
     # ⛔ `$((` IS AN ARITHMETIC EXPANSION, NOT A COMMAND SUBSTITUTION, AND IT IS MARKED AS SUCH
     # (#2121 review round 3, P1). Both push a fresh quoting context, but a `<<` inside arithmetic is a
     # BIT-SHIFT and inside a command substitution it is a REAL heredoc — so the opener test needs to
     # tell them apart. QA[] marks the arithmetic form.
     if (c == "$" && substr(line, i + 1, 1) == "(") {
-      push_ctx("sub")
+      push_ctx("sub", i + 2)
       if (substr(line, i + 2, 1) == "(") QA[QN] = 1
       i += 2; continue
     }
-    if (c == "`") { if (QK[QN] == "bt") pop_ctx(); else push_ctx("bt"); i++; continue }
+    if (c == "$" && substr(line, i + 1, 1) == "[") {
+      push_ctx("br", i + 2)
+      QA[QN] = 1
+      i += 2; continue
+    }
+    if (c == "`") { if (QK[QN] == "bt") pop_ctx(); else push_ctx("bt", i + 1); i++; continue }
+    # Track `${...}` per context (`QPD[QN]`), not only at `QN == 1`, so `x=$(echo ${y:-<<z})`
+    # and ``x=`echo ${y:-<<z}` `` skip literal `<<` inside expansion words while still walking
+    # nested `$(...)` / backticks inside `${...}` (#4838 review round 8).
+    if (QD[QN] == 0 && QS[QN] == 0) {
+      if (QPD[QN] == 0 && c == "$" && substr(line, i + 1, 1) == "{") {
+        j = skip_param(line, i)
+        if (j < 0) {
+          if (index(substr(line, i + 2), "$(") > 0 || index(substr(line, i + 2), bt) > 0) { QPD[QN] = 1; i += 2; continue }
+          QPD[QN] = PARAM_D
+          i = n + 1; continue
+        }
+        if (index(substr(line, i + 2, j - i - 2), "$(") > 0 || index(substr(line, i + 2, j - i - 2), bt) > 0) {
+          QPD[QN] = 1
+          i += 2; continue
+        }
+        i = j; continue
+      }
+      if (QPD[QN] > 0) {
+        if (c == "$" && substr(line, i + 1, 1) == "{") { QPD[QN]++; i += 2; continue }
+        if (c == "{") { QPD[QN]++; i++; continue }
+        if (c == "}") { QPD[QN]--; i++; continue }
+        i++; continue
+      }
+    }
     # ⛔ A `)` INSIDE A QUOTED REGION OF THE SUBSTITUTION IS LITERAL, AND A NESTED SUB-SHELL HAS ITS
     # OWN PARENS (#2121 review). The pop fired on any `)` while a substitution was open, so a
     # multi-line `x=$("$PY" -c "` … python source …`"")` — whose source is a double-quoted string
@@ -689,7 +1184,7 @@ function brace_delta(line,   i, n, c, d, qk, has_sh) {
     # (QA[]). Neither can contain a brace, so their state never affects the brace count.
     if (has_sh && QD[QN] == 0 && QS[QN] == 0) {
       if (QH[QN] > 0) {
-        if (c == ")" && substr(line, i + 1, 1) == ")") { QH[QN]--; i += 2; continue }
+        if (QH[QN] == 1 && c == ")" && substr(line, i + 1, 1) == ")") { QH[QN] = 0; i += 2; continue }
         if (c == ")" && QH[QN] > 1) { QH[QN]--; i++; continue }
         if (c == "(") { QH[QN]++; i++; continue }
         i++; continue
@@ -703,7 +1198,12 @@ function brace_delta(line,   i, n, c, d, qk, has_sh) {
       # counter below must see (it is what pops the context at `))`); consuming it here left the
       # substitution context open for the rest of the file.
       if (QA[QN] == 0 && c == "(" && substr(line, i + 1, 1) == "(") { QH[QN] = 1; i += 2; continue }
-      if (c == "[" && substr(line, i + 1, 1) == "[") { QR[QN] = 1; i += 2; continue }
+      if (QA[QN] == 0 && c == "[" && substr(line, i + 1, 1) == "[") { QR[QN] = 1; i += 2; continue }
+      if (QA[QN] == 0 && c == "[" && substr(line, i + 1, 1) != "[") {
+        j = skip_arr_sub(line, i, QAL[QN], QST[QN])
+        if (j > 0) { i = j; continue }
+        if (j == -2) { push_ctx("br", i + 1); QA[QN] = 1; i++; continue }
+      }
       # ⛔ THE HEREDOC OPENER IS RECORDED HERE, by the walk that already knows what is code (#2121
       # review round 3, P1). The CURRENT context must be code — not inside a quote of this context,
       # not inside a `$(( … ))`, a `(( … ))` or a `[[ … ]]` — which is exactly where `<<` is a heredoc.
@@ -720,55 +1220,24 @@ function brace_delta(line,   i, n, c, d, qk, has_sh) {
         if (substr(line, i + 2, 1) == "<") { i += 3; continue }
         HD_N++; HD_POSA[HD_N] = i; i += 2; continue
       }
+    } else if (has_sub && QD[QN] == 0 && QS[QN] == 0 && QA[QN] == 0 && c == "[" && substr(line, i + 1, 1) != "[") {
+      if (skip_arr_sub(line, i, QAL[QN], QST[QN]) == -2) { push_ctx("br", i + 1); QA[QN] = 1; i++; continue }
     }
+    if (QD[QN] == 0 && QA[QN] == 0 && c == "(" && is_arr_lit_open(line, i)) QAL[QN]++
+    if (QD[QN] == 0 && c == ")" && QAL[QN] > 0) QAL[QN]--
     if (c == "(" && QK[QN] == "sub" && QD[QN] == 0) { QP[QN]++; i++; continue }
     if (c == ")" && QK[QN] == "sub" && QD[QN] == 0) {
       if (QP[QN] > 0) QP[QN]--
       else pop_ctx()
       i++; continue
     }
+    if (c == "[" && QK[QN] == "br" && QD[QN] == 0) { QP[QN]++; i++; continue }
+    if (c == "]" && QK[QN] == "br" && QD[QN] == 0) {
+      if (QP[QN] > 0) QP[QN]--
+      else pop_ctx()
+      i++; continue
+    }
     if (QN == 1 && QD[1] == 0 && QS[1] == 0) {
-      # ⛔ PDEPTH == 0 GATES THE JUMP ARM ONLY (#2121 review round 4, P0). A NESTED `${…}` inside an
-      # expansion already being walked must reach the PDEPTH++ arm BELOW, not re-enter here: re-arming
-      # them reset the nesting, so the outer `}` was counted as a BLOCK brace and closed the enclosing
-      # function early — `${A:-${B:-$(echo hi)}}` in a body made `empty-as-pass` structurally
-      # unreportable while depth returned to 0, i.e. a SILENT PASS with no partial note.
-      if (PDEPTH == 0 && c == "$" && substr(line, i + 1, 1) == "{") {
-        # ⛔ A `${…}` EXPANSION IS SKIPPED BECAUSE ITS BRACES ARE NOT BLOCK BRACES — BUT ITS BODY IS
-        # STILL CODE WHEN IT CARRIES A COMMAND SUBSTITUTION (#2121 review round 4, P0). Jumping the
-        # whole expansion hid the opener in
-        #     note=${NOTE:-$(cat <<EOF … EOF)}
-        # so the heredoc was never recorded, its BODY was walked as code, a body apostrophe opened the
-        # quote carry and the file ended desynchronised — exit 0, 0 findings, PASS over a real
-        # `empty-as-pass`. When the expansion contains a `$(`, it is now WALKED (the quote/`$(`/
-        # opener arms above all run) with every brace inside it refused: PDEPTH counts the nesting that
-        # is still open inside the expansion, so the braces that made skip_param necessary stay
-        # uncounted — on this line and on any later one the expansion runs into.
-        j = skip_param(line, i)
-        if (j < 0) {
-          # ⛔ THE WALK PATH CARRIES THE OUTER DEPTH, NOT PARAM_D (#2121 review round 5, P1). PARAM_D
-          # already counts every `${`/`{` in the rest of the line; re-walking that same region adds
-          # them a second time, so the carry ended at 2*PARAM_D - 1 and the surplus `}` ate the
-          # enclosing block closer — a LOUD partial FAIL on a correct file.
-          if (index(substr(line, i + 2), "$(") > 0) { PDEPTH = 1; i += 2; continue }
-          PDEPTH = PARAM_D
-          i = n + 1; continue
-        }
-        if (index(substr(line, i + 2, j - i - 2), "$(") > 0) {
-          PDEPTH = 1
-          i += 2; continue
-        }
-        i = j; continue
-      }
-      # inside an expansion the walk is reading: its braces are not BLOCK braces, so `${x:-{a,b}}`,
-      # `${x:-$(echo "}")}` and a nested `${A[@]+"${A[@]}"}` all stay balanced. Quotes and `$( … )` are
-      # handled by the arms ABOVE this one, which is how the opener inside such an expansion is seen.
-      if (PDEPTH > 0) {
-        if (c == "$" && substr(line, i + 1, 1) == "{") { PDEPTH++; i += 2; continue }
-        if (c == "{") { PDEPTH++; i++; continue }
-        if (c == "}") { PDEPTH--; i++; continue }
-        i++; continue
-      }
       if (c == "{") { d++; BR_OPEN++; i++; continue }
       if (c == "}") { d--; BR_END = i; i++; continue }
     } else if (c == "{") BR_HIDDEN = 1
@@ -817,7 +1286,7 @@ function split_stmts(line,   i, n, ch, prev, dq, sqm, par, start, cnt) {
     if (ch == "\\") { i += 2; continue }
     if (ch == "#" && (i == 1 || prev ~ /[ \t;]/)) { n = i - 1; break }
     if (ch == "\"") { dq = 1; i++; continue }
-    if (ch == sq) { sqm = ((i > 1 && substr(line, i - 1, 1) == "$") ? 2 : 1); i++; continue }
+    if (ch == sq) { sqm = (is_ansic_quote(line, i) ? 2 : 1); i++; continue }
     if (ch == "(") { par++; i++; continue }
     if (ch == ")") { if (par > 0) par--; i++; continue }
     if (par == 0 && (ch == ";" || (ch == "&" && substr(line, i + 1, 1) == "&") || (ch == "|" && substr(line, i + 1, 1) == "|"))) {
@@ -848,7 +1317,7 @@ function strip_comment(line,   i, n, c, dq, sqm) {
     if (sqm == 2) { if (c == "\\") { i++; continue } if (c == sq) sqm = 0; continue }
     if (c == "\\") { i++; continue }
     if (c == "\"" && sqm == 0) { dq = !dq; continue }
-    if (c == sq && dq == 0) { sqm = ((i > 1 && substr(line, i - 1, 1) == "$") ? 2 : 1); continue }
+    if (c == sq && dq == 0) { sqm = (is_ansic_quote(line, i) ? 2 : 1); continue }
     if (dq == 0 && c == "#" && (i == 1 || substr(line, i - 1, 1) ~ /[ \t;]/)) return substr(line, 1, i - 1)
   }
   return line
@@ -1123,9 +1592,10 @@ BEGIN { prev_marker = 0; prev_marker_bad = 0; prev_marker_line = -1
         fn = ""; fn_line = 0; fn_loop = ""; fn_loop_line = 0; fn_counter = ""; fn_flagret = ""
         NESTED_N = 0
         depth = 0; end_fn = 0; BR_END = 0
-        heredoc = ""; heredoc_dash = 0; heredoc_line = 0; heredoc_quoted = 0; sq = sprintf("%c", 39)
-        HQN = 0; HD_N = 0; PDEPTH = 0; PARAM_D = 0
-        QN = 1; QK[1] = "top"; QD[1] = 0; QS[1] = 0; QP[1] = 0; QA[1] = 0; QH[1] = 0; QR[1] = 0; QL[1] = 0; BR_HIDDEN = 0; in_hbody = 0
+        heredoc = ""; heredoc_dash = 0; heredoc_line = 0; heredoc_quoted = 0; heredoc_exempt = 0; heredoc_prefix = ""; heredoc_over = 0; HB_N = 0
+        sq = sprintf("%c", 39); bt = sprintf("%c", 96)
+        HQN = 0; HD_N = 0; HD_DONE = 0; HD_PUSHED = 0; PARAM_D = 0
+        QN = 1; QK[1] = "top"; QD[1] = 0; QS[1] = 0; QP[1] = 0; QA[1] = 0; QH[1] = 0; QR[1] = 0; QL[1] = 0; QPD[1] = 0; QAL[1] = 0; QST[1] = 1; BR_HIDDEN = 0; in_hbody = 0
         split("", fcaptured); split("", farrcap); split("", flistcnt)
         split("", arrcap); split("", listcnt); split("", declared); PARTIAL_SCOPE = 0
         # ⛔ CHARACTER CLASSES AS TABLES, NOT REGEXES (#2121 review round 3, P1). The per-character
@@ -1135,11 +1605,12 @@ BEGIN { prev_marker = 0; prev_marker_bad = 0; prev_marker_line = -1
         for (ci = 65; ci <= 90; ci++) ALPHA[sprintf("%c", ci)] = 1
         for (ci = 97; ci <= 122; ci++) ALPHA[sprintf("%c", ci)] = 1
         for (ci in ALPHA) NUMCH[ci] = 1
-        for (ci = 48; ci <= 57; ci++) NUMCH[sprintf("%c", ci)] = 1 }
-FNR == 1 { QN = 1; QK[1] = "top"; QD[1] = 0; QS[1] = 0; QP[1] = 0; QA[1] = 0; QH[1] = 0; QR[1] = 0; QL[1] = 0
+        for (ci = 48; ci <= 57; ci++) NUMCH[sprintf("%c", ci)] = 1
+        for (ci = 1; ci < 256; ci++) ORD[sprintf("%c", ci)] = ci }
+FNR == 1 { QN = 1; QK[1] = "top"; QD[1] = 0; QS[1] = 0; QP[1] = 0; QA[1] = 0; QH[1] = 0; QR[1] = 0; QL[1] = 0; QPD[1] = 0; QAL[1] = 0; QST[1] = 1
            # the heredoc queue and the walked-`${…}` carry belong to the FILE as well: a previous
            # unterminated state must not leak into this one (each file is a fresh scan).
-           heredoc = ""; heredoc_dash = 0; heredoc_quoted = 0; HQN = 0; PDEPTH = 0; PARAM_D = 0
+           heredoc = ""; heredoc_dash = 0; heredoc_quoted = 0; heredoc_exempt = 0; heredoc_prefix = ""; heredoc_over = 0; HB_N = 0; HQN = 0; PARAM_D = 0
            # the FILE-scope maps belong to the file, not to the function (see is_cap)
            split("", fcaptured); split("", farrcap); split("", flistcnt)
            split("", arrcap); split("", listcnt); split("", declared) }
@@ -1160,17 +1631,47 @@ FNR == 1 { QN = 1; QK[1] = "top"; QD[1] = 0; QS[1] = 0; QP[1] = 0; QA[1] = 0; QH
   # NOWHERE and the run printed PASS. The carriage return is stripped ONCE, here, before any arm or
   # terminator compares it.
   sub(/\r$/, "", RAW)
+  start_fnr = FNR
+  if (heredoc == "" && QS[QN] == 0 && QD[QN] == 0 && is_line_cont(RAW) && (index(RAW, "<<") > 0 || (length(RAW) >= 2 && substr(RAW, length(RAW) - 1, 1) == "<"))) {
+    while (is_line_cont(RAW) && (getline nxt) > 0) {
+      sub(/\r$/, "", nxt)
+      RAW = substr(RAW, 1, length(RAW) - 1) nxt
+    }
+  }
   $0 = RAW
   if (heredoc != "") {
-    # `<<-` strips leading TABS from the terminator, so the comparison must too — otherwise a
-    # tab-indented terminator never matches and the heredoc swallows the rest of the file.
-    t = $0
-    if (heredoc_dash) sub(/^[ \t]+/, "", t)
-    # ⛔ THE NEXT QUEUED HEREDOC TAKES OVER HERE (#2121 review round 4, P0): `cat <<A <<B` reads the
-    # body of A and then the body of B, and both must be recognised as DATA.
-    if (t == heredoc) { heredoc_pop(); next }
-    # A QUOTED body is DATA (a fixture, a template, a test case) — skipped entirely.
-    if (heredoc_quoted) next
+    if (heredoc_quoted) {
+      t = $0
+      if (heredoc_dash) sub(/^\t+/, "", t)
+      if (t == heredoc) { heredoc_pop(); next }
+      next
+    }
+    # Empirically in GNU Bash (3.2 and 5.x), backslash-newline continuation applies while reading
+    # an unquoted heredoc body, so join continuation prefixes (`heredoc_prefix`, bounded to
+    # `length(heredoc)` via `heredoc_over`) before comparing against `heredoc`:
+    #   - `\` + `EOF` or `EO\` + `F` joins to `EOF` -> terminates;
+    #   - `line1 \` + `EOF` joins to `line1 EOF` -> does NOT terminate (verified dynamically in J7a/J7c).
+    if (ends_odd_backslash(RAW)) {
+      if (!heredoc_over) {
+        heredoc_prefix = heredoc_prefix substr(RAW, 1, length(RAW) - 1)
+        if (heredoc_dash) sub(/^\t+/, "", heredoc_prefix)
+        if (length(heredoc_prefix) > length(heredoc)) { heredoc_over = 1; heredoc_prefix = "" }
+      }
+    } else {
+      if (!heredoc_over) {
+        t = heredoc_prefix RAW
+        if (heredoc_dash) sub(/^\t+/, "", t)
+        heredoc_prefix = ""; heredoc_over = 0
+        if (t == heredoc) { heredoc_pop(); next }
+      } else {
+        heredoc_prefix = ""; heredoc_over = 0
+      }
+    }
+    # Evaluate `unquoted-heredoc-backtick` directly on `RAW` (before `is_comment` / `strip_comment`)
+    # so `#`-prefixed lines and inline `#` comments cannot hide live backticks (#4838).
+    if (!heredoc_exempt && has_unescaped_backtick(RAW))
+      printf "%s\t%d\t%s\t%s\n", FILENAME, start_fnr, "unquoted-heredoc-backtick", \
+        "an unescaped backtick inside an unquoted heredoc executes command substitution at run time (even on `#` lines); escape literal backticks, quote the delimiter, or place `# verified: <reason>` on the heredoc opener line"
     # AN UNQUOTED body is generated bash: the LINE rules still run on it (a shape may genuinely live
     # there), but bash expands it like a double-quoted string and never re-parses quoting or braces,
     # so the carry and the brace depth stay where the opener left them.
@@ -1185,7 +1686,20 @@ FNR == 1 { QN = 1; QK[1] = "top"; QD[1] = 0; QS[1] = 0; QP[1] = 0; QA[1] = 0; QH
   # comment, a quote, a `$( … )`, a `${…}`, an arithmetic expansion or a `[[ … ]]` test. It is
   # therefore only consulted while no heredoc is open, and the opener is recorded from the walk itself
   # (brace_delta) — see heredoc_at.
-  HD_N = 0
+  HD_N = 0; HD_DONE = 0; HD_PUSHED = 0
+  # Read `# verified:` on `RAW` BEFORE any header/closing-brace truncation so an opener like
+  # `f() { cat <<EOF; } # verified: reason` keeps its exemption (#4838). Rules 1-6 still honour
+  # per-line `# verified:` inside `in_hbody` (generated bash).
+  has_marker = 0; marker_bad = 0
+  if (match(RAW, /(^|[ \t])#[ \t]*verified:/) && !inside_quotes(RAW, RSTART + RLENGTH - 7)) {
+    has_marker = 1
+    reason = RAW; sub(/.*#[ \t]*verified:[ \t]*/, "", reason); sub(/[ \t]+$/, "", reason)
+    if (reason == "" || reason ~ /^([Tt][Oo][Dd][Oo]|\?|\.\.\.|x)$/) marker_bad = 1
+  }
+  exempt = ((has_marker && !marker_bad) || (prev_marker && !prev_marker_bad && prev_marker_line == start_fnr - 1))
+  if (has_marker && marker_bad)
+    printf "%s\t%d\t%s\t%s\n", FILENAME, start_fnr, "marker-without-justification", \
+      "`# verified:` carries no reason, so it does not exempt the code below and an exemption nobody can read is an exemption nobody reviewed"
   # ⛔ A COMMENT IS NOT CODE, and that is decided HERE — BEFORE the brace bookkeeping — so a comment
   # that merely QUOTES a brace (`# }`) can neither close a function nor open a block.
   # ⛔ BUT A `#` INSIDE AN OPEN QUOTE IS NOT A COMMENT (#2121 review round 4). The whole line used to be
@@ -1250,8 +1764,8 @@ FNR == 1 { QN = 1; QK[1] = "top"; QD[1] = 0; QS[1] = 0; QP[1] = 0; QA[1] = 0; QH
     # printed; and a brace-less header under a carry never reached TOPPEND at all. Counting the hidden
     # brace lets the closer close the body, and the `index(...) > 0` test sends a genuinely brace-less
     # header to the pending recovery where the comment already said it belonged.
-    else if (BR_HIDDEN) { depth = 1; next }
-    else { TOPPEND = 1; next }
+    else if (BR_HIDDEN) { push_heredocs(RAW, start_fnr, exempt); depth = 1; next }
+    else { push_heredocs(RAW, start_fnr, exempt); TOPPEND = 1; next }
   }
   # ⛔ ANY FUNCTION HEADER MET INSIDE AN OPEN BODY IS A NESTED HELPER, NOT A NEW FUNCTION (#2121
   # review round 5, P1). The round-4 fix guarded only the INDENTED spelling, so a helper written at
@@ -1296,8 +1810,8 @@ FNR == 1 { QN = 1; QK[1] = "top"; QD[1] = 0; QS[1] = 0; QP[1] = 0; QA[1] = 0; QH
     # because depth returned to 0 and no partial note is printed. BR_OPEN > 0 implies the raw first
     # brace is the counted one (the walk stops at a comment and skips ${…}).
     if (BR_OPEN > 0 && index($0, "{") > 0) { $0 = substr($0, index($0, "{") + 1); opened = 1 }
-    else if (BR_HIDDEN) { next }   # a carry hid the brace: the body stays attributed (round 11)
-    else { TOPPEND = 1; next }
+    else if (BR_HIDDEN) { push_heredocs(RAW, start_fnr, exempt); next }   # a carry hid the brace: the body stays attributed (round 11)
+    else { push_heredocs(RAW, start_fnr, exempt); TOPPEND = 1; next }
   }
   # ⛔ AND A TOP-LEVEL HEADER WHOSE COUNTED BRACE NEVER ARRIVES MUST NOT BECOME A PHANTOM FUNCTION
   # (#2121 review round 10, P1). Taking `next` with `fn` already set left the header open with no
@@ -1346,43 +1860,22 @@ FNR == 1 { QN = 1; QK[1] = "top"; QD[1] = 0; QS[1] = 0; QP[1] = 0; QA[1] = 0; QH
   # ⛔ THE OPENER LINE IS RECORDED, not inferred from FNR in the END block (#2121 review round 5,
   # P2): FNR there is the LAST line of the file, so the row a human was asked to justify pointed at the
   # bottom of the file instead of the heredoc that blinded the scan.
-  if (!is_comment && !in_hbody && HD_N > 0) {
-    for (hk = 1; hk <= HD_N; hk++) {
-      delim = heredoc_at(RAW, HD_POSA[hk])
-      if (delim == "") continue
-      heredoc_push(delim, (substr(RAW, HD_POSA[hk] + 2, 1) == "-"), HEREDOC_Q, FNR)
-    }
-  }
+  if (!is_comment && !in_hbody && HD_N > 0) push_heredocs(RAW, start_fnr, exempt)
   # ⛔ A COMMENT IS NOT CODE, for the RULES and the bookkeeping too. Bookkeeping over comment text
   # let a comment containing `wc -l` silently DISABLE empty-as-pass for a whole function, while a
   # comment quoting a loop reported the comment line itself as the finding (round 2). A comment
-  # can still carry the MARKER — that is where an exemption lives — so markers are read below.
+  # can still carry the MARKER — that is where an exemption lives — so markers are read above on RAW.
   line = $0
-  # ⛔ THE RULES READ THE CODE PART ONLY (#2121 review round 3, P2) — see strip_comment. The MARKER is
-  # read from `line`, because that is exactly where an exemption lives (in a comment). The walk is
+  # ⛔ THE RULES READ THE CODE PART ONLY (#2121 review round 3, P2) — see strip_comment. The walk is
   # skipped when the line carries no `#` at all, which is most code (one index() instead of a pass).
   code = (index(line, "#") > 0) ? strip_comment(line) : line
-  has_marker = 0; marker_bad = 0
-  # The marker must sit at a WORD BOUNDARY and OUTSIDE QUOTES: a printed string that mentions it
-  # must not manufacture an exemption (round 2).
-  if (match(line, /(^|[ \t])#[ \t]*verified:/) && !inside_quotes(line, RSTART + RLENGTH - 7)) {
-    has_marker = 1
-    reason = line; sub(/.*#[ \t]*verified:[ \t]*/, "", reason); sub(/[ \t]+$/, "", reason)
-    if (reason == "" || reason ~ /^([Tt][Oo][Dd][Oo]|\?|\.\.\.|x)$/) marker_bad = 1
-  }
-  # A valid marker exempts its OWN line and the NEXT one (the marker sits above the code).
-  # An INVALID marker exempts nothing — and is reported as its own finding.
-  exempt = ((has_marker && !marker_bad) || (prev_marker && !prev_marker_bad && prev_marker_line == FNR - 1))
-  if (has_marker && marker_bad)
-    printf "%s\t%d\t%s\t%s\n", FILENAME, FNR, "marker-without-justification", \
-      "`# verified:` carries no reason, so it does not exempt the code below and an exemption nobody can read is an exemption nobody reviewed"
 
   if (!exempt && !is_comment) {
     # `="?` — an OPTIONAL opening quote: `local x="$(cmd)"` masks the status exactly as the
     # unquoted form does, and it is the spelling this fleet mostly uses. `is_cmd_subst` keeps
     # `$((arith))` out of the rule (see its comment).
     if (decl_masks_status(code))
-      printf "%s\t%d\t%s\t%s\n", FILENAME, FNR, "discarded-status", \
+      printf "%s\t%d\t%s\t%s\n", FILENAME, start_fnr, "discarded-status", \
         "the declaration builtin masks the exit status of the command substitution, so a FAILED read and an EMPTY one are indistinguishable"
 
     # ⛔ A LISTING COMMAND AT A COMMAND POSITION, never the substring `ls` in labels/signals or
@@ -1390,7 +1883,7 @@ FNR == 1 { QN = 1; QK[1] = "top"; QD[1] = 0; QS[1] = 0; QP[1] = 0; QA[1] = 0; QH
     lpos = index(code, "wc -l")
     if (lpos > 0 && has_listing_cmd(substr(code, 1, lpos - 1))) {
       if (is_verdict_line(code) && !has_recency(code))
-        printf "%s\t%d\t%s\t%s\n", FILENAME, FNR, "pre-existing-as-evidence", \
+        printf "%s\t%d\t%s\t%s\n", FILENAME, start_fnr, "pre-existing-as-evidence", \
           "a count of state that existed BEFORE this run is printed as the evidence for the verdict, so it does not prove this run did anything"
     } else if (expands_listcnt(code) && is_verdict_line(code) && !has_recency(code)) {
       # ⛔ THE COUNT AND THE VERDICT MAY BE ON DIFFERENT LINES (#2121 review, P2). `n=$(ls -1 "$DST" |
@@ -1398,7 +1891,7 @@ FNR == 1 { QN = 1; QK[1] = "top"; QD[1] = 0; QS[1] = 0; QP[1] = 0; QA[1] = 0; QH
       # and the arm — which only ever looked at a single line — reported nothing. `track_capture`
       # registers a variable that was CAPTURED from a listing piped into `wc -l`, and a later verdict
       # line that EXPANDS it is the shape (see expands_listcnt).
-      printf "%s\t%d\t%s\t%s\n", FILENAME, FNR, "pre-existing-as-evidence", \
+      printf "%s\t%d\t%s\t%s\n", FILENAME, start_fnr, "pre-existing-as-evidence", \
         "a count of state that existed BEFORE this run, captured on an earlier line, is printed as the evidence for the verdict, so it does not prove this run did anything"
     }
   }
@@ -1545,7 +2038,9 @@ FNR == 1 { QN = 1; QK[1] = "top"; QD[1] = 0; QS[1] = 0; QP[1] = 0; QA[1] = 0; QH
   # A function that ENDED on this line is flushed only AFTER the line rules have run on the
   # part of it that is still body (see the brace-depth block above).
   if (end_fn) flush_fn()
-  prev_marker = has_marker; prev_marker_bad = marker_bad; prev_marker_line = FNR
+  # Do not let an opener line `# verified:` bleed into body line 1 for rules 1-6 (it already set `heredoc_exempt`).
+  if (!HD_PUSHED) { prev_marker = has_marker; prev_marker_bad = marker_bad; prev_marker_line = FNR }
+  else { prev_marker = 0; prev_marker_bad = 0; prev_marker_line = -1 }
 }
 END {
       # ⛔ AN OPEN QUOTE CARRY AT END OF FILE IS PROOF THAT THE WALK DESYNCHRONISED (#2121 review
@@ -1576,7 +2071,7 @@ END {
       # tail reported NOTHING while the run printed PASS. So for THIS scope the counter gate is dropped
       # (the attribution of the count is exactly what the drift destroyed) and the finding is reported
       # with the drift named. The flag/verdict gates stay: they are the only evidence the shape exists.
-      if (depth > 0 || fn != "") {
+      if (depth > 0 || (fn != "" && !TOPPEND)) {
         PARTIAL_SCOPE = 1
         printf "note: %s: a block opened at line %d did not close by end of file — the scan of this file is PARTIAL (the trailing part is attributed to that block), reported as a note because the brace count is a heuristic and not a parser\n", FILENAME, (fn_line > 0 ? fn_line : FNR) > "/dev/stderr"
       }
@@ -1671,7 +2166,7 @@ fi
 # rather than a regex substitution: a checkout path legitimately contains `.`, `+` and `[`, and
 # a regex would rewrite the wrong span of a path that merely LOOKS like the root.
 if [ -s "$FINDINGS" ]; then
-  awk -F'\t' -v OFS='\t' -v root="$ROOT/" '
+  LC_ALL=C awk -F'\t' -v OFS='\t' -v root="$ROOT/" '
     { if (index($1, root) == 1) $1 = substr($1, length(root) + 1); print }
   ' "$FINDINGS" > "$FINDINGS.rel" && mv -f "$FINDINGS.rel" "$FINDINGS"
 fi
@@ -1700,7 +2195,7 @@ if [ "$UPDATE_BASELINE" -eq 1 ]; then
     # remedy for a red run is `--update-baseline`, so a generator that writes EVERY rule turns one
     # truncated file (`unterminated-heredoc`) into a permanently blind file under a green check. They
     # stay findings; the one home for the list is $NON_BASELINEABLE, passed through here.
-    awk -F'\t' -v nonbase="${NON_BASELINEABLE[*]}" '
+    LC_ALL=C awk -F'\t' -v nonbase="${NON_BASELINEABLE[*]}" '
       BEGIN { nbn = split(nonbase, nbt, " "); for (nbi = 1; nbi <= nbn; nbi++) nonb[nbt[nbi]] = 1 }
       NR == FNR { if ($0 ~ /^#/ || NF < 3) next; note[$1 SUBSEP $2] = ($4 == "" ? "" : $4); next }
       { if ($3 in nonb) next; c[$1 SUBSEP $3]++ }
@@ -1744,7 +2239,7 @@ fi
 # different fact and is refused (see base_for_join): "I could not read which findings you exempt"
 # is not "you exempt none".
 base_for_join || exit 1
-awk -F'\t' -v nonbase="${NON_BASELINEABLE[*]}" '
+LC_ALL=C awk -F'\t' -v nonbase="${NON_BASELINEABLE[*]}" '
   BEGIN { nbn = split(nonbase, nbt, " "); for (nbi = 1; nbi <= nbn; nbi++) nonb[nbt[nbi]] = 1 }
   NR == FNR {
     if ($0 ~ /^#/ || NF < 3) next
@@ -1825,7 +2320,7 @@ partials=0
 if [ -s "$TMPDIR_RUN/scan-notes" ]; then
   # The count is read ONCE, by one reader, with its status checked: `sort -u … | grep -c . || true` reports
   # `0 partial scan(s)` when the pipeline itself fails — the count-reads-zero shape, inside the counter.
-  if ! partials="$(sort -u "$TMPDIR_RUN/scan-notes" | awk 'NF { n++ } END { print n + 0 }')"; then
+  if ! partials="$(sort -u "$TMPDIR_RUN/scan-notes" | LC_ALL=C awk 'NF { n++ } END { print n + 0 }')"; then
     echo "FAIL: the partial-scan notes could not be READ — an unreadable count of unscanned regions is not zero of them" >&2
     exit 1
   fi
@@ -1842,8 +2337,8 @@ if [ "$partials" -gt 0 ]; then
   exit 1
 fi
 if [ "$findings" -gt 0 ] || [ "$unjustified" -gt 0 ] || [ "$malformed" -gt 0 ] || [ "$ungrandfathered" -gt 0 ] || [ "$overrecorded" -gt 0 ]; then
-  echo "FAIL: no verdict without an observation (#2096). Fix the shape, or exempt one line with '# verified: <why it is not the shape>'."
+  echo "FAIL: no verdict without an observation (#2096). Fix the shape, or exempt one line with '# verified: <why it is not the shape>' (for unquoted heredoc backticks, place the marker on the heredoc opener line or the line above it)."
   exit 1
 fi
-echo "PASS: no finding in the SCANNED SET ($scanned file(s); see --list-targets) — the three shapes are absent there, or baselined against an open tracking issue."
+echo "PASS: no finding in the SCANNED SET ($scanned file(s); see --list-targets) — the four shapes are absent there, or baselined against an open tracking issue."
 exit 0
