@@ -789,10 +789,11 @@ def deliver_verified(workspace: str, text: str, *,
     Normalizes empty or unexpected verdicts to `NO-VERDICT`, retries bare Enter once on
     `SUBMIT_FAILED`, and never upgrades `PANE_ONLY`, `SUBMIT_FAILED`, `UNVERIFIED`, or
     `NO-VERDICT` to `VERIFIED` without transcript evidence. When the retry Enter exits
-    `rc == 0`, polls the transcript (and pane tail if not yet seen) up to `timeout_s`,
-    returning `VERIFIED` if confirmed, `PANE_ONLY` if the tail is visible on the pane
-    without transcript confirmation, or `UNVERIFIED` otherwise. Returns `SUBMIT_FAILED`
-    only when the retry Enter itself exits non-zero or raises.
+    `rc == 0`, polls the transcript (and pane tail if not yet seen) up to
+    `min(timeout_s, 60.0)` seconds, returning `VERIFIED` if confirmed, `PANE_ONLY` if
+    the tail is visible on the pane without transcript confirmation, or `UNVERIFIED`
+    otherwise. Returns `SUBMIT_FAILED` only when the retry Enter itself exits non-zero
+    or raises.
     """
     run = run or _default_run
     flat = flatten(text)
@@ -825,7 +826,7 @@ def deliver_verified(workspace: str, text: str, *,
             err = f"{type(exc).__name__}: {exc}"[:120]
         diag = f" resubmit_rc={rc}" + (f" resubmit_err={err}" if err else "")
         if rc == 0:
-            deadline = time.monotonic() + max(0.0, float(timeout_s))
+            deadline = time.monotonic() + min(max(0.0, float(timeout_s)), 60.0)
             saw_tail = screen_has_payload(last_screen, text, tail_chars)
             while True:
                 if resolved_file is None and new_file_sid:

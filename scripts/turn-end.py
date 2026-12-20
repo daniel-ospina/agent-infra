@@ -72,10 +72,12 @@ USAGE
 
 EXIT
     0 always when it ran; 1 only for a usage/lock problem. `PANE_ONLY` and
-    `SUBMIT_FAILED` claim the current `(sid, size)` with `delivered=False` so a
-    payload already on the pane/composer is never re-sent; `UNVERIFIED`,
-    `NO-VERDICT`, and unlanded `NO-USABLE-CHECKER` record `last`/`delivered=False`
-    without claiming `(sid, size)` so the next tick retries after `MIN_GAP_S`.
+    `SUBMIT_FAILED` claim the current `(sid, size)` with `delivered=False` and
+    `send_verdict` so a payload already on the pane/composer is never re-sent;
+    `UNVERIFIED`, `NO-VERDICT`, and unlanded `NO-USABLE-CHECKER` record
+    `last_attempt`/`delivered=False`/`send_verdict` without claiming `(sid, size)`
+    or overwriting `turn-classify.py`'s shared `verdict`/`last` keys so the next
+    tick retries after `MIN_GAP_S`.
 """
 
 from __future__ import annotations
@@ -720,7 +722,7 @@ def main(argv: list[str]) -> int:
             m = read_marker(lane)
             if m.get("sid") == sid and m.get("size") == size:
                 continue                      # already spoken to this exact state
-            if now - (m.get("last") or 0) < MIN_GAP_S:
+            if now - max(m.get("last") or 0, m.get("last_attempt") or 0) < MIN_GAP_S:
                 continue                      # spoke recently; let it breathe
             if sent >= MAX_PER_TICK:
                 log(f"CAP reached at {MAX_PER_TICK}; {lane} deferred to next tick")
@@ -788,15 +790,16 @@ def main(argv: list[str]) -> int:
                     except Exception:
                         pass
                 write_marker(lane, sid=sid, size=landed_size, last=int(now),
-                             delivered=True, verdict=verdict)
+                             delivered=True, send_verdict=verdict)
                 log(f"NUDGE {lane} delivered (quiet {int(stale//60)}m){note}")
                 sent += 1
             elif verdict in ("PANE_ONLY", "SUBMIT_FAILED"):
                 write_marker(lane, sid=sid, size=size, last=int(now),
-                             delivered=False, verdict=verdict)
+                             delivered=False, send_verdict=verdict)
                 log(f"ERR nudge {lane} verdict={verdict} rc={rc2}{diag}")
             else:
-                write_marker(lane, last=int(now), delivered=False, verdict=verdict)
+                write_marker(lane, last_attempt=int(now), delivered=False,
+                             send_verdict=verdict)
                 log(f"ERR nudge {lane} verdict={verdict} rc={rc2}{diag}")
         if asking_rows:
             _apply_question_routes(asking_rows)

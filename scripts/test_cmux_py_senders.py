@@ -297,11 +297,59 @@ def test_turn_end_main_stamps_honest_marker_on_every_attempt(
     assert len(markers) == 1, (verdict, landed, markers)
     m = markers[0][1]
     assert m["delivered"] is expect_delivered, (verdict, landed, markers)
-    assert m["verdict"] == verdict, (verdict, landed, markers)
+    assert m["send_verdict"] == verdict, (verdict, landed, markers)
+    assert "verdict" not in m, (verdict, landed, m)
     if expect_delivered or verdict in ("PANE_ONLY", "SUBMIT_FAILED"):
         assert m["sid"] == "sid-1" and m["size"] == sess.stat().st_size, (verdict, landed, m)
+        assert "last" in m, (verdict, landed, m)
     else:
-        assert "sid" not in m and "size" not in m and "last" in m, (verdict, landed, m)
+        assert "sid" not in m and "size" not in m, (verdict, landed, m)
+        assert "last_attempt" in m and "last" not in m, (verdict, landed, m)
+
+
+def test_turn_end_preserves_turn_classify_verdict_and_last_on_failure(tmp_path, monkeypatch):
+    import json
+
+    sess = tmp_path / "te-shared.jsonl"
+    sess.write_text('{"role":"assistant"}\n', encoding="utf-8")
+    size = sess.stat().st_size
+    te = _load_script("_te_shared_4881", "turn-end.py")
+    monkeypatch.setattr(te, "NUDGE_KILL", str(tmp_path / "no-kill"))
+    monkeypatch.setattr(te, "STATE", str(tmp_path / "te-st"))
+    monkeypatch.setattr(te, "LOCK", str(tmp_path / "te-lk"))
+    monkeypatch.setattr(te, "LOG", str(tmp_path / "te-lg"))
+    monkeypatch.setattr(te, "_triage", None)
+    monkeypatch.setattr(te, "lanes_with_open_question", lambda: set())
+    monkeypatch.setattr(te, "session_path", lambda sid: str(sess))
+    monkeypatch.setattr(te.time, "time", lambda: 20000.0)
+    rows = [
+        {"lane": "L1", "ws": "ws-1", "issue_label": "lbl", "verdict": "WIP-IDLE",
+         "stale_s": te.IDLE_MIN_S + 60, "sid": "sid-1", "size": size, "recent": []}
+    ]
+    monkeypatch.setattr(te, "sh", lambda argv, timeout=300: (0, json.dumps(rows)))
+
+    # (a) VERIFIED and PANE_ONLY preserve turn-classify's `verdict` and record `send_verdict`.
+    for v in ("VERIFIED", "PANE_ONLY"):
+        state = {"verdict": "idle_next_work", "acted": True, "last": 1000}
+        monkeypatch.setattr(te, "read_marker", lambda lane, _s=state: dict(_s))
+        monkeypatch.setattr(te, "write_marker", lambda lane, _s=state, **kw: _s.update(kw))
+        monkeypatch.setattr(te, "_deliver_via_payload", lambda ws, msg, sf, pre, _v=v: (_v, "", 0))
+        assert te.main([]) == 0
+        assert state["verdict"] == "idle_next_work", (v, state)
+        assert state["send_verdict"] == v, (v, state)
+        assert state["last"] == 20000, (v, state)
+
+    # (b) UNVERIFIED preserves BOTH `verdict` AND `last`, stamping only `last_attempt`.
+    state_fail = {"verdict": "idle_next_work", "acted": True, "last": 1000}
+    monkeypatch.setattr(te, "read_marker", lambda lane: dict(state_fail))
+    monkeypatch.setattr(te, "write_marker", lambda lane, **kw: state_fail.update(kw))
+    monkeypatch.setattr(te, "_deliver_via_payload", lambda ws, msg, sf, pre: ("UNVERIFIED", "", 0))
+    assert te.main([]) == 0
+    assert state_fail["verdict"] == "idle_next_work", state_fail
+    assert state_fail["last"] == 1000, state_fail
+    assert state_fail["last_attempt"] == 20000, state_fail
+    assert state_fail["send_verdict"] == "UNVERIFIED", state_fail
+    assert state_fail["delivered"] is False, state_fail
 
 
 def test_turn_end_retries_unverified_and_claims_pane_only(tmp_path, monkeypatch):
@@ -514,23 +562,84 @@ def test_callers_use_90s_default_and_allow_120s_override(monkeypatch, filename, 
     assert captured[-1] == 120.0, (filename, captured)
 
 
-@pytest.mark.parametrize("filename", [
-    "turn-end.py",
-    "turn-classify.py",
-    "ask-owner.py",
-    "lane-route.py",
+@pytest.mark.parametrize("filename,func_name", [
+    ("turn-end.py", "_deliver_via_payload"),
+    ("turn-classify.py", "send"),
+    ("ask-owner.py", "notify_lane"),
+    ("lane-route.py", "CmuxSurface.send"),
 ])
-def test_no_raw_cmux_send_outside_fallback_block(filename):
-    text = (SCRIPTS / filename).read_text(encoding="utf-8")
-    lines = text.splitlines()
-    raw_hits = [
-        (idx, line.strip())
-        for idx, line in enumerate(lines, 1)
-        if not line.lstrip().startswith("#")
-        and ('["cmux", "send"' in line or '["send", "--workspace"' in line)
-    ]
-    # Exactly one raw fallback send per caller, guarded by NO-USABLE-CHECKER in nearby lines.
-    assert len(raw_hits) == 1, (filename, raw_hits)
-    ln, _ = raw_hits[0]
-    window = "\n".join(lines[max(0, ln - 10):min(len(lines), ln + 10)])
-    assert "NO-USABLE-CHECKER" in window or "checker unavailable" in window, (filename, ln, window)
+def test_no_raw_cmux_send_outside_fallback_block(filename, func_name):
+    import ast
+
+    source = (SCRIPTS / filename).read_text(encoding="utf-8")
+    tree = ast.parse(source, filename=filename)
+
+    def _is_raw_send_list(node: ast.AST) -> bool:
+        if not isinstance(node, ast.List) or not node.elts:
+            return False
+        vals = [e.value for e in node.elts[:2] if isinstance(e, ast.Constant) and isinstance(e.value, str)]
+        return vals[:2] in (["cmux", "send"], ["send", "--workspace"])
+
+    def _always_returns(stmts: list[ast.stmt]) -> bool:
+        if not stmts:
+            return False
+        last = stmts[-1]
+        if isinstance(last, ast.Return):
+            return True
+        if isinstance(last, ast.If):
+            return _always_returns(last.body) and _always_returns(last.orelse)
+        return False
+
+    def _is_mod_check(node: ast.AST, want_none: bool) -> bool:
+        return (
+            isinstance(node, ast.Compare)
+            and isinstance(node.left, ast.Name)
+            and node.left.id == "mod"
+            and len(node.ops) == 1
+            and isinstance(node.ops[0], ast.Is if want_none else ast.IsNot)
+            and len(node.comparators) == 1
+            and isinstance(node.comparators[0], ast.Constant)
+            and node.comparators[0].value is None
+        )
+
+    def _in_fallback_branch(stack: list[ast.AST], target_fn: ast.AST) -> bool:
+        if target_fn not in stack:
+            return False
+        for i, ancestor in enumerate(stack):
+            if isinstance(ancestor, ast.If) and _is_mod_check(ancestor.test, want_none=True):
+                if i + 1 < len(stack) and stack[i + 1] in ancestor.body:
+                    return True
+        idx = stack.index(target_fn)
+        body = target_fn.body
+        saw_returning_mod_guard = False
+        target_stmt = stack[idx + 1] if idx + 1 < len(stack) else None
+        for stmt in body:
+            if stmt is target_stmt:
+                return saw_returning_mod_guard
+            if isinstance(stmt, ast.If) and _is_mod_check(stmt.test, want_none=False):
+                if _always_returns(stmt.body):
+                    saw_returning_mod_guard = True
+        return False
+
+    raw_hits = []
+    target_node = None
+
+    def _walk(node: ast.AST, stack: list[ast.AST], qual: list[str]) -> None:
+        nonlocal target_node
+        next_qual = qual
+        if isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
+            next_qual = qual + [node.name]
+            if ".".join(next_qual) == func_name:
+                target_node = node
+        if _is_raw_send_list(node):
+            raw_hits.append((node, list(stack)))
+        for child in ast.iter_child_nodes(node):
+            _walk(child, stack + [node], next_qual)
+
+    _walk(tree, [], [])
+    assert target_node is not None, (filename, func_name)
+    assert len(raw_hits) == 1, (filename, [(n.lineno, ast.unparse(n)) for n, _ in raw_hits])
+    hit_node, hit_stack = raw_hits[0]
+    assert _in_fallback_branch(hit_stack, target_node), (filename, func_name, hit_node.lineno)
+    fn_src = ast.get_source_segment(source, target_node) or ""
+    assert "_load_cmux_payload()" in fn_src and "NO-USABLE-CHECKER" in fn_src, (filename, func_name)
