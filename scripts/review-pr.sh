@@ -2965,6 +2965,18 @@ function _after_sev_slot(pre_unmasked,   lp) {
   if (lp ~ /(^|[^[:alnum:]])(findings?|blockers?|issues?|defects?|bugs?)([[:space:]]*[0-9]+)?[[:space:]*_:`]*[:=(\[][[:space:]*_]*$/) return 1
   return 0
 }
+function _is_line_leading_prefix(p,   t) {
+  t = p
+  while (sub(/^[[:space:]]*>/, "", t)) {}
+  sub(/^[[:space:]]+/, "", t)
+  sub(/^#+[[:space:]]+/, "", t)
+  if (sub(/^([-*+]|[0-9]+[.)])([[:space:]]+|$)/, "", t)) {
+    sub(/^\[[[:space:]xX]\]([[:space:]]+|$)/, "", t)
+    sub(/^#+[[:space:]]+/, "", t)
+  }
+  sub(/^[[:space:]*_]+/, "", t)
+  return (t == "")
+}
 function mask_inline_code_for_sev(s, in_mut_meta,   n, i, j, k, cpos, ck, found, pre_raw, inner, post, res, bt_run) {
   n = length(s); i = 1; res = ""
   while (i <= n) {
@@ -2992,8 +3004,10 @@ function mask_inline_code_for_sev(s, in_mut_meta,   n, i, j, k, cpos, ck, found,
     inner = substr(s, j, cpos - j)
     post = substr(s, cpos + k)
     bt_run = substr(s, i, cpos + k - i)
-    if ((!in_mut_meta && pre_raw ~ /^[[:space:]]*([-*+]|[0-9]+[.)])?[[:space:]]*$/) || _after_sev_slot(res) || _is_sev_label_span(inner, post)) {
+    if ((!in_mut_meta && _is_line_leading_prefix(pre_raw)) || _after_sev_slot(res) || _is_sev_label_span(inner, post)) {
       res = res bt_run
+    } else if (inner ~ /[[:alnum:]_.\/-]*[[:alpha:]_\/][[:alnum:]_.\/-]*:[0-9]+/) {
+      res = res " loc:0 "
     } else {
       res = res " "
     }

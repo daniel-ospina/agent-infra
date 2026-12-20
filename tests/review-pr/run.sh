@@ -8016,7 +8016,19 @@ for _cm_blk in \
   '- **Severity**: `[High]` — real blocker' \
   '- **Finding 1** (`p1`): real blocker' \
   '- `Severity`: `p1` — real blocker' \
-  '- note `scripts/x.sh:10 [P1]: unclosed backtick real blocker'; do
+  '- note `scripts/x.sh:10 [P1]: unclosed backtick real blocker' \
+  '- [High] `scripts/x.sh:10`' \
+  '- **High** `scripts/x.sh:10`' \
+  'Blocker: `scripts/x.sh:12`' \
+  '- See `scripts/x.sh:10` — P1' \
+  'Found one P1 in `scripts/x.sh:12`' \
+  'p1: `scripts/x.sh:12`' \
+  '- **`[P1] scripts/x.sh:10`** — real blocker' \
+  '**`[P1] scripts/x.sh:10`** — real blocker' \
+  '## `[P1] scripts/x.sh:10` — real blocker' \
+  '> `[P1] scripts/x.sh:10` — real blocker' \
+  '- [ ] `[P1] scripts/x.sh:10` — real blocker' \
+  '> - [x] **`[P1] scripts/x.sh:10`** — real blocker'; do
   reset
   printf '%s\nCLEAN\nREVIEW_VERDICT: CLEAN\nFINDINGS_BLOCKING: 0\n' "$_cm_blk" > "$TMP/reviewer-out"
   run "$SRC" 2284
@@ -8093,6 +8105,14 @@ run "$TMP/mut-cm-mutid.sh" 2284; [ "$(rc_of)" = "7" ]; ck $? "§CM(3) MUT cm-mut
 _cm_mut "cm-col4" "    if (k >= first_c && k <= first_c + 2) {" "    if (k >= first_c && k <= first_c + 3) {"
 reset; FIXTURE_NO_MUTATION=1; printf '## MUTATION ATTRIBUTION\n| assertion | mutant | reddened row | observed |\n|---|---|---|---|\n| `tests/x.sh:1` | M-P2-1 | r | `[p1]` vacuous |\nCLEAN\nREVIEW_VERDICT: CLEAN\nFINDINGS_BLOCKING: 0\n' > "$TMP/reviewer-out"
 run "$TMP/mut-cm-col4.sh" 2284; [ "$(rc_of)" = "0" ]; ck $? "§CM(3) MUT cm-col4 fails open on col 4 \`[p1]\` vacuous (got $(rc_of))"
+
+_cm_mut "cm-locspan" '    } else if (inner ~ /[[:alnum:]_.\/-]*[[:alpha:]_\/][[:alnum:]_.\/-]*:[0-9]+/) {' '    } else if (0) {'
+reset; printf -- '- [High] `scripts/x.sh:10`\nCLEAN\nREVIEW_VERDICT: CLEAN\nFINDINGS_BLOCKING: 0\n' > "$TMP/reviewer-out"
+run "$TMP/mut-cm-locspan.sh" 2284; [ "$(rc_of)" = "0" ]; ck $? "§CM(3) MUT cm-locspan fails open on '- [High] \`scripts/x.sh:10\`' (got $(rc_of))"
+
+_cm_mut "cm-leadprefix" 'function _is_line_leading_prefix(p,   t) {' 'function _is_line_leading_prefix(p,   t) { return (p ~ /^[[:space:]]*([-*+]|[0-9]+[.)])?[[:space:]]*$/);'
+reset; printf -- '- **`[P1] scripts/x.sh:10`** — real blocker\nCLEAN\nREVIEW_VERDICT: CLEAN\nFINDINGS_BLOCKING: 0\n' > "$TMP/reviewer-out"
+run "$TMP/mut-cm-leadprefix.sh" 2284; [ "$(rc_of)" = "0" ]; ck $? "§CM(3) MUT cm-leadprefix fails open on '- **\`[P1] scripts/x.sh:10\`** — real blocker' (got $(rc_of))"
 
 rm -f "$TMP"/mut-cm-*.sh; reset
 
