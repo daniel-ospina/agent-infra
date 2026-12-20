@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/prfix-16811.log"
+    },
+    {
+      "kind": "branch",
+      "value": "feat/14000-postgres-bm25-tokenisation"
+    },
+    {
+      "kind": "sha",
+      "value": "6de74057ed43a73fa048c5bdb7116ad1a060d180"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise-legacy-20261105/.worktrees/w2a-14000"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 1902,
+  "ended_at": 1797796101,
+  "exit_code": 0,
+  "heartbeat_at": 1797796101,
+  "host": "pi-cell-2",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "pi-cell-2.kprfix-prfix-16811-1797794199-p271646-1c0c3cda",
+  "lease_until": 1797832701,
+  "pid": 271646,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797794199,
+  "state": "DONE",
+  "tag": "prfix-16811",
+  "worktree": "/home/cmux/tortoise-legacy-20261105/.worktrees/w2a-14000"
+}
