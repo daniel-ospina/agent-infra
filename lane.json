@@ -1,0 +1,32 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/var/folders/lh/4zv9grjx0958bnrclvkt8dv40000gn/T/tmp.En7mVKl6eN/bg-o/bg/bgdelivery4.log"
+    },
+    {
+      "kind": "worktree",
+      "value": "/private/var/folders/lh/4zv9grjx0958bnrclvkt8dv40000gn/T/tmp.En7mVKl6eN/wt"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 620,
+  "duration_s": 7,
+  "ended_at": 1797752278,
+  "exit_code": 0,
+  "heartbeat_at": 1797752278,
+  "host": "Daniels-MacBook-Air-new",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "Daniels-MacBook-Air-new.kprfix-bgdelivery4-1797752271-p60551-245fe124",
+  "lease_until": 1797752898,
+  "pid": 60551,
+  "reason": null,
+  "repo": "owner/repo",
+  "schema": 1,
+  "started_at": 1797752271,
+  "state": "DONE",
+  "tag": "bgdelivery4",
+  "worktree": "/private/var/folders/lh/4zv9grjx0958bnrclvkt8dv40000gn/T/tmp.En7mVKl6eN/wt"
+}
