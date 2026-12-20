@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/fix-16990-sourced-point-calibration.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/16990-sourced-point-calibration-order"
+    },
+    {
+      "kind": "sha",
+      "value": "46acc52577242002d6a200009d50b090fbf7fa72"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/fix-16990-sourced-point-calibration"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 1948,
+  "ended_at": 1797796312,
+  "exit_code": 0,
+  "heartbeat_at": 1797796312,
+  "host": "pi-cell-5",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-5.kbg-fix-16990-sourced-point-calibration-1797794364-p2288010-ad08b193",
+  "lease_until": 1797832912,
+  "pid": 2288010,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797794364,
+  "state": "DONE",
+  "tag": "fix-16990-sourced-point-calibration",
+  "worktree": "/home/cmux/tortoise/.worktrees/fix-16990-sourced-point-calibration"
+}
