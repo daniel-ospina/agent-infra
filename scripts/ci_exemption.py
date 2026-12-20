@@ -1417,7 +1417,7 @@ _BOUND_OPERATOR_RE = re.compile(r"(?<![-=>])(?:[<>≤≥]=?|==)\s*$")
 #: (``<ADDR>``, ``<UUID>``, ``<HEX>``, ``<HOSTPORT>``, ``<TMP>``, ``<N>``, ``team_<X>``,
 #: ``<MEAS<n>:<unit>>``) is closed, so comparison text can never match it.
 _MASKED_TOKEN_RE = re.compile(
-    r"<(?:ADDR|UUID|HEX|HOSTPORT|TMP|N|X|MEAS\d+:[A-Za-zµμ]+)>"
+    r"<(?:ADDR|UUID|HEX|HOSTPORT|TMP|N|X|TS|LINE|MEAS\d+:[A-Za-zµμ]+)>"
 )
 
 
@@ -1464,9 +1464,57 @@ def _duration_slot_table(text: str) -> dict[int, int]:
 # list is deliberately CLOSED and documented: over-normalising is the fail-OPEN
 # direction (two different failures collapsing into one signature would make a
 # PR's signature set a subset of main's more easily), so nothing is masked that
-# the evidence does not demand. Ids/addresses/tenants/measurements only — never
-# data values.
+# the evidence does not demand. Ids/addresses/tenants/measurements/timestamps/
+# source-line citations only — never data values.
+#: An ISO-8601 wall-clock stamp (``2026-12-20T10:11:20Z``, with optional
+#: fractional seconds or a numeric offset). Measured on tortoise #16985
+#: (agent-infra #9331): ``server_code.process_started_at`` / ``baseline_at`` in a
+#: refusal payload give every run its own signature, so no PR could ever match
+#: main's set. The T-and-time shape is required — a bare date (``2026-12-20``) is
+#: data, not a clock reading, and stays signal (declared residual).
+_ISO_TIMESTAMP_RE = re.compile(
+    r"\b\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?"
+    r"(?:Z|[+-]\d{2}:?\d{2})?\b"
+)
+
+#: A ``path.ext:LINE`` citation. Measured on tortoise #16985 (agent-infra #9331):
+#: ``test_deploy_workflow``'s census assertion prints every ``app.current_org_id``
+#: site as ``file.py:line``, so a PR that inserts N lines above any listed file
+#: moves those numbers and turns main's own red into a different signature. Only
+#: a recognised source extension is masked, and only its line number — the PATH
+#: is signal. A bare number list (``[39922, 39976]``) is a declared residual.
+_PATH_LINE_RE = re.compile(
+    r"(\b[A-Za-z0-9_./\-]+\."
+    r"(?:py|pyi|js|jsx|mjs|cjs|ts|tsx|json|jsonc|md|yml|yaml|sh|bash|html|css|"
+    r"scss|sql|toml|txt|cfg|ini|go|rs|rb|java|kt|c|h|cpp|hpp|tf)):\d+\b"
+)
+
+#: ``code_freshness``'s ``server_code.tracked`` count — how many source files the
+#: process had walked when the payload was built. It moves with which tests ran
+#: earlier in the shard (measured 186 on the PR shard vs 213–251 across main's
+#: runs), so like the two timestamps beside it it is a per-run substrate value.
+#: Context-gated on ``server_code`` in the left window: an unrelated assertion
+#: whose data has a ``tracked`` key keeps its number as signal.
+_SERVER_CODE_TRACKED_RE = re.compile(
+    r"(?P<q>['\"])tracked(?P=q)\s*:\s*\d+"
+)
+
+
+def _mask_server_code_tracked(m: re.Match[str]) -> str:
+    before = m.string[max(0, m.start() - 200):m.start()]
+    if "'server_code'" not in before and '"server_code"' not in before:
+        return m.group(0)
+    q = m.group("q")
+    return f"{q}tracked{q}: <N>"
+
+
 _VOLATILE_NORMALIZERS: tuple[tuple[re.Pattern[str], str | Callable[[re.Match[str]], str]], ...] = (
+    # The two shapes above run BEFORE ``<HEX>`` so a long line number (or an
+    # all-digit clock fragment) cannot be pre-masked into a shape the path/timestamp
+    # rules then fail to see.
+    (_ISO_TIMESTAMP_RE, "<TS>"),
+    (_PATH_LINE_RE, r"\1:<LINE>"),
+    (_SERVER_CODE_TRACKED_RE, _mask_server_code_tracked),
     (re.compile(r"\b0x[0-9a-fA-F]+\b"), "<ADDR>"),
     (
         re.compile(
