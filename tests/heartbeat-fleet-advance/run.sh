@@ -1193,14 +1193,17 @@ case "$_cn_fallback" in
   *'${MSG:-}\n'*) pass "#4887 cadence-nudge missing-lib fallback guards unset MSG with \${MSG:-}" ;;
   *) fail "#4887 cadence-nudge missing-lib fallback lacks \${MSG:-}: $_cn_fallback" ;;
 esac
-_cn_err_rc=0
 _cn_fb_line="$(sed -n 's/^[[:space:]]*//p' "$ROOT/scripts/cadence-nudge.sh" | grep -m1 '^err=\$(cmux send --workspace')"
-bash -c "set -u; ORCH_WS=w1; ORCH_SURFACE=s1; unset MSG; cmux() { printf '%s' \"\$*\"; }; $_cn_fb_line" >/dev/null 2>&1 || _cn_err_rc=$?
-if [ "$_cn_err_rc" -eq 0 ]; then
-  pass "#4887 cadence-nudge fallback line succeeds under set -u when MSG is unset"
-else
-  fail "#4887 cadence-nudge fallback line failed under set -u with unset MSG (rc=$_cn_err_rc)"
-fi
+# Assert the INNER rc/err, not the wrapper's exit status: the fallback line ends in
+# `rc=$?`, so the wrapper exits 0 even when an unset `$MSG` aborts the command
+# substitution under `set -u` (measured: reverting the guard kept the old row green).
+_cn_fb_out="$(bash -c "set -u; ORCH_WS=w1; ORCH_SURFACE=s1; unset MSG; cmux() { printf '%s' \"\$*\"; }; $_cn_fb_line; printf 'rc=%s err=%s' \"\$rc\" \"\$err\"" 2>&1 || true)"
+case "$_cn_fb_out" in
+  "rc=0 err=send --workspace w1 --surface s1"*)
+    pass "#4887 cadence-nudge fallback line succeeds under set -u when MSG is unset" ;;
+  *)
+    fail "#4887 cadence-nudge fallback line failed under set -u with unset MSG (out=$_cn_fb_out)" ;;
+esac
 
 echo ""
 # ⛔ A FLOOR ON THE ASSERTION COUNT, SET TO THE SHIPPED COUNT EXACTLY. A lower number leaves slack in
