@@ -220,6 +220,7 @@ api(){ # api <home> — the helper stubs every state gets
   printf 'x NUDGE at=1000000000 delivered=yes (cadence-floor) gap=1m queue=[] alerts=[] ask=[]\n' \
     > "$h/.pi/agent/state/orchestrator-heartbeat.log"
   cp "$ROOT/scripts/lib/beat-pair.sh" "$h/.pi/agent/scripts/lib/beat-pair.sh"
+  cp "$ROOT/scripts/lib/cmux-nudge-send.sh" "$h/.pi/agent/scripts/lib/cmux-nudge-send.sh"
   # `cmux` on PATH: in the `raw` arm it is the egress, and its LAST argv element is what the pane would
   # receive. In the `checker` arm it must NOT carry the payload — a `send` there is a second egress,
   # which §5 counts.

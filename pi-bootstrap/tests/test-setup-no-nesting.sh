@@ -875,14 +875,17 @@ script:repo-slug.sh script:repo-target.sh script:runner_autoscale.py script:sess
 script:tortoise_graph_client.py script:turn-classify.py script:turn-end.py script:undelivered-answers.py
 script:venv-real-cost.py script:watch-truncation.sh script:wip-sweep.sh
 lib:beat-pair.sh lib:bounded.sh lib:box.sh lib:cell-dns-diag.sh lib:cell-home.sh lib:cmux-dispatch-path.sh
-lib:cmux_payload.py lib:code-identity.py lib:diff-normalize.py lib:live-paths.sh lib:pid-identity.sh
-lib:systemd-unit-parse.sh lib:transcript-patterns.sh
+lib:cmux-nudge-send.sh lib:cmux_payload.py lib:code-identity.py lib:diff-normalize.py lib:live-paths.sh
+lib:pid-identity.sh lib:systemd-unit-parse.sh lib:transcript-patterns.sh
 state:lane-confirm.py state:lane-triage.py state:lane-verdict.py
 foreign:nonblocking-dispatch.sh foreign:orch-loop.sh
 other:landing/batch-land.py other:orchestrator-harness/brief-gate.sh other:orchestrator-harness/capacity.sh
 other:orchestrator-harness/cloud-cell-doctor.sh other:orchestrator-harness/repo-slug.sh
 "
 
+# RE-CUT 2026-12-20 (#1187, computed by --cut from the CODE, never hand-typed): ONE pin line added,
+# `lib:cmux-nudge-send.sh` (added to `lib_srcs` in `pi-bootstrap/setup.sh:1124`, sourced by
+# `orchestrator-heartbeat.sh` and `cadence-nudge.sh`), nothing removed (`script:ci_exemption.py` kept).
 # RE-CUT 2026-12-20 (#3567, computed by --cut from the CODE, never hand-typed): ONE pin line added,
 # `script:ci_exemption.py` (already farmed in `merge_gate_srcs`, setup.sh:1369; exposed to F2 via
 # `$(dirname -- "$_cfs_real")/ci_exemption.py` in `admin-merge.sh`), nothing removed.
