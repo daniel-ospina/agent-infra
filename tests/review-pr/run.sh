@@ -3525,23 +3525,37 @@ if cmp -s "$SRC" "$MC"; then
   fail "the count-arm mutation did not apply - this control proves NOTHING"
 else
   reset; printf '**Verdict:** CLEAN — 1 blocking finding remains, in a file outside this diff.\n' > "$TMP/reviewer-out"
+  FIXTURE_NO_MARKER=1
+  run "$SRC" 2284
+  [ "$(rc_of)" = "7" ]; ck $? "unmutated SUT refuses the markerless count-in-words CLEAN (rc=$(rc_of), want 7)"
+  no_record; ck $? "  ...nothing recorded"
+  reset; printf '**Verdict:** CLEAN — 1 blocking finding remains, in a file outside this diff.\n' > "$TMP/reviewer-out"
+  FIXTURE_NO_MARKER=1
   run "$MC" 2284
-  [ "$(rc_of)" = "0" ]; ck $? "the MUTANT records the count-in-words CLEAN - so the arm is what refuses it"
-  [ -f "$TMP/record-argv.txt" ]; ck $? "  ...and writes the false clean, the fail-open §AP catches"
+  [ "$(rc_of)" = "6" ]; ck $? "the MUTANT skips refuse_counted_clean on the markerless count-in-words CLEAN and hits require_verdict_marker (rc=$(rc_of), want 6)"
+  no_record; ck $? "  ...nothing recorded"
+  err_has "no structured verdict marker"; ck $? "  ...stopped by require_verdict_marker, NOT the count-classifier"
 fi
-# ⛔ MUTATION: the POST-CONVERSION CALL made unfindable => the `ISSUES 0` + words scenario RECORDS
-# (P0, fresh review at a8656b9). This is the mutation that proves the call below the case — not the
-# `clean)` arm's own call — is what refuses the CONVERTED verdict. Only the two-space call is
-# rewritten; the arm's own call is indented four spaces and must stay live for the control above.
+# ⛔ MUTATION: the POST-CONVERSION CALL made unfindable => the `ISSUES 0` + words scenario skips
+# refuse_counted_clean and hits require_verdict_marker (rc=6 when markerless). Under Option A, only
+# the single shared two-space call below the case exists (the redundant four-space call inside
+# `clean)` was removed so the advisory notice prints once).
 MC0="$TMP/mutant-conversion-call.sh"
 sed 's/^  refuse_counted_clean$/  :/' "$SRC" > "$MC0"; chmod +x "$MC0"
 if cmp -s "$SRC" "$MC0"; then
   fail "the post-conversion-call mutation did not apply - this control proves NOTHING"
 else
   reset; printf 'ISSUES 0 — note that one blocking finding is pre-existing and out of scope.\n' > "$TMP/reviewer-out"
+  FIXTURE_NO_MARKER=1
+  run "$SRC" 2284
+  [ "$(rc_of)" = "7" ]; ck $? "unmutated SUT refuses the markerless CONVERTED count-in-words CLEAN (rc=$(rc_of), want 7)"
+  no_record; ck $? "  ...nothing recorded"
+  reset; printf 'ISSUES 0 — note that one blocking finding is pre-existing and out of scope.\n' > "$TMP/reviewer-out"
+  FIXTURE_NO_MARKER=1
   run "$MC0" 2284
-  [ "$(rc_of)" = "0" ]; ck $? "the MUTANT records the CONVERTED count-in-words CLEAN - so the call below the case is what refuses it"
-  [ -f "$TMP/record-argv.txt" ]; ck $? "  ...and writes the false clean, the fail-open the P0 pin catches"
+  [ "$(rc_of)" = "6" ]; ck $? "the MUTANT skips refuse_counted_clean on the markerless CONVERTED count-in-words CLEAN and hits require_verdict_marker (rc=$(rc_of), want 6)"
+  no_record; ck $? "  ...nothing recorded"
+  err_has "no structured verdict marker"; ck $? "  ...stopped by require_verdict_marker, NOT the count-classifier"
 fi
 # ⛔ A HEADING IS A VERDICT SPELLING (P3, measured): `### CLEAN` was exit 6 while `### Verdict: CLEAN`
 # recorded, so a model that closes with a heading lost a paid review.
@@ -5109,8 +5123,11 @@ if cmp -s "$SRC" "$BV2"; then
   fail "the table-row-gate mutation did not apply - this control proves NOTHING"
 else
   reset; printf 'I found "3 blocking defects" in the parser.\nCLEAN\n' > "$TMP/reviewer-out"
+  FIXTURE_NO_MARKER=1
   run "$BV2" 2284
-  [ "$(rc_of)" = "0" ]; ck $? "the MUTANT that blanks EVERY line records the same prose count (rc=$(rc_of), want 0) - so the table-row gate is what refuses it"
+  [ "$(rc_of)" = "6" ]; ck $? "the MUTANT that blanks EVERY line skips refuse_counted_clean on the markerless prose count and hits require_verdict_marker (rc=$(rc_of), want 6)"
+  no_record; ck $? "  ...nothing recorded"
+  err_has "no structured verdict marker"; ck $? "  ...stopped by require_verdict_marker, NOT the count-classifier"
   reset; FIXTURE_NO_MUTATION=1
   cat > "$TMP/reviewer-out" <<'BVMEASURED'
 ## MUTATION ATTRIBUTION
@@ -5134,8 +5151,11 @@ if cmp -s "$SRC" "$BV3"; then
   fail "the any-pipe-gate mutation did not apply - this control proves NOTHING"
 else
   reset; printf 'The suite runs `grep x | wc -l` and found "3 blocking defects" in the parser.\nCLEAN\n' > "$TMP/reviewer-out"
+  FIXTURE_NO_MARKER=1
   run "$BV3" 2284
-  [ "$(rc_of)" = "0" ]; ck $? "the MUTANT with the cheap any-pipe gate RECORDS that prose count (rc=$(rc_of), want 0) - so anchoring the gate to the line start is load-bearing"
+  [ "$(rc_of)" = "6" ]; ck $? "the MUTANT with the cheap any-pipe gate skips refuse_counted_clean on the markerless prose count and hits require_verdict_marker (rc=$(rc_of), want 6)"
+  no_record; ck $? "  ...nothing recorded"
+  err_has "no structured verdict marker"; ck $? "  ...stopped by require_verdict_marker, NOT the count-classifier"
 fi
 rm -f "$BV" "$BV2" "$BV3"; reset
 # ══ end §BV ══
@@ -7214,7 +7234,7 @@ for _ci_p3 in \
   [ -f "$TMP/record-argv.txt" ]; ck $? "  ...a record was written"
 done
 
-# (4) Adversarial fail-closed controls inside MUTATION ATTRIBUTION rows (all MUST refuse rc=7)
+# (4) Adversarial fail-closed controls inside MUTATION ATTRIBUTION rows (markerless via FIXTURE_NO_MARKER=1; all MUST refuse rc=7)
 for _ci_mut_blk in \
   '| `tests/x.sh:1` | "2 blocking defects remain" | r | o |' \
   '| `tests/x.sh:1` | "2 blocking defects" still open | r | o |' \
@@ -7247,7 +7267,7 @@ for _ci_mut_blk in \
   no_record; ck $? "  ...nothing recorded"
 done
 
-# (5) Adversarial fail-closed controls on [P3], p3_smear, and non-[P3] contrastive negation (all MUST refuse rc=7)
+# (5) Adversarial fail-closed controls on [P3], p3_smear, and non-[P3] contrastive negation (markerless via FIXTURE_NO_MARKER=1; all MUST refuse rc=7)
 for _ci_p3_blk in \
   '- [P3] scripts/x.sh:1 — 2 defects remain.' \
   '- [P3] scripts/x.sh:1 — a blocking defect.' \
@@ -7300,54 +7320,66 @@ MUT_CI4="$TMP/mutant-4665-nomutgate.sh"
 sed 's/^      if (!mut_row && repair_led(cl)) continue$/      if (repair_led(cl)) continue/' "$SRC" > "$MUT_CI4"; chmod +x "$MUT_CI4"
 if cmp -s "$SRC" "$MUT_CI4"; then fail "§CI !mut_row repair_led mutant missed"; else
   pass "§CI !mut_row repair_led mutant applied"
-  reset; FIXTURE_NO_MUTATION=1
-  printf '## MUTATION ATTRIBUTION\n| assertion | mutant | reddened row | observed |\n|---|---|---|---|\n| `tests/x.sh:1` | "some text" ; "fixed 2 blocking defects | remain" | x |\nCLEAN\nREVIEW_VERDICT: CLEAN\nFINDINGS_BLOCKING: 0\n' > "$TMP/reviewer-out"
-  run "$MUT_CI4" 2284; [ "$(rc_of)" = "0" ]; ck $? "§CI !mut_row mutant fails open (rc=0) on ; fixed 2 blocking defects inside comb (rc=$(rc_of), want 0)"
+  reset; FIXTURE_NO_MUTATION=1; FIXTURE_NO_MARKER=1
+  printf '## MUTATION ATTRIBUTION\n| assertion | mutant | reddened row | observed |\n|---|---|---|---|\n| `tests/x.sh:1` | "some text" ; "fixed 2 blocking defects | remain" | x |\nCLEAN\n' > "$TMP/reviewer-out"
+  run "$MUT_CI4" 2284; [ "$(rc_of)" = "6" ]; ck $? "§CI !mut_row mutant bypasses refuse_counted_clean (hits require_verdict_marker rc=6) on ; fixed 2 blocking defects inside comb (rc=$(rc_of), want 6)"
+  no_record; ck $? "  ...nothing recorded"
+  err_has "no structured verdict marker"; ck $? "  ...stopped by require_verdict_marker, NOT the count-classifier"
 fi
 
 MUT_CI5="$TMP/mutant-4665-openodd.sh"
 sed 's/^          open_odd = comb$/          open_odd = ""/' "$SRC" > "$MUT_CI5"; chmod +x "$MUT_CI5"
 if cmp -s "$SRC" "$MUT_CI5"; then fail "§CI open_odd mutant missed"; else
   pass "§CI open_odd mutant applied"
-  reset; FIXTURE_NO_MUTATION=1
-  printf '## MUTATION ATTRIBUTION\n| assertion | mutant | reddened row | observed |\n|---|---|---|---|\n| `sed '\''s/"//'\''` | "2 blocking defects | remain" | `sed '\''s/"//'\''` |\nCLEAN\nREVIEW_VERDICT: CLEAN\nFINDINGS_BLOCKING: 0\n' > "$TMP/reviewer-out"
-  run "$MUT_CI5" 2284; [ "$(rc_of)" = "0" ]; ck $? "§CI open_odd reset mutant fails open (rc=0) on benign odd quote before split live quote (rc=$(rc_of), want 0)"
+  reset; FIXTURE_NO_MUTATION=1; FIXTURE_NO_MARKER=1
+  printf '## MUTATION ATTRIBUTION\n| assertion | mutant | reddened row | observed |\n|---|---|---|---|\n| `sed '\''s/"//'\''` | "2 blocking defects | remain" | `sed '\''s/"//'\''` |\nCLEAN\n' > "$TMP/reviewer-out"
+  run "$MUT_CI5" 2284; [ "$(rc_of)" = "6" ]; ck $? "§CI open_odd reset mutant bypasses refuse_counted_clean (hits require_verdict_marker rc=6) on benign odd quote before split live quote (rc=$(rc_of), want 6)"
+  no_record; ck $? "  ...nothing recorded"
+  err_has "no structured verdict marker"; ck $? "  ...stopped by require_verdict_marker, NOT the count-classifier"
 fi
 
 MUT_CI6="$TMP/mutant-4665-tailodd.sh"
 sed 's/^  if (mut_row && open_odd != "" && _is_live(s)) {$/  if (0) {/' "$SRC" > "$MUT_CI6"; chmod +x "$MUT_CI6"
 if cmp -s "$SRC" "$MUT_CI6"; then fail "§CI tail open_odd mutant missed"; else
   pass "§CI tail open_odd mutant applied"
-  reset; FIXTURE_NO_MUTATION=1
-  printf '## MUTATION ATTRIBUTION\n| assertion | mutant | reddened row | observed |\n|---|---|---|---|\n| `tests/x.sh:1` | "2 blocking defects | still open | x |\nCLEAN\nREVIEW_VERDICT: CLEAN\nFINDINGS_BLOCKING: 0\n' > "$TMP/reviewer-out"
-  run "$MUT_CI6" 2284; [ "$(rc_of)" = "0" ]; ck $? "§CI tail open_odd mutant fails open (rc=0) on single odd quote followed by even live cell (rc=$(rc_of), want 0)"
+  reset; FIXTURE_NO_MUTATION=1; FIXTURE_NO_MARKER=1
+  printf '## MUTATION ATTRIBUTION\n| assertion | mutant | reddened row | observed |\n|---|---|---|---|\n| `tests/x.sh:1` | "2 blocking defects | still open | x |\nCLEAN\n' > "$TMP/reviewer-out"
+  run "$MUT_CI6" 2284; [ "$(rc_of)" = "6" ]; ck $? "§CI tail open_odd mutant bypasses refuse_counted_clean (hits require_verdict_marker rc=6) on single odd quote followed by even live cell (rc=$(rc_of), want 6)"
+  no_record; ck $? "  ...nothing recorded"
+  err_has "no structured verdict marker"; ck $? "  ...stopped by require_verdict_marker, NOT the count-classifier"
 fi
 
 MUT_CI7="$TMP/mutant-4665-unqlive.sh"
 sed 's/^      if (_is_live(unq)) /      if (0) /' "$SRC" > "$MUT_CI7"; chmod +x "$MUT_CI7"
 if cmp -s "$SRC" "$MUT_CI7"; then fail "§CI _is_live(unq) mutant missed"; else
   pass "§CI _is_live(unq) mutant applied"
-  reset; FIXTURE_NO_MUTATION=1
-  printf '## MUTATION ATTRIBUTION\n| assertion | mutant | reddened row | observed |\n|---|---|---|---|\n| `tests/x.sh:1` | 2 blocking defects remain | "usage unavailable" | o |\nCLEAN\nREVIEW_VERDICT: CLEAN\nFINDINGS_BLOCKING: 0\n' > "$TMP/reviewer-out"
-  run "$MUT_CI7" 2284; [ "$(rc_of)" = "0" ]; ck $? "§CI _is_live(unq) mutant fails open (rc=0) on unquoted live blocker in cue-less-quote row (rc=$(rc_of), want 0)"
+  reset; FIXTURE_NO_MUTATION=1; FIXTURE_NO_MARKER=1
+  printf '## MUTATION ATTRIBUTION\n| assertion | mutant | reddened row | observed |\n|---|---|---|---|\n| `tests/x.sh:1` | 2 blocking defects remain | "usage unavailable" | o |\nCLEAN\n' > "$TMP/reviewer-out"
+  run "$MUT_CI7" 2284; [ "$(rc_of)" = "6" ]; ck $? "§CI _is_live(unq) mutant bypasses refuse_counted_clean (hits require_verdict_marker rc=6) on unquoted live blocker in cue-less-quote row (rc=$(rc_of), want 6)"
+  no_record; ck $? "  ...nothing recorded"
+  err_has "no structured verdict marker"; ck $? "  ...stopped by require_verdict_marker, NOT the count-classifier"
 fi
 
 MUT_CI8="$TMP/mutant-4665-livequote-plain.sh"
 sed 's/^  if (mut_row && emit_plain) {$/  if (0) {/' "$SRC" > "$MUT_CI8"; chmod +x "$MUT_CI8"
 if cmp -s "$SRC" "$MUT_CI8"; then fail "§CI emit_plain mutant missed"; else
   pass "§CI emit_plain mutant applied"
-  reset; FIXTURE_NO_MUTATION=1
-  printf '## MUTATION ATTRIBUTION\n| assertion | mutant | reddened row | observed |\n|---|---|---|---|\n| `tests/x.sh:1` | 2 blocking defects | "still open" | o |\nCLEAN\nREVIEW_VERDICT: CLEAN\nFINDINGS_BLOCKING: 0\n' > "$TMP/reviewer-out"
-  run "$MUT_CI8" 2284; [ "$(rc_of)" = "0" ]; ck $? "§CI emit_plain mutant fails open (rc=0) when blocker count is unquoted and live cue is quoted (rc=$(rc_of), want 0)"
+  reset; FIXTURE_NO_MUTATION=1; FIXTURE_NO_MARKER=1
+  printf '## MUTATION ATTRIBUTION\n| assertion | mutant | reddened row | observed |\n|---|---|---|---|\n| `tests/x.sh:1` | 2 blocking defects | "still open" | o |\nCLEAN\n' > "$TMP/reviewer-out"
+  run "$MUT_CI8" 2284; [ "$(rc_of)" = "6" ]; ck $? "§CI emit_plain mutant bypasses refuse_counted_clean (hits require_verdict_marker rc=6) when blocker count is unquoted and live cue is quoted (rc=$(rc_of), want 6)"
+  no_record; ck $? "  ...nothing recorded"
+  err_has "no structured verdict marker"; ck $? "  ...stopped by require_verdict_marker, NOT the count-classifier"
 fi
 
 MUT_CI9="$TMP/mutant-4665-tailodd-plain.sh"
 sed 's/^    emit_plain = 1$/    emit_plain = emit_plain/' "$SRC" > "$MUT_CI9"; chmod +x "$MUT_CI9"
 if cmp -s "$SRC" "$MUT_CI9"; then fail "§CI tail open_odd plain mutant missed"; else
   pass "§CI tail open_odd plain mutant applied"
-  reset; FIXTURE_NO_MUTATION=1
-  printf '## MUTATION ATTRIBUTION\n| assertion | mutant | reddened row | observed |\n|---|---|---|---|\n| 2 blocking defects | mutant | "foo | still open |\nCLEAN\nREVIEW_VERDICT: CLEAN\nFINDINGS_BLOCKING: 0\n' > "$TMP/reviewer-out"
-  run "$MUT_CI9" 2284; [ "$(rc_of)" = "0" ]; ck $? "§CI tail open_odd plain mutant fails open (rc=0) when blocker count precedes unmatched odd quote (rc=$(rc_of), want 0)"
+  reset; FIXTURE_NO_MUTATION=1; FIXTURE_NO_MARKER=1
+  printf '## MUTATION ATTRIBUTION\n| assertion | mutant | reddened row | observed |\n|---|---|---|---|\n| 2 blocking defects | mutant | "foo | still open |\nCLEAN\n' > "$TMP/reviewer-out"
+  run "$MUT_CI9" 2284; [ "$(rc_of)" = "6" ]; ck $? "§CI tail open_odd plain mutant bypasses refuse_counted_clean (hits require_verdict_marker rc=6) when blocker count precedes unmatched odd quote (rc=$(rc_of), want 6)"
+  no_record; ck $? "  ...nothing recorded"
+  err_has "no structured verdict marker"; ck $? "  ...stopped by require_verdict_marker, NOT the count-classifier"
 fi
 
 rm -f "$MUT_CI1" "$MUT_CI2" "$MUT_CI3" "$MUT_CI4" "$MUT_CI5" "$MUT_CI6" "$MUT_CI7" "$MUT_CI8" "$MUT_CI9"; reset
@@ -7753,7 +7785,7 @@ for _cl_ok in \
   [ -f "$TMP/record-argv.txt" ]; ck $? "  ...and signed record was written"
 done
 
-# (2) Adversarial fail-closed controls (all MUST refuse rc=7, nothing recorded)
+# (2) Adversarial fail-closed controls (markerless via FIXTURE_NO_MARKER=1; all MUST refuse rc=7, nothing recorded)
 for _cl_blk in \
   '[P3] scripts/x.sh:10 — a regression remains.' \
   '[P1] scripts/x.sh:10 — a regression.' \
