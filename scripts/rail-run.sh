@@ -1763,7 +1763,7 @@ exec_rail() {
   # would become unreachable — the same silent-absence defect, one level down. `trap -` in the
   # SUBSHELL restores the default dispositions for the rail only.
   # ⛔ AND THE RAIL'S OWN PID IS RECORDED: the recorder can be SIGKILLed while the rail lives on.
-  ( trap - HUP TERM INT; exec bash "$rail" "$@" ) >> "$rd/log" 2>&1 < /dev/null &
+  ( trap - HUP TERM INT; exec bash "$_erail_r" "$@" ) >> "$rd/log" 2>&1 < /dev/null &
   local railpid=$!
   printf '%s\n' "$railpid" > "$rd/railpid"
   printf '%s\n' "$(numeric_or_empty "$(pid_start_epoch "$railpid" 2>/dev/null || true)")" > "$rd/railstart"

@@ -10172,7 +10172,7 @@ require_trusted_rail_authority() {
     say_err "admin-merge: ✗ refusing to run — $SELF_DIR/lib/worktree-trust.sh is missing or incomplete (fail-closed; #3567). Run ~/.pi/agent/scripts/admin-merge.sh instead."
     exit 2
   fi
-  local _self_check="" _cfs_real="" _cfs_ex="" _f="" _label="" _real="" _pdir="" _kind="" _main=""
+  local _self_check="" _cfs_real="" _cfs_ex="" _ex_real="" _f="" _label="" _real="" _pdir="" _kind="" _main=""
   if [ -z "$SELF_REAL" ]; then
     say_err "admin-merge: ✗ refusing to run — could not physically resolve ${BASH_SOURCE[0]} (symlink loop or unreadable path; #3567). Run ~/.pi/agent/scripts/admin-merge.sh instead."
     exit 2
@@ -10209,6 +10209,7 @@ require_trusted_rail_authority() {
       say_err "admin-merge: ✗ refusing to run — authority file $_label ($_f) is missing or unresolvable (#3567). Run ~/.pi/agent/scripts/admin-merge.sh instead."
       exit 2
     fi
+    if [ "$_label" = "ci_exemption.py" ]; then _ex_real="$_real"; fi
     _pdir="$(dirname -- "$_real")"
     _kind="$(wt_tree_kind "$_pdir")"
     if ! wt_root_trusted "$_pdir"; then
@@ -10235,6 +10236,9 @@ require_trusted_rail_authority() {
       exit 2
     fi
   fi
+  # Pin CFS and EXEMPTION_PY to the exact real paths validated above (no check-then-use symlink swap).
+  CFS="$_cfs_real"
+  if [ -n "$_ex_real" ]; then EXEMPTION_PY="$_ex_real"; fi
   return 0
 }
 

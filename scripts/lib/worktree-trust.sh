@@ -78,6 +78,11 @@ wt_tree_kind() {
   return 0
 }
 
+# ⛔ RESIDUAL, STATED RATHER THAN HIDDEN (paralleling lane-merge.sh:1182-1190): `flat` is accepted
+# for operator-installed runtimes (`~/.pi/agent/scripts`) and isolated flat test fixtures, so copying
+# candidate scripts into an arbitrary non-git directory is NOT refused by `wt_root_trusted` alone.
+# Closing that residual requires pinning rail + grader digests against resolved `origin/main` and
+# recording the certifying tree in `admin-merge.sh` evidence (tracked in #4876, Part of #3567).
 wt_root_trusted() {
   case "$(wt_tree_kind "${1-}")" in
     main|flat) return 0 ;;
