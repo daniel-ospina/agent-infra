@@ -1,0 +1,42 @@
+{
+  "_ref": "refs/lanes/pi-cell-4.kbg-ai-drain-220359-1999383-1-1797804250-p2039826-3ebb1c8e",
+  "_sha": "9ab2b18d7e38274e14f6543ccb1faa5810a5ca77",
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/ai-drain-220359-1999383-1.log"
+    },
+    {
+      "kind": "branch",
+      "value": "drainer-4728"
+    },
+    {
+      "kind": "sha",
+      "value": "b1d1c6c2b28bd23a6b354635be9f8cec5529c62f"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/orchestrator-ai/wt-drainer-ai-drain-220359-1999383-1"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 3457,
+  "ended_at": 1797807707,
+  "exit_code": 0,
+  "heartbeat_at": 1797807707,
+  "host": "pi-cell-4",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-4.kbg-ai-drain-220359-1999383-1-1797804250-p2039826-3ebb1c8e",
+  "lease_until": 1797844307,
+  "pid": 2039826,
+  "reason": null,
+  "repo": "daniel-ospina/agent-infra",
+  "schema": 1,
+  "started_at": 1797804250,
+  "state": "DONE",
+  "tag": "ai-drain-220359-1999383-1",
+  "worktree": "/home/cmux/orchestrator-ai/wt-drainer-ai-drain-220359-1999383-1"
+}
