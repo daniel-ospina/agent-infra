@@ -3274,7 +3274,6 @@ FINDINGS="$(grep -aiE "$SEV_RE" "$LOG" 2>/dev/null | grep -avE "$SUMMARY_ROW_RE"
 # blocking findings" — a `clean` record over a transcript nothing actually read. This is the same
 # class the file already refuses elsewhere ("A FAILED READ IS NOT AN EMPTY VALUE"): the scanner's
 # own exit status is checked, and a non-zero one REFUSES (exit 10, no record) instead of certifying.
-BLOCK_SCAN_FILE="$RUN_DIR/blocking-findings.raw"
 # ⛔ THE REVIEWER'S OWN MUTATION-ATTRIBUTION RANGE, SO ITS ROWS ARE NOT READ AS FINDINGS (issue #4233,
 # the third shape — MEASURED on PR #4261's preserved transcript: a CLEAN review over a mutation table
 # naming `MUTATION (P1)` / `that P1 row` / `use the P2 mutant` was refused as a `self-contradicting
@@ -3373,10 +3372,18 @@ BLOCKING_FINDINGS="$(cat "$RUN_DIR/blocking-findings.txt")"
 # Same BLOCK_SPAN_AWK grammar inverted (`FENCED_SCAN=1`) to count exempted fenced severity-tagged
 # lines for honest producer-side disclosure in clean evidence comments (#2469, preserving #4807).
 run_block_span_scan 0 0 1 "fenced-findings" "fenced-finding" "fenced severity"
-FENCED_FINDINGS="$(cat "$RUN_DIR/fenced-findings.txt")"
+FENCED_FINDINGS="$(cat "$RUN_DIR/fenced-findings.txt" 2>/dev/null)" || {
+  err "$PROG: the fenced-findings list could not be READ ($RUN_DIR/fenced-findings.txt) — refusing to silently omit disclosure."
+  die "$E_SCAN" "the fenced-findings list was unreadable (transcript: $TRANSCRIPT)"
+}
 FENCED_FINDING_N=0
 if has_nonspace "$FENCED_FINDINGS"; then
-  FENCED_FINDING_N="$(wc -l < "$RUN_DIR/fenced-findings.txt" | tr -d ' ')"
+  FENCED_FINDING_N="$(wc -l < "$RUN_DIR/fenced-findings.txt" 2>/dev/null | tr -d ' ')" || FENCED_FINDING_N=""
+  case "$FENCED_FINDING_N" in
+    ''|0|*[!0-9]*)
+      err "$PROG: the fenced-findings count could not be MEASURED ($RUN_DIR/fenced-findings.txt -> '${FENCED_FINDING_N:-<empty>}') — refusing to silently omit disclosure."
+      die "$E_SCAN" "the fenced-findings count was unreadable (transcript: $TRANSCRIPT)" ;;
+  esac
 fi
 # ⛔ THE COUNT IS THE NUMBER AFTER `ISSUES` (P3, tenth fresh review): scraping every digit
 # turned `ISSUES — 1 × P1, 2 × P3` into 1123 and told the operator "found 1123 blocking

@@ -2209,7 +2209,7 @@ _rv_re="$(awk -F"'" '/^RECORDER_VETO_RE=/{print $2; exit}' "$SRC")"
 (
   # Source only recorder_veto2_hit from SRC to verify arm (1a)/(1c) safety directly.
   eval "$(awk '/^_RECORDER_OC_NBSP=/{f=1} f{print} f && /^\}$/{exit}' "$SRC")"
-  ! recorder_veto2_hit "$TMP/comment.md"
+  declare -f recorder_veto2_hit >/dev/null && [ -z "$(recorder_veto2_hit "$TMP/comment.md")" ]
 ); ck $? "  …disclosed clean comment triggers no recorder_veto2_hit arm"
 reset; printf '```\n[P1] scripts/x.sh:42 — the guard returns 0 on a failed read\n```\nCLEAN\n' > "$TMP/reviewer-out"
 run "$SRC" 2284
