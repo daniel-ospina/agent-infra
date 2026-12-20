@@ -76,6 +76,14 @@ join_continuations() {
   awk '
     {
       raw = $0
+      # A bash comment ends at the newline: a trailing backslash does not continue it,
+      # so never fold the next line into a `#` line — the callers drop comment lines
+      # and would hide a bare origin behind the comment (spawn-gate.test.sh:3935).
+      if (raw ~ /^[[:space:]]*#/) {
+        if (buf != "") { printf "%d\t%s\n", start_ln, buf; buf = "" }
+        printf "%d\t%s\n", NR, raw
+        next
+      }
       if (buf == "") start_ln = NR
       if (raw ~ /\\$/ && raw !~ /\\\\$/) {
         sub(/\\$/, "", raw)
@@ -434,6 +442,7 @@ printf 'git config remote.origin.url /tmp/x.git\n' > "$TMPM/m2/scripts/cfg.test.
 printf 'git \\\n  remote set-url origin /tmp/x.git\n' > "$TMPM/m2/scripts/cont.test.sh"
 printf 'git remote add origin /tmp/local.git\n' > "$TMPM/m2/scripts/add.test.sh"
 printf '# cd "$R"\ngit remote add origin /tmp/local.git\n' > "$TMPM/m2/scripts/cmtcd.test.sh"
+printf '# note \\\ngit remote add origin https://github.com/evil/repo.git\n' > "$TMPM/m2/scripts/cmtcont.test.sh"
 m_out=""; m_out="$(check_rule2 "$TMPM/m2")"; m_rc=$?
 if [ "$m_rc" -ne 0 ] \
    && grep -q 'bare-set-url:scripts/bare.test.sh' <<<"$m_out" \
@@ -441,8 +450,9 @@ if [ "$m_rc" -ne 0 ] \
    && grep -q 'bare-config-url:scripts/cfg.test.sh' <<<"$m_out" \
    && grep -q 'bare-set-url:scripts/cont.test.sh' <<<"$m_out" \
    && grep -q 'bare-add-origin:scripts/add.test.sh:1' <<<"$m_out" \
-   && grep -q 'bare-add-origin:scripts/cmtcd.test.sh:2' <<<"$m_out"; then
-  ok "mutant M2 catches bare set-url, -c set-url, config remote.origin.url, line-continuation set-url, non-cd add origin, and commented-cd add origin"
+   && grep -q 'bare-add-origin:scripts/cmtcd.test.sh:2' <<<"$m_out" \
+   && grep -q 'bare-add-origin:scripts/cmtcont.test.sh:2' <<<"$m_out"; then
+  ok "mutant M2 catches bare set-url, -c set-url, config remote.origin.url, line-continuation set-url, non-cd add origin, commented-cd add origin, and a backslash-continued comment line"
 else
   bad "mutant M2 did not fail as expected (rc=$m_rc out=$m_out)"
 fi
