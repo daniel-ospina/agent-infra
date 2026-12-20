@@ -8048,7 +8048,11 @@ for _cm_blk in \
   '- Note: `[P1]` found in scripts/x.sh:12' \
   '- Note: `[P1] scripts/x.sh:12` — real blocker' \
   '| `[P1] scripts/x.sh:12` | real blocker |' \
-  '[P3] note — [High] `scripts/x.sh:10`'; do
+  '[P3] note — [High] `scripts/x.sh:10`' \
+  '- **`[P1]`** — real blocker' \
+  '- > `[P1]` — real blocker' \
+  '- note `Severity`: `p1` — real blocker' \
+  '| `[P1]` | real blocker |'; do
   reset
   printf '%s\nCLEAN\nREVIEW_VERDICT: CLEAN\nFINDINGS_BLOCKING: 0\n' "$_cm_blk" > "$TMP/reviewer-out"
   run "$SRC" 2284
