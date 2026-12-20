@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/gtm-95-granola-transcripts-dec19.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/95-granola-detail-transcript"
+    },
+    {
+      "kind": "sha",
+      "value": "11706fa50e4f33d87e96bd679559960d460436b5"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/gtm-suite-issue-2/.worktrees/gtm-95-granola-transcripts-dec19"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 4200,
+  "duration_s": 3436,
+  "ended_at": 1797743217,
+  "exit_code": 0,
+  "heartbeat_at": 1797743217,
+  "host": "pi-cell-5",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-5.kbg-gtm-95-granola-transcripts-dec19-1797739781-p3598988-abce9855",
+  "lease_until": 1797747417,
+  "pid": 3598988,
+  "reason": null,
+  "repo": "daniel-ospina/gtm-suite",
+  "schema": 1,
+  "started_at": 1797739781,
+  "state": "DONE",
+  "tag": "gtm-95-granola-transcripts-dec19",
+  "worktree": "/home/cmux/gtm-suite-issue-2/.worktrees/gtm-95-granola-transcripts-dec19"
+}
