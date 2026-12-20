@@ -8052,13 +8052,51 @@ for _cm_blk in \
   '- **`[P1]`** — real blocker' \
   '- > `[P1]` — real blocker' \
   '- note `Severity`: `p1` — real blocker' \
-  '| `[P1]` | real blocker |'; do
+  '| `[P1]` | real blocker |' \
+  '- note [P1] `—` real blocker'; do
   reset
   printf '%s\nCLEAN\nREVIEW_VERDICT: CLEAN\nFINDINGS_BLOCKING: 0\n' "$_cm_blk" > "$TMP/reviewer-out"
   run "$SRC" 2284
   [ "$(rc_of)" = "7" ]; ck $? "§CM(2) strict control refuses rc=7 WITH valid marker (got $(rc_of): $_cm_blk)"
   no_record; ck $? "§CM(2)   ...nothing recorded"
 done
+
+# Strict multiline controls: backticked finding text before a `none` line must NOT trigger next-line counts_only exemption.
+for _cm_ml in \
+  $'P1: `the guard returns 0 on a failed read`\nnone' \
+  $'- Checked `Finding(p1)` — P1: `the guard returns 0`\nnone'; do
+  reset
+  printf '%s\nCLEAN\nREVIEW_VERDICT: CLEAN\nFINDINGS_BLOCKING: 0\n' "$_cm_ml" > "$TMP/reviewer-out"
+  run "$SRC" 2284
+  [ "$(rc_of)" = "7" ]; ck $? "§CM(2) strict multiline control refuses rc=7 WITH valid marker (got $(rc_of): ${_cm_ml%%$'\n'*})"
+  no_record; ck $? "§CM(2)   ...nothing recorded"
+done
+
+# Backtick-formatted zero-count summaries must stay clean (rc=0) after slicing `after` from `raw`.
+for _cm_z in \
+  '| P1 | `0` |' \
+  '| P0 | `0` |' \
+  '| [P1] | `0` |' \
+  'P1: `0`, P2: `0`' \
+  '- [P1]: `0`' \
+  '**P1** `0`' \
+  '| P1 | `none` |' \
+  '| [P1] | `none` |'; do
+  reset
+  printf '%s\nCLEAN\nREVIEW_VERDICT: CLEAN\nFINDINGS_BLOCKING: 0\n' "$_cm_z" > "$TMP/reviewer-out"
+  run "$SRC" 2284
+  [ "$(rc_of)" = "0" ]; ck $? "§CM(1i) backtick-formatted zero count records rc=0 (got $(rc_of): $_cm_z)"
+done
+
+# Prior masked inline span must preserve offset so `after = substr(raw, endpos + 1)` aligns on the live severity token.
+reset
+printf -- '- Checked `Finding(p1)` — P1: `0`, P2: `0`\nCLEAN\nREVIEW_VERDICT: CLEAN\nFINDINGS_BLOCKING: 0\n' > "$TMP/reviewer-out"
+run "$SRC" 2284
+[ "$(rc_of)" = "0" ]; ck $? "§CM(1j) exact-length masking preserves offset for P1: \`0\`, P2: \`0\` (got $(rc_of))"
+reset
+printf '| `Finding(p1)` | P1 | `0` |\nCLEAN\nREVIEW_VERDICT: CLEAN\nFINDINGS_BLOCKING: 0\n' > "$TMP/reviewer-out"
+run "$SRC" 2284
+[ "$(rc_of)" = "0" ]; ck $? "§CM(1j) exact-length masking preserves offset in table row (got $(rc_of))"
 
 # Non-severity backticked table cell outside MUTATION ATTRIBUTION must stay clean (rc=0)
 reset
@@ -8170,6 +8208,16 @@ run "$TMP/mut-cm-leadprefix-order.sh" 2284; [ "$(rc_of)" = "0" ]; ck $? "§CM(3)
 _cm_mut "cm-early-issues" '    if [ "$_vw" = "issues" ] && [ "$_vl" != "$LAST" ]; then' '    if false && [ "$_vw" = "issues" ] && [ "$_vl" != "$LAST" ]; then'
 reset; printf 'CLEAN — 1 blocking defect remains\n**Verdict:** ISSUES 1\nCLEAN\nREVIEW_VERDICT: CLEAN\nFINDINGS_BLOCKING: 0\n' > "$TMP/reviewer-out"
 run "$TMP/mut-cm-early-issues.sh" 2284; [ "$(rc_of)" = "0" ]; ck $? "§CM(3) MUT cm-early-issues fails open on count hit above earlier ISSUES line (got $(rc_of))"
+
+_cm_mut "cm-after-raw" '    after = substr(raw, endpos + 1)' '    after = substr(scan_raw, endpos + 1)'
+reset; printf 'P1: `the guard returns 0 on a failed read`\nnone\nCLEAN\nREVIEW_VERDICT: CLEAN\nFINDINGS_BLOCKING: 0\n' > "$TMP/reviewer-out"
+run "$TMP/mut-cm-after-raw.sh" 2284; [ "$(rc_of)" = "0" ]; ck $? "§CM(3) MUT cm-after-raw fails open on backticked finding before none line (got $(rc_of))"
+reset; printf '| P1 | `0` |\nCLEAN\nREVIEW_VERDICT: CLEAN\nFINDINGS_BLOCKING: 0\n' > "$TMP/reviewer-out"
+run "$TMP/mut-cm-after-raw.sh" 2284; [ "$(rc_of)" = "7" ]; ck $? "§CM(3) MUT cm-after-raw over-blocks backticked zero table cell (got $(rc_of))"
+
+_cm_mut "cm-pad-spaces" 'function _pad_spaces(n,   s, k) {' 'function _pad_spaces(n,   s, k) { return " ";'
+reset; printf '| `Finding(p1)` | P1 | `0` |\nCLEAN\nREVIEW_VERDICT: CLEAN\nFINDINGS_BLOCKING: 0\n' > "$TMP/reviewer-out"
+run "$TMP/mut-cm-pad-spaces.sh" 2284; [ "$(rc_of)" = "7" ]; ck $? "§CM(3) MUT cm-pad-spaces shifts offset and breaks §CM(1j) table row (got $(rc_of))"
 
 rm -f "$TMP"/mut-cm-*.sh; reset
 

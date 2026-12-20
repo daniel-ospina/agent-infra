@@ -2957,7 +2957,13 @@ function _row_states_finding(l,   s, _ls, _le, _de, _dec, _noun, _r) {
 # Non-[P3], non-mutation-metadata lines with any path:line bypass masking completely (parity with main).
 # When masking runs, paired CommonMark spans (k-run parity; unclosed = fail-closed) are masked while
 # keeping line-leading spans (unless in_mut_meta=1), standalone non-mutation table severity cells,
-# and explicit severity/finding label slots unmasked, and replacing path:line spans with " loc:0 ".
+# and explicit severity/finding label slots unmasked, and replacing path:line spans with exact-length
+# " a:0 " + spaces (and other masked spans / mutant IDs with exact-length spaces) so endpos aligns with raw.
+function _pad_spaces(n,   s, k) {
+  s = ""
+  for (k = 0; k < n; k++) s = s " "
+  return s
+}
 function _is_p3_line(s,   t) {
   t = s
   while (sub(/^[[:space:]]*>/, "", t)) {}
@@ -3031,9 +3037,9 @@ function mask_inline_code_for_sev(s, in_mut_meta,   is_p3, has_loc, n, i, j, k, 
     if ((!in_mut_meta && (_is_line_leading_prefix(pre_raw) || _is_table_sev_cell(pre_raw, inner, post))) || _after_sev_slot(res) || _is_sev_label_span(inner, post)) {
       res = res bt_run
     } else if (inner ~ /[[:alnum:]_.\/-]*[[:alpha:]_\/][[:alnum:]_.\/-]*:[0-9]+/) {
-      res = res " loc:0 "
+      res = res " a:0 " _pad_spaces(length(bt_run) - 5)
     } else {
-      res = res " "
+      res = res _pad_spaces(length(bt_run))
     }
     i = cpos + k
   }
@@ -3046,9 +3052,9 @@ function _mask_mut_id(c,   out, rest, pre_c, tok) {
     pre_c = substr(rest, 1, RSTART - 1)
     tok = substr(rest, RSTART, RLENGTH)
     if (substr(tok, 1, 1) ~ /[^[:alnum:]_]/) {
-      out = out pre_c substr(tok, 1, 1) " "
+      out = out pre_c substr(tok, 1, 1) _pad_spaces(RLENGTH - 1)
     } else {
-      out = out pre_c " "
+      out = out pre_c _pad_spaces(RLENGTH)
     }
     rest = substr(rest, RSTART + RLENGTH)
   }
@@ -3119,7 +3125,7 @@ END {
     endpos = 0
     if (has) endpos = LE
     if (lead && (endpos == 0 || DE < endpos)) endpos = DE
-    after = substr(scan_raw, endpos + 1)
+    after = substr(raw, endpos + 1)
     if (nittag(after)) continue
     if (counts_only(after)) continue
     if (after ~ /^[[:space:]*_:|.,;—–-]*$/ && L[i + 1] != "" && counts_only(L[i + 1])) continue
