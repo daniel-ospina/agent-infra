@@ -8384,7 +8384,7 @@ for _cn_ok in \
   'Zero (P0/P1/P2) blockers found.' \
   'No (P0, P1, or P2) issues remain.' \
   'No blocking (P0-P2) findings in scripts/ci_runner_pool.sh:389.' \
-  'No blocking P0/P1/P2 findings.' \
+  'No blocking P0-P2 findings.' \
   'No blocking P0, P1, P2 findings.'; do
   reset; printf '%s\nCLEAN\nREVIEW_VERDICT: CLEAN\nFINDINGS_BLOCKING: 0\n' "$_cn_ok" > "$TMP/reviewer-out"
   run "$SRC" 2284
