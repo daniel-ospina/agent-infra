@@ -1,0 +1,36 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/tmp/mandate-preflight.Zes0si/seam3d2.log"
+    },
+    {
+      "kind": "sha",
+      "value": "1bdaba59e9c5a32bece4dc3e0be8e400869ed262"
+    },
+    {
+      "kind": "worktree",
+      "value": "/opt/gh-runner-ai-cell1-1/_work/agent-infra/agent-infra"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 605,
+  "duration_s": 6,
+  "ended_at": 1797774256,
+  "exit_code": 0,
+  "heartbeat_at": 1797774256,
+  "host": "pi-cell-1",
+  "issue": null,
+  "kind": "reviewer",
+  "lane_id": "pi-cell-1.kreviewer-0-1797774250-p4157345-4c6939e4",
+  "lease_until": 1797774861,
+  "pid": 4157345,
+  "reason": null,
+  "repo": "daniel-ospina/agent-infra",
+  "schema": 1,
+  "started_at": 1797774250,
+  "state": "DONE",
+  "tag": "0",
+  "worktree": "/opt/gh-runner-ai-cell1-1/_work/agent-infra/agent-infra"
+}
