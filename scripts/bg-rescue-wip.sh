@@ -394,9 +394,13 @@ if [ "$DEDUP_WINDOW" -gt 0 ] && [ "$fetch_rc" -eq 0 ] && [ -n "$REMOTE_TIP" ]; t
       if [ "$age" -ge 0 ] && [ "$age" -le "$DEDUP_WINDOW" ]; then
         cur_local="$(git -C "$WT" rev-parse -q --verify "refs/wip-local/$SLUG" 2>/dev/null || true)"
         if [ "$cur_local" != "$REMOTE_TIP" ]; then
-          if ! git -C "$WT" update-ref "refs/wip-local/$SLUG" "$REMOTE_TIP" 2>/dev/null \
-             || [ "$(git -C "$WT" rev-parse -q --verify "refs/wip-local/$SLUG" 2>/dev/null || true)" != "$REMOTE_TIP" ]; then
-            echo "bg-rescue-wip: ⚠ could not record refs/wip-local/$SLUG = $REMOTE_TIP" >&2
+          if [ -z "$cur_local" ] || git -C "$WT" merge-base --is-ancestor "$cur_local" "$REMOTE_TIP" 2>/dev/null; then
+            if ! git -C "$WT" update-ref "refs/wip-local/$SLUG" "$REMOTE_TIP" 2>/dev/null \
+               || [ "$(git -C "$WT" rev-parse -q --verify "refs/wip-local/$SLUG" 2>/dev/null || true)" != "$REMOTE_TIP" ]; then
+              echo "bg-rescue-wip: ⚠ could not record refs/wip-local/$SLUG = $REMOTE_TIP" >&2
+            fi
+          else
+            echo "bg-rescue-wip: ⚠ keeping divergent local pin refs/wip-local/$SLUG ($cur_local — not an ancestor of origin $REMOTE_TIP)" >&2
           fi
         fi
         echo "bg-rescue-wip: unchanged $BR — origin refs/wip/$SLUG ($REMOTE_TIP) already holds this tree (${age}s old, dedup window ${DEDUP_WINDOW}s)"

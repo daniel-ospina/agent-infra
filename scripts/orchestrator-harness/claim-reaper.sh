@@ -639,7 +639,7 @@ cr_wip_evidence() {
   # ⛔ THE REPOSITORY IS ABSOLUTISED BEFORE THE NEUTRAL-cwd `cd` (fresh-context review of #3484, P2).
   # `claims.sh` supports `CLAIM_REPO="."`, and `.` resolved from `/tmp` names a different tree —
   # measured: the handover line read UNMEASURED on a box whose origin answered fine. Absent/unresolvable
-  # stays EMPTY, so the probe still abstains rather than measuring the wrong repository.
+  # returns UNMEASURED immediately rather than measuring the wrong repository.
   local repo_abs=""
   if ! repo_abs="$(_claim_physical_dir "${CLAIM_REPO-}")" || [ -z "$repo_abs" ]; then
     CR_WIP="UNMEASURED (CLAIM_REPO=\"${CLAIM_REPO-}\" could not be resolved, so refs/wip cannot be read for #$CR_ISSUE — unknown is not zero)"

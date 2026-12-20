@@ -1468,6 +1468,17 @@ CNT2="$(git -C "$T/dedup3484/origin.git" rev-list --count refs/wip/fix-lane-one)
   && case "$D2" in *"bg-rescue-wip: unchanged "*"refs/wip/fix-lane-one ($SHA1)"*) true ;; *) false ;; esac \
   && ok "T6b identical-tree rescue inside dedup window keeps SHA unchanged (commits=$CNT2)" \
   || bad "T6b dedup failed rc=$R2 sha1=$SHA1 sha2=$SHA2 cnt=$CNT2: $D2"
+# T6e: divergent local-only refs/wip-local pin must NOT be overwritten during dedup
+DIV_SHA="$(git -C "$T/dedup3484/wt" -c user.name=test -c user.email=test@example.com commit-tree "${SHA1}^{tree}" -m "divergent-local-only")"
+git -C "$T/dedup3484/wt" update-ref refs/wip-local/fix-lane-one "$DIV_SHA"
+D2E="$(bash "$RR" "$T/dedup3484/wt" "div-pin" 2>&1)"; R2E=$?
+AFTER_DIV="$(git -C "$T/dedup3484/wt" rev-parse --verify -q refs/wip-local/fix-lane-one 2>/dev/null || true)"
+[ "$R2E" -eq 0 ] && [ "$AFTER_DIV" = "$DIV_SHA" ] \
+  && case "$D2E" in *"bg-rescue-wip: unchanged "*) true ;; *) false ;; esac \
+  && case "$D2E" in *"keeping divergent local pin"*) true ;; *) false ;; esac \
+  && ok "T6e dedup keeps divergent local-only refs/wip-local pin ($DIV_SHA)" \
+  || bad "T6e dedup overwrote divergent pin rc=$R2E div=$DIV_SHA after=$AFTER_DIV: $D2E"
+git -C "$T/dedup3484/wt" update-ref refs/wip-local/fix-lane-one "$SHA1"
 D3="$(BG_RESCUE_DEDUP_SECONDS=0 bash "$RR" "$T/dedup3484/wt" "third" 2>&1)"; R3=$?
 SHA3="$(git -C "$T/dedup3484/origin.git" rev-parse refs/wip/fix-lane-one)"
 [ "$R3" -eq 0 ] && [ -n "$SHA3" ] && [ "$SHA3" != "$SHA1" ] \
