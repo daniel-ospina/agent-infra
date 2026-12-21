@@ -569,7 +569,12 @@ assert_contains "$(cat "$T/uv-args.txt" 2>/dev/null)" "uv-run:run --no-project -
     "T9c execution passes --no-project --no-python-downloads --python >=3.12"
 assert_absent "$(cat "$T/py-pick.txt" 2>/dev/null)" "old-python3" "T9c did not invoke <3.12 python3"
 
-# T9d: --preflight fails closed (rc=6) when only <3.12 python3 exists and no venv/uv resolves.
+# T9d: --preflight fails closed (rc=6) when only <3.12 python3 exists and uv probe fails.
+cat > "$T/nouv/uv" <<'PYSHIM'
+#!/usr/bin/env bash
+exit 1
+PYSHIM
+chmod +x "$T/nouv/uv"
 NOUV_REPO="$(mk_repo nouvrepo)"
 reset_state
 OUT="$(sweep_env; PATH="$T/oldpy:$T/nouv:/usr/bin:/bin" HYGIENE_STATE_DIR="$T/state-t9d" \

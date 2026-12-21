@@ -1337,6 +1337,7 @@ mkdir -p "$REPO/sub"; printf 'keep\n' >"$REPO/sub/keep.txt"
 # Mirror real repos where `.husky/` holds a tracked hook so git emits `!! .husky/_/`
 # and `!! .husky/pre-commit` instead of collapsing the whole directory to `!! .husky/`.
 mkdir -p "$REPO/.husky"; printf '#!/bin/sh\n' >"$REPO/.husky/post-checkout"
+mkdir -p "$REPO/sub/.husky"; printf '#!/bin/sh\n' >"$REPO/sub/.husky/post-checkout"
 # G2f needs BOTH a space-free `website/` and a `website (copy)/`: the regression
 # it guards is the unquoted payload loop splitting `website (copy)/__pycache__/`
 # into `website` + `(copy)/__pycache__/` and `rm -rf`-ing the tracked `website/`.
@@ -1345,7 +1346,7 @@ mkdir -p "$REPO/.husky"; printf '#!/bin/sh\n' >"$REPO/.husky/post-checkout"
 mkdir -p "$REPO/website" "$REPO/website (copy)"
 printf 'important\n' >"$REPO/website/important.txt"
 printf 'keep\n' >"$REPO/website (copy)/keep.txt"
-"$REAL_GIT" -C "$REPO" add .gitignore sub/keep.txt .husky/post-checkout website/important.txt "website (copy)/keep.txt"
+"$REAL_GIT" -C "$REPO" add .gitignore sub/keep.txt .husky/post-checkout sub/.husky/post-checkout website/important.txt "website (copy)/keep.txt"
 GIT_AUTHOR_DATE="$OLD_DATE" GIT_COMMITTER_DATE="$OLD_DATE" "$REAL_GIT" -C "$REPO" commit -qm ignore
 WT_IGN="$(add_named_wt "$REPO" "$ENV-ignored" feat/g2-ignored)"
 printf 'token=abc\n' >"$WT_IGN/secret.env"                    # IGNORED non-ephemeral
