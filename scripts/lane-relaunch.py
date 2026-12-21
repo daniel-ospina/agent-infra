@@ -96,6 +96,92 @@ os.environ.setdefault("CMUXTERM_CLI_RESPONSE_TIMEOUT_SEC", "60")
 # login shell draws and pi does not.
 PROMPT_TAILS = ("$", "%", "#", "❯", "»")
 
+# Payload-integrity verdicts aligned with `scripts/lib/cmux_payload.py` (#1187 / #4890).
+VERIFIED = "VERIFIED"
+PANE_ONLY = "PANE_ONLY"
+UNVERIFIED = "UNVERIFIED"
+_CMUX_PAYLOAD_CACHE = None
+
+
+def _load_cmux_payload():
+    """Load `scripts/lib/cmux_payload.py` (repo-first, then $AGENT_INFRA_PATH, then farmed $SCRIPTS).
+
+    Returns None when unavailable; `lane-relaunch.py` degrades cleanly to built-in whitespace-compacted
+    tail matching rather than failing a relaunch solely because the helper library is absent.
+    """
+    global _CMUX_PAYLOAD_CACHE
+    import importlib.util
+    candidates = [os.path.join(SCRIPTS, "lib", "cmux_payload.py")]
+    infra = os.environ.get("AGENT_INFRA_PATH", "")
+    if infra:
+        candidates.append(os.path.join(infra, "scripts", "lib", "cmux_payload.py"))
+    candidates.append(os.path.join(os.path.expanduser("~"), ".pi", "agent", "scripts", "lib", "cmux_payload.py"))
+    for path in candidates:
+        if not os.path.isfile(path):
+            continue
+        try:
+            mtime_ns = os.stat(path).st_mtime_ns
+            if _CMUX_PAYLOAD_CACHE and _CMUX_PAYLOAD_CACHE[0] == path and _CMUX_PAYLOAD_CACHE[1] == mtime_ns:
+                return _CMUX_PAYLOAD_CACHE[2]
+            spec = importlib.util.spec_from_file_location("_cmux_payload_lib", path)
+            if spec and spec.loader:
+                mod = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(mod)
+                _CMUX_PAYLOAD_CACHE = (path, mtime_ns, mod)
+                return mod
+        except Exception:                                        # noqa: BLE001
+            continue
+    return None
+
+
+def _compact(text: str, payload_mod=None) -> str:
+    if payload_mod is not None and hasattr(payload_mod, "compact"):
+        return payload_mod.compact(text)
+    return "".join((text or "").split())
+
+
+def _tail_marker(line: str, payload_mod=None) -> str:
+    if payload_mod is not None and hasattr(payload_mod, "tail_marker"):
+        return payload_mod.tail_marker(line)
+    flat = "".join((line or "").split())
+    return flat[-80:] if flat else ""
+
+
+def _pane_has_line(screen: str, line: str, payload_mod=None) -> bool:
+    """True when the launch line's tail marker appears on `screen` (fail-closed)."""
+    if not screen or not line:
+        return False
+    if payload_mod is not None and hasattr(payload_mod, "screen_has_payload"):
+        return bool(payload_mod.screen_has_payload(screen, line))
+    marker = _tail_marker(line)
+    return bool(marker) and marker in _compact(screen)
+
+
+def _line_unsubmitted_on_pane(screen: str, line: str, pre_prompt: str = "", payload_mod=None) -> bool:
+    """True when `screen` still shows the unsubmitted (or truncated) launch line on the shell prompt.
+
+    If `cmux send` drops the terminating Enter (or truncates the line and drops Enter), the shell
+    displays `<prompt> <line-or-prefix>` with no trailing prompt character, so `_has_prompt` returns
+    False. Without this guard, the `--new` arm's 2x non-prompt transition rule would falsely report
+    `CONFIRMED` for a command still sitting unsubmitted in the shell's input buffer (#4890).
+    """
+    if not screen or not line:
+        return False
+    marker = _tail_marker(line, payload_mod)
+    flat_screen = _compact(screen, payload_mod)
+    if marker and flat_screen.endswith(marker):
+        return True
+    if pre_prompt:
+        lines = [ln.rstrip() for ln in screen.splitlines() if ln.strip()]
+        for idx in range(len(lines) - 1, -1, -1):
+            if lines[idx].startswith(pre_prompt):
+                tail_after_prompt = "\n".join(lines[idx:])[len(pre_prompt):]
+                rest = _compact(tail_after_prompt, payload_mod)
+                if rest and _compact(line, payload_mod).startswith(rest):
+                    return True
+                break
+    return False
+
 
 def _load_lane_status():
     """Import lane-status.py by path (its filename has a dash, so not a normal import).
@@ -307,7 +393,8 @@ def relaunch(ws, label="", cwd=None, session=None, pi=None, new=False, wait=45.0
     """Return an observation dict. Every field is measured; nothing here infers success."""
     runner = runner or RUNNER
     obs = {"ws": ws, "label": label, "action": None, "sent": False, "confirmed": False,
-           "refused": False, "reason": "", "argv": None, "line": None, "elapsed_s": 0.0}
+           "refused": False, "delivery_verdict": None, "reason": "", "argv": None,
+           "line": None, "elapsed_s": 0.0}
     t0 = clock()
 
     def refuse(reason):
@@ -348,6 +435,7 @@ def relaunch(ws, label="", cwd=None, session=None, pi=None, new=False, wait=45.0
     if not _has_prompt(screen):
         return refuse("no shell prompt at the last pane line — the pane is not at a bare shell "
                       "(a pi footer, a pager or a full-screen tool would take the text); nothing sent")
+    pre_prompt = [ln.rstrip() for ln in screen.splitlines() if ln.strip()][-1]
 
     # ── 3b. ...and NO live pi session record for this workspace. The pane read alone can be fooled
     # by any output whose last line ends in a prompt character; this is the orthogonal half of the
@@ -451,14 +539,28 @@ def relaunch(ws, label="", cwd=None, session=None, pi=None, new=False, wait=45.0
 
     # ── 7. ONE send, with the trailing newline: `cmux send` without it TYPES BUT NEVER SUBMITS
     # (#941), which is a silent dispatch no-op. The newline is part of the payload on purpose.
+    #
+    # ⛔ WHY THIS DOES NOT ROUTE THROUGH `cmux_payload.deliver_verified` (#4890 / #1187):
+    # `deliver_verified` is built for TUI prompt delivery into a LIVE `pi` session: it flattens
+    # whitespace (which would silently corrupt `shlex.quote`d paths/ids containing consecutive
+    # spaces), splits text and Enter into two sends, and requires `transcript_has_payload` to
+    # find the sent text inside pi's `.jsonl` transcript before awarding `VERIFIED`. Here the
+    # target is a BARE LOGIN SHELL (live `pi` is refused at guards 2-3b) and the payload is a
+    # shell command (`cd ... && pi ...`) that `pi` NEVER writes into its session transcript — so
+    # `deliver_verified` could never return `VERIFIED` and would burn its full timeout on every
+    # working relaunch. Instead, this tool preserves its single-send + shell/transcript proof
+    # state machine and reuses `cmux_payload.py`'s tail-matching helpers to classify unconfirmed
+    # sends (`PANE_ONLY` vs `UNVERIFIED`) and guard `--new` against dropped-Enter false confirms.
+    payload_mod = _load_cmux_payload()
     before = _stat(path) if path else None
     pre_files = _transcripts(ls) if fresh else None
     non_prompt_reads = 0
     rc, out, err = runner(argv)
     obs["sent"] = True
     if rc != 0:
-        obs["reason"] = ("cmux send rc=%r (%s) — nothing confirmed; argv was: %s"
-                         % (rc, (err or out or "").strip()[:300], " ".join(argv[:-1])))
+        obs["delivery_verdict"] = UNVERIFIED
+        obs["reason"] = ("cmux send rc=%r (%s) — nothing confirmed (verdict=%s); argv was: %s"
+                         % (rc, (err or out or "").strip()[:300], UNVERIFIED, " ".join(argv[:-1])))
         obs["elapsed_s"] = round(clock() - t0, 1)
         return obs
 
@@ -491,6 +593,7 @@ def relaunch(ws, label="", cwd=None, session=None, pi=None, new=False, wait=45.0
                 # reported only when it differs from the one we were told to discard. Unknown is
                 # `None`, which is honest.
                 obs.update(confirmed=True,
+                           delivery_verdict=VERIFIED,
                            sid=(sid_after if sid_after and sid_after != pre_sid else None),
                            reason="fresh session appeared (%s)" % os.path.basename(hit))
                 break
@@ -499,12 +602,15 @@ def relaunch(ws, label="", cwd=None, session=None, pi=None, new=False, wait=45.0
             # (ii) the pane LEFT the shell prompt — a transition the pane itself proves, and the one
             # signal that needs no transcript at all (pi creates its file lazily: `newSession` only
             # assigns the path, `session-manager.js:691-715`; the first write comes with the first
-            # entry). Two CONSECUTIVE reads, so a redraw cannot confirm on its own.
+            # entry). Two CONSECUTIVE reads, so a redraw cannot confirm on its own — and NOT when
+            # the launch line itself (or its truncated prefix) is sitting unsubmitted on the prompt.
             try:
                 scr = ls.read_screen(ws, lines=14) or ""
             except Exception:                                    # noqa: BLE001
                 scr = ""
-            if scr.strip() and not _has_prompt(scr):
+            if scr.strip() and not _has_prompt(scr) and not _line_unsubmitted_on_pane(
+                scr, line, pre_prompt=pre_prompt, payload_mod=payload_mod
+            ):
                 non_prompt_reads += 1
             else:
                 non_prompt_reads = 0
@@ -515,28 +621,39 @@ def relaunch(ws, label="", cwd=None, session=None, pi=None, new=False, wait=45.0
                 # reported only when it differs from the one we were told to discard. Unknown is
                 # `None`, which is honest.
                 obs.update(confirmed=True,
+                           delivery_verdict=VERIFIED,
                            sid=(sid_after if sid_after and sid_after != pre_sid else None),
                            reason="the pane left the shell prompt (pi took the pane)")
                 break
         else:
             now = _stat(path)
             if now and now != before:
-                obs.update(confirmed=True, reason="session transcript ADVANCED")
+                obs.update(confirmed=True, delivery_verdict=VERIFIED,
+                           reason="session transcript ADVANCED")
                 break
         if clock() >= deadline:
             try:
-                tail = "\n".join((ls.read_screen(ws, lines=6) or "").splitlines()[-6:])
+                raw_screen = ls.read_screen(ws, lines=14) or ""
+                tail = "\n".join(raw_screen.splitlines()[-6:])
             except Exception:                                    # noqa: BLE001
+                raw_screen = ""
                 tail = "(pane unreadable)"
+            verdict = PANE_ONLY if _pane_has_line(raw_screen, line, payload_mod) else UNVERIFIED
+            obs["delivery_verdict"] = verdict
+            diag = ("launch line tail visible on pane — check pane/Enter before re-sending"
+                    if verdict == PANE_ONLY else
+                    "launch line tail not visible on pane — send may have been truncated or lost")
             # ⛔ THE FRESH ARM DOES NOT MEASURE AN ADVANCE (review finding 4): it measures an
             # APPEARANCE and a prompt TRANSITION. A timeout message naming an advance sends the
             # operator to read a signal this arm never looked at.
             if fresh:
                 obs["reason"] = ("sent, but no fresh session appeared and the pane did not leave the "
-                                 "shell prompt within %ss — UNCONFIRMED. Pane now:\n%s" % (wait, tail))
+                                 "shell prompt within %ss — UNCONFIRMED (verdict=%s; %s). Pane now:\n%s"
+                                 % (wait, verdict, diag, tail))
             else:
-                obs["reason"] = ("sent, but no transcript advance within %ss — UNCONFIRMED. Pane now:\n%s"
-                                 % (wait, tail))
+                obs["reason"] = ("sent, but no transcript advance within %ss — UNCONFIRMED "
+                                 "(verdict=%s; %s). Pane now:\n%s"
+                                 % (wait, verdict, diag, tail))
             break
         sleep(3.0)
 
@@ -566,7 +683,7 @@ def main() -> int:
         # ⛔ A CRASH IS NOT A DRY RUN AND NOT AN UNCONFIRMED SEND. It must never inherit either
         # label or exit 4, because the operator's next move is chosen on this line.
         obs = {"ws": a.ws, "error": True, "confirmed": False, "refused": False, "sent": False,
-               "elapsed_s": 0.0,
+               "delivery_verdict": None, "elapsed_s": 0.0,
                "reason": "relaunch RAISED %s: %s" % (exc.__class__.__name__, exc)}
 
     if a.json:
