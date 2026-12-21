@@ -1978,6 +1978,20 @@ def test_T38_delta_fetch_pack_refs_and_local_delete(box, monkeypatch):
     assert len(fetch_argvs) == 2, "expected failed delta fetch + glob fallback: %s" % fetch_argvs
     assert any("refs/lanes/*:refs/lane-read/*" in a for a in fetch_argvs[1]), fetch_argvs[1]
 
+    # 5. Timeout inside _delete_cached_refs converts TimeoutExpired -> GitError (never raw traceback).
+    def timeout_piped(argv, text, timeout):
+        raise subprocess.TimeoutExpired(argv, timeout)
+
+    monkeypatch.setattr(mod, "_run_piped", timeout_piped)
+    with pytest.raises(mod.GitError) as exc_to:
+        mod._delete_cached_refs(cache, [lane_ids[0]], time.monotonic() + 1.0)
+    assert exc_to.value.rc == 124
+    # End-to-end: delete-only read with TimeoutExpired returns UNMEASURED (ok=False, corrupt=False).
+    subprocess.run(["git", "-C", origin, "update-ref", "-d", "refs/lanes/%s" % lane_ids[9]], check=True)
+    ok_to, detail_to, recs_to, corrupt_to = mod._read_remote_from(origin, 0.2)
+    assert ok_to is False and corrupt_to is False and recs_to == {}, (ok_to, detail_to, corrupt_to)
+    assert "timed out" in detail_to or "124" in detail_to, detail_to
+
 
 def test_T39_prune_cli_dry_run_apply_and_running_refusal(box, capsys):
     """#4698: `prune` defaults to dry-run, refuses RUNNING, deletes old terminal/expired refs in
@@ -2003,14 +2017,17 @@ def test_T39_prune_cli_dry_run_apply_and_running_refusal(box, capsys):
     _mk("lane-running", "RUNNING", started=recent_ts, beat=now, budget=7200)
     _mk("lane-recent-done", "DONE", started=recent_ts - 60, beat=recent_ts, ended=recent_ts,
         arts=[{"kind": "pr", "value": "1"}])
-    _mk("lane-old-done", "DONE", started=old_ts - 60, beat=old_ts, ended=old_ts,
+    # String ended_at alongside int ended_at verifies sort key coercion never raises TypeError.
+    _mk("lane-old-done", "DONE", started=old_ts - 60, beat=old_ts, ended=str(old_ts),
         arts=[{"kind": "pr", "value": "2"}])
     _mk("lane-old-failed", "FAILED", started=old_ts - 60, beat=old_ts, ended=old_ts,
         reason="exit:1")
     _mk("lane-old-expired", "RUNNING", started=old_ts - 60, beat=old_ts, budget=3600)
 
-    # 1. Refusing RUNNING in --states.
+    # 1. Refusing RUNNING in --states and non-finite --older-than.
     rc = mod.main(["prune", "--remote", origin, "--states", "RUNNING,DONE"])
+    assert rc == mod.USAGE
+    rc = mod.main(["prune", "--remote", origin, "--older-than", "nan"])
     assert rc == mod.USAGE
     capsys.readouterr()
 
@@ -2038,7 +2055,15 @@ def test_T39_prune_cli_dry_run_apply_and_running_refusal(box, capsys):
     assert ok and not corrupt, detail
     assert set(remaining.keys()) == {"lane-running", "lane-recent-done"}
 
-    # 4. Unreachable shared registry refuses to prune (UNMEASURED).
+    # 4. Unreachable shared registry refuses to prune even when local witness records exist
+    # (discriminates allow_local_fallback=False).
+    local_rec = {
+        "schema": mod.SCHEMA, "lane_id": "lane-local-only", "state": "DONE", "host": "h",
+        "pid": 1, "kind": "fix", "tag": "t", "started_at": old_ts - 60,
+        "heartbeat_at": old_ts, "budget_s": 3600, "lease_until": old_ts + 3600,
+        "ended_at": old_ts, "artifacts": [{"kind": "pr", "value": "9"}],
+    }
+    mod._write_local(local_rec)
     rc = mod.main(["prune", "--remote", "/nonexistent/lane-registry.git", "--apply", "--json"])
     assert rc == mod.UNMEASURED
     err_doc = json.loads(capsys.readouterr().out)

@@ -123,6 +123,7 @@ import contextlib
 import errno
 import hashlib
 import json
+import math
 import os
 import re
 import secrets
@@ -982,9 +983,15 @@ def _delete_cached_refs(repo: str, lane_ids: Sequence[str], deadline: float) -> 
     """Remove deleted refs from the local read cache in one `git update-ref --stdin` process."""
     if not lane_ids:
         return True
-    rem = _require_remaining(deadline, ["update-ref", "--stdin"])
+    argv = ["-C", repo, "update-ref", "--stdin"]
+    rem = _require_remaining(deadline, argv)
     cmds = "".join("delete %s/%s\n" % (READ_NS, lid) for lid in lane_ids)
-    proc = _run_piped(["-C", repo, "update-ref", "--stdin"], cmds, rem)
+    try:
+        proc = _run_piped(argv, cmds, rem)
+    except subprocess.TimeoutExpired:
+        raise GitError(["git"] + argv, 124, "timed out after %.1fs" % rem)
+    except OSError as exc:
+        raise GitError(["git"] + argv, 127, str(exc))
     return proc.returncode == 0
 
 
@@ -2124,6 +2131,22 @@ def cmd_show(args: argparse.Namespace) -> int:
     return NOT_FOUND
 
 
+def _prune_ref_ts(row: Dict[str, Any]) -> int:
+    """Coerced integer reference timestamp for pruning (`ended_at`/`lease_until`/`heartbeat_at`), else 0."""
+    st = str(row.get("state") or "")
+    if st in ("DONE", "FAILED"):
+        ref_ts = row.get("ended_at") or row.get("heartbeat_at")
+    else:
+        ref_ts = row.get("lease_until") or row.get("heartbeat_at")
+    if isinstance(ref_ts, bool):
+        return 0
+    try:
+        ts_int = int(ref_ts) if ref_ts is not None else 0
+    except (TypeError, ValueError):
+        return 0
+    return ts_int if ts_int > 0 else 0
+
+
 def select_prunable(rows: Sequence[Dict[str, Any]], *, now: int, older_than_s: float,
                     states: Sequence[str] = PRUNE_ALLOWED_STATES
                     ) -> Tuple[List[Dict[str, Any]], Dict[str, int]]:
@@ -2146,14 +2169,7 @@ def select_prunable(rows: Sequence[Dict[str, Any]], *, now: int, older_than_s: f
         if not LANE_ID_RE.match(lid):
             skipped["unsafe_id"] += 1
             continue
-        if st in ("DONE", "FAILED"):
-            ref_ts = row.get("ended_at") or row.get("heartbeat_at")
-        else:
-            ref_ts = row.get("lease_until") or row.get("heartbeat_at")
-        try:
-            ts_int = int(ref_ts) if ref_ts is not None else 0
-        except (TypeError, ValueError):
-            ts_int = 0
+        ts_int = _prune_ref_ts(row)
         if ts_int <= 0:
             skipped["no_timestamp"] += 1
             continue
@@ -2166,8 +2182,8 @@ def select_prunable(rows: Sequence[Dict[str, Any]], *, now: int, older_than_s: f
 
 def cmd_prune(args: argparse.Namespace) -> int:
     """Prune old terminal/expired `refs/lanes/*` refs from the shared registry in bounded batches."""
-    if args.older_than < 0:
-        return _die(USAGE, "--older-than must be >= 0 (got %r)" % args.older_than)
+    if not math.isfinite(args.older_than) or args.older_than < 0:
+        return _die(USAGE, "--older-than must be a finite number >= 0 (got %r)" % args.older_than)
     if args.batch_size < 1:
         return _die(USAGE, "--batch-size must be >= 1 (got %r)" % args.batch_size)
     raw_states = [s.strip().upper() for s in str(args.states).split(",") if s.strip()]
@@ -2194,8 +2210,7 @@ def cmd_prune(args: argparse.Namespace) -> int:
         rows.append(row)
     older_than_s = float(args.older_than) * 3600.0
     eligible, skipped = select_prunable(rows, now=now, older_than_s=older_than_s, states=raw_states)
-    eligible.sort(key=lambda r: (r.get("ended_at") or r.get("lease_until") or r.get("heartbeat_at") or 0,
-                                 r["lane_id"]))
+    eligible.sort(key=lambda r: (_prune_ref_ts(r), r["lane_id"]))
     ids = [r["lane_id"] for r in eligible]
     dry_run = not bool(args.apply)
     payload: Dict[str, Any] = {
