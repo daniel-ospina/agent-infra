@@ -14,11 +14,13 @@
 #      or non-parse failure exits 2).
 #   3. Sound pre-filter + Stage B (N-way POSIX worker pool): only parse-error-free
 #      files matching `(?<!<)<<(?!<)-?[ \t]*(?!['"]|\$['"]|\\[^\r\n])` followed later
-#      by a backtick are inspected (sorted largest-first for LPT scheduling). Workers
-#      run `shfmt --to-json -ln bash` once per candidate, check its exit code, save
-#      JSON once, and keep files matching `grep -Fq '"Hdoc": {'` — zero multi-tens-of-MB
-#      JSON leaves the container unless the file contains an Hdoc AST node.
-#   4. Stage C: emits the saved JSON for Stage B hit files and walks the full AST in
+#      by a backtick are inspected (sorted largest-first). Workers stream
+#      `shfmt --to-json -ln bash` through a fail-closed POSIX awk filter that
+#      retains only `"Redirs": [...]` blocks containing `"Hdoc": {` (exiting 2 if
+#      `"Hdoc": {` ever appears outside `"Redirs": [` or a block is unclosed, and
+#      checking `shfmt`'s exit status explicitly via a status file). This cuts
+#      full-repo serialized JSON from ~1.27 GB to ~11.5 MB (~110x) before Stage C.
+#   4. Stage C: emits the compact Hdoc-only JSON arrays for Stage B hit files and walks the AST in
 #      Python 3 stdlib: universal AST-vs-POSIX heredoc terminator verifier (normalizing
 #      line continuations and CRLF on the delimiter; checking `<<-` tab stripping and
 #      preceding odd trailing backslashes), `CmdSubst` backquote detection, and
@@ -187,9 +189,55 @@ SHFMT="$2"
 TMPD="$(mktemp -d "${TMPDIR:-/tmp}/hdoc-bt.XXXXXX")" || exit 2
 trap 'rm -rf "$TMPD"' EXIT
 
-# 1. Startup canary (fail-closed exit 2)
-printf 'cat <<EOF\n`id`\nEOF\n' | "$SHFMT" --to-json -ln bash > "$TMPD/cpos.json" 2>"$TMPD/c.err" || {
+# Streaming extractor: keep only tab-indented "Redirs": [...] blocks that contain
+# an "Hdoc": { node (#4898). Fails closed (exit 3 -> 2) if "Hdoc": { ever appears
+# outside "Redirs": [ or if a "Redirs": [ block is unclosed.
+cat > "$TMPD/hdoc.awk" <<'AWKEOF'
+BEGIN { FS = "\001"; in_r = 0; has_h = 0; n = 0; emitted = 0 }
+!in_r {
+  if (/^\t+"Redirs": \[$/) {
+    ind = substr($0, 1, index($0, "\"") - 1)
+    end1 = ind "]"; end2 = ind "],"
+    in_r = 1; has_h = 0; n = 1; lines[1] = "["
+    next
+  }
+  if (/^\t+"Hdoc": \{$/) {
+    print "HDOC_OUTSIDE_REDIRS" > "/dev/stderr"
+    exit 3
+  }
+  next
+}
+{
+  if (!has_h && /^\t+"Hdoc": \{$/) has_h = 1
+  if ($0 == end1 || $0 == end2) {
+    lines[++n] = "]"
+    if (has_h) {
+      if (emitted) printf ",\n"
+      else printf "[\n"
+      for (k = 1; k <= n; k++) print lines[k]
+      emitted = 1
+    }
+    in_r = 0; has_h = 0; n = 0
+    next
+  }
+  lines[++n] = $0
+}
+END {
+  if (in_r) {
+    print "UNCLOSED_REDIRS_BLOCK" > "/dev/stderr"
+    exit 3
+  }
+  if (emitted) print "]"
+}
+AWKEOF
+
+# 1. Startup canary (fail-closed exit 2 — verifies both shfmt JSON and hdoc.awk extractor)
+printf 'cat <<EOF\n`id`\nEOF\n' | "$SHFMT" --to-json -ln bash > "$TMPD/cpos.raw" 2>"$TMPD/c.err" || {
   printf 'CANARY_POS_FAILED: %s\n' "$(head -n 1 "$TMPD/c.err")" >&2
+  exit 2
+}
+LC_ALL=C awk -f "$TMPD/hdoc.awk" "$TMPD/cpos.raw" > "$TMPD/cpos.json" 2>>"$TMPD/c.err" || {
+  printf 'CANARY_POS_AWK_FAILED: %s\n' "$(head -n 1 "$TMPD/c.err")" >&2
   exit 2
 }
 grep -Fq '"Backquotes": true' "$TMPD/cpos.json" || {
@@ -200,8 +248,12 @@ grep -Fq '"Hdoc": {' "$TMPD/cpos.json" || {
   echo "CANARY_MISSING_HDOC" >&2
   exit 2
 }
-printf "cat <<'EOF'\n\`id\`\nEOF\n" | "$SHFMT" --to-json -ln bash > "$TMPD/cneg.json" 2>"$TMPD/c.err" || {
+printf "cat <<'EOF'\n\`id\`\nEOF\n" | "$SHFMT" --to-json -ln bash > "$TMPD/cneg.raw" 2>"$TMPD/c.err" || {
   printf 'CANARY_NEG_FAILED: %s\n' "$(head -n 1 "$TMPD/c.err")" >&2
+  exit 2
+}
+LC_ALL=C awk -f "$TMPD/hdoc.awk" "$TMPD/cneg.raw" > "$TMPD/cneg.json" 2>>"$TMPD/c.err" || {
+  printf 'CANARY_NEG_AWK_FAILED: %s\n' "$(head -n 1 "$TMPD/c.err")" >&2
   exit 2
 }
 grep -Fq '"Hdoc": {' "$TMPD/cneg.json" && grep -Fq '"SglQuoted"' "$TMPD/cneg.json" || {
@@ -265,11 +317,22 @@ while [ "$w" -lt "$N" ]; do
       while IFS= read -r f; do
         idx=$((idx + 1))
         outf="$TMPD/j.$w.$idx.json"
-        if ! "$SHFMT" --to-json -ln bash < "$f" > "$outf" 2>>"$TMPD/be.$w"; then
-          printf 'STAGE_B_SHFMT_FAILED %s\n' "$f" >&2
+        : > "$TMPD/rc.$w"
+        (
+          "$SHFMT" --to-json -ln bash < "$f" 2>>"$TMPD/be.$w"
+          printf '%s\n' "$?" > "$TMPD/rc.$w"
+        ) | LC_ALL=C awk -f "$TMPD/hdoc.awk" > "$outf" 2>>"$TMPD/be.$w"
+        arc=$?
+        src="$(cat "$TMPD/rc.$w")"
+        if [ "$src" != "0" ]; then
+          printf 'STAGE_B_SHFMT_FAILED %s (rc=%s)\n' "$f" "${src:-missing}" >&2
           exit 2
         fi
-        if grep -Fq '"Hdoc": {' "$outf"; then
+        if [ "$arc" -ne 0 ]; then
+          printf 'STAGE_B_AWK_FAILED %s (rc=%s): %s\n' "$f" "$arc" "$(head -n 1 "$TMPD/be.$w")" >&2
+          exit 2
+        fi
+        if [ -s "$outf" ]; then
           printf '%s\t%s\n' "$f" "$outf" >> "$TMPD/hits.$w"
         else
           rm -f "$outf"

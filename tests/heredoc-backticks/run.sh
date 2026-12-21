@@ -598,6 +598,43 @@ else
   bad "fail-closed: broken MUST_DERIVE expected rc=2 + bin/harness, got rc=$LAST_RC: $LAST_OUT"
 fi
 
+# Fail-closed extractor: Hdoc emitted outside "Redirs": [ must exit 2 (#4898)
+cat > "$TMPD/bad-hdoc-shfmt" <<'EOF'
+#!/bin/sh
+if [ "${1:-}" = "-l" ]; then
+  exit 0
+fi
+cat >/dev/null
+printf '{\n\t"Hdoc": {\n\t\t"Backquotes": true,\n\t\t"SglQuoted": true\n\t}\n}\n'
+EOF
+chmod +x "$TMPD/bad-hdoc-shfmt"
+LAST_OUT="$(SHFMT_BIN="$TMPD/bad-hdoc-shfmt" bash "$GUARD" "$FIX/bare.sh" 2>&1)"
+LAST_RC=$?
+if [ "$LAST_RC" -eq 2 ] && grep -q 'HDOC_OUTSIDE_REDIRS' <<<"$LAST_OUT"; then
+  ok "fail-closed: Hdoc outside Redirs exits 2 (HDOC_OUTSIDE_REDIRS)"
+else
+  bad "fail-closed: Hdoc outside Redirs expected rc=2 + HDOC_OUTSIDE_REDIRS, got rc=$LAST_RC: $LAST_OUT"
+fi
+
+# Mixed redirects + multiple quoted/unquoted heredocs in one file (#4898)
+cat > "$FIX/mixed_redirs.sh" <<'FIXEOF'
+echo hi >/dev/null 2>&1
+cat <<'SAFE'
+`not_live`
+SAFE
+echo mid >/dev/null
+cat <<LIVE
+`id`
+LIVE
+echo tail 2>&1
+FIXEOF
+run_guard "$FIX" "mixed_redirs.sh"
+if [ "$LAST_RC" -eq 1 ] && grep -q 'unquoted-heredoc-backtick' <<<"$LAST_OUT"; then
+  ok "positive: mixed_redirs.sh preserves unquoted heredoc across non-Hdoc/quoted Redirs (rc=1)"
+else
+  bad "positive: mixed_redirs.sh expected rc=1 + unquoted-heredoc-backtick, got rc=$LAST_RC: $LAST_OUT"
+fi
+
 echo "── 6. Live repository sweep ──"
 LIVE_OUT="$(bash "$GUARD" 2>&1)"
 LIVE_RC=$?
