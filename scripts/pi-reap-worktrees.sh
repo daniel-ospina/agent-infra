@@ -1504,8 +1504,12 @@ is_ephemeral_name() {
 # `tortoise/__pycache__/` counts, which is the measured dominant class (2044 of
 # the 3045 ignored entries on the live estate are `__pycache__`).
 is_regenerable_ignored() {
-    local base
-    base="${1%/}"; base="${base##*/}"
+    local p="${1%/}" base
+    case "$p" in
+        # Husky's regenerable runtime shim dir (`.husky/_/`), never custom hooks under `.husky/`.
+        .husky/_|.husky/_/*) return 0 ;;
+    esac
+    base="${p##*/}"
     case "$base" in
         *.egg-info) return 0 ;;
     esac

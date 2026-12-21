@@ -479,6 +479,112 @@ assert_contains "$OUT" "worktree-hygiene: ARMED" "--status reports the armed sta
 rm -f "$ARM_FILE"
 
 echo ""
+echo "── T9. branch_reaper python >=3.12 resolver (venv, fallthrough, uv --no-project, fail-closed) ──"
+# Shared old python3 shim (<3.12)
+mkdir -p "$T/oldpy" "$T/py312" "$T/uvbin" "$T/nouv"
+cat > "$T/oldpy/python3" <<'PYSHIM'
+#!/usr/bin/env bash
+if [ "${1:-}" = "-c" ]; then exit 1; fi
+echo "old-python3" >> "${FAKE_PY_PICK:-/dev/null}"
+exit 3
+PYSHIM
+chmod +x "$T/oldpy/python3"
+cat > "$T/py312/python3" <<'PYSHIM'
+#!/usr/bin/env bash
+if [ "${1:-}" = "-c" ]; then exit 0; fi
+echo "sys-python312" >> "${FAKE_PY_PICK:-/dev/null}"
+echo '{"fixture": "sys312"}'
+exit 0
+PYSHIM
+chmod +x "$T/py312/python3"
+cat > "$T/uvbin/uv" <<'PYSHIM'
+#!/usr/bin/env bash
+for arg in "$@"; do
+    if [ "$arg" = "-c" ]; then
+        echo "uv-probe:$*" >> "${FAKE_UV_ARGS:-/dev/null}"
+        exit 0
+    fi
+done
+echo "uv-run:$*" >> "${FAKE_UV_ARGS:-/dev/null}"
+echo '{"fixture": "uv"}'
+exit 0
+PYSHIM
+chmod +x "$T/uvbin/uv"
+
+# T9a: <repo>/.venv/bin/python >=3.12 beats older python3
+PY_REPO="$(mk_repo pyrepo)"
+mkdir -p "$PY_REPO/.venv/bin"
+cat > "$PY_REPO/.venv/bin/python" <<'PYSHIM'
+#!/usr/bin/env bash
+if [ "${1:-}" = "-c" ]; then exit 0; fi
+echo "venv-python" >> "${FAKE_PY_PICK:-/dev/null}"
+echo '{"fixture": "venv"}'
+exit 0
+PYSHIM
+chmod +x "$PY_REPO/.venv/bin/python"
+rm -f "$T/py-pick.txt"
+reset_state
+OUT="$(sweep_env; PATH="$T/oldpy:$PATH" FAKE_PY_PICK="$T/py-pick.txt" STUB_ENGINE_RC=0 STUB_ENGINE_ROWS_FILE="$ROWS_NONE" \
+    bash "$SWEEP" --repo "$PY_REPO" --engine "$STUB_ENGINE" 2>&1)"
+RC=$?
+assert_eq "$RC" "0" "T9a sweep succeeds using <repo>/.venv/bin/python >=3.12"
+assert_contains "$(cat "$T/py-pick.txt" 2>/dev/null)" "venv-python" "T9a picked <repo>/.venv/bin/python over older python3"
+assert_absent "$(cat "$T/py-pick.txt" 2>/dev/null)" "old-python3" "T9a did not invoke older system python3"
+
+# T9b: <repo>/.venv/bin/python <3.12 is rejected and falls through to python3 >=3.12
+cat > "$PY_REPO/.venv/bin/python" <<'PYSHIM'
+#!/usr/bin/env bash
+if [ "${1:-}" = "-c" ]; then exit 1; fi
+echo "old-venv-python" >> "${FAKE_PY_PICK:-/dev/null}"
+exit 3
+PYSHIM
+chmod +x "$PY_REPO/.venv/bin/python"
+rm -f "$T/py-pick.txt"
+reset_state
+OUT="$(sweep_env; PATH="$T/py312:$PATH" FAKE_PY_PICK="$T/py-pick.txt" STUB_ENGINE_RC=0 STUB_ENGINE_ROWS_FILE="$ROWS_NONE" \
+    bash "$SWEEP" --repo "$PY_REPO" --engine "$STUB_ENGINE" 2>&1)"
+RC=$?
+assert_eq "$RC" "0" "T9b sweep falls through from <3.12 venv to python3 >=3.12"
+assert_contains "$(cat "$T/py-pick.txt" 2>/dev/null)" "sys-python312" "T9b picked python3 >=3.12"
+assert_absent "$(cat "$T/py-pick.txt" 2>/dev/null)" "old-venv-python" "T9b did not invoke <3.12 venv python"
+
+# T9c: uv fallback passes --no-project --no-python-downloads --python >=3.12
+# and does not create .venv or modify pyproject.toml/uv.lock inside the throwaway checkout.
+UV_REPO="$(mk_repo uvrepo)"
+printf '[project]\nname = "fixture"\nversion = "0.0.0"\n' > "$UV_REPO/pyproject.toml"
+printf 'version = 1\n' > "$UV_REPO/uv.lock"
+"$REAL_GIT" -C "$UV_REPO" add pyproject.toml uv.lock
+"$REAL_GIT" -C "$UV_REPO" commit -qm "add project files"
+"$REAL_GIT" -C "$UV_REPO" update-ref refs/remotes/origin/main HEAD
+rm -f "$T/uv-args.txt" "$T/py-pick.txt"
+reset_state
+OUT="$(sweep_env; PATH="$T/oldpy:$T/uvbin:/usr/bin:/bin" FAKE_PY_PICK="$T/py-pick.txt" FAKE_UV_ARGS="$T/uv-args.txt" \
+    STUB_ENGINE_RC=0 STUB_ENGINE_ROWS_FILE="$ROWS_NONE" \
+    bash "$SWEEP" --repo "$UV_REPO" --engine "$STUB_ENGINE" 2>&1)"
+RC=$?
+assert_eq "$RC" "0" "T9c uv fallback exits 0"
+assert_contains "$(cat "$T/uv-args.txt" 2>/dev/null)" "uv-probe:run --no-project --no-python-downloads --python >=3.12 python" \
+    "T9c prereq probe passes --no-project --no-python-downloads --python >=3.12"
+assert_contains "$(cat "$T/uv-args.txt" 2>/dev/null)" "uv-run:run --no-project --no-python-downloads --python >=3.12 python" \
+    "T9c execution passes --no-project --no-python-downloads --python >=3.12"
+assert_absent "$(cat "$T/py-pick.txt" 2>/dev/null)" "old-python3" "T9c did not invoke <3.12 python3"
+
+# T9d: --preflight fails closed (rc=6) when only <3.12 python3 exists and uv probe fails.
+cat > "$T/nouv/uv" <<'PYSHIM'
+#!/usr/bin/env bash
+exit 1
+PYSHIM
+chmod +x "$T/nouv/uv"
+NOUV_REPO="$(mk_repo nouvrepo)"
+reset_state
+OUT="$(sweep_env; PATH="$T/oldpy:$T/nouv:/usr/bin:/bin" HYGIENE_STATE_DIR="$T/state-t9d" \
+    bash "$SWEEP" --preflight --repo "$NOUV_REPO" --engine "$STUB_ENGINE" 2>&1)"
+RC=$?
+assert_eq "$RC" "6" "T9d --preflight exits 6 when only python <3.12 is available"
+assert_contains "$OUT" "MISSING" "T9d --preflight emits MISSING for python <3.12"
+assert_contains "$OUT" "PREREQ BLOCKED" "T9d --preflight emits PREREQ BLOCKED"
+
+echo ""
 echo "─────────────────────────────────────────────────────────────────"
 echo "PASS=$PASS FAIL=$FAIL"
 [ "$FAIL" -eq 0 ] || exit 1
