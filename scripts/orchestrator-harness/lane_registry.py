@@ -174,6 +174,12 @@ DEFAULT_TIMEOUT_S = 20.0
 MAX_BUDGET_S = 86_400        # a budget above a day is a typo, not a plan; clamp LOUDLY
 CACHE_MARKER = "lane-registry-cache"
 GC_TIMEOUT_S = 5.0           # bounded best-effort gc after a fetch, never before the payload read
+PACK_REFS_TIMEOUT_S = 10.0   # bounded best-effort pack-refs so for-each-ref stays O(1 file)
+DELTA_FETCH_MAX_REFS = 200   # above this delta size, a single glob fetch is cheaper than N refspecs
+LOOSE_REF_PACK_THRESHOLD = 50
+PRUNE_DEFAULT_HOURS = 168.0  # 7 days default retention for terminal/expired refs
+PRUNE_DEFAULT_BATCH = 200    # max ref deletions per git push batch
+PRUNE_ALLOWED_STATES = ("DONE", "FAILED", "EXPIRED")
 READ_NS = "refs/lane-read"   # the cache's private ref namespace; normalized back to lane ids
 
 # Exit codes — named, because a caller reads the number and the number is the contract.
@@ -964,11 +970,54 @@ def _for_each_ref_lane_map(repo: str, deadline: float) -> Dict[str, str]:
 
 def _fetch_lane_refs(repo: str, url: str, deadline: float, source: str) -> Tuple[bool, str]:
     rem = _require_remaining(deadline, ["fetch", url])
-    rc, _o, err = _git(["-C", repo, "fetch", "-q", "--no-tags", "--depth=1", "--prune", url,
+    rc, _o, err = _git(["-C", repo, "-c", "fetch.negotiationAlgorithm=noop",
+                        "fetch", "-q", "--no-tags", "--depth=1", "--prune", "--no-auto-gc", url,
                         "+%s:%s/*" % (REF_GLOB, READ_NS)], rem, check=False)
     if rc != 0:
         return False, "%s: fetch rc=%d %s" % (source, rc, err.strip())
     return True, ""
+
+
+def _delete_cached_refs(repo: str, lane_ids: Sequence[str], deadline: float) -> bool:
+    """Remove deleted refs from the local read cache in one `git update-ref --stdin` process."""
+    if not lane_ids:
+        return True
+    rem = _require_remaining(deadline, ["update-ref", "--stdin"])
+    cmds = "".join("delete %s/%s\n" % (READ_NS, lid) for lid in lane_ids)
+    proc = _run_piped(["-C", repo, "update-ref", "--stdin"], cmds, rem)
+    return proc.returncode == 0
+
+
+def _fetch_delta_refs(repo: str, url: str, lane_ids: Sequence[str],
+                      deadline: float, source: str) -> Tuple[bool, str]:
+    """Fetch only added/updated lane refs in one `git fetch` call without negotiating all refs."""
+    if not lane_ids:
+        return True, ""
+    if any(not LANE_ID_RE.match(lid) for lid in lane_ids):
+        return False, "%s: unsafe ref component for delta fetch" % source
+    rem = _require_remaining(deadline, ["fetch", url])
+    refspecs = ["+%s/%s:%s/%s" % (NS, lid, READ_NS, lid) for lid in lane_ids]
+    rc, _o, err = _git(["-C", repo, "-c", "fetch.negotiationAlgorithm=noop",
+                        "fetch", "-q", "--no-tags", "--depth=1", "--no-auto-gc", url] + refspecs,
+                       rem, check=False)
+    if rc != 0:
+        return False, "%s: delta fetch rc=%d %s" % (source, rc, err.strip())
+    return True, ""
+
+
+def _has_many_loose_refs(repo: str, threshold: int = LOOSE_REF_PACK_THRESHOLD) -> bool:
+    """True when `refs/lane-read` has at least `threshold` loose ref files (O(threshold) stat)."""
+    ref_dir = os.path.join(repo, *READ_NS.split("/"))
+    try:
+        count = 0
+        with os.scandir(ref_dir) as it:
+            for _entry in it:
+                count += 1
+                if count >= threshold:
+                    return True
+    except OSError:
+        return False
+    return False
 
 
 def _cat_file_batch(repo: str, items: Sequence[Tuple[str, str]], deadline: float
@@ -1045,15 +1094,47 @@ def _read_from_repo(repo: str, url: str, ref_order: Sequence[str],
                     *, is_persistent_cache: bool, allow_rebuild: bool
                     ) -> Tuple[bool, str, Dict[str, Dict[str, Any]], bool]:
     cached = _for_each_ref_lane_map(repo, deadline)
+    removed = [lid for lid in cached if lid not in desired]
+    to_fetch = [lid for lid, sha in desired.items() if cached.get(lid) != sha]
     fetched_this_call = False
-    if cached != desired:
+    fetched_full = False
+    if removed or to_fetch:
         if is_persistent_cache:
             _clear_git_locks(repo)
-        ok, detail = _fetch_lane_refs(repo, url, deadline, source)
-        if not ok:
-            return False, detail, {}, False
-        fetched_this_call = True
-        cached = _for_each_ref_lane_map(repo, deadline)
+        if not to_fetch:
+            # Deletions only: prune locally with zero network fetch; fall back to full fetch on error.
+            if not _delete_cached_refs(repo, removed, deadline):
+                ok, detail = _fetch_lane_refs(repo, url, deadline, source)
+                if not ok:
+                    return False, detail, {}, False
+                fetched_this_call = True
+                fetched_full = True
+            cached = _for_each_ref_lane_map(repo, deadline)
+        elif is_persistent_cache and cached and len(to_fetch) <= DELTA_FETCH_MAX_REFS:
+            # Warm cache with a bounded delta: delete removed refs locally and fetch only changed/added
+            # refs. If a ref disappeared between ls-remote and fetch (or delete failed), fall back once
+            # to a full glob fetch while budget remains.
+            del_ok = _delete_cached_refs(repo, removed, deadline) if removed else True
+            ok, detail = (_fetch_delta_refs(repo, url, to_fetch, deadline, source)
+                          if del_ok else (False, "local ref delete failed"))
+            if ok:
+                fetched_this_call = True
+            else:
+                if (deadline - time.monotonic()) <= 0:
+                    return False, detail, {}, False
+                ok, detail = _fetch_lane_refs(repo, url, deadline, source)
+                if not ok:
+                    return False, detail, {}, False
+                fetched_this_call = True
+                fetched_full = True
+            cached = _for_each_ref_lane_map(repo, deadline)
+        else:
+            ok, detail = _fetch_lane_refs(repo, url, deadline, source)
+            if not ok:
+                return False, detail, {}, False
+            fetched_this_call = True
+            fetched_full = True
+            cached = _for_each_ref_lane_map(repo, deadline)
 
     def _items() -> List[Tuple[str, str]]:
         return [(cached[lid], lid) for lid in ref_order if lid in cached]
@@ -1109,12 +1190,23 @@ def _read_from_repo(repo: str, url: str, ref_order: Sequence[str],
 
     if is_persistent_cache and fetched_this_call:
         rem = deadline - time.monotonic()
+        if rem >= 2.0 and (fetched_full or _has_many_loose_refs(repo)):
+            try:
+                rc_p, _o, _e = _git(["-C", repo, "pack-refs", "--all"],
+                                    min(rem, PACK_REFS_TIMEOUT_S), check=False)
+                if rc_p != 0:
+                    _clear_git_locks(repo)
+            except (GitError, OSError):
+                _clear_git_locks(repo)
+        rem = deadline - time.monotonic()
         if rem >= 2.0:
             try:
-                _git(["-C", repo, "gc", "--prune=now", "--quiet"],
-                     min(rem, GC_TIMEOUT_S), check=False)
+                rc_g, _o, _e = _git(["-C", repo, "gc", "--prune=now", "--quiet"],
+                                    min(rem, GC_TIMEOUT_S), check=False)
+                if rc_g != 0:
+                    _clear_git_locks(repo)
             except (GitError, OSError):
-                pass
+                _clear_git_locks(repo)
     return True, "%s: %d ref(s)" % (source, len(records)), records, False
 
 
@@ -2032,6 +2124,148 @@ def cmd_show(args: argparse.Namespace) -> int:
     return NOT_FOUND
 
 
+def select_prunable(rows: Sequence[Dict[str, Any]], *, now: int, older_than_s: float,
+                    states: Sequence[str] = PRUNE_ALLOWED_STATES
+                    ) -> Tuple[List[Dict[str, Any]], Dict[str, int]]:
+    """Select terminal/expired rows older than `older_than_s`. Never selects `RUNNING`."""
+    allowed = set(states)
+    if "RUNNING" in allowed or not allowed.issubset(set(PRUNE_ALLOWED_STATES)):
+        raise ValueError("prune states must be a subset of %s (got %s)"
+                         % (list(PRUNE_ALLOWED_STATES), list(states)))
+    eligible: List[Dict[str, Any]] = []
+    skipped = {"running": 0, "too_recent": 0, "state_excluded": 0, "no_timestamp": 0, "unsafe_id": 0}
+    for row in rows:
+        st = str(row.get("state") or "")
+        if st == "RUNNING":
+            skipped["running"] += 1
+            continue
+        if st not in allowed:
+            skipped["state_excluded"] += 1
+            continue
+        lid = str(row.get("lane_id") or "")
+        if not LANE_ID_RE.match(lid):
+            skipped["unsafe_id"] += 1
+            continue
+        if st in ("DONE", "FAILED"):
+            ref_ts = row.get("ended_at") or row.get("heartbeat_at")
+        else:
+            ref_ts = row.get("lease_until") or row.get("heartbeat_at")
+        try:
+            ts_int = int(ref_ts) if ref_ts is not None else 0
+        except (TypeError, ValueError):
+            ts_int = 0
+        if ts_int <= 0:
+            skipped["no_timestamp"] += 1
+            continue
+        if (now - ts_int) < older_than_s:
+            skipped["too_recent"] += 1
+            continue
+        eligible.append(row)
+    return eligible, skipped
+
+
+def cmd_prune(args: argparse.Namespace) -> int:
+    """Prune old terminal/expired `refs/lanes/*` refs from the shared registry in bounded batches."""
+    if args.older_than < 0:
+        return _die(USAGE, "--older-than must be >= 0 (got %r)" % args.older_than)
+    if args.batch_size < 1:
+        return _die(USAGE, "--batch-size must be >= 1 (got %r)" % args.batch_size)
+    raw_states = [s.strip().upper() for s in str(args.states).split(",") if s.strip()]
+    if not raw_states or "RUNNING" in raw_states or not set(raw_states).issubset(set(PRUNE_ALLOWED_STATES)):
+        return _die(USAGE, "--states must be a non-empty subset of %s (refusing %r)"
+                    % (",".join(PRUNE_ALLOWED_STATES), args.states))
+    ok, detail, records, _source = read_registry(args.remote, args.timeout, allow_local_fallback=False)
+    if not ok:
+        msg = "UNMEASURED(%s) — refusing to prune without a readable shared registry" % detail
+        if args.json:
+            sys.stdout.write(json.dumps({"readable": False, "unmeasured": msg, "source": detail},
+                                        indent=2, sort_keys=True) + "\n")
+        else:
+            sys.stdout.write(msg + "\n")
+        return UNMEASURED
+
+    now = _now()
+    rows: List[Dict[str, Any]] = []
+    for rec in records.values():
+        state, why = _derived(rec, now)
+        row = dict(rec)
+        row["state"] = state
+        row["state_reason"] = why
+        rows.append(row)
+    older_than_s = float(args.older_than) * 3600.0
+    eligible, skipped = select_prunable(rows, now=now, older_than_s=older_than_s, states=raw_states)
+    eligible.sort(key=lambda r: (r.get("ended_at") or r.get("lease_until") or r.get("heartbeat_at") or 0,
+                                 r["lane_id"]))
+    ids = [r["lane_id"] for r in eligible]
+    dry_run = not bool(args.apply)
+    payload: Dict[str, Any] = {
+        "readable": True,
+        "dry_run": dry_run,
+        "measured_at": now,
+        "source": detail,
+        "older_than_hours": float(args.older_than),
+        "states": raw_states,
+        "total_refs": len(rows),
+        "eligible_count": len(ids),
+        "deleted_count": 0,
+        "batches": 0,
+        "skipped": skipped,
+        "sample": ids[:20],
+    }
+
+    if dry_run or not ids:
+        if args.json:
+            sys.stdout.write(json.dumps(payload, indent=2, sort_keys=True) + "\n")
+        else:
+            mode = "DRY-RUN" if dry_run else "PRUNE"
+            sys.stdout.write("%s: %d/%d refs eligible (older_than=%.1fh states=%s); 0 deleted\n"
+                             % (mode, len(ids), len(rows), args.older_than, ",".join(raw_states)))
+        return OK
+
+    repo = ""
+    is_temp = False
+    try:
+        url = _remote_url(args.remote, args.timeout)
+        repo, is_temp = _ensure_work_git()
+        deleted = 0
+        batches = 0
+        for i in range(0, len(ids), args.batch_size):
+            chunk = ids[i:i + args.batch_size]
+            refspecs = [":%s/%s" % (NS, lid) for lid in chunk]
+            rc, _o, err = _git(["-C", repo, "push", "--quiet", url] + refspecs,
+                               args.timeout, check=False)
+            if rc != 0:
+                payload["deleted_count"] = deleted
+                payload["batches"] = batches
+                payload["error"] = "push delete batch %d rc=%d: %s" % (
+                    batches + 1, rc, _redact_text(err.strip()))
+                if args.json:
+                    sys.stdout.write(json.dumps(payload, indent=2, sort_keys=True) + "\n")
+                else:
+                    sys.stderr.write("[lane-registry] %s\n" % payload["error"])
+                return UNMEASURED
+            deleted += len(chunk)
+            batches += 1
+        payload["deleted_count"] = deleted
+        payload["batches"] = batches
+        if args.json:
+            sys.stdout.write(json.dumps(payload, indent=2, sort_keys=True) + "\n")
+        else:
+            sys.stdout.write("PRUNE: deleted %d/%d refs in %d batch(es) (older_than=%.1fh states=%s)\n"
+                             % (deleted, len(rows), batches, args.older_than, ",".join(raw_states)))
+        return OK
+    except (GitError, OSError) as exc:
+        payload["error"] = _redact_text(str(exc))
+        if args.json:
+            sys.stdout.write(json.dumps(payload, indent=2, sort_keys=True) + "\n")
+        else:
+            sys.stderr.write("[lane-registry] prune failed: %s\n" % payload["error"])
+        return UNMEASURED
+    finally:
+        if is_temp and repo:
+            shutil.rmtree(repo, ignore_errors=True)
+
+
 # ── CLI ────────────────────────────────────────────────────────────────────────────────────────
 
 def build_parser() -> argparse.ArgumentParser:
@@ -2108,6 +2342,19 @@ def build_parser() -> argparse.ArgumentParser:
     rcp.add_argument("--all", action="store_true",
                      help="sweep all local witness records (default: only lanes-pending/)")
     rcp.set_defaults(func=cmd_reconcile)
+
+    pr = sub.add_parser("prune", help="delete old terminal/expired refs/lanes/* in bounded batches")
+    common(pr)
+    pr.add_argument("--older-than", type=float, default=PRUNE_DEFAULT_HOURS,
+                    help="minimum age in hours since ended_at/lease_until (default %.0f = 7d)" % PRUNE_DEFAULT_HOURS)
+    pr.add_argument("--states", default=",".join(PRUNE_ALLOWED_STATES),
+                    help="comma-separated subset of DONE,FAILED,EXPIRED (RUNNING is always refused)")
+    pr.add_argument("--batch-size", type=int, default=PRUNE_DEFAULT_BATCH,
+                    help="max ref deletions per git push (default %d)" % PRUNE_DEFAULT_BATCH)
+    pr.add_argument("--apply", action="store_true",
+                    help="execute remote ref deletions (default is dry-run)")
+    pr.add_argument("--json", action="store_true")
+    pr.set_defaults(func=cmd_prune)
     return p
 
 
