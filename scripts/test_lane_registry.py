@@ -1993,7 +1993,7 @@ def test_T38_delta_fetch_pack_refs_and_local_delete(box, monkeypatch):
     assert "timed out" in detail_to or "124" in detail_to, detail_to
 
 
-def test_T39_prune_cli_dry_run_apply_and_running_refusal(box, capsys):
+def test_T39_prune_cli_dry_run_apply_and_running_refusal(box, capsys, monkeypatch):
     """#4698: `prune` defaults to dry-run, refuses RUNNING, deletes old terminal/expired refs in
     bounded batches on --apply, and abstains when the shared registry is unreachable."""
     mod, origin, _tmp = box
@@ -2068,3 +2068,21 @@ def test_T39_prune_cli_dry_run_apply_and_running_refusal(box, capsys):
     assert rc == mod.UNMEASURED
     err_doc = json.loads(capsys.readouterr().out)
     assert err_doc["readable"] is False and "UNMEASURED" in err_doc["unmeasured"]
+
+    # 5. CAS lease guard: an EXPIRED ref renewed to RUNNING between scan and push is NOT deleted.
+    _mk("lane-renewed", "RUNNING", started=old_ts - 60, beat=old_ts, budget=3600)
+    real_ensure = mod._ensure_work_git
+
+    def renew_before_push():
+        _mk("lane-renewed", "RUNNING", started=old_ts - 60, beat=now, budget=7200)
+        return real_ensure()
+
+    monkeypatch.setattr(mod, "_ensure_work_git", renew_before_push)
+    rc = mod.main(["prune", "--remote", origin, "--older-than", "24", "--apply", "--json"])
+    assert rc == mod.UNMEASURED
+    cas_doc = json.loads(capsys.readouterr().out)
+    assert "error" in cas_doc and cas_doc["deleted_count"] == 0
+    ok_after, detail_after, after_recs, corrupt_after = mod._read_remote_from(origin, 20.0)
+    assert ok_after and not corrupt_after, detail_after
+    assert "lane-renewed" in after_recs
+    assert after_recs["lane-renewed"]["heartbeat_at"] == now

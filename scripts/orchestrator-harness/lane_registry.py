@@ -2244,10 +2244,12 @@ def cmd_prune(args: argparse.Namespace) -> int:
         repo, is_temp = _ensure_work_git()
         deleted = 0
         batches = 0
-        for i in range(0, len(ids), args.batch_size):
-            chunk = ids[i:i + args.batch_size]
-            refspecs = [":%s/%s" % (NS, lid) for lid in chunk]
-            rc, _o, err = _git(["-C", repo, "push", "--quiet", url] + refspecs,
+        for i in range(0, len(eligible), args.batch_size):
+            chunk = eligible[i:i + args.batch_size]
+            lease_args = ["--force-with-lease=%s/%s:%s" % (NS, r["lane_id"], str(r.get("_sha") or ""))
+                          for r in chunk]
+            refspecs = [":%s/%s" % (NS, r["lane_id"]) for r in chunk]
+            rc, _o, err = _git(["-C", repo, "push", "--quiet"] + lease_args + [url] + refspecs,
                                args.timeout, check=False)
             if rc != 0:
                 payload["deleted_count"] = deleted
@@ -2261,8 +2263,8 @@ def cmd_prune(args: argparse.Namespace) -> int:
                 return UNMEASURED
             deleted += len(chunk)
             batches += 1
-        payload["deleted_count"] = deleted
-        payload["batches"] = batches
+            payload["deleted_count"] = deleted
+            payload["batches"] = batches
         if args.json:
             sys.stdout.write(json.dumps(payload, indent=2, sort_keys=True) + "\n")
         else:
