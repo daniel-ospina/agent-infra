@@ -1899,3 +1899,204 @@ def test_T37f_symlink_marker_rejected_and_never_followed(box, tmp_path):
     assert not os.path.lexists(e2e_lock_dst)
     assert not os.path.lexists(target)
     assert os.path.islink(target + ".lock")
+
+
+def test_T38_delta_fetch_pack_refs_and_local_delete(box, monkeypatch):
+    """#4698: warm cache packs refs after full fetch, uses targeted delta fetch for small updates,
+    prunes deleted refs locally with zero network fetch, and falls back if a ref disappears mid-flight."""
+    mod, origin, _tmp = box
+    lane_ids = _fast_import_lanes(origin, 250)
+
+    fetch_argvs = []
+    pack_calls = 0
+    real_git = mod._git
+
+    def spy_git(argv, *args, **kwargs):
+        nonlocal pack_calls
+        if "fetch" in argv:
+            fetch_argvs.append(list(argv))
+        if "pack-refs" in argv:
+            pack_calls += 1
+        return real_git(argv, *args, **kwargs)
+
+    monkeypatch.setattr(mod, "_git", spy_git)
+
+    # 1. Cold read: 250 refs (> DELTA_FETCH_MAX_REFS=200) -> 1 glob fetch + pack-refs --all.
+    ok, detail, records, corrupt = mod._read_remote_from(origin, 20.0)
+    assert ok and not corrupt and len(records) == 250, detail
+    assert len(fetch_argvs) == 1
+    assert any("refs/lanes/*:refs/lane-read/*" in a for a in fetch_argvs[0]), fetch_argvs[0]
+    assert "fetch.negotiationAlgorithm=noop" in fetch_argvs[0]
+    assert pack_calls >= 1
+    cache = mod.lane_registry_cache_git(origin)
+    assert os.path.isfile(os.path.join(cache, "packed-refs"))
+    assert not mod._has_many_loose_refs(cache)
+
+    # 2. Advance 1 ref -> targeted delta fetch (NOT a glob fetch), well under 5s.
+    fetch_argvs.clear()
+    victim = lane_ids[5]
+    updated = {k: v for k, v in records[victim].items() if not k.startswith("_")}
+    updated["artifacts"] = [{"kind": "pr", "value": "469801"}]
+    _plant_ref(mod, origin, "refs/lanes/%s" % victim, updated)
+    t0 = time.monotonic()
+    ok, detail, records, corrupt = mod._read_remote_from(origin, 20.0)
+    elapsed = time.monotonic() - t0
+    assert ok and not corrupt and len(records) == 250, detail
+    assert records[victim]["artifacts"][0]["value"] == "469801"
+    assert len(fetch_argvs) == 1, fetch_argvs
+    assert any("refs/lanes/%s:refs/lane-read/%s" % (victim, victim) in a for a in fetch_argvs[0]), fetch_argvs[0]
+    assert not any("refs/lanes/*" in a for a in fetch_argvs[0]), fetch_argvs[0]
+    assert elapsed < 5.0, "warm delta fetch took %.2fs" % elapsed
+
+    # 3. Delete 2 refs only -> ZERO network fetches; deleted locally via update-ref --stdin.
+    fetch_argvs.clear()
+    gone_a, gone_b = lane_ids[6], lane_ids[7]
+    subprocess.run(["git", "-C", origin, "update-ref", "-d", "refs/lanes/%s" % gone_a], check=True)
+    subprocess.run(["git", "-C", origin, "update-ref", "-d", "refs/lanes/%s" % gone_b], check=True)
+    ok, detail, records, corrupt = mod._read_remote_from(origin, 20.0)
+    assert ok and not corrupt and len(records) == 248, detail
+    assert gone_a not in records and gone_b not in records
+    assert len(fetch_argvs) == 0, "delete-only sync must not invoke git fetch: %s" % fetch_argvs
+
+    # 4. Disappeared ref between ls-remote and delta fetch -> falls back to glob fetch cleanly.
+    fetch_argvs.clear()
+    raced = lane_ids[8]
+    updated2 = {k: v for k, v in records[raced].items() if not k.startswith("_")}
+    updated2["artifacts"] = [{"kind": "pr", "value": "469802"}]
+    _plant_ref(mod, origin, "refs/lanes/%s" % raced, updated2)
+
+    orig_fetch_delta = mod._fetch_delta_refs
+
+    def delete_then_delta(repo, url, lids, deadline, source):
+        subprocess.run(["git", "-C", origin, "update-ref", "-d", "refs/lanes/%s" % raced], check=True)
+        return orig_fetch_delta(repo, url, lids, deadline, source)
+
+    monkeypatch.setattr(mod, "_fetch_delta_refs", delete_then_delta)
+    ok, detail, records, corrupt = mod._read_remote_from(origin, 20.0)
+    assert ok and not corrupt and len(records) == 247, detail
+    assert raced not in records
+    assert len(fetch_argvs) == 2, "expected failed delta fetch + glob fallback: %s" % fetch_argvs
+    assert any("refs/lanes/*:refs/lane-read/*" in a for a in fetch_argvs[1]), fetch_argvs[1]
+
+    # 5. Timeout inside _delete_cached_refs converts TimeoutExpired -> GitError (never raw traceback),
+    # which _read_from_repo propagates cleanly to _read_remote_from's GitError handler.
+    def timeout_piped(argv, text, timeout):
+        raise subprocess.TimeoutExpired(argv, timeout)
+
+    monkeypatch.setattr(mod, "_run_piped", timeout_piped)
+    with pytest.raises(mod.GitError) as exc_to:
+        mod._delete_cached_refs(cache, [lane_ids[0]], time.monotonic() + 1.0)
+    assert exc_to.value.rc == 124
+    # Deterministic _read_from_repo check on a delete-only delta: raises GitError(124), not TimeoutExpired.
+    desired_minus_one = {lid: r["_sha"] for lid, r in records.items() if lid != lane_ids[9]}
+    with pytest.raises(mod.GitError) as exc_repo:
+        mod._read_from_repo(cache, origin, list(desired_minus_one.keys()), desired_minus_one,
+                            time.monotonic() + 5.0, "test", 5.0,
+                            is_persistent_cache=True, allow_rebuild=False)
+    assert exc_repo.value.rc == 124
+
+
+def test_T39_prune_cli_dry_run_apply_and_running_refusal(box, capsys, monkeypatch):
+    """#4698: `prune` defaults to dry-run, refuses RUNNING, deletes old terminal/expired refs in
+    bounded batches on --apply, and abstains when the shared registry is unreachable."""
+    mod, origin, _tmp = box
+    now = int(time.time())
+    old_ts = now - 10 * 86400  # 10 days ago
+    recent_ts = now - 3600     # 1 hour ago
+
+    def _mk(lid, state, *, started, beat, budget=3600, ended=None, arts=None, reason=None):
+        rec = {
+            "schema": mod.SCHEMA, "lane_id": lid, "state": state, "host": "h",
+            "pid": 1, "kind": "fix", "tag": "t", "started_at": started,
+            "heartbeat_at": beat, "budget_s": budget, "lease_until": beat + budget,
+            "artifacts": arts or [],
+        }
+        if ended is not None:
+            rec["ended_at"] = ended
+        if reason is not None:
+            rec["reason"] = reason
+        _plant_ref(mod, origin, "refs/lanes/%s" % lid, rec)
+
+    _mk("lane-running", "RUNNING", started=recent_ts, beat=now, budget=7200)
+    _mk("lane-recent-done", "DONE", started=recent_ts - 60, beat=recent_ts, ended=recent_ts,
+        arts=[{"kind": "pr", "value": "1"}])
+    # String ended_at alongside int ended_at verifies sort key coercion never raises TypeError.
+    _mk("lane-old-done", "DONE", started=old_ts - 60, beat=old_ts, ended=str(old_ts),
+        arts=[{"kind": "pr", "value": "2"}])
+    _mk("lane-old-failed", "FAILED", started=old_ts - 60, beat=old_ts, ended=old_ts,
+        reason="exit:1")
+    _mk("lane-old-expired", "RUNNING", started=old_ts - 60, beat=old_ts, budget=3600)
+
+    # 1. Refusing RUNNING in --states and non-finite --older-than.
+    rc = mod.main(["prune", "--remote", origin, "--states", "RUNNING,DONE"])
+    assert rc == mod.USAGE
+    rc = mod.main(["prune", "--remote", origin, "--older-than", "nan"])
+    assert rc == mod.USAGE
+    capsys.readouterr()
+
+    # 2. Default dry-run: identifies the 3 old terminal/expired refs, deletes 0.
+    rc = mod.main(["prune", "--remote", origin, "--older-than", "24", "--json"])
+    assert rc == mod.OK
+    dry = json.loads(capsys.readouterr().out)
+    assert dry["dry_run"] is True
+    assert dry["total_refs"] == 5
+    assert dry["eligible_count"] == 3
+    assert dry["deleted_count"] == 0
+    assert set(dry["sample"]) == {"lane-old-done", "lane-old-failed", "lane-old-expired"}
+    assert dry["skipped"]["running"] == 1
+    assert dry["skipped"]["too_recent"] == 1
+
+    # 3. --apply with --batch-size 2 deletes the 3 eligible refs in 2 batches; keeps RUNNING + recent.
+    rc = mod.main(["prune", "--remote", origin, "--older-than", "24", "--batch-size", "2", "--apply", "--json"])
+    assert rc == mod.OK
+    applied = json.loads(capsys.readouterr().out)
+    assert applied["dry_run"] is False
+    assert applied["deleted_count"] == 3
+    assert applied["batches"] == 2
+
+    ok, detail, remaining, corrupt = mod._read_remote_from(origin, 20.0)
+    assert ok and not corrupt, detail
+    assert set(remaining.keys()) == {"lane-running", "lane-recent-done"}
+
+    # 4. Unreachable shared registry refuses to prune even when local witness records exist
+    # (discriminates allow_local_fallback=False).
+    local_rec = {
+        "schema": mod.SCHEMA, "lane_id": "lane-local-only", "state": "DONE", "host": "h",
+        "pid": 1, "kind": "fix", "tag": "t", "started_at": old_ts - 60,
+        "heartbeat_at": old_ts, "budget_s": 3600, "lease_until": old_ts + 3600,
+        "ended_at": old_ts, "artifacts": [{"kind": "pr", "value": "9"}],
+    }
+    mod._write_local(local_rec)
+    rc = mod.main(["prune", "--remote", "/nonexistent/lane-registry.git", "--apply", "--json"])
+    assert rc == mod.UNMEASURED
+    err_doc = json.loads(capsys.readouterr().out)
+    assert err_doc["readable"] is False and "UNMEASURED" in err_doc["unmeasured"]
+
+    # 5. Non-finite ended_at (e.g. JSON 1e999 -> float('inf')) is safely skipped (no OverflowError).
+    elig_inf, skip_inf = mod.select_prunable(
+        [{"lane_id": "lane-inf", "state": "DONE", "ended_at": float("inf")},
+         {"lane_id": "lane-nan", "state": "DONE", "ended_at": float("nan")}],
+        now=now, older_than_s=3600.0)
+    assert elig_inf == [] and skip_inf["no_timestamp"] == 2
+
+    # 6. Atomic CAS lease guard: when 1 of 2 eligible refs in the same batch renews to RUNNING
+    # between scan and push, --atomic rejects the whole batch (neither ref is deleted; deleted_count=0).
+    _mk("lane-renewed", "RUNNING", started=old_ts - 60, beat=old_ts, budget=3600)
+    _mk("lane-sibling-old", "DONE", started=old_ts - 60, beat=old_ts, ended=old_ts,
+        arts=[{"kind": "pr", "value": "10"}])
+    real_ensure = mod._ensure_work_git
+
+    def renew_before_push():
+        _mk("lane-renewed", "RUNNING", started=old_ts - 60, beat=now, budget=7200)
+        return real_ensure()
+
+    monkeypatch.setattr(mod, "_ensure_work_git", renew_before_push)
+    rc = mod.main(["prune", "--remote", origin, "--older-than", "24", "--apply", "--json"])
+    assert rc == mod.UNMEASURED
+    cas_doc = json.loads(capsys.readouterr().out)
+    assert "error" in cas_doc and cas_doc["deleted_count"] == 0
+    ok_after, detail_after, after_recs, corrupt_after = mod._read_remote_from(origin, 20.0)
+    assert ok_after and not corrupt_after, detail_after
+    assert "lane-renewed" in after_recs
+    assert "lane-sibling-old" in after_recs
+    assert after_recs["lane-renewed"]["heartbeat_at"] == now

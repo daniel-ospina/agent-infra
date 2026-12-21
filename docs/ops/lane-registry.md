@@ -118,6 +118,7 @@ lane_registry.py done  --lane-id ID (--artifact KIND:VALUE | --pr N | --sha S)�
 lane_registry.py fail  --lane-id ID --reason TEXT                              [--exit-code N]
 lane_registry.py list  [--json] [--state S] [--host H] [--repo o/n]
 lane_registry.py show  --lane-id ID [--json]
+lane_registry.py prune [--older-than HOURS] [--states DONE,FAILED,EXPIRED] [--batch-size N] [--apply] [--json]
 ```
 
 **`beat` is local unless the lease needs renewing.** Publishing every beat would be one commit and one ref
@@ -346,12 +347,15 @@ are inventoried in `orchestrator-mcp-inventory.md` §5; none is built here. -->
   worktrees whose `.git` is a file), a protected path (`work_git`, `registry_repo`, `local_dir`, or an
   explicit root equal to `state_root`), or a non-empty unmarked target is rejected and the read falls
   back to a per-call temp bare repo without touching it. Read protocol: one `ls-remote`
-  (authority), one normalised `lane_id -> tip_sha` comparison against the cache, **one** bulk
-  `fetch --prune` only when the map differs (so warm unchanged cache does no fetch; advances,
-  rollbacks and deletions are noticed), one bytes-mode `git cat-file --batch` payload read, and a
-  single overall deadline spanning URL resolution and git. Per-path process lock + fresh-fd `flock`
-  serialize concurrent readers; the optional post-batch `gc --prune=now` is capped at `GC_TIMEOUT_S`
-  (5 s) and never fails the read. A missing cache object rebuilds/refetches once (cache fault ≠
+  (authority), one normalised `lane_id -> tip_sha` comparison against the cache, local
+  `update-ref --stdin` deletion for delete-only deltas (zero network fetches), a targeted delta
+  `fetch` (`-c fetch.negotiationAlgorithm=noop --no-auto-gc`) for bounded warm-cache deltas
+  (`<= 200` refs, falling back to a full `fetch --prune` if a ref disappears mid-flight or on large
+  deltas), one bytes-mode `git cat-file --batch` payload read, and a single overall deadline spanning
+  URL resolution and git. Per-path process lock + fresh-fd `flock` serialize concurrent readers;
+  bounded post-fetch `pack-refs --all` (capped at `PACK_REFS_TIMEOUT_S`, 10 s) and optional
+  `gc --prune=now` (capped at `GC_TIMEOUT_S`, 5 s) clear stale `.lock` files on failure and never
+  fail the read. A missing cache object rebuilds/refetches once (cache fault ≠
   remote corruption); a present commit with no `lane.json` is `corrupt`; an unavailable commit is
   `UNMEASURED`. Timeout returns `UNMEASURED`, never `corrupt` or an empty registry.
 * **Env overrides for bounds:** `PI_PID_IDENTITY_TIMEOUT_S` (liveness probe timeout, default 3 s) and
@@ -393,7 +397,9 @@ Or from a session, without a shell: `lane.list` / `lane.show`.
 3b. **A corrupt record has no shipped remedy.** A record that fails `_record_problem` (a bad `lease_until`,
    a `DONE` with no artifacts, a ref/payload id mismatch) fails the **whole** read by design — skipping it
    would report the lane as never having existed — and it also disables this box's local fallback for every
-   lane. There is no `prune`/`repair` verb in this slice. The remedies, in order:
+   lane. `lane_registry.py prune` deletes old terminal/expired (`DONE`/`FAILED`/`EXPIRED`) refs in
+   bounded batches (dry-run by default; refuses `RUNNING` and refuses to prune an unreadable/corrupt
+   shared registry), so a corrupt record still requires manual removal. The remedies, in order:
 
    ```bash
    # a corrupt SHARED ref (this is what makes the fleet read UNMEASURED)
