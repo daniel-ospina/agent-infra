@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/prd-daniel-ospina-tortoise-17036.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/10739-recovery-preserve-first-failure-ts"
+    },
+    {
+      "kind": "sha",
+      "value": "94959fe858e47f596422e8e570ce9f4880b6e450"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/fix-17036"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 1044,
+  "ended_at": 1797817111,
+  "exit_code": 143,
+  "heartbeat_at": 1797817111,
+  "host": "pi-cell-1",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "pi-cell-1.kprfix-prd-daniel-ospina-tortoise-17036-1797816067-p2328968-b5098eb2",
+  "lease_until": 1797853711,
+  "pid": 2328968,
+  "reason": "signal:TERM",
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797816067,
+  "state": "FAILED",
+  "tag": "prd-daniel-ospina-tortoise-17036",
+  "worktree": "/home/cmux/tortoise/.worktrees/fix-17036"
+}
