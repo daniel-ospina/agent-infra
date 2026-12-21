@@ -1060,3 +1060,155 @@ def test_safe_send_remedy_is_reachable():
     assert not re.search(r'(?<![/\w$.])scripts/lane-relaunch\.py', s), (
         "safe-send names a bare repo-relative path, which resolves to nothing on the box that "
         "receives this message")
+
+
+# ── R7: payload-integrity verdicts & dropped-Enter guard (#4890 / #1187) -----------------------
+def test_confirmed_sets_verified_delivery_verdict(R, tmp_path):
+    """Confirmed relaunches report delivery_verdict=VERIFIED on both resume and fresh arms."""
+    path = _transcript(tmp_path)
+    cmux = FakeCmux(on_send=lambda: open(path, "a").write('{"turn":"started"}\n'))
+    obs = _run(R, FakeLS(transcript=path), cmux)
+    assert obs["confirmed"] is True, obs
+    assert obs["delivery_verdict"] == "VERIFIED", obs
+
+    ls_fresh = FakeLS(transcript=None, session=None)
+    cmux_fresh = FakeCmux(on_send=lambda: ls_fresh.new_session("2026-new.jsonl"))
+    obs_fresh = R.relaunch("ws-1", ls=ls_fresh, runner=cmux_fresh, pi=sys.executable,
+                           cwd="/tmp/lane", new=True, sleep=lambda _s: None, clock=_clock())
+    assert obs_fresh["confirmed"] is True, obs_fresh
+    assert obs_fresh["delivery_verdict"] == "VERIFIED", obs_fresh
+
+
+def test_refused_and_dry_run_leave_delivery_verdict_none(R, tmp_path):
+    """When nothing was sent, delivery_verdict stays None."""
+    path = _transcript(tmp_path)
+    obs_refused = _run(R, FakeLS(working=True, transcript=path), FakeCmux())
+    assert obs_refused["refused"] is True
+    assert obs_refused["delivery_verdict"] is None
+
+    obs_dry = _run(R, FakeLS(transcript=path), FakeCmux(), dry_run=True)
+    assert obs_dry["sent"] is False
+    assert obs_dry["delivery_verdict"] is None
+
+
+def test_send_rc_nonzero_sets_unverified_verdict(R, tmp_path):
+    """A non-zero cmux send exit reports delivery_verdict=UNVERIFIED."""
+    path = _transcript(tmp_path)
+    obs = _run(R, FakeLS(transcript=path), FakeCmux(send_rc=2))
+    assert obs["confirmed"] is False
+    assert obs["sent"] is True
+    assert obs["delivery_verdict"] == "UNVERIFIED", obs
+    assert "verdict=UNVERIFIED" in obs["reason"], obs
+
+
+def test_timeout_distinguishes_pane_only_from_unverified(R, tmp_path):
+    """On timeout, tail visible on the pane -> PANE_ONLY; tail absent/truncated -> UNVERIFIED."""
+    path = _transcript(tmp_path)
+    expected_line = "cd /tmp/lane && %s --session s-1" % sys.executable
+
+    # Full launch line visible on pane (e.g. dropped Enter or echoed command) -> PANE_ONLY
+    ls_pane_only = FakeLS(
+        transcript=path,
+        screen=["dev@box repo % ", "dev@box repo % " + expected_line],
+    )
+    obs_po = _run(R, ls_pane_only, FakeCmux())
+    assert obs_po["confirmed"] is False, obs_po
+    assert obs_po["delivery_verdict"] == "PANE_ONLY", obs_po
+    assert "verdict=PANE_ONLY" in obs_po["reason"], obs_po
+
+    # Truncated prefix on pane (tail missing) -> UNVERIFIED
+    ls_trunc = FakeLS(
+        transcript=path,
+        screen=["dev@box repo % ", "dev@box repo % cd /tmp/lane &&"],
+    )
+    obs_unv = _run(R, ls_trunc, FakeCmux())
+    assert obs_unv["confirmed"] is False, obs_unv
+    assert obs_unv["delivery_verdict"] == "UNVERIFIED", obs_unv
+    assert "verdict=UNVERIFIED" in obs_unv["reason"], obs_unv
+
+
+def test_new_dropped_enter_does_not_falsely_confirm_and_reports_pane_only(R):
+    """A dropped Enter leaves `<prompt> <line>` on the pane (no trailing prompt char).
+
+    Without `_line_unsubmitted_on_pane`, `_has_prompt` returns False and the `--new` arm's 2x
+    non-prompt transition rule falsely reports CONFIRMED (exit 0). It must stay UNCONFIRMED
+    with delivery_verdict=PANE_ONLY.
+    """
+    expected_line = "cd /tmp/lane && %s" % sys.executable
+    # Single-line dropped Enter
+    ls_single = FakeLS(
+        transcript=None,
+        session=None,
+        screen=[
+            "dev@box repo % ",
+            "dev@box repo % " + expected_line,
+            "dev@box repo % " + expected_line,
+            "dev@box repo % " + expected_line,
+        ],
+    )
+    obs = R.relaunch("ws-1", ls=ls_single, runner=FakeCmux(), pi=sys.executable,
+                     cwd="/tmp/lane", new=True, sleep=lambda _s: None, clock=_clock())
+    assert obs["confirmed"] is False, obs
+    assert obs["delivery_verdict"] == "PANE_ONLY", obs
+    assert "verdict=PANE_ONLY" in obs["reason"], obs
+
+    # Wrapped multi-line dropped Enter
+    mid = len(expected_line) // 2
+    wrapped = "dev@box repo % " + expected_line[:mid] + "\n" + expected_line[mid:]
+    ls_wrapped = FakeLS(
+        transcript=None,
+        session=None,
+        screen=["dev@box repo % ", wrapped, wrapped, wrapped],
+    )
+    obs_w = R.relaunch("ws-1", ls=ls_wrapped, runner=FakeCmux(), pi=sys.executable,
+                       cwd="/tmp/lane", new=True, sleep=lambda _s: None, clock=_clock())
+    assert obs_w["confirmed"] is False, obs_w
+    assert obs_w["delivery_verdict"] == "PANE_ONLY", obs_w
+
+
+def test_new_truncated_prefix_does_not_falsely_confirm_and_reports_unverified(R):
+    """A truncated launch line + dropped Enter sitting on the pre-send prompt must NOT confirm
+    under `--new`, and must report UNVERIFIED (tail missing)."""
+    ls_trunc = FakeLS(
+        transcript=None,
+        session=None,
+        screen=[
+            "dev@box repo % ",
+            "dev@box repo % cd /tmp/lane &&",
+            "dev@box repo % cd /tmp/lane &&",
+            "dev@box repo % cd /tmp/lane &&",
+        ],
+    )
+    obs = R.relaunch("ws-1", ls=ls_trunc, runner=FakeCmux(), pi=sys.executable,
+                     cwd="/tmp/lane", new=True, sleep=lambda _s: None, clock=_clock())
+    assert obs["confirmed"] is False, obs
+    assert obs["delivery_verdict"] == "UNVERIFIED", obs
+    assert "verdict=UNVERIFIED" in obs["reason"], obs
+
+
+def test_launch_line_preserves_consecutive_spaces_in_quoted_cwd(R, tmp_path):
+    """Why `lane-relaunch.py` must NOT call `cmux_payload.flatten()`: a quoted path containing
+    consecutive spaces would be silently corrupted if whitespace were collapsed."""
+    spaced = tmp_path / "lane  with  spaces"
+    spaced.mkdir()
+    path = _transcript(tmp_path)
+    cmux = FakeCmux()
+    obs = R.relaunch("ws-1", ls=FakeLS(transcript=path), runner=cmux, pi=sys.executable,
+                     cwd=str(spaced), sleep=lambda _s: None, clock=_clock())
+    assert obs["refused"] is False, obs
+    sent_payload = cmux.sent()[0][-1]
+    assert "lane  with  spaces" in sent_payload, sent_payload
+
+
+def test_payload_helper_fallback_when_cmux_payload_missing(R, tmp_path, monkeypatch):
+    """When `scripts/lib/cmux_payload.py` is absent, verdict classification still works."""
+    monkeypatch.setattr(R, "_load_cmux_payload", lambda: None)
+    path = _transcript(tmp_path)
+    expected_line = "cd /tmp/lane && %s --session s-1" % sys.executable
+    ls_po = FakeLS(
+        transcript=path,
+        screen=["dev@box repo % ", "dev@box repo % " + expected_line],
+    )
+    obs = _run(R, ls_po, FakeCmux())
+    assert obs["confirmed"] is False, obs
+    assert obs["delivery_verdict"] == "PANE_ONLY", obs
