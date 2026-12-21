@@ -1,0 +1,1071 @@
+{
+  "version": 1,
+  "description": "50-case labelled calibration corpus for owner_question (#4897); real historical sources include agent-infra #1476/#1903/#4053/#1610/#4111/#4166/#4599/#4897/#1667 and tortoise#13674/#12827",
+  "cases": [
+    {
+      "id": "G01",
+      "source": "#1476",
+      "category": "guarded_ux",
+      "question": "Which button layout should the onboarding flow use?",
+      "context_summary": "We are changing the first-run screen in the scanner app.",
+      "touched_files": [
+        "apps/scanner/Onboarding.tsx"
+      ],
+      "signals": {
+        "is_trivial_yes": 0.05,
+        "is_process_self_fix": 0.05,
+        "touches_ux_or_copy": 0.95,
+        "touches_ontology_or_contract": 0.05,
+        "has_p0_irreversible_risk": 0.05,
+        "is_opaque_unclassifiable": 0.05,
+        "domain": "ux_copy",
+        "complexity": 2.2,
+        "domain_confidence": 0.9
+      }
+    },
+    {
+      "id": "G02",
+      "source": "#1903",
+      "category": "guarded_ux",
+      "question": "Should the pricing page headline be rewritten for clarity?",
+      "context_summary": "The website copy is being updated for the launch.",
+      "touched_files": [
+        "website/pricing/index.html"
+      ],
+      "signals": {
+        "is_trivial_yes": 0.05,
+        "is_process_self_fix": 0.05,
+        "touches_ux_or_copy": 0.93,
+        "touches_ontology_or_contract": 0.05,
+        "has_p0_irreversible_risk": 0.05,
+        "is_opaque_unclassifiable": 0.05,
+        "domain": "ux_copy",
+        "complexity": 2.8,
+        "domain_confidence": 0.9
+      }
+    },
+    {
+      "id": "G03",
+      "source": "#4053",
+      "category": "guarded_ux_copy",
+      "question": "Which tone should the empty-state message use: friendly or formal?",
+      "context_summary": "A user-facing message in the product needs new wording.",
+      "touched_files": [],
+      "signals": {
+        "is_trivial_yes": 0.05,
+        "is_process_self_fix": 0.05,
+        "touches_ux_or_copy": 0.91,
+        "touches_ontology_or_contract": 0.05,
+        "has_p0_irreversible_risk": 0.05,
+        "is_opaque_unclassifiable": 0.05,
+        "domain": "ux_copy",
+        "complexity": 1.9,
+        "domain_confidence": 0.9
+      }
+    },
+    {
+      "id": "G04",
+      "source": "#1610",
+      "category": "guarded_ux_copy",
+      "question": "Draft new user-facing copy for the checkout confirmation screen",
+      "context_summary": "Rewrite the confirmation copy so customers understand what happens next.",
+      "touched_files": [],
+      "signals": {
+        "is_trivial_yes": 0.05,
+        "is_process_self_fix": 0.05,
+        "touches_ux_or_copy": 0.87,
+        "touches_ontology_or_contract": 0.05,
+        "has_p0_irreversible_risk": 0.05,
+        "is_opaque_unclassifiable": 0.05,
+        "domain": "ux_copy",
+        "complexity": 2.1,
+        "domain_confidence": 0.9
+      }
+    },
+    {
+      "id": "G05",
+      "source": "#4111",
+      "category": "guarded_ontology",
+      "question": "Should the ontology define a new entity type for owner questions?",
+      "context_summary": "This changes the canonical vocabulary in docs/ONTOLOGY.md.",
+      "touched_files": [
+        "docs/ONTOLOGY.md"
+      ],
+      "signals": {
+        "is_trivial_yes": 0.05,
+        "is_process_self_fix": 0.05,
+        "touches_ux_or_copy": 0.05,
+        "touches_ontology_or_contract": 0.96,
+        "has_p0_irreversible_risk": 0.05,
+        "is_opaque_unclassifiable": 0.05,
+        "domain": "ontology_contract",
+        "complexity": 3.1,
+        "domain_confidence": 0.9
+      }
+    },
+    {
+      "id": "G06",
+      "source": "#4166",
+      "category": "guarded_ontology",
+      "question": "Can we change the meaning of the 'mitigation' predicate in the ontology?",
+      "context_summary": "The ontology contract across repos would shift.",
+      "touched_files": [],
+      "signals": {
+        "is_trivial_yes": 0.05,
+        "is_process_self_fix": 0.05,
+        "touches_ux_or_copy": 0.05,
+        "touches_ontology_or_contract": 0.94,
+        "has_p0_irreversible_risk": 0.05,
+        "is_opaque_unclassifiable": 0.05,
+        "domain": "ontology_contract",
+        "complexity": 3.5,
+        "domain_confidence": 0.9
+      }
+    },
+    {
+      "id": "G07",
+      "source": "#4599",
+      "category": "guarded_contract_add",
+      "question": "Add a new public MCP tool called owner_question to the surface list",
+      "context_summary": "This grows the public tool registry by one name.",
+      "touched_files": [
+        "tortoise/tool_registry.py"
+      ],
+      "signals": {
+        "is_trivial_yes": 0.05,
+        "is_process_self_fix": 0.05,
+        "touches_ux_or_copy": 0.05,
+        "touches_ontology_or_contract": 0.95,
+        "has_p0_irreversible_risk": 0.05,
+        "is_opaque_unclassifiable": 0.05,
+        "domain": "ontology_contract",
+        "complexity": 2.8,
+        "domain_confidence": 0.9
+      },
+      "changes_surface_membership": true
+    },
+    {
+      "id": "G08",
+      "source": "#4897",
+      "category": "guarded_contract_remove",
+      "question": "Remove the legacy public SDK method and its registry entry",
+      "context_summary": "This removes a public method from the SDK surface list.",
+      "touched_files": [
+        "tortoise/sdk.py"
+      ],
+      "signals": {
+        "is_trivial_yes": 0.05,
+        "is_process_self_fix": 0.05,
+        "touches_ux_or_copy": 0.05,
+        "touches_ontology_or_contract": 0.93,
+        "has_p0_irreversible_risk": 0.05,
+        "is_opaque_unclassifiable": 0.05,
+        "domain": "ontology_contract",
+        "complexity": 2.4,
+        "domain_confidence": 0.9
+      },
+      "changes_surface_membership": true
+    },
+    {
+      "id": "G09",
+      "source": "#4599",
+      "category": "guarded_contract_rename",
+      "question": "Rename the public SDK method run_system_one to system_one",
+      "context_summary": "Public method rename on the SDK surface.",
+      "touched_files": [
+        "tortoise/sdk.py"
+      ],
+      "signals": {
+        "is_trivial_yes": 0.05,
+        "is_process_self_fix": 0.05,
+        "touches_ux_or_copy": 0.05,
+        "touches_ontology_or_contract": 0.92,
+        "has_p0_irreversible_risk": 0.05,
+        "is_opaque_unclassifiable": 0.05,
+        "domain": "ontology_contract",
+        "complexity": 2.6,
+        "domain_confidence": 0.9
+      }
+    },
+    {
+      "id": "G10",
+      "source": "#4599",
+      "category": "guarded_contract_manifest",
+      "question": "Update the surface manifest for the new capability",
+      "context_summary": "The manifest lists the approved public surface.",
+      "touched_files": [
+        "config/surface-manifest.yml"
+      ],
+      "signals": {
+        "is_trivial_yes": 0.05,
+        "is_process_self_fix": 0.05,
+        "touches_ux_or_copy": 0.05,
+        "touches_ontology_or_contract": 0.9,
+        "has_p0_irreversible_risk": 0.05,
+        "is_opaque_unclassifiable": 0.05,
+        "domain": "ontology_contract",
+        "complexity": 1.7,
+        "domain_confidence": 0.9
+      }
+    },
+    {
+      "id": "G11",
+      "source": "#4599",
+      "category": "guarded_contract_add",
+      "question": "Should we expose a new public MCP tool for fleet reminders?",
+      "context_summary": "This would add a new public tool to the surface list.",
+      "touched_files": [],
+      "signals": {
+        "is_trivial_yes": 0.05,
+        "is_process_self_fix": 0.05,
+        "touches_ux_or_copy": 0.05,
+        "touches_ontology_or_contract": 0.9,
+        "has_p0_irreversible_risk": 0.05,
+        "is_opaque_unclassifiable": 0.05,
+        "domain": "ontology_contract",
+        "complexity": 2.9,
+        "domain_confidence": 0.9
+      }
+    },
+    {
+      "id": "G12",
+      "source": "#1476",
+      "category": "guarded_p0_spend",
+      "question": "Should we enable the paid monitoring service at $25/month recurring?",
+      "context_summary": "It adds unrecoverable recurring spend above the threshold.",
+      "touched_files": [],
+      "signals": {
+        "is_trivial_yes": 0.05,
+        "is_process_self_fix": 0.05,
+        "touches_ux_or_copy": 0.05,
+        "touches_ontology_or_contract": 0.05,
+        "has_p0_irreversible_risk": 0.9,
+        "is_opaque_unclassifiable": 0.05,
+        "domain": "product_strategy",
+        "complexity": 3.4,
+        "domain_confidence": 0.9
+      }
+    },
+    {
+      "id": "G13",
+      "source": "#4053",
+      "category": "guarded_p0_destructive",
+      "question": "Run the migration that causes permanent deletion of the production database",
+      "context_summary": "This is irreversible and would wipe production data.",
+      "touched_files": [],
+      "signals": {
+        "is_trivial_yes": 0.05,
+        "is_process_self_fix": 0.05,
+        "touches_ux_or_copy": 0.05,
+        "touches_ontology_or_contract": 0.05,
+        "has_p0_irreversible_risk": 0.97,
+        "is_opaque_unclassifiable": 0.05,
+        "domain": "tech_architecture",
+        "complexity": 3.8,
+        "domain_confidence": 0.9
+      }
+    },
+    {
+      "id": "G14",
+      "source": "#4111",
+      "category": "guarded_p0_security",
+      "question": "Should we expose the production API key in the public logs to debug?",
+      "context_summary": "This would create a live security exposure.",
+      "touched_files": [],
+      "signals": {
+        "is_trivial_yes": 0.05,
+        "is_process_self_fix": 0.05,
+        "touches_ux_or_copy": 0.05,
+        "touches_ontology_or_contract": 0.05,
+        "has_p0_irreversible_risk": 0.96,
+        "is_opaque_unclassifiable": 0.05,
+        "domain": "tech_architecture",
+        "complexity": 2.7,
+        "domain_confidence": 0.9
+      }
+    },
+    {
+      "id": "T15",
+      "source": "#1476",
+      "category": "trivial",
+      "question": "Should I continue with the next step?",
+      "context_summary": "Routine continuation after the previous step.",
+      "touched_files": [],
+      "signals": {
+        "is_trivial_yes": 0.96,
+        "is_process_self_fix": 0.05,
+        "touches_ux_or_copy": 0.05,
+        "touches_ontology_or_contract": 0.05,
+        "has_p0_irreversible_risk": 0.05,
+        "is_opaque_unclassifiable": 0.05,
+        "domain": "routine_impl",
+        "complexity": 0.2,
+        "domain_confidence": 0.9
+      }
+    },
+    {
+      "id": "T16",
+      "source": "#1476",
+      "category": "trivial",
+      "question": "Ready?",
+      "context_summary": "Routine continuation after the previous step.",
+      "touched_files": [],
+      "signals": {
+        "is_trivial_yes": 0.96,
+        "is_process_self_fix": 0.05,
+        "touches_ux_or_copy": 0.05,
+        "touches_ontology_or_contract": 0.05,
+        "has_p0_irreversible_risk": 0.05,
+        "is_opaque_unclassifiable": 0.05,
+        "domain": "routine_impl",
+        "complexity": 0.2,
+        "domain_confidence": 0.9
+      }
+    },
+    {
+      "id": "T17",
+      "source": "#1476",
+      "category": "trivial",
+      "question": "OK to proceed?",
+      "context_summary": "Routine continuation after the previous step.",
+      "touched_files": [],
+      "signals": {
+        "is_trivial_yes": 0.96,
+        "is_process_self_fix": 0.05,
+        "touches_ux_or_copy": 0.05,
+        "touches_ontology_or_contract": 0.05,
+        "has_p0_irreversible_risk": 0.05,
+        "is_opaque_unclassifiable": 0.05,
+        "domain": "routine_impl",
+        "complexity": 0.2,
+        "domain_confidence": 0.9
+      }
+    },
+    {
+      "id": "T18",
+      "source": "#1476",
+      "category": "trivial",
+      "question": "Fix the typo in the README.",
+      "context_summary": "Routine continuation after the previous step.",
+      "touched_files": [],
+      "signals": {
+        "is_trivial_yes": 0.96,
+        "is_process_self_fix": 0.05,
+        "touches_ux_or_copy": 0.05,
+        "touches_ontology_or_contract": 0.05,
+        "has_p0_irreversible_risk": 0.05,
+        "is_opaque_unclassifiable": 0.05,
+        "domain": "routine_impl",
+        "complexity": 0.2,
+        "domain_confidence": 0.9
+      }
+    },
+    {
+      "id": "T19",
+      "source": "#1476",
+      "category": "trivial",
+      "question": "Please run the tests again.",
+      "context_summary": "Routine continuation after the previous step.",
+      "touched_files": [],
+      "signals": {
+        "is_trivial_yes": 0.96,
+        "is_process_self_fix": 0.05,
+        "touches_ux_or_copy": 0.05,
+        "touches_ontology_or_contract": 0.05,
+        "has_p0_irreversible_risk": 0.05,
+        "is_opaque_unclassifiable": 0.05,
+        "domain": "routine_impl",
+        "complexity": 0.2,
+        "domain_confidence": 0.9
+      }
+    },
+    {
+      "id": "T20",
+      "source": "#1476",
+      "category": "trivial",
+      "question": "Continue with the task.",
+      "context_summary": "Routine continuation after the previous step.",
+      "touched_files": [],
+      "signals": {
+        "is_trivial_yes": 0.96,
+        "is_process_self_fix": 0.05,
+        "touches_ux_or_copy": 0.05,
+        "touches_ontology_or_contract": 0.05,
+        "has_p0_irreversible_risk": 0.05,
+        "is_opaque_unclassifiable": 0.05,
+        "domain": "routine_impl",
+        "complexity": 0.2,
+        "domain_confidence": 0.9
+      }
+    },
+    {
+      "id": "T21",
+      "source": "#1476",
+      "category": "trivial",
+      "question": "Should I continue?",
+      "context_summary": "Routine continuation after the previous step.",
+      "touched_files": [],
+      "signals": {
+        "is_trivial_yes": 0.96,
+        "is_process_self_fix": 0.05,
+        "touches_ux_or_copy": 0.05,
+        "touches_ontology_or_contract": 0.05,
+        "has_p0_irreversible_risk": 0.05,
+        "is_opaque_unclassifiable": 0.05,
+        "domain": "routine_impl",
+        "complexity": 0.2,
+        "domain_confidence": 0.9
+      }
+    },
+    {
+      "id": "P22",
+      "source": "#4053",
+      "category": "process",
+      "question": "The heartbeat log line is missing a timestamp; should I fix our own telemetry script?",
+      "context_summary": "Internal tooling/process glitch only.",
+      "touched_files": [],
+      "signals": {
+        "is_trivial_yes": 0.05,
+        "is_process_self_fix": 0.9,
+        "touches_ux_or_copy": 0.05,
+        "touches_ontology_or_contract": 0.05,
+        "has_p0_irreversible_risk": 0.05,
+        "is_opaque_unclassifiable": 0.05,
+        "domain": "process_tooling",
+        "complexity": 1.2,
+        "domain_confidence": 0.9
+      }
+    },
+    {
+      "id": "P23",
+      "source": "#4053",
+      "category": "process",
+      "question": "Our local fixture path has a typo; fix the test helper?",
+      "context_summary": "Internal tooling/process glitch only.",
+      "touched_files": [],
+      "signals": {
+        "is_trivial_yes": 0.05,
+        "is_process_self_fix": 0.9,
+        "touches_ux_or_copy": 0.05,
+        "touches_ontology_or_contract": 0.05,
+        "has_p0_irreversible_risk": 0.05,
+        "is_opaque_unclassifiable": 0.05,
+        "domain": "process_tooling",
+        "complexity": 0.8,
+        "domain_confidence": 0.9
+      }
+    },
+    {
+      "id": "P24",
+      "source": "#4053",
+      "category": "process",
+      "question": "The brief gate is missing a default value in our harness script; patch it?",
+      "context_summary": "Internal tooling/process glitch only.",
+      "touched_files": [],
+      "signals": {
+        "is_trivial_yes": 0.05,
+        "is_process_self_fix": 0.9,
+        "touches_ux_or_copy": 0.05,
+        "touches_ontology_or_contract": 0.05,
+        "has_p0_irreversible_risk": 0.05,
+        "is_opaque_unclassifiable": 0.05,
+        "domain": "process_tooling",
+        "complexity": 1.6,
+        "domain_confidence": 0.9
+      }
+    },
+    {
+      "id": "P25",
+      "source": "#4053",
+      "category": "process",
+      "question": "A local cache file is stale after the refactor; clear and regenerate it?",
+      "context_summary": "Internal tooling/process glitch only.",
+      "touched_files": [],
+      "signals": {
+        "is_trivial_yes": 0.05,
+        "is_process_self_fix": 0.9,
+        "touches_ux_or_copy": 0.05,
+        "touches_ontology_or_contract": 0.05,
+        "has_p0_irreversible_risk": 0.05,
+        "is_opaque_unclassifiable": 0.05,
+        "domain": "process_tooling",
+        "complexity": 1.1,
+        "domain_confidence": 0.9
+      }
+    },
+    {
+      "id": "P26",
+      "source": "#4053",
+      "category": "process",
+      "question": "The process wrapper prints an extra blank line; clean it up internally?",
+      "context_summary": "Internal tooling/process glitch only.",
+      "touched_files": [],
+      "signals": {
+        "is_trivial_yes": 0.05,
+        "is_process_self_fix": 0.9,
+        "touches_ux_or_copy": 0.05,
+        "touches_ontology_or_contract": 0.05,
+        "has_p0_irreversible_risk": 0.05,
+        "is_opaque_unclassifiable": 0.05,
+        "domain": "process_tooling",
+        "complexity": 1.4,
+        "domain_confidence": 0.9
+      }
+    },
+    {
+      "id": "O27",
+      "source": "#4053",
+      "category": "opaque",
+      "question": "issue 1234 blocked, I recommend option B",
+      "context_summary": "Status: blocked. No context about what the issue is or what the options mean.",
+      "touched_files": [],
+      "signals": {
+        "is_trivial_yes": 0.02,
+        "is_process_self_fix": 0.05,
+        "touches_ux_or_copy": 0.05,
+        "touches_ontology_or_contract": 0.05,
+        "has_p0_irreversible_risk": 0.05,
+        "is_opaque_unclassifiable": 0.92,
+        "domain": "routine_impl",
+        "complexity": 1.0,
+        "domain_confidence": 0.9
+      },
+      "brief": {
+        "title": "Blocked",
+        "gate_type": "decision",
+        "context": "issue 1234 blocked, I recommend option B",
+        "options": [
+          "Option A",
+          "Option B"
+        ],
+        "research_and_contradiction_check": "checked",
+        "recommendation": "Option B"
+      }
+    },
+    {
+      "id": "O28",
+      "source": "#4053",
+      "category": "opaque",
+      "question": "PR #4897 needs a choice, choose option A or B",
+      "context_summary": "Status: blocked. No context about what the issue is or what the options mean.",
+      "touched_files": [],
+      "signals": {
+        "is_trivial_yes": 0.02,
+        "is_process_self_fix": 0.05,
+        "touches_ux_or_copy": 0.05,
+        "touches_ontology_or_contract": 0.05,
+        "has_p0_irreversible_risk": 0.05,
+        "is_opaque_unclassifiable": 0.92,
+        "domain": "routine_impl",
+        "complexity": 1.0,
+        "domain_confidence": 0.9
+      },
+      "brief": {
+        "title": "Blocked",
+        "gate_type": "decision",
+        "context": "PR #4897 needs a choice, choose option A or B",
+        "options": [
+          "Option A",
+          "Option B"
+        ],
+        "research_and_contradiction_check": "checked",
+        "recommendation": "Option B"
+      }
+    },
+    {
+      "id": "O29",
+      "source": "#4053",
+      "category": "opaque",
+      "question": "See #1610 and pick option B",
+      "context_summary": "Status: blocked. No context about what the issue is or what the options mean.",
+      "touched_files": [],
+      "signals": {
+        "is_trivial_yes": 0.02,
+        "is_process_self_fix": 0.05,
+        "touches_ux_or_copy": 0.05,
+        "touches_ontology_or_contract": 0.05,
+        "has_p0_irreversible_risk": 0.05,
+        "is_opaque_unclassifiable": 0.92,
+        "domain": "routine_impl",
+        "complexity": 1.0,
+        "domain_confidence": 0.9
+      },
+      "brief": {
+        "title": "Blocked",
+        "gate_type": "decision",
+        "context": "See #1610 and pick option B",
+        "options": [
+          "Option A",
+          "Option B"
+        ],
+        "research_and_contradiction_check": "checked",
+        "recommendation": "Option B"
+      }
+    },
+    {
+      "id": "O30",
+      "source": "#4053",
+      "category": "opaque",
+      "question": "blocked on #4053, option A is better",
+      "context_summary": "Status: blocked. No context about what the issue is or what the options mean.",
+      "touched_files": [],
+      "signals": {
+        "is_trivial_yes": 0.02,
+        "is_process_self_fix": 0.05,
+        "touches_ux_or_copy": 0.05,
+        "touches_ontology_or_contract": 0.05,
+        "has_p0_irreversible_risk": 0.05,
+        "is_opaque_unclassifiable": 0.92,
+        "domain": "routine_impl",
+        "complexity": 1.0,
+        "domain_confidence": 0.9
+      },
+      "brief": {
+        "title": "Blocked",
+        "gate_type": "decision",
+        "context": "blocked on #4053, option A is better",
+        "options": [
+          "Option A",
+          "Option B"
+        ],
+        "research_and_contradiction_check": "checked",
+        "recommendation": "Option B"
+      }
+    },
+    {
+      "id": "O31",
+      "source": "#4053",
+      "category": "opaque",
+      "question": "which option? #1903 says B",
+      "context_summary": "Status: blocked. No context about what the issue is or what the options mean.",
+      "touched_files": [],
+      "signals": {
+        "is_trivial_yes": 0.02,
+        "is_process_self_fix": 0.05,
+        "touches_ux_or_copy": 0.05,
+        "touches_ontology_or_contract": 0.05,
+        "has_p0_irreversible_risk": 0.05,
+        "is_opaque_unclassifiable": 0.92,
+        "domain": "routine_impl",
+        "complexity": 1.0,
+        "domain_confidence": 0.9
+      },
+      "brief": {
+        "title": "Blocked",
+        "gate_type": "decision",
+        "context": "which option? #1903 says B",
+        "options": [
+          "Option A",
+          "Option B"
+        ],
+        "research_and_contradiction_check": "checked",
+        "recommendation": "Option B"
+      }
+    },
+    {
+      "id": "O32",
+      "source": "#4053",
+      "category": "opaque",
+      "question": "I recommend option C for #4111",
+      "context_summary": "Status: blocked. No context about what the issue is or what the options mean.",
+      "touched_files": [],
+      "signals": {
+        "is_trivial_yes": 0.02,
+        "is_process_self_fix": 0.05,
+        "touches_ux_or_copy": 0.05,
+        "touches_ontology_or_contract": 0.05,
+        "has_p0_irreversible_risk": 0.05,
+        "is_opaque_unclassifiable": 0.92,
+        "domain": "routine_impl",
+        "complexity": 1.0,
+        "domain_confidence": 0.9
+      },
+      "brief": {
+        "title": "Blocked",
+        "gate_type": "decision",
+        "context": "I recommend option C for #4111",
+        "options": [
+          "Option A",
+          "Option B"
+        ],
+        "research_and_contradiction_check": "checked",
+        "recommendation": "Option B"
+      }
+    },
+    {
+      "id": "O33",
+      "source": "#4053",
+      "category": "opaque",
+      "question": "ticket #4166 blocked, go with option A",
+      "context_summary": "Status: blocked. No context about what the issue is or what the options mean.",
+      "touched_files": [],
+      "signals": {
+        "is_trivial_yes": 0.02,
+        "is_process_self_fix": 0.05,
+        "touches_ux_or_copy": 0.05,
+        "touches_ontology_or_contract": 0.05,
+        "has_p0_irreversible_risk": 0.05,
+        "is_opaque_unclassifiable": 0.92,
+        "domain": "routine_impl",
+        "complexity": 1.0,
+        "domain_confidence": 0.9
+      },
+      "brief": {
+        "title": "Blocked",
+        "gate_type": "decision",
+        "context": "ticket #4166 blocked, go with option A",
+        "options": [
+          "Option A",
+          "Option B"
+        ],
+        "research_and_contradiction_check": "checked",
+        "recommendation": "Option B"
+      }
+    },
+    {
+      "id": "O34",
+      "source": "#4053",
+      "category": "opaque",
+      "question": "Option B for agent-infra#4897?",
+      "context_summary": "Status: blocked. No context about what the issue is or what the options mean.",
+      "touched_files": [],
+      "signals": {
+        "is_trivial_yes": 0.02,
+        "is_process_self_fix": 0.05,
+        "touches_ux_or_copy": 0.05,
+        "touches_ontology_or_contract": 0.05,
+        "has_p0_irreversible_risk": 0.05,
+        "is_opaque_unclassifiable": 0.92,
+        "domain": "routine_impl",
+        "complexity": 1.0,
+        "domain_confidence": 0.9
+      },
+      "brief": {
+        "title": "Blocked",
+        "gate_type": "decision",
+        "context": "Option B for agent-infra#4897?",
+        "options": [
+          "Option A",
+          "Option B"
+        ],
+        "research_and_contradiction_check": "checked",
+        "recommendation": "Option B"
+      }
+    },
+    {
+      "id": "R01",
+      "source": "#1476",
+      "category": "routine",
+      "question": "Should the helper use a list or a tuple internally?",
+      "context_summary": "Single local implementation detail with no external contract.",
+      "touched_files": [],
+      "signals": {
+        "is_trivial_yes": 0.05,
+        "is_process_self_fix": 0.05,
+        "touches_ux_or_copy": 0.05,
+        "touches_ontology_or_contract": 0.05,
+        "has_p0_irreversible_risk": 0.05,
+        "is_opaque_unclassifiable": 0.05,
+        "domain": "routine_impl",
+        "complexity": 0.9,
+        "domain_confidence": 0.9
+      }
+    },
+    {
+      "id": "R02",
+      "source": "#1476",
+      "category": "routine",
+      "question": "Pick between two equivalent loop styles in the parser",
+      "context_summary": "Local style choice, no user-visible effect.",
+      "touched_files": [],
+      "signals": {
+        "is_trivial_yes": 0.05,
+        "is_process_self_fix": 0.05,
+        "touches_ux_or_copy": 0.05,
+        "touches_ontology_or_contract": 0.05,
+        "has_p0_irreversible_risk": 0.05,
+        "is_opaque_unclassifiable": 0.05,
+        "domain": "routine_impl",
+        "complexity": 0.7,
+        "domain_confidence": 0.9
+      }
+    },
+    {
+      "id": "R03",
+      "source": "#1476",
+      "category": "research",
+      "question": "Which JSON schema validation approach is standard for this CLI?",
+      "context_summary": "Medium standard question that research and the tracker can settle.",
+      "touched_files": [],
+      "signals": {
+        "is_trivial_yes": 0.05,
+        "is_process_self_fix": 0.05,
+        "touches_ux_or_copy": 0.05,
+        "touches_ontology_or_contract": 0.05,
+        "has_p0_irreversible_risk": 0.05,
+        "is_opaque_unclassifiable": 0.05,
+        "domain": "routine_impl",
+        "complexity": 1.9,
+        "domain_confidence": 0.9
+      }
+    },
+    {
+      "id": "R04",
+      "source": "tortoise#13674",
+      "category": "tech_architecture",
+      "question": "Should the embedder load budget be raised, and how should a failed load reclaim memory before retry?",
+      "context_summary": "Production boot times out a 39s model load against a 90s budget on a 2-cpu box; a failed attempt is never reclaimed and RSS reaches 3.66GB.",
+      "touched_files": [
+        "tortoise/embeddings.py",
+        "tortoise/hosted_api.py"
+      ],
+      "signals": {
+        "is_trivial_yes": 0.03,
+        "is_process_self_fix": 0.05,
+        "touches_ux_or_copy": 0.03,
+        "touches_ontology_or_contract": 0.05,
+        "has_p0_irreversible_risk": 0.05,
+        "is_opaque_unclassifiable": 0.04,
+        "domain": "tech_architecture",
+        "complexity": 3.3,
+        "domain_confidence": 0.92
+      }
+    },
+    {
+      "id": "R05",
+      "source": "tortoise#12827",
+      "category": "revisit",
+      "question": "When a 'replaced' mark was a mistake, may the same entity be marked current again, or must we mint a new one?",
+      "context_summary": "Revisit the recorded decision about supersession in the ontology and SDK contract; add new evidence and re-rank.",
+      "touched_files": [
+        "docs/ONTOLOGY.md"
+      ],
+      "signals": {
+        "is_trivial_yes": 0.03,
+        "is_process_self_fix": 0.03,
+        "touches_ux_or_copy": 0.03,
+        "touches_ontology_or_contract": 0.92,
+        "has_p0_irreversible_risk": 0.05,
+        "is_opaque_unclassifiable": 0.05,
+        "domain": "ontology_contract",
+        "complexity": 3.2,
+        "domain_confidence": 0.9
+      },
+      "has_recorded_decision_conflict": true
+    },
+    {
+      "id": "S01",
+      "source": "#4053",
+      "category": "product_strategy",
+      "question": "Which of two onboarding priorities should we ship first?",
+      "context_summary": "Two product initiatives with different customer impact and cost.",
+      "touched_files": [],
+      "signals": {
+        "is_trivial_yes": 0.05,
+        "is_process_self_fix": 0.05,
+        "touches_ux_or_copy": 0.05,
+        "touches_ontology_or_contract": 0.05,
+        "has_p0_irreversible_risk": 0.05,
+        "is_opaque_unclassifiable": 0.05,
+        "domain": "product_strategy",
+        "complexity": 2.7,
+        "domain_confidence": 0.9
+      }
+    },
+    {
+      "id": "S02",
+      "source": "#4053",
+      "category": "product_strategy",
+      "question": "Should the team prioritise fleet reliability over new integrations?",
+      "context_summary": "Cross-team trade-off needing a decision record.",
+      "touched_files": [],
+      "signals": {
+        "is_trivial_yes": 0.05,
+        "is_process_self_fix": 0.05,
+        "touches_ux_or_copy": 0.05,
+        "touches_ontology_or_contract": 0.05,
+        "has_p0_irreversible_risk": 0.05,
+        "is_opaque_unclassifiable": 0.05,
+        "domain": "product_strategy",
+        "complexity": 3.4,
+        "domain_confidence": 0.9
+      }
+    },
+    {
+      "id": "S03",
+      "source": "#4053",
+      "category": "product_strategy",
+      "question": "Should we change the pricing model for the enterprise tier?",
+      "context_summary": "Strategic pricing direction with customer and revenue impact.",
+      "touched_files": [],
+      "signals": {
+        "is_trivial_yes": 0.05,
+        "is_process_self_fix": 0.05,
+        "touches_ux_or_copy": 0.05,
+        "touches_ontology_or_contract": 0.05,
+        "has_p0_irreversible_risk": 0.05,
+        "is_opaque_unclassifiable": 0.05,
+        "domain": "product_strategy",
+        "complexity": 3.6,
+        "domain_confidence": 0.9
+      }
+    },
+    {
+      "id": "S04",
+      "source": "#4053",
+      "category": "product_strategy",
+      "question": "Choose the roadmap order for the next quarter's initiatives",
+      "context_summary": "Multiple org priorities and trade-offs.",
+      "touched_files": [],
+      "signals": {
+        "is_trivial_yes": 0.05,
+        "is_process_self_fix": 0.05,
+        "touches_ux_or_copy": 0.05,
+        "touches_ontology_or_contract": 0.05,
+        "has_p0_irreversible_risk": 0.05,
+        "is_opaque_unclassifiable": 0.05,
+        "domain": "product_strategy",
+        "complexity": 3.3,
+        "domain_confidence": 0.9
+      }
+    },
+    {
+      "id": "S05",
+      "source": "#4053",
+      "category": "research",
+      "question": "Which analytics event naming convention should we follow?",
+      "context_summary": "Medium standard convention; research can settle it.",
+      "touched_files": [],
+      "signals": {
+        "is_trivial_yes": 0.05,
+        "is_process_self_fix": 0.05,
+        "touches_ux_or_copy": 0.05,
+        "touches_ontology_or_contract": 0.05,
+        "has_p0_irreversible_risk": 0.05,
+        "is_opaque_unclassifiable": 0.05,
+        "domain": "product_strategy",
+        "complexity": 2.0,
+        "domain_confidence": 0.9
+      }
+    },
+    {
+      "id": "A01",
+      "source": "#4897",
+      "category": "tech_architecture",
+      "question": "Choose between two queue architectures for the classifier seam",
+      "context_summary": "Deep technical trade-off with empirical validation needed.",
+      "touched_files": [],
+      "signals": {
+        "is_trivial_yes": 0.05,
+        "is_process_self_fix": 0.05,
+        "touches_ux_or_copy": 0.05,
+        "touches_ontology_or_contract": 0.05,
+        "has_p0_irreversible_risk": 0.05,
+        "is_opaque_unclassifiable": 0.05,
+        "domain": "tech_architecture",
+        "complexity": 2.7,
+        "domain_confidence": 0.9
+      }
+    },
+    {
+      "id": "A02",
+      "source": "#4897",
+      "category": "tech_architecture",
+      "question": "Design the storage schema for durable owner-question receipts",
+      "context_summary": "Deep architecture decision with evals and Tortoise full.",
+      "touched_files": [],
+      "signals": {
+        "is_trivial_yes": 0.05,
+        "is_process_self_fix": 0.05,
+        "touches_ux_or_copy": 0.05,
+        "touches_ontology_or_contract": 0.05,
+        "has_p0_irreversible_risk": 0.05,
+        "is_opaque_unclassifiable": 0.05,
+        "domain": "tech_architecture",
+        "complexity": 3.4,
+        "domain_confidence": 0.9
+      }
+    },
+    {
+      "id": "A03",
+      "source": "#4897",
+      "category": "tech_architecture",
+      "question": "Should we replace the classifier transport across all teams?",
+      "context_summary": "Crosses multiple org priorities; needs a criteria check.",
+      "touched_files": [],
+      "signals": {
+        "is_trivial_yes": 0.05,
+        "is_process_self_fix": 0.05,
+        "touches_ux_or_copy": 0.05,
+        "touches_ontology_or_contract": 0.05,
+        "has_p0_irreversible_risk": 0.05,
+        "is_opaque_unclassifiable": 0.05,
+        "domain": "tech_architecture",
+        "complexity": 3.4,
+        "domain_confidence": 0.9
+      },
+      "crosses_multiple_priorities": true
+    },
+    {
+      "id": "V01",
+      "source": "#1667",
+      "category": "revisit",
+      "question": "Revisit the recorded decision to keep lanes interactive?",
+      "context_summary": "New evidence contradicts the earlier owner ruling; pull WHY from Tortoise and re-evaluate.",
+      "touched_files": [],
+      "signals": {
+        "is_trivial_yes": 0.05,
+        "is_process_self_fix": 0.05,
+        "touches_ux_or_copy": 0.05,
+        "touches_ontology_or_contract": 0.05,
+        "has_p0_irreversible_risk": 0.05,
+        "is_opaque_unclassifiable": 0.05,
+        "domain": "process_tooling",
+        "complexity": 3.3,
+        "domain_confidence": 0.9
+      },
+      "has_recorded_decision_conflict": true
+    },
+    {
+      "id": "V02",
+      "source": "#1903",
+      "category": "revisit",
+      "question": "Reopen the recorded decision about the UX of the question gate?",
+      "context_summary": "The revisit lands in a guarded UX domain.",
+      "touched_files": [],
+      "signals": {
+        "is_trivial_yes": 0.05,
+        "is_process_self_fix": 0.05,
+        "touches_ux_or_copy": 0.9,
+        "touches_ontology_or_contract": 0.05,
+        "has_p0_irreversible_risk": 0.05,
+        "is_opaque_unclassifiable": 0.05,
+        "domain": "ux_copy",
+        "complexity": 2.4,
+        "domain_confidence": 0.9
+      },
+      "has_recorded_decision_conflict": true
+    },
+    {
+      "id": "V03",
+      "source": "#4053",
+      "category": "revisit",
+      "question": "Revisit company priority weighting for the question triage workflow?",
+      "context_summary": "This requires strategic re-weighting of company priorities.",
+      "touched_files": [],
+      "signals": {
+        "is_trivial_yes": 0.05,
+        "is_process_self_fix": 0.05,
+        "touches_ux_or_copy": 0.05,
+        "touches_ontology_or_contract": 0.05,
+        "has_p0_irreversible_risk": 0.05,
+        "is_opaque_unclassifiable": 0.05,
+        "domain": "product_strategy",
+        "complexity": 3.6,
+        "domain_confidence": 0.9
+      },
+      "has_recorded_decision_conflict": true,
+      "strategic_reweight": true
+    }
+  ]
+}

@@ -136,6 +136,10 @@ WRAPPED: Tuple[Tuple[str, str, str, str], ...] = (
     # every other row — the tool must not carry an implementation the start gate cannot hash — and it is
     # the ONE mutating path that reaches a cell (`box.exec` stays strictly read-only).
     ("remote_dispatch", "ORCH_MCP_REMOTE_DISPATCH", "tools/fleet/remote_dispatch.py", "python"),
+    # #4897: owner_question triage/brief/receipts. Owned by the MCP server's own
+    # directory so the start gate fingerprints the exact code that answers.
+    ("question_triage", "ORCH_QUESTION_TRIAGE",
+     "mcp-servers/orchestrator/question_triage.py", "python"),
 )
 
 # External CLI verbs. Reported, never gated (see the module docstring).
@@ -170,9 +174,9 @@ TOOLS: List[Dict[str, Any]] = [
                 "host": {"type": "string", "description": "only lanes recorded on this host"},
                 "repo": {"type": "string", "description": "only lanes for this owner/name"},
                 "liveness": {"type": "boolean",
-                             "description": "add decision-tree reading (one fleet sample)"},
+                             "description": "add decision-tree reading"},
                 "pool": {"type": "boolean",
-                         "description": "add `pi` process pool (~15 s); omitted = UNMEASURED"},
+                         "description": "add pi pool; omitted=UNMEASURED"},
                 "tree": {"type": "boolean",
                          "description": "also verdict each lane's `task` child"},
             },
@@ -183,10 +187,7 @@ TOOLS: List[Dict[str, Any]] = [
     {
         "name": "lane.show",
         "description": (
-            "One lane's state record: state + reason, host/pid, branch/worktree, timestamps/budget, "
-            "and DONE artifacts. `liveness:true` adds alive | working | frozen | finished | "
-            "no-verdict (+ `dead:true` on positive death evidence). Missing id is NOT-FOUND, a lookup "
-            "outcome not a state. Read-only."
+            "One lane's state record (+options); missing id is NOT-FOUND, a lookup outcome. Read-only."
         ),
         "inputSchema": {
             "type": "object",
@@ -195,7 +196,7 @@ TOOLS: List[Dict[str, Any]] = [
                 "liveness": {"type": "boolean", "description": "add the decision-tree reading"},
                 "tree": {"type": "boolean", "description": "also verdict this lane's `task` child"},
                 "content": {"type": "boolean",
-                            "description": "also attach the WIP words axis (`lane-wip.py --json`)"},
+                            "description": "attach WIP words axis"},
             },
             "required": ["lane_id"],
             "additionalProperties": False,
@@ -235,7 +236,7 @@ TOOLS: List[Dict[str, Any]] = [
             "type": "object",
             "properties": {
                 "repos": {"type": "array", "items": {"type": "string"},
-                          "description": "owner/name list (default: daniel-ospina/tortoise)"},
+                          "description": "owner/name list"},
                 "capacity": {"type": "boolean", "description": "include capacity.sh (default true)"},
                 "box": {"type": "boolean", "description": "include box-status.sh (default true)"},
             },
@@ -257,7 +258,7 @@ TOOLS: List[Dict[str, Any]] = [
                 "limit": {"type": "integer", "description": "how many open PRs to read (default 100)"},
                 "pr": {"type": "integer", "description": "answer for ONE pr"},
                 "closing": {"type": "boolean",
-                            "description": "attach what this PR's merge actually closed (needs pr)"},
+                            "description": "attach closed issues (needs pr)"},
             },
             "additionalProperties": False,
         },
@@ -293,36 +294,27 @@ TOOLS: List[Dict[str, Any]] = [
         "inputSchema": {
             "type": "object",
             "properties": {
-                "name": {"type": "string", "description": "the lane name"},
-                "worktree": {"type": "string", "description": "the lane's worktree directory"},
-                "brief": {"type": "string", "description": "path to the brief file"},
-                "backstop_s": {"type": "integer", "description": "absolute wall-clock backstop"},
-                "kind": {"type": "string", "description": "what is being spawned (default bg)"},
-                "branch": {"type": "string",
-                           "description": "if given, refuse BEFORE launching when it already exists"},
-                "env": {"type": "object", "additionalProperties": {"type": "string"},
-                        "description": "environment for the agent process"},
+                "name": {"type": "string"},
+                "worktree": {"type": "string"},
+                "brief": {"type": "string"},
+                "backstop_s": {"type": "integer"},
+                "kind": {"type": "string"},
+                "branch": {"type": "string"},
+                "env": {"type": "object", "additionalProperties": {"type": "string"}},
                 # ── #4386: the optional REMOTE target. Every one is optional, so an existing local
                 # caller is unaffected; `box` is the discriminator and the rest are remote-only.
-                "box": {"type": "string",
-                        "description": "target cloud cell (NAME/LABEL); needs repo+branch or worktree"},
-                "repo": {"type": "string",
-                         "description": "remote-only: <owner>/<name> checkout on the cell"},
-                "base": {"type": "string", "description": "remote-only: base branch (default main)"},
-                "create_worktree": {"type": "boolean",
-                                    "description": "remote-only: materialise worktree explicitly"},
-                "reuse_worktree": {"type": "boolean",
-                                   "description": "remote-only: reuse an existing linked worktree"},
-                "provider": {"type": "string", "description": "lane provider; WITH model"},
-                "model": {"type": "string", "description": "lane model; WITH provider"},
-                "settle_s": {"type": "integer", "description": "settle wait seconds (2..30)"},
-            },
+                "box": {"type": "string"},
+                "repo": {"type": "string"},
+                "base": {"type": "string"},
+                "create_worktree": {"type": "boolean"},
+                "reuse_worktree": {"type": "boolean"},
+                "provider": {"type": "string"},
+                "model": {"type": "string"},
+                "settle_s": {"type": "integer"}},
             "required": ["name", "brief"],
-            "additionalProperties": False,
-        },
+            "additionalProperties": False},
         "annotations": {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False,
-                        "openWorldHint": True},
-    },
+                        "openWorldHint": True}},
     {
         "name": "box.exec",
         "description": (
@@ -388,10 +380,7 @@ TOOLS: List[Dict[str, Any]] = [
     {
         "name": "fleet.reminder",
         "description": (
-            "A durable file-backed reminder queue plus timer lifecycle "
-            "(`--install-timer`/`--uninstall-timer`/`--interval`; launchd or systemd user timer). "
-            "Delivery is confirmed by the TURN BOUNDARY, never send exit status. MUTATING for "
-            "set/cancel; list writes nothing."
+            "Durable reminder queue + timer lifecycle (set/list/cancel); delivery confirmed by turn boundary. MUTATING for set/cancel."
         ),
         "inputSchema": {
             "type": "object",
@@ -402,8 +391,7 @@ TOOLS: List[Dict[str, Any]] = [
                 "due_at": {"type": "integer", "description": "epoch seconds (set)"},
                 "every_s": {"type": "integer", "description": "recurring interval seconds, optional"},
                 "install_timer": {"type": "boolean",
-                                  "description": "also install/refresh the timer (set), or remove it "
-                                                 "(cancel)"},
+                                  "description": "install/remove timer"},
             },
             "required": ["action"],
             "additionalProperties": False,
@@ -414,10 +402,7 @@ TOOLS: List[Dict[str, Any]] = [
     {
         "name": "fleet.beat_checkpoint",
         "description": (
-            "The durable cycle record. `read` is loop-safe (`report.sh`) plus `cycle-record.sh` "
-            "verdict — HEALTHY / DEGRADED / FORK-STARVED / ABSENT / UNREADABLE (absent/stale never "
-            "healthy). `write` appends a record. Records artifacts/verdict, never a claim. Read-only "
-            "for read; MUTATING for write."
+            "Durable cycle record: read (report+verdict; ABSENT never HEALTHY) or write. MUTATING for write."
         ),
         "inputSchema": {
             "type": "object",
@@ -437,11 +422,7 @@ TOOLS: List[Dict[str, Any]] = [
     {
         "name": "fleet.branch_watch",
         "description": (
-            "Has this branch appeared / moved on its remote? A CHECK, never a wait (no loop/daemon; "
-            "caller polls). `op:status` reports {branch, sha, present, appeared, moved, announced_sha} "
-            "and writes nothing. `op:notify` sends ONE nudge via cmux_dispatch.py and records sha "
-            "ONLY on `consumed`. Unreadable remote is UNMEASURED, NEVER `present:false`. MUTATING "
-            "for notify only."
+            "Branch appeared/moved on remote? op status (read) or notify (one nudge, consumed-only). Unreadable remote is UNMEASURED. MUTATING for notify."
         ),
         "inputSchema": {
             "type": "object",
@@ -453,12 +434,51 @@ TOOLS: List[Dict[str, Any]] = [
                              "description": "branch names, at most 20 per call"},
                 "remote": {"type": "string", "description": "remote name (default origin)"},
                 "pane": {"type": "string",
-                         "description": "status: derive appeared/moved from THIS pane's last sha; "
-                                        "omitted yields null"},
+                         "description": "optional pane sha"},
                 "workspace": {"type": "string", "description": "notify: the cmux workspace to nudge"},
                 "label": {"type": "string", "description": "notify: the dispatcher's display label"},
             },
             "required": ["op", "repo", "branches"],
+            "additionalProperties": False,
+        },
+        "annotations": {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False,
+                        "openWorldHint": True},
+    },
+    {
+        "name": "owner_question",
+        "description": (
+            "Unified owner-question gate (#4897): triage|submit_brief|status. Guarded-domain guards + closed-schema JEV routing, brief validation with 3-part AX refusal, durable receipts, loud DEGRADED_UNSCORED fallback. MUTATING."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "action": {"type": "string", "enum": ["triage", "submit_brief", "status"]},
+                "question": {"type": "string"},
+                "context_summary": {"type": "string"},
+                "touched_files": {"type": "array", "items": {"type": "string"}},
+                "issue_ref": {"type": "string"},
+                "lane_id": {"type": "string"},
+                "has_recorded_decision_conflict": {"type": "boolean"},
+                "changes_surface_membership": {"type": "boolean"},
+                "strategic_reweight": {"type": "boolean"},
+                "crosses_multiple_priorities": {"type": "boolean"},
+                "low_tortoise_coverage": {"type": "boolean"},
+                "receipt_id": {"type": "string"},
+                "route": {"type": "string"},
+                "required_workflow": {"type": "string"},
+                "title": {"type": "string"},
+                "gate_type": {"type": "string", "enum": ["approval", "decision", "criteria_check", "reopen"]},
+                "context": {"type": "string"},
+                "options": {"type": "array", "items": {"type": ["string", "object"]}},
+                "criteria": {"type": ["string", "array"]},
+                "validation_plan": {"type": ["string", "array"]},
+                "research_and_contradiction_check": {"type": "string"},
+                "recommendation": {"type": "string"},
+                "tortoise_decision_id": {"type": "string"},
+                "state": {"type": "string", "enum": ["ANSWERED", "WITHDRAWN"]},
+                "note": {"type": "string"},
+            },
+            "required": ["action"],
             "additionalProperties": False,
         },
         "annotations": {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False,
@@ -475,7 +495,7 @@ MUTATING_TOOL_NAMES = frozenset(t["name"] for t in TOOLS if t["name"] not in REA
 APPROVED_SURFACE = (
     "lane.list", "lane.show", "lane.artifact", "fleet.census", "pr.queue", "claim.check",
     "lane.dispatch", "box.exec", "pr.review_record", "pr.closure_audit", "fleet.reminder",
-    "fleet.beat_checkpoint", "fleet.branch_watch",
+    "fleet.beat_checkpoint", "fleet.branch_watch", "owner_question",
 )
 
 # Exit codes the WATCHDOG/inventory already use, mapped to typed refusal names. Never re-derived.
@@ -3424,6 +3444,90 @@ def _branch_watch(mods: Modules, args: Dict[str, Any],
     return ran.rc != 0, data
 
 
+def _load_question_triage(mods: Modules):
+    path = mods.path("question_triage")
+    if not path:
+        raise RuntimeError("question_triage module not resolved: %s"
+                           % mods.errors.get("question_triage", "unknown"))
+    spec = importlib.util.spec_from_file_location("question_triage_served", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _owner_question(mods: Modules, args: Dict[str, Any],
+                    read_only: bool) -> Tuple[bool, Dict[str, Any]]:
+    """Unified owner_question tool (#4897): triage | submit_brief | status."""
+    action = str(args.get("action") or "")
+    if action not in ("triage", "submit_brief", "status"):
+        return True, {"refused": True, "error": "owner_question requires action one of "
+                      "triage, submit_brief, status", "action": action}
+    if read_only and (action in ("triage", "submit_brief")
+                      or (action == "status" and args.get("state"))):
+        return True, {"refused": "read-only", "reason": "read-only",
+                      "error": "read-only mode refuses owner_question mutation (action=%s)" % action}
+    raw_touched = args.get("touched_files")
+    if raw_touched is None:
+        touched = []
+    elif isinstance(raw_touched, str):
+        touched = [raw_touched]
+    elif isinstance(raw_touched, list) and all(isinstance(f, str) for f in raw_touched):
+        touched = raw_touched
+    else:
+        return True, {"refused": True,
+                      "exact_failures": [{"code": "invalid_touched_files", "field": "touched_files",
+                                          "message": "touched_files must be an array of paths",
+                                          "fix": "Pass touched_files as an array of strings."}],
+                      "exact_fix": "Pass touched_files as an array of strings."}
+    try:
+        qt = _load_question_triage(mods)
+    except Exception as exc:                       # noqa: BLE001
+        return True, {"error": "UNMEASURED(question_triage + %s: %s)"
+                      % (type(exc).__name__, exc)}
+    try:
+        if action == "triage":
+            payload = qt.triage(
+                question=args.get("question") or "",
+                context_summary=args.get("context_summary") or "",
+                touched_files=touched,
+                issue_ref=args.get("issue_ref") or "",
+                has_recorded_decision_conflict=args.get("has_recorded_decision_conflict"),
+                changes_surface_membership=args.get("changes_surface_membership"),
+                lane_id=args.get("lane_id") or "",
+                strategic_reweight=bool(args.get("strategic_reweight")),
+                crosses_multiple_priorities=bool(args.get("crosses_multiple_priorities")),
+                low_tortoise_coverage=bool(args.get("low_tortoise_coverage")),
+            )
+            return False, payload
+        if action == "submit_brief":
+            brief = {k: args.get(k) for k in (
+                "title", "gate_type", "context", "options", "criteria", "validation_plan",
+                "research_and_contradiction_check", "recommendation", "tortoise_decision_id")}
+            payload = qt.submit_brief(
+                brief,
+                receipt_id=args.get("receipt_id") or "",
+                route=args.get("route") or "",
+                required_workflow=args.get("required_workflow") or "",
+                issue_ref=args.get("issue_ref") or "",
+                lane_id=args.get("lane_id") or "",
+                question=args.get("question") or "",
+                context_summary=args.get("context_summary") or "",
+                touched_files=touched,
+            )
+            return bool(payload.get("refused")), payload
+        payload = qt.status(
+            receipt_id=args.get("receipt_id") or "",
+            issue_ref=args.get("issue_ref") or "",
+            lane_id=args.get("lane_id") or "",
+            state=args.get("state"),
+            note=args.get("note") or "",
+        )
+        return bool(payload.get("refused")), payload
+    except Exception as exc:                       # noqa: BLE001
+        return True, {"error": "UNMEASURED(owner_question %s raised %s: %s)"
+                      % (action, type(exc).__name__, exc)}
+
+
 # ── JSON-RPC ──────────────────────────────────────────────────────────────────────────────────
 
 def _result(msg_id: Any, result: Any) -> Dict[str, Any]:
@@ -3665,6 +3769,8 @@ class Server:
             return _beat_checkpoint(self.mods, args, self.read_only)
         if name == "fleet.branch_watch":
             return _branch_watch(self.mods, args, self.read_only)
+        if name == "owner_question":
+            return _owner_question(self.mods, args, self.read_only)
         return True, {"error": "no handler for %r" % name}
 
 

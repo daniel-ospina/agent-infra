@@ -213,6 +213,9 @@ The marker belongs **on the artifact a lane actually reads: the ISSUE** (a comme
 
 When you need to ask the user a question, first research it to ensure it indeed needs the user. If a SOTA solution exists where competitors/comparable implementations converge, **and it contradicts no recorded decision (run the contradiction test above FIRST)**, and is aligned with the rest of our work, use it and don't bother the user. If you need to ask the user, ensure you present: context, options, analysis, and recommendation, all without jargon (specific terms should be canonical, e.g. as per ontology document)
 
+**⛔ BEFORE SURFACING A USER QUESTION, CALL `orchestrator:owner_question`.** `action=triage` classifies the question through deterministic guards + closed-schema JEV routing: trivial asks auto-continue (`AUTO_DO`), guarded domains (UX/copy, ontology, public surface add/remove/rename, P0 irreversible risk) always require `HUMAN_APPROVAL`, and revisiting a recorded decision routes through `tortoise-decide`. Routes reaching Daniel need `action=submit_brief` to pass the mechanical jargon lint and structural check; opaque briefs bounce with the 3-part AX refusal (`refused`, `exact_failures`, `exact_fix`). Classifier outages fail loud as `DEGRADED_UNSCORED` with a visible banner and receipt. Reference: `docs/ops/owner-question.md`.
+
+
 ## ⛔ SESSION RECAP PROTOCOL: don't recount trivia about what happened, present state and decisions
 
 If you're going to present a recap at the end of a turn or session, don't say things like "Cycle 3 found the worst bug of the whole lane" or "Two corrections I had to make about my own work" unless they're changing the scope, architecture or UX that was agreed. Instead present the state, key design principles/decisions made, and cleanly present any user decisions needed (see USER QUESTIONS PROTOCOL) or next steps. If the next steps are just to continue, do not stop and just continue (see NEVER PAUSE WITHOUT A REASON)

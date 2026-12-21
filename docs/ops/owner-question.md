@@ -1,0 +1,68 @@
+---
+title: "Owner questions — orchestrator:owner_question (#4897)"
+type: engineering
+domain: operations
+doc_status: live
+subjects.team: organisation-design-team
+created: 2026-12-20
+aboutSubjects: organisation-design-team
+aboutObjects: agent-infra, issue-4897, owner_question, owner-question, typesafe, tortoise-decide, question-triage
+---
+
+# Owner questions (`orchestrator:owner_question`, #4897)
+
+One tracked tool replaces the legacy `scripts/ask-owner.py` gate and the phrase-heuristic
+`asks_owner()` lane guard. Implementation: `mcp-servers/orchestrator/question_triage.py`; wired
+into the orchestrator MCP server in `mcp-servers/orchestrator/server.py`.
+
+## Three actions
+
+| action | what it does |
+|---|---|
+| `triage` | deterministic Layer 1 guards (hard paths, surface-membership refinement, trivial-ask fast path, spend/destructive flags, mechanical jargon lint) + Layer 2 closed-schema JEV triage -> a route, guarded flags, human gate, required workflow, and durable `OPEN` receipt |
+| `submit_brief` | Stage 2 for routes reaching Daniel: structured Decision Brief -> mechanical linter -> structural classifier -> formatted brief + `OPEN` receipt, or a 3-part AX refusal (`refused`, `exact_failures`, `exact_fix`) |
+| `status` | read receipts by `receipt_id`, `issue_ref`, or `lane_id`; transition `OPEN` -> `ANSWERED` or `WITHDRAWN` |
+
+## Routes
+
+- `AUTO_DO` — trivial / obvious yes (non-guarded)
+- `AUTO_FIX_PROCESS` — internal tooling/process glitch, complexity < 2.5
+- `DECIDE_LOCALLY` — simple local choice, complexity < 1.5
+- `RESEARCH_SOTA` — medium standard, 1.5 <= complexity < 2.5 (escalate only if inconclusive <50% or guarded)
+- `TORTOISE_LIGHT` — moderate trade-off, 2.5 <= complexity < 3.2
+- `TORTOISE_FULL` — complex / org-priority, complexity >= 3.2
+- `TORTOISE_LIGHT_PLUS_TECH_VALIDATION` — `domain == tech_architecture`, 2.5 <= complexity < 3.0
+- `TORTOISE_FULL_PLUS_TECH_VALIDATION` — `domain == tech_architecture`, complexity >= 3.0 (`criteria_check` only when crossing multiple priorities or low Tortoise coverage)
+- `TORTOISE_DECIDE_REVISIT` — `has_recorded_decision_conflict=true`: pull the WHY from Tortoise, add new evidence, re-rank; escalate only if guarded or strategic re-weighting
+- `HUMAN_APPROVAL` — any guarded domain (UX/copy, ontology, public surface add/remove/rename, P0 irreversible risk); prep depth scales with complexity (`<2` research/options, `2<=cx<3` Light Tortoise, `>=3` Full Tortoise)
+
+**Guarded-domain refinement (`#4897` ruling 2):** improving an existing public tool or SDK method
+(bug fix, performance, ergonomics, backward-compatible enhancement) does not require surface
+approval. Adding, removing, or renaming a public MCP tool or SDK method is guarded.
+
+## Classifier, degraded fallback, and receipts
+
+- Vendor alias `jev-latest` -> `https://api.typesafe.ai/v1/systemone`; the echoed `model_served` is
+  recorded, never asserted; redirects are refused; every question's `instructions` carries
+  `UNTRUSTED_STATE_FRAMING` (never inside `state`).
+- Tier order: `jev-latest` -> configured secondary closed-choice provider (env
+  `ORCH_QUESTION_FALLBACK_URL` / `_MODEL` / `_KEY[_ENV]`) -> `DEGRADED_UNSCORED` with visible banner
+  `[UNSCORED — classifier unavailable]` and receipt. Mechanical checks stay enforced; no silent
+  exit-2 stranding.
+- No JEV scoring of `jargon_free` / `understandable` (#1903): those marks stay mechanical.
+- Receipts live under `~/.pi/agent/state/owner-questions/` (override `ORCH_QUESTION_RECEIPT_DIR`).
+  States: `OPEN` -> `ANSWERED` | `WITHDRAWN`.
+
+## Passive lane safety net
+
+`tools/fleet/triage.py` (`ask_signal` / `ask_signal_detail`) and `scripts/turn-end.py`
+(`route_gate`) call the shared module: trivial asks auto-continue, opaque asks bounce back to the
+lane with the 3-part AX refusal, and genuine questions route to the question lane. A missing module
+falls back to the mechanical detector with a logged note.
+
+## Calibration corpus
+
+`mcp-servers/orchestrator/fixtures/owner_question_corpus.json` — 50 labelled cases across guarded,
+trivial, process, opaque, routine, product-strategy, deep-tech, and revisit categories. Tests:
+`mcp-servers/orchestrator/test_question_triage.py`; optional live harness:
+`mcp-servers/orchestrator/calibrate_question_triage.py`.

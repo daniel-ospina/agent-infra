@@ -2,6 +2,13 @@
 """
 ask-owner — gate a lane's question before it reaches the owner.
 
+DEPRECATED (agent-infra#4897): superseded by the unified `orchestrator:owner_question` MCP tool
+(`mcp-servers/orchestrator/question_triage.py`). This script remains as a legacy compatibility
+shim for existing heartbeat/scan callers and its regression suite; new callers should use
+`owner_question(action="triage" | "submit_brief" | "status")`, which adds deterministic guarded
+domains, two-stage JEV triage, Light/Full Tortoise routing, durable OPEN/ANSWERED/WITHDRAWN
+receipts, and loud DEGRADED_UNSCORED fallback.
+
 The queue is the `owner-decision` label. This script decides whether a question
 EARNED that label, and if not, posts back exactly what is missing.
 
@@ -34,6 +41,12 @@ Exit: 0 = passed and labelled · 1 = bounced (posted back to the lane) ·
           grep for `UNSCORED` to decide whether a question was routed: read the exit code, which
           is 2 on every one of those paths.
 """
+
+DEPRECATION_NOTICE = (
+    "DEPRECATED: scripts/ask-owner.py is superseded by the tracked orchestrator:owner_question "
+    "MCP tool (mcp-servers/orchestrator/question_triage.py, agent-infra#4897). Legacy scan/gate "
+    "behaviour is preserved here for existing callers."
+)
 
 import json
 import os
@@ -1539,6 +1552,8 @@ def score_text(text, repeat=1):
 
 
 def main(argv):
+    if os.environ.get("ASK_OWNER_SILENCE_DEPRECATION") != "1" and "--scan" not in argv:
+        print(DEPRECATION_NOTICE, file=sys.stderr)
     if len(argv) < 1:
         print(__doc__)
         return 2

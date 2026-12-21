@@ -48,6 +48,9 @@ Each case names the failure it excludes:
     S14 an illegal `state` filter is a tool ERROR, never a confident `counts = 0`
     S21 `fleet.branch_watch` (#4340) is ONE tool with a read-only arm and a mutating arm: `--read-only`
         still ANSWERS `status` and refuses only `notify`, and `repo` is never implicit
+S22 `owner_question` (#4897) is ONE unified tool with `triage` / `submit_brief` / `status`:
+        deterministic trivial -> AUTO_DO, guarded -> HUMAN_APPROVAL with 3-part AX capable brief
+        validation, degraded classifier -> loud DEGRADED_UNSCORED receipt, status transitions.
 """
 
 # The surface pin lives in `server.APPROVED_SURFACE`; it is restated here ON PURPOSE so that changing the
@@ -55,7 +58,7 @@ Each case names the failure it excludes:
 APPROVED = [
     "lane.list", "lane.show", "lane.artifact", "fleet.census", "pr.queue", "claim.check",
     "lane.dispatch", "box.exec", "pr.review_record", "pr.closure_audit", "fleet.reminder",
-    "fleet.beat_checkpoint", "fleet.branch_watch",
+    "fleet.beat_checkpoint", "fleet.branch_watch", "owner_question",
 ]
 READ_ONLY_NAMES = ["lane.list", "lane.show", "lane.artifact", "fleet.census", "pr.queue", "claim.check",
                    "pr.review_record", "pr.closure_audit"]
@@ -1543,12 +1546,18 @@ def test_T_read_only_mode_refuses_every_mutating_tool(tmp_path, monkeypatch):
     """The §13 Q5 seam: one switch, and every mutating tool refuses with a TYPED refusal."""
     monkeypatch.setenv("ORCH_MCP_READ_ONLY", "1")
     mod = server_mod(monkeypatch)
-    for name, args in (("lane.dispatch", {"name": "L", "worktree": "/tmp", "brief": "/tmp/x"}),
-                       ("box.exec", {"box": "b", "argv": ["uname"]}),
-                       ("fleet.reminder", {"action": "set", "message": "m"}),
-                       ("fleet.beat_checkpoint", {"action": "write", "state": {"a": "b"}}),
-                       ("fleet.branch_watch", {"op": "notify", "repo": "/tmp", "branches": ["b"],
-                                              "workspace": "w"})):
+    calls = {
+        "lane.dispatch": {"name": "L", "worktree": "/tmp", "brief": "/tmp/x"},
+        "box.exec": {"box": "b", "argv": ["uname"]},
+        "fleet.reminder": {"action": "set", "message": "m"},
+        "fleet.beat_checkpoint": {"action": "write", "state": {"a": "b"}},
+        "fleet.branch_watch": {"op": "notify", "repo": "/tmp", "branches": ["b"],
+                               "workspace": "w"},
+        "owner_question": {"action": "triage", "question": "Should I continue?"},
+    }
+    assert set(calls) == set(mod.MUTATING_TOOL_NAMES), (
+        "every mutating tool must be exercised by the read-only refusal test")
+    for name, args in calls.items():
         is_err, payload = one(mod, name, args)
         assert is_err and payload["refused"] == "read-only", (name, payload)
 
@@ -3220,3 +3229,103 @@ def test_FRAME_4_reload_smoke_all_lines_bounded_without_closing_transport(monkey
     payload = json.loads(big["result"]["content"][0]["text"])
     assert payload["frame_truncated"] is True
     assert sum(1 for r in parsed if "result" in r and "tools" in r["result"]) == 2
+
+
+# ── S22 — owner_question (#4897): one unified tool, three actions ─────────────────────────────
+
+def _owner_env(monkeypatch, tmp_path):
+    monkeypatch.delenv("TYPESAFE_API_KEY", raising=False)
+    monkeypatch.delenv("JEV_API_KEY", raising=False)
+    monkeypatch.delenv("ORCH_QUESTION_FALLBACK_URL", raising=False)
+    home = tmp_path / "owner-home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.delenv("CELL_HOME", raising=False)
+    receipts = tmp_path / "receipts"
+    monkeypatch.setenv("ORCH_QUESTION_RECEIPT_DIR", str(receipts))
+    return receipts
+
+
+def test_S22_owner_question_triage_trivial_and_degraded_guarded(env, monkeypatch, tmp_path):
+    mod = env[0]
+    receipts = _owner_env(monkeypatch, tmp_path)
+
+    is_err, trivial = call(mod, "owner_question", {
+        "action": "triage", "question": "Should I continue with the next step?",
+        "issue_ref": "agent-infra#4897"})
+    assert is_err is False, trivial
+    assert trivial["route"] == "AUTO_DO" and trivial["human_gate"] is False, trivial
+    assert trivial["classifier_tier"] == "deterministic", trivial
+    assert trivial["receipt_id"], trivial
+    assert (receipts / (trivial["receipt_id"] + ".json")).is_file()
+
+    is_err, guarded = call(mod, "owner_question", {
+        "action": "triage",
+        "question": "Should we rewrite the pricing page copy?",
+        "touched_files": ["website/pricing.md"], "issue_ref": "agent-infra#4897"})
+    assert guarded["route"] == "HUMAN_APPROVAL", guarded
+    assert guarded["human_gate"] is True, guarded
+    assert guarded["degraded"] is True and guarded["classifier_tier"] == "DEGRADED_UNSCORED", guarded
+    assert "DEGRADED_UNSCORED" == guarded["status"], guarded
+    assert guarded["banner"] == "[UNSCORED — classifier unavailable]", guarded
+
+    # A string touched_files is coerced to one path, never iterated by character.
+    is_err, coerced = call(mod, "owner_question", {
+        "action": "triage", "question": "Routine change", "touched_files": "apps/web/page.tsx"},
+    )
+    assert coerced["route"] == "HUMAN_APPROVAL" and "ux" in coerced["guarded_flags"], coerced
+
+
+def test_S22_owner_question_submit_brief_refusal_and_degraded_pass(env, monkeypatch, tmp_path):
+    mod = env[0]
+    _owner_env(monkeypatch, tmp_path)
+
+    is_err, refused = call(mod, "owner_question", {
+        "action": "submit_brief", "title": "Blocked",
+        "gate_type": "decision", "context": "issue #1234 is blocked, pick Option B",
+        "options": ["Option A", "Option B"], "route": "HUMAN_APPROVAL",
+        "research_and_contradiction_check": "checked",
+        "recommendation": "Option B"})
+    assert is_err is True and refused["refused"] is True, refused
+    assert refused["exact_failures"] and refused["exact_fix"], refused
+    codes = {f["code"] for f in refused["exact_failures"]}
+    assert "unexplained_reference" in codes, codes
+
+    good = {
+        "action": "submit_brief",
+        "title": "Choose the pricing page layout",
+        "gate_type": "approval", "route": "HUMAN_APPROVAL",
+        "context": "We are rewriting the pricing page headline and want your approval on the wording.",
+        "options": [
+            {"label": "A", "description": "Plain headline", "analysis": "Easier to scan but less distinctive."},
+            {"label": "B", "description": "Value headline", "analysis": "More persuasive but needs proof points."}],
+        "research_and_contradiction_check": "No recorded decision applies; checked the ontology and prior briefs.",
+        "recommendation": "Option B, because it states the customer outcome clearly.",
+    }
+    is_err, passed = call(mod, "owner_question", good)
+    assert is_err is False and passed["refused"] is False, passed
+    assert passed["degraded"] is True and passed["banner"] in passed["brief"], passed
+    rid = passed["receipt_id"]
+    assert passed["state"] == "OPEN" and rid, passed
+
+    is_err, answered = call(mod, "owner_question", {
+        "action": "status", "receipt_id": rid, "state": "ANSWERED",
+        "note": "Owner approved option B"})
+    assert is_err is False and answered["updated"] is True, answered
+    assert answered["receipt"]["state"] == "ANSWERED", answered["receipt"]
+    is_err, again = call(mod, "owner_question", {
+        "action": "status", "receipt_id": rid, "state": "WITHDRAWN"})
+    assert is_err is True and again["refused"] is True, again
+
+
+def test_S22_owner_question_read_only_refuses_mutations(env, monkeypatch, tmp_path):
+    mod = env[0]
+    _owner_env(monkeypatch, tmp_path)
+    server_mod = _load(_SERVER, "orchestrator_mcp_owner_readonly")
+    server = server_mod.Server(server_mod.Modules(), read_only=True)
+    for args in ({"action": "triage", "question": "Should I continue?"},
+                 {"action": "submit_brief", "title": "T", "gate_type": "decision"},
+                 {"action": "status", "receipt_id": "x", "state": "ANSWERED"}):
+        is_err, payload = server.call("owner_question", args)
+        assert is_err is True and payload["reason"] == "read-only", (args, payload)
+        assert payload["refused"] == "read-only"
