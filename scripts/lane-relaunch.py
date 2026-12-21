@@ -683,7 +683,7 @@ def main() -> int:
         # ⛔ A CRASH IS NOT A DRY RUN AND NOT AN UNCONFIRMED SEND. It must never inherit either
         # label or exit 4, because the operator's next move is chosen on this line.
         obs = {"ws": a.ws, "error": True, "confirmed": False, "refused": False, "sent": False,
-               "elapsed_s": 0.0,
+               "delivery_verdict": None, "elapsed_s": 0.0,
                "reason": "relaunch RAISED %s: %s" % (exc.__class__.__name__, exc)}
 
     if a.json:
