@@ -1328,6 +1328,8 @@ printf '*.egg-info/\n' >>"$REPO/.gitignore"
 printf 'data/\n' >>"$REPO/.gitignore"
 printf '.husky/_/\n' >>"$REPO/.gitignore"
 printf '.husky/pre-commit\n' >>"$REPO/.gitignore"
+printf '.husky/_foo\n' >>"$REPO/.gitignore"
+printf 'sub/.husky/_/\n' >>"$REPO/.gitignore"
 # `sub/` must hold a TRACKED file or git collapses the whole directory to a
 # single `!! sub/` entry and the nested `__pycache__/` never appears on its own
 # — the estate's `tests/__pycache__/` rows exist for exactly this reason.
@@ -1378,6 +1380,12 @@ printf '#!/bin/sh\n' >"$WT_HUSKY_SHIM/.husky/_/husky.sh"
 WT_HUSKY_HOOK="$(add_named_wt "$REPO" "$ENV-husky-hook" feat/g2-husky-hook)"
 mkdir -p "$WT_HUSKY_HOOK/.husky"
 printf '#!/bin/sh\necho custom\n' >"$WT_HUSKY_HOOK/.husky/pre-commit"
+WT_HUSKY_PREFIX="$(add_named_wt "$REPO" "$ENV-husky-prefix" feat/g2-husky-prefix)"
+mkdir -p "$WT_HUSKY_PREFIX/.husky"
+printf 'keep\n' >"$WT_HUSKY_PREFIX/.husky/_foo"
+WT_HUSKY_NESTED="$(add_named_wt "$REPO" "$ENV-husky-nested" feat/g2-husky-nested)"
+mkdir -p "$WT_HUSKY_NESTED/sub/.husky/_"
+printf '#!/bin/sh\n' >"$WT_HUSKY_NESTED/sub/.husky/_/husky.sh"
 OUT="$(run_reaper $ENV --dry-run --repo "$REPO")"
 assert_contains "$(row_for "$OUT" "$WT_DIRTY")" "reason=dirty" "G2a tracked modification => preserve dirty"
 assert_contains "$(row_for "$OUT" "$WT_DIRTY")" "base.txt" "G2a dirty reason names the offending path"
@@ -1389,6 +1397,8 @@ assert_contains "$(row_for "$OUT" "$WT_DATA")" "reason=ignored-artifact" "G2e gi
 assert_contains "$(row_for "$OUT" "$WT_SPACE")" "reason=reclaimable" "G2f a spaced regenerable-cache path must not split the unquoted deletion payload"
 assert_contains "$(row_for "$OUT" "$WT_HUSKY_SHIM")" "reason=reclaimable" "G2-husky .husky/_/ shim-only => reclaimable"
 assert_contains "$(row_for "$OUT" "$WT_HUSKY_HOOK")" "reason=ignored-artifact" "G2-husky custom .husky/pre-commit => preserve"
+assert_contains "$(row_for "$OUT" "$WT_HUSKY_PREFIX")" "reason=ignored-artifact" "G2-husky .husky/_foo prefix collision => preserve"
+assert_contains "$(row_for "$OUT" "$WT_HUSKY_NESTED")" "reason=ignored-artifact" "G2-husky nested sub/.husky/_/ => preserve"
 run_reaper $ENV --apply --repo "$REPO" >/dev/null 2>&1
 assert_dir "$WT_DIRTY" "G2a --apply preserves the dirty worktree"
 assert_dir "$WT_IGN" "G2b --apply preserves the ignored-artifact worktree"
@@ -1398,6 +1408,8 @@ assert_dir "$WT_DATA" "G2e --apply preserves the non-cache ignored-artifact work
 assert_nodir "$WT_SPACE" "G2f --apply removes the spaced-cache worktree (no partial rm -rf of the tracked sibling)"
 assert_nodir "$WT_HUSKY_SHIM" "G2-husky --apply removes the .husky/_/ shim-only worktree"
 assert_dir "$WT_HUSKY_HOOK" "G2-husky --apply preserves the custom .husky/pre-commit worktree"
+assert_dir "$WT_HUSKY_PREFIX" "G2-husky --apply preserves the .husky/_foo prefix collision worktree"
+assert_dir "$WT_HUSKY_NESTED" "G2-husky --apply preserves the nested sub/.husky/_/ worktree"
 assert_eq "$("$REAL_GIT" -C "$REPO" branch --list feat/g2-eph | wc -l | tr -d ' ')" "1" \
     "G2c branch ref survives the checkout removal"
 
