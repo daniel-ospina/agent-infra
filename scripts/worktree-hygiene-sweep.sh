@@ -301,14 +301,53 @@ prereq_probe() {
         fi
     done
     printf 'ok\tbranch-reaper\t%s\n' "$REAPER"
-    if command -v python3 >/dev/null 2>&1; then
-        printf 'ok\tpython3\t%s\n' "$(command -v python3)"
+    resolve_branch_reaper_python
+    if [ -n "$REAPER_PY_BIN" ]; then
+        printf 'ok\tpython3\t%s\n' "$REAPER_PY_DESC"
     else
-        printf 'MISSING\tpython3\tthe branch half runs `python3 tools/branch_reaper.py`; with no python3 on PATH it cannot run\n'
+        printf 'MISSING\tpython3\tthe branch half runs `tools/branch_reaper.py` (Python >= 3.12); neither <repo>/.venv/bin/python, python3, nor uv resolved on PATH\n'
         PREREQ_UNMET=$((PREREQ_UNMET + 1))
-        PREREQ_WHY="${PREREQ_WHY}missing python3 (the branch half cannot run)"$'\n'
+        PREREQ_WHY="${PREREQ_WHY}missing python >= 3.12 (the branch half cannot run)"$'\n'
     fi
     return 0
+}
+
+# Prefer <repo>/.venv/bin/python (>=3.12), then python3 (>=3.12), then `uv run python`,
+# then bare python3 (so stub/legacy PATHs still execute and report Python's own error).
+python_is_312_plus() {
+    "$1" -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 12) else 1)' >/dev/null 2>&1
+}
+
+resolve_branch_reaper_python() {
+    REAPER_PY_BIN=""
+    REAPER_PY_USE_UV=0
+    REAPER_PY_DESC=""
+    if [ -x "$REPO/.venv/bin/python" ] && python_is_312_plus "$REPO/.venv/bin/python"; then
+        REAPER_PY_BIN="$REPO/.venv/bin/python"
+        REAPER_PY_DESC="$REAPER_PY_BIN"
+        return 0
+    fi
+    if command -v python3 >/dev/null 2>&1; then
+        local sys_py
+        sys_py="$(command -v python3)"
+        if python_is_312_plus "$sys_py"; then
+            REAPER_PY_BIN="$sys_py"
+            REAPER_PY_DESC="$sys_py"
+            return 0
+        fi
+    fi
+    if command -v uv >/dev/null 2>&1; then
+        REAPER_PY_BIN="$(command -v uv)"
+        REAPER_PY_USE_UV=1
+        REAPER_PY_DESC="$REAPER_PY_BIN run python"
+        return 0
+    fi
+    if command -v python3 >/dev/null 2>&1; then
+        REAPER_PY_BIN="$(command -v python3)"
+        REAPER_PY_DESC="$REAPER_PY_BIN"
+        return 0
+    fi
+    return 1
 }
 
 if [ "$PREFLIGHT_ONLY" = 1 ]; then
@@ -423,10 +462,17 @@ if git -C "$REPO" worktree add --detach "$run_wt" origin/main >/dev/null 2>&1; t
         report_path="$STATE_DIR/branch-reaper-report.md"
     fi
     # shellcheck disable=SC2086  # bundle_arg is a flag pair, empty in dry-run
-    ( cd "$run_wt" && python3 "$REAPER" $([ "$MODE" = apply ] && echo --apply) \
-        $bundle_arg \
-        --report "$report_path" \
-        --json ) > "$STATE_DIR/branch-reaper.json" 2>>"$LOG"
+    if [ "$REAPER_PY_USE_UV" = 1 ]; then
+        ( cd "$run_wt" && "$REAPER_PY_BIN" run python "$REAPER" $([ "$MODE" = apply ] && echo --apply) \
+            $bundle_arg \
+            --report "$report_path" \
+            --json ) > "$STATE_DIR/branch-reaper.json" 2>>"$LOG"
+    else
+        ( cd "$run_wt" && "$REAPER_PY_BIN" "$REAPER" $([ "$MODE" = apply ] && echo --apply) \
+            $bundle_arg \
+            --report "$report_path" \
+            --json ) > "$STATE_DIR/branch-reaper.json" 2>>"$LOG"
+    fi
     reaper_rc=$?
     log "branch reaper: mode=$MODE rc=$reaper_rc report=$report_path"
     # Remove the throwaway checkout. NOT --force: if it somehow holds changes,

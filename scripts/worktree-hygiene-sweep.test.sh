@@ -479,6 +479,35 @@ assert_contains "$OUT" "worktree-hygiene: ARMED" "--status reports the armed sta
 rm -f "$ARM_FILE"
 
 echo ""
+echo "── T9. branch_reaper prefers <repo>/.venv/bin/python >=3.12 over older python3 ──"
+PY_REPO="$(mk_repo pyrepo)"
+mkdir -p "$PY_REPO/.venv/bin" "$T/oldpy"
+cat > "$PY_REPO/.venv/bin/python" <<'PYSHIM'
+#!/usr/bin/env bash
+if [ "${1:-}" = "-c" ]; then exit 0; fi
+echo "venv-python" >> "${FAKE_PY_PICK:-/dev/null}"
+echo '{"fixture": "venv"}'
+exit 0
+PYSHIM
+chmod +x "$PY_REPO/.venv/bin/python"
+cat > "$T/oldpy/python3" <<'PYSHIM'
+#!/usr/bin/env bash
+if [ "${1:-}" = "-c" ]; then exit 1; fi
+echo "old-python3" >> "${FAKE_PY_PICK:-/dev/null}"
+exit 3
+PYSHIM
+chmod +x "$T/oldpy/python3"
+rm -f "$T/py-pick.txt"
+reset_state
+sweep_env
+OUT="$(PATH="$T/oldpy:$PATH" FAKE_PY_PICK="$T/py-pick.txt" STUB_ENGINE_RC=0 STUB_ENGINE_ROWS_FILE="$ROWS_NONE" \
+    bash "$SWEEP" --repo "$PY_REPO" --engine "$STUB_ENGINE" 2>&1)"
+RC=$?
+assert_eq "$RC" "0" "T9 sweep succeeds using <repo>/.venv/bin/python >=3.12"
+assert_contains "$(cat "$T/py-pick.txt" 2>/dev/null)" "venv-python" "T9 picked <repo>/.venv/bin/python over older python3"
+assert_absent "$(cat "$T/py-pick.txt" 2>/dev/null)" "old-python3" "T9 did not invoke older system python3"
+
+echo ""
 echo "─────────────────────────────────────────────────────────────────"
 echo "PASS=$PASS FAIL=$FAIL"
 [ "$FAIL" -eq 0 ] || exit 1
