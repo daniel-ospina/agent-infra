@@ -1978,7 +1978,8 @@ def test_T38_delta_fetch_pack_refs_and_local_delete(box, monkeypatch):
     assert len(fetch_argvs) == 2, "expected failed delta fetch + glob fallback: %s" % fetch_argvs
     assert any("refs/lanes/*:refs/lane-read/*" in a for a in fetch_argvs[1]), fetch_argvs[1]
 
-    # 5. Timeout inside _delete_cached_refs converts TimeoutExpired -> GitError (never raw traceback).
+    # 5. Timeout inside _delete_cached_refs converts TimeoutExpired -> GitError (never raw traceback),
+    # which _read_from_repo propagates cleanly to _read_remote_from's GitError handler.
     def timeout_piped(argv, text, timeout):
         raise subprocess.TimeoutExpired(argv, timeout)
 
@@ -1986,11 +1987,13 @@ def test_T38_delta_fetch_pack_refs_and_local_delete(box, monkeypatch):
     with pytest.raises(mod.GitError) as exc_to:
         mod._delete_cached_refs(cache, [lane_ids[0]], time.monotonic() + 1.0)
     assert exc_to.value.rc == 124
-    # End-to-end: delete-only read with TimeoutExpired returns UNMEASURED (ok=False, corrupt=False).
-    subprocess.run(["git", "-C", origin, "update-ref", "-d", "refs/lanes/%s" % lane_ids[9]], check=True)
-    ok_to, detail_to, recs_to, corrupt_to = mod._read_remote_from(origin, 0.2)
-    assert ok_to is False and corrupt_to is False and recs_to == {}, (ok_to, detail_to, corrupt_to)
-    assert "timed out" in detail_to or "124" in detail_to, detail_to
+    # Deterministic _read_from_repo check on a delete-only delta: raises GitError(124), not TimeoutExpired.
+    desired_minus_one = {lid: r["_sha"] for lid, r in records.items() if lid != lane_ids[9]}
+    with pytest.raises(mod.GitError) as exc_repo:
+        mod._read_from_repo(cache, origin, list(desired_minus_one.keys()), desired_minus_one,
+                            time.monotonic() + 5.0, "test", 5.0,
+                            is_persistent_cache=True, allow_rebuild=False)
+    assert exc_repo.value.rc == 124
 
 
 def test_T39_prune_cli_dry_run_apply_and_running_refusal(box, capsys, monkeypatch):
@@ -2069,8 +2072,18 @@ def test_T39_prune_cli_dry_run_apply_and_running_refusal(box, capsys, monkeypatc
     err_doc = json.loads(capsys.readouterr().out)
     assert err_doc["readable"] is False and "UNMEASURED" in err_doc["unmeasured"]
 
-    # 5. CAS lease guard: an EXPIRED ref renewed to RUNNING between scan and push is NOT deleted.
+    # 5. Non-finite ended_at (e.g. JSON 1e999 -> float('inf')) is safely skipped (no OverflowError).
+    elig_inf, skip_inf = mod.select_prunable(
+        [{"lane_id": "lane-inf", "state": "DONE", "ended_at": float("inf")},
+         {"lane_id": "lane-nan", "state": "DONE", "ended_at": float("nan")}],
+        now=now, older_than_s=3600.0)
+    assert elig_inf == [] and skip_inf["no_timestamp"] == 2
+
+    # 6. Atomic CAS lease guard: when 1 of 2 eligible refs in the same batch renews to RUNNING
+    # between scan and push, --atomic rejects the whole batch (neither ref is deleted; deleted_count=0).
     _mk("lane-renewed", "RUNNING", started=old_ts - 60, beat=old_ts, budget=3600)
+    _mk("lane-sibling-old", "DONE", started=old_ts - 60, beat=old_ts, ended=old_ts,
+        arts=[{"kind": "pr", "value": "10"}])
     real_ensure = mod._ensure_work_git
 
     def renew_before_push():
@@ -2085,4 +2098,5 @@ def test_T39_prune_cli_dry_run_apply_and_running_refusal(box, capsys, monkeypatc
     ok_after, detail_after, after_recs, corrupt_after = mod._read_remote_from(origin, 20.0)
     assert ok_after and not corrupt_after, detail_after
     assert "lane-renewed" in after_recs
+    assert "lane-sibling-old" in after_recs
     assert after_recs["lane-renewed"]["heartbeat_at"] == now

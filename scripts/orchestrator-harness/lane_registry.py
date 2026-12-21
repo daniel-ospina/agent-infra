@@ -2140,9 +2140,11 @@ def _prune_ref_ts(row: Dict[str, Any]) -> int:
         ref_ts = row.get("lease_until") or row.get("heartbeat_at")
     if isinstance(ref_ts, bool):
         return 0
+    if isinstance(ref_ts, float) and not math.isfinite(ref_ts):
+        return 0
     try:
         ts_int = int(ref_ts) if ref_ts is not None else 0
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return 0
     return ts_int if ts_int > 0 else 0
 
@@ -2249,7 +2251,7 @@ def cmd_prune(args: argparse.Namespace) -> int:
             lease_args = ["--force-with-lease=%s/%s:%s" % (NS, r["lane_id"], str(r.get("_sha") or ""))
                           for r in chunk]
             refspecs = [":%s/%s" % (NS, r["lane_id"]) for r in chunk]
-            rc, _o, err = _git(["-C", repo, "push", "--quiet"] + lease_args + [url] + refspecs,
+            rc, _o, err = _git(["-C", repo, "push", "--quiet", "--atomic"] + lease_args + [url] + refspecs,
                                args.timeout, check=False)
             if rc != 0:
                 payload["deleted_count"] = deleted
