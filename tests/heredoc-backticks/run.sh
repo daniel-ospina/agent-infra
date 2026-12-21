@@ -598,6 +598,89 @@ else
   bad "fail-closed: broken MUST_DERIVE expected rc=2 + bin/harness, got rc=$LAST_RC: $LAST_OUT"
 fi
 
+# Fail-closed extractor: Hdoc emitted outside "Redirs": [ must exit 2 (#4898)
+cat > "$TMPD/bad-hdoc-shfmt" <<'EOF'
+#!/bin/sh
+if [ "${1:-}" = "-l" ]; then
+  exit 0
+fi
+cat >/dev/null
+printf '{\n\t"Hdoc": {\n\t\t"Backquotes": true,\n\t\t"SglQuoted": true\n\t}\n}\n'
+EOF
+chmod +x "$TMPD/bad-hdoc-shfmt"
+LAST_OUT="$(SHFMT_BIN="$TMPD/bad-hdoc-shfmt" bash "$GUARD" "$FIX/bare.sh" 2>&1)"
+LAST_RC=$?
+if [ "$LAST_RC" -eq 2 ] && grep -q 'HDOC_OUTSIDE_REDIRS' <<<"$LAST_OUT"; then
+  ok "fail-closed: Hdoc outside Redirs exits 2 (HDOC_OUTSIDE_REDIRS)"
+else
+  bad "fail-closed: Hdoc outside Redirs expected rc=2 + HDOC_OUTSIDE_REDIRS, got rc=$LAST_RC: $LAST_OUT"
+fi
+
+# Fail-closed Stage B worker branches: pass Stage 1 canary + Stage A, then trip Stage B awk/shfmt (#4898)
+cat > "$TMPD/stageb-shfmt" <<'EOF'
+#!/bin/sh
+if [ "${1:-}" = "-l" ]; then
+  exit 0
+fi
+body="$(cat)"
+case "$body" in
+  *"cat <<EOF"*|*"cat <<'EOF'"*)
+    if [ "${STAGEB_COUNT_FILE:-}" != "" ] && [ -f "$STAGEB_COUNT_FILE" ]; then
+      cnt="$(cat "$STAGEB_COUNT_FILE")"
+      if [ "$cnt" -ge 2 ]; then
+        if [ "${STAGEB_MODE:-awk}" = "shfmt" ]; then
+          exit 9
+        fi
+        printf '{\n\t"Hdoc": {\n\t}\n}\n'
+        exit 0
+      fi
+      printf '%s\n' $((cnt + 1)) > "$STAGEB_COUNT_FILE"
+    fi
+    printf '{\n\t"Stmts": [\n\t\t{\n\t\t\t"Redirs": [\n\t\t\t\t{\n\t\t\t\t\t"Hdoc": {\n\t\t\t\t\t\t"Backquotes": true,\n\t\t\t\t\t\t"SglQuoted": true\n\t\t\t\t\t}\n\t\t\t\t}\n\t\t\t]\n\t\t}\n\t]\n}\n'
+    ;;
+  *)
+    exit 0
+    ;;
+esac
+EOF
+chmod +x "$TMPD/stageb-shfmt"
+printf '0\n' > "$TMPD/sb-cnt-awk"
+LAST_OUT="$(STAGEB_COUNT_FILE="$TMPD/sb-cnt-awk" STAGEB_MODE=awk SHFMT_BIN="$TMPD/stageb-shfmt" bash "$GUARD" "$FIX/bare.sh" 2>&1)"
+LAST_RC=$?
+if [ "$LAST_RC" -eq 2 ] && grep -q 'STAGE_B_AWK_FAILED' <<<"$LAST_OUT"; then
+  ok "fail-closed: Stage B worker awk error exits 2 (STAGE_B_AWK_FAILED)"
+else
+  bad "fail-closed: Stage B worker awk error expected rc=2 + STAGE_B_AWK_FAILED, got rc=$LAST_RC: $LAST_OUT"
+fi
+
+printf '0\n' > "$TMPD/sb-cnt-shfmt"
+LAST_OUT="$(STAGEB_COUNT_FILE="$TMPD/sb-cnt-shfmt" STAGEB_MODE=shfmt SHFMT_BIN="$TMPD/stageb-shfmt" bash "$GUARD" "$FIX/bare.sh" 2>&1)"
+LAST_RC=$?
+if [ "$LAST_RC" -eq 2 ] && grep -q 'STAGE_B_SHFMT_FAILED' <<<"$LAST_OUT"; then
+  ok "fail-closed: Stage B worker shfmt non-zero exit is caught (STAGE_B_SHFMT_FAILED)"
+else
+  bad "fail-closed: Stage B worker shfmt failure expected rc=2 + STAGE_B_SHFMT_FAILED, got rc=$LAST_RC: $LAST_OUT"
+fi
+
+# Mixed redirects + multiple quoted/unquoted heredocs in one file (#4898)
+cat > "$FIX/mixed_redirs.sh" <<'FIXEOF'
+echo hi >/dev/null 2>&1
+cat <<'SAFE'
+`not_live`
+SAFE
+echo mid >/dev/null
+cat <<LIVE
+`id`
+LIVE
+echo tail 2>&1
+FIXEOF
+run_guard "$FIX" "mixed_redirs.sh"
+if [ "$LAST_RC" -eq 1 ] && grep -q 'unquoted-heredoc-backtick' <<<"$LAST_OUT"; then
+  ok "positive: mixed_redirs.sh preserves unquoted heredoc across non-Hdoc/quoted Redirs (rc=1)"
+else
+  bad "positive: mixed_redirs.sh expected rc=1 + unquoted-heredoc-backtick, got rc=$LAST_RC: $LAST_OUT"
+fi
+
 echo "── 6. Live repository sweep ──"
 LIVE_OUT="$(bash "$GUARD" 2>&1)"
 LIVE_RC=$?

@@ -184,16 +184,17 @@ jobs:
 
   heredoc-backticks:
     # #4838 — real mvdan/shfmt AST guard for live backticks in unquoted heredocs (digest-pinned image).
+    # #4898 — step bounds raised 5 -> 10m (job backstop 35 > 10+10+10=30) alongside Stage B Hdoc JSON streaming.
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@v4
         timeout-minutes: 10
       - name: Unquoted-heredoc backtick AST guard (#4838)
-        timeout-minutes: 5
+        timeout-minutes: 10
         run: bash scripts/check-heredoc-backticks.sh
       - name: heredoc-backticks guard suite (fixtures, opt-out, baseline, fail-closed)
-        timeout-minutes: 5
+        timeout-minutes: 10
         run: bash tests/heredoc-backticks/run.sh
 
   search-cost:
