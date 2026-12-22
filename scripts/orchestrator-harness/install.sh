@@ -910,35 +910,11 @@ HARNESS_PIN="${HARNESS_PIN:-$HOME/.pi/agent/state/HARNESS-PIN}"
 # ⛔ THE INSTALLER'S OWN SOURCE IS NOT EVIDENCE OF THE PIN. `install.sh` runs from a checkout that may
 # be ahead of, behind, or off the pin's line; taking its directory as "the harness" is precisely how a
 # copy became the thing in service. It is used for ONE thing: locating the materialiser.
-# The ONE parser for a rendered plist's program: the pin block reads the INSTALLED job with it (to
-# find a live-only entrypoint) and the post-render assertion reads its own render with it. Two parsers
-# would let the two answers disagree.
-plist_program() { # <plist> -> the program the job execs (first non-interpreter element, else `Program`)
-  # ⛔ THE FILE IS FLATTENED FIRST, THEN THE ARRAY'S <string> ELEMENTS ARE MATCHED IN DOCUMENT ORDER.
-  # Both of the previous parsers keyed on LAYOUT and lost: `sed 's|.*<string>\(.*\)</string>.*|\1|p'`
-  # returns `a</string><string>b` on a ONE-LINE array (which a hand-edited plist is), and a
-  # `for tok in $(awk …)` loop WORD-SPLITS a program path containing a space. The repo already records
-  # the measurement that live plists and rendered templates differ in layout
-  # (`orchestrator-bringup.sh`'s flatten-then-match), so this does the same: flatten, extract the
-  # ProgramArguments body, match each element with an awk loop (not field splitting), then take the first
-  # element that is not a flag and not an interpreter. Only then the `Program` key, also flattened.
-  local flat args prog
-  [ -f "$1" ] || return 0
-  flat="$(tr '\n' ' ' < "$1" 2>/dev/null || true)"
-  args="$(printf '%s' "$flat" | sed -n 's:.*<key>ProgramArguments</key>[[:space:]]*<array>\(.*\)</array>.*:\1:p')"
-  prog="$(printf '%s' "$args" | awk '
-    { s = $0
-      while (match(s, /<string>[^<]*<\/string>/)) {
-        v = substr(s, RSTART + 8, RLENGTH - 17)
-        print v
-        s = substr(s, RSTART + RLENGTH)
-      } }' \
-    | awk '!(/^-/) && !/(^|\/)(ba|z|k)?sh$/ && !/\/env$/ { print; exit }')"
-  if [ -z "$prog" ]; then
-    prog="$(printf '%s' "$flat" | sed -n 's:.*<key>Program</key>[[:space:]]*<string>\([^<]*\)</string>.*:\1:p')"
-  fi
-  printf '%s' "$prog"
-}
+# The ONE parser for a rendered plist's program lives in plist-program.sh, shared with mac-self-pin.sh
+# so the installer and the stale-plist repair cannot disagree about what an installed job executes.
+[ -f "$HERE/plist-program.sh" ] || { echo "install.sh: plist-program.sh is missing beside install.sh" >&2; exit 78; }
+# shellcheck source=plist-program.sh
+. "$HERE/plist-program.sh"
 pin_refuse() { echo "❌ REFUSED (pin): $*" >&2; exit 78; }
 pin_say()    { echo "  · $*"; }
 # absent | path | unexaminable — `-e`/`-f` cannot tell "absent" from "I may not look", and a pin
@@ -1722,7 +1698,7 @@ DRIFTED=""
 # lane_registry.py (#3382) is the registry the harness's own lane-surface tools import to answer "did
 # this lane finish?"; a $O deployed without it makes every such caller import-fail, so it joins the
 # same union as the names above — this one from the #3382 branch, not from main.
-for f in orch-pin-exec.sh orch-loop.sh wt-lifecycle.sh launchd-controller.sh harness-refresh.sh rail-refusal.sh live-ownership.sh pr-owner-liveness.sh repo-slug.sh repo-target.sh claims.sh repo-authority.sh spawn-gate.sh gate-policy.sh lane-bound.sh cell-lane-preflight.sh reviewer-preflight.sh brief-gate.sh mandate-preflight.sh uv-env.sh dispatch-merge.sh lane.sh chain-merge.sh merge-one.sh fix-one.sh refresh-candidates.sh adopt-fix.sh nonblocking-dispatch.sh stall-fix.sh merged-not-closed.sh check-single-source.sh worker-terminal.sh cell-remote-dispatch.sh ci-queue.sh check-class.py nochk-resolve.py nochk-guard.sh merge-reminder.py box-status.sh gh-rest/gh gh-limit.py lane-merge.sh lane_registry.py merge-rate.sh key-gate.sh lane-env.sh lane-report-gate.sh controller-state.sh gh-auth.sh park-human.sh fix-push.sh branch-claim.sh branch-claim-hook.sh surface_policy.py; do
+for f in orch-pin-exec.sh orch-loop.sh wt-lifecycle.sh launchd-controller.sh harness-refresh.sh rail-refusal.sh live-ownership.sh pr-owner-liveness.sh plist-program.sh repo-slug.sh repo-target.sh claims.sh repo-authority.sh spawn-gate.sh gate-policy.sh lane-bound.sh cell-lane-preflight.sh reviewer-preflight.sh brief-gate.sh mandate-preflight.sh uv-env.sh dispatch-merge.sh lane.sh chain-merge.sh merge-one.sh fix-one.sh refresh-candidates.sh adopt-fix.sh nonblocking-dispatch.sh stall-fix.sh merged-not-closed.sh check-single-source.sh mac-self-pin.sh worker-terminal.sh cell-remote-dispatch.sh ci-queue.sh check-class.py nochk-resolve.py nochk-guard.sh merge-reminder.py box-status.sh gh-rest/gh gh-limit.py lane-merge.sh lane_registry.py merge-rate.sh key-gate.sh lane-env.sh lane-report-gate.sh controller-state.sh gh-auth.sh park-human.sh fix-push.sh branch-claim.sh branch-claim-hook.sh surface_policy.py; do
 # ⛔ THIS LIST IS A UNION, AND THE MERGE THAT PRODUCED THIS LINE IS THE RULE IN ACTION (#4260 × #4292):
 # main appended `fix-push.sh` (below) and this branch appended `branch-claim.sh branch-claim-hook.sh`
 # (below) in the SAME hunk. Dropping either side would leave a file its caller executes UNCHECKED,
@@ -1769,9 +1745,10 @@ for f in orch-pin-exec.sh orch-loop.sh wt-lifecycle.sh launchd-controller.sh har
 # unseen one. If the brief ever stops naming the file the entry is owed a DELETION rather than kept for
 # symmetry: once nothing references it, presence would be guarding a file no lane runs.
   # ⛔ A FILE THE PIN DOES NOT CARRY YET CANNOT BE "DRIFTED" FROM IT (#3243 review cycle-2, F2): on a box
-  # installing ON the commit that introduces `orch-pin-exec.sh`, every run warned that the stub it had
-  # just seeded "differs from the PINNED tree" — noise from a verdict about a file the pin does not have.
-  [ "$f" = "orch-pin-exec.sh" ] && [ ! -f "$SHIPPED/$f" ] && continue
+  # installing ON the commit that introduces a listed file (first instance: `orch-pin-exec.sh`), every
+  # run warned that the stub it had just seeded "differs from the PINNED tree" — noise from a verdict
+  # about a file the pin does not have. The general rule: the pinned tree's absence is not drift of $O.
+  [ -f "$SHIPPED/$f" ] || continue
   [ -f "$O/$f" ] || { DRIFTED="$DRIFTED $f(missing)"; continue; }
   diff -q "$SHIPPED/$f" "$O/$f" >/dev/null 2>&1 || DRIFTED="$DRIFTED $f"
 done

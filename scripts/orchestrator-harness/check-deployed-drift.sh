@@ -106,7 +106,10 @@
 #      a recorded commit that is not an object in the repo -> exit 2.
 #   3. PAYLOAD (question (a)). Every manifest entry must be present in $O with the SAME sha256. A
 #      mismatch is an UNCOMMITTED EDIT, named, with which side is newer (the file's mtime vs the
-#      record's) — that is the shape that silently ate a fix. With only a stamp there is no manifest,
+#      record's) — that is the shape that silently ate a fix — EXCEPT a byte match against a consistent
+#      live PIN tree (HARNESS_PIN_FILE, HARNESS-PIN, or $O/HARNESS-PIN), which is classified STALE-RECORD
+#      (an unrecorded pin sync, not an edit)
+#      and does not set the uncommitted-edit token. With only a stamp there is no manifest,
 #      so the aggregate `payloadSha256` fold is compared instead and the report SAYS it cannot name
 #      the file.
 #   4. BYTES (question (b)). Every file the repo ships at the ref — depth 1 of the harness dir, in
@@ -123,8 +126,8 @@
 # itself calls `gh-limit.py` out as the file whose absence silently unserialised every harness `gh`
 # call (#2041). A glob repeated at 5 sites is how that happened, so every site reads HARNESS_EXTS.
 # ⛔ THE AGGREGATE PAYLOAD FOLD (`o_payload_hash`, below) DELIBERATELY STAYS `*.sh`-ONLY: it is a
-# digest CONTRACT with two writers (`install.sh`'s `prov_payload_hash`, `cloud-cell-supervisor.sh`'s
-# `o_payload_hash`), and widening it here alone would make every existing stamp disagree with its own
+# digest CONTRACT with three writers (`install.sh`'s `prov_payload_hash`, `cloud-cell-supervisor.sh`'s
+# `o_payload_hash`, `harness-provenance.sh`'s legacy-stamp refresh), and widening it here alone would make every existing stamp disagree with its own
 # live fold — a false DRIFT on every legacy box. `.py`/`.mjs` coverage comes from the per-file
 # manifest (half 3, the preferred record) and from this byte comparison (half 4), both of which name
 # the file instead of an opaque digest.
@@ -291,6 +294,51 @@ hu_dir_state() {
   done
   printf 'absent'
 }
+# The live pin record is a box fact like `O`; default it the way the Mac/cell consumers do only when
+# it is UNSET (a set-but-empty value stays empty so hermetic fixtures can opt out).
+# ⛔ CELL_HOME FIRST, BUT FALL BACK TO HOME when the cell root carries no record: the repo's recorded
+# two-root shape (check-farm-drift.test.sh §24, #3133) has install.sh rooting records at HOME and
+# harness-apply-pass.sh at CELL_HOME, so neither root may be silently ignored.
+_pinbase_chosen=""; _hpfbase=""
+_probe_record() { # <path> -> 0 when it should be used (path), brk on unexaminable, 1 absent
+  local st
+  st="$(hu_path_state "$1")"
+  case "$st" in
+    path) return 0 ;;
+    absent) return 1 ;;
+    *) brk "the pin record candidate $1 cannot be EXAMINED — the live pin comparison cannot be performed (never a pass)"; return 1 ;;
+  esac
+}
+if [ -z "${HARNESS_PIN_FILE+x}" ]; then
+  for _pb in "${CELL_HOME:-}" "${HOME:-}"; do
+    [ -n "$_pb" ] || continue
+    if _probe_record "$_pb/.harness-path"; then HARNESS_PIN_FILE="$_pb/.harness-path"; _hpfbase="$_pb"; break; fi
+  done
+elif [ "$(hu_path_state "$HARNESS_PIN_FILE")" = "absent" ]; then
+  # A caller (harness-apply-pass.sh) may pass a CELL_HOME-rooted path unconditionally (even without
+  # exporting CELL_HOME); on the two-root install.sh-at-HOME shape that path is absent, so fall back
+  # to the HOME record when it is present (shape-based, independent of ambient CELL_HOME).
+  case "$HARNESS_PIN_FILE" in
+    */.harness-path)
+      if [ -n "${HOME:-}" ] && [ "$HARNESS_PIN_FILE" != "$HOME/.harness-path" ] && _probe_record "$HOME/.harness-path"; then
+        HARNESS_PIN_FILE="$HOME/.harness-path"; _hpfbase="$HOME"
+      fi ;;
+  esac
+fi
+if [ -z "${HARNESS_PIN+x}" ]; then
+  for _pb in "${CELL_HOME:-}" "${HOME:-}"; do
+    [ -n "$_pb" ] || continue
+    if _probe_record "$_pb/.pi/agent/state/HARNESS-PIN"; then HARNESS_PIN="$_pb/.pi/agent/state/HARNESS-PIN"; _pinbase_chosen="$_pb"; break; fi
+  done
+elif [ "$(hu_path_state "$HARNESS_PIN")" = "absent" ]; then
+  case "$HARNESS_PIN" in
+    */.pi/agent/state/HARNESS-PIN)
+      if [ -n "${HOME:-}" ] && [ "$HARNESS_PIN" != "$HOME/.pi/agent/state/HARNESS-PIN" ] && _probe_record "$HOME/.pi/agent/state/HARNESS-PIN"; then
+        HARNESS_PIN="$HOME/.pi/agent/state/HARNESS-PIN"; _pinbase_chosen="$HOME"
+      fi ;;
+  esac
+fi
+[ -n "${_hpfbase:-}" ] || _hpfbase="${CELL_HOME:-${HOME:-}}"
 # ⛔ TWO VERDICTS, ONE EXIT CODE (#2231). `--surface` asks a question that does not need $O, so a box
 # with no deployed copy must be able to answer it. Without the flag the old contract is untouched:
 # no $O means there is nothing to compare, and that has always been UNKNOWN (never a pass).
@@ -571,16 +619,199 @@ ship_list_dir() { # ship_list_dir <dir>
 # ── shared: the digest tools, the temp area, and every shipped file the repo carries at the ref ──
 PROV_SHA="sha256sum"
 command -v sha256sum >/dev/null 2>&1 || PROV_SHA="shasum -a 256"
-# sha256 over the `*.sh` in $O, folded exactly as install.sh's prov_payload_hash and the cell's
-# o_payload_hash do. ⛔ A non-zero return is CANNOT-VERIFY at the call site: an UNREADABLE `*.sh`
+
+# ── THE LIVE PIN TREE — a second source a synced $O can byte-match before the record catches up ──
+# A self-pin/sync tool copies $O from the pinned tree and then writes its record. If it dies, or an
+# older untracked syncer wrote only $O + HARNESS-PIN (agent-infra#4865), the provenance record still
+# describes the PREVIOUS commit — and calling every file it has not caught up with an "UNCOMMITTED
+# EDIT" invents a hand patch for bytes that came from a pin. Read the tree HARNESS_PIN_FILE names (the
+# same record `harness-up`/`orch-pin-exec.sh` execute) and the per-commit tree named by HARNESS-PIN /
+# $O/HARNESS-PIN, so a byte match against a consistent candidate is classified STALE-RECORD, not an
+# edit. An ABSENT pin record is no comparison; a present but unreadable,
+# non-regular or unexaminable record is CANNOT-VERIFY (exit 2), never a pass.
+PIN_HARNESS=""
+if [ -n "${HARNESS_PIN_FILE:-}" ]; then
+  case "$(hu_path_state "$HARNESS_PIN_FILE")" in
+    absent) : ;;
+    unexaminable)
+      brk "the pin DIR record $HARNESS_PIN_FILE cannot be examined — the live pin tree for drift classification cannot be identified (never a pass)" ;;
+    path)
+      if [ ! -f "$HARNESS_PIN_FILE" ]; then
+        brk "the pin DIR record $HARNESS_PIN_FILE is NOT A REGULAR FILE — cannot identify the live pin tree (never a pass)"
+      elif [ ! -r "$HARNESS_PIN_FILE" ]; then
+        brk "the pin DIR record $HARNESS_PIN_FILE is not readable — cannot identify the live pin tree (never a pass)"
+      else
+        if ! _ph="$(set -o pipefail; head -n1 "$HARNESS_PIN_FILE" 2>/dev/null | tr -d '\r' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"; then
+          brk "cannot read the pin DIR record $HARNESS_PIN_FILE"
+        elif [ -n "$_ph" ]; then
+          case "$(hu_dir_state "$_ph/scripts/orchestrator-harness")" in
+            dir) PIN_HARNESS="$_ph/scripts/orchestrator-harness" ;;
+            absent)
+              case "$(hu_dir_state "$_ph")" in
+                dir) PIN_HARNESS="$_ph" ;;
+                absent) : ;;
+                *) brk "the pin tree named in $HARNESS_PIN_FILE ('$_ph') cannot be EXAMINED — the live pin comparison cannot be performed (never a pass)" ;;
+              esac ;;
+            *) brk "the pin tree named in $HARNESS_PIN_FILE ('$_ph') cannot be EXAMINED — the live pin comparison cannot be performed (never a pass)" ;;
+          esac
+        fi
+      fi ;;
+  esac
+fi
+if [ -n "$PIN_HARNESS" ] && { [ ! -r "$PIN_HARNESS" ] || [ ! -x "$PIN_HARNESS" ]; }; then
+  brk "the live pin tree $PIN_HARNESS cannot be read/searched — the live pin comparison cannot be performed (never a pass)"
+fi
+PIN_HARNESS_SHA_CANDS=(); _pin_first_sha=""
+_pinroots=()
+_add_pinroot() {
+  local pr="$1" dup=0 e
+  [ -n "$pr" ] || return 0
+  while [ "${#pr}" -gt 1 ] && [ "${pr%/}" != "$pr" ]; do pr="${pr%/}"; done
+  for e in ${_pinroots[@]+"${_pinroots[@]}"}; do [ "$e" = "$pr" ] && dup=1; done
+  [ "$dup" = 1 ] || _pinroots+=("$pr")
+}
+if [ -n "${HARNESS_PIN_DIR:-}" ] && [ -d "$HARNESS_PIN_DIR" ]; then
+  _add_pinroot "$HARNESS_PIN_DIR"
+fi
+for _b in "$_pinbase_chosen" "$_hpfbase" "${CELL_HOME:-}" "${HOME:-}"; do
+  [ -n "$_b" ] || continue
+  _add_pinroot "$_b/harness"
+done
+if [ "${#_pinroots[@]}" -eq 0 ] && [ -n "${HARNESS_PIN_DIR:-}" ]; then
+  _add_pinroot "$HARNESS_PIN_DIR"
+fi
+for _srec in "${HARNESS_PIN:-}" "$O/HARNESS-PIN"; do
+  [ -n "$_srec" ] || continue
+  case "$(hu_path_state "$_srec")" in
+    absent) continue ;;
+    unexaminable)
+      brk "the pin SHA record $_srec cannot be examined — the live pin comparison cannot be performed (never a pass)"
+      continue ;;
+    path)
+      if [ ! -f "$_srec" ]; then
+        brk "the pin SHA record $_srec is NOT A REGULAR FILE — cannot identify the live pin tree (never a pass)"
+        continue
+      fi
+      if [ ! -r "$_srec" ]; then
+        brk "the pin SHA record $_srec is not readable — cannot identify the live pin tree (never a pass)"
+        continue
+      fi
+      if ! _psha="$(set -o pipefail; head -n1 "$_srec" 2>/dev/null | tr -d '\r' | tr -d '[:space:]')"; then
+        brk "cannot read the pin SHA record $_srec"
+        continue
+      fi
+      case "${#_psha}" in 7|8|9|10|11|12|13|14|15|16|17|18|19|20|21|22|23|24|25|26|27|28|29|30|31|32|33|34|35|36|37|38|39|40)
+        case "$_psha" in
+          *[!0-9a-f]*) ;;
+          *)
+            [ "${#_pinroots[@]}" -gt 0 ] || continue
+            _short="$(printf '%s' "$_psha" | cut -c1-12)"
+            for _pinroot in "${_pinroots[@]}"; do
+              _cand=""
+              case "$(hu_dir_state "$_pinroot/$_short/scripts/orchestrator-harness")" in
+                dir) _cand="$_pinroot/$_short/scripts/orchestrator-harness" ;;
+                absent)
+                  case "$(hu_dir_state "$_pinroot/$_short")" in
+                    dir) _cand="$_pinroot/$_short" ;;
+                    absent) ;;
+                    *) brk "the pin tree for $_psha under $_pinroot cannot be EXAMINED — the live pin comparison cannot be performed (never a pass)" ;;
+                  esac ;;
+                *) brk "the pin tree for $_psha under $_pinroot cannot be EXAMINED — the live pin comparison cannot be performed (never a pass)" ;;
+              esac
+              if [ -n "$_cand" ]; then
+                _dup=0
+                for _e in ${PIN_HARNESS_SHA_CANDS[@]+"${PIN_HARNESS_SHA_CANDS[@]}"}; do [ "$_e" = "$_cand" ] && _dup=1; done
+                [ "$_dup" = 1 ] || { PIN_HARNESS_SHA_CANDS+=("$_cand"); [ -n "$_pin_first_sha" ] || _pin_first_sha="$_cand"; }
+              fi
+            done ;;
+        esac ;;
+      esac ;;
+  esac
+done
+for _pinh in ${PIN_HARNESS_SHA_CANDS[@]+"${PIN_HARNESS_SHA_CANDS[@]}"}; do
+  if [ ! -r "$_pinh" ] || [ ! -x "$_pinh" ]; then
+    brk "the pin tree named by a pin SHA record ($_pinh) cannot be read/searched — the live pin comparison cannot be performed (never a pass)"
+  fi
+done
+ALL_PIN_CANDS=()
+[ -n "$PIN_HARNESS" ] && ALL_PIN_CANDS+=("$PIN_HARNESS")
+for _pinh in ${PIN_HARNESS_SHA_CANDS[@]+"${PIN_HARNESS_SHA_CANDS[@]}"}; do
+  _dup=0; for _e in ${ALL_PIN_CANDS[@]+"${ALL_PIN_CANDS[@]}"}; do [ "$_e" = "$_pinh" ] && _dup=1; done
+  [ "$_dup" = 1 ] || ALL_PIN_CANDS+=("$_pinh")
+done
+PIN_REC_PATH=""
+# Only a candidate at/after the recorded commit is a plausible unrecorded sync; an OLDER stale pin
+# must not excuse a hand edit that happens to match its bytes.
+_pin_candidate_consistent() { # <pin harness dir> -> 0 only when clean git HEAD is >= recorded commit
+  local p="$1" ph="" st
+  [ -n "${COMMIT:-}" ] && [ "$COMMIT" != "UNKNOWN" ] || return 1
+  ph="$(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR -u GIT_INDEX_FILE \
+        git -C "$p" rev-parse --verify --quiet 'HEAD^{commit}' 2>/dev/null)" || return 1
+  [ -n "$ph" ] || return 1
+  [ "$COMMIT" = "$ph" ] ||
+    env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR -u GIT_INDEX_FILE \
+    git -C "$REPO" merge-base --is-ancestor "$COMMIT" "$ph" 2>/dev/null || return 1
+
+  # Git status may report an unreadable file as modified. Check access first.
+  local f
+  if [ -n "${2:-}" ]; then
+    f="$p/$2"
+    if [ -f "$f" ] && [ ! -r "$f" ]; then unknown "cannot read live pin file $f"; fi
+  else
+    for f in "$p"/*.sh "$p"/*.py "$p"/*.mjs "$p"/gh-app-token "$p"/gh-rest/gh "$p"/gh-limit/gh; do
+      [ -f "$f" ] || continue
+      [ -r "$f" ] || unknown "cannot read live pin file $f"
+    done
+  fi
+  st="$(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR -u GIT_INDEX_FILE \
+        git -C "$p" status --porcelain --ignored=matching -- . 2>/dev/null)" || unknown "cannot inspect live pin worktree $p"
+  if [ -n "$st" ]; then
+    # Status covers the whole pin. An unreadable sibling can also look modified.
+    env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR -u GIT_INDEX_FILE \
+      git -C "$p" ls-files -z -- . > "$TMPD/pin-tracked" || unknown "cannot list tracked pin files in $p"
+    while IFS= read -r -d '' f; do
+      if [ -f "$p/$f" ] && [ ! -r "$p/$f" ]; then unknown "cannot read live pin file $p/$f"; fi
+    done < "$TMPD/pin-tracked"
+    _top="$(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR -u GIT_INDEX_FILE \
+            git -C "$p" rev-parse --show-toplevel 2>/dev/null)" || return 1
+    while IFS= read -r _sl; do
+      [ -n "$_sl" ] || continue
+      _sc="${_sl%% *}"
+      [ "$_sc" = "??" ] || [ "$_sc" = "!!" ] || return 1
+      _sp="${_sl#???}"
+      case "$_sp" in \"*) return 1 ;; esac
+      _sb="${_sp##*/}"
+      case "$_sb" in .DS_Store|._*) ;; *) return 1 ;; esac
+      if { [ -f "$p/$_sp" ] && [ ! -L "$p/$_sp" ]; } || { [ -n "$_top" ] && [ -f "$_top/$_sp" ] && [ ! -L "$_top/$_sp" ]; }; then :; else return 1; fi
+    done <<EOF_ST
+$st
+EOF_ST
+  fi
+  return 0
+}
+
+_pin_bytes_equal() {
+  local rc
+  cmp -s "$1" "$2" && return 0
+  rc=$?
+  [ "$rc" -eq 1 ] || unknown "cannot compare $1 with $2 (cmp exit $rc)"
+  return 1
+}
+# A pin record naming $O itself is NOT a second source: the per-file `-ef` guard below (same file/inode)
+# prevents comparing $O with itself and excusing a hand edit as STALE-RECORD.
+# sha256 over the `*.sh` in $O, folded exactly as install.sh's prov_payload_hash, the cell's
+# o_payload_hash and harness-provenance.sh's legacy-stamp refresh do. ⛔ A non-zero return is CANNOT-VERIFY at the call site: an UNREADABLE `*.sh`
 # must not hash a PARTIAL file set and read as a post-install hand edit. An EMPTY $O is a different
 # case — it hashes to the empty-input digest and then fails the blob comparison as MISSING files,
 # which is the truthful DRIFT verdict (we CAN verify: the repo ships scripts, $O has none).
-# ⛔ `*.sh` ONLY **BY CONTRACT**, AND THAT IS NOT AN OVERSIGHT (#4015). Two other writers fold this
-# exact set — install.sh's `prov_payload_hash` and cloud-cell-supervisor.sh's `o_payload_hash` — and
-# the fold is a DIGEST, so a wider set here would disagree with every record those writers already
-# wrote and turn each legacy stamp into a false `post-install hand edit`. Widening it is a THREE-SITE
-# change with a format version on the record, not a one-line change here. Until then `.py`/`.mjs`
+# ⛔ `*.sh` ONLY **BY CONTRACT**, AND THAT IS NOT AN OVERSIGHT (#4015). Three other writers fold this
+# exact set — install.sh's `prov_payload_hash`, cloud-cell-supervisor.sh's `o_payload_hash`, and
+# harness-provenance.sh's legacy-stamp refresh — and the fold is a DIGEST, so a wider set here would
+# disagree with every record those writers already wrote and turn each legacy stamp into a false
+# `post-install hand edit`. Widening it is a change to every writer — install.sh's prov_payload_hash, cloud-cell-supervisor.sh's
+# o_payload_hash, harness-provenance.sh's legacy-stamp refresh, this checker, and deploy-harness.sh's
+# LIVE fold — with a format version on the record,
+# not a one-line change here. Until then `.py`/`.mjs`
 # are covered by the manifest (half 3) and by the byte comparison (half 4) — which NAME the file,
 # where this digest cannot. `HARNESS_EXTS` governs the comparison; this fold keeps its contract.
 o_payload_hash() {
@@ -628,6 +859,9 @@ trap 'rm -rf "$TMPD"' EXIT
 MISSING_N=0
 : > "$TMPD/unrec-names"
 UNREC_N=0
+# Files whose bytes match the LIVE PIN tree (not $REF) while the record predates them: an unrecorded
+# sync, not an edit — kept separate so the summary never says they hold $REF's bytes.
+PIN_REC_N=0
 # Files that are byte-identical (or not) but NOT EXECUTABLE where the ref ships them 100755, kept so the
 # one-line token can NAME one — a token that says only "a mode differs" is a count, and counts are not
 # actionable at 3 a.m.
@@ -703,6 +937,32 @@ case "$RECORD_KIND" in
           printf '%s\n' "$rel" >> "$TMPD/unrec-names"
           continue
         fi
+        # A byte match against the LIVE PIN tree(s) is the same fact one record earlier: the client that
+        # synced $O has not refreshed .harness-provenance yet. Naming it UNCOMMITTED EDIT invents a
+        # hand patch (and its "recover the edit" remedy) for bytes a pin materialised. Candidates: the
+        # dir record (HARNESS_PIN_FILE) and the pin-root tree named by the SHA record (HARNESS-PIN),
+        # which covers the old untracked sync that left .harness-path at an older pin.
+        _pin_match=0
+        for _pinh in ${ALL_PIN_CANDS[@]+"${ALL_PIN_CANDS[@]}"}; do
+          _pin_candidate_consistent "$_pinh" "$rel" || continue
+          [ -f "$_pinh/$rel" ] || continue
+          [ "$_pinh/$rel" -ef "$O/$rel" ] && continue
+          if H_PIN="$(sha256_of "$_pinh/$rel" 2>/dev/null)"; then
+            if [ -n "$H_PIN" ] && [ "$H_PIN" = "$H_LIVE" ]; then
+              PIN_REC_N=$((PIN_REC_N + 1))
+              [ -n "$PIN_REC_PATH" ] || PIN_REC_PATH="$_pinh"
+              drift "STALE-RECORD $rel — $O already holds the PIN tree's bytes for this file ($_pinh); the record predates them (an unrecorded sync, not a hand edit)"
+              printf '%s\n' "$rel" >> "$TMPD/unrec-names"
+              _pin_match=1; break
+            fi
+          else
+            brk "cannot read $_pinh/$rel — the live pin comparison cannot be performed (never a pass)"
+            break
+          fi
+        done
+        [ "$_pin_match" = 1 ] && continue
+        # A failed pin lookup leaves the cause of the mismatch unknown.
+        [ "$broken" -eq 0 ] || continue
         Q_RECORD=1
         # ⛔ THREE ANSWERS, NOT TWO: on a one-second-resolution filesystem an edit and its record land
         # in the SAME second, where `-nt` is false — reading that as "older" invents which side moved.
@@ -718,16 +978,57 @@ case "$RECORD_KIND" in
     LIVE="$(o_payload_hash)" || unknown "could not hash the deployed copy at $O (an unreadable *.sh, or $O is not a directory) — cannot verify"
     [ -n "$LIVE" ] || unknown "could not hash the deployed copy at $O"
     if [ "$PAYLOAD" != "$LIVE" ]; then
-      Q_RECORD=1
-      # ⛔ NO `write --o $O --src <checkout>` REMEDY HERE. That command used to be printed on this exact
-      # line, and on this exact population it MINTS A FALSE RECORD: `write` hashes what `$O` HOLDS, so run
-      # on the hand-edited box this line is reporting, it succeeded and recorded the hand-patched bytes
-      # under the checkout's commit — after which every later `check` read the edit as "deployed" (the
-      # alarm silenced) and the next deploy overwrote the patch believing it was its own bytes. Measured:
-      # exit 0, then `check --src` said clean while `cmp` said the two sides differ. `write` now refuses
-      # that (it compares against the source), but a remedy must not depend on a refusal to be safe: the
-      # record is written BY A DEPLOY, so the deploy is what is named.
-      drift_q record "the deployed copy at $O changed after it was recorded (recorded ${PAYLOAD:0:12} vs live ${LIVE:0:12}) — a post-install hand edit; this legacy record carries no per-file manifest, so the FILE cannot be named. Recover or land the change, then redeploy: the deploy is what writes a per-file record"
+      _stamp_pin_match=""
+      _o_canon="$(cd "$O" 2>/dev/null && pwd -P || printf '%s' "$O")"
+      for _pinh in ${ALL_PIN_CANDS[@]+"${ALL_PIN_CANDS[@]}"}; do
+        _pin_candidate_consistent "$_pinh" || continue
+        [ -d "$_pinh" ] && [ -r "$_pinh" ] && [ -x "$_pinh" ] || continue
+        _p_canon="$(cd "$_pinh" 2>/dev/null && pwd -P || printf '%s' "$_pinh")"
+        [ "$_p_canon" = "$_o_canon" ] && continue
+        _pincount=0; _pinok=1
+        for _f in "$_pinh"/*.sh; do
+          [ -f "$_f" ] || continue
+          _b="${_f##*/}"; _pincount=$((_pincount + 1))
+          [ -f "$O/$_b" ] || { _pinok=0; break; }
+          _pin_bytes_equal "$_f" "$O/$_b" || { _pinok=0; break; }
+        done
+        if [ "$_pinok" = 1 ]; then
+          for _of in "$O"/*.sh; do
+            [ -f "$_of" ] || continue
+            _ob="${_of##*/}"
+            [ -f "$_pinh/$_ob" ] && continue
+            if git -C "$REPO" show "$TIP:$REL/$_ob" > "$TMPD/extra-want" 2>/dev/null && _pin_bytes_equal "$_of" "$TMPD/extra-want"; then continue; fi
+            _pinok=0; break
+          done
+        fi
+        if [ "$_pinok" = 1 ]; then
+          for _of in "$O"/*.py "$O"/*.mjs "$O"/gh-app-token "$O"/gh-rest/gh "$O"/gh-limit/gh; do
+            [ -f "$_of" ] || continue
+            _ob="${_of#$O/}"
+            [ -r "$_of" ] || unknown "cannot read deployed file $_of"
+            if [ -f "$_pinh/$_ob" ] && _pin_bytes_equal "$_of" "$_pinh/$_ob"; then continue; fi
+            if git -C "$REPO" show "$TIP:$REL/$_ob" > "$TMPD/extra-want" 2>/dev/null && _pin_bytes_equal "$_of" "$TMPD/extra-want"; then continue; fi
+            _pinok=0; break
+          done
+        fi
+        if [ "$_pincount" -gt 0 ] && [ "$_pinok" = 1 ]; then _stamp_pin_match="$_pinh"; break; fi
+      done
+      if [ -n "$_stamp_pin_match" ]; then
+        PIN_REC_N=$((PIN_REC_N + 1))
+        [ -n "$PIN_REC_PATH" ] || PIN_REC_PATH="$_stamp_pin_match"
+        drift "STALE-RECORD (aggregate) — the deployed copy at $O matches the live PIN tree's *.sh bytes ($_stamp_pin_match); the record predates them (an unrecorded sync, not a hand edit)"
+      elif [ "$broken" -eq 0 ]; then
+        Q_RECORD=1
+        # ⛔ NO `write --o $O --src <checkout>` REMEDY HERE. That command used to be printed on this exact
+        # line, and on this exact population it MINTS A FALSE RECORD: `write` hashes what `$O` HOLDS, so run
+        # on the hand-edited box this line is reporting, it succeeded and recorded the hand-patched bytes
+        # under the checkout's commit — after which every later `check` read the edit as "deployed" (the
+        # alarm silenced) and the next deploy overwrote the patch believing it was its own bytes. Measured:
+        # exit 0, then `check --src` said clean while `cmp` said the two sides differ. `write` now refuses
+        # that (it compares against the source), but a remedy must not depend on a refusal to be safe: the
+        # record is written BY A DEPLOY, so the deploy is what is named.
+        drift_q record "the deployed copy at $O changed after it was recorded (recorded ${PAYLOAD:0:12} vs live ${LIVE:0:12}) — a post-install hand edit; this legacy record carries no per-file manifest, so the FILE cannot be named. Recover or land the change, then redeploy: the deploy is what writes a per-file record"
+      fi
     fi
     ;;
 esac
@@ -1253,9 +1554,10 @@ if [ "$SURFACE" -eq 1 ]; then
     brk "pid $_pid runs an orch-loop.sh whose script path could not be resolved ($_why) — the tree that is EXECUTING cannot be identified (a relative path resolves against the controller's own cwd, which this box will not read), and an unidentified executing tree is never a pass"
   done < "$TMPD/ps-unres"
   # ── THE EXECUTING TREE (#10114): the three answers, only one of which may pass ────────────────
-  # `HARNESS_PIN_FILE` is read ONLY to put the pin's name in the message. It never decides anything:
-  # the verdict is the process's own path, because a record that agrees with itself is exactly what
-  # the measured false green had.
+  # In THIS surface arm `HARNESS_PIN_FILE` is read only to put the pin's name in the message — the
+  # verdict is the process's own path, because a record that agrees with itself is what the measured
+  # false green had. (The payload arm above also reads it as a second byte source, -ef-guarded so it
+  # can never excuse a non-matching byte.)
   _pin_dir=""
   if [ -n "${HARNESS_PIN_FILE:-}" ] && [ -f "$HARNESS_PIN_FILE" ] && [ -r "$HARNESS_PIN_FILE" ]; then
     _pin_dir="$(head -1 "$HARNESS_PIN_FILE" 2>/dev/null)"
@@ -1602,6 +1904,13 @@ if [ "$problems" -gt 0 ]; then
   fi
   if [ "$UNREC_N" -gt 0 ]; then
     bad "  (a) record: $UNREC_N file(s) at \$O already hold $REF's bytes and the record predates them — an UNRECORDED (partial) deploy, not an edit. Nothing you wrote is discarded; a completed deploy records it."
+  fi
+  if [ "$PIN_REC_N" -gt 0 ]; then
+    if [ "$RECORD_KIND" = stamp ]; then
+    bad "  (a) record: the deployed copy at \$O matches the PIN tree's *.sh bytes (${PIN_REC_PATH:-${PIN_HARNESS:-${_pin_first_sha:-the live pin}}}) and the record predates them — an UNRECORDED sync, not an edit. Nothing you wrote is discarded; a completed deploy records it."
+  else
+    bad "  (a) record: $PIN_REC_N file(s) at \$O hold the PIN tree's bytes (${PIN_REC_PATH:-${PIN_HARNESS:-${_pin_first_sha:-the live pin}}}) and the record predates them — an UNRECORDED sync, not an edit. Nothing you wrote is discarded; a completed deploy records it."
+  fi
   fi
   if [ "$MISSING_N" -gt 0 ]; then
     bad "  (a) record: $MISSING_N file(s) the record names are ABSENT from \$O — the deployed tree is INCOMPLETE (named above). A redeploy CREATES them; nothing you wrote is discarded."

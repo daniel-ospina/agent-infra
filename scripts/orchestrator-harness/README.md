@@ -733,10 +733,8 @@ never handed to the chain is unreviewed code by default.
 `$O/gh-rest/gh` (`install.sh:800`), `$O/gh-limit.py` (`:817`), `$O/gh-cred.py` (`:833`) and
 `$O/gh-app-token` (`:843`), and everything else is the operator's `cp`, §4 step 1. (An earlier revision
 named only the first two — the same four-file set §4.1 states, so the two sections now agree.)
-Its `DRIFTED` warning iterates an explicit `for f in …` list of forty-two `*.sh` plus five `*.py`
-(`check-class.py`, `gh-limit.py`, `lane_registry.py`, `merge-reminder.py`, `nochk-resolve.py`) and
-`gh-rest/gh` — **forty-eight** entries at `install.sh:1725` (a stale "twenty-four entries, `install.sh:855`"
-stood here; the pointer moved with `write_provenance`) —
+Its `DRIFTED` warning iterates an explicit `for f in …` list (see the list and its contract comment in
+`install.sh`; exact counts and line numbers drift with every added name) —
 and this file **is** on it (added when
 `pr-doctor`'s dispatch was wired to it, #1890), so a missing or stale `$O/nonblocking-dispatch.sh`
 names itself instead of silently leaving every background dispatch to fail. ⛔ A stale copy is
@@ -1317,7 +1315,7 @@ flag) happen *before* the notifier is resolved and exit `78` on stderr only — 
 anything about a deploy.
 
 `$O/.deploy-ledger.tsv` is the per-file evidence (`copied` / `verified` / `COPY-FAIL` / `DRIFT` /
-`MODE-UNSET` / `STALE-STAMP` / `STAMP-UNCHECKED` per path, plus the verdict line). `DRIFT` covers a
+`MODE-UNSET` / `STALE-STAMP` / `STAMP-UNCHECKED` / `STAMP-REFRESHED` per path, plus the verdict line). `DRIFT` covers a
 byte difference, a lost executable bit, a mode that differs from the source, and a symlink at either
 end; `MODE-UNSET` records a path whose mode could not be read at all (no usable `stat`), which the
 VERIFIED line also says out loud. It is written only once a copy has
@@ -1352,13 +1350,13 @@ but by the **present-but-not-shipped** arm ("a hand-placed or retired script"), 
 comparison. Two arms, two meanings; the file's own comment says which is which.
 ⛔ **The aggregate payload FOLD is a separate scope and stays `*.sh`-only** — said here because this is
 the one place a reader will conflate "compared" with "folded". `o_payload_hash` / `prov_payload_hash`
-is a digest CONTRACT shared by three writers, so a stamp cannot name a `.py` difference; the per-file
-comparison can, and it does.
+is a digest CONTRACT folded by `install.sh` (`prov_payload_hash`), `cloud-cell-supervisor.sh`
+(`o_payload_hash`), `deploy-harness.sh` (LIVE), `harness-provenance.sh` (legacy stamp refresh) and
+`check-deployed-drift.sh`, so a stamp cannot name a `.py` difference; the per-file comparison can, and
+it does.
 
-`install.sh`'s `DRIFTED` list (`install.sh:1725`; an earlier revision cited `:855`, which is the
-`gh-app.pem` check) is a hand-maintained `for f in …` of forty-eight entries — forty-two `*.sh`, five
-`.py` (`check-class.py`, `gh-limit.py`, `lane_registry.py`, `merge-reminder.py`, `nochk-resolve.py`) and
-`gh-rest/gh`. It carries `gh-rest/gh`
+`install.sh`'s `DRIFTED` list is a hand-maintained `for f in …` (read its own contract comment for
+membership; do not restate a count here). It carries `gh-rest/gh`
 and `gh-limit.py` — the first is outside the gate, the second is now inside it — and never `retired/*` or
 `gh-limit/gh`. `check-single-source.sh --o` **does** compare
 `gh-limit/gh` and the `*.py` against canonical (`check-single-source.sh:341` builds `DEPLOY_SET`,
@@ -1424,13 +1422,30 @@ deploy tell a hand patch from its own last run. `check-deployed-drift.sh` reads 
 to `install.sh`'s `.agent-infra-stamp.json`, so a box that was attributable before this record existed
 still is. §4.3 is the operator's page for it.
 
-Because the record is now written by the deploy, a stamp left stale by a redeploy is **superseded**
-rather than an alarm: the verdict says `legacy identity record STALE … superseded by
-.harness-provenance` and records `STALE-STAMP` in the ledger, but `check-deployed-drift.sh` will no
-longer call this deploy *"a post-install hand edit"* — the newer record describes the bytes it just
-verified. If the provenance write FAILS, the old advice stands and is printed with it: re-run
-`install.sh` to re-record the stamp. `orchestrator-bringup.sh` still does `deploy_harness`, then
-`install.sh`.
+Because the record is now written by the deploy, an **existing** legacy `.agent-infra-stamp.json`
+is refreshed atomically by `harness-provenance.sh write` from the same deploy facts (commit, ref,
+relation, payload fold, `deployedMatchesSource`) — `agent-infra#4865` — so readers still on the stamp
+(`bin/harness doctor`, `harness-up`, bringup status) stay current instead of answering the previous
+commit. When this deploy moved the stamp's payload or commit, the verdict says `legacy identity record
+REFRESHED` and records `STAMP-REFRESHED` in the ledger. A source that ships an OLDER writer (one that records `.harness-provenance` but does not
+refresh the stamp) gets the `STALE … superseded by .harness-provenance` note, and
+`check-deployed-drift.sh` never calls either deploy *"a post-install hand edit"*; a source that ships
+NO writer at all still prints `identity record STALE — run install.sh to re-stamp`, because no new
+record describes its bytes. An ABSENT stamp is deliberately not created (a box with only the preferred
+record stays one format). If the provenance write FAILS, the old advice stands and is printed with it:
+re-run `install.sh` to re-record the stamp. `orchestrator-bringup.sh` still does `deploy_harness`, then
+`install.sh`. On macOS the tracked `mac-self-pin.sh` is the provenance-aware replacement for the old
+untracked `~/.pi/agent/state/mac-self-pin.sh`: it materialises the pin, syncs `$O` through
+`deploy-harness.sh`, writes the pin records only after that verifies, and rewrites a pre-#3309 plist
+whose `ProgramArguments` still names a hash-pinned tree to the stable `$O/orch-pin-exec.sh` resolver.
+⛔ The existing `com.eldato.harness-self-pin` LaunchAgent must be repointed at the tracked `$O/mac-self-pin.sh`
+(it otherwise keeps running the old untracked `~/.pi/agent/state/mac-self-pin.sh`); after a deploy that
+seeded `$O` (so `$O/plist-program.sh` and `$O/repo-slug.sh` sit beside it), update the plist's
+`ProgramArguments` to `/bin/bash $O/mac-self-pin.sh`. Its `EnvironmentVariables` must carry
+`HARNESS_REPO=<agent-infra checkout>` (NOT the graded target `REPO`), `HOME`, `MAC_SELF_PIN_CELL_HOME`,
+`O`, `HARNESS_PIN`, `HARNESS_PIN_FILE` and `HARNESS_PIN_DIR` (the same values the orchestrator-loop
+plist/install rendered), plus `MAC_SELF_PIN_PLIST` when `HOME` is unset or the loop plist path is
+non-default; then `launchctl bootout`/`bootstrap` that job and remove the untracked copy.
 
 ⛔ **A stamp is only compared when the fold over `$O/*.sh` actually completed.** If any `*.sh` in the
 runtime is unreadable (a root-owned `0600` leftover, a script the repo no longer ships) or no
@@ -1554,9 +1569,10 @@ run has no shim. `pi-bootstrap/cell-install.sh --verify` byte-compares the insta
 `$O` is **not a checkout**, so `git` cannot answer this (`cd ~/orchestrator && git rev-parse --show-toplevel`
 → `fatal: not a git repository`). The deploy path therefore leaves a record beside the bytes —
 `$O/.harness-provenance`, written by `harness-provenance.sh` at the end of a **complete** deploy
-(`deploy-harness.sh`, `deploy-mac-orchestrator.sh` phase B, and `orchestrator-bringup.sh start` — the
-three writers that also refuse-to-overwrite and record; the OTHER paths that write `$O/*.sh` are named,
-with the gap each still carries, in the coverage table earlier in this section). Plain text, one `sha256  path` line per
+(`deploy-harness.sh`, `deploy-mac-orchestrator.sh` phase B, `mac-self-pin.sh` via `deploy-harness.sh`,
+and `orchestrator-bringup.sh start` — the writers that also refuse-to-overwrite and record; the OTHER
+paths that write `$O/*.sh` are named, with the gap each still carries, in the coverage table earlier in
+this section). Plain text, one `sha256  path` line per
 file the deploy wrote, so a box answers with no checkout, no network and no `jq`. The manifest is the
 **write set**, not the source tree: `start` installs only the depth-1 `*.sh`, so it records only those
 (it passes `--skip` for every file it does not write) — a `README.md` that a full deploy put in `$O` is
@@ -1604,6 +1620,7 @@ bytes"). Every drift token below names a problem; `current` names the absence of
 | `harness=behind:<sha12>` | (a) | the box is recorded from `<sha12>`, an **ancestor** of the ref: a known, deliberate state | redeploy when you mean to adopt the new tip |
 | `harness=diverged:<sha12>` | (a) | `<sha12>` is **not an ancestor** of the ref — the box runs code main does not carry | find out why before redeploying |
 | `harness=uncommitted-edit:<file>` | (a) | `$O` holds bytes **no deploy wrote** (`<file>` differs from the record) — a hand patch | **recover the patch first**: a redeploy destroys it (§4.1 refusal) |
+| `harness=behind:<sha12>` — pin-synced subcase | (a) | `$O`'s bytes match a consistent live PIN tree (`HARNESS_PIN_FILE`, `HARNESS-PIN`, or `$O/HARNESS-PIN`), not the record/ref — classified `STALE-RECORD` (an unrecorded sync, not a hand edit) and the record predates the ref | complete a deploy (a pin sync through `mac-self-pin.sh`/`deploy-harness.sh`) so the record catches up |
 | `harness=source-dirty:<sha12>` | (a) | the record names `<sha12>` — **this** commit — but its own `sourceDirty=true` (or, for a legacy *stamp* record, `agentInfraDirty=true`) says the deploy was staged from a checkout with uncommitted changes, so `<sha12>` does **not** describe the bytes on the box | redeploy from a **clean** checkout: that is what makes the box identifiable at all |
 | `harness=incomplete:<file>` | (a) | the record names `<file>` and `$O` does not have it — the deployed tree is **incomplete**; nothing was edited and no byte differs | redeploy: it **creates** the file; nothing you wrote is discarded |
 | `harness=not-executable:<file>` | (b) — the **mode** half | the repo ships `<file>` **100755** at `$REF` and `$O`'s copy is **not executable**. Its bytes may be the ref's exactly — a mode is not in a blob, so no byte comparison can see this, and a bit lost **after** a good deploy (a restore, a `cp` without `-p`, a tarball, an `rsync` without `--perms`, a `core.fileMode=false` checkout) reads clean everywhere else. #4003's silent-disarm class: the loop execs a script the box cannot run | `chmod +x` the file(s) — the report prints the exact path — or redeploy, which writes the mode from git. ⛔ NOT `payload-differs`: nothing about the bytes is wrong, and that token's remedy names no mode |
@@ -1670,8 +1687,11 @@ does not delete it.) `harness-provenance.sh check` refuses a record that cannot 
 record, an unreadable one, `files=0`, or a `files=` count that disagrees with the manifest below it — so a
 damaged record can never be the gate's "clean". Three more states are ROUTINE, not edits, and all are
 named as such so nobody goes looking for a patch that does not exist: a **`STALE-RECORD`** byte (the
-check) or a **`PENDING`** file (the writer) is `$O` already holding the *ref's / source's* bytes while the
-record predates them — what `deploy-mac-orchestrator.sh`'s phase-A-only run deliberately leaves behind;
+check) or a **`PENDING`** file (emitted by `harness-provenance.sh check`) is `$O` already holding the
+*ref's / source's* bytes while the record predates them (what `deploy-mac-orchestrator.sh`'s
+phase-A-only run deliberately leaves behind). `check-deployed-drift.sh` additionally classifies a byte
+match against a consistent live PIN tree (`HARNESS_PIN_FILE`, `HARNESS-PIN`, or `$O/HARNESS-PIN`) as
+`STALE-RECORD`; `harness-provenance.sh check` itself still compares only the record's source/`--src`;
 the remedy is a completed deploy, and nothing you wrote is discarded. A **`SAME-AS-SOURCE`** file is `$O`
 carrying a name the record never saw *with the source's own bytes*, which happens routinely because each
 `write` REPLACES the record: a broad deploy records the docs, then `orchestrator-bringup.sh start`

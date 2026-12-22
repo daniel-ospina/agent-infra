@@ -700,9 +700,9 @@ claim-reaper.sh claims.sh controller-state.sh cycle-record.sh deploy-harness.sh 
 fix-one.sh fix-push.sh fixture-hermetic.sh gh-auth.sh gh-cred.py gh-limit.py
 harness-provenance.sh harness-refresh.sh harness-roles.sh install-drainer-timer.sh install.sh key-gate.sh lander.sh
 lane-artifacts.sh lane-env.sh lane-exec.sh lane-launch.sh lane-loop.sh lane-merge.sh
-lane-reap.sh lane-report-gate.sh lane.sh launchd-controller.sh launchd-cycle.sh live-ownership.sh mandate-preflight.sh
+lane-reap.sh lane-report-gate.sh lane.sh launchd-controller.sh launchd-cycle.sh live-ownership.sh mac-self-pin.sh mandate-preflight.sh
 media-holders.sh merge-one.sh merge-rate.sh merge-reminder.py merged-not-closed.sh multi-repo-controller.sh nochk-guard.sh
-nochk-resolve.py nonblocking-dispatch.sh orch-loop.sh orch-pin-exec.sh orphaned-harness.sh park-human.sh pi-done-not-exited.py
+nochk-resolve.py nonblocking-dispatch.sh orch-loop.sh orch-pin-exec.sh orphaned-harness.sh park-human.sh pi-done-not-exited.py plist-program.sh
 pr-owner-liveness.sh pr-sickness.sh pr-state.sh provision-lane-registry.py rail-refusal.sh refresh-candidates.sh repo-authority.sh
 repo-target.sh report.sh reviewer-preflight.sh runner_autoscale.py selftest.sh spawn-gate.sh stall-fix.sh
 uv-env.sh verify-landing-chain.sh worker-terminal.sh wt-lifecycle.sh

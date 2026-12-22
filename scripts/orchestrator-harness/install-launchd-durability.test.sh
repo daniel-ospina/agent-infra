@@ -955,7 +955,9 @@ STAGE="$T/stage"; mkdir -p "$STAGE"
 # first), so a fixture that stages four files makes the installer DIE — measured: §F went 31 red the
 # moment that gate landed, and the gate was right, the fixture was incomplete.
 cp "$INSTALL" "$LIB" "$HARNESS/launchd.plist.template" "$HARNESS/merge-reminder.py" \
-   "$HARNESS/check-class.py" "$HARNESS/nochk-resolve.py" "$HARNESS/surface_policy.py" "$STAGE/" 2>/dev/null
+   "$HARNESS/check-class.py" "$HARNESS/nochk-resolve.py" "$HARNESS/surface_policy.py" \
+   "$HARNESS/plist-program.sh" "$STAGE/" 2>/dev/null
+[ -f "$STAGE/plist-program.sh" ] || { echo "fixture: plist-program.sh was not staged into $STAGE"; exit 2; }
 SHOME="$T/home"; mkdir -p "$SHOME/Library/LaunchAgents" "$SHOME/.local/share/pi-node/current/bin" \
   "$SHOME/.pi/agent/scripts"
 # install.sh probes the real binaries: gh (network), tmux, pi, uv.

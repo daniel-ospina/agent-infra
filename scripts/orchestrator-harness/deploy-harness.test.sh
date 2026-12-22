@@ -1068,24 +1068,75 @@ printf '{"payloadSha256":"%s"}\n' "$STAMP_LIVE" > "$O19/.agent-infra-stamp.json"
 notify_reset; deploy "$SRC19" "$O19"
 grep -qi "identity record STALE" <<< "$OUT" && bad "a CURRENT stamp was reported as stale (false alarm)" || ok "a current identity record is not flagged"
 
-# ── 19b. WHEN THIS RUN RECORDED THE BOX, the stamp's readers are named — not left with no remedy ───
-# ⛔ The `SUPERSEDED` line is TRUE for the drift gate (it prefers .harness-provenance) and was, on its
-# own, an operator dead end: `bin/harness doctor`, `harness-up` and `bringup status` still answer
-# "which commit is this box running?" from the STAMP, so after this run THEY report the old commit.
-# A verdict that says "superseded" and stops reads as "nothing to do"; the one command that refreshes
-# the answer they give has to be in the same breath.
-say_case "19b. a superseded stamp NAMES the readers still on it, and their remedy"
+# ── 19b. THE LEGACY STAMP IS REFRESHED BY THE WRITER (agent-infra#4865) ─────────────────────────
+# A deploy from a source that ships harness-provenance.sh used to leave .agent-infra-stamp.json stale
+# and merely call it "superseded". Readers still on the stamp (bin/harness doctor, harness-up, bringup
+# status) then answered the OLD commit after every sync. The writer now refreshes an existing stamp
+# atomically from the same deploy facts; absent stamp is NOT created (a box with only the preferred
+# record does not get a second format).
+say_case "19b. an existing legacy stamp is REFRESHED by the deploy; an absent one is not created"
 SRC19p="$T/src19p"; O19p="$T/o19p"; make_src "$SRC19p"; make_target "$O19p"
 cp "$HERE/harness-provenance.sh" "$SRC19p/"; chmod +x "$SRC19p/harness-provenance.sh"
-printf '{"payloadSha256":"deadbeefdeadbeef"}\n' > "$O19p/.agent-infra-stamp.json"
+printf '{"version":1,"surface":"laptop","commit":"old","payloadSha256":"deadbeefdeadbeef","agentInfraDirty":false,"deployedMatchesSource":false,"relation":"behind"}\n' > "$O19p/.agent-infra-stamp.json"
 notify_reset; deploy "$SRC19p" "$O19p"
 [ -f "$O19p/.harness-provenance" ] && ok "19b: this run recorded .harness-provenance" \
                                  || bad "19b: no provenance record after a deploy from a source that ships the writer"
-grep -qi "SUPERSEDED by" <<< "$OUT" && ok "19b: the verdict says the record supersedes the stale stamp" \
-                                     || bad "19b: the stale stamp was not explained — $OUT"
-grep -qi "bin/harness doctor" <<< "$OUT" && grep -qi "re-run install.sh" <<< "$OUT" \
-  && ok "19b: …and NAMES the readers still on the stamp plus the command that refreshes them" \
-  || bad "19b: 'superseded' with no remedy for the answers that are still stale — $OUT"
+LIVE19P="$( ( cd "$O19p" && for f in *.sh; do [ -f "$f" ] || continue; $SHA_CMD "$f"; done ) | $SHA_CMD | awk '{print $1}' )"
+grep -q "\"payloadSha256\": \"$LIVE19P\"" "$O19p/.agent-infra-stamp.json" \
+  && ok "19b: the legacy stamp was refreshed to the live payload (readers on it stay current)" \
+  || bad "19b: legacy stamp still carries the old payloadSha256"
+grep -qi "identity record REFRESHED" <<< "$OUT" && ok "19b: the verdict names the refreshed legacy record" \
+                                                 || bad "19b: the refresh was silent — $OUT"
+grep -q "STAMP-REFRESHED" "$O19p/.deploy-ledger.tsv" 2>/dev/null \
+  && ok "19b: the ledger records STAMP-REFRESHED" || bad "19b: the ledger has no STAMP-REFRESHED row"
+O19q="$T/o19q"; make_target "$O19q"
+notify_reset; deploy "$SRC19p" "$O19q"
+[ ! -e "$O19q/.agent-infra-stamp.json" ] && ok "19b: an ABSENT legacy stamp is not created (no second format)" \
+                                         || bad "19b: the deploy invented a legacy stamp where none existed"
+
+# ── 19b2. AN OLDER/FAILED WRITER MUST NOT BE REPORTED AS 'REFRESHED' ───────────────────────────
+# The commit-only REFRESHED branch fired from pre-values alone, so a source shipping an OLD writer
+# (one that records .harness-provenance but never touches the stamp) on an unchanged *.sh payload
+# claimed 'legacy identity record REFRESHED … now names commit …' while the stamp still held the old
+# commit. The verdict must re-read the stamp AFTER the writer and only claim REFRESHED when it moved.
+say_case "19b2. an older writer that does not refresh the stamp is NOT claimed as REFRESHED"
+SRC19r="$T/src19r"; O19r="$T/o19r"; make_src "$SRC19r"; make_target "$O19r"
+cat > "$SRC19r/harness-provenance.sh" <<'OLDW'
+#!/usr/bin/env bash
+# old writer: writes .harness-provenance but never refreshes .agent-infra-stamp.json
+mode="${1:-}"; o=""; commit=""
+shift || true
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --o) o="$2"; shift 2 ;;
+    --commit) commit="$2"; shift 2 ;;
+    --src|--ref|--repo|--source-dirty|--origin|--skip) shift 2 ;;
+    *) shift ;;
+  esac
+done
+[ "$mode" = "write" ] || exit 2
+echo "commit=${commit:-UNKNOWN}" > "$o/.harness-provenance"
+echo "files=1" >> "$o/.harness-provenance"
+exit 0
+OLDW
+chmod +x "$SRC19r/harness-provenance.sh"
+notify_reset; deploy "$SRC19r" "$O19r"
+[ "$RC" -eq 0 ] && ok "19b2: setup deploy verified" || bad "19b2: setup exit $RC: $OUT"
+LIVE19R="$( ( cd "$O19r" && for f in *.sh; do [ -f "$f" ] || continue; $SHA_CMD "$f"; done ) | $SHA_CMD | awk '{print $1}' )"
+printf '{"version":1,"surface":"laptop","commit":"1111111111111111111111111111111111111111","payloadSha256":"%s","agentInfraDirty":false,"deployedMatchesSource":false,"relation":"behind"}\n' "$LIVE19R" > "$O19r/.agent-infra-stamp.json"
+notify_reset; deploy "$SRC19r" "$O19r"
+[ "$RC" -eq 0 ] && ok "19b2: second deploy verified" || bad "19b2: second deploy exit $RC: $OUT"
+grep -qF '"commit":"1111111111111111111111111111111111111111"' "$O19r/.agent-infra-stamp.json" \
+  && ok "19b2: setup — the old writer really left the stamp at the old commit" \
+  || bad "19b2: setup — the stamp moved unexpectedly"
+grep -qi "identity record REFRESHED" <<< "$OUT" && bad "19b2: claimed REFRESHED while the stamp still holds the old commit: $OUT" \
+  || ok "19b2: does NOT claim REFRESHED when the stamp did not move"
+grep -qi "identity record STALE" <<< "$OUT" && ok "19b2: names the stale legacy stamp instead" \
+  || bad "19b2: never said the stamp is stale: $OUT"
+notify_has "STALE" && ok "19b2: the notification carries the stale-stamp signal too" \
+  || bad "19b2: the notification omits the stale stamp: $(notify_last)"
+grep -q "STAMP-REFRESHED" "$O19r/.deploy-ledger.tsv" 2>/dev/null && bad "19b2: ledger falsely records STAMP-REFRESHED" \
+  || ok "19b2: ledger records no STAMP-REFRESHED"
 
 # ── 19c. AN UNREADABLE STAMP IS "CANNOT CHECK", NOT "NO RECORD" ──────────────────────────────────
 # Review P3 (cycle 8), REPRODUCED before this case existed: the stamp is read with
@@ -1586,9 +1637,10 @@ done
 
 echo
 # ── 21. PRODUCER/CHECKER AGREEMENT — driven from install.sh's OWN fold ───────────────────────
-# The `payloadSha256` fold exists in four places (install.sh's `prov_payload_hash`, the cell
-# supervisor's `o_payload_hash`, the helper's checker, and — until review P2 — a literal copy of it
-# HERE). Case 19's "current stamp is not flagged" assertion built its expectation with this file's own
+# The `payloadSha256` fold sites are install.sh's `prov_payload_hash`, the cell supervisor's
+# `o_payload_hash`, harness-provenance.sh's legacy-stamp refresh, the helper's checker, and this
+# deploy helper's LIVE fold. Case 19's "current stamp is not flagged" assertion built its expectation
+# with this file's own
 # copy, so it pinned the checker against the TEST and never against the PRODUCER: if `install.sh`'s
 # fold and the helper's ever diverged, every redeploy would print `identity record STALE — run
 # install.sh to re-stamp` immediately after a re-stamp — the exact "the alarm stopped meaning
