@@ -425,6 +425,97 @@
 #                 of invisible to it.
 set -euo pipefail
 
+# #4704 — dispatcher-carried identity boundary. On Linux the prfix dispatcher
+# puts the worker in a cgroup v2 scope named `eldato-prfix-*`; membership is
+# inherited by every descendant and survives setsid(2) and environment scrubbing.
+# The dispatcher also holds the lease marker open on an inherited fd, so an
+# env-scrubbed or migrated descendant still resolves the lease without trusting
+# PRFIX_SCOPE_FILE (which remains a fallback for hosts/filesystems with no
+# inheritable fd; the ancestor walk below stays best-effort).
+# Stated residual: on a host without cgroup v2, a same-uid descendant that closes
+# every inherited fd AND unsets PRFIX_SCOPE_FILE can shed the lease; on Linux, one
+# that also migrates itself to a writable ancestor cgroup.procs sheds both kernel
+# facts. No in-process primitive prevents a same-uid process from closing its own
+# descriptors or writing its delegated parent cgroup.
+prfix_marker_valid() {
+  local m="${1:-}" uid
+  [ -n "$m" ] && [ -f "$m" ] && [ -r "$m" ] || return 1
+  uid="$(id -u 2>/dev/null || true)"
+  [ -n "$uid" ] && grep -qx "uid=$uid" "$m" 2>/dev/null \
+    && grep -Eq '^scope=eldato-prfix-[A-Za-z0-9._-]+$' "$m" 2>/dev/null
+}
+
+prfix_scope_active() {
+  local line path _fd _t _lsof
+  if [ -r /proc/self/cgroup ]; then # portability-ok: /proc/self/cgroup is Linux-only; readable-guarded, absent on macOS
+    while IFS= read -r line; do
+      case "$line" in *::*) path="${line#*::}" ;; *) continue ;; esac
+      case "$path" in */eldato-prfix-*) return 0 ;; esac
+    done < /proc/self/cgroup # portability-ok: guarded by the /proc readability test above
+  fi
+  if [ -d "/proc/$$/fd" ]; then
+    for _fd in "/proc/$$/fd"/*; do
+      [ -f "$_fd" ] || continue
+      _t="$(readlink "$_fd" 2>/dev/null || true)"
+      case "$_t" in *".prfix-scope (deleted)") _t="${_t% (deleted)}" ;; esac
+      case "$_t" in *.prfix-scope) if prfix_marker_valid "$_fd"; then return 0; fi ;; esac
+    done
+  else
+    if [ -d /dev/fd ]; then
+      for _fd in /dev/fd/*; do
+        [ -f "$_fd" ] || continue
+        _t="$(readlink "$_fd" 2>/dev/null || true)"
+        case "$_t" in *".prfix-scope (deleted)") _t="${_t% (deleted)}" ;; esac
+        case "$_t" in
+          *.prfix-scope|"") if prfix_marker_valid "$_fd"; then return 0; fi ;;
+        esac
+      done
+    fi
+    if command -v lsof >/dev/null 2>&1; then
+      _lsof="$({ lsof -p "$$" -Fn 2>/dev/null || true; })"
+      while IFS= read -r _fd; do
+        case "$_fd" in
+          n*)
+            _t="${_fd#n}"
+            case "$_t" in *".prfix-scope (deleted)") _t="${_t% (deleted)}" ;; esac
+            case "$_t" in *.prfix-scope) if prfix_marker_valid "$_t"; then return 0; fi ;; esac
+            ;;
+        esac
+      done <<EOF
+$_lsof
+EOF
+    fi
+  fi
+  if prfix_marker_valid "${PRFIX_SCOPE_FILE:-}"; then return 0; fi
+  return 1
+}
+
+# #4704 — a descendant shell can override/unset KIND, but an ancestor prfix
+# worker process keeps KIND=prfix in its own environment (/proc or ps).
+prfix_ancestor() {
+  local pid="${PPID:-0}" depth=0 ppid entry statline _pps
+  while [ -n "$pid" ] && [ "$pid" -gt 1 ] 2>/dev/null && [ "$depth" -lt 64 ]; do
+    if [ -r "/proc/$pid/environ" ] && ( : < "/proc/$pid/environ" ) 2>/dev/null; then # portability-ok: /proc only when openable on Linux; else branch is the portable ps path
+      while IFS= read -r -d '' entry; do
+        case "$entry" in [Kk][Ii][Nn][Dd]=[Pp][Rr][Ff][Ii][Xx]) return 0 ;; esac
+      done 2>/dev/null < "/proc/$pid/environ" # portability-ok: guarded by the /proc openability test above
+      statline=""
+      IFS= read -r statline < "/proc/$pid/stat" 2>/dev/null || true # portability-ok: guarded by the /proc readability test above
+      statline="${statline##*) }"
+      statline="${statline#* }"
+      ppid="${statline%% *}"
+    else
+      _pps="$(ps eww -p "$pid" 2>/dev/null || true)"
+      case " $_pps " in *[[:space:]][Kk][Ii][Nn][Dd]=[Pp][Rr][Ff][Ii][Xx][[:space:]]*) return 0 ;; esac
+      ppid="$(ps -o ppid= -p "$pid" 2>/dev/null | tr -d '[:space:]' || true)"
+    fi
+    case "$ppid" in ''|*[!0-9]*) return 1;; esac
+    [ "$ppid" = "$pid" ] && return 1
+    pid="$ppid"; depth=$((depth + 1))
+  done
+  return 1
+}
+
 # ⛔ THE RESERVE IS SPENT BY LANDINGS ONLY — AND "THE RESERVE" IS NOT THIS SCRIPT (#2342 review, P1).
 # `gh-limit.py` keeps a reserve below `GH_LIMIT_CORE_FLOOR` (default 800) and refuses a core-only read
 # that could not be served from GraphQL. This file used to carry a file-scope
@@ -3329,7 +3420,7 @@ $m"
     # as written, so a name whose continuation is prose (`..<B>-1`) reads as `<B>` — the same
     # truncation direction as the class rule it replaces, chosen because git, not a character list,
     # now answers the question.
-    while [[ "$_scan" =~ ([0-9a-fA-F]{4,40})[[:space:]]*(\.{2,3})[[:space:]]*([0-9a-fA-F]{4,40}|[Hh][Ee][Aa][Dd]|@)(@\{[^}]*\}|\{[^}]*\}|[^0-9A-Za-z_/+=$%&@~^{}-]|$|[0-9A-Za-z_/+=%$&@~^{}-]+) ]]; do
+    while [[ "$_scan" =~ ([0-9a-fA-F]{4,40})[[:space:]]*(\.{2,3})[[:space:]]*([0-9a-fA-F]{4,40}|[Hh][Ee][Aa][Dd]|@)(@\{[^}]*\}|\{[^}]*\}|(&|[^0-9A-Za-z_/+=%$@~^{}-])|$|(&|[0-9A-Za-z_/+=%$@~^{}-])+) ]]; do
       _sf="$(printf '%s' "${BASH_REMATCH[1]}" | command tr 'A-F' 'a-f')"
       _ss="${BASH_REMATCH[2]}"
       # ⛔ ONE SPELLING, NOT TWO: THE RAW TOKEN IS BOTH WHAT DECIDES AND WHAT THE MESSAGE QUOTES
@@ -4949,6 +5040,44 @@ post_review_evidence_comment() { # <marker> <repo> <pr> -> 0 visible, 1 not
   echo "note: could not post the #1224 review-evidence comment (the signed record is still saved; this note makes NO CLAIM about the body marker — see the '⚠️ body-marker:' persist line, where one was printed)" >&2
   return 1
 }
+# ── #4704: head-bound auto-rail review-found-issues veto ──────────────────
+# auto-rail publishes `<!-- auto-rail-review:review-found-issues:<head> -->`
+# (and the `:record` basis form for a not-clean record) when a reviewer leaves
+# blocking issues at that head. A trusted author's marker for the EXACT head
+# being attested forbids writing a clean-family record there — a fix commit (new
+# head) is required for a fresh review. Returns 0 found, 1 absent, 2 API read
+# failed (caller fails closed).
+auto_rail_review_found_issues_check() { # <repo> <pr> <sha>
+  local repo="$1" pr="$2" sha="$3" have="" rc=0 marker marker_record rec assoc body line
+  marker="<!-- auto-rail-review:review-found-issues:$sha -->"
+  marker_record="<!-- auto-rail-review:review-found-issues:$sha:record -->"
+  have="$(command gh api -H "Accept: application/vnd.github+json" \
+    "repos/$repo/issues/$pr/comments?per_page=100" --paginate \
+    --jq '.[] | "\(.author_association)\u001f\(.body | gsub("[\u001e\u001f]"; ""))" + "\u001e"' 2>/dev/null)" || rc=$?
+  [ "$rc" -eq 0 ] || return 2
+  [ -n "$have" ] || return 1
+  while IFS= read -r -d "$(printf '\036')" rec; do
+    [ -n "$rec" ] || continue
+    case "$rec" in
+      *"$(printf '\037')"*) ;;
+      *) continue ;;
+    esac
+    assoc="${rec%%"$(printf '\037')"*}"
+    body="${rec#*"$(printf '\037')"}"
+    assoc="$(printf '%s' "$assoc" | tr -d '[:space:]')"
+    case "$assoc" in
+      OWNER|MEMBER|COLLABORATOR) ;;
+      *) continue ;;
+    esac
+    while IFS= read -r line; do
+      line="${line%$'\r'}"
+      [ "$line" = "$marker" ] || [ "$line" = "$marker_record" ] || continue
+      return 0
+    done <<<"$body"
+  done <<<"$have"
+  return 1
+}
+
 # ── BODY-MARKER DURABILITY (defect A) ─────────────────────────────────────
 # A signed marker is what CI can read — in the PR body, or in an admitted PR
 # COMMENT (records are per-box), so a record whose marker reached NEITHER is a
@@ -5465,6 +5594,25 @@ DIFF_ARM_SIG=""
 DIFF_ARM_SHA=""
 PATCH_ARM_SIG=""
 PATCH_ARM_SHA=""
+# ── #4704: KIND=prfix workers only push fix commits — never self-attest ──
+# A prfix worker that can mint a clean-family record can defeat the merge gate.
+# Refuse before any network read/flush (so no comment/body marker is posted).
+PRFIX_KIND="$(printf '%s' "${KIND:-}" | tr '[:upper:]' '[:lower:]')"
+if [ "$PRFIX_KIND" != "prfix" ] && { prfix_scope_active || prfix_ancestor; }; then PRFIX_KIND="prfix"; fi
+case "$VERDICT" in
+  clean|clean-micro|clean-low)
+    if [ "$PRFIX_KIND" = "prfix" ]; then
+      echo "⛔ #4704 KIND=prfix REFUSED — a prfix worker only pushes fix commits and never self-attests a '$VERDICT' review record. Leave the PR open for independent fresh-context review. (no record written, no marker posted)" >&2
+      exit 3
+    fi ;;
+esac
+# `--delta` re-binds a clean-family verdict; `--recover-body` re-mints from a
+# signed marker; `--flush-pending` delivers a marker. A prfix worker runs none.
+if [ "$PRFIX_KIND" = "prfix" ] && { [ "$DELTA" -eq 1 ] || [ "$RECOVER_BODY" -eq 1 ] || [ "$FLUSH_PENDING" -eq 1 ]; }; then
+  echo "⛔ #4704 KIND=prfix REFUSED — a prfix worker only pushes fix commits and never re-attests, recovers or delivers a clean-family review record. (no record written, no marker posted)" >&2
+  exit 3
+fi
+
 # Auto-detect repo (owner/name) when not passed explicitly. Detect BEFORE
 # format-checking: an omitted repo is legal here (auto-detected), and when
 # nothing is detectable the record proceeds repo-less for backward compat.
@@ -7446,6 +7594,20 @@ if [ "$RECOVER_BODY" -eq 1 ]; then
       fi
       exit 3 ;;
   esac
+  case "$RB_VERDICT" in
+    clean|clean-micro|clean-low)
+      if [ -n "$REPO" ] && command -v gh >/dev/null 2>&1; then
+        RB_AR_RC=0
+        auto_rail_review_found_issues_check "$REPO" "$PR" "$RB_HEAD" || RB_AR_RC=$?
+        if [ "$RB_AR_RC" -eq 0 ]; then
+          echo "⛔ #4704 auto-rail veto: refusing to recover '$RB_VERDICT' at ${RB_HEAD:0:12}… — a trusted PR comment carries <!-- auto-rail-review:review-found-issues:$RB_HEAD -->, so auto-rail recorded blocking review issues at this head. A fix commit (new head) is required for a fresh review. (no record written, no marker posted)" >&2
+          exit 3
+        elif [ "$RB_AR_RC" -ne 1 ]; then
+          echo "⛔ #4704 auto-rail veto: cannot verify absence of blocking auto-rail review verdict at ${RB_HEAD:0:12}… — API unreadable; retry rather than recover. (no record written, no marker posted)" >&2
+          exit 3
+        fi
+      fi ;;
+  esac
   mkdir -p "$HOME/.pi/agent/reviews"
   RB_TMP="$RB_FILE.tmp.$$"
   # ⛔ RE-CHECK IMMEDIATELY BEFORE THE WRITE (review, #2872 P1), AND RE-CHECK THE
@@ -8473,6 +8635,28 @@ if [ -n "$REPO" ] && command -v gh >/dev/null 2>&1; then
     fi
   fi
 fi
+
+# ── #4704: head-bound auto-rail review-found-issues veto (BOTH fresh and carry) ──
+# Checked AFTER the stale-sha/carry block so $SHA is the head that would be recorded
+# (the live target head on a carry). A trusted PR comment naming this exact head as
+# review-found-issues forbids a clean-family record; a fix commit (new head) is owed.
+case "$VERDICT" in
+  clean|clean-micro|clean-low)
+    if [ -n "$REPO" ] && command -v gh >/dev/null 2>&1; then
+      AR_CHECK_RC=0
+      auto_rail_review_found_issues_check "$REPO" "$PR" "$SHA" || AR_CHECK_RC=$?
+      if [ "$AR_CHECK_RC" -eq 0 ]; then
+        echo "⛔ #4704 auto-rail veto: refusing to record '$VERDICT' at ${SHA:0:12}… — a trusted PR comment carries <!-- auto-rail-review:review-found-issues:$SHA -->, so auto-rail recorded blocking review issues at this head. A fix commit (new head) is required for a fresh review; this head cannot be certified clean. (no record written, no marker posted)" >&2
+        exit 3
+      elif [ "$AR_CHECK_RC" -ne 1 ]; then
+        echo "⛔ #4704 auto-rail veto: cannot verify absence of blocking auto-rail review verdict at ${SHA:0:12}… — API unreadable; retry rather than record. (no record written, no marker posted)" >&2
+        exit 3
+      fi
+    elif [ "$VERDICT" = "clean-micro" ]; then
+      echo "⛔ #4704 auto-rail veto: cannot verify absence of blocking auto-rail review verdict at ${SHA:0:12}… — repo/gh unavailable; refusing a clean-micro record. (no record written, no marker posted)" >&2
+      exit 3
+    fi ;;
+esac
 
 # ── agent-infra#4105 — A CODE-IDENTICAL CARRY MUST NOT SWALLOW THE CALLER'S EVIDENCE ──
 # The `code` arm is reached from the stale-sha chain, where the caller named the

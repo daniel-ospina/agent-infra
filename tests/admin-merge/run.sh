@@ -207,6 +207,48 @@
 
 set -uo pipefail
 
+# #4704 — this suite cannot run under a KIND=prfix worker. The KIND=prfix ancestor guard
+# reads /proc/<pid>/environ, the EXEC-TIME environment block (proc_pid_environ(5)), so a
+# shell `unset KIND` cannot scrub it: every rail vector here would be refused by the guard
+# under test. Refuse up front (EX_CONFIG) instead of failing wholesale.
+_prfix_scope_active() {
+  local line path
+  if [ -r /proc/self/cgroup ]; then # portability-ok: Linux-only cgroup v2 identity boundary; guarded by readability
+    while IFS= read -r line; do
+      case "$line" in *::*) path="${line#*::}" ;; *) continue ;; esac
+      case "$path" in */eldato-prfix-*) return 0 ;; esac
+    done < /proc/self/cgroup # portability-ok: guarded by the /proc readability test above
+  fi
+  return 1
+}
+_prfix_ancestor() {
+  local pid="${PPID:-0}" depth=0 ppid entry statline _pps
+  while [ -n "$pid" ] && [ "$pid" -gt 1 ] 2>/dev/null && [ "$depth" -lt 64 ]; do
+    if [ -r "/proc/$pid/environ" ] && ( : < "/proc/$pid/environ" ) 2>/dev/null; then # portability-ok: /proc only when openable on Linux; else branch is the portable ps path
+      while IFS= read -r -d '' entry; do
+        case "$entry" in [Kk][Ii][Nn][Dd]=[Pp][Rr][Ff][Ii][Xx]) return 0 ;; esac
+      done 2>/dev/null < "/proc/$pid/environ" # portability-ok: guarded by the /proc openability test above
+      statline=""
+      IFS= read -r statline < "/proc/$pid/stat" 2>/dev/null || true # portability-ok: guarded by the /proc readability test above
+      statline="${statline##*) }"
+      statline="${statline#* }"
+      ppid="${statline%% *}"
+    else
+      _pps="$(ps eww -p "$pid" 2>/dev/null || true)"
+      case " $_pps " in *[[:space:]][Kk][Ii][Nn][Dd]=[Pp][Rr][Ff][Ii][Xx][[:space:]]*) return 0 ;; esac
+      ppid="$(ps -o ppid= -p "$pid" 2>/dev/null | tr -d '[:space:]' || true)"
+    fi
+    case "$ppid" in ''|*[!0-9]*) return 1 ;; esac
+    [ "$ppid" = "$pid" ] && return 1
+    pid="$ppid"; depth=$((depth + 1))
+  done
+  return 1
+}
+if _prfix_ancestor || _prfix_scope_active; then
+  printf '\n❌ %s REFUSES TO RUN UNDER A KIND=prfix WORKER\n\n   The #4704 ancestor guard reads /proc/<pid>/environ (the EXEC-TIME environment block),\n   so `unset KIND` cannot scrub it — every rail vector here would be refused by the\n   guard under test. Run this suite from a non-prfix shell (a lane/fixer worker or CI),\n   not from inside a KIND=prfix repair worker.\n' "tests/admin-merge/run.sh" >&2
+  exit 78   # EX_CONFIG — a refusal, not a test failure
+fi
+
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 CFS="$ROOT/scripts/ci-failure-set.sh"
 ADM="${ADMIN_MERGE_SUITE_ADM:-$ROOT/scripts/admin-merge.sh}"
@@ -272,7 +314,72 @@ fail() { checks=$((checks + 1)); echo "   ❌ $1"; failures=$((failures + 1)); }
 # is the defect under test, arriving through the test harness. So it is DROPPED here,
 # once, and a scenario that needs an ambient value sets it for its own invocation
 # (the run_* helpers pass it through when it is present).
-unset GH_REPO
+unset GH_REPO PRFIX_SCOPE_FILE PRFIX_SCOPE_ID PRFIX_SCOPE_CGROUP PRFIX_SCOPE_PARENT_CGROUP
+
+# ── #4704: KIND=prfix refuses the rail before any API call or merge ─────────
+_prfix_rc=0
+_prfix_out="$(KIND=prfix bash "$ADM" 1 2>&1)" || _prfix_rc=$?
+if [ "$_prfix_rc" -eq 1 ] && case "$_prfix_out" in *"#4704 REFUSED"*) true;; *) false;; esac; then
+  pass "#4704 KIND=prfix is refused by admin-merge.sh (rc=1, refusal names #4704)"
+else
+  fail "#4704 KIND=prfix should be refused by admin-merge.sh (rc=$_prfix_rc out=$_prfix_out)"
+fi
+
+# #4704 scope boundary: dispatcher marker + cgroup scope survive setsid -f + env -u KIND.
+_ADM_MK="$TMP/prfix-scope-marker-$$"
+printf 'scope=eldato-prfix-test-%s\nuid=%s\nkind=prfix\n' "$$" "$(id -u)" > "$_ADM_MK"
+if command -v setsid >/dev/null 2>&1; then
+  _adm_rcf="$TMP/prfix-marker.rc"; _adm_errf="$TMP/prfix-marker.err"; rm -f "$_adm_rcf" "$_adm_errf"
+  PRFIX_SCOPE_FILE="$_ADM_MK" setsid -f bash -c 'env -u KIND bash "$1" 1 >/dev/null 2>"$2"; echo $? >"$3"' _ "$ADM" "$_adm_errf" "$_adm_rcf"
+  i=0; while [ ! -f "$_adm_rcf" ] && [ "$i" -lt 200 ]; do sleep 0.05; i=$((i+1)); done
+  _adm_rc="$(cat "$_adm_rcf" 2>/dev/null || echo 99)"
+  if [ "$_adm_rc" -eq 1 ] && grep -q '#4704 REFUSED' "$_adm_errf" 2>/dev/null; then
+    pass "#4704 scope marker refuses admin-merge.sh after setsid -f + env -u KIND (rc=$_adm_rc)"
+  else
+    fail "#4704 scope marker did not refuse admin-merge.sh after setsid (rc=$_adm_rc)"
+  fi
+else
+  pass "#4704 admin-merge scope marker setsid test skipped (setsid unavailable)"
+fi
+
+_ADM_FMK="$TMP/prfix-scope-fd-$$.prfix-scope"
+printf 'scope=eldato-prfix-fd-%s\nuid=%s\nkind=prfix\n' "$$" "$(id -u)" > "$_ADM_FMK"
+if command -v setsid >/dev/null 2>&1 && [ -d /proc/$$/fd ]; then
+  _adm_frcf="$TMP/prfix-fd.rc"; _adm_ferrf="$TMP/prfix-fd.err"; rm -f "$_adm_frcf" "$_adm_ferrf"
+  bash -c 'exec 219< "$1"; rm -f "$1"; setsid -f bash -c '\''env -u KIND -u PRFIX_SCOPE_FILE bash "$1" 1 >/dev/null 2>"$2"; echo $? >"$3"'\'' _ "$2" "$3" "$4"; i=0; while [ ! -f "$4" ] && [ "$i" -lt 200 ]; do sleep 0.05; i=$((i+1)); done' _ "$_ADM_FMK" "$ADM" "$_adm_ferrf" "$_adm_frcf"
+  _adm_frc="$(cat "$_adm_frcf" 2>/dev/null || echo 99)"
+  if [ "$_adm_frc" -eq 1 ] && grep -q '#4704 REFUSED' "$_adm_ferrf" 2>/dev/null; then
+    pass "#4704 inherited-fd lease refuses admin-merge.sh after setsid -f + KIND + PRFIX_SCOPE_FILE scrub (rc=$_adm_frc)"
+  else
+    fail "#4704 inherited-fd lease did not refuse admin-merge.sh after setsid (rc=$_adm_frc)"
+  fi
+else
+  pass "#4704 admin-merge inherited-fd setsid test skipped (setsid or /proc fd unavailable)"
+fi
+
+_cgown="$(awk -F: '$1=="0" && $2=="" {print $3; exit}' /proc/self/cgroup 2>/dev/null || true)" # portability-ok: cgroup v2 Linux-only; result used only when dir is writable
+if [ -n "$_cgown" ] && [ -d "/sys/fs/cgroup$_cgown" ] && [ -w "/sys/fs/cgroup$_cgown" ] && command -v setsid >/dev/null 2>&1; then
+  _ADMCG="/sys/fs/cgroup$_cgown/eldato-prfix-admtest-$$"
+  if mkdir "$_ADMCG" 2>/dev/null; then
+    cat > "$TMP/adm-scope-probe.sh" <<'ADMPROBE'
+#!/usr/bin/env bash
+set -u
+printf '%s\n' "$$" > "$1/cgroup.procs" || exit 91
+setsid -f bash -c 'env -u KIND bash "$1" 1 >/dev/null 2>"$2"; echo $? >"$3"' _ "$2" "$3" "$4"
+i=0; while [ ! -f "$4" ] && [ "$i" -lt 200 ]; do sleep 0.05; i=$((i+1)); done
+ADMPROBE
+    chmod +x "$TMP/adm-scope-probe.sh"
+    _adm_cgrf="$TMP/prfix-cg.rc"; _adm_cgerf="$TMP/prfix-cg.err"; rm -f "$_adm_cgrf" "$_adm_cgerf"
+    bash "$TMP/adm-scope-probe.sh" "$_ADMCG" "$ADM" "$_adm_cgerf" "$_adm_cgrf"
+    _adm_cgrc="$(cat "$_adm_cgrf" 2>/dev/null || echo 99)"
+    if [ "$_adm_cgrc" -eq 1 ] && grep -q '#4704 REFUSED' "$_adm_cgerf" 2>/dev/null; then
+      pass "#4704 cgroup scope refuses admin-merge.sh after setsid -f + env -u KIND (rc=$_adm_cgrc)"
+    else
+      fail "#4704 cgroup scope did not refuse admin-merge.sh after setsid (rc=$_adm_cgrc)"
+    fi
+    rmdir "$_ADMCG" 2>/dev/null || true
+  fi
+fi
 
 # ── fake gh ───────────────────────────────────────────────
 # Driven entirely by files under $SCEN (the scenario dir). Records every

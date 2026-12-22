@@ -1911,7 +1911,1239 @@ export function reviewerRoleFor(
   // line's "push your FINAL head" is advice for code it must not touch. It gets its own role, whose
   // line names what it OWNS (the verdict comment) and the three things it must not do.
   if (kind === "reviewer") return "reviewer";
-  return kind === "lane" || kind === "fixer" || kind === "bg" ? "harness" : "self";
+  // #4704 — `prfix` workers (KIND=prfix) only push fix commits; they never self-attest or merge.
+  return kind === "lane" || kind === "fixer" || kind === "bg" || kind === "prfix" ? "harness" : "self";
+}
+
+export function isPrfixKind(
+  env: Record<string, string | undefined> = process.env,
+): boolean {
+  return String(env.KIND ?? "").toLowerCase() === "prfix";
+}
+
+const PRFIX_CLEAN_VERDICTS = new Set(["clean", "clean-micro", "clean-low"]);
+
+/**
+ * #4704 — the commands a KIND=prfix worker must never invoke: any PR merge (admin or not),
+ * `gh api .../merge`, `mergePullRequest`, `admin-merge.sh`, or `record-review.sh` with a
+ * clean-family verdict. Returns the matched class, or null when the command is allowed.
+ */
+export function prfixForbiddenCommandReason(command: string): string | null {
+  return prfixScan(command, new Map<string, string>(), 0);
+}
+
+function prfixScriptForbidden(text: string): string | null {
+  if (/(?:^|[\s;&|()])KIND=(?!prfix(?:$|[\s;&|)]))/i.test(text) && /record-review\.sh/.test(text)) {
+    return "an inline KIND override";
+  }
+  if (/(?:^|[\s;&|()])(?:unset\s+(?:-\w+\s+)*KIND\b|env\s+(?:-[^\s]+\s+)*-?u(?:\s+|=)?KIND\b)/.test(text)) {
+    return "a KIND override";
+  }
+  if (/\bgh\s+pr\s+merge\b/i.test(text)) return "a `gh pr merge` invocation";
+  if (/mergePullRequest/i.test(text)) return "a mergePullRequest mutation";
+  if (/(^|[^\w-])admin-merge\.sh(?=$|[^\w.-])/.test(text)) return "an admin-merge.sh invocation";
+  if (
+    /record-review\.sh/.test(text) &&
+    /(^|[^A-Za-z0-9_-])(?:clean|clean-micro|clean-low|--delta|--recover-body|--flush-pending)(?:$|[^A-Za-z0-9_-])/.test(text)
+  ) {
+    return "a clean-family recorder verdict";
+  }
+  if (/\/(?:pulls|pull)\/\d+\/merge(?:[^\w-]|$)/.test(text)) return "a `gh api .../merge` invocation";
+  return null;
+}
+
+function extractCommandSubstitutions(command: string): string[] {
+  const out: string[] = [];
+  for (let i = 0; i < command.length; i++) {
+    if (command[i] === "\\") { i++; continue; }
+    if (command[i] === "'") {
+      i++;
+      while (i < command.length && command[i] !== "'") {
+        if (command[i] === "\\") i++;
+        i++;
+      }
+      continue;
+    }
+    if (command[i] === "$" && command[i + 1] === "(") {
+      let depth = 0;
+      let j = i + 1;
+      let q: string | null = null;
+      for (; j < command.length; j++) {
+        const c = command[j];
+        if (q) {
+          if (c === "\\") { j++; continue; }
+          if (c === q) q = null;
+          continue;
+        }
+        if (c === "'" || c === '"') { q = c; continue; }
+        if (c === "(") depth++;
+        else if (c === ")") { depth--; if (depth === 0) break; }
+      }
+      if (depth === 0 && j < command.length) {
+        out.push(command.slice(i + 2, j));
+        i = j;
+      }
+      continue;
+    }
+    if (command[i] === "`") {
+      let j = i + 1;
+      let q: string | null = null;
+      for (; j < command.length; j++) {
+        const c = command[j];
+        if (q) {
+          if (c === "\\") { j++; continue; }
+          if (c === q) q = null;
+          continue;
+        }
+        if (c === "'" || c === '"') { q = c; continue; }
+        if (c === "\\") { j++; continue; }
+        if (c === "`") break;
+      }
+      if (j < command.length) {
+        out.push(command.slice(i + 1, j));
+        i = j;
+      }
+    }
+  }
+  return out;
+}
+
+function maskQuotedText(text: string): string {
+  const mask = unquotedMask(text);
+  let out = "";
+  for (let i = 0; i < text.length; i++) out += mask[i] ? text[i] : " ";
+  return out;
+}
+
+/** Drop shell comments so prose like ``a `gh pr merge` comment`` is never read as a command. */
+function stripShellComments(text: string): string {
+  let out = "";
+  let quote: string | null = null;
+  let wordStart = true;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (quote) {
+      out += c;
+      if (c === "\\" && quote !== "'" && i + 1 < text.length) { out += text[++i]; continue; }
+      if (c === quote) quote = null;
+      continue;
+    }
+    if (c === "\\" && i + 1 < text.length) {
+      out += c + text[++i];
+      wordStart = false;
+      continue;
+    }
+    if (c === "'" || c === '"' || c === "`") { quote = c; out += c; wordStart = false; continue; }
+    if (c === "#" && wordStart) {
+      while (i < text.length && text[i] !== "\n") i++;
+      if (i < text.length) { out += "\n"; wordStart = true; }
+      continue;
+    }
+    out += c;
+    wordStart = /[\s;&|(){}]/.test(c);
+  }
+  return out;
+}
+
+function inspectPrfixScriptFile(path: string): string | null {
+  let abs: string;
+  try {
+    const expanded = path === "~" ? os.homedir() : path.startsWith("~/") ? resolvePath(os.homedir(), path.slice(2)) : path;
+    abs = resolvePath(expanded);
+    try {
+      if (fs.lstatSync(abs).isSymbolicLink()) abs = fs.realpathSync(abs);
+    } catch { /* missing target: stat below fails */ }
+    const st = fs.statSync(abs);
+    if (!st.isFile() || st.size > 2_000_000) return null;
+  } catch {
+    return null;
+  }
+  const checkScan = (text: string): string | null =>
+    prfixScan(text, new Map<string, string>(), 4, true);
+  const checkRaw = (text: string): string | null =>
+    prfixScriptForbidden(maskQuotedText(text)) ?? checkScan(text);
+  let root = "";
+  try {
+    root = execFileSync("git", ["rev-parse", "--show-toplevel"], {
+      cwd: process.cwd(), encoding: "utf8", stdio: ["ignore", "pipe", "ignore"],
+    }).trim();
+  } catch {
+    root = "";
+  }
+  const inRepo = root && (abs === root || abs.startsWith(root + "/"));
+  if (inRepo) {
+    const rel = abs.slice(root.length + 1);
+    let tracked = true;
+    try {
+      execFileSync("git", ["ls-files", "--error-unmatch", "--", rel], {
+        cwd: root, stdio: "ignore",
+      });
+    } catch {
+      tracked = false;
+    }
+    if (tracked) {
+      let base = "";
+      try {
+        base = execFileSync("git", ["merge-base", "HEAD", "origin/main"], {
+          cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"],
+        }).trim();
+      } catch {
+        base = "";
+      }
+      if (!base) {
+        try {
+          base = execFileSync("git", ["rev-parse", "HEAD"], {
+            cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"],
+          }).trim();
+        } catch {
+          base = "";
+        }
+      }
+      if (base) {
+        try {
+          const diff = execFileSync("git", ["diff", "--no-color", "--unified=0", base, "--", rel], {
+            cwd: root, encoding: "utf8", maxBuffer: 2_000_000,
+          });
+          const added = diff.split("\n")
+            .filter((l) => l.startsWith("+") && !l.startsWith("+++"))
+            .map((l) => l.slice(1))
+            .join("\n");
+          if (!added.trim()) return null;
+          return checkScan(added);
+        } catch {
+          // git diff failed (e.g. unborn HEAD) → fall through to full inspection
+        }
+      }
+    }
+  }
+  try {
+    const text = fs.readFileSync(abs, "utf8");
+    return /\.(py|js|mjs|cjs|pl|rb|php)$/.test(abs) ? checkRaw(text) : checkScan(text);
+  } catch {
+    return null;
+  }
+}
+
+function prfixScan(command: string, vars: Map<string, string>, depth: number, inScript = false, positional: string[] = [], argZero = ""): string | null {
+  if (depth > 8) return null;
+  // Braced positional forms contain `{}`, which scanTokens treats as separators; encode them
+  // as macro-free sentinels so shift/set -- can mutate the positional list BEFORE expansion.
+  const hexEnc = (v: string): string => Buffer.from(v, "utf8").toString("hex");
+  const hexDec = (h: string): string => Buffer.from(h, "hex").toString("utf8");
+  let unresolvedPositional = false;
+  const evalArith = (expr: string): number => {
+    let i = 0;
+    const ws = (): void => { while (i < expr.length && /\s/.test(expr[i])) i++; };
+    const primary = (): number => {
+      ws();
+      if (expr[i] === "(") {
+        i++;
+        const v = bitwise();
+        ws();
+        if (expr[i] === ")") i++;
+        return v;
+      }
+      if (expr[i] === "+" || expr[i] === "-") {
+        const sign = expr[i] === "-" ? -1 : 1;
+        i++;
+        return sign * power();
+      }
+      const m = /^(?:0[xX][0-9a-fA-F]+|\d+)/.exec(expr.slice(i));
+      if (!m) throw new Error("bad");
+      i += m[0].length;
+      return Number(m[0]);
+    };
+    const power = (): number => {
+      let v = primary();
+      ws();
+      if (expr.startsWith("**", i)) {
+        i += 2;
+        v = Math.pow(v, power());
+      }
+      return v;
+    };
+    const muldiv = (): number => {
+      let v = power();
+      for (;;) {
+        ws();
+        if (expr.startsWith("**", i)) break;
+        const op = expr[i];
+        if (op !== "*" && op !== "/" && op !== "%") break;
+        i++;
+        const r = power();
+        if (op === "/") {
+          if (r === 0) throw new Error("div0");
+          v = Math.trunc(v / r);
+        } else if (op === "%") {
+          if (r === 0) throw new Error("div0");
+          v = v % r;
+        } else {
+          v *= r;
+        }
+      }
+      return v;
+    };
+    const addsub = (): number => {
+      let v = muldiv();
+      for (;;) {
+        ws();
+        if (expr[i] !== "+" && expr[i] !== "-") break;
+        const op = expr[i++];
+        const r = muldiv();
+        v = op === "+" ? v + r : v - r;
+      }
+      return v;
+    };
+    const shifts = (): number => {
+      let v = addsub();
+      for (;;) {
+        ws();
+        if (expr.startsWith("<<", i)) {
+          i += 2;
+          v = Math.trunc(v) << Math.trunc(addsub());
+        } else if (expr.startsWith(">>", i)) {
+          i += 2;
+          v = Math.trunc(v) >> Math.trunc(addsub());
+        } else break;
+      }
+      return v;
+    };
+    const bitand = (): number => {
+      let v = shifts();
+      for (;;) {
+        ws();
+        if (expr[i] !== "&" || expr[i + 1] === "&") break;
+        i++;
+        v = Math.trunc(v) & Math.trunc(shifts());
+      }
+      return v;
+    };
+    const bitxor = (): number => {
+      let v = bitand();
+      for (;;) {
+        ws();
+        if (expr[i] !== "^") break;
+        i++;
+        v = Math.trunc(v) ^ Math.trunc(bitand());
+      }
+      return v;
+    };
+    const bitor = (): number => {
+      let v = bitxor();
+      for (;;) {
+        ws();
+        if (expr[i] !== "|" || expr[i + 1] === "|") break;
+        i++;
+        v = Math.trunc(v) | Math.trunc(bitxor());
+      }
+      return v;
+    };
+    const bitwise = (): number => bitor();
+    const v = bitwise();
+    ws();
+    if (i !== expr.length) throw new Error("trailing");
+    return v;
+  };
+  const resolveArith = (exprIn: string): number | null => {
+    let expr = exprIn.replace(/\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)/g, (_m, a: string | undefined, b: string | undefined) => {
+      const name = (a ?? b) as string;
+      const v = vars.get(name);
+      return v !== undefined && /^-?\d+$/.test(v) ? v : "__PRFIX_UNRES__";
+    });
+    expr = expr.replace(/\b[A-Za-z_][A-Za-z0-9_]*\b/g, (name) => {
+      const v = vars.get(name);
+      return v !== undefined && /^-?\d+$/.test(v) ? v : "__PRFIX_UNRES__";
+    });
+    if (expr.includes("__PRFIX_UNRES__")) return null;
+    if (!/^[0-9a-fA-FxX\s()+*/%<>&^|~-]+$/.test(expr)) return null;
+    try {
+      return evalArith(expr);
+    } catch {
+      return null;
+    }
+  };
+  const shiftArith = (_m: string, expr: string): string => {
+    const v = resolveArith(expr);
+    if (v === null || !Number.isFinite(v) || v < 0) return "shift __PRFIX_UNRESOLVED__";
+    return `shift ${Math.floor(v)}`;
+  };
+  const encodeSlice = (_m: string, at: string, offRaw: string, lenRaw: string | undefined): string =>
+    `$__PRFIXPOSX_${at === "*" ? "S" : "A"}_${hexEnc(offRaw.trim())}_${lenRaw === undefined ? "x" : hexEnc(lenRaw.trim())}__`;
+  const encoded = command
+    .replace(/\bshift\s+\$\(\(([^()]*)\)\)/g, shiftArith)
+    .replace(/\$\{([@*]):\s*\$\(\(([^()]*)\)\)\s*\}/g, (_m, at: string, inner: string) =>
+      `$__PRFIXPOSX_${at === "*" ? "S" : "A"}_${hexEnc(inner.trim())}_x__`)
+    .replace(/\$\{([@*]):\s*([^{}:]+?)\s*(?::\s*([^{}]+?)\s*)?\}/g, encodeSlice)
+    .replace(/\$\{([0-9]+)\}/g, (_m, nRaw: string) => `$__PRFIXPOSX_N_${hexEnc(nRaw)}_x__`)
+    .replace(/\$\{@\}/g, "$@")
+    .replace(/\$\{\*\}/g, "$*");
+  const subHexEnc = (v: string): string => Buffer.from(v, "utf8").toString("hex");
+  const subHexDec = (h: string): string => Buffer.from(h, "hex").toString("utf8");
+  const findParenSubEnd = (openIdx: number): number => {
+    let depth = 0;
+    let q: "'" | '"' | null = null;
+    for (let j = openIdx; j < encoded.length; j++) {
+      const ch = encoded[j];
+      if (q) {
+        if (ch === "\\" && q !== "'" && j + 1 < encoded.length) { j++; continue; }
+        if (ch === q) q = null;
+        continue;
+      }
+      if (ch === "'" || ch === '"') { q = ch; continue; }
+      if (ch === "\\" && j + 1 < encoded.length) { j++; continue; }
+      if (ch === "(") depth++;
+      else if (ch === ")") {
+        depth--;
+        if (depth === 0) return j;
+      }
+    }
+    return -1;
+  };
+  const findTickEnd = (openIdx: number): number => {
+    for (let j = openIdx + 1; j < encoded.length; j++) {
+      if (encoded[j] === "\\" && j + 1 < encoded.length) { j++; continue; }
+      if (encoded[j] === "`") return j;
+    }
+    return -1;
+  };
+  const maskSubs = (text: string): string => {
+    let out = "";
+    let q: "'" | '"' | null = null;
+    for (let i = 0; i < text.length; i++) {
+      const c = text[i];
+      if (q === "'") {
+        out += c;
+        if (c === "'") q = null;
+        continue;
+      }
+      if (c === "\\" && i + 1 < text.length) { out += c + text[++i]; continue; }
+      if (q === '"') {
+        if (c === '"') { q = null; out += c; continue; }
+        if (c === "$" && text[i + 1] === "(") {
+          if (text[i + 2] === "(") { out += "$("; i += 2; continue; }
+          const end = findParenSubEnd(i + 1);
+          if (end !== -1) {
+            out += `$__PRFIXSUBST_${subHexEnc(text.slice(i + 2, end))}__`;
+            i = end;
+            continue;
+          }
+        }
+        if (c === "`") {
+          const end = findTickEnd(i);
+          if (end !== -1) {
+            out += `$__PRFIXSUBST_${subHexEnc(text.slice(i + 1, end))}__`;
+            i = end;
+            continue;
+          }
+        }
+        out += c;
+        continue;
+      }
+      if (c === "'" || c === '"') { q = c; out += c; continue; }
+      if (c === "$" && text[i + 1] === "(") {
+        if (text[i + 2] === "(") { out += "$("; i += 2; continue; }
+        const end = findParenSubEnd(i + 1);
+        if (end !== -1) {
+          out += `$__PRFIXSUBST_${subHexEnc(text.slice(i + 2, end))}__`;
+          i = end;
+          continue;
+        }
+      }
+      if (c === "`") {
+        const end = findTickEnd(i);
+        if (end !== -1) {
+          out += `$__PRFIXSUBST_${subHexEnc(text.slice(i + 1, end))}__`;
+          i = end;
+          continue;
+        }
+      }
+      out += c;
+    }
+    return out;
+  };
+  const subMasked = maskSubs(encoded);
+  const masked = maskHeredocData(inScript ? stripShellComments(subMasked) : subMasked);
+  if (!inScript && countMergeVerbs(masked) > 0) return "a `gh pr merge` invocation";
+  if (/(\$\([^()]*(?:\/|\b)gh\b[^()]*\)|`[^`]*\bgh\b[^`]*`)/.test(masked)) {
+    const subGhReason = prfixScriptForbidden(masked);
+    if (subGhReason) return subGhReason;
+    if (/\)\s+pr\s+merge\b/.test(masked)) return "a `gh pr merge` invocation";
+  }
+  const expandVarsMap = (word: string, map: Map<string, string>): string =>
+    word.replace(/\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?/g, (m, name: string) => map.get(name) ?? m);
+  const expandVars = (word: string): string => expandVarsMap(word, vars);
+  const stripOuterShellQuotes = (raw: string): string => {
+    if (raw.length >= 2 && ((raw[0] === "'" && raw[raw.length - 1] === "'") || (raw[0] === '"' && raw[raw.length - 1] === '"'))) {
+      return raw.slice(1, -1);
+    }
+    if (raw.length >= 3 && raw[0] === "$" && raw[1] === "'" && raw[raw.length - 1] === "'") {
+      return raw.slice(2, -1);
+    }
+    return raw;
+  };
+  const argWordEntry = (raw: string): { word: string; quoted: boolean; raw: string } => {
+    const quoted = /["']/.test(raw);
+    const w = dequote(raw);
+    const word = /^\$['"]/.test(raw) ? w.replace(/^\$/, "") : w;
+    return { word, quoted, raw };
+  };
+  const recurse = (rawPayload: string, pos: string[] = positional, zero: string = argZero, varsMap: Map<string, string> = new Map(vars)): string | null => {
+    if (!rawPayload.trim()) return null;
+    return prfixScan(expandVarsMap(rawPayload, varsMap), varsMap, depth + 1, inScript, pos, zero);
+  };
+  const scan = scanTokens(masked, { stripRepo: false });
+  // Offsets in `scan` are length-preserving vs masked (only the rail path is
+  // neutralized), so slicing the ORIGINAL text keeps `admin-merge.sh` readable.
+  const segmentText = masked.replace(/\\\r?\n/g, "");
+  const gapHasUnquotedSeparator = (gapIndex: number): boolean => {
+    const gap = scan.gaps[gapIndex] ?? "";
+    if (!gap) return false;
+    const gapStart = (scan.starts[gapIndex] ?? 0) - gap.length;
+    for (let k = 0; k < gap.length; k++) {
+      if (!COMMAND_SEPARATOR.test(gap[k])) continue;
+      if (scan.mask[gapStart + k] === false) continue; // quoted separator is data
+      return true;
+    }
+    return false;
+  };
+  const segmentEnd = (i: number): number => {
+    let end = i;
+    while (end + 1 < scan.tokens.length && !gapHasUnquotedSeparator(end + 1)) end++;
+    return end;
+  };
+  const argWords = (segStart: number, segEnd: number): Array<{ word: string; quoted: boolean; raw: string }> => {
+    const startPos = scan.starts[segStart];
+    const endPos = scan.starts[segEnd] + scan.tokens[segEnd].length;
+    return splitArgvWords(segmentText.slice(startPos, endPos)).map((w) => argWordEntry(w));
+  };
+  const positionalAll = /^\$(?:@|\*|\{@\}|\{\*\})$/;
+  const positionalAt = /\$(?:@|\*|\{@\}|\{\*\})/g;
+  const argZeroAt = /\$(?:0|\{0\})/g;
+  const posSentinelToken = /^\$__PRFIXPOSX_([ASN])_([0-9a-f]+)_([0-9a-f]+|x)__$/;
+  const posSentinelAt = /\$__PRFIXPOSX_([ASN])_([0-9a-f]+)_([0-9a-f]+|x)__/g;
+  const splitUnquoted = (v: string): string[] => {
+    if (v === "") return [];
+    const ifs = vars.get("IFS");
+    if (ifs === undefined) return v.split(/\s+/).filter(Boolean);
+    if (ifs === "") return [v];
+    const nonWs = Array.from(ifs).filter((c) => !/\s/.test(c));
+    const hasWs = Array.from(ifs).some((c) => /\s/.test(c));
+    if (nonWs.length === 0) return v.split(/\s+/).filter(Boolean);
+    const escaped = nonWs.map((c) => c.replace(/[\\\]^\-]/g, "\\$&")).join("");
+    const re = new RegExp(`[${escaped}${hasWs ? "\\s" : ""}]+`);
+    return v.split(re).filter(Boolean);
+  };
+  const decodePosSentinel = (kind: string, aHex: string, bHex: string): string[] | null => {
+    const a = hexDec(aHex);
+    if (kind === "N") {
+      const idx = resolveArith(a);
+      if (idx === null) return null;
+      return [idx === 0 ? argZero : (positional[idx - 1] ?? "")];
+    }
+    const start = resolveArith(a);
+    if (start === null) return null;
+    let all: string[];
+    if (start < 0) all = positional.slice(start);
+    else if (start === 0) all = [argZero, ...positional];
+    else all = positional.slice(start - 1);
+    if (bHex === "x") return all;
+    const len = resolveArith(hexDec(bHex));
+    if (len === null) return null;
+    return len < 0 ? [] : all.slice(0, len);
+  };
+  const expandPositionalWords = (word: string, quoted: boolean): string[] => {
+    const st = word.match(posSentinelToken);
+    if (st) {
+      if (positional.length === 0 && !argZero) return [word];
+      const vals = decodePosSentinel(st[1], st[2], st[3]);
+      if (vals === null) {
+        unresolvedPositional = true;
+        return [word];
+      }
+      return quoted ? vals : vals.flatMap(splitUnquoted);
+    }
+    if (positional.length === 0 && !argZero) return [word];
+    if (argZero && /^\$(?:0|\{0\})$/.test(word)) return quoted ? [argZero] : splitUnquoted(argZero);
+    if (positionalAll.test(word)) return quoted ? positional.slice() : positional.flatMap(splitUnquoted);
+    if (!/\$(?:[0-9]|\{[0-9]+\}|@|\*|\{@\}|\{\*\})|\$__PRFIXPOSX_/.test(word)) return [word];
+    let unresolvedHere = false;
+    const replaced = word
+      .replace(posSentinelAt, (_m, kind: string, a: string, b: string) => {
+        const vals = decodePosSentinel(kind, a, b);
+        if (vals === null) {
+          unresolvedHere = true;
+          unresolvedPositional = true;
+          return "";
+        }
+        return vals.join(" ");
+      })
+      .replace(/\$\{([0-9]+)\}|\$([0-9]+)/g, (_m, a: string | undefined, b: string | undefined) => {
+        const idx = Number(a ?? b);
+        if (idx === 0) return argZero;
+        return positional[idx - 1] ?? "";
+      }).replace(argZeroAt, argZero).replace(positionalAt, positional.join(" "));
+    if (unresolvedHere) return [word];
+    return quoted ? [replaced] : splitUnquoted(replaced);
+  };
+  const assignmentRe = /^[A-Za-z_][A-Za-z0-9_]*(?:\[[^\]]*\])?\+?=/;
+  const reservedWords = new Set([
+    "if", "then", "elif", "else", "while", "until", "do", "done", "case", "esac", "select", "in", "fi",
+  ]);
+  const shellRe = /(^|\/)(bash|sh|zsh|dash|ksh)$/;
+  const recordValueFlags = new Set([
+    "--recorded-diff", "--recorded-head", "--expect-head", "--evidence", "--findings", "--findings-note",
+  ]);
+  const recordReadOnlyFlags = new Set(["--check-carry", "--print-diff-hash", "--print-tier"]);
+  const recordBlockedModeFlags = new Set(["--delta", "--recover-body", "--flush-pending"]);
+  const isKindAssignment = (word: string): boolean => {
+    if (!assignmentRe.test(word)) return false;
+    const eq = word.indexOf("=");
+    if (word.slice(0, eq).replace(/\+$/, "") !== "KIND") return false;
+    return word.slice(eq + 1).replace(/^["']|["']$/g, "").toLowerCase() !== "prfix";
+  };
+  const wrapperSpec: Record<string, { optsValue: string[]; operands: number; shellString?: boolean }> = {
+    timeout: { optsValue: ["-s", "--signal", "-k", "--kill-after"], operands: 1 },
+    busybox: { optsValue: [], operands: 0 },
+    ionice: { optsValue: ["-c", "--class", "-n", "--classdata", "-p", "--pid", "-P", "--pgid", "-u", "--uid"], operands: 0 },
+    taskset: { optsValue: [], operands: 1 },
+    setsid: { optsValue: [], operands: 0 },
+    stdbuf: { optsValue: ["-i", "-o", "-e", "--input", "--output", "--error"], operands: 0 },
+    watch: { optsValue: ["-n", "--interval", "-q", "--equexit"], operands: 0, shellString: true },
+    chroot: { optsValue: ["--userspec", "--groups"], operands: 1 },
+    flock: { optsValue: ["-w", "--timeout", "-E", "--conflict-exit-code"], operands: 1 },
+    nice: { optsValue: ["-n", "--adjustment"], operands: 0 },
+    time: { optsValue: ["-f", "--format", "-o", "--output"], operands: 0 },
+    nohup: { optsValue: [], operands: 0 },
+    sudo: {
+      optsValue: ["-u", "-g", "-C", "-h", "-p", "-r", "-t", "-U", "-T", "-R", "-D", "--user", "--group", "--chdir", "--host", "--prompt", "--role", "--type", "--other-user", "--close-from"],
+      operands: 0,
+    },
+    doas: { optsValue: ["-u", "-C"], operands: 0 },
+    pkexec: { optsValue: ["--user"], operands: 0 },
+    runuser: { optsValue: ["-u", "--user", "-g", "--group", "-G", "--groups", "-s", "--shell"], operands: 0 },
+    xargs: {
+      optsValue: ["-I", "-L", "-n", "-P", "-s", "-d", "-E", "-a", "-R", "--replace", "--max-lines", "--max-args", "--max-procs", "--max-chars", "--delimiter", "--eof", "--arg-file", "--process-slot-var"],
+      operands: 0,
+    },
+    exec: { optsValue: ["-a"], operands: 0 },
+    caffeinate: { optsValue: ["-t", "-w"], operands: 0 },
+    unshare: {
+      optsValue: ["-S", "--setuid", "-G", "--setgid", "--root", "-R", "-w", "--wd", "--propagation", "--setgroups", "--map-user", "--map-group", "--map-users", "--map-groups", "--monotonic", "--boottime"],
+      operands: 0,
+    },
+    nsenter: { optsValue: ["-t", "--target", "-S", "--setuid", "-G", "--setgid", "--wd"], operands: 0 },
+    arch: { optsValue: [], operands: 0 },
+    chrt: { optsValue: ["-p", "--pid", "-m", "--max", "-T", "--sched-runtime", "-P", "--sched-period", "-D", "--sched-deadline"], operands: 1 },
+    numactl: {
+      optsValue: ["-m", "-i", "-p", "--cpunodebind", "--membind", "--physcpubind", "-C", "-N", "--interleave", "--preferred", "--preferred-many", "--weighted-interleave"],
+      operands: 0,
+    },
+    cgexec: { optsValue: ["-g", "--cgroup"], operands: 0 },
+    proxychains: { optsValue: ["-f"], operands: 0 },
+    proxychains4: { optsValue: ["-f"], operands: 0 },
+    unbuffer: { optsValue: [], operands: 0 },
+  };
+  for (let start = 0; start < scan.tokens.length; ) {
+    const end = segmentEnd(start);
+    const segStartPos = scan.starts[start];
+    const segEndPos = scan.starts[end] + scan.tokens[end].length;
+    const segText = segmentText.slice(segStartPos, segEndPos);
+    const rawWords = argWords(start, end);
+    const words: string[] = [];
+    const rawAtIndex: string[] = [];
+    const posSlice: boolean[] = [];
+    for (const rw of rawWords) {
+      const sliceWord = /\$__PRFIXPOSX_[AS]_/.test(rw.word);
+      const expanded = expandPositionalWords(rw.word, rw.quoted);
+      for (let z = 0; z < expanded.length; z++) {
+        words.push(expanded[z]);
+        rawAtIndex.push(z === 0 ? rw.raw : "");
+        posSlice.push(sliceWord);
+      }
+    }
+    if (unresolvedPositional) return "a non-literal positional expansion";
+    const subRe = /\$__PRFIXSUBST_([0-9a-f]+)__/g;
+    let subMatch: RegExpExecArray | null;
+    while ((subMatch = subRe.exec(segText)) !== null) {
+      const sub = subHexDec(subMatch[1]);
+      const hit = recurse(sub, positional, argZero, new Map(vars));
+      if (hit) return hit;
+    }
+    const recordReason = (argsIn: string[]): string | null => {
+      const args = argsIn.map(expandVars);
+      const positionals: string[] = [];
+      let readOnly = false;
+      let delta = false;
+      for (let k = 0; k < args.length; k++) {
+        const a = args[k];
+        if (a.startsWith("-")) {
+          const name = a.split("=", 1)[0];
+          if (recordValueFlags.has(name)) { if (!a.includes("=")) k++; continue; }
+          if (recordReadOnlyFlags.has(name)) readOnly = true;
+          if (recordBlockedModeFlags.has(name)) delta = true;
+          continue;
+        }
+        positionals.push(a);
+      }
+      if (delta) return "a clean-family recorder mode ('--delta'/'--recover-body'/'--flush-pending')";
+      if (!readOnly) {
+        const verdict = (positionals[2] ?? "clean").toLowerCase();
+        if (PRFIX_CLEAN_VERDICTS.has(verdict)) {
+          return `a clean-family recorder verdict ('${verdict === "clean" && positionals.length < 3 ? "clean (default)" : verdict}')`;
+        }
+      }
+      return null;
+    };
+    const ghReason = (idx: number): string | null => {
+      let j = idx + 1;
+      while (j < words.length) {
+        const a = expandVars(words[j]);
+        if (GLOBAL_VALUE_FLAGS.has(a)) { j += 2; continue; }
+        if (a.startsWith("-")) { j++; continue; }
+        break;
+      }
+      const ghGroup = expandVars(words[j] ?? "");
+      if (ghGroup === "pr") {
+        const sub = expandVars(words[j + 1] ?? "");
+        if (!sub) return null;
+        if (!PR_NON_MERGE_SUBCOMMANDS.has(sub)) return "a `gh pr merge` invocation";
+      }
+      if (ghGroup === "api") {
+        const isGraphql = expandVars(words[j + 1] ?? "") === "graphql";
+        let method = "";
+        for (let a = j + 1; a < words.length; a++) {
+          const w2 = expandVars(words[a]);
+          if (isGraphql && (w2 === "--input" || w2.startsWith("--input=") || w2.includes("@"))) {
+            return "a `gh api graphql` query from file or stdin";
+          }
+          if (w2 === "-X" || w2 === "--method") { method = (words[a + 1] ?? "").toUpperCase(); a++; continue; }
+          if (w2.startsWith("--method=")) { method = w2.slice(9).toUpperCase(); continue; }
+          if (w2.startsWith("-X") && w2.length > 2) { method = w2.slice(2).toUpperCase(); continue; }
+          if (w2 === "-f" || w2 === "-F" || w2.startsWith("-f") || w2.startsWith("-F") || w2 === "--input" || w2.startsWith("--input=")) {
+            if (!method) method = "POST";
+          }
+        }
+        const readOnlyMethod = method === "GET" || method === "HEAD";
+        for (let a = j + 1; a < words.length; a++) {
+          const low = expandVars(words[a] ?? "").toLowerCase();
+          const pathPart = low.replace(/[?#].*$/, "");
+          if (low.includes("mergepullrequest")) return "a mergePullRequest mutation";
+          if (
+            !readOnlyMethod &&
+            /(^|\/)merge(\/|$)/.test(pathPart) &&
+            (pathPart.includes("/pulls/") || pathPart.includes("/pull/"))
+          ) {
+            return "a `gh api .../merge` invocation";
+          }
+        }
+      }
+      return null;
+    };
+    let i = 0;
+    while (i < words.length) {
+      const rawW = words[i];
+      if (!rawW) { i++; continue; }
+      if (isKindAssignment(rawW) && !inScript) return "an inline KIND override";
+      if (assignmentRe.test(rawW)) {
+        const eq = rawW.indexOf("=");
+        const rawName = rawW.slice(0, eq).replace(/\+$/, "");
+        const val = rawW.slice(eq + 1);
+        vars.set(rawName, expandVars(rawW.slice(0, eq).endsWith("+") ? (vars.get(rawName) ?? "") + val : val));
+        i++;
+        continue;
+      }
+      const expandedW = expandVars(rawW);
+      if (expandedW !== rawW && /\s/.test(expandedW)) {
+        const combined = expandedW + (i + 1 < words.length ? " " + words.slice(i + 1).join(" ") : "");
+        const hit = recurse(combined);
+        if (hit) return hit;
+        break;
+      }
+      const w = expandedW;
+      if (reservedWords.has(w)) { i++; continue; }
+      if (/^(\d*[<>]|&>>?)/.test(w) || w === "--" || /^[{}()!]+$/.test(w)) {
+        if ((w === ">" || w === ">>" || w === "<" || /^\d*[<>]$/.test(w)) && i + 1 < words.length) i += 2;
+        else i++;
+        continue;
+      }
+      const pm = w.match(/^\$__PRFIXSUBST_([0-9a-f]+)__$/);
+      if (pm) {
+        const subText = subHexDec(pm[1]);
+        const rawHit = prfixScriptForbidden(subText);
+        if (rawHit) return rawHit;
+        if (/record-review\.sh/.test(subText)) {
+          const hit = recordReason(words.slice(i + 1));
+          if (hit) return hit;
+        }
+        if (/(^|\W)gh\b/.test(subText)) {
+          const hit = ghReason(i);
+          if (hit) return hit;
+        }
+        i++;
+        continue;
+      }
+      if (w.startsWith("$(") || w.startsWith("`")) {
+        if (/record-review\.sh/.test(w)) {
+          const hit = recordReason(words.slice(i + 1));
+          if (hit) return hit;
+          break;
+        }
+        if (/admin-merge\.sh/.test(w)) return "an admin-merge.sh invocation";
+        if (/(^|\W)gh\b/.test(w)) {
+          const hit = ghReason(i);
+          if (hit) return hit;
+          break;
+        }
+        i++;
+        continue;
+      }
+      const wb = w.replace(/^.*\//, "");
+      if (wb === "export" || wb === "declare" || wb === "typeset" || wb === "local" || wb === "readonly") {
+        let j = i + 1;
+        let unexport = false;
+        while (j < words.length) {
+          const a = words[j];
+          if (a === "-n") { unexport = true; j++; continue; }
+          if (a.startsWith("-")) { j++; continue; }
+          if (isKindAssignment(a) && !inScript) return "an inline KIND override";
+          if (unexport && a === "KIND" && !inScript) return "a KIND override";
+          if (assignmentRe.test(a)) {
+            const eq = a.indexOf("=");
+            const rawName = a.slice(0, eq).replace(/\+$/, "");
+            const val = a.slice(eq + 1);
+            vars.set(rawName, expandVars(a.slice(0, eq).endsWith("+") ? (vars.get(rawName) ?? "") + val : val));
+          }
+          j++;
+        }
+        break;
+      }
+      if (wb === "unset") {
+        if (!inScript && words.slice(i + 1).map(expandVars).some((a) => a === "KIND")) return "a KIND override";
+        break;
+      }
+      if (wb === "shift") {
+        const nArg = expandVars(words[i + 1] ?? "");
+        let n = 1;
+        if (nArg) {
+          if (/^[0-9]+$/.test(nArg)) n = Number(nArg);
+          else return "a non-literal positional shift";
+        }
+        if (n > 0 && positional.length > 0) positional.splice(0, n);
+        break;
+      }
+      if (wb === "set") {
+        let k = i + 1;
+        while (k < words.length && words[k] !== "--") {
+          const opt = words[k];
+          if (opt.length > 1 && (opt[0] === "-" || opt[0] === "+")) {
+            if (opt === "-o" || opt === "+o") {
+              k += 2;
+            } else if (/^-[^-]*o/.test(opt) || /^\+[^+]*o/.test(opt)) {
+              k += 2;
+            } else {
+              k++;
+            }
+            continue;
+          }
+          break;
+        }
+        if (words[k] === "--") k++;
+        if (k < words.length) positional.splice(0, positional.length, ...words.slice(k));
+        break;
+      }
+      if (shellRe.test(w)) {
+        let j = i + 1;
+        let noExec = false;
+        let commandString = false;
+        while (j < words.length) {
+          const a = words[j];
+          if (a === "--") { j++; break; }
+          if (a.startsWith("--")) {
+            if (a === "--rcfile" || a === "--init-file") { j += 2; continue; }
+            if (a === "--command") { commandString = true; j++; break; }
+            j++;
+            continue;
+          }
+          if (/^[-+][A-Za-z]+$/.test(a)) {
+            if (a[0] === "-" && a.includes("n")) { noExec = true; j++; continue; }
+            if (a[0] === "-" && a.includes("c")) { commandString = true; j++; break; }
+            if (a.includes("o") || a.includes("O")) { j += 2; continue; }
+            j++;
+            continue;
+          }
+          break;
+        }
+        if (noExec) break;
+        if (commandString) {
+          let k = j;
+          while (k < words.length && words[k] === "--") k++;
+          const rawPayload = rawAtIndex[k] || words[k] || "";
+          const payload = stripOuterShellQuotes(rawPayload);
+          // `bash -c <string> [arg0 ...]`: the first argument after the command string is $0,
+          // the rest are $1/$@ (bash(1) Invoking Bash). Pass them into the payload scan so a
+          // positional-argv wrapper (`bash -c '"$@"' _ gh pr merge ...`) is read as the command
+          // it runs rather than as the literal `$@` the old slice stopped at.
+          const arg0 = words[k + 1] ?? "";
+          const posArgs = words.slice(k + 2);
+          if (payload.trim()) {
+            const childVars = new Map(vars);
+            childVars.delete("IFS");
+            const inner = recurse(payload, posArgs, arg0, childVars);
+            if (inner) return inner;
+          }
+          break;
+        }
+        while (j < words.length && words[j].startsWith("-")) j++;
+        if (j < words.length) {
+          const scriptPath = expandVars(words[j]);
+          const scriptBase = scriptPath.replace(/^.*\//, "");
+          if (/(^|\/)record-review\.sh$/.test(scriptBase)) {
+            const hit = recordReason(words.slice(j + 1));
+            if (hit) return hit;
+            break;
+          }
+          if (/(^|\/)admin-merge\.sh$/.test(scriptBase)) return "an admin-merge.sh invocation";
+          const inspected = inspectPrfixScriptFile(scriptPath);
+          if (inspected) return inspected;
+          i = j;
+          continue;
+        }
+        const before = segmentText.slice(0, segStartPos);
+        if (before.trim()) {
+          const hit = prfixScriptForbidden(before) ?? recurse(before);
+          if (hit) return hit;
+        }
+        break;
+      }
+      if (wb === "eval") {
+        const payload = words.slice(i + 1).join(" ");
+        if (payload.trim()) {
+          const inner = recurse(payload);
+          if (inner) return inner;
+        }
+        break;
+      }
+      if (wb === "source" || wb === ".") {
+        const path = expandVars(words[i + 1] ?? "");
+        if (path) {
+          const inner = inspectPrfixScriptFile(path);
+          if (inner) return inner;
+        }
+        break;
+      }
+      if (wb === "trap") {
+        let j = i + 1;
+        while (j < words.length && words[j].startsWith("-") && words[j] !== "--") {
+          if (words[j] === "-p" || words[j] === "-l") { j = words.length; break; }
+          j++;
+        }
+        if (words[j] === "--") j++;
+        const payload = words[j] ?? "";
+        if (payload.trim()) {
+          const inner = recurse(payload);
+          if (inner) return inner;
+        }
+        break;
+      }
+      if (wb === "ssh") {
+        let j = i + 1;
+        while (j < words.length && words[j].startsWith("-")) {
+          const opt = words[j];
+          if (["-p", "-i", "-o", "-l", "-F", "-J", "-L", "-R", "-D"].includes(opt)) j += 2;
+          else j++;
+        }
+        j++; // host
+        const payload = words.slice(j).join(" ");
+        if (payload.trim()) {
+          const inner = recurse(payload);
+          if (inner) return inner;
+        }
+        break;
+      }
+      if (wb === "script") {
+        let payload = "";
+        for (let k = i + 1; k < words.length; k++) {
+          if (words[k] === "-c" || words[k] === "--command") { payload = words[k + 1] ?? ""; break; }
+          if (words[k].startsWith("--command=")) { payload = words[k].slice(10); break; }
+        }
+        if (payload.trim()) {
+          const inner = recurse(payload);
+          if (inner) return inner;
+        }
+        break;
+      }
+      if (wb === "env") {
+        let j = i + 1;
+        let splitPayload: string | null = null;
+        while (j < words.length) {
+          const a = expandVars(words[j]);
+          if (isKindAssignment(a) && !inScript) return "an inline KIND override";
+          if (a === "--") { j++; break; }
+          if (a === "-" || a === "-i" || a === "--ignore-environment") {
+            if (!inScript) return "a KIND override";
+            j++; continue;
+          }
+          if (a === "-0" || a === "--null") { j++; continue; }
+          if (a === "--debug" || a === "--list-signal-handling" || a === "--help" || a === "--version" ||
+              a === "--default-signal" || a === "--ignore-signal" || a === "--block-signal" ||
+              a.startsWith("--default-signal=") || a.startsWith("--ignore-signal=") || a.startsWith("--block-signal=")) {
+            j++; continue;
+          }
+          if (a === "-S" || a === "--split-string") {
+            splitPayload = words[j + 1] ?? "";
+            j += 2; break;
+          }
+          if (a.startsWith("--split-string=")) {
+            splitPayload = a.slice(15);
+            j++; break;
+          }
+          if (/^-S./.test(a)) {
+            splitPayload = a.slice(2);
+            j++; break;
+          }
+          if (a === "-u" || a === "--unset") {
+            if (expandVars(words[j + 1] ?? "") === "KIND" && !inScript) return "a KIND override";
+            j += 2; continue;
+          }
+          if (a.startsWith("--unset=")) {
+            if (a.slice(8) === "KIND" && !inScript) return "a KIND override";
+            j++; continue;
+          }
+          if (/^-u./.test(a)) {
+            if (a.slice(2) === "KIND" && !inScript) return "a KIND override";
+            j++; continue;
+          }
+          if (a === "-C" || a === "--chdir") { j += 2; continue; }
+          if (a.startsWith("--chdir=")) { j++; continue; }
+          if (/^-C./.test(a)) { j++; continue; }
+          if (a.length > 1 && a[0] === "-" && a[1] !== "-") {
+            let k = 1;
+            let consumedNext = false;
+            let sPayload: string | null = null;
+            while (k < a.length) {
+              const ch = a[k];
+              if (ch === "i") {
+                if (!inScript) return "a KIND override";
+                k++; continue;
+              }
+              if (ch === "0") { k++; continue; }
+              if (ch === "v") { k++; continue; }
+              if (ch === "u" || ch === "C" || ch === "S") {
+                let val: string;
+                if (k + 1 < a.length) {
+                  val = a.slice(k + 1);
+                } else {
+                  val = expandVars(words[j + 1] ?? "");
+                  consumedNext = true;
+                }
+                if (ch === "u" && val === "KIND" && !inScript) return "a KIND override";
+                if (ch === "S") sPayload = val;
+                k = a.length;
+                break;
+              }
+              return "an unrecognized env option";
+            }
+            j++;
+            if (consumedNext) j++;
+            if (sPayload !== null) {
+              splitPayload = sPayload;
+              break;
+            }
+            continue;
+          }
+          if (assignmentRe.test(a)) {
+            const eq = a.indexOf("=");
+            const rawName = a.slice(0, eq).replace(/\+$/, "");
+            const val = a.slice(eq + 1);
+            vars.set(rawName, expandVars(a.slice(0, eq).endsWith("+") ? (vars.get(rawName) ?? "") + val : val));
+            j++; continue;
+          }
+          if (a.startsWith("--")) {
+            return "an unrecognized env option";
+          }
+          break;
+        }
+        if (splitPayload !== null) {
+          const rest = words.slice(j).join(" ");
+          const payload = ("env " + splitPayload + (rest ? " " + rest : "")).trim();
+          if (payload) {
+            const inner = recurse(payload);
+            if (inner) return inner;
+          }
+          break;
+        }
+        i = j;
+        continue;
+      }
+      if (wb === "command") {
+        let j = i + 1;
+        let query = false;
+        while (j < words.length && words[j].startsWith("-")) {
+          if (/^-[a-z]*[vV][a-z]*$/.test(words[j]) || words[j] === "--version") query = true;
+          j++;
+        }
+        if (query) break;
+        i = j;
+        continue;
+      }
+      if (wb === "su") {
+        let payload = "";
+        for (let k = i + 1; k < words.length; k++) {
+          if (words[k] === "-c" || words[k] === "--command") { payload = words[k + 1] ?? ""; break; }
+          if (words[k].startsWith("--command=")) { payload = words[k].slice(10); break; }
+        }
+        if (payload.trim()) {
+          const inner = recurse(payload);
+          if (inner) return inner;
+        }
+        break;
+      }
+      if (wb === "taskset") {
+        let j = i + 1;
+        let attachedList = false;
+        while (j < words.length && words[j].startsWith("-") && words[j] !== "--") {
+          const opt = expandVars(words[j]);
+          if (opt === "-c" || opt === "--cpu-list" || opt === "-p" || opt === "--pid" || opt === "-a" || opt === "--all-tasks") {
+            j++; continue;
+          }
+          if (opt.startsWith("--cpu-list=") || /^-c./.test(opt) || opt.startsWith("--pid=") || /^-p./.test(opt)) {
+            attachedList = true; j++; continue;
+          }
+          j++;
+        }
+        if (words[j] === "--") j++;
+        if (!attachedList && j < words.length) j++;
+        i = j;
+        continue;
+      }
+      if (wb === "flock") {
+        let payload = "";
+        for (let k = i + 1; k < words.length; k++) {
+          const a = expandVars(words[k]);
+          if (a === "-c" || a === "--command") { payload = expandVars(words[k + 1] ?? ""); break; }
+          if (a.startsWith("--command=")) { payload = a.slice(10); break; }
+          if (a === "-w" || a === "--timeout" || a === "-E" || a === "--conflict-exit-code") k++;
+        }
+        if (payload.trim()) {
+          const inner = recurse(payload);
+          if (inner) return inner;
+          break;
+        }
+      }
+      if (Object.prototype.hasOwnProperty.call(wrapperSpec, wb)) {
+        const spec = wrapperSpec[wb];
+        let j = i + 1;
+        while (j < words.length && words[j].startsWith("-") && words[j] !== "--") {
+          const opt = expandVars(words[j]);
+          if (opt.includes("=")) { j++; continue; }
+          if (spec.optsValue.includes(opt)) { j += 2; continue; }
+          if (opt.startsWith("--")) { j++; continue; }
+          if (/^-[A-Za-z]/.test(opt)) {
+            let consumesNext = false;
+            for (let k = 1; k < opt.length; k++) {
+              if (spec.optsValue.includes("-" + opt[k])) {
+                if (k === opt.length - 1) consumesNext = true;
+                break;
+              }
+            }
+            j += consumesNext ? 2 : 1;
+            continue;
+          }
+          j++;
+        }
+        if (words[j] === "--") j++;
+        let remaining = spec.operands;
+        while (remaining > 0 && j < words.length) { j++; remaining--; }
+        if (j >= words.length) break;
+        if (spec.shellString) {
+          const payload = words.slice(j).join(" ");
+          if (payload.trim()) {
+            const inner = recurse(payload);
+            if (inner) return inner;
+          }
+          break;
+        }
+        i = j;
+        continue;
+      }
+      if (/(^|\/)admin-merge\.sh$/.test(w)) return "an admin-merge.sh invocation";
+      if (/(^|\/)record-review\.sh$/.test(w)) {
+        const hit = recordReason(words.slice(i + 1));
+        if (hit) return hit;
+        break;
+      }
+      if (/(^|\/)gh$/.test(w)) {
+        const hit = ghReason(i);
+        if (hit) return hit;
+        break;
+      }
+      if (wb === "find") {
+        const args = words.slice(i + 1);
+        for (let k = 0; k < args.length; k++) {
+          const a = expandVars(args[k]);
+          if (a !== "-exec" && a !== "-execdir") continue;
+          const execWords: string[] = [];
+          let m = k + 1;
+          for (; m < args.length; m++) {
+            const t = args[m];
+            if (t === ";" || t === "\\;" || t === "+") break;
+            execWords.push(t);
+          }
+          if (execWords.length) {
+            const hit = recurse(execWords.join(" ")) ?? prfixScriptForbidden(maskQuotedText(execWords.join(" ")));
+            if (hit) return hit;
+          }
+          k = m;
+        }
+        break;
+      }
+      if (wb === "git") {
+        const args = words.slice(i + 1);
+        for (let k = 0; k < args.length; k++) {
+          const a = expandVars(args[k]);
+          let cfg = "";
+          if (a === "-c" || a === "--config") { cfg = expandVars(args[k + 1] ?? ""); k++; }
+          else if (/^alias\.[^=]+=!/i.test(a)) cfg = a;
+          if (cfg && /^alias\.[^=]+=!/i.test(cfg)) {
+            const payload = cfg.slice(cfg.indexOf("!") + 1);
+            const hit = prfixScriptForbidden(payload) ?? recurse(payload);
+            if (hit) return hit;
+          }
+        }
+        break;
+      }
+      if (/(^|\/)(python[0-9.]*|node|deno|bun|perl|ruby|php)$/.test(w)) {
+        for (let k = i + 1; k < words.length; k++) {
+          const a = words[k];
+          if (["-c", "-e", "-r", "--eval"].includes(a)) {
+            const payload = words.slice(k + 1).join(" ");
+            if (payload.trim()) {
+              const hit = prfixScriptForbidden(payload) ?? recurse(payload);
+              if (hit) return hit;
+            }
+            break;
+          }
+          if (!a.startsWith("-")) {
+            const hit = inspectPrfixScriptFile(expandVars(a));
+            if (hit) return hit;
+            break;
+          }
+        }
+        break;
+      }
+      if (w && !w.startsWith("-")) {
+        const hit = inspectPrfixScriptFile(w);
+        if (hit) return hit;
+        if (posSlice[i] && i + 1 < words.length) {
+          const restHit = prfixScan(words.slice(i + 1).join(" "), vars, depth + 1, inScript, positional, argZero);
+          if (restHit) return restHit;
+        }
+      }
+      break;
+    }
+    start = end + 1;
+  }
+  return null;
 }
 
 /**
@@ -9072,6 +10304,26 @@ export default function (pi: ExtensionAPI) {
       // are delivered separately and out of causal order, so the refusal must name its own call or a
       // lane cannot tell which of several calls it is evidence about.
       const firedCallId = String((event as { toolCallId?: string }).toolCallId ?? "");
+
+      // #4704 — a KIND=prfix worker pushes fix commits and NEVER self-attests or merges.
+      // Fail closed before the extensionEnabled gate so an ambient bypass cannot open it.
+      if (isPrfixKind()) {
+        const forbidden = prfixForbiddenCommandReason(rawCommand);
+        if (forbidden) {
+          const reason =
+            `[review-enforcer] 🚫 KIND=prfix REFUSED — this worker invoked ${forbidden}. ` +
+            "A KIND=prfix worker only pushes fix commits; it never self-attests a review " +
+            "(no clean/clean-micro/clean-low review record) and never merges " +
+            "(no gh pr merge, gh api .../merge, mergePullRequest, or admin-merge.sh). " +
+            "Push the fix commit and leave the PR open for independent review.";
+          console.log(reason);
+          logGateEvent("prfix_guard_block", {
+            reason: forbidden,
+            command: auditCommand(rawCommand),
+          });
+          return { block: true, reason };
+        }
+      }
 
       // #984: the ARGV-LEVEL layer runs FIRST and for EVERY bash call, not only
       // for git ops — the shim has to be on PATH before the command runs, and a
