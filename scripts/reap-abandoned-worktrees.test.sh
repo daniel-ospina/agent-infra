@@ -1172,6 +1172,27 @@ else
     bad "MUT_NOT_OWNED_PRED could not be applied — the ownership predicate is not being checked"
 fi
 
+# MUT_NOT_OWNED_PLACEMENT leaves the gate after the gitless ceiling short-circuit (and before
+# git_below): with GITLESS_MAX=1 the aged foreign entry sorted AFTER the owned one is refused as
+# `gitless-cap` before the gate looks at it — case L2 must go RED.
+MUT_NOT_OWNED_PLACEMENT_A='s|^        if ! owned_by_pass "\$d"; then$|        if false; then|'
+MUT_NOT_OWNED_PLACEMENT_B='s|^            if git_below "\$d"; then$|            if ! owned_by_pass "$d"; then KEPT=$((KEPT + 1)); NOT_OWNED=$((NOT_OWNED + 1)); log_line "KEPT   $d reason=not-owned (placed after the ceiling)"; continue; fi\n            if git_below "$d"; then|'
+if apply_mutation "$OWNER" "$T/mut-not-owned-placement/reap-abandoned-worktrees.sh" \
+        -e "$MUT_NOT_OWNED_PLACEMENT_A" -e "$MUT_NOT_OWNED_PLACEMENT_B"; then
+    expect_fail "MUT_NOT_OWNED_PLACEMENT gate moved after the ceiling short-circuit — case L must go RED" case_l "$T/mut-not-owned-placement/reap-abandoned-worktrees.sh"
+else
+    bad "MUT_NOT_OWNED_PLACEMENT could not be applied — the gate's placement before the ceiling is not being checked"
+fi
+
+# MUT_FAILED_RC drops the rc-4 exit: a REAL removal failure reads as a green pass — case L3 must go
+# RED (the ownership guard must not make `failed=`/rc 4 unreachable).
+MUT_FAILED_RC='s|^\[ "\$FAILED" -gt 0 \] && exit 4$|true|'
+if apply_mutation "$OWNER" "$T/mut-failed-rc/reap-abandoned-worktrees.sh" -e "$MUT_FAILED_RC"; then
+    expect_fail "MUT_FAILED_RC the rc-4 exit dropped — case L3 must go RED (a real failure must still fail)" case_l "$T/mut-failed-rc/reap-abandoned-worktrees.sh"
+else
+    bad "MUT_FAILED_RC could not be applied — the rc-4 positive control is not being checked"
+fi
+
 printf '\n  %d passed, %d failed\n\n' "$PASS" "$FAIL"
 [ "$FAIL" = 0 ] || exit 1
 exit 0
