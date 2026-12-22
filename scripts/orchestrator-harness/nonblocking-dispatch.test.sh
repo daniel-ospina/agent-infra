@@ -1047,6 +1047,78 @@ else
   bad "readable ledger read '$_t9rd' (stderr: '$(cat "$T9DIR/readable.err" 2>/dev/null)')"
 fi
 
+echo "T10 — #4704 prfix dispatch writes a scope marker + cgroup scope that survives setsid -f"
+O10="$TMP/o10"
+PRB="$TMP/prfix-probe.sh"
+cat > "$PRB" <<'PROBE'
+#!/usr/bin/env bash
+set -u
+O="${O:?}"
+{
+  printf 'scope_id=%s\n' "${PRFIX_SCOPE_ID:-}"
+  printf 'scope_file=%s\n' "${PRFIX_SCOPE_FILE:-}"
+  printf 'cgroup_env=%s\n' "${PRFIX_SCOPE_CGROUP:-}"
+  printf 'parent_env=%s\n' "${PRFIX_SCOPE_PARENT_CGROUP:-}"
+  if [ -n "${PRFIX_SCOPE_FILE:-}" ] && [ -f "$PRFIX_SCOPE_FILE" ]; then
+    printf 'marker_scope=%s\n' "$(awk -F= '$1=="scope"{print $2; exit}' "$PRFIX_SCOPE_FILE")"
+    printf 'marker_uid=%s\n' "$(awk -F= '$1=="uid"{print $2; exit}' "$PRFIX_SCOPE_FILE")"
+  fi
+  cat /proc/self/cgroup 2>/dev/null || true
+} > "$O/bg/prfix-probe.out"
+if command -v setsid >/dev/null 2>&1; then
+  setsid -f bash -c 'env -u KIND -u PRFIX_SCOPE_FILE bash -c '\''cat /proc/self/cgroup > "$1/bg/prfix-detached.out" 2>/dev/null; printf "scope_id=%s\n" "${PRFIX_SCOPE_ID:-}" >> "$1/bg/prfix-detached.out"; printf "scope_file=%s\n" "${PRFIX_SCOPE_FILE:-}" >> "$1/bg/prfix-detached.out"; printf "fd=%s\n" "$(readlink "/proc/$$/fd/219" 2>/dev/null || true)" >> "$1/bg/prfix-detached.out"'\'' _ "$O"' >/dev/null 2>&1 || true
+  i=0; while [ ! -s "$O/bg/prfix-detached.out" ] && [ "$i" -lt 100 ]; do sleep 0.05; i=$((i+1)); done
+fi
+PROBE
+mkO "$O10" "echo '[stub] prfix probe ran' >> \"\$2\"; bash '$PRB'"
+out10="$(run_dispatch "$O10" 4 p10 "$WT" "$BRIEF" 30 prfix 2>&1)"; rc10=$?
+if [ "$rc10" = 0 ]; then ok "prfix dispatch succeeds (rc=0)"; else bad "prfix dispatch failed (rc=$rc10: $out10)"; fi
+if [ -f "$O10/bg/p10.prfix-scope" ] && grep -q '^scope=eldato-prfix-' "$O10/bg/p10.prfix-scope" \
+   && grep -qx "uid=$(id -u)" "$O10/bg/p10.prfix-scope"; then
+  ok "prfix dispatch wrote its scope marker (scope=eldato-prfix-*, uid=$(id -u))"
+else
+  bad "prfix scope marker missing or malformed"
+fi
+if grep -q '^scope_id=eldato-prfix-' "$O10/bg/prfix-probe.out" 2>/dev/null \
+   && grep -q '^marker_scope=eldato-prfix-' "$O10/bg/prfix-probe.out" 2>/dev/null; then
+  ok "worker inherited PRFIX_SCOPE_ID and the marker path"
+else
+  bad "worker did not inherit the prfix scope identity"
+fi
+if grep -q '^cgroup_env=$' "$O10/bg/prfix-probe.out" 2>/dev/null \
+   && grep -q '^parent_env=$' "$O10/bg/prfix-probe.out" 2>/dev/null; then
+  ok "dispatcher did not export cgroup paths to the worker environment"
+else
+  bad "dispatcher exported PRFIX_SCOPE_CGROUP/PRFIX_SCOPE_PARENT_CGROUP into the worker env"
+fi
+if command -v setsid >/dev/null 2>&1; then
+  if grep -q '^scope_id=eldato-prfix-' "$O10/bg/prfix-detached.out" 2>/dev/null \
+     && grep -q '^scope_file=$' "$O10/bg/prfix-detached.out" 2>/dev/null; then
+    ok "setsid -f + env -u KIND -u PRFIX_SCOPE_FILE descendant still carries PRFIX_SCOPE_ID"
+  else
+    bad "setsid -f descendant lost PRFIX_SCOPE_ID or kept an exported env marker path"
+  fi
+  if [ -d /proc/$$/fd ]; then
+    if grep -q '^fd=.*\.prfix-scope$' "$O10/bg/prfix-detached.out" 2>/dev/null; then
+      ok "inherited-fd lease survives setsid -f + env scrub"
+    else
+      bad "inherited-fd lease was not visible to the setsid -f descendant"
+    fi
+  fi
+  if grep -q 'cgroup=.*eldato-prfix-' "$O10/bg/p10.prfix-scope" 2>/dev/null; then
+    if grep -q '/eldato-prfix-' "$O10/bg/prfix-detached.out" 2>/dev/null; then
+      ok "setsid -f + env -u KIND descendant stays in the eldato-prfix-* cgroup scope"
+    else
+      bad "setsid -f descendant left the prfix cgroup scope"
+    fi
+  fi
+fi
+if [ ! -e "$O2/bg/t2.prfix-scope" ]; then
+  ok "a bg (non-prfix) dispatch writes no prfix scope marker"
+else
+  bad "a bg dispatch wrote a prfix scope marker"
+fi
+
 echo "I1 — the existing dispatcher cases never selected the competing ambient controller"
 if [ ! -e "$COMPETING_CONTROLLER/marker" ]; then
   ok "fixture-only dispatch: the competing ambient controller's marker is untouched"
