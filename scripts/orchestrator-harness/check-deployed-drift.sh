@@ -315,11 +315,12 @@ if [ -z "${HARNESS_PIN_FILE+x}" ]; then
     if _probe_record "$_pb/.harness-path"; then HARNESS_PIN_FILE="$_pb/.harness-path"; _hpfbase="$_pb"; break; fi
   done
 elif [ "$(hu_path_state "$HARNESS_PIN_FILE")" = "absent" ]; then
-  # A caller (harness-apply-pass.sh) sets CELL_HOME-rooted paths unconditionally; on the two-root
-  # install.sh-at-HOME shape the cell path is absent, so fall back to the HOME record when present.
+  # A caller (harness-apply-pass.sh) may pass a CELL_HOME-rooted path unconditionally (even without
+  # exporting CELL_HOME); on the two-root install.sh-at-HOME shape that path is absent, so fall back
+  # to the HOME record when it is present (shape-based, independent of ambient CELL_HOME).
   case "$HARNESS_PIN_FILE" in
-    "${CELL_HOME:-}/.harness-path")
-      if [ -n "${HOME:-}" ] && _probe_record "$HOME/.harness-path"; then
+    */.harness-path)
+      if [ -n "${HOME:-}" ] && [ "$HARNESS_PIN_FILE" != "$HOME/.harness-path" ] && _probe_record "$HOME/.harness-path"; then
         HARNESS_PIN_FILE="$HOME/.harness-path"; _hpfbase="$HOME"
       fi ;;
   esac
@@ -331,8 +332,8 @@ if [ -z "${HARNESS_PIN+x}" ]; then
   done
 elif [ "$(hu_path_state "$HARNESS_PIN")" = "absent" ]; then
   case "$HARNESS_PIN" in
-    "${CELL_HOME:-}/.pi/agent/state/HARNESS-PIN")
-      if [ -n "${HOME:-}" ] && _probe_record "$HOME/.pi/agent/state/HARNESS-PIN"; then
+    */.pi/agent/state/HARNESS-PIN)
+      if [ -n "${HOME:-}" ] && [ "$HARNESS_PIN" != "$HOME/.pi/agent/state/HARNESS-PIN" ] && _probe_record "$HOME/.pi/agent/state/HARNESS-PIN"; then
         HARNESS_PIN="$HOME/.pi/agent/state/HARNESS-PIN"; _pinbase_chosen="$HOME"
       fi ;;
   esac
@@ -745,9 +746,22 @@ _pin_candidate_consistent() { # <pin harness dir> -> 0 only when clean git HEAD 
   [ -n "$ph" ] || return 1
   st="$(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR -u GIT_INDEX_FILE \
         git -C "$p" status --porcelain --ignored=matching -- . 2>/dev/null)" || return 1
-  # Match the materialiser's pin_dirty tolerance: untracked/ignored .DS_Store and ._* are not dirt.
-  st="$(printf '%s\n' "$st" | grep -Ev '^(\?\?|!!) (.*/)?(\.DS_Store|\._.*)$' | grep -v '^$' || true)"
-  [ -z "$st" ] || return 1
+  if [ -n "$st" ]; then
+    _top="$(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR -u GIT_INDEX_FILE \
+            git -C "$p" rev-parse --show-toplevel 2>/dev/null)" || return 1
+    while IFS= read -r _sl; do
+      [ -n "$_sl" ] || continue
+      _sc="${_sl%% *}"
+      [ "$_sc" = "??" ] || [ "$_sc" = "!!" ] || return 1
+      _sp="${_sl#???}"
+      case "$_sp" in \"*) return 1 ;; esac
+      _sb="${_sp##*/}"
+      case "$_sb" in .DS_Store|._*) ;; *) return 1 ;; esac
+      if { [ -f "$p/$_sp" ] && [ ! -L "$p/$_sp" ]; } || { [ -n "$_top" ] && [ -f "$_top/$_sp" ] && [ ! -L "$_top/$_sp" ]; }; then :; else return 1; fi
+    done <<EOF_ST
+$st
+EOF_ST
+  fi
   [ "$COMMIT" = "$ph" ] && return 0
   env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR -u GIT_INDEX_FILE \
     git -C "$REPO" merge-base --is-ancestor "$COMMIT" "$ph" 2>/dev/null

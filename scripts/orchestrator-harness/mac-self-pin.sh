@@ -259,22 +259,24 @@ preflight_record_target() { # preflight_record_target <path>
 }
 SCRATCH_PIN_DIR="$(mktemp -d 2>/dev/null)" || fatal "cannot create a scratch dir for the materialised pin record"
 SCRATCH_PIN_FILE="$SCRATCH_PIN_DIR/.harness-path"
-rollback_records_pre() {
+rollback_records_pre() { # 0 only when every pre-run record was restored
+  local ok=0
   case "$PREV_PIN_RECORD_STATE" in
-    regular) write_record "$HARNESS_PIN_FILE" "$PREV_PIN_RECORD" || err "rollback failed for $HARNESS_PIN_FILE" ;;
-    absent) rm -f "$HARNESS_PIN_FILE" 2>/dev/null || true ;;
+    regular) write_record "$HARNESS_PIN_FILE" "$PREV_PIN_RECORD" || { err "rollback failed for $HARNESS_PIN_FILE"; ok=1; } ;;
+    absent) rm -f "$HARNESS_PIN_FILE" 2>/dev/null || { ok=1; } ;;
     *) : ;;
   esac
   if [ "${PREV_PIN_SHA_PRESENT:-0}" = 1 ]; then
-    write_record "$HARNESS_PIN" "$PREV_PIN_SHA" || err "rollback failed for $HARNESS_PIN"
+    write_record "$HARNESS_PIN" "$PREV_PIN_SHA" || { err "rollback failed for $HARNESS_PIN"; ok=1; }
   else
-    rm -f "$HARNESS_PIN" 2>/dev/null || true
+    rm -f "$HARNESS_PIN" 2>/dev/null || { ok=1; }
   fi
   if [ "${PREV_O_PIN_SHA_PRESENT:-0}" = 1 ]; then
-    write_record "$O/HARNESS-PIN" "$PREV_O_PIN_SHA" || err "rollback failed for $O/HARNESS-PIN"
+    write_record "$O/HARNESS-PIN" "$PREV_O_PIN_SHA" || { err "rollback failed for $O/HARNESS-PIN"; ok=1; }
   else
-    rm -f "$O/HARNESS-PIN" 2>/dev/null || true
+    rm -f "$O/HARNESS-PIN" 2>/dev/null || { ok=1; }
   fi
+  return "$ok"
 }
 cleanup_on_exit() {
   local rc=$?
@@ -414,17 +416,20 @@ if [ "$PROV_COMMIT_VAL" != "$TARGET" ]; then
   if write_records_target; then
     fatal "the deploy verified but $O/.harness-provenance names ${PROV_COMMIT_VAL:-<absent>}, not $TARGET_SHORT — pin records kept at $TARGET_SHORT but provenance is NOT truthful"
   else
-    rollback_records_pre
-    fatal "the deploy verified but $O/.harness-provenance names ${PROV_COMMIT_VAL:-<absent>}, not $TARGET_SHORT — and the pin records could NOT be updated (rolled back)"
+    if rollback_records_pre; then
+      fatal "the deploy verified but $O/.harness-provenance names ${PROV_COMMIT_VAL:-<absent>}, not $TARGET_SHORT — and the pin records could NOT be updated (prior records restored)"
+    else
+      fatal "the deploy verified but $O/.harness-provenance names ${PROV_COMMIT_VAL:-<absent>}, not $TARGET_SHORT — pin record write failed and rollback was INCOMPLETE; restore the pin records manually"
+    fi
   fi
 fi
 
 # ── 4. write the pin dir + sha records atomically, only after the sync verified ────────────────
 PIN_RECORD_TOUCHED=1
 if ! write_records_target; then
-  rollback_records_pre
+  if rollback_records_pre; then _rb="prior records restored"; else _rb="rollback was INCOMPLETE — restore the pin records manually"; fi
   PIN_RECORD_TOUCHED=0
-  fatal "could not write the pin records at $TARGET_SHORT — prior records restored"
+  fatal "could not write the pin records at $TARGET_SHORT — $_rb"
 fi
 PIN_RECORD_TOUCHED=0
 

@@ -157,7 +157,7 @@ ck "mac-self-pin exits 0" "$([ "$RC" -eq 0 ] && echo 0 || echo 1)"
 ck "it wrote \$O/.harness-provenance" "$([ -s "$O/.harness-provenance" ] && echo 0 || echo 1)"
 ck "…naming the target commit" "$(qF "commit=$TARGET" "$(cat "$O/.harness-provenance" 2>/dev/null)" && echo 0 || echo 1)"
 ck "provenance source names the stable checkout harness, not the pin worktree" \
-   "$(qF "source=$R/scripts/orchestrator-harness" "$(cat "$O/.harness-provenance" 2>/dev/null)" && echo 0 || echo 1)"
+   "$(qF "source=$(cd "$R/scripts/orchestrator-harness" && pwd -P)" "$(cat "$O/.harness-provenance" 2>/dev/null)" && echo 0 || echo 1)"
 ck "HARNESS-PIN names the target commit" "$([ "$(head -1 "$SHOME/.pi/agent/state/HARNESS-PIN" 2>/dev/null)" = "$TARGET" ] && echo 0 || echo 1)"
 ck "\$O/HARNESS-PIN names the target commit too" "$([ "$(head -1 "$O/HARNESS-PIN" 2>/dev/null)" = "$TARGET" ] && echo 0 || echo 1)"
 ck "the per-commit pin tree was materialised at \$HARNESS_PIN_DIR/<sha12>" \

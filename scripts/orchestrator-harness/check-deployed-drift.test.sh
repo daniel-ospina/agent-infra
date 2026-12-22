@@ -1370,6 +1370,13 @@ printf '%s\n' "$PIN15" > "$HOME15/.harness-path"
 OUT="$(env -u HARNESS_PIN_FILE HOME="$HOME15" CELL_HOME="$EMPTYCELL15" HARNESS_PIN="" HARNESS_PIN_DIR="" bash "$DRIFT" --o "$D15" --repo "$R15" --ref main --rel scripts/orchestrator-harness --no-fetch 2>&1)"; RC=$?
 ck "12p: CELL_HOME without a pin record falls back to HOME (STALE-RECORD, rc=$RC)" \
    "$(if [ "$RC" -eq 1 ] && qF 'STALE-RECORD a.sh' "$OUT" && ! qF 'UNCOMMITTED EDIT' "$OUT"; then echo 0; else echo 1; fi)"
+# Explicit CELL_HOME-rooted HARNESS_PIN_FILE absent while CELL_HOME is unset: shape-based fallback to HOME.
+printf '%s\n' "$PIN15" > "$HOME15/.harness-path"
+OUT="$(env -u CELL_HOME HOME="$HOME15" HARNESS_PIN="" HARNESS_PIN_DIR="" \
+  HARNESS_PIN_FILE="$TMP/no-such-cell/.harness-path" \
+  bash "$DRIFT" --o "$D15" --repo "$R15" --ref main --rel scripts/orchestrator-harness --no-fetch 2>&1)"; RC=$?
+ck "12u: absent CELL_HOME-rooted HARNESS_PIN_FILE falls back to HOME (STALE-RECORD, rc=$RC)" \
+   "$(if [ "$RC" -eq 1 ] && qF 'STALE-RECORD a.sh' "$OUT" && ! qF 'UNCOMMITTED EDIT' "$OUT"; then echo 0; else echo 1; fi)"
 # Stamp-only box whose pin record names $O itself must not excuse a hand edit as STALE-RECORD.
 STAMP16="$TMP/stamp16"; O16="$TMP/o16"; mkdir -p "$STAMP16/scripts/orchestrator-harness" "$O16"
 printf 'v1\n' > "$STAMP16/scripts/orchestrator-harness/a.sh"
