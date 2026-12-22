@@ -1008,17 +1008,22 @@ case_q() { # <owner-script> <entry-point>
 case_r() { # <owner-script> <entry-point>
     local owner="$1" pass="$2" base root repo tree out rc status
     base="$(newbase r)"; root="$base/scratch"; repo="$(mk_repo "$base")"
-    mkdir -p "$root" "$base/bin"
+    mkdir -p "$root" "$base/bin" "$base/tmp"
     tree="$root/a-owned"; mkdir -p "$tree"; printf 'x\n' >"$tree/f"
     age_path "$tree" 400
-    chmod 555 "$root"
+    # ⛔ UID-INDEPENDENT removal failure: `chmod 555 "$root"` is bypassed by root (CAP_DAC_OVERRIDE),
+    # which false-REDs this case and lets MUT_R pass BECAUSE it is already red (#3442 inverted
+    # mutation). An `rm` that fails only for THIS fixture path and delegates the rest to the real rm
+    # works for every uid — the delegate's `gb rm -rf` resolves through PATH.
+    REAL_RM="$(command -v rm)"
+    printf '#!/usr/bin/env bash\nfor a in "$@"; do case "$a" in *"/a-owned") exit 1 ;; esac; done\nexec "%s" "$@"\n' "$REAL_RM" >"$base/bin/rm"
+    chmod +x "$base/bin/rm"
     printf '#!/usr/bin/env bash\nexit 0\n' >"$base/bin/pi-reap-worktrees.sh"
     chmod +x "$base/bin/pi-reap-worktrees.sh"
-    out="$(DISK_REAPER_STATE_DIR="$base/state" REAP_AW_ROOTS="$root" REAP_DI_ROOTS="$base/no-dups" \
+    out="$(PATH="$base/bin:$PATH" TMPDIR="$base/tmp" DISK_REAPER_STATE_DIR="$base/state" REAP_AW_ROOTS="$root" REAP_DI_ROOTS="$base/no-dups" \
            WORKTREE_REAPER="$base/bin/pi-reap-worktrees.sh" \
            ABANDONED_WT_REAPER="$owner" \
            bash "$pass" --apply --only worktree --repo "$repo" 2>&1)"; rc=$?
-    chmod 755 "$root"
     [ -n "${DRC_DEBUG:-}" ] && printf 'R rc=%s\n%s\n' "$rc" "$out" >&2
     status="$(cat "$base/state/disk-reaper.status" 2>/dev/null)"
     case_check "$(grep -q 'reason=remove-failed' <<<"$out" && echo 0 || echo 1)" \

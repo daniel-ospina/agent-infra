@@ -877,14 +877,23 @@ case_l() { # <owner-script>
     case_check "$([ "$(grep -c 'reason=not-owned' <<<"$OUT")" = 2 ] && echo 0 || echo 1)" \
                "L2 both foreign entries are reported not-owned (one before and one after the owned tree)"
     # ── L3: the ownership guard does not swallow a REAL removal failure (positive control) ───────
+    # ⛔ THE FAILURE IS INDUCED UID-INDEPENDENTLY. `chmod 555 "$root"` rests on directory write
+    # permission denying removal — a NON-ROOT property (root's CAP_DAC_OVERRIDE bypasses it), so on a
+    # uid-0 host (the fleet's container cells) the removal succeeded and the case false-REDDED while
+    # its mutant passed BECAUSE the case was already red (agent-infra#3442 inverted mutation; the
+    # same trap reap-runner-cache.test.sh measures). `gb rm` resolves through PATH, so an `rm` that
+    # fails only for THIS fixture delegating everything else to the real rm makes every uid see the
+    # same removal failure.
     newfixture l3 || { case_check 1 "l3 fixture could not be built"; return 1; }
     root="$FB/root"
+    mkdir -p "$FB/bin" "$FB/tmp"
+    REAL_RM="$(command -v rm)"
+    printf '#!/usr/bin/env bash\nfor a in "$@"; do case "$a" in *"/a-owned") exit 1 ;; esac; done\nexec "%s" "$@"\n' "$REAL_RM" >"$FB/bin/rm"
+    chmod +x "$FB/bin/rm"
     mk_gitless "$root" a-owned >/dev/null
     age_path "$root/a-owned" 400
-    chmod 555 "$root"
-    OUT="$(HOME="$FB/home" CELL_HOME="" REAP_AW_STATE_DIR="$FB/state" REAP_AW_LOG="$FB/state/log" \
+    OUT="$(PATH="$FB/bin:$PATH" TMPDIR="$FB/tmp" HOME="$FB/home" CELL_HOME="" REAP_AW_STATE_DIR="$FB/state" REAP_AW_LOG="$FB/state/log" \
            REAP_AW_PROC_ROOT="$FB/proc" bash "$owner" --root "$root" --include-gitless --apply 2>&1)"; OUT_RC=$?
-    chmod 755 "$root"
     [ -n "${AW_DEBUG:-}" ] && printf '%s\n' "$OUT" >&2
     case_check "$([ "$OUT_RC" = 4 ] && echo 0 || echo 1)" "L3 an unremovable OWNED tree still exits 4 (rc=$OUT_RC)"
     case_check "$(grep -qF "ERR    $root/a-owned reason=remove-failed" <<<"$OUT" && echo 0 || echo 1)" \
