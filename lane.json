@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/docs-17093-ontology-v351.log"
+    },
+    {
+      "kind": "branch",
+      "value": "docs/17093-ontology-v351-decision-constraints"
+    },
+    {
+      "kind": "sha",
+      "value": "b9b19fae0da4ce661f73c92e7f6ba26744e661ca"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/docs-17093-ontology-v351"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 307,
+  "ended_at": 1797970887,
+  "exit_code": 0,
+  "heartbeat_at": 1797970887,
+  "host": "pi-cell-1",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-1.kbg-docs-17093-ontology-v351-1797970580-p3330172-3e119d1e",
+  "lease_until": 1798007487,
+  "pid": 3330172,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797970580,
+  "state": "DONE",
+  "tag": "docs-17093-ontology-v351",
+  "worktree": "/home/cmux/tortoise/.worktrees/docs-17093-ontology-v351"
+}
