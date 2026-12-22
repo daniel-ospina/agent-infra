@@ -262,6 +262,31 @@ SAVED_PATH="$(cat "$P7/.harness-path")"
 SAVED_SHA="$(head -n1 "$P7/HARNESS-PIN" 2>/dev/null || true)"
 printf '#!/usr/bin/env bash\necho claims v4\n' > "$H/claims.sh"
 ( cd "$R" && $G add -A && $G commit -q -m advance4 && $G update-ref refs/remotes/origin/main HEAD ) >/dev/null 2>&1
+# PR #4923 review of 21852e2: a failed rename after deployment must not publish a mixture of old and new pin records.
+mkdir -p "$T/fail-mv"
+cat > "$T/fail-mv/mv" <<'FAIL_MV'
+#!/usr/bin/env bash
+if [ "${!#}" = "$FAIL_DEST" ] && [ ! -e "$FAIL_ONCE" ]; then
+  : > "$FAIL_ONCE"
+  exit 1
+fi
+exec "$REAL_MV" "$@"
+FAIL_MV
+chmod +x "$T/fail-mv/mv"
+before_path="$(cat "$P7/.harness-path")"
+before_sha="$(cat "$P7/HARNESS-PIN")"
+before_local="$(cat "$O7/HARNESS-PIN")"
+for dest in "$P7/HARNESS-PIN" "$O7/HARNESS-PIN"; do
+  fail_once="$T/failed-$(basename "$(dirname "$dest")")"
+  REAL_MV="$(command -v mv)" FAIL_DEST="$dest" FAIL_ONCE="$fail_once" PATH="$T/fail-mv:$PATH" run7
+  ck "record rename failed at $dest and sync reported it" "$([ -f "$fail_once" ] && [ "$RC" -ne 0 ] && echo 0 || echo 1)"
+  ck "failure at $dest leaves the three prior records intact" \
+    "$([ "$(cat "$P7/.harness-path")" = "$before_path" ] && [ "$(cat "$P7/HARNESS-PIN")" = "$before_sha" ] && [ "$(cat "$O7/HARNESS-PIN")" = "$before_local" ] && echo 0 || echo 1)"
+  # Reset the fixture so a failure in the first case cannot seed the second.
+  printf '%s\n' "$before_path" > "$P7/.harness-path"
+  printf '%s\n' "$before_sha" > "$P7/HARNESS-PIN"
+  printf '%s\n' "$before_local" > "$O7/HARNESS-PIN"
+done
 run7
 ck "§5b sync to the next commit succeeds" "$([ "$RC" -eq 0 ] && echo 0 || echo 1)"
 # Simulate the old untracked syncer: $O and HARNESS-PIN advanced to the newer commit while

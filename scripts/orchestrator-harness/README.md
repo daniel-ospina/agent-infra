@@ -1424,8 +1424,8 @@ Because the record is now written by the deploy, an **existing** legacy `.agent-
 is refreshed atomically by `harness-provenance.sh write` from the same deploy facts (commit, ref,
 relation, payload fold, `deployedMatchesSource`) — `agent-infra#4865` — so readers still on the stamp
 (`bin/harness doctor`, `harness-up`, bringup status) stay current instead of answering the previous
-commit. The verdict says `legacy identity record REFRESHED` and records `STAMP-REFRESHED` in the
-ledger. A source that ships an OLDER writer (one that records `.harness-provenance` but does not
+commit. When this deploy moved the stamp's payload or commit, the verdict says `legacy identity record
+REFRESHED` and records `STAMP-REFRESHED` in the ledger. A source that ships an OLDER writer (one that records `.harness-provenance` but does not
 refresh the stamp) gets the `STALE … superseded by .harness-provenance` note, and
 `check-deployed-drift.sh` never calls either deploy *"a post-install hand edit"*; a source that ships
 NO writer at all still prints `identity record STALE — run install.sh to re-stamp`, because no new
@@ -1686,9 +1686,10 @@ record, an unreadable one, `files=0`, or a `files=` count that disagrees with th
 damaged record can never be the gate's "clean". Three more states are ROUTINE, not edits, and all are
 named as such so nobody goes looking for a patch that does not exist: a **`STALE-RECORD`** byte (the
 check) or a **`PENDING`** file (emitted by `harness-provenance.sh check`) is `$O` already holding the
-*ref's / source's* bytes while the record predates them. `check-deployed-drift.sh` additionally
-classifies a byte match against the live PIN tree (`HARNESS_PIN_FILE`/`HARNESS-PIN`) as `STALE-RECORD`;
-`harness-provenance.sh check` itself still compares only the record's source/`--src` — what `deploy-mac-orchestrator.sh`'s phase-A-only run deliberately leaves behind;
+*ref's / source's* bytes while the record predates them (what `deploy-mac-orchestrator.sh`'s
+phase-A-only run deliberately leaves behind). `check-deployed-drift.sh` additionally classifies a byte
+match against a consistent live PIN tree (`HARNESS_PIN_FILE`, `HARNESS-PIN`, or `$O/HARNESS-PIN`) as
+`STALE-RECORD`; `harness-provenance.sh check` itself still compares only the record's source/`--src`;
 the remedy is a completed deploy, and nothing you wrote is discarded. A **`SAME-AS-SOURCE`** file is `$O`
 carrying a name the record never saw *with the source's own bytes*, which happens routinely because each
 `write` REPLACES the record: a broad deploy records the docs, then `orchestrator-bringup.sh start`

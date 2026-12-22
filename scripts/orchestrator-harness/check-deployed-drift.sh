@@ -208,25 +208,6 @@ done
 O="${O:-$HOME/orchestrator}"
 # ⛔ A TRAILING SLASH IS THE SAME DIRECTORY (and tab completion adds one): one spelling, not two.
 while [ "${#O}" -gt 1 ] && [ "${O%/}" != "$O" ]; do O="${O%/}"; done
-# The live pin record is a box fact like `O`; default it the way the Mac/cell consumers do only when
-# it is UNSET (a set-but-empty value stays empty so hermetic fixtures can opt out).
-# ⛔ CELL_HOME FIRST, BUT FALL BACK TO HOME when the cell root carries no record: the repo's recorded
-# two-root shape (check-farm-drift.test.sh §24, #3133) has install.sh rooting records at HOME and
-# harness-apply-pass.sh at CELL_HOME, so neither root may be silently ignored.
-_pinbase_chosen=""
-for _pb in "${CELL_HOME:-}" "${HOME:-}"; do
-  [ -n "$_pb" ] || continue
-  if [ -z "${HARNESS_PIN_FILE+x}" ] && { [ -e "$_pb/.harness-path" ] || [ -L "$_pb/.harness-path" ]; }; then
-    HARNESS_PIN_FILE="$_pb/.harness-path"; _hpfbase="$_pb"; break
-  fi
-done
-for _pb in "${CELL_HOME:-}" "${HOME:-}"; do
-  [ -n "$_pb" ] || continue
-  if [ -z "${HARNESS_PIN+x}" ] && { [ -e "$_pb/.pi/agent/state/HARNESS-PIN" ] || [ -L "$_pb/.pi/agent/state/HARNESS-PIN" ]; }; then
-    HARNESS_PIN="$_pb/.pi/agent/state/HARNESS-PIN"; _pinbase_chosen="$_pb"; break
-  fi
-done
-[ -n "${_hpfbase:-}" ] || _hpfbase="${CELL_HOME:-${HOME:-}}"
 [ -n "$REF" ] || REF="$DEFAULT_REF"
 
 note() { [ "$QUIET" -eq 1 ] || echo "$@"; }
@@ -313,6 +294,50 @@ hu_dir_state() {
   done
   printf 'absent'
 }
+# The live pin record is a box fact like `O`; default it the way the Mac/cell consumers do only when
+# it is UNSET (a set-but-empty value stays empty so hermetic fixtures can opt out).
+# ⛔ CELL_HOME FIRST, BUT FALL BACK TO HOME when the cell root carries no record: the repo's recorded
+# two-root shape (check-farm-drift.test.sh §24, #3133) has install.sh rooting records at HOME and
+# harness-apply-pass.sh at CELL_HOME, so neither root may be silently ignored.
+_pinbase_chosen=""; _hpfbase=""
+_probe_record() { # <path> -> 0 when it should be used (path), brk on unexaminable, 1 absent
+  local st
+  st="$(hu_path_state "$1")"
+  case "$st" in
+    path) return 0 ;;
+    absent) return 1 ;;
+    *) brk "the pin record candidate $1 cannot be EXAMINED — the live pin comparison cannot be performed (never a pass)"; return 1 ;;
+  esac
+}
+if [ -z "${HARNESS_PIN_FILE+x}" ]; then
+  for _pb in "${CELL_HOME:-}" "${HOME:-}"; do
+    [ -n "$_pb" ] || continue
+    if _probe_record "$_pb/.harness-path"; then HARNESS_PIN_FILE="$_pb/.harness-path"; _hpfbase="$_pb"; break; fi
+  done
+elif [ "$(hu_path_state "$HARNESS_PIN_FILE")" = "absent" ]; then
+  # A caller (harness-apply-pass.sh) sets CELL_HOME-rooted paths unconditionally; on the two-root
+  # install.sh-at-HOME shape the cell path is absent, so fall back to the HOME record when present.
+  case "$HARNESS_PIN_FILE" in
+    "${CELL_HOME:-}/.harness-path")
+      if [ -n "${HOME:-}" ] && _probe_record "$HOME/.harness-path"; then
+        HARNESS_PIN_FILE="$HOME/.harness-path"; _hpfbase="$HOME"
+      fi ;;
+  esac
+fi
+if [ -z "${HARNESS_PIN+x}" ]; then
+  for _pb in "${CELL_HOME:-}" "${HOME:-}"; do
+    [ -n "$_pb" ] || continue
+    if _probe_record "$_pb/.pi/agent/state/HARNESS-PIN"; then HARNESS_PIN="$_pb/.pi/agent/state/HARNESS-PIN"; _pinbase_chosen="$_pb"; break; fi
+  done
+elif [ "$(hu_path_state "$HARNESS_PIN")" = "absent" ]; then
+  case "$HARNESS_PIN" in
+    "${CELL_HOME:-}/.pi/agent/state/HARNESS-PIN")
+      if [ -n "${HOME:-}" ] && _probe_record "$HOME/.pi/agent/state/HARNESS-PIN"; then
+        HARNESS_PIN="$HOME/.pi/agent/state/HARNESS-PIN"; _pinbase_chosen="$HOME"
+      fi ;;
+  esac
+fi
+[ -n "${_hpfbase:-}" ] || _hpfbase="${CELL_HOME:-${HOME:-}}"
 # ⛔ TWO VERDICTS, ONE EXIT CODE (#2231). `--surface` asks a question that does not need $O, so a box
 # with no deployed copy must be able to answer it. Without the flag the old contract is untouched:
 # no $O means there is nothing to compare, and that has always been UNKNOWN (never a pass).
@@ -636,18 +661,22 @@ if [ -n "$PIN_HARNESS" ] && { [ ! -r "$PIN_HARNESS" ] || [ ! -x "$PIN_HARNESS" ]
 fi
 PIN_HARNESS_SHA_CANDS=(); _pin_first_sha=""
 _pinroots=()
-if [ -n "${HARNESS_PIN_DIR:-}" ]; then
-  _pr="$HARNESS_PIN_DIR"
-  while [ "${#_pr}" -gt 1 ] && [ "${_pr%/}" != "$_pr" ]; do _pr="${_pr%/}"; done
-  _pinroots+=("$_pr")
-else
-  for _b in "$_pinbase_chosen" "$_hpfbase" "${CELL_HOME:-}" "${HOME:-}"; do
-    [ -n "$_b" ] || continue
-    _pr="$_b/harness"
-    while [ "${#_pr}" -gt 1 ] && [ "${_pr%/}" != "$_pr" ]; do _pr="${_pr%/}"; done
-    _dup=0; for _e in ${_pinroots[@]+"${_pinroots[@]}"}; do [ "$_e" = "$_pr" ] && _dup=1; done
-    [ "$_dup" = 1 ] || _pinroots+=("$_pr")
-  done
+_add_pinroot() {
+  local pr="$1" dup=0 e
+  [ -n "$pr" ] || return 0
+  while [ "${#pr}" -gt 1 ] && [ "${pr%/}" != "$pr" ]; do pr="${pr%/}"; done
+  for e in ${_pinroots[@]+"${_pinroots[@]}"}; do [ "$e" = "$pr" ] && dup=1; done
+  [ "$dup" = 1 ] || _pinroots+=("$pr")
+}
+if [ -n "${HARNESS_PIN_DIR:-}" ] && [ -d "$HARNESS_PIN_DIR" ]; then
+  _add_pinroot "$HARNESS_PIN_DIR"
+fi
+for _b in "$_pinbase_chosen" "$_hpfbase" "${CELL_HOME:-}" "${HOME:-}"; do
+  [ -n "$_b" ] || continue
+  _add_pinroot "$_b/harness"
+done
+if [ "${#_pinroots[@]}" -eq 0 ] && [ -n "${HARNESS_PIN_DIR:-}" ]; then
+  _add_pinroot "$HARNESS_PIN_DIR"
 fi
 for _srec in "${HARNESS_PIN:-}" "$O/HARNESS-PIN"; do
   [ -n "$_srec" ] || continue
@@ -708,12 +737,15 @@ done
 PIN_REC_PATH=""
 # Only a candidate at/after the recorded commit is a plausible unrecorded sync; an OLDER stale pin
 # must not excuse a hand edit that happens to match its bytes.
-_pin_candidate_consistent() { # <pin harness dir> -> 0 only when candidate's git HEAD is >= recorded commit
-  local p="$1" ph=""
-  [ -n "${COMMIT:-}" ] && [ "$COMMIT" != "UNKNOWN" ] || return 0
+_pin_candidate_consistent() { # <pin harness dir> -> 0 only when clean git HEAD is >= recorded commit
+  local p="$1" ph="" st
+  [ -n "${COMMIT:-}" ] && [ "$COMMIT" != "UNKNOWN" ] || return 1
   ph="$(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR -u GIT_INDEX_FILE \
         git -C "$p" rev-parse --verify --quiet 'HEAD^{commit}' 2>/dev/null)" || return 1
   [ -n "$ph" ] || return 1
+  st="$(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR -u GIT_INDEX_FILE \
+        git -C "$p" status --porcelain -- . 2>/dev/null)" || return 1
+  [ -z "$st" ] || return 1
   [ "$COMMIT" = "$ph" ] && return 0
   env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR -u GIT_INDEX_FILE \
     git -C "$REPO" merge-base --is-ancestor "$COMMIT" "$ph" 2>/dev/null
@@ -905,12 +937,13 @@ case "$RECORD_KIND" in
         [ -d "$_pinh" ] && [ -r "$_pinh" ] && [ -x "$_pinh" ] || continue
         _p_canon="$(cd "$_pinh" 2>/dev/null && pwd -P || printf '%s' "$_pinh")"
         [ "$_p_canon" = "$_o_canon" ] && continue
-        _has_sh=0; for _f in "$_pinh"/*.sh; do [ -f "$_f" ] && _has_sh=1 && break; done
-        [ "$_has_sh" = 1 ] || continue
-        _pinfold="$( set -o pipefail
-          ( cd "$_pinh" || exit 3
-            for f in *.sh; do [ -f "$f" ] || continue; $PROV_SHA "$f" || exit 3; done ) | $PROV_SHA | awk '{print $1}' )" || _pinfold=""
-        if [ -n "$_pinfold" ] && [ "$_pinfold" = "$LIVE" ]; then _stamp_pin_match="$_pinh"; break; fi
+        _pincount=0; _pinok=1
+        for _f in "$_pinh"/*.sh; do
+          [ -f "$_f" ] || continue
+          _b="${_f##*/}"; _pincount=$((_pincount + 1))
+          if [ ! -f "$O/$_b" ] || ! cmp -s "$_f" "$O/$_b"; then _pinok=0; break; fi
+        done
+        if [ "$_pincount" -gt 0 ] && [ "$_pinok" = 1 ]; then _stamp_pin_match="$_pinh"; break; fi
       done
       if [ -n "$_stamp_pin_match" ]; then
         PIN_REC_N=$((PIN_REC_N + 1))
@@ -1805,7 +1838,11 @@ if [ "$problems" -gt 0 ]; then
     bad "  (a) record: $UNREC_N file(s) at \$O already hold $REF's bytes and the record predates them — an UNRECORDED (partial) deploy, not an edit. Nothing you wrote is discarded; a completed deploy records it."
   fi
   if [ "$PIN_REC_N" -gt 0 ]; then
+    if [ "$RECORD_KIND" = stamp ]; then
+    bad "  (a) record: the deployed copy at \$O matches the PIN tree's *.sh bytes (${PIN_REC_PATH:-${PIN_HARNESS:-${_pin_first_sha:-the live pin}}}) and the record predates them — an UNRECORDED sync, not an edit. Nothing you wrote is discarded; a completed deploy records it."
+  else
     bad "  (a) record: $PIN_REC_N file(s) at \$O hold the PIN tree's bytes (${PIN_REC_PATH:-${PIN_HARNESS:-${_pin_first_sha:-the live pin}}}) and the record predates them — an UNRECORDED sync, not an edit. Nothing you wrote is discarded; a completed deploy records it."
+  fi
   fi
   if [ "$MISSING_N" -gt 0 ]; then
     bad "  (a) record: $MISSING_N file(s) the record names are ABSENT from \$O — the deployed tree is INCOMPLETE (named above). A redeploy CREATES them; nothing you wrote is discarded."
