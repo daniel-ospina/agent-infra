@@ -285,7 +285,7 @@ if [ "$PR_STATE" != "OPEN" ]; then EXIT_REASON="pr-closed"; break; fi
 
 **Before each fix**, invoke `research` on the remaining wrong outcome. Check recorded decisions first.
 Set `RESEARCH_SOURCE` to the primary reference and `RESEARCH_DIRECTION` to the decision it supports.
-Include that decision in the fixer brief. If unavailable, pause for research before dispatch.
+Include that decision in the fixer brief. If research cannot supply both, stop before dispatch with `tool-unavailable`.
 From cycle ten, explicitly challenge the approach and check for a simpler repair.
 
 ```bash

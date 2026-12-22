@@ -55,7 +55,6 @@
  * Run: npx tsx extensions/loop-enforcer/tier-config-parity.test.ts
  */
 
-import { execFileSync } from "node:child_process";
 import { readFileSync, readdirSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -677,41 +676,6 @@ const TABLE = parseReviewCycleTable(MARKDOWN);
 const TIERS: Record<string, TierLike> = TIER_CONFIG;
 const CAPS: Record<string, number> = REVIEW_CYCLE_CAPS;
 
-// Replay only the approved constant. Never interpolate Markdown or fixture data into the program.
-function nextFix(overrides: Record<string, string> = {}): string {
-  return execFileSync("/bin/bash", ["-c", `
-    gh() { echo OPEN; }
-    while true; do
-      ${CANONICAL_L1_FENCE}
-      EXIT_REASON=continue
-      break
-    done
-    echo "$EXIT_REASON"
-  `], {
-    encoding: "utf8",
-    env: {
-      PATH: "/usr/bin:/bin", PR_NUMBER: "1", CLASS_BOUND: "10", CYCLE: "10", LOOP_CYCLES: "10",
-      RISK_CLASS: "high", RESEARCH_CYCLE: "10", RESEARCH_SOURCE: "spec", RESEARCH_DIRECTION: "verify result",
-      PROGRESS_EVIDENCE: "regression passes", CYCLE_FILE_COUNT: "1", ACTIONABLE: "true", ...overrides,
-    },
-  }).trim();
-}
-test("High may continue through ten and beyond with fresh evidence", () => {
-  for (const n of ["9", "10", "11", "37"]) equal(nextFix({ CYCLE: n, RESEARCH_CYCLE: n }), "continue");
-});
-test("Missing proof, stale proof, or an unresolved class cannot extend High", () => {
-  for (const key of ["RESEARCH_SOURCE", "RESEARCH_DIRECTION", "PROGRESS_EVIDENCE"]) equal(nextFix({ [key]: " " }), "cycle-cap");
-  equal(nextFix({ RESEARCH_CYCLE: "9" }), "cycle-cap");
-  equal(nextFix({ CYCLE_FILE_COUNT: "0" }), "cycle-cap");
-  equal(nextFix({ ACTIONABLE: "false" }), "cycle-cap");
-  equal(nextFix({ RISK_CLASS: "unresolved" }), "cycle-cap");
-});
-test("Research never widens adversarial or smaller budgets", () => {
-  equal(nextFix({ ADVERSARIAL_BOUND: "1" }), "adversarial-capped");
-  equal(nextFix({ CLASS_BOUND: "0" }), "no-loop-budget");
-  for (const n of ["3", "5"]) equal(nextFix({ CLASS_BOUND: n }), "proportional-capped");
-});
-
 // ── The canonical table itself ──────────────────────────────────────────────
 
 section("Canonical table parse (skills/proportional-gates/SKILL.md)");
@@ -828,6 +792,19 @@ test("the fence's CLASS_BOUND rows equal the canonical table, row for row (#1537
 test("the approved L1 fence is present verbatim, exactly once", () => {
   deepEqual(l1FenceViolations(FENCE_SRC), [], `L1 fence drifted: ${l1FenceViolations(FENCE_SRC).join(" | ")}`);
 });
+
+// #838 keeps this a text pin. review-scale.test.ts exercises the round decisions.
+for (const [name, original, replacement] of [
+  ["missing increment", "CYCLE=$((CYCLE + 1))", "CYCLE=$CYCLE"],
+  ["stale research", "$((CYCLE - 1))", "$((CYCLE - 2))"],
+  ["missing progress", '"${PROGRESS_EVIDENCE:-}" =~ [^[:space:]]', "1 = 1"],
+]) {
+  test(`rejects checkpoint drift — ${name}`, () => {
+    ok(CANONICAL_L1_FENCE.includes(original), `missing mutation target: ${original}`);
+    const changed = FENCE_SRC.replace(CANONICAL_L1_BLOCK, CANONICAL_L1_BLOCK.replace(original, replacement));
+    ok(changed !== FENCE_SRC && l1FenceViolations(changed).length > 0);
+  });
+}
 
 test("the approved L1 fence is self-consistent with the declared cap", () => {
   deepEqual(

@@ -10,7 +10,7 @@ Run the research skill each code-review cycle. At ten and thereafter, reassess t
 ### Review Scope Contract
 **Class:** protocol
 
-- R1. A productive fix stops at ten. Test rounds 10, 11 and later against both the executable reference and TypeScript decision.
+- R1. A productive fix stops at ten. Test rounds 10, 11 and later in TypeScript. Pin the corresponding reference text per #838.
 - R2. A stale or empty record, undocumented outcome, or lack of progress enables repeated work. Test missing evidence, wrong round, malformed findings and no improvement.
 - R3. Wording or existing limits change the result. Replay internal commentary, a wrong operator instruction, tighter budgets, unknown class and adversarial cases. Run termination and parity tests.
 
@@ -22,7 +22,7 @@ Run the research skill each code-review cycle. At ten and thereafter, reassess t
 | Surface | Consumer | Check |
 |---|---|---|
 | Proportional rules and agent instructions | Code-review skill and its fixer reference | Resolve High at ten only for code review |
-| Fixer decision and cycle record | Reviewer and cycle log | Shell replay and parity test |
+| Fixer decision and cycle record | Reviewer and cycle log | Exact-text parity and mutation tests |
 | Review-scale decision | TypeScript mirror tests | Round and mutation cases |
 
 ### Task 1 — Review protocol
