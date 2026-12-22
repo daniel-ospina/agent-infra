@@ -88,7 +88,7 @@ export HOME="$T/home"; mkdir -p "$HOME"
 # printed `SKIP reason=stamp-unparseable` with it set. A case must fail for the code's reason, never the
 # box's — and the `REPO`/`AGENT_INFRA_PATH` fallbacks let the entry point scan the machine's real
 # checkouts instead of the fixture.
-unset CELL_HOME REAP_AW_STAMP REAP_AW_DIRTY REAP_DI_MARKERS REAP_DI_UNIT_DIRS \
+unset CELL_HOME REAP_AW_STAMP REAP_AW_DIRTY REAP_AW_TEST_NOT_OWNED REAP_DI_MARKERS REAP_DI_UNIT_DIRS \
       DISK_REAPER_REPOS REPO TORTOISE_REPO AGENT_INFRA_PATH 2>/dev/null || true
 # ⛔ THE RUNNER `_work` CLASS'S GLOBS ARE PINNED INTO THE FIXTURE, exactly as REAP_AW_ROOTS/
 # REAP_DI_ROOTS are: every case here passes `--only`, but a mutant entry point with an arm deleted can
@@ -961,6 +961,86 @@ if apply_mutation "$REAPER" "$T/mut-p/disk-reaper.sh" "$MUT_P"; then
     expect_fail "P mutation: not CALLING the arm turns the case RED (nothing else notices a dead owner)" case_p "$T/mut-p/reap-landed-worktrees.sh" "$T/mut-p/disk-reaper.sh"
 else
     bad "P mutation could not be applied (the 'reap_landed_arm' call line moved) — the wiring is unguarded"
+fi
+
+# ── Q: a foreign-owned scratch entry does not hold the worktree class RED (#4907) ───────────────
+# The measured defect was end-to-end: reap-abandoned-worktrees.sh counted uid=0 /private/tmp dirs as
+# REMOVAL FAILED every hour, exited 4, and disk-reaper.sh mapped that to a red worktree class even
+# while user-owned trees were being reaped. Drives BOTH through the entry point: a seam-foreign aged
+# gitless tree (the portability seam; the real chown arm is reap-abandoned-worktrees.test.sh L4)
+# beside an aged owned gitless tree. The owned tree is reaped, the foreign one untouched, the class
+# verdict ok and the record carries not_owned=1.
+case_q() { # <owner-script> <entry-point>
+    local owner="$1" pass="$2" base root repo foreign owned out rc status
+    base="$(newbase q)"; root="$base/scratch"; repo="$(mk_repo "$base")"
+    mkdir -p "$root" "$base/bin"
+    foreign="$root/a-foreign"; owned="$root/b-owned"
+    mkdir -p "$foreign" "$owned"
+    printf 'user data\n' >"$foreign/child-user-file"
+    printf 'owned data\n' >"$owned/owned-file"
+    age_path "$foreign" 400; age_path "$owned" 400
+    printf '#!/usr/bin/env bash\nexit 0\n' >"$base/bin/pi-reap-worktrees.sh"
+    chmod +x "$base/bin/pi-reap-worktrees.sh"
+    out="$(DISK_REAPER_STATE_DIR="$base/state" REAP_AW_ROOTS="$root" REAP_DI_ROOTS="$base/no-dups" \
+           WORKTREE_REAPER="$base/bin/pi-reap-worktrees.sh" \
+           ABANDONED_WT_REAPER="$owner" REAP_AW_TEST_NOT_OWNED="$foreign" \
+           bash "$pass" --apply --only worktree --repo "$repo" 2>&1)"; rc=$?
+    [ -n "${DRC_DEBUG:-}" ] && printf 'Q rc=%s\n%s\n' "$rc" "$out" >&2
+    status="$(cat "$base/state/disk-reaper.status" 2>/dev/null)"
+    case_check "$([ "$rc" = 0 ] && echo 0 || echo 1)" "Q the pass exits 0 with a foreign-owned scratch entry present (rc=$rc)"
+    case_check "$([ ! -e "$owned" ] && echo 0 || echo 1)" "Q the aged OWNED tree was reaped through the entry point"
+    case_check "$([ -d "$foreign" ] && [ -f "$foreign/child-user-file" ] && echo 0 || echo 1)" \
+               "Q the foreign tree and its child are untouched"
+    case_check "$(grep -qF "KEPT   $foreign reason=not-owned" <<<"$out" && echo 0 || echo 1)" \
+               "Q the delegate output carries the named preserve"
+    case_check "$(grep -q 'not_owned=1' <<<"$out" && echo 0 || echo 1)" \
+               "Q and the SUMMARY reports not_owned=1"
+    case_check "$(grep -q 'verdict_worktree=ok' <<<"$status" && echo 0 || echo 1)" \
+               "Q the class verdict is ok (a foreign entry is not a removal failure)"
+    return $((CASE_FAIL > 0))
+}
+
+# ── R: a REAL removal failure still fails the class (positive control, #4907) ───────────────────
+# The ownership guard must not make the class blind: an aged OWNED scratch tree that cannot be
+# removed (its scratch root is read-only, so the delegate's rm -rf fails) must still reach delegate
+# exit 4 and the entry point's removal-failed verdict — the mapping the wiring table cites.
+case_r() { # <owner-script> <entry-point>
+    local owner="$1" pass="$2" base root repo tree out rc status
+    base="$(newbase r)"; root="$base/scratch"; repo="$(mk_repo "$base")"
+    mkdir -p "$root" "$base/bin"
+    tree="$root/a-owned"; mkdir -p "$tree"; printf 'x\n' >"$tree/f"
+    age_path "$tree" 400
+    chmod 555 "$root"
+    printf '#!/usr/bin/env bash\nexit 0\n' >"$base/bin/pi-reap-worktrees.sh"
+    chmod +x "$base/bin/pi-reap-worktrees.sh"
+    out="$(DISK_REAPER_STATE_DIR="$base/state" REAP_AW_ROOTS="$root" REAP_DI_ROOTS="$base/no-dups" \
+           WORKTREE_REAPER="$base/bin/pi-reap-worktrees.sh" \
+           ABANDONED_WT_REAPER="$owner" \
+           bash "$pass" --apply --only worktree --repo "$repo" 2>&1)"; rc=$?
+    chmod 755 "$root"
+    [ -n "${DRC_DEBUG:-}" ] && printf 'R rc=%s\n%s\n' "$rc" "$out" >&2
+    status="$(cat "$base/state/disk-reaper.status" 2>/dev/null)"
+    case_check "$(grep -q 'reason=remove-failed' <<<"$out" && echo 0 || echo 1)" \
+               "R the delegate reports the OWNED tree as reason=remove-failed"
+    case_check "$(grep -q '^verdict_worktree=removal-failed$' <<<"$status" && echo 0 || echo 1)" \
+               "R the class verdict is removal-failed (delegate rc 4 still maps to the class red)"
+    case_check "$([ -d "$tree" ] && echo 0 || echo 1)" "R the unremovable owned tree is still there"
+    return $((CASE_FAIL > 0))
+}
+
+expect_pass "Q a foreign-owned scratch entry does not hold the worktree class red (#4907)" case_q "$AW_OWNER" "$REAPER"
+MUT_Q='s|^        if ! owned_by_pass "\$d"; then$|        if false; then|'
+if apply_mutation "$AW_OWNER" "$T/mut-q/reap-abandoned-worktrees.sh" -e "$MUT_Q"; then
+    expect_fail "Q mutation: removing the ownership gate lets the foreign entry fail the class — case Q must go RED" case_q "$T/mut-q/reap-abandoned-worktrees.sh" "$REAPER"
+else
+    bad "Q mutation could not be applied — the end-to-end ownership preserve is not being checked"
+fi
+expect_pass "R a REAL removal failure still maps to verdict_worktree=removal-failed (#4907 positive control)" case_r "$AW_OWNER" "$REAPER"
+MUT_R='s|^\[ "\$FAILED" -gt 0 \] && exit 4$|true|'
+if apply_mutation "$AW_OWNER" "$T/mut-r/reap-abandoned-worktrees.sh" -e "$MUT_R"; then
+    expect_fail "R mutation: dropping the rc-4 exit makes a real removal failure read ok — case R must go RED" case_r "$T/mut-r/reap-abandoned-worktrees.sh" "$REAPER"
+else
+    bad "R mutation could not be applied — the worktree rc-4 mapping is not being checked"
 fi
 
 echo
