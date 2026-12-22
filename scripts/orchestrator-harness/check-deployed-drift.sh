@@ -106,7 +106,9 @@
 #      a recorded commit that is not an object in the repo -> exit 2.
 #   3. PAYLOAD (question (a)). Every manifest entry must be present in $O with the SAME sha256. A
 #      mismatch is an UNCOMMITTED EDIT, named, with which side is newer (the file's mtime vs the
-#      record's) — that is the shape that silently ate a fix. With only a stamp there is no manifest,
+#      record's) — that is the shape that silently ate a fix — EXCEPT a byte match against the live PIN
+#      tree (HARNESS_PIN_FILE), which is classified STALE-RECORD (an unrecorded pin sync, not an edit)
+#      and does not set the uncommitted-edit token. With only a stamp there is no manifest,
 #      so the aggregate `payloadSha256` fold is compared instead and the report SAYS it cannot name
 #      the file.
 #   4. BYTES (question (b)). Every file the repo ships at the ref — depth 1 of the harness dir, in
@@ -618,6 +620,9 @@ if [ -n "${HARNESS_PIN_FILE:-}" ]; then
       fi ;;
   esac
 fi
+if [ -n "$PIN_HARNESS" ] && { [ ! -r "$PIN_HARNESS" ] || [ ! -x "$PIN_HARNESS" ]; }; then
+  brk "the live pin tree $PIN_HARNESS cannot be read/searched — the live pin comparison cannot be performed (never a pass)"
+fi
 # A pin record naming $O itself is NOT a second source: the per-file `-ef` guard below (same file/inode)
 # prevents comparing $O with itself and excusing a hand edit as STALE-RECORD.
 # sha256 over the `*.sh` in $O, folded exactly as install.sh's prov_payload_hash, the cell's
@@ -629,7 +634,8 @@ fi
 # exact set — install.sh's `prov_payload_hash`, cloud-cell-supervisor.sh's `o_payload_hash`, and
 # harness-provenance.sh's legacy-stamp refresh — and the fold is a DIGEST, so a wider set here would
 # disagree with every record those writers already wrote and turn each legacy stamp into a false
-# `post-install hand edit`. Widening it is a FOUR-SITE change with a format version on the record,
+# `post-install hand edit`. Widening it is a FIVE-SITE change (install.sh, cloud-cell-supervisor.sh, harness-provenance.sh,
+# this checker, deploy-harness.sh LIVE) with a format version on the record,
 # not a one-line change here. Until then `.py`/`.mjs`
 # are covered by the manifest (half 3) and by the byte comparison (half 4) — which NAME the file,
 # where this digest cannot. `HARNESS_EXTS` governs the comparison; this fold keeps its contract.
@@ -760,12 +766,15 @@ case "$RECORD_KIND" in
         # synced $O has not refreshed .harness-provenance yet. Naming it UNCOMMITTED EDIT invents a
         # hand patch (and its "recover the edit" remedy) for bytes a pin materialised.
         if [ -n "$PIN_HARNESS" ] && [ -f "$PIN_HARNESS/$rel" ] && [ ! "$PIN_HARNESS/$rel" -ef "$O/$rel" ]; then
-          H_PIN="$(sha256_of "$PIN_HARNESS/$rel" 2>/dev/null || true)"
-          if [ -n "$H_PIN" ] && [ "$H_PIN" = "$H_LIVE" ]; then
-            PIN_REC_N=$((PIN_REC_N + 1))
-            drift "STALE-RECORD $rel — $O already holds the PIN tree's bytes for this file; the record predates them (an unrecorded sync, not a hand edit)"
-            printf '%s\n' "$rel" >> "$TMPD/unrec-names"
-            continue
+          if H_PIN="$(sha256_of "$PIN_HARNESS/$rel" 2>/dev/null)"; then
+            if [ -n "$H_PIN" ] && [ "$H_PIN" = "$H_LIVE" ]; then
+              PIN_REC_N=$((PIN_REC_N + 1))
+              drift "STALE-RECORD $rel — $O already holds the PIN tree's bytes for this file; the record predates them (an unrecorded sync, not a hand edit)"
+              printf '%s\n' "$rel" >> "$TMPD/unrec-names"
+              continue
+            fi
+          else
+            brk "cannot read $PIN_HARNESS/$rel — the live pin comparison cannot be performed (never a pass)"
           fi
         fi
         Q_RECORD=1
@@ -1318,9 +1327,10 @@ if [ "$SURFACE" -eq 1 ]; then
     brk "pid $_pid runs an orch-loop.sh whose script path could not be resolved ($_why) — the tree that is EXECUTING cannot be identified (a relative path resolves against the controller's own cwd, which this box will not read), and an unidentified executing tree is never a pass"
   done < "$TMPD/ps-unres"
   # ── THE EXECUTING TREE (#10114): the three answers, only one of which may pass ────────────────
-  # `HARNESS_PIN_FILE` is read ONLY to put the pin's name in the message. It never decides anything:
-  # the verdict is the process's own path, because a record that agrees with itself is exactly what
-  # the measured false green had.
+  # In THIS surface arm `HARNESS_PIN_FILE` is read only to put the pin's name in the message — the
+  # verdict is the process's own path, because a record that agrees with itself is what the measured
+  # false green had. (The payload arm above also reads it as a second byte source, -ef-guarded so it
+  # can never excuse a non-matching byte.)
   _pin_dir=""
   if [ -n "${HARNESS_PIN_FILE:-}" ] && [ -f "$HARNESS_PIN_FILE" ] && [ -r "$HARNESS_PIN_FILE" ]; then
     _pin_dir="$(head -1 "$HARNESS_PIN_FILE" 2>/dev/null)"

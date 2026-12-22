@@ -32,10 +32,12 @@
 #   MAC_SELF_PIN_PLIST       installed launchd plist to repair (default
 #                            $HOME/Library/LaunchAgents/com.eldato.orchestrator-loop.plist)
 #   MAC_SELF_PIN_SUPERVISOR  materialiser path (default $REPO/scripts/cloud-cell-supervisor.sh)
+#   MAC_SELF_PIN_CELL_HOME   CELL_HOME handed to the materialiser (default $HOME)
 #   MAC_SELF_PIN_FETCH       1 (default) fetches origin before resolving; 0 skips the fetch
 #   MAC_SELF_PIN_NO_PLIST    1 skips the launchd plist repair
 #
-# Exit: 0 synced/verified; 1 a step failed (nothing is silently declared current); 2 usage.
+# Exit: 0 synced/verified; 1 a step failed (nothing is silently declared current);
+#       2 usage or a REPO/configuration resolution refusal (repo-slug.sh::resolve_repo).
 set -uo pipefail
 
 usage() { awk 'NR>1 && /^set -uo pipefail$/{exit} NR>1{sub(/^# ?/,""); print}' "${BASH_SOURCE[0]}"; }
@@ -50,21 +52,29 @@ while [ $# -gt 0 ]; do
   esac
 done
 
+_HOME="${HOME:-}"
+if [ -z "$_HOME" ] && { [ -z "${O:-}" ] || [ -z "${HARNESS_PIN_DIR:-}" ] || [ -z "${HARNESS_PIN_FILE:-}" ] || [ -z "${HARNESS_PIN:-}" ] || [ -z "${MAC_SELF_PIN_CELL_HOME:-}" ]; }; then
+  fatal "HOME is unset and not every path seam is set (O, HARNESS_PIN_DIR, HARNESS_PIN_FILE, HARNESS_PIN, MAC_SELF_PIN_CELL_HOME) — set HOME or pass all of them"
+fi
 REF="${HARNESS_REF:-origin/main}"
-O="${O:-$HOME/orchestrator}"
+O="${O:-$_HOME/orchestrator}"
 SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 _REPO_LIB="$SELF_DIR/repo-slug.sh"
 [ -f "$_REPO_LIB" ] || fatal "repo-slug.sh not found beside this script ($_REPO_LIB) — REPO cannot be resolved, and this script will not guess one"
 # shellcheck source=repo-slug.sh
 . "$_REPO_LIB"
 command -v resolve_repo >/dev/null 2>&1 || fatal "$_REPO_LIB is stale (no resolve_repo) — re-seed the harness"
+_PLIST_HELPER="$SELF_DIR/plist-program.sh"
+[ -f "$_PLIST_HELPER" ] || fatal "plist-program.sh not found beside this script ($_PLIST_HELPER) — installed plist repair cannot parse the job program"
+# shellcheck source=plist-program.sh
+. "$_PLIST_HELPER"
 _SELF_PIN_REPO="${MAC_SELF_PIN_REPO:-${HARNESS_REPO:-${AI_MAIN:-}}}"
 if [ -n "$_SELF_PIN_REPO" ]; then REPO="$_SELF_PIN_REPO"; fi
 REPO="$(resolve_repo)" || exit $?
-HARNESS_PIN_DIR="${HARNESS_PIN_DIR:-$HOME/harness}"
-HARNESS_PIN_FILE="${HARNESS_PIN_FILE:-$HOME/.harness-path}"
-HARNESS_PIN="${HARNESS_PIN:-$HOME/.pi/agent/state/HARNESS-PIN}"
-PLIST="${MAC_SELF_PIN_PLIST:-$HOME/Library/LaunchAgents/com.eldato.orchestrator-loop.plist}"
+HARNESS_PIN_DIR="${HARNESS_PIN_DIR:-$_HOME/harness}"
+HARNESS_PIN_FILE="${HARNESS_PIN_FILE:-$_HOME/.harness-path}"
+HARNESS_PIN="${HARNESS_PIN:-$_HOME/.pi/agent/state/HARNESS-PIN}"
+PLIST="${MAC_SELF_PIN_PLIST:-$_HOME/Library/LaunchAgents/com.eldato.orchestrator-loop.plist}"
 SUPERVISOR="${MAC_SELF_PIN_SUPERVISOR:-$REPO/scripts/cloud-cell-supervisor.sh}"
 FETCH="${MAC_SELF_PIN_FETCH:-1}"
 NO_PLIST="${MAC_SELF_PIN_NO_PLIST:-0}"
@@ -86,12 +96,14 @@ ref_fetch_branch() { # the REMOTE branch to fetch for $REF — 1 when the spelli
 }
 if [ "$FETCH" = "1" ]; then
   _fb="$(ref_fetch_branch)" || fatal "HARNESS_REF=$REF names another remote's tracking ref — every fetch here uses 'origin' (use origin/<branch> or refs/remotes/origin/<branch>)"
-  _fdest="refs/mac-self-pin/fetch/$(printf '%s' "$_fb" | cksum | cut -d' ' -f1)"
+  _fdest="refs/remotes/origin/$_fb"
   if ! _fo="$(git -C "$REPO" fetch --quiet origin "+refs/heads/$_fb:$_fdest" 2>&1)"; then
     fatal "git fetch origin $_fb failed in $REPO: ${_fo:-<git wrote nothing>}"
   fi
+  SYNC_REF="origin/$_fb"
   TARGET="$(git -C "$REPO" rev-parse --verify --quiet "${_fdest}^{commit}" 2>/dev/null)" || TARGET=""
 else
+  SYNC_REF="$REF"
   TARGET="$(git -C "$REPO" rev-parse --verify --quiet "${REF}^{commit}" 2>/dev/null)" || TARGET=""
 fi
 [ -n "$TARGET" ] || fatal "cannot resolve $REF to a commit in $REPO"
@@ -188,8 +200,9 @@ trap cleanup_on_exit EXIT
 
 preflight_record_target "$HARNESS_PIN"
 preflight_record_target "$O/HARNESS-PIN"
+CELL_HOME_FOR_PIN="${MAC_SELF_PIN_CELL_HOME:-$_HOME}"
+[ -n "$CELL_HOME_FOR_PIN" ] || fatal "MAC_SELF_PIN_CELL_HOME/HOME is unset — the materialiser needs a CELL_HOME"
 PIN_RECORD_TOUCHED=1
-CELL_HOME_FOR_PIN="${MAC_SELF_PIN_CELL_HOME:-$HOME}"
 # ENV_FILE=/dev/null: this script resolved HARNESS_* from its own environment/defaults; letting the
 # materialiser source keys.env would overwrite those with different values and split the pin records.
 # HARNESS_REF="$TARGET": the materialiser re-resolves HARNESS_REF locally, so handing it the original
@@ -230,19 +243,37 @@ DEPLOY="$PIN_HARNESS/deploy-harness.sh"
 # If the previous (untracked) syncer advanced $O without refreshing provenance, reconcile that known
 # pin state BEFORE the deploy gate runs. The writer refuses unless $O truly matches the old pin
 # byte-for-byte, so this can never relabel a hand edit as provenance.
-OLD_PIN_HARNESS=""
+OLD_PIN_CANDIDATES=()
 if [ "$PREV_PIN_RECORD_STATE" = "regular" ] && [ -n "$PREV_PIN_RECORD" ]; then
   _old="$(printf '%s\n' "$PREV_PIN_RECORD" | head -n1 | tr -d '\r' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
-  if [ -d "$_old/scripts/orchestrator-harness" ]; then OLD_PIN_HARNESS="$_old/scripts/orchestrator-harness"
-  elif [ -d "$_old" ]; then OLD_PIN_HARNESS="$_old"
+  if [ -d "$_old/scripts/orchestrator-harness" ]; then OLD_PIN_CANDIDATES+=("$_old/scripts/orchestrator-harness")
+  elif [ -d "$_old" ]; then OLD_PIN_CANDIDATES+=("$_old")
   fi
 fi
-if [ -n "$OLD_PIN_HARNESS" ] && [ "$OLD_PIN_HARNESS" != "$PIN_HARNESS" ] && [ -f "$PIN_HARNESS/harness-provenance.sh" ]; then
-  if _recon_out="$(bash "$PIN_HARNESS/harness-provenance.sh" write --o "$O" --src "$OLD_PIN_HARNESS" 2>&1)"; then
-    log "reconciled an unrecorded prior pin sync: provenance recorded for previous pin $OLD_PIN_HARNESS before syncing $TARGET_SHORT"
-  fi
+if [ -n "$PREV_PIN_SHA" ] && [ "$PREV_PIN_SHA" != "$TARGET" ]; then
+  _pincand="$HARNESS_PIN_DIR/$(printf '%s' "$PREV_PIN_SHA" | cut -c1-12)/scripts/orchestrator-harness"
+  [ -d "$_pincand" ] && OLD_PIN_CANDIDATES+=("$_pincand")
 fi
-if ! _dout="$(bash "$DEPLOY" --src "$PIN_HARNESS" --o "$O" --no-notify 2>&1)"; then
+if [ "${#OLD_PIN_CANDIDATES[@]}" -gt 0 ] && [ -f "$PIN_HARNESS/harness-provenance.sh" ]; then
+  for _cand in "${OLD_PIN_CANDIDATES[@]}"; do
+    [ "$_cand" = "$PIN_HARNESS" ] && continue
+    if _recon_out="$(bash "$PIN_HARNESS/harness-provenance.sh" write --o "$O" --src "$_cand" 2>&1)"; then
+      log "reconciled an unrecorded prior pin sync: provenance recorded for previous pin $_cand before syncing $TARGET_SHORT"
+      _reconciled=1; break
+    fi
+  done
+fi
+if [ -z "${_reconciled:-}" ] && [ -n "$PREV_PIN_SHA" ] && [ "$PREV_PIN_SHA" != "$TARGET" ] && \
+   git -C "$REPO" cat-file -e "${PREV_PIN_SHA}^{commit}" 2>/dev/null; then
+  _rtmp="$(mktemp -d 2>/dev/null)" || _rtmp=""
+  if [ -n "$_rtmp" ] && ( cd "$REPO" && git archive "$PREV_PIN_SHA" scripts/orchestrator-harness ) | tar -x -C "$_rtmp" 2>/dev/null; then
+    if _recon_out="$(bash "$PIN_HARNESS/harness-provenance.sh" write --o "$O" --src "$_rtmp/scripts/orchestrator-harness" --commit "$PREV_PIN_SHA" --source-dirty false 2>&1)"; then
+      log "reconciled an unrecorded prior pin sync: provenance recorded from commit $PREV_PIN_SHA before syncing $TARGET_SHORT"
+    fi
+  fi
+  [ -n "$_rtmp" ] && rm -rf "$_rtmp"
+fi
+if ! _dout="$(HARNESS_REF="$SYNC_REF" bash "$DEPLOY" --src "$PIN_HARNESS" --o "$O" --no-notify 2>&1)"; then
   err "deploy-harness failed:"
   printf '%s\n' "$_dout" >&2
   fatal "\$O was NOT verified against $TARGET_SHORT; pin sha record not written"
@@ -273,17 +304,6 @@ write_record "$O/HARNESS-PIN" "$TARGET" || fatal "could not write $O/HARNESS-PIN
 # The shipped template (#3309) renders `$O/orch-pin-exec.sh` (a stable resolver). An INSTALLED plist
 # from before that can still name `<pin root>/<sha12>/scripts/orchestrator-harness/...`; launchd reads
 # ProgramArguments once at bootstrap, so pointing it at a moving pin dies when the pin is GCed.
-plist_program() { # print the job's program (ProgramArguments first non-interpreter, else Program)
-  local flat args prog
-  flat="$(tr '\n' ' ' < "$1" 2>/dev/null || true)"
-  args="$(printf '%s' "$flat" | sed -n 's:.*<key>ProgramArguments</key>[[:space:]]*<array>\(.*\)</array>.*:\1:p')"
-  prog="$(printf '%s' "$args" | awk '{ s=$0; while (match(s, /<string>[^<]*<\/string>/)) { v=substr(s,RSTART+8,RLENGTH-17); print v; s=substr(s,RSTART+RLENGTH) } }' \
-    | awk '!(/^-/) && !/(^|\/)(ba|z|k)?sh$/ && !/\/env$/ { print; exit }')"
-  if [ -z "$prog" ]; then
-    prog="$(printf '%s' "$flat" | sed -n 's:.*<key>Program</key>[[:space:]]*<string>\([^<]*\)<\/string>.*:\1:p')"
-  fi
-  printf '%s' "$prog"
-}
 xml_esc() { printf '%s' "$1" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g' -e 's/"/\&quot;/g'; }
 
 repair_plist() {

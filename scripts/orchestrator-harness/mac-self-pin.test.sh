@@ -18,13 +18,14 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "$HERE/../.." && pwd)"
 SELF="$HERE/mac-self-pin.sh"
 REPO_SLUG="$HERE/repo-slug.sh"
+PLIST_HELPER="$HERE/plist-program.sh"
 DEPLOY="$HERE/deploy-harness.sh"
 PROV="$HERE/harness-provenance.sh"
 DRIFT="$HERE/check-deployed-drift.sh"
 PIN_EXEC="$HERE/orch-pin-exec.sh"
 SUPERVISOR="$ROOT/scripts/cloud-cell-supervisor.sh"
 SHARDS="$ROOT/scripts/run-bash-shards.sh"
-for f in "$SELF" "$REPO_SLUG" "$DEPLOY" "$PROV" "$DRIFT" "$PIN_EXEC" "$SUPERVISOR" "$SHARDS"; do
+for f in "$SELF" "$REPO_SLUG" "$PLIST_HELPER" "$DEPLOY" "$PROV" "$DRIFT" "$PIN_EXEC" "$SUPERVISOR" "$SHARDS"; do
   [ -s "$f" ] || { echo "❌ missing $f — this suite grades the shipped files, so it cannot run"; exit 2; }
 done
 for c in git sha256sum shasum; do
@@ -42,7 +43,7 @@ T="$(mktemp -d "${TMPDIR:-/tmp}/mac-self-pin.XXXXXX")"; trap 'rm -rf "$T"' EXIT
 G="git -c user.email=t@t -c user.name=t -c commit.gpgsign=false"
 
 R="$T/repo"; H="$R/scripts/orchestrator-harness"; mkdir -p "$H/gh-rest" "$H/gh-limit" "$R/scripts"
-cp "$DEPLOY" "$PROV" "$SELF" "$PIN_EXEC" "$REPO_SLUG" "$H/"
+cp "$DEPLOY" "$PROV" "$SELF" "$PIN_EXEC" "$REPO_SLUG" "$PLIST_HELPER" "$H/"
 cp "$SUPERVISOR" "$R/scripts/"
 printf '#!/usr/bin/env bash\necho loop\n' > "$H/orch-loop.sh"
 printf '#!/usr/bin/env bash\necho claims v1\n' > "$H/claims.sh"
@@ -223,12 +224,15 @@ run7() {
 run7
 ck "§5b baseline sync succeeds" "$([ "$RC" -eq 0 ] && echo 0 || echo 1)"
 SAVED_PROV="$T/prov-before-advance"; cp "$O7/.harness-provenance" "$SAVED_PROV"
+SAVED_PATH="$(cat "$P7/.harness-path")"
 printf '#!/usr/bin/env bash\necho claims v4\n' > "$H/claims.sh"
 ( cd "$R" && $G add -A && $G commit -q -m advance4 && $G update-ref refs/remotes/origin/main HEAD ) >/dev/null 2>&1
 run7
 ck "§5b sync to the next commit succeeds" "$([ "$RC" -eq 0 ] && echo 0 || echo 1)"
-# Simulate the old untracked syncer: $O + pin record advanced, provenance still at the older commit.
+# Simulate the old untracked syncer: $O and HARNESS-PIN advanced to the newer commit while
+# .harness-path stayed at the older pin and provenance is stale.
 cp "$SAVED_PROV" "$O7/.harness-provenance"
+printf '%s\n' "$SAVED_PATH" > "$P7/.harness-path"
 printf '#!/usr/bin/env bash\necho claims v5\n' > "$H/claims.sh"
 ( cd "$R" && $G add -A && $G commit -q -m advance5 && $G update-ref refs/remotes/origin/main HEAD ) >/dev/null 2>&1
 TARGET5="$(git -C "$R" rev-parse origin/main)"
@@ -251,7 +255,8 @@ $G clone -q "$ORIG8" "$R8W" >/dev/null 2>&1
 printf '#!/usr/bin/env bash\necho claims remote-advance\n' > "$R8W/scripts/orchestrator-harness/claims.sh"
 ( cd "$R8W" && $G add -A && $G commit -q -m remote-advance && $G push -q origin main ) >/dev/null 2>&1
 REMOTE8="$(git -C "$R8W" rev-parse HEAD)"; LOCAL8="$(git -C "$R8" rev-parse main)"
-O8="$T/o8"; P8="$T/pin8"
+O8="$T/o8"; P8="$T/pin8"; mkdir -p "$O8"
+printf '{"version":1,"surface":"laptop","commit":"old","payloadSha256":"deadbeef"}\n' > "$O8/.agent-infra-stamp.json"
 OUT="$(env -u CELL_HOME -u HARNESS -u HARNESS_REF -u AI_MAIN -u REPO -u REPO_CANDIDATES \
   HOME="$SHOME" O="$O8" MAC_SELF_PIN_REPO="$R8" HARNESS_REF="main" \
   HARNESS_PIN_DIR="$P8/harness" HARNESS_PIN_FILE="$P8/.harness-path" HARNESS_PIN="$P8/HARNESS-PIN" \
@@ -261,6 +266,11 @@ ck "§5d setup: local main and remote main really differ" "$([ "$LOCAL8" != "$RE
 ck "§5d HARNESS_REF=main fetches and syncs the remote advance (rc 0)" "$([ "$RC" -eq 0 ] && echo 0 || echo 1)"
 ck "§5d …provenance names the fetched remote tip, not stale local main" \
    "$(qF "commit=$REMOTE8" "$(cat "$O8/.harness-provenance" 2>/dev/null)" && echo 0 || echo 1)"
+ck "§5d …provenance refCommit names the fetched tip too" \
+   "$(qF "refCommit=$REMOTE8" "$(cat "$O8/.harness-provenance" 2>/dev/null)" && echo 0 || echo 1)"
+STAMP8="$(cat "$O8/.agent-infra-stamp.json" 2>/dev/null)"
+ck "§5d …refreshed stamp record says relation current" "$(qF '"relation": "current"' "$STAMP8" && echo 0 || echo 1)"
+ck "§5d …refreshed stamp refCommit is the remote tip" "$(qF "\"refCommit\": \"$REMOTE8\"" "$STAMP8" && echo 0 || echo 1)"
 
 echo
 echo "── §6 this suite is REGISTERED as a shard (the ONE list both CI lanes run) ──"

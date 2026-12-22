@@ -1317,7 +1317,7 @@ flag) happen *before* the notifier is resolved and exit `78` on stderr only — 
 anything about a deploy.
 
 `$O/.deploy-ledger.tsv` is the per-file evidence (`copied` / `verified` / `COPY-FAIL` / `DRIFT` /
-`MODE-UNSET` / `STALE-STAMP` / `STAMP-UNCHECKED` per path, plus the verdict line). `DRIFT` covers a
+`MODE-UNSET` / `STALE-STAMP` / `STAMP-UNCHECKED` / `STAMP-REFRESHED` per path, plus the verdict line). `DRIFT` covers a
 byte difference, a lost executable bit, a mode that differs from the source, and a symlink at either
 end; `MODE-UNSET` records a path whose mode could not be read at all (no usable `stat`), which the
 VERIFIED line also says out loud. It is written only once a copy has
@@ -1614,6 +1614,7 @@ bytes"). Every drift token below names a problem; `current` names the absence of
 | `harness=behind:<sha12>` | (a) | the box is recorded from `<sha12>`, an **ancestor** of the ref: a known, deliberate state | redeploy when you mean to adopt the new tip |
 | `harness=diverged:<sha12>` | (a) | `<sha12>` is **not an ancestor** of the ref — the box runs code main does not carry | find out why before redeploying |
 | `harness=uncommitted-edit:<file>` | (a) | `$O` holds bytes **no deploy wrote** (`<file>` differs from the record) — a hand patch | **recover the patch first**: a redeploy destroys it (§4.1 refusal) |
+| `harness=behind:<sha12>` (pin-synced) | (a) | `$O`'s bytes match the live PIN tree named by `HARNESS_PIN_FILE`, not the record/ref — classified `STALE-RECORD` (an unrecorded sync, not a hand edit) and the record predates the ref | complete a deploy (a pin sync through `mac-self-pin.sh`/`deploy-harness.sh`) so the record catches up |
 | `harness=source-dirty:<sha12>` | (a) | the record names `<sha12>` — **this** commit — but its own `sourceDirty=true` (or, for a legacy *stamp* record, `agentInfraDirty=true`) says the deploy was staged from a checkout with uncommitted changes, so `<sha12>` does **not** describe the bytes on the box | redeploy from a **clean** checkout: that is what makes the box identifiable at all |
 | `harness=incomplete:<file>` | (a) | the record names `<file>` and `$O` does not have it — the deployed tree is **incomplete**; nothing was edited and no byte differs | redeploy: it **creates** the file; nothing you wrote is discarded |
 | `harness=not-executable:<file>` | (b) — the **mode** half | the repo ships `<file>` **100755** at `$REF` and `$O`'s copy is **not executable**. Its bytes may be the ref's exactly — a mode is not in a blob, so no byte comparison can see this, and a bit lost **after** a good deploy (a restore, a `cp` without `-p`, a tarball, an `rsync` without `--perms`, a `core.fileMode=false` checkout) reads clean everywhere else. #4003's silent-disarm class: the loop execs a script the box cannot run | `chmod +x` the file(s) — the report prints the exact path — or redeploy, which writes the mode from git. ⛔ NOT `payload-differs`: nothing about the bytes is wrong, and that token's remedy names no mode |
@@ -1680,8 +1681,8 @@ does not delete it.) `harness-provenance.sh check` refuses a record that cannot 
 record, an unreadable one, `files=0`, or a `files=` count that disagrees with the manifest below it — so a
 damaged record can never be the gate's "clean". Three more states are ROUTINE, not edits, and all are
 named as such so nobody goes looking for a patch that does not exist: a **`STALE-RECORD`** byte (the
-check) or a **`PENDING`** file (the writer) is `$O` already holding the *ref's / source's* bytes while the
-record predates them — what `deploy-mac-orchestrator.sh`'s phase-A-only run deliberately leaves behind;
+check) or a **`PENDING`** file (the writer) is `$O` already holding the *ref's / source's* bytes — or the
+live PIN tree's bytes named by `HARNESS_PIN_FILE` — while the record predates them — what `deploy-mac-orchestrator.sh`'s phase-A-only run deliberately leaves behind;
 the remedy is a completed deploy, and nothing you wrote is discarded. A **`SAME-AS-SOURCE`** file is `$O`
 carrying a name the record never saw *with the source's own bytes*, which happens routinely because each
 `write` REPLACES the record: a broad deploy records the docs, then `orchestrator-bringup.sh start`
