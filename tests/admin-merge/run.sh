@@ -342,11 +342,11 @@ else
   pass "#4704 admin-merge scope marker setsid test skipped (setsid unavailable)"
 fi
 
-_ADM_FMK="$TMP/prfix-scope-fd-$$"
+_ADM_FMK="$TMP/prfix-scope-fd-$$.prfix-scope"
 printf 'scope=eldato-prfix-fd-%s\nuid=%s\nkind=prfix\n' "$$" "$(id -u)" > "$_ADM_FMK"
 if command -v setsid >/dev/null 2>&1 && [ -d /proc/$$/fd ]; then
   _adm_frcf="$TMP/prfix-fd.rc"; _adm_ferrf="$TMP/prfix-fd.err"; rm -f "$_adm_frcf" "$_adm_ferrf"
-  bash -c 'exec 219< "$1"; setsid -f bash -c '\''env -u KIND -u PRFIX_SCOPE_FILE bash "$1" 1 >/dev/null 2>"$2"; echo $? >"$3"'\'' _ "$2" "$3" "$4"; i=0; while [ ! -f "$4" ] && [ "$i" -lt 200 ]; do sleep 0.05; i=$((i+1)); done' _ "$_ADM_FMK" "$ADM" "$_adm_ferrf" "$_adm_frcf"
+  bash -c 'exec 219< "$1"; rm -f "$1"; setsid -f bash -c '\''env -u KIND -u PRFIX_SCOPE_FILE bash "$1" 1 >/dev/null 2>"$2"; echo $? >"$3"'\'' _ "$2" "$3" "$4"; i=0; while [ ! -f "$4" ] && [ "$i" -lt 200 ]; do sleep 0.05; i=$((i+1)); done' _ "$_ADM_FMK" "$ADM" "$_adm_ferrf" "$_adm_frcf"
   _adm_frc="$(cat "$_adm_frcf" 2>/dev/null || echo 99)"
   if [ "$_adm_frc" -eq 1 ] && grep -q '#4704 REFUSED' "$_adm_ferrf" 2>/dev/null; then
     pass "#4704 inherited-fd lease refuses admin-merge.sh after setsid -f + KIND + PRFIX_SCOPE_FILE scrub (rc=$_adm_frc)"

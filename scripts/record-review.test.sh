@@ -2692,7 +2692,7 @@ PDH_DIFF="$T/prdh-real.diff"
 printf 'diff --git a/docs/x.md b/docs/x.md\nindex 1111111..2222222 100644\n--- a/docs/x.md\n+++ b/docs/x.md\n@@ -1,3 +1,4 @@\n a\n+b\n c\n d\n' > "$PDH_DIFF"
 PDH_SHA="$(python3 "$NORM1398" < "$PDH_DIFF" | openssl dgst -sha256 | awk '{print $NF}')"
 PDH_TAB="$(printf '\t')"
-PDH_EMPTY_DIGEST="e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+PDH_EMPTY_DIGEST="e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca496121b7852b855"
 
 run_print_diff_hash() { # <pr> [repo] -> PDH_OUT / PDH_RC
     PDH_OUT="$(PATH="$T/bin:$PATH" GH_STUB_LOG="$LOG" \
@@ -3061,7 +3061,7 @@ assert_eq "${CC_OUT%%"$CC_TAB"*}" "unreadable" "11.13k3 …reports 'unreadable',
 unset STUB_DIFF_FAIL
 # (k4) THE IDENTITY RULE STILL APPLIES: the empty-body constant would make every
 # record match every PR, so it is `nodigest`, not a carry — however it was supplied.
-run_check_carry_pair 424930 "$CC_REPO" "$CC_PRIOR" "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+run_check_carry_pair 424930 "$CC_REPO" "$CC_PRIOR" "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca496121b7852b855"
 assert_eq "$CC_RC" "5" "11.13k4 the EMPTY-BODY constant is refused even when a caller supplies it (exit 5)"
 assert_eq "${CC_OUT%%"$CC_TAB"*}" "nodigest" "11.13k4 …reports 'nodigest', not a carry"
 # (k5) THE SUPPLIED PAIR IS THE QUESTION, NOT A HINT — a record file on this box
@@ -7943,13 +7943,13 @@ fi
 #     → :2482 :4186 :6501 :6613, plus a comment mention at :2356) and the
 #     same four PREDICATE sites are at head
 #     (`grep -n 'grep -qxF' scripts/record-review.sh` prints all four PREDICATE lines at head —
-#     CITE-CHECK: :5134 :7022 :9599 :9773, plus a comment mention at :4913; `14.1c-CITE` below
+#     CITE-CHECK: :5147 :7035 :9612 :9786, plus a comment mention at :4913; `14.1c-CITE` below
 #     re-derives these numbers, so they cannot rot silently): in #3168's diff the only
 #     hunk at `post_marker()` (:4972) ADDS A COMMENT — this PR does not touch
 #     `post_marker()` at all — and the
-#     predicate line beside it (CITE-CHECK: :5134) is CONTEXT, not a change.
+#     predicate line beside it (CITE-CHECK: :5147) is CONTEXT, not a change.
 #     WHAT THE VECTOR BELOW ACTUALLY PINS: the BODY-APPEND site
-#     (`if ! grep -qxF -- "$MARKER" <<<"$BODY"`; on main at bd1b205d :6501 — at head CITE-CHECK: :9599). It is a
+#     (`if ! grep -qxF -- "$MARKER" <<<"$BODY"`; on main at bd1b205d :6501 — at head CITE-CHECK: :9612). It is a
 #     MAIN-REGRESSION pin — reverting this PR leaves 14.1c GREEN, and 14.10f is a
 #     main-regression pin for the same reason. Keeping them is right (main's
 #     anchoring should not silently regress); calling them evidence about this diff
@@ -7975,7 +7975,7 @@ fi
 #     `:6625` / `:6770` at `dc7e3ae99`, `:6634` / `:6779` at `921109de2` and `:6639` / `:6796` at
 #     `17551325e` as comment blocks were added above them, while the CITES beside them still read
 #     `:6625` / `:6770` at all three — that divergence IS the rot this paragraph describes — and at
-#     this head the predicates are `:9599` / `:9773` — CITE-CHECK: :9599 :9773 — re-derived by the
+#     this head the predicates are `:9612` / `:9786` — CITE-CHECK: :9612 :9786 — re-derived by the
 #     guard below, like every other head cite of a predicate). One
 #     lane's response was to delete the numbers — which removes the rot but also removes the
 #     reader's target. Both intents are kept here: the number stays, and it is CHECKED.
@@ -8884,7 +8884,7 @@ assert_eq "$REC_BEFORE_14B" "$(cat "$F_HOME/.pi/agent/reviews/daniel-ospina-agen
 #       next reader does not mistake it for evidence about this diff. The predicate must
 #       match the gate's line-anchored `^…$` admission, exactly like the three other
 #       sites already anchored on main (bd1b205d :4186 :6501 :6613) — the same four that the grep
-#       above prints at head, CITE-CHECK: :7022 :9599 :9773 (`14.1c-CITE` re-derives the triple).
+#       above prints at head, CITE-CHECK: :7035 :9612 :9786 (`14.1c-CITE` re-derives the triple).
 #       ⛔ ASSERTS THE TRANSPORT (a PATCH was issued), not the exit code: the destructive
 #       mutant also exited 0.
 if [ -n "${QB_LINE:-}" ]; then
@@ -10469,7 +10469,7 @@ run_record_delta $ED3 "$DG_HEAD" "delta:$DG_BASE..$DG_HEAD+comment:42510601" \
 assert_eq "$RECORD_RC" "3" "20d3 a verdict predating the newest AUTHORED commit is refused (rc 3)"
 [ ! -f "$(Q2 $ED3)" ] && ok "20d3 no record written" || bad "20d3 a record was written for a verdict that never saw the authored work"
 # 20d4 an UNREADABLE base refuses rather than classifying itself.
-ED4=425134; rm -f "$(Q2 $ED4)"
+ED4=425147; rm -f "$(Q2 $ED4)"
 run_record_delta $ED4 "$DG_HEAD" "delta:$DG_A1..$DG_HEAD" STUB_BASE_PAIR_FAIL=1
 assert_eq "$RECORD_RC" "3" "20d4 an unreadable BASE refuses (rc 3, no self-classification)"
 assert_contains "$RECORD_ERR" "could not read the PR's BASE" "20d4 the refusal names the missing input"
@@ -10718,7 +10718,7 @@ git -C "$DG_FOREIGN" remote add origin 'git@github.com:daniel-ospina/tortoise.gi
 run_record_delta $EH4 "$DG_HEAD" "delta:$DG_A1..$DG_HEAD" DELTA_GIT_DIR="$DG_FOREIGN" STUB_CHECKS_ROWS=
 assert_eq "$RECORD_RC" "3" "20h4 a checkout of a DIFFERENT repo is refused (rc 3)"
 assert_contains "$RECORD_ERR" "cannot read the range from a checkout of" "20h4 the refusal names the checkout binding"
-EH5=425134; rm -f "$(Q2 $EH5)"
+EH5=425147; rm -f "$(Q2 $EH5)"
 run_record_delta $EH5 "$DG_HEAD" "delta:$DG_A1..$DG_HEAD" DELTA_GIT_DIR="$T/not-a-repo"
 assert_eq "$RECORD_RC" "3" "20h4 a directory that is not a checkout is refused (rc 3)"
 
@@ -14208,7 +14208,7 @@ mut_check() { # <label> <pr> <sha> <ref> <expect: accepted|refused|accepted-cons
         if [ "$expect" = "accepted-constant" ]; then
             local md
             md="$(sed -n 's/.*"delta_digest":"\([0-9a-f]*\)".*/\1/p' "$(Q2 $pr)" 2>/dev/null | head -1)"
-            assert_eq "$md" "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855" \
+            assert_eq "$md" "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca496121b7852b855" \
                 "20g $label: the mutant minted the sha256-of-EMPTY constant (one digest for every empty range)"
         fi
     else
@@ -15920,12 +15920,13 @@ fi
 # descendant that scrubs BOTH KIND and PRFIX_SCOPE_FILE still resolves the lease.
 ARMF=470421
 rm -f "$(Q2 "$ARMF")"; : > "$LOG"
-FD_MARKER="$T/prfix-scope-fd-$ARMF"
+FD_MARKER="$T/prfix-scope-fd-$ARMF.prfix-scope"
 printf 'scope=eldato-prfix-fd-%s\nuid=%s\nkind=prfix\n' "$$" "$(id -u)" > "$FD_MARKER"
 if command -v setsid >/dev/null 2>&1 && [ -d /proc/$$/fd ]; then
     cat > "$T/fd-scope-probe.sh" <<'FDPROBE'
 #!/usr/bin/env bash
 exec 219< "$1" || exit 91
+[ "${8:-}" = "unlink" ] && rm -f "$1"
 setsid -f bash -c 'env -u KIND -u PRFIX_SCOPE_FILE bash "$1" "$2" "$3" clean daniel-ospina/agent-infra --evidence comment:7391001 >"$4" 2>"$5"; echo $? >"$6"' _ "$2" "$3" "$4" "$5" "$6" "$7"
 i=0
 while [ ! -f "$7" ] && [ "$i" -lt 200 ]; do sleep 0.05; i=$((i+1)); done
@@ -15945,6 +15946,27 @@ else
     ok "#4704 inherited-fd marker test skipped (setsid or /proc fd unavailable on this host)"
 fi
 
+# Unlinked marker while fd stays open (#4704): the inherited fd is validated by reading the
+# open descriptor, so rm of the lease path does not shed it.
+ARMD=470423
+rm -f "$(Q2 "$ARMD")"; : > "$LOG"
+DEL_MARKER="$T/prfix-scope-fd-del-$ARMD.prfix-scope"
+printf 'scope=eldato-prfix-fd-del-%s\nuid=%s\nkind=prfix\n' "$$" "$(id -u)" > "$DEL_MARKER"
+if command -v setsid >/dev/null 2>&1 && [ -d /proc/$$/fd ]; then
+    (
+        export HOME="$F_HOME" PATH="$T/bin:$PATH" GH_STUB_LOG="$LOG"
+        export STUB_EVIDENCE_PR="$ARMD" STUB_EVIDENCE_REPO="daniel-ospina/agent-infra"
+        unset PRFIX_SCOPE_FILE PRFIX_SCOPE_ID
+        rm -f "$T/fdd-out-$ARMD" "$T/fdd-err-$ARMD" "$T/fdd-rc-$ARMD"
+        bash "$T/fd-scope-probe.sh" "$DEL_MARKER" "$RECORD" "$ARMD" "$SHA" "$T/fdd-out-$ARMD" "$T/fdd-err-$ARMD" "$T/fdd-rc-$ARMD" unlink
+    ) 2>/dev/null
+    assert_eq "$(cat "$T/fdd-rc-$ARMD" 2>/dev/null || echo 99)" "3" "#4704 unlinked inherited-fd marker still blocks clean mint after setsid + env scrub (exit 3)"
+    assert_contains "$(cat "$T/fdd-err-$ARMD" 2>/dev/null || true)" "KIND=prfix REFUSED" "#4704 …and the unlinked-fd refusal names prfix"
+    [ ! -f "$(Q2 "$ARMD")" ] && ok "#4704 no record written under the unlinked inherited-fd lease" || bad "#4704 a record was written despite the unlinked inherited-fd lease"
+else
+    ok "#4704 unlinked inherited-fd marker test skipped (setsid or /proc fd unavailable)"
+fi
+
 # Cgroup migration + env scrub (#4704): even a descendant that moves itself to the parent
 # cgroup and scrubs the env stays bound by the inherited-fd lease.
 ARMC=470422
@@ -15957,7 +15979,7 @@ fi
 if [ -n "$_migbase" ] && command -v setsid >/dev/null 2>&1 && [ -d /proc/$$/fd ]; then
     CGM="$_migbase/eldato-prfix-migrate-$$"
     if mkdir "$CGM" 2>/dev/null; then
-        MIG_MARKER="$T/prfix-scope-mig-$ARMC"
+        MIG_MARKER="$T/prfix-scope-mig-$ARMC.prfix-scope"
         printf 'scope=eldato-prfix-mig-%s\nuid=%s\nkind=prfix\n' "$$" "$(id -u)" > "$MIG_MARKER"
         cat > "$T/migrate-probe.sh" <<'MIGPROBE'
 #!/usr/bin/env bash

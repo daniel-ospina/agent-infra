@@ -2993,11 +2993,11 @@ else
 fi
 
 new_scen prfix-fd-scope
-_GSFMK="$TMP/prfix-scope-fd-$$"
+_GSFMK="$TMP/prfix-scope-fd-$$.prfix-scope"
 printf 'scope=eldato-prfix-fd-%s\nuid=%s\nkind=prfix\n' "$$" "$(id -u)" > "$_GSFMK"
 if command -v setsid >/dev/null 2>&1 && [ -d /proc/$$/fd ]; then
   _GSFRCF="$TMP/prfix-fd.rc"; rm -f "$_GSFRCF"
-  bash -c 'exec 219< "$1"; setsid -f bash -c '\''env -u KIND -u PRFIX_SCOPE_FILE bash "$1" pr merge 123 --squash >/dev/null 2>"$2"; echo $? >"$3"'\'' _ "$2" "$3" "$4"; i=0; while [ ! -f "$4" ] && [ "$i" -lt 200 ]; do sleep 0.05; i=$((i+1)); done' _ "$_GSFMK" "$SHIM" "$TMP/err" "$_GSFRCF"
+  bash -c 'exec 219< "$1"; rm -f "$1"; setsid -f bash -c '\''env -u KIND -u PRFIX_SCOPE_FILE bash "$1" pr merge 123 --squash >/dev/null 2>"$2"; echo $? >"$3"'\'' _ "$2" "$3" "$4"; i=0; while [ ! -f "$4" ] && [ "$i" -lt 200 ]; do sleep 0.05; i=$((i+1)); done' _ "$_GSFMK" "$SHIM" "$TMP/err" "$_GSFRCF"
   rc="$(cat "$_GSFRCF" 2>/dev/null || echo 99)"
   if [ "$rc" -ne 0 ] && grep -q 'KIND=prfix' "$TMP/err" && ! grep -q . "$SCEN/calls"; then
     pass "inherited-fd lease refuses merge after setsid -f + KIND + PRFIX_SCOPE_FILE scrub (exit $rc)"

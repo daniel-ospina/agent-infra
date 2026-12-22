@@ -2126,7 +2126,15 @@ function inspectPrfixScriptFile(path: string): string | null {
 
 function prfixScan(command: string, vars: Map<string, string>, depth: number, inScript = false, positional: string[] = [], argZero = ""): string | null {
   if (depth > 8) return null;
-  const masked = maskHeredocData(inScript ? stripShellComments(command) : command);
+  // Braced positional forms contain `{}`, which scanTokens treats as separators; encode them
+  // as macro-free sentinels so shift/set -- can mutate the positional list BEFORE expansion.
+  const encoded = command
+    .replace(/\$\{([@*]):([0-9]+)(?::([0-9]+))?\}/g, (_m, at: string, startRaw: string, lenRaw: string | undefined) =>
+      `$__PRFIXPOS_${at === "*" ? "S" : "A"}_${startRaw}_${lenRaw === undefined ? "x" : lenRaw}__`)
+    .replace(/\$\{([0-9]+)\}/g, (_m, nRaw: string) => `$__PRFIXPOS_N_${nRaw}_x__`)
+    .replace(/\$\{@\}/g, "$@")
+    .replace(/\$\{\*\}/g, "$*");
+  const masked = maskHeredocData(inScript ? stripShellComments(encoded) : encoded);
   if (!inScript && countMergeVerbs(masked) > 0) return "a `gh pr merge` invocation";
   if (/(\$\([^()]*(?:\/|\b)gh\b[^()]*\)|`[^`]*\bgh\b[^`]*`)/.test(masked)) {
     const subGhReason = prfixScriptForbidden(masked);
@@ -2178,29 +2186,27 @@ function prfixScan(command: string, vars: Map<string, string>, depth: number, in
     if (lenRaw === undefined) return all;
     return all.slice(0, Number(lenRaw));
   };
-  const shellQuoteWord = (w: string): string =>
-    /^[A-Za-z0-9_@%+=:,./-]+$/.test(w) ? w : `'${w.replace(/'/g, `'\\''`)}'`;
-  const expandPositionalText = (text: string, pos: string[], zero: string): string => {
-    if (pos.length === 0 && !zero) return text;
-    const q = (arr: string[]): string => arr.map(shellQuoteWord).join(" ");
-    return text
-      .replace(/\$\{([@*]):([0-9]+)(?::([0-9]+))?\}/g, (_m, at: string, startRaw: string, lenRaw: string | undefined) =>
-        q(sliceValues(at, startRaw, lenRaw, pos, zero)))
-      .replace(/\$\{([0-9]+)\}/g, (_m, nRaw: string) => {
-        const n = Number(nRaw);
-        const v = n === 0 ? zero : (pos[n - 1] ?? "");
-        return shellQuoteWord(v);
-      })
-      .replace(/\$\{[@*]\}/g, () => q(pos));
+  const posSentinelToken = /^\$__PRFIXPOS_([ASN])_([0-9]+)_([0-9]+|x)__$/;
+  const posSentinelAt = /\$__PRFIXPOS_([ASN])_([0-9]+)_([0-9]+|x)__/g;
+  const decodePosSentinel = (kind: string, a: string, b: string): string[] => {
+    if (kind === "N") {
+      const idx = Number(a);
+      return [idx === 0 ? argZero : (positional[idx - 1] ?? "")];
+    }
+    const len = b === "x" ? undefined : b;
+    return sliceValues(kind, a, len, positional, argZero);
   };
   const expandPositionalWords = (word: string): string[] => {
+    const st = word.match(posSentinelToken);
+    if (st) return positional.length === 0 && !argZero ? [word] : decodePosSentinel(st[1], st[2], st[3]);
     if (positional.length === 0 && !argZero) return [word];
     const sm = word.match(positionalSlice);
     if (sm) return sliceValues(sm[1], sm[2], sm[3], positional, argZero);
     if (argZero && /^\$(?:0|\{0\})$/.test(word)) return [argZero];
     if (positionalAll.test(word)) return positional.slice();
-    if (!/\$(?:[0-9]|\{[0-9]+\}|@|\*|\{@\}|\{\*\})|\$\{[@*]:[0-9]/.test(word)) return [word];
+    if (!/\$(?:[0-9]|\{[0-9]+\}|@|\*|\{@\}|\{\*\})|\$\{[@*]:[0-9]|\$__PRFIXPOS_/.test(word)) return [word];
     const replaced = word
+      .replace(posSentinelAt, (_m, kind: string, a: string, b: string) => decodePosSentinel(kind, a, b).join(" "))
       .replace(/\$\{([@*]):([0-9]+)(?::([0-9]+))?\}/g, (_m, at: string, startRaw: string, lenRaw: string | undefined) =>
         sliceValues(at, startRaw, lenRaw, positional, argZero).join(" "))
       .replace(/\$\{([0-9]+)\}|\$([0-9]+)/g, (_m, a: string | undefined, b: string | undefined) => {
@@ -2251,6 +2257,22 @@ function prfixScan(command: string, vars: Map<string, string>, depth: number, in
       operands: 0,
     },
     exec: { optsValue: ["-a"], operands: 0 },
+    caffeinate: { optsValue: ["-t", "-w"], operands: 0 },
+    unshare: {
+      optsValue: ["-S", "--setuid", "-G", "--setgid", "--root", "-R", "--wd", "--propagation", "--setgroups", "--map-user", "--map-group"],
+      operands: 0,
+    },
+    nsenter: { optsValue: ["-t", "--target", "-S", "--setuid", "-G", "--setgid", "--wd"], operands: 0 },
+    arch: { optsValue: [], operands: 0 },
+    chrt: { optsValue: ["-p", "--pid", "-m", "--max"], operands: 1 },
+    numactl: {
+      optsValue: ["--cpunodebind", "--membind", "--physcpubind", "-C", "-N", "--interleave", "--preferred", "--preferred-many", "--weighted-interleave"],
+      operands: 0,
+    },
+    cgexec: { optsValue: ["-g", "--cgroup"], operands: 0 },
+    proxychains: { optsValue: ["-f"], operands: 0 },
+    proxychains4: { optsValue: ["-f"], operands: 0 },
+    unbuffer: { optsValue: [], operands: 0 },
   };
   for (let start = 0; start < scan.tokens.length; ) {
     const end = segmentEnd(start);
@@ -2443,9 +2465,8 @@ function prfixScan(command: string, vars: Map<string, string>, depth: number, in
           // it runs rather than as the literal `$@` the old slice stopped at.
           const arg0 = words[k + 1] ?? "";
           const posArgs = words.slice(k + 2);
-          const expandedPayload = expandPositionalText(payload, posArgs, arg0);
-          if (expandedPayload.trim()) {
-            const inner = recurse(expandedPayload, posArgs, arg0);
+          if (payload.trim()) {
+            const inner = recurse(payload, posArgs, arg0);
             if (inner) return inner;
           }
           break;
