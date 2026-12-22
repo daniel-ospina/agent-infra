@@ -2335,7 +2335,18 @@ function prfixScan(command: string, vars: Map<string, string>, depth: number, in
   const argZeroAt = /\$(?:0|\{0\})/g;
   const posSentinelToken = /^\$__PRFIXPOSX_([ASN])_([0-9a-f]+)_([0-9a-f]+|x)__$/;
   const posSentinelAt = /\$__PRFIXPOSX_([ASN])_([0-9a-f]+)_([0-9a-f]+|x)__/g;
-  const splitUnquoted = (v: string): string[] => (v === "" ? [] : v.split(/\s+/).filter(Boolean));
+  const splitUnquoted = (v: string): string[] => {
+    if (v === "") return [];
+    const ifs = vars.get("IFS");
+    if (ifs === undefined) return v.split(/\s+/).filter(Boolean);
+    if (ifs === "") return [v];
+    const nonWs = Array.from(ifs).filter((c) => !/\s/.test(c));
+    const hasWs = Array.from(ifs).some((c) => /\s/.test(c));
+    if (nonWs.length === 0) return v.split(/\s+/).filter(Boolean);
+    const escaped = nonWs.map((c) => c.replace(/[\\\]^\-]/g, "\\$&")).join("");
+    const re = new RegExp(`[${escaped}${hasWs ? "\\s" : ""}]+`);
+    return v.split(re).filter(Boolean);
+  };
   const decodePosSentinel = (kind: string, aHex: string, bHex: string): string[] | null => {
     const a = hexDec(aHex);
     if (kind === "N") {
@@ -2623,7 +2634,7 @@ function prfixScan(command: string, vars: Map<string, string>, depth: number, in
             if (opt === "-o" || opt === "+o") {
               k += 2;
             } else if (/^-[^-]*o/.test(opt) || /^\+[^+]*o/.test(opt)) {
-              k += /o$/.test(opt) ? 2 : 1;
+              k += 2;
             } else {
               k++;
             }
@@ -2766,6 +2777,11 @@ function prfixScan(command: string, vars: Map<string, string>, depth: number, in
             j++; continue;
           }
           if (a === "-0" || a === "--null") { j++; continue; }
+          if (a === "--debug" || a === "--list-signal-handling" || a === "--help" || a === "--version" ||
+              a === "--default-signal" || a === "--ignore-signal" || a === "--block-signal" ||
+              a.startsWith("--default-signal=") || a.startsWith("--ignore-signal=") || a.startsWith("--block-signal=")) {
+            j++; continue;
+          }
           if (a === "-S" || a === "--split-string") {
             splitPayload = words[j + 1] ?? "";
             j += 2; break;
@@ -2836,14 +2852,13 @@ function prfixScan(command: string, vars: Map<string, string>, depth: number, in
             j++; continue;
           }
           if (a.startsWith("--")) {
-            j += a.includes("=") ? 1 : 2;
-            continue;
+            return "an unrecognized env option";
           }
           break;
         }
         if (splitPayload !== null) {
           const rest = words.slice(j).join(" ");
-          const payload = (splitPayload + (rest ? " " + rest : "")).trim();
+          const payload = ("env " + splitPayload + (rest ? " " + rest : "")).trim();
           if (payload) {
             const inner = recurse(payload);
             if (inner) return inner;
@@ -2893,10 +2908,23 @@ function prfixScan(command: string, vars: Map<string, string>, depth: number, in
       if (Object.prototype.hasOwnProperty.call(wrapperSpec, wb)) {
         const spec = wrapperSpec[wb];
         let j = i + 1;
-        while (j < words.length && words[j].startsWith("-")) {
-          const opt = words[j];
-          if (spec.optsValue.includes(opt) && !opt.includes("=")) j += 2;
-          else j++;
+        while (j < words.length && words[j].startsWith("-") && words[j] !== "--") {
+          const opt = expandVars(words[j]);
+          if (opt.includes("=")) { j++; continue; }
+          if (spec.optsValue.includes(opt)) { j += 2; continue; }
+          if (opt.startsWith("--")) { j++; continue; }
+          if (/^-[A-Za-z]/.test(opt)) {
+            let consumesNext = false;
+            for (let k = 1; k < opt.length; k++) {
+              if (spec.optsValue.includes("-" + opt[k])) {
+                if (k === opt.length - 1) consumesNext = true;
+                break;
+              }
+            }
+            j += consumesNext ? 2 : 1;
+            continue;
+          }
+          j++;
         }
         const tasksetWithCpuList = wb === "taskset" &&
           words.slice(i + 1, j).some((t) => t === "-c" || t === "--cpu-list" || t.startsWith("--cpu-list=") || /^-c./.test(t));
