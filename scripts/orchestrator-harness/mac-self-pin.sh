@@ -21,8 +21,9 @@
 # Usage: mac-self-pin.sh [--help]
 #
 # Env seams (tests + unusual boxes):
-#   MAC_SELF_PIN_REPO        agent-infra checkout (default HARNESS_REPO / AI_MAIN /
-#                            $HOME/Documents/GitHub/agent-infra)
+#   MAC_SELF_PIN_REPO        agent-infra checkout (explicit override; falls back to
+#                            HARNESS_REPO / AI_MAIN, then repo-slug.sh::resolve_repo
+#                            which REFUSES by name when unset — there is no path default)
 #   HARNESS_REF              ref to sync from (default origin/main)
 #   O                        deployed runtime dir (default $HOME/orchestrator)
 #   HARNESS_PIN_DIR          per-commit pin root (default $HOME/harness)
@@ -49,9 +50,17 @@ while [ $# -gt 0 ]; do
   esac
 done
 
-REPO="${MAC_SELF_PIN_REPO:-${HARNESS_REPO:-${AI_MAIN:-$HOME/Documents/GitHub/agent-infra}}}"
 REF="${HARNESS_REF:-origin/main}"
 O="${O:-$HOME/orchestrator}"
+SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+_REPO_LIB="$SELF_DIR/repo-slug.sh"
+[ -f "$_REPO_LIB" ] || fatal "repo-slug.sh not found beside this script ($_REPO_LIB) — REPO cannot be resolved, and this script will not guess one"
+# shellcheck source=repo-slug.sh
+. "$_REPO_LIB"
+command -v resolve_repo >/dev/null 2>&1 || fatal "$_REPO_LIB is stale (no resolve_repo) — re-seed the harness"
+_SELF_PIN_REPO="${MAC_SELF_PIN_REPO:-${HARNESS_REPO:-${AI_MAIN:-}}}"
+REPO="${_SELF_PIN_REPO:-}"
+REPO="$(resolve_repo)" || exit $?
 HARNESS_PIN_DIR="${HARNESS_PIN_DIR:-$HOME/harness}"
 HARNESS_PIN_FILE="${HARNESS_PIN_FILE:-$HOME/.harness-path}"
 HARNESS_PIN="${HARNESS_PIN:-$HOME/.pi/agent/state/HARNESS-PIN}"
@@ -60,7 +69,6 @@ SUPERVISOR="${MAC_SELF_PIN_SUPERVISOR:-$REPO/scripts/cloud-cell-supervisor.sh}"
 FETCH="${MAC_SELF_PIN_FETCH:-1}"
 NO_PLIST="${MAC_SELF_PIN_NO_PLIST:-0}"
 
-[ -n "$REPO" ] && [ -d "$REPO" ] || fatal "MAC_SELF_PIN_REPO/HARNESS_REPO does not exist: ${REPO:-<unset>}"
 git -C "$REPO" rev-parse --git-dir >/dev/null 2>&1 || fatal "$REPO is not a git checkout"
 [ -f "$SUPERVISOR" ] || fatal "pin materialiser not found at $SUPERVISOR (set MAC_SELF_PIN_SUPERVISOR)"
 mkdir -p "$O" 2>/dev/null || fatal "cannot create runtime dir $O"

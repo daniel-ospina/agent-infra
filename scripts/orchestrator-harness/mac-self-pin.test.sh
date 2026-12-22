@@ -17,13 +17,14 @@ set -u
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "$HERE/../.." && pwd)"
 SELF="$HERE/mac-self-pin.sh"
+REPO_SLUG="$HERE/repo-slug.sh"
 DEPLOY="$HERE/deploy-harness.sh"
 PROV="$HERE/harness-provenance.sh"
 DRIFT="$HERE/check-deployed-drift.sh"
 PIN_EXEC="$HERE/orch-pin-exec.sh"
 SUPERVISOR="$ROOT/scripts/cloud-cell-supervisor.sh"
 SHARDS="$ROOT/scripts/run-bash-shards.sh"
-for f in "$SELF" "$DEPLOY" "$PROV" "$DRIFT" "$PIN_EXEC" "$SUPERVISOR" "$SHARDS"; do
+for f in "$SELF" "$REPO_SLUG" "$DEPLOY" "$PROV" "$DRIFT" "$PIN_EXEC" "$SUPERVISOR" "$SHARDS"; do
   [ -s "$f" ] || { echo "❌ missing $f — this suite grades the shipped files, so it cannot run"; exit 2; }
 done
 for c in git sha256sum shasum; do
@@ -41,7 +42,7 @@ T="$(mktemp -d "${TMPDIR:-/tmp}/mac-self-pin.XXXXXX")"; trap 'rm -rf "$T"' EXIT
 G="git -c user.email=t@t -c user.name=t -c commit.gpgsign=false"
 
 R="$T/repo"; H="$R/scripts/orchestrator-harness"; mkdir -p "$H/gh-rest" "$H/gh-limit" "$R/scripts"
-cp "$DEPLOY" "$PROV" "$SELF" "$PIN_EXEC" "$H/"
+cp "$DEPLOY" "$PROV" "$SELF" "$PIN_EXEC" "$REPO_SLUG" "$H/"
 cp "$SUPERVISOR" "$R/scripts/"
 printf '#!/usr/bin/env bash\necho loop\n' > "$H/orch-loop.sh"
 printf '#!/usr/bin/env bash\necho claims v1\n' > "$H/claims.sh"
@@ -87,6 +88,16 @@ run() { # run [O]
     MAC_SELF_PIN_CELL_HOME="$SHOME" MAC_SELF_PIN_FETCH=0 \
     bash "$SELF" 2>&1)"; RC=$?
 }
+
+echo
+echo "── §0 REPO is resolved through repo-slug.sh and refuses by name when unset ──"
+OUT="$(env -u CELL_HOME -u HARNESS -u HARNESS_REPO -u HARNESS_REF -u AI_MAIN \
+  -u MAC_SELF_PIN_REPO -u REPO -u REPO_CANDIDATES -u OR \
+  HOME="$SHOME" O="$O" MAC_SELF_PIN_FETCH=0 MAC_SELF_PIN_NO_PLIST=1 \
+  bash "$SELF" 2>&1)"; RC=$?
+ck "an unset REPO refuses (non-zero) instead of inventing a path" "$([ "$RC" -ne 0 ] && echo 0 || echo 1)"
+ck "…and the refusal names REPO as unset" "$(qF "REPO is unset" "$OUT" && echo 0 || echo 1)"
+ck "…and carries no \$HOME/Documents/GitHub/agent-infra fallback" "$(qF 'Documents/GitHub/agent-infra' "$OUT" && echo 1 || echo 0)"
 
 echo
 echo "── §1 one pass syncs \$O, writes provenance, advances HARNESS-PIN, and drift reads clean ──"
