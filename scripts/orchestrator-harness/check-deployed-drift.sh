@@ -744,8 +744,23 @@ _pin_candidate_consistent() { # <pin harness dir> -> 0 only when clean git HEAD 
   ph="$(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR -u GIT_INDEX_FILE \
         git -C "$p" rev-parse --verify --quiet 'HEAD^{commit}' 2>/dev/null)" || return 1
   [ -n "$ph" ] || return 1
+  [ "$COMMIT" = "$ph" ] ||
+    env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR -u GIT_INDEX_FILE \
+    git -C "$REPO" merge-base --is-ancestor "$COMMIT" "$ph" 2>/dev/null || return 1
+
+  # Git status may report an unreadable file as modified. Check access first.
+  local f
+  if [ -n "${2:-}" ]; then
+    f="$p/$2"
+    if [ -f "$f" ] && [ ! -r "$f" ]; then unknown "cannot read live pin file $f"; fi
+  else
+    for f in "$p"/*.sh "$p"/*.py "$p"/*.mjs "$p"/gh-app-token "$p"/gh-rest/gh "$p"/gh-limit/gh; do
+      [ -f "$f" ] || continue
+      [ -r "$f" ] || unknown "cannot read live pin file $f"
+    done
+  fi
   st="$(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR -u GIT_INDEX_FILE \
-        git -C "$p" status --porcelain --ignored=matching -- . 2>/dev/null)" || return 1
+        git -C "$p" status --porcelain --ignored=matching -- . 2>/dev/null)" || unknown "cannot inspect live pin worktree $p"
   if [ -n "$st" ]; then
     _top="$(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR -u GIT_INDEX_FILE \
             git -C "$p" rev-parse --show-toplevel 2>/dev/null)" || return 1
@@ -762,9 +777,15 @@ _pin_candidate_consistent() { # <pin harness dir> -> 0 only when clean git HEAD 
 $st
 EOF_ST
   fi
-  [ "$COMMIT" = "$ph" ] && return 0
-  env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR -u GIT_INDEX_FILE \
-    git -C "$REPO" merge-base --is-ancestor "$COMMIT" "$ph" 2>/dev/null
+  return 0
+}
+
+_pin_bytes_equal() {
+  local rc
+  cmp -s "$1" "$2" && return 0
+  rc=$?
+  [ "$rc" -eq 1 ] || unknown "cannot compare $1 with $2 (cmp exit $rc)"
+  return 1
 }
 # A pin record naming $O itself is NOT a second source: the per-file `-ef` guard below (same file/inode)
 # prevents comparing $O with itself and excusing a hand edit as STALE-RECORD.
@@ -913,7 +934,7 @@ case "$RECORD_KIND" in
         # which covers the old untracked sync that left .harness-path at an older pin.
         _pin_match=0
         for _pinh in ${ALL_PIN_CANDS[@]+"${ALL_PIN_CANDS[@]}"}; do
-          _pin_candidate_consistent "$_pinh" || continue
+          _pin_candidate_consistent "$_pinh" "$rel" || continue
           [ -f "$_pinh/$rel" ] || continue
           [ "$_pinh/$rel" -ef "$O/$rel" ] && continue
           if H_PIN="$(sha256_of "$_pinh/$rel" 2>/dev/null)"; then
@@ -958,18 +979,14 @@ case "$RECORD_KIND" in
           [ -f "$_f" ] || continue
           _b="${_f##*/}"; _pincount=$((_pincount + 1))
           [ -f "$O/$_b" ] || { _pinok=0; break; }
-          if [ ! -r "$_f" ] || [ ! -r "$O/$_b" ]; then
-            brk "cannot read $_f or $O/$_b — the live pin comparison cannot be performed (never a pass)"
-            _pinok=2; break
-          fi
-          cmp -s "$_f" "$O/$_b" || { _pinok=0; break; }
+          _pin_bytes_equal "$_f" "$O/$_b" || { _pinok=0; break; }
         done
         if [ "$_pinok" = 1 ]; then
           for _of in "$O"/*.sh; do
             [ -f "$_of" ] || continue
             _ob="${_of##*/}"
             [ -f "$_pinh/$_ob" ] && continue
-            if git -C "$REPO" show "$TIP:$REL/$_ob" > "$TMPD/extra-want" 2>/dev/null && cmp -s "$_of" "$TMPD/extra-want"; then continue; fi
+            if git -C "$REPO" show "$TIP:$REL/$_ob" > "$TMPD/extra-want" 2>/dev/null && _pin_bytes_equal "$_of" "$TMPD/extra-want"; then continue; fi
             _pinok=0; break
           done
         fi
@@ -977,18 +994,9 @@ case "$RECORD_KIND" in
           for _of in "$O"/*.py "$O"/*.mjs "$O"/gh-app-token "$O"/gh-rest/gh "$O"/gh-limit/gh; do
             [ -f "$_of" ] || continue
             _ob="${_of#$O/}"
-            if [ ! -r "$_of" ]; then
-              brk "cannot read $_of — the live pin comparison cannot be performed (never a pass)"
-              _pinok=2; break
-            fi
-            if [ -f "$_pinh/$_ob" ]; then
-              if [ ! -r "$_pinh/$_ob" ]; then
-                brk "cannot read $_pinh/$_ob — the live pin comparison cannot be performed (never a pass)"
-                _pinok=2; break
-              fi
-              if cmp -s "$_of" "$_pinh/$_ob"; then continue; fi
-            fi
-            if git -C "$REPO" show "$TIP:$REL/$_ob" > "$TMPD/extra-want" 2>/dev/null && cmp -s "$_of" "$TMPD/extra-want"; then continue; fi
+            [ -r "$_of" ] || unknown "cannot read deployed file $_of"
+            if [ -f "$_pinh/$_ob" ] && _pin_bytes_equal "$_of" "$_pinh/$_ob"; then continue; fi
+            if git -C "$REPO" show "$TIP:$REL/$_ob" > "$TMPD/extra-want" 2>/dev/null && _pin_bytes_equal "$_of" "$TMPD/extra-want"; then continue; fi
             _pinok=0; break
           done
         fi

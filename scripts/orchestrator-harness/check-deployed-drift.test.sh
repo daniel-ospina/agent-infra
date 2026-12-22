@@ -1319,6 +1319,13 @@ ck "12i: …and the SUMMARY does not claim the files hold main's bytes (they hol
    "$(qF "hold the PIN tree's bytes" "$OUT" && echo 0 || echo 1)"
 ck "12i: …and the summary does NOT say they 'already hold main' or REF's bytes" \
    "$(qF "already hold main's bytes" "$OUT" && echo 1 || echo 0)"
+if [ "$(id -u)" != 0 ]; then
+  chmod 000 "$PIN15/a.sh" || exit 2
+  OUT="$(HOME="$EMPTYHOME" CELL_HOME="" HARNESS_PIN="" HARNESS_PIN_DIR="" HARNESS_PIN_FILE="$TMP/pinfile15" bash "$DRIFT" --o "$D15" --repo "$R15" --ref main --rel scripts/orchestrator-harness --no-fetch 2>&1)"; RC=$?
+  chmod 644 "$PIN15/a.sh" || exit 2
+  ck "12i: unreadable manifest pin is unknown" \
+    "$(if [ "$RC" -eq 2 ] && qF 'UNKNOWN:' "$OUT" && ! qF 'UNCOMMITTED EDIT' "$OUT"; then echo 0; else echo 1; fi)"
+fi
 # The default pin-record path must be read when HARNESS_PIN_FILE is UNSET (Mac/keys.env consumers
 # use $HOME/.harness-path), so the documented operator invocation actually classifies the pin sync.
 HOME15="$TMP/home15"; mkdir -p "$HOME15"; printf '%s\n' "$PIN15" > "$HOME15/.harness-path"
@@ -1428,6 +1435,31 @@ OUT="$(HOME="$EMPTYHOME" CELL_HOME="" HARNESS_PIN="" HARNESS_PIN_DIR="" HARNESS_
   bash "$DRIFT" --o "$O17" --repo "$STAMP17" --ref main --rel scripts/orchestrator-harness --no-fetch 2>&1)"; RC=$?
 ck "12t: stamp-only pin-synced \$O is STALE-RECORD, not UNCOMMITTED EDIT" \
    "$(if [ "$RC" -eq 1 ] && qF 'STALE-RECORD (aggregate)' "$OUT" && ! qF 'UNCOMMITTED EDIT' "$OUT"; then echo 0; else echo 1; fi)"
+# #4934: a failed comparison is not evidence of a hand edit.
+check_pin_unknown() {
+  local out rc
+  out="$(HOME="$EMPTYHOME" CELL_HOME="" HARNESS_PIN="" HARNESS_PIN_DIR="" HARNESS_PIN_FILE="$TMP/pinfile17" \
+    bash "$DRIFT" --o "$O17" --repo "$STAMP17" --ref main --rel scripts/orchestrator-harness --no-fetch 2>&1)"; rc=$?
+  ck "12t: $1 is unknown without a hand-edit diagnosis" \
+    "$(if [ "$rc" -eq 2 ] && qF 'UNKNOWN:' "$out" && ! qF 'post-install hand edit' "$out" && ! qF 'UNCOMMITTED EDIT' "$out"; then echo 0; else echo 1; fi)"
+}
+if [ "$(id -u)" != 0 ]; then
+  touch "$O17/extra.py"
+  for file in "$O17/extra.py" "$PIN17/a.sh" "$PIN17/b.py" "$O17/b.py"; do
+    chmod 000 "$file" || exit 2
+    check_pin_unknown "unreadable $file"
+    chmod 644 "$file" || exit 2
+    if [ "$file" = "$O17/extra.py" ]; then rm "$file"; fi
+  done
+fi
+mkdir -p "$TMP/cmp-error"
+cat > "$TMP/cmp-error/cmp" <<'CMP'
+#!/usr/bin/env bash
+case "$*" in *pinwt17*) exit 2 ;; esac
+exec "$REAL_CMP" "$@"
+CMP
+chmod +x "$TMP/cmp-error/cmp"
+REAL_CMP="$(command -v cmp)" PATH="$TMP/cmp-error:$PATH" check_pin_unknown "cmp read error"
 # A ref-shipped extra harness script in $O must still allow the aggregate pin match.
 printf 'v3\n' > "$STAMP17/scripts/orchestrator-harness/c.sh"
 ( cd "$STAMP17" && $G add -A && $G commit -q -m s3 ) >/dev/null 2>&1

@@ -153,12 +153,22 @@ ck "…with a named HOME/seams refusal, not an unbound-variable crash" \
 # HOME unset with EVERY seam set must actually sync (the materialiser receives HOME derived from
 # MAC_SELF_PIN_CELL_HOME, so it never dies on an unbound HOME expansion).
 O_HU="$T/o-homeunset"; P_HU="$T/pin-homeunset"
+mkdir -p "$P_HU"
+cat > "$T/observe-home" <<'PROBE'
+case "$0" in
+  */cloud-cell-supervisor.sh|*/deploy-harness.sh) printf '%s\n' "${HOME-unset}" > "$HOME_PROBE_DIR/${0##*/}" ;;
+esac
+PROBE
 OUT="$(env -u HOME -u CELL_HOME -u HARNESS -u HARNESS_REF -u AI_MAIN -u REPO -u REPO_CANDIDATES \
+  BASH_ENV="$T/observe-home" HOME_PROBE_DIR="$P_HU" \
   O="$O_HU" MAC_SELF_PIN_REPO="$R" MAC_SELF_PIN_CELL_HOME="$SHOME" \
   HARNESS_PIN_DIR="$P_HU/harness" HARNESS_PIN_FILE="$P_HU/.harness-path" HARNESS_PIN="$P_HU/HARNESS-PIN" \
   MAC_SELF_PIN_NO_PLIST=1 MAC_SELF_PIN_FETCH=0 bash "$SELF" 2>&1)"; RC=$?
 ck "HOME unset with every seam set still syncs (rc 0)" "$([ "$RC" -eq 0 ] && echo 0 || echo 1)"
 ck "…and writes the target pin record" "$(qF "$TARGET" "$(cat "$P_HU/HARNESS-PIN" 2>/dev/null)" && echo 0 || echo 1)"
+for child in cloud-cell-supervisor.sh deploy-harness.sh; do
+  ck "$child received the configured cell home" "$([ "$(cat "$P_HU/$child" 2>/dev/null)" = "$SHOME" ] && echo 0 || echo 1)"
+done
 echo
 echo "── §1 one pass syncs \$O, writes provenance, advances HARNESS-PIN, and drift reads clean ──"
 run
