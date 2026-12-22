@@ -762,6 +762,12 @@ _pin_candidate_consistent() { # <pin harness dir> -> 0 only when clean git HEAD 
   st="$(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR -u GIT_INDEX_FILE \
         git -C "$p" status --porcelain --ignored=matching -- . 2>/dev/null)" || unknown "cannot inspect live pin worktree $p"
   if [ -n "$st" ]; then
+    # Status covers the whole pin. An unreadable sibling can also look modified.
+    env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR -u GIT_INDEX_FILE \
+      git -C "$p" ls-files -z -- . > "$TMPD/pin-tracked" || unknown "cannot list tracked pin files in $p"
+    while IFS= read -r -d '' f; do
+      if [ -f "$p/$f" ] && [ ! -r "$p/$f" ]; then unknown "cannot read live pin file $p/$f"; fi
+    done < "$TMPD/pin-tracked"
     _top="$(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR -u GIT_INDEX_FILE \
             git -C "$p" rev-parse --show-toplevel 2>/dev/null)" || return 1
     while IFS= read -r _sl; do

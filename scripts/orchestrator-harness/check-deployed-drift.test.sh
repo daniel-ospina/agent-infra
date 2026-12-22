@@ -1296,6 +1296,8 @@ ck "12h: …and neither mode is ever reported as 'drifted' (never a byte claim a
 R15="$TMP/repo15"; D15="$TMP/run15"
 mkdir -p "$R15/scripts/orchestrator-harness" "$D15"
 printf 'v1\n' > "$R15/scripts/orchestrator-harness/a.sh"
+printf 'stable\n' > "$R15/scripts/orchestrator-harness/b.py"
+cp "$R15/scripts/orchestrator-harness/b.py" "$D15/b.py"
 ( cd "$R15" && $G init -q -b main . && $G add -A && $G commit -q -m c1 ) >/dev/null 2>&1
 C1SHA="$(git -C "$R15" rev-parse HEAD)"
 cp "$R15/scripts/orchestrator-harness/a.sh" "$D15/a.sh"
@@ -1320,11 +1322,13 @@ ck "12i: …and the SUMMARY does not claim the files hold main's bytes (they hol
 ck "12i: …and the summary does NOT say they 'already hold main' or REF's bytes" \
    "$(qF "already hold main's bytes" "$OUT" && echo 1 || echo 0)"
 if [ "$(id -u)" != 0 ]; then
-  chmod 000 "$PIN15/a.sh" || exit 2
-  OUT="$(HOME="$EMPTYHOME" CELL_HOME="" HARNESS_PIN="" HARNESS_PIN_DIR="" HARNESS_PIN_FILE="$TMP/pinfile15" bash "$DRIFT" --o "$D15" --repo "$R15" --ref main --rel scripts/orchestrator-harness --no-fetch 2>&1)"; RC=$?
-  chmod 644 "$PIN15/a.sh" || exit 2
-  ck "12i: unreadable manifest pin is unknown" \
-    "$(if [ "$RC" -eq 2 ] && qF 'UNKNOWN:' "$OUT" && ! qF 'UNCOMMITTED EDIT' "$OUT"; then echo 0; else echo 1; fi)"
+  for member in a.sh b.py; do
+    chmod 000 "$PIN15/$member" || exit 2
+    OUT="$(HOME="$EMPTYHOME" CELL_HOME="" HARNESS_PIN="" HARNESS_PIN_DIR="" HARNESS_PIN_FILE="$TMP/pinfile15" bash "$DRIFT" --o "$D15" --repo "$R15" --ref main --rel scripts/orchestrator-harness --no-fetch 2>&1)"; RC=$?
+    chmod 644 "$PIN15/$member" || exit 2
+    ck "12i: unreadable pin $member makes the manifest comparison unknown" \
+      "$(if [ "$RC" -eq 2 ] && qF 'UNKNOWN:' "$OUT" && ! qF 'UNCOMMITTED EDIT' "$OUT"; then echo 0; else echo 1; fi)"
+  done
 fi
 # The default pin-record path must be read when HARNESS_PIN_FILE is UNSET (Mac/keys.env consumers
 # use $HOME/.harness-path), so the documented operator invocation actually classifies the pin sync.
