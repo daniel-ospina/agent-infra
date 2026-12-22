@@ -59,7 +59,7 @@ Two directions, two tools — don't mix them up.
 cd $AGENT_INFRA_PATH && ./sync.sh
 ```
 
-**Propagate** — push agent-infra changes into product repos (refreshes symlinks, copies missing templates, bumps the version pin):
+**Propagate** — push agent-infra changes into product repos (refreshes symlinks, copies missing templates, refreshes a materialized `AGENTS.md` base head via `scripts/materialize-agents.sh --merge` with the repo tail preserved, bumps the version pin):
 
 ```bash
 ./sync-all            # every repo linked to agent-infra
@@ -76,3 +76,16 @@ cd <target-repo> && node "$AGENT_INFRA_PATH/bin/agent-infra.js" update
 ```
 
 Each repo's pre-commit hook (copied from `templates/.husky/`) **blocks** commits when `.agent-infra-version` is behind — run `agent-infra update` or `./sync <repo>` to fix.
+
+### AGENTS.md propagation
+
+`templates/AGENTS.base.md` is the single master for universal rules. A consumer repo's `AGENTS.md`
+keeps its repo-specific content below the `<!-- AGENTS-BASE-END -->` marker; `agent-infra update`
+(and therefore `./sync` / `./sync --all`) refreshes the base-owned head through
+`scripts/materialize-agents.sh --merge`, keeping that tail. Marker-less legacy files are left
+untouched — first-time migration is a one-time curated step (`materialize-agents.sh --new <repo>
+<tail-file>`) because repo content must be deduped against rules that moved into the base.
+
+A linked consumer on the unified harness path is refreshed with one command (`./sync <repo>`); its
+controller/auto-rail/Mergify activation is separate from file propagation and stays tracked in the
+harness rollout issues (see #1759, and #4284 for DMeer).

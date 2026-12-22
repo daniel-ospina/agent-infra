@@ -251,6 +251,36 @@ function cmdInit(targetDir) {
   console.log(`\n✅ Done. agent-infra v${version} bootstrapped.`);
 }
 
+const AGENTS_BASE_MARKER_RE = /^<!-- AGENTS-BASE-END -->[ \t\r]*$/m;
+
+/** Refresh the base-owned head of an existing AGENTS.md via the shared
+ *  materializer (--merge preserves the repo tail below AGENTS-BASE-END).
+ *  Marker-less legacy files are left untouched: first-time migration needs a
+ *  curated tail (--new), not an automatic overwrite. Returns a status word. */
+function refreshAgentsBaseHead(targetDir) {
+  const agentsDest = path.join(targetDir, 'AGENTS.md');
+  let before;
+  try {
+    before = fs.readFileSync(agentsDest, 'utf-8');
+  } catch {
+    return 'unreadable';
+  }
+  if (!AGENTS_BASE_MARKER_RE.test(before)) return 'no-marker';
+  const materializer = path.join(SCRIPTS_SRC, 'materialize-agents.sh');
+  if (!fs.existsSync(materializer)) return 'no-materializer';
+  try {
+    execFileSync('bash', [materializer, '--merge', targetDir], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+  } catch (e) {
+    const detail = String(e.stderr || e.stdout || e.message || '').trim().split('\n')[0];
+    if (detail) console.log(`   ⚠️  AGENTS.md — --merge refused: ${detail}`);
+    return 'refused';
+  }
+  return fs.readFileSync(agentsDest, 'utf-8') === before ? 'current' : 'refreshed';
+}
+
 /** update — refresh symlinks, preserve local files, report version */
 function cmdUpdate() {
   const targetDir = process.cwd();
@@ -322,7 +352,21 @@ function cmdUpdate() {
       console.log(`   ✅ AGENTS.md (created)`);
       changes++;
     } else {
-      console.log(`   ⏭️  AGENTS.md (preserved)`);
+      const status = refreshAgentsBaseHead(targetDir);
+      if (status === 'refreshed') {
+        console.log(`   ✅ AGENTS.md (base head refreshed, tail preserved)`);
+        changes++;
+      } else if (status === 'current') {
+        console.log(`   ⏭️  AGENTS.md (base head current, tail preserved)`);
+      } else if (status === 'no-marker') {
+        console.log(`   ⏭️  AGENTS.md (preserved — no AGENTS-BASE-END marker; first-time migration needs a curated tail via materialize-agents.sh --new)`);
+      } else if (status === 'no-materializer') {
+        console.log(`   ⏭️  AGENTS.md (preserved — materialize-agents.sh missing)`);
+      } else if (status === 'refused') {
+        console.log(`   ⚠️  AGENTS.md (preserved — base-head refresh refused)`);
+      } else {
+        console.log(`   ⏭️  AGENTS.md (preserved — could not read)`);
+      }
     }
 
     const mcpSrc = path.join(TEMPLATES_SRC, '.mcp.base.json');
