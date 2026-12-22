@@ -107,6 +107,7 @@ mkmrg() { # mkmrg — a fresh merge fixture: repo (with a rail SPY), HOME, state
   : > "$MRG/pi-count"
   : > "$MRG/recorder-calls"
   : > "$MRG/pr-body"
+  : > "$MRG/pr-comments"
   : > "$MRG/headreads"
   : > "$MRG/rail-ran"
   : > "$MRG/merged"
@@ -139,9 +140,11 @@ SH
   chmod +x "$MRG/o/gh-limit/git"
 }
 
-marker_line() { # marker_line <head> <verdict> — the SIGNED line record-review.sh posts into the body
+marker_line() { # marker_line <head> <verdict> [diff] — the SIGNED line record-review.sh posts
   local txt sig
-  txt="review recorded: reviews/$PR.json verdict=$2 @ $1 (acme/widget)"
+  txt="review recorded: reviews/$PR.json verdict=$2 @ $1"
+  [ -n "${3:-}" ] && txt="$txt diff=$3"
+  txt="$txt (acme/widget)"
   sig="$(printf '%s' "$txt" | command openssl dgst -sha256 -hmac "$TEST_GATE_KEY" | awk '{print $NF}')"
   printf '%s sig=%s\n' "$txt" "$sig"
 }
@@ -185,6 +188,12 @@ case "\$1" in
     # (#3037 review, P3-5). Quote or escape; never a raw backtick between the opener and its
     # terminator.
     [ -n "\${FAKE_CC_STDERR:-}" ] && printf '%s\n' "\$FAKE_CC_STDERR" >&2
+    case " \$* " in
+      *" --recorded-diff "*)
+        [ -n "\${FAKE_CC_PAIR_STDERR:-}" ] && printf '%s\n' "\$FAKE_CC_PAIR_STDERR" >&2
+        printf '%s\t%s\t-\n' "\${FAKE_CC_PAIR_TOKEN:-head}" "\${FAKE_CC_PAIR_DIFF:--}"
+        exit "\${FAKE_CC_PAIR_RC:-0}" ;;
+    esac
     if [ -f '$MRG/recovered' ] && [ -n "\${FAKE_CC_TOKEN_AFTER:-}" ]; then
       [ -n "\${FAKE_CC_STDERR_AFTER:-}" ] && printf '%s\n' "\$FAKE_CC_STDERR_AFTER" >&2
       printf '%s\t-\t-\n' "\$FAKE_CC_TOKEN_AFTER"; exit "\${FAKE_CC_RC_AFTER:-0}"
@@ -256,6 +265,7 @@ run_merge() {
           if [ "$n" -ge 2 ] && [ -n "${FAKE_LIVE_HEAD:-}" ]; then printf '%s\n' "${FAKE_LIVE_HEAD}"; return 0; fi
           printf '%s\n' "${FAKE_HEAD}"; return 0 ;;
         *"pr view"*body*)       cat "${FAKE_BODY_FILE}" 2>/dev/null; return 0 ;;
+        *"/issues/${FAKE_PR}/comments"*) cat "${FAKE_COMMENTS_FILE}" 2>/dev/null; return 0 ;;
         *"pr checks"*)          printf '[{"name":"ai-review-gate","state":"SUCCESS"}]\n'; return 0 ;;
         *required_status_checks*) printf 'ai-review-gate\n'; return 0 ;;
         *"pr merge"*)           printf 'merged pr=%s\n' "${FAKE_PR}" >> "${MERGE_SPY}"; return 0 ;;
@@ -285,12 +295,14 @@ run_merge() {
         RAIL_SPY="$MRG/rail-ran" MERGE_SPY="$MRG/merged" CC_RETRY_SECS="${CC_RETRY_SECS:-0}" \
         AI_REVIEW_GATE_KEY="$TEST_GATE_KEY" \
         PI_COUNT="$MRG/pi-count" FAKE_PR="$PR" FAKE_HEAD="$HEAD" \
-        FAKE_BODY_FILE="$MRG/pr-body" \
+        FAKE_BODY_FILE="$MRG/pr-body" FAKE_COMMENTS_FILE="$MRG/pr-comments" \
         FAKE_GIT_MODE="${FAKE_GIT_MODE:-}" FAKE_GIT_WT="${FAKE_GIT_WT:-}" \
         FAKE_GIT_HEAD="${FAKE_GIT_HEAD:-}" FAKE_GIT_BRANCH="${FAKE_GIT_BRANCH:-fix/x}" \
         FAKE_LIVE_HEAD="${FAKE_LIVE_HEAD:-}" FAKE_HEADREADS="$MRG/headreads" \
         FAKE_CC_TOKEN="${FAKE_CC_TOKEN:-unknown}" FAKE_CC_RC="${FAKE_CC_RC:-0}" \
         FAKE_CC_STDERR="${FAKE_CC_STDERR:-}" \
+        FAKE_CC_PAIR_TOKEN="${FAKE_CC_PAIR_TOKEN:-head}" FAKE_CC_PAIR_RC="${FAKE_CC_PAIR_RC:-0}" \
+        FAKE_CC_PAIR_DIFF="${FAKE_CC_PAIR_DIFF:--}" FAKE_CC_PAIR_STDERR="${FAKE_CC_PAIR_STDERR:-}" \
         REQ="pipeline-compliance" \
         FAKE_CC_TOKEN_AFTER="${FAKE_CC_TOKEN_AFTER:-}" FAKE_CC_RC_AFTER="${FAKE_CC_RC_AFTER:-0}" \
         FAKE_RECOVER_RC="${FAKE_RECOVER_RC:-1}" FAKE_RERECORD_RC="${FAKE_RERECORD_RC:-0}" \
@@ -883,6 +895,40 @@ printf '%s 3\n' "$HEAD" > "$MRG/o/state/railcount-$PR"
 out="$(run_merge FAKE_CC_TOKEN=head FAKE_CC_RC=0)"
 rc=0; [ "$(cat "$MRG/o/state/parkorigin-$PR" 2>/dev/null)" = "$HEAD harness" ] || { rc=1; note "parkorigin=$(cat "$MRG/o/state/parkorigin-$PR" 2>/dev/null) (want '$HEAD harness')"; }
 ck "RED→GREEN: …and a reason-less rail cap IS stamped '<head> harness'" $rc
+
+# ══ 21) #4919: A LIVE SIGNED MARKER AT $HEAD PREVENTS A DUPLICATE PAID REVIEW ═══════════════════
+# Measured on tortoise#17064: a second worker bought a full duplicate fresh-context review for a
+# head that already carried a valid signed clean marker on the PR (body and admitted comment).
+DIFF_H="0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+mkmrg; mkrecorder; write_record "$OLDH" clean
+marker_line "$HEAD" clean "$DIFF_H" >> "$MRG/pr-body"
+out="$(run_merge FAKE_CC_TOKEN=fresh FAKE_CC_RC=1)"
+rc=0; [ "$(pi_calls)" = "0" ] || { rc=1; note "pi_calls=$(pi_calls) — a live signed clean marker at HEAD still bought a duplicate paid review"; }
+ck "RED→GREEN: an already-attested HEAD on the live PR (stale local record) spawns NO second reviewer" $rc
+rc=0; rail_ran || { rc=1; note "the rail NEVER RAN: $(tail -5 "$MRG/o/logs/merge-$PR.log")"; }
+ck "RED→GREEN(exit-0): …and the worker continues to the merge path" $rc
+rc=0; recorder_saw "--recorded-diff $DIFF_H --recorded-head $HEAD" || { rc=1; note "recorder calls: $(tr '\n' '|' < "$MRG/recorder-calls")"; }
+ck "…and the live marker's own pair is what --check-carry is asked about" $rc
+rc=0; log_has "live PR attestation FOUND" || { rc=1; note "the log does not name the live check: $(tail -6 "$MRG/o/logs/merge-$PR.log")"; }
+ck "…and the log names the live PR check (not a silent skip)" $rc
+
+# The same attestation living ONLY in an admitted PR comment (body empty, no local record, and
+# --recover-body unable to rebuild because that verb reads the body channel only) still skips.
+mkmrg; mkrecorder
+printf 'OWNER\037%s\036' "$(marker_line "$HEAD" clean "$DIFF_H")" > "$MRG/pr-comments"
+out="$(run_merge FAKE_CC_TOKEN=norecord FAKE_CC_RC=4 FAKE_RECOVER_RC=1)"
+rc=0; [ "$(pi_calls)" = "0" ] || { rc=1; note "pi_calls=$(pi_calls) — a signed clean marker in an admitted PR comment still bought a duplicate review"; }
+ck "RED→GREEN: a signed clean marker in an admitted PR comment also spawns NO second reviewer" $rc
+rc=0; rail_ran || { rc=1; note "the rail NEVER RAN: $(tail -5 "$MRG/o/logs/merge-$PR.log")"; }
+ck "…and the merge path is reached (the comment marker is verified, not merely trusted)" $rc
+
+# NEGATIVE CONTROL: a shape-only/forged marker for $HEAD must NOT skip the review.
+mkmrg; mkrecorder; write_record "$OLDH" clean
+printf 'review recorded: reviews/%s.json verdict=clean @ %s diff=%s (acme/widget) sig=%064d\n' \
+  "$PR" "$HEAD" "$DIFF_H" 0 >> "$MRG/pr-body"
+out="$(run_merge FAKE_CC_TOKEN=fresh FAKE_CC_RC=1 FAKE_MINT_MARKER=1)"
+rc=0; [ "$(pi_calls)" = "1" ] || { rc=1; note "pi_calls=$(pi_calls) — an unverifiable marker skipped the paid review"; }
+ck "an unverifiable (forged-sig) marker at HEAD does NOT skip the paid review" $rc
 
 # ══ THE LANE REPORT GATE ON THE BACKSTOP CARRIER ═════════════════════════════════════════════════
 # ⛔ merge-one.sh IS THE `$O`-PINNED BACKSTOP that chain-merge.sh / fix-one.sh reach, and until now no
