@@ -2128,14 +2128,17 @@ function prfixScan(command: string, vars: Map<string, string>, depth: number, in
   if (depth > 8) return null;
   // Braced positional forms contain `{}`, which scanTokens treats as separators; encode them
   // as macro-free sentinels so shift/set -- can mutate the positional list BEFORE expansion.
-  const evalShiftArith = (expr: string): number => {
+  const hexEnc = (v: string): string => Buffer.from(v, "utf8").toString("hex");
+  const hexDec = (h: string): string => Buffer.from(h, "hex").toString("utf8");
+  let unresolvedPositional = false;
+  const evalArith = (expr: string): number => {
     let i = 0;
     const ws = (): void => { while (i < expr.length && /\s/.test(expr[i])) i++; };
     const primary = (): number => {
       ws();
       if (expr[i] === "(") {
         i++;
-        const v = addsub();
+        const v = bitwise();
         ws();
         if (expr[i] === ")") i++;
         return v;
@@ -2143,23 +2146,37 @@ function prfixScan(command: string, vars: Map<string, string>, depth: number, in
       if (expr[i] === "+" || expr[i] === "-") {
         const sign = expr[i] === "-" ? -1 : 1;
         i++;
-        return sign * primary();
+        return sign * power();
       }
-      const m = /^\d+/.exec(expr.slice(i));
+      const m = /^(?:0[xX][0-9a-fA-F]+|\d+)/.exec(expr.slice(i));
       if (!m) throw new Error("bad");
       i += m[0].length;
       return Number(m[0]);
     };
-    const muldiv = (): number => {
+    const power = (): number => {
       let v = primary();
+      ws();
+      if (expr.startsWith("**", i)) {
+        i += 2;
+        v = Math.pow(v, power());
+      }
+      return v;
+    };
+    const muldiv = (): number => {
+      let v = power();
       for (;;) {
         ws();
-        if (expr[i] !== "*" && expr[i] !== "/") break;
-        const op = expr[i++];
-        const r = primary();
+        if (expr.startsWith("**", i)) break;
+        const op = expr[i];
+        if (op !== "*" && op !== "/" && op !== "%") break;
+        i++;
+        const r = power();
         if (op === "/") {
           if (r === 0) throw new Error("div0");
           v = Math.trunc(v / r);
+        } else if (op === "%") {
+          if (r === 0) throw new Error("div0");
+          v = v % r;
         } else {
           v *= r;
         }
@@ -2177,25 +2194,87 @@ function prfixScan(command: string, vars: Map<string, string>, depth: number, in
       }
       return v;
     };
-    const v = addsub();
+    const shifts = (): number => {
+      let v = addsub();
+      for (;;) {
+        ws();
+        if (expr.startsWith("<<", i)) {
+          i += 2;
+          v = Math.trunc(v) << Math.trunc(addsub());
+        } else if (expr.startsWith(">>", i)) {
+          i += 2;
+          v = Math.trunc(v) >> Math.trunc(addsub());
+        } else break;
+      }
+      return v;
+    };
+    const bitand = (): number => {
+      let v = shifts();
+      for (;;) {
+        ws();
+        if (expr[i] !== "&" || expr[i + 1] === "&") break;
+        i++;
+        v = Math.trunc(v) & Math.trunc(shifts());
+      }
+      return v;
+    };
+    const bitxor = (): number => {
+      let v = bitand();
+      for (;;) {
+        ws();
+        if (expr[i] !== "^") break;
+        i++;
+        v = Math.trunc(v) ^ Math.trunc(bitand());
+      }
+      return v;
+    };
+    const bitor = (): number => {
+      let v = bitxor();
+      for (;;) {
+        ws();
+        if (expr[i] !== "|" || expr[i + 1] === "|") break;
+        i++;
+        v = Math.trunc(v) | Math.trunc(bitxor());
+      }
+      return v;
+    };
+    const bitwise = (): number => bitor();
+    const v = bitwise();
     ws();
     if (i !== expr.length) throw new Error("trailing");
     return v;
   };
-  const shiftArith = (_m: string, expr: string): string => {
-    if (!/^[0-9\s()+*/-]+$/.test(expr)) return "shift 1";
+  const resolveArith = (exprIn: string): number | null => {
+    let expr = exprIn.replace(/\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)/g, (_m, a: string | undefined, b: string | undefined) => {
+      const name = (a ?? b) as string;
+      const v = vars.get(name);
+      return v !== undefined && /^-?\d+$/.test(v) ? v : "__PRFIX_UNRES__";
+    });
+    expr = expr.replace(/\b[A-Za-z_][A-Za-z0-9_]*\b/g, (name) => {
+      const v = vars.get(name);
+      return v !== undefined && /^-?\d+$/.test(v) ? v : "__PRFIX_UNRES__";
+    });
+    if (expr.includes("__PRFIX_UNRES__")) return null;
+    if (!/^[0-9a-fA-FxX\s()+*/%<>&^|~-]+$/.test(expr)) return null;
     try {
-      const v = evalShiftArith(expr);
-      return Number.isFinite(v) && v >= 0 ? `shift ${Math.floor(v)}` : "shift 1";
+      return evalArith(expr);
     } catch {
-      return "shift 1";
+      return null;
     }
   };
+  const shiftArith = (_m: string, expr: string): string => {
+    const v = resolveArith(expr);
+    if (v === null || !Number.isFinite(v) || v < 0) return "shift __PRFIX_UNRESOLVED__";
+    return `shift ${Math.floor(v)}`;
+  };
+  const encodeSlice = (_m: string, at: string, offRaw: string, lenRaw: string | undefined): string =>
+    `$__PRFIXPOSX_${at === "*" ? "S" : "A"}_${hexEnc(offRaw.trim())}_${lenRaw === undefined ? "x" : hexEnc(lenRaw.trim())}__`;
   const encoded = command
     .replace(/\bshift\s+\$\(\(([^()]*)\)\)/g, shiftArith)
-    .replace(/\$\{([@*]):\s*(-?[0-9]+)(?::\s*(-?[0-9]+))?\}/g, (_m, at: string, startRaw: string, lenRaw: string | undefined) =>
-      `$__PRFIXPOS_${at === "*" ? "S" : "A"}_${startRaw}_${lenRaw === undefined ? "x" : lenRaw}__`)
-    .replace(/\$\{([0-9]+)\}/g, (_m, nRaw: string) => `$__PRFIXPOS_N_${nRaw}_x__`)
+    .replace(/\$\{([@*]):\s*\$\(\(([^()]*)\)\)\s*\}/g, (_m, at: string, inner: string) =>
+      `$__PRFIXPOSX_${at === "*" ? "S" : "A"}_${hexEnc(inner.trim())}_x__`)
+    .replace(/\$\{([@*]):\s*([^{}:]+?)\s*(?::\s*([^{}]+?)\s*)?\}/g, encodeSlice)
+    .replace(/\$\{([0-9]+)\}/g, (_m, nRaw: string) => `$__PRFIXPOSX_N_${hexEnc(nRaw)}_x__`)
     .replace(/\$\{@\}/g, "$@")
     .replace(/\$\{\*\}/g, "$*");
   const masked = maskHeredocData(inScript ? stripShellComments(encoded) : encoded);
@@ -2207,9 +2286,20 @@ function prfixScan(command: string, vars: Map<string, string>, depth: number, in
   }
   const expandVars = (word: string): string =>
     word.replace(/\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?/g, (m, name: string) => vars.get(name) ?? m);
-  const argWord = (raw: string): string => {
+  const stripOuterShellQuotes = (raw: string): string => {
+    if (raw.length >= 2 && ((raw[0] === "'" && raw[raw.length - 1] === "'") || (raw[0] === '"' && raw[raw.length - 1] === '"'))) {
+      return raw.slice(1, -1);
+    }
+    if (raw.length >= 3 && raw[0] === "$" && raw[1] === "'" && raw[raw.length - 1] === "'") {
+      return raw.slice(2, -1);
+    }
+    return raw;
+  };
+  const argWordEntry = (raw: string): { word: string; quoted: boolean; raw: string } => {
+    const quoted = /["']/.test(raw);
     const w = dequote(raw);
-    return /^\$['"]/.test(raw) ? w.replace(/^\$/, "") : w;
+    const word = /^\$['"]/.test(raw) ? w.replace(/^\$/, "") : w;
+    return { word, quoted, raw };
   };
   const recurse = (rawPayload: string, pos: string[] = positional, zero: string = argZero): string | null => {
     if (!rawPayload.trim()) return null;
@@ -2235,54 +2325,68 @@ function prfixScan(command: string, vars: Map<string, string>, depth: number, in
     while (end + 1 < scan.tokens.length && !gapHasUnquotedSeparator(end + 1)) end++;
     return end;
   };
-  const argWords = (segStart: number, segEnd: number): string[] => {
+  const argWords = (segStart: number, segEnd: number): Array<{ word: string; quoted: boolean; raw: string }> => {
     const startPos = scan.starts[segStart];
     const endPos = scan.starts[segEnd] + scan.tokens[segEnd].length;
-    return splitArgvWords(segmentText.slice(startPos, endPos)).map((w) => argWord(w));
+    return splitArgvWords(segmentText.slice(startPos, endPos)).map((w) => argWordEntry(w));
   };
   const positionalAll = /^\$(?:@|\*|\{@\}|\{\*\})$/;
   const positionalAt = /\$(?:@|\*|\{@\}|\{\*\})/g;
   const argZeroAt = /\$(?:0|\{0\})/g;
-  const positionalSlice = /^\$\{([@*]):\s*(-?[0-9]+)(?::\s*(-?[0-9]+))?\}$/;
-  const sliceValues = (at: string, startRaw: string, lenRaw: string | undefined, pos: string[], zero: string): string[] => {
-    const start = Number(startRaw);
-    let all: string[];
-    if (start < 0) all = pos.slice(start);
-    else if (start === 0) all = [zero, ...pos];
-    else all = pos.slice(start - 1);
-    if (lenRaw === undefined) return all;
-    const len = Number(lenRaw);
-    return len < 0 ? [] : all.slice(0, len);
-  };
-  const posSentinelToken = /^\$__PRFIXPOS_([ASN])_(-?[0-9]+)_(-?[0-9]+|x)__$/;
-  const posSentinelAt = /\$__PRFIXPOS_([ASN])_(-?[0-9]+)_(-?[0-9]+|x)__/g;
-  const decodePosSentinel = (kind: string, a: string, b: string): string[] => {
+  const posSentinelToken = /^\$__PRFIXPOSX_([ASN])_([0-9a-f]+)_([0-9a-f]+|x)__$/;
+  const posSentinelAt = /\$__PRFIXPOSX_([ASN])_([0-9a-f]+)_([0-9a-f]+|x)__/g;
+  const splitUnquoted = (v: string): string[] => (v === "" ? [] : v.split(/\s+/).filter(Boolean));
+  const decodePosSentinel = (kind: string, aHex: string, bHex: string): string[] | null => {
+    const a = hexDec(aHex);
     if (kind === "N") {
-      const idx = Number(a);
+      const idx = resolveArith(a);
+      if (idx === null) return null;
       return [idx === 0 ? argZero : (positional[idx - 1] ?? "")];
     }
-    const len = b === "x" ? undefined : b;
-    return sliceValues(kind, a, len, positional, argZero);
+    const start = resolveArith(a);
+    if (start === null) return null;
+    let all: string[];
+    if (start < 0) all = positional.slice(start);
+    else if (start === 0) all = [argZero, ...positional];
+    else all = positional.slice(start - 1);
+    if (bHex === "x") return all;
+    const len = resolveArith(hexDec(bHex));
+    if (len === null) return null;
+    return len < 0 ? [] : all.slice(0, len);
   };
-  const expandPositionalWords = (word: string): string[] => {
+  const expandPositionalWords = (word: string, quoted: boolean): string[] => {
     const st = word.match(posSentinelToken);
-    if (st) return positional.length === 0 && !argZero ? [word] : decodePosSentinel(st[1], st[2], st[3]);
+    if (st) {
+      if (positional.length === 0 && !argZero) return [word];
+      const vals = decodePosSentinel(st[1], st[2], st[3]);
+      if (vals === null) {
+        unresolvedPositional = true;
+        return [word];
+      }
+      return quoted ? vals : vals.flatMap(splitUnquoted);
+    }
     if (positional.length === 0 && !argZero) return [word];
-    const sm = word.match(positionalSlice);
-    if (sm) return sliceValues(sm[1], sm[2], sm[3], positional, argZero);
-    if (argZero && /^\$(?:0|\{0\})$/.test(word)) return [argZero];
-    if (positionalAll.test(word)) return positional.slice();
-    if (!/\$(?:[0-9]|\{[0-9]+\}|@|\*|\{@\}|\{\*\})|\$\{[@*]:[0-9]|\$__PRFIXPOS_/.test(word)) return [word];
+    if (argZero && /^\$(?:0|\{0\})$/.test(word)) return quoted ? [argZero] : splitUnquoted(argZero);
+    if (positionalAll.test(word)) return quoted ? positional.slice() : positional.flatMap(splitUnquoted);
+    if (!/\$(?:[0-9]|\{[0-9]+\}|@|\*|\{@\}|\{\*\})|\$__PRFIXPOSX_/.test(word)) return [word];
+    let unresolvedHere = false;
     const replaced = word
-      .replace(posSentinelAt, (_m, kind: string, a: string, b: string) => decodePosSentinel(kind, a, b).join(" "))
-      .replace(/\$\{([@*]):([0-9]+)(?::([0-9]+))?\}/g, (_m, at: string, startRaw: string, lenRaw: string | undefined) =>
-        sliceValues(at, startRaw, lenRaw, positional, argZero).join(" "))
+      .replace(posSentinelAt, (_m, kind: string, a: string, b: string) => {
+        const vals = decodePosSentinel(kind, a, b);
+        if (vals === null) {
+          unresolvedHere = true;
+          unresolvedPositional = true;
+          return "";
+        }
+        return vals.join(" ");
+      })
       .replace(/\$\{([0-9]+)\}|\$([0-9]+)/g, (_m, a: string | undefined, b: string | undefined) => {
         const idx = Number(a ?? b);
         if (idx === 0) return argZero;
         return positional[idx - 1] ?? "";
       }).replace(argZeroAt, argZero).replace(positionalAt, positional.join(" "));
-    return [replaced];
+    if (unresolvedHere) return [word];
+    return quoted ? [replaced] : splitUnquoted(replaced);
   };
   const assignmentRe = /^[A-Za-z_][A-Za-z0-9_]*(?:\[[^\]]*\])?\+?=/;
   const reservedWords = new Set([
@@ -2349,7 +2453,18 @@ function prfixScan(command: string, vars: Map<string, string>, depth: number, in
     const segText = segmentText.slice(segStartPos, segEndPos);
     const rawWords = argWords(start, end);
     const words: string[] = [];
-    for (const rw of rawWords) words.push(...expandPositionalWords(rw));
+    const rawAtIndex: string[] = [];
+    const posExpanded: boolean[] = [];
+    for (const rw of rawWords) {
+      const expanded = expandPositionalWords(rw.word, rw.quoted);
+      const changed = expanded.length !== 1 || expanded[0] !== rw.word;
+      for (let z = 0; z < expanded.length; z++) {
+        words.push(expanded[z]);
+        rawAtIndex.push(z === 0 ? rw.raw : "");
+        posExpanded.push(changed);
+      }
+    }
+    if (unresolvedPositional) return "a non-literal positional expansion";
     for (const sub of extractCommandSubstitutions(segText)) {
       const hit = recurse(sub);
       if (hit) return hit;
@@ -2492,7 +2607,11 @@ function prfixScan(command: string, vars: Map<string, string>, depth: number, in
       }
       if (wb === "shift") {
         const nArg = expandVars(words[i + 1] ?? "");
-        const n = /^[0-9]+$/.test(nArg) ? Number(nArg) : 1;
+        let n = 1;
+        if (nArg) {
+          if (/^[0-9]+$/.test(nArg)) n = Number(nArg);
+          else return "a non-literal positional shift";
+        }
         if (n > 0 && positional.length > 0) positional.splice(0, n);
         break;
       }
@@ -2542,7 +2661,8 @@ function prfixScan(command: string, vars: Map<string, string>, depth: number, in
         if (commandString) {
           let k = j;
           while (k < words.length && words[k] === "--") k++;
-          const payload = words[k] ?? "";
+          const rawPayload = rawAtIndex[k] || words[k] || "";
+          const payload = stripOuterShellQuotes(rawPayload);
           // `bash -c <string> [arg0 ...]`: the first argument after the command string is $0,
           // the rest are $1/$@ (bash(1) Invoking Bash). Pass them into the payload scan so a
           // positional-argv wrapper (`bash -c '"$@"' _ gh pr merge ...`) is read as the command
@@ -2636,66 +2756,97 @@ function prfixScan(command: string, vars: Map<string, string>, depth: number, in
       }
       if (wb === "env") {
         let j = i + 1;
+        let splitPayload: string | null = null;
         while (j < words.length) {
           const a = expandVars(words[j]);
           if (isKindAssignment(a) && !inScript) return "an inline KIND override";
-          if (a === "-i" || a === "--ignore-environment" || a === "-") {
+          if (a === "--") { j++; break; }
+          if (a === "-" || a === "-i" || a === "--ignore-environment") {
             if (!inScript) return "a KIND override";
             j++; continue;
           }
+          if (a === "-0" || a === "--null") { j++; continue; }
           if (a === "-S" || a === "--split-string") {
-            const payload = words[j + 1] ?? "";
-            if (payload.trim()) {
-              const inner = recurse(payload);
-              if (inner) return inner;
-            }
-            j += 2;
-            continue;
+            splitPayload = words[j + 1] ?? "";
+            j += 2; break;
           }
           if (a.startsWith("--split-string=")) {
-            const payload = a.slice(15);
-            if (payload.trim()) {
-              const inner = recurse(payload);
-              if (inner) return inner;
-            }
-            j++;
-            continue;
+            splitPayload = a.slice(15);
+            j++; break;
           }
           if (/^-S./.test(a)) {
-            const payload = a.slice(2);
-            if (payload.trim()) {
-              const inner = recurse(payload);
-              if (inner) return inner;
-            }
-            j++;
-            continue;
+            splitPayload = a.slice(2);
+            j++; break;
           }
           if (a === "-u" || a === "--unset") {
             if (expandVars(words[j + 1] ?? "") === "KIND" && !inScript) return "a KIND override";
-            j += 2;
-            continue;
+            j += 2; continue;
           }
           if (a.startsWith("--unset=")) {
             if (a.slice(8) === "KIND" && !inScript) return "a KIND override";
-            j++;
-            continue;
+            j++; continue;
           }
-          if (/^-u/.test(a) && a.length > 2) {
+          if (/^-u./.test(a)) {
             if (a.slice(2) === "KIND" && !inScript) return "a KIND override";
+            j++; continue;
+          }
+          if (a === "-C" || a === "--chdir") { j += 2; continue; }
+          if (a.startsWith("--chdir=")) { j++; continue; }
+          if (/^-C./.test(a)) { j++; continue; }
+          if (a.length > 1 && a[0] === "-" && a[1] !== "-") {
+            let k = 1;
+            let consumedNext = false;
+            let sPayload: string | null = null;
+            while (k < a.length) {
+              const ch = a[k];
+              if (ch === "i") {
+                if (!inScript) return "a KIND override";
+                k++; continue;
+              }
+              if (ch === "0") { k++; continue; }
+              if (ch === "v") { k++; continue; }
+              if (ch === "u" || ch === "C" || ch === "S") {
+                let val: string;
+                if (k + 1 < a.length) {
+                  val = a.slice(k + 1);
+                } else {
+                  val = expandVars(words[j + 1] ?? "");
+                  consumedNext = true;
+                }
+                if (ch === "u" && val === "KIND" && !inScript) return "a KIND override";
+                if (ch === "S") sPayload = val;
+                k = a.length;
+                break;
+              }
+              k++;
+            }
             j++;
+            if (consumedNext) j++;
+            if (sPayload !== null) {
+              splitPayload = sPayload;
+              break;
+            }
             continue;
           }
-          if (a === "-C" || a === "--chdir") {
-            j += 2;
-            continue;
-          }
-          if (a.startsWith("-")) { j++; continue; }
           if (assignmentRe.test(a)) {
             const eq = a.indexOf("=");
             const rawName = a.slice(0, eq).replace(/\+$/, "");
             const val = a.slice(eq + 1);
             vars.set(rawName, expandVars(a.slice(0, eq).endsWith("+") ? (vars.get(rawName) ?? "") + val : val));
             j++; continue;
+          }
+          if (a.startsWith("--")) {
+            j += a.includes("=") ? 1 : 2;
+            continue;
+          }
+          break;
+        }
+        if (splitPayload !== null) {
+          const rest = words.slice(j).join(" ");
+          const payload = (splitPayload + (rest ? " " + rest : "")).trim();
+          if (payload) {
+            const inner = recurse(payload);
+            if (inner) return inner;
           }
           break;
         }
@@ -2831,6 +2982,10 @@ function prfixScan(command: string, vars: Map<string, string>, depth: number, in
       if (w && !w.startsWith("-")) {
         const hit = inspectPrfixScriptFile(w);
         if (hit) return hit;
+        if (posExpanded[i] && i + 1 < words.length) {
+          const restHit = prfixScan(words.slice(i + 1).join(" "), vars, depth + 1, inScript, positional, argZero);
+          if (restHit) return restHit;
+        }
       }
       break;
     }
