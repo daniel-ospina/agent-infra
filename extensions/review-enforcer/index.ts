@@ -2277,7 +2277,99 @@ function prfixScan(command: string, vars: Map<string, string>, depth: number, in
     .replace(/\$\{([0-9]+)\}/g, (_m, nRaw: string) => `$__PRFIXPOSX_N_${hexEnc(nRaw)}_x__`)
     .replace(/\$\{@\}/g, "$@")
     .replace(/\$\{\*\}/g, "$*");
-  const masked = maskHeredocData(inScript ? stripShellComments(encoded) : encoded);
+  const subs: string[] = [];
+  const findParenSubEnd = (openIdx: number): number => {
+    let depth = 0;
+    let q: "'" | '"' | null = null;
+    for (let j = openIdx; j < encoded.length; j++) {
+      const ch = encoded[j];
+      if (q) {
+        if (ch === "\\" && q !== "'" && j + 1 < encoded.length) { j++; continue; }
+        if (ch === q) q = null;
+        continue;
+      }
+      if (ch === "'" || ch === '"') { q = ch; continue; }
+      if (ch === "\\" && j + 1 < encoded.length) { j++; continue; }
+      if (ch === "(") depth++;
+      else if (ch === ")") {
+        depth--;
+        if (depth === 0) return j;
+      }
+    }
+    return -1;
+  };
+  const findTickEnd = (openIdx: number): number => {
+    for (let j = openIdx + 1; j < encoded.length; j++) {
+      if (encoded[j] === "\\" && j + 1 < encoded.length) { j++; continue; }
+      if (encoded[j] === "`") return j;
+    }
+    return -1;
+  };
+  const maskSubs = (text: string): string => {
+    let out = "";
+    let q: "'" | '"' | null = null;
+    for (let i = 0; i < text.length; i++) {
+      const c = text[i];
+      if (q === "'") {
+        out += c;
+        if (c === "'") q = null;
+        continue;
+      }
+      if (c === "\\" && i + 1 < text.length) { out += c + text[++i]; continue; }
+      if (q === '"') {
+        if (c === '"') { q = null; out += c; continue; }
+        if (c === "$" && text[i + 1] === "(") {
+          if (text[i + 2] === "(") { out += "$("; i += 2; continue; }
+          const end = findParenSubEnd(i + 1);
+          if (end !== -1) {
+            const idx = subs.length;
+            subs.push(text.slice(i + 2, end));
+            out += `$__PRFIXSUBST_${idx}__`;
+            i = end;
+            continue;
+          }
+        }
+        if (c === "`") {
+          const end = findTickEnd(i);
+          if (end !== -1) {
+            const idx = subs.length;
+            subs.push(text.slice(i + 1, end));
+            out += `$__PRFIXSUBST_${idx}__`;
+            i = end;
+            continue;
+          }
+        }
+        out += c;
+        continue;
+      }
+      if (c === "'" || c === '"') { q = c; out += c; continue; }
+      if (c === "$" && text[i + 1] === "(") {
+        if (text[i + 2] === "(") { out += "$("; i += 2; continue; }
+        const end = findParenSubEnd(i + 1);
+        if (end !== -1) {
+          const idx = subs.length;
+          subs.push(text.slice(i + 2, end));
+          out += `$__PRFIXSUBST_${idx}__`;
+          i = end;
+          continue;
+        }
+      }
+      if (c === "`") {
+        const end = findTickEnd(i);
+        if (end !== -1) {
+          const idx = subs.length;
+          subs.push(text.slice(i + 1, end));
+          out += `$__PRFIXSUBST_${idx}__`;
+          i = end;
+          continue;
+        }
+      }
+      out += c;
+    }
+    return out;
+  };
+  const subMasked = maskSubs(encoded);
+  const masked = maskHeredocData(inScript ? stripShellComments(subMasked) : subMasked);
   if (!inScript && countMergeVerbs(masked) > 0) return "a `gh pr merge` invocation";
   if (/(\$\([^()]*(?:\/|\b)gh\b[^()]*\)|`[^`]*\bgh\b[^`]*`)/.test(masked)) {
     const subGhReason = prfixScriptForbidden(masked);
@@ -2302,7 +2394,7 @@ function prfixScan(command: string, vars: Map<string, string>, depth: number, in
     const word = /^\$['"]/.test(raw) ? w.replace(/^\$/, "") : w;
     return { word, quoted, raw };
   };
-  const recurse = (rawPayload: string, pos: string[] = positional, zero: string = argZero, varsMap: Map<string, string> = vars): string | null => {
+  const recurse = (rawPayload: string, pos: string[] = positional, zero: string = argZero, varsMap: Map<string, string> = new Map(vars)): string | null => {
     if (!rawPayload.trim()) return null;
     return prfixScan(expandVarsMap(rawPayload, varsMap), varsMap, depth + 1, inScript, pos, zero);
   };
@@ -2420,7 +2512,7 @@ function prfixScan(command: string, vars: Map<string, string>, depth: number, in
     timeout: { optsValue: ["-s", "--signal", "-k", "--kill-after"], operands: 1 },
     busybox: { optsValue: [], operands: 0 },
     ionice: { optsValue: ["-c", "--class", "-n", "--classdata", "-p", "--pid", "-P", "--pgid", "-u", "--uid"], operands: 0 },
-    taskset: { optsValue: ["-c", "--cpu-list", "-p", "--pid"], operands: 1 },
+    taskset: { optsValue: [], operands: 1 },
     setsid: { optsValue: [], operands: 0 },
     stdbuf: { optsValue: ["-i", "-o", "-e", "--input", "--output", "--error"], operands: 0 },
     watch: { optsValue: ["-n", "--interval", "-q", "--equexit"], operands: 0, shellString: true },
@@ -2477,7 +2569,10 @@ function prfixScan(command: string, vars: Map<string, string>, depth: number, in
       }
     }
     if (unresolvedPositional) return "a non-literal positional expansion";
-    for (const sub of extractCommandSubstitutions(segText)) {
+    const subRe = /\$__PRFIXSUBST_(\d+)__/g;
+    let subMatch: RegExpExecArray | null;
+    while ((subMatch = subRe.exec(segText)) !== null) {
+      const sub = subs[Number(subMatch[1])] ?? "";
       const hit = recurse(sub, positional, argZero, new Map(vars));
       if (hit) return hit;
     }
@@ -2576,6 +2671,21 @@ function prfixScan(command: string, vars: Map<string, string>, depth: number, in
       if (/^(\d*[<>]|&>>?)/.test(w) || w === "--" || /^[{}()!]+$/.test(w)) {
         if ((w === ">" || w === ">>" || w === "<" || /^\d*[<>]$/.test(w)) && i + 1 < words.length) i += 2;
         else i++;
+        continue;
+      }
+      const pm = w.match(/^\$__PRFIXSUBST_(\d+)__$/);
+      if (pm) {
+        const subText = subs[Number(pm[1])] ?? "";
+        if (/record-review\.sh/.test(subText)) {
+          const hit = recordReason(words.slice(i + 1));
+          if (hit) return hit;
+        }
+        if (/(^|\/)admin-merge\.sh$/.test(subText)) return "an admin-merge.sh invocation";
+        if (/(^|\W)gh\b/.test(subText)) {
+          const hit = ghReason(i);
+          if (hit) return hit;
+        }
+        i++;
         continue;
       }
       if (w.startsWith("$(") || w.startsWith("`")) {
@@ -2682,7 +2792,9 @@ function prfixScan(command: string, vars: Map<string, string>, depth: number, in
           const arg0 = words[k + 1] ?? "";
           const posArgs = words.slice(k + 2);
           if (payload.trim()) {
-            const inner = recurse(payload, posArgs, arg0, new Map(vars));
+            const childVars = new Map(vars);
+            childVars.delete("IFS");
+            const inner = recurse(payload, posArgs, arg0, childVars);
             if (inner) return inner;
           }
           break;
@@ -2928,9 +3040,7 @@ function prfixScan(command: string, vars: Map<string, string>, depth: number, in
           j++;
         }
         if (words[j] === "--") j++;
-        const tasksetWithCpuList = wb === "taskset" &&
-          words.slice(i + 1, j).some((t) => t === "-c" || t === "--cpu-list" || t.startsWith("--cpu-list=") || /^-c./.test(t));
-        let remaining = tasksetWithCpuList ? 0 : spec.operands;
+        let remaining = spec.operands;
         while (remaining > 0 && j < words.length) { j++; remaining--; }
         if (j >= words.length) break;
         if (spec.shellString) {
