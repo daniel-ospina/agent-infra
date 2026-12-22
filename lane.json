@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/fix-17106-billing-usage.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/17106-billing-usage-meters"
+    },
+    {
+      "kind": "sha",
+      "value": "74b8ccba56136854c31b97c834bc9cceef06d25a"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/fx15583/.worktrees/fix-17106-billing-usage"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 6600,
+  "ended_at": 1797981481,
+  "exit_code": 0,
+  "heartbeat_at": 1797981481,
+  "host": "pi-cell-3",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-3.kbg-fix-17106-billing-usage-1797974881-p254663-24bc6ce0",
+  "lease_until": 1798018081,
+  "pid": 254663,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797974881,
+  "state": "DONE",
+  "tag": "fix-17106-billing-usage",
+  "worktree": "/home/cmux/fx15583/.worktrees/fix-17106-billing-usage"
+}
