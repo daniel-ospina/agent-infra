@@ -1643,6 +1643,9 @@ _m1_live_marker_candidates() { # <head> -> "<body|comment><TAB><marker-line>"
   comments="$(gh api "repos/$OR/issues/$PR/comments?per_page=100" --paginate --jq '.[] | "\(.author_association)\u001f\(.body | gsub("[\u001e\u001f]"; ""))" + "\u001e"' 2>/dev/null)"
   [ -n "$comments" ] || return 0
   while IFS= read -r -d "$sep_rec" rec; do
+    # gh --jq emits a newline after each record's 0x1e terminator; it is transport framing, not
+    # part of the next record's author_association.
+    while [[ "$rec" == $'\n'* || "$rec" == $'\r'* ]]; do rec="${rec#?}"; done
     [ -n "$rec" ] || continue
     case "$rec" in *"$sep_assoc"*) ;; *) continue ;; esac
     assoc="${rec%%"$sep_assoc"*}"; cbody="${rec#*"$sep_assoc"}"
@@ -1685,9 +1688,32 @@ EOF
   M1_FOUND_MARKER="$best"; M1_FOUND_MARKER_DIFF="$best_diff"; M1_FOUND_MARKER_SOURCE="$best_src"
   return 0
 }
+_m1_live_blocking_review_marker() { # <head> -> 0 = trusted blocking auto-rail marker at head (or unreadable)
+  local target="${1:-}" comments rec rc=0 assoc cbody sep_assoc=$'\037' sep_rec=$'\036'
+  [ -n "${OR:-}" ] && [ -n "${PR:-}" ] && [ -n "$target" ] || return 1
+  comments="$(gh api "repos/$OR/issues/$PR/comments?per_page=100" --paginate --jq '.[] | "\(.author_association)\u001f\(.body | gsub("[\u001e\u001f]"; ""))" + "\u001e"' 2>/dev/null)" || rc=$?
+  # An unreadable comment surface is not proof the blocking marker is absent; refuse the skip.
+  [ "$rc" -eq 0 ] || return 0
+  [ -n "$comments" ] || return 1
+  while IFS= read -r -d "$sep_rec" rec; do
+    while [[ "$rec" == $'\n'* || "$rec" == $'\r'* ]]; do rec="${rec#?}"; done
+    [ -n "$rec" ] || continue
+    case "$rec" in *"$sep_assoc"*) ;; *) continue ;; esac
+    assoc="${rec%%"$sep_assoc"*}"; cbody="${rec#*"$sep_assoc"}"
+    case "$assoc" in OWNER|MEMBER|COLLABORATOR) ;; *) continue ;; esac
+    case "$cbody" in
+      *"<!-- auto-rail-review:review-found-issues:${target}"*) return 0 ;;
+    esac
+  done <<< "$comments"
+  return 1
+}
 _cc_live_marker_skip() { # 0 = live verified marker covers $HEAD and its surface is licensed
   local diff ph
   _m1_live_marker_find "$HEAD" || return 1
+  if _m1_live_blocking_review_marker "$HEAD"; then
+    echo "[merge $PR] live PR clean marker at head=$HEAD exists, but a trusted auto-rail review-found-issues marker for this head is present (or the comment surface was unreadable) — NOT skipping the review on the clean marker; the ordinary review/fix path decides (agent-infra#4919)" >> "$L.log"
+    return 1
+  fi
   diff="${M1_FOUND_MARKER_DIFF:-}"
   if ! [[ "$diff" =~ ^[0-9a-f]{64}$ ]]; then
     ph="$(RECORD_REVIEW_LOCAL_REPO="$REPO" "$RECORDER" --print-diff-hash "$PR" "$OR" 2>/dev/null)" || ph=""
@@ -2860,7 +2886,12 @@ review_state_clear() {
   # ⛔ AND THE ADVISORY RECORD GOES WITH IT (agent-infra#4241). A verified CLEAN is the LATEST verdict
   # at this head, so a P3-only advisory left by an earlier review here is superseded — keeping it
   # would leave a state file asserting findings that the signed record contradicts.
-  rm -f "$O/state/needsreview-$PR-"* "$O/state/needsfix-$PR-$HEAD" "$O/state/advisory-$PR-$HEAD" "$O/state/fixspend-$PR-$HEAD" "$O/state/transportrefund-$PR-"* "$O/state/revbail-$PR-"* "$O/state/revtransportrefund-$PR-"* "$O/state/reviewcount-$PR" "$O/state/reviewdisp-$PR" 2>/dev/null || true
+  rm -f "$O/state/needsreview-$PR-"* "$O/state/needsfix-$PR-$HEAD" "$O/state/advisory-$PR-$HEAD" "$O/state/fixspend-$PR-$HEAD" "$O/state/transportrefund-$PR-"* "$O/state/revtransportrefund-$PR-"* "$O/state/reviewcount-$PR" "$O/state/reviewdisp-$PR" 2>/dev/null || true
+  # A CC_OWED run did no reviewer work, so a revbail marker it wrote is an owed refund for the
+  # controller's pre-booked attempt — never erase it on the way to the merge path.
+  if [ "${CC_OWED:-0}" != "1" ]; then
+    rm -f "$O/state/revbail-$PR-"* 2>/dev/null || true
+  fi
   # ⛔ THE BOOK IS REMOVED WITH `rm -rf`, NOT `rm -f` (fresh review of #3441, P2). Both readers treat a
   # NON-REGULAR book as corruption (`-e`, coerced to 999999999), and a stray DIRECTORY at this path is
   # the corruption this tree's own remedies name — so the CLEAN-verdict clear is the last automatic exit
