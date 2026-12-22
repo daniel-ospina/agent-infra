@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/perf-17082-read-latency.log"
+    },
+    {
+      "kind": "branch",
+      "value": "perf/17082-sense-making-read-latency"
+    },
+    {
+      "kind": "sha",
+      "value": "bd9ac9cdea3128ade9ed9b30f6f13dc06aeb7422"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/perf-17082-read-latency"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 6520,
+  "ended_at": 1797973244,
+  "exit_code": 0,
+  "heartbeat_at": 1797973244,
+  "host": "pi-cell-1",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-1.kbg-perf-17082-read-latency-1797966724-p2108606-b3a64b95",
+  "lease_until": 1798009844,
+  "pid": 2108606,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797966724,
+  "state": "DONE",
+  "tag": "perf-17082-read-latency",
+  "worktree": "/home/cmux/tortoise/.worktrees/perf-17082-read-latency"
+}
