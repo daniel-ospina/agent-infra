@@ -212,7 +212,12 @@ fi
 is_sha "${ref_sha:-}" || ref_sha=""
 if [ -z "$ref_sha" ] && [ -n "$REPO" ] && [ -z "${REF_WHY:-}" ]; then
   _re="$(_git_err_line "$ref_err")"
-  REF_WHY="--ref $REF: unresolved${_re:+ (git: $_re)}"
+  # A PLAIN unresolved ref keeps the documented 5-line arm (ref: omitted). A git FATAL such as
+  # dubious ownership / unreadable repository is named, because otherwise the cause is invisible.
+  case "$_re" in
+    ""|"fatal: Needed a single revision"*|"fatal: ambiguous argument"*) ;;
+    *) REF_WHY="--ref $REF: unresolved (git: $_re)" ;;
+  esac
 fi
 if [ -z "$REPO" ] && [ -z "${REF_WHY:-}" ]; then
   # Name the FIRST candidate that was refused, because that is the one the operator can act on; the

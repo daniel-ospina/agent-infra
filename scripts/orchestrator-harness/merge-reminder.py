@@ -978,6 +978,7 @@ def _normalize_signature_text(text: str) -> str:
     t = re.sub(r"recorded [0-9]+s ago", "recorded #s ago", t)
     t = re.sub(r"reset=\S+", "reset=<t>", t)
     t = re.sub(r"core=[0-9]+/[0-9]+", "core=#/#", t)
+    t = re.sub(r"(reds|in-flight)=[0-9]+", r"\1=#", t)
     t = re.sub(r"\b[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]+Z\b", "<ts>", t)
     return t
 
@@ -1038,15 +1039,29 @@ def notify(o: Path, message: str, signature: str | None = None, actionable: bool
     if not taken:
         return "suppressed-concurrent"
     try:
-        last_sig, last_at = "", 0.0
+        active: dict[str, float] = {}
         try:
             data = json.loads(read_artifact(state))
             if isinstance(data, dict):
-                last_sig = str(data.get("signature") or "")
-                last_at = float(data.get("sent_at") or 0)
+                smap = data.get("signatures")
+                if isinstance(smap, dict):
+                    for k, v in smap.items():
+                        try:
+                            ts = float(v)
+                        except (TypeError, ValueError):
+                            continue
+                        if (stamp - ts) < cooldown_s:
+                            active[str(k)] = ts
+                elif data.get("signature"):     # pre-map single-slot state
+                    try:
+                        ts = float(data.get("sent_at") or 0)
+                    except (TypeError, ValueError):
+                        ts = 0.0
+                    if (stamp - ts) < cooldown_s:
+                        active[str(data["signature"])] = ts
         except (OSError, ValueError, TypeError):
-            pass
-        if last_sig == sig and (stamp - last_at) < cooldown_s:
+            active = {}
+        if sig in active:
             return "suppressed-repeat"
         if deliver is None:
             ok, detail = _deliver_notify(o, message)
@@ -1058,11 +1073,12 @@ def notify(o: Path, message: str, signature: str | None = None, actionable: bool
                     return "deliver-failed"
             except Exception:
                 return "deliver-failed"
+        active[sig] = stamp
         try:
             state.parent.mkdir(parents=True, exist_ok=True)
             tmp = state.with_suffix(f".tmp.{os.getpid()}")
-            tmp.write_text(json.dumps({"signature": sig, "sent_at": stamp,
-                                       "message": message[:400]}) + "\n")
+            tmp.write_text(json.dumps({"signatures": active, "signature": sig,
+                                       "sent_at": stamp, "message": message[:400]}) + "\n")
             os.replace(tmp, state)
         except OSError:
             pass
@@ -1072,7 +1088,6 @@ def notify(o: Path, message: str, signature: str | None = None, actionable: bool
             lock.unlink()
         except OSError:
             pass
-
 
 # ── deploy arm ────────────────────────────────────────────────────────────────────────────────
 def read_inventory(o: Path) -> list[tuple[str, str, str]]:

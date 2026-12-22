@@ -727,6 +727,7 @@ ck "§16e an unresolvable pinned commit is [unknown], not [current]" \
 # driven hermetically in §24d/§24e.)
 echo "-- §17 timer install"
 H2="$TMP/home2"; mkdir -p "$H2" "$TMP/sysbin" "$TMP/nosched"
+printf '#!/bin/sh\nexit 0\n' > "$TMP/sysbin/gh"; chmod +x "$TMP/sysbin/gh"
 cat > "$TMP/sysbin/launchctl" <<'STUB'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "${FIXTURE:-$TMP}/launchctl-violation.txt"
@@ -939,6 +940,7 @@ rm -f "$REV/42.json"
 # ═══ §21 the crontab arm: install VERIFIES, uninstall REMOVES what install can create ═══════════
 echo "-- §21 crontab timer (a box with no systemd)"
 mkdir -p "$TMP/cronbin"; : > "$FX/crontab.txt"
+printf '#!/bin/sh\nexit 0\n' > "$TMP/cronbin/gh"; chmod +x "$TMP/cronbin/gh"
 cat > "$TMP/cronbin/crontab" <<'STUB'
 #!/bin/bash
 case "${1:-}" in
@@ -1334,6 +1336,7 @@ ck "§24c an operator line that only MENTIONS the tag survives uninstall" \
 # ...and the darwin plist has the same argv-shape risk, driven hermetically (the repo already drives
 # a launchd installer this way in install-launchd-durability.test.sh).
 D="$TMP/darwinbin"; DH="$TMP/home5"; mkdir -p "$D" "$DH"
+printf '#!/bin/sh\nexit 0\n' > "$D/gh"; chmod +x "$D/gh"
 cat > "$D/launchctl" <<'STUB'
 #!/usr/bin/env bash
 # STATEFUL, like install-launchd-durability.test.sh's shim: `bootout` marks the job unloaded,
@@ -1670,6 +1673,7 @@ echo "-- §26 the reads that must abstain instead of guessing"
 # deleting an operator's nightly backup — and made uninstall print "nothing to remove" and exit 0 while
 # the arm was still firing. Measured end to end with a stub whose `-l` fails while the spool is intact.
 mkdir -p "$TMP/cronfail"; : > "$FX/crontab.txt"
+printf '#!/bin/sh\nexit 0\n' > "$TMP/cronfail/gh"; chmod +x "$TMP/cronfail/gh"
 printf '0 3 * * * /usr/local/bin/backup.sh   # operator nightly backup\n' > "$FX/crontab.txt"
 cp "$FX/crontab.txt" "$TMP/spool.before"
 cat > "$TMP/cronfail/crontab" <<'STUB'
@@ -3835,6 +3839,12 @@ sig3, _ = m.alert_signature([r3], [], "")
 print("first=%s second=%s third=%s fourth=%s fifth=%s sixth=%s seventh=%s"
       % (s1, s2, s3, s4, s5, s6, s7))
 print("eighth=%s ninth=%s tenth=%s" % (s8, s9, s10))
+# interleaved signatures: A -> B -> A must suppress the second A inside A cooldown (per-signature map)
+o3 = o.parent / "notify30c"; (o3 / "state").mkdir(parents=True)
+i1 = m.notify(o3, "A", signature="sigA", now=now, deliver=f)
+i2 = m.notify(o3, "B", signature="sigB", now=now + 10, deliver=f)
+i3 = m.notify(o3, "A", signature="sigA", now=now + 20, deliver=f)
+print("interleaved=%s,%s,%s" % (i1, i2, i3))
 print("calls=%d" % len(calls))
 print("no_state_untouched=%s" % no_state_untouched)
 print("notify_args_ok=%s" % ("orchestrator: merge reminder|with channel|normal" in args))
@@ -3857,6 +3867,8 @@ ck "§30 notify: existing \$O/bg/notify.sh is called with title/message/priority
    "$(qF 'ninth=sent' "$nout" && qF 'notify_args_ok=True' "$nout" && echo 0 || echo 1)"
 ck "§30 notify: a concurrent holder of the notify lock suppresses rather than double-sends" \
    "$(qF 'tenth=suppressed-concurrent' "$nout" && echo 0 || echo 1)"
+ck "§30 notify: interleaved signatures keep per-signature cooldown (A,B,A suppresses second A)" \
+   "$(qF 'interleaved=sent,sent,suppressed-repeat' "$nout" && echo 0 || echo 1)"
 ck "§30 alert_signature ignores volatile pid/seconds/log paths but changes with error class" \
    "$(qF 'volatile_same=True changed_diff=True' "$nout" && echo 0 || echo 1)"
 
