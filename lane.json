@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/fix-4909-merge-reminder-spam.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/4909-merge-reminder-spam"
+    },
+    {
+      "kind": "sha",
+      "value": "71d255b56da36b174cab7b0a799be17a359283d0"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/agent-infra-main/.worktrees/fix-4909-merge-reminder-spam"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 3832,
+  "ended_at": 1797910027,
+  "exit_code": 0,
+  "heartbeat_at": 1797910027,
+  "host": "pi-cell-3",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-3.kbg-fix-4909-merge-reminder-spam-1797906195-p3170910-58bc3ba9",
+  "lease_until": 1797946627,
+  "pid": 3170910,
+  "reason": null,
+  "repo": "daniel-ospina/agent-infra",
+  "schema": 1,
+  "started_at": 1797906195,
+  "state": "DONE",
+  "tag": "fix-4909-merge-reminder-spam",
+  "worktree": "/home/cmux/agent-infra-main/.worktrees/fix-4909-merge-reminder-spam"
+}
