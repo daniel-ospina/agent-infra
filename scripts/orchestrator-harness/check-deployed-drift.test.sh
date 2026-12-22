@@ -96,7 +96,8 @@ deploy() {
   printf '{\n "commit": "%s",\n "payloadSha256": "%s",\n "agentInfraDirty": false\n}\n' \
     "$(git -C "$REPO" rev-parse HEAD)" "$payload" > "$O/.agent-infra-stamp.json"
 }
-run() { OUT="$(bash "$DRIFT" --o "$O" --repo "$REPO" --ref main --rel scripts/orchestrator-harness --no-fetch 2>&1)"; RC=$?; }
+EMPTYHOME="$TMP/emptyhome"; mkdir -p "$EMPTYHOME"
+run() { OUT="$(HOME="$EMPTYHOME" CELL_HOME="" HARNESS_PIN_FILE="" bash "$DRIFT" --o "$O" --repo "$REPO" --ref main --rel scripts/orchestrator-harness --no-fetch 2>&1)"; RC=$?; }
 
 deploy || { echo "❌ could not deploy the fixture copy"; exit 2; }
 
@@ -1332,6 +1333,13 @@ ck "12k: …and NOT excused as STALE-RECORD" "$(qF 'STALE-RECORD' "$OUT" && echo
 OUT="$(HARNESS_PIN_FILE=/dev/null bash "$DRIFT" --o "$D15" --repo "$R15" --ref main --rel scripts/orchestrator-harness --no-fetch 2>&1)"; RC=$?
 ck "12l: a non-regular HARNESS_PIN_FILE fails closed (rc=$RC, want 2)" "$([ "$RC" -eq 2 ] && echo 0 || echo 1)"
 ck "12l: …naming it NOT A REGULAR FILE" "$(qF 'NOT A REGULAR FILE' "$OUT" && echo 0 || echo 1)"
+# A symlink that RESOLVES to a readable regular pin record is accepted by the pin-record read
+# contracts (supervisor _read_pin_record, install.sh pin_path_state), so it must not fail closed.
+ln -s "$TMP/pinfile15" "$TMP/pinlink15"
+OUT="$(HOME="$EMPTYHOME" CELL_HOME="" HARNESS_PIN_FILE="$TMP/pinlink15" bash "$DRIFT" --o "$D15" --repo "$R15" --ref main --rel scripts/orchestrator-harness --no-fetch 2>&1)"; RC=$?
+ck "12m: a symlink to a readable regular pin record is accepted (rc=$RC, want 1)" "$([ "$RC" -eq 1 ] && echo 0 || echo 1)"
+ck "12m: …and classified STALE-RECORD (not NOT A REGULAR FILE)" \
+   "$(if qF 'STALE-RECORD a.sh' "$OUT" && ! qF 'NOT A REGULAR FILE' "$OUT"; then echo 0; else echo 1; fi)"
 
 # ⛔ MEMBERSHIP IS READ FROM WHAT THE RUNNER EXECUTES, NOT FROM ITS TEXT (#2838). This check used to
 # grep the runner's SOURCE for its own `run_shard` row — the text of a list that no longer exists:

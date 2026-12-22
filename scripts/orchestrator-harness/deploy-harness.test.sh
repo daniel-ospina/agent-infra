@@ -1133,6 +1133,8 @@ grep -qi "identity record REFRESHED" <<< "$OUT" && bad "19b2: claimed REFRESHED 
   || ok "19b2: does NOT claim REFRESHED when the stamp did not move"
 grep -qi "identity record STALE" <<< "$OUT" && ok "19b2: names the stale legacy stamp instead" \
   || bad "19b2: never said the stamp is stale: $OUT"
+notify_has "STALE" && ok "19b2: the notification carries the stale-stamp signal too" \
+  || bad "19b2: the notification omits the stale stamp: $(notify_last)"
 grep -q "STAMP-REFRESHED" "$O19r/.deploy-ledger.tsv" 2>/dev/null && bad "19b2: ledger falsely records STAMP-REFRESHED" \
   || ok "19b2: ledger records no STAMP-REFRESHED"
 

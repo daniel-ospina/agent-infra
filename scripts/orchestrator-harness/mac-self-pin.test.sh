@@ -117,6 +117,26 @@ OUT="$(env -u CELL_HOME -u HARNESS -u HARNESS_REF -u AI_MAIN -u REPO -u REPO_CAN
 ck "a symlinked HARNESS_PIN_FILE makes the run fail (non-zero)" "$([ "$RC" -ne 0 ] && echo 0 || echo 1)"
 ck "…and the symlink is preserved, not deleted by rollback" "$([ -L "$T/pin-link" ] && echo 0 || echo 1)"
 ck "…and its target is untouched" "$(qF 'keep-me' "$(cat "$T/pin-target" 2>/dev/null)" && echo 0 || echo 1)"
+# A keys.env carrying different HARNESS_PIN_* values must not override the paths this run resolved:
+# the materialiser is passed ENV_FILE=/dev/null, so records cannot split.
+HKEYS="$T/home-keys"; O4="$T/o-keys"; P4="$T/pin-keys"; mkdir -p "$HKEYS"
+printf 'HARNESS_PIN_FILE="%s"\nHARNESS_PIN_DIR="%s"\n' "$HKEYS/alt-path" "$HKEYS/alt-harness" > "$HKEYS/keys.env"
+OUT="$(env -u CELL_HOME -u HARNESS -u HARNESS_REF -u AI_MAIN -u REPO -u REPO_CANDIDATES \
+  HOME="$HKEYS" O="$O4" MAC_SELF_PIN_REPO="$R" MAC_SELF_PIN_CELL_HOME="$HKEYS" \
+  HARNESS_PIN_DIR="$P4/harness" HARNESS_PIN_FILE="$P4/.harness-path" HARNESS_PIN="$P4/HARNESS-PIN" \
+  MAC_SELF_PIN_PLIST="$T/no-plist" MAC_SELF_PIN_NO_PLIST=1 MAC_SELF_PIN_FETCH=0 \
+  bash "$SELF" 2>&1)"; RC=$?
+ck "a keys.env with conflicting pin paths does not split the run (rc 0)" "$([ "$RC" -eq 0 ] && echo 0 || echo 1)"
+ck "…and the resolved HARNESS_PIN_FILE is the record written" "$([ -f "$P4/.harness-path" ] && echo 0 || echo 1)"
+ck "…and the keys.env override path was NOT touched" "$([ ! -e "$HKEYS/alt-path" ] && echo 0 || echo 1)"
+# A HARNESS_REF spelling that names another remote is refused by name, not silently fetched wrong.
+OUT="$(env -u CELL_HOME -u HARNESS -u AI_MAIN -u REPO -u REPO_CANDIDATES \
+  HOME="$SHOME" O="$T/o-badref" MAC_SELF_PIN_REPO="$R" HARNESS_REF="refs/remotes/upstream/main" \
+  HARNESS_PIN_DIR="$T/pin-badref/harness" HARNESS_PIN_FILE="$T/pin-badref/.harness-path" \
+  HARNESS_PIN="$T/pin-badref/HARNESS-PIN" MAC_SELF_PIN_PLIST="$T/no-plist" MAC_SELF_PIN_NO_PLIST=1 \
+  bash "$SELF" 2>&1)"; RC=$?
+ck "a HARNESS_REF naming another remote is refused (non-zero)" "$([ "$RC" -ne 0 ] && echo 0 || echo 1)"
+ck "…naming the remote spelling problem" "$(qF "another remote's tracking ref" "$OUT" && echo 0 || echo 1)"
 echo
 echo "── §1 one pass syncs \$O, writes provenance, advances HARNESS-PIN, and drift reads clean ──"
 run

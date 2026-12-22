@@ -799,6 +799,7 @@ if [ -f "$STAMP" ]; then
         detail+=("STAMP-REFRESHED	.agent-infra-stamp.json	(payloadSha256 ${LIVE:0:12}; commit ${_exp_commit}; refreshed by this deploy)")
       elif [ "$REC" = "$LIVE" ] && [ "$PROV_WRITTEN" -eq 1 ] && \
            [ -n "$STAMP_POST_COMMIT" ] && [ "$STAMP_POST_COMMIT" != "$_exp_commit" ]; then
+        STAMP_NOTE="; legacy identity record STALE — commit ${STAMP_POST_COMMIT:0:12}, run install.sh to re-stamp"
         log_line "  ⚠ legacy identity record STALE: $STAMP still names commit ${STAMP_POST_COMMIT:0:12} while this deploy recorded ${_exp_commit:0:12}."
         log_line "    SUPERSEDED by $O/.harness-provenance, which this run recorded; readers on the stamp will report the old commit until install.sh re-stamps it."
         detail+=("STALE-STAMP	.agent-infra-stamp.json	(commit ${STAMP_POST_COMMIT:0:12} vs ${_exp_commit:0:12}; superseded by .harness-provenance)")

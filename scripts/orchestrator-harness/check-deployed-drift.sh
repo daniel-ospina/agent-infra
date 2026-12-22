@@ -595,7 +595,7 @@ if [ -n "${HARNESS_PIN_FILE:-}" ]; then
     unexaminable)
       brk "the pin DIR record $HARNESS_PIN_FILE cannot be examined — the live pin tree for drift classification cannot be identified (never a pass)" ;;
     path)
-      if [ -L "$HARNESS_PIN_FILE" ] || [ ! -f "$HARNESS_PIN_FILE" ]; then
+      if [ ! -f "$HARNESS_PIN_FILE" ]; then
         brk "the pin DIR record $HARNESS_PIN_FILE is NOT A REGULAR FILE — cannot identify the live pin tree (never a pass)"
       elif [ ! -r "$HARNESS_PIN_FILE" ]; then
         brk "the pin DIR record $HARNESS_PIN_FILE is not readable — cannot identify the live pin tree (never a pass)"
@@ -609,13 +609,8 @@ if [ -n "${HARNESS_PIN_FILE:-}" ]; then
       fi ;;
   esac
 fi
-# A pin record naming $O itself is NOT a second source: comparing $O with itself would excuse every
-# hand edit as STALE-RECORD and suppress the RECOVER warning. Treat it as no pin comparison.
-if [ -n "$PIN_HARNESS" ]; then
-  _o_canon="$(cd "$O" 2>/dev/null && pwd -P || printf '%s' "$O")"
-  _p_canon="$(cd "$PIN_HARNESS" 2>/dev/null && pwd -P || printf '%s' "$PIN_HARNESS")"
-  if [ "$_p_canon" = "$_o_canon" ]; then PIN_HARNESS=""; fi
-fi
+# A pin record naming $O itself is NOT a second source: the per-file `-ef` guard below (same file/inode)
+# prevents comparing $O with itself and excusing a hand edit as STALE-RECORD.
 # sha256 over the `*.sh` in $O, folded exactly as install.sh's prov_payload_hash and the cell's
 # o_payload_hash do. ⛔ A non-zero return is CANNOT-VERIFY at the call site: an UNREADABLE `*.sh`
 # must not hash a PARTIAL file set and read as a post-install hand edit. An EMPTY $O is a different

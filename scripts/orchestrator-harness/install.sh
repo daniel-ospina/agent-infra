@@ -1771,7 +1771,7 @@ for f in orch-pin-exec.sh orch-loop.sh wt-lifecycle.sh launchd-controller.sh har
   # ⛔ A FILE THE PIN DOES NOT CARRY YET CANNOT BE "DRIFTED" FROM IT (#3243 review cycle-2, F2): on a box
   # installing ON the commit that introduces `orch-pin-exec.sh`, every run warned that the stub it had
   # just seeded "differs from the PINNED tree" — noise from a verdict about a file the pin does not have.
-  [ "$f" = "orch-pin-exec.sh" ] && [ ! -f "$SHIPPED/$f" ] && continue
+  [ -f "$SHIPPED/$f" ] || continue
   [ -f "$O/$f" ] || { DRIFTED="$DRIFTED $f(missing)"; continue; }
   diff -q "$SHIPPED/$f" "$O/$f" >/dev/null 2>&1 || DRIFTED="$DRIFTED $f"
 done

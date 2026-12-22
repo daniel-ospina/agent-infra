@@ -74,15 +74,26 @@ git -C "$REPO" rev-parse --git-dir >/dev/null 2>&1 || fatal "$REPO is not a git 
 mkdir -p "$O" 2>/dev/null || fatal "cannot create runtime dir $O"
 
 # ── 1. resolve the target commit ────────────────────────────────────────────────────────────────
-if [ "$FETCH" = "1" ]; then
+ref_fetch_branch() { # the REMOTE branch to fetch for $REF — 1 when the spelling names another remote
+  local r
   case "$REF" in
-    origin/*)
-      if ! _fo="$(git -C "$REPO" fetch --quiet origin "${REF#origin/}" 2>&1)"; then
-        fatal "git fetch origin ${REF#origin/} failed in $REPO: ${_fo:-<git wrote nothing>}"
-      fi ;;
+    refs/remotes/origin/*) r="${REF#refs/remotes/origin/}" ;;
+    refs/remotes/*/*) return 1 ;;
+    *) r="${REF#origin/}"; r="${r#refs/heads/}" ;;
   esac
+  [ -n "$r" ] || return 1
+  printf '%s\n' "$r"
+}
+if [ "$FETCH" = "1" ]; then
+  _fb="$(ref_fetch_branch)" || fatal "HARNESS_REF=$REF names another remote's tracking ref — every fetch here uses 'origin' (use origin/<branch> or refs/remotes/origin/<branch>)"
+  _fdest="refs/mac-self-pin/fetch/$(printf '%s' "$_fb" | cksum | cut -d' ' -f1)"
+  if ! _fo="$(git -C "$REPO" fetch --quiet origin "+refs/heads/$_fb:$_fdest" 2>&1)"; then
+    fatal "git fetch origin $_fb failed in $REPO: ${_fo:-<git wrote nothing>}"
+  fi
+  TARGET="$(git -C "$REPO" rev-parse --verify --quiet "${_fdest}^{commit}" 2>/dev/null)" || TARGET=""
+else
+  TARGET="$(git -C "$REPO" rev-parse --verify --quiet "${REF}^{commit}" 2>/dev/null)" || TARGET=""
 fi
-TARGET="$(git -C "$REPO" rev-parse --verify --quiet "${REF}^{commit}" 2>/dev/null)" || TARGET=""
 [ -n "$TARGET" ] || fatal "cannot resolve $REF to a commit in $REPO"
 TARGET_SHORT="$(printf '%s' "$TARGET" | cut -c1-12)"
 
@@ -111,6 +122,10 @@ write_record() { # write_record <path> <content>
 # The materialiser writes HARNESS_PIN_FILE BEFORE the deploy verifies. Snapshot it here so a refused
 # deploy leaves the pin records SPLIT (new .harness-path, old HARNESS-PIN/provenance) — restore it.
 PREV_PIN_RECORD_STATE="absent"; PREV_PIN_RECORD=""; PIN_RECORD_TOUCHED=0
+PREV_PIN_SHA=""
+if [ -f "$HARNESS_PIN" ] && [ ! -L "$HARNESS_PIN" ] && [ -r "$HARNESS_PIN" ]; then
+  PREV_PIN_SHA="$(head -n1 "$HARNESS_PIN" 2>/dev/null | tr -d '\r')"
+fi
 if [ -L "$HARNESS_PIN_FILE" ] || { [ -e "$HARNESS_PIN_FILE" ] && [ ! -f "$HARNESS_PIN_FILE" ]; }; then
   PREV_PIN_RECORD_STATE="nonregular"
 elif [ -f "$HARNESS_PIN_FILE" ]; then
@@ -154,14 +169,22 @@ preflight_record_target "$HARNESS_PIN"
 preflight_record_target "$O/HARNESS-PIN"
 PIN_RECORD_TOUCHED=1
 CELL_HOME_FOR_PIN="${MAC_SELF_PIN_CELL_HOME:-$HOME}"
-if ! _mout="$(CELL_HOME="$CELL_HOME_FOR_PIN" HARNESS_REPO="$REPO" HARNESS_REF="$REF" \
-      HARNESS="$WANT_PIN_HARNESS" HARNESS_PIN_DIR="$HARNESS_PIN_DIR" HARNESS_PIN_FILE="$HARNESS_PIN_FILE" \
-      O="$O" HARNESS_FETCH=0 bash "$SUPERVISOR" apply --force --pin-only 2>&1)"; then
-  err "materialiser failed:"
-  printf '%s\n' "$_mout" >&2
-  fatal "pin NOT advanced and \$O NOT synced"
+# ENV_FILE=/dev/null: this script resolved HARNESS_* from its own environment/defaults; letting the
+# materialiser source keys.env would overwrite those with different values and split the pin records.
+_cur_pin_pre="$(head -n1 "$HARNESS_PIN_FILE" 2>/dev/null | tr -d '\r' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
+if [ -d "$WANT_PIN_HARNESS" ] && [ "$_cur_pin_pre" = "$WANT_PIN_HARNESS" ] && \
+   [ "$(git -C "$WANT_PIN_HARNESS" rev-parse --verify --quiet 'HEAD^{commit}' 2>/dev/null)" = "$TARGET" ]; then
+  log "pin already at $TARGET_SHORT — reusing $WANT_PIN_HARNESS"
+else
+  if ! _mout="$(ENV_FILE=/dev/null CELL_HOME="$CELL_HOME_FOR_PIN" HARNESS_REPO="$REPO" HARNESS_REF="$REF" \
+        HARNESS="$WANT_PIN_HARNESS" HARNESS_PIN_DIR="$HARNESS_PIN_DIR" HARNESS_PIN_FILE="$HARNESS_PIN_FILE" \
+        O="$O" HARNESS_FETCH=0 bash "$SUPERVISOR" apply --force --pin-only 2>&1)"; then
+    err "materialiser failed:"
+    printf '%s\n' "$_mout" >&2
+    fatal "pin NOT advanced and \$O NOT synced"
+  fi
+  printf '%s\n' "$_mout" | sed 's/^/  /'
 fi
-printf '%s\n' "$_mout" | sed 's/^/  /'
 
 PIN_HARNESS="$(head -1 "$HARNESS_PIN_FILE" 2>/dev/null)"
 if [ "$PIN_HARNESS" != "$WANT_PIN_HARNESS" ] || [ ! -d "$PIN_HARNESS" ]; then
@@ -179,6 +202,9 @@ fi
 [ -f "$PIN_HARNESS/orch-loop.sh" ] || fatal "the recorded harness dir $PIN_HARNESS carries no orch-loop.sh"
 PIN_HEAD="$(git -C "$PIN_HARNESS" rev-parse --verify --quiet 'HEAD^{commit}' 2>/dev/null)" || PIN_HEAD=""
 [ "$PIN_HEAD" = "$TARGET" ] || fatal "the recorded pin $PIN_HARNESS is at ${PIN_HEAD:-<unresolvable>}, not $REF's $TARGET_SHORT — refusing to sync a tree the pin does not name"
+
+_cur_pin_before_deploy="$(head -n1 "$HARNESS_PIN_FILE" 2>/dev/null | tr -d '\r' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
+[ "$_cur_pin_before_deploy" = "$PIN_HARNESS" ] || fatal "the pin dir record $HARNESS_PIN_FILE changed to '${_cur_pin_before_deploy:-<empty>}' during this sync — refusing to sync \$O from a pin another actor replaced"
 
 # ── 3. sync $O from the pin; the deploy writes .harness-provenance AFTER full verification ───────
 DEPLOY="$PIN_HARNESS/deploy-harness.sh"
@@ -204,12 +230,19 @@ if ! _dout="$(bash "$DEPLOY" --src "$PIN_HARNESS" --o "$O" --no-notify 2>&1)"; t
   fatal "\$O was NOT verified against $TARGET_SHORT; pin sha record not written"
 fi
 printf '%s\n' "$_dout" | sed 's/^/  /'
+# The deploy has returned 0: $O and the pin dir record are at TARGET now, so never roll .harness-path
+# back to the old pin on a later record-write failure (split records / version skew).
+PIN_RECORD_TOUCHED=0
 [ -f "$O/.harness-provenance" ] || fatal "the deploy verified but wrote no $O/.harness-provenance — refusing to claim the sync"
 PROV_COMMIT_VAL="$(sed -n 's/^commit=//p' "$O/.harness-provenance" 2>/dev/null | head -1)"
 [ "$PROV_COMMIT_VAL" = "$TARGET" ] || fatal "the deploy verified but $O/.harness-provenance names ${PROV_COMMIT_VAL:-<absent>}, not $TARGET_SHORT — refusing to claim the sync"
-# The deploy has VERIFIED and recorded TARGET: from here on the pin dir record is truthful at TARGET
-# and must not be rolled back to the old pin by a later failure (split records / version skew).
-PIN_RECORD_TOUCHED=0
+_cur_sha=""
+if [ -f "$HARNESS_PIN" ] && [ ! -L "$HARNESS_PIN" ] && [ -r "$HARNESS_PIN" ]; then
+  _cur_sha="$(head -n1 "$HARNESS_PIN" 2>/dev/null | tr -d '\r')"
+fi
+if [ -n "$_cur_sha" ] && [ "$_cur_sha" != "$PREV_PIN_SHA" ] && [ "$_cur_sha" != "$TARGET" ]; then
+  fatal "another actor advanced $HARNESS_PIN to $_cur_sha during this sync — refusing to overwrite it with $TARGET_SHORT"
+fi
 
 # ── 4. write the pin sha record(s) atomically, only after the sync verified ─────────────────────
 write_record "$HARNESS_PIN" "$TARGET" || fatal "could not write the pin sha record $HARNESS_PIN"
