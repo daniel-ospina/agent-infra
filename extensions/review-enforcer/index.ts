@@ -2284,8 +2284,9 @@ function prfixScan(command: string, vars: Map<string, string>, depth: number, in
     if (subGhReason) return subGhReason;
     if (/\)\s+pr\s+merge\b/.test(masked)) return "a `gh pr merge` invocation";
   }
-  const expandVars = (word: string): string =>
-    word.replace(/\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?/g, (m, name: string) => vars.get(name) ?? m);
+  const expandVarsMap = (word: string, map: Map<string, string>): string =>
+    word.replace(/\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?/g, (m, name: string) => map.get(name) ?? m);
+  const expandVars = (word: string): string => expandVarsMap(word, vars);
   const stripOuterShellQuotes = (raw: string): string => {
     if (raw.length >= 2 && ((raw[0] === "'" && raw[raw.length - 1] === "'") || (raw[0] === '"' && raw[raw.length - 1] === '"'))) {
       return raw.slice(1, -1);
@@ -2301,9 +2302,9 @@ function prfixScan(command: string, vars: Map<string, string>, depth: number, in
     const word = /^\$['"]/.test(raw) ? w.replace(/^\$/, "") : w;
     return { word, quoted, raw };
   };
-  const recurse = (rawPayload: string, pos: string[] = positional, zero: string = argZero): string | null => {
+  const recurse = (rawPayload: string, pos: string[] = positional, zero: string = argZero, varsMap: Map<string, string> = vars): string | null => {
     if (!rawPayload.trim()) return null;
-    return prfixScan(expandVars(rawPayload), vars, depth + 1, inScript, pos, zero);
+    return prfixScan(expandVarsMap(rawPayload, varsMap), varsMap, depth + 1, inScript, pos, zero);
   };
   const scan = scanTokens(masked, { stripRepo: false });
   // Offsets in `scan` are length-preserving vs masked (only the rail path is
@@ -2477,7 +2478,7 @@ function prfixScan(command: string, vars: Map<string, string>, depth: number, in
     }
     if (unresolvedPositional) return "a non-literal positional expansion";
     for (const sub of extractCommandSubstitutions(segText)) {
-      const hit = recurse(sub);
+      const hit = recurse(sub, positional, argZero, new Map(vars));
       if (hit) return hit;
     }
     const recordReason = (argsIn: string[]): string | null => {
@@ -2681,7 +2682,7 @@ function prfixScan(command: string, vars: Map<string, string>, depth: number, in
           const arg0 = words[k + 1] ?? "";
           const posArgs = words.slice(k + 2);
           if (payload.trim()) {
-            const inner = recurse(payload, posArgs, arg0);
+            const inner = recurse(payload, posArgs, arg0, new Map(vars));
             if (inner) return inner;
           }
           break;
@@ -2834,7 +2835,7 @@ function prfixScan(command: string, vars: Map<string, string>, depth: number, in
                 k = a.length;
                 break;
               }
-              k++;
+              return "an unrecognized env option";
             }
             j++;
             if (consumedNext) j++;
@@ -2926,6 +2927,7 @@ function prfixScan(command: string, vars: Map<string, string>, depth: number, in
           }
           j++;
         }
+        if (words[j] === "--") j++;
         const tasksetWithCpuList = wb === "taskset" &&
           words.slice(i + 1, j).some((t) => t === "-c" || t === "--cpu-list" || t.startsWith("--cpu-list=") || /^-c./.test(t));
         let remaining = tasksetWithCpuList ? 0 : spec.operands;
