@@ -13,8 +13,8 @@
 #   stamp: <sha12|UNRECORDED>    pin: <sha12|EMPTY>
 #   ref: <ref>=<sha12> | UNRESOLVED (<reason>)            (always <ref>=<sha12> on exit 0; on exit 2,
 #                                                          <ref>=<sha12> if only harness identity was absent,
-#                                                          UNRESOLVED (<reason>) if no harness repo matched,
-#                                                          or omitted if --ref did not resolve)
+#                                                          UNRESOLVED (<reason>) naming the git stderr
+#                                                          when no harness repo matched or --ref failed)
 #   controller: RUNNING(pid <pid>[,<pid>...]) | STOPPED  (an unreadable process table exits 2 on stderr
 #                                                          with no stdout; never prints UNKNOWN)
 #   running: <sha12> | NONE | UNREADABLE | MIXED          (a relative controller path is resolved
@@ -128,14 +128,23 @@ elif [ -n "$stamp_commit" ]; then src="stamp"; id="$stamp_commit"; fi
 # report (#2680's lesson): a candidate that names a SUBDIRECTORY of a harness checkout is ACCEPTED (the
 # marker is looked for at the toplevel, and `$REPO` resolves the same ref from inside the subdir), where a
 # literal-path test refused what `harness-refresh.sh`/`check-deployed-drift.sh` accept.
+_git_err_line() { # first line of stderr from a failing git call (sanitized to one line)
+  printf '%s' "${1:-}" | head -1 | tr -d '\r\n' | cut -c1-160
+}
+
 harness_missing_reason() { # <path> -> why it is not the harness repo (empty = it is)
-  local c="$1" top marker tab entry mode ipath why_noun
+  local c="$1" top marker tab entry mode ipath why_noun err why
   [ -n "$c" ] || { printf 'empty path'; return; }
-  if ! git -C "$c" rev-parse --git-dir >/dev/null 2>&1; then
-    printf '%s is not a git checkout' "$c"; return
+  if ! err="$(git -C "$c" rev-parse --git-dir 2>&1 >/dev/null)"; then
+    why="$(_git_err_line "$err")"
+    printf '%s is not a git checkout%s' "$c" "${why:+ ($why)}"; return
   fi
   top="$(git -C "$c" rev-parse --show-toplevel 2>/dev/null)"
-  [ -n "$top" ] || { printf '%s has no work tree toplevel' "$c"; return; }
+  if [ -z "$top" ]; then
+    err="$(git -C "$c" rev-parse --show-toplevel 2>&1 >/dev/null)"
+    why="$(_git_err_line "$err")"
+    printf '%s has no work tree toplevel%s' "$c" "${why:+ ($why)}"; return
+  fi
   # ⛔ A TRACKED SYMLINK IS NOT THE HARNESS EITHER (round-4 review follow-up, measured: an index entry
   # `120000 scripts/orchestrator-harness/box-status.sh` satisfies `ls-files --error-unmatch`, so a repo
   # that ships no harness bytes was accepted and its own `origin/main` became the value goal 2 measured
@@ -153,7 +162,9 @@ harness_missing_reason() { # <path> -> why it is not the harness repo (empty = i
   ipath=""
   case "$entry" in *"$tab"*) ipath="${entry#*"$tab"}" ;; esac
   if [ -z "$entry" ]; then
-    printf '%s does not carry the harness: it has NO INDEX ENTRY for %s (a scripts -> $AGENT_INFRA_PATH/scripts pointer makes the PATH exist in any checkout without one)' "$top" "$marker"
+    err="$(git -C "$top" ls-files -s --error-unmatch -- "$marker" 2>&1 >/dev/null)"
+    why="$(_git_err_line "$err")"
+    printf '%s does not carry the harness: it has NO INDEX ENTRY for %s%s (a scripts -> $AGENT_INFRA_PATH/scripts pointer makes the PATH exist in any checkout without one)' "$top" "$marker" "${why:+ (git: $why)}"
     return
   fi
   if [ "$mode" != "100644" ] && [ "$mode" != "100755" ]; then
@@ -191,10 +202,18 @@ else
   done
 fi
 ref_sha=""
+ref_err=""
 if [ -n "$REPO" ] && [ -d "$REPO" ]; then
   ref_sha="$(git -C "$REPO" rev-parse --verify "$REF" 2>/dev/null | head -1)"
+  if ! is_sha "${ref_sha:-}"; then
+    ref_err="$(git -C "$REPO" rev-parse --verify "$REF" 2>&1 >/dev/null)"
+  fi
 fi
 is_sha "${ref_sha:-}" || ref_sha=""
+if [ -z "$ref_sha" ] && [ -n "$REPO" ] && [ -z "${REF_WHY:-}" ]; then
+  _re="$(_git_err_line "$ref_err")"
+  REF_WHY="--ref $REF: unresolved${_re:+ (git: $_re)}"
+fi
 if [ -z "$REPO" ] && [ -z "${REF_WHY:-}" ]; then
   # Name the FIRST candidate that was refused, because that is the one the operator can act on; the
   # generic sentence is only for "nothing was even a checkout".

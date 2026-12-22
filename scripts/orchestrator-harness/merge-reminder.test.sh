@@ -275,14 +275,16 @@ run_sut() { # extra args…
   # fixture repo models the real relationship — a box whose harness repo IS the repo it sweeps — and it
   # exercises the same-repo path (ONE read, reused). A case that needs the two repos to DIFFER passes
   # `HARNESS_REPO=<other repo> run_sut`, which this default does not override.
-  env -u OR -u O -u MERGE_REMINDER_ACT -u MERGE_REMINDER_REVIEWS -u HARNESS_PIN HOME="$TMP/home" \
+  env -u OR -u O -u MERGE_REMINDER_ACT -u MERGE_REMINDER_REVIEWS -u HARNESS_PIN \
+    -u MERGE_REMINDER_NOTIFY_WS -u MERGE_REMINDER_NOTIFY_COOLDOWN_S HOME="$TMP/home" \
     HARNESS_REPO="${HARNESS_REPO:-$REPO_SRC}" \
     FIXTURE="$FX" REPO="$REPO_SRC" PATH="$BIN:/usr/bin:/bin:/usr/local/bin" \
     python3 "$SUT" --o "$O" --reviews "$REV" --repo "$SLUG" --rail "$TMP/rail.sh" \
       --rail-wait-s 5 --verify-deploy-s 3 --retry-s 900 "$@"
 }
 reset_o() { rm -f "$O/state/mergeclaim-"*.lock "$O/state/merge-reminder.attempts" \
-                 "$O/state/merge-reminder.deploys"; }
+                 "$O/state/merge-reminder.deploys" "$O/state/merge-reminder.notify" \
+                 "$O/state/merge-reminder-notify.lock"; }
 # A landing that REFUSES (its record is bound to an OLDER head), so the deploy arm is reached: a
 # dispatch in the same cycle defers that arm by design, which would hide the deploy gates under test.
 write_no_landing() {
@@ -3653,6 +3655,265 @@ _py_s29_check_py39_compat "$TMP/mut-quote.py" >"$TMP/s29c-q.out" 2>&1; rc29q=$?
 s29c_q="$(cat "$TMP/s29c-q.out")"
 ck "§29c mutant reusing quote delimiters in f-string FAILS compat check (rc=$rc29q)" \
    "$([ "$rc29q" -ne 0 ] && (qF 'PEP 701' "$s29c_q" || qF 'SyntaxError' "$s29c_q") && echo 0 || echo 1)"
+
+# ═══ §30 #4909: scheduler PATH, gh resolution/verification, notify dedup, probe diagnostics ═════
+echo "-- §30 #4909 scheduler PATH, gh resolution, notify dedup, probe diagnostics"
+HGH="$TMP/hgh"; mkdir -p "$HGH/bin" "$TMP/emptybin"
+printf '#!/bin/sh\nexit 0\n' > "$HGH/bin/gh"; chmod +x "$HGH/bin/gh"
+mkdir -p "$TMP/o_ghrest/gh-rest"
+printf '#!/bin/sh\nexit 0\n' > "$TMP/o_ghrest/gh-rest/gh"; chmod +x "$TMP/o_ghrest/gh-rest/gh"
+mkdir -p "$HGH/bin/ghdir"
+_py_s30_gh_resolution() { env HOME="$HGH" PATH="$TMP/emptybin" "$PY3" - "$SUT" "$TMP/o_ghrest" <<'PYMOD'
+import importlib.util, sys
+from pathlib import Path
+spec = importlib.util.spec_from_file_location("mr", sys.argv[1])
+m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+home_bin_gh = str(Path.home() / "bin" / "gh")
+o_adapter = Path(sys.argv[2])
+o_plain = o_adapter.parent
+tp = m.timer_path(o_adapter)
+got = m.resolve_gh(o_adapter)
+got_home = m.resolve_gh(o_plain)
+print("resolved_adapter=%s" % (got == str(o_adapter / "gh-rest" / "gh")))
+print("resolved_homebin=%s" % (got_home == home_bin_gh))
+print("timer_has_homebin=%s" % (str(Path.home() / "bin") in tp.split(":")))
+print("timer_has_homebrew=%s" % ("/opt/homebrew/bin" in tp.split(":")))
+print("timer_finds_gh=%s" % (m.gh_on_timer_path(o_plain, home_bin_gh.rsplit("/", 1)[0]) == home_bin_gh))
+print("dir_rejected=%s" % (not m._executable_file(str(Path.home() / "bin" / "ghdir"))))
+PYMOD
+}
+gout="$(_py_s30_gh_resolution)"
+ck "§30 resolve_gh keeps \$O/gh-rest/gh precedence over ~/bin/gh" \
+   "$(qF 'resolved_adapter=True' "$gout" && echo 0 || echo 1)"
+ck "§30 resolve_gh falls back to ~/bin/gh when PATH has no gh" \
+   "$(qF 'resolved_homebin=True' "$gout" && echo 0 || echo 1)"
+ck "§30 timer_path renders ~/bin and /opt/homebrew/bin" \
+   "$(qF 'timer_has_homebin=True' "$gout" && qF 'timer_has_homebrew=True' "$gout" && echo 0 || echo 1)"
+ck "§30 a directory named gh is rejected (executable file only)" \
+   "$(qF 'dir_rejected=True' "$gout" && echo 0 || echo 1)"
+
+# ...and the classic launchd shape: gh ONLY in ~/bin, ambient PATH minimal, yet the rendered PATH
+# resolves it. Driving the darwin install with a fake HOME/PATH proves the plist carries the path.
+HD2="$TMP/home_gh2"; D2="$TMP/darwinbin2"; mkdir -p "$HD2/bin" "$D2"
+printf '#!/bin/sh\nexit 0\n' > "$HD2/bin/gh"; chmod +x "$HD2/bin/gh"
+cat > "$D2/launchctl" <<'STUB'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$FIXTURE/launchctl.txt"
+case "${1:-}" in
+  bootout)   rm -f "$FIXTURE/launchctl.loaded" ;;
+  bootstrap) : > "$FIXTURE/launchctl.loaded" ;;
+  print)     [ -e "$FIXTURE/launchctl.loaded" ] && exit 0 || exit 1 ;;
+esac
+exit 0
+STUB
+printf '#!/bin/bash\nexit 0\n' > "$D2/plutil"
+chmod +x "$D2/launchctl" "$D2/plutil"
+outd2="$(env HOME="$HD2" FIXTURE="$FX" PATH="$D2:/usr/bin:/bin" "$PY3" - "$SUT" "$O" <<'PYMOD' 2>&1
+import contextlib, importlib.util, io, sys
+from pathlib import Path
+sys.platform = "darwin"
+spec = importlib.util.spec_from_file_location("mr", sys.argv[1])
+m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+o = Path(sys.argv[2])
+real_tp = m.timer_path
+m.timer_path = lambda _o: "/nonexistent-timer-path"
+buf = io.StringIO()
+with contextlib.redirect_stderr(buf):
+    rc_missing = m.install_timer(o, 600, False)
+m.timer_path = real_tp
+real_rc = m.install_timer(o, 600, False)
+print("missing_rc=%d" % rc_missing)
+print("missing_says_gh=%s" % ("cannot resolve an executable gh" in buf.getvalue()))
+print("real_rc=%d" % real_rc)
+PYMOD
+)"
+PL2="$HD2/Library/LaunchAgents/com.tortoise.merge-reminder.plist"
+ck "§30 darwin install refuses (exit 3) when gh cannot resolve under the rendered PATH" \
+   "$(qF 'missing_rc=3' "$outd2" && qF 'missing_says_gh=True' "$outd2" && echo 0 || echo 1)"
+ck "§30 darwin install succeeds when ~/bin/gh resolves under the rendered PATH" \
+   "$(qF 'real_rc=0' "$outd2" && echo 0 || echo 1)"
+ck "§30 the plist PATH includes ~/bin and /opt/homebrew/bin" \
+   "$([ -s "$PL2" ] && qF "$HD2/bin" "$(cat "$PL2")" && qF "/opt/homebrew/bin" "$(cat "$PL2")" && echo 0 || echo 1)"
+ck "§30 ...and the plist PATH includes the existing PATH entries" \
+   "$(qF "$D2" "$(cat "$PL2")" && echo 0 || echo 1)"
+
+# systemd and cron render the same rendered PATH (not the installer's possibly-minimal one).
+H30="$TMP/home30"; S30="$TMP/sys30"; mkdir -p "$H30/bin" "$S30"
+printf '#!/bin/sh\nexit 0\n' > "$H30/bin/gh"; chmod +x "$H30/bin/gh"
+cat > "$S30/systemctl" <<'STUB'
+#!/usr/bin/env bash
+case "$1 $2" in "--user is-active") echo active ;; esac
+exit 0
+STUB
+chmod +x "$S30/systemctl"
+outsys30="$(env HOME="$H30" FIXTURE="$FX" PATH="$S30:/usr/bin:/bin" "$PY3" "$PY_LINUX" "$SUT" --o "$O" \
+  --install-timer --interval 600 2>&1)"; rcsys30=$?
+SVC30="$H30/.config/systemd/user/merge-reminder.service"
+ck "§30 systemd install succeeds (rc=$rcsys30: $(tail -1 <<<"$outsys30"))" \
+   "$([ "$rcsys30" -eq 0 ] && echo 0 || echo 1)"
+ck "§30 systemd unit renders PATH with ~/bin and /opt/homebrew/bin" \
+   "$(qF 'Environment=PATH=' "$(cat "$SVC30" 2>/dev/null)" && qF "$H30/bin" "$(cat "$SVC30" 2>/dev/null)" && qF "/opt/homebrew/bin" "$(cat "$SVC30" 2>/dev/null)" && echo 0 || echo 1)"
+
+mkdir -p "$TMP/cron30"; : > "$FX/crontab.txt"
+cat > "$TMP/cron30/crontab" <<'STUB'
+#!/bin/bash
+case "${1:-}" in
+  -l) if [ -s "$FIXTURE/crontab.txt" ]; then /bin/cat "$FIXTURE/crontab.txt"; exit 0; fi
+      echo "no crontab for tester" >&2; exit 1 ;;
+  -)  /bin/cat > "$FIXTURE/crontab.txt"; exit 0 ;;
+esac
+exit 2
+STUB
+chmod +x "$TMP/cron30/crontab"
+outcr30="$(env HOME="$H30" FIXTURE="$FX" PATH="$TMP/cron30" "$PY3" "$PY_LINUX" "$SUT" --o "$O" \
+  --install-timer --interval 600 2>&1)"; rccr30=$?
+ck "§30 cron install succeeds (rc=$rccr30: $(tail -1 <<<"$outcr30"))" \
+   "$([ "$rccr30" -eq 0 ] && echo 0 || echo 1)"
+ck "§30 crontab entry renders a quoted PATH with ~/bin and /opt/homebrew/bin" \
+   "$(qF "PATH='" "$(cat "$FX/crontab.txt" 2>/dev/null)" && qF "$H30/bin" "$(cat "$FX/crontab.txt" 2>/dev/null)" \
+      && qF "/opt/homebrew/bin" "$(cat "$FX/crontab.txt" 2>/dev/null)" && echo 0 || echo 1)"
+env HOME="$H30" FIXTURE="$FX" PATH="$TMP/cron30" "$PY3" "$PY_LINUX" "$SUT" --o "$O" \
+  --uninstall-timer >/dev/null 2>&1
+ck "§30 cron uninstall still matches the PATH-prefixed entry" \
+   "$(grep -q 'tortoise-merge-reminder' "$FX/crontab.txt" 2>/dev/null && echo 1 || echo 0)"
+_py_s30_cron_escape() { "$PY3" - "$SUT" <<'PYMOD'
+import importlib.util, sys
+from pathlib import Path
+spec = importlib.util.spec_from_file_location("mr", sys.argv[1])
+m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+line = m._cron_line(Path("/tmp/o"), 10, path_env="/tmp/a%b:/opt/homebrew/bin")
+print("escaped=%s" % ("PATH='/tmp/a\\%b:/opt/homebrew/bin'" in line))
+PYMOD
+}
+ck "§30 crontab PATH is %-escaped and quoted (cron eats bare %)" \
+   "$(_py_s30_cron_escape | grep -qx 'escaped=True' && echo 0 || echo 1)"
+
+# notify(): first send, same-signature suppression, changed signature, cooldown expiry, corrupt
+# state, not-actionable, no-channel (must not stamp), lock overlap, and volatile-detail stability.
+NOT30="$TMP/notify30"; mkdir -p "$NOT30/state"
+_py_s30_notify() { env HOME="$TMP/home" "$PY3" - "$SUT" "$NOT30" <<'PYMOD'
+import importlib.util, json, os, sys
+from pathlib import Path
+spec = importlib.util.spec_from_file_location("mr", sys.argv[1])
+m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+o = Path(sys.argv[2])
+calls = []
+now = 1_000_000.0
+f = lambda msg: calls.append(msg)
+s1 = m.notify(o, "same error", signature="sigA", now=now, deliver=f)
+s2 = m.notify(o, "same error", signature="sigA", now=now + 10, deliver=f)
+s3 = m.notify(o, "different", signature="sigB", now=now + 20, deliver=f)
+s4 = m.notify(o, "different", signature="sigB", now=now + 30, deliver=f)
+s5 = m.notify(o, "same error", signature="sigA", now=now + 4000, deliver=f)
+s6 = m.notify(o, "x", signature="sigC", now=now, actionable=False, deliver=f)
+(o / "state" / m.NOTIFY_STATE).write_text("{corrupt")
+s7 = m.notify(o, "after corrupt", signature="sigD", now=now, deliver=f)
+o2 = o.parent / "notify30b"; (o2 / "state").mkdir(parents=True)
+s8 = m.notify(o2, "no channel", signature="sigE", now=now)
+no_state_untouched = not (o2 / "state" / m.NOTIFY_STATE).exists()
+(o2 / "bg").mkdir(parents=True)
+nf = o2 / "bg" / "notify.sh"
+nf.write_text('#!/usr/bin/env bash\nprintf "%s|%s|%s\\n" "$1" "$2" "$3" >> "$HOME/notify.args"\n')
+s9 = m.notify(o2, "with channel", signature="sigE", now=now)
+args = (Path.home() / "notify.args").read_text() if (Path.home() / "notify.args").exists() else ""
+os.environ["HOME"] = str(o.parent / "lockhome")
+(o.parent / "lockhome").mkdir(exist_ok=True)
+# live overlap: hold the lock with THIS process pid
+lock = o2 / "state" / "merge-reminder-notify.lock"
+lock.write_text(str(os.getpid()))
+s10 = m.notify(o2, "overlap", signature="sigF", now=now, deliver=f)
+lock.unlink()
+# volatile detail must not defeat the signature
+r1 = {"pr": {"number": 7, "head": "a" * 12},
+      "verdict": "GO dispatched (still-running pid=123 after 5s; /x/merge-reminder-rail-7-111.log)"}
+r2 = {"pr": {"number": 7, "head": "a" * 12},
+      "verdict": "GO dispatched (still-running pid=456 after 12s; /x/merge-reminder-rail-7-999.log)"}
+r3 = {"pr": {"number": 7, "head": "a" * 12}, "verdict": "REFUSE(reds=1)"}
+sig1, _ = m.alert_signature([r1], [], "")
+sig2, _ = m.alert_signature([r2], [], "")
+sig3, _ = m.alert_signature([r3], [], "")
+print("first=%s second=%s third=%s fourth=%s fifth=%s sixth=%s seventh=%s"
+      % (s1, s2, s3, s4, s5, s6, s7))
+print("eighth=%s ninth=%s tenth=%s" % (s8, s9, s10))
+print("calls=%d" % len(calls))
+print("no_state_untouched=%s" % no_state_untouched)
+print("notify_args_ok=%s" % ("orchestrator: merge reminder|with channel|normal" in args))
+print("volatile_same=%s changed_diff=%s" % (sig1 == sig2, sig1 != sig3))
+PYMOD
+}
+nout="$(_py_s30_notify)"
+ck "§30 notify: first sends, identical signature is suppressed inside cooldown" \
+   "$(qF 'first=sent second=suppressed-repeat' "$nout" && echo 0 || echo 1)"
+ck "§30 notify: changed signature sends; same again is suppressed" \
+   "$(qF 'third=sent fourth=suppressed-repeat' "$nout" && echo 0 || echo 1)"
+ck "§30 notify: same signature sends again after cooldown expires" \
+   "$(qF 'fifth=sent' "$nout" && echo 0 || echo 1)"
+ck "§30 notify: not-actionable does not send" "$(qF 'sixth=not-actionable' "$nout" && echo 0 || echo 1)"
+ck "§30 notify: corrupt state does not crash and permits a send" \
+   "$(qF 'seventh=sent' "$nout" && echo 0 || echo 1)"
+ck "§30 notify: no channel returns no-channel and does NOT stamp state" \
+   "$(qF 'eighth=no-channel' "$nout" && qF 'no_state_untouched=True' "$nout" && echo 0 || echo 1)"
+ck "§30 notify: existing \$O/bg/notify.sh is called with title/message/priority (non-exec file)" \
+   "$(qF 'ninth=sent' "$nout" && qF 'notify_args_ok=True' "$nout" && echo 0 || echo 1)"
+ck "§30 notify: a concurrent holder of the notify lock suppresses rather than double-sends" \
+   "$(qF 'tenth=suppressed-concurrent' "$nout" && echo 0 || echo 1)"
+ck "§30 alert_signature ignores volatile pid/seconds/log paths but changes with error class" \
+   "$(qF 'volatile_same=True changed_diff=True' "$nout" && echo 0 || echo 1)"
+
+# ...and the CLI wiring: two consecutive identical skipped cycles ping $O/bg/notify.sh once.
+write_baseline; reset_o
+rm -f "$FX/notify-cli.log"; mkdir -p "$O/bg"
+cat > "$O/bg/notify.sh" <<'STUB'
+#!/usr/bin/env bash
+printf '%s\n' "$2" >> "$FIXTURE/notify-cli.log"
+STUB
+printf '{"resources":{"core":{"limit":5000,"remaining":12,"reset":1893456000}}}\n' > "$FX/rate_limit.json"
+out1="$(run_sut)"; rc1=$?
+out2="$(run_sut)"; rc2=$?
+ck "§30 CLI notify: two identical skipped cycles send exactly ONE ping within cooldown" \
+   "$([ "$rc1" -eq 3 ] && [ "$rc2" -eq 3 ] && [ "$(wc -l < "$FX/notify-cli.log" 2>/dev/null | tr -d ' ')" -eq 1 ] && echo 0 || echo 1)"
+rm -f "$O/bg/notify.sh"; rmdir "$O/bg" 2>/dev/null || true
+reset_o
+
+# rc=128 probe: the reason (dubious ownership) is surfaced in the report and triggers no action.
+write_no_landing; reset_o
+cat > "$TMP/box-dubious.sh" <<'STUB'
+#!/usr/bin/env bash
+echo "fatal: detected dubious ownership in repository at '/srv/cell'" >&2
+exit 128
+STUB
+chmod +x "$TMP/box-dubious.sh"
+cat > "$TMP/box-never-activate.sh" <<'STUB'
+#!/usr/bin/env bash
+echo ran >> "$FIXTURE/activate.txt"
+STUB
+chmod +x "$TMP/box-never-activate.sh"
+printf 'cell-c1\tbash %s\tbash %s\n' "$TMP/box-dubious.sh" "$TMP/box-never-activate.sh" > "$O/state/boxes.tsv"
+rm -f "$FX/activate.txt"
+out="$(run_sut --no-act)"; rc=$?
+MDF="$(cat "$O/MERGE-REMINDER.md" 2>/dev/null)"
+ck "§30 an rc=128 probe surfaces rc and the git stderr reason in the report" \
+   "$(qF 'rc=128' "$MDF" && qF 'dubious ownership' "$MDF" && echo 0 || echo 1)"
+ck "§30 ...and an unread probe triggers no activation and no notification state" \
+   "$([ ! -e "$FX/activate.txt" ] && [ ! -e "$O/state/merge-reminder.notify" ] && echo 0 || echo 1)"
+rm -f "$O/state/boxes.tsv"
+
+# box-status.sh itself must not swallow git stderr on a failing ref read (exit 128 -> exit 2 + reason).
+GSTUB="$TMP/gitstub30"; mkdir -p "$GSTUB"; REALGIT30="$(command -v git)"
+cat > "$GSTUB/git" <<STUB
+#!/usr/bin/env bash
+if [ "\${3:-}" = "rev-parse" ] && [ "\${4:-}" = "--verify" ] && [ "\${5:-}" = "origin/main" ]; then
+  echo "fatal: detected dubious ownership in repository at '/srv/cell'" >&2
+  exit 128
+fi
+exec "$REALGIT30" "\$@"
+STUB
+chmod +x "$GSTUB/git"
+outb="$(env FIXTURE="$FX" PATH="$GSTUB:$BIN:/usr/bin:/bin" HARNESS_PIN="$PIN2" bash "$BOX" --o "$O2" --repo "$REPO_SRC" 2>&1)"; brc=$?
+ck "§30 box-status keeps exit 2 on a git exit-128 ref failure" \
+   "$([ "$brc" -eq 2 ] && echo 0 || echo 1)"
+ck "§30 ...and its ref: UNRESOLVED line carries the git stderr reason" \
+   "$(qF 'ref: UNRESOLVED' "$outb" && qF 'dubious ownership' "$outb" && echo 0 || echo 1)"
 
 echo
 echo "PASS=$PASS FAIL=$FAIL"
