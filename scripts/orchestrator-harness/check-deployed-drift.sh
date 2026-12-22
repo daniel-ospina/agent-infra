@@ -123,8 +123,8 @@
 # itself calls `gh-limit.py` out as the file whose absence silently unserialised every harness `gh`
 # call (#2041). A glob repeated at 5 sites is how that happened, so every site reads HARNESS_EXTS.
 # ⛔ THE AGGREGATE PAYLOAD FOLD (`o_payload_hash`, below) DELIBERATELY STAYS `*.sh`-ONLY: it is a
-# digest CONTRACT with two writers (`install.sh`'s `prov_payload_hash`, `cloud-cell-supervisor.sh`'s
-# `o_payload_hash`), and widening it here alone would make every existing stamp disagree with its own
+# digest CONTRACT with three writers (`install.sh`'s `prov_payload_hash`, `cloud-cell-supervisor.sh`'s
+# `o_payload_hash`, `harness-provenance.sh`'s legacy-stamp refresh), and widening it here alone would make every existing stamp disagree with its own
 # live fold — a false DRIFT on every legacy box. `.py`/`.mjs` coverage comes from the per-file
 # manifest (half 3, the preferred record) and from this byte comparison (half 4), both of which name
 # the file instead of an opaque digest.
@@ -205,6 +205,15 @@ done
 O="${O:-$HOME/orchestrator}"
 # ⛔ A TRAILING SLASH IS THE SAME DIRECTORY (and tab completion adds one): one spelling, not two.
 while [ "${#O}" -gt 1 ] && [ "${O%/}" != "$O" ]; do O="${O%/}"; done
+# The live pin record is a box fact like `O`; default it the way the Mac/cell consumers do only when
+# it is UNSET (a set-but-empty value stays empty so hermetic fixtures can opt out).
+if [ -z "${HARNESS_PIN_FILE+x}" ]; then
+  if [ -e "$HOME/.harness-path" ] || [ -L "$HOME/.harness-path" ]; then
+    HARNESS_PIN_FILE="$HOME/.harness-path"
+  elif [ -n "${CELL_HOME:-}" ] && { [ -e "$CELL_HOME/.harness-path" ] || [ -L "$CELL_HOME/.harness-path" ]; }; then
+    HARNESS_PIN_FILE="$CELL_HOME/.harness-path"
+  fi
+fi
 [ -n "$REF" ] || REF="$DEFAULT_REF"
 
 note() { [ "$QUIET" -eq 1 ] || echo "$@"; }
@@ -580,24 +589,44 @@ command -v sha256sum >/dev/null 2>&1 || PROV_SHA="shasum -a 256"
 # same record `harness-up`/`orch-pin-exec.sh` execute) so a byte match against it is classified
 # STALE-RECORD, not an edit. Absent/unreadable pin record is simply no comparison — never a pass.
 PIN_HARNESS=""
-if [ -n "${HARNESS_PIN_FILE:-}" ] && [ -f "$HARNESS_PIN_FILE" ] && [ -r "$HARNESS_PIN_FILE" ]; then
-  _ph="$(head -1 "$HARNESS_PIN_FILE" 2>/dev/null)"
-  if [ -n "$_ph" ]; then
-    if [ -d "$_ph/scripts/orchestrator-harness" ]; then PIN_HARNESS="$_ph/scripts/orchestrator-harness"
-    elif [ -d "$_ph" ]; then PIN_HARNESS="$_ph"
-    fi
-  fi
+if [ -n "${HARNESS_PIN_FILE:-}" ]; then
+  case "$(hu_path_state "$HARNESS_PIN_FILE")" in
+    absent) : ;;
+    unexaminable)
+      brk "the pin DIR record $HARNESS_PIN_FILE cannot be examined — the live pin tree for drift classification cannot be identified (never a pass)" ;;
+    path)
+      if [ -L "$HARNESS_PIN_FILE" ] || [ ! -f "$HARNESS_PIN_FILE" ]; then
+        brk "the pin DIR record $HARNESS_PIN_FILE is NOT A REGULAR FILE — cannot identify the live pin tree (never a pass)"
+      elif [ ! -r "$HARNESS_PIN_FILE" ]; then
+        brk "the pin DIR record $HARNESS_PIN_FILE is not readable — cannot identify the live pin tree (never a pass)"
+      else
+        _ph="$(head -n1 "$HARNESS_PIN_FILE" 2>/dev/null | tr -d '\r' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
+        if [ -n "$_ph" ]; then
+          if [ -d "$_ph/scripts/orchestrator-harness" ]; then PIN_HARNESS="$_ph/scripts/orchestrator-harness"
+          elif [ -d "$_ph" ]; then PIN_HARNESS="$_ph"
+          fi
+        fi
+      fi ;;
+  esac
+fi
+# A pin record naming $O itself is NOT a second source: comparing $O with itself would excuse every
+# hand edit as STALE-RECORD and suppress the RECOVER warning. Treat it as no pin comparison.
+if [ -n "$PIN_HARNESS" ]; then
+  _o_canon="$(cd "$O" 2>/dev/null && pwd -P || printf '%s' "$O")"
+  _p_canon="$(cd "$PIN_HARNESS" 2>/dev/null && pwd -P || printf '%s' "$PIN_HARNESS")"
+  if [ "$_p_canon" = "$_o_canon" ]; then PIN_HARNESS=""; fi
 fi
 # sha256 over the `*.sh` in $O, folded exactly as install.sh's prov_payload_hash and the cell's
 # o_payload_hash do. ⛔ A non-zero return is CANNOT-VERIFY at the call site: an UNREADABLE `*.sh`
 # must not hash a PARTIAL file set and read as a post-install hand edit. An EMPTY $O is a different
 # case — it hashes to the empty-input digest and then fails the blob comparison as MISSING files,
 # which is the truthful DRIFT verdict (we CAN verify: the repo ships scripts, $O has none).
-# ⛔ `*.sh` ONLY **BY CONTRACT**, AND THAT IS NOT AN OVERSIGHT (#4015). Two other writers fold this
-# exact set — install.sh's `prov_payload_hash` and cloud-cell-supervisor.sh's `o_payload_hash` — and
-# the fold is a DIGEST, so a wider set here would disagree with every record those writers already
-# wrote and turn each legacy stamp into a false `post-install hand edit`. Widening it is a THREE-SITE
-# change with a format version on the record, not a one-line change here. Until then `.py`/`.mjs`
+# ⛔ `*.sh` ONLY **BY CONTRACT**, AND THAT IS NOT AN OVERSIGHT (#4015). Three other writers fold this
+# exact set — install.sh's `prov_payload_hash`, cloud-cell-supervisor.sh's `o_payload_hash`, and
+# harness-provenance.sh's legacy-stamp refresh — and the fold is a DIGEST, so a wider set here would
+# disagree with every record those writers already wrote and turn each legacy stamp into a false
+# `post-install hand edit`. Widening it is a THREE-SITE change with a format version on the record,
+# not a one-line change here. Until then `.py`/`.mjs`
 # are covered by the manifest (half 3) and by the byte comparison (half 4) — which NAME the file,
 # where this digest cannot. `HARNESS_EXTS` governs the comparison; this fold keeps its contract.
 o_payload_hash() {
@@ -726,7 +755,7 @@ case "$RECORD_KIND" in
         # A byte match against the LIVE PIN tree is the same fact one record earlier: the client that
         # synced $O has not refreshed .harness-provenance yet. Naming it UNCOMMITTED EDIT invents a
         # hand patch (and its "recover the edit" remedy) for bytes a pin materialised.
-        if [ -n "$PIN_HARNESS" ] && [ -f "$PIN_HARNESS/$rel" ]; then
+        if [ -n "$PIN_HARNESS" ] && [ -f "$PIN_HARNESS/$rel" ] && [ ! "$PIN_HARNESS/$rel" -ef "$O/$rel" ]; then
           H_PIN="$(sha256_of "$PIN_HARNESS/$rel" 2>/dev/null || true)"
           if [ -n "$H_PIN" ] && [ "$H_PIN" = "$H_LIVE" ]; then
             PIN_REC_N=$((PIN_REC_N + 1))

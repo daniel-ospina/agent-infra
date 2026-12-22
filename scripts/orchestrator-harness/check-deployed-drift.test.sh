@@ -1315,9 +1315,23 @@ ck "12i: …and the SUMMARY does not claim the files hold main's bytes (they hol
    "$(qF "hold the PIN tree's bytes" "$OUT" && echo 0 || echo 1)"
 ck "12i: …and the summary does NOT say they 'already hold main' or REF's bytes" \
    "$(qF "already hold main's bytes" "$OUT" && echo 1 || echo 0)"
-
-echo
-echo "── §4 this suite is REGISTERED as a shard (the ONE list both CI lanes run) ──"
+# The default pin-record path must be read when HARNESS_PIN_FILE is UNSET (Mac/keys.env consumers
+# use $HOME/.harness-path), so the documented operator invocation actually classifies the pin sync.
+HOME15="$TMP/home15"; mkdir -p "$HOME15"; printf '%s\n' "$PIN15" > "$HOME15/.harness-path"
+OUT="$(env -u HARNESS_PIN_FILE HOME="$HOME15" bash "$DRIFT" --o "$D15" --repo "$R15" --ref main --rel scripts/orchestrator-harness --no-fetch 2>&1)"; RC=$?
+ck "12j: unset HARNESS_PIN_FILE defaults to \$HOME/.harness-path (rc=$RC)" "$([ "$RC" -eq 1 ] && echo 0 || echo 1)"
+ck "12j: …and classifies the pin sync STALE-RECORD, not UNCOMMITTED EDIT" \
+   "$(if qF 'STALE-RECORD a.sh' "$OUT" && ! qF 'UNCOMMITTED EDIT' "$OUT"; then echo 0; else echo 1; fi)"
+# A pin record naming $O itself is a self-comparison: it must NOT excuse a hand edit as STALE-RECORD.
+printf '%s\n' "$D15" > "$TMP/pinfile-self15"
+OUT="$(HARNESS_PIN_FILE="$TMP/pinfile-self15" bash "$DRIFT" --o "$D15" --repo "$R15" --ref main --rel scripts/orchestrator-harness --no-fetch 2>&1)"; RC=$?
+ck "12k: a pin record naming \$O is not a second source (rc=$RC)" "$([ "$RC" -eq 1 ] && echo 0 || echo 1)"
+ck "12k: …and the hand-edit shape is still UNCOMMITTED EDIT" "$(qF 'UNCOMMITTED EDIT' "$OUT" && echo 0 || echo 1)"
+ck "12k: …and NOT excused as STALE-RECORD" "$(qF 'STALE-RECORD' "$OUT" && echo 1 || echo 0)"
+# A non-regular pin record is CANNOT-VERIFY, not silently 'no pin'.
+OUT="$(HARNESS_PIN_FILE=/dev/null bash "$DRIFT" --o "$D15" --repo "$R15" --ref main --rel scripts/orchestrator-harness --no-fetch 2>&1)"; RC=$?
+ck "12l: a non-regular HARNESS_PIN_FILE fails closed (rc=$RC, want 2)" "$([ "$RC" -eq 2 ] && echo 0 || echo 1)"
+ck "12l: …naming it NOT A REGULAR FILE" "$(qF 'NOT A REGULAR FILE' "$OUT" && echo 0 || echo 1)"
 
 # ⛔ MEMBERSHIP IS READ FROM WHAT THE RUNNER EXECUTES, NOT FROM ITS TEXT (#2838). This check used to
 # grep the runner's SOURCE for its own `run_shard` row — the text of a list that no longer exists:

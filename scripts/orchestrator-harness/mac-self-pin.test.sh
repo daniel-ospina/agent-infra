@@ -98,7 +98,25 @@ OUT="$(env -u CELL_HOME -u HARNESS -u HARNESS_REPO -u HARNESS_REF -u AI_MAIN \
 ck "an unset REPO refuses (non-zero) instead of inventing a path" "$([ "$RC" -ne 0 ] && echo 0 || echo 1)"
 ck "…and the refusal names REPO as unset" "$(qF "REPO is unset" "$OUT" && echo 0 || echo 1)"
 ck "…and carries no \$HOME/Documents/GitHub/agent-infra fallback" "$(qF 'Documents/GitHub/agent-infra' "$OUT" && echo 1 || echo 0)"
-
+# Ambient REPO (the operator's documented knob via launchd/keys.env) must be honoured when no
+# harness-specific override is set — the script must not clobber it to empty.
+O3="$T/o-ambient"; P3="$T/pin-ambient"
+OUT="$(env -u CELL_HOME -u HARNESS -u HARNESS_REPO -u HARNESS_REF -u AI_MAIN \
+  -u MAC_SELF_PIN_REPO -u REPO_CANDIDATES -u OR REPO="$R" \
+  HOME="$SHOME" O="$O3" HARNESS_PIN_DIR="$P3/harness" HARNESS_PIN_FILE="$P3/.harness-path" \
+  HARNESS_PIN="$P3/HARNESS-PIN" MAC_SELF_PIN_PLIST="$T/no-plist" MAC_SELF_PIN_NO_PLIST=1 \
+  MAC_SELF_PIN_FETCH=0 bash "$SELF" 2>&1)"; RC=$?
+ck "an ambient REPO is honoured (sync exits 0)" "$([ "$RC" -eq 0 ] && echo 0 || echo 1)"
+# A pre-existing non-regular pin record must survive a failed run untouched (no rm -f of a symlink).
+printf 'keep-me\n' > "$T/pin-target"; ln -s "$T/pin-target" "$T/pin-link"
+OUT="$(env -u CELL_HOME -u HARNESS -u HARNESS_REF -u AI_MAIN -u REPO -u REPO_CANDIDATES \
+  HOME="$SHOME" O="$T/o-symlink" MAC_SELF_PIN_REPO="$R" \
+  HARNESS_PIN_DIR="$T/pin-sym/harness" HARNESS_PIN_FILE="$T/pin-link" HARNESS_PIN="$T/pin-sym/HARNESS-PIN" \
+  MAC_SELF_PIN_PLIST="$T/no-plist" MAC_SELF_PIN_NO_PLIST=1 MAC_SELF_PIN_FETCH=0 \
+  bash "$SELF" 2>&1)"; RC=$?
+ck "a symlinked HARNESS_PIN_FILE makes the run fail (non-zero)" "$([ "$RC" -ne 0 ] && echo 0 || echo 1)"
+ck "…and the symlink is preserved, not deleted by rollback" "$([ -L "$T/pin-link" ] && echo 0 || echo 1)"
+ck "…and its target is untouched" "$(qF 'keep-me' "$(cat "$T/pin-target" 2>/dev/null)" && echo 0 || echo 1)"
 echo
 echo "── §1 one pass syncs \$O, writes provenance, advances HARNESS-PIN, and drift reads clean ──"
 run
@@ -171,6 +189,34 @@ ck "…and .harness-path is RESTORED to the last VERIFIED pin (no split records)
    "$([ "$(head -1 "$SHOME/.harness-path" 2>/dev/null)" = "$PIN_REC_BEFORE" ] && echo 0 || echo 1)"
 ck "…and the provenance record still names the last VERIFIED commit" \
    "$(qF "commit=$TARGET2" "$(cat "$O/.harness-provenance")" && echo 0 || echo 1)"
+
+echo
+echo "── §5b an unrecorded prior pin sync survives an advanced origin/main ──"
+O7="$T/o7"; P7="$T/pin7"
+run7() {
+  OUT="$(env -u CELL_HOME -u HARNESS -u HARNESS_REF -u AI_MAIN -u REPO -u REPO_CANDIDATES \
+    HOME="$SHOME" O="$O7" MAC_SELF_PIN_REPO="$R" \
+    HARNESS_PIN_DIR="$P7/harness" HARNESS_PIN_FILE="$P7/.harness-path" HARNESS_PIN="$P7/HARNESS-PIN" \
+    MAC_SELF_PIN_PLIST="$T/no-plist" MAC_SELF_PIN_NO_PLIST=1 MAC_SELF_PIN_FETCH=0 \
+    MAC_SELF_PIN_CELL_HOME="$SHOME" bash "$SELF" 2>&1)"; RC=$?
+}
+run7
+ck "§5b baseline sync succeeds" "$([ "$RC" -eq 0 ] && echo 0 || echo 1)"
+SAVED_PROV="$T/prov-before-advance"; cp "$O7/.harness-provenance" "$SAVED_PROV"
+printf '#!/usr/bin/env bash\necho claims v4\n' > "$H/claims.sh"
+( cd "$R" && $G add -A && $G commit -q -m advance4 && $G update-ref refs/remotes/origin/main HEAD ) >/dev/null 2>&1
+run7
+ck "§5b sync to the next commit succeeds" "$([ "$RC" -eq 0 ] && echo 0 || echo 1)"
+# Simulate the old untracked syncer: $O + pin record advanced, provenance still at the older commit.
+cp "$SAVED_PROV" "$O7/.harness-provenance"
+printf '#!/usr/bin/env bash\necho claims v5\n' > "$H/claims.sh"
+( cd "$R" && $G add -A && $G commit -q -m advance5 && $G update-ref refs/remotes/origin/main HEAD ) >/dev/null 2>&1
+TARGET5="$(git -C "$R" rev-parse origin/main)"
+run7
+ck "§5b mac-self-pin reconciles the prior pin and syncs the new target (rc 0)" "$([ "$RC" -eq 0 ] && echo 0 || echo 1)"
+ck "§5b provenance now names the new target" "$(qF "commit=$TARGET5" "$(cat "$O7/.harness-provenance" 2>/dev/null)" && echo 0 || echo 1)"
+OUT="$(env HARNESS_PIN_FILE="$P7/.harness-path" bash "$DRIFT" --o "$O7" --repo "$R" --ref origin/main --rel scripts/orchestrator-harness --no-fetch 2>&1)"; DRC=$?
+ck "§5b drift is clean after the reconciled sync" "$([ "$DRC" -eq 0 ] && echo 0 || echo 1)"
 
 echo
 echo "── §6 this suite is REGISTERED as a shard (the ONE list both CI lanes run) ──"

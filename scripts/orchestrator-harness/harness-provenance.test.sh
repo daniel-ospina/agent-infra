@@ -666,6 +666,16 @@ O4d="$TMP/o4d"; mkdir -p "$O4d"; cp -R "$SRC"/. "$O4d"/
 bash "$PROV" write --o "$O4d" --src "$SRC" --commit 2222222222222222222222222222222222222222 >/dev/null 2>&1; RC=$?
 ck "write succeeds with NO legacy stamp (0)" "$([ "$RC" -eq 0 ] && echo 0 || echo 1)"
 ck "…and does NOT invent a legacy stamp where none existed" "$([ -e "$O4d/.agent-infra-stamp.json" ] && echo 1 || echo 0)"
+# An O with no *.sh must record payloadSha256 UNKNOWN, not the empty-input digest e3b0c442….
+SRC4e="$TMP/src4e"; O4e="$TMP/o4e"; mkdir -p "$SRC4e" "$O4e"
+printf '#!/usr/bin/env python3\nprint(1)\n' > "$SRC4e/only.py"
+cp "$SRC4e/only.py" "$O4e/only.py"
+printf '{"version":1,"surface":"laptop","commit":"old","payloadSha256":"deadbeef"}\n' > "$O4e/.agent-infra-stamp.json"
+bash "$PROV" write --o "$O4e" --src "$SRC4e" --commit 3333333333333333333333333333333333333333 >/dev/null 2>&1; RC=$?
+ck "write with no \$O/*.sh succeeds when the source ships only .py (0)" "$([ "$RC" -eq 0 ] && echo 0 || echo 1)"
+STAMP4E="$(cat "$O4e/.agent-infra-stamp.json" 2>/dev/null)"
+ck "…and records payloadSha256 UNKNOWN, not the empty-input digest" \
+   "$(if qF '"payloadSha256": "UNKNOWN"' "$STAMP4E" && ! qF 'e3b0c442' "$STAMP4E"; then echo 0; else echo 1; fi)"
 
 echo
 echo "── §5 this suite is REGISTERED as a shard (the ONE list both CI lanes run) ──"
