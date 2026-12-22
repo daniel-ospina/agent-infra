@@ -251,6 +251,33 @@ export function runSuite(api: Api): CaseResult[] {
       "(v) an annotation finding that cites no file is not attributable — recorded, never applied");
   }
 
+  {
+    const research = { cycle: 10, source: "spec §4", direction: "check exit status", progress: "regression now passes" };
+    const round = { riskClass: "high", cyclesUsed: 10, research, changedFiles: CHANGED, findings: [correctness], filesChanged: 1 };
+    for (const n of [9, 10, 11, 37]) {
+      const d = api.decideRound({ ...round, cyclesUsed: n, research: { ...research, cycle: n } });
+      expect(`checkpoint:continue-${n}`, d.decision === "continue", `real repair continues after ${n} cycles`);
+    }
+    for (const [key, value] of Object.entries({ cycle: 9, source: " ", direction: "", progress: " " })) {
+      const d = api.decideRound({ ...round, research: { ...research, [key]: value } });
+      expect(`checkpoint:${key}`, d.decision === "escalate", `reject stale or missing ${key}`);
+    }
+    for (const [i, changed] of [
+      { research: undefined }, { filesChanged: 0 }, { adversarial: true },
+      ...["low", "low-medium", "medium-high", "unresolved"].map(riskClass => ({ riskClass })),
+      { findings: [correctness, { ...correctness, outcome: undefined }] },
+      { findings: [{ ...correctness, origin: "other" }] },
+    ].entries()) {
+      expect(`checkpoint:stop-${i}`, api.decideRound({ ...round, ...changed }).decision === "escalate",
+        `insufficient evidence, malformed finding or tighter bound (${i})`);
+    }
+    const annotation = { ...correctness, origin: "annotation" };
+    expect("checkpoint:comment", api.decideRound({ ...round, findings: [annotation, processProse] }).decision === "land",
+      "internal wording alone never starts another cycle");
+    expect("checkpoint:instruction", api.decideRound({ ...round, findings: [{ ...annotation, file: "AGENTS.md" }] }).decision === "continue",
+      "wrong operating instructions remain actionable");
+  }
+
   // ── (i) a P2-only round cannot start another round ───────────────────────────────
   {
     const d = api.decideRound({
@@ -407,6 +434,17 @@ async function twinEquivalence(): Promise<string[]> {
   } catch (e) {
     return [...problems, `the L6.1 helper did not run: ${(e as Error).message}`];
   }
+  for (const [findings, expected] of [
+    [[correctness], true],
+    [[correctness, processProse], true],
+    [[{ ...correctness, origin: "annotation", file: "AGENTS.md" }], true],
+    [[{ ...correctness, origin: "annotation" }], false],
+    [[correctness, null], false],
+    [[correctness, { ...correctness, outcome: "" }], false],
+  ] as const) {
+    const result = execFileSync("python3", ["-c", code, JSON.stringify(findings), JSON.stringify(CHANGED)], { encoding: "utf8" });
+    if (JSON.parse(result).actionable !== expected) problems.push(`wrong checkpoint eligibility for ${JSON.stringify(findings)}`);
+  }
   const parsed = JSON.parse(stdout) as { blocking: ReviewFinding[]; follow_ups: ReviewFinding[] };
   // Identity is the four DECISION fields only: the twin echoes the whole finding back
   // plus its own `disposition`/`disposition_reason`, so a whole-object key never matches.
@@ -448,6 +486,13 @@ async function twinEquivalence(): Promise<string[]> {
   }
 
   const MUTANTS: Mutant[] = [
+    {
+      id: "M8",
+      description: "extend High on research alone, with no evidence of improvement",
+      from: "[research.source, research.direction, research.progress]",
+      to: "[research.source, research.direction]",
+      mustFail: ["checkpoint:progress"],
+    },
     {
       id: "M1",
       description: "the ceiling check deleted — nothing stops a non-blocking round from looping",
@@ -545,7 +590,7 @@ async function twinEquivalence(): Promise<string[]> {
 
   // The suite's own floor: a silently-shrunk case list would let the mutants "pass" by
   // pinning nothing. Keep this in step with the case list above.
-  const EXPECTED_CASES = 40;
+  const EXPECTED_CASES = 59;
   let floorFailures = 0;
   if (base.length !== EXPECTED_CASES) {
     floorFailures++;

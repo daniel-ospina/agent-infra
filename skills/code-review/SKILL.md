@@ -678,6 +678,12 @@ Store all variables (`RISK_CLASS`, `REVIEW_CLASS`, `UX_RATING`, `ARCH_RATING`, `
 
 ### Step 4 — Parallel Review (the risk class caps the panel; the surface selects which reviewers)
 
+Invoke `research` on every review round, including the first and re-reviews. Check for conflicting
+owner decisions first, then compare the proposed repair with current primary sources and contrary
+evidence. Log one line per cycle with the source, decision and observed result. Use the same
+research for that cycle’s fix and fresh scan. Shorten or remove repetitive internal commentary
+once. Never start a cycle solely to polish it. Keep wrong executable instructions in scope.
+
 **The risk class caps the count of the A/B/C/D panel. The file surface selects *which*
 reviewers fill it — it never decides how many run.** Read the count and the cycle cap from
 `proportional-gates` §Review Cycles (the single owner of reviewer counts and cycle caps — do
@@ -1303,7 +1309,7 @@ For each cycle:
    PR branch: <branch name>
    
    1. VERIFY FIRST — a finding is a CLAIM, not a fact: for EACH issue, open the primary source it CITES (the line range, the file, the `gh` output, the commit) and confirm the source actually says what the finding says it does. The finding's prose is not the source. If it does NOT hold: do NOT change the code — report it back as `FALSIFIED: <issue> — <what the source actually says>` and exclude it from FILES_WRITTEN. If it cites NOTHING that can be checked, report `UNVERIFIABLE: <issue>` and do not apply it. A `⚠️ CORRECTED` marker in the finding is not evidence — it records that text changed, not that the change was right. **A decline does not clear the gate**: the fresh scan decides, and you should decline rather than apply a finding you have just verified as false.
-   2. RESEARCH FIRST: For each VERIFIED issue involving external APIs, library behavior, or unfamiliar patterns → run web_search to verify the correct approach before fixing. Skip only for purely internal issues. No query cap — mistakes cost more than queries.
+   2. Apply this cycle’s `research` findings to each verified defect. Use the skill again if the evidence does not cover the fix.
    3. Confirm the PR branch is checked out in your worktree — if not, STOP and report; do NOT `git checkout <branch>` in a hub (#626)
    4. For each VERIFIED issue, make the minimal fix (using research findings)
    5. Commit with message: fix(code-review): automated fixer cycle N — PR #<N>
@@ -1445,10 +1451,15 @@ decided by the disposition rule above, not by the count:
   comment, put `[PROPORTIONAL] cycles=<N> cap=<B> blocking=0 follow-ups=<#issue,…|none>` in the PR
   body, record the verdict (Step 10). The round does **not** start another round — that is the
   stopping rule, and it is what ended the 9- and 13-cycle loops.
-- **A blocking finding remains → ESCALATE**, naming each blocker and the wrong outcome it produces
+- **Explicit High at ten completed fixer cycles and after each subsequent cycle** → reassess
+  the approach using that cycle’s research and fresh scan. Continue one cycle at a time while
+  the evidence supports the repair, the last change demonstrably improved behavior and every
+  remaining blocker names an attributable wrong outcome. Respect all stall and abort signals.
+  A research checkpoint never authorizes a merge.
+- **Otherwise, a blocker at the bound → ESCALATE**, naming each blocker and the wrong outcome it produces
   (`⚠️ Auto-fix reached this change's proportional cycle ceiling (N of B cycles) — blocking issues
   remain; escalate to a human`). Exit reason `proportional-capped` at the tighter rows,
-  `cycle-cap` at the High row's own 10. ⛔ **A ceiling is never a landing
+  `cycle-cap` for an unmet High checkpoint or unresolved class. ⛔ **A ceiling is never a landing
   permission**: landing with an unresolved blocking finding is forbidden at every cycle number, and a
   ceiling exit is never reported as clean (`AGENTS.md` §Hard Cap).
 - The adversarial domain's own bound is **2** (above) — it can only *tighten* the class's cap, never
@@ -1541,7 +1552,7 @@ When the fixer loop exits with remaining issues (stall/cap/fail), the **orchestr
    PR branch: <branch>
    Affected files: <list>
    
-   1. For EACH issue: research first — use web_search to understand the correct approach before touching code
+   1. For EACH issue: research first — invoke the `research` skill before touching code
    2. Checkout the PR branch
    3. Fix each issue with the correct, researched approach
    4. Commit with message: fix(code-review): deep escalation fix — PR #<N>

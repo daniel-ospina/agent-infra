@@ -154,6 +154,9 @@ export interface RoundInput {
   changedFiles: readonly string[];
   /** The adversarial domain's `ADVERSARIAL_BOUND` (`#838`). */
   adversarial?: boolean;
+  /** Evidence from the completed fix and fresh scan. Only explicit High can extend. */
+  research?: { cycle: number; source: string; direction: string; progress: string };
+  filesChanged?: number;
 }
 
 export interface RoundDecision {
@@ -408,6 +411,17 @@ export function decideRound(input: RoundInput): RoundDecision {
 
   if (blocking.length > 0) {
     if ((input.cyclesUsed ?? 0) >= cap) {
+      const { research, cyclesUsed, filesChanged } = input;
+      if (input.riskClass?.trim().toLowerCase() === "high" && !input.adversarial &&
+          Number.isSafeInteger(cyclesUsed) && research?.cycle === cyclesUsed &&
+          Number.isSafeInteger(filesChanged) && (filesChanged ?? 0) > 0 &&
+          [research.source, research.direction, research.progress].every(s => typeof s === "string" && s.trim()) &&
+          blocking.every(d => d.verdict === "blocking" && typeof d.finding.outcome === "string")) {
+        return {
+          decision: "continue", cap, capBasis: basis, blocking, followUps, disclosure: null,
+          reason: `High checkpoint after cycle ${cyclesUsed} — verify the next repair with a fresh review`,
+        };
+      }
       return {
         decision: "escalate",
         cap,

@@ -55,6 +55,7 @@
  * Run: npx tsx extensions/loop-enforcer/tier-config-parity.test.ts
  */
 
+import { execFileSync } from "node:child_process";
 import { readFileSync, readdirSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -484,13 +485,20 @@ export const CANONICAL_L1_FENCE = [
   "# adversarial-bound: cap=2",
   "BOUND=$CLASS_BOUND",
   "if [ \"${ADVERSARIAL_BOUND:-0}\" = \"1\" ] && [ \"$BOUND\" -gt 2 ]; then BOUND=2; fi",
-  "if [ $CYCLE -gt $BOUND ]; then",
+  "if [ $CYCLE -gt $BOUND ] && ! {",
+  "  [[ \"$BOUND\" = 10 && \"$RISK_CLASS\" = high && \"${ADVERSARIAL_BOUND:-0}\" = 0 &&",
+  "     \"${RESEARCH_CYCLE:-}\" = \"$((CYCLE - 1))\" && \"${ACTIONABLE:-}\" = true &&",
+  "     \"${CYCLE_FILE_COUNT:-}\" =~ ^[1-9][0-9]*$ &&",
+  "     \"${RESEARCH_SOURCE:-}\" =~ [^[:space:]] && \"${RESEARCH_DIRECTION:-}\" =~ [^[:space:]] &&",
+  "     \"${PROGRESS_EVIDENCE:-}\" =~ [^[:space:]] ]]",
+  "}; then",
   "  if [ \"$BOUND\" -eq 0 ]; then EXIT_REASON=\"no-loop-budget\"",
   "  elif [ \"${ADVERSARIAL_BOUND:-0}\" = \"1\" ] && [ \"$BOUND\" -eq 2 ]; then EXIT_REASON=\"adversarial-capped\"",
   "  elif [ \"$BOUND\" -eq 10 ]; then EXIT_REASON=\"cycle-cap\"",
   "  else EXIT_REASON=\"proportional-capped\"; fi",
   "  break",
   "fi",
+  "unset RESEARCH_CYCLE RESEARCH_SOURCE RESEARCH_DIRECTION PROGRESS_EVIDENCE ACTIONABLE",
   "PR_STATE=$(gh pr view $PR_NUMBER --json state --jq '.state' 2>/dev/null || echo \"UNKNOWN\")",
   "if [ \"$PR_STATE\" != \"OPEN\" ]; then EXIT_REASON=\"pr-closed\"; break; fi",
 ].join("\n");
@@ -668,6 +676,41 @@ const MARKDOWN = readFileSync(SKILL_PATH, "utf-8");
 const TABLE = parseReviewCycleTable(MARKDOWN);
 const TIERS: Record<string, TierLike> = TIER_CONFIG;
 const CAPS: Record<string, number> = REVIEW_CYCLE_CAPS;
+
+// Replay only the approved constant. Never interpolate Markdown or fixture data into the program.
+function nextFix(overrides: Record<string, string> = {}): string {
+  return execFileSync("/bin/bash", ["-c", `
+    gh() { echo OPEN; }
+    while true; do
+      ${CANONICAL_L1_FENCE}
+      EXIT_REASON=continue
+      break
+    done
+    echo "$EXIT_REASON"
+  `], {
+    encoding: "utf8",
+    env: {
+      PATH: "/usr/bin:/bin", PR_NUMBER: "1", CLASS_BOUND: "10", CYCLE: "10", LOOP_CYCLES: "10",
+      RISK_CLASS: "high", RESEARCH_CYCLE: "10", RESEARCH_SOURCE: "spec", RESEARCH_DIRECTION: "verify result",
+      PROGRESS_EVIDENCE: "regression passes", CYCLE_FILE_COUNT: "1", ACTIONABLE: "true", ...overrides,
+    },
+  }).trim();
+}
+test("High may continue through ten and beyond with fresh evidence", () => {
+  for (const n of ["9", "10", "11", "37"]) equal(nextFix({ CYCLE: n, RESEARCH_CYCLE: n }), "continue");
+});
+test("Missing proof, stale proof, or an unresolved class cannot extend High", () => {
+  for (const key of ["RESEARCH_SOURCE", "RESEARCH_DIRECTION", "PROGRESS_EVIDENCE"]) equal(nextFix({ [key]: " " }), "cycle-cap");
+  equal(nextFix({ RESEARCH_CYCLE: "9" }), "cycle-cap");
+  equal(nextFix({ CYCLE_FILE_COUNT: "0" }), "cycle-cap");
+  equal(nextFix({ ACTIONABLE: "false" }), "cycle-cap");
+  equal(nextFix({ RISK_CLASS: "unresolved" }), "cycle-cap");
+});
+test("Research never widens adversarial or smaller budgets", () => {
+  equal(nextFix({ ADVERSARIAL_BOUND: "1" }), "adversarial-capped");
+  equal(nextFix({ CLASS_BOUND: "0" }), "no-loop-budget");
+  for (const n of ["3", "5"]) equal(nextFix({ CLASS_BOUND: n }), "proportional-capped");
+});
 
 // ── The canonical table itself ──────────────────────────────────────────────
 
