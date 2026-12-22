@@ -2128,8 +2128,72 @@ function prfixScan(command: string, vars: Map<string, string>, depth: number, in
   if (depth > 8) return null;
   // Braced positional forms contain `{}`, which scanTokens treats as separators; encode them
   // as macro-free sentinels so shift/set -- can mutate the positional list BEFORE expansion.
+  const evalShiftArith = (expr: string): number => {
+    let i = 0;
+    const ws = (): void => { while (i < expr.length && /\s/.test(expr[i])) i++; };
+    const primary = (): number => {
+      ws();
+      if (expr[i] === "(") {
+        i++;
+        const v = addsub();
+        ws();
+        if (expr[i] === ")") i++;
+        return v;
+      }
+      if (expr[i] === "+" || expr[i] === "-") {
+        const sign = expr[i] === "-" ? -1 : 1;
+        i++;
+        return sign * primary();
+      }
+      const m = /^\d+/.exec(expr.slice(i));
+      if (!m) throw new Error("bad");
+      i += m[0].length;
+      return Number(m[0]);
+    };
+    const muldiv = (): number => {
+      let v = primary();
+      for (;;) {
+        ws();
+        if (expr[i] !== "*" && expr[i] !== "/") break;
+        const op = expr[i++];
+        const r = primary();
+        if (op === "/") {
+          if (r === 0) throw new Error("div0");
+          v = Math.trunc(v / r);
+        } else {
+          v *= r;
+        }
+      }
+      return v;
+    };
+    const addsub = (): number => {
+      let v = muldiv();
+      for (;;) {
+        ws();
+        if (expr[i] !== "+" && expr[i] !== "-") break;
+        const op = expr[i++];
+        const r = muldiv();
+        v = op === "+" ? v + r : v - r;
+      }
+      return v;
+    };
+    const v = addsub();
+    ws();
+    if (i !== expr.length) throw new Error("trailing");
+    return v;
+  };
+  const shiftArith = (_m: string, expr: string): string => {
+    if (!/^[0-9\s()+*/-]+$/.test(expr)) return "shift 1";
+    try {
+      const v = evalShiftArith(expr);
+      return Number.isFinite(v) && v >= 0 ? `shift ${Math.floor(v)}` : "shift 1";
+    } catch {
+      return "shift 1";
+    }
+  };
   const encoded = command
-    .replace(/\$\{([@*]):([0-9]+)(?::([0-9]+))?\}/g, (_m, at: string, startRaw: string, lenRaw: string | undefined) =>
+    .replace(/\bshift\s+\$\(\(([^()]*)\)\)/g, shiftArith)
+    .replace(/\$\{([@*]):\s*(-?[0-9]+)(?::\s*(-?[0-9]+))?\}/g, (_m, at: string, startRaw: string, lenRaw: string | undefined) =>
       `$__PRFIXPOS_${at === "*" ? "S" : "A"}_${startRaw}_${lenRaw === undefined ? "x" : lenRaw}__`)
     .replace(/\$\{([0-9]+)\}/g, (_m, nRaw: string) => `$__PRFIXPOS_N_${nRaw}_x__`)
     .replace(/\$\{@\}/g, "$@")
@@ -2179,15 +2243,19 @@ function prfixScan(command: string, vars: Map<string, string>, depth: number, in
   const positionalAll = /^\$(?:@|\*|\{@\}|\{\*\})$/;
   const positionalAt = /\$(?:@|\*|\{@\}|\{\*\})/g;
   const argZeroAt = /\$(?:0|\{0\})/g;
-  const positionalSlice = /^\$\{([@*]):([0-9]+)(?::([0-9]+))?\}$/;
+  const positionalSlice = /^\$\{([@*]):\s*(-?[0-9]+)(?::\s*(-?[0-9]+))?\}$/;
   const sliceValues = (at: string, startRaw: string, lenRaw: string | undefined, pos: string[], zero: string): string[] => {
     const start = Number(startRaw);
-    const all = start === 0 ? [zero, ...pos] : pos.slice(start - 1);
+    let all: string[];
+    if (start < 0) all = pos.slice(start);
+    else if (start === 0) all = [zero, ...pos];
+    else all = pos.slice(start - 1);
     if (lenRaw === undefined) return all;
-    return all.slice(0, Number(lenRaw));
+    const len = Number(lenRaw);
+    return len < 0 ? [] : all.slice(0, len);
   };
-  const posSentinelToken = /^\$__PRFIXPOS_([ASN])_([0-9]+)_([0-9]+|x)__$/;
-  const posSentinelAt = /\$__PRFIXPOS_([ASN])_([0-9]+)_([0-9]+|x)__/g;
+  const posSentinelToken = /^\$__PRFIXPOS_([ASN])_(-?[0-9]+)_(-?[0-9]+|x)__$/;
+  const posSentinelAt = /\$__PRFIXPOS_([ASN])_(-?[0-9]+)_(-?[0-9]+|x)__/g;
   const decodePosSentinel = (kind: string, a: string, b: string): string[] => {
     if (kind === "N") {
       const idx = Number(a);
@@ -2266,7 +2334,7 @@ function prfixScan(command: string, vars: Map<string, string>, depth: number, in
     arch: { optsValue: [], operands: 0 },
     chrt: { optsValue: ["-p", "--pid", "-m", "--max"], operands: 1 },
     numactl: {
-      optsValue: ["--cpunodebind", "--membind", "--physcpubind", "-C", "-N", "--interleave", "--preferred", "--preferred-many", "--weighted-interleave"],
+      optsValue: ["-m", "-i", "-p", "--cpunodebind", "--membind", "--physcpubind", "-C", "-N", "--interleave", "--preferred", "--preferred-many", "--weighted-interleave"],
       operands: 0,
     },
     cgexec: { optsValue: ["-g", "--cgroup"], operands: 0 },
@@ -2428,8 +2496,14 @@ function prfixScan(command: string, vars: Map<string, string>, depth: number, in
         if (n > 0 && positional.length > 0) positional.splice(0, n);
         break;
       }
-      if (wb === "set" && words[i + 1] === "--") {
-        positional.splice(0, positional.length, ...words.slice(i + 2));
+      if (wb === "set") {
+        let k = i + 1;
+        while (k < words.length && words[k].startsWith("-") && words[k] !== "--") {
+          if (words[k] === "-o" || words[k] === "+o") k += 2;
+          else k++;
+        }
+        if (words[k] === "--") k++;
+        if (k < words.length) positional.splice(0, positional.length, ...words.slice(k));
         break;
       }
       if (shellRe.test(w)) {

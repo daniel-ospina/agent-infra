@@ -2692,7 +2692,7 @@ PDH_DIFF="$T/prdh-real.diff"
 printf 'diff --git a/docs/x.md b/docs/x.md\nindex 1111111..2222222 100644\n--- a/docs/x.md\n+++ b/docs/x.md\n@@ -1,3 +1,4 @@\n a\n+b\n c\n d\n' > "$PDH_DIFF"
 PDH_SHA="$(python3 "$NORM1398" < "$PDH_DIFF" | openssl dgst -sha256 | awk '{print $NF}')"
 PDH_TAB="$(printf '\t')"
-PDH_EMPTY_DIGEST="e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca496121b7852b855"
+PDH_EMPTY_DIGEST="e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
 
 run_print_diff_hash() { # <pr> [repo] -> PDH_OUT / PDH_RC
     PDH_OUT="$(PATH="$T/bin:$PATH" GH_STUB_LOG="$LOG" \
@@ -3061,7 +3061,7 @@ assert_eq "${CC_OUT%%"$CC_TAB"*}" "unreadable" "11.13k3 …reports 'unreadable',
 unset STUB_DIFF_FAIL
 # (k4) THE IDENTITY RULE STILL APPLIES: the empty-body constant would make every
 # record match every PR, so it is `nodigest`, not a carry — however it was supplied.
-run_check_carry_pair 424930 "$CC_REPO" "$CC_PRIOR" "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca496121b7852b855"
+run_check_carry_pair 424930 "$CC_REPO" "$CC_PRIOR" "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
 assert_eq "$CC_RC" "5" "11.13k4 the EMPTY-BODY constant is refused even when a caller supplies it (exit 5)"
 assert_eq "${CC_OUT%%"$CC_TAB"*}" "nodigest" "11.13k4 …reports 'nodigest', not a carry"
 # (k5) THE SUPPLIED PAIR IS THE QUESTION, NOT A HINT — a record file on this box
@@ -10469,7 +10469,7 @@ run_record_delta $ED3 "$DG_HEAD" "delta:$DG_BASE..$DG_HEAD+comment:42510601" \
 assert_eq "$RECORD_RC" "3" "20d3 a verdict predating the newest AUTHORED commit is refused (rc 3)"
 [ ! -f "$(Q2 $ED3)" ] && ok "20d3 no record written" || bad "20d3 a record was written for a verdict that never saw the authored work"
 # 20d4 an UNREADABLE base refuses rather than classifying itself.
-ED4=425147; rm -f "$(Q2 $ED4)"
+ED4=425107; rm -f "$(Q2 $ED4)"
 run_record_delta $ED4 "$DG_HEAD" "delta:$DG_A1..$DG_HEAD" STUB_BASE_PAIR_FAIL=1
 assert_eq "$RECORD_RC" "3" "20d4 an unreadable BASE refuses (rc 3, no self-classification)"
 assert_contains "$RECORD_ERR" "could not read the PR's BASE" "20d4 the refusal names the missing input"
@@ -10718,7 +10718,7 @@ git -C "$DG_FOREIGN" remote add origin 'git@github.com:daniel-ospina/tortoise.gi
 run_record_delta $EH4 "$DG_HEAD" "delta:$DG_A1..$DG_HEAD" DELTA_GIT_DIR="$DG_FOREIGN" STUB_CHECKS_ROWS=
 assert_eq "$RECORD_RC" "3" "20h4 a checkout of a DIFFERENT repo is refused (rc 3)"
 assert_contains "$RECORD_ERR" "cannot read the range from a checkout of" "20h4 the refusal names the checkout binding"
-EH5=425147; rm -f "$(Q2 $EH5)"
+EH5=425134; rm -f "$(Q2 $EH5)"
 run_record_delta $EH5 "$DG_HEAD" "delta:$DG_A1..$DG_HEAD" DELTA_GIT_DIR="$T/not-a-repo"
 assert_eq "$RECORD_RC" "3" "20h4 a directory that is not a checkout is refused (rc 3)"
 
@@ -14208,7 +14208,7 @@ mut_check() { # <label> <pr> <sha> <ref> <expect: accepted|refused|accepted-cons
         if [ "$expect" = "accepted-constant" ]; then
             local md
             md="$(sed -n 's/.*"delta_digest":"\([0-9a-f]*\)".*/\1/p' "$(Q2 $pr)" 2>/dev/null | head -1)"
-            assert_eq "$md" "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca496121b7852b855" \
+            assert_eq "$md" "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855" \
                 "20g $label: the mutant minted the sha256-of-EMPTY constant (one digest for every empty range)"
         fi
     else
