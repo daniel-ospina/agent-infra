@@ -9,7 +9,10 @@
 # A repo is "linked" when it contains a `.agent-infra-version` file (written by
 # `agent-infra init` / `agent-infra update`). For each linked repo this runs
 # `agent-infra update` from inside it, which refreshes symlinks, copies missing
-# templates (AGENTS.md, .mcp.json, .husky/), and bumps the version pin.
+# templates (AGENTS.md, .mcp.json, .husky/), refreshes a materialized AGENTS.md
+# base head via materialize-agents.sh --merge (repo tail preserved; marker-less
+# legacy files are preserved for curated --new migration), and bumps the
+# version pin. One propagation path for the harness and the master AGENTS.base.md.
 #
 # Repos are resolved under $AGENT_INFRA_REPOS_ROOT (default ~/Documents/GitHub);
 # override the env var to include repos outside the default location.
