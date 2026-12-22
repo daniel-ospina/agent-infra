@@ -287,6 +287,7 @@ cleanup_on_exit() {
 }
 trap cleanup_on_exit EXIT
 
+preflight_record_target "$HARNESS_PIN_FILE"
 preflight_record_target "$HARNESS_PIN"
 preflight_record_target "$O/HARNESS-PIN"
 CELL_HOME_FOR_PIN="${MAC_SELF_PIN_CELL_HOME:-$_HOME}"
@@ -433,8 +434,11 @@ xml_esc() { printf '%s' "$1" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&
 
 repair_plist() {
   local old_prog="" new_prog="$O/orch-pin-exec.sh" old_tag new_tag d tmp mode_src
-  [ -f "$PLIST" ] || { log "no installed launchd plist at $PLIST — nothing to repair"; return 0; }
+  if [ ! -e "$PLIST" ] && [ ! -L "$PLIST" ]; then
+    log "no installed launchd plist at $PLIST — nothing to repair"; return 0
+  fi
   [ -L "$PLIST" ] && fatal "installed launchd plist $PLIST is a SYMLINK — refusing to rewrite through it"
+  { [ -e "$PLIST" ] && [ ! -f "$PLIST" ]; } && fatal "installed launchd plist $PLIST is NOT A REGULAR FILE — refusing to rewrite it"
   [ -r "$PLIST" ] || fatal "installed launchd plist $PLIST is UNREADABLE — cannot check its program"
   old_prog="$(plist_program "$PLIST")"
   [ -n "$old_prog" ] || fatal "cannot parse the program from installed launchd plist $PLIST — refusing to call it healthy"

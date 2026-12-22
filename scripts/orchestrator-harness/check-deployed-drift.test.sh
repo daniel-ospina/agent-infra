@@ -1402,6 +1402,7 @@ git -C "$STAMP16" show "$S16C1:scripts/orchestrator-harness/a.sh" > "$S16EXP/a.s
 PAY16="$( ( cd "$S16EXP" && for f in *.sh; do $SHA_CMD "$f"; done ) | $SHA_CMD | awk '{print $1}' )"
 printf '{"version":1,"surface":"laptop","commit":"%s","payloadSha256":"%s","agentInfraDirty":false}\n' \
   "$S16C1" "$PAY16" > "$O16/.agent-infra-stamp.json"
+( cd "$TMP/o16" && $G add scripts/orchestrator-harness/.agent-infra-stamp.json && $G commit -q -m stamp ) >/dev/null 2>&1
 printf '%s\n' "$O16" > "$TMP/pinfile-self16"
 OUT="$(HOME="$EMPTYHOME" CELL_HOME="" HARNESS_PIN="" HARNESS_PIN_DIR="" HARNESS_PIN_FILE="$TMP/pinfile-self16" \
   bash "$DRIFT" --o "$O16" --repo "$STAMP16" --ref main --rel scripts/orchestrator-harness --no-fetch 2>&1)"; RC=$?
