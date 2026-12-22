@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/fix-4865-mac-provenance.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/4865-mac-provenance"
+    },
+    {
+      "kind": "sha",
+      "value": "03b5aa8421ce62d9a73537bfa467e371bad7ea1a"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/agent-infra-main/.worktrees/fix-4865-mac-provenance"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 2061,
+  "ended_at": 1797917261,
+  "exit_code": 0,
+  "heartbeat_at": 1797917261,
+  "host": "pi-cell-5",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-5.kbg-fix-4865-mac-provenance-1797915200-p914004-24d51783",
+  "lease_until": 1797953861,
+  "pid": 914004,
+  "reason": null,
+  "repo": "daniel-ospina/agent-infra",
+  "schema": 1,
+  "started_at": 1797915200,
+  "state": "DONE",
+  "tag": "fix-4865-mac-provenance",
+  "worktree": "/home/cmux/agent-infra-main/.worktrees/fix-4865-mac-provenance"
+}
