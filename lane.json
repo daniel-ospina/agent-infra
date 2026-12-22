@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/prd-daniel-ospina-tortoise-17076.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/17075-map-errors"
+    },
+    {
+      "kind": "sha",
+      "value": "acd5623afd493759516b04fc8ac0104424da5ae4"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/prd-17076"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 154,
+  "ended_at": 1797961289,
+  "exit_code": 0,
+  "heartbeat_at": 1797961289,
+  "host": "pi-cell-1",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "pi-cell-1.kprfix-prd-daniel-ospina-tortoise-17076-1797961135-p3386168-383a5bd6",
+  "lease_until": 1797997889,
+  "pid": 3386168,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797961135,
+  "state": "DONE",
+  "tag": "prd-daniel-ospina-tortoise-17076",
+  "worktree": "/home/cmux/tortoise/.worktrees/prd-17076"
+}
