@@ -257,7 +257,7 @@ preflight_record_target() { # preflight_record_target <path>
   mkdir -p "$d" 2>/dev/null || fatal "cannot create $d for pin record $p"
   [ -w "$d" ] || fatal "cannot write in $d for pin record $p"
 }
-SCRATCH_PIN_DIR="$(mktemp -d 2>/dev/null)" || fatal "cannot create a scratch dir for the materialised pin record"
+SCRATCH_PIN_DIR="$(mktemp -d "${TMPDIR:-/tmp}/mac-self-pin.scratch.XXXXXX" 2>/dev/null)" || fatal "cannot create a scratch dir for the materialised pin record"
 SCRATCH_PIN_FILE="$SCRATCH_PIN_DIR/.harness-path"
 rollback_records_pre() { # 0 only when every pre-run record was restored
   local ok=0
@@ -369,7 +369,7 @@ if [ -z "${_reconciled:-}" ]; then
     [ "$_sha" = "$TARGET" ] && continue
     git -C "$REPO" cat-file -e "${_sha}^{commit}" 2>/dev/null || continue
     [ -n "$_cur_prov_commit" ] && [ "$_cur_prov_commit" = "$_sha" ] && continue
-    _rtmp="$(mktemp -d 2>/dev/null)" || _rtmp=""
+    _rtmp="$(mktemp -d "${TMPDIR:-/tmp}/mac-self-pin.recon.XXXXXX" 2>/dev/null)" || _rtmp=""
     if [ -n "$_rtmp" ] && ( cd "$REPO" && git archive "$_sha" scripts/orchestrator-harness ) | tar -x -C "$_rtmp" 2>/dev/null; then
       if _recon_out="$(bash "$PIN_HARNESS/harness-provenance.sh" write --o "$O" --src "$_rtmp/scripts/orchestrator-harness" --commit "$_sha" --source-dirty false --origin "$_origin_recon" 2>&1)"; then
         log "reconciled an unrecorded prior pin sync: provenance recorded from commit $_sha before syncing $TARGET_SHORT"
@@ -413,15 +413,7 @@ fi
 PROV_COMMIT_VAL=""
 [ -f "$O/.harness-provenance" ] && PROV_COMMIT_VAL="$(sed -n 's/^commit=//p' "$O/.harness-provenance" 2>/dev/null | head -1)"
 if [ "$PROV_COMMIT_VAL" != "$TARGET" ]; then
-  if write_records_target; then
-    fatal "the deploy verified but $O/.harness-provenance names ${PROV_COMMIT_VAL:-<absent>}, not $TARGET_SHORT — pin records kept at $TARGET_SHORT but provenance is NOT truthful"
-  else
-    if rollback_records_pre; then
-      fatal "the deploy verified but $O/.harness-provenance names ${PROV_COMMIT_VAL:-<absent>}, not $TARGET_SHORT — and the pin records could NOT be updated (prior records restored)"
-    else
-      fatal "the deploy verified but $O/.harness-provenance names ${PROV_COMMIT_VAL:-<absent>}, not $TARGET_SHORT — pin record write failed and rollback was INCOMPLETE; restore the pin records manually"
-    fi
-  fi
+  fatal "the deploy verified but $O/.harness-provenance names ${PROV_COMMIT_VAL:-<absent>}, not $TARGET_SHORT — refusing to advance live pin records (left at their pre-run values)"
 fi
 
 # ── 4. write the pin dir + sha records atomically, only after the sync verified ────────────────

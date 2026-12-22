@@ -1399,11 +1399,12 @@ printf 'v1\n' > "$STAMP17/scripts/orchestrator-harness/a.sh"
 S1SHA="$(git -C "$STAMP17" rev-parse HEAD)"
 PAY17="$( ( cd "$STAMP17/scripts/orchestrator-harness" && for f in *.sh; do $SHA_CMD "$f"; done ) | $SHA_CMD | awk '{print $1}' )"
 printf 'v2\n' > "$STAMP17/scripts/orchestrator-harness/a.sh"
+printf '#!/usr/bin/env python3\nprint("v2")\n' > "$STAMP17/scripts/orchestrator-harness/b.py"
 ( cd "$STAMP17" && $G add -A && $G commit -q -m s2 ) >/dev/null 2>&1
 S2SHA="$(git -C "$STAMP17" rev-parse HEAD)"
 git -C "$STAMP17" worktree add --detach "$TMP/pinwt17" "$S2SHA" >/dev/null 2>&1
 PIN17="$TMP/pinwt17/scripts/orchestrator-harness"
-cp "$PIN17/a.sh" "$O17/a.sh"
+cp "$PIN17/a.sh" "$O17/a.sh"; cp "$PIN17/b.py" "$O17/b.py"
 printf '{"version":1,"surface":"laptop","commit":"%s","payloadSha256":"%s","agentInfraDirty":false}\n' "$S1SHA" "$PAY17" > "$O17/.agent-infra-stamp.json"
 printf '%s\n' "$PIN17" > "$TMP/pinfile17"
 OUT="$(HOME="$EMPTYHOME" CELL_HOME="" HARNESS_PIN="" HARNESS_PIN_DIR="" HARNESS_PIN_FILE="$TMP/pinfile17" \
@@ -1422,6 +1423,13 @@ printf 'hand-extra\n' > "$O17/b.sh"
 OUT="$(HOME="$EMPTYHOME" CELL_HOME="" HARNESS_PIN="" HARNESS_PIN_DIR="" HARNESS_PIN_FILE="$TMP/pinfile17" \
   bash "$DRIFT" --o "$O17" --repo "$STAMP17" --ref main --rel scripts/orchestrator-harness --no-fetch 2>&1)"; RC=$?
 ck "12t: an extra hand-added *.sh defeats the aggregate pin match (UNCOMMITTED EDIT)" \
+   "$(if [ "$RC" -eq 1 ] && qF 'UNCOMMITTED EDIT' "$OUT" && ! qF 'STALE-RECORD' "$OUT"; then echo 0; else echo 1; fi)"
+# A hand edit to a shipped non-.sh file must also defeat the aggregate pin match.
+rm -f "$O17/b.sh"
+printf '#!/usr/bin/env python3\nprint("HAND-EDIT")\n' > "$O17/b.py"
+OUT="$(HOME="$EMPTYHOME" CELL_HOME="" HARNESS_PIN="" HARNESS_PIN_DIR="" HARNESS_PIN_FILE="$TMP/pinfile17" \
+  bash "$DRIFT" --o "$O17" --repo "$STAMP17" --ref main --rel scripts/orchestrator-harness --no-fetch 2>&1)"; RC=$?
+ck "12t: a hand-edited shipped .py defeats the aggregate pin match (UNCOMMITTED EDIT)" \
    "$(if [ "$RC" -eq 1 ] && qF 'UNCOMMITTED EDIT' "$OUT" && ! qF 'STALE-RECORD' "$OUT"; then echo 0; else echo 1; fi)"
 
 # ⛔ MEMBERSHIP IS READ FROM WHAT THE RUNNER EXECUTES, NOT FROM ITS TEXT (#2838). This check used to

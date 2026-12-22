@@ -968,6 +968,15 @@ case "$RECORD_KIND" in
             _pinok=0; break
           done
         fi
+        if [ "$_pinok" = 1 ]; then
+          for _of in "$O"/*.py "$O"/*.mjs "$O"/gh-app-token "$O"/gh-rest/gh "$O"/gh-limit/gh; do
+            [ -f "$_of" ] || continue
+            _ob="${_of#$O/}"
+            if [ -f "$_pinh/$_ob" ] && cmp -s "$_of" "$_pinh/$_ob"; then continue; fi
+            if git -C "$REPO" show "$TIP:$REL/$_ob" > "$TMPD/extra-want" 2>/dev/null && cmp -s "$_of" "$TMPD/extra-want"; then continue; fi
+            _pinok=0; break
+          done
+        fi
         if [ "$_pincount" -gt 0 ] && [ "$_pinok" = 1 ]; then _stamp_pin_match="$_pinh"; break; fi
       done
       if [ -n "$_stamp_pin_match" ]; then
