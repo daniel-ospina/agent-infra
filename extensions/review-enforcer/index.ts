@@ -2454,14 +2454,14 @@ function prfixScan(command: string, vars: Map<string, string>, depth: number, in
     const rawWords = argWords(start, end);
     const words: string[] = [];
     const rawAtIndex: string[] = [];
-    const posExpanded: boolean[] = [];
+    const posSlice: boolean[] = [];
     for (const rw of rawWords) {
+      const sliceWord = /\$__PRFIXPOSX_[AS]_/.test(rw.word);
       const expanded = expandPositionalWords(rw.word, rw.quoted);
-      const changed = expanded.length !== 1 || expanded[0] !== rw.word;
       for (let z = 0; z < expanded.length; z++) {
         words.push(expanded[z]);
         rawAtIndex.push(z === 0 ? rw.raw : "");
-        posExpanded.push(changed);
+        posSlice.push(sliceWord);
       }
     }
     if (unresolvedPositional) return "a non-literal positional expansion";
@@ -2982,7 +2982,7 @@ function prfixScan(command: string, vars: Map<string, string>, depth: number, in
       if (w && !w.startsWith("-")) {
         const hit = inspectPrfixScriptFile(w);
         if (hit) return hit;
-        if (posExpanded[i] && i + 1 < words.length) {
+        if (posSlice[i] && i + 1 < words.length) {
           const restHit = prfixScan(words.slice(i + 1).join(" "), vars, depth + 1, inScript, positional, argZero);
           if (restHit) return restHit;
         }
