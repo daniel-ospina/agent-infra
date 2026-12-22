@@ -115,7 +115,27 @@ done
 
 T="$(mktemp -d "${TMPDIR:-/tmp}/reap-aw-test.XXXXXX")" || exit 1
 T="$(cd "$T" && pwd -P)"
-trap 'chmod -R u+rwX "$T" 2>/dev/null; rm -rf "$T"' EXIT
+# ⛔ HOW THIS SUITE CAN CREATE A FIXTURE OWNED BY ANOTHER UID (case L4's real-owner arm): root, or a
+# passwordless sudo. Declared when absent — the seam arm (L1–L3) carries the preserve branch there.
+FOREIGN_MECH=""
+if [ "$(id -u)" = 0 ]; then FOREIGN_MECH=root
+elif sudo -n true 2>/dev/null; then FOREIGN_MECH=sudo; fi
+as_priv() { if [ "$FOREIGN_MECH" = root ]; then "$@"; else sudo -n "$@"; fi; }
+priv_age() { # <path> <minutes> — age a fixture we may not own (chown'ed fixtures in case L4)
+    local when=$(( $(date +%s) - $2 * 60 ))
+    as_priv touch -d "@$when" "$1" 2>/dev/null \
+        || as_priv touch -t "$(date -u -d "@$when" +%Y%m%d%H%M 2>/dev/null || date -u -r "$when" +%Y%m%d%H%M 2>/dev/null || printf 202001010000)" "$1" 2>/dev/null \
+        || true
+}
+cleanup_T() {
+    chmod -R u+rwX "$T" 2>/dev/null
+    rm -rf "$T" 2>/dev/null || true
+    if [ -n "$FOREIGN_MECH" ]; then
+        if [ "$FOREIGN_MECH" = root ]; then rm -rf "$T" 2>/dev/null || true
+        else sudo -n rm -rf "$T" 2>/dev/null || true; fi
+    fi
+}
+trap cleanup_T EXIT
 # ⛔ THE BOX'S OWN HARNESS ENV MUST NOT LEAK IN: a cell exports CELL_HOME, and a present-but-unparseable
 # stamp makes the owner REFUSE (exit 3) — the trap its sibling suite documents. A case must fail for
 # the code's reason, never the box's.
@@ -133,6 +153,7 @@ trap 'chmod -R u+rwX "$T" 2>/dev/null; rm -rf "$T"' EXIT
 # `REAP_AW_STATE_DIR` are set per-invocation by `pass()`, so they are listed here too and re-set there.
 unset CELL_HOME REAP_AW_STAMP REAP_AW_DIRTY REAP_AW_ROOTS REAP_AW_AGED_MINUTES \
       REAP_AW_BUDGET_SECONDS REAP_AW_GITLESS_MAX REAP_AW_GITLESS_KEEP REAP_AW_PROC_ROOT \
+      REAP_AW_TEST_NOT_OWNED \
       REAP_AW_DRY_RUN REAP_AW_GIT_TIMEOUT REAP_AW_LIVE_PATHS REAP_AW_LOCK_STALE_SECONDS \
       REAP_AW_LOG REAP_AW_STATE_DIR LP_PROC_ROOT LP_CENSUS_MECH \
       REAP_AW_CELL_HOME_DEFAULT LP_CENSUS_UNAVAILABLE LP_LS_PROBE LP_LSOF_PROBE LP_PS_PROBE 2>/dev/null || true
@@ -768,6 +789,140 @@ case_k() { # <owner-script>
     return $((CASE_FAIL > 0))
 }
 
+# ── L: a directory this pass does NOT OWN is preserved, never attempted, never failed (#4907) ──
+# THE MEASURED DEFECT: on macOS /private/tmp (sticky, owned by root) the hourly pass logged
+# `REMOVAL FAILED /private/tmp/Centauri age=1853m` (uid=0, mode 0777) and exited 4 every hour.
+# POSIX unlink(2): with S_ISVTX on the containing directory a non-owner can never unlink a foreign
+# entry whatever its mode — so the old `chmod -R` + `rm -rf` could only destroy the user-owned
+# children of a 0777 foreign tree and then fail the rmdir (measured 2026-12-22). L1–L3 use the
+# preserve-only seam (`REAP_AW_TEST_NOT_OWNED`, any single-user box); L4 uses a REAL chown'ed
+# fixture where privilege exists and exercises `[ -O ]` itself.
+case_l() { # <owner-script>
+    local owner="$1" root seam
+    UNDER_TEST="$owner"
+    # ── L1 (seam): every entry is AGED, so only the ownership gate can preserve the foreign ones ──
+    newfixture l || { case_check 1 "fixture could not be built"; return 1; }
+    root="$FB/root"
+    mk_gitless "$root" a-foreign >/dev/null
+    printf 'user data\n' >"$root/a-foreign/child-user-file"
+    mkdir -p "$root/b-foreign-linked"
+    printf 'gitdir: %s\n' "$FB/no-such-gitdir/.git/worktrees/x" >"$root/b-foreign-linked/.git"
+    printf 'linked content\n' >"$root/b-foreign-linked/keep-me"
+    mkdir -p "$root/c-foreign-gitbelow/inner/.git"
+    mk_gitless "$root" d-owned >/dev/null
+    printf 'owned content\n' >"$root/d-owned/content.txt"
+    age_path "$root/a-foreign" 400
+    age_path "$root/b-foreign-linked" 400
+    age_path "$root/c-foreign-gitbelow" 400
+    age_path "$root/d-owned" 400
+    seam="$root/a-foreign:$root/b-foreign-linked:$root/c-foreign-gitbelow"
+    OUT="$(HOME="$FB/home" CELL_HOME="" REAP_AW_STATE_DIR="$FB/state" REAP_AW_LOG="$FB/state/log" \
+           REAP_AW_PROC_ROOT="$FB/proc" REAP_AW_TEST_NOT_OWNED="$seam" \
+           bash "$owner" --root "$root" --include-gitless 2>&1)"; OUT_RC=$?
+    [ -n "${AW_DEBUG:-}" ] && printf '%s\n' "$OUT" >&2
+    case_check "$([ "$OUT_RC" = 0 ] && echo 0 || echo 1)" "L1 the dry-run pass exits 0 (rc=$OUT_RC)"
+    case_check "$(grep -qF "KEPT   $root/a-foreign reason=not-owned" <<<"$OUT" && echo 0 || echo 1)" \
+               "L1 a foreign gitless tree is KEPT BY NAME as not-owned (reason=not-owned)"
+    case_check "$(grep -qF "KEPT   $root/b-foreign-linked reason=not-owned" <<<"$OUT" && echo 0 || echo 1)" \
+               "L1 a foreign LINKED worktree (.git file) is KEPT BY NAME too — the gate covers both arms"
+    case_check "$(grep -qF "KEPT   $root/c-foreign-gitbelow reason=not-owned" <<<"$OUT" && echo 0 || echo 1)" \
+               "L1 a foreign tree with a nested .git says not-owned, NOT git-below (the gate precedes git_below)"
+    case_check "$(grep -q 'reason=git-below' <<<"$OUT" && echo 1 || echo 0)" \
+               "L1 git_below never ran on the foreign tree (no reason=git-below)"
+    case_check "$(grep -qF "remove $root/a-foreign" <<<"$OUT" && echo 1 || echo 0)" \
+               "L1 a foreign tree is never advertised as removable in dry-run"
+    case_check "$(grep -qF "remove $root/b-foreign-linked" <<<"$OUT" && echo 1 || echo 0)" \
+               "L1 nor is the foreign linked worktree"
+    case_check "$(grep -qF "remove $root/d-owned" <<<"$OUT" && echo 0 || echo 1)" \
+               "L1 the aged OWNED sibling IS a candidate (non-vacuity)"
+    case_check "$(grep -q '^SUMMARY .*failed=0 not_owned=3 ' <<<"$OUT" && echo 0 || echo 1)" \
+               "L1 the dry-run SUMMARY reports not_owned=3 and failed=0"
+    OUT="$(HOME="$FB/home" CELL_HOME="" REAP_AW_STATE_DIR="$FB/state" REAP_AW_LOG="$FB/state/log" \
+           REAP_AW_PROC_ROOT="$FB/proc" REAP_AW_TEST_NOT_OWNED="$seam" \
+           bash "$owner" --root "$root" --include-gitless --apply 2>&1)"; OUT_RC=$?
+    [ -n "${AW_DEBUG:-}" ] && printf '%s\n' "$OUT" >&2
+    case_check "$([ "$OUT_RC" = 0 ] && echo 0 || echo 1)" "L1 the armed pass exits 0 with foreign entries present (rc=$OUT_RC)"
+    case_check "$([ -d "$root/a-foreign" ] && [ -f "$root/a-foreign/child-user-file" ] && echo 0 || echo 1)" \
+               "L1 --apply leaves the foreign gitless tree AND its child content untouched"
+    case_check "$([ -d "$root/b-foreign-linked" ] && [ -f "$root/b-foreign-linked/keep-me" ] && echo 0 || echo 1)" \
+               "L1 --apply leaves the foreign linked worktree untouched"
+    case_check "$([ -d "$root/c-foreign-gitbelow" ] && echo 0 || echo 1)" \
+               "L1 --apply leaves the foreign nested-git tree untouched"
+    case_check "$([ ! -e "$root/d-owned" ] && echo 0 || echo 1)" \
+               "L1 --apply reaped the aged owned sibling (non-vacuity)"
+    case_check "$(grep -q '^SUMMARY .*reaped=1 kept=3 failed=0 not_owned=3 ' <<<"$OUT" && echo 0 || echo 1)" \
+               "L1 the record credits 1 reap, 3 keeps, 0 failures and not_owned=3"
+    case_check "$(grep -q 'REMOVAL FAILED' <<<"$OUT" && echo 1 || echo 0)" \
+               "L1 no REMOVAL FAILED row was printed for a foreign directory"
+    case_check "$(grep -q 'REMOVAL FAILED' "$FB/state/log" && echo 1 || echo 0)" \
+               "L1 and the persistent pass log carries no REMOVAL FAILED either"
+    # ── L2: ownership costs NO gitless ceiling unit, in either sort order (both entries AGED) ────
+    newfixture l2 || { case_check 1 "l2 fixture could not be built"; return 1; }
+    root="$FB/root"
+    mk_gitless "$root" a-foreign-before >/dev/null
+    mk_gitless "$root" b-owned >/dev/null
+    mk_gitless "$root" z-foreign-after >/dev/null
+    age_path "$root/a-foreign-before" 400; age_path "$root/b-owned" 400; age_path "$root/z-foreign-after" 400
+    OUT="$(HOME="$FB/home" CELL_HOME="" REAP_AW_STATE_DIR="$FB/state" REAP_AW_LOG="$FB/state/log" \
+           REAP_AW_PROC_ROOT="$FB/proc" REAP_AW_GITLESS_MAX=1 \
+           REAP_AW_TEST_NOT_OWNED="$root/a-foreign-before:$root/z-foreign-after" \
+           bash "$owner" --root "$root" --include-gitless 2>&1)"; OUT_RC=$?
+    [ -n "${AW_DEBUG:-}" ] && printf '%s\n' "$OUT" >&2
+    case_check "$([ "$OUT_RC" = 0 ] && echo 0 || echo 1)" "L2 the GITLESS_MAX=1 pass exits 0 (rc=$OUT_RC)"
+    case_check "$(grep -qF "remove $root/b-owned" <<<"$OUT" && echo 0 || echo 1)" \
+               "L2 with GITLESS_MAX=1 the owned tree is still classified — a foreign entry costs no ceiling unit"
+    case_check "$(grep -q 'reason=gitless-cap' <<<"$OUT" && echo 1 || echo 0)" \
+               "L2 and no entry is refused by the ceiling (order-independent)"
+    case_check "$([ "$(grep -c 'reason=not-owned' <<<"$OUT")" = 2 ] && echo 0 || echo 1)" \
+               "L2 both foreign entries are reported not-owned (one before and one after the owned tree)"
+    # ── L3: the ownership guard does not swallow a REAL removal failure (positive control) ───────
+    newfixture l3 || { case_check 1 "l3 fixture could not be built"; return 1; }
+    root="$FB/root"
+    mk_gitless "$root" a-owned >/dev/null
+    age_path "$root/a-owned" 400
+    chmod 555 "$root"
+    OUT="$(HOME="$FB/home" CELL_HOME="" REAP_AW_STATE_DIR="$FB/state" REAP_AW_LOG="$FB/state/log" \
+           REAP_AW_PROC_ROOT="$FB/proc" bash "$owner" --root "$root" --include-gitless --apply 2>&1)"; OUT_RC=$?
+    chmod 755 "$root"
+    [ -n "${AW_DEBUG:-}" ] && printf '%s\n' "$OUT" >&2
+    case_check "$([ "$OUT_RC" = 4 ] && echo 0 || echo 1)" "L3 an unremovable OWNED tree still exits 4 (rc=$OUT_RC)"
+    case_check "$(grep -qF "ERR    $root/a-owned reason=remove-failed" <<<"$OUT" && echo 0 || echo 1)" \
+               "L3 and names reason=remove-failed for it"
+    case_check "$(grep -q '^SUMMARY .*failed=1 not_owned=0 ' <<<"$OUT" && echo 0 || echo 1)" \
+               "L3 failed=1 stays a removal failure; not_owned=0 (the two are distinct)"
+    case_check "$(grep -q 'REMOVAL FAILED' "$FB/state/log" && echo 0 || echo 1)" \
+               "L3 the real failure still reaches the REMOVAL FAILED ledger"
+    # ── L4 (real ownership): NO seam — a chown'ed fixture exercises `[ -O ]` itself ──────────────
+    if [ -z "$FOREIGN_MECH" ]; then
+        printf '     ⏭️  note L4: not uid 0 and no passwordless sudo — the REAL foreign-owner arm is NOT asserted here (L1-L3 carry the preserve branch)\n'
+    else
+        newfixture l4 || { case_check 1 "l4 fixture could not be built"; return 1; }
+        root="$FB/root"
+        mkdir -p "$root/ForeignDir"
+        printf 'user data\n' >"$root/ForeignDir/child-user-file"
+        mkdir -p "$root/OwnedDir"
+        printf 'owned data\n' >"$root/OwnedDir/owned-file"
+        local foreign_uid=0
+        [ "$(id -u)" = 0 ] && foreign_uid=65534
+        as_priv chown root:root "$root" || { case_check 1 "l4 chown root failed"; return 1; }
+        as_priv chown "$foreign_uid" "$root/ForeignDir" || { case_check 1 "l4 chown foreign failed"; return 1; }
+        as_priv chmod 1777 "$root"; as_priv chmod 0777 "$root/ForeignDir"
+        priv_age "$root/ForeignDir" 400
+        priv_age "$root/OwnedDir" 400
+        OUT="$(HOME="$FB/home" CELL_HOME="" REAP_AW_STATE_DIR="$FB/state" REAP_AW_LOG="$FB/state/log" \
+               REAP_AW_PROC_ROOT="$FB/proc" bash "$owner" --root "$root" --include-gitless --apply 2>&1)"; OUT_RC=$?
+        [ -n "${AW_DEBUG:-}" ] && printf '%s\n' "$OUT" >&2
+        case_check "$([ "$OUT_RC" = 0 ] && echo 0 || echo 1)" "L4 the armed pass exits 0 with a REAL foreign-owned tree (rc=$OUT_RC)"
+        case_check "$([ -d "$root/ForeignDir" ] && [ -f "$root/ForeignDir/child-user-file" ] && echo 0 || echo 1)" \
+                   "L4 the REAL foreign-owned tree AND its user-owned child survive (the measured partial-destruction hazard)"
+        case_check "$(grep -qF "KEPT   $root/ForeignDir reason=not-owned (owner uid=$foreign_uid," <<<"$OUT" && echo 0 || echo 1)" \
+                   "L4 the row names the REAL foreign owner uid ($foreign_uid) read through stat"
+        case_check "$(grep -q '^SUMMARY .*reaped=1 kept=1 failed=0 not_owned=1 ' <<<"$OUT" && echo 0 || echo 1)" \
+                   "L4 the owned sibling was reaped and the foreign one counted not_owned=1, failed=0"
+    fi
+    return $((CASE_FAIL > 0))
+}
+
 # ── the suite ────────────────────────────────────────────────────────────────────────────────────────────────
 printf '\nreap-abandoned-worktrees.test.sh — the gitless BOUND (#3278)\n\n'
 
@@ -782,6 +937,7 @@ expect_pass "H the LINKED arm's time bound precedes its census, not just the git
 expect_pass "I an exhausted ceiling short-circuits the SCAN, not just the census" case_i "$OWNER"
 expect_pass "J the budget gates the REMOVAL, not only the census" case_j "$OWNER"
 expect_pass "K the ceiling AND the time bound are per root" case_k "$OWNER"
+expect_pass "L a directory this pass does not OWN is preserved, never attempted, never failed (#4907)" case_l "$OWNER"
 
 # ═══ mutations — one per half of the change ══════════════════════════════════════════════════
 # MUT_CAP removes the ceiling entirely (the #3278 P3 shape this PR deliberately does NOT ship). If case
@@ -980,6 +1136,39 @@ if apply_mutation "$OWNER" "$T/mut-root-budget/reap-abandoned-worktrees.sh" \
         case_k "$T/mut-root-budget/reap-abandoned-worktrees.sh"
 else
     bad "MUT_ROOT_BUDGET could not be applied — the budget's per-root scoping is not being checked"
+fi
+
+# MUT_NOT_OWNED removes the ownership preserve branch: a not-owned entry falls through to the
+# normal classification and (for the aged fixtures) to removal — case L must go RED.
+MUT_NOT_OWNED='s|^        if ! owned_by_pass "\$d"; then$|        if false; then|'
+if apply_mutation "$OWNER" "$T/mut-not-owned/reap-abandoned-worktrees.sh" -e "$MUT_NOT_OWNED"; then
+    expect_fail "MUT_NOT_OWNED the ownership gate removed — case L must go RED" case_l "$T/mut-not-owned/reap-abandoned-worktrees.sh"
+else
+    bad "MUT_NOT_OWNED could not be applied — the ownership gate is not being checked any more"
+fi
+
+# MUT_NOT_OWNED_ARMS confines the gate to the gitless arm (skips .git-file entries): the foreign
+# LINKED worktree fixture in case L must go RED.
+MUT_NOT_OWNED_ARMS='s|^        if ! owned_by_pass "\$d"; then$|        if ! owned_by_pass "$d" \&\& [ ! -f "$d/.git" ]; then|'
+if apply_mutation "$OWNER" "$T/mut-not-owned-arms/reap-abandoned-worktrees.sh" -e "$MUT_NOT_OWNED_ARMS"; then
+    expect_fail "MUT_NOT_OWNED_ARMS the gate covers only the gitless arm — case L must go RED (foreign linked worktree)" case_l "$T/mut-not-owned-arms/reap-abandoned-worktrees.sh"
+else
+    bad "MUT_NOT_OWNED_ARMS could not be applied — the both-arms coverage is not being checked"
+fi
+
+# MUT_NOT_OWNED_PRED replaces the builtin ownership test with an always-true one: the seam arm
+# cannot see it (a seam-listed path is refused before [ -O ]), so this is caught by the REAL-OWNER
+# arm (L4), which runs where the harness can chown a fixture to another uid (here and ubuntu-latest
+# CI). Where no privilege exists the arm is declared as skipped — as are the sibling uid-0 arms.
+MUT_NOT_OWNED_PRED='s|^    \[ -O "\$1" \]$|    [ -n "$1" ]|'
+if apply_mutation "$OWNER" "$T/mut-not-owned-pred/reap-abandoned-worktrees.sh" -e "$MUT_NOT_OWNED_PRED"; then
+    if [ -n "$FOREIGN_MECH" ]; then
+        expect_fail "MUT_NOT_OWNED_PRED [ -O ] neutered — the real-owner arm (L4) must go RED" case_l "$T/mut-not-owned-pred/reap-abandoned-worktrees.sh"
+    else
+        printf '  ⏭️  MUT_NOT_OWNED_PRED not asserted: no privilege to make a real foreign-owned fixture (declared; L1-L3 + MUT_NOT_OWNED carry the gate)\n'
+    fi
+else
+    bad "MUT_NOT_OWNED_PRED could not be applied — the ownership predicate is not being checked"
 fi
 
 printf '\n  %d passed, %d failed\n\n' "$PASS" "$FAIL"
