@@ -7,39 +7,50 @@
 **Components:** `scripts/reap-abandoned-worktrees.sh`, `docs/ops/disk-reaper.md`, `docs/ops/disk-consumers.md`
 **Research:** <https://github.com/daniel-ospina/agent-infra/issues/4907#issuecomment-7934352537>
 
-**Goal:** A scratch entry owned by another uid is classified explicitly as preserved (`KEPT reason=foreign-owner`), never attempted and never counted as a removal failure, so the hourly pass no longer exits 4 on `/private/tmp` root-owned directories.
+**Goal:** A scratch entry not owned by this pass is classified explicitly as preserved (`KEPT reason=not-owned`), never attempted and never counted as a removal failure, so the hourly pass no longer exits 4 on `/private/tmp` root-owned directories.
 
 **Team:** organisation-design-team
-**Architecture:** One ownership gate in the candidate classifier, before every walk/chmod/removal, using a portable numeric uid probe compared to the pass's effective uid; the outcome is a KEEP with its own reason and SUMMARY counter, so `failed=` and exit 4 keep meaning "a removal actually failed".
+**Architecture:** One ownership gate at the TOP of the candidate loop, right after the symlink guard — before the `.git` classification, the per-root gitless ceiling short-circuit, `git_below` (which walks two levels into the tree), the census and any removal — using the bash builtin `[ -O "$d" ]` (no fork, effective-uid test) for BOTH arms. The outcome is a KEEP with `reason=not-owned` and a SUMMARY counter `not_owned=`, so `failed=` and exit 4 keep meaning "a removal actually failed".
 
 ### Integration Surface Map
 
 | Surface | Consumer | Test layer |
 |---|---|---|
-| `scripts/reap-abandoned-worktrees.sh` classifier + SUMMARY | `disk-reaper.sh` `reap_abandoned_arm` (rc + log output), operator log | unit/integration: `scripts/reap-abandoned-worktrees.test.sh` |
-| delegate exit code + SUMMARY in the entry point | `disk-reaper.sh --only worktree` class verdict | integration: `scripts/disk-reaper-classes.test.sh` |
+| `scripts/reap-abandoned-worktrees.sh` classifier + SUMMARY | `disk-reaper.sh` `reap_abandoned_arm` (rc + output via `log_line "$out"`, `disk-reaper.sh:2481`), operator log | unit/integration: `scripts/reap-abandoned-worktrees.test.sh` |
+| delegate exit code + SUMMARY in the entry point | `disk-reaper.sh --only worktree` class verdict (`class_verdict` `disk-reaper.sh:1984`, `delegate_rc` `:2026`) | integration: `scripts/disk-reaper-classes.test.sh` (new cases Q/R) |
 | documented abandoned-arm contract | operators / next lane | docs: `docs/ops/disk-reaper.md`, `docs/ops/disk-consumers.md` |
 
 ## Problem
 
-The delegate sweeps every top-level entry of each scratch root (`reap-abandoned-worktrees.sh:731`) and never reads its owner. `remove_gitless` (`:705`, `:713`) runs `chmod -R u+rwX` and `rm -rf` unconditionally. Under a sticky scratch root (`/tmp`, macOS `/private/tmp`), `unlink(2)` returns EPERM for an entry owned by another uid no matter its mode, so a uid=0 entry can never be removed by a user pass; the sweep nevertheless attempts it, counts `FAILED` (`:945`) and exits 4 (`:1010`), which `disk-reaper.sh` maps to a red `worktree` class (`disk-reaper.sh:2026`). On a mode-0777 root-owned tree the `rm -rf` additionally unlinks its user-owned children before the final `rmdir` fails — partial destruction of another user's directory that is guaranteed to leave the tree in place.
+The delegate sweeps every top-level entry of each scratch root (`reap-abandoned-worktrees.sh:731`) and never reads its owner. `remove_gitless` (`:705`, `:713`) runs `chmod -R u+rwX` and `rm -rf` unconditionally. Under a sticky scratch root (`/tmp`, macOS `/private/tmp`, owned by root), `unlink(2)` returns EPERM for an entry owned by another uid no matter its mode, so a uid=0 entry can never be removed by a user pass; the sweep nevertheless attempts it, counts `FAILED` (`:945`) and exits 4 (`:1010`), which `disk-reaper.sh` maps to a red `worktree` class (`class_verdict` `:1984`, `delegate_rc` `:2026`). On a root-owned mode-0777 tree the `rm -rf` additionally unlinks the user-owned children and then still fails the rmdir — **measured 2026-12-22 on pi-cell-1**: `rm -rf` removed the cmux-owned `child-user-file` inside a root-owned 0777 dir under a root-owned 1777 root, printed `rm: cannot remove '…/ForeignDir': Operation not permitted`, exit 1, and left the empty directory behind.
 
 ## Design
 
-1. Add `file_owner_uid <path>` (portable BSD `stat -f %u` → GNU `stat -c %u`, numeric-validated, unreadable = non-zero) and `owned_by_pass <path>` (compares against `SELF_UID="${EUID:-$(id -u)}"`).
-2. In `sweep_root`, right after the `.git` classification block (before `lp_canon`, the keep/home/pin guards, the census, and the gitless ceiling charge) and for both arms, preserve any entry `owned_by_pass` refuses:
-   - numeric owner ≠ euid → `KEPT   $d reason=foreign-owner (owner uid=<u>, this pass is uid=<euid> — another user's directory; never removed and never descended into)`
-   - owner unreadable → `KEPT   $d reason=owner-unreadable (...)` (fail-closed: cannot prove ownership).
-   Both count under `KEPT` (not `FAILED`), increment `FOREIGN`/`UNREADABLE`, and `continue` — so no `chmod`, no `rm`, no child enumeration, no censused/charged ceiling slot.
-3. `SUMMARY` gains `foreign_owner=<n> owner_unreadable=<n>` on both the pass log line and the persistent log line (and zeros on the census-unreadable skip line), so permanent ownership skips are reported separately from transient `failed=`.
-4. No `disk-reaper.sh` rc mapping change: the class exits 0 when only foreign entries were preserved (the issue's indicator). Its `reap_abandoned_arm` already logs the delegate output, including the SUMMARY counts.
-5. Test seam `REAP_AW_TEST_FOREIGN_PATHS` (colon-separated exact paths → `file_owner_uid` reports synthetic `SELF_UID+1`): preserve-only by construction, so it can never turn a foreign path into an owned one and never weakens the production guard; production never sets it. A real-owner arm (a `chown`-ed uid=0 fixture) is added where the harness can change ownership (this box and ubuntu-latest CI), declared when it cannot.
+1. Add `SELF_UID="${EUID:-$(id -u)}"`, `TEST_NOT_OWNED="${REAP_AW_TEST_NOT_OWNED:-}"`, and `owned_by_pass <path>`:
+   - preserve-only test seam first: a path listed in `REAP_AW_TEST_NOT_OWNED` is reported NOT owned (always with synthetic owner uid `SELF_UID+1`). It has no value input and can only cause preservation, never turn a foreign path into an owned one; production never sets it.
+   - otherwise the bash builtin `[ -O "$p" ]` (effective-uid ownership, zero forks — this runs for every top-level entry including those past the gitless ceiling, so the #3278 short-circuit cost stays one compare).
+2. In `sweep_root`, immediately after the symlink guard (`:739-741`) and before the `.git` classification block (`:744-805`), preserve any entry `owned_by_pass` refuses, for BOTH arms:
+   - `KEPT   $d reason=not-owned (owner uid=<u|?>, this pass is uid=<euid> — the directory is not owned by this pass; never removed, never descended into, never counted as a removal failure)`
+   - `KEPT=$((KEPT + 1))`, `NOT_OWNED=$((NOT_OWNED + 1))`, `continue`.
+   - The uid shown is `owner_uid_of "$d"` (GNU-first numeric-validated probe mirroring `file_mtime` at `:392-398`; read ONLY on the rare preserve path), falling back to `?` when unreadable. A path the seam reports returns `SELF_UID+1` so the row is coherent.
+   - Because the gate precedes the `.git` classification, a foreign primary checkout reports `reason=not-owned` rather than `main-checkout` (ownership is the more fundamental preservation) and a foreign gitless tree never reaches `git_below`/the ceiling/census/`chmod`/`rm`.
+3. `SUMMARY` gains `not_owned=<n>` on the pass log line (`:1007`), the persistent log line (`:1008`), and zeros on the census-unreadable skip line (`:993`), so permanent ownership skips are reported separately from transient `failed=`.
+4. No `disk-reaper.sh` rc mapping change: the class exits 0 when only not-owned entries were preserved. `reap_abandoned_arm` already logs the delegate output including the SUMMARY (`disk-reaper.sh:2481`).
+5. Tests (`scripts/reap-abandoned-worktrees.test.sh` case L; `scripts/disk-reaper-classes.test.sh` cases Q/R):
+   - **seam arm (always runs):** a root with a foreign gitless tree (`a-foreign`, with child content), a foreign LINKED worktree (`b-foreign-linked`, `.git` file, with content), a foreign tree containing a nested `.git` (`c-foreign-gitbelow` — proves the gate precedes `git_below`), and an owned aged gitless tree (`d-owned`), the three foreign paths in the seam:
+     - dry-run: no `remove <foreign>` rows, `remove <owned>` present, SUMMARY `not_owned=3 failed=0`;
+     - `--apply`: rc 0, all three foreign entries and their contents survive, owned tree reaped, SUMMARY `not_owned=3 reaped=1 failed=0`, no `REMOVAL FAILED` line in output or log;
+     - ceiling non-charge and order independence: separate fixture with `REAP_AW_GITLESS_MAX=1`, a foreign entry sorted BEFORE an owned aged entry and one sorted AFTER it → owned entry still classified and `not_owned` counts both, no `gitless-cap` on the foreign rows;
+     - positive control R4: read-only scratch root (`chmod 555`) with one aged owned gitless tree → `--apply` exits 4, prints `ERR … reason=remove-failed`, SUMMARY `failed=1 not_owned=0`, log carries `REMOVAL FAILED` (ownership guard does not swallow genuine failures).
+   - **real-owner arm (runs where privilege exists — `id -u = 0` or `sudo -n true`, i.e. this box and ubuntu-latest CI; declared note where unavailable):** a root-owned 1777 scratch root containing a root-owned (or `nobody`-owned when euid=0) 0777 dir with a user-owned child; run the REAL script with NO seam → rc 0, entry preserved, child untouched, `reason=not-owned` shows the real foreign uid, `not_owned=1`. This exercises `[ -O ]` itself.
+   - **mutations:** `MUT_NOT_OWNED` deletes the preserve branch (or makes `owned_by_pass` always true) → seam case L goes red portably; `MUT_NOT_OWNED_PRED` replaces `[ -O "$p" ]` with `true` → real-owner arm goes red where privilege exists (declared where not, like the suite's existing uid-0 arms); `MUT_NOT_OWNED_ARMS` restricts the gate to the gitless branch → the foreign linked-worktree fixture reddens.
+   - **end-to-end (disk-reaper-classes):** case Q — scratch root with a seam-foreign aged gitless tree + an owned aged gitless tree, driven through `disk-reaper.sh --apply --only worktree --repo` with stubbed sibling owners → pass rc 0, `verdict_worktree=ok` in status, owned tree gone, foreign tree intact, output carries `reason=not-owned` and `not_owned=1`. Case R — read-only scratch root with an aged owned gitless tree → delegate rc 4 → `verdict_worktree=removal-failed` (pins the worktree rc-4 mapping the wiring table cites).
 
 ### Answers to #4907 Research Needed
 
-1. **Skip vs allowlist:** skip at classification with an explicit named reason (`reason=foreign-owner`) and a SUMMARY count — the condition is a filesystem fact, so a per-box allowlist would add config to hide a permission fact and would not stop the attempted `rm -rf`.
-2. **Mode 0777 foreign trees with user-owned children:** leave untouched; never check or descend into children. Ownership of the top-level entry is the exact `rmdir` feasibility gate under a sticky root; descending only destroys data inside a directory that stays.
-3. **`disk-reaper.sh` rollup:** the skip is now a KEEP and the delegate exits 0, so `failed=`/rc 4 stay reserved for real removal failures; the delegate SUMMARY reports `foreign_owner=` so permanent skips remain visible in the pass log without a new rc vocabulary.
+1. **Skip vs allowlist:** skip at classification with an explicit named reason (`reason=not-owned`) and `not_owned=` in SUMMARY — the condition is a filesystem fact, so a per-box allowlist would add config to hide a permission fact and would not stop the attempted `rm -rf`.
+2. **Mode 0777 foreign trees with user-owned children:** leave untouched; never check or descend into children. Ownership of the top-level entry is the exact `rmdir` feasibility gate under a sticky root; descending only destroys data inside a directory that stays (measured above).
+3. **`disk-reaper.sh` rollup:** the skip is now a KEEP and the delegate exits 0, so `failed=`/rc 4 stay reserved for real removal failures; the delegate SUMMARY reports `not_owned=` so permanent skips remain visible in the pass log without a new rc vocabulary.
 
 ## Rejected Alternatives
 
@@ -47,38 +58,39 @@ The delegate sweeps every top-level entry of each scratch root (`reap-abandoned-
 - **Escalate with `sudo -n rm -rf`:** the unit runs as the user (no passwordless sudo on macOS), deleting another user's tree is outside the reaper's mandate, and it contradicts the preserve-what-you-cannot-prove-removable posture of the family.
 - **Descend into a foreign 0777 tree to reclaim user-owned children:** guaranteed-EPERM top-level rmdir makes it pure destruction of another user's data.
 - **New delegate rc for permanent permission skips:** would need a `disk-reaper.sh` mapping and would still hold the class red unless mapped to green — a counter on the existing KEEP path is the smaller, clearer contract.
+- **Stat-based uid comparison as the production predicate:** one fork per top-level entry, on the very scan path #3278 optimized; `[ -O ]` is a shell builtin with the same effective-uid semantics and zero forks.
 
 ## Implementation steps
 
-1. `scripts/reap-abandoned-worktrees.sh`: `SELF_UID`, `file_owner_uid`, `owned_by_pass`, `TEST_FOREIGN_PATHS`; ownership gate after classification; `FOREIGN`/`UNREADABLE` counters + SUMMARY fields. Test: case L in `reap-abandoned-worktrees.test.sh`.
-2. `scripts/reap-abandoned-worktrees.test.sh`: add case L — aged foreign entry (via seam) plus aged owned entry in one `--apply` pass: foreign preserved with `reason=foreign-owner`, contents untouched, owned entry reaped, rc 0, `foreign_owner=1`, no `REMOVAL FAILED`; dry-run does not advertise `remove` for it; gitless ceiling not charged (`GITLESS_MAX=1` still classifies the owned tree); `owner-unreadable` arm via a vanished/unreadable path? (documented via seam only if reachable); real-owner arm via `chown` when privilege is available; mutations: remove the ownership gate (MUT_FOREIGN) and neuter the uid comparison (MUT_FOREIGN_CMP).
-3. `scripts/disk-reaper-classes.test.sh`: end-to-end case that a pass with an aged foreign entry (seam) AND an aged owned linked worktree exits 0, reaps the owned tree, leaves the foreign entry untouched, and reports the class rc=0 (no rc=4 from the foreign entry).
+1. `scripts/reap-abandoned-worktrees.sh`: `SELF_UID`, `TEST_NOT_OWNED`, `owned_by_pass`, `owner_uid_of`; ownership gate right after the symlink guard; `NOT_OWNED` counter + SUMMARY fields; header comment recording the measured partial-destruction repro and the preserve-only seam.
+2. `scripts/reap-abandoned-worktrees.test.sh`: unset `REAP_AW_TEST_NOT_OWNED`; add case L with the seam arms (dry-run, apply, ceiling/order, nested-git, positive rc-4 control), the real-owner chown arm when privilege exists (declared note otherwise), and mutations `MUT_NOT_OWNED`, `MUT_NOT_OWNED_PRED` (privilege-gated), `MUT_NOT_OWNED_ARMS`.
+3. `scripts/disk-reaper-classes.test.sh`: unset `REAP_AW_TEST_NOT_OWNED`; add cases Q (foreign preserved end-to-end, class ok) and R (owned removal failure still rc 4 / `verdict_worktree=removal-failed`).
 4. Docs: add the ownership preserve class to `docs/ops/disk-reaper.md` (abandoned arm contract) and `docs/ops/disk-consumers.md` (gitless sweep paragraph).
 
 ## Wiring
 
 | Touch Point | Type | Covered By | Status |
 |---|---|---|---|
-| `disk-reaper.sh::reap_abandoned_arm` → delegate rc + output | consumer | `disk-reaper-classes.test.sh` end-to-end case | planned |
-| `disk-reaper.sh` `delegate_rc` rc 4 mapping | unchanged | existing `disk-reaper.test.sh` T23-family mappings | planned |
-| SUMMARY line consumers | operator log / `reap-abandoned-worktrees.test.sh` greps | unchanged prefix + new trailing fields | planned |
+| `disk-reaper.sh::reap_abandoned_arm` → delegate rc + output (`log_line "$out"`, `:2481`) | consumer | `disk-reaper-classes.test.sh` cases Q/R | planned |
+| `disk-reaper.sh` `delegate_rc` worktree rc-4 mapping (`:2026`) / `class_verdict` (`:1984`) | unchanged | `disk-reaper-classes.test.sh` case R | planned |
+| SUMMARY line consumers | operator log / existing test greps | unchanged prefix + new trailing field | planned |
 | `docs/ops/disk-reaper.md` abandoned-arm contract | operator runbook | doc update in step 4 | planned |
 
 ### Review Scope Contract
 **Class:** code
 
 **Risk surface** — what this change can break, each with the check that would catch it:
-- R1 a foreign-owned entry is still removed (or its children deleted) → case L asserts the tree and its contents survive `--apply`; mutant removing the ownership gate fails case L.
-- R2 the ownership guard is a no-op because the uid comparison is wrong/always-true → case L's seam reports a uid different from the pass's real euid; MUT_FOREIGN_CMP neuters the comparison and case L goes red; the "unreadable owner is preserved" arm covers the fail-closed branch.
-- R3 an owned entry stops being reaped (over-block / regression of the sweep) → existing cases A–K non-vacuity plus case L's owned sibling reaped in the same pass.
-- R4 a foreign entry is counted as a removal failure / keeps the hourly pass red → case L asserts rc=0 and `failed=0` with `foreign_owner=1`; end-to-end `disk-reaper-classes` case asserts class rc=0.
-- R5 a foreign entry consumes the per-root gitless ceiling or is advertised as `remove` in dry-run → case L asserts no `remove` row for it and that an owned aged tree still reaches candidacy with `GITLESS_MAX=1`.
-- R6 the preserve-only test seam becomes a way to weaken the guard → seam has no value input (always synthetic `SELF_UID+1`), is documented test-only, unset by both suites, and cannot mark a foreign path owned (only the reverse).
+- R1 a foreign-owned entry is still removed (or its children deleted) on either arm → case L asserts three foreign entries (gitless, linked worktree, nested-git) and their contents survive `--apply`; real-owner arm asserts the uid-0 mode-0777 tree and its child survive with no seam; mutant removing the gate fails case L.
+- R2 the ownership guard is a no-op because the predicate is always true / misplaced → seam arm fails if the gate is missing or gitless-only (`MUT_NOT_OWNED`, `MUT_NOT_OWNED_ARMS`); the real-owner arm fails if `[ -O ]` is neutered (`MUT_NOT_OWNED_PRED`, run where privilege exists and declared where not).
+- R3 an owned entry stops being reaped (over-block / sweep regression) → existing cases A–K non-vacuity plus case L's owned sibling reaped in the same pass.
+- R4 a foreign entry is counted as a removal failure / keeps the hourly pass red, OR a genuine failure is silently swallowed → case L asserts rc=0 and `failed=0 not_owned=3`; the read-only-root positive control asserts a real failure still yields rc=4, `reason=remove-failed`, `failed=1`, `REMOVAL FAILED`; disk-reaper cases Q (`verdict_worktree=ok`) and R (`verdict_worktree=removal-failed` on rc 4).
+- R5 a foreign entry consumes the per-root gitless ceiling, is enumerated by `git_below`, or is advertised as `remove` in dry-run → gate sits before the ceiling short-circuit and before `git_below`; case L asserts no `remove` row, `not_owned` on nested-git foreign tree (not `git-below`), and `GITLESS_MAX=1` still classifies the owned tree in both sort orders.
+- R6 the preserve-only test seam becomes a way to weaken the guard → seam has no value input (always synthetic `SELF_UID+1`), is test-only, unset by both suites, and can only cause preservation, never turn a foreign path owned.
 
 **Threat classes** (gate-enforcement only) — `(not adversarial)`.
 
 **Out of scope — must NOT be raised** (note, file, do not chase):
-- foreign-owned children inside a pass-owned tree still able to cause a partial `rm -rf` failure (residual named in plan, separate class);
+- foreign-owned children inside a pass-owned tree still able to cause a partial `rm -rf` failure (declared residual, separate class);
 - root-run passes preserving non-root-owned debris (deliberate `uid != euid` trade);
 - changing the #3278 ceiling, budget, age floor, or the #2542 ruling;
 - pre-existing test-fixture shape and prose style.
@@ -89,9 +101,9 @@ The delegate sweeps every top-level entry of each scratch root (`reap-abandoned-
 **Class:** ops-infra
 
 **Risk surface** — what this change can break, each with the check that would catch it:
-- R7 the runbook's abandoned-arm contract disagrees with the code (docs/ops is executable guidance) → the doc states the ownership preserve class and its counters; reviewed against `docs/ops/disk-reaper.md` abandoned-arm section.
-- R8 fail-closed polarity when the tool cannot answer (owner unreadable / stat failure) → `reason=owner-unreadable` preserve arm in code + test; the pass never reads "cannot tell" as "delete".
-- R9 effect on a peer lane's or another user's worktree is destructive/irreversible → foreign entries are never touched; case L asserts contents survive.
+- R7 the runbook's abandoned-arm contract disagrees with the code (docs/ops is executable guidance) → the doc states the ownership preserve class and its counter; reviewed against `docs/ops/disk-reaper.md` abandoned-arm section.
+- R8 fail-closed polarity when the tool cannot answer (owner unreadable / `stat` failure) → `owned_by_pass` returns not-owned whenever the test fails or the seam lists the path, and the preserve branch is the only consumer; the row shows `owner uid=?`; the branch is exercised by the seam arm (not a separate untested branch).
+- R9 effect on a peer lane's or another user's worktree is destructive/irreversible → foreign entries are never touched; case L and the real-owner arm assert contents survive.
 
 **Threat classes** (gate-enforcement only) — `(not adversarial)`.
 
