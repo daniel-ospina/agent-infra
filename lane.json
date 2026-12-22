@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/fix-4919-merge-one-dedup.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/4919-merge-one-dedup"
+    },
+    {
+      "kind": "sha",
+      "value": "59b58f917662fce359a8c8b5b8cce3b3ac0f84dc"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/agent-infra-main/.worktrees/fix-4919-merge-one-dedup"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 895,
+  "ended_at": 1797916081,
+  "exit_code": 0,
+  "heartbeat_at": 1797916081,
+  "host": "pi-cell-5",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-5.kbg-fix-4919-merge-one-dedup-1797915186-p910940-330fe8e3",
+  "lease_until": 1797952681,
+  "pid": 910940,
+  "reason": null,
+  "repo": "daniel-ospina/agent-infra",
+  "schema": 1,
+  "started_at": 1797915186,
+  "state": "DONE",
+  "tag": "fix-4919-merge-one-dedup",
+  "worktree": "/home/cmux/agent-infra-main/.worktrees/fix-4919-merge-one-dedup"
+}
