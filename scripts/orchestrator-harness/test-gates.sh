@@ -243,7 +243,7 @@ _CLS_RULE="want = [n for n in (os.environ.get('REQ') or '').split('\\n') if n.st
 _ORCH_RULE_HITS="$({ grep -vE '^[[:space:]]*#' "$ORCH" 2>/dev/null; grep -vE '^[[:space:]]*#' "$HERE/check-class.py" 2>/dev/null; } || true)"
 case "$_ORCH_RULE_HITS" in
   *"$_CLS_RULE"*) { echo "  ✅ the classifier splits the REQ set on NEWLINES only — the rule name_list shares (#4339)"; PASS=$((PASS+1)); } ;;
-  *) { echo "  ❌ the classifier's split rule is in NEITHER orch-loop.sh nor check-class.py; name_list shares it and the two MUST agree — a whitespace split re-creates the `secrets (gitleaks)` defect (#4339) "; FAIL=$((FAIL+1)); } ;;
+  *) { echo "  ❌ the classifier's split rule is in NEITHER orch-loop.sh nor check-class.py; name_list shares it and the two MUST agree — a whitespace split re-creates the \`secrets (gitleaks)\` defect (#4339) "; FAIL=$((FAIL+1)); } ;;
 esac
 _agree() { # _agree <set> -> both readers' verdicts on the SAME value, using the SHIPPED rule
   printf 'authority=%s classifier=%s' "$(merge_authority "${1:-}")" \
@@ -370,6 +370,24 @@ wpin "orch-loop.sh derives the merge authority from that set" "$ORCH" 'MERGE_AUT
 wpin "the classifier receives the resolved set + gate name" "$ORCH" 'REQ="$REQ" REVIEW_GATE="$REVIEW_GATE" python3'
 wpin "the controller branches on the merge authority" "$ORCH" 'MERGE_AUTHORITY" = "rail"'
 wline "merge-one.sh resolves the same contract in the CALLER's shell (whole line, not wrapped in a command substitution)" "$MERGE" 'resolve_required_checks "$OR"'
+# #4919: the extracted contract and rail drives read the PR state. Keep those
+# reads off the network and record every unexpected invocation, even on refusal.
+mkdir -p "$TMP/ghspy"
+cat > "$TMP/ghspy/gh" <<'GHSPY'
+#!/bin/bash
+if [ "$#" -eq 9 ] && [ "$*" = "pr view 1764 --repo daniel-ospina/agent-infra --json state --jq .state" ]; then
+  echo OPEN
+  exit 0
+fi
+printf '%s\n' "$*" >> "${GH_SPY:?gh-spy invoked without GH_SPY}"
+exit 1
+GHSPY
+chmod +x "$TMP/ghspy/gh"
+_rail_path="$PATH"
+PATH="$TMP/ghspy:$PATH"
+export GH_SPY="$TMP/railO/gh-spy.txt"
+mkdir -p "$TMP/railO"
+: > "$GH_SPY"
 # (e2) …and BEHAVIOURALLY. The grep above cannot see a command substitution around the call (the
 # wrapped form CONTAINS the same substring), so the round-2 defect — REQ_SOURCE lost, `source=?`
 # printed, the fallback warning never firing, and the authority-unknown refusal tripping on every
@@ -434,7 +452,7 @@ wpin "merge-one.sh runs the repo's rail, not a raw merge" "$MERGE" 'bash "$RAIL"
 # PRESENCE grep, so `gh pr merge …` added ALONGSIDE the rail call stays green — and the rail-branch
 # drives below did not stub `gh`, so the bypass was invisible to them. Static absence first
 # (anchored to a COMMAND line, so the `raw gh pr merge` warning text in an echo cannot match),
-# then a behavioural `gh` spy on PATH in the rail-success drive below.
+# then the behavioural `gh` spy on PATH across the rail drives.
 if grep -qE '^[[:space:]]*gh[[:space:]]+pr[[:space:]]+merge' "$TMP/railbranch.sh"; then
   echo "  ❌ merge-one.sh's rail branch issues a raw 'gh pr merge' — the exact bypass this branch forbids"; FAIL=$((FAIL+1))
 else
@@ -481,24 +499,10 @@ printf '%s\n' "\$PWD" "\$*" > "$TMP/railO/rail-argv.txt"
 exit 0
 RAILSTUB
 chmod +x "$TMP/railrepo/scripts/admin-merge.sh"
-# A `gh` spy on PATH for the rail-success drive: the rail branch is invoked with a rail that
-# SUCCEEDS, and any raw `gh pr merge` added to that branch (the bypass) must be recorded here —
-# the behavioural half of the absence pin (the stubs above never put `gh` on PATH).
-mkdir -p "$TMP/ghspy"
-cat > "$TMP/ghspy/gh" <<'GHSPY'
-#!/bin/bash
-printf '%s\n' "$*" >> "${GH_SPY:?gh-spy invoked without GH_SPY}"
-exit 0
-GHSPY
-chmod +x "$TMP/ghspy/gh"
 seed_record "$SEED_HOME" 1764 cccc3333
-: > "$TMP/railO/gh-spy.txt"
-( HOME="$SEED_HOME"; PATH="$TMP/ghspy:$PATH"; export GH_SPY="$TMP/railO/gh-spy.txt"; MERGE_AUTHORITY=rail; REPO="$TMP/railrepo"; PR=1764; OR=daniel-ospina/agent-infra; \
+( HOME="$SEED_HOME"; MERGE_AUTHORITY=rail; REPO="$TMP/railrepo"; PR=1764; OR=daniel-ospina/agent-infra; \
   L="$TMP/railO/merge.log"; O="$TMP/railO"; HEAD=cccc3333; \
   . "$TMP/railbranch.sh" ) >/dev/null 2>&1; src2=$?
-[ ! -s "$TMP/railO/gh-spy.txt" ] \
-  && { echo "  ✅ …and the rail path issued NO gh call at all (a gh spy on PATH saw nothing)"; PASS=$((PASS+1)); } \
-  || { echo "  ❌ the rail path invoked gh: [$(tr '\n' ';' < "$TMP/railO/gh-spy.txt")] — the raw-merge bypass this branch forbids"; FAIL=$((FAIL+1)); }
 [ "$src2" = "0" ] && [ -f "$TMP/railO/state/merged-1764.done" ] \
   && { echo "  ✅ the rail IS invoked with RAIL_TRIES unset (the merge is recorded — rail mode is reachable)"; PASS=$((PASS+1)); } \
   || { echo "  ❌ the rail was never invoked (rc=$src2, merged-marker=$([ -f "$TMP/railO/state/merged-1764.done" ] && echo yes || echo no)) — rail mode is DEAD, exactly the #1764 deadlock)"; FAIL=$((FAIL+1)); }
@@ -627,6 +631,12 @@ rm -f "$TMP/railO/state/parked-1764"
 _cnt2="$(awk '{print $2}' "$TMP/railO/state/railcount-1764" 2>/dev/null)"
 case "${_cnt2:-}" in ''|*[!0-9]*|??????????*) echo "  ❌ a corrupt count was propagated into the arithmetic (railcount now [$_cnt2])"; FAIL=$((FAIL+1)) ;;
   *) echo "  ✅ a corrupt count is reset to a sane value (railcount now [$_cnt2]) — it cannot overflow the cap into wrapping"; PASS=$((PASS+1)) ;; esac
+
+PATH="$_rail_path"
+[ -f "$GH_SPY" ] && [ ! -s "$GH_SPY" ] \
+  && { echo "  ✅ the rail drives issued no gh call beyond the read-only PR state lookup"; PASS=$((PASS+1)); } \
+  || { echo "  ❌ unexpected gh call on rail path: [$(tr '\n' ';' < "$GH_SPY")]"; FAIL=$((FAIL+1)); }
+unset GH_SPY
 
 # (h) the controller's GREEN arm dispatches the rail — BEHAVIOURAL (review P2, round 1): the
 # 'controller branches on the merge authority' pin greps a condition, which a NEUTERED guard

@@ -4,6 +4,7 @@
 # Thin wrapper around `./sync --all` (single source of truth lives in `sync`).
 # A repo is "linked" when it contains .agent-infra-version; linked repos are
 # discovered under $AGENT_INFRA_REPOS_ROOT (default ~/Documents/GitHub).
+# Also refreshes each materialized AGENTS.md base head (tail preserved).
 #
 # NOTE: this PROPAGATES agent-infra INTO product repos (modifies files there).
 # To PULL the latest agent-infra onto this machine instead, run ./sync.sh.

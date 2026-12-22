@@ -379,6 +379,7 @@ refuse_transient_target() {
              reap-landed-worktrees.sh \
              reap-git-packs.sh \
              reap-docker.sh \
+             reap-system-logs.sh \
              lib/live-paths.sh lib/cell-home.sh; do
         # ⛔ `reap-landed-worktrees.sh` IS THE THIRD ARM OF `class=worktree` (#4194/#4205) and it was
         # missing here: both scheduled artifacts pin it, so a box installed WITHOUT it got a unit naming

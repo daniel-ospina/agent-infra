@@ -137,7 +137,9 @@ while proving nothing.
 
 ⛔ HERMETIC, BY CONSTRUCTION. Every measurement is a fixture: `meminfo` is a file, the installs are
 directories, and `gh` / `systemctl` / `config.sh` / the provisioner are STUBS on the seams the tool
-already declares. No network, no root, no live cell, no real runner, no `ps`, no `du`, no `df`. A
+already declares. The host scheduler surfaces (`crontab`, `launchctl`, bare `systemctl`) are pinned
+at import to fail-closed canary stubs and the suite fails any case whose violation log is non-empty
+(agent-infra#4910). No network, no root, no live cell, no real runner, no `ps`, no `du`, no `df`. A
 case that needs a value the tool would measure from the kernel supplies it through the tool's own
 seam — never by editing the tool.
 
@@ -158,6 +160,7 @@ Injected, never guessed:
 
 from __future__ import annotations
 
+import atexit
 import datetime
 import importlib.util
 import inspect
@@ -238,26 +241,6 @@ os.environ.setdefault(
     "RUNNER_AUTOSCALE_SYSTEM_UNIT_DIR", os.path.join(tempfile.gettempdir(), "runnerauto-no-system-units")
 )
 
-# ── tiny test runner (a script, not a pytest module: the repo's zero-dep suites look like this) ──
-TESTS = []
-
-
-def test(case_id):
-    def deco(fn):
-        TESTS.append((case_id, fn))
-        return fn
-
-    return deco
-
-
-class Failure(AssertionError):
-    pass
-
-
-def check(cond, msg):
-    if not cond:
-        raise Failure(msg)
-
 
 def _force_rmtree(path: str) -> None:
     """Remove a tree, REPAIRING permissions as it goes — never a silent false success.
@@ -280,6 +263,100 @@ def _force_rmtree(path: str) -> None:
         shutil.rmtree(path)
     except OSError as exc:
         print(f"   ! could not remove fixture path {path}: {exc}", file=sys.stderr)
+
+
+# ⛔ SCHEDULER BINARIES ARE PINNED AT IMPORT, FAIL-CLOSED (agent-infra#4910).
+# `gate_scheduler_present()` falls back to the ambient `crontab` when `RUNNER_AUTOSCALE_CRONTAB` is
+# unset (`runner_autoscale.py:1323`), and a future case could reach the host `systemctl`/`launchctl`
+# if it forgot its Box seam. A canary directory at the front of PATH intercepts all three: `crontab
+# -l` is answered as the benign "no crontab" read, while ANY mutation (`crontab -`, `systemctl
+# enable`, `launchctl bootstrap`) logs a violation and exits 99. `run_tests()` fails the case if the
+# violation log is non-empty, so an escaping invocation can never pass silently.
+SCHEDULER_GUARD_DIR = tempfile.mkdtemp(prefix="runnerauto-schedguard-")
+SCHEDULER_VIOLATIONS = os.path.join(SCHEDULER_GUARD_DIR, "scheduler-violations.log")
+SCHEDULER_CALLS = os.path.join(SCHEDULER_GUARD_DIR, "crontab-calls.log")
+
+
+def _write_scheduler_stub(name: str, body: str) -> str:
+    path = os.path.join(SCHEDULER_GUARD_DIR, name)
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write(body.replace("__VIOL__", SCHEDULER_VIOLATIONS).replace("__CALLS__", SCHEDULER_CALLS))
+    os.chmod(path, 0o755)
+    return path
+
+
+CRONTAB_GUARD = _write_scheduler_stub(
+    "crontab",
+    "#!/usr/bin/env bash\n"
+    'log="${RUNNER_AUTOSCALE_TEST_CRONTAB_LOG:-__CALLS__}"\n'
+    'viol="${RUNNER_AUTOSCALE_TEST_VIOLATIONS:-__VIOL__}"\n'
+    'case "${1:-}" in\n'
+    '  -l)\n'
+    '    printf \'crontab -l\\n\' >> "$log"\n'
+    '    echo "no crontab for tester" >&2\n'
+    '    exit 1 ;;\n'
+    '  *)\n'
+    '    printf \'crontab %s\\n\' "$*" >> "$viol"\n'
+    '    printf \'⛔ TEST VIOLATION: crontab mutation must never reach the host scheduler (%s)\\n\' "$*" >&2\n'
+    '    exit 99 ;;\n'
+    "esac\n",
+)
+LAUNCHCTL_GUARD = _write_scheduler_stub(
+    "launchctl",
+    "#!/usr/bin/env bash\n"
+    'viol="${RUNNER_AUTOSCALE_TEST_VIOLATIONS:-__VIOL__}"\n'
+    'printf \'launchctl %s\\n\' "$*" >> "$viol"\n'
+    'printf \'⛔ TEST VIOLATION: launchctl must never be invoked from the host PATH (%s)\\n\' "$*" >&2\n'
+    "exit 99\n",
+)
+SYSTEMCTL_GUARD = _write_scheduler_stub(
+    "systemctl",
+    "#!/usr/bin/env bash\n"
+    'viol="${RUNNER_AUTOSCALE_TEST_VIOLATIONS:-__VIOL__}"\n'
+    'printf \'systemctl %s\\n\' "$*" >> "$viol"\n'
+    'printf \'⛔ TEST VIOLATION: systemctl must never be invoked from the host PATH — use the \\n\' >&2\n'
+    'printf \'RUNNER_AUTOSCALE_SYSTEMCTL fixture seam (%s)\\n\' "$*" >&2\n'
+    "exit 99\n",
+)
+os.environ["RUNNER_AUTOSCALE_CRONTAB"] = CRONTAB_GUARD
+_old_path = os.environ.get("PATH", "")
+os.environ["PATH"] = os.pathsep.join([SCHEDULER_GUARD_DIR, _old_path]) if _old_path else SCHEDULER_GUARD_DIR
+atexit.register(_force_rmtree, SCHEDULER_GUARD_DIR)
+
+
+def _take_scheduler_violations() -> list[str]:
+    """Return and clear the fail-closed scheduler guard's violation log."""
+    try:
+        with open(SCHEDULER_VIOLATIONS, encoding="utf-8") as fh:
+            lines = [ln.rstrip("\n") for ln in fh if ln.strip()]
+    except FileNotFoundError:
+        return []
+    try:
+        os.unlink(SCHEDULER_VIOLATIONS)
+    except OSError:
+        pass
+    return lines
+
+
+# ── tiny test runner (a script, not a pytest module: the repo's zero-dep suites look like this) ──
+TESTS = []
+
+
+def test(case_id):
+    def deco(fn):
+        TESTS.append((case_id, fn))
+        return fn
+
+    return deco
+
+
+class Failure(AssertionError):
+    pass
+
+
+def check(cond, msg):
+    if not cond:
+        raise Failure(msg)
 
 
 def contains(haystack, needle, what):
@@ -563,6 +640,9 @@ class Box:
             # default: a box that does not run the gate has no such file, and the floor must not
             # invent one — `gate_state()` writes it in the cases that are ABOUT the handover.
             "RUNNER_AUTOSCALE_GATE_STATE": os.path.join(self.dir, "gate.state"),
+            # Scheduler surfaces are fail-closed by default; a case that is ABOUT cron replaces this
+            # with its own fixture stub (T35).
+            "RUNNER_AUTOSCALE_CRONTAB": CRONTAB_GUARD,
             # ⛔ df/du are SEAMS, not the host: a case that read this machine's disk would size its
             # ceiling from whatever the developer's laptop has free. The default is a big, quiet disk
             # so the disk arm binds only in the cases that are ABOUT it.
@@ -3343,6 +3423,133 @@ def t35_disabled_schedule_is_not_scheduled():
             )
         finally:
             box.destroy()
+
+
+@test("T74 scheduler surfaces are fail-closed stubs: crontab writes, launchctl and systemctl are refused")
+def t74_scheduler_surfaces_fail_closed():
+    """Every host scheduler surface must be a fail-closed stub before any case runs (#4910)."""
+    with Env():
+        check(
+            os.environ.get("RUNNER_AUTOSCALE_CRONTAB") == CRONTAB_GUARD,
+            f"RUNNER_AUTOSCALE_CRONTAB must be pinned to the guard stub, got "
+            f"{os.environ.get('RUNNER_AUTOSCALE_CRONTAB')!r}",
+        )
+        check(shutil.which("crontab") == CRONTAB_GUARD, f"crontab resolved to {shutil.which('crontab')!r}")
+        check(
+            shutil.which("launchctl") == LAUNCHCTL_GUARD,
+            f"launchctl resolved to {shutil.which('launchctl')!r}",
+        )
+        check(
+            shutil.which("systemctl") == SYSTEMCTL_GUARD,
+            f"systemctl resolved to {shutil.which('systemctl')!r}",
+        )
+        check(
+            _take_scheduler_violations() == [],
+            "no scheduler violation may be recorded before the guard probes below",
+        )
+        benign = subprocess.run([CRONTAB_GUARD, "-l"], capture_output=True, text=True)
+        check(
+            benign.returncode != 0 and "no crontab for tester" in benign.stderr,
+            f"a benign crontab -l must read as 'no crontab': {(benign.returncode, benign.stderr)}",
+        )
+        probe_dir = tempfile.mkdtemp(prefix="runnerauto-schedguard-probe-")
+        try:
+            probe_viol = os.path.join(probe_dir, "violations.log")
+            probe_env = dict(os.environ, RUNNER_AUTOSCALE_TEST_VIOLATIONS=probe_viol)
+            for argv, needle in (
+                ([CRONTAB_GUARD, "-"], "crontab -"),
+                ([LAUNCHCTL_GUARD, "bootstrap", "gui/501", "/tmp/x.plist"], "launchctl bootstrap"),
+                ([SYSTEMCTL_GUARD, "enable", "--now", "x.timer"], "systemctl enable"),
+            ):
+                proc = subprocess.run(argv, env=probe_env, capture_output=True, text=True)
+                check(proc.returncode == 99, f"{argv[0]} mutation must exit 99, got {proc.returncode}")
+                check(
+                    "TEST VIOLATION" in proc.stderr,
+                    f"{argv[0]} mutation must fail loudly, got stderr {proc.stderr!r}",
+                )
+            body = Path(probe_viol).read_text(encoding="utf-8")
+            for needle in ("crontab -", "launchctl bootstrap", "systemctl enable"):
+                check(needle in body, f"the violation probe log must record {needle!r}: {body!r}")
+            # PATH interception end-to-end: bare names reach the guard, never a host binary.
+            bare_env = dict(probe_env)
+            bare_env.pop("RUNNER_AUTOSCALE_CRONTAB", None)
+            for argv, needle in (
+                (["crontab", "-"], "crontab -"),
+                (["launchctl", "bootstrap", "gui/501", "/tmp/x.plist"], "launchctl bootstrap"),
+                (["systemctl", "enable", "--now", "x.timer"], "systemctl enable"),
+            ):
+                proc = subprocess.run(argv, env=bare_env, capture_output=True, text=True)
+                check(proc.returncode == 99, f"bare {argv[0]} must resolve the guard (rc=99), got {proc.returncode}")
+                check(
+                    "TEST VIOLATION" in proc.stderr,
+                    f"bare {argv[0]} must fail loudly, got stderr {proc.stderr!r}",
+                )
+            body2 = Path(probe_viol).read_text(encoding="utf-8")
+            for needle in ("crontab -", "launchctl bootstrap", "systemctl enable"):
+                check(needle in body2, f"the PATH violation probe must record {needle!r}: {body2!r}")
+        finally:
+            _force_rmtree(probe_dir)
+        # The per-case checker run_tests() calls must consume a seeded violation (non-vacuous).
+        Path(SCHEDULER_VIOLATIONS).write_text("synthetic escaped mutation\n", encoding="utf-8")
+        got = _take_scheduler_violations()
+        check(
+            got == ["synthetic escaped mutation"],
+            f"the violation checker must return the seeded entry, got {got}",
+        )
+        check(_take_scheduler_violations() == [], "the violation log must clear after one read")
+        # …and the run_tests() per-case hook itself must fail a synthetic leaking case (non-vacuous).
+        import contextlib
+        import io
+
+        tests_before = list(TESTS)
+
+        def _leaky_case():
+            Path(SCHEDULER_VIOLATIONS).write_text("synthetic escaped mutation\n", encoding="utf-8")
+
+        def _clean_case():
+            return None
+
+        try:
+            TESTS.append(("T99 synthetic leaky case", _leaky_case))
+            with contextlib.redirect_stdout(io.StringIO()):
+                leaked_ok = run_tests(only="T99")
+            check(leaked_ok is False, "run_tests() must FAIL a case whose scheduler violation log is non-empty")
+            TESTS[-1] = ("T99 synthetic clean case", _clean_case)
+            with contextlib.redirect_stdout(io.StringIO()):
+                clean_ok = run_tests(only="T99")
+            check(clean_ok is True, "run_tests() must PASS a clean synthetic case")
+        finally:
+            TESTS[:] = tests_before
+        # Sibling backends: Box pins HOME, unit dir, systemctl stub and crontab guard.
+        box = Box("sched-guard")
+        try:
+            check(box.env.get("RUNNER_AUTOSCALE_CRONTAB") == CRONTAB_GUARD, "Box must pin crontab")
+            check(
+                box.env.get("RUNNER_AUTOSCALE_SYSTEMCTL") == os.path.join(box.dir, "systemctl"),
+                "Box must pin systemctl to its fixture stub",
+            )
+            check(
+                box.env.get("RUNNER_AUTOSCALE_UNIT_DIR") == os.path.join(box.dir, "units")
+                and box.env.get("HOME") == os.path.join(box.dir, "home"),
+                "Box must pin HOME and the unit dir to its fixture",
+            )
+        finally:
+            box.destroy()
+        # The default crontab path (no GATE_SCHEDULER override) reaches the guard, never the host.
+        home = tempfile.mkdtemp(prefix="runnerauto-schedhome-")
+        try:
+            os.environ["RUNNER_AUTOSCALE_HOME"] = home
+            os.environ.pop("RUNNER_AUTOSCALE_GATE_SCHEDULER", None)
+            os.environ.pop("RUNNER_AUTOSCALE_CRONTAB", None)  # prove the bare-PATH fallback
+            before = Path(SCHEDULER_CALLS).read_text(encoding="utf-8") if os.path.exists(SCHEDULER_CALLS) else ""
+            check(ra.gate_scheduler_present() is False, "an empty fixture home has no scheduled gate")
+            after = Path(SCHEDULER_CALLS).read_text(encoding="utf-8") if os.path.exists(SCHEDULER_CALLS) else ""
+            check(
+                after.count("crontab -l") > before.count("crontab -l"),
+                "the default crontab arm must go through the fail-closed PATH guard stub",
+            )
+        finally:
+            _force_rmtree(home)
 
 
 @test("T36 an install this account cannot INSPECT is UNMEASURABLE — never a traceback")
@@ -6395,10 +6602,26 @@ def run_tests(only=None):
     for case_id, fn in TESTS:
         if only and case_id.split()[0] != only:
             continue
+        pre = _take_scheduler_violations()
+        if pre:
+            failed += 1
+            print(f"  FAIL {case_id}")
+            print(
+                "       Failure: scheduler guard recorded a host mutation attempt before this case: "
+                + "; ".join(pre)
+            )
+            continue
         try:
             fn()
+            violations = _take_scheduler_violations()
+            if violations:
+                raise Failure(
+                    "scheduler guard recorded a host mutation attempt during this case: "
+                    + "; ".join(violations)
+                )
         except Exception as exc:  # noqa: BLE001 — a test runner reports everything
             failed += 1
+            _take_scheduler_violations()
             print(f"  FAIL {case_id}")
             print(f"       {exc.__class__.__name__}: {exc}")
         else:

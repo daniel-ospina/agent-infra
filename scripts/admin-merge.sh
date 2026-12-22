@@ -994,6 +994,97 @@
 
 set -uo pipefail
 
+# #4704 — dispatcher-carried identity boundary. On Linux the prfix dispatcher
+# puts the worker in a cgroup v2 scope named `eldato-prfix-*`; membership is
+# inherited by every descendant and survives setsid(2) and environment scrubbing.
+# The dispatcher also holds the lease marker open on an inherited fd, so an
+# env-scrubbed or migrated descendant still resolves the lease without trusting
+# PRFIX_SCOPE_FILE (which remains a fallback for hosts/filesystems with no
+# inheritable fd; the ancestor walk below stays best-effort).
+# Stated residual: on a host without cgroup v2, a same-uid descendant that closes
+# every inherited fd AND unsets PRFIX_SCOPE_FILE can shed the lease; on Linux, one
+# that also migrates itself to a writable ancestor cgroup.procs sheds both kernel
+# facts. No in-process primitive prevents a same-uid process from closing its own
+# descriptors or writing its delegated parent cgroup.
+prfix_marker_valid() {
+  local m="${1:-}" uid
+  [ -n "$m" ] && [ -f "$m" ] && [ -r "$m" ] || return 1
+  uid="$(id -u 2>/dev/null || true)"
+  [ -n "$uid" ] && grep -qx "uid=$uid" "$m" 2>/dev/null \
+    && grep -Eq '^scope=eldato-prfix-[A-Za-z0-9._-]+$' "$m" 2>/dev/null
+}
+
+prfix_scope_active() {
+  local line path _fd _t _lsof
+  if [ -r /proc/self/cgroup ]; then # portability-ok: /proc/self/cgroup is Linux-only; readable-guarded, absent on macOS
+    while IFS= read -r line; do
+      case "$line" in *::*) path="${line#*::}" ;; *) continue ;; esac
+      case "$path" in */eldato-prfix-*) return 0 ;; esac
+    done < /proc/self/cgroup # portability-ok: guarded by the /proc readability test above
+  fi
+  if [ -d "/proc/$$/fd" ]; then
+    for _fd in "/proc/$$/fd"/*; do
+      [ -f "$_fd" ] || continue
+      _t="$(readlink "$_fd" 2>/dev/null || true)"
+      case "$_t" in *".prfix-scope (deleted)") _t="${_t% (deleted)}" ;; esac
+      case "$_t" in *.prfix-scope) if prfix_marker_valid "$_fd"; then return 0; fi ;; esac
+    done
+  else
+    if [ -d /dev/fd ]; then
+      for _fd in /dev/fd/*; do
+        [ -f "$_fd" ] || continue
+        _t="$(readlink "$_fd" 2>/dev/null || true)"
+        case "$_t" in *".prfix-scope (deleted)") _t="${_t% (deleted)}" ;; esac
+        case "$_t" in
+          *.prfix-scope|"") if prfix_marker_valid "$_fd"; then return 0; fi ;;
+        esac
+      done
+    fi
+    if command -v lsof >/dev/null 2>&1; then
+      _lsof="$({ lsof -p "$$" -Fn 2>/dev/null || true; })"
+      while IFS= read -r _fd; do
+        case "$_fd" in
+          n*)
+            _t="${_fd#n}"
+            case "$_t" in *".prfix-scope (deleted)") _t="${_t% (deleted)}" ;; esac
+            case "$_t" in *.prfix-scope) if prfix_marker_valid "$_t"; then return 0; fi ;; esac
+            ;;
+        esac
+      done <<EOF
+$_lsof
+EOF
+    fi
+  fi
+  if prfix_marker_valid "${PRFIX_SCOPE_FILE:-}"; then return 0; fi
+  return 1
+}
+
+# #4704 — a descendant shell can override/unset KIND, but an ancestor prfix
+# worker process keeps KIND=prfix in its own environment (/proc or ps).
+prfix_ancestor() {
+  local pid="${PPID:-0}" depth=0 ppid entry statline _pps
+  while [ -n "$pid" ] && [ "$pid" -gt 1 ] 2>/dev/null && [ "$depth" -lt 64 ]; do
+    if [ -r "/proc/$pid/environ" ] && ( : < "/proc/$pid/environ" ) 2>/dev/null; then # portability-ok: /proc only when openable on Linux; else branch is the portable ps path
+      while IFS= read -r -d '' entry; do
+        case "$entry" in [Kk][Ii][Nn][Dd]=[Pp][Rr][Ff][Ii][Xx]) return 0 ;; esac
+      done 2>/dev/null < "/proc/$pid/environ" # portability-ok: guarded by the /proc openability test above
+      statline=""
+      IFS= read -r statline < "/proc/$pid/stat" 2>/dev/null || true # portability-ok: guarded by the /proc readability test above
+      statline="${statline##*) }"
+      statline="${statline#* }"
+      ppid="${statline%% *}"
+    else
+      _pps="$(ps eww -p "$pid" 2>/dev/null || true)"
+      case " $_pps " in *[[:space:]][Kk][Ii][Nn][Dd]=[Pp][Rr][Ff][Ii][Xx][[:space:]]*) return 0 ;; esac
+      ppid="$(ps -o ppid= -p "$pid" 2>/dev/null | tr -d '[:space:]' || true)"
+    fi
+    case "$ppid" in ''|*[!0-9]*) return 1;; esac
+    [ "$ppid" = "$pid" ] && return 1
+    pid="$ppid"; depth=$((depth + 1))
+  done
+  return 1
+}
+
 # ⛔ THE RESERVE IS SPENT BY LANDINGS ONLY — AND "THE RESERVE" IS NOT THIS SCRIPT (#2342 review, P1).
 # `gh-limit.py` keeps a reserve below `GH_LIMIT_CORE_FLOOR` (default 800) and refuses a core-only read
 # that could not be served from GraphQL. This file used to carry a file-scope
@@ -10244,6 +10335,10 @@ require_trusted_rail_authority() {
 
 main() {
   case "${1:-}" in -h|--help) usage; exit 0 ;; esac
+  if [ "$(printf '%s' "${KIND:-}" | tr '[:upper:]' '[:lower:]')" = "prfix" ] || prfix_scope_active || prfix_ancestor; then
+    echo "⛔ #4704 REFUSED — a KIND=prfix worker pushes fix commits only and must not run admin-merge.sh." >&2
+    exit 1
+  fi
   require_trusted_rail_authority
   local PR="" MAIN_RUNS="${MAIN_RUNS:-10}" REPO="" DRY_RUN=0 NO_RERUN=0
   local WORKFLOW="${CI_FAILURE_SET_WORKFLOW:-python-ci.yml}" ANY_WORKFLOW=0

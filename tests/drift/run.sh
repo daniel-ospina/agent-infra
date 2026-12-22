@@ -143,6 +143,13 @@ run_check 0 "clean fixture (--ci)" --ci
 if grep -q "status: CLEAN" "$OUT"; then pass "summary status CLEAN"; else fail "expected status: CLEAN"; tail -15 "$OUT"; fi
 
 echo ""
+echo "7b. CI mode — materialized AGENTS.md (base + marker + repo tail) → CLEAN, exit 0"
+{ cat "$ROOT/templates/AGENTS.base.md"; echo; echo '<!-- AGENTS-BASE-END -->'; echo; echo '## Repo Tail'; echo; echo 'tail'; } > "$FIX/AGENTS.md"
+run_check 0 "materialized AGENTS.md with repo tail (--ci)" --ci
+if grep -q "status: CLEAN" "$OUT"; then pass "summary status CLEAN for materialized AGENTS.md"; else fail "expected status: CLEAN for materialized AGENTS.md"; tail -15 "$OUT"; fi
+cp "$ROOT/templates/AGENTS.base.md" "$FIX/AGENTS.md"
+
+echo ""
 echo "8. Surface skipping — --ci skips machine-local extensions/skills"
 run_check 0 "--ci on clean fixture" --ci
 if grep -q "skipped in CI mode" "$OUT"; then pass "extensions/skills skipped in CI mode"; else fail "no CI-mode skip notice"; head -8 "$OUT"; fi

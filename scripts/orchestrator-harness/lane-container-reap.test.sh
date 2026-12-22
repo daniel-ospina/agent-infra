@@ -204,7 +204,8 @@ slug_for() { printf '%s' "$1" | "$REAL_SHA1" | cut -c1-10; }
 run_reaper() {
     (
         PATH="$T/bin:$PATH"
-        unset LANE_CONTAINER_CI_ONLY REAP_CI_CLOCK_MARGIN_S
+        unset LANE_CONTAINER_CI_ONLY REAP_CI_CLOCK_MARGIN_S LANE_CONTAINER_STATE_DIR_FALLBACKS
+        export LANE_CONTAINER_TMPFS_ROOT="$T/shm"
         export LANE_CONTAINER_DOCKER_BIN="$T/bin/docker"
         export LANE_CONTAINER_PS_BIN="$T/bin/ps"
         export LANE_CONTAINER_GIT_BIN="$T/bin/git"
@@ -230,7 +231,8 @@ run_reaper() {
 run_reaper_ci() {
     (
         PATH="$T/bin:$PATH"
-        unset LANE_CONTAINER_CI_ONLY REAP_CI_CLOCK_MARGIN_S LANE_CONTAINER_REPO REPO
+        unset LANE_CONTAINER_CI_ONLY REAP_CI_CLOCK_MARGIN_S LANE_CONTAINER_REPO REPO LANE_CONTAINER_STATE_DIR_FALLBACKS
+        export LANE_CONTAINER_TMPFS_ROOT="$T/shm"
         export LANE_CONTAINER_DOCKER_BIN="$T/bin/docker"
         export LANE_CONTAINER_PS_BIN="$T/bin/ps"
         export LANE_CONTAINER_GIT_BIN="$T/bin/git"
@@ -259,7 +261,8 @@ run_reaper_ci() {
 run_reaper_nodate() {
     (
         PATH="${REAPER_PATH_PREPEND:+$REAPER_PATH_PREPEND:}$T/nodate-bin:$PATH"
-        unset LANE_CONTAINER_DATE_BIN
+        unset LANE_CONTAINER_DATE_BIN LANE_CONTAINER_STATE_DIR_FALLBACKS
+        export LANE_CONTAINER_TMPFS_ROOT="$T/shm"
         export LANE_CONTAINER_DOCKER_BIN="$T/bin/docker"
         export LANE_CONTAINER_PS_BIN="$T/bin/ps"
         export LANE_CONTAINER_GIT_BIN="$T/bin/git"
@@ -280,7 +283,8 @@ run_reaper_nodate() {
 run_reaper_ci_nodate() {
     (
         PATH="$T/nodate-bin:$PATH"
-        unset LANE_CONTAINER_CI_ONLY REAP_CI_CLOCK_MARGIN_S LANE_CONTAINER_REPO REPO LANE_CONTAINER_DATE_BIN
+        unset LANE_CONTAINER_CI_ONLY REAP_CI_CLOCK_MARGIN_S LANE_CONTAINER_REPO REPO LANE_CONTAINER_DATE_BIN LANE_CONTAINER_STATE_DIR_FALLBACKS
+        export LANE_CONTAINER_TMPFS_ROOT="$T/shm"
         export LANE_CONTAINER_DOCKER_BIN="$T/bin/docker"
         export LANE_CONTAINER_PS_BIN="$T/bin/ps"
         export LANE_CONTAINER_GIT_BIN="$T/bin/git"
@@ -498,7 +502,7 @@ out="$( cd /tmp && PATH="$T/bin:$PATH" HARNESS_SCRIPT_PATH="$REAPER" \
       LANE_CONTAINER_REPO="$REPO" LANE_CONTAINER_CLAIM_SNAPSHOT="$SNAP" \
       LANE_CONTAINER_MIN_AGE="$MIN_AGE" LANE_CONTAINER_NOW="$NOW" \
       LANE_CONTAINER_CI_ONLY=0 REAP_CI_CLOCK_MARGIN_S=60 \
-      LANE_CONTAINER_LOG="" LANE_CONTAINER_STATE_DIR="$T/state" \
+      LANE_CONTAINER_LOG="" LANE_CONTAINER_STATE_DIR="$T/state" LANE_CONTAINER_TMPFS_ROOT="$T/shm" \
       bash -s -- --dry-run < "$REAPER" 2>&1 )"; rc=$?
 eq "$rc" "0" "a piped run resolves its siblings from HARNESS_SCRIPT_PATH (rc=$rc)"
 has "$out" "WOULD-REMOVE fdb-lane-$SLUG_OLD" "…and the pass actually judged the container"
@@ -664,6 +668,100 @@ eq "$rc" "6" "a STALE-epoch lock whose holder is ALIVE defers (rc=$rc)"
 eq "$(cat "$RM_LOG")" "" "…and removes nothing"
 has "$(cat "$PLOCK" 2>/dev/null)" "pid=$$" "…and the live holder's lock file is left intact"
 rm -f "$PLOCK"
+
+echo " P2. a FULL DISK must not stop the pass — state dir/lock/scratch fall back to a tmpfs candidate (#4361)"
+# ⛔ MEASURED 2026-12-19 on pi-cell-4 at 0 bytes free on `/`: the reaper refused to start because it
+# could not create its lock under $HOME/.pi/agent/state, and its mktemp scratch files on /tmp failed too.
+# The state dir (lock/log/record/scratch) now falls back to a writable tmpfs candidate and DISCLOSES it;
+# mutual exclusion is preserved through the canonical tmpfs lock and the configured-dir lock.
+LFB="$T/lcrfb"; rm -rf "$LFB"; mkdir -p "$LFB"
+: > "$LFB/notadir"     # a regular FILE, so mkdir -p $LFB/notadir/state fails (ENOTDIR)
+run_reaper_fb() { # run_reaper_fb <state-dir> <fallbacks> <args...>
+    local sd="$1" fb="$2"; shift 2
+    (
+        PATH="$T/bin:$PATH"
+        unset LANE_CONTAINER_CI_ONLY REAP_CI_CLOCK_MARGIN_S LANE_CONTAINER_LOG LANE_CONTAINER_STATUS LANE_CONTAINER_LOCK_FILE
+        export LANE_CONTAINER_TMPFS_ROOT="$LFB/shm"
+        export LANE_CONTAINER_DOCKER_BIN="$T/bin/docker"
+        export LANE_CONTAINER_PS_BIN="$T/bin/ps"
+        export LANE_CONTAINER_GIT_BIN="$T/bin/git"
+        export LANE_CONTAINER_SHA1_BIN="$REAL_SHA1"
+        export LANE_CONTAINER_DATE_BIN="$T/bin/date"
+        export LANE_CONTAINER_TIMEOUT_BIN="$T/bin/timeout"
+        export LANE_CONTAINER_REPO="$REPO"
+        export LANE_CONTAINER_CLAIM_SNAPSHOT="$SNAP"
+        export LANE_CONTAINER_MIN_AGE="$MIN_AGE"
+        export LANE_CONTAINER_NOW="$NOW"
+        export LANE_CONTAINER_STATE_DIR="$sd"
+        export LANE_CONTAINER_STATE_DIR_FALLBACKS="$fb"
+        bash "$REAPER" "$@"
+    )
+}
+write_snap "$NOW" ok
+printf 'cap9664-pg\trunning\n' > "$T/docker.list"
+: > "$T/ps.fixture"
+: > "$RM_LOG"
+FB1="$LFB/fb1"
+out="$(run_reaper_fb "$LFB/notadir/state" "$FB1" --apply 2>&1)"; rc=$?
+eq "$rc" "0" "P2a an unwritable state dir still RUNS the pass instead of refusing (rc=$rc)"
+eq "$(cat "$RM_LOG")" "cap9664-pg" "P2a … and the container is really reaped"
+has "$out" "state dir" "P2a … and the fallback is DISCLOSED on the pass output"
+has "$out" "is unusable" "P2a … naming why"
+has "$(cat "$FB1/lane-container-reap.status" 2>/dev/null)" "state_dir=$FB1" "P2a the record names the dir the pass actually used"
+has "$(cat "$FB1/lane-container-reap.status" 2>/dev/null)" "state_dir_primary=$LFB/notadir/state" "P2a … and the configured dir it could not use"
+has "$(cat "$FB1/lane-container-reap.status" 2>/dev/null)" "rc=0" "P2a … and is a normal pass record"
+has "$(cat "$FB1/lane-container-reap.log" 2>/dev/null)" "REMOVED cap9664-pg" "P2a … with the durable log written to the fallback"
+# ⛔ A SYMLINKED fallback candidate is REFUSED, not adopted: `-O` follows a symlink, so on a 1777
+# /dev/shm a planted link to any dir this uid owns would become the pass's state/lock/log dir.
+mkdir -p "$LFB/sym_target" "$LFB/fb_sym"
+ln -s "$LFB/sym_target" "$LFB/sym_cand"
+: > "$RM_LOG"
+out="$(run_reaper_fb "$LFB/notadir/state" "$LFB/sym_cand:$LFB/fb_sym" --apply 2>&1)"; rc=$?
+eq "$rc" "0" "P2a2 a symlinked fallback candidate is skipped and the next writable candidate is used (rc=$rc)"
+has "$(cat "$LFB/fb_sym/lane-container-reap.status" 2>/dev/null)" "state_dir=$LFB/fb_sym" "P2a2 … and the record lands in the real fallback"
+[ -e "$LFB/sym_target/lane-container-reap.status" ] && bad "P2a2 the symlink target was adopted as the state dir" || ok "P2a2 … and NOT in the symlink target"
+# A writable configured dir is used unchanged — no fallback disclosure and no new record fields.
+mkdir -p "$LFB/okstate"
+: > "$RM_LOG"
+out="$(run_reaper_fb "$LFB/okstate" "$LFB/unused" --apply 2>&1)"; rc=$?
+eq "$rc" "0" "P2b a writable configured state dir still works (rc=$rc)"
+hasnt "$out" "is unusable" "P2b … with no fallback disclosure"
+hasnt "$(cat "$LFB/okstate/lane-container-reap.status" 2>/dev/null)" "state_dir_primary=" "P2b … and the normal record has no fallback field"
+# A live holder of the CANONICAL lock defers any fallback pass (one name, one lock).
+SHML="$LFB/shm/pi-lane-container-reap"
+mkdir -p "$SHML"
+printf 'pid=%s\nepoch=%s\n' "$$" "$NOW" > "$SHML/lane-container-reap.lock"
+printf 'cap9664-pg\trunning\n' > "$T/docker.list"
+: > "$RM_LOG"
+out="$(run_reaper_fb "$LFB/notadir/state" "$LFB/fb2" --apply 2>&1)"; rc=$?
+eq "$rc" "6" "P2c a live holder of the canonical lock defers the fallback pass (rc=$rc)"
+has "$out" "deferred lock-held" "P2c … the deferral is named"
+eq "$(cat "$RM_LOG")" "" "P2c … and a deferred pass removes nothing"
+# The mirror ordering: a HEALTHY pass must defer to a live fallback holder on the same canonical lock.
+out="$(run_reaper_fb "$LFB/okstate" "$LFB/unused" --apply 2>&1)"; rc=$?
+eq "$rc" "6" "P2d a live canonical holder also defers a HEALTHY pass (rc=$rc) — both orderings covered"
+eq "$(cat "$RM_LOG")" "" "P2d … and nothing is removed beside the live pass"
+rm -f "$SHML/lane-container-reap.lock"
+# A live holder of the CONFIGURED dir's lock defers a fallback pass (that pass started before `/` filled).
+mkdir -p "$LFB/liveP"
+printf 'pid=%s\nepoch=%s\n' "$$" "$NOW" > "$LFB/liveP/lane-container-reap.lock"
+chmod 500 "$LFB/liveP"
+: > "$RM_LOG"
+out="$(run_reaper_fb "$LFB/liveP" "$LFB/fb3" --apply 2>&1)"; rc=$?
+chmod 700 "$LFB/liveP"
+eq "$rc" "6" "P2e a live holder of the configured dir lock defers the fallback pass (rc=$rc)"
+has "$out" "deferred lock-held" "P2e … naming the deferral"
+eq "$(cat "$RM_LOG")" "" "P2e … and no container is removed"
+rm -f "$LFB/liveP/lane-container-reap.lock"
+# Nothing writable anywhere is STILL a refusal, said out loud, naming every candidate.
+out="$(run_reaper_fb "$LFB/notadir/state" "$LFB/notadir/fb" --apply 2>&1)"; rc=$?
+eq "$rc" "3" "P2f no writable state dir anywhere is still a REFUSAL (3)"
+has "$out" "no fallback was writable" "P2f … naming every candidate it tried"
+eq "$(cat "$RM_LOG")" "" "P2f … and runs no pass behind the refusal"
+# Restore the shared fixtures for the arms that follow.
+write_snap "$NOW" ok \
+    "refs/claims/9665-abc123def456	box1:123	$(( NOW + 3600 ))" \
+    "refs/claims/pr-9666	box1:123	$(( NOW + 3600 ))"
 
 # std_ps — restore the standard `ps` stub. Several arms replace it wholesale (a self-row witness, a
 # header-only read), and an arm that forgot to restore it would silently measure the PREVIOUS arm.

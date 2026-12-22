@@ -55,6 +55,20 @@ thing that blocks the merge and that nobody else can supply.**
 - **A handoff is a diagnosis, not a mystery.** If you cannot merge, the exact blocking reason goes on the
   PR as a comment, so the next lane or the human inherits what you learned.
 
+**Harness-owned PR review & merge.** In a harness-watched repo (`orch-loop.sh` → `merge-one.sh` /
+`fix-one.sh`, plus Mergify with `merge_protections_settings.auto_merge_conditions: true`), an open
+**non-draft** PR is auto-reviewed (fresh-context reviewer → `record-review.sh`), CI-repaired, and
+auto-merged. Mergify's "Tick the box to add this pull request to the merge queue" comment is
+boilerplate once auto-merge is armed — ignore it; do not click or duplicate the review.
+
+- **Interactive sessions:** run the local tests, open a clean **non-draft** PR, and hand off. Use
+  `--draft` to hold a PR until it is ready to hand off; drafts are not queued by Mergify, but the
+  harness sweep auto-readies drafts whose branch matches its lane patterns (`^fix/`, `-tm$`, `-cap$`),
+  so keep a held PR off those branch names.
+- **Only review, watch, or merge manually when** a later step in the same session depends on the
+  deploy, or `orchestrator:fleet_census` shows the controller is down. Otherwise leave the harness
+  to own the PR.
+
 Where the repo ships a merge loop — agent-infra's harness lanes get one as code,
 `scripts/orchestrator-harness/lane-merge.sh <PR>`, whose exit code is the next action — use it. Where it
 does not, take the repo's own merge path. The before/after measurement is
@@ -307,6 +321,8 @@ rules this one is taken from — and its evidence record, `tortoise`'s
 These conditions define a **clean completion** only. A convergence, stall, abort, or cap exit **that leaves issues unresolved** cannot satisfy them: it is an **escalation** exit — document the remaining issues and escalate (see Hard Cap). Such an exit may still be handed on where the skill's own path says so, but it is never reported as clean.
 
 #### Hard Cap
+
+**Code-review exception (#4935).** Use `research` each round. At ten and each subsequent High fixer cycle, follow the evidence checkpoint in `proportional-gates` §Review Cycles. Simplify repeated commentary and continue only for verified behavioral repairs. All tighter limits, stall exits and fresh-review requirements still apply.
 
 **The skill's own bound always governs — this file only supplies a fallback.** The `proportional-gates` skill holds the **canonical** proportional table. A skill that says "no hard cap" but states a safety cap is **still governed by that cap** — "no hard cap" means no quality-gate ceiling, not no runaway guard. Only when a skill states no bound of any kind does the fallback **10** apply, and a skill that **explicitly declares itself uncapped** (`carousel-designer` — "No Cycle Cap … No arbitrary cap") is never capped by this file, and its own stop rules govern.
 

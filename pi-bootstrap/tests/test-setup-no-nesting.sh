@@ -810,6 +810,104 @@ EOF_CENSUS
   fi
   return 0
 }
+# ── THE FLEET-TOOLS CENSUS (agent-infra#3259) ─────────────────────────────────────────────────────
+# ⛔ THE GAP THIS CLOSES, MEASURED. `tools/fleet/outcome_canary.py`, `successor_preflight.py`,
+# `fleet_snapshot.py` and `dispatch_preflight.py` shipped in main while `fleet_tools=(...)` named only
+# ten of the fourteen non-test `tools/fleet/*.py`. On a farm-only box the missing files never reached
+# `$DEST/scripts/fleet/`, `lane_liveness.py` rendered the dispatch population UNMEASURED, and no gate
+# in this repo saw the omission: `check-farm-drift.sh` grades the deployed population (a never-farmed
+# file is absent from both sides), and the harness-dir census covers only `scripts/orchestrator-harness/`.
+# So the population is pinned repo-side, the same shape as #4388: every non-test `tools/fleet/*.py`
+# is either farm-declared or named in `FLEET_TOOLS_NOT_FARMED` with a reason, both directions checked.
+# Format: bare file names in `tools/fleet/`, sorted. Tests are absent by the same rule that keeps them
+# out of every farm array. EMPTY today because every shipped non-test tool belongs in the farm.
+FLEET_TOOLS_NOT_FARMED=""
+# derive_fleet_tools_census <repo-root> -> `tools/fleet/<n>`, one per line, sorted.
+# TESTS ARE NOT MEMBERS: the farm never ships them, and this directory uses BOTH spellings —
+# `*.test.py` (most suites) and `test_*.py` (`test_remote_dispatch.py`). BOUNDED on purpose: one
+# directory glob, never a recursive walk (AGENTS.md's Search rule).
+derive_fleet_tools_census() { # <repo-root> -> 1 when the directory itself is absent
+  local root="${1:-$ROOT}" d f
+  d="$root/tools/fleet"
+  [ -d "$d" ] || return 1
+  for f in "$d"/*.py; do
+    [ -f "$f" ] || continue
+    case "${f##*/}" in *.test.py|test_*.py) continue ;; esac
+    printf 'tools/fleet/%s\n' "${f##*/}"
+  done | sort
+  return 0
+}
+# _fleet_tools_declared <repo-root> -> `tools/fleet/<n>` the fleet_tools array declares, sorted.
+# ONE reader of the array (`farm_array_entries`), so this arm cannot disagree with the farm summary
+# assertion or the producer derivation about what is declared.
+_fleet_tools_declared() { # <repo-root>
+  local root="${1:-$ROOT}" entries entry
+  entries="$(farm_array_entries fleet_tools "$root")"
+  while IFS= read -r entry; do
+    [ -n "$entry" ] || continue
+    printf 'tools/fleet/%s\n' "$entry"
+  done <<< "$entries" | sort -u
+}
+# _fleet_tool_not_farmed_pinned <basename> -> 0 when the decision list carries it (whole-word)
+_fleet_tool_not_farmed_pinned() { # <basename>
+  local e
+  for e in $FLEET_TOOLS_NOT_FARMED; do [ "$e" = "$1" ] && return 0; done
+  return 1
+}
+# check_fleet_tools_census <repo-root> [<label>] — both directions, every FAIL naming the file.
+# Always returns 0: the verdict is the FAILURES counter (the suite's idiom), so a probe can run it.
+check_fleet_tools_census() { # <repo-root> [<label>]
+  local root="${1:-$ROOT}" label="${2:-run1}"
+  local census declared entry entry_base n_census=0 n_declared=0 n_pinned=0 bad=0 declared_entry
+  if ! census="$(derive_fleet_tools_census "$root")"; then
+    fail "$label: there is no tools/fleet/ under $root — a census that cannot be built has verified nothing (#3259)"
+    return 0
+  fi
+  if [ -z "$census" ]; then
+    fail "$label: the fleet-tools census came out EMPTY — an empty population is not a clean one (0/0 never reads as clean, #3259)"
+    return 0
+  fi
+  declared="$(_fleet_tools_declared "$root")"
+  while IFS= read -r entry; do
+    [ -n "$entry" ] || continue
+    n_census=$((n_census+1))
+    entry_base="${entry##*/}"
+    if grep -Fxq -- "$entry" <<<"$declared"; then
+      n_declared=$((n_declared+1))
+      if _fleet_tool_not_farmed_pinned "$entry_base"; then
+        fail "$label: $entry_base is FARM-DECLARED and also in FLEET_TOOLS_NOT_FARMED — delete the pin entry, one decision not two (#3259/#1899)"
+        bad=$((bad+1))
+      fi
+      continue
+    fi
+    if _fleet_tool_not_farmed_pinned "$entry_base"; then n_pinned=$((n_pinned+1)); continue; fi
+    fail "$label: $entry_base is in tools/fleet/ and in NO farm array — no farm ships it, so a farm-only box resolving \$DEST/scripts/fleet/$entry_base gets NO SUCH FILE (#3259/#1552). Decide: add it to fleet_tools in pi-bootstrap/setup.sh when it is a shipped fleet tool, or pin it in FLEET_TOOLS_NOT_FARMED saying why it is NOT farmed / where it IS delivered"
+    bad=$((bad+1))
+  done <<< "$census"
+  # The OTHER direction: a declaration naming a file the repo does not ship is stale too (a typo or a
+  # renamed/deleted tool leaves a farm entry that `setup.sh` reports as `farm_missing`).
+  while IFS= read -r declared_entry; do
+    [ -n "$declared_entry" ] || continue
+    if ! grep -Fxq -- "$declared_entry" <<<"$census"; then
+      declared_entry="${declared_entry#tools/fleet/}"
+      fail "$label: fleet_tools declares $declared_entry but tools/fleet/$declared_entry does not exist — STALE declaration; fix the name or remove it (#3259)"
+      bad=$((bad+1))
+    fi
+  done <<< "$declared"
+  # STALE DECISION — a pinned name that no longer exists must not sit there looking like a decision.
+  for entry in $FLEET_TOOLS_NOT_FARMED; do
+    if ! grep -Fxq -- "tools/fleet/$entry" <<<"$census"; then
+      fail "$label: FLEET_TOOLS_NOT_FARMED lists $entry but tools/fleet/$entry does not exist — a decision about a file that is gone is STALE; delete the entry (#1899)"
+      bad=$((bad+1))
+    fi
+  done
+  # ⛔ GATED ON `bad`, NEVER ON THE COUNTS ALONE; and NO `n_pinned -gt 0` floor, because the real
+  # decision list is empty today and a non-empty-pin requirement would suppress the clean line.
+  if [ "$bad" -eq 0 ] && [ "$n_census" -gt 0 ] && [ "$n_declared" -gt 0 ]; then
+    echo "ok: $label fleet-tools census: $n_census tool(s) = $n_declared farm-declared + $n_pinned decided-not-farmed, 0 undecided (#3259)"
+  fi
+  return 0
+}
 # THE DEST-KIND FLOOR: every member of `FARM_ARRAYS` must have a KNOWN destination kind. `delivered_flat`
 # refusing an `unknown` kind keeps it from being a false PASS, but on its own it would make an unmapped
 # array read as `DELIVERED BY NOTHING` — a false BLOCK over a file setup.sh really writes. So the
@@ -871,9 +969,9 @@ script:objective.py script:orchestrator-harness/gate-policy.sh script:orchestrat
 script:pi-cache-reap.sh script:pi-reap-worktrees-launchd.py script:pi-reap-worktrees.sh
 script:pr-doctor-trigger.py script:pr-doctor.py script:pr-repair-loop.sh script:publish-live-workspaces.py
 script:reap-lane-venvs.sh script:reap-runner-orphans.py script:record-review.sh script:registry-sync.sh
-script:repo-slug.sh script:repo-target.sh script:runner_autoscale.py script:session-postmortem.sh
-script:tortoise_graph_client.py script:turn-classify.py script:turn-end.py script:undelivered-answers.py
-script:venv-real-cost.py script:watch-truncation.sh script:wip-sweep.sh
+script:repo-slug.sh script:repo-target.sh script:runner_autoscale.py script:safe-send.sh
+script:session-postmortem.sh script:tortoise_graph_client.py script:turn-classify.py script:turn-end.py
+script:undelivered-answers.py script:venv-real-cost.py script:watch-truncation.sh script:wip-sweep.sh
 lib:beat-pair.sh lib:bounded.sh lib:box.sh lib:cell-dns-diag.sh lib:cell-home.sh lib:cmux-dispatch-path.sh
 lib:cmux-nudge-send.sh lib:cmux_payload.py lib:code-identity.py lib:diff-normalize.py lib:live-paths.sh
 lib:pid-identity.sh lib:systemd-unit-parse.sh lib:transcript-patterns.sh
@@ -883,6 +981,10 @@ other:landing/batch-land.py other:orchestrator-harness/brief-gate.sh other:orche
 other:orchestrator-harness/cloud-cell-doctor.sh other:orchestrator-harness/repo-slug.sh
 "
 
+# RE-CUT 2026-12-22 (#3259, computed by `--cut` from the CODE, never hand-typed): ONE entry re-added,
+# `script:safe-send.sh`. Farming `tools/fleet/outcome_canary.py` makes its `_safe_send_path`
+# (`~/.pi/agent/scripts/safe-send.sh`) a scanned producer site; `fleet_srcs` already delivers it
+# (`setup.sh:910`), so this is a re-pin of the derived population, not an exemption.
 # RE-CUT 2026-12-20 (#1187, computed by --cut from the CODE, never hand-typed): ONE pin line added,
 # `lib:cmux-nudge-send.sh` (added to `lib_srcs` in `pi-bootstrap/setup.sh:1124`, sourced by
 # `orchestrator-heartbeat.sh` and `cadence-nudge.sh`), nothing removed (`script:ci_exemption.py` kept).
@@ -1135,8 +1237,9 @@ other:orchestrator-harness/cloud-cell-doctor.sh other:orchestrator-harness/repo-
 #     dispatcher's `claim_next()` and the `refresh-queues.py` step in `heartbeat-loop.sh`, both
 #     removed in the same landing. The queue FILES stay on disk for the record; nothing reads them.
 #   * `script:safe-send.sh` — `safe-send.sh` itself still exists and is still farmed; it LOST its only
-#     live invoker (the dispatcher), so no farmed consumer EXECS it any more. It is manual-only now,
-#     which is why it leaves the producer population while its farm entry stays.
+#     live invoker (the dispatcher) in #1874, so it left the producer population then. #3259 re-added
+#     it: farming `tools/fleet/outcome_canary.py` exposes its `~/.pi/agent/scripts/safe-send.sh`
+#     candidate to the F3 scan, and `fleet_srcs` delivers that path.
 # A REMOVED entry is normally the "exec site was lost" signal; here it was verified against the CODE
 # (`grep -n 'postmortem.sh' scripts/session-postmortem.sh` finds only the `POSTMORTEM_SH` override and
 # the sibling default), not against the pin.
@@ -1893,6 +1996,8 @@ check_farm_dest_kinds "run1"
 # farm-declared or pinned as decided-not-farmed, so a merged tool the farm never ships stops being
 # invisible. Repo-side only (arrays + the directory), so it runs once, here.
 check_harness_dir_census "$ROOT" "run1"
+# #3259 — fleet-tools census: every non-test tools/fleet/*.py is farm-declared or pinned with a reason.
+check_fleet_tools_census "$ROOT" "run1"
 # NON-VACUITY PROBES for that arm, on a SYNTHETIC tree, so the arm is proven able to fail rather than
 # merely present (#3442 rule 3, the inert-assertion class). The FAIL must NAME the file: an arm that
 # reddens without naming what to decide sends the reader to the wrong place.
@@ -1932,6 +2037,95 @@ if grep -q 'gone.sh does not exist' <<<"$probe_out"; then
   echo "ok: a STALE census decision reddens by name (#1899)"
 else
   fail "a LISTED name that does not exist did NOT redden the census arm — the decision list can outlive its reason"
+fi
+# #3259 — NON-VACUITY PROBES for the fleet-tools census, on SYNTHETIC trees, so every arm is proven
+# able to fail rather than merely present. Each FAIL must NAME the file/decision.
+PROBE_FLEET="$TMP/fleet-tools-census-probe"
+mkdir -p "$PROBE_FLEET/pi-bootstrap" "$PROBE_FLEET/tools/fleet"
+printf 'fleet_tools=(declared.py)\n' > "$PROBE_FLEET/pi-bootstrap/setup.sh"
+: > "$PROBE_FLEET/tools/fleet/declared.py"
+: > "$PROBE_FLEET/tools/fleet/undecided.py"
+: > "$PROBE_FLEET/tools/fleet/declared.test.py"
+: > "$PROBE_FLEET/tools/fleet/test_remote.py"
+# (a) UNDECIDED — a non-test tool in the directory that fleet_tools does not declare.
+probe_out="$(producer_probe_msg check_fleet_tools_census "$PROBE_FLEET" "fleet-census-probe-added")"
+if grep -q 'undecided.py is in tools/fleet/ and in NO farm array' <<<"$probe_out"; then
+  echo "ok: an UNDECLARED fleet tool reddens the fleet-tools census BY NAME (#3259)"
+else
+  fail "the fleet-tools census did NOT redden by name over an undeclared tool — it cannot see the #3259 gap"
+fi
+# (b) BOTH TEST SPELLINGS ARE NOT MEMBERS — `*.test.py` and `test_*.py`.
+if grep -Eq 'declared\.test\.py|test_remote\.py' <<<"$probe_out"; then
+  fail "the fleet-tools census graded a test suite as a farm decision — tests are not part of the layer"
+else
+  echo "ok: the fleet-tools census excludes *.test.py and test_*.py from the decision population (#3259)"
+fi
+# (c) DECIDED-NOT-FARMED MUST BE SILENT, and a CLEAN population with an EMPTY decision list must still
+# print its summary line (the harness census's `n_pinned > 0` floor would suppress it).
+probe_out="$( FLEET_TOOLS_NOT_FARMED="undecided.py" producer_probe_msg check_fleet_tools_census "$PROBE_FLEET" "fleet-census-probe-clean" )"
+if [ "$( FLEET_TOOLS_NOT_FARMED="undecided.py" producer_probe check_fleet_tools_census "$PROBE_FLEET" "fleet-census-probe-clean" )" = "0" ] \
+   && grep -q 'ok: fleet-census-probe-clean fleet-tools census: 2 tool(s) = 1 farm-declared + 1 decided-not-farmed, 0 undecided' <<<"$probe_out"; then
+  echo "ok: a PINNED fleet tool passes the census arm AND the clean summary line prints (#3259)"
+else
+  fail "a pinned fleet tool failed the census arm or its clean summary line was suppressed (output: $probe_out)"
+fi
+PROBE_FLEET_CLEAN="$TMP/fleet-tools-census-clean"
+mkdir -p "$PROBE_FLEET_CLEAN/pi-bootstrap" "$PROBE_FLEET_CLEAN/tools/fleet"
+printf 'fleet_tools=(declared.py second.py)\n' > "$PROBE_FLEET_CLEAN/pi-bootstrap/setup.sh"
+: > "$PROBE_FLEET_CLEAN/tools/fleet/declared.py"
+: > "$PROBE_FLEET_CLEAN/tools/fleet/second.py"
+probe_out="$(producer_probe_msg check_fleet_tools_census "$PROBE_FLEET_CLEAN" "fleet-census-probe-emptypin" )"
+if [ "$(producer_probe check_fleet_tools_census "$PROBE_FLEET_CLEAN" "fleet-census-probe-emptypin" )" = "0" ] \
+   && grep -q 'ok: fleet-census-probe-emptypin fleet-tools census: 2 tool(s) = 2 farm-declared + 0 decided-not-farmed, 0 undecided' <<<"$probe_out"; then
+  echo "ok: an EMPTY FLEET_TOOLS_NOT_FARMED list still prints the clean census line (#3259)"
+else
+  fail "the clean census line was suppressed with an EMPTY FLEET_TOOLS_NOT_FARMED list (output: $probe_out)"
+fi
+# (d) STALE PIN — a pinned name that is not in the directory.
+probe_out="$( FLEET_TOOLS_NOT_FARMED="gone.py undecided.py" producer_probe_msg check_fleet_tools_census "$PROBE_FLEET" "fleet-census-probe-stale" )"
+if grep -q 'gone.py does not exist' <<<"$probe_out"; then
+  echo "ok: a STALE fleet-tools decision reddens by name (#3259)"
+else
+  fail "a LISTED fleet tool that does not exist did NOT redden the census arm"
+fi
+# (e) CONTRADICTION — the same name declared AND pinned is one decision, not two.
+probe_out="$( FLEET_TOOLS_NOT_FARMED="declared.py" producer_probe_msg check_fleet_tools_census "$PROBE_FLEET" "fleet-census-probe-contra" )"
+if grep -q 'declared.py is FARM-DECLARED and also in FLEET_TOOLS_NOT_FARMED' <<<"$probe_out"; then
+  echo "ok: a FARM-DECLARED fleet tool also pinned as not-farmed reddens by name (#3259)"
+else
+  fail "the declared+pinned contradiction arm did NOT redden by name"
+fi
+# (f) DECLARED-BUT-MISSING — a stale declaration naming a file the repo does not ship.
+PROBE_FLEET_MISSING="$TMP/fleet-tools-census-missing"
+mkdir -p "$PROBE_FLEET_MISSING/pi-bootstrap" "$PROBE_FLEET_MISSING/tools/fleet"
+printf 'fleet_tools=(declared.py missing.py)\n' > "$PROBE_FLEET_MISSING/pi-bootstrap/setup.sh"
+: > "$PROBE_FLEET_MISSING/tools/fleet/declared.py"
+probe_out="$(producer_probe_msg check_fleet_tools_census "$PROBE_FLEET_MISSING" "fleet-census-probe-missing-decl" )"
+if grep -q 'fleet_tools declares missing.py but tools/fleet/missing.py does not exist' <<<"$probe_out"; then
+  echo "ok: a STALE fleet_tools declaration reddens by name (#3259)"
+else
+  fail "a fleet_tools entry naming a non-existent file did NOT redden the census arm"
+fi
+# (g) EMPTY/TESTS-ONLY POPULATION and MISSING DIRECTORY — non-vacuity floors, never 0/0 clean.
+PROBE_FLEET_EMPTY="$TMP/fleet-tools-census-empty"
+mkdir -p "$PROBE_FLEET_EMPTY/pi-bootstrap" "$PROBE_FLEET_EMPTY/tools/fleet"
+printf 'fleet_tools=()\n' > "$PROBE_FLEET_EMPTY/pi-bootstrap/setup.sh"
+: > "$PROBE_FLEET_EMPTY/tools/fleet/only.test.py"
+: > "$PROBE_FLEET_EMPTY/tools/fleet/test_only.py"
+probe_out="$(producer_probe_msg check_fleet_tools_census "$PROBE_FLEET_EMPTY" "fleet-census-probe-empty")"
+if grep -q 'fleet-tools census came out EMPTY' <<<"$probe_out"; then
+  echo "ok: a TESTS-ONLY fleet-tools population reddens as EMPTY, never 0/0 clean (#3259)"
+else
+  fail "an EMPTY fleet-tools census did NOT redden — an empty population must never read clean"
+fi
+PROBE_FLEET_NODIR="$TMP/fleet-tools-census-nodir"
+mkdir -p "$PROBE_FLEET_NODIR/pi-bootstrap"
+printf 'fleet_tools=()\n' > "$PROBE_FLEET_NODIR/pi-bootstrap/setup.sh"
+probe_out="$(producer_probe_msg check_fleet_tools_census "$PROBE_FLEET_NODIR" "fleet-census-probe-nodir")"
+if grep -q 'there is no tools/fleet/ under' <<<"$probe_out"; then
+  echo "ok: a MISSING tools/fleet/ directory reddens the census arm (#3259)"
+else
+  fail "a missing tools/fleet/ directory did NOT redden the census arm"
 fi
 LANE_PRODUCERS_DERIVED=""
 _ENTRY_ARGS=""
@@ -2437,26 +2631,23 @@ check_fleet_tools_farmed() {
   else
     fail "$label: farmed liveness.py differs from tools/fleet/liveness.py (stale copy!)"
   fi
-  # #1178 unit 4 — the two tools that lived ONLY as untracked files in
-  # ~/.pi/agent/state/: the recovery primitive and the dead-lane reader.
-  if diff -q "$ROOT/tools/fleet/fleet-health.py" "$DEST/scripts/fleet/fleet-health.py" >/dev/null 2>&1; then
-    echo "ok: $label farmed fleet-health.py == repo copy (#1178 unit 4)"
-  else
-    fail "$label: farmed fleet-health.py differs from (or is missing vs) tools/fleet/fleet-health.py"
+  # #3259 — DERIVED FROM THE ARRAY, not a hand list: every tool in fleet_tools must land byte-identical
+  # in scripts/fleet/, so a newly-added array entry is pinned by this arm automatically. The driver and
+  # classifier above are diffed specifically (and are skipped here to avoid duplicate output).
+  local base tool_decl
+  tool_decl="$(farm_array_entries fleet_tools)"
+  if [ -z "$tool_decl" ]; then
+    fail "$label: fleet_tools is empty or unreadable — the fleet-tools byte check has no population (#3259)"
+    return
   fi
-  if diff -q "$ROOT/tools/fleet/map-sessions.py" "$DEST/scripts/fleet/map-sessions.py" >/dev/null 2>&1; then
-    echo "ok: $label farmed map-sessions.py == repo copy (#1178 unit 4)"
-  else
-    fail "$label: farmed map-sessions.py differs from (or is missing vs) tools/fleet/map-sessions.py"
-  fi
-  # #1777 — the ref-claim reader. It imports the sibling liveness.py, so farming it
-  # without the classifier is the same loud exit-2 abort, and a stale copy means an
-  # operator reads a DIFFERENT claim polarity than the repo's.
-  if diff -q "$ROOT/tools/fleet/claim_lanes.py" "$DEST/scripts/fleet/claim_lanes.py" >/dev/null 2>&1; then
-    echo "ok: $label farmed claim_lanes.py == repo copy (#1777)"
-  else
-    fail "$label: farmed claim_lanes.py differs from (or is missing vs) tools/fleet/claim_lanes.py"
-  fi
+  for base in $tool_decl; do
+    case "$base" in lane_liveness.py|liveness.py) continue ;; esac
+    if diff -q "$ROOT/tools/fleet/$base" "$DEST/scripts/fleet/$base" >/dev/null 2>&1; then
+      echo "ok: $label farmed $base == repo copy (#3259)"
+    else
+      fail "$label: farmed $base differs from (or is missing vs) tools/fleet/$base"
+    fi
+  done
   # The farmed driver must actually start from the farmed layout: it imports its
   # sibling classifier and forks the shared identity library. `--help` is the
   # read-only mode (no cmux call, no store read, no issue); the pinned
@@ -2893,6 +3084,20 @@ check_producer_farm_declared "run1" "$LANE_PRODUCERS_DERIVED"
 check_orphan_reaper_farmed "run1"
 check_identity_lib_farmed "run1"
 check_fleet_tools_farmed "run1"
+# #3259 non-vacuity probe for the generalized byte-diff arm: mutate a newly-farmed tool in the
+# deployed tree and require check_fleet_tools_farmed to FAIL naming it; restore the copy immediately.
+if [ -f "$DEST/scripts/fleet/fleet_snapshot.py" ]; then
+  printf '\n# fleet-diff probe\n' >> "$DEST/scripts/fleet/fleet_snapshot.py"
+  probe_out="$(producer_probe_msg check_fleet_tools_farmed "fleet-diff-probe")"
+  cp -p "$ROOT/tools/fleet/fleet_snapshot.py" "$DEST/scripts/fleet/fleet_snapshot.py"
+  if grep -q 'fleet_snapshot.py differs from (or is missing vs) tools/fleet/fleet_snapshot.py' <<<"$probe_out"; then
+    echo "ok: a DRIFTED farmed fleet tool reddens check_fleet_tools_farmed BY NAME (#3259)"
+  else
+    fail "a drifted fleet_snapshot.py did NOT redden the generalized byte-diff arm (output: $probe_out)"
+  fi
+else
+  fail "fleet_snapshot.py was not farmed — the generalized byte-diff probe has nothing to mutate (#3259)"
+fi
 check_fleet_health_promotion "run1"
 # ⛔ DERIVED FROM `merge_gate_srcs`, for the same reason as the lib-farm pin below (#1897):
 # this assertion used to pin the literal `1 copied (record-review.sh, #562)`, so farming a
@@ -3049,18 +3254,16 @@ fi
 if [ -f "$DEST/scripts/lib/diff-normalize.py" ]; then
   echo "# stale farm mutation" >> "$DEST/scripts/lib/diff-normalize.py"  # #1362 farm refresh
 fi
-if [ -f "$DEST/scripts/fleet/lane_liveness.py" ]; then
-  echo "# stale farm mutation" >> "$DEST/scripts/fleet/lane_liveness.py"   # #1178 unit 3 farm refresh
-fi
-if [ -f "$DEST/scripts/fleet/liveness.py" ]; then
-  echo "# stale farm mutation" >> "$DEST/scripts/fleet/liveness.py"        # #1178 unit 3 farm refresh
-fi
-if [ -f "$DEST/scripts/fleet/fleet-health.py" ]; then
-  echo "# stale farm mutation" >> "$DEST/scripts/fleet/fleet-health.py"     # #1178 unit 4 farm refresh
-fi
-if [ -f "$DEST/scripts/fleet/map-sessions.py" ]; then
-  echo "# stale farm mutation" >> "$DEST/scripts/fleet/map-sessions.py"     # #1178 unit 4 farm refresh
-fi
+# #3259 — mutate EVERY declared fleet tool (derived from fleet_tools, not a hand list) so the
+# re-run refresh is exercised for the whole population, including newly-farmed tools.
+while IFS= read -r fleet_base; do
+  [ -n "$fleet_base" ] || continue
+  if [ -f "$DEST/scripts/fleet/$fleet_base" ]; then
+    echo "# stale farm mutation" >> "$DEST/scripts/fleet/$fleet_base"
+  else
+    fail "run 2 setup: declared fleet tool $fleet_base was not deployed before the refresh mutation"
+  fi
+done <<< "$(farm_array_entries fleet_tools)"
 SRC_MARKER="$ROOT/pi-bootstrap/pi-config/agents/zz-setup-test-marker.md"
 echo "# issue-93 test marker" > "$SRC_MARKER"
 
@@ -3101,26 +3304,17 @@ elif grep -q "stale farm mutation" "$DEST/scripts/lane-guard.py"; then
 else
   echo "ok: farmed lane-guard.py refreshed on re-run (#1552)"
 fi
-if grep -q "stale farm mutation" "$DEST/scripts/fleet/lane_liveness.py" 2>/dev/null; then
-  fail "stale farm mutation survived re-run (farmed lane_liveness.py was not refreshed)"
-else
-  echo "ok: farmed lane_liveness.py refreshed on re-run (#1178)"
-fi
-if grep -q "stale farm mutation" "$DEST/scripts/fleet/liveness.py" 2>/dev/null; then
-  fail "stale farm mutation survived re-run (farmed liveness.py was not refreshed)"
-else
-  echo "ok: farmed liveness.py refreshed on re-run (#1178)"
-fi
-if grep -q "stale farm mutation" "$DEST/scripts/fleet/fleet-health.py" 2>/dev/null; then
-  fail "stale farm mutation survived re-run (farmed fleet-health.py was not refreshed)"
-else
-  echo "ok: farmed fleet-health.py refreshed on re-run (#1178 unit 4)"
-fi
-if grep -q "stale farm mutation" "$DEST/scripts/fleet/map-sessions.py" 2>/dev/null; then
-  fail "stale farm mutation survived re-run (farmed map-sessions.py was not refreshed)"
-else
-  echo "ok: farmed map-sessions.py refreshed on re-run (#1178 unit 4)"
-fi
+while IFS= read -r fleet_base; do
+  [ -n "$fleet_base" ] || continue
+  if [ ! -f "$DEST/scripts/fleet/$fleet_base" ]; then
+    continue   # already reported by check_fleet_tools_farmed "run2" (missing is not "refreshed")
+  fi
+  if grep -q "stale farm mutation" "$DEST/scripts/fleet/$fleet_base" 2>/dev/null; then
+    fail "stale farm mutation survived re-run (farmed $fleet_base was not refreshed)"
+  else
+    echo "ok: farmed $fleet_base refreshed on re-run (#3259)"
+  fi
+done <<< "$(farm_array_entries fleet_tools)"
 check_tools_dir_clean "run2"
 if grep -q "stale farm mutation" "$DEST/scripts/record-review.sh"; then
   fail "stale farm mutation survived re-run (farmed record-review.sh was not refreshed)"

@@ -16,7 +16,39 @@
 # Hermetic: a fake `gh` serves every call and records the argv it received.
 set -uo pipefail
 
+# #4704 — this suite cannot run under a KIND=prfix worker. The KIND=prfix ancestor guard
+# reads /proc/<pid>/environ, the EXEC-TIME environment block (proc_pid_environ(5)), so a
+# shell `unset KIND` cannot scrub it: every merge vector here would be refused by the guard
+# under test, and §18's "KIND=lane keeps the pass-through" would read as a false red.
+# Refuse up front (EX_CONFIG) instead.
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+_prfix_ancestor() {
+  local pid="${PPID:-0}" depth=0 ppid entry statline _pps
+  while [ -n "$pid" ] && [ "$pid" -gt 1 ] 2>/dev/null && [ "$depth" -lt 64 ]; do
+    if [ -r "/proc/$pid/environ" ] && ( : < "/proc/$pid/environ" ) 2>/dev/null; then # portability-ok: /proc only when openable on Linux; else branch is the portable ps path
+      while IFS= read -r -d '' entry; do
+        case "$entry" in [Kk][Ii][Nn][Dd]=[Pp][Rr][Ff][Ii][Xx]) return 0 ;; esac
+      done 2>/dev/null < "/proc/$pid/environ" # portability-ok: guarded by the /proc openability test above
+      statline=""
+      IFS= read -r statline < "/proc/$pid/stat" 2>/dev/null || true # portability-ok: guarded by the /proc readability test above
+      statline="${statline##*) }"
+      statline="${statline#* }"
+      ppid="${statline%% *}"
+    else
+      _pps="$(ps eww -p "$pid" 2>/dev/null || true)"
+      case " $_pps " in *[[:space:]][Kk][Ii][Nn][Dd]=[Pp][Rr][Ff][Ii][Xx][[:space:]]*) return 0 ;; esac
+      ppid="$(ps -o ppid= -p "$pid" 2>/dev/null | tr -d '[:space:]' || true)"
+    fi
+    case "$ppid" in ''|*[!0-9]*) return 1 ;; esac
+    [ "$ppid" = "$pid" ] && return 1
+    pid="$ppid"; depth=$((depth + 1))
+  done
+  return 1
+}
+if _prfix_ancestor; then
+  printf '\n❌ %s REFUSES TO RUN UNDER A KIND=prfix WORKER\n\n   The #4704 ancestor guard reads /proc/<pid>/environ (the EXEC-TIME environment block),\n   so `unset KIND` cannot scrub it — every merge vector here would be refused by the\n   guard under test. Run this suite from a non-prfix shell (a lane/fixer worker or CI),\n   not from inside a KIND=prfix repair worker.\n' "tests/gh-shim/run.sh" >&2
+  exit 78   # EX_CONFIG — a refusal, not a test failure
+fi
 SHIM="$ROOT/scripts/gh-shim/gh"
 VERIFY="$ROOT/scripts/verify-admin-merge-evidence.sh"
 TMP="$(mktemp -d "${TMPDIR:-/tmp}/gh-shim-suite.XXXXXX")"
@@ -25,7 +57,7 @@ mkdir -p "$TMP/home" "$TMP/tmp"
 HOME="$TMP/home"; TMPDIR="$TMP/tmp"; export HOME TMPDIR
 # Isolate the suite from ambient gate/controller knobs and from the operator's HOME. The arms
 # below set every knob they exercise explicitly; inherited values must not change what they measure.
-for _v in $(compgen -e 2>/dev/null | grep -E '^(AGENT_GH_GATE_|AGENT_GH_REAL$|AGENT_GH_SHIM_|GH_LIMIT_NO_WAIT|AGENT_ADMIN_MERGE_OVERRIDE$|SCEN$|GH_REPO$)' 2>/dev/null || true); do
+for _v in $(compgen -e 2>/dev/null | grep -E '^(AGENT_GH_GATE_|AGENT_GH_REAL$|AGENT_GH_SHIM_|GH_LIMIT_NO_WAIT|AGENT_ADMIN_MERGE_OVERRIDE$|SCEN$|GH_REPO$|PRFIX_SCOPE_)' 2>/dev/null || true); do
   unset "$_v"
 done
 # The gate fails OPEN when its admission mutex times out (`LOCK_TIMEOUT_MS`, default 2000). On a
@@ -2907,6 +2939,99 @@ AGENT_GH_GATE_WAIT_BUDGET=1 AGENT_GH_GATE_INTERVAL_MS=0 AGENT_GH_REAL="$_GREAL_S
   && [ ! -e "$GDIR/revalidate.lock" ] && [ ! -e "$GDIR/revalidate.lock.gate" ] \
   && pass "18h   …and reaps dead orphan gate, revalidates once, and cleans both objects" \
   || fail "18h   …dead orphan gate recovery/cleanup failed (rc=$_sf18_rc2, reads=$(cat "$_GSF18" 2>/dev/null))"
+
+# ── 19. #4704: KIND=prfix may NEVER merge (admin or not) ───────────────────
+echo "== 19. #4704 KIND=prfix refuses every merge path; other KINDs untouched =="
+for m in "pr merge 123 --squash" "pr merge 123 --admin" "api -X PUT repos/o/r/pulls/123/merge" "api graphql -F query=@/tmp/q.graphql" "api graphql -f query=mutation\ {\ mergePullRequest(input:{pullRequestId:x})\ {\ pullRequest\ {\ merged\ }\ }\ }"; do
+  new_scen prfix-merge
+  # shellcheck disable=SC2086
+  KIND=prfix bash "$SHIM" $m >/dev/null 2>"$TMP/err"; rc=$?
+  if [ "$rc" -ne 0 ] && grep -q "KIND=prfix" "$TMP/err" && ! grep -q . "$SCEN/calls"; then
+    pass "KIND=prfix refuses 'gh $m' (exit $rc) and never invokes the real gh"
+  else
+    fail "KIND=prfix did not refuse 'gh $m' (rc=$rc)"
+  fi
+done
+new_scen lane-merge
+KIND=lane bash "$SHIM" pr merge 123 --squash >/dev/null 2>"$TMP/err"; rc=$?
+if [ "$rc" -eq 0 ] && grep -q '^pr merge 123 --squash$' "$SCEN/calls"; then
+  pass "KIND=lane keeps the non-admin merge pass-through intact"
+else
+  fail "KIND=lane's non-admin merge was blocked (rc=$rc): $(head -1 "$TMP/err")"
+fi
+new_scen ancestor-prfix
+env KIND=prfix bash -c 'bash -c "KIND=lane exec bash \"$1\" pr merge 123 --squash"; exit $?' _ "$SHIM" >/dev/null 2>"$TMP/err"; rc=$?
+if [ "$rc" -ne 0 ] && grep -q 'KIND=prfix' "$TMP/err" && ! grep -q . "$SCEN/calls"; then
+  pass "ancestor KIND=prfix refuses merge even after child sets KIND=lane"
+else
+  fail "ancestor KIND=prfix did not refuse merge (rc=$rc): $(head -1 "$TMP/err")"
+fi
+new_scen ancestor-climb
+env KIND=prfix bash -c 'env -u KIND bash -c "bash \"$1\" pr merge 123 --squash; exit \$?"; exit $?' _ "$SHIM" >/dev/null 2>"$TMP/err"; rc=$?
+if [ "$rc" -ne 0 ] && grep -q 'KIND=prfix' "$TMP/err" && ! grep -q . "$SCEN/calls"; then
+  pass "ancestor climb refuses merge when immediate parent scrubbed KIND"
+else
+  fail "ancestor climb did not refuse merge (rc=$rc): $(head -1 "$TMP/err")"
+fi
+
+# #4704 scope boundary: dispatcher marker + cgroup scope survive setsid -f and env -u KIND.
+new_scen prfix-marker-scope
+_GSMK="$TMP/prfix-scope-marker-$$"
+printf 'scope=eldato-prfix-test-%s\nuid=%s\nkind=prfix\n' "$$" "$(id -u)" > "$_GSMK"
+if command -v setsid >/dev/null 2>&1; then
+  _GSRCF="$TMP/prfix-marker.rc"; rm -f "$_GSRCF"
+  PRFIX_SCOPE_FILE="$_GSMK" setsid -f bash -c 'env -u KIND bash "$1" pr merge 123 --squash >/dev/null 2>"$2"; echo $? >"$3"' _ "$SHIM" "$TMP/err" "$_GSRCF"
+  i=0; while [ ! -f "$_GSRCF" ] && [ "$i" -lt 200 ]; do sleep 0.05; i=$((i+1)); done
+  rc="$(cat "$_GSRCF" 2>/dev/null || echo 99)"
+  if [ "$rc" -ne 0 ] && grep -q 'KIND=prfix' "$TMP/err" && ! grep -q . "$SCEN/calls"; then
+    pass "scope marker refuses merge after setsid -f + env -u KIND (exit $rc)"
+  else
+    fail "scope marker did not refuse setsid merge (rc=$rc): $(head -1 "$TMP/err")"
+  fi
+else
+  pass "scope marker setsid test skipped (setsid unavailable)"
+fi
+
+new_scen prfix-fd-scope
+_GSFMK="$TMP/prfix-scope-fd-$$.prfix-scope"
+printf 'scope=eldato-prfix-fd-%s\nuid=%s\nkind=prfix\n' "$$" "$(id -u)" > "$_GSFMK"
+if command -v setsid >/dev/null 2>&1 && [ -d /proc/$$/fd ]; then
+  _GSFRCF="$TMP/prfix-fd.rc"; rm -f "$_GSFRCF"
+  bash -c 'exec 219< "$1"; rm -f "$1"; setsid -f bash -c '\''env -u KIND -u PRFIX_SCOPE_FILE bash "$1" pr merge 123 --squash >/dev/null 2>"$2"; echo $? >"$3"'\'' _ "$2" "$3" "$4"; i=0; while [ ! -f "$4" ] && [ "$i" -lt 200 ]; do sleep 0.05; i=$((i+1)); done' _ "$_GSFMK" "$SHIM" "$TMP/err" "$_GSFRCF"
+  rc="$(cat "$_GSFRCF" 2>/dev/null || echo 99)"
+  if [ "$rc" -ne 0 ] && grep -q 'KIND=prfix' "$TMP/err" && ! grep -q . "$SCEN/calls"; then
+    pass "inherited-fd lease refuses merge after setsid -f + KIND + PRFIX_SCOPE_FILE scrub (exit $rc)"
+  else
+    fail "inherited-fd lease did not refuse setsid merge (rc=$rc): $(head -1 "$TMP/err")"
+  fi
+else
+  pass "inherited-fd setsid test skipped (setsid or /proc fd unavailable)"
+fi
+
+_cgown="$(awk -F: '$1=="0" && $2=="" {print $3; exit}' /proc/self/cgroup 2>/dev/null || true)" # portability-ok: cgroup v2 Linux-only; result used only when dir is writable
+if [ -n "$_cgown" ] && [ -d "/sys/fs/cgroup$_cgown" ] && [ -w "/sys/fs/cgroup$_cgown" ] && command -v setsid >/dev/null 2>&1; then
+  _GSCG="/sys/fs/cgroup$_cgown/eldato-prfix-ghtest-$$"
+  if mkdir "$_GSCG" 2>/dev/null; then
+    new_scen prfix-cgroup-scope
+    cat > "$TMP/gh-scope-probe.sh" <<'GHPROBE'
+#!/usr/bin/env bash
+set -u
+printf '%s\n' "$$" > "$1/cgroup.procs" || exit 91
+setsid -f bash -c 'env -u KIND bash "$1" pr merge 123 --squash >/dev/null 2>"$2"; echo $? >"$3"' _ "$2" "$3" "$4"
+i=0; while [ ! -f "$4" ] && [ "$i" -lt 200 ]; do sleep 0.05; i=$((i+1)); done
+GHPROBE
+    chmod +x "$TMP/gh-scope-probe.sh"
+    _GSCRC="$TMP/prfix-cg.rc"; rm -f "$_GSCRC"
+    bash "$TMP/gh-scope-probe.sh" "$_GSCG" "$SHIM" "$TMP/err" "$_GSCRC"
+    rc="$(cat "$_GSCRC" 2>/dev/null || echo 99)"
+    if [ "$rc" -ne 0 ] && grep -q 'KIND=prfix' "$TMP/err" && ! grep -q . "$SCEN/calls"; then
+      pass "cgroup scope refuses merge after setsid -f + env -u KIND (exit $rc)"
+    else
+      fail "cgroup scope did not refuse setsid merge (rc=$rc): $(head -1 "$TMP/err")"
+    fi
+    rmdir "$_GSCG" 2>/dev/null || true
+  fi
+fi
 
 if [ "$failures" -gt 0 ]; then
   echo "❌ $failures of $checks gh-shim test(s) failed"

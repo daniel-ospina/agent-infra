@@ -89,16 +89,19 @@ def traversal(raw):
         return True
     return '..' in t.split('/')
 blocking, follow_ups = [], []
+actionable = True
 for f in issues:
     if not isinstance(f, dict):
         # Fail closed: an entry the disposition cannot read is MALFORMED, and a malformed
         # finding is blocking. A dropped entry would be a fail-open deferral -- found in
         # review round 3, where the twin returned it in neither list.
+        actionable = False
         blocking.append({'disposition': 'blocking', 'disposition_reason': 'non-object finding (malformed - treated as blocking)'})
         continue
     origin = str(f.get('origin') or '').strip().lower()
     outcome = f.get('outcome')
     verdict, reason = 'blocking', ''
+    attributed = False
     if not origin:
         verdict, reason = 'blocking', 'no origin declared (malformed - treated as blocking)'
     elif origin == 'process':
@@ -129,6 +132,7 @@ for f in issues:
             elif str(f.get('severity') or '').strip().upper() == 'P3':
                 verdict, reason = 'follow_up', 'P3 - recorded, never blocking'
             else:
+                attributed = isinstance(outcome, str)
                 reason = 'about this change and names a wrong outcome: ' + str(outcome).strip()
     else:
         cited = str(f.get('file') or '').strip()
@@ -143,9 +147,12 @@ for f in issues:
         elif str(f.get('severity') or '').strip().upper() == 'P3':
             verdict, reason = 'follow_up', 'P3 - recorded, never blocking'
         else:
+            attributed = isinstance(outcome, str)
             reason = 'about this change and names a wrong outcome: ' + str(outcome).strip()
+    if verdict == 'blocking' and not attributed:
+        actionable = False
     (blocking if verdict == 'blocking' else follow_ups).append({**f, 'disposition': verdict, 'disposition_reason': reason})
-print(json.dumps({'blocking': blocking, 'follow_ups': follow_ups}))
+print(json.dumps({'blocking': blocking, 'follow_ups': follow_ups, 'actionable': actionable and bool(blocking)}))
 " "$1" "$2"
 }
 
@@ -258,19 +265,40 @@ LOOP_CYCLES=$((LOOP_CYCLES + 1))
 # adversarial-bound: cap=2
 BOUND=$CLASS_BOUND
 if [ "${ADVERSARIAL_BOUND:-0}" = "1" ] && [ "$BOUND" -gt 2 ]; then BOUND=2; fi
-if [ $CYCLE -gt $BOUND ]; then
+if [ $CYCLE -gt $BOUND ] && ! {
+  [[ "$BOUND" = 10 && "$RISK_CLASS" = high && "${ADVERSARIAL_BOUND:-0}" = 0 &&
+     "${RESEARCH_CYCLE:-}" = "$((CYCLE - 1))" && "${ACTIONABLE:-}" = true &&
+     "${CYCLE_FILE_COUNT:-}" =~ ^[1-9][0-9]*$ &&
+     "${RESEARCH_SOURCE:-}" =~ [^[:space:]] && "${RESEARCH_DIRECTION:-}" =~ [^[:space:]] &&
+     "${PROGRESS_EVIDENCE:-}" =~ [^[:space:]] ]]
+}; then
   if [ "$BOUND" -eq 0 ]; then EXIT_REASON="no-loop-budget"
   elif [ "${ADVERSARIAL_BOUND:-0}" = "1" ] && [ "$BOUND" -eq 2 ]; then EXIT_REASON="adversarial-capped"
   elif [ "$BOUND" -eq 10 ]; then EXIT_REASON="cycle-cap"
   else EXIT_REASON="proportional-capped"; fi
   break
 fi
+unset RESEARCH_CYCLE RESEARCH_SOURCE RESEARCH_DIRECTION PROGRESS_EVIDENCE ACTIONABLE
 PR_STATE=$(gh pr view $PR_NUMBER --json state --jq '.state' 2>/dev/null || echo "UNKNOWN")
 if [ "$PR_STATE" != "OPEN" ]; then EXIT_REASON="pr-closed"; break; fi
 ```
 
+**Before each fix**, invoke `research` on the remaining wrong outcome. Check recorded decisions first.
+Set `RESEARCH_SOURCE` to the primary reference and `RESEARCH_DIRECTION` to the decision it supports.
+Include that decision in the fixer brief. If research cannot supply both, stop before dispatch with `tool-unavailable`.
+From cycle ten, explicitly challenge the approach and check for a simpler repair.
+
+```bash
+if ! [[ "${RESEARCH_SOURCE:-}" =~ [^[:space:]] && "${RESEARCH_DIRECTION:-}" =~ [^[:space:]] ]]; then
+  EXIT_REASON="tool-unavailable"; break
+fi
+RESEARCH_CYCLE=$CYCLE
+BEFORE_FIX=$(git -C "$WORKTREE_PATH" rev-parse HEAD) || { EXIT_REASON="git-error"; break; }
+```
+
 ### L2 — Build FIXER_PLAN_TEXT (via `os.environ` — avoids triple-quote injection from issue content)
 ```bash
+export RESEARCH_DIRECTION
 export __SURVIVING_JSON="$SURVIVING_ISSUES_JSON"
 export __ALLOWLIST_JSON="$ALLOWLIST_JSON"
 FIXER_PLAN_TEXT=$(python3 -c "
@@ -278,6 +306,7 @@ import os, json
 issues = json.loads(os.environ['__SURVIVING_JSON'])
 allowlist = json.loads(os.environ['__ALLOWLIST_JSON'])
 lines = ['Fix the following code-review issues in PR #$PR_NUMBER:', '',
+         os.environ['RESEARCH_DIRECTION'], '',
          'VERIFY FIRST — a finding is a CLAIM, not a fact. For EACH issue, open',
          'the primary source it CITES (line range, file, gh output, commit) and',
          'confirm the source says what the finding says. If it does NOT hold: do',
@@ -568,9 +597,18 @@ if [ -n "$DETECTOR_FIRED" ]; then EXIT_REASON="$DETECTOR_FIRED"; break; fi
 ```
 
 ### L7 — Update surviving issues
+
+Record the source, decision, and observed behavior change in one cycle-log line.
+Set `PROGRESS_EVIDENCE` only for a verified improvement (e.g. a reproducer now passes).
+A commit, shorter commentary, or a smaller finding count alone is insufficient.
+
 ```bash
-# Only BLOCKING findings are carried into the next fixer cycle (#1537): a follow-up is
-deferred to an owned issue, never re-fed to the fixer as work this PR owes.
+ACTIONABLE=$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["actionable"])' "$DISPOSITION" | tr '[:upper:]' '[:lower:]')
+if git -C "$WORKTREE_PATH" diff --quiet "$BEFORE_FIX" HEAD; then
+  unset PROGRESS_EVIDENCE
+elif [ "$?" -ne 1 ]; then
+  EXIT_REASON="git-error"; break
+fi
 SURVIVING_ISSUES_JSON="$BLOCKING_ISSUES_JSON"
 ```
 
