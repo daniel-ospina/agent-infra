@@ -71,7 +71,7 @@ run_logs() { # <env...> -- <owner args...>
         export REAP_LOGS_DU_BIN="$T/bin/du"
         export REAP_LOGS_TRUNCATE_BIN="$T/bin/truncate"
         export REAP_LOGS_SUDO_BIN="$T/bin/sudo"
-        bash "$OWNER" "$@"
+        bash "${REAP_SYSTEM_LOGS_OWNER:-$OWNER}" "$@"
     )
 }
 
@@ -129,13 +129,14 @@ eq "$(awk -F'\t' '$1 == ENVIRON["FIX_JOURNAL"] { print $2 }' "$T/DU_MAP")" "1024
 eq "$(awk -F'\t' '$1 ~ /syslog$/ { print $2 }' "$T/DU_MAP")" "0" "C syslog size after truncate is 0"
 
 echo " D. symlinks are never followed"
-setup_fixture 1024 1024
+setup_fixture 1024 614400
 mkdir -p "$T/fx/logdir"; printf 'x%.0s' $(seq 1 10) > "$T/fx/logdir/target"
 rm -f "$T/fx/syslog"; ln -s "$T/fx/logdir/target" "$T/fx/syslog"
 out="$(run_fx_env --apply 2>&1)"; rc=$?
-eq "$rc" "0" "D a symlink syslog path exits 0 (rc=$rc)"
-has "$out" "KEPT   $T/fx/syslog reason=symlink" "D the symlink is KEPT with its reason"
+eq "$rc" "0" "D an OVER-THRESHOLD symlink path exits 0 (rc=$rc)"
+has "$out" "KEPT   $T/fx/syslog reason=symlink" "D the over-threshold symlink is KEPT with its reason"
 eq "$(wc -l < "$T/tr.log" | tr -d ' ')" "0" "D truncate was never called on the symlink"
+eq "$(cat "$T/fx/logdir/target")" "xxxxxxxxxx" "D the symlink target was NOT truncated either"
 
 echo " E. privilege failure is a named failure (rc 4), never a silent skip"
 setup_fixture 307200 614400
@@ -152,6 +153,7 @@ out="$(run_fx_env --apply 2>&1)"; rc=$?
 eq "$rc" "3" "F unmeasurable du exits 3 (rc=$rc)"
 has "$out" "census=partial" "F census is partial"
 has "$out" "unmeasurable=2" "F counts the unmeasurable sinks"
+has "$out" "kept=0" "F an unmeasurable journal is NOT ALSO reported as under-threshold/kept"
 eq "$(wc -l < "$T/jc.log" | tr -d ' ')" "0" "F nothing vacuumed on an unreadable census"
 eq "$(wc -l < "$T/tr.log" | tr -d ' ')" "0" "F nothing truncated on an unreadable census"
 

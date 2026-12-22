@@ -711,6 +711,15 @@ has "$(cat "$FB1/lane-container-reap.status" 2>/dev/null)" "state_dir=$FB1" "P2a
 has "$(cat "$FB1/lane-container-reap.status" 2>/dev/null)" "state_dir_primary=$LFB/notadir/state" "P2a … and the configured dir it could not use"
 has "$(cat "$FB1/lane-container-reap.status" 2>/dev/null)" "rc=0" "P2a … and is a normal pass record"
 has "$(cat "$FB1/lane-container-reap.log" 2>/dev/null)" "REMOVED cap9664-pg" "P2a … with the durable log written to the fallback"
+# ⛔ A SYMLINKED fallback candidate is REFUSED, not adopted: `-O` follows a symlink, so on a 1777
+# /dev/shm a planted link to any dir this uid owns would become the pass's state/lock/log dir.
+mkdir -p "$LFB/sym_target" "$LFB/fb_sym"
+ln -s "$LFB/sym_target" "$LFB/sym_cand"
+: > "$RM_LOG"
+out="$(run_reaper_fb "$LFB/notadir/state" "$LFB/sym_cand:$LFB/fb_sym" --apply 2>&1)"; rc=$?
+eq "$rc" "0" "P2a2 a symlinked fallback candidate is skipped and the next writable candidate is used (rc=$rc)"
+has "$(cat "$LFB/fb_sym/lane-container-reap.status" 2>/dev/null)" "state_dir=$LFB/fb_sym" "P2a2 … and the record lands in the real fallback"
+[ -e "$LFB/sym_target/lane-container-reap.status" ] && bad "P2a2 the symlink target was adopted as the state dir" || ok "P2a2 … and NOT in the symlink target"
 # A writable configured dir is used unchanged — no fallback disclosure and no new record fields.
 mkdir -p "$LFB/okstate"
 : > "$RM_LOG"

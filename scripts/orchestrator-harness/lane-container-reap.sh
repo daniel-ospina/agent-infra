@@ -954,8 +954,11 @@ resolve_state_dir() {
         case "$seen" in *" $cand "*) continue ;; esac
         seen="$seen$cand "
         [ "$cand" = "$STATE_DIR" ] && continue
-        # A pre-existing fallback must belong to this uid (/dev/shm is 1777).
-        if [ -e "$cand" ] || [ -L "$cand" ]; then
+        # A pre-existing fallback must belong to this uid AND must not be a symlink (/dev/shm is 1777:
+        # `-O` dereferences a symlink, so a planted link to any dir we own would otherwise be adopted as
+        # this pass's state/lock/log dir and written into).
+        [ -L "$cand" ] && continue
+        if [ -e "$cand" ]; then
             [ -O "$cand" ] || continue
         fi
         state_dir_writable "$cand" || continue
@@ -964,7 +967,9 @@ resolve_state_dir() {
         if [ "$LOCK_ENV_SET" = 0 ]; then
             # The canonical lock is used when the tmpfs candidate itself is ours and writable; otherwise
             # the fallback state dir's own lock is the degraded, disclosed answer.
-            if mkdir -p "$CANONICAL_LOCK_DIR" 2>/dev/null && [ -O "$CANONICAL_LOCK_DIR" ] && state_dir_writable "$CANONICAL_LOCK_DIR"; then
+            if [ ! -L "$CANONICAL_LOCK_DIR" ] && mkdir -p "$CANONICAL_LOCK_DIR" 2>/dev/null \
+               && [ ! -L "$CANONICAL_LOCK_DIR" ] && [ -O "$CANONICAL_LOCK_DIR" ] \
+               && state_dir_writable "$CANONICAL_LOCK_DIR"; then
                 LOCK_FILE="$CANONICAL_LOCK_DIR/lane-container-reap.lock"
             else
                 LOCK_FILE="$STATE_DIR/lane-container-reap.lock"
@@ -1078,7 +1083,7 @@ check_peer_locks() {
             continue
         fi
         if [ "$cand" = "$CANONICAL_LOCK_DIR/lane-container-reap.lock" ]; then
-            [ -O "$CANONICAL_LOCK_DIR" ] || continue
+            [ ! -L "$CANONICAL_LOCK_DIR" ] && [ -O "$CANONICAL_LOCK_DIR" ] || continue
         fi
         same_file "$cand" "$LOCK_FILE" && continue
         peer_lock_live "$cand" || continue

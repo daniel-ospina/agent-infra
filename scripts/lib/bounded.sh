@@ -134,7 +134,7 @@ tb_bound_tmp() { # lazily create the per-run probe scratch dir; non-zero => degr
     TB_BOUND_TMP_FALLBACK=0
     if tb_try_bound_tmp "${TMPDIR:-/tmp}"; then return 0; fi
     local _cands _cand _seen=" "
-    _cands="${TB_BOUND_TMP_FALLBACKS-${XDG_RUNTIME_DIR:+$XDG_RUNTIME_DIR/pi-bounded}:${TB_BOUND_TMPFS_ROOT:-/dev/shm}}"
+    _cands="${TB_BOUND_TMP_FALLBACKS-${XDG_RUNTIME_DIR:+$XDG_RUNTIME_DIR}:${TB_BOUND_TMPFS_ROOT:-/dev/shm}}"
     while IFS= read -r _cand; do
         [ -n "$_cand" ] || continue
         case "$_seen" in *" $_cand "*) continue ;; esac

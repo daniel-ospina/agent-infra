@@ -126,6 +126,7 @@ run_priv() { # execute a bounded action directly as root or via `sudo -n`
 # ── journal arm ────────────────────────────────────────────────────────────────────────────────
 journal_total_kb=0
 journal_dirs_seen=0
+journal_unmeas=0
 _had_f=0; case $- in *f*) _had_f=1 ;; esac
 set -f
 for d in $JOURNAL_DIRS; do
@@ -135,19 +136,22 @@ for d in $JOURNAL_DIRS; do
         journal_total_kb=$((journal_total_kb + _kb))
     else
         UNMEASURABLE=$((UNMEASURABLE + 1))
+        journal_unmeas=$((journal_unmeas + 1))
         log_line "reap-system-logs: KEPT   $d reason=unmeasurable-size ('$DU_BIN -sk' could not size the journal dir; NOT vacuumed)"
     fi
 done
 [ "$_had_f" = 1 ] || set +f
 JOURNAL_MB=$((journal_total_kb / 1024))
-if [ "$journal_dirs_seen" -gt 0 ]; then
+# If any existing journal dir could not be sized, the aggregate is UNKNOWN: the per-dir unmeasurable
+# line above is the verdict (census=partial, rc 3) and no aggregate under/over-threshold claim is made.
+if [ "$journal_dirs_seen" -gt 0 ] && [ "$journal_unmeas" -eq 0 ]; then
     if [ "$journal_total_kb" -gt $((JOURNAL_MAX_MB * 1024)) ]; then
         _excess_mb=$((JOURNAL_MB - JOURNAL_MAX_MB))
         [ "$_excess_mb" -lt 0 ] && _excess_mb=0
         CANDIDATES=$((CANDIDATES + 1))
         if is_dry; then
             WOULD_FREE_MB=$((WOULD_FREE_MB + _excess_mb))
-            log_line "reap-system-logs: WOULD-VACUUM $d journal_mb=${JOURNAL_MB} max_mb=${JOURNAL_MAX_MB} would_free_mb=${_excess_mb} (journalctl --rotate + --vacuum-size=${JOURNAL_MAX_MB}M)"
+            log_line "reap-system-logs: WOULD-VACUUM journal dirs=${JOURNAL_DIRS} journal_mb=${JOURNAL_MB} max_mb=${JOURNAL_MAX_MB} would_free_mb=${_excess_mb} (journalctl --rotate + --vacuum-size=${JOURNAL_MAX_MB}M)"
         else
             _out="$(run_priv "$JOURNALCTL_BIN" --rotate 2>&1)"; _rc=$?
             if [ "$_rc" -ne 0 ]; then
