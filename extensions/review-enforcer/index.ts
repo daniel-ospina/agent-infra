@@ -2277,7 +2277,8 @@ function prfixScan(command: string, vars: Map<string, string>, depth: number, in
     .replace(/\$\{([0-9]+)\}/g, (_m, nRaw: string) => `$__PRFIXPOSX_N_${hexEnc(nRaw)}_x__`)
     .replace(/\$\{@\}/g, "$@")
     .replace(/\$\{\*\}/g, "$*");
-  const subs: string[] = [];
+  const subHexEnc = (v: string): string => Buffer.from(v, "utf8").toString("hex");
+  const subHexDec = (h: string): string => Buffer.from(h, "hex").toString("utf8");
   const findParenSubEnd = (openIdx: number): number => {
     let depth = 0;
     let q: "'" | '"' | null = null;
@@ -2322,9 +2323,7 @@ function prfixScan(command: string, vars: Map<string, string>, depth: number, in
           if (text[i + 2] === "(") { out += "$("; i += 2; continue; }
           const end = findParenSubEnd(i + 1);
           if (end !== -1) {
-            const idx = subs.length;
-            subs.push(text.slice(i + 2, end));
-            out += `$__PRFIXSUBST_${idx}__`;
+            out += `$__PRFIXSUBST_${subHexEnc(text.slice(i + 2, end))}__`;
             i = end;
             continue;
           }
@@ -2332,9 +2331,7 @@ function prfixScan(command: string, vars: Map<string, string>, depth: number, in
         if (c === "`") {
           const end = findTickEnd(i);
           if (end !== -1) {
-            const idx = subs.length;
-            subs.push(text.slice(i + 1, end));
-            out += `$__PRFIXSUBST_${idx}__`;
+            out += `$__PRFIXSUBST_${subHexEnc(text.slice(i + 1, end))}__`;
             i = end;
             continue;
           }
@@ -2347,9 +2344,7 @@ function prfixScan(command: string, vars: Map<string, string>, depth: number, in
         if (text[i + 2] === "(") { out += "$("; i += 2; continue; }
         const end = findParenSubEnd(i + 1);
         if (end !== -1) {
-          const idx = subs.length;
-          subs.push(text.slice(i + 2, end));
-          out += `$__PRFIXSUBST_${idx}__`;
+          out += `$__PRFIXSUBST_${subHexEnc(text.slice(i + 2, end))}__`;
           i = end;
           continue;
         }
@@ -2357,9 +2352,7 @@ function prfixScan(command: string, vars: Map<string, string>, depth: number, in
       if (c === "`") {
         const end = findTickEnd(i);
         if (end !== -1) {
-          const idx = subs.length;
-          subs.push(text.slice(i + 1, end));
-          out += `$__PRFIXSUBST_${idx}__`;
+          out += `$__PRFIXSUBST_${subHexEnc(text.slice(i + 1, end))}__`;
           i = end;
           continue;
         }
@@ -2569,10 +2562,10 @@ function prfixScan(command: string, vars: Map<string, string>, depth: number, in
       }
     }
     if (unresolvedPositional) return "a non-literal positional expansion";
-    const subRe = /\$__PRFIXSUBST_(\d+)__/g;
+    const subRe = /\$__PRFIXSUBST_([0-9a-f]+)__/g;
     let subMatch: RegExpExecArray | null;
     while ((subMatch = subRe.exec(segText)) !== null) {
-      const sub = subs[Number(subMatch[1])] ?? "";
+      const sub = subHexDec(subMatch[1]);
       const hit = recurse(sub, positional, argZero, new Map(vars));
       if (hit) return hit;
     }
@@ -2673,14 +2666,15 @@ function prfixScan(command: string, vars: Map<string, string>, depth: number, in
         else i++;
         continue;
       }
-      const pm = w.match(/^\$__PRFIXSUBST_(\d+)__$/);
+      const pm = w.match(/^\$__PRFIXSUBST_([0-9a-f]+)__$/);
       if (pm) {
-        const subText = subs[Number(pm[1])] ?? "";
+        const subText = subHexDec(pm[1]);
+        const rawHit = prfixScriptForbidden(subText);
+        if (rawHit) return rawHit;
         if (/record-review\.sh/.test(subText)) {
           const hit = recordReason(words.slice(i + 1));
           if (hit) return hit;
         }
-        if (/(^|\/)admin-merge\.sh$/.test(subText)) return "an admin-merge.sh invocation";
         if (/(^|\W)gh\b/.test(subText)) {
           const hit = ghReason(i);
           if (hit) return hit;
@@ -3003,6 +2997,24 @@ function prfixScan(command: string, vars: Map<string, string>, depth: number, in
           if (inner) return inner;
         }
         break;
+      }
+      if (wb === "taskset") {
+        let j = i + 1;
+        let attachedList = false;
+        while (j < words.length && words[j].startsWith("-") && words[j] !== "--") {
+          const opt = expandVars(words[j]);
+          if (opt === "-c" || opt === "--cpu-list" || opt === "-p" || opt === "--pid" || opt === "-a" || opt === "--all-tasks") {
+            j++; continue;
+          }
+          if (opt.startsWith("--cpu-list=") || /^-c./.test(opt) || opt.startsWith("--pid=") || /^-p./.test(opt)) {
+            attachedList = true; j++; continue;
+          }
+          j++;
+        }
+        if (words[j] === "--") j++;
+        if (!attachedList && j < words.length) j++;
+        i = j;
+        continue;
       }
       if (wb === "flock") {
         let payload = "";
