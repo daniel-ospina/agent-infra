@@ -390,6 +390,36 @@ else
   fail "tail-less AGENTS.md refusal expected (rc=$rc)"; sed -n '1,8p' <<<"$out"
 fi
 
+# ── Creation paths write the materialized shape (init + update) ─────────────
+# A file the tool creates must carry the marker + a non-empty tail so the next
+# update refreshes its base head instead of treating its own output as legacy.
+for label in init update; do
+  fresh="$TMP/create-$label"; mkdir -p "$fresh"
+  if [ "$label" = init ]; then
+    out="$( cd "$fresh" && HOME="$upd_home" AGENT_INFRA_PATH="$ROOT" node "$CLI" init "$fresh" 2>&1 )"; rc=$?
+  else
+    out="$( cd "$fresh" && HOME="$upd_home" AGENT_INFRA_PATH="$ROOT" node "$CLI" update 2>&1 )"; rc=$?
+  fi
+  if [ "$rc" -eq 0 ] \
+     && grep -qF '<!-- AGENTS-BASE-END -->' "$fresh/AGENTS.md" \
+     && bash "$ROOT/scripts/materialize-agents.sh" --check "$fresh" 2>&1 | grep -q 'base head matches'; then
+    pass "$label creating AGENTS.md writes a materialized base + marker + tail"
+  else
+    fail "$label-created AGENTS.md not materialized (rc=$rc)"; sed -n '1,8p' <<<"$out"
+    continue
+  fi
+  sed -i.bak '/^## ⛔ DESIGN PRINCIPLE: Good > Easy$/d' "$fresh/AGENTS.md"; rm -f "$fresh/AGENTS.md.bak"
+  out="$( cd "$fresh" && HOME="$upd_home" AGENT_INFRA_PATH="$ROOT" node "$CLI" update 2>&1 )"; rc=$?
+  if [ "$rc" -eq 0 ] \
+     && grep -q 'base head refreshed' <<<"$out" \
+     && bash "$ROOT/scripts/materialize-agents.sh" --check "$fresh" 2>&1 | grep -q 'base head matches' \
+     && grep -qF '## Repo-Specific Conventions' "$fresh/AGENTS.md"; then
+    pass "$label-created AGENTS.md refreshes its base head on next update with tail preserved"
+  else
+    fail "$label-created AGENTS.md refresh expected (rc=$rc)"; sed -n '1,8p' <<<"$out"
+  fi
+done
+
 # ── Adversarial-anchor pin: exactly one anchor per AGENTS surface ───────────
 for f in "$ROOT/AGENTS.md" "$BASE"; do
   n="$(grep -c 'adversarial-bound: cap=2' "$f" || true)"

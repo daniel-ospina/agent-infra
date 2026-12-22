@@ -62,7 +62,9 @@ auto-merged. Mergify's "Tick the box to add this pull request to the merge queue
 boilerplate once auto-merge is armed — ignore it; do not click or duplicate the review.
 
 - **Interactive sessions:** run the local tests, open a clean **non-draft** PR, and hand off. Use
-  `--draft` to hold a PR until it is ready to hand off; drafts are never queued.
+  `--draft` to hold a PR until it is ready to hand off; drafts are not queued by Mergify, but the
+  harness sweep auto-readies drafts whose branch matches its lane patterns (`^fix/`, `-tm$`, `-cap$`),
+  so keep a held PR off those branch names.
 - **Only review, watch, or merge manually when** a later step in the same session depends on the
   deploy, or `orchestrator:fleet_census` shows the controller is down. Otherwise leave the harness
   to own the PR.

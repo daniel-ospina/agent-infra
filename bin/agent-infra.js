@@ -212,7 +212,7 @@ function cmdInit(targetDir) {
     } else if (fs.existsSync(agentsDest)) {
       console.log(`   ⏭️  AGENTS.md already exists (preserved)`);
     } else {
-      copyFile(agentsSrc, agentsDest);
+      writeNewAgents(agentsSrc, agentsDest);
       console.log(`   ✅ AGENTS.md`);
     }
 
@@ -251,7 +251,29 @@ function cmdInit(targetDir) {
   console.log(`\n✅ Done. agent-infra v${version} bootstrapped.`);
 }
 
+const AGENTS_BASE_END = '<!-- AGENTS-BASE-END -->';
 const AGENTS_BASE_MARKER_RE = /^<!-- AGENTS-BASE-END -->[ \t\r]*$/m;
+const AGENTS_NEW_TAIL = '\n' + AGENTS_BASE_END + '\n\n## Repo-Specific Conventions\n';
+
+/** Write a new AGENTS.md in the materialized shape (base + marker + non-empty
+ *  tail), so later `update` can refresh the base head via --merge. */
+function writeNewAgents(agentsSrc, agentsDest) {
+  ensureDir(path.dirname(agentsDest));
+  fs.writeFileSync(agentsDest, fs.readFileSync(agentsSrc, 'utf-8') + AGENTS_NEW_TAIL);
+  fs.chmodSync(agentsDest, fs.statSync(agentsSrc).mode);
+}
+
+/** True when a marker-bearing AGENTS.md carries the current base head; a
+ *  marker-less file keeps the exact-copy requirement. */
+function agentsMatchesBase(agentsDest, agentsSrc) {
+  const dest = fs.readFileSync(agentsDest, 'utf-8').replace(/\r/g, '');
+  const lines = dest.split('\n');
+  const markerIdx = lines.findIndex((l) => /^<!-- AGENTS-BASE-END -->[ \t]*$/.test(l));
+  if (markerIdx === -1) return filesEqual(agentsDest, agentsSrc);
+  const head = lines.slice(0, markerIdx).join('\n').replace(/\n+$/, '');
+  const base = fs.readFileSync(agentsSrc, 'utf-8').replace(/\r/g, '').replace(/\n+$/, '');
+  return head === base;
+}
 
 /** Refresh the base-owned head of an existing AGENTS.md via the shared
  *  materializer (--merge preserves the repo tail below AGENTS-BASE-END).
@@ -348,7 +370,7 @@ function cmdUpdate() {
     if (!fs.existsSync(agentsSrc)) {
       console.log(`   ⚠️  AGENTS.base.md missing — skipping AGENTS.md`);
     } else if (!fs.existsSync(agentsDest)) {
-      copyFile(agentsSrc, agentsDest);
+      writeNewAgents(agentsSrc, agentsDest);
       console.log(`   ✅ AGENTS.md (created)`);
       changes++;
     } else {
@@ -359,7 +381,7 @@ function cmdUpdate() {
       } else if (status === 'current') {
         console.log(`   ⏭️  AGENTS.md (base head current, tail preserved)`);
       } else if (status === 'no-marker') {
-        console.log(`   ⏭️  AGENTS.md (preserved — no AGENTS-BASE-END marker; first-time migration needs a curated tail via materialize-agents.sh --new)`);
+        console.log(`   ⏭️  AGENTS.md (preserved — no AGENTS-BASE-END marker; first-time migration needs a curated tail via materialize-agents.sh --new after moving the existing file aside)`);
       } else if (status === 'no-materializer') {
         console.log(`   ⏭️  AGENTS.md (preserved — materialize-agents.sh missing)`);
       } else if (status === 'refused') {
@@ -751,7 +773,7 @@ function cmdCheck(targetDir, ciMode) {
     } else if (!fs.existsSync(agentsSrc)) {
       issues.push({ type: 'templates', entry: 'AGENTS.md', tier: 'fail', reason: 'source missing: AGENTS.base.md' });
       console.log(`   ❌ AGENTS.md — source missing`);
-    } else if (!filesEqual(agentsDest, agentsSrc)) {
+    } else if (!agentsMatchesBase(agentsDest, agentsSrc)) {
       issues.push({ type: 'templates', entry: 'AGENTS.md', tier: ciMode ? 'warn' : 'fail', reason: 'differs from AGENTS.base.md' });
       console.log(ciMode
         ? `   ⚠️  AGENTS.md — differs from base (content drift — warning only in CI)`

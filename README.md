@@ -82,9 +82,14 @@ Each repo's pre-commit hook (copied from `templates/.husky/`) **blocks** commits
 `templates/AGENTS.base.md` is the single master for universal rules. A consumer repo's `AGENTS.md`
 keeps its repo-specific content below the `<!-- AGENTS-BASE-END -->` marker; `agent-infra update`
 (and therefore `./sync` / `./sync --all`) refreshes the base-owned head through
-`scripts/materialize-agents.sh --merge`, keeping that tail. Marker-less legacy files are left
-untouched — first-time migration is a one-time curated step (`materialize-agents.sh --new <repo>
-<tail-file>`) because repo content must be deduped against rules that moved into the base.
+`scripts/materialize-agents.sh --merge`, keeping that tail. A repo bootstrapped by `agent-infra init`
+(or `update` creating a missing `AGENTS.md`) is written in this materialized form.
+
+Marker-less legacy files are left untouched — first-time migration is a one-time curated step:
+extract the repo-specific content into `<tail-file>`, move the existing marker-less `AGENTS.md`
+aside (the materializer's clobber guard refuses to overwrite a substantial file), then run
+`materialize-agents.sh --new <repo> <tail-file>` so repo content is deduped against rules that
+moved into the base.
 
 A linked consumer on the unified harness path is refreshed with one command (`./sync <repo>`); its
 controller/auto-rail/Mergify activation is separate from file propagation and stays tracked in the
