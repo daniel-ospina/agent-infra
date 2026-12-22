@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/fix-4361-cell-disk-reaper.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/4361-cell-disk-reaper"
+    },
+    {
+      "kind": "sha",
+      "value": "e56edad9f0e504c4bd0354fadae86102d08246af"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/agent-infra-main/.worktrees/fix-4361-cell-disk-reaper"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 10514,
+  "ended_at": 1797916566,
+  "exit_code": 0,
+  "heartbeat_at": 1797916566,
+  "host": "pi-cell-3",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-3.kbg-fix-4361-cell-disk-reaper-1797906052-p3164351-0b2f698b",
+  "lease_until": 1797953166,
+  "pid": 3164351,
+  "reason": null,
+  "repo": "daniel-ospina/agent-infra",
+  "schema": 1,
+  "started_at": 1797906052,
+  "state": "DONE",
+  "tag": "fix-4361-cell-disk-reaper",
+  "worktree": "/home/cmux/agent-infra-main/.worktrees/fix-4361-cell-disk-reaper"
+}
