@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/prd-daniel-ospina-tortoise-17119.log"
+    },
+    {
+      "kind": "branch",
+      "value": "ops/11193-record-backup-workflow"
+    },
+    {
+      "kind": "sha",
+      "value": "30c3eb38b39ad323268e21c081d804b4e39100ba"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/prd-17119"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 1512,
+  "ended_at": 1797983047,
+  "exit_code": 0,
+  "heartbeat_at": 1797983047,
+  "host": "pi-cell-2",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "pi-cell-2.kprfix-prd-daniel-ospina-tortoise-17119-1797981535-p533497-7c93ba19",
+  "lease_until": 1798019647,
+  "pid": 533497,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797981535,
+  "state": "DONE",
+  "tag": "prd-daniel-ospina-tortoise-17119",
+  "worktree": "/home/cmux/tortoise/.worktrees/prd-17119"
+}
