@@ -237,6 +237,30 @@ ck "§5b mac-self-pin reconciles the prior pin and syncs the new target (rc 0)" 
 ck "§5b provenance now names the new target" "$(qF "commit=$TARGET5" "$(cat "$O7/.harness-provenance" 2>/dev/null)" && echo 0 || echo 1)"
 OUT="$(env HARNESS_PIN_FILE="$P7/.harness-path" bash "$DRIFT" --o "$O7" --repo "$R" --ref origin/main --rel scripts/orchestrator-harness --no-fetch 2>&1)"; DRC=$?
 ck "§5b drift is clean after the reconciled sync" "$([ "$DRC" -eq 0 ] && echo 0 || echo 1)"
+# A DIRTY pin worktree at TARGET must be repaired by the materialiser, never deployed as-is.
+PIN7="$(head -n1 "$P7/.harness-path")"
+printf '#!/usr/bin/env bash\necho HAND-EDIT-PIN\n' > "$PIN7/claims.sh"
+run7
+ck "§5c a dirty pin worktree is re-pinned and the run exits 0" "$([ "$RC" -eq 0 ] && echo 0 || echo 1)"
+ck "§5c …and its hand edit is NOT deployed into \$O" "$(qF 'HAND-EDIT-PIN' "$(cat "$O7/claims.sh" 2>/dev/null)" && echo 1 || echo 0)"
+# Default fetch path: HARNESS_REF=main with local main stale must fetch the remote tip and pin it.
+ORIG8="$T/origin8.git"; R8="$T/local8"; R8W="$T/writer8"
+$G clone -q --bare "$R" "$ORIG8" >/dev/null 2>&1
+$G clone -q "$ORIG8" "$R8" >/dev/null 2>&1
+$G clone -q "$ORIG8" "$R8W" >/dev/null 2>&1
+printf '#!/usr/bin/env bash\necho claims remote-advance\n' > "$R8W/scripts/orchestrator-harness/claims.sh"
+( cd "$R8W" && $G add -A && $G commit -q -m remote-advance && $G push -q origin main ) >/dev/null 2>&1
+REMOTE8="$(git -C "$R8W" rev-parse HEAD)"; LOCAL8="$(git -C "$R8" rev-parse main)"
+O8="$T/o8"; P8="$T/pin8"
+OUT="$(env -u CELL_HOME -u HARNESS -u HARNESS_REF -u AI_MAIN -u REPO -u REPO_CANDIDATES \
+  HOME="$SHOME" O="$O8" MAC_SELF_PIN_REPO="$R8" HARNESS_REF="main" \
+  HARNESS_PIN_DIR="$P8/harness" HARNESS_PIN_FILE="$P8/.harness-path" HARNESS_PIN="$P8/HARNESS-PIN" \
+  MAC_SELF_PIN_PLIST="$T/no-plist" MAC_SELF_PIN_NO_PLIST=1 MAC_SELF_PIN_CELL_HOME="$SHOME" \
+  bash "$SELF" 2>&1)"; RC=$?
+ck "§5d setup: local main and remote main really differ" "$([ "$LOCAL8" != "$REMOTE8" ] && echo 0 || echo 1)"
+ck "§5d HARNESS_REF=main fetches and syncs the remote advance (rc 0)" "$([ "$RC" -eq 0 ] && echo 0 || echo 1)"
+ck "§5d …provenance names the fetched remote tip, not stale local main" \
+   "$(qF "commit=$REMOTE8" "$(cat "$O8/.harness-provenance" 2>/dev/null)" && echo 0 || echo 1)"
 
 echo
 echo "── §6 this suite is REGISTERED as a shard (the ONE list both CI lanes run) ──"

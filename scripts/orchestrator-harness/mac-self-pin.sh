@@ -121,7 +121,13 @@ write_record() { # write_record <path> <content>
 
 # The materialiser writes HARNESS_PIN_FILE BEFORE the deploy verifies. Snapshot it here so a refused
 # deploy leaves the pin records SPLIT (new .harness-path, old HARNESS-PIN/provenance) — restore it.
-PREV_PIN_RECORD_STATE="absent"; PREV_PIN_RECORD=""; PIN_RECORD_TOUCHED=0
+if [ -L "$HARNESS_PIN_FILE" ] || { [ -e "$HARNESS_PIN_FILE" ] && [ ! -f "$HARNESS_PIN_FILE" ]; }; then
+  fatal "refusing HARNESS_PIN_FILE $HARNESS_PIN_FILE — it is NOT A REGULAR FILE (a FIFO/device/symlink blocks or cannot be replaced safely)"
+fi
+if [ -f "$HARNESS_PIN_FILE" ] && [ ! -r "$HARNESS_PIN_FILE" ]; then
+  fatal "HARNESS_PIN_FILE $HARNESS_PIN_FILE is UNREADABLE — cannot snapshot the pin record before advancing it"
+fi
+PREV_PIN_RECORD_STATE="absent"; PREV_PIN_RECORD=""; PIN_RECORD_TOUCHED=0; PIN_HARNESS_SYNCED=""
 PREV_PIN_SHA=""
 if [ -f "$HARNESS_PIN" ] && [ ! -L "$HARNESS_PIN" ] && [ -r "$HARNESS_PIN" ]; then
   PREV_PIN_SHA="$(head -n1 "$HARNESS_PIN" 2>/dev/null | tr -d '\r')"
@@ -137,6 +143,21 @@ elif [ -f "$HARNESS_PIN_FILE" ]; then
   fi
 fi
 restore_pin_record() {
+  local cur="" exists=0
+  if [ -L "$HARNESS_PIN_FILE" ] || { [ -e "$HARNESS_PIN_FILE" ] && [ ! -f "$HARNESS_PIN_FILE" ]; }; then
+    log "left the pre-existing non-regular pin dir record $HARNESS_PIN_FILE untouched (sync did not verify)"
+    return 0
+  fi
+  if [ -f "$HARNESS_PIN_FILE" ] && [ -r "$HARNESS_PIN_FILE" ]; then
+    exists=1
+    cur="$(head -n1 "$HARNESS_PIN_FILE" 2>/dev/null | tr -d '\r' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
+  fi
+  # Only undo what THIS run wrote: if another actor advanced the record while this run was in
+  # flight, leave their newer value alone instead of clobbering it.
+  if [ -n "$PIN_HARNESS_SYNCED" ] && [ "$exists" = 1 ] && [ "$cur" != "$PIN_HARNESS_SYNCED" ]; then
+    log "left $HARNESS_PIN_FILE at '$cur' — another actor changed it during this run (not rolling back)"
+    return 0
+  fi
   case "$PREV_PIN_RECORD_STATE" in
     regular)
       write_record "$HARNESS_PIN_FILE" "$PREV_PIN_RECORD" || err "could not restore $HARNESS_PIN_FILE" ;;
@@ -171,20 +192,17 @@ PIN_RECORD_TOUCHED=1
 CELL_HOME_FOR_PIN="${MAC_SELF_PIN_CELL_HOME:-$HOME}"
 # ENV_FILE=/dev/null: this script resolved HARNESS_* from its own environment/defaults; letting the
 # materialiser source keys.env would overwrite those with different values and split the pin records.
-_cur_pin_pre="$(head -n1 "$HARNESS_PIN_FILE" 2>/dev/null | tr -d '\r' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
-if [ -d "$WANT_PIN_HARNESS" ] && [ "$_cur_pin_pre" = "$WANT_PIN_HARNESS" ] && \
-   [ "$(git -C "$WANT_PIN_HARNESS" rev-parse --verify --quiet 'HEAD^{commit}' 2>/dev/null)" = "$TARGET" ]; then
-  log "pin already at $TARGET_SHORT — reusing $WANT_PIN_HARNESS"
-else
-  if ! _mout="$(ENV_FILE=/dev/null CELL_HOME="$CELL_HOME_FOR_PIN" HARNESS_REPO="$REPO" HARNESS_REF="$REF" \
-        HARNESS="$WANT_PIN_HARNESS" HARNESS_PIN_DIR="$HARNESS_PIN_DIR" HARNESS_PIN_FILE="$HARNESS_PIN_FILE" \
-        O="$O" HARNESS_FETCH=0 bash "$SUPERVISOR" apply --force --pin-only 2>&1)"; then
-    err "materialiser failed:"
-    printf '%s\n' "$_mout" >&2
-    fatal "pin NOT advanced and \$O NOT synced"
-  fi
-  printf '%s\n' "$_mout" | sed 's/^/  /'
+# HARNESS_REF="$TARGET": the materialiser re-resolves HARNESS_REF locally, so handing it the original
+# spelling (e.g. `main`) would pin the STALE local branch after this run fetched the remote tip.
+PIN_HARNESS_SYNCED="$WANT_PIN_HARNESS"
+if ! _mout="$(ENV_FILE=/dev/null CELL_HOME="$CELL_HOME_FOR_PIN" HARNESS_REPO="$REPO" HARNESS_REF="$TARGET" \
+      HARNESS="$WANT_PIN_HARNESS" HARNESS_PIN_DIR="$HARNESS_PIN_DIR" HARNESS_PIN_FILE="$HARNESS_PIN_FILE" \
+      O="$O" HARNESS_FETCH=0 bash "$SUPERVISOR" apply --force --pin-only 2>&1)"; then
+  err "materialiser failed:"
+  printf '%s\n' "$_mout" >&2
+  fatal "pin NOT advanced and \$O NOT synced"
 fi
+printf '%s\n' "$_mout" | sed 's/^/  /'
 
 PIN_HARNESS="$(head -1 "$HARNESS_PIN_FILE" 2>/dev/null)"
 if [ "$PIN_HARNESS" != "$WANT_PIN_HARNESS" ] || [ ! -d "$PIN_HARNESS" ]; then
@@ -236,6 +254,8 @@ PIN_RECORD_TOUCHED=0
 [ -f "$O/.harness-provenance" ] || fatal "the deploy verified but wrote no $O/.harness-provenance — refusing to claim the sync"
 PROV_COMMIT_VAL="$(sed -n 's/^commit=//p' "$O/.harness-provenance" 2>/dev/null | head -1)"
 [ "$PROV_COMMIT_VAL" = "$TARGET" ] || fatal "the deploy verified but $O/.harness-provenance names ${PROV_COMMIT_VAL:-<absent>}, not $TARGET_SHORT — refusing to claim the sync"
+_cur_pin_after_deploy="$(head -n1 "$HARNESS_PIN_FILE" 2>/dev/null | tr -d '\r' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
+[ "$_cur_pin_after_deploy" = "$PIN_HARNESS" ] || fatal "the pin dir record $HARNESS_PIN_FILE changed to '${_cur_pin_after_deploy:-<empty>}' during this sync — refusing to write sha records over a moved pin"
 _cur_sha=""
 if [ -f "$HARNESS_PIN" ] && [ ! -L "$HARNESS_PIN" ] && [ -r "$HARNESS_PIN" ]; then
   _cur_sha="$(head -n1 "$HARNESS_PIN" 2>/dev/null | tr -d '\r')"
@@ -253,17 +273,16 @@ write_record "$O/HARNESS-PIN" "$TARGET" || fatal "could not write $O/HARNESS-PIN
 # The shipped template (#3309) renders `$O/orch-pin-exec.sh` (a stable resolver). An INSTALLED plist
 # from before that can still name `<pin root>/<sha12>/scripts/orchestrator-harness/...`; launchd reads
 # ProgramArguments once at bootstrap, so pointing it at a moving pin dies when the pin is GCed.
-plist_program_args() { # print each <string> inside ProgramArguments, one per line
-  # Split on '>' so a one-line plist (or a single-line <array>…</array>) and a pretty-printed one
-  # parse the same way — this script is run on macOS/BSD and on Linux fixtures.
-  tr '>' '\n' < "$1" 2>/dev/null | awk '
-    /ProgramArguments<\/key/ { inargs=1; next }
-    inargs && /<array/ { inarr=1; next }
-    inarr && /<\/array/ { exit }
-    inarr && /<string[[:space:]]*$/ {
-      if (getline line) { sub(/<\/string.*/, "", line); print line }
-    }
-  '
+plist_program() { # print the job's program (ProgramArguments first non-interpreter, else Program)
+  local flat args prog
+  flat="$(tr '\n' ' ' < "$1" 2>/dev/null || true)"
+  args="$(printf '%s' "$flat" | sed -n 's:.*<key>ProgramArguments</key>[[:space:]]*<array>\(.*\)</array>.*:\1:p')"
+  prog="$(printf '%s' "$args" | awk '{ s=$0; while (match(s, /<string>[^<]*<\/string>/)) { v=substr(s,RSTART+8,RLENGTH-17); print v; s=substr(s,RSTART+RLENGTH) } }' \
+    | awk '!(/^-/) && !/(^|\/)(ba|z|k)?sh$/ && !/\/env$/ { print; exit }')"
+  if [ -z "$prog" ]; then
+    prog="$(printf '%s' "$flat" | sed -n 's:.*<key>Program</key>[[:space:]]*<string>\([^<]*\)<\/string>.*:\1:p')"
+  fi
+  printf '%s' "$prog"
 }
 xml_esc() { printf '%s' "$1" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g' -e 's/"/\&quot;/g'; }
 
@@ -272,19 +291,15 @@ repair_plist() {
   [ -f "$PLIST" ] || { log "no installed launchd plist at $PLIST — nothing to repair"; return 0; }
   [ -L "$PLIST" ] && fatal "installed launchd plist $PLIST is a SYMLINK — refusing to rewrite through it"
   [ -r "$PLIST" ] || fatal "installed launchd plist $PLIST is UNREADABLE — cannot check its program"
-  while IFS= read -r _a; do
-    [ -n "$_a" ] || continue
-    case "$_a" in
-      "$HARNESS_PIN_DIR"/*) old_prog="$_a"; break ;;
-    esac
-    if grep -Eq '/(harness|worktrees)/[0-9a-f]{7,40}/' <<<"$_a" 2>/dev/null; then
-      old_prog="$_a"; break
-    fi
-  done < <(plist_program_args "$PLIST")
-  if [ -z "$old_prog" ]; then
-    log "launchd plist program is not a hash-named pin path — no repair needed"
-    return 0
-  fi
+  old_prog="$(plist_program "$PLIST")"
+  [ -n "$old_prog" ] || fatal "cannot parse the program from installed launchd plist $PLIST — refusing to call it healthy"
+  case "$old_prog" in
+    "$HARNESS_PIN_DIR"/*) : ;;
+    *) if grep -Eq '/(harness|worktrees)/[0-9a-f]{7,40}/' <<<"$old_prog" 2>/dev/null; then :; else
+         log "launchd plist program is not a hash-named pin path — no repair needed"
+         return 0
+       fi ;;
+  esac
   if [ "$old_prog" = "$new_prog" ]; then return 0; fi
   # The stable resolver must exist in $O; the deploy above copies it from the pin, but a fixture or a
   # pin that predates it may not carry it — fail loudly rather than rewrite the plist to a dead path.

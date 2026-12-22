@@ -208,8 +208,9 @@ while [ "${#O}" -gt 1 ] && [ "${O%/}" != "$O" ]; do O="${O%/}"; done
 # The live pin record is a box fact like `O`; default it the way the Mac/cell consumers do only when
 # it is UNSET (a set-but-empty value stays empty so hermetic fixtures can opt out).
 if [ -z "${HARNESS_PIN_FILE+x}" ]; then
-  if [ -e "$HOME/.harness-path" ] || [ -L "$HOME/.harness-path" ]; then
-    HARNESS_PIN_FILE="$HOME/.harness-path"
+  _home="${HOME:-}"
+  if [ -n "$_home" ] && { [ -e "$_home/.harness-path" ] || [ -L "$_home/.harness-path" ]; }; then
+    HARNESS_PIN_FILE="$_home/.harness-path"
   elif [ -n "${CELL_HOME:-}" ] && { [ -e "$CELL_HOME/.harness-path" ] || [ -L "$CELL_HOME/.harness-path" ]; }; then
     HARNESS_PIN_FILE="$CELL_HOME/.harness-path"
   fi
@@ -587,7 +588,8 @@ command -v sha256sum >/dev/null 2>&1 || PROV_SHA="shasum -a 256"
 # describes the PREVIOUS commit — and calling every file it has not caught up with an "UNCOMMITTED
 # EDIT" invents a hand patch for bytes that came from a pin. Read the tree HARNESS_PIN_FILE names (the
 # same record `harness-up`/`orch-pin-exec.sh` execute) so a byte match against it is classified
-# STALE-RECORD, not an edit. Absent/unreadable pin record is simply no comparison — never a pass.
+# STALE-RECORD, not an edit. An ABSENT pin record is no comparison; a present but unreadable,
+# non-regular or unexaminable record is CANNOT-VERIFY (exit 2), never a pass.
 PIN_HARNESS=""
 if [ -n "${HARNESS_PIN_FILE:-}" ]; then
   case "$(hu_path_state "$HARNESS_PIN_FILE")" in
@@ -602,17 +604,24 @@ if [ -n "${HARNESS_PIN_FILE:-}" ]; then
       else
         _ph="$(head -n1 "$HARNESS_PIN_FILE" 2>/dev/null | tr -d '\r' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
         if [ -n "$_ph" ]; then
-          if [ -d "$_ph/scripts/orchestrator-harness" ]; then PIN_HARNESS="$_ph/scripts/orchestrator-harness"
-          elif [ -d "$_ph" ]; then PIN_HARNESS="$_ph"
-          fi
+          case "$(hu_dir_state "$_ph/scripts/orchestrator-harness")" in
+            dir) PIN_HARNESS="$_ph/scripts/orchestrator-harness" ;;
+            absent)
+              case "$(hu_dir_state "$_ph")" in
+                dir) PIN_HARNESS="$_ph" ;;
+                absent) : ;;
+                *) brk "the pin tree named in $HARNESS_PIN_FILE ('$_ph') cannot be EXAMINED — the live pin comparison cannot be performed (never a pass)" ;;
+              esac ;;
+            *) brk "the pin tree named in $HARNESS_PIN_FILE ('$_ph') cannot be EXAMINED — the live pin comparison cannot be performed (never a pass)" ;;
+          esac
         fi
       fi ;;
   esac
 fi
 # A pin record naming $O itself is NOT a second source: the per-file `-ef` guard below (same file/inode)
 # prevents comparing $O with itself and excusing a hand edit as STALE-RECORD.
-# sha256 over the `*.sh` in $O, folded exactly as install.sh's prov_payload_hash and the cell's
-# o_payload_hash do. ⛔ A non-zero return is CANNOT-VERIFY at the call site: an UNREADABLE `*.sh`
+# sha256 over the `*.sh` in $O, folded exactly as install.sh's prov_payload_hash, the cell's
+# o_payload_hash and harness-provenance.sh's legacy-stamp refresh do. ⛔ A non-zero return is CANNOT-VERIFY at the call site: an UNREADABLE `*.sh`
 # must not hash a PARTIAL file set and read as a post-install hand edit. An EMPTY $O is a different
 # case — it hashes to the empty-input digest and then fails the blob comparison as MISSING files,
 # which is the truthful DRIFT verdict (we CAN verify: the repo ships scripts, $O has none).
@@ -620,7 +629,7 @@ fi
 # exact set — install.sh's `prov_payload_hash`, cloud-cell-supervisor.sh's `o_payload_hash`, and
 # harness-provenance.sh's legacy-stamp refresh — and the fold is a DIGEST, so a wider set here would
 # disagree with every record those writers already wrote and turn each legacy stamp into a false
-# `post-install hand edit`. Widening it is a THREE-SITE change with a format version on the record,
+# `post-install hand edit`. Widening it is a FOUR-SITE change with a format version on the record,
 # not a one-line change here. Until then `.py`/`.mjs`
 # are covered by the manifest (half 3) and by the byte comparison (half 4) — which NAME the file,
 # where this digest cannot. `HARNESS_EXTS` governs the comparison; this fold keeps its contract.

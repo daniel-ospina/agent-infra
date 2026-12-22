@@ -268,7 +268,7 @@ cp "$REPO/scripts/orchestrator-harness/a.sh" "$REPO/scripts/orchestrator-harness
 ODDO="$TMP/odd-o"; mkdir -p "$ODDO"
 cp "$ODDROOT/repo/scripts/orchestrator-harness"/*.sh "$ODDO/"
 bash "$PROVW" write --o "$ODDO" --src "$ODDROOT/repo/scripts/orchestrator-harness" >/dev/null 2>&1
-OUT="$(bash "$DRIFT" --o "$ODDO" --repo "$ODDROOT/repo" --ref main --rel scripts/orchestrator-harness --no-fetch 2>&1)"; RC=$?
+OUT="$(HOME="$EMPTYHOME" CELL_HOME="" HARNESS_PIN_FILE="" bash "$DRIFT" --o "$ODDO" --repo "$ODDROOT/repo" --ref main --rel scripts/orchestrator-harness --no-fetch 2>&1)"; RC=$?
 ck "a record whose source path has TWO SPACES is read cleanly (rc 0)" "$([ "$RC" -eq 0 ] && echo 0 || echo 1)"
 ck "…and no file is invented from the header (no MISSING, no incomplete token)" \
    "$(qF "MISSING" "$OUT" && echo 1 || echo 0)"
@@ -341,7 +341,7 @@ echo "── §9c the STAMP path's dirty-source arm still fires (it must not cra
 deploy
 N_PAY="$( ( cd "$O" && for f in *.sh; do $SHA_CMD "$f"; done ) | $SHA_CMD | awk '{print $1}' )"
 printf '{\n "commit": "%s",\n "payloadSha256": "%s",\n "agentInfraDirty": true\n}\n' "$HEAD1" "$N_PAY" > "$O/.agent-infra-stamp.json"
-OUT="$(bash "$DRIFT" --o "$O" --repo "$REPO" --ref main --rel scripts/orchestrator-harness --no-fetch 2>&1)"; RC=$?
+OUT="$(HOME="$EMPTYHOME" CELL_HOME="" HARNESS_PIN_FILE="" bash "$DRIFT" --o "$O" --repo "$REPO" --ref main --rel scripts/orchestrator-harness --no-fetch 2>&1)"; RC=$?
 ck "a dirty-source STAMP is drift (rc 1)" "$([ "$RC" -eq 1 ] && echo 0 || echo 1)"
 ck "…and the DIRTY line is PRINTED (the run does not abort on it)" "$(qF "DIRTY" "$OUT" && echo 0 || echo 1)"
 ck "…and the run still produces its one-line summary" "$(qF "harness=" "$OUT" && echo 0 || echo 1)"
@@ -988,7 +988,7 @@ mdeploy() {   # byte-identical to the ref AND carrying the ref's mode: a deploy 
   chmod +x "$MO/nonblocking-dispatch.sh"
   bash "$PROVW" write --o "$MO" --src "$MSRC" --ref main --repo "$MREPO" >/dev/null 2>&1
 }
-mrun() { OUT="$(bash "$DRIFT" --o "$MO" --repo "$MREPO" --ref main --rel scripts/orchestrator-harness --no-fetch 2>&1)"; RC=$?; }
+mrun() { OUT="$(HOME="$EMPTYHOME" CELL_HOME="" HARNESS_PIN_FILE="" bash "$DRIFT" --o "$MO" --repo "$MREPO" --ref main --rel scripts/orchestrator-harness --no-fetch 2>&1)"; RC=$?; }
 mdeploy || { echo "❌ could not deploy the mode fixture"; exit 2; }
 
 # ⛔ THE FALSE-RED CHECK, AND IT MUST BE THE FIRST ARM: a box whose BYTES AND MODES both match reports
@@ -1195,7 +1195,7 @@ ck "12e: …and the operator message names the WIDENED set, derived from the one
 # declaration compares only what it declares". Pinning today's three-member list would make the NEXT
 # legitimate widening — the one the comment at the declaration invites — red a row whose subject is
 # unrelated to that change.
-OUT="$( bash "$DRIFT" --o "$D12" --repo "$R12" --ref main \
+OUT="$( HOME="$EMPTYHOME" CELL_HOME="" HARNESS_PIN_FILE="" bash "$DRIFT" --o "$D12" --repo "$R12" --ref main \
         --rel scripts/orchestrator-harness --no-fetch 2>&1 )"; RC=$?
 ck "12e: …and the SHIPPED declaration compares only what it declares (.ts is not in it: rc=$RC)" \
    "$([ "$RC" -eq 0 ] && echo 0 || echo 1)"
@@ -1221,10 +1221,10 @@ stamp13() {
 }
 cp "$R13/scripts/orchestrator-harness/a.sh" "$R13/scripts/orchestrator-harness/gh-app-token" "$D13/"
 stamp13
-OUT="$( bash "$DRIFT" --o "$D13" --repo "$R13" --ref main --rel scripts/orchestrator-harness --no-fetch 2>&1 )"; RC=$?
+OUT="$( HOME="$EMPTYHOME" CELL_HOME="" HARNESS_PIN_FILE="" bash "$DRIFT" --o "$D13" --repo "$R13" --ref main --rel scripts/orchestrator-harness --no-fetch 2>&1 )"; RC=$?
 ck "12f: control — a box carrying the ref's gh-app-token is rc 0" "$([ "$RC" -eq 0 ] && echo 0 || echo 1)"
 printf '#!/usr/bin/env bash\nexec gh "$@"   # token v2 STALE\n' > "$D13/gh-app-token"
-OUT="$( bash "$DRIFT" --o "$D13" --repo "$R13" --ref main --rel scripts/orchestrator-harness --no-fetch 2>&1 )"; RC=$?
+OUT="$( HOME="$EMPTYHOME" CELL_HOME="" HARNESS_PIN_FILE="" bash "$DRIFT" --o "$D13" --repo "$R13" --ref main --rel scripts/orchestrator-harness --no-fetch 2>&1 )"; RC=$?
 ck "12f: a STALE extensionless gh-app-token is DRIFT (rc=$RC; pre-change rc 0, never compared)" \
    "$([ "$RC" -eq 1 ] && echo 0 || echo 1)"
 ck "12f: …and it is NAMED as the file that differs" \
@@ -1234,7 +1234,7 @@ ck "12f: …and it is NAMED as the file that differs" \
 ( cd "$R13" && $G rm -q scripts/orchestrator-harness/gh-app-token && $G commit -q -m retire-token ) >/dev/null 2>&1 \
   || { echo "❌ fixture13 could not retire the token"; exit 2; }
 stamp13
-OUT="$( bash "$DRIFT" --o "$D13" --repo "$R13" --ref main --rel scripts/orchestrator-harness --no-fetch 2>&1 )"; RC=$?
+OUT="$( HOME="$EMPTYHOME" CELL_HOME="" HARNESS_PIN_FILE="" bash "$DRIFT" --o "$D13" --repo "$R13" --ref main --rel scripts/orchestrator-harness --no-fetch 2>&1 )"; RC=$?
 ck "12f: an EXTRA extensionless file in \$O is DRIFT (rc=$RC; pre-change rc 0)" \
    "$([ "$RC" -eq 1 ] && echo 0 || echo 1)"
 ck "12f: …and it is NAMED as present-but-not-shipped" \

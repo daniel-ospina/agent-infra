@@ -1637,9 +1637,10 @@ done
 
 echo
 # ── 21. PRODUCER/CHECKER AGREEMENT — driven from install.sh's OWN fold ───────────────────────
-# The `payloadSha256` fold exists in four places (install.sh's `prov_payload_hash`, the cell
-# supervisor's `o_payload_hash`, the helper's checker, and — until review P2 — a literal copy of it
-# HERE). Case 19's "current stamp is not flagged" assertion built its expectation with this file's own
+# The `payloadSha256` fold exists in five production places (install.sh's `prov_payload_hash`, the
+# cell supervisor's `o_payload_hash`, harness-provenance.sh's legacy-stamp refresh, the helper's
+# checker, and this deploy helper's LIVE fold). Case 19's "current stamp is not flagged" assertion
+# built its expectation with this file's own
 # copy, so it pinned the checker against the TEST and never against the PRODUCER: if `install.sh`'s
 # fold and the helper's ever diverged, every redeploy would print `identity record STALE — run
 # install.sh to re-stamp` immediately after a re-stamp — the exact "the alarm stopped meaning
