@@ -2489,7 +2489,7 @@ run_checks() {
         # without a digest IS "no head-bound record" — and the second names what
         # was tried, so a lane with a pre-#2982 marker is not left guessing.
         fail c "no head-bound code-review record for $GH_REPO#$PR_NUMBER — check (c) accepts ONLY the record-review.sh artifact for THIS PR at the CURRENT head (${PR_HEAD:0:12}…). A phrase in the PR body or a commit message ('code-review', 'reviewer', 'VGATE', …) is NOT evidence — it names no review, no PR and no revision (#1825). [$REV_NONE]"
-        echo "       Carry check: the record for $GH_REPO#$PR_NUMBER is at an OLDER head (${C_NODIGEST_HEAD:0:12}…) and carries NO diff digest (`diff=<64hex>` predates it), so whether the reviewed diff is unchanged cannot be established."
+        echo "       Carry check: the record for $GH_REPO#$PR_NUMBER is at an OLDER head (${C_NODIGEST_HEAD:0:12}…) and carries NO diff digest (\`diff=<64hex>\` predates it), so whether the reviewed diff is unchanged cannot be established."
         echo "      Missing: the code-review record marker for this PR at this head (or an older-head marker carrying its diff digest)."
         echo "      Invoke:  re-record NAMING THE EARLIER head the record carries — record-review.sh $PR_NUMBER ${C_NODIGEST_HEAD} <same verdict> $GH_REPO — which is the producer's carry-forward (it re-binds the verified record to ${PR_HEAD:0:12}…), not a review cycle; naming the current head instead is a FRESH mint, which it refuses for a clean verdict without --evidence. Run the code-review skill only if the diff changed."
       else
@@ -3506,7 +3506,7 @@ if [[ "$FAIL_ALL" == "1" ]]; then
   fi
 
   if [[ "$P1224_FAILS" -ne 0 ]]; then
-    echo "  ❌ passes 1224a–q: $P1224_FAILS record-source assertion(s) failed" >&2
+    echo "  ❌ passes 1224a–r: $P1224_FAILS record-source assertion(s) failed" >&2
     exit 2
   fi
   unset AI_REVIEW_GATE_KEY
@@ -3775,6 +3775,14 @@ C3315_STUB_EOF
     carry "" pass 'diff unchanged (diff_sha256 cccccccccccc…)' \
     "$C3315_STUB" "" "$C3315_DIGEST" \
     "$(c3315_comment OWNER "$(rec_marker_d clean "$C3315_PRIOR" "$C3315_DIGEST")")"
+  # 30b — THE CARRY COMMENT PARSER ACROSS GH'S NEWLINE-SEPARATED FRAME. A trusted marker
+  # comment AFTER an earlier comment (gh --jq puts a newline after each record's 0x1e) must
+  # still be admitted by admitted_comment_marker_text; without the leading-newline strip it
+  # reads the association as "\nOWNER" and the carry is silently refused.
+  c3315_case "pass 30b: an earlier-head marker comment AFTER another comment in gh's newline frame ⇒ CARRIED" \
+    carry "" pass 'diff unchanged (diff_sha256 cccccccccccc…)' \
+    "$C3315_STUB" "" "$C3315_DIGEST" \
+    "$(c3315_comment NONE "earlier discussion")"$'\n'"$(c3315_comment OWNER "$(rec_marker_d clean "$C3315_PRIOR" "$C3315_DIGEST")")"
   # 31 — …AND ITS ADMISSION IS THE SAME ONE. The identical marker from an author
   # GitHub does not attest (NONE) is not a candidate at all: the predicate must not
   # even be asked, so a public repo's arbitrary commenter cannot drive a carry.
@@ -5238,7 +5246,7 @@ $big_filler"
     grep -q "✅ pass $2" "$1"
   }
   RV1224_RC="$(rv1224_drive "$SELF_SRC" "$RV1224_DIR/real.log")"
-  RV1224_VECTORS=(1224T 1224a 1224b 1224c 1224d 1224e 1224f 1224g 1224h 1224i 1224j 1224k 1224l 1224m 1224n 1224o 1224p 1224q)
+  RV1224_VECTORS=(1224T 1224a 1224b 1224c 1224d 1224e 1224f 1224g 1224h 1224i 1224j 1224k 1224l 1224m 1224n 1224o 1224p 1224q 1224r)
   RV1224_BAD=0; RV1224_MISSING=0
   for RV1224_P in "${RV1224_VECTORS[@]}"; do
     if grep -q "✅ pass $RV1224_P" "$RV1224_DIR/real.log"; then continue; fi
@@ -5925,6 +5933,7 @@ $big_filler"
     "pass 28: 'head'" \
     'pass 29: the PR BODY marker is preferred' \
     'pass 30: an earlier-head marker surviving ONLY as an ADMITTED PR COMMENT' \
+    "pass 30b: an earlier-head marker comment AFTER another comment in gh's newline frame" \
     'pass 31: an earlier-head marker in an UNATTESTED comment is NOT a candidate' \
     'pass 31b: the predicate was never asked about the unattested comment marker' \
     'pass 32: an earlier-head comment marker for ANOTHER REPO is NOT a carry candidate' \

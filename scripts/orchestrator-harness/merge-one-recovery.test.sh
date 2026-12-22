@@ -305,7 +305,7 @@ run_merge() {
         AI_REVIEW_GATE_KEY="$TEST_GATE_KEY" \
         PI_COUNT="$MRG/pi-count" FAKE_PR="$PR" FAKE_HEAD="$HEAD" \
         FAKE_BODY_FILE="$MRG/pr-body" FAKE_COMMENTS_FILE="$MRG/pr-comments" \
-        FAKE_PR_STATE="${FAKE_PR_STATE:-}" FAKE_PR_STATE_RC="${FAKE_PR_STATE_RC:-0}" \
+        FAKE_PR_STATE="${FAKE_PR_STATE-OPEN}" FAKE_PR_STATE_RC="${FAKE_PR_STATE_RC:-0}" \
         FAKE_COMMENTS_RC="${FAKE_COMMENTS_RC:-0}" \
         FAKE_PDH_FETCH="${FAKE_PDH_FETCH:-ok}" FAKE_PDH_HASH="${FAKE_PDH_HASH:-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef}" \
         FAKE_PDH_RC="${FAKE_PDH_RC:-0}" FAKE_RAIL_RC="${FAKE_RAIL_RC:-0}" \
@@ -1058,21 +1058,31 @@ ck "a skipped REV_PAID=1 run leaves its revbail refund marker for the controller
 for _st in MERGED CLOSED; do
   mkmrg; mkrecorder
   marker_line "$HEAD" clean "$DIFF_H" >> "$MRG/pr-body"
-  out="$(run_merge FAKE_PR_STATE="$_st" FAKE_CC_TOKEN=fresh FAKE_CC_RC=1)"; _rc=$?
+  out="$(run_merge REV_PAID=1 FAKE_PR_STATE="$_st" FAKE_CC_TOKEN=fresh FAKE_CC_RC=1)"; _rc=$?
   rc=0; [ "$_rc" -eq 0 ] || { rc=1; note "$_st exit=$_rc (want 0)"; }
   rc=0; [ "$(pi_calls)" = "0" ] || { rc=1; note "pi_calls=$(pi_calls) — a $_st PR bought a review"; }
   rc=0; ! merge_ran || { rc=1; note "a $_st PR was merged again (via: $(merge_ran_whence))"; }
   rc=0; no_park || { rc=1; note "a $_st PR was parked"; }
   rc=0; log_has "nothing to review or merge" || { rc=1; note "the $_st exit is not named in the log"; }
-  ck "a $_st PR exits 0 before review/merge without parking" $rc
+  rc=0; [ -f "$MRG/o/state/revbail-$PR-$HEAD" ] || { rc=1; note "a $_st PR exit left no revbail refund marker"; }
+  ck "a $_st PR exits 0 before review/merge, without parking, and leaves revbail" $rc
 done
 
 # A failed/empty PR-state read is NAMED in the log rather than silently treated as OPEN.
 mkmrg; mkrecorder; write_record "$OLDH" clean
 marker_line "$HEAD" clean "$DIFF_H" >> "$MRG/pr-body"
 out="$(run_merge FAKE_PR_STATE="" FAKE_PR_STATE_RC=1 FAKE_CC_TOKEN=fresh FAKE_CC_RC=1)"
-rc=0; log_has "PR state read failed or unrecognised" || { rc=1; note "a failed PR state read was not named in the log"; }
-ck "a failed PR-state read is logged by name, not silently collapsed to OPEN" $rc
+rc=0; log_has "PR state read failed or unrecognised (rc=1 value='<empty>')" || { rc=1; note "a failed PR state read was not named with its rc/value in the log"; }
+ck "a failed PR-state read is logged by name with its rc, not silently collapsed to OPEN" $rc
+
+# A normal OPEN state is not treated as terminal (the fixture default is OPEN).
+mkmrg; mkrecorder; write_record "$OLDH" clean
+marker_line "$HEAD" clean "$DIFF_H" >> "$MRG/pr-body"
+out="$(run_merge FAKE_PR_STATE=OPEN FAKE_CC_TOKEN=fresh FAKE_CC_RC=1)"
+rc=0; [ "$(pi_calls)" = "0" ] || { rc=1; note "pi_calls=$(pi_calls) — an OPEN PR took the terminal branch"; }
+rc=0; rail_ran || { rc=1; note "the rail NEVER RAN for an OPEN PR"; }
+rc=0; ! log_has "PR state read failed or unrecognised" || { rc=1; note "an OPEN state was mislogged as a failed read"; }
+ck "an OPEN PR continues through the ordinary path (not terminal, not a failed read)" $rc
 
 # ══ THE LANE REPORT GATE ON THE BACKSTOP CARRIER ═════════════════════════════════════════════════
 # ⛔ merge-one.sh IS THE `$O`-PINNED BACKSTOP that chain-merge.sh / fix-one.sh reach, and until now no
