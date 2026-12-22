@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/fix-15147-sdk-integrity.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/15676-15608-15219-decision-integrity"
+    },
+    {
+      "kind": "sha",
+      "value": "804df51952852627203d02504d6e7b40683885fd"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/fix-15147-sdk-integrity"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 2211,
+  "ended_at": 1797971592,
+  "exit_code": 0,
+  "heartbeat_at": 1797971592,
+  "host": "pi-cell-1",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-1.kbg-fix-15147-sdk-integrity-1797969381-p2850184-cdfd5564",
+  "lease_until": 1798008192,
+  "pid": 2850184,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797969381,
+  "state": "DONE",
+  "tag": "fix-15147-sdk-integrity",
+  "worktree": "/home/cmux/tortoise/.worktrees/fix-15147-sdk-integrity"
+}
