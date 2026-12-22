@@ -97,7 +97,7 @@ deploy() {
     "$(git -C "$REPO" rev-parse HEAD)" "$payload" > "$O/.agent-infra-stamp.json"
 }
 EMPTYHOME="$TMP/emptyhome"; mkdir -p "$EMPTYHOME"
-run() { OUT="$(HOME="$EMPTYHOME" CELL_HOME="" HARNESS_PIN_FILE="" HARNESS_PIN="" HARNESS_PIN_DIR="" bash "$DRIFT" --o "$O" --repo "$REPO" --ref main --rel scripts/orchestrator-harness --no-fetch 2>&1)"; RC=$?; }
+run() { OUT="$(HOME="$EMPTYHOME" CELL_HOME="" HARNESS_PIN_FILE="" HARNESS_PIN="" HARNESS_PIN_DIR="" HARNESS_PIN="" HARNESS_PIN_DIR="" bash "$DRIFT" --o "$O" --repo "$REPO" --ref main --rel scripts/orchestrator-harness --no-fetch 2>&1)"; RC=$?; }
 
 deploy || { echo "❌ could not deploy the fixture copy"; exit 2; }
 
@@ -159,7 +159,7 @@ cp_ship "$EXTRA/"
 printf '#!/usr/bin/env bash\necho hand-placed\n' > "$EXTRA/c.sh"     # exists only there
 printf '#!/bin/sh\nexit 0\n' > "$TMP/ps-stub"; chmod +x "$TMP/ps-stub"
 OUT="$( cd "$TMP" && HOME="$TMP/emptyhome" CELL_HOME="" HARNESS="$EXTRA" HARNESS_PIN_DIR="" \
-        HARNESS_PIN_FILE="" DRIFT_PS="$TMP/ps-stub" \
+        HARNESS_PIN_FILE="" HARNESS_PIN="" HARNESS_PIN_DIR="" DRIFT_PS="$TMP/ps-stub" \
         bash "$DRIFT" --o "$O" --repo "$REPO" --ref main --rel scripts/orchestrator-harness --no-fetch --surface 2>&1 )"; RC=$?
 ck "rc is 1 — a harness dir this box carries differs" "$([ "$RC" -eq 1 ] && echo 0 || echo 1)"
 ck "…the surface hit NAMES the hand-placed script" "$(qF "hand-placed" "$OUT" && echo 0 || echo 1)"
@@ -268,7 +268,7 @@ cp "$REPO/scripts/orchestrator-harness/a.sh" "$REPO/scripts/orchestrator-harness
 ODDO="$TMP/odd-o"; mkdir -p "$ODDO"
 cp "$ODDROOT/repo/scripts/orchestrator-harness"/*.sh "$ODDO/"
 bash "$PROVW" write --o "$ODDO" --src "$ODDROOT/repo/scripts/orchestrator-harness" >/dev/null 2>&1
-OUT="$(HOME="$EMPTYHOME" CELL_HOME="" HARNESS_PIN_FILE="" bash "$DRIFT" --o "$ODDO" --repo "$ODDROOT/repo" --ref main --rel scripts/orchestrator-harness --no-fetch 2>&1)"; RC=$?
+OUT="$(HOME="$EMPTYHOME" CELL_HOME="" HARNESS_PIN_FILE="" HARNESS_PIN="" HARNESS_PIN_DIR="" bash "$DRIFT" --o "$ODDO" --repo "$ODDROOT/repo" --ref main --rel scripts/orchestrator-harness --no-fetch 2>&1)"; RC=$?
 ck "a record whose source path has TWO SPACES is read cleanly (rc 0)" "$([ "$RC" -eq 0 ] && echo 0 || echo 1)"
 ck "…and no file is invented from the header (no MISSING, no incomplete token)" \
    "$(qF "MISSING" "$OUT" && echo 1 || echo 0)"
@@ -341,7 +341,7 @@ echo "── §9c the STAMP path's dirty-source arm still fires (it must not cra
 deploy
 N_PAY="$( ( cd "$O" && for f in *.sh; do $SHA_CMD "$f"; done ) | $SHA_CMD | awk '{print $1}' )"
 printf '{\n "commit": "%s",\n "payloadSha256": "%s",\n "agentInfraDirty": true\n}\n' "$HEAD1" "$N_PAY" > "$O/.agent-infra-stamp.json"
-OUT="$(HOME="$EMPTYHOME" CELL_HOME="" HARNESS_PIN_FILE="" bash "$DRIFT" --o "$O" --repo "$REPO" --ref main --rel scripts/orchestrator-harness --no-fetch 2>&1)"; RC=$?
+OUT="$(HOME="$EMPTYHOME" CELL_HOME="" HARNESS_PIN_FILE="" HARNESS_PIN="" HARNESS_PIN_DIR="" bash "$DRIFT" --o "$O" --repo "$REPO" --ref main --rel scripts/orchestrator-harness --no-fetch 2>&1)"; RC=$?
 ck "a dirty-source STAMP is drift (rc 1)" "$([ "$RC" -eq 1 ] && echo 0 || echo 1)"
 ck "…and the DIRTY line is PRINTED (the run does not abort on it)" "$(qF "DIRTY" "$OUT" && echo 0 || echo 1)"
 ck "…and the run still produces its one-line summary" "$(qF "harness=" "$OUT" && echo 0 || echo 1)"
@@ -391,7 +391,7 @@ printf '#!/usr/bin/env bash\necho hand-placed\n' > "$extra_surface_fixture/c.sh"
 bash "$PROVW" write --o "$O" --src "$SRCDIR" --commit "$(git -C "$REPO" rev-parse HEAD)" --ref main --repo "$REPO" >/dev/null 2>&1
 chmod 000 "$O/.harness-provenance" 2>/dev/null || true
 OUT="$( cd "$TMP" && HOME="$TMP/emptyhome" CELL_HOME="" HARNESS="$extra_surface_fixture" HARNESS_PIN_DIR="" \
-        HARNESS_PIN_FILE="" DRIFT_PS="$TMP/ps-stub" \
+        HARNESS_PIN_FILE="" HARNESS_PIN="" HARNESS_PIN_DIR="" DRIFT_PS="$TMP/ps-stub" \
         bash "$DRIFT" --o "$O" --repo "$REPO" --ref main --rel scripts/orchestrator-harness --no-fetch --surface 2>&1 )"; RC=$?
 chmod 644 "$O/.harness-provenance" 2>/dev/null || true
 ck "the surface pass ANSWERED (rc 1 — the extra dir differs), it did not exit 2 on the record" \
@@ -414,7 +414,7 @@ bash "$PROVW" write --o "$O" --src "$SRCDIR" --commit "$(git -C "$REPO" rev-pars
 chmod 000 "$O/.harness-provenance" 2>/dev/null || true
 rm -f "$O/.agent-infra-stamp.json"          # no stamp to fall back to
 OUT="$( cd "$TMP" && HOME="$TMP/emptyhome" CELL_HOME="" HARNESS="$clean_surface" HARNESS_PIN_DIR="" \
-        HARNESS_PIN_FILE="" DRIFT_PS="$TMP/ps-stub" \
+        HARNESS_PIN_FILE="" HARNESS_PIN="" HARNESS_PIN_DIR="" DRIFT_PS="$TMP/ps-stub" \
         bash "$DRIFT" --o "$O" --repo "$REPO" --ref main --rel scripts/orchestrator-harness --no-fetch --surface 2>&1 )"; RC=$?
 chmod 644 "$O/.harness-provenance" 2>/dev/null || true
 ck "no usable record AND no stamp: the surface pass still answers cleanly (rc 0)" "$([ "$RC" -eq 0 ] && echo 0 || echo 1)"
@@ -478,7 +478,7 @@ no_o_extra="$TMP/extra-absent"; rm -rf "$no_o_extra"; mkdir -p "$no_o_extra"
 cp_ship "$no_o_extra/"
 printf '#!/usr/bin/env bash\necho hand-placed\n' > "$no_o_extra/c.sh"
 OUT="$( cd "$TMP" && HOME="$TMP/emptyhome" CELL_HOME="" HARNESS="$no_o_extra" HARNESS_PIN_DIR="" \
-        HARNESS_PIN_FILE="" DRIFT_PS="$TMP/ps-stub" \
+        HARNESS_PIN_FILE="" HARNESS_PIN="" HARNESS_PIN_DIR="" DRIFT_PS="$TMP/ps-stub" \
         bash "$DRIFT" --o "$absent_O" --repo "$REPO" --ref main --rel scripts/orchestrator-harness --no-fetch --surface 2>&1 )"; RC=$?
 ck "rc is 1 — the surface pass answered, and its hit is a drift" "$([ "$RC" -eq 1 ] && echo 0 || echo 1)"
 ck "…the identity half reports SKIPPED for the absent \$O" "$(qF "identity: SKIPPED" "$OUT" && echo 0 || echo 1)"
@@ -497,7 +497,7 @@ ck "…and NOT payload-differs, which would name a question nothing asked" \
 no_o_clean="$TMP/clean-absent"; rm -rf "$no_o_clean"; mkdir -p "$no_o_clean"
 cp_ship "$no_o_clean/"
 OUT="$( cd "$TMP" && HOME="$TMP/emptyhome" CELL_HOME="" HARNESS="$no_o_clean" HARNESS_PIN_DIR="" \
-        HARNESS_PIN_FILE="" DRIFT_PS="$TMP/ps-stub" \
+        HARNESS_PIN_FILE="" HARNESS_PIN="" HARNESS_PIN_DIR="" DRIFT_PS="$TMP/ps-stub" \
         bash "$DRIFT" --o "$absent_O" --repo "$REPO" --ref main --rel scripts/orchestrator-harness --no-fetch --surface 2>&1 )"; RC=$?
 ck "…with \$O absent and a CLEAN surface pass: rc 0 (nothing differs)" "$([ "$RC" -eq 0 ] && echo 0 || echo 1)"
 ck "…and the clean path carries the documented token harness=current (not the reader's rc=0 fallback)" \
@@ -532,7 +532,7 @@ cp "$R2/scripts/orchestrator-harness/orch-loop.sh" "$R2/scripts/orchestrator-har
 PSH="$TMP/ps-cat"; printf '#!/bin/sh\ncat "$PS_TABLE" 2>/dev/null\nexit 0\n' > "$PSH"; chmod +x "$PSH"
 EMPTYHOME6="$TMP/emptyhome6"; mkdir -p "$EMPTYHOME6"
 surf() { # <ps-table> [extra HARNESS dir] — an isolated --surface run against fixture2
-  OUT="$( cd "$TMP" && HOME="$EMPTYHOME6" CELL_HOME="" HARNESS="${2:-}" HARNESS_PIN_DIR="" HARNESS_PIN_FILE="" \
+  OUT="$( cd "$TMP" && HOME="$EMPTYHOME6" CELL_HOME="" HARNESS="${2:-}" HARNESS_PIN_DIR="" HARNESS_PIN_FILE="" HARNESS_PIN="" HARNESS_PIN_DIR="" \
           DRIFT_PS="$PSH" PS_TABLE="$1" \
           bash "$DRIFT" --o "$TMP/no-such-deployed" --repo "$R2" --ref main \
                --rel scripts/orchestrator-harness --no-fetch --surface 2>&1 )"; RC=$?
@@ -543,7 +543,7 @@ surf() { # <ps-table> [extra HARNESS dir] — an isolated --surface run against 
 # script reads, and a fake root is how a NUL-separated argv and a relative path are graded on both hosts.
 mkdir -p "$TMP/proc-empty"
 surf2() { # <checker-cwd> <ps-table> [extra HARNESS dir] [PROC root]
-  OUT="$( cd "$1" && HOME="$EMPTYHOME6" CELL_HOME="" HARNESS="${3:-}" HARNESS_PIN_DIR="" HARNESS_PIN_FILE="" \
+  OUT="$( cd "$1" && HOME="$EMPTYHOME6" CELL_HOME="" HARNESS="${3:-}" HARNESS_PIN_DIR="" HARNESS_PIN_FILE="" HARNESS_PIN="" HARNESS_PIN_DIR="" \
           DRIFT_PS="$PSH" PS_TABLE="$2" DRIFT_PROC="${4:-$TMP/proc-empty}" \
           bash "$DRIFT" --o "$TMP/no-such-deployed" --repo "$R2" --ref main \
                --rel scripts/orchestrator-harness --no-fetch --surface 2>&1 )"; RC=$?
@@ -884,7 +884,7 @@ ck "10j: …and the token names the whole path" "$(qF "harness=executes:$SPACED"
 # `UNKNOWN: the process table could not be read …` and then `running: no controller was found … (nothing is
 # executing a harness on this box right now)` — the second contradicting the first in one report.
 printf '#!/bin/sh\nexit 1\n' > "$TMP/ps-fail"; chmod +x "$TMP/ps-fail"
-OUT="$( cd "$TMP" && HOME="$EMPTYHOME6" CELL_HOME="" HARNESS="$D2" HARNESS_PIN_DIR="" HARNESS_PIN_FILE="" \
+OUT="$( cd "$TMP" && HOME="$EMPTYHOME6" CELL_HOME="" HARNESS="$D2" HARNESS_PIN_DIR="" HARNESS_PIN_FILE="" HARNESS_PIN="" HARNESS_PIN_DIR="" \
         DRIFT_PS="$TMP/ps-fail" \
         bash "$DRIFT" --o "$TMP/no-such-deployed" --repo "$R2" --ref main \
              --rel scripts/orchestrator-harness --no-fetch --surface 2>&1 )"; RC=$?
@@ -988,7 +988,7 @@ mdeploy() {   # byte-identical to the ref AND carrying the ref's mode: a deploy 
   chmod +x "$MO/nonblocking-dispatch.sh"
   bash "$PROVW" write --o "$MO" --src "$MSRC" --ref main --repo "$MREPO" >/dev/null 2>&1
 }
-mrun() { OUT="$(HOME="$EMPTYHOME" CELL_HOME="" HARNESS_PIN_FILE="" HARNESS_PIN="" HARNESS_PIN_DIR="" bash "$DRIFT" --o "$MO" --repo "$MREPO" --ref main --rel scripts/orchestrator-harness --no-fetch 2>&1)"; RC=$?; }
+mrun() { OUT="$(HOME="$EMPTYHOME" CELL_HOME="" HARNESS_PIN_FILE="" HARNESS_PIN="" HARNESS_PIN_DIR="" HARNESS_PIN="" HARNESS_PIN_DIR="" bash "$DRIFT" --o "$MO" --repo "$MREPO" --ref main --rel scripts/orchestrator-harness --no-fetch 2>&1)"; RC=$?; }
 mdeploy || { echo "❌ could not deploy the mode fixture"; exit 2; }
 
 # ⛔ THE FALSE-RED CHECK, AND IT MUST BE THE FIRST ARM: a box whose BYTES AND MODES both match reports
@@ -1122,7 +1122,7 @@ printf '#!/usr/bin/env python3\nprint("driver v1")\n' > "$R11/scripts/orchestrat
 cp "$R11/scripts/orchestrator-harness/orch-loop.sh" "$D11/"
 printf '#!/usr/bin/env python3\nprint("branch local")\n' > "$D11/driver.py"
 printf '4249 bash %s/orch-loop.sh\n' "$D11" > "$TMP/ps-py"
-OUT="$( cd "$TMP" && HOME="$EMPTYHOME6" CELL_HOME="" HARNESS="$D11" HARNESS_PIN_DIR="" HARNESS_PIN_FILE="" \
+OUT="$( cd "$TMP" && HOME="$EMPTYHOME6" CELL_HOME="" HARNESS="$D11" HARNESS_PIN_DIR="" HARNESS_PIN_FILE="" HARNESS_PIN="" HARNESS_PIN_DIR="" \
         DRIFT_PS="$PSH" PS_TABLE="$TMP/ps-py" \
         bash "$DRIFT" --o "$TMP/no-such-deployed" --repo "$R11" --ref main \
              --rel scripts/orchestrator-harness --no-fetch --surface 2>&1 )"; RC=$?
@@ -1135,7 +1135,7 @@ ck "12d: …and it is attributed to the RUNNING controller, not to a copy at res
 # The control: the SAME fixture with the ref's bytes in place is rc 0 — so 12d redded for the `.py`
 # difference and not for the fixture being shaped in a way the surface arm refuses.
 cp "$R11/scripts/orchestrator-harness/driver.py" "$D11/driver.py"
-OUT="$( cd "$TMP" && HOME="$EMPTYHOME6" CELL_HOME="" HARNESS="$D11" HARNESS_PIN_DIR="" HARNESS_PIN_FILE="" \
+OUT="$( cd "$TMP" && HOME="$EMPTYHOME6" CELL_HOME="" HARNESS="$D11" HARNESS_PIN_DIR="" HARNESS_PIN_FILE="" HARNESS_PIN="" HARNESS_PIN_DIR="" \
         DRIFT_PS="$PSH" PS_TABLE="$TMP/ps-py" \
         bash "$DRIFT" --o "$TMP/no-such-deployed" --repo "$R11" --ref main \
              --rel scripts/orchestrator-harness --no-fetch --surface 2>&1 )"; RC=$?
@@ -1183,7 +1183,7 @@ ck "12e: …and it is NAMED, so the widened set is the one that answered" \
 # running dir carrying no shipped file, and require the derived glob to carry the fourth extension.
 D12e="$TMPR/run12e"; mkdir -p "$D12e"
 printf '4250 bash %s/orch-loop.sh\n' "$D12e" > "$TMP/ps-ts"
-OUT="$( cd "$TMP" && HOME="$EMPTYHOME6" CELL_HOME="" HARNESS="$D12e" HARNESS_PIN_DIR="" HARNESS_PIN_FILE="" \
+OUT="$( cd "$TMP" && HOME="$EMPTYHOME6" CELL_HOME="" HARNESS="$D12e" HARNESS_PIN_DIR="" HARNESS_PIN_FILE="" HARNESS_PIN="" HARNESS_PIN_DIR="" \
         DRIFT_PS="$PSH" PS_TABLE="$TMP/ps-ts" \
         bash "$WIDENED" --o "$TMP/no-such-deployed" --repo "$R12" --ref main \
              --rel scripts/orchestrator-harness --no-fetch --surface 2>&1 )"; RC=$?
@@ -1195,7 +1195,7 @@ ck "12e: …and the operator message names the WIDENED set, derived from the one
 # declaration compares only what it declares". Pinning today's three-member list would make the NEXT
 # legitimate widening — the one the comment at the declaration invites — red a row whose subject is
 # unrelated to that change.
-OUT="$( HOME="$EMPTYHOME" CELL_HOME="" HARNESS_PIN_FILE="" bash "$DRIFT" --o "$D12" --repo "$R12" --ref main \
+OUT="$( HOME="$EMPTYHOME" CELL_HOME="" HARNESS_PIN_FILE="" HARNESS_PIN="" HARNESS_PIN_DIR="" bash "$DRIFT" --o "$D12" --repo "$R12" --ref main \
         --rel scripts/orchestrator-harness --no-fetch 2>&1 )"; RC=$?
 ck "12e: …and the SHIPPED declaration compares only what it declares (.ts is not in it: rc=$RC)" \
    "$([ "$RC" -eq 0 ] && echo 0 || echo 1)"
@@ -1221,10 +1221,10 @@ stamp13() {
 }
 cp "$R13/scripts/orchestrator-harness/a.sh" "$R13/scripts/orchestrator-harness/gh-app-token" "$D13/"
 stamp13
-OUT="$( HOME="$EMPTYHOME" CELL_HOME="" HARNESS_PIN_FILE="" bash "$DRIFT" --o "$D13" --repo "$R13" --ref main --rel scripts/orchestrator-harness --no-fetch 2>&1 )"; RC=$?
+OUT="$( HOME="$EMPTYHOME" CELL_HOME="" HARNESS_PIN_FILE="" HARNESS_PIN="" HARNESS_PIN_DIR="" bash "$DRIFT" --o "$D13" --repo "$R13" --ref main --rel scripts/orchestrator-harness --no-fetch 2>&1 )"; RC=$?
 ck "12f: control — a box carrying the ref's gh-app-token is rc 0" "$([ "$RC" -eq 0 ] && echo 0 || echo 1)"
 printf '#!/usr/bin/env bash\nexec gh "$@"   # token v2 STALE\n' > "$D13/gh-app-token"
-OUT="$( HOME="$EMPTYHOME" CELL_HOME="" HARNESS_PIN_FILE="" bash "$DRIFT" --o "$D13" --repo "$R13" --ref main --rel scripts/orchestrator-harness --no-fetch 2>&1 )"; RC=$?
+OUT="$( HOME="$EMPTYHOME" CELL_HOME="" HARNESS_PIN_FILE="" HARNESS_PIN="" HARNESS_PIN_DIR="" bash "$DRIFT" --o "$D13" --repo "$R13" --ref main --rel scripts/orchestrator-harness --no-fetch 2>&1 )"; RC=$?
 ck "12f: a STALE extensionless gh-app-token is DRIFT (rc=$RC; pre-change rc 0, never compared)" \
    "$([ "$RC" -eq 1 ] && echo 0 || echo 1)"
 ck "12f: …and it is NAMED as the file that differs" \
@@ -1234,7 +1234,7 @@ ck "12f: …and it is NAMED as the file that differs" \
 ( cd "$R13" && $G rm -q scripts/orchestrator-harness/gh-app-token && $G commit -q -m retire-token ) >/dev/null 2>&1 \
   || { echo "❌ fixture13 could not retire the token"; exit 2; }
 stamp13
-OUT="$( HOME="$EMPTYHOME" CELL_HOME="" HARNESS_PIN_FILE="" bash "$DRIFT" --o "$D13" --repo "$R13" --ref main --rel scripts/orchestrator-harness --no-fetch 2>&1 )"; RC=$?
+OUT="$( HOME="$EMPTYHOME" CELL_HOME="" HARNESS_PIN_FILE="" HARNESS_PIN="" HARNESS_PIN_DIR="" bash "$DRIFT" --o "$D13" --repo "$R13" --ref main --rel scripts/orchestrator-harness --no-fetch 2>&1 )"; RC=$?
 ck "12f: an EXTRA extensionless file in \$O is DRIFT (rc=$RC; pre-change rc 0)" \
    "$([ "$RC" -eq 1 ] && echo 0 || echo 1)"
 ck "12f: …and it is NAMED as present-but-not-shipped" \
@@ -1251,7 +1251,7 @@ ck "12f: …and it is NAMED as present-but-not-shipped" \
 D14="$TMPR/run14-ponly"; rm -rf "$D14"; mkdir -p "$D14"
 printf '#!/usr/bin/env python3\nprint("only local")\n' > "$D14/driver.py"
 : > "$TMP/ps-ponly"
-OUT="$( cd "$TMP" && HOME="$EMPTYHOME6" CELL_HOME="" HARNESS="$D14" HARNESS_PIN_DIR="" HARNESS_PIN_FILE="" \
+OUT="$( cd "$TMP" && HOME="$EMPTYHOME6" CELL_HOME="" HARNESS="$D14" HARNESS_PIN_DIR="" HARNESS_PIN_FILE="" HARNESS_PIN="" HARNESS_PIN_DIR="" \
         DRIFT_PS="$PSH" PS_TABLE="$TMP/ps-ponly" \
         bash "$DRIFT" --o "$TMP/no-such-deployed" --repo "$R11" --ref main \
              --rel scripts/orchestrator-harness --no-fetch --surface 2>&1 )"; RC=$?
@@ -1336,7 +1336,7 @@ ck "12l: …naming it NOT A REGULAR FILE" "$(qF 'NOT A REGULAR FILE' "$OUT" && e
 # A symlink that RESOLVES to a readable regular pin record is accepted by the pin-record read
 # contracts (supervisor _read_pin_record, install.sh pin_path_state), so it must not fail closed.
 ln -s "$TMP/pinfile15" "$TMP/pinlink15"
-OUT="$(HOME="$EMPTYHOME" CELL_HOME="" HARNESS_PIN_FILE="$TMP/pinlink15" bash "$DRIFT" --o "$D15" --repo "$R15" --ref main --rel scripts/orchestrator-harness --no-fetch 2>&1)"; RC=$?
+OUT="$(HOME="$EMPTYHOME" CELL_HOME="" HARNESS_PIN_FILE="$TMP/pinlink15" HARNESS_PIN="" HARNESS_PIN_DIR="" bash "$DRIFT" --o "$D15" --repo "$R15" --ref main --rel scripts/orchestrator-harness --no-fetch 2>&1)"; RC=$?
 ck "12m: a symlink to a readable regular pin record is accepted (rc=$RC, want 1)" "$([ "$RC" -eq 1 ] && echo 0 || echo 1)"
 ck "12m: …and classified STALE-RECORD (not NOT A REGULAR FILE)" \
    "$(if qF 'STALE-RECORD a.sh' "$OUT" && ! qF 'NOT A REGULAR FILE' "$OUT"; then echo 0; else echo 1; fi)"
@@ -1360,6 +1360,12 @@ printf '%s\n' "$OLD15" > "$HOME15/.harness-path"        # HOME record names v1 (
 printf '%s\n' "$PIN15" > "$CHOME15/.harness-path"       # CELL record names C2 (matches $O)
 OUT="$(env -u HARNESS_PIN_FILE HOME="$HOME15" CELL_HOME="$CHOME15" HARNESS_PIN="" HARNESS_PIN_DIR="" bash "$DRIFT" --o "$D15" --repo "$R15" --ref main --rel scripts/orchestrator-harness --no-fetch 2>&1)"; RC=$?
 ck "12o: CELL_HOME pin record outranks HOME's stale record (STALE-RECORD, rc=$RC)" \
+   "$(if [ "$RC" -eq 1 ] && qF 'STALE-RECORD a.sh' "$OUT" && ! qF 'UNCOMMITTED EDIT' "$OUT"; then echo 0; else echo 1; fi)"
+# CELL_HOME exists but carries no pin record: HOME must be used as the fallback root.
+EMPTYCELL15="$TMP/emptycell15"; mkdir -p "$EMPTYCELL15"
+printf '%s\n' "$PIN15" > "$HOME15/.harness-path"
+OUT="$(env -u HARNESS_PIN_FILE HOME="$HOME15" CELL_HOME="$EMPTYCELL15" HARNESS_PIN="" HARNESS_PIN_DIR="" bash "$DRIFT" --o "$D15" --repo "$R15" --ref main --rel scripts/orchestrator-harness --no-fetch 2>&1)"; RC=$?
+ck "12p: CELL_HOME without a pin record falls back to HOME (STALE-RECORD, rc=$RC)" \
    "$(if [ "$RC" -eq 1 ] && qF 'STALE-RECORD a.sh' "$OUT" && ! qF 'UNCOMMITTED EDIT' "$OUT"; then echo 0; else echo 1; fi)"
 
 # ⛔ MEMBERSHIP IS READ FROM WHAT THE RUNNER EXECUTES, NOT FROM ITS TEXT (#2838). This check used to

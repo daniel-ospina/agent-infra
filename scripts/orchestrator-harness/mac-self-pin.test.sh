@@ -86,6 +86,7 @@ run() { # run [O]
   local _o="${1:-$O}"
   OUT="$(env -u CELL_HOME -u HARNESS -u HARNESS_REPO -u HARNESS_REF \
     -u MAC_SELF_PIN_NO_PLIST -u MAC_SELF_PIN_FETCH -u MAC_SELF_PIN_PLIST \
+    -u ORCH_ENTRY -u HARNESS_PIN -u HARNESS_PIN_DIR \
     HOME="$SHOME" O="$_o" MAC_SELF_PIN_REPO="$R" \
     HARNESS_PIN_DIR="$SHOME/harness" HARNESS_PIN_FILE="$SHOME/.harness-path" \
     HARNESS_PIN="$SHOME/.pi/agent/state/HARNESS-PIN" \
@@ -159,7 +160,7 @@ ck "HARNESS-PIN names the target commit" "$([ "$(head -1 "$SHOME/.pi/agent/state
 ck "\$O/HARNESS-PIN names the target commit too" "$([ "$(head -1 "$O/HARNESS-PIN" 2>/dev/null)" = "$TARGET" ] && echo 0 || echo 1)"
 ck "the per-commit pin tree was materialised at \$HARNESS_PIN_DIR/<sha12>" \
    "$([ -f "$SHOME/harness/$SHORT/scripts/orchestrator-harness/orch-loop.sh" ] && echo 0 || echo 1)"
-OUT="$(env HARNESS_PIN_FILE="$SHOME/.harness-path" bash "$DRIFT" --o "$O" --repo "$R" --ref origin/main --rel scripts/orchestrator-harness --no-fetch 2>&1)"; DRC=$?
+OUT="$(env -u ORCH_ENTRY -u HARNESS_PIN -u HARNESS_PIN_DIR HOME="$SHOME" CELL_HOME="" HARNESS_PIN_FILE="$SHOME/.harness-path" HARNESS_PIN="" HARNESS_PIN_DIR="" bash "$DRIFT" --o "$O" --repo "$R" --ref origin/main --rel scripts/orchestrator-harness --no-fetch 2>&1)"; DRC=$?
 ck "check-deployed-drift is CLEAN after the sync (rc=$DRC; the #4865 target)" "$([ "$DRC" -eq 0 ] && echo 0 || echo 1)"
 ck "…and reports harness=current" "$(qF "harness=current" "$OUT" && echo 0 || echo 1)"
 ck "…and does NOT call the synced files UNCOMMITTED EDIT" "$(qF "UNCOMMITTED EDIT" "$OUT" && echo 1 || echo 0)"
@@ -202,7 +203,7 @@ ck "HARNESS-PIN advanced" "$([ "$(head -1 "$SHOME/.pi/agent/state/HARNESS-PIN")"
 ck "legacy stamp advanced" "$(qF "\"commit\": \"$TARGET2\"" "$(cat "$O/.agent-infra-stamp.json" 2>/dev/null)" && echo 0 || echo 1)"
 run
 ck "a second run at the same commit is idempotent (rc 0)" "$([ "$RC" -eq 0 ] && echo 0 || echo 1)"
-OUT="$(env HARNESS_PIN_FILE="$SHOME/.harness-path" bash "$DRIFT" --o "$O" --repo "$R" --ref origin/main --rel scripts/orchestrator-harness --no-fetch 2>&1)"; DRC=$?
+OUT="$(env -u ORCH_ENTRY -u HARNESS_PIN -u HARNESS_PIN_DIR HOME="$SHOME" CELL_HOME="" HARNESS_PIN_FILE="$SHOME/.harness-path" HARNESS_PIN="" HARNESS_PIN_DIR="" bash "$DRIFT" --o "$O" --repo "$R" --ref origin/main --rel scripts/orchestrator-harness --no-fetch 2>&1)"; DRC=$?
 ck "drift still clean after advance" "$([ "$DRC" -eq 0 ] && echo 0 || echo 1)"
 
 # advance ref again, then make $O carry an unrecorded edit: deploy must refuse, and ALL pin records
@@ -251,7 +252,7 @@ TARGET5="$(git -C "$R" rev-parse origin/main)"
 run7
 ck "§5b mac-self-pin reconciles the prior pin and syncs the new target (rc 0)" "$([ "$RC" -eq 0 ] && echo 0 || echo 1)"
 ck "§5b provenance now names the new target" "$(qF "commit=$TARGET5" "$(cat "$O7/.harness-provenance" 2>/dev/null)" && echo 0 || echo 1)"
-OUT="$(env HARNESS_PIN_FILE="$P7/.harness-path" bash "$DRIFT" --o "$O7" --repo "$R" --ref origin/main --rel scripts/orchestrator-harness --no-fetch 2>&1)"; DRC=$?
+OUT="$(env -u ORCH_ENTRY -u HARNESS_PIN -u HARNESS_PIN_DIR HOME="$SHOME" CELL_HOME="" HARNESS_PIN_FILE="$P7/.harness-path" HARNESS_PIN="" HARNESS_PIN_DIR="" bash "$DRIFT" --o "$O7" --repo "$R" --ref origin/main --rel scripts/orchestrator-harness --no-fetch 2>&1)"; DRC=$?
 ck "§5b drift is clean after the reconciled sync" "$([ "$DRC" -eq 0 ] && echo 0 || echo 1)"
 # A DIRTY pin worktree at TARGET must be repaired by the materialiser, never deployed as-is.
 PIN7="$(head -n1 "$P7/.harness-path")"

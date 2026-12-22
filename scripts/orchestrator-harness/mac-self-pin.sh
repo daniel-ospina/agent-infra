@@ -152,6 +152,12 @@ write_record() { # write_record <path> <content>
   if ! mv -f "$tmp" "$p"; then rm -f "$tmp"; err "cannot install $p"; return 1; fi
 }
 
+write_records_target() {
+  write_record "$HARNESS_PIN_FILE" "$PIN_HARNESS" || return 1
+  write_record "$HARNESS_PIN" "$TARGET" || return 1
+  write_record "$O/HARNESS-PIN" "$TARGET" || return 1
+}
+
 # The materialiser writes HARNESS_PIN_FILE BEFORE the deploy verifies. Snapshot it here so a refused
 # deploy leaves the pin records SPLIT (new .harness-path, old HARNESS-PIN/provenance) — restore it.
 if [ -L "$HARNESS_PIN_FILE" ] || { [ -e "$HARNESS_PIN_FILE" ] && [ ! -f "$HARNESS_PIN_FILE" ]; }; then
@@ -264,6 +270,16 @@ PIN_HEAD="$(git -C "$PIN_HARNESS" rev-parse --verify --quiet 'HEAD^{commit}' 2>/
 
 _cur_pin_before_deploy="$(head -n1 "$HARNESS_PIN_FILE" 2>/dev/null | tr -d '\r' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
 [ "$_cur_pin_before_deploy" = "$PIN_HARNESS" ] || fatal "the pin dir record $HARNESS_PIN_FILE changed to '${_cur_pin_before_deploy:-<empty>}' during this sync — refusing to sync \$O from a pin another actor replaced"
+# Do not leave the live .harness-path advanced across the deploy window (a launchd tick would exec the
+# new pin's controller against the old $O). Restore the pre-run record now; write the new dir record
+# together with the sha records only after the deploy+provenance verify.
+_pre_trim="$(printf '%s\n' "$PREV_PIN_RECORD" | head -n1 | tr -d '\r' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
+if [ "$PREV_PIN_RECORD_STATE" = "regular" ]; then
+  write_record "$HARNESS_PIN_FILE" "$PREV_PIN_RECORD" || fatal "could not restore $HARNESS_PIN_FILE before deploy"
+else
+  rm -f "$HARNESS_PIN_FILE" 2>/dev/null || fatal "could not restore the absent $HARNESS_PIN_FILE before deploy"
+fi
+PIN_RECORD_TOUCHED=0
 
 # ── 3. sync $O from the pin; the deploy writes .harness-provenance AFTER full verification ───────
 DEPLOY="$PIN_HARNESS/deploy-harness.sh"
@@ -323,15 +339,16 @@ printf '%s\n' "$_dout" | sed 's/^/  /'
 # The deploy has returned 0: $O and the pin dir record are at TARGET now, so never roll .harness-path
 # back to the old pin on a later record-write failure (split records / version skew).
 PIN_RECORD_TOUCHED=0
-PROV_COMMIT_VAL=""
-[ -f "$O/.harness-provenance" ] && PROV_COMMIT_VAL="$(sed -n 's/^commit=//p' "$O/.harness-provenance" 2>/dev/null | head -1)"
-if [ "$PROV_COMMIT_VAL" != "$TARGET" ]; then
-  write_record "$HARNESS_PIN" "$TARGET" || true
-  write_record "$O/HARNESS-PIN" "$TARGET" || true
-  fatal "the deploy verified but $O/.harness-provenance names ${PROV_COMMIT_VAL:-<absent>}, not $TARGET_SHORT — pin sha records kept at $TARGET_SHORT but provenance is NOT truthful"
+# Race checks run BEFORE any record write: the dir record must still be the pre-run value we left
+# (or absent), and HARNESS_PIN must not have been advanced to a different commit by another actor.
+if [ "$PREV_PIN_RECORD_STATE" = "regular" ]; then
+  _cur_pin_after_deploy="$(head -n1 "$HARNESS_PIN_FILE" 2>/dev/null | tr -d '\r' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
+  [ "$_cur_pin_after_deploy" = "$_pre_trim" ] || fatal "the pin dir record $HARNESS_PIN_FILE changed to '${_cur_pin_after_deploy:-<empty>}' during this sync — refusing to write records over a moved pin"
+else
+  if [ -e "$HARNESS_PIN_FILE" ] || [ -L "$HARNESS_PIN_FILE" ]; then
+    fatal "the pin dir record $HARNESS_PIN_FILE appeared during this sync — refusing to clobber another actor's record"
+  fi
 fi
-_cur_pin_after_deploy="$(head -n1 "$HARNESS_PIN_FILE" 2>/dev/null | tr -d '\r' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
-[ "$_cur_pin_after_deploy" = "$PIN_HARNESS" ] || fatal "the pin dir record $HARNESS_PIN_FILE changed to '${_cur_pin_after_deploy:-<empty>}' during this sync — refusing to write sha records over a moved pin"
 _cur_sha=""
 if [ -f "$HARNESS_PIN" ] && [ ! -L "$HARNESS_PIN" ] && [ -r "$HARNESS_PIN" ]; then
   _cur_sha="$(head -n1 "$HARNESS_PIN" 2>/dev/null | tr -d '\r')"
@@ -339,11 +356,18 @@ fi
 if [ -n "$_cur_sha" ] && [ "$_cur_sha" != "$PREV_PIN_SHA" ] && [ "$_cur_sha" != "$TARGET" ]; then
   fatal "another actor advanced $HARNESS_PIN to $_cur_sha during this sync — refusing to overwrite it with $TARGET_SHORT"
 fi
+PROV_COMMIT_VAL=""
+[ -f "$O/.harness-provenance" ] && PROV_COMMIT_VAL="$(sed -n 's/^commit=//p' "$O/.harness-provenance" 2>/dev/null | head -1)"
+if [ "$PROV_COMMIT_VAL" != "$TARGET" ]; then
+  if write_records_target; then
+    fatal "the deploy verified but $O/.harness-provenance names ${PROV_COMMIT_VAL:-<absent>}, not $TARGET_SHORT — pin records kept at $TARGET_SHORT but provenance is NOT truthful"
+  else
+    fatal "the deploy verified but $O/.harness-provenance names ${PROV_COMMIT_VAL:-<absent>}, not $TARGET_SHORT — and the pin records could NOT be updated"
+  fi
+fi
 
-# ── 4. write the pin sha record(s) atomically, only after the sync verified ─────────────────────
-write_record "$HARNESS_PIN" "$TARGET" || fatal "could not write the pin sha record $HARNESS_PIN"
-# The issue's own record path: the untracked script wrote $O/HARNESS-PIN beside $O. Keep it in step.
-write_record "$O/HARNESS-PIN" "$TARGET" || fatal "could not write $O/HARNESS-PIN"
+# ── 4. write the pin dir + sha records atomically, only after the sync verified ────────────────
+write_records_target || fatal "could not write the pin records at $TARGET_SHORT"
 
 # ── 5. repair a stale launchd plist that still names a hash-named pin tree ──────────────────────
 # The shipped template (#3309) renders `$O/orch-pin-exec.sh` (a stable resolver). An INSTALLED plist
@@ -384,9 +408,18 @@ repair_plist() {
   [ -f "$new_prog" ] || fatal "$new_prog is missing — cannot repair the plist to a stable resolver"
   chmod +x "$new_prog" 2>/dev/null || true
   [ -x "$new_prog" ] || fatal "$new_prog exists but is NOT EXECUTABLE — launchd would fail to spawn it"
-  _exp_entry="$PIN_HARNESS/launchd-controller.sh"
-  [ -f "$_exp_entry" ] || _exp_entry="$PIN_HARNESS/orch-loop.sh"
-  _got_entry="$(HARNESS_PIN_FILE="$HARNESS_PIN_FILE" /bin/bash "$new_prog" --resolve-only 2>/dev/null)" || _got_entry=""
+  _plist_hpf="$(plist_env_value "$PLIST" HARNESS_PIN_FILE)"
+  [ -n "$_plist_hpf" ] || _plist_hpf="$HARNESS_PIN_FILE"
+  _plist_entry="$(plist_env_value "$PLIST" ORCH_ENTRY)"
+  if [ -n "$_plist_entry" ]; then
+    _exp_entry="$PIN_HARNESS/$_plist_entry"
+    _got_entry="$(env -u ORCH_ENTRY ORCH_ENTRY="$_plist_entry" HARNESS_PIN_FILE="$_plist_hpf" /bin/bash "$new_prog" --resolve-only 2>/dev/null)" || _got_entry=""
+  else
+    _exp_entry="$PIN_HARNESS/launchd-controller.sh"
+    [ -f "$_exp_entry" ] || _exp_entry="$PIN_HARNESS/orch-loop.sh"
+    _got_entry="$(env -u ORCH_ENTRY HARNESS_PIN_FILE="$_plist_hpf" /bin/bash "$new_prog" --resolve-only 2>/dev/null)" || _got_entry=""
+  fi
+  [ -f "$_exp_entry" ] || fatal "the plist's program entry $_exp_entry does not exist in $PIN_HARNESS"
   [ "$_got_entry" = "$_exp_entry" ] || fatal "$new_prog resolves to '${_got_entry:-<none>}', expected '$_exp_entry' — refusing to rewrite the plist to an unverified resolver"
   old_tag="<string>$old_prog</string>"
   new_tag="<string>$(xml_esc "$new_prog")</string>"

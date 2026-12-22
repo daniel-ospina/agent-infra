@@ -1439,8 +1439,10 @@ whose `ProgramArguments` still names a hash-pinned tree to the stable `$O/orch-p
 ⛔ The existing `com.eldato.harness-self-pin` LaunchAgent must be repointed at the tracked `$O/mac-self-pin.sh`
 (it otherwise keeps running the old untracked `~/.pi/agent/state/mac-self-pin.sh`); after a deploy that
 seeded `$O` (so `$O/plist-program.sh` and `$O/repo-slug.sh` sit beside it), update the plist's
-`ProgramArguments` to `/bin/bash $O/mac-self-pin.sh` with `REPO`/`HARNESS_REPO` in its
-`EnvironmentVariables`, then `launchctl bootout`/`bootstrap` that job and remove the untracked copy.
+`ProgramArguments` to `/bin/bash $O/mac-self-pin.sh`. Its `EnvironmentVariables` must carry
+`HARNESS_REPO=<agent-infra checkout>` (NOT the graded target `REPO`), plus the same `O`, `HARNESS_PIN`,
+`HARNESS_PIN_FILE`, `HARNESS_PIN_DIR` and non-default `MAC_SELF_PIN_PLIST` values the orchestrator-loop
+plist uses; then `launchctl bootout`/`bootstrap` that job and remove the untracked copy.
 
 ⛔ **A stamp is only compared when the fold over `$O/*.sh` actually completed.** If any `*.sh` in the
 runtime is unreadable (a root-owned `0600` leftover, a script the repo no longer ships) or no
@@ -1682,8 +1684,10 @@ does not delete it.) `harness-provenance.sh check` refuses a record that cannot 
 record, an unreadable one, `files=0`, or a `files=` count that disagrees with the manifest below it — so a
 damaged record can never be the gate's "clean". Three more states are ROUTINE, not edits, and all are
 named as such so nobody goes looking for a patch that does not exist: a **`STALE-RECORD`** byte (the
-check) or a **`PENDING`** file (the writer) is `$O` already holding the *ref's / source's* bytes — or the
-live PIN tree's bytes named by `HARNESS_PIN_FILE` — while the record predates them — what `deploy-mac-orchestrator.sh`'s phase-A-only run deliberately leaves behind;
+check) or a **`PENDING`** file (emitted by `harness-provenance.sh check`) is `$O` already holding the
+*ref's / source's* bytes while the record predates them. `check-deployed-drift.sh` additionally
+classifies a byte match against the live PIN tree (`HARNESS_PIN_FILE`/`HARNESS-PIN`) as `STALE-RECORD`;
+`harness-provenance.sh check` itself still compares only the record's source/`--src` — what `deploy-mac-orchestrator.sh`'s phase-A-only run deliberately leaves behind;
 the remedy is a completed deploy, and nothing you wrote is discarded. A **`SAME-AS-SOURCE`** file is `$O`
 carrying a name the record never saw *with the source's own bytes*, which happens routinely because each
 `write` REPLACES the record: a broad deploy records the docs, then `orchestrator-bringup.sh start`

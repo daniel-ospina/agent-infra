@@ -21,3 +21,10 @@ plist_program() { # <plist> -> the program the job execs (first non-interpreter 
   fi
   printf '%s' "$prog"
 }
+
+plist_env_value() { # <plist> <key> -> the <string> value in EnvironmentVariables (flattened match)
+  local flat
+  [ -f "$1" ] || return 0
+  flat="$(tr '\n' ' ' < "$1" 2>/dev/null || true)"
+  printf '%s' "$flat" | sed -n "s:.*<key>$2</key>[[:space:]]*<string>\([^<]*\)<\/string>.*:\1:p"
+}
