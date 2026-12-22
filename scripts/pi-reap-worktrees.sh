@@ -229,6 +229,13 @@
 # The list is `log_line` output on stdout, so it reaches whoever ran the pass; the tally travels as
 # `stalled=<n>` on the SUMMARY line and `STALLED=<n>` on the footer.
 #
+# T3 OWNERSHIP POLICY (#4906): T3 Code worktrees live under `~/.t3/worktrees/<repo>/t3-<id>` and
+# are ordinary registered git worktrees of the scanned repo, so this reaper owns them under the same
+# safety gates — there is no path exclusion. T3's own cleanup ships off by default; excluding the
+# root would leave those checkouts un-reaped indefinitely. A T3 worktree whose lane evidence cannot
+# be walked is PRESERVED (fail-closed, `evidence-unreadable`), never deleted unarchived; a capture
+# failure (archive root/tar/manifest) still exits 4 RED (G2z).
+#
 # ── SEVEN-RULE DECISION TABLE (#2721) — every row PRINTS the rule and its proof.
 # A KEEP whose reason does not name the evidence it used is indistinguishable from
 # a bug, and three of the classes below were unprovable for days because the tool
@@ -2432,7 +2439,14 @@ EOF
 # target outside the checkout cannot be destroyed by the removal at all. The link's own target string is
 # what the comparison needs and all it can justify.
 #
-# Return code: 0 the signature was taken; 1 the walk could not be completed => caller FAILS the removal.
+# _evidence_note <text> — append the walk failure detail to the caller's diagnostic file (#4906).
+_evidence_note() {
+    [ -n "${EVIDENCE_ERR_FILE:-}" ] || return 0
+    printf '%s\n' "$1" >>"$EVIDENCE_ERR_FILE" 2>/dev/null || true
+}
+
+# Return code: 0 the signature was taken; 1 the walk could not be completed => caller PRESERVES the
+# checkout (fail-closed; never a deletion).
 _evidence_signature_emit() {
     local path="$1" r tgt prc
     shift
@@ -2462,11 +2476,13 @@ _evidence_signature_emit() {
         fs_link_bounded "$REAP_WT_REMOVE_TIMEOUT" "$path/$r" || prc=$?
         case "$prc" in
             0)
-                tgt="$(fs_bounded_out "$REAP_WT_REMOVE_TIMEOUT" readlink "$path/$r")" || exit 3
+                prc=0
+                tgt="$(fs_bounded_out "$REAP_WT_REMOVE_TIMEOUT" readlink "$path/$r")" || prc=$?
+                if [ "$prc" != 0 ]; then _evidence_note "readlink root=$r rc=$prc"; exit 3; fi
                 printf 'link %s -> %s\n' "$r" "$tgt"
                 continue ;;
             1) : ;;                       # the only legitimate "no"
-            *) exit 3 ;;                  # never answered (124/125/137/126/127/…) => RED
+            *) _evidence_note "link-probe root=$r rc=$prc"; exit 3 ;;  # never answered => preserve
         esac
         prc=0
         fs_isdir_bounded "$REAP_WT_REMOVE_TIMEOUT" "$path/$r" || prc=$?
@@ -2476,20 +2492,25 @@ _evidence_signature_emit() {
                 # inner link as a link, so retargeting one during the archive is a change the file
                 # listing cannot see (review of #3422 round 12, P3). `cksum` would follow such a link,
                 # so the link arm prints the link's own target — and a `readlink` that fails there
-                # reds the pass (round 13, P2) instead of emitting `link <path> -> ` forever.
+                # preserves the checkout (round 13, P2) instead of emitting `link <path> -> ` forever.
+                prc=0
                 fs_bounded_out "$REAP_WT_REMOVE_TIMEOUT" "$FIND_BIN" "$path/$r/" \
                     \( -type f -exec cksum {} + \) -o \
-                    \( -type l -exec sh -c 'for l; do t="$(readlink "$l")" || exit 3; printf "link %s -> %s\n" "$l" "$t"; done' sh {} + \) || exit 3
+                    \( -type l -exec sh -c 'for l; do t="$(readlink "$l")" || exit 3; printf "link %s -> %s\n" "$l" "$t"; done' sh {} + \) || prc=$?
+                if [ "$prc" != 0 ]; then _evidence_note "dir-walk root=$r rc=$prc"; exit 3; fi
                 continue ;;
             1) : ;;
-            *) exit 3 ;;
+            *) _evidence_note "dir-probe root=$r rc=$prc"; exit 3 ;;
         esac
         prc=0
         fs_exists_bounded "$REAP_WT_REMOVE_TIMEOUT" "$path/$r" || prc=$?
         case "$prc" in
-            0) fs_bounded_out "$REAP_WT_REMOVE_TIMEOUT" cksum "$path/$r" || exit 3 ;;
+            0)
+                prc=0
+                fs_bounded_out "$REAP_WT_REMOVE_TIMEOUT" cksum "$path/$r" || prc=$?
+                if [ "$prc" != 0 ]; then _evidence_note "file-cksum root=$r rc=$prc"; exit 3; fi ;;
             1) : ;;
-            *) exit 3 ;;
+            *) _evidence_note "file-probe root=$r rc=$prc"; exit 3 ;;
         esac
     done
 }
@@ -5314,10 +5335,10 @@ holder_recheck() {
 # rather than trusted.
 #
 # Returns 0 removed · 1 REMOVE-FAILED (a real failure ⇒ exit 4) ·
-#         2 the removal-time clean re-check was not clean ⇒ PRESERVE
-#           (the verdict is left in REMOVE_SKIP_VERDICT for the caller to print).
+#         2 the removal-time re-check was not clean, OR lane evidence could not be walked ⇒ PRESERVE
+#           (the verdict is left in REMOVE_SKIP_VERDICT for the caller to print; nothing was removed).
 remove_one() {
-    local ev_archived ev_now ev_before ev_sig_before ev_sig_now sig_rc ev_rc
+    local ev_archived ev_now ev_before ev_sig_before ev_sig_now sig_rc ev_rc ev_why
     local path="$1" sha="$2" br="${3:-}" why="${4:-}" presv=""
     local eph entry target out rc crumb cverdict cpay rcanon cwd_prev cwd_prev_degraded ps_prev
     out="$(mktemp "${TMPDIR:-/tmp}/pi-reap-rm.XXXXXX")" || return 1
@@ -5392,13 +5413,15 @@ remove_one() {
     # work a human wanted, the lane-evidence tarball is the only copy of the mandatory per-lane report
     # once the tree is gone, and an inert-but-green class is the exact defect this PR removes.
     if [ "${REAP_WT_PRESERVE:-1}" != 0 ]; then
-        # The signature is taken BEFORE the archive so it can be compared with the tree AFTER it; a
-        # walk that cannot complete is a FAILED removal (this gate could not do its job), never a skip.
+        # The signature is taken BEFORE the archive so it can be compared with the tree AFTER it. An
+        # unwalkable evidence tree is a data-specific fail-closed PRESERVE (nothing removed, exit 0),
+        # not a pass failure: one unreadable T3 worktree must not turn the hourly pass RED forever
+        # (#4906). The checkout stays; the log carries the probe/root/rc detail.
         ev_before="$(lane_evidence_present "$path")"; ev_rc=$?
         if [ "$ev_rc" = 3 ]; then
             REMOVE_SKIP_VERDICT="evidence-unreadable"
-            log "PRESERVE-SKIP $path the lane-evidence probe could not answer — nothing removed, and this pass is RED"
-            rm -f "$out"; return 1
+            log "REMOVE-SKIP $path evidence-unreadable: the lane-evidence probe could not answer — nothing removed, preserved (fail-closed)"
+            rm -f "$out"; return 2
         fi
         # normalised to the manifest's own encoding: an EMPTY "no evidence" must not read as a
         # vanished root in the waived-precondition note below (review of #3422 round 12, P3)
@@ -5406,11 +5429,13 @@ remove_one() {
         ev_sig_before=""
         if [ "$ev_before" != "<none>" ]; then
             # shellcheck disable=SC2086
-            ev_sig_before="$(evidence_signature "$path" $ev_before)"; sig_rc=$?
+            : >"$out" 2>/dev/null || true
+            ev_sig_before="$(EVIDENCE_ERR_FILE="$out" evidence_signature "$path" $ev_before)"; sig_rc=$?
             if [ "$sig_rc" != 0 ]; then
+                ev_why="$(head -1 "$out" 2>/dev/null)"
                 REMOVE_SKIP_VERDICT="evidence-unreadable"
-                log "PRESERVE-SKIP $path lane evidence could not be walked before the archive — nothing removed, and this pass is RED"
-                rm -f "$out"; return 1
+                log "REMOVE-SKIP $path evidence-unreadable: lane evidence could not be walked before the archive${ev_why:+ ($ev_why)} — nothing removed, preserved (fail-closed)"
+                rm -f "$out"; return 2
             fi
         fi
         if ! presv="$(preserve_before_removal "$path" "$sha" "$br" "${why:-reclaimable}")"; then
@@ -5451,8 +5476,8 @@ remove_one() {
         ev_now="$(lane_evidence_present "$path")"; ev_rc=$?
         if [ "$ev_rc" = 3 ]; then
             REMOVE_SKIP_VERDICT="evidence-unreadable"
-            log "PRESERVE-SKIP $path the lane-evidence probe could not answer after the archive — nothing removed, and this pass is RED"
-            rm -f "$out"; return 1
+            log "REMOVE-SKIP $path evidence-unreadable: the lane-evidence probe could not answer after the archive — nothing removed, preserved (the archive is kept)"
+            rm -f "$out"; return 2
         fi
         [ -n "$ev_now" ] || ev_now="<none>"
         if [ "$ev_now" != "${ev_archived:-<none>}" ]; then
@@ -5465,15 +5490,17 @@ remove_one() {
         # member that already existed and was APPENDED to / rewritten during the archive — the lane's
         # own `run.log` regeneration, which is exactly the data gate (b) exists to keep. Both sides are
         # signatures produced by the SAME function over the SAME tree, so no cross-tool format can
-        # differ, and a signature that cannot be taken FAILS the removal (red) rather than reading as an
-        # empty set that compares equal to another empty set.
+        # differ, and a signature that cannot be taken PRESERVES the checkout (fail-closed) rather than
+        # reading as an empty set that compares equal to another empty set.
         if [ "$ev_now" != "<none>" ]; then
             # shellcheck disable=SC2086
-            ev_sig_now="$(evidence_signature "$path" $ev_now)"; sig_rc=$?
+            : >"$out" 2>/dev/null || true
+            ev_sig_now="$(EVIDENCE_ERR_FILE="$out" evidence_signature "$path" $ev_now)"; sig_rc=$?
             if [ "$sig_rc" != 0 ]; then
+                ev_why="$(head -1 "$out" 2>/dev/null)"
                 REMOVE_SKIP_VERDICT="evidence-unreadable"
-                log "PRESERVE-SKIP $path lane evidence could not be walked after the archive — nothing removed, and this pass is RED"
-                rm -f "$out"; return 1
+                log "REMOVE-SKIP $path evidence-unreadable: lane evidence could not be walked after the archive${ev_why:+ ($ev_why)} — nothing removed, preserved (the archive is kept)"
+                rm -f "$out"; return 2
             fi
             if [ "$ev_sig_now" != "$ev_sig_before" ]; then
                 REMOVE_SKIP_VERDICT="lane-evidence-changed"
