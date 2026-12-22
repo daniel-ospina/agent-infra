@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator-dmeer/bg/prd-daniel-ospina-dmeer-1843.log"
+    },
+    {
+      "kind": "branch",
+      "value": "feat/1842-macos-in-app-updates"
+    },
+    {
+      "kind": "sha",
+      "value": "d731ff2e304e719171184e0450d16c0d37ba1b59"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/DMeer/.worktrees/prd-1843"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 2887,
+  "ended_at": 1797922980,
+  "exit_code": 0,
+  "heartbeat_at": 1797922980,
+  "host": "pi-cell-3",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "pi-cell-3.kprfix-prd-daniel-ospina-dmeer-1843-1797920093-p3601692-65c19d00",
+  "lease_until": 1797959580,
+  "pid": 3601692,
+  "reason": null,
+  "repo": "daniel-ospina/DMeer",
+  "schema": 1,
+  "started_at": 1797920093,
+  "state": "DONE",
+  "tag": "prd-daniel-ospina-dmeer-1843",
+  "worktree": "/home/cmux/DMeer/.worktrees/prd-1843"
+}
