@@ -1241,12 +1241,24 @@ fi
 # a copy on others, and `Modules._candidate_paths` offers `~/.pi/agent/scripts/fleet/<base>` as its last
 # candidate — without this entry the wrapped module is a MISSING instrument there and the server's own
 # invariant-5 start gate refuses to start (the loud direction, but an outage).
+# dispatch_preflight.py, fleet_snapshot.py, outcome_canary.py and successor_preflight.py joined in #3259:
+# `fleet_tools` is the COMPLETE set of non-test shipped `tools/fleet/*.py`. The parity census in
+# `pi-bootstrap/tests/test-setup-no-nesting.sh` fails CI by name if a tool lands in `tools/fleet/` with
+# neither an array entry nor a named exclusion with a reason. `fleet_snapshot.py` is the sibling
+# `lane_liveness.py` imports for the dispatch population (missing -> UNMEASURED on every report), and
+# `successor_preflight.py` imports the farmed liveness pair beside it. `outcome_canary.py` resolves
+# `scripts/safe-send.sh` through `../../scripts/` (farmed flat by `fleet_srcs`); `dispatch_preflight.py`
+# is standalone. ⚠️ `fleet_snapshot.py`'s box-metrics probe resolves sibling
+# `scripts/orchestrator-harness/capacity.sh` or `FLEET_CAPACITY_SH` (it does NOT search `$O`);
+# `capacity.sh` is deliberately not farmed (`HARNESS_DIR_NOT_FARMED`), so that section stays honestly
+# `UNMEASURED` on a farm-only box unless the env var supplies a path — its dispatch population does not
+# use it.
 # ⛔ ONE LINE, AND THE CLOSING PAREN MUST END IT (#1899). `pi-bootstrap/tests/test-setup-no-nesting.sh`
 # derives this array with `sed -n 's/^fleet_tools=(\(.*\))$/\1/p'`, so a WRAPPED array reads as EMPTY and
 # the farm's whole disposition check reports "could not read the fleet_tools array" — measured on the
 # first version of this very entry, which wrapped after `pr_state.py \`. The comment at the top of this
 # block says the same thing; this is the second time it has bitten, which is why it is repeated here.
-fleet_tools=(liveness.py lane_liveness.py claim_lanes.py fleet-health.py map-sessions.py pr_state.py triage.py triage_arms.py branch_watch.py remote_dispatch.py)
+fleet_tools=(liveness.py lane_liveness.py claim_lanes.py fleet-health.py map-sessions.py pr_state.py triage.py triage_arms.py branch_watch.py remote_dispatch.py dispatch_preflight.py fleet_snapshot.py outcome_canary.py successor_preflight.py)
 mkdir -p "$DEST/scripts/fleet"
 tools_copied=0
 for base in "${fleet_tools[@]}"; do
@@ -1268,7 +1280,7 @@ for base in "${fleet_tools[@]}"; do
     farm_missing+="scripts/fleet/$base (install failed)"$'\n'
   fi
 done
-echo "    scripts/fleet farm: $tools_copied copied (lane-liveness + claim-lanes + fleet-health + map-sessions + pr-state + triage/triage-arms + branch-watch + remote-dispatch, #1178/#1777/#2866/#4046/#4340/#4386)"
+echo "    scripts/fleet farm: $tools_copied copied (lane-liveness + claim-lanes + fleet-health + map-sessions + pr-state + triage/triage-arms + branch-watch + remote-dispatch + dispatch-preflight + fleet-snapshot + outcome-canary + successor-preflight, #1178/#1777/#2866/#4046/#4340/#4386/#3259)"
 
 # Migration off the deprecated location (#1277). The farm used to write
 # $DEST/tools/fleet/, one of the very paths pi's startup scan rejects — so a
