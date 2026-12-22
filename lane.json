@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/prd-daniel-ospina-tortoise-17091.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/16154-eviction-cadence-contextvar-cleanup"
+    },
+    {
+      "kind": "sha",
+      "value": "6150e7bf5548c61760ae714a1a827a049d9223cd"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/prd-17091"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 852,
+  "ended_at": 1797970250,
+  "exit_code": 0,
+  "heartbeat_at": 1797970250,
+  "host": "pi-cell-2",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "pi-cell-2.kprfix-prd-daniel-ospina-tortoise-17091-1797969398-p427922-e9d5ef7a",
+  "lease_until": 1798006850,
+  "pid": 427922,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797969398,
+  "state": "DONE",
+  "tag": "prd-daniel-ospina-tortoise-17091",
+  "worktree": "/home/cmux/tortoise/.worktrees/prd-17091"
+}
