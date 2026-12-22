@@ -1247,6 +1247,19 @@ rail_attempt() {
 # false PASS this issue exists to close. `7` (a report that exists but cannot be VERIFIED) DOES refuse:
 # an unreadable verification is not a pass.
 _lrg_rc=0; _lrg_out=""
+# #4919: never spend a review (or a lane-report check) on a PR that is already terminal.
+PR_STATE_RAW="$(gh pr view "$PR" --repo "$OR" --json state --jq .state 2>/dev/null)"; PR_STATE_RC=$?
+PR_STATE="$(printf '%s' "$PR_STATE_RAW" | tr 'a-z' 'A-Z')"
+case "$PR_STATE" in
+  MERGED|CLOSED)
+    declare -F _m1_write_revbail >/dev/null 2>&1 && _m1_write_revbail "pr-terminal:$PR_STATE"
+    echo "[merge $PR] PR state is $PR_STATE at head=${HEAD:-?} — nothing to review or merge (agent-infra#4919)" >> "$L.log"
+    exit 0 ;;
+  OPEN) : ;;
+  *)
+    echo "[merge $PR] PR state read failed or unrecognised (rc=$PR_STATE_RC value='${PR_STATE:-<empty>}') at head=${HEAD:-?} — cannot rule out terminal state; continuing to the ordinary path" >> "$L.log" ;;
+esac
+
 # ⛔ GATE ONLY ON A HEAD THE GATE CAN BIND (fresh review, P2). `HEAD` here comes from a SWALLOWED API
 # read (`:615`), so one rate-limit/network blip leaves it empty or malformed — and the file already has
 # the arm for that state further below (`park "could not resolve PR #$PR head …" ; exit 3`), which is
@@ -1439,14 +1452,6 @@ if [ -n "${HEAD:-}" ] && [ "$(cat "$O/state/parked-$PR" 2>/dev/null)" = "$HEAD" 
   echo "[merge $PR] PARKED at head=$HEAD — refusing to re-review (reason: $(cat "$O/state/parkreason-$PR" 2>/dev/null)). A push re-arms it, or: rm -f '$O/state/parked-$PR' '$O/state/parkreason-$PR' '$O/state/parkorigin-$PR'" >> "$L.log"
   exit 5
 fi
-
-# #4919: never spend a review on a PR that is already terminal.
-PR_STATE="$(gh pr view "$PR" --repo "$OR" --json state --jq .state 2>/dev/null)"
-case "$(printf '%s' "$PR_STATE" | tr 'a-z' 'A-Z')" in
-  MERGED|CLOSED)
-    echo "[merge $PR] PR state is $PR_STATE at head=$HEAD — nothing to review or merge (agent-infra#4919)" >> "$L.log"
-    exit 0 ;;
-esac
 
 # ⛔ THE RECORD STEP IS THE ONLY MERGE PATH, AND IT USED TO BE PAID TO DISCOVER IT WAS MISSING
 # (#1717). record-review.sh mints the signed marker ai-review-gate verifies; on a fresh cell the
@@ -1735,6 +1740,7 @@ _cc_live_marker_skip() { # 0 = live verified marker covers $HEAD and its surface
       declare -F _m1_write_revbail >/dev/null 2>&1 && _m1_write_revbail "live-pr-marker-already-attested-base-owned-red"
       return 0 ;;
     7:red-surface|8:surface-unknown)
+      declare -F _m1_write_revbail >/dev/null 2>&1 && _m1_write_revbail "live-marker-surface-refused:${CC_TOKEN:-unknown}"
       park "a verified signed clean marker for head=$HEAD is already on the live PR (${M1_FOUND_MARKER_SOURCE}), but --check-carry REFUSED its surface (token='${CC_TOKEN}', rc=$CC_RC). NOTHING WAS MERGED and NO review was ordered — a red build or a failed surface read is not a reason to buy a review. Fix or re-run the failing check(s) / the gh layer, then: rm -f '$O/state/parked-$PR' '$O/state/parkreason-$PR' '$O/state/parkorigin-$PR'"
       echo "[merge $PR] ABORT: live marker covers head=$HEAD but its surface answer was ${CC_TOKEN} — parked instead of buying a duplicate review" >> "$L.log"
       exit 3 ;;

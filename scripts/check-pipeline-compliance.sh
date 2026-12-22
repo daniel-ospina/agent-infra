@@ -741,6 +741,9 @@ has_comment_review_record() {
   want_repo="$(printf '%s' "$repo" | tr 'A-Z' 'a-z')"
   key="$(review_gate_key)"
   while IFS= read -r -d "$REVIEW_COMMENTS_REC_SEP" rec; do
+    # gh --jq emits a newline after each record's 0x1e terminator; it is transport framing, not
+    # part of the next record's author_association.
+    while [[ "$rec" == $'\n'* || "$rec" == $'\r'* ]]; do rec="${rec#?}"; done
     [ -n "$rec" ] || continue
     case "$rec" in
       *"$REVIEW_COMMENTS_ASSOC_SEP"*)
@@ -1205,6 +1208,7 @@ admitted_comment_marker_text() { # <blob> <pr> <repo>
   want_repo="$(printf '%s' "$repo" | tr 'A-Z' 'a-z')"
   key="$(review_gate_key)"
   while IFS= read -r -d "$REVIEW_COMMENTS_REC_SEP" rec; do
+    while [[ "$rec" == $'\n'* || "$rec" == $'\r'* ]]; do rec="${rec#?}"; done
     [ -n "$rec" ] || continue
     case "$rec" in
       *"$REVIEW_COMMENTS_ASSOC_SEP"*)
@@ -3486,6 +3490,18 @@ if [[ "$FAIL_ALL" == "1" ]]; then
   else
     echo "  ❌ pass 1224j: with no gate key a trusted author's marker comment did NOT satisfy (c) (failures=$FAILURES) — requiring a sig nobody can produce would make the arm inert on the required check, the very defect #1224 fixes" >&2
     grep -E '❌ \[c\]|✅ \[c\]|Note:' "$P1224_BASE/j.log" >&2 || true
+    P1224_FAILS=$((P1224_FAILS + 1))
+  fi
+
+  echo "== SIMULATION: pass 1224r (#1224: a marker comment AFTER another comment in the newline-separated gh frame satisfies (c)) =="
+  mkdir -p "$P1224_BASE/r"
+  p1224_fixtures "Fixes #1" "" "$(p1224_comment NONE "earlier discussion")"$'\n'"$(p1224_comment OWNER "$(p1224_marker clean)")"
+  p1224_run "$P1224_BASE/r" "$P1224_BASE/r.log"
+  if [[ "$FAILURES" -eq 0 ]] && grep -q '✅ \[c\].*source=comment' "$P1224_BASE/r.log"; then
+    echo "  ✅ pass 1224r: a trusted marker comment after an earlier comment, separated by gh's transport newline, satisfied (c) (0 failures) — later records are not dropped by the frame parser"
+  else
+    echo "  ❌ pass 1224r: a trusted marker comment after another comment in the newline-separated gh frame did NOT satisfy (c) (failures=$FAILURES) — every comment after the first is dropped by the parser" >&2
+    grep -E '❌ \[c\]|✅ \[c\]|Note:' "$P1224_BASE/r.log" >&2 || true
     P1224_FAILS=$((P1224_FAILS + 1))
   fi
 

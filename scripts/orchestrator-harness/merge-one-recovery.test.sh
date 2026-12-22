@@ -224,7 +224,10 @@ case "\$1" in
       exit 0
     fi
     exit 3 ;;
-  --print-diff-hash|--print-tier) exit 2 ;;
+  --print-diff-hash)
+    printf '%s\t%s\n' "\${FAKE_PDH_FETCH:-ok}" "\${FAKE_PDH_HASH:-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef}"
+    exit "\${FAKE_PDH_RC:-0}" ;;
+  --print-tier) exit 2 ;;
 esac
 # a positional MINT: <pr> <head> <verdict> <repo> [--evidence …] [--expect-head …]
 if [ "\${FAKE_RERECORD_RC:-0}" = "0" ]; then
@@ -270,8 +273,8 @@ run_merge() {
           if [ "$n" -ge 2 ] && [ -n "${FAKE_LIVE_HEAD:-}" ]; then printf '%s\n' "${FAKE_LIVE_HEAD}"; return 0; fi
           printf '%s\n' "${FAKE_HEAD}"; return 0 ;;
         *"pr view"*body*)       cat "${FAKE_BODY_FILE}" 2>/dev/null; return 0 ;;
-        *"pr view"*state*)      printf '%s\n' "${FAKE_PR_STATE:-}"; return 0 ;;
-        *"/issues/${FAKE_PR}/comments"*) cat "${FAKE_COMMENTS_FILE}" 2>/dev/null; return 0 ;;
+        *"pr view"*state*)      printf '%s\n' "${FAKE_PR_STATE:-}"; return "${FAKE_PR_STATE_RC:-0}" ;;
+        *"/issues/${FAKE_PR}/comments"*) cat "${FAKE_COMMENTS_FILE}" 2>/dev/null; return "${FAKE_COMMENTS_RC:-0}" ;;
         *"pr checks"*)          printf '[{"name":"ai-review-gate","state":"SUCCESS"}]\n'; return 0 ;;
         *required_status_checks*) printf 'ai-review-gate\n'; return 0 ;;
         *"pr merge"*)           printf 'merged pr=%s\n' "${FAKE_PR}" >> "${MERGE_SPY}"; return 0 ;;
@@ -302,7 +305,10 @@ run_merge() {
         AI_REVIEW_GATE_KEY="$TEST_GATE_KEY" \
         PI_COUNT="$MRG/pi-count" FAKE_PR="$PR" FAKE_HEAD="$HEAD" \
         FAKE_BODY_FILE="$MRG/pr-body" FAKE_COMMENTS_FILE="$MRG/pr-comments" \
-        FAKE_PR_STATE="${FAKE_PR_STATE:-}" FAKE_RAIL_RC="${FAKE_RAIL_RC:-0}" \
+        FAKE_PR_STATE="${FAKE_PR_STATE:-}" FAKE_PR_STATE_RC="${FAKE_PR_STATE_RC:-0}" \
+        FAKE_COMMENTS_RC="${FAKE_COMMENTS_RC:-0}" \
+        FAKE_PDH_FETCH="${FAKE_PDH_FETCH:-ok}" FAKE_PDH_HASH="${FAKE_PDH_HASH:-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef}" \
+        FAKE_PDH_RC="${FAKE_PDH_RC:-0}" FAKE_RAIL_RC="${FAKE_RAIL_RC:-0}" \
         FAKE_GIT_MODE="${FAKE_GIT_MODE:-}" FAKE_GIT_WT="${FAKE_GIT_WT:-}" \
         FAKE_GIT_HEAD="${FAKE_GIT_HEAD:-}" FAKE_GIT_BRANCH="${FAKE_GIT_BRANCH:-fix/x}" \
         FAKE_LIVE_HEAD="${FAKE_LIVE_HEAD:-}" FAKE_HEADREADS="$MRG/headreads" \
@@ -992,17 +998,51 @@ out="$(run_merge FAKE_CC_TOKEN=fresh FAKE_CC_RC=1)"
 rc=0; [ "$(pi_calls)" = "1" ] || { rc=1; note "pi_calls=$(pi_calls) — an untrusted-author comment marker skipped the paid review"; }
 ck "an untrusted-author comment marker does NOT skip the paid review" $rc
 
-# A clean live marker whose surface is PR-red or unreadable parks: no duplicate review and no merge.
+# A clean live marker whose surface is PR-red or unreadable parks: no duplicate review and no merge,
+# and with REV_PAID=1 the parked no-reviewer run leaves a revbail refund marker.
 for _pair in red-surface:7 surface-unknown:8; do
   _tok="${_pair%:*}"; _prc="${_pair#*:}"
   mkmrg; mkrecorder; write_record "$OLDH" clean
   marker_line "$HEAD" clean "$DIFF_H" >> "$MRG/pr-body"
-  out="$(run_merge FAKE_CC_TOKEN=fresh FAKE_CC_RC=1 FAKE_CC_PAIR_TOKEN="$_tok" FAKE_CC_PAIR_RC="$_prc")"
+  out="$(run_merge REV_PAID=1 FAKE_CC_TOKEN=fresh FAKE_CC_RC=1 FAKE_CC_PAIR_TOKEN="$_tok" FAKE_CC_PAIR_RC="$_prc")"
   rc=0; [ "$(pi_calls)" = "0" ] || { rc=1; note "pi_calls=$(pi_calls) — surface answer $_tok bought a duplicate review"; }
   rc=0; merge_ran && { rc=1; note "a MERGE ran over $_tok (via: $(merge_ran_whence))"; }
   rc=0; [ -s "$MRG/o/state/parked-$PR" ] || { rc=1; note "surface answer $_tok neither merged nor parked"; }
-  ck "a clean marker with surface answer $_tok parks (no review, no merge)" $rc
+  rc=0; [ -f "$MRG/o/state/revbail-$PR-$HEAD" ] || { rc=1; note "surface answer $_tok left no revbail refund marker"; }
+  ck "a clean marker with surface answer $_tok parks (no review, no merge) and leaves a revbail" $rc
 done
+
+# A base-owned red surface is the OTHER licensed skip token (0:red-base-owned) and must skip the review
+# while reaching the merge path.
+mkmrg; mkrecorder; write_record "$OLDH" clean
+marker_line "$HEAD" clean "$DIFF_H" >> "$MRG/pr-body"
+out="$(run_merge FAKE_CC_TOKEN=fresh FAKE_CC_RC=1 FAKE_CC_PAIR_TOKEN=red-base-owned FAKE_CC_PAIR_RC=0)"
+rc=0; [ "$(pi_calls)" = "0" ] || { rc=1; note "pi_calls=$(pi_calls) — red-base-owned marker still bought a review"; }
+rc=0; rail_ran || { rc=1; note "the rail NEVER RAN on red-base-owned"; }
+ck "a clean marker with surface answer red-base-owned skips the review and reaches the merge path" $rc
+
+# An unreadable comment surface must fail CLOSED (not skip over a possibly-hidden blocking marker).
+mkmrg; mkrecorder; write_record "$OLDH" clean
+marker_line "$HEAD" clean "$DIFF_H" >> "$MRG/pr-body"
+: > "$MRG/pr-comments"
+out="$(run_merge FAKE_CC_TOKEN=fresh FAKE_CC_RC=1 FAKE_COMMENTS_RC=1)"
+rc=0; [ "$(pi_calls)" = "1" ] || { rc=1; note "pi_calls=$(pi_calls) — an unreadable comment surface skipped the review"; }
+ck "an unreadable comment surface refuses the skip (review still ordered)" $rc
+
+# A legacy marker without diff= uses --print-diff-hash to obtain the live digest; success skips, failure
+# falls back to the ordinary review path with a named log line.
+mkmrg; mkrecorder; write_record "$OLDH" clean
+sign_text "review recorded: reviews/$PR.json verdict=clean @ $HEAD (acme/widget)" >> "$MRG/pr-body"
+out="$(run_merge FAKE_CC_TOKEN=fresh FAKE_CC_RC=1)"
+rc=0; [ "$(pi_calls)" = "0" ] || { rc=1; note "pi_calls=$(pi_calls) — a legacy no-diff marker with working --print-diff-hash bought a review"; }
+rc=0; rail_ran || { rc=1; note "the rail NEVER RAN for the legacy no-diff marker"; }
+ck "a legacy signed marker without diff= skips when --print-diff-hash returns the digest" $rc
+
+mkmrg; mkrecorder; write_record "$OLDH" clean
+sign_text "review recorded: reviews/$PR.json verdict=clean @ $HEAD (acme/widget)" >> "$MRG/pr-body"
+out="$(run_merge FAKE_CC_TOKEN=fresh FAKE_CC_RC=1 FAKE_MINT_MARKER=1 FAKE_PDH_FETCH=unavailable FAKE_PDH_HASH="" FAKE_PDH_RC=0)"
+rc=0; [ "$(pi_calls)" = "1" ] || { rc=1; note "pi_calls=$(pi_calls) — a legacy marker with unreadable --print-diff-hash skipped the review"; }
+ck "a legacy signed marker without diff= falls back to the ordinary review path when the digest is unreadable" $rc
 
 # A skipped REV_PAID=1 run must leave the revbail marker surviving the verified-clean state clear so
 # the controller can refund the pre-booked review-dispatch attempt. The rail is made to REFUSE so
@@ -1014,15 +1054,25 @@ rc=0; [ "$(pi_calls)" = "0" ] || { rc=1; note "pi_calls=$(pi_calls) — REV_PAID
 rc=0; [ -f "$MRG/o/state/revbail-$PR-$HEAD" ] || { rc=1; note "revbail marker was erased before the controller could consume it"; }
 ck "a skipped REV_PAID=1 run leaves its revbail refund marker for the controller" $rc
 
-# A MERGED or CLOSED PR buys no review and merges nothing.
+# A MERGED or CLOSED PR buys no review and merges nothing; it exits 0 without parking.
 for _st in MERGED CLOSED; do
   mkmrg; mkrecorder
   marker_line "$HEAD" clean "$DIFF_H" >> "$MRG/pr-body"
-  out="$(run_merge FAKE_PR_STATE="$_st" FAKE_CC_TOKEN=fresh FAKE_CC_RC=1)"
+  out="$(run_merge FAKE_PR_STATE="$_st" FAKE_CC_TOKEN=fresh FAKE_CC_RC=1)"; _rc=$?
+  rc=0; [ "$_rc" -eq 0 ] || { rc=1; note "$_st exit=$_rc (want 0)"; }
   rc=0; [ "$(pi_calls)" = "0" ] || { rc=1; note "pi_calls=$(pi_calls) — a $_st PR bought a review"; }
   rc=0; ! merge_ran || { rc=1; note "a $_st PR was merged again (via: $(merge_ran_whence))"; }
-  ck "a $_st PR exits before review/merge" $rc
+  rc=0; no_park || { rc=1; note "a $_st PR was parked"; }
+  rc=0; log_has "nothing to review or merge" || { rc=1; note "the $_st exit is not named in the log"; }
+  ck "a $_st PR exits 0 before review/merge without parking" $rc
 done
+
+# A failed/empty PR-state read is NAMED in the log rather than silently treated as OPEN.
+mkmrg; mkrecorder; write_record "$OLDH" clean
+marker_line "$HEAD" clean "$DIFF_H" >> "$MRG/pr-body"
+out="$(run_merge FAKE_PR_STATE="" FAKE_PR_STATE_RC=1 FAKE_CC_TOKEN=fresh FAKE_CC_RC=1)"
+rc=0; log_has "PR state read failed or unrecognised" || { rc=1; note "a failed PR state read was not named in the log"; }
+ck "a failed PR-state read is logged by name, not silently collapsed to OPEN" $rc
 
 # ══ THE LANE REPORT GATE ON THE BACKSTOP CARRIER ═════════════════════════════════════════════════
 # ⛔ merge-one.sh IS THE `$O`-PINNED BACKSTOP that chain-merge.sh / fix-one.sh reach, and until now no
