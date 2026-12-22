@@ -741,6 +741,9 @@ has_comment_review_record() {
   want_repo="$(printf '%s' "$repo" | tr 'A-Z' 'a-z')"
   key="$(review_gate_key)"
   while IFS= read -r -d "$REVIEW_COMMENTS_REC_SEP" rec; do
+    # gh --jq emits a newline after each record's 0x1e terminator; it is transport framing, not
+    # part of the next record's author_association.
+    while [[ "$rec" == $'\n'* || "$rec" == $'\r'* ]]; do rec="${rec#?}"; done
     [ -n "$rec" ] || continue
     case "$rec" in
       *"$REVIEW_COMMENTS_ASSOC_SEP"*)
@@ -1241,6 +1244,7 @@ admitted_comment_marker_text() { # <blob> <pr> <repo>
   want_repo="$(printf '%s' "$repo" | tr 'A-Z' 'a-z')"
   key="$(review_gate_key)"
   while IFS= read -r -d "$REVIEW_COMMENTS_REC_SEP" rec; do
+    while [[ "$rec" == $'\n'* || "$rec" == $'\r'* ]]; do rec="${rec#?}"; done
     [ -n "$rec" ] || continue
     case "$rec" in
       *"$REVIEW_COMMENTS_ASSOC_SEP"*)
@@ -3622,8 +3626,20 @@ if [[ "$FAIL_ALL" == "1" ]]; then
     P1224_FAILS=$((P1224_FAILS + 1))
   fi
 
+  echo "== SIMULATION: pass 1224r (#1224: a marker comment AFTER another comment in the newline-separated gh frame satisfies (c)) =="
+  mkdir -p "$P1224_BASE/r"
+  p1224_fixtures "Fixes #1" "" "$(p1224_comment NONE "earlier discussion")"$'\n'"$(p1224_comment OWNER "$(p1224_marker clean)")"
+  p1224_run "$P1224_BASE/r" "$P1224_BASE/r.log"
+  if [[ "$FAILURES" -eq 0 ]] && grep -q '✅ \[c\].*source=comment' "$P1224_BASE/r.log"; then
+    echo "  ✅ pass 1224r: a trusted marker comment after an earlier comment, separated by gh's transport newline, satisfied (c) (0 failures) — later records are not dropped by the frame parser"
+  else
+    echo "  ❌ pass 1224r: a trusted marker comment after another comment in the newline-separated gh frame did NOT satisfy (c) (failures=$FAILURES) — every comment after the first is dropped by the parser" >&2
+    grep -E '❌ \[c\]|✅ \[c\]|Note:' "$P1224_BASE/r.log" >&2 || true
+    P1224_FAILS=$((P1224_FAILS + 1))
+  fi
+
   if [[ "$P1224_FAILS" -ne 0 ]]; then
-    echo "  ❌ passes 1224a–q: $P1224_FAILS record-source assertion(s) failed" >&2
+    echo "  ❌ passes 1224a–r: $P1224_FAILS record-source assertion(s) failed" >&2
     exit 2
   fi
   unset AI_REVIEW_GATE_KEY
@@ -3897,6 +3913,14 @@ C3315_STUB_EOF
     carry "" pass 'diff unchanged (diff_sha256 cccccccccccc…)' \
     "$C3315_STUB" "" "$C3315_DIGEST" \
     "$(c3315_comment OWNER "$(rec_marker_d clean "$C3315_PRIOR" "$C3315_DIGEST")")"
+  # 30b — THE CARRY COMMENT PARSER ACROSS GH'S NEWLINE-SEPARATED FRAME. A trusted marker
+  # comment AFTER an earlier comment (gh --jq puts a newline after each record's 0x1e) must
+  # still be admitted by admitted_comment_marker_text; without the leading-newline strip it
+  # reads the association as "\nOWNER" and the carry is silently refused.
+  c3315_case "pass 30b: an earlier-head marker comment AFTER another comment in gh's newline frame ⇒ CARRIED" \
+    carry "" pass 'diff unchanged (diff_sha256 cccccccccccc…)' \
+    "$C3315_STUB" "" "$C3315_DIGEST" \
+    "$(c3315_comment NONE "earlier discussion")"$'\n'"$(c3315_comment OWNER "$(rec_marker_d clean "$C3315_PRIOR" "$C3315_DIGEST")")"
   # 31 — …AND ITS ADMISSION IS THE SAME ONE. The identical marker from an author
   # GitHub does not attest (NONE) is not a candidate at all: the predicate must not
   # even be asked, so a public repo's arbitrary commenter cannot drive a carry.
@@ -5360,7 +5384,7 @@ $big_filler"
     grep -q "✅ pass $2" "$1"
   }
   RV1224_RC="$(rv1224_drive "$SELF_SRC" "$RV1224_DIR/real.log")"
-  RV1224_VECTORS=(1224T 1224a 1224b 1224c 1224d 1224e 1224f 1224g 1224h 1224i 1224j 1224k 1224l 1224m 1224n 1224o 1224p 1224q)
+  RV1224_VECTORS=(1224T 1224a 1224b 1224c 1224d 1224e 1224f 1224g 1224h 1224i 1224j 1224k 1224l 1224m 1224n 1224o 1224p 1224q 1224r)
   RV1224_BAD=0; RV1224_MISSING=0
   for RV1224_P in "${RV1224_VECTORS[@]}"; do
     if grep -q "✅ pass $RV1224_P" "$RV1224_DIR/real.log"; then continue; fi
@@ -6102,6 +6126,7 @@ $big_filler"
     "pass 28: 'head'" \
     'pass 29: the PR BODY marker is preferred' \
     'pass 30: an earlier-head marker surviving ONLY as an ADMITTED PR COMMENT' \
+    "pass 30b: an earlier-head marker comment AFTER another comment in gh's newline frame" \
     'pass 31: an earlier-head marker in an UNATTESTED comment is NOT a candidate' \
     'pass 31b: the predicate was never asked about the unattested comment marker' \
     'pass 32: an earlier-head comment marker for ANOTHER REPO is NOT a carry candidate' \
