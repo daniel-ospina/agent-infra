@@ -53,6 +53,9 @@ printf '#!/usr/bin/env python3\nprint("cred")\n' > "$H/gh-cred.py"
 printf '#!/usr/bin/env bash\necho gh\n' > "$H/gh-rest/gh"
 printf '#!/usr/bin/env bash\necho ghlimit\n' > "$H/gh-limit/gh"
 chmod +x "$H"/*.sh "$H"/*.py "$H"/gh-rest/gh "$H"/gh-limit/gh
+# orch-pin-exec.sh is tracked 100644 (the plist invokes it via /bin/bash); preserve that mode so the
+# repair path is exercised, not masked by a fixture chmod.
+chmod 0644 "$H/orch-pin-exec.sh"
 ( cd "$R" && $G init -q -b main . && $G add -A && $G commit -q -m base && $G update-ref refs/remotes/origin/main HEAD ) >/dev/null 2>&1
 TARGET="$(git -C "$R" rev-parse origin/main)"
 SHORT="$(printf '%s' "$TARGET" | cut -c1-12)"
@@ -82,6 +85,7 @@ printf '{"version":1,"surface":"laptop","commit":"oldoldoldoldoldoldoldoldoldold
 run() { # run [O]
   local _o="${1:-$O}"
   OUT="$(env -u CELL_HOME -u HARNESS -u HARNESS_REPO -u HARNESS_REF \
+    -u MAC_SELF_PIN_NO_PLIST -u MAC_SELF_PIN_FETCH -u MAC_SELF_PIN_PLIST \
     HOME="$SHOME" O="$_o" MAC_SELF_PIN_REPO="$R" \
     HARNESS_PIN_DIR="$SHOME/harness" HARNESS_PIN_FILE="$SHOME/.harness-path" \
     HARNESS_PIN="$SHOME/.pi/agent/state/HARNESS-PIN" \
@@ -138,6 +142,13 @@ OUT="$(env -u CELL_HOME -u HARNESS -u AI_MAIN -u REPO -u REPO_CANDIDATES \
   bash "$SELF" 2>&1)"; RC=$?
 ck "a HARNESS_REF naming another remote is refused (non-zero)" "$([ "$RC" -ne 0 ] && echo 0 || echo 1)"
 ck "…naming the remote spelling problem" "$(qF "another remote's tracking ref" "$OUT" && echo 0 || echo 1)"
+# HOME unset must fail with a named refusal (never an unbound-variable crash) when seams are missing.
+OUT="$(env -u HOME -u O -u HARNESS_PIN_DIR -u HARNESS_PIN_FILE -u HARNESS_PIN -u MAC_SELF_PIN_CELL_HOME \
+  -u MAC_SELF_PIN_PLIST -u REPO -u REPO_CANDIDATES HOME= MAC_SELF_PIN_REPO="$R" \
+  MAC_SELF_PIN_NO_PLIST=1 bash "$SELF" 2>&1)"; RC=$?
+ck "HOME unset without path seams refuses (non-zero)" "$([ "$RC" -ne 0 ] && echo 0 || echo 1)"
+ck "…with a named HOME/seams refusal, not an unbound-variable crash" \
+   "$(if qF "HOME is unset" "$OUT" && ! qF "unbound variable" "$OUT"; then echo 0; else echo 1; fi)"
 echo
 echo "── §1 one pass syncs \$O, writes provenance, advances HARNESS-PIN, and drift reads clean ──"
 run

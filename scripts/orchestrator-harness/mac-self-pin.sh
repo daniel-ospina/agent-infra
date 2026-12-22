@@ -53,8 +53,11 @@ while [ $# -gt 0 ]; do
 done
 
 _HOME="${HOME:-}"
-if [ -z "$_HOME" ] && { [ -z "${O:-}" ] || [ -z "${HARNESS_PIN_DIR:-}" ] || [ -z "${HARNESS_PIN_FILE:-}" ] || [ -z "${HARNESS_PIN:-}" ] || [ -z "${MAC_SELF_PIN_CELL_HOME:-}" ]; }; then
-  fatal "HOME is unset and not every path seam is set (O, HARNESS_PIN_DIR, HARNESS_PIN_FILE, HARNESS_PIN, MAC_SELF_PIN_CELL_HOME) — set HOME or pass all of them"
+if [ -z "$_HOME" ]; then
+  _need_plist=0; [ "${MAC_SELF_PIN_NO_PLIST:-0}" = "1" ] || _need_plist=1
+  if [ -z "${O:-}" ] || [ -z "${HARNESS_PIN_DIR:-}" ] || [ -z "${HARNESS_PIN_FILE:-}" ] || [ -z "${HARNESS_PIN:-}" ] || [ -z "${MAC_SELF_PIN_CELL_HOME:-}" ] || { [ "$_need_plist" = 1 ] && [ -z "${MAC_SELF_PIN_PLIST:-}" ]; }; then
+    fatal "HOME is unset and not every path seam is set (O, HARNESS_PIN_DIR, HARNESS_PIN_FILE, HARNESS_PIN, MAC_SELF_PIN_CELL_HOME, MAC_SELF_PIN_PLIST unless MAC_SELF_PIN_NO_PLIST=1) — set HOME or pass all of them"
+  fi
 fi
 REF="${HARNESS_REF:-origin/main}"
 O="${O:-$_HOME/orchestrator}"
@@ -84,31 +87,51 @@ git -C "$REPO" rev-parse --git-dir >/dev/null 2>&1 || fatal "$REPO is not a git 
 mkdir -p "$O" 2>/dev/null || fatal "cannot create runtime dir $O"
 
 # ── 1. resolve the target commit ────────────────────────────────────────────────────────────────
-ref_fetch_branch() { # the REMOTE branch to fetch for $REF — 1 when the spelling names another remote
-  local r
-  case "$REF" in
-    refs/remotes/origin/*) r="${REF#refs/remotes/origin/}" ;;
-    refs/remotes/*/*) return 1 ;;
-    *) r="${REF#origin/}"; r="${r#refs/heads/}" ;;
-  esac
-  [ -n "$r" ] || return 1
-  printf '%s\n' "$r"
-}
+_fetch_spec=""; SYNC_REF="$REF"
+case "$REF" in
+  refs/remotes/origin/*)
+    _fb="${REF#refs/remotes/origin/}"; _fdest="refs/remotes/origin/$_fb"
+    _fetch_spec="+refs/heads/$_fb:$_fdest"; SYNC_REF="origin/$_fb" ;;
+  refs/remotes/*/*)
+    fatal "HARNESS_REF=$REF names another remote's tracking ref — every fetch here uses 'origin' (use origin/<branch> or refs/remotes/origin/<branch>)" ;;
+  refs/heads/*)
+    _fb="${REF#refs/heads/}"; _fdest="refs/remotes/origin/$_fb"
+    _fetch_spec="+refs/heads/$_fb:$_fdest"; SYNC_REF="origin/$_fb" ;;
+  origin/*)
+    _fb="${REF#origin/}"; _fdest="refs/remotes/origin/$_fb"
+    _fetch_spec="+refs/heads/$_fb:$_fdest"; SYNC_REF="origin/$_fb" ;;
+  refs/*)
+    _fetch_spec="$REF:$REF"; SYNC_REF="$REF" ;;
+  *)
+    if [ "${#REF}" -ge 7 ] && [ "${#REF}" -le 40 ] && [ -z "$(printf '%s' "$REF" | tr -d '0-9a-f')" ]; then
+      _fetch_spec=""; SYNC_REF="$REF"
+    else
+      _fb="$REF"; _fdest="refs/remotes/origin/$_fb"
+      _fetch_spec="+refs/heads/$_fb:$_fdest"; SYNC_REF="origin/$_fb"
+    fi ;;
+esac
+TARGET=""
 if [ "$FETCH" = "1" ]; then
-  _fb="$(ref_fetch_branch)" || fatal "HARNESS_REF=$REF names another remote's tracking ref — every fetch here uses 'origin' (use origin/<branch> or refs/remotes/origin/<branch>)"
-  _fdest="refs/remotes/origin/$_fb"
-  if ! _fo="$(git -C "$REPO" fetch --quiet origin "+refs/heads/$_fb:$_fdest" 2>&1)"; then
-    fatal "git fetch origin $_fb failed in $REPO: ${_fo:-<git wrote nothing>}"
+  if [ -n "$_fetch_spec" ]; then
+    if _fo="$(git -C "$REPO" fetch --quiet origin "$_fetch_spec" 2>&1)"; then
+      TARGET="$(git -C "$REPO" rev-parse --verify --quiet "${SYNC_REF}^{commit}" 2>/dev/null)" || TARGET=""
+    else
+      _loc="$(git -C "$REPO" rev-parse --verify --quiet "${REF}^{commit}" 2>/dev/null)" || _loc=""
+      if [ -n "$_loc" ]; then
+        log "warning: git fetch origin $REF failed ($_fo) — using the locally resolvable ref ${_loc:0:12}"
+        SYNC_REF="$REF"; TARGET="$_loc"
+      else
+        fatal "git fetch origin $REF failed in $REPO and $REF does not resolve locally: ${_fo:-<git wrote nothing>}"
+      fi
+    fi
+  else
+    TARGET="$(git -C "$REPO" rev-parse --verify --quiet "${REF}^{commit}" 2>/dev/null)" || TARGET=""
   fi
-  SYNC_REF="origin/$_fb"
-  TARGET="$(git -C "$REPO" rev-parse --verify --quiet "${_fdest}^{commit}" 2>/dev/null)" || TARGET=""
 else
-  SYNC_REF="$REF"
   TARGET="$(git -C "$REPO" rev-parse --verify --quiet "${REF}^{commit}" 2>/dev/null)" || TARGET=""
 fi
 [ -n "$TARGET" ] || fatal "cannot resolve $REF to a commit in $REPO"
 TARGET_SHORT="$(printf '%s' "$TARGET" | cut -c1-12)"
-
 # ── 2. materialise the per-commit pin through the shipped materialiser ──────────────────────────
 # Name the per-commit tree explicitly: without it the materialiser resolves HARNESS from the pin
 # record or its own sibling checkout, and on a box whose checkout is already at the target it
@@ -333,6 +356,10 @@ repair_plist() {
       fatal "installed plist names $old_prog but neither \$O nor the pin carries orch-pin-exec.sh — cannot repair to a stable resolver"
     fi
   fi
+  # orch-pin-exec.sh is tracked 100644 (the plist invokes it via /bin/bash); make it executable in $O
+  # so the stable resolver is runnable directly too, matching install.sh.
+  [ -f "$new_prog" ] || fatal "$new_prog is missing — cannot repair the plist to a stable resolver"
+  chmod +x "$new_prog" 2>/dev/null || true
   [ -x "$new_prog" ] || fatal "$new_prog exists but is NOT EXECUTABLE — launchd would fail to spawn it"
   old_tag="<string>$old_prog</string>"
   new_tag="<string>$(xml_esc "$new_prog")</string>"

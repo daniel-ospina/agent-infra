@@ -217,6 +217,14 @@ if [ -z "${HARNESS_PIN_FILE+x}" ]; then
     HARNESS_PIN_FILE="$CELL_HOME/.harness-path"
   fi
 fi
+if [ -z "${HARNESS_PIN+x}" ]; then
+  _phome="${HOME:-}"
+  if [ -n "$_phome" ] && [ -f "$_phome/.pi/agent/state/HARNESS-PIN" ]; then
+    HARNESS_PIN="$_phome/.pi/agent/state/HARNESS-PIN"
+  elif [ -n "${CELL_HOME:-}" ] && [ -f "$CELL_HOME/.pi/agent/state/HARNESS-PIN" ]; then
+    HARNESS_PIN="$CELL_HOME/.pi/agent/state/HARNESS-PIN"
+  fi
+fi
 [ -n "$REF" ] || REF="$DEFAULT_REF"
 
 note() { [ "$QUIET" -eq 1 ] || echo "$@"; }
@@ -623,6 +631,27 @@ fi
 if [ -n "$PIN_HARNESS" ] && { [ ! -r "$PIN_HARNESS" ] || [ ! -x "$PIN_HARNESS" ]; }; then
   brk "the live pin tree $PIN_HARNESS cannot be read/searched — the live pin comparison cannot be performed (never a pass)"
 fi
+PIN_HARNESS_SHA=""
+if [ -n "${HARNESS_PIN:-}" ] && [ -f "$HARNESS_PIN" ] && [ -r "$HARNESS_PIN" ]; then
+  _psha="$(head -n1 "$HARNESS_PIN" 2>/dev/null | tr -d '\r' | tr -d '[:space:]')"
+  case "${#_psha}" in 7|8|9|10|11|12|13|14|15|16|17|18|19|20|21|22|23|24|25|26|27|28|29|30|31|32|33|34|35|36|37|38|39|40)
+    case "$_psha" in
+      *[!0-9a-f]*) ;;
+      *)
+        _pinroot="${HARNESS_PIN_DIR:-}"
+        if [ -z "$_pinroot" ] && [ -n "${HOME:-}" ]; then _pinroot="$HOME/harness"; fi
+        if [ -n "$_pinroot" ]; then
+          _cand="$_pinroot/$(printf '%s' "$_psha" | cut -c1-12)/scripts/orchestrator-harness"
+          if [ -d "$_cand" ]; then PIN_HARNESS_SHA="$_cand"
+          elif [ -d "$_pinroot/$(printf '%s' "$_psha" | cut -c1-12)" ]; then PIN_HARNESS_SHA="$_pinroot/$(printf '%s' "$_psha" | cut -c1-12)"
+          fi
+        fi ;;
+    esac ;;
+  esac
+fi
+if [ -n "$PIN_HARNESS_SHA" ] && { [ ! -r "$PIN_HARNESS_SHA" ] || [ ! -x "$PIN_HARNESS_SHA" ]; }; then
+  brk "the pin tree named by HARNESS-PIN ($PIN_HARNESS_SHA) cannot be read/searched — the live pin comparison cannot be performed (never a pass)"
+fi
 # A pin record naming $O itself is NOT a second source: the per-file `-ef` guard below (same file/inode)
 # prevents comparing $O with itself and excusing a hand edit as STALE-RECORD.
 # sha256 over the `*.sh` in $O, folded exactly as install.sh's prov_payload_hash, the cell's
@@ -762,21 +791,32 @@ case "$RECORD_KIND" in
           printf '%s\n' "$rel" >> "$TMPD/unrec-names"
           continue
         fi
-        # A byte match against the LIVE PIN tree is the same fact one record earlier: the client that
+        # A byte match against the LIVE PIN tree(s) is the same fact one record earlier: the client that
         # synced $O has not refreshed .harness-provenance yet. Naming it UNCOMMITTED EDIT invents a
-        # hand patch (and its "recover the edit" remedy) for bytes a pin materialised.
-        if [ -n "$PIN_HARNESS" ] && [ -f "$PIN_HARNESS/$rel" ] && [ ! "$PIN_HARNESS/$rel" -ef "$O/$rel" ]; then
-          if H_PIN="$(sha256_of "$PIN_HARNESS/$rel" 2>/dev/null)"; then
+        # hand patch (and its "recover the edit" remedy) for bytes a pin materialised. Candidates: the
+        # dir record (HARNESS_PIN_FILE) and the pin-root tree named by the SHA record (HARNESS-PIN),
+        # which covers the old untracked sync that left .harness-path at an older pin.
+        _pin_cands=()
+        [ -n "$PIN_HARNESS" ] && _pin_cands+=("$PIN_HARNESS")
+        [ -n "$PIN_HARNESS_SHA" ] && [ "$PIN_HARNESS_SHA" != "$PIN_HARNESS" ] && _pin_cands+=("$PIN_HARNESS_SHA")
+        _pin_match=0
+        for _pinh in ${_pin_cands[@]+"${_pin_cands[@]}"}; do
+          [ -f "$_pinh/$rel" ] || continue
+          [ "$_pinh/$rel" -ef "$O/$rel" ] && continue
+          if H_PIN="$(sha256_of "$_pinh/$rel" 2>/dev/null)"; then
             if [ -n "$H_PIN" ] && [ "$H_PIN" = "$H_LIVE" ]; then
               PIN_REC_N=$((PIN_REC_N + 1))
-              drift "STALE-RECORD $rel — $O already holds the PIN tree's bytes for this file; the record predates them (an unrecorded sync, not a hand edit)"
+              drift "STALE-RECORD $rel — $O already holds the PIN tree's bytes for this file ($_pinh); the record predates them (an unrecorded sync, not a hand edit)"
               printf '%s\n' "$rel" >> "$TMPD/unrec-names"
-              continue
+              _pin_match=1; break
             fi
           else
-            brk "cannot read $PIN_HARNESS/$rel — the live pin comparison cannot be performed (never a pass)"
+            brk "cannot read $_pinh/$rel — the live pin comparison cannot be performed (never a pass)"
+            _pin_match=2; break
           fi
-        fi
+        done
+        [ "$_pin_match" = 1 ] && continue
+        [ "$_pin_match" = 2 ] && continue
         Q_RECORD=1
         # ⛔ THREE ANSWERS, NOT TWO: on a one-second-resolution filesystem an edit and its record land
         # in the SAME second, where `-nt` is false — reading that as "older" invents which side moved.
@@ -1679,7 +1719,7 @@ if [ "$problems" -gt 0 ]; then
     bad "  (a) record: $UNREC_N file(s) at \$O already hold $REF's bytes and the record predates them — an UNRECORDED (partial) deploy, not an edit. Nothing you wrote is discarded; a completed deploy records it."
   fi
   if [ "$PIN_REC_N" -gt 0 ]; then
-    bad "  (a) record: $PIN_REC_N file(s) at \$O hold the PIN tree's bytes (${PIN_HARNESS:-the live pin}) and the record predates them — an UNRECORDED sync, not an edit. Nothing you wrote is discarded; a completed deploy records it."
+    bad "  (a) record: $PIN_REC_N file(s) at \$O hold the PIN tree's bytes (${PIN_HARNESS:-${PIN_HARNESS_SHA:-the live pin}}) and the record predates them — an UNRECORDED sync, not an edit. Nothing you wrote is discarded; a completed deploy records it."
   fi
   if [ "$MISSING_N" -gt 0 ]; then
     bad "  (a) record: $MISSING_N file(s) the record names are ABSENT from \$O — the deployed tree is INCOMPLETE (named above). A redeploy CREATES them; nothing you wrote is discarded."

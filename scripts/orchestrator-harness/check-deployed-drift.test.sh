@@ -1340,6 +1340,20 @@ OUT="$(HOME="$EMPTYHOME" CELL_HOME="" HARNESS_PIN_FILE="$TMP/pinlink15" bash "$D
 ck "12m: a symlink to a readable regular pin record is accepted (rc=$RC, want 1)" "$([ "$RC" -eq 1 ] && echo 0 || echo 1)"
 ck "12m: …and classified STALE-RECORD (not NOT A REGULAR FILE)" \
    "$(if qF 'STALE-RECORD a.sh' "$OUT" && ! qF 'NOT A REGULAR FILE' "$OUT"; then echo 0; else echo 1; fi)"
+# Old untracked sync shape: .harness-path still names an OLDER pin tree while HARNESS-PIN names the
+# newer commit and its per-commit tree exists under HARNESS_PIN_DIR.
+C2SHA="$(git -C "$R15" rev-parse HEAD~1)"; OLD15="$TMP/oldpin15"
+mkdir -p "$OLD15"; printf 'v1\n' > "$OLD15/a.sh"
+printf '%s\n' "$OLD15" > "$TMP/pinfile-old15"
+ROOT15="$TMP/pinroot15"; mkdir -p "$ROOT15/$(printf '%s' "$C2SHA" | cut -c1-12)/scripts/orchestrator-harness"
+cp "$PIN15/a.sh" "$ROOT15/$(printf '%s' "$C2SHA" | cut -c1-12)/scripts/orchestrator-harness/a.sh"
+printf '%s\n' "$C2SHA" > "$TMP/harness-pin15"
+OUT="$(HOME="$EMPTYHOME" CELL_HOME="" HARNESS_PIN_FILE="$TMP/pinfile-old15" \
+  HARNESS_PIN="$TMP/harness-pin15" HARNESS_PIN_DIR="$ROOT15" \
+  bash "$DRIFT" --o "$D15" --repo "$R15" --ref main --rel scripts/orchestrator-harness --no-fetch 2>&1)"; RC=$?
+ck "12n: stale .harness-path + HARNESS-PIN SHA tree still classifies STALE-RECORD (rc=$RC)" \
+   "$([ "$RC" -eq 1 ] && qF 'STALE-RECORD a.sh' "$OUT" && echo 0 || echo 1)"
+ck "12n: …and not UNCOMMITTED EDIT" "$(qF 'UNCOMMITTED EDIT' "$OUT" && echo 1 || echo 0)"
 
 # ⛔ MEMBERSHIP IS READ FROM WHAT THE RUNNER EXECUTES, NOT FROM ITS TEXT (#2838). This check used to
 # grep the runner's SOURCE for its own `run_shard` row — the text of a list that no longer exists:

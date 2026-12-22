@@ -733,10 +733,8 @@ never handed to the chain is unreviewed code by default.
 `$O/gh-rest/gh` (`install.sh:800`), `$O/gh-limit.py` (`:817`), `$O/gh-cred.py` (`:833`) and
 `$O/gh-app-token` (`:843`), and everything else is the operator's `cp`, §4 step 1. (An earlier revision
 named only the first two — the same four-file set §4.1 states, so the two sections now agree.)
-Its `DRIFTED` warning iterates an explicit `for f in …` list of forty-two `*.sh` plus five `*.py`
-(`check-class.py`, `gh-limit.py`, `lane_registry.py`, `merge-reminder.py`, `nochk-resolve.py`) and
-`gh-rest/gh` — **forty-eight** entries at `install.sh:1725` (a stale "twenty-four entries, `install.sh:855`"
-stood here; the pointer moved with `write_provenance`) —
+Its `DRIFTED` warning iterates an explicit `for f in …` list (see the list and its contract comment in
+`install.sh`; exact counts and line numbers drift with every added name) —
 and this file **is** on it (added when
 `pr-doctor`'s dispatch was wired to it, #1890), so a missing or stale `$O/nonblocking-dispatch.sh`
 names itself instead of silently leaving every background dispatch to fail. ⛔ A stale copy is
@@ -1355,10 +1353,8 @@ the one place a reader will conflate "compared" with "folded". `o_payload_hash` 
 is a digest CONTRACT shared by three writers, so a stamp cannot name a `.py` difference; the per-file
 comparison can, and it does.
 
-`install.sh`'s `DRIFTED` list (`install.sh:1725`; an earlier revision cited `:855`, which is the
-`gh-app.pem` check) is a hand-maintained `for f in …` of forty-eight entries — forty-two `*.sh`, five
-`.py` (`check-class.py`, `gh-limit.py`, `lane_registry.py`, `merge-reminder.py`, `nochk-resolve.py`) and
-`gh-rest/gh`. It carries `gh-rest/gh`
+`install.sh`'s `DRIFTED` list is a hand-maintained `for f in …` (read its own contract comment for
+membership; do not restate a count here). It carries `gh-rest/gh`
 and `gh-limit.py` — the first is outside the gate, the second is now inside it — and never `retired/*` or
 `gh-limit/gh`. `check-single-source.sh --o` **does** compare
 `gh-limit/gh` and the `*.py` against canonical (`check-single-source.sh:341` builds `DEPLOY_SET`,
