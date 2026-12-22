@@ -236,6 +236,7 @@ run7
 ck "§5b baseline sync succeeds" "$([ "$RC" -eq 0 ] && echo 0 || echo 1)"
 SAVED_PROV="$T/prov-before-advance"; cp "$O7/.harness-provenance" "$SAVED_PROV"
 SAVED_PATH="$(cat "$P7/.harness-path")"
+SAVED_SHA="$(head -n1 "$P7/HARNESS-PIN" 2>/dev/null || true)"
 printf '#!/usr/bin/env bash\necho claims v4\n' > "$H/claims.sh"
 ( cd "$R" && $G add -A && $G commit -q -m advance4 && $G update-ref refs/remotes/origin/main HEAD ) >/dev/null 2>&1
 run7
@@ -258,6 +259,17 @@ printf '#!/usr/bin/env bash\necho HAND-EDIT-PIN\n' > "$PIN7/claims.sh"
 run7
 ck "§5c a dirty pin worktree is re-pinned and the run exits 0" "$([ "$RC" -eq 0 ] && echo 0 || echo 1)"
 ck "§5c …and its hand edit is NOT deployed into \$O" "$(qF 'HAND-EDIT-PIN' "$(cat "$O7/claims.sh" 2>/dev/null)" && echo 1 || echo 0)"
+# Old-sync shape where only $O/HARNESS-PIN carries the synced sha (global HARNESS-PIN and
+# .harness-path stale, provenance stale): reconciliation must use $O/HARNESS-PIN.
+printf '%s\n' "$SAVED_SHA" > "$P7/HARNESS-PIN"
+printf '%s\n' "$SAVED_PATH" > "$P7/.harness-path"
+cp "$SAVED_PROV" "$O7/.harness-provenance"
+printf '#!/usr/bin/env bash\necho claims v6\n' > "$H/claims.sh"
+( cd "$R" && $G add -A && $G commit -q -m advance6 && $G update-ref refs/remotes/origin/main HEAD ) >/dev/null 2>&1
+TARGET6="$(git -C "$R" rev-parse origin/main)"
+run7
+ck "§5c2 old-sync with only \$O/HARNESS-PIN current reconciles and syncs (rc 0)" "$([ "$RC" -eq 0 ] && echo 0 || echo 1)"
+ck "§5c2 …provenance names the new target" "$(qF "commit=$TARGET6" "$(cat "$O7/.harness-provenance" 2>/dev/null)" && echo 0 || echo 1)"
 # Default fetch path: HARNESS_REF=main with local main stale must fetch the remote tip and pin it.
 ORIG8="$T/origin8.git"; R8="$T/local8"; R8W="$T/writer8"
 $G clone -q --bare "$R" "$ORIG8" >/dev/null 2>&1

@@ -6073,8 +6073,8 @@ if need "$TMP/prov-block.body" "install.sh's provenance block is extracted (its 
     deploy() { mkdir -p "$PO"; rm -f "$PO"/*.sh; cp "$PW"/scripts/orchestrator-harness/*.sh "$PO"/; }
     prov() { ( HERE="$PW/scripts/orchestrator-harness"; O="$PO"; HARNESS_REF=HEAD; . "$TMP/prov-block.sh" ); }
     mkdir -p "$TMP/emptyhome-prov"
-    dc()  { HOME="$TMP/emptyhome-prov" CELL_HOME="" HARNESS_PIN_FILE="" bash "$PC/check-deployed-drift.sh" --o "$PO" --repo "$PW" --ref HEAD --rel scripts/orchestrator-harness --no-fetch "$@" >/dev/null 2>&1; }
-    dcm() { HOME="$TMP/emptyhome-prov" CELL_HOME="" HARNESS_PIN_FILE="" bash "$PC/check-deployed-drift.sh" --o "$PO" --repo "$PW" --ref HEAD --rel scripts/orchestrator-harness --no-fetch "$@" 2>&1; }
+    dc()  { HOME="$TMP/emptyhome-prov" CELL_HOME="" HARNESS_PIN_FILE="" HARNESS_PIN="" HARNESS_PIN_DIR="" bash "$PC/check-deployed-drift.sh" --o "$PO" --repo "$PW" --ref HEAD --rel scripts/orchestrator-harness --no-fetch "$@" >/dev/null 2>&1; }
+    dcm() { HOME="$TMP/emptyhome-prov" CELL_HOME="" HARNESS_PIN_FILE="" HARNESS_PIN="" HARNESS_PIN_DIR="" bash "$PC/check-deployed-drift.sh" --o "$PO" --repo "$PW" --ref HEAD --rel scripts/orchestrator-harness --no-fetch "$@" 2>&1; }
     deploy; prov
     PHEAD=$($PG rev-parse HEAD)
     grep -qF "\"commit\": \"$PHEAD\"" "$PO/.agent-infra-stamp.json" 2>/dev/null && rc=0 || rc=1
@@ -6168,7 +6168,7 @@ if need "$TMP/prov-block.body" "install.sh's provenance block is extracted (its 
     deploy; prov
     MKB="$TMP/prov-nomk"; mkdir -p "$MKB"
     printf '#!/bin/bash\nexit 1\n' > "$MKB/mktemp"; chmod +x "$MKB/mktemp"
-    PATH="$MKB:$PATH" HOME="$TMP/emptyhome-prov" CELL_HOME="" HARNESS_PIN_FILE="" bash "$PC/check-deployed-drift.sh" --o "$PO" --repo "$PW" --ref HEAD --rel scripts/orchestrator-harness --no-fetch >/dev/null 2>&1
+    PATH="$MKB:$PATH" HOME="$TMP/emptyhome-prov" CELL_HOME="" HARNESS_PIN_FILE="" HARNESS_PIN="" HARNESS_PIN_DIR="" bash "$PC/check-deployed-drift.sh" --o "$PO" --repo "$PW" --ref HEAD --rel scripts/orchestrator-harness --no-fetch >/dev/null 2>&1
     rc=$?; [ "$rc" -eq 2 ] && rc=0 || { rc=1; echo "      failing mktemp exited $rc"; }
     ck "check-deployed-drift: a failed mktemp exits 2 (never a silent OK)" $rc
     # an UNREADABLE deployed *.sh is CANNOT-VERIFY, not a fabricated post-install hand edit

@@ -1436,6 +1436,11 @@ re-run `install.sh` to re-record the stamp. `orchestrator-bringup.sh` still does
 untracked `~/.pi/agent/state/mac-self-pin.sh`: it materialises the pin, syncs `$O` through
 `deploy-harness.sh`, writes the pin records only after that verifies, and rewrites a pre-#3309 plist
 whose `ProgramArguments` still names a hash-pinned tree to the stable `$O/orch-pin-exec.sh` resolver.
+⛔ The existing `com.eldato.harness-self-pin` LaunchAgent must be repointed at the tracked `$O/mac-self-pin.sh`
+(it otherwise keeps running the old untracked `~/.pi/agent/state/mac-self-pin.sh`); after a deploy that
+seeded `$O` (so `$O/plist-program.sh` and `$O/repo-slug.sh` sit beside it), update the plist's
+`ProgramArguments` to `/bin/bash $O/mac-self-pin.sh` with `REPO`/`HARNESS_REPO` in its
+`EnvironmentVariables`, then `launchctl bootout`/`bootstrap` that job and remove the untracked copy.
 
 ⛔ **A stamp is only compared when the fold over `$O/*.sh` actually completed.** If any `*.sh` in the
 runtime is unreadable (a root-owned `0600` leftover, a script the repo no longer ships) or no

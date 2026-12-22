@@ -75,6 +75,7 @@ _SELF_PIN_REPO="${MAC_SELF_PIN_REPO:-${HARNESS_REPO:-${AI_MAIN:-}}}"
 if [ -n "$_SELF_PIN_REPO" ]; then REPO="$_SELF_PIN_REPO"; fi
 REPO="$(resolve_repo)" || exit $?
 HARNESS_PIN_DIR="${HARNESS_PIN_DIR:-$_HOME/harness}"
+while [ "${#HARNESS_PIN_DIR}" -gt 1 ] && [ "${HARNESS_PIN_DIR%/}" != "$HARNESS_PIN_DIR" ]; do HARNESS_PIN_DIR="${HARNESS_PIN_DIR%/}"; done
 HARNESS_PIN_FILE="${HARNESS_PIN_FILE:-$_HOME/.harness-path}"
 HARNESS_PIN="${HARNESS_PIN:-$_HOME/.pi/agent/state/HARNESS-PIN}"
 PLIST="${MAC_SELF_PIN_PLIST:-$_HOME/Library/LaunchAgents/com.eldato.orchestrator-loop.plist}"
@@ -87,7 +88,7 @@ git -C "$REPO" rev-parse --git-dir >/dev/null 2>&1 || fatal "$REPO is not a git 
 mkdir -p "$O" 2>/dev/null || fatal "cannot create runtime dir $O"
 
 # ── 1. resolve the target commit ────────────────────────────────────────────────────────────────
-_fetch_spec=""; SYNC_REF="$REF"
+_fetch_spec=""; SYNC_REF="$REF"; _bare_tag=""
 case "$REF" in
   refs/remotes/origin/*)
     _fb="${REF#refs/remotes/origin/}"; _fdest="refs/remotes/origin/$_fb"
@@ -107,7 +108,7 @@ case "$REF" in
       _fetch_spec=""; SYNC_REF="$REF"
     else
       _fb="$REF"; _fdest="refs/remotes/origin/$_fb"
-      _fetch_spec="+refs/heads/$_fb:$_fdest"; SYNC_REF="origin/$_fb"
+      _fetch_spec="+refs/heads/$_fb:$_fdest"; SYNC_REF="origin/$_fb"; _bare_tag="$REF"
     fi ;;
 esac
 TARGET=""
@@ -115,14 +116,11 @@ if [ "$FETCH" = "1" ]; then
   if [ -n "$_fetch_spec" ]; then
     if _fo="$(git -C "$REPO" fetch --quiet origin "$_fetch_spec" 2>&1)"; then
       TARGET="$(git -C "$REPO" rev-parse --verify --quiet "${SYNC_REF}^{commit}" 2>/dev/null)" || TARGET=""
+    elif [ -n "$_bare_tag" ] && _fo2="$(git -C "$REPO" fetch --quiet origin "+refs/tags/$_bare_tag:refs/tags/$_bare_tag" 2>&1)"; then
+      SYNC_REF="$_bare_tag"
+      TARGET="$(git -C "$REPO" rev-parse --verify --quiet "refs/tags/$_bare_tag^{commit}" 2>/dev/null)" || TARGET=""
     else
-      _loc="$(git -C "$REPO" rev-parse --verify --quiet "${REF}^{commit}" 2>/dev/null)" || _loc=""
-      if [ -n "$_loc" ]; then
-        log "warning: git fetch origin $REF failed ($_fo) — using the locally resolvable ref ${_loc:0:12}"
-        SYNC_REF="$REF"; TARGET="$_loc"
-      else
-        fatal "git fetch origin $REF failed in $REPO and $REF does not resolve locally: ${_fo:-<git wrote nothing>}"
-      fi
+      fatal "git fetch origin $REF failed in $REPO: ${_fo:-<git wrote nothing>} — refusing to sync a possibly stale local ref"
     fi
   else
     TARGET="$(git -C "$REPO" rev-parse --verify --quiet "${REF}^{commit}" 2>/dev/null)" || TARGET=""
@@ -167,6 +165,10 @@ PREV_PIN_SHA=""
 if [ -f "$HARNESS_PIN" ] && [ ! -L "$HARNESS_PIN" ] && [ -r "$HARNESS_PIN" ]; then
   PREV_PIN_SHA="$(head -n1 "$HARNESS_PIN" 2>/dev/null | tr -d '\r')"
 fi
+PREV_O_PIN_SHA=""
+if [ -f "$O/HARNESS-PIN" ] && [ ! -L "$O/HARNESS-PIN" ] && [ -r "$O/HARNESS-PIN" ]; then
+  PREV_O_PIN_SHA="$(head -n1 "$O/HARNESS-PIN" 2>/dev/null | tr -d '\r')"
+fi
 if [ -L "$HARNESS_PIN_FILE" ] || { [ -e "$HARNESS_PIN_FILE" ] && [ ! -f "$HARNESS_PIN_FILE" ]; }; then
   PREV_PIN_RECORD_STATE="nonregular"
 elif [ -f "$HARNESS_PIN_FILE" ]; then
@@ -187,9 +189,12 @@ restore_pin_record() {
     exists=1
     cur="$(head -n1 "$HARNESS_PIN_FILE" 2>/dev/null | tr -d '\r' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
   fi
+  local prev_trim="$PREV_PIN_RECORD"
+  prev_trim="$(printf '%s\n' "$prev_trim" | head -n1 | tr -d '\r' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
   # Only undo what THIS run wrote: if another actor advanced the record while this run was in
-  # flight, leave their newer value alone instead of clobbering it.
-  if [ -n "$PIN_HARNESS_SYNCED" ] && [ "$exists" = 1 ] && [ "$cur" != "$PIN_HARNESS_SYNCED" ]; then
+  # flight, leave their newer value alone instead of clobbering it. A value still equal to the
+  # pre-run record means the materialiser failed before touching it (not a race).
+  if [ -n "$PIN_HARNESS_SYNCED" ] && [ "$exists" = 1 ] && [ "$cur" != "$PIN_HARNESS_SYNCED" ] && [ "$cur" != "$prev_trim" ]; then
     log "left $HARNESS_PIN_FILE at '$cur' — another actor changed it during this run (not rolling back)"
     return 0
   fi
@@ -273,28 +278,41 @@ if [ "$PREV_PIN_RECORD_STATE" = "regular" ] && [ -n "$PREV_PIN_RECORD" ]; then
   elif [ -d "$_old" ]; then OLD_PIN_CANDIDATES+=("$_old")
   fi
 fi
-if [ -n "$PREV_PIN_SHA" ] && [ "$PREV_PIN_SHA" != "$TARGET" ]; then
-  _pincand="$HARNESS_PIN_DIR/$(printf '%s' "$PREV_PIN_SHA" | cut -c1-12)/scripts/orchestrator-harness"
+for _sha in "$PREV_PIN_SHA" "$PREV_O_PIN_SHA"; do
+  [ -n "$_sha" ] || continue
+  [ "$_sha" = "$TARGET" ] && continue
+  _pincand="$HARNESS_PIN_DIR/$(printf '%s' "$_sha" | cut -c1-12)/scripts/orchestrator-harness"
   [ -d "$_pincand" ] && OLD_PIN_CANDIDATES+=("$_pincand")
-fi
+done
+_origin_recon="$REPO/scripts/orchestrator-harness"
+[ -d "$_origin_recon" ] || _origin_recon="$PIN_HARNESS"
 if [ "${#OLD_PIN_CANDIDATES[@]}" -gt 0 ] && [ -f "$PIN_HARNESS/harness-provenance.sh" ]; then
   for _cand in "${OLD_PIN_CANDIDATES[@]}"; do
     [ "$_cand" = "$PIN_HARNESS" ] && continue
-    if _recon_out="$(bash "$PIN_HARNESS/harness-provenance.sh" write --o "$O" --src "$_cand" 2>&1)"; then
+    if _recon_out="$(bash "$PIN_HARNESS/harness-provenance.sh" write --o "$O" --src "$_cand" --origin "$_origin_recon" 2>&1)"; then
       log "reconciled an unrecorded prior pin sync: provenance recorded for previous pin $_cand before syncing $TARGET_SHORT"
       _reconciled=1; break
     fi
   done
 fi
-if [ -z "${_reconciled:-}" ] && [ -n "$PREV_PIN_SHA" ] && [ "$PREV_PIN_SHA" != "$TARGET" ] && \
-   git -C "$REPO" cat-file -e "${PREV_PIN_SHA}^{commit}" 2>/dev/null; then
-  _rtmp="$(mktemp -d 2>/dev/null)" || _rtmp=""
-  if [ -n "$_rtmp" ] && ( cd "$REPO" && git archive "$PREV_PIN_SHA" scripts/orchestrator-harness ) | tar -x -C "$_rtmp" 2>/dev/null; then
-    if _recon_out="$(bash "$PIN_HARNESS/harness-provenance.sh" write --o "$O" --src "$_rtmp/scripts/orchestrator-harness" --commit "$PREV_PIN_SHA" --source-dirty false 2>&1)"; then
-      log "reconciled an unrecorded prior pin sync: provenance recorded from commit $PREV_PIN_SHA before syncing $TARGET_SHORT"
+if [ -z "${_reconciled:-}" ]; then
+  for _sha in "$PREV_PIN_SHA" "$PREV_O_PIN_SHA"; do
+    [ -n "$_sha" ] || continue
+    [ "$_sha" = "$TARGET" ] && continue
+    git -C "$REPO" cat-file -e "${_sha}^{commit}" 2>/dev/null || continue
+    _rtmp="$(mktemp -d 2>/dev/null)" || _rtmp=""
+    if [ -n "$_rtmp" ] && ( cd "$REPO" && git archive "$_sha" scripts/orchestrator-harness ) | tar -x -C "$_rtmp" 2>/dev/null; then
+      if _recon_out="$(bash "$PIN_HARNESS/harness-provenance.sh" write --o "$O" --src "$_rtmp/scripts/orchestrator-harness" --commit "$_sha" --source-dirty false --origin "$_origin_recon" 2>&1)"; then
+        log "reconciled an unrecorded prior pin sync: provenance recorded from commit $_sha before syncing $TARGET_SHORT"
+        _reconciled=1
+      fi
     fi
-  fi
-  [ -n "$_rtmp" ] && rm -rf "$_rtmp"
+    [ -n "$_rtmp" ] && rm -rf "$_rtmp"
+    [ -n "${_reconciled:-}" ] && break
+  done
+fi
+if [ ! -f "$PIN_HARNESS/harness-provenance.sh" ]; then
+  fatal "the pinned harness $PIN_HARNESS ships no harness-provenance.sh — refusing to sync without a truthful provenance record"
 fi
 if ! _dout="$(HARNESS_REF="$SYNC_REF" bash "$DEPLOY" --src "$PIN_HARNESS" --o "$O" --no-notify 2>&1)"; then
   err "deploy-harness failed:"
@@ -305,9 +323,13 @@ printf '%s\n' "$_dout" | sed 's/^/  /'
 # The deploy has returned 0: $O and the pin dir record are at TARGET now, so never roll .harness-path
 # back to the old pin on a later record-write failure (split records / version skew).
 PIN_RECORD_TOUCHED=0
-[ -f "$O/.harness-provenance" ] || fatal "the deploy verified but wrote no $O/.harness-provenance — refusing to claim the sync"
-PROV_COMMIT_VAL="$(sed -n 's/^commit=//p' "$O/.harness-provenance" 2>/dev/null | head -1)"
-[ "$PROV_COMMIT_VAL" = "$TARGET" ] || fatal "the deploy verified but $O/.harness-provenance names ${PROV_COMMIT_VAL:-<absent>}, not $TARGET_SHORT — refusing to claim the sync"
+PROV_COMMIT_VAL=""
+[ -f "$O/.harness-provenance" ] && PROV_COMMIT_VAL="$(sed -n 's/^commit=//p' "$O/.harness-provenance" 2>/dev/null | head -1)"
+if [ "$PROV_COMMIT_VAL" != "$TARGET" ]; then
+  write_record "$HARNESS_PIN" "$TARGET" || true
+  write_record "$O/HARNESS-PIN" "$TARGET" || true
+  fatal "the deploy verified but $O/.harness-provenance names ${PROV_COMMIT_VAL:-<absent>}, not $TARGET_SHORT — pin sha records kept at $TARGET_SHORT but provenance is NOT truthful"
+fi
 _cur_pin_after_deploy="$(head -n1 "$HARNESS_PIN_FILE" 2>/dev/null | tr -d '\r' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
 [ "$_cur_pin_after_deploy" = "$PIN_HARNESS" ] || fatal "the pin dir record $HARNESS_PIN_FILE changed to '${_cur_pin_after_deploy:-<empty>}' during this sync — refusing to write sha records over a moved pin"
 _cur_sha=""
@@ -344,23 +366,28 @@ repair_plist() {
        fi ;;
   esac
   if [ "$old_prog" = "$new_prog" ]; then return 0; fi
-  # The stable resolver must exist in $O; the deploy above copies it from the pin, but a fixture or a
-  # pin that predates it may not carry it — fail loudly rather than rewrite the plist to a dead path.
-  if [ ! -f "$O/orch-pin-exec.sh" ]; then
-    if [ -f "$PIN_HARNESS/orch-pin-exec.sh" ]; then
-      tmp="$(mktemp "$O/.orch-pin-exec.XXXXXX" 2>/dev/null)" || fatal "cannot stage $new_prog"
-      cp "$PIN_HARNESS/orch-pin-exec.sh" "$tmp" || { rm -f "$tmp"; fatal "cannot stage $new_prog"; }
-      chmod +x "$tmp" || { rm -f "$tmp"; fatal "cannot make $new_prog executable"; }
-      mv -f "$tmp" "$new_prog" || { rm -f "$tmp"; fatal "cannot install $new_prog"; }
-    else
-      fatal "installed plist names $old_prog but neither \$O nor the pin carries orch-pin-exec.sh — cannot repair to a stable resolver"
-    fi
+  # Refuse a symlink/non-regular destination before any write/chmod: chmod follows a symlink outside $O
+  # and mv -f into a directory can land the file inside it.
+  if [ -L "$new_prog" ] || { [ -e "$new_prog" ] && [ ! -f "$new_prog" ]; }; then
+    fatal "refusing $new_prog — it is a SYMLINK or NOT A REGULAR FILE (cannot repair the plist to it safely)"
+  fi
+  if [ -f "$PIN_HARNESS/orch-pin-exec.sh" ]; then
+    tmp="$(mktemp "$O/.orch-pin-exec.XXXXXX" 2>/dev/null)" || fatal "cannot stage $new_prog"
+    cp "$PIN_HARNESS/orch-pin-exec.sh" "$tmp" || { rm -f "$tmp"; fatal "cannot stage $new_prog"; }
+    chmod +x "$tmp" || { rm -f "$tmp"; fatal "cannot make $new_prog executable"; }
+    mv -f "$tmp" "$new_prog" || { rm -f "$tmp"; fatal "cannot install $new_prog"; }
+  elif [ ! -f "$new_prog" ]; then
+    fatal "installed plist names $old_prog but neither \$O nor the pin carries orch-pin-exec.sh — cannot repair to a stable resolver"
   fi
   # orch-pin-exec.sh is tracked 100644 (the plist invokes it via /bin/bash); make it executable in $O
   # so the stable resolver is runnable directly too, matching install.sh.
   [ -f "$new_prog" ] || fatal "$new_prog is missing — cannot repair the plist to a stable resolver"
   chmod +x "$new_prog" 2>/dev/null || true
   [ -x "$new_prog" ] || fatal "$new_prog exists but is NOT EXECUTABLE — launchd would fail to spawn it"
+  _exp_entry="$PIN_HARNESS/launchd-controller.sh"
+  [ -f "$_exp_entry" ] || _exp_entry="$PIN_HARNESS/orch-loop.sh"
+  _got_entry="$(HARNESS_PIN_FILE="$HARNESS_PIN_FILE" /bin/bash "$new_prog" --resolve-only 2>/dev/null)" || _got_entry=""
+  [ "$_got_entry" = "$_exp_entry" ] || fatal "$new_prog resolves to '${_got_entry:-<none>}', expected '$_exp_entry' — refusing to rewrite the plist to an unverified resolver"
   old_tag="<string>$old_prog</string>"
   new_tag="<string>$(xml_esc "$new_prog")</string>"
   d="$(dirname "$PLIST")"
