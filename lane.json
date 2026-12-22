@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/prd-daniel-ospina-tortoise-17108.log"
+    },
+    {
+      "kind": "branch",
+      "value": "feat/17104-mobile-touch-pan-zoom"
+    },
+    {
+      "kind": "sha",
+      "value": "36a05a6aa57ff63687064e33641d3d0ba078829f"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/prd-17108"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 452,
+  "ended_at": 1797977767,
+  "exit_code": 0,
+  "heartbeat_at": 1797977767,
+  "host": "pi-cell-1",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "pi-cell-1.kprfix-prd-daniel-ospina-tortoise-17108-1797977315-p1014643-4855b7a1",
+  "lease_until": 1798014367,
+  "pid": 1014643,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797977315,
+  "state": "DONE",
+  "tag": "prd-daniel-ospina-tortoise-17108",
+  "worktree": "/home/cmux/tortoise/.worktrees/prd-17108"
+}
