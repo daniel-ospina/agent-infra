@@ -76,7 +76,7 @@ cat > "$PLIST" <<PL
     <string>$SHOME/harness/90029642b4a4/scripts/orchestrator-harness/launchd-controller.sh</string>
   </array>
   <key>EnvironmentVariables</key>
-  <dict><key>O</key><string>$O</string></dict>
+  <dict><key>O</key><string>$O</string><key>HARNESS_PIN_FILE</key><string>$SHOME/.harness-path</string></dict>
 </dict>
 </plist>
 PL
@@ -183,6 +183,28 @@ ck "the stable resolver is present and executable" "$([ -x "$O/orch-pin-exec.sh"
 RESOLVED="$(env HARNESS_PIN_FILE="$SHOME/.harness-path" /bin/bash "$O/orch-pin-exec.sh" --resolve-only 2>/dev/null)"
 ck "…and resolves to the pinned launchd-controller.sh" \
    "$([ "$RESOLVED" = "$SHOME/harness/$SHORT/scripts/orchestrator-harness/launchd-controller.sh" ] && echo 0 || echo 1)"
+# A stale plist carrying ORCH_ENTRY in its EnvironmentVariables must be repaired/verified under
+# that entry, not the ambient/default one.
+cat > "$PLIST" <<PL2
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.eldato.orchestrator-loop</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/bash</string>
+    <string>$SHOME/harness/90029642b4a4/scripts/orchestrator-harness/launchd-controller.sh</string>
+  </array>
+  <key>EnvironmentVariables</key>
+  <dict><key>O</key><string>$O</string><key>HARNESS_PIN_FILE</key><string>$SHOME/.harness-path</string><key>ORCH_ENTRY</key><string>orch-loop.sh</string></dict>
+</dict>
+</plist>
+PL2
+run
+ck "a stale plist with ORCH_ENTRY in its env is repaired (rc 0)" "$([ "$RC" -eq 0 ] && echo 0 || echo 1)"
+ck "…and rewritten to the stable resolver" "$(qF "<string>$O/orch-pin-exec.sh</string>" "$(cat "$PLIST" 2>/dev/null)" && echo 0 || echo 1)"
 
 echo
 echo "── §4 an ABSENT legacy stamp is not invented by a sync ──"

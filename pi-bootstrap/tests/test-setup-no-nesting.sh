@@ -702,8 +702,7 @@ harness-provenance.sh harness-refresh.sh harness-roles.sh install-drainer-timer.
 lane-artifacts.sh lane-env.sh lane-exec.sh lane-launch.sh lane-loop.sh lane-merge.sh
 lane-reap.sh lane-report-gate.sh lane.sh launchd-controller.sh launchd-cycle.sh live-ownership.sh mac-self-pin.sh mandate-preflight.sh
 media-holders.sh merge-one.sh merge-rate.sh merge-reminder.py merged-not-closed.sh multi-repo-controller.sh nochk-guard.sh
-plist-program.sh
-nochk-resolve.py nonblocking-dispatch.sh orch-loop.sh orch-pin-exec.sh orphaned-harness.sh park-human.sh pi-done-not-exited.py
+nochk-resolve.py nonblocking-dispatch.sh orch-loop.sh orch-pin-exec.sh orphaned-harness.sh park-human.sh pi-done-not-exited.py plist-program.sh
 pr-owner-liveness.sh pr-sickness.sh pr-state.sh provision-lane-registry.py rail-refusal.sh refresh-candidates.sh repo-authority.sh
 repo-target.sh report.sh reviewer-preflight.sh runner_autoscale.py selftest.sh spawn-gate.sh stall-fix.sh
 uv-env.sh verify-landing-chain.sh worker-terminal.sh wt-lifecycle.sh

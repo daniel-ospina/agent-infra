@@ -1293,15 +1293,18 @@ ck "12h: …and neither mode is ever reported as 'drifted' (never a byte claim a
 # did exactly that). When the pin is behind the ref, $O matches NEITHER the old record NOR the ref tip
 # — so the old code called a pin sync an UNCOMMITTED EDIT and printed "recover the edit". The live pin
 # tree named by HARNESS_PIN_FILE is the missing comparison.
-R15="$TMP/repo15"; D15="$TMP/run15"; PIN15="$TMP/pin15"
-mkdir -p "$R15/scripts/orchestrator-harness" "$D15" "$PIN15"
+R15="$TMP/repo15"; D15="$TMP/run15"
+mkdir -p "$R15/scripts/orchestrator-harness" "$D15"
 printf 'v1\n' > "$R15/scripts/orchestrator-harness/a.sh"
 ( cd "$R15" && $G init -q -b main . && $G add -A && $G commit -q -m c1 ) >/dev/null 2>&1
+C1SHA="$(git -C "$R15" rev-parse HEAD)"
 cp "$R15/scripts/orchestrator-harness/a.sh" "$D15/a.sh"
 bash "$HERE/harness-provenance.sh" write --o "$D15" --src "$R15/scripts/orchestrator-harness" >/dev/null 2>&1
 printf 'v2\n' > "$R15/scripts/orchestrator-harness/a.sh"
 ( cd "$R15" && $G add -A && $G commit -q -m c2 ) >/dev/null 2>&1
-cp "$R15/scripts/orchestrator-harness/a.sh" "$PIN15/a.sh"
+C2SHA="$(git -C "$R15" rev-parse HEAD)"
+git -C "$R15" worktree add --detach "$TMP/pinwt15" "$C2SHA" >/dev/null 2>&1
+PIN15="$TMP/pinwt15/scripts/orchestrator-harness"
 printf 'v3\n' > "$R15/scripts/orchestrator-harness/a.sh"
 ( cd "$R15" && $G add -A && $G commit -q -m c3 ) >/dev/null 2>&1
 cp "$PIN15/a.sh" "$D15/a.sh"                 # $O synced from the PIN (C2), record still at C1
@@ -1342,11 +1345,11 @@ ck "12m: …and classified STALE-RECORD (not NOT A REGULAR FILE)" \
    "$(if qF 'STALE-RECORD a.sh' "$OUT" && ! qF 'NOT A REGULAR FILE' "$OUT"; then echo 0; else echo 1; fi)"
 # Old untracked sync shape: .harness-path still names an OLDER pin tree while HARNESS-PIN names the
 # newer commit and its per-commit tree exists under HARNESS_PIN_DIR.
-C2SHA="$(git -C "$R15" rev-parse HEAD~1)"; OLD15="$TMP/oldpin15"
-mkdir -p "$OLD15"; printf 'v1\n' > "$OLD15/a.sh"
+git -C "$R15" worktree add --detach "$TMP/oldwt15" "$C1SHA" >/dev/null 2>&1
+OLD15="$TMP/oldwt15/scripts/orchestrator-harness"
 printf '%s\n' "$OLD15" > "$TMP/pinfile-old15"
-ROOT15="$TMP/pinroot15"; mkdir -p "$ROOT15/$(printf '%s' "$C2SHA" | cut -c1-12)/scripts/orchestrator-harness"
-cp "$PIN15/a.sh" "$ROOT15/$(printf '%s' "$C2SHA" | cut -c1-12)/scripts/orchestrator-harness/a.sh"
+ROOT15="$TMP/pinroot15"; mkdir -p "$ROOT15"
+git -C "$R15" worktree add --detach "$ROOT15/$(printf '%s' "$C2SHA" | cut -c1-12)" "$C2SHA" >/dev/null 2>&1
 printf '%s\n' "$C2SHA" > "$TMP/harness-pin15"
 OUT="$(HOME="$EMPTYHOME" CELL_HOME="" HARNESS_PIN_FILE="$TMP/pinfile-old15" \
   HARNESS_PIN="$TMP/harness-pin15" HARNESS_PIN_DIR="$ROOT15" \
@@ -1367,6 +1370,20 @@ printf '%s\n' "$PIN15" > "$HOME15/.harness-path"
 OUT="$(env -u HARNESS_PIN_FILE HOME="$HOME15" CELL_HOME="$EMPTYCELL15" HARNESS_PIN="" HARNESS_PIN_DIR="" bash "$DRIFT" --o "$D15" --repo "$R15" --ref main --rel scripts/orchestrator-harness --no-fetch 2>&1)"; RC=$?
 ck "12p: CELL_HOME without a pin record falls back to HOME (STALE-RECORD, rc=$RC)" \
    "$(if [ "$RC" -eq 1 ] && qF 'STALE-RECORD a.sh' "$OUT" && ! qF 'UNCOMMITTED EDIT' "$OUT"; then echo 0; else echo 1; fi)"
+# Stamp-only box whose pin record names $O itself must not excuse a hand edit as STALE-RECORD.
+STAMP16="$TMP/stamp16"; O16="$TMP/o16"; mkdir -p "$STAMP16/scripts/orchestrator-harness" "$O16"
+printf 'v1\n' > "$STAMP16/scripts/orchestrator-harness/a.sh"
+( cd "$STAMP16" && $G init -q -b main . && $G add -A && $G commit -q -m s1 ) >/dev/null 2>&1
+cp "$STAMP16/scripts/orchestrator-harness/a.sh" "$O16/a.sh"
+PAY16="$( ( cd "$O16" && for f in *.sh; do $SHA_CMD "$f"; done ) | $SHA_CMD | awk '{print $1}' )"
+printf '{"version":1,"surface":"laptop","commit":"%s","payloadSha256":"%s","agentInfraDirty":false}\n' \
+  "$(git -C "$STAMP16" rev-parse HEAD)" "$PAY16" > "$O16/.agent-infra-stamp.json"
+printf 'handedit\n' > "$O16/a.sh"
+printf '%s\n' "$O16" > "$TMP/pinfile-self16"
+OUT="$(HOME="$EMPTYHOME" CELL_HOME="" HARNESS_PIN="" HARNESS_PIN_DIR="" HARNESS_PIN_FILE="$TMP/pinfile-self16" \
+  bash "$DRIFT" --o "$O16" --repo "$STAMP16" --ref main --rel scripts/orchestrator-harness --no-fetch 2>&1)"; RC=$?
+ck "12s: stamp-only self-naming pin does not excuse a hand edit" \
+   "$(if [ "$RC" -eq 1 ] && qF 'UNCOMMITTED EDIT' "$OUT" && ! qF 'STALE-RECORD' "$OUT"; then echo 0; else echo 1; fi)"
 
 # ⛔ MEMBERSHIP IS READ FROM WHAT THE RUNNER EXECUTES, NOT FROM ITS TEXT (#2838). This check used to
 # grep the runner's SOURCE for its own `run_shard` row — the text of a list that no longer exists:

@@ -910,11 +910,8 @@ HARNESS_PIN="${HARNESS_PIN:-$HOME/.pi/agent/state/HARNESS-PIN}"
 # ⛔ THE INSTALLER'S OWN SOURCE IS NOT EVIDENCE OF THE PIN. `install.sh` runs from a checkout that may
 # be ahead of, behind, or off the pin's line; taking its directory as "the harness" is precisely how a
 # copy became the thing in service. It is used for ONE thing: locating the materialiser.
-# The ONE parser for a rendered plist's program: the pin block reads the INSTALLED job with it (to
-# find a live-only entrypoint) and the post-render assertion reads its own render with it. Two parsers
-# would let the two answers disagree.
-# The ONE parser lives in plist-program.sh, shared with mac-self-pin.sh (a second copy would let the
-# two answers about the installed job disagree).
+# The ONE parser for a rendered plist's program lives in plist-program.sh, shared with mac-self-pin.sh
+# so the installer and the stale-plist repair cannot disagree about what an installed job executes.
 [ -f "$HERE/plist-program.sh" ] || { echo "install.sh: plist-program.sh is missing beside install.sh" >&2; exit 78; }
 # shellcheck source=plist-program.sh
 . "$HERE/plist-program.sh"

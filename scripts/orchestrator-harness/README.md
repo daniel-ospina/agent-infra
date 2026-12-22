@@ -1440,9 +1440,10 @@ whose `ProgramArguments` still names a hash-pinned tree to the stable `$O/orch-p
 (it otherwise keeps running the old untracked `~/.pi/agent/state/mac-self-pin.sh`); after a deploy that
 seeded `$O` (so `$O/plist-program.sh` and `$O/repo-slug.sh` sit beside it), update the plist's
 `ProgramArguments` to `/bin/bash $O/mac-self-pin.sh`. Its `EnvironmentVariables` must carry
-`HARNESS_REPO=<agent-infra checkout>` (NOT the graded target `REPO`), plus the same `O`, `HARNESS_PIN`,
-`HARNESS_PIN_FILE`, `HARNESS_PIN_DIR` and non-default `MAC_SELF_PIN_PLIST` values the orchestrator-loop
-plist uses; then `launchctl bootout`/`bootstrap` that job and remove the untracked copy.
+`HARNESS_REPO=<agent-infra checkout>` (NOT the graded target `REPO`), `HOME`, `MAC_SELF_PIN_CELL_HOME`,
+`O`, `HARNESS_PIN`, `HARNESS_PIN_FILE` and `HARNESS_PIN_DIR` (the same values the orchestrator-loop
+plist/install rendered), plus `MAC_SELF_PIN_PLIST` when `HOME` is unset or the loop plist path is
+non-default; then `launchctl bootout`/`bootstrap` that job and remove the untracked copy.
 
 ⛔ **A stamp is only compared when the fold over `$O/*.sh` actually completed.** If any `*.sh` in the
 runtime is unreadable (a root-owned `0600` leftover, a script the repo no longer ships) or no
@@ -1617,7 +1618,7 @@ bytes"). Every drift token below names a problem; `current` names the absence of
 | `harness=behind:<sha12>` | (a) | the box is recorded from `<sha12>`, an **ancestor** of the ref: a known, deliberate state | redeploy when you mean to adopt the new tip |
 | `harness=diverged:<sha12>` | (a) | `<sha12>` is **not an ancestor** of the ref — the box runs code main does not carry | find out why before redeploying |
 | `harness=uncommitted-edit:<file>` | (a) | `$O` holds bytes **no deploy wrote** (`<file>` differs from the record) — a hand patch | **recover the patch first**: a redeploy destroys it (§4.1 refusal) |
-| `harness=behind:<sha12>` (pin-synced) | (a) | `$O`'s bytes match the live PIN tree named by `HARNESS_PIN_FILE`, not the record/ref — classified `STALE-RECORD` (an unrecorded sync, not a hand edit) and the record predates the ref | complete a deploy (a pin sync through `mac-self-pin.sh`/`deploy-harness.sh`) so the record catches up |
+| `harness=behind:<sha12>` — pin-synced subcase | (a) | `$O`'s bytes match a consistent live PIN tree (`HARNESS_PIN_FILE`, `HARNESS-PIN`, or `$O/HARNESS-PIN`), not the record/ref — classified `STALE-RECORD` (an unrecorded sync, not a hand edit) and the record predates the ref | complete a deploy (a pin sync through `mac-self-pin.sh`/`deploy-harness.sh`) so the record catches up |
 | `harness=source-dirty:<sha12>` | (a) | the record names `<sha12>` — **this** commit — but its own `sourceDirty=true` (or, for a legacy *stamp* record, `agentInfraDirty=true`) says the deploy was staged from a checkout with uncommitted changes, so `<sha12>` does **not** describe the bytes on the box | redeploy from a **clean** checkout: that is what makes the box identifiable at all |
 | `harness=incomplete:<file>` | (a) | the record names `<file>` and `$O` does not have it — the deployed tree is **incomplete**; nothing was edited and no byte differs | redeploy: it **creates** the file; nothing you wrote is discarded |
 | `harness=not-executable:<file>` | (b) — the **mode** half | the repo ships `<file>` **100755** at `$REF` and `$O`'s copy is **not executable**. Its bytes may be the ref's exactly — a mode is not in a blob, so no byte comparison can see this, and a bit lost **after** a good deploy (a restore, a `cp` without `-p`, a tarball, an `rsync` without `--perms`, a `core.fileMode=false` checkout) reads clean everywhere else. #4003's silent-disarm class: the loop execs a script the box cannot run | `chmod +x` the file(s) — the report prints the exact path — or redeploy, which writes the mode from git. ⛔ NOT `payload-differs`: nothing about the bytes is wrong, and that token's remedy names no mode |

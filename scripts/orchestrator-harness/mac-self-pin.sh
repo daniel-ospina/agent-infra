@@ -4,7 +4,7 @@
 # Replaces the operator-local, UNTRACKED `~/.pi/agent/state/mac-self-pin.sh` that synced `$O` from
 # `origin/main` and wrote `HARNESS-PIN` WITHOUT refreshing `$O/.harness-provenance` — so every file
 # the sync advanced looked like an UNCOMMITTED EDIT to `check-deployed-drift.sh` and 116 entries read
-# STALE-RECORD. It also left the installed launchd job pointing at an old hash-named pin tree.
+# STALE-RECORD, and left the installed launchd job pointing at an old hash-named pin tree.
 #
 # One pass:
 #   1. fetch the harness repo and resolve the target commit;
@@ -336,8 +336,10 @@ if ! _dout="$(HARNESS_REF="$SYNC_REF" bash "$DEPLOY" --src "$PIN_HARNESS" --o "$
   fatal "\$O was NOT verified against $TARGET_SHORT; pin sha record not written"
 fi
 printf '%s\n' "$_dout" | sed 's/^/  /'
-# The deploy has returned 0: $O and the pin dir record are at TARGET now, so never roll .harness-path
-# back to the old pin on a later record-write failure (split records / version skew).
+# The deploy has returned 0: $O is at TARGET while `.harness-path` is intentionally still at its
+# pre-run value (restored before deploy). The dir and sha records are advanced together only after
+# the race and provenance checks below; a later record-write failure must not roll back the pre-run
+# dir record.
 PIN_RECORD_TOUCHED=0
 # Race checks run BEFORE any record write: the dir record must still be the pre-run value we left
 # (or absent), and HARNESS_PIN must not have been advanced to a different commit by another actor.

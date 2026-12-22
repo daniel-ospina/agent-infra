@@ -3,6 +3,8 @@
 #
 # Sourced by install.sh and mac-self-pin.sh so the installer and the stale-plist repair
 # cannot disagree about which program an installed job executes. No top-level side effects.
+# ⛔ Flatten the file and match each <string> element with an awk loop (no word splitting): two
+# earlier parsers broke on one-line ProgramArguments arrays and on program paths containing spaces.
 plist_program() { # <plist> -> the program the job execs (first non-interpreter element, else `Program`)
   local flat args prog
   [ -f "$1" ] || return 0
