@@ -781,7 +781,7 @@ LSOF_BIN="${LSOF_BIN:-lsof}"
 RM_BIN="${RM_BIN:-rm}"
 TAR_BIN="${TAR_BIN:-tar}"
 # The walker the archive-signature gate uses (resolved once, like every other binary here). A seam
-# because the gate's failure arm — "the walk could not complete ⇒ RED" — has to be testable.
+# because the gate's failure arm — "the walk could not complete ⇒ preserve" — has to be testable.
 FIND_BIN="${REAP_WT_FIND_BIN:-find}"
 DATE_BIN="${DATE_BIN:-/bin/date}"
 STATE_DIR="${REAP_WT_STATE_DIR:-${HOME:-}/.pi/agent/state}"
@@ -1575,7 +1575,7 @@ lane_evidence_present() {
             # file), 137 (watchdog SIGKILL with no sentinel), 126/127 — all mean the probe never answered.
             # Reading those as absent skips the archive and the comparison and lets the removal proceed
             # over evidence nobody could read: the fail-open this gate exists to prevent.
-            if [ "$rc" != 1 ]; then printf '!unreadable'; return 3; fi
+            if [ "$rc" != 1 ]; then _evidence_note "presence-probe root=$e rc=$rc"; printf '!unreadable'; return 3; fi
         fi
     done
     printf '%s' "${out% }"
@@ -2233,7 +2233,7 @@ clean_gate() {
 # mid-edit when its PR auto-merged is the ordinary case).
 preserve_before_removal() { # <path> <sha> <branch> <reason>
     local path="$1" sha="$2" br="$3" why="$4"
-    local slug day dir ev ev_rc tarf out listed e rc ok=1 disc root mf
+    local slug day dir ev ev_rc ev_why tarf out listed e rc ok=1 disc root mf
     root="${PRESERVE_ROOT_RESOLVED:-$(preserve_dir_resolve)}" || {
         log "PRESERVE-FAIL $path no writable preserve root (configured '$REAP_WT_PRESERVE_DIR', fallbacks '${REAP_WT_PRESERVE_FALLBACKS:-<disabled>}') — nothing may be removed"
         return 1
@@ -2272,13 +2272,15 @@ preserve_before_removal() { # <path> <sha> <branch> <reason>
     fs_bounded "$REAP_WT_REMOVE_TIMEOUT" rm -f "$tarf" 2>/dev/null || true
 
     # ── the lane's own mandated evidence ─────────────────────────────────
-    ev="$(lane_evidence_present "$path")"; ev_rc=$?
+    : >"$out" 2>/dev/null || true
+    ev="$(EVIDENCE_ERR_FILE="$out" lane_evidence_present "$path")"; ev_rc=$?
     # ⛔ THE THIRD CALLER (review of #3422 round 12, P3): discarding the status here passed the
-    # `!unreadable` sentinel to `tar` as a MEMBER NAME — fail-closed, but red for the wrong reason and
-    # contradicting the invariant the other two call sites enforce.
+    # `!unreadable` sentinel to `tar` as a MEMBER NAME. An unanswered probe is a fail-closed PRESERVE
+    # (rc 2), not a capture failure: remove_one maps rc 2 to the late-preserve arm (#4906).
     if [ "$ev_rc" = 3 ]; then
-        log "PRESERVE-FAIL $path the lane-evidence probe could not answer before the archive — nothing removed, and this pass is RED"
-        rm -f "$out"; return 1
+        ev_why="$(head -1 "$out" 2>/dev/null)"
+        log "REMOVE-SKIP $path evidence-unreadable: the lane-evidence probe could not answer before the archive${ev_why:+ ($ev_why)} — nothing removed, preserved (fail-closed)"
+        rm -f "$out"; return 2
     fi
     if [ -n "$ev" ]; then
         # $ev is space-free ROOT names by construction (see IGNORED_LANE_EVIDENCE) — the same
@@ -2462,7 +2464,7 @@ _evidence_signature_emit() {
         # ⛔ BOUNDED, like every other stat on this path (review of #3422 round 12, P3): a bare
         # `[ -L ]`/`readlink` on a checkout whose mount has hung wedges the whole pass, and the
         # oneshot unit has no timeout — so the doctrine stated above `lane_evidence_present` has to
-        # hold HERE too. A `readlink` that fails is a walk that could not complete (RED), not a
+        # hold HERE too. A `readlink` that fails is a walk that could not complete (preserve), not a
         # `link r -> ` line that compares equal to itself forever.
         #
         # ⛔ AND "COULD NOT ANSWER" IS NOT "ABSENT" HERE EITHER (review of #3422 rounds 13/14). The
@@ -5338,7 +5340,7 @@ holder_recheck() {
 #         2 the removal-time re-check was not clean, OR lane evidence could not be walked ⇒ PRESERVE
 #           (the verdict is left in REMOVE_SKIP_VERDICT for the caller to print; nothing was removed).
 remove_one() {
-    local ev_archived ev_now ev_before ev_sig_before ev_sig_now sig_rc ev_rc ev_why
+    local ev_archived ev_now ev_before ev_sig_before ev_sig_now sig_rc ev_rc ev_why presv_rc
     local path="$1" sha="$2" br="${3:-}" why="${4:-}" presv=""
     local eph entry target out rc crumb cverdict cpay rcanon cwd_prev cwd_prev_degraded ps_prev
     out="$(mktemp "${TMPDIR:-/tmp}/pi-reap-rm.XXXXXX")" || return 1
@@ -5417,10 +5419,12 @@ remove_one() {
         # unwalkable evidence tree is a data-specific fail-closed PRESERVE (nothing removed, exit 0),
         # not a pass failure: one unreadable T3 worktree must not turn the hourly pass RED forever
         # (#4906). The checkout stays; the log carries the probe/root/rc detail.
-        ev_before="$(lane_evidence_present "$path")"; ev_rc=$?
+        : >"$out" 2>/dev/null || true
+        ev_before="$(EVIDENCE_ERR_FILE="$out" lane_evidence_present "$path")"; ev_rc=$?
         if [ "$ev_rc" = 3 ]; then
+            ev_why="$(head -1 "$out" 2>/dev/null)"
             REMOVE_SKIP_VERDICT="evidence-unreadable"
-            log "REMOVE-SKIP $path evidence-unreadable: the lane-evidence probe could not answer — nothing removed, preserved (fail-closed)"
+            log "REMOVE-SKIP $path evidence-unreadable: the lane-evidence probe could not answer${ev_why:+ ($ev_why)} — nothing removed, preserved (fail-closed)"
             rm -f "$out"; return 2
         fi
         # normalised to the manifest's own encoding: an EMPTY "no evidence" must not read as a
@@ -5438,10 +5442,16 @@ remove_one() {
                 rm -f "$out"; return 2
             fi
         fi
-        if ! presv="$(preserve_before_removal "$path" "$sha" "$br" "${why:-reclaimable}")"; then
+        presv="$(preserve_before_removal "$path" "$sha" "$br" "${why:-reclaimable}")"; presv_rc=$?
+        if [ "$presv_rc" != 0 ]; then
+            if [ "$presv_rc" = 2 ]; then
+                REMOVE_SKIP_VERDICT="evidence-unreadable"
+                log "REMOVE-SKIP $path evidence-unreadable: the lane-evidence probe could not answer at capture — nothing removed, preserved (fail-closed)"
+                rm -f "$out"; return 2
+            fi
             REMOVE_SKIP_VERDICT="preserve-failed"
             # ⛔ A FAILED CAPTURE IS A FAILED REMOVAL, NOT A BENIGN LATE PRESERVE (review of #3405
-            # round 2, P1). rc 2 means "the checkout changed, we kept it" — a routine pause. This is
+            # round 2, P1). rc 2 means "the evidence probe could not answer" (above). This is
             # "the gate could not do its job", so it must reach the caller's REMOVE-FAILED arm (rc 1
             # -> FAILED -> exit 4) and go RED. Otherwise an unwritable archive root makes the whole
             # class inert while every gate reads green: the defect this PR exists to remove.
@@ -5473,10 +5483,12 @@ remove_one() {
         # archive root, so a bare `sed` on it is the same unbounded open the rest of this block exists
         # to avoid — and it would wedge a oneshot unit with no timeout while the pass lock is held.
         ev_archived="$(fs_bounded_out "$REAP_WT_REMOVE_TIMEOUT" sed -n 's/^lane_evidence=//p' "$presv/manifest.txt" 2>/dev/null | head -1)"
-        ev_now="$(lane_evidence_present "$path")"; ev_rc=$?
+        : >"$out" 2>/dev/null || true
+        ev_now="$(EVIDENCE_ERR_FILE="$out" lane_evidence_present "$path")"; ev_rc=$?
         if [ "$ev_rc" = 3 ]; then
+            ev_why="$(head -1 "$out" 2>/dev/null)"
             REMOVE_SKIP_VERDICT="evidence-unreadable"
-            log "REMOVE-SKIP $path evidence-unreadable: the lane-evidence probe could not answer after the archive — nothing removed, preserved (the archive is kept)"
+            log "REMOVE-SKIP $path evidence-unreadable: the lane-evidence probe could not answer after the archive${ev_why:+ ($ev_why)} — nothing removed, preserved (the archive is kept)"
             rm -f "$out"; return 2
         fi
         [ -n "$ev_now" ] || ev_now="<none>"

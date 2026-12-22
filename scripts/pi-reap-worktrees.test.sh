@@ -1597,7 +1597,7 @@ assert_contains "$(cat "$T/$ENV_PV/reap.log")" "PRESERVE-DIR-FALLBACK" "G2z …a
 WT_MUT="$(add_named_wt "$REPO_PV" "$ENV_PV-mut" feat/g2z-mut)"
 mk_evidence "$WT_MUT" '# LANE REPORT\nmutant gate'
 MUT3="$T/$ENV_PV/pi-reap-worktrees.mutant-gate.sh"
-sed 's/if ! presv="\$(preserve_before_removal/if presv="$(preserve_before_removal/' "$REAPER" >"$MUT3"
+sed 's/if \[ "\$presv_rc" != 0 \]; then/if true; then/' "$REAPER" >"$MUT3"
 if cmp -s "$REAPER" "$MUT3"; then
     bad "G2z the GATE MUTANT DID NOT APPLY — the fail-closed arm is unverified"
 else
@@ -3627,7 +3627,7 @@ else
     READLINK_GUARD='readlink "$l")" || exit 3'
     case "$SIGFN" in
         *"$READLINK_GUARD"*)
-            ok "A21o an inner link's readlink that FAILS is a walk failure (RED), not a 'link -> ' line that compares equal to itself" ;;
+            ok "A21o an inner link's readlink that FAILS is a walk failure (preserve), not a 'link -> ' line that compares equal to itself" ;;
         *)
             bad "A21o the inner link's \`readlink\` fallback is GONE — a failing readlink would emit 'link X -> ' forever, equal to itself" ;;
     esac
@@ -3635,7 +3635,7 @@ fi
 LANEFN="$(awk '/^lane_evidence_present\(\) \{/{f=1} f{print} f&&/^}$/{exit}' "$REAPER")"
 case "$LANEFN" in
     *'if [ "$rc" != 1 ]'*)
-        ok "A21o the presence probe treats ONLY 1 as 'absent' (every other non-zero => !unreadable => RED)" ;;
+        ok "A21o the presence probe treats ONLY 1 as 'absent' (every other non-zero => !unreadable => preserve)" ;;
     *)
         bad "A21o the presence probe no longer means exactly 1 by 'absent' — a 137 would skip the archive" ;;
 esac
