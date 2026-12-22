@@ -344,6 +344,42 @@ ck "§5d …refreshed stamp record says relation current" "$(qF '"relation": "cu
 ck "§5d …refreshed stamp refCommit is the remote tip" "$(qF "\"refCommit\": \"$REMOTE8\"" "$STAMP8" && echo 0 || echo 1)"
 
 echo
+
+echo "── §5e a failed record install rolls back the records already installed (no split pins) ──"
+# Fail ONE destination of `mv` through a PATH shim, so the install of the second record fails AFTER
+# the first was installed. Without a rollback that leaves .harness-path naming the new pin while the
+# sha records name the previous commit — the exact split the whole write ordering exists to avoid.
+O9="$T/o9"; P9="$T/pin9"
+REAL_MV="$(command -v mv)"
+SHIMMV="$T/shim-mv"; mkdir -p "$SHIMMV"
+printf '#!/usr/bin/env bash\nlast=""\nfor a in "$@"; do last="$a"; done\nif [ -n "${FAIL_MV_DEST:-}" ] && [ "$last" = "$FAIL_MV_DEST" ]; then exit 1; fi\nexec %s "$@"\n' "$REAL_MV" > "$SHIMMV/mv"
+chmod +x "$SHIMMV/mv"
+run9() { # run9 [fail-mv-destination]
+  OUT="$(env -u CELL_HOME -u HARNESS -u HARNESS_REF -u AI_MAIN -u REPO -u REPO_CANDIDATES \
+    FAIL_MV_DEST="${1:-}" PATH="$SHIMMV:$PATH" \
+    HOME="$SHOME" O="$O9" MAC_SELF_PIN_REPO="$R" \
+    HARNESS_PIN_DIR="$P9/harness" HARNESS_PIN_FILE="$P9/.harness-path" HARNESS_PIN="$P9/HARNESS-PIN" \
+    MAC_SELF_PIN_PLIST="$T/no-plist" MAC_SELF_PIN_NO_PLIST=1 MAC_SELF_PIN_FETCH=0 \
+    MAC_SELF_PIN_CELL_HOME="$SHOME" bash "$SELF" 2>&1)"; RC=$?
+}
+run9
+ck "§5e baseline sync succeeds (rc 0)" "$([ "$RC" -eq 0 ] && echo 0 || echo 1)"
+P9_OLD_PATH="$(head -n1 "$P9/.harness-path" 2>/dev/null)"
+P9_OLD_SHA="$(head -n1 "$P9/HARNESS-PIN" 2>/dev/null)"
+printf '#!/usr/bin/env bash\necho claims v7\n' > "$H/claims.sh"
+( cd "$R" && $G add -A && $G commit -q -m advance7 && $G update-ref refs/remotes/origin/main HEAD ) >/dev/null 2>&1
+run9 "$P9/HARNESS-PIN"
+ck "§5e a failed second record install makes the run FAIL (non-zero)" "$([ "$RC" -ne 0 ] && echo 0 || echo 1)"
+ck "§5e …and .harness-path is rolled back to the last VERIFIED pin" \
+   "$([ "$(head -n1 "$P9/.harness-path" 2>/dev/null)" = "$P9_OLD_PATH" ] && echo 0 || echo 1)"
+ck "§5e …and HARNESS-PIN is still the last VERIFIED commit" \
+   "$([ "$(head -n1 "$P9/HARNESS-PIN" 2>/dev/null)" = "$P9_OLD_SHA" ] && echo 0 || echo 1)"
+ck "§5e …and \$O/HARNESS-PIN is still the last VERIFIED commit" \
+   "$([ "$(head -n1 "$O9/HARNESS-PIN" 2>/dev/null)" = "$P9_OLD_SHA" ] && echo 0 || echo 1)"
+ck "§5e …and no staged temp file is left behind" \
+   "$(if ls "$P9"/.*.tmp.* >/dev/null 2>&1 || ls "$O9"/.*.tmp.* >/dev/null 2>&1; then echo 1; else echo 0; fi)"
+
+echo
 echo "── §6 this suite is REGISTERED as a shard (the ONE list both CI lanes run) ──"
 LIST="$(bash "$SHARDS" --list 2>/dev/null)"
 ck "run-bash-shards.sh --list carries this suite" \

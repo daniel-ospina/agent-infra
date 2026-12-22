@@ -140,8 +140,13 @@ TARGET_SHORT="$(printf '%s' "$TARGET" | cut -c1-12)"
 # verified/mended below.
 WANT_PIN_HARNESS="$HARNESS_PIN_DIR/$(printf '%s' "$TARGET" | cut -c1-12)/scripts/orchestrator-harness"
 
-write_record() { # write_record <path> <content>
+# Stage a record write beside its target: create+write+chmod the temp WITHOUT touching the target.
+# Leaves the temp path in STAGE_TMP; staging every temp first means a full-disk/permission
+# failure lands while all three records still agree.
+STAGE_TMP=""
+stage_record() { # stage_record <path> <content>
   local p="$1" c="$2" d tmp
+  STAGE_TMP=""
   d="$(dirname "$p")"
   mkdir -p "$d" 2>/dev/null || { err "cannot create $(dirname "$p")"; return 1; }
   if [ -L "$p" ] || { [ -e "$p" ] && [ ! -f "$p" ]; }; then
@@ -151,13 +156,65 @@ write_record() { # write_record <path> <content>
   tmp="$(mktemp "$d/.$(basename "$p").tmp.XXXXXX" 2>/dev/null)" || { err "cannot create temp beside $p"; return 1; }
   if ! printf '%s\n' "$c" > "$tmp"; then rm -f "$tmp"; err "cannot write $tmp"; return 1; fi
   chmod 0644 "$tmp" 2>/dev/null || true
-  if ! mv -f "$tmp" "$p"; then rm -f "$tmp"; err "cannot install $p"; return 1; fi
+  STAGE_TMP="$tmp"
 }
 
+write_record() { # write_record <path> <content>
+  stage_record "$1" "$2" || return 1
+  if ! mv -f "$STAGE_TMP" "$1"; then rm -f "$STAGE_TMP"; err "cannot install $1"; return 1; fi
+}
+
+# Advance all three pin records as ONE unit: stage every temp before installing any, and if an
+# install fails, restore the targets already replaced. A partial install would leave
+# .harness-path (which launchd executes) naming the new pin while the sha records name the old one.
 write_records_target() {
-  write_record "$HARNESS_PIN_FILE" "$PIN_HARNESS" || return 1
-  write_record "$HARNESS_PIN" "$TARGET" || return 1
-  write_record "$O/HARNESS-PIN" "$TARGET" || return 1
+  local -a p c s v t
+  local i j
+  p=("$HARNESS_PIN_FILE" "$HARNESS_PIN" "$O/HARNESS-PIN")
+  c=("$PIN_HARNESS" "$TARGET" "$TARGET")
+  i=0
+  while [ "$i" -lt 3 ]; do
+    if [ -L "${p[$i]}" ] || { [ -e "${p[$i]}" ] && [ ! -f "${p[$i]}" ]; }; then
+      err "refusing to write pin record ${p[$i]} — it is not a regular file"
+      return 1
+    fi
+    if [ -f "${p[$i]}" ]; then
+      s[$i]="regular"; v[$i]="$(cat "${p[$i]}" 2>/dev/null || true)"
+    else
+      s[$i]="absent"; v[$i]=""
+    fi
+    i=$((i + 1))
+  done
+  t=()
+  i=0
+  while [ "$i" -lt 3 ]; do
+    if ! stage_record "${p[$i]}" "${c[$i]}"; then
+      if [ "${#t[@]}" -gt 0 ]; then for j in "${t[@]}"; do rm -f "$j"; done; fi
+      if [ -n "$STAGE_TMP" ]; then rm -f "$STAGE_TMP"; fi
+      return 1
+    fi
+    t[$i]="$STAGE_TMP"
+    i=$((i + 1))
+  done
+  i=0
+  while [ "$i" -lt 3 ]; do
+    if ! mv -f "${t[$i]}" "${p[$i]}"; then
+      err "cannot install ${p[$i]}"
+      j=$i
+      while [ "$j" -lt 3 ]; do rm -f "${t[$j]}"; j=$((j + 1)); done
+      j=0
+      while [ "$j" -lt "$i" ]; do
+        if [ "${s[$j]}" = "regular" ]; then
+          write_record "${p[$j]}" "${v[$j]}" || err "could not restore ${p[$j]}"
+        else
+          rm -f "${p[$j]}" 2>/dev/null || err "could not restore the absent ${p[$j]}"
+        fi
+        j=$((j + 1))
+      done
+      return 1
+    fi
+    i=$((i + 1))
+  done
 }
 rollback_records_pre() {
   case "$PREV_PIN_RECORD_STATE" in
