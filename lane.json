@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/review-4921-unified-agents.log"
+    },
+    {
+      "kind": "branch",
+      "value": "feat/4918-unified-harness-agents"
+    },
+    {
+      "kind": "sha",
+      "value": "8983c6cd69767c02e94a434f817e6808db69b572"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/agent-infra-main/.worktrees/review-4921-unified-agents"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 1771,
+  "ended_at": 1797920396,
+  "exit_code": 0,
+  "heartbeat_at": 1797920396,
+  "host": "pi-cell-3",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-3.kbg-review-4921-unified-agents-1797918625-p2994071-ffd014e6",
+  "lease_until": 1797956996,
+  "pid": 2994071,
+  "reason": null,
+  "repo": "daniel-ospina/agent-infra",
+  "schema": 1,
+  "started_at": 1797918625,
+  "state": "DONE",
+  "tag": "review-4921-unified-agents",
+  "worktree": "/home/cmux/agent-infra-main/.worktrees/review-4921-unified-agents"
+}
