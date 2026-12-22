@@ -211,6 +211,16 @@ set -uo pipefail
 # reads /proc/<pid>/environ, the EXEC-TIME environment block (proc_pid_environ(5)), so a
 # shell `unset KIND` cannot scrub it: every rail vector here would be refused by the guard
 # under test. Refuse up front (EX_CONFIG) instead of failing wholesale.
+_prfix_scope_active() {
+  local line path
+  if [ -r /proc/self/cgroup ]; then # portability-ok: Linux-only cgroup v2 identity boundary; guarded by readability
+    while IFS= read -r line; do
+      case "$line" in *::*) path="${line#*::}" ;; *) continue ;; esac
+      case "$path" in */eldato-prfix-*) return 0 ;; esac
+    done < /proc/self/cgroup # portability-ok: guarded by the /proc readability test above
+  fi
+  return 1
+}
 _prfix_ancestor() {
   local pid="${PPID:-0}" depth=0 ppid entry statline _pps
   while [ -n "$pid" ] && [ "$pid" -gt 1 ] 2>/dev/null && [ "$depth" -lt 64 ]; do
@@ -234,7 +244,7 @@ _prfix_ancestor() {
   done
   return 1
 }
-if _prfix_ancestor; then
+if _prfix_ancestor || _prfix_scope_active; then
   printf '\n❌ %s REFUSES TO RUN UNDER A KIND=prfix WORKER\n\n   The #4704 ancestor guard reads /proc/<pid>/environ (the EXEC-TIME environment block),\n   so `unset KIND` cannot scrub it — every rail vector here would be refused by the\n   guard under test. Run this suite from a non-prfix shell (a lane/fixer worker or CI),\n   not from inside a KIND=prfix repair worker.\n' "tests/admin-merge/run.sh" >&2
   exit 78   # EX_CONFIG — a refusal, not a test failure
 fi
@@ -304,7 +314,7 @@ fail() { checks=$((checks + 1)); echo "   ❌ $1"; failures=$((failures + 1)); }
 # is the defect under test, arriving through the test harness. So it is DROPPED here,
 # once, and a scenario that needs an ambient value sets it for its own invocation
 # (the run_* helpers pass it through when it is present).
-unset GH_REPO
+unset GH_REPO PRFIX_SCOPE_FILE PRFIX_SCOPE_ID PRFIX_SCOPE_CGROUP PRFIX_SCOPE_PARENT_CGROUP
 
 # ── #4704: KIND=prfix refuses the rail before any API call or merge ─────────
 _prfix_rc=0
@@ -330,6 +340,21 @@ if command -v setsid >/dev/null 2>&1; then
   fi
 else
   pass "#4704 admin-merge scope marker setsid test skipped (setsid unavailable)"
+fi
+
+_ADM_FMK="$TMP/prfix-scope-fd-$$"
+printf 'scope=eldato-prfix-fd-%s\nuid=%s\nkind=prfix\n' "$$" "$(id -u)" > "$_ADM_FMK"
+if command -v setsid >/dev/null 2>&1 && [ -d /proc/$$/fd ]; then
+  _adm_frcf="$TMP/prfix-fd.rc"; _adm_ferrf="$TMP/prfix-fd.err"; rm -f "$_adm_frcf" "$_adm_ferrf"
+  bash -c 'exec 219< "$1"; setsid -f bash -c '\''env -u KIND -u PRFIX_SCOPE_FILE bash "$1" 1 >/dev/null 2>"$2"; echo $? >"$3"'\'' _ "$2" "$3" "$4"; i=0; while [ ! -f "$4" ] && [ "$i" -lt 200 ]; do sleep 0.05; i=$((i+1)); done' _ "$_ADM_FMK" "$ADM" "$_adm_ferrf" "$_adm_frcf"
+  _adm_frc="$(cat "$_adm_frcf" 2>/dev/null || echo 99)"
+  if [ "$_adm_frc" -eq 1 ] && grep -q '#4704 REFUSED' "$_adm_ferrf" 2>/dev/null; then
+    pass "#4704 inherited-fd lease refuses admin-merge.sh after setsid -f + KIND + PRFIX_SCOPE_FILE scrub (rc=$_adm_frc)"
+  else
+    fail "#4704 inherited-fd lease did not refuse admin-merge.sh after setsid (rc=$_adm_frc)"
+  fi
+else
+  pass "#4704 admin-merge inherited-fd setsid test skipped (setsid or /proc fd unavailable)"
 fi
 
 _cgown="$(awk -F: '$1=="0" && $2=="" {print $3; exit}' /proc/self/cgroup 2>/dev/null || true)" # portability-ok: cgroup v2 Linux-only; result used only when dir is writable

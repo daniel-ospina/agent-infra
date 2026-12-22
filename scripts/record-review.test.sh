@@ -7943,13 +7943,13 @@ fi
 #     → :2482 :4186 :6501 :6613, plus a comment mention at :2356) and the
 #     same four PREDICATE sites are at head
 #     (`grep -n 'grep -qxF' scripts/record-review.sh` prints all four PREDICATE lines at head —
-#     CITE-CHECK: :5107 :6995 :9572 :9746, plus a comment mention at :4913; `14.1c-CITE` below
+#     CITE-CHECK: :5134 :7022 :9599 :9773, plus a comment mention at :4913; `14.1c-CITE` below
 #     re-derives these numbers, so they cannot rot silently): in #3168's diff the only
 #     hunk at `post_marker()` (:4972) ADDS A COMMENT — this PR does not touch
 #     `post_marker()` at all — and the
-#     predicate line beside it (CITE-CHECK: :5107) is CONTEXT, not a change.
+#     predicate line beside it (CITE-CHECK: :5134) is CONTEXT, not a change.
 #     WHAT THE VECTOR BELOW ACTUALLY PINS: the BODY-APPEND site
-#     (`if ! grep -qxF -- "$MARKER" <<<"$BODY"`; on main at bd1b205d :6501 — at head CITE-CHECK: :9572). It is a
+#     (`if ! grep -qxF -- "$MARKER" <<<"$BODY"`; on main at bd1b205d :6501 — at head CITE-CHECK: :9599). It is a
 #     MAIN-REGRESSION pin — reverting this PR leaves 14.1c GREEN, and 14.10f is a
 #     main-regression pin for the same reason. Keeping them is right (main's
 #     anchoring should not silently regress); calling them evidence about this diff
@@ -7975,7 +7975,7 @@ fi
 #     `:6625` / `:6770` at `dc7e3ae99`, `:6634` / `:6779` at `921109de2` and `:6639` / `:6796` at
 #     `17551325e` as comment blocks were added above them, while the CITES beside them still read
 #     `:6625` / `:6770` at all three — that divergence IS the rot this paragraph describes — and at
-#     this head the predicates are `:9572` / `:9746` — CITE-CHECK: :9572 :9746 — re-derived by the
+#     this head the predicates are `:9599` / `:9773` — CITE-CHECK: :9599 :9773 — re-derived by the
 #     guard below, like every other head cite of a predicate). One
 #     lane's response was to delete the numbers — which removes the rot but also removes the
 #     reader's target. Both intents are kept here: the number stays, and it is CHECKED.
@@ -8884,7 +8884,7 @@ assert_eq "$REC_BEFORE_14B" "$(cat "$F_HOME/.pi/agent/reviews/daniel-ospina-agen
 #       next reader does not mistake it for evidence about this diff. The predicate must
 #       match the gate's line-anchored `^…$` admission, exactly like the three other
 #       sites already anchored on main (bd1b205d :4186 :6501 :6613) — the same four that the grep
-#       above prints at head, CITE-CHECK: :6995 :9572 :9746 (`14.1c-CITE` re-derives the triple).
+#       above prints at head, CITE-CHECK: :7022 :9599 :9773 (`14.1c-CITE` re-derives the triple).
 #       ⛔ ASSERTS THE TRANSPORT (a PATCH was issued), not the exit code: the destructive
 #       mutant also exited 0.
 if [ -n "${QB_LINE:-}" ]; then
@@ -10469,7 +10469,7 @@ run_record_delta $ED3 "$DG_HEAD" "delta:$DG_BASE..$DG_HEAD+comment:42510601" \
 assert_eq "$RECORD_RC" "3" "20d3 a verdict predating the newest AUTHORED commit is refused (rc 3)"
 [ ! -f "$(Q2 $ED3)" ] && ok "20d3 no record written" || bad "20d3 a record was written for a verdict that never saw the authored work"
 # 20d4 an UNREADABLE base refuses rather than classifying itself.
-ED4=425107; rm -f "$(Q2 $ED4)"
+ED4=425134; rm -f "$(Q2 $ED4)"
 run_record_delta $ED4 "$DG_HEAD" "delta:$DG_A1..$DG_HEAD" STUB_BASE_PAIR_FAIL=1
 assert_eq "$RECORD_RC" "3" "20d4 an unreadable BASE refuses (rc 3, no self-classification)"
 assert_contains "$RECORD_ERR" "could not read the PR's BASE" "20d4 the refusal names the missing input"
@@ -15914,6 +15914,77 @@ if command -v setsid >/dev/null 2>&1; then
     [ ! -f "$(Q2 "$ARM")" ] && ok "#4704 no record written under the scope marker" || bad "#4704 a record was written despite the scope marker"
 else
     ok "#4704 setsid -f marker test skipped (setsid unavailable on this host)"
+fi
+
+# Inherited-fd lease (#4704): the dispatcher holds the marker open on a high fd, so a
+# descendant that scrubs BOTH KIND and PRFIX_SCOPE_FILE still resolves the lease.
+ARMF=470421
+rm -f "$(Q2 "$ARMF")"; : > "$LOG"
+FD_MARKER="$T/prfix-scope-fd-$ARMF"
+printf 'scope=eldato-prfix-fd-%s\nuid=%s\nkind=prfix\n' "$$" "$(id -u)" > "$FD_MARKER"
+if command -v setsid >/dev/null 2>&1 && [ -d /proc/$$/fd ]; then
+    cat > "$T/fd-scope-probe.sh" <<'FDPROBE'
+#!/usr/bin/env bash
+exec 219< "$1" || exit 91
+setsid -f bash -c 'env -u KIND -u PRFIX_SCOPE_FILE bash "$1" "$2" "$3" clean daniel-ospina/agent-infra --evidence comment:7391001 >"$4" 2>"$5"; echo $? >"$6"' _ "$2" "$3" "$4" "$5" "$6" "$7"
+i=0
+while [ ! -f "$7" ] && [ "$i" -lt 200 ]; do sleep 0.05; i=$((i+1)); done
+FDPROBE
+    chmod +x "$T/fd-scope-probe.sh"
+    (
+        export HOME="$F_HOME" PATH="$T/bin:$PATH" GH_STUB_LOG="$LOG"
+        export STUB_EVIDENCE_PR="$ARMF" STUB_EVIDENCE_REPO="daniel-ospina/agent-infra"
+        unset PRFIX_SCOPE_FILE PRFIX_SCOPE_ID
+        rm -f "$T/fd-out-$ARMF" "$T/fd-err-$ARMF" "$T/fd-rc-$ARMF"
+        bash "$T/fd-scope-probe.sh" "$FD_MARKER" "$RECORD" "$ARMF" "$SHA" "$T/fd-out-$ARMF" "$T/fd-err-$ARMF" "$T/fd-rc-$ARMF"
+    ) 2>/dev/null
+    assert_eq "$(cat "$T/fd-rc-$ARMF" 2>/dev/null || echo 99)" "3" "#4704 inherited-fd lease blocks clean mint after setsid -f + KIND + PRFIX_SCOPE_FILE scrub (exit 3)"
+    assert_contains "$(cat "$T/fd-err-$ARMF" 2>/dev/null || true)" "KIND=prfix REFUSED" "#4704 …and the inherited-fd refusal names prfix"
+    [ ! -f "$(Q2 "$ARMF")" ] && ok "#4704 no record written under the inherited-fd lease" || bad "#4704 a record was written despite the inherited-fd lease"
+else
+    ok "#4704 inherited-fd marker test skipped (setsid or /proc fd unavailable on this host)"
+fi
+
+# Cgroup migration + env scrub (#4704): even a descendant that moves itself to the parent
+# cgroup and scrubs the env stays bound by the inherited-fd lease.
+ARMC=470422
+rm -f "$(Q2 "$ARMC")"; : > "$LOG"
+_migbase=""
+if [ -r /proc/self/cgroup ]; then # portability-ok: Linux-only cgroup v2 identity boundary; guarded by readability
+    _migown="$(awk -F: '$1=="0" && $2=="" {print $3; exit}' /proc/self/cgroup 2>/dev/null || true)" # portability-ok: guarded by the /proc readability test above
+    [ -n "$_migown" ] && [ -d "/sys/fs/cgroup$_migown" ] && [ -w "/sys/fs/cgroup$_migown" ] && _migbase="/sys/fs/cgroup$_migown"
+fi
+if [ -n "$_migbase" ] && command -v setsid >/dev/null 2>&1 && [ -d /proc/$$/fd ]; then
+    CGM="$_migbase/eldato-prfix-migrate-$$"
+    if mkdir "$CGM" 2>/dev/null; then
+        MIG_MARKER="$T/prfix-scope-mig-$ARMC"
+        printf 'scope=eldato-prfix-mig-%s\nuid=%s\nkind=prfix\n' "$$" "$(id -u)" > "$MIG_MARKER"
+        cat > "$T/migrate-probe.sh" <<'MIGPROBE'
+#!/usr/bin/env bash
+exec 219< "$1" || exit 91
+printf '%s\n' "$$" > "$2/cgroup.procs" || exit 92
+printf '%s\n' "$$" > "$3/cgroup.procs" || exit 93
+setsid -f bash -c 'env -u KIND -u PRFIX_SCOPE_FILE bash "$1" "$2" "$3" clean-micro daniel-ospina/agent-infra >"$4" 2>"$5"; echo $? >"$6"' _ "$4" "$5" "$6" "$7" "$8" "$9"
+i=0
+while [ ! -f "$9" ] && [ "$i" -lt 200 ]; do sleep 0.05; i=$((i+1)); done
+MIGPROBE
+        (
+            export HOME="$F_HOME" PATH="$T/bin:$PATH" GH_STUB_LOG="$LOG"
+            export STUB_EVIDENCE_PR="$ARMC" STUB_EVIDENCE_REPO="daniel-ospina/agent-infra"
+            export STUB_FILES="docs/notes.md"
+            unset PRFIX_SCOPE_FILE PRFIX_SCOPE_ID
+            rm -f "$T/mig-out-$ARMC" "$T/mig-err-$ARMC" "$T/mig-rc-$ARMC"
+            bash "$T/migrate-probe.sh" "$MIG_MARKER" "$CGM" "$_migbase" "$RECORD" "$ARMC" "$SHA" "$T/mig-out-$ARMC" "$T/mig-err-$ARMC" "$T/mig-rc-$ARMC"
+        ) 2>/dev/null
+        assert_eq "$(cat "$T/mig-rc-$ARMC" 2>/dev/null || echo 99)" "3" "#4704 migrating out of the prfix cgroup + env scrub still blocked by inherited-fd lease (exit 3)"
+        assert_contains "$(cat "$T/mig-err-$ARMC" 2>/dev/null || true)" "KIND=prfix REFUSED" "#4704 …and the migrated-descendant refusal names prfix"
+        [ ! -f "$(Q2 "$ARMC")" ] && ok "#4704 no record written by a cgroup-migrated descendant" || bad "#4704 a record was written by a cgroup-migrated descendant"
+        rmdir "$CGM" 2>/dev/null || true
+    else
+        ok "#4704 cgroup-migration test skipped (could not create $_migbase test scope)"
+    fi
+else
+    ok "#4704 cgroup-migration test skipped (no writable cgroup/setsid/proc fd)"
 fi
 
 # Marker with a FOREIGN uid must not block a normal caller.

@@ -2171,16 +2171,43 @@ function prfixScan(command: string, vars: Map<string, string>, depth: number, in
   const positionalAll = /^\$(?:@|\*|\{@\}|\{\*\})$/;
   const positionalAt = /\$(?:@|\*|\{@\}|\{\*\})/g;
   const argZeroAt = /\$(?:0|\{0\})/g;
+  const positionalSlice = /^\$\{([@*]):([0-9]+)(?::([0-9]+))?\}$/;
+  const sliceValues = (at: string, startRaw: string, lenRaw: string | undefined, pos: string[], zero: string): string[] => {
+    const start = Number(startRaw);
+    const all = start === 0 ? [zero, ...pos] : pos.slice(start - 1);
+    if (lenRaw === undefined) return all;
+    return all.slice(0, Number(lenRaw));
+  };
+  const shellQuoteWord = (w: string): string =>
+    /^[A-Za-z0-9_@%+=:,./-]+$/.test(w) ? w : `'${w.replace(/'/g, `'\\''`)}'`;
+  const expandPositionalText = (text: string, pos: string[], zero: string): string => {
+    if (pos.length === 0 && !zero) return text;
+    const q = (arr: string[]): string => arr.map(shellQuoteWord).join(" ");
+    return text
+      .replace(/\$\{([@*]):([0-9]+)(?::([0-9]+))?\}/g, (_m, at: string, startRaw: string, lenRaw: string | undefined) =>
+        q(sliceValues(at, startRaw, lenRaw, pos, zero)))
+      .replace(/\$\{([0-9]+)\}/g, (_m, nRaw: string) => {
+        const n = Number(nRaw);
+        const v = n === 0 ? zero : (pos[n - 1] ?? "");
+        return shellQuoteWord(v);
+      })
+      .replace(/\$\{[@*]\}/g, () => q(pos));
+  };
   const expandPositionalWords = (word: string): string[] => {
     if (positional.length === 0 && !argZero) return [word];
+    const sm = word.match(positionalSlice);
+    if (sm) return sliceValues(sm[1], sm[2], sm[3], positional, argZero);
     if (argZero && /^\$(?:0|\{0\})$/.test(word)) return [argZero];
     if (positionalAll.test(word)) return positional.slice();
-    if (!/\$(?:[0-9]|\{[0-9]+\}|@|\*|\{@\}|\{\*\})/.test(word)) return [word];
-    const replaced = word.replace(/\$\{([0-9]+)\}|\$([0-9]+)/g, (_m, a: string | undefined, b: string | undefined) => {
-      const idx = Number(a ?? b);
-      if (idx === 0) return argZero;
-      return positional[idx - 1] ?? "";
-    }).replace(argZeroAt, argZero).replace(positionalAt, positional.join(" "));
+    if (!/\$(?:[0-9]|\{[0-9]+\}|@|\*|\{@\}|\{\*\})|\$\{[@*]:[0-9]/.test(word)) return [word];
+    const replaced = word
+      .replace(/\$\{([@*]):([0-9]+)(?::([0-9]+))?\}/g, (_m, at: string, startRaw: string, lenRaw: string | undefined) =>
+        sliceValues(at, startRaw, lenRaw, positional, argZero).join(" "))
+      .replace(/\$\{([0-9]+)\}|\$([0-9]+)/g, (_m, a: string | undefined, b: string | undefined) => {
+        const idx = Number(a ?? b);
+        if (idx === 0) return argZero;
+        return positional[idx - 1] ?? "";
+      }).replace(argZeroAt, argZero).replace(positionalAt, positional.join(" "));
     return [replaced];
   };
   const assignmentRe = /^[A-Za-z_][A-Za-z0-9_]*(?:\[[^\]]*\])?\+?=/;
@@ -2416,8 +2443,9 @@ function prfixScan(command: string, vars: Map<string, string>, depth: number, in
           // it runs rather than as the literal `$@` the old slice stopped at.
           const arg0 = words[k + 1] ?? "";
           const posArgs = words.slice(k + 2);
-          if (payload.trim()) {
-            const inner = recurse(payload, posArgs, arg0);
+          const expandedPayload = expandPositionalText(payload, posArgs, arg0);
+          if (expandedPayload.trim()) {
+            const inner = recurse(expandedPayload, posArgs, arg0);
             if (inner) return inner;
           }
           break;

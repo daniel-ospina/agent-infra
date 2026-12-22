@@ -995,27 +995,54 @@
 set -uo pipefail
 
 # #4704 — dispatcher-carried identity boundary. On Linux the prfix dispatcher
-# puts the worker in a cgroup v2 scope named `eldato-prfix-*`; cgroup membership
-# is inherited by every descendant and survives setsid(2) and environment
-# scrubbing, so it cannot be shed by re-parenting. Hosts without cgroup v2
-# (macOS) fall back to the dispatcher-written lease marker; the ancestor walk
-# below stays best-effort.
+# puts the worker in a cgroup v2 scope named `eldato-prfix-*`; membership is
+# inherited by every descendant and survives setsid(2) and environment scrubbing.
+# The dispatcher also holds the lease marker open on an inherited fd, so an
+# env-scrubbed or migrated descendant still resolves the lease without trusting
+# PRFIX_SCOPE_FILE (which remains a fallback for hosts/filesystems with no
+# inheritable fd; the ancestor walk below stays best-effort).
+# Stated residual: a same-uid process that explicitly closes every inherited fd
+# AND migrates itself to a writable ancestor cgroup.procs can shed the kernel
+# facts too; no in-process primitive prevents a same-uid process from closing its
+# own descriptors or writing its delegated parent cgroup.
+prfix_marker_valid() {
+  local m="${1:-}" uid
+  [ -n "$m" ] && [ -f "$m" ] && [ -r "$m" ] || return 1
+  uid="$(id -u 2>/dev/null || true)"
+  [ -n "$uid" ] && grep -qx "uid=$uid" "$m" 2>/dev/null \
+    && grep -Eq '^scope=eldato-prfix-[A-Za-z0-9._-]+$' "$m" 2>/dev/null
+}
+
 prfix_scope_active() {
-  local line path f uid
+  local line path _fd _t _lsof
   if [ -r /proc/self/cgroup ]; then # portability-ok: /proc/self/cgroup is Linux-only; readable-guarded, absent on macOS
     while IFS= read -r line; do
       case "$line" in *::*) path="${line#*::}" ;; *) continue ;; esac
       case "$path" in */eldato-prfix-*) return 0 ;; esac
     done < /proc/self/cgroup # portability-ok: guarded by the /proc readability test above
   fi
-  f="${PRFIX_SCOPE_FILE:-}"
-  if [ -n "$f" ] && [ -f "$f" ] && [ -r "$f" ]; then
-    uid="$(id -u 2>/dev/null || true)"
-    if [ -n "$uid" ] && grep -qx "uid=$uid" "$f" 2>/dev/null \
-       && grep -Eq '^scope=eldato-prfix-[A-Za-z0-9._-]+$' "$f" 2>/dev/null; then
-      return 0
-    fi
+  if [ -d "/proc/$$/fd" ]; then
+    for _fd in "/proc/$$/fd"/*; do
+      [ -L "$_fd" ] || continue
+      _t="$(readlink "$_fd" 2>/dev/null || true)"
+      if prfix_marker_valid "$_t"; then return 0; fi
+    done
   fi
+  if [ -e /dev/fd/219 ]; then
+    _t="$(readlink /dev/fd/219 2>/dev/null || true)"
+    if prfix_marker_valid "$_t"; then return 0; fi
+  fi
+  if command -v lsof >/dev/null 2>&1; then
+    _lsof="$({ lsof -p "$$" -Fn 2>/dev/null || true; })"
+    while IFS= read -r _fd; do
+      case "$_fd" in
+        n*) _t="${_fd#n}"; if prfix_marker_valid "$_t"; then return 0; fi ;;
+      esac
+    done <<EOF
+$_lsof
+EOF
+  fi
+  if prfix_marker_valid "${PRFIX_SCOPE_FILE:-}"; then return 0; fi
   return 1
 }
 

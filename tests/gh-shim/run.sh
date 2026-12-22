@@ -2992,6 +2992,22 @@ else
   pass "scope marker setsid test skipped (setsid unavailable)"
 fi
 
+new_scen prfix-fd-scope
+_GSFMK="$TMP/prfix-scope-fd-$$"
+printf 'scope=eldato-prfix-fd-%s\nuid=%s\nkind=prfix\n' "$$" "$(id -u)" > "$_GSFMK"
+if command -v setsid >/dev/null 2>&1 && [ -d /proc/$$/fd ]; then
+  _GSFRCF="$TMP/prfix-fd.rc"; rm -f "$_GSFRCF"
+  bash -c 'exec 219< "$1"; setsid -f bash -c '\''env -u KIND -u PRFIX_SCOPE_FILE bash "$1" pr merge 123 --squash >/dev/null 2>"$2"; echo $? >"$3"'\'' _ "$2" "$3" "$4"; i=0; while [ ! -f "$4" ] && [ "$i" -lt 200 ]; do sleep 0.05; i=$((i+1)); done' _ "$_GSFMK" "$SHIM" "$TMP/err" "$_GSFRCF"
+  rc="$(cat "$_GSFRCF" 2>/dev/null || echo 99)"
+  if [ "$rc" -ne 0 ] && grep -q 'KIND=prfix' "$TMP/err" && ! grep -q . "$SCEN/calls"; then
+    pass "inherited-fd lease refuses merge after setsid -f + KIND + PRFIX_SCOPE_FILE scrub (exit $rc)"
+  else
+    fail "inherited-fd lease did not refuse setsid merge (rc=$rc): $(head -1 "$TMP/err")"
+  fi
+else
+  pass "inherited-fd setsid test skipped (setsid or /proc fd unavailable)"
+fi
+
 _cgown="$(awk -F: '$1=="0" && $2=="" {print $3; exit}' /proc/self/cgroup 2>/dev/null || true)" # portability-ok: cgroup v2 Linux-only; result used only when dir is writable
 if [ -n "$_cgown" ] && [ -d "/sys/fs/cgroup$_cgown" ] && [ -w "/sys/fs/cgroup$_cgown" ] && command -v setsid >/dev/null 2>&1; then
   _GSCG="/sys/fs/cgroup$_cgown/eldato-prfix-ghtest-$$"

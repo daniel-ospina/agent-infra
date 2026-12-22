@@ -508,7 +508,8 @@ if [ "$WK" = "prfix" ]; then
       fi
     done
   fi
-  export PRFIX_SCOPE_CGROUP PRFIX_SCOPE_PARENT_CGROUP
+  # Deliberately NOT exported: the worker shell needs these for enter/leave, but
+  # external descendants must not be handed the path back out of the scope.
   if [ -n "$PRFIX_SCOPE_CGROUP" ]; then
     printf 'cgroup=%s\n' "$PRFIX_SCOPE_CGROUP" >> "$PRFIX_SCOPE_FILE" 2>/dev/null || true
   fi
@@ -526,6 +527,11 @@ fi
   # Enter the prfix scope as the worker's first act, before any descendant exists (no fork race).
   if [ -n "${PRFIX_SCOPE_CGROUP:-}" ] && [ -w "$PRFIX_SCOPE_CGROUP/cgroup.procs" ]; then
     printf '%s\n' "${BASHPID:-$$}" > "$PRFIX_SCOPE_CGROUP/cgroup.procs" 2>/dev/null || true
+  fi
+  # Carry the lease on an inherited fd as well as the env path: a descendant that
+  # scrubs PRFIX_SCOPE_FILE (or moves cgroup) still inherits this open marker.
+  if [ -n "${PRFIX_SCOPE_FILE:-}" ] && [ -f "$PRFIX_SCOPE_FILE" ]; then
+    { exec 219< "$PRFIX_SCOPE_FILE"; } 2>/dev/null || true
   fi
   _NB_OWNER_BASHPID="${BASHPID:-}"
   _NB_OWNER_SUBSHELL="${BASH_SUBSHELL:-0}"

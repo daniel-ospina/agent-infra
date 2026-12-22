@@ -1057,6 +1057,8 @@ O="${O:?}"
 {
   printf 'scope_id=%s\n' "${PRFIX_SCOPE_ID:-}"
   printf 'scope_file=%s\n' "${PRFIX_SCOPE_FILE:-}"
+  printf 'cgroup_env=%s\n' "${PRFIX_SCOPE_CGROUP:-}"
+  printf 'parent_env=%s\n' "${PRFIX_SCOPE_PARENT_CGROUP:-}"
   if [ -n "${PRFIX_SCOPE_FILE:-}" ] && [ -f "$PRFIX_SCOPE_FILE" ]; then
     printf 'marker_scope=%s\n' "$(awk -F= '$1=="scope"{print $2; exit}' "$PRFIX_SCOPE_FILE")"
     printf 'marker_uid=%s\n' "$(awk -F= '$1=="uid"{print $2; exit}' "$PRFIX_SCOPE_FILE")"
@@ -1064,7 +1066,7 @@ O="${O:?}"
   cat /proc/self/cgroup 2>/dev/null || true
 } > "$O/bg/prfix-probe.out"
 if command -v setsid >/dev/null 2>&1; then
-  setsid -f bash -c 'env -u KIND bash -c '\''cat /proc/self/cgroup > "$1/bg/prfix-detached.out" 2>/dev/null; printf "scope_id=%s\n" "${PRFIX_SCOPE_ID:-}" >> "$1/bg/prfix-detached.out"'\'' _ "$O"' >/dev/null 2>&1 || true
+  setsid -f bash -c 'env -u KIND -u PRFIX_SCOPE_FILE bash -c '\''cat /proc/self/cgroup > "$1/bg/prfix-detached.out" 2>/dev/null; printf "scope_id=%s\n" "${PRFIX_SCOPE_ID:-}" >> "$1/bg/prfix-detached.out"; printf "scope_file=%s\n" "${PRFIX_SCOPE_FILE:-}" >> "$1/bg/prfix-detached.out"; printf "fd=%s\n" "$(readlink "/proc/$$/fd/219" 2>/dev/null || true)" >> "$1/bg/prfix-detached.out"'\'' _ "$O"' >/dev/null 2>&1 || true
   i=0; while [ ! -s "$O/bg/prfix-detached.out" ] && [ "$i" -lt 100 ]; do sleep 0.05; i=$((i+1)); done
 fi
 PROBE
@@ -1083,11 +1085,25 @@ if grep -q '^scope_id=eldato-prfix-' "$O10/bg/prfix-probe.out" 2>/dev/null \
 else
   bad "worker did not inherit the prfix scope identity"
 fi
+if grep -q '^cgroup_env=$' "$O10/bg/prfix-probe.out" 2>/dev/null \
+   && grep -q '^parent_env=$' "$O10/bg/prfix-probe.out" 2>/dev/null; then
+  ok "dispatcher did not export cgroup paths to the worker environment"
+else
+  bad "dispatcher exported PRFIX_SCOPE_CGROUP/PRFIX_SCOPE_PARENT_CGROUP into the worker env"
+fi
 if command -v setsid >/dev/null 2>&1; then
-  if grep -q '^scope_id=eldato-prfix-' "$O10/bg/prfix-detached.out" 2>/dev/null; then
-    ok "setsid -f + env -u KIND descendant still carries PRFIX_SCOPE_ID"
+  if grep -q '^scope_id=eldato-prfix-' "$O10/bg/prfix-detached.out" 2>/dev/null \
+     && grep -q '^scope_file=$' "$O10/bg/prfix-detached.out" 2>/dev/null; then
+    ok "setsid -f + env -u KIND -u PRFIX_SCOPE_FILE descendant still carries PRFIX_SCOPE_ID"
   else
-    bad "setsid -f descendant lost PRFIX_SCOPE_ID"
+    bad "setsid -f descendant lost PRFIX_SCOPE_ID or kept an exported env marker path"
+  fi
+  if [ -d /proc/$$/fd ]; then
+    if grep -q '^fd=.*\.prfix-scope$' "$O10/bg/prfix-detached.out" 2>/dev/null; then
+      ok "inherited-fd lease survives setsid -f + env scrub"
+    else
+      bad "inherited-fd lease was not visible to the setsid -f descendant"
+    fi
   fi
   if grep -q 'cgroup=.*eldato-prfix-' "$O10/bg/p10.prfix-scope" 2>/dev/null; then
     if grep -q '/eldato-prfix-' "$O10/bg/prfix-detached.out" 2>/dev/null; then
