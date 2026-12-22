@@ -487,7 +487,7 @@ export REPO="$WT" CLAIM_REPO="$WT"
 PRFIX_SCOPE_ID=""; PRFIX_SCOPE_FILE=""; PRFIX_SCOPE_CGROUP=""; PRFIX_SCOPE_PARENT_CGROUP=""
 if [ "$WK" = "prfix" ]; then
   _nb_prfix_safe="$(printf '%s' "$NAME" | tr -c 'A-Za-z0-9._-' '-' | cut -c1-48)"
-  PRFIX_SCOPE_ID="eldato-prfix-${_nb_prfix_safe:-worker}-$$-$(date +%s)"
+  PRFIX_SCOPE_ID="eldato-prfix-${_nb_prfix_safe:-worker}-$$-$(date +%s)-${RANDOM:-0}"
   PRFIX_SCOPE_FILE="$D/$NAME.prfix-scope"
   if ! printf 'scope=%s\nuid=%s\nkind=prfix\nworker=%s\nworktree=%s\nstarted=%s\n' \
       "$PRFIX_SCOPE_ID" "$(id -u 2>/dev/null || echo 0)" "$NAME" "$WT" "$(date '+%Y-%m-%d %H:%M:%S')" \
@@ -499,7 +499,7 @@ if [ "$WK" = "prfix" ]; then
   _nb_cgroot="${EXEC_SCOPE_CGROUP_ROOT:-/sys/fs/cgroup}"
   if [ -f "$_nb_cgroot/cgroup.controllers" ]; then
     _nb_own_cg="$(awk -F: '$1=="0" && $2=="" {print $3; exit}' /proc/self/cgroup 2>/dev/null || true)" # portability-ok: cgroup v2 Linux only; guarded by cgroup.controllers above
-    for _nb_cgparent in "${EXEC_SCOPE_CGROUP_PARENT:-$_nb_cgroot/eldato-scopes}" "$_nb_cgroot${_nb_own_cg%/}/eldato-prfix-scopes"; do
+    for _nb_cgparent in "${EXEC_SCOPE_CGROUP_PARENT:-$_nb_cgroot/eldato-scopes}" "$_nb_cgroot${_nb_own_cg%/}"; do
       [ -n "$_nb_cgparent" ] || continue
       if mkdir -p "$_nb_cgparent" 2>/dev/null && mkdir "$_nb_cgparent/$PRFIX_SCOPE_ID" 2>/dev/null; then
         PRFIX_SCOPE_CGROUP="$_nb_cgparent/$PRFIX_SCOPE_ID"
