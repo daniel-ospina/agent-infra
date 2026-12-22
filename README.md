@@ -88,7 +88,7 @@ keeps its repo-specific content below the `<!-- AGENTS-BASE-END -->` marker; `ag
 Marker-less legacy files are left untouched — first-time migration is a one-time curated step:
 extract the repo-specific content into `<tail-file>`, move the existing marker-less `AGENTS.md`
 aside (the materializer's clobber guard refuses to overwrite a substantial file), then run
-`materialize-agents.sh --new <repo> <tail-file>` so repo content is deduped against rules that
+`scripts/materialize-agents.sh --new <repo> <tail-file>` so repo content is deduped against rules that
 moved into the base.
 
 A linked consumer on the unified harness path is refreshed with one command (`./sync <repo>`); its

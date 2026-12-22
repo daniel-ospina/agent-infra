@@ -266,12 +266,17 @@ function writeNewAgents(agentsSrc, agentsDest) {
 /** True when a marker-bearing AGENTS.md carries the current base head; a
  *  marker-less file keeps the exact-copy requirement. */
 function agentsMatchesBase(agentsDest, agentsSrc) {
-  const dest = fs.readFileSync(agentsDest, 'utf-8').replace(/\r/g, '');
+  let dest, base;
+  try {
+    dest = fs.readFileSync(agentsDest, 'utf-8').replace(/\r/g, '');
+    base = fs.readFileSync(agentsSrc, 'utf-8').replace(/\r/g, '').replace(/\n+$/, '');
+  } catch {
+    return false;
+  }
   const lines = dest.split('\n');
   const markerIdx = lines.findIndex((l) => /^<!-- AGENTS-BASE-END -->[ \t]*$/.test(l));
   if (markerIdx === -1) return filesEqual(agentsDest, agentsSrc);
   const head = lines.slice(0, markerIdx).join('\n').replace(/\n+$/, '');
-  const base = fs.readFileSync(agentsSrc, 'utf-8').replace(/\r/g, '').replace(/\n+$/, '');
   return head === base;
 }
 
@@ -381,7 +386,7 @@ function cmdUpdate() {
       } else if (status === 'current') {
         console.log(`   ⏭️  AGENTS.md (base head current, tail preserved)`);
       } else if (status === 'no-marker') {
-        console.log(`   ⏭️  AGENTS.md (preserved — no AGENTS-BASE-END marker; first-time migration needs a curated tail via materialize-agents.sh --new after moving the existing file aside)`);
+        console.log(`   ⏭️  AGENTS.md (preserved — no AGENTS-BASE-END marker; first-time migration needs a curated tail via scripts/materialize-agents.sh --new after moving the existing file aside)`);
       } else if (status === 'no-materializer') {
         console.log(`   ⏭️  AGENTS.md (preserved — materialize-agents.sh missing)`);
       } else if (status === 'refused') {
