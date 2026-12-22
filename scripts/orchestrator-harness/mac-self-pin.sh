@@ -296,7 +296,7 @@ CELL_HOME_FOR_PIN="${MAC_SELF_PIN_CELL_HOME:-$_HOME}"
 # materialiser source keys.env would overwrite those with different values and split the pin records.
 # HARNESS_REF="$TARGET": the materialiser re-resolves HARNESS_REF locally, so handing it the original
 # spelling (e.g. `main`) would pin the STALE local branch after this run fetched the remote tip.
-if ! _mout="$(ENV_FILE=/dev/null CELL_HOME="$CELL_HOME_FOR_PIN" HARNESS_REPO="$REPO" HARNESS_REF="$TARGET" \
+if ! _mout="$(ENV_FILE=/dev/null HOME="${HOME:-$CELL_HOME_FOR_PIN}" CELL_HOME="$CELL_HOME_FOR_PIN" HARNESS_REPO="$REPO" HARNESS_REF="$TARGET" \
       HARNESS="$WANT_PIN_HARNESS" HARNESS_PIN_DIR="$HARNESS_PIN_DIR" HARNESS_PIN_FILE="$SCRATCH_PIN_FILE" \
       O="$O" HARNESS_FETCH=0 bash "$SUPERVISOR" apply --force --pin-only 2>&1)"; then
   err "materialiser failed:"
@@ -357,8 +357,9 @@ if [ "${#OLD_PIN_CANDIDATES[@]}" -gt 0 ] && [ -f "$PIN_HARNESS/harness-provenanc
   for _cand in "${OLD_PIN_CANDIDATES[@]}"; do
     [ "$_cand" = "$PIN_HARNESS" ] && continue
     _cand_head="$(git -C "$_cand" rev-parse --verify --quiet 'HEAD^{commit}' 2>/dev/null)" || _cand_head=""
-    if [ -n "$_cur_prov_commit" ] && [ -n "$_cand_head" ] && [ "$_cur_prov_commit" = "$_cand_head" ]; then continue; fi
-    if _recon_out="$(bash "$PIN_HARNESS/harness-provenance.sh" write --o "$O" --src "$_cand" --origin "$_origin_recon" 2>&1)"; then
+    [ -n "$_cand_head" ] || continue
+    if [ -n "$_cur_prov_commit" ] && [ "$_cur_prov_commit" = "$_cand_head" ]; then continue; fi
+    if _recon_out="$(HOME="${HOME:-$CELL_HOME_FOR_PIN}" bash "$PIN_HARNESS/harness-provenance.sh" write --o "$O" --src "$_cand" --commit "$_cand_head" --origin "$_origin_recon" 2>&1)"; then
       log "reconciled an unrecorded prior pin sync: provenance recorded for previous pin $_cand before syncing $TARGET_SHORT"
       _reconciled=1; break
     fi
@@ -372,7 +373,7 @@ if [ -z "${_reconciled:-}" ]; then
     [ -n "$_cur_prov_commit" ] && [ "$_cur_prov_commit" = "$_sha" ] && continue
     _rtmp="$(mktemp -d "${TMPDIR:-/tmp}/mac-self-pin.recon.XXXXXX" 2>/dev/null)" || _rtmp=""
     if [ -n "$_rtmp" ] && ( cd "$REPO" && git archive "$_sha" scripts/orchestrator-harness ) | tar -x -C "$_rtmp" 2>/dev/null; then
-      if _recon_out="$(bash "$PIN_HARNESS/harness-provenance.sh" write --o "$O" --src "$_rtmp/scripts/orchestrator-harness" --commit "$_sha" --source-dirty false --origin "$_origin_recon" 2>&1)"; then
+      if _recon_out="$(HOME="${HOME:-$CELL_HOME_FOR_PIN}" bash "$PIN_HARNESS/harness-provenance.sh" write --o "$O" --src "$_rtmp/scripts/orchestrator-harness" --commit "$_sha" --source-dirty false --origin "$_origin_recon" 2>&1)"; then
         log "reconciled an unrecorded prior pin sync: provenance recorded from commit $_sha before syncing $TARGET_SHORT"
         _reconciled=1
       fi
@@ -384,7 +385,7 @@ fi
 if [ ! -f "$PIN_HARNESS/harness-provenance.sh" ]; then
   fatal "the pinned harness $PIN_HARNESS ships no harness-provenance.sh — refusing to sync without a truthful provenance record"
 fi
-if ! _dout="$(HARNESS_PROV_ORIGIN="$_origin_recon" HARNESS_REF="$SYNC_REF" bash "$DEPLOY" --src "$PIN_HARNESS" --o "$O" --no-notify 2>&1)"; then
+if ! _dout="$(HOME="${HOME:-$CELL_HOME_FOR_PIN}" HARNESS_PROV_ORIGIN="$_origin_recon" HARNESS_REF="$SYNC_REF" bash "$DEPLOY" --src "$PIN_HARNESS" --o "$O" --no-notify 2>&1)"; then
   err "deploy-harness failed:"
   printf '%s\n' "$_dout" >&2
   fatal "\$O was NOT verified against $TARGET_SHORT; pin sha record not written"
