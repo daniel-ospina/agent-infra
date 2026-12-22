@@ -156,6 +156,8 @@ run
 ck "mac-self-pin exits 0" "$([ "$RC" -eq 0 ] && echo 0 || echo 1)"
 ck "it wrote \$O/.harness-provenance" "$([ -s "$O/.harness-provenance" ] && echo 0 || echo 1)"
 ck "…naming the target commit" "$(qF "commit=$TARGET" "$(cat "$O/.harness-provenance" 2>/dev/null)" && echo 0 || echo 1)"
+ck "provenance source names the stable checkout harness, not the pin worktree" \
+   "$(qF "source=$R/scripts/orchestrator-harness" "$(cat "$O/.harness-provenance" 2>/dev/null)" && echo 0 || echo 1)"
 ck "HARNESS-PIN names the target commit" "$([ "$(head -1 "$SHOME/.pi/agent/state/HARNESS-PIN" 2>/dev/null)" = "$TARGET" ] && echo 0 || echo 1)"
 ck "\$O/HARNESS-PIN names the target commit too" "$([ "$(head -1 "$O/HARNESS-PIN" 2>/dev/null)" = "$TARGET" ] && echo 0 || echo 1)"
 ck "the per-commit pin tree was materialised at \$HARNESS_PIN_DIR/<sha12>" \
@@ -205,6 +207,14 @@ PL2
 run
 ck "a stale plist with ORCH_ENTRY in its env is repaired (rc 0)" "$([ "$RC" -eq 0 ] && echo 0 || echo 1)"
 ck "…and rewritten to the stable resolver" "$(qF "<string>$O/orch-pin-exec.sh</string>" "$(cat "$PLIST" 2>/dev/null)" && echo 0 || echo 1)"
+# A plist whose ORCH_ENTRY names a missing entry must fail repair, not silently pass.
+PLIST_SAVE="$(cat "$PLIST")"
+sed 's|<string>orch-loop.sh</string>|<string>missing-entry.sh</string>|' "$PLIST" > "$PLIST.tmp" && mv "$PLIST.tmp" "$PLIST"
+sed 's|<string>'"$O"'/orch-pin-exec.sh</string>|<string>'"$SHOME"'/harness/90029642b4a4/scripts/orchestrator-harness/launchd-controller.sh</string>|' "$PLIST" > "$PLIST.tmp" && mv "$PLIST.tmp" "$PLIST"
+run
+ck "a plist ORCH_ENTRY naming a missing entry makes repair fail (non-zero)" "$([ "$RC" -ne 0 ] && echo 0 || echo 1)"
+ck "…naming the missing entry path" "$(qF "missing-entry.sh" "$OUT" && echo 0 || echo 1)"
+printf '%s\n' "$PLIST_SAVE" > "$PLIST"
 
 echo
 echo "── §4 an ABSENT legacy stamp is not invented by a sync ──"
@@ -378,6 +388,34 @@ ck "§5e …and \$O/HARNESS-PIN is still the last VERIFIED commit" \
    "$([ "$(head -n1 "$O9/HARNESS-PIN" 2>/dev/null)" = "$P9_OLD_SHA" ] && echo 0 || echo 1)"
 ck "§5e …and no staged temp file is left behind" \
    "$(if ls "$P9"/.*.tmp.* >/dev/null 2>&1 || ls "$O9"/.*.tmp.* >/dev/null 2>&1; then echo 1; else echo 0; fi)"
+
+echo
+echo "── §5f unreadable SHA pin records are refused before any write ──"
+if [ "$(id -u)" = "0" ]; then
+  echo "  (skipped — running as root, where chmod 000 is still readable)"
+else
+  O10="$T/o10"; P10="$T/pin10"
+  run10() {
+    OUT="$(env -u CELL_HOME -u HARNESS -u HARNESS_REF -u AI_MAIN -u REPO -u REPO_CANDIDATES \
+      -u ORCH_ENTRY -u HARNESS_PIN -u HARNESS_PIN_DIR \
+      HOME="$SHOME" O="$O10" MAC_SELF_PIN_REPO="$R" \
+      HARNESS_PIN_DIR="$P10/harness" HARNESS_PIN_FILE="$P10/.harness-path" HARNESS_PIN="$P10/HARNESS-PIN" \
+      MAC_SELF_PIN_PLIST="$T/no-plist" MAC_SELF_PIN_NO_PLIST=1 MAC_SELF_PIN_FETCH=0 \
+      MAC_SELF_PIN_CELL_HOME="$SHOME" bash "$SELF" 2>&1)"; RC=$?
+  }
+  run10
+  ck "§5f baseline sync succeeds" "$([ "$RC" -eq 0 ] && echo 0 || echo 1)"
+  for _target in "$P10/HARNESS-PIN" "$O10/HARNESS-PIN"; do
+    _saved="$(cat "$_target")"; _saved_path="$(cat "$P10/.harness-path")"
+    chmod 000 "$_target"
+    run10
+    chmod 644 "$_target"
+    ck "§5f unreadable $_target is refused (non-zero)" "$([ "$RC" -ne 0 ] && echo 0 || echo 1)"
+    ck "§5f …naming the record as UNREADABLE" "$(qF "UNREADABLE" "$OUT" && echo 0 || echo 1)"
+    ck "§5f …and preserving its contents and .harness-path" \
+       "$([ "$(cat "$_target")" = "$_saved" ] && [ "$(cat "$P10/.harness-path")" = "$_saved_path" ] && echo 0 || echo 1)"
+  done
+fi
 
 echo
 echo "── §6 this suite is REGISTERED as a shard (the ONE list both CI lanes run) ──"

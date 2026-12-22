@@ -1403,6 +1403,14 @@ OUT="$(HOME="$EMPTYHOME" CELL_HOME="" HARNESS_PIN="" HARNESS_PIN_DIR="" HARNESS_
   bash "$DRIFT" --o "$O17" --repo "$STAMP17" --ref main --rel scripts/orchestrator-harness --no-fetch 2>&1)"; RC=$?
 ck "12t: stamp-only pin-synced \$O is STALE-RECORD, not UNCOMMITTED EDIT" \
    "$(if [ "$RC" -eq 1 ] && qF 'STALE-RECORD (aggregate)' "$OUT" && ! qF 'UNCOMMITTED EDIT' "$OUT"; then echo 0; else echo 1; fi)"
+# A ref-shipped extra harness script in $O must still allow the aggregate pin match.
+printf 'v3\n' > "$STAMP17/scripts/orchestrator-harness/c.sh"
+( cd "$STAMP17" && $G add -A && $G commit -q -m s3 ) >/dev/null 2>&1
+cp "$STAMP17/scripts/orchestrator-harness/c.sh" "$O17/c.sh"
+OUT="$(HOME="$EMPTYHOME" CELL_HOME="" HARNESS_PIN="" HARNESS_PIN_DIR="" HARNESS_PIN_FILE="$TMP/pinfile17" \
+  bash "$DRIFT" --o "$O17" --repo "$STAMP17" --ref main --rel scripts/orchestrator-harness --no-fetch 2>&1)"; RC=$?
+ck "12t: an extra ref-shipped harness script still classifies STALE-RECORD" \
+   "$(if [ "$RC" -eq 1 ] && qF 'STALE-RECORD (aggregate)' "$OUT" && ! qF 'UNCOMMITTED EDIT' "$OUT"; then echo 0; else echo 1; fi)"
 printf 'hand-extra\n' > "$O17/b.sh"
 OUT="$(HOME="$EMPTYHOME" CELL_HOME="" HARNESS_PIN="" HARNESS_PIN_DIR="" HARNESS_PIN_FILE="$TMP/pinfile17" \
   bash "$DRIFT" --o "$O17" --repo "$STAMP17" --ref main --rel scripts/orchestrator-harness --no-fetch 2>&1)"; RC=$?

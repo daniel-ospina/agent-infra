@@ -10,8 +10,9 @@
 # One pass:
 #   1. fetch the harness repo and resolve the target commit;
 #   2. materialise that commit as a per-commit detached worktree through the shipped materialiser
-#      (`cloud-cell-supervisor.sh apply --force --pin-only`), then restore `.harness-path` to its
-#      pre-run value while the deploy runs (a launchd tick must not exec the new pin against old $O);
+#      (`cloud-cell-supervisor.sh apply --force --pin-only`) into a SCRATCH pin record, leaving the
+#      live `.harness-path` untouched until the deploy verifies (no launchd tick can exec the new pin
+#      against old $O);
 #   3. sync `$O` from the pin through `deploy-harness.sh` — which copies, verifies, and writes
 #      `$O/.harness-provenance` atomically AFTER the whole copy verified (and refreshes an existing
 #      legacy `.agent-infra-stamp.json` from the same facts);
@@ -310,7 +311,7 @@ if [ "$PIN_HARNESS" != "$WANT_PIN_HARNESS" ] || [ ! -d "$PIN_HARNESS" ]; then
     PIN_HARNESS="$WANT_PIN_HARNESS"
     log "mended the scratch pin dir record -> $PIN_HARNESS"
   else
-    fatal "the materialiser did not record a readable harness dir in $HARNESS_PIN_FILE (and no tree at $WANT_PIN_HARNESS is at $TARGET_SHORT)"
+    fatal "the materialiser did not record a readable harness dir in the scratch pin record $SCRATCH_PIN_FILE (live $HARNESS_PIN_FILE untouched; and no tree at $WANT_PIN_HARNESS is at $TARGET_SHORT)"
   fi
 fi
 [ -f "$PIN_HARNESS/orch-loop.sh" ] || fatal "the recorded harness dir $PIN_HARNESS carries no orch-loop.sh"
@@ -380,7 +381,7 @@ fi
 if [ ! -f "$PIN_HARNESS/harness-provenance.sh" ]; then
   fatal "the pinned harness $PIN_HARNESS ships no harness-provenance.sh — refusing to sync without a truthful provenance record"
 fi
-if ! _dout="$(HARNESS_REF="$SYNC_REF" bash "$DEPLOY" --src "$PIN_HARNESS" --o "$O" --no-notify 2>&1)"; then
+if ! _dout="$(HARNESS_PROV_ORIGIN="$_origin_recon" HARNESS_REF="$SYNC_REF" bash "$DEPLOY" --src "$PIN_HARNESS" --o "$O" --no-notify 2>&1)"; then
   err "deploy-harness failed:"
   printf '%s\n' "$_dout" >&2
   fatal "\$O was NOT verified against $TARGET_SHORT; pin sha record not written"

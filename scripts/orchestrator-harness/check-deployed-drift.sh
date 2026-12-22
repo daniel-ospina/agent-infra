@@ -744,7 +744,9 @@ _pin_candidate_consistent() { # <pin harness dir> -> 0 only when clean git HEAD 
         git -C "$p" rev-parse --verify --quiet 'HEAD^{commit}' 2>/dev/null)" || return 1
   [ -n "$ph" ] || return 1
   st="$(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR -u GIT_INDEX_FILE \
-        git -C "$p" status --porcelain -- . 2>/dev/null)" || return 1
+        git -C "$p" status --porcelain --ignored=matching -- . 2>/dev/null)" || return 1
+  # Match the materialiser's pin_dirty tolerance: untracked/ignored .DS_Store and ._* are not dirt.
+  st="$(printf '%s\n' "$st" | grep -Ev '^(\?\?|!!) (.*/)?(\.DS_Store|\._.*)$' | grep -v '^$' || true)"
   [ -z "$st" ] || return 1
   [ "$COMMIT" = "$ph" ] && return 0
   env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR -u GIT_INDEX_FILE \
@@ -948,7 +950,7 @@ case "$RECORD_KIND" in
             [ -f "$_of" ] || continue
             _ob="${_of##*/}"
             [ -f "$_pinh/$_ob" ] && continue
-            if git -C "$REPO" show "$TIP:scripts/$_ob" > "$TMPD/extra-want" 2>/dev/null && cmp -s "$_of" "$TMPD/extra-want"; then continue; fi
+            if git -C "$REPO" show "$TIP:$REL/$_ob" > "$TMPD/extra-want" 2>/dev/null && cmp -s "$_of" "$TMPD/extra-want"; then continue; fi
             _pinok=0; break
           done
         fi

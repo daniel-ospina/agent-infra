@@ -719,6 +719,7 @@ if [ -f "$SRC/harness-provenance.sh" ]; then
   PROV_ARGS=()
   [ -n "$PROV_COMMIT" ] && PROV_ARGS+=(--commit "$PROV_COMMIT")
   [ -n "$PROV_REPO" ] && PROV_ARGS+=(--repo "$PROV_REPO")
+  [ -n "${HARNESS_PROV_ORIGIN:-}" ] && PROV_ARGS+=(--origin "$HARNESS_PROV_ORIGIN")
   # ⛔ THE `+` IDIOM IS REQUIRED, NOT DECORATION: this script runs under `set -u`, and bash 3.2
   # treats `"${PROV_ARGS[@]}"` on an EMPTY array as an unbound-variable ERROR — so a source tree that
   # is not a git checkout (no --commit, no --repo) would abort the deploy AT THE RECORD instead of
