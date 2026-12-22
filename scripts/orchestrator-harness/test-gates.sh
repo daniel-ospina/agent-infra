@@ -243,7 +243,7 @@ _CLS_RULE="want = [n for n in (os.environ.get('REQ') or '').split('\\n') if n.st
 _ORCH_RULE_HITS="$({ grep -vE '^[[:space:]]*#' "$ORCH" 2>/dev/null; grep -vE '^[[:space:]]*#' "$HERE/check-class.py" 2>/dev/null; } || true)"
 case "$_ORCH_RULE_HITS" in
   *"$_CLS_RULE"*) { echo "  ✅ the classifier splits the REQ set on NEWLINES only — the rule name_list shares (#4339)"; PASS=$((PASS+1)); } ;;
-  *) { echo "  ❌ the classifier's split rule is in NEITHER orch-loop.sh nor check-class.py; name_list shares it and the two MUST agree — a whitespace split re-creates the `secrets (gitleaks)` defect (#4339) "; FAIL=$((FAIL+1)); } ;;
+  *) { echo "  ❌ the classifier's split rule is in NEITHER orch-loop.sh nor check-class.py; name_list shares it and the two MUST agree — a whitespace split re-creates the \`secrets (gitleaks)\` defect (#4339) "; FAIL=$((FAIL+1)); } ;;
 esac
 _agree() { # _agree <set> -> both readers' verdicts on the SAME value, using the SHIPPED rule
   printf 'authority=%s classifier=%s' "$(merge_authority "${1:-}")" \
