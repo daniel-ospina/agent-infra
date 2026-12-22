@@ -74,6 +74,9 @@ Environment=GIT_PACK_REAPER={{REAPER_DIR}}/reap-git-packs.sh
 # (REAP_DOCKER_VOLUMES=1 in reap-docker.sh; set Environment=REAP_DOCKER_VOLUMES=0 or --no-volumes
 # to disarm without removing the class).
 Environment=DOCKER_REAPER={{REAPER_DIR}}/reap-docker.sh
+# The OS log owner (#4361): bounds `/var/log/journal` (journalctl --rotate + --vacuum-size) and
+# truncates oversized syslog-type files IN PLACE. Pinned like every other owner above.
+Environment=SYSTEM_LOGS_REAPER={{REAPER_DIR}}/reap-system-logs.sh
 # The THIRD arm of `class=worktree` (#4194/#4205): a repo's OWN `.worktrees` trees whose HEAD is
 # already on main. It ran through `find_delegate`'s `$HOME` farm fallback because nobody pinned it —
 # the same one-artifact-short shape the two blocks above record, one arm later, and a deletion tool

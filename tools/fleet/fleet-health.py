@@ -591,7 +591,7 @@ def _class_note(kv):
     VERDICT loop stays over both classes — both verdict fields are written — and the tally is gated on
     the classes that actually publish it.
     """
-    tally_classes = ("runner_work", "docker")
+    tally_classes = ("runner_work", "docker", "logs")
     out = ""
     # ⛔ `git_pack` IS THE THIRD VERDICT AND IT PUBLISHES NO TALLY (#4451). `disk-reaper.sh` writes
     # `verdict_git_pack=` every pass and NO `unmeasurable_git_pack=` — its owner answers a census, not an
@@ -605,7 +605,7 @@ def _class_note(kv):
     # vocabulary is the same as the siblings: `abstained` (a stopped daemon whose data root is absent —
     # a real "nothing here") and `partial` (a census it could not complete) are PRINTED, never silent,
     # and are not alarms for the recorded reason above.
-    for cls in ("runner_work", "duplicate_install", "git_pack", "docker"):
+    for cls in ("runner_work", "duplicate_install", "git_pack", "docker", "logs"):
         verdict = kv.get(f"verdict_{cls}", "")
         if verdict in ("", "ok", "not-run", "?"):
             continue

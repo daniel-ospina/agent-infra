@@ -678,6 +678,31 @@ case_k() { # <owner-script>
     return $((CASE_FAIL > 0))
 }
 
+# ── L: a FULL / must not fail the class closed on its scratch/census file (#4361) ────────────────
+# MEASURED 2026-12-19 on pi-cell-4 (0 bytes free on `/`): /tmp was unusable, the process-census file
+# could not be written, and the docker class failed closed on the pass it was needed. bounded.sh now
+# falls back to a writable tmpfs candidate; this arm proves the OWNER uses that fallback and discloses it,
+# and that with NO writable scratch anywhere it still fails closed rather than reaping blind.
+case_l() { # <owner-script>
+    local owner="$1" base out rc lfb
+    base="$(mk_state "$T/l")"
+    add_container "$base" c1 buildx_buildkit_builder-old0000000 "$ANCIENT"
+    lfb="$T/lfb"; rm -rf "$lfb"; mkdir -p "$lfb"
+    out="$(TMPDIR="$T/l-no-such-tmpdir" TB_BOUND_TMP_FALLBACKS="$lfb" RD_OWNER="$owner" run_owner "$base" --apply)"; rc=$?
+    case_check "$([ "$rc" = 0 ] && echo 0 || echo 1)" "L a pass with an unusable TMPDIR still runs via the tmpfs fallback (rc=$rc)"
+    case_check "$(called "$base" 'rm -f' && echo 0 || echo 1)" "L … and the aged builder is really reaped"
+    case_check "$(grep -qF 'scratch fallback' <<<"$out" && echo 0 || echo 1)" "L … and the scratch fallback is disclosed on the class output"
+    # Negative control: no writable scratch anywhere is still fail-closed, never a blind pass.
+    local base2
+    base2="$(mk_state "$T/l-none")"
+    add_container "$base2" c1 buildx_buildkit_builder-old0000000 "$ANCIENT"
+    out="$(TMPDIR="$T/l-no-such-tmpdir" TB_BOUND_TMP_FALLBACKS="" RD_OWNER="$owner" run_owner "$base2" --apply)"; rc=$?
+    case_check "$([ "$rc" = 3 ] && echo 0 || echo 1)" "L with no writable scratch anywhere the class still FAILS CLOSED (rc=$rc)"
+    case_check "$(grep -qF 'CENSUS UNREADABLE' <<<"$out" && echo 0 || echo 1)" "L … and names the unreadable census"
+    case_check "$(called "$base2" 'rm -f' && echo 1 || echo 0)" "L … and removes nothing blind"
+    return $((CASE_FAIL > 0))
+}
+
 # ── mutations ────────────────────────────────────────────────────────────────────────────────
 MUT_DIR="$T/mut"; mkdir -p "$MUT_DIR"
 MUT_A_AGE="$MUT_DIR/a-age.sh"
@@ -698,6 +723,7 @@ MUT_J_SEAM="$MUT_DIR/j-seam.sh"
 MUT_K_PERSIST="$MUT_DIR/k-persist.sh"
 MUT_K_INUSE="$MUT_DIR/k-inuse.sh"
 MUT_K_IMGFAIL="$MUT_DIR/k-imgfail-guard.sh"
+MUT_L_SCRATCH="$MUT_DIR/l-scratch.sh"
 
 mut_ok=1
 apply_mutation "$OWNER" "$MUT_A_AGE" 's/^        if \[ "\$age" -lt "\$REAP_DOCKER_BUILDX_MIN_AGE_SECONDS" \]; then$/        if false; then/' \
@@ -740,6 +766,9 @@ apply_mutation "$OWNER" "$MUT_K_INUSE" 's/^        if _image_in_use "\$img_id" "
     || { printf '  ❌ mutation K(in-use) could not be applied\n'; mut_ok=0; }
 apply_mutation "$OWNER" "$MUT_K_IMGFAIL" '/^arm4_reap_aged_unused_images() {/,/^}/ s/^    if \[ "\$_irc" -ne 0 \]; then$/    if false; then/' \
     || { printf '  ❌ mutation K(images-fail guard) could not be applied (the images rc guard moved)\n'; mut_ok=0; }
+# L: the owner ignores bounded.sh's fallback dir and writes its census on ${TMPDIR:-/tmp} anyway.
+apply_mutation "$OWNER" "$MUT_L_SCRATCH" 's#^BOUND_TMP=.*#BOUND_TMP="${TMPDIR:-/tmp}"#' \
+    || { printf '  ❌ mutation L(scratch fallback) could not be applied (the BOUND_TMP line moved)\n'; mut_ok=0; }
 [ "$mut_ok" = 1 ] || bad "one or more mutations could not be applied — the cases they back cover nothing"
 
 printf '── reap-docker.test.sh ──────────────────────────────────────────────\n'
@@ -782,6 +811,9 @@ expect_pass "K  Docker 29 null-label fallback reaps aged unused image and respec
 expect_fail "K mutant: ci.persist check neutered (persisted image removed)"                case_k "$MUT_K_PERSIST"
 expect_fail "K mutant: container-reference check neutered (in-use image removed)"          case_k "$MUT_K_INUSE"
 expect_fail "K mutant: images-fail rc guard removed (unreadable listing proceeds to image rm)" case_k "$MUT_K_IMGFAIL"
+
+expect_pass "L  an unusable TMPDIR falls back to a writable scratch dir (full / must not fail closed)" case_l "$OWNER"
+expect_fail "L mutant: the owner ignores the fallback and writes on /tmp — the full-disk fail-closed shape" case_l "$MUT_L_SCRATCH"
 
 printf '\n──────────────────────────────\n'
 printf 'passed: %s   failed: %s\n' "$PASS" "$FAIL"
