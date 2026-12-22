@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/prd-daniel-ospina-tortoise-17086.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/17079-auth-privacy-polish"
+    },
+    {
+      "kind": "sha",
+      "value": "1fe88e71bdc2eb0c422bcbb25ab8e367417b39ee"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/fix-17079-auth-privacy"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 447,
+  "ended_at": 1797968103,
+  "exit_code": 0,
+  "heartbeat_at": 1797968103,
+  "host": "pi-cell-1",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "pi-cell-1.kprfix-prd-daniel-ospina-tortoise-17086-1797967656-p2422084-2ae3e865",
+  "lease_until": 1798004703,
+  "pid": 2422084,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797967656,
+  "state": "DONE",
+  "tag": "prd-daniel-ospina-tortoise-17086",
+  "worktree": "/home/cmux/tortoise/.worktrees/fix-17079-auth-privacy"
+}
