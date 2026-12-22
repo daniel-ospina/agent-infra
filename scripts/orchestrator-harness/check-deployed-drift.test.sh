@@ -1327,8 +1327,14 @@ ck "12j: unset HARNESS_PIN_FILE defaults to \$HOME/.harness-path (rc=$RC)" "$([ 
 ck "12j: …and classifies the pin sync STALE-RECORD, not UNCOMMITTED EDIT" \
    "$(if qF 'STALE-RECORD a.sh' "$OUT" && ! qF 'UNCOMMITTED EDIT' "$OUT"; then echo 0; else echo 1; fi)"
 # A pin record naming $O itself is a self-comparison: it must NOT excuse a hand edit as STALE-RECORD.
-printf '%s\n' "$D15" > "$TMP/pinfile-self15"
-OUT="$(HOME="$EMPTYHOME" CELL_HOME="" HARNESS_PIN="" HARNESS_PIN_DIR="" HARNESS_PIN_FILE="$TMP/pinfile-self15" bash "$DRIFT" --o "$D15" --repo "$R15" --ref main --rel scripts/orchestrator-harness --no-fetch 2>&1)"; RC=$?
+# Build $O as a CLEAN git worktree at a descendant of the recorded commit so _pin_candidate_consistent
+# succeeds and the self-comparison guard itself is what rejects the candidate.
+SELF15="$TMP/self15"
+git -C "$R15" worktree add --detach "$SELF15" "$C2SHA" >/dev/null 2>&1
+cp "$D15/.harness-provenance" "$SELF15/scripts/orchestrator-harness/.harness-provenance"
+( cd "$SELF15" && $G add scripts/orchestrator-harness/.harness-provenance && $G commit -q -m self ) >/dev/null 2>&1
+printf '%s\n' "$SELF15/scripts/orchestrator-harness" > "$TMP/pinfile-self15"
+OUT="$(HOME="$EMPTYHOME" CELL_HOME="" HARNESS_PIN="" HARNESS_PIN_DIR="" HARNESS_PIN_FILE="$TMP/pinfile-self15" bash "$DRIFT" --o "$SELF15/scripts/orchestrator-harness" --repo "$R15" --ref main --rel scripts/orchestrator-harness --no-fetch 2>&1)"; RC=$?
 ck "12k: a pin record naming \$O is not a second source (rc=$RC)" "$([ "$RC" -eq 1 ] && echo 0 || echo 1)"
 ck "12k: …and the hand-edit shape is still UNCOMMITTED EDIT" "$(qF 'UNCOMMITTED EDIT' "$OUT" && echo 0 || echo 1)"
 ck "12k: …and NOT excused as STALE-RECORD" "$(qF 'STALE-RECORD' "$OUT" && echo 1 || echo 0)"
@@ -1377,19 +1383,29 @@ OUT="$(env -u CELL_HOME HOME="$HOME15" HARNESS_PIN="" HARNESS_PIN_DIR="" \
   bash "$DRIFT" --o "$D15" --repo "$R15" --ref main --rel scripts/orchestrator-harness --no-fetch 2>&1)"; RC=$?
 ck "12u: absent CELL_HOME-rooted HARNESS_PIN_FILE falls back to HOME (STALE-RECORD, rc=$RC)" \
    "$(if [ "$RC" -eq 1 ] && qF 'STALE-RECORD a.sh' "$OUT" && ! qF 'UNCOMMITTED EDIT' "$OUT"; then echo 0; else echo 1; fi)"
-# Stamp-only box whose pin record names $O itself must not excuse a hand edit as STALE-RECORD.
-STAMP16="$TMP/stamp16"; O16="$TMP/o16"; mkdir -p "$STAMP16/scripts/orchestrator-harness" "$O16"
+# Stamp-only box whose pin record names $O itself must not excuse an edit as STALE-RECORD.
+# $O is a CLEAN git worktree at a descendant of the stamped commit so the self-comparison guard
+# itself — not a consistency rejection — is what prevents the self-match.
+STAMP16="$TMP/stamp16"; mkdir -p "$STAMP16/scripts/orchestrator-harness"
 printf 'v1\n' > "$STAMP16/scripts/orchestrator-harness/a.sh"
 ( cd "$STAMP16" && $G init -q -b main . && $G add -A && $G commit -q -m s1 ) >/dev/null 2>&1
-cp "$STAMP16/scripts/orchestrator-harness/a.sh" "$O16/a.sh"
-PAY16="$( ( cd "$O16" && for f in *.sh; do $SHA_CMD "$f"; done ) | $SHA_CMD | awk '{print $1}' )"
+S16C1="$(git -C "$STAMP16" rev-parse HEAD)"
+printf 'v2\n' > "$STAMP16/scripts/orchestrator-harness/a.sh"
+( cd "$STAMP16" && $G add -A && $G commit -q -m s2 ) >/dev/null 2>&1
+S16C2="$(git -C "$STAMP16" rev-parse HEAD)"
+git -C "$STAMP16" worktree add --detach "$TMP/o16" "$S16C2" >/dev/null 2>&1
+O16="$TMP/o16/scripts/orchestrator-harness"
+# Stamp payload describes s1's bytes; the clean worktree at s2 holds different bytes (an edit the
+# stamp does not know about), so a self-naming pin must not excuse it as STALE-RECORD.
+S16EXP="$TMP/s16exp"; mkdir -p "$S16EXP"
+git -C "$STAMP16" show "$S16C1:scripts/orchestrator-harness/a.sh" > "$S16EXP/a.sh"
+PAY16="$( ( cd "$S16EXP" && for f in *.sh; do $SHA_CMD "$f"; done ) | $SHA_CMD | awk '{print $1}' )"
 printf '{"version":1,"surface":"laptop","commit":"%s","payloadSha256":"%s","agentInfraDirty":false}\n' \
-  "$(git -C "$STAMP16" rev-parse HEAD)" "$PAY16" > "$O16/.agent-infra-stamp.json"
-printf 'handedit\n' > "$O16/a.sh"
+  "$S16C1" "$PAY16" > "$O16/.agent-infra-stamp.json"
 printf '%s\n' "$O16" > "$TMP/pinfile-self16"
 OUT="$(HOME="$EMPTYHOME" CELL_HOME="" HARNESS_PIN="" HARNESS_PIN_DIR="" HARNESS_PIN_FILE="$TMP/pinfile-self16" \
   bash "$DRIFT" --o "$O16" --repo "$STAMP16" --ref main --rel scripts/orchestrator-harness --no-fetch 2>&1)"; RC=$?
-ck "12s: stamp-only self-naming pin does not excuse a hand edit" \
+ck "12s: stamp-only self-naming pin does not excuse an edit" \
    "$(if [ "$RC" -eq 1 ] && qF 'UNCOMMITTED EDIT' "$OUT" && ! qF 'STALE-RECORD' "$OUT"; then echo 0; else echo 1; fi)"
 # Stamp-only positive: $O synced from the pin while the stamp predates it -> STALE-RECORD; an
 # extra hand-added *.sh not in the pin tree must instead be reported as an UNCOMMITTED EDIT.
