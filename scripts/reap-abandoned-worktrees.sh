@@ -43,6 +43,20 @@
 #   * anything that is not a git checkout at all (a user's scratch directory, an archive) is not a
 #     candidate — this arm reaps checkouts, not "old things in /tmp".
 #
+# ⛔ OWNERSHIP (agent-infra#4907). A top-level entry this pass does not own is NEVER a candidate.
+# The scratch root is sticky (1777: /tmp, macOS /private/tmp), and unlink(2) returns EPERM when
+# S_ISVTX is set and the caller owns neither the entry nor the containing directory — regardless of
+# the entry's mode. The pre-#4907 sweep had no owner check and ran `chmod -R u+rwX` + `rm -rf`
+# anyway: on a root-owned mode-0777 dir it deleted the user-owned children and then still failed the
+# rmdir (measured 2026-12-22, pi-cell-1: `rm -rf` removed the cmux-owned child, printed
+# `Operation not permitted` for the dir, exit 1), and the entry counted `failed=` and exited 4 on
+# every hourly pass. The gate runs at the TOP of the loop, right after the symlink guard — before
+# the `.git` classification, the gitless ceiling short-circuit, `git_below`'s two-level walk, the
+# census, `chmod` and `rm` — and uses the bash builtin `[ -O ]` (no fork; the scan past the ceiling
+# stays one compare). A preserve is `KEPT reason=not-owned` and `not_owned=` in SUMMARY; `failed=`
+# and exit 4 stay reserved for removals that actually failed. Children of a preserved entry are
+# left untouched: ownership of the top-level entry is the exact sticky-root rmdir feasibility gate.
+#
 # THE OTHER THREE ARMS (the contract from #2542/#2594, kept verbatim):
 #   * the sha pinned in `.agent-infra-stamp.json` is NEVER reaped (path, or a name carrying the
 #     commit), because a cell whose harness dir is deleted mid-run loses its controller;
@@ -137,6 +151,12 @@
 #                           seam names something else. That is the trade an operator already makes by
 #                           setting `CELL_HOME` — which is why this seam is TEST-ONLY and must never be
 #                           set by the unit, the launcher, or any scheduled artifact.
+#   REAP_AW_TEST_NOT_OWNED  colon-separated exact paths this pass must treat as NOT owned (a
+#                           TEST SEAM, PRESERVE-ONLY, and only that). A fixture on a single-user box
+#                           cannot be owned by another uid, so the seam makes the ownership branch
+#                           behavioural there: a listed path is reported with synthetic owner uid
+#                           `SELF_UID+1`. It has no value input and can only cause PRESERVATION — it
+#                           never turns a foreign path into an owned one — and production never sets it.
 #   REAP_AW_PROC_ROOT       the process table root (default /proc; a test seam — pointing it at a
 #                           missing dir makes the census UNREADABLE, which must skip the sweep)
 #   REAP_AW_LIVE_PATHS      the census library (default: lib/live-paths.sh beside this script, then
@@ -206,6 +226,10 @@ INCLUDE_GITLESS=0
 # #1698 is `$CELL_HOME`/`$HOME`/passwd `actions-runner`) — removing it
 # breaks every job on the box, which is a worse outcome than the space it holds.
 GITLESS_KEEP="${REAP_AW_GITLESS_KEEP:-/tmp/actions-runner:/tmp/venv-shared*}"
+# ⛔ THE PASS'S OWN UID AND THE OWNERSHIP TEST SEAM (#4907). `EUID` is a bash builtin, so the
+# ownership test costs no fork; `TEST_NOT_OWNED` is a preserve-only test seam (see the header).
+SELF_UID="${EUID:-$(id -u)}"
+TEST_NOT_OWNED="${REAP_AW_TEST_NOT_OWNED:-}"
 # ⛔ THE CLASS'S EXPENSIVE PER-CANDIDATE WORK IS BOUNDED, PER ROOT, BY **ELAPSED TIME**
 # (`REAP_AW_BUDGET_SECONDS`, default 300; the eligibility scan over the whole population is NOT budgeted
 # — classifying every entry is the product — and the entry point's `DISK_REAPER_CLASS_TIMEOUT=1800`
@@ -701,6 +725,32 @@ gitless_keep() { # <canon> — is it a box dependency named in the keep list?
     done <<<"$(printf '%s' "${GITLESS_KEEP:-}" | tr ':' '\n')"
     return 1
 }
+# ── ownership guard (#4907) ───────────────────────────────────────────────────────────────────
+# owned_by_pass <path> — 0 when this pass's effective uid owns <path>. The bash builtin `[ -O ]`
+# tests effective-uid ownership with no fork; a path whose stat fails reads as NOT owned (fail
+# closed — "cannot prove this pass owns it" is never a licence to delete it). The seam is checked
+# first and returns not-owned only (preserve-only).
+owned_by_pass() {
+    if [ -n "$TEST_NOT_OWNED" ]; then
+        case ":$TEST_NOT_OWNED:" in *":$1:"*) return 1 ;; esac
+    fi
+    [ -O "$1" ]
+}
+# owner_uid_of <path> — numeric owner uid for the preserved row, empty when it cannot be read.
+# Portable BSD-first `||` probe (the portability detector's accepted idiom: GNU's `stat -f '%u'`
+# fails on the format operand, so the GNU arm runs only after the BSD attempt declined); read ONLY
+# on the rare preserve path, so the hot loop pays no stat fork for it. A seam-listed path reports
+# the same synthetic SELF_UID+1 that made it foreign, so the row agrees with the decision.
+owner_uid_of() {
+    local u
+    if [ -n "$TEST_NOT_OWNED" ]; then
+        case ":$TEST_NOT_OWNED:" in *":$1:"*) printf '%s\n' "$(( SELF_UID + 1 ))"; return 0 ;; esac
+    fi
+    u="$(stat -f '%u' "$1" 2>/dev/null)" || u="$(stat -c '%u' "$1" 2>/dev/null)" || return 1
+    case "$u" in ''|*[!0-9]*) return 1 ;; esac
+    printf '%s\n' "$u"
+}
+
 remove_gitless() { # <canon> — no git, so no branch/ref/reflog exists that could preserve anything
     if gb rm -rf "$1" >/dev/null 2>&1; then REMOVE_HOW="rm-gitless"; return 0; fi
     # ⛔ A READ-ONLY DIRECTORY INSIDE THE TREE DEFEATS `rm -rf` (mode `dr-xr-xr-x`: unlinking an entry
@@ -716,9 +766,9 @@ remove_gitless() { # <canon> — no git, so no branch/ref/reflog exists that cou
 }
 
 # ── the sweep ─────────────────────────────────────────────────────────────────────────────────
-CAND=0; REAPED=0; KEPT=0; FAILED=0; REMOVE_HOW=""
+CAND=0; REAPED=0; KEPT=0; FAILED=0; NOT_OWNED=0; REMOVE_HOW=""
 sweep_root() { # <root>
-    local root="$1" d canon base mt age repo out deadline dirty_n root_canon gitless GITLESS_KEEP_WHY _ref _refc GITLESS_DONE=0
+    local root="$1" d canon base mt age repo out deadline dirty_n root_canon gitless GITLESS_KEEP_WHY _ou _ref _refc GITLESS_DONE=0
     deadline=$(( $(now) + BUDGET ))
     [ -d "$root" ] || { log_line "note: scratch root $root does not exist — nothing to sweep there"; return 0; }
     root_canon="$(lp_canon "$root")" || root_canon=""
@@ -738,6 +788,18 @@ sweep_root() { # <root>
         # file, and a link to one is somebody's alias, not debris.
         if [ -L "$d" ]; then
             KEPT=$((KEPT + 1)); log_line "KEPT   $d reason=symlink (never followed: resolving it would leave the scratch root)"; continue
+        fi
+        # ⛔ A DIRECTORY THIS PASS DOES NOT OWN IS NEVER A CANDIDATE (#4907) — checked for BOTH arms
+        # and BEFORE the `.git` classification, the per-root gitless ceiling short-circuit, and
+        # `git_below`'s two-level walk, so `chmod`/`rm` can never touch it (nor delete the user-owned
+        # children of a foreign mode-0777 tree while the sticky-root rmdir is guaranteed EPERM), it
+        # costs no ceiling unit, and "pass does not own it" is reported by name instead of as a
+        # removal failure. The test is `[ -O ]` (builtin, no fork); the uid is read only here.
+        if ! owned_by_pass "$d"; then
+            _ou="$(owner_uid_of "$d" 2>/dev/null)" || _ou=""
+            KEPT=$((KEPT + 1)); NOT_OWNED=$((NOT_OWNED + 1))
+            log_line "KEPT   $d reason=not-owned (owner uid=${_ou:-?}, this pass is uid=${SELF_UID} — the directory is not owned by this pass; it is never removed, never descended into, and never counted as a removal failure)"
+            continue
         fi
         # ONLY a linked worktree. A primary checkout's `.git` is a DIRECTORY and is NEVER a candidate
         # (this is the test that keeps the hub and the cell's own repo out of reach, by construction).
@@ -990,7 +1052,7 @@ if ! lp_census "$CENSUSDIR"; then
     # ⛔ THE FAIL-CLOSED ARM, SAID OUT LOUD. Nothing is reaped, and the reason names the probe. The
     # caller turns this into a red class: a reaper that cannot prove idleness must never read green.
     log_line "SKIP reason=census-unreadable mechanism=${LP_CENSUS_MECH:-none} — the process list could not be read, so NO directory can be proven free; nothing was reaped (fail closed)"
-    log_line "SUMMARY class=abandoned-worktree mode=$MODE_TEXT candidates=0 reaped=0 kept=0 failed=0 census=unreadable"
+    log_line "SUMMARY class=abandoned-worktree mode=$MODE_TEXT candidates=0 reaped=0 kept=0 failed=0 not_owned=0 census=unreadable"
     log "SKIP census-unreadable mechanism=${LP_CENSUS_MECH:-none}"
     exit 3
 fi
@@ -1004,8 +1066,8 @@ while IFS= read -r r; do
     sweep_root "$r" || SWEEP_RC=3
 done <<<"$(printf '%s\n' "$ROOTS" | tr ':' '\n')"
 
-log_line "SUMMARY class=abandoned-worktree mode=$MODE_TEXT candidates=$CAND reaped=$REAPED kept=$KEPT failed=$FAILED census=ok rows=$LP_CENSUS_ROWS pids=$LP_CENSUS_PIDS aged=${AGED_MINUTES}m dirty=$DIRTY_MODE budget=${BUDGET}s gitless_max=${GITLESS_MAX:-none}"
-log "SUMMARY mode=$MODE_TEXT candidates=$CAND reaped=$REAPED kept=$KEPT failed=$FAILED"
+log_line "SUMMARY class=abandoned-worktree mode=$MODE_TEXT candidates=$CAND reaped=$REAPED kept=$KEPT failed=$FAILED not_owned=$NOT_OWNED census=ok rows=$LP_CENSUS_ROWS pids=$LP_CENSUS_PIDS aged=${AGED_MINUTES}m dirty=$DIRTY_MODE budget=${BUDGET}s gitless_max=${GITLESS_MAX:-none}"
+log "SUMMARY mode=$MODE_TEXT candidates=$CAND reaped=$REAPED kept=$KEPT failed=$FAILED not_owned=$NOT_OWNED"
 
 [ "$FAILED" -gt 0 ] && exit 4
 [ "$SWEEP_RC" = 0 ] || exit "$SWEEP_RC"

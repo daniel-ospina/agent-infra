@@ -1597,7 +1597,7 @@ assert_contains "$(cat "$T/$ENV_PV/reap.log")" "PRESERVE-DIR-FALLBACK" "G2z …a
 WT_MUT="$(add_named_wt "$REPO_PV" "$ENV_PV-mut" feat/g2z-mut)"
 mk_evidence "$WT_MUT" '# LANE REPORT\nmutant gate'
 MUT3="$T/$ENV_PV/pi-reap-worktrees.mutant-gate.sh"
-sed 's/if ! presv="\$(preserve_before_removal/if presv="$(preserve_before_removal/' "$REAPER" >"$MUT3"
+sed 's/if \[ "\$presv_rc" != 0 \]; then/if true; then/' "$REAPER" >"$MUT3"
 if cmp -s "$REAPER" "$MUT3"; then
     bad "G2z the GATE MUTANT DID NOT APPLY — the fail-closed arm is unverified"
 else
@@ -3608,8 +3608,8 @@ else
         *)
             bad "A21o evidence_signature no longer delegates to _evidence_signature_emit — checking the helper alone would be vacuous" ;;
     esac
-    n_catch="$(printf '%s\n' "$SIGFN" | grep -cE '^ *\*\) exit 3 ;;' || true)"
-    assert_eq "$n_catch" "3" "A21o all THREE probe arms end in a catch-all (any non-0/1 status is RED, not 'absent')"
+    n_catch="$(printf '%s\n' "$SIGFN" | grep -cE '^ *\*\).*exit 3 ;;' || true)"
+    assert_eq "$n_catch" "3" "A21o all THREE probe arms end in a catch-all (any non-0/1 status preserves, not 'absent')"
     # `case`, not `printf | grep -q`: a quiet grep exits at the first match, the producer takes SIGPIPE,
     # and under `pipefail` the pipeline reports FAILURE precisely when the pattern WAS found (#841/#864) —
     # the false-negative this repo has a dedicated guard for. The guard is why this arm is written twice.
@@ -3627,7 +3627,7 @@ else
     READLINK_GUARD='readlink "$l")" || exit 3'
     case "$SIGFN" in
         *"$READLINK_GUARD"*)
-            ok "A21o an inner link's readlink that FAILS is a walk failure (RED), not a 'link -> ' line that compares equal to itself" ;;
+            ok "A21o an inner link's readlink that FAILS is a walk failure (preserve), not a 'link -> ' line that compares equal to itself" ;;
         *)
             bad "A21o the inner link's \`readlink\` fallback is GONE — a failing readlink would emit 'link X -> ' forever, equal to itself" ;;
     esac
@@ -3635,15 +3635,14 @@ fi
 LANEFN="$(awk '/^lane_evidence_present\(\) \{/{f=1} f{print} f&&/^}$/{exit}' "$REAPER")"
 case "$LANEFN" in
     *'if [ "$rc" != 1 ]'*)
-        ok "A21o the presence probe treats ONLY 1 as 'absent' (every other non-zero => !unreadable => RED)" ;;
+        ok "A21o the presence probe treats ONLY 1 as 'absent' (every other non-zero => !unreadable => preserve)" ;;
     *)
         bad "A21o the presence probe no longer means exactly 1 by 'absent' — a 137 would skip the archive" ;;
 esac
 
-# A21i — A SIGNATURE THAT CANNOT BE TAKEN IS A RED PASS, NOT A SILENT PRESERVE (review of #3422 round 9,
-# P2). `fs_bounded_out` emits nothing on a non-zero rc, so discarding the rc made "the walk failed" look
-# like "the set is empty": every evidence-bearing row became permanently unreclaimable while the pass
-# reported success — the inert-but-green class this whole PR is about.
+# A21i — A SIGNATURE THAT CANNOT BE TAKEN PRESERVES THE CHECKOUT (FAIL-CLOSED), NEVER DELETES IT AND
+# NEVER TURNS ONE UNREADABLE CHECKOUT INTO A PASS-WIDE RED (#4906). The safety property is unchanged —
+# the checkout stays on disk; the pass names the verdict (`evidence-unreadable`) and the probe detail.
 ENV=A21i; REPO="$(mk_late_repo $ENV)"
 printf '.worktree-report/\nWORKTREE-REPORT.md\n' >>"$REPO/.gitignore"
 "$REAL_GIT" -C "$REPO" add .gitignore
@@ -3660,12 +3659,69 @@ exit 2
 SHIM
 chmod +x "$T/bin/find-broken"
 OUT="$(PATH="$T/bin:$PATH" REAP_WT_FIND_BIN="$T/bin/find-broken" run_reaper $ENV --apply --repo "$REPO")"; RC=$?
-if [ "$RC" = "4" ]; then
-    ok "A21i an unwalkable evidence tree is a FAILED removal (exit 4, RED) — not a silent permanent preserve"
-else
-    bad "A21i an unwalkable evidence tree must be RED (exit 4), got rc=$RC"
-fi
+assert_eq "$RC" "0" "A21i an unwalkable evidence tree is a fail-closed PRESERVE (exit 0, not RED)"
+assert_dir "$WT_I" "A21i …the checkout SURVIVES (nothing removed without a readable evidence walk)"
 assert_contains "$(cat "$T/$ENV/reap.log")" "could not be walked" "A21i …and the log names the cause"
+assert_contains "$(cat "$T/$ENV/reap.log")" "evidence-unreadable" "A21i …and names the verdict"
+assert_contains "$(cat "$T/$ENV/reap.log")" "dir-walk root=.worktree-report rc=2" "A21i …and carries the probe/root/rc detail"
+assert_contains "$(footer $ENV)" "LATE_PRESERVE=1" "A21i …and it is counted as a late preserve"
+assert_absent "$(cat "$T/$ENV/reap.log")" "PRESERVE-SKIP" "A21i …never as a PRESERVE-SKIP red pass"
+assert_absent "$(cat "$T/$ENV/reap.log")" "REMOVE-FAILED" "A21i …and never as a REMOVE-FAILED"
+
+# A21p — T3 WORKTREES ARE IN SCOPE UNDER THE SAME GATES (#4906). T3 Code creates ordinary registered
+# worktrees under ~/.t3/worktrees/<repo>/t3-<id> with branch t3/<name>; there is no path exclusion,
+# T3's own cleanup ships off by default, and the aged rule must still reap them (branch retained).
+ENV=A21p; REPO="$(mk_late_repo $ENV)"
+printf '.worktree-report/\nWORKTREE-REPORT.md\n' >>"$REPO/.gitignore"
+"$REAL_GIT" -C "$REPO" add .gitignore
+GIT_AUTHOR_DATE="$OLD_DATE" GIT_COMMITTER_DATE="$OLD_DATE" "$REAL_GIT" -C "$REPO" commit -qm 'ignore lane evidence (A21p)'
+"$REAL_GIT" -C "$REPO" remote add origin https://github.com/daniel-ospina/does-not-exist.git
+T3_ROOT="$T/$ENV/home/.t3/worktrees/tortoise"
+mkdir -p "$T3_ROOT"
+"$REAL_GIT" -C "$REPO" worktree add -q "$T3_ROOT/t3-young" -b t3/thread-young main
+WT_T3_YOUNG="$("$REAL_GIT" -C "$REPO" worktree list --porcelain | awk -v b="refs/heads/t3/thread-young" '/^worktree /{p=substr($0,10)} /^branch /{if(substr($0,8)==b){print p; exit}}')"
+commit_in_wt "$WT_T3_YOUNG" "$RECENT_DATE" t3young
+mkdir -p "$WT_T3_YOUNG/.worktree-report"; printf 't3 lane log\n' >"$WT_T3_YOUNG/.worktree-report/run.log"
+printf '# T3 lane report\n' >"$WT_T3_YOUNG/WORKTREE-REPORT.md"
+"$REAL_GIT" -C "$REPO" worktree add -q "$T3_ROOT/t3-old" -b t3/thread-old main
+WT_T3_OLD="$("$REAL_GIT" -C "$REPO" worktree list --porcelain | awk -v b="refs/heads/t3/thread-old" '/^worktree /{p=substr($0,10)} /^branch /{if(substr($0,8)==b){print p; exit}}')"
+commit_in_wt "$WT_T3_OLD" "$OLD_DATE" t3old
+mkdir -p "$WT_T3_OLD/.worktree-report"; printf 't3 old lane log\n' >"$WT_T3_OLD/.worktree-report/run.log"
+printf '# T3 old lane report\n' >"$WT_T3_OLD/WORKTREE-REPORT.md"
+OUT="$(FAKE_GH_PRS="" run_reaper $ENV --dry-run --repo "$REPO")"
+assert_contains "$(row_for "$OUT" "$WT_T3_YOUNG")" "reason=no-pr" "A21p T3 worktree inside the 7d floor => no-pr"
+assert_contains "$(row_for "$OUT" "$WT_T3_YOUNG")" "rule=6" "A21p …still rule=6 (the 7d floor is unchanged)"
+assert_contains "$(row_for "$OUT" "$WT_T3_OLD")" "reason=reclaimable" "A21p aged T3 worktree with no PR => aged removal"
+assert_contains "$(row_for "$OUT" "$WT_T3_OLD")" "rule=P" "A21p …attributed to the aged rule"
+PV_T3="$T/$ENV/preserve"
+OUT="$(FAKE_GH_PRS="" run_reaper $ENV --apply --repo "$REPO")"; RC=$?
+assert_eq "$RC" "0" "A21p --apply exits 0 over T3 worktrees"
+assert_dir "$WT_T3_YOUNG" "A21p the young T3 worktree is preserved (inside its floor)"
+assert_nodir "$WT_T3_OLD" "A21p the aged T3 worktree IS reaped (not left indefinitely)"
+assert_eq "$("$REAL_GIT" -C "$REPO" rev-parse --verify -q t3/thread-old | wc -l | tr -d ' ')" "1" "A21p …and its branch ref survives (removal is the checkout, never a branch)"
+assert_eq "$(ls -d "$PV_T3"/*/t3_thread-old.* 2>/dev/null | wc -l | tr -d ' ')" "1" "A21p …and its lane evidence was archived first"
+
+# A21q — A T3 WORKTREE WHOSE EVIDENCE WALK FAILS IS PRESERVED, NOT A RED PASS (#4906 — the live
+# ~/.t3/worktrees/tortoise/t3-78a… PRESERVE-SKIP failure). It is the exact T3 layout + branch shape.
+ENV=A21q; REPO="$(mk_late_repo $ENV)"
+printf '.worktree-report/\nWORKTREE-REPORT.md\n' >>"$REPO/.gitignore"
+"$REAL_GIT" -C "$REPO" add .gitignore
+GIT_AUTHOR_DATE="$OLD_DATE" GIT_COMMITTER_DATE="$OLD_DATE" "$REAL_GIT" -C "$REPO" commit -qm 'ignore lane evidence (A21q)'
+"$REAL_GIT" -C "$REPO" remote add origin https://github.com/daniel-ospina/does-not-exist.git
+T3Q_ROOT="$T/$ENV/home/.t3/worktrees/tortoise"
+mkdir -p "$T3Q_ROOT"
+"$REAL_GIT" -C "$REPO" worktree add -q "$T3Q_ROOT/t3-78a428d3-43ae6f97ead2bc51" -b t3/78a428d3-43ae6f97ead2bc51 main
+WT_T3Q="$("$REAL_GIT" -C "$REPO" worktree list --porcelain | awk -v b="refs/heads/t3/78a428d3-43ae6f97ead2bc51" '/^worktree /{p=substr($0,10)} /^branch /{if(substr($0,8)==b){print p; exit}}')"
+commit_in_wt "$WT_T3Q" "$OLD_DATE" t3q
+mkdir -p "$WT_T3Q/.worktree-report"; printf 't3 lane log\n' >"$WT_T3Q/.worktree-report/run.log"
+printf '# T3 lane report\n' >"$WT_T3Q/WORKTREE-REPORT.md"
+OUT="$(FAKE_GH_PRS="" PATH="$T/bin:$PATH" REAP_WT_FIND_BIN="$T/bin/find-broken" run_reaper $ENV --apply --repo "$REPO")"; RC=$?
+assert_eq "$RC" "0" "A21q unwalkable T3 evidence => pass exits 0 (not the hourly RED)"
+assert_dir "$WT_T3Q" "A21q …the T3 checkout is PRESERVED"
+assert_contains "$(cat "$T/$ENV/reap.log")" "evidence-unreadable: lane evidence could not be walked before the archive" "A21q …the log names the evidence-unreadable preserve"
+assert_contains "$(cat "$T/$ENV/reap.log")" "dir-walk root=.worktree-report rc=2" "A21q …and carries the failing probe detail"
+assert_contains "$(footer $ENV)" "LATE_PRESERVE=1" "A21q …counted as a late preserve"
+assert_absent "$(cat "$T/$ENV/reap.log")" "PRESERVE-SKIP" "A21q …not a PRESERVE-SKIP red pass"
 
 
 

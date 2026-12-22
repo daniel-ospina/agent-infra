@@ -55,6 +55,20 @@ thing that blocks the merge and that nobody else can supply.**
 - **A handoff is a diagnosis, not a mystery.** If you cannot merge, the exact blocking reason goes on the
   PR as a comment, so the next lane or the human inherits what you learned.
 
+**Harness-owned PR review & merge.** In a harness-watched repo (`orch-loop.sh` → `merge-one.sh` /
+`fix-one.sh`, plus Mergify with `merge_protections_settings.auto_merge_conditions: true`), an open
+**non-draft** PR is auto-reviewed (fresh-context reviewer → `record-review.sh`), CI-repaired, and
+auto-merged. Mergify's "Tick the box to add this pull request to the merge queue" comment is
+boilerplate once auto-merge is armed — ignore it; do not click or duplicate the review.
+
+- **Interactive sessions:** run the local tests, open a clean **non-draft** PR, and hand off. Use
+  `--draft` to hold a PR until it is ready to hand off; drafts are not queued by Mergify, but the
+  harness sweep auto-readies drafts whose branch matches its lane patterns (`^fix/`, `-tm$`, `-cap$`),
+  so keep a held PR off those branch names.
+- **Only review, watch, or merge manually when** a later step in the same session depends on the
+  deploy, or `orchestrator:fleet_census` shows the controller is down. Otherwise leave the harness
+  to own the PR.
+
 Where the repo ships a merge loop — agent-infra's harness lanes get one as code,
 `scripts/orchestrator-harness/lane-merge.sh <PR>`, whose exit code is the next action — use it. Where it
 does not, take the repo's own merge path. The before/after measurement is

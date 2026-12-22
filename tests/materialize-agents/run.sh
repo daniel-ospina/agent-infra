@@ -332,6 +332,94 @@ else
   fi
 fi
 
+# ── Harness-owned PR review & merge rule pin (#4918) ───────────────────────
+# Both surfaces must carry the rule: in a harness-watched repo, open non-draft
+# PRs are reviewed/repaired/merged by the harness, so interactive sessions hand
+# off instead of duplicating review or babysitting CI.
+for f in "$ROOT/AGENTS.md" "$BASE"; do
+  if grep -qF 'Harness-owned PR review & merge' "$f" \
+     && grep -qF 'auto_merge_conditions' "$f" \
+     && grep -qF -- '--draft' "$f" \
+     && grep -qF 'orchestrator:fleet_census' "$f"; then
+    pass "harness-owned PR review & merge rule present in ${f#"$ROOT"/}"
+  else
+    fail "harness-owned PR review & merge rule missing from ${f#"$ROOT"/}"
+  fi
+done
+
+# ── Unified propagation: agent-infra update refreshes materialized AGENTS.md ──
+# The one propagation path (sync -> agent-infra update) must refresh the
+# base-owned head via materialize-agents.sh --merge while preserving the repo
+# tail, leave marker-less legacy files untouched for curated --new migration,
+# and refuse rather than drop a tail-less file.
+CLI="$ROOT/bin/agent-infra.js"
+upd_home="$TMP/update-home"; mkdir -p "$upd_home"
+cons="$TMP/update-consumer"; mkdir -p "$cons"
+{ grep -v '^## ⛔ DESIGN PRINCIPLE: Good > Easy$' "$BASE"; echo; echo '<!-- AGENTS-BASE-END -->'; echo; echo '## Repo Tail'; echo; echo 'tail-marker-content'; } > "$cons/AGENTS.md"
+out="$( cd "$cons" && HOME="$upd_home" AGENT_INFRA_PATH="$ROOT" node "$CLI" update 2>&1 )"; rc=$?
+if [ "$rc" -eq 0 ] \
+   && grep -q 'base head refreshed' <<<"$out" \
+   && bash "$ROOT/scripts/materialize-agents.sh" --check "$cons" 2>&1 | grep -q 'base head matches' \
+   && grep -qF 'tail-marker-content' "$cons/AGENTS.md"; then
+  pass "update refreshes a marker-bearing AGENTS.md base head and preserves the tail"
+else
+  fail "update AGENTS.md base-head refresh expected (rc=$rc)"; sed -n '1,8p' <<<"$out"
+fi
+
+legacy="$TMP/update-legacy"; mkdir -p "$legacy"
+printf '# legacy AGENTS\n\nrepo-owned content\n' > "$legacy/AGENTS.md"
+before="$(cat "$legacy/AGENTS.md")"
+out="$( cd "$legacy" && HOME="$upd_home" AGENT_INFRA_PATH="$ROOT" node "$CLI" update 2>&1 )"; rc=$?
+if [ "$rc" -eq 0 ] \
+   && grep -q 'no AGENTS-BASE-END marker' <<<"$out" \
+   && [ "$(cat "$legacy/AGENTS.md")" = "$before" ]; then
+  pass "update preserves a marker-less legacy AGENTS.md (no automatic overwrite)"
+else
+  fail "legacy AGENTS.md preservation expected (rc=$rc)"; sed -n '1,8p' <<<"$out"
+fi
+
+tailless="$TMP/update-tailless"; mkdir -p "$tailless"
+{ cat "$BASE"; echo; echo '<!-- AGENTS-BASE-END -->'; } > "$tailless/AGENTS.md"
+before="$(cat "$tailless/AGENTS.md")"
+out="$( cd "$tailless" && HOME="$upd_home" AGENT_INFRA_PATH="$ROOT" node "$CLI" update 2>&1 )"; rc=$?
+if [ "$rc" -eq 0 ] \
+   && grep -q 'base-head refresh refused' <<<"$out" \
+   && [ "$(cat "$tailless/AGENTS.md")" = "$before" ]; then
+  pass "update refuses a tail-less marker file and preserves it"
+else
+  fail "tail-less AGENTS.md refusal expected (rc=$rc)"; sed -n '1,8p' <<<"$out"
+fi
+
+# ── Creation paths write the materialized shape (init + update) ─────────────
+# A file the tool creates must carry the marker + a non-empty tail so the next
+# update refreshes its base head instead of treating its own output as legacy.
+for label in init update; do
+  fresh="$TMP/create-$label"; mkdir -p "$fresh"
+  if [ "$label" = init ]; then
+    out="$( cd "$fresh" && HOME="$upd_home" AGENT_INFRA_PATH="$ROOT" node "$CLI" init "$fresh" 2>&1 )"; rc=$?
+  else
+    out="$( cd "$fresh" && HOME="$upd_home" AGENT_INFRA_PATH="$ROOT" node "$CLI" update 2>&1 )"; rc=$?
+  fi
+  if [ "$rc" -eq 0 ] \
+     && grep -qF '<!-- AGENTS-BASE-END -->' "$fresh/AGENTS.md" \
+     && bash "$ROOT/scripts/materialize-agents.sh" --check "$fresh" 2>&1 | grep -q 'base head matches'; then
+    pass "$label creating AGENTS.md writes a materialized base + marker + tail"
+  else
+    fail "$label-created AGENTS.md not materialized (rc=$rc)"; sed -n '1,8p' <<<"$out"
+    continue
+  fi
+  sed -i.bak '/^## ⛔ DESIGN PRINCIPLE: Good > Easy$/d' "$fresh/AGENTS.md"; rm -f "$fresh/AGENTS.md.bak"
+  out="$( cd "$fresh" && HOME="$upd_home" AGENT_INFRA_PATH="$ROOT" node "$CLI" update 2>&1 )"; rc=$?
+  if [ "$rc" -eq 0 ] \
+     && grep -q 'base head refreshed' <<<"$out" \
+     && bash "$ROOT/scripts/materialize-agents.sh" --check "$fresh" 2>&1 | grep -q 'base head matches' \
+     && grep -qF '## Repo-Specific Conventions' "$fresh/AGENTS.md"; then
+    pass "$label-created AGENTS.md refreshes its base head on next update with tail preserved"
+  else
+    fail "$label-created AGENTS.md refresh expected (rc=$rc)"; sed -n '1,8p' <<<"$out"
+  fi
+done
+
 # ── Adversarial-anchor pin: exactly one anchor per AGENTS surface ───────────
 for f in "$ROOT/AGENTS.md" "$BASE"; do
   n="$(grep -c 'adversarial-bound: cap=2' "$f" || true)"
