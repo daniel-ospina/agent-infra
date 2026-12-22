@@ -943,6 +943,15 @@ case "$RECORD_KIND" in
           _b="${_f##*/}"; _pincount=$((_pincount + 1))
           if [ ! -f "$O/$_b" ] || ! cmp -s "$_f" "$O/$_b"; then _pinok=0; break; fi
         done
+        if [ "$_pinok" = 1 ]; then
+          for _of in "$O"/*.sh; do
+            [ -f "$_of" ] || continue
+            _ob="${_of##*/}"
+            [ -f "$_pinh/$_ob" ] && continue
+            if git -C "$REPO" show "$TIP:scripts/$_ob" > "$TMPD/extra-want" 2>/dev/null && cmp -s "$_of" "$TMPD/extra-want"; then continue; fi
+            _pinok=0; break
+          done
+        fi
         if [ "$_pincount" -gt 0 ] && [ "$_pinok" = 1 ]; then _stamp_pin_match="$_pinh"; break; fi
       done
       if [ -n "$_stamp_pin_match" ]; then

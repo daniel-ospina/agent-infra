@@ -3,9 +3,9 @@
 #
 # Replaces the operator-local, UNTRACKED `~/.pi/agent/state/mac-self-pin.sh` that synced `$O` from
 # `origin/main` and wrote `HARNESS-PIN` WITHOUT refreshing `$O/.harness-provenance` — so files whose
-# live bytes matched the ref read STALE-RECORD (116 entries) while files matching neither the stale
-# record nor the ref read UNCOMMITTED EDIT (4 files); it also left the installed launchd job pointing
-# at an old hash-named pin tree.
+# live bytes matched the ref read STALE-RECORD while files matching neither the stale record nor the
+# ref read UNCOMMITTED EDIT; it also left the installed launchd job pointing at an old hash-named pin
+# tree.
 #
 # One pass:
 #   1. fetch the harness repo and resolve the target commit;
@@ -128,6 +128,7 @@ if [ "$FETCH" = "1" ]; then
     TARGET="$(git -C "$REPO" rev-parse --verify --quiet "${REF}^{commit}" 2>/dev/null)" || TARGET=""
   fi
 else
+  SYNC_REF="$REF"
   TARGET="$(git -C "$REPO" rev-parse --verify --quiet "${REF}^{commit}" 2>/dev/null)" || TARGET=""
 fi
 [ -n "$TARGET" ] || fatal "cannot resolve $REF to a commit in $REPO"
@@ -216,33 +217,15 @@ write_records_target() {
     i=$((i + 1))
   done
 }
-rollback_records_pre() {
-  case "$PREV_PIN_RECORD_STATE" in
-    regular) write_record "$HARNESS_PIN_FILE" "$PREV_PIN_RECORD" || err "rollback failed for $HARNESS_PIN_FILE" ;;
-    absent) rm -f "$HARNESS_PIN_FILE" 2>/dev/null || true ;;
-  esac
-  if [ "${PREV_PIN_SHA_PRESENT:-0}" = 1 ]; then
-    write_record "$HARNESS_PIN" "$PREV_PIN_SHA" || err "rollback failed for $HARNESS_PIN"
-  else
-    rm -f "$HARNESS_PIN" 2>/dev/null || true
-  fi
-  if [ "${PREV_O_PIN_SHA_PRESENT:-0}" = 1 ]; then
-    write_record "$O/HARNESS-PIN" "$PREV_O_PIN_SHA" || err "rollback failed for $O/HARNESS-PIN"
-  else
-    rm -f "$O/HARNESS-PIN" 2>/dev/null || true
-  fi
-}
-
-# The materialiser writes HARNESS_PIN_FILE BEFORE the deploy verifies. Snapshot it here so a refused
-# deploy does not leave the pin records SPLIT (new .harness-path, old HARNESS-PIN/provenance) — restore
-# it on failure.
+# Live pin records are snapshotted for race checks and rollback; the materialiser writes a SCRATCH
+# record so the live .harness-path is never advanced before the deploy+provenance verify.
 if [ -L "$HARNESS_PIN_FILE" ] || { [ -e "$HARNESS_PIN_FILE" ] && [ ! -f "$HARNESS_PIN_FILE" ]; }; then
   fatal "refusing HARNESS_PIN_FILE $HARNESS_PIN_FILE — it is NOT A REGULAR FILE (a FIFO/device/symlink blocks or cannot be replaced safely)"
 fi
 if [ -f "$HARNESS_PIN_FILE" ] && [ ! -r "$HARNESS_PIN_FILE" ]; then
   fatal "HARNESS_PIN_FILE $HARNESS_PIN_FILE is UNREADABLE — cannot snapshot the pin record before advancing it"
 fi
-PREV_PIN_RECORD_STATE="absent"; PREV_PIN_RECORD=""; PIN_RECORD_TOUCHED=0; PIN_HARNESS_SYNCED=""
+PREV_PIN_RECORD_STATE="absent"; PREV_PIN_RECORD=""; PIN_RECORD_TOUCHED=0
 PREV_PIN_SHA=""; PREV_PIN_SHA_PRESENT=0
 if [ -f "$HARNESS_PIN" ] && [ ! -L "$HARNESS_PIN" ] && [ -r "$HARNESS_PIN" ]; then
   PREV_PIN_SHA="$(head -n1 "$HARNESS_PIN" 2>/dev/null | tr -d '\r')"; PREV_PIN_SHA_PRESENT=1
@@ -261,49 +244,42 @@ elif [ -f "$HARNESS_PIN_FILE" ]; then
     PREV_PIN_RECORD_STATE="unreadable"
   fi
 fi
-restore_pin_record() {
-  local cur="" exists=0
-  if [ -L "$HARNESS_PIN_FILE" ] || { [ -e "$HARNESS_PIN_FILE" ] && [ ! -f "$HARNESS_PIN_FILE" ]; }; then
-    log "left the pre-existing non-regular pin dir record $HARNESS_PIN_FILE untouched (sync did not verify)"
-    return 0
-  fi
-  if [ -f "$HARNESS_PIN_FILE" ] && [ -r "$HARNESS_PIN_FILE" ]; then
-    exists=1
-    cur="$(head -n1 "$HARNESS_PIN_FILE" 2>/dev/null | tr -d '\r' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
-  fi
-  local prev_trim="$PREV_PIN_RECORD"
-  prev_trim="$(printf '%s\n' "$prev_trim" | head -n1 | tr -d '\r' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
-  # Only undo what THIS run wrote: if another actor advanced the record while this run was in
-  # flight, leave their newer value alone instead of clobbering it. A value still equal to the
-  # pre-run record means the materialiser failed before touching it (not a race).
-  if [ -n "$PIN_HARNESS_SYNCED" ] && [ "$exists" = 1 ] && [ "$cur" != "$PIN_HARNESS_SYNCED" ] && [ "$cur" != "$prev_trim" ]; then
-    log "left $HARNESS_PIN_FILE at '$cur' — another actor changed it during this run (not rolling back)"
-    return 0
-  fi
-  case "$PREV_PIN_RECORD_STATE" in
-    regular)
-      write_record "$HARNESS_PIN_FILE" "$PREV_PIN_RECORD" || err "could not restore $HARNESS_PIN_FILE" ;;
-    absent)
-      rm -f "$HARNESS_PIN_FILE" 2>/dev/null || true ;;
-    *)
-      log "left the pre-existing $PREV_PIN_RECORD_STATE pin dir record $HARNESS_PIN_FILE untouched (sync did not verify)"
-      return 0 ;;
-  esac
-  log "restored the pin dir record $HARNESS_PIN_FILE to its pre-run value (sync did not verify)"
-}
 preflight_record_target() { # preflight_record_target <path>
   local p="$1" d
   if [ -L "$p" ] || { [ -e "$p" ] && [ ! -f "$p" ]; }; then
     fatal "refusing to write pin record $p — it is not a regular file"
   fi
+  if [ -f "$p" ] && [ ! -r "$p" ]; then
+    fatal "pin record $p is UNREADABLE — cannot snapshot it before writing; fix permissions first"
+  fi
   d="$(dirname "$p")"
   mkdir -p "$d" 2>/dev/null || fatal "cannot create $d for pin record $p"
   [ -w "$d" ] || fatal "cannot write in $d for pin record $p"
 }
+SCRATCH_PIN_DIR="$(mktemp -d 2>/dev/null)" || fatal "cannot create a scratch dir for the materialised pin record"
+SCRATCH_PIN_FILE="$SCRATCH_PIN_DIR/.harness-path"
+rollback_records_pre() {
+  case "$PREV_PIN_RECORD_STATE" in
+    regular) write_record "$HARNESS_PIN_FILE" "$PREV_PIN_RECORD" || err "rollback failed for $HARNESS_PIN_FILE" ;;
+    absent) rm -f "$HARNESS_PIN_FILE" 2>/dev/null || true ;;
+    *) : ;;
+  esac
+  if [ "${PREV_PIN_SHA_PRESENT:-0}" = 1 ]; then
+    write_record "$HARNESS_PIN" "$PREV_PIN_SHA" || err "rollback failed for $HARNESS_PIN"
+  else
+    rm -f "$HARNESS_PIN" 2>/dev/null || true
+  fi
+  if [ "${PREV_O_PIN_SHA_PRESENT:-0}" = 1 ]; then
+    write_record "$O/HARNESS-PIN" "$PREV_O_PIN_SHA" || err "rollback failed for $O/HARNESS-PIN"
+  else
+    rm -f "$O/HARNESS-PIN" 2>/dev/null || true
+  fi
+}
 cleanup_on_exit() {
   local rc=$?
   trap - EXIT
-  if [ "$rc" -ne 0 ] && [ "$PIN_RECORD_TOUCHED" = 1 ]; then restore_pin_record; fi
+  [ -n "$SCRATCH_PIN_DIR" ] && rm -rf "$SCRATCH_PIN_DIR" 2>/dev/null || true
+  if [ "$rc" -ne 0 ] && [ "$PIN_RECORD_TOUCHED" = 1 ]; then rollback_records_pre; fi
   exit "$rc"
 }
 trap cleanup_on_exit EXIT
@@ -312,30 +288,27 @@ preflight_record_target "$HARNESS_PIN"
 preflight_record_target "$O/HARNESS-PIN"
 CELL_HOME_FOR_PIN="${MAC_SELF_PIN_CELL_HOME:-$_HOME}"
 [ -n "$CELL_HOME_FOR_PIN" ] || fatal "MAC_SELF_PIN_CELL_HOME/HOME is unset — the materialiser needs a CELL_HOME"
-PIN_RECORD_TOUCHED=1
 # ENV_FILE=/dev/null: this script resolved HARNESS_* from its own environment/defaults; letting the
 # materialiser source keys.env would overwrite those with different values and split the pin records.
 # HARNESS_REF="$TARGET": the materialiser re-resolves HARNESS_REF locally, so handing it the original
 # spelling (e.g. `main`) would pin the STALE local branch after this run fetched the remote tip.
-PIN_HARNESS_SYNCED="$WANT_PIN_HARNESS"
 if ! _mout="$(ENV_FILE=/dev/null CELL_HOME="$CELL_HOME_FOR_PIN" HARNESS_REPO="$REPO" HARNESS_REF="$TARGET" \
-      HARNESS="$WANT_PIN_HARNESS" HARNESS_PIN_DIR="$HARNESS_PIN_DIR" HARNESS_PIN_FILE="$HARNESS_PIN_FILE" \
+      HARNESS="$WANT_PIN_HARNESS" HARNESS_PIN_DIR="$HARNESS_PIN_DIR" HARNESS_PIN_FILE="$SCRATCH_PIN_FILE" \
       O="$O" HARNESS_FETCH=0 bash "$SUPERVISOR" apply --force --pin-only 2>&1)"; then
   err "materialiser failed:"
   printf '%s\n' "$_mout" >&2
   fatal "pin NOT advanced and \$O NOT synced"
 fi
 printf '%s\n' "$_mout" | sed 's/^/  /'
-
-PIN_HARNESS="$(head -1 "$HARNESS_PIN_FILE" 2>/dev/null)"
+PIN_HARNESS="$(head -n1 "$SCRATCH_PIN_FILE" 2>/dev/null | tr -d '\r' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
 if [ "$PIN_HARNESS" != "$WANT_PIN_HARNESS" ] || [ ! -d "$PIN_HARNESS" ]; then
   # The materialiser may have taken its `unchanged` path over an existing tree at the target without
   # writing a MISSING record, or without correcting a record that still names an older pin. Mend it
   # only from a tree that REALLY is at the target commit.
   if [ -d "$WANT_PIN_HARNESS" ] && [ "$(git -C "$WANT_PIN_HARNESS" rev-parse --verify --quiet 'HEAD^{commit}' 2>/dev/null)" = "$TARGET" ]; then
-    write_record "$HARNESS_PIN_FILE" "$WANT_PIN_HARNESS" || fatal "could not record the materialised pin in $HARNESS_PIN_FILE"
+    write_record "$SCRATCH_PIN_FILE" "$WANT_PIN_HARNESS" || fatal "could not record the materialised pin in the scratch record"
     PIN_HARNESS="$WANT_PIN_HARNESS"
-    log "mended the pin dir record $HARNESS_PIN_FILE -> $PIN_HARNESS"
+    log "mended the scratch pin dir record -> $PIN_HARNESS"
   else
     fatal "the materialiser did not record a readable harness dir in $HARNESS_PIN_FILE (and no tree at $WANT_PIN_HARNESS is at $TARGET_SHORT)"
   fi
@@ -344,18 +317,15 @@ fi
 PIN_HEAD="$(git -C "$PIN_HARNESS" rev-parse --verify --quiet 'HEAD^{commit}' 2>/dev/null)" || PIN_HEAD=""
 [ "$PIN_HEAD" = "$TARGET" ] || fatal "the recorded pin $PIN_HARNESS is at ${PIN_HEAD:-<unresolvable>}, not $REF's $TARGET_SHORT — refusing to sync a tree the pin does not name"
 
-_cur_pin_before_deploy="$(head -n1 "$HARNESS_PIN_FILE" 2>/dev/null | tr -d '\r' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
-[ "$_cur_pin_before_deploy" = "$PIN_HARNESS" ] || fatal "the pin dir record $HARNESS_PIN_FILE changed to '${_cur_pin_before_deploy:-<empty>}' during this sync — refusing to sync \$O from a pin another actor replaced"
-# Do not leave the live .harness-path advanced across the deploy window (a launchd tick would exec the
-# new pin's controller against the old $O). Restore the pre-run record now; write the new dir record
-# together with the sha records only after the deploy+provenance verify.
 _pre_trim="$(printf '%s\n' "$PREV_PIN_RECORD" | head -n1 | tr -d '\r' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
 if [ "$PREV_PIN_RECORD_STATE" = "regular" ]; then
-  write_record "$HARNESS_PIN_FILE" "$PREV_PIN_RECORD" || fatal "could not restore $HARNESS_PIN_FILE before deploy"
+  _cur_pin_before_deploy="$(head -n1 "$HARNESS_PIN_FILE" 2>/dev/null | tr -d '\r' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
+  [ "$_cur_pin_before_deploy" = "$_pre_trim" ] || fatal "the pin dir record $HARNESS_PIN_FILE changed during this sync — refusing to sync \$O from a pin another actor replaced"
 else
-  rm -f "$HARNESS_PIN_FILE" 2>/dev/null || fatal "could not restore the absent $HARNESS_PIN_FILE before deploy"
+  if [ -e "$HARNESS_PIN_FILE" ] || [ -L "$HARNESS_PIN_FILE" ]; then
+    fatal "the pin dir record $HARNESS_PIN_FILE appeared during this sync — refusing to overwrite another actor's record"
+  fi
 fi
-PIN_RECORD_TOUCHED=0
 
 # ── 3. sync $O from the pin; the deploy writes .harness-provenance AFTER full verification ───────
 DEPLOY="$PIN_HARNESS/deploy-harness.sh"
@@ -378,9 +348,12 @@ for _sha in "$PREV_PIN_SHA" "$PREV_O_PIN_SHA"; do
 done
 _origin_recon="$REPO/scripts/orchestrator-harness"
 [ -d "$_origin_recon" ] || _origin_recon="$PIN_HARNESS"
+_cur_prov_commit="$(sed -n 's/^commit=//p' "$O/.harness-provenance" 2>/dev/null | head -1)"
 if [ "${#OLD_PIN_CANDIDATES[@]}" -gt 0 ] && [ -f "$PIN_HARNESS/harness-provenance.sh" ]; then
   for _cand in "${OLD_PIN_CANDIDATES[@]}"; do
     [ "$_cand" = "$PIN_HARNESS" ] && continue
+    _cand_head="$(git -C "$_cand" rev-parse --verify --quiet 'HEAD^{commit}' 2>/dev/null)" || _cand_head=""
+    if [ -n "$_cur_prov_commit" ] && [ -n "$_cand_head" ] && [ "$_cur_prov_commit" = "$_cand_head" ]; then continue; fi
     if _recon_out="$(bash "$PIN_HARNESS/harness-provenance.sh" write --o "$O" --src "$_cand" --origin "$_origin_recon" 2>&1)"; then
       log "reconciled an unrecorded prior pin sync: provenance recorded for previous pin $_cand before syncing $TARGET_SHORT"
       _reconciled=1; break
@@ -392,6 +365,7 @@ if [ -z "${_reconciled:-}" ]; then
     [ -n "$_sha" ] || continue
     [ "$_sha" = "$TARGET" ] && continue
     git -C "$REPO" cat-file -e "${_sha}^{commit}" 2>/dev/null || continue
+    [ -n "$_cur_prov_commit" ] && [ "$_cur_prov_commit" = "$_sha" ] && continue
     _rtmp="$(mktemp -d 2>/dev/null)" || _rtmp=""
     if [ -n "$_rtmp" ] && ( cd "$REPO" && git archive "$_sha" scripts/orchestrator-harness ) | tar -x -C "$_rtmp" 2>/dev/null; then
       if _recon_out="$(bash "$PIN_HARNESS/harness-provenance.sh" write --o "$O" --src "$_rtmp/scripts/orchestrator-harness" --commit "$_sha" --source-dirty false --origin "$_origin_recon" 2>&1)"; then
@@ -412,10 +386,9 @@ if ! _dout="$(HARNESS_REF="$SYNC_REF" bash "$DEPLOY" --src "$PIN_HARNESS" --o "$
   fatal "\$O was NOT verified against $TARGET_SHORT; pin sha record not written"
 fi
 printf '%s\n' "$_dout" | sed 's/^/  /'
-# The deploy has returned 0: $O is at TARGET while `.harness-path` is intentionally still at its
-# pre-run value (restored before deploy). The dir and sha records are advanced together only after
-# the race and provenance checks below; a later record-write failure must not roll back the pre-run
-# dir record.
+# The deploy has returned 0: $O is at TARGET while `.harness-path` is still at its pre-run value
+# (the materialiser wrote a scratch record). The dir and sha records are advanced together only
+# after the race and provenance checks below; a failed write rolls all three back to pre-run values.
 PIN_RECORD_TOUCHED=0
 # Race checks run BEFORE any record write: the dir record must still be the pre-run value we left
 # (or absent), and HARNESS_PIN must not have been advanced to a different commit by another actor.
@@ -446,10 +419,13 @@ if [ "$PROV_COMMIT_VAL" != "$TARGET" ]; then
 fi
 
 # ── 4. write the pin dir + sha records atomically, only after the sync verified ────────────────
+PIN_RECORD_TOUCHED=1
 if ! write_records_target; then
   rollback_records_pre
+  PIN_RECORD_TOUCHED=0
   fatal "could not write the pin records at $TARGET_SHORT — prior records restored"
 fi
+PIN_RECORD_TOUCHED=0
 
 # ── 5. repair a stale launchd plist that still names a hash-named pin tree ──────────────────────
 # The shipped template (#3309) renders `$O/orch-pin-exec.sh` (a stable resolver). An INSTALLED plist

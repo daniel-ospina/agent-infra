@@ -262,7 +262,7 @@ SAVED_PATH="$(cat "$P7/.harness-path")"
 SAVED_SHA="$(head -n1 "$P7/HARNESS-PIN" 2>/dev/null || true)"
 printf '#!/usr/bin/env bash\necho claims v4\n' > "$H/claims.sh"
 ( cd "$R" && $G add -A && $G commit -q -m advance4 && $G update-ref refs/remotes/origin/main HEAD ) >/dev/null 2>&1
-# PR #4923 review of 21852e2: a failed rename after deployment must not publish a mixture of old and new pin records.
+# A failed rename after deployment must not publish a mixture of old and new pin records.
 mkdir -p "$T/fail-mv"
 cat > "$T/fail-mv/mv" <<'FAIL_MV'
 #!/usr/bin/env bash

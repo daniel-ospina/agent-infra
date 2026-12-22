@@ -1171,7 +1171,7 @@ sed 's/^HARNESS_EXTS="sh py mjs"$/HARNESS_EXTS="sh py mjs ts"/' "$DRIFT" > "$WID
 ck "12e: the widened copy really declares the fourth extension (the patch landed)" \
    "$(qF 'HARNESS_EXTS="sh py mjs ts"' "$(cat "$WIDENED")" && echo 0 || echo 1)"
 printf 'export const v = 2\n' > "$D12/wrapper.ts"       # ONE stale file of the newly declared kind
-OUT="$( bash "$WIDENED" --o "$D12" --repo "$R12" --ref main \
+OUT="$( HOME="$EMPTYHOME" CELL_HOME="" HARNESS_PIN_FILE="" HARNESS_PIN="" HARNESS_PIN_DIR="" bash "$WIDENED" --o "$D12" --repo "$R12" --ref main \
         --rel scripts/orchestrator-harness --no-fetch 2>&1 )"; RC=$?
 ck "12e: a stale file of a DECLARED extension is caught (rc=$RC; diverged text = rc 0, never compared)" \
    "$([ "$RC" -eq 1 ] && echo 0 || echo 1)"
@@ -1383,6 +1383,30 @@ printf '%s\n' "$O16" > "$TMP/pinfile-self16"
 OUT="$(HOME="$EMPTYHOME" CELL_HOME="" HARNESS_PIN="" HARNESS_PIN_DIR="" HARNESS_PIN_FILE="$TMP/pinfile-self16" \
   bash "$DRIFT" --o "$O16" --repo "$STAMP16" --ref main --rel scripts/orchestrator-harness --no-fetch 2>&1)"; RC=$?
 ck "12s: stamp-only self-naming pin does not excuse a hand edit" \
+   "$(if [ "$RC" -eq 1 ] && qF 'UNCOMMITTED EDIT' "$OUT" && ! qF 'STALE-RECORD' "$OUT"; then echo 0; else echo 1; fi)"
+# Stamp-only positive: $O synced from the pin while the stamp predates it -> STALE-RECORD; an
+# extra hand-added *.sh not in the pin tree must instead be reported as an UNCOMMITTED EDIT.
+STAMP17="$TMP/stamp17"; O17="$TMP/o17"; mkdir -p "$STAMP17/scripts/orchestrator-harness" "$O17"
+printf 'v1\n' > "$STAMP17/scripts/orchestrator-harness/a.sh"
+( cd "$STAMP17" && $G init -q -b main . && $G add -A && $G commit -q -m s1 ) >/dev/null 2>&1
+S1SHA="$(git -C "$STAMP17" rev-parse HEAD)"
+PAY17="$( ( cd "$STAMP17/scripts/orchestrator-harness" && for f in *.sh; do $SHA_CMD "$f"; done ) | $SHA_CMD | awk '{print $1}' )"
+printf 'v2\n' > "$STAMP17/scripts/orchestrator-harness/a.sh"
+( cd "$STAMP17" && $G add -A && $G commit -q -m s2 ) >/dev/null 2>&1
+S2SHA="$(git -C "$STAMP17" rev-parse HEAD)"
+git -C "$STAMP17" worktree add --detach "$TMP/pinwt17" "$S2SHA" >/dev/null 2>&1
+PIN17="$TMP/pinwt17/scripts/orchestrator-harness"
+cp "$PIN17/a.sh" "$O17/a.sh"
+printf '{"version":1,"surface":"laptop","commit":"%s","payloadSha256":"%s","agentInfraDirty":false}\n' "$S1SHA" "$PAY17" > "$O17/.agent-infra-stamp.json"
+printf '%s\n' "$PIN17" > "$TMP/pinfile17"
+OUT="$(HOME="$EMPTYHOME" CELL_HOME="" HARNESS_PIN="" HARNESS_PIN_DIR="" HARNESS_PIN_FILE="$TMP/pinfile17" \
+  bash "$DRIFT" --o "$O17" --repo "$STAMP17" --ref main --rel scripts/orchestrator-harness --no-fetch 2>&1)"; RC=$?
+ck "12t: stamp-only pin-synced \$O is STALE-RECORD, not UNCOMMITTED EDIT" \
+   "$(if [ "$RC" -eq 1 ] && qF 'STALE-RECORD (aggregate)' "$OUT" && ! qF 'UNCOMMITTED EDIT' "$OUT"; then echo 0; else echo 1; fi)"
+printf 'hand-extra\n' > "$O17/b.sh"
+OUT="$(HOME="$EMPTYHOME" CELL_HOME="" HARNESS_PIN="" HARNESS_PIN_DIR="" HARNESS_PIN_FILE="$TMP/pinfile17" \
+  bash "$DRIFT" --o "$O17" --repo "$STAMP17" --ref main --rel scripts/orchestrator-harness --no-fetch 2>&1)"; RC=$?
+ck "12t: an extra hand-added *.sh defeats the aggregate pin match (UNCOMMITTED EDIT)" \
    "$(if [ "$RC" -eq 1 ] && qF 'UNCOMMITTED EDIT' "$OUT" && ! qF 'STALE-RECORD' "$OUT"; then echo 0; else echo 1; fi)"
 
 # ⛔ MEMBERSHIP IS READ FROM WHAT THE RUNNER EXECUTES, NOT FROM ITS TEXT (#2838). This check used to
