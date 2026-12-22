@@ -122,10 +122,18 @@
 #                       the removal — a successful-looking stop is not a stopped timer.
 #
 # ── THE SCHEDULER CONTRACT ────────────────────────────────────────────────────────────────────
-# A timer's PATH is not a login shell's. `gh` is resolved from PATH, then `$O/gh-rest/gh` (the REST
-# adapter), then `~/.pi/agent/shims/gh`; if none resolves the run is SKIPPED (UNREADABLE), never an
-# empty answer. `git` must be on PATH for the claim gate — an unreadable claim store is
-# `claim=UNREADABLE` and refuses (a GO on an unread claim store is how two landers happen).
+# A timer's PATH is not a login shell's. The installed launchd/systemd/cron schedule renders an
+# explicit PATH (including `~/bin`, `/opt/homebrew/bin`, `/usr/local/bin`, `$O/gh-rest` when present
+# and the interpreter dir) and `--install-timer` VERIFIES an executable `gh` resolves there. At run
+# time `gh` is resolved from PATH, then `$O/gh-rest/gh` (the REST adapter), then
+# `~/.pi/agent/shims/gh`, `~/bin/gh`, `/opt/homebrew/bin/gh`, `/usr/local/bin/gh`; if none resolves
+# the run is SKIPPED (UNREADABLE), never an empty answer. `git` must be on PATH for the claim gate —
+# an unreadable claim store is `claim=UNREADABLE` and refuses.
+#
+# Repeat notifications go through `notify()`: a stable error signature (volatile pids/seconds/log
+# paths normalized away) may ping at most once per `NOTIFY_COOLDOWN_S` (default 3600s). Delivery is
+# optional — `$O/bg/notify.sh` if present, or `cmux` only when `MERGE_REMINDER_NOTIFY_WS` is set —
+# and a channel-less cycle does not stamp state, so no new unconditional cmux surface exists.
 from __future__ import annotations
 
 import sys
@@ -142,6 +150,7 @@ if sys.version_info < MIN_PYTHON:  # noqa: UP036 — intentional RUNTIME guard
     raise SystemExit(2)
 
 import argparse  # noqa: E402
+import hashlib  # noqa: E402
 import json  # noqa: E402
 import os  # noqa: E402
 import re  # noqa: E402
@@ -179,6 +188,8 @@ RAIL_WAIT_S = 900        # how long the dispatch waits for the rail's own exit, 
 DEPLOY_VERIFY_S = 180    # how long the deploy arm waits for the artifact to prove the cycle
 STATE_MD = "MERGE-REMINDER.md"
 ATTEMPTS = "merge-reminder.attempts"
+NOTIFY_STATE = "merge-reminder.notify"
+NOTIFY_COOLDOWN_S = 3600   # at most one ping per unchanged error signature per hour
 
 # ── THE GOALS (owner, 2026-10-24T04:10Z: "improve the reminder message so it reminds you of the
 #    goals properly") ────────────────────────────────────────────────────────────────────────────
@@ -260,16 +271,66 @@ def run(cmd, timeout=60, cwd=None, env=None):
         return 126, "", f"{type(e).__name__}: {e}"
 
 
+def _xml_escape(v: str) -> str:
+    """Minimal XML text escaping for plist string values (no xml import: importing xml.sax under a
+    patched darwin sys.platform on Linux pulls platform-only modules)."""
+    return (str(v).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+            .replace('"', "&quot;").replace("'", "&apos;"))
+
+
 # ── gh resolution + metered REST ────────────────────────────────────────────────────────────────
+def _executable_file(c: str) -> bool:
+    return bool(c) and os.path.isfile(c) and os.access(c, os.X_OK)
+
+
+def timer_path(o: Path) -> str:
+    """The PATH a launchd/systemd/cron job gets: schedulers do not read shell rc files, so the
+    login-shell-only entries (`~/bin`, `/opt/homebrew/bin`, the interpreter dir) must be rendered
+    explicitly. `$O/gh-rest` stays first when it exists so the REST adapter keeps precedence."""
+    parts: list[str] = []
+    gh_rest = o / "gh-rest"
+    if _executable_file(str(gh_rest / "gh")):
+        parts.append(str(gh_rest))
+    if sys.executable:
+        parts.append(str(Path(sys.executable).resolve().parent))
+    parts += [str(Path.home() / "bin"), "/opt/homebrew/bin", "/usr/local/bin",
+              os.environ.get("PATH", ""), "/usr/bin:/bin:/usr/sbin:/sbin"]
+    seen: set[str] = set()
+    out: list[str] = []
+    for chunk in parts:
+        for d in str(chunk).split(":"):
+            d = d.strip()
+            if d and d not in seen:
+                seen.add(d)
+                out.append(d)
+    return ":".join(out)
+
+
+def gh_on_timer_path(o: Path, path_env: str | None = None) -> str:
+    """The executable `gh` the rendered timer PATH actually resolves to, or ""."""
+    value = timer_path(o) if path_env is None else path_env
+    for d in value.split(":"):
+        if not d:
+            continue
+        cand = os.path.join(d, "gh")
+        if _executable_file(cand):
+            return cand
+    return ""
+
+
 def resolve_gh(o: Path) -> str:
     """The daemon's gh is the FIRST candidate: on a live box PATH carries the gh-rest adapter and
     the limit layer. The fallbacks exist for a launchd/systemd timer whose PATH is not a login
-    shell's — the measured failure that makes a scheduled job report "nothing to do" from an
-    unreadable chain rather than from an empty queue."""
-    for c in (shutil.which("gh"), str(o / "gh-rest" / "gh"), str(Path.home() / ".pi/agent/shims/gh")):
-        if c and os.access(c, os.X_OK):
+    shell's (where `gh` lives at `~/bin/gh` or `/opt/homebrew/bin/gh`) — the measured failure that
+    makes a scheduled job report UNREADABLE rather than from an empty queue."""
+    cands = (shutil.which("gh"), str(o / "gh-rest" / "gh"),
+             str(Path.home() / ".pi/agent/shims/gh"),
+             str(Path.home() / "bin" / "gh"), "/opt/homebrew/bin/gh", "/usr/local/bin/gh")
+    for c in cands:
+        if _executable_file(c or ""):
             return c
-    raise Skipped("UNREADABLE gh — no gh on PATH, $O/gh-rest/gh, or ~/.pi/agent/shims/gh")
+    raise Skipped("UNREADABLE gh — no executable gh at PATH, $O/gh-rest/gh, "
+                  "~/.pi/agent/shims/gh, ~/bin/gh, /opt/homebrew/bin/gh, or /usr/local/bin/gh")
 
 
 class Budget:
@@ -901,6 +962,133 @@ def record_attempt(o: Path, pr: int, head: str, verdict: str) -> None:
         pass    # a ledger that cannot be written must not turn a refusal into a dispatch
 
 
+# ── notification gate: repeat-error signature dedup + cooldown ────────────────────────────────
+NOTIFY_TITLE = "orchestrator: merge reminder"
+
+
+def _normalize_signature_text(text: str) -> str:
+    """Strip volatile tokens (pids, elapsed seconds, log paths, timestamps) before fingerprinting,
+    so the same repeating failure keeps one signature across cycles."""
+    t = " ".join((text or "").split())
+    t = re.sub(r"merge-reminder-(?:rail|deploy)-[^\s]+", "<log>", t)
+    t = re.sub(r"pids=[0-9,]+", "pids=#", t)
+    t = re.sub(r"pid=[0-9,]+", "pid=#", t)
+    t = re.sub(r"after [0-9.]+s", "after #s", t)
+    t = re.sub(r"retry-after=[0-9]+s", "retry-after=#s", t)
+    t = re.sub(r"recorded [0-9]+s ago", "recorded #s ago", t)
+    t = re.sub(r"reset=\S+", "reset=<t>", t)
+    t = re.sub(r"core=[0-9]+/[0-9]+", "core=#/#", t)
+    t = re.sub(r"(reds|in-flight)=[0-9]+", r"\1=#", t)
+    t = re.sub(r"\b[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]+Z\b", "<ts>", t)
+    return t
+
+
+def alert_signature(landing: list[dict] | None, deploy: list[dict] | None,
+                    skipped: str) -> tuple[str, list[str]]:
+    """-> (hex signature, normalized findings). Stable across cycles for an unchanged error state."""
+    items: list[str] = []
+    if skipped:
+        items.append("skipped:" + _normalize_signature_text(skipped))
+    for d in deploy or []:
+        v = str(d.get("verdict") or "")
+        if v == "current":
+            continue
+        items.append(f"deploy:{d.get('box', '?')}:{_normalize_signature_text(v)}")
+    for r in landing or []:
+        v = str(r.get("verdict") or "")
+        if not v or v.startswith("WAIT(") or v.startswith("NOT-MEASURED"):
+            continue
+        pr = r.get("pr") or {}
+        items.append(f"landing:{pr.get('number')}:{str(pr.get('head') or '')[:12]}:"
+                     f"{_normalize_signature_text(v)}")
+    items = sorted(set(items))
+    sig = hashlib.sha256("\n".join(items).encode("utf-8")).hexdigest()[:16] if items else ""
+    return sig, items
+
+
+def _deliver_notify(o: Path, message: str) -> tuple[bool, str]:
+    """Existing notification channels only: `$O/bg/notify.sh` (same contract deploy-harness uses),
+    else cmux ONLY when an explicit MERGE_REMINDER_NOTIFY_WS is configured. No implicit channel."""
+    notifier = o / "bg" / "notify.sh"
+    if notifier.is_file():
+        rc, _out, err = run(["bash", str(notifier), NOTIFY_TITLE, message, "normal"], timeout=30)
+        return rc == 0, f"notify.sh rc={rc} {one_line(err)}".strip()
+    ws = os.environ.get("MERGE_REMINDER_NOTIFY_WS", "").strip()
+    cmux = shutil.which("cmux")
+    if ws and cmux:
+        rc, _out, err = run([cmux, "send", "--workspace", ws,
+                             message.replace("\n", " ") + "\n"], timeout=15)
+        return rc == 0, f"cmux rc={rc} {one_line(err)}".strip()
+    return False, "no-channel"
+
+
+def notify(o: Path, message: str, signature: str | None = None, actionable: bool = True,
+           cooldown_s: int = NOTIFY_COOLDOWN_S, now: float | None = None,
+           deliver=None) -> str:
+    """Gate one notification: same signature inside `cooldown_s` is suppressed; a changed signature
+    or an expired window sends. Durable state is written only after a real delivery, so a later
+    configured channel still gets its first ping."""
+    if not actionable:
+        return "not-actionable"
+    sig = signature or hashlib.sha256(
+        _normalize_signature_text(message).encode("utf-8")).hexdigest()[:16]
+    stamp = time.time() if now is None else float(now)
+    state = o / "state" / NOTIFY_STATE
+    lock = o / "state" / "merge-reminder-notify.lock"
+    taken, _detail = _take_pid_lock(lock)
+    if not taken:
+        return "suppressed-concurrent"
+    try:
+        active: dict[str, float] = {}
+        try:
+            data = json.loads(read_artifact(state))
+            if isinstance(data, dict):
+                smap = data.get("signatures")
+                if isinstance(smap, dict):
+                    for k, v in smap.items():
+                        try:
+                            ts = float(v)
+                        except (TypeError, ValueError):
+                            continue
+                        if (stamp - ts) < cooldown_s:
+                            active[str(k)] = ts
+                elif data.get("signature"):     # pre-map single-slot state
+                    try:
+                        ts = float(data.get("sent_at") or 0)
+                    except (TypeError, ValueError):
+                        ts = 0.0
+                    if (stamp - ts) < cooldown_s:
+                        active[str(data["signature"])] = ts
+        except (OSError, ValueError, TypeError):
+            active = {}
+        if sig in active:
+            return "suppressed-repeat"
+        if deliver is None:
+            ok, detail = _deliver_notify(o, message)
+            if not ok:
+                return "no-channel" if detail == "no-channel" else "deliver-failed"
+        else:
+            try:
+                if deliver(message) is False:
+                    return "deliver-failed"
+            except Exception:
+                return "deliver-failed"
+        active[sig] = stamp
+        try:
+            state.parent.mkdir(parents=True, exist_ok=True)
+            tmp = state.with_suffix(f".tmp.{os.getpid()}")
+            tmp.write_text(json.dumps({"signatures": active, "signature": sig,
+                                       "sent_at": stamp, "message": message[:400]}) + "\n")
+            os.replace(tmp, state)
+        except OSError:
+            pass
+        return "sent"
+    finally:
+        try:
+            lock.unlink()
+        except OSError:
+            pass
+
 # ── deploy arm ────────────────────────────────────────────────────────────────────────────────
 def read_inventory(o: Path) -> list[tuple[str, str, str]]:
     """`$O/state/boxes.tsv`: `name<TAB>status-cmd<TAB>activate-cmd` per line. Absent = LOCAL ONLY."""
@@ -967,16 +1155,18 @@ def _crontab_read() -> tuple[bool, list[str], str]:
                        f"refusing to rewrite it BLIND, which would delete every other entry")
 
 
-def _cron_line(o: Path, mins: int) -> str:
+def _cron_line(o: Path, mins: int, path_env: str | None = None) -> str:
     """The crontab entry, quoted for /bin/sh AND for cron.
 
     ⛔ `%` IS EATEN BY CRON BEFORE THE SHELL EVER SEES IT (it means "newline + stdin"), so a `$O`
     containing one produced an entry cron mangles while the post-write verification still found the
-    tag and reported success. Escaped here.
+    tag and reported success. Escaped here. PATH is rendered for the same reason launchd needs it:
+    cron jobs do not inherit the login shell's PATH.
     """
     q_o = shell_quote(str(o)).replace("%", "\\%")
     q_s = shell_quote(str(Path(__file__).resolve())).replace("%", "\\%")
-    return f"*/{mins} * * * * O={q_o} /usr/bin/env python3 {q_s} --o {q_o} {CRON_TAG}"
+    q_p = shell_quote(timer_path(o) if path_env is None else path_env).replace("%", "\\%")
+    return f"*/{mins} * * * * PATH={q_p} O={q_o} /usr/bin/env python3 {q_s} --o {q_o} {CRON_TAG}"
 
 
 _O_TOKEN = re.compile(r"O='([^']*)'|O=(\S+)")
@@ -1077,7 +1267,8 @@ def probe_box(name: str, status_cmd: str, timeout: int = 90,
     rc, out, err = run(["bash", "-c", status_cmd], timeout=timeout)
     text = (out or "") + ("\n" + err if err else "")
     d = {"name": name, "rc": rc, "raw": text, "harness": "", "relation": "", "source": "",
-         "controller": "", "ctrl_pids": [], "roles": "", "running": "", "readable": True}
+         "controller": "", "ctrl_pids": [], "roles": "", "running": "", "readable": True,
+         "probe_error": ""}
     for line in text.splitlines():
         line = line.strip()
         m = re.match(r"harness:\s*([0-9a-f]{7,40})\s*\[([^\]]+)\]\s*(?:source=(\S+))?", line)
@@ -1104,6 +1295,19 @@ def probe_box(name: str, status_cmd: str, timeout: int = 90,
             d["roles"] = m.group(1).strip()
     if rc != 0 or not d["harness"]:
         d["readable"] = False
+        detail = ""
+        m = re.search(r"^ref:\s*UNRESOLVED\s*\((.*)\)\s*$", text, re.M)
+        if m:
+            detail = m.group(1)
+        if not detail:
+            for line in text.splitlines():
+                cand = line.strip()
+                if not cand or cand.startswith(("harness:", "stamp:", "ref:", "controller:",
+                                                "running:", "roles:")):
+                    continue
+                detail = cand
+                break
+        d["probe_error"] = f"rc={rc}" + (f": {one_line(detail)}" if detail else "")
     return d
 
 
@@ -1284,7 +1488,8 @@ def deploy_arm(o: Path, main_sha: str, dispatched_landing: bool, verify_s: int,
                      "roles": d["roles"], "running": (d.get("running") or ""),
                      "drift": drift, "verdict": "", "log": ""}
             if not d["readable"]:
-                entry["verdict"] = f"UNREADABLE harness={d['harness'] or '<none>'} rc={d['rc']}"
+                entry["verdict"] = (f"UNREADABLE harness={d['harness'] or '<none>'} "
+                                    f"{d.get('probe_error') or ('rc=' + str(d['rc']))}")
                 results.append(entry)
                 continue
             if not drift:
@@ -2130,6 +2335,7 @@ def drift_rows(o: Path, main_sha: str, harness_repo: Path | None = None) -> list
                      "source": d.get("source", ""), "controller": d["controller"],
                      "roles": d["roles"], "running": (d.get("running") or ""), "readable": bool(d["readable"]),
                      "on_pin": bool(d["readable"] and not reasons), "reasons": reasons,
+                     "probe_error": d.get("probe_error", ""),
                      "inventory": "file" if (o / "state" / "boxes.tsv").is_file() else "absent",
                      "note": ""})
     return rows
@@ -2295,6 +2501,8 @@ def goal_progress(drift: list[dict], budget: Budget, slug: str,
             lines.append(f"  ⚠️ harness: {r.get('note') or 'the box inventory could not be read'}"
                          if r.get("inventory") == "unread" else
                          "  ⚠️ harness: no box was probed this cycle")
+        elif r.get("probe_error"):
+            lines.append(f"  ⚠️ harness {r.get('box')}: {r['probe_error']}")
     for name, why in unreadable:
         lines.append(f"  ⚠️ {name}: {why}")
     if qo_why or qm_why:
@@ -2536,8 +2744,18 @@ def install_timer(o: Path, interval: int, uninstall: bool) -> int:
         if not shutil.which("launchctl"):
             print("⛔ no launchctl on this macOS box — cannot install a timer, and will not pretend to", file=sys.stderr)
             return 3
+        path_env = timer_path(o)
+        if not gh_on_timer_path(o, path_env):
+            print(f"⛔ cannot resolve an executable gh on the timer's rendered PATH ({path_env}). "
+                  "launchd gets no login-shell PATH: put gh in ~/bin or /opt/homebrew/bin, then "
+                  "re-run --install-timer — otherwise every cycle would fail with gh ENOENT.",
+                  file=sys.stderr)
+            return 3
         plist.parent.mkdir(parents=True, exist_ok=True)
-        args_xml = "".join(f"<string>{a}</string>" for a in argv)
+        args_xml = "".join(f"<string>{_xml_escape(a)}</string>" for a in argv)
+        o_xml = _xml_escape(str(o))
+        home_xml = _xml_escape(str(Path.home()))
+        path_xml = _xml_escape(path_env)
         xml = f"""<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
@@ -2545,12 +2763,12 @@ def install_timer(o: Path, interval: int, uninstall: bool) -> int:
   <key>ProgramArguments</key><array>{args_xml}</array>
   <key>StartInterval</key><integer>{interval}</integer>
   <key>RunAtLoad</key><true/>
-  <key>StandardOutPath</key><string>{o}/logs/merge-reminder.out</string>
-  <key>StandardErrorPath</key><string>{o}/logs/merge-reminder.err</string>
+  <key>StandardOutPath</key><string>{o_xml}/logs/merge-reminder.out</string>
+  <key>StandardErrorPath</key><string>{o_xml}/logs/merge-reminder.err</string>
   <key>EnvironmentVariables</key><dict>
-    <key>PATH</key><string>{os.environ.get('PATH', '/usr/local/bin:/usr/bin:/bin')}</string>
-    <key>HOME</key><string>{Path.home()}</string>
-    <key>O</key><string>{o}</string>
+    <key>PATH</key><string>{path_xml}</string>
+    <key>HOME</key><string>{home_xml}</string>
+    <key>O</key><string>{o_xml}</string>
   </dict>
 </dict></plist>
 """
@@ -2620,6 +2838,12 @@ def install_timer(o: Path, interval: int, uninstall: bool) -> int:
             print(f"nothing to remove at {timer} (and no crontab entry)")
         return 0
     if shutil.which("systemctl"):
+        path_env = timer_path(o)
+        if not gh_on_timer_path(o, path_env):
+            print(f"⛔ cannot resolve an executable gh on the timer's rendered PATH ({path_env}). "
+                  "Put gh in ~/bin or /opt/homebrew/bin (or install it) and re-run --install-timer.",
+                  file=sys.stderr)
+            return 3
         udir.mkdir(parents=True, exist_ok=True)
         service.write_text(
             "[Unit]\nDescription=merge reminder (harness)\n\n[Service]\nType=oneshot\n"
@@ -2629,7 +2853,7 @@ def install_timer(o: Path, interval: int, uninstall: bool) -> int:
             f"WorkingDirectory={_systemd_escape(str(o))}\n"
             f"Environment=O={_systemd_escape(str(o))}\n"
             f"Environment=HOME={_systemd_escape(str(Path.home()))}\n"
-            f"Environment=PATH={_systemd_escape(os.environ.get('PATH', '/usr/local/bin:/usr/bin:/bin'))}\n"
+            f"Environment=PATH={_systemd_escape(path_env)}\n"
             # ⛔ `argv[0]` IS the interpreter, so prefixing `/usr/bin/env python3` made the unit run
             # the interpreter AS the script (an immediate SyntaxError) while the timer reported
             # itself active — the reminder then never ran at all, silently (#2603 review).
@@ -2650,10 +2874,16 @@ def install_timer(o: Path, interval: int, uninstall: bool) -> int:
     if shutil.which("crontab"):
         tag = CRON_TAG
         mins = max(1, interval // 60)
+        path_env = timer_path(o)
+        if not gh_on_timer_path(o, path_env):
+            print(f"⛔ cannot resolve an executable gh on the timer's rendered PATH ({path_env}). "
+                  "Put gh in ~/bin or /opt/homebrew/bin (or install it) and re-run --install-timer.",
+                  file=sys.stderr)
+            return 3
         # Quote EVERY interpolated path: `$O` and the checkout path are operator-supplied, and cron
         # runs the line through /bin/sh — an unquoted space turns the schedule into a command that
         # cannot run, which then reads exactly like a reminder with nothing to say.
-        entry = _cron_line(o, mins)
+        entry = _cron_line(o, mins, path_env)
         read_ok, current_lines, why = _crontab_read()
         if not read_ok:
             print(f"⛔ {why}", file=sys.stderr)
@@ -2908,6 +3138,12 @@ def parse_args(argv):
     p.add_argument("--verify-deploy-s", type=int, default=DEPLOY_VERIFY_S)
     p.add_argument("--rail", default=os.environ.get("MERGE_REMINDER_RAIL", ""))
     p.add_argument("--interval", type=int, default=600)
+    try:
+        _notify_cooldown = int(os.environ.get("MERGE_REMINDER_NOTIFY_COOLDOWN_S",
+                                              str(NOTIFY_COOLDOWN_S)))
+    except ValueError:
+        _notify_cooldown = NOTIFY_COOLDOWN_S
+    p.add_argument("--notify-cooldown-s", type=int, default=_notify_cooldown)
     p.add_argument("--install-timer", action="store_true")
     p.add_argument("--uninstall-timer", action="store_true")
     return p.parse_args(argv)
@@ -3061,10 +3297,18 @@ def main(argv=None) -> int:
         skipped = (skipped + "; " if skipped else "") + f"UNREADABLE report — {err}"
         line = one_line_of(landing, deploy, skipped, dispatched)
 
+    sig, _alert_items = alert_signature(landing, deploy, skipped)
+    try:
+        notify_status = notify(o, line, signature=sig or None, actionable=bool(sig or skipped),
+                               cooldown_s=args.notify_cooldown_s)
+    except OSError:
+        notify_status = "no-channel"
+
     if args.json:
         print(json.dumps({
             "ts": now_iso(), "repo": slug, "main": main, "harness_main": hmain,
             "skipped": skipped,
+            "notify": notify_status,
             "rest_calls": budget.calls, "rest_budget": REST_BUDGET,
             "core": {"remaining": budget.core_remaining, "limit": budget.core_limit},
             "search_calls": budget.search_calls, "search_budget": GOAL_SEARCH_BUDGET,
