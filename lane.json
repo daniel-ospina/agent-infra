@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/feat-17067-onboarding.log"
+    },
+    {
+      "kind": "branch",
+      "value": "feat/17067-website-channel-vp-seed"
+    },
+    {
+      "kind": "sha",
+      "value": "6d070d88c4fc3906105d033ffedd3fa2ca73f6f7"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/feat-17067-onboarding"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 4675,
+  "ended_at": 1797971456,
+  "exit_code": 0,
+  "heartbeat_at": 1797971456,
+  "host": "pi-cell-5",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-5.kbg-feat-17067-onboarding-1797966781-p1944267-ee8331d8",
+  "lease_until": 1798008056,
+  "pid": 1944267,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797966781,
+  "state": "DONE",
+  "tag": "feat-17067-onboarding",
+  "worktree": "/home/cmux/tortoise/.worktrees/feat-17067-onboarding"
+}
