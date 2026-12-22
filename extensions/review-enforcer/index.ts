@@ -2304,10 +2304,10 @@ function prfixScan(command: string, vars: Map<string, string>, depth: number, in
     timeout: { optsValue: ["-s", "--signal", "-k", "--kill-after"], operands: 1 },
     busybox: { optsValue: [], operands: 0 },
     ionice: { optsValue: ["-c", "--class", "-n", "--classdata", "-p", "--pid", "-P", "--pgid", "-u", "--uid"], operands: 0 },
-    taskset: { optsValue: ["-c", "--cpu-list"], operands: 1 },
+    taskset: { optsValue: ["-c", "--cpu-list", "-p", "--pid"], operands: 1 },
     setsid: { optsValue: [], operands: 0 },
-    stdbuf: { optsValue: ["-i", "-o", "-e"], operands: 0 },
-    watch: { optsValue: ["-n", "--interval"], operands: 0, shellString: true },
+    stdbuf: { optsValue: ["-i", "-o", "-e", "--input", "--output", "--error"], operands: 0 },
+    watch: { optsValue: ["-n", "--interval", "-q", "--equexit"], operands: 0, shellString: true },
     chroot: { optsValue: ["--userspec", "--groups"], operands: 1 },
     flock: { optsValue: ["-w", "--timeout", "-E", "--conflict-exit-code"], operands: 1 },
     nice: { optsValue: ["-n", "--adjustment"], operands: 0 },
@@ -2321,18 +2321,18 @@ function prfixScan(command: string, vars: Map<string, string>, depth: number, in
     pkexec: { optsValue: ["--user"], operands: 0 },
     runuser: { optsValue: ["-u", "--user", "-g", "--group", "-G", "--groups", "-s", "--shell"], operands: 0 },
     xargs: {
-      optsValue: ["-I", "-L", "-n", "-P", "-s", "-d", "-E", "-a", "--replace", "--max-lines", "--max-args", "--max-procs", "--max-chars", "--delimiter", "--eof", "--arg-file"],
+      optsValue: ["-I", "-L", "-n", "-P", "-s", "-d", "-E", "-a", "-R", "--replace", "--max-lines", "--max-args", "--max-procs", "--max-chars", "--delimiter", "--eof", "--arg-file", "--process-slot-var"],
       operands: 0,
     },
     exec: { optsValue: ["-a"], operands: 0 },
     caffeinate: { optsValue: ["-t", "-w"], operands: 0 },
     unshare: {
-      optsValue: ["-S", "--setuid", "-G", "--setgid", "--root", "-R", "--wd", "--propagation", "--setgroups", "--map-user", "--map-group"],
+      optsValue: ["-S", "--setuid", "-G", "--setgid", "--root", "-R", "-w", "--wd", "--propagation", "--setgroups", "--map-user", "--map-group", "--map-users", "--map-groups", "--monotonic", "--boottime"],
       operands: 0,
     },
     nsenter: { optsValue: ["-t", "--target", "-S", "--setuid", "-G", "--setgid", "--wd"], operands: 0 },
     arch: { optsValue: [], operands: 0 },
-    chrt: { optsValue: ["-p", "--pid", "-m", "--max"], operands: 1 },
+    chrt: { optsValue: ["-p", "--pid", "-m", "--max", "-T", "--sched-runtime", "-P", "--sched-period", "-D", "--sched-deadline"], operands: 1 },
     numactl: {
       optsValue: ["-m", "-i", "-p", "--cpunodebind", "--membind", "--physcpubind", "-C", "-N", "--interleave", "--preferred", "--preferred-many", "--weighted-interleave"],
       operands: 0,
@@ -2498,9 +2498,19 @@ function prfixScan(command: string, vars: Map<string, string>, depth: number, in
       }
       if (wb === "set") {
         let k = i + 1;
-        while (k < words.length && words[k].startsWith("-") && words[k] !== "--") {
-          if (words[k] === "-o" || words[k] === "+o") k += 2;
-          else k++;
+        while (k < words.length && words[k] !== "--") {
+          const opt = words[k];
+          if (opt.length > 1 && (opt[0] === "-" || opt[0] === "+")) {
+            if (opt === "-o" || opt === "+o") {
+              k += 2;
+            } else if (/^-[^-]*o/.test(opt) || /^\+[^+]*o/.test(opt)) {
+              k += /o$/.test(opt) ? 2 : 1;
+            } else {
+              k++;
+            }
+            continue;
+          }
+          break;
         }
         if (words[k] === "--") k++;
         if (k < words.length) positional.splice(0, positional.length, ...words.slice(k));
@@ -2642,6 +2652,24 @@ function prfixScan(command: string, vars: Map<string, string>, depth: number, in
             j += 2;
             continue;
           }
+          if (a.startsWith("--split-string=")) {
+            const payload = a.slice(15);
+            if (payload.trim()) {
+              const inner = recurse(payload);
+              if (inner) return inner;
+            }
+            j++;
+            continue;
+          }
+          if (/^-S./.test(a)) {
+            const payload = a.slice(2);
+            if (payload.trim()) {
+              const inner = recurse(payload);
+              if (inner) return inner;
+            }
+            j++;
+            continue;
+          }
           if (a === "-u" || a === "--unset") {
             if (expandVars(words[j + 1] ?? "") === "KIND" && !inScript) return "a KIND override";
             j += 2;
@@ -2696,6 +2724,20 @@ function prfixScan(command: string, vars: Map<string, string>, depth: number, in
           if (inner) return inner;
         }
         break;
+      }
+      if (wb === "flock") {
+        let payload = "";
+        for (let k = i + 1; k < words.length; k++) {
+          const a = expandVars(words[k]);
+          if (a === "-c" || a === "--command") { payload = expandVars(words[k + 1] ?? ""); break; }
+          if (a.startsWith("--command=")) { payload = a.slice(10); break; }
+          if (a === "-w" || a === "--timeout" || a === "-E" || a === "--conflict-exit-code") k++;
+        }
+        if (payload.trim()) {
+          const inner = recurse(payload);
+          if (inner) return inner;
+          break;
+        }
       }
       if (Object.prototype.hasOwnProperty.call(wrapperSpec, wb)) {
         const spec = wrapperSpec[wb];
