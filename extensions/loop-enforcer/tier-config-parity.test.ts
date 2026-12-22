@@ -484,13 +484,20 @@ export const CANONICAL_L1_FENCE = [
   "# adversarial-bound: cap=2",
   "BOUND=$CLASS_BOUND",
   "if [ \"${ADVERSARIAL_BOUND:-0}\" = \"1\" ] && [ \"$BOUND\" -gt 2 ]; then BOUND=2; fi",
-  "if [ $CYCLE -gt $BOUND ]; then",
+  "if [ $CYCLE -gt $BOUND ] && ! {",
+  "  [[ \"$BOUND\" = 10 && \"$RISK_CLASS\" = high && \"${ADVERSARIAL_BOUND:-0}\" = 0 &&",
+  "     \"${RESEARCH_CYCLE:-}\" = \"$((CYCLE - 1))\" && \"${ACTIONABLE:-}\" = true &&",
+  "     \"${CYCLE_FILE_COUNT:-}\" =~ ^[1-9][0-9]*$ &&",
+  "     \"${RESEARCH_SOURCE:-}\" =~ [^[:space:]] && \"${RESEARCH_DIRECTION:-}\" =~ [^[:space:]] &&",
+  "     \"${PROGRESS_EVIDENCE:-}\" =~ [^[:space:]] ]]",
+  "}; then",
   "  if [ \"$BOUND\" -eq 0 ]; then EXIT_REASON=\"no-loop-budget\"",
   "  elif [ \"${ADVERSARIAL_BOUND:-0}\" = \"1\" ] && [ \"$BOUND\" -eq 2 ]; then EXIT_REASON=\"adversarial-capped\"",
   "  elif [ \"$BOUND\" -eq 10 ]; then EXIT_REASON=\"cycle-cap\"",
   "  else EXIT_REASON=\"proportional-capped\"; fi",
   "  break",
   "fi",
+  "unset RESEARCH_CYCLE RESEARCH_SOURCE RESEARCH_DIRECTION PROGRESS_EVIDENCE ACTIONABLE",
   "PR_STATE=$(gh pr view $PR_NUMBER --json state --jq '.state' 2>/dev/null || echo \"UNKNOWN\")",
   "if [ \"$PR_STATE\" != \"OPEN\" ]; then EXIT_REASON=\"pr-closed\"; break; fi",
 ].join("\n");
@@ -785,6 +792,19 @@ test("the fence's CLASS_BOUND rows equal the canonical table, row for row (#1537
 test("the approved L1 fence is present verbatim, exactly once", () => {
   deepEqual(l1FenceViolations(FENCE_SRC), [], `L1 fence drifted: ${l1FenceViolations(FENCE_SRC).join(" | ")}`);
 });
+
+// #838 keeps this a text pin. review-scale.test.ts exercises the round decisions.
+for (const [name, original, replacement] of [
+  ["missing increment", "CYCLE=$((CYCLE + 1))", "CYCLE=$CYCLE"],
+  ["stale research", "$((CYCLE - 1))", "$((CYCLE - 2))"],
+  ["missing progress", '"${PROGRESS_EVIDENCE:-}" =~ [^[:space:]]', "1 = 1"],
+]) {
+  test(`rejects checkpoint drift — ${name}`, () => {
+    ok(CANONICAL_L1_FENCE.includes(original), `missing mutation target: ${original}`);
+    const changed = FENCE_SRC.replace(CANONICAL_L1_BLOCK, CANONICAL_L1_BLOCK.replace(original, replacement));
+    ok(changed !== FENCE_SRC && l1FenceViolations(changed).length > 0);
+  });
+}
 
 test("the approved L1 fence is self-consistent with the declared cap", () => {
   deepEqual(
