@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/feat-4918-unified-harness-agents.log"
+    },
+    {
+      "kind": "branch",
+      "value": "feat/4918-unified-harness-agents"
+    },
+    {
+      "kind": "sha",
+      "value": "7ba7d9bac0f799bfd0bb3b892f9a458250af763a"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/agent-infra-main/.worktrees/feat-4918-unified-harness-agents"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 299,
+  "ended_at": 1797915456,
+  "exit_code": 0,
+  "heartbeat_at": 1797915456,
+  "host": "pi-cell-5",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-5.kbg-feat-4918-unified-harness-agents-1797915157-p907974-d8c6c520",
+  "lease_until": 1797952056,
+  "pid": 907974,
+  "reason": null,
+  "repo": "daniel-ospina/agent-infra",
+  "schema": 1,
+  "started_at": 1797915157,
+  "state": "DONE",
+  "tag": "feat-4918-unified-harness-agents",
+  "worktree": "/home/cmux/agent-infra-main/.worktrees/feat-4918-unified-harness-agents"
+}
