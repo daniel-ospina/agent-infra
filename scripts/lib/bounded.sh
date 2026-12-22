@@ -21,8 +21,21 @@
 #                                 silently fall back (a pin that is wrong must be named, not ignored).
 #   TB_TIMEOUT_FORCE_INTERNAL=1   skip resolution entirely (exercise the fallback on a Linux host).
 #   TB_BOUND_TMP_PREFIX           scratch-dir prefix (default "bounded").
+#   TB_BOUND_TMP_FALLBACKS        colon-separated writable-filesystem fallbacks for the per-run scratch
+#                                 directory when ${TMPDIR:-/tmp} is unusable (default
+#                                 "${XDG_RUNTIME_DIR}:${TB_BOUND_TMPFS_ROOT:-/dev/shm}"). An EMPTY value
+#                                 disables the fallback and keeps the old fail-closed degradation.
+#   TB_BOUND_TMPFS_ROOT           override the tmpfs root in the default fallback list (default /dev/shm).
 # After source: TB_TIMEOUT_KIND is `timeout` | `gtimeout` | `internal` | `invalid`, and a pass records
 # it, so "which mechanism bounded this pass" is answerable from the pass record.
+# TB_BOUND_TMP_FALLBACK is 1 when the scratch dir was created on a fallback rather than ${TMPDIR:-/tmp}
+# (callers can disclose it on the pass record), 0 otherwise.
+# ⛔ A FULL / MUST NOT DISABLE THE REAPER. Measured 2026-12-19 on pi-cell-4 at 0 bytes free on `/`: the
+# scratch dir could not be created under /tmp (same filesystem), so `reap-docker.sh` could not write its
+# process-census file and FAILED CLOSED — the reaper that exists to free the disk could not run on the
+# exact pass it was needed. The fallback is a DIFFERENT filesystem (tmpfs), where "full" is a property
+# of `/` and never of the fallback; when no candidate anywhere is writable the caller still degrades /
+# fails closed exactly as before.
 #
 # CONTRACT
 #   tb_timeout <secs> <cmd...>        GNU-`timeout`-compatible: the command's own exit status is what
@@ -102,15 +115,37 @@ tb_watchdog_description() {
 # down — the `pkill` was only ever papering over the leak its predecessor created.
 TB_WATCHDOGS=""
 TB_BOUND_TMP=""
+TB_BOUND_TMP_FALLBACK=0
 TB_BOUND_N=0
 
 tb_is_pos_int() { case "${1:-}" in ''|*[!0-9]*) return 1 ;; esac; return 0; }
 
+tb_try_bound_tmp() { # <dir> — create the per-run scratch under <dir>; 0 on success
+    local d="$1" out
+    [ -n "$d" ] || return 1
+    out="$(mktemp -d "$d/${TB_BOUND_TMP_PREFIX:-bounded}.XXXXXX" 2>/dev/null)" || return 1
+    [ -n "$out" ] || return 1
+    TB_BOUND_TMP="$out"
+    return 0
+}
+
 tb_bound_tmp() { # lazily create the per-run probe scratch dir; non-zero => degrade (no sentinel)
     [ -n "$TB_BOUND_TMP" ] && return 0
-    TB_BOUND_TMP="$(mktemp -d "${TMPDIR:-/tmp}/${TB_BOUND_TMP_PREFIX:-bounded}.XXXXXX" 2>/dev/null)" || TB_BOUND_TMP=""
-    [ -n "$TB_BOUND_TMP" ] || return 1
-    return 0
+    TB_BOUND_TMP_FALLBACK=0
+    if tb_try_bound_tmp "${TMPDIR:-/tmp}"; then return 0; fi
+    local _cands _cand _seen=" "
+    _cands="${TB_BOUND_TMP_FALLBACKS-${XDG_RUNTIME_DIR:+$XDG_RUNTIME_DIR/pi-bounded}:${TB_BOUND_TMPFS_ROOT:-/dev/shm}}"
+    while IFS= read -r _cand; do
+        [ -n "$_cand" ] || continue
+        case "$_seen" in *" $_cand "*) continue ;; esac
+        _seen="$_seen$_cand "
+        if tb_try_bound_tmp "$_cand"; then
+            TB_BOUND_TMP_FALLBACK=1
+            return 0
+        fi
+    done <<<"$(printf '%s\n' "$_cands" | tr ':' '\n')"
+    TB_BOUND_TMP=""
+    return 1
 }
 
 tb_bound_cleanup() { [ -n "$TB_BOUND_TMP" ] && rm -rf "$TB_BOUND_TMP"; TB_BOUND_TMP=""; return 0; }

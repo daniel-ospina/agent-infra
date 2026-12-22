@@ -487,7 +487,17 @@ PS_FILE=""
 PS_TABLE=""
 PS_READ=0
 
-tb_bound_tmp || printf '%s: warn: no writable TMPDIR — the process census will use a fallback path\n' "$SCRIPT_NAME" >&2
+if tb_bound_tmp; then
+    # ⛔ A FULL `/` MUST NOT FAIL THE CLASS CLOSED ON ITS OWN SCRATCH. Measured 2026-12-19 on pi-cell-4
+    # (0 bytes free on `/`): TMPDIR=/tmp was unusable, the census file could not be written, and the
+    # docker class failed closed on the one pass it was needed. bounded.sh falls back to a tmpfs
+    # candidate; disclose it on the class output so a full-disk pass is never silent.
+    if [ "${TB_BOUND_TMP_FALLBACK:-0}" = 1 ]; then
+        log_line "reap-docker: ⚠ scratch fallback — ${TMPDIR:-/tmp} is unusable; the process census and bounded probes use $TB_BOUND_TMP"
+    fi
+else
+    printf '%s: warn: no writable TMPDIR and no writable fallback — the process census will use a fallback path\n' "$SCRIPT_NAME" >&2
+fi
 BOUND_TMP="${TB_BOUND_TMP:-${TMPDIR:-/tmp}}"
 PS_FILE="$BOUND_TMP/reap-docker-ps.$$"
 cleanup() {

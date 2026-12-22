@@ -86,10 +86,16 @@
 #   LANE_CONTAINER_DRY_RUN      1 = report only (default), 0 = armed
 #   LANE_CONTAINER_NOW          epoch seconds (tests pin the clock)
 #   LANE_CONTAINER_STATE_DIR    state dir (default $HOME/.pi/agent/state)
+#   LANE_CONTAINER_STATE_DIR_FALLBACKS  colon-separated tmpfs candidates used when the configured
+#                               state dir is unwritable (default
+#                               "${XDG_RUNTIME_DIR:+$XDG_RUNTIME_DIR/pi-lane-container-reap}:${LANE_CONTAINER_TMPFS_ROOT:-/dev/shm}/pi-lane-container-reap-<uid>");
+#                               an EMPTY value disables the fallback and restores the hard refusal
+#   LANE_CONTAINER_TMPFS_ROOT   tmpfs root for the default fallback and canonical lock (default /dev/shm)
 #   LANE_CONTAINER_LOG          durable pass log (default $STATE_DIR/lane-container-reap.log;
 #                               an EXPLICIT empty value disables file logging)
 #   LANE_CONTAINER_STATUS       pass record (default $STATE_DIR/lane-container-reap.status)
-#   LANE_CONTAINER_LOCK_FILE    overlap lock (default $STATE_DIR/lane-container-reap.lock)
+#   LANE_CONTAINER_LOCK_FILE    overlap lock (default $STATE_DIR/lane-container-reap.lock, or the
+#                               canonical tmpfs lock when the state dir fell back)
 #   LANE_CONTAINER_LOCK_STALE   seconds after which a lock with a dead/invalid holder is reclaimed
 #                               (default 1800)
 #   LANE_CONTAINER_LOG_MAX_LINES  trim the log to half this when it grows past it (default 2000)
@@ -150,12 +156,26 @@ fi
 SELF_DIR=""
 [ -n "$_SELF" ] && SELF_DIR="$(cd "$(dirname "$_SELF")" 2>/dev/null && pwd -P)"
 CLAIM_SNAP="${LANE_CONTAINER_CLAIM_SNAPSHOT:-${O:-$HOME/orchestrator}/state/claims-snapshot}"
-STATE_DIR="${LANE_CONTAINER_STATE_DIR:-${HOME:-/tmp}/.pi/agent/state}"
 # ⛔ `-` NOT `:-` FOR THE LOG: an EXPLICIT empty value is how the test suite disables file logging, and
 # `:-` would silently substitute the default over it.
+# Record which paths the operator PINNED, so a full-disk fallback never replaces an explicit seam.
+LOG_ENV_SET=0;    [ -n "${LANE_CONTAINER_LOG+set}" ] && LOG_ENV_SET=1
+STATUS_ENV_SET=0; [ -n "${LANE_CONTAINER_STATUS+set}" ] && STATUS_ENV_SET=1
+LOCK_ENV_SET=0;   [ -n "${LANE_CONTAINER_LOCK_FILE+set}" ] && LOCK_ENV_SET=1
+STATE_DIR="${LANE_CONTAINER_STATE_DIR:-${HOME:-/tmp}/.pi/agent/state}"
+STATE_DIR_PRIMARY="$STATE_DIR"
+STATE_DIR_PRIMARY_NOTE=""
 LOG="${LANE_CONTAINER_LOG-$STATE_DIR/lane-container-reap.log}"
 STATUS_FILE="${LANE_CONTAINER_STATUS-$STATE_DIR/lane-container-reap.status}"
 LOCK_FILE="${LANE_CONTAINER_LOCK_FILE:-$STATE_DIR/lane-container-reap.lock}"
+# ⛔ A FULL `/` MUST NOT STOP THIS REAPER (#4361, measured 2026-12-19 on pi-cell-4 at 0 bytes free):
+# the pass refused to start because it could not create its lock under $HOME/.pi/agent/state. Like
+# disk-reaper.sh's #2443 fallback, the state dir (lock/log/record/scratch) moves to a writable tmpfs
+# candidate and the pass DISCLOSES it; with nothing writable anywhere it still refuses, naming every
+# candidate. The canonical lock path is derived from the tmpfs root alone (no uid, no candidate choice),
+# so a healthy pass and a fallback pass contend on one name in both orderings.
+CANONICAL_LOCK_DIR="${LANE_CONTAINER_TMPFS_ROOT:-/dev/shm}/pi-lane-container-reap"
+STATE_DIR_FALLBACKS="${LANE_CONTAINER_STATE_DIR_FALLBACKS-${XDG_RUNTIME_DIR:+$XDG_RUNTIME_DIR/pi-lane-container-reap}:${LANE_CONTAINER_TMPFS_ROOT:-/dev/shm}/pi-lane-container-reap-$(id -u 2>/dev/null || printf 0)}"
 # 30 min. ⛔ NOT an `*_AGE` name and not a `REAP_*` bound: `heartbeat-progress-edges.ts` registers every
 # uppercase `_AGE`/`_AGE_MS`/... bound the harness ships, so a new one would be an UNREGISTERED bound
 # (its reverse scan reddens). "Stale" is the right word for a lock anyway.
@@ -276,6 +296,10 @@ write_status() {
         printf 'abstained=%s\n' "$ABSTAINED"
         printf 'failed=%s\n' "$FAILED"
         printf 'watchdog=%s\n' "${TB_TIMEOUT_KIND:-unresolved}"
+        if [ -n "$STATE_DIR_PRIMARY_NOTE" ]; then
+            printf 'state_dir=%s\n' "$STATE_DIR"
+            printf 'state_dir_primary=%s\n' "$STATE_DIR_PRIMARY"
+        fi
         printf 'detail=%s\n' "$detail"
     } > "$tmp" 2>/dev/null || { rm -f "$tmp" 2>/dev/null; return 1; }
     mv -f "$tmp" "$STATUS_FILE" 2>/dev/null || { rm -f "$tmp" 2>/dev/null; return 1; }
@@ -891,6 +915,82 @@ classify() {
     return 0
 }
 
+# ── the state dir: a FULL DISK MUST NOT STOP THE PASS (#4361, same contract as disk-reaper's #2443) ──
+state_dir_writable() { # <dir> — create it and PROVE a byte can be written
+    local d="$1" p
+    [ -n "$d" ] || return 1
+    mkdir -p "$d" 2>/dev/null || return 1
+    p="$d/.lane-container-reap-probe.$$"
+    # Never write through a pre-planted name: a dangling symlink or FIFO is refused before the write.
+    [ -e "$p" ] || [ -L "$p" ] && return 1
+    ( set -C; printf 'x' >"$p" ) 2>/dev/null || { rm -f "$p" 2>/dev/null; return 1; }
+    rm -f "$p" 2>/dev/null
+    return 0
+}
+
+scratch_dir_writable() { # <dir> — create it and PROVE a scratch file can be written there
+    state_dir_writable "$1"
+}
+
+ensure_scratch_dir() { # export TMPDIR to a writable scratch dir, preferring the caller's TMPDIR
+    local cand seen=" "
+    while IFS= read -r cand; do
+        [ -n "$cand" ] || continue
+        case "$seen" in *" $cand "*) continue ;; esac
+        seen="$seen$cand "
+        if scratch_dir_writable "$cand"; then
+            export TMPDIR="$cand"
+            return 0
+        fi
+    done <<<"$(printf '%s\n' "${TMPDIR:-/tmp}:$STATE_DIR/tmp:${XDG_RUNTIME_DIR:+$XDG_RUNTIME_DIR/pi-lane-container-reap}/tmp:${LANE_CONTAINER_TMPFS_ROOT:-/dev/shm}/tmp" | tr ':' '\n')"
+    return 0
+}
+
+resolve_state_dir() {
+    local cand seen=" " tried8 _ldir
+    state_dir_writable "$STATE_DIR" && { ensure_scratch_dir; return 0; }
+    while IFS= read -r cand; do
+        [ -n "$cand" ] || continue
+        case "$seen" in *" $cand "*) continue ;; esac
+        seen="$seen$cand "
+        [ "$cand" = "$STATE_DIR" ] && continue
+        # A pre-existing fallback must belong to this uid (/dev/shm is 1777).
+        if [ -e "$cand" ] || [ -L "$cand" ]; then
+            [ -O "$cand" ] || continue
+        fi
+        state_dir_writable "$cand" || continue
+        STATE_DIR_PRIMARY_NOTE="unwritable"
+        STATE_DIR="$cand"
+        if [ "$LOCK_ENV_SET" = 0 ]; then
+            # The canonical lock is used when the tmpfs candidate itself is ours and writable; otherwise
+            # the fallback state dir's own lock is the degraded, disclosed answer.
+            if mkdir -p "$CANONICAL_LOCK_DIR" 2>/dev/null && [ -O "$CANONICAL_LOCK_DIR" ] && state_dir_writable "$CANONICAL_LOCK_DIR"; then
+                LOCK_FILE="$CANONICAL_LOCK_DIR/lane-container-reap.lock"
+            else
+                LOCK_FILE="$STATE_DIR/lane-container-reap.lock"
+                printf '%s: ⚠ the canonical lock dir %s is unusable too — this pass can only exclude against passes that resolved the same state dir\n' \
+                    "$SCRIPT_NAME" "$CANONICAL_LOCK_DIR" >&2
+            fi
+        fi
+        [ "$STATUS_ENV_SET" = 1 ] || STATUS_FILE="$STATE_DIR/lane-container-reap.status"
+        [ "$LOG_ENV_SET" = 1 ] || LOG="$STATE_DIR/lane-container-reap.log"
+        ensure_scratch_dir
+        printf '%s: ⚠ state dir %s is unusable (unwritable) — running this pass on %s (lock, log, scratch, record)\n' \
+            "$SCRIPT_NAME" "$STATE_DIR_PRIMARY" "$STATE_DIR" >&2
+        return 0
+    done <<<"$(printf '%s\n' "$STATE_DIR_FALLBACKS" | tr ':' '\n')"
+    if [ -n "${STATE_DIR_FALLBACKS//:/}" ]; then
+        tried8="$(printf '%s\n' "$STATE_DIR_FALLBACKS" | tr ':' '\n' | sed '/^$/d' | tr '\n' ',' | sed 's/,$//; s/,/, /g')"
+        printf '%s: cannot create state dir %s — and no fallback was writable (tried: %s)\n' \
+            "$SCRIPT_NAME" "$STATE_DIR_PRIMARY" "$tried8" >&2
+    else
+        printf '%s: cannot create state dir %s — and no fallback is configured (LANE_CONTAINER_STATE_DIR_FALLBACKS is empty)\n' \
+            "$SCRIPT_NAME" "$STATE_DIR_PRIMARY" >&2
+    fi
+    printf '%s: refusing to start — this pass would run with no lock and no readable record (exit 3).\n' "$SCRIPT_NAME" >&2
+    exit 3
+}
+
 # ── the overlap lock ────────────────────────────────────────────────────────────────────────────
 # WHY A LOCK AT ALL (#3372): the unit fires hourly and `RandomizedDelaySec`/`Persistent=true` can hand
 # out two starts inside one window (a missed tick plus the next), and an operator can run `--apply` by
@@ -943,6 +1043,52 @@ _lock_stale() {
     is_num "${mtime:-}" || return 1
     [ "$((now - mtime))" -ge "$LOCK_STALE_LIMIT" ] && return 0
     return 1
+}
+
+# same_file <a> <b> — path identity for self-vs-peer exclusion (trailing slash / symlink safe).
+same_file() {
+    local a b
+    a="$(printf '%s' "$1" | sed 's#/*$##')"
+    b="$(printf '%s' "$2" | sed 's#/*$##')"
+    [ -n "$a" ] && [ "$a" = "$b" ] && return 0
+    [ -e "$1" ] && [ -e "$2" ] && [ "$1" -ef "$2" ]
+}
+
+# peer_lock_live <lockfile> — 0 when another live pass holds THAT lock. The same fail-closed rule as
+# _lock_stale: a fresh tokenless/malformed file counts as LIVE (never treat an unreadable holder as
+# absent); only a provably dead holder past LOCK_STALE_LIMIT is free.
+peer_lock_live() {
+    [ -n "$1" ] && [ -e "$1" ] || return 1
+    _lock_stale "$1" && return 1
+    return 0
+}
+
+# check_peer_locks — a fallback pass must not run beside a live healthy pass holding the configured
+# dir's lock, and a healthy pass must not run beside a live fallback pass holding the canonical one.
+# Called AFTER this pass acquired its own lock; returns 1 after releasing if a peer is live.
+check_peer_locks() {
+    local cand owner
+    local primary_lock="$STATE_DIR_PRIMARY/lane-container-reap.lock"
+    for cand in "$primary_lock" "$CANONICAL_LOCK_DIR/lane-container-reap.lock"; do
+        [ -n "$cand" ] || continue
+        if [ "$cand" = "$primary_lock" ] && [ -z "$STATE_DIR_PRIMARY_NOTE" ]; then
+            continue
+        fi
+        if [ "$cand" = "$primary_lock" ] && [ "$LOCK_ENV_SET" = 1 ]; then
+            continue
+        fi
+        if [ "$cand" = "$CANONICAL_LOCK_DIR/lane-container-reap.lock" ]; then
+            [ -O "$CANONICAL_LOCK_DIR" ] || continue
+        fi
+        same_file "$cand" "$LOCK_FILE" && continue
+        peer_lock_live "$cand" || continue
+        owner="$(sed -n 's/^pid=//p' "$cand" 2>/dev/null | head -n 1)"
+        emit_line "deferred lock-held pid=${owner:-unknown} (must not run beside $cand)"
+        log "cannot-verify peer-lock-live ($cand)"
+        release_lock
+        return 1
+    done
+    return 0
 }
 
 # _lock_take_stale <path> — remove a provably stale lock ATOMICALLY, or put it back and say no.
@@ -1191,6 +1337,9 @@ main() {
     is_num "$REAP_CI_CLOCK_MARGIN_S" || { printf '%s: REAP_CI_CLOCK_MARGIN_S must be a non-negative integer (got %s)\n' "$SCRIPT_NAME" "$REAP_CI_CLOCK_MARGIN_S" >&2; return 2; }
     [ "$DRY" = "0" ] && { DRY_RUN=0; APPLY=1; }
 
+    # ── the state dir / lock / scratch: a full `/` must not stop the pass (#4361) ────────────────
+    resolve_state_dir
+
     # ── REPO: the box's value, through the ONE resolver (`repo-slug.sh`) ──────────────────────────
     # Located beside this script first (a checkout), then flat ($O, and the farm at
     # ~/.pi/agent/scripts) — an entry counts only if it actually DEFINES `resolve_repo`, so a stale
@@ -1243,6 +1392,8 @@ main() {
            printf '%s: CANNOT-VERIFY — the overlap lock %s could not be created; nothing was judged\n' "$SCRIPT_NAME" "$LOCK_FILE"
            return 3 ;;
     esac
+    # A live pass holding the OTHER lock (configured-dir vs canonical tmpfs) must defer this one.
+    if ! check_peer_locks; then return 6; fi
     # Only the lock holder registers the cleanup traps: before the lock there is nothing of ours to
     # release, and an EXIT trap that ran in a DEFERRED pass would remove the holder's lock.
     trap 'cleanup_and_exit 143' TERM
