@@ -160,6 +160,7 @@ apply_mutation() {
     ln -sfn "$HERE/lib" "$(dirname "$dest")/lib"
     sed "$expr" "$src" >"$dest" 2>/dev/null || return 1
     cmp -s "$src" "$dest" && return 1              # the expression matched nothing: a STALE mutation
+    [ -s "$dest" ] || return 1                     # an EMPTY mutant (an expr that consumed the source as a FILE) passes cmp+bash -n — a false PASS measured on #4907 review
     bash -n "$dest" 2>/dev/null || return 1        # a syntax error is not a mutation of behaviour
     chmod +x "$dest"
     return 0
@@ -1030,14 +1031,14 @@ case_r() { # <owner-script> <entry-point>
 
 expect_pass "Q a foreign-owned scratch entry does not hold the worktree class red (#4907)" case_q "$AW_OWNER" "$REAPER"
 MUT_Q='s|^        if ! owned_by_pass "\$d"; then$|        if false; then|'
-if apply_mutation "$AW_OWNER" "$T/mut-q/reap-abandoned-worktrees.sh" -e "$MUT_Q"; then
+if apply_mutation "$AW_OWNER" "$T/mut-q/reap-abandoned-worktrees.sh" "$MUT_Q"; then
     expect_fail "Q mutation: removing the ownership gate lets the foreign entry fail the class — case Q must go RED" case_q "$T/mut-q/reap-abandoned-worktrees.sh" "$REAPER"
 else
     bad "Q mutation could not be applied — the end-to-end ownership preserve is not being checked"
 fi
 expect_pass "R a REAL removal failure still maps to verdict_worktree=removal-failed (#4907 positive control)" case_r "$AW_OWNER" "$REAPER"
 MUT_R='s|^\[ "\$FAILED" -gt 0 \] && exit 4$|true|'
-if apply_mutation "$AW_OWNER" "$T/mut-r/reap-abandoned-worktrees.sh" -e "$MUT_R"; then
+if apply_mutation "$AW_OWNER" "$T/mut-r/reap-abandoned-worktrees.sh" "$MUT_R"; then
     expect_fail "R mutation: dropping the rc-4 exit makes a real removal failure read ok — case R must go RED" case_r "$T/mut-r/reap-abandoned-worktrees.sh" "$REAPER"
 else
     bad "R mutation could not be applied — the worktree rc-4 mapping is not being checked"

@@ -307,6 +307,7 @@ apply_mutation() { # <src> <dest> <sed-args...> — FAIL LOUDLY when the mutatio
     ln -sfn "$HERE/lib" "$(dirname "$dest")/lib"
     sed "$@" "$src" >"$dest" 2>/dev/null || return 1
     cmp -s "$src" "$dest" && return 1              # the expression matched nothing: a STALE mutation
+    [ -s "$dest" ] || return 1                     # an EMPTY mutant passes cmp + bash -n — the false PASS #4907 review measured
     bash -n "$dest" 2>/dev/null || return 1        # a syntax error is not a mutation of behaviour
     chmod +x "$dest"
     return 0

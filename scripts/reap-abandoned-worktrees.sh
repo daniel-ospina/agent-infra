@@ -768,7 +768,7 @@ remove_gitless() { # <canon> — no git, so no branch/ref/reflog exists that cou
 # ── the sweep ─────────────────────────────────────────────────────────────────────────────────
 CAND=0; REAPED=0; KEPT=0; FAILED=0; NOT_OWNED=0; REMOVE_HOW=""
 sweep_root() { # <root>
-    local root="$1" d canon base mt age repo out deadline dirty_n root_canon gitless GITLESS_KEEP_WHY _ref _refc GITLESS_DONE=0
+    local root="$1" d canon base mt age repo out deadline dirty_n root_canon gitless GITLESS_KEEP_WHY _ou _ref _refc GITLESS_DONE=0
     deadline=$(( $(now) + BUDGET ))
     [ -d "$root" ] || { log_line "note: scratch root $root does not exist — nothing to sweep there"; return 0; }
     root_canon="$(lp_canon "$root")" || root_canon=""
