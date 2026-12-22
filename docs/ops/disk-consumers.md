@@ -318,7 +318,10 @@ having gone to trees the floor would have kept). **An exhausted ceiling short-ci
 scan too**, so the scan is bounded by the ceiling as well as by the class timeout — past the ceiling a
 tree costs one compare, and its row names the ceiling rather than its own reason (the arm did not look;
 the tree is preserved either way). **Raising or removing the ceiling is #3278's P3, an
-owner decision, and has not been taken.**
+owner decision, and has not been taken.** The sweep **never removes or descends into a top-level
+entry another uid owns** (#4907): under a sticky scratch root `unlink(2)` refuses a non-owner
+whatever the entry's mode, so such an entry is preserved by name (`KEPT reason=not-owned`, counted
+`not_owned=` in the SUMMARY), costs no ceiling slot, and is not counted as a failure.
 **#3043's remaining scope** is therefore the trees a `.git`-owned arm claims (they keep their own
 `open-pr`/`dirty`/`main-checkout` proofs) plus whatever the ceiling and the pass's time bound leave for
 the next run — not "everything under `/tmp`".

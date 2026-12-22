@@ -395,9 +395,19 @@ at all is never touched.
 
 * the sha pinned in `.agent-infra-stamp.json` is **never** reaped — by path (`harness`, `scripts`, …)
   or by name (a directory named after the commit);
+* **an entry another uid owns is never a candidate (#4907):** the scratch root is sticky (`1777`:
+  `/tmp`, macOS `/private/tmp` owned by root) and `unlink(2)` returns `EPERM` for an entry the caller
+  neither owns nor whose containing directory it owns — regardless of the entry's mode — so a
+  foreign-owned scratch entry can never be removed by a user pass. It is preserved by name
+  (`KEPT reason=not-owned`, counted `not_owned=` in the SUMMARY), never `chmod`-ed and never
+  `rm -rf`-ed (on a mode-0777 foreign tree that would delete the user-owned children before the
+  guaranteed-EPERM `rmdir` — measured 2026-12-22), never charged against the gitless ceiling, and
+  never counted as a failure: `failed=` and exit 4 stay reserved for removals that actually failed;
 * a path a **live** process's `/proc/<pid>/args` names is never reaped (a controller can be started
   elsewhere and still hold the tree it was pointed at);
 * a live lane's worktree is never reaped — that is dial 2;
+* an unreadable owner uid is preserved the same way (`not_owned=`, the row shows `owner uid=?`) —
+  "cannot prove this pass owns it" is never a licence to delete;
 * when the process list cannot be read **at all**, the sweep is *skipped* and says so
   (`SKIP reason=census-unreadable`, exit 3) — "could not enumerate" is never read as "nothing is live".
   A **partial** read (another uid's `/proc` entries are unreadable) is a real census and is reported
