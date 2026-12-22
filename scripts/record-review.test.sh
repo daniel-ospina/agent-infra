@@ -31,13 +31,23 @@ set -euo pipefail
 # shell `unset KIND` cannot scrub it. Every clean-family vector here would be refused by
 # the guard under test (`KIND=prfix REFUSED`), failing the whole suite for a reason that
 # has nothing to do with the code. Refuse up front (EX_CONFIG).
+_prfix_scope_active() {
+  local line path
+  if [ -r /proc/self/cgroup ]; then # portability-ok: Linux-only cgroup v2 identity boundary; guarded by readability
+    while IFS= read -r line; do
+      case "$line" in *::*) path="${line#*::}" ;; *) continue ;; esac
+      case "$path" in */eldato-prfix-*) return 0 ;; esac
+    done < /proc/self/cgroup # portability-ok: guarded by the /proc readability test above
+  fi
+  [ -n "${PRFIX_SCOPE_FILE:-}" ] && [ -f "$PRFIX_SCOPE_FILE" ] && grep -qx "uid=$(id -u 2>/dev/null || true)" "$PRFIX_SCOPE_FILE" 2>/dev/null
+}
 _prfix_ancestor() {
   local pid="${PPID:-0}" depth=0 ppid entry statline _pps
   while [ -n "$pid" ] && [ "$pid" -gt 1 ] 2>/dev/null && [ "$depth" -lt 64 ]; do
-    if [ -r "/proc/$pid/environ" ]; then # portability-ok: /proc only when readable on Linux; else branch is the portable ps path
+    if [ -r "/proc/$pid/environ" ] && ( : < "/proc/$pid/environ" ) 2>/dev/null; then # portability-ok: /proc only when openable on Linux; else branch is the portable ps path
       while IFS= read -r -d '' entry; do
         case "$entry" in [Kk][Ii][Nn][Dd]=[Pp][Rr][Ff][Ii][Xx]) return 0 ;; esac
-      done < "/proc/$pid/environ" # portability-ok: guarded by the /proc readability test above
+      done 2>/dev/null < "/proc/$pid/environ" # portability-ok: guarded by the /proc openability test above
       statline=""
       IFS= read -r statline < "/proc/$pid/stat" 2>/dev/null || true # portability-ok: guarded by the /proc readability test above
       statline="${statline##*) }"
@@ -54,7 +64,7 @@ _prfix_ancestor() {
   done
   return 1
 }
-if _prfix_ancestor; then
+if _prfix_ancestor || _prfix_scope_active; then
   printf '\n❌ %s REFUSES TO RUN UNDER A KIND=prfix WORKER\n\n   The #4704 ancestor guard reads /proc/<pid>/environ (the EXEC-TIME environment block),\n   so `unset KIND` cannot scrub it — every clean-family/merge vector here would be\n   refused by the guard under test. Run this suite from a non-prfix shell (a lane/fixer\n   worker or CI), not from inside a KIND=prfix repair worker.\n' "${0##*/}" >&2
   exit 78   # EX_CONFIG — a refusal, not a test failure
 fi
@@ -136,7 +146,7 @@ trap cleanup EXIT
 # ⛔ `unset KIND` drops the env for the SUBJECT, but it cannot scrub an ancestor's
 # /proc/<pid>/environ (exec-time), so an ambient KIND=prfix worker is refused by the
 # preflight guard at the top of this file rather than isolated here.
-unset GH_REPO KIND
+unset GH_REPO KIND PRFIX_SCOPE_FILE PRFIX_SCOPE_ID PRFIX_SCOPE_CGROUP PRFIX_SCOPE_PARENT_CGROUP
 SHA="$(printf 'a%.0s' $(seq 1 40))" # 40×a — matches the stub's head answer
 
 # Stubbed gh: answers the stale-sha head query + PR-body read/PATCH + the
@@ -7933,13 +7943,13 @@ fi
 #     → :2482 :4186 :6501 :6613, plus a comment mention at :2356) and the
 #     same four PREDICATE sites are at head
 #     (`grep -n 'grep -qxF' scripts/record-review.sh` prints all four PREDICATE lines at head —
-#     CITE-CHECK: :5082 :6970 :9547 :9721, plus a comment mention at :4913; `14.1c-CITE` below
+#     CITE-CHECK: :5107 :6995 :9572 :9746, plus a comment mention at :4913; `14.1c-CITE` below
 #     re-derives these numbers, so they cannot rot silently): in #3168's diff the only
 #     hunk at `post_marker()` (:4972) ADDS A COMMENT — this PR does not touch
 #     `post_marker()` at all — and the
-#     predicate line beside it (CITE-CHECK: :5082) is CONTEXT, not a change.
+#     predicate line beside it (CITE-CHECK: :5107) is CONTEXT, not a change.
 #     WHAT THE VECTOR BELOW ACTUALLY PINS: the BODY-APPEND site
-#     (`if ! grep -qxF -- "$MARKER" <<<"$BODY"`; on main at bd1b205d :6501 — at head CITE-CHECK: :9547). It is a
+#     (`if ! grep -qxF -- "$MARKER" <<<"$BODY"`; on main at bd1b205d :6501 — at head CITE-CHECK: :9572). It is a
 #     MAIN-REGRESSION pin — reverting this PR leaves 14.1c GREEN, and 14.10f is a
 #     main-regression pin for the same reason. Keeping them is right (main's
 #     anchoring should not silently regress); calling them evidence about this diff
@@ -7965,7 +7975,7 @@ fi
 #     `:6625` / `:6770` at `dc7e3ae99`, `:6634` / `:6779` at `921109de2` and `:6639` / `:6796` at
 #     `17551325e` as comment blocks were added above them, while the CITES beside them still read
 #     `:6625` / `:6770` at all three — that divergence IS the rot this paragraph describes — and at
-#     this head the predicates are `:9547` / `:9721` — CITE-CHECK: :9547 :9721 — re-derived by the
+#     this head the predicates are `:9572` / `:9746` — CITE-CHECK: :9572 :9746 — re-derived by the
 #     guard below, like every other head cite of a predicate). One
 #     lane's response was to delete the numbers — which removes the rot but also removes the
 #     reader's target. Both intents are kept here: the number stays, and it is CHECKED.
@@ -8874,7 +8884,7 @@ assert_eq "$REC_BEFORE_14B" "$(cat "$F_HOME/.pi/agent/reviews/daniel-ospina-agen
 #       next reader does not mistake it for evidence about this diff. The predicate must
 #       match the gate's line-anchored `^…$` admission, exactly like the three other
 #       sites already anchored on main (bd1b205d :4186 :6501 :6613) — the same four that the grep
-#       above prints at head, CITE-CHECK: :6970 :9547 :9721 (`14.1c-CITE` re-derives the triple).
+#       above prints at head, CITE-CHECK: :6995 :9572 :9746 (`14.1c-CITE` re-derives the triple).
 #       ⛔ ASSERTS THE TRANSPORT (a PATCH was issued), not the exit code: the destructive
 #       mutant also exited 0.
 if [ -n "${QB_LINE:-}" ]; then
@@ -15883,6 +15893,99 @@ rm -f "$(Q2 "$ARPC")"; : > "$LOG"
 assert_eq "$(cat "$T/rc-4704-anc2" 2>/dev/null || echo 99)" "3" "#4704 ancestor climb blocks clean mint when immediate parent has no KIND (exit 3)"
 assert_contains "$(cat "$T/err-4704-anc2" 2>/dev/null || true)" "KIND=prfix REFUSED" "#4704 …and climb refusal names prfix"
 [ ! -f "$(Q2 "$ARPC")" ] && ok "#4704 no record written under ancestor climb guard" || bad "#4704 a record was written despite ancestor climb"
+
+# Scope-marker boundary (#4704): a dispatcher-written lease survives setsid -f + env -u KIND.
+# The marker is the host-without-cgroup-v2 (macOS) arm; uid and scope prefix are checked.
+ARM=470417
+rm -f "$(Q2 "$ARM")"; : > "$LOG"
+SCOPE_MARKER="$T/prfix-scope-$ARM"
+printf 'scope=eldato-prfix-test-%s\nuid=%s\nkind=prfix\n' "$$" "$(id -u)" > "$SCOPE_MARKER"
+if command -v setsid >/dev/null 2>&1; then
+    (
+        export HOME="$F_HOME" PATH="$T/bin:$PATH" GH_STUB_LOG="$LOG"
+        export STUB_EVIDENCE_PR="$ARM" STUB_EVIDENCE_REPO="daniel-ospina/agent-infra"
+        export PRFIX_SCOPE_FILE="$SCOPE_MARKER"
+        rm -f "$T/setsid-rc-$ARM" "$T/setsid-out-$ARM" "$T/setsid-err-$ARM"
+        setsid -f bash -c 'env -u KIND bash "$1" "$2" "$3" clean daniel-ospina/agent-infra --evidence comment:7391001 >"$4" 2>"$5"; echo $? >"$6"' _ "$RECORD" "$ARM" "$SHA" "$T/setsid-out-$ARM" "$T/setsid-err-$ARM" "$T/setsid-rc-$ARM"
+        i=0; while [ ! -f "$T/setsid-rc-$ARM" ] && [ "$i" -lt 200 ]; do sleep 0.05; i=$((i+1)); done
+    ) 2>/dev/null
+    assert_eq "$(cat "$T/setsid-rc-$ARM" 2>/dev/null || echo 99)" "3" "#4704 scope marker blocks clean mint under setsid -f + env -u KIND (exit 3)"
+    assert_contains "$(cat "$T/setsid-err-$ARM" 2>/dev/null || true)" "KIND=prfix REFUSED" "#4704 …and the setsid/marker refusal names prfix"
+    [ ! -f "$(Q2 "$ARM")" ] && ok "#4704 no record written under the scope marker" || bad "#4704 a record was written despite the scope marker"
+else
+    ok "#4704 setsid -f marker test skipped (setsid unavailable on this host)"
+fi
+
+# Marker with a FOREIGN uid must not block a normal caller.
+ARMU=470418
+rm -f "$(Q2 "$ARMU")"; : > "$LOG"
+WRONG_MARKER="$T/prfix-scope-wrong-$ARMU"
+printf 'scope=eldato-prfix-test-%s\nuid=999999999\nkind=prfix\n' "$$" > "$WRONG_MARKER"
+(
+    export HOME="$F_HOME" PATH="$T/bin:$PATH" GH_STUB_LOG="$LOG"
+    export STUB_EVIDENCE_PR="$ARMU" STUB_EVIDENCE_REPO="daniel-ospina/agent-infra"
+    export STUB_FILES="docs/notes.md" PRFIX_SCOPE_FILE="$WRONG_MARKER"
+    rc=0
+    bash "$RECORD" "$ARMU" "$SHA" clean-micro daniel-ospina/agent-infra 2>"$T/err-4704-wuid" || rc=$?
+    printf '%s' "$rc" > "$T/rc-4704-wuid"
+) 2>/dev/null
+assert_eq "$(cat "$T/rc-4704-wuid" 2>/dev/null || echo 99)" "0" "#4704 a scope marker with a foreign uid does NOT block a normal caller"
+[ -f "$(Q2 "$ARMU")" ] && ok "#4704 …and the normal clean-micro record is written" || bad "#4704 record missing for foreign-uid marker control"
+
+# cgroup v2 scope (#4704 Linux complete arm): a descendant moved into an eldato-prfix-* scope
+# cannot shed it with setsid(2) + env -u KIND. Counter-control: a non-matching scope name passes.
+_cgbase=""
+if [ -r /proc/self/cgroup ]; then # portability-ok: cgroup v2 identity boundary is Linux-only; guarded by readability
+    _cgpath="$(awk -F: '$1=="0" && $2=="" {print $3; exit}' /proc/self/cgroup 2>/dev/null || true)"
+    if [ -n "$_cgpath" ] && [ -d "/sys/fs/cgroup$_cgpath" ] && [ -w "/sys/fs/cgroup$_cgpath" ]; then
+        _cgbase="/sys/fs/cgroup$_cgpath"
+    fi
+fi
+if [ -n "$_cgbase" ] && command -v setsid >/dev/null 2>&1; then
+    CGS="$_cgbase/eldato-prfix-test-$$"
+    CGNS="$_cgbase/eldato-not-prfix-test-$$"
+    if mkdir "$CGS" 2>/dev/null && mkdir "$CGNS" 2>/dev/null; then
+        cat > "$T/scope-probe.sh" <<'CGPROBE'
+#!/usr/bin/env bash
+set -u
+printf '%s\n' "$$" > "$1/cgroup.procs" || exit 91
+setsid -f bash -c 'env -u KIND bash "$1" "$2" "$3" clean-micro daniel-ospina/agent-infra >"$4" 2>"$5"; echo $? >"$6"' _ "$2" "$3" "$4" "$5" "$6" "$7"
+i=0
+while [ ! -f "$7" ] && [ "$i" -lt 200 ]; do sleep 0.05; i=$((i+1)); done
+CGPROBE
+        chmod +x "$T/scope-probe.sh"
+        AGC=470419
+        rm -f "$(Q2 "$AGC")"; : > "$LOG"
+        (
+            export HOME="$F_HOME" PATH="$T/bin:$PATH" GH_STUB_LOG="$LOG"
+            export STUB_EVIDENCE_PR="$AGC" STUB_EVIDENCE_REPO="daniel-ospina/agent-infra"
+            export STUB_FILES="docs/notes.md"
+            unset PRFIX_SCOPE_FILE PRFIX_SCOPE_ID
+            rm -f "$T/cg-out-$AGC" "$T/cg-err-$AGC" "$T/cg-rc-$AGC"
+            bash "$T/scope-probe.sh" "$CGS" "$RECORD" "$AGC" "$SHA" "$T/cg-out-$AGC" "$T/cg-err-$AGC" "$T/cg-rc-$AGC"
+        ) 2>/dev/null
+        assert_eq "$(cat "$T/cg-rc-$AGC" 2>/dev/null || echo 99)" "3" "#4704 Linux cgroup scope blocks a setsid -f + env -u KIND descendant (exit 3)"
+        assert_contains "$(cat "$T/cg-err-$AGC" 2>/dev/null || true)" "KIND=prfix REFUSED" "#4704 …and the cgroup-scope refusal names prfix"
+        [ ! -f "$(Q2 "$AGC")" ] && ok "#4704 no record written under the cgroup scope" || bad "#4704 a record was written despite the cgroup scope"
+        AGN=470420
+        rm -f "$(Q2 "$AGN")"; : > "$LOG"
+        (
+            export HOME="$F_HOME" PATH="$T/bin:$PATH" GH_STUB_LOG="$LOG"
+            export STUB_EVIDENCE_PR="$AGN" STUB_EVIDENCE_REPO="daniel-ospina/agent-infra"
+            export STUB_FILES="docs/notes.md"
+            unset PRFIX_SCOPE_FILE PRFIX_SCOPE_ID
+            rm -f "$T/cgn-out-$AGN" "$T/cgn-err-$AGN" "$T/cgn-rc-$AGN"
+            bash "$T/scope-probe.sh" "$CGNS" "$RECORD" "$AGN" "$SHA" "$T/cgn-out-$AGN" "$T/cgn-err-$AGN" "$T/cgn-rc-$AGN"
+        ) 2>/dev/null
+        assert_eq "$(cat "$T/cgn-rc-$AGN" 2>/dev/null || echo 99)" "0" "#4704 a non-prfix cgroup name (eldato-not-prfix-*) does NOT block a normal caller"
+        [ -f "$(Q2 "$AGN")" ] && ok "#4704 …and the normal clean-micro record is written" || bad "#4704 record missing for non-prfix cgroup control"
+        rmdir "$CGS" "$CGNS" 2>/dev/null || true
+    else
+        ok "#4704 cgroup scope test skipped (could not create a test cgroup under $_cgbase)"
+    fi
+else
+    ok "#4704 cgroup scope test skipped (no writable cgroup v2 on this host)"
+fi
 
 # Guard B: a trusted-author auto-rail review-found-issues marker for the target head vetoes clean*.
 AR_SHA_MARKER="<!-- auto-rail-review:review-found-issues:$SHA -->"

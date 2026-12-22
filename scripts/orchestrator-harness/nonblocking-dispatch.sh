@@ -476,6 +476,43 @@ cd "$WT" || exit 2
 # only for this dispatch and its children; unrelated jobs and global defaults are untouched.
 _clear_git_repo_env
 export REPO="$WT" CLAIM_REPO="$WT"
+# ── #4704: the dispatcher-carried identity boundary for a prfix worker ────────────────────────────
+# The worker's descendant can scrub KIND and call setsid(2) (re-parenting to PID 1), so neither the
+# env nor the /proc PPID walk is a boundary it cannot shed. On cgroup v2 (Linux) the worker enters a
+# named `eldato-prfix-*` scope before run_agent: membership is inherited by every descendant and
+# survives setsid. Readers test /proc/self/cgroup for that component prefix. On a host without a
+# writable cgroup v2 (macOS) the lease marker + inherited env remains the fallback, and the ancestor
+# walk stays best-effort. No teardown runs when the dispatcher exits: the scope belongs to the
+# detached worker (disown), not to this invocation.
+PRFIX_SCOPE_ID=""; PRFIX_SCOPE_FILE=""; PRFIX_SCOPE_CGROUP=""; PRFIX_SCOPE_PARENT_CGROUP=""
+if [ "$WK" = "prfix" ]; then
+  _nb_prfix_safe="$(printf '%s' "$NAME" | tr -c 'A-Za-z0-9._-' '-' | cut -c1-48)"
+  PRFIX_SCOPE_ID="eldato-prfix-${_nb_prfix_safe:-worker}-$$-$(date +%s)"
+  PRFIX_SCOPE_FILE="$D/$NAME.prfix-scope"
+  if ! printf 'scope=%s\nuid=%s\nkind=prfix\nworker=%s\nworktree=%s\nstarted=%s\n' \
+      "$PRFIX_SCOPE_ID" "$(id -u 2>/dev/null || echo 0)" "$NAME" "$WT" "$(date '+%Y-%m-%d %H:%M:%S')" \
+      > "$PRFIX_SCOPE_FILE" 2>/dev/null; then
+    echo "nonblocking-dispatch.sh: REFUSED — could not write the prfix identity marker at $PRFIX_SCOPE_FILE; a prfix worker must not start without one" >&2
+    exit 78
+  fi
+  export PRFIX_SCOPE_ID PRFIX_SCOPE_FILE
+  _nb_cgroot="${EXEC_SCOPE_CGROUP_ROOT:-/sys/fs/cgroup}"
+  if [ -f "$_nb_cgroot/cgroup.controllers" ]; then
+    _nb_own_cg="$(awk -F: '$1=="0" && $2=="" {print $3; exit}' /proc/self/cgroup 2>/dev/null || true)" # portability-ok: cgroup v2 Linux only; guarded by cgroup.controllers above
+    for _nb_cgparent in "${EXEC_SCOPE_CGROUP_PARENT:-$_nb_cgroot/eldato-scopes}" "$_nb_cgroot${_nb_own_cg%/}/eldato-prfix-scopes"; do
+      [ -n "$_nb_cgparent" ] || continue
+      if mkdir -p "$_nb_cgparent" 2>/dev/null && mkdir "$_nb_cgparent/$PRFIX_SCOPE_ID" 2>/dev/null; then
+        PRFIX_SCOPE_CGROUP="$_nb_cgparent/$PRFIX_SCOPE_ID"
+        PRFIX_SCOPE_PARENT_CGROUP="$_nb_cgparent"
+        break
+      fi
+    done
+  fi
+  export PRFIX_SCOPE_CGROUP PRFIX_SCOPE_PARENT_CGROUP
+  if [ -n "$PRFIX_SCOPE_CGROUP" ]; then
+    printf 'cgroup=%s\n' "$PRFIX_SCOPE_CGROUP" >> "$PRFIX_SCOPE_FILE" 2>/dev/null || true
+  fi
+fi
 # The worker itself — backgrounded, NOT waited on. `trap '' HUP` + `disown` let it outlive the
 # orchestrator that dispatched it; `<&-` closes stdin so it cannot steal the parent's tty input.
 # ⛔ `exec >/dev/null 2>&1` IS LOAD-BEARING, NOT TIDINESS. Without it the worker INHERITS this
@@ -486,8 +523,20 @@ export REPO="$WT" CLAIM_REPO="$WT"
 # the caller believes it returned. run_agent writes everything it has to say to "$LOG", so
 # nothing is lost by closing these.
 ( trap '' HUP
+  # Enter the prfix scope as the worker's first act, before any descendant exists (no fork race).
+  if [ -n "${PRFIX_SCOPE_CGROUP:-}" ] && [ -w "$PRFIX_SCOPE_CGROUP/cgroup.procs" ]; then
+    printf '%s\n' "${BASHPID:-$$}" > "$PRFIX_SCOPE_CGROUP/cgroup.procs" 2>/dev/null || true
+  fi
   _NB_OWNER_BASHPID="${BASHPID:-}"
   _NB_OWNER_SUBSHELL="${BASH_SUBSHELL:-0}"
+  _nb_prfix_scope_leave() {
+    [ -n "${PRFIX_SCOPE_CGROUP:-}" ] || return 0
+    if [ -n "${PRFIX_SCOPE_PARENT_CGROUP:-}" ] && [ -w "$PRFIX_SCOPE_PARENT_CGROUP/cgroup.procs" ]; then
+      printf '%s\n' "${BASHPID:-$$}" > "$PRFIX_SCOPE_PARENT_CGROUP/cgroup.procs" 2>/dev/null || true
+    fi
+    # Remove only when EMPTY: a detached descendant left inside keeps the scope (and its identity).
+    rmdir "$PRFIX_SCOPE_CGROUP" 2>/dev/null || true
+  }
   _nb_is_owner_shell() {
     if [ -n "${_NB_OWNER_BASHPID:-}" ] && [ -n "${BASHPID:-}" ]; then
       [ "$BASHPID" = "$_NB_OWNER_BASHPID" ]
@@ -506,6 +555,7 @@ export REPO="$WT" CLAIM_REPO="$WT"
       "$_rc" "${AGENT_CAP_HIT:-0}" "${LANE_END_TREE:-}" "${LANE_END_RESCUE:-}" \
       "${LANE_END_REF:-}" "${LANE_END_UNPUSHED:-0}" "$_sig" > "$ENDF"
     echo "$_rc" > "$RC"
+    _nb_prfix_scope_leave
     exit "$_rc"
   }
   trap '_nb_term 143 TERM' TERM
@@ -572,6 +622,7 @@ export REPO="$WT" CLAIM_REPO="$WT"
     fi
   } > "$ENDF"
   echo "$rc" > "$RC"
+  _nb_prfix_scope_leave
 ) <&- &
 PID=$!
 echo "$PID" > "$PIDF"

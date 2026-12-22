@@ -994,15 +994,40 @@
 
 set -uo pipefail
 
+# #4704 — dispatcher-carried identity boundary. On Linux the prfix dispatcher
+# puts the worker in a cgroup v2 scope named `eldato-prfix-*`; cgroup membership
+# is inherited by every descendant and survives setsid(2) and environment
+# scrubbing, so it cannot be shed by re-parenting. Hosts without cgroup v2
+# (macOS) fall back to the dispatcher-written lease marker; the ancestor walk
+# below stays best-effort.
+prfix_scope_active() {
+  local line path f uid
+  if [ -r /proc/self/cgroup ]; then # portability-ok: /proc/self/cgroup is Linux-only; readable-guarded, absent on macOS
+    while IFS= read -r line; do
+      case "$line" in *::*) path="${line#*::}" ;; *) continue ;; esac
+      case "$path" in */eldato-prfix-*) return 0 ;; esac
+    done < /proc/self/cgroup # portability-ok: guarded by the /proc readability test above
+  fi
+  f="${PRFIX_SCOPE_FILE:-}"
+  if [ -n "$f" ] && [ -f "$f" ] && [ -r "$f" ]; then
+    uid="$(id -u 2>/dev/null || true)"
+    if [ -n "$uid" ] && grep -qx "uid=$uid" "$f" 2>/dev/null \
+       && grep -Eq '^scope=eldato-prfix-[A-Za-z0-9._-]+$' "$f" 2>/dev/null; then
+      return 0
+    fi
+  fi
+  return 1
+}
+
 # #4704 — a descendant shell can override/unset KIND, but an ancestor prfix
 # worker process keeps KIND=prfix in its own environment (/proc or ps).
 prfix_ancestor() {
   local pid="${PPID:-0}" depth=0 ppid entry statline _pps
   while [ -n "$pid" ] && [ "$pid" -gt 1 ] 2>/dev/null && [ "$depth" -lt 64 ]; do
-    if [ -r "/proc/$pid/environ" ]; then # portability-ok: /proc only when readable on Linux; else branch is the portable ps path
+    if [ -r "/proc/$pid/environ" ] && ( : < "/proc/$pid/environ" ) 2>/dev/null; then # portability-ok: /proc only when openable on Linux; else branch is the portable ps path
       while IFS= read -r -d '' entry; do
         case "$entry" in [Kk][Ii][Nn][Dd]=[Pp][Rr][Ff][Ii][Xx]) return 0 ;; esac
-      done < "/proc/$pid/environ" # portability-ok: guarded by the /proc readability test above
+      done 2>/dev/null < "/proc/$pid/environ" # portability-ok: guarded by the /proc openability test above
       statline=""
       IFS= read -r statline < "/proc/$pid/stat" 2>/dev/null || true # portability-ok: guarded by the /proc readability test above
       statline="${statline##*) }"
@@ -10270,7 +10295,7 @@ require_trusted_rail_authority() {
 
 main() {
   case "${1:-}" in -h|--help) usage; exit 0 ;; esac
-  if [ "$(printf '%s' "${KIND:-}" | tr '[:upper:]' '[:lower:]')" = "prfix" ] || prfix_ancestor; then
+  if [ "$(printf '%s' "${KIND:-}" | tr '[:upper:]' '[:lower:]')" = "prfix" ] || prfix_scope_active || prfix_ancestor; then
     echo "⛔ #4704 REFUSED — a KIND=prfix worker pushes fix commits only and must not run admin-merge.sh." >&2
     exit 1
   fi

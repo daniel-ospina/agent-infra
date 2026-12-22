@@ -2124,7 +2124,7 @@ function inspectPrfixScriptFile(path: string): string | null {
   }
 }
 
-function prfixScan(command: string, vars: Map<string, string>, depth: number, inScript = false): string | null {
+function prfixScan(command: string, vars: Map<string, string>, depth: number, inScript = false, positional: string[] = []): string | null {
   if (depth > 8) return null;
   const masked = maskHeredocData(inScript ? stripShellComments(command) : command);
   if (!inScript && countMergeVerbs(masked) > 0) return "a `gh pr merge` invocation";
@@ -2139,9 +2139,9 @@ function prfixScan(command: string, vars: Map<string, string>, depth: number, in
     const w = dequote(raw);
     return /^\$['"]/.test(raw) ? w.replace(/^\$/, "") : w;
   };
-  const recurse = (rawPayload: string): string | null => {
+  const recurse = (rawPayload: string, pos: string[] = positional): string | null => {
     if (!rawPayload.trim()) return null;
-    return prfixScan(expandVars(rawPayload), vars, depth + 1, inScript);
+    return prfixScan(expandVars(rawPayload), vars, depth + 1, inScript, pos);
   };
   const scan = scanTokens(masked, { stripRepo: false });
   // Offsets in `scan` are length-preserving vs masked (only the rail path is
@@ -2167,6 +2167,18 @@ function prfixScan(command: string, vars: Map<string, string>, depth: number, in
     const startPos = scan.starts[segStart];
     const endPos = scan.starts[segEnd] + scan.tokens[segEnd].length;
     return splitArgvWords(segmentText.slice(startPos, endPos)).map((w) => argWord(w));
+  };
+  const positionalAll = /^\$(?:@|\*|\{@\}|\{\*\})$/;
+  const positionalAt = /\$(?:@|\*|\{@\}|\{\*\})/g;
+  const expandPositionalWords = (word: string): string[] => {
+    if (positional.length === 0) return [word];
+    if (positionalAll.test(word)) return positional.slice();
+    if (!/\$(?:[0-9]|\{[0-9]+\}|@|\*|\{@\}|\{\*\})/.test(word)) return [word];
+    const replaced = word.replace(/\$\{([0-9]+)\}|\$([0-9]+)/g, (_m, a: string | undefined, b: string | undefined) => {
+      const idx = Number(a ?? b);
+      return positional[idx - 1] ?? "";
+    }).replace(positionalAt, positional.join(" "));
+    return [replaced];
   };
   const assignmentRe = /^[A-Za-z_][A-Za-z0-9_]*(?:\[[^\]]*\])?\+?=/;
   const reservedWords = new Set([
@@ -2215,7 +2227,9 @@ function prfixScan(command: string, vars: Map<string, string>, depth: number, in
     const segStartPos = scan.starts[start];
     const segEndPos = scan.starts[end] + scan.tokens[end].length;
     const segText = segmentText.slice(segStartPos, segEndPos);
-    const words = argWords(start, end);
+    const rawWords = argWords(start, end);
+    const words: string[] = [];
+    for (const rw of rawWords) words.push(...expandPositionalWords(rw));
     for (const sub of extractCommandSubstitutions(segText)) {
       const hit = recurse(sub);
       if (hit) return hit;
@@ -2356,6 +2370,16 @@ function prfixScan(command: string, vars: Map<string, string>, depth: number, in
         if (!inScript && words.slice(i + 1).map(expandVars).some((a) => a === "KIND")) return "a KIND override";
         break;
       }
+      if (wb === "shift") {
+        const nArg = expandVars(words[i + 1] ?? "");
+        const n = /^[0-9]+$/.test(nArg) ? Number(nArg) : 1;
+        if (n > 0 && positional.length > 0) positional.splice(0, n);
+        break;
+      }
+      if (wb === "set" && words[i + 1] === "--") {
+        positional.splice(0, positional.length, ...words.slice(i + 2));
+        break;
+      }
       if (shellRe.test(w)) {
         let j = i + 1;
         let noExec = false;
@@ -2382,9 +2406,14 @@ function prfixScan(command: string, vars: Map<string, string>, depth: number, in
         if (commandString) {
           let k = j;
           while (k < words.length && words[k] === "--") k++;
-          const payload = words.slice(k).join(" ");
+          const payload = words[k] ?? "";
+          // `bash -c <string> [arg0 ...]`: the first argument after the command string is $0,
+          // the rest are $1/$@ (bash(1) Invoking Bash). Pass them into the payload scan so a
+          // positional-argv wrapper (`bash -c '"$@"' _ gh pr merge ...`) is read as the command
+          // it runs rather than as the literal `$@` the old slice stopped at.
+          const posArgs = words.slice(k + 2);
           if (payload.trim()) {
-            const inner = recurse(payload);
+            const inner = recurse(payload, posArgs);
             if (inner) return inner;
           }
           break;

@@ -5,12 +5,12 @@
     "scripts/check-pipeline-compliance.sh": "58b7c72b33dbdfa286cec3b03ee76b7f4d1af04cb6c3cea7e9a85738fda66ebd",
     "scripts/checkout-hygiene/hub-worktree.sh": "077f53d6737ddee14898b927ec0bd11284a957fa891a870560c4eabf98f7bf3d",
     "scripts/scratch-worktree.sh": "45c8672e2ea2c84a288f89e211577c515cbfeb11c7eb018e875aa0ca97f19db5",
-    "scripts/record-review.sh": "bd73bf497e93c135aa5e2cd7581bac121cb1c6c8409b422079414e179ee8c3d2",
-    "scripts/admin-merge.sh": "e0479e510dbff23ffddd30f44477380d8ed13f924923cfe8a11e061760233746",
-    "scripts/gh-shim/gh": "de4336aaf95bb75ee322dc618a2ebc9995f8871ee999d93af459840be638e2e4"
+    "scripts/record-review.sh": "7fc91754b3ee354854878b06dfa48dfeab2867cd563c700ca51fa075ffabcd9a",
+    "scripts/admin-merge.sh": "9756ee974a3e0ba517b2371acb29dd5cb3bf65220af2e4365bcfc834bac83823",
+    "scripts/gh-shim/gh": "b59140f6732526a92a45f88885a2bc20d68c799d16b65f2a2d31e960f06d88cf"
   },
   "delegates": {
-    "scripts/admin-merge.sh": "e0479e510dbff23ffddd30f44477380d8ed13f924923cfe8a11e061760233746",
+    "scripts/admin-merge.sh": "9756ee974a3e0ba517b2371acb29dd5cb3bf65220af2e4365bcfc834bac83823",
     "scripts/check-pipeline-compliance.sh": "58b7c72b33dbdfa286cec3b03ee76b7f4d1af04cb6c3cea7e9a85738fda66ebd",
     "scripts/checkout-hygiene/hub-worktree-refresh-advance.sh": "a79d326e644cfe0ca2cd6700904a1d420d5c524da3ef38502c1d13d872563e96",
     "scripts/checkout-hygiene/hub-worktree-salvage-commit.sh": "f747ad00b5babe4474a625b3564f27d3e6523f05147bef79126ff5e4a5a5c29e",
@@ -19,7 +19,7 @@
     "scripts/ci-failure-set.sh": "97072b9fb111030dfec0e45416892bb68ae70428755aa21fc757f86b7a54adfb",
     "scripts/ci-workflow-pr-evaluable.sh": "9db2703be4442e2cd11ccb983d5312cb62934e9cbfd51d20e7fd6fb5c0430bb3",
     "scripts/ci_exemption.py": "d359ee304804c3b228ab95b3e0d51536d0c4e36db6a4d074278228e54b1f2b93",
-    "scripts/gh-shim/gh": "de4336aaf95bb75ee322dc618a2ebc9995f8871ee999d93af459840be638e2e4",
+    "scripts/gh-shim/gh": "b59140f6732526a92a45f88885a2bc20d68c799d16b65f2a2d31e960f06d88cf",
     "scripts/landing/batch-land.py": "619f98d4b64a057572ba347c30c28bdac6cf8d06d9b1fc15d6abc428cd68444d",
     "scripts/landing/bulk.py": "6319878003e7e39a3a3dc8dfec8a5a341158468ec9476082f2b5b6a04079b5da",
     "scripts/landing/landability.py": "a98286f80c53b375ebf01b3aaf0485b06f10f1d23fe3851a40991a97005c5f41",
@@ -28,7 +28,7 @@
     "scripts/lib/diff-normalize.py": "3174fd1155b2ec2a31656457da1e3a5657da6949476768030c540887c630261c",
     "scripts/lib/worktree-trust.sh": "a22d70ceb4625c2efc5d900522b7f45bd142f93a07f15196f667dd8fc753e863",
     "scripts/orchestrator-harness/surface_policy.py": "36ccc6aad6c63b75078a60092cfc66f15caa9386acc2a959dcb68f3175ffb683",
-    "scripts/record-review.sh": "bd73bf497e93c135aa5e2cd7581bac121cb1c6c8409b422079414e179ee8c3d2",
+    "scripts/record-review.sh": "7fc91754b3ee354854878b06dfa48dfeab2867cd563c700ca51fa075ffabcd9a",
     "scripts/scratch-worktree.sh": "45c8672e2ea2c84a288f89e211577c515cbfeb11c7eb018e875aa0ca97f19db5",
     "scripts/verify-admin-merge-evidence.sh": "7b3d1c23d9013bc7cb2a7d007ade846bebf28d6be5fbf34d2b6e49b7c8cbfc40"
   }

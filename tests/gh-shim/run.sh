@@ -25,10 +25,10 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 _prfix_ancestor() {
   local pid="${PPID:-0}" depth=0 ppid entry statline _pps
   while [ -n "$pid" ] && [ "$pid" -gt 1 ] 2>/dev/null && [ "$depth" -lt 64 ]; do
-    if [ -r "/proc/$pid/environ" ]; then # portability-ok: /proc only when readable on Linux; else branch is the portable ps path
+    if [ -r "/proc/$pid/environ" ] && ( : < "/proc/$pid/environ" ) 2>/dev/null; then # portability-ok: /proc only when openable on Linux; else branch is the portable ps path
       while IFS= read -r -d '' entry; do
         case "$entry" in [Kk][Ii][Nn][Dd]=[Pp][Rr][Ff][Ii][Xx]) return 0 ;; esac
-      done < "/proc/$pid/environ" # portability-ok: guarded by the /proc readability test above
+      done 2>/dev/null < "/proc/$pid/environ" # portability-ok: guarded by the /proc openability test above
       statline=""
       IFS= read -r statline < "/proc/$pid/stat" 2>/dev/null || true # portability-ok: guarded by the /proc readability test above
       statline="${statline##*) }"
@@ -57,7 +57,7 @@ mkdir -p "$TMP/home" "$TMP/tmp"
 HOME="$TMP/home"; TMPDIR="$TMP/tmp"; export HOME TMPDIR
 # Isolate the suite from ambient gate/controller knobs and from the operator's HOME. The arms
 # below set every knob they exercise explicitly; inherited values must not change what they measure.
-for _v in $(compgen -e 2>/dev/null | grep -E '^(AGENT_GH_GATE_|AGENT_GH_REAL$|AGENT_GH_SHIM_|GH_LIMIT_NO_WAIT|AGENT_ADMIN_MERGE_OVERRIDE$|SCEN$|GH_REPO$)' 2>/dev/null || true); do
+for _v in $(compgen -e 2>/dev/null | grep -E '^(AGENT_GH_GATE_|AGENT_GH_REAL$|AGENT_GH_SHIM_|GH_LIMIT_NO_WAIT|AGENT_ADMIN_MERGE_OVERRIDE$|SCEN$|GH_REPO$|PRFIX_SCOPE_)' 2>/dev/null || true); do
   unset "$_v"
 done
 # The gate fails OPEN when its admission mutex times out (`LOCK_TIMEOUT_MS`, default 2000). On a
@@ -2972,6 +2972,49 @@ if [ "$rc" -ne 0 ] && grep -q 'KIND=prfix' "$TMP/err" && ! grep -q . "$SCEN/call
   pass "ancestor climb refuses merge when immediate parent scrubbed KIND"
 else
   fail "ancestor climb did not refuse merge (rc=$rc): $(head -1 "$TMP/err")"
+fi
+
+# #4704 scope boundary: dispatcher marker + cgroup scope survive setsid -f and env -u KIND.
+new_scen prfix-marker-scope
+_GSMK="$TMP/prfix-scope-marker-$$"
+printf 'scope=eldato-prfix-test-%s\nuid=%s\nkind=prfix\n' "$$" "$(id -u)" > "$_GSMK"
+if command -v setsid >/dev/null 2>&1; then
+  _GSRCF="$TMP/prfix-marker.rc"; rm -f "$_GSRCF"
+  PRFIX_SCOPE_FILE="$_GSMK" setsid -f bash -c 'env -u KIND bash "$1" pr merge 123 --squash >/dev/null 2>"$2"; echo $? >"$3"' _ "$SHIM" "$TMP/err" "$_GSRCF"
+  i=0; while [ ! -f "$_GSRCF" ] && [ "$i" -lt 200 ]; do sleep 0.05; i=$((i+1)); done
+  rc="$(cat "$_GSRCF" 2>/dev/null || echo 99)"
+  if [ "$rc" -ne 0 ] && grep -q 'KIND=prfix' "$TMP/err" && ! grep -q . "$SCEN/calls"; then
+    pass "scope marker refuses merge after setsid -f + env -u KIND (exit $rc)"
+  else
+    fail "scope marker did not refuse setsid merge (rc=$rc): $(head -1 "$TMP/err")"
+  fi
+else
+  pass "scope marker setsid test skipped (setsid unavailable)"
+fi
+
+_cgown="$(awk -F: '$1=="0" && $2=="" {print $3; exit}' /proc/self/cgroup 2>/dev/null || true)" # portability-ok: cgroup v2 Linux-only; result used only when dir is writable
+if [ -n "$_cgown" ] && [ -d "/sys/fs/cgroup$_cgown" ] && [ -w "/sys/fs/cgroup$_cgown" ] && command -v setsid >/dev/null 2>&1; then
+  _GSCG="/sys/fs/cgroup$_cgown/eldato-prfix-ghtest-$$"
+  if mkdir "$_GSCG" 2>/dev/null; then
+    new_scen prfix-cgroup-scope
+    cat > "$TMP/gh-scope-probe.sh" <<'GHPROBE'
+#!/usr/bin/env bash
+set -u
+printf '%s\n' "$$" > "$1/cgroup.procs" || exit 91
+setsid -f bash -c 'env -u KIND bash "$1" pr merge 123 --squash >/dev/null 2>"$2"; echo $? >"$3"' _ "$2" "$3" "$4"
+i=0; while [ ! -f "$4" ] && [ "$i" -lt 200 ]; do sleep 0.05; i=$((i+1)); done
+GHPROBE
+    chmod +x "$TMP/gh-scope-probe.sh"
+    _GSCRC="$TMP/prfix-cg.rc"; rm -f "$_GSCRC"
+    bash "$TMP/gh-scope-probe.sh" "$_GSCG" "$SHIM" "$TMP/err" "$_GSCRC"
+    rc="$(cat "$_GSCRC" 2>/dev/null || echo 99)"
+    if [ "$rc" -ne 0 ] && grep -q 'KIND=prfix' "$TMP/err" && ! grep -q . "$SCEN/calls"; then
+      pass "cgroup scope refuses merge after setsid -f + env -u KIND (exit $rc)"
+    else
+      fail "cgroup scope did not refuse setsid merge (rc=$rc): $(head -1 "$TMP/err")"
+    fi
+    rmdir "$_GSCG" 2>/dev/null || true
+  fi
 fi
 
 if [ "$failures" -gt 0 ]; then
