@@ -641,8 +641,9 @@ if [ -n "${HARNESS_PIN_FILE:-}" ]; then
       elif [ ! -r "$HARNESS_PIN_FILE" ]; then
         brk "the pin DIR record $HARNESS_PIN_FILE is not readable — cannot identify the live pin tree (never a pass)"
       else
-        _ph="$(head -n1 "$HARNESS_PIN_FILE" 2>/dev/null | tr -d '\r' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
-        if [ -n "$_ph" ]; then
+        if ! _ph="$(set -o pipefail; head -n1 "$HARNESS_PIN_FILE" 2>/dev/null | tr -d '\r' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"; then
+          brk "cannot read the pin DIR record $HARNESS_PIN_FILE"
+        elif [ -n "$_ph" ]; then
           case "$(hu_dir_state "$_ph/scripts/orchestrator-harness")" in
             dir) PIN_HARNESS="$_ph/scripts/orchestrator-harness" ;;
             absent)
@@ -695,7 +696,10 @@ for _srec in "${HARNESS_PIN:-}" "$O/HARNESS-PIN"; do
         brk "the pin SHA record $_srec is not readable — cannot identify the live pin tree (never a pass)"
         continue
       fi
-      _psha="$(head -n1 "$_srec" 2>/dev/null | tr -d '\r' | tr -d '[:space:]')"
+      if ! _psha="$(set -o pipefail; head -n1 "$_srec" 2>/dev/null | tr -d '\r' | tr -d '[:space:]')"; then
+        brk "cannot read the pin SHA record $_srec"
+        continue
+      fi
       case "${#_psha}" in 7|8|9|10|11|12|13|14|15|16|17|18|19|20|21|22|23|24|25|26|27|28|29|30|31|32|33|34|35|36|37|38|39|40)
         case "$_psha" in
           *[!0-9a-f]*) ;;
@@ -953,11 +957,12 @@ case "$RECORD_KIND" in
             fi
           else
             brk "cannot read $_pinh/$rel — the live pin comparison cannot be performed (never a pass)"
-            _pin_match=2; break
+            break
           fi
         done
         [ "$_pin_match" = 1 ] && continue
-        [ "$_pin_match" = 2 ] && continue
+        # A failed pin lookup leaves the cause of the mismatch unknown.
+        [ "$broken" -eq 0 ] || continue
         Q_RECORD=1
         # ⛔ THREE ANSWERS, NOT TWO: on a one-second-resolution filesystem an edit and its record land
         # in the SAME second, where `-nt` is false — reading that as "older" invents which side moved.
@@ -1012,7 +1017,7 @@ case "$RECORD_KIND" in
         PIN_REC_N=$((PIN_REC_N + 1))
         [ -n "$PIN_REC_PATH" ] || PIN_REC_PATH="$_stamp_pin_match"
         drift "STALE-RECORD (aggregate) — the deployed copy at $O matches the live PIN tree's *.sh bytes ($_stamp_pin_match); the record predates them (an unrecorded sync, not a hand edit)"
-      else
+      elif [ "$broken" -eq 0 ]; then
         Q_RECORD=1
         # ⛔ NO `write --o $O --src <checkout>` REMEDY HERE. That command used to be printed on this exact
         # line, and on this exact population it MINTS A FALSE RECORD: `write` hashes what `$O` HOLDS, so run

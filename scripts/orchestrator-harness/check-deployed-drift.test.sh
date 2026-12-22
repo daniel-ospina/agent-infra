@@ -1353,6 +1353,8 @@ ck "12k: …and NOT excused as STALE-RECORD" "$(qF 'STALE-RECORD' "$OUT" && echo
 OUT="$(HOME="$EMPTYHOME" CELL_HOME="" HARNESS_PIN="" HARNESS_PIN_DIR="" HARNESS_PIN_FILE=/dev/null bash "$DRIFT" --o "$D15" --repo "$R15" --ref main --rel scripts/orchestrator-harness --no-fetch 2>&1)"; RC=$?
 ck "12l: a non-regular HARNESS_PIN_FILE fails closed (rc=$RC, want 2)" "$([ "$RC" -eq 2 ] && echo 0 || echo 1)"
 ck "12l: …naming it NOT A REGULAR FILE" "$(qF 'NOT A REGULAR FILE' "$OUT" && echo 0 || echo 1)"
+ck "12l: a broken pin record cannot establish an edit to a.sh" \
+   "$(if [ "$RC" -eq 2 ] && qF 'UNKNOWN:' "$OUT" && ! qF 'UNCOMMITTED EDIT' "$OUT"; then echo 0; else echo 1; fi)"
 # A symlink that RESOLVES to a readable regular pin record is accepted by the pin-record read
 # contracts (supervisor _read_pin_record, install.sh pin_path_state), so it must not fail closed.
 ln -s "$TMP/pinfile15" "$TMP/pinlink15"
@@ -1442,12 +1444,15 @@ ck "12t: stamp-only pin-synced \$O is STALE-RECORD, not UNCOMMITTED EDIT" \
 # #4934: a failed comparison is not evidence of a hand edit.
 check_pin_unknown() {
   local out rc
-  out="$(HOME="$EMPTYHOME" CELL_HOME="" HARNESS_PIN="" HARNESS_PIN_DIR="" HARNESS_PIN_FILE="$TMP/pinfile17" \
+  out="$(HOME="$EMPTYHOME" CELL_HOME="" HARNESS_PIN="${3:-}" HARNESS_PIN_DIR="" HARNESS_PIN_FILE="${2-$TMP/pinfile17}" \
     bash "$DRIFT" --o "$O17" --repo "$STAMP17" --ref main --rel scripts/orchestrator-harness --no-fetch 2>&1)"; rc=$?
   ck "12t: $1 is unknown without a hand-edit diagnosis" \
     "$(if [ "$rc" -eq 2 ] && qF 'UNKNOWN:' "$out" && ! qF 'post-install hand edit' "$out" && ! qF 'UNCOMMITTED EDIT' "$out"; then echo 0; else echo 1; fi)"
 }
 if [ "$(id -u)" != 0 ]; then
+  chmod 000 "$PIN17" || exit 2
+  check_pin_unknown "unsearchable pin tree"
+  chmod 755 "$PIN17" || exit 2
   touch "$O17/extra.py"
   for file in "$O17/extra.py" "$PIN17/a.sh" "$PIN17/b.py" "$O17/b.py"; do
     chmod 000 "$file" || exit 2
@@ -1456,6 +1461,19 @@ if [ "$(id -u)" != 0 ]; then
     if [ "$file" = "$O17/extra.py" ]; then rm "$file"; fi
   done
 fi
+check_pin_unknown "non-regular directory record" /dev/null
+check_pin_unknown "non-regular SHA record" "" /dev/null
+# Exercise an I/O failure after the readability check.
+mkdir -p "$TMP/read-error"
+cat > "$TMP/read-error/head" <<'HEAD'
+#!/bin/sh
+case "$2" in */pinfile17|*/pinsha17) exit 1 ;; esac
+exec "$REAL_HEAD" "$@"
+HEAD
+chmod +x "$TMP/read-error/head"
+printf '%s\n' "$S2SHA" > "$TMP/pinsha17"
+REAL_HEAD="$(command -v head)" PATH="$TMP/read-error:$PATH" check_pin_unknown "directory record read error"
+REAL_HEAD="$(command -v head)" PATH="$TMP/read-error:$PATH" check_pin_unknown "SHA record read error" "" "$TMP/pinsha17"
 mkdir -p "$TMP/cmp-error"
 cat > "$TMP/cmp-error/cmp" <<'CMP'
 #!/usr/bin/env bash
