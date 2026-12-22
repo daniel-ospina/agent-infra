@@ -421,9 +421,11 @@ was 14 working of 76 resident, and `zombie=` is in the same line so a box full o
   mismatch box is in §3.2.
 - **Mac** — do **not** use `deploy-mac-orchestrator.sh` phase B on a launchd-loaded box. Two measured
   consequences: its `nohup bash "$O/orch-loop.sh"` child **inherits the operator shell's TCC grant**, so
-  it dispatches while the durable launchd job cannot (a false PASS reported as success); and it does
-  **not** write `$O/.agent-infra-stamp.json` (this box's stamp was 1.5 days stale, `a4a12497`, while the
-  runtime held other bytes). It also relaunches from its own environment, so `SCOPE` drops from the
+  it dispatches while the durable launchd job cannot (a false PASS reported as success); and it used to
+  not write `$O/.agent-infra-stamp.json` (this box's stamp was 1.5 days stale, `a4a12497`, while the
+  runtime held other bytes); this diff makes `harness-provenance.sh write` refresh an existing legacy
+  stamp atomically (absent stamps are not created), while the TCC and `SCOPE` consequences remain. It
+  also relaunches from its own environment, so `SCOPE` drops from the
   plist's `own` to `orch-loop.sh`'s `auto` default — an unpinned cell draining the shared queue.
   ⛔ **The entrypoint survives or dies by WHICH `install.sh`/template you run — not by a flag (§3.1).**
   `bash ~/orchestrator/install.sh --restart` renders the box's OWN patched `launchd.plist.template` and so

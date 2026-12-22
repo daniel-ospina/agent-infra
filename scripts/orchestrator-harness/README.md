@@ -1350,8 +1350,9 @@ but by the **present-but-not-shipped** arm ("a hand-placed or retired script"), 
 comparison. Two arms, two meanings; the file's own comment says which is which.
 ⛔ **The aggregate payload FOLD is a separate scope and stays `*.sh`-only** — said here because this is
 the one place a reader will conflate "compared" with "folded". `o_payload_hash` / `prov_payload_hash`
-is a digest CONTRACT shared by three writers, so a stamp cannot name a `.py` difference; the per-file
-comparison can, and it does.
+is a digest CONTRACT folded by `install.sh`, `deploy-harness.sh`, `harness-provenance.sh` (legacy
+stamp refresh), `check-deployed-drift.sh` and `deploy-mac-orchestrator.sh` (via the writer), so a
+stamp cannot name a `.py` difference; the per-file comparison can, and it does.
 
 `install.sh`'s `DRIFTED` list is a hand-maintained `for f in …` (read its own contract comment for
 membership; do not restate a count here). It carries `gh-rest/gh`

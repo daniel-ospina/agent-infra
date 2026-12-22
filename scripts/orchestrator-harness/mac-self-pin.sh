@@ -470,7 +470,13 @@ repair_plist() {
   chmod +x "$new_prog" 2>/dev/null || true
   [ -x "$new_prog" ] || fatal "$new_prog exists but is NOT EXECUTABLE — launchd would fail to spawn it"
   _plist_hpf="$(plist_env_value "$PLIST" HARNESS_PIN_FILE)"
-  [ -n "$_plist_hpf" ] || _plist_hpf="$HARNESS_PIN_FILE"
+  if [ -z "$_plist_hpf" ]; then
+    _plist_home="$(plist_env_value "$PLIST" HOME)"
+    [ -n "$_plist_home" ] || _plist_home="${HOME:-}"
+    [ -n "$_plist_home" ] || fatal "the installed plist names no HARNESS_PIN_FILE or HOME — cannot determine the pin record its resolver will read"
+    _plist_hpf="$_plist_home/.harness-path"
+  fi
+  [ "$_plist_hpf" = "$HARNESS_PIN_FILE" ] || fatal "the installed plist's resolver would read pin record $_plist_hpf, but this run wrote $HARNESS_PIN_FILE — refusing to certify a resolver pointed at a different record"
   _plist_entry="$(plist_env_value "$PLIST" ORCH_ENTRY)"
   if [ -n "$_plist_entry" ]; then
     _exp_entry="$PIN_HARNESS/$_plist_entry"
