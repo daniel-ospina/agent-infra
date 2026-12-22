@@ -699,6 +699,14 @@ fi
 # ⛔ IT IS WRITTEN ONLY HERE, AFTER THE CONJUNCTION ABOVE HOLDS: a record describing a half-copied tree
 # would be a claim about bytes that are not all there.
 PROV_WRITTEN=0
+# Capture the legacy stamp's prior identity BEFORE the writer refreshes it, so the verdict can say
+# whether THIS deploy changed it (agent-infra#4865: a sync must not leave old readers answering the
+# previous commit).
+STAMP_PRE_PAYLOAD=""; STAMP_PRE_COMMIT=""
+if [ -f "$O/.agent-infra-stamp.json" ] && [ -r "$O/.agent-infra-stamp.json" ]; then
+  STAMP_PRE_PAYLOAD="$(sed -n 's/.*"payloadSha256"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$O/.agent-infra-stamp.json" 2>/dev/null | head -1)"
+  STAMP_PRE_COMMIT="$(sed -n 's/.*"commit"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$O/.agent-infra-stamp.json" 2>/dev/null | head -1)"
+fi
 if [ -f "$SRC/harness-provenance.sh" ]; then
   PROV_COMMIT="$( git -C "$SRC" rev-parse --verify --quiet 'HEAD^{commit}' 2>/dev/null )" || PROV_COMMIT=""
   PROV_REPO="$( git -C "$SRC" worktree list --porcelain 2>/dev/null | awk '/^worktree /{print substr($0,10); exit}' )" || PROV_REPO=""
@@ -732,11 +740,11 @@ fi
 # ── 3b. THE IDENTITY RECORD — the bytes are right, but is the box's OWN LEGACY record about them? ─
 # `install.sh` folds this deployment's `$O/*.sh` into `.agent-infra-stamp.json` (`payloadSha256`), and
 # `check-deployed-drift.sh` reports a mismatch as "a post-install hand edit" — its top-severity alarm.
-# This helper does NOT write that stamp (install.sh owns it). It writes the deploy's OWN record above
-# (`.harness-provenance`, commit + manifest), which the check prefers; a stamp left stale by a redeploy
-# is then SUPERSEDED rather than an alarm — said here, in the verdict, so neither silence nor a remedy
-# that cannot clear it is printed. When the provenance write failed, the stamp's staleness IS the
-# operator's problem again, and the verdict says the one command that re-records it.
+# This helper writes the deploy's OWN record above (`.harness-provenance`, commit + manifest), and the
+# shipped `harness-provenance.sh write` refreshes an EXISTING legacy stamp atomically from the same
+# facts (agent-infra#4865), so readers still on the stamp stay current. If the provenance writer could
+# not refresh it (or the source ships no writer), the stale stamp IS the operator's problem and the
+# verdict says the one command that re-records it.
 STAMP_NOTE=""
 STAMP="$O/.agent-infra-stamp.json"
 if [ -f "$STAMP" ]; then
@@ -775,6 +783,14 @@ if [ -f "$STAMP" ]; then
       log_line "  ⚠ identity record NOT CHECKED: the payload fold could not complete over $O/*.sh (an unreadable file, or no sha256 tool)."
       log_line "    The bytes above are still verified; the stamp at $STAMP was NOT compared. Fix the unreadable file, then re-run install.sh."
       detail+=("STAMP-UNCHECKED	.agent-infra-stamp.json	(cannot hash the deployed *.sh — unreadable file, or no sha256 tool)")
+    elif [ "$REC" = "$LIVE" ] && [ "$PROV_WRITTEN" -eq 1 ] && \
+         { [ -n "$STAMP_PRE_PAYLOAD" ] && [ "$STAMP_PRE_PAYLOAD" != "$LIVE" ]; } ; then
+      log_line "  legacy identity record REFRESHED: $STAMP now describes these bytes (payloadSha256 ${LIVE:0:12}) so readers on the stamp stay current"
+      detail+=("STAMP-REFRESHED	.agent-infra-stamp.json	(payloadSha256 ${STAMP_PRE_PAYLOAD:0:12} vs live ${LIVE:0:12}; refreshed by this deploy)")
+    elif [ "$REC" = "$LIVE" ] && [ "$PROV_WRITTEN" -eq 1 ] && \
+         [ -n "$STAMP_PRE_COMMIT" ] && [ "$STAMP_PRE_COMMIT" != "${PROV_COMMIT:-UNKNOWN}" ]; then
+      log_line "  legacy identity record REFRESHED: $STAMP now names commit ${PROV_COMMIT:-UNKNOWN}"
+      detail+=("STAMP-REFRESHED	.agent-infra-stamp.json	(commit ${STAMP_PRE_COMMIT:0:12} vs ${PROV_COMMIT:-UNKNOWN}; refreshed by this deploy)")
     elif [ "$REC" != "$LIVE" ]; then
       if [ "$PROV_WRITTEN" -eq 1 ]; then
         # ⛔ THIS RUN JUST RECORDED THE BOX. The legacy stamp is stale, and saying "re-run install.sh

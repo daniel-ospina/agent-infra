@@ -1,0 +1,173 @@
+#!/usr/bin/env bash
+# mac-self-pin.test.sh — regression contract for agent-infra#4865.
+#
+# The untracked Mac self-pin synced `$O` from origin/main and wrote HARNESS-PIN without refreshing
+# `$O/.harness-provenance`, so check-deployed-drift reported every advanced file as UNCOMMITTED EDIT,
+# and an installed launchd plist kept a hardcoded commit SHA. This suite drives the SHIPPED
+# `mac-self-pin.sh` against a hermetic fixture repo/sandbox HOME and asserts:
+#   * the sync writes .harness-provenance for the target commit, and drift is clean (rc 0);
+#   * an existing legacy .agent-infra-stamp.json is refreshed; an absent one is not created;
+#   * HARNESS-PIN and $O/HARNESS-PIN advance only AFTER a verified deploy (a refused deploy leaves
+#     the records at the previous commit);
+#   * a stale launchd plist naming a hash-pinned tree is rewritten to the stable resolver, and the
+#     pinned resolver resolves to the pinned entrypoint;
+#   * a second run is idempotent.
+# Hermetic: no network (fetch disabled), no real HOME/launchd/O, no `$O` outside its temp dir.
+set -u
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ROOT="$(cd "$HERE/../.." && pwd)"
+SELF="$HERE/mac-self-pin.sh"
+DEPLOY="$HERE/deploy-harness.sh"
+PROV="$HERE/harness-provenance.sh"
+DRIFT="$HERE/check-deployed-drift.sh"
+PIN_EXEC="$HERE/orch-pin-exec.sh"
+SUPERVISOR="$ROOT/scripts/cloud-cell-supervisor.sh"
+SHARDS="$ROOT/scripts/run-bash-shards.sh"
+for f in "$SELF" "$DEPLOY" "$PROV" "$DRIFT" "$PIN_EXEC" "$SUPERVISOR" "$SHARDS"; do
+  [ -s "$f" ] || { echo "❌ missing $f — this suite grades the shipped files, so it cannot run"; exit 2; }
+done
+for c in git sha256sum shasum; do
+  if [ "$c" = sha256sum ] || [ "$c" = shasum ]; then continue; fi
+  command -v "$c" >/dev/null 2>&1 || { echo "❌ $c not found — cannot build the fixture repo"; exit 2; }
+done
+command -v sha256sum >/dev/null 2>&1 || command -v shasum >/dev/null 2>&1 || { echo "❌ no sha256 tool"; exit 2; }
+
+PASS=0; FAIL=0
+ck() { if [ "$2" -eq 0 ]; then printf '  ✅ %s\n' "$1"; PASS=$((PASS+1)); else printf '  ❌ %s\n' "$1"; FAIL=$((FAIL+1)); fi; }
+qF() { grep -qF -- "$1" <<<"${2:-}"; }
+echo "==> mac-self-pin self-test ($HERE)"
+
+T="$(mktemp -d "${TMPDIR:-/tmp}/mac-self-pin.XXXXXX")"; trap 'rm -rf "$T"' EXIT
+G="git -c user.email=t@t -c user.name=t -c commit.gpgsign=false"
+
+R="$T/repo"; H="$R/scripts/orchestrator-harness"; mkdir -p "$H/gh-rest" "$H/gh-limit" "$R/scripts"
+cp "$DEPLOY" "$PROV" "$SELF" "$PIN_EXEC" "$H/"
+cp "$SUPERVISOR" "$R/scripts/"
+printf '#!/usr/bin/env bash\necho loop\n' > "$H/orch-loop.sh"
+printf '#!/usr/bin/env bash\necho claims v1\n' > "$H/claims.sh"
+printf '#!/usr/bin/env bash\necho launchd wrapper\n' > "$H/launchd-controller.sh"
+printf '#!/usr/bin/env python3\nprint(1)\n' > "$H/gh-limit.py"
+printf '#!/usr/bin/env python3\nprint("cred")\n' > "$H/gh-cred.py"
+printf '#!/usr/bin/env bash\necho gh\n' > "$H/gh-rest/gh"
+printf '#!/usr/bin/env bash\necho ghlimit\n' > "$H/gh-limit/gh"
+chmod +x "$H"/*.sh "$H"/*.py "$H"/gh-rest/gh "$H"/gh-limit/gh
+( cd "$R" && $G init -q -b main . && $G add -A && $G commit -q -m base && $G update-ref refs/remotes/origin/main HEAD ) >/dev/null 2>&1
+TARGET="$(git -C "$R" rev-parse origin/main)"
+SHORT="$(printf '%s' "$TARGET" | cut -c1-12)"
+
+SHOME="$T/home"; O="$T/o"
+mkdir -p "$SHOME/Library/LaunchAgents" "$SHOME/.pi/agent/state" "$O"
+PLIST="$SHOME/Library/LaunchAgents/com.eldato.orchestrator-loop.plist"
+cat > "$PLIST" <<PL
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.eldato.orchestrator-loop</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/bash</string>
+    <string>$SHOME/harness/90029642b4a4/scripts/orchestrator-harness/launchd-controller.sh</string>
+  </array>
+  <key>EnvironmentVariables</key>
+  <dict><key>O</key><string>$O</string></dict>
+</dict>
+</plist>
+PL
+printf '{"version":1,"surface":"laptop","commit":"oldoldoldoldoldoldoldoldoldoldoldoldoldold","payloadSha256":"deadbeefdeadbeef","agentInfraDirty":false,"deployedMatchesSource":false,"relation":"behind"}\n' > "$O/.agent-infra-stamp.json"
+
+run() { # run [O]
+  local _o="${1:-$O}"
+  OUT="$(env -u CELL_HOME -u HARNESS -u HARNESS_REPO -u HARNESS_REF \
+    HOME="$SHOME" O="$_o" MAC_SELF_PIN_REPO="$R" \
+    HARNESS_PIN_DIR="$SHOME/harness" HARNESS_PIN_FILE="$SHOME/.harness-path" \
+    HARNESS_PIN="$SHOME/.pi/agent/state/HARNESS-PIN" \
+    MAC_SELF_PIN_PLIST="$PLIST" MAC_SELF_PIN_SUPERVISOR="$R/scripts/cloud-cell-supervisor.sh" \
+    MAC_SELF_PIN_CELL_HOME="$SHOME" MAC_SELF_PIN_FETCH=0 \
+    bash "$SELF" 2>&1)"; RC=$?
+}
+
+echo
+echo "── §1 one pass syncs \$O, writes provenance, advances HARNESS-PIN, and drift reads clean ──"
+run
+ck "mac-self-pin exits 0" "$([ "$RC" -eq 0 ] && echo 0 || echo 1)"
+ck "it wrote \$O/.harness-provenance" "$([ -s "$O/.harness-provenance" ] && echo 0 || echo 1)"
+ck "…naming the target commit" "$(qF "commit=$TARGET" "$(cat "$O/.harness-provenance" 2>/dev/null)" && echo 0 || echo 1)"
+ck "HARNESS-PIN names the target commit" "$([ "$(head -1 "$SHOME/.pi/agent/state/HARNESS-PIN" 2>/dev/null)" = "$TARGET" ] && echo 0 || echo 1)"
+ck "\$O/HARNESS-PIN names the target commit too" "$([ "$(head -1 "$O/HARNESS-PIN" 2>/dev/null)" = "$TARGET" ] && echo 0 || echo 1)"
+ck "the per-commit pin tree was materialised at \$HARNESS_PIN_DIR/<sha12>" \
+   "$([ -f "$SHOME/harness/$SHORT/scripts/orchestrator-harness/orch-loop.sh" ] && echo 0 || echo 1)"
+OUT="$(env HARNESS_PIN_FILE="$SHOME/.harness-path" bash "$DRIFT" --o "$O" --repo "$R" --ref origin/main --rel scripts/orchestrator-harness --no-fetch 2>&1)"; DRC=$?
+ck "check-deployed-drift is CLEAN after the sync (rc=$DRC; the #4865 target)" "$([ "$DRC" -eq 0 ] && echo 0 || echo 1)"
+ck "…and reports harness=current" "$(qF "harness=current" "$OUT" && echo 0 || echo 1)"
+ck "…and does NOT call the synced files UNCOMMITTED EDIT" "$(qF "UNCOMMITTED EDIT" "$OUT" && echo 1 || echo 0)"
+
+echo
+echo "── §2 the legacy .agent-infra-stamp.json is REFRESHED to the same commit/bytes ──"
+STAMP_TXT="$(cat "$O/.agent-infra-stamp.json" 2>/dev/null || true)"
+ck "stamp commit advanced to the target" "$(qF "\"commit\": \"$TARGET\"" "$STAMP_TXT" && echo 0 || echo 1)"
+ck "stamp relation is current" "$(qF '"relation": "current"' "$STAMP_TXT" && echo 0 || echo 1)"
+ck "stamp deployedMatchesSource is true" "$(qF '"deployedMatchesSource": true' "$STAMP_TXT" && echo 0 || echo 1)"
+LIVE_PAY="$( ( cd "$O" && for f in *.sh; do [ -f "$f" ] || continue; if command -v sha256sum >/dev/null 2>&1; then sha256sum "$f"; else shasum -a 256 "$f"; fi; done ) | { if command -v sha256sum >/dev/null 2>&1; then sha256sum; else shasum -a 256; fi; } | awk '{print $1}' )"
+ck "stamp payloadSha256 matches the live \$O/*.sh fold" "$(qF "\"payloadSha256\": \"$LIVE_PAY\"" "$STAMP_TXT" && echo 0 || echo 1)"
+
+echo
+echo "── §3 the stale launchd plist is rewritten to the stable resolver ──"
+PLIST_TXT="$(cat "$PLIST" 2>/dev/null || true)"
+ck "plist ProgramArguments names \$O/orch-pin-exec.sh" "$(qF "<string>$O/orch-pin-exec.sh</string>" "$PLIST_TXT" && echo 0 || echo 1)"
+ck "…and carries NO hardcoded 90029642b4a4 pin path" "$(qF "90029642b4a4" "$PLIST_TXT" && echo 1 || echo 0)"
+ck "the stable resolver is present and executable" "$([ -x "$O/orch-pin-exec.sh" ] && echo 0 || echo 1)"
+RESOLVED="$(env HARNESS_PIN_FILE="$SHOME/.harness-path" /bin/bash "$O/orch-pin-exec.sh" --resolve-only 2>/dev/null)"
+ck "…and resolves to the pinned launchd-controller.sh" \
+   "$([ "$RESOLVED" = "$SHOME/harness/$SHORT/scripts/orchestrator-harness/launchd-controller.sh" ] && echo 0 || echo 1)"
+
+echo
+echo "── §4 an ABSENT legacy stamp is not invented by a sync ──"
+O2="$T/o2"; mkdir -p "$O2"
+run "$O2"
+ck "second runtime syncs cleanly" "$([ "$RC" -eq 0 ] && echo 0 || echo 1)"
+ck "…and no .agent-infra-stamp.json was created where none existed" "$([ -e "$O2/.agent-infra-stamp.json" ] && echo 1 || echo 0)"
+
+echo
+echo "── §5 advancing the commit updates provenance + records; a REFUSED sync advances neither ──"
+printf '#!/usr/bin/env bash\necho claims v2\n' > "$H/claims.sh"
+( cd "$R" && $G add -A && $G commit -q -m advance && $G update-ref refs/remotes/origin/main HEAD ) >/dev/null 2>&1
+TARGET2="$(git -C "$R" rev-parse origin/main)"
+run
+ck "advance sync exits 0" "$([ "$RC" -eq 0 ] && echo 0 || echo 1)"
+ck "provenance names the new commit" "$(qF "commit=$TARGET2" "$(cat "$O/.harness-provenance" 2>/dev/null)" && echo 0 || echo 1)"
+ck "HARNESS-PIN advanced" "$([ "$(head -1 "$SHOME/.pi/agent/state/HARNESS-PIN")" = "$TARGET2" ] && echo 0 || echo 1)"
+ck "legacy stamp advanced" "$(qF "\"commit\": \"$TARGET2\"" "$(cat "$O/.agent-infra-stamp.json" 2>/dev/null)" && echo 0 || echo 1)"
+run
+ck "a second run at the same commit is idempotent (rc 0)" "$([ "$RC" -eq 0 ] && echo 0 || echo 1)"
+OUT="$(env HARNESS_PIN_FILE="$SHOME/.harness-path" bash "$DRIFT" --o "$O" --repo "$R" --ref origin/main --rel scripts/orchestrator-harness --no-fetch 2>&1)"; DRC=$?
+ck "drift still clean after advance" "$([ "$DRC" -eq 0 ] && echo 0 || echo 1)"
+
+# advance ref again, then make $O carry an unrecorded edit: deploy must refuse, and ALL pin records
+# must stay at the LAST VERIFIED commit (no record claims a tree that was not synced — including the
+# dir record the materialiser writes before the deploy runs).
+printf '#!/usr/bin/env bash\necho claims v3\n' > "$H/claims.sh"
+( cd "$R" && $G add -A && $G commit -q -m advance3 && $G update-ref refs/remotes/origin/main HEAD ) >/dev/null 2>&1
+TARGET3="$(git -C "$R" rev-parse origin/main)"
+PIN_REC_BEFORE="$(head -1 "$SHOME/.harness-path" 2>/dev/null)"
+printf '#!/usr/bin/env bash\necho HAND-EDIT\n' > "$O/claims.sh"
+run
+ck "a sync that would overwrite an unrecorded edit FAILS (non-zero)" "$([ "$RC" -ne 0 ] && echo 0 || echo 1)"
+ck "…and HARNESS-PIN stays at the last VERIFIED commit" \
+   "$([ "$(head -1 "$SHOME/.pi/agent/state/HARNESS-PIN")" = "$TARGET2" ] && echo 0 || echo 1)"
+ck "…and .harness-path is RESTORED to the last VERIFIED pin (no split records)" \
+   "$([ "$(head -1 "$SHOME/.harness-path" 2>/dev/null)" = "$PIN_REC_BEFORE" ] && echo 0 || echo 1)"
+ck "…and the provenance record still names the last VERIFIED commit" \
+   "$(qF "commit=$TARGET2" "$(cat "$O/.harness-provenance")" && echo 0 || echo 1)"
+
+echo
+echo "── §6 this suite is REGISTERED as a shard (the ONE list both CI lanes run) ──"
+LIST="$(bash "$SHARDS" --list 2>/dev/null)"
+ck "run-bash-shards.sh --list carries this suite" \
+   "$(grep -qx 'scripts/orchestrator-harness/mac-self-pin.test.sh' <<<"$LIST" && echo 0 || echo 1)"
+
+echo
+printf 'mac-self-pin self-test: %d passed, %d failed\n' "$PASS" "$FAIL"
+[ "$FAIL" -eq 0 ] || exit 1
+exit 0

@@ -113,6 +113,78 @@ norm_dir() { # norm_dir <path>
   printf '%s' "$1"
 }
 
+# ── the LEGACY identity record, refreshed for the readers that still use it ──────────────────
+# `install.sh` and the old mac self-pin wrote `.agent-infra-stamp.json`. Deploys moved to
+# `.harness-provenance`, but readers (bin/harness doctor, harness-up, bringup status, report.sh) still
+# answer "which commit is this box running?" from the stamp. Leaving it stale made them report the
+# OLD commit after every sync (agent-infra#4865). So when a stamp ALREADY exists, `write` refreshes it
+# atomically from the same deploy facts. It never CREATES one: a box that only ever had the preferred
+# record is not given a second, drift-prone format.
+refresh_legacy_stamp() { # uses the write branch's COMMIT/REF/REFREPO/REFCOMMIT/SRC_DIRTY/SRC/SOURCE_REC/O
+  local st="$O/.agent-infra-stamp.json" tmp old_surface rel payload dep_match=true f b out rc dirty_word
+  if [ ! -e "$st" ] && [ ! -L "$st" ]; then return 0; fi
+  if [ -L "$st" ] || [ ! -f "$st" ]; then
+    bad "legacy identity record $st is not a regular file (a symlink or special file) — NOT refreshed"
+    return 0
+  fi
+  [ -r "$st" ] || { bad "legacy identity record $st is UNREADABLE — NOT refreshed"; return 0; }
+  old_surface="$(sed -n 's/.*"surface"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$st" 2>/dev/null | head -1)"
+  [ -n "$old_surface" ] || old_surface="laptop"
+  payload=""
+  out="$( set -o pipefail
+    (
+      cd "$O" || exit 3
+      for f in *.sh; do [ -f "$f" ] || continue; $SHA_CMD "$f" || exit 3; done
+    ) | $SHA_CMD | awk '{print $1}' )"; rc=$?
+  if [ "$rc" -eq 0 ] && [ -n "$out" ]; then payload="$out"; else payload="UNKNOWN"; fi
+  rel="unknown"
+  if [ -n "${COMMIT:-}" ] && [ "$COMMIT" != "UNKNOWN" ] && [ -n "${REFCOMMIT:-}" ] && [ "$REFCOMMIT" != "UNKNOWN" ]; then
+    if [ "$COMMIT" = "$REFCOMMIT" ]; then rel="current"
+    elif git -C "$REFREPO" merge-base --is-ancestor "$COMMIT" "$REFCOMMIT" 2>/dev/null; then rel="behind"
+    else rel="diverged"; fi
+  fi
+  case "${SRC_DIRTY:-unknown}" in
+    true) dirty_word=true ;;
+    false) dirty_word=false ;;
+    *) dirty_word=null ;;
+  esac
+  for f in "$SRC"/*.sh; do
+    [ -f "$f" ] || continue
+    b="${f##*/}"
+    { [ -f "$O/$b" ] && cmp -s "$f" "$O/$b"; } || dep_match=false
+  done
+  for f in "$O"/*.sh; do
+    [ -f "$f" ] || continue
+    b="${f##*/}"
+    [ -f "$SRC/$b" ] || dep_match=false
+  done
+  tmp="$(mktemp "$O/.agent-infra-stamp.tmp.XXXXXX" 2>/dev/null)" || { bad "cannot create a temp file for the legacy identity record — NOT refreshed"; return 0; }
+  if ! cat > "$tmp" <<STAMPREC
+{
+  "version": 1,
+  "surface": "$old_surface",
+  "harness": "$SOURCE_REC",
+  "commit": "${COMMIT:-UNKNOWN}",
+  "ref": "$REF",
+  "refCommit": "${REFCOMMIT:-UNKNOWN}",
+  "relation": "$rel",
+  "agentInfraDirty": $dirty_word,
+  "deployedMatchesSource": $dep_match,
+  "payloadSha256": "$payload",
+  "recordedAt": "$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
+}
+STAMPREC
+  then
+    rm -f "$tmp"; bad "cannot write the legacy identity record at $st — NOT refreshed"; return 0
+  fi
+  chmod 0644 "$tmp" 2>/dev/null || true
+  if ! mv -f "$tmp" "$st" 2>/dev/null; then
+    rm -f "$tmp"; bad "cannot install the refreshed legacy identity record at $st"; return 0
+  fi
+  note "refreshed legacy identity record $st (commit ${COMMIT:0:12}, payload ${payload:0:12})"
+  return 0
+}
+
 MODE="${1:-}"
 [ -n "$MODE" ] || { usage >&2; exit 78; }
 case "$MODE" in -h|--help) usage; exit 0 ;; esac
@@ -368,6 +440,7 @@ write)
   fi
   trap - EXIT
   rm -rf "$W"
+  refresh_legacy_stamp
   note "recorded $REC"
   note "  commit ${COMMIT:0:12}   ref $REF   $N file(s)"
   if [ "$SRC_DIRTY" = "true" ]; then

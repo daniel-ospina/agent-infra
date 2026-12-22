@@ -1424,13 +1424,22 @@ deploy tell a hand patch from its own last run. `check-deployed-drift.sh` reads 
 to `install.sh`'s `.agent-infra-stamp.json`, so a box that was attributable before this record existed
 still is. §4.3 is the operator's page for it.
 
-Because the record is now written by the deploy, a stamp left stale by a redeploy is **superseded**
-rather than an alarm: the verdict says `legacy identity record STALE … superseded by
-.harness-provenance` and records `STALE-STAMP` in the ledger, but `check-deployed-drift.sh` will no
-longer call this deploy *"a post-install hand edit"* — the newer record describes the bytes it just
-verified. If the provenance write FAILS, the old advice stands and is printed with it: re-run
-`install.sh` to re-record the stamp. `orchestrator-bringup.sh` still does `deploy_harness`, then
-`install.sh`.
+Because the record is now written by the deploy, an **existing** legacy `.agent-infra-stamp.json`
+is refreshed atomically by `harness-provenance.sh write` from the same deploy facts (commit, ref,
+relation, payload fold, `deployedMatchesSource`) — `agent-infra#4865` — so readers still on the stamp
+(`bin/harness doctor`, `harness-up`, bringup status) stay current instead of answering the previous
+commit. The verdict says `legacy identity record REFRESHED` and records `STAMP-REFRESHED` in the
+ledger. A source that ships an OLDER writer (one that records `.harness-provenance` but does not
+refresh the stamp) gets the `STALE … superseded by .harness-provenance` note, and
+`check-deployed-drift.sh` never calls either deploy *"a post-install hand edit"*; a source that ships
+NO writer at all still prints `identity record STALE — run install.sh to re-stamp`, because no new
+record describes its bytes. An ABSENT stamp is deliberately not created (a box with only the preferred
+record stays one format). If the provenance write FAILS, the old advice stands and is printed with it:
+re-run `install.sh` to re-record the stamp. `orchestrator-bringup.sh` still does `deploy_harness`, then
+`install.sh`. On macOS the tracked `mac-self-pin.sh` is the provenance-aware replacement for the old
+untracked `~/.pi/agent/state/mac-self-pin.sh`: it materialises the pin, syncs `$O` through
+`deploy-harness.sh`, writes the pin records only after that verifies, and rewrites a pre-#3309 plist
+whose `ProgramArguments` still names a hash-pinned tree to the stable `$O/orch-pin-exec.sh` resolver.
 
 ⛔ **A stamp is only compared when the fold over `$O/*.sh` actually completed.** If any `*.sh` in the
 runtime is unreadable (a root-owned `0600` leftover, a script the repo no longer ships) or no
@@ -1554,9 +1563,10 @@ run has no shim. `pi-bootstrap/cell-install.sh --verify` byte-compares the insta
 `$O` is **not a checkout**, so `git` cannot answer this (`cd ~/orchestrator && git rev-parse --show-toplevel`
 → `fatal: not a git repository`). The deploy path therefore leaves a record beside the bytes —
 `$O/.harness-provenance`, written by `harness-provenance.sh` at the end of a **complete** deploy
-(`deploy-harness.sh`, `deploy-mac-orchestrator.sh` phase B, and `orchestrator-bringup.sh start` — the
-three writers that also refuse-to-overwrite and record; the OTHER paths that write `$O/*.sh` are named,
-with the gap each still carries, in the coverage table earlier in this section). Plain text, one `sha256  path` line per
+(`deploy-harness.sh`, `deploy-mac-orchestrator.sh` phase B, `mac-self-pin.sh` via `deploy-harness.sh`,
+and `orchestrator-bringup.sh start` — the writers that also refuse-to-overwrite and record; the OTHER
+paths that write `$O/*.sh` are named, with the gap each still carries, in the coverage table earlier in
+this section). Plain text, one `sha256  path` line per
 file the deploy wrote, so a box answers with no checkout, no network and no `jq`. The manifest is the
 **write set**, not the source tree: `start` installs only the depth-1 `*.sh`, so it records only those
 (it passes `--skip` for every file it does not write) — a `README.md` that a full deploy put in `$O` is

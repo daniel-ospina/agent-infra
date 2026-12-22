@@ -652,6 +652,22 @@ ck "…and does NOT claim the ref has no library (the false-provenance shape)" \
    "$(qF "has no scripts/lib/lane-ceiling.sh" "$OUT" && echo 1 || echo 0)"
 
 echo
+echo "── §4c legacy .agent-infra-stamp.json is refreshed when present, never invented when absent ──"
+# agent-infra#4865: readers still on the legacy stamp (bin/harness doctor, harness-up, bringup status)
+# must see the new commit after a deploy; a box with only the preferred record stays one-format.
+O4c="$TMP/o4c"; mkdir -p "$O4c"; cp -R "$SRC"/. "$O4c"/
+printf '{"version":1,"surface":"laptop","commit":"old","payloadSha256":"deadbeef","agentInfraDirty":false,"deployedMatchesSource":false,"relation":"behind"}\n' > "$O4c/.agent-infra-stamp.json"
+bash "$PROV" write --o "$O4c" --src "$SRC" --commit 1111111111111111111111111111111111111111 >/dev/null 2>&1; RC=$?
+ck "write succeeds when a legacy stamp exists (0)" "$([ "$RC" -eq 0 ] && echo 0 || echo 1)"
+ck "…and refreshes the legacy stamp to the new commit" "$(qF '"commit": "1111111111111111111111111111111111111111"' "$(cat "$O4c/.agent-infra-stamp.json")" && echo 0 || echo 1)"
+ck "…and replaces its stale payloadSha256" "$(qF '"payloadSha256": "deadbeef"' "$(cat "$O4c/.agent-infra-stamp.json")" && echo 1 || echo 0)"
+ck "…and marks deployedMatchesSource true for a matching tree" "$(qF '"deployedMatchesSource": true' "$(cat "$O4c/.agent-infra-stamp.json")" && echo 0 || echo 1)"
+O4d="$TMP/o4d"; mkdir -p "$O4d"; cp -R "$SRC"/. "$O4d"/
+bash "$PROV" write --o "$O4d" --src "$SRC" --commit 2222222222222222222222222222222222222222 >/dev/null 2>&1; RC=$?
+ck "write succeeds with NO legacy stamp (0)" "$([ "$RC" -eq 0 ] && echo 0 || echo 1)"
+ck "…and does NOT invent a legacy stamp where none existed" "$([ -e "$O4d/.agent-infra-stamp.json" ] && echo 1 || echo 0)"
+
+echo
 echo "── §5 this suite is REGISTERED as a shard (the ONE list both CI lanes run) ──"
 # ⛔ A BACKTICK INSIDE A DOUBLE-QUOTED ASSERTION DESCRIPTION IS A COMMAND SUBSTITUTION (VGATE round 1,
 # measured): `ck "…and `show` says …"` RAN `show` on every green run and printed

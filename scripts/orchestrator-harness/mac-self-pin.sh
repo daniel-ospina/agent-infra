@@ -1,0 +1,256 @@
+#!/usr/bin/env bash
+# mac-self-pin.sh — provenance-aware Mac harness self-pin (agent-infra#4865).
+#
+# Replaces the operator-local, UNTRACKED `~/.pi/agent/state/mac-self-pin.sh` that synced `$O` from
+# `origin/main` and wrote `HARNESS-PIN` WITHOUT refreshing `$O/.harness-provenance` — so every file
+# the sync advanced looked like an UNCOMMITTED EDIT to `check-deployed-drift.sh` and 116 entries read
+# STALE-RECORD. It also left the installed launchd job pointing at an old hash-named pin tree.
+#
+# One pass:
+#   1. fetch the harness repo and resolve the target commit;
+#   2. materialise that commit as a per-commit detached worktree through the shipped materialiser
+#      (`cloud-cell-supervisor.sh apply --force --pin-only`), updating `.harness-path`;
+#   3. sync `$O` from the pin through `deploy-harness.sh` — which copies, verifies, and writes
+#      `$O/.harness-provenance` atomically AFTER the whole copy verified (and refreshes an existing
+#      legacy `.agent-infra-stamp.json` from the same facts);
+#   4. write the pin sha record(s) atomically only after the sync verified;
+#   5. repair a stale `com.eldato.orchestrator-loop.plist` whose ProgramArguments still names a
+#      hash-named pin tree (the pre-#3309 shape) by seeding `$O/orch-pin-exec.sh` and pointing the
+#      plist at that stable resolver.
+#
+# Usage: mac-self-pin.sh [--help]
+#
+# Env seams (tests + unusual boxes):
+#   MAC_SELF_PIN_REPO        agent-infra checkout (default HARNESS_REPO / AI_MAIN /
+#                            $HOME/Documents/GitHub/agent-infra)
+#   HARNESS_REF              ref to sync from (default origin/main)
+#   O                        deployed runtime dir (default $HOME/orchestrator)
+#   HARNESS_PIN_DIR          per-commit pin root (default $HOME/harness)
+#   HARNESS_PIN_FILE         dir record the launchd resolver reads (default $HOME/.harness-path)
+#   HARNESS_PIN              sha record file (default $HOME/.pi/agent/state/HARNESS-PIN)
+#   MAC_SELF_PIN_PLIST       installed launchd plist to repair (default
+#                            $HOME/Library/LaunchAgents/com.eldato.orchestrator-loop.plist)
+#   MAC_SELF_PIN_SUPERVISOR  materialiser path (default $REPO/scripts/cloud-cell-supervisor.sh)
+#   MAC_SELF_PIN_FETCH       1 (default) fetches origin before resolving; 0 skips the fetch
+#   MAC_SELF_PIN_NO_PLIST    1 skips the launchd plist repair
+#
+# Exit: 0 synced/verified; 1 a step failed (nothing is silently declared current); 2 usage.
+set -uo pipefail
+
+usage() { awk 'NR>1 && /^set -uo pipefail$/{exit} NR>1{sub(/^# ?/,""); print}' "${BASH_SOURCE[0]}"; }
+log()   { printf '%s mac-self-pin: %s\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" "$*"; }
+err()   { printf '%s mac-self-pin: %s\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" "$*" >&2; }
+fatal() { err "$*"; exit 1; }
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -h|--help) usage; exit 0 ;;
+    *) err "unknown argument: $1 (usage: mac-self-pin.sh [--help])"; exit 2 ;;
+  esac
+done
+
+REPO="${MAC_SELF_PIN_REPO:-${HARNESS_REPO:-${AI_MAIN:-$HOME/Documents/GitHub/agent-infra}}}"
+REF="${HARNESS_REF:-origin/main}"
+O="${O:-$HOME/orchestrator}"
+HARNESS_PIN_DIR="${HARNESS_PIN_DIR:-$HOME/harness}"
+HARNESS_PIN_FILE="${HARNESS_PIN_FILE:-$HOME/.harness-path}"
+HARNESS_PIN="${HARNESS_PIN:-$HOME/.pi/agent/state/HARNESS-PIN}"
+PLIST="${MAC_SELF_PIN_PLIST:-$HOME/Library/LaunchAgents/com.eldato.orchestrator-loop.plist}"
+SUPERVISOR="${MAC_SELF_PIN_SUPERVISOR:-$REPO/scripts/cloud-cell-supervisor.sh}"
+FETCH="${MAC_SELF_PIN_FETCH:-1}"
+NO_PLIST="${MAC_SELF_PIN_NO_PLIST:-0}"
+
+[ -n "$REPO" ] && [ -d "$REPO" ] || fatal "MAC_SELF_PIN_REPO/HARNESS_REPO does not exist: ${REPO:-<unset>}"
+git -C "$REPO" rev-parse --git-dir >/dev/null 2>&1 || fatal "$REPO is not a git checkout"
+[ -f "$SUPERVISOR" ] || fatal "pin materialiser not found at $SUPERVISOR (set MAC_SELF_PIN_SUPERVISOR)"
+mkdir -p "$O" 2>/dev/null || fatal "cannot create runtime dir $O"
+
+# ── 1. resolve the target commit ────────────────────────────────────────────────────────────────
+if [ "$FETCH" = "1" ]; then
+  case "$REF" in
+    origin/*)
+      if ! _fo="$(git -C "$REPO" fetch --quiet origin "${REF#origin/}" 2>&1)"; then
+        fatal "git fetch origin ${REF#origin/} failed in $REPO: ${_fo:-<git wrote nothing>}"
+      fi ;;
+  esac
+fi
+TARGET="$(git -C "$REPO" rev-parse --verify --quiet "${REF}^{commit}" 2>/dev/null)" || TARGET=""
+[ -n "$TARGET" ] || fatal "cannot resolve $REF to a commit in $REPO"
+TARGET_SHORT="$(printf '%s' "$TARGET" | cut -c1-12)"
+
+# ── 2. materialise the per-commit pin through the shipped materialiser ──────────────────────────
+# Name the per-commit tree explicitly: without it the materialiser resolves HARNESS from the pin
+# record or its own sibling checkout, and on a box whose checkout is already at the target it
+# reports `unchanged` WITHOUT writing a missing HARNESS_PIN_FILE (the #3133 shape). With HARNESS
+# named, a missing pin tree is created and an existing clean one is reused, then the record is
+# verified/mended below.
+WANT_PIN_HARNESS="$HARNESS_PIN_DIR/$(printf '%s' "$TARGET" | cut -c1-12)/scripts/orchestrator-harness"
+
+write_record() { # write_record <path> <content>
+  local p="$1" c="$2" d tmp
+  d="$(dirname "$p")"
+  mkdir -p "$d" 2>/dev/null || { err "cannot create $(dirname "$p")"; return 1; }
+  if [ -L "$p" ] || { [ -e "$p" ] && [ ! -f "$p" ]; }; then
+    err "refusing to write pin record $p — it is not a regular file"
+    return 1
+  fi
+  tmp="$(mktemp "$d/.$(basename "$p").tmp.XXXXXX" 2>/dev/null)" || { err "cannot create temp beside $p"; return 1; }
+  if ! printf '%s\n' "$c" > "$tmp"; then rm -f "$tmp"; err "cannot write $tmp"; return 1; fi
+  chmod 0644 "$tmp" 2>/dev/null || true
+  if ! mv -f "$tmp" "$p"; then rm -f "$tmp"; err "cannot install $p"; return 1; fi
+}
+
+# The materialiser writes HARNESS_PIN_FILE BEFORE the deploy verifies. Snapshot it here so a refused
+# deploy leaves the pin records SPLIT (new .harness-path, old HARNESS-PIN/provenance) — restore it.
+PREV_PIN_RECORD_EXISTS=0; PREV_PIN_RECORD=""; PIN_RECORD_TOUCHED=0
+if [ -f "$HARNESS_PIN_FILE" ] && [ ! -L "$HARNESS_PIN_FILE" ] && [ -r "$HARNESS_PIN_FILE" ]; then
+  PREV_PIN_RECORD_EXISTS=1
+  PREV_PIN_RECORD="$(cat "$HARNESS_PIN_FILE" 2>/dev/null || true)"
+fi
+restore_pin_record() {
+  if [ "$PREV_PIN_RECORD_EXISTS" = 1 ]; then
+    write_record "$HARNESS_PIN_FILE" "$PREV_PIN_RECORD" || err "could not restore $HARNESS_PIN_FILE"
+  else
+    rm -f "$HARNESS_PIN_FILE" 2>/dev/null || true
+  fi
+  log "restored the pin dir record $HARNESS_PIN_FILE to its pre-run value (sync did not verify)"
+}
+cleanup_on_exit() {
+  local rc=$?
+  trap - EXIT
+  if [ "$rc" -ne 0 ] && [ "$PIN_RECORD_TOUCHED" = 1 ]; then restore_pin_record; fi
+  exit "$rc"
+}
+trap cleanup_on_exit EXIT
+
+PIN_RECORD_TOUCHED=1
+CELL_HOME_FOR_PIN="${MAC_SELF_PIN_CELL_HOME:-$HOME}"
+if ! _mout="$(CELL_HOME="$CELL_HOME_FOR_PIN" HARNESS_REPO="$REPO" HARNESS_REF="$REF" \
+      HARNESS="$WANT_PIN_HARNESS" HARNESS_PIN_DIR="$HARNESS_PIN_DIR" HARNESS_PIN_FILE="$HARNESS_PIN_FILE" \
+      O="$O" HARNESS_FETCH=0 bash "$SUPERVISOR" apply --force --pin-only 2>&1)"; then
+  err "materialiser failed:"
+  printf '%s\n' "$_mout" >&2
+  fatal "pin NOT advanced and \$O NOT synced"
+fi
+printf '%s\n' "$_mout" | sed 's/^/  /'
+
+PIN_HARNESS="$(head -1 "$HARNESS_PIN_FILE" 2>/dev/null)"
+if [ "$PIN_HARNESS" != "$WANT_PIN_HARNESS" ] || [ ! -d "$PIN_HARNESS" ]; then
+  # The materialiser may have taken its `unchanged` path over an existing tree at the target without
+  # writing a MISSING record, or without correcting a record that still names an older pin. Mend it
+  # only from a tree that REALLY is at the target commit.
+  if [ -d "$WANT_PIN_HARNESS" ] && [ "$(git -C "$WANT_PIN_HARNESS" rev-parse --verify --quiet 'HEAD^{commit}' 2>/dev/null)" = "$TARGET" ]; then
+    write_record "$HARNESS_PIN_FILE" "$WANT_PIN_HARNESS" || fatal "could not record the materialised pin in $HARNESS_PIN_FILE"
+    PIN_HARNESS="$WANT_PIN_HARNESS"
+    log "mended the pin dir record $HARNESS_PIN_FILE -> $PIN_HARNESS"
+  else
+    fatal "the materialiser did not record a readable harness dir in $HARNESS_PIN_FILE (and no tree at $WANT_PIN_HARNESS is at $TARGET_SHORT)"
+  fi
+fi
+[ -f "$PIN_HARNESS/orch-loop.sh" ] || fatal "the recorded harness dir $PIN_HARNESS carries no orch-loop.sh"
+PIN_HEAD="$(git -C "$PIN_HARNESS" rev-parse --verify --quiet 'HEAD^{commit}' 2>/dev/null)" || PIN_HEAD=""
+[ "$PIN_HEAD" = "$TARGET" ] || fatal "the recorded pin $PIN_HARNESS is at ${PIN_HEAD:-<unresolvable>}, not $REF's $TARGET_SHORT — refusing to sync a tree the pin does not name"
+
+# ── 3. sync $O from the pin; the deploy writes .harness-provenance AFTER full verification ───────
+DEPLOY="$PIN_HARNESS/deploy-harness.sh"
+[ -f "$DEPLOY" ] || fatal "the pinned harness $PIN_HARNESS ships no deploy-harness.sh — cannot write a truthful provenance record"
+if ! _dout="$(bash "$DEPLOY" --src "$PIN_HARNESS" --o "$O" --no-notify 2>&1)"; then
+  err "deploy-harness failed:"
+  printf '%s\n' "$_dout" >&2
+  fatal "\$O was NOT verified against $TARGET_SHORT; pin sha record not written"
+fi
+printf '%s\n' "$_dout" | sed 's/^/  /'
+[ -f "$O/.harness-provenance" ] || fatal "the deploy verified but wrote no $O/.harness-provenance — refusing to claim the sync"
+
+# ── 4. write the pin sha record(s) atomically, only after the sync verified ─────────────────────
+write_record "$HARNESS_PIN" "$TARGET" || fatal "could not write the pin sha record $HARNESS_PIN"
+# The issue's own record path: the untracked script wrote $O/HARNESS-PIN beside $O. Keep it in step.
+write_record "$O/HARNESS-PIN" "$TARGET" || fatal "could not write $O/HARNESS-PIN"
+# The sync VERIFIED and every pin record is now current: stop rolling the dir record back on a later
+# (plist-repair) failure — the pin genuinely is this commit now.
+PIN_RECORD_TOUCHED=0
+
+# ── 5. repair a stale launchd plist that still names a hash-named pin tree ──────────────────────
+# The shipped template (#3309) renders `$O/orch-pin-exec.sh` (a stable resolver). An INSTALLED plist
+# from before that can still name `<pin root>/<sha12>/scripts/orchestrator-harness/...`; launchd reads
+# ProgramArguments once at bootstrap, so pointing it at a moving pin dies when the pin is GCed.
+plist_program_args() { # print each <string> inside ProgramArguments, one per line
+  # Split on '>' so a one-line plist (or a single-line <array>…</array>) and a pretty-printed one
+  # parse the same way — this script is run on macOS/BSD and on Linux fixtures.
+  tr '>' '\n' < "$1" 2>/dev/null | awk '
+    /ProgramArguments<\/key/ { inargs=1; next }
+    inargs && /<array/ { inarr=1; next }
+    inarr && /<\/array/ { exit }
+    inarr && /<string[[:space:]]*$/ {
+      if (getline line) { sub(/<\/string.*/, "", line); print line }
+    }
+  '
+}
+xml_esc() { printf '%s' "$1" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g' -e 's/"/\&quot;/g'; }
+
+repair_plist() {
+  local old_prog="" new_prog="$O/orch-pin-exec.sh" old_tag new_tag d tmp mode_src
+  [ -f "$PLIST" ] || { log "no installed launchd plist at $PLIST — nothing to repair"; return 0; }
+  [ -L "$PLIST" ] && fatal "installed launchd plist $PLIST is a SYMLINK — refusing to rewrite through it"
+  [ -r "$PLIST" ] || fatal "installed launchd plist $PLIST is UNREADABLE — cannot check its program"
+  while IFS= read -r _a; do
+    [ -n "$_a" ] || continue
+    case "$_a" in
+      "$HARNESS_PIN_DIR"/*) old_prog="$_a"; break ;;
+    esac
+    if grep -Eq '/(harness|worktrees)/[0-9a-f]{7,40}/' <<<"$_a" 2>/dev/null; then
+      old_prog="$_a"; break
+    fi
+  done < <(plist_program_args "$PLIST")
+  if [ -z "$old_prog" ]; then
+    log "launchd plist program is not a hash-named pin path — no repair needed"
+    return 0
+  fi
+  if [ "$old_prog" = "$new_prog" ]; then return 0; fi
+  # The stable resolver must exist in $O; the deploy above copies it from the pin, but a fixture or a
+  # pin that predates it may not carry it — fail loudly rather than rewrite the plist to a dead path.
+  if [ ! -f "$O/orch-pin-exec.sh" ]; then
+    if [ -f "$PIN_HARNESS/orch-pin-exec.sh" ]; then
+      tmp="$(mktemp "$O/.orch-pin-exec.XXXXXX" 2>/dev/null)" || fatal "cannot stage $new_prog"
+      cp "$PIN_HARNESS/orch-pin-exec.sh" "$tmp" || { rm -f "$tmp"; fatal "cannot stage $new_prog"; }
+      chmod +x "$tmp" || { rm -f "$tmp"; fatal "cannot make $new_prog executable"; }
+      mv -f "$tmp" "$new_prog" || { rm -f "$tmp"; fatal "cannot install $new_prog"; }
+    else
+      fatal "installed plist names $old_prog but neither \$O nor the pin carries orch-pin-exec.sh — cannot repair to a stable resolver"
+    fi
+  fi
+  [ -x "$new_prog" ] || fatal "$new_prog exists but is NOT EXECUTABLE — launchd would fail to spawn it"
+  old_tag="<string>$old_prog</string>"
+  new_tag="<string>$(xml_esc "$new_prog")</string>"
+  d="$(dirname "$PLIST")"
+  tmp="$(mktemp "$d/.$(basename "$PLIST").tmp.XXXXXX" 2>/dev/null)" || fatal "cannot create temp beside $PLIST"
+  if ! awk -v old="$old_tag" -v new="$new_tag" '
+      {
+        line=$0; out=""
+        while ((p=index(line, old)) > 0) {
+          out = out substr(line, 1, p-1) new
+          line = substr(line, p+length(old))
+        }
+        print out line
+      }' "$PLIST" > "$tmp"; then
+    rm -f "$tmp"; fatal "could not rewrite $PLIST"
+  fi
+  if grep -qF -- "$old_tag" "$tmp"; then
+    rm -f "$tmp"; fatal "the stale program $old_prog survived the rewrite of $PLIST"
+  fi
+  grep -qF -- "$new_tag" "$tmp" || { rm -f "$tmp"; fatal "the stable resolver did not land in $PLIST"; }
+  if command -v plutil >/dev/null 2>&1; then
+    if ! plutil -lint "$tmp" >/dev/null 2>&1; then
+      rm -f "$tmp"; fatal "the rewritten plist $PLIST does not lint — leaving the previous plist untouched"
+    fi
+  fi
+  chmod 0644 "$tmp" 2>/dev/null || true
+  mv -f "$tmp" "$PLIST" || { rm -f "$tmp"; fatal "could not install the rewritten plist $PLIST"; }
+  log "REPAIRED stale launchd program: ${old_prog} -> ${new_prog}"
+  log "  note: launchd reads ProgramArguments at bootstrap — the running job keeps its old program until the next bootstrap/restart"
+}
+
+if [ "$NO_PLIST" != "1" ]; then repair_plist; fi
+
+log "synced $O to $TARGET_SHORT ($REF); provenance recorded; pin=$TARGET_SHORT"
+exit 0

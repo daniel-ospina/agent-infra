@@ -1287,6 +1287,35 @@ ck "12h: an UNREADABLE \$O is 2 (rc=$_rc000) on the stamp path too" \
 ck "12h: …and neither mode is ever reported as 'drifted' (never a byte claim about a tree we cannot read)" \
    "$([ "$_rc444" -ne 1 ] && [ "$_rc000" -ne 1 ] && echo 0 || echo 1)"
 
+# 12i — A BYTE MATCH AGAINST THE LIVE PIN TREE IS STALE-RECORD, NOT UNCOMMITTED EDIT (#4865).
+# A sync tool can copy $O from the pinned tree before the record catches up (the untracked mac-self-pin
+# did exactly that). When the pin is behind the ref, $O matches NEITHER the old record NOR the ref tip
+# — so the old code called a pin sync an UNCOMMITTED EDIT and printed "recover the edit". The live pin
+# tree named by HARNESS_PIN_FILE is the missing comparison.
+R15="$TMP/repo15"; D15="$TMP/run15"; PIN15="$TMP/pin15"
+mkdir -p "$R15/scripts/orchestrator-harness" "$D15" "$PIN15"
+printf 'v1\n' > "$R15/scripts/orchestrator-harness/a.sh"
+( cd "$R15" && $G init -q -b main . && $G add -A && $G commit -q -m c1 ) >/dev/null 2>&1
+cp "$R15/scripts/orchestrator-harness/a.sh" "$D15/a.sh"
+bash "$HERE/harness-provenance.sh" write --o "$D15" --src "$R15/scripts/orchestrator-harness" >/dev/null 2>&1
+printf 'v2\n' > "$R15/scripts/orchestrator-harness/a.sh"
+( cd "$R15" && $G add -A && $G commit -q -m c2 ) >/dev/null 2>&1
+cp "$R15/scripts/orchestrator-harness/a.sh" "$PIN15/a.sh"
+printf 'v3\n' > "$R15/scripts/orchestrator-harness/a.sh"
+( cd "$R15" && $G add -A && $G commit -q -m c3 ) >/dev/null 2>&1
+cp "$PIN15/a.sh" "$D15/a.sh"                 # $O synced from the PIN (C2), record still at C1
+printf '%s\n' "$PIN15" > "$TMP/pinfile15"
+OUT="$(HARNESS_PIN_FILE="$TMP/pinfile15" bash "$DRIFT" --o "$D15" --repo "$R15" --ref main --rel scripts/orchestrator-harness --no-fetch 2>&1)"; RC=$?
+ck "12i: a pin-synced \$O whose record is behind is DRIFT (rc=$RC), not a pass" "$([ "$RC" -eq 1 ] && echo 0 || echo 1)"
+ck "12i: …and it is classified STALE-RECORD, naming the file" "$(qF 'STALE-RECORD a.sh' "$OUT" && echo 0 || echo 1)"
+ck "12i: …and NOT called an UNCOMMITTED EDIT (which would send an operator after a patch that is not there)" \
+   "$(qF 'UNCOMMITTED EDIT' "$OUT" && echo 1 || echo 0)"
+ck "12i: …and the token is not harness=uncommitted-edit" "$(qF 'harness=uncommitted-edit' "$OUT" && echo 1 || echo 0)"
+ck "12i: …and the SUMMARY does not claim the files hold main's bytes (they hold the PIN's)" \
+   "$(qF "hold the PIN tree's bytes" "$OUT" && echo 0 || echo 1)"
+ck "12i: …and the summary does NOT say they 'already hold main' or REF's bytes" \
+   "$(qF "already hold main's bytes" "$OUT" && echo 1 || echo 0)"
+
 echo
 echo "── §4 this suite is REGISTERED as a shard (the ONE list both CI lanes run) ──"
 

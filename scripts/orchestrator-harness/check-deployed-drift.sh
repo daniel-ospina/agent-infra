@@ -571,6 +571,23 @@ ship_list_dir() { # ship_list_dir <dir>
 # ── shared: the digest tools, the temp area, and every shipped file the repo carries at the ref ──
 PROV_SHA="sha256sum"
 command -v sha256sum >/dev/null 2>&1 || PROV_SHA="shasum -a 256"
+
+# ── THE LIVE PIN TREE — a second source a synced $O can byte-match before the record catches up ──
+# A self-pin/sync tool copies $O from the pinned tree and then writes its record. If it dies, or an
+# older untracked syncer wrote only $O + HARNESS-PIN (agent-infra#4865), the provenance record still
+# describes the PREVIOUS commit — and calling every file it has not caught up with an "UNCOMMITTED
+# EDIT" invents a hand patch for bytes that came from a pin. Read the tree HARNESS_PIN_FILE names (the
+# same record `harness-up`/`orch-pin-exec.sh` execute) so a byte match against it is classified
+# STALE-RECORD, not an edit. Absent/unreadable pin record is simply no comparison — never a pass.
+PIN_HARNESS=""
+if [ -n "${HARNESS_PIN_FILE:-}" ] && [ -f "$HARNESS_PIN_FILE" ] && [ -r "$HARNESS_PIN_FILE" ]; then
+  _ph="$(head -1 "$HARNESS_PIN_FILE" 2>/dev/null)"
+  if [ -n "$_ph" ]; then
+    if [ -d "$_ph/scripts/orchestrator-harness" ]; then PIN_HARNESS="$_ph/scripts/orchestrator-harness"
+    elif [ -d "$_ph" ]; then PIN_HARNESS="$_ph"
+    fi
+  fi
+fi
 # sha256 over the `*.sh` in $O, folded exactly as install.sh's prov_payload_hash and the cell's
 # o_payload_hash do. ⛔ A non-zero return is CANNOT-VERIFY at the call site: an UNREADABLE `*.sh`
 # must not hash a PARTIAL file set and read as a post-install hand edit. An EMPTY $O is a different
@@ -628,6 +645,9 @@ trap 'rm -rf "$TMPD"' EXIT
 MISSING_N=0
 : > "$TMPD/unrec-names"
 UNREC_N=0
+# Files whose bytes match the LIVE PIN tree (not $REF) while the record predates them: an unrecorded
+# sync, not an edit — kept separate so the summary never says they hold $REF's bytes.
+PIN_REC_N=0
 # Files that are byte-identical (or not) but NOT EXECUTABLE where the ref ships them 100755, kept so the
 # one-line token can NAME one — a token that says only "a mode differs" is a count, and counts are not
 # actionable at 3 a.m.
@@ -702,6 +722,18 @@ case "$RECORD_KIND" in
           drift "STALE-RECORD $rel — $O already holds $REF's bytes for this file; the record predates them (an unrecorded or partial deploy, not a hand edit)"
           printf '%s\n' "$rel" >> "$TMPD/unrec-names"
           continue
+        fi
+        # A byte match against the LIVE PIN tree is the same fact one record earlier: the client that
+        # synced $O has not refreshed .harness-provenance yet. Naming it UNCOMMITTED EDIT invents a
+        # hand patch (and its "recover the edit" remedy) for bytes a pin materialised.
+        if [ -n "$PIN_HARNESS" ] && [ -f "$PIN_HARNESS/$rel" ]; then
+          H_PIN="$(sha256_of "$PIN_HARNESS/$rel" 2>/dev/null || true)"
+          if [ -n "$H_PIN" ] && [ "$H_PIN" = "$H_LIVE" ]; then
+            PIN_REC_N=$((PIN_REC_N + 1))
+            drift "STALE-RECORD $rel — $O already holds the PIN tree's bytes for this file; the record predates them (an unrecorded sync, not a hand edit)"
+            printf '%s\n' "$rel" >> "$TMPD/unrec-names"
+            continue
+          fi
         fi
         Q_RECORD=1
         # ⛔ THREE ANSWERS, NOT TWO: on a one-second-resolution filesystem an edit and its record land
@@ -1602,6 +1634,9 @@ if [ "$problems" -gt 0 ]; then
   fi
   if [ "$UNREC_N" -gt 0 ]; then
     bad "  (a) record: $UNREC_N file(s) at \$O already hold $REF's bytes and the record predates them — an UNRECORDED (partial) deploy, not an edit. Nothing you wrote is discarded; a completed deploy records it."
+  fi
+  if [ "$PIN_REC_N" -gt 0 ]; then
+    bad "  (a) record: $PIN_REC_N file(s) at \$O hold the PIN tree's bytes (${PIN_HARNESS:-the live pin}) and the record predates them — an UNRECORDED sync, not an edit. Nothing you wrote is discarded; a completed deploy records it."
   fi
   if [ "$MISSING_N" -gt 0 ]; then
     bad "  (a) record: $MISSING_N file(s) the record names are ABSENT from \$O — the deployed tree is INCOMPLETE (named above). A redeploy CREATES them; nothing you wrote is discarded."
