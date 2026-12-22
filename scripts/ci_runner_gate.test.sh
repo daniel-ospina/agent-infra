@@ -683,9 +683,15 @@ QUEUE_MAX_PAGES_SHIPPED="$(_derive_shipped QUEUE_READ_MAX_PAGES)"
 # `_derive_shipped` reads ${GATE_UNDER_TEST:-$GATE}: a mutant of the gate alone would otherwise redden
 # nothing while shipping a different default (measured: 43200 → 999999999 stayed 685/685 green).
 GHOST_REPROVE_SHIPPED="$(_derive_shipped GHOST_REPROVE_AFTER_S)"
+# …and the #4908 hysteresis/deadband/cooldown defaults, derived the same way and pinned literally in
+# the #4908 section below (a mutant that changes a shipped default must redden something).
+ENGAGE_TICKS_SHIPPED="$(_derive_shipped ENGAGE_TICKS)"
+QUEUE_DEADBAND_SHIPPED="$(_derive_shipped QUEUE_DEADBAND)"
+NOTIFY_COOLDOWN_SHIPPED="$(_derive_shipped NOTIFY_COOLDOWN_S)"
 for _v in "$CENSUS_BACKOFF_SHIPPED" "$CENSUS_ATTEMPTS_SHIPPED" "$BLIND_DEFECT_AFTER_SHIPPED" \
           "$BLIND_DEFECT_EVERY_SHIPPED" "$BLIND_STREAK_RESET_SHIPPED" \
-          "$GHOST_TRUST_SHIPPED" "$QUEUE_MAX_PAGES_SHIPPED" "$GHOST_REPROVE_SHIPPED"; do
+          "$GHOST_TRUST_SHIPPED" "$QUEUE_MAX_PAGES_SHIPPED" "$GHOST_REPROVE_SHIPPED" \
+          "$ENGAGE_TICKS_SHIPPED" "$QUEUE_DEADBAND_SHIPPED" "$NOTIFY_COOLDOWN_SHIPPED"; do
   [ -n "$_v" ] || { echo "❌ fixture cannot derive a #4085 default from the gate — a fixture that cannot" \
     "restate the bound must not silently test a different number" >&2; exit 3; }
 done
@@ -822,13 +828,34 @@ PYDROP
       case "$_a" in CI_GATE_DISENGAGE_TICKS=*) _streak_given=1 ;; --) break ;; esac
     done
     [ "$_streak_given" = 1 ] || export CI_GATE_DISENGAGE_TICKS=1
+    # The #4908 knobs are whitelisted the same way: arms that are not about them keep the immediate
+    # pre-#4908 semantics (engage on one tick, no deadband, no alert cooldown); the #4908 section runs
+    # them at `=default` (empty → the gate's own default) so the shipped values are what is pinned.
+    _engage_given=0; _deadband_given=0; _cooldown_given=0
+    for _a in "$@"; do
+      case "$_a" in
+        CI_GATE_ENGAGE_TICKS=*) _engage_given=1 ;;
+        CI_GATE_QUEUE_DEADBAND=*) _deadband_given=1 ;;
+        CI_GATE_NOTIFY_COOLDOWN_S=*) _cooldown_given=1 ;;
+        --) break ;;
+      esac
+    done
+    [ "$_engage_given" = 1 ] || export CI_GATE_ENGAGE_TICKS=1
+    [ "$_deadband_given" = 1 ] || export CI_GATE_QUEUE_DEADBAND=0
+    [ "$_cooldown_given" = 1 ] || export CI_GATE_NOTIFY_COOLDOWN_S=0
     # …and an arm that says `=default` gets the SHIPPED value: the program reads an empty/absent knob
     # as its own default, so this is not an override (a mutant that lowers the default is then fatal
     # to the hysteresis arms, which is the point of testing a default rather than a number).
     [ "${CI_GATE_DISENGAGE_TICKS-}" = default ] && export CI_GATE_DISENGAGE_TICKS='' ; true
     export CI_GATE_ORCH_WS=""
     while [ $# -gt 0 ] && [ "$1" != "--" ]; do
-      export "$1"
+      case "$1" in
+        CI_GATE_DISENGAGE_TICKS=default) export CI_GATE_DISENGAGE_TICKS='' ;;
+        CI_GATE_ENGAGE_TICKS=default) export CI_GATE_ENGAGE_TICKS='' ;;
+        CI_GATE_QUEUE_DEADBAND=default) export CI_GATE_QUEUE_DEADBAND='' ;;
+        CI_GATE_NOTIFY_COOLDOWN_S=default) export CI_GATE_NOTIFY_COOLDOWN_S='' ;;
+        *) export "$1" ;;
+      esac
       shift
     done
     if [ "${1:-}" = "--" ]; then shift; fi
@@ -3189,6 +3216,313 @@ FARM_LINE="$(sed -n 's/^fleet_srcs=(\(.*\))$/\1/p' "$SETUP")"
 FARM_ENTRY="$(printf '%s\n' "$FARM_LINE" | tr -s ' ' '\n' | grep -x -- "$(basename "$GATE")" || true)"
 assert_eq "$FARM_ENTRY" "$(basename "$GATE")" \
   "the fleet_srcs ARRAY carries the gate as a whole entry (exact membership, not a substring)"
+
+# ════════════════════════════════════════════════════════════════════════════════════════════════
+# agent-infra#4908 — SYMMETRIC HYSTERESIS, RELEASE DEADBAND, AND ALERT COOLDOWN
+# ════════════════════════════════════════════════════════════════════════════════════════════════
+# Measured live 2026-12-20: 18+ `:rotating_light:` github<->local transitions in one day while demand
+# hovered around the shipped threshold of 10 — `github -> local` engaged on a single tick and
+# `local -> github` released while demand was still 9, with no dwell or alert cooldown. The three
+# mechanisms are pinned two-sided: shipped defaults literally, the state machine end-to-end.
+echo "── #4908: shipped hysteresis / deadband / cooldown defaults are pinned two-sided ──"
+assert_eq "$ENGAGE_TICKS_SHIPPED" "3" "the gate SHIPS ENGAGE_TICKS=3 (symmetric with DISENGAGE_TICKS=3)"
+assert_contains "$(cat "$GATE")" 'ENGAGE_TICKS="${CI_GATE_ENGAGE_TICKS:-3}"' \
+  "(e0) the shipped engage tick default is pinned literally"
+assert_eq "$QUEUE_DEADBAND_SHIPPED" "4" \
+  "the gate SHIPS QUEUE_DEADBAND=4 — release only at demand <= threshold - 4 (<= 6 at the shipped 10)"
+assert_contains "$(cat "$GATE")" 'QUEUE_DEADBAND="${CI_GATE_QUEUE_DEADBAND:-4}"' \
+  "(b0) the shipped deadband default is pinned literally"
+assert_eq "$NOTIFY_COOLDOWN_SHIPPED" "900" \
+  "the gate SHIPS a 900 s transition-alert cooldown (at most one :rotating_light: ping per 15 min)"
+assert_contains "$(cat "$GATE")" 'NOTIFY_COOLDOWN_S="${CI_GATE_NOTIFY_COOLDOWN_S:-900}"' \
+  "(c0) the shipped alert cooldown default is pinned literally"
+
+echo "── #4908: github -> local needs consecutive unhealthy ticks (the shipped ENGAGE_TICKS) ──"
+# A FRESH box (no recorded mode) still converges on the first pass — hysteresis holds a RECORDED mode
+# against a transient reading; it never delays a box that has no mode to hold.
+run_gate eng-fresh GH_QUEUED=5 GH_FALLBACK_N=0 --
+assert_eq "$(cat "$STATE_DIR/ci-runner-gate.state" 2>/dev/null)" "github" "(e1a) a fresh healthy box records github on one pass"
+KEEP_STATE=1
+run_gate eng-fresh GH_QUEUED=12 GH_FALLBACK_N=0 CI_GATE_ENGAGE_TICKS=default CI_GATE_QUEUE_DEADBAND=default --
+assert_eq "$(cat "$STATE_DIR/ci-runner-gate.state" 2>/dev/null)" "github" "(e1) the first unhealthy tick HOLDS github"
+assert_contains "$OUT" "hysteresis: holding github (local reading 1/3)" "(e1) …and names the engage hold"
+assert_contains "$(cat "$STATE_DIR/ci-runner-gate.verdict" 2>/dev/null)" "held=1 streak=1" \
+  "(e1) the verdict says the gate held (not that a write failed)"
+assert_not_contains "$OUT" "TRANSITION" "(e1) …and no transition is announced"
+assert_not_contains "$(cat "$GH_LOG")" "-X PUT" "(e1) …and nothing is relabelled"
+KEEP_STATE=1
+run_gate eng-fresh GH_QUEUED=12 GH_FALLBACK_N=0 CI_GATE_ENGAGE_TICKS=default CI_GATE_QUEUE_DEADBAND=default --
+assert_eq "$(cat "$STATE_DIR/ci-runner-gate.state" 2>/dev/null)" "github" "(e2) the second unhealthy tick still HOLDS"
+assert_contains "$OUT" "hysteresis: holding github (local reading 2/3)" "(e2) …and counts 2/3"
+KEEP_STATE=1
+run_gate eng-fresh GH_QUEUED=12 GH_FALLBACK_N=0 CI_GATE_ENGAGE_TICKS=default CI_GATE_QUEUE_DEADBAND=default --
+assert_contains "$OUT" "hysteresis: engage confirmed (3/3)" "(e3) the third consecutive unhealthy tick ENGAGES"
+assert_eq "$(cat "$STATE_DIR/ci-runner-gate.state" 2>/dev/null)" "local" "(e3) mode=local is recorded"
+assert_contains "$(cat "$GH_LOG")" "-X PUT" "(e3) …and only now is the label written"
+KEEP_STATE=0
+
+echo "── #4908: a healthy reading resets the engage streak (no accumulation across blips) ──"
+run_gate eng-reset GH_QUEUED=5 GH_FALLBACK_N=0 --
+KEEP_STATE=1
+run_gate eng-reset GH_QUEUED=12 GH_FALLBACK_N=0 CI_GATE_ENGAGE_TICKS=default --
+assert_contains "$OUT" "holding github (local reading 1/3)" "(e4) first unhealthy reading → 1/3"
+KEEP_STATE=1
+run_gate eng-reset GH_QUEUED=5 GH_FALLBACK_N=0 CI_GATE_ENGAGE_TICKS=default --
+assert_eq "$(cat "$STATE_DIR/ci-runner-gate.state" 2>/dev/null)" "github" "(e4) the healthy reading leaves the recorded mode on github"
+KEEP_STATE=1
+run_gate eng-reset GH_QUEUED=12 GH_FALLBACK_N=0 CI_GATE_ENGAGE_TICKS=default --
+assert_contains "$OUT" "holding github (local reading 1/3)" "(e4) …and the next unhealthy reading starts at 1/3 again, not 2/3"
+KEEP_STATE=0
+
+echo "── #4908: out-of-range / corrupt engage knobs fall back, never disarm the hold ──"
+run_gate eng-outofrange GH_QUEUED=5 GH_FALLBACK_N=0 --
+KEEP_STATE=1
+run_gate eng-outofrange GH_QUEUED=12 GH_FALLBACK_N=0 CI_GATE_ENGAGE_TICKS=999999999999999999999 --
+assert_contains "$OUT" "holding github (local reading 1/3)" \
+  "(e5) a 21-digit ENGAGE_TICKS falls back to the shipped 3 instead of erroring to FALSE"
+assert_eq "$(cat "$STATE_DIR/ci-runner-gate.state" 2>/dev/null)" "github" "(e5) …so the pool stays github"
+KEEP_STATE=0
+run_gate eng-corrupt GH_QUEUED=5 GH_FALLBACK_N=0 --
+printf '%s' '999999999999999999999' > "$STATE_DIR/ci-runner-gate.engage-streak"
+KEEP_STATE=1
+run_gate eng-corrupt GH_QUEUED=12 GH_FALLBACK_N=0 CI_GATE_ENGAGE_TICKS=default --
+assert_contains "$OUT" "hysteresis: holding github (local reading 1/3)" \
+  "(e6) a 21-digit engage-streak file is discarded, not wrapped into an engage"
+KEEP_STATE=0
+# Leading zeros are OCTAL in bash arithmetic: a corrupt '02' streak would read as 3 and release on
+# the first eligible tick, and an '08' aborts the arithmetic (fail-open). Both are discarded base-10.
+run_gate eng-octal GH_QUEUED=5 GH_FALLBACK_N=0 --
+printf '%s' '02' > "$STATE_DIR/ci-runner-gate.engage-streak"
+KEEP_STATE=1
+run_gate eng-octal GH_QUEUED=12 GH_FALLBACK_N=0 CI_GATE_ENGAGE_TICKS=default --
+assert_contains "$OUT" "hysteresis: holding github (local reading 1/3)" \
+  "(e7) a leading-zero engage-streak ('02') is discarded base-10 (no octal engage on tick 1)"
+assert_eq "$(cat "$STATE_DIR/ci-runner-gate.state" 2>/dev/null)" "github" "(e7) …pool stays github"
+KEEP_STATE=0
+run_gate dis-octal GH_QUEUED=12 GH_FALLBACK_N=1 GH_CENSUS="idle,idle" --
+printf '%s' '02' > "$STATE_DIR/ci-runner-gate.disengage-streak"
+KEEP_STATE=1
+run_gate dis-octal GH_QUEUED=0 GH_FALLBACK_N=1 GH_CENSUS="idle,idle" CI_GATE_DISENGAGE_TICKS=default CI_GATE_QUEUE_DEADBAND=default --
+assert_contains "$OUT" "hysteresis: holding local (github reading 1/3)" \
+  "(e8) a leading-zero disengage-streak ('02') is discarded base-10 (no octal release on tick 1)"
+assert_eq "$(cat "$STATE_DIR/ci-runner-gate.state" 2>/dev/null)" "local" "(e8) …pool stays local"
+KEEP_STATE=0
+run_gate eng-octalknob GH_QUEUED=5 GH_FALLBACK_N=0 --
+KEEP_STATE=1
+run_gate eng-octalknob GH_QUEUED=12 GH_FALLBACK_N=0 CI_GATE_ENGAGE_TICKS=08 --
+assert_contains "$OUT" "hysteresis: holding github (local reading 1/3)" \
+  "(e9) a leading-zero ENGAGE_TICKS ('08') falls back to the shipped 3"
+assert_eq "$(cat "$STATE_DIR/ci-runner-gate.state" 2>/dev/null)" "github" "(e9) …pool stays github"
+KEEP_STATE=0
+
+echo "── #4908: release deadband holds local while demand hovers under the threshold ──"
+# Live shape: demand 9 with threshold 10 → evaluate says healthy, but 9 is ABOVE the release bound
+# (10 - 4 = 6), so the pool holds. With the deadband disabled for contrast the same tick releases.
+run_gate band GH_QUEUED=12 GH_FALLBACK_N=1 GH_CENSUS="idle,idle" --
+assert_eq "$(cat "$STATE_DIR/ci-runner-gate.state" 2>/dev/null)" "local" "(b1) a fresh unhealthy pass engages local"
+KEEP_STATE=1
+run_gate band GH_QUEUED=9 GH_FALLBACK_N=1 GH_CENSUS="idle,idle" \
+  CI_GATE_QUEUE_DEADBAND=default CI_GATE_DISENGAGE_TICKS=default CI_GATE_ENGAGE_TICKS=default --
+assert_contains "$OUT" "hysteresis: holding local (deadband: demand_runs=9 > release bound 6" \
+  "(b2) demand 9 is inside the deadband, so disengage is NOT taken"
+assert_contains "$OUT" "capacity=idle-unused" "(b2) …in the live idle-unused shape (the census verdict is quoted)"
+assert_eq "$(cat "$STATE_DIR/ci-runner-gate.state" 2>/dev/null)" "local" "(b2) the pool stays engaged"
+assert_contains "$(cat "$STATE_DIR/ci-runner-gate.verdict" 2>/dev/null)" "held=1 streak=0" \
+  "(b2) the verdict records the deadband hold with a reset streak"
+assert_not_contains "$(cat "$GH_LOG")" "-X PUT" "(b2) …and nothing is stripped"
+KEEP_STATE=0
+# The boundary is two-sided: at exactly 6 the reading is release-ELIGIBLE (ticks pinned to 1), at 7 held.
+run_gate band7 GH_QUEUED=12 GH_FALLBACK_N=1 GH_CENSUS="idle,idle" --
+KEEP_STATE=1
+run_gate band7 GH_QUEUED=7 GH_FALLBACK_N=1 GH_CENSUS="idle,idle" \
+  CI_GATE_QUEUE_DEADBAND=default CI_GATE_DISENGAGE_TICKS=1 CI_GATE_ENGAGE_TICKS=1 --
+assert_contains "$OUT" "hysteresis: holding local (deadband: demand_runs=7 > release bound 6" \
+  "(b3) demand 7 (one above the bound) still HOLDS"
+assert_eq "$(cat "$STATE_DIR/ci-runner-gate.state" 2>/dev/null)" "local" "(b3) …and the state stays local"
+KEEP_STATE=0
+run_gate band6 GH_QUEUED=12 GH_FALLBACK_N=1 GH_CENSUS="idle,idle" --
+KEEP_STATE=1
+run_gate band6 GH_QUEUED=6 GH_FALLBACK_N=1 GH_CENSUS="idle,idle" \
+  CI_GATE_QUEUE_DEADBAND=default CI_GATE_DISENGAGE_TICKS=1 CI_GATE_ENGAGE_TICKS=1 --
+assert_contains "$OUT" "hysteresis: disengage confirmed (1/1)" \
+  "(b4) demand 6 (the release bound) is ELIGIBLE (the boundary is not off-by-one)"
+assert_eq "$(cat "$STATE_DIR/ci-runner-gate.state" 2>/dev/null)" "github" "(b4) …and the pool is released"
+KEEP_STATE=0
+# Control: with the deadband disabled the SAME 9-demand tick releases, so the hold above is the deadband.
+run_gate band-off GH_QUEUED=12 GH_FALLBACK_N=1 GH_CENSUS="idle,idle" --
+KEEP_STATE=1
+run_gate band-off GH_QUEUED=9 GH_FALLBACK_N=1 GH_CENSUS="idle,idle" \
+  CI_GATE_QUEUE_DEADBAND=0 CI_GATE_DISENGAGE_TICKS=1 --
+assert_contains "$OUT" "hysteresis: disengage confirmed (1/1)" "(b6) control: with the deadband OFF, demand 9 releases"
+assert_eq "$(cat "$STATE_DIR/ci-runner-gate.state" 2>/dev/null)" "github" "(b6) …recording github"
+KEEP_STATE=0
+# A leading-zero deadband knob must not error the release arithmetic (which would fall through and
+# release); it falls back to the shipped 4.
+run_gate band-octal GH_QUEUED=12 GH_FALLBACK_N=1 GH_CENSUS="idle,idle" --
+KEEP_STATE=1
+run_gate band-octal GH_QUEUED=9 GH_FALLBACK_N=1 GH_CENSUS="idle,idle" \
+  CI_GATE_QUEUE_DEADBAND=08 CI_GATE_DISENGAGE_TICKS=default CI_GATE_ENGAGE_TICKS=default --
+assert_contains "$OUT" "hysteresis: holding local (deadband: demand_runs=9 > release bound 6" \
+  "(b7) a leading-zero deadband knob ('08') falls back to the shipped 4 — and never errors into a release"
+assert_eq "$(cat "$STATE_DIR/ci-runner-gate.state" 2>/dev/null)" "local" "(b7) …pool stays local"
+KEEP_STATE=0
+# Hold at 9 resets the streak to 0, so release still needs 3 consecutive ELIGIBLE readings after draining.
+run_gate bandseq GH_QUEUED=12 GH_FALLBACK_N=1 GH_CENSUS="idle,idle" --
+KEEP_STATE=1
+run_gate bandseq GH_QUEUED=9 GH_FALLBACK_N=1 GH_CENSUS="idle,idle" CI_GATE_QUEUE_DEADBAND=default CI_GATE_DISENGAGE_TICKS=default --
+KEEP_STATE=1
+run_gate bandseq GH_QUEUED=6 GH_FALLBACK_N=1 GH_CENSUS="idle,idle" CI_GATE_QUEUE_DEADBAND=default CI_GATE_DISENGAGE_TICKS=default --
+assert_contains "$OUT" "hysteresis: holding local (github reading 1/3)" \
+  "(b5) the first eligible reading after a deadband hold counts 1/3 (streak was reset, not accumulated)"
+KEEP_STATE=1
+run_gate bandseq GH_QUEUED=6 GH_FALLBACK_N=1 GH_CENSUS="idle,idle" CI_GATE_QUEUE_DEADBAND=default CI_GATE_DISENGAGE_TICKS=default --
+KEEP_STATE=1
+run_gate bandseq GH_QUEUED=6 GH_FALLBACK_N=1 GH_CENSUS="idle,idle" CI_GATE_QUEUE_DEADBAND=default CI_GATE_DISENGAGE_TICKS=default --
+assert_contains "$OUT" "hysteresis: disengage confirmed (3/3)" "(b5) …and releases only on the third consecutive eligible reading"
+assert_eq "$(cat "$STATE_DIR/ci-runner-gate.state" 2>/dev/null)" "github" "(b5) mode=github recorded"
+KEEP_STATE=0
+
+echo "── #4908: simulated threshold oscillation (9 <-> 12, capacity=idle-unused) does not flap ──"
+# Cooldown is disabled (0) in this simulation so a mode flip WOULD notify — the zero-transition
+# assertion is about hysteresis, not about a muted alert. GH_CENSUS=idle,idle + GH_FALLBACK_N=1 is
+# the live shape from the 2026-12-20 log (capacity=idle-unused).
+run_gate oscillate-gh GH_QUEUED=9 GH_FALLBACK_N=0 GH_CENSUS="idle,idle" \
+  CI_GATE_ENGAGE_TICKS=default CI_GATE_QUEUE_DEADBAND=default CI_GATE_DISENGAGE_TICKS=default \
+  CI_GATE_NOTIFY_COOLDOWN_S=0 --
+assert_eq "$(cat "$STATE_DIR/ci-runner-gate.state" 2>/dev/null)" "github" "(o1) starts on github"
+for _q in 12 9 12 9 12 9 12 9; do
+  KEEP_STATE=1 run_gate oscillate-gh GH_QUEUED="$_q" GH_FALLBACK_N=0 GH_CENSUS="idle,idle" \
+    CI_GATE_ENGAGE_TICKS=default CI_GATE_QUEUE_DEADBAND=default CI_GATE_DISENGAGE_TICKS=default \
+    CI_GATE_NOTIFY_COOLDOWN_S=0 --
+  assert_eq "$(cat "$STATE_DIR/ci-runner-gate.state" 2>/dev/null)" "github" "(o1) oscillating to $_q stays github"
+done
+KEEP_STATE=0
+assert_eq "$(grep -c ':rotating_light:' "$STATE_DIR/orchestrator-inbox.log" 2>/dev/null || true)" "1" \
+  "(o1) ONE :rotating_light: in the whole oscillation (the initial unknown->github), not one per cycle"
+run_gate oscillate-local GH_QUEUED=12 GH_FALLBACK_N=1 GH_CENSUS="idle,idle" \
+  CI_GATE_ENGAGE_TICKS=default CI_GATE_QUEUE_DEADBAND=default CI_GATE_DISENGAGE_TICKS=default \
+  CI_GATE_NOTIFY_COOLDOWN_S=0 --
+assert_eq "$(cat "$STATE_DIR/ci-runner-gate.state" 2>/dev/null)" "local" "(o2) starts engaged on local"
+for _q in 9 9 9 12 9 9 9 12 9 9 9 9; do
+  KEEP_STATE=1 run_gate oscillate-local GH_QUEUED="$_q" GH_FALLBACK_N=1 GH_CENSUS="idle,idle" \
+    CI_GATE_ENGAGE_TICKS=default CI_GATE_QUEUE_DEADBAND=default CI_GATE_DISENGAGE_TICKS=default \
+    CI_GATE_NOTIFY_COOLDOWN_S=0 --
+  assert_eq "$(cat "$STATE_DIR/ci-runner-gate.state" 2>/dev/null)" "local" "(o2) hovering at $_q keeps local (deadband)"
+done
+KEEP_STATE=0
+assert_eq "$(grep -c ':rotating_light:' "$STATE_DIR/orchestrator-inbox.log" 2>/dev/null || true)" "1" \
+  "(o2) ONE :rotating_light: across the whole hover, not a ping per cycle"
+
+echo "── #4908: transition alert cooldown/dedupe — state still advances, the ping does not repeat ──"
+run_gate cooldown GH_QUEUED=5 GH_FALLBACK_N=0 CI_GATE_NOTIFY_COOLDOWN_S=default --
+assert_eq "$(cat "$STATE_DIR/ci-runner-gate.state" 2>/dev/null)" "github" "(c1) initial transition recorded"
+assert_eq "$(grep -c ':rotating_light:' "$STATE_DIR/orchestrator-inbox.log" 2>/dev/null || true)" "1" "(c1) the first transition sends one ping"
+if [ -f "$STATE_DIR/ci-runner-gate.transition-alert" ]; then
+  ok "(c1) the alert stamp is written so a restart cannot spam"
+else
+  bad "(c1) the alert stamp is written so a restart cannot spam"
+fi
+KEEP_STATE=1
+run_gate cooldown GH_QUEUED=12 GH_FALLBACK_N=0 CI_GATE_NOTIFY_COOLDOWN_S=default --
+assert_contains "$OUT" "TRANSITION github -> local (alert SUPPRESSED:" "(c2) a transition inside the cooldown SUPPRESSES the ping"
+assert_eq "$(cat "$STATE_DIR/ci-runner-gate.state" 2>/dev/null)" "local" \
+  "(c2) …while the STATE still advances (suppressing the alert never suppresses the mode change)"
+assert_eq "$(grep -c ':rotating_light:' "$STATE_DIR/orchestrator-inbox.log" 2>/dev/null || true)" "1" "(c2) …and no second :rotating_light: was emitted"
+KEEP_STATE=1
+run_gate cooldown GH_QUEUED=0 GH_FALLBACK_N=1 CI_GATE_NOTIFY_COOLDOWN_S=default --
+assert_contains "$OUT" "TRANSITION local -> github (alert SUPPRESSED:" \
+  "(c3) the FLIP BACK is suppressed too (the cooldown spans directions, not one transition string)"
+assert_eq "$(cat "$STATE_DIR/ci-runner-gate.state" 2>/dev/null)" "github" "(c3) …and the state advances back to github"
+assert_eq "$(grep -c ':rotating_light:' "$STATE_DIR/orchestrator-inbox.log" 2>/dev/null || true)" "1" "(c3) still ONE ping across three transitions"
+# Once the window has elapsed the next transition alerts again (positive control).
+printf '%s\n' "$(( $(date -u +%s) - 901 ))" > "$STATE_DIR/ci-runner-gate.transition-alert"
+KEEP_STATE=1
+run_gate cooldown GH_QUEUED=12 GH_FALLBACK_N=0 CI_GATE_NOTIFY_COOLDOWN_S=default --
+assert_contains "$OUT" "TRANSITION github -> local" "(c4) after the 900 s window the next transition alerts again"
+assert_not_contains "$OUT" "alert SUPPRESSED" "(c4) …not suppressed"
+assert_eq "$(grep -c ':rotating_light:' "$STATE_DIR/orchestrator-inbox.log" 2>/dev/null || true)" "2" "(c4) …and a second :rotating_light: is emitted"
+KEEP_STATE=0
+# A future-dated stamp (clock skew / corrupt file) is DROPPED, not trusted — trusting it would silence
+# every alert until the clock caught up.
+run_gate cooldown-future GH_QUEUED=5 GH_FALLBACK_N=0 CI_GATE_NOTIFY_COOLDOWN_S=default --
+printf '%s\n' "$(( $(date -u +%s) + 100000 ))" > "$STATE_DIR/ci-runner-gate.transition-alert"
+KEEP_STATE=1
+run_gate cooldown-future GH_QUEUED=12 GH_FALLBACK_N=0 CI_GATE_NOTIFY_COOLDOWN_S=default --
+assert_not_contains "$OUT" "alert SUPPRESSED" "(c5) a future-dated alert stamp is dropped, not trusted to mute the next alert"
+assert_eq "$(grep -c ':rotating_light:' "$STATE_DIR/orchestrator-inbox.log" 2>/dev/null || true)" "2" "(c5) …so the transition still pings"
+KEEP_STATE=0
+# An unreadable cooldown knob falls back to the shipped 900 s rather than reading as 0 (unlimited spam).
+run_gate cooldown-bad GH_QUEUED=5 GH_FALLBACK_N=0 CI_GATE_NOTIFY_COOLDOWN_S=default --
+KEEP_STATE=1
+run_gate cooldown-bad GH_QUEUED=12 GH_FALLBACK_N=0 CI_GATE_NOTIFY_COOLDOWN_S=abc --
+assert_contains "$OUT" "alert SUPPRESSED" "(c6) a non-numeric cooldown falls back to the shipped 900 s (does not become 0/unlimited)"
+assert_eq "$(grep -c ':rotating_light:' "$STATE_DIR/orchestrator-inbox.log" 2>/dev/null || true)" "1" "(c6) …so the second ping is suppressed"
+KEEP_STATE=0
+# Control: with the cooldown OFF the same transition DOES ping twice — the suppression is the cooldown.
+run_gate cooldown-off GH_QUEUED=5 GH_FALLBACK_N=0 --
+KEEP_STATE=1
+run_gate cooldown-off GH_QUEUED=12 GH_FALLBACK_N=0 CI_GATE_NOTIFY_COOLDOWN_S=0 --
+assert_eq "$(grep -c ':rotating_light:' "$STATE_DIR/orchestrator-inbox.log" 2>/dev/null || true)" "2" \
+  "(c7) control: with CI_GATE_NOTIFY_COOLDOWN_S=0 the same transition pings twice"
+KEEP_STATE=0
+# A corrupt/leading-zero stamp ('08') must not abort the transition block after the relabel — that
+# would skip the state write (leaving prev=unknown forever) and the alert. It is discarded instead.
+mkdir -p "$T/home-stamp-octal" "$T/state-stamp-octal"
+printf '%s\n' '08' > "$T/state-stamp-octal/ci-runner-gate.transition-alert"
+KEEP_STATE=1 run_gate stamp-octal GH_QUEUED=12 GH_FALLBACK_N=0 CI_GATE_NOTIFY_COOLDOWN_S=default --
+assert_contains "$OUT" "TRANSITION unknown -> local" "(c8) a leading-zero alert stamp ('08') is discarded — the transition still notifies"
+assert_eq "$(cat "$STATE_DIR/ci-runner-gate.state" 2>/dev/null)" "local" \
+  "(c8) …and the state file IS written (a corrupt stamp cannot skip the transition write)"
+assert_eq "$(grep -c ':rotating_light:' "$STATE_DIR/orchestrator-inbox.log" 2>/dev/null || true)" "1" "(c8) …one ping"
+KEEP_STATE=0
+# A leading-zero cooldown knob falls back to the shipped 900 s instead of erroring/silently 0.
+run_gate cooldown-octal GH_QUEUED=5 GH_FALLBACK_N=0 CI_GATE_NOTIFY_COOLDOWN_S=default --
+KEEP_STATE=1
+run_gate cooldown-octal GH_QUEUED=12 GH_FALLBACK_N=0 CI_GATE_NOTIFY_COOLDOWN_S=08 --
+assert_contains "$OUT" "alert SUPPRESSED" "(c9) a leading-zero cooldown knob ('08') falls back to the shipped 900 s"
+assert_eq "$(grep -c ':rotating_light:' "$STATE_DIR/orchestrator-inbox.log" 2>/dev/null || true)" "1" "(c9) …so the second ping is suppressed"
+KEEP_STATE=0
+
+echo "── #4908 MUTATIONS — the deadband and the engage hold are both load-bearing ──"
+MUT_ANCHOR='  if [ "$band_demand" -gt "$release_bound" ]; then'
+MUT4908A="$T/ci_runner_gate.mutant-nodeadband.sh"
+if mutant_gate "$MUT4908A" '  if false; then'; then
+  ok "(m49a) the deadband-off mutant was generated from the SHIPPED gate"
+  GATE_UNDER_TEST="$MUT4908A"
+  run_gate mutant-nodeadband GH_QUEUED=12 GH_FALLBACK_N=1 GH_CENSUS="idle,idle" --
+  KEEP_STATE=1
+  run_gate mutant-nodeadband GH_QUEUED=9 GH_FALLBACK_N=1 GH_CENSUS="idle,idle" \
+    CI_GATE_QUEUE_DEADBAND=default CI_GATE_DISENGAGE_TICKS=1 CI_GATE_ENGAGE_TICKS=1 --
+  GATE_UNDER_TEST="$GATE_UNDER_TEST_ORIG"
+  KEEP_STATE=0
+  assert_eq "$RC" "0" "(m49a) the mutant still RUNS (rc=0) — so the red below is the property, not a crash"
+  if [ "$(cat "$STATE_DIR/ci-runner-gate.state" 2>/dev/null)" = "github" ]; then
+    ok "(m49a) mutation killed: without the deadband, demand 9 releases the pool — the hold is the deadband"
+  else
+    bad "(m49a) MUTATION SURVIVED: with the deadband gone, demand 9 still held local"
+  fi
+else
+  bad "(m49a) the mutant gate could not be generated (the deadband anchor moved) — the deadband is unproven"
+fi
+MUT_ANCHOR='elif [ "$want" = "local" ] && [ "$prev" = "github" ]; then'
+MUT4908B="$T/ci_runner_gate.mutant-noengagehyst.sh"
+if mutant_gate "$MUT4908B" 'elif false; then'; then
+  ok "(m49b) the no-engage-hysteresis mutant was generated from the SHIPPED gate"
+  GATE_UNDER_TEST="$MUT4908B"
+  run_gate mutant-noengage GH_QUEUED=5 GH_FALLBACK_N=0 CI_GATE_ENGAGE_TICKS=default --
+  KEEP_STATE=1
+  run_gate mutant-noengage GH_QUEUED=12 GH_FALLBACK_N=0 CI_GATE_ENGAGE_TICKS=default --
+  GATE_UNDER_TEST="$GATE_UNDER_TEST_ORIG"
+  KEEP_STATE=0
+  assert_eq "$RC" "0" "(m49b) the mutant still RUNS (rc=0)"
+  if [ "$(cat "$STATE_DIR/ci-runner-gate.state" 2>/dev/null)" = "local" ]; then
+    ok "(m49b) mutation killed: without the engage hold, one unhealthy tick engages the pool"
+  else
+    bad "(m49b) MUTATION SURVIVED: with the engage hold gone, one unhealthy tick still held github"
+  fi
+else
+  bad "(m49b) the mutant gate could not be generated (the engage anchor moved) — the engage hold is unproven"
+fi
 
 # ⛔ HERMETICITY: the whole suite must never reach the real cmux / the live orchestrator lane
 # (review E1). Every run above sets CI_GATE_ORCH_WS="", and the gate reads it with `${VAR-…}` so an

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ci_runner_gate.sh — route CI to GitHub-hosted runners, fall back to the local pool
-# when GitHub-hosted is unhealthy, and notify on every transition.
+# when GitHub-hosted is unhealthy, and notify on a transition (rate-limited).
 #
 # WHY THIS EXISTS
 #   The self-hosted pool (`pi-runner-vm-*`) originally advertised the `ubuntu-latest`
@@ -2683,35 +2683,84 @@ fi
 # the relabel entirely — recording the transition while the un-relabelled runner is never retried
 # and never mentioned. The state file records convergence, so its absence is the trigger to converge:
 # `prev != want` re-applies the (idempotent) labels until the transition is actually recorded.
-# ⛔ HYSTERESIS (agent-infra#3060). Disengaging STRIPS the label the queue is currently using, so a
-# single hostile reading must not be able to do it: require CI_GATE_DISENGAGE_TICKS (default 3)
-# consecutive `github` readings while `local` is engaged. Engaging is never delayed.
+# ⛔ SYMMETRIC HYSTERESIS + DEADBAND (agent-infra#4908). Measured live: 18+ github<->local flips in a
+# day while demand hovered around the threshold — engage acted on ONE tick, and disengage released the
+# pool while demand was still just under it. Both directions now need CI_GATE_ENGAGE_TICKS /
+# CI_GATE_DISENGAGE_TICKS consecutive readings (a recorded mode is held; a fresh `unknown` box still
+# converges on the first pass), and disengage additionally requires the queue to have drained below the
+# RELEASE bound (threshold - CI_GATE_QUEUE_DEADBAND). Engage stays at QUEUE_THRESHOLD — the owner's
+# 2026-11-02 ruling (tortoise#9878) sets WHEN the pool is offered, so the deadband is on the release
+# side only.
 STREAK_FILE="$STATE_DIR/ci-runner-gate.disengage-streak"
+ENGAGE_STREAK_FILE="$STATE_DIR/ci-runner-gate.engage-streak"
 DISENGAGE_TICKS="${CI_GATE_DISENGAGE_TICKS:-3}"
+ENGAGE_TICKS="${CI_GATE_ENGAGE_TICKS:-3}"
+QUEUE_DEADBAND="${CI_GATE_QUEUE_DEADBAND:-4}"
 # ⛔ THE SAME RANGE BOUND EVERY OTHER `[ -ge ]` OPERAND IN THIS FILE CARRIES (#3060 review P2): a value
 # with more than 9 digits (or a corrupt streak file) wraps, an errored comparison reads as FALSE, and
 # FALSE here means RELEASE ON THE FIRST READING — the fail-open shape this whole block exists to stop.
-case "$DISENGAGE_TICKS" in ''|*[!0-9]*) DISENGAGE_TICKS=3 ;; esac
+case "$DISENGAGE_TICKS" in ''|*[!0-9]*|0?*) DISENGAGE_TICKS=3 ;; esac
 if [ ${#DISENGAGE_TICKS} -gt 9 ] || [ "$DISENGAGE_TICKS" -lt 1 ]; then DISENGAGE_TICKS=3; fi
+case "$ENGAGE_TICKS" in ''|*[!0-9]*|0?*) ENGAGE_TICKS=3 ;; esac
+if [ ${#ENGAGE_TICKS} -gt 9 ] || [ "$ENGAGE_TICKS" -lt 1 ]; then ENGAGE_TICKS=3; fi
+case "$QUEUE_DEADBAND" in ''|*[!0-9]*|0?*) QUEUE_DEADBAND=4 ;; esac
+if [ ${#QUEUE_DEADBAND} -gt 9 ]; then QUEUE_DEADBAND=4; fi
 # ⛔ KEY THE HOLD ON `prev` (the DURABLE "we engaged it" record), NOT ON `mode` (this pass's reading).
 # Measured by review: with `prev=local` and a reading that resolves `mode=unknown` (or a jobs-inferred
 # `github`), keying on `mode` skipped the hold, reset the streak, and the `prev != want` re-converge arm
 # then stripped the pool — a single non-local reading stripping capacity, which is what hysteresis is
 # for. `prev` cannot be moved by one hostile reading; that is the whole point of it.
 if [ "$want" = "github" ] && [ "$prev" = "local" ]; then
-  streak="$(cat "$STREAK_FILE" 2>/dev/null)"; case "$streak" in ''|*[!0-9]*) streak=0 ;; esac
+  # ⛔ THE DEADBAND IS A HOLD, NOT A SKIP OF THE STREAK. A reading above the RELEASE bound is not an
+  # eligible release reading, so the streak resets to 0 and the pool stays engaged — 9<->12 hovering
+  # around a threshold of 10 releases only once demand has actually drained (<= 6 at the shipped
+  # values). A non-numeric or out-of-range demand holds (the fail-closed direction: never strip on an
+  # unvalidated operand).
+  # 10# forces BASE-10: a leading-zero threshold (`08`) must not be read as octal or make the
+  # arithmetic error (an errored branch would fall through and release the pool).
+  release_bound=$((10#$QUEUE_THRESHOLD - 10#$QUEUE_DEADBAND))
+  if [ "$release_bound" -lt 0 ]; then release_bound=0; fi
+  band_demand="${ABSORPTION_DEMANDING:-}"
+  case "$band_demand" in
+    ''|*[!0-9]*|0?*) band_demand="$QUEUE_THRESHOLD" ;;
+    ??????????*) band_demand="$QUEUE_THRESHOLD" ;;
+  esac
+  if [ "$band_demand" -gt "$release_bound" ]; then
+    log "hysteresis: holding local (deadband: demand_runs=$band_demand > release bound $release_bound = threshold $QUEUE_THRESHOLD - deadband $QUEUE_DEADBAND) — disengage not taken"
+    want="local"; HELD=1; STREAK=0
+    printf '0' >"$STREAK_FILE" 2>/dev/null || true
+  else
+    streak="$(cat "$STREAK_FILE" 2>/dev/null)"; case "$streak" in ''|*[!0-9]*|0?*) streak=0 ;; esac
+    if [ ${#streak} -gt 9 ]; then streak=0; fi
+    streak=$((streak+1))
+    if [ "$streak" -lt "$DISENGAGE_TICKS" ]; then
+      log "hysteresis: holding local (github reading $streak/$DISENGAGE_TICKS) — disengage not taken"
+      want="local"; HELD=1; STREAK="$streak"
+    else
+      log "hysteresis: disengage confirmed ($streak/$DISENGAGE_TICKS) — releasing the pool"
+      HELD=0; STREAK="$streak"
+    fi
+    printf '%s' "$streak" >"$STREAK_FILE" 2>/dev/null || true
+  fi
+  printf '0' >"$ENGAGE_STREAK_FILE" 2>/dev/null || true
+elif [ "$want" = "local" ] && [ "$prev" = "github" ]; then
+  # ⛔ ENGAGE HYSTERESIS (#4908): the mirror of the disengage hold, keyed on `prev` the same way. A
+  # recorded `github` mode holds against a transient local reading until ENGAGE_TICKS agree.
+  streak="$(cat "$ENGAGE_STREAK_FILE" 2>/dev/null)"; case "$streak" in ''|*[!0-9]*|0?*) streak=0 ;; esac
   if [ ${#streak} -gt 9 ]; then streak=0; fi
   streak=$((streak+1))
-  if [ "$streak" -lt "$DISENGAGE_TICKS" ]; then
-    log "hysteresis: holding local (github reading $streak/$DISENGAGE_TICKS) — disengage not taken"
-    want="local"; HELD=1; STREAK="$streak"
+  if [ "$streak" -lt "$ENGAGE_TICKS" ]; then
+    log "hysteresis: holding github (local reading $streak/$ENGAGE_TICKS) — engage not taken"
+    want="github"; HELD=1; STREAK="$streak"
   else
-    log "hysteresis: disengage confirmed ($streak/$DISENGAGE_TICKS) — releasing the pool"
+    log "hysteresis: engage confirmed ($streak/$ENGAGE_TICKS) — routing CI to the pool"
     HELD=0; STREAK="$streak"
   fi
-  printf '%s' "$streak" >"$STREAK_FILE" 2>/dev/null || true
+  printf '%s' "$streak" >"$ENGAGE_STREAK_FILE" 2>/dev/null || true
+  printf '0' >"$STREAK_FILE" 2>/dev/null || true
 else
   printf '0' >"$STREAK_FILE" 2>/dev/null || true
+  printf '0' >"$ENGAGE_STREAK_FILE" 2>/dev/null || true
 fi
 
 # ⛔ DID THE PREVIOUS ENGAGEMENT SURVIVE? (agent-infra#3060, VGATE P1). `prev=local` means a past pass
@@ -2751,11 +2800,34 @@ if [ "$mode" != "$want" ] || [ "$prev" != "$want" ]; then
   fi
 fi
 
-# Notify only on TRANSITION into a new desired mode (dedupe by state file).
+# Notify only on TRANSITION into a new desired mode (dedupe by state file), and rate-limit the
+# :rotating_light: ping itself (agent-infra#4908): a repeated alert inside CI_GATE_NOTIFY_COOLDOWN_S is
+# suppressed and NAMED in the log, while the state file and the transition line are still recorded —
+# suppressing the notification never suppresses the mode change.
+ALERT_STAMP_FILE="$STATE_DIR/ci-runner-gate.transition-alert"
+NOTIFY_COOLDOWN_S="${CI_GATE_NOTIFY_COOLDOWN_S:-900}"
+case "$NOTIFY_COOLDOWN_S" in ''|*[!0-9]*|0?*) NOTIFY_COOLDOWN_S=900 ;; esac
+if [ ${#NOTIFY_COOLDOWN_S} -gt 9 ]; then NOTIFY_COOLDOWN_S=900; fi
 if [ "$prev" != "$want" ]; then
-  notify ":rotating_light: CI runner gate: mode *${mode}* -> *${want}*. ${reason}. Repo: ${REPO}."
+  alert_now="$(date -u +%s)"
+  alert_last=0
+  if [ -f "$ALERT_STAMP_FILE" ]; then alert_last="$(sed -n 1p "$ALERT_STAMP_FILE" 2>/dev/null)"; fi
+  # An epoch is ~10 digits, so only an absurdly long (overflowing) value is rejected here — the future
+  # check below is what rejects a plausible-looking stamp ahead of the clock.
+  case "$alert_last" in ''|*[!0-9]*|0?*) alert_last=0 ;; esac
+  case "$alert_last" in ???????????????*) alert_last=0 ;; esac
+  # A future stamp (clock skew, corrupt file) is dropped rather than trusted — it would otherwise
+  # silence every transition alert until the clock caught up.
+  if [ "$alert_last" -gt "$alert_now" ]; then alert_last=0; fi
+  alert_elapsed=$((alert_now - alert_last))
+  if [ "$alert_last" -gt 0 ] && [ "$NOTIFY_COOLDOWN_S" -gt 0 ] && [ "$alert_elapsed" -lt "$NOTIFY_COOLDOWN_S" ]; then
+    log "TRANSITION $prev -> $want (alert SUPPRESSED: ${NOTIFY_COOLDOWN_S}s cooldown, sent ${alert_elapsed}s ago — state recorded, notification not repeated)"
+  else
+    notify ":rotating_light: CI runner gate: mode *${mode}* -> *${want}*. ${reason}. Repo: ${REPO}."
+    printf '%s\n' "$alert_now" > "$ALERT_STAMP_FILE" 2>/dev/null || true
+    log "TRANSITION $prev -> $want"
+  fi
   printf '%s\n' "$want" > "$STATE_FILE"
-  log "TRANSITION $prev -> $want"
 else
   log "no change (mode=$mode want=$want)"
 fi
