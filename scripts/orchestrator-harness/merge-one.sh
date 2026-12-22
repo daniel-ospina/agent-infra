@@ -1247,6 +1247,19 @@ rail_attempt() {
 # false PASS this issue exists to close. `7` (a report that exists but cannot be VERIFIED) DOES refuse:
 # an unreadable verification is not a pass.
 _lrg_rc=0; _lrg_out=""
+# #4919: never spend a review (or a lane-report check) on a PR that is already terminal.
+PR_STATE_RAW="$(gh pr view "$PR" --repo "$OR" --json state --jq .state 2>/dev/null)"; PR_STATE_RC=$?
+PR_STATE="$(printf '%s' "$PR_STATE_RAW" | tr 'a-z' 'A-Z')"
+case "$PR_STATE" in
+  MERGED|CLOSED)
+    declare -F _m1_write_revbail >/dev/null 2>&1 && _m1_write_revbail "pr-terminal:$PR_STATE"
+    echo "[merge $PR] PR state is $PR_STATE at head=${HEAD:-?} — nothing to review or merge (agent-infra#4919)" >> "$L.log"
+    exit 0 ;;
+  OPEN) : ;;
+  *)
+    echo "[merge $PR] PR state read failed or unrecognised (rc=$PR_STATE_RC value='${PR_STATE:-<empty>}') at head=${HEAD:-?} — cannot rule out terminal state; continuing to the ordinary path" >> "$L.log" ;;
+esac
+
 # ⛔ GATE ONLY ON A HEAD THE GATE CAN BIND (fresh review, P2). `HEAD` here comes from a SWALLOWED API
 # read (`:615`), so one rate-limit/network blip leaves it empty or malformed — and the file already has
 # the arm for that state further below (`park "could not resolve PR #$PR head …" ; exit 3`), which is
@@ -1530,7 +1543,7 @@ is_limit "$CC_RETRY_SECS" || CC_RETRY_SECS=10
 # _cc_ask — one `--check-carry`, keeping BOTH the exit code and the answer. ⛔ stdout AND stderr are
 # CAPTURED, not discarded: the token is the contract and the recorder's diagnosis is the only thing
 # that tells an operator "the diff changed" from "gh was contended" from "this was a rebase".
-_cc_ask() {
+_cc_ask() { # [_cc_ask [<recorded-diff> <recorded-head>]]
   # ⛔ STDOUT IS THE ANSWER; STDERR IS THE DIAGNOSIS, AND THEY MUST NOT SHARE A CAPTURE (fresh
   # review of #3037, P1). The producer writes its answer to STDOUT (`record-review.sh` printf at
   # :1955/:1972/:1986/:1991/:2000/:2010) and its diagnosis to STDERR — and on exactly the degraded
@@ -1549,7 +1562,13 @@ _cc_ask() {
   # worker has — which is not necessarily the PR's checkout. Its identity guard refuses a clone that is
   # not this repo, so the wrong cwd turns a comment-only carry into `fresh`, i.e. a paid re-review, with
   # no error to notice. Passing it defensively costs one env assignment and removes that class.
-  out="$(RECORD_REVIEW_LOCAL_REPO="$REPO" "$RECORDER" --check-carry "$PR" "$OR" 2>"$errf")"; CC_RC=$?
+  if [ $# -ge 2 ]; then
+    # #4919: a live PR marker supplies the record pair explicitly, so a stale per-box
+    # record can never hide a clean attestation that is already bound to this head.
+    out="$(RECORD_REVIEW_LOCAL_REPO="$REPO" "$RECORDER" --check-carry "$PR" "$OR" --recorded-diff "$1" --recorded-head "$2" 2>"$errf")"; CC_RC=$?
+  else
+    out="$(RECORD_REVIEW_LOCAL_REPO="$REPO" "$RECORDER" --check-carry "$PR" "$OR" 2>"$errf")"; CC_RC=$?
+  fi
   err="$(cat "$errf" 2>/dev/null)"; rm -f "$errf" 2>/dev/null || true
   # ⛔ THE RED-GROUP LINES ARE KEPT WHOLE, NOT TRUNCATED (#3440 review, nit 5). Six messages in this
   # file promise the operator that the failing groups are "named in the check-carry stderr above / in
@@ -1590,6 +1609,145 @@ _cc_ask() {
   if [ "$CC_RC:$CC_TOKEN" != "7:red-surface" ]; then
     rm -f "$O/state/redsurfacecount-$PR" 2>/dev/null || true
   fi
+}
+
+# ── #4919: LIVE PR ATTESTATION (body + admitted comments) ──────────────────────────────────────
+# A verdict can travel on the PR (signed body marker and/or an admitted PR comment) while this
+# box's per-box record store is absent or stale; verify that live artifact BEFORE buying another
+# paid reviewer.
+M1_CLEAN_MARKER_RE='^review recorded: reviews/([0-9]+)\.json verdict=clean @ ([0-9a-f]{40})( diff=([0-9a-f]{64}))? \(([A-Za-z0-9._-]+/[A-Za-z0-9._-]+)\) sig=([0-9a-f]{64})$'
+_m1_gate_key() {
+  local k="${AI_REVIEW_GATE_KEY:-}" mk=""
+  if [ -z "$k" ] && [ -f "$HOME/.pi/agent/.ai-review-gate-key" ]; then
+    IFS= read -r mk < "$HOME/.pi/agent/.ai-review-gate-key" || true
+    k="$mk"
+  fi
+  printf '%s' "$k" | tr -d '[:space:]'
+}
+_m1_marker_hmac_ok() { # <line> <key>
+  local txt exp sig
+  [[ "$1" =~ ^(.*)\ sig=([0-9a-f]{64})$ ]] || return 1
+  txt="${BASH_REMATCH[1]}"; sig="${BASH_REMATCH[2]}"
+  exp="$(printf '%s' "$txt" | command openssl dgst -sha256 -hmac "$2" 2>/dev/null | command awk '{print $NF}' || true)"
+  [ -n "$exp" ] && [ "$exp" = "$sig" ]
+}
+_m1_live_marker_candidates() { # <head> -> "<body|comment><TAB><marker-line>"
+  local target="${1:-}" want body comments rec assoc cbody line got sep_assoc=$'\037' sep_rec=$'\036'
+  [ -n "${OR:-}" ] && [ -n "${PR:-}" ] && [ -n "$target" ] || return 0
+  want="$(printf '%s' "$OR" | tr 'A-Z' 'a-z')"
+  body="$(gh pr view "$PR" --repo "$OR" --json body --jq .body 2>/dev/null)"
+  while IFS= read -r line; do
+    [ -n "$line" ] || continue
+    [[ "$line" =~ $M1_CLEAN_MARKER_RE ]] || continue
+    [ "${BASH_REMATCH[1]}" = "$PR" ] || continue
+    [ "${BASH_REMATCH[2]}" = "$target" ] || continue
+    got="$(printf '%s' "${BASH_REMATCH[5]}" | tr 'A-Z' 'a-z')"
+    [ "$got" = "$want" ] || continue
+    printf 'body\t%s\n' "$line"
+  done <<< "$body"
+  comments="$(gh api "repos/$OR/issues/$PR/comments?per_page=100" --paginate --jq '.[] | "\(.author_association)\u001f\(.body | gsub("[\u001e\u001f]"; ""))" + "\u001e"' 2>/dev/null)"
+  [ -n "$comments" ] || return 0
+  while IFS= read -r -d "$sep_rec" rec; do
+    # gh --jq emits a newline after each record's 0x1e terminator; it is transport framing, not
+    # part of the next record's author_association.
+    while [[ "$rec" == $'\n'* || "$rec" == $'\r'* ]]; do rec="${rec#?}"; done
+    [ -n "$rec" ] || continue
+    case "$rec" in *"$sep_assoc"*) ;; *) continue ;; esac
+    assoc="${rec%%"$sep_assoc"*}"; cbody="${rec#*"$sep_assoc"}"
+    case "$assoc" in OWNER|MEMBER|COLLABORATOR) ;; *) continue ;; esac
+    while [[ "$cbody" == *[[:space:]] ]]; do cbody="${cbody%?}"; done
+    [[ "$cbody" =~ $M1_CLEAN_MARKER_RE ]] || continue
+    [ "${BASH_REMATCH[1]}" = "$PR" ] || continue
+    [ "${BASH_REMATCH[2]}" = "$target" ] || continue
+    got="$(printf '%s' "${BASH_REMATCH[5]}" | tr 'A-Z' 'a-z')"
+    [ "$got" = "$want" ] || continue
+    printf 'comment\t%s\n' "$cbody"
+  done <<< "$comments"
+}
+_m1_live_marker_lines() { # <head> -> bare clean marker lines from body + admitted comments
+  local rec tab=$'\t'
+  _m1_live_marker_candidates "${1:-}" 2>/dev/null | while IFS= read -r rec; do
+    [ -n "$rec" ] || continue
+    printf '%s\n' "${rec#*$tab}"
+  done
+}
+_m1_live_marker_find() { # <head> -> sets M1_FOUND_MARKER{,_DIFF,_SOURCE}
+  local target="${1:-}" key rec src line best="" best_diff="" best_src="" diff tab=$'\t'
+  M1_FOUND_MARKER=""; M1_FOUND_MARKER_DIFF=""; M1_FOUND_MARKER_SOURCE=""
+  [ -n "${OR:-}" ] && [ -n "${PR:-}" ] && [ -n "$target" ] || return 1
+  key="$(_m1_gate_key)"
+  [ -n "$key" ] && command -v openssl >/dev/null 2>&1 || return 1
+  while IFS= read -r rec; do
+    [ -n "$rec" ] || continue
+    src="${rec%%$tab*}"; line="${rec#*$tab}"
+    _m1_marker_hmac_ok "$line" "$key" || continue
+    diff=""
+    if [[ "$line" =~ $M1_CLEAN_MARKER_RE ]]; then diff="${BASH_REMATCH[4]:-}"; fi
+    if [ -z "$best" ] || { [ -z "$best_diff" ] && [ -n "$diff" ]; }; then
+      best="$line"; best_diff="$diff"; best_src="$src"
+    fi
+  done <<EOF
+$(_m1_live_marker_candidates "$target" 2>/dev/null)
+EOF
+  [ -n "$best" ] || return 1
+  M1_FOUND_MARKER="$best"; M1_FOUND_MARKER_DIFF="$best_diff"; M1_FOUND_MARKER_SOURCE="$best_src"
+  return 0
+}
+_m1_live_blocking_review_marker() { # <head> -> 0 = trusted blocking auto-rail marker at head (or unreadable)
+  local target="${1:-}" comments rec rc=0 assoc cbody sep_assoc=$'\037' sep_rec=$'\036'
+  [ -n "${OR:-}" ] && [ -n "${PR:-}" ] && [ -n "$target" ] || return 1
+  comments="$(gh api "repos/$OR/issues/$PR/comments?per_page=100" --paginate --jq '.[] | "\(.author_association)\u001f\(.body | gsub("[\u001e\u001f]"; ""))" + "\u001e"' 2>/dev/null)" || rc=$?
+  # An unreadable comment surface is not proof the blocking marker is absent; refuse the skip.
+  [ "$rc" -eq 0 ] || return 0
+  [ -n "$comments" ] || return 1
+  while IFS= read -r -d "$sep_rec" rec; do
+    while [[ "$rec" == $'\n'* || "$rec" == $'\r'* ]]; do rec="${rec#?}"; done
+    [ -n "$rec" ] || continue
+    case "$rec" in *"$sep_assoc"*) ;; *) continue ;; esac
+    assoc="${rec%%"$sep_assoc"*}"; cbody="${rec#*"$sep_assoc"}"
+    case "$assoc" in OWNER|MEMBER|COLLABORATOR) ;; *) continue ;; esac
+    case "$cbody" in
+      *"<!-- auto-rail-review:review-found-issues:${target}"*) return 0 ;;
+    esac
+  done <<< "$comments"
+  return 1
+}
+_cc_live_marker_skip() { # 0 = live verified marker covers $HEAD and its surface is licensed
+  local diff ph
+  _m1_live_marker_find "$HEAD" || return 1
+  if _m1_live_blocking_review_marker "$HEAD"; then
+    echo "[merge $PR] live PR clean marker at head=$HEAD exists, but a trusted auto-rail review-found-issues marker for this head is present (or the comment surface was unreadable) — NOT skipping the review on the clean marker; the ordinary review/fix path decides (agent-infra#4919)" >> "$L.log"
+    return 1
+  fi
+  diff="${M1_FOUND_MARKER_DIFF:-}"
+  if ! [[ "$diff" =~ ^[0-9a-f]{64}$ ]]; then
+    ph="$(RECORD_REVIEW_LOCAL_REPO="$REPO" "$RECORDER" --print-diff-hash "$PR" "$OR" 2>/dev/null)" || ph=""
+    case "$ph" in ok$'\t'*) diff="${ph#*$'\t'}" ;; *) diff="" ;; esac
+    [[ "$diff" =~ ^[0-9a-f]{64}$ ]] || {
+      echo "[merge $PR] live PR marker at head=$HEAD is valid but carries no diff= digest and the live diff could not be read — cannot check its surface, so the ordinary review path decides" >> "$L.log"
+      return 1
+    }
+  fi
+  echo "[merge $PR] live PR attestation FOUND for head=$HEAD (${M1_FOUND_MARKER_SOURCE}) — checking its surface before deciding whether a review is owed (agent-infra#4919)" >> "$L.log"
+  _cc_ask "$diff" "$HEAD"
+  case "$CC_RC:$CC_TOKEN" in
+    0:head)
+      echo "[merge $PR] NO REVIEW ORDERED — a verified signed clean marker for head=$HEAD is already on the live PR (${M1_FOUND_MARKER_SOURCE}), and --check-carry licenses the head; skipping the duplicate fresh-context review (agent-infra#4919)" >> "$L.log"
+      declare -F _m1_write_revbail >/dev/null 2>&1 && _m1_write_revbail "live-pr-marker-already-attested"
+      return 0 ;;
+    0:red-base-owned)
+      echo "[merge $PR] NO REVIEW ORDERED — a verified signed clean marker for head=$HEAD is already on the live PR (${M1_FOUND_MARKER_SOURCE}); its red surface is BASE-OWNED (named in the check-carry stderr above), so the review is skipped and the merge path decides (agent-infra#4919)" >> "$L.log"
+      declare -F _m1_write_revbail >/dev/null 2>&1 && _m1_write_revbail "live-pr-marker-already-attested-base-owned-red"
+      return 0 ;;
+    7:red-surface|8:surface-unknown)
+      declare -F _m1_write_revbail >/dev/null 2>&1 && _m1_write_revbail "live-marker-surface-refused:${CC_TOKEN:-unknown}"
+      park "a verified signed clean marker for head=$HEAD is already on the live PR (${M1_FOUND_MARKER_SOURCE}), but --check-carry REFUSED its surface (token='${CC_TOKEN}', rc=$CC_RC). NOTHING WAS MERGED and NO review was ordered — a red build or a failed surface read is not a reason to buy a review. Fix or re-run the failing check(s) / the gh layer, then: rm -f '$O/state/parked-$PR' '$O/state/parkreason-$PR' '$O/state/parkorigin-$PR'"
+      echo "[merge $PR] ABORT: live marker covers head=$HEAD but its surface answer was ${CC_TOKEN} — parked instead of buying a duplicate review" >> "$L.log"
+      exit 3 ;;
+    *)
+      echo "[merge $PR] live PR marker at head=$HEAD was found (${M1_FOUND_MARKER_SOURCE}) but --check-carry answered rc=$CC_RC token=[${CC_TOKEN:-<none>}] (not a licence) — falling through to the ordinary review path" >> "$L.log"
+      return 1 ;;
+  esac
 }
 
 # _cc_rerecord — re-mint THIS record's OWN verdict at the CURRENT head, via the recorder's carry arm
@@ -2071,6 +2229,9 @@ verdict_class() {
 # below this line can end the process without a verdict — the cap kill, a TERM from the reaper, an
 # `exit` on a path this file has not foreseen — and `review_abandoned_record` (EXIT trap) is what
 # turns each of those into a COUNTED failed attempt with its reason instead of a log that just stops.
+if [ "${CC_OWED:-0}" != "1" ] && _cc_live_marker_skip; then
+  CC_OWED=1
+fi
 if [ "${CC_OWED:-0}" = "1" ]; then
   # ── 1b) NO REVIEW IS OWED — AND THE MERGE STILL IS (review of #3037, P0-1) ─────────────────
   # ⛔ THIS IS THE WHOLE POINT OF THE BLOCK ABOVE: skip the 20-40 minute PAID step, not the run.
@@ -2731,7 +2892,12 @@ review_state_clear() {
   # ⛔ AND THE ADVISORY RECORD GOES WITH IT (agent-infra#4241). A verified CLEAN is the LATEST verdict
   # at this head, so a P3-only advisory left by an earlier review here is superseded — keeping it
   # would leave a state file asserting findings that the signed record contradicts.
-  rm -f "$O/state/needsreview-$PR-"* "$O/state/needsfix-$PR-$HEAD" "$O/state/advisory-$PR-$HEAD" "$O/state/fixspend-$PR-$HEAD" "$O/state/transportrefund-$PR-"* "$O/state/revbail-$PR-"* "$O/state/revtransportrefund-$PR-"* "$O/state/reviewcount-$PR" "$O/state/reviewdisp-$PR" 2>/dev/null || true
+  rm -f "$O/state/needsreview-$PR-"* "$O/state/needsfix-$PR-$HEAD" "$O/state/advisory-$PR-$HEAD" "$O/state/fixspend-$PR-$HEAD" "$O/state/transportrefund-$PR-"* "$O/state/revtransportrefund-$PR-"* "$O/state/reviewcount-$PR" "$O/state/reviewdisp-$PR" 2>/dev/null || true
+  # A CC_OWED run did no reviewer work, so a revbail marker it wrote is an owed refund for the
+  # controller's pre-booked attempt — never erase it on the way to the merge path.
+  if [ "${CC_OWED:-0}" != "1" ]; then
+    rm -f "$O/state/revbail-$PR-"* 2>/dev/null || true
+  fi
   # ⛔ THE BOOK IS REMOVED WITH `rm -rf`, NOT `rm -f` (fresh review of #3441, P2). Both readers treat a
   # NON-REGULAR book as corruption (`-e`, coerced to 999999999), and a stray DIRECTORY at this path is
   # the corruption this tree's own remedies name — so the CLEAN-verdict clear is the last automatic exit
@@ -2895,7 +3061,6 @@ case "$LAST" in
     # record-review.sh re-binds a carried record to the LIVE head, so the artifact is keyed to the
     # head the gate will judge; fall back to the reviewed head when that read itself fails.
     [ -n "$LIVE_HEAD" ] || LIVE_HEAD="$HEAD"
-    BODY="$(gh pr view "$PR" --repo "$OR" --json body --jq .body 2>/dev/null)"
     # The signing KEY is resolved exactly as record-review.sh resolves it (env first, then the key
     # file). An ABSENT key is its OWN terminal cause, not a missing post: with no key the recorder
     # posts an UNSIGNED marker, which the gate also rejects — so the park must say so rather than
@@ -2909,13 +3074,9 @@ case "$LAST" in
       MK=""; IFS= read -r MK < "$HOME/.pi/agent/.ai-review-gate-key" || true; MARK_KEY="$MK"
     fi
     MARK_KEY="$(printf '%s' "$MARK_KEY" | tr -d '[:space:]')"
-    # The pattern is ANCHORED to the WHOLE line, and that is what makes the matched line exactly the
-    # text the signer signed: grep returns the ENTIRE line, so an unanchored pattern would return any
-    # prefix or suffix around the marker as well and the HMAC would be computed over the wrong string
-    # (a false park). The anchors are about the BOUNDARIES OF THE SIGNED TEXT — not about straddling:
-    # grep is line-oriented and can never match across two body lines.
-    MARK_CAND="$(printf '%s\n' "$BODY" \
-      | grep -E "^review recorded: reviews/${PR}[.]json verdict=clean @ ${LIVE_HEAD} .*sig=[0-9a-f]{64}$" || true)"
+    # Candidates come from the LIVE PR (body + admitted comments), bound to this PR/repo/LIVE_HEAD;
+    # each candidate line is still verified below before it counts as evidence.
+    MARK_CAND="$(_m1_live_marker_lines "$LIVE_HEAD" 2>/dev/null || true)"
     # ⛔ EVERY candidate line is verified, and ANY one may satisfy the guard — NOT just the first.
     # record-review.sh APPENDS its marker, so a body can carry an EARLIER shape-matching line for
     # this same head (one signed under a key that has since rotated, or left by a body edit) sitting

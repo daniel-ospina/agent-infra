@@ -11,6 +11,5 @@ scripts/pi-reap-worktrees.sh	unquoted-heredoc-backtick	1	#4855 — L1162 <<EOF u
 scripts/install-runner-autoscale-timer.test.sh	parse-error	sha256:e7acc2d359bd4506e133939bc87d05accd5b0247133a1063ea06d07fa3916597	#4855 — L142 unquoted <<SYSTEMCTL_SHIM comment backticks break shfmt parse
 scripts/install-controller-service.test.sh	parse-error	sha256:6772d6e7a10929b319c56c40dbb2957470fcbe2a4845efc27dd009345fc51414	#4866 — L3993 double-quoted backticks break shfmt parse (also unmasks #4855 L224/L235 once fixed)
 scripts/orchestrator-harness/fix-one.sh	parse-error	sha256:a33a622d26705c926ff250f80ecb3098ff4bb1ef8a1cf79007b6bc310672e6ac	#4475 — L1035 double-quoted Python comment contains unescaped backticks
-scripts/orchestrator-harness/test-gates.sh	parse-error	sha256:1a3302d252391ad227749569de4925f9b094205323b1379c08bf88d1fde2f04e	#3176 — L246 double-quoted echo contains unescaped backticks
 scripts/orchestrator-harness/harness-refresh.test.sh	parse-error	sha256:b00150b903b7d9e6c79de861a75c95b80ae8f4392f42926ccc09f66324969720	#4866 — L1398 double-quoted ok() message contains unescaped backticks
 scripts/orchestrator-harness/retired/auto-loop.sh	parse-error	sha256:14287f43e0b96f2b4ba729fa4f339e0ada97d8997fd22627e32bd10aba612173	#4866 — L42 double-quoted python3 -c string contains unescaped backticks
