@@ -6,7 +6,7 @@ doc_status: live
 subjects.team: organisation-design-team
 created: 2026-10-18
 aboutSubjects: organisation-design-team
-aboutObjects: agent-infra, issue-2032, issue-4168, issue-4216, issue-4451, disk-reclaim, uv-cache, runner-cache, git-object-store, lane-venvs, worktrees, systemd
+aboutObjects: agent-infra, issue-2032, issue-4168, issue-4216, issue-4451, issue-4361, disk-reclaim, uv-cache, runner-cache, git-object-store, lane-venvs, worktrees, systemd
 ---
 
 # Disk reaper (#2032)
@@ -33,6 +33,7 @@ the shipped 3600 s was half of it — see the class note below), and the vendor'
 | `runner-cache` | `scripts/reap-runner-cache.sh` (#4168) | the CI runners' per-install **package cache** (`/opt/gh-runner-*/.cache` — **50.1 GB** in one install, ≈**445 GB** across five boxes) plus aged `_work/_temp` and `_diag/*.log`. ⛔ The **cache** is bounded by SIZE, not by liveness: a live install's `.cache` is pruned to `REAP_RC_LIVE_CACHE_CAP_MB` (default = the per-pass cap), oldest entries first, so a busy box (every install with a big cache has a running job) still reclaims — measured 71 GB skipped at 417 MB free before #4216. Every **work** sink (`_work/_temp`, `_diag`) is still skipped whole under a live holder (⛔ though `skipped_live=` does NOT count that install when its `.cache` was pruned — see the record paragraph); an unreadable process census removes nothing and fails closed. Size-bounded (`REAP_RC_MIN_CACHE_MB`, default 256 MB), pressure-gated on its OWN filesystem (`REAP_RC_INSTALL_TRIGGER_FREE_MB`, default 40 GB), age-bounded (`REAP_RC_SCRATCH_DAYS`/`REAP_RC_LOG_DAYS`, default 7 d), and the shared per-box root (`$RUNNER_ROOT/_cache`, reached from the LAYOUT — a discovered install's parent — as well as from `REAP_RC_SHARED_GLOBS`) is pressure-gated by the same dial (`REAP_RC_SHARED_TRIGGER_FREE_MB`, default 40 GB) |
 | `git-pack` | `scripts/reap-git-packs.sh` (#4451) | the checkouts' **`.git/objects/pack`** — **58 GB / 22,147 packs** on pi-cell-5 (22,145 of them `.promisor`), 37 GB on pi-cell-3, 34 GB on pi-cell-1, against 1.7–1.8 GB on the two healthy cells, because those checkouts carry `gc.auto=0` and nothing scheduled ever consolidates the object store. Two phases: **aged orphaned scratch** (`tmp_pack_*` / `tmp_idx_*` / `tmp_rev_*` under `objects/pack`, `tmp_obj_*` under `objects`, older than `REAP_GP_TMP_MIN_AGE_MINUTES`, default 120 — a FRESH one is a live writer's file) and **a cruft-safe repack** (`git repack -d --cruft --cruft-expiration=2.weeks.ago`) gated on `REAP_GP_MAX_PACKS`/`REAP_GP_MAX_PACK_MB` **and** on `REAP_GP_MIN_FREE_MB` free space. ⛔ It NEVER runs `git gc`, `git worktree prune` or `git reflog expire` (measured: `git gc` fails `rc=128` on pi-cell-3 on a stale 0-byte `refs/heads/p1-10360b.lock`, and it prunes worktrees itself), it NEVER un-partializes a `blob:none` clone (`.promisor` packs are consolidated locally, no network), and an unreadable process census removes nothing and fails closed |
 | `docker` | `scripts/reap-docker.sh` (#4165) | Docker's leaked **BuildKit builder** footprint: aged `buildx_buildkit_builder-*` containers (`REAP_DOCKER_BUILDX_MIN_AGE_SECONDS`, default `14400`), dangling `buildx_buildkit_*_state` named volumes (`REAP_DOCKER_VOLUME_MIN_AGE_SECONDS`, default `14400`), anonymous unused volumes on Docker ≥ 23.0 (`REAP_DOCKER_VOLUMES=1` default ON; `--no-volumes` / `REAP_DOCKER_VOLUMES=0` disarms), aged unused images (`REAP_DOCKER_IMAGE_MIN_AGE_HOURS`, default `48`, preserving `label=ci.persist=true`), and aged BuildKit build cache (`REAP_DOCKER_CACHE_MIN_AGE_HOURS`, default `48`). ⛔ Strictly disjoint from `scripts/orchestrator-harness/lane-container-reap.sh` (`fdb-lane-*`, `*-pg`, `*-fdb`, `falkordb*`, `tortoise-ci-*`) and never runs `docker volume prune --all` (which deletes stopped-service named volumes) |
+| `logs` | `scripts/reap-system-logs.sh` (#4361) | the cell's own OS logs: bounds `/var/log/journal` (`journalctl --rotate` + `--vacuum-size=<REAP_LOGS_JOURNAL_MAX_MB>M`, default 256 MB) and truncates oversized syslog-type files IN PLACE (`/var/log/syslog`, `messages`, `kern.log`, `auth.log`, `daemon.log`; `REAP_LOGS_SYSLOG_MAX_MB`, default 256 MB; never `rm`, never follows a symlink). Measured 2026-12-19 on pi-cell-4: 12.6G syslog + 4.1G journal on a 0-byte box; reclaims only above threshold, requires root or `sudo -n`, and reports a named failure when privilege is denied |
 
 
 ## Why one entry point
@@ -1108,6 +1109,28 @@ Docker 23+ changed `docker volume prune -f` to reclaim **anonymous** unused volu
 
 **Fail-closed rules:** missing `docker` binary → `census=absent` (`ok`); daemon stopped with no data root → `census=daemon-stopped` (`abstained`, rc 0); `permission denied` or daemon stopped while Docker's data root still exists on disk → `census=unreadable` / `daemon-stopped-bytes-present` (`fail-closed`, rc 3); zero/sentinel timestamps (`0001-01-01T00:00:00Z`, pre-2000, empty) or unreadable `ps` → kept as `unmeasurable` (`census=partial`). **`df` attribution:** data root (`REAP_DOCKER_ROOT_DIR`, else `/etc/docker/daemon.json` `"data-root"`, else `/var/lib/docker`) is resolved before `df_before`, checked against `SUMMARY root_dir=`, and credited only when `reaped > 0` or `reclaimed_any = 1`.
 `scripts/reap-docker.test.sh` is the class's mutation-checked suite.
+
+## The `logs` class — bounded journal/syslog vacuum (#4361)
+
+Measured on pi-cell-4 on 2026-12-19, at 0 bytes free on `/`: `/var/log/syslog` was 12.6G and
+`/var/log/journal` 4.1G. The manual recovery (`sudo journalctl --vacuum-size=200M` plus
+`sudo truncate -s 0 /var/log/syslog`) reclaimed ~17G and unblocked the box. `scripts/reap-system-logs.sh`
+now owns both sinks as `class=logs`:
+
+* **Journal:** measured with a bounded `du -sk` over `/var/log/journal` and `/run/log/journal`; only
+  above `REAP_LOGS_JOURNAL_MAX_MB` (default 256) does it run `journalctl --rotate` then
+  `journalctl --vacuum-size=<MAX>M`. It never deletes journal files by hand while journald is running.
+* **Syslog files:** only regular files in the allowlist (`/var/log/syslog`, `messages`, `kern.log`,
+  `auth.log`, `daemon.log`) above `REAP_LOGS_SYSLOG_MAX_MB` (default 256) are truncated **in place**
+  with `truncate -s 0` — never `rm`, because the writer holds the inode open. Symlinks and non-regular
+  paths are kept and named.
+* **Privilege:** direct when uid=0, else `sudo -n`; a denied privilege on an over-threshold candidate is
+  `ERR` + `failed=` (exit 4), never a silent skip. A dry run needs no privilege.
+* **Bounded:** every `du`/`journalctl`/`truncate` runs through `scripts/lib/bounded.sh`
+  (`REAP_LOGS_CMD_TIMEOUT_SECONDS`, default 60). An unanswerable size is `unmeasurable=` (exit 3).
+
+Record fields: `verdict_logs`, `freed_mb_logs`, `would_free_mb_logs`, `candidates_logs`, `reaped_logs`,
+`unmeasurable_logs`, `note_logs`. Suite: `scripts/reap-system-logs.test.sh`.
 
 ## Bounded execution — the pass cannot assume GNU `timeout` (#2046)
 

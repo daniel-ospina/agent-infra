@@ -198,6 +198,21 @@ cleanup() {
 }
 trap cleanup EXIT
 
+# ⛔ PIN class=logs TO A HERMETIC STUB FOR EVERY PASSS IN THIS SUITE, exactly like the docker
+# client / runner-cache globs above: several cases run the DEFAULT class list with `--apply`, and the
+# real `reap-system-logs.sh` would inspect (and, over threshold, truncate) the BOX's /var/log. The
+# owner's own suite is scripts/reap-system-logs.test.sh; T71 below drives the REAL owner through the
+# entry point against a fixture.
+mkdir -p "$T/scratch"
+cat > "$T/scratch/logs-stub.sh" <<'LOGSSTUB'
+#!/bin/sh
+printf 'reap-system-logs: SUMMARY class=logs census=ok candidates=0 reaped=0 kept=0 unmeasurable=0 failed=0 freed_mb=0 would_free_mb=0 journal_mb=0 syslog_mb=0 journal_max_mb=256 syslog_max_mb=256\n'
+exit 0
+LOGSSTUB
+chmod +x "$T/scratch/logs-stub.sh"
+SYSTEM_LOGS_REAPER="$T/scratch/logs-stub.sh"
+export SYSTEM_LOGS_REAPER
+
 export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t
 REAL_GIT="$(command -v git)"
 
@@ -4193,6 +4208,68 @@ assert_contains "$(cat "$T/t69/stopped/state/disk-reaper.status" 2>/dev/null)" "
 DISK_REAPER_STATE_DIR="$T/t69/apply/state" bash "$REAPER" --print-status >"$T/t69/print.out" 2>&1
 for _f in verdict_docker candidates_docker reaped_docker unmeasurable_docker note_docker freed_mb_docker; do
     assert_contains "$(cat "$T/t69/print.out")" "$_f=" "T69 --print-status renders $_f (written every pass, so it must be printable)"
+done
+
+# ── T71: `class=logs` reaches the ENTRY POINT — delegation, record fields, print-status (#4361) ──
+# The owner's own policy is pinned by scripts/reap-system-logs.test.sh; this row drives the REAL owner
+# through the entry point over a fixture (never the box's /var/log) and asserts the wiring.
+ENVNAME=t71
+T71="$T/t71"; mkdir -p "$T71/bin" "$T71/fx/journal"
+: > "$T71/fx/syslog"
+printf '%s\t%s\n%s\t%s\n' "$T71/fx/journal" 307200 "$T71/fx/syslog" 614400 > "$T71/du.map"
+cat > "$T71/bin/du" <<'SH'
+#!/bin/sh
+p=""; for a in "$@"; do case "$a" in -*) ;; *) p="$a" ;; esac; done
+v="$(awk -F'\t' -v p="$p" '$1 == p { print $2; exit }' "$REAP_T71_DU_MAP" 2>/dev/null)"
+[ -n "$v" ] || exit 1
+printf '%s\t%s\n' "$v" "$p"
+SH
+cat > "$T71/bin/journalctl" <<'SH'
+#!/bin/sh
+for a in "$@"; do
+  case "$a" in
+    --vacuum-size=*) mb="${a#--vacuum-size=}"; mb="${mb%M}"
+      awk -F'\t' -v OFS='\t' -v p="$REAP_T71_JOURNAL" -v k="$((mb * 1024))" '$1 == p { $2 = k } { print }' "$REAP_T71_DU_MAP" > "$REAP_T71_DU_MAP.tmp" && mv -f "$REAP_T71_DU_MAP.tmp" "$REAP_T71_DU_MAP" ;;
+  esac
+done
+exit 0
+SH
+cat > "$T71/bin/truncate" <<'SH'
+#!/bin/sh
+[ "$1" = "-s" ] && [ "$2" = 0 ] && shift 2
+f="${1:-}"; [ -n "$f" ] && : >"$f"
+awk -F'\t' -v OFS='\t' -v p="$f" '$1 == p { $2 = 0 } { print }' "$REAP_T71_DU_MAP" > "$REAP_T71_DU_MAP.tmp" && mv -f "$REAP_T71_DU_MAP.tmp" "$REAP_T71_DU_MAP"
+exit 0
+SH
+cat > "$T71/bin/sudo" <<'SH'
+#!/bin/sh
+[ "$1" = "-n" ] && shift
+exec "$@"
+SH
+cat > "$T71/df" <<'SH'
+#!/bin/sh
+c="$0.calls"; n=$(cat "$c" 2>/dev/null || printf 0); n=$((n + 1)); printf '%s' "$n" >"$c"
+printf 'Filesystem 1024-blocks Used Available Capacity Mounted on\n'
+printf 'fixture 999999999 0 %s 0%% /\n' "$(( 50000000 + n * 102400 ))"
+SH
+chmod +x "$T71/bin"/* "$T71/df"
+OUT="$(SYSTEM_LOGS_REAPER="$HERE/reap-system-logs.sh" \
+    REAP_T71_DU_MAP="$T71/du.map" REAP_T71_JOURNAL="$T71/fx/journal" \
+    REAP_LOGS_JOURNAL_DIRS="$T71/fx/journal" REAP_LOGS_FILES="$T71/fx/syslog" \
+    REAP_LOGS_JOURNAL_MAX_MB=100 REAP_LOGS_SYSLOG_MAX_MB=100 \
+    REAP_LOGS_DU_BIN="$T71/bin/du" REAP_LOGS_JOURNALCTL_BIN="$T71/bin/journalctl" \
+    REAP_LOGS_TRUNCATE_BIN="$T71/bin/truncate" REAP_LOGS_SUDO_BIN="$T71/bin/sudo" \
+    DF_BIN="$T71/df" run_reaper --apply --only logs 2>&1)"; RC=$?
+assert_eq "$RC" "0" "T71 an armed class=logs pass through the entry point exits 0 (rc=$RC)"
+assert_contains "$OUT" "class=logs rc=0 verdict=ok mode=apply" "T71 the entry point reports the logs class line"
+ST71="$(cat "$T/$ENVNAME/state/disk-reaper.status" 2>/dev/null)"
+assert_contains "$ST71" "verdict_logs=ok" "T71 the record carries verdict_logs=ok"
+assert_contains "$ST71" "candidates_logs=2" "T71 the record carries candidates_logs=2"
+assert_contains "$ST71" "reaped_logs=2" "T71 the record carries reaped_logs=2"
+assert_contains "$ST71" "freed_mb_logs=100" "T71 the df delta is attributed to class=logs"
+DISK_REAPER_STATE_DIR="$T/$ENVNAME/state" bash "$REAPER" --print-status >"$T71/print.out" 2>&1
+for _f in verdict_logs candidates_logs reaped_logs unmeasurable_logs note_logs freed_mb_logs would_free_mb_logs; do
+    assert_contains "$(cat "$T71/print.out")" "$_f=" "T71 --print-status renders $_f"
 done
 
 # ── T70: broken box-cache-guard retired cleanly in $UNIT_DIR, DRY_RUN-safe, bash -c preserved ────
