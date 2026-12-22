@@ -15936,7 +15936,7 @@ assert_eq "$(cat "$T/rc-4704-wuid" 2>/dev/null || echo 99)" "0" "#4704 a scope m
 # cannot shed it with setsid(2) + env -u KIND. Counter-control: a non-matching scope name passes.
 _cgbase=""
 if [ -r /proc/self/cgroup ]; then # portability-ok: cgroup v2 identity boundary is Linux-only; guarded by readability
-    _cgpath="$(awk -F: '$1=="0" && $2=="" {print $3; exit}' /proc/self/cgroup 2>/dev/null || true)"
+    _cgpath="$(awk -F: '$1=="0" && $2=="" {print $3; exit}' /proc/self/cgroup 2>/dev/null || true)" # portability-ok: guarded by the /proc readability test above
     if [ -n "$_cgpath" ] && [ -d "/sys/fs/cgroup$_cgpath" ] && [ -w "/sys/fs/cgroup$_cgpath" ]; then
         _cgbase="/sys/fs/cgroup$_cgpath"
     fi

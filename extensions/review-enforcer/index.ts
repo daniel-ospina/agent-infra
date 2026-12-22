@@ -2124,7 +2124,7 @@ function inspectPrfixScriptFile(path: string): string | null {
   }
 }
 
-function prfixScan(command: string, vars: Map<string, string>, depth: number, inScript = false, positional: string[] = []): string | null {
+function prfixScan(command: string, vars: Map<string, string>, depth: number, inScript = false, positional: string[] = [], argZero = ""): string | null {
   if (depth > 8) return null;
   const masked = maskHeredocData(inScript ? stripShellComments(command) : command);
   if (!inScript && countMergeVerbs(masked) > 0) return "a `gh pr merge` invocation";
@@ -2139,9 +2139,9 @@ function prfixScan(command: string, vars: Map<string, string>, depth: number, in
     const w = dequote(raw);
     return /^\$['"]/.test(raw) ? w.replace(/^\$/, "") : w;
   };
-  const recurse = (rawPayload: string, pos: string[] = positional): string | null => {
+  const recurse = (rawPayload: string, pos: string[] = positional, zero: string = argZero): string | null => {
     if (!rawPayload.trim()) return null;
-    return prfixScan(expandVars(rawPayload), vars, depth + 1, inScript, pos);
+    return prfixScan(expandVars(rawPayload), vars, depth + 1, inScript, pos, zero);
   };
   const scan = scanTokens(masked, { stripRepo: false });
   // Offsets in `scan` are length-preserving vs masked (only the rail path is
@@ -2170,14 +2170,17 @@ function prfixScan(command: string, vars: Map<string, string>, depth: number, in
   };
   const positionalAll = /^\$(?:@|\*|\{@\}|\{\*\})$/;
   const positionalAt = /\$(?:@|\*|\{@\}|\{\*\})/g;
+  const argZeroAt = /\$(?:0|\{0\})/g;
   const expandPositionalWords = (word: string): string[] => {
-    if (positional.length === 0) return [word];
+    if (positional.length === 0 && !argZero) return [word];
+    if (argZero && /^\$(?:0|\{0\})$/.test(word)) return [argZero];
     if (positionalAll.test(word)) return positional.slice();
     if (!/\$(?:[0-9]|\{[0-9]+\}|@|\*|\{@\}|\{\*\})/.test(word)) return [word];
     const replaced = word.replace(/\$\{([0-9]+)\}|\$([0-9]+)/g, (_m, a: string | undefined, b: string | undefined) => {
       const idx = Number(a ?? b);
+      if (idx === 0) return argZero;
       return positional[idx - 1] ?? "";
-    }).replace(positionalAt, positional.join(" "));
+    }).replace(argZeroAt, argZero).replace(positionalAt, positional.join(" "));
     return [replaced];
   };
   const assignmentRe = /^[A-Za-z_][A-Za-z0-9_]*(?:\[[^\]]*\])?\+?=/;
@@ -2411,9 +2414,10 @@ function prfixScan(command: string, vars: Map<string, string>, depth: number, in
           // the rest are $1/$@ (bash(1) Invoking Bash). Pass them into the payload scan so a
           // positional-argv wrapper (`bash -c '"$@"' _ gh pr merge ...`) is read as the command
           // it runs rather than as the literal `$@` the old slice stopped at.
+          const arg0 = words[k + 1] ?? "";
           const posArgs = words.slice(k + 2);
           if (payload.trim()) {
-            const inner = recurse(payload, posArgs);
+            const inner = recurse(payload, posArgs, arg0);
             if (inner) return inner;
           }
           break;
