@@ -33,7 +33,7 @@
 1. Add import-time scheduler guard directory/stubs (`crontab`, `launchctl`, `systemctl`) after the existing import-time pins in `scripts/orchestrator-harness/runner_autoscale.test.py`; pin `RUNNER_AUTOSCALE_CRONTAB` and prepend the guard dir to `PATH`; register `atexit` cleanup.
 2. Add `RUNNER_AUTOSCALE_CRONTAB` to `Box.env` so a subprocess never inherits an unpinned crontab path; update header hermeticity note.
 3. Add `_scheduler_violations()` helper and have `run_tests()` consume/check it after each case so any violation fails that case loudly.
-4. Add `@test("T74 ...")` guard case: asserts `shutil.which` resolves the three guard stubs, `RUNNER_AUTOSCALE_CRONTAB` is the guard, benign `crontab -l` succeeds without violation, and mutation attempts (`crontab -`, `launchctl bootstrap`, `systemctl enable --now`) return 99 and log `TEST VIOLATION` to an override file; asserts no ambient violations exist.
+4. Add `@test("T74 ...")` guard case: asserts `shutil.which` resolves the three guard stubs, `RUNNER_AUTOSCALE_CRONTAB` is the guard, benign `crontab -l` succeeds without violation, absolute and bare-PATH mutation attempts (`crontab -`, `launchctl bootstrap`, `systemctl enable --now`) return 99 and log `TEST VIOLATION` to an override file, a synthetic leaky case fails `run_tests()` while a clean one passes, the default gate crontab arm works with the env seam unset, and cleanup uses `_force_rmtree`.
 5. Run the full suite with `--mutations` until green; verify T74 FAILS when the guard is disabled (mutation proof), then restore.
 6. Commit and push; open PR `Closes #4910`; fresh-context code review, record evidence at final head, wait/check CI.
 
@@ -41,9 +41,9 @@
 **Class:** code
 **Risk surface** — what this change can break, each with the check that would catch it:
 - R1 The guard test's PATH prepend breaks a suite that legitimately resolves `systemctl`/`launchctl` from the host → caught by full `runner_autoscale.test.sh` (plain + mutations), which exercises every case.
-- R2 A test in the suite actually attempts a scheduler mutation and is now silently swallowed → caught by the per-case violation-log check (T74 seeds a synthetic ambient violation and asserts the shared check helper returns it / clears it), the loud exit-99 stub stderr, and `run_tests()` failing the case on any entry.
+- R2 A test in the suite actually attempts a scheduler mutation and is now silently swallowed → caught by the per-case violation-log check (T74 seeds a synthetic leaky case and asserts `run_tests()` FAILS it, a clean case passes, and the helper consumes a seeded entry), the loud exit-99 stub stderr, and `run_tests()` failing the case on any pre-case or in-case entry.
 - R3 The guard test is vacuous (passes because the stubs are never wired) → caught by T74 invoking each stub and asserting rc 99 + violation record, and by the mutation proof removing the pins.
-- R4 The guard introduces an import-time write into the checkout → caught by existing T53 (asserts no new bytecode under the module dir); the guard dir itself lives only under `tempfile.mkdtemp`, with `atexit` cleanup as best-effort mitigation (not asserted by a case).
+- R4 The guard introduces an import-time write into the checkout → caught by existing T53 (asserts no new bytecode under the module dir); cleanup goes through `_force_rmtree` (loud on failure, same path T54 pins) for the probe/home dirs and the import-time atexit guard dir.
 
 **Out of scope — must NOT be raised** (note, file, do not chase):
 - pre-existing defects outside the diff · style/prose preference with no behaviour change

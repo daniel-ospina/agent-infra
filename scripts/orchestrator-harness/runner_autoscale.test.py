@@ -241,6 +241,30 @@ os.environ.setdefault(
     "RUNNER_AUTOSCALE_SYSTEM_UNIT_DIR", os.path.join(tempfile.gettempdir(), "runnerauto-no-system-units")
 )
 
+
+def _force_rmtree(path: str) -> None:
+    """Remove a tree, REPAIRING permissions as it goes — never a silent false success.
+
+    `shutil.rmtree(..., ignore_errors=True)` reported success while leaving the tree (see
+    `Box.destroy`), and a retry hook cannot be written against `rmtree`'s own callbacks: `os.open`,
+    `os.scandir`, `os.unlink` and `os.rmdir` all arrive at the SAME `onexc`, so `func(path)` is not
+    even callable for two of them (measured: `TypeError: open() missing required argument 'flags'`).
+    So the tree is made reachable FIRST — directories TOP-DOWN, which is what lets the walk descend
+    into a mode-000 parent — and then removed with `rmtree`'s errors LEFT ON, so a second failure is
+    loud rather than absorbed.
+    """
+    for base, dirs, _files in os.walk(path, topdown=True, onerror=lambda _exc: None):
+        for name in dirs:
+            try:
+                os.chmod(os.path.join(base, name), 0o700)
+            except OSError:
+                pass
+    try:
+        shutil.rmtree(path)
+    except OSError as exc:
+        print(f"   ! could not remove fixture path {path}: {exc}", file=sys.stderr)
+
+
 # ⛔ SCHEDULER BINARIES ARE PINNED AT IMPORT, FAIL-CLOSED (agent-infra#4910).
 # `gate_scheduler_present()` falls back to the ambient `crontab` when `RUNNER_AUTOSCALE_CRONTAB` is
 # unset (`runner_autoscale.py:1323`), and a future case could reach the host `systemctl`/`launchctl`
@@ -297,7 +321,7 @@ SYSTEMCTL_GUARD = _write_scheduler_stub(
 os.environ["RUNNER_AUTOSCALE_CRONTAB"] = CRONTAB_GUARD
 _old_path = os.environ.get("PATH", "")
 os.environ["PATH"] = os.pathsep.join([SCHEDULER_GUARD_DIR, _old_path]) if _old_path else SCHEDULER_GUARD_DIR
-atexit.register(shutil.rmtree, SCHEDULER_GUARD_DIR, ignore_errors=True)
+atexit.register(_force_rmtree, SCHEDULER_GUARD_DIR)
 
 
 def _take_scheduler_violations() -> list[str]:
@@ -333,29 +357,6 @@ class Failure(AssertionError):
 def check(cond, msg):
     if not cond:
         raise Failure(msg)
-
-
-def _force_rmtree(path: str) -> None:
-    """Remove a tree, REPAIRING permissions as it goes — never a silent false success.
-
-    `shutil.rmtree(..., ignore_errors=True)` reported success while leaving the tree (see
-    `Box.destroy`), and a retry hook cannot be written against `rmtree`'s own callbacks: `os.open`,
-    `os.scandir`, `os.unlink` and `os.rmdir` all arrive at the SAME `onexc`, so `func(path)` is not
-    even callable for two of them (measured: `TypeError: open() missing required argument 'flags'`).
-    So the tree is made reachable FIRST — directories TOP-DOWN, which is what lets the walk descend
-    into a mode-000 parent — and then removed with `rmtree`'s errors LEFT ON, so a second failure is
-    loud rather than absorbed.
-    """
-    for base, dirs, _files in os.walk(path, topdown=True, onerror=lambda _exc: None):
-        for name in dirs:
-            try:
-                os.chmod(os.path.join(base, name), 0o700)
-            except OSError:
-                pass
-    try:
-        shutil.rmtree(path)
-    except OSError as exc:
-        print(f"   ! could not remove fixture path {path}: {exc}", file=sys.stderr)
 
 
 def contains(haystack, needle, what):
@@ -3469,8 +3470,25 @@ def t74_scheduler_surfaces_fail_closed():
             body = Path(probe_viol).read_text(encoding="utf-8")
             for needle in ("crontab -", "launchctl bootstrap", "systemctl enable"):
                 check(needle in body, f"the violation probe log must record {needle!r}: {body!r}")
+            # PATH interception end-to-end: bare names reach the guard, never a host binary.
+            bare_env = dict(probe_env)
+            bare_env.pop("RUNNER_AUTOSCALE_CRONTAB", None)
+            for argv, needle in (
+                (["crontab", "-"], "crontab -"),
+                (["launchctl", "bootstrap", "gui/501", "/tmp/x.plist"], "launchctl bootstrap"),
+                (["systemctl", "enable", "--now", "x.timer"], "systemctl enable"),
+            ):
+                proc = subprocess.run(argv, env=bare_env, capture_output=True, text=True)
+                check(proc.returncode == 99, f"bare {argv[0]} must resolve the guard (rc=99), got {proc.returncode}")
+                check(
+                    "TEST VIOLATION" in proc.stderr,
+                    f"bare {argv[0]} must fail loudly, got stderr {proc.stderr!r}",
+                )
+            body2 = Path(probe_viol).read_text(encoding="utf-8")
+            for needle in ("crontab -", "launchctl bootstrap", "systemctl enable"):
+                check(needle in body2, f"the PATH violation probe must record {needle!r}: {body2!r}")
         finally:
-            shutil.rmtree(probe_dir, ignore_errors=True)
+            _force_rmtree(probe_dir)
         # The per-case checker run_tests() calls must consume a seeded violation (non-vacuous).
         Path(SCHEDULER_VIOLATIONS).write_text("synthetic escaped mutation\n", encoding="utf-8")
         got = _take_scheduler_violations()
@@ -3479,6 +3497,29 @@ def t74_scheduler_surfaces_fail_closed():
             f"the violation checker must return the seeded entry, got {got}",
         )
         check(_take_scheduler_violations() == [], "the violation log must clear after one read")
+        # …and the run_tests() per-case hook itself must fail a synthetic leaking case (non-vacuous).
+        import contextlib
+        import io
+
+        tests_before = list(TESTS)
+
+        def _leaky_case():
+            Path(SCHEDULER_VIOLATIONS).write_text("synthetic escaped mutation\n", encoding="utf-8")
+
+        def _clean_case():
+            return None
+
+        try:
+            TESTS.append(("T99 synthetic leaky case", _leaky_case))
+            with contextlib.redirect_stdout(io.StringIO()):
+                leaked_ok = run_tests(only="T99")
+            check(leaked_ok is False, "run_tests() must FAIL a case whose scheduler violation log is non-empty")
+            TESTS[-1] = ("T99 synthetic clean case", _clean_case)
+            with contextlib.redirect_stdout(io.StringIO()):
+                clean_ok = run_tests(only="T99")
+            check(clean_ok is True, "run_tests() must PASS a clean synthetic case")
+        finally:
+            TESTS[:] = tests_before
         # Sibling backends: Box pins HOME, unit dir, systemctl stub and crontab guard.
         box = Box("sched-guard")
         try:
@@ -3499,16 +3540,16 @@ def t74_scheduler_surfaces_fail_closed():
         try:
             os.environ["RUNNER_AUTOSCALE_HOME"] = home
             os.environ.pop("RUNNER_AUTOSCALE_GATE_SCHEDULER", None)
-            os.environ["RUNNER_AUTOSCALE_CRONTAB"] = CRONTAB_GUARD
+            os.environ.pop("RUNNER_AUTOSCALE_CRONTAB", None)  # prove the bare-PATH fallback
             before = Path(SCHEDULER_CALLS).read_text(encoding="utf-8") if os.path.exists(SCHEDULER_CALLS) else ""
             check(ra.gate_scheduler_present() is False, "an empty fixture home has no scheduled gate")
             after = Path(SCHEDULER_CALLS).read_text(encoding="utf-8") if os.path.exists(SCHEDULER_CALLS) else ""
             check(
                 after.count("crontab -l") > before.count("crontab -l"),
-                "the default crontab arm must go through the fail-closed guard stub",
+                "the default crontab arm must go through the fail-closed PATH guard stub",
             )
         finally:
-            shutil.rmtree(home, ignore_errors=True)
+            _force_rmtree(home)
 
 
 @test("T36 an install this account cannot INSPECT is UNMEASURABLE — never a traceback")
@@ -6561,7 +6602,15 @@ def run_tests(only=None):
     for case_id, fn in TESTS:
         if only and case_id.split()[0] != only:
             continue
-        _take_scheduler_violations()  # a stale entry from a crashed case must not attach to this one
+        pre = _take_scheduler_violations()
+        if pre:
+            failed += 1
+            print(f"  FAIL {case_id}")
+            print(
+                "       Failure: scheduler guard recorded a host mutation attempt before this case: "
+                + "; ".join(pre)
+            )
+            continue
         try:
             fn()
             violations = _take_scheduler_violations()
