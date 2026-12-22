@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/prd-daniel-ospina-tortoise-17051.log"
+    },
+    {
+      "kind": "branch",
+      "value": "docs/16265-reconcile-trust-pages"
+    },
+    {
+      "kind": "sha",
+      "value": "bf71a3a50b445dfc27f34b63cf93603fd7f69fd1"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/prd-17051"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 617,
+  "ended_at": 1797906570,
+  "exit_code": 0,
+  "heartbeat_at": 1797906570,
+  "host": "pi-cell-2",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "pi-cell-2.kprfix-prd-daniel-ospina-tortoise-17051-1797905953-p3984271-b9d532f9",
+  "lease_until": 1797943170,
+  "pid": 3984271,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797905953,
+  "state": "DONE",
+  "tag": "prd-daniel-ospina-tortoise-17051",
+  "worktree": "/home/cmux/tortoise/.worktrees/prd-17051"
+}
