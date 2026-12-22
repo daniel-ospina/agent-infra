@@ -3479,7 +3479,7 @@ KEEP_STATE=0
 run_gate cooldown-octal GH_QUEUED=5 GH_FALLBACK_N=0 CI_GATE_NOTIFY_COOLDOWN_S=default --
 KEEP_STATE=1
 run_gate cooldown-octal GH_QUEUED=12 GH_FALLBACK_N=0 CI_GATE_NOTIFY_COOLDOWN_S=08 --
-assert_contains "$OUT" "alert SUPPRESSED" "(c9) a leading-zero cooldown knob ('08') falls back to the shipped 900 s"
+assert_contains "$OUT" "alert SUPPRESSED: 900s cooldown" "(c9) a leading-zero cooldown knob ('08') falls back to the shipped 900 s (the log names the EFFECTIVE 900 s, not 8)"
 assert_eq "$(grep -c ':rotating_light:' "$STATE_DIR/orchestrator-inbox.log" 2>/dev/null || true)" "1" "(c9) …so the second ping is suppressed"
 KEEP_STATE=0
 
