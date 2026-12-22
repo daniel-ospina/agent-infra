@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/fix-17080-dash-ux.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/17080-dashboard-shell-ux-fixes"
+    },
+    {
+      "kind": "sha",
+      "value": "2fb80b0cca50dbfe00acafeb5921d3ff55edee46"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise-legacy-20261105/.worktrees/fix-17080-dash-ux"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 2249,
+  "ended_at": 1797969056,
+  "exit_code": 0,
+  "heartbeat_at": 1797969056,
+  "host": "pi-cell-2",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-2.kbg-fix-17080-dash-ux-1797966807-p3918943-9b4fdc52",
+  "lease_until": 1798005656,
+  "pid": 3918943,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797966807,
+  "state": "DONE",
+  "tag": "fix-17080-dash-ux",
+  "worktree": "/home/cmux/tortoise-legacy-20261105/.worktrees/fix-17080-dash-ux"
+}
