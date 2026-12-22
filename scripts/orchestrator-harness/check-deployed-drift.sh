@@ -957,7 +957,12 @@ case "$RECORD_KIND" in
         for _f in "$_pinh"/*.sh; do
           [ -f "$_f" ] || continue
           _b="${_f##*/}"; _pincount=$((_pincount + 1))
-          if [ ! -f "$O/$_b" ] || ! cmp -s "$_f" "$O/$_b"; then _pinok=0; break; fi
+          [ -f "$O/$_b" ] || { _pinok=0; break; }
+          if [ ! -r "$_f" ] || [ ! -r "$O/$_b" ]; then
+            brk "cannot read $_f or $O/$_b — the live pin comparison cannot be performed (never a pass)"
+            _pinok=2; break
+          fi
+          cmp -s "$_f" "$O/$_b" || { _pinok=0; break; }
         done
         if [ "$_pinok" = 1 ]; then
           for _of in "$O"/*.sh; do
@@ -972,7 +977,17 @@ case "$RECORD_KIND" in
           for _of in "$O"/*.py "$O"/*.mjs "$O"/gh-app-token "$O"/gh-rest/gh "$O"/gh-limit/gh; do
             [ -f "$_of" ] || continue
             _ob="${_of#$O/}"
-            if [ -f "$_pinh/$_ob" ] && cmp -s "$_of" "$_pinh/$_ob"; then continue; fi
+            if [ ! -r "$_of" ]; then
+              brk "cannot read $_of — the live pin comparison cannot be performed (never a pass)"
+              _pinok=2; break
+            fi
+            if [ -f "$_pinh/$_ob" ]; then
+              if [ ! -r "$_pinh/$_ob" ]; then
+                brk "cannot read $_pinh/$_ob — the live pin comparison cannot be performed (never a pass)"
+                _pinok=2; break
+              fi
+              if cmp -s "$_of" "$_pinh/$_ob"; then continue; fi
+            fi
             if git -C "$REPO" show "$TIP:$REL/$_ob" > "$TMPD/extra-want" 2>/dev/null && cmp -s "$_of" "$TMPD/extra-want"; then continue; fi
             _pinok=0; break
           done

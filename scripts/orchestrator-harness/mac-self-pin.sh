@@ -84,6 +84,7 @@ HARNESS_PIN="${HARNESS_PIN:-$_HOME/.pi/agent/state/HARNESS-PIN}"
 PLIST="${MAC_SELF_PIN_PLIST:-$_HOME/Library/LaunchAgents/com.eldato.orchestrator-loop.plist}"
 SUPERVISOR="${MAC_SELF_PIN_SUPERVISOR:-$REPO/scripts/cloud-cell-supervisor.sh}"
 FETCH="${MAC_SELF_PIN_FETCH:-1}"
+case "$FETCH" in 0|1) ;; *) fatal "MAC_SELF_PIN_FETCH must be 0 or 1 (got '$FETCH')" ;; esac
 NO_PLIST="${MAC_SELF_PIN_NO_PLIST:-0}"
 
 git -C "$REPO" rev-parse --git-dir >/dev/null 2>&1 || fatal "$REPO is not a git checkout"
@@ -418,7 +419,7 @@ if [ "$PROV_COMMIT_VAL" != "$TARGET" ]; then
   fatal "the deploy verified but $O/.harness-provenance names ${PROV_COMMIT_VAL:-<absent>}, not $TARGET_SHORT — refusing to advance live pin records (left at their pre-run values)"
 fi
 
-# ── 4. write the pin dir + sha records atomically, only after the sync verified ────────────────
+# ── 4. stage the three pin records, then install them with compensating rollback (rollback failure is reported INCOMPLETE), only after the sync verified ──
 PIN_RECORD_TOUCHED=1
 if ! write_records_target; then
   if rollback_records_pre; then _rb="prior records restored"; else _rb="rollback was INCOMPLETE — restore the pin records manually"; fi

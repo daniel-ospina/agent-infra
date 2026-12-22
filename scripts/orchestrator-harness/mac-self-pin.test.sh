@@ -224,6 +224,25 @@ run
 ck "a plist ORCH_ENTRY naming a missing entry makes repair fail (non-zero)" "$([ "$RC" -ne 0 ] && echo 0 || echo 1)"
 ck "…naming the missing entry path" "$(qF "missing-entry.sh" "$OUT" && echo 0 || echo 1)"
 printf '%s\n' "$PLIST_SAVE" > "$PLIST"
+# A stale plist whose resolver would read a DIFFERENT pin record must not be rewritten/certified.
+PLIST_MISMATCH="$T/plist-mismatch.plist"
+cp "$PLIST" "$PLIST_MISMATCH"
+sed 's|<string>'"$O"'/orch-pin-exec.sh</string>|<string>'"$SHOME"'/harness/90029642b4a4/scripts/orchestrator-harness/launchd-controller.sh</string>|' "$PLIST_MISMATCH" > "$PLIST_MISMATCH.tmp" && mv "$PLIST_MISMATCH.tmp" "$PLIST_MISMATCH"
+sed 's|<string>'"$SHOME"'/.harness-path</string>|<string>'"$SHOME"'/other-harness-path</string>|' "$PLIST_MISMATCH" > "$PLIST_MISMATCH.tmp" && mv "$PLIST_MISMATCH.tmp" "$PLIST_MISMATCH"
+PLIST_MISMATCH_BEFORE="$(cat "$PLIST_MISMATCH")"
+OUT="$(env -u CELL_HOME -u HARNESS -u HARNESS_REPO -u HARNESS_REF \
+  -u MAC_SELF_PIN_NO_PLIST -u MAC_SELF_PIN_FETCH -u MAC_SELF_PIN_PLIST \
+  -u ORCH_ENTRY -u HARNESS_PIN -u HARNESS_PIN_DIR \
+  HOME="$SHOME" O="$O" MAC_SELF_PIN_REPO="$R" \
+  HARNESS_PIN_DIR="$SHOME/harness" HARNESS_PIN_FILE="$SHOME/.harness-path" \
+  HARNESS_PIN="$SHOME/.pi/agent/state/HARNESS-PIN" \
+  MAC_SELF_PIN_PLIST="$PLIST_MISMATCH" MAC_SELF_PIN_SUPERVISOR="$R/scripts/cloud-cell-supervisor.sh" \
+  MAC_SELF_PIN_CELL_HOME="$SHOME" MAC_SELF_PIN_FETCH=0 \
+  bash "$SELF" 2>&1)"; RC=$?
+ck "a stale plist whose resolver reads a different pin record is refused (non-zero)" "$([ "$RC" -ne 0 ] && echo 0 || echo 1)"
+ck "…naming both the plist record and the record this run wrote" \
+   "$(if qF "$SHOME/other-harness-path" "$OUT" && qF "$SHOME/.harness-path" "$OUT"; then echo 0; else echo 1; fi)"
+ck "…and leaves the plist byte-identical" "$([ "$(cat "$PLIST_MISMATCH")" = "$PLIST_MISMATCH_BEFORE" ] && echo 0 || echo 1)"
 
 echo
 echo "── §4 an ABSENT legacy stamp is not invented by a sync ──"
