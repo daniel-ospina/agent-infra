@@ -949,6 +949,23 @@ out="$(run_merge FAKE_CC_TOKEN=fresh FAKE_CC_RC=1 FAKE_MINT_MARKER=1)"
 rc=0; [ "$(pi_calls)" = "1" ] || { rc=1; note "pi_calls=$(pi_calls) — a wrong-repo/wrong-head/non-clean marker skipped the paid review"; }
 ck "wrong-repo, wrong-head and non-clean signed markers do NOT skip the paid review" $rc
 
+# Shallow-clean verdicts (clean-low / clean-micro) and a marker for another PR must NOT skip the review.
+mkmrg; mkrecorder; write_record "$OLDH" clean
+sign_text "review recorded: reviews/$PR.json verdict=clean-low @ $HEAD diff=$DIFF_H (acme/widget)" >> "$MRG/pr-body"
+sign_text "review recorded: reviews/$PR.json verdict=clean-micro @ $HEAD diff=$DIFF_H (acme/widget)" >> "$MRG/pr-body"
+sign_text "review recorded: reviews/8.json verdict=clean @ $HEAD diff=$DIFF_H (acme/widget)" >> "$MRG/pr-body"
+out="$(run_merge FAKE_CC_TOKEN=fresh FAKE_CC_RC=1 FAKE_MINT_MARKER=1)"
+rc=0; [ "$(pi_calls)" = "1" ] || { rc=1; note "pi_calls=$(pi_calls) — a clean-low/clean-micro/foreign-PR marker skipped the paid review"; }
+ck "clean-low, clean-micro and another-PR signed markers do NOT skip the paid review" $rc
+
+# Repo matching is case-insensitive (GitHub owner/repo names are).
+mkmrg; mkrecorder; write_record "$OLDH" clean
+sign_text "review recorded: reviews/$PR.json verdict=clean @ $HEAD diff=$DIFF_H (ACME/Widget)" >> "$MRG/pr-body"
+out="$(run_merge FAKE_CC_TOKEN=fresh FAKE_CC_RC=1)"
+rc=0; [ "$(pi_calls)" = "0" ] || { rc=1; note "pi_calls=$(pi_calls) — a differently-cased repo marker was not accepted"; }
+rc=0; rail_ran || { rc=1; note "the rail NEVER RAN for a case-insensitive repo match"; }
+ck "a signed marker with differently-cased owner/repo is still admitted (case-insensitive)" $rc
+
 # A trusted-author comment with the blocking auto-rail review-found-issues marker at HEAD must NOT be
 # bypassed by a clean marker in the body.
 mkmrg; mkrecorder; write_record "$OLDH" clean
