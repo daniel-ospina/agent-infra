@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/w-16303-corrects-restore.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/16303-corrects-table-restore"
+    },
+    {
+      "kind": "sha",
+      "value": "8887ed55c5075d21426835266ef178eba5cdb221"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/w-16303-corrects-restore"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 4200,
+  "duration_s": 686,
+  "ended_at": 1798052967,
+  "exit_code": 0,
+  "heartbeat_at": 1798052967,
+  "host": "pi-cell-1",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-1.kbg-w-16303-corrects-restore-1798052281-p526736-0390038d",
+  "lease_until": 1798057167,
+  "pid": 526736,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1798052281,
+  "state": "DONE",
+  "tag": "w-16303-corrects-restore",
+  "worktree": "/home/cmux/tortoise/.worktrees/w-16303-corrects-restore"
+}
