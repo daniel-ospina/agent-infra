@@ -4890,9 +4890,10 @@ git init --bare -q -b main "$T4672/origin.git"
 git clone -q "$T4672/origin.git" "$T4672/repo"
 git -C "$T4672/repo" config user.email test@example.invalid
 git -C "$T4672/repo" config user.name Test
-mkdir -p "$T4672/repo/scripts"
+mkdir -p "$T4672/repo/scripts" "$T4672/repo/extensions/shared"
 REPO_SRC_4672="$(cd "$(dirname "$0")/.." && pwd)"
 cp "$REPO_SRC_4672/scripts/sync-tortoise-skills.mjs" "$REPO_SRC_4672/scripts/sync-tortoise-skills-fs.py" "$REPO_SRC_4672/scripts/frontmatter-validate.mjs" "$T4672/repo/scripts/"
+cp "$REPO_SRC_4672/extensions/shared/verdict.mjs" "$T4672/repo/extensions/shared/verdict.mjs"
 printf 'seed\n' > "$T4672/repo/seed.txt"
 git -C "$T4672/repo" add -A
 git -C "$T4672/repo" commit -q -m "seed"

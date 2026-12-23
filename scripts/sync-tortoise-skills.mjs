@@ -29,6 +29,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL, fileURLToPath } from 'node:url';
 import { validateFrontmatter } from './frontmatter-validate.mjs';
+import { reportVerdict } from '../extensions/shared/verdict.mjs';
 
 const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_REPO_ROOT = path.resolve(SCRIPT_DIR, '..');
@@ -3190,6 +3191,9 @@ async function main() {
   }
 
   console.log(JSON.stringify(res, null, opts.json ? 2 : 0));
+  // enforce-skills.yml runs `--check`; the merge rail needs a parseable runner identity
+  // from that step (agent-infra#2723), so the CI-invoked path emits the shared verdict.
+  if (opts.mode === 'check') reportVerdict('sync-tortoise-skills.mjs', 1, 0);
 }
 
 const isEntrypoint = process.argv[1]
@@ -3200,6 +3204,7 @@ if (isEntrypoint) {
     const code = err instanceof SyncError ? err.code : 'unexpected_error';
     const exitCode = err instanceof SyncError ? err.exitCode : 1;
     console.error(`[sync-tortoise-skills] ERROR (${code}): ${err.message}`);
+    if (process.argv.includes('--check')) reportVerdict('sync-tortoise-skills.mjs', 0, 1);
     process.exit(exitCode);
   });
 }

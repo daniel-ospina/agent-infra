@@ -21,6 +21,7 @@ const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
 const REAL_CLI = path.join(SCRIPT_DIR, 'sync-tortoise-skills.mjs');
 const REAL_FS_ADAPTER = path.join(SCRIPT_DIR, 'sync-tortoise-skills-fs.py');
 const REAL_FM_VALIDATOR = path.join(SCRIPT_DIR, 'frontmatter-validate.mjs');
+const REAL_VERDICT = path.join(SCRIPT_DIR, '..', 'extensions', 'shared', 'verdict.mjs');
 const CLI = process.env.SYNC_TORTOISE_SKILLS_CLI || REAL_CLI;
 
 const MIT_LICENSE_TEXT = [
@@ -183,6 +184,7 @@ function buildFixtureWorkspace() {
   writeFile(path.join(repo, 'scripts/sync-tortoise-skills.mjs'), fs.readFileSync(CLI), 0o755);
   writeFile(path.join(repo, 'scripts/sync-tortoise-skills-fs.py'), fs.readFileSync(REAL_FS_ADAPTER), 0o755);
   writeFile(path.join(repo, 'scripts/frontmatter-validate.mjs'), fs.readFileSync(REAL_FM_VALIDATOR));
+  writeFile(path.join(repo, 'extensions/shared/verdict.mjs'), fs.readFileSync(REAL_VERDICT));
 
   const localHowTo = makeHowToSkill('local-held');
   const localFF = makeFileFindingSkill('local-held');
