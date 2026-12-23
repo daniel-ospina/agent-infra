@@ -1,0 +1,36 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/rev-17141-mutation.log"
+    },
+    {
+      "kind": "sha",
+      "value": "1620ad0950e075e71a0e6ff166e1a20de791158c"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/rev-17141-mutation"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 3000,
+  "duration_s": 402,
+  "ended_at": 1798006696,
+  "exit_code": 0,
+  "heartbeat_at": 1798006696,
+  "host": "pi-cell-3",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "pi-cell-3.kprfix-rev-17141-mutation-1798006294-p866323-fb4dc8a6",
+  "lease_until": 1798009696,
+  "pid": 866323,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1798006294,
+  "state": "DONE",
+  "tag": "rev-17141-mutation",
+  "worktree": "/home/cmux/tortoise/.worktrees/rev-17141-mutation"
+}
