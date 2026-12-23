@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/p1-impl-11154-dr-skip-signal.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/11154-dr-ridealong-skip-signal"
+    },
+    {
+      "kind": "sha",
+      "value": "4dbd7c2497a056efd2fa9c751183c3877698b6f4"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/p1-impl-11154-dr-skip-signal"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 4200,
+  "duration_s": 1071,
+  "ended_at": 1798001039,
+  "exit_code": 0,
+  "heartbeat_at": 1798001039,
+  "host": "pi-cell-3",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-3.kbg-p1-impl-11154-dr-skip-signal-1797999968-p2958378-b33da44d",
+  "lease_until": 1798005239,
+  "pid": 2958378,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797999968,
+  "state": "DONE",
+  "tag": "p1-impl-11154-dr-skip-signal",
+  "worktree": "/home/cmux/tortoise/.worktrees/p1-impl-11154-dr-skip-signal"
+}
