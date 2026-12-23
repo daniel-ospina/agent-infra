@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/17143.log"
+    },
+    {
+      "kind": "branch",
+      "value": "feat/17143-dashboard-visual-polish"
+    },
+    {
+      "kind": "sha",
+      "value": "78487ced1a7e49d90bd203cf170ab8715b4f0354"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/17143"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 1089,
+  "ended_at": 1798004739,
+  "exit_code": 0,
+  "heartbeat_at": 1798004739,
+  "host": "pi-cell-5",
+  "issue": 17143,
+  "kind": "bg",
+  "lane_id": "pi-cell-5.kbg-17143-1798003650-p2408192-85398716",
+  "lease_until": 1798041339,
+  "pid": 2408192,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1798003650,
+  "state": "DONE",
+  "tag": "17143",
+  "worktree": "/home/cmux/tortoise/.worktrees/17143"
+}
