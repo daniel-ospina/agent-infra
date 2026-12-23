@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/prd-daniel-ospina-tortoise-17169.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/12855-drop-outdated-from-assembly"
+    },
+    {
+      "kind": "sha",
+      "value": "e8751143b2d295f12ff51e39c20a62748160cdc4"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/prd-17169"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 361,
+  "ended_at": 1798037908,
+  "exit_code": 0,
+  "heartbeat_at": 1798037908,
+  "host": "pi-cell-2",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "pi-cell-2.kprfix-prd-daniel-ospina-tortoise-17169-1798037547-p4085246-e98cd693",
+  "lease_until": 1798074508,
+  "pid": 4085246,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1798037547,
+  "state": "DONE",
+  "tag": "prd-daniel-ospina-tortoise-17169",
+  "worktree": "/home/cmux/tortoise/.worktrees/prd-17169"
+}
