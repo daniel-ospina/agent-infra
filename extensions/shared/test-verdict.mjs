@@ -203,6 +203,11 @@ const EXEMPT = new Map([
     "prints `N issue(s)` / `Clean.`, so it has no pass/fail aggregate to attribute. Its own " +
     "reference suite, scripts/check-skill-lint.test.mjs, IS migrated and carries the `ci / unit-test` " +
     "identity for that surface"],
+  ["scripts/sync-tortoise-skills.mjs",
+    "a CLI/checker, not a test harness (`.github/workflows/enforce-skills.yml` `--check` step): it " +
+    "validates the managed Tortoise skills pin and rendered output and prints JSON/drift diagnostics, " +
+    "so it has no pass/fail aggregate to attribute. Its own suite, scripts/sync-tortoise-skills.test.mjs " +
+    "(run via scripts/sync-tortoise-skills.test.sh under bash-suites), uses `node --test` (TAP output)"],
 ]);
 
 // Where a workflow materialises a harness from somewhere else (a `$RUNNER_TEMP`

@@ -45,11 +45,6 @@ export function shortHead(repo: string, ref = "HEAD"): string {
   }
 }
 
-/**
- * The commit this box is PINNED to, as `<sha12>` (`~/.pi/agent/state/HARNESS-PIN`), or "" when the
- * record is absent, unreadable or not a sha. Empty means UNKNOWN, never "no pin" — the caller must
- * keep its plain wording in that case rather than invent a pin claim (agent-infra#10114).
- */
 export interface ManagedSkillsSetupStatus {
   incomplete: boolean;
   status: string;
@@ -61,6 +56,10 @@ export interface ManagedSkillsSetupStatus {
   statusCmd: string;
   pendingJournal: boolean;
   suppressed: boolean;
+}
+
+function shellSingleQuote(value: string): string {
+  return `'${value.replace(/'/g, "'\\''")}'`;
 }
 
 function canonicalizePathPreservingTail(target: string): string {
@@ -94,7 +93,7 @@ export function readManagedSkillsSetupStatus(
       : join(dirname(canonical), "state", "tortoise-skills-managed");
   const key = createHash("sha256").update(canonical).digest("hex");
   const pState = join(stateRoot, "destinations", key);
-  const statusCmd = `node '${join(infraPath, "scripts", "sync-tortoise-skills.mjs")}' --status '${destSkills}'`;
+  const statusCmd = `node ${shellSingleQuote(join(infraPath, "scripts", "sync-tortoise-skills.mjs"))} --status ${shellSingleQuote(destSkills)}`;
   const hasJournal = existsSync(join(pState, "journal.json"));
   let raw: Record<string, unknown> | null = null;
   try {
@@ -141,6 +140,11 @@ export function readManagedSkillsSetupStatus(
   };
 }
 
+/**
+ * The commit this box is PINNED to, as `<sha12>` (`~/.pi/agent/state/HARNESS-PIN`), or "" when the
+ * record is absent, unreadable or not a sha. Empty means UNKNOWN, never "no pin" — the caller must
+ * keep its plain wording in that case rather than invent a pin claim (agent-infra#10114).
+ */
 export function pinnedSha(home: string = process.env.HOME ?? ""): string {
   if (home === "") return "";
   try {

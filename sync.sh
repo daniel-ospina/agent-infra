@@ -183,7 +183,7 @@ if [ -f "$_skills_tool" ] && command -v node >/dev/null 2>&1; then
     _pf_reason="linked-skills-consumer"
     case "$_pf_out" in
       *skills-source-pending*) _pf_reason="skills-source-pending" ;;
-      *preflight-diff-failed*) _pf_reason="preflight-diff-failed" ;;
+      *preflight_diff_failed*|*preflight-diff-failed*) _pf_reason="preflight-diff-failed" ;;
     esac
     farm_refused "$_pf_reason" "MANAGED SKILLS PRE-PULL GUARD REFUSED THE MOVE (#4672)" \
       "$(printf '%s' "$_pf_out" | tr '\n' ' ')" \

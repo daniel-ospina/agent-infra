@@ -29,7 +29,6 @@ import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL, fileURLToPath } from 'node:url';
 import { validateFrontmatter } from './frontmatter-validate.mjs';
-import { reportVerdict } from '../extensions/shared/verdict.mjs';
 
 const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_REPO_ROOT = path.resolve(SCRIPT_DIR, '..');
@@ -1412,6 +1411,35 @@ function recoverProfileJournal(destSkills, stateDir) {
         fs.unlinkSync(journalPath);
         return { recovered: true, action: 'already-restored', txId: journal.txId };
       }
+      if (journal.newExists === false) {
+        if (!liveSt) {
+          const backupFile = path.join(journal.backupDir, journal.relPath);
+          if (!fs.existsSync(backupFile) || fileSha256(backupFile) !== journal.oldSha256) {
+            throw new SyncError('corrupt_backup', `Backup missing/corrupt during recovery: ${backupFile}`, 1);
+          }
+          fs.mkdirSync(journal.stageDir, { recursive: true });
+          const restoreStage = path.join(journal.stageDir, 'restore-file');
+          copyEntryNoFollow(backupFile, restoreStage, journal.oldMode);
+          callFsAdapter(['fsync-tree', '--path', restoreStage]);
+          fs.mkdirSync(path.dirname(liveFile), { recursive: true });
+          maybeBeforeExchangeHook({ kind: 'profile-recovery-single', relPath: journal.relPath, target: liveFile });
+          callFsAdapter(['publish-excl', '--src', restoreStage, '--dst', liveFile]);
+          if (fileSha256(liveFile) !== journal.oldSha256) {
+            journal.phase = 'conflict';
+            journal.conflicts = [`${journal.relPath}: restored file digest mismatch after publish-excl`];
+            atomicWriteJson(journalPath, journal);
+            throw new SyncError('profile_conflict', journal.conflicts[0], 1);
+          }
+          safeRmStaging(journal.stageDir);
+          fs.unlinkSync(journalPath);
+          return { recovered: true, action: 'restored-single-file', txId: journal.txId };
+        }
+        journal.phase = 'conflict';
+        journal.conflicts = [`${journal.relPath}: live sha256=${liveSha} unexpectedly present during absent-target rollback recovery`];
+        atomicWriteJson(journalPath, journal);
+        writeDisplacedMeta(dispTxDir, { reason: 'profile-recovery-conflict', changedItems: journal.conflicts });
+        throw new SyncError('profile_conflict', `Profile recovery conflict: ${journal.conflicts.join('; ')}`, 1);
+      }
       if (liveSha !== journal.newSha256) {
         journal.phase = 'conflict';
         journal.conflicts = [`${journal.relPath}: live sha256=${liveSha} matches neither old=${journal.oldSha256} nor new=${journal.newSha256}`];
@@ -1423,7 +1451,8 @@ function recoverProfileJournal(destSkills, stateDir) {
       if (!fs.existsSync(backupFile) || fileSha256(backupFile) !== journal.oldSha256) {
         throw new SyncError('corrupt_backup', `Backup missing/corrupt during recovery: ${backupFile}`, 1);
       }
-      const restoreStage = path.join(stateDir, 'stage', `${journal.txId}-restore-file`);
+      fs.mkdirSync(journal.stageDir, { recursive: true });
+      const restoreStage = path.join(journal.stageDir, 'restore-file');
       copyEntryNoFollow(backupFile, restoreStage, journal.oldMode);
       callFsAdapter(['fsync-tree', '--path', restoreStage]);
       maybeBeforeExchangeHook({ kind: 'profile-recovery-single', relPath: journal.relPath, target: liveFile });
@@ -1477,8 +1506,8 @@ function recoverProfileJournal(destSkills, stateDir) {
     }
     const liveTree = scanTree(destSkills, { rejectRootSymlink: false });
     if (!liveTree.isSymlink && inventoryDigest(liveTree.entries) === journal.expectedNewDigest) {
-      const restoreLink = path.join(stateDir, 'stage', `${journal.txId}-restore-link`);
-      fs.mkdirSync(path.dirname(restoreLink), { recursive: true });
+      fs.mkdirSync(journal.stageDir, { recursive: true });
+      const restoreLink = path.join(journal.stageDir, 'restore-link');
       fs.symlinkSync(journal.priorLinkTarget, restoreLink);
       callFsAdapter(['exchange', '--a', destSkills, '--b', restoreLink]);
       const cap = path.join(dispTxDir, `recovered-tree-${randomBytes(2).toString('hex')}`);
@@ -1526,12 +1555,35 @@ function recoverProfileJournal(destSkills, stateDir) {
     throw new SyncError('profile_conflict', journal.conflicts[0], 1);
   }
 
+  if (journal.expectedNewDigest === null && !liveSt && fs.existsSync(dispTreePath)) {
+    const dTree = scanTree(dispTreePath, { rejectRootSymlink: false });
+    if (inventoryDigest(dTree.entries) === journal.expectedOldDigest) {
+      fs.mkdirSync(journal.stageDir, { recursive: true });
+      const restoreDir = path.join(journal.stageDir, 'restore-tree');
+      copyTreeNoFollow(dispTreePath, restoreDir);
+      callFsAdapter(['fsync-tree', '--path', restoreDir]);
+      maybeBeforeExchangeHook({ kind: 'profile-recovery-dir', target: destSkills });
+      callFsAdapter(['publish-excl', '--src', restoreDir, '--dst', destSkills]);
+      const restoredTree = scanTree(destSkills, { rejectRootSymlink: false });
+      if (inventoryDigest(restoredTree.entries) !== journal.expectedOldDigest) {
+        journal.phase = 'conflict';
+        journal.conflicts = [`Restored tree digest mismatch after rollback-to-absent recovery at ${destSkills}`];
+        atomicWriteJson(journalPath, journal);
+        throw new SyncError('profile_conflict', journal.conflicts[0], 1);
+      }
+      safeRmStaging(journal.stageDir);
+      fs.unlinkSync(journalPath);
+      return { recovered: true, action: 'restored-from-displaced', txId: journal.txId };
+    }
+  }
+
   if (liveDigest === journal.expectedNewDigest && fs.existsSync(journal.backupDir)) {
     const backupTreePath = path.join(journal.backupDir, 'tree');
     if (fs.existsSync(backupTreePath)) {
       const bTree = scanTree(backupTreePath, { rejectRootSymlink: false });
       if (inventoryDigest(bTree.entries) === journal.expectedOldDigest) {
-        const restoreDir = path.join(stateDir, 'stage', `${journal.txId}-restore-tree`);
+        fs.mkdirSync(journal.stageDir, { recursive: true });
+        const restoreDir = path.join(journal.stageDir, 'restore-tree');
         copyTreeNoFollow(backupTreePath, restoreDir);
         callFsAdapter(['fsync-tree', '--path', restoreDir]);
         maybeBeforeExchangeHook({ kind: 'profile-recovery-dir', target: destSkills });
@@ -2146,6 +2198,8 @@ async function cmdBootstrap(args) {
       priorAbsent,
       priorIsSymlink,
       priorLinkTarget,
+      priorLiveDigest: expectedOldDigest,
+      singleFileTx: canSingleFile ? { rel: singleCandidates[0], oldExists: Boolean(liveTree.entries[singleCandidates[0]]) } : null,
       previousBackupDir: backupDir,
       previousReceipt: receipt ? path.join(backupDir, 'receipt.json') : null,
       txId,
@@ -2227,6 +2281,7 @@ async function cmdRollback(args) {
 
     const txId = makeTxId('rollback');
     const stageDir = path.join(pState, 'stage', txId);
+    const rollbackBackupDir = path.join(pState, 'backups', `${txId}-pre-rollback`);
     const dispTxDir = path.join(pState, 'displaced', txId);
     const journalPath = path.join(pState, 'journal.json');
     const retained = listDisplacedInfo(pState);
@@ -2248,7 +2303,7 @@ async function cmdRollback(args) {
           mode: 'directory',
           phase: 'journaled',
           stageDir,
-          backupDir: receipt.previousBackupDir,
+          backupDir: dispTxDir,
           priorAbsent: false,
           expectedOldDigest: inventoryDigest(liveTree.entries),
           expectedNewDigest: null,
@@ -2258,6 +2313,7 @@ async function cmdRollback(args) {
         atomicWriteJson(journalPath, journal);
         maybeBeforeExchangeHook({ kind: 'rollback-to-absent', target: destSkills });
         callFsAdapter(['capture-to-absent', '--target', destSkills, '--capture', dispTarget]);
+        maybeFault('rollback-exchanged');
         writeDisplacedMeta(dispTxDir, { reason: 'rollback-to-absent', changedItems: journal.changedItems });
         recordSuppression(pState, canonicalDest, receipt.commit, receipt.treeDigest);
         fs.unlinkSync(receiptPath);
@@ -2268,6 +2324,12 @@ async function cmdRollback(args) {
       if (!probe.rename_exchange_dir) {
         throw new SyncError('unsupported_fs', 'Filesystem lacks atomic directory exchange for rollback preserving personal extras', 2);
       }
+      if (probe.availBytes < (2 * liveTree.totalBytes) + retained.totalBytes + SPACE_SAFETY_MARGIN) {
+        throw new SyncError('insufficient_space', 'Insufficient space for rollback', 1);
+      }
+      fs.mkdirSync(rollbackBackupDir, { recursive: true });
+      copyTreeNoFollow(destSkills, path.join(rollbackBackupDir, 'tree'));
+      callFsAdapter(['fsync-tree', '--path', rollbackBackupDir]);
       const nextDir = path.join(stageDir, 'next-skills');
       fs.mkdirSync(nextDir, { recursive: true });
       for (const rel of personalKeys) {
@@ -2281,7 +2343,7 @@ async function cmdRollback(args) {
         mode: 'directory',
         phase: 'journaled',
         stageDir,
-        backupDir: receipt.previousBackupDir,
+        backupDir: rollbackBackupDir,
         priorAbsent: false,
         expectedOldDigest,
         expectedNewDigest,
@@ -2317,6 +2379,7 @@ async function cmdRollback(args) {
       fs.unlinkSync(receiptPath);
       safeRmStaging(stageDir);
       fs.unlinkSync(journalPath);
+      if (fs.existsSync(rollbackBackupDir)) fs.rmSync(rollbackBackupDir, { recursive: true, force: true });
       return { ok: true, action: 'rolled-back-keep-extras', dest: destSkills, suppressedCommit: receipt.commit, preservedExtras: personalKeys, recovery };
     }
 
@@ -2362,92 +2425,176 @@ async function cmdRollback(args) {
     const nextPlan = {};
     const expectedOldDigest = inventoryDigest(liveTree.entries);
     if (useSingleFromBackup) {
-      const changedKeys = Object.keys(restoreInv).filter(
-        (rel) => !liveTree.entries[rel] || !entriesEqual(liveTree.entries[rel], restoreInv[rel]),
-      );
-      if (changedKeys.length !== 1) {
-        throw new SyncError('corrupt_backup', `Single-file backup cannot restore ${changedKeys.length} changed entries`, 1);
-      }
-      const rel = changedKeys[0];
-      const bFile = path.join(receipt.previousBackupDir, rel);
-      if (!fs.existsSync(bFile) || fileSha256(bFile) !== restoreInv[rel].sha256) {
-        throw new SyncError('corrupt_backup', `Backup file missing or corrupt: ${bFile}`, 1);
-      }
-      if (!probe.rename_exchange) {
-        throw new SyncError('unsupported_fs', `Filesystem lacks atomic exchange for rollback of ${rel}`, 2);
-      }
-      if (probe.availBytes < restoreInv[rel].size + retained.totalBytes + SPACE_SAFETY_MARGIN) {
-        throw new SyncError('insufficient_space', 'Insufficient space for rollback', 1);
-      }
-      const stagedFile = path.join(stageDir, 'single-file');
-      copyEntryNoFollow(bFile, stagedFile, restoreInv[rel].mode);
-      callFsAdapter(['fsync-tree', '--path', stageDir]);
-      const liveFile = path.join(destSkills, rel);
-      const journal = {
-        txId,
-        mode: 'single-file',
-        phase: 'journaled',
-        stageDir,
-        stageFile: stagedFile,
-        backupDir: receipt.previousBackupDir,
-        relPath: rel,
-        oldExists: true,
-        oldSha256: liveTree.entries[rel].sha256,
-        oldMode: liveTree.entries[rel].mode,
-        newSha256: restoreInv[rel].sha256,
-        newMode: restoreInv[rel].mode,
-        expectedOldDigest,
-        changedItems: [rel],
-        startedAt: nowIso(),
-      };
-      atomicWriteJson(journalPath, journal);
-      if (fileSha256(liveFile) !== liveTree.entries[rel].sha256) {
-        journal.phase = 'conflict';
+      if (receipt.singleFileTx && !receipt.singleFileTx.oldExists) {
+        const rel = receipt.singleFileTx.rel;
+        if (liveTree.entries[rel]) {
+          if (!probe.rename_excl) {
+            throw new SyncError('unsupported_fs', `Filesystem lacks exclusive rename for rollback of repaired ${rel}`, 2);
+          }
+          if (probe.availBytes < liveTree.entries[rel].size + retained.totalBytes + SPACE_SAFETY_MARGIN) {
+            throw new SyncError('insufficient_space', 'Insufficient space for rollback', 1);
+          }
+          const liveFile = path.join(destSkills, rel);
+          fs.mkdirSync(rollbackBackupDir, { recursive: true });
+          copyEntryNoFollow(liveFile, path.join(rollbackBackupDir, rel), liveTree.entries[rel].mode);
+          callFsAdapter(['fsync-tree', '--path', rollbackBackupDir]);
+          const journal = {
+            txId,
+            mode: 'single-file',
+            phase: 'journaled',
+            stageDir,
+            backupDir: rollbackBackupDir,
+            relPath: rel,
+            oldExists: true,
+            oldSha256: liveTree.entries[rel].sha256,
+            oldMode: liveTree.entries[rel].mode,
+            newExists: false,
+            newSha256: null,
+            newMode: null,
+            expectedOldDigest,
+            changedItems: [rel],
+            startedAt: nowIso(),
+          };
+          atomicWriteJson(journalPath, journal);
+          if (fileSha256(liveFile) !== liveTree.entries[rel].sha256) {
+            journal.phase = 'conflict';
+            atomicWriteJson(journalPath, journal);
+            throw new SyncError('profile_conflict', `${rel} changed immediately before rollback removal`, 1);
+          }
+          journal.phase = 'exchanged';
+          atomicWriteJson(journalPath, journal);
+          fs.mkdirSync(dispTxDir, { recursive: true });
+          const dispFile = path.join(dispTxDir, rel.replace(/\//g, '__'));
+          maybeBeforeExchangeHook({ kind: 'rollback-single', relPath: rel, target: liveFile });
+          callFsAdapter(['capture-to-absent', '--target', liveFile, '--capture', dispFile]);
+          maybeFault('rollback-exchanged');
+          if (fileSha256(dispFile) !== liveTree.entries[rel].sha256 || lstatSafe(liveFile)) {
+            journal.phase = 'conflict';
+            journal.conflicts = [`Rollback capture conflict on ${rel}; displaced preserved at ${dispFile}`];
+            atomicWriteJson(journalPath, journal);
+            writeDisplacedMeta(dispTxDir, { reason: 'rollback-single-conflict', changedItems: journal.conflicts });
+            throw new SyncError('profile_conflict', journal.conflicts[0], 1);
+          }
+          writeDisplacedMeta(dispTxDir, { reason: 'rollback-single', changedItems: [rel] });
+        }
+      } else {
+        const changedKeys = Object.keys(restoreInv).filter(
+          (rel) => !liveTree.entries[rel] || !entriesEqual(liveTree.entries[rel], restoreInv[rel]),
+        );
+        if (changedKeys.length !== 1) {
+          throw new SyncError('corrupt_backup', `Single-file backup cannot restore ${changedKeys.length} changed entries`, 1);
+        }
+        const rel = changedKeys[0];
+        const bFile = path.join(receipt.previousBackupDir, rel);
+        if (!fs.existsSync(bFile) || fileSha256(bFile) !== restoreInv[rel].sha256) {
+          throw new SyncError('corrupt_backup', `Backup file missing or corrupt: ${bFile}`, 1);
+        }
+        if (!probe.rename_exchange) {
+          throw new SyncError('unsupported_fs', `Filesystem lacks atomic exchange for rollback of ${rel}`, 2);
+        }
+        if (probe.availBytes < restoreInv[rel].size + liveTree.entries[rel].size + retained.totalBytes + SPACE_SAFETY_MARGIN) {
+          throw new SyncError('insufficient_space', 'Insufficient space for rollback', 1);
+        }
+        const liveFile = path.join(destSkills, rel);
+        fs.mkdirSync(rollbackBackupDir, { recursive: true });
+        copyEntryNoFollow(liveFile, path.join(rollbackBackupDir, rel), liveTree.entries[rel].mode);
+        callFsAdapter(['fsync-tree', '--path', rollbackBackupDir]);
+        const stagedFile = path.join(stageDir, 'single-file');
+        copyEntryNoFollow(bFile, stagedFile, restoreInv[rel].mode);
+        callFsAdapter(['fsync-tree', '--path', stageDir]);
+        const journal = {
+          txId,
+          mode: 'single-file',
+          phase: 'journaled',
+          stageDir,
+          stageFile: stagedFile,
+          backupDir: rollbackBackupDir,
+          relPath: rel,
+          oldExists: true,
+          oldSha256: liveTree.entries[rel].sha256,
+          oldMode: liveTree.entries[rel].mode,
+          newExists: true,
+          newSha256: restoreInv[rel].sha256,
+          newMode: restoreInv[rel].mode,
+          expectedOldDigest,
+          changedItems: [rel],
+          startedAt: nowIso(),
+        };
         atomicWriteJson(journalPath, journal);
-        throw new SyncError('profile_conflict', `${rel} changed immediately before rollback exchange`, 1);
-      }
-      journal.phase = 'exchanged';
-      atomicWriteJson(journalPath, journal);
-      maybeBeforeExchangeHook({ kind: 'rollback-single', relPath: rel, target: liveFile });
-      callFsAdapter(['exchange', '--a', liveFile, '--b', stagedFile]);
-      maybeFault('rollback-exchanged');
-      fs.mkdirSync(dispTxDir, { recursive: true });
-      const dispFile = path.join(dispTxDir, rel.replace(/\//g, '__'));
-      callFsAdapter(['capture-to-absent', '--target', stagedFile, '--capture', dispFile]);
-      if (fileSha256(dispFile) !== liveTree.entries[rel].sha256 || fileSha256(liveFile) !== restoreInv[rel].sha256) {
-        journal.phase = 'conflict';
-        journal.conflicts = [`Rollback exchange conflict on ${rel}; displaced preserved at ${dispFile}`];
+        if (fileSha256(liveFile) !== liveTree.entries[rel].sha256) {
+          journal.phase = 'conflict';
+          atomicWriteJson(journalPath, journal);
+          throw new SyncError('profile_conflict', `${rel} changed immediately before rollback exchange`, 1);
+        }
+        journal.phase = 'exchanged';
         atomicWriteJson(journalPath, journal);
-        writeDisplacedMeta(dispTxDir, { reason: 'rollback-single-conflict', changedItems: journal.conflicts });
-        throw new SyncError('profile_conflict', journal.conflicts[0], 1);
+        maybeBeforeExchangeHook({ kind: 'rollback-single', relPath: rel, target: liveFile });
+        callFsAdapter(['exchange', '--a', liveFile, '--b', stagedFile]);
+        maybeFault('rollback-exchanged');
+        fs.mkdirSync(dispTxDir, { recursive: true });
+        const dispFile = path.join(dispTxDir, rel.replace(/\//g, '__'));
+        callFsAdapter(['capture-to-absent', '--target', stagedFile, '--capture', dispFile]);
+        if (fileSha256(dispFile) !== liveTree.entries[rel].sha256 || fileSha256(liveFile) !== restoreInv[rel].sha256) {
+          journal.phase = 'conflict';
+          journal.conflicts = [`Rollback exchange conflict on ${rel}; displaced preserved at ${dispFile}`];
+          atomicWriteJson(journalPath, journal);
+          writeDisplacedMeta(dispTxDir, { reason: 'rollback-single-conflict', changedItems: journal.conflicts });
+          throw new SyncError('profile_conflict', journal.conflicts[0], 1);
+        }
+        writeDisplacedMeta(dispTxDir, { reason: 'rollback-single', changedItems: [rel] });
       }
-      writeDisplacedMeta(dispTxDir, { reason: 'rollback-single', changedItems: [rel] });
     } else {
       if (!probe.rename_exchange_dir) {
         throw new SyncError('unsupported_fs', 'Filesystem lacks atomic directory exchange for rollback', 2);
       }
-      const prevManagedInv = prevReceipt?.inventory || restoreInv;
-      for (const [rel, entry] of Object.entries(prevManagedInv)) {
-        if (!restoreInv[rel]) {
-          throw new SyncError('corrupt_backup', `Backup missing previously managed file: ${rel}`, 1);
-        }
-        // Check for unowned new occupant at a former retired path.
-        if (!receipt.inventory[rel] && liveTree.entries[rel]) {
-          throw new SyncError('rollback_collision', `Refusing rollback: unowned occupant exists at former retired path ${rel}`, 1);
-        }
-        nextPlan[rel] = { origin: 'backup', entry: restoreInv[rel] };
+      if (receipt.priorLiveDigest && inventoryDigest(restoreInv) !== receipt.priorLiveDigest) {
+        throw new SyncError('corrupt_backup', `Backup snapshot digest mismatch at ${backupTreePath}`, 1);
       }
-      // Preserve personal extras (including later edits to extras made after upgrade!).
-      for (const [rel, entry] of Object.entries(liveTree.entries)) {
-        if (!receipt.inventory[rel] && !prevManagedInv[rel]) {
-          nextPlan[rel] = { origin: 'live', entry };
+      const changedItems = Object.keys(prevReceipt?.inventory || receipt.inventory).sort();
+      if (prevReceipt?.inventory) {
+        const prevManagedInv = prevReceipt.inventory;
+        for (const rel of Object.keys(prevManagedInv)) {
+          if (!restoreInv[rel]) {
+            if (!receipt.priorLiveDigest) {
+              throw new SyncError('corrupt_backup', `Backup missing previously managed file: ${rel}`, 1);
+            }
+            continue;
+          }
+          // Check for unowned new occupant at a former retired path.
+          if (!receipt.inventory[rel] && liveTree.entries[rel]) {
+            throw new SyncError('rollback_collision', `Refusing rollback: unowned occupant exists at former retired path ${rel}`, 1);
+          }
+          nextPlan[rel] = { origin: 'backup', entry: restoreInv[rel] };
+        }
+        // Preserve personal extras (including later edits to extras made after upgrade!).
+        for (const [rel, entry] of Object.entries(liveTree.entries)) {
+          if (!receipt.inventory[rel] && !prevManagedInv[rel]) {
+            nextPlan[rel] = { origin: 'live', entry };
+          }
+        }
+      } else {
+        // Adopted (--reconcile) profile: restore pre-adoption bytes only for managed paths,
+        // drop newly added managed files, and preserve personal extras (including later edits).
+        for (const rel of Object.keys(receipt.inventory)) {
+          if (restoreInv[rel]) {
+            nextPlan[rel] = { origin: 'backup', entry: restoreInv[rel] };
+          }
+        }
+        for (const [rel, entry] of Object.entries(liveTree.entries)) {
+          if (!receipt.inventory[rel]) {
+            nextPlan[rel] = { origin: 'live', entry };
+          }
         }
       }
 
-      const estBytes = liveTree.totalBytes + dirSizeBytes(backupTreePath);
+      const estBytes = (2 * liveTree.totalBytes) + dirSizeBytes(backupTreePath);
       if (probe.availBytes < estBytes + retained.totalBytes + SPACE_SAFETY_MARGIN) {
         throw new SyncError('insufficient_space', 'Insufficient space for rollback', 1);
       }
+
+      fs.mkdirSync(rollbackBackupDir, { recursive: true });
+      copyTreeNoFollow(destSkills, path.join(rollbackBackupDir, 'tree'));
+      callFsAdapter(['fsync-tree', '--path', rollbackBackupDir]);
 
       const nextDir = path.join(stageDir, 'next-skills');
       fs.mkdirSync(nextDir, { recursive: true });
@@ -2462,11 +2609,11 @@ async function cmdRollback(args) {
         mode: 'directory',
         phase: 'journaled',
         stageDir,
-        backupDir: receipt.previousBackupDir,
+        backupDir: rollbackBackupDir,
         priorAbsent: false,
         expectedOldDigest,
         expectedNewDigest,
-        changedItems: Object.keys(prevManagedInv).sort(),
+        changedItems,
         startedAt: nowIso(),
       };
       atomicWriteJson(journalPath, journal);
@@ -2508,6 +2655,7 @@ async function cmdRollback(args) {
     }
     safeRmStaging(stageDir);
     if (fs.existsSync(journalPath)) fs.unlinkSync(journalPath);
+    if (fs.existsSync(rollbackBackupDir)) fs.rmSync(rollbackBackupDir, { recursive: true, force: true });
 
     return {
       ok: true,
@@ -3191,9 +3339,6 @@ async function main() {
   }
 
   console.log(JSON.stringify(res, null, opts.json ? 2 : 0));
-  // enforce-skills.yml runs `--check`; the merge rail needs a parseable runner identity
-  // from that step (agent-infra#2723), so the CI-invoked path emits the shared verdict.
-  if (opts.mode === 'check') reportVerdict('sync-tortoise-skills.mjs', 1, 0);
 }
 
 const isEntrypoint = process.argv[1]
@@ -3204,7 +3349,6 @@ if (isEntrypoint) {
     const code = err instanceof SyncError ? err.code : 'unexpected_error';
     const exitCode = err instanceof SyncError ? err.exitCode : 1;
     console.error(`[sync-tortoise-skills] ERROR (${code}): ${err.message}`);
-    if (process.argv.includes('--check')) reportVerdict('sync-tortoise-skills.mjs', 0, 1);
     process.exit(exitCode);
   });
 }

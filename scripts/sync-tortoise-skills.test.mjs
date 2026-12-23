@@ -21,7 +21,6 @@ const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
 const REAL_CLI = path.join(SCRIPT_DIR, 'sync-tortoise-skills.mjs');
 const REAL_FS_ADAPTER = path.join(SCRIPT_DIR, 'sync-tortoise-skills-fs.py');
 const REAL_FM_VALIDATOR = path.join(SCRIPT_DIR, 'frontmatter-validate.mjs');
-const REAL_VERDICT = path.join(SCRIPT_DIR, '..', 'extensions', 'shared', 'verdict.mjs');
 const CLI = process.env.SYNC_TORTOISE_SKILLS_CLI || REAL_CLI;
 
 const MIT_LICENSE_TEXT = [
@@ -184,7 +183,6 @@ function buildFixtureWorkspace() {
   writeFile(path.join(repo, 'scripts/sync-tortoise-skills.mjs'), fs.readFileSync(CLI), 0o755);
   writeFile(path.join(repo, 'scripts/sync-tortoise-skills-fs.py'), fs.readFileSync(REAL_FS_ADAPTER), 0o755);
   writeFile(path.join(repo, 'scripts/frontmatter-validate.mjs'), fs.readFileSync(REAL_FM_VALIDATOR));
-  writeFile(path.join(repo, 'extensions/shared/verdict.mjs'), fs.readFileSync(REAL_VERDICT));
 
   const localHowTo = makeHowToSkill('local-held');
   const localFF = makeFileFindingSkill('local-held');
@@ -833,6 +831,130 @@ test('S3: --preflight-sync blocks incoming skills/ changes when T3 Antigravity s
       env: { TORTOISE_SKILLS_ALLOW_LINKED_PULL: '1' },
     });
     assert.equal(r.status, 0, r.stderr);
+  } finally {
+    fx.cleanup();
+  }
+});
+
+test('S2: rollback of reconciled (adopted) profile preserves personal extras and restores pre-adoption custom bytes', () => {
+  const fx = buildFixtureWorkspace();
+  try {
+    // Pre-existing unreceipted directory with a custom tortoise-decide and a personal extra.
+    writeFile(path.join(fx.destSkills, 'tortoise-decide/SKILL.md'), '---\nname: tortoise-decide\ndescription: pre-adopt\n---\n# custom pre-adopt\n');
+    writeFile(path.join(fx.destSkills, 'my-personal/SKILL.md'), '---\nname: my-personal\ndescription: personal\n---\n# personal v1\n');
+
+    // Repo also ships a brand-new managed skill so adoption adds a new file.
+    writeFile(path.join(fx.repo, 'skills/extra-managed/SKILL.md'), '---\nname: extra-managed\ndescription: shipped\n---\n# shipped\n');
+
+    let r = runCli(['--bootstrap', fx.destSkills, '--repo', fx.repo], fx);
+    assert.notEqual(r.status, 0);
+    assert.match(r.stderr, /unreceipted_destination/);
+    const token = extractReconcileToken(r.stderr);
+
+    r = runCli(['--bootstrap', fx.destSkills, '--repo', fx.repo, '--reconcile', token], fx);
+    assert.equal(r.status, 0, r.stderr);
+    assert.ok(fs.existsSync(path.join(fx.destSkills, 'extra-managed/SKILL.md')));
+
+    // Edit personal extra after adoption.
+    writeFile(path.join(fx.destSkills, 'my-personal/SKILL.md'), '---\nname: my-personal\ndescription: personal\n---\n# personal v2\n');
+
+    // Rollback must NOT throw rollback_collision on my-personal/SKILL.md.
+    r = runCli(['--rollback', fx.destSkills, '--repo', fx.repo], fx);
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(fs.readFileSync(path.join(fx.destSkills, 'tortoise-decide/SKILL.md'), 'utf8'), /# custom pre-adopt/);
+    assert.equal(fs.existsSync(path.join(fx.destSkills, 'extra-managed/SKILL.md')), false);
+    assert.match(fs.readFileSync(path.join(fx.destSkills, 'my-personal/SKILL.md'), 'utf8'), /# personal v2/);
+  } finally {
+    fx.cleanup();
+  }
+});
+
+test('S2: SIGKILL at rollback-exchanged recovers cleanly for both single-file and directory rollback', () => {
+  const fx = buildFixtureWorkspace();
+  try {
+    // 1. Single-file rollback SIGKILL recovery.
+    let r = runCli(['--sync', fx.commits.c2, '--repo', fx.repo, '--upstream-repo', fx.upstream], fx);
+    assert.equal(r.status, 0, r.stderr);
+    r = runCli(['--bootstrap', fx.destSkills, '--repo', fx.repo], fx);
+    assert.equal(r.status, 0, r.stderr);
+    const v2Content = fs.readFileSync(path.join(fx.destSkills, 'tortoise-decide/SKILL.md'), 'utf8');
+
+    r = runCli(['--sync', fx.commits.c3, '--repo', fx.repo, '--upstream-repo', fx.upstream], fx);
+    assert.equal(r.status, 0, r.stderr);
+    r = runCli(['--bootstrap', fx.destSkills, '--repo', fx.repo], fx);
+    assert.equal(r.status, 0, r.stderr);
+    const v3Content = fs.readFileSync(path.join(fx.destSkills, 'tortoise-decide/SKILL.md'), 'utf8');
+    assert.notEqual(v2Content, v3Content);
+
+    r = runCli(['--rollback', fx.destSkills, '--repo', fx.repo], {
+      ...fx,
+      env: { TORTOISE_SKILLS_FAULT_AT: 'rollback-exchanged:kill' },
+    });
+    assert.equal(r.signal, 'SIGKILL', `expected SIGKILL, got status=${r.status} stderr=${r.stderr}`);
+
+    // Next read/verify/rollback recovers offline back to v3 without corrupt_backup or profile_conflict.
+    r = runCli(['--rollback', fx.destSkills, '--repo', fx.repo], fx);
+    assert.equal(r.status, 0, r.stderr);
+    const parsedSingle = JSON.parse(r.stdout);
+    assert.equal(parsedSingle.recovery.recovered, true);
+    assert.equal(fs.readFileSync(path.join(fx.destSkills, 'tortoise-decide/SKILL.md'), 'utf8'), v2Content);
+
+    // 2. Directory rollback SIGKILL recovery (multi-file upgrade).
+    const fx2 = buildFixtureWorkspace();
+    try {
+      let r2 = runCli(['--sync', fx2.commits.c2, '--repo', fx2.repo, '--upstream-repo', fx2.upstream], fx2);
+      assert.equal(r2.status, 0, r2.stderr);
+      r2 = runCli(['--bootstrap', fx2.destSkills, '--repo', fx2.repo], fx2);
+      assert.equal(r2.status, 0, r2.stderr);
+      writeFile(path.join(fx2.destSkills, 'personal/SKILL.md'), '---\nname: personal\ndescription: p\n---\n# keep\n');
+
+      // Multi-file change in repo: update tortoise-decide AND add shipped-two.
+      r2 = runCli(['--sync', fx2.commits.c3, '--repo', fx2.repo, '--upstream-repo', fx2.upstream], fx2);
+      assert.equal(r2.status, 0, r2.stderr);
+      writeFile(path.join(fx2.repo, 'skills/shipped-two/SKILL.md'), '---\nname: shipped-two\ndescription: s2\n---\n# s2\n');
+      r2 = runCli(['--bootstrap', fx2.destSkills, '--repo', fx2.repo], fx2);
+      assert.equal(r2.status, 0, r2.stderr);
+      assert.ok(fs.existsSync(path.join(fx2.destSkills, 'shipped-two/SKILL.md')));
+
+      r2 = runCli(['--rollback', fx2.destSkills, '--repo', fx2.repo], {
+        ...fx2,
+        env: { TORTOISE_SKILLS_FAULT_AT: 'rollback-exchanged:kill' },
+      });
+      assert.equal(r2.signal, 'SIGKILL', `expected SIGKILL, got status=${r2.status} stderr=${r2.stderr}`);
+
+      // Retry rollback recovers cleanly and then completes rollback to v2 (removing shipped-two, keeping personal).
+      r2 = runCli(['--rollback', fx2.destSkills, '--repo', fx2.repo], fx2);
+      assert.equal(r2.status, 0, r2.stderr);
+      const parsedDir = JSON.parse(r2.stdout);
+      assert.equal(parsedDir.recovery.recovered, true);
+      assert.equal(fs.existsSync(path.join(fx2.destSkills, 'shipped-two/SKILL.md')), false);
+      assert.ok(fs.existsSync(path.join(fx2.destSkills, 'personal/SKILL.md')));
+    } finally {
+      fx2.cleanup();
+    }
+  } finally {
+    fx.cleanup();
+  }
+});
+
+test('S2: rollback after single-file repair of user-deleted managed file removes repaired file cleanly', () => {
+  const fx = buildFixtureWorkspace();
+  try {
+    writeFile(path.join(fx.repo, 'skills/extra-skill/SKILL.md'), '---\nname: extra-skill\ndescription: e\n---\n# e\n');
+    let r = runCli(['--bootstrap', fx.destSkills, '--repo', fx.repo], fx);
+    assert.equal(r.status, 0, r.stderr);
+    assert.ok(fs.existsSync(path.join(fx.destSkills, 'extra-skill/SKILL.md')));
+
+    // User deletes extra-skill/SKILL.md; bootstrap repairs it via single-file publish-excl.
+    fs.unlinkSync(path.join(fx.destSkills, 'extra-skill/SKILL.md'));
+    r = runCli(['--bootstrap', fx.destSkills, '--repo', fx.repo], fx);
+    assert.equal(r.status, 0, r.stderr);
+    assert.ok(fs.existsSync(path.join(fx.destSkills, 'extra-skill/SKILL.md')));
+
+    // Rollback must succeed (no corrupt_backup) and remove the repaired file.
+    r = runCli(['--rollback', fx.destSkills, '--repo', fx.repo], fx);
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(fs.existsSync(path.join(fx.destSkills, 'extra-skill/SKILL.md')), false);
   } finally {
     fx.cleanup();
   }
