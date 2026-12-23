@@ -1,0 +1,21 @@
+{
+  "artifacts": [],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "exit_code": null,
+  "heartbeat_at": 1798044274,
+  "host": "pi-cell-3",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "pi-cell-3.kprfix-prd-daniel-ospina-tortoise-17145-1798044274-p4031791-36883fa0",
+  "lease_until": 1798080874,
+  "pid": 4031791,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1798044274,
+  "state": "RUNNING",
+  "tag": "prd-daniel-ospina-tortoise-17145",
+  "worktree": "/home/cmux/tortoise/.worktrees/fix-17145-review"
+}
