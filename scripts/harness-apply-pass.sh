@@ -2316,7 +2316,26 @@ else
     # sync path — the checkout's OWN verb (fetch + ff-only + config refresh + launchd), never a
     # second implementation of it.
     SYNC_CMD="${HARNESS_APPLY_SYNC_CMD:-$REPO/sync.sh}"
+    _SKILLS_TOOL="$REPO/scripts/sync-tortoise-skills.mjs"
+    _SKILLS_DEST="${CELL_HOME:-$HOME}/.pi/agent/skills"
+    _SKILLS_STATUS_CMD="node '$_SKILLS_TOOL' --status '$_SKILLS_DEST'"
+    _check_incomplete_setup() {
+        [ -f "$_SKILLS_TOOL" ] && command -v node >/dev/null 2>&1 || return 1
+        local _sr
+        _sr="$(node "$_SKILLS_TOOL" --read-status --dest "$_SKILLS_DEST" 2>/dev/null)" || return 1
+        printf '%s' "$_sr" | python3 -c 'import json,sys
+try:
+    d=json.loads(sys.stdin.read())
+    sys.exit(0 if d.get("incomplete") else 1)
+except Exception:
+    sys.exit(1)
+' 2>/dev/null
+    }
     if [ "$RELATION" = current ]; then
+        if _check_incomplete_setup; then
+            REC_ACTION=setup-incomplete
+            finish 0 23 "checkout is current at $(short "$HEAD_SHA") but managed skills setup is incomplete — inspect: $_SKILLS_STATUS_CMD"
+        fi
         REC_ACTION=none
     else
         # The checkout is handed to the verb as $1: `./sync.sh` ignores arguments (it cds to its own
@@ -2327,12 +2346,13 @@ else
             REC_ACTION=no-sync-verb
             finish 0 25 "this box has no sync verb at $SYNC_CMD, so the checkout cannot be advanced to $(short "$REF_SHA")"
         fi
+        BEFORE_HEAD="$HEAD_SHA"
         OUT="$(bash "$SYNC_CMD" "$REPO" 2>&1)"; ACT_RC=$?
         printf '%s\n' "$OUT" | sed 's/^/  /'
         # ⛔ THE SYNC'S EXIT IS NOT THE ONLY FACT. `sync.sh` exits 0 when the checkout is not on main
         # (the branch-ownership guard, #265), which is a SKIP, not an advance — so the HEAD is re-read
         # and the outcome judged from the tree, never from the verb's own claim.
-        NEW_HEAD="$(git -C "$REPO" rev-parse --verify --quiet 'HEAD^{commit}' 2>/dev/null)"
+        NEW_HEAD="$(git -C "$REPO" rev-parse --verify --quiet 'HEAD^{commit}' 2>/dev/null || true)"
         if [ "$ACT_RC" -eq 0 ] && [ "$NEW_HEAD" = "$REF_SHA" ]; then
             REC_ACTION=advanced; HEAD_SHA="$NEW_HEAD"
         elif [ "$ACT_RC" -eq 0 ]; then
@@ -2340,7 +2360,14 @@ else
             finish 0 25 "the sync verb exited 0 but HEAD is $(short "$NEW_HEAD"), not $REF — the checkout was not moved (not on main? a skipped guard?). behind=$BEHIND"
         else
             REC_ACTION=sync-failed
-            finish 0 23 "the sync verb exited $ACT_RC and HEAD is $(short "$NEW_HEAD") — the checkout was not moved"
+            if [ -z "$NEW_HEAD" ]; then
+                finish 0 23 "the sync verb exited $ACT_RC and HEAD movement is UNKNOWN — inspect: $_SKILLS_STATUS_CMD"
+            elif [ -n "$BEFORE_HEAD" ] && [ "$NEW_HEAD" != "$BEFORE_HEAD" ]; then
+                HEAD_SHA="$NEW_HEAD"
+                finish 0 23 "the sync verb exited $ACT_RC after moving HEAD $(short "$BEFORE_HEAD") -> $(short "$NEW_HEAD") — setup is incomplete; inspect: $_SKILLS_STATUS_CMD"
+            else
+                finish 0 23 "the sync verb exited $ACT_RC and HEAD stayed at $(short "$NEW_HEAD") — inspect: $_SKILLS_STATUS_CMD"
+            fi
         fi
     fi
 fi

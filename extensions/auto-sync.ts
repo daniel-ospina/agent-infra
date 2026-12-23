@@ -21,7 +21,8 @@
 
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { existsSync, lstatSync, readFileSync, readlinkSync, readdirSync, realpathSync, rmSync, statSync } from "node:fs";
-import { join } from "node:path";
+import { createHash } from "node:crypto";
+import { dirname, join, resolve } from "node:path";
 import { execSync, execFileSync } from "node:child_process";
 import { isPrintMode } from "./shared/print-mode.js";
 import { repoKey, acquireRepoLock, releaseRepoLock } from "./shared/branch-ownership.mjs";
@@ -49,6 +50,97 @@ export function shortHead(repo: string, ref = "HEAD"): string {
  * record is absent, unreadable or not a sha. Empty means UNKNOWN, never "no pin" — the caller must
  * keep its plain wording in that case rather than invent a pin claim (agent-infra#10114).
  */
+export interface ManagedSkillsSetupStatus {
+  incomplete: boolean;
+  status: string;
+  moved: boolean | string;
+  actualHead: string;
+  skillOutcome: string;
+  scriptsPhase: string;
+  cause: string | null;
+  statusCmd: string;
+  pendingJournal: boolean;
+  suppressed: boolean;
+}
+
+function canonicalizePathPreservingTail(target: string): string {
+  const abs = resolve(target);
+  const suffix: string[] = [abs.slice(dirname(abs).length).replace(/^\/+/, "")];
+  let cur = dirname(abs);
+  while (cur !== dirname(cur)) {
+    try {
+      const real = realpathSync(cur);
+      return join(real, ...suffix.reverse());
+    } catch {
+      suffix.push(cur.slice(dirname(cur).length).replace(/^\/+/, ""));
+      cur = dirname(cur);
+    }
+  }
+  return abs;
+}
+
+export function readManagedSkillsSetupStatus(
+  infraPath: string,
+  home: string = process.env.HOME ?? "",
+  stateDirOverride?: string,
+): ManagedSkillsSetupStatus | null {
+  if (!home && !stateDirOverride) return null;
+  const destSkills = resolve(join(home, ".pi", "agent", "skills"));
+  const canonical = canonicalizePathPreservingTail(destSkills);
+  const stateRoot = stateDirOverride
+    ? resolve(stateDirOverride)
+    : process.env.TORTOISE_SKILLS_STATE_DIR
+      ? resolve(process.env.TORTOISE_SKILLS_STATE_DIR)
+      : join(dirname(canonical), "state", "tortoise-skills-managed");
+  const key = createHash("sha256").update(canonical).digest("hex");
+  const pState = join(stateRoot, "destinations", key);
+  const statusCmd = `node '${join(infraPath, "scripts", "sync-tortoise-skills.mjs")}' --status '${destSkills}'`;
+  const hasJournal = existsSync(join(pState, "journal.json"));
+  let raw: Record<string, unknown> | null = null;
+  try {
+    const sp = join(pState, "setup-status.json");
+    if (existsSync(sp)) raw = JSON.parse(readFileSync(sp, "utf-8"));
+  } catch {
+    return {
+      incomplete: true,
+      status: "unreadable",
+      moved: "unknown",
+      actualHead: "unknown",
+      skillOutcome: "unknown",
+      scriptsPhase: "unknown",
+      cause: "setup-status.json could not be parsed",
+      statusCmd,
+      pendingJournal: hasJournal,
+      suppressed: false,
+    };
+  }
+  let suppressed = false;
+  try {
+    const supPath = join(pState, "suppressed.json");
+    if (existsSync(supPath)) {
+      const sup = JSON.parse(readFileSync(supPath, "utf-8"));
+      suppressed = Boolean(sup && typeof sup === "object" && Object.keys(sup).length > 0);
+    }
+  } catch {
+    suppressed = false;
+  }
+  const st = typeof raw?.status === "string" ? raw.status : "none";
+  const incomplete = hasJournal || st === "pending" || st === "incomplete" || st === "failed";
+  if (!incomplete && !suppressed) return null;
+  return {
+    incomplete,
+    status: hasJournal && st === "none" ? "pending-recovery" : st,
+    moved: (raw?.moved as boolean | string | undefined) ?? "unknown",
+    actualHead: typeof raw?.actualHead === "string" ? raw.actualHead : "unknown",
+    skillOutcome: typeof raw?.skillOutcome === "string" ? raw.skillOutcome : "unknown",
+    scriptsPhase: typeof raw?.scriptsPhase === "string" ? raw.scriptsPhase : "unknown",
+    cause: typeof raw?.cause === "string" ? raw.cause : null,
+    statusCmd,
+    pendingJournal: hasJournal,
+    suppressed,
+  };
+}
+
 export function pinnedSha(home: string = process.env.HOME ?? ""): string {
   if (home === "") return "";
   try {
@@ -1104,11 +1196,19 @@ export default function (pi: ExtensionAPI) {
           if (lines.length) console.log(lines.slice(0, 3).map(l => `    ${l}`).join("\n"));
           if (refusal) console.log(syncRemedy(infraPath));
         } catch (e: any) {
-          const err = e as { stdout?: Buffer | string; message?: string };
-          const detail = (err.stdout ? err.stdout.toString() : err.message || "unknown error")
-            .split("\n").filter(Boolean).slice(0, 4).join("\n    ");
-          console.log(`[auto-sync] ⚠️  update available but auto-sync failed:`);
-          console.log(`    ${detail}`);
+          const err = e as { stdout?: Buffer | string; stderr?: Buffer | string; message?: string };
+          const combined = [err.stdout?.toString() || "", err.stderr?.toString() || "", err.message || ""].filter(Boolean).join("\n");
+          const lines = combined.split("\n").map(l => l.trim()).filter(Boolean);
+          const keyLines = lines.filter(l => /⛔|MANAGED SKILLS|REFUSED|incomplete|moved=|farm=NOT-RUN|ERROR/i.test(l));
+          const summary = (keyLines.length ? keyLines : lines).slice(0, 4).join("\n    ");
+          const st = readManagedSkillsSetupStatus(infraPath);
+          const headNow = shortHead(infraPath);
+          console.log(`[auto-sync] ⚠️  update available but auto-sync failed (head=${headNow}):`);
+          console.log(`    ${summary}`);
+          if (st) {
+            console.log(`    setup=${st.status} moved=${String(st.moved)} skills=${st.skillOutcome} scripts=${st.scriptsPhase} actual=${st.actualHead}`);
+            console.log(`    Inspect: ${st.statusCmd}`);
+          }
           // Branch read at CALL time, not from the `onMain` snapshot taken before the child ran.
           console.log(syncRemedy(infraPath));
         }
@@ -1118,7 +1218,16 @@ export default function (pi: ExtensionAPI) {
       }
     }
 
-    if (state !== "behind") return; // current — silent
+    if (state !== "behind") {
+      const pending = readManagedSkillsSetupStatus(infraPath);
+      if (pending) {
+        const tag = pending.incomplete ? `setup ${pending.status}` : "rolled-back skills revision suppressed";
+        console.log(`[auto-sync] ⚠️  ${tag} (moved=${String(pending.moved)}, actual=${pending.actualHead}, skills=${pending.skillOutcome}, scripts=${pending.scriptsPhase})`);
+        if (pending.cause) console.log(`    ${pending.cause}`);
+        console.log(`    Inspect: ${pending.statusCmd}`);
+      }
+      return;
+    }
 
     console.log(`[auto-sync] ⚠️  agent-infra update available (${behind} commit(s) behind)`);
     // #4149: when `auto` was REQUESTED and could not run (off main), say so explicitly — the reader

@@ -164,7 +164,140 @@ git fetch origin --quiet || {
     "Remedy: check the network and the origin remote, then re-run: ./sync.sh"
   exit 1
 }
+
+_skills_tool="$PWD/scripts/sync-tortoise-skills.mjs"
+_skills_dest="$HOME/.pi/agent/skills"
+_skills_status_cmd="node '$_skills_tool' --status '$_skills_dest'"
+_sync_prev_head="$(git rev-parse HEAD 2>/dev/null || echo UNKNOWN)"
+_sync_target_head="$(git rev-parse origin/main 2>/dev/null || echo UNKNOWN)"
+_sync_attempt_id="sync-$(date -u +%Y%m%dT%H%M%SZ)-$$"
+_sync_completed=0
+_sync_pulled=0
+_sync_phase="pre-pull"
+
+_sync_prev_status=""
+if [ -f "$_skills_tool" ] && command -v node >/dev/null 2>&1; then
+  _pf_rc=0
+  _pf_out="$(node "$_skills_tool" --preflight-sync --repo "$PWD" --dest "$_skills_dest" --target-ref origin/main 2>&1)" || _pf_rc=$?
+  if [ "$_pf_rc" -ne 0 ]; then
+    _pf_reason="linked-skills-consumer"
+    case "$_pf_out" in
+      *skills-source-pending*) _pf_reason="skills-source-pending" ;;
+      *preflight-diff-failed*) _pf_reason="preflight-diff-failed" ;;
+    esac
+    farm_refused "$_pf_reason" "MANAGED SKILLS PRE-PULL GUARD REFUSED THE MOVE (#4672)" \
+      "$(printf '%s' "$_pf_out" | tr '\n' ' ')" \
+      "Inspect: $_skills_status_cmd"
+    exit 1
+  fi
+  _sync_prev_status="$(node "$_skills_tool" --read-status --dest "$_skills_dest" 2>/dev/null | python3 -c 'import json,sys
+try:
+    d=json.loads(sys.stdin.read())
+    print("incomplete" if d.get("incomplete") else "clean")
+except Exception:
+    print("clean")
+' 2>/dev/null || echo clean)"
+  if ! node "$_skills_tool" --record-status --dest "$_skills_dest" \
+    --attempt-id "$_sync_attempt_id" \
+    --phase sync-pre-pull \
+    --status-value pending \
+    --previous-head "$_sync_prev_head" \
+    --intended-head "$_sync_target_head" \
+    --actual-head "$_sync_prev_head" \
+    --moved false \
+    --skill-outcome pending \
+    --scripts-phase pending \
+    --next-action "$_skills_status_cmd" >/dev/null 2>&1; then
+    farm_refused status-unwritable "COULD NOT PERSIST DURABLE SETUP STATUS — refusing pull (#4672)" \
+      "Remedy: ensure $HOME/.pi/agent/state is writable, then re-run: ./sync.sh"
+    exit 1
+  fi
+fi
+
+_sync_pre_pull_abort=0
+_sync_exit_handler() {
+  local rc=$?
+  if [ "$_sync_completed" -eq 1 ] || [ "$rc" -eq 0 ]; then
+    return 0
+  fi
+  local actual_head moved_state
+  actual_head="$(git rev-parse HEAD 2>/dev/null || echo UNKNOWN)"
+  if [ "$_sync_prev_head" = "UNKNOWN" ] || [ "$actual_head" = "UNKNOWN" ]; then
+    moved_state="unknown"
+  elif [ "$actual_head" != "$_sync_prev_head" ]; then
+    moved_state="true"
+  else
+    moved_state="false"
+  fi
+  # Clean git-pull refusal with HEAD unchanged on a previously clean box should not leave a stuck setup-incomplete alarm.
+  if [ "$_sync_pre_pull_abort" -eq 1 ] && [ "$moved_state" = "false" ] && [ "$_sync_prev_status" = "clean" ]; then
+    if [ -f "$_skills_tool" ] && command -v node >/dev/null 2>&1; then
+      node "$_skills_tool" --record-status --dest "$_skills_dest" \
+        --clear --actual-head "$actual_head" --moved false --scripts-phase not-run >/dev/null 2>&1 || true
+    fi
+    return 0
+  fi
+  if [ "$_sync_phase" = "setup" ]; then
+    local _already_recorded=0
+    if [ -f "$_skills_tool" ] && command -v node >/dev/null 2>&1; then
+      if node "$_skills_tool" --read-status --dest "$_skills_dest" 2>/dev/null | python3 -c 'import json,sys
+attempt=sys.argv[1]
+try:
+    d=json.loads(sys.stdin.read())
+    s=d.get("setupStatus") or {}
+    sys.exit(0 if s.get("attemptId")==attempt and s.get("status")=="incomplete" else 1)
+except Exception:
+    sys.exit(1)
+' "$_sync_attempt_id" 2>/dev/null; then
+        _already_recorded=1
+      fi
+      if [ "$_already_recorded" -eq 0 ]; then
+        node "$_skills_tool" --record-status --dest "$_skills_dest" \
+          --attempt-id "$_sync_attempt_id" \
+          --phase sync-incomplete \
+          --status-value incomplete \
+          --previous-head "$_sync_prev_head" \
+          --intended-head "$_sync_target_head" \
+          --actual-head "$actual_head" \
+          --moved "$moved_state" \
+          --cause "sync.sh exited $rc during setup (moved=$moved_state, head=$actual_head)" \
+          --next-action "$_skills_status_cmd" >/dev/null 2>&1 || true
+      fi
+    fi
+  elif [ "$_sync_phase" = "post-setup" ]; then
+    if [ -f "$_skills_tool" ] && command -v node >/dev/null 2>&1; then
+      node "$_skills_tool" --record-status --dest "$_skills_dest" \
+        --attempt-id "$_sync_attempt_id" \
+        --phase sync-post-setup \
+        --status-value incomplete \
+        --previous-head "$_sync_prev_head" \
+        --intended-head "$_sync_target_head" \
+        --actual-head "$actual_head" \
+        --moved "$moved_state" \
+        --scripts-phase post-setup-failed \
+        --cause "sync.sh exited $rc after setup.sh (moved=$moved_state, head=$actual_head)" \
+        --next-action "$_skills_status_cmd" >/dev/null 2>&1 || true
+    fi
+  elif [ -f "$_skills_tool" ] && command -v node >/dev/null 2>&1; then
+    node "$_skills_tool" --record-status --dest "$_skills_dest" \
+      --attempt-id "$_sync_attempt_id" \
+      --phase sync-pre-pull \
+      --status-value incomplete \
+      --previous-head "$_sync_prev_head" \
+      --intended-head "$_sync_target_head" \
+      --actual-head "$actual_head" \
+      --moved "$moved_state" \
+      --scripts-phase not-run \
+      --cause "sync.sh exited $rc during pull (moved=$moved_state, head=$actual_head)" \
+      --next-action "$_skills_status_cmd" >/dev/null 2>&1 || true
+  fi
+  echo "⛔ sync.sh incomplete (rc=$rc, previous=$_sync_prev_head, actual=$actual_head, moved=$moved_state)" >&2
+  echo "   Inspect: $_skills_status_cmd" >&2
+}
+trap _sync_exit_handler EXIT
+
 if ! git pull --ff-only origin main; then
+  _sync_pre_pull_abort=1
   # ⛔ CLASSIFY BEFORE PRINTING. "local changes or divergence" named two states with different
   # remedies in one line, so it instructed nobody: the dirty case is cleared by committing or
   # stashing, the diverged case by integrating origin/main. Measure which one it is.
@@ -215,8 +348,24 @@ if ! git pull --ff-only origin main; then
   exit 1
 fi
 
+_sync_actual_head="$(git rev-parse HEAD 2>/dev/null || echo UNKNOWN)"
+if [ "$_sync_prev_head" = "UNKNOWN" ] || [ "$_sync_actual_head" = "UNKNOWN" ]; then
+  _sync_moved="unknown"
+elif [ "$_sync_actual_head" != "$_sync_prev_head" ]; then
+  _sync_moved="true"
+  _sync_pulled=1
+else
+  _sync_moved="false"
+fi
+
 echo "==> refreshing pi config"
-./pi-bootstrap/setup.sh
+_sync_phase="setup"
+TORTOISE_SETUP_ATTEMPT_ID="$_sync_attempt_id" \
+TORTOISE_SYNC_PREV_HEAD="$_sync_prev_head" \
+TORTOISE_SYNC_INTENDED_HEAD="$_sync_target_head" \
+TORTOISE_SYNC_MOVED="$_sync_moved" \
+  ./pi-bootstrap/setup.sh
+_sync_phase="post-setup"
 
 # #304 propagation trigger: setup.sh runs the installer on macOS, but
 # re-running it here makes a merged plist-template bump apply on the next
@@ -254,4 +403,9 @@ if [ -x ./scripts/check-pi-config-extensions.sh ]; then
   bash ./scripts/check-pi-config-extensions.sh
 fi
 
+_sync_completed=1
+if [ -f "$_skills_tool" ] && command -v node >/dev/null 2>&1; then
+  node "$_skills_tool" --record-status --dest "$_skills_dest" \
+    --clear --actual-head "$_sync_actual_head" --moved "$_sync_moved" --scripts-phase completed >/dev/null 2>&1 || true
+fi
 echo "==> sync complete ✅"

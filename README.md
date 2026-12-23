@@ -94,3 +94,27 @@ moved into the base.
 A linked consumer on the unified harness path is refreshed with one command (`./sync <repo>`); its
 controller/auto-rail/Mergify activation is separate from file propagation and stays tracked in the
 harness rollout issues (see #1759, and #4284 for DMeer).
+
+## Managed Tortoise Skills (`#4672`)
+
+`scripts/sync-tortoise-skills.mjs` manages atomic, edit-preserving delivery of the official Tortoise skills
+(pinned in `scripts/tortoise-skills.json`) using `scripts/sync-tortoise-skills-fs.py` for OS locking, `fsync`,
+exclusive creation (`RENAME_EXCL`/`RENAME_NOREPLACE`), and atomic exchange (`RENAME_SWAP`/`RENAME_EXCHANGE`):
+
+```bash
+node scripts/sync-tortoise-skills.mjs --check                         # read-only pin & rendered-output check
+node scripts/sync-tortoise-skills.mjs --sync <40-hex-commit>          # explicit import from reviewed upstream SHA
+node scripts/sync-tortoise-skills.mjs --rollback-source               # offline rollback of last local --sync
+node scripts/sync-tortoise-skills.mjs --bootstrap ~/.pi/agent/skills  # atomic profile install/update (used by setup.sh & cell-install.sh)
+node scripts/sync-tortoise-skills.mjs --rollback ~/.pi/agent/skills   # offline rollback + suppresses rolled-back revision
+node scripts/sync-tortoise-skills.mjs --status ~/.pi/agent/skills     # read-only status + fresh Pi loader selection check
+```
+
+Active upstream holds tracked in `scripts/tortoise-skills.json` (never overwritten silently):
+- `how-to-use-tortoise` (`#4423` compatibility hold — local file retained verbatim, upstream digest checked)
+- `tortoise-file-finding` (`#4672` permission-expansion hold — local file retained verbatim, upstream digest checked)
+
+Displaced files and trees are retained outside skill discovery under `<agentDir>/state/tortoise-skills-managed/destinations/<hash>/displaced/`
+so late writes through already-open handles remain recoverable. Linked consumers (same-checkout Pi symlink farms and
+T3 Code Antigravity config symlinks under `~/.t3/userdata/providers/antigravity/*/config/skills/`) are guarded by
+`--preflight-sync` before `sync.sh` pulls incoming `skills/` changes.

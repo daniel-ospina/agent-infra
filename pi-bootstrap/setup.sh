@@ -372,28 +372,141 @@ cp "$SRC/skills-repos.yaml"          "$DEST/skills-repos.yaml"
 cp "$SRC/coding-rules.md"            "$DEST/coding-rules.md"
 cp "$SRC/response-rules-reminder.md" "$DEST/response-rules-reminder.md"
 
-# Skills: keep a symlink farm if it already points into THIS repo (updates via
-# git pull); otherwise materialize a real folder copy so paths never matter.
-if [ -L "$DEST/skills" ]; then
-  skills_resolved="$(resolve_path "$DEST/skills")"
-  repo_skills_resolved="$(resolve_path "$INFRA_ROOT/skills")"
-  if [ -n "$skills_resolved" ] && [ -n "$repo_skills_resolved" ] && [ "$skills_resolved" = "$repo_skills_resolved" ]; then
-    echo "    skills farm already symlinks into this repo - keeping (updates via git pull)"
+# Skills: managed atomic, edit-preserving delivery (#4672). Preserves a symlink
+# farm pointing into THIS repo; refuses foreign/broken links, local edits, and
+# unreceipted directories unless explicitly reconciled via TORTOISE_SKILLS_RECONCILE_TOKEN.
+_skills_tool="$INFRA_ROOT/scripts/sync-tortoise-skills.mjs"
+_skills_dest="$DEST/skills"
+_skills_status_cmd="node '$_skills_tool' --status '$_skills_dest'"
+_skills_attempt_id="${TORTOISE_SETUP_ATTEMPT_ID:-setup-$(date -u +%Y%m%dT%H%M%SZ)-$$}"
+_skills_committed=0
+_skills_refused=0
+_skills_completed=0
+_skills_receipt_rev=""
+_setup_head="$(git -C "$INFRA_ROOT" rev-parse HEAD 2>/dev/null || echo unknown)"
+_skills_prev_head="${TORTOISE_SYNC_PREV_HEAD:-$_setup_head}"
+_skills_intended_head="${TORTOISE_SYNC_INTENDED_HEAD:-$_setup_head}"
+_skills_moved="${TORTOISE_SYNC_MOVED:-false}"
+
+_record_setup_status() {
+  if command -v node >/dev/null 2>&1 && [ -f "$_skills_tool" ]; then
+    node "$_skills_tool" --record-status --dest "$_skills_dest" "$@" >/dev/null 2>&1
   else
-    echo "    replacing stale/foreign skills symlink with a real folder"
-    rm -f "$DEST/skills"
-    mkdir -p "$DEST/skills"
-    cp -R "$INFRA_ROOT/skills/." "$DEST/skills"
-    echo "    skills copied ($(ls "$DEST/skills" | wc -l | tr -d ' ') items)"
+    return 1
   fi
-elif [ -d "$DEST/skills" ]; then
-  cp -R "$INFRA_ROOT/skills/." "$DEST/skills"
-  echo "    skills refreshed (local extras preserved)"
-else
-  mkdir -p "$DEST/skills"
-  cp -R "$INFRA_ROOT/skills/." "$DEST/skills"
-  echo "    skills copied ($(ls "$DEST/skills" | wc -l | tr -d ' ') items)"
+}
+
+_setup_exit_handler() {
+  local rc=$?
+  if [ "$_skills_completed" -eq 1 ] || [ "$_skills_refused" -eq 1 ]; then
+    return 0
+  fi
+  if [ "$rc" -ne 0 ] && [ "$_skills_committed" -eq 1 ]; then
+    echo "⛔ setup.sh failed (rc=$rc) AFTER managed skills committed (revision=${_skills_receipt_rev:-unknown})." >&2
+    echo "   Rollback skills if needed: node '$_skills_tool' --rollback '$_skills_dest'" >&2
+    echo "   Inspect state: $_skills_status_cmd" >&2
+    _record_setup_status \
+      --attempt-id "$_skills_attempt_id" \
+      --phase setup-post-skills \
+      --status-value incomplete \
+      --previous-head "$_skills_prev_head" \
+      --intended-head "$_skills_intended_head" \
+      --actual-head "$_setup_head" \
+      --moved "$_skills_moved" \
+      --skill-outcome committed \
+      --receipt-revision "${_skills_receipt_rev:-}" \
+      --scripts-phase incomplete \
+      --cause "setup.sh exited $rc after skills commit" \
+      --next-action "$_skills_status_cmd" || true
+  elif [ "$rc" -ne 0 ]; then
+    _record_setup_status \
+      --attempt-id "$_skills_attempt_id" \
+      --phase setup \
+      --status-value incomplete \
+      --previous-head "$_skills_prev_head" \
+      --intended-head "$_skills_intended_head" \
+      --actual-head "$_setup_head" \
+      --moved "$_skills_moved" \
+      --scripts-phase not-run \
+      --cause "setup.sh exited $rc before completion" \
+      --next-action "$_skills_status_cmd" || true
+  fi
+}
+trap _setup_exit_handler EXIT
+
+if ! command -v node >/dev/null 2>&1 || [ ! -f "$_skills_tool" ]; then
+  echo "ERROR: node or $_skills_tool is missing — refusing unmanaged skills copy (#4672)." >&2
+  echo "       Inspect state: $_skills_status_cmd" >&2
+  exit 1
 fi
+if ! _record_setup_status \
+  --attempt-id "$_skills_attempt_id" \
+  --phase setup-skills \
+  --status-value pending \
+  --previous-head "$_skills_prev_head" \
+  --intended-head "$_skills_intended_head" \
+  --actual-head "$_setup_head" \
+  --moved "$_skills_moved" \
+  --skill-outcome pending \
+  --scripts-phase pending \
+  --next-action "$_skills_status_cmd"; then
+  echo "ERROR: could not persist durable setup status before skills update — refusing (#4672)." >&2
+  exit 1
+fi
+
+_skills_rc=0
+if [ -n "${TORTOISE_SKILLS_RECONCILE_TOKEN:-}" ] && [ "${TORTOISE_SKILLS_CONSENT:-0}" = "1" ]; then
+  _skills_out="$(node "$_skills_tool" --bootstrap "$_skills_dest" --installer setup.sh --reconcile "$TORTOISE_SKILLS_RECONCILE_TOKEN" --consent 2>&1)" || _skills_rc=$?
+elif [ -n "${TORTOISE_SKILLS_RECONCILE_TOKEN:-}" ]; then
+  _skills_out="$(node "$_skills_tool" --bootstrap "$_skills_dest" --installer setup.sh --reconcile "$TORTOISE_SKILLS_RECONCILE_TOKEN" 2>&1)" || _skills_rc=$?
+elif [ "${TORTOISE_SKILLS_CONSENT:-0}" = "1" ]; then
+  _skills_out="$(node "$_skills_tool" --bootstrap "$_skills_dest" --installer setup.sh --consent 2>&1)" || _skills_rc=$?
+else
+  _skills_out="$(node "$_skills_tool" --bootstrap "$_skills_dest" --installer setup.sh 2>&1)" || _skills_rc=$?
+fi
+
+if [ "$_skills_rc" -ne 0 ]; then
+  echo "⛔ MANAGED SKILLS UPDATE REFUSED (rc=$_skills_rc) — scripts refresh NOT run (#4672)" >&2
+  printf '%s\n' "$_skills_out" | sed 's/^/    /' >&2
+  echo "    Inspect state: $_skills_status_cmd" >&2
+  _record_setup_status \
+    --attempt-id "$_skills_attempt_id" \
+    --phase setup-skills \
+    --status-value incomplete \
+    --previous-head "$_skills_prev_head" \
+    --intended-head "$_skills_intended_head" \
+    --actual-head "$_setup_head" \
+    --moved "$_skills_moved" \
+    --skill-outcome refused \
+    --scripts-phase not-run \
+    --cause "managed skills bootstrap refused (rc=$_skills_rc)" \
+    --next-action "$_skills_status_cmd" || true
+  _skills_refused=1
+  exit 1
+fi
+
+_skills_committed=1
+_skills_receipt_rev="$(printf '%s' "$_skills_out" | python3 -c 'import json,sys
+try:
+    d=json.loads(sys.stdin.read())
+    print(d.get("commit",""))
+except Exception:
+    print("")
+' 2>/dev/null || echo "")"
+_record_setup_status \
+  --attempt-id "$_skills_attempt_id" \
+  --phase setup-scripts \
+  --status-value pending \
+  --previous-head "$_skills_prev_head" \
+  --intended-head "$_skills_intended_head" \
+  --actual-head "$_setup_head" \
+  --moved "$_skills_moved" \
+  --skill-outcome committed \
+  --receipt-revision "$_skills_receipt_rev" \
+  --scripts-phase running \
+  --next-action "$_skills_status_cmd" || true
+printf '%s\n' "    skills managed: $_skills_out"
+echo "    skills status:  $_skills_status_cmd"
 
 # Scripts farm (launchd-invoked): COPY (not symlink) repo scripts into
 # ~/.pi/agent/scripts. #427: symlinks into the repo (~/Documents, macOS
@@ -1841,6 +1954,15 @@ if [ "$_mcp_merge_failed" -ne 0 ]; then
   echo "   run, so the graph is whatever it already was. Fix templates/.mcp.base.json, then re-run."
   exit 1
 fi
+
+_skills_completed=1
+_record_setup_status \
+  --clear \
+  --actual-head "$_setup_head" \
+  --moved "$_skills_moved" \
+  --skill-outcome committed \
+  --receipt-revision "$_skills_receipt_rev" \
+  --scripts-phase completed || true
 
 echo ""
 echo "Done! Next steps:"

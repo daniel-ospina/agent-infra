@@ -4883,6 +4883,65 @@ assert_contains "$(cat "$GH_LOG")" "now MATCHES \`origin/main\`" \
     "T30 A11 the auto-close comment names the REF (origin/main), not its short sha"
 unset GH_LOG GH_COUNTER FARM_ARGV GH_OUT GH_CREATE_MODE GH_ISSUE_STATE GH_REOPEN_RC GH_BREAK_STATE_DIR HARNESS_APPLY_ALARM_REPO
 
+# ── #4672: sync mode reports actual HEAD movement on failure and blocks HEAD-current incomplete setup ──
+T4672="$T/t4672"
+mkdir -p "$T4672/origin.git" "$T4672/home/.pi/agent/skills" "$T4672/state"
+git init --bare -q -b main "$T4672/origin.git"
+git clone -q "$T4672/origin.git" "$T4672/repo"
+git -C "$T4672/repo" config user.email test@example.invalid
+git -C "$T4672/repo" config user.name Test
+mkdir -p "$T4672/repo/scripts"
+REPO_SRC_4672="$(cd "$(dirname "$0")/.." && pwd)"
+cp "$REPO_SRC_4672/scripts/sync-tortoise-skills.mjs" "$REPO_SRC_4672/scripts/sync-tortoise-skills-fs.py" "$REPO_SRC_4672/scripts/frontmatter-validate.mjs" "$T4672/repo/scripts/"
+printf 'seed\n' > "$T4672/repo/seed.txt"
+git -C "$T4672/repo" add -A
+git -C "$T4672/repo" commit -q -m "seed"
+git -C "$T4672/repo" push -q origin main
+# Record incomplete setup status on a HEAD-current repo -> pass must exit 23 (setup-incomplete).
+HOME="$T4672/home" node "$T4672/repo/scripts/sync-tortoise-skills.mjs" --record-status \
+    --dest "$T4672/home/.pi/agent/skills" --phase sync-incomplete --status-value incomplete \
+    --moved true --scripts-phase not-run --cause "simulated refusal" >/dev/null
+cat > "$T4672/farm-noop.sh" <<'EOF'
+#!/usr/bin/env bash
+exit 0
+EOF
+chmod +x "$T4672/farm-noop.sh"
+OUT4672="$(HOME="$T4672/home" CELL_HOME="$T4672/home" HARNESS_APPLY_MODE=sync \
+    HARNESS_APPLY_REPO="$T4672/repo" HARNESS_APPLY_REF=origin/main \
+    HARNESS_APPLY_STATE="$T4672/state" HARNESS_APPLY_FARM_CHECK=0 \
+    bash "$PASS_SH" 2>&1)"; RC4672=$?
+assert_eq "$RC4672" "23" "T4672: HEAD-current box with incomplete managed skills setup exits 23"
+assert_contains "$OUT4672" "incomplete" "T4672: output names incomplete managed skills setup"
+HOME="$T4672/home" node "$T4672/repo/scripts/sync-tortoise-skills.mjs" --record-status \
+    --dest "$T4672/home/.pi/agent/skills" --clear >/dev/null
+OUT4672_OK="$(HOME="$T4672/home" CELL_HOME="$T4672/home" HARNESS_APPLY_MODE=sync \
+    HARNESS_APPLY_REPO="$T4672/repo" HARNESS_APPLY_REF=origin/main \
+    HARNESS_APPLY_STATE="$T4672/state" HARNESS_APPLY_FARM_CHECK=0 \
+    bash "$PASS_SH" 2>&1)"; RC4672_OK=$?
+assert_eq "$RC4672_OK" "0" "T4672: cleared status returns HEAD-current sync pass to exit 0"
+
+# Behind checkout where sync verb moves HEAD and then fails -> output reports moved HEAD.
+git clone -q "$T4672/origin.git" "$T4672/pusher"
+git -C "$T4672/pusher" config user.email test@example.invalid
+git -C "$T4672/pusher" config user.name Test
+printf 'next\n' >> "$T4672/pusher/seed.txt"
+git -C "$T4672/pusher" add seed.txt
+git -C "$T4672/pusher" commit -q -m "next"
+git -C "$T4672/pusher" push -q origin main
+cat > "$T4672/sync-move-then-fail.sh" <<'EOF'
+#!/usr/bin/env bash
+git -C "$1" pull --ff-only origin main >/dev/null 2>&1
+exit 1
+EOF
+chmod +x "$T4672/sync-move-then-fail.sh"
+OUT4672_MV="$(HOME="$T4672/home" CELL_HOME="$T4672/home" HARNESS_APPLY_MODE=sync \
+    HARNESS_APPLY_REPO="$T4672/repo" HARNESS_APPLY_REF=origin/main \
+    HARNESS_APPLY_STATE="$T4672/state" HARNESS_APPLY_FARM_CHECK=0 \
+    HARNESS_APPLY_SYNC_CMD="$T4672/sync-move-then-fail.sh" \
+    bash "$PASS_SH" 2>&1)"; RC4672_MV=$?
+assert_eq "$RC4672_MV" "23" "T4672: sync verb moving HEAD then failing exits 23"
+assert_contains "$OUT4672_MV" "after moving HEAD" "T4672: output reports HEAD movement instead of claiming not moved"
+
 echo
 echo "────────────────────────────────────────────────────────"
 echo "harness-apply: $PASS passed, $FAIL failed"
