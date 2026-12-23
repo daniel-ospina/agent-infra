@@ -190,13 +190,22 @@ if [ -f "$_skills_tool" ] && command -v node >/dev/null 2>&1; then
       "Inspect: $_skills_status_cmd"
     exit 1
   fi
-  _sync_prev_status="$(node "$_skills_tool" --read-status --dest "$_skills_dest" 2>/dev/null | python3 -c 'import json,sys
+  _rs_rc=0
+  _rs_out="$(node "$_skills_tool" --read-status --dest "$_skills_dest" 2>/dev/null)" || _rs_rc=$?
+  if [ "$_rs_rc" -eq 0 ] && [ -n "$_rs_out" ]; then
+    _sync_prev_status="$(printf '%s' "$_rs_out" | python3 -c 'import json,sys
 try:
     d=json.loads(sys.stdin.read())
-    print("incomplete" if d.get("incomplete") else "clean")
+    if not isinstance(d, dict) or not isinstance(d.get("incomplete"), bool):
+        print("unknown")
+    else:
+        print("incomplete" if d["incomplete"] else "clean")
 except Exception:
-    print("clean")
-' 2>/dev/null || echo clean)"
+    print("unknown")
+' 2>/dev/null || echo unknown)"
+  else
+    _sync_prev_status="unknown"
+  fi
   if ! node "$_skills_tool" --record-status --dest "$_skills_dest" \
     --attempt-id "$_sync_attempt_id" \
     --phase sync-pre-pull \

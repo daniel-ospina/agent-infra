@@ -2320,21 +2320,32 @@ else
     _SKILLS_DEST="${CELL_HOME:-$HOME}/.pi/agent/skills"
     _SKILLS_STATUS_CMD="node '$_SKILLS_TOOL' --status '$_SKILLS_DEST'"
     _check_incomplete_setup() {
-        [ -f "$_SKILLS_TOOL" ] && command -v node >/dev/null 2>&1 || return 1
-        local _sr
-        _sr="$(node "$_SKILLS_TOOL" --read-status --dest "$_SKILLS_DEST" 2>/dev/null)" || return 1
+        # Returns: 0 = incomplete, 1 = explicitly clean (or tool absent on older checkout), 2 = unreadable/unknown.
+        [ -f "$_SKILLS_TOOL" ] || return 1
+        command -v node >/dev/null 2>&1 || return 2
+        local _sr _py_rc=0
+        _sr="$(node "$_SKILLS_TOOL" --read-status --dest "$_SKILLS_DEST" 2>/dev/null)" || return 2
+        [ -n "$_sr" ] || return 2
         printf '%s' "$_sr" | python3 -c 'import json,sys
 try:
     d=json.loads(sys.stdin.read())
-    sys.exit(0 if d.get("incomplete") else 1)
+    if not isinstance(d, dict) or not isinstance(d.get("incomplete"), bool):
+        sys.exit(2)
+    sys.exit(0 if d["incomplete"] else 1)
 except Exception:
-    sys.exit(1)
-' 2>/dev/null
+    sys.exit(2)
+' 2>/dev/null || _py_rc=$?
+        return "$_py_rc"
     }
     if [ "$RELATION" = current ]; then
-        if _check_incomplete_setup; then
+        _is_rc=0
+        _check_incomplete_setup || _is_rc=$?
+        if [ "$_is_rc" -eq 0 ]; then
             REC_ACTION=setup-incomplete
             finish 0 23 "checkout is current at $(short "$HEAD_SHA") but managed skills setup is incomplete — inspect: $_SKILLS_STATUS_CMD"
+        elif [ "$_is_rc" -ne 1 ]; then
+            REC_ACTION=setup-status-unreadable
+            finish 0 23 "checkout is current at $(short "$HEAD_SHA") but managed skills setup status could not be read — inspect: $_SKILLS_STATUS_CMD"
         fi
         REC_ACTION=none
     else
