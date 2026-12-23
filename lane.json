@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/p1-impl-17072-decisions-timeout.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/17072-decisions-list-timeout"
+    },
+    {
+      "kind": "sha",
+      "value": "263d8f7d79958c2876856fa5082a77ebbf103398"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/p1-impl-17072-decisions-timeout"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 4200,
+  "duration_s": 791,
+  "ended_at": 1798000765,
+  "exit_code": 0,
+  "heartbeat_at": 1798000765,
+  "host": "pi-cell-1",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-1.kbg-p1-impl-17072-decisions-timeout-1797999974-p3171116-71ef9f0d",
+  "lease_until": 1798004965,
+  "pid": 3171116,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797999974,
+  "state": "DONE",
+  "tag": "p1-impl-17072-decisions-timeout",
+  "worktree": "/home/cmux/tortoise/.worktrees/p1-impl-17072-decisions-timeout"
+}
