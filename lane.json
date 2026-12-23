@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/17133.log"
+    },
+    {
+      "kind": "branch",
+      "value": "feat/17133-detach-read-stages-bg"
+    },
+    {
+      "kind": "sha",
+      "value": "ff693755846546941deca8fd863e29f67bb2349e"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/17133"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 678,
+  "ended_at": 1798001201,
+  "exit_code": 0,
+  "heartbeat_at": 1798001201,
+  "host": "pi-cell-5",
+  "issue": 17133,
+  "kind": "bg",
+  "lane_id": "pi-cell-5.kbg-17133-1798000523-p1517356-20da94b4",
+  "lease_until": 1798037801,
+  "pid": 1517356,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1798000523,
+  "state": "DONE",
+  "tag": "17133",
+  "worktree": "/home/cmux/tortoise/.worktrees/17133"
+}
