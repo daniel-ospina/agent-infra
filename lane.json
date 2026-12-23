@@ -1,0 +1,36 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/rev-17185-r2.log"
+    },
+    {
+      "kind": "sha",
+      "value": "cc9e5cfdaf3e8fb25560e09eb40de7e214fdf61b"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/rev-17185-r2"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 3000,
+  "duration_s": 198,
+  "ended_at": 1798054489,
+  "exit_code": 0,
+  "heartbeat_at": 1798054489,
+  "host": "pi-cell-3",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-3.kbg-rev-17185-r2-1798054291-p2654388-e17e1547",
+  "lease_until": 1798057489,
+  "pid": 2654388,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1798054291,
+  "state": "DONE",
+  "tag": "rev-17185-r2",
+  "worktree": "/home/cmux/tortoise/.worktrees/rev-17185-r2"
+}
