@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/issue-16821.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/16821-allow-duplicate-org-names"
+    },
+    {
+      "kind": "sha",
+      "value": "4b62adbf8e50f572fd0583d9a2519286df5039eb"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/fx15583/.worktrees/issue-16821"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 11293,
+  "ended_at": 1797985905,
+  "exit_code": 0,
+  "heartbeat_at": 1797985905,
+  "host": "pi-cell-3",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-3.kbg-issue-16821-1797974612-p165542-f3b20a51",
+  "lease_until": 1798022505,
+  "pid": 165542,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797974612,
+  "state": "DONE",
+  "tag": "issue-16821",
+  "worktree": "/home/cmux/fx15583/.worktrees/issue-16821"
+}
