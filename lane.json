@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/p0-impl-7879-rls-reads.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/7879-scoped-pg-record-reads"
+    },
+    {
+      "kind": "sha",
+      "value": "b39495e224da516766572b153b353337c407baa6"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/p0-impl-7879-rls-reads"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 4200,
+  "duration_s": 394,
+  "ended_at": 1798000370,
+  "exit_code": 0,
+  "heartbeat_at": 1798000370,
+  "host": "pi-cell-1",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-1.kbg-p0-impl-7879-rls-reads-1797999976-p3171110-c57ff1fe",
+  "lease_until": 1798004570,
+  "pid": 3171110,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797999976,
+  "state": "DONE",
+  "tag": "p0-impl-7879-rls-reads",
+  "worktree": "/home/cmux/tortoise/.worktrees/p0-impl-7879-rls-reads"
+}
