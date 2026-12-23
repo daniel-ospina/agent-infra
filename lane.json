@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/prd-daniel-ospina-tortoise-17178.log"
+    },
+    {
+      "kind": "branch",
+      "value": "t3/fix-signin-api-outage"
+    },
+    {
+      "kind": "sha",
+      "value": "2371fd4bc565919c569c5f4912253ada0afb4a70"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/prd-17178"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 1527,
+  "ended_at": 1798048336,
+  "exit_code": 0,
+  "heartbeat_at": 1798048336,
+  "host": "pi-cell-1",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "pi-cell-1.kprfix-prd-daniel-ospina-tortoise-17178-1798046809-p3442201-b55ce038",
+  "lease_until": 1798084936,
+  "pid": 3442201,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1798046809,
+  "state": "DONE",
+  "tag": "prd-daniel-ospina-tortoise-17178",
+  "worktree": "/home/cmux/tortoise/.worktrees/prd-17178"
+}
