@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/w-11477-capstone-legs.log"
+    },
+    {
+      "kind": "branch",
+      "value": "test/11477-capstone-d3-d6-d7"
+    },
+    {
+      "kind": "sha",
+      "value": "3bf40f44ced437164c69b41192105f989ff8083d"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/w-11477-capstone-legs"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 4200,
+  "duration_s": 830,
+  "ended_at": 1798056325,
+  "exit_code": 0,
+  "heartbeat_at": 1798056325,
+  "host": "pi-cell-3",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-3.kbg-w-11477-capstone-legs-1798055495-p2928561-682836c2",
+  "lease_until": 1798060525,
+  "pid": 2928561,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1798055495,
+  "state": "DONE",
+  "tag": "w-11477-capstone-legs",
+  "worktree": "/home/cmux/tortoise/.worktrees/w-11477-capstone-legs"
+}
