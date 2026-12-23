@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/prd-daniel-ospina-tortoise-17131.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/16452-no-new-privs-sudo"
+    },
+    {
+      "kind": "sha",
+      "value": "c71ef32a19ddd852177d070fe6733e1d8c285ddb"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/prd-17131"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 20721,
+  "ended_at": 1798025749,
+  "exit_code": 143,
+  "heartbeat_at": 1798025749,
+  "host": "pi-cell-5",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "pi-cell-5.kprfix-prd-daniel-ospina-tortoise-17131-1798005028-p2745551-4e63e118",
+  "lease_until": 1798062349,
+  "pid": 2745551,
+  "reason": "signal:TERM",
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1798005028,
+  "state": "FAILED",
+  "tag": "prd-daniel-ospina-tortoise-17131",
+  "worktree": "/home/cmux/tortoise/.worktrees/prd-17131"
+}
