@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/w-16311-source-list-types.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/16311-preserve-source-list-types"
+    },
+    {
+      "kind": "sha",
+      "value": "db00c226537e8923e87bceb428ad2a2cf30bc1b5"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/w-16311-source-list-types"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 4200,
+  "duration_s": 428,
+  "ended_at": 1798052749,
+  "exit_code": 0,
+  "heartbeat_at": 1798052749,
+  "host": "pi-cell-3",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-3.kbg-w-16311-source-list-types-1798052321-p1944923-35d23226",
+  "lease_until": 1798056949,
+  "pid": 1944923,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1798052321,
+  "state": "DONE",
+  "tag": "w-16311-source-list-types",
+  "worktree": "/home/cmux/tortoise/.worktrees/w-16311-source-list-types"
+}
