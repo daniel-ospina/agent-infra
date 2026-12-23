@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/prd-daniel-ospina-tortoise-17177.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/17162-bound-turn-point-batch-cost"
+    },
+    {
+      "kind": "sha",
+      "value": "39b73f4b9fb75204cad2741471cefa36057fe5fd"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/prd-17177"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 236,
+  "ended_at": 1798043803,
+  "exit_code": 0,
+  "heartbeat_at": 1798043803,
+  "host": "pi-cell-1",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "pi-cell-1.kprfix-prd-daniel-ospina-tortoise-17177-1798043567-p2689317-fce6fc05",
+  "lease_until": 1798080403,
+  "pid": 2689317,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1798043567,
+  "state": "DONE",
+  "tag": "prd-daniel-ospina-tortoise-17177",
+  "worktree": "/home/cmux/tortoise/.worktrees/prd-17177"
+}
