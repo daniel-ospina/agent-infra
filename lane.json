@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/prd-daniel-ospina-tortoise-17145.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/11154-dr-ridealong-skip-signal"
+    },
+    {
+      "kind": "sha",
+      "value": "304f18a2351e664ab7baa4ca84637f6afb291c8a"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/prd-17145"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 62,
+  "ended_at": 1798040687,
+  "exit_code": 0,
+  "heartbeat_at": 1798040687,
+  "host": "pi-cell-2",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "pi-cell-2.kprfix-prd-daniel-ospina-tortoise-17145-1798040625-p812960-8f5699eb",
+  "lease_until": 1798077287,
+  "pid": 812960,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1798040625,
+  "state": "DONE",
+  "tag": "prd-daniel-ospina-tortoise-17145",
+  "worktree": "/home/cmux/tortoise/.worktrees/prd-17145"
+}
