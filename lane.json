@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/p1-audit-stale-ci.log"
+    },
+    {
+      "kind": "branch",
+      "value": "audit/stale-p1-20261223"
+    },
+    {
+      "kind": "sha",
+      "value": "cdc444db657ec6676a1ab302ec446db6ce82ef92"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/p1-audit-stale-ci"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 4200,
+  "duration_s": 612,
+  "ended_at": 1798000604,
+  "exit_code": 0,
+  "heartbeat_at": 1798000604,
+  "host": "pi-cell-3",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-3.kbg-p1-audit-stale-ci-1797999992-p2966055-bee59b54",
+  "lease_until": 1798004804,
+  "pid": 2966055,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797999992,
+  "state": "DONE",
+  "tag": "p1-audit-stale-ci",
+  "worktree": "/home/cmux/tortoise/.worktrees/p1-audit-stale-ci"
+}
