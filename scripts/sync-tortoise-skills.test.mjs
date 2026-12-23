@@ -751,6 +751,11 @@ test('S2: unreceipted matching bytes refused, hardlinks refused, foreign symlink
     const token1 = extractReconcileToken(r.stderr);
     r = runCli(['--bootstrap', fx.destSkills, '--repo', fx.repo, '--reconcile', token1], fx);
     assert.equal(r.status, 0, r.stderr);
+    assert.equal(JSON.parse(r.stdout).action, 'adopted');
+    // Subsequent ordinary --bootstrap must succeed as unchanged without --reconcile (receipt persisted!).
+    r = runCli(['--bootstrap', fx.destSkills, '--repo', fx.repo], fx);
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(JSON.parse(r.stdout).action, 'unchanged');
 
     // 2. Pre-existing hard link refused.
     const hlTarget = path.join(fx.root, 'outside-link');
@@ -931,6 +936,36 @@ test('S2: SIGKILL at rollback-exchanged recovers cleanly for both single-file an
       assert.ok(fs.existsSync(path.join(fx2.destSkills, 'personal/SKILL.md')));
     } finally {
       fx2.cleanup();
+    }
+
+    // 3. priorAbsent rollback-to-absent SIGKILL recovery (must recover then suppress, never silently reinstall).
+    const fx3 = buildFixtureWorkspace();
+    try {
+      const fresh3 = path.join(fx3.home, '.pi/agent/skills-fresh3');
+      let r3 = runCli(['--bootstrap', fresh3, '--repo', fx3.repo], fx3);
+      assert.equal(r3.status, 0, r3.stderr);
+      r3 = runCli(['--rollback', fresh3, '--repo', fx3.repo], {
+        ...fx3,
+        env: { TORTOISE_SKILLS_FAULT_AT: 'rollback-exchanged:kill' },
+      });
+      assert.equal(r3.signal, 'SIGKILL', `expected SIGKILL, got status=${r3.status} stderr=${r3.stderr}`);
+      assert.equal(fs.existsSync(fresh3), false);
+
+      // Retry rollback recovers from displaced/, then completes rollback-to-absent and writes suppression.
+      r3 = runCli(['--rollback', fresh3, '--repo', fx3.repo], fx3);
+      assert.equal(r3.status, 0, r3.stderr);
+      const parsedAbsent = JSON.parse(r3.stdout);
+      assert.equal(parsedAbsent.recovery.recovered, true);
+      assert.equal(parsedAbsent.recovery.action, 'restored-from-displaced');
+      assert.equal(parsedAbsent.action, 'rolled-back-to-absent');
+      assert.equal(fs.existsSync(fresh3), false);
+
+      // Next ordinary bootstrap MUST refuse with revision_suppressed (never silently reinstall).
+      r3 = runCli(['--bootstrap', fresh3, '--repo', fx3.repo], fx3);
+      assert.notEqual(r3.status, 0);
+      assert.match(r3.stderr, /revision_suppressed/);
+    } finally {
+      fx3.cleanup();
     }
   } finally {
     fx.cleanup();

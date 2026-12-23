@@ -1867,9 +1867,51 @@ async function cmdBootstrap(args) {
       planned = buildPlannedDirectoryState(destSkills, liveTree, effectiveReceipt, srcTree, retiredSet);
     }
 
-    // Unchanged check: preserve existing backup; refresh provenance only if commit/digest differs.
+    // Unchanged check: preserve existing backup; adopt unreceipted matching bytes; refresh provenance only if commit/digest differs.
     if (!priorAbsent && !priorIsSymlink && planned.changedItems.length === 0) {
-      if (receipt && (receipt.commit !== pin.commit || receipt.treeDigest !== targetTreeDigest)) {
+      if (!receipt) {
+        const adoptTxId = makeTxId('adopt');
+        const adoptBackupDir = path.join(pState, 'backups', adoptTxId);
+        fs.mkdirSync(adoptBackupDir, { recursive: true });
+        copyTreeNoFollow(destSkills, path.join(adoptBackupDir, 'tree'));
+        callFsAdapter(['fsync-tree', '--path', adoptBackupDir]);
+        const adoptReceipt = {
+          schemaVersion: 1,
+          installer: args.installer || 'sync-tortoise-skills',
+          destination: destSkills,
+          canonicalDestination: canonicalDest,
+          harnessRevision: getRepoHead(repoRoot),
+          commit: pin.commit,
+          treeDigest: targetTreeDigest,
+          priorAbsent: false,
+          priorIsSymlink: false,
+          priorLinkTarget: null,
+          priorLiveDigest: inventoryDigest(liveTree.entries),
+          singleFileTx: null,
+          previousBackupDir: adoptBackupDir,
+          previousReceipt: null,
+          txId: adoptTxId,
+          committedAt: nowIso(),
+          inventory: targetInv,
+          tortoiseSkills: Object.fromEntries(
+            MANAGED_SKILL_NAMES.map((name) => [name, {
+              mode: pin.skills[name].mode,
+              upstreamSha256: pin.skills[name].upstreamSha256,
+              installedSha256: pin.skills[name].mode === 'managed' ? pin.skills[name].renderedSha256 : pin.skills[name].localSha256,
+            }]),
+          ),
+        };
+        atomicWriteJson(receiptPath, adoptReceipt);
+        return {
+          ok: true,
+          action: 'adopted',
+          dest: destSkills,
+          commit: pin.commit,
+          treeDigest: targetTreeDigest,
+          recovery,
+        };
+      }
+      if (receipt.commit !== pin.commit || receipt.treeDigest !== targetTreeDigest) {
         const updatedReceipt = {
           ...receipt,
           commit: pin.commit,
@@ -2310,6 +2352,8 @@ async function cmdRollback(args) {
           changedItems: Object.keys(receipt.inventory).sort(),
           startedAt: nowIso(),
         };
+        atomicWriteJson(journalPath, journal);
+        journal.phase = 'exchanged';
         atomicWriteJson(journalPath, journal);
         maybeBeforeExchangeHook({ kind: 'rollback-to-absent', target: destSkills });
         callFsAdapter(['capture-to-absent', '--target', destSkills, '--capture', dispTarget]);

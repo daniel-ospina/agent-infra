@@ -23,6 +23,7 @@ on:
       - 'enforcement/**'
       - 'scripts/tortoise-skills.json'
       - 'scripts/sync-tortoise-skills.mjs'
+      - 'scripts/sync-tortoise-skills-fs.py'
       - '.github/workflows/enforce-skills.yml'   # gate changes self-verify
   workflow_dispatch:           # manual
 
