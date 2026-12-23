@@ -1,0 +1,28 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/prd-daniel-ospina-tortoise-17141.log"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 981,
+  "ended_at": 1798001907,
+  "exit_code": 0,
+  "heartbeat_at": 1798001907,
+  "host": "pi-cell-1",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "pi-cell-1.kprfix-prd-daniel-ospina-tortoise-17141-1798000926-p3592102-19d4f0e9",
+  "lease_until": 1798038507,
+  "pid": 3592102,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1798000926,
+  "state": "DONE",
+  "tag": "prd-daniel-ospina-tortoise-17141",
+  "worktree": "/home/cmux/tortoise/.worktrees/p1-impl-17072-decisions-timeout"
+}
