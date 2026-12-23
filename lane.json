@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/p1-impl-14483-dod-row2.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/14483-dod-5090-row2-register"
+    },
+    {
+      "kind": "sha",
+      "value": "8aa90484d40c7a2198c1922dfb9f49e7fb8dfdf2"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/p1-impl-14483-dod-row2"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 4200,
+  "duration_s": 1070,
+  "ended_at": 1798003524,
+  "exit_code": 0,
+  "heartbeat_at": 1798003524,
+  "host": "pi-cell-1",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-1.kbg-p1-impl-14483-dod-row2-1798002454-p779090-358a9414",
+  "lease_until": 1798007724,
+  "pid": 779090,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1798002454,
+  "state": "DONE",
+  "tag": "p1-impl-14483-dod-row2",
+  "worktree": "/home/cmux/tortoise/.worktrees/p1-impl-14483-dod-row2"
+}
