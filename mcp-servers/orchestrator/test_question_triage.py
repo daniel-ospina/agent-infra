@@ -33,6 +33,28 @@ def _load():
 qt = _load()
 
 
+@pytest.fixture(autouse=True)
+def _isolate_home_and_credentials(monkeypatch, tmp_path):
+    """#4945: prevent tests from reading real host $HOME/.pi/agent/jev-config.json
+    or ambient API keys and making live calls to api.typesafe.ai."""
+    fake_home = tmp_path / "isolated-home"
+    fake_home.mkdir()
+    monkeypatch.setenv("HOME", str(fake_home))
+    monkeypatch.setenv("CELL_HOME", str(fake_home))
+    for var in (
+        "TYPESAFE_API_KEY",
+        "JEV_API_KEY",
+        "DEEPSEEK_API_KEY",
+        "ORCH_QUESTION_FALLBACK_KEY",
+        "ORCH_QUESTION_FALLBACK_KEY_ENV",
+        "ORCH_QUESTION_FALLBACK_URL",
+        "ORCH_QUESTION_FALLBACK_MODEL",
+        "ORCH_QUESTION_RECEIPT_DIR",
+    ):
+        monkeypatch.delenv(var, raising=False)
+    return fake_home
+
+
 def _corpus():
     with open(_CORPUS_PATH, encoding="utf-8") as fh:
         return json.load(fh)["cases"]
@@ -738,3 +760,13 @@ def test_submit_brief_unknown_receipt_and_missing_route_are_refused(tmp_path):
 def test_option_label_requires_delimiter_not_plain_sentence():
     assert qt._defined_option_labels(["A faster path", "B slower path"]) == set()
     assert qt._defined_option_labels(["A. Faster path", "B) Slower path"]) == {"A", "B"}
+
+
+def test_resolve_api_key_uses_isolated_home_only(tmp_path):
+    # #4945: real host $HOME credentials must never leak into hermetic tests.
+    assert qt.resolve_api_key() is None
+    cfg_dir = tmp_path / "isolated-home" / ".pi" / "agent"
+    cfg_dir.mkdir(parents=True)
+    (cfg_dir / "jev-config.json").write_text(
+        json.dumps({"apiKey": "isolated-test-key"}), encoding="utf-8")
+    assert qt.resolve_api_key() == "isolated-test-key"
