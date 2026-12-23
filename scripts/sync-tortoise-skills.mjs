@@ -10,7 +10,7 @@
  *   --rollback <DEST/skills> [--repo <dir>]
  *   --verify <DEST/skills> [--repo <dir>]
  *   --preflight-sync --repo <dir> --dest <DEST/skills> [--target-ref <ref>]
- *   --record-status --dest <DEST/skills> [--phase <p>] [--status <s>] [--attempt-id <id>]
+ *   --record-status --dest <DEST/skills> [--phase <p>] [--status-value <s>] [--attempt-id <id>]
  *                   [--previous-head <sha>] [--intended-head <sha>] [--actual-head <sha>]
  *                   [--moved <true|false|unknown>] [--skill-outcome <v>] [--receipt-revision <v>]
  *                   [--scripts-phase <v>] [--cause <msg>] [--next-action <msg>] [--clear]
@@ -847,10 +847,19 @@ function recoverSourceJournal(repoRoot) {
   const journal = readJsonIfExists(journalPath);
   if (!journal) return { recovered: false };
 
-  if (journal.phase === 'committed') {
+  if (journal.phase === 'committed' || journal.phase === 'committing') {
+    // 'committing' is the crash window between journal decision and receipt write;
+    // the pending receipt makes the commit idempotent instead of rolling back over it.
+    if (journal.pendingReceipt) {
+      atomicWriteJson(path.join(sourceStateDir(repoRoot), 'receipt.json'), journal.pendingReceipt);
+    }
     safeRmStaging(journal.stageDir);
     fs.unlinkSync(journalPath);
-    return { recovered: true, action: 'cleared-committed', txId: journal.txId };
+    return {
+      recovered: true,
+      action: journal.phase === 'committing' ? 'completed-commit' : 'cleared-committed',
+      txId: journal.txId,
+    };
   }
 
   if (journal.phase === 'staging' || journal.phase === 'journaled') {
@@ -1070,6 +1079,8 @@ function runSourceTransaction(repoRoot, kind, fileUpdates, nextReceiptExtra = {}
         conflicts.push(`${step.relPath}: occupied before exclusive publish`);
         break;
       }
+      journal.phase = step.relPath === PIN_REL ? 'before-lock-exchange' : 'exchanging';
+      atomicWriteJson(journalPath, journal);
       maybeBeforeExchangeHook({ kind: `source-${kind}`, relPath: step.relPath, targetAbs, stepIndex: idx });
       callFsAdapter(['publish-excl', '--src', step.stagePath, '--dst', targetAbs]);
       step.published = true;
@@ -1121,9 +1132,15 @@ function runSourceTransaction(repoRoot, kind, fileUpdates, nextReceiptExtra = {}
     })),
     ...nextReceiptExtra,
   };
+  journal.phase = 'committing';
+  journal.pendingReceipt = receipt;
+  atomicWriteJson(journalPath, journal);
+  maybeFault('committing');
   atomicWriteJson(sourceReceiptPath, receipt);
+  maybeFault('receipt-written');
   journal.phase = 'committed';
   atomicWriteJson(journalPath, journal);
+  maybeFault('post-commit');
   safeRmStaging(stageDir);
   fs.unlinkSync(journalPath);
   return { txId, backupDir, steps: receipt.steps };
@@ -1364,10 +1381,19 @@ function recoverProfileJournal(destSkills, stateDir) {
   const journal = readJsonIfExists(journalPath);
   if (!journal) return { recovered: false };
 
-  if (journal.phase === 'committed') {
+  if (journal.phase === 'committed' || journal.phase === 'committing') {
+    // 'committing' is the crash window between journal decision and receipt write;
+    // the pending receipt makes the commit idempotent instead of rolling back over it.
+    if (journal.pendingReceipt) {
+      atomicWriteJson(path.join(stateDir, 'receipt.json'), journal.pendingReceipt);
+    }
     safeRmStaging(journal.stageDir);
     fs.unlinkSync(journalPath);
-    return { recovered: true, action: 'cleared-committed', txId: journal.txId };
+    return {
+      recovered: true,
+      action: journal.phase === 'committing' ? 'completed-commit' : 'cleared-committed',
+      txId: journal.txId,
+    };
   }
 
   if (journal.phase === 'staging' || journal.phase === 'journaled') {
@@ -1643,8 +1669,8 @@ function buildPlannedDirectoryState(destSkills, liveTree, receipt, targetTree, r
 
 function materializePlannedTree(srcDir, destSkills, plan, targetDirs, liveDirs, outDir) {
   fs.mkdirSync(outDir, { recursive: true });
-  // Create empty dirs that contain personal files (or target dirs).
-  const keptDirs = new Set([...targetDirs]);
+  // Create empty dirs that contain personal files, target dirs, or preserved empty dirs.
+  const keptDirs = new Set([...targetDirs, ...liveDirs]);
   for (const rel of Object.keys(plan)) {
     let dir = path.dirname(rel);
     while (dir && dir !== '.') {
@@ -2092,7 +2118,10 @@ async function cmdBootstrap(args) {
     } else {
       // Directory-level atomic transition (absent, symlink replace, or multi-file / retirement / rename).
       const nextDir = path.join(stageDir, 'next-skills');
-      materializePlannedTree(srcReal, destSkills, planned.plan, srcTree.dirs, liveTree.dirs, nextDir);
+      const emptyLiveDirs = liveTree.dirs.filter(
+        (d) => !Object.keys(liveTree.entries).some((rel) => rel.startsWith(`${d}/`)),
+      );
+      materializePlannedTree(srcReal, destSkills, planned.plan, srcTree.dirs, emptyLiveDirs, nextDir);
 
       // Verify staged tree contains valid Tortoise skills and matches expected inventory.
       const stagedCheck = scanTree(nextDir, { rejectRootSymlink: true });
@@ -2255,11 +2284,18 @@ async function cmdBootstrap(args) {
         }]),
       ),
     };
+    const committingJournal = readJsonIfExists(journalPath);
+    if (committingJournal) {
+      committingJournal.phase = 'committing';
+      committingJournal.pendingReceipt = nextReceipt;
+      atomicWriteJson(journalPath, committingJournal);
+      maybeFault('committing');
+    }
     atomicWriteJson(receiptPath, nextReceipt);
-    const committedJournal = readJsonIfExists(journalPath);
-    if (committedJournal) {
-      committedJournal.phase = 'committed';
-      atomicWriteJson(journalPath, committedJournal);
+    maybeFault('receipt-written');
+    if (committingJournal) {
+      committingJournal.phase = 'committed';
+      atomicWriteJson(journalPath, committingJournal);
     }
     maybeFault('post-commit');
     safeRmStaging(stageDir);

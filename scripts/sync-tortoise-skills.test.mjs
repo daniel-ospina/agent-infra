@@ -994,3 +994,105 @@ test('S2: rollback after single-file repair of user-deleted managed file removes
     fx.cleanup();
   }
 });
+
+test('S1: SIGKILL after absent-source publish-excl recovers to absence instead of stranding a half-sync', () => {
+  const fx = buildFixtureWorkspace();
+  try {
+    // An absent managed source file forces the exclusive-publish branch.
+    fs.unlinkSync(path.join(fx.repo, 'skills/tortoise-decide/SKILL.md'));
+    let r = runCli(['--sync', fx.commits.c3, '--repo', fx.repo, '--upstream-repo', fx.upstream], {
+      ...fx,
+      env: { TORTOISE_SKILLS_FAULT_AT: 'after-md-exchange:kill' },
+    });
+    assert.equal(r.signal, 'SIGKILL', `expected SIGKILL, got status=${r.status} signal=${r.signal} stderr=${r.stderr}`);
+
+    // Recovery (rollback-source recovers before its receipt check) must restore absence and
+    // leave the old pin in place, not delete the journal while the new bytes stay live.
+    r = runCli(['--rollback-source', '--repo', fx.repo], fx);
+    assert.notEqual(r.status, 0);
+    assert.equal(fs.existsSync(path.join(fx.repo, 'skills/tortoise-decide/SKILL.md')), false);
+    assert.equal(JSON.parse(fs.readFileSync(path.join(fx.repo, 'scripts/tortoise-skills.json'), 'utf8')).commit, fx.commits.c1);
+    assert.equal(fs.existsSync(path.join(fx.repo, '.tortoise-skills-state/journal.json')), false);
+
+    r = runCli(['--sync', fx.commits.c3, '--repo', fx.repo, '--upstream-repo', fx.upstream], fx);
+    assert.equal(r.status, 0, r.stderr);
+    r = runCli(['--check', '--repo', fx.repo], fx);
+    assert.equal(r.status, 0, r.stderr);
+  } finally {
+    fx.cleanup();
+  }
+});
+
+test('S1: SIGKILL between source receipt write and commit journal completes the commit', () => {
+  const fx = buildFixtureWorkspace();
+  try {
+    let r = runCli(['--sync', fx.commits.c3, '--repo', fx.repo, '--upstream-repo', fx.upstream], {
+      ...fx,
+      env: { TORTOISE_SKILLS_FAULT_AT: 'receipt-written:kill' },
+    });
+    assert.equal(r.signal, 'SIGKILL', `expected SIGKILL, got status=${r.status} signal=${r.signal} stderr=${r.stderr}`);
+
+    // The receipt already describes c3; recovery must keep the tree at c3 so rollback-source
+    // still sees the c3 bytes and restores c1 cleanly (a rollback over the new receipt would refuse source_edited).
+    r = runCli(['--rollback-source', '--repo', fx.repo], fx);
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(JSON.parse(fs.readFileSync(path.join(fx.repo, 'scripts/tortoise-skills.json'), 'utf8')).commit, fx.commits.c1);
+    assert.equal(fs.readFileSync(path.join(fx.repo, 'skills/tortoise-decide/SKILL.md'), 'utf8'), fx.contents.renderedV1);
+    r = runCli(['--check', '--repo', fx.repo], fx);
+    assert.equal(r.status, 0, r.stderr);
+  } finally {
+    fx.cleanup();
+  }
+});
+
+test('S2: SIGKILL between profile receipt write and commit journal completes the commit', () => {
+  const fx = buildFixtureWorkspace();
+  try {
+    let r = runCli(['--bootstrap', fx.destSkills, '--repo', fx.repo], fx);
+    assert.equal(r.status, 0, r.stderr);
+    r = runCli(['--sync', fx.commits.c3, '--repo', fx.repo, '--upstream-repo', fx.upstream], fx);
+    assert.equal(r.status, 0, r.stderr);
+    r = runCli(['--bootstrap', fx.destSkills, '--repo', fx.repo], {
+      ...fx,
+      env: { TORTOISE_SKILLS_FAULT_AT: 'receipt-written:kill' },
+    });
+    assert.equal(r.signal, 'SIGKILL', `expected SIGKILL, got status=${r.status} signal=${r.signal} stderr=${r.stderr}`);
+
+    // Live tree and receipt both describe v3; recovery must finish the commit rather than
+    // roll back to v1 and then refuse local_edits against the v3 receipt.
+    r = runCli(['--bootstrap', fx.destSkills, '--repo', fx.repo], fx);
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(fs.readFileSync(path.join(fx.destSkills, 'tortoise-decide/SKILL.md'), 'utf8'), fx.contents.renderedV3);
+    r = runCli(['--verify', fx.destSkills, '--repo', fx.repo], fx);
+    assert.equal(r.status, 0, r.stderr);
+  } finally {
+    fx.cleanup();
+  }
+});
+
+test('S2: directory-level upgrade preserves user-created empty directories', () => {
+  const fx = buildFixtureWorkspace();
+  try {
+    writeFile(path.join(fx.repo, 'skills/extra-skill/SKILL.md'), '---\nname: extra-skill\ndescription: e\n---\n# e\n');
+    let r = runCli(['--bootstrap', fx.destSkills, '--repo', fx.repo], fx);
+    assert.equal(r.status, 0, r.stderr);
+    const userDir = path.join(fx.destSkills, 'tortoise-decide', 'user-empty');
+    fs.mkdirSync(userDir);
+
+    // Retire extra-skill and change tortoise-decide together to force a directory-level upgrade.
+    fs.rmSync(path.join(fx.repo, 'skills/extra-skill'), { recursive: true, force: true });
+    const pinPath = path.join(fx.repo, 'scripts/tortoise-skills.json');
+    const pin = JSON.parse(fs.readFileSync(pinPath, 'utf8'));
+    pin.retired = ['extra-skill/SKILL.md'];
+    writeFile(pinPath, JSON.stringify(pin, null, 2) + '\n');
+    r = runCli(['--sync', fx.commits.c3, '--repo', fx.repo, '--upstream-repo', fx.upstream], fx);
+    assert.equal(r.status, 0, r.stderr);
+    r = runCli(['--bootstrap', fx.destSkills, '--repo', fx.repo], fx);
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(fs.existsSync(userDir), true);
+    assert.equal(fs.existsSync(path.join(fx.destSkills, 'extra-skill/SKILL.md')), false);
+    assert.equal(fs.readFileSync(path.join(fx.destSkills, 'tortoise-decide/SKILL.md'), 'utf8'), fx.contents.renderedV3);
+  } finally {
+    fx.cleanup();
+  }
+});
