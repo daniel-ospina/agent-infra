@@ -3587,8 +3587,45 @@ rc=$?
 [ "$rc" -eq 1 ] && grep -q "SKILLS CONTENT DIFFERS from the checkout: skills/" "$LOG" \
   && ok "--verify refuses a hand-edited SKILL.md (a skill is read back, not just counted)" \
   || fail "--verify CERTIFIED a hand-edited SKILL.md"
-run_install >/dev/null 2>&1   # refresh the hand-edited skill before the AGENTS.md pin
-[ $? -eq 0 ] || fail "re-install failed after the skills pins — the pins left the cell unusable"
+run_install
+rc=$?
+[ "$rc" -ne 0 ] && grep -q "# hand-edited" "$DEST/skills/commit-workflow/SKILL.md" \
+  && ok "ordinary --install REFUSES and preserves a hand-edited SKILL.md (#4672)" \
+  || fail "ordinary --install overwrote a hand-edited SKILL.md (rc=$rc)"
+cell_rec_tok="$(sed -n 's/.*--reconcile \([0-9a-f]\{24\}\).*/\1/p' "$LOG" | tail -1)"
+if [ -n "$cell_rec_tok" ]; then
+  TORTOISE_SKILLS_RECONCILE_TOKEN="$cell_rec_tok" run_install >/dev/null 2>&1
+  [ $? -eq 0 ] && ok "explicit bound --reconcile repairs the hand-edited skill cleanly with backup" \
+    || fail "explicit bound --reconcile failed on the hand-edited skill"
+else
+  fail "hand-edited skill refusal emitted no bound --reconcile token"
+fi
+# Pending recovery journal and suppressed revision must both fail read-only --verify (#4672).
+_cell_pstate="$(node -e '
+  const fs = require("fs"), path = require("path"), crypto = require("crypto");
+  const d = path.resolve(process.argv[1]);
+  const c = path.join(fs.realpathSync(path.dirname(d)), path.basename(d));
+  console.log(path.join(path.dirname(c), "state", "tortoise-skills-managed", "destinations", crypto.createHash("sha256").update(c).digest("hex")));
+' "$DEST/skills")"
+printf '{"txId":"probe","phase":"exchanged"}\n' > "$_cell_pstate/journal.json"
+run_verify
+rc=$?
+[ "$rc" -eq 1 ] && grep -q "pending recovery journal" "$LOG" \
+  && ok "--verify refuses a pending skills recovery journal (#4672)" \
+  || fail "--verify certified a cell with a pending skills recovery journal (rc=$rc)"
+rm -f "$_cell_pstate/journal.json"
+node -e '
+  const fs = require("fs"), path = require("path");
+  const r = JSON.parse(fs.readFileSync(path.join(process.argv[1], "receipt.json"), "utf8"));
+  const sup = { [r.commit + ":" + r.treeDigest]: { commit: r.commit, treeDigest: r.treeDigest, dest: r.destination } };
+  fs.writeFileSync(path.join(process.argv[1], "suppressed.json"), JSON.stringify(sup));
+' "$_cell_pstate"
+run_verify
+rc=$?
+[ "$rc" -eq 1 ] && grep -q "suppressed after rollback" "$LOG" \
+  && ok "--verify refuses a suppressed rolled-back revision (#4672)" \
+  || fail "--verify certified a suppressed rolled-back revision (rc=$rc)"
+rm -f "$_cell_pstate/suppressed.json"
 # An EMPTY AGENTS.md used to satisfy `[ -f ]` — 'no global rules' reported as verified.
 printf '' > "$DEST/AGENTS.md"
 run_verify

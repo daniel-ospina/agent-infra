@@ -21,6 +21,9 @@ on:
     paths:                     # drift scenarios always touch these paths (P3);
       - 'skills/**'            # AGENTS.md is untracked -> never in a push diff
       - 'enforcement/**'
+      - 'scripts/tortoise-skills.json'
+      - 'scripts/sync-tortoise-skills.mjs'
+      - 'scripts/sync-tortoise-skills-fs.py'
       - '.github/workflows/enforce-skills.yml'   # gate changes self-verify
   workflow_dispatch:           # manual
 
@@ -73,7 +76,14 @@ jobs:
           # (drift details would be lost in exactly the failure case).
           set +e
           bash scripts/ci/enforce-protocol-table.sh 2>&1 | tee /tmp/drift.log
-          rc=${PIPESTATUS[0]}
+          rc_table=${PIPESTATUS[0]}
+          node scripts/sync-tortoise-skills.mjs --check 2>&1 | tee -a /tmp/drift.log
+          rc_skills=${PIPESTATUS[0]}
+          if [ "$rc_skills" -eq 1 ] || [ "$rc_skills" -eq 2 ]; then
+            echo "❌ sync-tortoise-skills --check detected managed skills drift (rc=$rc_skills)" | tee -a /tmp/drift.log
+          fi
+          rc=0
+          if [ "$rc_table" -ne 0 ]; then rc=$rc_table; elif [ "$rc_skills" -ne 0 ]; then rc=$rc_skills; fi
           delim="details_EOF_$RANDOM$RANDOM"   # randomized delimiter (P4)
           echo "details<<$delim" >> "$GITHUB_OUTPUT"
           cat /tmp/drift.log >> "$GITHUB_OUTPUT"

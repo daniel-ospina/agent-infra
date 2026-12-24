@@ -13,7 +13,7 @@ import { fileURLToPath } from "node:url";
 import { createHash } from "node:crypto";
 import { ok, equal } from "node:assert/strict";
 
-import autoSync, { syncState, aheadCount, behindCount, tryLosslessRecover, unmergedEntries, unmergedBanner, unmergedOp, stalenessBanner, stalenessThreshold, DEFAULT_STALE_COMMITS, shellQuoteSingle, displayPath, stageSetCode, currentBranch, pinMismatchLines } from "./auto-sync.js";
+import autoSync, { syncState, aheadCount, behindCount, tryLosslessRecover, unmergedEntries, unmergedBanner, unmergedOp, stalenessBanner, stalenessThreshold, DEFAULT_STALE_COMMITS, shellQuoteSingle, displayPath, stageSetCode, currentBranch, pinMismatchLines, readManagedSkillsSetupStatus } from "./auto-sync.js";
 import { repoKey, lockDir } from "./shared/branch-ownership.mjs";
 
 // ⛔ `sync.sh` is resolved from the CHECKOUT, never from the working directory
@@ -1413,6 +1413,30 @@ async function main() {
     writeFileSync(pinFile, "not-a-sha\n");
     equal(pinMismatchLines(repo, home).length, 0, "a non-sha pin record is unknown, not a mismatch");
     equal(pinMismatchLines(repo, "").length, 0, "no HOME means no pin claim either");
+  });
+
+  // ── #4672: managed skills setup status persists across HEAD-current sessions ──
+  await test("readManagedSkillsSetupStatus surfaces incomplete status & stays silent when completed", async () => {
+    const home = tempDir("auto-sync-skills-home-");
+    const destSkills = join(home, ".pi", "agent", "skills");
+    mkdirSync(destSkills, { recursive: true });
+    equal(readManagedSkillsSetupStatus(repoCurrent, home), null, "clean profile must stay silent");
+    const tool = join(dirname(SYNC_SH), "scripts", "sync-tortoise-skills.mjs");
+    execFileSync(process.execPath, [
+      tool, "--record-status", "--dest", destSkills,
+      "--phase", "sync-incomplete", "--status-value", "incomplete",
+      "--moved", "true", "--actual-head", "deadbeef1234",
+      "--skill-outcome", "refused", "--scripts-phase", "not-run",
+      "--cause", "managed skills bootstrap refused (rc=1)",
+    ], { env: { ...process.env, HOME: home } });
+    const st = readManagedSkillsSetupStatus(repoCurrent, home);
+    ok(st && st.incomplete && st.moved === true && st.scriptsPhase === "not-run", "incomplete state must be surfaced");
+    const lines = await runSession(repoCurrent, { mode: "warn", env: { HOME: home } });
+    const joined = lines.join("\n");
+    ok(joined.includes("setup incomplete") && joined.includes("moved=true") && joined.includes("--status"),
+      `HEAD-current session must surface incomplete setup, got: ${lines.join(" | ")}`);
+    execFileSync(process.execPath, [tool, "--record-status", "--dest", destSkills, "--clear"], { env: { ...process.env, HOME: home } });
+    equal(readManagedSkillsSetupStatus(repoCurrent, home), null, "cleared state must return to silent");
   });
 
   // ── Summary ──────────────────────────────────────────────────────────────

@@ -137,7 +137,7 @@ else bad "missing $BRINGUP"; echo; echo "  PASS=$PASS FAIL=$FAIL"; exit 1; fi
 
 # ── stubbed toolchain (no network, no real gh, no real pi) ───────────────────────────────────────
 STUB="$T/stub"; mkdir -p "$STUB"
-for c in node uv tmux docker; do
+for c in uv tmux docker; do
   printf '#!/bin/sh\nexit 0\n' > "$STUB/$c"; chmod +x "$STUB/$c"
 done
 # `python3` is deliberately NOT stubbed. The operational layer's installer parses the farm set out
@@ -3171,6 +3171,41 @@ DNS_BR_OUT="$( ( unset DOCTOR_DNS_DIAG; CELL_DNS_DIAG_RESOLV_CONF="$DNS_BAD_CONF
 [ "$DNS_BR_RC" -eq 0 ] && case "$DNS_BR_OUT" in *"OK: network: github.com 200"*"WARN: network dns-diag anomaly (rc=1):"*"nameservers=0"*) true ;; *) false ;; esac \
   && ok "bringup check_network: emits advisory WARN on dns-diag anomaly without failing bring-up (rc=0)" \
   || bad "bringup check_network: anomaly handling unexpected (rc=$DNS_BR_RC) — $DNS_BR_OUT"
+
+# ── #4672: real offline Node in bring-up retry preserves local edits & rollback suppression ────
+say_case "bring-up layer retry preserves edited skill and suppressed rollback (#4672)"
+# Restore healthy cell credentials cleared by the earlier #2642 negative decision-gate arms.
+printf 'DEEPSEEK_API_KEY=fake\nTYPESAFE_API_KEY=fake-jev-key\n' > "$T/keys.env"
+_repo_root="$(cd "$HERE/.." && pwd)"
+_br_skills="$T/home/.pi/agent/skills"
+if [ -f "$_br_skills/tortoise-decide/SKILL.md" ]; then
+  ok "real offline Node installed tortoise-decide/SKILL.md during clean bring-up"
+  cp "$_br_skills/tortoise-decide/SKILL.md" "$T/td-orig.md"
+  printf '\n# bringup-local-edit\n' >> "$_br_skills/tortoise-decide/SKILL.md"
+  repin_from_layer_checkout
+  br ok normal --check
+  if [ "$BR_RC" -ne 0 ] && grep -q '# bringup-local-edit' "$_br_skills/tortoise-decide/SKILL.md" && grep -q 'local_edits' <<<"$BR_OUT"; then
+    ok "bring-up retry failed with local_edits and preserved locally edited skill (#4672)"
+  else
+    bad "bring-up retry did not refuse with local_edits or overwrote locally edited skill (rc=$BR_RC): $BR_OUT"
+  fi
+  cp "$T/td-orig.md" "$_br_skills/tortoise-decide/SKILL.md"
+  _rb_rc=0
+  _rb_out="$(node "$_repo_root/scripts/sync-tortoise-skills.mjs" --rollback "$_br_skills" --repo "$_repo_root" 2>&1)" || _rb_rc=$?
+  if [ "$_rb_rc" -eq 0 ]; then
+    repin_from_layer_checkout
+    br ok normal --check
+    if [ "$BR_RC" -ne 0 ] && grep -q 'revision_suppressed' <<<"$BR_OUT"; then
+      ok "bring-up retry refused to silently reapply rolled-back revision (#4672)"
+    else
+      bad "bring-up retry did not refuse with revision_suppressed (rc=$BR_RC): $BR_OUT"
+    fi
+  else
+    bad "managed skills rollback failed before retry (rc=$_rb_rc): $_rb_out"
+  fi
+else
+  bad "real offline Node did not install $_br_skills/tortoise-decide/SKILL.md"
+fi
 
 echo "── Summary ───────────────────────────────────────────────────────"
 echo "  PASS=$PASS FAIL=$FAIL SKIPPED=$SKIP"

@@ -2150,10 +2150,28 @@ install_extension_deps() {
 
 # ── 3. skills + config ───────────────────────────────────────────────────────
 install_skills() {
+  local tool="$INFRA_ROOT/scripts/sync-tortoise-skills.mjs"
+  local status_cmd="node '$tool' --status '$DEST/skills'"
+  local out rc=0
   [ -d "$INFRA_ROOT/skills" ] || die "no skills/ directory in $INFRA_ROOT"
-  mkdir -p "$DEST/skills" && cp -R "$INFRA_ROOT/skills/." "$DEST/skills/" \
-    || die "could not install skills"
-  log_line "skills: $(find "$DEST/skills" -name SKILL.md 2>/dev/null | wc -l | tr -d ' ') SKILL.md file(s) installed"
+  command -v node >/dev/null 2>&1 || die "node is required for managed skills installation (#4672)"
+  [ -f "$tool" ] || die "managed skills updater missing: $tool (#4672)"
+  if [ -n "${TORTOISE_SKILLS_RECONCILE_TOKEN:-}" ] && [ "${TORTOISE_SKILLS_CONSENT:-0}" = "1" ]; then
+    out="$(node "$tool" --bootstrap "$DEST/skills" --repo "$INFRA_ROOT" --installer cell-install.sh --reconcile "$TORTOISE_SKILLS_RECONCILE_TOKEN" --consent 2>&1)" || rc=$?
+  elif [ -n "${TORTOISE_SKILLS_RECONCILE_TOKEN:-}" ]; then
+    out="$(node "$tool" --bootstrap "$DEST/skills" --repo "$INFRA_ROOT" --installer cell-install.sh --reconcile "$TORTOISE_SKILLS_RECONCILE_TOKEN" 2>&1)" || rc=$?
+  elif [ "${TORTOISE_SKILLS_CONSENT:-0}" = "1" ]; then
+    out="$(node "$tool" --bootstrap "$DEST/skills" --repo "$INFRA_ROOT" --installer cell-install.sh --consent 2>&1)" || rc=$?
+  else
+    out="$(node "$tool" --bootstrap "$DEST/skills" --repo "$INFRA_ROOT" --installer cell-install.sh 2>&1)" || rc=$?
+  fi
+  if [ "$rc" -ne 0 ]; then
+    printf '%s\n' "$out" | sed 's/^/    /' >&2
+    fail "managed skills bootstrap refused (rc=$rc) — inspect: $status_cmd"
+    return 1
+  fi
+  log_line "skills: $(find "$DEST/skills" -name SKILL.md 2>/dev/null | wc -l | tr -d ' ') SKILL.md file(s) installed (managed: $out)"
+  log_line "skills status: $status_cmd"
 }
 
 # copy_repo_path <rel> — install a repo file or directory at its basename under $DEST.
@@ -3114,6 +3132,15 @@ EOF
       3) fail "skills/ could not be compared IN FULL ($INFRA_ROOT/skills) — refusing to certify a subset: an unreadable tree, a non-regular entry, or a name the file list cannot represent" ;;
       *) fail "SKILLS CONTENT DIFFERS from the checkout: skills/ (a stale, truncated or hand-edited copy)" ;;
     esac
+    if ! command -v node >/dev/null 2>&1 || [ ! -f "$INFRA_ROOT/scripts/sync-tortoise-skills.mjs" ]; then
+      fail "managed skills verifier unavailable (node or scripts/sync-tortoise-skills.mjs missing)"
+    else
+      local _sv_out _sv_rc=0
+      _sv_out="$(node "$INFRA_ROOT/scripts/sync-tortoise-skills.mjs" --verify "$DEST/skills" --repo "$INFRA_ROOT" 2>&1)" || _sv_rc=$?
+      if [ "$_sv_rc" -ne 0 ]; then
+        fail "managed skills verification failed: $(printf '%s' "$_sv_out" | tr '\n' ' ') (inspect: node '$INFRA_ROOT/scripts/sync-tortoise-skills.mjs' --status '$DEST/skills')"
+      fi
+    fi
   fi
   # The config set. These five were installed blind and never read back, so a checkout
   # missing one produced a cell that verified clean with no sub-agent definitions at all —

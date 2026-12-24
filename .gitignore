@@ -46,3 +46,6 @@ scripts/heartbeats/
 # #4048 committed one to main on 2026-11-12 and every subsequent PR refused at rc=7 with no remedy.
 .worktree-report/
 WORKTREE-REPORT.md
+
+# #4672 — local managed Tortoise skills state (locks, journals, backups, retained displaced files)
+.tortoise-skills-state/

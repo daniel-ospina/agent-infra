@@ -70,10 +70,19 @@ echo "UNEXPECTED launchctl call: $*" >> "${LAUNCHCTL_LOG:?}"
 exit 99
 EOF
 chmod +x "$TMP/bin/launchctl"
+# #4672: keep patch-pi-retry.sh strictly inside $TMP so setup tests never touch the host Pi package.
+unset PI_NODE_ROOT
+cat > "$TMP/bin/pi" <<'EOF'
+#!/bin/bash
+exit 0
+EOF
+chmod +x "$TMP/bin/pi"
 export LAUNCHCTL_LOG="$TMP/launchctl.log"
 : > "$LAUNCHCTL_LOG"
 export PATH="$TMP/bin:$PATH"
 export HOME="$HOME_DIR"
+case "$(command -v pi)" in "$TMP"/*) ;; *) fail "pi resolved outside fixture TMP: $(command -v pi)" ;; esac
+case "$(command -v npm)" in "$TMP"/*) ;; *) fail "npm resolved outside fixture TMP: $(command -v npm)" ;; esac
 
 # Run setup.sh from a clone path that does NOT contain "agent-infra", proving
 # farm-link recognition is realpath-based, not substring-based.
@@ -3390,16 +3399,27 @@ else
   fail "skills farm symlink was not kept (now: $(readlink "$DEST/skills" 2>/dev/null || echo 'not a link'))"
 fi
 
-# Foreign skills symlink → must be replaced with a real folder.
+# Foreign skills symlink → ordinary setup.sh refuses and preserves link; bound --reconcile replaces it (#4672).
 rm -rf "$DEST/skills"
 ln -s "$TMP/foreign-skills" "$DEST/skills"
 
-run_setup
+foreign_rc="$(run_setup_expect_guard_fail)"
+if [ "$foreign_rc" -ne 0 ] && [ -L "$DEST/skills" ] && [ "$(readlink "$DEST/skills")" = "$TMP/foreign-skills" ]; then
+  echo "ok: ordinary setup.sh refused (rc=$foreign_rc) and preserved foreign skills symlink"
+else
+  fail "ordinary setup.sh did not refuse/preserve foreign skills symlink (rc=$foreign_rc)"
+fi
+reconcile_tok="$(sed -n 's/.*--reconcile \([0-9a-f]\{24\}\).*/\1/p' "$RUNS_LOG" | tail -1)"
+if [ -z "$reconcile_tok" ]; then
+  fail "foreign skills symlink refusal emitted no bound --reconcile token"
+else
+  TORTOISE_SKILLS_RECONCILE_TOKEN="$reconcile_tok" run_setup
+fi
 
 if [ -d "$DEST/skills" ] && [ ! -L "$DEST/skills" ]; then
-  echo "ok: foreign skills symlink replaced with a real folder"
+  echo "ok: foreign skills symlink replaced with a real folder after explicit --reconcile"
 else
-  fail "foreign skills symlink was not replaced with a real folder"
+  fail "foreign skills symlink was not replaced with a real folder after explicit --reconcile"
 fi
 [ -d "$DEST/skills" ] && [ -n "$(ls -A "$DEST/skills" | head -1)" ] \
   || fail "replaced skills folder is empty"
@@ -3649,6 +3669,86 @@ else
   else
     echo "ok: a DIRECTORY at the destination is REFUSED in its own words, with nothing delivered"
   fi
+fi
+
+# --- #4672: sync.sh local-remote copied-refusal & linked-consumer preflight ---
+echo "== #4672: sync.sh copied-profile refusal and linked-consumer pre-pull guard"
+SYNC_FX="$TMP/sync-fx"
+mkdir -p "$SYNC_FX/origin.git" "$SYNC_FX/repo-copied" "$SYNC_FX/home-copied" "$SYNC_FX/home-linked" "$SYNC_FX/home-t3"
+git init --bare -q -b main "$SYNC_FX/origin.git"
+# Build the fixture from HEAD's tree, never `git clone "$ROOT"`: a shallow CI checkout
+# (fetch-depth 1) clones as shallow, and a push out of a shallow repo is rejected
+# ("shallow update not allowed" / unpacker error on the missing parents).
+git init -q -b main "$SYNC_FX/repo-copied"
+git -C "$ROOT" archive HEAD | tar -x -C "$SYNC_FX/repo-copied"
+# Copy current working-tree scripts/skills under test into the fixture repo before committing.
+cp "$ROOT/sync.sh" "$SYNC_FX/repo-copied/sync.sh"
+cp "$ROOT/pi-bootstrap/setup.sh" "$SYNC_FX/repo-copied/pi-bootstrap/setup.sh"
+cp "$ROOT/scripts/sync-tortoise-skills.mjs" "$ROOT/scripts/sync-tortoise-skills-fs.py" "$ROOT/scripts/tortoise-skills.json" "$ROOT/scripts/frontmatter-validate.mjs" "$SYNC_FX/repo-copied/scripts/"
+cp "$ROOT/skills/tortoise-decide/SKILL.md" "$SYNC_FX/repo-copied/skills/tortoise-decide/SKILL.md"
+git -C "$SYNC_FX/repo-copied" config user.email test@example.invalid
+git -C "$SYNC_FX/repo-copied" config user.name Test
+git -C "$SYNC_FX/repo-copied" remote add origin "$SYNC_FX/origin.git"
+git -C "$SYNC_FX/repo-copied" add -A -f
+git -C "$SYNC_FX/repo-copied" commit -q -m "seed-working-tree"
+git -C "$SYNC_FX/repo-copied" push -q origin main
+git -C "$SYNC_FX/repo-copied" fetch -q origin
+
+# Advance origin twice (single-jump + skip-release jump) modifying skills/tortoise-decide/SKILL.md.
+git clone -q "$SYNC_FX/origin.git" "$SYNC_FX/pusher"
+git -C "$SYNC_FX/pusher" config user.email test@example.invalid
+git -C "$SYNC_FX/pusher" config user.name Test
+printf '\n<!-- jump1 -->\n' >> "$SYNC_FX/pusher/skills/tortoise-decide/SKILL.md"
+git -C "$SYNC_FX/pusher" add skills/tortoise-decide/SKILL.md
+git -C "$SYNC_FX/pusher" commit -q -m "jump1"
+git -C "$SYNC_FX/pusher" push -q origin main
+printf '\n<!-- jump2 -->\n' >> "$SYNC_FX/pusher/skills/tortoise-decide/SKILL.md"
+git -C "$SYNC_FX/pusher" add skills/tortoise-decide/SKILL.md
+git -C "$SYNC_FX/pusher" commit -q -m "jump2"
+git -C "$SYNC_FX/pusher" push -q origin main
+HEAD_BEFORE="$(git -C "$SYNC_FX/repo-copied" rev-parse HEAD)"
+
+# 1. Linked Pi farm refuses pull BEFORE moving HEAD across skip-release jump.
+mkdir -p "$SYNC_FX/home-linked/.pi/agent"
+ln -s "$SYNC_FX/repo-copied/skills" "$SYNC_FX/home-linked/.pi/agent/skills"
+linked_rc=0
+linked_out="$(HOME="$SYNC_FX/home-linked" PATH="$TMP/bin:$PATH" bash "$SYNC_FX/repo-copied/sync.sh" 2>&1)" || linked_rc=$?
+HEAD_AFTER_LINKED="$(git -C "$SYNC_FX/repo-copied" rev-parse HEAD)"
+if [ "$linked_rc" -ne 0 ] && [ "$HEAD_AFTER_LINKED" = "$HEAD_BEFORE" ] && grep -q 'linked-skills-consumer' <<<"$linked_out"; then
+  echo "ok: sync.sh refused pre-pull on linked Pi skills farm (HEAD unchanged)"
+else
+  fail "sync.sh did not block linked Pi farm pull (rc=$linked_rc head=$HEAD_AFTER_LINKED out=$linked_out)"
+fi
+
+# 2. Linked T3 Antigravity symlink refuses pull BEFORE moving HEAD.
+mkdir -p "$SYNC_FX/home-t3/.pi/agent" "$SYNC_FX/home-t3/.t3/userdata/providers/antigravity/p1/config/skills"
+ln -s "$SYNC_FX/repo-copied/skills/tortoise-decide" "$SYNC_FX/home-t3/.t3/userdata/providers/antigravity/p1/config/skills/tortoise-decide"
+t3_rc=0
+t3_out="$(HOME="$SYNC_FX/home-t3" T3_USERDATA_DIR="$SYNC_FX/home-t3/.t3/userdata" PATH="$TMP/bin:$PATH" bash "$SYNC_FX/repo-copied/sync.sh" 2>&1)" || t3_rc=$?
+HEAD_AFTER_T3="$(git -C "$SYNC_FX/repo-copied" rev-parse HEAD)"
+if [ "$t3_rc" -ne 0 ] && [ "$HEAD_AFTER_T3" = "$HEAD_BEFORE" ] && grep -q 't3-antigravity-skill' <<<"$t3_out"; then
+  echo "ok: sync.sh refused pre-pull on linked T3 Antigravity symlink (HEAD unchanged)"
+else
+  fail "sync.sh did not block linked T3 Antigravity symlink pull (rc=$t3_rc head=$HEAD_AFTER_T3 out=$t3_out)"
+fi
+
+# 3. Copied profile: pull moves HEAD, then setup refuses edited skill before scripts refresh and records incomplete status.
+HOME="$SYNC_FX/home-copied" PATH="$TMP/bin:$PATH" node "$SYNC_FX/repo-copied/scripts/sync-tortoise-skills.mjs" --bootstrap "$SYNC_FX/home-copied/.pi/agent/skills" --repo "$SYNC_FX/repo-copied" >/dev/null
+printf '\n# local-user-edit\n' >> "$SYNC_FX/home-copied/.pi/agent/skills/tortoise-decide/SKILL.md"
+copied_rc=0
+copied_out="$(HOME="$SYNC_FX/home-copied" PATH="$TMP/bin:$PATH" bash "$SYNC_FX/repo-copied/sync.sh" 2>&1)" || copied_rc=$?
+HEAD_AFTER_COPIED="$(git -C "$SYNC_FX/repo-copied" rev-parse HEAD)"
+copied_status="$(HOME="$SYNC_FX/home-copied" PATH="$TMP/bin:$PATH" node "$SYNC_FX/repo-copied/scripts/sync-tortoise-skills.mjs" --read-status --dest "$SYNC_FX/home-copied/.pi/agent/skills" --json)"
+if [ "$copied_rc" -ne 0 ] && [ "$HEAD_AFTER_COPIED" != "$HEAD_BEFORE" ] \
+  && grep -q '# local-user-edit' "$SYNC_FX/home-copied/.pi/agent/skills/tortoise-decide/SKILL.md" \
+  && grep -q '"incomplete": true' <<<"$copied_status" \
+  && grep -q '"moved": true' <<<"$copied_status" \
+  && grep -q '"scriptsPhase": "not-run"' <<<"$copied_status" \
+  && grep -q '"skillOutcome": "refused"' <<<"$copied_status" \
+  && grep -q 'managed skills bootstrap refused' <<<"$copied_status"; then
+  echo "ok: sync.sh preserved edited skill after pull and recorded moved=true + scripts=not-run + skillOutcome=refused"
+else
+  fail "sync.sh copied refusal/status mismatch (rc=$copied_rc status=$copied_status out=$copied_out)"
 fi
 
 # --- done -----------------------------------------------------------------
