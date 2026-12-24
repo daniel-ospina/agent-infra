@@ -3326,6 +3326,53 @@ def test_S22_owner_question_submit_brief_refusal_and_degraded_pass(env, monkeypa
     assert is_err is True and again["refused"] is True, again
 
 
+def test_S22_owner_question_propagates_t3_surface_errors_as_tool_errors(env, monkeypatch, tmp_path):
+    mod = env[0]
+    receipts = _owner_env(monkeypatch, tmp_path)
+    monkeypatch.setenv("T3CODE_THREAD_ID", "mcp:11111111-1111-1111-1111-111111111111")
+    monkeypatch.setenv("T3_MCP_URL", "http://127.0.0.1:1/mcp")
+    monkeypatch.setenv("T3_MCP_BEARER_TOKEN", "test-token")
+    import urllib.request as _ur
+
+    def _boom(req, timeout=None):
+        raise OSError("connection refused")
+
+    monkeypatch.setattr(_ur, "urlopen", _boom)
+    good = {
+        "action": "submit_brief",
+        "title": "Choose the pricing page layout",
+        "gate_type": "approval", "route": "HUMAN_APPROVAL",
+        "context": "We are rewriting the pricing page headline and want your approval on the wording.",
+        "options": [
+            {"label": "A", "description": "Plain headline",
+             "analysis": "Easier to scan but less distinctive."},
+            {"label": "B", "description": "Value headline",
+             "analysis": "More persuasive but needs proof points."},
+        ],
+        "research_and_contradiction_check": "No recorded decision applies; checked the ontology and prior briefs.",
+        "recommendation": "Option B, because it states the customer outcome clearly.",
+    }
+    is_err, payload = call(mod, "owner_question", good)
+    assert is_err is True, payload
+    assert payload["t3_surface"]["ok"] is False
+    assert payload["error"].startswith("T3_PIN_FAILED:")
+
+    # status() unpin failure is also an MCP tool error.
+    (receipts / "r-status.json").write_text(json.dumps({
+        "receipt_id": "r-status", "state": "OPEN", "human_gate": True,
+        "brief_submitted": True, "brief_text": "b", "created_at": "2026-12-24T00:00:00Z",
+        "updated_at": "2026-12-24T00:00:00Z",
+        "t3_thread_id": "mcp:22222222-2222-2222-2222-222222222222",
+        "t3_surface": {"applicable": True, "ok": True, "pinned": True,
+                       "marked_unread": True, "thread_id": "mcp:22222222-2222-2222-2222-222222222222"},
+    }), encoding="utf-8")
+    is_err2, payload2 = call(mod, "owner_question", {
+        "action": "status", "receipt_id": "r-status", "state": "ANSWERED"})
+    assert is_err2 is True, payload2
+    assert payload2["t3_surface"]["ok"] is False
+    assert payload2["error"].startswith("T3_UNPIN_FAILED:")
+
+
 def test_S22_owner_question_read_only_refuses_mutations(env, monkeypatch, tmp_path):
     mod = env[0]
     _owner_env(monkeypatch, tmp_path)

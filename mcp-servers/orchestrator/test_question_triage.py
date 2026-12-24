@@ -998,6 +998,12 @@ def test_status_unpins_on_last_answer_or_withdraw_and_keeps_pinned_while_other_o
         assert last["t3_surface"]["pinned"] is False
         assert last["t3_surface"]["remaining_open_gates"] == []
         assert client.calls == [("unpin", client.thread_id)]
+        # The keep_pinned receipt's surface is persisted, so the audit is clean after the
+        # last gate transitions and does not treat the earlier answered gate as unpin-pending.
+        saved_a = store.get(a["receipt_id"])
+        assert saved_a["t3_surface"]["action"] == "keep_pinned"
+        audit = qt.audit_open_human_gates(store=store, t3_client=client)
+        assert audit["ok"] is True and audit["violations"] == [], audit
 
 
 def test_status_unpin_failure_is_loud_but_receipt_transition_holds(tmp_path):
@@ -1354,6 +1360,19 @@ def test_audit_does_not_retry_pending_unpin_when_store_unreadable(tmp_path):
     assert audit2["ok"] is True, audit2
     assert client.pinned is False
     assert store.get(gate["receipt_id"])["t3_unpin_pending"] is False
+
+
+def test_audit_pending_retry_reports_manual_when_mcp_unconfigured(tmp_path):
+    store = _store(tmp_path)
+    store.create({"receipt_id": "r-pending", "state": "ANSWERED", "human_gate": True,
+                  "brief_submitted": True, "brief_text": "b", "lane_id": "lane-1",
+                  "t3_thread_id": "mcp:thread-1", "t3_unpin_pending": True,
+                  "t3_surface": {"pinned": True, "action": "unpin"}})
+    real = qt.T3ThreadClient(env={"PATH": "", "HOME": str(tmp_path / "nohome")})
+    audit = qt.audit_open_human_gates(store=store, t3_client=real)
+    assert audit["ok"] is False
+    assert audit["violations"][0]["reason"] == "unconfirmed"
+    assert "T3 MCP credentials" in audit["violations"][0]["error"]
 
 
 def test_t3_client_deadline_bounds_probe(monkeypatch):
