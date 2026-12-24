@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/prd-daniel-ospina-tortoise-17237.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/14910-affirmative-gate-and-tail-guards"
+    },
+    {
+      "kind": "sha",
+      "value": "faa8d401f26ae17c6a92f5d9d88305d2287ffdca"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/prd-17237"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 1434,
+  "ended_at": 1798116790,
+  "exit_code": 0,
+  "heartbeat_at": 1798116790,
+  "host": "pi-cell-5",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "pi-cell-5.kprfix-prd-daniel-ospina-tortoise-17237-1798115356-p791710-f5d84ef6",
+  "lease_until": 1798153390,
+  "pid": 791710,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1798115356,
+  "state": "DONE",
+  "tag": "prd-daniel-ospina-tortoise-17237",
+  "worktree": "/home/cmux/tortoise/.worktrees/prd-17237"
+}
