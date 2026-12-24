@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/prd-daniel-ospina-tortoise-17239.log"
+    },
+    {
+      "kind": "branch",
+      "value": "docs/agents-sota-loop-cap-10"
+    },
+    {
+      "kind": "sha",
+      "value": "ffff37c9f9c2468b542e666906d07ce167c2cb8b"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/prd-17239"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 251,
+  "ended_at": 1798119472,
+  "exit_code": 0,
+  "heartbeat_at": 1798119472,
+  "host": "pi-cell-1",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "pi-cell-1.kprfix-prd-daniel-ospina-tortoise-17239-1798119221-p122804-43b7d521",
+  "lease_until": 1798156072,
+  "pid": 122804,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1798119221,
+  "state": "DONE",
+  "tag": "prd-daniel-ospina-tortoise-17239",
+  "worktree": "/home/cmux/tortoise/.worktrees/prd-17239"
+}
