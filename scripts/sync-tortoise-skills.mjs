@@ -1504,6 +1504,47 @@ function recoverProfileJournal(destSkills, stateDir) {
 
   // Directory-level transaction recovery (multi-file / absent / symlink).
   const liveSt = lstatSafe(destSkills);
+  if (journal.op === 'rollback-symlink') {
+    // A rollback that restores a prior symlink. Recovery UNDOES the exchange so the managed
+    // tree is back at dest and the receipt stays valid (a retried --rollback then runs the
+    // normal arm); the pre-rollback tree — or the restored symlink — is kept in displaced/.
+    const restoreLink = path.join(journal.stageDir, 'restore-link');
+    const dispTarget = path.join(dispTxDir, 'tree');
+    if (liveSt && liveSt.isSymbolicLink() && fs.readlinkSync(destSkills) === journal.priorLinkTarget) {
+      if (fs.existsSync(restoreLink) && !fs.existsSync(dispTarget)) {
+        // Crash between exchange and capture: the pre-rollback tree is still staged.
+        callFsAdapter(['exchange', '--a', destSkills, '--b', restoreLink]);
+        callFsAdapter(['capture-to-absent', '--target', restoreLink, '--capture', dispTarget]);
+      } else if (fs.existsSync(dispTarget)) {
+        // Crash after capture: displaced/tree holds the pre-rollback tree — swap it back.
+        callFsAdapter(['exchange', '--a', destSkills, '--b', dispTarget]);
+      } else {
+        journal.phase = 'conflict';
+        journal.conflicts = [`Rollback-symlink at ${destSkills} was interrupted with no pre-rollback tree staged or displaced`];
+        atomicWriteJson(journalPath, journal);
+        writeDisplacedMeta(dispTxDir, { reason: 'profile-recovery-conflict', changedItems: journal.conflicts });
+        throw new SyncError('profile_conflict', journal.conflicts[0], 1);
+      }
+      writeDisplacedMeta(dispTxDir, { reason: 'recovered-interrupted-rollback-symlink', changedItems: [journal.priorLinkTarget] });
+      safeRmStaging(journal.stageDir);
+      fs.unlinkSync(journalPath);
+      return { recovered: true, action: 'restored-managed-tree', txId: journal.txId };
+    }
+    const liveTreeNow = liveSt
+      ? scanTree(destSkills, { rejectRootSymlink: false })
+      : { exists: false, isSymlink: false, entries: {} };
+    const liveDigestNow = liveTreeNow.exists && !liveTreeNow.isSymlink ? inventoryDigest(liveTreeNow.entries) : null;
+    if (liveDigestNow === journal.expectedOldDigest) {
+      safeRmStaging(journal.stageDir);
+      fs.unlinkSync(journalPath);
+      return { recovered: true, action: 'aborted-before-exchange', txId: journal.txId };
+    }
+    journal.phase = 'conflict';
+    journal.conflicts = [`Rollback-symlink recovery conflict at ${destSkills}: live is neither the restored symlink nor the pre-rollback tree`];
+    atomicWriteJson(journalPath, journal);
+    writeDisplacedMeta(dispTxDir, { reason: 'profile-recovery-conflict', changedItems: journal.conflicts });
+    throw new SyncError('profile_conflict', journal.conflicts[0], 1);
+  }
   if (journal.priorAbsent) {
     if (!liveSt) {
       safeRmStaging(journal.stageDir);
@@ -2478,14 +2519,34 @@ async function cmdRollback(args) {
       const restoreLink = path.join(stageDir, 'restore-link');
       fs.mkdirSync(stageDir, { recursive: true });
       fs.symlinkSync(receipt.priorLinkTarget, restoreLink);
+      const journal = {
+        txId,
+        mode: 'directory',
+        op: 'rollback-symlink',
+        phase: 'journaled',
+        stageDir,
+        backupDir: dispTxDir,
+        priorAbsent: false,
+        priorIsSymlink: true,
+        priorLinkTarget: receipt.priorLinkTarget,
+        expectedOldDigest: inventoryDigest(liveTree.entries),
+        expectedNewDigest: null,
+        changedItems: Object.keys(receipt.inventory).sort(),
+        startedAt: nowIso(),
+      };
+      atomicWriteJson(journalPath, journal);
+      journal.phase = 'exchanged';
+      atomicWriteJson(journalPath, journal);
       maybeBeforeExchangeHook({ kind: 'rollback-symlink', target: destSkills });
       callFsAdapter(['exchange', '--a', destSkills, '--b', restoreLink]);
+      maybeFault('rollback-exchanged');
       fs.mkdirSync(dispTxDir, { recursive: true });
       callFsAdapter(['capture-to-absent', '--target', restoreLink, '--capture', path.join(dispTxDir, 'tree')]);
       writeDisplacedMeta(dispTxDir, { reason: 'rollback-symlink', changedItems: [receipt.priorLinkTarget] });
       recordSuppression(pState, canonicalDest, receipt.commit, receipt.treeDigest);
       fs.unlinkSync(receiptPath);
       safeRmStaging(stageDir);
+      fs.unlinkSync(journalPath);
       return { ok: true, action: 'rolled-back-symlink', dest: destSkills, suppressedCommit: receipt.commit, recovery };
     }
 

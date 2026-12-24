@@ -967,6 +967,41 @@ test('S2: SIGKILL at rollback-exchanged recovers cleanly for both single-file an
     } finally {
       fx3.cleanup();
     }
+
+    // 4. priorIsSymlink rollback SIGKILL recovery (must recover the managed tree, then suppress
+    //    and restore the prior symlink; the pre-rollback tree is preserved in displaced/).
+    const fx4 = buildFixtureWorkspace();
+    try {
+      const linkDest = path.join(fx4.home, '.pi/agent/skills-symlink-rb');
+      const priorTarget = path.join(fx4.root, 'prior-foreign-target');
+      fs.mkdirSync(path.dirname(linkDest), { recursive: true });
+      fs.symlinkSync(priorTarget, linkDest);
+      let r4 = runCli(['--bootstrap', linkDest, '--repo', fx4.repo], fx4);
+      assert.notEqual(r4.status, 0);
+      assert.match(r4.stderr, /foreign_symlink/);
+      const tok4 = extractReconcileToken(r4.stderr);
+      r4 = runCli(['--bootstrap', linkDest, '--repo', fx4.repo, '--reconcile', tok4], fx4);
+      assert.equal(r4.status, 0, r4.stderr);
+      assert.equal(fs.lstatSync(linkDest).isDirectory(), true);
+
+      r4 = runCli(['--rollback', linkDest, '--repo', fx4.repo], {
+        ...fx4,
+        env: { TORTOISE_SKILLS_FAULT_AT: 'rollback-exchanged:kill' },
+      });
+      assert.equal(r4.signal, 'SIGKILL', `expected SIGKILL, got status=${r4.status} stderr=${r4.stderr}`);
+
+      r4 = runCli(['--rollback', linkDest, '--repo', fx4.repo], fx4);
+      assert.equal(r4.status, 0, r4.stderr);
+      const parsedLink = JSON.parse(r4.stdout);
+      assert.equal(parsedLink.recovery.recovered, true);
+      assert.equal(parsedLink.recovery.action, 'restored-managed-tree');
+      assert.equal(parsedLink.action, 'rolled-back-symlink');
+      assert.equal(fs.lstatSync(linkDest).isSymbolicLink(), true);
+      assert.equal(fs.readlinkSync(linkDest), priorTarget);
+      assert.ok(displacedContains(profileStatePath(linkDest), 'body-v1'));
+    } finally {
+      fx4.cleanup();
+    }
   } finally {
     fx.cleanup();
   }
