@@ -1374,7 +1374,8 @@ def _receipt_surface_pinned(rec: Dict[str, Any], *, is_target: bool,
         # A legacy pre-#4962 receipt has no recorded surface; it was pinned manually.
         if prior_surface is None:
             return True
-        return isinstance(prior_surface, dict) and prior_surface.get("pinned") is True
+        # True or None (pin call succeeded, confirmation probe failed) -> try unpin.
+        return isinstance(prior_surface, dict) and prior_surface.get("pinned") is not False
     surf = rec.get("t3_surface")
     if not isinstance(surf, dict) or surf.get("pinned") is not True:
         return False
@@ -1392,7 +1393,7 @@ def _is_unpin_pending_receipt(rec: Dict[str, Any]) -> bool:
     if rec.get("t3_unpin_pending") is True:
         return True
     surf = rec.get("t3_surface")
-    return (isinstance(surf, dict) and surf.get("pinned") is True
+    return (isinstance(surf, dict) and surf.get("pinned") is not False
             and surf.get("action") != "unpin")
 
 
@@ -1420,7 +1421,7 @@ def _surface_submit_brief_t3(receipt: Dict[str, Any], *, client: Any) -> Dict[st
         return surface
     pinned, perr = client.thread_pinned(thread_id)
     if pinned is not True:
-        surface["pinned"] = bool(pinned) if pinned is not None else False
+        surface["pinned"] = False if pinned is False else None
         surface["error"] = "T3_PIN_FAILED: pin could not be confirmed (%s)" % (
             perr or "pinned=%r" % (pinned,))
         return surface
@@ -1462,7 +1463,9 @@ def audit_open_human_gates(*, store: Optional[ReceiptStore] = None,
                            "lane_id": "", "issue_ref": "", "reason": "unconfirmed",
                            "error": "receipt store unreadable: %s" % (err.get("error") or "unknown")})
     # Retry a terminal receipt whose unpin failed transiently (P3 round 3).
-    for rec in [r for r in receipts if _is_unpin_pending_receipt(r)]:
+    # Never mutate local T3 while the receipt store has unreadable entries: an unseen OPEN gate
+    # could own this thread (same guard as status()).
+    for rec in ([r for r in receipts if _is_unpin_pending_receipt(r)] if not store_errors else []):
         tid = str(rec.get("t3_thread_id") or rec.get("lane_id") or "").strip()
         if not tid:
             continue
