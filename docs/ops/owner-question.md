@@ -40,6 +40,15 @@ into the orchestrator MCP server in `mcp-servers/orchestrator/server.py`.
 (bug fix, performance, ergonomics, backward-compatible enhancement) does not require surface
 approval. Adding, removing, or renaming a public MCP tool or SDK method is guarded.
 
+**Owner-only secrets & credentials (`#4951`):** `text_guard_flags` detects owner-exclusive
+secret/password/API-key/Bitwarden/GitHub-secret asks (`owner_secret_credential`) so they always
+route to `HUMAN_APPROVAL` instead of `AUTO_FIX_PROCESS`. Use T3 `request_secret` when the lane
+needs a secret value directly, or `submit_brief` when the owner must update an external store.
+
+**`submit_brief` `human_gate` invariant (`#4951`):** any brief accepted by `submit_brief` sets
+`human_gate=True` on both the persisted receipt and the returned payload — including `reopen`
+or `criteria_check` briefs promoted from a Stage 1 `TORTOISE_DECIDE_REVISIT` receipt.
+
 ## Classifier, degraded fallback, and receipts
 
 - Vendor alias `jev-latest` -> `https://api.typesafe.ai/v1/systemone`; the echoed `model_served` is
@@ -52,6 +61,18 @@ approval. Adding, removing, or renaming a public MCP tool or SDK method is guard
 - No JEV scoring of `jargon_free` / `understandable` (#1903): those marks stay mechanical.
 - Receipts live under `~/.pi/agent/state/owner-questions/` (override `ORCH_QUESTION_RECEIPT_DIR`).
   States: `OPEN` -> `ANSWERED` | `WITHDRAWN`.
+
+## Lane-first surfacing in T3 Code (`#4951`)
+
+Keep owner decisions inside the owning lane so follow-up discussion stays with the agent that
+holds the code and reasoning (do not route T3 lane questions into detached hidden T3 Workflows):
+
+1. Once `submit_brief` succeeds inside a T3 thread, post the formatted brief in that thread,
+   pin it and mark it unread (`t3_thread_organize`), and stop to wait for Daniel's reply.
+2. After Daniel answers, unpin the thread and transition the receipt to `ANSWERED` via
+   `owner_question(action="status", receipt_id=..., state="ANSWERED")`.
+3. Settle finished subagent/reviewer threads (`t3_thread_organize(action="settle")`) so the
+   Pinned / Waiting-for-Input filter stays focused on live blocked lanes.
 
 ## Passive lane safety net
 

@@ -770,3 +770,85 @@ def test_resolve_api_key_uses_isolated_home_only(tmp_path):
     (cfg_dir / "jev-config.json").write_text(
         json.dumps({"apiKey": "isolated-test-key"}), encoding="utf-8")
     assert qt.resolve_api_key() == "isolated-test-key"
+
+
+def test_owner_secret_credential_guard_catches_owner_secrets_without_false_positives(tmp_path):
+    # #4951: owner-only secrets/passwords must never auto-route to AUTO_FIX_PROCESS.
+    process_sig = {
+        "is_trivial_yes": 0.05,
+        "is_process_self_fix": 0.95,
+        "touches_ux_or_copy": 0.02,
+        "touches_ontology_or_contract": 0.02,
+        "has_p0_irreversible_risk": 0.05,
+        "is_opaque_unclassifiable": 0.02,
+        "domain": "process_tooling",
+        "complexity": 1.0,
+    }
+    for q in (
+        "Only you have the backup database password. Will you re-save the TORTOISE_RECORD_BACKUP_DSN GitHub secret without square brackets?",
+        "Will you add a read-only Tortoise API key into your Bitwarden Tortoise vault?",
+        "Only you have the credentials to rotate the production backup.",
+        "Please update the secrets in GitHub before we re-run the backup.",
+        "Can you rotate the tokens in the deployment settings?",
+    ):
+        r = qt.triage(q, transport=_transport_for(process_sig), store=_store(tmp_path), persist=False)
+        assert r["route"] == "HUMAN_APPROVAL", (q, r)
+        assert r["human_gate"] is True, (q, r)
+        assert "owner_secret_credential" in r["guarded_flags"], (q, r)
+        assert any("request_secret" in reason for reason in r["reasons"]), r["reasons"]
+
+    for neg in (
+        "Should we fix the gitleaks secret scanner false positive in unit tests?",
+        "Refactor secret redaction in the logger",
+        "Please update the tokenizer configuration for markdown headings.",
+    ):
+        assert "owner_secret_credential" not in qt.text_guard_flags(neg), neg
+
+
+def test_submit_brief_promotes_human_gate_on_revisit_reopen_receipt(tmp_path):
+    # #4951: Stage 1 TORTOISE_DECIDE_REVISIT starts human_gate=False; once submit_brief
+    # accepts a reopen brief for Daniel, the persisted receipt must carry human_gate=True.
+    revisit_sig = {
+        "is_trivial_yes": 0.02,
+        "is_process_self_fix": 0.05,
+        "touches_ux_or_copy": 0.05,
+        "touches_ontology_or_contract": 0.05,
+        "has_p0_irreversible_risk": 0.02,
+        "is_opaque_unclassifiable": 0.02,
+        "domain": "product_strategy",
+        "complexity": 2.8,
+    }
+    store = _store(tmp_path)
+    s1 = qt.triage(
+        "Should Business Map items wait for linked documents before graduating?",
+        has_recorded_decision_conflict=True,
+        strategic_reweight=False,
+        transport=_transport_for(revisit_sig),
+        store=store,
+    )
+    assert s1["route"] == "TORTOISE_DECIDE_REVISIT"
+    assert s1["human_gate"] is False
+
+    brief = {
+        "title": "Graduating Business Map items with new session evidence",
+        "gate_type": "reopen",
+        "context": "New workspace measurements challenge the earlier document-only threshold.",
+        "options": [
+            {"label": "A", "description": "Keep document requirement", "analysis": "Conservative; slower setup."},
+            {"label": "B", "description": "Allow corroborated session items", "analysis": "Faster onboarding; needs stricter check."},
+        ],
+        "research_and_contradiction_check": "Checked prior recorded decision reasoning in Tortoise; no guarded domain changed.",
+        "recommendation": "Choose B with corroboration threshold.",
+    }
+    res = qt.submit_brief(
+        brief,
+        receipt_id=s1["receipt_id"],
+        transport=_transport_for(revisit_sig),
+        store=store,
+    )
+    assert res["refused"] is False, res
+    assert res["human_gate"] is True, res
+    saved = store.get(s1["receipt_id"])
+    assert saved is not None
+    assert saved["human_gate"] is True
+    assert saved["gate_type"] == "reopen"
