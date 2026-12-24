@@ -1204,7 +1204,7 @@ def test_status_unpins_legacy_manually_pinned_receipt(tmp_path):
     assert client.calls == [("unpin", client.thread_id)]
 
 
-def test_status_does_not_unpin_thread_for_sibling_with_different_explicit_thread(tmp_path):
+def test_status_releases_sibling_keep_pinned_thread_when_last_gate_answers(tmp_path):
     client_a = _FakeT3Client(thread_id="mcp:thread-a", pinned=True)
     client_b = _FakeT3Client(thread_id="mcp:thread-b", pin_error="pin failed")
     store = _store(tmp_path)
@@ -1219,8 +1219,31 @@ def test_status_does_not_unpin_thread_for_sibling_with_different_explicit_thread
     client_b.pinned = False
     second = qt.status(receipt_id=b["receipt_id"], state="ANSWERED",
                        store=store, t3_client=client_b)
-    assert second["t3_surface"]["action"] == "none", second["t3_surface"]
-    assert client_b.calls == [], "must not unpin thread-b using thread-a's pin surface"
+    assert second["t3_surface"]["action"] == "unpin", second["t3_surface"]
+    assert second["t3_surface"]["threads"] == ["mcp:thread-a"], second["t3_surface"]
+    assert client_b.calls == [("unpin", "mcp:thread-a")], client_b.calls
+    assert not any(call == ("unpin", "mcp:thread-b") for call in client_b.calls)
+
+
+def test_status_bounds_probes_with_deadline(tmp_path):
+    class _DeadlineFake(_FakeT3Client):
+        def __init__(self):
+            super().__init__()
+            self.deadlines = []
+
+        def set_deadline(self, deadline):
+            self.deadlines.append(deadline)
+
+    client = _DeadlineFake()
+    store = _store(tmp_path)
+    gate = qt.submit_brief(_t3_valid_brief(), route="HUMAN_APPROVAL", lane_id="lane-1",
+                           store=store, t3_client=client)
+    res = qt.status(receipt_id=gate["receipt_id"], state="ANSWERED",
+                    store=store, t3_client=client)
+    assert res["t3_surface"]["ok"] is True
+    assert client.deadlines, "status must set a deadline on T3ThreadClient"
+    import time as _time
+    assert client.deadlines[-1] <= _time.monotonic() + 16
 
 
 def test_status_refuses_unpin_when_receipt_store_unreadable(tmp_path):

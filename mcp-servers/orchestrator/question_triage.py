@@ -1044,6 +1044,13 @@ class ReceiptStore:
 T3_PROTOCOL_VERSION = "2025-06-18"
 T3_HTTP_TIMEOUT_S = float(os.environ.get("ORCH_T3_TIMEOUT_S", "8") or "8")
 T3_CLI_TIMEOUT_S = float(os.environ.get("ORCH_T3_CLI_TIMEOUT_S", "10") or "10")
+
+
+def _t3_budget_seconds(env_name: str, default: float = 15.0) -> float:
+    try:
+        return max(0.0, float(os.environ.get(env_name, str(default)) or default))
+    except ValueError:
+        return default
 # Matches t3-lane-dispatch.sh:_t3ld_valid_thread_id (alphanumeric start, [A-Za-z0-9._:-], <=200).
 _T3_THREAD_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$")
 _T3_UUID_RE = re.compile(
@@ -1454,10 +1461,7 @@ def audit_open_human_gates(*, store: Optional[ReceiptStore] = None,
     ctx = client.context() if hasattr(client, "context") else {}
     env_thread = str((ctx or {}).get("thread_id") or "")
     if budget_s is None:
-        try:
-            budget_s = float(os.environ.get("ORCH_T3_AUDIT_BUDGET_S", "15") or "15")
-        except ValueError:
-            budget_s = 15.0
+        budget_s = _t3_budget_seconds("ORCH_T3_AUDIT_BUDGET_S", 15.0)
     deadline = time.monotonic() + max(0.0, budget_s)
     if hasattr(client, "set_deadline"):
         try:
@@ -1476,51 +1480,94 @@ def audit_open_human_gates(*, store: Optional[ReceiptStore] = None,
     # Never mutate local T3 while the receipt store has unreadable entries: an unseen OPEN gate
     # could own this thread (same guard as status()).
     for rec in ([r for r in receipts if _is_unpin_pending_receipt(r)] if not store_errors else []):
-        tid = str(rec.get("t3_thread_id") or rec.get("lane_id") or "").strip()
-        if not tid:
+        base_tid = str(rec.get("t3_thread_id") or rec.get("lane_id") or "").strip()
+        pending_tids: List[str] = []
+        if base_tid:
+            pending_tids.append(base_tid)
+        raw_threads = rec.get("t3_unpin_pending_threads")
+        if isinstance(raw_threads, list):
+            for t in raw_threads:
+                s = str(t).strip()
+                if s and s not in pending_tids:
+                    pending_tids.append(s)
+        for other in receipts:
+            if other.get("receipt_id") == rec.get("receipt_id"):
+                continue
+            surf = other.get("t3_surface")
+            if (not isinstance(surf, dict) or surf.get("action") != "keep_pinned"
+                    or surf.get("pinned") is False):
+                continue
+            other_tid = str(other.get("t3_thread_id") or surf.get("thread_id") or "").strip()
+            if not other_tid:
+                continue
+            same_lane = bool(rec.get("lane_id") and other.get("lane_id")
+                             and str(rec.get("lane_id")) == str(other.get("lane_id")))
+            if not same_lane and not (base_tid and other_tid == base_tid):
+                continue
+            if other_tid not in pending_tids:
+                pending_tids.append(other_tid)
+        if not pending_tids:
             continue
-        if any(other.get("receipt_id") != rec.get("receipt_id")
-               and _is_submitted_human_gate_receipt(other)
-               and _same_gate_scope(rec, other, tid) for other in receipts):
-            continue  # another OPEN gate owns the thread; never unpin it from here
-        entry = {"receipt_id": rec.get("receipt_id"), "thread_id": tid,
-                 "lane_id": rec.get("lane_id") or "", "issue_ref": rec.get("issue_ref") or ""}
-        if time.monotonic() >= deadline:
-            entry["reason"] = "unconfirmed"
-            entry["error"] = "audit budget exceeded before retrying unpin"
-            violations.append(entry)
-            continue
+        failed: List[str] = []
+        deferred: List[str] = []
         ctx = client.context() if hasattr(client, "context") else {}
         mcp_ready = (isinstance(ctx, dict) and (ctx.get("mcp_configured") is True
                                                  or not hasattr(client, "context")))
-        if not mcp_ready and not getattr(client, "_mcp_call", None):
-            entry["reason"] = "unconfirmed"
-            entry["error"] = ("t3_unpin_pending: T3 MCP credentials are not available in this "
-                              "process — unpin needs an agent/tool call with local T3 MCP")
-            violations.append(entry)
-            continue
-        try:
-            client.organize("unpin", tid)
-            pinned, perr = client.thread_pinned(tid)
-            if pinned is False:
-                rec["t3_unpin_pending"] = False
-                if isinstance(rec.get("t3_surface"), dict):
-                    rec["t3_surface"].update({"action": "unpin", "ok": True,
-                                               "pinned": False, "error": None})
-                try:
-                    receipt_store.save(rec)
-                except Exception as exc:  # noqa: BLE001
-                    entry["reason"] = "unconfirmed"
-                    entry["error"] = "unpin retried but receipt save failed: %s" % exc
-                    violations.append(entry)
+        for tid in pending_tids:
+            if any(other.get("receipt_id") != rec.get("receipt_id")
+                   and _is_submitted_human_gate_receipt(other)
+                   and _same_gate_scope(rec, other, tid) for other in receipts):
+                deferred.append(tid)
                 continue
-            entry["reason"] = "unconfirmed"
-            entry["error"] = "unpin retry could not be confirmed (%s)" % (
-                perr or "pinned=%r" % (pinned,))
-        except Exception as exc:  # noqa: BLE001
-            entry["reason"] = "unconfirmed"
-            entry["error"] = "unpin retry failed: %s" % exc
-        violations.append(entry)
+            entry = {"receipt_id": rec.get("receipt_id"), "thread_id": tid,
+                     "lane_id": rec.get("lane_id") or "", "issue_ref": rec.get("issue_ref") or ""}
+            if time.monotonic() >= deadline:
+                entry["reason"] = "unconfirmed"
+                entry["error"] = "audit budget exceeded before retrying unpin"
+                violations.append(entry)
+                failed.append(tid)
+                continue
+            if not mcp_ready and not getattr(client, "_mcp_call", None):
+                entry["reason"] = "unconfirmed"
+                entry["error"] = ("t3_unpin_pending: T3 MCP credentials are not available in "
+                                  "this process — unpin needs an agent/tool call with local T3 MCP")
+                violations.append(entry)
+                failed.append(tid)
+                continue
+            try:
+                client.organize("unpin", tid)
+                pinned, perr = client.thread_pinned(tid)
+                if pinned is False:
+                    continue
+                entry["reason"] = "unconfirmed"
+                entry["error"] = "unpin retry could not be confirmed (%s)" % (
+                    perr or "pinned=%r" % (pinned,))
+            except Exception as exc:  # noqa: BLE001
+                entry["reason"] = "unconfirmed"
+                entry["error"] = "unpin retry failed: %s" % exc
+            violations.append(entry)
+            failed.append(tid)
+        if failed or deferred:
+            rec["t3_unpin_pending"] = True
+            rec["t3_unpin_pending_threads"] = failed + deferred
+            try:
+                receipt_store.save(rec)
+            except Exception:  # noqa: BLE001
+                pass
+        else:
+            rec.pop("t3_unpin_pending_threads", None)
+            rec["t3_unpin_pending"] = False
+            if isinstance(rec.get("t3_surface"), dict):
+                rec["t3_surface"].update({"action": "unpin", "ok": True,
+                                           "pinned": False, "error": None})
+            try:
+                receipt_store.save(rec)
+            except Exception as exc:  # noqa: BLE001
+                violations.append({"receipt_id": rec.get("receipt_id"), "thread_id": base_tid,
+                                   "lane_id": rec.get("lane_id") or "",
+                                   "issue_ref": rec.get("issue_ref") or "",
+                                   "reason": "unconfirmed",
+                                   "error": "unpin retried but receipt save failed: %s" % exc})
     for rec in [r for r in receipts if _is_submitted_human_gate_receipt(r)]:
         tid = str(rec.get("t3_thread_id") or "").strip()
         entry = {"receipt_id": rec.get("receipt_id"), "thread_id": tid,
@@ -2333,6 +2380,12 @@ def status(*, receipt_id: str = "", issue_ref: str = "", lane_id: str = "",
                       "error": None, "reason": "not-a-submitted-human-gate"}
     elif updated:
         client = t3_client if t3_client is not None else T3ThreadClient()
+        if hasattr(client, "set_deadline"):
+            try:
+                client.set_deadline(time.monotonic() + _t3_budget_seconds(
+                    "ORCH_T3_STATUS_BUDGET_S", 15.0))
+            except Exception:  # noqa: BLE001
+                pass
         ctx = client.context() if hasattr(client, "context") else {}
         env_thread = str((ctx or {}).get("thread_id") or "")
         thread_id = _receipt_t3_thread_id(target, client=client, env_thread_id=env_thread)
@@ -2347,10 +2400,31 @@ def status(*, receipt_id: str = "", issue_ref: str = "", lane_id: str = "",
                 "error": "T3_UNPIN_FAILED: receipt store unreadable — cannot confirm no other "
                          "OPEN gate remains (%s)" % detail,
                 "reason": "receipt-store-unreadable"}
+            pending_threads: List[str] = []
             if thread_id and _receipt_surface_pinned(
                     target, is_target=True, prior_surface=prior_surface,
                     target=target, thread_id=thread_id):
+                pending_threads.append(thread_id)
+            for rec in all_receipts:
+                if rec.get("receipt_id") == target.get("receipt_id"):
+                    continue
+                surf = rec.get("t3_surface")
+                if not isinstance(surf, dict) or surf.get("pinned") is False:
+                    continue
+                if surf.get("action") == "unpin":
+                    continue
+                rec_tid = str(rec.get("t3_thread_id") or surf.get("thread_id") or "").strip()
+                if not rec_tid:
+                    continue
+                same_lane = bool(target.get("lane_id") and rec.get("lane_id")
+                                 and str(rec.get("lane_id")) == str(target.get("lane_id")))
+                if not same_lane and not (thread_id and rec_tid == thread_id):
+                    continue
+                if rec_tid not in pending_threads:
+                    pending_threads.append(rec_tid)
+            if pending_threads:
                 target["t3_unpin_pending"] = True
+                target["t3_unpin_pending_threads"] = pending_threads
                 target["t3_surface"] = t3_surface
                 try:
                     store.save(target)
@@ -2387,42 +2461,72 @@ def status(*, receipt_id: str = "", issue_ref: str = "", lane_id: str = "",
                     store.save(target)
                 except Exception as exc:  # noqa: BLE001
                     t3_surface["error"] = "receipt save failed: %s" % exc
-            elif thread_id and not any(_receipt_surface_pinned(
-                    rec, is_target=(rec.get("receipt_id") == target.get("receipt_id")),
-                    prior_surface=prior_surface, target=target, thread_id=thread_id)
-                    for rec in all_receipts):
-                t3_surface = {"applicable": True, "action": "none", "thread_id": thread_id,
-                              "ok": True, "pinned": False, "remaining_open_gates": [],
-                              "error": None, "reason": "submit-surface-did-not-pin"}
-            elif thread_id:
-                surface: Dict[str, Any] = {
-                    "applicable": True, "action": "unpin", "thread_id": thread_id,
-                    "ok": False, "pinned": True, "remaining_open_gates": [], "error": None}
-                try:
-                    client.organize("unpin", thread_id)
-                    pinned, perr = client.thread_pinned(thread_id)
-                    if pinned is False:
-                        surface.update({"ok": True, "pinned": False})
-                        target.pop("t3_unpin_pending", None)
-                    else:
-                        surface["pinned"] = bool(pinned) if pinned is not None else True
-                        surface["error"] = ("T3_UNPIN_FAILED: unpin could not be confirmed (%s)"
-                                            % (perr or "pinned=%r" % (pinned,)))
-                        target["t3_unpin_pending"] = True
-                except Exception as exc:  # noqa: BLE001
-                    surface["error"] = "T3_UNPIN_FAILED: %s" % exc
-                    target["t3_unpin_pending"] = True
-                target["t3_surface"] = surface
-                try:
-                    store.save(target)
-                except Exception as exc:  # noqa: BLE001
-                    surface["error"] = ((surface.get("error") or "T3_UNPIN_FAILED: ")
-                                        + " (receipt save failed: %s)" % exc)
-                t3_surface = surface
             else:
-                t3_surface = {"applicable": False, "action": "none", "thread_id": None,
-                              "ok": True, "pinned": None, "remaining_open_gates": [],
-                              "error": None, "reason": "no-t3-thread"}
+                threads_to_unpin: List[str] = []
+                if thread_id and _receipt_surface_pinned(
+                        target, is_target=True, prior_surface=prior_surface,
+                        target=target, thread_id=thread_id):
+                    threads_to_unpin.append(thread_id)
+                for rec in all_receipts:
+                    if rec.get("receipt_id") == target.get("receipt_id"):
+                        continue
+                    surf = rec.get("t3_surface")
+                    if not isinstance(surf, dict) or surf.get("pinned") is False:
+                        continue
+                    if surf.get("action") == "unpin":
+                        continue
+                    same_lane = bool(target.get("lane_id") and rec.get("lane_id")
+                                     and str(rec.get("lane_id")) == str(target.get("lane_id")))
+                    rec_tid = str(rec.get("t3_thread_id") or surf.get("thread_id") or "").strip()
+                    if not rec_tid:
+                        continue
+                    if not same_lane and not (thread_id and rec_tid == thread_id):
+                        continue
+                    if rec_tid not in threads_to_unpin:
+                        threads_to_unpin.append(rec_tid)
+                if not threads_to_unpin:
+                    t3_surface = {
+                        "applicable": bool(thread_id), "action": "none", "thread_id": thread_id,
+                        "ok": True, "pinned": False, "remaining_open_gates": [], "error": None,
+                        "reason": "submit-surface-did-not-pin" if thread_id else "no-t3-thread"}
+                else:
+                    surface = {
+                        "applicable": True, "action": "unpin", "thread_id": threads_to_unpin[0],
+                        "threads": threads_to_unpin, "ok": True, "pinned": False,
+                        "remaining_open_gates": [], "error": None}
+                    failed_threads: List[str] = []
+                    errors: List[str] = []
+                    for tid in threads_to_unpin:
+                        try:
+                            client.organize("unpin", tid)
+                            pinned, perr = client.thread_pinned(tid)
+                            if pinned is False:
+                                continue
+                            failed_threads.append(tid)
+                            errors.append("T3_UNPIN_FAILED: thread %s unpin could not be confirmed (%s)"
+                                          % (tid, perr or "pinned=%r" % (pinned,)))
+                        except Exception as exc:  # noqa: BLE001
+                            failed_threads.append(tid)
+                            errors.append("T3_UNPIN_FAILED: thread %s: %s" % (tid, exc))
+                    if failed_threads:
+                        surface["ok"] = False
+                        surface["pinned"] = True
+                        surface["error"] = "; ".join(errors)
+                        target["t3_unpin_pending"] = True
+                        target["t3_unpin_pending_threads"] = failed_threads
+                    else:
+                        target.pop("t3_unpin_pending", None)
+                        target.pop("t3_unpin_pending_threads", None)
+                    target["t3_surface"] = surface
+                    try:
+                        store.save(target)
+                    except Exception as exc:  # noqa: BLE001
+                        surface["error"] = ((surface.get("error") or "T3_UNPIN_FAILED: ")
+                                            + " (receipt save failed: %s)" % exc)
+                        if not failed_threads:
+                            surface["ok"] = False
+                            surface["pinned"] = True
+                    t3_surface = surface
 
     if len(matches) == 1:
         payload = {"found": True, "count": 1, "receipt": target, "receipts": matches,
