@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/prd-daniel-ospina-tortoise-17255.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/17252-dedup-capture-cpu"
+    },
+    {
+      "kind": "sha",
+      "value": "61303aa54a6f0a073022614af82b813db95fe5f1"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/prd-17255"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 1457,
+  "ended_at": 1798134691,
+  "exit_code": 0,
+  "heartbeat_at": 1798134691,
+  "host": "pi-cell-2",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "pi-cell-2.kprfix-prd-daniel-ospina-tortoise-17255-1798133234-p3967984-0bdad3a2",
+  "lease_until": 1798171291,
+  "pid": 3967984,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1798133234,
+  "state": "DONE",
+  "tag": "prd-daniel-ospina-tortoise-17255",
+  "worktree": "/home/cmux/tortoise/.worktrees/prd-17255"
+}
