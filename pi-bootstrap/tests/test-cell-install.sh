@@ -209,6 +209,7 @@ expected_farm_rows() {
   local name dest src rest rel base line req
   for spec in "fleet_srcs||scripts|required" \
               "mcp_harness_srcs||scripts/orchestrator-harness|required" \
+              "mcp_module_srcs||mcp-servers/orchestrator|required" \
               "merge_gate_srcs||scripts|required" \
               "graph_srcs||scripts|required" \
               "lib_srcs|lib|scripts/lib|required" \

@@ -1173,6 +1173,7 @@ class T3ThreadClient:
         self._env = dict(os.environ if env is None else env)
         self._mcp_call = mcp_call
         self._run_cli = run_cli
+        self._pinned_cache: Dict[str, Tuple[Optional[bool], Optional[str]]] = {}
 
     def context(self) -> Dict[str, Any]:
         e = _t3_env(self._env)
@@ -1196,6 +1197,7 @@ class T3ThreadClient:
         tid = thread_id or self.context()["thread_id"]
         if not tid:
             raise T3SurfaceError("T3 organize(%s) needs a thread id (T3CODE_THREAD_ID is unset)" % action)
+        self._pinned_cache.pop(tid, None)
         return self._call_tool("t3_thread_organize", {"action": action, "threadId": tid})
 
     def _run(self, argv: List[str]) -> Tuple[int, str, str]:
@@ -1211,6 +1213,14 @@ class T3ThreadClient:
         """Return (True/False, None) when local T3 answers, else (None, error)."""
         if not thread_id:
             return None, "missing thread id"
+        cached = self._pinned_cache.get(thread_id)
+        if cached is not None:
+            return cached
+        result = self._thread_pinned_uncached(thread_id)
+        self._pinned_cache[thread_id] = result
+        return result
+
+    def _thread_pinned_uncached(self, thread_id: str) -> Tuple[Optional[bool], Optional[str]]:
         e = _t3_env(self._env)
         mcp_err = None
         if self._mcp_call is not None or (e["mcp_url"] and e["mcp_token"]):
@@ -1332,15 +1342,34 @@ def _surface_submit_brief_t3(receipt: Dict[str, Any], *, client: Any) -> Dict[st
 
 
 def audit_open_human_gates(*, store: Optional[ReceiptStore] = None,
-                           t3_client: Optional[Any] = None) -> Dict[str, Any]:
+                           t3_client: Optional[Any] = None,
+                           budget_s: Optional[float] = None) -> Dict[str, Any]:
     """Check every posted OPEN human-gate brief tied to local T3 is actually pinned."""
     client = t3_client if t3_client is not None else T3ThreadClient()
     ctx = client.context() if hasattr(client, "context") else {}
     env_thread = str((ctx or {}).get("thread_id") or "")
+    if budget_s is None:
+        try:
+            budget_s = float(os.environ.get("ORCH_T3_AUDIT_BUDGET_S", "15") or "15")
+        except ValueError:
+            budget_s = 15.0
+    deadline = time.monotonic() + max(0.0, budget_s)
     violations: List[Dict[str, Any]] = []
     pinned_ok: List[Dict[str, Any]] = []
     for rec in open_human_gate_receipts(store):
         tid = str(rec.get("t3_thread_id") or "").strip()
+        entry = {"receipt_id": rec.get("receipt_id"), "thread_id": tid,
+                 "lane_id": rec.get("lane_id") or "", "issue_ref": rec.get("issue_ref") or ""}
+        if time.monotonic() >= deadline:
+            if not tid:
+                lane = str(rec.get("lane_id") or "").strip()
+                if not lane or not (env_thread == lane or _T3_THREAD_ID_RE.match(lane)):
+                    continue
+                entry["thread_id"] = lane
+            entry["reason"] = "unconfirmed"
+            entry["error"] = "audit budget exceeded before probing T3"
+            violations.append(entry)
+            continue
         cached_pinned: Optional[bool] = None
         cached_err: Optional[str] = None
         if not tid:
@@ -1349,18 +1378,18 @@ def audit_open_human_gates(*, store: Optional[ReceiptStore] = None,
                 continue
             if env_thread and lane == env_thread:
                 tid = lane
+                entry["thread_id"] = tid
             else:
                 cached_pinned, cached_err = client.thread_pinned(lane)
                 if cached_pinned is not None or _T3_THREAD_ID_RE.match(lane):
                     tid = lane
+                    entry["thread_id"] = tid
                 else:
                     continue
         if cached_pinned is None and cached_err is None:
             pinned, err = client.thread_pinned(tid)
         else:
             pinned, err = cached_pinned, cached_err
-        entry = {"receipt_id": rec.get("receipt_id"), "thread_id": tid,
-                 "lane_id": rec.get("lane_id") or "", "issue_ref": rec.get("issue_ref") or ""}
         if pinned is True:
             pinned_ok.append(entry)
         else:
@@ -1884,6 +1913,14 @@ def submit_brief(brief: Optional[Dict[str, Any]] = None, *,
                 "fix": "Call owner_question action=triage first, or omit receipt_id and pass the Stage 1 route.",
             }]
             return _ax_refusal(failure, receipt_id=receipt_id)
+        if str(stage1_receipt.get("state") or "OPEN").upper() != "OPEN":
+            failure = [{
+                "code": "receipt_not_open", "field": "receipt_id",
+                "message": "Stage 1 receipt %s is already %s"
+                           % (receipt_id, stage1_receipt.get("state")),
+                "fix": "Submit the brief against an OPEN receipt; start a new triage receipt for a new question.",
+            }]
+            return _ax_refusal(failure, receipt_id=receipt_id)
     if stage1_receipt is not None:
         # The receipt's route is authoritative — caller args may not override it upward.
         route = str(stage1_receipt.get("route") or route or "")
@@ -2090,6 +2127,8 @@ def status(*, receipt_id: str = "", issue_ref: str = "", lane_id: str = "",
                            "issue_ref": issue_ref or None, "lane_id": lane_id or None}}
 
     target = matches[0]
+    was_submitted_gate = _is_submitted_human_gate_receipt(target)
+    prior_surface = target.get("t3_surface") if isinstance(target.get("t3_surface"), dict) else None
     updated = False
     if state:
         new_state = str(state).upper()
@@ -2119,7 +2158,11 @@ def status(*, receipt_id: str = "", issue_ref: str = "", lane_id: str = "",
         updated = True
 
     t3_surface: Optional[Dict[str, Any]] = None
-    if updated:
+    if updated and not was_submitted_gate:
+        t3_surface = {"applicable": False, "action": "none", "thread_id": None,
+                      "ok": True, "pinned": None, "remaining_open_gates": [],
+                      "error": None, "reason": "not-a-submitted-human-gate"}
+    elif updated:
         client = t3_client if t3_client is not None else T3ThreadClient()
         ctx = client.context() if hasattr(client, "context") else {}
         env_thread = str((ctx or {}).get("thread_id") or "")
@@ -2132,13 +2175,26 @@ def status(*, receipt_id: str = "", issue_ref: str = "", lane_id: str = "",
                 continue
             same_lane = bool(target.get("lane_id") and rec.get("lane_id")
                              and str(rec.get("lane_id")) == str(target.get("lane_id")))
-            same_thread = bool(thread_id and str(rec.get("t3_thread_id") or "") == str(thread_id))
+            other_tid = str(rec.get("t3_thread_id") or "").strip()
+            if not other_tid and thread_id:
+                other_lane = str(rec.get("lane_id") or "").strip()
+                if other_lane == thread_id:
+                    other_tid = thread_id
+                elif other_lane:
+                    other_tid = _receipt_t3_thread_id(
+                        rec, client=client, env_thread_id=env_thread) or ""
+            same_thread = bool(thread_id and other_tid == thread_id)
             if same_lane or same_thread:
                 remaining.append(rec.get("receipt_id"))
+        surface_pinned = prior_surface is None or prior_surface.get("pinned") is True
         if remaining:
             t3_surface = {"applicable": bool(thread_id), "action": "keep_pinned",
                           "thread_id": thread_id, "ok": True, "pinned": None,
                           "remaining_open_gates": remaining, "error": None}
+        elif thread_id and not surface_pinned:
+            t3_surface = {"applicable": True, "action": "none", "thread_id": thread_id,
+                          "ok": True, "pinned": False, "remaining_open_gates": [],
+                          "error": None, "reason": "submit-surface-did-not-pin"}
         elif thread_id:
             surface: Dict[str, Any] = {
                 "applicable": True, "action": "unpin", "thread_id": thread_id,

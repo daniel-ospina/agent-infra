@@ -370,6 +370,7 @@ resolve_source() {  # $1 = dest-relative path → prints the repo-relative sourc
         "tools/fleet/$_rel" \
         "scripts/orchestrator-harness/$_base" \
         "scripts/checkout-hygiene/$_base" \
+        "mcp-servers/orchestrator/$_base" \
         "pi-bootstrap/lib/$_base" \
         "tools/fleet/$_base"
     do

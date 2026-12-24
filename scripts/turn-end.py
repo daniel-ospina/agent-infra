@@ -728,11 +728,14 @@ def _load_question_triage_for_audit():
     candidates = [
         os.environ.get("ORCH_QUESTION_TRIAGE_MODULE", ""),
         os.path.join(repo_root, "mcp-servers", "orchestrator", "question_triage.py"),
-        os.path.join(os.environ.get("AGENT_INFRA_PATH", ""), "mcp-servers", "orchestrator",
-                     "question_triage.py"),
-        os.path.join(os.path.expanduser("~"), ".pi", "agent", "mcp-servers", "orchestrator",
-                     "question_triage.py"),
+        os.path.join(SCRIPTS, "question_triage.py"),
     ]
+    infra = os.environ.get("AGENT_INFRA_PATH", "")
+    if infra:
+        candidates.append(os.path.join(infra, "mcp-servers", "orchestrator",
+                                       "question_triage.py"))
+    candidates.append(os.path.join(os.path.expanduser("~"), ".pi", "agent", "mcp-servers",
+                                   "orchestrator", "question_triage.py"))
     for path in candidates:
         if path and os.path.isfile(path):
             try:

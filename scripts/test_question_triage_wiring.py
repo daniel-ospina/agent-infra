@@ -299,3 +299,32 @@ def test_turn_end_check_human_gates_cli_exits_nonzero_on_violation(monkeypatch, 
     rc2 = te.main(["--check-human-gates"])
     out2 = json.loads(capsys.readouterr().out)
     assert rc2 == 0 and out2["ok"] is True, (rc2, out2)
+
+
+def test_question_triage_resolves_from_farmed_scripts_on_farm_only_box(monkeypatch, tmp_path):
+    import shutil
+    _no_key(monkeypatch, tmp_path)
+    home = tmp_path / "home"
+    farm_scripts = home / ".pi" / "agent" / "scripts"
+    farm_scripts.mkdir(parents=True)
+    farmed = farm_scripts / "question_triage.py"
+    shutil.copyfile(os.path.join(_ROOT, "mcp-servers", "orchestrator", "question_triage.py"),
+                    farmed)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.delenv("AGENT_INFRA_PATH", raising=False)
+    monkeypatch.delenv("ORCH_QUESTION_TRIAGE_MODULE", raising=False)
+
+    repo_fleet = os.path.join(_ROOT, "tools", "fleet")
+    if repo_fleet not in sys.path:
+        sys.path.insert(0, repo_fleet)
+    sys.modules.pop("triage", None)
+    triage = _load(os.path.join(repo_fleet, "triage.py"), "triage_farm_only")
+    monkeypatch.setattr(triage, "HERE", str(tmp_path / "isolated" / "tools" / "fleet"))
+    assert triage._question_triage_path() == str(farmed)
+    assert triage.question_triage_module() is not None
+
+    te = _load(os.path.join(_ROOT, "scripts", "turn-end.py"), "turn_end_farm_only")
+    monkeypatch.setattr(te, "_triage", None)
+    monkeypatch.setattr(te, "_HERE", str(farm_scripts))
+    monkeypatch.setattr(te, "SCRIPTS", str(farm_scripts))
+    assert te._load_question_triage_for_audit() is not None

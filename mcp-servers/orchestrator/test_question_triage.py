@@ -1064,3 +1064,76 @@ def test_t3_thread_client_mcp_and_cli_verification_paths(monkeypatch):
     assert cli_client.thread_pinned("tid-2") == (True, None)
     assert cli_calls and "list" in cli_calls[-1]
     assert "p-1" in cli_calls[-1]
+
+    # A second probe for the same thread reuses the cached result (bounded audit cost).
+    n_before = len(cli_calls)
+    assert cli_client.thread_pinned("tid-2") == (True, None)
+    assert len(cli_calls) == n_before
+
+
+def test_submit_brief_refuses_terminal_receipt_without_pinning(tmp_path):
+    client = _FakeT3Client()
+    store = _store(tmp_path)
+    first = qt.submit_brief(_t3_valid_brief(), route="HUMAN_APPROVAL", lane_id="lane-1",
+                            store=store, t3_client=client)
+    done = qt.status(receipt_id=first["receipt_id"], state="ANSWERED",
+                     store=store, t3_client=client)
+    assert done["updated"] is True
+    client.calls.clear()
+    again = qt.submit_brief(_t3_valid_brief(), receipt_id=first["receipt_id"],
+                            store=store, t3_client=client)
+    assert again["refused"] is True
+    assert any(f["code"] == "receipt_not_open" for f in again["exact_failures"]), again
+    assert client.calls == [], "terminal receipt must not be pinned"
+    assert store.get(first["receipt_id"])["state"] == "ANSWERED"
+
+
+def test_status_does_not_unpin_non_submitted_or_never_pinned_gate(tmp_path):
+    client = _FakeT3Client()
+    store = _store(tmp_path)
+    # Stage 1 receipt only: not a posted human gate -> no unpin action.
+    stage1 = store.create({"route": "HUMAN_APPROVAL", "human_gate": True, "state": "OPEN",
+                           "gate_type": "approval", "lane_id": client.thread_id})
+    res1 = qt.status(receipt_id=stage1["receipt_id"], state="WITHDRAWN",
+                     store=store, t3_client=client)
+    assert res1["t3_surface"]["reason"] == "not-a-submitted-human-gate"
+    assert client.calls == []
+
+    # Submitted receipt whose submit_brief never confirmed a pin -> do not unpin.
+    fail = _FakeT3Client(pin_error="boom")
+    failed = qt.submit_brief(_t3_valid_brief(), route="HUMAN_APPROVAL", lane_id="lane-2",
+                             store=store, t3_client=fail)
+    fail.calls.clear()
+    res2 = qt.status(receipt_id=failed["receipt_id"], state="ANSWERED",
+                     store=store, t3_client=fail)
+    assert res2["updated"] is True
+    assert res2["t3_surface"]["action"] == "none"
+    assert res2["t3_surface"]["reason"] == "submit-surface-did-not-pin"
+    assert fail.calls == []
+
+
+def test_status_keeps_pinned_for_legacy_open_gate_with_lane_id_as_thread(tmp_path):
+    client = _FakeT3Client()
+    store = _store(tmp_path)
+    legacy = store.create({"receipt_id": "legacy-open", "state": "OPEN", "human_gate": True,
+                           "brief_submitted": True, "brief_text": "legacy brief",
+                           "lane_id": client.thread_id})
+    target = qt.submit_brief(_t3_valid_brief(), route="HUMAN_APPROVAL", lane_id="lane-1",
+                             store=store, t3_client=client)
+    client.calls.clear()
+    res = qt.status(receipt_id=target["receipt_id"], state="ANSWERED",
+                    store=store, t3_client=client)
+    assert res["t3_surface"]["action"] == "keep_pinned", res["t3_surface"]
+    assert res["t3_surface"]["remaining_open_gates"] == [legacy["receipt_id"]]
+    assert client.calls == []
+
+
+def test_audit_honors_time_budget(tmp_path):
+    client = _FakeT3Client()
+    store = _store(tmp_path)
+    qt.submit_brief(_t3_valid_brief(), route="HUMAN_APPROVAL", lane_id="lane-1",
+                    store=store, t3_client=client)
+    audit = qt.audit_open_human_gates(store=store, t3_client=client, budget_s=0)
+    assert audit["ok"] is False
+    assert audit["violations"][0]["reason"] == "unconfirmed"
+    assert "budget" in audit["violations"][0]["error"]
