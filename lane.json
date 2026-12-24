@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/issue-10478-validity-nonfinite.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/10478-validity-nonfinite"
+    },
+    {
+      "kind": "sha",
+      "value": "768021efd4a7cf3bc00d3c97e27471112fae08c2"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/issue-10478-validity-nonfinite"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 2992,
+  "ended_at": 1798076804,
+  "exit_code": 0,
+  "heartbeat_at": 1798076804,
+  "host": "pi-cell-5",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-5.kbg-issue-10478-validity-nonfinite-1798073812-p1224278-f2d9cf94",
+  "lease_until": 1798113404,
+  "pid": 1224278,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1798073812,
+  "state": "DONE",
+  "tag": "issue-10478-validity-nonfinite",
+  "worktree": "/home/cmux/tortoise/.worktrees/issue-10478-validity-nonfinite"
+}
