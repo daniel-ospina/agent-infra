@@ -301,6 +301,24 @@ def test_turn_end_check_human_gates_cli_exits_nonzero_on_violation(monkeypatch, 
     assert rc2 == 0 and out2["ok"] is True, (rc2, out2)
 
 
+def test_turn_end_audit_runs_before_nudge_kill_file_exit(monkeypatch, tmp_path):
+    _no_key(monkeypatch, tmp_path)
+    te, qt = _load_turn_end_audit(monkeypatch)
+    monkeypatch.setattr(te, "STATE", str(tmp_path / "state"))
+    logs = []
+    monkeypatch.setattr(te, "log", logs.append)
+    kill = tmp_path / "LANE-NUDGE-OFF"
+    kill.write_text("1", encoding="utf-8")
+    monkeypatch.setattr(te, "NUDGE_KILL", str(kill))
+    store = qt.ReceiptStore()
+    _open_gate(store, "r-kill", thread_id="mcp:kill")
+    client = _AuditT3Client({"mcp:kill": False})
+    monkeypatch.setattr(qt, "T3ThreadClient", lambda *a, **k: client)
+    assert te.main([]) == 0
+    assert any("ERR HUMAN-GATE-UNPINNED receipt=r-kill" in line for line in logs), logs
+    assert (tmp_path / "state" / "human-gate-unpinned.json").exists()
+
+
 def test_question_triage_resolves_from_farmed_scripts_on_farm_only_box(monkeypatch, tmp_path):
     import shutil
     _no_key(monkeypatch, tmp_path)

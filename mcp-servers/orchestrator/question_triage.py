@@ -987,20 +987,35 @@ class ReceiptStore:
         except Exception:  # noqa: BLE001
             return None
 
-    def all(self) -> List[Dict[str, Any]]:
+    def scan(self) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+        """Return (receipts, errors). An absent directory is empty; an unreadable one is an error."""
         try:
             names = os.listdir(self.root)
-        except OSError:
-            return []
-        out = []
-        for name in names:
+        except FileNotFoundError:
+            return [], []
+        except OSError as exc:
+            return [], [{"file": self.root,
+                          "error": "cannot read receipt directory: %s: %s"
+                                   % (type(exc).__name__, exc)}]
+        out: List[Dict[str, Any]] = []
+        errors: List[Dict[str, Any]] = []
+        for name in sorted(names):
             if not name.endswith(".json"):
                 continue
-            data = self.get(name[:-5])
-            if data is not None:
+            path = os.path.join(self.root, name)
+            try:
+                with open(path, encoding="utf-8") as fh:
+                    data = json.load(fh)
+                if not isinstance(data, dict):
+                    raise ValueError("receipt is not a JSON object")
                 out.append(data)
+            except Exception as exc:  # noqa: BLE001
+                errors.append({"file": name, "error": "%s: %s" % (type(exc).__name__, exc)})
         out.sort(key=lambda r: (r.get("updated_at") or "", r.get("receipt_id") or ""), reverse=True)
-        return out
+        return out, errors
+
+    def all(self) -> List[Dict[str, Any]]:
+        return self.scan()[0]
 
     def find(self, *, issue_ref: str = "", lane_id: str = "") -> List[Dict[str, Any]]:
         out = []
@@ -1311,6 +1326,22 @@ def _receipt_t3_thread_id(rec: Dict[str, Any], *, client: Any,
     return None
 
 
+def _receipt_surface_pinned(rec: Dict[str, Any], *, is_target: bool,
+                            prior_surface: Optional[Dict[str, Any]],
+                            target: Dict[str, Any], thread_id: str) -> bool:
+    surf = prior_surface if is_target else rec.get("t3_surface")
+    if not isinstance(surf, dict) or surf.get("pinned") is not True:
+        return False
+    if is_target:
+        return True
+    same_lane = bool(target.get("lane_id") and rec.get("lane_id")
+                     and str(rec.get("lane_id")) == str(target.get("lane_id")))
+    other_tid = str(rec.get("t3_thread_id") or "").strip()
+    if not other_tid and str(rec.get("lane_id") or "").strip() == thread_id:
+        other_tid = thread_id
+    return bool(same_lane or other_tid == thread_id)
+
+
 def _surface_submit_brief_t3(receipt: Dict[str, Any], *, client: Any) -> Dict[str, Any]:
     ctx = client.context() if hasattr(client, "context") else {}
     thread_id = str((ctx or {}).get("thread_id") or receipt.get("t3_thread_id") or "").strip()
@@ -1356,7 +1387,13 @@ def audit_open_human_gates(*, store: Optional[ReceiptStore] = None,
     deadline = time.monotonic() + max(0.0, budget_s)
     violations: List[Dict[str, Any]] = []
     pinned_ok: List[Dict[str, Any]] = []
-    for rec in open_human_gate_receipts(store):
+    receipt_store = store or ReceiptStore()
+    receipts, store_errors = receipt_store.scan()
+    for err in store_errors:
+        violations.append({"receipt_id": err.get("file") or "-", "thread_id": None,
+                           "lane_id": "", "issue_ref": "", "reason": "unconfirmed",
+                           "error": "receipt store unreadable: %s" % (err.get("error") or "unknown")})
+    for rec in [r for r in receipts if _is_submitted_human_gate_receipt(r)]:
         tid = str(rec.get("t3_thread_id") or "").strip()
         entry = {"receipt_id": rec.get("receipt_id"), "thread_id": tid,
                  "lane_id": rec.get("lane_id") or "", "issue_ref": rec.get("issue_ref") or ""}
@@ -2186,12 +2223,14 @@ def status(*, receipt_id: str = "", issue_ref: str = "", lane_id: str = "",
             same_thread = bool(thread_id and other_tid == thread_id)
             if same_lane or same_thread:
                 remaining.append(rec.get("receipt_id"))
-        surface_pinned = prior_surface is None or prior_surface.get("pinned") is True
         if remaining:
             t3_surface = {"applicable": bool(thread_id), "action": "keep_pinned",
                           "thread_id": thread_id, "ok": True, "pinned": None,
                           "remaining_open_gates": remaining, "error": None}
-        elif thread_id and not surface_pinned:
+        elif thread_id and not any(_receipt_surface_pinned(rec, is_target=(rec.get("receipt_id")
+                                   == target.get("receipt_id")), prior_surface=prior_surface,
+                                   target=target, thread_id=thread_id)
+                                   for rec in store.all()):
             t3_surface = {"applicable": True, "action": "none", "thread_id": thread_id,
                           "ok": True, "pinned": False, "remaining_open_gates": [],
                           "error": None, "reason": "submit-surface-did-not-pin"}

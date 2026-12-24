@@ -3683,7 +3683,7 @@ run_install >/dev/null 2>&1
 # could not tell an empty tree from a symlinked one, and the false BLOCK would read as a pass.
 EMPTY_EXT="$TMP/empty-ext-checkout"
 mkdir -p "$EMPTY_EXT/extensions" "$EMPTY_EXT/pi-bootstrap/pi-config"
-for d in scripts skills templates tools manifest.json; do ln -s "$ROOT/$d" "$EMPTY_EXT/$d"; done
+for d in scripts skills templates tools mcp-servers manifest.json; do ln -s "$ROOT/$d" "$EMPTY_EXT/$d"; done
 ln -s "$ROOT/pi-bootstrap/setup.sh" "$EMPTY_EXT/pi-bootstrap/setup.sh"
 # #1924: the UNFARM leg lives beside setup.sh ($INFRA_ROOT/pi-bootstrap/lib/farm-retire.sh)
 # and reads its declared retirements from $INFRA_ROOT/pi-bootstrap/farm-retired.txt, so a
@@ -3804,7 +3804,7 @@ FAKE_CFG="$TMP/no-settings-checkout"
 # (this worktree's .worktrees/ holds a full second checkout). Only pi-bootstrap/pi-config is
 # real, and its settings.json is the one thing removed.
 mkdir -p "$FAKE_CFG/pi-bootstrap/pi-config"
-for d in scripts extensions skills templates tools manifest.json; do ln -s "$ROOT/$d" "$FAKE_CFG/$d"; done
+for d in scripts extensions skills templates tools mcp-servers manifest.json; do ln -s "$ROOT/$d" "$FAKE_CFG/$d"; done
 ln -s "$ROOT/pi-bootstrap/setup.sh" "$FAKE_CFG/pi-bootstrap/setup.sh"
 ln -s "$ROOT/pi-bootstrap/lib" "$FAKE_CFG/pi-bootstrap/lib"                 # #1924 the UNFARM leg
 ln -s "$ROOT/pi-bootstrap/farm-retired.txt" "$FAKE_CFG/pi-bootstrap/farm-retired.txt"   # #1924 its declaration
@@ -3954,7 +3954,7 @@ hdr "run 8: the skills read-back refuses a tree it cannot compare in full"
 SK="$TMP/skills-checkout"
 SKHOME="$TMP/skills-checkout-home"
 mkdir -p "$SK/pi-bootstrap/pi-config" "$SK/extensions" "$SK/skills"
-for d in scripts templates tools manifest.json; do ln -s "$ROOT/$d" "$SK/$d"; done
+for d in scripts templates tools mcp-servers manifest.json; do ln -s "$ROOT/$d" "$SK/$d"; done
 ln -s "$ROOT/pi-bootstrap/setup.sh" "$SK/pi-bootstrap/setup.sh"
 ln -s "$ROOT/pi-bootstrap/lib" "$SK/pi-bootstrap/lib"                 # #1924 the UNFARM leg
 ln -s "$ROOT/pi-bootstrap/farm-retired.txt" "$SK/pi-bootstrap/farm-retired.txt"   # #1924 its declaration

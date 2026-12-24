@@ -801,6 +801,9 @@ def main(argv: list[str]) -> int:
         print(json.dumps(res, sort_keys=True))
         return 0 if res.get("ok") else 1
 
+    if not a.dry_run:
+        check_open_human_gates()
+
     if os.path.exists(NUDGE_KILL):
         log("SKIP lane-nudge kill file present")
         return 0
@@ -824,8 +827,6 @@ def main(argv: list[str]) -> int:
             pass
 
     try:
-        if not a.dry_run:
-            check_open_human_gates()
         rc, out = sh(["/usr/bin/python3", f"{SCRIPTS}/lane-status.py",
                       "--json", "--sample", str(a.sample)], timeout=300)
         if rc != 0:

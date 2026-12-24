@@ -1137,3 +1137,41 @@ def test_audit_honors_time_budget(tmp_path):
     assert audit["ok"] is False
     assert audit["violations"][0]["reason"] == "unconfirmed"
     assert "budget" in audit["violations"][0]["error"]
+
+
+def test_status_unpins_when_another_gate_pinned_thread_but_last_gate_did_not(tmp_path):
+    client = _FakeT3Client()
+    store = _store(tmp_path)
+    first = qt.submit_brief(_t3_valid_brief(), route="HUMAN_APPROVAL", lane_id="lane-1",
+                            store=store, t3_client=client)
+    failed = _FakeT3Client(pin_error="boom")
+    second = qt.submit_brief(_t3_valid_brief(), route="HUMAN_APPROVAL", lane_id="lane-1",
+                             store=store, t3_client=failed)
+    assert second["t3_surface"]["pinned"] is False
+    client.calls.clear()
+    res_a = qt.status(receipt_id=first["receipt_id"], state="ANSWERED",
+                      store=store, t3_client=client)
+    assert res_a["t3_surface"]["action"] == "keep_pinned"
+    assert client.calls == []
+    res_b = qt.status(receipt_id=second["receipt_id"], state="ANSWERED",
+                      store=store, t3_client=client)
+    assert res_b["t3_surface"]["action"] == "unpin", res_b["t3_surface"]
+    assert res_b["t3_surface"]["ok"] is True
+    assert client.calls == [("unpin", client.thread_id)]
+
+
+def test_audit_surfaces_corrupt_or_unreadable_receipt_store(tmp_path):
+    root = tmp_path / "receipts"
+    root.mkdir()
+    (root / "bad.json").write_text("{not valid json", encoding="utf-8")
+    (root / "not-a-dict.json").write_text("[]", encoding="utf-8")
+    store = qt.ReceiptStore(root=str(root))
+    audit = qt.audit_open_human_gates(store=store, t3_client=_FakeT3Client())
+    assert audit["ok"] is False
+    assert len(audit["violations"]) == 2
+    for v in audit["violations"]:
+        assert v["reason"] == "unconfirmed"
+        assert "receipt store unreadable" in v["error"]
+    # An absent directory is a legitimate empty store, not an error.
+    missing = qt.ReceiptStore(root=str(tmp_path / "does-not-exist"))
+    assert qt.audit_open_human_gates(store=missing, t3_client=_FakeT3Client())["ok"] is True
