@@ -18,7 +18,7 @@
 #             →  FIX_REQUIRED (the lane fixes, pushes, runs again)     or green
 #             →  green: launch the harness's per-PR chain (merge-one.sh) DETACHED
 #             →  WAITING: --watch until it merges / a fix is required / it blocks
-#   cap:      LANE_MERGE_MAX_ROUNDS (default 3) FIX rounds, then BLOCKED_ATTEMPTS + a PR comment
+#   cap:      LANE_MERGE_MAX_ROUNDS (default 10) FIX rounds, then BLOCKED_ATTEMPTS + a PR comment
 #
 # ⛔ WHO MERGES, AND WHY IT IS NOT A SELF-REVIEW. The merge itself is `$O/merge-one.sh` — the
 # harness's one per-PR chain, which resolves the repo's OWN merge authority (agent-infra#1764):
@@ -140,9 +140,9 @@ O="${O:-$HOME/orchestrator}"; mkdir -p "$O/state" "$O/logs" 2>/dev/null || true
 # magnitude, exactly as fix-one.sh/merge-one.sh do — a huge value errors FALSE on bash 3.2 and the
 # cap would then be silently missed, which is the one failure this file exists to prevent.
 is_limit() { case "${1:-}" in ''|*[!0-9]*) return 1 ;; 0) return 0 ;; 0*) return 1 ;; *) [ "${#1}" -le 9 ] ;; esac; }
-MAX_ROUNDS="${LANE_MERGE_MAX_ROUNDS:-3}"
+MAX_ROUNDS="${LANE_MERGE_MAX_ROUNDS:-10}"
 [ -n "$MAX_ROUNDS_OVERRIDE" ] && MAX_ROUNDS="$MAX_ROUNDS_OVERRIDE"
-is_limit "$MAX_ROUNDS" || { say_err "lane-merge: LANE_MERGE_MAX_ROUNDS='$MAX_ROUNDS' is not a bounded integer — using 3"; MAX_ROUNDS=3; }
+is_limit "$MAX_ROUNDS" || { say_err "lane-merge: LANE_MERGE_MAX_ROUNDS='$MAX_ROUNDS' is not a bounded integer — using 10"; MAX_ROUNDS=10; }
 # ⛔ SIZED TO THE CI IT WAITS FOR, NOT TO A ROUND NUMBER — AND RE-SIZED FROM A MEASUREMENT OF THE
 # LIST THAT EXISTS TODAY (agent-infra#3584). The principle in that heading was already right; the
 # NUMBER was a stale measurement of a smaller list, and it had gone BELOW THE FASTEST real pass.
@@ -1615,7 +1615,7 @@ post_handoff() { # post_handoff <verdict-token> <reason>
     if [ "${HANDOFF_NEXT:-}" = "box" ]; then
       printf -- '- Rounds spent: %s/%s — this run spent NONE (a box/repo fault cannot be fixed by a push); rounds already spent by EARLIER runs: %s.\n\n' "$_rs" "$MAX_ROUNDS" "$_rs"
     else
-      printf -- '- Rounds spent: %s/%s (the loop is capped by design — a lane in round 5 is a failure, not thoroughness).\n\n' "$_rs" "$MAX_ROUNDS"
+      printf -- '- Rounds spent: %s/%s (cap reached — escalate for review with a diagnosis).\n\n' "$_rs" "$MAX_ROUNDS"
     fi
     # ⛔ THE BRANCH MUST BE RESOLVED, NOT A PLACEHOLDER (reviewer finding, P1, R11, measured): the brief's
     # own `--watch` call never passes `--branch`, so `${BR:-<branch>}` rendered the literal `<branch>` on

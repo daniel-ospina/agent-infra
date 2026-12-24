@@ -169,7 +169,7 @@ echo "==> lane-merge.sh offline suite"
 new_o "$T/pr.tsv"
 run 7 --status
 ck "--status with no record prints NONE + round 0 (got: $OUT)" \
-   $([ "$(printf '%s' "$OUT" | tr -d '\n')" = "NONE round=0/3" ] && echo 0 || echo 1)
+   $([ "$(printf '%s' "$OUT" | tr -d '\n')" = "NONE round=0/10" ] && echo 0 || echo 1)
 
 # ── 2. a MERGED PR is reported with its sha and exits 0 ─────────────────────────────────────────
 printf 'closed|2026-10-18T00:00:00Z|abc123|clean\n' > "$T/pr.tsv"
@@ -265,20 +265,20 @@ ck "after the chain merged, the next run reports MERGED from the PR's own state"
 # was never verified and the handoff quoted STALE names from an earlier head (reviewer P1). The cap
 # now lives in emit_fix, which sees the CURRENT red set.
 new_o "$T/pr9.tsv"
-printf '3\n' > "$OT/state/lanemerge-16.round"
+printf '10\n' > "$OT/state/lanemerge-16.round"
 : > "$T/gh.log"
 run 16 --repo o/r --pr-tsv "$T/pr4.tsv" --checks-tsv "$T/checks-red.tsv"
-ck "round 3 spent + still red → exit 13 BLOCKED_ATTEMPTS, no 4th round, no chain, fresh names recorded" \
-   $([ "$RC" = 13 ] && [ "$(verdict_of 16 | cut -d' ' -f1)" = BLOCKED_ATTEMPTS ] && [ "$(cat "$OT/state/lanemerge-16.round")" = 4 ] && [ ! -f "$OT/logs/lane-merge-16.log" ] && [ "$(cat "$OT/state/lanemerge-16.last")" = lint ] && echo 0 || echo 1)
+ck "round 10 spent + still red → exit 13 BLOCKED_ATTEMPTS, no 11th round, no chain, fresh names recorded" \
+   $([ "$RC" = 13 ] && [ "$(verdict_of 16 | cut -d' ' -f1)" = BLOCKED_ATTEMPTS ] && [ "$(cat "$OT/state/lanemerge-16.round")" = 11 ] && [ ! -f "$OT/logs/lane-merge-16.log" ] && [ "$(cat "$OT/state/lanemerge-16.last")" = lint ] && echo 0 || echo 1)
 ck "…and a handoff comment WAS posted (the next holder inherits a diagnosis, not a mystery)" \
    $(grep -q "issues/16/comments" "$T/gh.log" && grep -q "body=@" "$T/gh.log" && echo 0 || echo 1)
 
 # ── 11. …and a GREEN head with the cap spent VERIFIES the last fix and proceeds to the chain ────
 new_o "$T/pr10.tsv"
-printf '3\n' > "$OT/state/lanemerge-17.round"
+printf '10\n' > "$OT/state/lanemerge-17.round"
 run 17 --repo o/r --pr-tsv "$T/pr4.tsv" --checks-tsv "$T/checks-green.tsv"; RC1=$RC
-ck "round 3 spent + GREEN → the last fix is verified and the chain is launched (convergence, not a cap breach)" \
-   $([ "$RC1" = 11 ] && grep -q "launched the merge chain" <<<"$OUT" && [ "$(cat "$OT/state/lanemerge-17.round")" = 3 ] && echo 0 || echo 1)
+ck "round 10 spent + GREEN → the last fix is verified and the chain is launched (convergence, not a cap breach)" \
+   $([ "$RC1" = 11 ] && grep -q "launched the merge chain" <<<"$OUT" && [ "$(cat "$OT/state/lanemerge-17.round")" = 10 ] && echo 0 || echo 1)
 
 # ── 11b. a PARTIAL classification must never read as green (fail closed) ───────────────────────
 new_o "$T/pr16.tsv"
@@ -495,7 +495,7 @@ LRGEOF
   OUT="$(PATH="$CATSHIM:$BIN:$PATH" GH_LOG="$OT/gh.log" O="$OT" HOME="$T/home" LANE_MERGE_POLL=0 REPO_PATH="$GL" \
         bash "$OT/lane-merge.sh" "$1" --repo o/r --branch feat/lane --pr-tsv "$T/pr-gate.tsv" --checks-tsv "$T/checks-gate.tsv" 2>&1)"; RC=$?
 }
-mk7row_shimcat 97 writer-state-absent 3
+mk7row_shimcat 97 writer-state-absent 10
 ck "a PATH-shimmed 'cat' cannot reset the round counter — the cap still fires (exit 13 BLOCKED_ATTEMPTS)" \
    $([ "$RC" = 13 ] && [ "$(verdict_of 97 | cut -d' ' -f1)" = BLOCKED_ATTEMPTS ] && echo 0 || echo 1)
 # ⛔ AND THE BODY MUST NOT CONTRADICT ITSELF (round-21 review, P2). The rounds line rendered
@@ -1079,14 +1079,14 @@ OUT="$(REPO_PATH="${REPO_PATH:-$RUN_REPO}" PATH="$BIN:$PATH" GH_LOG="$EXEC_BODY"
 ck "a budget hand-off names a PLAIN re-run (not --watch) and its closing line keeps --repo" \
    $([ "$RC" = 13 ] && grep -q -- '--repo o/r' "$EXEC_BODY" && grep -q 'NOT --watch' "$EXEC_BODY" \
       && grep -q 'Re-run with .*--repo o/r' "$EXEC_BODY" && ! grep -q -- '--watch`' "$EXEC_BODY" && echo 0 || echo 1)
-# the cap comment must not contradict itself ("round cap reached (3/3)" + "Rounds spent: 4/3")
+# the cap comment must not contradict itself ("round cap reached (10/10)" + "Rounds spent: 11/10")
 new_o "$T/pr9b.tsv"
-printf '3\n' > "$OT/state/lanemerge-64.round"
+printf '10\n' > "$OT/state/lanemerge-64.round"
 CAP_LOG="$T/gh-cap.log"; : > "$CAP_LOG"
 OUT="$(REPO_PATH="${REPO_PATH:-$RUN_REPO}" PATH="$BIN:$PATH" GH_LOG="$CAP_LOG" O="$OT" HOME="$T/home" LANE_MERGE_POLL=0 \
       bash "$SCRIPT" 64 --repo o/r --pr-tsv "$T/pr4.tsv" --checks-tsv "$T/checks-red.tsv" 2>&1)"; RC=$?
-ck "the cap hand-off renders the GRANTED count in its own body (no 'Rounds spent: 4/3')" \
-   $([ "$RC" = 13 ] && grep -q 'Rounds spent: 3/3' "$CAP_LOG" && ! grep -q '4/3' "$CAP_LOG" && echo 0 || echo 1)
+ck "the cap hand-off renders the GRANTED count in its own body (no 'Rounds spent: 11/10')" \
+   $([ "$RC" = 13 ] && grep -q 'Rounds spent: 10/10' "$CAP_LOG" && ! grep -q '11/10' "$CAP_LOG" && echo 0 || echo 1)
 
 # ── 11c-novemdecies. every budget arm is reachable and says its own cause ─────────────────────
 # ⛔ TWO ARMS WERE DEAD TEXT (reviewer finding, R8): deleting the CHAIN_ABSENT and CHECKS arms left the
@@ -1510,8 +1510,8 @@ ck "a stale lock (dead pid) is cleared and the chain IS launched (a lock's exist
 new_o "$T/pr13.tsv"
 OUT="$(REPO_PATH="${REPO_PATH:-$RUN_REPO}" PATH="$BIN:$PATH" O="$OT" HOME="$T/home" LANE_MERGE_MAX_ROUNDS=9223372036854775807 \
       bash "$SCRIPT" 19 --status 2>&1)"; RC=$?
-ck "an out-of-range LANE_MERGE_MAX_ROUNDS falls back to 3 and says so" \
-   $([ "$RC" = 0 ] && grep -q "using 3" <<<"$OUT" && grep -q "/3" <<<"$OUT" && echo 0 || echo 1)
+ck "an out-of-range LANE_MERGE_MAX_ROUNDS falls back to 10 and says so" \
+   $([ "$RC" = 0 ] && grep -q "using 10" <<<"$OUT" && grep -q "/10" <<<"$OUT" && echo 0 || echo 1)
 
 # ── 17. the POLL must be eligible for the conditional (ETag/304) layer (E3) ────────────────────
 # `gh-limit.py` leaves every argv containing --paginate COMPLETELY alone, so a paginated poll is never

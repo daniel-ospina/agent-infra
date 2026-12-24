@@ -49,8 +49,8 @@
 # ============================================================================
 # THE TWO NESTED CAPS (tokens are the unit; wall-clock is never the unit)
 # ============================================================================
-#   (a) ATTEMPTS PER PR — `--max-attempts` (default 3). `lane-merge.sh` already holds a 3 FIX
-#       round cap for ONE PR's merge loop (`LANE_MERGE_MAX_ROUNDS`, default 3). This widens that
+#   (a) ATTEMPTS PER PR — `--max-attempts` (default 3). `lane-merge.sh` already holds a 10 FIX
+#       round cap for ONE PR's merge loop (`LANE_MERGE_MAX_ROUNDS`, default 10). This widens that
 #       discipline to the WHOLE loop: after N allowed remediation dispatches for one PR, the PR is
 #       BROKEN and further dispatches for it are DENIED. A fourth attempt at the same PR is the
 #       definition of the ratchet this epic exists to remove.
