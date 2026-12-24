@@ -67,10 +67,20 @@ Records are written atomically (`0600`) to `$O/bg/<name>.t3.json`, with a dispat
 `RECV_PROTOCOL_VERSION` remains `1` — all additions in `probe`, `stage`, `launch`, and `verify`
 are strictly additive.
 
-## Live cell status (2026-12-23)
+## Tailscale Serve reachability (#4963)
 
-| Cell | T3 service | T3 Connect | Default headed? |
+Cells that hit the T3 Connect managed-tunnel cap can publish their loopback T3 server via
+`t3 pair --tailscale` (Tailscale Serve HTTPS `https://<cell>.<tailnet>.ts.net` →
+`http://127.0.0.1:<port>`), keeping `t3` bound strictly to `127.0.0.1` with zero `0.0.0.0` exposure
+and zero peer links. `t3-lane-dispatch.sh --probe` validates `tailscale status --json`
+(`BackendState == "Running"` and `Self.Online == true`) and `tailscale serve status --json`
+(HTTPS `/` handler proxying to loopback matching the port in `userdata/server-runtime.json`), and
+exposes `tailscale_serve_reachable` and `tailscale_serve_url`.
+
+## Live cell status (2026-12-24)
+
+| Cell | T3 service | Reachability | Default headed? |
 |---|---|---|---|
-| `pi-cell-1` | `t3@0.1.16` active, `pi` enabled | Reachable (QUIC) | Yes (`eligible: true`) |
-| `pi-cell-5` | `t3@0.1.16` active, `pi` enabled | Reachable (QUIC) | Yes (`eligible: true`) |
-| `pi-cell-2..4` | `t3@0.1.16` active | Not connected (3/3 managed tunnel cap) | Headless fallback (`eligible: false`) |
+| `pi-cell-1` | `t3@0.1.16` active, `pi` enabled | T3 Connect (QUIC) | Yes (`eligible: true`) |
+| `pi-cell-5` | `t3@0.1.16` active, `pi` enabled | T3 Connect (QUIC) | Yes (`eligible: true`) |
+| `pi-cell-2..4` | `t3@0.1.16` active, `pi` enabled | Tailscale Serve HTTPS (`tail31cb1d.ts.net`) | Yes (`eligible: true`) |
