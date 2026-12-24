@@ -310,6 +310,7 @@ TOOLS: List[Dict[str, Any]] = [
                 "reuse_worktree": {"type": "boolean"},
                 "provider": {"type": "string"},
                 "model": {"type": "string"},
+                "surface": {"type": "string", "enum": ["headless", "t3", "auto"]},
                 "settle_s": {"type": "integer"}},
             "required": ["name", "brief"],
             "additionalProperties": False},
@@ -522,7 +523,7 @@ DISPATCH_REF_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$")
 # The remote-only parameters, refused on the local path rather than ignored: a caller that passed
 # `repo=` to a local dispatch believed a worktree would be created, and silently dropping it is the
 # class where a request succeeds while doing something other than what was asked.
-DISPATCH_REMOTE_ONLY = ("box", "repo", "base", "create_worktree", "reuse_worktree")
+DISPATCH_REMOTE_ONLY = ("box", "repo", "base", "create_worktree", "reuse_worktree", "surface")
 # The union of the host client's phases, so a wrapper-level channel failure says WHICH phase died.
 DISPATCH_REMOTE_TIMEOUT_S = 400.0
 
@@ -2154,6 +2155,12 @@ def _dispatch_remote(mods: Modules, args: Dict[str, Any], name: str, box: str,
         payload["kind"] = args.get("kind")
         payload["note"] = "kind must be 'bg' or 'prfix' (nothing was dispatched)"
         return True, payload
+    surface = args.get("surface")
+    if surface not in (None, "", "headless", "t3", "auto"):
+        payload["refused"] = "usage"
+        payload["surface"] = surface
+        payload["note"] = "surface must be 'headless', 't3', or 'auto' (nothing was dispatched)"
+        return True, payload
     brief = str(args["brief"])
     dispatch_id = secrets.token_hex(8)
     argv = ["dispatch", "--box", box, "--name", name, "--brief", brief,
@@ -2189,6 +2196,8 @@ def _dispatch_remote(mods: Modules, args: Dict[str, Any], name: str, box: str,
         argv += ["--kind", str(args["kind"])]
     if provider is not None:
         argv += ["--provider", str(provider), "--model", str(model)]
+    if surface not in (None, ""):
+        argv += ["--surface", str(surface)]
     if settle is not None:
         argv += ["--settle-s", str(settle)]
     argv += ["--json"]

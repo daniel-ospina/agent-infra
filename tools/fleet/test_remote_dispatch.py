@@ -98,6 +98,8 @@ STUB = textwrap.dedent('''\
                 "lane_env_path": "/cell/orchestrator/lane-env.sh",
                 "key_gate_path": "/cell/orchestrator/key-gate.sh",
                 "repo_target_path": "/cell/orchestrator/repo-target.sh",
+                "t3_headed_ready": os.environ.get("STUB_T3_READY", "0") == "1",
+                "t3_headed_reason": os.environ.get("STUB_T3_REASON", "not connected"),
                 "has_systemd_user": False, "has_systemd_linger": False, "has_tmux": True,
                 "hostname": "pi-cell-1"}))
             raise SystemExit(0)
@@ -805,3 +807,61 @@ def test_chunk_typed_refusal_is_not_retried(cmux, tmp_path, monkeypatch):
     assert "chunk write failed" in payload["detail"]
     assert len(cmux.for_sub("stage-chunk")) == 1
     assert cmux.for_sub("launch") == []
+
+
+# ── 13. headed T3 Code surface routing (#4952) ──────────────────────────────────────────────
+
+def test_surface_headless_sends_no_surface_flag(cmux, tmp_path):
+    brief = tmp_path / "b.md"
+    brief.write_text(BRIEF)
+    payload, code = run_dispatch(_args(brief=str(brief)))
+    assert code == rd.EXIT_OK, payload
+    assert "--surface" not in cmux.for_sub("stage")[0]
+    assert "--surface" not in cmux.for_sub("launch")[0]
+
+
+def test_surface_t3_refuses_pre_stage_when_ineligible(cmux, tmp_path, monkeypatch):
+    monkeypatch.setenv("STUB_T3_READY", "0")
+    monkeypatch.setenv("STUB_T3_REASON", "T3 Connect not reachable")
+    brief = tmp_path / "b.md"
+    brief.write_text(BRIEF)
+    payload, code = run_dispatch(_args(brief=str(brief), surface="t3"))
+    assert code == rd.EXIT_REFUSED, payload
+    assert payload["outcome"] == "t3-unavailable" and payload["retry_safe"] is True
+    assert "T3 Connect not reachable" in payload["detail"]
+    assert cmux.for_sub("stage") == [] and cmux.for_sub("launch") == []
+
+
+def test_surface_t3_succeeds_when_ready_and_forwards_flag(cmux, tmp_path, monkeypatch):
+    monkeypatch.setenv("STUB_T3_READY", "1")
+    brief = tmp_path / "b.md"
+    brief.write_text(BRIEF)
+    payload, code = run_dispatch(_args(brief=str(brief), surface="t3"))
+    assert code == rd.EXIT_OK and payload["outcome"] == "LAUNCHED", payload
+    assert payload["surface"] == "t3"
+    stg = cmux.for_sub("stage")[0]
+    lch = cmux.for_sub("launch")[0]
+    assert stg[stg.index("--surface") + 1] == "t3"
+    assert lch[lch.index("--surface") + 1] == "t3"
+
+
+def test_surface_auto_falls_back_to_headless_with_reason(cmux, tmp_path, monkeypatch):
+    monkeypatch.setenv("STUB_T3_READY", "0")
+    monkeypatch.setenv("STUB_T3_REASON", "no tunnel")
+    brief = tmp_path / "b.md"
+    brief.write_text(BRIEF)
+    payload, code = run_dispatch(_args(brief=str(brief), surface="auto"))
+    assert code == rd.EXIT_OK and payload["outcome"] == "LAUNCHED", payload
+    assert payload["surface"] == "headless"
+    assert payload["t3_fallback_reason"] == "no tunnel"
+    assert "--surface" not in cmux.for_sub("launch")[0]
+
+
+def test_surface_t3_forbids_existing_worktree(cmux, tmp_path, monkeypatch):
+    monkeypatch.setenv("STUB_T3_READY", "1")
+    brief = tmp_path / "b.md"
+    brief.write_text(BRIEF)
+    payload, code = run_dispatch(_args(brief=str(brief), repo=None, branch=None,
+                                       worktree="/cell/repo/.worktrees/x", surface="t3"))
+    assert code == rd.EXIT_USAGE and payload["refused"] == "usage"
+    assert cmux.for_sub("probe") == []
