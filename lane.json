@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/prd-daniel-ospina-tortoise-17308.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/15148-abandoned-leg-circuit-breaker"
+    },
+    {
+      "kind": "sha",
+      "value": "e3d8ad79024fd25b8074b0a7a0c7bd3f6f67c7fe"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/prd-17308"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 206,
+  "ended_at": 1798156678,
+  "exit_code": 0,
+  "heartbeat_at": 1798156678,
+  "host": "pi-cell-1",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "pi-cell-1.kprfix-prd-daniel-ospina-tortoise-17308-1798156472-p2702886-59c8196e",
+  "lease_until": 1798193278,
+  "pid": 2702886,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1798156472,
+  "state": "DONE",
+  "tag": "prd-daniel-ospina-tortoise-17308",
+  "worktree": "/home/cmux/tortoise/.worktrees/prd-17308"
+}
