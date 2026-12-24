@@ -3674,21 +3674,25 @@ fi
 # --- #4672: sync.sh local-remote copied-refusal & linked-consumer preflight ---
 echo "== #4672: sync.sh copied-profile refusal and linked-consumer pre-pull guard"
 SYNC_FX="$TMP/sync-fx"
-mkdir -p "$SYNC_FX/origin.git" "$SYNC_FX/home-copied" "$SYNC_FX/home-linked" "$SYNC_FX/home-t3"
+mkdir -p "$SYNC_FX/origin.git" "$SYNC_FX/repo-copied" "$SYNC_FX/home-copied" "$SYNC_FX/home-linked" "$SYNC_FX/home-t3"
 git init --bare -q -b main "$SYNC_FX/origin.git"
-git clone -q "$ROOT" "$SYNC_FX/repo-copied"
-# Copy current working-tree scripts/skills under test into the cloned fixture repo before committing.
+# Build the fixture from HEAD's tree, never `git clone "$ROOT"`: a shallow CI checkout
+# (fetch-depth 1) clones as shallow, and a push out of a shallow repo is rejected
+# ("shallow update not allowed" / unpacker error on the missing parents).
+git init -q -b main "$SYNC_FX/repo-copied"
+git -C "$ROOT" archive HEAD | tar -x -C "$SYNC_FX/repo-copied"
+# Copy current working-tree scripts/skills under test into the fixture repo before committing.
 cp "$ROOT/sync.sh" "$SYNC_FX/repo-copied/sync.sh"
 cp "$ROOT/pi-bootstrap/setup.sh" "$SYNC_FX/repo-copied/pi-bootstrap/setup.sh"
 cp "$ROOT/scripts/sync-tortoise-skills.mjs" "$ROOT/scripts/sync-tortoise-skills-fs.py" "$ROOT/scripts/tortoise-skills.json" "$ROOT/scripts/frontmatter-validate.mjs" "$SYNC_FX/repo-copied/scripts/"
 cp "$ROOT/skills/tortoise-decide/SKILL.md" "$SYNC_FX/repo-copied/skills/tortoise-decide/SKILL.md"
 git -C "$SYNC_FX/repo-copied" config user.email test@example.invalid
 git -C "$SYNC_FX/repo-copied" config user.name Test
-git -C "$SYNC_FX/repo-copied" remote set-url origin "$SYNC_FX/origin.git"
-git -C "$SYNC_FX/repo-copied" checkout -q -B main
-git -C "$SYNC_FX/repo-copied" add sync.sh pi-bootstrap/setup.sh scripts/sync-tortoise-skills.mjs scripts/sync-tortoise-skills-fs.py scripts/tortoise-skills.json scripts/frontmatter-validate.mjs skills/tortoise-decide/SKILL.md
-git -C "$SYNC_FX/repo-copied" diff --cached --quiet || git -C "$SYNC_FX/repo-copied" commit -q -m "seed-working-tree"
+git -C "$SYNC_FX/repo-copied" remote add origin "$SYNC_FX/origin.git"
+git -C "$SYNC_FX/repo-copied" add -A -f
+git -C "$SYNC_FX/repo-copied" commit -q -m "seed-working-tree"
 git -C "$SYNC_FX/repo-copied" push -q origin main
+git -C "$SYNC_FX/repo-copied" fetch -q origin
 
 # Advance origin twice (single-jump + skip-release jump) modifying skills/tortoise-decide/SKILL.md.
 git clone -q "$SYNC_FX/origin.git" "$SYNC_FX/pusher"
