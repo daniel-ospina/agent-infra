@@ -2413,6 +2413,7 @@ _t3_stgf="$(CELL_HOME="$T3R/cell" RECV_HARNESS_DIR="$T3R/h" O="$T3R/o" \
   --repo daniel-ospina/demo --branch feat/4952-t3f --base main 2>/dev/null)"; _t3_stgf_rc=$?
 _t3_bpf="$(jsonf brief_path "$_t3_stgf")"
 _t3_wtf="$(jsonf worktree "$_t3_stgf")"
+git -C "$T3R/cell/repos/demo" config http.proxy "http://127.0.0.1:9"
 git -C "$T3R/cell/repos/demo" remote set-url origin "https://github.com/daniel-ospina/other.git"
 _t3_lchf="$(CELL_HOME="$T3R/cell" RECV_HARNESS_DIR="$T3R/h" O="$T3R/o" \
   bash "$RECV" launch --surface t3 --dispatch-id "$_t3_didf" --name headed-f \
