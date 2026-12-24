@@ -2398,13 +2398,15 @@ def test_T_lane_dispatch_remote_delegates_with_a_minted_id_and_the_declared_budg
 
     is_err, payload = one(mod, "lane.dispatch",
                           {"name": "L1", "brief": str(brief), "box": "pi-cell-1",
-                           "repo": "daniel-ospina/agent-infra", "branch": "feat/x"})
+                           "repo": "daniel-ospina/agent-infra", "branch": "feat/x",
+                           "surface": "auto"})
     assert is_err is False, payload
     assert payload["outcome"] == "LAUNCHED" and payload["pid"] == 4242
     # a dispatch id was MINTED (16 hex) and travelled to the CLI
     assert re.match(r"^[a-f0-9]{8,32}$", payload["dispatch_id"]), payload["dispatch_id"]
     argv = payload["argv"]
     assert "--dispatch-id" in argv and argv[argv.index("--dispatch-id") + 1] == payload["dispatch_id"]
+    assert argv[argv.index("--surface") + 1] == "auto"
     # the declared wall budget is the one the plan fixes, and it is inside the channel clamp
     assert argv[argv.index("--deadline-s") + 1] == "360"
     assert payload["refusal_vocabulary"]["86"] == "not-a-pr"
@@ -2477,6 +2479,10 @@ def test_T_lane_dispatch_validates_before_delegating(tmp_path, monkeypatch):
         ({"name": "L", "brief": str(brief), "worktree": "/tmp", "settle_s": 1}, "usage"),
         ({"name": "L", "brief": str(brief), "worktree": "/tmp", "reuse_worktree": True},
          "remote-only-param"),
+        ({"name": "L", "brief": str(brief), "worktree": "/tmp", "surface": "t3"},
+         "remote-only-param"),
+        ({"name": "L", "brief": str(brief), "box": "pi-cell-1", "surface": "bogus"},
+         "usage"),
         ({"name": "L", "brief": str(brief), "box": "-carrier", "worktree": "/tmp"}, "usage"),
     ]
     for args, expected in cases:

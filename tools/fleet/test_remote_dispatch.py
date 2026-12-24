@@ -98,6 +98,8 @@ STUB = textwrap.dedent('''\
                 "lane_env_path": "/cell/orchestrator/lane-env.sh",
                 "key_gate_path": "/cell/orchestrator/key-gate.sh",
                 "repo_target_path": "/cell/orchestrator/repo-target.sh",
+                "t3_headed_ready": os.environ.get("STUB_T3_READY", "0") == "1",
+                "t3_headed_reason": os.environ.get("STUB_T3_REASON", "not connected"),
                 "has_systemd_user": False, "has_systemd_linger": False, "has_tmux": True,
                 "hostname": "pi-cell-1"}))
             raise SystemExit(0)
@@ -805,3 +807,156 @@ def test_chunk_typed_refusal_is_not_retried(cmux, tmp_path, monkeypatch):
     assert "chunk write failed" in payload["detail"]
     assert len(cmux.for_sub("stage-chunk")) == 1
     assert cmux.for_sub("launch") == []
+
+
+# ── 13. headed T3 Code surface routing (#4952) ──────────────────────────────────────────────
+
+def test_surface_headless_sends_no_surface_flag(cmux, tmp_path):
+    brief = tmp_path / "b.md"
+    brief.write_text(BRIEF)
+    payload, code = run_dispatch(_args(brief=str(brief)))
+    assert code == rd.EXIT_OK, payload
+    assert "--surface" not in cmux.for_sub("stage")[0]
+    assert "--surface" not in cmux.for_sub("launch")[0]
+
+
+def test_surface_t3_refuses_pre_stage_when_ineligible(cmux, tmp_path, monkeypatch):
+    monkeypatch.setenv("STUB_T3_READY", "0")
+    monkeypatch.setenv("STUB_T3_REASON", "T3 Connect not reachable")
+    brief = tmp_path / "b.md"
+    brief.write_text(BRIEF)
+    payload, code = run_dispatch(_args(brief=str(brief), worktree=None,
+                                       repo="daniel-ospina/agent-infra", branch="feat/4952-t3",
+                                       surface="t3"))
+    assert code == rd.EXIT_REFUSED, payload
+    assert payload["outcome"] == "t3-unavailable" and payload["retry_safe"] is True
+    assert "T3 Connect not reachable" in payload["detail"]
+    assert cmux.for_sub("stage") == [] and cmux.for_sub("launch") == []
+
+
+def test_surface_t3_succeeds_when_ready_and_forwards_flag(cmux, tmp_path, monkeypatch):
+    monkeypatch.setenv("STUB_T3_READY", "1")
+    brief = tmp_path / "b.md"
+    brief.write_text(BRIEF)
+    payload, code = run_dispatch(_args(brief=str(brief), worktree=None,
+                                       repo="daniel-ospina/agent-infra", branch="feat/4952-t3",
+                                       surface="t3"))
+    assert code == rd.EXIT_OK and payload["outcome"] == "LAUNCHED", payload
+    assert payload["surface"] == "t3"
+    stg = cmux.for_sub("stage")[0]
+    lch = cmux.for_sub("launch")[0]
+    assert stg[stg.index("--surface") + 1] == "t3"
+    assert lch[lch.index("--surface") + 1] == "t3"
+
+
+def test_surface_auto_falls_back_to_headless_with_reason(cmux, tmp_path, monkeypatch):
+    monkeypatch.setenv("STUB_T3_READY", "0")
+    monkeypatch.setenv("STUB_T3_REASON", "no tunnel")
+    brief = tmp_path / "b.md"
+    brief.write_text(BRIEF)
+    payload, code = run_dispatch(_args(brief=str(brief), surface="auto"))
+    assert code == rd.EXIT_OK and payload["outcome"] == "LAUNCHED", payload
+    assert payload["surface"] == "headless"
+    assert payload["t3_fallback_reason"] == "no tunnel"
+    assert "--surface" not in cmux.for_sub("launch")[0]
+
+
+def test_surface_t3_forbids_existing_worktree(cmux, tmp_path, monkeypatch):
+    monkeypatch.setenv("STUB_T3_READY", "1")
+    brief = tmp_path / "b.md"
+    brief.write_text(BRIEF)
+    payload, code = run_dispatch(_args(brief=str(brief), repo=None, branch=None,
+                                       worktree="/cell/repo/.worktrees/x", surface="t3"))
+    assert code == rd.EXIT_USAGE and payload["refused"] == "usage"
+    assert cmux.for_sub("probe") == []
+
+
+@pytest.mark.parametrize("outcome", ["brief-refused", "load-ceiling", "memory-refused", "t3-unavailable"])
+def test_t3_pre_spawn_launch_refusals_are_typed_and_retry_safe(outcome):
+    did = "4952000011112222"
+    args = type("A", (), dict(box="pi-cell-1", name="lane-t3", dispatch_id=did, settle_s=2))()
+    payload, code = rd._classify(
+        args=args, dispatch_id=did,
+        resolved={"given": "pi-cell-1", "vm_id": "pi-cell-1"},
+        worktree="/cell/repo",
+        launch_payload={"outcome": outcome, "surface": "t3", "detail": f"refused: {outcome}"},
+        launch_ran={}, verify_payload=None, settle_s=2, effective_surface="t3")
+    assert code == rd.EXIT_REFUSED, payload
+    assert payload["outcome"] == outcome
+    assert payload["started"] is False and payload["retry_safe"] is True
+
+
+def test_t3_launch_failed_is_typed_refusal_with_unknown_start():
+    did = "4952000011112222"
+    args = type("A", (), dict(box="pi-cell-1", name="lane-t3", dispatch_id=did, settle_s=2))()
+    payload, code = rd._classify(
+        args=args, dispatch_id=did,
+        resolved={"given": "pi-cell-1", "vm_id": "pi-cell-1"},
+        worktree="/cell/repo",
+        launch_payload={"outcome": "t3-launch-failed", "surface": "t3", "detail": "no threadId"},
+        launch_ran={}, verify_payload=None, settle_s=2, effective_surface="t3")
+    assert code == rd.EXIT_REFUSED, payload
+    assert payload["outcome"] == "t3-launch-failed"
+    assert payload["started"] == "unknown" and payload["retry_safe"] is False
+    assert "--dispatch-id" in payload["next_action"]
+
+
+def test_t3_verify_inconclusive_is_ambiguous_not_no_pid():
+    did = "4952000011112222"
+    args = type("A", (), dict(box="pi-cell-1", name="lane-t3", dispatch_id=did, settle_s=2))()
+    payload, code = rd._classify(
+        args=args, dispatch_id=did,
+        resolved={"given": "pi-cell-1", "vm_id": "pi-cell-1"},
+        worktree="/cell/repo",
+        launch_payload={"outcome": "launched", "surface": "t3", "thread_id": "mcp:4952"},
+        launch_ran={},
+        verify_payload={"outcome": "inconclusive", "manifest_found": True, "nb_rc": 0, "surface": "t3"},
+        settle_s=2, effective_surface="t3")
+    assert code == rd.EXIT_AMBIGUOUS, payload
+    assert payload["outcome"] == "AMBIGUOUS"
+    assert payload["started"] == "unknown" and payload["retry_safe"] is False
+
+
+def test_surface_auto_picks_t3_when_ready_and_falls_back_on_worktree(cmux, tmp_path, monkeypatch):
+    monkeypatch.setenv("STUB_T3_READY", "1")
+    brief = tmp_path / "b.md"
+    brief.write_text(BRIEF)
+    p_t3, c_t3 = run_dispatch(_args(brief=str(brief), worktree=None,
+                                    repo="daniel-ospina/agent-infra", branch="feat/4952-auto",
+                                    surface="auto"))
+    assert c_t3 == rd.EXIT_OK and p_t3["surface"] == "t3", p_t3
+    p_wt, c_wt = run_dispatch(_args(brief=str(brief), worktree="/cell/repo/.worktrees/x",
+                                    surface="auto"))
+    assert c_wt == rd.EXIT_OK and p_wt["surface"] == "headless", p_wt
+    assert "worktree" in p_wt["t3_fallback_reason"]
+
+
+def test_surface_t3_forbids_reuse_worktree(cmux, tmp_path, monkeypatch):
+    monkeypatch.setenv("STUB_T3_READY", "1")
+    brief = tmp_path / "b.md"
+    brief.write_text(BRIEF)
+    payload, code = run_dispatch(_args(brief=str(brief), worktree=None, reuse_worktree=True,
+                                       repo="daniel-ospina/agent-infra", branch="feat/4952-r",
+                                       surface="t3"))
+    assert code == rd.EXIT_USAGE and payload["refused"] == "usage"
+    assert cmux.for_sub("probe") == []
+
+
+def test_t3_classify_propagates_thread_metadata():
+    did = "4952000011112222"
+    args = type("A", (), dict(box="pi-cell-1", name="lane-t3", dispatch_id=did, settle_s=2))()
+    payload, code = rd._classify(
+        args=args, dispatch_id=did,
+        resolved={"given": "pi-cell-1", "vm_id": "pi-cell-1"},
+        worktree="/cell/repo",
+        launch_payload={"outcome": "launched", "surface": "t3", "thread_id": "mcp:4952",
+                        "thread_link": "https://app.t3.codes/t/4952"},
+        launch_ran={},
+        verify_payload={"outcome": "run-live", "manifest_found": True, "nb_rc": 0, "surface": "t3",
+                        "waiting_for_input": True, "t3_status": "needs_input"},
+        settle_s=2, effective_surface="t3")
+    assert code == rd.EXIT_OK, payload
+    assert payload["thread_id"] == "mcp:4952"
+    assert payload["thread_link"] == "https://app.t3.codes/t/4952"
+    assert payload["waiting_for_input"] is True
+    assert payload["t3_status"] == "needs_input"

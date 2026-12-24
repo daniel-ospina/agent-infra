@@ -232,6 +232,8 @@ LAUNCH_REFUSALS = frozenset({
     "repo-target-refused", "worktree-path-exists", "worktree-path-missing",
     "cannot-reuse-primary-checkout", "reuse-branch-not-found",
     "brief-checksum-mismatch", "brief-too-large",
+    # `t3-lane-dispatch.sh` launch refusal outcomes emitted by `cell-dispatch-recv.sh launch --surface t3`.
+    "brief-refused", "load-ceiling", "memory-refused", "t3-unavailable", "t3-launch-failed",
     # `probe`/`stage` can answer these two as well; both are pre-mutation refusals.
     "cell-skew", "repo-target-refused",
 })
@@ -672,6 +674,15 @@ def dispatch(args):
         raise Refusal(EXIT_USAGE, "usage",
                       "either --worktree, or --repo with --branch, is required")
 
+    if (getattr(args, "surface", None) or "headless") == "t3":
+        if args.worktree or args.reuse_worktree:
+            raise Refusal(EXIT_USAGE, "usage",
+                          "--surface t3 forbids --worktree/--reuse-worktree "
+                          "(T3 creates the worktree from --base/--branch)")
+        if not (args.repo and args.branch):
+            raise Refusal(EXIT_USAGE, "usage",
+                          "--surface t3 requires both --repo and --branch")
+
     settle_s = args.settle_s if args.settle_s is not None else DEFAULT_SETTLE_S
     deadline_at = time.monotonic() + (args.deadline_s or DEFAULT_DEADLINE_S)
 
@@ -710,7 +721,27 @@ def dispatch(args):
     if missing:
         raise Refusal(EXIT_REFUSED, "cell-skew",
                       "the cell's harness is incomplete (missing: %s)" % ", ".join(missing))
-    if not ((payload.get("has_systemd_user") and payload.get("has_systemd_linger"))
+
+    requested_surface = getattr(args, "surface", None) or "headless"
+    effective_surface = "headless"
+    t3_fallback_reason = None
+    if requested_surface == "t3":
+        if payload.get("t3_headed_ready") is not True:
+            why = str(payload.get("t3_headed_reason") or "cell probe reported T3 headed lanes unavailable")
+            raise Refusal(EXIT_REFUSED, "t3-unavailable", why)
+        effective_surface = "t3"
+    elif requested_surface == "auto":
+        if payload.get("t3_headed_ready") is not True:
+            t3_fallback_reason = str(payload.get("t3_headed_reason") or "t3_headed_ready is false")
+        elif args.worktree or args.reuse_worktree:
+            t3_fallback_reason = "existing/reused worktree requested (T3 CLI requires a new worktree)"
+        elif not (args.repo and args.branch):
+            t3_fallback_reason = "repo and branch are required for headed T3 launch"
+        else:
+            effective_surface = "t3"
+
+    if effective_surface != "t3" and not (
+            (payload.get("has_systemd_user") and payload.get("has_systemd_linger"))
             or payload.get("has_tmux")):
         raise Refusal(EXIT_REFUSED, "detach-unavailable",
                       "the cell has neither an active systemd user bus with Linger=yes nor tmux, so a "
@@ -745,6 +776,8 @@ def dispatch(args):
         stage_common += ["--create-worktree"]
     if args.reuse_worktree:
         stage_common += ["--reuse-worktree"]
+    if effective_surface == "t3":
+        stage_common += ["--surface", "t3"]
 
     if len(chunks) == 1:
         staged = _vm_exec(cmux, vm_id,
@@ -812,6 +845,8 @@ def dispatch(args):
     launch_argv += ["--kind", args.kind or "bg"]
     if args.provider:
         launch_argv += ["--provider", args.provider, "--model", args.model]
+    if effective_surface == "t3":
+        launch_argv += ["--surface", "t3"]
     if payload.get("o"):
         launch_argv += ["--o", payload["o"]]
     if payload.get("o_work"):
@@ -834,7 +869,8 @@ def dispatch(args):
 
     return _classify(args=args, dispatch_id=dispatch_id, resolved=resolved, worktree=worktree,
                      launch_payload=launch_payload, launch_ran=launch,
-                     verify_payload=verify_payload, settle_s=settle_s)
+                     verify_payload=verify_payload, settle_s=settle_s,
+                     effective_surface=effective_surface, t3_fallback_reason=t3_fallback_reason)
 
 
 def _refusal_from(payload, fallback_detail):
@@ -863,7 +899,7 @@ def _refusal_from(payload, fallback_detail):
 
 
 def _classify(args, dispatch_id, resolved, worktree, launch_payload, launch_ran,
-              verify_payload, settle_s):
+              verify_payload, settle_s, effective_surface="headless", t3_fallback_reason=None):
     """The state machine from the plan, in code. One row per measured combination."""
     base = {
         "box": resolved["given"], "vm_id": resolved["vm_id"], "name": args.name,
@@ -876,6 +912,16 @@ def _classify(args, dispatch_id, resolved, worktree, launch_payload, launch_ran,
                               "daniel-ospina/agent-infra#4387"),
         "refusal_vocabulary": {str(k): v for k, v in DISPATCH_REFUSALS.items()},
     }
+    if effective_surface == "t3" or (isinstance(launch_payload, dict) and launch_payload.get("surface") == "t3"):
+        base["surface"] = "t3"
+    elif t3_fallback_reason:
+        base["surface"] = "headless"
+        base["t3_fallback_reason"] = t3_fallback_reason
+    for src in (verify_payload, launch_payload):
+        if isinstance(src, dict):
+            for k in ("thread_id", "thread_link", "waiting_for_input", "t3_status"):
+                if k in src and src[k] not in (None, "") and k not in base:
+                    base[k] = src[k]
 
     if launch_payload is None:
         # ⛔ THE LAUNCH'S OWN ANSWER IS UNKNOWN — and that is not "nothing started".
@@ -904,10 +950,13 @@ def _classify(args, dispatch_id, resolved, worktree, launch_payload, launch_ran,
         base.update({key: launch_payload[key] for key in
                      ("detail", "worktree", "detail") if key in launch_payload})
         base["outcome"] = str(outcome)
-        base["started"] = False if outcome != "cannot-verify" else "unknown"
-        base["retry_safe"] = bool(outcome != "cannot-verify")
+        _unknown_start = ("cannot-verify", "t3-launch-failed")
+        base["started"] = False if outcome not in _unknown_start else "unknown"
+        base["retry_safe"] = bool(outcome not in _unknown_start)
         base["refused"] = str(outcome)
         base["cell"] = launch_payload
+        if outcome == "t3-launch-failed":
+            base["next_action"] = _next_action_verify(args, dispatch_id, args.box, args.name)
         code = EXIT_REFUSED if outcome != "usage" else EXIT_USAGE
         if outcome == "cannot-verify":
             code = EXIT_REFUSED
@@ -950,6 +999,17 @@ def _classify(args, dispatch_id, resolved, worktree, launch_payload, launch_ran,
         base.update({"outcome": "AMBIGUOUS", "started": "unknown", "retry_safe": False,
                      "detail": "the supervisor has not written its terminal state yet",
                      "next_action": _next_action_verify(args, dispatch_id, args.box, args.name)})
+        return base, EXIT_AMBIGUOUS
+
+    if verify_payload.get("outcome") == "inconclusive":
+        base.update({
+            "outcome": "AMBIGUOUS",
+            "started": "unknown",
+            "retry_safe": False,
+            "detail": str(verify_payload.get("detail")
+                          or "the post-close verify answered inconclusive — liveness is unproven"),
+            "next_action": _next_action_verify(args, dispatch_id, args.box, args.name),
+        })
         return base, EXIT_AMBIGUOUS
 
     nbrc = verify_payload.get("nb_rc")
@@ -1108,6 +1168,7 @@ def _parser():
     disp.add_argument("--kind", choices=("bg", "prfix"))
     disp.add_argument("--provider")
     disp.add_argument("--model")
+    disp.add_argument("--surface", choices=("headless", "t3", "auto"), default="headless")
     disp.add_argument("--settle-s", dest="settle_s", type=int)
     disp.add_argument("--deadline-s", dest="deadline_s", type=int, default=DEFAULT_DEADLINE_S)
     disp.add_argument("--json", action="store_true")

@@ -1,0 +1,303 @@
+#!/usr/bin/env bash
+# t3-lane-dispatch.test.sh — regression suite for scripts/orchestrator-harness/t3-lane-dispatch.sh (#4952)
+set -u
+
+HERE="$(cd "$(dirname "$0")" && pwd -P)"
+ROOT="$(cd "$HERE/../.." && pwd -P)"
+SUT="$HERE/t3-lane-dispatch.sh"
+
+PASS=0
+FAIL=0
+
+ck() { # <desc> <0=pass, nonzero=fail>
+  local desc="$1" ok="$2"
+  if [ "$ok" -eq 0 ]; then
+    printf '  PASS  %s\n' "$desc"
+    PASS=$((PASS + 1))
+  else
+    printf '  FAIL  %s\n' "$desc"
+    FAIL=$((FAIL + 1))
+  fi
+}
+
+jsonf() { # <key> <json>
+  python3 - "$1" "$2" <<'PY'
+import json, sys
+key, raw = sys.argv[1], sys.argv[2]
+try:
+    d = json.loads(raw.strip()[raw.strip().find("{"):])
+    v = d.get(key, "")
+    if isinstance(v, bool):
+        print("true" if v else "false")
+    elif v is None:
+        print("")
+    else:
+        print(str(v))
+except Exception:
+    print("")
+PY
+}
+
+TMP="$(mktemp -d "${TMPDIR:-/tmp}/t3ld-test.XXXXXX")"
+trap 'rm -rf "$TMP"' EXIT
+
+echo "==> t3-lane-dispatch.test.sh ($HERE)"
+
+# Prepare isolated HOME / T3CODE_HOME / O / stub bin / project repo
+H="$TMP/home"
+O="$TMP/o"
+BIN="$TMP/bin"
+PROJ="$TMP/tortoise"
+mkdir -p "$H/.t3/userdata" "$O/bg" "$BIN" "$PROJ"
+printf '11111111-2222-3333-4444-555555555555\n' > "$H/.t3/userdata/environment-id"
+cat > "$H/.t3/userdata/settings.json" <<'JSON'
+{"providerInstances":{"pi":{"driver":"pi","enabled":true,"usageAccess":"allowed"}}}
+JSON
+git -C "$PROJ" init -q -b main
+
+# Valid brief generated from real brief-gate.sh so we test the shipped contract.
+GOOD_BRIEF="$TMP/good-brief.md"
+{
+  printf '# Test task\n\n'
+  bash "$HERE/brief-gate.sh" --section worker
+  printf '\nDo the read-only smoke test.\n'
+} > "$GOOD_BRIEF"
+BAD_BRIEF="$TMP/bad-brief.md"
+printf 'Do the thing with no contract.\n' > "$BAD_BRIEF"
+
+# Stub t3 CLI recording calls and stdin payload.
+STUB_LOG="$TMP/t3-calls.jsonl"
+: > "$STUB_LOG"
+cat > "$BIN/t3" <<'PY'
+#!/usr/bin/env python3
+import json, os, sys
+argv = sys.argv[1:]
+stdin_text = ""
+if argv and argv[0] in ("thread",) and "-" in argv:
+    stdin_text = sys.stdin.read()
+with open(os.environ["T3_STUB_LOG"], "a", encoding="utf-8") as fh:
+    fh.write(json.dumps({"argv": argv, "stdin": stdin_text}) + "\n")
+
+if argv == ["--version"]:
+    print("t3 v0.1.16")
+    raise SystemExit(0)
+if argv[:2] == ["status", "--json"]:
+    if os.environ.get("T3_STUB_NULL_SERVICE", "0") == "1":
+        print(json.dumps({"service": None, "lan": None}))
+        raise SystemExit(0)
+    svc = os.environ.get("T3_STUB_SERVICE", "1") == "1"
+    lan = os.environ.get("T3_STUB_LAN", "0") == "1"
+    print(json.dumps({"service": {"installed": svc}, "lan": {"enabled": lan}}))
+    raise SystemExit(0)
+if argv[:3] == ["connect", "status", "--json"]:
+    reach = os.environ.get("T3_STUB_REACH", "1") == "1"
+    print(json.dumps({"reachability": {"status": "reachable"} if reach else None}))
+    raise SystemExit(0)
+if argv[:2] == ["thread", "list"]:
+    if os.environ.get("T3_STUB_PROJECT_OK", "1") != "1":
+        sys.stderr.write("No T3 Code project matches\n")
+        raise SystemExit(1)
+    print("[]")
+    raise SystemExit(0)
+if argv[:2] == ["thread", "start"]:
+    if os.environ.get("T3_STUB_WAIT_RC"):
+        rc = int(os.environ["T3_STUB_WAIT_RC"])
+        print(json.dumps({"threadId": "mcp:wait-1", "runId": "run:wait-1",
+                          "status": "waiting" if rc == 2 else "failed", "reply": "need input"}))
+        raise SystemExit(rc)
+    print(json.dumps({"threadId": "mcp:abc-123", "runId": "run:abc-123:1"}))
+    raise SystemExit(0)
+if argv[:2] == ["thread", "show"]:
+    tid = argv[2]
+    st = os.environ.get("T3_STUB_STATUS", "running")
+    wait = os.environ.get("T3_STUB_WAITING", "0") == "1"
+    prc = "bad" if os.environ.get("T3_STUB_BAD_PENDING", "0") == "1" else (1 if wait else 0)
+    print(json.dumps({
+        "thread": {
+            "threadId": tid,
+            "status": st,
+            "waitingForInput": wait,
+            "pendingRequestCount": prc,
+            "branch": "feat/4952-demo",
+            "worktreePath": "/tmp/wt-4952",
+            "link": "https://app.t3.codes/threads/11111111/mcp%3Aabc-123",
+            "latestRunId": "run:abc-123:1",
+        },
+        "error": None,
+    }))
+    if os.environ.get("T3_STUB_TRAILING", "0") == "1":
+        print("trailing diagnostic line")
+    raise SystemExit(0)
+if argv[:2] == ["thread", "send"]:
+    print(json.dumps({"sent": True, "threadId": argv[2], "messageLen": len(stdin_text)}))
+    raise SystemExit(0)
+sys.stderr.write("unexpected stub argv: %r\n" % (argv,))
+raise SystemExit(9)
+PY
+chmod +x "$BIN/t3"
+
+# Neutralise spawn-gate disk floor so tests grade logic, not host free space.
+export DISK_MIN_FREE_MB=1 DISK_LANE_TREE_MB=0 DISK_LANE_SELF_MB=0 DISK_LANE_RESERVE_MB=0
+export MEM_MIN_AVAIL_MB=1 MAX_LOAD=99999
+
+# T1: --probe eligible
+p_out="$(HOME="$H" T3CODE_HOME="$H/.t3" T3_STUB_LOG="$STUB_LOG" PATH="$BIN:$PATH" \
+  bash "$SUT" --probe --json 2>/dev/null)"; p_rc=$?
+ck "T1 probe eligible returns rc=0 and eligible=true (rc=$p_rc)" \
+  "$([ "$p_rc" -eq 0 ] && [ "$(jsonf eligible "$p_out")" = "true" ] && [ "$(jsonf environment_id "$p_out")" = "11111111-2222-3333-4444-555555555555" ] && echo 0 || echo 1)"
+
+# T2: --probe ineligible when T3 Connect unreachable & LAN off
+p2_out="$(HOME="$H" T3CODE_HOME="$H/.t3" T3_STUB_LOG="$STUB_LOG" T3_STUB_REACH=0 PATH="$BIN:$PATH" \
+  bash "$SUT" --probe --json 2>/dev/null)"; p2_rc=$?
+ck "T2 probe ineligible returns rc=78 when unreachable (rc=$p2_rc)" \
+  "$([ "$p2_rc" -eq 78 ] && [ "$(jsonf eligible "$p2_out")" = "false" ] && echo 0 || echo 1)"
+
+# T3: --probe ineligible when provider=pi disabled in settings.json
+H_NOPI="$TMP/home-nopi"
+mkdir -p "$H_NOPI/.t3/userdata"
+printf '{"providerInstances":{}}\n' > "$H_NOPI/.t3/userdata/settings.json"
+p3_out="$(HOME="$H_NOPI" T3CODE_HOME="$H_NOPI/.t3" T3_STUB_LOG="$STUB_LOG" PATH="$BIN:$PATH" \
+  bash "$SUT" --probe --provider pi --json 2>/dev/null)"; p3_rc=$?
+ck "T3 probe ineligible when pi provider disabled (rc=$p3_rc)" \
+  "$([ "$p3_rc" -eq 78 ] && [ "$(jsonf provider_enabled "$p3_out")" = "false" ] && echo 0 || echo 1)"
+
+# T4: foreground brief-gate refuses bad brief with rc=80 before t3 thread start
+: > "$STUB_LOG"
+b_out="$(HOME="$H" T3CODE_HOME="$H/.t3" T3_STUB_LOG="$STUB_LOG" O="$O" PATH="$BIN:$PATH" \
+  bash "$SUT" --name bad-lane --project "$PROJ" --brief "$BAD_BRIEF" --branch feat/bad --json 2>/dev/null)"; b_rc=$?
+started_bad="$(grep -c '"start"' "$STUB_LOG" 2>/dev/null || true)"
+ck "T4 bad brief refused rc=80 with zero thread start calls (rc=$b_rc starts=$started_bad)" \
+  "$([ "$b_rc" -eq 80 ] && [ "$(jsonf refused "$b_out")" = "brief-refused" ] && [ "${started_bad:-0}" -eq 0 ] && echo 0 || echo 1)"
+
+# T5: invalid branch/name rejected rc=2
+v_out="$(HOME="$H" T3CODE_HOME="$H/.t3" T3_STUB_LOG="$STUB_LOG" O="$O" PATH="$BIN:$PATH" \
+  bash "$SUT" --name ../escape --project "$PROJ" --brief "$GOOD_BRIEF" --branch feat/ok --json 2>/dev/null)"; v_rc=$?
+v2_out="$(HOME="$H" T3CODE_HOME="$H/.t3" T3_STUB_LOG="$STUB_LOG" O="$O" PATH="$BIN:$PATH" \
+  bash "$SUT" --name ok-lane --project "$PROJ" --brief "$GOOD_BRIEF" --branch "bad..ref" --json 2>/dev/null)"; v2_rc=$?
+v3_out="$(HOME="$H" T3CODE_HOME="$H/.t3" T3_STUB_LOG="$STUB_LOG" O="$O" PATH="$BIN:$PATH" \
+  bash "$SUT" --name nobr-lane --project "$PROJ" --brief "$GOOD_BRIEF" --json 2>/dev/null)"; v3_rc=$?
+ck "T5 validation refuses traversal name, bad ref, and missing branch (rcs=$v_rc,$v2_rc,$v3_rc)" \
+  "$([ "$v_rc" -eq 2 ] && [ "$v2_rc" -eq 2 ] && [ "$v3_rc" -eq 2 ] && echo 0 || echo 1)"
+
+# T6: healthy launch normalizes deepseek / deepseek-flash -> pi / deepseek/deepseek-flash, writes record + dispatch-log.tsv
+: > "$STUB_LOG"
+l_out="$(HOME="$H" T3CODE_HOME="$H/.t3" T3_STUB_LOG="$STUB_LOG" O="$O" PATH="$BIN:$PATH" \
+  bash "$SUT" --name good-lane --project "$PROJ" --brief "$GOOD_BRIEF" \
+  --base origin/main --branch feat/4952-demo --provider deepseek --model deepseek-flash --json 2>/dev/null)"; l_rc=$?
+norm_ok="$(python3 - "$STUB_LOG" "$GOOD_BRIEF" <<'PY'
+import json, sys
+rows = [json.loads(line) for line in open(sys.argv[1]) if line.strip()]
+starts = [r for r in rows if r["argv"][:2] == ["thread", "start"]]
+assert len(starts) == 1, rows
+argv = starts[0]["argv"]
+assert argv[argv.index("--provider") + 1] == "pi", argv
+assert argv[argv.index("--model") + 1] == "deepseek/deepseek-flash", argv
+assert argv[argv.index("--worktree") + 1] == "origin/main", argv
+assert argv[argv.index("--branch") + 1] == "feat/4952-demo", argv
+assert argv[-1] == "-", argv
+assert starts[0]["stdin"] == open(sys.argv[2]).read()
+print("OK")
+PY
+)"
+mode_ok="$(python3 -c 'import os,stat,sys; print(oct(stat.S_IMODE(os.stat(sys.argv[1]).st_mode)))' "$O/bg/good-lane.t3.json" 2>/dev/null || printf '')"
+ck "T6 launch normalizes deepseek->pi, passes brief on stdin, writes 0600 record and dispatch-log row (rc=$l_rc mode=$mode_ok)" \
+  "$([ "$l_rc" -eq 0 ] && [ "$norm_ok" = "OK" ] && [ -f "$O/bg/good-lane.t3.json" ] && \
+     [ "$mode_ok" = "0o600" ] && \
+     [ "$(jsonf threadId "$l_out")" = "mcp:abc-123" ] && \
+     [ "$(jsonf link "$l_out")" = "https://app.t3.codes/threads/11111111/mcp%3Aabc-123" ] && \
+     grep -q 't3:mcp:abc-123' "$O/bg/dispatch-log.tsv" && echo 0 || echo 1)"
+
+# T7: --status classifies running, needs_input, completed, failed
+s_run="$(HOME="$H" T3CODE_HOME="$H/.t3" T3_STUB_LOG="$STUB_LOG" O="$O" PATH="$BIN:$PATH" \
+  T3_STUB_STATUS=running T3_STUB_WAITING=0 bash "$SUT" --status good-lane --json 2>/dev/null)"
+s_wait="$(HOME="$H" T3CODE_HOME="$H/.t3" T3_STUB_LOG="$STUB_LOG" O="$O" PATH="$BIN:$PATH" \
+  T3_STUB_STATUS=running T3_STUB_WAITING=1 bash "$SUT" --status good-lane --json 2>/dev/null)"
+s_done="$(HOME="$H" T3CODE_HOME="$H/.t3" T3_STUB_LOG="$STUB_LOG" O="$O" PATH="$BIN:$PATH" \
+  T3_STUB_STATUS=completed T3_STUB_WAITING=0 bash "$SUT" --status good-lane --json 2>/dev/null)"
+s_fail="$(HOME="$H" T3CODE_HOME="$H/.t3" T3_STUB_LOG="$STUB_LOG" O="$O" PATH="$BIN:$PATH" \
+  T3_STUB_STATUS=failed T3_STUB_WAITING=0 bash "$SUT" --status good-lane --json 2>/dev/null)"
+ck "T7 status classifies running/needs_input/completed/failed" \
+  "$([ "$(jsonf status "$s_run")" = "running" ] && [ "$(jsonf status "$s_wait")" = "needs_input" ] && \
+     [ "$(jsonf status "$s_done")" = "completed" ] && [ "$(jsonf status "$s_fail")" = "failed" ] && echo 0 || echo 1)"
+
+# T8: --send forwards message on stdin and --list lists recorded lanes
+MSG="$TMP/reply.txt"; printf 'Proceed with option A\n' > "$MSG"
+: > "$STUB_LOG"
+snd_out="$(HOME="$H" T3CODE_HOME="$H/.t3" T3_STUB_LOG="$STUB_LOG" O="$O" PATH="$BIN:$PATH" \
+  bash "$SUT" --send good-lane "$MSG" --json 2>/dev/null)"; snd_rc=$?
+snd_stdin_ok="$(python3 - "$STUB_LOG" "$MSG" <<'PY'
+import json, sys
+rows = [json.loads(line) for line in open(sys.argv[1]) if line.strip()]
+sends = [r for r in rows if r["argv"][:2] == ["thread", "send"]]
+assert len(sends) == 1 and sends[0]["stdin"] == open(sys.argv[2]).read(), sends
+print("OK")
+PY
+)"
+lst_out="$(HOME="$H" T3CODE_HOME="$H/.t3" T3_STUB_LOG="$STUB_LOG" O="$O" PATH="$BIN:$PATH" \
+  bash "$SUT" --list --json 2>/dev/null)"; lst_rc=$?
+ck "T8 --send forwards file on stdin and --list returns good-lane (rc=$snd_rc,$lst_rc)" \
+  "$([ "$snd_rc" -eq 0 ] && [ "$snd_stdin_ok" = "OK" ] && [ "$(jsonf sent "$snd_out")" = "true" ] && [ "$lst_rc" -eq 0 ] && \
+     python3 -c 'import json,sys; d=json.loads(sys.argv[1]); assert len(d)==1 and d[0]["name"]=="good-lane"' "$lst_out" && echo 0 || echo 1)"
+
+# T9: --fallback-headless delegates to nonblocking-dispatch.sh when cell ineligible
+FB_O="$TMP/fb-o"; mkdir -p "$FB_O/bg"
+cat > "$FB_O/nonblocking-dispatch.sh" <<'SH'
+#!/usr/bin/env bash
+printf 'FALLBACK_CALLED %s %s %s %s\n' "$1" "$2" "$3" "$5"
+exit 0
+SH
+chmod +x "$FB_O/nonblocking-dispatch.sh"
+ln -s "$HERE/brief-gate.sh" "$FB_O/brief-gate.sh"
+fb_out="$(HOME="$H" T3CODE_HOME="$H/.t3" T3_STUB_LOG="$STUB_LOG" T3_STUB_REACH=0 O="$FB_O" PATH="$BIN:$PATH" \
+  bash "$SUT" --name fb-lane --project "$PROJ" --brief "$GOOD_BRIEF" --branch feat/fb \
+  --fallback-headless "$PROJ" 2>"$TMP/fb.err")"; fb_rc=$?
+ck "T9 --fallback-headless delegates when T3 ineligible (rc=$fb_rc out=$fb_out)" \
+  "$([ "$fb_rc" -eq 0 ] && grep -q 'FALLBACK_CALLED fb-lane' <<<"$fb_out" && grep -q 'fallback=headless' "$TMP/fb.err" && echo 0 || echo 1)"
+
+# T10: --wait propagates exit code 2 (needs input)
+w_out="$(HOME="$H" T3CODE_HOME="$H/.t3" T3_STUB_LOG="$STUB_LOG" O="$O" PATH="$BIN:$PATH" \
+  T3_STUB_WAIT_RC=2 bash "$SUT" --name wait-lane --project "$PROJ" --brief "$GOOD_BRIEF" \
+  --branch feat/wait --wait --json 2>/dev/null)"; w_rc=$?
+ck "T10 --wait propagates exit 2 and still records lane (rc=$w_rc)" \
+  "$([ "$w_rc" -eq 2 ] && [ "$(jsonf threadId "$w_out")" = "mcp:wait-1" ] && [ -f "$O/bg/wait-lane.t3.json" ] && echo 0 || echo 1)"
+
+# T11: unregistered project refused rc=78 with t3 project add hint
+up_out="$(HOME="$H" T3CODE_HOME="$H/.t3" T3_STUB_LOG="$STUB_LOG" O="$O" PATH="$BIN:$PATH" \
+  T3_STUB_PROJECT_OK=0 bash "$SUT" --name up-lane --project "$PROJ" --brief "$GOOD_BRIEF" \
+  --branch feat/up --json 2>/dev/null)"; up_rc=$?
+ck "T11 unregistered project refused rc=78 with remediation (rc=$up_rc)" \
+  "$([ "$up_rc" -eq 78 ] && grep -q 't3 project add' <<<"$up_out" && echo 0 || echo 1)"
+
+# T12: load ceiling refuses with AGENT_LOAD_REFUSED (75)
+ld_out="$(HOME="$H" T3CODE_HOME="$H/.t3" T3_STUB_LOG="$STUB_LOG" O="$O" PATH="$BIN:$PATH" \
+  MAX_LOAD=0 bash "$SUT" --name ld-lane --project "$PROJ" --brief "$GOOD_BRIEF" \
+  --branch feat/ld --json 2>/dev/null)"; ld_rc=$?
+ck "T12 MAX_LOAD=0 refuses rc=75 load-ceiling (rc=$ld_rc)" \
+  "$([ "$ld_rc" -eq 75 ] && [ "$(jsonf refused "$ld_out")" = "load-ceiling" ] && echo 0 || echo 1)"
+
+# T13: null JSON keys in probe, non-numeric pendingRequestCount + trailing text in status, bad threadId
+p_null="$(HOME="$H" T3CODE_HOME="$H/.t3" T3_STUB_LOG="$STUB_LOG" T3_STUB_NULL_SERVICE=1 PATH="$BIN:$PATH" \
+  bash "$SUT" --probe --json 2>/dev/null)"; p_null_rc=$?
+s_tr="$(HOME="$H" T3CODE_HOME="$H/.t3" T3_STUB_LOG="$STUB_LOG" O="$O" PATH="$BIN:$PATH" \
+  T3_STUB_BAD_PENDING=1 T3_STUB_TRAILING=1 bash "$SUT" --status good-lane --json 2>/dev/null)"; s_tr_rc=$?
+printf '{"threadId":"--help","name":"bad-tid"}\n' > "$O/bg/bad-tid.t3.json"
+t_bad="$(HOME="$H" T3CODE_HOME="$H/.t3" T3_STUB_LOG="$STUB_LOG" O="$O" PATH="$BIN:$PATH" \
+  bash "$SUT" --status bad-tid --json 2>/dev/null)"; t_bad_rc=$?
+rm -f "$O/bg/bad-tid.t3.json"
+ck "T13 probe handles null service/lan, status handles bad pendingRequestCount+trailing text, bad threadId refused (rcs=$p_null_rc,$s_tr_rc,$t_bad_rc)" \
+  "$([ "$p_null_rc" -eq 78 ] && [ "$(jsonf eligible "$p_null")" = "false" ] && \
+     [ "$s_tr_rc" -eq 0 ] && [ "$(jsonf status "$s_tr")" = "running" ] && \
+     [ "$t_bad_rc" -eq 2 ] && [ "$(jsonf refused "$t_bad")" = "usage" ] && echo 0 || echo 1)"
+
+# T14: --probe leaves zero leaked t3ld.* temp dirs in TMPDIR
+PTMP="$TMP/probe-tmpdir"; mkdir -p "$PTMP"
+HOME="$H" T3CODE_HOME="$H/.t3" TMPDIR="$PTMP" T3_STUB_LOG="$STUB_LOG" PATH="$BIN:$PATH" \
+  bash "$SUT" --probe --json >/dev/null 2>&1
+leaked_dirs="$(find "$PTMP" -maxdepth 1 -name 't3ld.*' | wc -l | tr -d ' ')"
+ck "T14 --probe cleans up its local temp dir with zero leaks (leaked=$leaked_dirs)" \
+  "$([ "${leaked_dirs:-1}" -eq 0 ] && echo 0 || echo 1)"
+
+echo
+echo "── results: $PASS passed, $FAIL failed ──"
+[ "$FAIL" -eq 0 ] || exit 1
+exit 0
