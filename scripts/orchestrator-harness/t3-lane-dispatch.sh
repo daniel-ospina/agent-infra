@@ -191,7 +191,8 @@ PY
     return 78
   fi
 
-  _t3ld_mktmp || {
+  local _ptmp=""
+  _ptmp="$(umask 077; mktemp -d "${TMPDIR:-/tmp}/t3ld.XXXXXX")" || {
     python3 - "$_prov" <<'PY'
 import json, sys
 print(json.dumps({
@@ -207,8 +208,8 @@ print(json.dumps({
 PY
     return 78
   }
-  _status_file="$_T3LD_TMP/status.json"
-  _connect_file="$_T3LD_TMP/connect.json"
+  _status_file="$_ptmp/status.json"
+  _connect_file="$_ptmp/connect.json"
 
   _t3_ver="$("$_t3_bin" --version 2>/dev/null || printf '')"
   "$_t3_bin" status --json > "$_status_file" 2>/dev/null || : > "$_status_file"
@@ -303,6 +304,7 @@ raise SystemExit(0 if eligible else 78)
 PY
 )"
   _rc=$?
+  rm -rf "$_ptmp" 2>/dev/null || true
   printf '%s\n' "$_out"
   return "$_rc"
 }
@@ -788,15 +790,13 @@ if raw:
                 d = obj
         except ValueError:
             d = {}
-for k in ("threadId", "runId", "status", "error"):
+for k in ("threadId", "runId"):
     v = d.get(k)
     sys.stdout.buffer.write(("" if v is None else str(v)).encode("utf-8") + b"\0")
 PY
 )
 IFS= read -r -d '' THREAD_ID <&4 || true
 IFS= read -r -d '' RUN_ID <&4 || true
-IFS= read -r -d '' WAIT_STATUS <&4 || true
-IFS= read -r -d '' WAIT_ERROR <&4 || true
 exec 4<&-
 
 if [ -z "$THREAD_ID" ]; then

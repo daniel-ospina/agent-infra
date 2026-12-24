@@ -289,6 +289,14 @@ ck "T13 probe handles null service/lan, status handles bad pendingRequestCount+t
      [ "$s_tr_rc" -eq 0 ] && [ "$(jsonf status "$s_tr")" = "running" ] && \
      [ "$t_bad_rc" -eq 2 ] && [ "$(jsonf refused "$t_bad")" = "usage" ] && echo 0 || echo 1)"
 
+# T14: --probe leaves zero leaked t3ld.* temp dirs in TMPDIR
+PTMP="$TMP/probe-tmpdir"; mkdir -p "$PTMP"
+HOME="$H" T3CODE_HOME="$H/.t3" TMPDIR="$PTMP" T3_STUB_LOG="$STUB_LOG" PATH="$BIN:$PATH" \
+  bash "$SUT" --probe --json >/dev/null 2>&1
+leaked_dirs="$(find "$PTMP" -maxdepth 1 -name 't3ld.*' | wc -l | tr -d ' ')"
+ck "T14 --probe cleans up its local temp dir with zero leaks (leaked=$leaked_dirs)" \
+  "$([ "${leaked_dirs:-1}" -eq 0 ] && echo 0 || echo 1)"
+
 echo
 echo "── results: $PASS passed, $FAIL failed ──"
 [ "$FAIL" -eq 0 ] || exit 1
