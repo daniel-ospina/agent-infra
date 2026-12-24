@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/dmeer-1868-knowledge-connector.log"
+    },
+    {
+      "kind": "branch",
+      "value": "feat/1868-knowledge-connector-contradiction-guard"
+    },
+    {
+      "kind": "sha",
+      "value": "e11dd8ec7162fcaf71c307833bcf9dd887f04473"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/DMeer/.worktrees/dmeer-1868-knowledge-connector"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 1142,
+  "ended_at": 1798150062,
+  "exit_code": 0,
+  "heartbeat_at": 1798150062,
+  "host": "pi-cell-3",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-3.kbg-dmeer-1868-knowledge-connector-1798148920-p2823884-239c216d",
+  "lease_until": 1798186662,
+  "pid": 2823884,
+  "reason": null,
+  "repo": "daniel-ospina/DMeer",
+  "schema": 1,
+  "started_at": 1798148920,
+  "state": "DONE",
+  "tag": "dmeer-1868-knowledge-connector",
+  "worktree": "/home/cmux/DMeer/.worktrees/dmeer-1868-knowledge-connector"
+}
