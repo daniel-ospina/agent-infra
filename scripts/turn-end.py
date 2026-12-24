@@ -753,16 +753,21 @@ def check_open_human_gates(t3_client=None) -> dict:
     T3 thread MUST be pinned (and confirmed pinned); otherwise log + marker loudly."""
     qt = _load_question_triage_for_audit()
     if qt is None:
+        err = "question_triage module unavailable"
         log("ERR human-gate audit unavailable: question_triage module not found — "
             "cannot confirm OPEN human gates are surfaced")
-        return {"ok": False, "checked": 0, "pinned": 0, "violations": [],
-                "error": "question_triage module unavailable"}
-    try:
-        res = qt.audit_open_human_gates(t3_client=t3_client)
-    except Exception as exc:  # noqa: BLE001
-        log(f"ERR human-gate audit raised {type(exc).__name__}: {exc}")
-        return {"ok": False, "checked": 0, "pinned": 0, "violations": [],
-                "error": "%s: %s" % (type(exc).__name__, exc)}
+        res = {"ok": False, "checked": 0, "pinned": 0, "error": err,
+               "violations": [{"receipt_id": "-", "thread_id": None, "lane_id": "",
+                                "issue_ref": "", "reason": "unconfirmed", "error": err}]}
+    else:
+        try:
+            res = qt.audit_open_human_gates(t3_client=t3_client)
+        except Exception as exc:  # noqa: BLE001
+            err = "%s: %s" % (type(exc).__name__, exc)
+            log(f"ERR human-gate audit raised {err}")
+            res = {"ok": False, "checked": 0, "pinned": 0, "error": err,
+                   "violations": [{"receipt_id": "-", "thread_id": None, "lane_id": "",
+                                    "issue_ref": "", "reason": "unconfirmed", "error": err}]}
     violations = res.get("violations") or []
     for v in violations:
         log("ERR HUMAN-GATE-UNPINNED receipt=%s thread=%s issue=%s reason=%s error=%s"

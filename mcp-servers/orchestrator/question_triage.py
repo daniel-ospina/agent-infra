@@ -1039,8 +1039,8 @@ class ReceiptStore:
 T3_PROTOCOL_VERSION = "2025-06-18"
 T3_HTTP_TIMEOUT_S = float(os.environ.get("ORCH_T3_TIMEOUT_S", "8") or "8")
 T3_CLI_TIMEOUT_S = float(os.environ.get("ORCH_T3_CLI_TIMEOUT_S", "10") or "10")
-_T3_THREAD_ID_RE = re.compile(
-    r"^(?:mcp:)?[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
+# Matches t3-lane-dispatch.sh:_t3ld_valid_thread_id (alphanumeric start, [A-Za-z0-9._:-], <=200).
+_T3_THREAD_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$")
 
 
 class T3SurfaceError(RuntimeError):
@@ -1329,17 +1329,25 @@ def _receipt_t3_thread_id(rec: Dict[str, Any], *, client: Any,
 def _receipt_surface_pinned(rec: Dict[str, Any], *, is_target: bool,
                             prior_surface: Optional[Dict[str, Any]],
                             target: Dict[str, Any], thread_id: str) -> bool:
-    surf = prior_surface if is_target else rec.get("t3_surface")
+    if is_target:
+        # A legacy pre-#4962 receipt has no recorded surface; it was pinned manually.
+        if prior_surface is None:
+            return True
+        return isinstance(prior_surface, dict) and prior_surface.get("pinned") is True
+    surf = rec.get("t3_surface")
     if not isinstance(surf, dict) or surf.get("pinned") is not True:
         return False
-    if is_target:
-        return True
+    other_tid = str(rec.get("t3_thread_id") or "").strip()
+    if other_tid:
+        return other_tid == thread_id
     same_lane = bool(target.get("lane_id") and rec.get("lane_id")
                      and str(rec.get("lane_id")) == str(target.get("lane_id")))
-    other_tid = str(rec.get("t3_thread_id") or "").strip()
-    if not other_tid and str(rec.get("lane_id") or "").strip() == thread_id:
-        other_tid = thread_id
-    return bool(same_lane or other_tid == thread_id)
+    return bool(same_lane or str(rec.get("lane_id") or "").strip() == thread_id)
+
+
+def _is_unpin_pending_receipt(rec: Dict[str, Any]) -> bool:
+    return bool(rec.get("t3_unpin_pending") is True
+                and str(rec.get("state") or "").upper() in TERMINAL_STATES)
 
 
 def _surface_submit_brief_t3(receipt: Dict[str, Any], *, client: Any) -> Dict[str, Any]:
@@ -1393,6 +1401,40 @@ def audit_open_human_gates(*, store: Optional[ReceiptStore] = None,
         violations.append({"receipt_id": err.get("file") or "-", "thread_id": None,
                            "lane_id": "", "issue_ref": "", "reason": "unconfirmed",
                            "error": "receipt store unreadable: %s" % (err.get("error") or "unknown")})
+    # Retry a terminal receipt whose unpin failed transiently (P3 round 3).
+    for rec in [r for r in receipts if _is_unpin_pending_receipt(r)]:
+        tid = str(rec.get("t3_thread_id") or rec.get("lane_id") or "").strip()
+        if not tid:
+            continue
+        entry = {"receipt_id": rec.get("receipt_id"), "thread_id": tid,
+                 "lane_id": rec.get("lane_id") or "", "issue_ref": rec.get("issue_ref") or ""}
+        if time.monotonic() >= deadline:
+            entry["reason"] = "unconfirmed"
+            entry["error"] = "audit budget exceeded before retrying unpin"
+            violations.append(entry)
+            continue
+        try:
+            client.organize("unpin", tid)
+            pinned, perr = client.thread_pinned(tid)
+            if pinned is False:
+                rec["t3_unpin_pending"] = False
+                if isinstance(rec.get("t3_surface"), dict):
+                    rec["t3_surface"].update({"action": "unpin", "ok": True,
+                                               "pinned": False, "error": None})
+                try:
+                    receipt_store.save(rec)
+                except Exception as exc:  # noqa: BLE001
+                    entry["reason"] = "unconfirmed"
+                    entry["error"] = "unpin retried but receipt save failed: %s" % exc
+                    violations.append(entry)
+                continue
+            entry["reason"] = "unconfirmed"
+            entry["error"] = "unpin retry could not be confirmed (%s)" % (
+                perr or "pinned=%r" % (pinned,))
+        except Exception as exc:  # noqa: BLE001
+            entry["reason"] = "unconfirmed"
+            entry["error"] = "unpin retry failed: %s" % exc
+        violations.append(entry)
     for rec in [r for r in receipts if _is_submitted_human_gate_receipt(r)]:
         tid = str(rec.get("t3_thread_id") or "").strip()
         entry = {"receipt_id": rec.get("receipt_id"), "thread_id": tid,
@@ -2102,7 +2144,11 @@ def submit_brief(brief: Optional[Dict[str, Any]] = None, *,
         receipt["t3_thread_id"] = t3_thread_id
     if persist:
         store.save(receipt)
-    t3_surface = _surface_submit_brief_t3(receipt, client=t3)
+        t3_surface = _surface_submit_brief_t3(receipt, client=t3)
+    else:
+        t3_surface = {"applicable": False, "ok": True, "thread_id": None,
+                      "pinned": False, "marked_unread": False, "error": None,
+                      "reason": "persist-disabled"}
     receipt["t3_surface"] = t3_surface
     if persist:
         store.save(receipt)
@@ -2204,56 +2250,76 @@ def status(*, receipt_id: str = "", issue_ref: str = "", lane_id: str = "",
         ctx = client.context() if hasattr(client, "context") else {}
         env_thread = str((ctx or {}).get("thread_id") or "")
         thread_id = _receipt_t3_thread_id(target, client=client, env_thread_id=env_thread)
+        all_receipts, store_errors = store.scan()
         remaining: List[str] = []
-        for rec in store.all():
-            if rec.get("receipt_id") == target.get("receipt_id"):
-                continue
-            if not _is_submitted_human_gate_receipt(rec):
-                continue
-            same_lane = bool(target.get("lane_id") and rec.get("lane_id")
-                             and str(rec.get("lane_id")) == str(target.get("lane_id")))
-            other_tid = str(rec.get("t3_thread_id") or "").strip()
-            if not other_tid and thread_id:
-                other_lane = str(rec.get("lane_id") or "").strip()
-                if other_lane == thread_id:
-                    other_tid = thread_id
-                elif other_lane:
-                    other_tid = _receipt_t3_thread_id(
-                        rec, client=client, env_thread_id=env_thread) or ""
-            same_thread = bool(thread_id and other_tid == thread_id)
-            if same_lane or same_thread:
-                remaining.append(rec.get("receipt_id"))
-        if remaining:
-            t3_surface = {"applicable": bool(thread_id), "action": "keep_pinned",
-                          "thread_id": thread_id, "ok": True, "pinned": None,
-                          "remaining_open_gates": remaining, "error": None}
-        elif thread_id and not any(_receipt_surface_pinned(rec, is_target=(rec.get("receipt_id")
-                                   == target.get("receipt_id")), prior_surface=prior_surface,
-                                   target=target, thread_id=thread_id)
-                                   for rec in store.all()):
-            t3_surface = {"applicable": True, "action": "none", "thread_id": thread_id,
-                          "ok": True, "pinned": False, "remaining_open_gates": [],
-                          "error": None, "reason": "submit-surface-did-not-pin"}
-        elif thread_id:
-            surface: Dict[str, Any] = {
-                "applicable": True, "action": "unpin", "thread_id": thread_id,
-                "ok": False, "pinned": True, "remaining_open_gates": [], "error": None}
-            try:
-                client.organize("unpin", thread_id)
-                pinned, perr = client.thread_pinned(thread_id)
-                if pinned is False:
-                    surface.update({"ok": True, "pinned": False})
-                else:
-                    surface["pinned"] = bool(pinned) if pinned is not None else True
-                    surface["error"] = ("T3_UNPIN_FAILED: unpin could not be confirmed (%s)"
-                                        % (perr or "pinned=%r" % (pinned,)))
-            except Exception as exc:  # noqa: BLE001
-                surface["error"] = "T3_UNPIN_FAILED: %s" % exc
-            t3_surface = surface
+        if store_errors:
+            detail = "; ".join("%s: %s" % (e.get("file"), e.get("error"))
+                               for e in store_errors[:3])
+            t3_surface = {
+                "applicable": bool(thread_id), "action": "none", "thread_id": thread_id,
+                "ok": False, "pinned": None, "remaining_open_gates": [],
+                "error": "T3_UNPIN_FAILED: receipt store unreadable — cannot confirm no other "
+                         "OPEN gate remains (%s)" % detail,
+                "reason": "receipt-store-unreadable"}
         else:
-            t3_surface = {"applicable": False, "action": "none", "thread_id": None,
-                          "ok": True, "pinned": None, "remaining_open_gates": [],
-                          "error": None, "reason": "no-t3-thread"}
+            for rec in all_receipts:
+                if rec.get("receipt_id") == target.get("receipt_id"):
+                    continue
+                if not _is_submitted_human_gate_receipt(rec):
+                    continue
+                same_lane = bool(target.get("lane_id") and rec.get("lane_id")
+                                 and str(rec.get("lane_id")) == str(target.get("lane_id")))
+                other_tid = str(rec.get("t3_thread_id") or "").strip()
+                if not other_tid and thread_id:
+                    other_lane = str(rec.get("lane_id") or "").strip()
+                    if other_lane == thread_id:
+                        other_tid = thread_id
+                    elif other_lane:
+                        other_tid = _receipt_t3_thread_id(
+                            rec, client=client, env_thread_id=env_thread) or ""
+                same_thread = bool(thread_id and other_tid == thread_id)
+                if same_lane or same_thread:
+                    remaining.append(rec.get("receipt_id"))
+            if remaining:
+                t3_surface = {"applicable": bool(thread_id), "action": "keep_pinned",
+                              "thread_id": thread_id, "ok": True, "pinned": None,
+                              "remaining_open_gates": remaining, "error": None}
+            elif thread_id and not any(_receipt_surface_pinned(
+                    rec, is_target=(rec.get("receipt_id") == target.get("receipt_id")),
+                    prior_surface=prior_surface, target=target, thread_id=thread_id)
+                    for rec in all_receipts):
+                t3_surface = {"applicable": True, "action": "none", "thread_id": thread_id,
+                              "ok": True, "pinned": False, "remaining_open_gates": [],
+                              "error": None, "reason": "submit-surface-did-not-pin"}
+            elif thread_id:
+                surface: Dict[str, Any] = {
+                    "applicable": True, "action": "unpin", "thread_id": thread_id,
+                    "ok": False, "pinned": True, "remaining_open_gates": [], "error": None}
+                try:
+                    client.organize("unpin", thread_id)
+                    pinned, perr = client.thread_pinned(thread_id)
+                    if pinned is False:
+                        surface.update({"ok": True, "pinned": False})
+                        target.pop("t3_unpin_pending", None)
+                    else:
+                        surface["pinned"] = bool(pinned) if pinned is not None else True
+                        surface["error"] = ("T3_UNPIN_FAILED: unpin could not be confirmed (%s)"
+                                            % (perr or "pinned=%r" % (pinned,)))
+                        target["t3_unpin_pending"] = True
+                except Exception as exc:  # noqa: BLE001
+                    surface["error"] = "T3_UNPIN_FAILED: %s" % exc
+                    target["t3_unpin_pending"] = True
+                target["t3_surface"] = surface
+                try:
+                    store.save(target)
+                except Exception as exc:  # noqa: BLE001
+                    surface["error"] = ((surface.get("error") or "T3_UNPIN_FAILED: ")
+                                        + " (receipt save failed: %s)" % exc)
+                t3_surface = surface
+            else:
+                t3_surface = {"applicable": False, "action": "none", "thread_id": None,
+                              "ok": True, "pinned": None, "remaining_open_gates": [],
+                              "error": None, "reason": "no-t3-thread"}
 
     if len(matches) == 1:
         payload = {"found": True, "count": 1, "receipt": target, "receipts": matches,

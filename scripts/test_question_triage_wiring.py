@@ -301,6 +301,21 @@ def test_turn_end_check_human_gates_cli_exits_nonzero_on_violation(monkeypatch, 
     assert rc2 == 0 and out2["ok"] is True, (rc2, out2)
 
 
+def test_turn_end_audit_unavailable_writes_marker_and_fails_loud(monkeypatch, tmp_path):
+    _no_key(monkeypatch, tmp_path)
+    te, _qt = _load_turn_end_audit(monkeypatch)
+    monkeypatch.setattr(te, "STATE", str(tmp_path / "state"))
+    logs = []
+    monkeypatch.setattr(te, "log", logs.append)
+    monkeypatch.setattr(te, "_load_question_triage_for_audit", lambda: None)
+    res = te.check_open_human_gates()
+    assert res["ok"] is False and res["violations"], res
+    marker = tmp_path / "state" / "human-gate-unpinned.json"
+    assert marker.exists()
+    joined = "\n".join(logs)
+    assert "ERR HUMAN-GATE-AUDIT FAILED" in joined, joined
+
+
 def test_turn_end_audit_runs_before_nudge_kill_file_exit(monkeypatch, tmp_path):
     _no_key(monkeypatch, tmp_path)
     te, qt = _load_turn_end_audit(monkeypatch)
