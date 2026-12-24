@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/prd-daniel-ospina-tortoise-17242.log"
+    },
+    {
+      "kind": "branch",
+      "value": "docs/agents-lean-design-principle"
+    },
+    {
+      "kind": "sha",
+      "value": "751d5f2320e7915d9f6c0bf77ef2bcac79c6f0a5"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/prd-17242"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 67,
+  "ended_at": 1798121297,
+  "exit_code": 0,
+  "heartbeat_at": 1798121297,
+  "host": "pi-cell-2",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "pi-cell-2.kprfix-prd-daniel-ospina-tortoise-17242-1798121230-p4158854-ae6a94e5",
+  "lease_until": 1798157897,
+  "pid": 4158854,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1798121230,
+  "state": "DONE",
+  "tag": "prd-daniel-ospina-tortoise-17242",
+  "worktree": "/home/cmux/tortoise/.worktrees/prd-17242"
+}
