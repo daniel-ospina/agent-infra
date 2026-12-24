@@ -73,6 +73,9 @@ holds the code and reasoning (do not route T3 lane questions into detached hidde
    `owner_question(action="status", receipt_id=..., state="ANSWERED")`.
 3. Settle finished subagent/reviewer threads (`t3_thread_organize(action="settle")`) so the
    Pinned / Waiting-for-Input filter stays focused on live blocked lanes.
+4. For cloud-cell lanes (`pi-cell-1..5`), launch headed threads directly on the cell via
+   `scripts/orchestrator-harness/t3-lane-dispatch.sh` or `lane.dispatch(box=..., surface="auto"|"t3")`
+   with zero peer links back to the Mac — see [headed-cloud-lanes.md](headed-cloud-lanes.md) (`#4952`).
 
 ## Passive lane safety net
 

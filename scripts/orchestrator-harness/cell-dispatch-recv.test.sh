@@ -2322,6 +2322,84 @@ _rc2329m=$?
 ck "T2329c MUT: deleting [ \"\$top\" = \"\$root\" ] lets spoof pass _recv_find_repo (rc=$_rc2329m outcome=$(jsonf outcome "$_out2329m"))" \
    "$([ "$(jsonf outcome "$_out2329m")" != "repo-checkout-not-found" ] && echo 0 || echo 1)"
 
+# ── T4952: additive --surface t3 probe/stage/launch/verify (#4952) ──────────────────────────
+T3R="$T/t4952"
+mkdir -p "$T3R/cell/repos/demo" "$T3R/o/bg" "$T3R/o/state" "$T3R/h"
+: > "$T3R/cell/keys.env"
+git -C "$T3R/cell/repos/demo" init -q -b main
+git -C "$T3R/cell/repos/demo" remote add origin https://github.com/daniel-ospina/demo.git
+git -C "$T3R/cell/repos/demo" config user.email t@example.com
+git -C "$T3R/cell/repos/demo" config user.name t
+printf 'hi\n' > "$T3R/cell/repos/demo/README.md"
+git -C "$T3R/cell/repos/demo" add README.md
+git -C "$T3R/cell/repos/demo" commit -q -m init
+git -C "$T3R/cell/repos/demo" update-ref refs/remotes/origin/main HEAD
+git init -q --bare "$T3R/remote.git"
+git -C "$T3R/cell/repos/demo" push -q "$T3R/remote.git" main
+git -C "$T3R/cell/repos/demo" remote set-url origin "$T3R/remote.git"
+# Wait: repo_target_assert checks slug owner/name, so keep a bare remote path matching owner/name.
+mkdir -p "$T3R/git/daniel-ospina"
+mv "$T3R/remote.git" "$T3R/git/daniel-ospina/demo.git"
+git -C "$T3R/cell/repos/demo" remote set-url origin "file://$T3R/git/daniel-ospina/demo.git"
+
+# Minimal harness directory symlinking real helpers + stub t3-lane-dispatch.sh
+for f in nonblocking-dispatch.sh wt-lifecycle.sh lane-env.sh key-gate.sh repo-target.sh; do
+  ln -s "$FH/$f" "$T3R/h/$f"
+done
+cat > "$T3R/h/t3-lane-dispatch.sh" <<'SH'
+#!/usr/bin/env bash
+case "${1:-}" in
+  --probe)
+    printf '{"eligible":true,"reason":"","t3_version":"t3 v0.1.16","environment_id":"env-4952","connect_reachable":true,"lan_enabled":false,"provider":"pi","provider_enabled":true}\n'
+    exit 0 ;;
+  --status)
+    printf '{"surface":"t3","name":"%s","threadId":"mcp:4952","runId":"run:4952","link":"https://app.t3.codes/t/4952","worktreePath":"/tmp/wt-4952","waitingForInput":true,"status":"needs_input"}\n' "${2:-}"
+    exit 0 ;;
+  *)
+    printf '{"surface":"t3","name":"headed-1","threadId":"mcp:4952","runId":"run:4952","link":"https://app.t3.codes/t/4952"}\n'
+    exit 0 ;;
+esac
+SH
+chmod +x "$T3R/h/t3-lane-dispatch.sh"
+
+_t3_probe="$(CELL_HOME="$T3R/cell" RECV_HARNESS_DIR="$T3R/h" O="$T3R/o" bash "$RECV" probe 2>/dev/null)"
+ck "T4952a probe reports t3_headed_ready=true while keeping protocol_version=1" \
+  "$([ "$(jsonf protocol_version "$_t3_probe")" = "1" ] && [ "$(jsonf t3_headed_ready "$_t3_probe")" = "true" ] && echo 0 || echo 1)"
+
+_t3_bad_surf="$(CELL_HOME="$T3R/cell" RECV_HARNESS_DIR="$T3R/h" O="$T3R/o" bash "$RECV" probe --surface bogus 2>/dev/null)"; _t3_bs_rc=$?
+ck "T4952b invalid --surface rejected rc=2" \
+  "$([ "$_t3_bs_rc" -eq 2 ] && [ "$(jsonf outcome "$_t3_bad_surf")" = "usage" ] && echo 0 || echo 1)"
+
+_t3_did="4952000011112222"
+printf 'brief content\n' > "$T3R/b.md"
+_t3_b64="$(gzip -c "$T3R/b.md" | base64 | tr -d '\n')"
+_t3_sha="$(shasum -a 256 "$T3R/b.md" 2>/dev/null | awk '{print $1}')"
+[ -n "$_t3_sha" ] || _t3_sha="$(sha256sum "$T3R/b.md" | awk '{print $1}')"
+
+_t3_stg="$(CELL_HOME="$T3R/cell" RECV_HARNESS_DIR="$T3R/h" O="$T3R/o" \
+  bash "$RECV" stage --surface t3 --dispatch-id "$_t3_did" --name headed-1 \
+  --brief-sha256 "$_t3_sha" --brief-gz-b64 "$_t3_b64" \
+  --repo daniel-ospina/demo --branch feat/4952-t3 --base main 2>/dev/null)"; _t3_stg_rc=$?
+_t3_bp="$(jsonf brief_path "$_t3_stg")"
+_t3_wt="$(jsonf worktree "$_t3_stg")"
+ck "T4952c surface=t3 stage validates repo/branch/base without creating a competing worktree (rc=$_t3_stg_rc)" \
+  "$([ "$_t3_stg_rc" -eq 0 ] && [ "$(jsonf outcome "$_t3_stg")" = "staged" ] && \
+     [ "$(jsonf surface "$_t3_stg")" = "t3" ] && [ "$(jsonf worktree_outcome "$_t3_stg")" = "t3-project-ready" ] && \
+     [ ! -e "$T3R/cell/repos/demo/.worktrees/headed-1" ] && echo 0 || echo 1)"
+
+_t3_lch="$(CELL_HOME="$T3R/cell" RECV_HARNESS_DIR="$T3R/h" O="$T3R/o" \
+  bash "$RECV" launch --surface t3 --dispatch-id "$_t3_did" --name headed-1 \
+  --worktree "$_t3_wt" --brief-path "$_t3_bp" --branch feat/4952-t3 2>/dev/null)"; _t3_lch_rc=$?
+ck "T4952d surface=t3 launch emits thread_id and thread_link (rc=$_t3_lch_rc)" \
+  "$([ "$_t3_lch_rc" -eq 0 ] && [ "$(jsonf outcome "$_t3_lch")" = "launched" ] && \
+     [ "$(jsonf thread_id "$_t3_lch")" = "mcp:4952" ] && echo 0 || echo 1)"
+
+_t3_ver="$(CELL_HOME="$T3R/cell" RECV_HARNESS_DIR="$T3R/h" O="$T3R/o" \
+  bash "$RECV" verify --dispatch-id "$_t3_did" --name headed-1 2>/dev/null)"; _t3_ver_rc=$?
+ck "T4952e surface=t3 verify reports run-live with waiting_for_input=true (rc=$_t3_ver_rc)" \
+  "$([ "$_t3_ver_rc" -eq 0 ] && [ "$(jsonf outcome "$_t3_ver")" = "run-live" ] && \
+     [ "$(jsonf t3_status "$_t3_ver")" = "needs_input" ] && [ "$(jsonf waiting_for_input "$_t3_ver")" = "true" ] && echo 0 || echo 1)"
+
 echo
 echo "── results: $PASS passed, $FAIL failed ──"
 [ "$FAIL" -eq 0 ] || exit 1
