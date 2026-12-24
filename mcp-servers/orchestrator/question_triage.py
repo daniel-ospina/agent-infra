@@ -340,6 +340,15 @@ _ONTOLOGY_TEXT_RE = re.compile(r"\b(?:docs/ontology\.md|ontology)\b", re.I)
 _SURFACE_TEXT_RE = re.compile(
     r"\b(?:public\s+(?:mcp\s+tool|sdk\s+method|api|surface)|mcp\s+tool|sdk\s+method|"
     r"tool_registry|sdk\.py|surface[- ]manifest)\b", re.I)
+_OWNER_SECRET_EXCLUSIVE_RE = re.compile(
+    r"\bonly\s+you\s+(?:have|hold|know|can\s+(?:access|update|save|re-?save|rotate|enter))\b"
+    r"[^.\n]{0,80}\b(?:password|secret|credential|api\s*key|token|passphrase|pin|login|"
+    r"bitwarden|vault|keychain)\b", re.I)
+_OWNER_SECRET_ASK_RE = re.compile(
+    r"\b(?:will\s+you|can\s+you|could\s+you|would\s+you|please|need\s+you\s+to)\b"
+    r"[^.\n]{0,60}\b(?:re-?save|save|add|put|store|update|rotate|enter|provide|supply)\b"
+    r"[^.\n]{0,80}\b(?:github\s+secret|actions?\s+secret|repository\s+secret|bitwarden|"
+    r"api\s*key|password|credential|passphrase|secret\b|token\b)", re.I)
 
 
 def text_guard_flags(question: str, context: str = "",
@@ -351,6 +360,8 @@ def text_guard_flags(question: str, context: str = "",
         flags.append("ontology")
     if _UX_COPY_TEXT_RE.search(text):
         flags.append("ux_copy")
+    if _OWNER_SECRET_EXCLUSIVE_RE.search(text) or _OWNER_SECRET_ASK_RE.search(text):
+        flags.append("owner_secret_credential")
     if _SURFACE_TEXT_RE.search(text):
         mutate, _why = _surface_membership_decision(
             question, context, [], changes_surface_membership)
@@ -1096,6 +1107,10 @@ def route_answers(answers: Optional[Dict[str, Dict[str, Any]]], *,
         required_workflow = _route_guarded(complexity)
         reasons.append("guarded domain(s) %s: mandatory human approval; prep depth scaled by complexity %.2f"
                        % (", ".join(guarded), complexity))
+        if "owner_secret_credential" in guarded:
+            reasons.append("owner-only credential/secret required: use T3 request_secret when you need "
+                           "the value directly, or submit_brief when the owner must update an external "
+                           "secret store (GitHub/Bitwarden)")
         if has_recorded_decision_conflict:
             reasons.append("recorded-decision conflict noted; revisit the WHY in Tortoise inside the approval prep")
     elif has_recorded_decision_conflict:
@@ -1633,6 +1648,7 @@ def submit_brief(brief: Optional[Dict[str, Any]] = None, *,
         rid = receipt["receipt_id"]
     formatted = format_brief(brief, receipt_id=rid, banner=banner)
     receipt.update({
+        "human_gate": True,
         "gate_type": gate_type,
         "brief": brief,
         "brief_text": formatted,
@@ -1651,6 +1667,7 @@ def submit_brief(brief: Optional[Dict[str, Any]] = None, *,
         "refused": False,
         "receipt_id": rid,
         "state": receipt.get("state", "OPEN"),
+        "human_gate": True,
         "brief": formatted,
         "gate_type": gate_type,
         "degraded": bool(classifier.get("degraded")),
