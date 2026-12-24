@@ -787,6 +787,9 @@ def test_owner_secret_credential_guard_catches_owner_secrets_without_false_posit
     for q in (
         "Only you have the backup database password. Will you re-save the TORTOISE_RECORD_BACKUP_DSN GitHub secret without square brackets?",
         "Will you add a read-only Tortoise API key into your Bitwarden Tortoise vault?",
+        "Only you have the credentials to rotate the production backup.",
+        "Please update the secrets in GitHub before we re-run the backup.",
+        "Can you rotate the tokens in the deployment settings?",
     ):
         r = qt.triage(q, transport=_transport_for(process_sig), store=_store(tmp_path), persist=False)
         assert r["route"] == "HUMAN_APPROVAL", (q, r)
@@ -797,6 +800,7 @@ def test_owner_secret_credential_guard_catches_owner_secrets_without_false_posit
     for neg in (
         "Should we fix the gitleaks secret scanner false positive in unit tests?",
         "Refactor secret redaction in the logger",
+        "Please update the tokenizer configuration for markdown headings.",
     ):
         assert "owner_secret_credential" not in qt.text_guard_flags(neg), neg
 

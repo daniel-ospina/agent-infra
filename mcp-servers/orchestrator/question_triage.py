@@ -342,13 +342,13 @@ _SURFACE_TEXT_RE = re.compile(
     r"tool_registry|sdk\.py|surface[- ]manifest)\b", re.I)
 _OWNER_SECRET_EXCLUSIVE_RE = re.compile(
     r"\bonly\s+you\s+(?:have|hold|know|can\s+(?:access|update|save|re-?save|rotate|enter))\b"
-    r"[^.\n]{0,80}\b(?:password|secret|credential|api\s*key|token|passphrase|pin|login|"
-    r"bitwarden|vault|keychain)\b", re.I)
+    r"[^.\n]{0,80}\b(?:passwords?|secrets?|credentials?|api\s*keys?|tokens?|passphrases?|pins?|logins?|"
+    r"bitwarden|vaults?|keychains?)\b", re.I)
 _OWNER_SECRET_ASK_RE = re.compile(
     r"\b(?:will\s+you|can\s+you|could\s+you|would\s+you|please|need\s+you\s+to)\b"
     r"[^.\n]{0,60}\b(?:re-?save|save|add|put|store|update|rotate|enter|provide|supply)\b"
     r"[^.\n]{0,80}\b(?:github\s+secret|actions?\s+secret|repository\s+secret|bitwarden|"
-    r"api\s*key|password|credential|passphrase|secret\b|token\b)", re.I)
+    r"api\s*keys?|passwords?|credentials?|passphrases?|secrets?\b|tokens?\b)", re.I)
 
 
 def text_guard_flags(question: str, context: str = "",
