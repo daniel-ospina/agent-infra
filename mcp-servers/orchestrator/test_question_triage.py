@@ -1238,6 +1238,7 @@ def test_status_bounds_probes_with_deadline(tmp_path):
     store = _store(tmp_path)
     gate = qt.submit_brief(_t3_valid_brief(), route="HUMAN_APPROVAL", lane_id="lane-1",
                            store=store, t3_client=client)
+    client.deadlines.clear()
     res = qt.status(receipt_id=gate["receipt_id"], state="ANSWERED",
                     store=store, t3_client=client)
     assert res["t3_surface"]["ok"] is True

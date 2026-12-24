@@ -570,6 +570,27 @@ case "$c30_stale" in
 esac
 
 
+# 31. mcp_module_srcs source resolution (#4962): a farmed question_triage.py resolves to
+# `mcp-servers/orchestrator/` (a copy with no repo source must not become UNSOURCED).
+mkdir -p "$SRC/mcp-servers/orchestrator"
+printf 'print("qt")\n' > "$SRC/mcp-servers/orchestrator/question_triage.py"
+git -C "$SRC" -c user.email=t@t -c user.name=t add mcp-servers/orchestrator/question_triage.py 2>/dev/null
+git -C "$SRC" -c user.email=t@t -c user.name=t commit -qm 'case31 mcp module' 2>/dev/null
+C31="$TMP/c31"; mkdir -p "$C31/scripts" "$C31/state"
+cp "$SRC/mcp-servers/orchestrator/question_triage.py" "$C31/scripts/question_triage.py"
+printf 'scripts/question_triage.py\n' > "$C31/state/farm-declared.txt"
+run "$C31/scripts"
+ck $([ "$RC" -eq 0 ] && echo 0 || echo 1) "a farmed question_triage.py resolves to mcp-servers/orchestrator (rc=$RC)"
+printf '# stale\n' >> "$C31/scripts/question_triage.py"
+run "$C31/scripts"
+ck $([ "$RC" -eq 1 ] && echo 0 || echo 1) "...and stale question_triage.py bytes are STALE, not UNSOURCED (rc=$RC)"
+c31_err="$(grep 'question_triage.py' "$ERR" || true)"
+case "$c31_err" in
+  *STALE*) ck 0 '...it is reported as STALE' ;;
+  *) ck 1 '...it is reported as STALE (got: '"$c31_err"')' ;;
+esac
+
+
 echo ""
 if [ "$fail" -eq 0 ]; then
     echo "check-farm-drift: OK — every case passed"
