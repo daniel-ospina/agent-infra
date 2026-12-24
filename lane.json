@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/dmeer-1866-radar-sources-mcp.log"
+    },
+    {
+      "kind": "branch",
+      "value": "feat/1866-viral-radar-sources-mcp"
+    },
+    {
+      "kind": "sha",
+      "value": "83daacc674f7af08b2859667eb7403932a01653a"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/DMeer/.worktrees/dmeer-1866-radar-sources-mcp"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 584,
+  "ended_at": 1798149473,
+  "exit_code": 0,
+  "heartbeat_at": 1798149473,
+  "host": "pi-cell-3",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-3.kbg-dmeer-1866-radar-sources-mcp-1798148889-p2820331-fa54aa5f",
+  "lease_until": 1798186073,
+  "pid": 2820331,
+  "reason": null,
+  "repo": "daniel-ospina/DMeer",
+  "schema": 1,
+  "started_at": 1798148889,
+  "state": "DONE",
+  "tag": "dmeer-1866-radar-sources-mcp",
+  "worktree": "/home/cmux/DMeer/.worktrees/dmeer-1866-radar-sources-mcp"
+}
