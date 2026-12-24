@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/prd-daniel-ospina-tortoise-17324.log"
+    },
+    {
+      "kind": "branch",
+      "value": "feat/17315-project-routing-credential-store"
+    },
+    {
+      "kind": "sha",
+      "value": "f5a3eb9b8c6c79b2422fcf9d05d2ade2edd6f3fa"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/prd-17324"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 1421,
+  "ended_at": 1798155603,
+  "exit_code": 0,
+  "heartbeat_at": 1798155603,
+  "host": "pi-cell-1",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "pi-cell-1.kprfix-prd-daniel-ospina-tortoise-17324-1798154182-p3431771-5335e951",
+  "lease_until": 1798192203,
+  "pid": 3431771,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1798154182,
+  "state": "DONE",
+  "tag": "prd-daniel-ospina-tortoise-17324",
+  "worktree": "/home/cmux/tortoise/.worktrees/prd-17324"
+}
