@@ -1008,10 +1008,15 @@ class ReceiptStore:
                     data = json.load(fh)
                 if not isinstance(data, dict):
                     raise ValueError("receipt is not a JSON object")
+                if data.get("updated_at") is not None and not isinstance(data.get("updated_at"), str):
+                    raise ValueError("receipt updated_at must be a string")
+                if data.get("receipt_id") is not None and not isinstance(data.get("receipt_id"), str):
+                    raise ValueError("receipt receipt_id must be a string")
                 out.append(data)
             except Exception as exc:  # noqa: BLE001
                 errors.append({"file": name, "error": "%s: %s" % (type(exc).__name__, exc)})
-        out.sort(key=lambda r: (r.get("updated_at") or "", r.get("receipt_id") or ""), reverse=True)
+        out.sort(key=lambda r: (str(r.get("updated_at") or ""),
+                                str(r.get("receipt_id") or "")), reverse=True)
         return out, errors
 
     def all(self) -> List[Dict[str, Any]]:
@@ -1041,6 +1046,17 @@ T3_HTTP_TIMEOUT_S = float(os.environ.get("ORCH_T3_TIMEOUT_S", "8") or "8")
 T3_CLI_TIMEOUT_S = float(os.environ.get("ORCH_T3_CLI_TIMEOUT_S", "10") or "10")
 # Matches t3-lane-dispatch.sh:_t3ld_valid_thread_id (alphanumeric start, [A-Za-z0-9._:-], <=200).
 _T3_THREAD_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$")
+_T3_UUID_RE = re.compile(
+    r"^(?:mcp:|thread:)?[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-"
+    r"[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
+
+
+def _looks_like_t3_thread_id(value: str) -> bool:
+    """A T3 thread id shape, NOT an arbitrary lane name: mcp:/thread:/UUID only."""
+    v = str(value or "").strip()
+    if not v or not _T3_THREAD_ID_RE.match(v):
+        return False
+    return v.startswith(("mcp:", "thread:")) or bool(_T3_UUID_RE.match(v))
 
 
 class T3SurfaceError(RuntimeError):
@@ -1129,19 +1145,21 @@ def _t3_mcp_request(url: str, token: str, method: str, params: Optional[Dict[str
 
 
 def _t3_mcp_tool_call(url: str, token: str, name: str,
-                      arguments: Dict[str, Any]) -> Dict[str, Any]:
+                      arguments: Dict[str, Any],
+                      *, timeout: Optional[float] = None) -> Dict[str, Any]:
     _, sid = _t3_mcp_request(url, token, "initialize", {
         "protocolVersion": T3_PROTOCOL_VERSION,
         "capabilities": {},
         "clientInfo": {"name": "orchestrator-owner-question", "version": "1.0.0"},
-    }, request_id=1)
+    }, request_id=1, timeout=timeout)
     try:
-        _t3_mcp_request(url, token, "notifications/initialized", {}, session_id=sid, notify=True)
+        _t3_mcp_request(url, token, "notifications/initialized", {}, session_id=sid,
+                        notify=True, timeout=timeout)
     except Exception:  # noqa: BLE001
         pass
     parsed, _ = _t3_mcp_request(url, token, "tools/call",
                                 {"name": name, "arguments": arguments},
-                                session_id=sid, request_id=2)
+                                session_id=sid, request_id=2, timeout=timeout)
     result = parsed.get("result")
     if not isinstance(result, dict):
         raise T3SurfaceError("T3 MCP tools/call %s returned no result" % name)
@@ -1189,6 +1207,15 @@ class T3ThreadClient:
         self._mcp_call = mcp_call
         self._run_cli = run_cli
         self._pinned_cache: Dict[str, Tuple[Optional[bool], Optional[str]]] = {}
+        self._deadline: Optional[float] = None
+
+    def set_deadline(self, deadline: Optional[float]) -> None:
+        self._deadline = deadline
+
+    def _remaining_s(self) -> Optional[float]:
+        if self._deadline is None:
+            return None
+        return self._deadline - time.monotonic()
 
     def context(self) -> Dict[str, Any]:
         e = _t3_env(self._env)
@@ -1200,13 +1227,17 @@ class T3ThreadClient:
         }
 
     def _call_tool(self, name: str, args: Dict[str, Any]) -> Dict[str, Any]:
+        remaining = self._remaining_s()
+        if remaining is not None and remaining <= 0:
+            raise T3SurfaceError("T3 probe time budget exceeded")
         if self._mcp_call is not None:
             return self._mcp_call(name, args)
         e = _t3_env(self._env)
         if not (e["mcp_url"] and e["mcp_token"]):
             raise T3SurfaceError("T3 MCP is not configured on this host "
                                  "(T3_MCP_URL / T3_MCP_BEARER_TOKEN missing)")
-        return _t3_mcp_tool_call(e["mcp_url"], e["mcp_token"], name, args)
+        timeout = T3_HTTP_TIMEOUT_S if remaining is None else max(0.05, min(T3_HTTP_TIMEOUT_S, remaining))
+        return _t3_mcp_tool_call(e["mcp_url"], e["mcp_token"], name, args, timeout=timeout)
 
     def organize(self, action: str, thread_id: Optional[str] = None) -> Dict[str, Any]:
         tid = thread_id or self.context()["thread_id"]
@@ -1218,8 +1249,12 @@ class T3ThreadClient:
     def _run(self, argv: List[str]) -> Tuple[int, str, str]:
         if self._run_cli is not None:
             return self._run_cli(argv)
+        remaining = self._remaining_s()
+        if remaining is not None and remaining <= 0:
+            return 999, "", "T3 probe time budget exceeded"
+        timeout = T3_CLI_TIMEOUT_S if remaining is None else max(0.05, min(T3_CLI_TIMEOUT_S, remaining))
         try:
-            p = subprocess.run(argv, capture_output=True, text=True, timeout=T3_CLI_TIMEOUT_S)
+            p = subprocess.run(argv, capture_output=True, text=True, timeout=timeout)
             return p.returncode, p.stdout or "", p.stderr or ""
         except Exception as exc:  # noqa: BLE001
             return 999, "", "%s: %s" % (type(exc).__name__, exc)
@@ -1242,6 +1277,9 @@ class T3ThreadClient:
             try:
                 cursor = None
                 for _ in range(20):
+                    remaining = self._remaining_s()
+                    if remaining is not None and remaining <= 0:
+                        return None, "T3 probe time budget exceeded"
                     args: Dict[str, Any] = {"allProjects": True, "limit": 100}
                     if cursor is not None:
                         args["cursor"] = cursor
@@ -1260,6 +1298,9 @@ class T3ThreadClient:
                 return None, "thread %s not found in local T3 thread list" % thread_id
             except Exception as exc:  # noqa: BLE001
                 mcp_err = str(exc)
+                remaining = self._remaining_s()
+                if remaining is not None and remaining <= 0:
+                    return None, "T3 probe time budget exceeded"
         cli = _t3_find_cli(self._env)
         if cli is None:
             return None, mcp_err or "t3 CLI not found and T3 MCP not configured"
@@ -1321,7 +1362,7 @@ def _receipt_t3_thread_id(rec: Dict[str, Any], *, client: Any,
     pinned, _err = client.thread_pinned(lane)
     if pinned is not None:
         return lane
-    if _T3_THREAD_ID_RE.match(lane):
+    if _looks_like_t3_thread_id(lane):
         return lane
     return None
 
@@ -1346,8 +1387,22 @@ def _receipt_surface_pinned(rec: Dict[str, Any], *, is_target: bool,
 
 
 def _is_unpin_pending_receipt(rec: Dict[str, Any]) -> bool:
-    return bool(rec.get("t3_unpin_pending") is True
-                and str(rec.get("state") or "").upper() in TERMINAL_STATES)
+    if str(rec.get("state") or "").upper() not in TERMINAL_STATES:
+        return False
+    if rec.get("t3_unpin_pending") is True:
+        return True
+    surf = rec.get("t3_surface")
+    return (isinstance(surf, dict) and surf.get("pinned") is True
+            and surf.get("action") != "unpin")
+
+
+def _same_gate_scope(rec: Dict[str, Any], other: Dict[str, Any], thread_id: str) -> bool:
+    same_lane = bool(rec.get("lane_id") and other.get("lane_id")
+                     and str(rec.get("lane_id")) == str(other.get("lane_id")))
+    other_tid = str(other.get("t3_thread_id") or "").strip()
+    if not other_tid and str(other.get("lane_id") or "").strip() == thread_id:
+        other_tid = thread_id
+    return bool(same_lane or (thread_id and other_tid == thread_id))
 
 
 def _surface_submit_brief_t3(receipt: Dict[str, Any], *, client: Any) -> Dict[str, Any]:
@@ -1393,6 +1448,11 @@ def audit_open_human_gates(*, store: Optional[ReceiptStore] = None,
         except ValueError:
             budget_s = 15.0
     deadline = time.monotonic() + max(0.0, budget_s)
+    if hasattr(client, "set_deadline"):
+        try:
+            client.set_deadline(deadline)
+        except Exception:  # noqa: BLE001
+            pass
     violations: List[Dict[str, Any]] = []
     pinned_ok: List[Dict[str, Any]] = []
     receipt_store = store or ReceiptStore()
@@ -1406,6 +1466,10 @@ def audit_open_human_gates(*, store: Optional[ReceiptStore] = None,
         tid = str(rec.get("t3_thread_id") or rec.get("lane_id") or "").strip()
         if not tid:
             continue
+        if any(other.get("receipt_id") != rec.get("receipt_id")
+               and _is_submitted_human_gate_receipt(other)
+               and _same_gate_scope(rec, other, tid) for other in receipts):
+            continue  # another OPEN gate owns the thread; never unpin it from here
         entry = {"receipt_id": rec.get("receipt_id"), "thread_id": tid,
                  "lane_id": rec.get("lane_id") or "", "issue_ref": rec.get("issue_ref") or ""}
         if time.monotonic() >= deadline:
@@ -1442,7 +1506,7 @@ def audit_open_human_gates(*, store: Optional[ReceiptStore] = None,
         if time.monotonic() >= deadline:
             if not tid:
                 lane = str(rec.get("lane_id") or "").strip()
-                if not lane or not (env_thread == lane or _T3_THREAD_ID_RE.match(lane)):
+                if not lane or not (env_thread == lane or _looks_like_t3_thread_id(lane)):
                     continue
                 entry["thread_id"] = lane
             entry["reason"] = "unconfirmed"
@@ -1460,7 +1524,7 @@ def audit_open_human_gates(*, store: Optional[ReceiptStore] = None,
                 entry["thread_id"] = tid
             else:
                 cached_pinned, cached_err = client.thread_pinned(lane)
-                if cached_pinned is not None or _T3_THREAD_ID_RE.match(lane):
+                if cached_pinned is not None or _looks_like_t3_thread_id(lane):
                     tid = lane
                     entry["thread_id"] = tid
                 else:
@@ -2261,6 +2325,13 @@ def status(*, receipt_id: str = "", issue_ref: str = "", lane_id: str = "",
                 "error": "T3_UNPIN_FAILED: receipt store unreadable — cannot confirm no other "
                          "OPEN gate remains (%s)" % detail,
                 "reason": "receipt-store-unreadable"}
+            if thread_id:
+                target["t3_unpin_pending"] = True
+                target["t3_surface"] = t3_surface
+                try:
+                    store.save(target)
+                except Exception as exc:  # noqa: BLE001
+                    t3_surface["error"] += " (receipt save failed: %s)" % exc
         else:
             for rec in all_receipts:
                 if rec.get("receipt_id") == target.get("receipt_id"):

@@ -1165,10 +1165,12 @@ def test_audit_surfaces_corrupt_or_unreadable_receipt_store(tmp_path):
     root.mkdir()
     (root / "bad.json").write_text("{not valid json", encoding="utf-8")
     (root / "not-a-dict.json").write_text("[]", encoding="utf-8")
+    (root / "bad-types.json").write_text(
+        json.dumps({"receipt_id": 123, "updated_at": 456}), encoding="utf-8")
     store = qt.ReceiptStore(root=str(root))
     audit = qt.audit_open_human_gates(store=store, t3_client=_FakeT3Client())
     assert audit["ok"] is False
-    assert len(audit["violations"]) == 2
+    assert len(audit["violations"]) == 3
     for v in audit["violations"]:
         assert v["reason"] == "unconfirmed"
         assert "receipt store unreadable" in v["error"]
@@ -1215,7 +1217,8 @@ def test_status_refuses_unpin_when_receipt_store_unreadable(tmp_path):
     gate = qt.submit_brief(_t3_valid_brief(), route="HUMAN_APPROVAL", lane_id="lane-1",
                            store=store, t3_client=client)
     root = tmp_path / "receipts"
-    (root / "corrupt.json").write_text("{bad", encoding="utf-8")
+    corrupt = root / "corrupt.json"
+    corrupt.write_text("{bad", encoding="utf-8")
     client.calls.clear()
     res = qt.status(receipt_id=gate["receipt_id"], state="ANSWERED",
                     store=store, t3_client=client)
@@ -1223,6 +1226,13 @@ def test_status_refuses_unpin_when_receipt_store_unreadable(tmp_path):
     assert res["t3_surface"]["ok"] is False
     assert res["t3_surface"]["error"].startswith("T3_UNPIN_FAILED:")
     assert client.calls == []
+    saved = store.get(gate["receipt_id"])
+    assert saved["t3_unpin_pending"] is True
+    corrupt.unlink()
+    audit = qt.audit_open_human_gates(store=store, t3_client=client)
+    assert audit["ok"] is True, audit
+    assert store.get(gate["receipt_id"])["t3_unpin_pending"] is False
+    assert client.pinned is False
 
 
 def test_submit_brief_persist_false_does_not_touch_t3(tmp_path):
@@ -1252,6 +1262,39 @@ def test_audit_retries_pending_unpin_after_transient_failure(tmp_path):
     assert saved["t3_surface"]["pinned"] is False
 
 
+def test_audit_skips_ordinary_lane_id_when_probe_unavailable(tmp_path):
+    store = _store(tmp_path)
+    store.create({"receipt_id": "r-lane", "state": "OPEN", "human_gate": True,
+                  "brief_submitted": True, "brief_text": "b", "lane_id": "lane-7"})
+    err_client = _FakeT3Client(probe_error="local T3 unreachable")
+    audit = qt.audit_open_human_gates(store=store, t3_client=err_client)
+    assert audit["ok"] is True and audit["checked"] == 0, audit
+    err_client.calls.clear()
+    res = qt.status(receipt_id="r-lane", state="ANSWERED", store=store, t3_client=err_client)
+    assert res["t3_surface"]["action"] == "none"
+    assert res["t3_surface"]["reason"] == "no-t3-thread"
+    assert not any(call[0] == "unpin" for call in err_client.calls)
+
+
+def test_audit_pending_unpin_does_not_unpin_while_another_open_gate_exists(tmp_path):
+    client = _FakeT3Client()
+    store = _store(tmp_path)
+    first = qt.submit_brief(_t3_valid_brief(), route="HUMAN_APPROVAL", lane_id="lane-1",
+                            store=store, t3_client=client)
+    client.unpin_error = "transient"
+    qt.status(receipt_id=first["receipt_id"], state="ANSWERED", store=store, t3_client=client)
+    client.unpin_error = None
+    client.pinned = True
+    second = qt.submit_brief(_t3_valid_brief(), route="HUMAN_APPROVAL", lane_id="lane-1",
+                             store=store, t3_client=client)
+    assert second["t3_surface"]["pinned"] is True
+    client.calls.clear()
+    audit = qt.audit_open_human_gates(store=store, t3_client=client)
+    assert audit["ok"] is True, audit
+    assert not any(call[0] == "unpin" for call in client.calls), client.calls
+    assert client.pinned is True
+
+
 def test_audit_handles_non_uuid_t3_thread_ids_and_unreachable_probe(tmp_path):
     store = _store(tmp_path)
     store.create({"receipt_id": "r-nonuuid", "state": "OPEN", "human_gate": True,
@@ -1264,3 +1307,20 @@ def test_audit_handles_non_uuid_t3_thread_ids_and_unreachable_probe(tmp_path):
     audit2 = qt.audit_open_human_gates(store=store, t3_client=err_client)
     assert audit2["ok"] is False
     assert audit2["violations"][0]["reason"] == "unconfirmed"
+
+
+def test_t3_client_deadline_bounds_probe(monkeypatch):
+    import time as _time
+    calls = []
+
+    def fake_mcp(name, args):
+        calls.append(name)
+        return {"threads": [{"threadId": "tid", "pinned": True}], "nextCursor": None}
+
+    client = qt.T3ThreadClient(env={"T3CODE_THREAD_ID": "tid",
+                                    "T3_MCP_URL": "http://127.0.0.1:3773/mcp",
+                                    "T3_MCP_BEARER_TOKEN": "tok"},
+                               mcp_call=fake_mcp)
+    client.set_deadline(_time.monotonic() - 1)
+    assert client.thread_pinned("tid") == (None, "T3 probe time budget exceeded")
+    assert calls == []
