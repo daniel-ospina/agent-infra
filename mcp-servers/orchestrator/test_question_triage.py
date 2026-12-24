@@ -1398,6 +1398,60 @@ def test_audit_pending_retry_reports_manual_when_mcp_unconfigured(tmp_path):
     assert "T3 MCP credentials" in audit["violations"][0]["error"]
 
 
+def test_audit_pending_retry_uses_resolved_thread_not_ordinary_lane(tmp_path):
+    class _PendingClient:
+        def __init__(self):
+            self.state = {"mcp:real-thread": True}
+            self.calls = []
+
+        def context(self):
+            return {"thread_id": "", "in_t3_thread": False,
+                    "mcp_configured": True, "mcp_url": "http://127.0.0.1:3773/mcp"}
+
+        def organize(self, action, thread_id=None):
+            self.calls.append((action, thread_id))
+            if action == "unpin":
+                self.state[thread_id] = False
+            return {}
+
+        def thread_pinned(self, tid):
+            if tid not in self.state:
+                return None, "thread %s not found" % tid
+            return self.state[tid], None
+
+    store = _store(tmp_path)
+    store.create({"receipt_id": "r-legacy-pending", "state": "ANSWERED",
+                  "human_gate": True, "brief_submitted": True, "brief_text": "b",
+                  "lane_id": "lane-1", "t3_unpin_pending": True,
+                  "t3_unpin_pending_threads": ["mcp:real-thread"],
+                  "t3_surface": {"pinned": True, "action": "unpin"}})
+    client = _PendingClient()
+    audit = qt.audit_open_human_gates(store=store, t3_client=client)
+    assert audit["ok"] is True, audit
+    assert client.calls == [("unpin", "mcp:real-thread")], client.calls
+    saved = store.get("r-legacy-pending")
+    assert saved["t3_unpin_pending"] is False
+    assert "t3_unpin_pending_threads" not in saved
+
+
+def test_submit_brief_sets_t3_deadline(tmp_path):
+    class _DeadlineFake(_FakeT3Client):
+        def __init__(self):
+            super().__init__()
+            self.deadlines = []
+
+        def set_deadline(self, deadline):
+            self.deadlines.append(deadline)
+
+    client = _DeadlineFake()
+    res = qt.submit_brief(_t3_valid_brief(), route="HUMAN_APPROVAL",
+                          store=_store(tmp_path), t3_client=client)
+    assert res["t3_surface"]["ok"] is True
+    assert client.deadlines, "submit_brief must set a deadline on T3ThreadClient"
+    import time as _time
+    assert client.deadlines[-1] <= _time.monotonic() + 16
+
+
 def test_t3_client_deadline_bounds_probe(monkeypatch):
     import time as _time
     calls = []

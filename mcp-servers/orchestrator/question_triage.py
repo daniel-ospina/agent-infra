@@ -1480,7 +1480,7 @@ def audit_open_human_gates(*, store: Optional[ReceiptStore] = None,
     # Never mutate local T3 while the receipt store has unreadable entries: an unseen OPEN gate
     # could own this thread (same guard as status()).
     for rec in ([r for r in receipts if _is_unpin_pending_receipt(r)] if not store_errors else []):
-        base_tid = str(rec.get("t3_thread_id") or rec.get("lane_id") or "").strip()
+        base_tid = _receipt_t3_thread_id(rec, client=client, env_thread_id=env_thread) or ""
         pending_tids: List[str] = []
         if base_tid:
             pending_tids.append(base_tid)
@@ -2277,6 +2277,12 @@ def submit_brief(brief: Optional[Dict[str, Any]] = None, *,
         receipt["t3_thread_id"] = t3_thread_id
     if persist:
         store.save(receipt)
+        if hasattr(t3, "set_deadline"):
+            try:
+                t3.set_deadline(time.monotonic() + _t3_budget_seconds(
+                    "ORCH_T3_SUBMIT_BUDGET_S", 15.0))
+            except Exception:  # noqa: BLE001
+                pass
         t3_surface = _surface_submit_brief_t3(receipt, client=t3)
     else:
         t3_surface = {"applicable": False, "ok": True, "thread_id": None,
