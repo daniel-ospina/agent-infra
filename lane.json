@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/fix-14894.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/14894-supersession-self-nand"
+    },
+    {
+      "kind": "sha",
+      "value": "54c015eba3fc6fd1c859b556414c634c44c7791b"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/fix-14894"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 1160,
+  "ended_at": 1798152901,
+  "exit_code": 0,
+  "heartbeat_at": 1798152901,
+  "host": "pi-cell-5",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-5.kbg-fix-14894-1798151741-p830723-2bd754ae",
+  "lease_until": 1798189501,
+  "pid": 830723,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1798151741,
+  "state": "DONE",
+  "tag": "fix-14894",
+  "worktree": "/home/cmux/tortoise/.worktrees/fix-14894"
+}
