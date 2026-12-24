@@ -681,9 +681,10 @@ _recv_is_checkout_root() {
   [ -d "$cand" ] && [ -e "$cand/.git" ] && _wt_exact_root "$cand" _wt_git
 }
 _recv_find_repo() {
-  local want got r d
+  local want got r d repo_name cand
   want="$(printf '%s' "${1:-}" | tr 'A-Z' 'a-z')"
   [ -n "$want" ] || return 1
+  repo_name="${want##*/}"
   for r in "$CELL_HOME" "$CELL_HOME/repos"; do
     [ -d "$r" ] || continue
     if _recv_is_checkout_root "$r"; then
@@ -691,6 +692,25 @@ _recv_find_repo() {
       if [ -n "$got" ] && [ "$(printf '%s' "$got" | tr 'A-Z' 'a-z')" = "$want" ]; then
         printf '%s\n' "$r"; return 0
       fi
+    fi
+    # Canonical check (#4967): under C.UTF-8, `for d in "$r"/*/` sorts ASCII '-' (45) before '/' (47),
+    # letting `tortoise-legacy-20261105/` shadow `tortoise/`. Prefer `<repo>-main` (the lane seed
+    # checkout convention, e.g. `agent-infra-main`) and then exact `<repo>` before falling back.
+    if [ -n "$repo_name" ] && [ "$repo_name" != "." ] && [ "$repo_name" != ".." ]; then
+      case "$repo_name" in
+        */*) ;;
+        *)
+          for cand in "$r/${repo_name}-main" "$r/${repo_name}"; do
+            [ -d "$cand" ] || continue
+            if _recv_is_checkout_root "$cand"; then
+              got="$(repo_target_slug "$cand" 2>/dev/null || true)"
+              if [ -n "$got" ] && [ "$(printf '%s' "$got" | tr 'A-Z' 'a-z')" = "$want" ]; then
+                printf '%s\n' "$cand"; return 0
+              fi
+            fi
+          done
+          ;;
+      esac
     fi
     for d in "$r"/*/; do
       [ -d "$d" ] || continue

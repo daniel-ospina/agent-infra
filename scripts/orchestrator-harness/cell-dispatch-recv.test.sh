@@ -2458,6 +2458,50 @@ rm -f "$T3R/o/bg/headed-i.t3.json"
 ck "T4952i surface=t3 launch refuses symlinked flat t3 state record (rc=$_t3_lchi_rc)" \
   "$([ "$_t3_lchi_rc" -eq 78 ] && [ "$(jsonf outcome "$_t3_lchi")" = "cannot-verify" ] && echo 0 || echo 1)"
 
+# ── T4967: _recv_find_repo prefers <repo>-main and <repo> over suffixed legacy clones (#4967) ──
+T4967="$T/t4967"
+mkdir -p "$T4967/cell" "$T4967/o/bg" "$T4967/o/state"
+: > "$T4967/cell/keys.env"
+_mk4967_repo() { # <dir> <slug>
+  local d="$1" slug="$2" bare="$T4967/remote-${2##*/}.git"
+  mkdir -p "$d"
+  git -C "$d" init -q -b main
+  git -C "$d" config user.email t@example.com
+  git -C "$d" config user.name t
+  printf 'hi\n' > "$d/README.md"
+  git -C "$d" add README.md
+  git -C "$d" commit -q -m init
+  if [ ! -d "$bare" ]; then
+    git init -q --bare "$bare"
+    git -C "$d" remote add origin "$bare"
+    git -C "$d" push -q origin main
+  fi
+  git -C "$d" remote set-url origin "https://github.com/$slug.git" 2>/dev/null \
+    || git -C "$d" remote add origin "https://github.com/$slug.git"
+  git -C "$d" config "url.file://$bare.insteadOf" "https://github.com/$slug.git"
+  git -C "$d" fetch -q origin
+}
+_mk4967_repo "$T4967/cell/tortoise-legacy-20261105" "daniel-ospina/tortoise"
+_mk4967_repo "$T4967/cell/tortoise" "daniel-ospina/tortoise"
+_mk4967_repo "$T4967/cell/agent-infra" "daniel-ospina/agent-infra"
+_mk4967_repo "$T4967/cell/agent-infra-main" "daniel-ospina/agent-infra"
+
+_st4967a="$(LC_ALL=C CELL_HOME="$T4967/cell" RECV_HARNESS_DIR="$T3R/h" O="$T4967/o" \
+  bash "$RECV" stage --surface t3 --dispatch-id 4967000011110001 --name t4967a \
+  --brief-sha256 "$_t3_sha" --brief-gz-b64 "$_t3_b64" \
+  --repo daniel-ospina/tortoise --branch feat/4967-a --base main 2>/dev/null)"; _rc4967a=$?
+_wt4967a="$(jsonf worktree "$_st4967a")"
+ck "T4967a _recv_find_repo picks exact tortoise over tortoise-legacy-20261105 (rc=$_rc4967a wt=$_wt4967a)" \
+  "$([ "$_rc4967a" -eq 0 ] && [ "$_wt4967a" = "$T4967/cell/tortoise" ] && echo 0 || echo 1)"
+
+_st4967b="$(LC_ALL=C CELL_HOME="$T4967/cell" RECV_HARNESS_DIR="$T3R/h" O="$T4967/o" \
+  bash "$RECV" stage --surface t3 --dispatch-id 4967000011110002 --name t4967b \
+  --brief-sha256 "$_t3_sha" --brief-gz-b64 "$_t3_b64" \
+  --repo daniel-ospina/agent-infra --branch feat/4967-b --base main 2>/dev/null)"; _rc4967b=$?
+_wt4967b="$(jsonf worktree "$_st4967b")"
+ck "T4967b _recv_find_repo prefers agent-infra-main over agent-infra (rc=$_rc4967b wt=$_wt4967b)" \
+  "$([ "$_rc4967b" -eq 0 ] && [ "$_wt4967b" = "$T4967/cell/agent-infra-main" ] && echo 0 || echo 1)"
+
 echo
 echo "── results: $PASS passed, $FAIL failed ──"
 [ "$FAIL" -eq 0 ] || exit 1
