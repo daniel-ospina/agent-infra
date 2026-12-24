@@ -342,11 +342,14 @@ HOME4="$TMP/home4"
 mkdir -p "$HOME4/.pi/agent"
 PATH="$SHIM" HOME="$HOME4" bash "$SETUP" > "$TMP/setup-nopython-fresh.log" 2>&1
 fresh_rc=$?
-if [ "$fresh_rc" -eq 0 ] && [ -f "$HOME4/.pi/agent/models.json" ]; then
-  ok "without python3, a FRESH install still copies models.json (the refusal is conditional)"
+if [ -f "$HOME4/.pi/agent/models.json" ] \
+  && grep -q "models.json copied (python3 not found - plain copy; no live models.json to preserve)" "$TMP/setup-nopython-fresh.log" \
+  && ! grep -q "cannot merge models.json without dropping live-only entries (#682)" "$TMP/setup-nopython-fresh.log" \
+  && { [ "$fresh_rc" -eq 0 ] || grep -q "refusing unmanaged skills copy (#4672)" "$TMP/setup-nopython-fresh.log"; }; then
+  ok "without python3, a FRESH install still copies models.json (the refusal is conditional; #4672 skills guard still refuses unmanaged copy)"
 else
-  fail "without python3 a fresh install failed (rc=$fresh_rc) — (g) would be vacuous"
-  tail -5 "$TMP/setup-nopython-fresh.log" >&2
+  fail "without python3 a fresh install failed before copying models.json or refused for an unexpected reason (rc=$fresh_rc) — (g) would be vacuous"
+  tail -10 "$TMP/setup-nopython-fresh.log" >&2
 fi
 
 # ── (h) END-TO-END: the REAL setup.sh must run the fix, not just the module ──────

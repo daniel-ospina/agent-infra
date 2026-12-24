@@ -3174,6 +3174,8 @@ DNS_BR_OUT="$( ( unset DOCTOR_DNS_DIAG; CELL_DNS_DIAG_RESOLV_CONF="$DNS_BAD_CONF
 
 # ── #4672: real offline Node in bring-up retry preserves local edits & rollback suppression ────
 say_case "bring-up layer retry preserves edited skill and suppressed rollback (#4672)"
+# Restore healthy cell credentials cleared by the earlier #2642 negative decision-gate arms.
+printf 'DEEPSEEK_API_KEY=fake\nTYPESAFE_API_KEY=fake-jev-key\n' > "$T/keys.env"
 _repo_root="$(cd "$HERE/.." && pwd)"
 _br_skills="$T/home/.pi/agent/skills"
 if [ -f "$_br_skills/tortoise-decide/SKILL.md" ]; then

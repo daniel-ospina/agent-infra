@@ -434,8 +434,8 @@ _setup_exit_handler() {
 }
 trap _setup_exit_handler EXIT
 
-if ! command -v node >/dev/null 2>&1 || [ ! -f "$_skills_tool" ]; then
-  echo "ERROR: node or $_skills_tool is missing — refusing unmanaged skills copy (#4672)." >&2
+if ! command -v node >/dev/null 2>&1 || ! command -v python3 >/dev/null 2>&1 || [ ! -f "$_skills_tool" ]; then
+  echo "ERROR: node, python3, or $_skills_tool is missing — refusing unmanaged skills copy (#4672)." >&2
   echo "       Inspect state: $_skills_status_cmd" >&2
   exit 1
 fi

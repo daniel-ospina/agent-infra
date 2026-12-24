@@ -3687,7 +3687,7 @@ git -C "$SYNC_FX/repo-copied" config user.name Test
 git -C "$SYNC_FX/repo-copied" remote set-url origin "$SYNC_FX/origin.git"
 git -C "$SYNC_FX/repo-copied" checkout -q -B main
 git -C "$SYNC_FX/repo-copied" add sync.sh pi-bootstrap/setup.sh scripts/sync-tortoise-skills.mjs scripts/sync-tortoise-skills-fs.py scripts/tortoise-skills.json scripts/frontmatter-validate.mjs skills/tortoise-decide/SKILL.md
-git -C "$SYNC_FX/repo-copied" commit -q -m "seed-working-tree"
+git -C "$SYNC_FX/repo-copied" diff --cached --quiet || git -C "$SYNC_FX/repo-copied" commit -q -m "seed-working-tree"
 git -C "$SYNC_FX/repo-copied" push -q origin main
 
 # Advance origin twice (single-jump + skip-release jump) modifying skills/tortoise-decide/SKILL.md.
