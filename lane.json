@@ -1,0 +1,42 @@
+{
+  "_ref": "refs/lanes/pi-cell-4.kbg-feat-17224-1798139332-p398247-cc9338ff",
+  "_sha": "f6a9f067f4fae7675b236a157231b158b42f4f57",
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/feat-17224.log"
+    },
+    {
+      "kind": "branch",
+      "value": "feat/17224-memory-injection-feedback-loop-mvp"
+    },
+    {
+      "kind": "sha",
+      "value": "ce5e2d7dd1370f5f258a909330a6614b31d9cf6c"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/cl-15769-final/.worktrees/feat-17224"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 3779,
+  "ended_at": 1798143111,
+  "exit_code": 0,
+  "heartbeat_at": 1798143111,
+  "host": "pi-cell-4",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-4.kbg-feat-17224-1798139332-p398247-cc9338ff",
+  "lease_until": 1798179711,
+  "pid": 398247,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1798139332,
+  "state": "DONE",
+  "tag": "feat-17224",
+  "worktree": "/home/cmux/cl-15769-final/.worktrees/feat-17224"
+}
