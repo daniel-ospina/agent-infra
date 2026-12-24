@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/issue-11735-offset-minutes-instant.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/11735-offset-minutes-instant"
+    },
+    {
+      "kind": "sha",
+      "value": "645f78d1e621ef97c32e1725d20fbcb47c579a05"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/issue-11735-offset-minutes-instant"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 2683,
+  "ended_at": 1798083292,
+  "exit_code": 0,
+  "heartbeat_at": 1798083292,
+  "host": "pi-cell-5",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-5.kbg-issue-11735-offset-minutes-instant-1798080609-p2525316-805b2e31",
+  "lease_until": 1798119892,
+  "pid": 2525316,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1798080609,
+  "state": "DONE",
+  "tag": "issue-11735-offset-minutes-instant",
+  "worktree": "/home/cmux/tortoise/.worktrees/issue-11735-offset-minutes-instant"
+}
