@@ -67,10 +67,15 @@ or `criteria_check` briefs promoted from a Stage 1 `TORTOISE_DECIDE_REVISIT` rec
 Keep owner decisions inside the owning lane so follow-up discussion stays with the agent that
 holds the code and reasoning (do not route T3 lane questions into detached hidden T3 Workflows):
 
-1. Once `submit_brief` succeeds inside a T3 thread, post the formatted brief in that thread,
-   pin it and mark it unread (`t3_thread_organize`), and stop to wait for Daniel's reply.
-2. After Daniel answers, unpin the thread and transition the receipt to `ANSWERED` via
-   `owner_question(action="status", receipt_id=..., state="ANSWERED")`.
+1. Once `submit_brief` succeeds inside a T3 thread, post the formatted brief in that thread
+   and stop to wait for Daniel's reply. The tool **auto-pins and marks the thread unread**
+   (`t3_thread_organize` on the local T3 MCP from `T3_MCP_URL` / `T3_MCP_BEARER_TOKEN` /
+   `T3CODE_THREAD_ID`; `#4962`). On any pin/mark-unread failure the payload carries
+   `t3_surface.ok=false` + `error` and the MCP call returns an error — never silently unpinned.
+2. After Daniel answers, transition the receipt to `ANSWERED` (or `WITHDRAWN`) via
+   `owner_question(action="status", receipt_id=..., state="ANSWERED")`. The tool auto-unpins
+   only when no other `OPEN` submitted `human_gate=true` receipt remains on that lane/thread;
+   otherwise the thread stays pinned.
 3. Settle finished subagent/reviewer threads (`t3_thread_organize(action="settle")`) so the
    Pinned / Waiting-for-Input filter stays focused on live blocked lanes.
 4. For cloud-cell lanes (`pi-cell-1..5`), launch headed threads directly on the cell via
@@ -83,6 +88,15 @@ holds the code and reasoning (do not route T3 lane questions into detached hidde
 (`route_gate`) call the shared module: trivial asks auto-continue, opaque asks bounce back to the
 lane with the 3-part AX refusal, and genuine questions route to the question lane. A missing module
 falls back to the mechanical detector with a logged note.
+
+**Fail-loud human-gate audit (`#4962`):** every `scripts/turn-end.py` tick audits all `OPEN`
+submitted `human_gate=true` receipts tied to a local T3 thread (`t3_thread_id`, or a `lane_id`
+resolved as a T3 thread). A thread that is not pinned — or whose pinned state cannot be confirmed
+by the local T3 instance — is logged as `ERR HUMAN-GATE-UNPINNED …`, written to
+`~/.pi/agent/state/human-gate-unpinned.json`, and reported with
+`ERR HUMAN-GATE-AUDIT FAILED`. `scripts/turn-end.py --check-human-gates` prints the audit JSON and
+exits non-zero on any violation so a hook can refuse the turn. Cloud cells use only their own
+local T3 instance (zero peer links, `#4952`).
 
 ## Calibration corpus
 

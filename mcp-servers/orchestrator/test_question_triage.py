@@ -50,6 +50,10 @@ def _isolate_home_and_credentials(monkeypatch, tmp_path):
         "ORCH_QUESTION_FALLBACK_URL",
         "ORCH_QUESTION_FALLBACK_MODEL",
         "ORCH_QUESTION_RECEIPT_DIR",
+        "T3CODE_THREAD_ID",
+        "T3_THREAD_ID",
+        "T3_MCP_URL",
+        "T3_MCP_BEARER_TOKEN",
     ):
         monkeypatch.delenv(var, raising=False)
     return fake_home
@@ -852,3 +856,211 @@ def test_submit_brief_promotes_human_gate_on_revisit_reopen_receipt(tmp_path):
     assert saved is not None
     assert saved["human_gate"] is True
     assert saved["gate_type"] == "reopen"
+
+
+# ── T3 lane-first surfacing (#4962) ──────────────────────────────────────────────────────────
+
+class _FakeT3Client:
+    def __init__(self, thread_id="mcp:11111111-1111-1111-1111-111111111111", pinned=False,
+                 pin_error=None, unpin_error=None, unread_error=None, probe_error=None,
+                 force_pinned=None):
+        self.thread_id = thread_id
+        self.pinned = pinned
+        self.pin_error = pin_error
+        self.unpin_error = unpin_error
+        self.unread_error = unread_error
+        self.probe_error = probe_error
+        self.force_pinned = force_pinned
+        self.calls = []
+
+    def context(self):
+        return {"thread_id": self.thread_id, "in_t3_thread": bool(self.thread_id),
+                "mcp_configured": True, "mcp_url": "http://127.0.0.1:3773/mcp"}
+
+    def organize(self, action, thread_id=None):
+        self.calls.append((action, thread_id))
+        if action == "pin":
+            if self.pin_error:
+                raise qt.T3SurfaceError(self.pin_error)
+            self.pinned = True
+        elif action == "unpin":
+            if self.unpin_error:
+                raise qt.T3SurfaceError(self.unpin_error)
+            self.pinned = False
+        elif action == "mark_unread" and self.unread_error:
+            raise qt.T3SurfaceError(self.unread_error)
+        return {}
+
+    def thread_pinned(self, thread_id):
+        if self.probe_error:
+            return None, self.probe_error
+        if self.force_pinned is not None:
+            return self.force_pinned, None
+        return self.pinned, None
+
+
+def _t3_valid_brief():
+    return {
+        "title": "Choose the pricing page layout",
+        "gate_type": "approval",
+        "context": "We are rewriting the pricing page headline and want your approval on the wording.",
+        "options": [
+            {"label": "A", "description": "Plain headline",
+             "analysis": "Easier to scan but less distinctive."},
+            {"label": "B", "description": "Value headline",
+             "analysis": "More persuasive but needs proof points."},
+        ],
+        "research_and_contradiction_check": "No recorded decision applies; checked prior briefs.",
+        "recommendation": "Option B, because it states the customer outcome clearly.",
+    }
+
+
+def test_submit_brief_auto_pins_and_marks_unread_in_t3_thread(tmp_path):
+    client = _FakeT3Client()
+    store = _store(tmp_path)
+    res = qt.submit_brief(_t3_valid_brief(), route="HUMAN_APPROVAL", lane_id="lane-42",
+                          store=store, t3_client=client)
+    assert res["refused"] is False, res
+    surface = res["t3_surface"]
+    assert surface["applicable"] is True and surface["ok"] is True, surface
+    assert surface["thread_id"] == client.thread_id
+    assert surface["pinned"] is True and surface["marked_unread"] is True
+    assert client.calls == [("pin", client.thread_id),
+                            ("mark_unread", client.thread_id)], client.calls
+    saved = store.get(res["receipt_id"])
+    assert saved["t3_thread_id"] == client.thread_id
+    assert saved["brief_submitted"] is True
+    assert saved["t3_surface"]["ok"] is True
+
+
+def test_submit_brief_pin_failure_is_loud_in_payload_and_receipt(tmp_path):
+    fail = _FakeT3Client(pin_error="MCP tool t3_thread_organize failed: boom")
+    store = _store(tmp_path)
+    res = qt.submit_brief(_t3_valid_brief(), route="HUMAN_APPROVAL",
+                          store=store, t3_client=fail)
+    assert res["refused"] is False  # brief accepted, but surface failed loudly
+    surface = res["t3_surface"]
+    assert surface["ok"] is False and surface["pinned"] is False, surface
+    assert surface["error"].startswith("T3_PIN_FAILED:"), surface
+    assert res["error"] == surface["error"]
+    assert fail.calls == [("pin", fail.thread_id)], fail.calls
+    saved = store.get(res["receipt_id"])
+    assert saved["t3_surface"]["error"] == surface["error"]
+
+    # A pin call that claims success but cannot be confirmed is also loud.
+    unconfirmed = _FakeT3Client(force_pinned=False)
+    res2 = qt.submit_brief(_t3_valid_brief(), route="HUMAN_APPROVAL",
+                           store=_store(tmp_path), t3_client=unconfirmed)
+    assert res2["t3_surface"]["ok"] is False
+    assert "could not be confirmed" in res2["t3_surface"]["error"]
+    assert res2["error"] == res2["t3_surface"]["error"]
+
+
+def test_submit_brief_outside_t3_thread_does_not_touch_t3(tmp_path):
+    client = _FakeT3Client(thread_id="")
+    res = qt.submit_brief(_t3_valid_brief(), route="HUMAN_APPROVAL",
+                          store=_store(tmp_path), t3_client=client)
+    assert res["refused"] is False
+    assert res["t3_surface"]["applicable"] is False
+    assert res["t3_surface"]["ok"] is True
+    assert client.calls == []
+
+
+def test_status_unpins_on_last_answer_or_withdraw_and_keeps_pinned_while_other_open(tmp_path):
+    for terminal in ("ANSWERED", "WITHDRAWN"):
+        client = _FakeT3Client()
+        store = _store(tmp_path / terminal)
+        a = qt.submit_brief(_t3_valid_brief(), route="HUMAN_APPROVAL", lane_id="lane-1",
+                            store=store, t3_client=client)
+        b = qt.submit_brief(_t3_valid_brief(), route="HUMAN_APPROVAL", lane_id="lane-1",
+                            store=store, t3_client=client)
+        client.calls.clear()
+        first = qt.status(receipt_id=a["receipt_id"], state=terminal,
+                          store=store, t3_client=client)
+        assert first["updated"] is True
+        assert first["t3_surface"]["action"] == "keep_pinned", first["t3_surface"]
+        assert first["t3_surface"]["remaining_open_gates"] == [b["receipt_id"]]
+        assert first["t3_surface"]["ok"] is True
+        assert client.calls == [], "must not unpin while another OPEN gate remains"
+        assert client.pinned is True
+
+        last = qt.status(receipt_id=b["receipt_id"], state=terminal,
+                         store=store, t3_client=client)
+        assert last["updated"] is True
+        assert last["t3_surface"]["action"] == "unpin", last["t3_surface"]
+        assert last["t3_surface"]["ok"] is True
+        assert last["t3_surface"]["pinned"] is False
+        assert last["t3_surface"]["remaining_open_gates"] == []
+        assert client.calls == [("unpin", client.thread_id)]
+
+
+def test_status_unpin_failure_is_loud_but_receipt_transition_holds(tmp_path):
+    client = _FakeT3Client()
+    store = _store(tmp_path)
+    a = qt.submit_brief(_t3_valid_brief(), route="HUMAN_APPROVAL", lane_id="lane-9",
+                        store=store, t3_client=client)
+    client.unpin_error = "t3_thread_organize HTTP 500"
+    res = qt.status(receipt_id=a["receipt_id"], state="ANSWERED",
+                    store=store, t3_client=client)
+    assert res["updated"] is True
+    assert res["receipt"]["state"] == "ANSWERED"
+    assert res["t3_surface"]["ok"] is False
+    assert res["t3_surface"]["error"].startswith("T3_UNPIN_FAILED:")
+    assert res["error"] == res["t3_surface"]["error"]
+
+
+def test_audit_open_human_gates_flags_unpinned_and_unconfirmed_only(tmp_path):
+    store = _store(tmp_path)
+    client = _FakeT3Client()
+    # Stage 1 triage receipt is OPEN + human_gate=true but is NOT a posted brief.
+    store.create({"route": "HUMAN_APPROVAL", "human_gate": True, "state": "OPEN",
+                  "gate_type": "approval", "lane_id": "not-a-brief"})
+    res = qt.submit_brief(_t3_valid_brief(), route="HUMAN_APPROVAL", lane_id="lane-1",
+                          store=store, t3_client=client)
+    assert qt.audit_open_human_gates(store=store, t3_client=client)["ok"] is True
+
+    client.force_pinned = False
+    audit = qt.audit_open_human_gates(store=store, t3_client=client)
+    assert audit["ok"] is False and audit["checked"] == 1, audit
+    assert audit["violations"][0]["receipt_id"] == res["receipt_id"]
+    assert audit["violations"][0]["reason"] == "unpinned"
+
+    client.force_pinned = None
+    client.probe_error = "local T3 unreachable"
+    audit2 = qt.audit_open_human_gates(store=store, t3_client=client)
+    assert audit2["ok"] is False
+    assert audit2["violations"][0]["reason"] == "unconfirmed"
+    assert "unreachable" in audit2["violations"][0]["error"]
+
+
+def test_t3_thread_client_mcp_and_cli_verification_paths(monkeypatch):
+    calls = []
+
+    def fake_mcp(name, args):
+        calls.append((name, args))
+        if name == "t3_thread_list":
+            return {"threads": [{"threadId": "tid-1", "pinned": True}], "nextCursor": None}
+        return {"sequence": 1}
+
+    client = qt.T3ThreadClient(env={"T3CODE_THREAD_ID": "tid-1",
+                                    "T3_MCP_URL": "http://127.0.0.1:3773/mcp",
+                                    "T3_MCP_BEARER_TOKEN": "tok"},
+                               mcp_call=fake_mcp)
+    assert client.organize("pin", "tid-1") == {"sequence": 1}
+    assert client.thread_pinned("tid-1") == (True, None)
+    assert calls[0][0] == "t3_thread_organize"
+    assert calls[0][1] == {"action": "pin", "threadId": "tid-1"}
+
+    cli_calls = []
+
+    def fake_cli(argv):
+        cli_calls.append(list(argv))
+        if "show" in argv:
+            return 0, json.dumps({"thread": {"threadId": "tid-2", "projectId": "p-1"}}), ""
+        return 0, json.dumps([{"threadId": "tid-2", "pinned": True}]), ""
+
+    monkeypatch.setattr(qt, "_t3_find_cli", lambda env=None: "/fake/t3")
+    cli_client = qt.T3ThreadClient(env={"PATH": ""}, run_cli=fake_cli)
+    assert cli_client.thread_pinned("tid-2") == (True, None)
+    assert cli_calls and "list" in cli_calls[-1]
+    assert "p-1" in cli_calls[-1]

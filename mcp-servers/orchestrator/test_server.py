@@ -3243,6 +3243,8 @@ def _owner_env(monkeypatch, tmp_path):
     monkeypatch.delenv("TYPESAFE_API_KEY", raising=False)
     monkeypatch.delenv("JEV_API_KEY", raising=False)
     monkeypatch.delenv("ORCH_QUESTION_FALLBACK_URL", raising=False)
+    for var in ("T3CODE_THREAD_ID", "T3_THREAD_ID", "T3_MCP_URL", "T3_MCP_BEARER_TOKEN"):
+        monkeypatch.delenv(var, raising=False)
     home = tmp_path / "owner-home"
     home.mkdir()
     monkeypatch.setenv("HOME", str(home))

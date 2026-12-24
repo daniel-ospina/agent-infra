@@ -32,6 +32,8 @@ def _no_key(monkeypatch, tmp_path):
     monkeypatch.delenv("TYPESAFE_API_KEY", raising=False)
     monkeypatch.delenv("JEV_API_KEY", raising=False)
     monkeypatch.delenv("ORCH_QUESTION_FALLBACK_URL", raising=False)
+    for var in ("T3CODE_THREAD_ID", "T3_THREAD_ID", "T3_MCP_URL", "T3_MCP_BEARER_TOKEN"):
+        monkeypatch.delenv(var, raising=False)
     monkeypatch.delenv("CELL_HOME", raising=False)
     home = tmp_path / "home"
     home.mkdir()
@@ -186,3 +188,114 @@ def test_ask_owner_is_deprecated_toward_owner_question(monkeypatch, capsys):
     monkeypatch.delenv("ASK_OWNER_SILENCE_DEPRECATION", raising=False)
     assert ao.main([]) == 2
     assert "DEPRECATED" in capsys.readouterr().err
+
+
+# ── turn-end fail-loud human-gate audit (#4962) ──────────────────────────────────────────────
+
+class _AuditT3Client:
+    def __init__(self, state_by_thread):
+        self.state_by_thread = state_by_thread
+        self.calls = []
+
+    def context(self):
+        return {"thread_id": "", "in_t3_thread": False, "mcp_configured": True}
+
+    def organize(self, action, thread_id=None):
+        self.calls.append((action, thread_id))
+        return {}
+
+    def thread_pinned(self, thread_id):
+        self.calls.append(("probe", thread_id))
+        val = self.state_by_thread.get(thread_id, "MISSING")
+        if val == "MISSING":
+            return None, "thread %s not found in local T3 thread list" % thread_id
+        if val == "ERROR":
+            return None, "local T3 unreachable: connection refused"
+        return bool(val), None
+
+
+def _load_turn_end_audit(monkeypatch):
+    repo_fleet = os.path.join(_ROOT, "tools", "fleet")
+    if repo_fleet not in sys.path:
+        sys.path.insert(0, repo_fleet)
+    sys.modules.pop("triage", None)
+    triage = _load(os.path.join(repo_fleet, "triage.py"), "triage_audit_wiring")
+    qt = triage.question_triage_module()
+    te = _load(os.path.join(_ROOT, "scripts", "turn-end.py"), "turn_end_audit_wiring")
+    monkeypatch.setattr(te, "_load_question_triage_for_audit", lambda: qt)
+    return te, qt
+
+
+def _open_gate(store, rid, thread_id="mcp:22222222-2222-2222-2222-222222222222", **extra):
+    fields = {"receipt_id": rid, "state": "OPEN", "human_gate": True,
+              "brief_submitted": True, "brief_text": "brief text",
+              "t3_thread_id": thread_id, "lane_id": "lane-1",
+              "issue_ref": "agent-infra#4962"}
+    fields.update(extra)
+    return store.create(fields)
+
+
+def test_turn_end_human_gate_audit_passes_when_pinned(monkeypatch, tmp_path):
+    _no_key(monkeypatch, tmp_path)
+    te, qt = _load_turn_end_audit(monkeypatch)
+    monkeypatch.setattr(te, "STATE", str(tmp_path / "state"))
+    logs = []
+    monkeypatch.setattr(te, "log", logs.append)
+    store = qt.ReceiptStore()
+    _open_gate(store, "r-ok", thread_id="mcp:ok")
+    res = te.check_open_human_gates(t3_client=_AuditT3Client({"mcp:ok": True}))
+    assert res["ok"] is True and res["checked"] == 1 and res["violations"] == [], res
+    assert not any("ERR HUMAN-GATE" in line for line in logs), logs
+    assert not (tmp_path / "state" / "human-gate-unpinned.json").exists()
+
+
+def test_turn_end_human_gate_audit_fails_loud_on_unpinned_or_unconfirmed(monkeypatch, tmp_path):
+    _no_key(monkeypatch, tmp_path)
+    te, qt = _load_turn_end_audit(monkeypatch)
+    monkeypatch.setattr(te, "STATE", str(tmp_path / "state"))
+    logs = []
+    monkeypatch.setattr(te, "log", logs.append)
+    store = qt.ReceiptStore()
+    _open_gate(store, "r-unpinned", thread_id="mcp:unpinned")
+    _open_gate(store, "r-error", thread_id="mcp:error")
+    # A Stage 1 triage receipt is OPEN + human_gate=true but not a posted brief.
+    store.create({"receipt_id": "r-stage1", "state": "OPEN", "human_gate": True,
+                  "route": "HUMAN_APPROVAL", "lane_id": "lane-1"})
+
+    client = _AuditT3Client({"mcp:unpinned": False, "mcp:error": "ERROR"})
+    res = te.check_open_human_gates(t3_client=client)
+    assert res["ok"] is False and res["checked"] == 2, res
+    by_id = {v["receipt_id"]: v for v in res["violations"]}
+    assert set(by_id) == {"r-unpinned", "r-error"}
+    assert by_id["r-unpinned"]["reason"] == "unpinned"
+    assert by_id["r-error"]["reason"] == "unconfirmed"
+    assert "unreachable" in by_id["r-error"]["error"]
+    joined = "\n".join(logs)
+    assert "ERR HUMAN-GATE-UNPINNED receipt=r-unpinned" in joined, joined
+    assert "ERR HUMAN-GATE-UNPINNED receipt=r-error" in joined, joined
+    assert "ERR HUMAN-GATE-AUDIT FAILED" in joined, joined
+    marker = tmp_path / "state" / "human-gate-unpinned.json"
+    assert marker.exists()
+    data = json.loads(marker.read_text(encoding="utf-8"))
+    assert {v["receipt_id"] for v in data["violations"]} == {"r-unpinned", "r-error"}
+
+
+def test_turn_end_check_human_gates_cli_exits_nonzero_on_violation(monkeypatch, tmp_path, capsys):
+    _no_key(monkeypatch, tmp_path)
+    te, qt = _load_turn_end_audit(monkeypatch)
+    monkeypatch.setattr(te, "STATE", str(tmp_path / "state"))
+    monkeypatch.setattr(te, "log", lambda *a, **k: None)
+    store = qt.ReceiptStore()
+    _open_gate(store, "r-cli", thread_id="mcp:cli")
+    client = _AuditT3Client({"mcp:cli": False})
+    monkeypatch.setattr(qt, "T3ThreadClient", lambda *a, **k: client)
+
+    rc = te.main(["--check-human-gates"])
+    out = json.loads(capsys.readouterr().out)
+    assert rc == 1 and out["ok"] is False, (rc, out)
+    assert out["violations"][0]["receipt_id"] == "r-cli"
+
+    client.state_by_thread["mcp:cli"] = True
+    rc2 = te.main(["--check-human-gates"])
+    out2 = json.loads(capsys.readouterr().out)
+    assert rc2 == 0 and out2["ok"] is True, (rc2, out2)

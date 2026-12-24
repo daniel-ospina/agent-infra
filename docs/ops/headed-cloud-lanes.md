@@ -25,7 +25,8 @@ with **zero peer links** and **zero access from any cloud cell back to Daniel's 
    (`t3 thread start --provider pi --model deepseek/deepseek-flash --worktree <base> --branch <br> --json <project> -`).
 3. **Human surfacing (desktop/mobile → cell):** Daniel's T3 Code app connects outward to each
    cell's T3 Connect endpoint. When a cloud lane hits a human gate and `owner_question(action="submit_brief")`
-   passes, it posts the brief inside its own thread, pins it, marks it unread, and waits for reply.
+   passes, it posts the brief inside its own thread, auto-pins + marks it unread on the cell's local
+   T3 MCP (`#4962`; fails loud in `t3_surface` on error), and waits for reply.
 
 No T3 peer link (`cell → Mac` or `Mac → cell`) is required.
 

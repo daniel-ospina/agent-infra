@@ -33,6 +33,8 @@ import math
 import os
 import re
 import secrets
+import shutil
+import subprocess
 import time
 import urllib.error
 import urllib.request
@@ -1014,6 +1016,362 @@ class ReceiptStore:
 
 
 # ═══════════════════════════════════════════════════════════════════════════════════════════════
+# T3 lane-first surfacing (#4962)
+# ═══════════════════════════════════════════════════════════════════════════════════════════════
+# Decisions stay inside their owning T3 thread (#4951). This module talks ONLY to the local T3
+# instance whose MCP endpoint T3 Code injected into this process (T3_MCP_URL /
+# T3_MCP_BEARER_TOKEN) — never a peer link (#4952 zero-peer-link cloud cells).
+T3_PROTOCOL_VERSION = "2025-06-18"
+T3_HTTP_TIMEOUT_S = float(os.environ.get("ORCH_T3_TIMEOUT_S", "8") or "8")
+T3_CLI_TIMEOUT_S = float(os.environ.get("ORCH_T3_CLI_TIMEOUT_S", "10") or "10")
+_T3_THREAD_ID_RE = re.compile(
+    r"^(?:mcp:)?[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
+
+
+class T3SurfaceError(RuntimeError):
+    """A local T3 organize/verify call failed (surfaced loudly to the caller)."""
+
+
+def _t3_env(env: Optional[Dict[str, str]] = None) -> Dict[str, str]:
+    src = os.environ if env is None else env
+    return {
+        "thread_id": str(src.get("T3CODE_THREAD_ID") or src.get("T3_THREAD_ID") or "").strip(),
+        "mcp_url": str(src.get("T3_MCP_URL") or "").strip(),
+        "mcp_token": str(src.get("T3_MCP_BEARER_TOKEN") or "").strip(),
+    }
+
+
+def _t3_result_text(result: Dict[str, Any]) -> str:
+    parts = []
+    for item in result.get("content") or []:
+        if isinstance(item, dict) and item.get("type") == "text" and item.get("text"):
+            parts.append(str(item["text"]))
+    return "\n".join(parts)
+
+
+def _t3_parse_mcp_body(body: str, content_type: str) -> Dict[str, Any]:
+    if not body.strip():
+        return {}
+    if "text/event-stream" in (content_type or "").lower():
+        parsed = None
+        for line in body.splitlines():
+            text = line[5:].strip() if line.startswith("data:") else ""
+            if not text:
+                continue
+            candidate = json.loads(text)
+            if isinstance(candidate, dict) and ("result" in candidate or "error" in candidate):
+                parsed = candidate
+        if parsed is None:
+            raise T3SurfaceError("T3 MCP SSE response had no JSON-RPC payload")
+        return parsed
+    data = json.loads(body)
+    if not isinstance(data, dict):
+        raise T3SurfaceError("T3 MCP response was not a JSON object")
+    return data
+
+
+def _t3_mcp_request(url: str, token: str, method: str, params: Optional[Dict[str, Any]] = None,
+                    *, session_id: Optional[str] = None, notify: bool = False,
+                    request_id: int = 1,
+                    timeout: Optional[float] = None) -> Tuple[Dict[str, Any], Optional[str]]:
+    headers = {
+        "accept": "application/json, text/event-stream",
+        "authorization": token if token.startswith("Bearer ") else "Bearer " + token,
+        "content-type": "application/json",
+        "mcp-protocol-version": T3_PROTOCOL_VERSION,
+    }
+    if session_id:
+        headers["mcp-session-id"] = session_id
+    payload: Dict[str, Any] = {"jsonrpc": "2.0", "method": method, "params": params or {}}
+    if not notify:
+        payload["id"] = request_id
+    req = urllib.request.Request(url, data=json.dumps(payload).encode("utf-8"),
+                                 headers=headers, method="POST")
+    try:
+        with urllib.request.urlopen(req, timeout=timeout or T3_HTTP_TIMEOUT_S) as resp:
+            body = resp.read().decode("utf-8", "replace")
+            ctype = resp.headers.get("content-type", "")
+            next_session = resp.headers.get("mcp-session-id") or session_id
+    except urllib.error.HTTPError as exc:
+        detail = ""
+        try:
+            detail = exc.read().decode("utf-8", "replace")[:240]
+        except Exception:  # noqa: BLE001
+            pass
+        raise T3SurfaceError("T3 MCP %s failed (HTTP %s): %s"
+                             % (method, exc.code, detail or exc.reason))
+    except Exception as exc:  # noqa: BLE001
+        raise T3SurfaceError("T3 MCP %s unreachable: %s: %s"
+                             % (method, type(exc).__name__, exc))
+    if notify:
+        return {}, next_session
+    parsed = _t3_parse_mcp_body(body, ctype)
+    if parsed.get("error"):
+        err = parsed["error"]
+        msg = err.get("message") if isinstance(err, dict) else str(err)
+        raise T3SurfaceError("T3 MCP %s returned error: %s" % (method, msg))
+    return parsed, next_session
+
+
+def _t3_mcp_tool_call(url: str, token: str, name: str,
+                      arguments: Dict[str, Any]) -> Dict[str, Any]:
+    _, sid = _t3_mcp_request(url, token, "initialize", {
+        "protocolVersion": T3_PROTOCOL_VERSION,
+        "capabilities": {},
+        "clientInfo": {"name": "orchestrator-owner-question", "version": "1.0.0"},
+    }, request_id=1)
+    try:
+        _t3_mcp_request(url, token, "notifications/initialized", {}, session_id=sid, notify=True)
+    except Exception:  # noqa: BLE001
+        pass
+    parsed, _ = _t3_mcp_request(url, token, "tools/call",
+                                {"name": name, "arguments": arguments},
+                                session_id=sid, request_id=2)
+    result = parsed.get("result")
+    if not isinstance(result, dict):
+        raise T3SurfaceError("T3 MCP tools/call %s returned no result" % name)
+    if result.get("isError"):
+        detail = _t3_result_text(result) or "tool reported isError"
+        raise T3SurfaceError("T3 MCP tool %s failed: %s" % (name, detail))
+    structured = result.get("structuredContent")
+    if isinstance(structured, dict):
+        return structured
+    text = _t3_result_text(result)
+    if text:
+        try:
+            data = json.loads(text)
+            if isinstance(data, dict):
+                return data
+        except ValueError:
+            return {"text": text}
+    return {}
+
+
+def _t3_find_cli(env: Optional[Dict[str, str]] = None) -> Optional[str]:
+    src = os.environ if env is None else env
+    candidates: List[str] = []
+    explicit = str(src.get("T3_BIN") or "").strip()
+    if explicit:
+        candidates.append(explicit)
+    found = shutil.which("t3", path=src.get("PATH", os.environ.get("PATH", "")))
+    if found:
+        candidates.append(found)
+    candidates.extend([os.path.expanduser("~/.local/bin/t3"),
+                       "/opt/homebrew/bin/t3", "/usr/local/bin/t3"])
+    for candidate in candidates:
+        if candidate and os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+            return candidate
+    return None
+
+
+class T3ThreadClient:
+    """Local-T3 client: MCP for organize/verify, read-only `t3` CLI fallback for turn-end."""
+
+    def __init__(self, *, env: Optional[Dict[str, str]] = None,
+                 mcp_call: Optional[Callable[[str, Dict[str, Any]], Dict[str, Any]]] = None,
+                 run_cli: Optional[Callable[[List[str]], Tuple[int, str, str]]] = None) -> None:
+        self._env = dict(os.environ if env is None else env)
+        self._mcp_call = mcp_call
+        self._run_cli = run_cli
+
+    def context(self) -> Dict[str, Any]:
+        e = _t3_env(self._env)
+        return {
+            "thread_id": e["thread_id"],
+            "in_t3_thread": bool(e["thread_id"]),
+            "mcp_configured": bool(e["mcp_url"] and e["mcp_token"]),
+            "mcp_url": e["mcp_url"],
+        }
+
+    def _call_tool(self, name: str, args: Dict[str, Any]) -> Dict[str, Any]:
+        if self._mcp_call is not None:
+            return self._mcp_call(name, args)
+        e = _t3_env(self._env)
+        if not (e["mcp_url"] and e["mcp_token"]):
+            raise T3SurfaceError("T3 MCP is not configured on this host "
+                                 "(T3_MCP_URL / T3_MCP_BEARER_TOKEN missing)")
+        return _t3_mcp_tool_call(e["mcp_url"], e["mcp_token"], name, args)
+
+    def organize(self, action: str, thread_id: Optional[str] = None) -> Dict[str, Any]:
+        tid = thread_id or self.context()["thread_id"]
+        if not tid:
+            raise T3SurfaceError("T3 organize(%s) needs a thread id (T3CODE_THREAD_ID is unset)" % action)
+        return self._call_tool("t3_thread_organize", {"action": action, "threadId": tid})
+
+    def _run(self, argv: List[str]) -> Tuple[int, str, str]:
+        if self._run_cli is not None:
+            return self._run_cli(argv)
+        try:
+            p = subprocess.run(argv, capture_output=True, text=True, timeout=T3_CLI_TIMEOUT_S)
+            return p.returncode, p.stdout or "", p.stderr or ""
+        except Exception as exc:  # noqa: BLE001
+            return 999, "", "%s: %s" % (type(exc).__name__, exc)
+
+    def thread_pinned(self, thread_id: str) -> Tuple[Optional[bool], Optional[str]]:
+        """Return (True/False, None) when local T3 answers, else (None, error)."""
+        if not thread_id:
+            return None, "missing thread id"
+        e = _t3_env(self._env)
+        mcp_err = None
+        if self._mcp_call is not None or (e["mcp_url"] and e["mcp_token"]):
+            try:
+                cursor = None
+                for _ in range(20):
+                    args: Dict[str, Any] = {"allProjects": True, "limit": 100}
+                    if cursor is not None:
+                        args["cursor"] = cursor
+                    payload = self._call_tool("t3_thread_list", args)
+                    threads = payload.get("threads") if isinstance(payload.get("threads"), list) else []
+                    for t in threads:
+                        if isinstance(t, dict) and str(t.get("threadId") or "") == str(thread_id):
+                            pinned = t.get("pinned")
+                            if isinstance(pinned, bool):
+                                return pinned, None
+                            return None, "thread %s has no boolean pinned state" % thread_id
+                    nxt = payload.get("nextCursor")
+                    if nxt is None or nxt == cursor:
+                        break
+                    cursor = nxt
+                return None, "thread %s not found in local T3 thread list" % thread_id
+            except Exception as exc:  # noqa: BLE001
+                mcp_err = str(exc)
+        cli = _t3_find_cli(self._env)
+        if cli is None:
+            return None, mcp_err or "t3 CLI not found and T3 MCP not configured"
+        rc, out, err = self._run([cli, "thread", "show", str(thread_id), "--json"])
+        if rc != 0:
+            return None, "t3 thread show failed rc=%s: %s" % (rc, (err or out).strip()[:200])
+        try:
+            show = json.loads(out)
+        except ValueError:
+            return None, "t3 thread show returned non-JSON: %s" % out.strip()[:160]
+        if not isinstance(show, dict) or show.get("error"):
+            return None, "t3 thread show error: %s" % (
+                show.get("error") if isinstance(show, dict) else "invalid")
+        thread = show.get("thread") if isinstance(show.get("thread"), dict) else {}
+        project_id = str(thread.get("projectId") or "")
+        if not project_id:
+            return None, "t3 thread show returned no projectId"
+        rc, out, err = self._run([cli, "thread", "list", "--project", project_id, "--json"])
+        if rc != 0:
+            return None, "t3 thread list failed rc=%s: %s" % (rc, (err or out).strip()[:200])
+        try:
+            rows = json.loads(out)
+        except ValueError:
+            return None, "t3 thread list returned non-JSON: %s" % out.strip()[:160]
+        for row in rows if isinstance(rows, list) else []:
+            if isinstance(row, dict) and str(row.get("threadId") or "") == str(thread_id):
+                pinned = row.get("pinned")
+                if isinstance(pinned, bool):
+                    return pinned, None
+                return None, "thread %s has no boolean pinned state" % thread_id
+        return None, "thread %s not found in project %s list" % (thread_id, project_id)
+
+
+def _is_submitted_human_gate_receipt(rec: Dict[str, Any]) -> bool:
+    """A posted owner brief (Stage 2), not merely a Stage 1 routing flag."""
+    if str(rec.get("state") or "OPEN").upper() != "OPEN":
+        return False
+    if rec.get("human_gate") is not True:
+        return False
+    return bool(rec.get("brief_submitted") is True or rec.get("brief_text")
+                or rec.get("brief") or rec.get("t3_thread_id"))
+
+
+def open_human_gate_receipts(store: Optional[ReceiptStore] = None) -> List[Dict[str, Any]]:
+    store = store or ReceiptStore()
+    return [rec for rec in store.all() if _is_submitted_human_gate_receipt(rec)]
+
+
+def _receipt_t3_thread_id(rec: Dict[str, Any], *, client: Any,
+                          env_thread_id: str = "") -> Optional[str]:
+    tid = str(rec.get("t3_thread_id") or "").strip()
+    if tid:
+        return tid
+    lane = str(rec.get("lane_id") or "").strip()
+    if not lane:
+        return None
+    if env_thread_id and lane == env_thread_id:
+        return lane
+    pinned, _err = client.thread_pinned(lane)
+    if pinned is not None:
+        return lane
+    if _T3_THREAD_ID_RE.match(lane):
+        return lane
+    return None
+
+
+def _surface_submit_brief_t3(receipt: Dict[str, Any], *, client: Any) -> Dict[str, Any]:
+    ctx = client.context() if hasattr(client, "context") else {}
+    thread_id = str((ctx or {}).get("thread_id") or receipt.get("t3_thread_id") or "").strip()
+    if not thread_id:
+        return {"applicable": False, "ok": True, "thread_id": None, "pinned": False,
+                "marked_unread": False, "error": None, "reason": "not-in-t3-thread"}
+    surface: Dict[str, Any] = {"applicable": True, "ok": False, "thread_id": thread_id,
+                               "pinned": False, "marked_unread": False, "error": None}
+    try:
+        client.organize("pin", thread_id)
+    except Exception as exc:  # noqa: BLE001
+        surface["error"] = "T3_PIN_FAILED: %s" % exc
+        return surface
+    pinned, perr = client.thread_pinned(thread_id)
+    if pinned is not True:
+        surface["pinned"] = bool(pinned) if pinned is not None else False
+        surface["error"] = "T3_PIN_FAILED: pin could not be confirmed (%s)" % (
+            perr or "pinned=%r" % (pinned,))
+        return surface
+    surface["pinned"] = True
+    try:
+        client.organize("mark_unread", thread_id)
+    except Exception as exc:  # noqa: BLE001
+        surface["error"] = "T3_MARK_UNREAD_FAILED: %s" % exc
+        return surface
+    surface["marked_unread"] = True
+    surface["ok"] = True
+    return surface
+
+
+def audit_open_human_gates(*, store: Optional[ReceiptStore] = None,
+                           t3_client: Optional[Any] = None) -> Dict[str, Any]:
+    """Check every posted OPEN human-gate brief tied to local T3 is actually pinned."""
+    client = t3_client if t3_client is not None else T3ThreadClient()
+    ctx = client.context() if hasattr(client, "context") else {}
+    env_thread = str((ctx or {}).get("thread_id") or "")
+    violations: List[Dict[str, Any]] = []
+    pinned_ok: List[Dict[str, Any]] = []
+    for rec in open_human_gate_receipts(store):
+        tid = str(rec.get("t3_thread_id") or "").strip()
+        cached_pinned: Optional[bool] = None
+        cached_err: Optional[str] = None
+        if not tid:
+            lane = str(rec.get("lane_id") or "").strip()
+            if not lane:
+                continue
+            if env_thread and lane == env_thread:
+                tid = lane
+            else:
+                cached_pinned, cached_err = client.thread_pinned(lane)
+                if cached_pinned is not None or _T3_THREAD_ID_RE.match(lane):
+                    tid = lane
+                else:
+                    continue
+        if cached_pinned is None and cached_err is None:
+            pinned, err = client.thread_pinned(tid)
+        else:
+            pinned, err = cached_pinned, cached_err
+        entry = {"receipt_id": rec.get("receipt_id"), "thread_id": tid,
+                 "lane_id": rec.get("lane_id") or "", "issue_ref": rec.get("issue_ref") or ""}
+        if pinned is True:
+            pinned_ok.append(entry)
+        else:
+            entry["reason"] = "unpinned" if pinned is False else "unconfirmed"
+            entry["error"] = err or ("pinned=%r" % (pinned,))
+            violations.append(entry)
+    return {"ok": not violations, "checked": len(pinned_ok) + len(violations),
+            "pinned": len(pinned_ok), "violations": violations}
+
+
+# ═══════════════════════════════════════════════════════════════════════════════════════════════
 # Stage 1 — triage routing
 # ═══════════════════════════════════════════════════════════════════════════════════════════════
 
@@ -1508,6 +1866,7 @@ def submit_brief(brief: Optional[Dict[str, Any]] = None, *,
                  key: Optional[str] = None,
                  store: Optional[ReceiptStore] = None,
                  persist: bool = True,
+                 t3_client: Optional[Any] = None,
                  **fields: Any) -> Dict[str, Any]:
     """Stage 2: structured brief -> mechanical linter -> structural JEV -> brief/receipt or AX refusal."""
     brief = dict(brief or {})
@@ -1647,8 +2006,12 @@ def submit_brief(brief: Optional[Dict[str, Any]] = None, *,
         })
         rid = receipt["receipt_id"]
     formatted = format_brief(brief, receipt_id=rid, banner=banner)
+    t3 = t3_client if t3_client is not None else T3ThreadClient()
+    t3_ctx = t3.context() if hasattr(t3, "context") else {}
+    t3_thread_id = str((t3_ctx or {}).get("thread_id") or receipt.get("t3_thread_id") or "").strip()
     receipt.update({
         "human_gate": True,
+        "brief_submitted": True,
         "gate_type": gate_type,
         "brief": brief,
         "brief_text": formatted,
@@ -1661,9 +2024,15 @@ def submit_brief(brief: Optional[Dict[str, Any]] = None, *,
         "route": route or receipt.get("route") or "",
         "required_workflow": required_workflow or receipt.get("required_workflow") or "",
     })
+    if t3_thread_id:
+        receipt["t3_thread_id"] = t3_thread_id
     if persist:
         store.save(receipt)
-    return {
+    t3_surface = _surface_submit_brief_t3(receipt, client=t3)
+    receipt["t3_surface"] = t3_surface
+    if persist:
+        store.save(receipt)
+    payload = {
         "refused": False,
         "receipt_id": rid,
         "state": receipt.get("state", "OPEN"),
@@ -1678,7 +2047,11 @@ def submit_brief(brief: Optional[Dict[str, Any]] = None, *,
         "required_workflow": receipt.get("required_workflow"),
         "classifier_errors": classifier.get("errors") or [],
         "usage": classifier.get("usage") or {},
+        "t3_surface": t3_surface,
     }
+    if t3_surface.get("error"):
+        payload["error"] = t3_surface["error"]
+    return payload
 
 
 # ═══════════════════════════════════════════════════════════════════════════════════════════════
@@ -1687,7 +2060,8 @@ def submit_brief(brief: Optional[Dict[str, Any]] = None, *,
 
 def status(*, receipt_id: str = "", issue_ref: str = "", lane_id: str = "",
            state: Optional[str] = None, note: str = "",
-           store: Optional[ReceiptStore] = None) -> Dict[str, Any]:
+           store: Optional[ReceiptStore] = None,
+           t3_client: Optional[Any] = None) -> Dict[str, Any]:
     """Read receipts by receipt_id/issue_ref/lane_id; transition OPEN -> ANSWERED | WITHDRAWN."""
     store = store or ReceiptStore()
     matches: List[Dict[str, Any]] = []
@@ -1744,11 +2118,59 @@ def status(*, receipt_id: str = "", issue_ref: str = "", lane_id: str = "",
         store.save(target)
         updated = True
 
+    t3_surface: Optional[Dict[str, Any]] = None
+    if updated:
+        client = t3_client if t3_client is not None else T3ThreadClient()
+        ctx = client.context() if hasattr(client, "context") else {}
+        env_thread = str((ctx or {}).get("thread_id") or "")
+        thread_id = _receipt_t3_thread_id(target, client=client, env_thread_id=env_thread)
+        remaining: List[str] = []
+        for rec in store.all():
+            if rec.get("receipt_id") == target.get("receipt_id"):
+                continue
+            if not _is_submitted_human_gate_receipt(rec):
+                continue
+            same_lane = bool(target.get("lane_id") and rec.get("lane_id")
+                             and str(rec.get("lane_id")) == str(target.get("lane_id")))
+            same_thread = bool(thread_id and str(rec.get("t3_thread_id") or "") == str(thread_id))
+            if same_lane or same_thread:
+                remaining.append(rec.get("receipt_id"))
+        if remaining:
+            t3_surface = {"applicable": bool(thread_id), "action": "keep_pinned",
+                          "thread_id": thread_id, "ok": True, "pinned": None,
+                          "remaining_open_gates": remaining, "error": None}
+        elif thread_id:
+            surface: Dict[str, Any] = {
+                "applicable": True, "action": "unpin", "thread_id": thread_id,
+                "ok": False, "pinned": True, "remaining_open_gates": [], "error": None}
+            try:
+                client.organize("unpin", thread_id)
+                pinned, perr = client.thread_pinned(thread_id)
+                if pinned is False:
+                    surface.update({"ok": True, "pinned": False})
+                else:
+                    surface["pinned"] = bool(pinned) if pinned is not None else True
+                    surface["error"] = ("T3_UNPIN_FAILED: unpin could not be confirmed (%s)"
+                                        % (perr or "pinned=%r" % (pinned,)))
+            except Exception as exc:  # noqa: BLE001
+                surface["error"] = "T3_UNPIN_FAILED: %s" % exc
+            t3_surface = surface
+        else:
+            t3_surface = {"applicable": False, "action": "none", "thread_id": None,
+                          "ok": True, "pinned": None, "remaining_open_gates": [],
+                          "error": None, "reason": "no-t3-thread"}
+
     if len(matches) == 1:
-        return {"found": True, "count": 1, "receipt": target, "receipts": matches,
-                "updated": updated, "refused": False}
-    return {"found": True, "count": len(matches), "receipt": target, "receipts": matches,
-            "latest": target.get("receipt_id"), "updated": updated, "refused": False}
+        payload = {"found": True, "count": 1, "receipt": target, "receipts": matches,
+                   "updated": updated, "refused": False}
+    else:
+        payload = {"found": True, "count": len(matches), "receipt": target, "receipts": matches,
+                   "latest": target.get("receipt_id"), "updated": updated, "refused": False}
+    if t3_surface is not None:
+        payload["t3_surface"] = t3_surface
+        if t3_surface.get("error"):
+            payload["error"] = t3_surface["error"]
+    return payload
 
 
 __all__ = [
@@ -1761,4 +2183,5 @@ __all__ = [
     "language_marks", "unexplained_references", "jargon_free_score", "understandable_score",
     "mechanical_opacity_signals", "unexplained_issue_phrases", "opaque_bounce", "undefined_option_references",
     "route_answers", "triage", "lint_brief", "format_brief", "submit_brief", "status",
+    "T3SurfaceError", "T3ThreadClient", "audit_open_human_gates", "open_human_gate_receipts",
 ]
