@@ -79,8 +79,9 @@ ck_rc 0 "$RC" "the real tree passes the audit (templates/systemd + templates/lau
 # of #3372's 13 units, so 13 units became 14. A stale constant here reddens on a HEALTHY tree, and the
 # temptation when that happens is to "fix" it by deleting the assertion — which would remove the only
 # reading that catches a unit that is shipped and never audited. Bump the number, never the assertion.
-ck "$(has "$OUT" '14 unit(s) + 19 plist(s) audited' && echo 0 || echo 1)" \
-   "…and it states the population it read (14 units, 19 plists)"
+# #4966 retired com.eldato.corruption-canary, so the launchd plist population is 18 (was 19).
+ck "$(has "$OUT" '14 unit(s) + 18 plist(s) audited' && echo 0 || echo 1)" \
+   "…and it states the population it read (14 units, 18 plists)"
 ck "$(has "$OUT" 'macOS is already correct' && echo 0 || echo 1)" \
    "…and it says macOS is correct rather than silently skipping it"
 # `--verbose` must name each justified unit AND both markers, so an operator can read the recorded

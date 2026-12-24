@@ -3789,7 +3789,6 @@ run_gated_install() { # $1 = AI_DRAINER_O value, $2 = AI_DRAINER_STATE value
       export TEMPLATES_DIR="$TEMPLATES"
       export AGENTS_DIR="$GATED_INSTALL_HOME/Library/LaunchAgents"
       export ELDATO_ALLOW_TEST_HOME=1
-      export AGENT_INFRA_PATH="$(cd "$SCRIPT_DIR/.." && pwd)"
       export AI_DRAINER_O="$1" AI_DRAINER_STATE="$2"
       unset TORTOISE_REPO PYTHON_BIN SWARM_ROOT
       bash "$INSTALLER" 2>&1 )
@@ -3801,7 +3800,6 @@ run_gated_status_unset() {
       export TEMPLATES_DIR="$TEMPLATES"
       export AGENTS_DIR="$GATED_INSTALL_HOME/Library/LaunchAgents"
       export ELDATO_ALLOW_TEST_HOME=1
-      export AGENT_INFRA_PATH="$(cd "$SCRIPT_DIR/.." && pwd)"
       unset TORTOISE_REPO PYTHON_BIN SWARM_ROOT AI_DRAINER_O AI_DRAINER_STATE
       bash "$INSTALLER" --status 2>&1 )
 }

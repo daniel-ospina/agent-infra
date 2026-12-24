@@ -3197,9 +3197,9 @@ PY
   # COUNT and every element are pinned and no element's content can re-encode into the comparison.
   # The old containment form was weaker still: a SUFFIX-renamed target (`…ci_runner_gate.sh.old`)
   # contains the needle, and `/bin/echo` for the interpreter left the path untouched — both passed.
-  WANT_ARGS="[\"/bin/bash\",\"{{HOME}}/.pi/agent/scripts/$(basename "$GATE")\"]"
+  WANT_ARGS="[\"{{HOME}}/.pi/agent/scripts/$(basename "$GATE")\"]"
   assert_eq "$GATE_ARGS" "$WANT_ARGS" \
-    "ProgramArguments IS exactly [/bin/bash, the farmed path] — retargeted interpreter, renamed path, extra element and forged delimiter all fail"
+    "ProgramArguments IS exactly the farmed path as argv[0] (#4966) — retargeted interpreter, renamed path, extra element and forged delimiter all fail"
   assert_eq "$(printf '%s\n' "$GATE_PLIST" | sed -n 's/^ENVKEYS=//p')" '["HOME","PATH"]' \
     "EnvironmentVariables is exactly {HOME, PATH} — an ADDED key is as wrong as a renamed one"
   assert_contains "$GATE_PLIST" "ENV=HOME={{HOME}}" \
