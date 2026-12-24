@@ -76,6 +76,22 @@ _t3ld_find_t3() {
   return 1
 }
 
+_t3ld_find_tailscale() {
+  local _bin=""
+  _bin="$(command -v tailscale 2>/dev/null || true)"
+  if [ -n "$_bin" ] && [ -f "$_bin" ] && [ -x "$_bin" ]; then
+    printf '%s\n' "$_bin"
+    return 0
+  fi
+  for _bin in "/usr/bin/tailscale" "/usr/local/bin/tailscale" "/opt/homebrew/bin/tailscale" "/Applications/Tailscale.app/Contents/MacOS/Tailscale"; do
+    if [ -n "$_bin" ] && [ -f "$_bin" ] && [ -x "$_bin" ]; then
+      printf '%s\n' "$_bin"
+      return 0
+    fi
+  done
+  return 1
+}
+
 _t3ld_resolve_file() { # <basename> <o>
   local _name="$1" _o="$2" _cand
   for _cand in "$_o/$_name" "$_T3LD_HARNESS/$_name" \
@@ -171,7 +187,7 @@ _t3ld_normalize_model() { # sets T3_PROVIDER T3_MODEL from <provider> <model>
 
 _t3ld_run_probe() { # <provider> -> prints JSON object; sets rc 0 (eligible) or 78 (ineligible)
   local _prov="${1:-pi}" _t3_bin="" _t3_home _t3_ver="" _allow_unconn="${T3_LANE_ALLOW_UNCONNECTED:-0}"
-  local _status_file="" _connect_file="" _out="" _rc=0
+  local _status_file="" _connect_file="" _ts_bin="" _ts_status_file="" _ts_serve_file="" _out="" _rc=0
   _t3ld_env
   _t3_home="${T3CODE_HOME:-${HOME:-}/.t3}"
   if ! _t3_bin="$(_t3ld_find_t3)"; then
@@ -183,6 +199,8 @@ print(json.dumps({
     "t3_version": "",
     "environment_id": "",
     "connect_reachable": False,
+    "tailscale_serve_reachable": False,
+    "tailscale_serve_url": "",
     "lan_enabled": False,
     "provider": sys.argv[1],
     "provider_enabled": False,
@@ -201,6 +219,8 @@ print(json.dumps({
     "t3_version": "",
     "environment_id": "",
     "connect_reachable": False,
+    "tailscale_serve_reachable": False,
+    "tailscale_serve_url": "",
     "lan_enabled": False,
     "provider": sys.argv[1],
     "provider_enabled": False,
@@ -210,15 +230,24 @@ PY
   }
   _status_file="$_ptmp/status.json"
   _connect_file="$_ptmp/connect.json"
+  _ts_status_file="$_ptmp/ts-status.json"
+  _ts_serve_file="$_ptmp/ts-serve.json"
 
   _t3_ver="$("$_t3_bin" --version 2>/dev/null || printf '')"
   "$_t3_bin" status --json > "$_status_file" 2>/dev/null || : > "$_status_file"
   "$_t3_bin" connect status --json > "$_connect_file" 2>/dev/null || : > "$_connect_file"
+  if _ts_bin="$(_t3ld_find_tailscale)"; then
+    "$_ts_bin" status --json > "$_ts_status_file" 2>/dev/null || : > "$_ts_status_file"
+    "$_ts_bin" serve status --json > "$_ts_serve_file" 2>/dev/null || : > "$_ts_serve_file"
+  else
+    : > "$_ts_status_file"
+    : > "$_ts_serve_file"
+  fi
 
-  _out="$(python3 - "$_prov" "$_t3_home" "$_t3_ver" "$_allow_unconn" "$_status_file" "$_connect_file" <<'PY'
-import json, os, sys
+  _out="$(python3 - "$_prov" "$_t3_home" "$_t3_ver" "$_allow_unconn" "$_status_file" "$_connect_file" "$_ts_status_file" "$_ts_serve_file" <<'PY'
+import json, os, sys, urllib.parse
 
-prov, t3_home, t3_ver, allow_unconn, status_path, connect_path = sys.argv[1:7]
+prov, t3_home, t3_ver, allow_unconn, status_path, connect_path, ts_status_path, ts_serve_path = sys.argv[1:9]
 
 def parse_obj_file(path):
     try:
@@ -239,6 +268,8 @@ def parse_obj_file(path):
 
 status = parse_obj_file(status_path)
 connect = parse_obj_file(connect_path)
+ts_status = parse_obj_file(ts_status_path)
+ts_serve = parse_obj_file(ts_serve_path)
 
 env_id = ""
 env_id_path = os.path.join(t3_home, "userdata", "environment-id")
@@ -248,6 +279,13 @@ try:
 except OSError:
     env_id = ""
 
+runtime = parse_obj_file(os.path.join(t3_home, "userdata", "server-runtime.json"))
+raw_port = runtime.get("port") if isinstance(runtime, dict) else None
+if isinstance(raw_port, int) and not isinstance(raw_port, bool) and 1 <= raw_port <= 65535:
+    t3_port = raw_port
+else:
+    t3_port = None
+
 svc_obj = status.get("service") if isinstance(status, dict) else None
 lan_obj = status.get("lan") if isinstance(status, dict) else None
 reach_obj = connect.get("reachability") if isinstance(connect, dict) else None
@@ -255,6 +293,52 @@ reach_obj = connect.get("reachability") if isinstance(connect, dict) else None
 service_installed = bool(isinstance(svc_obj, dict) and svc_obj.get("installed"))
 lan_enabled = bool(isinstance(lan_obj, dict) and lan_obj.get("enabled"))
 connect_reachable = bool(isinstance(reach_obj, dict) and reach_obj.get("status") == "reachable")
+
+ts_self = ts_status.get("Self") if isinstance(ts_status, dict) else None
+ts_online = bool(
+    isinstance(ts_status, dict)
+    and ts_status.get("BackendState") == "Running"
+    and isinstance(ts_self, dict)
+    and ts_self.get("Online") is True
+)
+tailscale_serve_reachable = False
+tailscale_serve_url = ""
+if ts_online and t3_port is not None and isinstance(ts_serve, dict):
+    tcp_map = ts_serve.get("TCP")
+    web_map = ts_serve.get("Web")
+    if isinstance(tcp_map, dict) and isinstance(web_map, dict):
+        for host_port in sorted(web_map.keys()):
+            if not isinstance(host_port, str) or ":" not in host_port:
+                continue
+            entry = web_map.get(host_port)
+            if not isinstance(entry, dict):
+                continue
+            host, port_str = host_port.rsplit(":", 1)
+            if not host or not port_str.isdigit():
+                continue
+            tcp_entry = tcp_map.get(port_str)
+            if not isinstance(tcp_entry, dict) or tcp_entry.get("HTTPS") is not True:
+                continue
+            handlers = entry.get("Handlers")
+            root_h = handlers.get("/") if isinstance(handlers, dict) else None
+            proxy = root_h.get("Proxy") if isinstance(root_h, dict) else None
+            if not isinstance(proxy, str):
+                continue
+            u = urllib.parse.urlparse(proxy)
+            try:
+                proxy_port = u.port
+            except ValueError:
+                continue
+            if (
+                u.scheme in ("http", "https")
+                and (u.hostname or "").lower() in ("127.0.0.1", "localhost", "::1")
+                and proxy_port == t3_port
+            ):
+                tailscale_serve_reachable = True
+                tailscale_serve_url = (
+                    ("https://%s" % host) if port_str == "443" else ("https://%s:%s" % (host, port_str))
+                )
+                break
 
 settings_path = os.path.join(t3_home, "userdata", "settings.json")
 settings = None
@@ -283,8 +367,8 @@ if allow_unconn != "1":
         reasons.append("t3 status --json unavailable")
     elif not service_installed:
         reasons.append("t3 background service is not installed")
-    if not connect_reachable and not lan_enabled:
-        reasons.append("T3 Connect is not reachable and LAN access is disabled")
+    if not connect_reachable and not lan_enabled and not tailscale_serve_reachable:
+        reasons.append("T3 Connect is not reachable, Tailscale Serve is not active, and LAN access is disabled")
 if not provider_enabled:
     reasons.append("provider '%s' is not enabled in %s" % (prov, settings_path))
 
@@ -295,6 +379,8 @@ payload = {
     "t3_version": t3_ver.strip(),
     "environment_id": env_id,
     "connect_reachable": connect_reachable,
+    "tailscale_serve_reachable": tailscale_serve_reachable,
+    "tailscale_serve_url": tailscale_serve_url,
     "lan_enabled": lan_enabled,
     "provider": prov,
     "provider_enabled": provider_enabled,

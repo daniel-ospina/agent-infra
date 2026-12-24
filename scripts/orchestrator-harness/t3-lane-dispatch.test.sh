@@ -68,6 +68,41 @@ printf 'Do the thing with no contract.\n' > "$BAD_BRIEF"
 # Stub t3 CLI recording calls and stdin payload.
 STUB_LOG="$TMP/t3-calls.jsonl"
 : > "$STUB_LOG"
+cat > "$BIN/tailscale" <<'PY'
+#!/usr/bin/env python3
+import json, os, sys
+argv = sys.argv[1:]
+mode = os.environ.get("TS_STUB_MODE", "stopped")
+if argv[:2] == ["status", "--json"]:
+    if mode == "serve" or mode == "wrong-port" or mode == "non-https":
+        print(json.dumps({"BackendState": "Running", "Self": {"Online": True}}))
+    elif mode == "offline":
+        print(json.dumps({"BackendState": "Running", "Self": {"Online": False}}))
+    else:
+        print(json.dumps({"BackendState": "Stopped", "Self": {"Online": False}}))
+    raise SystemExit(0)
+if argv[:3] == ["serve", "status", "--json"]:
+    if mode in ("serve", "offline"):
+        print(json.dumps({
+            "TCP": {"443": {"HTTPS": True}},
+            "Web": {"pi-cell-2.tail31cb1d.ts.net:443": {"Handlers": {"/": {"Proxy": "http://127.0.0.1:3773"}}}},
+        }))
+    elif mode == "wrong-port":
+        print(json.dumps({
+            "TCP": {"443": {"HTTPS": True}},
+            "Web": {"pi-cell-2.tail31cb1d.ts.net:443": {"Handlers": {"/": {"Proxy": "http://127.0.0.1:8080"}}}},
+        }))
+    elif mode == "non-https":
+        print(json.dumps({
+            "TCP": {"443": {"HTTPS": False}},
+            "Web": {"pi-cell-2.tail31cb1d.ts.net:443": {"Handlers": {"/": {"Proxy": "http://127.0.0.1:3773"}}}},
+        }))
+    else:
+        print("{}")
+    raise SystemExit(0)
+print("{}")
+PY
+chmod 755 "$BIN/tailscale"
 cat > "$BIN/t3" <<'PY'
 #!/usr/bin/env python3
 import json, os, sys
@@ -296,6 +331,34 @@ HOME="$H" T3CODE_HOME="$H/.t3" TMPDIR="$PTMP" T3_STUB_LOG="$STUB_LOG" PATH="$BIN
 leaked_dirs="$(find "$PTMP" -maxdepth 1 -name 't3ld.*' | wc -l | tr -d ' ')"
 ck "T14 --probe cleans up its local temp dir with zero leaks (leaked=$leaked_dirs)" \
   "$([ "${leaked_dirs:-1}" -eq 0 ] && echo 0 || echo 1)"
+
+# T15: active Tailscale Serve HTTPS proxying matching loopback port makes --probe eligible
+printf '{"port":3773}\n' > "$H/.t3/userdata/server-runtime.json"
+ts_ok="$(HOME="$H" T3CODE_HOME="$H/.t3" T3_STUB_LOG="$STUB_LOG" T3_STUB_REACH=0 T3_STUB_LAN=0 TS_STUB_MODE=serve PATH="$BIN:$PATH" \
+  bash "$SUT" --probe --json 2>/dev/null)"; ts_ok_rc=$?
+ck "T15 active Tailscale Serve HTTPS on matching loopback port returns rc=0 eligible=true (rc=$ts_ok_rc)" \
+  "$([ "$ts_ok_rc" -eq 0 ] && \
+     [ "$(jsonf eligible "$ts_ok")" = "true" ] && \
+     [ "$(jsonf connect_reachable "$ts_ok")" = "false" ] && \
+     [ "$(jsonf lan_enabled "$ts_ok")" = "false" ] && \
+     [ "$(jsonf tailscale_serve_reachable "$ts_ok")" = "true" ] && \
+     [ "$(jsonf tailscale_serve_url "$ts_ok")" = "https://pi-cell-2.tail31cb1d.ts.net" ] && echo 0 || echo 1)"
+
+# T16: Tailscale Serve probe fails closed on offline, wrong-port, non-https, and missing server-runtime.json
+ts_off="$(HOME="$H" T3CODE_HOME="$H/.t3" T3_STUB_LOG="$STUB_LOG" T3_STUB_REACH=0 T3_STUB_LAN=0 TS_STUB_MODE=offline PATH="$BIN:$PATH" \
+  bash "$SUT" --probe --json 2>/dev/null)"; ts_off_rc=$?
+ts_wp="$(HOME="$H" T3CODE_HOME="$H/.t3" T3_STUB_LOG="$STUB_LOG" T3_STUB_REACH=0 T3_STUB_LAN=0 TS_STUB_MODE=wrong-port PATH="$BIN:$PATH" \
+  bash "$SUT" --probe --json 2>/dev/null)"; ts_wp_rc=$?
+ts_nh="$(HOME="$H" T3CODE_HOME="$H/.t3" T3_STUB_LOG="$STUB_LOG" T3_STUB_REACH=0 T3_STUB_LAN=0 TS_STUB_MODE=non-https PATH="$BIN:$PATH" \
+  bash "$SUT" --probe --json 2>/dev/null)"; ts_nh_rc=$?
+rm -f "$H/.t3/userdata/server-runtime.json"
+ts_nr="$(HOME="$H" T3CODE_HOME="$H/.t3" T3_STUB_LOG="$STUB_LOG" T3_STUB_REACH=0 T3_STUB_LAN=0 TS_STUB_MODE=serve PATH="$BIN:$PATH" \
+  bash "$SUT" --probe --json 2>/dev/null)"; ts_nr_rc=$?
+ck "T16 Tailscale Serve fails closed on offline/wrong-port/non-https/missing-runtime (rcs=$ts_off_rc,$ts_wp_rc,$ts_nh_rc,$ts_nr_rc)" \
+  "$([ "$ts_off_rc" -eq 78 ] && [ "$(jsonf eligible "$ts_off")" = "false" ] && [ "$(jsonf tailscale_serve_reachable "$ts_off")" = "false" ] && \
+     [ "$ts_wp_rc" -eq 78 ] && [ "$(jsonf eligible "$ts_wp")" = "false" ] && [ "$(jsonf tailscale_serve_reachable "$ts_wp")" = "false" ] && \
+     [ "$ts_nh_rc" -eq 78 ] && [ "$(jsonf eligible "$ts_nh")" = "false" ] && [ "$(jsonf tailscale_serve_reachable "$ts_nh")" = "false" ] && \
+     [ "$ts_nr_rc" -eq 78 ] && [ "$(jsonf eligible "$ts_nr")" = "false" ] && [ "$(jsonf tailscale_serve_reachable "$ts_nr")" = "false" ] && echo 0 || echo 1)"
 
 echo
 echo "── results: $PASS passed, $FAIL failed ──"
