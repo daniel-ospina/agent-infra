@@ -59,8 +59,6 @@
     <string>com.eldato.lane-liveness</string>
     <key>ProgramArguments</key>
     <array>
-        <string>/usr/bin/env</string>
-        <string>python3</string>
         <string>{{HOME}}/.pi/agent/scripts/fleet/lane_liveness.py</string>
     </array>
     <key>EnvironmentVariables</key>

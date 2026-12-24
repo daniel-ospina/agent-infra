@@ -19,8 +19,6 @@
     <string>com.eldato.provider-latency-tripwire</string>
     <key>ProgramArguments</key>
     <array>
-        <string>/usr/bin/env</string>
-        <string>bash</string>
         <string>{{HOME}}/.pi/agent/scripts/checkout-hygiene/provider-latency-tripwire.sh</string>
     </array>
     <key>EnvironmentVariables</key>

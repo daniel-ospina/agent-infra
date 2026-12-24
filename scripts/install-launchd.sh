@@ -22,14 +22,17 @@
 #                         #427/#1719)
 #   {{AGENT_INFRA_PATH}}  this repo's MAIN checkout (env overrides; worktree-safe)
 #   {{TORTOISE_REPO}}     env, else ~/Documents/GitHub/tortoise, else sibling ../tortoise
-#   {{SWARM_ROOT}}        env only ("if present" — no auto-detect; canary is
-#                         skipped on machines without one)
+#   {{SWARM_ROOT}}        env only ("if present" — no auto-detect; kept for
+#                         custom templates — no shipped template uses it since
+#                         corruption-canary retired in #4966)
 #   {{SWARM_ENV_FILE}}    env, else $HOME/.swarm.env
 #   {{PYTHON_BIN}}        $SWARM_ROOT/.venv/bin/python, else `command -v python3`
+#                         (kept for custom templates; no shipped template uses it
+#                         since corruption-canary retired in #4966)
 #   {{PI_BIN_DIR}}        dirname of `command -v pi`, else /usr/local/bin
 #
 # A template that still contains an unresolved {{PLACEHOLDER}} is skipped with
-# a loud warning (e.g. corruption-canary on a machine with no swarm root).
+# a loud warning (e.g. ai-drainer on a machine with no AI_DRAINER_O).
 # A template whose script target does not resolve (broken symlink / missing
 # file) is a HARD FAILURE — a dead job must never be installed.
 #
@@ -192,7 +195,7 @@ resolve_env() {
             fi
         done
     fi
-    SWARM_ROOT="${SWARM_ROOT:-}"   # env-only: a machine with no swarm root has no canary job
+    SWARM_ROOT="${SWARM_ROOT:-}"   # env-only: kept for custom templates (no shipped template uses it since #4966)
     SWARM_ENV_FILE="${SWARM_ENV_FILE:-$HOME/.swarm.env}"
     if [ -x "${SWARM_ROOT:-}/.venv/bin/python" ]; then
         PYTHON_BIN="${PYTHON_BIN:-$SWARM_ROOT/.venv/bin/python}"
@@ -1235,7 +1238,7 @@ launcher_grant_root() {
 # a loud WARN. Refusing or deleting it would take a working daily reaper off the box.
 #
 # ⛔ AND ONLY EXECUTED PATHS ARE VERDICT-2; A TCC-PROTECTED DATA ARGUMENT WARNS. THREE shipped templates
-# pass `--repo {{TORTOISE_REPO}}` (plus `corruption-canary` passing `--root {{SWARM_ROOT}}`), and
+# pass `--repo {{TORTOISE_REPO}}` (and custom templates may pass `--root`), and
 # TORTOISE_REPO defaults to `~/Documents/GitHub/tortoise` on the documented box, so refusing data
 # arguments reddened the whole installer there: `install_job … || fail=1` → exit 1, and `sync.sh`
 # (`set -euo pipefail`, installer run unguarded) died before its cost-config and parity gates.

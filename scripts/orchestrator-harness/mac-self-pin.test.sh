@@ -53,8 +53,9 @@ printf '#!/usr/bin/env python3\nprint("cred")\n' > "$H/gh-cred.py"
 printf '#!/usr/bin/env bash\necho gh\n' > "$H/gh-rest/gh"
 printf '#!/usr/bin/env bash\necho ghlimit\n' > "$H/gh-limit/gh"
 chmod +x "$H"/*.sh "$H"/*.py "$H"/gh-rest/gh "$H"/gh-limit/gh
-# orch-pin-exec.sh is tracked 100644 (the plist invokes it via /bin/bash); preserve that mode so the
-# repair path is exercised, not masked by a fixture chmod.
+# The fixture forces a stale 0644 orch-pin-exec.sh (the pre-#4966 source mode, when the plist went
+# through /bin/bash); the repair path must restore the x bit it now needs as argv[0], so the fixture
+# chmod keeps that path exercised rather than masked.
 chmod 0644 "$H/orch-pin-exec.sh"
 ( cd "$R" && $G init -q -b main . && $G add -A && $G commit -q -m base && $G update-ref refs/remotes/origin/main HEAD ) >/dev/null 2>&1
 TARGET="$(git -C "$R" rev-parse origin/main)"

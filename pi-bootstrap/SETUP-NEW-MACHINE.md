@@ -41,8 +41,7 @@ It copies your models, agents, extensions, rules, skills, scripts, and **MCP con
 **Launchd agents (macOS):** setup.sh also installs the scheduled jobs via
 `scripts/install-launchd.sh` — the versioned plist templates in
 `templates/launchd/` (provider-latency-tripwire every 1h — the
-api.deepseek.com latency alert #424; corruption-canary every 15 min on swarm
-hosts). The installer is
+api.deepseek.com latency alert #424; and the fleet/cadence jobs). The installer is
 idempotent: renders → diffs vs the
 installed plist → skips when identical, reloads on change. Run
 `scripts/install-launchd.sh --status` to inspect; `--uninstall` to remove.
@@ -142,9 +141,10 @@ machine's pi instance.
 - **Launchd on a swarm host:** after the one-time setup, run the swarm
   bootstrap (`bash scripts/bootstrap.sh` in the swarm checkout) — it installs
   the 8 swarm daemons (its own installer) and delegates the agent-infra jobs
-  (corruption-canary) to `scripts/install-launchd.sh`, so the full fleet
-  converges. Order: `pi-bootstrap/setup.sh` →
-  swarm `bootstrap.sh` → `scripts/install-launchd.sh` (all idempotent).
+  to `scripts/install-launchd.sh`, so the full fleet converges. Order:
+  `pi-bootstrap/setup.sh` → swarm `bootstrap.sh` →
+  `scripts/install-launchd.sh` (all idempotent). (corruption-canary was
+  retired in #4966 — the swarm repo is deprecated.)
 - **What syncs:** skills, extensions, agents, models, settings, rules, the
   base MCP config (`templates/.mcp.base.json` → `~/.pi/agent/.mcp.json`), the
   `scripts/checkout-hygiene/` farm (real copies refreshed into

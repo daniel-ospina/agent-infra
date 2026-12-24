@@ -31,10 +31,11 @@
          that can resolve EMPTY", which is FALSE: `install-launchd.sh` has a dedicated PATH skip
          arm, measured to SKIP pi-cache-reap and lane-liveness when every PATH entry is
          unreadable. Round 25, P2 — a "role vs environment" dichotomy I substituted for it was
-         ALSO wrong: PYTHON_BIN is resolved from the installer's environment and DOES gate — it
-         is argv[0] of corruption-canary, measured to SKIP when neither the swarm venv nor a
-         python3 resolves.) So: names that CAN resolve empty gate the template — TORTOISE_REPO,
-         SWARM_ROOT, AI_*, and PYTHON_BIN when neither the swarm venv nor a python3 resolves —
+         ALSO wrong: PYTHON_BIN is resolved from the installer's environment and DOES gate (it
+         was argv[0] of corruption-canary, whose template was RETIRED with the swarm repo in
+         #4966; the placeholder stays in the installer's list for custom templates).) So: names
+         that CAN resolve empty gate the template — TORTOISE_REPO, SWARM_ROOT, AI_*, and
+         PYTHON_BIN when neither the swarm venv nor a python3 resolves —
          while HOME and PATH are rendered from the installer's own always-present values, so
          "always installed" holds for those three only while each of their names renders
          non-empty. This unit is gated on TORTOISE_REPO, which is the gate that matters here.
@@ -60,10 +61,12 @@
          installing a dead one, which is the correct verdict and the same one every farmed
          job gets.
          The interpreter is resolved BY THE WRAPPER (`python3` on PATH, then
-         /usr/bin/python3, then /usr/local/bin/python3), because this unit's
-         ProgramArguments names `/bin/bash` + the farmed wrapper and launchd gives a job
-         no PATH of its own. The installer's PYTHON_BIN placeholder is not used here —
-         it belongs to the units whose argv[0] IS the interpreter.
+         /usr/bin/python3, then /usr/local/bin/python3), because launchd gives a job no
+         PATH of its own. This unit's ProgramArguments names the farmed wrapper directly
+         as argv[0] (it carries a bash shebang and is executable, agent-infra#4966), so
+         Login Items shows `pr-doctor-machine.sh` instead of an anonymous `bash` row. The
+         installer's PYTHON_BIN placeholder is not used here — it belongs to the units
+         whose argv[0] IS the interpreter.
          ⛔ AND THAT NAME IS DELIBERATELY UN-BRACED (review round 23, P1). `install-launchd.sh`'s
          placeholder gate greps the RAW template — COMMENTS INCLUDED — so writing a braced
          placeholder token anywhere in this file, even while explaining that the placeholder
@@ -195,7 +198,6 @@
     <array>
         <!-- The FARMED wrapper (fleet_srcs), which reads the machine repo set (lib_srcs) and grades
              every repo in it. No repo is named in this argv — see the block above. -->
-        <string>/bin/bash</string>
         <string>{{HOME}}/.pi/agent/scripts/pr-doctor-machine.sh</string>
     </array>
     <key>EnvironmentVariables</key>

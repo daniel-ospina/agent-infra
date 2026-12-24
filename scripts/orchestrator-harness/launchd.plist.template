@@ -24,7 +24,9 @@
        seeded there, exactly as on a cell. -->
   <key>ProgramArguments</key>
   <array>
-    <string>/bin/bash</string>
+    <!-- The stable resolver ($O/orch-pin-exec.sh), a shebang script install.sh makes executable;
+         naming it directly as argv[0] makes macOS Login Items show `orch-pin-exec.sh` instead of an
+         anonymous `bash` row (agent-infra#4966). -->
     <string>__PROGRAM__</string>
   </array>
 

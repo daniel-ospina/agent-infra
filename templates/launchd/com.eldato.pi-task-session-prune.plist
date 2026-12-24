@@ -29,8 +29,6 @@
     <string>com.eldato.pi-task-session-prune</string>
     <key>ProgramArguments</key>
     <array>
-        <string>/usr/bin/env</string>
-        <string>bash</string>
         <string>{{HOME}}/.pi/agent/scripts/pi-task-session-prune.sh</string>
     </array>
     <key>EnvironmentVariables</key>

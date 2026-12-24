@@ -776,7 +776,7 @@ is_retired_unit() { # <stem> → 0 when the RETIRED manifest lists it
 # a box without those values the unit is installed by NOTHING — while the forward audit printed a bare
 # `✅ … ← scope:` for it, which reads as "installed". MEASURED on the shipped tree: on a cell,
 # `com.eldato.ai-multi-repo` is skipped for all three `{{AI_MULTI_REPO_*}}`, and
-# `templates/launchd/com.eldato.corruption-canary.plist` for `{{SWARM_ROOT}}` — the justification lived
+# `com.eldato.ai-drainer` for `{{AI_DRAINER_O}}`/`{{AI_DRAINER_STATE}}` — the justification lived
 # in a PR body, nowhere a machine or a later reader could check it. So the case is now a DECLARATION
 # (GATED) with three mechanical checks (§4b) and a completeness arm in the forward audit (§3).
 #

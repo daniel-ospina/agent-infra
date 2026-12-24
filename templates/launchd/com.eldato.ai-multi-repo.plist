@@ -80,7 +80,6 @@
     <string>com.eldato.ai-multi-repo</string>
     <key>ProgramArguments</key>
     <array>
-        <string>/bin/bash</string>
         <string>{{AGENT_INFRA_PATH}}/scripts/orchestrator-harness/multi-repo-controller.sh</string>
     </array>
     <key>EnvironmentVariables</key>

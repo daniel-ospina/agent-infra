@@ -20,7 +20,7 @@
 #   change → reload        template bump → reinstall + one new bootstrap
 #   bootstrap failure      shim FAILS bootstrap → installer exits 1, loud
 #   broken-target guard    missing script → refuse, exit 1, no install
-#   placeholder skip       no swarm root → canary skipped (exit 0), tripwire ok
+#   placeholder skip       env-only placeholder unset → template skipped (exit 0), tripwire ok
 #   temp-HOME guard (#446) HOME ≠ real home, no override → refuse install AND
 #                          --uninstall before any launchctl call (zero calls);
 #                          override + shim → isolated install proceeds
@@ -34,7 +34,7 @@
 #
 # Vehicle job for reload/fail/broken-target/status sections = the latency
 # tripwire (com.eldato.provider-latency-tripwire, StartInterval 3600); the
-# canary (StartInterval 900) is the swarm-root-conditional job.
+# env-only-placeholder-gated jobs (ai-drainer, ai-multi-repo) are skipped when unset.
 
 set -euo pipefail
 
@@ -159,7 +159,6 @@ mkfakehome() { # $1 = home dir
         mkstub "$1/.pi/agent/scripts/$f"
     done
     mkdir -p "$1/.pi/agent/scripts/checkout-hygiene"
-    mkstub "$1/.pi/agent/scripts/checkout-hygiene/corruption_canary.py"
     mkstub "$1/.pi/agent/scripts/checkout-hygiene/provider-latency-tripwire.sh"
     mkstub "$1/.pi/agent/scripts/checkout-hygiene/deepseek-balance-watch.sh"  # #476 poller
     # #373 fleet-cadence farm + #469 pi-session-reaper + #476 balance-watch
@@ -231,7 +230,7 @@ mkfakehome() { # $1 = home dir
 # the retirement pass has something to unload (mirrors real machines that
 # installed them pre-retirement — #432).
 seed_retired() { # $1 = home dir
-    for label in com.eldato.hub-state-check com.eldato.skill-lint-oracle; do
+    for label in com.eldato.hub-state-check com.eldato.skill-lint-oracle com.eldato.corruption-canary; do
         cat > "$1/Library/LaunchAgents/$label.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -331,7 +330,7 @@ set -e
 OUT1="$OUT"  # §1's own output. The all-shim PATH guard below reassigns $OUT, so a §1 assertion
              # that reads $OUT late in the section is reading a DIFFERENT run's log.
 assert_eq "$RC" "0" "fresh install exits 0"
-assert_contains "$OUT" "corruption-canary: installed + loaded" "corruption-canary installed on fresh machine"
+assert_not_contains "$OUT" "corruption-canary: installed + loaded" "retired corruption-canary NOT installed on fresh machine (#4966)"
 assert_contains "$OUT" "provider-latency-tripwire: installed + loaded" "provider-latency-tripwire installed on fresh machine"
 assert_contains "$OUT" "fleet-cost-weekly: installed + loaded" "fleet-cost-weekly installed on fresh machine (#373)"
 assert_contains "$OUT" "pi-session-reaper: installed + loaded" "pi-session-reaper installed on fresh machine (#469)"
@@ -341,7 +340,6 @@ assert_contains "$OUT" "lane-liveness: installed + loaded" "lane-liveness instal
 assert_contains "$OUT" "deepseek-balance-watch: installed + loaded" "deepseek-balance-watch installed on fresh machine (#476)"
 assert_contains "$OUT" "ci-runner-gate: installed + loaded" "ci-runner-gate installed on fresh machine (#1719)"
 assert_contains "$OUT" "pi-reap-orphans: installed + loaded" "pi-reap-orphans installed on fresh machine (#1142) — the reaper is SCHEDULED, not merely present"
-CANARY_INSTALLED="$HOME1/Library/LaunchAgents/com.eldato.corruption-canary.plist"
 TRIPWIRE_INSTALLED="$HOME1/Library/LaunchAgents/com.eldato.provider-latency-tripwire.plist"
 FLEET_INSTALLED="$HOME1/Library/LaunchAgents/com.eldato.fleet-cost-weekly.plist"
 REAPER_INSTALLED="$HOME1/Library/LaunchAgents/com.eldato.pi-session-reaper.plist"
@@ -384,9 +382,6 @@ assert_contains "$(installed_program_args "$OR_INSTALLED")" "$HOME1/.pi/agent/sc
     "objective-reminder plist execs the FARMED copy (#427/#2413)"
 assert_not_contains "$(installed_program_args "$OR_INSTALLED")" "$AGENT_INFRA_PATH/scripts/" \
     "…and does NOT exec the checkout path (#427/#2413)"
-assert_contains "$(cat "$CANARY_INSTALLED")" "$HOME1/swarm/.venv/bin/python" "canary plist rendered PYTHON_BIN"
-assert_contains "$(cat "$CANARY_INSTALLED")" "--root" "canary plist keeps --root"
-assert_contains "$(cat "$CANARY_INSTALLED")" "agent-infra-plist-version: 0.1.0" "canary template carries version marker"
 assert_contains "$(cat "$TRIPWIRE_INSTALLED")" "$HOME1/.pi/agent/scripts/checkout-hygiene/provider-latency-tripwire.sh" "tripwire plist rendered with fake HOME"
 assert_contains "$(cat "$TRIPWIRE_INSTALLED")" "agent-infra-plist-version: 0.1.0" "tripwire template carries version marker"
 assert_contains "$(cat "$FLEET_INSTALLED")" "$HOME1/.pi/agent/scripts/fleet-cost-weekly.sh" "fleet plist rendered with fake HOME (#373)"
@@ -453,7 +448,7 @@ assert_contains "$(cat "$LANE_INSTALLED")" "$HOME1/.pi/agent/scripts/fleet/lane_
 assert_not_contains "$(cat "$LANE_INSTALLED")" "$HOME1/.pi/agent/tools/fleet/lane_liveness.py" "lane-liveness plist does NOT point at the deprecated tools/fleet/ (#1277)"
 assert_contains "$(cat "$LANE_INSTALLED")" "PI_PID_IDENTITY_LIB" "lane-liveness plist pins the shared identity library"
 assert_contains "$(cat "$LANE_INSTALLED")" "$HOME1/.pi/agent/scripts/lib/pid-identity.sh" "lane-liveness plist pins the FARMED library (never ~/Documents)"
-assert_contains "$(cat "$LANE_INSTALLED")" "python3" "lane-liveness plist runs the python driver"
+assert_eq "$(installed_program_args "$LANE_INSTALLED" | head -1)" "$HOME1/.pi/agent/scripts/fleet/lane_liveness.py" "lane-liveness plist execs the python driver directly as argv[0] (#4966)"
 assert_contains "$(cat "$LANE_INSTALLED")" "StartInterval" "lane-liveness is interval-scheduled"
 assert_contains "$(cat "$LANE_INSTALLED")" "<integer>1800</integer>" "lane-liveness every 30 min (StartInterval 1800)"
 assert_contains "$(cat "$LANE_INSTALLED")" "agent-infra-plist-version: 0.1.0" "lane-liveness template carries version marker"
@@ -527,6 +522,21 @@ for tool in bash sh sed grep mktemp cmp cat dirname basename mkdir rm mv chmod a
 done
 ln -sfn "$T/bin/launchctl" "$SHIMONLY/launchctl"
 LOG_GUARD="$T/launchctl-emptypath.log"; : > "$LOG_GUARD"
+# Positive control — a template with no {{PATH}} must still install through the SAME run, or the
+# guard assertion below could pass because the run did nothing at all. Seeded into the fixture only
+# for this run and removed after: no shipped template is {{PATH}}-free since corruption-canary
+# retired (#4966).
+cat > "$TEMPLATES/com.eldato.nopath-control.plist" <<'PLIST'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key><string>com.eldato.nopath-control</string>
+    <key>ProgramArguments</key><array><string>{{HOME}}/.pi/agent/scripts/objective-reminder.sh</string></array>
+    <key>StartInterval</key><integer>3600</integer>
+</dict>
+</plist>
+PLIST
 set +e
 OUT="$(HOME="$HOME_GUARD" PATH="$SHIMONLY" FAKE_LAUNCHCTL_LOG="$LOG_GUARD" \
     TEMPLATES_DIR="$TEMPLATES" AGENTS_DIR="$HOME_GUARD/Library/LaunchAgents" \
@@ -541,11 +551,10 @@ assert_contains "$OUT" "SKIP com.tortoise.ci-runner-gate: unresolved placeholder
 [ ! -f "$HOME_GUARD/Library/LaunchAgents/com.tortoise.ci-runner-gate.plist" ] \
   && ok "no runner-gate plist installed while every rendered PATH was empty" \
   || bad "the runner-gate plist WAS installed with an empty PATH (the guard did not fire)"
-# Positive control — the one template with no {{PATH}} must still install through the SAME run, or
-# the two assertions above could pass because the run did nothing at all.
-[ -f "$HOME_GUARD/Library/LaunchAgents/com.eldato.corruption-canary.plist" ] \
-  && ok "control: the {{PATH}}-free canary still installs in that run (the guard is scoped to {{PATH}})" \
-  || bad "control: the canary did not install — that run proved nothing about the PATH guard"
+[ -f "$HOME_GUARD/Library/LaunchAgents/com.eldato.nopath-control.plist" ] \
+  && ok "control: the {{PATH}}-free fixture still installs in that run (the guard is scoped to {{PATH}})" \
+  || bad "control: the {{PATH}}-free fixture did not install — that run proved nothing about the PATH guard"
+rm -f "$TEMPLATES/com.eldato.nopath-control.plist" "$HOME_GUARD/Library/LaunchAgents/com.eldato.nopath-control.plist"
 assert_not_contains "$(installed_path "$TRIPWIRE_INSTALLED")" "/shims" "tripwire plist PATH carries no shim dir either (#1719)"
 [ -s "$TRIPWIRE_INSTALLED" ] && ok "tripwire plist exists (the PATH assertion above is not vacuous)" || bad "tripwire plist MISSING — the PATH assertion above cannot pass"
 # #432 — hub-state-check + skill-lint-oracle are RETIRED from launchd (their
@@ -569,9 +578,10 @@ assert_not_contains "$OUT1" "skill-lint-oracle: installed + loaded" "retired ora
 # (#2303) landed: the templates arrived, the pin did not. ⛔ IT WAS STALE AGAIN when this branch reached
 # it: the tree carries FOUR gated templates (branch-reaper #1787, worktree-reaper #1311,
 # worktree-hygiene #2047, pr-doctor #2303) and the pin still said 3, so this shard was red for a reason
-# no PR had anything to do with. The number of always-installable jobs is 13 since #2700 added
-# `com.eldato.worker-supply` (the repair-pool supply half: it needs only {{AGENT_INFRA_PATH}} +
-# {{PATH}} + {{HOME}}, so there is no tortoise gate to skip it on).
+# no PR had anything to do with. The number of always-installable jobs is 12 since #4966 retired
+# `com.eldato.corruption-canary` (it had been 13 since #2700 added `com.eldato.worker-supply` — the
+# repair-pool supply half: it needs only {{AGENT_INFRA_PATH}} + {{PATH}} + {{HOME}}, so there is no
+# tortoise gate to skip it on).
 BOOTSTRAP_COUNT1="$(grep -c 'launchctl bootstrap' "$LOG" || true)"  # grep -c exits 1 on ZERO matches; `set -e` would kill the run here
 GATED_TEMPLATES1=0
 GATED_INSTALLED1=0
@@ -671,7 +681,7 @@ else
     # invariant instead of relying on the exit code alone.
     assert_eq "$GATED_INSTALLED1" "$GATED_TEMPLATES1" "every {{TORTOISE_REPO}}-gated template installed, or none did"
 fi
-assert_eq "$BOOTSTRAP_COUNT1" "$((13 + GATED_INSTALLED1))" "fresh install bootstraps only active jobs (13 always-installable on a non-swarm host: corruption-canary + provider-latency-tripwire + fleet-cost-weekly + pi-session-reaper + balance-watch + pi-task-session-prune + pi-cache-reap + lane-liveness + objective-reminder + ci-runner-gate + the #1862-restored pi-reap-orphans + controller-watchdog (#2303) + worker-supply (#2700); pr-doctor is one of the FOUR {{TORTOISE_REPO}}-gated templates above, NOT always-installable, so a list that names it here is off by one the moment someone follows it)"
+assert_eq "$BOOTSTRAP_COUNT1" "$((12 + GATED_INSTALLED1))" "fresh install bootstraps only active jobs (12 always-installable on a non-swarm host: provider-latency-tripwire + fleet-cost-weekly + pi-session-reaper + balance-watch + pi-task-session-prune + pi-cache-reap + lane-liveness + objective-reminder + ci-runner-gate + the #1862-restored pi-reap-orphans + controller-watchdog (#2303) + worker-supply (#2700); corruption-canary retired in #4966; pr-doctor is one of the FOUR {{TORTOISE_REPO}}-gated templates above, NOT always-installable, so a list that names it here is off by one the moment someone follows it)"
 # #1949 (rebased onto #2006; re-keyed after review): name the two gated JOBS, so an ambient
 # `TORTOISE_REPO` fails with its cause instead of being absorbed by the derived count above.
 # ⛔ The guard must be `GATED_VISIBLE1` (derived from the FILESYSTEM), never `GATED_INSTALLED1`:
@@ -697,8 +707,10 @@ set -e
 assert_eq "$RC" "0" "installer with seeded retired jobs exits 0"
 assert_contains "$OUT" "com.eldato.hub-state-check: RETIRED (unloaded + removed)" "hub retired job unloaded + removed"
 assert_contains "$OUT" "com.eldato.skill-lint-oracle: RETIRED (unloaded + removed)" "oracle retired job unloaded + removed"
+assert_contains "$OUT" "com.eldato.corruption-canary: RETIRED (unloaded + removed)" "corruption-canary retired job unloaded + removed (#4966)"
 [ ! -f "$HOME2/Library/LaunchAgents/com.eldato.hub-state-check.plist" ] && ok "hub retired plist file gone" || bad "hub retired plist file gone"
 [ ! -f "$HOME2/Library/LaunchAgents/com.eldato.skill-lint-oracle.plist" ] && ok "oracle retired plist file gone" || bad "oracle retired plist file gone"
+[ ! -f "$HOME2/Library/LaunchAgents/com.eldato.corruption-canary.plist" ] && ok "corruption-canary retired plist file gone" || bad "corruption-canary retired plist file gone"
 set +e
 OUT="$(LOG="$LOG2" run_installer "$HOME2")"
 RC=$?
@@ -772,14 +784,12 @@ echo "── 3. Render determinism ───────────────
 # env must be byte-identical (same placeholder set → same output).
 render_twice() {
     local r1 r2
-    r1="$(HOME="$HOME2" TEMPLATES_DIR="$TEMPLATES" SWARM_ROOT="$HOME2/swarm" \
-        PYTHON_BIN="$HOME2/swarm/.venv/bin/python" \
-        sed -e "s|{{HOME}}|$HOME2|g" -e "s|{{PYTHON_BIN}}|$HOME2/swarm/.venv/bin/python|g" \
-            "$TEMPLATES/com.eldato.corruption-canary.plist" || true)"  # sed exits 2 on a missing template; `set -e` would kill the run here
-    r2="$(HOME="$HOME2" TEMPLATES_DIR="$TEMPLATES" SWARM_ROOT="$HOME2/swarm" \
-        PYTHON_BIN="$HOME2/swarm/.venv/bin/python" \
-        sed -e "s|{{HOME}}|$HOME2|g" -e "s|{{PYTHON_BIN}}|$HOME2/swarm/.venv/bin/python|g" \
-            "$TEMPLATES/com.eldato.corruption-canary.plist" || true)"
+    r1="$(HOME="$HOME2" TEMPLATES_DIR="$TEMPLATES" \
+        sed -e "s|{{HOME}}|$HOME2|g" \
+            "$TEMPLATES/com.eldato.objective-reminder.plist" || true)"  # sed exits 2 on a missing template; `set -e` would kill the run here
+    r2="$(HOME="$HOME2" TEMPLATES_DIR="$TEMPLATES" \
+        sed -e "s|{{HOME}}|$HOME2|g" \
+            "$TEMPLATES/com.eldato.objective-reminder.plist" || true)"
     # ⛔ An EMPTY render must never read as determinism: two failed reads hash to the same empty
     # string, so a missing template turned this into a vacuous ✅ (measured: the canary-removal run
     # printed `sed: can't read …` and then "same env → byte-identical render").
@@ -800,7 +810,6 @@ RC=$?
 set -e
 assert_eq "$RC" "0" "re-run exits 0"
 assert_contains "$OUT" "provider-latency-tripwire: unchanged (skip)" "tripwire job skipped when identical"
-assert_contains "$OUT" "corruption-canary: unchanged (skip)" "canary job skipped when identical"
 BOOTSTRAP_COUNT2="$(grep -c 'launchctl bootstrap' "$LOG" || true)"  # grep -c exits 1 on ZERO matches; `set -e` would kill the run here
 assert_eq "$BOOTSTRAP_COUNT2" "$BOOTSTRAP_COUNT1" "no reload on no-change"
 
@@ -992,8 +1001,7 @@ echo "── 7c. verify_targets: WHICH argument may refuse, and which resolution
 #     install instead of a SKIP of that one unit (the #3413 P1-A consequence: installer exit 1 →
 #     `sync.sh` under `set -e` dies before its cost-config and parity gates).
 #   * DATA argument under a TCC root — `--repo ~/Documents/GitHub/tortoise` is the DOCUMENTED DEFAULT
-#     of three shipped templates (plus `--root {{SWARM_ROOT}}` on the canary). RED if data arguments
-#     are refused again.
+#     of three shipped templates. RED if data arguments are refused again.
 #   * unreadable plist / no absolute target — RED if either becomes a pass.
 PROBE_DIR="$T/probe-templates"
 PROBE_HOME="$T/probe-home"
@@ -2415,24 +2423,25 @@ rm -rf "$PROBE_DIR"
 # Restore the farmed script so later tests install cleanly
 mkfakehome "$HOME1"
 
-echo "── 8. Placeholder skip (no swarm root) ───────────────────────────"
-# HOME2 without a swarm root: canary must be SKIPPED (loud, exit 0), tripwire
-# still installed. SWARM_ROOT is env-only in the installer — no auto-detect.
-rm -rf "$HOME2/swarm"
+echo "── 8. Placeholder skip (env-only placeholders unset) ─────────────"
+# The env-only-placeholder templates (ai-drainer, ai-multi-repo) must be
+# SKIPPED with a loud warning (exit 0) when their identity variables are
+# unset; the self-contained jobs still install.
 set +e
 # TORTOISE_REPO="" discards whatever the CALLER exported: an ambient value pointing at a broken
 # checkout made this run exit 1 and reddened "placeholder skip exits 0" on a dev box while CI stayed
 # green — the same host-dependence §1 was fixed for. (Empty, not unset: the installer then falls back
 # to its disk candidates, which are valid-or-absent and never this section's subject.)
 OUT="$(HOME="$HOME2" PATH="$T/bin:$PATH" FAKE_LAUNCHCTL_LOG="$LOG" TEMPLATES_DIR="$TEMPLATES" \
-    AGENTS_DIR="$HOME2/Library/LaunchAgents" SWARM_ROOT="" ELDATO_ALLOW_TEST_HOME=1 \
-    PYTHON_BIN="$HOME2/swarm/.venv/bin/python" TORTOISE_REPO="" \
-    bash "$INSTALLER" 2>&1)"
+    AGENTS_DIR="$HOME2/Library/LaunchAgents" ELDATO_ALLOW_TEST_HOME=1 \
+    AI_DRAINER_O="" AI_DRAINER_STATE="" AI_MULTI_REPO_SLUG="" AI_MULTI_REPO_REPO="" AI_MULTI_REPO_STATE="" \
+    TORTOISE_REPO="" bash "$INSTALLER" 2>&1)"
 RC=$?
 set -e
-assert_eq "$RC" "0" "placeholder skip exits 0 (non-swarm machine ok)"
-assert_contains "$OUT" "SKIP com.eldato.corruption-canary" "canary skipped without swarm root"
-assert_contains "$OUT" "provider-latency-tripwire: installed + loaded" "tripwire still installed without swarm"
+assert_eq "$RC" "0" "placeholder skip exits 0 (unset env-only identity placeholders are a designed SKIP)"
+assert_contains "$OUT" "SKIP com.eldato.ai-drainer" "ai-drainer skipped without its identity placeholders"
+assert_contains "$OUT" "SKIP com.eldato.ai-multi-repo" "ai-multi-repo skipped without its identity placeholders"
+assert_contains "$OUT" "provider-latency-tripwire: installed + loaded" "tripwire still installed beside a skipped job"
 
 echo "── 9. --status ───────────────────────────────────────────────────"
 # Template is at 3601; HOME1 tripwire is not installed (test 6 rollback + test
@@ -2447,7 +2456,7 @@ RC=$?
 set -e
 assert_eq "$RC" "1" "--status exits NON-ZERO when a DECLARED job is DRIFTED (a caveat with exit 0 is green)"
 assert_contains "$OUT" "provider-latency-tripwire: installed=loaded version=v0.1.0 (DRIFTED" "status flags drifted tripwire"
-assert_contains "$OUT" "corruption-canary: installed=loaded version=v0.1.0 (in sync)" "status reports canary in sync"
+assert_contains "$OUT" "pi-session-reaper: installed=loaded version=v0.1.0 (in sync)" "status reports an unaffected installed job in sync"
 assert_contains "$OUT" "Retired in this repo (no template; the next install unloads + removes each)" "status lists retired jobs"
 
 echo "── 10. --uninstall ───────────────────────────────────────────────"
@@ -2457,9 +2466,9 @@ RC=$?
 set -e
 assert_eq "$RC" "0" "--uninstall exits 0"
 assert_contains "$OUT" "provider-latency-tripwire: unloaded + removed" "tripwire removed"
-assert_contains "$OUT" "corruption-canary: unloaded + removed" "canary removed"
+assert_contains "$OUT" "pi-session-reaper: unloaded + removed" "reaper removed"
 [ ! -f "$TRIPWIRE_INSTALLED" ] && ok "tripwire file gone" || bad "tripwire file gone"
-[ ! -f "$CANARY_INSTALLED" ] && ok "canary file gone" || bad "canary file gone"
+[ ! -f "$REAPER_INSTALLED" ] && ok "reaper file gone" || bad "reaper file gone"
 set +e
 OUT="$(run_installer "$HOME1" --status)"
 set -e
@@ -2511,8 +2520,6 @@ if command -v plutil >/dev/null 2>&1; then
     # rendered output must lint too (fresh HOME render, after uninstall)
     OUT="$(run_installer "$HOME1" >/dev/null; plutil -lint "$TRIPWIRE_INSTALLED" >/dev/null 2>&1; echo $?)"
     assert_eq "$OUT" "0" "rendered+installed tripwire plist lints clean"
-    OUT="$(plutil -lint "$CANARY_INSTALLED" >/dev/null 2>&1; echo $?)"
-    assert_eq "$OUT" "0" "rendered+installed canary plist lints clean"
 else
     echo "  ⚠️  plutil not found — lint checks skipped"
 fi
@@ -2533,6 +2540,65 @@ if command -v python3 >/dev/null 2>&1; then
 else
     echo "  ⚠️  python3 not found — strict-parse check skipped"
 fi
+
+echo ""
+echo "── 12b. Login Items shows descriptive program names (#4966) ──"
+# macOS Login Items displays basename(ProgramArguments[0]) for legacy LaunchAgents. A template that
+# starts `/bin/bash` or `/usr/bin/env` therefore reads as an anonymous `bash`/`env` row. Every
+# non-TCC template must name its script directly; the TCC-pinned `tortoise/.venv/bin/python` jobs
+# stay EXACTLY as they are — macOS TCC binds ~/Documents access to that interpreter (#1311).
+if command -v python3 >/dev/null 2>&1; then
+    LOGIN_ITEMS_OUT="$(python3 - "$REPO_TEMPLATES" <<'PY'
+import glob, os, plistlib, sys
+root = sys.argv[1]
+bad = []
+tcc = []
+GENERIC = ("/bin/bash", "/bin/sh", "/usr/bin/env", "bash", "sh", "env", "python3")
+for f in sorted(glob.glob(os.path.join(root, "*.plist"))):
+    with open(f, "rb") as fh:
+        d = plistlib.load(fh)
+    pa = d.get("ProgramArguments") or []
+    if not pa:
+        bad.append(os.path.basename(f) + " has no ProgramArguments")
+        continue
+    a0 = pa[0]
+    if ".venv/bin/python" in a0 or "{{PY_BIN}}" in a0:
+        tcc.append((os.path.basename(f), a0))
+        continue
+    if a0 in GENERIC:
+        bad.append("%s still starts %s" % (os.path.basename(f), a0))
+    elif not (a0.endswith(".sh") or a0.endswith(".py")):
+        bad.append("%s argv[0] is not a script path: %s" % (os.path.basename(f), a0))
+print("TCC=%d" % len(tcc))
+print("OK" if not bad else "BAD=" + "; ".join(bad))
+PY
+)"
+    assert_contains "$LOGIN_ITEMS_OUT" "TCC=2" "the two top-level TCC-pinned templates are still the untouched .venv/bin/python jobs (#1311)"
+    assert_contains "$LOGIN_ITEMS_OUT" "OK" "every non-TCC top-level template names its script directly, not /bin/bash or /usr/bin/env"
+    assert_not_contains "$LOGIN_ITEMS_OUT" "BAD=" "no template still shows an anonymous bash/env row in Login Items"
+else
+    echo "  ⚠️  python3 not found — Login Items name check skipped"
+fi
+SUBDIR_TCC_BAD=""
+for _t in "$REPO_TEMPLATES"/*/*.plist; do
+    _a0="$(awk '/<key>ProgramArguments<\/key>/{f=1;next} f && /<string>/{sub(/.*<string>/,"");sub(/<\/string>.*/,"");print;exit}' "$_t")"
+    [ "$_a0" = "{{PY_BIN}}" ] || SUBDIR_TCC_BAD="$SUBDIR_TCC_BAD $(basename "$_t")"
+done
+[ -z "$SUBDIR_TCC_BAD" ] && ok "all sub-directory TCC-pinned templates still exec {{PY_BIN}} as argv[0] (#1311)" \
+    || bad "a sub-directory TCC-pinned template changed argv[0]:$SUBDIR_TCC_BAD"
+SCRIPT_TARGETS_BAD=""
+for _s in scripts/orchestrator-harness/ai-drainer.sh scripts/orchestrator-harness/multi-repo-controller.sh \
+          scripts/orchestrator-harness/watchdog-loop.sh scripts/checkout-hygiene/deepseek-balance-watch.sh \
+          scripts/fleet-cost-weekly.sh tools/fleet/lane_liveness.py scripts/objective-reminder.sh \
+          scripts/pi-cache-reap.sh scripts/pi-reap-orphans.sh scripts/pi-reap-idle.sh \
+          scripts/pi-task-session-prune.sh scripts/checkout-hygiene/provider-latency-tripwire.sh \
+          scripts/orchestrator-harness/worker-supply.sh scripts/ci_runner_gate.sh \
+          scripts/pr-doctor-machine.sh scripts/worktree-hygiene-sweep.sh; do
+    [ -x "$SCRIPT_DIR/../$_s" ] || SCRIPT_TARGETS_BAD="$SCRIPT_TARGETS_BAD $_s(no-x)"
+    head -1 "$SCRIPT_DIR/../$_s" | grep -qE '^#!.*(bash|python3)' || SCRIPT_TARGETS_BAD="$SCRIPT_TARGETS_BAD $_s(bad-shebang)"
+done
+[ -z "$SCRIPT_TARGETS_BAD" ] && ok "every script a direct-exec template targets is executable and carries a bash/python3 shebang" \
+    || bad "direct-exec template targets missing x bit or shebang:$SCRIPT_TARGETS_BAD"
 
 echo ""
 echo "── 13. worktree-reaper installs under the TCC-holding interpreter (#1311) ──"
@@ -3712,51 +3778,55 @@ assert_not_contains "$OUT" "com.tortoise.pr-doctor: NOT INSTALLED" "§18c ...and
 # provably cannot clear it, because the installer SKIPs that very template. MEASURED on round 9:
 # install with SWARM_ROOT set → `in sync` rc 0; unset SWARM_ROOT → `(DRIFTED …)` rc 1; run the printed
 # remedy → `SKIP … unresolved placeholder(s) {{SWARM_ROOT}}`, plist still installed, still `DRIFTED`
-# rc 1. The shipped arm hoists the predicate above the installed-check and names the state.
-SWARM_INSTALL_HOME="$T/swarm-install-home"; mkfakehome "$SWARM_INSTALL_HOME"
-run_swarm_install() { # $1 = SWARM_ROOT value
-    ( export HOME="$SWARM_INSTALL_HOME"
+# rc 1. The shipped arm hoists the predicate above the installed-check and names the state. (The
+# vehicle here is ai-drainer, whose identity placeholders are env-only since corruption-canary — the
+# SWARM_ROOT vehicle of the original measurement — was retired in #4966.)
+GATED_INSTALL_HOME="$T/gated-install-home"; mkfakehome "$GATED_INSTALL_HOME"
+run_gated_install() { # $1 = AI_DRAINER_O value, $2 = AI_DRAINER_STATE value
+    ( export HOME="$GATED_INSTALL_HOME"
       export PATH="$T/bin:$PATH"
       export FAKE_LAUNCHCTL_LOG="$LOG"
       export TEMPLATES_DIR="$TEMPLATES"
-      export AGENTS_DIR="$SWARM_INSTALL_HOME/Library/LaunchAgents"
+      export AGENTS_DIR="$GATED_INSTALL_HOME/Library/LaunchAgents"
       export ELDATO_ALLOW_TEST_HOME=1
-      export SWARM_ROOT="$1"
-      unset TORTOISE_REPO PYTHON_BIN
+      export AGENT_INFRA_PATH="$(cd "$SCRIPT_DIR/.." && pwd)"
+      export AI_DRAINER_O="$1" AI_DRAINER_STATE="$2"
+      unset TORTOISE_REPO PYTHON_BIN SWARM_ROOT
       bash "$INSTALLER" 2>&1 )
 }
-run_swarm_status_no_swarm() {
-    ( export HOME="$SWARM_INSTALL_HOME"
+run_gated_status_unset() {
+    ( export HOME="$GATED_INSTALL_HOME"
       export PATH="$T/bin:$PATH"
       export FAKE_LAUNCHCTL_LOG="$LOG"
       export TEMPLATES_DIR="$TEMPLATES"
-      export AGENTS_DIR="$SWARM_INSTALL_HOME/Library/LaunchAgents"
+      export AGENTS_DIR="$GATED_INSTALL_HOME/Library/LaunchAgents"
       export ELDATO_ALLOW_TEST_HOME=1
-      unset TORTOISE_REPO PYTHON_BIN SWARM_ROOT
+      export AGENT_INFRA_PATH="$(cd "$SCRIPT_DIR/.." && pwd)"
+      unset TORTOISE_REPO PYTHON_BIN SWARM_ROOT AI_DRAINER_O AI_DRAINER_STATE
       bash "$INSTALLER" --status 2>&1 )
 }
 set +e
-SWARM_INSTALL_RC_IGNORED=0
-run_swarm_install "$SWARM_INSTALL_HOME/swarm" >/dev/null 2>&1 || SWARM_INSTALL_RC_IGNORED=$?
+GATED_INSTALL_RC_IGNORED=0
+run_gated_install "$GATED_INSTALL_HOME/ai-o" "$GATED_INSTALL_HOME/ai-state" >/dev/null 2>&1 || GATED_INSTALL_RC_IGNORED=$?
 set -e
-assert_eq "$SWARM_INSTALL_RC_IGNORED" "0" "§18c2 fixture: the declared set installs with SWARM_ROOT resolved"
-[ -f "$SWARM_INSTALL_HOME/Library/LaunchAgents/com.eldato.corruption-canary.plist" ] \
-    && ok "§18c2 fixture: the canary installed while SWARM_ROOT resolved (so the arm below is not vacuous)" \
-    || bad "§18c2 fixture: the canary did NOT install — the installed-and-skippable row would be vacuous"
+assert_eq "$GATED_INSTALL_RC_IGNORED" "0" "§18c2 fixture: the declared set installs with the ai-drainer placeholders resolved"
+[ -f "$GATED_INSTALL_HOME/Library/LaunchAgents/com.eldato.ai-drainer.plist" ] \
+    && ok "§18c2 fixture: ai-drainer installed while its placeholders resolved (so the arm below is not vacuous)" \
+    || bad "§18c2 fixture: ai-drainer did NOT install — the installed-and-skippable row would be vacuous"
 set +e
-OUT="$(run_swarm_status_no_swarm)"; RC=$?
+OUT="$(run_gated_status_unset)"; RC=$?
 set -e
 assert_eq "$RC" "0" "§18c2 an INSTALLED job that stops qualifying is NOT a permanent red (rc 0)"
-assert_contains "$OUT" "com.eldato.corruption-canary: INSTALLED, but SKIPPED now" \
+assert_contains "$OUT" "com.eldato.ai-drainer: INSTALLED, but SKIPPED now" \
     "§18c2 ... it is named as installed-and-skipped, not silently clean"
 # ⛔ AND IT CARRIES A MARKER, NOT JUST PROSE (#1867 review, round 11). The only consumer that gates on
 # this verb — `fleet-schedule.py --verify` — counts MARKERS, so a row of plain words reached it as no
 # row at all and its verdict said the job set MATCHES while this copy is provably stale.
-assert_contains "$OUT" "⚠️ INSTALLED-SKIPPED   com.eldato.corruption-canary" \
+assert_contains "$OUT" "⚠️ INSTALLED-SKIPPED   com.eldato.ai-drainer" \
     "§18c2 ... with the ⚠️ INSTALLED-SKIPPED marker the verdict consumer counts"
-assert_not_contains "$OUT" "corruption-canary: installed=loaded version=v0.1.0 (DRIFTED" \
+assert_not_contains "$OUT" "ai-drainer: installed=loaded version=v0.1.0 (DRIFTED" \
     "§18c2 ... and NOT as DRIFTED with a 're-run installer' remedy that cannot clear it"
-rm -f "$SWARM_INSTALL_HOME/Library/LaunchAgents/com.eldato.corruption-canary.plist"
+rm -f "$GATED_INSTALL_HOME/Library/LaunchAgents/com.eldato.ai-drainer.plist"
 
 # ── 18d. THE DECLARED SET MUST BE READABLE OR THE ANSWER IS UNKNOWN (#1867 review, round 9) ──────
 # With an EMPTY declared set, "is this label declared?" is `no` for every label — so every installed

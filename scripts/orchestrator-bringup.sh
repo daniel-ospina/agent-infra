@@ -1111,8 +1111,8 @@ launchd_job_for_state_dir() {
     local flat args
     flat="$(tr '\n' ' ' < "$p" 2>/dev/null)"
     args="$(printf '%s' "$flat" | sed -n 's:.*<key>ProgramArguments</key>[[:space:]]*<array>\(.*\)</array>.*:\1:p')"
-    # The LAST <string> of the array is the program: every job in this fleet is `/bin/bash <script>`,
-    # and a job with no ProgramArguments is not one of ours.
+    # The FIRST non-interpreter token is the program (jobs may exec a script directly, #4966, or an
+    # old `/bin/bash <script>` shape), and a job with no ProgramArguments is not one of ours.
     # ⛔ THE FIRST non-interpreter token (agent-infra#2231 follow-up): the program is now
     # `<pin>/<entry>`, which is NOT under $O, so a `case "$prog" in "$O"/*)` filter made the installer's
     # own job INVISIBLE to this scan — and the two-jobs ambiguity refusal below then never fired, so

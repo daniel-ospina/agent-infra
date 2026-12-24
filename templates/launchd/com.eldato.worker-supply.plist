@@ -83,7 +83,6 @@
     <string>com.eldato.worker-supply</string>
     <key>ProgramArguments</key>
     <array>
-        <string>/bin/bash</string>
         <string>{{HOME}}/.pi/agent/scripts/orchestrator-harness/worker-supply.sh</string>
         <string>--loop</string>
     </array>
