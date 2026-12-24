@@ -714,7 +714,7 @@ media-holders.sh merge-one.sh merge-rate.sh merge-reminder.py merged-not-closed.
 nochk-resolve.py nonblocking-dispatch.sh orch-loop.sh orch-pin-exec.sh orphaned-harness.sh park-human.sh pi-done-not-exited.py plist-program.sh
 pr-owner-liveness.sh pr-sickness.sh pr-state.sh provision-lane-registry.py rail-refusal.sh refresh-candidates.sh repo-authority.sh
 repo-target.sh report.sh reviewer-preflight.sh runner_autoscale.py selftest.sh spawn-gate.sh stall-fix.sh
-uv-env.sh verify-landing-chain.sh worker-terminal.sh wt-lifecycle.sh
+t3-lane-dispatch.sh uv-env.sh verify-landing-chain.sh worker-terminal.sh wt-lifecycle.sh
 "
 # derive_harness_dir_census <repo-root> -> `scripts/orchestrator-harness/<n>`, one per line, sorted.
 # TESTS ARE NOT MEMBERS: the farm never ships them (`landability.test.sh`/`rail-bg.test.sh` are excluded the

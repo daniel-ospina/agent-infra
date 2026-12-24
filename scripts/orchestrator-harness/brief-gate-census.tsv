@@ -73,6 +73,7 @@ scripts/orchestrator-harness/pr-sickness.test.sh	referencer	brief_gate_probe	sui
 scripts/orchestrator-harness/reviewer-preflight.test.sh	referencer	-	suite for the reviewer preflight; names the gate in its fixtures
 scripts/orchestrator-harness/selftest.sh	referencer	-	the harness selftest runs the gate's suite and names it
 scripts/orchestrator-harness/spawn-gate.sh	dispatcher	brief_gate_run	run_agent runs the gate before it spawns any writer — the seam every dispatcher above goes through
+scripts/orchestrator-harness/t3-lane-dispatch.sh	dispatcher	--check	the headed T3 cloud-lane dispatcher validates the authored brief in the foreground before launching
 scripts/orchestrator-harness/spawn-gate.test.sh	referencer	brief-gate.sh	suite; asserts the refusal codes the gate and its callers agree on
 scripts/orchestrator-harness/wip-rescue-exit.test.sh	referencer	-	suite; names the gate in its rescued-work fixture prose
 scripts/orchestrator-harness/worker-supply.sh	referencer	--check	the supervisor revalidates a cached brief with the gate's own `--check` before it spends a worker

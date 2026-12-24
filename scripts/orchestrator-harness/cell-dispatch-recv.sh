@@ -48,6 +48,8 @@
 #      declarer scan sees nothing here to claim.
 #
 # Subcommands: probe · stage-chunk · stage · launch · _run · verify
+# Optional `--surface headless|t3` routes cloud-cell launches through `t3-lane-dispatch.sh` (#4952)
+# without changing the default headless wire protocol (`RECV_PROTOCOL_VERSION` stays 1).
 set -u
 
 # ── the wire version. A host that speaks a different number is REFUSED before any mutation, so a
@@ -742,6 +744,7 @@ KIND=""
 PROVIDER=""
 MODEL=""
 SETTLE_S=""
+SURFACE=""
 MANIFEST=""
 BRIEF_PATH=""
 OPT_O=""
@@ -766,6 +769,7 @@ while [ $# -gt 0 ]; do
     --provider) PROVIDER="${2:-}"; shift 2 ;;
     --model) MODEL="${2:-}"; shift 2 ;;
     --settle-s) SETTLE_S="${2:-}"; shift 2 ;;
+    --surface) SURFACE="${2:-}"; shift 2 ;;
     --manifest) MANIFEST="${2:-}"; shift 2 ;;
     --brief-path) BRIEF_PATH="${2:-}"; shift 2 ;;
     --o) OPT_O="${2:-}"; shift 2 ;;
@@ -782,6 +786,13 @@ if ! _recv_validate_opt_paths; then
   _emit s:outcome "usage" s:detail "--o/--o-work must be absolute paths with no '..' and no shell metacharacters"
   exit 2
 fi
+case "${SURFACE:-headless}" in
+  headless|t3) ;;
+  *)
+    exec 3>&1 1>&2
+    _emit s:outcome "usage" s:detail "--surface must be headless or t3"
+    exit 2 ;;
+esac
 _RECV_O_ARG="$OPT_O"
 _RECV_OW_ARG="$OPT_OW"
 _recv_resolve
@@ -792,13 +803,35 @@ _recv_resolve
 # WHICH piece is missing rather than "the cell is broken".
 if [ "$SUB" = "probe" ]; then
   exec 3>&1 1>&2
-  _nd=""; _wtl=""; _lenv=""; _kg=""; _rt=""
+  _nd=""; _wtl=""; _lenv=""; _kg=""; _rt=""; _t3ld=""
+  _t3_ready=0; _t3_reason="t3-lane-dispatch.sh absent from the harness"
   if [ -n "${_RECV_HARNESS:-}" ]; then
     [ -f "$_RECV_HARNESS/nonblocking-dispatch.sh" ] && _nd="$_RECV_HARNESS/nonblocking-dispatch.sh"
     [ -f "$_RECV_HARNESS/wt-lifecycle.sh" ] && _wtl="$_RECV_HARNESS/wt-lifecycle.sh"
     [ -f "$_RECV_HARNESS/lane-env.sh" ] && _lenv="$_RECV_HARNESS/lane-env.sh"
     [ -f "$_RECV_HARNESS/key-gate.sh" ] && _kg="$_RECV_HARNESS/key-gate.sh"
     [ -f "$_RECV_HARNESS/repo-target.sh" ] && _rt="$_RECV_HARNESS/repo-target.sh"
+    if [ -f "$_RECV_HARNESS/t3-lane-dispatch.sh" ]; then
+      _t3ld="$_RECV_HARNESS/t3-lane-dispatch.sh"
+      _t3_probe_out="$(python3 - "$_t3ld" <<'PY'
+import json, subprocess, sys
+script = sys.argv[1]
+try:
+    cp = subprocess.run(["bash", script, "--probe", "--json"],
+                        capture_output=True, text=True, timeout=15)
+    raw = (cp.stdout or "").strip()
+    d = json.loads(raw) if raw else {}
+    elig = "1" if (cp.returncode == 0 and d.get("eligible") is True) else "0"
+    reason = str(d.get("reason") or ("" if elig == "1" else "t3 probe ineligible"))
+except Exception as exc:
+    elig = "0"
+    reason = "t3 probe failed: %s" % type(exc).__name__
+sys.stdout.write(elig + "\t" + " ".join(reason.split()))
+PY
+)" || _t3_probe_out="0	t3 probe helper failed"
+      _t3_ready="${_t3_probe_out%%	*}"
+      _t3_reason="${_t3_probe_out#*	}"
+    fi
   fi
   s_ok=0; _has_systemd_user && s_ok=1
   l_ok=0; _has_systemd_linger && l_ok=1
@@ -809,6 +842,8 @@ if [ "$SUB" = "probe" ]; then
         s:harness "$_RECV_HARNESS" \
         s:nonblocking_dispatch_path "$_nd" s:wt_lifecycle_path "$_wtl" \
         s:lane_env_path "$_lenv" s:key_gate_path "$_kg" s:repo_target_path "$_rt" \
+        s:t3_lane_dispatch_path "$_t3ld" \
+        bool:t3_headed_ready "$_t3_ready" s:t3_headed_reason "$_t3_reason" \
         s:agent_infra_path "${AGENT_INFRA_PATH:-}" \
         bool:has_systemd_user "$s_ok" bool:has_systemd_linger "$l_ok" bool:has_tmux "$t_ok" \
         s:hostname "$hn" s:self "$SELF_ABS"
@@ -971,7 +1006,81 @@ PY
   rm -rf "$DSTATE/chunks" 2>/dev/null || true
   _sz="${_sres#OK	}"; _sz="${_sz%%	*}"
 
-  # ── 2. the worktree ─────────────────────────────────────────────────────────────────────────
+  # ── 2. the worktree (or headed T3 project pre-check when --surface t3) ──────────────────────
+  if [ "${SURFACE:-headless}" = "t3" ]; then
+    if [ -n "$WORKTREE" ] || [ -n "$REUSE_WT" ]; then
+      _emit s:outcome "usage" s:detail "--surface t3 forbids --worktree/--reuse-worktree (T3 creates the worktree from --base/--branch)"; exit 2
+    fi
+    if [ -z "$REPO" ] || [ -z "$BRANCH" ]; then
+      _emit s:outcome "usage" s:detail "--surface t3 requires --repo and --branch"; exit 2
+    fi
+    BASE="${BASE:-main}"
+    [ -f "$_RECV_HARNESS/repo-target.sh" ] || {
+      _emit s:outcome "cannot-verify" s:detail "repo-target.sh absent from the harness"; exit 78; }
+    # shellcheck source=/dev/null
+    . "$_RECV_HARNESS/repo-target.sh" || { _emit s:outcome "cannot-verify" s:detail "repo-target.sh unreadable"; exit 78; }
+    PRIMARY="$(_recv_find_repo "$REPO")"
+    if [ -z "$PRIMARY" ]; then
+      _emit s:outcome "repo-checkout-not-found" s:repo "$REPO" s:detail "no checkout under $CELL_HOME matches that repo slug"; exit 5
+    fi
+    if ! repo_target_assert "cell-dispatch $NAME" "$PRIMARY" "$REPO" >/dev/null 2>&1; then
+      _emit s:outcome "repo-target-refused" s:repo "$REPO" s:worktree "$PRIMARY" s:detail "the primary checkout's origin is not the requested repo"; exit 72
+    fi
+    [ -f "$_RECV_HARNESS/wt-lifecycle.sh" ] || {
+      _emit s:outcome "cannot-verify" s:detail "wt-lifecycle.sh absent from the harness"; exit 78; }
+    # shellcheck source=/dev/null
+    . "$_RECV_HARNESS/wt-lifecycle.sh" || { _emit s:outcome "cannot-verify" s:detail "wt-lifecycle.sh unreadable"; exit 78; }
+    _local_has=0
+    if git -C "$PRIMARY" rev-parse --verify --quiet "refs/heads/$BRANCH" >/dev/null 2>&1; then _local_has=1; fi
+    _remote_out="$(git -C "$PRIMARY" ls-remote --heads origin -- "refs/heads/$BRANCH" 2>/dev/null)"
+    _remote_rc=$?
+    _remote_has=0
+    [ -n "$_remote_out" ] && _remote_has=1
+    if [ "$_remote_rc" != 0 ]; then
+      _emit s:outcome "branch-existence-unmeasured" s:branch "$BRANCH" \
+            s:detail "the remote branch probe could not be read, so 'free' cannot be asserted"; exit 5
+    fi
+    if [ "$_local_has" = 1 ] || [ "$_remote_has" = 1 ]; then
+      _emit s:outcome "branch-exists" s:branch "$BRANCH" bool:local "$_local_has" bool:remote "$_remote_has"; exit 5
+    fi
+    git -C "$PRIMARY" fetch --quiet origin -- "+refs/heads/$BASE:refs/remotes/origin/$BASE" >/dev/null 2>&1 || {
+      _emit s:outcome "cannot-verify" s:detail "fetch of base '$BASE' failed"; exit 78; }
+    _remote_base="refs/remotes/origin/$BASE"
+    if ! git -C "$PRIMARY" rev-parse --verify --quiet "$_remote_base" >/dev/null 2>&1; then
+      _emit s:outcome "cannot-verify" s:detail "base '$BASE' does not resolve to a remote-tracking ref"; exit 78
+    fi
+    if ! wt_disk_admit "$PRIMARY" "$PRIMARY/.worktrees/$NAME"; then
+      case "${WT_RESULT:-}" in
+        *REFUSED-UNKNOWN*) _emit s:outcome "cannot-verify" s:detail "${WT_RESULT:-disk admission unmeasurable}"; exit 78 ;;
+        *) _emit s:outcome "disk-headroom" s:detail "${WT_RESULT:-disk admission refused}"; exit 77 ;;
+      esac
+    fi
+    _wt_identity_use "$PRIMARY"
+    if [ "$_WT_ID_TAG" != "OK" ]; then
+      _emit s:outcome "cannot-verify" s:worktree "$PRIMARY" s:detail "primary checkout identity unreadable: ${_WT_ID_REASON:-unknown}"; exit 78
+    fi
+    case "$_WT_ID_ORIGIN" in
+      unreadable:*)
+        _emit s:outcome "cannot-verify" s:worktree "$PRIMARY" s:detail "checkout repository destination unreadable: ${_WT_ID_ORIGIN#unreadable:}"; exit 78 ;;
+    esac
+    _j s:surface "t3" s:worktree "$PRIMARY" s:root "$_WT_ID_ROOT" s:gitdir "$_WT_ID_GD" \
+       s:state "$_WT_ID_STATE" s:head "$_WT_ID_HEAD" s:base "origin/$BASE" s:branch "$BRANCH" \
+       s:repo "$REPO" s:origin_hash "$_WT_ID_ORIGIN" \
+       > "$DSTATE/stage.json.new" 2>/dev/null || {
+      rm -f "$DSTATE/stage.json.new" 2>/dev/null || true
+      _emit s:outcome "cannot-verify" s:detail "could not serialise the t3 stage identity"; exit 78
+    }
+    chmod 600 "$DSTATE/stage.json.new" 2>/dev/null || true
+    if ! _replace_file "$DSTATE/stage.json.new" "$DSTATE/stage.json" 2>/dev/null; then
+      rm -f "$DSTATE/stage.json.new" 2>/dev/null || true
+      _emit s:outcome "cannot-verify" s:detail "could not install the t3 stage identity record"; exit 78
+    fi
+    _emit s:outcome "staged" s:surface "t3" s:brief_path "$BPATH" int:brief_bytes "$_sz" \
+          s:brief_sha256 "$BRIEF_SHA" s:worktree "$PRIMARY" s:worktree_outcome "t3-project-ready" \
+          s:base "origin/$BASE" s:branch "$BRANCH"
+    exit 0
+  fi
+
   WT="$WORKTREE"
   WT_OUTCOME="worktree-given"
   if [ -z "$WT" ]; then
@@ -1336,6 +1445,113 @@ if [ "$SUB" = "launch" ]; then
     PI_LANE_PROVIDER="$PROVIDER"; PI_LANE_MODEL="$MODEL"
     export PI_LANE_PROVIDER PI_LANE_MODEL
   fi
+  if [ "${SURFACE:-headless}" = "t3" ]; then
+    if [ ! -f "$DSTATE/stage.json" ] || [ -L "$DSTATE/stage.json" ]; then
+      _emit s:outcome "cannot-verify" s:detail "surface=t3 launch requires a staged identity record"; exit 78
+    fi
+    exec 4< <(python3 - "$DSTATE/stage.json" <<'PY'
+import json, sys
+try:
+    d = json.load(open(sys.argv[1]))
+except Exception:
+    d = {}
+for k in ("surface", "worktree", "base", "branch", "repo", "origin_hash"):
+    v = d.get(k)
+    sys.stdout.buffer.write(("" if v is None else str(v)).encode("utf-8") + b"\0")
+PY
+)
+    IFS= read -r -d '' T3S_SURF <&4 || true
+    IFS= read -r -d '' T3S_WT <&4 || true
+    IFS= read -r -d '' T3S_BASE <&4 || true
+    IFS= read -r -d '' T3S_BRANCH <&4 || true
+    IFS= read -r -d '' T3S_REPO <&4 || true
+    IFS= read -r -d '' T3S_ORIGIN <&4 || true
+    exec 4<&-
+    if [ "$T3S_SURF" != "t3" ] || [ -z "$T3S_WT" ] || [ -z "$T3S_BRANCH" ] || [ -z "$T3S_BASE" ]; then
+      _emit s:outcome "cannot-verify" s:detail "stage.json is not a valid surface=t3 record"; exit 78
+    fi
+    if [ -n "$BRANCH" ] && [ "$BRANCH" != "$T3S_BRANCH" ]; then
+      _emit s:outcome "repo-target-refused" s:branch "$BRANCH" s:detail "staged branch '$T3S_BRANCH' differs from launch branch '$BRANCH'"; exit 72
+    fi
+    T3LD_SH="${_RECV_HARNESS:-}/t3-lane-dispatch.sh"
+    if [ ! -f "$T3LD_SH" ]; then
+      _emit s:outcome "cannot-verify" s:detail "t3-lane-dispatch.sh absent from the harness"; exit 78
+    fi
+    MANIFEST_OUT="$DSTATE/manifest.json"
+    _j s:surface "t3" s:dispatch_id "$DISPATCH_ID" s:name "$NAME" s:worktree "$T3S_WT" \
+       s:brief "$BRIEF_PATH" s:base "$T3S_BASE" s:branch "$T3S_BRANCH" s:repo "$T3S_REPO" \
+       s:provider "${PI_LANE_PROVIDER:-}" s:model "${PI_LANE_MODEL:-}" s:kind "$KIND" \
+       s:o "$O" s:o_work "$O_WORK" s:harness "${_RECV_HARNESS:-}" s:cell_home "${CELL_HOME:-}" \
+       s:checkout_origin_hash "$T3S_ORIGIN" \
+       > "$MANIFEST_OUT.new" 2>/dev/null || { _emit s:outcome "cannot-verify" s:detail "could not serialise the t3 manifest"; exit 78; }
+    chmod 600 "$MANIFEST_OUT.new" 2>/dev/null || true
+    mv -f "$MANIFEST_OUT.new" "$MANIFEST_OUT" 2>/dev/null || { _emit s:outcome "cannot-verify" s:detail "could not install the t3 manifest"; exit 78; }
+
+    t3_argv=(--name "$NAME" --project "$T3S_WT" --brief "$BRIEF_PATH"
+             --base "$T3S_BASE" --branch "$T3S_BRANCH" --kind "$KIND" --o "$O" --json)
+    if [ -n "${PI_LANE_PROVIDER:-}" ] && [ -n "${PI_LANE_MODEL:-}" ]; then
+      t3_argv+=(--provider "$PI_LANE_PROVIDER" --model "$PI_LANE_MODEL")
+    fi
+    _t3_out="$(O="$O" O_WORK="$O_WORK" bash "$T3LD_SH" "${t3_argv[@]}" 2>"$DSTATE/dispatch.err")"
+    _t3_rc=$?
+    printf '%s\n' "$_t3_out" > "$DSTATE/dispatch.out" 2>/dev/null || true
+    _t3_now="$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || printf '')"
+    exec 4< <(python3 - "$_t3_out" <<'PY'
+import json, sys
+try:
+    raw = (sys.argv[1] or "").strip()
+    d = json.loads(raw[raw.find("{"):]) if "{" in raw else {}
+    if not isinstance(d, dict):
+        d = {}
+except Exception:
+    d = {}
+for k in ("threadId", "runId", "link", "refused", "detail"):
+    v = d.get(k)
+    sys.stdout.buffer.write(("" if v is None else str(v)).encode("utf-8") + b"\0")
+PY
+)
+    IFS= read -r -d '' T3_TID <&4 || true
+    IFS= read -r -d '' T3_RID <&4 || true
+    IFS= read -r -d '' T3_LINK <&4 || true
+    IFS= read -r -d '' T3_REF <&4 || true
+    IFS= read -r -d '' T3_DET <&4 || true
+    exec 4<&-
+    if [ "$_t3_rc" -eq 0 ] && [ -n "$T3_TID" ]; then
+      _j s:surface "t3" s:dispatch_id "$DISPATCH_ID" int:nb_rc 0 \
+         s:thread_id "$T3_TID" s:run_id "$T3_RID" s:thread_link "$T3_LINK" \
+         s:worktree "$T3S_WT" s:branch "$T3S_BRANCH" s:detach_backend "t3" \
+         s:started_at "$_t3_now" > "$DSTATE/state.json.new" 2>/dev/null || true
+      chmod 600 "$DSTATE/state.json.new" 2>/dev/null || true
+      mv -f "$DSTATE/state.json.new" "$DSTATE/state.json" 2>/dev/null || true
+      _lock_release; trap - EXIT
+      _emit s:outcome "launched" s:surface "t3" s:dispatch_id "$DISPATCH_ID" \
+            s:worktree "$T3S_WT" s:brief "$BRIEF_PATH" s:detach_backend "t3" \
+            s:thread_id "$T3_TID" s:run_id "$T3_RID" s:thread_link "$T3_LINK" \
+            bool:state_recorded 1
+      exit 0
+    fi
+    _ref_out="${T3_REF:-}"
+    if [ -z "$_ref_out" ]; then
+      case "$_t3_rc" in
+        2) _ref_out="usage" ;;
+        75) _ref_out="load-ceiling" ;;
+        77) _ref_out="disk-headroom" ;;
+        80) _ref_out="brief-refused" ;;
+        81) _ref_out="memory-refused" ;;
+        *) _ref_out="cannot-verify" ;;
+      esac
+    fi
+    _j s:surface "t3" s:dispatch_id "$DISPATCH_ID" int:nb_rc "$_t3_rc" \
+       s:error "$_ref_out" s:detail "${T3_DET:-t3-lane-dispatch exited $_t3_rc}" \
+       s:worktree "$T3S_WT" s:started_at "$_t3_now" > "$DSTATE/state.json.new" 2>/dev/null || true
+    chmod 600 "$DSTATE/state.json.new" 2>/dev/null || true
+    mv -f "$DSTATE/state.json.new" "$DSTATE/state.json" 2>/dev/null || true
+    _lock_release; trap - EXIT
+    _emit s:outcome "$_ref_out" s:surface "t3" s:dispatch_id "$DISPATCH_ID" \
+          int:gate_rc "$_t3_rc" s:detail "${T3_DET:-t3-lane-dispatch exited $_t3_rc}"
+    exit "$_t3_rc"
+  fi
+
   # ── CLEAN-ENV BOOTSTRAP (TOP LEVEL — see the note where the function would have been) ──────
   # 1. SAVE what the caller owns. `:-` EVERYWHERE: under `set -u` a bare `$OR` is an exit.
   _S_HOME="${HOME:-}"; _S_CELL="${CELL_HOME:-}"; _S_O="${O:-}"; _S_OW="${O_WORK:-}"
@@ -1720,6 +1936,113 @@ PY
     _emit s:outcome "cannot-verify" s:detail "the brief is not a regular file"; exit 78
   fi
 
+  if [ "${SURFACE:-headless}" = "t3" ]; then
+    if [ ! -f "$DSTATE/stage.json" ] || [ -L "$DSTATE/stage.json" ]; then
+      _emit s:outcome "cannot-verify" s:detail "surface=t3 launch requires a staged identity record"; exit 78
+    fi
+    exec 4< <(python3 - "$DSTATE/stage.json" <<'PY'
+import json, sys
+try:
+    d = json.load(open(sys.argv[1]))
+except Exception:
+    d = {}
+for k in ("surface", "worktree", "base", "branch", "repo", "origin_hash"):
+    v = d.get(k)
+    sys.stdout.buffer.write(("" if v is None else str(v)).encode("utf-8") + b"\0")
+PY
+)
+    IFS= read -r -d '' T3S_SURF <&4 || true
+    IFS= read -r -d '' T3S_WT <&4 || true
+    IFS= read -r -d '' T3S_BASE <&4 || true
+    IFS= read -r -d '' T3S_BRANCH <&4 || true
+    IFS= read -r -d '' T3S_REPO <&4 || true
+    IFS= read -r -d '' T3S_ORIGIN <&4 || true
+    exec 4<&-
+    if [ "$T3S_SURF" != "t3" ] || [ -z "$T3S_WT" ] || [ -z "$T3S_BRANCH" ] || [ -z "$T3S_BASE" ]; then
+      _emit s:outcome "cannot-verify" s:detail "stage.json is not a valid surface=t3 record"; exit 78
+    fi
+    if [ -n "$BRANCH" ] && [ "$BRANCH" != "$T3S_BRANCH" ]; then
+      _emit s:outcome "repo-target-refused" s:branch "$BRANCH" s:detail "staged branch '$T3S_BRANCH' differs from launch branch '$BRANCH'"; exit 72
+    fi
+    T3LD_SH="${_RECV_HARNESS:-}/t3-lane-dispatch.sh"
+    if [ ! -f "$T3LD_SH" ]; then
+      _emit s:outcome "cannot-verify" s:detail "t3-lane-dispatch.sh absent from the harness"; exit 78
+    fi
+    MANIFEST_OUT="$DSTATE/manifest.json"
+    _j s:surface "t3" s:dispatch_id "$DISPATCH_ID" s:name "$NAME" s:worktree "$T3S_WT" \
+       s:brief "$BRIEF_PATH" s:base "$T3S_BASE" s:branch "$T3S_BRANCH" s:repo "$T3S_REPO" \
+       s:provider "${PI_LANE_PROVIDER:-}" s:model "${PI_LANE_MODEL:-}" s:kind "$KIND" \
+       s:o "$O" s:o_work "$O_WORK" s:harness "${_RECV_HARNESS:-}" s:cell_home "${CELL_HOME:-}" \
+       s:checkout_origin_hash "$T3S_ORIGIN" \
+       > "$MANIFEST_OUT.new" 2>/dev/null || { _emit s:outcome "cannot-verify" s:detail "could not serialise the t3 manifest"; exit 78; }
+    chmod 600 "$MANIFEST_OUT.new" 2>/dev/null || true
+    mv -f "$MANIFEST_OUT.new" "$MANIFEST_OUT" 2>/dev/null || { _emit s:outcome "cannot-verify" s:detail "could not install the t3 manifest"; exit 78; }
+
+    t3_argv=(--name "$NAME" --project "$T3S_WT" --brief "$BRIEF_PATH"
+             --base "$T3S_BASE" --branch "$T3S_BRANCH" --kind "$KIND" --o "$O" --json)
+    if [ -n "${PI_LANE_PROVIDER:-}" ] && [ -n "${PI_LANE_MODEL:-}" ]; then
+      t3_argv+=(--provider "$PI_LANE_PROVIDER" --model "$PI_LANE_MODEL")
+    fi
+    _t3_out="$(O="$O" O_WORK="$O_WORK" bash "$T3LD_SH" "${t3_argv[@]}" 2>"$DSTATE/dispatch.err")"
+    _t3_rc=$?
+    printf '%s\n' "$_t3_out" > "$DSTATE/dispatch.out" 2>/dev/null || true
+    _t3_now="$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || printf '')"
+    exec 4< <(python3 - "$_t3_out" <<'PY'
+import json, sys
+try:
+    raw = (sys.argv[1] or "").strip()
+    d = json.loads(raw[raw.find("{"):]) if "{" in raw else {}
+    if not isinstance(d, dict):
+        d = {}
+except Exception:
+    d = {}
+for k in ("threadId", "runId", "link", "refused", "detail"):
+    v = d.get(k)
+    sys.stdout.buffer.write(("" if v is None else str(v)).encode("utf-8") + b"\0")
+PY
+)
+    IFS= read -r -d '' T3_TID <&4 || true
+    IFS= read -r -d '' T3_RID <&4 || true
+    IFS= read -r -d '' T3_LINK <&4 || true
+    IFS= read -r -d '' T3_REF <&4 || true
+    IFS= read -r -d '' T3_DET <&4 || true
+    exec 4<&-
+    if [ "$_t3_rc" -eq 0 ] && [ -n "$T3_TID" ]; then
+      _j s:surface "t3" s:dispatch_id "$DISPATCH_ID" int:nb_rc 0 \
+         s:thread_id "$T3_TID" s:run_id "$T3_RID" s:thread_link "$T3_LINK" \
+         s:worktree "$T3S_WT" s:branch "$T3S_BRANCH" s:detach_backend "t3" \
+         s:started_at "$_t3_now" > "$DSTATE/state.json.new" 2>/dev/null || true
+      chmod 600 "$DSTATE/state.json.new" 2>/dev/null || true
+      mv -f "$DSTATE/state.json.new" "$DSTATE/state.json" 2>/dev/null || true
+      _lock_release; trap - EXIT
+      _emit s:outcome "launched" s:surface "t3" s:dispatch_id "$DISPATCH_ID" \
+            s:worktree "$T3S_WT" s:brief "$BRIEF_PATH" s:detach_backend "t3" \
+            s:thread_id "$T3_TID" s:run_id "$T3_RID" s:thread_link "$T3_LINK" \
+            bool:state_recorded 1
+      exit 0
+    fi
+    _ref_out="${T3_REF:-}"
+    if [ -z "$_ref_out" ]; then
+      case "$_t3_rc" in
+        2) _ref_out="usage" ;;
+        75) _ref_out="load-ceiling" ;;
+        77) _ref_out="disk-headroom" ;;
+        80) _ref_out="brief-refused" ;;
+        81) _ref_out="memory-refused" ;;
+        *) _ref_out="cannot-verify" ;;
+      esac
+    fi
+    _j s:surface "t3" s:dispatch_id "$DISPATCH_ID" int:nb_rc "$_t3_rc" \
+       s:error "$_ref_out" s:detail "${T3_DET:-t3-lane-dispatch exited $_t3_rc}" \
+       s:worktree "$T3S_WT" s:started_at "$_t3_now" > "$DSTATE/state.json.new" 2>/dev/null || true
+    chmod 600 "$DSTATE/state.json.new" 2>/dev/null || true
+    mv -f "$DSTATE/state.json.new" "$DSTATE/state.json" 2>/dev/null || true
+    _lock_release; trap - EXIT
+    _emit s:outcome "$_ref_out" s:surface "t3" s:dispatch_id "$DISPATCH_ID" \
+          int:gate_rc "$_t3_rc" s:detail "${T3_DET:-t3-lane-dispatch exited $_t3_rc}"
+    exit "$_t3_rc"
+  fi
+
   # ── CLEAN-ENV BOOTSTRAP (TOP LEVEL — see the note where the function would have been) ──────
   # 1. SAVE what the caller owns. `:-` EVERYWHERE: under `set -u` a bare `$OR` is an exit.
   _S_HOME="${HOME:-}"; _S_CELL="${CELL_HOME:-}"; _S_O="${O:-}"; _S_OW="${O_WORK:-}"
@@ -1921,7 +2244,8 @@ mf = load(sys.argv[3])
 unit = st.get("unit_or_session") or sp.get("unit_or_session") or ""
 backend = st.get("detach_backend") or sp.get("detach_backend") or ""
 for v in (st.get("nb_rc"), st.get("pid"), st.get("worktree"), st.get("started_at"), unit, backend,
-          mf.get("dispatch_id"), mf.get("name")):
+          mf.get("dispatch_id"), mf.get("name"), st.get("surface") or mf.get("surface") or "headless",
+          st.get("thread_id") or "", st.get("thread_link") or ""):
     sys.stdout.buffer.write(("" if v is None else str(v)).encode() + b"\0")
 PY
 )
@@ -1933,6 +2257,9 @@ PY
   IFS= read -r -d '' V_BACKEND <&4 || true
   IFS= read -r -d '' V_MAN_ID <&4 || true
   IFS= read -r -d '' V_MAN_NAME <&4 || true
+  IFS= read -r -d '' V_SURFACE <&4 || true
+  IFS= read -r -d '' V_TID <&4 || true
+  IFS= read -r -d '' V_TLINK <&4 || true
   exec 4<&-
 
   # ⛔ BOTH BINDINGS OR NONE. A dispatch id that does not match its own manifest, or a `--name` that
@@ -1953,6 +2280,78 @@ are keyed by name, so describing them here would report another lane's run"
   fi
   # From here on the flat reads use the MANIFEST's spelling, which is now proven equal to the argument.
   if [ -n "$V_MAN_NAME" ]; then NAME="$V_MAN_NAME"; fi
+
+  if [ "${V_SURFACE:-headless}" = "t3" ]; then
+    T3LD_SH="${_RECV_HARNESS:-}/t3-lane-dispatch.sh"
+    if [ ! -f "$T3LD_SH" ]; then
+      _emit s:outcome "inconclusive" s:surface "t3" bool:manifest_found 1 \
+            s:dispatch_id "$DISPATCH_ID" s:name "$NAME" s:thread_id "$V_TID" s:thread_link "$V_TLINK" \
+            s:detail "t3-lane-dispatch.sh absent from the harness"
+      exec 3>&-; exit 0
+    fi
+    _t3_st="$(O="$O" bash "$T3LD_SH" --status "$NAME" --o "$O" --json 2>/dev/null || printf '')"
+    exec 4< <(python3 - "$_t3_st" <<'PY'
+import json, sys
+try:
+    raw = (sys.argv[1] or "").strip()
+    d = json.loads(raw[raw.find("{"):]) if "{" in raw else {}
+    if not isinstance(d, dict):
+        d = {}
+except Exception:
+    d = {}
+for k in ("status", "threadId", "link", "worktreePath", "waitingForInput"):
+    v = d.get(k)
+    if isinstance(v, bool):
+        sys.stdout.buffer.write((b"1" if v else b"0") + b"\0")
+    else:
+        sys.stdout.buffer.write(("" if v is None else str(v)).encode("utf-8") + b"\0")
+PY
+)
+    IFS= read -r -d '' T3V_ST <&4 || true
+    IFS= read -r -d '' T3V_TID <&4 || true
+    IFS= read -r -d '' T3V_LINK <&4 || true
+    IFS= read -r -d '' T3V_WT <&4 || true
+    IFS= read -r -d '' T3V_WAIT <&4 || true
+    exec 4<&-
+    [ -n "$T3V_TID" ] || T3V_TID="$V_TID"
+    [ -n "$T3V_LINK" ] || T3V_LINK="$V_TLINK"
+    [ -n "$T3V_WT" ] || T3V_WT="$V_WT"
+    [ -n "$T3V_WAIT" ] || T3V_WAIT="0"
+    _v_nbrc_out="$(case "$V_NBRC" in ''|*[!0-9-]*) printf 'null' ;; *) printf '%s' "$V_NBRC" ;; esac)"
+    case "${T3V_ST:-unknown}" in
+      running|needs_input)
+        _emit s:outcome "run-live" s:surface "t3" s:dispatch_id "$DISPATCH_ID" s:name "$NAME" \
+              s:worktree "$T3V_WT" raw:nb_rc "$_v_nbrc_out" s:detach_backend "t3" \
+              s:thread_id "$T3V_TID" s:thread_link "$T3V_LINK" \
+              bool:waiting_for_input "$T3V_WAIT" s:t3_status "$T3V_ST" \
+              bool:agent_started 1 bool:agent_ran 1 bool:manifest_found 1 s:started_at "$V_STARTED"
+        ;;
+      completed)
+        _emit s:outcome "run-terminal" s:surface "t3" s:dispatch_id "$DISPATCH_ID" s:name "$NAME" \
+              s:worktree "$T3V_WT" raw:nb_rc "$_v_nbrc_out" s:worker_rc "0" s:detach_backend "t3" \
+              s:thread_id "$T3V_TID" s:thread_link "$T3V_LINK" \
+              bool:waiting_for_input "$T3V_WAIT" s:t3_status "$T3V_ST" \
+              bool:pid_alive 0 bool:detach_alive 0 bool:agent_started 1 bool:agent_ran 1 \
+              bool:manifest_found 1 s:started_at "$V_STARTED"
+        ;;
+      failed)
+        _emit s:outcome "run-terminal" s:surface "t3" s:dispatch_id "$DISPATCH_ID" s:name "$NAME" \
+              s:worktree "$T3V_WT" raw:nb_rc "$_v_nbrc_out" s:worker_rc "1" s:detach_backend "t3" \
+              s:thread_id "$T3V_TID" s:thread_link "$T3V_LINK" \
+              bool:waiting_for_input "$T3V_WAIT" s:t3_status "$T3V_ST" \
+              bool:pid_alive 0 bool:detach_alive 0 bool:agent_started 1 bool:agent_ran 1 \
+              bool:manifest_found 1 s:started_at "$V_STARTED"
+        ;;
+      *)
+        _emit s:outcome "inconclusive" s:surface "t3" s:dispatch_id "$DISPATCH_ID" s:name "$NAME" \
+              s:worktree "$T3V_WT" raw:nb_rc "$_v_nbrc_out" s:detach_backend "t3" \
+              s:thread_id "$T3V_TID" s:thread_link "$T3V_LINK" \
+              bool:waiting_for_input "$T3V_WAIT" s:t3_status "${T3V_ST:-unknown}" \
+              bool:manifest_found 1 s:started_at "$V_STARTED"
+        ;;
+    esac
+    exec 3>&-; exit 0
+  fi
 
   # ⛔ AN UNREADABLE STATUS IS *UNKNOWN*, NOT A NUMBER. Substituting a refusal code here would let this
   # file DECLARE an exit code it does not own — `spawn-gate.test.sh`'s namespace scan rightly refuses a
