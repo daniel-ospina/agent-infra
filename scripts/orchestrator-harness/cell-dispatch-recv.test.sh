@@ -2358,6 +2358,10 @@ case "${1:-}" in
     printf '{"surface":"t3","name":"%s","threadId":"%s","runId":"run:4952","link":"https://app.t3.codes/t/4952","worktreePath":"/tmp/wt-4952","waitingForInput":true,"status":"needs_input"}\n' "${2:-}" "${T3_STUB_TID:-mcp:4952}"
     exit 0 ;;
   *)
+    if [ "${T3_STUB_EMPTY_TID:-0}" = "1" ]; then
+      printf '{}\n'
+      exit 0
+    fi
     printf '{"surface":"t3","name":"headed-1","threadId":"mcp:4952","runId":"run:4952","link":"https://app.t3.codes/t/4952"}\n'
     exit 0 ;;
 esac
@@ -2423,6 +2427,35 @@ _t3_verg="$(CELL_HOME="$T3R/cell" RECV_HARNESS_DIR="$T3R/h" O="$T3R/o" T3_STUB_T
 ck "T4952g surface=t3 verify refuses cross-run flat-file threadId mismatch (rc=$_t3_verg_rc)" \
   "$([ "$_t3_verg_rc" -eq 0 ] && [ "$(jsonf outcome "$_t3_verg")" = "inconclusive" ] && \
      [ "$(jsonf thread_id_mismatch "$_t3_verg")" = "True" ] && echo 0 || echo 1)"
+
+_t3_didh="4952000011114444"
+_t3_stgh="$(CELL_HOME="$T3R/cell" RECV_HARNESS_DIR="$T3R/h" O="$T3R/o" \
+  bash "$RECV" stage --surface t3 --dispatch-id "$_t3_didh" --name headed-h \
+  --brief-sha256 "$_t3_sha" --brief-gz-b64 "$_t3_b64" \
+  --repo daniel-ospina/demo --branch feat/4952-t3h --base main 2>/dev/null)"
+_t3_bph="$(jsonf brief_path "$_t3_stgh")"
+_t3_wth="$(jsonf worktree "$_t3_stgh")"
+_t3_lchh="$(CELL_HOME="$T3R/cell" RECV_HARNESS_DIR="$T3R/h" O="$T3R/o" T3_STUB_EMPTY_TID=1 \
+  bash "$RECV" launch --surface t3 --dispatch-id "$_t3_didh" --name headed-h \
+  --worktree "$_t3_wth" --brief-path "$_t3_bph" --branch feat/4952-t3h 2>/dev/null)"; _t3_lchh_rc=$?
+ck "T4952h surface=t3 launch with rc=0 and no threadId fails closed rc=78 cannot-verify (rc=$_t3_lchh_rc)" \
+  "$([ "$_t3_lchh_rc" -eq 78 ] && [ "$(jsonf outcome "$_t3_lchh")" = "cannot-verify" ] && \
+     [ "$(jsonf gate_rc "$_t3_lchh")" = "78" ] && echo 0 || echo 1)"
+
+_t3_didi="4952000011115555"
+_t3_stgi="$(CELL_HOME="$T3R/cell" RECV_HARNESS_DIR="$T3R/h" O="$T3R/o" \
+  bash "$RECV" stage --surface t3 --dispatch-id "$_t3_didi" --name headed-i \
+  --brief-sha256 "$_t3_sha" --brief-gz-b64 "$_t3_b64" \
+  --repo daniel-ospina/demo --branch feat/4952-t3i --base main 2>/dev/null)"
+_t3_bpi="$(jsonf brief_path "$_t3_stgi")"
+_t3_wti="$(jsonf worktree "$_t3_stgi")"
+ln -s "$T3R/b.md" "$T3R/o/bg/headed-i.t3.json"
+_t3_lchi="$(CELL_HOME="$T3R/cell" RECV_HARNESS_DIR="$T3R/h" O="$T3R/o" \
+  bash "$RECV" launch --surface t3 --dispatch-id "$_t3_didi" --name headed-i \
+  --worktree "$_t3_wti" --brief-path "$_t3_bpi" --branch feat/4952-t3i 2>/dev/null)"; _t3_lchi_rc=$?
+rm -f "$T3R/o/bg/headed-i.t3.json"
+ck "T4952i surface=t3 launch refuses symlinked flat t3 state record (rc=$_t3_lchi_rc)" \
+  "$([ "$_t3_lchi_rc" -eq 78 ] && [ "$(jsonf outcome "$_t3_lchi")" = "cannot-verify" ] && echo 0 || echo 1)"
 
 echo
 echo "── results: $PASS passed, $FAIL failed ──"

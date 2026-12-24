@@ -82,6 +82,9 @@ if argv == ["--version"]:
     print("t3 v0.1.16")
     raise SystemExit(0)
 if argv[:2] == ["status", "--json"]:
+    if os.environ.get("T3_STUB_NULL_SERVICE", "0") == "1":
+        print(json.dumps({"service": None, "lan": None}))
+        raise SystemExit(0)
     svc = os.environ.get("T3_STUB_SERVICE", "1") == "1"
     lan = os.environ.get("T3_STUB_LAN", "0") == "1"
     print(json.dumps({"service": {"installed": svc}, "lan": {"enabled": lan}}))
@@ -108,12 +111,13 @@ if argv[:2] == ["thread", "show"]:
     tid = argv[2]
     st = os.environ.get("T3_STUB_STATUS", "running")
     wait = os.environ.get("T3_STUB_WAITING", "0") == "1"
+    prc = "bad" if os.environ.get("T3_STUB_BAD_PENDING", "0") == "1" else (1 if wait else 0)
     print(json.dumps({
         "thread": {
             "threadId": tid,
             "status": st,
             "waitingForInput": wait,
-            "pendingRequestCount": 1 if wait else 0,
+            "pendingRequestCount": prc,
             "branch": "feat/4952-demo",
             "worktreePath": "/tmp/wt-4952",
             "link": "https://app.t3.codes/threads/11111111/mcp%3Aabc-123",
@@ -121,6 +125,8 @@ if argv[:2] == ["thread", "show"]:
         },
         "error": None,
     }))
+    if os.environ.get("T3_STUB_TRAILING", "0") == "1":
+        print("trailing diagnostic line")
     raise SystemExit(0)
 if argv[:2] == ["thread", "send"]:
     print(json.dumps({"sent": True, "threadId": argv[2], "messageLen": len(stdin_text)}))
@@ -193,8 +199,10 @@ assert starts[0]["stdin"] == open(sys.argv[2]).read()
 print("OK")
 PY
 )"
-ck "T6 launch normalizes deepseek->pi, passes brief on stdin, writes 0600 record and dispatch-log row (rc=$l_rc)" \
+mode_ok="$(python3 -c 'import os,stat,sys; print(oct(stat.S_IMODE(os.stat(sys.argv[1]).st_mode)))' "$O/bg/good-lane.t3.json" 2>/dev/null || printf '')"
+ck "T6 launch normalizes deepseek->pi, passes brief on stdin, writes 0600 record and dispatch-log row (rc=$l_rc mode=$mode_ok)" \
   "$([ "$l_rc" -eq 0 ] && [ "$norm_ok" = "OK" ] && [ -f "$O/bg/good-lane.t3.json" ] && \
+     [ "$mode_ok" = "0o600" ] && \
      [ "$(jsonf threadId "$l_out")" = "mcp:abc-123" ] && \
      [ "$(jsonf link "$l_out")" = "https://app.t3.codes/threads/11111111/mcp%3Aabc-123" ] && \
      grep -q 't3:mcp:abc-123' "$O/bg/dispatch-log.tsv" && echo 0 || echo 1)"
@@ -214,12 +222,21 @@ ck "T7 status classifies running/needs_input/completed/failed" \
 
 # T8: --send forwards message on stdin and --list lists recorded lanes
 MSG="$TMP/reply.txt"; printf 'Proceed with option A\n' > "$MSG"
+: > "$STUB_LOG"
 snd_out="$(HOME="$H" T3CODE_HOME="$H/.t3" T3_STUB_LOG="$STUB_LOG" O="$O" PATH="$BIN:$PATH" \
   bash "$SUT" --send good-lane "$MSG" --json 2>/dev/null)"; snd_rc=$?
+snd_stdin_ok="$(python3 - "$STUB_LOG" "$MSG" <<'PY'
+import json, sys
+rows = [json.loads(line) for line in open(sys.argv[1]) if line.strip()]
+sends = [r for r in rows if r["argv"][:2] == ["thread", "send"]]
+assert len(sends) == 1 and sends[0]["stdin"] == open(sys.argv[2]).read(), sends
+print("OK")
+PY
+)"
 lst_out="$(HOME="$H" T3CODE_HOME="$H/.t3" T3_STUB_LOG="$STUB_LOG" O="$O" PATH="$BIN:$PATH" \
   bash "$SUT" --list --json 2>/dev/null)"; lst_rc=$?
-ck "T8 --send forwards file and --list returns good-lane (rc=$snd_rc,$lst_rc)" \
-  "$([ "$snd_rc" -eq 0 ] && [ "$(jsonf sent "$snd_out")" = "true" ] && [ "$lst_rc" -eq 0 ] && \
+ck "T8 --send forwards file on stdin and --list returns good-lane (rc=$snd_rc,$lst_rc)" \
+  "$([ "$snd_rc" -eq 0 ] && [ "$snd_stdin_ok" = "OK" ] && [ "$(jsonf sent "$snd_out")" = "true" ] && [ "$lst_rc" -eq 0 ] && \
      python3 -c 'import json,sys; d=json.loads(sys.argv[1]); assert len(d)==1 and d[0]["name"]=="good-lane"' "$lst_out" && echo 0 || echo 1)"
 
 # T9: --fallback-headless delegates to nonblocking-dispatch.sh when cell ineligible
@@ -257,6 +274,20 @@ ld_out="$(HOME="$H" T3CODE_HOME="$H/.t3" T3_STUB_LOG="$STUB_LOG" O="$O" PATH="$B
   --branch feat/ld --json 2>/dev/null)"; ld_rc=$?
 ck "T12 MAX_LOAD=0 refuses rc=75 load-ceiling (rc=$ld_rc)" \
   "$([ "$ld_rc" -eq 75 ] && [ "$(jsonf refused "$ld_out")" = "load-ceiling" ] && echo 0 || echo 1)"
+
+# T13: null JSON keys in probe, non-numeric pendingRequestCount + trailing text in status, bad threadId
+p_null="$(HOME="$H" T3CODE_HOME="$H/.t3" T3_STUB_LOG="$STUB_LOG" T3_STUB_NULL_SERVICE=1 PATH="$BIN:$PATH" \
+  bash "$SUT" --probe --json 2>/dev/null)"; p_null_rc=$?
+s_tr="$(HOME="$H" T3CODE_HOME="$H/.t3" T3_STUB_LOG="$STUB_LOG" O="$O" PATH="$BIN:$PATH" \
+  T3_STUB_BAD_PENDING=1 T3_STUB_TRAILING=1 bash "$SUT" --status good-lane --json 2>/dev/null)"; s_tr_rc=$?
+printf '{"threadId":"--help","name":"bad-tid"}\n' > "$O/bg/bad-tid.t3.json"
+t_bad="$(HOME="$H" T3CODE_HOME="$H/.t3" T3_STUB_LOG="$STUB_LOG" O="$O" PATH="$BIN:$PATH" \
+  bash "$SUT" --status bad-tid --json 2>/dev/null)"; t_bad_rc=$?
+rm -f "$O/bg/bad-tid.t3.json"
+ck "T13 probe handles null service/lan, status handles bad pendingRequestCount+trailing text, bad threadId refused (rcs=$p_null_rc,$s_tr_rc,$t_bad_rc)" \
+  "$([ "$p_null_rc" -eq 78 ] && [ "$(jsonf eligible "$p_null")" = "false" ] && \
+     [ "$s_tr_rc" -eq 0 ] && [ "$(jsonf status "$s_tr")" = "running" ] && \
+     [ "$t_bad_rc" -eq 2 ] && [ "$(jsonf refused "$t_bad")" = "usage" ] && echo 0 || echo 1)"
 
 echo
 echo "── results: $PASS passed, $FAIL failed ──"

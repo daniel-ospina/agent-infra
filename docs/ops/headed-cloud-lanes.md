@@ -36,6 +36,8 @@ No T3 peer link (`cell → Mac` or `Mac → cell`) is required.
 bash scripts/orchestrator-harness/t3-lane-dispatch.sh --probe --json
 
 # Launch a headed lane (normalizes deepseek / deepseek-flash -> pi / deepseek/deepseek-flash)
+# Note: direct t3-lane-dispatch.sh takes `--base origin/main`, whereas
+# cell-dispatch-recv.sh stage --surface t3 takes `--base main` (it prepends `refs/remotes/origin/`).
 bash scripts/orchestrator-harness/t3-lane-dispatch.sh \
   --name lane-123 --project /home/cmux/tortoise --brief /path/to/brief.md \
   --base origin/main --branch feat/123-example --json

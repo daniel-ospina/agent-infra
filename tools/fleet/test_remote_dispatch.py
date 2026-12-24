@@ -915,3 +915,48 @@ def test_t3_verify_inconclusive_is_ambiguous_not_no_pid():
     assert code == rd.EXIT_AMBIGUOUS, payload
     assert payload["outcome"] == "AMBIGUOUS"
     assert payload["started"] == "unknown" and payload["retry_safe"] is False
+
+
+def test_surface_auto_picks_t3_when_ready_and_falls_back_on_worktree(cmux, tmp_path, monkeypatch):
+    monkeypatch.setenv("STUB_T3_READY", "1")
+    brief = tmp_path / "b.md"
+    brief.write_text(BRIEF)
+    p_t3, c_t3 = run_dispatch(_args(brief=str(brief), worktree=None,
+                                    repo="daniel-ospina/agent-infra", branch="feat/4952-auto",
+                                    surface="auto"))
+    assert c_t3 == rd.EXIT_OK and p_t3["surface"] == "t3", p_t3
+    p_wt, c_wt = run_dispatch(_args(brief=str(brief), worktree="/cell/repo/.worktrees/x",
+                                    surface="auto"))
+    assert c_wt == rd.EXIT_OK and p_wt["surface"] == "headless", p_wt
+    assert "worktree" in p_wt["t3_fallback_reason"]
+
+
+def test_surface_t3_forbids_reuse_worktree(cmux, tmp_path, monkeypatch):
+    monkeypatch.setenv("STUB_T3_READY", "1")
+    brief = tmp_path / "b.md"
+    brief.write_text(BRIEF)
+    payload, code = run_dispatch(_args(brief=str(brief), worktree=None, reuse_worktree=True,
+                                       repo="daniel-ospina/agent-infra", branch="feat/4952-r",
+                                       surface="t3"))
+    assert code == rd.EXIT_USAGE and payload["refused"] == "usage"
+    assert cmux.for_sub("probe") == []
+
+
+def test_t3_classify_propagates_thread_metadata():
+    did = "4952000011112222"
+    args = type("A", (), dict(box="pi-cell-1", name="lane-t3", dispatch_id=did, settle_s=2))()
+    payload, code = rd._classify(
+        args=args, dispatch_id=did,
+        resolved={"given": "pi-cell-1", "vm_id": "pi-cell-1"},
+        worktree="/cell/repo",
+        launch_payload={"outcome": "launched", "surface": "t3", "thread_id": "mcp:4952",
+                        "thread_link": "https://app.t3.codes/t/4952"},
+        launch_ran={},
+        verify_payload={"outcome": "run-live", "manifest_found": True, "nb_rc": 0, "surface": "t3",
+                        "waiting_for_input": True, "t3_status": "needs_input"},
+        settle_s=2, effective_surface="t3")
+    assert code == rd.EXIT_OK, payload
+    assert payload["thread_id"] == "mcp:4952"
+    assert payload["thread_link"] == "https://app.t3.codes/t/4952"
+    assert payload["waiting_for_input"] is True
+    assert payload["t3_status"] == "needs_input"

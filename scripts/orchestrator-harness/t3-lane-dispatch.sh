@@ -14,8 +14,33 @@
 # Bash 3.2 and macOS/Linux portable. Declares NO refusal constants (reuses spawn-gate.sh).
 set -u
 
+_T3LD_TMP=""
+_t3ld_cleanup() {
+  if [ -n "${_T3LD_TMP:-}" ] && [ -d "$_T3LD_TMP" ]; then
+    rm -rf "$_T3LD_TMP" 2>/dev/null || true
+  fi
+}
+trap _t3ld_cleanup EXIT
+
+_t3ld_mktmp() {
+  if [ -z "${_T3LD_TMP:-}" ]; then
+    _T3LD_TMP="$(umask 077; mktemp -d "${TMPDIR:-/tmp}/t3ld.XXXXXX")" || return 1
+  fi
+}
+
+_t3ld_realpath_dir() { # <path> -> physical absolute path without `cd -` trap
+  local _p="${1:-}"
+  [ -n "$_p" ] || return 1
+  case "$_p" in
+    /*) ;;
+    *)  _p="./$_p" ;;
+  esac
+  CDPATH= cd -P -- "$_p" 2>/dev/null && pwd -P
+}
+
 _T3LD_SELF="${BASH_SOURCE[0]:-$0}"
-_T3LD_HARNESS="$(cd "$(dirname "$_T3LD_SELF")" 2>/dev/null && pwd -P)" || _T3LD_HARNESS=""
+_T3LD_SELF_DIR="$(dirname -- "$_T3LD_SELF" 2>/dev/null)" || _T3LD_SELF_DIR=""
+_T3LD_HARNESS="$(_t3ld_realpath_dir "$_T3LD_SELF_DIR")" || _T3LD_HARNESS=""
 
 _t3ld_env() {
   local _os _uid
@@ -38,12 +63,12 @@ _t3ld_env() {
 _t3ld_find_t3() {
   local _bin=""
   _bin="$(command -v t3 2>/dev/null || true)"
-  if [ -n "$_bin" ] && [ -x "$_bin" ]; then
+  if [ -n "$_bin" ] && [ -f "$_bin" ] && [ -x "$_bin" ]; then
     printf '%s\n' "$_bin"
     return 0
   fi
   for _bin in "${HOME:-}/.local/bin/t3" "/opt/homebrew/bin/t3" "/usr/local/bin/t3"; do
-    if [ -n "$_bin" ] && [ -x "$_bin" ]; then
+    if [ -n "$_bin" ] && [ -f "$_bin" ] && [ -x "$_bin" ]; then
       printf '%s\n' "$_bin"
       return 0
     fi
@@ -65,9 +90,10 @@ _t3ld_resolve_file() { # <basename> <o>
 }
 
 _t3ld_valid_name() {
-  case "${1:-}" in ''|*[!A-Za-z0-9._-]*) return 1 ;; esac
-  case "$1" in [!A-Za-z0-9]*) return 1 ;; esac
-  [ "${#1}" -le 96 ]
+  local _v="${1:-}"
+  case "$_v" in ''|*[!abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-]*) return 1 ;; esac
+  case "$_v" in [!abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789]*) return 1 ;; esac
+  [ "${#_v}" -le 96 ]
 }
 
 _t3ld_valid_kind() {
@@ -75,21 +101,30 @@ _t3ld_valid_kind() {
 }
 
 _t3ld_valid_provider() {
-  case "${1:-}" in ''|*[!A-Za-z0-9._-]*) return 1 ;; esac
-  case "$1" in [!A-Za-z0-9]*) return 1 ;; esac
-  [ "${#1}" -le 64 ]
+  local _v="${1:-}"
+  case "$_v" in ''|*[!abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-]*) return 1 ;; esac
+  case "$_v" in [!abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789]*) return 1 ;; esac
+  [ "${#_v}" -le 64 ]
 }
 
 _t3ld_valid_model() {
-  case "${1:-}" in ''|*[!A-Za-z0-9._:/-]*) return 1 ;; esac
-  case "$1" in [!A-Za-z0-9]*) return 1 ;; esac
-  [ "${#1}" -le 128 ]
+  local _v="${1:-}"
+  case "$_v" in ''|*[!abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._:/-]*) return 1 ;; esac
+  case "$_v" in [!abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789]*) return 1 ;; esac
+  [ "${#_v}" -le 128 ]
+}
+
+_t3ld_valid_thread_id() {
+  local _v="${1:-}"
+  case "$_v" in ''|*[!abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._:-]*) return 1 ;; esac
+  case "$_v" in [!abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789]*) return 1 ;; esac
+  [ "${#_v}" -le 200 ]
 }
 
 _t3ld_valid_ref() {
   local _b="${1:-}" _check=""
-  case "$_b" in ''|*[!A-Za-z0-9._/-]*) return 1 ;; esac
-  case "$_b" in [!A-Za-z0-9]*) return 1 ;; esac
+  case "$_b" in ''|*[!abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._/-]*) return 1 ;; esac
+  case "$_b" in [!abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789]*) return 1 ;; esac
   [ "${#_b}" -le 200 ] || return 1
   case "$_b" in *..*|*//*|*/.lock|*.lock|*'@{'*|*/) return 1 ;; esac
   case "$_b" in
@@ -135,8 +170,8 @@ _t3ld_normalize_model() { # sets T3_PROVIDER T3_MODEL from <provider> <model>
 }
 
 _t3ld_run_probe() { # <provider> -> prints JSON object; sets rc 0 (eligible) or 78 (ineligible)
-  local _prov="${1:-pi}" _t3_bin="" _t3_home _t3_ver="" _status_json="" _connect_json=""
-  local _allow_unconn="${T3_LANE_ALLOW_UNCONNECTED:-0}" _out="" _rc=0
+  local _prov="${1:-pi}" _t3_bin="" _t3_home _t3_ver="" _allow_unconn="${T3_LANE_ALLOW_UNCONNECTED:-0}"
+  local _status_file="" _connect_file="" _out="" _rc=0
   _t3ld_env
   _t3_home="${T3CODE_HOME:-${HOME:-}/.t3}"
   if ! _t3_bin="$(_t3ld_find_t3)"; then
@@ -156,27 +191,53 @@ PY
     return 78
   fi
 
-  _t3_ver="$("$_t3_bin" --version 2>/dev/null || printf '')"
-  _status_json="$("$_t3_bin" status --json 2>/dev/null || printf '')"
-  _connect_json="$("$_t3_bin" connect status --json 2>/dev/null || printf '')"
+  _t3ld_mktmp || {
+    python3 - "$_prov" <<'PY'
+import json, sys
+print(json.dumps({
+    "eligible": False,
+    "reason": "failed to create temp directory for probe",
+    "t3_version": "",
+    "environment_id": "",
+    "connect_reachable": False,
+    "lan_enabled": False,
+    "provider": sys.argv[1],
+    "provider_enabled": False,
+}, sort_keys=True))
+PY
+    return 78
+  }
+  _status_file="$_T3LD_TMP/status.json"
+  _connect_file="$_T3LD_TMP/connect.json"
 
-  _out="$(python3 - "$_prov" "$_t3_home" "$_t3_ver" "$_allow_unconn" "$_status_json" "$_connect_json" <<'PY'
+  _t3_ver="$("$_t3_bin" --version 2>/dev/null || printf '')"
+  "$_t3_bin" status --json > "$_status_file" 2>/dev/null || : > "$_status_file"
+  "$_t3_bin" connect status --json > "$_connect_file" 2>/dev/null || : > "$_connect_file"
+
+  _out="$(python3 - "$_prov" "$_t3_home" "$_t3_ver" "$_allow_unconn" "$_status_file" "$_connect_file" <<'PY'
 import json, os, sys
 
-prov, t3_home, t3_ver, allow_unconn, status_raw, connect_raw = sys.argv[1:7]
+prov, t3_home, t3_ver, allow_unconn, status_path, connect_path = sys.argv[1:7]
 
-def parse_obj(raw):
-    raw = (raw or "").strip()
+def parse_obj_file(path):
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as fh:
+            raw = fh.read().strip()
+    except OSError:
+        return None
     if not raw:
         return None
+    idx = raw.find("{")
+    if idx < 0:
+        return None
     try:
-        obj = json.loads(raw)
+        obj, _ = json.JSONDecoder().raw_decode(raw, idx)
         return obj if isinstance(obj, dict) else None
     except ValueError:
         return None
 
-status = parse_obj(status_raw)
-connect = parse_obj(connect_raw)
+status = parse_obj_file(status_path)
+connect = parse_obj_file(connect_path)
 
 env_id = ""
 env_id_path = os.path.join(t3_home, "userdata", "environment-id")
@@ -186,12 +247,13 @@ try:
 except OSError:
     env_id = ""
 
-service_installed = bool((status or {}).get("service", {}).get("installed"))
-lan_enabled = bool((status or {}).get("lan", {}).get("enabled"))
-connect_reachable = bool(
-    (connect or {}).get("reachability")
-    and (connect or {}).get("reachability", {}).get("status") == "reachable"
-)
+svc_obj = status.get("service") if isinstance(status, dict) else None
+lan_obj = status.get("lan") if isinstance(status, dict) else None
+reach_obj = connect.get("reachability") if isinstance(connect, dict) else None
+
+service_installed = bool(isinstance(svc_obj, dict) and svc_obj.get("installed"))
+lan_enabled = bool(isinstance(lan_obj, dict) and lan_obj.get("enabled"))
+connect_reachable = bool(isinstance(reach_obj, dict) and reach_obj.get("status") == "reachable")
 
 settings_path = os.path.join(t3_home, "userdata", "settings.json")
 settings = None
@@ -289,6 +351,32 @@ PY
   exit "$_rc"
 }
 
+_t3ld_check_state_dirs() {
+  if [ -L "$O" ]; then
+    _t3ld_refuse 78 "$AS_JSON" "cannot-verify" "state root $O is a symlink"
+  fi
+  if [ -L "$BG_DIR" ]; then
+    _t3ld_refuse 78 "$AS_JSON" "cannot-verify" "state dir $BG_DIR is a symlink"
+  fi
+}
+
+_t3ld_read_thread_id() { # <rec_path> -> stdout threadId (O_NOFOLLOW)
+  python3 - "$1" <<'PY'
+import errno, json, os, sys
+p = sys.argv[1]
+flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+try:
+    fd = os.open(p, flags)
+except OSError as exc:
+    if exc.errno == errno.ELOOP:
+        raise SystemExit(3)
+    raise SystemExit(1)
+with os.fdopen(fd, "r", encoding="utf-8") as fh:
+    d = json.load(fh)
+print((d.get("threadId") or "") if isinstance(d, dict) else "")
+PY
+}
+
 MODE="launch"
 AS_JSON=0
 DO_WAIT=0
@@ -298,6 +386,7 @@ NAME=""
 PROJECT=""
 BRIEF=""
 BASE="origin/main"
+BASE_GIVEN=0
 BRANCH=""
 TITLE=""
 PROVIDER=""
@@ -323,7 +412,7 @@ while [ $# -gt 0 ]; do
     --name) [ $# -ge 2 ] || { _t3ld_usage; exit 2; }; NAME="${2:-}"; shift 2 ;;
     --project) [ $# -ge 2 ] || { _t3ld_usage; exit 2; }; PROJECT="${2:-}"; shift 2 ;;
     --brief) [ $# -ge 2 ] || { _t3ld_usage; exit 2; }; BRIEF="${2:-}"; shift 2 ;;
-    --base) [ $# -ge 2 ] || { _t3ld_usage; exit 2; }; BASE="${2:-}"; shift 2 ;;
+    --base) [ $# -ge 2 ] || { _t3ld_usage; exit 2; }; BASE="${2:-}"; BASE_GIVEN=1; shift 2 ;;
     --branch) [ $# -ge 2 ] || { _t3ld_usage; exit 2; }; BRANCH="${2:-}"; shift 2 ;;
     --no-worktree) NO_WORKTREE=1; shift ;;
     --title) [ $# -ge 2 ] || { _t3ld_usage; exit 2; }; TITLE="${2:-}"; shift 2 ;;
@@ -340,6 +429,7 @@ while [ $# -gt 0 ]; do
 done
 
 O="${OPT_O:-${O:-${HOME:-}/orchestrator}}"
+export O
 BG_DIR="$O/bg"
 
 # ── --probe ─────────────────────────────────────────────────────────────────────────────────
@@ -366,16 +456,22 @@ if [ "$MODE" = "probe" ]; then
   exit "$_prc"
 fi
 
+_t3ld_check_state_dirs
+
 # ── --list ──────────────────────────────────────────────────────────────────────────────────
 if [ "$MODE" = "list" ]; then
   python3 - "$BG_DIR" "$AS_JSON" <<'PY'
 import glob, json, os, sys
 bg_dir, as_json = sys.argv[1], (sys.argv[2] == "1")
+flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
 rows = []
-if os.path.isdir(bg_dir):
+if os.path.isdir(bg_dir) and not os.path.islink(bg_dir):
     for path in sorted(glob.glob(os.path.join(bg_dir, "*.t3.json"))):
+        if os.path.islink(path):
+            continue
         try:
-            with open(path, "r", encoding="utf-8") as fh:
+            fd = os.open(path, flags)
+            with os.fdopen(fd, "r", encoding="utf-8") as fh:
                 d = json.load(fh)
             if isinstance(d, dict):
                 rows.append(d)
@@ -388,14 +484,17 @@ else:
         print("%s\t%s\t%s\t%s" % (r.get("name", ""), r.get("threadId", ""),
                                   r.get("branch", ""), r.get("link", "")))
 PY
-  exit 0
+  exit $?
 fi
 
 # ── --status ────────────────────────────────────────────────────────────────────────────────
 if [ "$MODE" = "status" ]; then
   _t3ld_valid_name "$NAME" || _t3ld_refuse 2 "$AS_JSON" "usage" "invalid lane name '$NAME'"
   REC="$BG_DIR/$NAME.t3.json"
-  if [ ! -f "$REC" ] || [ -L "$REC" ]; then
+  if [ -L "$REC" ]; then
+    _t3ld_refuse 78 "$AS_JSON" "cannot-verify" "record $REC is a symlink"
+  fi
+  if [ ! -f "$REC" ]; then
     if [ "$AS_JSON" = "1" ]; then
       python3 - "$NAME" <<'PY'
 import json, sys
@@ -408,28 +507,45 @@ PY
   fi
   _t3ld_env
   T3_BIN="$(_t3ld_find_t3)" || _t3ld_refuse 78 "$AS_JSON" "cannot-verify" "t3 CLI binary not found"
-  THREAD_ID="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("threadId") or "")' "$REC" 2>/dev/null || printf '')"
+  THREAD_ID="$(_t3ld_read_thread_id "$REC" 2>/dev/null || printf '')"
   [ -n "$THREAD_ID" ] || _t3ld_refuse 78 "$AS_JSON" "cannot-verify" "record $REC has no threadId"
-  SHOW_JSON="$("$T3_BIN" thread show "$THREAD_ID" --json 2>/dev/null || printf '')"
-  python3 - "$REC" "$SHOW_JSON" "$AS_JSON" <<'PY'
-import json, sys
+  _t3ld_valid_thread_id "$THREAD_ID" || _t3ld_refuse 2 "$AS_JSON" "usage" "invalid threadId in $REC"
+  _t3ld_mktmp || _t3ld_refuse 78 "$AS_JSON" "cannot-verify" "failed to create temp directory"
+  SHOW_FILE="$_T3LD_TMP/show.json"
+  "$T3_BIN" thread show "$THREAD_ID" --json > "$SHOW_FILE" 2>/dev/null || : > "$SHOW_FILE"
+  python3 - "$REC" "$SHOW_FILE" "$AS_JSON" <<'PY'
+import json, os, sys
 
-rec_path, show_raw, as_json = sys.argv[1], sys.argv[2], (sys.argv[3] == "1")
-with open(rec_path, "r", encoding="utf-8") as fh:
+rec_path, show_path, as_json = sys.argv[1], sys.argv[2], (sys.argv[3] == "1")
+fd = os.open(rec_path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+with os.fdopen(fd, "r", encoding="utf-8") as fh:
     rec = json.load(fh)
 
 show = None
-if show_raw.strip():
-    try:
-        parsed = json.loads(show_raw.strip())
-        if isinstance(parsed, dict):
-            show = parsed
-    except ValueError:
-        show = None
+try:
+    with open(show_path, "r", encoding="utf-8", errors="replace") as fh:
+        show_raw = fh.read().strip()
+except OSError:
+    show_raw = ""
+if show_raw:
+    idx = show_raw.find("{")
+    if idx >= 0:
+        try:
+            parsed, _ = json.JSONDecoder().raw_decode(show_raw, idx)
+            if isinstance(parsed, dict):
+                show = parsed
+        except ValueError:
+            show = None
 
 thread = (show or {}).get("thread") if isinstance((show or {}).get("thread"), dict) else (show or {})
+if not isinstance(thread, dict):
+    thread = {}
 raw_status = str(thread.get("status") or "").lower()
-waiting = bool(thread.get("waitingForInput") is True or int(thread.get("pendingRequestCount") or 0) > 0)
+try:
+    pending_count = int(thread.get("pendingRequestCount") or 0)
+except (TypeError, ValueError):
+    pending_count = 0
+waiting = bool(thread.get("waitingForInput") is True or pending_count > 0)
 
 if show is None:
     norm = "unknown"
@@ -467,29 +583,42 @@ else:
         out["name"], out["status"], out["threadId"], out["branch"],
         str(out["waitingForInput"]).lower(), out["link"]))
 PY
-  exit 0
+  exit $?
 fi
 
 # ── --send ──────────────────────────────────────────────────────────────────────────────────
 if [ "$MODE" = "send" ]; then
   _t3ld_valid_name "$NAME" || _t3ld_refuse 2 "$AS_JSON" "usage" "invalid lane name '$NAME'"
   REC="$BG_DIR/$NAME.t3.json"
-  if [ ! -f "$REC" ] || [ -L "$REC" ]; then
+  if [ -L "$REC" ]; then
+    _t3ld_refuse 78 "$AS_JSON" "cannot-verify" "record $REC is a symlink"
+  fi
+  if [ ! -f "$REC" ]; then
     _t3ld_refuse 1 "$AS_JSON" "not-found" "no record for lane '$NAME' at $REC"
   fi
   if [ "$MSG_SRC" != "-" ]; then
     if [ -L "$MSG_SRC" ] || [ ! -f "$MSG_SRC" ]; then
       _t3ld_refuse 2 "$AS_JSON" "usage" "message file '$MSG_SRC' must be a regular non-symlink file or '-'"
     fi
+    _msg_dir_in="$(dirname -- "$MSG_SRC" 2>/dev/null)" || _t3ld_refuse 2 "$AS_JSON" "usage" "cannot resolve message dir for '$MSG_SRC'"
+    _msg_dir="$(_t3ld_realpath_dir "$_msg_dir_in")" || _t3ld_refuse 2 "$AS_JSON" "usage" "cannot resolve message dir for '$MSG_SRC'"
+    _msg_base="$(basename -- "$MSG_SRC" 2>/dev/null)" || _t3ld_refuse 2 "$AS_JSON" "usage" "cannot resolve message basename for '$MSG_SRC'"
+    MSG_SRC="$_msg_dir/$_msg_base"
+    if [ -L "$MSG_SRC" ] || [ ! -f "$MSG_SRC" ]; then
+      _t3ld_refuse 2 "$AS_JSON" "usage" "message file '$MSG_SRC' must be a regular non-symlink file"
+    fi
   fi
   _t3ld_env
   T3_BIN="$(_t3ld_find_t3)" || _t3ld_refuse 78 "$AS_JSON" "cannot-verify" "t3 CLI binary not found"
-  THREAD_ID="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("threadId") or "")' "$REC" 2>/dev/null || printf '')"
+  THREAD_ID="$(_t3ld_read_thread_id "$REC" 2>/dev/null || printf '')"
   [ -n "$THREAD_ID" ] || _t3ld_refuse 78 "$AS_JSON" "cannot-verify" "record $REC has no threadId"
+  _t3ld_valid_thread_id "$THREAD_ID" || _t3ld_refuse 2 "$AS_JSON" "usage" "invalid threadId in $REC"
   send_args=(thread send "$THREAD_ID")
   [ "$DO_WAIT" = "1" ] && send_args+=(--wait)
   [ "$AS_JSON" = "1" ] && send_args+=(--json)
   send_args+=(-)
+  _t3ld_cleanup
+  trap - EXIT
   if [ "$MSG_SRC" = "-" ]; then
     exec "$T3_BIN" "${send_args[@]}"
   else
@@ -511,15 +640,19 @@ fi
 if [ ! -f "$BRIEF" ] || [ -L "$BRIEF" ]; then
   _t3ld_refuse 2 "$AS_JSON" "usage" "brief path '$BRIEF' must be an existing regular non-symlink file"
 fi
-PROJECT_REAL="$(CDPATH= cd -P -- "$PROJECT" 2>/dev/null && pwd -P)" || _t3ld_refuse 2 "$AS_JSON" "usage" "cannot resolve project '$PROJECT'"
-BRIEF_DIR="$(CDPATH= cd -P -- "$(dirname "$BRIEF")" 2>/dev/null && pwd -P)" || _t3ld_refuse 2 "$AS_JSON" "usage" "cannot resolve brief dir for '$BRIEF'"
-BRIEF_REAL="$BRIEF_DIR/$(basename "$BRIEF")"
+PROJECT_REAL="$(_t3ld_realpath_dir "$PROJECT")" || _t3ld_refuse 2 "$AS_JSON" "usage" "cannot resolve project '$PROJECT'"
+_brief_dir_in="$(dirname -- "$BRIEF" 2>/dev/null)" || _t3ld_refuse 2 "$AS_JSON" "usage" "cannot resolve brief dir for '$BRIEF'"
+BRIEF_DIR="$(_t3ld_realpath_dir "$_brief_dir_in")" || _t3ld_refuse 2 "$AS_JSON" "usage" "cannot resolve brief dir for '$BRIEF'"
+_brief_base="$(basename -- "$BRIEF" 2>/dev/null)" || _t3ld_refuse 2 "$AS_JSON" "usage" "cannot resolve brief basename for '$BRIEF'"
+BRIEF_REAL="$BRIEF_DIR/$_brief_base"
 [ -f "$BRIEF_REAL" ] && [ ! -L "$BRIEF_REAL" ] || _t3ld_refuse 2 "$AS_JSON" "usage" "brief '$BRIEF' is not a regular file"
 
 if [ "$NO_WORKTREE" != "1" ]; then
   [ -n "$BRANCH" ] || _t3ld_refuse 2 "$AS_JSON" "usage" "--branch is required unless --no-worktree is given"
   _t3ld_valid_branch "$BRANCH" || _t3ld_refuse 2 "$AS_JSON" "usage" "invalid branch '$BRANCH'"
   _t3ld_valid_ref "$BASE" || _t3ld_refuse 2 "$AS_JSON" "usage" "invalid base ref '$BASE'"
+elif [ "$BASE_GIVEN" != "1" ]; then
+  BASE=""
 fi
 
 _prov_in="${PROVIDER:-${PI_LANE_PROVIDER:-pi}}"
@@ -532,19 +665,24 @@ if [ -n "$FALLBACK_WT" ]; then
   if [ ! -d "$FALLBACK_WT" ] || [ -L "$FALLBACK_WT" ]; then
     _t3ld_refuse 2 "$AS_JSON" "usage" "--fallback-headless '$FALLBACK_WT' must be an existing non-symlink directory"
   fi
-  FALLBACK_WT="$(CDPATH= cd -P -- "$FALLBACK_WT" 2>/dev/null && pwd -P)" || _t3ld_refuse 2 "$AS_JSON" "usage" "cannot resolve --fallback-headless"
+  FALLBACK_WT="$(_t3ld_realpath_dir "$FALLBACK_WT")" || _t3ld_refuse 2 "$AS_JSON" "usage" "cannot resolve --fallback-headless"
 fi
 
 [ -n "$TITLE" ] || TITLE="$NAME"
 
-# 1. Foreground brief gate (fail closed: 78 missing validator, 80 deficient brief).
+# 1. Foreground brief gate (fail closed: preserve gate exit code; 78 missing/error, 80 deficient brief).
 BG_LIB="$(_t3ld_resolve_file "brief-gate.sh" "$O" || printf '')"
 if [ -z "$BG_LIB" ]; then
   _t3ld_refuse 78 "$AS_JSON" "cannot-verify" "brief-gate.sh not found — refusing to launch an unvalidated brief"
 fi
-if ! brief_out="$(BRIEF_GATE_CALLER=t3-lane-dispatch bash "$BG_LIB" --check "$BRIEF_REAL" worker 0 "$PROJECT_REAL" 2>&1)"; then
+brief_out="$(BRIEF_GATE_CALLER=t3-lane-dispatch bash "$BG_LIB" --check "$BRIEF_REAL" worker 0 "$PROJECT_REAL" 2>&1)"
+_bg_rc=$?
+if [ "$_bg_rc" -ne 0 ]; then
   printf '%s\n' "$brief_out" >&2
-  _t3ld_refuse 80 "$AS_JSON" "brief-refused" "brief-gate=$BG_LIB refused $BRIEF_REAL"
+  if [ "$_bg_rc" -eq 78 ]; then
+    _t3ld_refuse 78 "$AS_JSON" "cannot-verify" "brief-gate=$BG_LIB could not verify $BRIEF_REAL"
+  fi
+  _t3ld_refuse "$_bg_rc" "$AS_JSON" "brief-refused" "brief-gate=$BG_LIB refused $BRIEF_REAL"
 fi
 [ -n "$brief_out" ] && printf '%s\n' "$brief_out" >&2
 
@@ -560,6 +698,19 @@ if [ "$PROBE_RC" -ne 0 ]; then
     if [ -z "$NB_SH" ]; then
       _t3ld_refuse 78 "$AS_JSON" "cannot-verify" "t3 ineligible ($PROBE_REASON) and nonblocking-dispatch.sh not found"
     fi
+    if [ "$AS_JSON" = "1" ]; then
+      bash "$NB_SH" "$NAME" "$FALLBACK_WT" "$BRIEF_REAL" "" "$KIND" >&2
+      _fb_rc=$?
+      python3 - "$NAME" "$_fb_rc" "$PROBE_REASON" <<'PY'
+import json, sys
+name, rc, reason = sys.argv[1], int(sys.argv[2]), sys.argv[3]
+print(json.dumps({"surface": "headless", "fallback": True, "name": name,
+                  "rc": rc, "reason": reason}, sort_keys=True))
+PY
+      exit "$_fb_rc"
+    fi
+    _t3ld_cleanup
+    trap - EXIT
     exec bash "$NB_SH" "$NAME" "$FALLBACK_WT" "$BRIEF_REAL" "" "$KIND"
   fi
   _t3ld_refuse 78 "$AS_JSON" "t3-unavailable" "t3 not eligible on this host: $PROBE_REASON"
@@ -572,31 +723,36 @@ if [ -z "$SG_LIB" ]; then
 fi
 # shellcheck source=/dev/null
 . "$SG_LIB" || _t3ld_refuse 78 "$AS_JSON" "cannot-verify" "failed to source spawn-gate.sh"
+if [ -z "${AGENT_MEM_REFUSED:-}" ] || [ -z "${AGENT_LOAD_REFUSED:-}" ] || [ -z "${AGENT_DISK_REFUSED:-}" ]; then
+  _t3ld_refuse 78 "$AS_JSON" "cannot-verify" "spawn-gate.sh did not define AGENT_MEM_REFUSED/AGENT_LOAD_REFUSED/AGENT_DISK_REFUSED"
+fi
 
 _mav="$(mem_avail_mb)"
 _mem_line="$(mem_gate_verdict "$_mav")"
 _mem_rc=$?
 if [ "$_mem_rc" -ne 0 ]; then
-  _t3ld_refuse "${AGENT_MEM_REFUSED:-81}" "$AS_JSON" "memory-refused" "$_mem_line"
+  _t3ld_refuse "$AGENT_MEM_REFUSED" "$AS_JSON" "memory-refused" "$_mem_line"
 fi
 
 _ld="$(load1)"
 if ! can_spawn "$_ld"; then
-  _t3ld_refuse "${AGENT_LOAD_REFUSED:-75}" "$AS_JSON" "load-ceiling" "load=$_ld >= max_load=$MAX_LOAD"
+  _t3ld_refuse "$AGENT_LOAD_REFUSED" "$AS_JSON" "load-ceiling" "load=$_ld >= max_load=${MAX_LOAD:-unknown}"
 fi
 
 if ! disk_admit "$PROJECT_REAL" "t3-lane $NAME" >/dev/null 2>&1; then
-  _t3ld_refuse "${AGENT_DISK_REFUSED:-77}" "$AS_JSON" "disk-headroom" "${DISK_ADMIT_LINE:-insufficient disk headroom}"
+  _t3ld_refuse "$AGENT_DISK_REFUSED" "$AS_JSON" "disk-headroom" "${DISK_ADMIT_LINE:-insufficient disk headroom}"
 fi
 
 # 4. Verify project is registered in the running T3 server.
 T3_BIN="$(_t3ld_find_t3)" || _t3ld_refuse 78 "$AS_JSON" "cannot-verify" "t3 CLI binary not found"
+_proj_base="$(basename -- "$PROJECT_REAL")"
 _proj_err="$("$T3_BIN" thread list --project "$PROJECT_REAL" --json >/dev/null 2>&1 || printf 'FAIL')"
 if [ "$_proj_err" = "FAIL" ]; then
-  _t3ld_refuse 78 "$AS_JSON" "cannot-verify" "project $PROJECT_REAL is not registered in T3 Code — run: t3 project add --title $(basename "$PROJECT_REAL") $PROJECT_REAL"
+  _t3ld_refuse 78 "$AS_JSON" "cannot-verify" "project $PROJECT_REAL is not registered in T3 Code — run: t3 project add --title $_proj_base $PROJECT_REAL"
 fi
 
-# 5. Launch via documented T3 CLI (stdin '-' keeps arbitrary brief content out of argv).
+# 5. Launch via documented T3 CLI (stdin '-' keeps arbitrary brief content out of argv;
+#    stdout captured to a 0600 temp file to avoid Linux MAX_ARG_STRLEN E2BIG).
 ENV_ID="$(_t3ld_probe_field "$PROBE_JSON" environment_id)"
 start_args=(thread start --provider "$T3_PROVIDER" --model "$T3_MODEL" --title "$TITLE")
 if [ "$NO_WORKTREE" != "1" ]; then
@@ -607,20 +763,27 @@ if [ "$DO_WAIT" = "1" ]; then
 fi
 start_args+=(--json "$PROJECT_REAL" -)
 
-START_OUT="$("$T3_BIN" "${start_args[@]}" < "$BRIEF_REAL")"
+_t3ld_mktmp || _t3ld_refuse 78 "$AS_JSON" "cannot-verify" "failed to create temp directory"
+START_FILE="$_T3LD_TMP/start.json"
+"$T3_BIN" "${start_args[@]}" < "$BRIEF_REAL" > "$START_FILE"
 START_RC=$?
 
 mkdir -p "$BG_DIR" 2>/dev/null || _t3ld_refuse 78 "$AS_JSON" "cannot-verify" "cannot create $BG_DIR"
+_t3ld_check_state_dirs
 
-exec 4< <(python3 - "$START_OUT" <<'PY'
+exec 4< <(python3 - "$START_FILE" <<'PY'
 import json, sys
-raw = (sys.argv[1] or "").strip()
 d = {}
+try:
+    with open(sys.argv[1], "r", encoding="utf-8", errors="replace") as fh:
+        raw = fh.read().strip()
+except OSError:
+    raw = ""
 if raw:
     idx = raw.find("{")
     if idx >= 0:
         try:
-            obj = json.loads(raw[idx:])
+            obj, _ = json.JSONDecoder().raw_decode(raw, idx)
             if isinstance(obj, dict):
                 d = obj
         except ValueError:
@@ -640,45 +803,50 @@ if [ -z "$THREAD_ID" ]; then
   [ "$START_RC" -ne 0 ] || START_RC=1
   _t3ld_refuse "$START_RC" "$AS_JSON" "t3-launch-failed" "t3 thread start returned no threadId (rc=$START_RC)"
 fi
+_t3ld_valid_thread_id "$THREAD_ID" || _t3ld_refuse 78 "$AS_JSON" "cannot-verify" "t3 thread start returned an invalid threadId"
 
-LINK=""
-WT_PATH=""
-SHOW_OUT="$("$T3_BIN" thread show "$THREAD_ID" --json 2>/dev/null || printf '')"
-if [ -n "$SHOW_OUT" ]; then
-  exec 4< <(python3 - "$SHOW_OUT" <<'PY'
-import json, sys
-try:
-    obj = json.loads((sys.argv[1] or "").strip())
-    th = obj.get("thread") if isinstance(obj.get("thread"), dict) else obj
-    link = str(th.get("link") or "")
-    wtp = str(th.get("worktreePath") or "")
-except Exception:
-    link = ""
-    wtp = ""
-sys.stdout.buffer.write(link.encode("utf-8") + b"\0" + wtp.encode("utf-8") + b"\0")
-PY
-)
-  IFS= read -r -d '' LINK <&4 || true
-  IFS= read -r -d '' WT_PATH <&4 || true
-  exec 4<&-
-fi
+SHOW_FILE="$_T3LD_TMP/show.json"
+"$T3_BIN" thread show "$THREAD_ID" --json > "$SHOW_FILE" 2>/dev/null || : > "$SHOW_FILE"
 
 STARTED_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || printf '')"
 EPOCH_NOW="$(date +%s 2>/dev/null || printf '0')"
 HMS_NOW="$(date +%H:%M:%S 2>/dev/null || printf '')"
 
 REC_PATH="$BG_DIR/$NAME.t3.json"
-REC_TMP="$BG_DIR/.$NAME.t3.json.tmp.$$"
 if [ -L "$REC_PATH" ]; then
   _t3ld_refuse 78 "$AS_JSON" "cannot-verify" "record path $REC_PATH is a symlink"
 fi
 
-REC_JSON="$(python3 - "$NAME" "$THREAD_ID" "$RUN_ID" "$LINK" "$ENV_ID" "$PROJECT_REAL" \
-  "$BASE" "$BRANCH" "$WT_PATH" "$T3_PROVIDER" "$T3_MODEL" "$KIND" "$STARTED_AT" \
-  "$WAIT_STATUS" "$WAIT_ERROR" "$START_OUT" <<'PY'
-import json, sys
-(name, tid, rid, link, env_id, proj, base, branch, wt_path, prov, model,
- kind, started_at, w_status, w_error, start_raw) = sys.argv[1:17]
+LINK="$(python3 - "$BG_DIR" "$NAME" "$REC_PATH" "$THREAD_ID" "$RUN_ID" "$ENV_ID" \
+  "$PROJECT_REAL" "$BASE" "$BRANCH" "$T3_PROVIDER" "$T3_MODEL" "$KIND" "$STARTED_AT" \
+  "$START_FILE" "$SHOW_FILE" "$EPOCH_NOW" "$HMS_NOW" <<'PY'
+import json, os, sys, tempfile
+
+(bg_dir, name, rec_path, tid, rid, env_id, proj, base, branch, prov, model,
+ kind, started_at, start_path, show_path, epoch_now, hms_now) = sys.argv[1:18]
+
+def load_first_obj(path):
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as fh:
+            raw = fh.read().strip()
+    except OSError:
+        return None
+    if not raw:
+        return None
+    idx = raw.find("{")
+    if idx < 0:
+        return None
+    try:
+        obj, _ = json.JSONDecoder().raw_decode(raw, idx)
+        return obj if isinstance(obj, dict) else None
+    except ValueError:
+        return None
+
+show_obj = load_first_obj(show_path) or {}
+th = show_obj.get("thread") if isinstance(show_obj.get("thread"), dict) else show_obj
+link = str(th.get("link") or "") if isinstance(th, dict) else ""
+wt_path = str(th.get("worktreePath") or "") if isinstance(th, dict) else ""
+
 d = {
     "surface": "t3",
     "name": name,
@@ -695,33 +863,66 @@ d = {
     "kind": kind,
     "startedAt": started_at,
 }
-if w_status:
-    d["status"] = w_status
-if w_error:
-    d["error"] = w_error
-if start_raw.strip():
-    try:
-        so = json.loads(start_raw.strip()[start_raw.strip().find("{"):])
-        if isinstance(so, dict) and "reply" in so:
-            d["reply"] = so["reply"]
-    except Exception:
-        pass
-print(json.dumps(d, sort_keys=True))
+start_obj = load_first_obj(start_path)
+if isinstance(start_obj, dict):
+    w_status = start_obj.get("status")
+    w_error = start_obj.get("error")
+    if w_status not in (None, ""):
+        d["status"] = str(w_status)
+    if w_error not in (None, ""):
+        d["error"] = str(w_error)
+    if "reply" in start_obj:
+        d["reply"] = start_obj["reply"]
+
+if os.path.islink(bg_dir) or not os.path.isdir(bg_dir):
+    raise SystemExit("bg dir is invalid or symlink")
+if os.path.islink(rec_path) or os.path.isdir(rec_path):
+    raise SystemExit("record path is symlink or directory")
+
+payload = json.dumps(d, sort_keys=True)
+tmp_path = None
+try:
+    with tempfile.NamedTemporaryFile(
+        mode="w", encoding="utf-8", dir=bg_dir,
+        prefix=".%s.t3.json.tmp." % name, delete=False
+    ) as tf:
+        tmp_path = tf.name
+        tf.write(payload + "\n")
+    os.chmod(tmp_path, 0o600)
+    if os.path.islink(rec_path) or os.path.isdir(rec_path):
+        raise OSError("record path replaced with symlink or directory")
+    os.replace(tmp_path, rec_path)
+    tmp_path = None
+finally:
+    if tmp_path and os.path.exists(tmp_path):
+        try:
+            os.unlink(tmp_path)
+        except OSError:
+            pass
+
+log_path = os.path.join(bg_dir, "dispatch-log.tsv")
+try:
+    fd = os.open(log_path, os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    with os.fdopen(fd, "a", encoding="utf-8") as lf:
+        lf.write("%s\t%s\t%s\tt3:%s\t%s\n" % (epoch_now, name, branch, tid, hms_now))
+except OSError:
+    pass
+
+sys.stdout.write(link)
 PY
-)"
-
-( umask 077; printf '%s\n' "$REC_JSON" > "$REC_TMP" ) 2>/dev/null || _t3ld_refuse 78 "$AS_JSON" "cannot-verify" "failed to write $REC_TMP"
-chmod 600 "$REC_TMP" 2>/dev/null || true
-mv -f "$REC_TMP" "$REC_PATH" 2>/dev/null || { rm -f "$REC_TMP" 2>/dev/null || true; _t3ld_refuse 78 "$AS_JSON" "cannot-verify" "failed to install $REC_PATH"; }
-
-printf '%s\t%s\t%s\tt3:%s\t%s\n' "$EPOCH_NOW" "$NAME" "$BRANCH" "$THREAD_ID" "$HMS_NOW" >> "$BG_DIR/dispatch-log.tsv" 2>/dev/null || true
+)" || _t3ld_refuse 78 "$AS_JSON" "cannot-verify" "failed to write state record $REC_PATH"
+[ -f "$REC_PATH" ] && [ -s "$REC_PATH" ] || _t3ld_refuse 78 "$AS_JSON" "cannot-verify" "empty state record produced for $REC_PATH"
 
 if [ "$AS_JSON" = "1" ]; then
-  printf '%s\n' "$REC_JSON"
+  cat "$REC_PATH"
 else
   printf 'launched %s surface=t3 threadId=%s branch=%s\n' "$NAME" "$THREAD_ID" "$BRANCH"
   [ -n "$LINK" ] && printf '  link:    %s\n' "$LINK"
   printf '  record:  %s\n' "$REC_PATH"
-  printf '  status:  bash %s --status %s\n' "$0" "$NAME"
+  if [ -n "$OPT_O" ]; then
+    printf '  status:  bash %s --status %s --o %s\n' "$0" "$NAME" "$O"
+  else
+    printf '  status:  bash %s --status %s\n' "$0" "$NAME"
+  fi
 fi
 exit "$START_RC"

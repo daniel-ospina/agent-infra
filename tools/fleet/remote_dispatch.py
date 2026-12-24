@@ -1001,6 +1001,17 @@ def _classify(args, dispatch_id, resolved, worktree, launch_payload, launch_ran,
                      "next_action": _next_action_verify(args, dispatch_id, args.box, args.name)})
         return base, EXIT_AMBIGUOUS
 
+    if verify_payload.get("outcome") == "inconclusive":
+        base.update({
+            "outcome": "AMBIGUOUS",
+            "started": "unknown",
+            "retry_safe": False,
+            "detail": str(verify_payload.get("detail")
+                          or "the post-close verify answered inconclusive — liveness is unproven"),
+            "next_action": _next_action_verify(args, dispatch_id, args.box, args.name),
+        })
+        return base, EXIT_AMBIGUOUS
+
     nbrc = verify_payload.get("nb_rc")
     worker_rc = verify_payload.get("worker_rc") or ""
     if isinstance(worker_rc, str) and worker_rc.isdigit():
@@ -1032,17 +1043,6 @@ def _classify(args, dispatch_id, resolved, worktree, launch_payload, launch_ran,
                 "probe takes 5–25 s on a cell, so this is expected for a fresh launch and is NOT a "
                 "key refusal — re-verify in a minute before concluding anything")
         return base, EXIT_OK
-
-    if verify_payload.get("outcome") == "inconclusive":
-        base.update({
-            "outcome": "AMBIGUOUS",
-            "started": "unknown",
-            "retry_safe": False,
-            "detail": str(verify_payload.get("detail")
-                          or "the post-close verify answered inconclusive — liveness is unproven"),
-            "next_action": _next_action_verify(args, dispatch_id, args.box, args.name),
-        })
-        return base, EXIT_AMBIGUOUS
 
     # terminal
     if nbrc == 0:

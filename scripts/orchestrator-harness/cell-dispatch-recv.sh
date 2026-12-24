@@ -1512,7 +1512,11 @@ PY
     if [ ! -f "$T3LD_SH" ]; then
       _emit s:outcome "cannot-verify" s:detail "t3-lane-dispatch.sh absent from the harness"; exit 78
     fi
-    if [ -f "$O/bg/$NAME.t3.json" ] && [ ! -L "$O/bg/$NAME.t3.json" ]; then
+    if [ -L "$O/bg/$NAME.t3.json" ]; then
+      _emit s:outcome "cannot-verify" s:surface "t3" s:name "$NAME" \
+            s:detail "refusing symlinked t3 state record $O/bg/$NAME.t3.json"; exit 78
+    fi
+    if [ -f "$O/bg/$NAME.t3.json" ]; then
       _t3_cur="$(O="$O" bash "$T3LD_SH" --status "$NAME" --o "$O" --json 2>/dev/null || printf '')"
       _t3_cur_st="$(python3 - "$_t3_cur" <<'PY'
 import json, sys
@@ -1541,23 +1545,27 @@ PY
     mv -f "$MANIFEST_OUT.new" "$MANIFEST_OUT" 2>/dev/null || { _emit s:outcome "cannot-verify" s:detail "could not install the t3 manifest"; exit 78; }
 
     _recv_scrub_git
-    unset GH_REPO
+    unset GH_REPO TMUX ENV_FILE LANE_PREFLIGHT LANE_REGISTRY WIP_RESCUE_DISABLE
+    unset CLAUDECODE CLAUDE_CODE_ENTRYPOINT ANTHROPIC_API_KEY OPENAI_API_KEY
     t3_argv=(--name "$NAME" --project "$T3S_WT" --brief "$BRIEF_PATH"
              --base "$T3S_BASE" --branch "$T3S_BRANCH" --kind "$KIND" --o "$O" --json)
     if [ -n "${PI_LANE_PROVIDER:-}" ] && [ -n "${PI_LANE_MODEL:-}" ]; then
       t3_argv+=(--provider "$PI_LANE_PROVIDER" --model "$PI_LANE_MODEL")
     fi
-    _t3_out="$(O="$O" O_WORK="$O_WORK" bash "$T3LD_SH" "${t3_argv[@]}" 2>"$DSTATE/dispatch.err")"
+    O="$O" O_WORK="$O_WORK" bash "$T3LD_SH" "${t3_argv[@]}" >"$DSTATE/dispatch.out" 2>"$DSTATE/dispatch.err"
     _t3_rc=$?
-    printf '%s\n' "$_t3_out" > "$DSTATE/dispatch.out" 2>/dev/null || true
     _t3_now="$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || printf '')"
-    exec 4< <(python3 - "$_t3_out" <<'PY'
+    exec 4< <(python3 - "$DSTATE/dispatch.out" <<'PY'
 import json, sys
+d = {}
 try:
-    raw = (sys.argv[1] or "").strip()
-    d = json.loads(raw[raw.find("{"):]) if "{" in raw else {}
-    if not isinstance(d, dict):
-        d = {}
+    with open(sys.argv[1], "r", encoding="utf-8", errors="replace") as fh:
+        raw = fh.read().strip()
+    idx = raw.find("{")
+    if idx >= 0:
+        obj, _ = json.JSONDecoder().raw_decode(raw, idx)
+        if isinstance(obj, dict):
+            d = obj
 except Exception:
     d = {}
 for k in ("threadId", "runId", "link", "refused", "detail"):
@@ -1585,26 +1593,27 @@ PY
             bool:state_recorded 1
       exit 0
     fi
+    _fail_rc="$_t3_rc"
+    if [ "$_fail_rc" -eq 0 ]; then
+      _fail_rc=78
+      [ -n "$T3_DET" ] || T3_DET="t3-lane-dispatch exited 0 without returning a threadId"
+    fi
     _ref_out="${T3_REF:-}"
     if [ -z "$_ref_out" ]; then
-      case "$_t3_rc" in
+      case "$_fail_rc" in
         2) _ref_out="usage" ;;
-        75) _ref_out="load-ceiling" ;;
-        77) _ref_out="disk-headroom" ;;
-        80) _ref_out="brief-refused" ;;
-        81) _ref_out="memory-refused" ;;
         *) _ref_out="cannot-verify" ;;
       esac
     fi
-    _j s:surface "t3" s:dispatch_id "$DISPATCH_ID" int:nb_rc "$_t3_rc" \
-       s:error "$_ref_out" s:detail "${T3_DET:-t3-lane-dispatch exited $_t3_rc}" \
+    _j s:surface "t3" s:dispatch_id "$DISPATCH_ID" int:nb_rc "$_fail_rc" \
+       s:error "$_ref_out" s:detail "${T3_DET:-t3-lane-dispatch exited $_fail_rc}" \
        s:worktree "$T3S_WT" s:started_at "$_t3_now" > "$DSTATE/state.json.new" 2>/dev/null || true
     chmod 600 "$DSTATE/state.json.new" 2>/dev/null || true
     mv -f "$DSTATE/state.json.new" "$DSTATE/state.json" 2>/dev/null || true
     _lock_release; trap - EXIT
     _emit s:outcome "$_ref_out" s:surface "t3" s:dispatch_id "$DISPATCH_ID" \
-          int:gate_rc "$_t3_rc" s:detail "${T3_DET:-t3-lane-dispatch exited $_t3_rc}"
-    exit "$_t3_rc"
+          int:gate_rc "$_fail_rc" s:detail "${T3_DET:-t3-lane-dispatch exited $_fail_rc}"
+    exit "$_fail_rc"
   fi
 
   # ── CLEAN-ENV BOOTSTRAP (TOP LEVEL — see the note where the function would have been) ──────
@@ -2234,6 +2243,12 @@ are keyed by name, so describing them here would report another lane's run"
       ''|*[!0-9-]*) _v_nbrc_out="null" ;;
       *) _v_nbrc_out="$V_NBRC" ;;
     esac
+    if [ -z "$V_TID" ] && [ -z "$V_NBRC" ]; then
+      _emit s:outcome "inconclusive" s:surface "t3" bool:manifest_found 1 \
+            s:dispatch_id "$DISPATCH_ID" s:name "$NAME" \
+            s:detail "t3 launch state record has neither thread_id nor nb_rc yet"
+      exec 3>&-; exit 0
+    fi
     if [ -z "$V_TID" ] || { [ -n "$V_NBRC" ] && [ "$V_NBRC" != "0" ]; }; then
       _emit s:outcome "run-terminal" s:surface "t3" s:dispatch_id "$DISPATCH_ID" s:name "$NAME" \
             s:worktree "$V_WT" raw:nb_rc "$_v_nbrc_out" s:detach_backend "t3" \
