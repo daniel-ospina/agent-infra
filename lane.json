@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/prd-daniel-ospina-tortoise-17233.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/14910-grounded-containment-dispatch"
+    },
+    {
+      "kind": "sha",
+      "value": "92fbd8319f90bbbb9db2b9272867e6a1cc8d30fb"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/prd-17233"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 5778,
+  "ended_at": 1798108012,
+  "exit_code": 0,
+  "heartbeat_at": 1798108012,
+  "host": "pi-cell-5",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "pi-cell-5.kprfix-prd-daniel-ospina-tortoise-17233-1798102234-p2451587-c1acae67",
+  "lease_until": 1798144612,
+  "pid": 2451587,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1798102234,
+  "state": "DONE",
+  "tag": "prd-daniel-ospina-tortoise-17233",
+  "worktree": "/home/cmux/tortoise/.worktrees/prd-17233"
+}
