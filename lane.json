@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/fix-17260.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/17260-stable-id-deeplink-404"
+    },
+    {
+      "kind": "sha",
+      "value": "064981df20520f94e0543e294886a5348ca83e91"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/fix-17260"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 2209,
+  "ended_at": 1798140678,
+  "exit_code": 0,
+  "heartbeat_at": 1798140678,
+  "host": "pi-cell-1",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-1.kbg-fix-17260-1798138469-p4083027-e19d9e39",
+  "lease_until": 1798177278,
+  "pid": 4083027,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1798138469,
+  "state": "DONE",
+  "tag": "fix-17260",
+  "worktree": "/home/cmux/tortoise/.worktrees/fix-17260"
+}
