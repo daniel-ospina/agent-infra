@@ -862,10 +862,11 @@ def test_submit_brief_promotes_human_gate_on_revisit_reopen_receipt(tmp_path):
 
 class _FakeT3Client:
     def __init__(self, thread_id="mcp:11111111-1111-1111-1111-111111111111", pinned=False,
-                 pin_error=None, unpin_error=None, unread_error=None, probe_error=None,
-                 force_pinned=None):
+                 unsnooze_error=None, pin_error=None, unpin_error=None, unread_error=None,
+                 probe_error=None, force_pinned=None):
         self.thread_id = thread_id
         self.pinned = pinned
+        self.unsnooze_error = unsnooze_error
         self.pin_error = pin_error
         self.unpin_error = unpin_error
         self.unread_error = unread_error
@@ -879,7 +880,10 @@ class _FakeT3Client:
 
     def organize(self, action, thread_id=None):
         self.calls.append((action, thread_id))
-        if action == "pin":
+        if action == "unsnooze":
+            if self.unsnooze_error:
+                raise qt.T3SurfaceError(self.unsnooze_error)
+        elif action == "pin":
             if self.pin_error:
                 raise qt.T3SurfaceError(self.pin_error)
             self.pinned = True
@@ -924,8 +928,10 @@ def test_submit_brief_auto_pins_and_marks_unread_in_t3_thread(tmp_path):
     surface = res["t3_surface"]
     assert surface["applicable"] is True and surface["ok"] is True, surface
     assert surface["thread_id"] == client.thread_id
+    assert surface["unsnoozed"] is True
     assert surface["pinned"] is True and surface["marked_unread"] is True
-    assert client.calls == [("pin", client.thread_id),
+    assert client.calls == [("unsnooze", client.thread_id),
+                            ("pin", client.thread_id),
                             ("mark_unread", client.thread_id)], client.calls
     saved = store.get(res["receipt_id"])
     assert saved["t3_thread_id"] == client.thread_id
@@ -943,7 +949,7 @@ def test_submit_brief_pin_failure_is_loud_in_payload_and_receipt(tmp_path):
     assert surface["ok"] is False and surface["pinned"] is False, surface
     assert surface["error"].startswith("T3_PIN_FAILED:"), surface
     assert res["error"] == surface["error"]
-    assert fail.calls == [("pin", fail.thread_id)], fail.calls
+    assert fail.calls == [("unsnooze", fail.thread_id), ("pin", fail.thread_id)], fail.calls
     saved = store.get(res["receipt_id"])
     assert saved["t3_surface"]["error"] == surface["error"]
 
@@ -970,6 +976,40 @@ def test_submit_brief_outside_t3_thread_does_not_touch_t3(tmp_path):
     assert res["t3_surface"]["applicable"] is False
     assert res["t3_surface"]["ok"] is True
     assert client.calls == []
+
+
+def test_submit_brief_unsnooze_failure_is_loud(tmp_path):
+    fail = _FakeT3Client(unsnooze_error="boom")
+    store = _store(tmp_path)
+    res = qt.submit_brief(_t3_valid_brief(), route="HUMAN_APPROVAL",
+                          store=store, t3_client=fail)
+    assert res["refused"] is False
+    surface = res["t3_surface"]
+    assert surface["ok"] is False and surface["unsnoozed"] is False and surface["pinned"] is False
+    assert "T3_UNSNOOZE_FAILED:" in surface["error"], surface
+    assert res["error"] == surface["error"]
+    assert fail.calls == [("unsnooze", fail.thread_id)], fail.calls
+
+
+def test_submit_brief_tolerates_run1_mark_unread_error_and_fails_loud_otherwise(tmp_path):
+    run1 = _FakeT3Client(
+        unread_error="T3 MCP tool t3_thread_organize failed: Thread mcp:1 has no completed run to mark unread.")
+    res = qt.submit_brief(_t3_valid_brief(), route="HUMAN_APPROVAL",
+                          store=_store(tmp_path / "run1"), t3_client=run1)
+    assert res["refused"] is False
+    surface = res["t3_surface"]
+    assert surface["ok"] is True, surface
+    assert surface["error"] is None
+    assert surface["unsnoozed"] is True and surface["pinned"] is True
+    assert surface["marked_unread"] is False
+    assert "no completed run" in surface["mark_unread_note"]
+
+    real = _FakeT3Client(unread_error="MCP unreachable")
+    res2 = qt.submit_brief(_t3_valid_brief(), route="HUMAN_APPROVAL",
+                           store=_store(tmp_path / "real"), t3_client=real)
+    assert res2["t3_surface"]["ok"] is False
+    assert res2["t3_surface"]["error"].startswith("T3_MARK_UNREAD_FAILED:"), res2["t3_surface"]
+    assert res2["error"] == res2["t3_surface"]["error"]
 
 
 def test_status_unpins_on_last_answer_or_withdraw_and_keeps_pinned_while_other_open(tmp_path):
