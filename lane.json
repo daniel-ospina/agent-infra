@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/prd-daniel-ospina-tortoise-17343.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/17287-grok-native-hook-registration"
+    },
+    {
+      "kind": "sha",
+      "value": "2969bd4a2e3a49ec75a7e746c00933829d49b6ef"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/prd-17343"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 5685,
+  "ended_at": 1798170930,
+  "exit_code": 0,
+  "heartbeat_at": 1798170930,
+  "host": "pi-cell-1",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "pi-cell-1.kprfix-prd-daniel-ospina-tortoise-17343-1798165245-p4027664-1582ada3",
+  "lease_until": 1798207530,
+  "pid": 4027664,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1798165245,
+  "state": "DONE",
+  "tag": "prd-daniel-ospina-tortoise-17343",
+  "worktree": "/home/cmux/tortoise/.worktrees/prd-17343"
+}
