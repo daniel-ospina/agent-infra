@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/dmeer-1875-review-fix-r8.log"
+    },
+    {
+      "kind": "branch",
+      "value": "feat/1867-viral-sensing-post-url-radar-browse"
+    },
+    {
+      "kind": "sha",
+      "value": "81869934569fc26810ec6f0e430fd62ed5c3c6b5"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/DMeer/.worktrees/dmeer-1867-viral-sensing-pool"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 530,
+  "ended_at": 1798159652,
+  "exit_code": 0,
+  "heartbeat_at": 1798159652,
+  "host": "pi-cell-3",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-3.kbg-dmeer-1875-review-fix-r8-1798159122-p2040560-55b353d2",
+  "lease_until": 1798196252,
+  "pid": 2040560,
+  "reason": null,
+  "repo": "daniel-ospina/DMeer",
+  "schema": 1,
+  "started_at": 1798159122,
+  "state": "DONE",
+  "tag": "dmeer-1875-review-fix-r8",
+  "worktree": "/home/cmux/DMeer/.worktrees/dmeer-1867-viral-sensing-pool"
+}
