@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/prd-daniel-ospina-tortoise-17413.log"
+    },
+    {
+      "kind": "branch",
+      "value": "perf/17402-volunteer-latency-and-lexical-bounds"
+    },
+    {
+      "kind": "sha",
+      "value": "aaea2c8222c31d890ff2f13c40d76168bc368ea6"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/prd-17413"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 2219,
+  "ended_at": 1798238571,
+  "exit_code": 143,
+  "heartbeat_at": 1798238571,
+  "host": "pi-cell-5",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "pi-cell-5.kprfix-prd-daniel-ospina-tortoise-17413-1798236352-p3417803-c4522f98",
+  "lease_until": 1798275171,
+  "pid": 3417803,
+  "reason": "signal:TERM",
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1798236352,
+  "state": "FAILED",
+  "tag": "prd-daniel-ospina-tortoise-17413",
+  "worktree": "/home/cmux/tortoise/.worktrees/prd-17413"
+}
