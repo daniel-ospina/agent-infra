@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/feat-1869-viral-radar-ui.log"
+    },
+    {
+      "kind": "branch",
+      "value": "feat/1869-viral-radar-inbox-ui"
+    },
+    {
+      "kind": "sha",
+      "value": "1867e061db0062318ff3ddbfaeb52dab4703c901"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/DMeer/.worktrees/feat-1869-viral-radar-ui"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 3530,
+  "ended_at": 1798172779,
+  "exit_code": 0,
+  "heartbeat_at": 1798172779,
+  "host": "pi-cell-3",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-3.kbg-feat-1869-viral-radar-ui-1798169249-p1349423-b1eea579",
+  "lease_until": 1798209379,
+  "pid": 1349423,
+  "reason": null,
+  "repo": "daniel-ospina/DMeer",
+  "schema": 1,
+  "started_at": 1798169249,
+  "state": "DONE",
+  "tag": "feat-1869-viral-radar-ui",
+  "worktree": "/home/cmux/DMeer/.worktrees/feat-1869-viral-radar-ui"
+}
