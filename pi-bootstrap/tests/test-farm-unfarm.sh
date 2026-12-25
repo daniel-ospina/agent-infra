@@ -107,7 +107,7 @@ export PATH="$FAKEBIN:$PATH"
 # only in the two places a real retirement edits (the farm array, the manifest). `tools/`
 # is required by cell-install.sh (it farms tools/fleet/*.py), not by setup.sh.
 mkdir -p "$COPY"
-cp -R "$ROOT/pi-bootstrap" "$ROOT/scripts" "$ROOT/extensions" "$ROOT/skills" "$ROOT/templates" "$ROOT/tools" "$COPY/"
+cp -R "$ROOT/pi-bootstrap" "$ROOT/scripts" "$ROOT/extensions" "$ROOT/skills" "$ROOT/templates" "$ROOT/tools" "$ROOT/mcp-servers" "$COPY/"
 cp "$ROOT/manifest.json" "$COPY/manifest.json"
 
 # declared_set.py <setup.sh> <checkout-root> — print the paths a farm DECLARES, relative
@@ -142,6 +142,7 @@ LAYOUT = {
     # "declares array(s) this suite does not know: mcp_harness_srcs", which silently stopped the
     # retirement check covering the whole declaration.)
     "mcp_harness_srcs": "scripts",
+    "mcp_module_srcs": "scripts",   # source mcp-servers/orchestrator, DEST scripts flat (#4962)
 }
 
 src = open(setup_path).read()
@@ -842,7 +843,7 @@ set_fleet_srcs add new-probe.sh || fail "(h) could not restore the COPY's farm e
 # half-installed by a resolver that accepted an incomplete tree is #1723's state)
 NOLIB="$TMP/nolib-checkout"
 mkdir -p "$NOLIB"
-cp -R "$COPY/pi-bootstrap" "$COPY/scripts" "$COPY/extensions" "$COPY/skills" "$COPY/templates" "$COPY/tools" "$NOLIB/"
+cp -R "$COPY/pi-bootstrap" "$COPY/scripts" "$COPY/extensions" "$COPY/skills" "$COPY/templates" "$COPY/tools" "$COPY/mcp-servers" "$NOLIB/"
 cp "$COPY/manifest.json" "$NOLIB/"
 rm -rf "$NOLIB/pi-bootstrap/lib"
 # AGENT_INFRA_PATH/HARNESS are UNSET on purpose: with them set, the resolver falls back to

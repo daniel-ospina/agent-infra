@@ -602,7 +602,7 @@ LAUNCHD_ENTRY_PRODUCERS="heartbeat-loop.sh"
 # entry list exists to pin), and (b) `pi-bootstrap/cell-install.sh`'s own `lane_srcs`/`FARM_LAYOUT`,
 # which is a DIFFERENT installer with its own destination layout. A producer exec'd only from one of
 # those is not in this population; extending here means teaching `farm_source_dir` that destination.
-FARM_ARRAYS="fleet_srcs merge_gate_srcs fleet_tools lane_root_srcs lib_srcs graph_srcs mcp_harness_srcs"
+FARM_ARRAYS="fleet_srcs merge_gate_srcs fleet_tools lane_root_srcs lib_srcs graph_srcs mcp_harness_srcs mcp_module_srcs"
 farm_source_dir() { # <array-name> -> the repo dir its entries are read from
   case "$1" in
     lib_srcs)    printf 'scripts/lib' ;;
@@ -619,6 +619,7 @@ farm_source_dir() { # <array-name> -> the repo dir its entries are read from
     # only live entry (`lane_registry.py`) execs nothing, so no mutation of this diff could redden it
     # (#3442 rule 3, the inert-assertion class).
     mcp_harness_srcs) printf 'scripts/orchestrator-harness' ;;
+    mcp_module_srcs) printf 'mcp-servers/orchestrator' ;;
     *)           printf 'scripts' ;;
   esac
 }
@@ -656,7 +657,7 @@ farm_dest_kind() { # <array-name> -> flat | lib | fleet | unknown
     case " $FARM_DEST_KIND_SEAM " in *" $a "*) printf 'flat'; return 0 ;; esac
   fi
   case "$a" in
-    fleet_srcs|merge_gate_srcs|lane_root_srcs|graph_srcs|mcp_harness_srcs) printf 'flat' ;;
+    fleet_srcs|merge_gate_srcs|lane_root_srcs|graph_srcs|mcp_harness_srcs|mcp_module_srcs) printf 'flat' ;;
     lib_srcs)    printf 'lib' ;;
     fleet_tools) printf 'fleet' ;;
     *)           printf 'unknown' ;;
@@ -977,7 +978,7 @@ script:lane-status.py script:lane-watchdog.py script:lane_registry.py script:mer
 script:objective.py script:orchestrator-harness/gate-policy.sh script:orchestrator-heartbeat.sh
 script:pi-cache-reap.sh script:pi-reap-worktrees-launchd.py script:pi-reap-worktrees.sh
 script:pr-doctor-trigger.py script:pr-doctor.py script:pr-repair-loop.sh script:publish-live-workspaces.py
-script:reap-lane-venvs.sh script:reap-runner-orphans.py script:record-review.sh script:registry-sync.sh
+script:question_triage.py script:reap-lane-venvs.sh script:reap-runner-orphans.py script:record-review.sh script:registry-sync.sh
 script:repo-slug.sh script:repo-target.sh script:runner_autoscale.py script:safe-send.sh
 script:session-postmortem.sh script:tortoise_graph_client.py script:turn-classify.py script:turn-end.py
 script:undelivered-answers.py script:venv-real-cost.py script:watch-truncation.sh script:wip-sweep.sh
@@ -990,6 +991,9 @@ other:landing/batch-land.py other:orchestrator-harness/brief-gate.sh other:orche
 other:orchestrator-harness/cloud-cell-doctor.sh other:orchestrator-harness/repo-slug.sh
 "
 
+# RE-CUT 2026-12-24 (#4962, computed by `--cut` from the CODE): ONE pin line added,
+# `script:question_triage.py` — farmed to `$DEST/scripts/` by `mcp_module_srcs` and loaded by the
+# farmed `scripts/turn-end.py` for the fail-loud human-gate audit.
 # RE-CUT 2026-12-22 (#3259, computed by `--cut` from the CODE, never hand-typed): ONE entry re-added,
 # `script:safe-send.sh`. Farming `tools/fleet/outcome_canary.py` makes its `_safe_send_path`
 # (`~/.pi/agent/scripts/safe-send.sh`) a scanned producer site; `fleet_srcs` already delivers it

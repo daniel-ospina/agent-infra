@@ -1167,6 +1167,27 @@ for base in "${mcp_harness_srcs[@]}"; do
     farm_missing+="scripts/$base (install failed)"$'\n'
   fi
 done
+# Shared MCP module farm (#4962): `question_triage.py` is imported by the MCP server and by
+# the farmed `scripts/turn-end.py` / `tools/fleet/triage.py` human-gate paths. A farm-only box
+# has no `mcp-servers/` checkout, so the module must sit beside `turn-end.py` at `$DEST/scripts/`
+# (also a candidate path in `mcp-servers/orchestrator/server.py`).
+mcp_module_srcs=(question_triage.py)
+for base in "${mcp_module_srcs[@]}"; do
+  farm_declared_rel+="scripts/$base"$'\n'
+  f="$INFRA_ROOT/mcp-servers/orchestrator/$base"
+  if [ ! -f "$f" ]; then
+    farm_missing+="scripts/$base"$'\n'
+    continue
+  fi
+  dest="$DEST/scripts/$base"
+  if [ -L "$dest" ]; then
+    rm -f "$dest"
+  fi
+  if ! farm_install "$f" "$dest"; then
+    echo "    scripts mcp-module farm: farm_install FAILED for $f — the previous copy (if any) is untouched" >&2
+    farm_missing+="scripts/$base (install failed)"$'\n'
+  fi
+done
 echo "    scripts fleet farm: $fleet_copied copied (fleet cadence, #373 + runner gate, #1719)"
 
 # Shared-library farm (#1178): the fleet-scripts farm above copies pi-reap-idle.sh

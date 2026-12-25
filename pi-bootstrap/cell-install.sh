@@ -1603,6 +1603,7 @@ denied_extension_copies() { # <agent-dir>
 FARM_LAYOUT="$(printf '%s\n' \
   $'fleet_srcs\tscripts\tscripts' \
   $'mcp_harness_srcs\tscripts/orchestrator-harness\tscripts' \
+  $'mcp_module_srcs\tmcp-servers/orchestrator\tscripts' \
   $'merge_gate_srcs\tscripts\tscripts' \
   $'graph_srcs\tscripts\tscripts' \
   $'lane_root_srcs\tscripts\tscripts' \

@@ -93,7 +93,7 @@ export PATH="$FAKEBIN:$PATH"
 # setup.sh derives INFRA_ROOT from its own location and writes into $HOME; cell-install.sh reads
 # scripts/, extensions/, skills/, templates/ and tools/ from the checkout it is pointed at.
 mkdir -p "$COPY"
-cp -R "$ROOT/pi-bootstrap" "$ROOT/scripts" "$ROOT/extensions" "$ROOT/skills" "$ROOT/templates" "$ROOT/tools" "$COPY/" 2>/dev/null
+cp -R "$ROOT/pi-bootstrap" "$ROOT/scripts" "$ROOT/extensions" "$ROOT/skills" "$ROOT/templates" "$ROOT/tools" "$ROOT/mcp-servers" "$COPY/" 2>/dev/null
 # ⛔ THE COPY MUST BE A CHECKOUT THE INSTALLER ACCEPTS, OR EVERY ARM SILENTLY TESTS THE REAL REPO.
 # `cell-install.sh`'s `is_infra_checkout` requires all four of these, and when a partially-copied tree fails
 # it FALLS THROUGH to `$AGENT_INFRA_PATH` — measured while writing this suite: a copy without

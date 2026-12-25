@@ -68,10 +68,11 @@ WHY IT SKIPS A LANE HOLDING A QUESTION
     keeps the label's authority — the lane is not nudged, exactly as before.
 
 USAGE
-    python3 turn-end.py [--dry-run] [--limit-seconds 30]
+    python3 turn-end.py [--dry-run] [--limit-seconds 30] [--check-human-gates]
 
 EXIT
-    0 always when it ran; 1 only for a usage/lock problem. `PANE_ONLY` and
+    0 always when it ran; 1 for a usage/lock problem, or for `--check-human-gates`
+    when an OPEN human-gate brief tied to a local T3 thread is unpinned/unconfirmed. `PANE_ONLY` and
     `SUBMIT_FAILED` claim the current `(sid, size)` with `delivered=False` and
     `send_verdict` so a payload already on the pane/composer is never re-sent;
     `UNVERIFIED`, `NO-VERDICT`, and unlanded `NO-USABLE-CHECKER` record
@@ -712,11 +713,101 @@ def _send_opaque_bounce(lane: str, row: dict, sid: str, size, route,
     return False
 
 
+def _load_question_triage_for_audit():
+    """Load the shared question_triage module for the human-gate audit."""
+    import importlib.util
+    if _triage is not None and hasattr(_triage, "question_triage_module"):
+        try:
+            mod = _triage.question_triage_module()
+            if mod is not None:
+                return mod
+        except Exception:  # noqa: BLE001
+            pass
+    here = _HERE
+    repo_root = os.path.dirname(here) if os.path.basename(here) == "scripts" else here
+    candidates = [
+        os.environ.get("ORCH_QUESTION_TRIAGE_MODULE", ""),
+        os.path.join(repo_root, "mcp-servers", "orchestrator", "question_triage.py"),
+        os.path.join(SCRIPTS, "question_triage.py"),
+    ]
+    infra = os.environ.get("AGENT_INFRA_PATH", "")
+    if infra:
+        candidates.append(os.path.join(infra, "mcp-servers", "orchestrator",
+                                       "question_triage.py"))
+    candidates.append(os.path.join(os.path.expanduser("~"), ".pi", "agent", "mcp-servers",
+                                   "orchestrator", "question_triage.py"))
+    for path in candidates:
+        if path and os.path.isfile(path):
+            try:
+                spec = importlib.util.spec_from_file_location("question_triage_turn_end", path)
+                mod = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(mod)
+                return mod
+            except Exception:  # noqa: BLE001
+                continue
+    return None
+
+
+def check_open_human_gates(t3_client=None) -> dict:
+    """Fail-loud turn-end audit (#4962): an OPEN posted human_gate brief tied to a local
+    T3 thread MUST be pinned (and confirmed pinned); otherwise log + marker loudly."""
+    qt = _load_question_triage_for_audit()
+    if qt is None:
+        err = "question_triage module unavailable"
+        log("ERR human-gate audit unavailable: question_triage module not found — "
+            "cannot confirm OPEN human gates are surfaced")
+        res = {"ok": False, "checked": 0, "pinned": 0, "error": err,
+               "violations": [{"receipt_id": "-", "thread_id": None, "lane_id": "",
+                                "issue_ref": "", "reason": "unconfirmed", "error": err}]}
+    else:
+        try:
+            res = qt.audit_open_human_gates(t3_client=t3_client)
+        except Exception as exc:  # noqa: BLE001
+            err = "%s: %s" % (type(exc).__name__, exc)
+            log(f"ERR human-gate audit raised {err}")
+            res = {"ok": False, "checked": 0, "pinned": 0, "error": err,
+                   "violations": [{"receipt_id": "-", "thread_id": None, "lane_id": "",
+                                    "issue_ref": "", "reason": "unconfirmed", "error": err}]}
+    violations = res.get("violations") or []
+    for v in violations:
+        log("ERR HUMAN-GATE-UNPINNED receipt=%s thread=%s issue=%s reason=%s error=%s"
+            % (v.get("receipt_id") or "-", v.get("thread_id") or "-",
+               v.get("issue_ref") or "-", v.get("reason") or "-", v.get("error") or "-"))
+    marker = os.path.join(STATE, "human-gate-unpinned.json")
+    if violations:
+        try:
+            os.makedirs(STATE, exist_ok=True)
+            tmp = marker + ".tmp.%d" % os.getpid()
+            with open(tmp, "w", encoding="utf-8") as fh:
+                json.dump({"at": int(time.time()), "violations": violations}, fh, indent=2)
+            os.replace(tmp, marker)
+        except Exception as exc:  # noqa: BLE001
+            log(f"ERR could not write human-gate audit marker: {exc}")
+        log("ERR HUMAN-GATE-AUDIT FAILED: %d OPEN human_gate receipt(s) not pinned or "
+            "unconfirmed — refusing to treat the human gate as surfaced" % len(violations))
+    else:
+        try:
+            os.unlink(marker)
+        except OSError:
+            pass
+    return res
+
+
 def main(argv: list[str]) -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--sample", type=float, default=12.0)
+    ap.add_argument("--check-human-gates", action="store_true",
+                    help="audit OPEN human_gate receipts vs local T3 pin state; exit 1 on failure")
     a = ap.parse_args(argv)
+
+    if a.check_human_gates:
+        res = check_open_human_gates()
+        print(json.dumps(res, sort_keys=True))
+        return 0 if res.get("ok") else 1
+
+    if not a.dry_run:
+        check_open_human_gates()
 
     if os.path.exists(NUDGE_KILL):
         log("SKIP lane-nudge kill file present")

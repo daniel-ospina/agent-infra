@@ -3525,7 +3525,8 @@ def _owner_question(mods: Modules, args: Dict[str, Any],
                 context_summary=args.get("context_summary") or "",
                 touched_files=touched,
             )
-            return bool(payload.get("refused")), payload
+            return (bool(payload.get("refused"))
+                    or bool((payload.get("t3_surface") or {}).get("error"))), payload
         payload = qt.status(
             receipt_id=args.get("receipt_id") or "",
             issue_ref=args.get("issue_ref") or "",
@@ -3533,7 +3534,8 @@ def _owner_question(mods: Modules, args: Dict[str, Any],
             state=args.get("state"),
             note=args.get("note") or "",
         )
-        return bool(payload.get("refused")), payload
+        return (bool(payload.get("refused"))
+                or bool((payload.get("t3_surface") or {}).get("error"))), payload
     except Exception as exc:                       # noqa: BLE001
         return True, {"error": "UNMEASURED(owner_question %s raised %s: %s)"
                       % (action, type(exc).__name__, exc)}

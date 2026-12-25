@@ -645,14 +645,20 @@ _QT_CACHE = {"path": None, "mod": None, "tried": False}
 def _question_triage_path():
     here = HERE
     repo = os.path.dirname(os.path.dirname(here))
+    home = os.environ.get("HOME", os.path.expanduser("~"))
     candidates = [
         os.environ.get("ORCH_QUESTION_TRIAGE_MODULE", ""),
         os.path.join(repo, "mcp-servers", "orchestrator", "question_triage.py"),
-        os.path.join(os.environ.get("AGENT_INFRA_PATH", ""),
-                     "mcp-servers", "orchestrator", "question_triage.py"),
-        os.path.join(os.environ.get("HOME", os.path.expanduser("~")),
-                     ".pi", "agent", "mcp-servers", "orchestrator", "question_triage.py"),
     ]
+    infra = os.environ.get("AGENT_INFRA_PATH", "")
+    if infra:
+        candidates.append(os.path.join(infra, "mcp-servers", "orchestrator",
+                                       "question_triage.py"))
+    candidates.extend([
+        os.path.join(home, ".pi", "agent", "scripts", "question_triage.py"),
+        os.path.join(home, ".pi", "agent", "scripts", "fleet", "question_triage.py"),
+        os.path.join(home, ".pi", "agent", "mcp-servers", "orchestrator", "question_triage.py"),
+    ])
     for cand in candidates:
         if cand and os.path.isfile(cand):
             return os.path.abspath(cand)
