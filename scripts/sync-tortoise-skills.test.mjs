@@ -1131,3 +1131,107 @@ test('S2: directory-level upgrade preserves user-created empty directories', () 
     fx.cleanup();
   }
 });
+
+test('S1: renders and syncs all 3 managed skills with Pi fleet notes, banners, and permission refusal', () => {
+  const fx = buildFixtureWorkspace();
+  try {
+    const upHowToHosted = [
+      '---',
+      'name: how-to-use-tortoise',
+      'description: How-to fixture.',
+      'domain: capability',
+      'type: Workflow',
+      'status: live',
+      'allowed-tools: read write edit bash grep find',
+      '---',
+      '',
+      '# How to Use Tortoise',
+      '',
+      '### Hosted (cloud)',
+      '',
+      'Connect with `TORTOISE_API_KEY`.',
+      '',
+    ].join('\n');
+    const upFFHosted = [
+      '---',
+      'name: tortoise-file-finding',
+      'description: File finding fixture.',
+      'domain: capability',
+      'type: capability',
+      'status: live',
+      'allowed-tools: mcp__tortoise__tortoise_create_entity, mcp__tortoise__tortoise_register_source, mcp__tortoise__tortoise_link_entities, mcp__tortoise__tortoise_search_knowledge, mcp__tortoise__tortoise_graph_overview',
+      '---',
+      '',
+      '# tortoise:file-finding',
+      '',
+      '## Which Tortoise are you on?',
+      '',
+      '- **Hosted (cloud):** connect with `TORTOISE_API_KEY`.',
+      '',
+    ].join('\n');
+
+    const renderedHowTo = renderManagedSkill('how-to-use-tortoise', upHowToHosted);
+    const renderedFF = renderManagedSkill('tortoise-file-finding', upFFHosted);
+    assert.equal(renderManagedSkill('how-to-use-tortoise', renderedHowTo), renderedHowTo, 'how-to render must be idempotent');
+    assert.equal(renderManagedSkill('tortoise-file-finding', renderedFF), renderedFF, 'file-finding render must be idempotent');
+    for (const [label, text] of [['how-to-use-tortoise', renderedHowTo], ['tortoise-file-finding', renderedFF]]) {
+      assert.match(text, /^subjects\.team:\s+organisation-design-team$/m, `${label} missing subjects.team`);
+      assert.match(text, /MUST be read in full/, `${label} missing gate banner`);
+      assert.match(text, /Continue following the workflow/, `${label} missing continuity banner`);
+      assert.match(text, /TORTOISE_MCP_API_KEY/, `${label} missing TORTOISE_MCP_API_KEY note`);
+      assert.match(text, /mcp_load tortoise/, `${label} missing mcp_load tortoise note`);
+    }
+    assert.match(renderedHowTo, /tortoise-graph\.sh/);
+
+    // Transition fixture pin to all-managed and sync.
+    const pinPath = path.join(fx.repo, 'scripts/tortoise-skills.json');
+    const pin = JSON.parse(fs.readFileSync(pinPath, 'utf8'));
+    pin.skills['how-to-use-tortoise'] = {
+      mode: 'managed',
+      upstreamPath: 'skills/how-to-use-tortoise/SKILL.md',
+      localPath: 'skills/how-to-use-tortoise/SKILL.md',
+      upstreamSha256: sha256(fx.contents.upHowTo),
+      renderedSha256: sha256(fx.contents.localHowTo),
+      previousRenderedSha256: sha256(fx.contents.localHowTo),
+      allowedTools: 'read write edit bash grep find',
+    };
+    const ffTools = 'mcp__tortoise__tortoise_create_entity, mcp__tortoise__tortoise_register_source, mcp__tortoise__tortoise_link_entities, mcp__tortoise__tortoise_search_knowledge, mcp__tortoise__tortoise_graph_overview';
+    pin.skills['tortoise-file-finding'] = {
+      mode: 'managed',
+      upstreamPath: 'skills/tortoise-file-finding/SKILL.md',
+      localPath: 'skills/tortoise-file-finding/SKILL.md',
+      upstreamSha256: sha256(fx.contents.upFF),
+      renderedSha256: sha256(fx.contents.localFF),
+      previousRenderedSha256: sha256(fx.contents.localFF),
+      allowedTools: ffTools,
+    };
+    writeFile(pinPath, JSON.stringify(pin, null, 2) + '\n');
+    writeFile(path.join(fx.upstream, 'skills/how-to-use-tortoise/SKILL.md'), upHowToHosted);
+    writeFile(path.join(fx.upstream, 'skills/tortoise-file-finding/SKILL.md'), upFFHosted);
+    const cManaged = commitAll(fx.upstream, 'all-managed-v2');
+
+    let r = runCli(['--sync', cManaged, '--repo', fx.repo, '--upstream-repo', fx.upstream], fx);
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(fs.readFileSync(path.join(fx.repo, 'skills/how-to-use-tortoise/SKILL.md'), 'utf8'), renderedHowTo);
+    assert.equal(fs.readFileSync(path.join(fx.repo, 'skills/tortoise-file-finding/SKILL.md'), 'utf8'), renderedFF);
+    r = runCli(['--check', '--repo', fx.repo, '--check-upstream'], fx);
+    assert.equal(r.status, 0, r.stderr);
+
+    // Permission expansion on how-to-use-tortoise refused.
+    writeFile(path.join(fx.upstream, 'skills/how-to-use-tortoise/SKILL.md'), upHowToHosted.replace('grep find', 'grep find web'));
+    const cHowToPerm = commitAll(fx.upstream, 'howto-perm-expand');
+    r = runCli(['--sync', cHowToPerm, '--repo', fx.repo, '--upstream-repo', fx.upstream], fx);
+    assert.notEqual(r.status, 0);
+    assert.match(r.stderr, /permission_changed/);
+
+    // Permission expansion on tortoise-file-finding refused.
+    writeFile(path.join(fx.upstream, 'skills/how-to-use-tortoise/SKILL.md'), upHowToHosted);
+    writeFile(path.join(fx.upstream, 'skills/tortoise-file-finding/SKILL.md'), upFFHosted.replace('graph_overview', 'graph_overview, mcp__tortoise__tortoise_delete_knowledge'));
+    const cFFPerm = commitAll(fx.upstream, 'ff-perm-expand');
+    r = runCli(['--sync', cFFPerm, '--repo', fx.repo, '--upstream-repo', fx.upstream], fx);
+    assert.notEqual(r.status, 0);
+    assert.match(r.stderr, /permission_changed/);
+  } finally {
+    fx.cleanup();
+  }
+});

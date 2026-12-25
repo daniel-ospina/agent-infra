@@ -61,22 +61,18 @@ const DEFAULT_PIN_BASELINE = {
       allowedTools: 'read write bash grep',
     },
     'how-to-use-tortoise': {
-      mode: 'held',
-      holdReason: '#4423',
+      mode: 'managed',
       upstreamPath: 'skills/how-to-use-tortoise/SKILL.md',
       localPath: 'skills/how-to-use-tortoise/SKILL.md',
-      upstreamSha256: '46e0cc0d52e7dbbefc56ea7e85801a4fc849dd0aadf5ad9d30831ed69cf04c05',
-      localSha256: '2effbc78373e56feb60391f34a77d62665c0479cfa761965c49f32f49fad1da1',
+      previousRenderedSha256: '2effbc78373e56feb60391f34a77d62665c0479cfa761965c49f32f49fad1da1',
       allowedTools: 'read write edit bash grep find',
     },
     'tortoise-file-finding': {
-      mode: 'held',
-      holdReason: '#4672',
+      mode: 'managed',
       upstreamPath: 'skills/tortoise-file-finding/SKILL.md',
       localPath: 'skills/tortoise-file-finding/SKILL.md',
-      upstreamSha256: '31c9502cfa847995bf4ecc66cdeb81a6057477215880870d7f4f3927f5b0848c',
-      localSha256: 'a7f52aa7930330b273ad037a4b68a9a5d3645f06e599373c53667006d6df1084',
-      allowedTools: 'mcp__tortoise__tortoise_create_entity, mcp__tortoise__tortoise_query',
+      previousRenderedSha256: 'a7f52aa7930330b273ad037a4b68a9a5d3645f06e599373c53667006d6df1084',
+      allowedTools: 'mcp__tortoise__tortoise_create_entity, mcp__tortoise__tortoise_register_source, mcp__tortoise__tortoise_link_entities, mcp__tortoise__tortoise_search_knowledge, mcp__tortoise__tortoise_graph_overview',
     },
   },
   retired: [],
@@ -554,8 +550,21 @@ function assertNotSymlinkTraversal(rootDir, relPath) {
 
 // ── Skill rendering & validation ────────────────────────────────────────────
 
+const PI_HOW_TO_HOSTED_NOTE = [
+  '',
+  '> **Pi / fleet boxes (`agent-infra`):**',
+  '> - Pi\'s `mcp-client` (`extensions/mcp-client/`) reads `TORTOISE_MCP_API_KEY` verbatim and does **not** fall back to `TORTOISE_API_KEY` (`#3374`).',
+  '> - The `tortoise` MCP entry ships `lazy: true` — run `mcp_load tortoise` first (`#3374`).',
+  '> - On a fleet box, prefer `~/.pi/agent/scripts/tortoise-graph.sh` (`health`, `search`, `get`, `stats`, `evidence`, `decision`), which reads the key at call time (`#3253`).',
+].join('\n');
+
+const PI_FILE_FINDING_HOSTED_NOTE = [
+  '',
+  '> **Pi / fleet boxes (`agent-infra`):** Pi\'s `mcp-client` (`extensions/mcp-client/`) requires `TORTOISE_MCP_API_KEY` verbatim with no `TORTOISE_API_KEY` fallback, and the `tortoise` MCP entry ships `lazy: true` — run `mcp_load tortoise` first (`#3374`).',
+].join('\n');
+
 export function renderManagedSkill(name, upstreamRaw) {
-  if (name !== 'tortoise-decide') {
+  if (!MANAGED_SKILL_NAMES.includes(name)) {
     throw new SyncError('unsupported_managed_skill', `No renderer for skill: ${name}`, 1);
   }
   let text = String(upstreamRaw).replace(/\r\n/g, '\n');
@@ -577,15 +586,25 @@ export function renderManagedSkill(name, upstreamRaw) {
     }
   }
 
-  // Keep upstream semantics while noting Pi's installed `research` skill equivalent.
-  body = body.replace(
-    /pair with the `research-domain` skill/g,
-    'pair with the `research` skill (Pi equivalent of `research-domain`)',
-  );
-  body = body.replace(
-    /## Researching the decision \(`research-domain`\)/g,
-    '## Researching the decision (`research` / `research-domain`)',
-  );
+  if (name === 'tortoise-decide') {
+    // Keep upstream semantics while noting Pi's installed `research` skill equivalent.
+    body = body.replace(
+      /pair with the `research-domain` skill/g,
+      'pair with the `research` skill (Pi equivalent of `research-domain`)',
+    );
+    body = body.replace(
+      /## Researching the decision \(`research-domain`\)/g,
+      '## Researching the decision (`research` / `research-domain`)',
+    );
+  } else if (name === 'how-to-use-tortoise') {
+    if (!body.includes('TORTOISE_MCP_API_KEY') && /(### Hosted \(cloud\)\n\n[^\n]+)/.test(body)) {
+      body = body.replace(/(### Hosted \(cloud\)\n\n[^\n]+)/, `$1\n${PI_HOW_TO_HOSTED_NOTE}`);
+    }
+  } else if (name === 'tortoise-file-finding') {
+    if (!body.includes('TORTOISE_MCP_API_KEY') && /(- \*\*Hosted \(cloud\):\*\*[^\n]+)/.test(body)) {
+      body = body.replace(/(- \*\*Hosted \(cloud\):\*\*[^\n]+)/, `$1\n${PI_FILE_FINDING_HOSTED_NOTE}`);
+    }
+  }
 
   if (!body.includes(REQUIRED_GATE_MARKER)) {
     const gateBlock = [
