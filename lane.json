@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/ai-drain-131019-225848-1.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/4939-triage-test-hermetic"
+    },
+    {
+      "kind": "sha",
+      "value": "f3dba8b5082d57ef51dcc0b8d0e721162e7199f2"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/orchestrator-ai/wt-drainer-ai-drain-131019-225848-1"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 2324,
+  "ended_at": 1798206553,
+  "exit_code": 0,
+  "heartbeat_at": 1798206553,
+  "host": "pi-cell-4",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-4.kbg-ai-drain-131019-225848-1-1798204229-p284547-d002611c",
+  "lease_until": 1798243153,
+  "pid": 284547,
+  "reason": null,
+  "repo": "daniel-ospina/agent-infra",
+  "schema": 1,
+  "started_at": 1798204229,
+  "state": "DONE",
+  "tag": "ai-drain-131019-225848-1",
+  "worktree": "/home/cmux/orchestrator-ai/wt-drainer-ai-drain-131019-225848-1"
+}
