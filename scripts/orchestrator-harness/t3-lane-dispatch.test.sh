@@ -236,7 +236,10 @@ assert argv[-1] == "-", argv
 stdin = starts[0]["stdin"]
 brief = open(sys.argv[2]).read()
 assert stdin.startswith("<!-- t3-cloud-lane: quiet-until-question -->\n"), stdin[:120]
-for needle in ('action="archive"', "unarchive", "pin", "mark_unread", "owner_question", 'action="settle"'):
+import re
+assert re.search(r'action="snooze", snoozedUntil="\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z"', stdin), stdin[:400]
+assert 't3_thread_organize(action="archive")' not in stdin, "must never instruct mid-turn archive"
+for needle in ('NEVER call `action="archive"` mid-turn', "unsnooze", "pin", "mark_unread", "owner_question", 'action="settle"'):
     assert needle in stdin, f"missing {needle!r} in quiet preamble"
 assert stdin.endswith(brief), "original brief must follow preamble verbatim"
 rec = json.load(open(sys.argv[3]))

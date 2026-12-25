@@ -77,14 +77,18 @@ Headed cloud background lanes launched by `t3-lane-dispatch.sh` default to quiet
 preamble to the prompt sent on stdin (never mutating the brief on disk) and records
 `"quietMode": true|false` in `$O/bg/<name>.t3.json`:
 
-1. Call `t3_thread_organize(action="archive")` immediately on start so the lane stays out of
-   Daniel's active T3 sidebar while working.
+1. Call `t3_thread_organize(action="snooze", snoozedUntil="<UTC+24h>")` immediately on start so the
+   lane stays out of Daniel's active T3 sidebar while working. **Never call `action="archive"`
+   mid-turn** — T3 `0.1.16` aborts active provider streams on `archive` (`Error: Thread archived.`).
 2. Keep subagents/reviewers internal (`task`/`subagent`); never spawn child T3 threads.
 3. Pop up ONLY when a genuine owner question passes `orchestrator:owner_question` (`triage` then
-   `submit_brief`): post the formatted Decision Brief, call `unarchive` + `pin` + `mark_unread`,
-   and wait for Daniel's reply.
-4. Once Daniel replies, mark the receipt `ANSWERED`, call `unpin` + `archive`, and continue.
-5. Stay archived on clean completion with no open owner questions. **Never prematurely settle** an
+   `submit_brief`): post the formatted Decision Brief, call `unsnooze` + `pin` (plus best-effort
+   `mark_unread` on run >= 2; on run 1 T3 returns `"has no completed run to mark unread"` while
+   `unsnooze` + `pin` already surface the thread), and wait for Daniel's reply.
+4. Once Daniel replies, mark the receipt `ANSWERED`, call `unpin` + `snooze` (fresh UTC `+24h`
+   `snoozedUntil`), and continue.
+5. Stay snoozed on clean completion with no open owner questions (or `settle` at turn end for a
+   single-task worker thread whose entire job is done). **Never prematurely settle** an
    orchestrator or goal-bearing lane after an intermediate PR or checkpoint — only call `settle`
    when the thread's full stated end-to-end outcome is complete.
 
