@@ -110,9 +110,9 @@ node scripts/sync-tortoise-skills.mjs --rollback ~/.pi/agent/skills   # offline 
 node scripts/sync-tortoise-skills.mjs --status ~/.pi/agent/skills     # read-only status + fresh Pi loader selection check
 ```
 
-Active upstream holds tracked in `scripts/tortoise-skills.json` (never overwritten silently):
-- `how-to-use-tortoise` (`#4423` compatibility hold — local file retained verbatim, upstream digest checked)
-- `tortoise-file-finding` (`#4672` permission-expansion hold — local file retained verbatim, upstream digest checked)
+Managed upstream skills tracked in `scripts/tortoise-skills.json`:
+- `tortoise-decide` and `how-to-use-tortoise` are managed from upstream (`daniel-ospina/tortoise-skills-and-integrations`).
+- `tortoise-file-finding/SKILL.md` is retired via `retired[]` (`#4981` — unmodified live copies are removed cleanly; locally edited copies refuse removal).
 
 Displaced files and trees are retained outside skill discovery under `<agentDir>/state/tortoise-skills-managed/destinations/<hash>/displaced/`
 so late writes through already-open handles remain recoverable. Linked consumers (same-checkout Pi symlink farms and

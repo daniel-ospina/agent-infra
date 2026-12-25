@@ -3691,7 +3691,6 @@ cp "$ROOT/pi-bootstrap/setup.sh" "$SYNC_FX/repo-copied/pi-bootstrap/setup.sh"
 cp "$ROOT/scripts/sync-tortoise-skills.mjs" "$ROOT/scripts/sync-tortoise-skills-fs.py" "$ROOT/scripts/tortoise-skills.json" "$ROOT/scripts/frontmatter-validate.mjs" "$SYNC_FX/repo-copied/scripts/"
 cp "$ROOT/skills/tortoise-decide/SKILL.md" "$SYNC_FX/repo-copied/skills/tortoise-decide/SKILL.md"
 cp "$ROOT/skills/how-to-use-tortoise/SKILL.md" "$SYNC_FX/repo-copied/skills/how-to-use-tortoise/SKILL.md"
-cp "$ROOT/skills/tortoise-file-finding/SKILL.md" "$SYNC_FX/repo-copied/skills/tortoise-file-finding/SKILL.md"
 git -C "$SYNC_FX/repo-copied" config user.email test@example.invalid
 git -C "$SYNC_FX/repo-copied" config user.name Test
 git -C "$SYNC_FX/repo-copied" remote add origin "$SYNC_FX/origin.git"
