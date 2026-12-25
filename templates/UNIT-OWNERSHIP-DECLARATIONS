@@ -171,7 +171,7 @@ OWNER|scripts/orchestrator-harness/install.sh
 #
 # `install-launchd.sh` installs, uninstalls and reports EVERY `templates/launchd/*.plist` — it names
 # none of them because it does not need to. That is the real reason `com.eldato.ai-multi-repo` (and
-# two more in the same sweep: `com.eldato.corruption-canary`, `com.eldato.deepseek-balance-watch`)
+# one more in the same sweep: `com.eldato.deepseek-balance-watch`)
 # carry no installer reference: their owner is the sweep.
 #
 # ⛔ THE PROVING TOKEN IS THE INSTALL CALL, NOT THE LOOP HEADER. The header
@@ -217,20 +217,21 @@ SCOPE|scripts/install-lane-container-reap-timer.sh|templates/launchd/container-r
 
 # ── GATED: owned, but SKIPPED whenever a no-default placeholder is unset ────────────────────────
 #
-# Three templates in the launchd sweep carry placeholders no default can be derived for, and
+# Two templates in the launchd sweep carry placeholders no default can be derived for, and
 # `install_job` deliberately SKIPS a template whose placeholder resolves empty
 # (`scripts/install-launchd.sh:1523-1529`) instead of installing a job with an empty argument. So on a
-# cell — or any box that has not set them — these three are installed by NOTHING, while the audit
+# cell — or any box that has not set them — these two are installed by NOTHING, while the audit
 # resolved them to the sweep and printed an unqualified `✅ … ← scope:` line for them.
 #
 # ⛔ THAT REASON LIVED ONLY IN A PR BODY (#4291 review P2-1). It is a DECLARATION now, and the audit
 # refuses to credit a template carrying such a placeholder without one.
 #
-# Why they have no default is a DECISION, not an omission: a default for {{SWARM_ROOT}} would put a
-# canary job on every machine, and one for the `AI_DRAINER_*` / `AI_MULTI_REPO_*` trios would put a
-# lane DISPATCHER on the whole fleet and start a SECOND controller per box, which double-dispatches
-# every queue (`install-launchd.sh:208-225`). Activation is an explicit, per-box operator step.
-GATED|com.eldato.corruption-canary|SWARM_ROOT|The canary is swarm-only by decision: with no {{SWARM_ROOT}} there is no swarm to check, so the template is skipped rather than installed with an empty argument. It IS installed by scripts/install-launchd.sh (the declared sweep) once an operator sets SWARM_ROOT on a swarm host.
+# Why they have no default is a DECISION, not an omission: a default for the `AI_DRAINER_*` /
+# `AI_MULTI_REPO_*` trios would put a lane DISPATCHER on the whole fleet and start a SECOND
+# controller per box, which double-dispatches every queue (`install-launchd.sh:208-225`).
+# Activation is an explicit, per-box operator step. (The one `{{SWARM_ROOT}}`-gated template,
+# `com.eldato.corruption-canary`, was retired with the swarm repo — `templates/launchd/RETIRED`,
+# #4966 — so its GATED row is gone too.)
 GATED|com.eldato.ai-drainer|AI_DRAINER_O,AI_DRAINER_STATE|The drainer is a per-box lane DISPATCHER: a default would put one on the whole fleet, so the unit is skipped until an operator sets AI_DRAINER_O and AI_DRAINER_STATE. Its owning surface is still the launchd sweep, which is why this is GATED and not ALLOW.
 GATED|com.eldato.ai-multi-repo|AI_MULTI_REPO_SLUG,AI_MULTI_REPO_REPO,AI_MULTI_REPO_STATE|The multi-repo controller is a SECOND controller: a default would double-dispatch every queue, so the unit is skipped until an operator sets all three identity placeholders. FleetResident refuses it on a cell regardless, so on a cell this template installs by nothing — that is its DELIBERATE state, declared here rather than left to be read as coverage.
 
@@ -244,13 +245,13 @@ NOTUNIT|scripts/fleet-schedule.py|It is a SUPERVISED IN-SESSION LOOP, not a unit
 
 # ── ALLOW: templates deliberately installed by nothing, each with its reason ────────────────────
 #
-# EMPTY, and that is the measured result rather than an omission: all 44 audited templates resolve to
-# an OWNER or a SCOPE (3 of them are additionally GATED). 44 is the population the audit MEASURES
-# (`templates audited: 44 (systemd 21, launchd 23) … env-gated: 3`), not the file count under the two
-# directories: that file count is 47, and the three
+# EMPTY, and that is the measured result rather than an omission: all 50 audited templates resolve to
+# an OWNER or a SCOPE (2 of them are additionally GATED). 50 is the population the audit MEASURES
+# (`templates audited: 50 (systemd 27, launchd 23) … env-gated: 2`), not the file count under the two
+# directories: that file count is 53, and the three
 # extra files are the launchd group MANIFESTS (`LAUNCHD-INCOMPATIBLE`, `OWNED-BY-OTHER-INSTALLERS`,
 # `RETIRED`), which are declarations ABOUT units rather than units, and which nothing audits — a
-# non-plist file is not in the universe. Quoting 47 as "shipped templates" was the same wrong-
+# non-plist file is not in the universe. Quoting 53 as "shipped templates" was the same wrong-
 # population class this file exists to prevent, in the reviewed data file itself.
 #
 # The mechanism stays because the next genuinely-uninstallable template needs a place to be declared

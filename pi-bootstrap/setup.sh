@@ -511,15 +511,16 @@ echo "    skills status:  $_skills_status_cmd"
 # Scripts farm (launchd-invoked): COPY (not symlink) repo scripts into
 # ~/.pi/agent/scripts. #427: symlinks into the repo (~/Documents, macOS
 # TCC-protected) made launchd-spawned bash fail with EPERM at script-open;
-# real files under ~/.pi/agent are readable, so copies revive the two
-# remaining launchd jobs — provider-latency-tripwire (#424, self-contained)
-# and corruption-canary (watches ~/swarm, an UNPROTECTED path — #431 probe:
-# python3 EPERMs on ~/Documents under launchd exactly like bash/git/node;
-# the TCC wall is path-based, interpreter-independent).
+# real files under ~/.pi/agent are readable, so copies revive the
+# remaining launchd jobs — e.g. provider-latency-tripwire (#424, self-contained;
+# #431 probe: python3 EPERMs on ~/Documents under launchd exactly like
+# bash/git/node; the TCC wall is path-based, interpreter-independent).
 # hub-state-check + skill-lint-oracle are NOT launchd jobs anymore (#432 —
 # Option C): they read ~/Documents repos, which launchd can never do without
 # an FDA grant, so extensions/session-checks.ts runs them age-gated from pi's
-# session_start (TCC-approved tree). Same model as the skills farm: idempotent
+# session_start (TCC-approved tree). corruption-canary joined them in RETIRED
+# (#4966): the swarm repo it watched is deprecated. (Its SCRIPT still farms —
+# checkout-hygiene is the shared manual pre-commit check, not a launchd job.) Same model as the skills farm: idempotent
 # refresh on each sync.sh. Stale-dest caveat: a farm script removed from the repo is
 # NOT deleted from ~/.pi on that alone (extras kept) — so it must ALSO be declared in
 # pi-bootstrap/farm-retired.txt, which the UNFARM leg at the end of this file applies
@@ -1833,7 +1834,7 @@ else
 fi
 
 # Launchd agents (idempotent, #304): install the versioned plist templates
-# (hub-state-check + corruption-canary). The installer renders → diffs vs the
+# (provider-latency-tripwire + the other shipped templates). The installer renders → diffs vs the
 # installed plist → skips when identical, reloads on change — safe on every
 # run. Broken script targets fail loudly (non-zero) but don't abort setup:
 # the message + --status are the diagnostic. macOS only (launchctl).

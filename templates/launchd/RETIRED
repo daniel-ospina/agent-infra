@@ -33,9 +33,9 @@
 # verb exits 1, so closing that false FAIL does not launder a stale job into a
 # clean status: re-run the installer and it is unloaded + removed.
 #
-# Corruption-canary + provider-latency-tripwire REMAIN launchd jobs: the
-# canary watches ~/swarm (unprotected), the tripwire touches no protected
-# path — both run fine under launchd.
+# Provider-latency-tripwire REMAINS a launchd job: it touches no protected
+# path and runs fine under launchd. (corruption-canary has since been retired —
+# see the entry at the end of this file, #4966.)
 com.eldato.hub-state-check
 com.eldato.skill-lint-oracle
 #
@@ -78,3 +78,16 @@ com.eldato.orchestrator-watchdog
 # Nothing is INSTALLED by adding this entry. `retire_pass` unloads + removes it on the next install
 # (and on `--uninstall`), so the box stops ticking a blind job without a human hand-deleting a plist.
 com.tortoise.heartbeat-loop
+
+# ── CORRUPTION CANARY (#4966) — RETIRED, the swarm repo is deprecated ─────────────────────────────
+# `com.eldato.corruption-canary` was the 15-minute launchd job over the shared swarm checkout
+# (`~/swarm`), the one repo the #432 note above named as unprotected and therefore launchd-safe.
+# Owner deprecated the swarm repo on 2026-12-24 and asked for the job's retirement; its only
+# consumer is that checkout, so there is nothing left to watch. The shared canary SCRIPT stays
+# (`scripts/checkout-hygiene/corruption_canary.py`, still farmed and still the tool the worktree
+# skill names as a manual pre-commit check) — only the SCHEDULED job is retired here.
+#
+# Nothing is INSTALLED by adding this entry. `retire_pass` unloads + removes any copy already on a
+# machine on the next install, and `install-launchd.sh --status` reports one that survives as
+# `⛔ RETIRED-INSTALLED` until then.
+com.eldato.corruption-canary

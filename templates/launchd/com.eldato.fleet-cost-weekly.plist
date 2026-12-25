@@ -18,8 +18,6 @@
     <string>com.eldato.fleet-cost-weekly</string>
     <key>ProgramArguments</key>
     <array>
-        <string>/usr/bin/env</string>
-        <string>bash</string>
         <string>{{HOME}}/.pi/agent/scripts/fleet-cost-weekly.sh</string>
     </array>
     <key>EnvironmentVariables</key>

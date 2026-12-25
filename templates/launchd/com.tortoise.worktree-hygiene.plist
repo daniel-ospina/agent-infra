@@ -54,16 +54,18 @@
          and a literal apply flag re-creates the fleet-wide arming this
          placeholder exists to prevent.
 
-         WHY /bin/bash DIRECTLY, NOT THE CHECKOUT'S PYTHON LAUNCHER. The sibling
+         WHY THE FARMED SCRIPT DIRECTLY, NOT THE CHECKOUT'S PYTHON LAUNCHER. The sibling
          reaper templates route through pi-reap-worktrees-launchd.py because
          macOS TCC denies a launchd-spawned bash the read of a script (and a
          git the read of a repo) under ~/Documents. This box's repo is
          /Users/home/eldato/tortoise and this script is under /Users/home — not
          ~/Documents — and the already-loaded com.eldato.nightwatch agent has
-         run `/bin/bash <script>` + `git -C /Users/home/eldato/tortoise ...`
+         run `<script>` (a bash shebang executable) + `git -C /Users/home/eldato/tortoise ...`
          from launchd on this same box for a day. The workaround is therefore
          not needed here; if the estate moves back under ~/Documents, route this
-         job through the launcher exactly as the sibling templates do.
+         job through the launcher exactly as the sibling templates do. argv[0] is
+         the farmed script itself (not `/bin/bash`), so Login Items shows
+         `worktree-hygiene-sweep.sh` instead of an anonymous `bash` row (#4966).
 
          ONE PASS IS BOUNDED. The worktree engine takes
          REAP_WT_BUDGET_SECONDS (1800s; a 300s budget was measured to classify
@@ -84,7 +86,6 @@
     <string>com.tortoise.worktree-hygiene</string>
     <key>ProgramArguments</key>
     <array>
-        <string>/bin/bash</string>
         <string>{{HOME}}/.pi/agent/scripts/worktree-hygiene-sweep.sh</string>
         <string>{{WORKTREE_HYGIENE_MODE}}</string>
         <string>--repo</string>

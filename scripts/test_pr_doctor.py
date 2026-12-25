@@ -9578,9 +9578,11 @@ def test_the_SHIPPED_plist_names_the_repo_the_armed_job_grades(tmp_path, monkeyp
     # armed job's own evidence must resolve, or the job is dark and looks armed" — is unchanged;
     # what changed is WHERE the evidence lives. Asserted on the SHIPPED FILE so a future edit that
     # puts the doctor back in argv, or re-adds a repo literal / `GH_REPO`, goes red.
-    assert len(argv) == 2, "the shipped job should name /bin/bash plus the wrapper: %r" % (argv,)
-    assert argv[0] == "/bin/bash", argv
-    assert argv[1].endswith("pr-doctor-machine.sh"), argv
+    # ⛔ AND argv[0] IS THE WRAPPER ITSELF (#4966): naming it directly makes Login Items show
+    # `pr-doctor-machine.sh` instead of an anonymous `bash` row. A re-added `/bin/bash` here is a
+    # regression of that login-item fix, not a harmless spelling change.
+    assert len(argv) == 1, "the shipped job should name the farmed wrapper directly: %r" % (argv,)
+    assert argv[0].endswith("pr-doctor-machine.sh"), argv
     assert "--repo" not in argv, "the shipped job must name no repo: %r" % (argv,)
     assert "pr-doctor.py" not in " ".join(argv), "the unit targets the WRAPPER: %r" % (argv,)
     # ⛔ `GH_REPO` IS NOT EVIDENCE (#2235) — it was dropped from this unit by #2280, NOT by the

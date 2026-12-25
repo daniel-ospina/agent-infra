@@ -97,7 +97,6 @@
     <string>com.eldato.controller-watchdog</string>
     <key>ProgramArguments</key>
     <array>
-        <string>/bin/bash</string>
         <string>{{HOME}}/.pi/agent/scripts/orchestrator-harness/watchdog-loop.sh</string>
     </array>
     <key>EnvironmentVariables</key>

@@ -216,7 +216,7 @@ hr_role_provider() { # <role> -> command line on stdout (may be empty); sets HR_
         controller) printf 'orchestrator-harness/install.sh\n'; return 0 ;;
         apply)      printf 'install-harness-apply-timer.sh --install\n'; return 0 ;;
         watchdog|reminder)
-          HR_NO_PROVIDER="no per-job macOS installer: install-launchd.sh renders EVERY templates/launchd plist, so installing one job from 'up' would install the other eighteen as a side effect. Run it deliberately (bash scripts/install-launchd.sh)"
+          HR_NO_PROVIDER="no per-job macOS installer: install-launchd.sh renders EVERY templates/launchd plist, so installing one job from 'up' would install every other job as a side effect. Run it deliberately (bash scripts/install-launchd.sh)"
           return 0 ;;
         doctor)
           HR_NO_PROVIDER="no macOS unit exists for the cell doctor (it is a cell-side tmux session); the Mac's repair path is orch-loop.sh's own sweep — not started from here"

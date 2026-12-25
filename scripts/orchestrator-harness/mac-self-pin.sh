@@ -465,8 +465,8 @@ repair_plist() {
   elif [ ! -f "$new_prog" ]; then
     fatal "installed plist names $old_prog but neither \$O nor the pin carries orch-pin-exec.sh — cannot repair to a stable resolver"
   fi
-  # orch-pin-exec.sh is tracked 100644 (the plist invokes it via /bin/bash); make it executable in $O
-  # so the stable resolver is runnable directly too, matching install.sh.
+  # orch-pin-exec.sh is argv[0] of the installed plist (#4966), so it must be executable in $O;
+  # this also repairs a stale 0644 copy from before the direct-exec form. Matches install.sh.
   [ -f "$new_prog" ] || fatal "$new_prog is missing — cannot repair the plist to a stable resolver"
   chmod +x "$new_prog" 2>/dev/null || true
   [ -x "$new_prog" ] || fatal "$new_prog exists but is NOT EXECUTABLE — launchd would fail to spawn it"

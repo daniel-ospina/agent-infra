@@ -68,7 +68,6 @@
     <string>com.eldato.ai-drainer</string>
     <key>ProgramArguments</key>
     <array>
-        <string>/bin/bash</string>
         <string>{{AGENT_INFRA_PATH}}/scripts/orchestrator-harness/ai-drainer.sh</string>
     </array>
     <key>EnvironmentVariables</key>
