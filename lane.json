@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/feat-1832-crm-encryption.log"
+    },
+    {
+      "kind": "branch",
+      "value": "feat/1832-personal-crm-encryption-at-rest"
+    },
+    {
+      "kind": "sha",
+      "value": "be514c82d987db07742e0a20e8d85fee643730b9"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/DMeer/.worktrees/feat-1832-crm-encryption"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 1233,
+  "ended_at": 1798160354,
+  "exit_code": 0,
+  "heartbeat_at": 1798160354,
+  "host": "pi-cell-4",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-4.kbg-feat-1832-crm-encryption-1798159121-p2368961-9e5db0d7",
+  "lease_until": 1798196954,
+  "pid": 2368961,
+  "reason": null,
+  "repo": "daniel-ospina/DMeer",
+  "schema": 1,
+  "started_at": 1798159121,
+  "state": "DONE",
+  "tag": "feat-1832-crm-encryption",
+  "worktree": "/home/cmux/DMeer/.worktrees/feat-1832-crm-encryption"
+}
