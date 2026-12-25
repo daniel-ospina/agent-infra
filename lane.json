@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/logs/lane-15492.log"
+    },
+    {
+      "kind": "branch",
+      "value": "feat/15492-tm"
+    },
+    {
+      "kind": "sha",
+      "value": "bc4de79090e57077f6d78239a04f2abb1d3a8b6d"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/tm-15492"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 3177,
+  "ended_at": 1798177283,
+  "exit_code": 0,
+  "heartbeat_at": 1798177283,
+  "host": "pi-cell-4",
+  "issue": 15492,
+  "kind": "lane",
+  "lane_id": "pi-cell-4.klane-15492-1798174106-p1449317-b3264bdb",
+  "lease_until": 1798213883,
+  "pid": 1449317,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1798174106,
+  "state": "DONE",
+  "tag": "15492",
+  "worktree": "/home/cmux/tortoise/.worktrees/tm-15492"
+}
