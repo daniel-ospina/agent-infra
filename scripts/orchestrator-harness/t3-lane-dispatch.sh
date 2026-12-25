@@ -418,7 +418,7 @@ usage:
   t3-lane-dispatch.sh --probe [--provider <p>] [--json]
   t3-lane-dispatch.sh --name <n> --project <path> --brief <file> [--base <ref>] [--branch <br> | --no-worktree]
                       [--title <t>] [--provider <p>] [--model <m>] [--kind <bg|prfix>]
-                      [--fallback-headless <wt>] [--wait] [--json] [--o <dir>]
+                      [--visible] [--fallback-headless <wt>] [--wait] [--json] [--o <dir>]
   t3-lane-dispatch.sh --status <name> [--o <dir>] [--json]
   t3-lane-dispatch.sh --send <name> <message-file-or--> [--o <dir>] [--wait] [--json]
   t3-lane-dispatch.sh --list [--o <dir>] [--json]
@@ -480,6 +480,7 @@ TITLE=""
 PROVIDER=""
 MODEL=""
 KIND="bg"
+QUIET_MODE="${T3_LANE_QUIET_MODE:-1}"
 FALLBACK_WT=""
 MSG_SRC=""
 
@@ -507,6 +508,7 @@ while [ $# -gt 0 ]; do
     --provider) [ $# -ge 2 ] || { _t3ld_usage; exit 2; }; PROVIDER="${2:-}"; shift 2 ;;
     --model) [ $# -ge 2 ] || { _t3ld_usage; exit 2; }; MODEL="${2:-}"; shift 2 ;;
     --kind) [ $# -ge 2 ] || { _t3ld_usage; exit 2; }; KIND="${2:-}"; shift 2 ;;
+    --visible) QUIET_MODE=0; shift ;;
     --fallback-headless) [ $# -ge 2 ] || { _t3ld_usage; exit 2; }; FALLBACK_WT="${2:-}"; shift 2 ;;
     --wait) DO_WAIT=1; shift ;;
     --json) AS_JSON=1; shift ;;
@@ -721,6 +723,10 @@ fi
 
 _t3ld_valid_name "$NAME" || _t3ld_refuse 2 "$AS_JSON" "usage" "invalid lane name '$NAME'"
 _t3ld_valid_kind "$KIND" || _t3ld_refuse 2 "$AS_JSON" "usage" "kind must be bg or prfix"
+case "$QUIET_MODE" in
+  0|1) ;;
+  *) _t3ld_refuse 2 "$AS_JSON" "usage" "T3_LANE_QUIET_MODE must be 0 or 1" ;;
+esac
 
 if [ ! -d "$PROJECT" ] || [ -L "$PROJECT" ]; then
   _t3ld_refuse 2 "$AS_JSON" "usage" "project path '$PROJECT' must be an existing non-symlink directory"
@@ -852,8 +858,28 @@ fi
 start_args+=(--json "$PROJECT_REAL" -)
 
 _t3ld_mktmp || _t3ld_refuse 78 "$AS_JSON" "cannot-verify" "failed to create temp directory"
+PROMPT_SRC="$BRIEF_REAL"
+if [ "$QUIET_MODE" = "1" ]; then
+  PROMPT_SRC="$_T3LD_TMP/prompt.md"
+  (
+    umask 077
+    cat > "$PROMPT_SRC" <<'EOF'
+<!-- t3-cloud-lane: quiet-until-question -->
+## Cloud Background Lane Lifecycle (Option A — Quiet Until Question)
+1. **Hide immediately on start:** call `t3_thread_organize(action="archive")` (`mcp__t3-code__t3_thread_organize`) as your first tool call so this background lane stays out of Daniel's active T3 sidebar while working.
+2. **Keep helpers internal:** run subagents/reviewers via `task`/`subagent` — never spawn child T3 threads.
+3. **Pop up ONLY for a genuine owner question:** load `orchestrator` (`mcp_load` with `{"server":"orchestrator"}` if lazy), run `owner_question(action="triage")` then `owner_question(action="submit_brief")`. Only after `submit_brief` succeeds, post the formatted Decision Brief here, call `t3_thread_organize` with `unarchive`, `pin`, and `mark_unread`, and stop to wait for Daniel's reply.
+4. **Return to quiet after reply:** once Daniel answers, mark the receipt `ANSWERED` via `owner_question(action="status", ...)`, call `t3_thread_organize` with `unpin` and `archive`, and continue silently.
+5. **Finish cleanly & never prematurely settle:** if you finish with no open question, stay archived. NEVER call `t3_thread_organize(action="settle")` after an intermediate PR or checkpoint on an orchestrator or goal-bearing lane — only settle when the thread's full stated end-to-end outcome is complete.
+
+---
+
+EOF
+    cat "$BRIEF_REAL" >> "$PROMPT_SRC"
+  ) || _t3ld_refuse 78 "$AS_JSON" "cannot-verify" "failed to assemble quiet-mode prompt"
+fi
 START_FILE="$_T3LD_TMP/start.json"
-"$T3_BIN" "${start_args[@]}" < "$BRIEF_REAL" > "$START_FILE"
+"$T3_BIN" "${start_args[@]}" < "$PROMPT_SRC" > "$START_FILE"
 START_RC=$?
 
 mkdir -p "$BG_DIR" 2>/dev/null || _t3ld_refuse 78 "$AS_JSON" "cannot-verify" "cannot create $BG_DIR"
@@ -905,11 +931,11 @@ fi
 
 LINK="$(python3 - "$BG_DIR" "$NAME" "$REC_PATH" "$THREAD_ID" "$RUN_ID" "$ENV_ID" \
   "$PROJECT_REAL" "$BASE" "$BRANCH" "$T3_PROVIDER" "$T3_MODEL" "$KIND" "$STARTED_AT" \
-  "$START_FILE" "$SHOW_FILE" "$EPOCH_NOW" "$HMS_NOW" <<'PY'
+  "$START_FILE" "$SHOW_FILE" "$EPOCH_NOW" "$HMS_NOW" "$QUIET_MODE" <<'PY'
 import json, os, sys, tempfile
 
 (bg_dir, name, rec_path, tid, rid, env_id, proj, base, branch, prov, model,
- kind, started_at, start_path, show_path, epoch_now, hms_now) = sys.argv[1:18]
+ kind, started_at, start_path, show_path, epoch_now, hms_now, quiet_mode) = sys.argv[1:19]
 
 def load_first_obj(path):
     try:
@@ -947,6 +973,7 @@ d = {
     "provider": prov,
     "model": model,
     "kind": kind,
+    "quietMode": (quiet_mode == "1"),
     "startedAt": started_at,
 }
 start_obj = load_first_obj(start_path)

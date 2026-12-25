@@ -76,6 +76,13 @@ holds the code and reasoning (do not route T3 lane questions into detached hidde
 4. For cloud-cell lanes (`pi-cell-1..5`), launch headed threads directly on the cell via
    `scripts/orchestrator-harness/t3-lane-dispatch.sh` or `lane.dispatch(box=..., surface="auto"|"t3")`
    with zero peer links back to the Mac — see [headed-cloud-lanes.md](headed-cloud-lanes.md) (`#4952`).
+5. **Never prematurely settle orchestrator / goal-bearing lanes:** `t3_thread_organize(action="settle")`
+   is ONLY for threads whose full stated end-to-end outcome is complete (or single-task
+   subagent/reviewer threads whose entire job is done) — never after an intermediate PR or checkpoint.
+6. **Cloud background lanes (Option A — quiet until question):** headed cloud lanes archive on start
+   (`t3_thread_organize(action="archive")`), stay archived while working and on clean finish, and
+   call `unarchive` + `pin` + `mark_unread` ONLY when a genuine owner question passes `submit_brief`
+   (then `unpin` + `archive` after Daniel replies and work resumes).
 
 ## Passive lane safety net
 

@@ -2258,7 +2258,9 @@ def _dispatch_remote(mods: Modules, args: Dict[str, Any], name: str, box: str,
                 "next_action", "agent_started", "agent_ran", "capability_gate_note",
                 "log_artifact_note",
                 "detach_backend", "unit_or_session", "log_bytes", "worker_exit_code",
-                "dispatcher_exit_code"):
+                "dispatcher_exit_code",
+                "surface", "t3_fallback_reason", "thread_id", "thread_link",
+                "waiting_for_input", "t3_status"):
         if key in parsed:
             payload[key] = parsed[key]
     if parsed.get("vm_id"):

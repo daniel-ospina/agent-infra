@@ -674,7 +674,7 @@ def dispatch(args):
         raise Refusal(EXIT_USAGE, "usage",
                       "either --worktree, or --repo with --branch, is required")
 
-    if (getattr(args, "surface", None) or "headless") == "t3":
+    if (getattr(args, "surface", None) or "auto") == "t3":
         if args.worktree or args.reuse_worktree:
             raise Refusal(EXIT_USAGE, "usage",
                           "--surface t3 forbids --worktree/--reuse-worktree "
@@ -722,7 +722,7 @@ def dispatch(args):
         raise Refusal(EXIT_REFUSED, "cell-skew",
                       "the cell's harness is incomplete (missing: %s)" % ", ".join(missing))
 
-    requested_surface = getattr(args, "surface", None) or "headless"
+    requested_surface = getattr(args, "surface", None) or "auto"
     effective_surface = "headless"
     t3_fallback_reason = None
     if requested_surface == "t3":
@@ -1168,7 +1168,7 @@ def _parser():
     disp.add_argument("--kind", choices=("bg", "prfix"))
     disp.add_argument("--provider")
     disp.add_argument("--model")
-    disp.add_argument("--surface", choices=("headless", "t3", "auto"), default="headless")
+    disp.add_argument("--surface", choices=("headless", "t3", "auto"), default="auto")
     disp.add_argument("--settle-s", dest="settle_s", type=int)
     disp.add_argument("--deadline-s", dest="deadline_s", type=int, default=DEFAULT_DEADLINE_S)
     disp.add_argument("--json", action="store_true")

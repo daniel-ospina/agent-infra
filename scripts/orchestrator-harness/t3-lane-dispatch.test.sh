@@ -214,12 +214,15 @@ v3_out="$(HOME="$H" T3CODE_HOME="$H/.t3" T3_STUB_LOG="$STUB_LOG" O="$O" PATH="$B
 ck "T5 validation refuses traversal name, bad ref, and missing branch (rcs=$v_rc,$v2_rc,$v3_rc)" \
   "$([ "$v_rc" -eq 2 ] && [ "$v2_rc" -eq 2 ] && [ "$v3_rc" -eq 2 ] && echo 0 || echo 1)"
 
-# T6: healthy launch normalizes deepseek / deepseek-flash -> pi / deepseek/deepseek-flash, writes record + dispatch-log.tsv
+# T6: healthy launch normalizes deepseek / deepseek-flash -> pi / deepseek/deepseek-flash,
+# prepends Option A quiet-mode preamble by default without mutating the brief, writes record + dispatch-log.tsv
 : > "$STUB_LOG"
+GOOD_BRIEF_BEFORE="$(python3 -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$GOOD_BRIEF")"
 l_out="$(HOME="$H" T3CODE_HOME="$H/.t3" T3_STUB_LOG="$STUB_LOG" O="$O" PATH="$BIN:$PATH" \
   bash "$SUT" --name good-lane --project "$PROJ" --brief "$GOOD_BRIEF" \
   --base origin/main --branch feat/4952-demo --provider deepseek --model deepseek-flash --json 2>/dev/null)"; l_rc=$?
-norm_ok="$(python3 - "$STUB_LOG" "$GOOD_BRIEF" <<'PY'
+GOOD_BRIEF_AFTER="$(python3 -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$GOOD_BRIEF")"
+norm_ok="$(python3 - "$STUB_LOG" "$GOOD_BRIEF" "$O/bg/good-lane.t3.json" <<'PY'
 import json, sys
 rows = [json.loads(line) for line in open(sys.argv[1]) if line.strip()]
 starts = [r for r in rows if r["argv"][:2] == ["thread", "start"]]
@@ -230,13 +233,21 @@ assert argv[argv.index("--model") + 1] == "deepseek/deepseek-flash", argv
 assert argv[argv.index("--worktree") + 1] == "origin/main", argv
 assert argv[argv.index("--branch") + 1] == "feat/4952-demo", argv
 assert argv[-1] == "-", argv
-assert starts[0]["stdin"] == open(sys.argv[2]).read()
+stdin = starts[0]["stdin"]
+brief = open(sys.argv[2]).read()
+assert stdin.startswith("<!-- t3-cloud-lane: quiet-until-question -->\n"), stdin[:120]
+for needle in ('action="archive"', "unarchive", "pin", "mark_unread", "owner_question", 'action="settle"'):
+    assert needle in stdin, f"missing {needle!r} in quiet preamble"
+assert stdin.endswith(brief), "original brief must follow preamble verbatim"
+rec = json.load(open(sys.argv[3]))
+assert rec.get("quietMode") is True, rec
 print("OK")
 PY
 )"
 mode_ok="$(python3 -c 'import os,stat,sys; print(oct(stat.S_IMODE(os.stat(sys.argv[1]).st_mode)))' "$O/bg/good-lane.t3.json" 2>/dev/null || printf '')"
-ck "T6 launch normalizes deepseek->pi, passes brief on stdin, writes 0600 record and dispatch-log row (rc=$l_rc mode=$mode_ok)" \
-  "$([ "$l_rc" -eq 0 ] && [ "$norm_ok" = "OK" ] && [ -f "$O/bg/good-lane.t3.json" ] && \
+ck "T6 launch normalizes deepseek->pi, prepends Option A preamble, keeps brief unchanged, writes 0600 record with quietMode=true (rc=$l_rc mode=$mode_ok)" \
+  "$([ "$l_rc" -eq 0 ] && [ "$norm_ok" = "OK" ] && [ "$GOOD_BRIEF_BEFORE" = "$GOOD_BRIEF_AFTER" ] && \
+     [ -f "$O/bg/good-lane.t3.json" ] && \
      [ "$mode_ok" = "0o600" ] && \
      [ "$(jsonf threadId "$l_out")" = "mcp:abc-123" ] && \
      [ "$(jsonf link "$l_out")" = "https://app.t3.codes/threads/11111111/mcp%3Aabc-123" ] && \
@@ -359,6 +370,59 @@ ck "T16 Tailscale Serve fails closed on offline/wrong-port/non-https/missing-run
      [ "$ts_wp_rc" -eq 78 ] && [ "$(jsonf eligible "$ts_wp")" = "false" ] && [ "$(jsonf tailscale_serve_reachable "$ts_wp")" = "false" ] && \
      [ "$ts_nh_rc" -eq 78 ] && [ "$(jsonf eligible "$ts_nh")" = "false" ] && [ "$(jsonf tailscale_serve_reachable "$ts_nh")" = "false" ] && \
      [ "$ts_nr_rc" -eq 78 ] && [ "$(jsonf eligible "$ts_nr")" = "false" ] && [ "$(jsonf tailscale_serve_reachable "$ts_nr")" = "false" ] && echo 0 || echo 1)"
+
+# T17: --visible omits the Option A preamble and records quietMode=false
+: > "$STUB_LOG"
+vis_out="$(HOME="$H" T3CODE_HOME="$H/.t3" T3_STUB_LOG="$STUB_LOG" O="$O" PATH="$BIN:$PATH" \
+  bash "$SUT" --name vis-lane --project "$PROJ" --brief "$GOOD_BRIEF" \
+  --base origin/main --branch feat/vis --visible --json 2>/dev/null)"; vis_rc=$?
+vis_ok="$(python3 - "$STUB_LOG" "$GOOD_BRIEF" "$O/bg/vis-lane.t3.json" <<'PY'
+import json, sys
+rows = [json.loads(line) for line in open(sys.argv[1]) if line.strip()]
+starts = [r for r in rows if r["argv"][:2] == ["thread", "start"]]
+assert len(starts) == 1, rows
+assert starts[0]["stdin"] == open(sys.argv[2]).read(), "visible launch must pass exact brief"
+rec = json.load(open(sys.argv[3]))
+assert rec.get("quietMode") is False, rec
+print("OK")
+PY
+)"
+ck "T17 --visible omits Option A preamble and records quietMode=false (rc=$vis_rc)" \
+  "$([ "$vis_rc" -eq 0 ] && [ "$vis_ok" = "OK" ] && [ "$(jsonf quietMode "$vis_out")" = "false" ] && echo 0 || echo 1)"
+
+# T18: T3_LANE_QUIET_MODE=0 omits the Option A preamble and records quietMode=false
+: > "$STUB_LOG"
+q0_out="$(HOME="$H" T3CODE_HOME="$H/.t3" T3_STUB_LOG="$STUB_LOG" T3_LANE_QUIET_MODE=0 O="$O" PATH="$BIN:$PATH" \
+  bash "$SUT" --name q0-lane --project "$PROJ" --brief "$GOOD_BRIEF" \
+  --base origin/main --branch feat/q0 --json 2>/dev/null)"; q0_rc=$?
+q0_ok="$(python3 - "$STUB_LOG" "$GOOD_BRIEF" "$O/bg/q0-lane.t3.json" <<'PY'
+import json, sys
+rows = [json.loads(line) for line in open(sys.argv[1]) if line.strip()]
+starts = [r for r in rows if r["argv"][:2] == ["thread", "start"]]
+assert len(starts) == 1, rows
+assert starts[0]["stdin"] == open(sys.argv[2]).read(), "T3_LANE_QUIET_MODE=0 must pass exact brief"
+rec = json.load(open(sys.argv[3]))
+assert rec.get("quietMode") is False, rec
+print("OK")
+PY
+)"
+ck "T18 T3_LANE_QUIET_MODE=0 omits Option A preamble and records quietMode=false (rc=$q0_rc)" \
+  "$([ "$q0_rc" -eq 0 ] && [ "$q0_ok" = "OK" ] && [ "$(jsonf quietMode "$q0_out")" = "false" ] && echo 0 || echo 1)"
+
+# T19: invalid T3_LANE_QUIET_MODE refuses with rc=2 (usage)
+qb_out="$(HOME="$H" T3CODE_HOME="$H/.t3" T3_STUB_LOG="$STUB_LOG" T3_LANE_QUIET_MODE=bogus O="$O" PATH="$BIN:$PATH" \
+  bash "$SUT" --name qb-lane --project "$PROJ" --brief "$GOOD_BRIEF" \
+  --base origin/main --branch feat/qb --json 2>/dev/null)"; qb_rc=$?
+ck "T19 invalid T3_LANE_QUIET_MODE=bogus refuses rc=2 usage (rc=$qb_rc)" \
+  "$([ "$qb_rc" -eq 2 ] && [ "$(jsonf refused "$qb_out")" = "usage" ] && echo 0 || echo 1)"
+
+# T20: brief-gate still refuses a deficient brief with exit 80 when QUIET_MODE=1
+: > "$STUB_LOG"
+qbad_out="$(HOME="$H" T3CODE_HOME="$H/.t3" T3_STUB_LOG="$STUB_LOG" T3_LANE_QUIET_MODE=1 O="$O" PATH="$BIN:$PATH" \
+  bash "$SUT" --name qbad-lane --project "$PROJ" --brief "$BAD_BRIEF" --branch feat/qbad --json 2>/dev/null)"; qbad_rc=$?
+qbad_starts="$(grep -c '"start"' "$STUB_LOG" 2>/dev/null || true)"
+ck "T20 deficient brief still refused rc=80 under T3_LANE_QUIET_MODE=1 (rc=$qbad_rc starts=$qbad_starts)" \
+  "$([ "$qbad_rc" -eq 80 ] && [ "$(jsonf refused "$qbad_out")" = "brief-refused" ] && [ "${qbad_starts:-0}" -eq 0 ] && echo 0 || echo 1)"
 
 echo
 echo "── results: $PASS passed, $FAIL failed ──"
