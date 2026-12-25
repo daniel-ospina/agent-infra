@@ -814,10 +814,52 @@ def test_chunk_typed_refusal_is_not_retried(cmux, tmp_path, monkeypatch):
 def test_surface_headless_sends_no_surface_flag(cmux, tmp_path):
     brief = tmp_path / "b.md"
     brief.write_text(BRIEF)
-    payload, code = run_dispatch(_args(brief=str(brief)))
+    payload, code = run_dispatch(_args(brief=str(brief), surface="headless"))
     assert code == rd.EXIT_OK, payload
+    assert "t3_fallback_reason" not in payload
     assert "--surface" not in cmux.for_sub("stage")[0]
     assert "--surface" not in cmux.for_sub("launch")[0]
+
+
+def test_parser_default_surface_is_auto():
+    parsed = rd._parser().parse_args(
+        ["dispatch", "--box", "pi-cell-1", "--name", "x", "--brief", "/tmp/b.md"])
+    assert parsed.surface == "auto"
+
+
+def test_omitted_surface_defaults_to_auto_picks_t3_when_ready(cmux, tmp_path, monkeypatch):
+    monkeypatch.setenv("STUB_T3_READY", "1")
+    brief = tmp_path / "b.md"
+    brief.write_text(BRIEF)
+    payload, code = run_dispatch(_args(brief=str(brief), worktree=None,
+                                       repo="daniel-ospina/agent-infra",
+                                       branch="feat/default-auto"))
+    assert code == rd.EXIT_OK and payload["outcome"] == "LAUNCHED", payload
+    assert payload["surface"] == "t3"
+    stg = cmux.for_sub("stage")[0]
+    lch = cmux.for_sub("launch")[0]
+    assert stg[stg.index("--surface") + 1] == "t3"
+    assert lch[lch.index("--surface") + 1] == "t3"
+
+
+def test_omitted_surface_defaults_to_auto_falls_back_on_worktree_or_ineligible(
+        cmux, tmp_path, monkeypatch):
+    brief = tmp_path / "b.md"
+    brief.write_text(BRIEF)
+    monkeypatch.setenv("STUB_T3_READY", "1")
+    p_wt, c_wt = run_dispatch(_args(brief=str(brief), worktree="/cell/repo/.worktrees/x"))
+    assert c_wt == rd.EXIT_OK and p_wt["surface"] == "headless", p_wt
+    assert "worktree" in p_wt["t3_fallback_reason"]
+    assert "--surface" not in cmux.for_sub("launch")[-1]
+
+    monkeypatch.setenv("STUB_T3_READY", "0")
+    monkeypatch.setenv("STUB_T3_REASON", "no tunnel")
+    p_inel, c_inel = run_dispatch(_args(brief=str(brief), worktree=None,
+                                        repo="daniel-ospina/agent-infra",
+                                        branch="feat/ineligible"))
+    assert c_inel == rd.EXIT_OK and p_inel["surface"] == "headless", p_inel
+    assert p_inel["t3_fallback_reason"] == "no tunnel"
+    assert "--surface" not in cmux.for_sub("launch")[-1]
 
 
 def test_surface_t3_refuses_pre_stage_when_ineligible(cmux, tmp_path, monkeypatch):

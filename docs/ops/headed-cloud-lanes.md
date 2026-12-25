@@ -58,14 +58,45 @@ Records are written atomically (`0600`) to `$O/bg/<name>.t3.json`, with a dispat
 
 ## `surface` option across dispatch layers
 
-- `headless` (default): byte-identical legacy wire calls through `nonblocking-dispatch.sh` and `spawn-gate.sh`.
+- `auto` (default): selects `t3` iff `t3_headed_ready` is true and `--repo`/`--branch` are given
+  without `--worktree`/`--reuse-worktree`; otherwise falls back to `headless` and records
+  `t3_fallback_reason`.
+- `headless`: explicit legacy opt-out — byte-identical legacy wire calls through
+  `nonblocking-dispatch.sh` and `spawn-gate.sh`.
 - `t3`: requires `--repo` and `--branch` (forbids `--worktree` / `--reuse-worktree`); fails fast
   pre-stage with `refused: "t3-unavailable"` if the cell probe reports `t3_headed_ready: false`.
-- `auto`: selects `t3` iff `t3_headed_ready` is true and `--repo`/`--branch` are given without
-  `--worktree`/`--reuse-worktree`; otherwise falls back to `headless` and records `t3_fallback_reason`.
 
 `RECV_PROTOCOL_VERSION` remains `1` — all additions in `probe`, `stage`, `launch`, and `verify`
 are strictly additive.
+
+## Quiet-until-question lifecycle (Option A)
+
+Headed cloud background lanes launched by `t3-lane-dispatch.sh` default to quiet mode
+(`T3_LANE_QUIET_MODE=1`; opt out with `--visible` or `T3_LANE_QUIET_MODE=0`). After
+`brief-gate.sh --check` passes on the unmodified brief file, the launcher prepends the Option A
+preamble to the prompt sent on stdin (never mutating the brief on disk) and records
+`"quietMode": true|false` in `$O/bg/<name>.t3.json`:
+
+1. Call `t3_thread_organize(action="archive")` immediately on start so the lane stays out of
+   Daniel's active T3 sidebar while working.
+2. Keep subagents/reviewers internal (`task`/`subagent`); never spawn child T3 threads.
+3. Pop up ONLY when a genuine owner question passes `orchestrator:owner_question` (`triage` then
+   `submit_brief`): post the formatted Decision Brief, call `unarchive` + `pin` + `mark_unread`,
+   and wait for Daniel's reply.
+4. Once Daniel replies, mark the receipt `ANSWERED`, call `unpin` + `archive`, and continue.
+5. Stay archived on clean completion with no open owner questions. **Never prematurely settle** an
+   orchestrator or goal-bearing lane after an intermediate PR or checkpoint — only call `settle`
+   when the thread's full stated end-to-end outcome is complete.
+
+PID-tracked cell loops (`orch-loop.sh` / `ai-drainer.sh`) remain headless.
+
+## Cell T3 service environment
+
+Each cell installs a systemd user drop-in (`~/.config/systemd/user/t3code.service.d/10-agent-env.conf`)
+referencing a `0600` `~/.config/systemd/user/t3code-agent.env` file that exports
+`AGENT_INFRA_PATH=/home/cmux/agent-infra` plus non-repo-target keys from `/home/cmux/keys.env`
+(explicitly excluding `OR`, `REPO`, `TORTOISE_REPO`, `GH_REPO`, `HOME`, and `PATH`) so `pi` threads
+inside T3 can load `orchestrator:owner_question` and `tortoise` via `mcp_load`.
 
 ## Tailscale Serve reachability (#4963)
 

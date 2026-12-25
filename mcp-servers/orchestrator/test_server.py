@@ -2414,6 +2414,43 @@ def test_T_lane_dispatch_remote_delegates_with_a_minted_id_and_the_declared_budg
     assert len(payload["refusal_vocabulary"]) == 17
 
 
+def test_T_lane_dispatch_remote_forwards_t3_metadata_and_omits_default_surface(
+        tmp_path, monkeypatch):
+    mod = server_mod(monkeypatch)
+    brief = tmp_path / "brief.md"
+    brief.write_text("# brief\n")
+    monkeypatch.setenv("ORCH_MCP_REMOTE_DISPATCH", stub_json(
+        tmp_path, "rd_t3.py",
+        {"outcome": "LAUNCHED", "dispatch_id": "abcdef0123456789",
+         "worktree": "/cell/tortoise", "vm_id": "pi-cell-2",
+         "surface": "t3", "thread_id": "mcp:4971",
+         "thread_link": "https://app.t3.codes/threads/env/mcp%3A4971",
+         "waiting_for_input": False, "t3_status": "running"}))
+
+    is_err, payload = one(mod, "lane.dispatch",
+                          {"name": "L-t3", "brief": str(brief), "box": "pi-cell-2",
+                           "repo": "daniel-ospina/tortoise", "branch": "feat/4971"})
+    assert is_err is False, payload
+    assert "--surface" not in payload["argv"]
+    assert payload["surface"] == "t3"
+    assert payload["thread_id"] == "mcp:4971"
+    assert payload["thread_link"] == "https://app.t3.codes/threads/env/mcp%3A4971"
+    assert payload["waiting_for_input"] is False
+    assert payload["t3_status"] == "running"
+
+    monkeypatch.setenv("ORCH_MCP_REMOTE_DISPATCH", stub_json(
+        tmp_path, "rd_fb.py",
+        {"outcome": "LAUNCHED", "dispatch_id": "abcdef0123456789",
+         "worktree": "/cell/tortoise/.worktrees/L-fb", "vm_id": "pi-cell-2",
+         "surface": "headless", "t3_fallback_reason": "no tunnel"}))
+    is_err_fb, payload_fb = one(mod, "lane.dispatch",
+                                {"name": "L-fb", "brief": str(brief), "box": "pi-cell-2",
+                                 "repo": "daniel-ospina/tortoise", "branch": "feat/4971-fb"})
+    assert is_err_fb is False, payload_fb
+    assert payload_fb["surface"] == "headless"
+    assert payload_fb["t3_fallback_reason"] == "no tunnel"
+
+
 def test_T_lane_dispatch_remote_wrapper_owns_the_ambiguity(tmp_path, monkeypatch):
     """An unusable CLI answer is AMBIGUOUS — never "nothing started", and never a retry."""
     mod = server_mod(monkeypatch)
