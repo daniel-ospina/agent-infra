@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator-dmeer/bg/prd-daniel-ospina-dmeer-1878.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/1758-follower-snapshot-refresh"
+    },
+    {
+      "kind": "sha",
+      "value": "86e394d59e1c2d6cb7719bcb6971c4b37e05a652"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/DMeer/.worktrees/fix-1758-follower-snapshot"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 51,
+  "ended_at": 1798164452,
+  "exit_code": 0,
+  "heartbeat_at": 1798164452,
+  "host": "pi-cell-3",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "pi-cell-3.kprfix-prd-daniel-ospina-dmeer-1878-1798164401-p3826287-ce70284e",
+  "lease_until": 1798201052,
+  "pid": 3826287,
+  "reason": null,
+  "repo": "daniel-ospina/DMeer",
+  "schema": 1,
+  "started_at": 1798164401,
+  "state": "DONE",
+  "tag": "prd-daniel-ospina-dmeer-1878",
+  "worktree": "/home/cmux/DMeer/.worktrees/fix-1758-follower-snapshot"
+}
