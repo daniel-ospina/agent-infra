@@ -79,10 +79,12 @@ holds the code and reasoning (do not route T3 lane questions into detached hidde
 5. **Never prematurely settle orchestrator / goal-bearing lanes:** `t3_thread_organize(action="settle")`
    is ONLY for threads whose full stated end-to-end outcome is complete (or single-task
    subagent/reviewer threads whose entire job is done) — never after an intermediate PR or checkpoint.
-6. **Cloud background lanes (Option A — quiet until question):** headed cloud lanes archive on start
-   (`t3_thread_organize(action="archive")`), stay archived while working and on clean finish, and
-   call `unarchive` + `pin` + `mark_unread` ONLY when a genuine owner question passes `submit_brief`
-   (then `unpin` + `archive` after Daniel replies and work resumes).
+6. **Cloud background lanes (Option A — quiet until question):** headed cloud lanes snooze on start
+   (`t3_thread_organize(action="snooze", snoozedUntil="<UTC+24h>")`), **never call `archive` mid-turn**
+   (T3 `0.1.16` aborts active provider streams with `Error: Thread archived.`), stay snoozed while
+   working and on clean finish, and call `unsnooze` + `pin` (plus best-effort `mark_unread` on
+   run >= 2; run 1 rejects `mark_unread` until a run completes) ONLY when a genuine owner question
+   passes `submit_brief` (then `unpin` + `snooze` after Daniel replies and work resumes).
 
 ## Passive lane safety net
 

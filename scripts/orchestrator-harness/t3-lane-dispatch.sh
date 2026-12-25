@@ -861,20 +861,25 @@ _t3ld_mktmp || _t3ld_refuse 78 "$AS_JSON" "cannot-verify" "failed to create temp
 PROMPT_SRC="$BRIEF_REAL"
 if [ "$QUIET_MODE" = "1" ]; then
   PROMPT_SRC="$_T3LD_TMP/prompt.md"
+  SNOOZE_UNTIL="$(python3 -c 'import datetime; print((datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(hours=24)).strftime("%Y-%m-%dT%H:%M:%SZ"))')" \
+    || _t3ld_refuse 78 "$AS_JSON" "cannot-verify" "failed to compute snoozedUntil timestamp"
   (
     umask 077
-    cat > "$PROMPT_SRC" <<'EOF'
-<!-- t3-cloud-lane: quiet-until-question -->
+    python3 - "$SNOOZE_UNTIL" > "$PROMPT_SRC" <<'PY'
+import sys
+until = sys.argv[1]
+sys.stdout.write(f"""<!-- t3-cloud-lane: quiet-until-question -->
 ## Cloud Background Lane Lifecycle (Option A — Quiet Until Question)
-1. **Hide immediately on start:** call `t3_thread_organize(action="archive")` (`mcp__t3-code__t3_thread_organize`) as your first tool call so this background lane stays out of Daniel's active T3 sidebar while working.
+1. **Hide immediately on start:** call `t3_thread_organize(action="snooze", snoozedUntil="{until}")` (`mcp__t3-code__t3_thread_organize`) as your first tool call so this background lane stays out of Daniel's active T3 sidebar while working. **NEVER call `action="archive"` mid-turn** — T3 0.1.16 aborts active provider streams on `archive` (`Error: Thread archived.`).
 2. **Keep helpers internal:** run subagents/reviewers via `task`/`subagent` — never spawn child T3 threads.
-3. **Pop up ONLY for a genuine owner question:** load `orchestrator` (`mcp_load` with `{"server":"orchestrator"}` if lazy), run `owner_question(action="triage")` then `owner_question(action="submit_brief")`. Only after `submit_brief` succeeds, post the formatted Decision Brief here, call `t3_thread_organize` with `unarchive`, `pin`, and `mark_unread`, and stop to wait for Daniel's reply.
-4. **Return to quiet after reply:** once Daniel answers, mark the receipt `ANSWERED` via `owner_question(action="status", ...)`, call `t3_thread_organize` with `unpin` and `archive`, and continue silently.
-5. **Finish cleanly & never prematurely settle:** if you finish with no open question, stay archived. NEVER call `t3_thread_organize(action="settle")` after an intermediate PR or checkpoint on an orchestrator or goal-bearing lane — only settle when the thread's full stated end-to-end outcome is complete.
+3. **Pop up ONLY for a genuine owner question:** load `orchestrator` (`mcp_load` with `{{"server":"orchestrator"}}` if lazy), run `owner_question(action="triage")` then `owner_question(action="submit_brief")`. Only after `submit_brief` succeeds, post the formatted Decision Brief here, call `t3_thread_organize` with `unsnooze` and `pin` (and `mark_unread` best-effort — valid on run >= 2; on run 1 T3 rejects it with `"no completed run to mark unread"` while `unsnooze` + `pin` already surface the thread), and stop to wait for Daniel's reply.
+4. **Return to quiet after reply:** once Daniel answers, mark the receipt `ANSWERED` via `owner_question(action="status", ...)`, call `t3_thread_organize` with `unpin` and `snooze` (using a fresh UTC `+24h` `snoozedUntil`), and continue silently.
+5. **Finish cleanly & never prematurely settle:** if you finish with no open question, stay snoozed (or for a single-task worker thread whose entire job is done, `settle` at turn end). NEVER call `t3_thread_organize(action="settle")` after an intermediate PR or checkpoint on an orchestrator or goal-bearing lane — only settle when the thread's full stated end-to-end outcome is complete — and NEVER call `action="archive"` mid-turn.
 
 ---
 
-EOF
+""")
+PY
     cat "$BRIEF_REAL" >> "$PROMPT_SRC"
   ) || _t3ld_refuse 78 "$AS_JSON" "cannot-verify" "failed to assemble quiet-mode prompt"
 fi
