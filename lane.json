@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/fix-gtm-98-candidates-perf.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/98-network-candidates-perf"
+    },
+    {
+      "kind": "sha",
+      "value": "51501cdf8847ebdae121ad464a9f2e6825eb89a7"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/gtm-suite-issue-2/.worktrees/fix-gtm-98-candidates-perf"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 1470,
+  "ended_at": 1798160642,
+  "exit_code": 0,
+  "heartbeat_at": 1798160642,
+  "host": "pi-cell-2",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-2.kbg-fix-gtm-98-candidates-perf-1798159172-p1696713-ae8b1609",
+  "lease_until": 1798197242,
+  "pid": 1696713,
+  "reason": null,
+  "repo": "daniel-ospina/gtm-suite",
+  "schema": 1,
+  "started_at": 1798159172,
+  "state": "DONE",
+  "tag": "fix-gtm-98-candidates-perf",
+  "worktree": "/home/cmux/gtm-suite-issue-2/.worktrees/fix-gtm-98-candidates-perf"
+}
