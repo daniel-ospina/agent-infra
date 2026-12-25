@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/fix-1758-follower-snapshot.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/1758-follower-snapshot-refresh"
+    },
+    {
+      "kind": "sha",
+      "value": "86e394d59e1c2d6cb7719bcb6971c4b37e05a652"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/DMeer/.worktrees/fix-1758-follower-snapshot"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 575,
+  "ended_at": 1798159719,
+  "exit_code": 0,
+  "heartbeat_at": 1798159719,
+  "host": "pi-cell-3",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-3.kbg-fix-1758-follower-snapshot-1798159144-p2042717-cf73f792",
+  "lease_until": 1798196319,
+  "pid": 2042717,
+  "reason": null,
+  "repo": "daniel-ospina/DMeer",
+  "schema": 1,
+  "started_at": 1798159144,
+  "state": "DONE",
+  "tag": "fix-1758-follower-snapshot",
+  "worktree": "/home/cmux/DMeer/.worktrees/fix-1758-follower-snapshot"
+}
