@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/prd-daniel-ospina-tortoise-17410.log"
+    },
+    {
+      "kind": "branch",
+      "value": "feat/17320-capture-routing-spool-adapters"
+    },
+    {
+      "kind": "sha",
+      "value": "d6e787e969607e10e356ff9862dfd44a8b51b6fd"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/prd-17410"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 2332,
+  "ended_at": 1798228567,
+  "exit_code": 0,
+  "heartbeat_at": 1798228567,
+  "host": "pi-cell-1",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "pi-cell-1.kprfix-prd-daniel-ospina-tortoise-17410-1798226235-p4192913-1c1f39a5",
+  "lease_until": 1798265167,
+  "pid": 4192913,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1798226235,
+  "state": "DONE",
+  "tag": "prd-daniel-ospina-tortoise-17410",
+  "worktree": "/home/cmux/tortoise/.worktrees/prd-17410"
+}
