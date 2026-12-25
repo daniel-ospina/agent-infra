@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/prd-daniel-ospina-tortoise-17415.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/17319-flip-gate-github-status"
+    },
+    {
+      "kind": "sha",
+      "value": "dc4f210d3ee4687e82fca3435a36be2bdb83e5e5"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/prd-17415"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 595,
+  "ended_at": 1798230118,
+  "exit_code": 0,
+  "heartbeat_at": 1798230118,
+  "host": "pi-cell-1",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "pi-cell-1.kprfix-prd-daniel-ospina-tortoise-17415-1798229523-p909941-02b51e63",
+  "lease_until": 1798266718,
+  "pid": 909941,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1798229523,
+  "state": "DONE",
+  "tag": "prd-daniel-ospina-tortoise-17415",
+  "worktree": "/home/cmux/tortoise/.worktrees/prd-17415"
+}
