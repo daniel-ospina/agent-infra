@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/prd-daniel-ospina-tortoise-17368.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/17353-grok-companion-hardening"
+    },
+    {
+      "kind": "sha",
+      "value": "13786a8dbda41a7e22a5ccb68840f818a62fb771"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/prd-17368"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 578,
+  "ended_at": 1798238748,
+  "exit_code": 0,
+  "heartbeat_at": 1798238748,
+  "host": "pi-cell-1",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "pi-cell-1.kprfix-prd-daniel-ospina-tortoise-17368-1798238170-p3511411-f1c07df5",
+  "lease_until": 1798275348,
+  "pid": 3511411,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1798238170,
+  "state": "DONE",
+  "tag": "prd-daniel-ospina-tortoise-17368",
+  "worktree": "/home/cmux/tortoise/.worktrees/prd-17368"
+}
