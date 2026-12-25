@@ -41,6 +41,26 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:
     sys.path.insert(0, HERE)
 
+
+@contextlib.contextmanager
+def _isolated_classifier_env():
+    """#4939: the suite is hermetic — never read a host JEV credential or call the live
+    classifier, whose opaque verdict would decide the expected route of a fixture."""
+    saved = dict(os.environ)
+    with tempfile.TemporaryDirectory(prefix="triage-test-home-") as home:
+        os.environ["HOME"] = home
+        os.environ["CELL_HOME"] = home
+        for var in ("TYPESAFE_API_KEY", "JEV_API_KEY", "DEEPSEEK_API_KEY",
+                    "ORCH_QUESTION_FALLBACK_KEY", "ORCH_QUESTION_FALLBACK_KEY_ENV",
+                    "ORCH_QUESTION_FALLBACK_URL", "ORCH_QUESTION_FALLBACK_MODEL",
+                    "ORCH_QUESTION_RECEIPT_DIR"):
+            os.environ.pop(var, None)
+        try:
+            yield
+        finally:
+            os.environ.clear()
+            os.environ.update(saved)
+
 import liveness  # noqa: E402
 import triage  # noqa: E402
 import triage_arms  # noqa: E402
@@ -1251,8 +1271,9 @@ def leg_wiring() -> None:
             fh.write(__import__("json").dumps(rec) + "\n")
         npath = fh.name
     row_q = {"lane": "L", "verdict": "WIP-IDLE", "sid": None, "ws": "ws", "cwd": "/tmp"}
-    may_q, route_q = te_mod.route_gate(row_q, qpath)
-    may_n, route_n = te_mod.route_gate(row_q, npath)
+    with _isolated_classifier_env():
+        may_q, route_q = te_mod.route_gate(row_q, qpath)
+        may_n, route_n = te_mod.route_gate(row_q, npath)
     ok("the REAL gate refuses a lane whose tail asks the owner", not may_q, route_q.reason)
     eq("…and names it a user-question", route_q.route, "user-question")
     ok("the REAL gate allows a lane whose tail does not", may_n, route_n.reason)
@@ -1347,7 +1368,7 @@ def leg_wiring() -> None:
               "print('TRIAGE', m._triage is not None)\n"
               "print('ROUTER', repr(m._ROUTER))\n" % (te2,))
     empty = _sp.run([sys.executable, "-c", _probe], capture_output=True, text=True,
-                    env=dict(os.environ, HOME=farm), cwd="/tmp")
+                    env=dict(os.environ, HOME=farm), cwd=farm)
     ok("with an EMPTY farm the router is absent AND says so",
        "TRIAGE False" in empty.stdout and "ModuleNotFoundError" in empty.stdout,
        (empty.stdout + empty.stderr)[-300:])
@@ -1355,7 +1376,7 @@ def leg_wiring() -> None:
         _sh.copy(os.path.join(os.path.dirname(repo), "tools", "fleet", name),
                  os.path.join(fleetdir, name))
     full = _sp.run([sys.executable, "-c", _probe], capture_output=True, text=True,
-                   env=dict(os.environ, HOME=farm), cwd="/tmp")
+                   env=dict(os.environ, HOME=farm), cwd=farm)
     ok("with the farmed router present the consumer LOADS it (the farm line is load-bearing)",
        "TRIAGE True" in full.stdout, (full.stdout + full.stderr)[-300:])
     # and the farm itself must name every file the consumer needs, or the box above is production
