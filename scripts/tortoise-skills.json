@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "upstreamRepo": "https://github.com/daniel-ospina/tortoise-skills-and-integrations.git",
-  "commit": "6b947db2ceed76d6cb6a5d94a7df63ebeaad5872",
+  "commit": "b84c38934a0b86955e39356d5d49ca5367348b64",
   "license": {
     "path": "LICENSE",
     "sha256": "4cdfda7c00fe80c5a885258300419ccc1a13b60e1783442ba955eba599b23e62"
@@ -17,22 +17,22 @@
       "allowedTools": "read write bash grep"
     },
     "how-to-use-tortoise": {
-      "mode": "held",
-      "holdReason": "#4423",
+      "mode": "managed",
       "upstreamPath": "skills/how-to-use-tortoise/SKILL.md",
       "localPath": "skills/how-to-use-tortoise/SKILL.md",
-      "upstreamSha256": "46e0cc0d52e7dbbefc56ea7e85801a4fc849dd0aadf5ad9d30831ed69cf04c05",
-      "localSha256": "2effbc78373e56feb60391f34a77d62665c0479cfa761965c49f32f49fad1da1",
+      "upstreamSha256": "cf0457289201fc273217520c1066db1f44865c677d9664c37e59dd7d12564b32",
+      "renderedSha256": "cb2c71c496f4f13c70f9c37068fff9550618ef35a68d995ca3aeb73b41be5423",
+      "previousRenderedSha256": "2effbc78373e56feb60391f34a77d62665c0479cfa761965c49f32f49fad1da1",
       "allowedTools": "read write edit bash grep find"
     },
     "tortoise-file-finding": {
-      "mode": "held",
-      "holdReason": "#4672",
+      "mode": "managed",
       "upstreamPath": "skills/tortoise-file-finding/SKILL.md",
       "localPath": "skills/tortoise-file-finding/SKILL.md",
-      "upstreamSha256": "31c9502cfa847995bf4ecc66cdeb81a6057477215880870d7f4f3927f5b0848c",
-      "localSha256": "a7f52aa7930330b273ad037a4b68a9a5d3645f06e599373c53667006d6df1084",
-      "allowedTools": "mcp__tortoise__tortoise_create_entity, mcp__tortoise__tortoise_query"
+      "upstreamSha256": "fac7761478b2499c8ac15e6e8d3f89f67575bf49d2bd0388cb8f225471ce03b6",
+      "renderedSha256": "11de7a56b9cae31a43ec8dc3bf2ddc01804459efe691642509c8184abc2843c5",
+      "previousRenderedSha256": "a7f52aa7930330b273ad037a4b68a9a5d3645f06e599373c53667006d6df1084",
+      "allowedTools": "mcp__tortoise__tortoise_create_entity, mcp__tortoise__tortoise_register_source, mcp__tortoise__tortoise_link_entities, mcp__tortoise__tortoise_search_knowledge, mcp__tortoise__tortoise_graph_overview"
     }
   },
   "retired": []

@@ -1,14 +1,14 @@
 ---
 name: how-to-use-tortoise
-description: Create points, operators, mitigations, NANDs, supersede, delete, and annotate on the Tortoise graph. Use when asked to write to the Tortoise graph — creating points, operators, mitigations, NAND edges, superseding points, deleting, or annotating.
+description: Create points, operators, relevance modifiers, NANDs, supersede, delete, and annotate on the Tortoise graph. Use when asked to write to the Tortoise graph — creating points, operators, relevance modifiers, NAND edges, superseding points, deleting, or annotating.
 domain: capability
 subjects.team: organisation-design-team
 type: Workflow
 status: live
 tags: [tortoise, graph, epistemology, knowledge-graph, operations, search, entity-type, pack, decision-comparison, discovery]
-summary: "Safe Tortoise graph write operations — teaches edge semantics (IMPL vs NAND), mitigation ranges, supersession cleanup, sourceKind taxonomy, annotation rules, decision comparison workflow, structural discovery, and ID fragmentation. Routed for hosted (MCP tools) and self-hosted (SDK) invocation."
+summary: "Safe Tortoise graph write operations — teaches edge semantics (IMPL, NAND, and coherence), the charge/magnitude modulation ladder, supersession cleanup, sourceKind taxonomy, SKOS domain kinds and topics, annotation rules, decision comparison workflow, structural discovery, and ingest workflows. Routed for hosted (MCP tools) and self-hosted (SDK) invocation."
 created: 2026-07-14
-updated: 2026-12-03
+updated: 2026-12-25
 allowed-tools: read write edit bash grep find
 ---
 
@@ -24,14 +24,12 @@ The graph-write operations in this skill are identical for every Tortoise deploy
 
 ### Hosted (cloud)
 
-Your agent reaches the graph through the Tortoise **MCP server** at `https://api.premiselabs.co/mcp/`, authenticated with a Bearer API key (`TORTOISE_MCP_API_KEY`). ⛔ THE MCP CLIENT DOES **NOT** FALL BACK TO `TORTOISE_API_KEY` (#3374 review, round 12 P3): pi's mcp-client resolves `process.env[NAME]` VERBATIM — `extensions/mcp-client/` has no alias mapping, and this repo's own `resolution.test.ts` pins that the legacy name would send an EMPTY Bearer. Only the fallback SHELL client falls back (`scripts/tortoise-graph.sh` reads `TORTOISE_MCP_API_KEY`, then `TORTOISE_API_KEY`). So on the MCP path the standard name is the only one that works; the earlier wording here ("the client falls back to `TORTOISE_API_KEY`") read as licence to leave it unset. If you installed the skills via the onboarding wizard, the MCP server is already wired — `claude mcp add tortoise` (or the `.mcp.json` snippet: `{"type": "http", "url": "https://api.premiselabs.co/mcp/", "headers": {"Authorization": "Bearer ${TORTOISE_MCP_API_KEY}"}}`). Every operation below maps to a `tortoise_*` MCP tool. No local database, SDK or `.env` — and outside a fleet box, no graph scripts either (on a fleet box, the farmed client below is the preferred route).
+Your agent reaches the graph through the Tortoise **MCP server** at `https://api.premiselabs.co/mcp/`, authenticated via **OAuth 2.1** (keyless sign-in in supported clients) or a Bearer API key (`TORTOISE_API_KEY`). If you installed the skills via the onboarding wizard, the MCP server is already wired. Configuring a project-scoped `.mcp.json` entry by hand with a key? Use `{"type": "http", "url": "https://api.premiselabs.co/mcp/", "headers": {"Authorization": "Bearer ${TORTOISE_API_KEY}"}}` — that file is **committable**, so it carries the env reference, never the key. A project-scope server stays **⏸ Pending approval** until you approve it once — start `claude` in the project and allow the prompt, or run `/mcp`. Every operation below maps to a `tortoise_*` MCP tool. No local database, SDK, `.env`, or graph-scripts.
 
-⛔ **THE ENTRY SHIPS `lazy: true` — RUN `mcp_load tortoise` FIRST (#3374).** The hosted cold handshake
-exceeds pi's default connect budget and a core server blocks every session start on a
-memory-constrained cell, so the entry is on-demand: until you load it, no `mcp__tortoise__*` tool
-exists and a call fails as "unknown tool". The shell client below needs no load step.
-
-⛔ **PREFER THE CLI ON A FLEET BOX.** The MCP entry's `Authorization` header is env-expanded by the pi process, so in a long-lived process started before the key existed it expands to EMPTY and every call fails `Unauthorized: invalid or missing Bearer token` — measured 2026-11-02 on a cell that CARRIES the key (agent-infra#3253). The same tools are reachable through `~/.pi/agent/scripts/tortoise-graph.sh` (farmed by `pi-bootstrap/setup.sh`; `scripts/tortoise-graph.sh` where that pointer resolves), which reads the key AT CALL TIME: `tortoise-graph.sh evidence 'MEASURED: …' --to <id>` / `decision` / `search` / `get` / `health`. Same MCP tools underneath — but the tool NAMES move with the surface, so read the invocation map below against `tools/list` (measured 26 names, 2026-12-03) rather than from memory.
+> **Pi / fleet boxes (`agent-infra`):**
+> - Pi's `mcp-client` (`extensions/mcp-client/`) reads `TORTOISE_MCP_API_KEY` verbatim and does **not** fall back to `TORTOISE_API_KEY` (`#3374`).
+> - The `tortoise` MCP entry ships `lazy: true` — run `mcp_load tortoise` first (`#3374`).
+> - On a fleet box, prefer `~/.pi/agent/scripts/tortoise-graph.sh` (`health`, `search`, `get`, `stats`, `evidence`, `decision`), which reads the key at call time (`#3253`).
 
 ### Self-hosted
 
@@ -43,47 +41,30 @@ The write operations appear once in this skill (by operation name). Invoke them 
 
 | Operation | Hosted — MCP tool | Self-hosted — SDK |
 |---|---|---|
-| _(reads, and the `evidence`/`decision` writes)_ | `~/.pi/agent/scripts/tortoise-graph.sh <verb>` — preferred ON A FLEET BOX, reads the key at call time. Verbs it implements: `health`, `search`, `get`, `stats`, `evidence`, `decision`; any other verb exits 2 `unknown verb`, so the mutations below have NO CLI verb (use the MCP tool or the SDK) | n/a |
-| Create point | `tortoise_create_entity(type="point", name=…, props={"pointKind": …})` | `sdk.create_point(kind, content)` |
-| Create operator (IMPL/NAND edge) | `tortoise_link_entities(relation=…, from_id=…, target_ids=[…], operator=True)` | `sdk.create_operator(op_type, src, [targets])` |
-| Record a choice set (alternatives / collaborators / arena) | `tortoise_choices(operation=…, source=…, word=…, members=[…])` | `sdk._choice_set_write(…)` (private — use the MCP tool) |
-| Read choice sets | `tortoise_graph_overview(section="choices", read=…)` | `sdk._choice_set_read(…)` (private — use the MCP tool) |
-| Mitigate operator | `tortoise_adjust_relationship(strength=…)` | `sdk.mitigate_operator(id, reason, strength)` |
-| Annotate operator | `tortoise_adjust_relationship(bias=…, precision=…, consistency=…, directness=…)` | `sdk.annotate_operator(id, bias, precision, …)` |
-| Supersede point | `tortoise_supersede_knowledge` | `sdk.supersede_point(old, new)` |
-| Invalidate point | `tortoise_supersede_knowledge` (or `tortoise_update_knowledge` to retract) | `sdk.supersede(old, new, transfer_edges=False)` |
-| Delete point | `tortoise_delete_knowledge` | `sdk.delete_point(id)` |
-| Update point | `tortoise_update_knowledge` | `sdk.update_point(id, **props)` |
-| **Edit an operator edge** (relabel) | `tortoise_update_knowledge` | `sdk.update(<operator_id>, label=…)` |
-| **Delete any entity or edge** | `tortoise_delete_knowledge` (preview, then confirm) | `sdk.delete(<operator_id>)` |
-| Compute confidence | `tortoise_check_confidence` | `sdk.compute_confidence(anchors=…)` |
-| Check structure | `tortoise_graph_overview(section="structure_check")` | `sdk.check_structure()` |
+| Create entity / point | `tortoise_create_entity(type="point"\|"object"\|"subject"\|"event"\|"document"\|"diary", name=..., props={...})` (`document` creates a `:Source` with `sourceKind="document"`) | `sdk.create_entity(type, name, **props)` |
+| Ingest a DOCUMENT or note (extract → Points) | `tortoise_ingest_knowledge(text=..., title=..., source_url=..., source_kind=..., date=..., domain=...)` | `sdk.ingest_knowledge(text=..., title=..., source_url=..., source_kind=..., date=..., domain=...)` |
+| Create operator (IMPL / NAND / coherence edge) | `tortoise_link_entities(relation="IMPL"\|"NAND"\|"coherence", from_id=..., target_ids=[...], operator=True, semantics=...)` | `sdk.link_entities("IMPL"\|"NAND", from_id, to_id, operator=True)` — ONE target per call (`to_id` is a single id; there is no `target_ids` on the SDK) and no `semantics` parameter: name `"supports"`/`"refutes"` as the relation and the meaning sets the storage (`"coherence"` operators are MCP-only today) |
+| Record/edit a choice set (alternatives / collaborators / arena) | `tortoise_choices(operation=..., source=..., word=..., members=[...])` | `sdk._choice_set_write(...)` (private — use the MCP tool) |
+| Read choice sets | `tortoise_graph_overview(section="choices", read=...)` | `sdk._choice_set_read(...)` (private — use the MCP tool) |
+| Add relevance modifier on operator | `tortoise_adjust_relationship(id=..., reason=..., magnitude=..., charge="decrease"\|"increase", credibility=...)` | NOT exposed on the SDK — `sdk.adjust_relationship(operator_id, bias=, precision=, consistency=, directness=)` moves the four graded dimensions, which is the **Rate** row below, not a relevance modifier |
+| Rate / annotate operator (SUPPORT) | `tortoise_adjust_relationship(id=..., bias=..., precision=..., consistency=..., directness=...)` | `sdk.adjust_relationship(id, bias=..., precision=..., consistency=..., directness=...)` |
+| Supersede node | `tortoise_supersede_knowledge(old_id=..., new_id=...)` | `sdk.supersede_knowledge(old_id, new_id)` |
+| Invalidate / retract claim | `tortoise_supersede_knowledge(old_id=..., new_id=..., transfer_edges=False)` or `tortoise_update_knowledge(id=..., invalid_at=...)` | `sdk.supersede_knowledge(old_id, new_id, transfer_edges=False)` |
+| Delete node (2-step — MCP only) | `tortoise_delete_knowledge(id=..., dry_run=True)` then `tortoise_delete_knowledge(id=..., confirmation=<token>)` | `sdk.delete_knowledge(id)` — ONE call, HARD removal, no preview: the two-step preview→token protocol exists only on the MCP door |
+| Update node | `tortoise_update_knowledge(id=..., props=...)` | `sdk.update_knowledge(id, props=...)` |
+| Check / compute confidence | `tortoise_check_confidence(claim_id=...)` / `tortoise_check_confidence(recompute=True, ...)` | `sdk.check_confidence(...)` |
+| Rank decision options (read-only) | `tortoise_rank_options(decision=<decision_event_id>)` | no PUBLIC SDK door — the MCP tool works self-hosted; `sdk._rank_options(decision_id)` exists but is INTERNAL, with no compatibility promise |
+| Check structure / overview | `tortoise_graph_overview(section="structure_check"\|"status"\|"taxonomy"\|"pointkinds"\|"sources")` | `sdk.graph_overview(section=...)` |
 
-> **`tortoise_delete_knowledge` is two calls.** Call it with the id alone and **nothing is deleted**: you get a
-> preview of what that id is and what else would go with it, plus a short-lived `confirmation` token bound
-> to that id. Call it again with `confirmation=<token>` to delete. The token expires in ten minutes and is
-> bound to the id, so a stale one is refused rather than acting on the wrong thing. It is one tool for every
-> kind — sources, points, objects, subjects, events and operators are all ids. `tortoise_delete_point` and `tortoise_delete_entity` were merged into it. Whole graphs are not
-> deletable through it; that stays a dashboard action.
->
-> **An operator IS a Point.** Operators carry `is_operator=true` on a `:Point` node, so they take
-> the *generic* verbs above — `sdk.update(<operator_id>, label=…)` relabels an operator edge in
-> place and `sdk.delete(<operator_id>)` removes it. `operator_action`'s refusal (`"must be
-> 'mitigate' or 'annotate'"`) is **not** the whole operator vocabulary; that action set exists only
-> for the two operations needing a reason or epistemic dimensions.
->
-> One asymmetry worth knowing before you choose a verb: **relabelling does not validate.**
-> `create_operator(label=…)` returns a structured `undeclared_relation` warning when the predicate
-> is neither a **core operator label** — `IMPL`/`NAND` (Edge Types) plus the ONTOLOGY §8 semantics
-> vocabulary (`hasPart`, `addresses`, `supports`, `refutes`, `causes`, `dependsOn`, …) — nor one an
-> installed pack declares. `update(<operator_id>, label=…)` performs **no declaredness check** and
-> stores the label silently. Take valid predicates from `list_relations()` for the pack-declared
-> leg, **or from that core set**.
+### When the client blocks the call
+
+Some clients refuse a write before it reaches Tortoise. ChatGPT currently blocks deletions: the user allows the call in its consent dialog and the client's own safety check still refuses it. Do not retry it and do not look for a way around it — name the point you could not delete and hand that step back to the user, who can run it from a harness with Tortoise credentials (Claude Code, Cursor, Pi, or Codex) or, for a whole graph, from the dashboard at `app.premiselabs.co`. No other operation in the map above is known to be blocked.
 
 ## Hard Gate
 
-**Any graph write** **MUST** go through this skill — on the CURRENT surface that means `tortoise_create_entity` (nodes), `tortoise_link_entities` (edges), `tortoise_adjust_relationship` (mitigate/annotate), `tortoise_supersede_knowledge`, `tortoise_delete_knowledge`, `tortoise_update_knowledge`, `tortoise_choices` (every choice-set membership), and the operator-taking generic update/delete. ⛔ The pre-#11609 spellings (`create_point`, `create_operator`, `mitigate_operator`, `supersede_point`, `delete_point`, `annotate_point`, `invalidate_point`) are RETIRED — their shims still answer and are still gated, but they are not the doors to reach for (agent-infra#4303). Bypassing it risks:
-- EP weights nuked by batch-connected mitigations
+**Any graph write** (`tortoise_create_entity`, `tortoise_link_entities`, `tortoise_choices`, `tortoise_ingest_knowledge`, `tortoise_adjust_relationship`, `tortoise_supersede_knowledge`, `tortoise_delete_knowledge`, `tortoise_update_knowledge`) **MUST** go through this skill. Bypassing it risks:
+
+- EP weights nuked by batch-connected relevance modifiers
 - Orphaned NAND edges with no cleanup
 - Superseded operators with active edges still propagating
 - Label-based content instead of structural claims
@@ -93,109 +74,43 @@ The write operations appear once in this skill (by operation name). Invoke them 
 
 | Type | Semantics | Use When |
 |------|-----------|----------|
-| **IMPL** | A implies/supports B | Evidence supports a claim |
-| **NAND** | A contradicts B | Evidence conflicts with a claim |
+| **IMPL** | A implies/supports B | Evidence supports a claim or option |
+| **NAND** | A contradicts B | Evidence conflicts with a claim or option |
+| **coherence** | A is a necessary condition, prerequisite, or part of B | Structural/prerequisite dependency (for example `dependsOn` or `hasPart`) where losing A undermines B |
 
-## Mitigation Ranges
+## Relevance Modifiers & Operator Rating (SUPPORT)
 
-Mitigations dampen the OPERATOR's effective EP weight. Range: **0.10–0.50**
-(single source of truth: `tortoise/weights.py` module docstring, #2315):
+Two independent axes control how much an epistemic connection counts in EP:
 
-- 0.10: Minor caveat (claim is mostly true) — keeps 90% of the weight
-- 0.30: Significant limitation — keeps 70% of the weight
-- 0.50: Major counter-evidence (claim is substantially weakened) — keeps
-  50% of the weight (strongest sanctioned mitigation)
-
-Never use <0.10 (negligible) or >0.50 (would invert the claim — use NAND instead).
-
-Formula: `w_eff = w × (1 − strength)` — the mitigation is a graded
-DAMPENER, never a refutation (a mitigated NAND stays a contradiction, only
-weaker).
-
-## Annotation Dimensions — the Other Weight Mechanism
-
-A second, independent lever scales an operator's weight: the four **annotation
-dimensions** on every IMPL/NAND edge. Mitigation only ever *damps* an operator
-(0.10–0.50); annotation *bands* it — it can make a well-rated operator count for
-**more** as well as less. Use mitigation when the connection is weaker than it
-looks, and annotation when the connection's quality is known and should be graded.
-
-| Dimension | Reads as | Direction |
-|---|---|---|
-| `bias` | How one-sided the source's stake is (hidden agenda) | **Inverted** — high bias reads WORSE |
-| `precision` | How sharply the claim is defined | High reads BETTER |
-| `consistency` | How stable this relevance is across contexts | High reads BETTER |
-| `directness` | How directly the evidence bears on the claim | High reads BETTER |
-
-Each is a number in `0.0–1.0`. Set all four together:
-`tortoise_adjust_relationship` (hosted) /
-`sdk.annotate_operator(id, bias, precision, consistency, directness)` (self-hosted).
-
-```
-q      = mean(1 − bias, precision, consistency, directness)
-factor = 2 ** (2q − 1)          # 0.5 (worst) … 1.0 (neutral) … 2.0 (best)
-```
-
-| Rating | Factor |
-|---|---|
-| **no rating at all, or all four at 0.5** | **exactly 1.0** |
-| worst possible (bias 1.0, others 0.0) | 0.5 |
-| best possible (bias 0.0, others 1.0) | 2.0 |
-| only `precision` at 1.0, the rest unrated | 1.189 |
-
-Four rules that decide how to use it:
-
-- **Unrated is exactly neutral, and neutral is the default.** Leave the
-  dimensions alone unless you have a reason. Rating is a deliberate act —
-  never set them as a by-product of writing something else.
-- **Averaged, not multiplied.** Rating one dimension well never penalises the
-  others, and a partial rating moves the factor only as far as that
-  dimension justifies. A rating of 0.9 across the board reads BETTER than
-  unrated, not worse.
-- **Symmetric — for every rating that halves a weight there is one that
-  doubles it.** Do not use these to express disagreement; that is NAND's job.
-  Use them to say "this reasoning is stronger, or weaker, than an unrated
-  connection".
-- **A rating does not require a source.** These dimensions grade how much a
-  connection contributes, so they apply as much to a reasoning link you built
-  yourself as to one backed by external evidence. Grade the connection;
-  provenance belongs on the point, in `credibility` / `sourceKind`.
-
-On a **NAND** the top of the band is partly absorbed: `NAND_BASE_WEIGHT` is
-8.0 and the final clamp is `[0.1, 10.0]`, so `8.0 × 2.0 = 16.0` clamps to
-`10.0`. Strengthening is fully effective on IMPL and only partly on a
-**top-level** NAND. It is **not effective at all** on a NAND whose target is
-itself an operator: that NAND's base doubles to 16.0 *before* the rating, so
-even unrated it already clamps to `10.0` and a best rating gains nothing
-(weakening still lands — `16.0 × 0.5 = 8.0`).
-
-> **Do not confuse these with source credibility tiers.** A **Point's** Beta
-> prior — how much we trust the claim itself — comes from its sources' tier
-> (`credibilityTier` when set, otherwise the tier implied by `sourceKind`,
-> T0–T4), not from the `credibility` kwarg. That kwarg is a validated *label*,
-> not a strength: it adds one weak evidence body, the same for every ladder
-> word, and does not select the tier prior. The annotation
-> dimensions grade an **Operator's** weight — how much this connection
-> contributes. They are separate systems: a T0 source on a heavily-biased
-> connection is still a heavily-biased connection.
+1. **Relevance modifier** (`tortoise_adjust_relationship(id=<op_id>, reason=<reason>, magnitude=..., charge="decrease"|"increase", credibility=...)`): how much the connection **bears on the matter**, backed by a reason Point. Formula `w_eff = w * m` (neutral `1.0`), scaling smoothly with the reason Point's own EP confidence across `[0, 1]` (`0.0` disproven → neutral `1.0`, `0.5` unargued → half log-effect, `1.0` proven → full declared effect); equal opposing modifiers cancel cleanly to `1.0`:
+   - `charge="decrease"` (lowers relevance; never refutes): `slight` ×0.80 · `moderate` ×0.625 · `strong` ×0.50 · `decisive` ×0.10
+   - `charge="increase"` (raises relevance): `slight` ×1.25 · `moderate` ×1.60 · `strong` ×2.00 (`decisive` is refused on `increase` because relevance has no ceiling above "fully bearing")
+   - Pass `magnitude=` and `charge=` (never a raw numeric strength).
+2. **Operator rating / SUPPORT** (`tortoise_adjust_relationship(id=<op_id>, bias=..., precision=..., consistency=..., directness=...)`): how **sound** the connection itself is, with no separate reason Point required. All four arguments are required (`bias` is inverted — a one-sided source counts for less). Unset is neutral `1.0`; worst rating is `0.5` and best is `2.0` (multiplies base weight, clamped to `[0.1, 10.0]`, applied before relevance modifiers so the two axes never squeeze each other off the ceiling). Never use a rating to disagree with a connection — that is `NAND`'s job.
 
 ## The Critical Semantic: Truth vs Weight
 
 When a claim faces challenge, you have two tools. They address different things:
 
-| | NAND | mitigatedBy |
+| | NAND | Relevance modifier (`adjust_relationship`) |
 |---|------|-------------|
-| **What it says** | "This claim is FALSE" | "This claim is TRUE but matters LESS than it seems" |
+| **What it says** | "This claim is FALSE" | "This claim is TRUE but bears LESS (or MORE) on the target" |
 | **Dimension** | Correctness | Relevance |
-| **Effect on EP** | Contradiction propagates through graph | Dampens the operator's weight: `w_eff = w × (1 − strength)` (#2315) |
-| **Applies to** | The argument Point directly | The operator (IMPL connection) between argument and what it supports |
+| **Effect on EP** | Contradiction propagates through graph | Adjusts operator weight: `w_eff = w * m`, scaled by the reason's EP confidence across `[0, 1]` |
+| **Applies to** | The argument Point directly | The operator (`IMPL`/`NAND`/`coherence` connection) between argument and what it targets |
 
 **The golden rule:** Relevance lives on the OPERATOR, truth lives on the POINT.
 
-- An option IS an option (it's true that it's a candidate); a criterion IS a criterion — **never NAND an option or criterion for being a bad fit.** A bad fit is a relevance problem, not a truth problem.
+> **Credibility on `statement` Points:** A `statement` Point receives NO
+> automatic system default baseline — pass `credibility="high|medium|low"`
+> (ladder `gold`/`high`/`medium`/`low`/`unverified`) when writing authored
+> claims, and link a `:Source` (`extractedFrom`) whenever you have evidence
+> behind it so EP can evaluate it on the first try.
+
+- An option is an entity; a criterion is a `statement` claim — **never NAND an option or criterion for being a bad fit.** A bad fit is a relevance problem, not a truth problem.
 - If a FINDING is factually untrue → NAND the finding Point directly (truth attack).
-- If a finding is TRUE but IRRELEVANT to the option/criterion → NAND/IMPL the OPERATOR between them, or mitigate the operator (relevance attack, range 0.10–0.50).
-- If an OPTION doesn't satisfy a CRITERION well → NAND the IMPL OPERATOR between them, or mitigate it — never NAND the option or criterion points themselves.
+- If a finding is TRUE but bears LESS or MORE on the option/criterion → add a relevance modifier on the OPERATOR with `tortoise_adjust_relationship(id=<op_id>, reason=..., magnitude=..., charge="decrease"|"increase")`, or NAND the operator if irrelevant.
+- If an OPTION doesn't satisfy a CRITERION well → attach a signed relevance modifier (`tortoise_adjust_relationship(id=<op_id>, reason=..., charge="decrease", magnitude=...)`) on the IMPL OPERATOR between them; use `NAND` on the operator only when the relationship is genuinely irrelevant or directly counter-indicated — never NAND the option or criterion themselves.
 
 ### Worked Example: Option ↔ Criterion
 
@@ -203,51 +118,55 @@ When a claim faces challenge, you have two tools. They address different things:
 
 | Scenario | What you do | Why |
 |----------|-------------|-----|
-| "Finding:agpl-osi" says AGPLv3 is OSI-approved (TRUE) | Create IMPL from finding → option:agplv3-dual | Truth + relevance both correct |
-| "Finding:agpl-enterprise-risk" says enterprises ban AGPL (TRUE) | Create NAND from finding → option:agplv3-dual | True fact that COUNTERS the option — NAND on the OPERATOR (finding opposes option), not on the option point itself |
+| "Finding:agpl-osi" says AGPLv3 is OSI-approved (TRUE) | Create IMPL from finding → option entity | Truth + relevance both correct |
+| "Finding:agpl-enterprise-risk" says enterprises ban AGPL (TRUE) | Create NAND from finding → option entity | True fact that COUNTERS the option — NAND operator from finding to option |
 | "Finding:bsl-osi-gap" says BSL is OSI-approved (FALSE — it's not) | NAND the finding Point directly | The finding is factually wrong — truth attack on the Point |
-| Option:agplv3-dual doesn't fit Criterion:stack-compat well (Apache 2.0 compat question) | NAND the operator between criterion and option, or mitigate it at 0.30 | The option and criterion are both true; the RELATIONSHIP is weak — relevance attack on the operator |
+| Option doesn't fit Criterion:stack-compat well (Apache 2.0 compat question) | Modulate the operator between criterion and option (`charge="decrease"`, `magnitude="moderate"`); use `NAND` on the operator only if directly counter-indicated or irrelevant | Both are true; the RELATIONSHIP is weaker — signed relevance adjustment on the operator, not direct opposition |
 
 ### Quick Decision Tree
 
-```
+```text
 Challenge received:
 ├─ Claim is FACTUALLY WRONG? → NAND the Point directly (truth attack)
-├─ Claim is TRUE but OVERSTATED? → mitigate_operator on the edge (relevance attack, 0.10–0.50)
+├─ Claim is TRUE but OVERSTATED / WEAK FIT? → tortoise_adjust_relationship(id=<op>, reason=..., magnitude=..., charge="decrease")
+├─ Claim is TRUE and BEARS STRONGLY? → tortoise_adjust_relationship(id=<op>, reason=..., magnitude=..., charge="increase") or rate via bias/precision/consistency/directness
 ├─ Claim is TRUE but IRRELEVANT to what it's connected to? → NAND the operator (relevance attack)
-├─ Claim is TRUE, the link holds, but its QUALITY is known and should be graded?
-│    → annotate_operator on the edge (grades its weight, 0.5–2.0; leave unset = exactly neutral)
-└─ Option is a BAD FIT for a criterion? → NAND/mitigate the operator between them, never the option or criterion points
+└─ Option is a WEAK FIT for a criterion? → tortoise_adjust_relationship(id=<op>, reason=..., charge="decrease", magnitude="moderate") on the operator (reserve NAND on the operator for genuinely irrelevant or counter-indicated links); never NAND the option or criterion
 ```
 
 **Original example (argument↔option):** "A1: Provider cannot read content" supports Option A via IMPL.
 
 - **NAND:** "Metadata reveals topics, so the provider CAN infer some content." → This says A1 is categorically wrong. NAND the A1 point.
-- **mitigatedBy (0.20):** "Metadata is lossy, like email subjects — visible but not the full content." → This says A1 is true, but the privacy claim is weaker than it sounds. Mitigate the IMPL operator.
+- **Modulate (`charge="decrease"`, `magnitude="slight"`):** "Metadata is lossy, like email subjects — visible but not the full content." → This says A1 is true, but the privacy claim bears less strongly than it sounds. Modulate the IMPL operator.
 
-**Rule of thumb:** If you're saying the argument is wrong → NAND. If you're saying it's overstated or irrelevant → mitigatedBy or NAND the operator.
+**Rule of thumb:** If you're saying the argument is wrong → NAND. If you're saying it bears less or more strongly → `tortoise_adjust_relationship` on the operator.
 
-## SourceKind Taxonomy
+## SourceKind Taxonomy & Session Provenance
+
+`sourceKind` describes **what kind of source** an artifact is: `document`, `conversation`, `agentSession`, `github_issue`, `github_pr`, `slack_message`, `linear_card`, `linear_cycle`, `meeting_transcript`, `meeting_minutes`, or `meeting_summary`. Pass a credibility tier separately via `tier=` on `tortoise_register_source(url=..., sourceKind=..., tier=...)` — never put `T0`–`T4` in `sourceKind`:
 
 | Tier | Label | Description |
 |------|-------|-------------|
-| T0 | Direct Observation | First-hand empirical evidence |
-| T1 | Primary Source | Original document, raw data |
-| T2 | Secondary Source | Analysis, interpretation of primary sources |
-| T3 | Tertiary Source | Synthesis, summaries, encyclopedias |
+| T0 | Direct Observation | First-hand empirical evidence / meta-analysis |
+| T1 | Primary Source | Peer-reviewed / original document, raw data |
+| T2 | Secondary Source | Expert analysis, interpretation of primary sources |
+| T3 | Tertiary Source | Anecdotal / synthesis, summaries |
 | T4 | Speculative | Hypothetical, unverified claims |
+
+**Session provenance:** When filing a claim from an agent conversation with no external document URL, register the session as a `:Source` (`url="session:<session_id>"`, `sourceKind="agentSession"`) via `tortoise_register_source`, then pass the ref as a **props field in the create call**: `tortoise_create_entity(type="point", name=<claim>, props={"extractedFrom": "session:<session_id>"})`. `extractedFrom` is a props field, **not a link relation** — it creates the `:Source` and the `extractedFrom` edge in the same write. ⛔ **You do not do this by hand for a whole document:** `tortoise_ingest_knowledge(text=..., source_url=..., source_kind=...)` registers the `:Source` and stamps `extractedFrom` on every Point it extracts (see [Ingest Workflow](#ingest-workflow-the-bundle-surface) → "One document at a time"). The props-field route below is for a SINGLE claim whose source you are naming yourself. ⛔ `tortoise_link_entities(relation="extractedFrom", ...)` is REFUSED (`Unknown predicate: extractedFrom`: that door mints the closed declared set of structural edge predicates — the `about*` family, `references`, `wasDerivedFrom`, `consideredIn`/`selectedIn`, the org/part/role predicates (`ownedBy`, `managedBy`, `hasMember`, `holdsRole`, `memberOf`, `reportsTo`, `hasPart`, `participatesIn`), `dependsOn`, `related`, `realises`, `serves`, `access`, and `performs`/`produces`/`uses`/`authoredBy` — and `extractedFrom` is not one of them). Materialization is per node kind, and the distinction matters: `extractedFrom` wires a **Point** and a **document** (`document` materializes as `:Source`), so the `:Source` and the edge are created. There is no top-level `source=` argument (the signature is `(type, name, props, goalState)`), but `source` is accepted inside `props`: `props={"source": {"url": ...}}` is the inline route that wires a `document`/`object`/`subject`/`event` through `references` (`(Source)-[:references]->(Object)`). On an `object`/`subject`/`event` a declared `extractedFrom` is stored as a plain, non-traversable property and the reply carries an `extracted_from_inert` advisory whose remedy names that inline `source`. To attach provenance to an existing **entity** after the fact, use `tortoise_link_entities(relation="references", from_id=<source_url>, to_id=<entity_id>, entity_label="Source"\|"Object"\|"Event"\|"Subject")` — note `from_id` is the source side.
 
 ## Decision Provenance: Tracing Criteria to Customer Needs
 
 A decision's criteria shouldn't float. They should trace back to who needs them and why. The chain flows from customer-facing needs down to architecture choices:
 
-```
-[domain concepts from expansion packs] → Criterion → Argument → Option
+```text
+[domain entities from expansion packs] → Criterion (statement Point) → Argument (statement Point) → Option (entity)
 ```
 
-Each link is an IMPL connection. The specific pointKinds in the chain depend on the expansion packs loaded. Load the packs, check their registered kinds and relations, and wire the chain accordingly.
+Each link is an IMPL connection. Check installed pack namespaces (`tortoise_graph_overview(section="namespaces")`) and active topic concepts (`tortoise_graph_overview(section="tags")`), file criteria and findings as `statement` Points, and wire the chain accordingly.
 
 The chain is auditable in both directions:
+
 - **Downward:** "which customer need does this criterion serve?" → traverse IMPL up
 - **Upward:** "which decisions does this requirement drive?" → traverse IMPL down
 
@@ -255,10 +174,11 @@ An agent auditing an ADR can walk the full chain: understand not just what was d
 
 ## Supersession
 
-When superseding a point:
-1. Create the new point with updated content
-2. Call `supersede_point(old_id, new_id)` — this cleans up edges (hosted: `tortoise_supersede_knowledge`; self-hosted: `sdk.supersede_point`)
-3. Verify old point's edges are properly transferred
+When superseding a node — ⛔ **the arm is LABEL-DRIVEN, and only a Point moves edges**:
+
+1. Create the replacement node via `tortoise_create_entity(...)`
+2. Call `tortoise_supersede_knowledge(old_id, new_id)` (self-hosted: `sdk.supersede_knowledge(old_id, new_id)`). A **Point** gets the full supersede: `status='superseded'`, `supersededBy`, and **every edge moved** from old to new. An **Object**/**Subject** gets the FAMILY supersede: `status='superseded'`, `supersededBy` (the successor's NAME), `supersededAt` — and **NO edge transfer**, deliberately (`transfer_edges` is POINT-ONLY and is REFUSED on an Object/Subject rather than silently dropped).
+3. Verify per the arm you took: for a Point, the edges moved; for an Object/Subject there is **nothing to verify** — re-point its edges yourself, or the live `IMPL`/`NAND` edges into it survive as orphaned belief (the audit report calls that **lost belief**).
 
 ## Annotation Rules
 
@@ -270,144 +190,75 @@ When superseding a point:
 
 | Mistake | Consequence | Correct |
 |---------|-------------|---------|
-| Batch-connecting mitigations | EP weights cascade-nuked | Connect mitigations one at a time, verify each |
+| Batch-connecting modulations | EP weights cascade-nuked | Connect modulations one at a time, verify each |
 | NAND without checking existing IMPL | Orphaned contradiction | Check for existing IMPL edges before adding NAND |
-| Superseding without edge cleanup | Stale edges from old point still propagate | Always call supersede_point, never manually move edges |
+| Superseding without edge cleanup | Stale edges from old point still propagate | Always call `tortoise_supersede_knowledge`, never manually move edges |
 | Label-based annotation | Unreadable graph | Write rationale sentences, not keywords |
 
 ## Pre-Write Checklist
 
-- [ ] Have I read the target point's current edges?
-- [ ] Am I using the correct edge type (IMPL vs NAND)?
-- [ ] If mitigation: is the value in 0.10–0.50 range?
-- [ ] If NAND: am I attacking truth (NAND the Point) or relevance (NAND/mitigate the Operator)?
-- [ ] Am I about to NAND an option or criterion? STOP — options and criteria are true by definition. Attack the operator instead.
-- [ ] If superseding: will I call supersede_point (not manually move edges)?
+- [ ] Have I read the target node's current edges?
+- [ ] Am I using the correct edge type (`IMPL` vs `NAND`)?
+- [ ] If modulating relevance: am I passing `magnitude` + `charge="decrease"|"increase"` (never raw numeric strength)?
+- [ ] If NAND: am I attacking truth (NAND the Point) or relevance (NAND/modulate the Operator)?
+- [ ] Am I about to NAND an option or criterion for bad fit? STOP — attack or modulate the operator instead.
+- [ ] If superseding: will I call `tortoise_supersede_knowledge` (not manually move edges)?
 - [ ] Are my annotations sentence-case rationales, not labels?
 
 ---
-> After writing, verify with tortoise-verify-chain to ensure graph integrity.
+> After writing, verify with `tortoise_graph_overview(section="structure_check")` to ensure graph integrity.
 
 # Decision Comparison Workflow
 
-The most common high-value agent operation: comparing options against weighted criteria using evidence, then ranking them by EP belief propagation.
+The most common high-value agent operation: comparing candidate options against criteria and evidence, then ranking them read-only with EP scenario propagation (`tortoise_rank_options`). See the `tortoise-decide` skill for the full 8-step decision protocol.
 
 ## Pattern
 
-```
-1. Define criteria (evaluation dimensions)
-2. Define options (candidates)
-3. Gather findings (evidence points — research, observations, data)
-4. Wire findings/criteria → options via IMPL (supports) or NAND (opposes)
-5. Run compute_confidence
-6. Read per-option confidence, ranked highest → lowest
-```
-
-**Key insight:** EP propagates belief from evidence through operators to options. More IMPL → higher confidence. More NAND → lower confidence. Mitigated operators → dampened influence.
-
-## Anchors Convention
-
-Decision comparisons use explicit anchor lists to scope EP propagation. Collect all option IDs into a list and pass them to `compute_confidence(anchors=...)` (hosted: `tortoise_check_confidence`; self-hosted: `sdk.compute_confidence`).
-
-## Code Pattern
-
-```python
-from tortoise.sdk import TortoiseSDK
-
-sdk = TortoiseSDK()
-
-# 1. Criteria — evaluation dimensions (pointKind: "criterion")
-criteria = {
-    "crit:adoption": "OSI-approved / recognizable open source status",
-    "crit:enterprise": "Enterprise procurement acceptability",
-}
-# 2. Options — candidates (pointKind: "option")
-options = {
-    "opt:agpl": "AGPLv3 license",
-    "opt:mit": "MIT license",
-}
-# 3. Findings — evidence (pointKind: "evidence")
-findings = {
-    "finding:1": "AGPL is OSI-approved",
-    "finding:2": "Enterprises ban AGPL internally",
-}
-
-# 4. Create all points — no context param needed (namespace is pointKind-based)
-all_points = {**criteria, **options, **findings}
-point_ids = {}
-for pid, content in all_points.items():
-    kind = "criterion" if pid.startswith("crit:") else (
-        "option" if pid.startswith("opt:") else "evidence"
-    )
-    p = sdk.create_point(kind, content)
-    point_ids[pid] = p["id"]
-
-# 5. Wire edges (findings/criteria → options)
-edges = [
-    # Criterion supports option
-    ("crit:adoption", "IMPL", "opt:agpl"),
-    # Finding supports option
-    ("finding:1", "IMPL", "opt:agpl"),
-    # Finding opposes option
-    ("finding:2", "NAND", "opt:agpl"),
-]
-for src, op_type, tgt in edges:
-    sdk.create_operator(op_type, point_ids[src], [point_ids[tgt]])
-
-# 6. Compute confidence via anchors (options are the anchor set)
-option_ids = [point_ids[pid] for pid in options]
-result = sdk.compute_confidence(anchors=option_ids, max_hops=2, direction="incoming")
-confs = result.get("confidences", {})
-
-# 7. Rank options
-ranked = sorted(
-    [(pid, confs.get(point_ids[pid], {}).get("mean", 0))
-     for pid in options],
-    key=lambda x: x[1], reverse=True
-)
-for pid, confidence in ranked:
-    print(f"  {pid}: {confidence:.4f}")
+```text
+1. Create a decision Event: tortoise_create_entity(type="event", name=..., props={"eventKind": "decision"})
+2. Create/reference options as ordinary entities (draft Objects if not yet real; existing entities as-is)
+   and wire an individual `consideredIn` edge for EVERY ranked candidate:
+   `tortoise_link_entities(relation="consideredIn", from_id=<option_id>, to_id=<decision_id>)`
+   (`tortoise_rank_options` reads `consideredIn`). Use `tortoise_choices(word="mutuallyExclusive", ...)`
+   in addition when modeling pick-one / competitor exclusivity — never in place of `consideredIn`.
+3. File criteria and findings as statement Points (with credibility and Source provenance)
+4. Wire criteria/findings → options via IMPL (supports) or NAND (opposes) using tortoise_link_entities(..., operator=True)
+5. Modulate/rate operators with tortoise_adjust_relationship where fit or quality varies
+6. Rank read-only with tortoise_rank_options(decision=<decision_id>) — ranks both draft and live options
+   without mutating committed graph beliefs
+7. Close by recording selectedIn via tortoise_link_entities(relation="selectedIn", from_id=<winner_id>, to_id=<decision_id>) and endedAt on the decision Event (use tortoise_choices for mutually exclusive option sets, not selection)
 ```
 
-**Hosted equivalent:** the same flow runs on the hosted MCP server with the `tortoise_*` tools — `tortoise_create_entity(type="point", …)` per node, `tortoise_link_entities(…)` per edge, then `tortoise_check_confidence` with the option ids as `anchors`. No local SDK or database needed.
+⛔ **Never write `pointKind: "option"`, `"criterion"`, or `"evidence"`.** Those are roles, not kinds. Options are entities; criteria and findings are `statement` Points; the decision is an `Event` with `eventKind: "decision"`.
+
+**Key insight:** `tortoise_rank_options` runs a read-only what-if scenario over the decision's committed neighbourhood plus its draft options. More `IMPL` → higher scenario confidence. More `NAND` → lower confidence. Modulated operators → scaled relevance (`w_eff = w * m`).
 
 ## Link-Before-Create Rule
 
-Before creating a new evidence point, search whether it already exists:
-- Use `tortoise_search_knowledge` with the evidence claim as query (self-hosted SDK: `sdk.tortoise_fts_query`)
-- Use `create_point` with `dedup=True` (idempotent — returns existing if content matches)
-- This prevents duplicate evidence points that fragment EP propagation
+Before creating a new claim Point, search whether it already exists:
+
+- Use `tortoise_search_knowledge(query=<claim>)` (self-hosted SDK: `sdk.search_knowledge(...)`)
+- `tortoise_create_entity(type="point", ...)` deduplicates by content automatically
+- This prevents duplicate claims that fragment EP propagation
 
 ## Worked Examples (self-hosted)
 
-These run against a local FalkorDB via the SDK — the self-hosted path. Hosted tenants run the identical pattern with the MCP tools (`tortoise_create_entity(type="point", …)` → `tortoise_link_entities(…)` → `tortoise_check_confidence`); the scripts are reference implementations of the flow, not a hosted requirement.
-
-### `graph-scripts/file_pricing_decision.py`
-Compares Pro ($29/$49/$79) and Team ($99 flat / $199 flat / $99+$20-per-seat) pricing options using criteria (competitor positioning, conversion rate, ARPU, and others) and findings (devtool sweetspot, OSS conversion rates, and others). Wires IMPL from evidence and NAND to the options it rejects — this script predates the `selectedIn` edge,
-which is how a decision records its choice today, so a new decision needs no rejection edge at all.
-EP computes per-option confidence. **⚠️ Superseded prices — this is a worked example of the flow, not our price list.** The decided tiers are **free $0 · solo $9 · pro $25 · team $149** in `daniel-ospina/tortoise`'s `product/pricing.json` (`"status": "current"`, `"owner_confirmed": "2026-08-07"`).
-
-### `graph-scripts/decide_licensing.py`
-Compares 3 license options (AGPLv3-dual, BSL+AGPL, SSPL) using 7 criteria and 20+ findings. Full pattern: criteria → options → findings → edges → compute_confidence → ranked output. Run as:
-
-```bash
-TORTOISE_DB_URI=docker://:@127.0.0.1:16379/tortoise python3 graph-scripts/decide_licensing.py
-```
+These scripts run against a local FalkorDB via the SDK — the self-hosted path. Hosted tenants run the identical Event + entity + `tortoise_rank_options` pattern with the live MCP tools.
 
 ### `graph-scripts/decide.py`
-Generic decision comparison tool — accepts criteria/options/findings as structured input (`--input file.json|yaml` with the full decision definition, or `--options/--criteria/--findings/--edges` JSON on the CLI) and automates the create→wire→compute→rank pipeline. This is the self-host variant documented in the `tortoise-decide` skill; follow the pattern above if you're driving the SDK directly.
+
+Generic decision comparison tool — accepts options/criteria/findings as structured input (`--input file.json|yaml` or `--options/--criteria/--findings/--edges/--truth-edges/--relevance-edges/--decision`) and automates the create→wire→rank pipeline against a local FalkorDB.
 
 ## Decision Comparison Checklist
 
-- [ ] Option IDs collected in an anchors list for `compute_confidence(anchors=...)`
-- [ ] Criteria points created with kind=`"criterion"`
-- [ ] Option points created with kind=`"option"`
-- [ ] Evidence/finding points created with kind=`"evidence"`
-- [ ] Each edge wired: finding/criterion → option via IMPL (support) or NAND (oppose)
-- [ ] `compute_confidence(anchors=[option_ids], max_hops=2, direction="incoming")` called after all edges
-- [ ] Options ranked by `confidence_mean` descending
-- [ ] ✅ CORRECT: NAND on operator when option opposes criterion
-- [ ] ❌ WRONG: NAND on option/criterion points themselves — they ARE options/criteria
+- [ ] Decision created as an `Event` (`eventKind: "decision"`)
+- [ ] Options are ordinary entities (`draft` if new candidates, existing id if real) linked via an individual `consideredIn` edge for every ranked candidate (with `tortoise_choices` used only in addition for exclusivity) — never `pointKind: "option"`
+- [ ] Criteria and findings created as `statement` Points with `credibility` and `:Source` provenance — never `pointKind: "criterion"` or `"evidence"`
+- [ ] Each edge wired: finding/criterion → option via `IMPL` or `NAND` (`tortoise_link_entities(..., operator=True)`), never targeting the decision Event
+- [ ] Ranked read-only via `tortoise_rank_options(decision=<decision_id>)`
+- [ ] Structure verified with `tortoise_graph_overview(section="structure_check")`
+- [ ] ✅ CORRECT: modulate the operator (`charge="decrease"` / `"increase"`) when an option weakly or strongly fits a criterion; reserve `NAND` on the operator for genuinely irrelevant or directly opposing relationships
+- [ ] ❌ WRONG: NAND on option/criterion themselves for bad fit, or `NAND` as the default for weak relevance
 
 ---
 
@@ -415,22 +266,52 @@ Generic decision comparison tool — accepts criteria/options/findings as struct
 
 Tortoise supports two search modes for different use cases.
 
-## Two Search Modes
+## One search door — six modes
 
-| Mode | Tool | What It Does | When to Use |
-|------|------|-------------|-------------|
-| **Full-scan** | `tortoise_query` (kind only, no query) | Returns ALL Points of a given pointKind | Graph review, finding weak spots, integrity checks, duplicate detection |
-| **Best-match** | `tortoise_search_knowledge` (with query string) | Returns top-N Points ranked by RRF fusion | Agent context retrieval, entity resolution, "what does the graph believe about X?" |
+`tortoise_search_knowledge` (self-hosted: `sdk.search_knowledge(...)`) is the ONE search door.
+`mode=` selects the question, and each mode answers with the rows its own read returned:
 
-**Key rule:** Full-scan mode **never filters by confidence** — low-confidence points are exactly what reviewers need to see. Best-match mode annotates confidence but defaults to no filter.
+| mode | What it answers | Notes |
+|------|-----------------|-------|
+| `hybrid` (default) | meaning-ranked retrieval: RRF fusion of the full-text, vector and structural legs, EP-annotated | omit `query` and set `kind` to ENUMERATE that kind; takes `scope`, `entity_type`, `min_confidence`, `order_by`, `threshold`, `relationship_filter`, `traversal_path` |
+| `full_text` | exact `pointKind` matching, **no ranking**, paged over a total order → `{results,total,hasMore}` | an ENUMERATION, not a search: `query=` is REFUSED here; over MCP it accepts only its declared schema parameters (`kind`, `entity_type`, `limit`, `offset`, `include_retracted`) — arbitrary property-keyword filters such as `status="live"` are SDK-only and rejected by MCP's `additionalProperties: false` schema |
+| `tag` | the Points reachable through one `tag=` | sliced from a full scan, so a walked page is APPROXIMATE; `include_retracted=True` to see ended rows |
+| `sessions` | indexed agent sessions | needs `query=`; narrows by `agent`, `topics`, `after`, `before` |
+| `entry_points` | entity resolution: a natural-language `query` → matching entities | needs `query=` |
+| `issue_insight` | "there is more in the graph" for a would-be issue | takes `title`/`body`/`repo`; call it BEFORE filing |
 
-## Which Tool to Use
+**Key rule:** no mode filters by confidence **by default** — `min_confidence` is `0.0`, so an enumeration
+(`hybrid` with `kind=` and no `query`) returns the low-confidence points too, and that is what a reviewer needs to
+see. Narrowing is always YOUR call: `min_confidence=0.5`, or `order_by="confidence"`, on the `hybrid` read.
 
-| Tool | Use When |
-|------|----------|
-| `tortoise_search_knowledge` | You have a text query and want ranked, relevant results. Returns RRF-fused results from FTS + vector + structural indexes with full EP breakdown. |
-| `tortoise_query` | You want to filter by kind without text search. Use `text` param for hybrid search. Supports `order_by` (relevance/confidence) and `min_confidence`. |
-| `tortoise_search_knowledge(mode="entry_points")` | You need to resolve an entity name from natural language (e.g., "what entities relate to pricing?"). Uses hybrid search for semantic matching. |
+`scope` names the population: `current` (the live graph — the advertised default; naming it explicitly stops a
+history-shaped question from being routed), `history` (the ended records, enumerated — takes no `query`), `all`
+(both). Omit `scope` for the default read, which still routes a history-shaped question in `mode="hybrid"`.
+`include_retracted=True` is the deprecated spelling of `scope="all"` in `mode="hybrid"`, and the only ended-rows
+switch on the enumeration arms (`full_text`/`tag`), which refuse `scope="history"` and `scope="all"`.
+
+⛔ **An argument the selected arm cannot apply is REFUSED, never dropped.** The error tells you which
+mode applies it, so read the error instead of retrying the same call: `query=`, `scope=`, and the ranking/filter knobs
+belong to `hybrid`; `agent`/`topics`/`after`/`before` to `sessions`; `title`/`body`/`repo` to `issue_insight`.
+The read's other knobs (`ended_scope`, `include_terminal`, `fusion_*`, `time_aware`, and arbitrary property-keyword
+filters on `full_text`) are SDK-only and are not declared on MCP.
+
+## State questions — which wordings reach the ended population
+
+An ENDING question ("what ended", "is the onboarding flow retired?", "which claims were withdrawn") is answered
+from the ENDED records only when the ending word is the question's own **predicate**, and only in `mode='hybrid'`.
+Every other phrasing answers the ordinary relevance read — and **an empty reply there is NOT evidence that nothing
+has ended**.
+
+The full rule — the wordings that route, the four that look like they should and do not, the nine fixed
+determiners, the retrieval knobs that suppress the route, and the `{routed, population, cue}` report contract —
+is published in the Tortoise repo alongside the detector it describes:
+
+**→ [`docs/ax/state-question-routing.md`](https://github.com/daniel-ospina/tortoise/blob/main/docs/ax/state-question-routing.md)**
+
+Read it before relying on a state question. In `mode="hybrid"`, passing `scope="current"` explicitly stops a
+history-shaped question from being routed (`include_retracted=True` is the deprecated spelling of `scope="all"`,
+which searches both populations rather than restricting to ended records).
 
 ## EP Breakdown Fields
 
@@ -445,6 +326,7 @@ Every search result includes an `ep` object with:
 | `contention` | Ratio of NAND to total — how disputed the claim is | 0.0–1.0 |
 
 **Interpreting confidence:**
+
 - 0.50 mean + low total evidence (total < 5) = **uncertainty** — not enough data yet
 - 0.50 mean + high total evidence (total > 10) + high contention (> 0.3) = **disagreement** — strong opposing views
 - 0.85 mean + high total evidence = **settled** — strong supporting evidence
@@ -459,7 +341,7 @@ Every search result includes an `ep` object with:
 
 ## Entity Types
 
-`tortoise_search_knowledge` and `tortoise_query` support cross-entity search via `entity_type`:
+`tortoise_search_knowledge(mode="hybrid")` supports cross-entity search via `entity_type`:
 
 | entity_type | Searches | ID Field | Kind Field | FTS Index |
 |------------|----------|----------|------------|-----------|
@@ -469,16 +351,16 @@ Every search result includes an `ep` object with:
 
 Non-Point entities skip EP annotation (no confidence breakdown in results).
 
-## Pack-Aware Search
+## Pack-Aware Search & SKOS Taxonomy
 
-Kind values are expanded through pack registries before queries execute. When you search for a kind like `WorkItem`, the system automatically includes:
+Domain kinds, document genres, and topic tags live as W3C SKOS `ConceptScheme` and `Concept` hierarchies registered by active expansion packs. When you filter by a kind (or topic tag), Tortoise automatically expands it across:
 
-- **subclassOf**: Subclasses registered in packs (e.g., `dev:issue`, `pm:task`)
-- **equivalentTo**: Bidirectional equivalents (e.g., `dev:issue` ↔ `pm:task`)
+- **`broader` / `narrower`:** Narrower concepts registered under a parent concept (e.g., `dev:issue` and `pm:issue` under `WorkItem`)
+- **`exactMatch`:** Bidirectional cross-pack equivalences (e.g., `dev:issue` ↔ `pm:issue`)
 
-This means `tortoise_search_knowledge(query="auth bug", kind="WorkItem")` matches both dev and PM work items automatically. No manual kind expansion needed.
+This means `tortoise_search_knowledge(query="auth bug", kind="WorkItem")` matches both dev and PM work items automatically. Likewise, `tortoise_search_knowledge(mode="tag", tag="<topic>")` expands narrower topics under the same SKOS hierarchy, and `tortoise_graph_overview(section="tags")` lists all active SKOS Topic Concepts in the graph.
 
-Pack relations are queryable via `list_relations()`, which returns declared edge schemas with fromKind/toKind/mechanism triplets across all installed packs.
+Inspect installed pack namespaces and kind counts with `tortoise_graph_overview(section="namespaces")` (self-hosted SDK: `sdk.graph_overview(section="namespaces")`), active node-label totals with `tortoise_graph_overview(section="taxonomy")`, or installed packs via `GET /v1/packs`.
 
 ## Degradation Behavior
 
@@ -495,86 +377,100 @@ A 500ms timeout caps all strategies. If all FalkorDB strategies fail, the system
 
 ## Creating Relationships with Semantic Labels
 
-When connecting Points with operators, use the `label` parameter to add domain context. **Direction is an explicit flag, not derived from the label** (ONTOLOGY v3.1 §3.1, §8 — #189):
+A relationship has **three layers** (ONTOLOGY §8): the **mechanism** (`IMPL`, `NAND`, or `coherence`) and the
+**direction** it records (`->`, `<-`, `<->`, or `-`); the **semantics** (the meaning vocabulary); and the **predicate** — the
+specific verb, which is the `label` parameter. **Declare the meaning and the write path resolves the
+direction automatically:**
 
-| Semantic Type | Mechanism | Typical Direction | When to Use |
+| semantics (Layer 2) | mechanism | resolves to | When to Use |
 |--------------|-----------|-------------------|-------------|
-| **hasPart** | IMPL | bidirectional (parts↔whole) | Composition — "Epic hasPart Issue", "Product hasPart Feature" |
-| **addresses** | IMPL | unidirectional (A→B) | "Feature addresses Need", "Task implements Feature" |
+| **addresses** | IMPL | `->` (A→B) | "Feature addresses Need", "Task implements Feature" |
+| **supports** | IMPL | `->` (A→B) | Evidence bears on a claim |
+| **refutes** | NAND | `->` (A→B) | The directed attack — attacker's truth penalizes the target, no back-pressure |
+| **produces** | IMPL | `<-` (B→A) | Declared edge product → producer (`asset → program`); confidence flows producer → product (`program → asset`) |
+| **mutuallySupportive** | IMPL | `<->` (A↔B) | Each reinforces the other |
+| **mutuallyExclusive** | NAND | `<->` (A↔B) | "A and B can't both be true" — "Feature competesWith Competitor" |
+| **hasPart** / **dependsOn** | IMPL (or `coherence` operator) | `<-` (B→A) | Composition or prerequisite — "Epic hasPart Issue", "Service dependsOn DB" |
+| **related** / **transacts** | — | `-` (no transfer) | Neutral association: stored as `-` so the connection exists with zero confidence transfer (or use a plain operator-less `related` structural edge) |
 
-### Choice sets — when several things stand in the SAME relationship
+**`semantics` is resolved by the write path, and the basis it used is recorded** on the operator as
+`direction_basis` (`explicit` = the caller stated a non-default direction, `semantics` = the declared
+meaning resolved it, `default` = neither). An explicit non-default `direction=` still outranks the
+meaning; the signature default (`bidirectional`) does not. `label` is a **different input** — the
+Layer-3 predicate (the domain verb: `fixes`, `deploysTo`, `bearsOn`) — and it does not affect the
+direction. An unknown word **warns and the write proceeds** (warn-not-block, never refuses). (Hosted: `tortoise_link_entities(..., operator=True, semantics=...)`;
+self-hosted: `sdk.link_entities`.)
 
-**A single thing** gets a predicate (`hasPart`, `addresses`). **Several things standing in the same relationship** get a SET — one source entity plus its members — and the word you pass derives the set's charge:
-
-| a choice set | charge | what it says |
-|---|---|---|
-| competitors | `NAND` | These are alternatives for the same choice. Record the set, not a pair. |
-| collaborators | `none` | These are used together. A partner set carries no charge — collaboration is not evidence, and a charged partner set would collide with a competitor set over the same pair. |
-| `mutuallyExclusive` between two entities | — not a set | A pair is a claim, not a market fact, and takes no charge. To say two companies compete, put them in a set — that set IS charged `NAND`. |
-| `mutuallyExclusive` — claims only | `NAND` | "A and B can't both hold": "Issue blocks Issue" and "finding opposes option" stay CLAIM pairs and keep the pair form. Never two entities. The retired spelling `opposes` resolves here and warns. |
-
-**Three words, one per belief:** `mutuallyExclusive` (`NAND`) · `hasPart` (`IMPL`) · `hasMember` (`none`).
-
-- **Write with `tortoise_choices`** — `operation: "add" | "retire" | "merge"`. On the SDK the same write is the underscore-private `_choice_set_write` (not a public door yet), so use the MCP tool rather than a private method. ⛔ A bare `hasMember` EDGE is refused: a membership needs its set record, so the fold that computes membership would never see a bare edge.
-- **Read with `tortoise_graph_overview(section="choices", read=…)`** — `browse` (the default: every set, with the id you pass as `set`), `competitors`, `participants` (candidates in an arena — NOT competitors), `decision` (a decision's options and what it settled).
-- **Older spellings are synonyms, not errors** — `competesWith` / `options` → `mutuallyExclusive`, `participants` / `partner` → `hasMember`. The reply echoes both (`word_echo: {asked, stored}`) so you can confirm what was actually stored.
-- **`chosen` is not a word, it is a redirect** — recording a choice is an `selectedIn` edge from the option to the decision.
-- **Belief cost is per set, and grows quadratically** — a `NAND` set of n live members has `n + C(n,2)` couplings; `IMPL` has `n`; `hasMember` has `0`. A `draft` member counts in `N members` but prices no pairs until promoted.
-
-**Direction is explicit, not label-derived.** `create_operator(..., direction="bidirectional"|"unidirectional")` (hosted: `tortoise_link_entities(relation=…, direction=…)`; self-hosted: `sdk.create_operator`) controls EP back-propagation: `bidirectional` (default) propagates both ways; `unidirectional` is source→target only. The `label` carries domain semantics only — EP reads `direction`, never the label. NAND defaults to bidirectional but also supports unidirectional.
-
-**Backward compatibility:** existing operators without a `direction` property default to bidirectional in EP (with a warning log). Self-hosted: run `graph-scripts/migrate_direction.py` to backfill `direction` on existing operators per their old semantics (NAND / hasPart / part-of → bidirectional; other IMPL → unidirectional). Hosted tenants do not run graph-scripts — the hosted API does not expose them.
-
-**Strength:** Set via `set_point_baseline(operator_id, alpha, beta)` (self-hosted: `sdk.set_point_baseline`). ⛔ On the hosted surface this is `tortoise_refresh_confidence(scope="baseline", point_id=…, alpha=…, beta=…)` **where that verb is exposed — it is NOT advertised on the tenant HTTP MCP** (`scope='baseline'` was withdrawn from it; measured `tools/list`, 26 names, 2026-12-03), so a hosted tenant has no advertised baseline door and must not substitute one. `tortoise_adjust_relationship(strength=…)` is NOT this: that is a graded MITIGATION Point (0.10–0.50), a different object from the α/β prior. High alpha = strong support. High beta = strong contradiction.
+**Strength:** Set via `tortoise_refresh_confidence(scope="baseline", point_id=operator_id, alpha=..., beta=...)`. ⛔ **stdio/operator surface only** — this tool is `http_policy=False`, so it is NOT in the hosted tenant HTTP tool list (`tools/list` never shows it); a hosted agent must reach an operator surface. And it is MCP-only: the SDK's `refresh_confidence(scope="changed"|"graph", claims=...)` RECOMPUTES and cannot set a prior. High alpha = strong support. High beta = strong contradiction.
 
 ```python
-# Create a relationship with semantic context + explicit direction
-op = sdk.create_operator("IMPL", feature_id, [need_id], label="addresses", direction="unidirectional")
-sdk.set_point_baseline(op["id"], alpha=10, beta=1)  # strong support
+# The relation carries the meaning; IMPL is the mechanism for "supports".
+# ONE target per call — `to_id` is a single id, and there is no `semantics`
+# parameter on the SDK: name the meaning as the relation instead.
+op = sdk.link_entities("supports", feature_id, need_id,
+                       operator=True, label="implements")
 ```
+
+### Choice sets (`tortoise_choices`)
+
+When several items stand in the same relationship to one source entity, record a set with `tortoise_choices` — never a bare `hasMember` edge on `tortoise_link_entities` (which is refused because it carries no set record):
+
+| `word` | charge | Use When |
+|--------|--------|----------|
+| `mutuallyExclusive` | `NAND` | Competitors/rivals or pick-one alternatives for a decision (synonyms `competesWith` / `options` normalize here) |
+| `hasPart` | `IMPL` | The source is made of these members |
+| `hasMember` | `none` | Collaborators or arena participants (synonyms `participants` / `partner` normalize here) |
+
+`chosen` is NOT a `word` — record what a decision settled with `tortoise_link_entities(relation="selectedIn", from_id=<winner_id>, to_id=<decision_id>)`. Read sets back via `tortoise_graph_overview(section="choices", read=...)`. When comparing options in a decision, still wire an individual `consideredIn` edge for every ranked candidate; use `tortoise_choices` only in addition to model exclusivity.
 
 ---
 
 # Discovery
 
-Points are organized by `pointKind` (structural type) and source provenance (`extractedFrom` edges). Use these APIs to discover what's in the graph before searching or filing decisions.
+Points are organized by `pointKind` (structural type) and source provenance (`extractedFrom` edges). Use `tortoise_graph_overview` to discover what's in the graph before searching or filing decisions.
 
 ## Listing PointKinds
 
 ```python
-sdk.list_pointkinds()
+sdk.graph_overview(section="pointkinds")
 # or via MCP: tortoise_graph_overview(section="pointkinds")
 ```
 
-Returns `[{pointKind, count}, ...]` ordered by count DESC — what structural types actually EXIST in the graph.
+Returns `[{"kind", "count", "pack"}, ...]` ordered by count DESC — what structural types actually EXIST in the graph. (⛔ The key is `kind`, not `pointKind`.)
 
 ## Listing Sources
 
 ```python
-sdk.list_sources()
+sdk.graph_overview(section="sources")
 # or via MCP: tortoise_graph_overview(section="sources")
 ```
 
-Returns sources grouped by `sourceKind` with point counts — where data came FROM.
+Returns ONE ROW PER SOURCE — `[{"url", "sourceKind", "points"}]`, ordered by `points` DESC (NOT grouped by `sourceKind`) — where data came FROM.
 
-## Pack Registry
+## Namespaces, Labels & Topics
 
-Packs declare what KINDS and RELATIONS can exist:
+Inspect installed pack namespaces, node-label totals, and active SKOS Topic Concepts:
 
 ```python
-# What edge types are registered across all installed packs?
-sdk.list_relations()  # returns fromKind/toKind/mechanism triplets
+# Installed pack namespaces and kind counts
+sdk.graph_overview(section="namespaces")
+# or via MCP: tortoise_graph_overview(section="namespaces")
 
-# What kinds does a pack declare (including subclass/equivalence expansion)?
-sdk.expand_kind("WorkItem")  # returns ["dev:issue", "pm:task", ...]
+# Node-label totals ({Point, Event, Subject, Object, Source})
+sdk.graph_overview(section="taxonomy")
+# or via MCP: tortoise_graph_overview(section="taxonomy")
+
+# Active SKOS Topic Concepts in the graph
+sdk.graph_overview(section="tags")
+# or via MCP: tortoise_graph_overview(section="tags")
 ```
 
 ## Discovery Checklist
 
-- [ ] Ran `list_pointkinds()` before creating new points — know what structural types exist
-- [ ] Ran `list_sources()` if the data has provenance — know where existing data came from
-- [ ] Used pack-registered kinds for new points (check `list_relations()` / `expand_kind()`) 
-- [ ] For decision comparisons: collected option IDs in an anchors list for `compute_confidence(anchors=...)`
+- [ ] Ran `tortoise_graph_overview(section="pointkinds")` / `section="namespaces"` before creating new entities — know what kinds and packs exist
+- [ ] Ran `tortoise_graph_overview(section="sources")` if the data has provenance — know where existing data came from
+- [ ] Ran `tortoise_graph_overview(section="tags")` before tagging claims with new topics
+- [ ] For decision comparisons: ranked candidates read-only via `tortoise_rank_options(decision=<decision_id>)`
 
 ---
 
@@ -584,44 +480,44 @@ sdk.expand_kind("WorkItem")  # returns ["dev:issue", "pm:task", ...]
 
 **The DB target is explicit, never accidental, and local stays local.** A self-hosted/local instance is intentionally local — local tooling (MCP server, SDK, graph-scripts) targets the local FalkorDB, never a remote cloud DB. The **hosted version** is a separate product: the hosted API resolves `FALKORDB_CLOUD_URI` → `TORTOISE_DB_URI` via its entrypoint and refuses to start without it; clients reach it over HTTP with API keys.
 
+> **The committed repo-root `.mcp.json` defaults to the HOSTED endpoint and carries no DB URI.** Its `tortoise` entry is `{"type": "http", "url": "https://api.premiselabs.co/mcp/", "headers": {"Authorization": "Bearer ${TORTOISE_API_KEY}"}}` — the DB target is resolved **server-side** by the hosted API, and the entry has **no `env` block and no `TORTOISE_DB_URI` setting** (its `_comment` names the variable only to point at the self-hosted path below). The `TORTOISE_DB_URI` rules below describe the **self-hosted / stdio** path; to use them, point that entry's `url` back at your own daemon (`http://localhost:8000/mcp` — see `docs/quickstart-selfhosted.md`).
+
 | Source | URI resolution | Behavior when unset |
 |--------|----------------|---------------------|
-| **MCP server (local)** | `TORTOISE_DB_URI` in `.mcp.json` — defaults to local `docker://:@127.0.0.1:16379/tortoise`; a repo-root `.env` only fills keys `.mcp.json` does **not** set (useful for SDK scripts / direct launches — `.mcp.json` env always wins for the MCP server) | Fails loud on startup (exit 1) — never silently connects to an empty embedded graph (`TORTOISE_ALLOW_EMBEDDED=1` is the test-only escape hatch) |
+| **MCP server (self-hosted / stdio)** | `TORTOISE_DB_URI` on the **daemon's own environment** — a **stdio** `.mcp.json` entry sets it in its `env` block, and the compose daemon resolves it from its own env; a repo-root `.env` fills only the keys that entry does **not** set (useful for SDK scripts / direct launches — an entry's own `env` always wins). Canonical local form `docker://:falkordb@127.0.0.1:6379/tortoise` (compose publishes `127.0.0.1:6379`; `.env.example`) — code defaults still fall back to the legacy `127.0.0.1:16379`, env-overridable | Fails loud on startup (exit 1) — never silently connects to an empty embedded graph (`TORTOISE_ALLOW_EMBEDDED=1` is the test-only escape hatch) |
 | **SDK / graph-scripts** | `os.environ["TORTOISE_DB_URI"]` (or `FalkorProjection.from_uri`) | Embedded redislite (dev/test only) |
 | **Hosted API** | `FALKORDB_CLOUD_URI` secret → `TORTOISE_DB_URI` via entrypoint | Refuses to start without it |
 
 Supported URI schemes: `docker://` (local), `redis://` / `rediss://` (accepted so the hosted API can consume cloud connection strings).
 
-> ❗ **Use `127.0.0.1`, never `localhost`, for the local port `16379`.** `localhost` is **not** a
-> synonym for `127.0.0.1` here, because it resolves **IPv6-first** (`::1` before `127.0.0.1` on
-> macOS). If a second FalkorDB is ever bound on `::1:16379` — an ephemeral dev container,
-> another OrbStack service, a re-created sandbox — then `localhost:16379` reaches **that**
-> near-empty instance instead of the canonical one, and the failure is silent: writes **report
-> success** and the node is then "gone", because it landed on the other server. The canonical
-> local instance is **`127.0.0.1:16379`**. Bind to the address, never to the name.
->
-> A connectivity check cannot tell the two apart — a bare connect succeeds against **either**
-> server. Verify by **reading back a point that must exist** (the objective cascade), never by
-> connecting. A connectivity test is not a persistence test, and a successful write is not a
-> durable one. (Root cause and measurement: tortoise#6666.)
+> ❗ **Use `127.0.0.1`, never `localhost`, for local FalkorDB (`tortoise#6666`).** On macOS `localhost` resolves IPv6-first (`::1` before `127.0.0.1`). If a second FalkorDB listens on `::1`, `localhost` silently connects and writes to that decoy instead of the canonical instance. Always bind to `127.0.0.1`, and verify by reading back a known point — never by a bare connection check.
 
 ## Always Verify First
 
-Before any graph operation, confirm you're on the right database:
+Before any graph write, confirm you are targeting the intended workspace and graph:
 
 ```python
-# Via SDK
-sdk.taxonomy()  # or tortoise_graph_overview() — returns point counts, pointKinds, graph name
+# Via SDK — `status` is the right-database check; `pointkinds` lists the kinds
+# actually in use. (Measured: `status` -> {connected, counts, total_entities};
+# `pointkinds` -> [{"kind", "count", "pack"}]; `taxonomy` -> {label: count}.
+# ⛔ The SDK container has NO graph-name section — the graph name comes from the
+# MCP overview's `section="graphs"` (declared transport-only), which is the read
+# that actually answers "which database am I about to write to".)
+sdk.graph_overview(section="status")
+sdk.graph_overview(section="pointkinds")
 ```
 
-Or via MCP:
-```
-tortoise_graph_overview(section="structure")  # returns {gateN_*, total}; zero total on an empty/wrong graph
+Or via hosted MCP — verify the active graph target first, then confirm its contents (and read back a known anchor point when one must exist, rather than trusting a bare connection):
+
+```text
+tortoise_graph_overview(section="graphs")   # confirm which graph target this credential reaches
+tortoise_graph_overview(section="status")   # confirm counts / total_entities (zero on an empty/wrong graph)
+tortoise_graph_overview(section="structure")  # returns {total, operators, gateN_*, gate_total}
 ```
 
 ## Common Failure Mode
 
-```
+```text
 Agent: "Let me search for licensing evidence..."
        (TORTOISE_DB_URI unset → MCP server refused to start, or a script fell back
         to embedded/empty redislite)
@@ -629,42 +525,26 @@ Agent: "The graph has no licensing data. I'll create evidence from scratch."
        (files 20+ duplicate points on the wrong graph)
 ```
 
-**Fix:** point local tooling at the local FalkorDB. The default in `.mcp.json` is `docker://:@127.0.0.1:16379/tortoise` (the designated local container, addressed by IP — see the `127.0.0.1` note above); override in the repo-root `.env` (gitignored — never commit credentials) if your local target differs.
+**Fix:** on a **self-hosted** setup, point local tooling at the local FalkorDB — set `TORTOISE_DB_URI` on the daemon / stdio entry, or in the repo-root `.env` (gitignored — never commit credentials). The committed repo-root `.mcp.json` does **not** carry this variable: it defaults to the *hosted* endpoint (see the note above), so a self-hosted agent must first point that entry's `url` at its own daemon.
 
 ```bash
-# .env (repo root, gitignored) — LOCAL target only
-TORTOISE_DB_URI=docker://:@127.0.0.1:16379/tortoise
+# .env (repo root, gitignored) — LOCAL target only, self-hosted/stdio path
+TORTOISE_DB_URI=docker://:falkordb@127.0.0.1:6379/tortoise
 ```
 
-Restart the MCP server after changing the URI — the connection is resolved once at startup. Do **not** point local tooling at the hosted (cloud) instance.
+Restart the MCP server after changing the URI — the connection is resolved once at startup. Do **not** point local tooling at the hosted (cloud) instance — the committed repo-root `.mcp.json` is the deliberate hosted default described above, not local tooling re-pointed at the cloud DB.
 
 ## Self-Hosted: SDK Props Convention
 
-`create_point(kind, content, **props)` takes **flattened** kwargs. Direct SDK callers may pass a nested `props={"k": v}` dict (mirroring the MCP tool signature) — the SDK now flattens it automatically (#218). A dict-valued `props` property is illegal in FalkorDB ("Property values can only be of primitive types"), so the flatten is the single place handling both conventions.
+`sdk.create_entity(type, name, props={...})` accepts properties in `props` (or flattened kwargs) and stores only primitive values in FalkorDB.
 
 ---
 
-# ID Fragmentation
+# Treat Entity IDs as Opaque
 
-**Point IDs are NOT uniformly ULIDs. Don't assume the ID format.**
-
-| Format | Example | Origin |
-|--------|---------|--------|
-| **ULID** (canonical) | `01JR8KZ5V7X2M3N4P6Q8R9T0W1` | `create_point` with ULID generation |
-| **19fc-hash** | `19fc8a3b4c5d6e7f8a9b0c1d2e3f4a5b` | Early creation path |
-| **Numeric** | `42`, `1337` | Legacy/bulk-imported points |
-| **Prefixed** | `letta-abc123`, `op-xyz789`, `ARCH_001`, `SVBP_002` | Legacy systems, specific graph-scripts |
-
-## What This Means
-
-- **Always use the returned `id` property** — never construct or guess an ID
-- **Store IDs, not derive them** — if you need to reference a point later, save its `id` from the response
-- **Search by content, not ID** — `dedup=True` and `tortoise_search_knowledge` handle resolution; you don't need to know the format
-
-## Related Issues
-
-- **#44 (FIXED):** `traverse` used to leak internal FalkorDB node IDs instead of public Point IDs. Fixed — traverse now returns the canonical `id` property.
-- **#52 (DONE):** Audit script validates ID format consistency across the graph and ULID validation in `create_point`.
+- **Always use the returned `id` property** — never construct or guess an ID.
+- **Store IDs, do not derive them** — if you need to reference a node later, save its `id` from the response.
+- **Search by content, not ID** — content dedup and `tortoise_search_knowledge` handle resolution without knowing the ID format.
 
 ---
 
@@ -672,27 +552,91 @@ Restart the MCP server after changing the URI — the connection is resolved onc
 
 # Ingest Workflow (the bundle surface)
 
+## One document at a time — `tortoise_ingest_knowledge(text=...)`
+
+**Before you build a bundle, check whether you have a DOCUMENT.** A README, a
+roadmap, a strategy memo, a Notion export, a meeting note: those are text, and
+the server has its own extractor for them. Handing it the text is ONE call;
+transcribing the same document by hand is N `tortoise_create_entity` calls and
+an agent's guess at which sentences are claims.
+
+```text
+tortoise_ingest_knowledge(text=<the markdown>, title=<name>, source_url=<url>,
+                          source_kind=<SourceKind label>, date=<iso>, domain=<label>)
+```
+
+What one call does, in this order:
+
+1. **Scrubs secrets** before anything is stored.
+2. **Registers the `:Source`** under a content hash, so re-ingesting a document
+   that COMPLETED is skipped (`status: "skipped_already_processed"`, 0 new
+   Points) — a retry after a completed call is the safe move. ⛔ It is **not** a
+   retry guard for an interrupted or `partial` ingest: the skip is keyed on the
+   completed-extraction marker, which a partial run never sets, and the filed
+   Points carry no content dedup — so re-sending a partially extracted document
+   files a **second** set of Points. Read `status` in the reply; on `partial`,
+   re-send only the sections named in `failed_sections`.
+3. **Extracts Points + IMPL/NAND operators** and stamps `extractedFrom`
+   provenance on what it files, pointing at the `:Source` from step 2. You do
+   not pass `extractedFrom` yourself, and you do not call
+   `tortoise_link_entities` for it (that relation is REFUSED — see
+   [SourceKind Taxonomy & Session Provenance](#sourcekind-taxonomy--session-provenance)).
+
+**Caps and errors — the `text=` arm.** One call takes at most **100,000 bytes**
+of UTF-8. A larger document comes back `ERR_QUOTA` naming the byte counts: split
+it by section and ingest each part. ⛔ **Two different refusals share this code
+on this arm — read the MESSAGE, not the code.** The SIZE cap's message names
+both byte counts ("exceeds the 100,000-byte synchronous ingest cap"): split it
+and re-send. Any other `ERR_QUOTA` from this call is the team's storage cap that
+the bundle retry table below describes (pre-write count-then-act): **stop and
+escalate** — splitting will never clear it.
+
+⛔ **Dispatch is BY ARGUMENT: exactly ONE of `text=`, `conversation=`, `items=`.**
+They are different pipelines, and passing two is `ERR_INVALID`, not a merge.
+
+| arm | what it is | transport |
+|---|---|---|
+| `text=` | raw plain text / Markdown document | MCP **and** SDK, hosted HTTP included |
+| `conversation=` (turn list) | an agent session turn list — the capture arm, carrying the session-capture path's own gates and attribution | **hosted mode only**: it files to Tortoise Cloud's recording plane, so self-hosted returns an honest error over BOTH stdio and HTTP (`session capture requires hosted mode`) — pass `text=` there |
+| `conversation=` (transcript STRING, with `source_id=`) | the raw-transcript arm | ⛔ **stdio/CLI only** — a hosted HTTP client is refused and should pass `text=` or the turn-list arm instead |
+| `items=` | an already-distilled `{wing, room, content}` batch, two-tier dedup | both |
+
+The batch cap on `items=` is a count (`ERR_QUOTA` past it); `threshold` and
+`agent_name` are the dedup knobs there.
+
+**Is this a replacement for the bundle?** They answer different questions. Use
+`tortoise_ingest_knowledge(text=...)` when the source of truth is prose the
+server should extract from. Use the bundle / `write_knowledge_batch` below when
+you already know the exact Points, entities, sources and edges to write and you
+want gated `draft` promotion. Neither one is a directory walker: mining a whole
+corpus of staged documents is `tortoise mine-docs --dir <corpus> --db <graph>`, a
+**self-hosted CLI verb**, not an MCP tool.
+
 ## The Bundle Shape
 
-`tortoise_ingest` / `sdk.ingest` takes ONE heterogeneous bundle with four
+`POST /v1/graphs/{graph_id}/ingest` (REST) and `sdk.write_knowledge_batch`
+(SDK) take ONE heterogeneous bundle with four
 sections: `points` (statements — `kind` defaults to `statement`; `event` is
 NOT a write kind — use an ENTITY item `type:"event"` for episodic records),
-`entities` (subject/object/event/document), `sources` (url + sourceKind),
+`entities` (subject/object/event/document), `sources` (url + canonical `sourceKind`),
 and `connections` (operator/relation edges between them).
 
 ```json
 {
   "points": [{"ref": "p1", "kind": "statement", "content": "A implies B."}],
   "entities": [{"ref": "s1", "type": "subject", "name": "Acme"}],
-  "sources": [{"ref": "src1", "url": "https://example.com/r", "sourceKind": "report"}],
+  "sources": [{"ref": "src1", "url": "https://example.com/r", "sourceKind": "document"}],
   "connections": [{"ref": "c1", "from": "p1", "to": "s1", "relation": "authoredBy"}]
 }
 ```
 
 `granularity`: `"bulk"` (default — aggregated counts) or `"granular"`
 (adds a per-item `results` array). The response is the SAME key set either
-way: `{granularity, batch_id, created, deduped, ids, nudges, warnings}`
-(+ `results` for granular); `created`/`deduped` count
+way: `{granularity, batch_id, created, deduped, ids, nudges, warnings,
+connections, relation_declarations}` (+ `results` for granular); `connections`
+carries the per-batch wiring report (`checked`/`wired`/`unwired`) and
+`relation_declarations` is ALWAYS present (empty when nothing was reported, so
+the key set is stable); `created`/`deduped` count
 `{points, entities, sources, connections}`; `ids` carries
 `{points, entities, sources, connections, refs}`.
 
@@ -704,15 +648,14 @@ explicit, NEVER automatic. An explicit `status:"live"` on a point item
 under gated is a VIOLATION (row 9 — case variants, nested `props:{...}`,
 and terminal statuses too). The sanctioned promotion routes:
 
-- **Interim route (pre-#785):** `tortoise_update_knowledge(id, props={"status":"live"})`
-  — the guarded draft→live promote (single point). Caveat: it does NOT
-  resolve ZOMBIE draft operators (an operator whose endpoints are all live
-  stays inert until IT is explicitly promoted; auto-resolution ships with
-  the #785 promote tools).
-- `promotion_policy="auto"` opts into #131 parity (source auto-promotion on
-  first edge write) — the migration path from the old default.
+- `tortoise_update_knowledge(id, props={"status": "live"})` or
+  `tortoise_refresh_confidence(scope="promote", point_id=id)` — the guarded
+  draft→live promote. ⚠️ `scope="promote"` is **stdio/operator-surface only**
+  (`http_policy=False`): a hosted HTTP client does not see this tool, so use
+  `tortoise_update_knowledge` there.
+- `promotion_policy="auto"` promotes ingested points immediately instead of keeping them as `draft`.
 
-The response carries `warnings` (never fatal) — see the TWELVE-key table.
+The response carries `warnings` (never fatal) — see the THIRTEEN-key table below.
 
 ## Idempotent resubmission
 
@@ -741,34 +684,9 @@ by the retry (content+kind fallback scan), never duplicated.
 | `mitigation` / `reify: true` | Operator point | `{"operator_id", "deduped"}` |
 | `relation` | Structural edge | `{"relation", "from", "to", "deduped"}` |
 
-⛔ **Point↔Point relations are operator-mediated** (owner ruling 2026-10-13, tortoise #8499) — an
-operator-less edge carries no operator node, so it can be neither mitigated nor annotated, and it
-cannot carry the epistemic weighting a Point's relations claim. (Durability was the ruling's
-original third argument — plain direct edges were journaled but never replayed, so `rebuild_all`
-lost them — but #8499 landed the `DirectEdgeCreated` replay fold, so they survive a rebuild now
-too; the ruling does not rest on that argument any more.) The direct shape is reserved for
-`Object↔Object`, where no epistemic weighting is claimed. Write `reify: true` to say the operator
-route explicitly; a plain spelling that gets re-routed is reported as the `point_mediated_route`
-warning. Note `ingest`'s connection contract admits only plain `:Point` endpoints today (sole
-carve-out: an `Event` on the operator route), so in practice every plain `IMPL`/`NAND` in a bundle
-is operator-mediated and returns the bare operator-id string — the `{direct_edge, from, to}`
-descriptor is what `create_direct_edge` returns for an `Object↔Object` pair, while `create_edge`
-writes a *relation* edge (`{relation, from, to}`) instead.
+⛔ **Point↔Point relations are operator-mediated** — an operator-less edge carries no operator node, so it can be neither modulated nor annotated, and it cannot carry the epistemic weighting a Point's relations claim. The direct shape is reserved for `Object↔Object`, where no epistemic weighting is claimed. Write `reify: true` to state the operator route explicitly; a plain spelling that gets re-routed is reported as the `point_mediated_route` warning. Multi-item `to` on a plain `IMPL`/`NAND` connection requires `reify: true` (or a relevance modifier), or splitting into singular connections; same-pair plain connections differing only in `label` likewise require `reify: true` so both labels are preserved.
 
-Multi-item `to` on a plain IMPL/NAND connection: use `reify:true` /
-mitigation (the operator route) or split into singular connections.
-
-## §6.6 behavior changes (migration lines)
-
-- **Default policy flipped auto→gated** — `promotion_policy="auto"` is the
-  opt-in parity mode (migration).
-- **Multi-item `to` on plain IMPL/NAND** becomes a Phase-1 rejection —
-  migrate via `reify:true`/mitigation or split.
-- **Same-pair plain connections differing only in `label`** become Phase-1
-  rejections — migrate via `reify:true` ×2 (the operator route preserves
-  both labels).
-
-## Warnings — the TWELVE keys (closed set)
+## Warnings — the THIRTEEN keys (closed set)
 
 `warnings` entries are key-prefixed strings. A key outside this table is a
 divergence — report it:
@@ -778,13 +696,16 @@ divergence — report it:
 `mitigation_strength_change` · `partial_operator_residue` ·
 `operator_absorb_completed` · `label_dropped_resubmit` ·
 `direction_dropped_resubmit` · `direction_changed_resubmit` ·
-`point_mediated_route`
+`point_mediated_route` · `duplicate_target_deduped`
 
-## Query-back verification (J8 exit state)
+The set is closed at thirteen and `docs/INGEST_CONTRACT.md` is the canonical table.
 
-After ingest, VERIFY what you wrote: `recall_subgraph(seed)` /
-`tortoise_query` reach the ingested knowledge (promoted/live content), and
-`list_batch(batch_id)` audits the exact stamped artifact set (points +
-direct edges; entities/sources are out of stamp scope). Keep bundles
-reasonably sized (large bundles are slower to validate — split when a
-bundle exceeds a few hundred items).
+## Query-back verification
+
+After ingest, verify what you wrote: `tortoise_explore_connections` /
+`tortoise_search_knowledge(mode="full_text", kind="statement")` reach the
+ingested knowledge (promoted/live content), and
+`tortoise_list_knowledge(kind="batch", id=batch_id)` audits the exact stamped
+artifact set (points + direct edges; entities/sources are out of stamp scope).
+Keep bundles reasonably sized (large bundles are slower to validate — split
+when a bundle exceeds a few hundred items).
