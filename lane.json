@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/dmeer-1884-viral-radar-setup-ui.log"
+    },
+    {
+      "kind": "branch",
+      "value": "feat/1884-viral-radar-setup-ui-and-selectors"
+    },
+    {
+      "kind": "sha",
+      "value": "6019106cb9d108e23e9a654a478d1f84303d4293"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/DMeer/.worktrees/dmeer-1884-viral-radar-setup-ui"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 1258,
+  "ended_at": 1798180366,
+  "exit_code": 0,
+  "heartbeat_at": 1798180366,
+  "host": "pi-cell-3",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-3.kbg-dmeer-1884-viral-radar-setup-ui-1798179108-p320563-b9e8670a",
+  "lease_until": 1798216966,
+  "pid": 320563,
+  "reason": null,
+  "repo": "daniel-ospina/DMeer",
+  "schema": 1,
+  "started_at": 1798179108,
+  "state": "DONE",
+  "tag": "dmeer-1884-viral-radar-setup-ui",
+  "worktree": "/home/cmux/DMeer/.worktrees/dmeer-1884-viral-radar-setup-ui"
+}
