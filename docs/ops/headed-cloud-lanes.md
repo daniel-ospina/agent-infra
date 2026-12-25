@@ -83,9 +83,9 @@ preamble to the prompt sent on stdin (never mutating the brief on disk) and reco
    mid-turn** — T3 `0.1.16` aborts active provider streams on `archive` (`Error: Thread archived.`).
 2. Keep subagents/reviewers internal (`task`/`subagent`); never spawn child T3 threads.
 3. Pop up ONLY when a genuine owner question passes `orchestrator:owner_question` (`triage` then
-   `submit_brief`): post the formatted Decision Brief, call `unsnooze` + `pin` (plus best-effort
-   `mark_unread` on run >= 2; on run 1 T3 returns `"has no completed run to mark unread"` while
-   `unsnooze` + `pin` already surface the thread), and wait for Daniel's reply.
+   `submit_brief`): `submit_brief` itself auto-unsnoozes + pins on the cell's local T3 MCP (and
+   tolerates T3's run-1 `"has no completed run to mark unread"` rejection while marking unread on
+   run >= 2; `#4975`), then post the formatted Decision Brief and wait for Daniel's reply.
 4. Once Daniel replies, mark the receipt `ANSWERED`, call `unpin` + `snooze` (fresh UTC `+24h`
    `snoozedUntil`), and continue.
 5. Stay snoozed on clean completion with no open owner questions (or `settle` at turn end for a

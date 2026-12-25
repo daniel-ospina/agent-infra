@@ -1423,14 +1423,27 @@ def _same_gate_scope(rec: Dict[str, Any], other: Dict[str, Any], thread_id: str)
     return bool(same_lane or (thread_id and other_tid == thread_id))
 
 
+def _is_run1_mark_unread_error(exc: Exception) -> bool:
+    """T3 0.1.16 rejects mark_unread on a thread's first run (no completed run yet)."""
+    return "no completed run to mark unread" in str(exc).lower()
+
+
 def _surface_submit_brief_t3(receipt: Dict[str, Any], *, client: Any) -> Dict[str, Any]:
     ctx = client.context() if hasattr(client, "context") else {}
     thread_id = str((ctx or {}).get("thread_id") or receipt.get("t3_thread_id") or "").strip()
     if not thread_id:
-        return {"applicable": False, "ok": True, "thread_id": None, "pinned": False,
-                "marked_unread": False, "error": None, "reason": "not-in-t3-thread"}
+        return {"applicable": False, "ok": True, "thread_id": None, "unsnoozed": False,
+                "pinned": False, "marked_unread": False, "error": None,
+                "reason": "not-in-t3-thread"}
     surface: Dict[str, Any] = {"applicable": True, "ok": False, "thread_id": thread_id,
-                               "pinned": False, "marked_unread": False, "error": None}
+                               "unsnoozed": False, "pinned": False, "marked_unread": False,
+                               "error": None}
+    try:
+        client.organize("unsnooze", thread_id)
+    except Exception as exc:  # noqa: BLE001
+        surface["error"] = "T3_UNSNOOZE_FAILED: %s" % exc
+        return surface
+    surface["unsnoozed"] = True
     try:
         client.organize("pin", thread_id)
     except Exception as exc:  # noqa: BLE001
@@ -1446,6 +1459,14 @@ def _surface_submit_brief_t3(receipt: Dict[str, Any], *, client: Any) -> Dict[st
     try:
         client.organize("mark_unread", thread_id)
     except Exception as exc:  # noqa: BLE001
+        if _is_run1_mark_unread_error(exc):
+            surface["marked_unread"] = False
+            surface["mark_unread_note"] = (
+                "run 1 has no completed run yet "
+                "(turn end leaves thread unread; thread is unsnoozed and pinned)")
+            surface["ok"] = True
+            surface["error"] = None
+            return surface
         surface["error"] = "T3_MARK_UNREAD_FAILED: %s" % exc
         return surface
     surface["marked_unread"] = True

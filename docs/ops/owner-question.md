@@ -68,10 +68,13 @@ Keep owner decisions inside the owning lane so follow-up discussion stays with t
 holds the code and reasoning (do not route T3 lane questions into detached hidden T3 Workflows):
 
 1. Once `submit_brief` succeeds inside a T3 thread, post the formatted brief in that thread
-   and stop to wait for Daniel's reply. The tool **auto-pins and marks the thread unread**
-   (`t3_thread_organize` on the local T3 MCP from `T3_MCP_URL` / `T3_MCP_BEARER_TOKEN` /
-   `T3CODE_THREAD_ID`; `#4962`). On any pin/mark-unread failure the payload carries
-   `t3_surface.ok=false` + `error` and the MCP call returns an error — never silently unpinned.
+   and stop to wait for Daniel's reply. The tool **auto-unsnoozes** (for Option A snoozed cloud
+   lanes), **pins**, and **marks the thread unread** (`t3_thread_organize` on the local T3 MCP from
+   `T3_MCP_URL` / `T3_MCP_BEARER_TOKEN` / `T3CODE_THREAD_ID`; `#4962`, `#4975`). On T3 `0.1.16`
+   run 1, `"has no completed run to mark unread"` is tolerated (recording `mark_unread_note` while
+   keeping `t3_surface.ok=true`); on any unsnooze, pin, or other mark-unread failure the payload
+   carries `t3_surface.ok=false` + `error` and the MCP call returns an error — never silently
+   unpinned.
 2. After Daniel answers, transition the receipt to `ANSWERED` (or `WITHDRAWN`) via
    `owner_question(action="status", receipt_id=..., state="ANSWERED")`. The tool auto-unpins
    only when no other `OPEN` submitted `human_gate=true` receipt remains on that lane/thread;

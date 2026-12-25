@@ -3392,7 +3392,7 @@ def test_S22_owner_question_propagates_t3_surface_errors_as_tool_errors(env, mon
     is_err, payload = call(mod, "owner_question", good)
     assert is_err is True, payload
     assert payload["t3_surface"]["ok"] is False
-    assert payload["error"].startswith("T3_PIN_FAILED:")
+    assert payload["error"].startswith("T3_UNSNOOZE_FAILED:")
 
     # status() unpin failure is also an MCP tool error.
     (receipts / "r-status.json").write_text(json.dumps({
@@ -3421,3 +3421,79 @@ def test_S22_owner_question_read_only_refuses_mutations(env, monkeypatch, tmp_pa
         is_err, payload = server.call("owner_question", args)
         assert is_err is True and payload["reason"] == "read-only", (args, payload)
         assert payload["refused"] == "read-only"
+
+
+def test_S23_owner_question_tolerates_run1_mark_unread_and_fails_loud_on_real_error(
+        env, monkeypatch, tmp_path):
+    import urllib.request as _ur
+    mod = env[0]
+    _owner_env(monkeypatch, tmp_path)
+    monkeypatch.setenv("T3CODE_THREAD_ID", "mcp:11111111-1111-1111-1111-111111111111")
+    monkeypatch.setenv("T3_MCP_URL", "http://127.0.0.1:3773/mcp")
+    monkeypatch.setenv("T3_MCP_BEARER_TOKEN", "test-token")
+
+    unread_msg = {"msg": "Thread mcp:11111111-1111-1111-1111-111111111111 has no completed run to mark unread."}
+
+    class _FakeResp:
+        def __init__(self, body, sid="sid-1"):
+            self._body = json.dumps(body).encode("utf-8")
+            self.headers = {"content-type": "application/json", "mcp-session-id": sid}
+
+        def read(self):
+            return self._body
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    def _fake_urlopen(req, timeout=None):
+        data = json.loads(req.data.decode("utf-8"))
+        method = data.get("method")
+        if method == "initialize":
+            return _FakeResp({"jsonrpc": "2.0", "id": data["id"], "result": {}})
+        if method == "notifications/initialized":
+            return _FakeResp({})
+        params = data.get("params") or {}
+        tname = params.get("name")
+        targs = params.get("arguments") or {}
+        if tname == "t3_thread_list":
+            return _FakeResp({"jsonrpc": "2.0", "id": data["id"], "result": {
+                "structuredContent": {"threads": [
+                    {"threadId": "mcp:11111111-1111-1111-1111-111111111111", "pinned": True}]}}})
+        if tname == "t3_thread_organize" and targs.get("action") == "mark_unread":
+            return _FakeResp({"jsonrpc": "2.0", "id": data["id"], "result": {
+                "isError": True, "content": [{"type": "text", "text": unread_msg["msg"]}]}})
+        return _FakeResp({"jsonrpc": "2.0", "id": data["id"], "result": {
+            "structuredContent": {"sequence": 1}}})
+
+    monkeypatch.setattr(_ur, "urlopen", _fake_urlopen)
+    good = {
+        "action": "submit_brief",
+        "title": "Choose the pricing page layout",
+        "gate_type": "approval", "route": "HUMAN_APPROVAL",
+        "context": "We are rewriting the pricing page headline and want your approval on the wording.",
+        "options": [
+            {"label": "A", "description": "Plain headline",
+             "analysis": "Easier to scan but less distinctive."},
+            {"label": "B", "description": "Value headline",
+             "analysis": "More persuasive but needs proof points."},
+        ],
+        "research_and_contradiction_check": "No recorded decision applies; checked the ontology and prior briefs.",
+        "recommendation": "Option B, because it states the customer outcome clearly.",
+    }
+    is_err, ok_payload = call(mod, "owner_question", good)
+    assert is_err is False, ok_payload
+    assert ok_payload["t3_surface"]["ok"] is True
+    assert ok_payload["t3_surface"]["unsnoozed"] is True
+    assert ok_payload["t3_surface"]["pinned"] is True
+    assert ok_payload["t3_surface"]["marked_unread"] is False
+    assert ok_payload["t3_surface"]["error"] is None
+    assert "no completed run" in ok_payload["t3_surface"]["mark_unread_note"]
+
+    unread_msg["msg"] = "MCP unreachable"
+    is_err2, bad_payload = call(mod, "owner_question", good)
+    assert is_err2 is True, bad_payload
+    assert bad_payload["t3_surface"]["ok"] is False
+    assert bad_payload["error"].startswith("T3_MARK_UNREAD_FAILED:")
