@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/prd-daniel-ospina-tortoise-17379.log"
+    },
+    {
+      "kind": "branch",
+      "value": "feat/ideal-chunking-relevance-judge"
+    },
+    {
+      "kind": "sha",
+      "value": "94947181da1b7068a10594bd9ea94794a2fade65"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/prd-17379"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 227,
+  "ended_at": 1798184102,
+  "exit_code": 0,
+  "heartbeat_at": 1798184102,
+  "host": "pi-cell-1",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "pi-cell-1.kprfix-prd-daniel-ospina-tortoise-17379-1798183875-p3775305-753bb1ba",
+  "lease_until": 1798220702,
+  "pid": 3775305,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1798183875,
+  "state": "DONE",
+  "tag": "prd-daniel-ospina-tortoise-17379",
+  "worktree": "/home/cmux/tortoise/.worktrees/prd-17379"
+}
