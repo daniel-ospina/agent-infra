@@ -45,7 +45,7 @@ The write operations appear once in this skill (by operation name). Invoke them 
 | Ingest a DOCUMENT or note (extract → Points) | `tortoise_ingest_knowledge(text=..., title=..., source_url=..., source_kind=..., date=..., domain=...)` | `sdk.ingest_knowledge(text=..., title=..., source_url=..., source_kind=..., date=..., domain=...)` |
 | Create operator (IMPL / NAND / coherence edge) | `tortoise_link_entities(relation="IMPL"\|"NAND"\|"coherence", from_id=..., target_ids=[...], operator=True, semantics=...)` | `sdk.link_entities("IMPL"\|"NAND", from_id, to_id, operator=True)` — ONE target per call (`to_id` is a single id; there is no `target_ids` on the SDK) and no `semantics` parameter: name `"supports"`/`"refutes"` as the relation and the meaning sets the storage (`"coherence"` operators are MCP-only today) |
 | Record/edit a choice set (alternatives / collaborators / arena) | `tortoise_choices(operation=..., source=..., word=..., members=[...])` | `sdk._choice_set_write(...)` (private — use the MCP tool) |
-| Read choice sets | `tortoise_graph_overview(section="choices", read=...)` | `sdk._choice_set_read(...)` (private — use the MCP tool) |
+| Read choice sets | `tortoise_graph_overview(section="choices", read=...)` | `sdk.graph_overview(section="choices", read=...)` (`read` = `browse` (default), `competitors`, `participants`, or `decision`; `source`/`set_id`/`decision` address it) |
 | Add relevance modifier on operator | `tortoise_adjust_relationship(id=..., reason=..., magnitude=..., charge="decrease"\|"increase", credibility=...)` | NOT exposed on the SDK — `sdk.adjust_relationship(operator_id, bias=, precision=, consistency=, directness=)` moves the four graded dimensions, which is the **Rate** row below, not a relevance modifier |
 | Rate / annotate operator (SUPPORT) | `tortoise_adjust_relationship(id=..., bias=..., precision=..., consistency=..., directness=...)` | `sdk.adjust_relationship(id, bias=..., precision=..., consistency=..., directness=...)` |
 | Supersede node | `tortoise_supersede_knowledge(old_id=..., new_id=...)` | `sdk.supersede_knowledge(old_id, new_id)` |
@@ -274,7 +274,7 @@ Tortoise supports two search modes for different use cases.
 | mode | What it answers | Notes |
 |------|-----------------|-------|
 | `hybrid` (default) | meaning-ranked retrieval: RRF fusion of the full-text, vector and structural legs, EP-annotated | omit `query` and set `kind` to ENUMERATE that kind; takes `scope`, `entity_type`, `min_confidence`, `order_by`, `threshold`, `relationship_filter`, `traversal_path` |
-| `full_text` | exact `pointKind` matching, **no ranking**, paged over a total order → `{results,total,hasMore}` | an ENUMERATION, not a search: `query=` is REFUSED here; over MCP it accepts only its declared schema parameters (`kind`, `entity_type`, `limit`, `offset`, `include_retracted`) — arbitrary property-keyword filters such as `status="live"` are SDK-only and rejected by MCP's `additionalProperties: false` schema |
+| `full_text` | exact `pointKind` matching, **no ranking**, paged over a total order → `{results,total,hasMore}` | an ENUMERATION, not a search: `query=` is REFUSED here; over MCP it accepts only its declared schema parameters (`kind`, `limit`, `offset`, `include_retracted`) — `entity_type` is `hybrid`-only and a non-default value is REFUSED here — arbitrary property-keyword filters such as `status="live"` are SDK-only and rejected by MCP's `additionalProperties: false` schema |
 | `tag` | the Points reachable through one `tag=` | sliced from a full scan, so a walked page is APPROXIMATE; `include_retracted=True` to see ended rows |
 | `sessions` | indexed agent sessions | needs `query=`; narrows by `agent`, `topics`, `after`, `before` |
 | `entry_points` | entity resolution: a natural-language `query` → matching entities | needs `query=` |
@@ -390,7 +390,7 @@ direction automatically:**
 | **produces** | IMPL | `<-` (B→A) | Declared edge product → producer (`asset → program`); confidence flows producer → product (`program → asset`) |
 | **mutuallySupportive** | IMPL | `<->` (A↔B) | Each reinforces the other |
 | **mutuallyExclusive** | NAND | `<->` (A↔B) | "A and B can't both be true" — "Feature competesWith Competitor" |
-| **hasPart** / **dependsOn** | IMPL (or `coherence` operator) | `<-` (B→A) | Composition or prerequisite — "Epic hasPart Issue", "Service dependsOn DB" |
+| **hasPart** / **dependsOn** | `coherence` | `<-` (B→A) | Composition or prerequisite — "Epic hasPart Issue", "Service dependsOn DB" |
 | **related** / **transacts** | — | `-` (no transfer) | Neutral association: stored as `-` so the connection exists with zero confidence transfer (or use a plain operator-less `related` structural edge) |
 
 **`semantics` is resolved by the write path, and the basis it used is recorded** on the operator as
@@ -418,7 +418,7 @@ When several items stand in the same relationship to one source entity, record a
 | `word` | charge | Use When |
 |--------|--------|----------|
 | `mutuallyExclusive` | `NAND` | Competitors/rivals or pick-one alternatives for a decision (synonyms `competesWith` / `options` normalize here) |
-| `hasPart` | `IMPL` | The source is made of these members |
+| `hasPart` | `coherence` | The source is made of these members |
 | `hasMember` | `none` | Collaborators or arena participants (synonyms `participants` / `partner` normalize here) |
 
 `chosen` is NOT a `word` — record what a decision settled with `tortoise_link_entities(relation="selectedIn", from_id=<winner_id>, to_id=<decision_id>)`. Read sets back via `tortoise_graph_overview(section="choices", read=...)`. When comparing options in a decision, still wire an individual `consideredIn` edge for every ranked candidate; use `tortoise_choices` only in addition to model exclusivity.
@@ -484,7 +484,7 @@ sdk.graph_overview(section="tags")
 
 | Source | URI resolution | Behavior when unset |
 |--------|----------------|---------------------|
-| **MCP server (self-hosted / stdio)** | `TORTOISE_DB_URI` on the **daemon's own environment** — a **stdio** `.mcp.json` entry sets it in its `env` block, and the compose daemon resolves it from its own env; a repo-root `.env` fills only the keys that entry does **not** set (useful for SDK scripts / direct launches — an entry's own `env` always wins). Canonical local form `docker://:falkordb@127.0.0.1:6379/tortoise` (compose publishes `127.0.0.1:6379`; `.env.example`) — code defaults still fall back to the legacy `127.0.0.1:16379`, env-overridable | Fails loud on startup (exit 1) — never silently connects to an empty embedded graph (`TORTOISE_ALLOW_EMBEDDED=1` is the test-only escape hatch) |
+| **MCP server (self-hosted / stdio)** | `TORTOISE_DB_URI` on the **daemon's own environment** — a **stdio** `.mcp.json` entry sets it in its `env` block, and the compose daemon resolves it from its own env; a repo-root `.env` fills only the keys that entry does **not** set (useful for SDK scripts / direct launches — an entry's own `env` always wins). Canonical local form `docker://:<generated-password>@127.0.0.1:6379/tortoise` (compose publishes `127.0.0.1:6379` and GENERATES the password on first boot; `.env.example` — read it with `docker compose exec falkordb cat /secrets/falkordb_password`) — code defaults still fall back to the legacy port `16379`, env-overridable | Fails loud on startup (exit 1) — never silently connects to an empty embedded graph (`TORTOISE_ALLOW_EMBEDDED=1` is the test-only escape hatch) |
 | **SDK / graph-scripts** | `os.environ["TORTOISE_DB_URI"]` (or `FalkorProjection.from_uri`) | Embedded redislite (dev/test only) |
 | **Hosted API** | `FALKORDB_CLOUD_URI` secret → `TORTOISE_DB_URI` via entrypoint | Refuses to start without it |
 
@@ -529,7 +529,8 @@ Agent: "The graph has no licensing data. I'll create evidence from scratch."
 
 ```bash
 # .env (repo root, gitignored) — LOCAL target only, self-hosted/stdio path
-TORTOISE_DB_URI=docker://:falkordb@127.0.0.1:6379/tortoise
+# (<generated-password> is what compose generated: docker compose exec falkordb cat /secrets/falkordb_password)
+TORTOISE_DB_URI=docker://:<generated-password>@127.0.0.1:6379/tortoise
 ```
 
 Restart the MCP server after changing the URI — the connection is resolved once at startup. Do **not** point local tooling at the hosted (cloud) instance — the committed repo-root `.mcp.json` is the deliberate hosted default described above, not local tooling re-pointed at the cloud DB.

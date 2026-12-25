@@ -41,7 +41,7 @@ export const SOURCE_STATE_REL = '.tortoise-skills-state';
 const COMMIT_SHA_RE = /^[0-9a-f]{40}$/;
 const SHA256_RE = /^[0-9a-f]{64}$/;
 const SPACE_SAFETY_MARGIN = 65536;
-const MANAGED_SKILL_NAMES = ['tortoise-decide', 'how-to-use-tortoise', 'tortoise-file-finding'];
+const MANAGED_SKILL_NAMES = ['tortoise-decide', 'how-to-use-tortoise'];
 const REQUIRED_GATE_MARKER = 'MUST be read in full';
 const REQUIRED_CONTINUITY_MARKER = 'Continue following the workflow';
 
@@ -67,15 +67,8 @@ const DEFAULT_PIN_BASELINE = {
       previousRenderedSha256: '2effbc78373e56feb60391f34a77d62665c0479cfa761965c49f32f49fad1da1',
       allowedTools: 'read write edit bash grep find',
     },
-    'tortoise-file-finding': {
-      mode: 'managed',
-      upstreamPath: 'skills/tortoise-file-finding/SKILL.md',
-      localPath: 'skills/tortoise-file-finding/SKILL.md',
-      previousRenderedSha256: 'a7f52aa7930330b273ad037a4b68a9a5d3645f06e599373c53667006d6df1084',
-      allowedTools: 'mcp__tortoise__tortoise_create_entity, mcp__tortoise__tortoise_register_source, mcp__tortoise__tortoise_link_entities, mcp__tortoise__tortoise_search_knowledge, mcp__tortoise__tortoise_graph_overview',
-    },
   },
-  retired: [],
+  retired: ['tortoise-file-finding/SKILL.md'],
 };
 
 // ── Errors & small helpers ──────────────────────────────────────────────────
@@ -558,11 +551,6 @@ const PI_HOW_TO_HOSTED_NOTE = [
   '> - On a fleet box, prefer `~/.pi/agent/scripts/tortoise-graph.sh` (`health`, `search`, `get`, `stats`, `evidence`, `decision`), which reads the key at call time (`#3253`).',
 ].join('\n');
 
-const PI_FILE_FINDING_HOSTED_NOTE = [
-  '',
-  '> **Pi / fleet boxes (`agent-infra`):** Pi\'s `mcp-client` (`extensions/mcp-client/`) requires `TORTOISE_MCP_API_KEY` verbatim with no `TORTOISE_API_KEY` fallback, and the `tortoise` MCP entry ships `lazy: true` — run `mcp_load tortoise` first (`#3374`).',
-].join('\n');
-
 export function renderManagedSkill(name, upstreamRaw) {
   if (!MANAGED_SKILL_NAMES.includes(name)) {
     throw new SyncError('unsupported_managed_skill', `No renderer for skill: ${name}`, 1);
@@ -599,10 +587,6 @@ export function renderManagedSkill(name, upstreamRaw) {
   } else if (name === 'how-to-use-tortoise') {
     if (!body.includes('TORTOISE_MCP_API_KEY') && /(### Hosted \(cloud\)\n\n[^\n]+)/.test(body)) {
       body = body.replace(/(### Hosted \(cloud\)\n\n[^\n]+)/, `$1\n${PI_HOW_TO_HOSTED_NOTE}`);
-    }
-  } else if (name === 'tortoise-file-finding') {
-    if (!body.includes('TORTOISE_MCP_API_KEY') && /(- \*\*Hosted \(cloud\):\*\*[^\n]+)/.test(body)) {
-      body = body.replace(/(- \*\*Hosted \(cloud\):\*\*[^\n]+)/, `$1\n${PI_FILE_FINDING_HOSTED_NOTE}`);
     }
   }
 
@@ -795,7 +779,6 @@ function readUpstreamFiles(repoRoot, upstreamUrl, commitSha) {
     license: readBlob('LICENSE'),
     'tortoise-decide': readBlob('skills/tortoise-decide/SKILL.md'),
     'how-to-use-tortoise': readBlob('skills/how-to-use-tortoise/SKILL.md'),
-    'tortoise-file-finding': readBlob('skills/tortoise-file-finding/SKILL.md'),
   };
 }
 

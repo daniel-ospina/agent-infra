@@ -105,7 +105,6 @@ test-review
 test-routing
 test-writing
 tortoise-decide
-tortoise-file-finding
 tortoise-rebuild
 tortoise-verify-chain
 using-git-worktrees
