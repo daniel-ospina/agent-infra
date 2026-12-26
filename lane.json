@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/prd-daniel-ospina-tortoise-17467.log"
+    },
+    {
+      "kind": "branch",
+      "value": "feat/2124-gemini-opencode-cline-harnesses"
+    },
+    {
+      "kind": "sha",
+      "value": "887f6783ded30973e05744e583d54d9512f9879d"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/prd-17467"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 1401,
+  "ended_at": 1798301406,
+  "exit_code": 0,
+  "heartbeat_at": 1798301406,
+  "host": "pi-cell-1",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-1.kbg-prd-daniel-ospina-tortoise-17467-1798300005-p2932940-968d2045",
+  "lease_until": 1798338006,
+  "pid": 2932940,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1798300005,
+  "state": "DONE",
+  "tag": "prd-daniel-ospina-tortoise-17467",
+  "worktree": "/home/cmux/tortoise/.worktrees/prd-17467"
+}
