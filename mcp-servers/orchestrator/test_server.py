@@ -3497,3 +3497,36 @@ def test_S23_owner_question_tolerates_run1_mark_unread_and_fails_loud_on_real_er
     assert is_err2 is True, bad_payload
     assert bad_payload["t3_surface"]["ok"] is False
     assert bad_payload["error"].startswith("T3_MARK_UNREAD_FAILED:")
+
+
+def test_S24_owner_question_requests_native_organizer_without_write_connection(
+        env, monkeypatch, tmp_path):
+    mod = env[0]
+    _owner_env(monkeypatch, tmp_path)
+    monkeypatch.setenv("T3CODE_THREAD_ID", "mcp:11111111-1111-1111-1111-111111111111")
+    monkeypatch.delenv("T3_MCP_URL", raising=False)
+    monkeypatch.delenv("T3_MCP_BEARER_TOKEN", raising=False)
+    good = {
+        "action": "submit_brief",
+        "title": "Choose the pricing page layout",
+        "gate_type": "approval", "route": "HUMAN_APPROVAL",
+        "context": "We are rewriting the pricing page headline and want your approval on the wording.",
+        "options": [
+            {"label": "A", "description": "Plain headline",
+             "analysis": "Easier to scan but less distinctive."},
+            {"label": "B", "description": "Value headline",
+             "analysis": "More persuasive but needs proof points."},
+        ],
+        "research_and_contradiction_check": "No recorded decision applies; checked prior briefs.",
+        "recommendation": "Option B, because it states the customer outcome clearly.",
+    }
+    is_err, payload = call(mod, "owner_question", good)
+    assert is_err is True, payload
+    assert payload["refused"] is False
+    assert payload["receipt_id"] and payload["brief"]
+    assert payload["t3_surface"]["ok"] is False
+    assert payload["error"].startswith("T3_NATIVE_ORGANIZER_REQUIRED:")
+    native = payload["t3_surface"]["native_action_required"]
+    assert native["tool"] == "t3_thread_organize"
+    assert [a["action"] for a in native["actions"]] == ["unsnooze", "pin", "mark_unread"]
+    assert native["verify"]["expect"]["pinned"] is True

@@ -1428,6 +1428,115 @@ def _is_run1_mark_unread_error(exc: Exception) -> bool:
     return "no completed run to mark unread" in str(exc).lower()
 
 
+def _t3_write_available(client: Any) -> bool:
+    """True when the local producer can reach T3 for WRITES (organize/pin/unpin).
+
+    The `t3` CLI has no pin/organize subcommand (only list/start/send/show/configure),
+    so the write path is MCP-only: either a caller-supplied `mcp_call` callback or the
+    HTTP endpoint T3 Code injected into this process (T3_MCP_URL / T3_MCP_BEARER_TOKEN).
+    On a Mac T3 Antigravity lane that predates the MCP-credential injection (or any
+    process that did not inherit them) this is False even though the thread id is known
+    — the lane's own process still carries the built-in `t3-code` organizer, so a native
+    action is requested instead of silently leaving the brief unpinned (#4980).
+    """
+    if getattr(client, "_mcp_call", None) is not None:
+        return True
+    ctx = client.context() if hasattr(client, "context") else {}
+    return bool((ctx or {}).get("mcp_configured") is True)
+
+
+def _native_organizer_required(thread_ids: Any, *, for_pin: bool) -> Dict[str, Any]:
+    """A structured request for the lane to perform the organize action natively.
+
+    When the local producer has no T3 MCP write connection, the lane's own process still
+    carries the built-in `t3-code` MCP server (`t3_thread_organize` / `t3_thread_list`).
+    This instruction names the exact call(s) and the readback that VERIFIES them, so a lane
+    never treats the gate as surfaced or unpinned on an unconfirmed state (no false success).
+    """
+    raw = [thread_ids] if isinstance(thread_ids, str) else list(thread_ids or [])
+    threads: List[str] = []
+    for item in raw:
+        tid = str(item or "").strip()
+        if tid and tid not in threads:
+            threads.append(tid)
+    if for_pin:
+        tid = threads[0] if threads else ""
+        actions = [
+            {"action": "unsnooze", "threadId": tid},
+            {"action": "pin", "threadId": tid},
+            {"action": "mark_unread", "threadId": tid},
+        ]
+        verify = {"tool": "t3_thread_list", "expect": {"pinned": True},
+                  "note": "read back pinned=true before treating the gate as surfaced"}
+    else:
+        actions = [{"action": "unpin", "threadId": tid} for tid in threads]
+        verify = {"tool": "t3_thread_list", "expect": {"pinned": False},
+                  "thread_ids": list(threads),
+                  "note": "read back pinned=false for every listed thread before treating it as unpinned"}
+    out: Dict[str, Any] = {
+        "tool": "t3_thread_organize",
+        "thread_id": threads[0] if threads else "",
+        "actions": actions,
+        "mark_unread_best_effort": bool(for_pin),
+        "run1_mark_unread_note": (
+            "mark_unread is best-effort; run 1 may reject it with "
+            "'no completed run to mark unread' while unsnooze + pin already surface the thread"
+            if for_pin else None),
+        "verify": verify,
+        "reason": "no local T3 MCP write connection in this process",
+    }
+    if not for_pin:
+        out["thread_ids"] = list(threads)
+    return out
+
+
+def _save_receipt_if_unchanged(store: ReceiptStore, receipt_id: str,
+                               expected_states: Iterable[str],
+                               mutator: Callable[[Dict[str, Any]], bool]) -> bool:
+    """Re-read a receipt from disk and apply `mutator` only while its state is unchanged.
+
+    Prevents a long-running audit pass from overwriting a concurrent `ANSWERED`/`WITHDRAWN`
+    transition back to `OPEN`, or clobbering newer `resolution_note`/`transitions` fields.
+    """
+    fresh = store.get(receipt_id)
+    if not isinstance(fresh, dict):
+        return False
+    allowed = {str(s).upper() for s in expected_states}
+    cur_state = str(fresh.get("state") or "OPEN").upper()
+    if cur_state not in allowed:
+        return False
+    if mutator(fresh) is False:
+        return False
+    store.save(fresh)
+    return True
+
+
+def _needs_unpin_check(rec: Dict[str, Any], *, is_target: bool,
+                       prior_surface: Optional[Dict[str, Any]],
+                       target: Dict[str, Any], thread_id: str,
+                       client: Any) -> bool:
+    """True when `thread_id` may be pinned and must be checked/unpinned on close (#4980).
+
+    Trusting a stale `pinned=false` from a failed or native-fallback `submit_brief` leaves a
+    natively pinned thread pinned when `ANSWERED`/`WITHDRAWN` arrives before the first audit.
+    """
+    if _receipt_surface_pinned(rec, is_target=is_target, prior_surface=prior_surface,
+                               target=target, thread_id=thread_id):
+        return True
+    surf = prior_surface if is_target else rec.get("t3_surface")
+    if not isinstance(surf, dict):
+        return False
+    if not (surf.get("native_action_required") or surf.get("ok") is False or surf.get("error")):
+        return False
+    live_pinned, _err = client.thread_pinned(thread_id)
+    if live_pinned is True:
+        return True
+    if live_pinned is False:
+        return False
+    # Unconfirmed readback after a native pin was requested fails closed so we never drop an unpin.
+    return bool(surf.get("native_action_required"))
+
+
 def _surface_submit_brief_t3(receipt: Dict[str, Any], *, client: Any) -> Dict[str, Any]:
     ctx = client.context() if hasattr(client, "context") else {}
     thread_id = str((ctx or {}).get("thread_id") or receipt.get("t3_thread_id") or "").strip()
@@ -1438,6 +1547,15 @@ def _surface_submit_brief_t3(receipt: Dict[str, Any], *, client: Any) -> Dict[st
     surface: Dict[str, Any] = {"applicable": True, "ok": False, "thread_id": thread_id,
                                "unsnoozed": False, "pinned": False, "marked_unread": False,
                                "error": None}
+    if not _t3_write_available(client):
+        surface["error"] = (
+            "T3_NATIVE_ORGANIZER_REQUIRED: this process has no local T3 MCP write connection "
+            "(T3_MCP_URL / T3_MCP_BEARER_TOKEN missing) — brief IS saved (refused=false); "
+            "execute the native t3_thread_organize actions and confirm pinned=true via "
+            "t3_thread_list before posting/waiting; do not re-submit")
+        surface["reason"] = "no-local-t3-write-connection"
+        surface["native_action_required"] = _native_organizer_required(thread_id, for_pin=True)
+        return surface
     try:
         client.organize("unsnooze", thread_id)
     except Exception as exc:  # noqa: BLE001
@@ -1531,9 +1649,8 @@ def audit_open_human_gates(*, store: Optional[ReceiptStore] = None,
             continue
         failed: List[str] = []
         deferred: List[str] = []
-        ctx = client.context() if hasattr(client, "context") else {}
-        mcp_ready = (isinstance(ctx, dict) and (ctx.get("mcp_configured") is True
-                                                 or not hasattr(client, "context")))
+        resolved_without_write = False
+        write_ok = _t3_write_available(client)
         for tid in pending_tids:
             if any(other.get("receipt_id") != rec.get("receipt_id")
                    and _is_submitted_human_gate_receipt(other)
@@ -1548,10 +1665,19 @@ def audit_open_human_gates(*, store: Optional[ReceiptStore] = None,
                 violations.append(entry)
                 failed.append(tid)
                 continue
-            if not mcp_ready and not getattr(client, "_mcp_call", None):
+            # Read live pin state FIRST (#4980): if the lane already unpinned natively,
+            # clear `t3_unpin_pending` cleanly without requiring MCP write credentials.
+            pre_pinned, pre_err = client.thread_pinned(tid)
+            if pre_pinned is False:
+                resolved_without_write = resolved_without_write or (not write_ok)
+                continue
+            if not write_ok:
+                detail = (" (thread still pinned)" if pre_pinned is True
+                          else (" (%s)" % pre_err if pre_err else ""))
                 entry["reason"] = "unconfirmed"
                 entry["error"] = ("t3_unpin_pending: T3 MCP credentials are not available in "
-                                  "this process — unpin needs an agent/tool call with local T3 MCP")
+                                  "this process — unpin needs an agent/tool call with local T3 MCP"
+                                  + detail)
                 violations.append(entry)
                 failed.append(tid)
                 continue
@@ -1569,20 +1695,40 @@ def audit_open_human_gates(*, store: Optional[ReceiptStore] = None,
             violations.append(entry)
             failed.append(tid)
         if failed or deferred:
-            rec["t3_unpin_pending"] = True
-            rec["t3_unpin_pending_threads"] = failed + deferred
+            def _mark_pending(fresh: Dict[str, Any]) -> bool:
+                fresh["t3_unpin_pending"] = True
+                fresh["t3_unpin_pending_threads"] = failed + deferred
+                if not write_ok and failed:
+                    surf_f = fresh.get("t3_surface")
+                    if not isinstance(surf_f, dict):
+                        surf_f = {"applicable": True, "action": "unpin",
+                                  "thread_id": failed[0], "remaining_open_gates": []}
+                    surf_f["native_action_required"] = _native_organizer_required(
+                        failed, for_pin=False)
+                    fresh["t3_surface"] = surf_f
+                return True
             try:
-                receipt_store.save(rec)
+                _save_receipt_if_unchanged(
+                    receipt_store, str(rec.get("receipt_id") or ""),
+                    TERMINAL_STATES, _mark_pending)
             except Exception:  # noqa: BLE001
                 pass
         else:
-            rec.pop("t3_unpin_pending_threads", None)
-            rec["t3_unpin_pending"] = False
-            if isinstance(rec.get("t3_surface"), dict):
-                rec["t3_surface"].update({"action": "unpin", "ok": True,
-                                           "pinned": False, "error": None})
+            def _clear_pending(fresh: Dict[str, Any]) -> bool:
+                fresh.pop("t3_unpin_pending_threads", None)
+                fresh["t3_unpin_pending"] = False
+                surf_f = fresh.get("t3_surface")
+                if isinstance(surf_f, dict):
+                    surf_f.update({"action": "unpin", "ok": True,
+                                   "pinned": False, "error": None})
+                    if resolved_without_write:
+                        surf_f["native"] = True
+                    surf_f.pop("native_action_required", None)
+                return True
             try:
-                receipt_store.save(rec)
+                _save_receipt_if_unchanged(
+                    receipt_store, str(rec.get("receipt_id") or ""),
+                    TERMINAL_STATES, _clear_pending)
             except Exception as exc:  # noqa: BLE001
                 violations.append({"receipt_id": rec.get("receipt_id"), "thread_id": base_tid,
                                    "lane_id": rec.get("lane_id") or "",
@@ -1625,6 +1771,32 @@ def audit_open_human_gates(*, store: Optional[ReceiptStore] = None,
             pinned, err = cached_pinned, cached_err
         if pinned is True:
             pinned_ok.append(entry)
+            # Self-heal a native pin (#4980): when a lane pinned the thread with the built-in
+            # `t3_thread_organize` after `submit_brief` reported no local write connection, the
+            # saved surface still says pinned=false. The readback here is VERIFIED (thread_pinned
+            # answered True via HTTP or the t3 CLI), so recording it is not a false success — and
+            # it lets the later last-gate `status` unpin work from a surface that reflects reality.
+            surf = rec.get("t3_surface")
+            if (isinstance(surf, dict) and surf.get("pinned") is not True
+                    and (surf.get("native_action_required") or surf.get("ok") is False
+                         or surf.get("error"))):
+                def _heal_pin(fresh: Dict[str, Any]) -> bool:
+                    fs = fresh.get("t3_surface")
+                    if not isinstance(fs, dict) or fs.get("pinned") is True:
+                        return False
+                    if not (fs.get("native_action_required") or fs.get("ok") is False
+                            or fs.get("error")):
+                        return False
+                    fs.update({"action": "pin", "ok": True, "pinned": True,
+                               "native": True, "error": None})
+                    fs.pop("native_action_required", None)
+                    return True
+                try:
+                    _save_receipt_if_unchanged(
+                        receipt_store, str(rec.get("receipt_id") or ""),
+                        ("OPEN",), _heal_pin)
+                except Exception:  # noqa: BLE001
+                    pass
         else:
             entry["reason"] = "unpinned" if pinned is False else "unconfirmed"
             entry["error"] = err or ("pinned=%r" % (pinned,))
@@ -2428,15 +2600,15 @@ def status(*, receipt_id: str = "", issue_ref: str = "", lane_id: str = "",
                          "OPEN gate remains (%s)" % detail,
                 "reason": "receipt-store-unreadable"}
             pending_threads: List[str] = []
-            if thread_id and _receipt_surface_pinned(
+            if thread_id and _needs_unpin_check(
                     target, is_target=True, prior_surface=prior_surface,
-                    target=target, thread_id=thread_id):
+                    target=target, thread_id=thread_id, client=client):
                 pending_threads.append(thread_id)
             for rec in all_receipts:
                 if rec.get("receipt_id") == target.get("receipt_id"):
                     continue
                 surf = rec.get("t3_surface")
-                if not isinstance(surf, dict) or surf.get("pinned") is False:
+                if not isinstance(surf, dict):
                     continue
                 if surf.get("action") == "unpin":
                     continue
@@ -2446,6 +2618,10 @@ def status(*, receipt_id: str = "", issue_ref: str = "", lane_id: str = "",
                 same_lane = bool(target.get("lane_id") and rec.get("lane_id")
                                  and str(rec.get("lane_id")) == str(target.get("lane_id")))
                 if not same_lane and not (thread_id and rec_tid == thread_id):
+                    continue
+                if not _needs_unpin_check(
+                        rec, is_target=False, prior_surface=None,
+                        target=target, thread_id=rec_tid, client=client):
                     continue
                 if rec_tid not in pending_threads:
                     pending_threads.append(rec_tid)
@@ -2479,6 +2655,14 @@ def status(*, receipt_id: str = "", issue_ref: str = "", lane_id: str = "",
             if remaining:
                 saved_pin = (prior_surface.get("pinned") if isinstance(prior_surface, dict)
                              else True)
+                if (saved_pin is False and thread_id and isinstance(prior_surface, dict)
+                        and (prior_surface.get("native_action_required")
+                             or prior_surface.get("ok") is False)):
+                    live_pinned, _err = client.thread_pinned(thread_id)
+                    if live_pinned is True:
+                        saved_pin = True
+                    elif live_pinned is None and prior_surface.get("native_action_required"):
+                        saved_pin = None
                 t3_surface = {"applicable": bool(thread_id), "action": "keep_pinned",
                               "thread_id": thread_id, "ok": True, "pinned": saved_pin,
                               "remaining_open_gates": remaining, "error": None}
@@ -2490,15 +2674,15 @@ def status(*, receipt_id: str = "", issue_ref: str = "", lane_id: str = "",
                     t3_surface["error"] = "receipt save failed: %s" % exc
             else:
                 threads_to_unpin: List[str] = []
-                if thread_id and _receipt_surface_pinned(
+                if thread_id and _needs_unpin_check(
                         target, is_target=True, prior_surface=prior_surface,
-                        target=target, thread_id=thread_id):
+                        target=target, thread_id=thread_id, client=client):
                     threads_to_unpin.append(thread_id)
                 for rec in all_receipts:
                     if rec.get("receipt_id") == target.get("receipt_id"):
                         continue
                     surf = rec.get("t3_surface")
-                    if not isinstance(surf, dict) or surf.get("pinned") is False:
+                    if not isinstance(surf, dict):
                         continue
                     if surf.get("action") == "unpin":
                         continue
@@ -2509,13 +2693,28 @@ def status(*, receipt_id: str = "", issue_ref: str = "", lane_id: str = "",
                         continue
                     if not same_lane and not (thread_id and rec_tid == thread_id):
                         continue
+                    if not _needs_unpin_check(
+                            rec, is_target=False, prior_surface=None,
+                            target=target, thread_id=rec_tid, client=client):
+                        continue
                     if rec_tid not in threads_to_unpin:
                         threads_to_unpin.append(rec_tid)
                 if not threads_to_unpin:
+                    had_native = bool(isinstance(prior_surface, dict)
+                                      and prior_surface.get("native_action_required"))
                     t3_surface = {
                         "applicable": bool(thread_id), "action": "none", "thread_id": thread_id,
                         "ok": True, "pinned": False, "remaining_open_gates": [], "error": None,
-                        "reason": "submit-surface-did-not-pin" if thread_id else "no-t3-thread"}
+                        "reason": ("confirmed-unpinned" if had_native
+                                   else ("submit-surface-did-not-pin" if thread_id else "no-t3-thread"))}
+                    if had_native:
+                        target.pop("t3_unpin_pending", None)
+                        target.pop("t3_unpin_pending_threads", None)
+                        target["t3_surface"] = t3_surface
+                        try:
+                            store.save(target)
+                        except Exception as exc:  # noqa: BLE001
+                            t3_surface["error"] = "receipt save failed: %s" % exc
                 else:
                     surface = {
                         "applicable": True, "action": "unpin", "thread_id": threads_to_unpin[0],
@@ -2523,18 +2722,36 @@ def status(*, receipt_id: str = "", issue_ref: str = "", lane_id: str = "",
                         "remaining_open_gates": [], "error": None}
                     failed_threads: List[str] = []
                     errors: List[str] = []
-                    for tid in threads_to_unpin:
-                        try:
-                            client.organize("unpin", tid)
-                            pinned, perr = client.thread_pinned(tid)
-                            if pinned is False:
-                                continue
-                            failed_threads.append(tid)
-                            errors.append("T3_UNPIN_FAILED: thread %s unpin could not be confirmed (%s)"
-                                          % (tid, perr or "pinned=%r" % (pinned,)))
-                        except Exception as exc:  # noqa: BLE001
-                            failed_threads.append(tid)
-                            errors.append("T3_UNPIN_FAILED: thread %s: %s" % (tid, exc))
+                    if not _t3_write_available(client):
+                        still_needed: List[str] = []
+                        for tid in threads_to_unpin:
+                            live_pinned, _err = client.thread_pinned(tid)
+                            if live_pinned is not False:
+                                still_needed.append(tid)
+                        if not still_needed:
+                            surface["native"] = True
+                        else:
+                            failed_threads = still_needed
+                            errors.append(
+                                "T3_NATIVE_ORGANIZER_REQUIRED: no local T3 MCP write connection "
+                                "(T3_MCP_URL / T3_MCP_BEARER_TOKEN missing) — unpin every listed "
+                                "thread with the built-in t3_thread_organize tool and verify "
+                                "pinned=false via t3_thread_list")
+                            surface["native_action_required"] = _native_organizer_required(
+                                still_needed, for_pin=False)
+                    else:
+                        for tid in threads_to_unpin:
+                            try:
+                                client.organize("unpin", tid)
+                                pinned, perr = client.thread_pinned(tid)
+                                if pinned is False:
+                                    continue
+                                failed_threads.append(tid)
+                                errors.append("T3_UNPIN_FAILED: thread %s unpin could not be confirmed (%s)"
+                                              % (tid, perr or "pinned=%r" % (pinned,)))
+                            except Exception as exc:  # noqa: BLE001
+                                failed_threads.append(tid)
+                                errors.append("T3_UNPIN_FAILED: thread %s: %s" % (tid, exc))
                     if failed_threads:
                         surface["ok"] = False
                         surface["pinned"] = True
