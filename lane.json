@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/fix-dmeer-1911-c7.log"
+    },
+    {
+      "kind": "branch",
+      "value": "feat/1907-follower-first-reply-engine"
+    },
+    {
+      "kind": "sha",
+      "value": "d8bf0b6306b455da7b17a605d4fc855c85d57b6e"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/DMeer/.worktrees/w3-dmeer-1907"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 4200,
+  "duration_s": 220,
+  "ended_at": 1798284051,
+  "exit_code": 0,
+  "heartbeat_at": 1798284051,
+  "host": "pi-cell-3",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "pi-cell-3.kprfix-fix-dmeer-1911-c7-1798283831-p3027448-72cec803",
+  "lease_until": 1798288251,
+  "pid": 3027448,
+  "reason": null,
+  "repo": "daniel-ospina/DMeer",
+  "schema": 1,
+  "started_at": 1798283831,
+  "state": "DONE",
+  "tag": "fix-dmeer-1911-c7",
+  "worktree": "/home/cmux/DMeer/.worktrees/w3-dmeer-1907"
+}
