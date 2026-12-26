@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/logs/lane-4200.log"
+    },
+    {
+      "kind": "branch",
+      "value": "feat/4200-tm"
+    },
+    {
+      "kind": "sha",
+      "value": "e5241cd2e5c2ca557b26902abbf60ed85504010b"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/tm-4200"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 249,
+  "ended_at": 1798311324,
+  "exit_code": 0,
+  "heartbeat_at": 1798311324,
+  "host": "pi-cell-4",
+  "issue": 4200,
+  "kind": "lane",
+  "lane_id": "pi-cell-4.klane-4200-1798311075-p3459091-b3210d61",
+  "lease_until": 1798347924,
+  "pid": 3459091,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1798311075,
+  "state": "DONE",
+  "tag": "4200",
+  "worktree": "/home/cmux/tortoise/.worktrees/tm-4200"
+}
