@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator-dmeer/bg/prd-daniel-ospina-dmeer-1905.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/1899-following-snapshot-evidence"
+    },
+    {
+      "kind": "sha",
+      "value": "1efabd06c6bc908ed6c335ca04dc91351303759c"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/DMeer/.worktrees/prd-1905"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 4959,
+  "ended_at": 1798258319,
+  "exit_code": 0,
+  "heartbeat_at": 1798258319,
+  "host": "pi-cell-3",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "pi-cell-3.kprfix-prd-daniel-ospina-dmeer-1905-1798253360-p772179-986afd70",
+  "lease_until": 1798294919,
+  "pid": 772179,
+  "reason": null,
+  "repo": "daniel-ospina/DMeer",
+  "schema": 1,
+  "started_at": 1798253360,
+  "state": "DONE",
+  "tag": "prd-daniel-ospina-dmeer-1905",
+  "worktree": "/home/cmux/DMeer/.worktrees/prd-1905"
+}
