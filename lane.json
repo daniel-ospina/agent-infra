@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/prd-daniel-ospina-tortoise-17431.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/volunteer-remote-leg-budget"
+    },
+    {
+      "kind": "sha",
+      "value": "2dfb37d79a002d438a260641b2c45149c4823e9a"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/prd-17431"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 7806,
+  "ended_at": 1798255756,
+  "exit_code": 0,
+  "heartbeat_at": 1798255756,
+  "host": "pi-cell-3",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-3.kbg-prd-daniel-ospina-tortoise-17431-1798247950-p3100456-9f27f1c0",
+  "lease_until": 1798292356,
+  "pid": 3100456,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1798247950,
+  "state": "DONE",
+  "tag": "prd-daniel-ospina-tortoise-17431",
+  "worktree": "/home/cmux/tortoise/.worktrees/prd-17431"
+}
