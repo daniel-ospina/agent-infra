@@ -239,7 +239,7 @@ assert stdin.startswith("<!-- t3-cloud-lane: quiet-until-question -->\n"), stdin
 import re
 assert re.search(r'action="snooze", snoozedUntil="\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z"', stdin), stdin[:400]
 assert 't3_thread_organize(action="archive")' not in stdin, "must never instruct mid-turn archive"
-for needle in ('NEVER call `action="archive"` mid-turn', "unsnooze", "pin", "mark_unread", "owner_question", 'action="settle"'):
+for needle in ('NEVER call `action="archive"` mid-turn', "unsnooze", "pin", "mark_unread", "owner_question", 'action="settle"', 'action="remind"', 'html_preview', 'html_render', 'T3_NATIVE_ORGANIZER_REQUIRED', 'criteria_check', 'deduplication'):
     assert needle in stdin, f"missing {needle!r} in quiet preamble"
 assert stdin.endswith(brief), "original brief must follow preamble verbatim"
 rec = json.load(open(sys.argv[3]))

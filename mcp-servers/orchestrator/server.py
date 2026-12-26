@@ -448,12 +448,12 @@ TOOLS: List[Dict[str, Any]] = [
     {
         "name": "owner_question",
         "description": (
-            "Unified owner-question gate (#4897): triage|submit_brief|status. Guarded-domain guards + closed-schema JEV routing, brief validation with 3-part AX refusal, durable receipts, loud DEGRADED_UNSCORED fallback. MUTATING."
+            "Unified owner-question gate (#4897/#4979): triage|submit_brief|status|remind. Guarded-domain guards + closed-schema JEV routing, brief & reminder validation with 3-part AX refusal, inline UX prototype requirement, durable receipts, loud DEGRADED_UNSCORED fallback. MUTATING (remind is read-only)."
         ),
         "inputSchema": {
             "type": "object",
             "properties": {
-                "action": {"type": "string", "enum": ["triage", "submit_brief", "status"]},
+                "action": {"type": "string", "enum": ["triage", "submit_brief", "status", "remind"]},
                 "question": {"type": "string"},
                 "context_summary": {"type": "string"},
                 "touched_files": {"type": "array", "items": {"type": "string"}},
@@ -478,6 +478,8 @@ TOOLS: List[Dict[str, Any]] = [
                 "tortoise_decision_id": {"type": "string"},
                 "state": {"type": "string", "enum": ["ANSWERED", "WITHDRAWN"]},
                 "note": {"type": "string"},
+                "message": {"type": "string"},
+                "prototype_shown": {"type": "boolean"},
             },
             "required": ["action"],
             "additionalProperties": False,
@@ -3468,11 +3470,11 @@ def _load_question_triage(mods: Modules):
 
 def _owner_question(mods: Modules, args: Dict[str, Any],
                     read_only: bool) -> Tuple[bool, Dict[str, Any]]:
-    """Unified owner_question tool (#4897): triage | submit_brief | status."""
+    """Unified owner_question tool (#4897/#4979): triage | submit_brief | status | remind."""
     action = str(args.get("action") or "")
-    if action not in ("triage", "submit_brief", "status"):
+    if action not in ("triage", "submit_brief", "status", "remind"):
         return True, {"refused": True, "error": "owner_question requires action one of "
-                      "triage, submit_brief, status", "action": action}
+                      "triage, submit_brief, status, remind", "action": action}
     if read_only and (action in ("triage", "submit_brief")
                       or (action == "status" and args.get("state"))):
         return True, {"refused": "read-only", "reason": "read-only",
@@ -3524,6 +3526,17 @@ def _owner_question(mods: Modules, args: Dict[str, Any],
                 question=args.get("question") or "",
                 context_summary=args.get("context_summary") or "",
                 touched_files=touched,
+                prototype_shown=args.get("prototype_shown"),
+            )
+            return (bool(payload.get("refused"))
+                    or bool((payload.get("t3_surface") or {}).get("error"))), payload
+        if action == "remind":
+            payload = qt.remind(
+                receipt_id=args.get("receipt_id") or "",
+                issue_ref=args.get("issue_ref") or "",
+                lane_id=args.get("lane_id") or "",
+                message=args.get("message") or "",
+                prototype_shown=args.get("prototype_shown"),
             )
             return (bool(payload.get("refused"))
                     or bool((payload.get("t3_surface") or {}).get("error"))), payload

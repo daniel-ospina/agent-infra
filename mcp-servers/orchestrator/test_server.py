@@ -3530,3 +3530,47 @@ def test_S24_owner_question_requests_native_organizer_without_write_connection(
     assert native["tool"] == "t3_thread_organize"
     assert [a["action"] for a in native["actions"]] == ["unsnooze", "pin", "mark_unread"]
     assert native["verify"]["expect"]["pinned"] is True
+
+
+def test_S25_owner_question_remind_and_prototype_gate(env, monkeypatch, tmp_path):
+    mod = env[0]
+    _owner_env(monkeypatch, tmp_path)
+    ux_brief = {
+        "action": "submit_brief",
+        "title": "Should Goals and Work share a tab?",
+        "gate_type": "decision", "route": "HUMAN_APPROVAL", "lane_id": "lane-s25",
+        "context": "We are redesigning phone navigation and need your call.",
+        "options": [
+            {"label": "Option 1: Combine", "description": "Merge the two tabs",
+             "analysis": "Keeps filters in place and saves space on phones."},
+            {"label": "Option 2: Separate", "description": "Keep separate tabs",
+             "analysis": "Direct access to Work."},
+        ],
+        "research_and_contradiction_check": "No recorded decision applies.",
+        "recommendation": "Option 1: Combine, because people move from goals to tasks without losing filters.",
+    }
+    is_err_p, refused_p = call(mod, "owner_question", {**ux_brief, "prototype_shown": False})
+    assert is_err_p is True and refused_p["refused"] is True
+    assert any(f["code"] == "missing_ux_prototype" for f in refused_p["exact_failures"])
+
+    is_err, passed = call(mod, "owner_question", {**ux_brief, "prototype_shown": True})
+    assert is_err is False and passed["refused"] is False, passed
+    rid = passed["receipt_id"]
+    assert passed["ux_prototype_required"] is True
+
+    is_err_r, rem = call(mod, "owner_question", {"action": "remind", "receipt_id": rid})
+    assert is_err_r is False and rem["refused"] is False, rem
+    assert "Option 1: Combine" in rem["reminder"]
+    assert "Option 2: Separate" in rem["reminder"]
+
+    is_err_l, lossy = call(mod, "owner_question", {
+        "action": "remind", "receipt_id": rid,
+        "message": "Ready to pick Option 1 or Option 2? I recommend Option 1."})
+    assert is_err_l is True and lossy["refused"] is True, lossy
+    assert any(f["code"] == "undefined_option_reference" for f in lossy["exact_failures"])
+    assert "Should Goals and Work share a tab?" in lossy["suggested"]
+
+    server_mod = _load(_SERVER, "orchestrator_mcp_owner_readonly_remind")
+    server = server_mod.Server(server_mod.Modules(), read_only=True)
+    ro_err, ro_payload = server.call("owner_question", {"action": "remind", "receipt_id": rid})
+    assert ro_err is False and ro_payload["refused"] is False, ro_payload

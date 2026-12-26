@@ -352,7 +352,8 @@ def evidence_for(row, read_text=True, read_screen=False, surface=None):
     if (read_text and last_text and hasattr(triage, "ask_signal_detail")
             and os.environ.get("ORCH_QUESTION_TRIAGE_PASSIVE", "1") != "0"):
         try:
-            detail = triage.ask_signal_detail(last_text, context="lane last turn")
+            detail = triage.ask_signal_detail(
+                last_text, context="lane last turn", lane_id=row.get("lane") or "")
         except Exception:                                         # noqa: BLE001
             detail = None
     ev_kwargs = dict(

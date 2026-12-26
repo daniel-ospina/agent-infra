@@ -15,13 +15,14 @@ One tracked tool replaces the legacy `scripts/ask-owner.py` gate and the phrase-
 `asks_owner()` lane guard. Implementation: `mcp-servers/orchestrator/question_triage.py`; wired
 into the orchestrator MCP server in `mcp-servers/orchestrator/server.py`.
 
-## Three actions
+## Four actions
 
 | action | what it does |
 |---|---|
-| `triage` | deterministic Layer 1 guards (hard paths, surface-membership refinement, trivial-ask fast path, spend/destructive flags, mechanical jargon lint) + Layer 2 closed-schema JEV triage -> a route, guarded flags, human gate, required workflow, and durable `OPEN` receipt |
-| `submit_brief` | Stage 2 for routes reaching Daniel: structured Decision Brief -> mechanical linter -> structural classifier -> formatted brief + `OPEN` receipt, or a 3-part AX refusal (`refused`, `exact_failures`, `exact_fix`) |
+| `triage` | deterministic Layer 1 guards (hard paths, surface-membership refinement, trivial-ask & routine bug/cleanup auto-dispatch fast path, spend/destructive flags, mechanical jargon lint) + Layer 2 closed-schema JEV triage -> a route, guarded flags, human gate, required workflow, and durable `OPEN` receipt |
+| `submit_brief` | Stage 2 for routes reaching Daniel: structured Decision Brief -> mechanical linter (including local-only prototype rejection) -> structural classifier -> formatted brief + compact `reminder_text` + inline UX prototype metadata + `OPEN` receipt, or a 3-part AX refusal (`refused`, `exact_failures`, `exact_fix`) |
 | `status` | read receipts by `receipt_id`, `issue_ref`, or `lane_id`; transition `OPEN` -> `ANSWERED` or `WITHDRAWN` |
+| `remind` | Stage 4 (read-only): return a compact, self-contained phone-sized reminder for one unambiguous `OPEN` submitted human-gate receipt (never guesses on ambiguity; refuses resolved/stale/ineligible receipts; preserves `criteria_check` criteria and validation plan), or validate a caller-supplied `message` and suggest the full replacement when lossy |
 
 ## Routes
 
@@ -112,12 +113,32 @@ holds the code and reasoning (do not route T3 lane questions into detached hidde
    run >= 2; run 1 rejects `mark_unread` until a run completes) ONLY when a genuine owner question
    passes `submit_brief` (then `unpin` + `snooze` after Daniel replies and work resumes).
 
-## Passive lane safety net
+## Passive lane safety net & T3-provider boundary (`#4979`)
 
-`tools/fleet/triage.py` (`ask_signal` / `ask_signal_detail`) and `scripts/turn-end.py`
-(`route_gate`) call the shared module: trivial asks auto-continue, opaque asks bounce back to the
-lane with the 3-part AX refusal, and genuine questions route to the question lane. A missing module
-falls back to the mechanical detector with a logged note.
+`tools/fleet/triage.py` (`ask_signal` / `ask_signal_detail`), `scripts/turn-end.py`
+(`route_gate`), and `scripts/lane-route.py` (`evidence_for`) call the shared module: trivial asks
+and routine bug/filing/cleanup/engineering-strategy asks auto-continue, lossy reminders / mixed
+status-plus-decision updates / routine-dispatch asks bounce back to the lane with the 3-part AX
+refusal (including `suggested` self-contained replacement text when one unambiguous `OPEN` brief
+matches), and genuine self-contained questions route to the question lane. Plain status updates
+(e.g. `"799 passed"`) proceed cleanly without asking or alerting. A missing module falls back to
+the mechanical detector with a logged note.
+
+**Honest T3-provider boundary:** T3 Code `0.1.16` does **not** expose a synchronous pre-send
+intercept hook on arbitrary provider-generated assistant text before it renders in the thread.
+Therefore `#4979` enforces the outbound contract across four layers we own inside `agent-infra`:
+1. `orchestrator:owner_question` (`triage` / `submit_brief` / `remind` + inline UX prototype checks
+   and local-only prototype rejection).
+2. `scripts/orchestrator-harness/t3-lane-dispatch.sh` Option A launch preamble (covers scheduled
+   wakes, background task updates, inline `html_preview` ~390px + `html_render` prototypes, routine
+   auto-dispatch, and `T3_NATIVE_ORGANIZER_REQUIRED`).
+3. Twin shared instructions (`templates/AGENTS.base.md` and `AGENTS.md`).
+4. Post-turn passive `.jsonl` detection and 3-part AX bounce in `tools/fleet/triage.py`,
+   `scripts/turn-end.py`, and `scripts/lane-route.py`.
+
+A provider that skips every tool call can still emit one bad message before the passive post-turn
+safety net catches and bounces it; closing that remaining gap synchronously would require a
+pre-send filter in the external T3 Code host binary itself.
 
 **Fail-loud human-gate audit (`#4962`):** every `scripts/turn-end.py` tick audits all `OPEN`
 submitted `human_gate=true` receipts tied to a local T3 thread (`t3_thread_id`, or a `lane_id`

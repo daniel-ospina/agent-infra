@@ -108,8 +108,9 @@ TRIAGE_QUESTIONS: Dict[str, Dict[str, Any]] = {
         "type": "noul",
         "instructions": UNTRUSTED_STATE_FRAMING + (
             "Is the agent asking a trivially-yes question or an obvious continuation that "
-            "needs no owner decision (e.g. 'should I continue', 'ready?', an obvious typo "
-            "or bug-fix instruction)?"
+            "needs no owner decision (e.g. 'should I continue', 'ready?', an obvious typo, "
+            "routine bug/cleanup filing or implementation dispatch, or engineering test/review "
+            "strategy)?"
         ),
     },
     "is_process_self_fix": {
@@ -389,6 +390,50 @@ _TRIVIAL_DANGER = re.compile(
     r"choose|pick|decide))\b", re.I)
 
 
+_ROUTINE_AUTO_DISPATCH_PATTERNS = (
+    re.compile(
+        r"\b(?:should|shall|can|do)\s+(?:i|we)\s+(?:file|open|create|fix|implement|dispatch|clean\s+up)\b"
+        r"[^.?!\n]{0,80}\b(?:bug|issue|ticket|cleanup|clean\s+up|lint|typo|flaky\s+test|regression|follow[- ]?up)\b",
+        re.I,
+    ),
+    re.compile(
+        r"\b(?:file|filing)\s+(?:an?\s+issue\s+)?or\s+(?:fix|fixing|implement|implementing|dispatch|dispatching)\b",
+        re.I,
+    ),
+    re.compile(
+        r"\banother\s+(?:engineering\s+)?review\s+round\b|\blean,?\s+bounded\s+contract\b",
+        re.I,
+    ),
+    re.compile(
+        r"\bwhether\s+to\s+(?:file|open)\s+(?:an?\s+issue|a\s+bug|a\s+ticket)\s+or\s+(?:fix|implement|dispatch)\b",
+        re.I,
+    ),
+)
+_ROUTINE_AUTO_DISPATCH_GUARD = re.compile(
+    r"\b(?:ontology|docs/ontology\.md|public\s+(?:tool|api|method|surface)|surface[- ]manifest|"
+    r"which\s+(?:copy|label|wording|layout|headline|design|ux|ui)|pricing\s+page|"
+    r"production\s+delete|drop\s+(?:the\s+)?database|permanent\s+data\s+loss|irreversible|"
+    r"spend|budget|pay|secret|credential|api\s*key|password|roadmap|product\s+strategy)\b",
+    re.I,
+)
+
+
+def is_routine_auto_dispatch_ask(question: str, context: str = "") -> bool:
+    """True for non-guarded routine bug/filing/cleanup/engineering-strategy asks (#4979).
+
+    Daniel's direction: automatically dispatch routine bugs, filing, cleanup, and
+    engineering test/review strategy to the owning lane with deduplication instead of
+    asking whether to file or fix.
+    """
+    q = (question or "").strip()
+    if not q:
+        return False
+    text = q + "\n" + (context or "")
+    if _ROUTINE_AUTO_DISPATCH_GUARD.search(text):
+        return False
+    return any(rx.search(q) for rx in _ROUTINE_AUTO_DISPATCH_PATTERNS)
+
+
 def is_trivial_ask(question: str, context: str = "") -> bool:
     q = (question or "").strip()
     if not q:
@@ -576,7 +621,10 @@ def mechanical_opacity_signals(text: str) -> List[str]:
         signals.append("unexplained references: " + ", ".join(tok for _, tok in refs[:5]))
     if re.search(r"\b(?:issue|ticket|pr)\s+#?\d+\b", t, re.I) and len(t.split()) < 30:
         signals.append("short text leaning on an unexplained issue/PR pointer")
-    if undefined_option_references(t, []):
+    inline_defs = _inline_defined_option_tokens(t)
+    undef_opts = [tok for tok in undefined_option_references(t, [])
+                  if tok.split()[-1].upper() not in inline_defs]
+    if undef_opts:
         signals.append("option reference without definitions")
     return signals
 
@@ -2011,6 +2059,8 @@ def triage(question: str, context_summary: str = "", touched_files: Optional[Lis
     text_flags = text_guard_flags(question, context_summary, changes_surface_membership)
     layer1_guarded = sorted(set(path_flags) | set(spend_flags) | set(text_flags))
     trivial_l1 = is_trivial_ask(question, context_summary) and not layer1_guarded
+    routine_l1 = (not trivial_l1 and is_routine_auto_dispatch_ask(question, context_summary)
+                  and not layer1_guarded)
 
     state = {
         "question": question,
@@ -2021,9 +2071,9 @@ def triage(question: str, context_summary: str = "", touched_files: Optional[Lis
         "changes_surface_membership": changes_surface_membership,
     }
 
-    # Layer 1 trivial fast path: deterministic, zero classifier cost, only when no
-    # guarded flag fired.
-    if trivial_l1:
+    # Layer 1 trivial / routine auto-dispatch fast path: deterministic, zero classifier cost,
+    # only when no guarded flag fired.
+    if trivial_l1 or routine_l1:
         decision = {
             "route": "AUTO_DO",
             "domain": "routine_impl",
@@ -2032,10 +2082,15 @@ def triage(question: str, context_summary: str = "", touched_files: Optional[Lis
             "guarded_flags": [],
             "human_gate": False,
             "gate_type": None,
-            "required_workflow": "auto-continue",
+            "required_workflow": ("auto-dispatch-owning-lane" if routine_l1 else "auto-continue"),
             "opaque": False,
             "opaque_signals": [],
-            "reasons": ["Layer 1 deterministic trivial-ask fast path: auto-continue"],
+            "reasons": [
+                ("Layer 1 deterministic routine auto-dispatch fast path: assign bug/cleanup/engineering "
+                 "follow-up to the owning lane with deduplication; do not prompt Daniel"
+                 if routine_l1
+                 else "Layer 1 deterministic trivial-ask fast path: auto-continue")
+            ],
             "banner": None,
         }
         classifier = {
@@ -2197,6 +2252,15 @@ def lint_brief(brief: Dict[str, Any], *, required_workflow: str = "",
                                  "fix": "Give genuinely separate choices."})
 
     prose = prose_only(_brief_prose(brief))
+    for match in _LOCAL_PROTOTYPE_RE.finditer(prose):
+        tok = match.group(0).strip()
+        failures.append({
+            "code": "local_only_prototype", "field": "prose", "token": tok,
+            "message": "local-only or placeholder prototype %r is not viewable on mobile" % tok,
+            "fix": ("Show a quick interactive phone-width (~390px) prototype inline using T3 "
+                    "html_preview + html_render in the owning thread; keep essential context in "
+                    "text and never rely on a desktop file or placeholder."),
+        })
     jf, refs = jargon_free_score(prose)
     for kind, token in refs:
         failures.append({"code": "unexplained_reference", "field": "prose",
@@ -2290,6 +2354,444 @@ def format_brief(brief: Dict[str, Any], *, receipt_id: str, banner: Optional[str
     return "\n".join(lines).rstrip() + "\n"
 
 
+# ═══════════════════════════════════════════════════════════════════════════════════════════════
+# Stage 4 — decision reminder, UX prototype metadata, and last-mile validation (#4979)
+# ═══════════════════════════════════════════════════════════════════════════════════════════════
+# The stored brief and the visible reminder text are DIFFERENT artifacts. A lane that submits a
+# valid brief and then sends a lossy follow-up — "Ready to pick Option 1 or Option 2? I recommend
+# Option 1." or "799 passed ... Still waiting on your call ..." — has dropped the context,
+# consequences, recommendation reason, and (for UX/UI) inline phone-width prototype.
+_PENDING_ASK = re.compile(
+    r"\b(?:still\s+)?(?:waiting|awaiting)\s+(?:on\s+|for\s+)?(?:your\s+(?:call|decision|input|approval|go-ahead)|you)\b"
+    r"|\bready\s+(?:when\s+you\s+(?:are|pick)|to\s+(?:pick|choose|decide))\b"
+    r"|\byour\s+call\b"
+    r"|\b(?:pick|choose)\s+option\b"
+    r"|\bchoose\s+between\b"
+    r"|\bgo\s+with\s+option\b"
+    r"|\bdecide\s+whether\b",
+    re.I,
+)
+_STATUS_PROGRESS_LEAD = re.compile(
+    r"\b\d+\s+(?:passed|passing|green|failed|skipped|tests?)\b"
+    r"|\ball\s+green\b"
+    r"|\bdeploy(?:ed|ment)?\s+(?:succeeded|finished|is\s+live|complete)\b",
+    re.I,
+)
+_ROUTINE_DISPATCH_ASK = re.compile(
+    r"\b(?:filing|file)\s+(?:an?\s+issue\s+)?or\s+(?:implementing|implement|fixing|fix|dispatching|dispatch)\b"
+    r"|\bwhether\s+to\s+(?:file|open)\s+(?:an?\s+issue|a\s+bug|a\s+ticket)\b"
+    r"|\banother\s+(?:engineering\s+)?review\s+round\b"
+    r"|\blean,?\s+bounded\s+contract\b"
+    r"|\bcopy\s+cleanup\b",
+    re.I,
+)
+_LOCAL_PROTOTYPE_RE = re.compile(
+    r"file://\S+"
+    r"|https?://(?:localhost|127\.0\.0\.1|0\.0\.0\.0)(?::\d+)?\S*"
+    r"|(?<![\w/])(?:/Users/|/home/|~/)\S+\.(?:html?|png|jpe?g|webp|pdf)\b"
+    r"|\bopen\s+(?:the\s+)?local\s+(?:html|prototype|file)\b"
+    r"|\bdesktop[- ]only\s+(?:file|prototype|link)\b"
+    r"|\bplaceholder\s+prototype\b"
+    r"|\bprototype\s+(?:coming\s+soon|tbd|placeholder)\b",
+    re.I,
+)
+_RECOMMENDATION_MARK = re.compile(
+    r"\b(?:i\s+recommend|we\s+recommend|my\s+recommendation|recommendation\s*:?)\b",
+    re.I,
+)
+_REASON_CUE = re.compile(
+    r"\b(?:because|since|so\s+(?:that|people|users|you)|to\s+(?:keep|avoid|save|prevent|preserve|let)|"
+    r"which\s+(?:lets|keeps|saves|avoids|prevents|means))\b",
+    re.I,
+)
+_UX_UI_EXTRA_RE = re.compile(
+    r"\b(?:tab|tabs|navigation|nav|sidebar|mobile|phone|prototype|button|layout|screen|"
+    r"dialog|modal|drawer|onboarding|copy|label|ui|ux|headline|page)\b",
+    re.I,
+)
+
+
+def _is_ux_ui_brief(brief: Dict[str, Any], *, route: str = "", required_workflow: str = "",
+                    guarded_flags: Optional[Iterable[str]] = None) -> bool:
+    flags = {str(f).lower() for f in (guarded_flags or ())}
+    if "ux_copy" in flags or "ux" in flags:
+        return True
+    parts = [_as_text(brief.get("title")), _as_text(brief.get("context"))]
+    opts = brief.get("options")
+    if isinstance(opts, list):
+        for o in opts:
+            if isinstance(o, dict):
+                parts.append(_as_text(o.get("label") or o.get("name")))
+                parts.append(_as_text(o.get("description") or o.get("summary")))
+            else:
+                parts.append(_as_text(o))
+    text = " ".join(p for p in parts if p)
+    return bool(_UX_COPY_TEXT_RE.search(text) or _UX_UI_EXTRA_RE.search(text))
+
+
+def _ux_prototype_action() -> Dict[str, Any]:
+    return {
+        "tools": ["html_preview", "html_render"],
+        "width": 390,
+        "placement": "inline_in_owning_thread",
+        "text_fallback_required": True,
+        "counts_as_approval": False,
+        "note": (
+            "For UI/UX choices, run html_preview at phone width (~390px) then html_render "
+            "directly in the owning thread before asking. Keep essential context in text; "
+            "never require a desktop file or placeholder. Preview interactions cannot count "
+            "as approval."
+        ),
+    }
+
+
+def is_pending_decision_reminder(text: str) -> bool:
+    """True when `text` looks like an outbound reminder/re-ask about an open decision."""
+    t = prose_only(text or "")
+    return bool(_PENDING_ASK.search(t) or _ROUTINE_DISPATCH_ASK.search(t))
+
+
+def _option_label_and_consequence(opt: Any, index: int) -> Tuple[str, str]:
+    """Return (label, consequence) for one option, keeping description AND analysis."""
+    if isinstance(opt, dict):
+        label = _as_text(opt.get("label") or opt.get("name") or opt.get("id")
+                         or opt.get("key") or opt.get("title")) or ("Option %d" % index)
+        desc = _as_text(opt.get("description") or opt.get("summary") or opt.get("text"))
+        analysis = _as_text(opt.get("analysis") or opt.get("cost") or opt.get("forecloses"))
+        if desc and analysis:
+            if desc.lower() in analysis.lower():
+                consequence = analysis
+            elif analysis.lower() in desc.lower():
+                consequence = desc
+            else:
+                consequence = "%s — %s" % (desc.rstrip("."), analysis)
+        else:
+            consequence = analysis or desc
+        return label, consequence
+    return "Option %d" % index, _as_text(opt)
+
+
+def _distinctive_option_term(label: str) -> str:
+    stripped = re.sub(r"^option\s+[A-Za-z0-9]+\s*[:\-–—).]\s*", "", label or "", flags=re.I).strip()
+    return stripped or (label or "").strip()
+
+
+def _inline_defined_option_tokens(text: str) -> set:
+    """Option tokens defined WITH substantive prose inside `text` itself (never from brief)."""
+    defined = set()
+    for m in re.finditer(
+        r"\boption\s+([A-Za-z0-9]+)\s*(?:[:—–\-]|\()\s*([^.\n'\";)]{12,})",
+        text or "", re.I,
+    ):
+        body = re.split(r"\bor\s+option\s+[A-Za-z0-9]+\b", m.group(2), maxsplit=1, flags=re.I)[0].strip()
+        if len(body) >= 12 and len(body.split()) >= 3:
+            defined.add(m.group(1).upper())
+    return defined
+
+
+def _has_recommendation_with_reason(text: str) -> bool:
+    m = _RECOMMENDATION_MARK.search(text or "")
+    if not m:
+        return False
+    tail = (text or "")[m.end():].strip()
+    # Stop at the next sentence boundary only after checking if a reason cue exists there.
+    first_sent = re.split(r"(?<=[.!?])\s+", tail, maxsplit=1)[0].strip()
+    if _REASON_CUE.search(first_sent):
+        return True
+    # Bare recommendation like "I recommend Option 1." has only 2 words and no reason.
+    return len(re.findall(r"[A-Za-z]+", first_sent)) >= 6
+
+
+def reminder_text(brief: Dict[str, Any], *, receipt_id: str = "",
+                  ux_prototype_required: bool = False) -> str:
+    """Compact, self-contained mobile decision reminder that REUSES a stored brief (#4979)."""
+    brief = brief or {}
+    title = _as_text(brief.get("title") or brief.get("question"))
+    if not title:
+        title = _as_text(brief.get("context"))
+    if not title:
+        title = "A decision needs your call"
+    lines = [title]
+    gate_type = _as_text(brief.get("gate_type"))
+    options = brief.get("options")
+    criteria = _as_text(brief.get("criteria"))
+    validation_plan = _as_text(brief.get("validation_plan"))
+    reply_tokens: List[str] = []
+    if gate_type == "criteria_check" or ((criteria or validation_plan) and not options):
+        if criteria:
+            lines.append("Criteria: " + criteria)
+        if validation_plan:
+            lines.append("Validation plan: " + validation_plan)
+    elif isinstance(options, list) and options:
+        for i, opt in enumerate(options, 1):
+            label, consequence = _option_label_and_consequence(opt, i)
+            if label not in reply_tokens:
+                reply_tokens.append(label)
+            lines.append("- %s: %s" % (label, consequence) if consequence else "- %s" % label)
+    recommendation = _as_text(brief.get("recommendation"))
+    if recommendation:
+        lines.append("Recommendation: " + recommendation)
+    if gate_type == "criteria_check" or ((criteria or validation_plan) and not options):
+        lines.append("Reply 'Approve criteria' or say what to change.")
+    elif len(reply_tokens) >= 2:
+        lines.append("Reply %s." % " or ".join("'%s'" % t for t in reply_tokens[:4]))
+    if ux_prototype_required:
+        lines.append(
+            "Prototype: show the phone-width interactive prototype inline in this thread "
+            "(html_preview ~390px + html_render); preview interactions do not count as approval."
+        )
+    text = "\n".join(lines).strip()
+    if receipt_id:
+        text += "\n\n(Receipt %s)" % receipt_id
+    return text
+
+
+def lint_reminder(text: str, brief: Optional[Dict[str, Any]] = None, *,
+                  require_prototype: bool = False,
+                  prototype_shown: Optional[bool] = None) -> List[Dict[str, Any]]:
+    """Flag a reminder/follow-up message that lost its decision context (#4979).
+
+    Deterministic, no classifier. Option definitions MUST appear inline in `text` itself —
+    having options in `brief["options"]` does NOT excuse sending "Ready to pick Option 1
+    or Option 2? I recommend Option 1." on mobile.
+    """
+    failures: List[Dict[str, Any]] = []
+    t = prose_only(text or "")
+    for match in _LOCAL_PROTOTYPE_RE.finditer(t):
+        tok = match.group(0).strip()
+        failures.append({
+            "code": "local_only_prototype", "field": "reminder", "token": tok,
+            "message": "local-only or placeholder prototype %r is not viewable on mobile" % tok,
+            "fix": "Show a quick interactive phone-width (~390px) prototype inline using T3 "
+                   "html_preview + html_render in the owning thread.",
+        })
+    inline_defs = _inline_defined_option_tokens(t)
+    option_refs = re.findall(r"\boption\s+([A-Za-z0-9]+)\b", t, re.I)
+    for tok in sorted({("Option %s" % r.upper()) for r in option_refs if r.upper() not in inline_defs}):
+        failures.append({
+            "code": "undefined_option_reference", "field": "reminder", "token": tok,
+            "message": "%s is referenced without an inline definition in this message" % tok,
+            "fix": "Name each option and its practical consequence directly in this message "
+                   "(reuse reminder_text(brief)).",
+        })
+    issue_pointers: List[str] = list(unexplained_issue_phrases(t))
+    for kind, token in unexplained_references(t):
+        if kind == "bare issue number" and token not in issue_pointers:
+            issue_pointers.append(token)
+    for phrase in issue_pointers:
+        failures.append({
+            "code": "unexplained_issue_pointer", "field": "reminder", "token": phrase,
+            "message": "bare issue reference %r has no explanation" % phrase,
+            "fix": "Name the decision and its options, or omit the ask from an unrelated update.",
+        })
+    if _ROUTINE_DISPATCH_ASK.search(t):
+        failures.append({
+            "code": "routine_dispatch_not_owner_ask", "field": "reminder",
+            "message": "routine bug/filing/cleanup/engineering review-round choices should be "
+                       "dispatched automatically, not asked of Daniel",
+            "fix": "Assign routine bugs, filing, and cleanup to the owning lane with deduplication; "
+                   "keep engineering test/review strategy with engineering.",
+        })
+    has_ask = bool(_PENDING_ASK.search(t) or "?" in t or _ROUTINE_DISPATCH_ASK.search(t))
+    if has_ask and _PENDING_ASK.search(t) and _STATUS_PROGRESS_LEAD.search(t):
+        failures.append({
+            "code": "mixed_status_and_decision", "field": "reminder",
+            "message": "status progress (e.g. test counts or deploy status) is mixed with a pending owner ask",
+            "fix": "Keep technical progress separate and quiet; send a standalone self-contained "
+                   "decision reminder only when Daniel actually needs to decide.",
+        })
+    if has_ask:
+        brief_rec = _as_text(brief.get("recommendation")) if isinstance(brief, dict) else ""
+        has_rec_reason = _has_recommendation_with_reason(t)
+        if brief_rec and not has_rec_reason:
+            failures.append({
+                "code": "reminder_dropped_brief", "field": "reminder",
+                "message": "the stored brief has a recommendation with rationale this reminder omits",
+                "fix": "Reuse reminder_text(brief) — carry the decision, named options with "
+                       "consequences, recommendation AND reason, and exact replies.",
+            })
+        elif not brief_rec and not has_rec_reason and _PENDING_ASK.search(t):
+            failures.append({
+                "code": "pending_ask_without_recommendation", "field": "reminder",
+                "message": "a pending-decision ask lacks a recommendation with rationale",
+                "fix": "Name the options, their practical consequences, and a recommendation with "
+                       "its reason; or omit the ask from an unrelated update.",
+            })
+        if isinstance(brief, dict):
+            gt = _as_text(brief.get("gate_type"))
+            crit = _as_text(brief.get("criteria"))
+            vplan = _as_text(brief.get("validation_plan"))
+            if gt == "criteria_check" or ((crit or vplan) and not brief.get("options")):
+                low = t.lower()
+                missing_cc = []
+                if crit and "criteria:" not in low and crit.lower()[:24] not in low:
+                    missing_cc.append("criteria")
+                if vplan and "validation plan:" not in low and vplan.lower()[:24] not in low:
+                    missing_cc.append("validation_plan")
+                if missing_cc:
+                    failures.append({
+                        "code": "criteria_check_dropped_details", "field": "reminder",
+                        "message": "criteria_check reminder dropped %s" % ", ".join(missing_cc),
+                        "fix": "Preserve both Criteria and Validation plan via reminder_text(brief).",
+                    })
+            opts = brief.get("options")
+            if isinstance(opts, list) and len(opts) >= 2:
+                low = t.lower()
+                missing_opts = []
+                for i, opt in enumerate(opts, 1):
+                    label, _cons = _option_label_and_consequence(opt, i)
+                    distinct = _distinctive_option_term(label).lower()
+                    if distinct and distinct not in low:
+                        missing_opts.append(label)
+                if missing_opts or (option_refs and len(inline_defs) < len(opts)):
+                    failures.append({
+                        "code": "reminder_dropped_options", "field": "reminder",
+                        "message": "reminder omitted named options or their practical consequences",
+                        "fix": "Reuse reminder_text(brief) so every option and consequence appears "
+                               "directly in this message.",
+                    })
+    if require_prototype and prototype_shown is False:
+        failures.append({
+            "code": "missing_ux_prototype", "field": "prototype_shown",
+            "message": "UI/UX decision reminder requires a viewable inline phone-width prototype first",
+            "fix": "Run html_preview at ~390px width then html_render directly in the owning thread "
+                   "before asking; preview interactions cannot count as approval.",
+        })
+    return failures
+
+
+def _select_open_gate_for_reminder(matches: List[Dict[str, Any]]) -> Tuple[Optional[Dict[str, Any]], Optional[Dict[str, Any]]]:
+    """Select exactly one OPEN submitted human-gate receipt; never guess on ambiguity."""
+    open_eligible = [
+        r for r in matches
+        if str(r.get("state") or "OPEN").upper() == "OPEN"
+        and not r.get("superseded_by")
+        and r.get("stale") is not True
+        and _is_submitted_human_gate_receipt(r)
+    ]
+    if len(open_eligible) > 1:
+        ids = [str(r.get("receipt_id") or "") for r in open_eligible]
+        return None, {
+            "code": "ambiguous_receipt", "field": "receipt_id",
+            "candidates": ids,
+            "message": "multiple OPEN submitted human-gate receipts match (%s); refusing to guess"
+                       % ", ".join(ids),
+            "fix": "Pass an explicit receipt_id from: " + ", ".join(ids) + ".",
+        }
+    if len(open_eligible) == 1:
+        return open_eligible[0], None
+    for r in matches:
+        if str(r.get("state") or "OPEN").upper() != "OPEN":
+            return None, {
+                "code": "already_terminal", "field": "receipt_id",
+                "message": "receipt %s is already %s" % (r.get("receipt_id"), r.get("state")),
+                "fix": "A resolved decision needs no reminder.",
+            }
+    for r in matches:
+        if r.get("superseded_by") or r.get("stale") is True:
+            return None, {
+                "code": "stale_receipt", "field": "receipt_id",
+                "message": "receipt %s is stale or superseded" % r.get("receipt_id"),
+                "fix": "Remind only against the current OPEN receipt.",
+            }
+    return None, {
+        "code": "ineligible_receipt", "field": "receipt_id",
+        "message": "matching receipt %s is not a submitted OPEN human-gate brief"
+                   % matches[0].get("receipt_id"),
+        "fix": "Submit a brief first, or omit the reminder.",
+    }
+
+
+def remind(*, receipt_id: str = "", issue_ref: str = "", lane_id: str = "",
+           message: str = "", prototype_shown: Optional[bool] = None,
+           store: Optional[ReceiptStore] = None) -> Dict[str, Any]:
+    """Return or validate a self-contained reminder for one unambiguous OPEN brief (#4979)."""
+    store = store or ReceiptStore()
+    if not (receipt_id or issue_ref or lane_id):
+        failure = {"code": "missing_lookup", "field": "receipt_id",
+                   "message": "remind requires receipt_id, issue_ref, or lane_id",
+                   "fix": "Pass receipt_id, issue_ref, or lane_id."}
+        return {"found": False, "refused": True, "reminder": None,
+                "exact_failures": [failure], "exact_fix": failure["fix"]}
+    rec: Optional[Dict[str, Any]] = None
+    if receipt_id:
+        rec = store.get(receipt_id)
+        if rec is None:
+            return {"found": False, "refused": False, "reminder": None,
+                    "lookup": {"receipt_id": receipt_id, "issue_ref": None, "lane_id": None}}
+        if str(rec.get("state") or "OPEN").upper() != "OPEN":
+            failure = {"code": "already_terminal", "field": "receipt_id",
+                       "message": "receipt %s is already %s" % (rec.get("receipt_id"), rec.get("state")),
+                       "fix": "A resolved decision needs no reminder."}
+            return {"found": True, "refused": True, "reminder": None,
+                    "receipt_id": rec.get("receipt_id"), "state": rec.get("state"),
+                    "exact_failures": [failure], "exact_fix": failure["fix"]}
+        if rec.get("superseded_by") or rec.get("stale") is True:
+            failure = {"code": "stale_receipt", "field": "receipt_id",
+                       "message": "receipt %s is stale or superseded" % rec.get("receipt_id"),
+                       "fix": "Remind only against the current OPEN receipt."}
+            return {"found": True, "refused": True, "reminder": None,
+                    "receipt_id": rec.get("receipt_id"), "state": rec.get("state"),
+                    "exact_failures": [failure], "exact_fix": failure["fix"]}
+        if not _is_submitted_human_gate_receipt(rec):
+            failure = {"code": "ineligible_receipt", "field": "receipt_id",
+                       "message": "receipt %s is not a submitted OPEN human-gate brief" % rec.get("receipt_id"),
+                       "fix": "Submit a brief first, or omit the reminder."}
+            return {"found": True, "refused": True, "reminder": None,
+                    "receipt_id": rec.get("receipt_id"), "state": rec.get("state"),
+                    "exact_failures": [failure], "exact_fix": failure["fix"]}
+    else:
+        matches = store.find(issue_ref=issue_ref, lane_id=lane_id)
+        if not matches:
+            return {"found": False, "refused": False, "reminder": None,
+                    "lookup": {"receipt_id": None, "issue_ref": issue_ref or None,
+                               "lane_id": lane_id or None}}
+        rec, err = _select_open_gate_for_reminder(matches)
+        if err is not None:
+            out: Dict[str, Any] = {"found": True, "refused": True, "reminder": None,
+                                   "exact_failures": [err], "exact_fix": err["fix"]}
+            if "candidates" in err:
+                out["candidates"] = err["candidates"]
+            return out
+    assert rec is not None
+    brief = rec.get("brief") if isinstance(rec.get("brief"), dict) else rec
+    rid = str(rec.get("receipt_id") or receipt_id)
+    ux_req = bool(rec.get("ux_prototype_required")
+                  or _is_ux_ui_brief(brief, route=str(rec.get("route") or ""),
+                                     required_workflow=str(rec.get("required_workflow") or ""),
+                                     guarded_flags=rec.get("guarded_flags")))
+    suggested = reminder_text(brief, receipt_id=rid, ux_prototype_required=ux_req)
+    extra: Dict[str, Any] = {}
+    if ux_req:
+        extra["ux_prototype_required"] = True
+        extra["ux_prototype_action"] = _ux_prototype_action()
+    if message:
+        failures = lint_reminder(message, brief=brief,
+                                 require_prototype=ux_req, prototype_shown=prototype_shown)
+        if failures:
+            return {"found": True, "refused": True, "reminder": None,
+                    "receipt_id": rid, "state": rec.get("state", "OPEN"),
+                    "exact_failures": failures,
+                    "exact_fix": " ".join(f["fix"] for f in failures),
+                    "suggested": suggested, **extra}
+        return {"found": True, "refused": False, "reminder": message,
+                "receipt_id": rid, "state": rec.get("state", "OPEN"),
+                "validated": True, **extra}
+    if ux_req and prototype_shown is False:
+        failure = {
+            "code": "missing_ux_prototype", "field": "prototype_shown",
+            "message": "UI/UX decision reminder requires a viewable inline phone-width prototype first",
+            "fix": "Run html_preview at ~390px width then html_render directly in the owning thread "
+                   "before asking; preview interactions cannot count as approval.",
+        }
+        return {"found": True, "refused": True, "reminder": None,
+                "receipt_id": rid, "state": rec.get("state", "OPEN"),
+                "exact_failures": [failure], "exact_fix": failure["fix"],
+                "suggested": suggested, **extra}
+    return {"found": True, "refused": False, "reminder": suggested,
+            "receipt_id": rid, "state": rec.get("state", "OPEN"), **extra}
+
+
 def submit_brief(brief: Optional[Dict[str, Any]] = None, *,
                  receipt_id: str = "", route: str = "", required_workflow: str = "",
                  issue_ref: str = "", lane_id: str = "", question: str = "",
@@ -2301,6 +2803,7 @@ def submit_brief(brief: Optional[Dict[str, Any]] = None, *,
                  store: Optional[ReceiptStore] = None,
                  persist: bool = True,
                  t3_client: Optional[Any] = None,
+                 prototype_shown: Optional[bool] = None,
                  **fields: Any) -> Dict[str, Any]:
     """Stage 2: structured brief -> mechanical linter -> structural JEV -> brief/receipt or AX refusal."""
     brief = dict(brief or {})
@@ -2385,6 +2888,17 @@ def submit_brief(brief: Optional[Dict[str, Any]] = None, *,
 
     failures = lint_brief(brief, required_workflow=required_workflow,
                           gate_type=gate_type, route=route)
+    ux_proto_req = _is_ux_ui_brief(
+        brief, route=route, required_workflow=required_workflow,
+        guarded_flags=(stage1_receipt.get("guarded_flags") if stage1_receipt else None),
+    )
+    if ux_proto_req and prototype_shown is False:
+        failures.append({
+            "code": "missing_ux_prototype", "field": "prototype_shown",
+            "message": "UI/UX decision brief requires a viewable inline phone-width prototype first",
+            "fix": "Run html_preview at ~390px width then html_render directly in the owning thread "
+                   "before asking; preview interactions cannot count as approval.",
+        })
 
     # Layer 2 structural check (only after mechanical passes? The spec says both
     # refuse; we run it when mechanical is clean so a bounce is actionable, and
@@ -2448,6 +2962,8 @@ def submit_brief(brief: Optional[Dict[str, Any]] = None, *,
         })
         rid = receipt["receipt_id"]
     formatted = format_brief(brief, receipt_id=rid, banner=banner)
+    compact_reminder = reminder_text(brief, receipt_id=rid, ux_prototype_required=ux_proto_req)
+    ux_proto_action = _ux_prototype_action() if ux_proto_req else None
     t3 = t3_client if t3_client is not None else T3ThreadClient()
     t3_ctx = t3.context() if hasattr(t3, "context") else {}
     t3_thread_id = str((t3_ctx or {}).get("thread_id") or receipt.get("t3_thread_id") or "").strip()
@@ -2457,6 +2973,10 @@ def submit_brief(brief: Optional[Dict[str, Any]] = None, *,
         "gate_type": gate_type,
         "brief": brief,
         "brief_text": formatted,
+        "reminder_text": compact_reminder,
+        "ux_prototype_required": ux_proto_req,
+        **({"ux_prototype_action": ux_proto_action} if ux_proto_action is not None else {}),
+        **({"prototype_shown": bool(prototype_shown)} if prototype_shown is not None else {}),
         "degraded": bool(classifier.get("degraded")),
         "classifier_tier": classifier.get("classifier_tier"),
         "model_served": classifier.get("model_served"),
@@ -2490,6 +3010,10 @@ def submit_brief(brief: Optional[Dict[str, Any]] = None, *,
         "state": receipt.get("state", "OPEN"),
         "human_gate": True,
         "brief": formatted,
+        "reminder_text": compact_reminder,
+        "ux_prototype_required": ux_proto_req,
+        **({"ux_prototype_action": ux_proto_action} if ux_proto_action is not None else {}),
+        **({"prototype_shown": bool(prototype_shown)} if prototype_shown is not None else {}),
         "gate_type": gate_type,
         "degraded": bool(classifier.get("degraded")),
         "classifier_tier": classifier.get("classifier_tier"),
@@ -2792,8 +3316,10 @@ __all__ = [
     "ClassifierError", "InvalidAnswers", "ReceiptStore",
     "validate_answers", "call_jev", "call_secondary", "classify_with_fallback",
     "guarded_path_flags", "spend_destructive_flags", "text_guard_flags", "is_trivial_ask",
+    "is_routine_auto_dispatch_ask", "is_pending_decision_reminder",
     "language_marks", "unexplained_references", "jargon_free_score", "understandable_score",
     "mechanical_opacity_signals", "unexplained_issue_phrases", "opaque_bounce", "undefined_option_references",
-    "route_answers", "triage", "lint_brief", "format_brief", "submit_brief", "status",
+    "route_answers", "triage", "lint_brief", "format_brief", "reminder_text", "lint_reminder", "remind",
+    "submit_brief", "status",
     "T3SurfaceError", "T3ThreadClient", "audit_open_human_gates", "open_human_gate_receipts",
 ]

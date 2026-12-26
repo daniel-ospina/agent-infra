@@ -1868,6 +1868,32 @@ def leg_round7() -> None:
        pr.detail if pr else "")
 
 
+def leg_reminder_4979():
+    with _isolated_classifier_env():
+        d_lossy = triage.ask_signal_detail(
+            "Ready to pick Option 1 or Option 2? I recommend Option 1.",
+            context="lane last turn")
+        ok("lossy Option 1/2 reminder is asked+opaque",
+           d_lossy["ask_signal"] == triage.ASKED and d_lossy["opaque"] is True, str(d_lossy))
+        d_mixed = triage.ask_signal_detail(
+            "799 passed. Still waiting on your call for collapsing the command classifier, "
+            "or filing or implementing onboarding URL copy cleanup.",
+            context="lane last turn")
+        ok("mixed 799-passed + ask is asked+opaque",
+           d_mixed["ask_signal"] == triage.ASKED and d_mixed["opaque"] is True, str(d_mixed))
+        d_plain = triage.ask_signal_detail("799 passed", context="lane last turn")
+        ok("plain '799 passed' is not-asked",
+           d_plain["ask_signal"] == triage.NOT_ASKED and d_plain["opaque"] is False, str(d_plain))
+        d_good = triage.ask_signal_detail(
+            "Should Goals and Work share a tab? Combine them to keep filters in place and save "
+            "space on phones. Keep separate tabs for direct access to Work. I recommend combining "
+            "them because people can move from goals to tasks without losing their filters. "
+            "Reply 'Combine' or 'Keep separate'.",
+            context="lane last turn")
+        ok("good self-contained decision is asked and not opaque",
+           d_good["ask_signal"] == triage.ASKED and d_good["opaque"] is False, str(d_good))
+
+
 LEGS = (
     ("precedence", leg_precedence),
     ("no-continue", leg_no_continue_to_question),
@@ -1885,6 +1911,7 @@ LEGS = (
     ("cli-apply", leg_cli_apply),
     ("surface", leg_surface_terminal),
     ("round7", leg_round7),
+    ("reminder-4979", leg_reminder_4979),
 )
 
 
