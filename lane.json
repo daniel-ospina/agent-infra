@@ -1,0 +1,21 @@
+{
+  "artifacts": [],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "exit_code": null,
+  "heartbeat_at": 1798249901,
+  "host": "pi-cell-2",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-2.kbg-prd-daniel-ospina-tortoise-17433-1798249901-p4128608-1c26f3b0",
+  "lease_until": 1798286501,
+  "pid": 4128608,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1798249901,
+  "state": "RUNNING",
+  "tag": "prd-daniel-ospina-tortoise-17433",
+  "worktree": "/home/cmux/tortoise/.worktrees/prd-17433"
+}
