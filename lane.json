@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/prd-daniel-ospina-tortoise-17472.log"
+    },
+    {
+      "kind": "branch",
+      "value": "feat/resilient-backups-pin-quarantine"
+    },
+    {
+      "kind": "sha",
+      "value": "904d5de2bd3d25e4edc442f5d8de9deabd4555e2"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/prd-17472"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 248,
+  "ended_at": 1798311636,
+  "exit_code": 143,
+  "heartbeat_at": 1798311636,
+  "host": "pi-cell-1",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-1.kbg-prd-daniel-ospina-tortoise-17472-1798311388-p1611809-9ac8f3ae",
+  "lease_until": 1798348236,
+  "pid": 1611809,
+  "reason": "signal:TERM",
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1798311388,
+  "state": "FAILED",
+  "tag": "prd-daniel-ospina-tortoise-17472",
+  "worktree": "/home/cmux/tortoise/.worktrees/prd-17472"
+}
