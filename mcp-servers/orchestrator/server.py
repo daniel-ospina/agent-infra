@@ -448,7 +448,7 @@ TOOLS: List[Dict[str, Any]] = [
     {
         "name": "owner_question",
         "description": (
-            "Unified owner-question gate (#4897/#4979): triage|submit_brief|status|remind. Guarded-domain guards + closed-schema JEV routing, brief & reminder validation with 3-part AX refusal, inline UX prototype requirement, durable receipts, loud DEGRADED_UNSCORED fallback. MUTATING (remind is read-only)."
+            "Owner gate (#4897/#4979/#4988): triage|submit_brief|status|remind. Guards+JEV, research-substance check, UX prototype, receipts, DEGRADED_UNSCORED. MUTATING (remind read-only)."
         ),
         "inputSchema": {
             "type": "object",
@@ -475,6 +475,7 @@ TOOLS: List[Dict[str, Any]] = [
                 "validation_plan": {"type": ["string", "array"]},
                 "research_and_contradiction_check": {"type": "string"},
                 "recommendation": {"type": "string"},
+                "why_human": {"type": "string"},
                 "tortoise_decision_id": {"type": "string"},
                 "state": {"type": "string", "enum": ["ANSWERED", "WITHDRAWN"]},
                 "note": {"type": "string"},
@@ -3515,7 +3516,8 @@ def _owner_question(mods: Modules, args: Dict[str, Any],
         if action == "submit_brief":
             brief = {k: args.get(k) for k in (
                 "title", "gate_type", "context", "options", "criteria", "validation_plan",
-                "research_and_contradiction_check", "recommendation", "tortoise_decision_id")}
+                "research_and_contradiction_check", "recommendation", "why_human",
+                "tortoise_decision_id")}
             payload = qt.submit_brief(
                 brief,
                 receipt_id=args.get("receipt_id") or "",

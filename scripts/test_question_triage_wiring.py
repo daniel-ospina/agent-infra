@@ -392,7 +392,10 @@ def test_turn_end_clears_marker_after_native_unpin_without_write_creds(monkeypat
             {"label": "B", "description": "Value headline",
              "analysis": "More persuasive but needs proof points."},
         ],
-        "research_and_contradiction_check": "No recorded decision applies; checked prior briefs.",
+        "research_and_contradiction_check": (
+            "No recorded decision applies. Landing headline test showed value copy lifted clicks "
+            "by 12% while plain copy scanned faster."
+        ),
         "recommendation": "Option B, because it states the customer outcome clearly.",
     }
     sub = qt.submit_brief(brief, route="HUMAN_APPROVAL", lane_id="lane-nat",
@@ -421,17 +424,20 @@ def test_skipped_tool_passive_net_catches_lossy_reminders_and_passes_status_or_g
     brief = {
         "title": "Should Goals and Work share a tab?",
         "gate_type": "decision",
-        "context": "We are redesigning phone navigation and need your call.",
+        "context": "Switching tabs on a phone resets the active filter during navigation.",
         "options": [
             {"label": "Option 1: Combine", "description": "Merge the two tabs",
              "analysis": "Keeps filters in place and saves space on phones."},
             {"label": "Option 2: Separate", "description": "Keep separate tabs",
-             "analysis": "Direct access to Work."},
+             "analysis": "Direct access to Work without leaving the current screen."},
         ],
-        "research_and_contradiction_check": "No recorded decision applies.",
+        "research_and_contradiction_check": (
+            "In the phone test, 3 of 5 people lost their place. No prior tab decision was found."
+        ),
         "recommendation": "Option 1: Combine, because people move from goals to tasks without losing filters.",
     }
-    qt.submit_brief(brief, route="HUMAN_APPROVAL", lane_id="lane-4979", store=store)
+    sub = qt.submit_brief(brief, route="HUMAN_APPROVAL", lane_id="lane-4979", store=store)
+    assert sub["refused"] is False, sub
 
     # Lossy reminder with Option 1 / Option 2 and bare recommendation bounces with suggested text.
     d1 = triage.ask_signal_detail(
@@ -454,14 +460,29 @@ def test_skipped_tool_passive_net_catches_lossy_reminders_and_passes_status_or_g
     assert d3["ask_signal"] == triage.NOT_ASKED and d3["opaque"] is False, d3
 
     # Good self-contained decision is ASKED and NOT opaque (both prose and reminder_text output).
-    good = ("Should Goals and Work share a tab? Combine them to keep filters in place and save "
-            "space on phones. Keep separate tabs for direct access to Work. I recommend combining "
-            "them because people can move from goals to tasks without losing their filters. "
-            "Reply 'Combine' or 'Keep separate'.")
+    good = ("Should Goals and Work share a tab? Switching tabs on a phone resets the active filter. "
+            "In the phone test, 3 of 5 people lost their place, and no prior tab decision was found. "
+            "Combine them to keep filters in place and save space on phones. Keep separate tabs for "
+            "direct access to Work. I recommend combining them because people can move from goals "
+            "to tasks without losing their filters. Reply 'Combine' or 'Keep separate'.")
     d4 = triage.ask_signal_detail(good, lane_id="lane-4979", store=store)
     assert d4["ask_signal"] == triage.ASKED and d4["opaque"] is False, d4
     d4_rt = triage.ask_signal_detail(qt.reminder_text(brief), lane_id="lane-4979", store=store)
     assert d4_rt["ask_signal"] == triage.ASKED and d4_rt["opaque"] is False, d4_rt
+    # Lossy reminder omitting context & evidence bounces with context/evidence failure codes.
+    lossy_ctx = ("Should Goals and Work share a tab? Combine them for simpler use. "
+                 "Keep separate for direct access. I recommend combining them because it saves space. "
+                 "Reply 'Combine' or 'Keep separate'.")
+    d4_lossy = triage.ask_signal_detail(lossy_ctx, lane_id="lane-4979", store=store)
+    assert d4_lossy["ask_signal"] == triage.ASKED and d4_lossy["opaque"] is True, d4_lossy
+    lcodes = {f["code"] for f in d4_lossy["reminder_failures"]}
+    assert "reminder_dropped_context" in lcodes and "reminder_dropped_evidence" in lcodes, lcodes
+    # Skipped-tool placeholder research claim bounces.
+    d_ph = triage.ask_signal_detail(
+        "I checked prior briefs, research done. Ready for your call on shipping this?",
+        lane_id="lane-other", store=store)
+    assert d_ph["ask_signal"] == triage.ASKED and d_ph["opaque"] is True, d_ph
+    assert "unsubstantiated_research" in {f["code"] for f in d_ph["reminder_failures"]}, d_ph
     # Live-classifier opaque verdict on terse non-ask status ("799 passed") stays NOT_ASKED/non-opaque.
     def _opaque_live_transport(url, _headers, _body, _timeout=None):
         body = json.dumps({
@@ -492,3 +513,56 @@ def test_skipped_tool_passive_net_catches_lossy_reminders_and_passes_status_or_g
     may, route = te.route_gate(row, _session(tmp_path, mixed))
     assert may is False and route.route == "user-question" and route.subcase == "opaque", route
     assert "suggested=" in route.reason, route.reason
+
+
+def test_unbriefed_tortoise_decision_caught_and_briefed_passes(monkeypatch, tmp_path):
+    _no_key(monkeypatch, tmp_path)
+    repo_fleet = os.path.join(_ROOT, "tools", "fleet")
+    if repo_fleet not in sys.path:
+        sys.path.insert(0, repo_fleet)
+    sys.modules.pop("triage", None)
+    triage = _load(os.path.join(repo_fleet, "triage.py"), "triage_4988_tortoise")
+    qt = triage.question_triage_module()
+    store = qt.ReceiptStore()
+
+    # Exact shape seen on tortoise#17416: opened pending Tortoise decision with no owner_question brief.
+    opened = (
+        "Opened Tortoise decision Event 1a2b39a2330-48ccc37ff35c "
+        "('How Tortoise cleans up hook scripts when custom hook commands exist') "
+        "to evaluate the architecture tradeoff with tortoise-decide before replacing that behavior."
+    )
+    d_open = triage.ask_signal_detail(opened, lane_id="lane-tort", store=store)
+    assert d_open["ask_signal"] == triage.ASKED and d_open["opaque"] is True, d_open
+    assert "unbriefed_tortoise_decision" in {f["code"] for f in d_open["reminder_failures"]}, d_open
+    assert d_open["refusal"]["refused"] is True and d_open["refusal"]["exact_fix"]
+
+    # Completed resolution report stays clean (not misread as an unbriefed pending decision).
+    done = "Recorded your decision 1a2b39a2330-48ccc37ff35c and merged the PR."
+    d_done = triage.ask_signal_detail(done, lane_id="lane-tort", store=store)
+    assert d_done["ask_signal"] == triage.NOT_ASKED and d_done["opaque"] is False, d_done
+
+    # Once a submitted OPEN owner_question brief carries that tortoise_decision_id, no unbriefed flag fires.
+    brief = {
+        "title": "How should Tortoise clean up custom hook commands?",
+        "gate_type": "decision",
+        "context": "Uninstall currently skips or over-matches custom shell hook commands.",
+        "options": [
+            {"label": "Option 1: Static match", "description": "Keep static shell modifier matching",
+             "analysis": "Zero shell execution risk, misses dynamic wrappers."},
+            {"label": "Option 2: Opt-in manifest", "description": "Track installed hooks in a manifest",
+             "analysis": "Exact cleanup for new installs, needs migration for older ones."},
+        ],
+        "research_and_contradiction_check": (
+            "No prior hook-cleanup decision was found. Audit of tortoise#17416, the issue tracking "
+            "custom hook script cleanup, showed static matching missed 6 wrapper patterns while "
+            "leaving custom commands untouched."
+        ),
+        "recommendation": "Option 2: Opt-in manifest, because it prevents accidental deletion of custom hooks.",
+        "why_human": "Choosing between migration effort and cleanup safety is an owner policy tradeoff.",
+        "tortoise_decision_id": "1a2b39a2330-48ccc37ff35c",
+    }
+    sub = qt.submit_brief(brief, route="TORTOISE_LIGHT", lane_id="lane-tort2", store=store)
+    assert sub["refused"] is False, sub
+    d_briefed = triage.ask_signal_detail(opened, lane_id="lane-other-lane", store=store)
+    codes = {f["code"] for f in d_briefed.get("reminder_failures") or ()}
+    assert "unbriefed_tortoise_decision" not in codes, d_briefed

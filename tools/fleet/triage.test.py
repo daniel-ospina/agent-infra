@@ -1885,13 +1885,23 @@ def leg_reminder_4979():
         ok("plain '799 passed' is not-asked",
            d_plain["ask_signal"] == triage.NOT_ASKED and d_plain["opaque"] is False, str(d_plain))
         d_good = triage.ask_signal_detail(
-            "Should Goals and Work share a tab? Combine them to keep filters in place and save "
-            "space on phones. Keep separate tabs for direct access to Work. I recommend combining "
-            "them because people can move from goals to tasks without losing their filters. "
-            "Reply 'Combine' or 'Keep separate'.",
+            "Should Goals and Work share a tab? Switching tabs on a phone resets the active filter. "
+            "In the phone test, 3 of 5 people lost their place, and no prior tab decision was found. "
+            "Combine them to keep filters in place and save space on phones. Keep separate tabs for "
+            "direct access to Work. I recommend combining them because people can move from goals "
+            "to tasks without losing their filters. Reply 'Combine' or 'Keep separate'.",
             context="lane last turn")
         ok("good self-contained decision is asked and not opaque",
            d_good["ask_signal"] == triage.ASKED and d_good["opaque"] is False, str(d_good))
+        d_tort = triage.ask_signal_detail(
+            "Opened Tortoise decision Event 1a2b39a2330-48ccc37ff35c to evaluate the architecture "
+            "tradeoff with tortoise-decide before replacing that behavior.",
+            context="lane last turn")
+        ok("unbriefed Tortoise decision is asked+opaque",
+           d_tort["ask_signal"] == triage.ASKED and d_tort["opaque"] is True
+           and any(f["code"] == "unbriefed_tortoise_decision"
+                   for f in d_tort.get("reminder_failures") or ()),
+           str(d_tort))
 
 
 LEGS = (

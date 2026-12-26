@@ -20,9 +20,9 @@ into the orchestrator MCP server in `mcp-servers/orchestrator/server.py`.
 | action | what it does |
 |---|---|
 | `triage` | deterministic Layer 1 guards (hard paths, surface-membership refinement, trivial-ask & routine bug/cleanup auto-dispatch fast path, spend/destructive flags, mechanical jargon lint) + Layer 2 closed-schema JEV triage -> a route, guarded flags, human gate, required workflow, and durable `OPEN` receipt |
-| `submit_brief` | Stage 2 for routes reaching Daniel: structured Decision Brief -> mechanical linter (including local-only prototype rejection) -> structural classifier -> formatted brief + compact `reminder_text` + inline UX prototype metadata + `OPEN` receipt, or a 3-part AX refusal (`refused`, `exact_failures`, `exact_fix`) |
+| `submit_brief` | Stage 2 for routes reaching Daniel: structured Decision Brief -> mechanical linter (jargon, local-only prototype rejection, and `#4988` pre-question research substance: prior-decision outcome, checkable evidence + finding, option implications, recommendation reason, `why_human`) -> structural classifier (incl. `lacks_substantiated_research_or_human_rationale`) -> formatted brief + compact `reminder_text` (preserving `Context:`, `Evidence:`, and `Why your call:`) + inline UX prototype metadata + `OPEN` receipt, or a 3-part AX refusal (`refused`, `exact_failures`, `exact_fix`, plus `return_to_agent=true` / `next_action="research_and_resubmit"` / `human_gate_preserved=true` on research gaps) |
 | `status` | read receipts by `receipt_id`, `issue_ref`, or `lane_id`; transition `OPEN` -> `ANSWERED` or `WITHDRAWN` |
-| `remind` | Stage 4 (read-only): return a compact, self-contained phone-sized reminder for one unambiguous `OPEN` submitted human-gate receipt (never guesses on ambiguity; refuses resolved/stale/ineligible receipts; preserves `criteria_check` criteria and validation plan), or validate a caller-supplied `message` and suggest the full replacement when lossy |
+| `remind` | Stage 4 (read-only): return a compact, self-contained phone-sized reminder for one unambiguous `OPEN` submitted human-gate receipt (never guesses on ambiguity; refuses resolved/stale/ineligible receipts; preserves `Context:`, `Evidence:`, `Why your call:`, and `criteria_check` criteria and validation plan), or validate a caller-supplied `message` and suggest the full replacement when lossy |
 
 ## Routes
 
@@ -139,6 +139,36 @@ Therefore `#4979` enforces the outbound contract across four layers we own insid
 A provider that skips every tool call can still emit one bad message before the passive post-turn
 safety net catches and bounces it; closing that remaining gap synchronously would require a
 pre-send filter in the external T3 Code host binary itself.
+
+## Pre-question research substance & Tortoise bypass audit (`#4988`)
+
+Placeholder claims (`"checked"`, `"Research done."`), bare URLs, bare classifier scores, or long
+filler prose without a finding no longer pass `submit_brief` — with or without a live classifier:
+- `triage` attaches `pre_brief_requirements` on Daniel-reaching routes.
+- `evaluate_research_substance` checks **positive compositional structure** (no keyword blacklist):
+  (1) a prior-decision/contradiction target **plus** explicit outcome (`no` / `not found` /
+  `applies` / `conflicts` / `reopens` / `decided` / `requires`), and (2) a primary evidence anchor
+  (quantitative observation, internal test/eval/code/issue artifact, or named external standard/doc,
+  after stripping URLs and classifier scores) **plus** substantive finding prose beyond meta-status
+  assertions (`validation_plan` counts for empirical evidence on `criteria_check`).
+- `lint_brief` also enforces `insufficient_context`, `missing_option_implications`,
+  `recommendation_missing_reason`, `asks_owner_to_research`, and `missing_human_judgment_reason`
+  (optional `why_human` field; guarded/approval/reopen/criteria_check/UX routes preserve their
+  safety hold). Refusals return `return_to_agent=true`, `next_action="research_and_resubmit"`,
+  `next_route="RESEARCH_SOTA"`, and `human_gate_preserved=true` — **before** touching T3 (`unsnooze`,
+  `pin`, `mark_unread`).
+- Stage 2 `BRIEF_QUESTIONS` adds defect noul `lacks_substantiated_research_or_human_rationale`.
+- `reminder_text` preserves `Context:`, `Evidence:`, and optional `Why your call:` alongside options,
+  tradeoffs, recommendation + reason, replies, and UX prototype hints; `lint_reminder` flags
+  `reminder_dropped_context`, `reminder_dropped_evidence`, `reminder_dropped_human_rationale`, and
+  standalone `unsubstantiated_research` on skipped-tool asks.
+- **Tortoise decision bypass boundary (`tortoise#17416`):** external `tortoise_record_decision` MCP
+  writes live in the Tortoise server, so an agent can open a bare pending `:Event` (e.g.
+  `1a2b39a2330-48ccc37ff35c` with zero linked options) without calling `owner_question`. Inside
+  `agent-infra`, `extract_tortoise_decision_ids`, `is_unbriefed_tortoise_decision_text`, and
+  `audit_unbriefed_tortoise_decisions` detect unbriefed/empty pending Tortoise decisions, and
+  `tools/fleet/triage.py` matches OPEN briefs by `tortoise_decision_id` and bounces unbriefed
+  pending Tortoise announcements with a 3-part AX refusal (`unbriefed_tortoise_decision`).
 
 **Fail-loud human-gate audit (`#4962`):** every `scripts/turn-end.py` tick audits all `OPEN`
 submitted `human_gate=true` receipts tied to a local T3 thread (`t3_thread_id`, or a `lane_id`
