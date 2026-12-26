@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/w3-dmeer-1907.log"
+    },
+    {
+      "kind": "branch",
+      "value": "feat/1907-follower-first-reply-engine"
+    },
+    {
+      "kind": "sha",
+      "value": "99c264c34aa7694ca00e647952cafacfe7fd200d"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/DMeer/.worktrees/w3-dmeer-1907"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 4200,
+  "duration_s": 3605,
+  "ended_at": 1798276096,
+  "exit_code": 143,
+  "heartbeat_at": 1798276096,
+  "host": "pi-cell-3",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-3.kbg-w3-dmeer-1907-1798272491-p3430292-513ef58a",
+  "lease_until": 1798280296,
+  "pid": 3430292,
+  "reason": "bound:exceeded-wallclock",
+  "repo": "daniel-ospina/DMeer",
+  "schema": 1,
+  "started_at": 1798272491,
+  "state": "FAILED",
+  "tag": "w3-dmeer-1907",
+  "worktree": "/home/cmux/DMeer/.worktrees/w3-dmeer-1907"
+}
