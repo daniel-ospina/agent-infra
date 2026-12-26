@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/w2-dmeer-1906.log"
+    },
+    {
+      "kind": "branch",
+      "value": "feat/1906-tier1-sqlite-corpus-workspaces"
+    },
+    {
+      "kind": "sha",
+      "value": "cffb0bc60d310bfd6278b9104a9f301e24e1ae2e"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/DMeer/.worktrees/w2-dmeer-1906"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 4200,
+  "duration_s": 2005,
+  "ended_at": 1798264471,
+  "exit_code": 0,
+  "heartbeat_at": 1798264471,
+  "host": "pi-cell-4",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-4.kbg-w2-dmeer-1906-1798262466-p1850924-7787c006",
+  "lease_until": 1798268671,
+  "pid": 1850924,
+  "reason": null,
+  "repo": "daniel-ospina/DMeer",
+  "schema": 1,
+  "started_at": 1798262466,
+  "state": "DONE",
+  "tag": "w2-dmeer-1906",
+  "worktree": "/home/cmux/DMeer/.worktrees/w2-dmeer-1906"
+}
