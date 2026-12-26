@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/logs/lane-3029.log"
+    },
+    {
+      "kind": "branch",
+      "value": "feat/3029-tm"
+    },
+    {
+      "kind": "sha",
+      "value": "fddc1a79c1faf6f7f8baf5a616ed4f4f0bc92f9b"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/tm-3029"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 716,
+  "ended_at": 1798247817,
+  "exit_code": 0,
+  "heartbeat_at": 1798247817,
+  "host": "pi-cell-5",
+  "issue": 3029,
+  "kind": "lane",
+  "lane_id": "pi-cell-5.klane-3029-1798247101-p2738325-5ab696af",
+  "lease_until": 1798284417,
+  "pid": 2738325,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1798247101,
+  "state": "DONE",
+  "tag": "3029",
+  "worktree": "/home/cmux/tortoise/.worktrees/tm-3029"
+}
