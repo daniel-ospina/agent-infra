@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/fix-tortoise-hosted-40-c3.log"
+    },
+    {
+      "kind": "branch",
+      "value": "feat/39-multistack-entity-unification"
+    },
+    {
+      "kind": "sha",
+      "value": "1448e2359f827da24edb85840d8e9ff4e897450b"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise-hosted/.worktrees/w6-tortoise-hosted-39"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 4200,
+  "duration_s": 279,
+  "ended_at": 1798278539,
+  "exit_code": 0,
+  "heartbeat_at": 1798278539,
+  "host": "pi-cell-2",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "pi-cell-2.kprfix-fix-tortoise-hosted-40-c3-1798278260-p1609570-1db201a4",
+  "lease_until": 1798282739,
+  "pid": 1609570,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise-hosted",
+  "schema": 1,
+  "started_at": 1798278260,
+  "state": "DONE",
+  "tag": "fix-tortoise-hosted-40-c3",
+  "worktree": "/home/cmux/tortoise-hosted/.worktrees/w6-tortoise-hosted-39"
+}
