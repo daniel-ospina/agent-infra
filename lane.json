@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/fix-premise-labs-667.log"
+    },
+    {
+      "kind": "branch",
+      "value": "feat/665-b2b-funnel-attribution-playbook"
+    },
+    {
+      "kind": "sha",
+      "value": "a4671dfb0f17901e80d11cbd0da83962bd20b70b"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/premise-labs/.worktrees/w1-premise-labs-665"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 4200,
+  "duration_s": 559,
+  "ended_at": 1798267061,
+  "exit_code": 0,
+  "heartbeat_at": 1798267061,
+  "host": "pi-cell-5",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "pi-cell-5.kprfix-fix-premise-labs-667-1798266502-p1388037-3e95e704",
+  "lease_until": 1798271261,
+  "pid": 1388037,
+  "reason": null,
+  "repo": "daniel-ospina/premise-labs",
+  "schema": 1,
+  "started_at": 1798266502,
+  "state": "DONE",
+  "tag": "fix-premise-labs-667",
+  "worktree": "/home/cmux/premise-labs/.worktrees/w1-premise-labs-665"
+}
