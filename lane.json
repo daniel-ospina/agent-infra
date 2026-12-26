@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/fix-dmeer-1910-c2.log"
+    },
+    {
+      "kind": "branch",
+      "value": "feat/1906-tier1-sqlite-corpus-workspaces"
+    },
+    {
+      "kind": "sha",
+      "value": "7f10aa5c33bc26fe50e08dd43ecbe0ce91ac0a3e"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/DMeer/.worktrees/w2-dmeer-1906"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 4200,
+  "duration_s": 214,
+  "ended_at": 1798268575,
+  "exit_code": 0,
+  "heartbeat_at": 1798268575,
+  "host": "pi-cell-4",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "pi-cell-4.kprfix-fix-dmeer-1910-c2-1798268361-p3153284-835907a8",
+  "lease_until": 1798272775,
+  "pid": 3153284,
+  "reason": null,
+  "repo": "daniel-ospina/DMeer",
+  "schema": 1,
+  "started_at": 1798268361,
+  "state": "DONE",
+  "tag": "fix-dmeer-1910-c2",
+  "worktree": "/home/cmux/DMeer/.worktrees/w2-dmeer-1906"
+}
