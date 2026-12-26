@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/prd-daniel-ospina-tortoise-17448.log"
+    },
+    {
+      "kind": "branch",
+      "value": "feat/17427-capacity-census-tripwire"
+    },
+    {
+      "kind": "sha",
+      "value": "b45cb6ecdb1a4e70ca2e5290525dedbeabb08bd8"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/prd-17448"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 81,
+  "ended_at": 1798258692,
+  "exit_code": 143,
+  "heartbeat_at": 1798258692,
+  "host": "pi-cell-3",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-3.kbg-prd-daniel-ospina-tortoise-17448-1798258611-p3001403-0f4e990c",
+  "lease_until": 1798295292,
+  "pid": 3001403,
+  "reason": "signal:TERM",
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1798258611,
+  "state": "FAILED",
+  "tag": "prd-daniel-ospina-tortoise-17448",
+  "worktree": "/home/cmux/tortoise/.worktrees/prd-17448"
+}
