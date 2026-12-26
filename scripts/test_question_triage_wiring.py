@@ -361,3 +361,49 @@ def test_question_triage_resolves_from_farmed_scripts_on_farm_only_box(monkeypat
     monkeypatch.setattr(te, "_HERE", str(farm_scripts))
     monkeypatch.setattr(te, "SCRIPTS", str(farm_scripts))
     assert te._load_question_triage_for_audit() is not None
+
+
+def test_turn_end_clears_marker_after_native_unpin_without_write_creds(monkeypatch, tmp_path):
+    _no_key(monkeypatch, tmp_path)
+    te, qt = _load_turn_end_audit(monkeypatch)
+    monkeypatch.setattr(te, "STATE", str(tmp_path / "state"))
+    monkeypatch.setattr(te, "log", lambda *a, **k: None)
+    store = qt.ReceiptStore()
+    state = {"mcp:nat": True}
+
+    class _NoWriteReadback:
+        def context(self):
+            return {"thread_id": "mcp:nat", "in_t3_thread": True, "mcp_configured": False}
+
+        def organize(self, action, thread_id=None):
+            raise AssertionError("must not call organize without write connection")
+
+        def thread_pinned(self, tid):
+            return state.get(tid), None
+
+    client = _NoWriteReadback()
+    brief = {
+        "title": "Choose the pricing page layout",
+        "gate_type": "approval",
+        "context": "We are rewriting the pricing page headline and want your approval on the wording.",
+        "options": [
+            {"label": "A", "description": "Plain headline",
+             "analysis": "Easier to scan but less distinctive."},
+            {"label": "B", "description": "Value headline",
+             "analysis": "More persuasive but needs proof points."},
+        ],
+        "research_and_contradiction_check": "No recorded decision applies; checked prior briefs.",
+        "recommendation": "Option B, because it states the customer outcome clearly.",
+    }
+    sub = qt.submit_brief(brief, route="HUMAN_APPROVAL", lane_id="lane-nat",
+                          store=store, t3_client=client)
+    qt.status(receipt_id=sub["receipt_id"], state="ANSWERED", store=store, t3_client=client)
+    res1 = te.check_open_human_gates(t3_client=client)
+    assert res1["ok"] is False
+    marker = tmp_path / "state" / "human-gate-unpinned.json"
+    assert marker.exists()
+    state["mcp:nat"] = False
+    res2 = te.check_open_human_gates(t3_client=client)
+    assert res2["ok"] is True and res2["violations"] == [], res2
+    assert not marker.exists()
+    assert store.get(sub["receipt_id"])["t3_unpin_pending"] is False

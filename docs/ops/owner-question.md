@@ -75,6 +75,24 @@ holds the code and reasoning (do not route T3 lane questions into detached hidde
    keeping `t3_surface.ok=true`); on any unsnooze, pin, or other mark-unread failure the payload
    carries `t3_surface.ok=false` + `error` and the MCP call returns an error — never silently
    unpinned.
+
+   **Native organizer fallback (`#4980`).** When the local producer has a known thread id but no
+   T3 MCP write connection (e.g. a Mac T3 Antigravity lane where T3 Code did not inject
+   `T3_MCP_URL` / `T3_MCP_BEARER_TOKEN` into the orchestrator MCP server process — the `t3` CLI
+   has no `pin`/`organize` subcommand, so writes are MCP-only), `submit_brief` still saves the
+   brief (`refused=false`) and returns MCP `isError=true` with `t3_surface.native_action_required`,
+   `ok=false`, `pinned=false`, and the exact built-in `t3_thread_organize` calls (`unsnooze`, `pin`,
+   best-effort `mark_unread`) plus a `t3_thread_list` readback (`expect.pinned=true`). **Do not
+   re-submit the brief** — the lane executes the native organize calls and verifies the readback
+   before treating the gate as surfaced. `audit_open_human_gates` reads live pin state (HTTP or
+   `t3` CLI) and, once it confirms `pinned=true` on a still-`OPEN` receipt (re-read before saving
+   so a concurrent answer is never clobbered), self-heals `t3_surface` to `pinned=true` /
+   `native=true`. `status` probes live pin state when the stored surface was `native_action_required`
+   or failed, lists **all** pinned threads in `native_action_required.actions` when write access is
+   absent, keeps `keep_pinned` intact while another gate is open, and fails closed on unconfirmed
+   readback. `audit_open_human_gates` reads live pin state *before* checking write access in the
+   pending-unpin loop, clearing `t3_unpin_pending` (and `human-gate-unpinned.json`) cleanly once
+   native unpin reads back `pinned=false` while preserving concurrent `resolution_note`/state updates.
 2. After Daniel answers, transition the receipt to `ANSWERED` (or `WITHDRAWN`) via
    `owner_question(action="status", receipt_id=..., state="ANSWERED")`. The tool auto-unpins
    only when no other `OPEN` submitted `human_gate=true` receipt remains on that lane/thread;

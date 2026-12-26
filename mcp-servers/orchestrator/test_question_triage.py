@@ -863,7 +863,7 @@ def test_submit_brief_promotes_human_gate_on_revisit_reopen_receipt(tmp_path):
 class _FakeT3Client:
     def __init__(self, thread_id="mcp:11111111-1111-1111-1111-111111111111", pinned=False,
                  unsnooze_error=None, pin_error=None, unpin_error=None, unread_error=None,
-                 probe_error=None, force_pinned=None):
+                 probe_error=None, force_pinned=None, mcp_configured=True):
         self.thread_id = thread_id
         self.pinned = pinned
         self.unsnooze_error = unsnooze_error
@@ -872,11 +872,13 @@ class _FakeT3Client:
         self.unread_error = unread_error
         self.probe_error = probe_error
         self.force_pinned = force_pinned
+        self.mcp_configured = mcp_configured
         self.calls = []
 
     def context(self):
         return {"thread_id": self.thread_id, "in_t3_thread": bool(self.thread_id),
-                "mcp_configured": True, "mcp_url": "http://127.0.0.1:3773/mcp"}
+                "mcp_configured": self.mcp_configured,
+                "mcp_url": "http://127.0.0.1:3773/mcp" if self.mcp_configured else ""}
 
     def organize(self, action, thread_id=None):
         self.calls.append((action, thread_id))
@@ -1010,6 +1012,260 @@ def test_submit_brief_tolerates_run1_mark_unread_error_and_fails_loud_otherwise(
     assert res2["t3_surface"]["ok"] is False
     assert res2["t3_surface"]["error"].startswith("T3_MARK_UNREAD_FAILED:"), res2["t3_surface"]
     assert res2["error"] == res2["t3_surface"]["error"]
+
+
+def test_submit_brief_native_organizer_required_when_no_write_connection(tmp_path):
+    """#4980: a thread with a known id but no local T3 MCP write connection must request the
+    built-in organizer action (never falsely report pinned) and never attempt a doomed organize."""
+    no_conn = _FakeT3Client(mcp_configured=False)
+    store = _store(tmp_path)
+    res = qt.submit_brief(_t3_valid_brief(), route="HUMAN_APPROVAL",
+                          store=store, t3_client=no_conn)
+    assert res["refused"] is False
+    surface = res["t3_surface"]
+    assert surface["applicable"] is True and surface["ok"] is False, surface
+    assert surface["pinned"] is False and surface["unsnoozed"] is False
+    assert surface["reason"] == "no-local-t3-write-connection", surface
+    assert surface["error"].startswith("T3_NATIVE_ORGANIZER_REQUIRED:"), surface
+    assert res["error"] == surface["error"]
+    native = surface["native_action_required"]
+    assert native["tool"] == "t3_thread_organize"
+    assert native["thread_id"] == no_conn.thread_id
+    assert [a["action"] for a in native["actions"]] == ["unsnooze", "pin", "mark_unread"]
+    assert native["verify"]["tool"] == "t3_thread_list"
+    assert native["verify"]["expect"]["pinned"] is True
+    assert no_conn.calls == [], "must not attempt organize without a write connection"
+    saved = store.get(res["receipt_id"])
+    assert saved["t3_surface"]["native_action_required"]["tool"] == "t3_thread_organize"
+    assert saved["t3_surface"]["pinned"] is False
+
+
+def test_status_unpin_native_organizer_required_when_no_write_connection(tmp_path):
+    """#4980: last-gate unpin must also request the native action when the write path is gone,
+    and mark the receipt unpin-pending so the audit retries after the native unpin."""
+    client = _FakeT3Client()
+    store = _store(tmp_path)
+    a = qt.submit_brief(_t3_valid_brief(), route="HUMAN_APPROVAL", lane_id="lane-1",
+                        store=store, t3_client=client)
+    assert a["t3_surface"]["pinned"] is True
+    client.mcp_configured = False
+    client.calls.clear()
+    res = qt.status(receipt_id=a["receipt_id"], state="ANSWERED",
+                    store=store, t3_client=client)
+    assert res["updated"] is True
+    surface = res["t3_surface"]
+    assert surface["action"] == "unpin" and surface["ok"] is False, surface
+    assert surface["error"].startswith("T3_NATIVE_ORGANIZER_REQUIRED:"), surface
+    assert surface["native_action_required"]["actions"] == [
+        {"action": "unpin", "threadId": client.thread_id}]
+    assert surface["native_action_required"]["verify"]["expect"]["pinned"] is False
+    saved = store.get(a["receipt_id"])
+    assert saved["t3_unpin_pending"] is True
+    assert saved["t3_unpin_pending_threads"] == [client.thread_id]
+
+
+def test_audit_self_heals_verified_native_pin(tmp_path):
+    """#4980: once the lane pinned natively and the local producer can read it back (pinned=true),
+    the audit records the verified surface so the receipt no longer reads unpinned and the later
+    last-gate unpin works. This records pinned=true ONLY on a confirmed readback (no false success)."""
+    no_conn = _FakeT3Client(mcp_configured=False)
+    store = _store(tmp_path)
+    a = qt.submit_brief(_t3_valid_brief(), route="HUMAN_APPROVAL", lane_id="lane-1",
+                        store=store, t3_client=no_conn)
+    saved = store.get(a["receipt_id"])
+    assert saved["t3_surface"]["pinned"] is False
+    assert saved["t3_surface"]["native_action_required"]
+
+    # Now the connection is restored and the thread reads back pinned (the lane pinned natively).
+    healed = _FakeT3Client(pinned=True)
+    audit = qt.audit_open_human_gates(store=store, t3_client=healed)
+    assert audit["ok"] is True and audit["violations"] == [], audit
+    updated = store.get(a["receipt_id"])
+    assert updated["t3_surface"]["pinned"] is True
+    assert updated["t3_surface"]["native"] is True
+    assert updated["t3_surface"]["ok"] is True
+    assert "native_action_required" not in updated["t3_surface"]
+
+    # The self-healed surface then lets the normal last-gate unpin fire.
+    healed.calls.clear()
+    last = qt.status(receipt_id=a["receipt_id"], state="ANSWERED",
+                     store=store, t3_client=healed)
+    assert last["t3_surface"]["action"] == "unpin"
+    assert last["t3_surface"]["ok"] is True
+    assert ("unpin", healed.thread_id) in healed.calls
+
+
+def test_audit_does_not_self_heal_unconfirmed_readback(tmp_path):
+    """#4980: an unconfirmed readback (pinned=None) is never recorded as a pin — the audit stays
+    loud and the receipt keeps its native_action_required request."""
+    no_conn = _FakeT3Client(mcp_configured=False)
+    store = _store(tmp_path)
+    a = qt.submit_brief(_t3_valid_brief(), route="HUMAN_APPROVAL", lane_id="lane-1",
+                        store=store, t3_client=no_conn)
+    saved = store.get(a["receipt_id"])
+    assert saved["t3_surface"]["pinned"] is False
+
+    unconfirmed = _FakeT3Client(force_pinned=None, probe_error="local T3 unreachable")
+    audit = qt.audit_open_human_gates(store=store, t3_client=unconfirmed)
+    assert audit["ok"] is False
+    assert audit["violations"][0]["reason"] == "unconfirmed"
+    updated = store.get(a["receipt_id"])
+    assert updated["t3_surface"]["pinned"] is False
+    assert updated["t3_surface"]["native_action_required"]  # not falsely cleared
+
+
+@pytest.mark.parametrize("terminal", ["ANSWERED", "WITHDRAWN"])
+@pytest.mark.parametrize("audit_before_close", [False, True])
+def test_native_pin_then_close_without_write_connection(tmp_path, terminal, audit_before_close):
+    store = _store(tmp_path)
+    client = _FakeT3Client(mcp_configured=False)
+    result = qt.submit_brief(_t3_valid_brief(), route="HUMAN_APPROVAL",
+                             lane_id="lane-1", store=store, t3_client=client)
+    assert result["t3_surface"]["native_action_required"]
+    rid = result["receipt_id"]
+    client.pinned = True  # lane used the built-in T3 organizer
+    if audit_before_close:
+        assert qt.audit_open_human_gates(store=store, t3_client=client)["ok"]
+    response = qt.status(receipt_id=rid, state=terminal, store=store, t3_client=client)
+    assert response["updated"]
+    native = response["t3_surface"].get("native_action_required", {})
+    assert {"action": "unpin", "threadId": client.thread_id} in native.get("actions", [])
+    client.pinned = False  # native action succeeded, readback available
+    audit = qt.audit_open_human_gates(store=store, t3_client=client)
+    assert audit["ok"], audit["violations"]
+    assert not store.get(rid).get("t3_unpin_pending")
+    assert not store.get(rid)["t3_surface"].get("native_action_required")
+    assert store.get(rid)["state"] == terminal
+
+
+def test_native_unpin_multi_thread_and_partial_clear(tmp_path):
+    class _MultiT3Client:
+        def __init__(self, thread_id, state):
+            self.thread_id = thread_id
+            self.state = state
+            self.calls = []
+
+        def context(self):
+            return {"thread_id": self.thread_id, "in_t3_thread": bool(self.thread_id),
+                    "mcp_configured": False, "mcp_url": ""}
+
+        def organize(self, action, thread_id=None):
+            self.calls.append((action, thread_id))
+            raise AssertionError("must not call organize without write connection")
+
+        def thread_pinned(self, tid):
+            if tid not in self.state:
+                return None, "missing"
+            return self.state[tid], None
+
+    state = {"mcp:thread-a": True, "mcp:thread-b": True}
+    store = _store(tmp_path)
+    ca = _MultiT3Client("mcp:thread-a", state)
+    cb = _MultiT3Client("mcp:thread-b", state)
+    a = qt.submit_brief(_t3_valid_brief(), route="HUMAN_APPROVAL", lane_id="lane-multi",
+                        store=store, t3_client=ca)
+    b = qt.submit_brief(_t3_valid_brief(), route="HUMAN_APPROVAL", lane_id="lane-multi",
+                        store=store, t3_client=cb)
+    # Closing the first gate keeps the thread pinned while the second stays OPEN.
+    first = qt.status(receipt_id=a["receipt_id"], state="ANSWERED", store=store, t3_client=ca)
+    assert first["t3_surface"]["action"] == "keep_pinned"
+    assert first["t3_surface"]["pinned"] is True
+    # Closing the last gate requests native unpin for BOTH threads.
+    last = qt.status(receipt_id=b["receipt_id"], state="ANSWERED", store=store, t3_client=cb)
+    assert last["t3_surface"]["ok"] is False
+    native = last["t3_surface"]["native_action_required"]
+    assert native["thread_ids"] == ["mcp:thread-b", "mcp:thread-a"]
+    assert [x["threadId"] for x in native["actions"]] == ["mcp:thread-b", "mcp:thread-a"]
+    # Unpin only one thread: audit must stay loud and narrow native_action_required to thread-a.
+    state["mcp:thread-b"] = False
+    audit1 = qt.audit_open_human_gates(store=store, t3_client=cb)
+    assert audit1["ok"] is False
+    assert [v["thread_id"] for v in audit1["violations"]] == ["mcp:thread-a"]
+    saved_b = store.get(b["receipt_id"])
+    assert saved_b["t3_unpin_pending"] is True
+    assert saved_b["t3_surface"]["native_action_required"]["thread_ids"] == ["mcp:thread-a"]
+    # Unpin the second thread: audit clears cleanly.
+    state["mcp:thread-a"] = False
+    audit2 = qt.audit_open_human_gates(store=store, t3_client=cb)
+    assert audit2["ok"] is True and audit2["violations"] == [], audit2
+    saved_b2 = store.get(b["receipt_id"])
+    assert saved_b2["t3_unpin_pending"] is False
+    assert saved_b2["t3_surface"]["native"] is True
+    assert "native_action_required" not in saved_b2["t3_surface"]
+
+
+def test_native_close_unconfirmed_readback_fails_closed(tmp_path):
+    store = _store(tmp_path)
+    client = _FakeT3Client(mcp_configured=False)
+    res = qt.submit_brief(_t3_valid_brief(), route="HUMAN_APPROVAL", lane_id="lane-unc",
+                          store=store, t3_client=client)
+    rid = res["receipt_id"]
+    client.probe_error = "t3 CLI unreachable"
+    closed = qt.status(receipt_id=rid, state="ANSWERED", store=store, t3_client=client)
+    assert closed["t3_surface"]["ok"] is False
+    assert closed["t3_surface"]["error"].startswith("T3_NATIVE_ORGANIZER_REQUIRED:")
+    assert store.get(rid)["t3_unpin_pending"] is True
+    audit = qt.audit_open_human_gates(store=store, t3_client=client)
+    assert audit["ok"] is False and audit["violations"][0]["reason"] == "unconfirmed"
+
+
+def test_audit_does_not_overwrite_concurrent_answer_or_note(tmp_path):
+    store = _store(tmp_path)
+    no_conn = _FakeT3Client(mcp_configured=False)
+    res = qt.submit_brief(_t3_valid_brief(), route="HUMAN_APPROVAL", lane_id="lane-race",
+                          store=store, t3_client=no_conn)
+    rid = res["receipt_id"]
+
+    class _ConcurrentAnswerClient(_FakeT3Client):
+        def thread_pinned(self, thread_id):
+            # Simulate a concurrent ANSWERED transition arriving during the probe.
+            qt.status(receipt_id=rid, state="ANSWERED", note="owner replied Combine",
+                      store=store, t3_client=_FakeT3Client(mcp_configured=False, pinned=True))
+            return True, None
+
+    qt.audit_open_human_gates(store=store, t3_client=_ConcurrentAnswerClient(mcp_configured=False))
+    after = store.get(rid)
+    assert after["state"] == "ANSWERED"
+    assert after["resolution_note"] == "owner replied Combine"
+
+    class _ConcurrentNoteClient(_FakeT3Client):
+        def thread_pinned(self, thread_id):
+            cur = store.get(rid)
+            cur["resolution_note"] = "newer owner note"
+            store.save(cur)
+            return False, None
+
+    audit = qt.audit_open_human_gates(store=store, t3_client=_ConcurrentNoteClient(mcp_configured=False))
+    assert audit["ok"] is True, audit
+    after2 = store.get(rid)
+    assert after2["t3_unpin_pending"] is False
+    assert after2["resolution_note"] == "newer owner note"
+    assert "native_action_required" not in after2["t3_surface"]
+
+
+def test_audit_self_heals_historical_failed_pin_on_confirmed_readback(tmp_path):
+    store = _store(tmp_path)
+    rec = store.create({
+        "receipt_id": "r-hist-4980", "state": "OPEN", "human_gate": True,
+        "brief_submitted": True, "brief_text": "brief", "lane_id": "lane-hist",
+        "t3_thread_id": "mcp:hist-4980",
+        "t3_surface": {"applicable": True, "ok": False, "thread_id": "mcp:hist-4980",
+                       "unsnoozed": False, "pinned": False, "marked_unread": False,
+                       "error": "T3_UNSNOOZE_FAILED: T3 MCP is not configured on this host"},
+    })
+    reader = _FakeT3Client(thread_id="mcp:hist-4980", mcp_configured=False, pinned=True)
+    audit = qt.audit_open_human_gates(store=store, t3_client=reader)
+    assert audit["ok"] is True and audit["violations"] == [], audit
+    healed = store.get(rec["receipt_id"])
+    assert healed["t3_surface"]["pinned"] is True
+    assert healed["t3_surface"]["native"] is True
+    assert healed["t3_surface"]["ok"] is True
+    closed = qt.status(receipt_id=rec["receipt_id"], state="ANSWERED", store=store, t3_client=reader)
+    assert closed["t3_surface"]["error"].startswith("T3_NATIVE_ORGANIZER_REQUIRED:")
+    reader.pinned = False
+    audit2 = qt.audit_open_human_gates(store=store, t3_client=reader)
+    assert audit2["ok"] is True and audit2["violations"] == [], audit2
+    assert store.get(rec["receipt_id"])["t3_unpin_pending"] is False
 
 
 def test_status_unpins_on_last_answer_or_withdraw_and_keeps_pinned_while_other_open(tmp_path):
