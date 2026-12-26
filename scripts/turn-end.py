@@ -637,9 +637,13 @@ def _ax_bounce_text(lane: str, refusal: dict) -> str:
                                      f.get("message") or f))
         else:
             lines.append(str(f))
-    return ("[owner_question BOUNCE] refused=true. exact_failures=%s. exact_fix=%s"
-            % ("; ".join(lines) or "opaque/unclassifiable question",
-               refusal.get("exact_fix") or "Add plain context, defined options, research and a recommendation."))
+    msg = ("[owner_question BOUNCE] refused=true. exact_failures=%s. exact_fix=%s"
+           % ("; ".join(lines) or "opaque/unclassifiable question",
+              refusal.get("exact_fix") or "Add plain context, defined options, research and a recommendation."))
+    suggested = refusal.get("suggested")
+    if suggested:
+        msg += " suggested=%s" % suggested
+    return msg
 
 
 def route_gate(row, session_path=None):
@@ -666,7 +670,8 @@ def route_gate(row, session_path=None):
     if (_triage is not None and hasattr(_triage, "ask_signal_detail")
             and os.environ.get("ORCH_QUESTION_TRIAGE_PASSIVE", "1") != "0"):
         try:
-            detail = _triage.ask_signal_detail(last_text, context="lane last turn")
+            detail = _triage.ask_signal_detail(
+                last_text, context="lane last turn", lane_id=row.get("lane") or "")
         except Exception as exc:                                   # noqa: BLE001
             log(f"WARN question triage passive net failed ({type(exc).__name__}: {exc}) — "
                 f"falling back to mechanical asks_owner")

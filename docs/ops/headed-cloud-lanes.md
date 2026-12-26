@@ -83,11 +83,18 @@ preamble to the prompt sent on stdin (never mutating the brief on disk) and reco
    mid-turn** — T3 `0.1.16` aborts active provider streams on `archive` (`Error: Thread archived.`).
 2. Keep subagents/reviewers internal (`task`/`subagent`); never spawn child T3 threads.
 3. Pop up ONLY when a genuine owner question passes `orchestrator:owner_question` (`triage` then
-   `submit_brief`): `submit_brief` itself auto-unsnoozes + pins on the cell's local T3 MCP (and
-   tolerates T3's run-1 `"has no completed run to mark unread"` rejection while marking unread on
-   run >= 2; `#4975`), then post the formatted Decision Brief and wait for Daniel's reply.
-4. Once Daniel replies, mark the receipt `ANSWERED`, call `unpin` + `snooze` (fresh UTC `+24h`
-   `snoozedUntil`), and continue.
+   `submit_brief`; automatically dispatch routine bugs/filing/cleanup/engineering test strategy
+   with deduplication instead of asking). For UI/UX choices, run `html_preview` (~390px) +
+   `html_render` inline in this thread before asking (no desktop-file links/placeholders; preview
+   interactions cannot count as approval). `submit_brief` itself auto-unsnoozes + pins on the
+   cell's local T3 MCP (tolerating T3's run-1 `"has no completed run to mark unread"` rejection
+   while marking unread on run >= 2; `#4975`), or emits `T3_NATIVE_ORGANIZER_REQUIRED` when write
+   credentials are absent (`#4980`). Post a single phone-sized self-contained brief (preserving
+   `criteria_check` criteria and validation plan) and wait for Daniel's reply.
+4. Keep background progress/status updates separate and quiet. On scheduled wakes or follow-ups for
+   an OPEN gate, call `owner_question(action="remind", receipt_id=...)` and reuse its compact
+   self-contained message (`#4979`). Once Daniel replies, mark the receipt `ANSWERED`, call
+   `unpin` + `snooze` (fresh UTC `+24h` `snoozedUntil`), and continue.
 5. Stay snoozed on clean completion with no open owner questions (or `settle` at turn end for a
    single-task worker thread whose entire job is done). **Never prematurely settle** an
    orchestrator or goal-bearing lane after an intermediate PR or checkpoint — only call `settle`

@@ -407,3 +407,88 @@ def test_turn_end_clears_marker_after_native_unpin_without_write_creds(monkeypat
     assert res2["ok"] is True and res2["violations"] == [], res2
     assert not marker.exists()
     assert store.get(sub["receipt_id"])["t3_unpin_pending"] is False
+
+
+def test_skipped_tool_passive_net_catches_lossy_reminders_and_passes_status_or_good(monkeypatch, tmp_path):
+    _no_key(monkeypatch, tmp_path)
+    repo_fleet = os.path.join(_ROOT, "tools", "fleet")
+    if repo_fleet not in sys.path:
+        sys.path.insert(0, repo_fleet)
+    sys.modules.pop("triage", None)
+    triage = _load(os.path.join(repo_fleet, "triage.py"), "triage_4979_wiring")
+    qt = triage.question_triage_module()
+    store = qt.ReceiptStore()
+    brief = {
+        "title": "Should Goals and Work share a tab?",
+        "gate_type": "decision",
+        "context": "We are redesigning phone navigation and need your call.",
+        "options": [
+            {"label": "Option 1: Combine", "description": "Merge the two tabs",
+             "analysis": "Keeps filters in place and saves space on phones."},
+            {"label": "Option 2: Separate", "description": "Keep separate tabs",
+             "analysis": "Direct access to Work."},
+        ],
+        "research_and_contradiction_check": "No recorded decision applies.",
+        "recommendation": "Option 1: Combine, because people move from goals to tasks without losing filters.",
+    }
+    qt.submit_brief(brief, route="HUMAN_APPROVAL", lane_id="lane-4979", store=store)
+
+    # Lossy reminder with Option 1 / Option 2 and bare recommendation bounces with suggested text.
+    d1 = triage.ask_signal_detail(
+        "Ready to pick Option 1 or Option 2? I recommend Option 1.",
+        lane_id="lane-4979", store=store)
+    assert d1["ask_signal"] == triage.ASKED and d1["opaque"] is True, d1
+    assert "undefined_option_reference" in {f["code"] for f in d1["reminder_failures"]}
+    assert "Should Goals and Work share a tab?" in d1["refusal"]["suggested"]
+
+    # Second Dec 25 reproduction: mixed progress + pending ask + filing/implementing.
+    mixed = ("799 passed, all green. Still waiting on your call for collapsing the command "
+             "classifier, or filing or implementing onboarding URL copy cleanup.")
+    d2 = triage.ask_signal_detail(mixed, lane_id="lane-4979", store=store)
+    assert d2["ask_signal"] == triage.ASKED and d2["opaque"] is True, d2
+    c2 = {f["code"] for f in d2["reminder_failures"]}
+    assert "mixed_status_and_decision" in c2 and "routine_dispatch_not_owner_ask" in c2, c2
+
+    # Plain status update stays clean and does not ask/alert.
+    d3 = triage.ask_signal_detail("799 passed", lane_id="lane-4979", store=store)
+    assert d3["ask_signal"] == triage.NOT_ASKED and d3["opaque"] is False, d3
+
+    # Good self-contained decision is ASKED and NOT opaque (both prose and reminder_text output).
+    good = ("Should Goals and Work share a tab? Combine them to keep filters in place and save "
+            "space on phones. Keep separate tabs for direct access to Work. I recommend combining "
+            "them because people can move from goals to tasks without losing their filters. "
+            "Reply 'Combine' or 'Keep separate'.")
+    d4 = triage.ask_signal_detail(good, lane_id="lane-4979", store=store)
+    assert d4["ask_signal"] == triage.ASKED and d4["opaque"] is False, d4
+    d4_rt = triage.ask_signal_detail(qt.reminder_text(brief), lane_id="lane-4979", store=store)
+    assert d4_rt["ask_signal"] == triage.ASKED and d4_rt["opaque"] is False, d4_rt
+    # Live-classifier opaque verdict on terse non-ask status ("799 passed") stays NOT_ASKED/non-opaque.
+    def _opaque_live_transport(url, _headers, _body, _timeout=None):
+        body = json.dumps({
+            "model": "jev-latest",
+            "answers": {
+                "is_trivial_yes": {"type": "noul", "noul": 0.05},
+                "is_process_self_fix": {"type": "noul", "noul": 0.05},
+                "touches_ux_or_copy": {"type": "noul", "noul": 0.05},
+                "touches_ontology_or_contract": {"type": "noul", "noul": 0.05},
+                "has_p0_irreversible_risk": {"type": "noul", "noul": 0.05},
+                "is_opaque_unclassifiable": {"type": "noul", "noul": 0.95},
+                "domain": {"type": "choice", "choice": "routine_impl", "confidence": 0.8},
+                "complexity": {"type": "score", "score": 1.0, "confidence": 0.8},
+            },
+        })
+        return (200, url, body)
+    d3_live = triage.ask_signal_detail(
+        "799 passed", lane_id="lane-4979", store=store,
+        key="sk-test-fake", transport=_opaque_live_transport)
+    assert (d3_live["degraded"] is False
+            and d3_live["ask_signal"] == triage.NOT_ASKED
+            and d3_live["opaque"] is False), d3_live
+
+    # turn-end.py route_gate bounces lossy reminder with suggested replacement.
+    te = _load(os.path.join(_ROOT, "scripts", "turn-end.py"), "turn_end_4979_wiring")
+    monkeypatch.setattr(te, "_triage", triage)
+    row = {"lane": "lane-4979", "verdict": "WIP-IDLE", "sid": None, "ws": "ws", "cwd": "/tmp"}
+    may, route = te.route_gate(row, _session(tmp_path, mixed))
+    assert may is False and route.route == "user-question" and route.subcase == "opaque", route
+    assert "suggested=" in route.reason, route.reason

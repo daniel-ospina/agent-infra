@@ -707,6 +707,8 @@ _DECLARATIVE_CUE = re.compile(
     r"can\s+we|do\s+we)\b|\bwhich\s+(?:option|one|approach|path)\b|"
     r"\b(?:choose|choice|decision)\s+between\b|\bneeds?\s+a\s+(?:choice|decision)\b|"
     r"\b(?:pick|choose)\s+option\b|\bgo\s+with\s+option\b|"
+    r"\bready\s+(?:to\s+pick|when\s+you\s+pick)\b|\bstill\s+waiting\s+on\s+your\s+call\b|"
+    r"\b(?:filing|file)\s+or\s+(?:implementing|implement|fixing|fix)\b|"
     r"\boption\s+[A-Za-z0-9]\b[^.]{0,40}\b(?:vs|better|prefer|instead|recommend|choose|pick)\b|"
     r"\bdecide\s+(?:whether|between)\b|\bneeds?\s+(?:your\s+)?(?:approval|decision|call)\b|"
     r"\b(?:approval|decision|sign[- ]?off)\s+(?:needed|required)\b", re.I)
@@ -734,7 +736,32 @@ def _declarative_ask(body: str) -> bool:
     return False
 
 
-def ask_signal_detail(text: str, *, context: str = "", transport=None,
+def _lookup_unambiguous_open_brief(qt, *, lane_id: str = "", issue_ref: str = "", store=None):
+    """Return (brief_dict, receipt_id, ux_required) iff exactly one OPEN brief matches."""
+    if not (lane_id or issue_ref):
+        return None, None, False
+    try:
+        st = store if store is not None else qt.ReceiptStore()
+        matches = st.find(issue_ref=issue_ref, lane_id=lane_id)
+    except Exception:                                             # noqa: BLE001
+        return None, None, False
+    open_eligible = [
+        r for r in matches
+        if str(r.get("state") or "OPEN").upper() == "OPEN"
+        and not r.get("superseded_by")
+        and r.get("stale") is not True
+        and getattr(qt, "_is_submitted_human_gate_receipt", lambda _r: False)(r)
+    ]
+    if len(open_eligible) != 1:
+        return None, None, False
+    rec = open_eligible[0]
+    brief = rec.get("brief") if isinstance(rec.get("brief"), dict) else rec
+    ux_req = bool(rec.get("ux_prototype_required"))
+    return brief, str(rec.get("receipt_id") or "") or None, ux_req
+
+
+def ask_signal_detail(text: str, *, context: str = "", lane_id: str = "",
+                      issue_ref: str = "", store=None, transport=None,
                       fallback_transport=None, key=None) -> dict:
     """Question-triage view of a lane's last turn: `{ask_signal, route, opaque, ...}`.
 
@@ -754,6 +781,7 @@ def ask_signal_detail(text: str, *, context: str = "", transport=None,
                 "source": "mechanical", "mechanical": mech, "unavailable": True}
     try:
         res = qt.triage(question=body, context_summary=context or "lane last turn",
+                        lane_id=lane_id, issue_ref=issue_ref,
                         transport=transport, fallback_transport=fallback_transport,
                         key=key, persist=False)
     except Exception as exc:                                      # noqa: BLE001
@@ -767,20 +795,33 @@ def ask_signal_detail(text: str, *, context: str = "", transport=None,
         whole_trivial = bool(qt.is_trivial_ask(body, context))
     except Exception:                                             # noqa: BLE001
         whole_trivial = False
+    whole_routine = False
+    try:
+        routine_fn = getattr(qt, "is_routine_auto_dispatch_ask", None)
+        whole_routine = bool(routine_fn and routine_fn(body, context))
+    except Exception:                                             # noqa: BLE001
+        whole_routine = False
     ask_shape = _declarative_ask(body)
+    pending_rem = False
+    try:
+        rem_pred = getattr(qt, "is_pending_decision_reminder", None)
+        pending_rem = bool(rem_pred and rem_pred(body))
+    except Exception:                                             # noqa: BLE001
+        pending_rem = False
     if route == "AUTO_DO":
-        # Only downgrade a mechanical ask when the WHOLE tail is a trivial ask; a mixed
+        # Only downgrade a mechanical ask when the WHOLE tail is a trivial/routine ask; a mixed
         # "please fix the lint. Should we migrate?" must stay a question.
-        if res.get("classifier_tier") == "deterministic" or whole_trivial or mech != ASKED:
-            signal = NOT_ASKED      # trivial/obvious yes -> auto-continue
+        if (res.get("classifier_tier") == "deterministic" or whole_trivial
+                or whole_routine or mech != ASKED):
+            signal = NOT_ASKED      # trivial/routine -> auto-continue / auto-dispatch
         else:
             signal = ASKED
     elif opaque:
-        # Live classifier opacity is trusted; in DEGRADED mode mechanical signals alone (a bare
-        # path in a finished report, for example) are not proof the turn asked anything. The same
-        # completion-disarmed declarative-ask detector decides whether an opaque tail is an ask.
-        if res.get("degraded") and mech != ASKED and not ask_shape:
+        # Mechanical/status reports with no '?' and no declarative/reminder ask cue are not asks,
+        # whether degraded or when live JEV marks a terse report like "799 passed" opaque alone.
+        if mech != ASKED and not ask_shape and not pending_rem:
             signal = NOT_ASKED
+            opaque = False
         else:
             signal = ASKED
     elif mech == ASKED:
@@ -788,11 +829,38 @@ def ask_signal_detail(text: str, *, context: str = "", transport=None,
     elif mech == UNREAD:
         signal = UNREAD
     elif ((res.get("human_gate") is True
-           or route in getattr(qt, "REACHES_DANIEL", ())) and ask_shape):
+           or route in getattr(qt, "REACHES_DANIEL", ())) and (ask_shape or pending_rem)):
         # A guarded/decision route in declarative-question form must not be nudged with "continue".
+        signal = ASKED
+    elif pending_rem:
         signal = ASKED
     else:
         signal = NOT_ASKED
+
+    reminder_failures = []
+    suggested = None
+    open_brief = None
+    open_rid = None
+    if signal == ASKED or pending_rem:
+        open_brief, open_rid, ux_req = _lookup_unambiguous_open_brief(
+            qt, lane_id=lane_id, issue_ref=issue_ref, store=store)
+        lint_fn = getattr(qt, "lint_reminder", None)
+        if lint_fn is not None:
+            try:
+                reminder_failures = list(lint_fn(body, brief=open_brief))
+            except Exception:                                     # noqa: BLE001
+                reminder_failures = []
+        if reminder_failures:
+            opaque = True
+            signal = ASKED
+            rem_fn = getattr(qt, "reminder_text", None)
+            if open_brief is not None and rem_fn is not None:
+                try:
+                    suggested = rem_fn(open_brief, receipt_id=open_rid or "",
+                                       ux_prototype_required=ux_req)
+                except Exception:                                 # noqa: BLE001
+                    suggested = None
+
     detail = {
         "ask_signal": signal,
         "route": route,
@@ -804,8 +872,25 @@ def ask_signal_detail(text: str, *, context: str = "", transport=None,
         "mechanical": mech,
         "source": "question_triage",
     }
+    if reminder_failures:
+        detail["reminder_failures"] = reminder_failures
     if opaque:
-        detail["refusal"] = qt.opaque_bounce(body, context, res.get("opaque_signals"))
+        if reminder_failures:
+            fixes = []
+            for f in reminder_failures:
+                fx = f.get("fix") or f.get("message") or ""
+                if fx and fx not in fixes:
+                    fixes.append(fx)
+            refusal = {
+                "refused": True,
+                "exact_failures": reminder_failures,
+                "exact_fix": " ".join(fixes),
+            }
+            if suggested:
+                refusal["suggested"] = suggested
+        else:
+            refusal = qt.opaque_bounce(body, context, res.get("opaque_signals"))
+        detail["refusal"] = refusal
     return detail
 
 

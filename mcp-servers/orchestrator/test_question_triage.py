@@ -1764,3 +1764,219 @@ def test_t3_client_deadline_bounds_probe(monkeypatch):
     client.set_deadline(_time.monotonic() - 1)
     assert client.thread_pinned("tid") == (None, "T3 probe time budget exceeded")
     assert calls == []
+
+
+# ── decision reminder, UX prototypes, and routine auto-dispatch (#4979) ──────────────────────
+
+def _reminder_brief_4979():
+    return {
+        "title": "Should Goals and Work share a tab?",
+        "gate_type": "decision",
+        "context": "We are redesigning phone navigation and need your call.",
+        "options": [
+            {"label": "Option 1: Combine", "description": "Merge the two tabs",
+             "analysis": "Keeps filters in place and saves space on phones."},
+            {"label": "Option 2: Separate", "description": "Keep separate tabs",
+             "analysis": "Direct access to Work without leaving the current screen."},
+        ],
+        "research_and_contradiction_check": "No recorded decision applies; checked prior briefs.",
+        "recommendation": "Option 1: Combine, because people move from goals to tasks without losing their filters.",
+    }
+
+
+def _submitted_brief_4979(tmp_path, brief=None, *, lane_id="lane-4979", issue_ref="", **kw):
+    store = _store(tmp_path)
+    res = qt.submit_brief(
+        brief or _reminder_brief_4979(),
+        route="HUMAN_APPROVAL",
+        lane_id=lane_id,
+        issue_ref=issue_ref,
+        transport=_transport_for({}, brief_signals={
+            "is_opaque_unclassifiable": 0.05,
+            "has_genuine_options_and_analysis": 0.92}),
+        store=store,
+        **kw,
+    )
+    assert res["refused"] is False, res
+    return store, res
+
+
+def test_lint_reminder_rejects_option1_option2_without_inline_definitions():
+    # Exact reproduction reported against partial-94cf568ffa58.patch.
+    brief = _reminder_brief_4979()
+    lossy = "Ready to pick Option 1 or Option 2? I recommend Option 1."
+    codes = {f["code"] for f in qt.lint_reminder(lossy, brief)}
+    assert "undefined_option_reference" in codes, codes
+    assert "reminder_dropped_options" in codes, codes
+    assert "reminder_dropped_brief" in codes, codes
+
+
+def test_lint_reminder_rejects_mixed_status_routine_ask_and_allows_plain_status_or_good_decision():
+    brief = _reminder_brief_4979()
+    mixed = ("799 passed, all green. Still waiting on your call for collapsing the command "
+             "classifier, or filing or implementing onboarding URL copy cleanup.")
+    codes = {f["code"] for f in qt.lint_reminder(mixed, brief)}
+    assert "mixed_status_and_decision" in codes, codes
+    assert "routine_dispatch_not_owner_ask" in codes, codes
+    assert "reminder_dropped_brief" in codes, codes
+
+    assert qt.lint_reminder("799 passed", brief) == []
+    assert qt.lint_reminder("799 passed, all green, nothing new to decide.", brief) == []
+    assert qt.lint_reminder("799 passed and 3 remain in flight.", brief) == []
+
+    good = ("Should Goals and Work share a tab? Combine them to keep filters in place and save "
+            "space on phones. Keep separate tabs for direct access to Work. I recommend combining "
+            "them because people can move from goals to tasks without losing their filters. "
+            "Reply 'Combine' or 'Keep separate'.")
+    assert qt.lint_reminder(good, brief) == []
+    assert qt.mechanical_opacity_signals(good) == []
+    rt = qt.reminder_text(brief)
+    assert qt.lint_reminder(rt, brief) == []
+    assert qt.mechanical_opacity_signals(rt) == []
+    assert qt._inline_defined_option_tokens("Reply 'Option 1: Combine' or 'Option 2: Separate'.") == set()
+
+
+def test_lint_reminder_flags_bare_issue_and_local_only_prototype():
+    brief = _reminder_brief_4979()
+    lossy = "ready to pick Option 1 or Option 2 for #17153"
+    codes = {f["code"] for f in qt.lint_reminder(lossy, brief)}
+    assert "undefined_option_reference" in codes
+    assert "unexplained_issue_pointer" in codes
+    assert "reminder_dropped_brief" in codes
+
+    local_brief = dict(brief)
+    local_brief["context"] = "Open file:///Users/daniel/Desktop/proto.html to view the tabs."
+    lcodes = {f["code"] for f in qt.lint_brief(local_brief, route="HUMAN_APPROVAL")}
+    assert "local_only_prototype" in lcodes, lcodes
+    rcodes = {f["code"] for f in qt.lint_reminder(
+        "Check http://localhost:3000/proto for the tabs.", brief)}
+    assert "local_only_prototype" in rcodes, rcodes
+
+
+def test_reminder_text_preserves_criteria_check_fields():
+    brief = {
+        "title": "Criteria check for the architecture",
+        "gate_type": "criteria_check",
+        "context": "Please check these criteria before we proceed.",
+        "criteria": "Latency under 200ms and cost under $0.001.",
+        "validation_plan": "Ran 30 fixtures; measured p95 170ms.",
+        "research_and_contradiction_check": "No recorded decision applies.",
+        "recommendation": "Proceed once the criteria hold because both targets are met.",
+    }
+    text = qt.reminder_text(brief, receipt_id="r-cc")
+    assert text.startswith("Criteria check for the architecture")
+    assert "Criteria: Latency under 200ms and cost under $0.001." in text
+    assert "Validation plan: Ran 30 fixtures; measured p95 170ms." in text
+    assert "Reply 'Approve criteria'" in text
+    assert qt.lint_reminder(text, brief) == []
+    dropped = "Ready when you pick? I recommend proceeding because it looks good."
+    assert any(f["code"] == "criteria_check_dropped_details"
+               for f in qt.lint_reminder(dropped, brief))
+
+
+def test_remind_refuses_missing_ambiguous_terminal_stale_and_ineligible(tmp_path):
+    store, res1 = _submitted_brief_4979(tmp_path, lane_id="lane-amb", issue_ref="tortoise#17153")
+    # Missing lookup
+    miss = qt.remind(store=store)
+    assert miss["refused"] is True and miss["exact_failures"][0]["code"] == "missing_lookup"
+    # Second OPEN brief in same lane/issue -> ambiguous, never guess matches[0]!
+    res2 = qt.submit_brief(
+        _reminder_brief_4979(), route="HUMAN_APPROVAL",
+        lane_id="lane-amb", issue_ref="tortoise#17153",
+        transport=_transport_for({}, brief_signals={
+            "is_opaque_unclassifiable": 0.05,
+            "has_genuine_options_and_analysis": 0.92}),
+        store=store,
+    )
+    amb = qt.remind(lane_id="lane-amb", store=store)
+    assert amb["refused"] is True
+    assert amb["exact_failures"][0]["code"] == "ambiguous_receipt"
+    assert set(amb["candidates"]) == {res1["receipt_id"], res2["receipt_id"]}
+    # Resolved receipt refused
+    qt.status(receipt_id=res1["receipt_id"], state="ANSWERED", note="Combine", store=store)
+    term = qt.remind(receipt_id=res1["receipt_id"], store=store)
+    assert term["refused"] is True and term["exact_failures"][0]["code"] == "already_terminal"
+    # Stale/superseded receipt refused
+    stale = store.create({
+        "receipt_id": "r-stale", "state": "OPEN", "human_gate": True,
+        "brief_submitted": True, "brief_text": "b", "brief": _reminder_brief_4979(),
+        "superseded_by": "r-new",
+    })
+    st_res = qt.remind(receipt_id=stale["receipt_id"], store=store)
+    assert st_res["refused"] is True and st_res["exact_failures"][0]["code"] == "stale_receipt"
+    # Stage-1 unsubmitted receipt refused as ineligible
+    stage1 = store.create({
+        "receipt_id": "r-stage1", "state": "OPEN", "human_gate": True,
+        "route": "HUMAN_APPROVAL", "lane_id": "lane-s1",
+    })
+    inel = qt.remind(receipt_id=stage1["receipt_id"], store=store)
+    assert inel["refused"] is True and inel["exact_failures"][0]["code"] == "ineligible_receipt"
+
+
+def test_routine_bug_filing_and_review_round_auto_dispatch(tmp_path):
+    store = _store(tmp_path)
+    for q in (
+        "Should I file an issue or fix this bug?",
+        "Should we do another engineering review round or use a lean, bounded contract?",
+        "Should I file or implement this cleanup follow-up?",
+    ):
+        res = qt.triage(question=q, context_summary="internal verification", store=store)
+        assert res["route"] == "AUTO_DO", (q, res)
+        assert res["classifier_tier"] == "deterministic", (q, res)
+        assert res["human_gate"] is False, (q, res)
+        assert res["required_workflow"] == "auto-dispatch-owning-lane", (q, res)
+
+
+def test_isolated_end_to_end_ux_decision_reminder_and_terse_reply(tmp_path):
+    store = _store(tmp_path)
+    client = _FakeT3Client(thread_id="mcp:e2e-4979")
+    brief = _reminder_brief_4979()
+    # UX brief refused when prototype_shown=False
+    refused = qt.submit_brief(
+        brief, route="HUMAN_APPROVAL", lane_id="lane-e2e", store=store,
+        t3_client=client, prototype_shown=False,
+        transport=_transport_for({}, brief_signals={
+            "is_opaque_unclassifiable": 0.05,
+            "has_genuine_options_and_analysis": 0.92}),
+    )
+    assert refused["refused"] is True
+    assert any(f["code"] == "missing_ux_prototype" for f in refused["exact_failures"])
+    # Accepted once inline prototype is shown
+    sub = qt.submit_brief(
+        brief, route="HUMAN_APPROVAL", lane_id="lane-e2e", store=store,
+        t3_client=client, prototype_shown=True,
+        transport=_transport_for({}, brief_signals={
+            "is_opaque_unclassifiable": 0.05,
+            "has_genuine_options_and_analysis": 0.92}),
+    )
+    assert sub["refused"] is False
+    assert sub["ux_prototype_required"] is True
+    assert sub["ux_prototype_action"]["tools"] == ["html_preview", "html_render"]
+    assert sub["ux_prototype_action"]["width"] == 390
+    assert sub["ux_prototype_action"]["counts_as_approval"] is False
+    assert client.pinned is True
+    # Plain status update is clean
+    assert qt.lint_reminder("799 passed", brief) == []
+    # Lossy reminder bounces with self-contained suggested replacement
+    lossy = qt.remind(
+        receipt_id=sub["receipt_id"],
+        message="Ready to pick Option 1 or Option 2? I recommend Option 1.",
+        store=store,
+    )
+    assert lossy["refused"] is True
+    assert "Should Goals and Work share a tab?" in lossy["suggested"]
+    # Clean reminder passes without '?'
+    wake = qt.remind(receipt_id=sub["receipt_id"], store=store, prototype_shown=True)
+    assert wake["refused"] is False
+    assert "Option 1: Combine" in wake["reminder"]
+    assert "Option 2: Separate" in wake["reminder"]
+    assert "html_preview" in wake["reminder"]
+    assert qt.lint_reminder(wake["reminder"], brief) == []
+    # Terse phone reply resolves the open gate and unpins cleanly
+    closed = qt.status(
+        receipt_id=sub["receipt_id"], state="ANSWERED", note="Combine",
+        store=store, t3_client=client,
+    )
+    assert closed["updated"] is True
+    assert closed["t3_surface"]["action"] == "unpin"
+    assert client.pinned is False
