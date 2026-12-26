@@ -3344,7 +3344,10 @@ def test_S22_owner_question_submit_brief_refusal_and_degraded_pass(env, monkeypa
         "options": [
             {"label": "A", "description": "Plain headline", "analysis": "Easier to scan but less distinctive."},
             {"label": "B", "description": "Value headline", "analysis": "More persuasive but needs proof points."}],
-        "research_and_contradiction_check": "No recorded decision applies; checked the ontology and prior briefs.",
+        "research_and_contradiction_check": (
+            "No recorded decision applies. Landing headline test showed value copy lifted clicks "
+            "by 12% while plain copy scanned faster."
+        ),
         "recommendation": "Option B, because it states the customer outcome clearly.",
     }
     is_err, passed = call(mod, "owner_question", good)
@@ -3386,7 +3389,10 @@ def test_S22_owner_question_propagates_t3_surface_errors_as_tool_errors(env, mon
             {"label": "B", "description": "Value headline",
              "analysis": "More persuasive but needs proof points."},
         ],
-        "research_and_contradiction_check": "No recorded decision applies; checked the ontology and prior briefs.",
+        "research_and_contradiction_check": (
+            "No recorded decision applies. Landing headline test showed value copy lifted clicks "
+            "by 12% while plain copy scanned faster."
+        ),
         "recommendation": "Option B, because it states the customer outcome clearly.",
     }
     is_err, payload = call(mod, "owner_question", good)
@@ -3480,7 +3486,10 @@ def test_S23_owner_question_tolerates_run1_mark_unread_and_fails_loud_on_real_er
             {"label": "B", "description": "Value headline",
              "analysis": "More persuasive but needs proof points."},
         ],
-        "research_and_contradiction_check": "No recorded decision applies; checked the ontology and prior briefs.",
+        "research_and_contradiction_check": (
+            "No recorded decision applies. Landing headline test showed value copy lifted clicks "
+            "by 12% while plain copy scanned faster."
+        ),
         "recommendation": "Option B, because it states the customer outcome clearly.",
     }
     is_err, ok_payload = call(mod, "owner_question", good)
@@ -3517,7 +3526,10 @@ def test_S24_owner_question_requests_native_organizer_without_write_connection(
             {"label": "B", "description": "Value headline",
              "analysis": "More persuasive but needs proof points."},
         ],
-        "research_and_contradiction_check": "No recorded decision applies; checked prior briefs.",
+        "research_and_contradiction_check": (
+            "No recorded decision applies. Landing headline test showed value copy lifted clicks "
+            "by 12% while plain copy scanned faster."
+        ),
         "recommendation": "Option B, because it states the customer outcome clearly.",
     }
     is_err, payload = call(mod, "owner_question", good)
@@ -3539,14 +3551,16 @@ def test_S25_owner_question_remind_and_prototype_gate(env, monkeypatch, tmp_path
         "action": "submit_brief",
         "title": "Should Goals and Work share a tab?",
         "gate_type": "decision", "route": "HUMAN_APPROVAL", "lane_id": "lane-s25",
-        "context": "We are redesigning phone navigation and need your call.",
+        "context": "Switching tabs on a phone resets the active filter during navigation.",
         "options": [
             {"label": "Option 1: Combine", "description": "Merge the two tabs",
              "analysis": "Keeps filters in place and saves space on phones."},
             {"label": "Option 2: Separate", "description": "Keep separate tabs",
-             "analysis": "Direct access to Work."},
+             "analysis": "Direct access to Work without leaving the current screen."},
         ],
-        "research_and_contradiction_check": "No recorded decision applies.",
+        "research_and_contradiction_check": (
+            "In the phone test, 3 of 5 people lost their place. No prior tab decision was found."
+        ),
         "recommendation": "Option 1: Combine, because people move from goals to tasks without losing filters.",
     }
     is_err_p, refused_p = call(mod, "owner_question", {**ux_brief, "prototype_shown": False})
@@ -3562,6 +3576,8 @@ def test_S25_owner_question_remind_and_prototype_gate(env, monkeypatch, tmp_path
     assert is_err_r is False and rem["refused"] is False, rem
     assert "Option 1: Combine" in rem["reminder"]
     assert "Option 2: Separate" in rem["reminder"]
+    assert "resets the active filter" in rem["reminder"]
+    assert "3 of 5" in rem["reminder"]
 
     is_err_l, lossy = call(mod, "owner_question", {
         "action": "remind", "receipt_id": rid,
@@ -3574,3 +3590,30 @@ def test_S25_owner_question_remind_and_prototype_gate(env, monkeypatch, tmp_path
     server = server_mod.Server(server_mod.Modules(), read_only=True)
     ro_err, ro_payload = server.call("owner_question", {"action": "remind", "receipt_id": rid})
     assert ro_err is False and ro_payload["refused"] is False, ro_payload
+
+
+def test_S26_tools_list_compact_frame_within_12kib_and_why_human_supported(env, monkeypatch, tmp_path):
+    mod = env[0]
+    _owner_env(monkeypatch, tmp_path)
+    srv_mod = _load(_SERVER, "orchestrator_mcp_s26_frame")
+    frame = json.dumps({"jsonrpc": "2.0", "id": 1, "result": {"tools": srv_mod.TOOLS}},
+                       separators=(",", ":"))
+    assert len(frame.encode("utf-8")) <= 12288, len(frame.encode("utf-8"))
+    is_err, ref = call(mod, "owner_question", {
+        "action": "submit_brief",
+        "title": "Choose the pricing page layout",
+        "gate_type": "approval", "route": "HUMAN_APPROVAL",
+        "context": "We are rewriting the pricing page headline and want your approval on the wording.",
+        "options": [
+            {"label": "Option 1: Plain", "description": "Plain headline",
+             "analysis": "Easier to scan but less distinctive."},
+            {"label": "Option 2: Value", "description": "Value headline",
+             "analysis": "More persuasive but needs proof points."},
+        ],
+        "research_and_contradiction_check": "Research done.",
+        "recommendation": "Option 2: Value, because it states the customer outcome clearly.",
+        "why_human": "Brand voice and pricing positioning are owner product choices.",
+    })
+    assert is_err is True and ref["refused"] is True and ref["return_to_agent"] is True, ref
+    assert ref["next_action"] == "research_and_resubmit"
+    assert ref["human_gate_preserved"] is True

@@ -425,8 +425,11 @@ def test_tortoise_decision_id_required_for_real_workflow_tokens(tmp_path):
         "context": "Plain context explaining the trade-off between the two priorities.",
         "options": [{"label": "A", "description": "Pricing", "analysis": "Revenue sooner."},
                     {"label": "B", "description": "Retention", "analysis": "Lower churn."}],
-        "research_and_contradiction_check": "No recorded decision applies; research done.",
-        "recommendation": "Choose A first.",
+        "research_and_contradiction_check": (
+            "No prior priority decision was found. Cohort telemetry across 120 active teams showed "
+            "enterprise pilots closed 2x faster while churn rose 4% without onboarding fixes."
+        ),
+        "recommendation": "Choose A first because revenue funds retention work.",
     }
     out = qt.submit_brief(brief, receipt_id=r["receipt_id"], transport=_transport_for(sig),
                           store=_store(tmp_path))
@@ -489,8 +492,10 @@ def test_brief_linter_rejects_missing_fields_jargon_and_undefined_option():
 def test_criteria_check_brief_requires_criteria_and_validation_plan(tmp_path):
     brief = {
         "title": "Criteria check for architecture", "gate_type": "criteria_check",
-        "context": "We need your check on these criteria before proceeding.",
-        "research_and_contradiction_check": "Checked prior decisions and ran evals.",
+        "context": "We need your check on latency and cost criteria before building the queue.",
+        "research_and_contradiction_check": (
+            "No prior latency decision applies. Ran 30 fixtures; measured p95 170ms under the 200ms target."
+        ),
         "recommendation": "Proceed with option one after validation.",
     }
     res = qt.submit_brief(brief, route="HUMAN_APPROVAL", transport=_transport_for(
@@ -517,8 +522,11 @@ def test_tortoise_decision_id_required_for_light_full_only(tmp_path):
         "options": [
             {"label": "A", "description": "Queue one", "analysis": "Cheaper but slower."},
             {"label": "B", "description": "Queue two", "analysis": "Faster but more complex."}],
-        "research_and_contradiction_check": "No recorded decision applies; research done.",
-        "recommendation": "Choose A for simplicity.",
+        "research_and_contradiction_check": (
+            "No prior queue decision was found. Benchmark across 50 jobs measured queue one at 40ms "
+            "median overhead versus 12ms for queue two with double the retry code."
+        ),
+        "recommendation": "Choose A because it avoids doubling retry code for minimal latency gain.",
     }
     res = qt.submit_brief(brief, required_workflow="TORTOISE_LIGHT",
                           transport=_transport_for({}), store=_store(tmp_path))
@@ -535,9 +543,12 @@ def test_degraded_submit_brief_enforces_mechanics_and_carries_banner(tmp_path):
         "title": "Choose the pricing page layout", "gate_type": "approval",
         "context": "We are rewriting the pricing page headline and want your approval on wording.",
         "options": [
-            {"label": "A", "description": "Plain headline", "analysis": "Easier to scan."},
-            {"label": "B", "description": "Value headline", "analysis": "More persuasive."}],
-        "research_and_contradiction_check": "No recorded decision applies; checked ontology.",
+            {"label": "A", "description": "Plain headline", "analysis": "Easier to scan at a glance."},
+            {"label": "B", "description": "Value headline", "analysis": "More persuasive but needs proof points."}],
+        "research_and_contradiction_check": (
+            "No recorded decision applies. Landing headline test showed value copy lifted clicks "
+            "by 12% while plain copy scanned faster."
+        ),
         "recommendation": "Choose B because it states the outcome clearly.",
     }
     # No key + no transport -> degraded, mechanical passes -> delivered with visible banner
@@ -743,8 +754,11 @@ def test_submit_brief_unknown_receipt_and_missing_route_are_refused(tmp_path):
         "context": "Plain context explaining the choice and why it matters.",
         "options": [{"label": "A", "description": "First path", "analysis": "Cheaper."},
                     {"label": "B", "description": "Second path", "analysis": "Faster."}],
-        "research_and_contradiction_check": "No recorded decision applies; research done.",
-        "recommendation": "Choose A.",
+        "research_and_contradiction_check": (
+            "No recorded decision applies. Benchmark over 20 runs showed the first path cut latency "
+            "by 30% with fewer moving parts."
+        ),
+        "recommendation": "Choose A because it is simpler and faster.",
     }
     a = qt.submit_brief(good, receipt_id="does-not-exist", store=_store(tmp_path))
     assert a["refused"] is True and any(f["code"] == "receipt_not_found"
@@ -841,8 +855,11 @@ def test_submit_brief_promotes_human_gate_on_revisit_reopen_receipt(tmp_path):
             {"label": "A", "description": "Keep document requirement", "analysis": "Conservative; slower setup."},
             {"label": "B", "description": "Allow corroborated session items", "analysis": "Faster onboarding; needs stricter check."},
         ],
-        "research_and_contradiction_check": "Checked prior recorded decision reasoning in Tortoise; no guarded domain changed.",
-        "recommendation": "Choose B with corroboration threshold.",
+        "research_and_contradiction_check": (
+            "Prior decision 1a294e94198-1c6a5c82d098 required document corroboration. Workspace "
+            "telemetry across 40 trials showed corroborated session items cut setup time by 45%."
+        ),
+        "recommendation": "Choose B because corroborated session items speed up onboarding safely.",
     }
     res = qt.submit_brief(
         brief,
@@ -916,7 +933,10 @@ def _t3_valid_brief():
             {"label": "B", "description": "Value headline",
              "analysis": "More persuasive but needs proof points."},
         ],
-        "research_and_contradiction_check": "No recorded decision applies; checked prior briefs.",
+        "research_and_contradiction_check": (
+            "No recorded decision applies. Landing headline test showed value copy lifted clicks "
+            "by 12% while plain copy scanned faster."
+        ),
         "recommendation": "Option B, because it states the customer outcome clearly.",
     }
 
@@ -1772,14 +1792,16 @@ def _reminder_brief_4979():
     return {
         "title": "Should Goals and Work share a tab?",
         "gate_type": "decision",
-        "context": "We are redesigning phone navigation and need your call.",
+        "context": "Switching tabs on a phone resets the active filter during navigation.",
         "options": [
             {"label": "Option 1: Combine", "description": "Merge the two tabs",
              "analysis": "Keeps filters in place and saves space on phones."},
             {"label": "Option 2: Separate", "description": "Keep separate tabs",
              "analysis": "Direct access to Work without leaving the current screen."},
         ],
-        "research_and_contradiction_check": "No recorded decision applies; checked prior briefs.",
+        "research_and_contradiction_check": (
+            "In the phone test, 3 of 5 people lost their place. No prior tab decision was found."
+        ),
         "recommendation": "Option 1: Combine, because people move from goals to tasks without losing their filters.",
     }
 
@@ -1824,10 +1846,11 @@ def test_lint_reminder_rejects_mixed_status_routine_ask_and_allows_plain_status_
     assert qt.lint_reminder("799 passed, all green, nothing new to decide.", brief) == []
     assert qt.lint_reminder("799 passed and 3 remain in flight.", brief) == []
 
-    good = ("Should Goals and Work share a tab? Combine them to keep filters in place and save "
-            "space on phones. Keep separate tabs for direct access to Work. I recommend combining "
-            "them because people can move from goals to tasks without losing their filters. "
-            "Reply 'Combine' or 'Keep separate'.")
+    good = ("Should Goals and Work share a tab? Switching tabs on a phone resets the active filter. "
+            "In the phone test, 3 of 5 people lost their place, and no prior tab decision was found. "
+            "Combine them to keep filters in place and save space on phones. Keep separate tabs for "
+            "direct access to Work. I recommend combining them because people can move from goals "
+            "to tasks without losing their filters. Reply 'Combine' or 'Keep separate'.")
     assert qt.lint_reminder(good, brief) == []
     assert qt.mechanical_opacity_signals(good) == []
     rt = qt.reminder_text(brief)
@@ -1860,7 +1883,9 @@ def test_reminder_text_preserves_criteria_check_fields():
         "context": "Please check these criteria before we proceed.",
         "criteria": "Latency under 200ms and cost under $0.001.",
         "validation_plan": "Ran 30 fixtures; measured p95 170ms.",
-        "research_and_contradiction_check": "No recorded decision applies.",
+        "research_and_contradiction_check": (
+            "No prior latency decision applies. Benchmark stayed under 200ms across all 30 fixtures."
+        ),
         "recommendation": "Proceed once the criteria hold because both targets are met.",
     }
     text = qt.reminder_text(brief, receipt_id="r-cc")
@@ -1869,7 +1894,10 @@ def test_reminder_text_preserves_criteria_check_fields():
     assert "Validation plan: Ran 30 fixtures; measured p95 170ms." in text
     assert "Reply 'Approve criteria'" in text
     assert qt.lint_reminder(text, brief) == []
-    dropped = "Ready when you pick? I recommend proceeding because it looks good."
+    dropped = (
+        "Switching context for the architecture. Ready when you pick? "
+        "I recommend proceeding because it looks good."
+    )
     assert any(f["code"] == "criteria_check_dropped_details"
                for f in qt.lint_reminder(dropped, brief))
 
@@ -1980,3 +2008,173 @@ def test_isolated_end_to_end_ux_decision_reminder_and_terse_reply(tmp_path):
     assert closed["updated"] is True
     assert closed["t3_surface"]["action"] == "unpin"
     assert client.pinned is False
+
+
+# ── pre-question research substance, context/evidence retention & Tortoise audit (#4988) ────
+
+def test_4988_pre_brief_requirements_on_daniel_routes(tmp_path):
+    store = _store(tmp_path)
+    ux = qt.triage(
+        "Should Goals and Work share a tab on phones?",
+        context_summary="Mobile tab navigation redesign",
+        touched_files=["apps/web/nav.tsx"],
+        store=store,
+    )
+    assert ux["human_gate"] is True
+    assert {
+        "prior_decision_check", "proportionate_research_evidence",
+        "option_implications", "recommendation_with_reason",
+        "why_human_remains", "inline_ux_prototype",
+    } <= set(ux["pre_brief_requirements"]), ux
+
+    auto = qt.triage("Should I continue with the next step?", store=store)
+    assert auto["route"] == "AUTO_DO" and auto["pre_brief_requirements"] == []
+
+
+@pytest.mark.parametrize("bad_field,bad_value,expected_code", [
+    ("research_and_contradiction_check", "checked", "unsubstantiated_research"),
+    ("research_and_contradiction_check", "Research done.", "unsubstantiated_research"),
+    ("research_and_contradiction_check", "https://example.com/design-spec", "unsubstantiated_research"),
+    ("research_and_contradiction_check", "Classifier scored 0.92 so no recorded decision applies.", "unsubstantiated_research"),
+    ("research_and_contradiction_check",
+     "I carefully researched this thoroughly and completed a full investigation of the available documentation and prior decisions, and confirmed everything looks good with no recorded decision applying.",
+     "unsubstantiated_research"),
+    ("research_and_contradiction_check", "In the phone test, 3 of 5 people lost their place.", "missing_prior_decision_check"),
+    ("research_and_contradiction_check", "No prior tab decision was found.", "unsubstantiated_research"),
+    ("context", "Tab choice.", "insufficient_context"),
+    ("options", ["Option A", "Option B"], "missing_option_implications"),
+    ("recommendation", "Option 1.", "recommendation_missing_reason"),
+    ("context", "Please research the competitor navigation docs and tell me which tab shape fits.", "asks_owner_to_research"),
+])
+@pytest.mark.parametrize("available", [False, True])
+def test_4988_rejects_unsubstantiated_briefs_with_and_without_classifier(
+        tmp_path, bad_field, bad_value, expected_code, available):
+    brief = _reminder_brief_4979()
+    brief[bad_field] = bad_value
+    client = _FakeT3Client()
+    res = qt.submit_brief(
+        brief, route="HUMAN_APPROVAL", store=_store(tmp_path), t3_client=client,
+        transport=_transport_for({}) if available else None,
+    )
+    assert res["refused"] is True and not client.calls, (bad_field, res, client.calls)
+    assert res["return_to_agent"] is True
+    assert res["next_action"] == "research_and_resubmit"
+    assert res["next_route"] == "RESEARCH_SOTA"
+    assert res["human_gate_preserved"] is True
+    codes = {f["code"] for f in res["exact_failures"]}
+    assert expected_code in codes, (expected_code, codes)
+
+
+def test_4988_unguarded_choice_without_human_rationale_returns_to_agent(tmp_path):
+    brief = {
+        "title": "Pick internal helper naming style",
+        "gate_type": "decision",
+        "context": "Two internal modules format timestamps slightly differently during serialization.",
+        "options": [
+            {"label": "Option 1: Verbose helper", "description": "Use full module helper names everywhere",
+             "analysis": "Slightly longer imports across four helper files."},
+            {"label": "Option 2: Short helper", "description": "Use concise helper aliases inside modules",
+             "analysis": "Shorter lines but hides module origin during grep."},
+        ],
+        "research_and_contradiction_check": (
+            "No prior naming decision applies. Inspected scripts/turn-end.py and found four call "
+            "sites using mixed aliases."
+        ),
+        "recommendation": "Option 1: Verbose helper, because full names avoid grep ambiguity.",
+    }
+    res = qt.submit_brief(brief, route="TORTOISE_LIGHT", tortoise_decision_id="1a2b39a2330-deadbeef0001",
+                          store=_store(tmp_path))
+    assert res["refused"] is True and res["return_to_agent"] is True, res
+    assert any(f["code"] == "missing_human_judgment_reason" for f in res["exact_failures"]), res
+
+
+def test_4988_accepts_diverse_primary_evidence_and_why_human(tmp_path):
+    store = _store(tmp_path)
+    cases = [
+        # Non-numeric internal codebase observation + explicit why_human
+        ("Inspected scripts/turn-end.py (the background turn-end script): unpinned threads stay hidden "
+         "until an audit retries. No prior decision forbids retrying the audit.",
+         "Deciding whether silent pin drift should pause lane dispatch is a risk policy tradeoff."),
+        # External primary standard with prose finding (and optional URL)
+        ("Apple HIG (https://developer.apple.com/design) warns against stacking more than five "
+         "phone tabs because thumb targets shrink. No prior tab decision applies.",
+         "Balancing thumb reach against direct navigation speed is a product UX choice."),
+        # Prior Tortoise decision conflict/reopen
+        ("Prior decision 1a294e94198-1c6a5c82d098 required document corroboration, whereas new "
+         "workspace telemetry showed corroborated session items cut setup time in half.",
+         "Reopening the prior onboarding threshold requires owner approval."),
+    ]
+    for ev, why in cases:
+        brief = _reminder_brief_4979()
+        brief["research_and_contradiction_check"] = ev
+        brief["why_human"] = why
+        res = qt.submit_brief(brief, route="HUMAN_APPROVAL", store=store,
+                              transport=_transport_for({}))
+        assert res["refused"] is False, (ev, res)
+        assert "## Why human judgment remains" in res["brief"]
+        assert "Why your call: " + why in res["reminder_text"]
+        assert "Context: " + brief["context"] in res["reminder_text"]
+        assert "Evidence: " + ev in res["reminder_text"]
+
+
+def test_4988_layer2_classifier_refuses_unsubstantiated_research(tmp_path):
+    client = _FakeT3Client()
+    res = qt.submit_brief(
+        _reminder_brief_4979(), route="HUMAN_APPROVAL",
+        store=_store(tmp_path), t3_client=client,
+        transport=_transport_for({}, brief_signals={
+            "is_opaque_unclassifiable": 0.05,
+            "has_genuine_options_and_analysis": 0.92,
+            "lacks_substantiated_research_or_human_rationale": 0.85,
+        }),
+    )
+    assert res["refused"] is True and not client.calls, res
+    assert res["return_to_agent"] is True and res["human_gate_preserved"] is True
+    assert any(f["code"] == "unsubstantiated_research" for f in res["exact_failures"]), res
+
+
+def test_4988_reminder_preserves_context_evidence_and_why_human(tmp_path):
+    brief = _reminder_brief_4979()
+    brief["why_human"] = "Navigation ergonomics on small screens require your product call."
+    store, sub = _submitted_brief_4979(tmp_path, brief=brief)
+    wake = qt.remind(receipt_id=sub["receipt_id"], store=store)
+    assert wake["refused"] is False, wake
+    text = wake["reminder"]
+    assert "Context: Switching tabs on a phone resets the active filter" in text
+    assert "Evidence: In the phone test, 3 of 5 people lost their place." in text
+    assert "Why your call: Navigation ergonomics on small screens require your product call." in text
+    assert qt.lint_reminder(text, brief) == []
+
+    dropped_why = text.replace("Why your call: " + brief["why_human"] + "\n", "")
+    codes = {f["code"] for f in qt.lint_reminder(dropped_why, brief)}
+    assert "reminder_dropped_human_rationale" in codes, codes
+
+    # Lossy reminder via remind() returns full replacement carrying Context and Evidence.
+    bad = qt.remind(receipt_id=sub["receipt_id"],
+                    message="Ready to pick Option 1 or Option 2? I recommend Option 1.",
+                    store=store)
+    assert bad["refused"] is True
+    assert "Context: " in bad["suggested"] and "3 of 5" in bad["suggested"]
+
+
+def test_4988_audit_unbriefed_tortoise_decisions(tmp_path):
+    store = _store(tmp_path)
+    pending = [{
+        "eventId": "1a2b39a2330-48ccc37ff35c",
+        "eventKind": "decision",
+        "eventStatus": "pending",
+        "name": "How Tortoise cleans up hook scripts when custom hook commands exist (#17416)",
+        "connections": [],
+    }]
+    audit1 = qt.audit_unbriefed_tortoise_decisions(pending, store=store)
+    assert audit1["ok"] is False and audit1["checked"] == 1 and audit1["briefed"] == 0, audit1
+    assert set(audit1["violations"][0]["reasons"]) == {
+        "unbriefed_tortoise_decision", "empty_tortoise_decision",
+    }
+
+    brief = _reminder_brief_4979()
+    brief["tortoise_decision_id"] = "1a2b39a2330-48ccc37ff35c"
+    qt.submit_brief(brief, route="TORTOISE_LIGHT", store=store)
+    populated = [dict(pending[0], connections=[{"label": "Combine"}, {"label": "Separate"}])]
+    audit2 = qt.audit_unbriefed_tortoise_decisions(populated, store=store)
+    assert audit2["ok"] is True and audit2["briefed"] == 1 and audit2["violations"] == [], audit2

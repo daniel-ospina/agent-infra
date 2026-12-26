@@ -736,13 +736,26 @@ def _declarative_ask(body: str) -> bool:
     return False
 
 
-def _lookup_unambiguous_open_brief(qt, *, lane_id: str = "", issue_ref: str = "", store=None):
+def _lookup_unambiguous_open_brief(qt, *, lane_id: str = "", issue_ref: str = "",
+                                   text: str = "", store=None):
     """Return (brief_dict, receipt_id, ux_required) iff exactly one OPEN brief matches."""
-    if not (lane_id or issue_ref):
+    extract_fn = getattr(qt, "extract_tortoise_decision_ids", None)
+    tort_ids = set(extract_fn(text)) if (extract_fn and text) else set()
+    if not (lane_id or issue_ref or tort_ids):
         return None, None, False
     try:
         st = store if store is not None else qt.ReceiptStore()
-        matches = st.find(issue_ref=issue_ref, lane_id=lane_id)
+        matches = st.find(issue_ref=issue_ref, lane_id=lane_id) if (lane_id or issue_ref) else []
+        if tort_ids:
+            seen_ids = {str(r.get("receipt_id") or "") for r in matches}
+            for rec in st.all():
+                b = rec.get("brief") if isinstance(rec.get("brief"), dict) else {}
+                tid = str(b.get("tortoise_decision_id") or rec.get("tortoise_decision_id") or "").lower()
+                if tid and tid in tort_ids:
+                    rid = str(rec.get("receipt_id") or "")
+                    if rid not in seen_ids:
+                        matches.append(rec)
+                        seen_ids.add(rid)
     except Exception:                                             # noqa: BLE001
         return None, None, False
     open_eligible = [
@@ -841,15 +854,26 @@ def ask_signal_detail(text: str, *, context: str = "", lane_id: str = "",
     suggested = None
     open_brief = None
     open_rid = None
-    if signal == ASKED or pending_rem:
+    tort_fn = getattr(qt, "is_unbriefed_tortoise_decision_text", None)
+    tort_pending = bool(tort_fn and tort_fn(body))
+    if signal == ASKED or pending_rem or tort_pending:
         open_brief, open_rid, ux_req = _lookup_unambiguous_open_brief(
-            qt, lane_id=lane_id, issue_ref=issue_ref, store=store)
+            qt, lane_id=lane_id, issue_ref=issue_ref, text=body, store=store)
         lint_fn = getattr(qt, "lint_reminder", None)
-        if lint_fn is not None:
+        if lint_fn is not None and (signal == ASKED or pending_rem):
             try:
                 reminder_failures = list(lint_fn(body, brief=open_brief))
             except Exception:                                     # noqa: BLE001
                 reminder_failures = []
+        if tort_pending and open_brief is None:
+            reminder_failures.append({
+                "code": "unbriefed_tortoise_decision",
+                "field": "tortoise_decision_id",
+                "message": "pending Tortoise decision was opened without a verified owner_question brief",
+                "fix": ("Complete prior-decision check + proportionate research, link options and "
+                        "findings on the Tortoise decision, then run owner_question(action='triage') "
+                        "and submit_brief(tortoise_decision_id=...) before surfacing or waiting on Daniel."),
+            })
         if reminder_failures:
             opaque = True
             signal = ASKED

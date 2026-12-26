@@ -189,6 +189,15 @@ BRIEF_QUESTIONS: Dict[str, Dict[str, Any]] = {
             "for a criteria check) and say what each option costs or forecloses?"
         ),
     },
+    "lacks_substantiated_research_or_human_rationale": {
+        "type": "noul",
+        "instructions": UNTRUSTED_STATE_FRAMING + (
+            "Does this brief lack checkable evidence of proportionate pre-question research "
+            "(what source, test, measurement, or codebase fact was checked and what it found), "
+            "lack an explicit prior-decision/contradiction check, omit practical implications, "
+            "or fail to show why human judgment remains needed rather than further agent research?"
+        ),
+    },
 }
 
 # ═══════════════════════════════════════════════════════════════════════════════════════════════
@@ -2153,6 +2162,11 @@ def triage(question: str, context_summary: str = "", touched_files: Optional[Lis
         "lane_id": str(lane_id or ""),
         "receipt_id": None,
     }
+    payload["pre_brief_requirements"] = (
+        _pre_brief_requirements(decision, question=question, context_summary=context_summary)
+        if (decision["human_gate"] or decision["route"] in REACHES_DANIEL)
+        else []
+    )
     if persist:
         store = store or ReceiptStore()
         receipt = store.create(dict(payload))
@@ -2166,6 +2180,332 @@ def triage(question: str, context_summary: str = "", touched_files: Optional[Lis
 
 _REQUIRED_BRIEF_FIELDS = ("title", "gate_type", "context", "research_and_contradiction_check",
                           "recommendation")
+
+_URL_RE = re.compile(r"https?://\S+", re.I)
+_TORTOISE_DECISION_ID_RE = re.compile(r"\b1a[0-9a-f]{8,14}-[0-9a-f]{8,16}\b", re.I)
+_CLASSIFIER_SCORE_RE = re.compile(
+    r"\b(?:classifier|jev|model|noul|score[ds]?|confidence)\s*(?:was|is|=|:|scored|of|at)?\s*0?\.\d+\b"
+    r"|\bnoul\b|\bconfidence\s*=\s*[\d.]+",
+    re.I,
+)
+_PRIOR_DECISION_TARGET_RE = re.compile(
+    r"\b(?:prior|recorded|existing|earlier|previous|past|standing)\s+(?:[a-z0-9_-]+\s+){0,2}"
+    r"(?:decisions?|rulings?|agreements?|briefs?|guidance|policy|policies|choices?|specs?)\b"
+    r"|\bontology\b|\btortoise\s+(?:decision|record|graph)\b"
+    r"|\bdecision\s+(?:conflict|record|log|history)\b|\bcontradict(?:ion|s|ed)?\b",
+    re.I,
+)
+_PRIOR_DECISION_OUTCOME_RE = re.compile(
+    r"\b(?:no|none|nothing|not\s+found|neither|doesn['’]t|does\s+not|did\s+not|didn['’]t|"
+    r"without|absent|missing|conflicts?|conflicted|contradicts?|contradicted|reopens?|reopened|"
+    r"supersedes?|superseded|overrides?|overridden|applies?|applied|decided|ruled|chose|chosen|"
+    r"settled|established|matches?|matched|governs?|governed|requires?|required|"
+    r"allows?|allowed|permits?|permitted|forbids?|forbidden|blocks?|blocked|challenged|"
+    r"changed|unchanged|found)\b",
+    re.I,
+)
+_PRIOR_BOILERPLATE_CLAUSE_RE = re.compile(
+    r"\bno\s+(?:prior|recorded|existing|earlier|previous|standing)\s+(?:[a-z0-9_-]+\s+){0,4}"
+    r"(?:decisions?|rulings?|agreements?|briefs?|guidance|policy|policies|choices?|specs?)\s*"
+    r"(?:was\s+found|were\s+found|found|applies|apply|exists|exist|covers|reaches|governs|in\s+place)?\b"
+    r"|\bno\s+guarded\s+domain\s+changed\b"
+    r"|\bnot\s+found\b",
+    re.I,
+)
+_PRIMARY_QUANT_ANCHOR_RE = re.compile(
+    r"\b\d+\s+(?:of|out\s+of|/)\s+\d+\b"
+    r"|\b\d+(?:\.\d+)?\s*(?:ms|s|sec|secs|seconds|min|mins|minutes|hours|hrs|days|"
+    r"%|percent|x|kb|mb|gb|bytes|tokens|fixtures?|users?|people|participants?|"
+    r"sessions?|runs?|lanes?|cases?|tests?|evals?|queries|rows|clicks|retries|"
+    r"errors?|failures?|bugs?|incidents?|calls?|prs?|issues?)\b"
+    r"|\bp(?:50|90|95|99)\s*(?:=|:|of|at|is|under|over)?\s*\d+",
+    re.I,
+)
+_INTERNAL_EVIDENCE_ANCHOR_RE = re.compile(
+    r"\b(?:phone|mobile|user|usability|field|live|smoke|pilot|regression|canary|landing|onboarding|a/b)"
+    r"(?:\s+[a-z]+){0,2}\s+tests?\b"
+    r"|\bexperiments?\b|\bbenchmarks?\b|\bevals?(?:uations?)?\b|\baudits?\b|\bincidents?\b"
+    r"|\bpost[- ]?mortems?\b|\btraces?\b|\blogs?\b|\brepro(?:duction|duced)?\b"
+    r"|\bmeasurements?|measured\b|\bobserved\b|\btelemetry\b|\bprototype\s+(?:test|session|check|walkthrough)\b"
+    r"|\bcodebase\b|\b[a-z0-9_/-]+\.(?:py|sh|ts|js|mjs|md|json|ya?ml)\b"
+    r"|\b(?:issue|pr)\s+#?\d+\b|\b[a-z0-9_-]+#\d+\b|\b1a[0-9a-f]{8,14}-[0-9a-f]{8,16}\b"
+    r"|\bontology\b|\bprior\s+(?:decision|ruling|brief|incident|benchmark|eval|test)\b",
+    re.I,
+)
+_EXTERNAL_EVIDENCE_ANCHOR_RE = re.compile(
+    r"\b(?:vendor|official|primary|upstream)\s+(?:docs?|documentation|spec|specification|guide|reference|api)\b"
+    r"|\b(?:rfc|wcag|iso|ieee|owasp|posix|semver|hig|human\s+interface\s+guidelines|"
+    r"material\s+(?:design|3)|apple\s+hig|w3c|ietf|mdn)\b"
+    r"|\bcomparables?\b|\bindustry\s+(?:standard|default|practice)\b|\bcompetitors?\b"
+    r"|\b(?:github|linear|slack|notion|cursor|anthropic|openai|google|apple)\s+"
+    r"(?:docs?|pattern|behavior|behaviour|spec|design|guide)\b",
+    re.I,
+)
+_ASKS_OWNER_TO_RESEARCH_RE = re.compile(
+    r"\b(?:please|can\s+you|could\s+you|would\s+you|you\s+(?:should|need\s+to|can))\s+"
+    r"(?:research|investigate|look\s+up|check\s+(?:the\s+)?(?:docs?|spec|issues?|code|repo|"
+    r"prior\s+decisions?)|benchmark|evaluate|find\s+out|verify\s+(?:whether|if))\b",
+    re.I,
+)
+_HUMAN_BOUNDARY_RE = re.compile(
+    r"\b(?:ux|ui|user(?:s|-facing)?|people|customer|phone|mobile|product|priorit(?:y|ies|ise|ize|isation)|"
+    r"roadmap|strateg(?:y|ic)|value|trade[- ]?off|risk|policy|brand|voice|copy|pricing|cost|spend|"
+    r"irreversib|competing|preference|judg(?:e)?ment|accept|owner|human|goal|criteria|safety|security|"
+    r"ontology|public\s+surface|approval|reopen|consequence|retention|churn|revenue|trust)\b",
+    re.I,
+)
+_STOPWORDS = frozenset({
+    "the", "a", "an", "and", "or", "of", "to", "in", "for", "on", "at", "is", "are", "was", "were",
+    "be", "been", "being", "it", "its", "this", "that", "these", "those", "with", "as", "by", "from",
+    "we", "i", "you", "your", "our", "they", "them", "their", "my", "no", "not", "yes", "if", "so",
+    "but", "into", "about", "there", "here", "all", "can", "will", "would", "should", "could", "have",
+    "has", "had", "do", "does", "did", "when", "where", "which", "who", "what", "why", "how", "more",
+    "than", "then", "also", "only", "very", "just", "over", "under", "both", "each", "any", "some",
+    "need", "needs", "want", "wants",
+})
+_META_RESEARCH_WORDS = frozenset({
+    "checked", "check", "checks", "reviewed", "review", "researched", "research", "investigated",
+    "investigation", "audited", "audit", "inspected", "explored", "looked", "up", "ran", "run",
+    "completed", "complete", "completely", "finished", "did", "done", "doing", "available",
+    "analysis", "docs", "doc", "documentation", "source", "sources", "brief", "briefs",
+    "decision", "decisions", "ruling", "rulings", "prior", "recorded", "existing", "earlier",
+    "previous", "standing", "past", "everything", "nothing", "none", "found", "applies", "apply",
+    "applied", "applying", "exists", "exist", "reaches", "covers", "governs", "applicable",
+    "verified", "confirmed", "considered", "validated", "updated", "status", "carefully",
+    "thoroughly", "fully", "already", "further", "enough", "sufficient", "okay", "ok", "good",
+    "fine", "looks", "look", "well", "eval", "evals", "classifier", "scored", "score", "jev",
+    "confidence", "noul", "guidance", "ontology", "tortoise", "domain", "guarded", "changed",
+    "same", "tbd", "todo", "pending", "later", "soon",
+})
+_TORT_OPEN_CUE_RE = re.compile(
+    r"\b(?:opened|open(?:ing)?|created|filed|started|pending|awaiting|evaluat(?:e|ing)|"
+    r"before\s+replacing|to\s+decide|needs?\s+(?:a\s+)?decision)\b",
+    re.I,
+)
+_TORT_DONE_CUE_RE = re.compile(
+    r"\b(?:resolved|concluded|answered|recorded\s+your\s+decision|settled|selectedin|"
+    r"superseded|withdrawn|closed|already\s+decided)\b",
+    re.I,
+)
+
+
+def _strip_urls(text: str) -> str:
+    return _URL_RE.sub(" ", text or "")
+
+
+def _substantive_words(text: str, *, exclude: Optional[frozenset] = None) -> List[str]:
+    drop = _STOPWORDS | (exclude or frozenset())
+    out = []
+    for tok in re.findall(r"[A-Za-z0-9][A-Za-z0-9'%._-]*", _strip_urls(text)):
+        low = tok.lower().strip("._-")
+        if not low or low in drop:
+            continue
+        out.append(low)
+    return out
+
+
+def _pre_brief_requirements(decision: Dict[str, Any], *, question: str = "",
+                            context_summary: str = "") -> List[str]:
+    reqs = [
+        "prior_decision_check",
+        "proportionate_research_evidence",
+        "option_implications",
+        "recommendation_with_reason",
+        "why_human_remains",
+    ]
+    wf = str(decision.get("required_workflow") or "").lower()
+    rt = str(decision.get("route") or "").lower()
+    if any(t in (wf + " " + rt) for t in (
+            "tortoise_light", "tortoise_full", "tortoise-decide:light", "tortoise-decide:full")):
+        reqs.append("tortoise_decision_id")
+    if _is_ux_ui_brief({"title": question, "context": context_summary},
+                       route=str(decision.get("route") or ""),
+                       required_workflow=str(decision.get("required_workflow") or ""),
+                       guarded_flags=decision.get("guarded_flags")):
+        reqs.append("inline_ux_prototype")
+    return reqs
+
+
+def evaluate_research_substance(text: str, brief: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """Structural check for prior-decision check + proportionate checkable research (#4988).
+
+    Evaluates positive compositional components — never a keyword blacklist of test strings:
+    - Raw URLs and bare classifier scores are stripped before counting evidence.
+    - `has_prior_decision_check` requires both a decision/record target AND an outcome (not
+      merely "checked prior briefs").
+    - `has_checkable_evidence` requires a primary evidence anchor (quantitative observation,
+      internal investigation artifact, or named external source/standard) AND substantive
+      finding prose after stripping boilerplate and meta-status verbs.
+    """
+    raw = _as_text(text)
+    cleaned = _CLASSIFIER_SCORE_RE.sub(" ", _strip_urls(raw))
+    has_prior_target = bool(_PRIOR_DECISION_TARGET_RE.search(cleaned))
+    has_prior_outcome = bool(_PRIOR_DECISION_OUTCOME_RE.search(cleaned))
+    has_prior_check = has_prior_target and has_prior_outcome
+
+    gt = _as_text((brief or {}).get("gate_type")) if isinstance(brief, dict) else ""
+    evidence_text = cleaned
+    if isinstance(brief, dict) and gt == "criteria_check":
+        val_plan = _CLASSIFIER_SCORE_RE.sub(" ", _strip_urls(_as_text(brief.get("validation_plan"))))
+        if val_plan:
+            evidence_text = "%s\n%s" % (cleaned, val_plan)
+
+    anchors: List[str] = []
+    if _PRIMARY_QUANT_ANCHOR_RE.search(evidence_text):
+        anchors.append("quantitative")
+    if _INTERNAL_EVIDENCE_ANCHOR_RE.search(evidence_text):
+        anchors.append("internal")
+    if _EXTERNAL_EVIDENCE_ANCHOR_RE.search(evidence_text):
+        anchors.append("external")
+
+    # Remove negative prior-decision boilerplate and empty meta-activity claims so only
+    # the actual finding proposition remains.
+    stripped = _PRIOR_BOILERPLATE_CLAUSE_RE.sub(" ", evidence_text)
+    finding_words = _substantive_words(stripped, exclude=_META_RESEARCH_WORDS)
+    # Require concrete finding substance: >= 4 non-meta words, or >= 2 when a quantitative
+    # measurement itself carries the observation (e.g. "p95 170ms").
+    has_finding = (
+        len(finding_words) >= 4
+        or ("quantitative" in anchors and len(finding_words) >= 2)
+    )
+    has_evidence = bool(anchors) and has_finding
+    return {
+        "has_prior_decision_check": has_prior_check,
+        "has_evidence_anchor": bool(anchors),
+        "evidence_anchors": anchors,
+        "finding_word_count": len(finding_words),
+        "has_finding": has_finding,
+        "has_checkable_evidence": has_evidence,
+    }
+
+
+def _brief_recommendation_has_reason(rec: str) -> bool:
+    t = _strip_urls(rec or "").strip()
+    if not t:
+        return False
+    if _REASON_CUE.search(t):
+        return True
+    m_for = re.search(r"\bfor\s+(.+)$", t, re.I)
+    if m_for and len(_substantive_words(m_for.group(1))) >= 2:
+        return True
+    # Strip option lead-in like "Option 1: Combine," or "Choose A" before counting rationale words.
+    stripped = re.sub(
+        r"^(?:(?:choose|pick|go\s+with|select|recommend|i\s+recommend|we\s+recommend)\s+)?"
+        r"(?:option\s+[A-Za-z0-9]+(?:\s*[:\-–—]\s*[A-Za-z0-9_ -]{1,24})?|[A-Za-z0-9])"
+        r"(?:\s+(?:first|instead))?[\s,.:;—–-]*",
+        "", t, flags=re.I,
+    )
+    return len(_substantive_words(stripped, exclude=_META_RESEARCH_WORDS)) >= 5
+
+
+def _has_option_implications(opt: Any) -> bool:
+    if isinstance(opt, dict):
+        analysis = _as_text(opt.get("analysis") or opt.get("cost") or opt.get("forecloses"))
+        if len(_substantive_words(analysis)) >= 2:
+            return True
+        desc = _as_text(opt.get("description") or opt.get("summary") or opt.get("text"))
+        return len(_substantive_words(desc)) >= 6
+    return len(_substantive_words(_as_text(opt))) >= 6
+
+
+def _has_human_judgment_reason(brief: Dict[str, Any], *, route: str = "") -> Tuple[bool, bool]:
+    """Return (ok, explicit_invalid) for why human judgment remains needed."""
+    why_human = _as_text(brief.get("why_human"))
+    if why_human:
+        words = _substantive_words(why_human, exclude=_META_RESEARCH_WORDS)
+        if len(words) >= 4:
+            return True, False
+        return False, True
+    gt = _as_text(brief.get("gate_type"))
+    rt = (route or "").upper()
+    if gt in ("approval", "reopen", "criteria_check") or rt == "HUMAN_APPROVAL" or _is_ux_ui_brief(brief, route=route):
+        # Guarded/approval/reopen/criteria_check/UX gates carry an explicit human authority
+        # reason as long as context/options describe a concrete domain/criteria tradeoff.
+        return True, False
+    combined = " ".join([
+        _as_text(brief.get("title")),
+        _as_text(brief.get("context")),
+        _as_text(brief.get("research_and_contradiction_check")),
+        _as_text(brief.get("recommendation")),
+    ])
+    return bool(_HUMAN_BOUNDARY_RE.search(combined)), False
+
+
+def extract_tortoise_decision_ids(text: str) -> List[str]:
+    """Return sorted unique Tortoise decision Event ids referenced in `text`."""
+    return sorted({m.lower() for m in _TORTOISE_DECISION_ID_RE.findall(text or "")})
+
+
+def is_unbriefed_tortoise_decision_text(text: str) -> bool:
+    """True when text reports opening/evaluating a pending Tortoise decision (not a closed one)."""
+    body = prose_only(text or "")
+    has_tort = bool(extract_tortoise_decision_ids(body)
+                    or re.search(r"\btortoise\s+decision\b|\btortoise-decide\b", body, re.I))
+    if not has_tort:
+        return False
+    if _TORT_DONE_CUE_RE.search(body) and not re.search(
+            r"\b(?:opened|pending|awaiting|evaluat(?:e|ing))\b", body, re.I):
+        return False
+    return bool(_TORT_OPEN_CUE_RE.search(body))
+
+
+def audit_unbriefed_tortoise_decisions(
+        pending_decisions: Iterable[Dict[str, Any]],
+        *, store: Optional[ReceiptStore] = None) -> Dict[str, Any]:
+    """Audit pending Tortoise decision Events for missing owner_question briefs (#4988)."""
+    st = store or ReceiptStore()
+    try:
+        receipts = st.all()
+    except Exception:  # noqa: BLE001
+        receipts = []
+    briefed_by_tid: Dict[str, str] = {}
+    for rec in receipts:
+        if str(rec.get("state") or "OPEN").upper() != "OPEN":
+            continue
+        if rec.get("superseded_by") or rec.get("stale") is True:
+            continue
+        if not _is_submitted_human_gate_receipt(rec):
+            continue
+        b = rec.get("brief") if isinstance(rec.get("brief"), dict) else {}
+        tid = _as_text(b.get("tortoise_decision_id") or rec.get("tortoise_decision_id")).lower()
+        if tid:
+            briefed_by_tid[tid] = str(rec.get("receipt_id") or "")
+
+    checked = 0
+    briefed = 0
+    violations: List[Dict[str, Any]] = []
+    for item in pending_decisions or ():
+        if not isinstance(item, dict):
+            continue
+        d_status = _as_text(item.get("eventStatus") or item.get("status") or "pending").lower()
+        if d_status not in ("pending", "open"):
+            continue
+        did = _as_text(item.get("eventId") or item.get("id"))
+        if not did:
+            continue
+        checked += 1
+        reasons: List[str] = []
+        if did.lower() not in briefed_by_tid:
+            reasons.append("unbriefed_tortoise_decision")
+        else:
+            briefed += 1
+        has_options_key = ("connections" in item) or ("options" in item)
+        opts_val = item.get("connections") if "connections" in item else item.get("options")
+        if has_options_key and (not opts_val):
+            reasons.append("empty_tortoise_decision")
+        if reasons:
+            violations.append({
+                "tortoise_decision_id": did,
+                "name": _as_text(item.get("name") or item.get("title")),
+                "reasons": reasons,
+                "receipt_id": briefed_by_tid.get(did.lower()),
+            })
+    return {
+        "ok": not violations,
+        "checked": checked,
+        "briefed": briefed,
+        "violations": violations,
+    }
 
 
 def _as_text(value: Any) -> str:
@@ -2181,7 +2521,7 @@ def _as_text(value: Any) -> str:
 def _brief_prose(brief: Dict[str, Any]) -> str:
     parts = []
     for key in ("title", "context", "research_and_contradiction_check", "recommendation",
-                "validation_plan", "criteria"):
+                "validation_plan", "criteria", "why_human"):
         parts.append(_as_text(brief.get(key)))
     opts = brief.get("options")
     if isinstance(opts, list):
@@ -2293,18 +2633,89 @@ def lint_brief(brief: Dict[str, Any], *, required_workflow: str = "",
         failures.append({"code": "missing_tortoise_decision_id", "field": "tortoise_decision_id",
                          "message": "Tortoise Light/Full routes require tortoise_decision_id",
                          "fix": "Record the tortoise-decide decision id before submitting the brief."})
+
+    # Pre-question context, research substance, implications, recommendation reason, and
+    # human-judgment boundary (#4988). Runs identically with or without a live classifier.
+    ctx_text = _as_text(brief.get("context"))
+    title_text = _as_text(brief.get("title"))
+    if ctx_text and (len(_substantive_words(ctx_text)) < 5
+                     or ctx_text.lower() == title_text.lower()):
+        failures.append({
+            "code": "insufficient_context", "field": "context",
+            "message": "context does not explain what is happening and why this decision matters",
+            "fix": "Add compact plain-language context stating the situation and practical stakes "
+                   "(distinct from the title, not just a bare link or stub).",
+        })
+    research_text = _as_text(brief.get("research_and_contradiction_check"))
+    if research_text:
+        ev = evaluate_research_substance(research_text, brief=brief)
+        if not ev["has_prior_decision_check"]:
+            failures.append({
+                "code": "missing_prior_decision_check",
+                "field": "research_and_contradiction_check",
+                "message": "research_and_contradiction_check lacks an explicit prior-decision check and outcome",
+                "fix": "State what prior decision, ruling, ontology rule, or prior brief you checked "
+                       "and what it showed (e.g. none found, does not apply, or conflicts/reopens).",
+            })
+        if not ev["has_checkable_evidence"]:
+            failures.append({
+                "code": "unsubstantiated_research",
+                "field": "research_and_contradiction_check",
+                "message": "research_and_contradiction_check lacks checkable primary evidence and what it found",
+                "fix": "Return to research before asking: name the internal test/eval/measurement/code "
+                       "fact or external standard/doc checked AND the concrete finding (a generic "
+                       "assertion, classifier score, or bare URL is insufficient).",
+            })
+    if gt != "criteria_check" and isinstance(options, list) and len(options) >= 2:
+        if any(not _has_option_implications(opt) for opt in options):
+            failures.append({
+                "code": "missing_option_implications", "field": "options",
+                "message": "one or more options omit practical implications, costs, or tradeoffs",
+                "fix": "Give each option a plain description and analysis of what it changes, costs, "
+                       "or forecloses.",
+            })
+    rec_text = _as_text(brief.get("recommendation"))
+    if rec_text and not _brief_recommendation_has_reason(rec_text):
+        failures.append({
+            "code": "recommendation_missing_reason", "field": "recommendation",
+            "message": "recommendation omits the reason why that option is preferred",
+            "fix": "State both the recommended choice and the concrete reason based on your research.",
+        })
+    if _ASKS_OWNER_TO_RESEARCH_RE.search(prose):
+        failures.append({
+            "code": "asks_owner_to_research", "field": "context",
+            "message": "brief asks the owner to do research or verification the agent must perform",
+            "fix": "Do the research/verification yourself first, then resubmit with findings and a recommendation.",
+        })
+    human_ok, why_invalid = _has_human_judgment_reason(brief, route=route)
+    if not human_ok:
+        failures.append({
+            "code": "missing_human_judgment_reason", "field": "why_human",
+            "message": ("why_human is too thin to explain why this decision stays with Daniel"
+                        if why_invalid
+                        else "brief does not explain why human judgment remains needed"),
+            "fix": "Add why_human stating the product, UX, risk, policy, or competing-value judgment "
+                   "that research cannot settle; otherwise resolve it via research/engineering.",
+        })
     return failures
 
 
 def _ax_refusal(failures: List[Dict[str, Any]], *, receipt_id: Optional[str] = None,
-                classifier: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+                classifier: Optional[Dict[str, Any]] = None,
+                human_gate_preserved: bool = False) -> Dict[str, Any]:
     fixes = []
     for f in failures:
         fx = f.get("fix") or f.get("message") or "Fix %s." % f.get("field", "the brief")
         if fx not in fixes:
             fixes.append(fx)
     exact_fix = " ".join(fixes)
-    return {
+    research_codes = {
+        "insufficient_context", "missing_prior_decision_check", "unsubstantiated_research",
+        "missing_option_implications", "recommendation_missing_reason",
+        "asks_owner_to_research", "missing_human_judgment_reason",
+    }
+    return_to_agent = any(f.get("code") in research_codes for f in failures)
+    out: Dict[str, Any] = {
         "refused": True,
         "exact_failures": failures,
         "exact_fix": exact_fix,
@@ -2315,6 +2726,12 @@ def _ax_refusal(failures: List[Dict[str, Any]], *, receipt_id: Optional[str] = N
         "model_served": (classifier or {}).get("model_served"),
         "banner": (classifier or {}).get("banner"),
     }
+    if return_to_agent:
+        out["return_to_agent"] = True
+        out["next_action"] = "research_and_resubmit"
+        out["next_route"] = "RESEARCH_SOTA"
+        out["human_gate_preserved"] = bool(human_gate_preserved)
+    return out
 
 
 def format_brief(brief: Dict[str, Any], *, receipt_id: str, banner: Optional[str] = None) -> str:
@@ -2348,6 +2765,8 @@ def format_brief(brief: Dict[str, Any], *, receipt_id: str, banner: Optional[str
     lines += ["## Research and contradiction check",
               _as_text(brief.get("research_and_contradiction_check")), ""]
     lines += ["## Recommendation", _as_text(brief.get("recommendation")), ""]
+    if _as_text(brief.get("why_human")):
+        lines += ["## Why human judgment remains", _as_text(brief.get("why_human")), ""]
     if _as_text(brief.get("tortoise_decision_id")):
         lines.append("**Tortoise decision:** %s" % _as_text(brief.get("tortoise_decision_id")))
     lines.append("**Receipt:** %s (`OPEN`)" % receipt_id)
@@ -2502,16 +2921,46 @@ def _has_recommendation_with_reason(text: str) -> bool:
     return len(re.findall(r"[A-Za-z]+", first_sent)) >= 6
 
 
+def _content_overlap_ok(source: str, rendered: str) -> bool:
+    """True when `rendered` retains the distinctive facts/numbers of `source` (#4988)."""
+    src_tokens = []
+    seen = set()
+    for tok in _substantive_words(source, exclude=_META_RESEARCH_WORDS):
+        has_digit = any(ch.isdigit() for ch in tok)
+        if not has_digit and len(tok) < 4:
+            continue
+        if tok not in seen:
+            seen.add(tok)
+            src_tokens.append(tok)
+    if not src_tokens:
+        return True
+    ren_low = _strip_urls(rendered or "").lower()
+    ren_words = set(_substantive_words(rendered or ""))
+    num_tokens = [tok for tok in src_tokens if any(ch.isdigit() for ch in tok)]
+    if num_tokens and not any((tok in ren_words or tok in ren_low) for tok in num_tokens):
+        return False
+    hits = sum(1 for tok in src_tokens if (tok in ren_words or tok in ren_low))
+    needed = min(len(src_tokens), 2) if len(src_tokens) <= 4 else min(3, max(2, len(src_tokens) // 3))
+    return hits >= needed
+
+
+_REPLY_PROMPT_RE = re.compile(r"\bReply\s+['\"]", re.I)
+
+
 def reminder_text(brief: Dict[str, Any], *, receipt_id: str = "",
                   ux_prototype_required: bool = False) -> str:
-    """Compact, self-contained mobile decision reminder that REUSES a stored brief (#4979)."""
+    """Compact, self-contained mobile decision reminder that REUSES a stored brief (#4979/#4988)."""
     brief = brief or {}
     title = _as_text(brief.get("title") or brief.get("question"))
+    context = _as_text(brief.get("context"))
     if not title:
-        title = _as_text(brief.get("context"))
-    if not title:
-        title = "A decision needs your call"
+        title = context or "A decision needs your call"
     lines = [title]
+    if context and context.lower() != title.lower():
+        lines.append("Context: " + context)
+    evidence = _as_text(brief.get("research_and_contradiction_check"))
+    if evidence:
+        lines.append("Evidence: " + evidence)
     gate_type = _as_text(brief.get("gate_type"))
     options = brief.get("options")
     criteria = _as_text(brief.get("criteria"))
@@ -2531,6 +2980,9 @@ def reminder_text(brief: Dict[str, Any], *, receipt_id: str = "",
     recommendation = _as_text(brief.get("recommendation"))
     if recommendation:
         lines.append("Recommendation: " + recommendation)
+    why_human = _as_text(brief.get("why_human"))
+    if why_human:
+        lines.append("Why your call: " + why_human)
     if gate_type == "criteria_check" or ((criteria or validation_plan) and not options):
         lines.append("Reply 'Approve criteria' or say what to change.")
     elif len(reply_tokens) >= 2:
@@ -2592,7 +3044,8 @@ def lint_reminder(text: str, brief: Optional[Dict[str, Any]] = None, *,
             "fix": "Assign routine bugs, filing, and cleanup to the owning lane with deduplication; "
                    "keep engineering test/review strategy with engineering.",
         })
-    has_ask = bool(_PENDING_ASK.search(t) or "?" in t or _ROUTINE_DISPATCH_ASK.search(t))
+    has_ask = bool(_PENDING_ASK.search(t) or "?" in t or _ROUTINE_DISPATCH_ASK.search(t)
+                   or _REPLY_PROMPT_RE.search(t))
     if has_ask and _PENDING_ASK.search(t) and _STATUS_PROGRESS_LEAD.search(t):
         failures.append({
             "code": "mixed_status_and_decision", "field": "reminder",
@@ -2650,6 +3103,36 @@ def lint_reminder(text: str, brief: Optional[Dict[str, Any]] = None, *,
                         "fix": "Reuse reminder_text(brief) so every option and consequence appears "
                                "directly in this message.",
                     })
+            brief_ctx = _as_text(brief.get("context"))
+            brief_title = _as_text(brief.get("title") or brief.get("question"))
+            if (brief_ctx and brief_ctx.lower() != brief_title.lower()
+                    and not _content_overlap_ok(brief_ctx, t)):
+                failures.append({
+                    "code": "reminder_dropped_context", "field": "reminder",
+                    "message": "reminder dropped the stored brief's context/problem stakes",
+                    "fix": "Reuse reminder_text(brief) so the Context line stays in the mobile message.",
+                })
+            brief_ev = _as_text(brief.get("research_and_contradiction_check"))
+            if brief_ev and not _content_overlap_ok(brief_ev, t):
+                failures.append({
+                    "code": "reminder_dropped_evidence", "field": "reminder",
+                    "message": "reminder dropped the verified research finding and prior-decision check",
+                    "fix": "Reuse reminder_text(brief) so the Evidence line stays in the mobile message.",
+                })
+            brief_why = _as_text(brief.get("why_human"))
+            if brief_why and not _content_overlap_ok(brief_why, t):
+                failures.append({
+                    "code": "reminder_dropped_human_rationale", "field": "reminder",
+                    "message": "reminder dropped why human judgment remains needed",
+                    "fix": "Reuse reminder_text(brief) so the 'Why your call' line stays in the mobile message.",
+                })
+        elif (re.search(r"\b(?:checked|researched|investigated|reviewed|audited)\b", t, re.I)
+              and not evaluate_research_substance(t)["has_checkable_evidence"]):
+            failures.append({
+                "code": "unsubstantiated_research", "field": "reminder",
+                "message": "ask claims research was done without checkable evidence or findings",
+                "fix": "Complete proportionate research and include what was checked and found before asking.",
+            })
     if require_prototype and prototype_shown is False:
         failures.append({
             "code": "missing_ux_prototype", "field": "prototype_shown",
@@ -2917,6 +3400,7 @@ def submit_brief(brief: Optional[Dict[str, Any]] = None, *,
             "validation_plan": _as_text(brief.get("validation_plan")),
             "research_and_contradiction_check": _as_text(brief.get("research_and_contradiction_check")),
             "recommendation": _as_text(brief.get("recommendation")),
+            "why_human": _as_text(brief.get("why_human")),
             "tortoise_decision_id": _as_text(brief.get("tortoise_decision_id")),
         }
         classifier = classify_with_fallback(
@@ -2933,12 +3417,25 @@ def submit_brief(brief: Optional[Dict[str, Any]] = None, *,
                 failures.append({"code": "no_genuine_options_or_analysis", "field": "options",
                                  "message": "brief lacks genuine options and analysis",
                                  "fix": "State at least two distinct options and what each costs or forecloses."})
+            if ans["lacks_substantiated_research_or_human_rationale"]["noul"] >= GUARD_THRESHOLD:
+                failures.append({
+                    "code": "unsubstantiated_research",
+                    "field": "research_and_contradiction_check",
+                    "message": "classifier found the brief lacks substantiated research, prior-decision check, or why human judgment remains",
+                    "fix": "Return to research: cite what was checked and found, confirm prior-decision check, and state why Daniel's judgment remains needed.",
+                })
         else:
             # DEGRADED_UNSCORED: mechanical checks still enforced; banner carried on pass.
             pass
 
     if failures:
-        return _ax_refusal(failures, receipt_id=receipt_id or None, classifier=classifier)
+        gate_preserved = bool(
+            (stage1_receipt and stage1_receipt.get("human_gate") is True)
+            or route in REACHES_DANIEL
+            or gate_type in ("approval", "reopen", "criteria_check")
+        )
+        return _ax_refusal(failures, receipt_id=receipt_id or None, classifier=classifier,
+                           human_gate_preserved=gate_preserved)
 
     banner = classifier.get("banner")
     rid = receipt_id or None
@@ -3319,6 +3816,8 @@ __all__ = [
     "is_routine_auto_dispatch_ask", "is_pending_decision_reminder",
     "language_marks", "unexplained_references", "jargon_free_score", "understandable_score",
     "mechanical_opacity_signals", "unexplained_issue_phrases", "opaque_bounce", "undefined_option_references",
+    "evaluate_research_substance", "extract_tortoise_decision_ids",
+    "is_unbriefed_tortoise_decision_text", "audit_unbriefed_tortoise_decisions",
     "route_answers", "triage", "lint_brief", "format_brief", "reminder_text", "lint_reminder", "remind",
     "submit_brief", "status",
     "T3SurfaceError", "T3ThreadClient", "audit_open_human_gates", "open_human_gate_receipts",
