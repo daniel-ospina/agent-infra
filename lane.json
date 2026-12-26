@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/w4-dmeer-1908.log"
+    },
+    {
+      "kind": "branch",
+      "value": "feat/1908-approval-cockpit"
+    },
+    {
+      "kind": "sha",
+      "value": "4b652e644f2477759739772f77d5cbc78a088c10"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/DMeer/.worktrees/w4-dmeer-1908"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 7800,
+  "duration_s": 1603,
+  "ended_at": 1798312626,
+  "exit_code": 0,
+  "heartbeat_at": 1798312626,
+  "host": "pi-cell-3",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-3.kbg-w4-dmeer-1908-1798311023-p3149090-b26427af",
+  "lease_until": 1798320426,
+  "pid": 3149090,
+  "reason": null,
+  "repo": "daniel-ospina/DMeer",
+  "schema": 1,
+  "started_at": 1798311023,
+  "state": "DONE",
+  "tag": "w4-dmeer-1908",
+  "worktree": "/home/cmux/DMeer/.worktrees/w4-dmeer-1908"
+}
