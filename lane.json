@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator-dmeer/bg/prd-daniel-ospina-dmeer-1903.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/1896-e2ee-relay-hardening"
+    },
+    {
+      "kind": "sha",
+      "value": "b75deec182a384a841a7054aebdc0ca6b3f475a5"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/DMeer/.worktrees/prd-1903"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 4244,
+  "ended_at": 1798252094,
+  "exit_code": 0,
+  "heartbeat_at": 1798252094,
+  "host": "pi-cell-3",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "pi-cell-3.kprfix-prd-daniel-ospina-dmeer-1903-1798247850-p3002735-265742d6",
+  "lease_until": 1798288694,
+  "pid": 3002735,
+  "reason": null,
+  "repo": "daniel-ospina/DMeer",
+  "schema": 1,
+  "started_at": 1798247850,
+  "state": "DONE",
+  "tag": "prd-daniel-ospina-dmeer-1903",
+  "worktree": "/home/cmux/DMeer/.worktrees/prd-1903"
+}
