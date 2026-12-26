@@ -1,0 +1,21 @@
+{
+  "artifacts": [],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "exit_code": null,
+  "heartbeat_at": 1798305130,
+  "host": "pi-cell-4",
+  "issue": 4103,
+  "kind": "lane",
+  "lane_id": "pi-cell-4.klane-4103-1798305130-p2320953-0eadcc5b",
+  "lease_until": 1798341730,
+  "pid": 2320953,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1798305130,
+  "state": "RUNNING",
+  "tag": "4103",
+  "worktree": "/home/cmux/tortoise/.worktrees/tm-4103"
+}
