@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/fix-tortoise-17473-c4.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/17473-c4"
+    },
+    {
+      "kind": "sha",
+      "value": "3aac72040d700bee0ad03b2ebaa4fa5e17a80d3d"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/fix-tortoise-17473-supports"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 305,
+  "ended_at": 1798328336,
+  "exit_code": 0,
+  "heartbeat_at": 1798328336,
+  "host": "pi-cell-4",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-4.kbg-fix-tortoise-17473-c4-1798328031-p3131025-fe565198",
+  "lease_until": 1798364936,
+  "pid": 3131025,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1798328031,
+  "state": "DONE",
+  "tag": "fix-tortoise-17473-c4",
+  "worktree": "/home/cmux/tortoise/.worktrees/fix-tortoise-17473-supports"
+}
