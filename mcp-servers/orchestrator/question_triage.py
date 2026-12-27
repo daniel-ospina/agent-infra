@@ -2317,7 +2317,10 @@ _PROSPECTIVE_CLAUSE_RE = re.compile(
     r"(?:test|tests|testing|experiment|experiments|study|studies|benchmark|benchmarks|"
     r"eval|evals|evaluation|audit|audits|validation|trial|trials|survey|check|checks|research)\b"
     r"|\b(?:next\s+(?:week|month|sprint|quarter|cycle|release|iteration)|"
-    r"tomorrow|later\s+(?:this\s+week|this\s+month|on))\b",
+    r"tomorrow|later\s+(?:this\s+week|this\s+month|on))\b"
+    r"|\b(?:is|are|was|were|has\s+been|have\s+been|will\s+be|being)\s+"
+    r"(?:planned|scheduled|proposed|slated|intended|expected)\b"
+    r"|\b(?:planned|scheduled|proposed|slated)\s+(?:for|in|on|during)\b",
     re.I,
 )
 _IRREGULAR_TOPIC_STEMS = {
@@ -2529,11 +2532,15 @@ def evaluate_research_substance(text: str, brief: Optional[Dict[str, Any]] = Non
     cleaned = _CLASSIFIER_SCORE_RE.sub(" ", _strip_urls(raw))
     clauses = _split_clauses(cleaned)
 
-    non_future_prior = [
-        c for c in clauses
-        if _PRIOR_DECISION_TARGET_RE.search(c) and not _is_prospective_clause(c)
-    ]
-    has_prior_check = any(_PRIOR_DECISION_OUTCOME_RE.search(c) for c in non_future_prior)
+    non_prospective_idx = {i for i, c in enumerate(clauses) if not _is_prospective_clause(c)}
+    has_prior_check = False
+    for i in sorted(non_prospective_idx):
+        if not _PRIOR_DECISION_TARGET_RE.search(clauses[i]):
+            continue
+        window = [clauses[j] for j in (i - 1, i, i + 1) if j in non_prospective_idx]
+        if any(_PRIOR_DECISION_OUTCOME_RE.search(c) for c in window):
+            has_prior_check = True
+            break
 
     completed_clauses: List[str] = []
     prospective_clauses: List[str] = []

@@ -2493,3 +2493,42 @@ def test_4991_review_r1_contractions_generic_overlap_morphology_mixed_and_brief_
     assert r5["refused"] is True and c5.calls == [], r5
     assert r5["human_gate_preserved"] is True and r5["return_to_agent"] is True
     assert "developer_instructions_in_user_reply" in {f["code"] for f in r5["exact_failures"]}, r5
+
+
+def test_4991_review_r2_passive_future_and_prior_check_adjacency(tmp_path):
+    # Passive/attributive future plans are prospective, not completed findings (#4991 item 2).
+    for idx, future_ev in enumerate((
+        "No prior tab decision applies. A navigation study with 12 participants is planned "
+        "for January to measure lost place.",
+        "No prior tab decision applies. A navigation study with 12 participants is scheduled "
+        "for Q1 to measure lost place.",
+    )):
+        b = _reminder_brief_4979()
+        b["research_and_contradiction_check"] = future_ev
+        b["why_human"] = ("Choosing whether navigation speed matters more than filter "
+                          "continuity is your product tradeoff.")
+        ev = qt.evaluate_research_substance(future_ev, b)
+        assert ev["future_only"] is True and ev["has_completed_evidence"] is False, (future_ev, ev)
+        c = _FakeT3Client()
+        r = qt.submit_brief(b, route="HUMAN_APPROVAL", store=_store(tmp_path / f"pf-{idx}"),
+                            t3_client=c, prototype_shown=True)
+        assert r["refused"] is True and c.calls == [], r
+        assert "future_only_evidence" in {f["code"] for f in r["exact_failures"]}, r
+
+    # Prior-decision target and outcome in adjacent clauses counts again (no same-clause
+    # regression), while a prospective prior-decision check still does not count.
+    ok_ev = ("Checked prior decisions. None apply. In the phone test, 3 of 5 people lost "
+             "their place when switching tabs.")
+    ev = qt.evaluate_research_substance(ok_ev, _reminder_brief_4979())
+    assert ev["has_prior_decision_check"] is True and ev["has_checkable_evidence"] is True, ev
+    b_ok = _reminder_brief_4979()
+    b_ok["research_and_contradiction_check"] = ok_ev
+    b_ok["why_human"] = "Balancing thumb reach against filter continuity is your UX tradeoff."
+    r_ok = qt.submit_brief(b_ok, route="HUMAN_APPROVAL", store=_store(tmp_path / "ok"),
+                           t3_client=_FakeT3Client(), prototype_shown=True)
+    assert r_ok["refused"] is False, r_ok
+    bad = qt.evaluate_research_substance(
+        "Next week we will check prior decisions. In the phone test, 3 of 5 people lost their place.",
+        _reminder_brief_4979(),
+    )
+    assert bad["has_prior_decision_check"] is False, bad
