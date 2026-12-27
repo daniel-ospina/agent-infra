@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/prfix-17560-conflict.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/17511-cold-endpoints"
+    },
+    {
+      "kind": "sha",
+      "value": "db94a223dc80be949bd206f3b810a3fc5cae26a1"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/.t3/worktrees/tortoise/fix-17511-cold-endpoint-8a206c284db22982"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 1170,
+  "ended_at": 1798401596,
+  "exit_code": 0,
+  "heartbeat_at": 1798401596,
+  "host": "pi-cell-2",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "pi-cell-2.kprfix-prfix-17560-conflict-1798400426-p4104755-7cb7281a",
+  "lease_until": 1798438196,
+  "pid": 4104755,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1798400426,
+  "state": "DONE",
+  "tag": "prfix-17560-conflict",
+  "worktree": "/home/cmux/.t3/worktrees/tortoise/fix-17511-cold-endpoint-8a206c284db22982"
+}
