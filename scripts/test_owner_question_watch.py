@@ -709,6 +709,81 @@ def test_pin_and_unpin_state_never_lies_on_failure(tmp_path):
     assert not gn3.get("unpin_native_action_required")
 
 
+def test_mid_reconcile_lookup_failure_abstains_before_side_effects(tmp_path):
+    remote = _bare_remote(tmp_path)
+    _open_cloud_question(remote, tmp_path, rid="oq-order-old")
+    notifier = FakeNotifier()
+    watcher, mac_store, state_file = _mac_watcher(remote, tmp_path, notifier)
+    out, rc = watcher.poll()
+    assert rc == 0 and out["surfaced"] == ["oq-order-old"]
+
+    origin_store = qt.ReceiptStore(root=str(tmp_path / "origin-old"),
+                                   remote=str(remote), host="pi-cell-3")
+    assert origin_store.transition("oq-order-old", "ANSWERED")["updated"] is True
+    _open_cloud_question(remote, tmp_path, rid="oq-order-new", title="New question")
+
+    orig_lookup = mac_store.lookup
+
+    def flaky_lookup(rid, *a, **kw):
+        if rid == "oq-order-old":
+            return {"found": None, "lookup_status": "unmeasured",
+                    "authoritative": False, "error": "simulated transient read"}
+        return orig_lookup(rid, *a, **kw)
+
+    mac_store.lookup = flaky_lookup
+    out2, rc2 = watcher.poll()
+    assert rc2 == 3 and out2["abstained"] is True
+    # The abstain happened before any surface/pin side effect for the new receipt.
+    assert notifier.calls == 1
+    st = json.loads(state_file.read_text())
+    assert "oq-order-new" not in st["entries"]
+    assert st["entries"]["oq-order-old"]["status"] == "active"
+
+    mac_store.lookup = orig_lookup
+    out3, rc3 = watcher.poll()
+    assert rc3 == 0 and out3["surfaced"] == ["oq-order-new"]
+    assert out3["cleared"] == ["oq-order-old"] and notifier.calls == 2
+    out4, rc4 = watcher.poll()
+    assert rc4 == 0 and out4["surfaced"] == [] and notifier.calls == 2
+
+
+def test_two_same_group_closures_call_unpin_once_per_reconcile(tmp_path):
+    remote = _bare_remote(tmp_path)
+    _open_cloud_question(remote, tmp_path, rid="oq-close-1", title="First")
+    _open_cloud_question(remote, tmp_path, rid="oq-close-2", title="Second")
+
+    class FailUnpinOnce(FakeNotifier):
+        def __init__(self):
+            super().__init__()
+            self.fail = True
+
+        def unpin_group(self, group, entry):
+            self.unpins.append(entry.get("receipt_id"))
+            if self.fail:
+                return {"ok": False, "error": "transient write error"}
+            return {"ok": True, "mac_thread_id": self.mac_thread_id}
+
+    notifier = FailUnpinOnce()
+    watcher, mac_store, state_file = _mac_watcher(remote, tmp_path, notifier)
+    out, rc = watcher.poll()
+    assert rc == 0 and len(out["surfaced"]) == 2
+    origin_store = qt.ReceiptStore(root=str(tmp_path / "origin-close"),
+                                   remote=str(remote), host="pi-cell-3")
+    assert origin_store.transition("oq-close-1", "ANSWERED")["updated"] is True
+    assert origin_store.transition("oq-close-2", "ANSWERED")["updated"] is True
+    out2, rc2 = watcher.poll()
+    assert rc2 == 0 and sorted(out2["cleared"]) == ["oq-close-1", "oq-close-2"]
+    assert len(notifier.unpins) == 1, notifier.unpins
+    g = json.loads(state_file.read_text())["groups"]["pi-cell-3|mcp:synthetic-lane-1"]
+    assert g["mac_pinned"] is True and g["unpin_ok"] is False
+
+    notifier.fail = False
+    out3, rc3 = watcher.poll()
+    assert rc3 == 0 and len(notifier.unpins) == 2
+    g3 = json.loads(state_file.read_text())["groups"]["pi-cell-3|mcp:synthetic-lane-1"]
+    assert g3["mac_pinned"] is False and g3["unpin_ok"] is True
+
+
 def test_real_cmux_table_shape_ambiguity_and_generic_hostname_fail_closed(tmp_path, monkeypatch):
     # Real `cmux vm list` table: NAME (addressable) first, LABEL later, status words excluded.
     table = ("  NAME\tLABEL\tSTATE\tLINK\tPEERS\n"

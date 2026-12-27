@@ -1221,8 +1221,9 @@ export O_WORK="\$CELL_O"
 export WT_DIR="\$CELL_O/state"
 export WT_FORCE_TMUX=1
 export WT_LOCAL_FALLBACK_OK_FN=""
-if [ "\$SURFACE" = "t3" ] && [ -n "\$T3HOOK_B64" ]; then
-  python3 - "\$CELL_O/state/.crd-t3-hook.sh" "\$T3HOOK_B64" <<'PYHOOK' || { echo 'CRD_ERR=t3-hook'; exit 94; }
+if [ "\$SURFACE" = "t3" ]; then
+  [ -n "\$T3HOOK_B64" ] || { echo 'CRD_PREEXEC_ERR=t3-hook-missing'; exit 97; }
+  python3 - "\$CELL_O/state/.crd-t3-hook.sh" "\$T3HOOK_B64" <<'PYHOOK' || { echo 'CRD_PREEXEC_ERR=t3-hook'; exit 97; }
 import base64, os, sys
 path, b64 = sys.argv[1], sys.argv[2]
 tmp = path + ".tmp.%d" % os.getpid()
@@ -1230,7 +1231,7 @@ with open(tmp, "wb") as fh:
     fh.write(base64.b64decode(b64))
 os.replace(tmp, path)
 PYHOOK
-  . "\$CELL_O/state/.crd-t3-hook.sh" || { echo 'CRD_ERR=t3-hook-source'; exit 94; }
+  . "\$CELL_O/state/.crd-t3-hook.sh" || { echo 'CRD_PREEXEC_ERR=t3-hook-source'; exit 97; }
   export -f crd_issue_t3_spawn _crd_t3_fallback
   export WT_REMOTE_DISPATCH_FN="crd_issue_t3_spawn"
   export CRD_T3_CELL_O="\$CELL_O" CRD_T3_CELL_REPO="\$CELL_REPO" CRD_T3_SLUG="\$SLUG"

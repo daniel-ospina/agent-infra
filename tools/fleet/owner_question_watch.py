@@ -554,8 +554,6 @@ class MacT3Notifier:
     def pin_group(self, group: Dict[str, Any], entry: Dict[str, Any]) -> Dict[str, Any]:
         mac_tid = str(group.get("mac_thread_id") or entry.get("mac_thread_id")
                       or self.mac_thread_id or "").strip()
-        if entry.get("native_action_required") and not mac_tid:
-            return {"ok": False, "native_action_required": _native_action_required("", for_pin=True)}
         if not mac_tid:
             return {"ok": False, "native_action_required": {
                 "kind": "mac_inbox_thread_required",
@@ -863,6 +861,45 @@ class OwnerQuestionWatcher:
         kept_pinned: List[Dict[str, Any]] = []
         native_actions: List[Dict[str, Any]] = []
 
+        # Preflight authoritative terminal lookups for previously-active entries that left the OPEN
+        # set BEFORE any notifier side effect: a mid-reconcile unmeasured lookup must abstain
+        # without posting a duplicate Mac alert or pinning an unrecorded entry.
+        terminal_by_rid: Dict[str, str] = {}
+        for _rid in sorted(list(entries.keys())):
+            _entry = entries.get(_rid)
+            if not isinstance(_entry, dict) or _entry.get("managed_by") != MANAGED_BY:
+                continue
+            if _entry.get("scope") != "foreign" or _entry.get("status") != "active":
+                continue
+            if _rid in active_foreign:
+                continue
+            meta = self.store.lookup(_rid)
+            if meta.get("found") is None or meta.get("authoritative") is not True:
+                return self._abstain("receipt-lookup-unmeasured", {
+                    "receipt_id": _rid, "lookup_status": meta.get("lookup_status"),
+                    "error": meta.get("error"),
+                })
+            terminal = False
+            cleared_state = ""
+            if meta.get("found") is True:
+                rec = meta.get("receipt") if isinstance(meta.get("receipt"), dict) else {}
+                cleared_state = str(rec.get("state") or "").upper()
+                if meta.get("lookup_status") == "archived":
+                    terminal = True
+                    cleared_state = cleared_state or "ARCHIVED"
+                elif cleared_state in tuple(getattr(self.qt, "TERMINAL_STATES",
+                                                       ("ANSWERED", "WITHDRAWN"))):
+                    terminal = True
+                elif cleared_state == "OPEN":
+                    continue
+                else:
+                    terminal = False
+            elif meta.get("found") is False:
+                terminal = True
+                cleared_state = "ABSENT"
+            if terminal:
+                terminal_by_rid[_rid] = cleared_state or "TERMINAL"
+
         # 1) Surface each new foreign OPEN receipt exactly once (keyed by receipt_id in state).
         for rid in sorted(active_foreign):
             rec = active_foreign[rid]
@@ -966,6 +1003,7 @@ class OwnerQuestionWatcher:
                     group.pop("unpin_native_action_required", None)
                     group.pop("unpin_skip_reason", None)
                     group.pop("unpin_retry_pending", None)
+                    group.pop("pin_skip_reason", None)
                     group["origin_unpin_status"] = "open"
                 if res_pin.get("native_action_required"):
                     native_actions.append({"group": gid, "kind": "pin",
@@ -987,6 +1025,8 @@ class OwnerQuestionWatcher:
         # 3) Reconcile previously surfaced entries that are no longer OPEN foreign receipts.
         attempted_unpin_gids: set = set()
         attempted_origin_gids: set = set()
+        unpin_results: Dict[str, Any] = {}
+        last_open_recorded: set = set()
         for rid in sorted(list(entries.keys())):
             entry = entries.get(rid)
             if not isinstance(entry, dict) or entry.get("managed_by") != MANAGED_BY:
@@ -997,32 +1037,9 @@ class OwnerQuestionWatcher:
                 continue
             if rid in active_foreign:
                 continue
-            meta = self.store.lookup(rid)
-            if meta.get("found") is None or meta.get("authoritative") is not True:
-                return self._abstain("receipt-lookup-unmeasured", {
-                    "receipt_id": rid, "lookup_status": meta.get("lookup_status"),
-                    "error": meta.get("error"),
-                })
-            terminal = False
-            cleared_state = ""
-            if meta.get("found") is True:
-                rec = meta.get("receipt") if isinstance(meta.get("receipt"), dict) else {}
-                cleared_state = str(rec.get("state") or "").upper()
-                if meta.get("lookup_status") == "archived":
-                    terminal = True
-                    cleared_state = cleared_state or "ARCHIVED"
-                elif cleared_state in tuple(getattr(self.qt, "TERMINAL_STATES", ("ANSWERED", "WITHDRAWN"))):
-                    terminal = True
-                elif cleared_state == "OPEN":
-                    # Still OPEN canonically but not in the submitted-open listing — leave untouched.
-                    continue
-                else:
-                    terminal = False
-            elif meta.get("found") is False:
-                terminal = True
-                cleared_state = "ABSENT"
-            if not terminal:
+            if rid not in terminal_by_rid:
                 continue
+            cleared_state = terminal_by_rid[rid]
             gid = str(entry.get("group_key") or "")
             remaining = sorted(active_groups.get(gid, []))
             entry["status"] = "cleared"
@@ -1063,32 +1080,39 @@ class OwnerQuestionWatcher:
                     })
                     group["origin_unpin_status"] = "abstained-missing-origin-scope"
                 else:
-                    was_pinned = bool(group.get("mac_pinned"))
-                    ures: Dict[str, Any] = {"ok": True}
-                    if was_pinned:
-                        attempted_unpin_gids.add(gid)
-                        ures = self.notifier.unpin_group(group, entry)
-                        ures = ures if isinstance(ures, dict) else {"ok": False}
-                        if ures.get("ok"):
-                            group["mac_pinned"] = False
-                            group["mac_unpinned_at"] = now
-                            group["unpin_ok"] = True
-                            group["unpin_error"] = None
-                            group["unpin_native_action_required"] = None
-                        else:
-                            # Honest state: never flip an unpinned group to pinned (or a pinned one to
-                            # unpinned) because a write failed.
-                            group["mac_pinned"] = was_pinned
-                            group["unpin_ok"] = False
-                            group["unpin_error"] = ures.get("error")
-                            group["unpin_native_action_required"] = ures.get("native_action_required")
-                        if ures.get("native_action_required"):
-                            native_actions.append({"group": gid, "kind": "unpin",
-                                                   "native_action_required": ures.get("native_action_required")})
+                    if gid in unpin_results:
+                        ures = unpin_results[gid]
+                        mac_cleared = bool(ures.get("ok"))
                     else:
-                        group["mac_pinned"] = False
-                        group["unpin_ok"] = True
-                        group["unpin_skip_reason"] = "not-pinned"
+                        was_pinned = bool(group.get("mac_pinned"))
+                        ures = {"ok": True}
+                        if was_pinned:
+                            attempted_unpin_gids.add(gid)
+                            ures = self.notifier.unpin_group(group, entry)
+                            ures = ures if isinstance(ures, dict) else {"ok": False}
+                            if ures.get("ok"):
+                                group["mac_pinned"] = False
+                                group["mac_unpinned_at"] = now
+                                group["unpin_ok"] = True
+                                group["unpin_error"] = None
+                                group["unpin_native_action_required"] = None
+                            else:
+                                # Honest state: never flip an unpinned group to pinned (or a pinned one
+                                # to unpinned) because a write failed.
+                                group["mac_pinned"] = was_pinned
+                                group["unpin_ok"] = False
+                                group["unpin_error"] = ures.get("error")
+                                group["unpin_native_action_required"] = ures.get("native_action_required")
+                            if ures.get("native_action_required"):
+                                native_actions.append({"group": gid, "kind": "unpin",
+                                                       "native_action_required":
+                                                           ures.get("native_action_required")})
+                        else:
+                            group["mac_pinned"] = False
+                            group["unpin_ok"] = True
+                            group["unpin_skip_reason"] = "not-pinned"
+                        unpin_results[gid] = ures
+                        mac_cleared = bool(ures.get("ok"))
                     if gid in attempted_origin_gids:
                         origin_res = group.get("origin_unpin_detail") or {
                             "status": group.get("origin_unpin_status") or "already-attempted"}
@@ -1098,15 +1122,16 @@ class OwnerQuestionWatcher:
                     group["origin_unpin_status"] = origin_res.get("status")
                     group["origin_unpin_detail"] = origin_res
                     entry["origin_unpin_status"] = origin_res.get("status")
-                    mac_cleared = bool(ures.get("ok"))
-                    unpins.append({
-                        "receipt_id": rid, "group": gid,
-                        "action": ("cleared-last-open" if mac_cleared
-                                   else "clear-native-required"),
-                        "mac_unpinned": mac_cleared,
-                        "origin_unpin": origin_res,
-                        "guard": "last-open-confirmed",
-                    })
+                    if gid not in last_open_recorded:
+                        last_open_recorded.add(gid)
+                        unpins.append({
+                            "receipt_id": rid, "group": gid,
+                            "action": ("cleared-last-open" if mac_cleared
+                                       else "clear-native-required"),
+                            "mac_unpinned": mac_cleared,
+                            "origin_unpin": origin_res,
+                            "guard": "last-open-confirmed",
+                        })
                     group["active_receipt_ids"] = remaining
             entry["origin_host"] = entry.get("origin_host") or group.get("origin_host")
             entries[rid] = entry
