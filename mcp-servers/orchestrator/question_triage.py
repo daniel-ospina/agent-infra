@@ -2318,9 +2318,32 @@ _PROSPECTIVE_CLAUSE_RE = re.compile(
     r"eval|evals|evaluation|audit|audits|validation|trial|trials|survey|check|checks|research)\b"
     r"|\b(?:next\s+(?:week|month|sprint|quarter|cycle|release|iteration)|"
     r"tomorrow|later\s+(?:this\s+week|this\s+month|on))\b"
-    r"|\b(?:is|are|was|were|has\s+been|have\s+been|will\s+be|being)\s+"
+    r"|\b(?:is|are|has\s+been|have\s+been|will\s+be|being)\s+"
     r"(?:planned|scheduled|proposed|slated|intended|expected)\b"
-    r"|\b(?:planned|scheduled|proposed|slated)\s+(?:for|in|on|during)\b",
+    r"|\b(?:planned|scheduled|proposed|slated)\s+(?:for|in|on|during)\b"
+    r"|\b(?:is|are)\s+(?:due|pending|underway|forthcoming|in\s+progress)\b"
+    r"|\b(?:is|are|am|we['’]re|they['’]re|i['’]m)\s+"
+    r"(?:launching|starting|beginning|running|recruiting|conducting)\b[^.!?;\n]{0,40}"
+    r"\b(?:test|study|experiment|audit|survey|trial|eval|evals|evaluation|benchmark|"
+    r"validation|prototype|research)\b"
+    r"|\b(?:test|study|experiment|audit|survey|trial|eval|evaluation|benchmark|validation|"
+    r"prototype|research)\b[^.!?;\n]{0,60}\b(?:runs?|takes?\s+place|happens?|occurs?|"
+    r"starts?|begins?)\s+(?:in|during|on|from|starting|next|tomorrow)\b",
+    re.I,
+)
+_COMPLETED_OBSERVATION_RE = re.compile(
+    r"\b(?:found|measured|showed|observed|recorded|reported|yielded|resulted|"
+    r"completed|ran|concluded|discovered|confirmed)\b",
+    re.I,
+)
+_ADJACENT_OUTCOME_LEAD_RE = re.compile(
+    r"^\s*(?:no|none|nothing|neither|they|it|this|that|these|those|"
+    r"the\s+(?:prior|recorded|existing|earlier|previous|past|standing|above))\b",
+    re.I,
+)
+_UX_STANDARD_ANCHOR_RE = re.compile(
+    r"\b(?:apple\s+hig|human\s+interface\s+guidelines|wcag|material\s+design(?:\s*3)?|"
+    r"material\s+3|nielsen\s+norman|nng)\b",
     re.I,
 )
 _IRREGULAR_TOPIC_STEMS = {
@@ -2380,7 +2403,12 @@ def _split_clauses(text: str) -> List[str]:
 
 def _is_prospective_clause(clause: str) -> bool:
     """True when a clause describes a future/planned action rather than a completed finding."""
-    return bool(_PROSPECTIVE_CLAUSE_RE.search(clause or ""))
+    c = clause or ""
+    if not _PROSPECTIVE_CLAUSE_RE.search(c):
+        return False
+    # A plan mentioned alongside a completed observation ("was planned in November and found
+    # 3 of 5 ...") is background, not a future-only finding.
+    return not _COMPLETED_OBSERVATION_RE.search(c)
 
 
 def _normalize_topic_stem(tok: str) -> str:
@@ -2535,11 +2563,21 @@ def evaluate_research_substance(text: str, brief: Optional[Dict[str, Any]] = Non
     non_prospective_idx = {i for i, c in enumerate(clauses) if not _is_prospective_clause(c)}
     has_prior_check = False
     for i in sorted(non_prospective_idx):
-        if not _PRIOR_DECISION_TARGET_RE.search(clauses[i]):
+        c = clauses[i]
+        if not _PRIOR_DECISION_TARGET_RE.search(c):
             continue
-        window = [clauses[j] for j in (i - 1, i, i + 1) if j in non_prospective_idx]
-        if any(_PRIOR_DECISION_OUTCOME_RE.search(c) for c in window):
+        if _PRIOR_DECISION_OUTCOME_RE.search(c):
             has_prior_check = True
+            break
+        for j in (i - 1, i + 1):
+            if j not in non_prospective_idx:
+                continue
+            adj = clauses[j]
+            if (_ADJACENT_OUTCOME_LEAD_RE.search(adj)
+                    and _PRIOR_DECISION_OUTCOME_RE.search(adj)):
+                has_prior_check = True
+                break
+        if has_prior_check:
             break
 
     completed_clauses: List[str] = []
@@ -2587,7 +2625,11 @@ def evaluate_research_substance(text: str, brief: Optional[Dict[str, Any]] = Non
         subj = _decision_subject_stems(brief)
         ev_stems = _topic_stems(completed_text)
         overlap = sorted(subj & ev_stems)
-        has_relevant_evidence = (not subj) or bool(overlap)
+        ux_standard_match = (
+            _is_ux_ui_brief(brief)
+            and bool(_UX_STANDARD_ANCHOR_RE.search(completed_text))
+        )
+        has_relevant_evidence = bool(overlap) or ux_standard_match
     else:
         overlap = []
         has_relevant_evidence = has_completed_evidence
@@ -2820,7 +2862,8 @@ def lint_brief(brief: Dict[str, Any], *, required_workflow: str = "",
                                  "message": "options must be distinct",
                                  "fix": "Give genuinely separate choices."})
 
-    prose = prose_only(_brief_prose(brief))
+    raw_prose = _brief_prose(brief)
+    prose = prose_only(raw_prose)
     for match in _LOCAL_PROTOTYPE_RE.finditer(prose):
         tok = match.group(0).strip()
         failures.append({
@@ -2830,7 +2873,7 @@ def lint_brief(brief: Dict[str, Any], *, required_workflow: str = "",
                     "html_preview + html_render in the owning thread; keep essential context in "
                     "text and never rely on a desktop file or placeholder."),
         })
-    for match in _DEV_TOOL_INSTRUCTION_RE.finditer(prose):
+    for match in _DEV_TOOL_INSTRUCTION_RE.finditer(raw_prose):
         tok = match.group(0).strip()
         failures.append({
             "code": "developer_instructions_in_user_reply", "field": "prose", "token": tok,
@@ -3330,7 +3373,7 @@ def lint_reminder(text: str, brief: Optional[Dict[str, Any]] = None, *,
             "fix": "Keep technical progress separate and quiet; send a standalone self-contained "
                    "decision reminder only when Daniel actually needs to decide.",
         })
-    if _DEV_TOOL_INSTRUCTION_RE.search(t) and (has_ask or brief is not None):
+    if _DEV_TOOL_INSTRUCTION_RE.search(text or "") and (has_ask or brief is not None):
         failures.append({
             "code": "developer_instructions_in_user_reply", "field": "reminder",
             "message": "visible user-facing reminder contains internal agent/tool instructions",

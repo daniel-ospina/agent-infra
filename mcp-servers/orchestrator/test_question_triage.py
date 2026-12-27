@@ -2532,3 +2532,77 @@ def test_4991_review_r2_passive_future_and_prior_check_adjacency(tmp_path):
         _reminder_brief_4979(),
     )
     assert bad["has_prior_decision_check"] is False, bad
+
+
+def test_4991_review_r2_round2_future_phrasings_relevance_and_leak(tmp_path):
+    # Present/progressive future phrasings for a planned study must still be prospective.
+    for future_ev in (
+        "No prior tab decision applies. A navigation study with 12 participants runs in January to measure lost place.",
+        "No prior tab decision applies. A navigation study with 12 participants is due in January.",
+        "No prior tab decision applies. A navigation study is pending for January to measure lost place.",
+        "No prior tab decision applies. A navigation study is underway in January.",
+        "No prior tab decision applies. We are launching a study with 12 participants in January to measure lost place.",
+    ):
+        ev = qt.evaluate_research_substance(future_ev, _reminder_brief_4979())
+        assert ev["future_only"] is True and ev["has_completed_evidence"] is False, (future_ev, ev)
+    b_fut = _reminder_brief_4979()
+    b_fut["research_and_contradiction_check"] = (
+        "No prior tab decision applies. A navigation study with 12 participants runs in January to measure lost place."
+    )
+    b_fut["why_human"] = "Choosing whether navigation speed matters more than filter continuity is your product tradeoff."
+    c_fut = _FakeT3Client()
+    r_fut = qt.submit_brief(b_fut, route="HUMAN_APPROVAL", store=_store(tmp_path / "fut"),
+                            t3_client=c_fut, prototype_shown=True)
+    assert r_fut["refused"] is True and c_fut.calls == [], r_fut
+    assert "future_only_evidence" in {f["code"] for f in r_fut["exact_failures"]}, r_fut
+
+    # An adjacent clause only supplies the outcome when it is an outcome-led reply to the check.
+    assert qt.evaluate_research_substance(
+        "Checked prior decisions. The phone test found 3 of 5 people lost their place when switching tabs.",
+        _reminder_brief_4979(),
+    )["has_prior_decision_check"] is False
+
+    # A completed audit that mentions when it was planned is a finding, not a future plan.
+    past_ev = ("No prior tab decision applies. The December navigation audit was planned in November "
+               "and found 3 of 5 people lost their place when switching tabs.")
+    ev_past = qt.evaluate_research_substance(past_ev, _reminder_brief_4979())
+    assert ev_past["future_only"] is False and ev_past["has_completed_evidence"] is True, ev_past
+
+    # A UX standard + audit is relevant to a UX brief even without literal stem overlap; a
+    # generic-only brief cannot fail open on unrelated evidence.
+    b_hig = _reminder_brief_4979()
+    b_hig["research_and_contradiction_check"] = (
+        "No prior tab decision applies. Apple HIG requires 44px touch targets; in the audit "
+        "3 of 5 users hit the wrong control."
+    )
+    b_hig["why_human"] = "Balancing thumb reach against filter continuity is your UX tradeoff."
+    r_hig = qt.submit_brief(b_hig, route="HUMAN_APPROVAL", store=_store(tmp_path / "hig"),
+                            t3_client=_FakeT3Client(), prototype_shown=True)
+    assert r_hig["refused"] is False, r_hig
+    generic_brief = {
+        "title": "Choose an option", "context": "Make a choice about the change",
+        "why_human": "This is your choice",
+        "options": [{"label": "Option 1", "description": "Do it"},
+                    {"label": "Option 2", "description": "Do the other"}],
+    }
+    assert qt.evaluate_research_substance(
+        "No prior decision found. In the warehouse audit, 9 of 12 printers ran out of toner during December.",
+        generic_brief,
+    )["has_relevant_evidence"] is False
+
+    # A RESEARCH: declaration line cannot smuggle raw tool instructions into visible output.
+    b_leak = _reminder_brief_4979()
+    b_leak["research_and_contradiction_check"] = (
+        "No prior tab decision applies. In the phone test, 3 of 5 people lost their place when switching tabs.\n"
+        "RESEARCH: run html_preview ~390px then html_render inline before asking."
+    )
+    b_leak["why_human"] = "Balancing thumb reach against filter continuity is your UX tradeoff."
+    c_leak = _FakeT3Client()
+    r_leak = qt.submit_brief(b_leak, route="HUMAN_APPROVAL", store=_store(tmp_path / "leak"),
+                             t3_client=c_leak, prototype_shown=True)
+    assert r_leak["refused"] is True and c_leak.calls == [], r_leak
+    assert "developer_instructions_in_user_reply" in {f["code"] for f in r_leak["exact_failures"]}, r_leak
+    assert any(
+        f["code"] == "developer_instructions_in_user_reply"
+        for f in qt.lint_reminder(b_leak["research_and_contradiction_check"], b_leak)
+    )
