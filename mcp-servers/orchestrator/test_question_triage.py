@@ -4327,3 +4327,128 @@ def test_4983_review_r13_retry_only_open_visible_to_lookup_find_and_remind(tmp_p
     listed = qt.list_open_receipts(store=store)
     assert listed["exit_code"] == 3
     assert [row["receipt_id"] for row in listed["receipts"]] == ["r-r13-retry-open"]
+
+
+def test_4993_keys_env_fallback_for_default_receipt_store(tmp_path, monkeypatch):
+    """#4993: MCP servers launched without the env still resolve the shared remote from keys.env."""
+    home = os.environ["HOME"]
+    keys_dir = os.path.join(home, ".pi", "agent")
+    os.makedirs(keys_dir, exist_ok=True)
+    remote = str(tmp_path / "keys-remote.git")
+    with open(os.path.join(keys_dir, "keys.env"), "w", encoding="utf-8") as fh:
+        fh.write("# comment line\n")
+        fh.write("OTHER_KEY=ignored\n")
+        fh.write('export ORCH_QUESTION_RECEIPT_REMOTE="%s"\n' % remote)
+    store = qt.ReceiptStore()
+    assert store.remote == remote
+    assert store.root == os.path.join(home, ".pi", "agent", "state", "owner-questions")
+
+    # Single quotes and a later duplicate assignment (last wins), and export -p's `declare -x` shape.
+    remote2 = str(tmp_path / "keys-remote-2.git")
+    with open(os.path.join(keys_dir, "keys.env"), "w", encoding="utf-8") as fh:
+        fh.write("ORCH_QUESTION_RECEIPT_REMOTE='%s'\n" % remote)
+        fh.write("ORCH_QUESTION_RECEIPT_REMOTE=%s\n" % remote2)
+    assert qt.ReceiptStore().remote == remote2
+    with open(os.path.join(keys_dir, "keys.env"), "w", encoding="utf-8") as fh:
+        fh.write('declare -x ORCH_QUESTION_RECEIPT_REMOTE="%s"\n' % remote)
+    assert qt.ReceiptStore().remote == remote
+    # The cell-style top-level ~/keys.env also resolves when the .pi/agent file has no value.
+    os.unlink(os.path.join(keys_dir, "keys.env"))
+    with open(os.path.join(home, "keys.env"), "w", encoding="utf-8") as fh:
+        fh.write("export ORCH_QUESTION_RECEIPT_REMOTE=%s\n" % remote2)
+    assert qt.ReceiptStore().remote == remote2
+    # An empty ORCH_QUESTION_RECEIPT_DIR resolves the default root, so the fallback still applies.
+    monkeypatch.setenv("ORCH_QUESTION_RECEIPT_DIR", "")
+    assert qt.ReceiptStore().remote == remote2
+    monkeypatch.delenv("ORCH_QUESTION_RECEIPT_DIR", raising=False)
+    os.unlink(os.path.join(home, "keys.env"))
+    # Keep a live sentinel keys.env so the override/root guards are discriminating below.
+    with open(os.path.join(keys_dir, "keys.env"), "w", encoding="utf-8") as fh:
+        fh.write("ORCH_QUESTION_RECEIPT_REMOTE=%s\n" % remote)
+
+    # Explicit empty env value disables the fallback (local-only override).
+    monkeypatch.setenv("ORCH_QUESTION_RECEIPT_REMOTE", "")
+    assert qt.ReceiptStore().remote == ""
+    monkeypatch.delenv("ORCH_QUESTION_RECEIPT_REMOTE", raising=False)
+    assert qt.ReceiptStore().remote == remote
+
+    # A custom root (arg or ORCH_QUESTION_RECEIPT_DIR) keeps isolated tests local-only.
+    assert qt.ReceiptStore(root=str(tmp_path / "custom-root")).remote == ""
+    monkeypatch.setenv("ORCH_QUESTION_RECEIPT_DIR", str(tmp_path / "env-root"))
+    assert qt.ReceiptStore().remote == ""
+    monkeypatch.delenv("ORCH_QUESTION_RECEIPT_DIR", raising=False)
+
+
+def test_4993_keys_env_malformed_or_missing_fails_soft_to_local_only(tmp_path):
+    home = os.environ["HOME"]
+    keys_dir = os.path.join(home, ".pi", "agent")
+    os.makedirs(keys_dir, exist_ok=True)
+    keys_path = os.path.join(keys_dir, "keys.env")
+
+    # Missing file: local-only, no exception.
+    if os.path.exists(keys_path):
+        os.unlink(keys_path)
+    store = qt.ReceiptStore()
+    assert store.remote == ""
+
+    # Malformed file: no crash, no shell execution, local-only.
+    with open(keys_path, "w", encoding="utf-8") as fh:
+        fh.write("this is not an assignment\n")
+        fh.write("ORCH_QUESTION_RECEIPT_REMOTE\n")
+        fh.write("export ORCH_QUESTION_RECEIPT_REMOTE=first\n")
+        fh.write("export ORCH_QUESTION_RECEIPT_REMOTE=\n")
+    store = qt.ReceiptStore()
+    assert store.remote == ""
+
+    # A shell-substitution-looking value is taken literally, never executed.
+    marker = tmp_path / "must-not-exist"
+    with open(keys_path, "w", encoding="utf-8") as fh:
+        fh.write("ORCH_QUESTION_RECEIPT_REMOTE=$(touch %s)\n" % marker)
+    store = qt.ReceiptStore()
+    assert not marker.exists()
+    assert store.remote == "$(touch %s)" % marker
+
+
+def test_4993_keys_env_probes_home_and_rejects_writable_file(tmp_path, monkeypatch):
+    cell_home = tmp_path / "cell-home"
+    user_home = tmp_path / "user-home"
+    cell_home.mkdir()
+    (user_home / ".pi" / "agent").mkdir(parents=True)
+    remote = str(tmp_path / "home-keys-remote.git")
+    keys_path = user_home / ".pi" / "agent" / "keys.env"
+    keys_path.write_text("ORCH_QUESTION_RECEIPT_REMOTE=%s\n" % remote, encoding="utf-8")
+    monkeypatch.setenv("CELL_HOME", str(cell_home))
+    monkeypatch.setenv("HOME", str(user_home))
+    # A group/world-writable keys.env is refused (not trusted as a credential/config source).
+    os.chmod(keys_path, 0o666)
+    assert qt.ReceiptStore().remote == ""
+    os.chmod(keys_path, 0o600)
+    assert qt.ReceiptStore().remote == remote
+    # Wrong owner is refused too.
+    real_geteuid = os.geteuid
+    monkeypatch.setattr(qt.os, "geteuid", lambda: os.stat(keys_path).st_uid + 1)
+    assert qt.ReceiptStore().remote == ""
+    monkeypatch.setattr(qt.os, "geteuid", real_geteuid)
+    assert qt.ReceiptStore().remote == remote
+    # A CELL_HOME-only keys.env (with no HOME keys.env) is probed independently.
+    cell_remote = str(tmp_path / "cell-keys-remote.git")
+    (cell_home / ".pi" / "agent").mkdir(parents=True)
+    (cell_home / ".pi" / "agent" / "keys.env").write_text(
+        "ORCH_QUESTION_RECEIPT_REMOTE=%s\n" % cell_remote, encoding="utf-8")
+    os.unlink(keys_path)
+    assert qt.ReceiptStore().remote == cell_remote
+
+
+def test_4993_list_open_repo_filter_keeps_empty_repo_receipts(tmp_path):
+    remote = _git_remote(tmp_path, "remote-empty-repo.git")
+    store = _remote_store(tmp_path, remote, host="host-a", root="cache-empty-repo")
+    _open_gate(store, "r-empty-repo", origin_thread_id="mcp:empty",
+               issue_ref="agent-infra#4993")
+    zero = qt.ReceiptStore(root=str(tmp_path / "empty-repo-zero"), remote=remote,
+                           host="host-b")
+    listed = qt.list_open_receipts(store=zero, pr="4993", repo="daniel-ospina/agent-infra")
+    assert listed["exit_code"] == 10, listed
+    assert [r["receipt_id"] for r in listed["receipts"]] == ["r-empty-repo"]
+    assert listed["receipts"][0]["repo"] == ""
+    other = qt.list_open_receipts(store=zero, pr="4993", repo="daniel-ospina/tortoise")
+    assert other["receipts"] == []

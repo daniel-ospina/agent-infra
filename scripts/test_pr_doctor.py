@@ -71,6 +71,7 @@ _REAL_KIND_SUPPORT = getattr(pr, "dispatcher_kind_support", None)
 # below), so the gate is proved in both directions rather than stubbed away.
 _REAL_CLAIM_GATE = getattr(pr, "pr_claim_gate", None)
 _REAL_CLAIM_RELEASE = getattr(pr, "pr_claim_release", None)
+_REAL_OWNER_GATE = getattr(pr, "pr_owner_gate", None)
 _REAL_PR_TERMINAL_STATE = getattr(pr, "_pr_terminal_state", None)
 
 
@@ -183,6 +184,13 @@ def _clean_env(monkeypatch, tmp_path_factory):
     # `_claim_fleet` tests below.
     monkeypatch.setattr(pr, "pr_claim_gate", lambda p, dry=False: (None, "0" * 40), raising=False)
     monkeypatch.setattr(pr, "pr_claim_release", lambda p, commit: True, raising=False)
+    # #4993: the owner_question gate is stubbed NONE for the existing dispatch tests; its own
+    # polarity (OPEN pauses, UNMEASURED fails closed, ANSWERED unblocks) is driven against the real
+    # question_triage.py + isolated bare Git remotes below.
+    monkeypatch.setattr(pr, "pr_owner_gate", lambda p, *a, **k: None, raising=False)
+    for _var in ("ORCH_QUESTION_TRIAGE", "ORCH_QUESTION_RECEIPT_REMOTE",
+                 "ORCH_QUESTION_RECEIPT_DIR", "ORCH_QUESTION_RECEIPT_HOST"):
+        monkeypatch.delenv(_var, raising=False)
     monkeypatch.setattr(pr.CLASSIFIER, "_LAST_REST_CR_INCOMPLETE", False, raising=False)
 
 
@@ -12522,3 +12530,153 @@ def test_surface_policy_graphql_rename_fetches_rest_and_malformed_escalates_ask_
     assert "HELD for an unusable changed-file list" in joined3, joined3
     assert payload3.get("running", 0) == 0, payload3
     assert "unusable" in joined3 or "filelist=" in joined3, joined3
+
+
+# ── #4993: owner_question human gate pauses dispatch across boxes ─────────────────────────────
+def _load_qt_4993():
+    spec = importlib.util.spec_from_file_location(
+        "question_triage_4993",
+        _REPO / "mcp-servers" / "orchestrator" / "question_triage.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _oq_remote_4993(tmp_path):
+    remote = tmp_path / "owner-question-remote.git"
+    subprocess.run(["git", "init", "--bare", "-q", str(remote)], check=True)
+    return remote
+
+
+def _open_owner_receipt_4993(remote, cache, rid, pr_number, repo):
+    qt_mod = _load_qt_4993()
+    store = qt_mod.ReceiptStore(root=str(cache), remote=str(remote), host="pi-cell-3")
+    rec = store.create({
+        "receipt_id": rid,
+        "issue_ref": "%s#%d" % (repo, pr_number),
+        "repo": repo,
+        "pr_number": pr_number,
+        "origin_host": "pi-cell-3",
+        "origin_thread_id": "mcp:%s" % rid,
+        "t3_thread_id": "mcp:%s" % rid,
+        "human_gate": True,
+        "brief_submitted": True,
+        "brief_text": "synthetic owner brief",
+    })
+    assert rec.get("persisted_remotely") is True, rec
+    return qt_mod
+
+
+def _owner_gate_env_4993(monkeypatch, remote, reader_cache):
+    monkeypatch.setenv("ORCH_QUESTION_TRIAGE",
+                       str(_REPO / "mcp-servers" / "orchestrator" / "question_triage.py"))
+    monkeypatch.setenv("ORCH_QUESTION_RECEIPT_REMOTE", str(remote))
+    monkeypatch.setenv("ORCH_QUESTION_RECEIPT_DIR", str(reader_cache))
+    monkeypatch.setenv("ORCH_QUESTION_RECEIPT_HOST", "pi-cell-1")
+    monkeypatch.setenv("GIT_ALLOW_PROTOCOL", "file")
+
+
+def test_4993_open_owner_gate_pauses_dispatch_on_another_box_until_answered(monkeypatch, tmp_path):
+    monkeypatch.setenv("GIT_ALLOW_PROTOCOL", "file")
+    remote = _oq_remote_4993(tmp_path)
+    writer_cache = tmp_path / "writer-cache"
+    reader_cache = tmp_path / "reader-cache"
+    rid = "oq-4993-open-1"
+    qt_mod = _open_owner_receipt_4993(remote, writer_cache, rid, 42, _TEST_REPO)
+    _owner_gate_env_4993(monkeypatch, remote, reader_cache)
+    monkeypatch.setattr(pr, "REPO", _TEST_REPO)
+    monkeypatch.setattr(pr, "pr_owner_gate", _REAL_OWNER_GATE)
+    claimed, prepared, logs = [], [], []
+    monkeypatch.setattr(pr, "pr_claim_gate",
+                        lambda p, dry=False: claimed.append(dry) or (None, "0" * 40))
+    monkeypatch.setattr(pr, "materialise_worktree",
+                        lambda p, dry=False: prepared.append(p["number"]) or ("", "stop"))
+    monkeypatch.setattr(pr, "log", lambda m: logs.append(m))
+    monkeypatch.setattr(pr, "worker_live_for", lambda n: False)
+
+    ok, detail, record = pr.dispatch(_pr(42), "fix-ci", _OK_BRIEF, dry=False)
+    assert ok is False and record is False
+    assert pr.owner_gate_hold_token(detail) == pr.OWNER_GATE_OPEN_TOKEN
+    assert rid in detail and "pi-cell-3" in detail
+    assert any(rid in m and "owner gate OPEN" in m for m in logs), logs
+    assert claimed == [] and prepared == []
+
+    # Dry-run asks the same question read-only and refuses with the same reason.
+    claimed.clear()
+    ok_dry, detail_dry, _ = pr.dispatch(_pr(42), "fix-ci", _OK_BRIEF, dry=True)
+    assert ok_dry is False and pr.owner_gate_hold_token(detail_dry) == pr.OWNER_GATE_OPEN_TOKEN
+    assert rid in detail_dry and claimed == []
+
+    # The cloud worker exits / lease lapses; answering the receipt unblocks dispatch.
+    writer = qt_mod.ReceiptStore(root=str(writer_cache), remote=str(remote), host="pi-cell-3")
+    assert writer.transition(rid, "ANSWERED")["updated"] is True
+    assert pr.pr_owner_gate(_pr(42)) is None
+    d, wt = _orch(tmp_path, 'run_agent() { echo "[agent] provider=deepseek model=deepseek-flash" >> "$2"; sleep 1; return 0; }\n')
+    _wire_dispatch(monkeypatch, tmp_path, d, wt)
+    monkeypatch.setattr(pr, "worker_status", lambda name: "lost")
+    monkeypatch.setattr(pr, "CONFIRM_WINDOW_S", 0.5)
+    spawn_seen = _stub_the_spawn(monkeypatch, rc_ok=True)
+    ok_after, detail_after, _ = pr.dispatch(_pr(42), "fix-ci", _OK_BRIEF, dry=False)
+    assert ok_after is True, (ok_after, detail_after)
+    assert spawn_seen, "the answered receipt must allow a normal dispatch"
+
+
+def test_4993_unmeasured_owner_gate_fails_closed(monkeypatch, tmp_path):
+    remote = _oq_remote_4993(tmp_path)
+    reader_cache = tmp_path / "reader-cache"
+    _owner_gate_env_4993(monkeypatch, remote, reader_cache)
+    # Configured remote is unreachable: list-open exits 3 with lookup_status=unmeasured.
+    monkeypatch.setenv("ORCH_QUESTION_RECEIPT_REMOTE", str(tmp_path / "offline.git"))
+    monkeypatch.setattr(pr, "REPO", _TEST_REPO)
+    monkeypatch.setattr(pr, "pr_owner_gate", _REAL_OWNER_GATE)
+    claimed = []
+    monkeypatch.setattr(pr, "pr_claim_gate",
+                        lambda p, dry=False: claimed.append(dry) or (None, "0" * 40))
+    monkeypatch.setattr(pr, "log", lambda m: None)
+    monkeypatch.setattr(pr, "worker_live_for", lambda n: False)
+    ok, detail, record = pr.dispatch(_pr(42), "fix-ci", _OK_BRIEF, dry=False)
+    assert ok is False and record is False
+    assert pr.owner_gate_hold_token(detail) == pr.OWNER_GATE_UNMEASURED_TOKEN
+    assert "UNMEASURED" in detail and "unmeasured" in detail.lower()
+    assert pr.VERDICT_NEXT_TOKEN.get("OWNER-GATE-UNMEASURED")
+    assert claimed == []
+
+    # Malformed OPEN payloads (no dict rows carrying receipt_id) fail closed as UNMEASURED.
+    assert pr.owner_gate_verdict('{"exit_code": 10, "receipts": [1, {}]}', "", 10)[0] == "UNMEASURED"
+    assert pr.owner_gate_verdict('{"exit_code": 10, "receipts": []}', "", 10)[0] == "UNMEASURED"
+    # Inconsistent NONE/local-only schemas also fail closed.
+    assert pr.owner_gate_verdict('{}', "", 0)[0] == "UNMEASURED"
+    assert pr.owner_gate_verdict(
+        '{"exit_code": 0, "authoritative": true, "lookup_status": "canonical",'
+        ' "found": false, "receipts": []}', "", 0)[0] == "UNMEASURED"
+    assert pr.owner_gate_verdict(
+        '{"exit_code": 0, "lookup_status": "unmeasured", "count": 0, "receipts": []}',
+        "", 0)[0] == "UNMEASURED"
+    assert pr.owner_gate_verdict(
+        '{"lookup_status": "local_only", "authoritative": false, "count": 0, "receipts": []}',
+        "", 3)[0] == "UNMEASURED"
+    # Non-bool count is required on both clean arms.
+    assert pr.owner_gate_verdict(
+        '{"exit_code": 0, "authoritative": true, "lookup_status": "canonical",'
+        ' "found": false, "count": false, "receipts": []}', "", 0)[0] == "UNMEASURED"
+    assert pr.owner_gate_verdict(
+        '{"exit_code": 3, "lookup_status": "local_only", "authoritative": false,'
+        ' "found": null, "count": true, "receipts": []}', "", 3)[0] == "UNMEASURED"
+
+    # Missing helper is also fail-closed, never treated as no open questions.
+    monkeypatch.setattr(pr, "owner_triage_helper", lambda: "")
+    ok2, detail2, _ = pr.dispatch(_pr(42), "fix-ci", _OK_BRIEF, dry=False)
+    assert ok2 is False
+    assert pr.owner_gate_hold_token(detail2) == pr.OWNER_GATE_UNMEASURED_TOKEN
+    assert "not found" in detail2
+
+
+def test_4993_local_only_clean_store_proceeds_without_open_gate(monkeypatch, tmp_path):
+    monkeypatch.setenv("ORCH_QUESTION_TRIAGE",
+                       str(_REPO / "mcp-servers" / "orchestrator" / "question_triage.py"))
+    monkeypatch.delenv("ORCH_QUESTION_RECEIPT_REMOTE", raising=False)
+    monkeypatch.setenv("ORCH_QUESTION_RECEIPT_DIR", str(tmp_path / "empty-local-cache"))
+    monkeypatch.setenv("GIT_ALLOW_PROTOCOL", "file")
+    monkeypatch.setattr(pr, "REPO", _TEST_REPO)
+    monkeypatch.setattr(pr, "pr_owner_gate", _REAL_OWNER_GATE)
+    assert pr.pr_owner_gate(_pr(42)) is None

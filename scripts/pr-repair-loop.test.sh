@@ -39,6 +39,38 @@ TMP="$(mktemp -d)" || { echo "FATAL: mktemp -d failed" >&2; exit 2; }
 : >"$TMP/empty-keys.env"
 export ENV_FILE="$TMP/empty-keys.env"
 trap 'rm -rf "$TMP"' EXIT
+# #4993: hermetic default owner_question helper for the pre-existing arms (the gate's own polarity
+# is driven against the real question_triage.py + an isolated bare remote below).
+cat >"$TMP/oq-stub.py" <<'PY'
+#!/usr/bin/env python3
+print('{"exit_code": 0, "found": false, "count": 0, "receipts": [], "authoritative": true, "lookup_status": "canonical"}')
+PY
+export ORCH_QUESTION_TRIAGE="$TMP/oq-stub.py"
+cat >"$TMP/oq-helper.py" <<'PY'
+#!/usr/bin/env python3
+import importlib.util, json, sys
+spec = importlib.util.spec_from_file_location("qt_4993", sys.argv[1])
+qt = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(qt)
+action = sys.argv[2]
+if action == "open":
+    remote, root, rid, repo, pr = sys.argv[3:8]
+    store = qt.ReceiptStore(root=root, remote=remote, host="pi-cell-3")
+    rec = store.create({"receipt_id": rid, "issue_ref": "%s#%s" % (repo, pr),
+                        "repo": repo, "pr_number": int(pr), "origin_host": "pi-cell-3",
+                        "origin_thread_id": "mcp:" + rid, "t3_thread_id": "mcp:" + rid,
+                        "human_gate": True, "brief_submitted": True,
+                        "brief_text": "synthetic owner brief"})
+    print(json.dumps({"persisted": rec.get("persisted_remotely")}))
+    raise SystemExit(0 if rec.get("persisted_remotely") else 1)
+if action == "answer":
+    remote, root, rid = sys.argv[3:6]
+    store = qt.ReceiptStore(root=root, remote=remote, host="pi-cell-3")
+    res = store.transition(rid, "ANSWERED")
+    print(json.dumps({"updated": res.get("updated")}))
+    raise SystemExit(0 if res.get("updated") else 1)
+raise SystemExit(2)
+PY
 
 ok()   { PASS=$((PASS + 1)); printf '  ✅ %s\n' "$*"; }
 bad()  { FAIL=$((FAIL + 1)); printf '  ❌ %s\n' "$*" >&2; }
@@ -1058,6 +1090,87 @@ STUBROOT
     env PATH="$TMP/stubbin:$PATH" UNIT_DIR="$TMP/rbunit" SYSTEMCTL="$TMP/userbin/systemctl"         STUB_USER=cmux STUB_WD="$TMP/co-t3" PR_REPAIR_SCRIPTS="$TMP/farmfull"         REPO="$TMP/other-ambient" PR_DOCTOR_REPO_DIR=""         "$INSTALLER" --status >"$TMP/status-ambient.out" 2>&1
     check "#4733 --status with unrelated ambient REPO succeeds (rc=0)" 0 "$?"
 fi
+
+# ── #4993: owner_question gate pauses/unmeasured on the repair loop ─────────────────────────────
+echo "── #4993: owner_question gate (fail-closed OPEN/UNMEASURED) ──"
+OQ_REAL="$ROOT/mcp-servers/orchestrator/question_triage.py"
+OQ_FARM="$TMP/farm-oq"
+mkdir -p "$OQ_FARM"
+printf '#!/usr/bin/env bash\nexit 0\n' >"$OQ_FARM/pi-reap-worktrees.sh"
+cat >"$OQ_FARM/pr-doctor.py" <<'PY'
+#!/usr/bin/env python3
+import os, sys
+m = os.environ.get("OQ_MARKER")
+if m:
+    with open(m, "a") as fh:
+        fh.write("ran\n")
+sys.exit(0)
+PY
+chmod +x "$OQ_FARM/pi-reap-worktrees.sh" "$OQ_FARM/pr-doctor.py"
+OQ_REMOTE="$TMP/oq-remote.git"
+git init -q --bare "$OQ_REMOTE"
+OQ_RID="oq-4993-repair-1"
+OQ_CACHE="$TMP/oq-reader-cache"
+git -c user.email=t@t -c user.name=t --git-dir "$OQ_REMOTE" rev-parse --git-dir >/dev/null 2>&1 || true
+if ! GIT_ALLOW_PROTOCOL=file python3 "$TMP/oq-helper.py" "$OQ_REAL" open "$OQ_REMOTE" "$OQ_CACHE" "$OQ_RID" "daniel-ospina/tortoise" 42 >/dev/null; then
+    bad "#4993 fixture: could not create OPEN owner_question receipt in isolated remote"
+fi
+# 1) OPEN gate: loop surfaces the blocking receipt id and still runs pr-doctor for unrelated work.
+OQ_MARK1="$TMP/oq-ran-open"
+OQ_OUT="$(env O="$TMP/state" PR_DOCTOR_REPO_DIR="$TMP/checkout" PR_REPAIR_SCRIPTS="$OQ_FARM" \
+    ORCH_QUESTION_TRIAGE="$OQ_REAL" ORCH_QUESTION_RECEIPT_REMOTE="$OQ_REMOTE" \
+    ORCH_QUESTION_RECEIPT_DIR="$OQ_CACHE" GIT_ALLOW_PROTOCOL=file OQ_MARKER="$OQ_MARK1" \
+    REPAIR_DISK_FLOOR_MB=0 REPAIR_DISK_PER_WORKER_MB=1 "$LOOP" --once 2>&1)"
+OQ_RC=$?
+check "#4993 OPEN gate: pr-repair-loop completes while pr-doctor handles per-PR pause (rc=0)" 0 "$OQ_RC"
+if grep -qF -- "$OQ_RID" <<<"$OQ_OUT"; then ok "#4993 OPEN gate: loop log names the blocking receipt_id"; else bad "#4993 OPEN gate: receipt_id absent — $(tail -3 <<<"$OQ_OUT")"; fi
+if grep -qF -- "pi-cell-3" <<<"$OQ_OUT"; then ok "#4993 OPEN gate: loop log names origin_host"; else bad "#4993 OPEN gate: origin_host absent"; fi
+[ -s "$OQ_MARK1" ] && ok "#4993 OPEN gate: unrelated pr-doctor dispatch was NOT aborted" || bad "#4993 OPEN gate: pr-doctor did not run"
+# 2) ANSWERED gate: dispatch resumes normally and the pause is gone.
+GIT_ALLOW_PROTOCOL=file python3 "$TMP/oq-helper.py" "$OQ_REAL" answer "$OQ_REMOTE" "$OQ_CACHE" "$OQ_RID" >/dev/null \
+    && ok "#4993 fixture: receipt transitioned OPEN -> ANSWERED" || bad "#4993 fixture: transition failed"
+OQ_MARK2="$TMP/oq-ran-answered"
+OQ_OUT2="$(env O="$TMP/state" PR_DOCTOR_REPO_DIR="$TMP/checkout" PR_REPAIR_SCRIPTS="$OQ_FARM" \
+    ORCH_QUESTION_TRIAGE="$OQ_REAL" ORCH_QUESTION_RECEIPT_REMOTE="$OQ_REMOTE" \
+    ORCH_QUESTION_RECEIPT_DIR="$OQ_CACHE" GIT_ALLOW_PROTOCOL=file OQ_MARKER="$OQ_MARK2" \
+    REPAIR_DISK_FLOOR_MB=0 REPAIR_DISK_PER_WORKER_MB=1 "$LOOP" --once 2>&1)"
+OQ_RC2=$?
+check "#4993 ANSWERED gate: pass completes (rc=0)" 0 "$OQ_RC2"
+[ -s "$OQ_MARK2" ] && ok "#4993 ANSWERED gate: dispatch proceeded" || bad "#4993 ANSWERED gate: pr-doctor did not run"
+if grep -qF -- "owner-gate: PAUSED" <<<"$OQ_OUT2"; then bad "#4993 ANSWERED gate: stale PAUSED still logged"; else ok "#4993 ANSWERED gate: no PAUSED verdict remains"; fi
+# 3) UNMEASURED (configured remote unreachable): fail closed, nothing dispatched.
+OQ_MARK3="$TMP/oq-ran-unmeasured"
+OQ_OUT3="$(env O="$TMP/state" PR_DOCTOR_REPO_DIR="$TMP/checkout" PR_REPAIR_SCRIPTS="$OQ_FARM" \
+    ORCH_QUESTION_TRIAGE="$OQ_REAL" ORCH_QUESTION_RECEIPT_REMOTE="$TMP/offline-oq.git" \
+    ORCH_QUESTION_RECEIPT_DIR="$TMP/oq-empty-cache" GIT_ALLOW_PROTOCOL=file OQ_MARKER="$OQ_MARK3" \
+    REPAIR_DISK_FLOOR_MB=0 REPAIR_DISK_PER_WORKER_MB=1 "$LOOP" --once 2>&1)"
+OQ_RC3=$?
+check "#4993 UNMEASURED store: loop fails closed (rc=2)" 2 "$OQ_RC3"
+[ ! -s "$OQ_MARK3" ] && ok "#4993 UNMEASURED store: pr-doctor was NOT dispatched" || bad "#4993 UNMEASURED store: dispatch proceeded"
+reason_is "owner-gate-unmeasured"
+if grep -qi 'UNMEASURED' <<<"$OQ_OUT3"; then ok "#4993 UNMEASURED store: refusal names UNMEASURED"; else bad "#4993 UNMEASURED store: reason not explicit"; fi
+# 4) Missing helper: fail closed too.
+OQ_MARK4="$TMP/oq-ran-missing"
+OQ_OUT4="$(env O="$TMP/state" PR_DOCTOR_REPO_DIR="$TMP/checkout" PR_REPAIR_SCRIPTS="$OQ_FARM" \
+    ORCH_QUESTION_TRIAGE="$TMP/no-such-question_triage.py" OQ_MARKER="$OQ_MARK4" \
+    REPAIR_DISK_FLOOR_MB=0 REPAIR_DISK_PER_WORKER_MB=1 "$LOOP" --once 2>&1)"
+OQ_RC4=$?
+check "#4993 missing helper: loop fails closed (rc=2)" 2 "$OQ_RC4"
+[ ! -s "$OQ_MARK4" ] && ok "#4993 missing helper: pr-doctor was NOT dispatched" || bad "#4993 missing helper: dispatch proceeded"
+# 5) Non-bool count in a clean answer: fail closed too.
+cat >"$TMP/oq-count-false.py" <<'PY'
+#!/usr/bin/env python3
+print('{"exit_code": 0, "authoritative": true, "lookup_status": "canonical", "found": false, "count": false, "receipts": []}')
+PY
+OQ_MARK5="$TMP/oq-ran-count-false"
+OQ_OUT5="$(env O="$TMP/state" PR_DOCTOR_REPO_DIR="$TMP/checkout" PR_REPAIR_SCRIPTS="$OQ_FARM" \
+    ORCH_QUESTION_TRIAGE="$TMP/oq-count-false.py" OQ_MARKER="$OQ_MARK5" \
+    REPAIR_DISK_FLOOR_MB=0 REPAIR_DISK_PER_WORKER_MB=1 "$LOOP" --once 2>&1)"
+OQ_RC5=$?
+check "#4993 non-bool count: loop fails closed (rc=2)" 2 "$OQ_RC5"
+[ ! -s "$OQ_MARK5" ] && ok "#4993 non-bool count: pr-doctor was NOT dispatched" || bad "#4993 non-bool count: dispatch proceeded"
+reason_is "owner-gate-unmeasured"
+
 
 echo
 if [ "$FAIL" -eq 0 ]; then

@@ -4278,6 +4278,209 @@ else
 fi
 queue_state_write "$POOL_STATE"
 
+# ── #4993: owner_question human-gate pre-filter ──────────────────────────────────────────────────
+# One `question_triage.py list-open --repo $OR` per pass. OPEN matching candidates are removed from
+# `.pool`, `candidates.txt` and `checked.txt` (so they are neither queued nor retired, and re-enter
+# after ANSWERED/WITHDRAWN); an unreadable/unmeasured store or missing helper FAILS CLOSED the pass.
+# A clean local-only store with 0 open gates is NONE (proceed).
+SKIP_OWNER_GATE=0
+mkdir -p "$O/state" 2>/dev/null || true
+OQ_HELPER=""
+if [ -n "${ORCH_QUESTION_TRIAGE:-}" ]; then
+  [ -f "$ORCH_QUESTION_TRIAGE" ] && OQ_HELPER="$ORCH_QUESTION_TRIAGE"
+else
+  OQ_SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd -P)"
+  for _oq_cand in \
+      "$OQ_SELF_DIR/../../mcp-servers/orchestrator/question_triage.py" \
+      "${REPO:-}/mcp-servers/orchestrator/question_triage.py" \
+      "${HOME:-}/.pi/agent/scripts/question_triage.py" \
+      "${CELL_HOME:-}/.pi/agent/scripts/question_triage.py"; do
+    [ -n "$_oq_cand" ] && [ -f "$_oq_cand" ] && { OQ_HELPER="$_oq_cand"; break; }
+  done
+fi
+OQ_NUMS=""
+[ -r "$O/.pool" ] && OQ_NUMS="$(awk 'NF {print $1}' "$O/.pool" 2>/dev/null | sort -u | tr '\n' ' ')"
+if [ -r "$O/candidates.txt" ]; then
+  _oq_c="$(awk '/^[0-9]+$/ {print $1}' "$O/candidates.txt" 2>/dev/null | sort -u | tr '\n' ' ')"
+  OQ_NUMS="$OQ_NUMS $_oq_c"
+fi
+if [ -r "$O/checked.txt" ]; then
+  _oq_c="$(awk '/^[0-9]+$/ {print $1}' "$O/checked.txt" 2>/dev/null | sort -u | tr '\n' ' ')"
+  OQ_NUMS="$OQ_NUMS $_oq_c"
+fi
+OQ_VERDICT=""
+OQ_DETAIL=""
+OQ_BLOCK_FAIL=0
+OQ_BLOCK_FILE="$O/state/.owner-gate-blocked.$$"
+if [ -z "$OQ_HELPER" ]; then
+  OQ_VERDICT="UNMEASURED"
+  OQ_DETAIL="question_triage helper not found (ORCH_QUESTION_TRIAGE / mcp-servers/orchestrator/question_triage.py / ~/.pi/agent/scripts/question_triage.py)"
+else
+  OQ_OUT="$(python3 - "$OQ_HELPER" "$OR" "$OQ_NUMS" 2>"$O/state/.owner-gate-err.$$" <<'PY'
+import json, os, subprocess, sys
+helper, repo = sys.argv[1], sys.argv[2]
+requested = set((sys.argv[3] if len(sys.argv) > 3 else "").split())
+try:
+    p = subprocess.run([sys.executable, helper, "list-open", "--repo", repo],
+                       capture_output=True, text=True, timeout=30, env=os.environ.copy())
+except Exception as exc:
+    print("VERDICT|UNMEASURED|list-open failed: %s: %s" % (type(exc).__name__, exc)); raise SystemExit(0)
+out, err, rc = p.stdout, p.stderr, p.returncode
+if rc not in (0, 3, 10):
+    print("VERDICT|UNMEASURED|list-open rc=%s %s" % (rc, (err or out).strip()[:200])); raise SystemExit(0)
+try:
+    data = json.loads((out or "").strip())
+except Exception as exc:
+    print("VERDICT|UNMEASURED|list-open rc=%s unparseable JSON (%s)" % (rc, str(exc)[:160])); raise SystemExit(0)
+if not isinstance(data, dict):
+    print("VERDICT|UNMEASURED|list-open rc=%s non-object JSON" % rc); raise SystemExit(0)
+rows = data.get("receipts") if isinstance(data.get("receipts"), list) else []
+def fmt(row):
+    rid = str(row.get("receipt_id") or "?")
+    host = str(row.get("origin_host") or "")
+    return rid + (" (origin_host=%s)" % host if host else "")
+if rc == 10:
+    valid_rows = [r for r in rows if isinstance(r, dict)
+                  and str(r.get("receipt_id") or "").strip()]
+    if not valid_rows:
+        print("VERDICT|UNMEASURED|list-open rc=10 with no readable receipt rows")
+        raise SystemExit(0)
+    print("VERDICT|OPEN|rows=%d: %s" % (len(valid_rows), ", ".join(fmt(r) for r in valid_rows)))
+    blocked = {}
+    for row in valid_rows:
+        nums = set()
+        ref = str(row.get("issue_ref") or "")
+        if "#" in ref:
+            tail = ref.rsplit("#", 1)[1].strip()
+            if tail.isdigit():
+                nums.add(tail)
+        prn = row.get("pr_number")
+        if prn not in (None, ""):
+            try: nums.add(str(int(prn)))
+            except Exception: nums.add(str(prn).strip())
+        for n in nums:
+            if n in requested:
+                blocked.setdefault(n, []).append(fmt(row))
+    for n in sorted(blocked, key=lambda x: (len(x), x)):
+        print("BLOCK|%s|%s" % (n, ", ".join(blocked[n])))
+    raise SystemExit(0)
+if rc == 0:
+    raw_count = data.get("count")
+    try: count = None if (raw_count in (None, "") or isinstance(raw_count, bool)) else int(raw_count)
+    except Exception: count = None
+    if (data.get("exit_code") != 0 or data.get("errors")
+            or data.get("authoritative") is not True
+            or data.get("lookup_status") != "canonical"
+            or data.get("found") is not False
+            or count != 0 or data.get("receipts") != []):
+        print("VERDICT|UNMEASURED|list-open rc=0 payload inconsistent: %s" % str(data)[:240])
+    else:
+        print("VERDICT|NONE|")
+    raise SystemExit(0)
+raw_count = data.get("count")
+try: count = None if (raw_count in (None, "") or isinstance(raw_count, bool)) else int(raw_count)
+except Exception: count = None
+if (data.get("exit_code") == 3 and data.get("lookup_status") == "local_only"
+        and data.get("authoritative") is False and data.get("found") is None
+        and not data.get("errors") and data.get("receipts") == [] and count == 0):
+    print("VERDICT|NONE|local-only store, 0 open gates")
+else:
+    why = "lookup_status=%s" % data.get("lookup_status")
+    if data.get("errors"): why += " errors=%s" % str(data.get("errors"))[:240]
+    if count: why += " count=%s" % count
+    print("VERDICT|UNMEASURED|" + why)
+PY
+  )"
+  OQ_RC=$?
+  OQ_ERRTXT=""
+  [ -r "$O/state/.owner-gate-err.$$" ] && OQ_ERRTXT="$(head -c 200 "$O/state/.owner-gate-err.$$" | tr '\n' ' ')"
+  rm -f "$O/state/.owner-gate-err.$$" 2>/dev/null
+  if [ "$OQ_RC" -ne 0 ]; then
+    OQ_VERDICT="UNMEASURED"
+    OQ_DETAIL="classifier failed rc=$OQ_RC${OQ_ERRTXT:+: $OQ_ERRTXT}"
+  else
+    : > "$OQ_BLOCK_FILE" 2>/dev/null || OQ_BLOCK_FAIL=1
+    while IFS='|' read -r _oq_kind _oq_a _oq_b; do
+      case "$_oq_kind" in
+        VERDICT) OQ_VERDICT="${_oq_a:-}"; OQ_DETAIL="${_oq_b:-}" ;;
+        BLOCK)
+          printf '%s\t%s\n' "$_oq_a" "${_oq_b:-}" >> "$OQ_BLOCK_FILE" 2>/dev/null || OQ_BLOCK_FAIL=1 ;;
+      esac
+    done <<< "$OQ_OUT"
+  fi
+fi
+[ -n "$OQ_VERDICT" ] || OQ_DETAIL="unparseable classifier output"
+if [ -z "$OQ_VERDICT" ]; then OQ_VERDICT="UNMEASURED"; fi
+if [ "$OQ_VERDICT" = "OPEN" ] && [ "$OQ_BLOCK_FAIL" -ne 0 ]; then
+  OQ_VERDICT="UNMEASURED"
+  OQ_DETAIL="could not persist the owner-gate block list at $OQ_BLOCK_FILE (fail closed; refusing to proceed while OPEN gates may match)"
+fi
+case "$OQ_VERDICT" in
+  NONE)
+    rm -f "$OQ_BLOCK_FILE" 2>/dev/null ;;
+  UNMEASURED)
+    rm -f "$OQ_BLOCK_FILE" 2>/dev/null
+    echo "[refresh] ABORT: owner_question receipt store is UNMEASURED — $OQ_DETAIL (#4993). Failing closed: nothing is judged or queued while a human gate could be open and unreadable."
+    refresh_cmd "question_triage.py list-open --repo $OR"
+    refresh_fail judge "$EXIT_TRANSIENT" "OWNER-GATE UNMEASURED: $OQ_DETAIL (#4993)" "owner_gate=UNMEASURED" ;;
+  OPEN)
+    if [ -s "$OQ_BLOCK_FILE" ]; then
+      while IFS="$(printf '\t')" read -r _oq_n _oq_d; do
+        [ -n "${_oq_n:-}" ] || continue
+        echo "[refresh] >#$_oq_n SKIPPED — owner gate OPEN: $_oq_d (#4993)"
+      done < "$OQ_BLOCK_FILE"
+      if ! cut -f1 "$OQ_BLOCK_FILE" | sort -u > "$O/.oq-blocked" 2>/dev/null; then
+        rm -f "$O/.oq-blocked" "$OQ_BLOCK_FILE" 2>/dev/null
+        refresh_cmd "persist owner-gate-blocked candidate list"
+        refresh_fail persist "$EXIT_TRANSIENT" "cannot persist the owner-gate-blocked candidate list — refusing to proceed with OPEN gates unpruned (#4993)"
+      fi
+      OQ_REMOVED="$(awk 'NR==FNR{b[$1]=1;next} ($1 in b){n++} END{print n+0}' "$O/.oq-blocked" "$O/.pool" 2>/dev/null)"
+      SKIP_OWNER_GATE="${OQ_REMOVED:-0}"
+      case "$SKIP_OWNER_GATE" in ''|*[!0-9]*) SKIP_OWNER_GATE=0 ;; esac
+      if ! awk 'NR==FNR{b[$1]=1;next} !($1 in b)' "$O/.oq-blocked" "$O/.pool" > "$O/.pool.oq.$$" 2>/dev/null \
+         || ! mv "$O/.pool.oq.$$" "$O/.pool" 2>/dev/null; then
+        rm -f "$O/.pool.oq.$$" 2>/dev/null
+        refresh_cmd "prune owner-gate-blocked candidates from $O/.pool"
+        refresh_fail persist "$EXIT_TRANSIENT" "cannot remove owner-gate-blocked candidate(s) from $O/.pool — refusing to proceed with blocked candidates still in the pool (#4993)"
+      fi
+      if [ -f "$O/candidates.txt" ]; then
+        if ! awk 'NR==FNR{b[$1]=1;next} !($1 in b)' "$O/.oq-blocked" "$O/candidates.txt" > "$O/candidates.oq.$$" 2>/dev/null \
+           || ! mv "$O/candidates.oq.$$" "$O/candidates.txt" 2>/dev/null; then
+          rm -f "$O/candidates.oq.$$" 2>/dev/null
+          refresh_cmd "prune owner-gate-blocked candidates from $O/candidates.txt"
+          refresh_fail persist "$EXIT_TRANSIENT" "cannot remove owner-gate-blocked candidate(s) from $O/candidates.txt — refusing to leave blocked work queued (#4993)"
+        fi
+      fi
+      if [ -f "$O/checked.txt" ]; then
+        if ! awk 'NR==FNR{b[$1]=1;next} !($1 in b)' "$O/.oq-blocked" "$O/checked.txt" > "$O/checked.oq.$$" 2>/dev/null \
+           || ! mv "$O/checked.oq.$$" "$O/checked.txt" 2>/dev/null; then
+          rm -f "$O/checked.oq.$$" 2>/dev/null
+          refresh_cmd "prune owner-gate-blocked candidates from $O/checked.txt"
+          refresh_fail persist "$EXIT_TRANSIENT" "cannot remove owner-gate-blocked candidate(s) from $O/checked.txt — refusing to leave them suppressed after the gate resolves (#4993)"
+        fi
+      fi
+      if [ "$SKIP_OWNER_GATE" -gt 0 ]; then
+        _oq_new_rows="$(wc -l < "$O/.pool" 2>/dev/null | tr -d ' ')"
+        case "${_oq_new_rows:-}" in ''|*[!0-9]*) _oq_new_rows="" ;; esac
+        if [ -n "$_oq_new_rows" ]; then
+          POOL_ROWS="$_oq_new_rows"
+          POOL_STATE="READ($POOL_ROWS)"
+          queue_state_write "$POOL_STATE"
+          echo "[refresh] queue=$POOL_STATE — owner gate OPEN skipped $SKIP_OWNER_GATE of the listed candidate(s), so the funnel's listed count is the remaining $POOL_ROWS (#4993)"
+        fi
+      fi
+      rm -f "$O/.oq-blocked" "$OQ_BLOCK_FILE" 2>/dev/null
+    else
+      echo "[refresh] owner-gate: OPEN gate(s) exist in $OR but none match this pass's candidates ($OQ_DETAIL) — continuing for unrelated healthy work (#4993)"
+      rm -f "$OQ_BLOCK_FILE" 2>/dev/null
+    fi ;;
+  *)
+    rm -f "$OQ_BLOCK_FILE" 2>/dev/null
+    echo "[refresh] ABORT: owner_question gate verdict was UNPARSEABLE — failing closed (#4993)."
+    refresh_cmd "question_triage.py list-open --repo $OR"
+    refresh_fail judge "$EXIT_TRANSIENT" "OWNER-GATE UNMEASURED: unparseable verdict (#4993)" "owner_gate=UNMEASURED" ;;
+esac
+
 # ── DID ANYTHING THE PASS READS ACTUALLY MOVE? (agent-infra#1984, cause 2) ─────────────────────
 # The pass runs every cycle when the backlog is short, and at least once per `LATCH_MAX_AGE_MIN`
 # when it is not (orch-loop.sh's age latch, #2019) — i.e. far more often than the fleet's state
