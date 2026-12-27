@@ -14,7 +14,7 @@ version: 2.0.0
 
 ## Overview
 
-Creates GitHub issues with three required sections: **Objective/Indicator/Target (O/I/T)** (what, how measured, bar), **affiliation** (who owns it), and **domain-aware complexity** (how hard, which domains). Everything else is important context.
+Creates GitHub issues with three required sections: **Objective/Indicator/Target (O/I/T)** (what, how measured, bar), **affiliation** (who owns it), and **domain-aware complexity** (how hard, which domains). Non-micro issues also carry a verified **Tortoise Goal/WorkItem/Decision alignment** so tickets are never isolated from the operating model. Everything else is important context.
 
 **Announce at start:** "I'm using the issue-creation skill."
 
@@ -31,9 +31,17 @@ Creates GitHub issues with three required sections: **Objective/Indicator/Target
 
 ---
 
+## Repository Hygiene — Public vs Private (ALL issues, including micro)
+
+Before filing, determine repo visibility with `gh repo view --json isPrivate --jq .isPrivate` (a visibility that cannot be established is treated as **PUBLIC**).
+
+When filing in a **public repo**, NEVER paste private repository URLs, private issue numbers, confidential Tortoise notes, or confidential/private planning titles into the public GitHub issue body or comments. Keep cross-repo linkage inside Tortoise (or on private repo issues); cite only public-safe canonical IDs/summaries on public issues.
+
+---
+
 ## Micro Fast-Path
 
-For trivial fixes with zero ambiguity, skip sections 2–4 and create directly:
+For trivial fixes with zero ambiguity, skip §1.5 (Tortoise alignment/wiring) and sections 2–4 and create directly. Repository hygiene above and the root-cause symptom check below still apply to every issue:
 
 **Conditions (ALL must be true):**
 - 1–5 line change, single file
@@ -140,6 +148,45 @@ only in the dispatcher's memory; #4382 is the same fix for the issue-body path).
 fifth invention — it is the canonical text, drift-pinned byte for byte to
 `brief-gate.sh --section lane`'s research section by
 `scripts/orchestrator-harness/research-first-parity.test.sh`.
+
+---
+
+## Section 1.5 — Tortoise Graph Alignment (Pre-Filing & Bidirectional Wiring)
+
+Applies to **all non-micro issues** (`complexity:standard` and `complexity:complex`). If complexity is not yet assigned (§3), run this check for anything that is not clearly a micro typo fix; you may draft O/I/T first, but **finalize Targets only after this alignment**. Micro typo fixes skip §1.5, but still run the root-cause symptom check when the fix might duplicate an existing root issue.
+
+**Why:** an issue that is not connected to its Goal, WorkItem, Decisions, and Objects becomes an isolated ticket — the next agent cannot see why it exists, which decision constrains it, or what it is part of.
+
+### Step A — Pre-Filing Alignment Check (before finalizing O/I/T and Targets)
+
+Query Tortoise before writing the issue body. Capture the baseline `tortoise_graph_overview(section="structure_check")` output first, so "new" warnings can actually be compared after your writes:
+
+- Use `tortoise_search_knowledge` and `tortoise_graph_overview` to find:
+  - the governing **Goal** (`core:goal`),
+  - the active **WorkItem** / parent **Program** (`core:WorkItem`),
+  - recorded **Decisions** (`eventKind: "decision"`),
+  - affected **Objects / Components**.
+- **Root-cause symptom check:** if this is a symptom of an existing open root issue, comment there with your evidence instead of filing a peer issue (applies to every issue, including micro).
+- **Contradiction test:** run it against recorded Decisions before writing Targets. If the proposed Targets would contradict a recorded Decision, do not file an issue that silently overrides it — reopen/argue the decision in its own home with evidence (see `AGENTS.md` USER QUESTIONS PROTOCOL).
+- **Product Over Process admission gate:** for infra/process/machinery work, classify the item **A** or **B** before filing (see `AGENTS.md` Product Over Process). Category A is filed as usual; category B requires a stated consequence of leaving it unfixed — if the honest answer is "nothing but time", do not file it.
+- **Wire the WorkItem:** reuse an existing matching `core:WorkItem`; if none exists, create one and connect it:
+  - `supports` → governing Goal,
+  - `hasPart` ← parent Program/Epic (the Program hasPart the WorkItem) when part of a multi-issue effort,
+  - `dependsOn` → upstream WorkItems,
+  - link related Objects / Components.
+- **Align O/I/T:** the GitHub Objective, Indicators, and Targets must agree with the Tortoise Goal / WorkItem and recorded Decisions. Start the issue body with a `## Goal Cascade (Tortoise)` block citing the exact `WorkItem`, `Parent Goal`, `Feeds`, `Governing Decisions`, and affected `Objects / Components` IDs (see §5 template).
+
+### Step B — Post-Filing Bidirectional Write-Back
+
+Immediately after `gh issue create` returns the issue URL:
+
+1. Write the GitHub issue URL back into the matching Tortoise `core:WorkItem` **description** with `tortoise_update_knowledge(id=<workitem-id>, props={"description": "<existing description>\nGitHub issue: <issue-url>"})` (append, do not erase existing context).
+2. Re-run `tortoise_graph_overview(section="structure_check")` and verify there are **zero new structural warnings** compared to the baseline captured in Step A. If pre-existing warnings exist, note them; do not introduce new ones.
+3. If write-back fails, state it explicitly in the issue/PR handoff and follow **Fix Broken Infrastructure** — do not silently drop the link.
+
+### Degraded Mode (Tortoise MCP unavailable)
+
+Never silently skip alignment and never fabricate Tortoise IDs. If Tortoise MCP or its CLI is unavailable, state it explicitly in the issue body with the exact marker `**Tortoise Alignment:** degraded — <tool + error>` (and use `degraded — <tool + error>` in the Goal Cascade `WorkItem` field), then follow **Fix Broken Infrastructure** (diagnose and fix the root cause, or get explicit human authorization before changing the workflow).
 
 ---
 
@@ -279,6 +326,13 @@ the drift pin is on the template.
 ### Template
 
 ```markdown
+## Goal Cascade (Tortoise)
+- **WorkItem:** <core:WorkItem ID or "degraded — <tool + error>">
+- **Parent Goal:** <core:goal ID and name>
+- **Feeds:** <parent Program/Epic or "none">
+- **Governing Decisions:** <decision IDs/summaries or "none — no recorded decision reaches this work">
+- **Objects / Components:** <IDs/names or "none">
+
 **O/I/T:**
 - Objective: <one sentence — problem or function>
 - Indicators: <at least 2 measurable indicators>
@@ -291,6 +345,7 @@ the drift pin is on the template.
 **Research:** <path or "none">
 **Depends on:** <#N or "none">
 **Components:** <list or "none">
+**Tortoise Alignment:** <WorkItem ID → Parent Goal ID; Governing Decisions — or "degraded — <tool + error>">
 
 ### Context
 <relevant decisions from parent epic, inherited context, or "Standalone — no inherited context">
@@ -299,6 +354,8 @@ the drift pin is on the template.
 <one of: (a) investigation required — what to research and why; (b) open design decisions the Scope stage must resolve — list EACH explicitly (non-empty = the solution is NOT settled); (c) "None" only when both (a) and (b) are genuinely absent. Never "None — scope is clear": no investigation ≠ no open decisions. A body that prescribes a fix states a hypothesis for Scope to verify — not the plan.>
 
 ### Verification Checklist
+- [ ] **Tortoise Alignment:** matching `core:WorkItem` exists and is wired to its Parent Goal (and parent Program/`dependsOn` when applicable); GitHub issue URL is written back onto the WorkItem description; `structure_check` reports no new warnings vs baseline — or `**Tortoise Alignment:** degraded — <tool + error>` is recorded in the issue body.
+
 Derived from the epic's test-design surface map — one row per surface this issue touches:
 | Surface | Test Layer | Expected Verification |
 |---------|-----------|----------------------|
@@ -359,6 +416,7 @@ gh issue edit $ISSUE_NUMBER --add-label "team:$TEAM" || true
 - **Micro fast-path is for trivial fixes only.** If you're writing more than 3 sentences to explain it, use the full pipeline.
 - **Affiliation is mandatory.** An unowned issue is an undone issue. Escalate to human if unresolved or unclear.
 - **Context is thorough.** Read the parent epic doc, associated research, context of what happened when the issue was identified, etc. Pull relevant decisions. Don't make the implementer rediscover what was already decided.
+- **No isolated issues.** Non-micro issues are connected to their Tortoise Goal, WorkItem, Decisions, and Objects before filing, and the GitHub issue URL is written back to the WorkItem after filing (§1.5).
 
 ## Common Mistakes
 
@@ -369,6 +427,13 @@ gh issue edit $ISSUE_NUMBER --add-label "team:$TEAM" || true
 | Skipping context for epic-linked issues | Read the epic doc. Inherited decisions prevent re-litigation. |
 | Using micro fast-path for non-trivial work | Fast-path = obvious fix. If you hesitate, use the full pipeline. |
 | Planning implementation during creation | Creation = what & why. Planning = how. Don't mix them. |
+| Filing an isolated issue with no Tortoise Goal/WorkItem/Decision link | Run §1.5 before drafting Targets: find Goal/WorkItem/Decisions/Objects, add the `## Goal Cascade (Tortoise)` block, and wire the `core:WorkItem`. |
+| Skipping Tortoise alignment on non-micro work | Required for `standard`/`complex`; micro typo fixes skip §1.5 (symptom check and repository hygiene still apply). |
+| Filing a peer issue for a symptom of an existing root issue | Run the root-cause symptom check and comment with evidence on the existing root issue instead. |
+| Contradicting a recorded Decision in Targets | Reopen/argue the Decision in its own home with evidence; never adopt over it silently. |
+| Forgetting bidirectional write-back | Immediately after `gh issue create`, append the issue URL to the WorkItem description via `tortoise_update_knowledge(id=<workitem-id>, props={"description": …})` and verify `structure_check` vs baseline. |
+| Silently skipping because Tortoise MCP is down | Never fabricate IDs; record `**Tortoise Alignment:** degraded — <tool + error>` in the issue body and follow Fix Broken Infrastructure. |
+| Leaking private repo URLs/issue numbers into a public issue | Keep cross-repo links in Tortoise or on private issues; use public-safe canonical IDs/summaries only. |
 | Trimming the `## RESEARCH FIRST` block (or prefilling its labels) "to save space" | It is the contract, not decoration. Copy it verbatim: trimmed copy = body lint 4 fails, and a dispatched brief with the same omission is refused (exit 80). |
 ---
 > Continue following the workflow as mandated by this skill. Do not skip steps.
