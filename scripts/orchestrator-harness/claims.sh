@@ -1961,7 +1961,7 @@ claim_key_renew() {
 
 # claim_key_release <key> <own-commit> <owner> — fenced release with EXACT owner + commit fencing.
 claim_key_release() {
-  local key="${1:-}" own="${2:-}" owner="${3:-}" ref cur tmp lease holder
+  local key="${1:-}" own="${2:-}" owner="${3:-}" ref cur out ls_rc tmp lease holder
   if ! claim_key_valid "$key"; then
     CLAIM_RESULT="invalid claim key '${key:-}' (expected issue-<N>, pr-<N> or <pr>-<sha12>)"
     echo "$CLAIM_RESULT"; return 2
@@ -1973,9 +1973,14 @@ claim_key_release() {
   case "$own" in ''|*[!0-9a-f]*) CLAIM_RESULT="release refused — invalid claim commit token"; echo "$CLAIM_RESULT"; return 1 ;; esac
   [ "${#own}" -eq 40 ] || { CLAIM_RESULT="release refused — invalid claim commit token"; echo "$CLAIM_RESULT"; return 1; }
   ref="$CLAIM_NS/$key"
-  cur="$(_git ls-remote origin "$ref" 2>/dev/null | awk '{print $1}')"
+  out="$(_git ls-remote origin "$ref" 2>/dev/null)"; ls_rc=$?
+  if [ "$ls_rc" -ne 0 ]; then
+    CLAIM_RESULT="release refused — $ref is UNREADABLE (git ls-remote exited $ls_rc) — NOT released"
+    echo "$CLAIM_RESULT"; return 2
+  fi
+  cur="$(printf '%s\n' "$out" | awk '{print $1}')"
   if [ -z "$cur" ]; then
-    CLAIM_RESULT="release refused — $ref is absent or unreadable"
+    CLAIM_RESULT="release refused — $ref is absent (no claim ref on origin)"
     echo "$CLAIM_RESULT"; return 2
   fi
   if [ "$cur" != "$own" ]; then

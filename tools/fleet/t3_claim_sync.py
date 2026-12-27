@@ -248,9 +248,15 @@ def _extract_thread_fields(payload: Any) -> Optional[Dict[str, Any]]:
     return None
 
 
-def read_t3_list(t3_bin: str, timeout: float = 30.0) -> Tuple[Optional[List[Dict[str, Any]]], str]:
+def read_t3_list(t3_bin: str, project: str,
+                 timeout: float = 30.0) -> Tuple[Optional[List[Dict[str, Any]]], str]:
+    # `t3 thread list` defaults its project to the CURRENT DIRECTORY. The controller runs from $O
+    # (or `/`), not the target checkout, so an unscoped call reads no project (rc=1) while a cwd
+    # that happens to be another project would read the WRONG population and release its threads'
+    # claims as disappeared. Run the CLI IN the invocation's target checkout.
     try:
-        proc = subprocess.run([t3_bin, "thread", "list", "--json"], stdout=subprocess.PIPE,
+        proc = subprocess.run([t3_bin, "thread", "list", "--json"], cwd=project,
+                              stdout=subprocess.PIPE,
                               stderr=subprocess.PIPE, text=True, timeout=timeout, check=False)
     except (OSError, subprocess.TimeoutExpired) as exc:
         return None, "t3 thread list failed: %s" % exc
@@ -264,12 +270,16 @@ def read_t3_list(t3_bin: str, timeout: float = 30.0) -> Tuple[Optional[List[Dict
     if not isinstance(rows, list):
         return None, "t3 thread list returned %s, expected a JSON list" % type(rows).__name__
     out: List[Dict[str, Any]] = []
+    seen_ids = set()
     for row in rows:
         if not isinstance(row, dict):
             return None, "t3 thread list carried a non-object row"
         tid = row.get("threadId")
         if not isinstance(tid, str) or not _OWNER_ID_RE.match(tid):
             return None, "t3 thread list carried an invalid threadId"
+        if tid in seen_ids:
+            return None, "t3 thread list carried duplicate threadId %s" % tid
+        seen_ids.add(tid)
         out.append(row)
     return out, ""
 
@@ -297,6 +307,17 @@ def read_t3_show(t3_bin: str, thread_id: str, timeout: float = 30.0) -> Tuple[Op
     if got is not None and str(got) != thread_id:
         return None, "t3 thread show %s returned threadId %r" % (thread_id, got)
     return thread, ""
+
+
+def _is_fence_refusal(result: str) -> bool:
+    r = (result or "").lower()
+    return ("fence mismatch" in r or "no longer ours" in r
+            or "held by a newer generation" in r)
+
+
+def _is_held_refusal(result: str) -> bool:
+    r = (result or "").lower()
+    return "lost the reclaim race" in r or bool(re.search(r"\bheld by\b", r))
 
 
 def resolve_claims_sh(explicit: str, repo: str) -> str:
@@ -381,14 +402,16 @@ def _state_lock(path: str) -> Iterator[Optional[str]]:
     lock_path = path + ".lock"
     parent = os.path.dirname(os.path.abspath(path))
     lock_fh = None
+    lerr = None
     try:
         os.makedirs(parent, exist_ok=True)
         lock_fh = open(lock_path, "a+")
         os.chmod(lock_path, 0o600)
         fcntl.flock(lock_fh.fileno(), fcntl.LOCK_EX)
-        yield None
     except OSError as exc:
-        yield "cannot lock state %s: %s" % (lock_path, exc)
+        lerr = "cannot lock state %s: %s" % (lock_path, exc)
+    try:
+        yield lerr
     finally:
         if lock_fh is not None:
             try:
@@ -415,10 +438,11 @@ def save_state(path: str, state: Dict[str, Any]) -> str:
     return ""
 
 
-def _claim_record(fields: Dict[str, str], repo: str) -> Dict[str, Any]:
+def _claim_record(fields: Dict[str, str], repo: str, project: str) -> Dict[str, Any]:
     until = fields.get("until", "")
     return {
         "repo": repo,
+        "project": project,
         "ref": fields.get("ref", ""),
         "owner": fields.get("owner", ""),
         "commit": fields.get("commit", ""),
@@ -468,7 +492,7 @@ def _sync_locked(args: argparse.Namespace, state_path: str) -> Tuple[int, Dict[s
     if state is None:
         out["errors"].append(err)
         return 2, out
-    rows, err = read_t3_list(args.t3_bin)
+    rows, err = read_t3_list(args.t3_bin, repo)
     if rows is None:
         out["errors"].append(err)
         return 2, out
@@ -497,14 +521,15 @@ def _sync_locked(args: argparse.Namespace, state_path: str) -> Tuple[int, Dict[s
                                     "ref": fields.get("ref", rec.get("ref", "")),
                                     "owner": fields.get("owner", owner)})
             return True
-        if rc == "1":
+        result = fields.get("result", "")
+        if rc == "1" and _is_fence_refusal(result):
             # Fence refused: the ref is no longer this thread's commit (expired,
             # reclaimed, or already released). Drop local ownership without
             # touching whoever holds it now.
             out["skipped"].append({"thread_id": tid, "key": key, "reason": "release-fenced",
-                                   "result": fields.get("result", "")})
+                                   "result": result})
             return True
-        if rc == "2" and "absent" in (fields.get("result", "").lower()):
+        if rc == "2" and " is absent" in result.lower():
             return True
         out["errors"].append("%s %s: release rc=%s %s" % (
             tid, key, rc, fields.get("result", "")))
@@ -519,18 +544,18 @@ def _sync_locked(args: argparse.Namespace, state_path: str) -> Tuple[int, Dict[s
             had_error = True
             return
         rc = fields.get("rc", "")
+        result = fields.get("result", "")
         if rc == "0":
-            rec = _claim_record(fields, target_repo)
+            rec = _claim_record(fields, target_repo, repo)
             claims.setdefault(tid, {})[key] = rec
             out["acquired"].append({"thread_id": tid, "key": key, "repo": target_repo,
                                     "owner": rec["owner"], "commit": rec["commit"],
                                     "ref": rec["ref"], "lease_until": rec["lease_until"]})
-        elif rc == "1":
+        elif rc == "1" and _is_held_refusal(result):
             out["skipped"].append({"thread_id": tid, "key": key, "reason": "held",
-                                   "result": fields.get("result", "")})
+                                   "result": result})
         else:
-            out["errors"].append("%s %s: acquire rc=%s %s" % (
-                tid, key, rc, fields.get("result", "")))
+            out["errors"].append("%s %s: acquire rc=%s %s" % (tid, key, rc, result))
             had_error = True
 
     def renew_one(tid: str, key: str, rec: Dict[str, Any]) -> None:
@@ -545,33 +570,29 @@ def _sync_locked(args: argparse.Namespace, state_path: str) -> Tuple[int, Dict[s
             had_error = True
             return
         rc = fields.get("rc", "")
+        result = fields.get("result", "")
         if rc == "0":
-            rec2 = _claim_record(fields, stored_repo)
+            rec2 = _claim_record(fields, stored_repo, rec.get("project") or repo)
             rec2["owner"] = rec2.get("owner") or owner
             claims.setdefault(tid, {})[key] = rec2
             out["renewed"].append({"thread_id": tid, "key": key, "repo": stored_repo,
                                    "owner": rec2["owner"], "commit": rec2["commit"],
                                    "ref": rec2["ref"], "lease_until": rec2["lease_until"]})
             return
-        if rc == "1":
+        if rc == "1" and _is_fence_refusal(result):
             # Fenced off by a newer generation: drop the stale record and (when the
             # thread still wants the key) try a fresh CAS acquire, which will refuse
             # cleanly if another box legitimately owns it now.
             claims.get(tid, {}).pop(key, None)
             out["skipped"].append({"thread_id": tid, "key": key, "reason": "renew-fenced",
-                                   "result": fields.get("result", "")})
+                                   "result": result})
             acquire_one(tid, key, stored_repo)
             return
-        out["errors"].append("%s %s: renew rc=%s %s" % (
-            tid, key, rc, fields.get("result", "")))
+        out["errors"].append("%s %s: renew rc=%s %s" % (tid, key, rc, result))
         had_error = True
 
     for row in rows:
         tid = str(row.get("threadId"))
-        if tid in seen:
-            out["errors"].append("%s: duplicate threadId in t3 thread list" % tid)
-            had_error = True
-            continue
         seen.add(tid)
 
         merged: Dict[str, Any] = dict(row)
@@ -624,10 +645,12 @@ def _sync_locked(args: argparse.Namespace, state_path: str) -> Tuple[int, Dict[s
                 rec = stored.get(key)
                 if isinstance(rec, dict) and (rec.get("repo") or repo) == target_repo:
                     renew_one(tid, key, rec)
+                elif isinstance(rec, dict):
+                    # The old-repo release above did not succeed; keep its commit
+                    # token instead of overwriting it with a second-repo claim.
+                    out["skipped"].append({"thread_id": tid, "key": key,
+                                           "reason": "old-repo-release-pending"})
                 else:
-                    if isinstance(rec, dict):
-                        if release_one(tid, key, rec):
-                            stored.pop(key, None)
                     acquire_one(tid, key, target_repo)
 
         if stored:
@@ -635,7 +658,9 @@ def _sync_locked(args: argparse.Namespace, state_path: str) -> Tuple[int, Dict[s
         else:
             claims.pop(tid, None)
 
-    # Threads that disappeared from the thread list are released fenced.
+    # Threads that disappeared from THIS project's thread list are released
+    # fenced. A shared host state file can hold records for another project (the
+    # documented multi-repo host runs one tick per repo): never release those.
     for tid in list(claims.keys()):
         if tid in seen:
             continue
@@ -645,7 +670,12 @@ def _sync_locked(args: argparse.Namespace, state_path: str) -> Tuple[int, Dict[s
             continue
         for key in list(stored.keys()):
             rec = stored.get(key)
-            if isinstance(rec, dict) and release_one(tid, key, rec):
+            if not isinstance(rec, dict):
+                continue
+            rec_project = rec.get("project") or rec.get("repo") or repo
+            if os.path.abspath(str(rec_project)) != repo:
+                continue
+            if release_one(tid, key, rec):
                 stored.pop(key, None)
         if stored:
             claims[tid] = stored

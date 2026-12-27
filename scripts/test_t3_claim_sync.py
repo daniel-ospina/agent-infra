@@ -122,6 +122,8 @@ def _write_fake_t3(tmp_path):
         "fx = json.load(open(os.environ['FAKE_T3_FIXTURE']))\n"
         "args = sys.argv[1:]\n"
         "if args[:3] == ['thread', 'list', '--json']:\n"
+        "    if os.getcwd() != os.environ.get('FAKE_T3_PROJECT'):\n"
+        "        sys.stderr.write(\"No T3 Code project matches '.'. Pass a project id or a path inside a project.\\n\"); sys.exit(1)\n"
         "    rc = int(fx.get('list_rc', 0))\n"
         "    if rc:\n"
         "        sys.stderr.write(fx.get('list_err', 'list failed') + '\\n'); sys.exit(rc)\n"
@@ -152,14 +154,15 @@ def _fixture(tmp_path, t3_bin, list_rows, show_rows=None, **extra):
     return fx_path
 
 
-def _sync(box, state, t3_bin, fixture, host="boxa", ttl=60):
+def _sync(box, state, t3_bin, fixture, host="boxa", ttl=60, claims_sh=CLAIMS_SH):
     env = _base_env(host, Path(str(state) + ".claims-state"))
     env["CLAIM_REPO"] = str(box)
     env["FAKE_T3_FIXTURE"] = str(fixture)
+    env["FAKE_T3_PROJECT"] = str(box)
     env["O"] = str(Path(state).parent)
     p = subprocess.run(
         [sys.executable, str(SYNC_PY), "--repo", str(box), "--state", str(state),
-         "--t3-bin", str(t3_bin), "--ttl", str(ttl), "--claims-sh", str(CLAIMS_SH),
+         "--t3-bin", str(t3_bin), "--ttl", str(ttl), "--claims-sh", str(claims_sh),
          "--json"],
         env=env, capture_output=True, text=True,
     )
@@ -365,7 +368,8 @@ def test_unreadable_t3_list_and_corrupt_state_fail_closed(tmp_path):
     saved_state = state.read_text()
     # Non-zero / non-JSON / malformed shape list: mint nothing, release nothing.
     for bad in ({"list_rc": 2, "list_err": "daemon down"}, {"list_raw": "not json"},
-                {"list": "not-a-list"}, {"list": [{"threadId": "bad id!"}]}):
+                {"list": "not-a-list"}, {"list": [{"threadId": "bad id!"}]},
+                {"list": [row, row]}):
         fx.write_text(json.dumps(bad))
         rc_bad, out_bad, err_bad = _sync(boxa, state, t3, fx)
         assert rc_bad == 2, (bad, out_bad, err_bad)
@@ -491,3 +495,114 @@ def test_end_to_end_interactive_thread_claims_skip_consumers_until_settle(tmp_pa
     peer = _claims_eval(boxb, "boxb", tmp_path / "sb2", "claim_issue_acquire", str(boxb), ISSUE, 60)
     assert peer.returncode == 0, (peer.stdout, peer.stderr)
     assert _owner_of(origin, "refs/claims/issue-%d" % ISSUE).startswith("boxb:")
+
+
+def test_release_distinguishes_absent_ref_from_unreadable_origin(tmp_path):
+    origin, _head, boxa, _boxb = _fleet(tmp_path)
+    t3 = _write_fake_t3(tmp_path)
+    row = {"threadId": THREAD_ID, "settled": False, "title": "#4995",
+           "branch": "fix/4995", "archived": False, "worktreePath": str(boxa)}
+    fx = _fixture(tmp_path, t3, [row])
+    state = tmp_path / "state.json"
+    rc, out, err = _sync(boxa, state, t3, fx)
+    assert rc == 0, (out, err)
+    # An absent ref (already gone from origin) is a successful local cleanup.
+    _git(["update-ref", "-d", "refs/claims/issue-4995"], origin)
+    fx.write_text(json.dumps({"list": [dict(row, settled=True)]}))
+    rc_absent, out_absent, err_absent = _sync(boxa, state, t3, fx)
+    assert rc_absent == 0, (out_absent, err_absent)
+    assert _refs(origin) == {}
+    assert json.loads(state.read_text())["claims"] == {}
+    # A transient unreadable origin is NOT absence: keep the commit token and report the error.
+    fx.write_text(json.dumps({"list": [row]}))
+    state2 = tmp_path / "state2.json"
+    rc2, out2, err2 = _sync(boxa, state2, t3, fx)
+    assert rc2 == 0, (out2, err2)
+    before_state = json.loads(state2.read_text())
+    ref = "refs/claims/issue-4995"
+    assert ref in _refs(origin)
+    _git(["remote", "set-url", "origin", str(tmp_path / "gone.git")], boxa)
+    fx.write_text(json.dumps({"list": [dict(row, settled=True)]}))
+    rc_unread, out_unread, err_unread = _sync(boxa, state2, t3, fx)
+    assert rc_unread == 1, (out_unread, err_unread)
+    assert any("UNREADABLE" in e for e in out_unread["errors"]), out_unread
+    assert json.loads(state2.read_text())["claims"] == before_state["claims"]
+    assert ref in _refs(origin), "the remote claim must survive an unreadable release attempt"
+
+
+def test_shared_state_does_not_release_other_projects_claims(tmp_path):
+    origin, _head, boxa, boxb = _fleet(tmp_path)
+    t3 = _write_fake_t3(tmp_path)
+    row_a = {"threadId": "mcp:a", "settled": False, "title": "#4995 a",
+             "branch": "fix/4995", "archived": False, "worktreePath": str(boxa)}
+    row_b = {"threadId": "mcp:b", "settled": False, "title": "#4996 b",
+             "branch": "fix/4996", "archived": False, "worktreePath": str(boxb)}
+    fx = _fixture(tmp_path, t3, [row_a])
+    state = tmp_path / "state.json"  # the host-global default shape
+    rc_a, out_a, err_a = _sync(boxa, state, t3, fx, host="boxa")
+    assert rc_a == 0, (out_a, err_a)
+    fx.write_text(json.dumps({"list": [row_b]}))
+    rc_b, out_b, err_b = _sync(boxb, state, t3, fx, host="boxb")
+    assert rc_b == 0, (out_b, err_b)
+    assert set(_refs(origin)) == {"refs/claims/issue-4995", "refs/claims/issue-4996"}, out_b
+    # Settling A releases only A's key; B's record belongs to another project tick.
+    fx.write_text(json.dumps({"list": [dict(row_a, settled=True)]}))
+    rc_a2, out_a2, err_a2 = _sync(boxa, state, t3, fx, host="boxa")
+    assert rc_a2 == 0, (out_a2, err_a2)
+    assert set(_refs(origin)) == {"refs/claims/issue-4996"}, out_a2
+
+
+def test_renew_non_fence_error_keeps_state_and_reports_error(tmp_path):
+    origin, _head, boxa, _boxb = _fleet(tmp_path)
+    t3 = _write_fake_t3(tmp_path)
+    row = {"threadId": THREAD_ID, "settled": False, "title": "#4995",
+           "branch": "fix/4995", "archived": False, "worktreePath": str(boxa)}
+    fx = _fixture(tmp_path, t3, [row])
+    state = tmp_path / "state.json"
+    rc, out, err = _sync(boxa, state, t3, fx)
+    assert rc == 0, (out, err)
+    before = json.loads(state.read_text())
+    commit = before["claims"][THREAD_ID]["issue-4995"]["commit"]
+    wrapper = tmp_path / "claims-wrapper.sh"
+    wrapper.write_text(
+        "#!/bin/bash\n"
+        "if [ \"$1\" = \"__mcp-claim-renew\" ]; then\n"
+        "  printf 'rc=1\\nref=refs/claims/issue-4995\\nowner=\\ncommit=\\nuntil=\\nresult=could not renew: the LOCAL CLOCK is unreadable, so no lease deadline can be computed\\n'\n"
+        "  exit 0\n"
+        "fi\n"
+        "exec bash %s \"$@\"\n" % str(CLAIMS_SH)
+    )
+    wrapper.chmod(0o755)
+    rc2, out2, err2 = _sync(boxa, state, t3, fx, claims_sh=wrapper)
+    assert rc2 == 1, (out2, err2)
+    assert any("LOCAL CLOCK" in e for e in out2["errors"]), out2
+    assert json.loads(state.read_text())["claims"][THREAD_ID]["issue-4995"]["commit"] == commit
+    assert out2["acquired"] == []
+    assert _refs(origin)["refs/claims/issue-4995"]
+
+
+def test_old_repo_release_failure_does_not_overwrite_old_token(tmp_path):
+    origin, _head, boxa, _boxb = _fleet(tmp_path)
+    t3 = _write_fake_t3(tmp_path)
+    row = {"threadId": THREAD_ID, "settled": False, "title": "#4995",
+           "branch": "fix/4995", "archived": False, "worktreePath": str(boxa)}
+    fx = _fixture(tmp_path, t3, [row])
+    state = tmp_path / "state.json"
+    old_commit = "a" * 40
+    state.write_text(json.dumps({
+        "version": 1,
+        "claims": {THREAD_ID: {"issue-4995": {
+            "repo": str(tmp_path / "gone"),
+            "project": str(tmp_path / "gone"),
+            "ref": "refs/claims/issue-4995",
+            "owner": "oldhost:t3:" + THREAD_ID,
+            "commit": old_commit,
+            "lease_until": 9999999999,
+        }}},
+    }))
+    rc, out, err = _sync(boxa, state, t3, fx)
+    assert rc == 1, (out, err)
+    assert _refs(origin) == {}, "no second-repo claim is minted while the old token cannot be released"
+    rec = json.loads(state.read_text())["claims"][THREAD_ID]["issue-4995"]
+    assert rec["commit"] == old_commit
+    assert any(x.get("reason") == "old-repo-release-pending" for x in out["skipped"]), out

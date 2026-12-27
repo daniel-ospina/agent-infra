@@ -807,13 +807,17 @@ python3 tools/fleet/claim_lanes.py --snapshot ~/orchestrator/state/claims-snapsh
 
 **Automatic claims for ordinary interactive T3 threads (#4995).** A T3 Code thread started outside
 the fleet dispatcher (no `--claim-key`) is represented by the host-side publisher
-`tools/fleet/t3_claim_sync.py`: it reads `t3 thread list --json` (plus `t3 thread show <id> --json`
-when T3 0.1.16's list omits `branch`/`archived`), extracts only EXPLICIT structured keys —
-`linkedPullRequest`/`pullRequests` → `pr-<N>` and, when structured metadata carries a 40-hex head
-sha, `<N>-<sha12>`; branch `fix/<N>*`/`feat/<N>*` → `issue-<N>`; branch `pr-<N>` → `pr-<N>`; title
-`#<N>` → `issue-<N>` — and acquires/renews/releases each key as `<host>:t3:<thread_id>` through
-`claims.sh`. State is one local `0600` JSON file (`--state`, default `$O/state/t3-claims.json`), so
-release fences the exact owner and claim commit. `settled=true`, `archived=true`, a disappeared
+`tools/fleet/t3_claim_sync.py`: it reads `t3 thread list --json` with the target checkout as its
+cwd (the CLI scopes its project to the current directory, which is not the checkout when the
+controller runs) plus `t3 thread show <id> --json` when T3 0.1.16's list omits
+`branch`/`archived`, extracts only
+EXPLICIT structured keys — `linkedPullRequest`/`pullRequests` → `pr-<N>` and, when structured
+metadata carries a 40-hex head sha, `<N>-<sha12>`; structured `issue`/`issueRef`/`linkedIssue`/
+`linkedIssues` → `issue-<N>`; branch `fix/<N>*`/`feat/<N>*` → `issue-<N>`; branch `pr-<N>` →
+`pr-<N>`; title `#<N>` → `issue-<N>` — and acquires/renews/releases each key as
+`<host>:t3:<thread_id>` through `claims.sh`. State is one local `0600` JSON file (`--state`, default
+`$O/state/t3-claims.json`), so release fences the exact owner and claim commit; each record also
+names its project and a shared state file does not release another project's claims. `settled=true`, `archived=true`, a disappeared
 thread, or a dropped key is released fenced immediately; an unreadable `t3 thread list` (or
 non-JSON/wrong-shape/duplicate/invalid thread id) exits 2 BEFORE any claim write — it mints nothing
 and releases nothing; a per-thread `t3 thread show` failure leaves that thread's stored claims
