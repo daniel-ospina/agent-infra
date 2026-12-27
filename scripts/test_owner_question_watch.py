@@ -200,7 +200,7 @@ def _make_stubs(tmp_path):
         "  if [ \"${3:-}\" = \"--json\" ]; then\n"
         "    printf '{\"vms\":[{\"id\":\"vm-cell-3\",\"displayName\":\"pi-cell-3\",\"status\":\"running\"}]}\\n'\n"
         "  else\n"
-        "    printf 'NAME\\tID\\tSTATE\\npi-cell-3\\tvm-cell-3\\trunning\\n'\n"
+        "    printf 'NAME\\tLABEL\\tSTATE\\nvm-cell-3\\tpi-cell-3\\trunning\\n'\n"
         "  fi\n"
         "  exit 0\n"
         "fi\n"
@@ -555,10 +555,6 @@ def test_zero_inbound_listeners_or_peer_links_required(tmp_path):
     for forbidden in ("socket.bind", "socketserver", "HTTPServer", "create_server",
                       "t3_environment_link", "t3_environment_links", "shell=True"):
         assert forbidden not in src, forbidden
-    # The wire send is strictly outbound cmux exec -> positional `t3 thread send`, never `--message`.
-    assert '["t3", "thread", "send", t3_tid, msg]' in src or (
-        '"t3", "thread", "send", t3_tid, msg' in src)
-    assert "--message" not in src.split("send_argv = ")[1].split("rc, out, err", 1)[0]
 
     # A local-only watcher (no shared remote) refuses rather than inventing a peer link.
     notifier = FakeNotifier()
@@ -566,3 +562,70 @@ def test_zero_inbound_listeners_or_peer_links_required(tmp_path):
     out, rc = watcher.poll()
     assert rc == 3 and out["abstained"] is True and out["reason"] == "no-shared-remote"
     assert notifier.calls == 0
+
+
+def test_real_cmux_table_shape_ambiguity_and_generic_hostname_fail_closed(tmp_path, monkeypatch):
+    # Real `cmux vm list` table: NAME (addressable) first, LABEL later, status words excluded.
+    table = ("  NAME\tLABEL\tSTATE\tLINK\tPEERS\n"
+             "  vm-cell-3\tpi-cell-3\trunning\treachable\tlinked\n"
+             "* vm-cell-4\tpi-cell-4\trunning\t(this machine)\n")
+    notifier = FakeNotifier()
+
+    def runner_ok(argv, timeout=30):
+        if argv[1:3] == ["vm", "list"] and "--json" not in argv:
+            return 0, table, ""
+        if argv[1:3] == ["vm", "list"] and "--json" in argv:
+            return 0, json.dumps({"vms": [
+                {"id": "vm-cell-3", "displayName": "pi-cell-3", "status": "running"}]}), ""
+        return 1, "", "nope"
+
+    res = watch.resolve_vm_id("cmux", "pi-cell-3", runner=runner_ok)
+    assert res["ok"] is True and res["vm_id"] == "vm-cell-3" and res["source"] == "table"
+    res_id = watch.resolve_vm_id("cmux", "vm-cell-3", runner=runner_ok)
+    assert res_id["ok"] is True and res_id["vm_id"] == "vm-cell-3"
+    res_json = watch.resolve_vm_id("cmux", "pi-cell-3", env={"OWNER_QUESTION_WATCH_HOST_MAP": ""},
+                                   runner=lambda a, timeout=30: ((0, json.dumps(
+                                       {"vms": [{"id": "vm-cell-3", "displayName": "pi-cell-3"}]}), "")
+                                       if a[-1] == "--json" else (1, "", "no table")))
+    assert res_json["ok"] is True and res_json["vm_id"] == "vm-cell-3"
+
+    # Ambiguous label matches two boxes -> refuse, never guess.
+    amb_table = ("NAME\tLABEL\tSTATE\n"
+                 "vm-a\tshared-label\trunning\n"
+                 "vm-b\tshared-label\trunning\n")
+    amb = watch.resolve_vm_id("cmux", "shared-label",
+                              runner=lambda a, timeout=30: (0, amb_table, ""))
+    assert amb["ok"] is False and amb["status"] == "ambiguous-host"
+
+    # Generic shared hostname (real legacy cell hostname shape) fails closed; explicit map resolves.
+    generic = watch.resolve_vm_id("cmux", "cmux", runner=runner_ok)
+    assert generic["ok"] is False and generic["status"] == "host-unaddressable"
+    mapped = watch.resolve_vm_id("cmux", "cmux", runner=runner_ok,
+                                 env={"OWNER_QUESTION_WATCH_HOST_MAP":
+                                      json.dumps({"cmux": "pi-cell-3"})})
+    assert mapped["ok"] is True and mapped["vm_id"] == "vm-cell-3" and mapped["mapped"] is True
+
+    # End-to-end reply with a generic origin_host: fail closed unmapped, deliver when mapped.
+    remote = _bare_remote(tmp_path)
+    _open_cloud_question(remote, tmp_path, rid="oq-generic-1", host="cmux")
+    bindir, t3, cmux, t3_log, cmux_log = _make_stubs(tmp_path)
+    monkeypatch.setenv("PATH", str(bindir) + os.pathsep + os.environ.get("PATH", ""))
+    monkeypatch.setenv("T3_LOG", str(t3_log))
+    monkeypatch.setenv("CMUX_LOG", str(cmux_log))
+    w, _, _ = _mac_watcher(remote, tmp_path, notifier, cmux_bin=str(cmux),
+                           env=dict(os.environ))
+    out, rc = w.poll()
+    assert rc == 0 and out["surfaced"] == ["oq-generic-1"]
+    bad, brc = w.reply("oq-generic-1", "answer via map")
+    assert brc == 3 and bad["ok"] is False and bad["status"] == "host-unaddressable"
+    assert not cmux_log.exists() or "vm exec" not in cmux_log.read_text()
+    still_open = w.store.lookup("oq-generic-1")["receipt"]
+    assert still_open["state"] == "OPEN" and not still_open.get("reply_delivered_at")
+
+    env_map = dict(os.environ)
+    env_map["OWNER_QUESTION_WATCH_HOST_MAP"] = json.dumps({"cmux": "pi-cell-3"})
+    w2, _, _ = _mac_watcher(remote, tmp_path, notifier, cmux_bin=str(cmux), env=env_map)
+    ok, orc = w2.reply("oq-generic-1", "answer via map")
+    assert orc == 0 and ok["delivered"] is True, ok
+    assert ("vm exec vm-cell-3 -- t3 thread send mcp:synthetic-lane-1 answer via map"
+            in cmux_log.read_text())

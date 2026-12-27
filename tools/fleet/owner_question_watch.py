@@ -41,6 +41,11 @@ STATED HOST BOUNDARIES
   explicit `OWNER_QUESTION_WATCH_ORIGIN_UNPIN_CMD` outbound hook if configured).
 * Deep links: included when the receipt carries a `thread_link`/`link` field;
   otherwise the owning `t3_thread_id` + `origin_host` are stated plainly.
+* Host identity: `cmux vm <verb>` addresses the NAME column while `pi-cell-N` is a
+  LABEL; `resolve_vm_id` matches either and refuses ambiguity. Cells must stamp a
+  unique addressable `origin_host` (`ORCH_QUESTION_RECEIPT_HOST=pi-cell-N` in the
+  cell keys.env / T3 service env); a generic shared hostname (`cmux`) fails closed
+  with `host-unaddressable` unless mapped via `OWNER_QUESTION_WATCH_HOST_MAP`.
 """
 
 from __future__ import annotations
@@ -264,76 +269,155 @@ def _find_cmux(explicit: Optional[str] = None, *, env: Optional[Dict[str, str]] 
     return None
 
 
-def _parse_vm_list(text: str, origin_host: str) -> Optional[str]:
-    raw = (text or "").strip()
+_GENERIC_HOSTS = frozenset({"cmux", "localhost", "localhost.localdomain",
+                            "unknown", "host", "box"})
+_STATUS_WORDS = frozenset({"running", "reachable", "linked", "stopped", "starting", "paused",
+                           "unknown", "name", "vm", "id", "label", "state", "-"})
+
+
+def _load_host_map(env: Optional[Dict[str, str]] = None) -> Tuple[Optional[Dict[str, str]], Optional[str]]:
+    """Explicit alias -> cell label/VM-name mapping (JSON inline or a JSON file path)."""
+    src = os.environ if env is None else env
+    raw = str(src.get("OWNER_QUESTION_WATCH_HOST_MAP") or "").strip()
     if not raw:
-        return None
-    # JSON form: {"vms":[{"id":"vm-...","displayName":"pi-cell-3",...}]} (or legacy machines[])
+        return {}, None
     try:
-        data = json.loads(raw)
-    except ValueError:
-        data = None
-    if isinstance(data, dict):
-        items = data.get("vms") if isinstance(data.get("vms"), list) else data.get("machines")
-        if isinstance(items, list):
-            rows: List[Tuple[str, str]] = []
-            for item in items:
-                if not isinstance(item, dict):
-                    continue
-                vid = str(item.get("id") or "").strip()
-                name = str(item.get("displayName") or item.get("name") or "").strip()
-                if vid:
-                    rows.append((name, vid))
-            for name, vid in rows:
-                if name == origin_host:
-                    return vid
-            for name, vid in rows:
-                if vid == origin_host:
-                    return vid
-            return None
-    # Plain table form (NAME\tID\tSTATE... or NAME ID ...). Header row ignored by name.
-    rows = []
-    for line in text.splitlines():
+        if raw.startswith("{"):
+            data = json.loads(raw)
+        else:
+            with open(raw, "r", encoding="utf-8") as fh:
+                data = json.load(fh)
+    except (OSError, ValueError) as exc:
+        return None, "host map unreadable: %s: %s" % (type(exc).__name__, exc)
+    if not isinstance(data, dict):
+        return None, "host map must be a JSON object mapping host aliases to cell labels/names"
+    out: Dict[str, str] = {}
+    for key, val in data.items():
+        if not isinstance(key, str) or not isinstance(val, str) or not key.strip() or not val.strip():
+            return None, "host map entries must be non-empty strings"
+        out[key.strip()] = val.strip()
+    return out, None
+
+
+def _match_vm_table(text: str, want: str) -> Tuple[Optional[str], Optional[str]]:
+    """Parse `cmux vm list/ls` table: NAME column is addressable; LABEL is a later column."""
+    rows: List[List[str]] = []
+    for line in (text or "").splitlines():
         line = line.strip()
         if not line or line.startswith("#"):
             continue
-        cols = line.split()
-        if len(cols) < 2:
+        parts = line.split()
+        if parts and parts[0] == "*":
+            parts = parts[1:]
+        if not parts:
             continue
-        c0, c1 = cols[0], cols[1]
-        if c0.upper() == "NAME" and c1.upper() in ("ID", "VM", "VM_ID"):
+        if parts[0].lower() == "name":
             continue
-        rows.append((c0, c1))
-    for name, vid in rows:
-        if name == origin_host:
-            return vid
-    for name, vid in rows:
-        if vid == origin_host:
-            return vid
-    return None
+        if set(parts[0]) <= set("-= "):
+            continue
+        if not _HOST_RE.match(parts[0]):
+            continue
+        rows.append(parts)
+    matches = set()
+    for parts in rows:
+        name = parts[0]
+        cols = [name] + [c for c in parts[1:] if c.lower() not in _STATUS_WORDS]
+        if want in cols:
+            matches.add(name)
+    if len(matches) > 1:
+        return None, ("ambiguous-host: %r matches multiple cmux VM names (%s) — refusing to guess"
+                      % (want, ", ".join(sorted(matches))))
+    if not matches:
+        return None, None
+    return next(iter(matches)), None
+
+
+def _match_vm_json(text: str, want: str) -> Tuple[Optional[str], Optional[str]]:
+    try:
+        data = json.loads(text)
+    except ValueError:
+        return None, None
+    items = None
+    if isinstance(data, dict):
+        if isinstance(data.get("vms"), list):
+            items = data["vms"]
+        elif isinstance(data.get("machines"), list):
+            items = data["machines"]
+    elif isinstance(data, list):
+        items = data
+    if not isinstance(items, list):
+        return None, None
+    matches = set()
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        vid = str(item.get("id") or item.get("name") or "").strip()
+        if not vid:
+            continue
+        ids = {vid,
+               str(item.get("displayName") or "").strip(),
+               str(item.get("name") or "").strip()}
+        if want in ids:
+            matches.add(vid)
+    if len(matches) > 1:
+        return None, ("ambiguous-host: %r matches multiple cmux VM ids (%s) — refusing to guess"
+                      % (want, ", ".join(sorted(matches))))
+    if not matches:
+        return None, None
+    return next(iter(matches)), None
 
 
 def resolve_vm_id(cmux_bin: str, origin_host: str, *,
                   runner: Callable[..., Tuple[int, str, str]] = default_runner,
-                  timeout: float = _CMUX_TIMEOUT_S) -> Dict[str, Any]:
-    """Resolve `origin_host` (cell display name or id) -> cmux VM id via `cmux vm list`."""
+                  timeout: float = _CMUX_TIMEOUT_S,
+                  env: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
+    """Resolve `origin_host` (cell label or id) -> cmux addressable VM NAME.
+
+    Mirrors `remote_dispatch._resolve_box`: `cmux vm <verb>` addresses the NAME column (the first
+    column of the table / JSON `id`), while `pi-cell-N` is a LABEL later in the row. An explicit
+    `OWNER_QUESTION_WATCH_HOST_MAP` alias map is applied first; generic shared hostnames (`cmux`)
+    fail closed with `host-unaddressable`; ambiguous matches fail closed.
+    """
     if not origin_host or not _HOST_RE.match(origin_host):
         return {"ok": False, "status": "host-unresolvable", "error": "invalid origin_host"}
-    rc, out, err = runner([cmux_bin, "vm", "list"], timeout=timeout)
-    vm_id = _parse_vm_list(out, origin_host) if rc == 0 else None
-    if vm_id:
-        return {"ok": True, "status": "resolved", "vm_id": vm_id, "source": "table"}
-    rc2, out2, err2 = runner([cmux_bin, "vm", "list", "--json"], timeout=timeout)
-    if rc2 == 0:
-        vm_id = _parse_vm_list(out2, origin_host)
+    host_map, map_err = _load_host_map(env)
+    if map_err is not None:
+        return {"ok": False, "status": "host-map-invalid", "error": map_err}
+    mapped = bool(host_map and origin_host in host_map)
+    want = host_map[origin_host] if mapped else origin_host
+    if want.lower() in _GENERIC_HOSTS:
+        return {
+            "ok": False, "status": "host-unaddressable",
+            "error": ("origin_host %r is a shared/non-addressable hostname; set "
+                      "ORCH_QUESTION_RECEIPT_HOST=<cell label or VM name> in the cell keys.env / "
+                      "T3 service env, or map it via OWNER_QUESTION_WATCH_HOST_MAP" % want),
+        }
+    errors: List[str] = []
+    probes = (
+        ("table", [cmux_bin, "vm", "list"]),
+        ("json", [cmux_bin, "vm", "list", "--json"]),
+        ("table", [cmux_bin, "vm", "ls"]),
+    )
+    for kind, argv in probes:
+        rc, out, err = runner(argv, timeout=timeout)
+        if rc != 0:
+            detail = (err or "").strip()[:120]
+            errors.append("rc=%s%s" % (rc, (": " + detail) if detail else ""))
+            continue
+        if kind == "json":
+            vm_id, aerr = _match_vm_json(out, want)
+        else:
+            vm_id, aerr = _match_vm_table(out, want)
+        if aerr:
+            return {"ok": False, "status": "ambiguous-host", "error": aerr}
         if vm_id:
-            return {"ok": True, "status": "resolved", "vm_id": vm_id, "source": "json"}
-    detail = (err or err2 or "").strip()[:200]
+            return {"ok": True, "status": "resolved", "vm_id": vm_id, "source": kind,
+                    "origin_host": origin_host, "resolved_from": want, "mapped": mapped}
     return {
         "ok": False,
         "status": "host-unresolvable",
-        "error": "cmux vm list could not resolve %r (rc=%s/%s%s)"
-                 % (origin_host, rc, rc2, (": " + detail) if detail else ""),
+        "error": "cmux vm list could not resolve %r (%s)"
+                 % (want, "; ".join(errors[:2]) or "no matching row"),
     }
 
 
@@ -730,9 +814,9 @@ class OwnerQuestionWatcher:
         if not self.cmux_bin:
             return {"status": "cmux-absent", "attempted": False,
                     "error": "no cmux binary found for outbound origin unpin"}
-        resolved = resolve_vm_id(self.cmux_bin, origin_host, runner=self.runner)
+        resolved = resolve_vm_id(self.cmux_bin, origin_host, runner=self.runner, env=self.env)
         if not resolved.get("ok"):
-            return {"status": "host-unresolvable", "attempted": False,
+            return {"status": resolved.get("status") or "host-unresolvable", "attempted": False,
                     "error": resolved.get("error")}
         vm_id = resolved["vm_id"]
         argv = [self.cmux_bin, "vm", "exec", vm_id, "--"] + hook
@@ -919,7 +1003,7 @@ class OwnerQuestionWatcher:
                 entry["kept_pinned_reason"] = "remaining-open-gates"
                 entry["remaining_open_gates"] = remaining
                 group["active_receipt_ids"] = remaining
-                group["mac_pinned"] = True
+                group["mac_pinned"] = bool(group.get("mac_pinned"))
                 group["origin_unpin_status"] = "kept-pinned"
                 kept_pinned.append({"receipt_id": rid, "group": gid, "remaining_open": remaining})
                 unpins.append({
@@ -939,8 +1023,8 @@ class OwnerQuestionWatcher:
                 else:
                     ures = self.notifier.unpin_group(group, entry)
                     ures = ures if isinstance(ures, dict) else {"ok": False}
-                    group["mac_pinned"] = False
-                    group["mac_unpinned_at"] = now
+                    group["mac_pinned"] = not bool(ures.get("ok"))
+                    group["mac_unpinned_at"] = now if ures.get("ok") else group.get("mac_unpinned_at")
                     group["unpin_ok"] = bool(ures.get("ok"))
                     group["unpin_error"] = ures.get("error")
                     group["unpin_native_action_required"] = ures.get("native_action_required")
@@ -961,6 +1045,34 @@ class OwnerQuestionWatcher:
                     group["active_receipt_ids"] = remaining
             entry["origin_host"] = entry.get("origin_host") or group.get("origin_host")
             entries[rid] = entry
+            groups[gid] = group
+
+        # Retry a failed Mac unpin on a group with no remaining open receipts (never claim unpinned
+        # when the T3 write did not succeed; a native-action requirement waits for the agent).
+        for gid in sorted(list(groups.keys())):
+            group = groups.get(gid)
+            if not isinstance(group, dict):
+                continue
+            if group.get("active_receipt_ids") or not group.get("mac_pinned"):
+                continue
+            if group.get("unpin_ok") is True or group.get("unpin_native_action_required"):
+                continue
+            if "unpin_ok" not in group:
+                continue
+            last_entry = next((e for e in entries.values()
+                               if isinstance(e, dict) and e.get("group_key") == gid
+                               and e.get("managed_by") == MANAGED_BY), {})
+            res_unpin = self.notifier.unpin_group(group, last_entry)
+            res_unpin = res_unpin if isinstance(res_unpin, dict) else {"ok": False}
+            if res_unpin.get("ok"):
+                group["mac_pinned"] = False
+                group["unpin_ok"] = True
+                group["unpin_error"] = None
+                group["mac_unpinned_at"] = now
+            else:
+                group["unpin_ok"] = False
+                group["unpin_error"] = res_unpin.get("error")
+                group["unpin_native_action_required"] = res_unpin.get("native_action_required")
             groups[gid] = group
 
         state["entries"] = entries
@@ -1048,9 +1160,10 @@ class OwnerQuestionWatcher:
             return {"ok": False, "receipt_id": rid, "status": "cmux-absent",
                     "sent": False, "delivered": False,
                     "error": "no cmux binary found"}, EXIT_FAILED
-        resolved = resolve_vm_id(self.cmux_bin, origin_host, runner=self.runner)
+        resolved = resolve_vm_id(self.cmux_bin, origin_host, runner=self.runner, env=self.env)
         if not resolved.get("ok"):
-            return {"ok": False, "receipt_id": rid, "status": "host-unresolvable",
+            return {"ok": False, "receipt_id": rid,
+                    "status": resolved.get("status") or "host-unresolvable",
                     "sent": False, "delivered": False,
                     "error": resolved.get("error")}, EXIT_UNMEASURED
         vm_id = resolved["vm_id"]
@@ -1156,6 +1269,8 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument("--receipt-dir", default=None,
                    help="local receipt cache/retry dir (default ORCH_QUESTION_RECEIPT_DIR)")
     p.add_argument("--cmux-bin", default=None, help="cmux executable (default PATH)")
+    p.add_argument("--host-map", default=None,
+                   help="JSON object or path mapping origin_host aliases to cell labels/VM names")
     p.add_argument("--json", action="store_true", help="emit JSON (default)")
 
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -1205,6 +1320,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     env = dict(os.environ)
     if remote:
         env["ORCH_QUESTION_RECEIPT_REMOTE"] = remote
+    if args.host_map:
+        env["OWNER_QUESTION_WATCH_HOST_MAP"] = args.host_map
     cmux_bin = args.cmux_bin or _find_cmux(env=env)
     watcher = OwnerQuestionWatcher(
         store=store, qt=qt, state_file=state_file, host=host,

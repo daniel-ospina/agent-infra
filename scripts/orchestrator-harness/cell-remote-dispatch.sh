@@ -1023,7 +1023,7 @@ crd_dispatch_issues() {
   local local_o="${O:-$HOME/orchestrator}"
   local cell_root="${CRD_CELL_REPO_ROOT:-${CAP_CELL_REPO_ROOT:-/home/cmux}}"
   local cell_o="${CRD_CELL_O:-$cell_root/orchestrator}"
-  local cell_repo pybin claims_b64 to_s ids_str="" iss
+  local cell_repo pybin claims_b64 to_s ids_str="" iss _crd_surf_line _crd_surf_rc _crd_surf _crd_surf_reason
   local bid lpc disk host vid label rscript out exec_rc dm_ran dm_exit ids_present ids_b64 dropped_ids
   local fb_fn="${CRD_ISSUE_LOCAL_FALLBACK_OK_FN:-${WT_LOCAL_FALLBACK_OK_FN:-}}"
 

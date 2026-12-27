@@ -140,12 +140,23 @@ T3 without any inbound access to the Mac (#4952 zero-peer-link preserved):
   unpins and no duplicate alerts. Pre-existing local rollout receipts (`origin_host == current_host`
   or unscoped) are never surfaced, migrated, wiped, or duplicated.
 - `reply --receipt-id <id> --message <text>` (or `--message-file`/`--keep-open`) resolves
-  `origin_host` → cmux VM id via `cmux vm list`, checks `reply_delivered_at` first (a second call
-  returns `already_delivered` with zero sends), sends outbound-only positional argv
+  `origin_host` → the addressable cmux VM NAME via `cmux vm list` / `--json` (`cmux vm <verb>`
+  addresses the NAME column — the first table column / JSON `id` — while `pi-cell-N` is a LABEL
+  later in the row; matching is ambiguity-refusing). Checks `reply_delivered_at` first (a second
+  call returns `already_delivered` with zero sends), sends outbound-only positional argv
   (`cmux vm exec <vm-id> -- t3 thread send <t3_thread_id> <message>`, never `--message`), and only
   after `cmux` exits `0` records `ReceiptStore.mark_reply_delivered(rid, target="<origin_host>:<t3_thread_id>")`
   and transitions the receipt to `ANSWERED` unless `--keep-open` is given. A failed/offline send or
   unresolvable host changes nothing, so the reply stays retryable.
+- **Cell host identity requirement:** a receipt's `origin_host` comes from
+  `ORCH_QUESTION_RECEIPT_HOST` / `ORCH_HOST_NAME` / `hostname`. Cells that still share the generic
+  hostname `cmux` cannot be disambiguated by the Mac: `reply` fails closed with `host-unaddressable`
+  (no send) and names the fix. Set `ORCH_QUESTION_RECEIPT_HOST=pi-cell-<N>` (or the cell's addressable
+  VM NAME) in the cell's `keys.env` / T3 service env (`t3code-agent.env` forwards non-repo-target
+  keys), or apply an explicit alias map with `OWNER_QUESTION_WATCH_HOST_MAP` (inline JSON object or
+  path to a JSON file; e.g. `{"cmux":"pi-cell-3"}`) / `--host-map`. `t3-lane-dispatch.sh` records
+  the cell identity as `originHost` on `$O/bg/<name>.t3.json` and warns loudly at launch when the
+  identity is generic/unaddressable.
 - **Stated host boundaries:** (1) T3 Code `0.1.16` has no `t3` CLI pin/unpin; Mac pin/unpin uses
   the local T3 MCP endpoint (`T3_MCP_URL`/`T3_MCP_BEARER_TOKEN`) and posts into a configured Mac
   inbox thread (`OWNER_QUESTION_WATCH_T3_THREAD_ID`) via the local `t3` CLI. Absent write credentials
