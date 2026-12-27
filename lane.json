@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/prd-daniel-ospina-tortoise-17535.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/17518-modal-focus-restore"
+    },
+    {
+      "kind": "sha",
+      "value": "f7d4467b01adaff5f382e5d4adb97a48ac7cb37b"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/prd-17535"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 164,
+  "ended_at": 1798375875,
+  "exit_code": 0,
+  "heartbeat_at": 1798375875,
+  "host": "pi-cell-2",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-2.kbg-prd-daniel-ospina-tortoise-17535-1798375711-p1757788-935e848d",
+  "lease_until": 1798412475,
+  "pid": 1757788,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1798375711,
+  "state": "DONE",
+  "tag": "prd-daniel-ospina-tortoise-17535",
+  "worktree": "/home/cmux/tortoise/.worktrees/prd-17535"
+}
