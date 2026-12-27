@@ -140,28 +140,43 @@ A provider that skips every tool call can still emit one bad message before the 
 safety net catches and bounces it; closing that remaining gap synchronously would require a
 pre-send filter in the external T3 Code host binary itself.
 
-## Pre-question research substance & Tortoise bypass audit (`#4988`)
+## Pre-question research substance, confirmed UI preview & Tortoise bypass audit (`#4988`/`#4991`)
 
-Placeholder claims (`"checked"`, `"Research done."`), bare URLs, bare classifier scores, or long
-filler prose without a finding no longer pass `submit_brief` — with or without a live classifier:
+Placeholder claims (`"checked"`, `"Research done."`), bare URLs, bare classifier scores, unrelated
+findings, future-only tests, or long filler prose without a completed finding no longer pass
+`submit_brief` — with or without a live classifier:
 - `triage` attaches `pre_brief_requirements` on Daniel-reaching routes.
 - `evaluate_research_substance` checks **positive compositional structure** (no keyword blacklist):
-  (1) a prior-decision/contradiction target **plus** explicit outcome (`no` / `not found` /
-  `applies` / `conflicts` / `reopens` / `decided` / `requires`), and (2) a primary evidence anchor
-  (quantitative observation, internal test/eval/code/issue artifact, or named external standard/doc,
-  after stripping URLs and classifier scores) **plus** substantive finding prose beyond meta-status
-  assertions (`validation_plan` counts for empirical evidence on `criteria_check`).
+  (1) a **non-prospective** prior-decision/contradiction target **plus** explicit outcome (`no` /
+  `not found` / `applies` / `conflicts` / `reopens` / `decided` / `requires`), (2) a primary
+  evidence anchor (quantitative observation, internal test/eval/code/issue artifact, or named
+  external standard/doc, after stripping URLs and classifier scores) **plus** substantive finding
+  prose in **completed** (non-prospective) clauses beyond meta-status assertions — `criteria_check`
+  `validation_plan` is never concatenated into completed evidence, so proposed future validation
+  remains allowed alongside prior completed research without substituting for it — and
+  (3) **decision relevance** (topical overlap between completed evidence and the decision subject:
+  title, context, options, criteria, recommendation, `why_human`).
 - `lint_brief` also enforces `insufficient_context`, `missing_option_implications`,
-  `recommendation_missing_reason`, `asks_owner_to_research`, and `missing_human_judgment_reason`
-  (optional `why_human` field; guarded/approval/reopen/criteria_check/UX routes preserve their
-  safety hold). Refusals return `return_to_agent=true`, `next_action="research_and_resubmit"`,
-  `next_route="RESEARCH_SOTA"`, and `human_gate_preserved=true` — **before** touching T3 (`unsnooze`,
-  `pin`, `mark_unread`).
-- Stage 2 `BRIEF_QUESTIONS` adds defect noul `lacks_substantiated_research_or_human_rationale`.
+  `recommendation_missing_reason`, `asks_owner_to_research`, `future_only_evidence`,
+  `unrelated_research_evidence`, and `missing_human_judgment_reason` (optional `why_human` field;
+  guarded/approval/reopen/criteria_check/UX routes preserve their safety hold). Refusals return
+  `return_to_agent=true`, `next_action="research_and_resubmit"`, `next_route="RESEARCH_SOTA"`, and
+  `human_gate_preserved=true` — **before** touching T3 (`unsnooze`, `pin`, `mark_unread`).
+- **Default-closed UX preview gate & clean user-facing copy (`#4991`):** UI/UX briefs require
+  explicit `prototype_shown=true` in `submit_brief`, `lint_reminder`, and `remind` (unless the
+  stored receipt already recorded `prototype_shown=true`). Omitting `prototype_shown` refuses with
+  `missing_ux_prototype` without pinning, returning `next_action="render_ux_prototype_and_resubmit"`,
+  `human_gate_preserved=true`, `ux_prototype_action`, `draft_brief`, and clean `draft_reminder_text`
+  (or `suggested` in `remind`). `reminder_text` never includes raw agent/tool instructions
+  (`html_preview`, `html_render`, `t3_thread_organize`); those live strictly in structured
+  `ux_prototype_action`, and `lint_reminder` flags leaks with `developer_instructions_in_user_reply`.
+- Stage 2 `BRIEF_QUESTIONS` adds defect noul `lacks_substantiated_research_or_human_rationale`
+  (covering relevance, completed work, prior-decision check, implications, and `why_human`).
 - `reminder_text` preserves `Context:`, `Evidence:`, and optional `Why your call:` alongside options,
-  tradeoffs, recommendation + reason, replies, and UX prototype hints; `lint_reminder` flags
-  `reminder_dropped_context`, `reminder_dropped_evidence`, `reminder_dropped_human_rationale`, and
-  standalone `unsubstantiated_research` on skipped-tool asks.
+  tradeoffs, recommendation + reason, and replies; `lint_reminder` flags
+  `reminder_dropped_context`, `reminder_dropped_evidence`, `reminder_dropped_human_rationale`,
+  `developer_instructions_in_user_reply`, and standalone `unsubstantiated_research` /
+  `future_only_evidence` on skipped-tool asks.
 - **Tortoise decision bypass boundary (`tortoise#17416`):** external `tortoise_record_decision` MCP
   writes live in the Tortoise server, so an agent can open a bare pending `:Event` (e.g.
   `1a2b39a2330-48ccc37ff35c` with zero linked options) without calling `owner_question`. Inside

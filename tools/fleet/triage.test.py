@@ -1902,6 +1902,15 @@ def leg_reminder_4979():
            and any(f["code"] == "unbriefed_tortoise_decision"
                    for f in d_tort.get("reminder_failures") or ()),
            str(d_tort))
+        d_leak = triage.ask_signal_detail(
+            "Should Goals and Work share a tab? Ready to pick Combine or Separate? "
+            "Run html_preview ~390px + html_render first.",
+            context="lane last turn")
+        ok("raw tool instructions in user reminder bounce (#4991)",
+           d_leak["ask_signal"] == triage.ASKED and d_leak["opaque"] is True
+           and any(f["code"] == "developer_instructions_in_user_reply"
+                   for f in d_leak.get("reminder_failures") or ()),
+           str(d_leak))
 
 
 LEGS = (

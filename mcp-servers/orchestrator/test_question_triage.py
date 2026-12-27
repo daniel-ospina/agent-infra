@@ -552,7 +552,7 @@ def test_degraded_submit_brief_enforces_mechanics_and_carries_banner(tmp_path):
         "recommendation": "Choose B because it states the outcome clearly.",
     }
     # No key + no transport -> degraded, mechanical passes -> delivered with visible banner
-    res = qt.submit_brief(good, route="HUMAN_APPROVAL", store=_store(tmp_path))
+    res = qt.submit_brief(good, route="HUMAN_APPROVAL", store=_store(tmp_path), prototype_shown=True)
     assert res["refused"] is False and res["degraded"] is True
     assert qt.DEGRADED_BANNER in res["brief"]
     # Mechanical failure still refuses while degraded
@@ -945,7 +945,7 @@ def test_submit_brief_auto_pins_and_marks_unread_in_t3_thread(tmp_path):
     client = _FakeT3Client()
     store = _store(tmp_path)
     res = qt.submit_brief(_t3_valid_brief(), route="HUMAN_APPROVAL", lane_id="lane-42",
-                          store=store, t3_client=client)
+                          store=store, t3_client=client, prototype_shown=True)
     assert res["refused"] is False, res
     surface = res["t3_surface"]
     assert surface["applicable"] is True and surface["ok"] is True, surface
@@ -965,7 +965,7 @@ def test_submit_brief_pin_failure_is_loud_in_payload_and_receipt(tmp_path):
     fail = _FakeT3Client(pin_error="MCP tool t3_thread_organize failed: boom")
     store = _store(tmp_path)
     res = qt.submit_brief(_t3_valid_brief(), route="HUMAN_APPROVAL",
-                          store=store, t3_client=fail)
+                          store=store, t3_client=fail, prototype_shown=True)
     assert res["refused"] is False  # brief accepted, but surface failed loudly
     surface = res["t3_surface"]
     assert surface["ok"] is False and surface["pinned"] is False, surface
@@ -979,21 +979,21 @@ def test_submit_brief_pin_failure_is_loud_in_payload_and_receipt(tmp_path):
     # pinned=None (unknown) rather than conflating it with a confirmed unpinned state.
     unconfirmed = _FakeT3Client(probe_error="probe timeout")
     res2 = qt.submit_brief(_t3_valid_brief(), route="HUMAN_APPROVAL",
-                           store=_store(tmp_path), t3_client=unconfirmed)
+                           store=_store(tmp_path), t3_client=unconfirmed, prototype_shown=True)
     assert res2["t3_surface"]["ok"] is False
     assert res2["t3_surface"]["pinned"] is None
     assert "could not be confirmed" in res2["t3_surface"]["error"]
     assert res2["error"] == res2["t3_surface"]["error"]
     confirmed_off = _FakeT3Client(force_pinned=False)
     res3 = qt.submit_brief(_t3_valid_brief(), route="HUMAN_APPROVAL",
-                           store=_store(tmp_path), t3_client=confirmed_off)
+                           store=_store(tmp_path), t3_client=confirmed_off, prototype_shown=True)
     assert res3["t3_surface"]["pinned"] is False
 
 
 def test_submit_brief_outside_t3_thread_does_not_touch_t3(tmp_path):
     client = _FakeT3Client(thread_id="")
     res = qt.submit_brief(_t3_valid_brief(), route="HUMAN_APPROVAL",
-                          store=_store(tmp_path), t3_client=client)
+                          store=_store(tmp_path), t3_client=client, prototype_shown=True)
     assert res["refused"] is False
     assert res["t3_surface"]["applicable"] is False
     assert res["t3_surface"]["ok"] is True
@@ -1004,7 +1004,7 @@ def test_submit_brief_unsnooze_failure_is_loud(tmp_path):
     fail = _FakeT3Client(unsnooze_error="boom")
     store = _store(tmp_path)
     res = qt.submit_brief(_t3_valid_brief(), route="HUMAN_APPROVAL",
-                          store=store, t3_client=fail)
+                          store=store, t3_client=fail, prototype_shown=True)
     assert res["refused"] is False
     surface = res["t3_surface"]
     assert surface["ok"] is False and surface["unsnoozed"] is False and surface["pinned"] is False
@@ -1017,7 +1017,7 @@ def test_submit_brief_tolerates_run1_mark_unread_error_and_fails_loud_otherwise(
     run1 = _FakeT3Client(
         unread_error="T3 MCP tool t3_thread_organize failed: Thread mcp:1 has no completed run to mark unread.")
     res = qt.submit_brief(_t3_valid_brief(), route="HUMAN_APPROVAL",
-                          store=_store(tmp_path / "run1"), t3_client=run1)
+                          store=_store(tmp_path / "run1"), t3_client=run1, prototype_shown=True)
     assert res["refused"] is False
     surface = res["t3_surface"]
     assert surface["ok"] is True, surface
@@ -1028,7 +1028,7 @@ def test_submit_brief_tolerates_run1_mark_unread_error_and_fails_loud_otherwise(
 
     real = _FakeT3Client(unread_error="MCP unreachable")
     res2 = qt.submit_brief(_t3_valid_brief(), route="HUMAN_APPROVAL",
-                           store=_store(tmp_path / "real"), t3_client=real)
+                           store=_store(tmp_path / "real"), t3_client=real, prototype_shown=True)
     assert res2["t3_surface"]["ok"] is False
     assert res2["t3_surface"]["error"].startswith("T3_MARK_UNREAD_FAILED:"), res2["t3_surface"]
     assert res2["error"] == res2["t3_surface"]["error"]
@@ -1040,7 +1040,7 @@ def test_submit_brief_native_organizer_required_when_no_write_connection(tmp_pat
     no_conn = _FakeT3Client(mcp_configured=False)
     store = _store(tmp_path)
     res = qt.submit_brief(_t3_valid_brief(), route="HUMAN_APPROVAL",
-                          store=store, t3_client=no_conn)
+                          store=store, t3_client=no_conn, prototype_shown=True)
     assert res["refused"] is False
     surface = res["t3_surface"]
     assert surface["applicable"] is True and surface["ok"] is False, surface
@@ -1066,7 +1066,7 @@ def test_status_unpin_native_organizer_required_when_no_write_connection(tmp_pat
     client = _FakeT3Client()
     store = _store(tmp_path)
     a = qt.submit_brief(_t3_valid_brief(), route="HUMAN_APPROVAL", lane_id="lane-1",
-                        store=store, t3_client=client)
+                        store=store, t3_client=client, prototype_shown=True)
     assert a["t3_surface"]["pinned"] is True
     client.mcp_configured = False
     client.calls.clear()
@@ -1091,7 +1091,7 @@ def test_audit_self_heals_verified_native_pin(tmp_path):
     no_conn = _FakeT3Client(mcp_configured=False)
     store = _store(tmp_path)
     a = qt.submit_brief(_t3_valid_brief(), route="HUMAN_APPROVAL", lane_id="lane-1",
-                        store=store, t3_client=no_conn)
+                        store=store, t3_client=no_conn, prototype_shown=True)
     saved = store.get(a["receipt_id"])
     assert saved["t3_surface"]["pinned"] is False
     assert saved["t3_surface"]["native_action_required"]
@@ -1121,7 +1121,7 @@ def test_audit_does_not_self_heal_unconfirmed_readback(tmp_path):
     no_conn = _FakeT3Client(mcp_configured=False)
     store = _store(tmp_path)
     a = qt.submit_brief(_t3_valid_brief(), route="HUMAN_APPROVAL", lane_id="lane-1",
-                        store=store, t3_client=no_conn)
+                        store=store, t3_client=no_conn, prototype_shown=True)
     saved = store.get(a["receipt_id"])
     assert saved["t3_surface"]["pinned"] is False
 
@@ -1140,7 +1140,7 @@ def test_native_pin_then_close_without_write_connection(tmp_path, terminal, audi
     store = _store(tmp_path)
     client = _FakeT3Client(mcp_configured=False)
     result = qt.submit_brief(_t3_valid_brief(), route="HUMAN_APPROVAL",
-                             lane_id="lane-1", store=store, t3_client=client)
+                             lane_id="lane-1", store=store, t3_client=client, prototype_shown=True)
     assert result["t3_surface"]["native_action_required"]
     rid = result["receipt_id"]
     client.pinned = True  # lane used the built-in T3 organizer
@@ -1183,9 +1183,9 @@ def test_native_unpin_multi_thread_and_partial_clear(tmp_path):
     ca = _MultiT3Client("mcp:thread-a", state)
     cb = _MultiT3Client("mcp:thread-b", state)
     a = qt.submit_brief(_t3_valid_brief(), route="HUMAN_APPROVAL", lane_id="lane-multi",
-                        store=store, t3_client=ca)
+                        store=store, t3_client=ca, prototype_shown=True)
     b = qt.submit_brief(_t3_valid_brief(), route="HUMAN_APPROVAL", lane_id="lane-multi",
-                        store=store, t3_client=cb)
+                        store=store, t3_client=cb, prototype_shown=True)
     # Closing the first gate keeps the thread pinned while the second stays OPEN.
     first = qt.status(receipt_id=a["receipt_id"], state="ANSWERED", store=store, t3_client=ca)
     assert first["t3_surface"]["action"] == "keep_pinned"
@@ -1218,7 +1218,7 @@ def test_native_close_unconfirmed_readback_fails_closed(tmp_path):
     store = _store(tmp_path)
     client = _FakeT3Client(mcp_configured=False)
     res = qt.submit_brief(_t3_valid_brief(), route="HUMAN_APPROVAL", lane_id="lane-unc",
-                          store=store, t3_client=client)
+                          store=store, t3_client=client, prototype_shown=True)
     rid = res["receipt_id"]
     client.probe_error = "t3 CLI unreachable"
     closed = qt.status(receipt_id=rid, state="ANSWERED", store=store, t3_client=client)
@@ -1233,7 +1233,7 @@ def test_audit_does_not_overwrite_concurrent_answer_or_note(tmp_path):
     store = _store(tmp_path)
     no_conn = _FakeT3Client(mcp_configured=False)
     res = qt.submit_brief(_t3_valid_brief(), route="HUMAN_APPROVAL", lane_id="lane-race",
-                          store=store, t3_client=no_conn)
+                          store=store, t3_client=no_conn, prototype_shown=True)
     rid = res["receipt_id"]
 
     class _ConcurrentAnswerClient(_FakeT3Client):
@@ -1293,9 +1293,9 @@ def test_status_unpins_on_last_answer_or_withdraw_and_keeps_pinned_while_other_o
         client = _FakeT3Client()
         store = _store(tmp_path / terminal)
         a = qt.submit_brief(_t3_valid_brief(), route="HUMAN_APPROVAL", lane_id="lane-1",
-                            store=store, t3_client=client)
+                            store=store, t3_client=client, prototype_shown=True)
         b = qt.submit_brief(_t3_valid_brief(), route="HUMAN_APPROVAL", lane_id="lane-1",
-                            store=store, t3_client=client)
+                            store=store, t3_client=client, prototype_shown=True)
         client.calls.clear()
         first = qt.status(receipt_id=a["receipt_id"], state=terminal,
                           store=store, t3_client=client)
@@ -1326,7 +1326,7 @@ def test_status_unpin_failure_is_loud_but_receipt_transition_holds(tmp_path):
     client = _FakeT3Client()
     store = _store(tmp_path)
     a = qt.submit_brief(_t3_valid_brief(), route="HUMAN_APPROVAL", lane_id="lane-9",
-                        store=store, t3_client=client)
+                        store=store, t3_client=client, prototype_shown=True)
     client.unpin_error = "t3_thread_organize HTTP 500"
     res = qt.status(receipt_id=a["receipt_id"], state="ANSWERED",
                     store=store, t3_client=client)
@@ -1344,7 +1344,7 @@ def test_audit_open_human_gates_flags_unpinned_and_unconfirmed_only(tmp_path):
     store.create({"route": "HUMAN_APPROVAL", "human_gate": True, "state": "OPEN",
                   "gate_type": "approval", "lane_id": "not-a-brief"})
     res = qt.submit_brief(_t3_valid_brief(), route="HUMAN_APPROVAL", lane_id="lane-1",
-                          store=store, t3_client=client)
+                          store=store, t3_client=client, prototype_shown=True)
     assert qt.audit_open_human_gates(store=store, t3_client=client)["ok"] is True
 
     client.force_pinned = False
@@ -1403,13 +1403,13 @@ def test_submit_brief_refuses_terminal_receipt_without_pinning(tmp_path):
     client = _FakeT3Client()
     store = _store(tmp_path)
     first = qt.submit_brief(_t3_valid_brief(), route="HUMAN_APPROVAL", lane_id="lane-1",
-                            store=store, t3_client=client)
+                            store=store, t3_client=client, prototype_shown=True)
     done = qt.status(receipt_id=first["receipt_id"], state="ANSWERED",
                      store=store, t3_client=client)
     assert done["updated"] is True
     client.calls.clear()
     again = qt.submit_brief(_t3_valid_brief(), receipt_id=first["receipt_id"],
-                            store=store, t3_client=client)
+                            store=store, t3_client=client, prototype_shown=True)
     assert again["refused"] is True
     assert any(f["code"] == "receipt_not_open" for f in again["exact_failures"]), again
     assert client.calls == [], "terminal receipt must not be pinned"
@@ -1430,7 +1430,7 @@ def test_status_does_not_unpin_non_submitted_or_never_pinned_gate(tmp_path):
     # Submitted receipt whose submit_brief never confirmed a pin -> do not unpin.
     fail = _FakeT3Client(pin_error="boom")
     failed = qt.submit_brief(_t3_valid_brief(), route="HUMAN_APPROVAL", lane_id="lane-2",
-                             store=store, t3_client=fail)
+                             store=store, t3_client=fail, prototype_shown=True)
     fail.calls.clear()
     res2 = qt.status(receipt_id=failed["receipt_id"], state="ANSWERED",
                      store=store, t3_client=fail)
@@ -1447,7 +1447,7 @@ def test_status_keeps_pinned_for_legacy_open_gate_with_lane_id_as_thread(tmp_pat
                            "brief_submitted": True, "brief_text": "legacy brief",
                            "lane_id": client.thread_id})
     target = qt.submit_brief(_t3_valid_brief(), route="HUMAN_APPROVAL", lane_id="lane-1",
-                             store=store, t3_client=client)
+                             store=store, t3_client=client, prototype_shown=True)
     client.calls.clear()
     res = qt.status(receipt_id=target["receipt_id"], state="ANSWERED",
                     store=store, t3_client=client)
@@ -1460,7 +1460,7 @@ def test_audit_honors_time_budget(tmp_path):
     client = _FakeT3Client()
     store = _store(tmp_path)
     qt.submit_brief(_t3_valid_brief(), route="HUMAN_APPROVAL", lane_id="lane-1",
-                    store=store, t3_client=client)
+                    store=store, t3_client=client, prototype_shown=True)
     audit = qt.audit_open_human_gates(store=store, t3_client=client, budget_s=0)
     assert audit["ok"] is False
     assert audit["violations"][0]["reason"] == "unconfirmed"
@@ -1471,10 +1471,10 @@ def test_status_unpins_when_another_gate_pinned_thread_but_last_gate_did_not(tmp
     client = _FakeT3Client()
     store = _store(tmp_path)
     first = qt.submit_brief(_t3_valid_brief(), route="HUMAN_APPROVAL", lane_id="lane-1",
-                            store=store, t3_client=client)
+                            store=store, t3_client=client, prototype_shown=True)
     failed = _FakeT3Client(pin_error="boom")
     second = qt.submit_brief(_t3_valid_brief(), route="HUMAN_APPROVAL", lane_id="lane-1",
-                             store=store, t3_client=failed)
+                             store=store, t3_client=failed, prototype_shown=True)
     assert second["t3_surface"]["pinned"] is False
     client.calls.clear()
     res_a = qt.status(receipt_id=first["receipt_id"], state="ANSWERED",
@@ -1525,9 +1525,9 @@ def test_status_releases_sibling_keep_pinned_thread_when_last_gate_answers(tmp_p
     client_b = _FakeT3Client(thread_id="mcp:thread-b", pin_error="pin failed")
     store = _store(tmp_path)
     a = qt.submit_brief(_t3_valid_brief(), route="HUMAN_APPROVAL", lane_id="lane-1",
-                        store=store, t3_client=client_a)
+                        store=store, t3_client=client_a, prototype_shown=True)
     b = qt.submit_brief(_t3_valid_brief(), route="HUMAN_APPROVAL", lane_id="lane-1",
-                        store=store, t3_client=client_b)
+                        store=store, t3_client=client_b, prototype_shown=True)
     first = qt.status(receipt_id=a["receipt_id"], state="ANSWERED",
                       store=store, t3_client=client_a)
     assert first["t3_surface"]["action"] == "keep_pinned"
@@ -1553,7 +1553,7 @@ def test_status_bounds_probes_with_deadline(tmp_path):
     client = _DeadlineFake()
     store = _store(tmp_path)
     gate = qt.submit_brief(_t3_valid_brief(), route="HUMAN_APPROVAL", lane_id="lane-1",
-                           store=store, t3_client=client)
+                           store=store, t3_client=client, prototype_shown=True)
     client.deadlines.clear()
     res = qt.status(receipt_id=gate["receipt_id"], state="ANSWERED",
                     store=store, t3_client=client)
@@ -1567,7 +1567,7 @@ def test_status_refuses_unpin_when_receipt_store_unreadable(tmp_path):
     client = _FakeT3Client()
     store = _store(tmp_path)
     gate = qt.submit_brief(_t3_valid_brief(), route="HUMAN_APPROVAL", lane_id="lane-1",
-                           store=store, t3_client=client)
+                           store=store, t3_client=client, prototype_shown=True)
     root = tmp_path / "receipts"
     corrupt = root / "corrupt.json"
     corrupt.write_text("{bad", encoding="utf-8")
@@ -1590,7 +1590,8 @@ def test_status_refuses_unpin_when_receipt_store_unreadable(tmp_path):
 def test_submit_brief_persist_false_does_not_touch_t3(tmp_path):
     client = _FakeT3Client()
     res = qt.submit_brief(_t3_valid_brief(), route="HUMAN_APPROVAL",
-                          store=_store(tmp_path), t3_client=client, persist=False)
+                          store=_store(tmp_path), t3_client=client, persist=False,
+                          prototype_shown=True)
     assert res["refused"] is False
     assert res["t3_surface"]["reason"] == "persist-disabled"
     assert client.calls == []
@@ -1600,7 +1601,7 @@ def test_audit_retries_pending_unpin_after_transient_failure(tmp_path):
     client = _FakeT3Client()
     store = _store(tmp_path)
     gate = qt.submit_brief(_t3_valid_brief(), route="HUMAN_APPROVAL", lane_id="lane-1",
-                           store=store, t3_client=client)
+                           store=store, t3_client=client, prototype_shown=True)
     client.unpin_error = "transient"
     res = qt.status(receipt_id=gate["receipt_id"], state="ANSWERED",
                     store=store, t3_client=client)
@@ -1632,13 +1633,13 @@ def test_audit_pending_unpin_does_not_unpin_while_another_open_gate_exists(tmp_p
     client = _FakeT3Client()
     store = _store(tmp_path)
     first = qt.submit_brief(_t3_valid_brief(), route="HUMAN_APPROVAL", lane_id="lane-1",
-                            store=store, t3_client=client)
+                            store=store, t3_client=client, prototype_shown=True)
     client.unpin_error = "transient"
     qt.status(receipt_id=first["receipt_id"], state="ANSWERED", store=store, t3_client=client)
     client.unpin_error = None
     client.pinned = True
     second = qt.submit_brief(_t3_valid_brief(), route="HUMAN_APPROVAL", lane_id="lane-1",
-                             store=store, t3_client=client)
+                             store=store, t3_client=client, prototype_shown=True)
     assert second["t3_surface"]["pinned"] is True
     client.calls.clear()
     audit = qt.audit_open_human_gates(store=store, t3_client=client)
@@ -1665,7 +1666,7 @@ def test_unconfirmed_pin_is_unpinned_on_status_after_probe_recovers(tmp_path):
     client = _FakeT3Client(probe_error="transient probe failure")
     store = _store(tmp_path)
     res = qt.submit_brief(_t3_valid_brief(), route="HUMAN_APPROVAL", lane_id="lane-1",
-                          store=store, t3_client=client)
+                          store=store, t3_client=client, prototype_shown=True)
     assert res["t3_surface"]["pinned"] is None
     assert res["t3_surface"]["error"].startswith("T3_PIN_FAILED:")
     client.probe_error = None
@@ -1683,7 +1684,7 @@ def test_audit_does_not_retry_pending_unpin_when_store_unreadable(tmp_path):
     client = _FakeT3Client()
     store = _store(tmp_path)
     gate = qt.submit_brief(_t3_valid_brief(), route="HUMAN_APPROVAL", lane_id="lane-1",
-                           store=store, t3_client=client)
+                           store=store, t3_client=client, prototype_shown=True)
     client.unpin_error = "transient"
     qt.status(receipt_id=gate["receipt_id"], state="ANSWERED", store=store, t3_client=client)
     assert store.get(gate["receipt_id"])["t3_unpin_pending"] is True
@@ -1762,7 +1763,7 @@ def test_submit_brief_sets_t3_deadline(tmp_path):
 
     client = _DeadlineFake()
     res = qt.submit_brief(_t3_valid_brief(), route="HUMAN_APPROVAL",
-                          store=_store(tmp_path), t3_client=client)
+                          store=_store(tmp_path), t3_client=client, prototype_shown=True)
     assert res["t3_surface"]["ok"] is True
     assert client.deadlines, "submit_brief must set a deadline on T3ThreadClient"
     import time as _time
@@ -1808,6 +1809,7 @@ def _reminder_brief_4979():
 
 def _submitted_brief_4979(tmp_path, brief=None, *, lane_id="lane-4979", issue_ref="", **kw):
     store = _store(tmp_path)
+    kw.setdefault("prototype_shown", True)
     res = qt.submit_brief(
         brief or _reminder_brief_4979(),
         route="HUMAN_APPROVAL",
@@ -1915,6 +1917,7 @@ def test_remind_refuses_missing_ambiguous_terminal_stale_and_ineligible(tmp_path
             "is_opaque_unclassifiable": 0.05,
             "has_genuine_options_and_analysis": 0.92}),
         store=store,
+        prototype_shown=True,
     )
     amb = qt.remind(lane_id="lane-amb", store=store)
     assert amb["refused"] is True
@@ -1998,7 +2001,9 @@ def test_isolated_end_to_end_ux_decision_reminder_and_terse_reply(tmp_path):
     assert wake["refused"] is False
     assert "Option 1: Combine" in wake["reminder"]
     assert "Option 2: Separate" in wake["reminder"]
-    assert "html_preview" in wake["reminder"]
+    assert "html_preview" not in wake["reminder"]
+    assert "html_render" not in wake["reminder"]
+    assert wake["ux_prototype_action"]["tools"] == ["html_preview", "html_render"]
     assert qt.lint_reminder(wake["reminder"], brief) == []
     # Terse phone reply resolves the open gate and unpins cleanly
     closed = qt.status(
@@ -2090,38 +2095,69 @@ def test_4988_unguarded_choice_without_human_rationale_returns_to_agent(tmp_path
 
 def test_4988_accepts_diverse_primary_evidence_and_why_human(tmp_path):
     store = _store(tmp_path)
+    # Case 1: non-numeric internal codebase observation paired with matching turn-end retry brief.
+    turn_end_brief = {
+        "title": "Should silent unpinned thread drift pause lane dispatch?",
+        "gate_type": "decision",
+        "context": "Unpinned threads can stay hidden when a turn-end audit fails to retry.",
+        "options": [
+            {"label": "Option 1: Retry audit", "description": "Retry the unpinned thread audit automatically",
+             "analysis": "Restores visibility without stopping healthy lanes."},
+            {"label": "Option 2: Pause dispatch", "description": "Pause lane dispatch until drift is cleared",
+             "analysis": "Prevents missed questions but slows unrelated work."},
+        ],
+        "recommendation": "Option 1: Retry audit, because automatic retries keep lanes moving safely.",
+    }
     cases = [
-        # Non-numeric internal codebase observation + explicit why_human
-        ("Inspected scripts/turn-end.py (the background turn-end script): unpinned threads stay hidden "
+        (turn_end_brief,
+         "Inspected scripts/turn-end.py (the background turn-end script): unpinned threads stay hidden "
          "until an audit retries. No prior decision forbids retrying the audit.",
-         "Deciding whether silent pin drift should pause lane dispatch is a risk policy tradeoff."),
-        # External primary standard with prose finding (and optional URL)
-        ("Apple HIG (https://developer.apple.com/design) warns against stacking more than five "
+         "Deciding whether silent pin drift should pause lane dispatch is a risk policy tradeoff.",
+         None),
+        # Case 2: external primary standard paired with matching phone-tab navigation brief.
+        (_reminder_brief_4979(),
+         "Apple HIG (https://developer.apple.com/design) warns against stacking more than five "
          "phone tabs because thumb targets shrink. No prior tab decision applies.",
-         "Balancing thumb reach against direct navigation speed is a product UX choice."),
-        # Prior Tortoise decision conflict/reopen
-        ("Prior decision 1a294e94198-1c6a5c82d098 required document corroboration, whereas new "
+         "Balancing thumb reach against direct navigation speed is a product UX choice.",
+         True),
+        # Case 3: prior Tortoise decision conflict/reopen paired with matching onboarding brief.
+        ({
+            "title": "Should onboarding graduate corroborated session items without documents?",
+            "gate_type": "reopen",
+            "context": "New workspace telemetry challenges the earlier document corroboration threshold.",
+            "options": [
+                {"label": "Option 1: Keep documents", "description": "Require document corroboration first",
+                 "analysis": "More conservative; longer onboarding setup time."},
+                {"label": "Option 2: Allow session items", "description": "Graduate corroborated session items",
+                 "analysis": "Faster setup time; requires tighter verification."},
+            ],
+            "recommendation": "Option 2: Allow session items, because setup time drops sharply.",
+         },
+         "Prior decision 1a294e94198-1c6a5c82d098 required document corroboration, whereas new "
          "workspace telemetry showed corroborated session items cut setup time in half.",
-         "Reopening the prior onboarding threshold requires owner approval."),
+         "Reopening the prior onboarding threshold requires owner approval.",
+         True),
     ]
-    for ev, why in cases:
-        brief = _reminder_brief_4979()
+    for base_brief, ev, why, proto in cases:
+        brief = dict(base_brief)
         brief["research_and_contradiction_check"] = ev
         brief["why_human"] = why
         res = qt.submit_brief(brief, route="HUMAN_APPROVAL", store=store,
-                              transport=_transport_for({}))
+                              transport=_transport_for({}), prototype_shown=proto)
         assert res["refused"] is False, (ev, res)
         assert "## Why human judgment remains" in res["brief"]
         assert "Why your call: " + why in res["reminder_text"]
         assert "Context: " + brief["context"] in res["reminder_text"]
         assert "Evidence: " + ev in res["reminder_text"]
+        assert "html_preview" not in res["reminder_text"]
+        assert "html_render" not in res["reminder_text"]
 
 
 def test_4988_layer2_classifier_refuses_unsubstantiated_research(tmp_path):
     client = _FakeT3Client()
     res = qt.submit_brief(
         _reminder_brief_4979(), route="HUMAN_APPROVAL",
-        store=_store(tmp_path), t3_client=client,
+        store=_store(tmp_path), t3_client=client, prototype_shown=True,
         transport=_transport_for({}, brief_signals={
             "is_opaque_unclassifiable": 0.05,
             "has_genuine_options_and_analysis": 0.92,
@@ -2174,7 +2210,530 @@ def test_4988_audit_unbriefed_tortoise_decisions(tmp_path):
 
     brief = _reminder_brief_4979()
     brief["tortoise_decision_id"] = "1a2b39a2330-48ccc37ff35c"
-    qt.submit_brief(brief, route="TORTOISE_LIGHT", store=store)
+    qt.submit_brief(brief, route="TORTOISE_LIGHT", store=store, prototype_shown=True)
     populated = [dict(pending[0], connections=[{"label": "Combine"}, {"label": "Separate"}])]
     audit2 = qt.audit_unbriefed_tortoise_decisions(populated, store=store)
     assert audit2["ok"] is True and audit2["briefed"] == 1 and audit2["violations"] == [], audit2
+
+
+# ── evidence relevance, completed work, default-closed UX preview & clean copy (#4991) ─────
+
+@pytest.mark.parametrize("available", [False, True])
+def test_4991_rejects_unrelated_future_and_planned_criteria_without_pinning(tmp_path, available):
+    tr = _transport_for({}) if available else None
+    cases = [
+        (
+            "unrelated_printers",
+            _reminder_brief_4979(),
+            "No prior tab decision was found. In the warehouse audit, 9 of 12 printers ran out "
+            "of toner during the December holiday shift.",
+            "unrelated_research_evidence",
+        ),
+        (
+            "unrelated_turn_end_script",
+            _reminder_brief_4979(),
+            "Inspected scripts/turn-end.py (the background turn-end script): unpinned threads stay "
+            "hidden until an audit retries. No prior decision forbids retrying the audit.",
+            "unrelated_research_evidence",
+        ),
+        (
+            "future_only",
+            _reminder_brief_4979(),
+            "No prior tab decision was found. Next week we will test the new navigation with 12 "
+            "participants to see whether anyone loses their place.",
+            "future_only_evidence",
+        ),
+        (
+            "prospective_prior_check",
+            _reminder_brief_4979(),
+            "Next week we will check prior decisions. In the phone test, 3 of 5 people lost their place.",
+            "missing_prior_decision_check",
+        ),
+    ]
+    for name, base, ev, expected_code in cases:
+        brief = dict(base)
+        brief["research_and_contradiction_check"] = ev
+        brief["why_human"] = "Choosing whether navigation speed matters more than filter continuity is your product tradeoff."
+        client = _FakeT3Client()
+        res = qt.submit_brief(brief, route="HUMAN_APPROVAL", store=_store(tmp_path / name),
+                              t3_client=client, transport=tr, prototype_shown=True)
+        assert res["refused"] is True and client.calls == [], (name, available, res, client.calls)
+        assert res["return_to_agent"] is True
+        assert res["next_action"] == "research_and_resubmit"
+        assert res["next_route"] == "RESEARCH_SOTA"
+        assert res["human_gate_preserved"] is True
+        codes = {f["code"] for f in res["exact_failures"]}
+        assert expected_code in codes, (name, available, expected_code, codes)
+
+    # criteria_check with only a future validation_plan and no completed research refuses.
+    cc_bad = _reminder_brief_4979()
+    cc_bad.update(
+        gate_type="criteria_check",
+        criteria=["People can switch tabs without losing filters."],
+        validation_plan="Next month we will recruit 10 participants and test whether they lose their place during navigation.",
+        research_and_contradiction_check="No prior decision applies.",
+        recommendation="Retain the filter because this keeps the task list stable.",
+        why_human="Choosing whether navigation speed matters more than filter continuity is your product tradeoff.",
+    )
+    cc_bad.pop("options", None)
+    client_cc = _FakeT3Client()
+    res_cc = qt.submit_brief(cc_bad, route="HUMAN_APPROVAL", store=_store(tmp_path / "cc-bad"),
+                             t3_client=client_cc, transport=tr, prototype_shown=True)
+    assert res_cc["refused"] is True and client_cc.calls == [], res_cc
+    assert res_cc["return_to_agent"] is True and res_cc["human_gate_preserved"] is True
+    assert "future_only_evidence" in {f["code"] for f in res_cc["exact_failures"]}, res_cc
+
+    # Non-prospective noun-phrase validation_plan also never substitutes for completed research.
+    cc_noun = dict(cc_bad, validation_plan="Usability test with 10 participants checking navigation lost place.")
+    client_noun = _FakeT3Client()
+    res_noun = qt.submit_brief(cc_noun, route="HUMAN_APPROVAL", store=_store(tmp_path / "cc-noun"),
+                               t3_client=client_noun, transport=tr, prototype_shown=True)
+    assert res_noun["refused"] is True and client_noun.calls == [], res_noun
+    assert "unsubstantiated_research" in {f["code"] for f in res_noun["exact_failures"]}, res_noun
+
+    # Positive criteria_check: completed relevant research PLUS a future validation_plan passes once!
+    cc_ok = dict(cc_bad)
+    cc_ok["research_and_contradiction_check"] = (
+        "No prior tab decision applies. In the phone test, 3 of 5 people lost their place when switching tabs."
+    )
+    client_ok = _FakeT3Client()
+    res_ok = qt.submit_brief(cc_ok, route="HUMAN_APPROVAL", store=_store(tmp_path / "cc-ok"),
+                             t3_client=client_ok, transport=tr, prototype_shown=True)
+    assert res_ok["refused"] is False, res_ok
+    assert [x[0] for x in client_ok.calls] == ["unsnooze", "pin", "mark_unread"]
+    assert "Validation plan: Next month we will recruit 10 participants" in res_ok["reminder_text"]
+    assert "html_preview" not in res_ok["reminder_text"]
+    assert "html_render" not in res_ok["reminder_text"]
+
+
+@pytest.mark.parametrize("available", [False, True])
+def test_4991_ux_prototype_default_closed_draft_and_no_tool_instruction_leak(tmp_path, available):
+    tr = _transport_for({}) if available else None
+    brief = _reminder_brief_4979()
+    brief["why_human"] = "Choosing whether navigation speed matters more than filter continuity is your product tradeoff."
+    for val in (False, None):
+        client = _FakeT3Client()
+        res = qt.submit_brief(brief, route="HUMAN_APPROVAL", store=_store(tmp_path / f"p-{val}"),
+                              t3_client=client, transport=tr, prototype_shown=val)
+        assert res["refused"] is True and client.calls == [], (val, res)
+        assert res["return_to_agent"] is True
+        assert res["next_action"] == "render_ux_prototype_and_resubmit"
+        assert res["human_gate_preserved"] is True
+        assert res["ux_prototype_required"] is True
+        assert res["ux_prototype_action"]["tools"] == ["html_preview", "html_render"]
+        assert "missing_ux_prototype" in {f["code"] for f in res["exact_failures"]}
+        assert "draft_brief" in res and "draft_reminder_text" in res
+        assert "html_preview" not in res["draft_reminder_text"]
+        assert "html_render" not in res["draft_reminder_text"]
+        assert "3 of 5" in res["draft_reminder_text"]
+
+    client_ok = _FakeT3Client()
+    store_ok = _store(tmp_path / "p-true")
+    res_ok = qt.submit_brief(brief, route="HUMAN_APPROVAL", store=store_ok,
+                             t3_client=client_ok, transport=tr, prototype_shown=True)
+    assert res_ok["refused"] is False, res_ok
+    assert [x[0] for x in client_ok.calls] == ["unsnooze", "pin", "mark_unread"]
+    assert "html_preview" not in res_ok["reminder_text"]
+    assert "html_render" not in res_ok["reminder_text"]
+    assert res_ok["ux_prototype_action"]["tools"] == ["html_preview", "html_render"]
+
+    # Non-UX brief without prototype_shown still passes cleanly.
+    non_ux = {
+        "title": "Choose internal queue retry backoff",
+        "gate_type": "decision",
+        "context": "Workers retry transient timeouts using a fixed delay that spikes load.",
+        "options": [
+            {"label": "Option 1: Exponential", "description": "Use capped exponential backoff",
+             "analysis": "Reduces retry bursts but delays recovery on brief blips."},
+            {"label": "Option 2: Fixed jitter", "description": "Keep fixed delay with random jitter",
+             "analysis": "Predictable recovery latency but weaker burst damping."},
+        ],
+        "research_and_contradiction_check": (
+            "No prior backoff decision applies. Benchmark across 50 jobs measured retry spikes "
+            "dropping 60% under capped exponential backoff."
+        ),
+        "recommendation": "Option 1: Exponential, because retry bursts fall sharply.",
+        "why_human": "Accepting slower recovery on brief blips is an operational risk tradeoff.",
+    }
+    res_non_ux = qt.submit_brief(non_ux, route="TORTOISE_LIGHT",
+                                 tortoise_decision_id="1a2b39a2330-deadbeef0002",
+                                 store=_store(tmp_path / "non-ux"), transport=tr)
+    assert res_non_ux["refused"] is False, res_non_ux
+    assert res_non_ux["ux_prototype_required"] is False
+
+
+def test_4991_remind_and_lint_reminder_block_leaks_and_unconfirmed_ux(tmp_path):
+    store = _store(tmp_path)
+    brief = _reminder_brief_4979()
+    # Unconfirmed stored UX receipt refuses remind() without prototype_shown=True,
+    # yet still returns clean suggested prose and separate ux_prototype_action.
+    rec = store.create({
+        "receipt_id": "r-ux-unconfirmed", "state": "OPEN", "human_gate": True,
+        "brief_submitted": True, "brief_text": "b", "brief": brief,
+        "ux_prototype_required": True,
+    })
+    blocked = qt.remind(receipt_id=rec["receipt_id"], store=store)
+    assert blocked["refused"] is True
+    assert "missing_ux_prototype" in {f["code"] for f in blocked["exact_failures"]}
+    assert blocked["ux_prototype_action"]["tools"] == ["html_preview", "html_render"]
+    assert "html_preview" not in blocked["suggested"]
+    assert "html_render" not in blocked["suggested"]
+
+    allowed = qt.remind(receipt_id=rec["receipt_id"], store=store, prototype_shown=True)
+    assert allowed["refused"] is False
+    assert "html_preview" not in allowed["reminder"]
+    assert "html_render" not in allowed["reminder"]
+
+    # lint_reminder rejects raw developer/tool instructions leaking into visible text.
+    leaked = allowed["reminder"] + "\nPrototype: show the phone-width interactive prototype inline in this thread (html_preview ~390px + html_render)."
+    leak_codes = {f["code"] for f in qt.lint_reminder(leaked, brief, require_prototype=True, prototype_shown=True)}
+    assert "developer_instructions_in_user_reply" in leak_codes, leak_codes
+    assert qt.lint_reminder(allowed["reminder"], brief, require_prototype=True, prototype_shown=True) == []
+    # Standalone lint_reminder flags missing prototype when omitted (None).
+    assert any(
+        f["code"] == "missing_ux_prototype"
+        for f in qt.lint_reminder(allowed["reminder"], brief, require_prototype=True, prototype_shown=None)
+    )
+    # Standalone future-only ask without brief is flagged.
+    fut_codes = {f["code"] for f in qt.lint_reminder(
+        "Next week we will test the new navigation with 12 participants. Ready to pick Combine or Separate?", None
+    )}
+    assert "future_only_evidence" in fut_codes, fut_codes
+    # Plain developer status stays quiet even if it mentions html_preview.
+    assert qt.lint_reminder("Fixed html_preview bug; 799 passed", None) == []
+    # Contractions and standalone future plans without brief are flagged (#4991 review round 1).
+    for fut in (
+        "We'll test the new navigation with 12 participants. Ready to pick Combine or Separate?",
+        "We plan to test the new navigation with 12 participants. Ready to pick Combine or Separate?",
+        "Next week we're running a navigation test. Ready to pick Combine or Separate?",
+    ):
+        fc = {f["code"] for f in qt.lint_reminder(fut, None)}
+        assert "future_only_evidence" in fc, (fut, fc)
+    # Non-research future follow-up in standalone ask is NOT flagged as future_only_evidence.
+    follow_up_codes = {f["code"] for f in qt.lint_reminder(
+        "Should Goals and Work share a tab? I recommend combining them because filters stay active. "
+        "I'll update the layout once you pick.", None
+    )}
+    assert "future_only_evidence" not in follow_up_codes, follow_up_codes
+
+
+def test_4991_review_r1_contractions_generic_overlap_morphology_mixed_and_brief_leak(tmp_path):
+    # 1. Future contractions ("We'll ...", "We're going to ...") refused as future_only_evidence.
+    for fut_ev in (
+        "No prior tab decision was found. We'll test the new navigation with 12 participants "
+        "to see whether anyone loses their place.",
+        "No prior tab decision was found. We'll gather 12 navigation responses before finalizing.",
+        "No prior tab decision was found. We're going to gather 12 navigation responses.",
+    ):
+        b = _reminder_brief_4979()
+        b["research_and_contradiction_check"] = fut_ev
+        b["why_human"] = "Choosing whether navigation speed matters more than filter continuity is your product tradeoff."
+        c1 = _FakeT3Client()
+        r1 = qt.submit_brief(b, route="HUMAN_APPROVAL",
+                             store=_store(tmp_path / f"r1-{hash(fut_ev) & 0xffff}"),
+                             t3_client=c1, prototype_shown=True)
+        assert r1["refused"] is True and c1.calls == [], (fut_ev, r1)
+        assert "future_only_evidence" in {f["code"] for f in r1["exact_failures"]}, (fut_ev, r1)
+
+    # 2. Single generic word ("stopped work") must NOT bypass unrelated_research_evidence.
+    b_gen = dict(b)
+    b_gen["research_and_contradiction_check"] = (
+        "No prior tab decision was found. In the warehouse audit, 9 of 12 printers stopped work "
+        "during the December holiday shift."
+    )
+    c2 = _FakeT3Client()
+    r2 = qt.submit_brief(b_gen, route="HUMAN_APPROVAL", store=_store(tmp_path / "r2"), t3_client=c2, prototype_shown=True)
+    assert r2["refused"] is True and c2.calls == [], r2
+    assert "unrelated_research_evidence" in {f["code"] for f in r2["exact_failures"]}, r2
+
+    # 3. Morphological variants (merge/merging, pin/pinning, bury/buried, lose/lost) match cleanly.
+    b_morph = {
+        "title": "Combine the two views into one screen?",
+        "gate_type": "decision",
+        "context": "People lose their place while moving between views.",
+        "options": [
+            {"label": "Option 1: Merge", "description": "Merge the views together",
+             "analysis": "Lower switch complexity but denser screen layout."},
+            {"label": "Option 2: Separate", "description": "Keep two separate views",
+             "analysis": "Simpler screen layout but more switching."},
+        ],
+        "research_and_contradiction_check": (
+            "No prior layout decision applies. Usability study with 12 participants measured "
+            "merging cut navigation errors by 40%."
+        ),
+        "recommendation": "Option 1: Merge, because switching less helps people finish.",
+        "why_human": "Trading layout density against switch complexity is a UX preference.",
+    }
+    r3 = qt.submit_brief(b_morph, route="HUMAN_APPROVAL", store=_store(tmp_path / "r3"), prototype_shown=True)
+    assert r3["refused"] is False, r3
+    assert qt._normalize_topic_stem("pinning") == qt._normalize_topic_stem("pin")
+    assert qt._normalize_topic_stem("buried") == qt._normalize_topic_stem("bury")
+    assert qt._normalize_topic_stem("navigating") == qt._normalize_topic_stem("navigation")
+    assert qt._normalize_topic_stem("lost") == qt._normalize_topic_stem("lose")
+
+    # 4. Comma-joined completed + future clause and completed spec/observation using "will"/"expect to" PASS.
+    for valid_ev in (
+        "No prior tab decision applies. In the phone test, 3 of 5 people lost their place, and next week we will validate with 10 more.",
+        "No prior tab decision applies. In the phone test, 3 of 5 people lost their place, and we'll validate with 10 more.",
+        "No prior tab decision applies. In the phone test, 3 of 5 people lost their place, so we plan to validate with 10 more.",
+        "No prior tab decision applies. Apple HIG states that more than five phone tabs will crowd 390px touch targets.",
+        "No prior tab decision applies. In the phone test, 3 of 5 users said they expect to keep active filters when switching tabs.",
+    ):
+        bv = _reminder_brief_4979()
+        bv["research_and_contradiction_check"] = valid_ev
+        bv["why_human"] = "Balancing thumb reach against filter continuity is your UX tradeoff."
+        rv = qt.submit_brief(bv, route="HUMAN_APPROVAL", store=_store(tmp_path / f"v-{hash(valid_ev) & 0xffff}"), prototype_shown=True)
+        assert rv["refused"] is False, (valid_ev, rv)
+
+    # 5. Raw developer/tool instructions inside brief prose are refused by lint_brief without pinning.
+    b_leak = _reminder_brief_4979()
+    b_leak["context"] = "Switching tabs resets the active filter. Run html_preview and html_render before deciding."
+    c5 = _FakeT3Client()
+    r5 = qt.submit_brief(b_leak, route="HUMAN_APPROVAL", store=_store(tmp_path / "r5"), t3_client=c5, prototype_shown=True)
+    assert r5["refused"] is True and c5.calls == [], r5
+    assert r5["human_gate_preserved"] is True and r5["return_to_agent"] is True
+    assert "developer_instructions_in_user_reply" in {f["code"] for f in r5["exact_failures"]}, r5
+
+
+def test_4991_review_r2_passive_future_and_prior_check_adjacency(tmp_path):
+    # Passive/attributive future plans are prospective, not completed findings (#4991 item 2).
+    for idx, future_ev in enumerate((
+        "No prior tab decision applies. A navigation study with 12 participants is planned "
+        "for January to measure lost place.",
+        "No prior tab decision applies. A navigation study with 12 participants is scheduled "
+        "for Q1 to measure lost place.",
+    )):
+        b = _reminder_brief_4979()
+        b["research_and_contradiction_check"] = future_ev
+        b["why_human"] = ("Choosing whether navigation speed matters more than filter "
+                          "continuity is your product tradeoff.")
+        ev = qt.evaluate_research_substance(future_ev, b)
+        assert ev["future_only"] is True and ev["has_completed_evidence"] is False, (future_ev, ev)
+        c = _FakeT3Client()
+        r = qt.submit_brief(b, route="HUMAN_APPROVAL", store=_store(tmp_path / f"pf-{idx}"),
+                            t3_client=c, prototype_shown=True)
+        assert r["refused"] is True and c.calls == [], r
+        assert "future_only_evidence" in {f["code"] for f in r["exact_failures"]}, r
+
+    # Prior-decision target and outcome in adjacent clauses counts again (no same-clause
+    # regression), while a prospective prior-decision check still does not count.
+    ok_ev = ("Checked prior decisions. None apply. In the phone test, 3 of 5 people lost "
+             "their place when switching tabs.")
+    ev = qt.evaluate_research_substance(ok_ev, _reminder_brief_4979())
+    assert ev["has_prior_decision_check"] is True and ev["has_checkable_evidence"] is True, ev
+    b_ok = _reminder_brief_4979()
+    b_ok["research_and_contradiction_check"] = ok_ev
+    b_ok["why_human"] = "Balancing thumb reach against filter continuity is your UX tradeoff."
+    r_ok = qt.submit_brief(b_ok, route="HUMAN_APPROVAL", store=_store(tmp_path / "ok"),
+                           t3_client=_FakeT3Client(), prototype_shown=True)
+    assert r_ok["refused"] is False, r_ok
+    bad = qt.evaluate_research_substance(
+        "Next week we will check prior decisions. In the phone test, 3 of 5 people lost their place.",
+        _reminder_brief_4979(),
+    )
+    assert bad["has_prior_decision_check"] is False, bad
+
+
+def test_4991_review_r2_round2_future_phrasings_relevance_and_leak(tmp_path):
+    # Present/progressive future phrasings for a planned study must still be prospective.
+    for future_ev in (
+        "No prior tab decision applies. A navigation study with 12 participants runs in January to measure lost place.",
+        "No prior tab decision applies. A navigation study with 12 participants is due in January.",
+        "No prior tab decision applies. A navigation study is pending for January to measure lost place.",
+        "No prior tab decision applies. A navigation study is underway in January.",
+        "No prior tab decision applies. We are launching a study with 12 participants in January to measure lost place.",
+    ):
+        ev = qt.evaluate_research_substance(future_ev, _reminder_brief_4979())
+        assert ev["future_only"] is True and ev["has_completed_evidence"] is False, (future_ev, ev)
+    b_fut = _reminder_brief_4979()
+    b_fut["research_and_contradiction_check"] = (
+        "No prior tab decision applies. A navigation study with 12 participants runs in January to measure lost place."
+    )
+    b_fut["why_human"] = "Choosing whether navigation speed matters more than filter continuity is your product tradeoff."
+    c_fut = _FakeT3Client()
+    r_fut = qt.submit_brief(b_fut, route="HUMAN_APPROVAL", store=_store(tmp_path / "fut"),
+                            t3_client=c_fut, prototype_shown=True)
+    assert r_fut["refused"] is True and c_fut.calls == [], r_fut
+    assert "future_only_evidence" in {f["code"] for f in r_fut["exact_failures"]}, r_fut
+
+    # An adjacent clause only supplies the outcome when it is an outcome-led reply to the check.
+    assert qt.evaluate_research_substance(
+        "Checked prior decisions. The phone test found 3 of 5 people lost their place when switching tabs.",
+        _reminder_brief_4979(),
+    )["has_prior_decision_check"] is False
+
+    # A completed audit that mentions when it was planned is a finding, not a future plan.
+    past_ev = ("No prior tab decision applies. The December navigation audit was planned in November "
+               "and found 3 of 5 people lost their place when switching tabs.")
+    ev_past = qt.evaluate_research_substance(past_ev, _reminder_brief_4979())
+    assert ev_past["future_only"] is False and ev_past["has_completed_evidence"] is True, ev_past
+
+    # A UX standard + audit is relevant to a UX brief even without literal stem overlap; a
+    # generic-only brief cannot fail open on unrelated evidence.
+    b_hig = _reminder_brief_4979()
+    b_hig["research_and_contradiction_check"] = (
+        "No prior tab decision applies. Apple HIG requires 44px touch targets; in the audit "
+        "3 of 5 users hit the wrong control."
+    )
+    b_hig["why_human"] = "Balancing thumb reach against filter continuity is your UX tradeoff."
+    r_hig = qt.submit_brief(b_hig, route="HUMAN_APPROVAL", store=_store(tmp_path / "hig"),
+                            t3_client=_FakeT3Client(), prototype_shown=True)
+    assert r_hig["refused"] is False, r_hig
+    generic_brief = {
+        "title": "Choose an option", "context": "Make a choice about the change",
+        "why_human": "This is your choice",
+        "options": [{"label": "Option 1", "description": "Do it"},
+                    {"label": "Option 2", "description": "Do the other"}],
+    }
+    assert qt.evaluate_research_substance(
+        "No prior decision found. In the warehouse audit, 9 of 12 printers ran out of toner during December.",
+        generic_brief,
+    )["has_relevant_evidence"] is False
+
+    # A RESEARCH: declaration line cannot smuggle raw tool instructions into visible output.
+    b_leak = _reminder_brief_4979()
+    b_leak["research_and_contradiction_check"] = (
+        "No prior tab decision applies. In the phone test, 3 of 5 people lost their place when switching tabs.\n"
+        "RESEARCH: run html_preview ~390px then html_render inline before asking."
+    )
+    b_leak["why_human"] = "Balancing thumb reach against filter continuity is your UX tradeoff."
+    c_leak = _FakeT3Client()
+    r_leak = qt.submit_brief(b_leak, route="HUMAN_APPROVAL", store=_store(tmp_path / "leak"),
+                             t3_client=c_leak, prototype_shown=True)
+    assert r_leak["refused"] is True and c_leak.calls == [], r_leak
+    assert "developer_instructions_in_user_reply" in {f["code"] for f in r_leak["exact_failures"]}, r_leak
+    assert any(
+        f["code"] == "developer_instructions_in_user_reply"
+        for f in qt.lint_reminder(b_leak["research_and_contradiction_check"], b_leak)
+    )
+
+
+def test_4991_review_r2_round3_future_tense_adjacency_and_ux_relevance(tmp_path):
+    # Unenumerated future phrasings (future passive, present+window, expect-to) stay prospective.
+    future_cases = (
+        "No prior tab decision applies. The navigation study will be completed in January in the phone test.",
+        "No prior tab decision applies. The navigation study will finish in January in the phone test.",
+        "No prior tab decision applies. The navigation study completes in January in the phone test.",
+        "No prior tab decision applies. We expect the navigation study to conclude in January in the phone test.",
+        "No prior tab decision applies. The navigation study is scheduled for Q1 and will be completed in the phone test.",
+        "No prior tab decision applies. A navigation study is planned for January and results will be reported in February in the phone test.",
+    )
+    for future_ev in future_cases:
+        ev = qt.evaluate_research_substance(future_ev, _reminder_brief_4979())
+        assert ev["future_only"] is True and ev["has_completed_evidence"] is False, (future_ev, ev)
+    b_fut = _reminder_brief_4979()
+    b_fut["research_and_contradiction_check"] = future_cases[0]
+    b_fut["why_human"] = "Choosing whether navigation speed matters more than filter continuity is your product tradeoff."
+    c_fut = _FakeT3Client()
+    r_fut = qt.submit_brief(b_fut, route="HUMAN_APPROVAL", store=_store(tmp_path / "fut"),
+                            t3_client=c_fut, prototype_shown=True)
+    assert r_fut["refused"] is True and c_fut.calls == [], r_fut
+    assert "future_only_evidence" in {f["code"] for f in r_fut["exact_failures"]}, r_fut
+
+    # Completed audits that mention a past plan or share a sentence with a future step still pass.
+    for done_ev in (
+        "No prior tab decision applies. The December navigation audit was planned in November and cut lost-place errors by 40% in the phone test.",
+        "No prior tab decision applies. In the phone test, 3 of 5 people lost their place, and we are launching a study in January to validate.",
+    ):
+        ev = qt.evaluate_research_substance(done_ev, _reminder_brief_4979())
+        assert ev["future_only"] is False and ev["has_completed_evidence"] is True, (done_ev, ev)
+
+    # An adjacent outcome-led clause counts; an evidence sentence with a pronoun does not.
+    assert qt.evaluate_research_substance(
+        "Checked prior decisions. It found 3 of 5 people lost their place when switching tabs.",
+        _reminder_brief_4979(),
+    )["has_prior_decision_check"] is False
+    assert qt.evaluate_research_substance(
+        "Checked prior decisions. None apply. In the phone test, 3 of 5 people lost their place when switching tabs.",
+        _reminder_brief_4979(),
+    )["has_prior_decision_check"] is True
+
+    # UX-standard evidence is relevant only when the finding itself is about a UX surface.
+    b_hig = _reminder_brief_4979()
+    b_hig["research_and_contradiction_check"] = (
+        "No prior tab decision applies. Apple HIG requires 44px touch targets; in the audit "
+        "3 of 5 users hit the wrong control."
+    )
+    assert qt.evaluate_research_substance(
+        b_hig["research_and_contradiction_check"], b_hig
+    )["has_relevant_evidence"] is True
+    b_hig_bad = _reminder_brief_4979()
+    b_hig_bad["research_and_contradiction_check"] = (
+        "No prior tab decision applies. Apple HIG requires 44px touch targets; in the warehouse "
+        "audit 9 of 12 printers ran out of toner during the December holiday shift."
+    )
+    assert qt.evaluate_research_substance(
+        b_hig_bad["research_and_contradiction_check"], b_hig_bad
+    )["has_relevant_evidence"] is False
+
+
+def test_4991_review_r4_structural_realis_and_ux_evidence(tmp_path):
+    # 1. Past-passive future plans refuse without pinning (future_only_evidence).
+    for idx, future_ev in enumerate((
+        "No prior tab decision applies. A navigation study with 12 participants was scheduled for Q1 to measure lost place.",
+        "No prior tab decision applies. A navigation study with 12 participants was planned for January to measure lost place.",
+        "No prior tab decision applies. A navigation study with 12 participants was proposed for January to measure lost place.",
+        "No prior tab decision applies. A navigation study with 12 participants is expected to conclude in January.",
+        "No prior tab decision applies. 12 phone navigation participants and 2 facilitators will test tabs next week.",
+        "No prior tab decision applies. A navigation study with 12 participants and we will test next week.",
+    )):
+        b = _reminder_brief_4979()
+        b["research_and_contradiction_check"] = future_ev
+        b["why_human"] = "Choosing whether navigation speed matters more than filter continuity is your product tradeoff."
+        c = _FakeT3Client()
+        r = qt.submit_brief(b, route="HUMAN_APPROVAL", store=_store(tmp_path / f"r4-fut-{idx}"),
+                            t3_client=c, prototype_shown=True)
+        assert r["refused"] is True and c.calls == [], (future_ev, r)
+        assert "future_only_evidence" in {f["code"] for f in r["exact_failures"]}, (future_ev, r)
+
+    # 2. Completed audits with adverb/past-perfect plan background, past-tense aim, report noun,
+    # and past-tense "was expected" all pass cleanly.
+    rep_ev = "No prior tab decision applies. The navigation audit report in #123 shows 3 of 5 people lost their place in the phone test."
+    rep_res = qt.evaluate_research_substance(rep_ev, _reminder_brief_4979())
+    assert rep_res["future_only"] is False and rep_res["has_completed_evidence"] is True, rep_res
+    for idx, done_ev in enumerate((
+        "No prior tab decision applies. The December navigation audit was initially planned in November and found 3 of 5 people lost their place in the phone test.",
+        "No prior tab decision applies. The December navigation audit had been planned in November and found 3 of 5 people lost their place in the phone test.",
+        "No prior tab decision applies. The December navigation audit aimed to check tab switching and found 3 of 5 people lost their place in the phone test.",
+        "No prior tab decision applies. The navigation audit report (December tab study) shows 3 of 5 people lost their place in the phone test.",
+        "No prior tab decision applies. In the phone test, 3 of 5 people lost their place, which was expected with nested tabs.",
+    )):
+        b = _reminder_brief_4979()
+        b["research_and_contradiction_check"] = done_ev
+        b["why_human"] = "Balancing thumb reach against filter continuity is your UX tradeoff."
+        c = _FakeT3Client()
+        r = qt.submit_brief(b, route="HUMAN_APPROVAL", store=_store(tmp_path / f"r4-done-{idx}"),
+                            t3_client=c, prototype_shown=True)
+        assert r["refused"] is False, (done_ev, r)
+
+    # 3. Coordinated future + unrelated finding refuses with unrelated_research_evidence
+    # (future topic words cannot poison relevance).
+    b_poison = _reminder_brief_4979()
+    b_poison["research_and_contradiction_check"] = (
+        "No prior tab decision applies. Next week we will test phone tabs and the warehouse "
+        "audit found 9 of 12 printers ran out of toner."
+    )
+    b_poison["why_human"] = "Choosing whether navigation speed matters more than filter continuity is your product tradeoff."
+    c_poison = _FakeT3Client()
+    r_poison = qt.submit_brief(b_poison, route="HUMAN_APPROVAL", store=_store(tmp_path / "r4-poison"),
+                               t3_client=c_poison, prototype_shown=True)
+    assert r_poison["refused"] is True and c_poison.calls == [], r_poison
+    assert "unrelated_research_evidence" in {f["code"] for f in r_poison["exact_failures"]}, r_poison
+
+    # 4. WCAG + prototype test UX finding passes cleanly.
+    b_wcag = _reminder_brief_4979()
+    b_wcag["research_and_contradiction_check"] = (
+        "No prior tab decision applies. WCAG 2.2 requires 4.5:1 contrast; in our prototype "
+        "test 8 of 12 users misread the price."
+    )
+    b_wcag["why_human"] = "Balancing contrast clarity against visual density is your UX tradeoff."
+    r_wcag = qt.submit_brief(b_wcag, route="HUMAN_APPROVAL", store=_store(tmp_path / "r4-wcag"),
+                             t3_client=_FakeT3Client(), prototype_shown=True)
+    assert r_wcag["refused"] is False, r_wcag
+
+    # 5. Adjacent decision outcome with matched / did not passes.
+    for adj_ev in (
+        "Checked prior decisions. They matched our tab design. In the phone test, 3 of 5 people lost their place.",
+        "Checked prior decisions. They did not apply. In the phone test, 3 of 5 people lost their place.",
+    ):
+        assert qt.evaluate_research_substance(adj_ev, _reminder_brief_4979())["has_prior_decision_check"] is True, adj_ev
