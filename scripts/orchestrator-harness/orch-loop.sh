@@ -5721,9 +5721,18 @@ claim_selection_verdict() {
   esac
   # rc 1: a live lease. Ask whose, with BOTH probes abstaining toward BLOCKING:
   # a sentinel or unanswerable host name is not an identity, so it cannot prove "this is mine".
+  # ⛔ A T3 THREAD OWNER IS NEVER "own-free" (agent-infra#4995): it is a non-PID lease held by a
+  # headed T3 thread, not by a Pi process these local probes can see, so `host == me` must not
+  # hand the PR to a background Pi worker. Treat it as HELD like a peer's window — but ONLY when the
+  # verdict is claim-held; an unparseable-lease abstention keeps its own named word.
+  case "${CLAIM_SEL_VERDICT}:${CLAIM_SNAPSHOT_OWNER:-}" in
+    claim-held:*":t3:"*)
+      CLAIM_SEL_VERDICT="claim-held"; CLAIM_SEL_WHY="held by T3 thread ${CLAIM_SNAPSHOT_OWNER:-?} (non-PID owner — no local process probe; SKIP)"
+      return 1 ;;
+  esac
   host="${CLAIM_SNAPSHOT_OWNER%%:*}"
   me="$(_this_host)"
-  if [ -n "$host" ] && [ -n "$me" ] && [ "$host" = "$me" ]; then
+  if [ "${CLAIM_SEL_VERDICT:-}" = "claim-held" ] && [ -n "$host" ] && [ -n "$me" ] && [ "$host" = "$me" ]; then
     CLAIM_SEL_VERDICT="claim-own"; CLAIM_SEL_WHY="this box's own claim (${CLAIM_SNAPSHOT_OWNER:-?}) — only a live process proves work"
     return 0
   fi

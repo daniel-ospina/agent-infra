@@ -1167,6 +1167,8 @@ def _claim_fleet(tmp_path):
         d = tmp_path / name
         _git("clone", "-q", str(origin), str(d), cwd=tmp_path)
         _git("checkout", "-q", head, cwd=d)
+        _git("config", "user.email", "t@t", cwd=d)
+        _git("config", "user.name", "t", cwd=d)
         boxes[name] = d
     return origin, head, boxes["boxa"], boxes["boxb"]
 
@@ -1707,6 +1709,9 @@ def test_the_claim_verdict_mapping_covers_the_published_tokens(monkeypatch):
     assert tok(stale="1") == "claims-unreadable"          # too old to expose claim_acquire
     assert tok(result=live_own) == "claim-held"
     assert tok(hresult=live_foreign) == "holder-on-foreign-box"
+    assert tok(result="held by boxB:t3:thread-abc until 9999999999 (100s left; held-by-live)") == "claim-held"
+    assert tok(hresult="held by boxA:t3:thread-abc until 9999999999 (100s left; held-by-live)") \
+        == "holder-on-foreign-box"
     assert tok(result="held by ? until 9999999999 (x; held-by-live)") == "claim-owner-unparseable"
     assert tok(result="held by boxA:9 (no parseable lease -- held-by-unreadable-lease; ...)") \
         == "claim-holder-unverifiable"
@@ -1717,6 +1722,29 @@ def test_the_claim_verdict_mapping_covers_the_published_tokens(monkeypatch):
     assert tok(result="something this reader has never seen") == "claim-holder-unverifiable"
     # …and the acquiring answer is NOT a refusal.
     assert tok(rc="0") == ""
+
+
+def test_a_T3_owned_claim_blocks_pr_doctor_as_a_live_holder(monkeypatch, tmp_path):
+    """#4995: a T3 thread's non-PID claim reads as a live holder, never as an orphaned PID."""
+    origin, head, boxa, boxb = _claim_fleet(tmp_path)
+    empty_tree = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
+    msg = "claim owner=boxA:t3:thread-abc lease_until=%d nonce=1" % (int(time.time()) + 3600)
+    sha = subprocess.run(["git", "-C", str(boxa), "commit-tree", empty_tree, "-m", msg],
+                         capture_output=True, text=True, check=True).stdout.strip()
+    ref = "refs/claims/77-%s" % head[:12]
+    _git("push", "-q", str(origin), "%s:%s" % (sha, ref), cwd=boxa)
+    pr_ = _pr(77, head=head)
+    monkeypatch.setattr(pr, "pr_claim_gate", _REAL_CLAIM_GATE)
+    monkeypatch.setattr(pr, "log", lambda m: None)
+    _as_box(monkeypatch, boxb, tmp_path, "boxB")
+    hold, commit = _REAL_CLAIM_GATE(pr_)
+    assert hold is not None and commit == "", (hold, commit)
+    assert pr.claim_hold_token(hold) == "holder-on-foreign-box", hold
+    assert "boxA:t3:thread-abc" in str(hold), hold
+    _as_box(monkeypatch, boxa, tmp_path, "boxA")
+    hold2, _ = _REAL_CLAIM_GATE(pr_)
+    assert hold2 is not None, hold2
+    assert pr.claim_hold_token(hold2) == "claim-held", hold2
 
 
 def test_a_peer_held_head_does_not_refuse_the_pass(monkeypatch):

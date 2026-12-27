@@ -173,8 +173,8 @@ the scheduled report listed `lanes=22` and the live `fix-<pr>` lane was not amon
 a controller read the empty session grep as CLEAN over a live writer.
 
 The fourth input is the **ref-claim registry** (§7): `refs/claims/<pr>-<sha12>`, a durable
-root commit whose message carries `owner=<host>:<pid>` and `lease_until=<digits>`, written by
-`scripts/orchestrator-harness/claims.sh`. It answers *"which lanes exist at all?"* — the
+root commit whose message carries `owner=<host>:<pid>` (or the non-PID T3 owner `<host>:t3:<id>`,
+agent-infra#4995) and `lease_until=<digits>`, written by `scripts/orchestrator-harness/claims.sh`. It answers *"which lanes exist at all?"* — the
 population question — where the other three answer the *state* question. It is consulted
 **only** where the session ladder had nothing to go on (§4), so it can never override session
 evidence, and **every claim verdict is `unknown`**: a claim asserts **ownership** (a declared
@@ -763,7 +763,9 @@ A reader must not trust two contracts for one rule. Concretely:
 
 **What it is.** `scripts/orchestrator-harness/claims.sh` pushes an atomic git ref per PR head —
 `refs/claims/<pr>-<sha12>` — whose root commit's message is the payload:
-`claim owner=<host>:<pid> lease_until=<unix-seconds> nonce=…`. The ref is the **compare-and-swap**:
+`claim owner=<host>:<pid> lease_until=<unix-seconds> nonce=…`. A T3 Code thread lease uses the
+non-PID owner `<host>:t3:<id>` (agent-infra#4995); it is never judged as a dead local PID, so its
+TTL or its owner's fenced release/renew is the only expiry. The ref is the **compare-and-swap**:
 creating it is one atomic push, so two boxes racing the same PR head cannot both win, and the
 record survives the process that made it.
 

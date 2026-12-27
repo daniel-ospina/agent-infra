@@ -18,6 +18,9 @@ another module's answer**, and where a module cannot answer the tool's own signa
     fleet.census          a repo-parameterised census: P0/P1 open·with-PR·NONE + box capacity, timestamped
     pr.queue              per-PR actions (15 answers), mapped to the issue's 6 classes as a VIEW
     claim.check           the ref-claim registry: abstention vocabulary ONLY, never freedom
+    claim.acquire         CAS-acquire refs/claims/<key> as a T3 non-PID owner
+    claim.renew           owner+commit-fenced renewal of a T3 claim
+    claim.release         owner+commit-fenced release of a T3 claim
     lane.dispatch         launch one lane; typed refusals, never stderr prose
     box.exec              {rc, stdout, stderr, timed_out, truncated, outcome} over `cmux vm exec`,
                           argv-only, allowlisted — and a LINK REFUSAL is `CHANNEL-REFUSED` +
@@ -122,6 +125,7 @@ WRAPPED: Tuple[Tuple[str, str, str, str], ...] = (
     ("box_status", "ORCH_MCP_BOX_STATUS", "scripts/orchestrator-harness/box-status.sh", "bash"),
     ("pr_state", "ORCH_MCP_PR_STATE", "tools/fleet/pr_state.py", "python"),
     ("claim_lanes", "ORCH_MCP_CLAIM_LANES", "tools/fleet/claim_lanes.py", "python"),
+    ("claims", "ORCH_MCP_CLAIMS", "scripts/orchestrator-harness/claims.sh", "bash"),
     ("liveness", "ORCH_MCP_LIVENESS", "tools/fleet/liveness.py", "python"),
     ("orphan_reap", "ORCH_MCP_ORPHAN_REAP", "scripts/orphan-reap.py", "python"),
     ("nonblocking_dispatch", "ORCH_MCP_DISPATCH",
@@ -161,10 +165,8 @@ TOOLS: List[Dict[str, Any]] = [
     {
         "name": "lane.list",
         "description": (
-            "Every lane with a STATE RECORD: RUNNING | DONE | FAILED | EXPIRED (derived from lease). "
-            "`liveness:true` adds decision-tree verdict; `pool:true` adds `pi` processes; `tree:true` "
-            "includes children. Unreadable registry is UNMEASURED(<cmd>+<error>), never empty. "
-            "Read-only."
+            "Lanes with state records (RUNNING|DONE|FAILED|EXPIRED); liveness/pool/tree add axes; "
+            "unreadable is UNMEASURED, never empty. Read-only."
         ),
         "inputSchema": {
             "type": "object",
@@ -186,9 +188,7 @@ TOOLS: List[Dict[str, Any]] = [
     },
     {
         "name": "lane.show",
-        "description": (
-            "One lane's state record (+options); missing id is NOT-FOUND, a lookup outcome. Read-only."
-        ),
+        "description": "One lane's state record; missing id is NOT-FOUND. Read-only.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -206,9 +206,8 @@ TOOLS: List[Dict[str, Any]] = [
     {
         "name": "lane.artifact",
         "description": (
-            "One lane's work in progress: LAST ASSISTANT TURN (words axis, `lane-wip.py`) and optional "
-            "files axis (`lane-artifacts.sh`). 'none written' is a value, not an error; unreadable is "
-            "UNMEASURED. Also reads LANE-DONE. Read-only."
+            "One lane's WIP: last assistant turn (words) + artifact files; none written is a value, "
+            "not an error; unreadable is UNMEASURED. Read-only."
         ),
         "inputSchema": {
             "type": "object",
@@ -228,9 +227,8 @@ TOOLS: List[Dict[str, Any]] = [
     {
         "name": "fleet.census",
         "description": (
-            "Repo-parameterised census: P0/P1 open·with-PR·NONE per repo plus box capacity and "
-            "harness identity. Every figure carries measured_at, age_m and source; `platform` names "
-            "which capacity calibration applies (macOS laptop vs Linux cell). Read-only."
+            "Repo census: P0/P1 open/with-PR/NONE + box capacity, timestamped; every figure carries "
+            "measured_at and source. Read-only."
         ),
         "inputSchema": {
             "type": "object",
@@ -247,9 +245,8 @@ TOOLS: List[Dict[str, Any]] = [
     {
         "name": "pr.queue",
         "description": (
-            "The PR queue for one repo: `pr_state.py`'s 15 actions, head-bound attestation fidelity, "
-            "and the 6 classes as a VIEW (`class`), never a replacement. An unreadable board is "
-            "UNMEASURED, never an empty queue. Read-only."
+            "PR queue (pr_state.py): 15 actions, attestation fidelity, 6-class view; unreadable board "
+            "is UNMEASURED, never an empty queue. Read-only."
         ),
         "inputSchema": {
             "type": "object",
@@ -267,9 +264,8 @@ TOOLS: List[Dict[str, Any]] = [
     {
         "name": "claim.check",
         "description": (
-            "The ref-claim registry for an issue, PR or head sha. EVERY VERDICT IS AN ABSTENTION: a "
-            "claim asserts a declared OWNERSHIP window, never liveness; absent is HEAD-scoped and "
-            "NEVER freedom. `readable:false` means unreadable. Read-only."
+            "Ref-claim registry for issue/PR/head: every verdict is an abstention, never freedom; "
+            "`readable:false` means unreadable; `repo` is a checkout or owner/name. Read-only."
         ),
         "inputSchema": {
             "type": "object",
@@ -277,19 +273,72 @@ TOOLS: List[Dict[str, Any]] = [
                 "issue": {"type": "integer", "description": "the issue number"},
                 "pr": {"type": "integer", "description": "the PR number"},
                 "sha": {"type": "string", "description": "the head sha (12 chars used as the key)"},
-                "repo": {"type": "string", "description": "a git checkout whose origin is read"},
+                "repo": {"type": "string", "description": "a git checkout whose origin is read, or owner/name"},
             },
             "additionalProperties": False,
         },
         "annotations": dict(_READ),
     },
     {
+        "name": "claim.acquire",
+        "description": "Acquire refs/claims/<key> as <host>:t3:<id> (CAS). MUTATING.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "repo": {"type": "string"},
+                "key": {"type": "string"},
+                "thread_id": {"type": "string"},
+                "owner_id": {"type": "string"},
+                "ttl": {"type": "integer"},
+            },
+            "required": ["repo", "key"],
+            "additionalProperties": False,
+        },
+        "annotations": {"readOnlyHint": False, "destructiveHint": False,
+                        "idempotentHint": False, "openWorldHint": True},
+    },
+    {
+        "name": "claim.renew",
+        "description": "Renew refs/claims/<key> fenced on owner+commit. MUTATING.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "repo": {"type": "string"},
+                "key": {"type": "string"},
+                "commit": {"type": "string"},
+                "thread_id": {"type": "string"},
+                "owner_id": {"type": "string"},
+                "ttl": {"type": "integer"},
+            },
+            "required": ["repo", "key", "commit"],
+            "additionalProperties": False,
+        },
+        "annotations": {"readOnlyHint": False, "destructiveHint": False,
+                        "idempotentHint": False, "openWorldHint": True},
+    },
+    {
+        "name": "claim.release",
+        "description": "Release refs/claims/<key> fenced on owner+commit. MUTATING.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "repo": {"type": "string"},
+                "key": {"type": "string"},
+                "commit": {"type": "string"},
+                "thread_id": {"type": "string"},
+                "owner_id": {"type": "string"},
+            },
+            "required": ["repo", "key", "commit"],
+            "additionalProperties": False,
+        },
+        "annotations": {"readOnlyHint": False, "destructiveHint": False,
+                        "idempotentHint": False, "openWorldHint": True},
+    },
+    {
         "name": "lane.dispatch",
         "description": (
-            "Launch ONE lane via `nonblocking-dispatch.sh` (load gate, watchdog and walltime belong to "
-            "the launcher). REFUSALS ARE TYPED (80 brief, 73 fork, 77 disk, 75 load, 74 land backlog, "
-            "78 cannot-verify, 72 repo target, plus no-pid/branch-exists); AMBIGUOUS carries "
-            "retry_safe:false. Reads pid from the `.pid` file. MUTATING."
+            "Launch ONE lane via nonblocking-dispatch.sh; typed refusals, ambiguous retry_safe:false, "
+            "pid from .pid. MUTATING."
         ),
         "inputSchema": {
             "type": "object",
@@ -319,11 +368,8 @@ TOOLS: List[Dict[str, Any]] = [
     {
         "name": "box.exec",
         "description": (
-            "Run ONE allowlisted command over `cmux vm exec`; returns {rc, stdout, stderr, timed_out, "
-            "truncated, outcome}. `argv` IS AN ARRAY — no shell string; non-allowlisted is a TYPED "
-            "REFUSAL. timed_out/truncated are CHANNEL facts. Link refusal is outcome CHANNEL-REFUSED "
-            "+ channel_refused plus fail_open. Branch on `outcome`, read `refused`/`unmeasured` "
-            "first, NEVER on `rc` alone. MUTATING."
+            "Run ONE allowlisted command over cmux vm exec; argv is an ARRAY (no shell string); "
+            "typed refusals; branch on outcome, read refused/unmeasured first, never rc alone. MUTATING."
         ),
         "inputSchema": {
             "type": "object",
@@ -343,10 +389,8 @@ TOOLS: List[Dict[str, Any]] = [
     {
         "name": "pr.review_record",
         "description": (
-            "Where a PR's review record stands: current | stale | absent and the bound head, from "
-            "`record-review.sh --check-carry`. Seven verdicts keep their names (carry-patch = "
-            "RE-RECORD; nodigest/unreadable = RETRY). Step 1 of the landing contract; NEVER a "
-            "substitute for fresh review. Read-only."
+            "PR review record: current|stale|absent + bound head + next action; never a substitute for "
+            "fresh review. Read-only."
         ),
         "inputSchema": {
             "type": "object",
@@ -363,9 +407,8 @@ TOOLS: List[Dict[str, Any]] = [
     {
         "name": "pr.closure_audit",
         "description": (
-            "What a merge ACTUALLY closed: `gh pr view --json closingIssuesReferences` vs each issue's "
-            "live state (closed / mentioned-but-open / still-open). ⛔ A `#N` MENTION is NOT a closure, "
-            "and ancestry is not evidence (squash merges). Read-only."
+            "What a merge ACTUALLY closed vs merely mentioned; a `#N` mention is NOT a closure. "
+            "Read-only."
         ),
         "inputSchema": {
             "type": "object",
@@ -381,7 +424,7 @@ TOOLS: List[Dict[str, Any]] = [
     {
         "name": "fleet.reminder",
         "description": (
-            "Durable reminder queue + timer lifecycle (set/list/cancel); delivery confirmed by turn boundary. MUTATING for set/cancel."
+            "Durable reminder queue: set/list/cancel; delivery confirmed by turn boundary. MUTATING."
         ),
         "inputSchema": {
             "type": "object",
@@ -403,7 +446,7 @@ TOOLS: List[Dict[str, Any]] = [
     {
         "name": "fleet.beat_checkpoint",
         "description": (
-            "Durable cycle record: read (report+verdict; ABSENT never HEALTHY) or write. MUTATING for write."
+            "Durable cycle record: read or write; ABSENT never HEALTHY. MUTATING for write."
         ),
         "inputSchema": {
             "type": "object",
@@ -448,7 +491,8 @@ TOOLS: List[Dict[str, Any]] = [
     {
         "name": "owner_question",
         "description": (
-            "Owner gate (#4897/#4979/#4988/#4991/#4983): triage|submit_brief|status|remind. Guards+JEV, completed relevant research, confirmed UX preview, shared Git CAS receipts via ORCH_QUESTION_RECEIPT_REMOTE with local cache/retry and three-valued lookup_status/coverage, DEGRADED_UNSCORED. MUTATING (remind read-only)."
+            "Owner gate: triage|submit_brief|status|remind; guards, research checks, receipts, "
+            "DEGRADED_UNSCORED; remind read-only. MUTATING."
         ),
         "inputSchema": {
             "type": "object",
@@ -498,6 +542,7 @@ MUTATING_TOOL_NAMES = frozenset(t["name"] for t in TOOLS if t["name"] not in REA
 # The surface the owner approved for Phase 2: 10 new names + the extended pair (§5.9).
 APPROVED_SURFACE = (
     "lane.list", "lane.show", "lane.artifact", "fleet.census", "pr.queue", "claim.check",
+    "claim.acquire", "claim.renew", "claim.release",
     "lane.dispatch", "box.exec", "pr.review_record", "pr.closure_audit", "fleet.reminder",
     "fleet.beat_checkpoint", "fleet.branch_watch", "owner_question",
 )
@@ -2015,6 +2060,110 @@ def _claim_check(mods: Modules, args: Dict[str, Any]) -> Tuple[bool, Dict[str, A
         return True, out
     out["nothing_established"] = ran.rc == 3
     return (not data.get("readable")), out
+
+
+CLAIM_KEY_RE = re.compile(
+    r"^(?:issue-[0-9]{1,12}|pr-[0-9]{1,12}|[0-9]{1,12}-[0-9a-fA-F]{12})\Z")
+CLAIM_OWNER_ID_RE = re.compile(r"^[A-Za-z0-9._:-]{1,200}\Z")
+CLAIM_COMMIT_RE = re.compile(r"^[0-9a-fA-F]{40}\Z")
+_CLAIM_CLI_KEYS = frozenset(("rc", "ref", "owner", "commit", "until", "result"))
+
+
+def _claim_kv(stdout: str) -> Optional[Dict[str, str]]:
+    out: Dict[str, str] = {}
+    for line in (stdout or "").splitlines():
+        if not line.strip():
+            continue
+        key, sep, val = line.partition("=")
+        key = key.strip()
+        if not sep or key not in _CLAIM_CLI_KEYS or key in out:
+            return None
+        out[key] = val
+    return out
+
+
+def _claim_write(mods: Modules, action: str, args: Dict[str, Any]) -> Tuple[bool, Dict[str, Any]]:
+    """Guard + argv wrapper for `claim.acquire` / `claim.renew` / `claim.release` (#4995).
+
+    Every T3-mutating call goes through claims.sh's positional CLI bridge: no shell string, no
+    interpolation, and the owner is always the non-PID `<host>:t3:<id>` form.
+    """
+    repo = args.get("repo")
+    key = args.get("key")
+    if not isinstance(repo, str) or not repo.strip() or any(ord(ch) < 32 for ch in repo):
+        return True, {"measured_at": _now(), "refused": "repo-required",
+                      "note": "pass `repo` as a git checkout path (no control characters)"}
+    if not isinstance(key, str) or not CLAIM_KEY_RE.match(key):
+        return True, {"measured_at": _now(), "refused": "usage", "key": key,
+                      "note": "key must be issue-<N>, pr-<N> or <pr>-<sha12>"}
+    tid = args.get("thread_id")
+    oid = args.get("owner_id")
+    if tid is not None and oid is not None:
+        return True, {"measured_at": _now(), "refused": "usage",
+                      "note": "pass only one of thread_id or owner_id"}
+    raw_owner = tid if tid is not None else oid
+    if raw_owner is None:
+        raw_owner = os.environ.get("T3CODE_THREAD_ID")
+    if not isinstance(raw_owner, str) or not raw_owner or not CLAIM_OWNER_ID_RE.match(raw_owner):
+        return True, {"measured_at": _now(), "refused": "owner-required",
+                      "note": "pass thread_id (or T3CODE_THREAD_ID/owner_id): T3 claims use "
+                              "<host>:t3:<thread_id>, never an ephemeral bridge PID"}
+    ttl = args.get("ttl")
+    if ttl is not None:
+        if isinstance(ttl, bool) or not isinstance(ttl, int) or ttl < 1 or ttl > 999999999:
+            return True, {"measured_at": _now(), "refused": "usage", "ttl": ttl,
+                          "note": "ttl must be an integer in [1, 999999999]"}
+    commit = ""
+    if action in ("renew", "release"):
+        raw_commit = args.get("commit")
+        if not isinstance(raw_commit, str) or not CLAIM_COMMIT_RE.match(raw_commit):
+            return True, {"measured_at": _now(), "refused": "usage", "commit": raw_commit,
+                          "note": "commit must be the 40-hex claim commit from acquire/renew"}
+        commit = raw_commit.lower()
+    if action == "acquire":
+        argv = ["__mcp-claim-acquire", repo, key, raw_owner, "" if ttl is None else str(ttl)]
+    elif action == "renew":
+        argv = ["__mcp-claim-renew", repo, key, commit, raw_owner,
+                "" if ttl is None else str(ttl)]
+    else:
+        argv = ["__mcp-claim-release", repo, key, commit, raw_owner]
+    ran = run_module(mods, "claims", argv, timeout=120.0)
+    base: Dict[str, Any] = {"measured_at": _now(), "action": action, "key": key, "repo": repo}
+    if ran.error or ran.timed_out:
+        base["unmeasured"] = ran.unmeasured()
+        return True, base
+    fields = _claim_kv(ran.stdout)
+    if fields is None:
+        base["unmeasured"] = ("UNMEASURED(claims.sh __mcp-claim-%s + malformed key=value stdout: "
+                              "duplicate/unknown field)" % action)
+        return True, base
+    if ran.rc != 0 or not fields.get("rc"):
+        base["unmeasured"] = ran.unmeasured()
+        return True, base
+    rc = fields.get("rc", "")
+    until = fields.get("until", "")
+    result = fields.get("result", "")
+    base.update({
+        "outcome": ({"acquire": "acquired", "renew": "renewed",
+                     "release": "released"}[action] if rc == "0" else
+                    "held" if (rc == "1" and action == "acquire") else
+                    "refused" if rc == "1" else "error"),
+        "ok": rc == "0",
+        "exit_code": int(rc) if rc.isdigit() else None,
+        "claim_ref": fields.get("ref", ""),
+        "owner": fields.get("owner", ""),
+        "commit": fields.get("commit", ""),
+        "lease_until": int(until) if until.isdigit() else None,
+        "result": result,
+    })
+    if rc == "0":
+        return False, base
+    if rc == "1":
+        base["refused"] = {"acquire": "claim-contention", "renew": "fence-refused",
+                           "release": "fence-refused"}[action]
+        return True, base
+    base["error"] = result or "claims.sh exited with rc=%s" % rc
+    return True, base
 
 
 BRANCH_SLUG_KEEP = 60
@@ -3785,6 +3934,11 @@ class Server:
             return _pr_queue(self.mods, args)
         if name == "claim.check":
             return _claim_check(self.mods, args)
+        if name in ("claim.acquire", "claim.renew", "claim.release"):
+            if self.read_only:
+                return True, {"refused": "read-only",
+                              "note": "the server is in --read-only mode; %s is mutating" % name}
+            return _claim_write(self.mods, name.split(".", 1)[1], args)
         if name == "lane.dispatch":
             return _dispatch(self.mods, args, self.read_only)
         if name == "box.exec":

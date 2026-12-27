@@ -185,7 +185,13 @@ READER_LIMITS = (
     "is deliberately not derived)",
 )
 
-_OWNER_RE = re.compile(r"^(?P<host>[A-Za-z0-9._-]{1,128}):(?P<pid>[0-9]{1,18})$")
+_OWNER_RE = re.compile(r"^(?P<host>[A-Za-z0-9._-]{1,128}):(?P<pid>[0-9]{1,18})\Z")
+# T3 Code thread leases use a non-PID owner (agent-infra#4995): `<host>:t3:<thread-id>`. The
+# thread id may contain colons (measured: `mcp:abc-123`), so the pid pattern cannot match it.
+_T3_OWNER_RE = re.compile(r"^(?P<host>[A-Za-z0-9._-]{1,128}):t3:(?P<id>[A-Za-z0-9._:-]{1,200})\Z")
+# `--repo owner/name` is resolved to GitHub's remote, so the MCP/CLI callers can pass the slug
+# the issue names instead of a local checkout (agent-infra#4269).
+_GITHUB_SLUG_RE = re.compile(r"^(?P<owner>[A-Za-z0-9][A-Za-z0-9._-]{0,99})/(?P<name>[A-Za-z0-9][A-Za-z0-9._-]{0,99})$")
 _LEASE_RE = re.compile(r"^[0-9]{1,%d}$" % LEASE_MAX_DIGITS)
 # ── THE KEY GRAMMAR: THREE SHAPES, ONE NAMESPACE (matched, never guessed) ──────
 # `claims.sh` mints THREE keys into the SAME namespace: `claim_key`'s HEAD key
@@ -376,11 +382,19 @@ def parse_owner(owner: str, host: str) -> Tuple[str, Optional[int], str]:
     host that is not), or ``unknown`` (the owner string is unusable). A local pid
     is still never probed by this reader — see ``liveness.claim_verdict``.
     """
+    # ⛔ A T3 THREAD OWNER IS A NON-PID IDENTITY (agent-infra#4995): it has no probeable pid, and
+    # it is classified by host scope exactly like any other owner. Checked before the pid pattern,
+    # which cannot match the `t3:` segment.
+    raw = (owner or "").strip(" \t")
+    t3m = _T3_OWNER_RE.match(raw)
+    if t3m:
+        oh = t3m.group("host")
+        return oh, None, ("local" if oh == (host or "") else "foreign")
     # ⛔ `strip(" \t")`, NOT `.strip()` (review round 18, agent-infra#3203): a bare `.strip()` turned
     # `boxA:7<U+2028>` into a PARSED `(boxA, 7, foreign)` where the shell's owner word is
     # `boxA:7<U+2028>` (measured). Not a grant — the oracle's orphan arm refuses every variant, and this
     # reader never probes a local pid — but it is a label invented from a value nobody wrote.
-    m = _OWNER_RE.match((owner or "").strip(" \t"))
+    m = _OWNER_RE.match(raw)
     if not m:
         return "", None, "unknown"
     try:
@@ -490,6 +504,17 @@ def _remote_arg(repo: Optional[str], remote_url: Optional[str]) -> str:
     )
 
 
+def _github_slug_remote(repo: Optional[str]) -> str:
+    """`owner/name` -> `https://github.com/owner/name.git`, or "" when it is not a slug."""
+    raw = (repo or "").strip()
+    if raw.endswith(".git"):
+        raw = raw[:-4]
+    m = _GITHUB_SLUG_RE.match(raw)
+    if not m:
+        return ""
+    return "https://github.com/%s/%s.git" % (m.group("owner"), m.group("name"))
+
+
 def _resolve_remote(remote: str, repo: Optional[str], timeout: float) -> str:
     """Resolve ``origin`` to an ABSOLUTE url, so every later git call names ONE target.
 
@@ -508,6 +533,13 @@ def _resolve_remote(remote: str, repo: Optional[str], timeout: float) -> str:
             raise UsageError(
                 "`origin` needs a --repo PATH to resolve against — pass --repo PATH "
                 "(its `origin` is read) or a --remote-url URL")
+        # ⛔ `owner/name` (a directory that does not exist) is the GitHub slug every caller in
+        # #4269/#4995 passes; resolving it here gives the slug ONE meaning on both the CLI and the
+        # MCP wrapper. An existing directory stays a checkout whose `origin` is read.
+        if not os.path.isdir(repo):
+            slug_url = _github_slug_remote(repo)
+            if slug_url:
+                return _one_target(slug_url, None)
         # ⛔ `_git_bytes`, NOT `_git` (review round 21, agent-infra#3203). `_git` decodes with `text=True`
         # and no `errors=`, so a `remote.origin.url` carrying a non-UTF-8 byte raised `UnicodeDecodeError`
         # straight out of the reader — exit 1, no verdict, from a LOCALLY-configured URL (not
@@ -1223,7 +1255,8 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
                     "verdict is an abstention.",
     )
     ap.add_argument("--repo", default=None,
-                    help="a git checkout/remote whose `origin` is read (CLAIM_REPO also "
+                    help="a git checkout/remote whose `origin` is read, or an owner/name slug "
+                         "(resolved to https://github.com/owner/name.git) (CLAIM_REPO also "
                          "defaults this). The cwd is never used implicitly.")
     ap.add_argument("--remote-url", default=None,
                     help="read this remote directly instead of --repo's origin")
