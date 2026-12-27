@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/fix-premise-labs-668-c2.log"
+    },
+    {
+      "kind": "branch",
+      "value": "feat/666-epistemic-allocation-dogfood"
+    },
+    {
+      "kind": "sha",
+      "value": "9642e408e2ba37e41afc580efae6d4fbdf242e84"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/premise-labs/.worktrees/w8-premise-labs-666"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 487,
+  "ended_at": 1798380616,
+  "exit_code": 0,
+  "heartbeat_at": 1798380616,
+  "host": "pi-cell-5",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-5.kbg-fix-premise-labs-668-c2-1798380129-p1427546-30625aae",
+  "lease_until": 1798417216,
+  "pid": 1427546,
+  "reason": null,
+  "repo": "daniel-ospina/premise-labs",
+  "schema": 1,
+  "started_at": 1798380129,
+  "state": "DONE",
+  "tag": "fix-premise-labs-668-c2",
+  "worktree": "/home/cmux/premise-labs/.worktrees/w8-premise-labs-666"
+}
