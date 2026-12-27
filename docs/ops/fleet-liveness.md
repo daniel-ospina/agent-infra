@@ -823,12 +823,15 @@ fenced-released normally. It renews only when the lease enters its renewal windo
 between renewals; once the publisher renews, the thread's settle/archive is the authoritative
 fenced release. State is one local `0600` JSON file (`--state`, default
 `$O/state/t3-claims.json`), so release fences the exact owner and claim commit; each record also
-names its project and a shared state file does not release another project's claims. `settled=true`, `archived=true`, a disappeared
-thread, or a dropped key is released fenced immediately (including an immediate same-owner claim
-the publisher never saw in state, via adopt+release); an unreadable `t3 thread list` (or
-non-JSON/wrong-shape/duplicate/invalid thread id) exits 2 BEFORE any claim write — it mints nothing
-and releases nothing; a per-thread `t3 thread show` failure leaves that thread's stored claims
-untouched. The host controller (`orch-loop.sh`) runs the publisher in the background each cycle when
+names its project and a shared state file does not release another project's claims. A stored
+claim is released fenced immediately on `settled=true`, `archived=true`, a disappeared thread, or a
+dropped key; a never-seen immediate same-owner claim on a settled/archived thread is also
+adopted+released when its key is derivable from list/show metadata. A deleted/unseen thread — or a
+claim whose key cannot be derived from metadata — has no thread record left to act on and relies on
+TTL expiry. An unreadable `t3 thread list` (or non-JSON/wrong-shape/duplicate/invalid thread id)
+exits 2 BEFORE any claim write — it mints nothing and releases nothing; a per-thread
+`t3 thread show` failure leaves that thread's stored claims untouched (a known-inactive row may
+still release its stored claims, but cannot discover an unseen key). The host controller (`orch-loop.sh`) runs the publisher in the background each cycle when
 both `t3` (resolved through `T3_BIN`, PATH, or `~/.local/bin/t3` fallbacks) and the helper (including
 the farmed `scripts/fleet` and `$T3_CLAIM_SYNC`) are present; concurrent ticks are serialized by a
 state lock. The interactive agent itself can narrow the pre-sync window by calling `claim.acquire`

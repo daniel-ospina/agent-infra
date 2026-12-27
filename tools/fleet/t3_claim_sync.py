@@ -592,9 +592,10 @@ def _sync_locked(args: argparse.Namespace, state_path: str) -> Tuple[int, Dict[s
         if rc == "0":
             rec = _claim_record(fields, target_repo, repo)
             claims.setdefault(tid, {})[key] = rec
-            out["acquired"].append({"thread_id": tid, "key": key, "repo": target_repo,
-                                    "owner": rec["owner"], "commit": rec["commit"],
-                                    "ref": rec["ref"], "lease_until": rec["lease_until"]})
+            bucket = out["adopted"] if result.lower().startswith("adopted ") else out["acquired"]
+            bucket.append({"thread_id": tid, "key": key, "repo": target_repo,
+                           "owner": rec["owner"], "commit": rec["commit"],
+                           "ref": rec["ref"], "lease_until": rec["lease_until"]})
         elif rc == "1" and _is_held_refusal(result):
             # If the holder is this exact T3 thread (`<host>:t3:<tid>`), the thread
             # minted it immediately via claim.acquire; adopt that live commit into
@@ -673,25 +674,29 @@ def _sync_locked(args: argparse.Namespace, state_path: str) -> Tuple[int, Dict[s
         merged: Dict[str, Any] = dict(row)
         settled = merged.get("settled")
         archived = merged.get("archived")
-        # T3 0.1.16's `thread list` omits `branch` and `archived`; fetch `show`
-        # for a still-active-looking row lacking either so key extraction and
-        # archiving are read from the thread's own structured record. A show
-        # failure leaves this thread's stored claims untouched (fail closed).
-        if settled is not True and archived is not True and (
-                not isinstance(merged.get("branch"), str)
-                or not isinstance(merged.get("archived"), bool)):
+        # T3 0.1.16's `thread list` omits `branch` and `archived` for every row,
+        # including settled/archived ones; fetch `show` whenever key extraction
+        # needs branch or an active-looking row needs archiving state. A show
+        # failure on a known-inactive row still allows stored-claim cleanup; on a
+        # possibly-active row it leaves that thread's claims untouched (fail closed).
+        needs_show = (not isinstance(merged.get("branch"), str)
+                      or (settled is not True and archived is not True
+                          and not isinstance(merged.get("archived"), bool)))
+        if needs_show:
             show, err = read_t3_show(args.t3_bin, tid, repo)
             if show is None:
                 out["errors"].append(err)
                 had_error = True
-                continue
-            for k, v in show.items():
-                if k in ("branch", "worktreePath", "archived", "settled"):
-                    merged[k] = v
-                elif v is not None and merged.get(k) in (None, "", [], {}):
-                    merged[k] = v
-            settled = merged.get("settled")
-            archived = merged.get("archived")
+                if settled is not True and archived is not True:
+                    continue
+            else:
+                for k, v in show.items():
+                    if k in ("branch", "worktreePath", "archived", "settled"):
+                        merged[k] = v
+                    elif v is not None and merged.get(k) in (None, "", [], {}):
+                        merged[k] = v
+                settled = merged.get("settled")
+                archived = merged.get("archived")
         active = (settled is not True) and (archived is not True)
         if active:
             out["active_threads"] += 1

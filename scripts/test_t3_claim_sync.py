@@ -631,6 +631,12 @@ def test_sync_adopts_same_owner_immediate_claim_and_releases_on_settle(tmp_path)
     ref = "refs/claims/issue-4995"
     immediate_sha = _refs(origin)[ref]
     assert _owner_of(origin, ref) == "boxa:t3:" + THREAD_ID
+    # A second immediate claim.acquire racing the publisher's same-owner claim succeeds
+    # idempotently instead of reporting self-contention (re-adopts the same generation).
+    rrc, rout = _claim_cli("__mcp-claim-acquire", boxa, "issue-4995", THREAD_ID, 120,
+                           host="boxa", state_dir=tmp_path / "sa")
+    assert rrc == 0 and rout.get("rc") == "0", (rrc, rout)
+    assert rout.get("commit") == immediate_sha and rout.get("owner") == "boxa:t3:" + THREAD_ID
     state = tmp_path / "state.json"
     rc2, out2, err2 = _sync(boxa, state, t3, fx)
     assert rc2 == 0, (out2, err2)
@@ -726,9 +732,12 @@ def test_inactive_thread_releases_same_owner_immediate_claim_without_state(tmp_p
                          host="boxa", state_dir=tmp_path / "sa")
     assert rc == 0 and out.get("rc") == "0", (rc, out)
     assert "refs/claims/issue-4995" in _refs(origin)
-    row = {"threadId": THREAD_ID, "settled": True, "title": "#4995",
-           "branch": "fix/4995", "archived": False, "worktreePath": str(boxa)}
-    fx = _fixture(tmp_path, t3, [row])
+    # Real T3 0.1.16 list rows omit branch/archived even when settled; branch lives in show.
+    list_row = {"threadId": THREAD_ID, "settled": True, "title": "fix-4995-t3-aware-claims"}
+    show_row = {"threadId": THREAD_ID, "settled": True, "archived": False,
+                "title": "fix-4995-t3-aware-claims", "branch": "fix/4995-t3-aware-claims",
+                "worktreePath": str(boxa)}
+    fx = _fixture(tmp_path, t3, [list_row], {THREAD_ID: show_row})
     state = tmp_path / "state.json"
     rc2, out2, err2 = _sync(boxa, state, t3, fx)
     assert rc2 == 0, (out2, err2)

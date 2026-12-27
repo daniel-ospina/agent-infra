@@ -3003,6 +3003,17 @@ _claims_cli_main() {
       fi
       claim_key_acquire "$key" "$ttl" "$owner" >/dev/null 2>&1
       rc=$?
+      # An immediate claim.acquire racing the automatic publisher can see its OWN
+      # <host>:t3:<thread_id> claim as "held by". Adopt it and report success so the
+      # thread does not treat its own publisher as a competing lane.
+      if [ "$rc" -eq 1 ]; then
+        case "${CLAIM_RESULT:-}" in
+          "held by $owner "*)
+            claim_key_adopt "$key" "$owner" >/dev/null 2>&1
+            rc=$?
+            ;;
+        esac
+      fi
       _claims_cli_emit "$rc" "${CLAIM_RESULT:-}"
       ;;
     __mcp-claim-adopt)
