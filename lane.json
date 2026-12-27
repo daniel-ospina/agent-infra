@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator-dmeer/bg/prd-daniel-ospina-dmeer-1958.log"
+    },
+    {
+      "kind": "branch",
+      "value": "docs/blog-viral-radar-daemon-live"
+    },
+    {
+      "kind": "sha",
+      "value": "71dbd726ab90ada20ee8e4489333ca21f7e24955"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/DMeer/.worktrees/prd-1958"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 24385,
+  "ended_at": 1798406092,
+  "exit_code": 0,
+  "heartbeat_at": 1798406092,
+  "host": "pi-cell-3",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "pi-cell-3.kprfix-prd-daniel-ospina-dmeer-1958-1798381707-p492021-29612e9d",
+  "lease_until": 1798442692,
+  "pid": 492021,
+  "reason": null,
+  "repo": "daniel-ospina/DMeer",
+  "schema": 1,
+  "started_at": 1798381707,
+  "state": "DONE",
+  "tag": "prd-daniel-ospina-dmeer-1958",
+  "worktree": "/home/cmux/DMeer/.worktrees/prd-1958"
+}
