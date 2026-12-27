@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/tortoise-17575-cycle4-fix.log"
+    },
+    {
+      "kind": "branch",
+      "value": "feat/17566-d8-onboarding-attribution"
+    },
+    {
+      "kind": "sha",
+      "value": "1e8fdda9d9582ba6e3a28e4bda2e3f50f8e53a45"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/tortoise-17575-cycle4-fix"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 316,
+  "ended_at": 1798414865,
+  "exit_code": 0,
+  "heartbeat_at": 1798414865,
+  "host": "pi-cell-3",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-3.kbg-tortoise-17575-cycle4-fix-1798414549-p852949-1cb3d16a",
+  "lease_until": 1798451465,
+  "pid": 852949,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1798414549,
+  "state": "DONE",
+  "tag": "tortoise-17575-cycle4-fix",
+  "worktree": "/home/cmux/tortoise/.worktrees/tortoise-17575-cycle4-fix"
+}
