@@ -2457,12 +2457,6 @@ def _extract_realized_conjuncts(clause: str) -> List[str]:
                 out.append(past_subj + " " + part)
             else:
                 out.append(part)
-        elif idx == 0 and (
-            _PRIMARY_QUANT_ANCHOR_RE.search(part)
-            or _INTERNAL_EVIDENCE_ANCHOR_RE.search(part)
-            or _EXTERNAL_EVIDENCE_ANCHOR_RE.search(part)
-        ):
-            out.append(part)
     return out
 
 

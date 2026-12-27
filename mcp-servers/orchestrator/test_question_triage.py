@@ -2674,6 +2674,8 @@ def test_4991_review_r4_structural_realis_and_ux_evidence(tmp_path):
         "No prior tab decision applies. A navigation study with 12 participants was planned for January to measure lost place.",
         "No prior tab decision applies. A navigation study with 12 participants was proposed for January to measure lost place.",
         "No prior tab decision applies. A navigation study with 12 participants is expected to conclude in January.",
+        "No prior tab decision applies. 12 phone navigation participants and 2 facilitators will test tabs next week.",
+        "No prior tab decision applies. A navigation study with 12 participants and we will test next week.",
     )):
         b = _reminder_brief_4979()
         b["research_and_contradiction_check"] = future_ev
