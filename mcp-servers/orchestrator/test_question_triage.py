@@ -4210,12 +4210,14 @@ def test_4983_review_r11_flush_and_migration_preserve_metadata_when_retry_or_can
     store_b._queue_retry("r-r11-flush", "update", {
         "receipt_id": "r-r11-flush", "state": "OPEN", "resolution_note": "stale offline",
         "origin_host": "host-b", "origin_thread_id": "mcp:r11",
-        "repo": "", "pr_number": None, "reply_delivered_at": None,
-        "reply_delivery_target": "",
+        "repo": "example/stale-repo", "pr_number": 999,
+        "reply_delivered_at": "2026-12-19T00:00:00Z",
+        "reply_delivery_target": "stale-target",
     })
     fl = store_b.flush_retry_queue()
     assert "r-r11-flush" in fl["flushed"], fl
     canon = store_a.lookup("r-r11-flush")["receipt"]
+    assert canon["origin_host"] == "host-a"
     assert canon["repo"] == "example/agent" and canon["pr_number"] == 42
     assert canon["reply_delivered_at"] == "2026-12-20T02:00:00Z"
     assert canon["reply_delivery_target"] == "target-a"
@@ -4265,3 +4267,30 @@ def test_4983_review_r11_unmigrated_local_receipt_visible_before_rollout_migrati
     assert [row["receipt_id"] for row in listed["receipts"]] == ["r-r11-pending"]
     assert not (root / "_retry" / "r-r11-pending.json").exists()
     assert "refs/owner-questions/r-r11-pending" not in _git_ls(remote)
+
+
+def test_4983_review_r12_local_open_visible_even_when_canonical_has_matching_ref(tmp_path):
+    remote = _git_remote(tmp_path, "remote-r12-local-match.git")
+    remote_store = _remote_store(tmp_path, remote, host="host-a", root="cache-r12-remote")
+    _open_gate(remote_store, "r-r12-canon-term", origin_thread_id="mcp:r12c",
+               issue_ref="example/agent#4983")
+    assert remote_store.transition("r-r12-canon-term", "ANSWERED")["updated"] is True
+    root = tmp_path / "old-local-r12"
+    _write_local_receipt(root, _synthetic_local_receipt(
+        "r-r12-local-open", issue_ref="example/agent#4983",
+        updated_at="2026-12-27T00:00:00Z"))
+    store = qt.ReceiptStore(root=str(root), remote=remote, host="host-b")
+    lf = store.lookup_find(issue_ref="example/agent#4983")
+    ids = {str(r.get("receipt_id") or "") for r in lf["receipts"]}
+    assert {"r-r12-canon-term", "r-r12-local-open"} <= ids
+    assert lf["found"] is None and lf["authoritative"] is False
+    assert lf["lookup_status"] == "local_only"
+    st = qt.status(issue_ref="example/agent#4983", store=store)
+    assert st["found"] is None
+    assert "r-r12-local-open" in {r["receipt_id"] for r in st["receipts"]}
+    listed = qt.list_open_receipts(store=store)
+    assert listed["exit_code"] == 3
+    assert [row["receipt_id"] for row in listed["receipts"]] == ["r-r12-local-open"]
+    # Reminder lookup can still find the unmigrated OPEN local rollout gate.
+    rem = qt.remind(issue_ref="example/agent#4983", store=store)
+    assert rem["refused"] is False and rem["receipt_id"] == "r-r12-local-open"

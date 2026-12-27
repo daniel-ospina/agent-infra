@@ -1032,6 +1032,8 @@ def _merge_receipt_metadata(receipt: Dict[str, Any], base: Optional[Dict[str, An
                 receipt[key] = base[key]
         elif receipt.get(key) in (None, "") and base.get(key) not in (None, ""):
             receipt[key] = base[key]
+    if base_wins and base.get("origin_host") not in (None, ""):
+        receipt["origin_host"] = base["origin_host"]
     if "origin_host" not in receipt or receipt.get("origin_host") is None:
         receipt["origin_host"] = base.get("origin_host") or host
     if not receipt.get("origin_thread_id") and receipt.get("t3_thread_id"):
@@ -1732,6 +1734,32 @@ class ReceiptStore:
             return False
         return True
 
+    def _rollout_local_matches(self, issue_ref: str, lane_id: str,
+                               exclude_ids: set) -> Tuple[List[Dict[str, Any]], bool, List[Dict[str, Any]]]:
+        extras: List[Dict[str, Any]] = []
+        pending = False
+        errors: List[Dict[str, Any]] = []
+        if not self.remote:
+            return extras, pending, errors
+        retry_entries, retry_errors = self._retry_entries()
+        errors.extend(retry_errors)
+        seen = set(exclude_ids)
+        for ent in retry_entries:
+            rec = ent["receipt"]
+            rid = str(rec.get("receipt_id") or "")
+            if self._matches(rec, issue_ref, lane_id) and rid not in seen:
+                extras.append(rec)
+                seen.add(rid)
+                pending = True
+        _crecs, cerrs = self._local_scan_raw()
+        errors.extend(cerrs)
+        for rec in _crecs:
+            rid = str(rec.get("receipt_id") or "")
+            if self._matches(rec, issue_ref, lane_id) and rid not in seen:
+                extras.append(rec)
+                seen.add(rid)
+        return extras, pending, errors
+
     def lookup_find(self, *, issue_ref: str = "", lane_id: str = "") -> Dict[str, Any]:
         if not (issue_ref or lane_id):
             return self._lookup_result(found=False, lookup_status="not_found",
@@ -1757,44 +1785,43 @@ class ReceiptStore:
                                        authoritative=False, receipts=matches,
                                        receipt=matches[0] if matches else None, error=err)
         matches = [r for r in recs if self._matches(r, issue_ref, lane_id)]
-        if not matches:
-            retry_entries, retry_errors = self._retry_entries()
-            if retry_errors:
-                return self._lookup_result(found=None, lookup_status="unmeasured",
-                                           coverage="unmeasured", authoritative=False,
-                                           receipts=[], error=retry_errors[0].get("error"))
-            pending_matches = [ent["receipt"] for ent in retry_entries
-                               if self._matches(ent["receipt"], issue_ref, lane_id)]
-            _crecs, cerrs = self._local_scan_raw()
-            local_matches = [r for r in (_crecs or [])
-                             if self._matches(r, issue_ref, lane_id)]
-            combined = list(pending_matches)
-            seen = {str(r.get("receipt_id") or "") for r in combined}
-            for rec in local_matches:
-                rid = str(rec.get("receipt_id") or "")
-                if rid not in seen:
-                    combined.append(rec)
-                    seen.add(rid)
-            if cerrs:
-                return self._lookup_result(found=None, lookup_status="unmeasured",
-                                           coverage="unmeasured", authoritative=False,
-                                           receipts=combined,
-                                           error=cerrs[0].get("error"))
-            if combined:
+        seen = {str(r.get("receipt_id") or "") for r in matches}
+        extras, pending_local, local_errors = self._rollout_local_matches(
+            issue_ref, lane_id, seen)
+        if matches:
+            if extras or pending_local or local_errors:
+                combined = list(matches) + list(extras)
+                combined.sort(key=lambda r: (str(r.get("updated_at") or ""),
+                                             str(r.get("receipt_id") or "")), reverse=True)
                 return self._lookup_result(
                     found=None,
-                    lookup_status="unmeasured" if pending_matches else "local_only",
+                    lookup_status=("unmeasured" if (pending_local or local_errors)
+                                   else "local_only"),
                     coverage="local_only", authoritative=False,
-                    receipts=combined, receipt=combined[0],
-                    error=("pending local retry" if pending_matches
-                           else "canonical absent; unmigrated local receipt"))
-            return self._lookup_result(found=False, lookup_status="not_found",
-                                       coverage="canonical", authoritative=True, receipts=[])
-        lookup_status = ("archived" if all(str(r.get("receipt_id") or "") in tomb_map
-                                           for r in matches) else "found")
-        return self._lookup_result(found=True, lookup_status=lookup_status,
-                                   coverage="canonical", authoritative=True,
-                                   receipts=matches, receipt=matches[0])
+                    receipts=combined, receipt=combined[0] if combined else None,
+                    error=(local_errors[0].get("error") if local_errors
+                           else ("pending local retry" if pending_local
+                                 else "unmigrated local receipt")))
+            lookup_status = ("archived" if all(str(r.get("receipt_id") or "") in tomb_map
+                                               for r in matches) else "found")
+            return self._lookup_result(found=True, lookup_status=lookup_status,
+                                       coverage="canonical", authoritative=True,
+                                       receipts=matches, receipt=matches[0])
+        combined = list(extras)
+        combined.sort(key=lambda r: (str(r.get("updated_at") or ""),
+                                     str(r.get("receipt_id") or "")), reverse=True)
+        if local_errors or pending_local or combined:
+            return self._lookup_result(
+                found=None,
+                lookup_status=("unmeasured" if (pending_local or local_errors)
+                               else "local_only"),
+                coverage="local_only", authoritative=False,
+                receipts=combined, receipt=combined[0] if combined else None,
+                error=(local_errors[0].get("error") if local_errors
+                       else ("pending local retry" if pending_local
+                             else "canonical absent; unmigrated local receipt")))
+        return self._lookup_result(found=False, lookup_status="not_found",
+                                   coverage="canonical", authoritative=True, receipts=[])
 
     def get(self, receipt_id: str) -> Optional[Dict[str, Any]]:
         if not receipt_id:
