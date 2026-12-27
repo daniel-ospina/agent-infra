@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/epic17497-hosted38.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/38-reconcile-degraded-deadlock"
+    },
+    {
+      "kind": "sha",
+      "value": "0eb8fd2b82b462e45e498ce24d6db09f91caf9e4"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise-hosted/.worktrees/epic17497-hosted38"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 627,
+  "ended_at": 1798392800,
+  "exit_code": 0,
+  "heartbeat_at": 1798392800,
+  "host": "pi-cell-2",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-2.kbg-epic17497-hosted38-1798392173-p370641-8dc7c45a",
+  "lease_until": 1798429400,
+  "pid": 370641,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise-hosted",
+  "schema": 1,
+  "started_at": 1798392173,
+  "state": "DONE",
+  "tag": "epic17497-hosted38",
+  "worktree": "/home/cmux/tortoise-hosted/.worktrees/epic17497-hosted38"
+}
