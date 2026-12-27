@@ -1157,6 +1157,19 @@ OQ_OUT4="$(env O="$TMP/state" PR_DOCTOR_REPO_DIR="$TMP/checkout" PR_REPAIR_SCRIP
 OQ_RC4=$?
 check "#4993 missing helper: loop fails closed (rc=2)" 2 "$OQ_RC4"
 [ ! -s "$OQ_MARK4" ] && ok "#4993 missing helper: pr-doctor was NOT dispatched" || bad "#4993 missing helper: dispatch proceeded"
+# 5) Non-bool count in a clean answer: fail closed too.
+cat >"$TMP/oq-count-false.py" <<'PY'
+#!/usr/bin/env python3
+print('{"exit_code": 0, "authoritative": true, "lookup_status": "canonical", "found": false, "count": false, "receipts": []}')
+PY
+OQ_MARK5="$TMP/oq-ran-count-false"
+OQ_OUT5="$(env O="$TMP/state" PR_DOCTOR_REPO_DIR="$TMP/checkout" PR_REPAIR_SCRIPTS="$OQ_FARM" \
+    ORCH_QUESTION_TRIAGE="$TMP/oq-count-false.py" OQ_MARKER="$OQ_MARK5" \
+    REPAIR_DISK_FLOOR_MB=0 REPAIR_DISK_PER_WORKER_MB=1 "$LOOP" --once 2>&1)"
+OQ_RC5=$?
+check "#4993 non-bool count: loop fails closed (rc=2)" 2 "$OQ_RC5"
+[ ! -s "$OQ_MARK5" ] && ok "#4993 non-bool count: pr-doctor was NOT dispatched" || bad "#4993 non-bool count: dispatch proceeded"
+reason_is "owner-gate-unmeasured"
 
 
 echo

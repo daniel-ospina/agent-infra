@@ -12655,6 +12655,13 @@ def test_4993_unmeasured_owner_gate_fails_closed(monkeypatch, tmp_path):
     assert pr.owner_gate_verdict(
         '{"lookup_status": "local_only", "authoritative": false, "count": 0, "receipts": []}',
         "", 3)[0] == "UNMEASURED"
+    # Non-bool count is required on both clean arms.
+    assert pr.owner_gate_verdict(
+        '{"exit_code": 0, "authoritative": true, "lookup_status": "canonical",'
+        ' "found": false, "count": false, "receipts": []}', "", 0)[0] == "UNMEASURED"
+    assert pr.owner_gate_verdict(
+        '{"exit_code": 3, "lookup_status": "local_only", "authoritative": false,'
+        ' "found": null, "count": true, "receipts": []}', "", 3)[0] == "UNMEASURED"
 
     # Missing helper is also fail-closed, never treated as no open questions.
     monkeypatch.setattr(pr, "owner_triage_helper", lambda: "")

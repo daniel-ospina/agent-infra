@@ -4998,6 +4998,8 @@ OQ_REAL="$HERE/../../mcp-servers/orchestrator/question_triage.py"
 mk_case oq-open
 mk_tool "$D/repo/.worktrees/dispatch-scout/tools/collision_preflight.py"
 mk_gh_rest "$D" 42
+printf '42\n99\n' > "$D/o/candidates.txt"
+printf '42\n99\n' > "$D/o/checked.txt"
 git init -q --bare "$D/oq-remote.git"
 OQ_RID="oq-refresh-open-42"
 GIT_ALLOW_PROTOCOL=file python3 "$T/oq_helper.py" "$OQ_REAL" open \
@@ -5013,14 +5015,30 @@ case "$(tr '\n' ' ' < "$D/o/candidates.txt" 2>/dev/null)" in
   *42*) bad "#4993 OPEN gate: blocked issue #42 was queued" ;;
   *) ok "#4993 OPEN gate: blocked issue #42 is NOT in candidates.txt" ;;
 esac
+case "$(tr '\n' ' ' < "$D/o/candidates.txt" 2>/dev/null)" in
+  *99*) ok "#4993 OPEN gate: sentinel #99 remains in candidates.txt" ;;
+  *) bad "#4993 OPEN gate: sentinel #99 was dropped from candidates.txt" ;;
+esac
+case "$(tr '\n' ' ' < "$D/o/checked.txt" 2>/dev/null)" in
+  *42*) bad "#4993 OPEN gate: blocked issue #42 remained in checked.txt" ;;
+  *) ok "#4993 OPEN gate: blocked issue #42 is pruned from checked.txt" ;;
+esac
+case "$(tr '\n' ' ' < "$D/o/checked.txt" 2>/dev/null)" in
+  *99*) ok "#4993 OPEN gate: sentinel #99 remains in checked.txt" ;;
+  *) bad "#4993 OPEN gate: sentinel #99 was dropped from checked.txt" ;;
+esac
+case "$(tr '\n' ' ' < "$D/o/.pool" 2>/dev/null)" in
+  *42*) bad "#4993 OPEN gate: blocked issue #42 remained in .pool" ;;
+  *) ok "#4993 OPEN gate: blocked issue #42 is pruned from .pool" ;;
+esac
 case "$OUT" in *"$OQ_RID"*) ok "#4993 OPEN gate: log names the blocking receipt_id" ;;
   *) bad "#4993 OPEN gate: receipt_id absent — $OUT" ;;
 esac
 case "$OUT" in *"pi-cell-3"*) ok "#4993 OPEN gate: log names origin_host" ;;
   *) bad "#4993 OPEN gate: origin_host absent — $OUT" ;;
 esac
-case "$OUT" in *"owner gate OPEN"*) ok "#4993 OPEN gate: skip reason is explicit" ;;
-  *) bad "#4993 OPEN gate: skip reason not explicit — $OUT" ;;
+case "$OUT" in *">#42 SKIPPED — owner gate OPEN"*) ok "#4993 OPEN gate: per-candidate skip reason is explicit" ;;
+  *) bad "#4993 OPEN gate: per-candidate skip reason not explicit — $OUT" ;;
 esac
 GIT_ALLOW_PROTOCOL=file python3 "$T/oq_helper.py" "$OQ_REAL" answer \
     "$D/oq-remote.git" "$D/oq-cache" "$OQ_RID" >/dev/null \
@@ -5034,6 +5052,10 @@ rf "$D" refresh ORCH_QUESTION_TRIAGE="$OQ_REAL" \
 case "$(tr '\n' ' ' < "$D/o/candidates.txt" 2>/dev/null)" in
   *42*) ok "#4993 ANSWERED gate: issue #42 is queued again" ;;
   *) bad "#4993 ANSWERED gate: #42 was not queued — $OUT" ;;
+esac
+case "$(tr '\n' ' ' < "$D/o/candidates.txt" 2>/dev/null)" in
+  *99*) ok "#4993 ANSWERED gate: sentinel #99 is still queued" ;;
+  *) bad "#4993 ANSWERED gate: sentinel #99 was lost" ;;
 esac
 
 mk_case oq-unmeasured
@@ -5064,6 +5086,24 @@ case "$(tr '\n' ' ' < "$D/o/candidates.txt" 2>/dev/null)" in
 esac
 case "$OUT" in *"helper not found"*) ok "#4993 missing helper: refusal names the missing helper" ;;
   *) bad "#4993 missing helper: reason not explicit — $OUT" ;;
+esac
+
+mk_case oq-count-false
+mk_tool "$D/repo/.worktrees/dispatch-scout/tools/collision_preflight.py"
+mk_gh_rest "$D" 42
+cat > "$T/oq-count-false.py" <<'PY'
+#!/usr/bin/env python3
+print('{"exit_code": 0, "authoritative": true, "lookup_status": "canonical", "found": false, "count": false, "receipts": []}')
+PY
+rf "$D" refresh ORCH_QUESTION_TRIAGE="$T/oq-count-false.py"
+[ "$RC" -ne 0 ] && ok "#4993 non-bool count: refresh fails closed (rc=$RC)" \
+    || bad "#4993 non-bool count: refresh proceeded (rc=0) — $OUT"
+case "$(tr '\n' ' ' < "$D/o/candidates.txt" 2>/dev/null)" in
+  *42*) bad "#4993 non-bool count: #42 was queued" ;;
+  *) ok "#4993 non-bool count: #42 is NOT queued" ;;
+esac
+case "$OUT" in *"UNMEASURED"*) ok "#4993 non-bool count: refusal names UNMEASURED" ;;
+  *) bad "#4993 non-bool count: reason not explicit — $OUT" ;;
 esac
 
 echo "── Summary ───────────────────────────────────────────────────────"

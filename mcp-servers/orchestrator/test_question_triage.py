@@ -4362,11 +4362,15 @@ def test_4993_keys_env_fallback_for_default_receipt_store(tmp_path, monkeypatch)
     assert qt.ReceiptStore().remote == remote2
     monkeypatch.delenv("ORCH_QUESTION_RECEIPT_DIR", raising=False)
     os.unlink(os.path.join(home, "keys.env"))
+    # Keep a live sentinel keys.env so the override/root guards are discriminating below.
+    with open(os.path.join(keys_dir, "keys.env"), "w", encoding="utf-8") as fh:
+        fh.write("ORCH_QUESTION_RECEIPT_REMOTE=%s\n" % remote)
 
     # Explicit empty env value disables the fallback (local-only override).
     monkeypatch.setenv("ORCH_QUESTION_RECEIPT_REMOTE", "")
     assert qt.ReceiptStore().remote == ""
     monkeypatch.delenv("ORCH_QUESTION_RECEIPT_REMOTE", raising=False)
+    assert qt.ReceiptStore().remote == remote
 
     # A custom root (arg or ORCH_QUESTION_RECEIPT_DIR) keeps isolated tests local-only.
     assert qt.ReceiptStore(root=str(tmp_path / "custom-root")).remote == ""
@@ -4420,6 +4424,19 @@ def test_4993_keys_env_probes_home_and_rejects_writable_file(tmp_path, monkeypat
     assert qt.ReceiptStore().remote == ""
     os.chmod(keys_path, 0o600)
     assert qt.ReceiptStore().remote == remote
+    # Wrong owner is refused too.
+    real_geteuid = os.geteuid
+    monkeypatch.setattr(qt.os, "geteuid", lambda: os.stat(keys_path).st_uid + 1)
+    assert qt.ReceiptStore().remote == ""
+    monkeypatch.setattr(qt.os, "geteuid", real_geteuid)
+    assert qt.ReceiptStore().remote == remote
+    # A CELL_HOME-only keys.env (with no HOME keys.env) is probed independently.
+    cell_remote = str(tmp_path / "cell-keys-remote.git")
+    (cell_home / ".pi" / "agent").mkdir(parents=True)
+    (cell_home / ".pi" / "agent" / "keys.env").write_text(
+        "ORCH_QUESTION_RECEIPT_REMOTE=%s\n" % cell_remote, encoding="utf-8")
+    os.unlink(keys_path)
+    assert qt.ReceiptStore().remote == cell_remote
 
 
 def test_4993_list_open_repo_filter_keeps_empty_repo_receipts(tmp_path):
