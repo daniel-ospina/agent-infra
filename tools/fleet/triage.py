@@ -738,14 +738,22 @@ def _declarative_ask(body: str) -> bool:
 
 def _lookup_unambiguous_open_brief(qt, *, lane_id: str = "", issue_ref: str = "",
                                    text: str = "", store=None):
-    """Return (brief_dict, receipt_id, ux_required) iff exactly one OPEN brief matches."""
+    """Return (brief_dict, receipt_id, ux_required) iff exactly one OPEN brief matches.
+
+    Reads the shared canonical receipt store when `ORCH_QUESTION_RECEIPT_REMOTE` is set;
+    an unmeasured/offline read yields no match (never an asserted absence).
+    """
     extract_fn = getattr(qt, "extract_tortoise_decision_ids", None)
     tort_ids = set(extract_fn(text)) if (extract_fn and text) else set()
     if not (lane_id or issue_ref or tort_ids):
         return None, None, False
     try:
         st = store if store is not None else qt.ReceiptStore()
-        matches = st.find(issue_ref=issue_ref, lane_id=lane_id) if (lane_id or issue_ref) else []
+        if (lane_id or issue_ref) and hasattr(st, "lookup_find"):
+            lookup_meta = st.lookup_find(issue_ref=issue_ref, lane_id=lane_id)
+            matches = list(lookup_meta.get("receipts") or [])
+        else:
+            matches = st.find(issue_ref=issue_ref, lane_id=lane_id) if (lane_id or issue_ref) else []
         if tort_ids:
             seen_ids = {str(r.get("receipt_id") or "") for r in matches}
             for rec in st.all():

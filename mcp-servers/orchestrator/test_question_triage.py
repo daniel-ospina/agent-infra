@@ -14,7 +14,11 @@ import importlib.util
 import json
 import math
 import os
+import subprocess
 import sys
+import tempfile
+import threading
+import time
 
 import pytest
 
@@ -50,12 +54,16 @@ def _isolate_home_and_credentials(monkeypatch, tmp_path):
         "ORCH_QUESTION_FALLBACK_URL",
         "ORCH_QUESTION_FALLBACK_MODEL",
         "ORCH_QUESTION_RECEIPT_DIR",
+        "ORCH_QUESTION_RECEIPT_REMOTE",
+        "ORCH_QUESTION_RECEIPT_HOST",
+        "ORCH_HOST_NAME",
         "T3CODE_THREAD_ID",
         "T3_THREAD_ID",
         "T3_MCP_URL",
         "T3_MCP_BEARER_TOKEN",
     ):
         monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv("GIT_ALLOW_PROTOCOL", "file")
     return fake_home
 
 
@@ -584,17 +592,20 @@ def test_status_transitions_and_lookup(tmp_path):
                   transport=_transport_for(sig), store=store)
     rid = r["receipt_id"]
     got = qt.status(receipt_id=rid, store=store)
-    assert got["found"] and got["receipt"]["state"] == "OPEN"
+    # Local-only mode is non-authoritative: the cached receipt is returned with found=null.
+    assert got["found"] is None and got["lookup_status"] == "local_only"
+    assert got["authoritative"] is False and got["receipt"]["state"] == "OPEN"
     got2 = qt.status(issue_ref="agent-infra#4897", store=store)
-    assert got2["found"] and got2["receipt"]["receipt_id"] == rid
+    assert got2["found"] is None and got2["receipt"]["receipt_id"] == rid
     got3 = qt.status(lane_id="lane-7", store=store)
-    assert got3["found"] and got3["receipt"]["receipt_id"] == rid
+    assert got3["found"] is None and got3["receipt"]["receipt_id"] == rid
     upd = qt.status(receipt_id=rid, state="ANSWERED", note="Approved", store=store)
     assert upd["updated"] is True and upd["receipt"]["state"] == "ANSWERED"
     again = qt.status(receipt_id=rid, state="WITHDRAWN", store=store)
     assert again["refused"] is True and again["receipt"]["state"] == "ANSWERED"
     none = qt.status(receipt_id="missing", store=store)
-    assert none["found"] is False
+    assert none["found"] is None and none["lookup_status"] == "local_only"
+    assert none["receipt"] is None
 
 
 # ── the 50-case labelled calibration corpus ──────────────────────────────────
@@ -2737,3 +2748,530 @@ def test_4991_review_r4_structural_realis_and_ux_evidence(tmp_path):
         "Checked prior decisions. They did not apply. In the phone test, 3 of 5 people lost their place.",
     ):
         assert qt.evaluate_research_substance(adj_ev, _reminder_brief_4979())["has_prior_decision_check"] is True, adj_ev
+
+
+# ── #4983 shared atomic Git CAS receipt store ─────────────────────────────────
+
+def _git_remote(tmp_path, name="remote.git"):
+    path = tmp_path / name
+    subprocess.run(["git", "init", "--bare", "-q", str(path)], check=True)
+    return str(path)
+
+
+def _git_show(remote, ref, path):
+    return subprocess.check_output(
+        ["git", "--git-dir", remote, "show", "%s:%s" % (ref, path)]).decode("utf-8")
+
+
+def _git_ls(remote):
+    out = subprocess.check_output(["git", "ls-remote", remote]).decode("utf-8")
+    return {line.split("\t", 1)[1]: line.split("\t", 1)[0]
+            for line in out.splitlines() if line.strip()}
+
+
+def _git_commit_tree_file(repo_dir, path, data, message="test"):
+    blob = subprocess.run(
+        ["git", "-C", repo_dir, "hash-object", "-w", "--stdin"],
+        input=data, capture_output=True, check=True).stdout.decode().strip()
+    tree_input = ("100644 blob %s\t%s\n" % (blob, path)).encode("utf-8")
+    tree = subprocess.run(
+        ["git", "-C", repo_dir, "mktree"],
+        input=tree_input, capture_output=True, check=True).stdout.decode().strip()
+    return subprocess.run(
+        ["git", "-C", repo_dir, "-c", "user.name=t", "-c", "user.email=t@t",
+         "commit-tree", tree, "-m", message],
+        capture_output=True, check=True).stdout.decode().strip()
+
+
+def _git_push_file(remote, ref, path, content, message="test"):
+    data = content if isinstance(content, bytes) else content.encode("utf-8")
+    with tempfile.TemporaryDirectory() as td:
+        subprocess.run(["git", "init", "--bare", "-q", td], check=True)
+        sha = _git_commit_tree_file(td, path, data, message)
+        subprocess.run(["git", "--git-dir", td, "push", "--quiet", "--force",
+                        remote, "%s:%s" % (sha, ref)], check=True)
+
+
+def _remote_store(tmp_path, remote, host="host-a", root="cache"):
+    return qt.ReceiptStore(root=str(tmp_path / root), remote=remote, host=host)
+
+
+def _open_gate(store, rid, *, origin_thread_id="mcp:thread-1", issue_ref="agent-infra#4983",
+               lane_id="lane-1", host=None):
+    fields = {
+        "receipt_id": rid, "issue_ref": issue_ref, "lane_id": lane_id,
+        "human_gate": True, "brief_submitted": True, "brief_text": "b",
+        "t3_thread_id": origin_thread_id,
+    }
+    if host is not None:
+        fields["origin_host"] = host
+    if origin_thread_id:
+        fields["origin_thread_id"] = origin_thread_id
+    return store.create(fields)
+
+
+def test_4983_git_cas_create_lookup_transition_and_epoch(tmp_path):
+    remote = _git_remote(tmp_path)
+    store = _remote_store(tmp_path, remote)
+    rec = store.create({
+        "receipt_id": "r-cas", "issue_ref": "agent-infra#4983",
+        "human_gate": False, "origin_thread_id": "mcp:thread-1",
+    })
+    assert rec["persist_status"] == "persisted" and rec["persisted_remotely"] is True
+    assert rec["origin_host"] == "host-a"
+    refs = _git_ls(remote)
+    assert "refs/owner-questions/r-cas" in refs and qt.TOMBSTONE_REF in refs
+    canonical = json.loads(_git_show(remote, "refs/owner-questions/r-cas", "receipt.json"))
+    assert canonical["state"] == "OPEN" and canonical["origin_host"] == "host-a"
+    meta = json.loads(_git_show(remote, qt.TOMBSTONE_REF, "tombstones.json"))
+    assert meta["epoch"] == 1 and meta["tombstones"] == {} and "last_op" in meta
+
+    st = qt.status(receipt_id="r-cas", store=store)
+    assert st["found"] is True and st["lookup_status"] == "found"
+    assert st["coverage"] == "canonical" and st["authoritative"] is True
+
+    tr = qt.status(receipt_id="r-cas", state="ANSWERED", note="yes", store=store)
+    assert tr["updated"] is True and tr["receipt"]["state"] == "ANSWERED"
+    meta2 = json.loads(_git_show(remote, qt.TOMBSTONE_REF, "tombstones.json"))
+    assert meta2["epoch"] == 2
+    again = qt.status(receipt_id="r-cas", state="WITHDRAWN", store=store)
+    assert again["refused"] is True and again["receipt"]["state"] == "ANSWERED"
+    assert any(f["code"] == "already_terminal" for f in again["exact_failures"])
+
+
+def test_4983_concurrent_transition_has_single_winner(tmp_path):
+    remote = _git_remote(tmp_path)
+    store = _remote_store(tmp_path, remote)
+    _open_gate(store, "r-race", origin_thread_id="mcp:race")
+    a = _remote_store(tmp_path, remote, host="host-a", root="cache-a")
+    b = _remote_store(tmp_path, remote, host="host-b", root="cache-b")
+    barrier = threading.Barrier(2)
+    results = {}
+
+    def go(name, st, target):
+        barrier.wait(timeout=10)
+        results[name] = st.transition("r-race", target, "race")
+
+    t1 = threading.Thread(target=go, args=("a", a, "ANSWERED"))
+    t2 = threading.Thread(target=go, args=("b", b, "WITHDRAWN"))
+    t1.start(); t2.start(); t1.join(); t2.join()
+    winners = [r for r in results.values() if r.get("updated")]
+    losers = [r for r in results.values() if not r.get("updated")]
+    assert len(winners) == 1 and len(losers) == 1, results
+    assert losers[0].get("already_terminal") is True
+    final = store.lookup("r-race")
+    assert final["found"] is True and final["receipt"]["state"] in ("ANSWERED", "WITHDRAWN")
+    assert winners[0]["receipt"]["state"] == final["receipt"]["state"]
+    assert losers[0]["receipt"]["state"] == final["receipt"]["state"]
+
+
+def test_4983_three_valued_read_semantics_offline_local_corrupt(tmp_path):
+    remote = _git_remote(tmp_path)
+    store = _remote_store(tmp_path, remote)
+    _open_gate(store, "r-three", origin_thread_id="mcp:three")
+    hit = store.lookup("r-three")
+    assert hit["found"] is True and hit["lookup_status"] == "found"
+    assert hit["coverage"] == "canonical" and hit["authoritative"] is True
+    miss = store.lookup("r-absent")
+    assert miss["found"] is False and miss["lookup_status"] == "not_found"
+    assert miss["coverage"] == "canonical" and miss["authoritative"] is True
+
+    # Remote unreachable with a cached receipt still abstains (found null, never false).
+    offline = qt.ReceiptStore(root=str(tmp_path / "cache"),
+                              remote=str(tmp_path / "missing.git"), host="host-a")
+    off = offline.lookup("r-three")
+    assert off["found"] is None and off["lookup_status"] == "unmeasured"
+    assert off["authoritative"] is False and off["receipt"]["receipt_id"] == "r-three"
+    off_missing = offline.lookup("r-not-cached")
+    assert off_missing["found"] is None and off_missing["receipt"] is None
+
+    # Local-only mode is non-authoritative (found null / lookup_status local_only).
+    local = qt.ReceiptStore(root=str(tmp_path / "cache"), remote="", host="host-a")
+    loc = local.lookup("r-three")
+    assert loc["found"] is None and loc["lookup_status"] == "local_only"
+    assert loc["authoritative"] is False and loc["receipt"]["receipt_id"] == "r-three"
+    assert local.lookup("r-nope")["found"] is None
+    assert local.lookup("r-nope")["lookup_status"] == "local_only"
+
+    # A corrupt local cache blocks a canonical not_found assertion.
+    (tmp_path / "cache" / "corrupt.json").write_text("{bad", encoding="utf-8")
+    corrupt = store.lookup("r-absent")
+    assert corrupt["found"] is None and corrupt["lookup_status"] == "unmeasured"
+    assert corrupt["error"]
+
+
+def test_4983_tombstones_and_archive_unreadable_fail_closed(tmp_path):
+    remote = _git_remote(tmp_path, "remote-archive.git")
+    store = _remote_store(tmp_path, remote, root="cache-archive")
+    _open_gate(store, "r-arch", origin_thread_id="mcp:arch")
+    assert store.transition("r-arch", "ANSWERED")["updated"] is True
+    cmp = store.compact_terminal(30, now=time.time() + 100 * 86400)
+    assert cmp["ok"] is True and "r-arch" in cmp["compacted"]
+    arch = store.lookup("r-arch")
+    assert arch["found"] is True and arch["lookup_status"] == "archived"
+    month = arch["tombstone"]["archive_month"]
+    _git_push_file(remote, "refs/owner-questions-archive/%s" % month,
+                   "archive.jsonl", b"{not-valid-json\n")
+    bad_arch = store.lookup("r-arch")
+    assert bad_arch["found"] is None and bad_arch["lookup_status"] == "unmeasured"
+
+    remote2 = _git_remote(tmp_path, "remote-tomb.git")
+    store2 = _remote_store(tmp_path, remote2, root="cache-tomb")
+    _open_gate(store2, "r-tomb", origin_thread_id="mcp:tomb")
+    _git_push_file(remote2, qt.TOMBSTONE_REF, "tombstones.json", b"{bad")
+    bad_tomb = store2.lookup("r-tomb")
+    assert bad_tomb["found"] is None and bad_tomb["lookup_status"] == "unmeasured"
+    assert bad_tomb["authoritative"] is False
+
+
+def test_4983_offline_write_queues_retry_and_flush(tmp_path):
+    remote = _git_remote(tmp_path)
+    bad = str(tmp_path / "offline.git")
+    root = tmp_path / "cache-off"
+    offline = qt.ReceiptStore(root=str(root), remote=bad, host="host-a")
+    rec = offline.create({
+        "receipt_id": "r-off", "issue_ref": "agent-infra#4983",
+        "human_gate": True, "brief_submitted": True, "brief_text": "b",
+        "origin_thread_id": "mcp:off",
+    })
+    assert rec["persist_status"] == "local_only" and rec["persisted_remotely"] is False
+    retry = root / "_retry" / "r-off.json"
+    assert retry.is_file() and not (root / "_retry" / "r-off.json.tmp").exists()
+    assert offline.lookup("r-off")["found"] is None
+    assert offline.lookup("r-off")["receipt"]["state"] == "OPEN"
+    tr = offline.transition("r-off", "ANSWERED", "offline answer")
+    assert tr["updated"] is True and tr["persist_status"] == "local_only"
+    assert json.loads(retry.read_text(encoding="utf-8"))["receipt"]["state"] == "ANSWERED"
+
+    online = qt.ReceiptStore(root=str(root), remote=remote, host="host-a")
+    fl = online.flush_retry_queue()
+    assert "r-off" in fl["flushed"] and fl["failed"] == [] and fl["errors"] == []
+    assert not retry.exists()
+    canon = online.lookup("r-off")
+    assert canon["found"] is True and canon["receipt"]["state"] == "ANSWERED"
+    assert canon["receipt"]["origin_host"] == "host-a"
+    meta = json.loads(_git_show(remote, qt.TOMBSTONE_REF, "tombstones.json"))
+    assert meta["epoch"] >= 1
+
+    # Corrupt / non-UTF-8 retry entries are isolated: good entries still flush.
+    root2 = tmp_path / "cache-corrupt"
+    offline2 = qt.ReceiptStore(root=str(root2), remote=bad, host="host-a")
+    offline2.create({"receipt_id": "r-good", "issue_ref": "x", "origin_thread_id": "mcp:g"})
+    bad_retry = root2 / "_retry" / "bad.json"
+    bad_retry.write_bytes(b"\xff\xfe{bad")
+    online2 = qt.ReceiptStore(root=str(root2), remote=remote, host="host-a")
+    fl2 = online2.flush_retry_queue()
+    assert "r-good" in fl2["flushed"]
+    assert any(e.get("file") == "bad.json" for e in fl2["errors"])
+    assert bad_retry.exists()
+
+
+def test_4983_stale_retry_unlink_and_offline_terminal_overwrite_refused(tmp_path):
+    remote = _git_remote(tmp_path)
+    root = tmp_path / "cache-stale"
+    store = qt.ReceiptStore(root=str(root), remote=remote, host="host-a")
+    _open_gate(store, "r-stale", origin_thread_id="mcp:stale")
+    assert store.transition("r-stale", "ANSWERED")["updated"] is True
+    assert store.get("r-stale")["state"] == "ANSWERED"
+    # Stale queued OPEN retry must be unlinked without clobbering the terminal local cache.
+    retry = root / "_retry" / "r-stale.json"
+    retry.parent.mkdir(parents=True, exist_ok=True)
+    retry.write_text(json.dumps({
+        "receipt_id": "r-stale", "op": "create", "attempts": 0,
+        "receipt": {"receipt_id": "r-stale", "state": "OPEN", "origin_host": "host-a",
+                    "origin_thread_id": "mcp:stale"},
+    }), encoding="utf-8")
+    fl = store.flush_retry_queue()
+    assert any(s["receipt_id"] == "r-stale" and s["reason"] == "already_terminal"
+               for s in fl["skipped"])
+    assert not retry.exists()
+    assert store.get("r-stale")["state"] == "ANSWERED"
+
+    # Tombstoned stale retry is also unlinked, never resurrecting the active ref.
+    cmp = store.compact_terminal(30, now=time.time() + 100 * 86400)
+    assert cmp["ok"] is True and "r-stale" in cmp["compacted"]
+    retry.write_text(json.dumps({
+        "receipt_id": "r-stale", "op": "create", "attempts": 0,
+        "receipt": {"receipt_id": "r-stale", "state": "OPEN", "origin_host": "host-a",
+                    "origin_thread_id": "mcp:stale"},
+    }), encoding="utf-8")
+    fl2 = store.flush_retry_queue()
+    assert any(s["receipt_id"] == "r-stale" and s["reason"] == "tombstoned"
+               for s in fl2["skipped"])
+    assert not retry.exists()
+    assert "refs/owner-questions/r-stale" not in _git_ls(remote)
+
+    # Offline/fallback overwrite of a locally cached terminal receipt is refused.
+    root3 = tmp_path / "cache-local-terminal"
+    local = qt.ReceiptStore(root=str(root3), remote="", host="host-a")
+    local.create({"receipt_id": "r-term", "issue_ref": "x", "origin_thread_id": "mcp:term"})
+    assert local.transition("r-term", "ANSWERED")["updated"] is True
+    assert local.get("r-term")["state"] == "ANSWERED"
+    offline = qt.ReceiptStore(root=str(root3), remote=str(tmp_path / "bad.git"), host="host-a")
+    refused = offline.create({"receipt_id": "r-term", "issue_ref": "x",
+                              "origin_thread_id": "mcp:term"})
+    assert refused["persist_status"] == "already_terminal_local"
+    assert refused.get("error") == "already_terminal_local"
+    assert local.get("r-term")["state"] == "ANSWERED"
+
+
+def test_4983_tombstone_barrier_anti_resurrection_and_archived_transition(tmp_path):
+    remote = _git_remote(tmp_path)
+    store = _remote_store(tmp_path, remote)
+    _open_gate(store, "r-bar-1", origin_thread_id="mcp:bar1", issue_ref="agent-infra#1")
+    _open_gate(store, "r-bar-2", origin_thread_id="mcp:bar2", issue_ref="agent-infra#2")
+    assert store.transition("r-bar-1", "ANSWERED")["updated"] is True
+    assert store.transition("r-bar-2", "WITHDRAWN")["updated"] is True
+    cmp = store.compact_terminal(30, now=time.time() + 100 * 86400)
+    assert cmp["ok"] is True and set(cmp["compacted"]) == {"r-bar-1", "r-bar-2"}
+    ls = _git_ls(remote)
+    assert "refs/owner-questions/r-bar-1" not in ls
+    assert "refs/owner-questions/r-bar-2" not in ls
+    arch_refs = [r for r in ls if r.startswith("refs/owner-questions-archive/")]
+    assert len(arch_refs) == 1
+    archive_lines = [line for line in _git_show(remote, arch_refs[0], "archive.jsonl").splitlines()
+                     if line.strip()]
+    assert sorted(json.loads(line)["receipt_id"] for line in archive_lines) == [
+        "r-bar-1", "r-bar-2"]
+    meta = json.loads(_git_show(remote, qt.TOMBSTONE_REF, "tombstones.json"))
+    assert isinstance(meta["epoch"], int) and meta["last_op"] == "compact"
+    assert set(meta["tombstones"]) == {"r-bar-1", "r-bar-2"}
+    for rid, entry in meta["tombstones"].items():
+        assert {"receipt_id", "state", "origin_host", "origin_thread_id",
+                "created_at", "updated_at", "archive_month"} <= set(entry)
+        assert entry["receipt_id"] == rid and entry["origin_host"] == "host-a"
+    epoch_after_compact = meta["epoch"]
+    # Second compaction is idempotent and the archive is deduplicated.
+    cmp2 = store.compact_terminal(30, now=time.time() + 100 * 86400)
+    assert cmp2["ok"] is True and cmp2["compacted"] == []
+    lines2 = [line for line in _git_show(remote, arch_refs[0], "archive.jsonl").splitlines()
+              if line.strip()]
+    assert len(lines2) == 2
+    assert json.loads(_git_show(remote, qt.TOMBSTONE_REF, "tombstones.json"))["epoch"] == epoch_after_compact
+
+    # A rogue active OPEN ref is dominated by the tombstone.
+    rogue = {"receipt_id": "r-bar-1", "state": "OPEN", "origin_host": "host-a",
+             "origin_thread_id": "mcp:bar1", "updated_at": "2026-12-27T00:00:00Z"}
+    _git_push_file(remote, "refs/owner-questions/r-bar-1", "receipt.json",
+                   json.dumps(rogue))
+    dom = store.lookup("r-bar-1")
+    assert dom["found"] is True and dom["lookup_status"] == "archived"
+    assert dom["receipt"]["state"] == "ANSWERED"
+    assert store.get("r-bar-1")["state"] == "ANSWERED"
+    # create cannot resurrect a tombstoned id.
+    res = store.create({"receipt_id": "r-bar-1", "issue_ref": "agent-infra#1"})
+    assert res["persist_status"] == "already_terminal"
+    assert store.lookup("r-bar-1")["receipt"]["state"] == "ANSWERED"
+    # transition short-circuits archived receipts cleanly (no KeyError).
+    tr = store.transition("r-bar-1", "WITHDRAWN")
+    assert tr["updated"] is False and tr.get("already_terminal") is True
+    st = qt.status(receipt_id="r-bar-1", state="WITHDRAWN", store=store)
+    assert st["refused"] is True and st["receipt"]["state"] == "ANSWERED"
+    assert any(f["code"] == "already_terminal" for f in st["exact_failures"])
+    by_ref = qt.status(issue_ref="agent-infra#1", store=store)
+    assert by_ref["found"] is True and by_ref["lookup_status"] == "archived"
+
+
+def test_4983_ref_moved_retries_read_and_compact(tmp_path, monkeypatch):
+    remote = _git_remote(tmp_path)
+    store = _remote_store(tmp_path, remote)
+    _open_gate(store, "r-move", origin_thread_id="mcp:move")
+    real_fetch = qt._git_fetch_files
+    calls = {"n": 0}
+
+    def flaky_fetch(root, remote_arg, specs):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise qt._RefMoved()
+        return real_fetch(root, remote_arg, specs)
+
+    monkeypatch.setattr(qt, "_git_fetch_files", flaky_fetch)
+    hit = store.lookup("r-move")
+    assert hit["found"] is True and hit["receipt"]["receipt_id"] == "r-move"
+    assert calls["n"] >= 2
+
+    assert store.transition("r-move", "ANSWERED")["updated"] is True
+    calls["n"] = 0
+
+    def flaky_compact_fetch(root, remote_arg, specs):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise qt._RefMoved()
+        return real_fetch(root, remote_arg, specs)
+
+    monkeypatch.setattr(qt, "_git_fetch_files", flaky_compact_fetch)
+    cmp = store.compact_terminal(30, now=time.time() + 100 * 86400)
+    assert cmp["ok"] is True and "r-move" in cmp["compacted"]
+    assert calls["n"] >= 2
+
+
+def test_4983_last_open_guard_cross_box_missing_origin_remote_errors_and_retry(tmp_path, monkeypatch):
+    # Cross-box answer never touches the foreign host's T3; origin host unpins locally.
+    remote = _git_remote(tmp_path)
+    store_a = _remote_store(tmp_path, remote, host="host-a", root="cache-a")
+    _open_gate(store_a, "r-xbox", origin_thread_id="mcp:xbox")
+    store_b = _remote_store(tmp_path, remote, host="host-b", root="cache-b")
+    client_b = _FakeT3Client(thread_id="mcp:xbox", pinned=True)
+    res_b = qt.status(receipt_id="r-xbox", state="ANSWERED", store=store_b,
+                      t3_client=client_b)
+    assert res_b["updated"] is True
+    assert client_b.calls == [], "cross-box answer must never unpin a foreign host thread"
+    assert res_b["t3_surface"]["reason"] == "foreign-host-origin-unpin-pending"
+    assert store_a.get("r-xbox")["t3_unpin_pending"] is True
+    client_a = _FakeT3Client(thread_id="mcp:xbox", pinned=True)
+    audit_a = qt.audit_open_human_gates(store=store_a, t3_client=client_a)
+    assert audit_a["ok"] is True, audit_a
+    assert ("unpin", "mcp:xbox") in client_a.calls
+    assert store_a.get("r-xbox")["t3_unpin_pending"] is False
+
+    # Missing origin_thread_id abstains (shared mode).
+    store_m = _remote_store(tmp_path, _git_remote(tmp_path, "remote-m.git"),
+                            host="host-a", root="cache-m")
+    store_m.create({"receipt_id": "r-no-tid", "lane_id": "mcp:no-tid",
+                    "human_gate": True, "brief_submitted": True, "brief_text": "b"})
+    client_m = _FakeT3Client(thread_id="mcp:no-tid", pinned=True)
+    res_m = qt.status(receipt_id="r-no-tid", state="ANSWERED", store=store_m,
+                      t3_client=client_m)
+    assert res_m["updated"] is True
+    assert client_m.calls == []
+    assert res_m["t3_surface"]["guard_reason"] == "missing-origin-thread-id"
+    assert store_m.get("r-no-tid")["t3_unpin_pending"] is True
+
+    # Remote unreachable abstains from unpinning.
+    root_off = tmp_path / "cache-off-guard"
+    store_offline = qt.ReceiptStore(root=str(root_off), remote=str(tmp_path / "gone.git"),
+                                    host="host-a")
+    store_offline.create({"receipt_id": "r-offline", "origin_thread_id": "mcp:offline",
+                          "t3_thread_id": "mcp:offline",
+                          "human_gate": True, "brief_submitted": True, "brief_text": "b"})
+    client_off = _FakeT3Client(thread_id="mcp:offline", pinned=True)
+    res_off = qt.status(receipt_id="r-offline", state="ANSWERED", store=store_offline,
+                        t3_client=client_off)
+    assert res_off["updated"] is True
+    assert client_off.calls == []
+    assert res_off["t3_surface"]["guard_reason"] == "remote-unreadable"
+    assert store_offline.get("r-offline") is None  # failing closed on unmeasured get
+    retry_off = json.loads((root_off / "_retry" / "r-offline.json").read_text(encoding="utf-8"))
+    assert retry_off["receipt"]["state"] == "ANSWERED"
+
+    # Malformed ls-remote output abstains.
+    store_mal = _remote_store(tmp_path, _git_remote(tmp_path, "remote-mal.git"),
+                              host="host-a", root="cache-mal")
+    _open_gate(store_mal, "r-mal", origin_thread_id="mcp:mal")
+    client_mal = _FakeT3Client(thread_id="mcp:mal", pinned=True)
+    with monkeypatch.context() as mp:
+        mp.setattr(qt, "_git_ls_remote",
+                   lambda remote, patterns: (None, "malformed ls-remote output"))
+        guard = store_mal.last_open_guard(store_mal.get("r-mal") or {
+            "receipt_id": "r-mal", "origin_host": "host-a",
+            "origin_thread_id": "mcp:mal"})
+        assert guard["allowed"] is False and guard["reason"] == "remote-unreadable"
+        res_mal = qt.status(receipt_id="r-mal", state="ANSWERED", store=store_mal,
+                            t3_client=client_mal)
+    assert res_mal["updated"] is True
+    assert client_mal.calls == []
+    assert res_mal["t3_surface"]["guard_reason"] == "remote-unreadable"
+
+    # Peer active ref JSON error abstains.
+    remote_peer = _git_remote(tmp_path, "remote-peer-err.git")
+    store_p = _remote_store(tmp_path, remote_peer, host="host-a", root="cache-perr")
+    _open_gate(store_p, "r-target-p", origin_thread_id="mcp:shared")
+    _open_gate(store_p, "r-badpeer", origin_thread_id="mcp:shared")
+    _git_push_file(remote_peer, "refs/owner-questions/r-badpeer", "receipt.json",
+                   b"{not-json")
+    client_p = _FakeT3Client(thread_id="mcp:shared", pinned=True)
+    res_p = qt.status(receipt_id="r-target-p", state="ANSWERED", store=store_p,
+                      t3_client=client_p)
+    assert res_p["updated"] is True
+    assert client_p.calls == []
+    assert res_p["t3_surface"]["guard_reason"] == "remote-unreadable"
+
+    # Non-terminal peer on the same (origin_host, origin_thread_id) keeps pinned.
+    remote_open = _git_remote(tmp_path, "remote-open.git")
+    store_o = _remote_store(tmp_path, remote_open, host="host-a", root="cache-open")
+    _open_gate(store_o, "r-open-1", origin_thread_id="mcp:same")
+    _open_gate(store_o, "r-open-2", origin_thread_id="mcp:same")
+    client_o = _FakeT3Client(thread_id="mcp:same", pinned=True)
+    res_o = qt.status(receipt_id="r-open-1", state="ANSWERED", store=store_o,
+                      t3_client=client_o)
+    assert res_o["t3_surface"]["action"] == "keep_pinned"
+    assert res_o["t3_surface"]["remaining_open_gates"] == ["r-open-2"]
+    assert client_o.calls == []
+
+    # Corrupt and non-terminal local retry entries abstain.
+    root_retry = tmp_path / "cache-retry-guard"
+    store_r = qt.ReceiptStore(root=str(root_retry),
+                              remote=_git_remote(tmp_path, "remote-retry.git"),
+                              host="host-a")
+    _open_gate(store_r, "r-retry-target", origin_thread_id="mcp:retry")
+    rdir = root_retry / "_retry"
+    rdir.mkdir(parents=True, exist_ok=True)
+    (rdir / "corrupt.json").write_bytes(b"\xff\xfe{bad")
+    client_r = _FakeT3Client(thread_id="mcp:retry", pinned=True)
+    res_r = qt.status(receipt_id="r-retry-target", state="ANSWERED", store=store_r,
+                      t3_client=client_r)
+    assert client_r.calls == []
+    assert res_r["t3_surface"]["guard_reason"] == "retry-queue-corrupt"
+    assert store_r.get("r-retry-target")["t3_unpin_pending"] is True
+    (rdir / "corrupt.json").unlink()
+    (rdir / "other.json").write_text(json.dumps({
+        "receipt_id": "r-other-pending", "op": "create", "attempts": 0,
+        "receipt": {"receipt_id": "r-other-pending", "state": "OPEN",
+                    "origin_host": "host-a", "origin_thread_id": "mcp:other"},
+    }), encoding="utf-8")
+    store_r2 = qt.ReceiptStore(root=str(root_retry),
+                               remote=_git_remote(tmp_path, "remote-retry2.git"),
+                               host="host-a")
+    _open_gate(store_r2, "r-retry-target2", origin_thread_id="mcp:retry2")
+    # Copy the local retry into the new store root too (same root already).
+    client_r2 = _FakeT3Client(thread_id="mcp:retry2", pinned=True)
+    res_r2 = qt.status(receipt_id="r-retry-target2", state="ANSWERED", store=store_r2,
+                       t3_client=client_r2)
+    assert client_r2.calls == []
+    assert res_r2["t3_surface"]["guard_reason"] in ("pending-local-retry",
+                                                    "retry-entry-unscoped")
+
+
+def test_4983_list_open_cli_exit_codes_and_filters(tmp_path):
+    remote = _git_remote(tmp_path)
+    root = tmp_path / "cache-cli"
+    store = qt.ReceiptStore(root=str(root), remote=remote, host="host-a")
+    _open_gate(store, "oq-cli-42", origin_thread_id="mcp:cli42",
+               issue_ref="agent-infra#42")
+    _open_gate(store, "oq-cli-7", origin_thread_id="mcp:cli7",
+               issue_ref="tortoise#7")
+    env = os.environ.copy()
+    env.update({"ORCH_QUESTION_RECEIPT_REMOTE": remote,
+                "ORCH_QUESTION_RECEIPT_DIR": str(root),
+                "GIT_ALLOW_PROTOCOL": "file"})
+    for key in ("ORCH_QUESTION_RECEIPT_HOST", "ORCH_HOST_NAME"):
+        env.pop(key, None)
+    cmd = [sys.executable, _MOD_PATH, "list-open"]
+    p42 = subprocess.run(cmd + ["--pr", "42"], capture_output=True, text=True, env=env)
+    assert p42.returncode == 10, p42.stderr
+    data42 = json.loads(p42.stdout)
+    assert data42["exit_code"] == 10 and data42["count"] == 1
+    row = data42["receipts"][0]
+    assert set(row) >= {"receipt_id", "state", "origin_host", "t3_thread_id",
+                        "issue_ref", "updated_at"}
+    assert row["receipt_id"] == "oq-cli-42" and row["state"] == "OPEN"
+    assert row["issue_ref"] == "agent-infra#42" and row["t3_thread_id"] == "mcp:cli42"
+
+    p7 = subprocess.run(cmd + ["--issue-ref", "tortoise#7"], capture_output=True,
+                        text=True, env=env)
+    assert p7.returncode == 10
+    assert json.loads(p7.stdout)["receipts"][0]["receipt_id"] == "oq-cli-7"
+
+    p0 = subprocess.run(cmd + ["--pr", "999"], capture_output=True, text=True, env=env)
+    assert p0.returncode == 0
+    data0 = json.loads(p0.stdout)
+    assert data0["receipts"] == [] and data0["found"] is False
+
+    env3 = dict(env)
+    env3["ORCH_QUESTION_RECEIPT_REMOTE"] = str(tmp_path / "unreachable.git")
+    env3["ORCH_QUESTION_RECEIPT_DIR"] = str(tmp_path / "cache-cli-unmeasured")
+    p3 = subprocess.run(cmd, capture_output=True, text=True, env=env3)
+    assert p3.returncode == 3, (p3.returncode, p3.stdout, p3.stderr)
+    data3 = json.loads(p3.stdout)
+    assert data3["exit_code"] == 3 and data3["lookup_status"] == "unmeasured"
+    assert data3["errors"]

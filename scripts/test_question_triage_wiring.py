@@ -14,6 +14,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+import subprocess
 import sys
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
@@ -35,6 +36,9 @@ def _no_key(monkeypatch, tmp_path):
     for var in ("T3CODE_THREAD_ID", "T3_THREAD_ID", "T3_MCP_URL", "T3_MCP_BEARER_TOKEN"):
         monkeypatch.delenv(var, raising=False)
     monkeypatch.delenv("CELL_HOME", raising=False)
+    for var in ("ORCH_QUESTION_RECEIPT_REMOTE", "ORCH_QUESTION_RECEIPT_HOST",
+                "ORCH_HOST_NAME"):
+        monkeypatch.delenv(var, raising=False)
     home = tmp_path / "home"
     home.mkdir()
     monkeypatch.setenv("HOME", str(home))
@@ -574,3 +578,51 @@ def test_unbriefed_tortoise_decision_caught_and_briefed_passes(monkeypatch, tmp_
     d_briefed = triage.ask_signal_detail(opened, lane_id="lane-other-lane", store=store)
     codes = {f["code"] for f in d_briefed.get("reminder_failures") or ()}
     assert "unbriefed_tortoise_decision" not in codes, d_briefed
+
+
+def test_passive_net_reads_canonical_shared_remote_receipt(monkeypatch, tmp_path):
+    """#4983: the passive open-brief lookup reads the shared Git CAS remote, not just local disk."""
+    _no_key(monkeypatch, tmp_path)
+    monkeypatch.setenv("GIT_ALLOW_PROTOCOL", "file")
+    remote = tmp_path / "owner-question-receipts.git"
+    subprocess.run(["git", "init", "--bare", "-q", str(remote)], check=True)
+    repo_fleet = os.path.join(_ROOT, "tools", "fleet")
+    if repo_fleet not in sys.path:
+        sys.path.insert(0, repo_fleet)
+    sys.modules.pop("triage", None)
+    triage = _load(os.path.join(repo_fleet, "triage.py"), "triage_4983_remote")
+    qt = triage.question_triage_module()
+    creator = qt.ReceiptStore(root=str(tmp_path / "box-a-cache"),
+                              remote=str(remote), host="host-a")
+    brief = {
+        "title": "Choose the rollout order",
+        "gate_type": "decision",
+        "context": "Two rollout orders are viable for the next release.",
+        "options": ["Option 1: canary first", "Option 2: all cells first"],
+        "research_and_contradiction_check": "No prior rollout decision applies.",
+        "recommendation": "Option 1, because it bounds blast radius.",
+    }
+    rec = creator.create({
+        "receipt_id": "oq-remote-brief", "issue_ref": "agent-infra#4983",
+        "lane_id": "lane-remote", "human_gate": True, "brief_submitted": True,
+        "brief_text": "brief", "brief": brief, "origin_thread_id": "mcp:remote",
+        "t3_thread_id": "mcp:remote",
+    })
+    assert rec["persisted_remotely"] is True
+    # The reader's local cache is empty; only the canonical remote holds the receipt.
+    monkeypatch.setenv("ORCH_QUESTION_RECEIPT_REMOTE", str(remote))
+    monkeypatch.setenv("ORCH_QUESTION_RECEIPT_DIR", str(tmp_path / "box-b-cache"))
+    store = qt.ReceiptStore()
+    got_brief, got_rid, _ux = triage._lookup_unambiguous_open_brief(
+        qt, lane_id="lane-remote", store=store)
+    assert got_rid == "oq-remote-brief" and got_brief is not None
+    meta = store.lookup("oq-remote-brief")
+    assert meta["found"] is True and meta["lookup_status"] == "found"
+    assert meta["coverage"] == "canonical" and meta["authoritative"] is True
+    assert not (tmp_path / "box-b-cache" / "oq-remote-brief.json").exists()
+
+    # Unmeasured/offline read never asserts absence.
+    monkeypatch.setenv("ORCH_QUESTION_RECEIPT_REMOTE", str(tmp_path / "offline.git"))
+    off_store = qt.ReceiptStore()
+    assert off_store.lookup("oq-remote-brief")["found"] is None
+    assert off_store.lookup("oq-absent")["found"] is None

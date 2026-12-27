@@ -60,8 +60,48 @@ or `criteria_check` briefs promoted from a Stage 1 `TORTOISE_DECIDE_REVISIT` rec
   `[UNSCORED — classifier unavailable]` and receipt. Mechanical checks stay enforced; no silent
   exit-2 stranding.
 - No JEV scoring of `jargon_free` / `understandable` (#1903): those marks stay mechanical.
-- Receipts live under `~/.pi/agent/state/owner-questions/` (override `ORCH_QUESTION_RECEIPT_DIR`).
-  States: `OPEN` -> `ANSWERED` | `WITHDRAWN`.
+- Receipts live under `~/.pi/agent/state/owner-questions/` (override `ORCH_QUESTION_RECEIPT_DIR`)
+  as the non-authoritative local cache and retry queue (`_retry/`). States: `OPEN` ->
+  `ANSWERED` | `WITHDRAWN`.
+
+## Shared Git CAS receipt store (`#4983`)
+
+When `ORCH_QUESTION_RECEIPT_REMOTE` is set (a dedicated private git remote; never hardcoded in
+this public repository), the local directory is only a write-through cache + retry queue and the
+git remote is canonical:
+
+- **Refs.** One canonical JSON blob (`receipt.json`) per `refs/owner-questions/<receipt_id>`; an
+  append-only tombstone barrier at `refs/owner-questions-meta/tombstones` (`epoch`, `last_op`,
+  `tombstones`); deduplicated monthly JSONL archives at
+  `refs/owner-questions-archive/YYYY-MM`. Records carry `origin_host` and `origin_thread_id`.
+- **Concurrency.** Every create/update/transition uses `git push --atomic
+  --force-with-lease=<ref>:<old_sha>` (never `git push --force`), also advancing the tombstone
+  `epoch` so Git cannot elide the lease check. Concurrent terminal transitions have one winner;
+  losers re-read canonical state and return `already_terminal`. Offline writes persist locally,
+  return `persist_status: "local_only"`, `persisted_remotely: false`, and queue an atomic retry
+  under `_retry/`.
+- **Three-valued reads (mirrors `scripts/orchestrator-harness/lane_registry.py`).** `found: true`
+  with `lookup_status: "found"|"archived"`, `coverage: "canonical"`, `authoritative: true` on a
+  canonical hit; `found: false` with `lookup_status: "not_found"`, `coverage: "canonical"`,
+  `authoritative: true` ONLY when the canonical store answered cleanly and holds neither an active
+  ref nor a tombstone (and the local cache is readable); `found: null` with `lookup_status:
+  "unmeasured"|"local_only"`, `authoritative: false` when the remote is unreachable/offline, a
+  tombstone/archive is unreadable/corrupt, the local cache is corrupt, or only the local cache was
+  read. Offline/unreadable is never collapsed into `found: false`.
+- **Anti-resurrection & compaction.** `compact_terminal(older_than_days=30)` atomically updates the
+  monthly JSONL archive, appends tombstones, and deletes the active terminal refs in one push.
+  Creates and retry flushes check tombstones and active refs first; tombstone dominance makes an
+  archived receipt terminal even if a rogue active `OPEN` ref exists. Offline/fallback overwrites
+  of locally cached terminal receipts are refused with `already_terminal_local`.
+- **Cross-box unpin guard.** Receipts carry `origin_host`; a box never attempts to unpin a foreign
+  host's T3 thread. Both `status()` transitions and `audit_open_human_gates()` share one fail-closed
+  last-open guard that abstains on a foreign host, missing `origin_thread_id`, unreachable or
+  malformed remote refs, any unreadable peer ref/JSON, any non-terminal peer on the same gate
+  scope, or corrupt/non-terminal `_retry/*.json`.
+- **Read-only helper / CLI (wave 2).**
+  `python3 mcp-servers/orchestrator/question_triage.py list-open [--issue-ref REF | --pr PR]` prints
+  structured JSON (`receipt_id`, `state`, `origin_host`, `t3_thread_id`, `issue_ref`, `updated_at`)
+  and exits `0` (none/ok), `10` (open gate(s) found), or `3` (unmeasured/unreadable).
 
 ## Lane-first surfacing in T3 Code (`#4951`)
 
