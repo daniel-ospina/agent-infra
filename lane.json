@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/epic17497-pr17500.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/17485-hot-cap-eviction"
+    },
+    {
+      "kind": "sha",
+      "value": "8e642d2d5396024ff094477ba4e9c6674a119bbe"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/epic17497-pr17500"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 15303,
+  "ended_at": 1798404387,
+  "exit_code": 0,
+  "heartbeat_at": 1798404387,
+  "host": "pi-cell-3",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "pi-cell-3.kprfix-epic17497-pr17500-1798389084-p3147966-1c56e2f3",
+  "lease_until": 1798440987,
+  "pid": 3147966,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1798389084,
+  "state": "DONE",
+  "tag": "epic17497-pr17500",
+  "worktree": "/home/cmux/tortoise/.worktrees/epic17497-pr17500"
+}
