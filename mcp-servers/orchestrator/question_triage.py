@@ -2438,8 +2438,9 @@ class ReceiptStore:
                             "reason": "peer-missing-origin-scope",
                             "detail": "non-terminal peer %s lacks origin_host/origin_thread_id" % rid}
                 continue
-            if not peer_host and not self.remote:
-                peer_host = self.host
+            if not self.remote:
+                # Local-only mode has one store/box; ignore stale hostname stamps on peers.
+                peer_host = origin_host
             if not peer_tid and not self.remote:
                 peer_tid = str(rec.get("t3_thread_id") or "")
                 if not peer_tid:
@@ -2456,6 +2457,8 @@ class ReceiptStore:
             if _is_terminal_state(rec.get("state")):
                 continue
             peer_host = str(rec.get("origin_host") or (self.host if not self.remote else ""))
+            if not self.remote:
+                peer_host = origin_host
             peer_tid = str(rec.get("origin_thread_id") or "")
             if not peer_tid and not self.remote:
                 peer_tid = str(rec.get("t3_thread_id") or "")

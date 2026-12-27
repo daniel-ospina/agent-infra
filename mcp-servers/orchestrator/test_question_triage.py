@@ -3836,3 +3836,47 @@ def test_4983_review_r8_local_only_ignores_stale_origin_host_mismatch(tmp_path):
     assert res["updated"] is True
     assert res["t3_surface"]["action"] == "unpin"
     assert ("unpin", "mcp:local-host") in client.calls
+
+
+def test_4983_review_r9_local_only_hostname_mismatch_peer_still_blocks_unpin(tmp_path):
+    local = qt.ReceiptStore(root=str(tmp_path / "cache-local-host-peer"), remote="",
+                            host="new-hostname")
+    target = local.create({"receipt_id": "r-old-host", "origin_host": "old-hostname",
+                           "lane_id": "lane-x", "origin_thread_id": "mcp:t",
+                           "t3_thread_id": "mcp:t", "human_gate": True,
+                           "brief_submitted": True, "brief_text": "b"})
+    peer = local.create({"receipt_id": "r-new-host", "origin_host": "new-hostname",
+                         "lane_id": "lane-x", "origin_thread_id": "mcp:t",
+                         "t3_thread_id": "mcp:t", "human_gate": True,
+                         "brief_submitted": True, "brief_text": "b"})
+    assert target["persist_status"] == peer["persist_status"] == "local_only"
+    guard = local.last_open_guard(local.get("r-old-host"), thread_id="mcp:t")
+    assert guard["allowed"] is False and guard["remaining"] == ["r-new-host"]
+
+    class _PinnedClient(_FakeT3Client):
+        def thread_pinned(self, thread_id):
+            return self.pinned, None
+
+    client = _PinnedClient(thread_id="mcp:t", pinned=True, mcp_configured=False)
+    res = qt.status(receipt_id="r-old-host", state="ANSWERED", store=local,
+                    t3_client=client)
+    assert res["t3_surface"]["action"] == "keep_pinned"
+    assert res["t3_surface"]["remaining_open_gates"] == ["r-new-host"]
+    assert ("unpin", "mcp:t") not in client.calls
+
+    # Retry-queue peer with a stale hostname also blocks in local-only mode.
+    local2 = qt.ReceiptStore(root=str(tmp_path / "cache-local-host-retry"), remote="",
+                             host="new-hostname")
+    t2 = local2.create({"receipt_id": "r-old-host2", "origin_host": "old-hostname",
+                        "lane_id": "lane-y", "origin_thread_id": "mcp:t2",
+                        "t3_thread_id": "mcp:t2", "human_gate": True,
+                        "brief_submitted": True, "brief_text": "b"})
+    local2._queue_retry("r-pending-peer", "create", {
+        "receipt_id": "r-pending-peer", "state": "OPEN",
+        "origin_host": "new-hostname", "lane_id": "lane-y",
+        "origin_thread_id": "mcp:t2", "t3_thread_id": "mcp:t2",
+        "human_gate": True, "brief_submitted": True, "brief_text": "b",
+    })
+    guard2 = local2.last_open_guard(local2.get("r-old-host2"), thread_id="mcp:t2")
+    assert guard2["allowed"] is False
+    assert "r-pending-peer" in guard2["remaining"]
