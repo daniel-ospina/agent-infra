@@ -126,6 +126,16 @@ mk_issue_claim() {   # <dir> <issue> <lease-seconds-from-now> [<owner-host>]
   [ -n "$c" ] || return 1
   git -C "$d/repo" push -q origin "$c:refs/claims/issue-$n"
 }
+# mk_t3_issue_claim <dir> <issue> <lease-seconds-from-now> — a live T3-owned issue claim (#4995).
+mk_t3_issue_claim() {
+  local d="$1" n="$2" ttl="$3" c
+  c="$( cd "$d/repo" || exit 1
+        CLAIM_REPO="$d/repo"; export CLAIM_REPO
+        . "$HERE/claims.sh"
+        _claim_commit "peerbox:t3:thread-xyz" "$(( $(date +%s) + ttl ))" )"
+  [ -n "$c" ] || return 1
+  git -C "$d/repo" push -q origin "$c:refs/claims/issue-$n"
+}
 # rf <dir> <refresh|check> [KEY=VAL ...] — runs the SHIPPED script hermetically; $OUT/$RC.
 # RF_PATH overrides the constructed PATH for the one case that must have no `uv` on it. The ambient
 # provisioning knobs are CLEARED every run, so a case's own values are the only ones in play and an
@@ -2266,6 +2276,24 @@ case "$(tr '\n' ' ' < "$D/o/state/collided" 2>/dev/null)" in
   *" 42"*) ok "claim-withheld: the peer-held issue is ALSO written to the collision ledger (#1729 + #2094 in one arm)" ;;
   *) bad "claim-withheld: the peer-held issue was NOT recorded in the collision ledger — [$(tr '\n' ' ' < "$D/o/state/collided" 2>/dev/null)] (the next pass would re-buy the same pre-flight)" ;;
 esac
+mk_case claim-collision-t3
+mk_tool "$D/repo/.worktrees/dispatch-scout/tools/collision_preflight.py"
+mk_gh_one_issue "$D"
+mk_t3_issue_claim "$D" 42 600 || bad "claim-collision-t3: could not seed the T3 issue claim"
+rf "$D" refresh
+case "$(tr '\n' ' ' < "$D/o/candidates.txt" 2>/dev/null)" in
+  *42*) bad "claim-collision-t3: #42 was QUEUED although a T3 thread holds the issue claim" ;;
+  *) ok "claim-collision-t3: a live T3-owned issue claim keeps #42 OUT of the backlog" ;;
+esac
+case "$OUT" in
+  *"COLLISION (cross-box issue claim)"*) ok "claim-collision-t3: the verdict NAMES the T3 cross-box claim" ;;
+  *) bad "claim-collision-t3: the T3 claim collision is not attributed to the claim registry — output: $OUT" ;;
+esac
+case "$OUT" in
+  *"held-by-live"*) ok "claim-collision-t3: the withheld reason is held-by-live (no pid probe of a T3 owner)" ;;
+  *) bad "claim-collision-t3: the T3 claim did not read held-by-live — output: $OUT" ;;
+esac
+
 # ⛔ THE ORPHAN CASE IS DRIVEN BY THE REGISTRY'S OWN HOST RULE, not by a stub: the claim is stamped by
 # a host this box names DEAD, so the pre-flight returns CLEAN and the issue is QUEUED — with the reason
 # recorded. CLAIM_DEAD_HOSTS is passed through rf's env passthrough, exactly as an operator would
