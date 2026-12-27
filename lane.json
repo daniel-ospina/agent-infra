@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/prd-daniel-ospina-tortoise-17499.log"
+    },
+    {
+      "kind": "branch",
+      "value": "feat/2124-devin-two-way-capture"
+    },
+    {
+      "kind": "sha",
+      "value": "cec8b56020a7ed06b4bc5a62a457b25a59296a6d"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/prd-17499"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 7901,
+  "ended_at": 1798338367,
+  "exit_code": 0,
+  "heartbeat_at": 1798338367,
+  "host": "pi-cell-2",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-2.kbg-prd-daniel-ospina-tortoise-17499-1798330466-p2541936-a2e6a25c",
+  "lease_until": 1798374967,
+  "pid": 2541936,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1798330466,
+  "state": "DONE",
+  "tag": "prd-daniel-ospina-tortoise-17499",
+  "worktree": "/home/cmux/tortoise/.worktrees/prd-17499"
+}
