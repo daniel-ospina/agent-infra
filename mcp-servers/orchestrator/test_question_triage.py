@@ -2665,3 +2665,73 @@ def test_4991_review_r2_round3_future_tense_adjacency_and_ux_relevance(tmp_path)
     assert qt.evaluate_research_substance(
         b_hig_bad["research_and_contradiction_check"], b_hig_bad
     )["has_relevant_evidence"] is False
+
+
+def test_4991_review_r4_structural_realis_and_ux_evidence(tmp_path):
+    # 1. Past-passive future plans refuse without pinning (future_only_evidence).
+    for idx, future_ev in enumerate((
+        "No prior tab decision applies. A navigation study with 12 participants was scheduled for Q1 to measure lost place.",
+        "No prior tab decision applies. A navigation study with 12 participants was planned for January to measure lost place.",
+        "No prior tab decision applies. A navigation study with 12 participants was proposed for January to measure lost place.",
+        "No prior tab decision applies. A navigation study with 12 participants is expected to conclude in January.",
+    )):
+        b = _reminder_brief_4979()
+        b["research_and_contradiction_check"] = future_ev
+        b["why_human"] = "Choosing whether navigation speed matters more than filter continuity is your product tradeoff."
+        c = _FakeT3Client()
+        r = qt.submit_brief(b, route="HUMAN_APPROVAL", store=_store(tmp_path / f"r4-fut-{idx}"),
+                            t3_client=c, prototype_shown=True)
+        assert r["refused"] is True and c.calls == [], (future_ev, r)
+        assert "future_only_evidence" in {f["code"] for f in r["exact_failures"]}, (future_ev, r)
+
+    # 2. Completed audits with adverb/past-perfect plan background, past-tense aim, report noun,
+    # and past-tense "was expected" all pass cleanly.
+    rep_ev = "No prior tab decision applies. The navigation audit report in #123 shows 3 of 5 people lost their place in the phone test."
+    rep_res = qt.evaluate_research_substance(rep_ev, _reminder_brief_4979())
+    assert rep_res["future_only"] is False and rep_res["has_completed_evidence"] is True, rep_res
+    for idx, done_ev in enumerate((
+        "No prior tab decision applies. The December navigation audit was initially planned in November and found 3 of 5 people lost their place in the phone test.",
+        "No prior tab decision applies. The December navigation audit had been planned in November and found 3 of 5 people lost their place in the phone test.",
+        "No prior tab decision applies. The December navigation audit aimed to check tab switching and found 3 of 5 people lost their place in the phone test.",
+        "No prior tab decision applies. The navigation audit report (December tab study) shows 3 of 5 people lost their place in the phone test.",
+        "No prior tab decision applies. In the phone test, 3 of 5 people lost their place, which was expected with nested tabs.",
+    )):
+        b = _reminder_brief_4979()
+        b["research_and_contradiction_check"] = done_ev
+        b["why_human"] = "Balancing thumb reach against filter continuity is your UX tradeoff."
+        c = _FakeT3Client()
+        r = qt.submit_brief(b, route="HUMAN_APPROVAL", store=_store(tmp_path / f"r4-done-{idx}"),
+                            t3_client=c, prototype_shown=True)
+        assert r["refused"] is False, (done_ev, r)
+
+    # 3. Coordinated future + unrelated finding refuses with unrelated_research_evidence
+    # (future topic words cannot poison relevance).
+    b_poison = _reminder_brief_4979()
+    b_poison["research_and_contradiction_check"] = (
+        "No prior tab decision applies. Next week we will test phone tabs and the warehouse "
+        "audit found 9 of 12 printers ran out of toner."
+    )
+    b_poison["why_human"] = "Choosing whether navigation speed matters more than filter continuity is your product tradeoff."
+    c_poison = _FakeT3Client()
+    r_poison = qt.submit_brief(b_poison, route="HUMAN_APPROVAL", store=_store(tmp_path / "r4-poison"),
+                               t3_client=c_poison, prototype_shown=True)
+    assert r_poison["refused"] is True and c_poison.calls == [], r_poison
+    assert "unrelated_research_evidence" in {f["code"] for f in r_poison["exact_failures"]}, r_poison
+
+    # 4. WCAG + prototype test UX finding passes cleanly.
+    b_wcag = _reminder_brief_4979()
+    b_wcag["research_and_contradiction_check"] = (
+        "No prior tab decision applies. WCAG 2.2 requires 4.5:1 contrast; in our prototype "
+        "test 8 of 12 users misread the price."
+    )
+    b_wcag["why_human"] = "Balancing contrast clarity against visual density is your UX tradeoff."
+    r_wcag = qt.submit_brief(b_wcag, route="HUMAN_APPROVAL", store=_store(tmp_path / "r4-wcag"),
+                             t3_client=_FakeT3Client(), prototype_shown=True)
+    assert r_wcag["refused"] is False, r_wcag
+
+    # 5. Adjacent decision outcome with matched / did not passes.
+    for adj_ev in (
+        "Checked prior decisions. They matched our tab design. In the phone test, 3 of 5 people lost their place.",
+        "Checked prior decisions. They did not apply. In the phone test, 3 of 5 people lost their place.",
+    ):
+        assert qt.evaluate_research_substance(adj_ev, _reminder_brief_4979())["has_prior_decision_check"] is True, adj_ev

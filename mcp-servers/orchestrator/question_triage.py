@@ -2310,10 +2310,11 @@ _PROSPECTIVE_CLAUSE_RE = re.compile(
     r"propos(?:e|es|ing)\s+to|schedul(?:e|ed|ing)\s+to))\b"
     r"|\b(?:(?:i|we|you|they|he|she|it|that|there)['’]ll|"
     r"will|won['’]t|shall|going\s+to|plan(?:s|ning)?\s+to|"
-    r"intend(?:s|ing)?\s+to|propos(?:e|es|ing)\s+to|schedul(?:e|ed|ing)\s+to)\s+"
+    r"intend(?:s|ing)?\s+to|propos(?:e|es|ing)\s+to|schedul(?:e|ed|ing)\s+to|"
+    r"(?:expected|slated|due)\s+to)\s+"
     r"(?:be\s+)?(?:test|run|measure|validate|verify|evaluate|check|audit|benchmark|"
     r"recruit|conduct|study|survey|prototype|investigate|complet|finish|conclud|report|"
-    r"launch|start|begin|collect|publish|gather)\w*\b"
+    r"launch|start|begin|collect|publish|gather|take\s+place|happen|occur)\w*\b"
     r"|\bto\s+be\s+(?:tested|run|measured|validated|verified|evaluated|checked|audited|"
     r"benchmarked|reviewed|recruited|completed|finished|concluded|reported|launched|"
     r"started|begun|conducted)\b"
@@ -2322,9 +2323,9 @@ _PROSPECTIVE_CLAUSE_RE = re.compile(
     r"eval|evals|evaluation|audit|audits|validation|trial|trials|survey|check|checks|research)\b"
     r"|\b(?:next\s+(?:week|month|sprint|quarter|cycle|release|iteration)|"
     r"tomorrow|later\s+(?:this\s+week|this\s+month|on))\b"
-    r"|\b(?:is|are|has\s+been|have\s+been|will\s+be|being)\s+"
-    r"(?:planned|scheduled|proposed|slated|intended|expected)\b"
-    r"|\b(?<!was\s)(?<!were\s)(?:planned|scheduled|proposed|slated)\s+(?:for|in|on|during)\b"
+    r"|\b(?:is|are|was|were|has\s+been|have\s+been|had\s+been|will\s+be|being)\s+"
+    r"(?:[a-z]+ly\s+)?(?:planned|scheduled|proposed|slated)\b"
+    r"|\b(?:planned|scheduled|proposed|slated)\s+(?:for|in|on|during)\b"
     r"|\b(?:is|are)\s+(?:due|pending|underway|forthcoming|in\s+progress)\b"
     r"|\b(?:is|are|am|we['’]re|they['’]re|i['’]m)\s+"
     r"(?:launching|starting|beginning|running|recruiting|conducting)\b[^.!?;\n]{0,40}"
@@ -2332,12 +2333,23 @@ _PROSPECTIVE_CLAUSE_RE = re.compile(
     r"validation|prototype|research)\b"
     r"|\b(?:test|study|experiment|audit|survey|trial|eval|evaluation|benchmark|validation|"
     r"prototype|research)\b[^.!?;\n]{0,60}\b(?:runs?|completes?|finishes?|concludes?|"
-    r"reports?|takes?\s+place|happens?|occurs?|starts?|begins?|launches?)\s+"
+    r"takes?\s+place|happens?|occurs?|starts?|begins?|launches?)\s+"
     r"(?:in|during|on|from|starting|by|next|tomorrow)\b"
-    r"|\b(?:expects?|expected|plans?|planned|intends?|intended|aims?|aimed|"
-    r"proposes?|proposed)\b[^.!?;\n]{0,40}\bto\s+(?:complete|conclude|finish|report|run|"
-    r"launch|start|begin|test|measure|validate|verify|evaluate|check|audit|benchmark|"
-    r"recruit|conduct|study|survey|prototype|investigate)\w*\b",
+    r"|\b(?:expects?|plans?|intends?|aims?|proposes?)\b[^.!?;\n]{0,40}\bto\s+"
+    r"(?:complete|conclude|finish|report|run|launch|start|begin|test|measure|validate|"
+    r"verify|evaluate|check|audit|benchmark|recruit|conduct|study|survey|prototype|"
+    r"investigate)\w*\b",
+    re.I,
+)
+_COORDINATED_SPLIT_RE = re.compile(r"(?:,\s*|\s+)(?:and|but)\s+", re.I)
+_REALIZED_OUTCOME_VERB_RE = re.compile(
+    r"\b(?:found|measured|showed|shows|observed|recorded|yielded|resulted|"
+    r"cut|reduced|dropped|fell|rose|increased|saved|improved|confirmed|"
+    r"discovered|concluded|revealed|demonstrated|stayed|passed|failed)\b",
+    re.I,
+)
+_PAST_SUBJECT_ELLIPSIS_RE = re.compile(
+    r"^([^,;]+?)\s+(?:was|were|had\s+been)\s+(?:[a-z]+ly\s+)?(?:planned|scheduled|proposed|slated)\b",
     re.I,
 )
 _ADJACENT_OUTCOME_LEAD_RE = re.compile(
@@ -2346,11 +2358,12 @@ _ADJACENT_OUTCOME_LEAD_RE = re.compile(
     re.I,
 )
 _ADJACENT_DECISION_OUTCOME_RE = re.compile(
-    r"\b(?:no|none|nothing|neither|doesn['’]t|does\s+not|do\s+not|"
+    r"\b(?:no|none|nothing|neither|doesn['’]t|does\s+not|do\s+not|did\s+not|didn['’]t|"
     r"applies?|applied|conflicts?|conflicted|contradicts?|contradicted|reopens?|reopened|"
     r"supersedes?|superseded|overrides?|overridden|governs?|governed|"
     r"allows?|allowed|permits?|permitted|forbids?|forbidden|blocks?|blocked|"
-    r"requires?|required|settled|established|decided|ruled|chose|chosen)\b",
+    r"requires?|required|match(?:es|ed)?|chang(?:es?|ed)|"
+    r"settled|established|decided|ruled|chose|chosen)\b",
     re.I,
 )
 _UX_STANDARD_ANCHOR_RE = re.compile(
@@ -2362,7 +2375,7 @@ _UX_EVIDENCE_TOPIC_RE = re.compile(
     r"\b(?:touch|tap|tappable|click|clickable|targets?|contrast|focus|keyboard|screen|"
     r"layout|buttons?|controls?|labels?|typography|fonts?|colou?rs?|icons?|menus?|"
     r"navigation|tabs?|filters?|mobile|phone|viewport|accessib\w*|wcag|hig|"
-    r"readab\w*|legib\w*|hit\s+area|mis[- ]?tap\w*)\b",
+    r"readab\w*|legib\w*|hit\s+area|mis[- ]?tap\w*|usability|misread\w*|user\s+test\w*)\b",
     re.I,
 )
 _IRREGULAR_TOPIC_STEMS = {
@@ -2423,6 +2436,44 @@ def _split_clauses(text: str) -> List[str]:
 def _is_prospective_clause(clause: str) -> bool:
     """True when a clause describes a future/planned action rather than a completed finding."""
     return bool(_PROSPECTIVE_CLAUSE_RE.search(clause or ""))
+
+
+def _extract_realized_conjuncts(clause: str) -> List[str]:
+    """Extract realized finite finding conjuncts from a coordinated sentence whose
+    earlier/later half is a plan (e.g. 'audit was initially planned in November and
+    found 3 of 5 ...'), without admitting future passive conjuncts ('and will be
+    completed', 'and results will be reported') or leaking future topic words."""
+    parts = [p.strip() for p in _COORDINATED_SPLIT_RE.split(clause or "") if p.strip()]
+    if len(parts) < 2:
+        return []
+    past_subj_m = _PAST_SUBJECT_ELLIPSIS_RE.match(parts[0])
+    past_subj = past_subj_m.group(1).strip() if past_subj_m else ""
+    out: List[str] = []
+    for idx, part in enumerate(parts):
+        if _is_prospective_clause(part):
+            continue
+        if _REALIZED_OUTCOME_VERB_RE.search(part):
+            if idx > 0 and past_subj and _REALIZED_OUTCOME_VERB_RE.match(part):
+                out.append(past_subj + " " + part)
+            else:
+                out.append(part)
+        elif idx == 0 and (
+            _PRIMARY_QUANT_ANCHOR_RE.search(part)
+            or _INTERNAL_EVIDENCE_ANCHOR_RE.search(part)
+            or _EXTERNAL_EVIDENCE_ANCHOR_RE.search(part)
+        ):
+            out.append(part)
+    return out
+
+
+def _is_ux_evidence_clause(clause: str) -> bool:
+    """True when a completed clause is about a UX surface, prototype, or copy."""
+    c = clause or ""
+    return bool(
+        _UX_UI_EXTRA_RE.search(c)
+        or _UX_COPY_TEXT_RE.search(c)
+        or _UX_EVIDENCE_TOPIC_RE.search(c)
+    )
 
 
 def _normalize_topic_stem(tok: str) -> str:
@@ -2601,7 +2652,11 @@ def evaluate_research_substance(text: str, brief: Optional[Dict[str, Any]] = Non
         if not _substantive_words(rem, exclude=_META_RESEARCH_WORDS):
             continue
         if _is_prospective_clause(rem):
-            prospective_clauses.append(rem)
+            realized = _extract_realized_conjuncts(rem)
+            if realized:
+                completed_clauses.extend(realized)
+            else:
+                prospective_clauses.append(rem)
         else:
             completed_clauses.append(rem)
 
@@ -2643,7 +2698,7 @@ def evaluate_research_substance(text: str, brief: Optional[Dict[str, Any]] = Non
             _is_ux_ui_brief(brief)
             and bool(_UX_STANDARD_ANCHOR_RE.search(completed_text))
             and any(
-                _UX_EVIDENCE_TOPIC_RE.search(c)
+                _is_ux_evidence_clause(c)
                 and (_PRIMARY_QUANT_ANCHOR_RE.search(c)
                      or _INTERNAL_EVIDENCE_ANCHOR_RE.search(c))
                 for c in completed_clauses
