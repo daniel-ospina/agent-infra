@@ -1060,6 +1060,7 @@ RECEIPT_BLOB_PATH = "receipt.json"
 TOMBSTONE_BLOB_PATH = "tombstones.json"
 ARCHIVE_BLOB_PATH = "archive.jsonl"
 GIT_TIMEOUT_S = 20.0
+GIT_FETCH_BATCH_SIZE = 250
 RETRY_MAX_ATTEMPTS = 5
 RECEIPT_METADATA_FIELDS = (
     "origin_host", "origin_thread_id", "t3_thread_id", "repo", "issue_ref",
@@ -1203,9 +1204,30 @@ def _git_commit_file(repo_dir: str, path: str, data: bytes, message: str) -> str
     return out.decode("ascii", "replace").strip()
 
 
+def _git_fetch_verify_one(tmp: str, remote: str, ref: str, sha: str, path: str,
+                          dest: str, results: Dict[str, bytes]) -> None:
+    rc, out, _err = _run_git(["rev-parse", dest], cwd=tmp)
+    got = out.decode("ascii", "replace").strip()
+    if rc != 0 or got != sha:
+        if _ref_moved(remote, ref, sha):
+            raise _RefMoved()
+        raise _GitOpError("ref %s fetched %r, expected %r" % (ref, got, sha))
+    rc, out, err = _run_git(["cat-file", "-p", "%s:%s" % (got, path)], cwd=tmp)
+    if rc != 0:
+        raise _GitOpError("missing %s in %s: %s"
+                          % (path, ref, err.decode("utf-8", "replace").strip()[:240]))
+    results[ref] = out
+
+
 def _git_fetch_files(root: str, remote: str,
                      specs: List[Tuple[str, str, str]]) -> Dict[str, bytes]:
-    """Fetch (ref, sha, path) blobs into a scratch bare repo and read them."""
+    """Fetch (ref, sha, path) blobs into a scratch bare repo and read them.
+
+    Refspecs are batched into one `git fetch` per chunk (<= GIT_FETCH_BATCH_SIZE) so a store
+    with dozens of receipts is one HTTPS handshake, not one per receipt. If a batch fetch fails,
+    the chunk falls back to per-ref fetches so `_RefMoved` and the per-ref error attribution
+    stay exactly as they were.
+    """
     if not specs:
         return {}
     os.makedirs(root, exist_ok=True)
@@ -1213,26 +1235,26 @@ def _git_fetch_files(root: str, remote: str,
     try:
         _git_init_bare(tmp)
         results: Dict[str, bytes] = {}
-        for i, (ref, sha, path) in enumerate(specs):
-            dest = "refs/oq-read/%d" % i
-            rc, _out, err = _run_git(["fetch", "--no-tags", "--quiet", remote,
-                                      "+%s:%s" % (ref, dest)], cwd=tmp)
-            if rc != 0:
-                if _ref_moved(remote, ref, sha):
-                    raise _RefMoved()
-                raise _GitOpError("git fetch %s failed: %s"
-                                  % (ref, err.decode("utf-8", "replace").strip()[:240]))
-            rc, out, err = _run_git(["rev-parse", dest], cwd=tmp)
-            got = out.decode("ascii", "replace").strip()
-            if rc != 0 or got != sha:
-                if _ref_moved(remote, ref, sha):
-                    raise _RefMoved()
-                raise _GitOpError("ref %s fetched %r, expected %r" % (ref, got, sha))
-            rc, out, err = _run_git(["cat-file", "-p", "%s:%s" % (got, path)], cwd=tmp)
-            if rc != 0:
-                raise _GitOpError("missing %s in %s: %s"
-                                  % (path, ref, err.decode("utf-8", "replace").strip()[:240]))
-            results[ref] = out
+        indexed = [("refs/oq-read/%d" % i, ref, sha, path)
+                   for i, (ref, sha, path) in enumerate(specs)]
+        for start in range(0, len(indexed), GIT_FETCH_BATCH_SIZE):
+            chunk = indexed[start:start + GIT_FETCH_BATCH_SIZE]
+            batch_args = ["fetch", "--no-tags", "--quiet", remote]
+            batch_args.extend("+%s:%s" % (ref, dest) for dest, ref, _sha, _path in chunk)
+            rc, _out, _err = _run_git(batch_args, cwd=tmp)
+            if rc == 0:
+                for dest, ref, sha, path in chunk:
+                    _git_fetch_verify_one(tmp, remote, ref, sha, path, dest, results)
+                continue
+            for dest, ref, sha, path in chunk:
+                rc, _out, err = _run_git(["fetch", "--no-tags", "--quiet", remote,
+                                          "+%s:%s" % (ref, dest)], cwd=tmp)
+                if rc != 0:
+                    if _ref_moved(remote, ref, sha):
+                        raise _RefMoved()
+                    raise _GitOpError("git fetch %s failed: %s"
+                                      % (ref, err.decode("utf-8", "replace").strip()[:240]))
+                _git_fetch_verify_one(tmp, remote, ref, sha, path, dest, results)
         return results
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
