@@ -1893,7 +1893,7 @@ claim_pr_release() {
 # take over renewal/release state). Sets CLAIM_REF/CLAIM_OWNER/CLAIM_COMMIT/CLAIM_UNTIL; rc=0
 # adopted, rc=1 not ours/absent, rc=2 unreadable.
 claim_key_adopt() {
-  local key="${1:-}" owner="${2:-}" ref out ls_rc cur tmp lease holder until
+  local key="${1:-}" owner="${2:-}" ref out ls_rc cur fetched tmp lease holder until attempt
   if ! claim_key_valid "$key"; then
     CLAIM_RESULT="invalid claim key '${key:-}' (expected issue-<N>, pr-<N> or <pr>-<sha12>)"
     echo "$CLAIM_RESULT"; return 2
@@ -1903,31 +1903,42 @@ claim_key_adopt() {
     echo "$CLAIM_RESULT"; return 2
   fi
   ref="$CLAIM_NS/$key"
-  out="$(_git ls-remote origin "$ref" 2>/dev/null)"; ls_rc=$?
-  if [ "$ls_rc" -ne 0 ]; then
-    CLAIM_RESULT="adopt: $ref is UNREADABLE (git ls-remote exited $ls_rc)"
-    echo "$CLAIM_RESULT"; return 2
-  fi
-  cur="$(printf '%s\n' "$out" | awk '{print $1}')"
-  if [ -z "$cur" ]; then
-    CLAIM_RESULT="adopt: $ref is absent"
-    echo "$CLAIM_RESULT"; return 1
-  fi
-  tmp="$CLAIM_TMP_NS/adopt-$RANDOM$$"
-  if ! _git fetch -q origin "+$ref:$tmp" 2>/dev/null; then
-    _git update-ref -d "$tmp" 2>/dev/null
-    CLAIM_RESULT="adopt: cannot fetch $ref to verify its holder"
-    echo "$CLAIM_RESULT"; return 2
-  fi
-  lease="$(_lease_of "$tmp")"; _git update-ref -d "$tmp" 2>/dev/null
-  holder="${lease%%$'\t'*}"; until="${lease##*$'\t'*}"
-  if [ "${holder:-}" != "$owner" ]; then
-    CLAIM_RESULT="adopt refused — $ref is held by ${holder:-?}, not $owner"
-    echo "$CLAIM_RESULT"; return 1
-  fi
-  CLAIM_REF="$ref"; CLAIM_OWNER="$owner"; CLAIM_COMMIT="$cur"; CLAIM_UNTIL="$until"
-  CLAIM_RESULT="adopted $ref owner=$owner lease_until=$until"
-  echo "$CLAIM_RESULT"; return 0
+  for attempt in 1 2; do
+    out="$(_git ls-remote origin "$ref" 2>/dev/null)"; ls_rc=$?
+    if [ "$ls_rc" -ne 0 ]; then
+      CLAIM_RESULT="adopt: $ref is UNREADABLE (git ls-remote exited $ls_rc)"
+      echo "$CLAIM_RESULT"; return 2
+    fi
+    cur="$(printf '%s\n' "$out" | awk '{print $1}')"
+    if [ -z "$cur" ]; then
+      CLAIM_RESULT="adopt: $ref is absent"
+      echo "$CLAIM_RESULT"; return 1
+    fi
+    tmp="$CLAIM_TMP_NS/adopt-$RANDOM$$"
+    if ! _git fetch -q origin "+$ref:$tmp" 2>/dev/null; then
+      _git update-ref -d "$tmp" 2>/dev/null
+      CLAIM_RESULT="adopt: cannot fetch $ref to verify its holder"
+      echo "$CLAIM_RESULT"; return 2
+    fi
+    fetched="$(_git rev-parse --verify "$tmp" 2>/dev/null)"
+    lease="$(_lease_of "$tmp")"; _git update-ref -d "$tmp" 2>/dev/null
+    # A same-owner renewal between the ls-remote and the fetch leaves ls-remote's cur
+    # behind the fetched generation. Re-read rather than reporting a commit token that
+    # does not match the holder/lease we just read.
+    if [ -z "$fetched" ] || [ "$fetched" != "$cur" ]; then
+      continue
+    fi
+    holder="${lease%%$'\t'*}"; until="${lease##*$'\t'}"
+    if [ "${holder:-}" != "$owner" ]; then
+      CLAIM_RESULT="adopt refused — $ref is held by ${holder:-?}, not $owner"
+      echo "$CLAIM_RESULT"; return 1
+    fi
+    CLAIM_REF="$ref"; CLAIM_OWNER="$owner"; CLAIM_COMMIT="$fetched"; CLAIM_UNTIL="$until"
+    CLAIM_RESULT="adopted $ref owner=$owner lease_until=$until"
+    echo "$CLAIM_RESULT"; return 0
+  done
+  CLAIM_RESULT="adopt: $ref kept moving during read — NOT adopted"
+  echo "$CLAIM_RESULT"; return 2
 }
 
 # claim_key_renew <key> <own-commit> <owner> [ttl] — fenced renewal with EXACT owner + commit fencing.

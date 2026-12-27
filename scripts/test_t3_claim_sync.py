@@ -129,7 +129,9 @@ def _write_fake_t3(tmp_path):
         "        sys.stderr.write(fx.get('list_err', 'list failed') + '\\n'); sys.exit(rc)\n"
         "    if 'list_raw' in fx:\n"
         "        print(fx['list_raw']); sys.exit(0)\n"
-        "    print(json.dumps(fx.get('list', []))); sys.exit(0)\n"
+        "    print(json.dumps(fx.get('list', [])))\n"
+        "    if fx.get('list_trailing'): print(fx['list_trailing'])\n"
+        "    sys.exit(0)\n"
         "if len(args) >= 4 and args[:2] == ['thread', 'show'] and args[3] == '--json':\n"
         "    if os.getcwd() != os.environ.get('FAKE_T3_PROJECT'):\n"
         "        sys.stderr.write(\"No T3 Code project matches '.'. Pass a project id or a path inside a project.\\n\"); sys.exit(1)\n"
@@ -139,7 +141,9 @@ def _write_fake_t3(tmp_path):
         "    row = fx.get('show', {}).get(args[2])\n"
         "    if row is None:\n"
         "        print(json.dumps({'error': 'thread not found'})); sys.exit(0)\n"
-        "    print(json.dumps({'thread': row})); sys.exit(0)\n"
+        "    print(json.dumps({'thread': row}))\n"
+        "    if fx.get('show_trailing'): print(fx['show_trailing'])\n"
+        "    sys.exit(0)\n"
         "sys.exit(2)\n" % sys.executable
     )
     script.chmod(0o755)
@@ -292,7 +296,9 @@ def test_show_fallback_preserves_list_pr_metadata_and_show_failure_is_fail_close
     show_row = {"threadId": THREAD_ID, "settled": False, "archived": False,
                 "title": "thread", "branch": "fix/4995",
                 "worktreePath": str(boxa), "linkedPullRequest": None}
-    fx = _fixture(tmp_path, t3, [list_row], {THREAD_ID: show_row})
+    fx = _fixture(tmp_path, t3, [list_row], {THREAD_ID: show_row},
+                  list_trailing="trailing diagnostic line",
+                  show_trailing="trailing diagnostic line")
     state = tmp_path / "state.json"
     rc, out, err = _sync(boxa, state, t3, fx)
     assert rc == 0, (out, err)
@@ -630,13 +636,17 @@ def test_sync_adopts_same_owner_immediate_claim_and_releases_on_settle(tmp_path)
     assert rc2 == 0, (out2, err2)
     assert [x["key"] for x in out2["adopted"]] == ["issue-4995"], out2
     assert json.loads(state.read_text())["claims"][THREAD_ID]["issue-4995"]["commit"] == immediate_sha
-    # Adopted ownership is then renewed normally and released fenced on settle.
+    # A healthy lease is NOT renewed every tick: the agent's own commit token stays valid.
     rc3, out3, err3 = _sync(boxa, state, t3, fx)
-    assert rc3 == 0 and out3["renewed"], (out3, err3)
+    assert rc3 == 0 and out3["renewed"] == [], (out3, err3)
+    assert _refs(origin)[ref] == immediate_sha
+    # Near expiry (a larger requested ttl), renewal takes over and releases fenced on settle.
+    rc4, out4, err4 = _sync(boxa, state, t3, fx, ttl=3600)
+    assert rc4 == 0 and out4["renewed"], (out4, err4)
     assert _refs(origin)[ref] != immediate_sha
     fx.write_text(json.dumps({"list": [dict(row, settled=True)]}))
-    rc4, out4, err4 = _sync(boxa, state, t3, fx)
-    assert rc4 == 0, (out4, err4)
+    rc5, out5, err5 = _sync(boxa, state, t3, fx)
+    assert rc5 == 0, (out5, err5)
     assert _refs(origin) == {}
     assert json.loads(state.read_text())["claims"] == {}
 
@@ -706,3 +716,21 @@ def test_active_thread_reacquires_when_tracked_ref_disappears(tmp_path):
     assert out2["acquired"] and out2["acquired"][0]["key"] == "issue-4995", out2
     assert ref in _refs(origin) and _refs(origin)[ref] != old_sha
     assert json.loads(state.read_text())["claims"][THREAD_ID]["issue-4995"]["commit"] == _refs(origin)[ref]
+
+
+def test_inactive_thread_releases_same_owner_immediate_claim_without_state(tmp_path):
+    origin, _head, boxa, _boxb = _fleet(tmp_path)
+    t3 = _write_fake_t3(tmp_path)
+    # Agent claimed immediately, then the thread settled before the first sync tick.
+    rc, out = _claim_cli("__mcp-claim-acquire", boxa, "issue-4995", THREAD_ID, 480,
+                         host="boxa", state_dir=tmp_path / "sa")
+    assert rc == 0 and out.get("rc") == "0", (rc, out)
+    assert "refs/claims/issue-4995" in _refs(origin)
+    row = {"threadId": THREAD_ID, "settled": True, "title": "#4995",
+           "branch": "fix/4995", "archived": False, "worktreePath": str(boxa)}
+    fx = _fixture(tmp_path, t3, [row])
+    state = tmp_path / "state.json"
+    rc2, out2, err2 = _sync(boxa, state, t3, fx)
+    assert rc2 == 0, (out2, err2)
+    assert _refs(origin) == {}, out2
+    assert json.loads(state.read_text())["claims"] == {}

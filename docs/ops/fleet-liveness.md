@@ -818,16 +818,21 @@ metadata carries a 40-hex head sha, `<N>-<sha12>`; structured `issue`/`issueRef`
 `<host>:t3:<thread_id>` through `claims.sh`. If the agent already minted the key itself through
 `claim.acquire` for the same `<host>:t3:<thread_id>`, the publisher adopts that live claim (its
 commit and lease) into state instead of treating it as peer contention, so it is renewed and
-fenced-released normally. State is one local `0600` JSON file (`--state`, default
+fenced-released normally. It renews only when the lease enters its renewal window
+(`max(60, min(ttl/2, 900))` seconds remaining), so the agent's own commit token stays usable
+between renewals; once the publisher renews, the thread's settle/archive is the authoritative
+fenced release. State is one local `0600` JSON file (`--state`, default
 `$O/state/t3-claims.json`), so release fences the exact owner and claim commit; each record also
 names its project and a shared state file does not release another project's claims. `settled=true`, `archived=true`, a disappeared
-thread, or a dropped key is released fenced immediately; an unreadable `t3 thread list` (or
+thread, or a dropped key is released fenced immediately (including an immediate same-owner claim
+the publisher never saw in state, via adopt+release); an unreadable `t3 thread list` (or
 non-JSON/wrong-shape/duplicate/invalid thread id) exits 2 BEFORE any claim write — it mints nothing
 and releases nothing; a per-thread `t3 thread show` failure leaves that thread's stored claims
 untouched. The host controller (`orch-loop.sh`) runs the publisher in the background each cycle when
-both `t3` and the helper are present (`$T3_CLAIM_SYNC` overrides the path); concurrent ticks are
-serialized by a state lock. The interactive agent itself can narrow the pre-sync window by calling
-`claim.acquire` on `T3CODE_THREAD_ID` immediately (AGENTS.md).
+both `t3` (resolved through `T3_BIN`, PATH, or `~/.local/bin/t3` fallbacks) and the helper (including
+the farmed `scripts/fleet` and `$T3_CLAIM_SYNC`) are present; concurrent ticks are serialized by a
+state lock. The interactive agent itself can narrow the pre-sync window by calling `claim.acquire`
+on `T3CODE_THREAD_ID` immediately (AGENTS.md).
 
 *Stated host boundaries:* the window before a thread first names an issue/PR, or before the first
 sync tick, is unclaimed by construction; the helper is repo-scoped per invocation (all claims are

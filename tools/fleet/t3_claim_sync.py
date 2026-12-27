@@ -108,6 +108,37 @@ def _parse_kv(stdout: str) -> Optional[Dict[str, str]]:
     return out
 
 
+def _parse_json_tolerant(raw: str) -> Any:
+    """Parse the first JSON value, tolerating trailing (or leading) diagnostics.
+
+    T3 0.1.16 emits a trailing diagnostic line after JSON on some paths; the
+    established CLI consumer (t3-lane-dispatch.sh) already extracts the first
+    `{` with raw_decode rather than requiring whole-stdout json.loads.
+    """
+    try:
+        return json.loads(raw or "")
+    except ValueError:
+        pass
+    dec = json.JSONDecoder()
+    for i, ch in enumerate(raw or ""):
+        if ch in "[{":
+            try:
+                val, _end = dec.raw_decode(raw, i)
+                return val
+            except ValueError:
+                continue
+    return None
+
+
+def _lease_needs_renew(rec: Dict[str, Any], ttl: int, now: int) -> bool:
+    """Renew only near expiry so the interactive agent's own commit token stays usable."""
+    until = rec.get("lease_until")
+    if not isinstance(until, int):
+        return True
+    threshold = max(60, min(ttl // 2, 900))
+    return (until - now) <= threshold
+
+
 def _parse_positive_int(value: Any) -> Optional[int]:
     if isinstance(value, bool):
         return None
@@ -264,10 +295,9 @@ def read_t3_list(t3_bin: str, project: str,
     if proc.returncode != 0:
         return None, "t3 thread list rc=%d: %s" % (
             proc.returncode, (proc.stderr or proc.stdout or "").strip()[:300])
-    try:
-        rows = json.loads(proc.stdout or "")
-    except ValueError as exc:
-        return None, "t3 thread list returned non-JSON: %s" % exc
+    rows = _parse_json_tolerant(proc.stdout or "")
+    if rows is None:
+        return None, "t3 thread list returned non-JSON"
     if not isinstance(rows, list):
         return None, "t3 thread list returned %s, expected a JSON list" % type(rows).__name__
     out: List[Dict[str, Any]] = []
@@ -296,10 +326,9 @@ def read_t3_show(t3_bin: str, thread_id: str, project: str,
     if proc.returncode != 0:
         return None, "t3 thread show %s rc=%d: %s" % (
             thread_id, proc.returncode, (proc.stderr or proc.stdout or "").strip()[:300])
-    try:
-        payload = json.loads(proc.stdout or "")
-    except ValueError as exc:
-        return None, "t3 thread show %s returned non-JSON: %s" % (thread_id, exc)
+    payload = _parse_json_tolerant(proc.stdout or "")
+    if payload is None:
+        return None, "t3 thread show %s returned non-JSON" % thread_id
     if isinstance(payload, dict) and payload.get("error"):
         return None, "t3 thread show %s error: %s" % (thread_id, str(payload.get("error"))[:200])
     thread = _extract_thread_fields(payload)
@@ -693,7 +722,8 @@ def _sync_locked(args: argparse.Namespace, state_path: str) -> Tuple[int, Dict[s
             for key in desired:
                 rec = stored.get(key)
                 if isinstance(rec, dict) and (rec.get("repo") or repo) == target_repo:
-                    renew_one(tid, key, rec)
+                    if _lease_needs_renew(rec, ttl, _now()):
+                        renew_one(tid, key, rec)
                 elif isinstance(rec, dict):
                     # The old-repo release above did not succeed; keep its commit
                     # token instead of overwriting it with a second-repo claim.
@@ -701,6 +731,22 @@ def _sync_locked(args: argparse.Namespace, state_path: str) -> Tuple[int, Dict[s
                                            "reason": "old-repo-release-pending"})
                 else:
                     acquire_one(tid, key, target_repo)
+        else:
+            # A settled/archived thread may already hold an immediate MCP claim that
+            # this helper never saw in state (settled before the first tick, or state
+            # lost). Try to adopt that same-owner claim and release it fenced.
+            for key in extract_keys(merged):
+                if key in stored:
+                    continue
+                afields, aerr = _claim_cli(claims_sh, "adopt", repo, key, tid)
+                if afields is not None and afields.get("rc") == "0":
+                    rec = _claim_record(afields, repo, repo)
+                    if not release_one(tid, key, rec):
+                        stored[key] = rec
+                elif afields is None or afields.get("rc") not in ("0", "1"):
+                    out["errors"].append("%s %s: inactive adopt failed: %s" % (
+                        tid, key, aerr or (afields or {}).get("result", "")))
+                    had_error = True
 
         if stored:
             claims[tid] = stored
