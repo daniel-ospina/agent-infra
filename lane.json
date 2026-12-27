@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/gtm-122-cycle1-fix.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/122-cycle1-review"
+    },
+    {
+      "kind": "sha",
+      "value": "cbf190bedd051e8a8bd63b82c267ccc9035238ec"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/gtm-suite-issue-1/.worktrees/gtm-122-cycle1-fix"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 423,
+  "ended_at": 1798407290,
+  "exit_code": 0,
+  "heartbeat_at": 1798407290,
+  "host": "pi-cell-4",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-4.kbg-gtm-122-cycle1-fix-1798406867-p3685676-96f61e07",
+  "lease_until": 1798443890,
+  "pid": 3685676,
+  "reason": null,
+  "repo": "daniel-ospina/gtm-suite",
+  "schema": 1,
+  "started_at": 1798406867,
+  "state": "DONE",
+  "tag": "gtm-122-cycle1-fix",
+  "worktree": "/home/cmux/gtm-suite-issue-1/.worktrees/gtm-122-cycle1-fix"
+}
