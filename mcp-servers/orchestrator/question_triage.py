@@ -1508,6 +1508,15 @@ class ReceiptStore:
                                            authoritative=False, receipt=cached, error=lerr)
             active_sha = mapping.get(active_ref, "")
             if not active_sha:
+                tombs2, _tsha2, terr2 = self._read_tombstones()
+                if terr2 == "ref-moved":
+                    continue
+                if terr2 is not None:
+                    return self._lookup_result(found=None, lookup_status="unmeasured",
+                                               coverage="local_only" if cached else "unmeasured",
+                                               authoritative=False, receipt=cached, error=terr2)
+                if receipt_id in (tombs2 or {}).get("tombstones", {}):
+                    continue
                 _lrecs, lerrs = self._local_scan_raw()
                 if local_err or lerrs:
                     err = local_err.get("error") if local_err else lerrs[0].get("error")
@@ -1591,6 +1600,15 @@ class ReceiptStore:
             for tomb_rid in tomb_map:
                 if tomb_rid not in receipts:
                     return [], tomb_map, "tombstone archive missing receipt %s" % tomb_rid
+            tombs2, tsha2, terr2 = self._read_tombstones()
+            if terr2 == "ref-moved":
+                last_err = "tombstones moved during read"
+                continue
+            if terr2 is not None:
+                return [], tomb_map, terr2
+            if tsha2 != tsha:
+                last_err = "tombstones moved during read"
+                continue
             out = list(receipts.values())
             out.sort(key=lambda r: (str(r.get("updated_at") or ""),
                                     str(r.get("receipt_id") or "")), reverse=True)
@@ -1707,7 +1725,6 @@ class ReceiptStore:
                 if out["persist_status"] == "already_terminal":
                     out["error"] = "already_terminal"
                 return out
-        self._write(receipt)
         if not self.remote:
             receipt["persist_status"] = "local_only"
             receipt["persisted_remotely"] = False
@@ -1723,8 +1740,17 @@ class ReceiptStore:
                 last_err = terr
                 break
             if rid in (tombs or {}).get("tombstones", {}):
+                tomb_entry = (tombs or {}).get("tombstones", {}).get(rid) or {}
                 probe = self.lookup(rid)
-                out = dict(probe.get("receipt") or receipt)
+                base = (probe.get("receipt") if isinstance(probe.get("receipt"), dict)
+                        else dict(receipt))
+                out = dict(base)
+                out.setdefault("receipt_id", rid)
+                if not isinstance(probe.get("receipt"), dict):
+                    out["state"] = tomb_entry.get("state") or out.get("state") or "ANSWERED"
+                    out["origin_host"] = tomb_entry.get("origin_host") or out.get("origin_host")
+                    out["origin_thread_id"] = (tomb_entry.get("origin_thread_id")
+                                               or out.get("origin_thread_id"))
                 out.update({"persist_status": "already_terminal",
                             "persisted_remotely": True,
                             "error": "already_terminal"})
@@ -1791,7 +1817,6 @@ class ReceiptStore:
                         "persisted_remotely": False,
                         "error": "already_terminal_local"})
             return out
-        self._write(receipt)
         if not self.remote:
             receipt["persist_status"] = "local_only"
             receipt["persisted_remotely"] = False
@@ -1806,8 +1831,17 @@ class ReceiptStore:
                 last_err = terr
                 break
             if rid in (tombs or {}).get("tombstones", {}):
+                tomb_entry = (tombs or {}).get("tombstones", {}).get(rid) or {}
                 probe = self.lookup(rid)
-                out = dict(probe.get("receipt") or receipt)
+                base = (probe.get("receipt") if isinstance(probe.get("receipt"), dict)
+                        else dict(receipt))
+                out = dict(base)
+                out.setdefault("receipt_id", rid)
+                if not isinstance(probe.get("receipt"), dict):
+                    out["state"] = tomb_entry.get("state") or out.get("state") or "ANSWERED"
+                    out["origin_host"] = tomb_entry.get("origin_host") or out.get("origin_host")
+                    out["origin_thread_id"] = (tomb_entry.get("origin_thread_id")
+                                               or out.get("origin_thread_id"))
                 out.update({"persist_status": "already_terminal",
                             "persisted_remotely": True,
                             "error": "already_terminal"})
@@ -2218,8 +2252,7 @@ class ReceiptStore:
         for ent in retry_entries:
             rec = ent["receipt"]
             rid = str(rec.get("receipt_id") or "")
-            existing = by_id.get(rid)
-            if existing is not None and _is_terminal_state(existing.get("state")):
+            if rid in by_id:
                 continue
             by_id[rid] = rec
         combined = list(by_id.values())
@@ -2280,6 +2313,21 @@ class ReceiptStore:
             return {"allowed": False, "abstained": True, "kind": "unsafe",
                     "reason": "remote-unreadable" if self.remote else "store-unreadable",
                     "detail": err}
+        if self.remote:
+            target_canon: Optional[Dict[str, Any]] = None
+            for rec in recs:
+                if str(rec.get("receipt_id") or "") == target_rid:
+                    target_canon = rec
+                    break
+            if target_canon is None:
+                return {"allowed": False, "abstained": True, "kind": "unsafe",
+                        "reason": "canonical-target-missing",
+                        "detail": "canonical store has no receipt for target %s" % target_rid}
+            if not _is_terminal_state(target_canon.get("state")):
+                return {"allowed": False, "abstained": True, "kind": "unsafe",
+                        "reason": "canonical-target-open",
+                        "detail": "canonical target %s is %s, not terminal"
+                                  % (target_rid, target_canon.get("state") or "OPEN")}
         retry_entries, retry_errors = self._retry_entries()
         if retry_errors:
             return {"allowed": False, "abstained": True, "kind": "unsafe",
@@ -5396,6 +5444,10 @@ def status(*, receipt_id: str = "", issue_ref: str = "", lane_id: str = "",
         # holds the terminal transition (fail closed; the origin host unpins after flush).
         origin_tid = str(target.get("origin_thread_id") or "").strip()
         tid = origin_tid or str(target.get("t3_thread_id") or "").strip()
+        if not tid:
+            lane = str(target.get("lane_id") or "").strip()
+            if lane and _looks_like_t3_thread_id(lane):
+                tid = lane
         t3_surface = {
             "applicable": bool(tid), "action": "none", "thread_id": tid or None,
             "ok": False, "pinned": None, "remaining_open_gates": [],

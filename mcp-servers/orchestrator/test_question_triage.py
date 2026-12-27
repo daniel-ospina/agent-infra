@@ -3372,3 +3372,95 @@ def test_4983_review_r1_unscoped_peer_abstains_and_local_transition_metadata(tmp
     assert client2.calls == []
     assert res2["t3_surface"]["guard_reason"] == "local-only-transition"
     assert store2.lookup("r-lo")["receipt"]["state"] == "OPEN"  # canonical unchanged
+
+
+def test_4983_review_r2_audit_defers_unpin_for_local_only_transition(tmp_path, monkeypatch):
+    remote = _git_remote(tmp_path, "remote-audit-defer.git")
+    store = _remote_store(tmp_path, remote, host="host-a", root="cache-audit-defer")
+    _open_gate(store, "r-audit-defer", origin_thread_id="mcp:audit-defer")
+    real_push_one = store._push_one
+    monkeypatch.setattr(store, "_push_one", lambda *a, **k: {
+        "ok": False, "lease_conflict": True, "error": "stale info"})
+    client = _FakeT3Client(thread_id="mcp:audit-defer", pinned=True)
+    res = qt.status(receipt_id="r-audit-defer", state="ANSWERED", store=store,
+                    t3_client=client)
+    assert res["updated"] is True and res["persist_status"] == "local_only"
+    assert client.calls == []
+    assert store.lookup("r-audit-defer")["receipt"]["state"] == "OPEN"
+
+    monkeypatch.setattr(store, "_push_one", real_push_one)
+    client2 = _FakeT3Client(thread_id="mcp:audit-defer", pinned=True)
+    audit_before = qt.audit_open_human_gates(store=store, t3_client=client2)
+    assert audit_before["ok"] is True
+    assert ("unpin", "mcp:audit-defer") not in client2.calls
+    assert store.lookup("r-audit-defer")["receipt"]["state"] == "OPEN"
+    # The queued terminal transition flushes; only then does the audit unpin.
+    fl = store.flush_retry_queue()
+    assert "r-audit-defer" in fl["flushed"]
+    client3 = _FakeT3Client(thread_id="mcp:audit-defer", pinned=True)
+    audit_after = qt.audit_open_human_gates(store=store, t3_client=client3)
+    assert audit_after["ok"] is True, audit_after
+    assert ("unpin", "mcp:audit-defer") in client3.calls
+    assert store.lookup("r-audit-defer")["receipt"]["state"] == "ANSWERED"
+    assert store.get("r-audit-defer")["t3_unpin_pending"] is False
+
+
+def test_4983_review_r2_concurrent_compaction_does_not_false_not_found(tmp_path, monkeypatch):
+    remote = _git_remote(tmp_path, "remote-race-compact.git")
+    store = _remote_store(tmp_path, remote, host="host-a", root="cache-race-lookup")
+    _open_gate(store, "r-race-compact", origin_thread_id="mcp:rc",
+               issue_ref="agent-infra#77")
+    assert store.transition("r-race-compact", "ANSWERED")["updated"] is True
+    real_read = store._read_tombstones
+    state = {"n": 0}
+
+    def racing_read():
+        out = real_read()
+        state["n"] += 1
+        if state["n"] == 1:
+            other = qt.ReceiptStore(root=str(tmp_path / "compact-help"), remote=remote,
+                                    host="host-a")
+            cmp = other.compact_terminal(30, now=time.time() + 100 * 86400)
+            assert cmp["ok"] is True and "r-race-compact" in cmp["compacted"]
+        return out
+
+    monkeypatch.setattr(store, "_read_tombstones", racing_read)
+    lk = store.lookup("r-race-compact")
+    assert lk["found"] is True and lk["lookup_status"] == "archived"
+    assert state["n"] >= 2
+
+    # Same race for lookup_find / status(issue_ref) / list-open snapshot.
+    remote2 = _git_remote(tmp_path, "remote-race-find.git")
+    store2 = _remote_store(tmp_path, remote2, host="host-a", root="cache-race-find")
+    _open_gate(store2, "r-race-find", origin_thread_id="mcp:rf", issue_ref="agent-infra#78")
+    assert store2.transition("r-race-find", "ANSWERED")["updated"] is True
+    real_read2 = store2._read_tombstones
+    state2 = {"n": 0}
+
+    def racing_read2():
+        out = real_read2()
+        state2["n"] += 1
+        if state2["n"] == 1:
+            other = qt.ReceiptStore(root=str(tmp_path / "compact-help2"), remote=remote2,
+                                    host="host-a")
+            cmp = other.compact_terminal(30, now=time.time() + 100 * 86400)
+            assert cmp["ok"] is True
+        return out
+
+    monkeypatch.setattr(store2, "_read_tombstones", racing_read2)
+    lf = store2.lookup_find(issue_ref="agent-infra#78")
+    assert lf["found"] is True and lf["lookup_status"] == "archived"
+    assert lf["receipt"]["receipt_id"] == "r-race-find"
+
+
+def test_4983_review_r2_save_terminal_does_not_write_stale_open_cache(tmp_path):
+    remote = _git_remote(tmp_path, "remote-save-cache.git")
+    writer = _remote_store(tmp_path, remote, host="host-a", root="cache-save-writer")
+    _open_gate(writer, "r-save-term", origin_thread_id="mcp:save")
+    assert writer.transition("r-save-term", "ANSWERED")["updated"] is True
+    fresh = qt.ReceiptStore(root=str(tmp_path / "cache-save-fresh"), remote=remote,
+                            host="host-a")
+    res = fresh.save({"receipt_id": "r-save-term", "state": "OPEN",
+                      "origin_host": "host-a", "origin_thread_id": "mcp:save"})
+    assert res["persist_status"] == "already_terminal"
+    assert not (tmp_path / "cache-save-fresh" / "r-save-term.json").exists()
