@@ -120,6 +120,30 @@ git remote is canonical:
   `pr_number`, `reply_delivered_at`, `reply_delivery_target`, `updated_at`)
   and exits `0` (none/ok), `10` (open gate(s) found), or `3` (unmeasured/unreadable; rows are
   still listed when local/retry receipts are visible during rollout).
+  In local-only mode (no shared remote configured) a clean read with 0 open receipts exits `3`
+  with `lookup_status: "local_only"` and `authoritative: false`; dispatchers treat that clean
+  local-only answer as `NONE` while still treating a configured-but-unreachable remote as
+  `UNMEASURED` (fail closed). A local-only cache holding an OPEN gate still exits `10` and pauses.
+- **`keys.env` fallback (`#4993`).** `ReceiptStore()` falls back to
+  `ORCH_QUESTION_RECEIPT_REMOTE` by probing `$CELL_HOME` and then `$HOME` for
+  `.pi/agent/keys.env` and then the cell-style `keys.env`, ONLY when `remote` is not supplied,
+  `ORCH_QUESTION_RECEIPT_REMOTE` is absent from the environment, and the default receipt root is
+  used (neither `root=` nor a non-empty `ORCH_QUESTION_RECEIPT_DIR` is set).
+  An explicit `ORCH_QUESTION_RECEIPT_REMOTE=""` disables the fallback (local-only override); the
+  parser reads `KEY=VALUE` with optional `export ` / `declare -x ` / `readonly ` prefix and optional
+  matching quotes without executing shell, ignores a file not owned by the current user or
+  group/world-writable, and a missing/malformed file fails softly to local-only.
+- **Dispatcher pause wiring (`#4993`).** `scripts/pr-doctor.py`, `scripts/pr-repair-loop.sh`, and
+  `scripts/orchestrator-harness/refresh-candidates.sh` query `list-open` before acquiring a claim
+  or spawning a lane (helper resolution: `ORCH_QUESTION_TRIAGE` -> repo checkout
+  `mcp-servers/orchestrator/question_triage.py` -> `$HOME/.pi/agent/scripts/question_triage.py`).
+  `OPEN` (exit `10`) pauses/skips with an explicit logged reason naming the blocking `receipt_id`
+  (and `origin_host` when present); `UNMEASURED` (exit `3` unmeasured, timeout, unexpected exit,
+  missing helper, or unparseable JSON) fails closed; `NONE` proceeds. `pr-doctor`'s dry-run asks
+  the same read-only question as real dispatch, and `refresh-candidates.sh` removes blocked
+  candidates from `.pool`/`candidates.txt`/`checked.txt` so they re-enter after the gate resolves.
+  `pr-doctor.py` reports an unreadable gate store as `VERDICT=OWNER-GATE-UNMEASURED` with
+  `next=repair-owner-question-store` (the chain was never invoked).
 
 ## Lane-first surfacing in T3 Code (`#4951`)
 

@@ -1522,6 +1522,8 @@ VERDICT_NEXT_TOKEN = {"UNDELIVERED": "repair-chain", "REFUSED": "fix-worktree",
                       # that cannot read `refs/claims/` refuses before the chain is exec'd, so the
                       # remedy is the registry's own transport.
                       "CLAIM-UNREADABLE": "repair-claim-registry",
+                      # #4993: the owner_question receipt store was UNMEASURED; nothing was exec'd.
+                      "OWNER-GATE-UNMEASURED": "repair-owner-question-store",
                       # ⛔ NOT `repair-chain` EITHER (agent-infra#4134 F1's own class, measured on
                       # this branch): a no-checkout pass returns from `dispatch()` before the brief,
                       # the worktree and `$O/nonblocking-dispatch.sh`, so the chain was never invoked
@@ -5359,6 +5361,17 @@ CLAIM_PEER_TOKENS = ("claim-held", "holder-on-foreign-box", "claim-owner-unparse
 # The one token that is the registry itself failing to answer. `_finish` counts it on the
 # undeliverable axis: the ORDER could not be placed, and no amount of waiting on the star clears it.
 CLAIM_UNREADABLE_TOKEN = "claims-unreadable"
+# ── owner_question gate (#4993) ─────────────────────────────────────────────────────────────────
+# A submitted human gate (OPEN receipt in the canonical #4983 store) pauses dispatch for that PR.
+# Three-valued: exit 10 = OPEN (pause), exit 0 = NONE (proceed), anything unmeasured/unreadable =
+# UNMEASURED (fail closed). A local-only store (no shared remote) answering cleanly with 0 open
+# receipts is NONE; when a shared remote IS configured and unreachable the helper answers 3 with
+# lookup_status="unmeasured", which stays UNMEASURED here.
+OWNER_GATE_OPEN_TOKEN = "owner-gate-open"
+OWNER_GATE_UNMEASURED_TOKEN = "owner-gate-unmeasured"
+OWNER_GATE_TOKENS = (OWNER_GATE_OPEN_TOKEN, OWNER_GATE_UNMEASURED_TOKEN)
+OWNER_TRIAGE_ENV = "ORCH_QUESTION_TRIAGE"
+OWNER_GATE_TIMEOUT_S = 30
 
 
 class _ClaimHold(str):
@@ -5383,6 +5396,145 @@ def claim_hold_token(detail) -> str:
     """The published claim token a dispatch refusal carries, or "" for every other refusal."""
     tok = getattr(detail, "token", "") or ""
     return tok if tok in CLAIM_TOKENS else ""
+
+
+class _OwnerGateHold(str):
+    """A dispatch PAUSED by an OPEN owner_question receipt (or UNDECIDED because unreadable)."""
+
+    token = OWNER_GATE_UNMEASURED_TOKEN
+    holder = ""
+
+    def __new__(cls, msg, token=OWNER_GATE_UNMEASURED_TOKEN):
+        self = super().__new__(cls, msg)
+        self.token = token if token in OWNER_GATE_TOKENS else OWNER_GATE_UNMEASURED_TOKEN
+        self.holder = ""
+        return self
+
+
+def owner_gate_hold_token(detail) -> str:
+    """The owner-gate token a dispatch refusal carries, or "" for every other refusal."""
+    tok = getattr(detail, "token", "") or ""
+    return tok if tok in OWNER_GATE_TOKENS else ""
+
+
+def owner_triage_helper() -> str:
+    """Resolve question_triage.py: env seam -> repo checkout -> farmed scripts dir."""
+    explicit = (os.environ.get(OWNER_TRIAGE_ENV) or "").strip()
+    if explicit:
+        return explicit if os.path.isfile(explicit) else ""
+    here = os.path.dirname(os.path.realpath(__file__))
+    home = os.environ.get("CELL_HOME") or os.environ.get("HOME") or HOME
+    candidates = (
+        os.path.join(here, os.pardir, "mcp-servers", "orchestrator", "question_triage.py"),
+        os.path.join(REPO_DIR or "", "mcp-servers", "orchestrator", "question_triage.py"),
+        os.path.join(home, ".pi", "agent", "scripts", "question_triage.py"),
+        os.path.join(HOME, ".pi", "agent", "scripts", "question_triage.py"),
+    )
+    for cand in candidates:
+        if cand and os.path.isfile(cand):
+            return os.path.normpath(cand)
+    return ""
+
+
+def _owner_gate_receipt_detail(rows) -> str:
+    parts = []
+    for row in rows if isinstance(rows, list) else []:
+        if not isinstance(row, dict):
+            continue
+        rid = str(row.get("receipt_id") or "?")
+        host = str(row.get("origin_host") or "").strip()
+        parts.append("%s(origin_host=%s)" % (rid, host) if host else rid)
+    return ("receipt_ids=" + ",".join(parts)) if parts else "receipt_ids=<unknown>"
+
+
+def _owner_gate_count(data: dict):
+    if "count" not in data:
+        return None
+    raw = data.get("count")
+    if raw in (None, "") or isinstance(raw, bool):
+        return None
+    try:
+        return int(raw)
+    except (TypeError, ValueError):
+        return None
+
+
+def owner_gate_verdict(out: str, err: str, rc) -> tuple:
+    """Classify one `question_triage.py list-open` answer. Returns (verdict, detail)."""
+    try:
+        rc_i = int(rc)
+    except (TypeError, ValueError):
+        rc_i = -999
+    if rc_i not in (0, 3, 10):
+        why = (err or out or "").strip()[:240]
+        return ("UNMEASURED", "question_triage list-open exited rc=%s%s"
+                % (rc, (": " + why) if why else ""))
+    try:
+        data = json.loads((out or "").strip())
+    except Exception as exc:  # noqa: BLE001
+        return ("UNMEASURED", "question_triage list-open rc=%s produced unparseable JSON (%s)"
+                % (rc, str(exc)[:160]))
+    if not isinstance(data, dict):
+        return ("UNMEASURED", "question_triage list-open rc=%s produced a non-object JSON payload"
+                % rc)
+    if rc_i == 10:
+        rows = data.get("receipts")
+        valid_rows = [r for r in (rows if isinstance(rows, list) else [])
+                      if isinstance(r, dict) and str(r.get("receipt_id") or "").strip()]
+        if not valid_rows:
+            return ("UNMEASURED", "question_triage list-open rc=10 with no readable receipt rows")
+        return ("OPEN", _owner_gate_receipt_detail(valid_rows))
+    if rc_i == 0:
+        count = _owner_gate_count(data)
+        if (data.get("exit_code") != 0 or data.get("errors")
+                or data.get("authoritative") is not True
+                or data.get("lookup_status") != "canonical"
+                or data.get("found") is not False
+                or count != 0 or data.get("receipts") != []):
+            return ("UNMEASURED", "question_triage list-open rc=0 payload inconsistent: %s"
+                    % str(data)[:240])
+        return ("NONE", "")
+    # rc == 3: only a clean local-only answer with zero open gates is NONE.
+    count = _owner_gate_count(data)
+    if (data.get("exit_code") == 3 and data.get("lookup_status") == "local_only"
+            and data.get("authoritative") is False and data.get("found") is None
+            and not data.get("errors") and data.get("receipts") == []
+            and count == 0):
+        return ("NONE", "local-only receipt store, 0 open gates")
+    why = ["lookup_status=%s" % data.get("lookup_status")]
+    if data.get("errors"):
+        why.append("errors=%s" % str(data.get("errors"))[:240])
+    if count:
+        why.append("count=%s" % count)
+    return ("UNMEASURED", "question_triage list-open rc=3 -- " + " ".join(why))
+
+
+def pr_owner_gate(pr: dict) -> Optional[_OwnerGateHold]:
+    """Query OPEN owner_question receipts for one PR before claiming or spawning (#4993)."""
+    num = str(pr.get("number") or "")
+    if not num:
+        return _OwnerGateHold(
+            "owner gate UNMEASURED -- no PR number to query owner_question receipts",
+            token=OWNER_GATE_UNMEASURED_TOKEN)
+    helper = owner_triage_helper()
+    if not helper:
+        return _OwnerGateHold(
+            "owner gate UNMEASURED -- question_triage helper not found "
+            "(ORCH_QUESTION_TRIAGE / mcp-servers/orchestrator/question_triage.py / "
+            "~/.pi/agent/scripts/question_triage.py)",
+            token=OWNER_GATE_UNMEASURED_TOKEN)
+    args = [sys.executable, helper, "list-open", "--pr", num]
+    if REPO:
+        args += ["--repo", REPO]
+    out, err, rc = sh_err(args, timeout=OWNER_GATE_TIMEOUT_S)
+    verdict, detail = owner_gate_verdict(out, err, rc)
+    if verdict == "OPEN":
+        return _OwnerGateHold("owner gate OPEN -- %s" % detail,
+                              token=OWNER_GATE_OPEN_TOKEN)
+    if verdict == "UNMEASURED":
+        return _OwnerGateHold("owner gate UNMEASURED -- %s" % detail,
+                              token=OWNER_GATE_UNMEASURED_TOKEN)
+    return None
 
 
 # The bridge. `claims.sh` is BASH and its answers are GLOBALS (`CLAIM_RESULT`/`CLAIM_COMMIT`), so
@@ -5738,6 +5890,10 @@ def dispatch(pr: dict, action: str, text: str, dry: bool,
         # …and ask the cross-box registry FIRST, read-only: on the measured #2557 incident the PR
         # was refused by the CLAIM, not by the worktree, so a dry run that skipped this question
         # reported "would spawn" for a head another box already owned.
+        oh = pr_owner_gate(pr)
+        if oh is not None:
+            log("DRY-RUN %s would NOT spawn: %s" % (name, str(oh)[:400]))
+            return False, oh, False
         hold, _ = pr_claim_gate(pr, dry=True)
         if hold is not None:
             log("DRY-RUN %s would NOT spawn: %s" % (name, str(hold)[:200]))
@@ -5776,6 +5932,16 @@ def dispatch(pr: dict, action: str, text: str, dry: bool,
         return (False, "worker liveness could not be read (`%s --status` failed) -- refusing to "
                        "spawn blind: a live worker would be destroyed" % NONBLOCKING_DISPATCH,
                 False)
+    # ── THE OWNER-QUESTION HUMAN GATE, BEFORE THE CLAIM OR ANY SPAWN (#4993) ─────────────────────
+    # A submitted OPEN owner_question receipt pauses work on its PR across boxes; after the worker
+    # exits its claim lease lapses, so without this the next box would re-dispatch onto the same
+    # human-blocked PR. An unreadable/unmeasured gate fails CLOSED. Placed before the claim so a
+    # paused PR costs nothing and holds no claim.
+    oh = pr_owner_gate(pr)
+    if oh is not None:
+        log("#%s (%s): SKIPPED -- %s; not spawning a lane on head %s"
+            % (pr.get("number"), action, str(oh)[:400], (pr.get("headRefOid") or "?")[:12]))
+        return False, oh, False
     # ── THE CROSS-BOX CLAIM, BEFORE ANYTHING IS PREPARED (agent-infra#2557) ─────────────────────
     # Taken here -- after the LOCAL liveness guards (a live worker on this box is the cheaper, more
     # certain refusal) and before the brief is written or a worktree materialised -- so that a head
@@ -7573,11 +7739,12 @@ def run_pass(args, rubric_note: str = "") -> int:
             # invoked.
             _rub = stalls.get("rubric") or 0
             _claim_unread = stalls.get(CLAIM_UNREADABLE_TOKEN) or 0
+            _owner_unmeas = stalls.get(OWNER_GATE_UNMEASURED_TOKEN) or 0
             # ⛔ AND A PASS WITH NO CHECKOUT IS THE FIFTH CAUSE ON THIS SENTENCE (agent-infra#4134
             # F1's class, measured on this branch): `dispatch()` returns at its no-checkout guard
             # before the brief, the worktree and the chain, so no order reached the transport.
             _no_ck = stalls.get(NO_CHECKOUT_TOKEN) or 0
-            _transport = undeliv - carried - _rub - _claim_unread - _no_ck
+            _transport = undeliv - carried - _rub - _claim_unread - _no_ck - _owner_unmeas
             # ⚠️ THE CHECKS WORDING IS KEPT VERBATIM (a shipped test asserts it), and the surface
             # holds are appended rather than folded in: they are the same AXIS (a read that did not
             # happen) but a DIFFERENT read, and an operator chasing a stalled surface PR must not
@@ -7637,6 +7804,11 @@ def run_pass(args, rubric_note: str = "") -> int:
                     log("REFUSING: %d order(s) could not be placed because the CLAIM REGISTRY could"
                         " not answer -- nothing was dispatched, and a head whose claim cannot be"
                         " READ is never proven free%s; not a clean pass"
+                        % (undeliv - carried, _carried))
+                elif _owner_unmeas and _owner_unmeas == undeliv - carried:
+                    log("REFUSING: %d order(s) could not be placed because the OWNER-QUESTION receipt"
+                        " store could not be read (UNMEASURED) -- nothing was dispatched and an"
+                        " unreadable human gate is never treated as clear%s; not a clean pass"
                         % (undeliv - carried, _carried))
                 elif _no_ck and _no_ck == undeliv - carried:
                     # ⛔ A MISSING CHECKOUT IS THE LAUNCHER'S INPUT, NOT A BROKEN DISPATCHER
@@ -7705,9 +7877,11 @@ def run_pass(args, rubric_note: str = "") -> int:
             # invoked -- the exact shape #2291 and #4009 each split. Split, so the count and the
             # cause agree.
             _claim_unread = stalls.get(CLAIM_UNREADABLE_TOKEN) or 0
+            _owner_unmeas = stalls.get(OWNER_GATE_UNMEASURED_TOKEN) or 0
             # ⛔ AND THE NO-CHECKOUT CAUSE, WHICH ALSO NEVER REACHED THE TRANSPORT (#4134 F1).
             _no_ck = stalls.get(NO_CHECKOUT_TOKEN) or 0
-            placed_and_refused = undeliv - carried - _rub - _claim_unread - _no_ck
+            placed_and_refused = (undeliv - carried - _rub - _claim_unread - _no_ck
+                                  - _owner_unmeas)
             if placed_and_refused:
                 parts.append("%d order(s) no worker accepted%s"
                              % (placed_and_refused,
@@ -7735,6 +7909,11 @@ def run_pass(args, rubric_note: str = "") -> int:
                 parts.append("%d order(s) could not be placed: the CLAIM REGISTRY could not answer"
                              " (%s=%d -- a head whose claim cannot be read is never proven free)"
                              % (_claim_unread, CLAIM_UNREADABLE_TOKEN, _claim_unread))
+            if _owner_unmeas and dispatched:
+                parts.append("%d order(s) could not be placed: the OWNER-QUESTION receipt store"
+                             " could not be read (%s=%d -- an unreadable human gate is never"
+                             " treated as clear)"
+                             % (_owner_unmeas, OWNER_GATE_UNMEASURED_TOKEN, _owner_unmeas))
             if carried:
                 parts.append("%d PR(s) still undeliverable -- refused in an earlier pass, waiting"
                              " out a refusal cooldown" % carried)
@@ -7751,6 +7930,10 @@ def run_pass(args, rubric_note: str = "") -> int:
             parts.append("%d PR(s) SKIPPED -- a peer holds the head (%s)"
                          % (_peers, ",".join("%s=%d" % (k, stalls[k])
                                              for k in CLAIM_PEER_TOKENS if stalls.get(k))))
+        _owner_open = stalls.get(OWNER_GATE_OPEN_TOKEN) or 0
+        if _owner_open and dispatched:
+            parts.append("%d PR(s) PAUSED -- an OPEN owner_question human gate blocks dispatch"
+                         " (%s=%d)" % (_owner_open, OWNER_GATE_OPEN_TOKEN, _owner_open))
         if no_room:
             # ⛔ COUNTED ON EVERY PASS, not only a refused one: a pass that dispatched four orders and
             # had three refused on load must say BOTH -- "4 of 7" hides that three never left the box
@@ -7868,6 +8051,9 @@ def run_pass(args, rubric_note: str = "") -> int:
         elif (not dispatched and (stalls.get(CLAIM_UNREADABLE_TOKEN) or 0)
               and undeliv == (stalls.get(CLAIM_UNREADABLE_TOKEN) or 0) + carried):
             code, verdict = EXIT_UNDELIVERED, "CLAIM-UNREADABLE"
+        elif (not dispatched and (stalls.get(OWNER_GATE_UNMEASURED_TOKEN) or 0)
+              and undeliv == (stalls.get(OWNER_GATE_UNMEASURED_TOKEN) or 0) + carried):
+            code, verdict = EXIT_UNDELIVERED, "OWNER-GATE-UNMEASURED"
         # ⛔ AND A PASS LAUNCHED WITHOUT A CHECKOUT IS THE SAME CLASS ONE LAYER UP (#4134 F1).
         # `dispatch()` returns at the no-checkout guard before the claim gate, the brief, the
         # worktree or the chain, so `next=repair-chain` names a component that was never invoked and
@@ -7951,6 +8137,11 @@ def run_pass(args, rubric_note: str = "") -> int:
                      " claims remote and `$O/claims.sh`; the dispatch chain and its workers were"
                      " NEVER INVOKED, so repairing them cannot help"
                      " and this does NOT clear by waiting")
+        elif verdict == "OWNER-GATE-UNMEASURED":
+            head += ("; the OWNER-QUESTION receipt store could not be read (UNMEASURED) -- check"
+                     " ORCH_QUESTION_RECEIPT_REMOTE / the shared receipts remote and"
+                     " question_triage.py, then re-run; an unreadable human gate is never treated"
+                     " as clear and this does NOT clear by waiting")
         elif verdict == "SLOTS-FULL":
             head += "; capacity is present and the queue is being served"
         elif verdict == "PENDING":
@@ -8212,6 +8403,16 @@ def run_pass(args, rubric_note: str = "") -> int:
                 outcomes.append({"pr": p["number"], "action": action,
                                  "status": ("failed" if ctoken == CLAIM_UNREADABLE_TOKEN else "held"),
                                  "detail": detail[:200]})
+                continue
+            otoken = owner_gate_hold_token(detail)
+            if otoken:
+                stalled[otoken] = stalled.get(otoken, 0) + 1
+                if otoken == OWNER_GATE_UNMEASURED_TOKEN:
+                    undeliverable += 1
+                outcomes.append({"pr": p["number"], "action": action,
+                                 "status": ("failed" if otoken == OWNER_GATE_UNMEASURED_TOKEN
+                                            else "paused"),
+                                 "detail": detail[:300]})
                 continue
             # ⛔ THE BOX REFUSING AND THE TRANSPORT REFUSING ARE TWO FACTS (#2291). They arrived
             # here as one `undeliverable += 1`, with one code, and therefore one remedy. The gate

@@ -35,6 +35,7 @@ import re
 import secrets
 import shutil
 import socket
+import stat
 import subprocess
 import sys
 import tempfile
@@ -748,6 +749,57 @@ def resolve_api_key() -> Optional[str]:
     return None
 
 
+def _read_keys_env_var(path: str, key: str) -> Optional[str]:
+    """Read one KEY=VALUE from a keys.env file without executing shell.
+
+    Supports optional leading `export `, `declare -x ` or `readonly `, optional matching
+    single/double quotes, comments and blank lines. Last assignment wins. Malformed/unreadable
+    files fail softly to None.
+    """
+    found: Optional[str] = None
+    try:
+        st = os.stat(path)
+        if not stat.S_ISREG(st.st_mode) or st.st_uid != os.geteuid():
+            return None
+        if st.st_mode & 0o022:
+            return None
+    except OSError:
+        return None
+    try:
+        with open(path, encoding="utf-8") as fh:
+            lines = fh.readlines()
+    except Exception:  # noqa: BLE001
+        return None
+    for raw in lines:
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        changed = True
+        while changed:
+            changed = False
+            for prefix in ("export", "readonly"):
+                if (line.startswith(prefix) and len(line) > len(prefix)
+                        and line[len(prefix)] in (" ", "\t")):
+                    line = line[len(prefix):].lstrip()
+                    changed = True
+            if (line.startswith("declare") and len(line) > 7
+                    and line[7] in (" ", "\t")):
+                rest = line[7:].lstrip()
+                if rest.startswith("-x") and (len(rest) == 2 or rest[2] in (" ", "\t")):
+                    line = rest[2:].lstrip()
+                    changed = True
+        if "=" not in line:
+            continue
+        k, v = line.split("=", 1)
+        if k.strip() != key:
+            continue
+        v = v.strip()
+        if len(v) >= 2 and v[0] == v[-1] and v[0] in ("'", '"'):
+            v = v[1:-1]
+        found = v
+    return found
+
+
 def _normalise_transport_result(result: Any) -> Tuple[int, str, str]:
     if isinstance(result, dict):
         status = int(result.get("status", 200) or 200)
@@ -1278,6 +1330,7 @@ class ReceiptStore:
     def __init__(self, root: Optional[str] = None, *, remote: Optional[str] = None,
                  host: Optional[str] = None,
                  retry_max_attempts: Optional[int] = None) -> None:
+        root_defaulted = root is None and not os.environ.get("ORCH_QUESTION_RECEIPT_DIR")
         if root is None:
             root = os.environ.get("ORCH_QUESTION_RECEIPT_DIR")
         if not root:
@@ -1285,7 +1338,26 @@ class ReceiptStore:
             root = os.path.join(home, ".pi", "agent", "state", "owner-questions")
         self.root = root
         if remote is None:
-            remote = os.environ.get("ORCH_QUESTION_RECEIPT_REMOTE") or ""
+            if "ORCH_QUESTION_RECEIPT_REMOTE" in os.environ:
+                remote = os.environ.get("ORCH_QUESTION_RECEIPT_REMOTE") or ""
+            elif root_defaulted:
+                homes = []
+                for _h in (os.environ.get("CELL_HOME"), os.environ.get("HOME"),
+                           os.path.expanduser("~")):
+                    if _h and _h not in homes:
+                        homes.append(_h)
+                remote = None
+                for _home in homes:
+                    for _path in (os.path.join(_home, ".pi", "agent", "keys.env"),
+                                  os.path.join(_home, "keys.env")):
+                        remote = _read_keys_env_var(_path, "ORCH_QUESTION_RECEIPT_REMOTE")
+                        if remote is not None:
+                            break
+                    if remote is not None:
+                        break
+                remote = remote or ""
+            else:
+                remote = ""
         self.remote = str(remote or "").strip()
         self.host = host or _current_host()
         self.retry_max_attempts = int(retry_max_attempts or RETRY_MAX_ATTEMPTS)
@@ -6221,8 +6293,18 @@ def list_open_receipts(*, issue_ref: str = "", pr: str = "", repo: str = "",
         rec_pr = rec.get("pr_number")
         if issue_ref and ref != str(issue_ref):
             continue
-        if repo_s and rec_repo != repo_s:
-            continue
+        if repo_s:
+            if rec_repo:
+                if rec_repo != repo_s:
+                    continue
+            else:
+                ref_repo = ref.rsplit("#", 1)[0] if "#" in ref else ""
+                if ref_repo:
+                    if "/" in ref_repo:
+                        if ref_repo != repo_s:
+                            continue
+                    elif ref_repo != repo_s.rsplit("/", 1)[-1]:
+                        continue
         if pr_s and not (ref == pr_s or (pr_core and ref.endswith("#" + pr_core))
                          or str(rec_pr) in (pr_s, pr_core)):
             continue

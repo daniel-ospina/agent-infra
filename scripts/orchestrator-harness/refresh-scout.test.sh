@@ -171,7 +171,9 @@ mk_t3_issue_claim() {
 OUT=""; RC=0
 SCOUT_CLEAR=(-u TORTOISE_REPO -u TORTOISE -u SCOUT_UV -u SCOUT_PY -u SCOUT_UV_EXTRAS
              -u SCOUT_LOCK_STALE_SECS -u GH_HOST -u CELL_HOME -u GH_CONFIG_DIR
-             -u OR -u OR_OPERATOR_DECLARED)
+             -u OR -u OR_OPERATOR_DECLARED -u ORCH_QUESTION_TRIAGE
+             -u ORCH_QUESTION_RECEIPT_REMOTE -u ORCH_QUESTION_RECEIPT_DIR
+             -u ORCH_QUESTION_RECEIPT_HOST)
 rf() {
   local dir="$1" mode="$2"; shift 2
   # `RF_LIMIT` overrides the candidate window (argv, which the shipped script reads as `$LIMIT`).
@@ -179,8 +181,16 @@ rf() {
   # non-vacuity control for “the stop outranks the walk-past”.
   local args=("${RF_LIMIT:-6}"); [ "$mode" = check ] && args=(--check)
   local paths="${RF_PATH:-$dir/bin:$PATH}"
+  # #4993: default to a stub owner-question helper returning NONE (exit 0 JSON); cases that need
+  # the real gate override ORCH_QUESTION_TRIAGE in "$@" (GNU env applies later assignments last).
+  if [ ! -f "$dir/bin/question-triage-stub.py" ]; then
+    printf '%s\n' '#!/usr/bin/env python3' \
+      'print('"'"'{"exit_code": 0, "found": false, "count": 0, "receipts": [], "authoritative": true, "lookup_status": "canonical"}'"'"')' \
+      > "$dir/bin/question-triage-stub.py"
+  fi
   OUT="$(env "${SCOUT_CLEAR[@]}" \
-          HOME="$dir/home" PATH="$paths" REPO="$dir/repo" O="$dir/o" "$@" \
+          HOME="$dir/home" PATH="$paths" REPO="$dir/repo" O="$dir/o" \
+          ORCH_QUESTION_TRIAGE="$dir/bin/question-triage-stub.py" "$@" \
           bash "$REFRESH" "${args[@]}" 2>&1)"
   RC=$?
 }
@@ -4956,6 +4966,105 @@ esac
 ck "(h) …and it NAMES the local-path origin it could not prove" "$r"
 if [ -n "$HERM_OR_SAVE" ]; then export OR="$HERM_OR_SAVE"; else unset OR 2>/dev/null || true; fi
 if [ -n "$HERM_DECL_SAVE" ]; then export OR_OPERATOR_DECLARED="$HERM_DECL_SAVE"; else unset OR_OPERATOR_DECLARED 2>/dev/null || true; fi
+
+# ── #4993: owner_question human gate pauses candidates and fails closed when unmeasured ───────
+cat > "$T/oq_helper.py" <<'PY'
+#!/usr/bin/env python3
+import importlib.util, json, sys
+spec = importlib.util.spec_from_file_location("qt_4993_refresh", sys.argv[1])
+qt = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(qt)
+action = sys.argv[2]
+if action == "open":
+    remote, root, rid, repo, pr = sys.argv[3:8]
+    store = qt.ReceiptStore(root=root, remote=remote, host="pi-cell-3")
+    rec = store.create({"receipt_id": rid, "issue_ref": "%s#%s" % (repo, pr),
+                        "repo": repo, "pr_number": int(pr), "origin_host": "pi-cell-3",
+                        "origin_thread_id": "mcp:" + rid, "t3_thread_id": "mcp:" + rid,
+                        "human_gate": True, "brief_submitted": True,
+                        "brief_text": "synthetic owner brief"})
+    print(json.dumps({"persisted": rec.get("persisted_remotely")}))
+    raise SystemExit(0 if rec.get("persisted_remotely") else 1)
+if action == "answer":
+    remote, root, rid = sys.argv[3:6]
+    store = qt.ReceiptStore(root=root, remote=remote, host="pi-cell-3")
+    res = store.transition(rid, "ANSWERED")
+    print(json.dumps({"updated": res.get("updated")}))
+    raise SystemExit(0 if res.get("updated") else 1)
+raise SystemExit(2)
+PY
+OQ_REAL="$HERE/../../mcp-servers/orchestrator/question_triage.py"
+
+mk_case oq-open
+mk_tool "$D/repo/.worktrees/dispatch-scout/tools/collision_preflight.py"
+mk_gh_rest "$D" 42
+git init -q --bare "$D/oq-remote.git"
+OQ_RID="oq-refresh-open-42"
+GIT_ALLOW_PROTOCOL=file python3 "$T/oq_helper.py" "$OQ_REAL" open \
+    "$D/oq-remote.git" "$D/oq-cache" "$OQ_RID" "daniel-ospina/tortoise" 42 >/dev/null \
+    && ok "#4993 fixture: OPEN receipt persisted to isolated bare remote" \
+    || bad "#4993 fixture: could not create OPEN receipt"
+rf "$D" refresh ORCH_QUESTION_TRIAGE="$OQ_REAL" \
+    ORCH_QUESTION_RECEIPT_REMOTE="$D/oq-remote.git" ORCH_QUESTION_RECEIPT_DIR="$D/oq-cache" \
+    GIT_ALLOW_PROTOCOL=file
+[ "$RC" -eq 0 ] && ok "#4993 OPEN gate: refresh completes (rc=0) without queueing the blocked issue" \
+    || bad "#4993 OPEN gate: unexpected rc=$RC — $OUT"
+case "$(tr '\n' ' ' < "$D/o/candidates.txt" 2>/dev/null)" in
+  *42*) bad "#4993 OPEN gate: blocked issue #42 was queued" ;;
+  *) ok "#4993 OPEN gate: blocked issue #42 is NOT in candidates.txt" ;;
+esac
+case "$OUT" in *"$OQ_RID"*) ok "#4993 OPEN gate: log names the blocking receipt_id" ;;
+  *) bad "#4993 OPEN gate: receipt_id absent — $OUT" ;;
+esac
+case "$OUT" in *"pi-cell-3"*) ok "#4993 OPEN gate: log names origin_host" ;;
+  *) bad "#4993 OPEN gate: origin_host absent — $OUT" ;;
+esac
+case "$OUT" in *"owner gate OPEN"*) ok "#4993 OPEN gate: skip reason is explicit" ;;
+  *) bad "#4993 OPEN gate: skip reason not explicit — $OUT" ;;
+esac
+GIT_ALLOW_PROTOCOL=file python3 "$T/oq_helper.py" "$OQ_REAL" answer \
+    "$D/oq-remote.git" "$D/oq-cache" "$OQ_RID" >/dev/null \
+    && ok "#4993 fixture: receipt transitioned OPEN -> ANSWERED" \
+    || bad "#4993 fixture: transition failed"
+rf "$D" refresh ORCH_QUESTION_TRIAGE="$OQ_REAL" \
+    ORCH_QUESTION_RECEIPT_REMOTE="$D/oq-remote.git" ORCH_QUESTION_RECEIPT_DIR="$D/oq-cache" \
+    GIT_ALLOW_PROTOCOL=file
+[ "$RC" -eq 0 ] && ok "#4993 ANSWERED gate: refresh resumes (rc=0)" \
+    || bad "#4993 ANSWERED gate: rc=$RC — $OUT"
+case "$(tr '\n' ' ' < "$D/o/candidates.txt" 2>/dev/null)" in
+  *42*) ok "#4993 ANSWERED gate: issue #42 is queued again" ;;
+  *) bad "#4993 ANSWERED gate: #42 was not queued — $OUT" ;;
+esac
+
+mk_case oq-unmeasured
+mk_tool "$D/repo/.worktrees/dispatch-scout/tools/collision_preflight.py"
+mk_gh_rest "$D" 42
+rf "$D" refresh ORCH_QUESTION_TRIAGE="$OQ_REAL" \
+    ORCH_QUESTION_RECEIPT_REMOTE="$D/offline-oq.git" ORCH_QUESTION_RECEIPT_DIR="$D/oq-empty" \
+    GIT_ALLOW_PROTOCOL=file
+[ "$RC" -ne 0 ] && ok "#4993 UNMEASURED store: refresh fails closed (rc=$RC)" \
+    || bad "#4993 UNMEASURED store: refresh proceeded (rc=0) — $OUT"
+case "$(tr '\n' ' ' < "$D/o/candidates.txt" 2>/dev/null)" in
+  *42*) bad "#4993 UNMEASURED store: #42 was queued" ;;
+  *) ok "#4993 UNMEASURED store: #42 is NOT queued" ;;
+esac
+case "$OUT" in *"UNMEASURED"*) ok "#4993 UNMEASURED store: refusal names UNMEASURED" ;;
+  *) bad "#4993 UNMEASURED store: reason not explicit — $OUT" ;;
+esac
+
+mk_case oq-missing-helper
+mk_tool "$D/repo/.worktrees/dispatch-scout/tools/collision_preflight.py"
+mk_gh_rest "$D" 42
+rf "$D" refresh ORCH_QUESTION_TRIAGE="$D/no-such-question_triage.py"
+[ "$RC" -ne 0 ] && ok "#4993 missing helper: refresh fails closed (rc=$RC)" \
+    || bad "#4993 missing helper: refresh proceeded (rc=0) — $OUT"
+case "$(tr '\n' ' ' < "$D/o/candidates.txt" 2>/dev/null)" in
+  *42*) bad "#4993 missing helper: #42 was queued" ;;
+  *) ok "#4993 missing helper: #42 is NOT queued" ;;
+esac
+case "$OUT" in *"helper not found"*) ok "#4993 missing helper: refusal names the missing helper" ;;
+  *) bad "#4993 missing helper: reason not explicit — $OUT" ;;
+esac
 
 echo "── Summary ───────────────────────────────────────────────────────"
 echo "  PASS=$PASS FAIL=$FAIL"

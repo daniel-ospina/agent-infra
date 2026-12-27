@@ -250,6 +250,115 @@ _is_dubious_ownership_err() {
     esac
 }
 
+# ── owner_question gate (#4993) ───────────────────────────────────────────────────────────────────
+# Resolve the read-only list-open helper: env seam -> repo checkout -> farmed scripts dir.
+resolve_owner_triage_helper() {
+    local cand self_dir=""
+    if [ -n "${ORCH_QUESTION_TRIAGE:-}" ]; then
+        [ -f "$ORCH_QUESTION_TRIAGE" ] && { printf '%s\n' "$ORCH_QUESTION_TRIAGE"; return 0; }
+        return 1
+    fi
+    _self_qt="${BASH_SOURCE[0]:-}"
+    [ -f "$_self_qt" ] && self_dir="$(cd "$(dirname "$_self_qt")" 2>/dev/null && pwd -P)"
+    for cand in \
+        "${self_dir:+$self_dir/../mcp-servers/orchestrator/question_triage.py}" \
+        "${REPO_PATH:+$REPO_PATH/mcp-servers/orchestrator/question_triage.py}" \
+        "${SCRIPTS:-}/question_triage.py" \
+        "${HOME:-}/.pi/agent/scripts/question_triage.py" \
+        "${CELL_HOME:-}/.pi/agent/scripts/question_triage.py"; do
+        [ -n "$cand" ] && [ -f "$cand" ] && { printf '%s\n' "$cand"; return 0; }
+    done
+    return 1
+}
+# owner_gate_probe -> sets OWNER_GATE_VERDICT (NONE|OPEN|UNMEASURED) and OWNER_GATE_DETAIL.
+# 3-valued, fail-closed: only a clean canonical/local-only answer with zero open gates is NONE.
+owner_gate_probe() {
+    local helper out rc errf out_file
+    OWNER_GATE_VERDICT="UNMEASURED"; OWNER_GATE_DETAIL=""
+    if ! helper="$(resolve_owner_triage_helper)"; then
+        OWNER_GATE_DETAIL="question_triage helper not found (ORCH_QUESTION_TRIAGE / mcp-servers/orchestrator/question_triage.py / ~/.pi/agent/scripts/question_triage.py)"
+        return 0
+    fi
+    mkdir -p "$STATE_DIR" 2>/dev/null || true
+    out_file="$STATE_DIR/.owner-gate-out.$$"
+    errf="$STATE_DIR/.owner-gate-err.$$"
+    python3 - "$helper" "$REPO_SLUG" >"$out_file" 2>"$errf" <<'PY'
+import json, os, subprocess, sys
+helper, repo = sys.argv[1], sys.argv[2]
+try:
+    p = subprocess.run([sys.executable, helper, "list-open", "--repo", repo],
+                       capture_output=True, text=True, timeout=30, env=os.environ.copy())
+except Exception as exc:
+    print("UNMEASURED|list-open failed: %s: %s" % (type(exc).__name__, exc)); raise SystemExit(0)
+out, err, rc = p.stdout, p.stderr, p.returncode
+if rc not in (0, 3, 10):
+    print("UNMEASURED|list-open rc=%s %s" % (rc, (err or out).strip()[:200])); raise SystemExit(0)
+try:
+    data = json.loads((out or "").strip())
+except Exception as exc:
+    print("UNMEASURED|list-open rc=%s unparseable JSON (%s)" % (rc, str(exc)[:160])); raise SystemExit(0)
+if not isinstance(data, dict):
+    print("UNMEASURED|list-open rc=%s non-object JSON" % rc); raise SystemExit(0)
+rows = data.get("receipts") if isinstance(data.get("receipts"), list) else []
+def fmt(row):
+    rid = str(row.get("receipt_id") or "?")
+    host = str(row.get("origin_host") or "")
+    return rid + (" (origin_host=%s)" % host if host else "")
+if rc == 10:
+    valid_rows = [r for r in rows if isinstance(r, dict)
+                  and str(r.get("receipt_id") or "").strip()]
+    if not valid_rows:
+        print("UNMEASURED|list-open rc=10 with no readable receipt rows")
+    else:
+        print("OPEN|" + ", ".join(fmt(r) for r in valid_rows))
+    raise SystemExit(0)
+if rc == 0:
+    raw_count = data.get("count")
+    try: count = None if (raw_count in (None, "") or isinstance(raw_count, bool)) else int(raw_count)
+    except Exception: count = None
+    if (data.get("exit_code") != 0 or data.get("errors")
+            or data.get("authoritative") is not True
+            or data.get("lookup_status") != "canonical"
+            or data.get("found") is not False
+            or count != 0 or data.get("receipts") != []):
+        print("UNMEASURED|list-open rc=0 payload inconsistent: %s" % str(data)[:240])
+    else:
+        print("NONE|")
+    raise SystemExit(0)
+raw_count = data.get("count")
+try: count = None if (raw_count in (None, "") or isinstance(raw_count, bool)) else int(raw_count)
+except Exception: count = None
+if (data.get("exit_code") == 3 and data.get("lookup_status") == "local_only"
+        and data.get("authoritative") is False and data.get("found") is None
+        and not data.get("errors") and data.get("receipts") == [] and count == 0):
+    print("NONE|local-only store, 0 open gates")
+else:
+    why = "lookup_status=%s" % data.get("lookup_status")
+    if data.get("errors"): why += " errors=%s" % str(data.get("errors"))[:240]
+    if count: why += " count=%s" % count
+    print("UNMEASURED|" + why)
+PY
+    rc=$?
+    local err=""
+    [ -r "$errf" ] && err="$(head -c 200 "$errf" | tr '\n' ' ')"
+    if [ "$rc" -ne 0 ]; then
+        OWNER_GATE_VERDICT="UNMEASURED"
+        OWNER_GATE_DETAIL="classifier failed rc=$rc${err:+: $err}"
+        rm -f "$out_file" "$errf" 2>/dev/null
+        return 0
+    fi
+    out="$(cat "$out_file" 2>/dev/null)"
+    rm -f "$out_file" "$errf" 2>/dev/null
+    case "$out" in
+        NONE\|*) OWNER_GATE_VERDICT="NONE"; OWNER_GATE_DETAIL="${out#*|}" ;;
+        OPEN\|*) OWNER_GATE_VERDICT="OPEN"; OWNER_GATE_DETAIL="${out#*|}" ;;
+        UNMEASURED\|*) OWNER_GATE_VERDICT="UNMEASURED"; OWNER_GATE_DETAIL="${out#*|}" ;;
+        *) OWNER_GATE_VERDICT="UNMEASURED"; OWNER_GATE_DETAIL="unparseable classifier output: $(printf '%s' "$out" | head -c 160)" ;;
+    esac
+    [ -n "$OWNER_GATE_DETAIL" ] || OWNER_GATE_DETAIL="(no detail)"
+    return 0
+}
+
 # ── measurement ──────────────────────────────────────────────────────────────────────────────────
 # ⛔ `df` ON THE CHECKOUT, NOT ON `/`. A cell's checkout can be on a different filesystem (a bind
 # mount, a second volume), and the question this guard answers is "can THIS repo grow a worktree",
@@ -492,6 +601,15 @@ one_pass() { # <dry-run:0|1>
         write_status refusing "$cap" "$free_mb" "$load1" "${rc_reap:--}" missing "pr-doctor-missing"
         return "$EXIT_REFUSING"
     fi
+    owner_gate_probe
+    case "$OWNER_GATE_VERDICT" in
+        UNMEASURED)
+            err "REFUSING: owner_question receipt store is UNMEASURED ($OWNER_GATE_DETAIL) — failing closed; nothing is dispatched because an unreadable human gate is never treated as clear (#4993)."
+            write_status refusing "$cap" "$free_mb" "$load1" "${rc_reap:--}" - "owner-gate-unmeasured"
+            return "$EXIT_REFUSING" ;;
+        OPEN)
+            log_line "owner-gate: PAUSED — $OWNER_GATE_DETAIL; per-PR dispatch (pr-doctor) will skip the blocked PR(s) and continue unrelated healthy ones (#4993)" ;;
+    esac
     if [ "$dry" = 1 ]; then
         log_line "dispatch: DRY-RUN (would run pr-doctor.py --max $cap for $REPO_SLUG at $REPO_PATH)"
         write_status idle "$cap" "$free_mb" "$load1" "${rc_reap:--}" dry-run "dry-run"
