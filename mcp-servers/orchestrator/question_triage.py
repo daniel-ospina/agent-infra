@@ -1022,11 +1022,15 @@ def _strip_receipt_ephemeral(receipt: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def _merge_receipt_metadata(receipt: Dict[str, Any], base: Optional[Dict[str, Any]], *,
-                            host: str, fill_defaults: bool = False) -> Dict[str, Any]:
+                            host: str, fill_defaults: bool = False,
+                            base_wins: bool = False) -> Dict[str, Any]:
     """Preserve Wave-2 metadata and idempotent reply-delivery markers on a receipt."""
     base = base if isinstance(base, dict) else {}
     for key in ("t3_thread_id", "repo", "issue_ref", "pr_number", "origin_thread_id"):
-        if receipt.get(key) in (None, "") and base.get(key) not in (None, ""):
+        if base_wins:
+            if base.get(key) not in (None, ""):
+                receipt[key] = base[key]
+        elif receipt.get(key) in (None, "") and base.get(key) not in (None, ""):
             receipt[key] = base[key]
     if "origin_host" not in receipt or receipt.get("origin_host") is None:
         receipt["origin_host"] = base.get("origin_host") or host
@@ -1609,6 +1613,11 @@ class ReceiptStore:
                         return self._lookup_result(found=None, lookup_status="unmeasured",
                                                    coverage="unmeasured", authoritative=False,
                                                    error=err)
+                    if cached is not None:
+                        return self._lookup_result(
+                            found=None, lookup_status="local_only", coverage="local_only",
+                            authoritative=False, receipt=cached,
+                            error="canonical absent; unmigrated local receipt")
                 return self._lookup_result(found=False, lookup_status="not_found",
                                            coverage="canonical", authoritative=True)
             try:
@@ -1757,16 +1766,28 @@ class ReceiptStore:
             pending_matches = [ent["receipt"] for ent in retry_entries
                                if self._matches(ent["receipt"], issue_ref, lane_id)]
             _crecs, cerrs = self._local_scan_raw()
+            local_matches = [r for r in (_crecs or [])
+                             if self._matches(r, issue_ref, lane_id)]
+            combined = list(pending_matches)
+            seen = {str(r.get("receipt_id") or "") for r in combined}
+            for rec in local_matches:
+                rid = str(rec.get("receipt_id") or "")
+                if rid not in seen:
+                    combined.append(rec)
+                    seen.add(rid)
             if cerrs:
                 return self._lookup_result(found=None, lookup_status="unmeasured",
                                            coverage="unmeasured", authoritative=False,
-                                           receipts=pending_matches,
+                                           receipts=combined,
                                            error=cerrs[0].get("error"))
-            if pending_matches:
-                return self._lookup_result(found=None, lookup_status="unmeasured",
-                                           coverage="local_only", authoritative=False,
-                                           receipts=pending_matches, receipt=pending_matches[0],
-                                           error="pending local retry")
+            if combined:
+                return self._lookup_result(
+                    found=None,
+                    lookup_status="unmeasured" if pending_matches else "local_only",
+                    coverage="local_only", authoritative=False,
+                    receipts=combined, receipt=combined[0],
+                    error=("pending local retry" if pending_matches
+                           else "canonical absent; unmigrated local receipt"))
             return self._lookup_result(found=False, lookup_status="not_found",
                                        coverage="canonical", authoritative=True, receipts=[])
         lookup_status = ("archived" if all(str(r.get("receipt_id") or "") in tomb_map
@@ -2177,8 +2198,20 @@ class ReceiptStore:
                     _merge_receipt_metadata(out_receipt, canonical, host=self.host,
                                             fill_defaults=True)
                 else:
-                    merged = dict(receipt)
-                    merged.update(canonical)
+                    merged = _strip_receipt_ephemeral(dict(canonical))
+                    for key, value in receipt.items():
+                        if key in RECEIPT_METADATA_FIELDS:
+                            if key in ("reply_delivered_at", "reply_delivery_target"):
+                                continue
+                            if merged.get(key) in (None, "") and value not in (None, ""):
+                                merged[key] = value
+                        elif key not in merged:
+                            merged[key] = value
+                    if (not merged.get("reply_delivered_at")
+                            and receipt.get("reply_delivered_at")):
+                        merged["reply_delivered_at"] = receipt["reply_delivered_at"]
+                        merged["reply_delivery_target"] = receipt.get(
+                            "reply_delivery_target", "")
                     _merge_receipt_metadata(merged, canonical, host=self.host,
                                             fill_defaults=True)
                     if _same_receipt_content(merged, canonical):
@@ -2351,6 +2384,8 @@ class ReceiptStore:
                                                  "error": "%s: %s" % (type(exc).__name__, exc),
                                                  "attempts": attempts})
                         continue
+                    _merge_receipt_metadata(rec, existing, host=self.host,
+                                            fill_defaults=True, base_wins=True)
                     if _is_terminal_state(existing.get("state")):
                         self._remove_retry(rid)
                         result["skipped"].append({"receipt_id": rid,
@@ -6131,14 +6166,24 @@ def list_open_receipts(*, issue_ref: str = "", pr: str = "", repo: str = "",
     store = store or ReceiptStore()
     recs, errors = store.scan()
     retry_entries, retry_errors = ([], [])
+    pending_local = False
     if store.remote:
         retry_entries, retry_errors = store._retry_entries()
         errors = list(errors) + list(retry_errors)
+        _lrecs, _lerrs = store._local_scan_raw()
+        known_ids = {str(r.get("receipt_id") or "") for r in recs}
+        for lrec in _lrecs:
+            rid = str(lrec.get("receipt_id") or "")
+            if rid and rid not in known_ids:
+                recs.append(lrec)
+                known_ids.add(rid)
+                pending_local = True
     pending_retry = bool(store.remote and retry_entries)
-    authoritative = bool(store.remote) and not errors and not pending_retry
+    authoritative = bool(store.remote) and not errors and not pending_retry and not pending_local
     lookup_status = ("canonical" if authoritative else
-                     ("local_only" if not store.remote and not errors
-                      and not pending_retry else "unmeasured"))
+                     ("local_only" if (not errors and not pending_retry
+                                       and (not store.remote or pending_local))
+                      else "unmeasured"))
     pr_s = str(pr if pr not in (None, "") else (pr_number if pr_number is not None else "")).strip()
     pr_core = pr_s.lstrip("#")
     repo_s = str(repo or "").strip()
@@ -6168,7 +6213,7 @@ def list_open_receipts(*, issue_ref: str = "", pr: str = "", repo: str = "",
             "reply_delivery_target": str(rec.get("reply_delivery_target") or ""),
             "updated_at": str(rec.get("updated_at") or ""),
         })
-    if errors or pending_retry:
+    if errors or pending_retry or pending_local:
         exit_code = 3
         found: Optional[bool] = None
     elif out_rows:

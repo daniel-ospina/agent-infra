@@ -3646,8 +3646,11 @@ def test_4983_review_r6_create_and_flush_refuse_different_terminal_state(tmp_pat
     assert any(s["receipt_id"] == "r-r6-f" and s["reason"] == "already_terminal_local"
                for s in fl["skipped"]), fl
     assert not (root / "_retry" / "r-r6-f.json").exists()
-    assert online.lookup("r-r6-f")["found"] is False  # WITHDRAWN never pushed
-    assert online._read_local("r-r6-f")[0]["state"] == "ANSWERED"
+    # WITHDRAWN never pushed; the local ANSWERED cache remains visible as unmeasured/local_only.
+    shown = online.lookup("r-r6-f")
+    assert shown["found"] is None and shown["lookup_status"] == "local_only"
+    assert shown["receipt"]["state"] == "ANSWERED"
+    assert online.lookup("r-r6-f", ignore_local=True)["found"] is False
 
 
 def test_4983_review_r6_submit_brief_surface_race_persists_pending_unpin(tmp_path):
@@ -4191,3 +4194,74 @@ def test_4983_wave2_metadata_reply_delivery_and_submit_brief_preserved(tmp_path)
     assert sub_rec["t3_thread_id"] == "mcp:wave2-submit"
     assert sub_rec["origin_thread_id"] == "mcp:wave2-submit"
     assert sub_rec["origin_host"] == "host-a"
+
+
+def test_4983_review_r11_flush_and_migration_preserve_metadata_when_retry_or_canonical_open(tmp_path):
+    # 1) flush_retry_queue must merge canonical metadata/reply marker into a stale queued update.
+    remote = _git_remote(tmp_path, "remote-r11-flush-meta.git")
+    store_a = _remote_store(tmp_path, remote, host="host-a", root="cache-r11-a")
+    store_a.create({"receipt_id": "r-r11-flush", "repo": "example/agent",
+                    "issue_ref": "agent-infra#4983", "pr_number": 42,
+                    "t3_thread_id": "mcp:r11", "origin_thread_id": "mcp:r11",
+                    "human_gate": True, "brief_submitted": True, "brief_text": "b"})
+    assert store_a.mark_reply_delivered("r-r11-flush", target="target-a",
+                                        delivered_at="2026-12-20T02:00:00Z")["delivered"] is True
+    store_b = _remote_store(tmp_path, remote, host="host-b", root="cache-r11-b")
+    store_b._queue_retry("r-r11-flush", "update", {
+        "receipt_id": "r-r11-flush", "state": "OPEN", "resolution_note": "stale offline",
+        "origin_host": "host-b", "origin_thread_id": "mcp:r11",
+        "repo": "", "pr_number": None, "reply_delivered_at": None,
+        "reply_delivery_target": "",
+    })
+    fl = store_b.flush_retry_queue()
+    assert "r-r11-flush" in fl["flushed"], fl
+    canon = store_a.lookup("r-r11-flush")["receipt"]
+    assert canon["repo"] == "example/agent" and canon["pr_number"] == 42
+    assert canon["reply_delivered_at"] == "2026-12-20T02:00:00Z"
+    assert canon["reply_delivery_target"] == "target-a"
+    assert canon["resolution_note"] == "stale offline"
+
+    # 2) Migration when both local and canonical are OPEN must import local metadata/marker
+    # instead of treating canonical's empty defaults as authoritative.
+    remote2 = _git_remote(tmp_path, "remote-r11-migrate-meta.git")
+    store_a2 = _remote_store(tmp_path, remote2, host="host-a", root="cache-r11-m2-a")
+    store_a2.create({"receipt_id": "r-r11-open", "human_gate": True,
+                     "brief_submitted": True, "brief_text": "b"})
+    old_root = tmp_path / "old-local-r11"
+    _write_local_receipt(old_root, _synthetic_local_receipt(
+        "r-r11-open", state="OPEN", repo="example/local-repo", pr_number=123,
+        reply_delivered_at="2026-12-20T04:00:00Z",
+        reply_delivery_target="target-local"))
+    mig = qt.ReceiptStore(root=str(old_root), remote=remote2, host="host-b")
+    res = mig.migrate_local_receipts()
+    assert res["ok"] is True and res["updated"] == ["r-r11-open"], res
+    reader = _remote_store(tmp_path, remote2, host="host-c", root="cache-r11-m2-c")
+    migrated = reader.lookup("r-r11-open")["receipt"]
+    assert migrated["repo"] == "example/local-repo" and migrated["pr_number"] == 123
+    assert migrated["reply_delivered_at"] == "2026-12-20T04:00:00Z"
+    assert migrated["reply_delivery_target"] == "target-local"
+    res2 = mig.migrate_local_receipts()
+    assert res2["updated"] == [] and any(s["receipt_id"] == "r-r11-open"
+                                         for s in res2["skipped"])
+
+
+def test_4983_review_r11_unmigrated_local_receipt_visible_before_rollout_migration(tmp_path):
+    remote = _git_remote(tmp_path, "remote-r11-pending-local.git")
+    root = tmp_path / "old-local-r11-pending"
+    _write_local_receipt(root, _synthetic_local_receipt(
+        "r-r11-pending", repo="example/agent", pr_number=55))
+    store = qt.ReceiptStore(root=str(root), remote=remote, host="host-a")
+    lk = store.lookup("r-r11-pending")
+    assert lk["found"] is None and lk["lookup_status"] == "local_only"
+    assert lk["authoritative"] is False
+    assert lk["receipt"]["receipt_id"] == "r-r11-pending"
+    st = qt.status(receipt_id="r-r11-pending", store=store)
+    assert st["found"] is None and st["receipt"]["receipt_id"] == "r-r11-pending"
+    st_ref = qt.status(issue_ref="example/agent#4983", store=store)
+    assert st_ref["found"] is None and st_ref["receipt"]["receipt_id"] == "r-r11-pending"
+    listed = qt.list_open_receipts(store=store)
+    assert listed["exit_code"] == 3 and listed["authoritative"] is False
+    assert listed["lookup_status"] == "local_only"
+    assert [row["receipt_id"] for row in listed["receipts"]] == ["r-r11-pending"]
+    assert not (root / "_retry" / "r-r11-pending.json").exists()
+    assert "refs/owner-questions/r-r11-pending" not in _git_ls(remote)
