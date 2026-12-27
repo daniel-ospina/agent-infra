@@ -815,6 +815,21 @@ case_O() {
 }
 
 
+case_P() {
+  setup
+  DEAD_PIDS="123"
+  # A T3 owner whose id ends in digits must NOT be treated as `<host>:<pid>`: the pid gate would
+  # probe 123 (declared dead) and release a live unexpired claim if the T3 abstention were absent.
+  mkclaim "issue-9601" "$HOSTN:t3:mcp:123" "$(( $(date +%s) + 3600 ))" 90000
+  out="$(cr)"
+  ckg "P: a T3 non-PID owner is an explicit abstention" "verdict=ABSTAIN-T3-OWNER" "$out"
+  ck  "P: dry run releases nothing" "1" "$(refs_n)"
+  out="$(cr --release)"
+  ckg "P: --release still abstains on the T3 claim" "verdict=ABSTAIN-T3-OWNER" "$out"
+  ck  "P: the T3 claim remains on the origin" "present" "$(has_ref issue-9601 && echo present || echo absent)"
+}
+
+
 title() {
   case "$1" in
     A) echo "absent holder + old ⇒ released ONLY with --release; young never" ;;
@@ -832,12 +847,13 @@ title() {
     M) echo "the reaper's own probe subtree is not its own evidence" ;;
     N) echo "a claim that vanishes mid-pass is counted once and the summary reconciles" ;;
     O) echo "a release NAMES the WIP behind the claim, and never vetoes on it (#3484)" ;;
+    P) echo "a T3 non-PID owner is abstained on, never pid-probed (#4995)" ;;
   esac
 }
 
 run_all() {
   local c rc overall=0
-  for c in A B C D E F G H I J K L M N O; do
+  for c in A B C D E F G H I J K L M N O P; do
     PASS=0; FAIL=0
     printf '=== %s. %s\n' "$c" "$(title "$c")"
     # ⛔ THE CASE'S VERDICT IS ITS FAILED-ASSERTION COUNT, NOT ITS EXIT STATUS: the case body is a
@@ -909,5 +925,5 @@ case "${1:-}" in
   --case)      shift; setup; "case_${1}"; rc=$?; cleanup; exit "$rc" ;;
   --mutations) setup; PASS=0; FAIL=0; run_mutations; rc=$?; cleanup; printf '\n(%s ok, %s failed)\n' "$PASS" "$FAIL"; exit "$rc" ;;
   "")          run_all ;;
-  *)           echo "usage: $0 [--case A|B|C|D|E|F|G|H|I|J|K|L|M|N|O | --mutations]"; exit 3 ;;
+  *)           echo "usage: $0 [--case A|B|C|D|E|F|G|H|I|J|K|L|M|N|O|P | --mutations]"; exit 3 ;;
 esac

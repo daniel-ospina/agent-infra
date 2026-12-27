@@ -685,7 +685,7 @@ cr_wip_evidence() {
 # the commit OBJECT is readable here. They are separate on purpose: a fence keyed on a ref NAME would
 # silently refuse every release, and a record keyed on one would name nothing.
 cr_judge() {
-  local ref="$1" sha="$2" obj="$3" lease
+  local ref="$1" sha="$2" obj="$3" lease _t3_rest
   CR_REF="$ref"; CR_SHA="$sha"; CR_OBJ="$obj"; CR_VERDICT=""; CR_WHY=""; CR_EVIDENCE=""
   CR_HOLDER=""; CR_HOST=""; CR_PID=""; CR_UNTIL=""; CR_AGE=""; CR_ISSUE=""; CR_HOST_DEAD=0
 
@@ -716,6 +716,20 @@ cr_judge() {
       CR_VERDICT=ABSTAIN-BRANCH-KEY
       CR_WHY="a branch claim's holder pid is the acquiring CLI, absent by design, so no gate here can prove its holder gone — a branch claim is released by its holder or expired by claim_prune, never reaped"
       return 1 ;;
+  esac
+  # ⛔ A T3 THREAD OWNER IS A NON-PID LEASE (agent-infra#4995). Its id may end in digits (e.g.
+  # `host:t3:mcp:123`), so the generic `CR_PID=${CR_HOLDER##*:}` split would probe an unrelated pid
+  # and could release a live unexpired T3 claim. Abstain exactly like a branch claim: a T3 claim is
+  # ended by its holder's release or by TTL/prune, never by this reaper.
+  case "$CR_HOLDER" in
+    *:*)
+      _t3_rest="${CR_HOLDER#*:}"
+      case "$_t3_rest" in
+        t3:*)
+          CR_VERDICT=ABSTAIN-T3-OWNER
+          CR_WHY="a T3 thread owner is a non-PID lease (${CR_HOLDER}), so no gate here can prove its holder gone — a T3 claim is released by its holder or expired by claim_prune, never reaped"
+          return 1 ;;
+      esac ;;
   esac
 
   cr_gate_identity || return 1

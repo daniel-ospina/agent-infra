@@ -48,6 +48,14 @@ bash scripts/orchestrator-harness/t3-lane-dispatch.sh \
   --name lane-123 --project /home/cmux/tortoise --brief /path/to/brief.md \
   --base origin/main --branch feat/123-example --fallback-headless /path/to/wt
 
+# Optional cross-box claim: acquire refs/claims/<issue-N|pr-N> as <host>:t3:lane-<name>
+# before launching. Contention refuses (rc 1) with no thread started; launch failure releases
+# fenced via the EXIT trap. The lane prompt tells the thread how to renew/release with the
+# claim.renew / claim.release MCP tools. Not combinable with --fallback-headless.
+bash scripts/orchestrator-harness/t3-lane-dispatch.sh \
+  --name lane-123 --project /home/cmux/tortoise --brief /path/to/brief.md \
+  --base origin/main --branch feat/123-example --claim-key issue-123
+
 # Inspect / message / list headed lanes
 bash scripts/orchestrator-harness/t3-lane-dispatch.sh --status lane-123 --json
 bash scripts/orchestrator-harness/t3-lane-dispatch.sh --send lane-123 reply.txt --wait --json

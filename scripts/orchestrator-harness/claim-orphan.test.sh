@@ -1828,6 +1828,11 @@ printf '%s\t%s\t%s\n' refs/claims/9209504-0123456789ab "$(hostname -s):t3:thread
 T3SEL="$(as_box "$ORIG31" landbox '. "$O16/claimlive.sh" || exit 1; claim_selection_verdict 9209504 0123456789abcdef0123 >/dev/null; printf "RC=%s\nVERDICT=%s\n" "$?" "$CLAIM_SEL_VERDICT"' O="$O16" O16="$O16")"
 [ "$(field "$T3SEL" RC)" = "1" ] && [ "$(field "$T3SEL" VERDICT)" = "claim-held" ]; O31O=$?
 ck "O31 [RED→GREEN] orch-loop selection treats a local T3 claim as HELD, not own-free (rc=$(field "$T3SEL" RC) verdict=$(field "$T3SEL" VERDICT))" $O31O
+# …and an unparseable T3 lease keeps the claim-lease-unreadable ABSTENTION (not relabelled claim-held).
+printf '%s\t%s\t%s\n' refs/claims/9209504-0123456789ab "$(hostname -s):t3:thread-local" "0" > "$O16/state/claims-snapshot"
+T3SELU="$(as_box "$ORIG31" landbox '. "$O16/claimlive.sh" || exit 1; claim_selection_verdict 9209504 0123456789abcdef0123 >/dev/null; printf "RC=%s\nVERDICT=%s\n" "$?" "$CLAIM_SEL_VERDICT"' O="$O16" O16="$O16")"
+[ "$(field "$T3SELU" RC)" = "1" ] && [ "$(field "$T3SELU" VERDICT)" = "claim-lease-unreadable" ]; O31P=$?
+ck "O31 [RED→GREEN] an unparseable T3 lease keeps claim-lease-unreadable, not claim-held (verdict=$(field "$T3SELU" VERDICT))" $O31P
 
 echo
 echo "─────────────────────────────────────────────────────────────"

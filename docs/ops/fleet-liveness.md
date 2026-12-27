@@ -173,8 +173,8 @@ the scheduled report listed `lanes=22` and the live `fix-<pr>` lane was not amon
 a controller read the empty session grep as CLEAN over a live writer.
 
 The fourth input is the **ref-claim registry** (§7): `refs/claims/<pr>-<sha12>`, a durable
-root commit whose message carries `owner=<host>:<pid>` and `lease_until=<digits>`, written by
-`scripts/orchestrator-harness/claims.sh`. It answers *"which lanes exist at all?"* — the
+root commit whose message carries `owner=<host>:<pid>` (or the non-PID T3 owner `<host>:t3:<id>`,
+agent-infra#4995) and `lease_until=<digits>`, written by `scripts/orchestrator-harness/claims.sh`. It answers *"which lanes exist at all?"* — the
 population question — where the other three answer the *state* question. It is consulted
 **only** where the session ladder had nothing to go on (§4), so it can never override session
 evidence, and **every claim verdict is `unknown`**: a claim asserts **ownership** (a declared

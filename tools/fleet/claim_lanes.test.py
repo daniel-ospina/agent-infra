@@ -1785,6 +1785,8 @@ def l37_t3_owner_parses():
           "only the explicit t3 owner kind is accepted")
     check(cl.parse_owner("boxA:foo:t3:bar", HOST)[2] == "unknown",
           "an extra segment before :t3: must not parse (shell parity)")
+    check(cl.parse_owner("boxA:t3:x\n", HOST)[2] == "unknown",
+          "a trailing newline must not parse (shell parity)")
 
 
 @test("L38 --repo owner/name resolves to GitHub's remote; a checkout path still reads origin (#4269)")
@@ -2066,8 +2068,8 @@ MUTATIONS = [
     ),
     Mutation(
         "L31", "reader",
-        '    m = _OWNER_RE.match((owner or "").strip(" \\t"))',
-        '    m = _OWNER_RE.match((owner or "").strip())',
+        '    raw = (owner or "").strip(" \\t")',
+        '    raw = (owner or "").strip()',
         "the owner is Unicode-trimmed, so `boxA:7<U+2028>` parses as a real owner (a label invented "
         "from a value nobody wrote)",
     ),
