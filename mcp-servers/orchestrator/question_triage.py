@@ -1833,8 +1833,11 @@ class ReceiptStore:
             receipt["origin_thread_id"] = receipt["t3_thread_id"]
         incoming_state = str(receipt.get("state") or "OPEN").upper()
         local_rec, _lerr = self._read_local(rid)
-        if (local_rec and _is_terminal_state(local_rec.get("state"))
-                and not _is_terminal_state(incoming_state)):
+        local_state = (str(local_rec.get("state") or "").upper()
+                       if isinstance(local_rec, dict) else "")
+        if (local_rec and _is_terminal_state(local_state)
+                and (not _is_terminal_state(incoming_state)
+                     or incoming_state != local_state)):
             if self.remote:
                 probe = self.lookup(rid)
                 if probe.get("found") is True:
@@ -4962,7 +4965,8 @@ def remind(*, receipt_id: str = "", issue_ref: str = "", lane_id: str = "",
     if receipt_id:
         meta = store.lookup(receipt_id)
         rec = meta.get("receipt") if isinstance(meta.get("receipt"), dict) else None
-        if rec is None:
+        if rec is None or (meta.get("found") is None
+                           and meta.get("lookup_status") != "local_only"):
             out = {"found": meta.get("found"), "refused": False, "reminder": None,
                    "lookup_status": meta.get("lookup_status"),
                    "coverage": meta.get("coverage"),
@@ -5003,7 +5007,9 @@ def remind(*, receipt_id: str = "", issue_ref: str = "", lane_id: str = "",
                     "exact_failures": [failure], "exact_fix": failure["fix"]}
     else:
         meta = store.lookup_find(issue_ref=issue_ref, lane_id=lane_id)
-        matches = list(meta.get("receipts") or [])
+        matches = (list(meta.get("receipts") or [])
+                   if (meta.get("found") is True
+                       or meta.get("lookup_status") == "local_only") else [])
         if not matches:
             out = {"found": meta.get("found"), "refused": False, "reminder": None,
                    "lookup_status": meta.get("lookup_status"),

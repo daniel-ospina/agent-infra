@@ -626,3 +626,54 @@ def test_passive_net_reads_canonical_shared_remote_receipt(monkeypatch, tmp_path
     off_store = qt.ReceiptStore()
     assert off_store.lookup("oq-remote-brief")["found"] is None
     assert off_store.lookup("oq-absent")["found"] is None
+
+
+def test_passive_net_unmeasured_does_not_treat_cached_brief_as_verified(monkeypatch, tmp_path):
+    """#4983 r5: an unmeasured shared-store read must not consume a stale cached OPEN brief."""
+    _no_key(monkeypatch, tmp_path)
+    monkeypatch.setenv("GIT_ALLOW_PROTOCOL", "file")
+    remote = tmp_path / "owner-question-r5.git"
+    subprocess.run(["git", "init", "--bare", "-q", str(remote)], check=True)
+    repo_fleet = os.path.join(_ROOT, "tools", "fleet")
+    if repo_fleet not in sys.path:
+        sys.path.insert(0, repo_fleet)
+    sys.modules.pop("triage", None)
+    triage = _load(os.path.join(repo_fleet, "triage.py"), "triage_4983_r5")
+    qt = triage.question_triage_module()
+    box_b = qt.ReceiptStore(root=str(tmp_path / "box-b-cache"),
+                            remote=str(remote), host="host-b")
+    brief = {
+        "title": "How should Tortoise clean up custom hook commands?",
+        "gate_type": "decision",
+        "context": "Uninstall currently skips or over-matches custom shell hook commands.",
+        "options": ["Option 1: Static match", "Option 2: Opt-in manifest"],
+        "research_and_contradiction_check": "No prior cleanup decision applies.",
+        "recommendation": "Option 2, because it prevents accidental deletion.",
+        "tortoise_decision_id": "1a2b39a2330-48ccc37ff35c",
+    }
+    box_b.create({
+        "receipt_id": "r-stale-r5", "issue_ref": "agent-infra#4983",
+        "lane_id": "lane-r5", "human_gate": True, "brief_submitted": True,
+        "brief_text": "brief", "brief": brief, "origin_thread_id": "mcp:r5",
+    })
+    box_a = qt.ReceiptStore(root=str(tmp_path / "box-a-cache"),
+                            remote=str(remote), host="host-a")
+    assert box_a.transition("r-stale-r5", "ANSWERED")["updated"] is True
+    # box-b's remote is now unreachable while its local cache still holds OPEN r-stale-r5.
+    offline = qt.ReceiptStore(root=str(tmp_path / "box-b-cache"),
+                              remote=str(tmp_path / "offline-r5.git"), host="host-b")
+    got_brief, got_rid, _ux = triage._lookup_unambiguous_open_brief(
+        qt, issue_ref="agent-infra#4983", store=offline)
+    assert got_brief is None and got_rid is None
+    got_brief2, got_rid2, _ux2, meta = triage._lookup_unambiguous_open_brief_meta(
+        qt, issue_ref="agent-infra#4983", store=offline)
+    assert got_brief2 is None and got_rid2 is None
+    assert meta["found"] is None and meta["lookup_status"] == "unmeasured"
+    opened = (
+        "Opened Tortoise decision Event 1a2b39a2330-48ccc37ff35c "
+        "to evaluate the architecture tradeoff with tortoise-decide."
+    )
+    detail = triage.ask_signal_detail(opened, store=offline)
+    assert detail.get("lookup_status") == "unmeasured", detail
+    assert "unbriefed_tortoise_decision" in {
+        f["code"] for f in detail.get("reminder_failures") or ()}, detail

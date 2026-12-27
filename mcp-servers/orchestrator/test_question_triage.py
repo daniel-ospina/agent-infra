@@ -3563,3 +3563,56 @@ def test_4983_review_r4_retry_queue_temp_path_unique_under_concurrency(tmp_path)
     leftovers = [n for n in os.listdir(root / "_retry") if n.endswith(".tmp")
                  or ".tmp." in n]
     assert leftovers == []
+
+
+def test_4983_review_r5_save_refuses_different_terminal_state_offline(tmp_path):
+    # Local-only store: different terminal state refused, same-state surface update allowed.
+    local = qt.ReceiptStore(root=str(tmp_path / "cache-term-local"), remote="", host="host-a")
+    local.create({"receipt_id": "r-term-local", "issue_ref": "x",
+                  "origin_thread_id": "mcp:tl"})
+    assert local.transition("r-term-local", "ANSWERED")["updated"] is True
+    bad = local.save({"receipt_id": "r-term-local", "state": "WITHDRAWN",
+                      "origin_host": "host-a", "origin_thread_id": "mcp:tl"})
+    assert bad["persist_status"] == "already_terminal_local"
+    assert bad.get("error") == "already_terminal_local"
+    assert local.get("r-term-local")["state"] == "ANSWERED"
+    same = local.save({"receipt_id": "r-term-local", "state": "ANSWERED",
+                       "origin_host": "host-a", "origin_thread_id": "mcp:tl",
+                       "resolution_note": "updated surface"})
+    assert same["persist_status"] == "local_only"
+    assert local.get("r-term-local")["state"] == "ANSWERED"
+    assert local.get("r-term-local")["resolution_note"] == "updated surface"
+
+    # Offline remote fallback: retry queue must keep the original terminal state.
+    root = tmp_path / "cache-term-off"
+    offline = qt.ReceiptStore(root=str(root), remote=str(tmp_path / "bad.git"), host="host-a")
+    offline.create({"receipt_id": "r-term-off2", "origin_thread_id": "mcp:to"})
+    assert offline.transition("r-term-off2", "ANSWERED")["updated"] is True
+    bad2 = offline.save({"receipt_id": "r-term-off2", "state": "WITHDRAWN",
+                         "origin_host": "host-a", "origin_thread_id": "mcp:to"})
+    assert bad2["persist_status"] == "already_terminal_local"
+    retry = json.loads((root / "_retry" / "r-term-off2.json").read_text(encoding="utf-8"))
+    assert retry["receipt"]["state"] == "ANSWERED"
+    online = qt.ReceiptStore(root=str(root),
+                             remote=_git_remote(tmp_path, "remote-term-off.git"),
+                             host="host-a")
+    fl = online.flush_retry_queue()
+    assert "r-term-off2" in fl["flushed"]
+    assert online.lookup("r-term-off2")["receipt"]["state"] == "ANSWERED"
+
+
+def test_4983_review_r5_remind_unmeasured_does_not_use_stale_cache(tmp_path):
+    remote = _git_remote(tmp_path, "remote-remind-unmeasured.git")
+    box_b = _remote_store(tmp_path, remote, host="host-b", root="cache-remind-b")
+    _open_gate(box_b, "r-remind-stale", origin_thread_id="mcp:rb",
+               issue_ref="agent-infra#88", lane_id="lane-remind")
+    box_a = _remote_store(tmp_path, remote, host="host-a", root="cache-remind-a")
+    assert box_a.transition("r-remind-stale", "ANSWERED")["updated"] is True
+    offline_b = qt.ReceiptStore(root=str(tmp_path / "cache-remind-b"),
+                                remote=str(tmp_path / "offline-remind.git"), host="host-b")
+    by_id = qt.remind(receipt_id="r-remind-stale", store=offline_b)
+    assert by_id["found"] is None and by_id["lookup_status"] == "unmeasured"
+    assert by_id["reminder"] is None and by_id["refused"] is False
+    by_ref = qt.remind(issue_ref="agent-infra#88", store=offline_b)
+    assert by_ref["found"] is None and by_ref["lookup_status"] == "unmeasured"
+    assert by_ref["reminder"] is None

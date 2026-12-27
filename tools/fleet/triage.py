@@ -64,7 +64,7 @@ import re
 import sys
 
 from dataclasses import dataclass, field
-from typing import Optional, Sequence
+from typing import Any, Dict, List, Optional, Sequence
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:
@@ -736,27 +736,47 @@ def _declarative_ask(body: str) -> bool:
     return False
 
 
-def _lookup_unambiguous_open_brief(qt, *, lane_id: str = "", issue_ref: str = "",
-                                   text: str = "", store=None):
-    """Return (brief_dict, receipt_id, ux_required) iff exactly one OPEN brief matches.
+def _lookup_unambiguous_open_brief_meta(qt, *, lane_id: str = "", issue_ref: str = "",
+                                        text: str = "", store=None):
+    """Like _lookup_unambiguous_open_brief, also returning the three-valued lookup metadata.
 
-    Reads the shared canonical receipt store when `ORCH_QUESTION_RECEIPT_REMOTE` is set;
-    an unmeasured/offline read yields no match (never an asserted absence).
+    Canonical `found: true` is authoritative; `local_only` (no remote configured) keeps the
+    intentional offline cache behavior; an `unmeasured`/unreadable shared-store read yields
+    NO match and never treats a stale cached receipt as a verified OPEN brief.
     """
+    meta: Dict[str, Any] = {
+        "found": None, "lookup_status": "local_only",
+        "coverage": "local_only", "authoritative": False,
+    }
     extract_fn = getattr(qt, "extract_tortoise_decision_ids", None)
     tort_ids = set(extract_fn(text)) if (extract_fn and text) else set()
     if not (lane_id or issue_ref or tort_ids):
-        return None, None, False
+        return None, None, False, meta
+    matches: List[Dict[str, Any]] = []
     try:
         st = store if store is not None else qt.ReceiptStore()
-        if (lane_id or issue_ref) and hasattr(st, "lookup_find"):
-            lookup_meta = st.lookup_find(issue_ref=issue_ref, lane_id=lane_id)
-            matches = list(lookup_meta.get("receipts") or [])
-        else:
-            matches = st.find(issue_ref=issue_ref, lane_id=lane_id) if (lane_id or issue_ref) else []
+        if lane_id or issue_ref:
+            if hasattr(st, "lookup_find"):
+                meta = st.lookup_find(issue_ref=issue_ref, lane_id=lane_id)
+                if (meta.get("found") is True
+                        or meta.get("lookup_status") == "local_only"):
+                    matches = list(meta.get("receipts") or [])
+                elif meta.get("lookup_status") == "unmeasured":
+                    return None, None, False, meta
+            else:
+                matches = st.find(issue_ref=issue_ref, lane_id=lane_id)
         if tort_ids:
+            if hasattr(st, "remote") and st.remote:
+                recs, errs = st.scan() if hasattr(st, "scan") else (st.all(), [])
+                if errs:
+                    if meta.get("lookup_status") != "unmeasured":
+                        meta = {"found": None, "lookup_status": "unmeasured",
+                                "coverage": "unmeasured", "authoritative": False}
+                    return None, None, False, meta
+            else:
+                recs = st.all()
             seen_ids = {str(r.get("receipt_id") or "") for r in matches}
-            for rec in st.all():
+            for rec in recs:
                 b = rec.get("brief") if isinstance(rec.get("brief"), dict) else {}
                 tid = str(b.get("tortoise_decision_id") or rec.get("tortoise_decision_id") or "").lower()
                 if tid and tid in tort_ids:
@@ -765,7 +785,9 @@ def _lookup_unambiguous_open_brief(qt, *, lane_id: str = "", issue_ref: str = ""
                         matches.append(rec)
                         seen_ids.add(rid)
     except Exception:                                             # noqa: BLE001
-        return None, None, False
+        meta = {"found": None, "lookup_status": "unmeasured",
+                "coverage": "unmeasured", "authoritative": False}
+        return None, None, False, meta
     open_eligible = [
         r for r in matches
         if str(r.get("state") or "OPEN").upper() == "OPEN"
@@ -774,11 +796,19 @@ def _lookup_unambiguous_open_brief(qt, *, lane_id: str = "", issue_ref: str = ""
         and getattr(qt, "_is_submitted_human_gate_receipt", lambda _r: False)(r)
     ]
     if len(open_eligible) != 1:
-        return None, None, False
+        return None, None, False, meta
     rec = open_eligible[0]
     brief = rec.get("brief") if isinstance(rec.get("brief"), dict) else rec
     ux_req = bool(rec.get("ux_prototype_required"))
-    return brief, str(rec.get("receipt_id") or "") or None, ux_req
+    return brief, str(rec.get("receipt_id") or "") or None, ux_req, meta
+
+
+def _lookup_unambiguous_open_brief(qt, *, lane_id: str = "", issue_ref: str = "",
+                                   text: str = "", store=None):
+    """Return (brief_dict, receipt_id, ux_required) iff exactly one verified OPEN brief matches."""
+    brief, rid, ux, _meta = _lookup_unambiguous_open_brief_meta(
+        qt, lane_id=lane_id, issue_ref=issue_ref, text=text, store=store)
+    return brief, rid, ux
 
 
 def ask_signal_detail(text: str, *, context: str = "", lane_id: str = "",
@@ -864,8 +894,9 @@ def ask_signal_detail(text: str, *, context: str = "", lane_id: str = "",
     open_rid = None
     tort_fn = getattr(qt, "is_unbriefed_tortoise_decision_text", None)
     tort_pending = bool(tort_fn and tort_fn(body))
+    open_meta: Dict[str, Any] = {}
     if signal == ASKED or pending_rem or tort_pending:
-        open_brief, open_rid, ux_req = _lookup_unambiguous_open_brief(
+        open_brief, open_rid, ux_req, open_meta = _lookup_unambiguous_open_brief_meta(
             qt, lane_id=lane_id, issue_ref=issue_ref, text=body, store=store)
         lint_fn = getattr(qt, "lint_reminder", None)
         if lint_fn is not None and (signal == ASKED or pending_rem):
@@ -904,6 +935,16 @@ def ask_signal_detail(text: str, *, context: str = "", lane_id: str = "",
         "mechanical": mech,
         "source": "question_triage",
     }
+    if open_meta:
+        detail["open_brief_lookup"] = {
+            "found": open_meta.get("found"),
+            "lookup_status": open_meta.get("lookup_status"),
+            "coverage": open_meta.get("coverage"),
+            "authoritative": open_meta.get("authoritative"),
+        }
+        detail["lookup_status"] = open_meta.get("lookup_status")
+        detail["coverage"] = open_meta.get("coverage")
+        detail["authoritative"] = open_meta.get("authoritative")
     if reminder_failures:
         detail["reminder_failures"] = reminder_failures
     if opaque:
