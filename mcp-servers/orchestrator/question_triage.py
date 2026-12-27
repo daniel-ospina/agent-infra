@@ -1200,6 +1200,13 @@ def _parse_receipt_bytes(data: bytes) -> Dict[str, Any]:
     return rec
 
 
+def _receipt_rid_for_ref(ref: str, rec: Dict[str, Any]) -> str:
+    rid = str(rec.get("receipt_id") or "").strip()
+    if not rid and ref.startswith(RECEIPT_REF_PREFIX):
+        rid = ref[len(RECEIPT_REF_PREFIX):].strip()
+    return rid
+
+
 def _is_terminal_state(state: Any) -> bool:
     return str(state or "").upper() in TERMINAL_STATES
 
@@ -1574,7 +1581,7 @@ class ReceiptStore:
                 except Exception as exc:  # noqa: BLE001
                     return [], tomb_map, "active receipt JSON error (%s): %s: %s" % (
                         ref, type(exc).__name__, exc)
-                rid = str(rec.get("receipt_id") or ref[len(RECEIPT_REF_PREFIX):])
+                rid = _receipt_rid_for_ref(ref, rec)
                 if rid in tomb_map:
                     continue
                 receipts[rid] = rec
@@ -2129,7 +2136,7 @@ class ReceiptStore:
                 except Exception as exc:  # noqa: BLE001
                     return {"ok": False, "error": "receipt JSON error: %s: %s"
                             % (type(exc).__name__, exc), "compacted": []}
-                rid = str(rec.get("receipt_id") or ref[len(RECEIPT_REF_PREFIX):])
+                rid = _receipt_rid_for_ref(ref, rec)
                 if rid in tomb_map:
                     continue
                 active_by_ref[ref] = (sha, rec)
@@ -2161,10 +2168,12 @@ class ReceiptStore:
                     if aerr is not None:
                         return {"ok": False, "error": aerr, "compacted": []}
                     merged: Dict[str, Dict[str, Any]] = dict(arch_map or {})
-                    for _ref, _sha, rec in items:
-                        rid = str(rec.get("receipt_id") or "")
+                    for ref_i, _sha, rec in items:
+                        rid = _receipt_rid_for_ref(ref_i, rec)
                         if rid and rid not in merged:
-                            merged[rid] = rec
+                            rec_copy = dict(rec)
+                            rec_copy["receipt_id"] = rid
+                            merged[rid] = rec_copy
                     lines = [json.dumps(merged[rid], sort_keys=True, ensure_ascii=False,
                                         separators=(",", ":"))
                              for rid in sorted(merged)]
@@ -2174,8 +2183,8 @@ class ReceiptStore:
                 last_err = "ref moved during archive read"
                 continue
             new_tomb_map = dict(tomb_map)
-            for _ref, _sha, rec in selected:
-                rid = str(rec.get("receipt_id") or "")
+            for ref_i, _sha, rec in selected:
+                rid = _receipt_rid_for_ref(ref_i, rec)
                 month = str(rec.get("updated_at") or "")[:7]
                 if not re.fullmatch(r"\d{4}-\d{2}", month):
                     month = time.strftime("%Y-%m", time.gmtime(
@@ -2213,10 +2222,11 @@ class ReceiptStore:
             finally:
                 shutil.rmtree(tmp, ignore_errors=True)
             if rc == 0:
-                for _ref, _sha, rec in selected:
-                    self._remove_retry(str(rec.get("receipt_id") or ""))
+                for ref_i, _sha, rec in selected:
+                    self._remove_retry(_receipt_rid_for_ref(ref_i, rec))
                 return {"ok": True,
-                        "compacted": [str(rec.get("receipt_id") or "") for _ref, _s, rec in selected],
+                        "compacted": [_receipt_rid_for_ref(ref_i, rec)
+                                      for ref_i, _s, rec in selected],
                         "months": sorted(by_month), "tombstones_epoch": new_tombs["epoch"]}
             if _is_git_lease_conflict(err):
                 for ref, sha, _rec in selected:

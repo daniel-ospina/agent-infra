@@ -3464,3 +3464,28 @@ def test_4983_review_r2_save_terminal_does_not_write_stale_open_cache(tmp_path):
                       "origin_host": "host-a", "origin_thread_id": "mcp:save"})
     assert res["persist_status"] == "already_terminal"
     assert not (tmp_path / "cache-save-fresh" / "r-save-term.json").exists()
+
+
+def test_4983_review_r3_compact_uses_ref_derived_id_for_missing_receipt_id(tmp_path):
+    remote = _git_remote(tmp_path, "remote-rid-less.git")
+    store = _remote_store(tmp_path, remote, host="host-a", root="cache-rid-less")
+    # Seed a terminal active receipt whose JSON blob omits receipt_id (ref suffix is r-x).
+    rec = {"state": "ANSWERED", "origin_host": "host-a", "origin_thread_id": "mcp:x",
+           "created_at": "2026-01-01T00:00:00Z", "updated_at": "2026-01-02T00:00:00Z"}
+    _git_push_file(remote, "refs/owner-questions/r-x", "receipt.json", json.dumps(rec))
+    cmp = store.compact_terminal(30, now=time.time() + 100000 * 86400)
+    assert cmp["ok"] is True and cmp["compacted"] == ["r-x"], cmp
+    assert "refs/owner-questions/r-x" not in _git_ls(remote)
+    arch_refs = [r for r in _git_ls(remote) if r.startswith("refs/owner-questions-archive/")]
+    assert len(arch_refs) == 1
+    lines = [line for line in _git_show(remote, arch_refs[0], "archive.jsonl").splitlines()
+             if line.strip()]
+    assert len(lines) == 1
+    archived = json.loads(lines[0])
+    assert archived["receipt_id"] == "r-x" and archived["state"] == "ANSWERED"
+    meta = json.loads(_git_show(remote, qt.TOMBSTONE_REF, "tombstones.json"))
+    assert "" not in meta["tombstones"] and "r-x" in meta["tombstones"]
+    lk = store.lookup("r-x")
+    assert lk["found"] is True and lk["lookup_status"] == "archived"
+    assert lk["receipt"]["receipt_id"] == "r-x"
+    assert store.scan()[1] == []
