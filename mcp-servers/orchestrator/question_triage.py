@@ -1795,8 +1795,7 @@ class ReceiptStore:
                                              str(r.get("receipt_id") or "")), reverse=True)
                 return self._lookup_result(
                     found=None,
-                    lookup_status=("unmeasured" if (pending_local or local_errors)
-                                   else "local_only"),
+                    lookup_status=("unmeasured" if local_errors else "local_only"),
                     coverage="local_only", authoritative=False,
                     receipts=combined, receipt=combined[0] if combined else None,
                     error=(local_errors[0].get("error") if local_errors
@@ -1813,8 +1812,7 @@ class ReceiptStore:
         if local_errors or pending_local or combined:
             return self._lookup_result(
                 found=None,
-                lookup_status=("unmeasured" if (pending_local or local_errors)
-                               else "local_only"),
+                lookup_status=("unmeasured" if local_errors else "local_only"),
                 coverage="local_only", authoritative=False,
                 receipts=combined, receipt=combined[0] if combined else None,
                 error=(local_errors[0].get("error") if local_errors

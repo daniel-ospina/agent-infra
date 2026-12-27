@@ -3925,7 +3925,7 @@ def test_4983_review_r10_lookup_withholds_not_found_on_retry_errors_and_pending(
     pending = store.lookup("r-pending")
     assert pending["found"] is None and pending["lookup_status"] == "unmeasured"
     find_pending = store.lookup_find(issue_ref="agent-infra#pend")
-    assert find_pending["found"] is None and find_pending["lookup_status"] == "unmeasured"
+    assert find_pending["found"] is None and find_pending["lookup_status"] == "local_only"
     assert find_pending["receipts"][0]["receipt_id"] == "r-pending"
 
 
@@ -4294,3 +4294,36 @@ def test_4983_review_r12_local_open_visible_even_when_canonical_has_matching_ref
     # Reminder lookup can still find the unmigrated OPEN local rollout gate.
     rem = qt.remind(issue_ref="example/agent#4983", store=store)
     assert rem["refused"] is False and rem["receipt_id"] == "r-r12-local-open"
+
+
+def test_4983_review_r13_retry_only_open_visible_to_lookup_find_and_remind(tmp_path):
+    remote = _git_remote(tmp_path, "remote-r13-retry-open.git")
+    remote_store = _remote_store(tmp_path, remote, host="host-a", root="cache-r13-remote")
+    _open_gate(remote_store, "r-r13-canon-term", origin_thread_id="mcp:r13c",
+               issue_ref="example/agent#4983")
+    assert remote_store.transition("r-r13-canon-term", "ANSWERED")["updated"] is True
+    root = tmp_path / "local-r13"
+    store = qt.ReceiptStore(root=str(root), remote=remote, host="host-b")
+    brief = {
+        "title": "Choose the rollout order",
+        "gate_type": "decision",
+        "context": "Two rollout orders are viable for the next release.",
+        "options": ["Option 1: canary first", "Option 2: all cells first"],
+        "research_and_contradiction_check": "No prior rollout decision applies.",
+        "recommendation": "Option 1, because it bounds blast radius.",
+    }
+    retry_rec = _synthetic_local_receipt(
+        "r-r13-retry-open", issue_ref="example/agent#4983", brief=brief,
+        ux_prototype_required=False)
+    store._queue_retry("r-r13-retry-open", "create", retry_rec)
+    lf = store.lookup_find(issue_ref="example/agent#4983")
+    assert lf["found"] is None and lf["lookup_status"] == "local_only"
+    assert lf["authoritative"] is False
+    ids = {r["receipt_id"] for r in lf["receipts"]}
+    assert {"r-r13-canon-term", "r-r13-retry-open"} <= ids
+    rem = qt.remind(issue_ref="example/agent#4983", store=store)
+    assert rem["refused"] is False and rem["receipt_id"] == "r-r13-retry-open"
+    assert rem["reminder"]
+    listed = qt.list_open_receipts(store=store)
+    assert listed["exit_code"] == 3
+    assert [row["receipt_id"] for row in listed["receipts"]] == ["r-r13-retry-open"]
