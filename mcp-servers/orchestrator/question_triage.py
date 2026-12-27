@@ -2385,7 +2385,7 @@ class ReceiptStore:
             return {"allowed": False, "abstained": True, "kind": "unsafe",
                     "reason": "missing-origin-thread-id",
                     "detail": "receipt has no origin_thread_id"}
-        if origin_host != self.host:
+        if self.remote and origin_host != self.host:
             return {"allowed": False, "abstained": True, "kind": "foreign",
                     "reason": "foreign-host",
                     "detail": "origin_host %s != current %s" % (origin_host, self.host)}
@@ -3086,7 +3086,7 @@ def audit_open_human_gates(*, store: Optional[ReceiptStore] = None,
             if other.get("receipt_id") == rec.get("receipt_id"):
                 continue
             other_host = str(other.get("origin_host") or "").strip()
-            if other_host and other_host != receipt_store.host:
+            if receipt_store.remote and other_host and other_host != receipt_store.host:
                 continue
             surf = other.get("t3_surface")
             if (not isinstance(surf, dict) or surf.get("action") != "keep_pinned"
@@ -3204,7 +3204,7 @@ def audit_open_human_gates(*, store: Optional[ReceiptStore] = None,
                                    "error": "unpin retried but receipt save failed: %s" % exc})
     for rec in [r for r in receipts if _is_submitted_human_gate_receipt(r)]:
         rec_host = str(rec.get("origin_host") or "").strip()
-        if rec_host and rec_host != receipt_store.host:
+        if receipt_store.remote and rec_host and rec_host != receipt_store.host:
             continue
         tid = str(rec.get("t3_thread_id") or "").strip()
         entry = {"receipt_id": rec.get("receipt_id"), "thread_id": tid,
@@ -5638,7 +5638,7 @@ def status(*, receipt_id: str = "", issue_ref: str = "", lane_id: str = "",
                     if not _is_submitted_human_gate_receipt(rec):
                         continue
                     rec_host = str(rec.get("origin_host") or "").strip()
-                    if rec_host and rec_host != store.host:
+                    if store.remote and rec_host and rec_host != store.host:
                         continue
                     same_lane = bool(target.get("lane_id") and rec.get("lane_id")
                                      and str(rec.get("lane_id")) == str(target.get("lane_id")))
@@ -5770,7 +5770,7 @@ def status(*, receipt_id: str = "", issue_ref: str = "", lane_id: str = "",
                         if rec.get("receipt_id") == target.get("receipt_id"):
                             continue
                         rec_host = str(rec.get("origin_host") or "").strip()
-                        if rec_host and rec_host != store.host:
+                        if store.remote and rec_host and rec_host != store.host:
                             continue
                         surf = rec.get("t3_surface")
                         if not isinstance(surf, dict):

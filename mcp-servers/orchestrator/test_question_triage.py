@@ -3813,3 +3813,26 @@ def test_4983_review_r7_retry_max_attempts_and_cli_helpers(tmp_path):
                             capture_output=True, text=True, env=env)
     assert p_comp.returncode == 0, p_comp.stderr
     assert json.loads(p_comp.stdout)["ok"] is True
+
+
+def test_4983_review_r8_local_only_ignores_stale_origin_host_mismatch(tmp_path):
+    local = qt.ReceiptStore(root=str(tmp_path / "cache-local-host"), remote="",
+                            host="new-hostname")
+    # Receipt stamped with an older hostname in the same local-only store.
+    rec = local.create({"receipt_id": "r-local-host", "origin_host": "old-hostname",
+                        "origin_thread_id": "mcp:local-host",
+                        "t3_thread_id": "mcp:local-host",
+                        "human_gate": True, "brief_submitted": True, "brief_text": "b"})
+    assert rec["persist_status"] == "local_only"
+    client = _FakeT3Client(thread_id="mcp:local-host", pinned=True)
+    # Local-only audit still verifies OPEN gates (does not silently skip them as foreign).
+    bad = qt.audit_open_human_gates(store=local,
+                                    t3_client=_FakeT3Client(thread_id="mcp:local-host",
+                                                            pinned=False))
+    assert bad["ok"] is False and bad["violations"][0]["reason"] == "unpinned"
+    # Local-only transition still unpins its own local T3 thread.
+    res = qt.status(receipt_id="r-local-host", state="ANSWERED", store=local,
+                    t3_client=client)
+    assert res["updated"] is True
+    assert res["t3_surface"]["action"] == "unpin"
+    assert ("unpin", "mcp:local-host") in client.calls
