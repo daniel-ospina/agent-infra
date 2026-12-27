@@ -811,9 +811,10 @@ the fleet dispatcher (no `--claim-key`) is represented by the host-side publishe
 cwd (the CLI scopes its project to the current directory, which is not the checkout when the
 controller runs) plus `t3 thread show <id> --json` when T3 0.1.16's list omits
 `branch`/`archived`, extracts only
-EXPLICIT structured keys — `linkedPullRequest`/`pullRequests` → `pr-<N>` and, when structured
-metadata carries a 40-hex head sha, `<N>-<sha12>`; structured `issue`/`issueRef`/`linkedIssue`/
-`linkedIssues` → `issue-<N>`; branch `fix/<N>*`/`feat/<N>*` → `issue-<N>`; branch `pr-<N>` →
+EXPLICIT structured keys — `linkedPullRequest`/`pullRequests` → `pr-<N>`, plus `<N>-<sha12>` when
+structured metadata carries a 40-hex head sha or the repo's origin exposes GitHub's
+`refs/pull/<N>/head`; structured issue fields when supplied (`issue`/`issueRef`/`linkedIssue`/
+`linkedIssues`/`issues`) → `issue-<N>`; branch `fix/<N>*`/`feat/<N>*` → `issue-<N>`; branch `pr-<N>` →
 `pr-<N>`; title `#<N>` → `issue-<N>` — and acquires/renews/releases each key as
 `<host>:t3:<thread_id>` through `claims.sh`. If the agent already minted the key itself through
 `claim.acquire` for the same `<host>:t3:<thread_id>`, the publisher adopts that live claim (its
@@ -826,9 +827,10 @@ fenced release. State is one local `0600` JSON file (`--state`, default
 names its project and a shared state file does not release another project's claims. A stored
 claim is released fenced immediately on `settled=true`, `archived=true`, a disappeared thread, or a
 dropped key; a never-seen immediate same-owner claim on a settled/archived thread is also
-adopted+released when its key is derivable from list/show metadata. A deleted/unseen thread — or a
-claim whose key cannot be derived from metadata — has no thread record left to act on and relies on
-TTL expiry. An unreadable `t3 thread list` (or non-JSON/wrong-shape/duplicate/invalid thread id)
+adopted+released when its key is derivable from list/show metadata. T3 0.1.16's list omits archived
+threads entirely, so they take the disappeared-from-list path; a thread deleted/archived before the
+first tick — or a claim whose key cannot be derived from metadata — has no thread record left to act
+on and relies on TTL expiry. An unreadable `t3 thread list` (or non-JSON/wrong-shape/duplicate/invalid thread id)
 exits 2 BEFORE any claim write — it mints nothing and releases nothing; a per-thread
 `t3 thread show` failure leaves that thread's stored claims untouched (a known-inactive row may
 still release its stored claims, but cannot discover an unseen key). The host controller (`orch-loop.sh`) runs the publisher in the background each cycle when
@@ -841,8 +843,8 @@ on `T3CODE_THREAD_ID` immediately (AGENTS.md).
 sync tick, is unclaimed by construction; the helper is repo-scoped per invocation (all claims are
 anchored to the invocation's `--repo` checkout, never a disposable `worktreePath`) so a multi-repo
 host runs one tick per repo; and a per-head PR key cannot be derived when T3 exposes only a PR
-number without a head sha (the coarse `pr-<N>` key is still minted, and branch `fix/<N>*` still
-mints `issue-<N>`). A crashed/offline host
+number without a head sha AND the origin's `refs/pull/<N>/head` is unreadable (the coarse `pr-<N>`
+key is still minted, and branch `fix/<N>*` still mints `issue-<N>`). A crashed/offline host
 stops renewing, and the bounded TTL lets normal `claims.sh` reclaim on another box.
 `claim_orphan_reason` never treats `<host>:t3:<id>` as a dead local PID while the lease is live.
 

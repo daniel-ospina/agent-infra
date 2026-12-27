@@ -141,7 +141,9 @@ def _write_fake_t3(tmp_path):
         "    row = fx.get('show', {}).get(args[2])\n"
         "    if row is None:\n"
         "        print(json.dumps({'error': 'thread not found'})); sys.exit(0)\n"
-        "    print(json.dumps({'thread': row}))\n"
+        "    payload = {'thread': row}\n"
+        "    if 'show_top_error' in fx: payload['error'] = fx['show_top_error']\n"
+        "    print(json.dumps(payload))\n"
         "    if fx.get('show_trailing'): print(fx['show_trailing'])\n"
         "    sys.exit(0)\n"
         "sys.exit(2)\n" % sys.executable
@@ -298,7 +300,8 @@ def test_show_fallback_preserves_list_pr_metadata_and_show_failure_is_fail_close
                 "worktreePath": str(boxa), "linkedPullRequest": None}
     fx = _fixture(tmp_path, t3, [list_row], {THREAD_ID: show_row},
                   list_trailing="trailing diagnostic line",
-                  show_trailing="trailing diagnostic line")
+                  show_trailing="trailing diagnostic line",
+                  show_top_error={"message": "latest run failed"})
     state = tmp_path / "state.json"
     rc, out, err = _sync(boxa, state, t3, fx)
     assert rc == 0, (out, err)
@@ -355,9 +358,9 @@ def test_sync_releases_archived_and_disappeared_threads(tmp_path):
     rc, out, err = _sync(boxa, state, t3, fx)
     assert rc == 0, (out, err)
     assert set(_refs(origin)) == {"refs/claims/issue-4995", "refs/claims/pr-5001"}
-    # One archived, the other disappeared from the list: both fenced releases happen.
-    archived = dict(row_a, archived=True)
-    fx.write_text(json.dumps({"list": [archived]}))
+    # T3 0.1.16 listActiveThreads omits archived threads, so an archived thread (like
+    # a deleted one) takes the disappeared-from-list path; both release fenced.
+    fx.write_text(json.dumps({"list": []}))
     rc2, out2, err2 = _sync(boxa, state, t3, fx)
     assert rc2 == 0, (out2, err2)
     assert _refs(origin) == {}
@@ -433,7 +436,13 @@ def test_end_to_end_interactive_thread_claims_skip_consumers_until_settle(tmp_pa
     show_row = {"threadId": THREAD_ID, "settled": False, "archived": False,
                 "title": "interactive #4995 thread", "branch": "fix/4995-t3-aware-claims",
                 "worktreePath": str(boxa),
-                "linkedPullRequest": {"number": PR_NO, "headSha": head}}
+                # Real T3 0.1.16 linkedPullRequest schema: no head SHA.
+                "linkedPullRequest": {"projectId": "p1", "repository": "o/r",
+                                      "number": PR_NO,
+                                      "url": "https://github.com/o/r/pull/%d" % PR_NO}}
+    # GitHub exposes the PR head as refs/pull/<N>/head; the publisher resolves the
+    # per-head key from there for pr-doctor's gate.
+    _git(["update-ref", "refs/pull/%d/head" % PR_NO, head], origin)
     fx = _fixture(tmp_path, t3, [list_row], {THREAD_ID: show_row})
     state = tmp_path / "state.json"
     rc, out, err = _sync(boxa, state, t3, fx, ttl=120)

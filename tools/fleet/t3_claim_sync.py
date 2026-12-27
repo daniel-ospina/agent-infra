@@ -247,7 +247,7 @@ def extract_keys(thread: Dict[str, Any]) -> List[str]:
             keys.add("pr-%d" % n)
         for n, sha12 in _pr_head_shas(val):
             keys.add("%d-%s" % (n, sha12))
-    for field in ("issue", "issueRef", "linkedIssue", "linkedIssues"):
+    for field in ("issue", "issueRef", "linkedIssue", "linkedIssues", "issues"):
         for n in _issue_numbers_from(thread.get(field)):
             keys.add("issue-%d" % n)
 
@@ -268,6 +268,43 @@ def extract_keys(thread: Dict[str, Any]) -> List[str]:
             keys.add("issue-%d" % int(m.group(1)))
 
     return sorted(k for k in keys if _KEY_RE.match(k))
+
+
+def _resolve_pr_head_key(repo: str, pr_number: int) -> Optional[str]:
+    """Resolve `<pr>-<sha12>` from the repo's GitHub PR head ref (best effort).
+
+    T3 0.1.16's real `linkedPullRequest`/`pullRequests` metadata carries no head
+    SHA, but GitHub exposes `refs/pull/<N>/head`; consulting it lets a linked-PR
+    thread mint the same per-head key pr-doctor's repair gate checks.
+    """
+    ref = "refs/pull/%d/head" % pr_number
+    try:
+        proc = subprocess.run(["git", "-C", repo, "ls-remote", "origin", ref],
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                              timeout=30, check=False)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if proc.returncode != 0:
+        return None
+    for line in (proc.stdout or "").splitlines():
+        parts = line.split()
+        if len(parts) >= 2 and parts[1] == ref and _HEX40_RE.match(parts[0]):
+            return "%d-%s" % (pr_number, parts[0][:12].lower())
+    return None
+
+
+def augment_pr_head_keys(keys: List[str], repo: str) -> List[str]:
+    out = set(keys)
+    for key in list(keys):
+        if not key.startswith("pr-"):
+            continue
+        num = _parse_positive_int(key[3:])
+        if num is None:
+            continue
+        head_key = _resolve_pr_head_key(repo, num)
+        if head_key:
+            out.add(head_key)
+    return sorted(k for k in out if _KEY_RE.match(k))
 
 
 def _extract_thread_fields(payload: Any) -> Optional[Dict[str, Any]]:
@@ -329,8 +366,9 @@ def read_t3_show(t3_bin: str, thread_id: str, project: str,
     payload = _parse_json_tolerant(proc.stdout or "")
     if payload is None:
         return None, "t3 thread show %s returned non-JSON" % thread_id
-    if isinstance(payload, dict) and payload.get("error"):
-        return None, "t3 thread show %s error: %s" % (thread_id, str(payload.get("error"))[:200])
+    # T3's top-level `error` is latestRunError, NOT a read failure; a failed latest
+    # run still returns a valid thread object (which is what we need). A payload with
+    # no readable thread falls through to the no-thread-object refusal below.
     thread = _extract_thread_fields(payload)
     if thread is None:
         return None, "t3 thread show %s returned no thread object" % thread_id
@@ -710,7 +748,8 @@ def _sync_locked(args: argparse.Namespace, state_path: str) -> Tuple[int, Dict[s
         # `worktreePath`: a linked worktree is disposable, and a stored claim repo
         # pointing at a removed worktree makes every later renew/release unreadable.
         target_repo = repo
-        desired = extract_keys(merged) if active else []
+        all_keys = augment_pr_head_keys(extract_keys(merged), repo)
+        desired = all_keys if active else []
 
         # Release claims that are no longer desired or belong to a different repo.
         for key in list(stored.keys()):
@@ -740,7 +779,7 @@ def _sync_locked(args: argparse.Namespace, state_path: str) -> Tuple[int, Dict[s
             # A settled/archived thread may already hold an immediate MCP claim that
             # this helper never saw in state (settled before the first tick, or state
             # lost). Try to adopt that same-owner claim and release it fenced.
-            for key in extract_keys(merged):
+            for key in all_keys:
                 if key in stored:
                     continue
                 afields, aerr = _claim_cli(claims_sh, "adopt", repo, key, tid)
