@@ -11,6 +11,7 @@ after settle. A tiny TTL plus a second box shows deterministic expiry recovery.
 
 from __future__ import annotations
 
+import fcntl
 import importlib.util
 import json
 import os
@@ -287,6 +288,15 @@ def test_extract_keys_uses_explicit_structured_metadata_only():
     assert "pr-5002" in sync.extract_keys({"branch": "pr-5002"})
     # A GitHub-style issue object's internal database `id` is not an issue number.
     assert sync.extract_keys({"issue": {"id": 1234567890, "number": 4995}}) == ["issue-4995"]
+    # Structured metadata is scoped to the invocation repo when its origin slug is known.
+    assert sync.extract_keys({"linkedPullRequest": {"number": 5001, "repository": "other/repo"}}, "o/r") == []
+    assert sync.extract_keys({"linkedPullRequest": {"number": 5001, "repository": "o/r"}}, "o/r") == ["pr-5001"]
+    real_pr = {"host": "github.com", "repository": "other/repo", "number": 5002,
+               "url": "https://github.com/other/repo/pull/5002"}
+    assert sync.extract_keys({"pullRequests": [real_pr]}, "o/r") == []
+    assert sync.extract_keys({"pullRequests": [dict(real_pr, repository="o/r")]}, "o/r") == ["pr-5002"]
+    assert sync.extract_keys({"issues": [{"url": "https://github.com/o/r/issues/4995"}]}, "o/r") == ["issue-4995"]
+    assert sync.extract_keys({"issues": [{"url": "https://github.com/other/repo/issues/4995"}]}, "o/r") == []
 
 
 def test_show_fallback_preserves_list_pr_metadata_and_show_failure_is_fail_closed(tmp_path):
@@ -307,15 +317,15 @@ def test_show_fallback_preserves_list_pr_metadata_and_show_failure_is_fail_close
     assert rc == 0, (out, err)
     keys = {"issue-4995", "pr-5001", "5001-%s" % head[:12]}
     assert set(_refs(origin)) == {"refs/claims/" + k for k in keys}, out
-    saved = state.read_text()
     before = _refs(origin)
-    # A per-thread show failure leaves that thread's stored claims untouched.
+    # A per-thread show failure must not DROP or MINT keys from partial metadata; it may
+    # still renew the stored claims for a row the list marks active.
     fx.write_text(json.dumps({"list": [list_row], "show_rc": 2, "show_err": "show down"}))
     rc2, out2, err2 = _sync(boxa, state, t3, fx)
     assert rc2 == 1, (out2, err2)
     assert any("thread show" in e for e in out2["errors"]), out2
-    assert _refs(origin) == before
-    assert state.read_text() == saved
+    assert set(_refs(origin)) == set(before)
+    assert set(json.loads(state.read_text())["claims"][THREAD_ID]) == keys
 
 
 def test_sync_renews_and_releases_fenced_when_thread_settles(tmp_path):
@@ -752,3 +762,125 @@ def test_inactive_thread_releases_same_owner_immediate_claim_without_state(tmp_p
     assert rc2 == 0, (out2, err2)
     assert _refs(origin) == {}, out2
     assert json.loads(state.read_text())["claims"] == {}
+
+
+def test_repo_origin_slug_parses_github_remotes(tmp_path):
+    sync = _load_sync()
+    repo = tmp_path / "r"
+    repo.mkdir()
+    _git(["init", "-q"], repo)
+    _git(["remote", "add", "origin", "https://github.com/Owner/Repo.git"], repo)
+    assert sync._repo_origin_slug(str(repo)) == "owner/repo"
+    _git(["remote", "set-url", "origin", "git@github.com:Owner/Repo.git"], repo)
+    assert sync._repo_origin_slug(str(repo)) == "owner/repo"
+
+
+def test_show_failure_still_renews_active_stored_claim(tmp_path):
+    origin, _head, boxa, _boxb = _fleet(tmp_path)
+    t3 = _write_fake_t3(tmp_path)
+    # Real list row omits branch, so the active sync needs show; show then fails.
+    list_row = {"threadId": THREAD_ID, "settled": False, "title": "thread"}
+    show_row = {"threadId": THREAD_ID, "settled": False, "archived": False,
+                "title": "thread", "branch": "fix/4995", "worktreePath": str(boxa)}
+    fx = _fixture(tmp_path, t3, [list_row], {THREAD_ID: show_row})
+    state = tmp_path / "state.json"
+    rc, out, err = _sync(boxa, state, t3, fx, ttl=60)
+    assert rc == 0, (out, err)
+    ref = "refs/claims/issue-4995"
+    old_sha = _refs(origin)[ref]
+    # Large ttl puts the existing 60s lease inside the renewal window; show fails.
+    fx.write_text(json.dumps({"list": [list_row], "show_rc": 2, "show_err": "show down"}))
+    rc2, out2, err2 = _sync(boxa, state, t3, fx, ttl=3600)
+    assert rc2 == 1, (out2, err2)
+    assert out2["renewed"] and out2["renewed"][0]["key"] == "issue-4995", out2
+    assert ref in _refs(origin) and _refs(origin)[ref] != old_sha
+    assert json.loads(state.read_text())["claims"][THREAD_ID]["issue-4995"]["lease_until"] > 0
+
+
+def test_pr_head_lookup_failure_preserves_stored_head_claim(tmp_path, monkeypatch):
+    origin, head, boxa, _boxb = _fleet(tmp_path)
+    t3 = _write_fake_t3(tmp_path)
+    _git(["update-ref", "refs/pull/%d/head" % PR_NO, head], origin)
+    list_row = {"threadId": THREAD_ID, "settled": False, "title": "thread"}
+    show_row = {"threadId": THREAD_ID, "settled": False, "archived": False,
+                "title": "thread", "branch": "fix/4995", "worktreePath": str(boxa),
+                "linkedPullRequest": {"repository": "o/r", "number": PR_NO}}
+    fx = _fixture(tmp_path, t3, [list_row], {THREAD_ID: show_row})
+    state = tmp_path / "state.json"
+    rc, out, err = _sync(boxa, state, t3, fx, ttl=3600)
+    assert rc == 0, (out, err)
+    refs = _refs(origin)
+    assert "refs/claims/issue-4995" in refs
+    assert "refs/claims/pr-%d" % PR_NO in refs
+    assert "refs/claims/%d-%s" % (PR_NO, head[:12]) in refs
+    # A git shim fails ONLY the refs/pull/<N>/head lookup; release path stays readable.
+    real_git = shutil.which("git") or "/usr/bin/git"
+    shim_dir = tmp_path / "shim"
+    shim_dir.mkdir()
+    shim = shim_dir / "git"
+    shim.write_text(
+        "#!/bin/bash\n"
+        "for a in \"$@\"; do\n"
+        "  [ \"$a\" = \"refs/pull/%d/head\" ] && exit 128\n"
+        "done\n"
+        "exec %s \"$@\"\n" % (PR_NO, real_git)
+    )
+    shim.chmod(0o755)
+    monkeypatch.setenv("PATH", str(shim_dir) + ":" + os.environ.get("PATH", "/usr/bin:/bin"))
+    rc2, out2, err2 = _sync(boxa, state, t3, fx)
+    assert rc2 == 0, (out2, err2)
+    refs2 = _refs(origin)
+    assert "refs/claims/%d-%s" % (PR_NO, head[:12]) in refs2, out2
+    assert "refs/claims/issue-4995" in refs2
+
+
+def test_corrupt_nested_state_fails_closed_before_writes(tmp_path):
+    origin, _head, boxa, _boxb = _fleet(tmp_path)
+    t3 = _write_fake_t3(tmp_path)
+    row = {"threadId": THREAD_ID, "settled": False, "title": "#4995",
+           "branch": "fix/4995", "archived": False, "worktreePath": str(boxa)}
+    fx = _fixture(tmp_path, t3, [row])
+    state = tmp_path / "state.json"
+    rc, out, err = _sync(boxa, state, t3, fx)
+    assert rc == 0, (out, err)
+    good = json.loads(state.read_text())
+    before = _refs(origin)
+    bad_states = []
+    for mutate in (
+        lambda d: d["claims"].__setitem__(THREAD_ID, []),
+        lambda d: d["claims"][THREAD_ID].__setitem__("issue-4995", "notdict"),
+        lambda d: d["claims"][THREAD_ID].__setitem__("badkey", d["claims"][THREAD_ID]["issue-4995"]),
+        lambda d: d["claims"][THREAD_ID]["issue-4995"].__setitem__("owner", 5),
+        lambda d: d["claims"][THREAD_ID]["issue-4995"].__setitem__("commit", "zz"),
+        lambda d: d["claims"][THREAD_ID]["issue-4995"].__setitem__("lease_until", "soon"),
+    ):
+        d = json.loads(json.dumps(good))
+        mutate(d)
+        bad_states.append(d)
+    for bad in bad_states:
+        state.write_text(json.dumps(bad))
+        rcb, outb, errb = _sync(boxa, state, t3, fx)
+        assert rcb == 2, (bad, outb, errb)
+        assert any("state" in e for e in outb["errors"]), outb
+        assert _refs(origin) == before
+
+
+def test_blocking_concurrent_tick_skips_without_writes(tmp_path):
+    origin, _head, boxa, _boxb = _fleet(tmp_path)
+    t3 = _write_fake_t3(tmp_path)
+    row = {"threadId": THREAD_ID, "settled": False, "title": "#4995",
+           "branch": "fix/4995", "archived": False, "worktreePath": str(boxa)}
+    fx = _fixture(tmp_path, t3, [row])
+    state = tmp_path / "state.json"
+    lock_path = Path(str(state) + ".lock")
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    with open(lock_path, "a+") as fh:
+        fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        try:
+            rc, out, err = _sync(boxa, state, t3, fx)
+        finally:
+            fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+    assert rc == 0, (out, err)
+    assert out.get("busy") is True, out
+    assert out["skipped"] == [{"reason": "sync-in-progress"}], out
+    assert _refs(origin) == {}

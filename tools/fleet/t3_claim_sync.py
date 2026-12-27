@@ -83,6 +83,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 DEFAULT_TTL = 1800
 MAX_T3_TTL = 48000
 _OWNER_ID_RE = re.compile(r"^[A-Za-z0-9._:-]{1,200}\Z")
+_T3_OWNER_RE = re.compile(r"^[A-Za-z0-9._-]{1,128}:t3:[A-Za-z0-9._:-]{1,200}\Z")
 _KEY_RE = re.compile(r"^(?:issue-[0-9]{1,12}|pr-[0-9]{1,12}|[0-9]{1,12}-[0-9a-fA-F]{12})\Z")
 _TITLE_ISSUE_RE = re.compile(r"(?<![A-Za-z0-9_])#([0-9]{1,12})\b")
 _BRANCH_ISSUE_RE = re.compile(r"^(?:fix|feat)/([0-9]{1,12})(?=$|[^0-9])")
@@ -147,6 +148,100 @@ def _parse_positive_int(value: Any) -> Optional[int]:
     if isinstance(value, str) and re.fullmatch(r"[1-9][0-9]*", value.strip()):
         return int(value.strip())
     return None
+
+
+def _clean_repo_slug(value: str) -> str:
+    v = (value or "").strip()
+    if v.endswith(".git"):
+        v = v[:-4]
+    if re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", v):
+        return v.lower()
+    return ""
+
+
+def _slug_from_url(url: str) -> str:
+    u = (url or "").strip()
+    if not u:
+        return ""
+    if "://" in u:
+        rest = u.split("://", 1)[1]
+        path = rest.split("/", 1)[1] if "/" in rest else ""
+    else:
+        m = re.match(r"^[^@/\s]+@([^:/\s]+):(.+)$", u)
+        path = m.group(2) if m else ""
+    if not path:
+        return ""
+    path = path.split("?", 1)[0].split("#", 1)[0]
+    parts = [x for x in path.split("/") if x]
+    if len(parts) >= 2:
+        return _clean_repo_slug(parts[0] + "/" + parts[1])
+    return ""
+
+
+def _slug_from_issue_url(value: str) -> str:
+    m = re.search(r"/([^/\s]+)/([^/\s]+)/(?:pull|issues)/([0-9]{1,12})\b", value or "")
+    if m:
+        return _clean_repo_slug(m.group(1) + "/" + m.group(2))
+    return ""
+
+
+def _metadata_repo_slug(value: Any) -> str:
+    if isinstance(value, dict):
+        for k in ("repository", "repo", "repoFullName", "repositoryFullName",
+                  "nameWithOwner", "fullName"):
+            v = value.get(k)
+            if isinstance(v, str):
+                slug = _slug_from_url(v) if ("://" in v or v.startswith("git@")) else _clean_repo_slug(v)
+                if slug:
+                    return slug
+            elif isinstance(v, dict):
+                slug = _metadata_repo_slug(v)
+                if slug:
+                    return slug
+        v = value.get("scope")
+        if isinstance(v, (dict, str)):
+            slug = _metadata_repo_slug(v)
+            if slug:
+                return slug
+        for k in ("url", "htmlUrl", "html_url", "link"):
+            v = value.get(k)
+            if isinstance(v, str):
+                slug = _slug_from_issue_url(v)
+                if slug:
+                    return slug
+        return ""
+    if isinstance(value, str):
+        return _slug_from_issue_url(value) or _clean_repo_slug(value)
+    return ""
+
+
+def _metadata_matches_repo(value: Any, origin_slug: str) -> bool:
+    if not origin_slug:
+        return True
+    slug = _metadata_repo_slug(value)
+    return (not slug) or slug == origin_slug
+
+
+def _scope_metadata(value: Any, origin_slug: str) -> Any:
+    if not origin_slug:
+        return value
+    if isinstance(value, list):
+        return [item for item in value if _metadata_matches_repo(item, origin_slug)]
+    if value is None:
+        return None
+    return value if _metadata_matches_repo(value, origin_slug) else None
+
+
+def _repo_origin_slug(repo: str) -> str:
+    try:
+        proc = subprocess.run(["git", "-C", repo, "remote", "get-url", "origin"],
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                              timeout=15, check=False)
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+    if proc.returncode != 0:
+        return ""
+    return _slug_from_url((proc.stdout or "").strip())
 
 
 def _pr_numbers(value: Any) -> List[int]:
@@ -238,17 +333,17 @@ def _issue_numbers_from(value: Any) -> List[int]:
     return [n] if n is not None else []
 
 
-def extract_keys(thread: Dict[str, Any]) -> List[str]:
+def extract_keys(thread: Dict[str, Any], origin_slug: str = "") -> List[str]:
     """Explicit T3 claim keys for one thread (sorted, deduplicated)."""
     keys = set()
     for field in ("linkedPullRequest", "pullRequests"):
-        val = thread.get(field)
+        val = _scope_metadata(thread.get(field), origin_slug)
         for n in _pr_numbers(val):
             keys.add("pr-%d" % n)
         for n, sha12 in _pr_head_shas(val):
             keys.add("%d-%s" % (n, sha12))
     for field in ("issue", "issueRef", "linkedIssue", "linkedIssues", "issues"):
-        for n in _issue_numbers_from(thread.get(field)):
+        for n in _issue_numbers_from(_scope_metadata(thread.get(field), origin_slug)):
             keys.add("issue-%d" % n)
 
     branch = thread.get("branch")
@@ -270,12 +365,12 @@ def extract_keys(thread: Dict[str, Any]) -> List[str]:
     return sorted(k for k in keys if _KEY_RE.match(k))
 
 
-def _resolve_pr_head_key(repo: str, pr_number: int) -> Optional[str]:
-    """Resolve `<pr>-<sha12>` from the repo's GitHub PR head ref (best effort).
+def _resolve_pr_head_key(repo: str, pr_number: int) -> Tuple[Optional[str], bool]:
+    """Resolve `<pr>-<sha12>` from the repo's GitHub PR head ref.
 
-    T3 0.1.16's real `linkedPullRequest`/`pullRequests` metadata carries no head
-    SHA, but GitHub exposes `refs/pull/<N>/head`; consulting it lets a linked-PR
-    thread mint the same per-head key pr-doctor's repair gate checks.
+    Returns (key, reliable). reliable=False means the lookup itself failed
+    (timeout/transport error), so an existing stored per-head claim must be kept;
+    reliable=True with key=None means the ref was positively absent.
     """
     ref = "refs/pull/%d/head" % pr_number
     try:
@@ -283,28 +378,33 @@ def _resolve_pr_head_key(repo: str, pr_number: int) -> Optional[str]:
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
                               timeout=30, check=False)
     except (OSError, subprocess.TimeoutExpired):
-        return None
+        return None, False
     if proc.returncode != 0:
-        return None
+        return None, False
     for line in (proc.stdout or "").splitlines():
         parts = line.split()
         if len(parts) >= 2 and parts[1] == ref and _HEX40_RE.match(parts[0]):
-            return "%d-%s" % (pr_number, parts[0][:12].lower())
-    return None
+            return "%d-%s" % (pr_number, parts[0][:12].lower()), True
+    return None, True
 
 
-def augment_pr_head_keys(keys: List[str], repo: str) -> List[str]:
+def augment_pr_head_keys(keys: List[str], repo: str) -> Tuple[List[str], set]:
     out = set(keys)
+    unknown = set()
     for key in list(keys):
         if not key.startswith("pr-"):
             continue
         num = _parse_positive_int(key[3:])
         if num is None:
             continue
-        head_key = _resolve_pr_head_key(repo, num)
+        if any(k.startswith("%d-" % num) for k in keys):
+            continue
+        head_key, reliable = _resolve_pr_head_key(repo, num)
         if head_key:
             out.add(head_key)
-    return sorted(k for k in out if _KEY_RE.match(k))
+        elif not reliable:
+            unknown.add(num)
+    return sorted(k for k in out if _KEY_RE.match(k)), unknown
 
 
 def _extract_thread_fields(payload: Any) -> Optional[Dict[str, Any]]:
@@ -436,8 +536,10 @@ def _claim_cli(claims_sh: str, verb: str, repo: str, key: str, owner_id: str,
     return fields, ""
 
 
-def _owner_host(owner: str) -> str:
-    return owner.split(":t3:", 1)[0] if ":t3:" in (owner or "") else ""
+def _owner_host(owner: Any) -> str:
+    if not isinstance(owner, str) or ":t3:" not in owner:
+        return ""
+    return owner.split(":t3:", 1)[0]
 
 
 def load_state(path: str) -> Tuple[Optional[Dict[str, Any]], str]:
@@ -450,12 +552,37 @@ def load_state(path: str) -> Tuple[Optional[Dict[str, Any]], str]:
         return None, "state %s unreadable: %s" % (path, exc)
     if not isinstance(data, dict) or data.get("version") != 1 or not isinstance(data.get("claims"), dict):
         return None, "state %s has an unrecognised shape" % path
+    for tid, kvs in data["claims"].items():
+        if not isinstance(tid, str) or not _OWNER_ID_RE.match(tid):
+            return None, "state %s has an invalid thread id entry" % path
+        if not isinstance(kvs, dict):
+            return None, "state %s has a non-object claims entry for %s" % (path, tid)
+        for key, rec in kvs.items():
+            if not isinstance(key, str) or not _KEY_RE.match(key):
+                return None, "state %s has an invalid claim key entry" % path
+            if not isinstance(rec, dict):
+                return None, "state %s has a non-object claim record for %s %s" % (path, tid, key)
+            for fld in ("repo", "ref", "owner", "commit"):
+                if not isinstance(rec.get(fld), str) or not rec.get(fld):
+                    return None, "state %s has an invalid %s for %s %s" % (path, fld, tid, key)
+            if not _T3_OWNER_RE.match(rec["owner"]):
+                return None, "state %s has an invalid owner for %s %s" % (path, tid, key)
+            if not re.match(r"^[0-9a-f]{40}\Z", rec["commit"]):
+                return None, "state %s has an invalid commit for %s %s" % (path, tid, key)
+            if "project" in rec and (not isinstance(rec["project"], str) or not rec["project"]):
+                return None, "state %s has an invalid project for %s %s" % (path, tid, key)
+            lt = rec.get("lease_until")
+            if lt is not None and (isinstance(lt, bool) or not isinstance(lt, int)):
+                return None, "state %s has an invalid lease_until for %s %s" % (path, tid, key)
     return data, ""
+
+
+_LOCK_BUSY = "__LOCK_BUSY__"
 
 
 @contextlib.contextmanager
 def _state_lock(path: str) -> Iterator[Optional[str]]:
-    """Serialize concurrent sync ticks on one host (private 0600 lock beside the state)."""
+    """Non-blocking single-flight lock beside the state (a concurrent tick skips)."""
     lock_path = path + ".lock"
     parent = os.path.dirname(os.path.abspath(path))
     lock_fh = None
@@ -464,7 +591,12 @@ def _state_lock(path: str) -> Iterator[Optional[str]]:
         os.makedirs(parent, exist_ok=True)
         lock_fh = open(lock_path, "a+")
         os.chmod(lock_path, 0o600)
-        fcntl.flock(lock_fh.fileno(), fcntl.LOCK_EX)
+        try:
+            fcntl.flock(lock_fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            lock_fh.close()
+            lock_fh = None
+            lerr = _LOCK_BUSY
     except OSError as exc:
         lerr = "cannot lock state %s: %s" % (lock_path, exc)
     try:
@@ -517,6 +649,13 @@ def _state_path(args: argparse.Namespace) -> str:
 def sync(args: argparse.Namespace) -> Tuple[int, Dict[str, Any]]:
     state_path = _state_path(args)
     with _state_lock(state_path) as lerr:
+        if lerr == _LOCK_BUSY:
+            return 0, {
+                "measured_at": _now(), "repo": args.repo or "", "state": state_path,
+                "readable": False, "threads_seen": 0, "active_threads": 0,
+                "acquired": [], "adopted": [], "renewed": [], "released": [],
+                "skipped": [{"reason": "sync-in-progress"}], "errors": [], "busy": True,
+            }
         if lerr:
             return 2, {
                 "measured_at": _now(), "repo": args.repo or "", "state": state_path,
@@ -705,6 +844,7 @@ def _sync_locked(args: argparse.Namespace, state_path: str) -> Tuple[int, Dict[s
         out["errors"].append("%s %s: renew rc=%s %s" % (tid, key, rc, result))
         had_error = True
 
+    origin_slug = _repo_origin_slug(repo)
     for row in rows:
         tid = str(row.get("threadId"))
         seen.add(tid)
@@ -715,18 +855,18 @@ def _sync_locked(args: argparse.Namespace, state_path: str) -> Tuple[int, Dict[s
         # T3 0.1.16's `thread list` omits `branch` and `archived` for every row,
         # including settled/archived ones; fetch `show` whenever key extraction
         # needs branch or an active-looking row needs archiving state. A show
-        # failure on a known-inactive row still allows stored-claim cleanup; on a
-        # possibly-active row it leaves that thread's claims untouched (fail closed).
+        # failure on a known-active row still renews stored claims (no drops/new
+        # keys); on a known-inactive row it still releases stored claims.
         needs_show = (not isinstance(merged.get("branch"), str)
                       or (settled is not True and archived is not True
                           and not isinstance(merged.get("archived"), bool)))
+        show_failed = False
         if needs_show:
             show, err = read_t3_show(args.t3_bin, tid, repo)
             if show is None:
                 out["errors"].append(err)
                 had_error = True
-                if settled is not True and archived is not True:
-                    continue
+                show_failed = True
             else:
                 for k, v in show.items():
                     if k in ("branch", "worktreePath", "archived", "settled"):
@@ -748,7 +888,36 @@ def _sync_locked(args: argparse.Namespace, state_path: str) -> Tuple[int, Dict[s
         # `worktreePath`: a linked worktree is disposable, and a stored claim repo
         # pointing at a removed worktree makes every later renew/release unreadable.
         target_repo = repo
-        all_keys = augment_pr_head_keys(extract_keys(merged), repo)
+        if show_failed:
+            # Do not drop or mint keys from partial metadata; still maintain the
+            # already-stored claims based on the list row's active/inactive state.
+            for key in list(stored.keys()):
+                rec = stored.get(key)
+                if not isinstance(rec, dict):
+                    continue
+                if active:
+                    if (rec.get("repo") or repo) == target_repo and _lease_needs_renew(rec, ttl, _now()):
+                        renew_one(tid, key, rec)
+                else:
+                    if release_one(tid, key, rec):
+                        stored.pop(key, None)
+            if stored:
+                claims[tid] = stored
+            else:
+                claims.pop(tid, None)
+            continue
+
+        all_keys, unknown_prs = augment_pr_head_keys(extract_keys(merged, origin_slug), repo)
+        if active and unknown_prs:
+            # A failed PR-head lookup is not evidence the per-head key vanished:
+            # retain stored per-head claims for that PR until it resolves again.
+            extras = []
+            for k in list(stored.keys()):
+                m = re.match(r"^([0-9]{1,12})-[0-9a-fA-F]{12}\Z", k)
+                if m and int(m.group(1)) in unknown_prs and k not in all_keys:
+                    extras.append(k)
+            if extras:
+                all_keys = sorted(set(all_keys) | set(extras))
         desired = all_keys if active else []
 
         # Release claims that are no longer desired or belong to a different repo.

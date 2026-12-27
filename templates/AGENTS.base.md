@@ -477,7 +477,7 @@ issue or PR you are working (`issue-<N>` or `pr-<N>`), claim it **before** start
 
 The host-side `tools/fleet/t3_claim_sync.py` publisher also reconciles local T3 threads every tick
 and adopts/renews/releases `<host>:t3:<thread_id>` claims from structured metadata
-(`linkedPullRequest`, branch `fix/<N>*`/`feat/<N>*`/`pr-<N>`, or explicit `#<N>` in the title), but
+(`pullRequests`/`linkedPullRequest`, branch `fix/<N>*`/`feat/<N>*`/`pr-<N>`, or explicit `#<N>` in the title), but
 it runs after a delay — call `claim.acquire` now so there is no unclaimed window. The publisher
 adopts a same-owner immediate claim, renews only when the lease nears expiry, and takes over the
 generation after its first renewal; from then on settling/archiving the thread is the authoritative

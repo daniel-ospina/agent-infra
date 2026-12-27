@@ -831,20 +831,26 @@ adopted+released when its key is derivable from list/show metadata. T3 0.1.16's 
 threads entirely, so they take the disappeared-from-list path; a thread deleted/archived before the
 first tick — or a claim whose key cannot be derived from metadata — has no thread record left to act
 on and relies on TTL expiry. An unreadable `t3 thread list` (or non-JSON/wrong-shape/duplicate/invalid thread id)
-exits 2 BEFORE any claim write — it mints nothing and releases nothing; a per-thread
-`t3 thread show` failure leaves that thread's stored claims untouched (a known-inactive row may
-still release its stored claims, but cannot discover an unseen key). The host controller (`orch-loop.sh`) runs the publisher in the background each cycle when
+exits 2 BEFORE any claim write — it mints nothing and releases nothing; corrupt top-level OR nested
+state records are rejected the same way. A per-thread `t3 thread show` failure mints/drops nothing
+for that row: it still renews stored claims for a list-active row and releases stored claims for a
+list-inactive row (unseen keys cannot be discovered from partial metadata). A failed
+`refs/pull/<N>/head` lookup likewise preserves stored per-head claims for that PR rather than
+releasing them. The host controller (`orch-loop.sh`) runs the publisher in the background each cycle when
 both `t3` (resolved through `T3_BIN`, PATH, or `~/.local/bin/t3` fallbacks) and the helper (including
-the farmed `scripts/fleet` and `$T3_CLAIM_SYNC`) are present; concurrent ticks are serialized by a
-state lock. The interactive agent itself can narrow the pre-sync window by calling `claim.acquire`
-on `T3CODE_THREAD_ID` immediately (AGENTS.md).
+the farmed `scripts/fleet` and `$T3_CLAIM_SYNC`) are present; the state lock is non-blocking so a
+concurrent tick skips with `sync-in-progress` instead of queueing behind a slow pass. The interactive
+agent itself can narrow the pre-sync window by calling `claim.acquire` on `T3CODE_THREAD_ID`
+immediately (AGENTS.md); a same-owner `claim.acquire` is idempotent.
 
 *Stated host boundaries:* the window before a thread first names an issue/PR, or before the first
 sync tick, is unclaimed by construction; the helper is repo-scoped per invocation (all claims are
 anchored to the invocation's `--repo` checkout, never a disposable `worktreePath`) so a multi-repo
-host runs one tick per repo; and a per-head PR key cannot be derived when T3 exposes only a PR
-number without a head sha AND the origin's `refs/pull/<N>/head` is unreadable (the coarse `pr-<N>`
-key is still minted, and branch `fix/<N>*` still mints `issue-<N>`). A crashed/offline host
+host runs one tick per repo; when the origin slug is parseable, structured PR/issue metadata naming a
+different repository is ignored (a local-path origin has no slug to compare against); and a per-head
+PR key cannot be derived when T3 exposes only a PR number without a head sha AND the origin's
+`refs/pull/<N>/head` is unreadable (the coarse `pr-<N>` key is still minted, and branch `fix/<N>*`
+still mints `issue-<N>`). A crashed/offline host
 stops renewing, and the bounded TTL lets normal `claims.sh` reclaim on another box.
 `claim_orphan_reason` never treats `<host>:t3:<id>` as a dead local PID while the lease is live.
 

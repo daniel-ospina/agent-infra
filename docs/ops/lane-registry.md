@@ -311,7 +311,8 @@ a degraded answer.
 **Automatic T3 claim publisher (#4995).** The three callable tools are the immediate path; the
 host-side `tools/fleet/t3_claim_sync.py` is the delayed reconciliation path for ordinary interactive
 T3 threads that never received a manual `claim.acquire`. It reads the local T3 thread list, derives
-only explicit issue/PR keys from structured metadata, mints/renews `<host>:t3:<thread_id>` refs via
+only explicit issue/PR keys from structured metadata (`pullRequests`/`linkedPullRequest`, branch,
+`#<N>`), mints/renews `<host>:t3:<thread_id>` refs via
 this repo's `claims.sh` CLI bridge, and releases fenced on `settled`/`archived`/disappearance. It is
 wired into `orch-loop.sh`'s cycle (background, locked, skipped when `t3` or the helper is absent) and
 is fail-closed on an unreadable thread list or corrupt state. Host boundaries and TTL recovery are
