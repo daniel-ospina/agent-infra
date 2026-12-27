@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/fix-gtm-suite-106-c3.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/106-c3"
+    },
+    {
+      "kind": "sha",
+      "value": "abd6ccecd0950150444e6a12db20a69a86cc0310"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/gtm-suite-issue-1/.worktrees/w7-gtm-suite-105-v2"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 396,
+  "ended_at": 1798338945,
+  "exit_code": 0,
+  "heartbeat_at": 1798338945,
+  "host": "pi-cell-4",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "pi-cell-4.kprfix-fix-gtm-suite-106-c3-1798338549-p1703234-9fffb438",
+  "lease_until": 1798375545,
+  "pid": 1703234,
+  "reason": null,
+  "repo": "daniel-ospina/gtm-suite",
+  "schema": 1,
+  "started_at": 1798338549,
+  "state": "DONE",
+  "tag": "fix-gtm-suite-106-c3",
+  "worktree": "/home/cmux/gtm-suite-issue-1/.worktrees/w7-gtm-suite-105-v2"
+}
