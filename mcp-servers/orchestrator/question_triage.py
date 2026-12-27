@@ -34,7 +34,10 @@ import os
 import re
 import secrets
 import shutil
+import socket
 import subprocess
+import sys
+import tempfile
 import time
 import urllib.error
 import urllib.request
@@ -992,62 +995,299 @@ def _now_iso() -> str:
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
 
 
-class ReceiptStore:
-    """One JSON file per receipt under a durable root (env override for tests)."""
+def _current_host() -> str:
+    return (os.environ.get("ORCH_QUESTION_RECEIPT_HOST")
+            or os.environ.get("ORCH_HOST_NAME") or socket.gethostname())
 
-    def __init__(self, root: Optional[str] = None) -> None:
+
+RECEIPT_REF_NS = "refs/owner-questions"
+RECEIPT_REF_PREFIX = RECEIPT_REF_NS + "/"
+TOMBSTONE_REF = "refs/owner-questions-meta/tombstones"
+ARCHIVE_REF_NS = "refs/owner-questions-archive"
+RECEIPT_BLOB_PATH = "receipt.json"
+TOMBSTONE_BLOB_PATH = "tombstones.json"
+ARCHIVE_BLOB_PATH = "archive.jsonl"
+GIT_TIMEOUT_S = 20.0
+RETRY_MAX_ATTEMPTS = 5
+
+
+class _RefMoved(Exception):
+    """A canonical ref moved between ls-remote and fetch."""
+
+
+class _GitOpError(RuntimeError):
+    pass
+
+
+def _ref_safe(value: str) -> str:
+    safe = re.sub(r"[^A-Za-z0-9._-]", "_", str(value or ""))
+    safe = safe.replace("..", "_")
+    while safe.endswith(".") or safe.endswith(".lock"):
+        safe = safe[:-1] if safe.endswith(".") else safe[:-5]
+    return safe or "_"
+
+
+def _canonical_json_bytes(obj: Any) -> bytes:
+    return json.dumps(obj, sort_keys=True, ensure_ascii=False,
+                      separators=(",", ":")).encode("utf-8")
+
+
+def _run_git(args: List[str], *, cwd: Optional[str] = None,
+             input_bytes: Optional[bytes] = None,
+             timeout: float = GIT_TIMEOUT_S) -> Tuple[int, bytes, bytes]:
+    env = os.environ.copy()
+    env.setdefault("GIT_TERMINAL_PROMPT", "0")
+    try:
+        proc = subprocess.run(["git", *args], cwd=cwd, input=input_bytes,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                              timeout=timeout, env=env)
+    except Exception as exc:  # noqa: BLE001
+        return 127, b"", ("%s: %s" % (type(exc).__name__, exc)).encode()
+    return proc.returncode, proc.stdout or b"", proc.stderr or b""
+
+
+def _git_ls_remote(remote: str, patterns: List[str]) -> Tuple[Optional[Dict[str, str]], Optional[str]]:
+    rc, out, err = _run_git(["ls-remote", remote, *patterns])
+    if rc != 0:
+        return None, "ls-remote failed rc=%d: %s" % (
+            rc, err.decode("utf-8", "replace").strip()[:240])
+    mapping: Dict[str, str] = {}
+    for line in out.decode("utf-8", "replace").splitlines():
+        if not line.strip():
+            continue
+        parts = line.split("\t", 1)
+        if (len(parts) != 2
+                or not re.fullmatch(r"[0-9a-fA-F]{40,64}", parts[0].strip())
+                or not parts[1].strip()):
+            return None, "malformed ls-remote output: %r" % line[:160]
+        mapping[parts[1].strip()] = parts[0].strip()
+    return mapping, None
+
+
+def _ref_moved(remote: str, ref: str, expected_sha: str) -> bool:
+    mapping, err = _git_ls_remote(remote, [ref])
+    if err is not None:
+        return True
+    return mapping.get(ref, "") != (expected_sha or "")
+
+
+def _git_init_bare(path: str) -> None:
+    os.makedirs(path, exist_ok=True)
+    rc, _out, err = _run_git(["init", "--bare", "-q", path])
+    if rc != 0:
+        raise _GitOpError("git init --bare failed: %s"
+                          % err.decode("utf-8", "replace").strip()[:240])
+
+
+def _git_commit_file(repo_dir: str, path: str, data: bytes, message: str) -> str:
+    rc, out, err = _run_git(["hash-object", "-w", "--stdin"], cwd=repo_dir, input_bytes=data)
+    if rc != 0:
+        raise _GitOpError("git hash-object failed: %s"
+                          % err.decode("utf-8", "replace").strip()[:240])
+    blob = out.decode("ascii", "replace").strip()
+    tree_input = ("100644 blob %s\t%s\n" % (blob, path)).encode("utf-8")
+    rc, out, err = _run_git(["mktree"], cwd=repo_dir, input_bytes=tree_input)
+    if rc != 0:
+        raise _GitOpError("git mktree failed: %s"
+                          % err.decode("utf-8", "replace").strip()[:240])
+    tree = out.decode("ascii", "replace").strip()
+    rc, out, err = _run_git([
+        "-c", "user.name=owner-question-bot",
+        "-c", "user.email=owner-question@local",
+        "commit-tree", tree, "-m", message], cwd=repo_dir)
+    if rc != 0:
+        raise _GitOpError("git commit-tree failed: %s"
+                          % err.decode("utf-8", "replace").strip()[:240])
+    return out.decode("ascii", "replace").strip()
+
+
+def _git_fetch_files(root: str, remote: str,
+                     specs: List[Tuple[str, str, str]]) -> Dict[str, bytes]:
+    """Fetch (ref, sha, path) blobs into a scratch bare repo and read them."""
+    if not specs:
+        return {}
+    os.makedirs(root, exist_ok=True)
+    tmp = tempfile.mkdtemp(prefix=".git-read-", dir=root)
+    try:
+        _git_init_bare(tmp)
+        results: Dict[str, bytes] = {}
+        for i, (ref, sha, path) in enumerate(specs):
+            dest = "refs/oq-read/%d" % i
+            rc, _out, err = _run_git(["fetch", "--no-tags", "--quiet", remote,
+                                      "+%s:%s" % (ref, dest)], cwd=tmp)
+            if rc != 0:
+                if _ref_moved(remote, ref, sha):
+                    raise _RefMoved()
+                raise _GitOpError("git fetch %s failed: %s"
+                                  % (ref, err.decode("utf-8", "replace").strip()[:240]))
+            rc, out, err = _run_git(["rev-parse", dest], cwd=tmp)
+            got = out.decode("ascii", "replace").strip()
+            if rc != 0 or got != sha:
+                if _ref_moved(remote, ref, sha):
+                    raise _RefMoved()
+                raise _GitOpError("ref %s fetched %r, expected %r" % (ref, got, sha))
+            rc, out, err = _run_git(["cat-file", "-p", "%s:%s" % (got, path)], cwd=tmp)
+            if rc != 0:
+                raise _GitOpError("missing %s in %s: %s"
+                                  % (path, ref, err.decode("utf-8", "replace").strip()[:240]))
+            results[ref] = out
+        return results
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def _git_push_atomic(remote: str, repo_dir: str,
+                     updates: List[Tuple[str, Optional[str], Optional[str]]]) -> Tuple[int, str, str]:
+    """Atomic CAS push. `updates` = [(ref, new_sha_or_None_for_delete, old_sha)]."""
+    args: List[str] = ["push", "--atomic", "--quiet"]
+    for ref, _new_sha, old_sha in updates:
+        args.append("--force-with-lease=%s:%s" % (ref, old_sha or ""))
+    args.append(remote)
+    for ref, new_sha, _old_sha in updates:
+        args.append((":%s" % ref) if new_sha is None else ("%s:%s" % (new_sha, ref)))
+    rc, out, err = _run_git(args, cwd=repo_dir)
+    return rc, out.decode("utf-8", "replace"), err.decode("utf-8", "replace")
+
+
+def _is_git_lease_conflict(stderr: str) -> bool:
+    low = (stderr or "").lower()
+    return any(token in low for token in (
+        "stale info", "failed to update ref", "cannot lock ref", "remote rejected",
+        "reference already exists", "non-fast-forward", "fetch first", "atomic push failed",
+    ))
+
+
+def _empty_tombstones() -> Dict[str, Any]:
+    return {"epoch": 0, "last_op": None, "tombstones": {}}
+
+
+def _validate_tombstones_obj(obj: Any) -> Dict[str, Any]:
+    if not isinstance(obj, dict):
+        raise ValueError("tombstones is not a JSON object")
+    epoch = obj.get("epoch")
+    if not isinstance(epoch, int) or isinstance(epoch, bool):
+        raise ValueError("tombstones epoch must be an int")
+    tombs = obj.get("tombstones")
+    if not isinstance(tombs, dict):
+        raise ValueError("tombstones map must be an object")
+    for key, entry in tombs.items():
+        if not isinstance(key, str) or not isinstance(entry, dict):
+            raise ValueError("tombstones entry must be an object")
+    return {"epoch": epoch, "last_op": obj.get("last_op"), "tombstones": dict(tombs)}
+
+
+def _parse_archive_bytes(data: bytes) -> Dict[str, Dict[str, Any]]:
+    text = data.decode("utf-8")
+    out: Dict[str, Dict[str, Any]] = {}
+    for line in text.splitlines():
+        if not line.strip():
+            continue
+        rec = json.loads(line)
+        if not isinstance(rec, dict) or not isinstance(rec.get("receipt_id"), str):
+            raise ValueError("archive line is not a receipt object")
+        out[rec["receipt_id"]] = rec
+    return out
+
+
+def _parse_receipt_bytes(data: bytes) -> Dict[str, Any]:
+    rec = json.loads(data.decode("utf-8"))
+    if not isinstance(rec, dict):
+        raise ValueError("receipt is not a JSON object")
+    if rec.get("updated_at") is not None and not isinstance(rec.get("updated_at"), str):
+        raise ValueError("receipt updated_at must be a string")
+    if rec.get("receipt_id") is not None and not isinstance(rec.get("receipt_id"), str):
+        raise ValueError("receipt receipt_id must be a string")
+    return rec
+
+
+def _receipt_rid_for_ref(ref: str, rec: Dict[str, Any]) -> str:
+    rid = str(rec.get("receipt_id") or "").strip()
+    if not rid and ref.startswith(RECEIPT_REF_PREFIX):
+        rid = ref[len(RECEIPT_REF_PREFIX):].strip()
+    return rid
+
+
+def _is_terminal_state(state: Any) -> bool:
+    return str(state or "").upper() in TERMINAL_STATES
+
+
+def _parse_iso_epoch(value: Any) -> Optional[float]:
+    if not isinstance(value, str) or not value.strip():
+        return None
+    for fmt in ("%Y-%m-%dT%H:%M:%SZ", "%Y-%m-%dT%H:%M:%S.%fZ"):
+        try:
+            return time.mktime(time.strptime(value.strip(), fmt)) - time.timezone
+        except ValueError:
+            continue
+    return None
+
+
+class ReceiptStore:
+    """Durable receipts with a canonical shared Git CAS store and local cache/retry."""
+
+    def __init__(self, root: Optional[str] = None, *, remote: Optional[str] = None,
+                 host: Optional[str] = None,
+                 retry_max_attempts: Optional[int] = None) -> None:
         if root is None:
             root = os.environ.get("ORCH_QUESTION_RECEIPT_DIR")
         if not root:
             home = os.environ.get("CELL_HOME") or os.environ.get("HOME") or os.path.expanduser("~")
             root = os.path.join(home, ".pi", "agent", "state", "owner-questions")
         self.root = root
+        if remote is None:
+            remote = os.environ.get("ORCH_QUESTION_RECEIPT_REMOTE") or ""
+        self.remote = str(remote or "").strip()
+        self.host = host or _current_host()
+        self.retry_max_attempts = int(retry_max_attempts or RETRY_MAX_ATTEMPTS)
+
+    # ── local cache / retry queue ──────────────────────────────────────────────────────────────
 
     def _path(self, receipt_id: str) -> str:
-        safe = re.sub(r"[^A-Za-z0-9._-]", "_", receipt_id)
-        return os.path.join(self.root, safe + ".json")
+        return os.path.join(self.root, _ref_safe(receipt_id) + ".json")
+
+    def _retry_dir(self) -> str:
+        return os.path.join(self.root, "_retry")
+
+    def _retry_path(self, receipt_id: str) -> str:
+        return os.path.join(self._retry_dir(), _ref_safe(receipt_id) + ".json")
+
+    def _ref_for(self, receipt_id: str) -> str:
+        return RECEIPT_REF_PREFIX + _ref_safe(receipt_id)
+
+    def _archive_ref(self, month: str) -> str:
+        return ARCHIVE_REF_NS + "/" + month
+
+    def _ref_moved(self, ref: str, expected_sha: str) -> bool:
+        return _ref_moved(self.remote, ref, expected_sha)
 
     def _write(self, receipt: Dict[str, Any]) -> None:
         os.makedirs(self.root, exist_ok=True)
         path = self._path(receipt["receipt_id"])
-        tmp = "%s.tmp.%d" % (path, os.getpid())
-        with open(tmp, "w", encoding="utf-8") as fh:
-            json.dump(receipt, fh, indent=2, sort_keys=True)
-        os.replace(tmp, path)
+        tmp = "%s.%d.%s.json.tmp" % (path, os.getpid(), secrets.token_hex(4))
+        try:
+            with open(tmp, "w", encoding="utf-8") as fh:
+                json.dump(receipt, fh, indent=2, sort_keys=True)
+            os.replace(tmp, path)
+        finally:
+            try:
+                if os.path.exists(tmp):
+                    os.unlink(tmp)
+            except OSError:
+                pass
 
-    def create(self, fields: Dict[str, Any]) -> Dict[str, Any]:
-        rid = fields.get("receipt_id") or ("oq-" + time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
-                                           + "-" + secrets.token_hex(4))
-        now = _now_iso()
-        receipt = {
-            "receipt_id": rid,
-            "state": "OPEN",
-            "created_at": now,
-            "updated_at": now,
-            "transitions": [{"from": None, "to": "OPEN", "at": now}],
-        }
-        receipt.update({k: v for k, v in fields.items() if k != "receipt_id"})
-        self._write(receipt)
-        return receipt
-
-    def save(self, receipt: Dict[str, Any]) -> Dict[str, Any]:
-        receipt["updated_at"] = _now_iso()
-        self._write(receipt)
-        return receipt
-
-    def get(self, receipt_id: str) -> Optional[Dict[str, Any]]:
-        if not receipt_id:
-            return None
+    def _read_local(self, receipt_id: str) -> Tuple[Optional[Dict[str, Any]], Optional[Dict[str, Any]]]:
         path = self._path(receipt_id)
         try:
             with open(path, encoding="utf-8") as fh:
                 data = json.load(fh)
-            return data if isinstance(data, dict) else None
-        except Exception:  # noqa: BLE001
-            return None
+            return _parse_receipt_bytes(json.dumps(data).encode("utf-8")), None
+        except FileNotFoundError:
+            return None, None
+        except Exception as exc:  # noqa: BLE001
+            return None, {"file": os.path.basename(path),
+                           "error": "%s: %s" % (type(exc).__name__, exc)}
 
-    def scan(self) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
-        """Return (receipts, errors). An absent directory is empty; an unreadable one is an error."""
+    def _local_scan_raw(self) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
         try:
             names = os.listdir(self.root)
         except FileNotFoundError:
@@ -1078,20 +1318,1172 @@ class ReceiptStore:
                                 str(r.get("receipt_id") or "")), reverse=True)
         return out, errors
 
+    def _queue_retry(self, receipt_id: str, op: str, receipt: Dict[str, Any],
+                     expected_sha: str = "", attempts: int = 0) -> None:
+        os.makedirs(self._retry_dir(), exist_ok=True)
+        path = self._retry_path(receipt_id)
+        payload = {
+            "receipt_id": receipt_id,
+            "op": op,
+            "receipt": receipt,
+            "expected_sha": expected_sha or "",
+            "queued_at": _now_iso(),
+            "attempts": int(attempts or 0),
+        }
+        tmp = "%s.%d.%s.json.tmp" % (path, os.getpid(), secrets.token_hex(4))
+        try:
+            with open(tmp, "w", encoding="utf-8") as fh:
+                json.dump(payload, fh, indent=2, sort_keys=True)
+            os.replace(tmp, path)
+        finally:
+            try:
+                if os.path.exists(tmp):
+                    os.unlink(tmp)
+            except OSError:
+                pass
+
+    def _remove_retry(self, receipt_id: str) -> None:
+        try:
+            os.unlink(self._retry_path(receipt_id))
+        except OSError:
+            pass
+
+    def _retry_entries(self) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+        rdir = self._retry_dir()
+        try:
+            names = os.listdir(rdir)
+        except FileNotFoundError:
+            return [], []
+        except OSError as exc:
+            return [], [{"file": "_retry", "error": "%s: %s" % (type(exc).__name__, exc)}]
+        entries: List[Dict[str, Any]] = []
+        errors: List[Dict[str, Any]] = []
+        for name in sorted(names):
+            if not name.endswith(".json"):
+                continue
+            path = os.path.join(rdir, name)
+            try:
+                with open(path, encoding="utf-8") as fh:
+                    data = json.load(fh)
+                if not isinstance(data, dict):
+                    raise ValueError("retry entry is not a JSON object")
+                if isinstance(data.get("receipt"), dict):
+                    rec = data["receipt"]
+                    op = str(data.get("op") or "update")
+                    attempts = data.get("attempts") or 0
+                else:
+                    rec = data
+                    op = "update"
+                    attempts = data.get("attempts") or 0
+                if not isinstance(rec.get("receipt_id"), str) or not rec["receipt_id"]:
+                    raise KeyError("receipt.receipt_id")
+                attempts_i = int(attempts or 0)
+                entries.append({"path": path, "receipt": rec, "op": op,
+                                "attempts": attempts_i, "file": name})
+            except (OSError, ValueError, KeyError, TypeError) as exc:
+                errors.append({"file": name, "error": "%s: %s" % (type(exc).__name__, exc)})
+        return entries, errors
+
+    # ── canonical Git refs ────────────────────────────────────────────────────────────────────
+
+    def _read_tombstones(self) -> Tuple[Optional[Dict[str, Any]], str, Optional[str]]:
+        mapping, err = _git_ls_remote(self.remote, [TOMBSTONE_REF])
+        if err is not None:
+            return None, "", err
+        sha = mapping.get(TOMBSTONE_REF, "")
+        if not sha:
+            return _empty_tombstones(), "", None
+        try:
+            files = _git_fetch_files(self.root, self.remote,
+                                     [(TOMBSTONE_REF, sha, TOMBSTONE_BLOB_PATH)])
+            meta = _validate_tombstones_obj(json.loads(files[TOMBSTONE_REF].decode("utf-8")))
+            return meta, sha, None
+        except _RefMoved:
+            return None, sha, "ref-moved"
+        except Exception as exc:  # noqa: BLE001
+            return None, sha, "tombstones unreadable: %s: %s" % (type(exc).__name__, exc)
+
+    def _read_archive(self, month: str) -> Tuple[Optional[Dict[str, Dict[str, Any]]], str, Optional[str]]:
+        ref = self._archive_ref(month)
+        mapping, err = _git_ls_remote(self.remote, [ref])
+        if err is not None:
+            return None, "", err
+        sha = mapping.get(ref, "")
+        if not sha:
+            return {}, "", None
+        try:
+            files = _git_fetch_files(self.root, self.remote, [(ref, sha, ARCHIVE_BLOB_PATH)])
+            return _parse_archive_bytes(files[ref]), sha, None
+        except _RefMoved:
+            return None, sha, "ref-moved"
+        except Exception as exc:  # noqa: BLE001
+            return None, sha, "archive unreadable: %s: %s" % (type(exc).__name__, exc)
+
+    def _push_one(self, receipt: Dict[str, Any], *, ref: str, old_active_sha: Optional[str],
+                  tombs: Dict[str, Any], tomb_sha: str, op: str,
+                  delete_active: bool = False) -> Dict[str, Any]:
+        new_tombs = {
+            "epoch": int(tombs.get("epoch") or 0) + 1,
+            "last_op": op,
+            "tombstones": dict(tombs.get("tombstones") or {}),
+        }
+        os.makedirs(self.root, exist_ok=True)
+        tmp = tempfile.mkdtemp(prefix=".git-push-", dir=self.root)
+        try:
+            _git_init_bare(tmp)
+            rec_sha: Optional[str] = None
+            if not delete_active:
+                rec_json = {k: v for k, v in receipt.items()
+                            if k not in ("persist_status", "persisted_remotely", "error")}
+                rec_sha = _git_commit_file(tmp, RECEIPT_BLOB_PATH,
+                                           _canonical_json_bytes(rec_json), op)
+            tomb_sha_new = _git_commit_file(tmp, TOMBSTONE_BLOB_PATH,
+                                            _canonical_json_bytes(new_tombs), op)
+            updates: List[Tuple[str, Optional[str], Optional[str]]] = []
+            if delete_active:
+                updates.append((ref, None, old_active_sha or ""))
+            else:
+                updates.append((ref, rec_sha, old_active_sha or ""))
+            updates.append((TOMBSTONE_REF, tomb_sha_new, tomb_sha or ""))
+            rc, out, err = _git_push_atomic(self.remote, tmp, updates)
+            if rc == 0:
+                return {"ok": True, "lease_conflict": False, "error": None,
+                        "tombstones": new_tombs, "tomb_sha": tomb_sha_new}
+            conflict = _is_git_lease_conflict(err)
+            return {"ok": False, "lease_conflict": conflict,
+                    "error": (err or out).strip()[:300], "tombstones": new_tombs,
+                    "tomb_sha": tomb_sha_new}
+        except Exception as exc:  # noqa: BLE001
+            return {"ok": False, "lease_conflict": False,
+                    "error": "%s: %s" % (type(exc).__name__, exc)}
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def _lookup_result(self, *, found: Optional[bool], lookup_status: str,
+                       coverage: str, authoritative: bool,
+                       receipt: Optional[Dict[str, Any]] = None,
+                       error: Optional[str] = None, **extra: Any) -> Dict[str, Any]:
+        out: Dict[str, Any] = {
+            "found": found,
+            "lookup_status": lookup_status,
+            "coverage": coverage,
+            "authoritative": bool(authoritative),
+            "receipt": receipt,
+            "error": error,
+        }
+        out.update(extra)
+        return out
+
+    def lookup(self, receipt_id: str) -> Dict[str, Any]:
+        """Three-valued canonical lookup: found True / False / None (never collapse offline)."""
+        if not receipt_id:
+            return self._lookup_result(found=False, lookup_status="not_found",
+                                       coverage="canonical" if self.remote else "local_only",
+                                       authoritative=bool(self.remote))
+        cached, local_err = self._read_local(receipt_id)
+        if not self.remote:
+            if local_err:
+                return self._lookup_result(found=None, lookup_status="unmeasured",
+                                           coverage="local_only", authoritative=False,
+                                           error=local_err.get("error"))
+            return self._lookup_result(found=None, lookup_status="local_only",
+                                       coverage="local_only", authoritative=False,
+                                       receipt=cached)
+        last_err = "unmeasured"
+        for _attempt in range(4):
+            tombs, tsha, terr = self._read_tombstones()
+            if terr == "ref-moved":
+                continue
+            if terr is not None:
+                return self._lookup_result(found=None, lookup_status="unmeasured",
+                                           coverage="local_only" if cached else "unmeasured",
+                                           authoritative=False, receipt=cached, error=terr)
+            tomb_entry = (tombs or {}).get("tombstones", {}).get(receipt_id)
+            if tomb_entry is not None:
+                month = str(tomb_entry.get("archive_month") or "")
+                if not month:
+                    return self._lookup_result(found=None, lookup_status="unmeasured",
+                                               coverage="unmeasured", authoritative=False,
+                                               error="tombstone missing archive_month")
+                arch, asha, aerr = self._read_archive(month)
+                if aerr == "ref-moved":
+                    continue
+                if aerr is not None:
+                    return self._lookup_result(found=None, lookup_status="unmeasured",
+                                               coverage="unmeasured", authoritative=False,
+                                               error=aerr)
+                if not asha or arch is None or receipt_id not in arch:
+                    return self._lookup_result(
+                        found=None, lookup_status="unmeasured", coverage="unmeasured",
+                        authoritative=False,
+                        error="tombstone archive %s missing receipt %s" % (month, receipt_id))
+                arch_rec = dict(arch[receipt_id])
+                if not str(arch_rec.get("receipt_id") or "").strip():
+                    arch_rec["receipt_id"] = receipt_id
+                return self._lookup_result(found=True, lookup_status="archived",
+                                           coverage="canonical", authoritative=True,
+                                           receipt=arch_rec, remote_sha=asha,
+                                           tombstone=tomb_entry, archive_month=month)
+            active_ref = self._ref_for(receipt_id)
+            mapping, lerr = _git_ls_remote(self.remote, [active_ref])
+            if lerr is not None:
+                return self._lookup_result(found=None, lookup_status="unmeasured",
+                                           coverage="local_only" if cached else "unmeasured",
+                                           authoritative=False, receipt=cached, error=lerr)
+            active_sha = mapping.get(active_ref, "")
+            if not active_sha:
+                tombs2, _tsha2, terr2 = self._read_tombstones()
+                if terr2 == "ref-moved":
+                    continue
+                if terr2 is not None:
+                    return self._lookup_result(found=None, lookup_status="unmeasured",
+                                               coverage="local_only" if cached else "unmeasured",
+                                               authoritative=False, receipt=cached, error=terr2)
+                if receipt_id in (tombs2 or {}).get("tombstones", {}):
+                    continue
+                retry_entries, retry_errors = self._retry_entries()
+                if retry_errors:
+                    return self._lookup_result(found=None, lookup_status="unmeasured",
+                                               coverage="unmeasured", authoritative=False,
+                                               error=retry_errors[0].get("error"))
+                pending = None
+                for ent in retry_entries:
+                    er = ent["receipt"]
+                    if str(er.get("receipt_id") or "") == receipt_id:
+                        pending = er
+                        break
+                if pending is not None:
+                    return self._lookup_result(found=None, lookup_status="unmeasured",
+                                               coverage="local_only" if cached else "unmeasured",
+                                               authoritative=False,
+                                               receipt=cached or pending,
+                                               error="pending local retry for %s" % receipt_id)
+                _lrecs, lerrs = self._local_scan_raw()
+                if local_err or lerrs:
+                    err = local_err.get("error") if local_err else lerrs[0].get("error")
+                    return self._lookup_result(found=None, lookup_status="unmeasured",
+                                               coverage="unmeasured", authoritative=False,
+                                               error=err)
+                return self._lookup_result(found=False, lookup_status="not_found",
+                                           coverage="canonical", authoritative=True)
+            try:
+                files = _git_fetch_files(self.root, self.remote,
+                                         [(active_ref, active_sha, RECEIPT_BLOB_PATH)])
+                rec = _parse_receipt_bytes(files[active_ref])
+            except _RefMoved:
+                last_err = "ref moved during read"
+                continue
+            except Exception as exc:  # noqa: BLE001
+                return self._lookup_result(found=None, lookup_status="unmeasured",
+                                           coverage="unmeasured", authoritative=False,
+                                           error="active ref unreadable: %s: %s"
+                                                 % (type(exc).__name__, exc))
+            if not str(rec.get("receipt_id") or "").strip():
+                rec = dict(rec)
+                rec["receipt_id"] = receipt_id
+            return self._lookup_result(found=True, lookup_status="found",
+                                       coverage="canonical", authoritative=True,
+                                       receipt=rec, remote_sha=active_sha)
+        return self._lookup_result(found=None, lookup_status="unmeasured",
+                                   coverage="unmeasured", authoritative=False,
+                                   error=last_err)
+
+    def _canonical_snapshot(self) -> Tuple[List[Dict[str, Any]], Dict[str, Any], Optional[str]]:
+        """Read canonical active receipts + archived receipts + tombstones, or an error string."""
+        last_err = "unmeasured"
+        for _attempt in range(4):
+            tombs, tsha, terr = self._read_tombstones()
+            if terr == "ref-moved":
+                continue
+            if terr is not None:
+                return [], {}, terr
+            tomb_map = dict((tombs or {}).get("tombstones") or {})
+            mapping, lerr = _git_ls_remote(self.remote, [RECEIPT_REF_PREFIX + "*"])
+            if lerr is not None:
+                return [], tomb_map, lerr
+            active_items = [(ref, sha) for ref, sha in mapping.items()
+                            if ref.startswith(RECEIPT_REF_PREFIX)]
+            specs = [(ref, sha, RECEIPT_BLOB_PATH) for ref, sha in active_items]
+            try:
+                files = _git_fetch_files(self.root, self.remote, specs)
+            except _RefMoved:
+                last_err = "ref moved during read"
+                continue
+            except Exception as exc:  # noqa: BLE001
+                return [], tomb_map, "active refs unreadable: %s: %s" % (type(exc).__name__, exc)
+            receipts: Dict[str, Dict[str, Any]] = {}
+            for ref, _sha in active_items:
+                try:
+                    rec = _parse_receipt_bytes(files[ref])
+                except Exception as exc:  # noqa: BLE001
+                    return [], tomb_map, "active receipt JSON error (%s): %s: %s" % (
+                        ref, type(exc).__name__, exc)
+                rid = _receipt_rid_for_ref(ref, rec)
+                if rid in tomb_map:
+                    continue
+                if not str(rec.get("receipt_id") or "").strip():
+                    rec = dict(rec)
+                    rec["receipt_id"] = rid
+                receipts[rid] = rec
+            months = sorted({str(e.get("archive_month") or "")
+                             for e in tomb_map.values() if isinstance(e, dict)})
+            moved = False
+            for month in months:
+                if not month:
+                    return [], tomb_map, "tombstone missing archive_month"
+                arch, asha, aerr = self._read_archive(month)
+                if aerr == "ref-moved":
+                    moved = True
+                    break
+                if aerr is not None:
+                    return [], tomb_map, aerr
+                if not asha or arch is None:
+                    return [], tomb_map, "tombstone archive %s missing" % month
+                for rid, rec in arch.items():
+                    if not str(rec.get("receipt_id") or "").strip():
+                        rec = dict(rec)
+                        rec["receipt_id"] = rid
+                    receipts.setdefault(rid, rec)
+            if moved:
+                last_err = "ref moved during archive read"
+                continue
+            for tomb_rid in tomb_map:
+                if tomb_rid not in receipts:
+                    return [], tomb_map, "tombstone archive missing receipt %s" % tomb_rid
+            tombs2, tsha2, terr2 = self._read_tombstones()
+            if terr2 == "ref-moved":
+                last_err = "tombstones moved during read"
+                continue
+            if terr2 is not None:
+                return [], tomb_map, terr2
+            if tsha2 != tsha:
+                last_err = "tombstones moved during read"
+                continue
+            out = list(receipts.values())
+            out.sort(key=lambda r: (str(r.get("updated_at") or ""),
+                                    str(r.get("receipt_id") or "")), reverse=True)
+            return out, tomb_map, None
+        return [], {}, last_err
+
+    def _canonical_all(self) -> Tuple[List[Dict[str, Any]], Optional[str]]:
+        recs, _tomb_map, err = self._canonical_snapshot()
+        return recs, err
+
+    def _matches(self, receipt: Dict[str, Any], issue_ref: str, lane_id: str) -> bool:
+        if issue_ref and str(receipt.get("issue_ref") or "") != str(issue_ref):
+            return False
+        if lane_id and str(receipt.get("lane_id") or "") != str(lane_id):
+            return False
+        if not issue_ref and not lane_id:
+            return False
+        return True
+
+    def lookup_find(self, *, issue_ref: str = "", lane_id: str = "") -> Dict[str, Any]:
+        if not (issue_ref or lane_id):
+            return self._lookup_result(found=False, lookup_status="not_found",
+                                       coverage="canonical" if self.remote else "local_only",
+                                       authoritative=bool(self.remote), receipts=[])
+        if not self.remote:
+            recs, errs = self._local_scan_raw()
+            matches = [r for r in recs if self._matches(r, issue_ref, lane_id)]
+            if errs:
+                return self._lookup_result(found=None, lookup_status="unmeasured",
+                                           coverage="local_only", authoritative=False,
+                                           receipts=matches, receipt=matches[0] if matches else None,
+                                           error=errs[0].get("error"))
+            return self._lookup_result(found=None, lookup_status="local_only",
+                                       coverage="local_only", authoritative=False,
+                                       receipts=matches, receipt=matches[0] if matches else None)
+        recs, tomb_map, err = self._canonical_snapshot()
+        if err is not None:
+            cached, _lerr = self._local_scan_raw()
+            matches = [r for r in cached if self._matches(r, issue_ref, lane_id)]
+            return self._lookup_result(found=None, lookup_status="unmeasured",
+                                       coverage="local_only" if matches else "unmeasured",
+                                       authoritative=False, receipts=matches,
+                                       receipt=matches[0] if matches else None, error=err)
+        matches = [r for r in recs if self._matches(r, issue_ref, lane_id)]
+        if not matches:
+            retry_entries, retry_errors = self._retry_entries()
+            if retry_errors:
+                return self._lookup_result(found=None, lookup_status="unmeasured",
+                                           coverage="unmeasured", authoritative=False,
+                                           receipts=[], error=retry_errors[0].get("error"))
+            pending_matches = [ent["receipt"] for ent in retry_entries
+                               if self._matches(ent["receipt"], issue_ref, lane_id)]
+            _crecs, cerrs = self._local_scan_raw()
+            if cerrs:
+                return self._lookup_result(found=None, lookup_status="unmeasured",
+                                           coverage="unmeasured", authoritative=False,
+                                           receipts=pending_matches,
+                                           error=cerrs[0].get("error"))
+            if pending_matches:
+                return self._lookup_result(found=None, lookup_status="unmeasured",
+                                           coverage="local_only", authoritative=False,
+                                           receipts=pending_matches, receipt=pending_matches[0],
+                                           error="pending local retry")
+            return self._lookup_result(found=False, lookup_status="not_found",
+                                       coverage="canonical", authoritative=True, receipts=[])
+        lookup_status = ("archived" if all(str(r.get("receipt_id") or "") in tomb_map
+                                           for r in matches) else "found")
+        return self._lookup_result(found=True, lookup_status=lookup_status,
+                                   coverage="canonical", authoritative=True,
+                                   receipts=matches, receipt=matches[0])
+
+    def get(self, receipt_id: str) -> Optional[Dict[str, Any]]:
+        if not receipt_id:
+            return None
+        res = self.lookup(receipt_id)
+        if self.remote and res.get("lookup_status") == "unmeasured":
+            return None
+        return res.get("receipt") if isinstance(res.get("receipt"), dict) else None
+
+    # ── mutations ─────────────────────────────────────────────────────────────────────────────
+
+    def create(self, fields: Dict[str, Any]) -> Dict[str, Any]:
+        rid = fields.get("receipt_id") or ("oq-" + time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
+                                           + "-" + secrets.token_hex(4))
+        now = _now_iso()
+        receipt: Dict[str, Any] = {
+            "receipt_id": rid,
+            "state": "OPEN",
+            "created_at": now,
+            "updated_at": now,
+            "transitions": [{"from": None, "to": "OPEN", "at": now}],
+        }
+        receipt.update({k: v for k, v in fields.items() if k != "receipt_id"})
+        receipt.setdefault("origin_host", self.host)
+        if not receipt.get("origin_thread_id") and receipt.get("t3_thread_id"):
+            receipt["origin_thread_id"] = receipt["t3_thread_id"]
+
+        local_rec, _local_err = self._read_local(rid)
+        local_state = (str(local_rec.get("state") or "").upper()
+                       if isinstance(local_rec, dict) else "")
+        incoming_state = str(receipt.get("state") or "OPEN").upper()
+        if (local_rec and _is_terminal_state(local_state)
+                and (not _is_terminal_state(incoming_state)
+                     or incoming_state != local_state)):
+            if self.remote:
+                probe = self.lookup(rid)
+                if probe.get("found") is True:
+                    existing = probe.get("receipt") if isinstance(probe.get("receipt"), dict) else {}
+                    if probe.get("lookup_status") == "archived" or _is_terminal_state(existing.get("state")):
+                        out = dict(existing) if existing else dict(local_rec)
+                        out.update({"persist_status": "already_terminal",
+                                    "persisted_remotely": True,
+                                    "error": "already_terminal"})
+                        return out
+            out = dict(local_rec)
+            out.update({"persist_status": "already_terminal_local",
+                        "persisted_remotely": False,
+                        "error": "already_terminal_local"})
+            return out
+
+        if self.remote:
+            probe = self.lookup(rid)
+            if probe.get("found") is True:
+                existing = probe.get("receipt") or {}
+                out = dict(existing) if isinstance(existing, dict) else {"receipt_id": rid}
+                out["persist_status"] = ("already_terminal"
+                                          if probe.get("lookup_status") == "archived"
+                                          or _is_terminal_state(out.get("state"))
+                                          else "already_exists")
+                out["persisted_remotely"] = True
+                if out["persist_status"] == "already_terminal":
+                    out["error"] = "already_terminal"
+                return out
+        if not self.remote:
+            receipt["persist_status"] = "local_only"
+            receipt["persisted_remotely"] = False
+            self._write(receipt)
+            return receipt
+
+        last_err = "remote unavailable"
+        for _attempt in range(5):
+            tombs, tsha, terr = self._read_tombstones()
+            if terr == "ref-moved":
+                continue
+            if terr is not None:
+                last_err = terr
+                break
+            if rid in (tombs or {}).get("tombstones", {}):
+                tomb_entry = (tombs or {}).get("tombstones", {}).get(rid) or {}
+                probe = self.lookup(rid)
+                base = (probe.get("receipt") if isinstance(probe.get("receipt"), dict)
+                        else dict(receipt))
+                out = dict(base)
+                out.setdefault("receipt_id", rid)
+                if not isinstance(probe.get("receipt"), dict):
+                    out["state"] = tomb_entry.get("state") or out.get("state") or "ANSWERED"
+                    out["origin_host"] = tomb_entry.get("origin_host") or out.get("origin_host")
+                    out["origin_thread_id"] = (tomb_entry.get("origin_thread_id")
+                                               or out.get("origin_thread_id"))
+                out.update({"persist_status": "already_terminal",
+                            "persisted_remotely": True,
+                            "error": "already_terminal"})
+                return out
+            active_ref = self._ref_for(rid)
+            mapping, lerr = _git_ls_remote(self.remote, [active_ref])
+            if lerr is not None:
+                last_err = lerr
+                break
+            if mapping.get(active_ref):
+                probe = self.lookup(rid)
+                if probe.get("receipt") is not None:
+                    out = dict(probe["receipt"])
+                    out.update({"persist_status": "already_exists",
+                                "persisted_remotely": True})
+                    return out
+                last_err = "active ref exists but is unreadable"
+                break
+            outcome = self._push_one(receipt, ref=active_ref, old_active_sha="",
+                                     tombs=tombs or _empty_tombstones(), tomb_sha=tsha,
+                                     op="create:" + rid)
+            if outcome.get("ok"):
+                self._remove_retry(rid)
+                receipt["persist_status"] = "persisted"
+                receipt["persisted_remotely"] = True
+                self._write(receipt)
+                return receipt
+            if outcome.get("lease_conflict"):
+                continue
+            last_err = str(outcome.get("error") or "remote unavailable")
+            break
+
+        receipt["persist_status"] = "local_only"
+        receipt["persisted_remotely"] = False
+        receipt["error"] = last_err
+        self._write(receipt)
+        self._queue_retry(rid, "create", receipt)
+        return receipt
+
+    def save(self, receipt: Dict[str, Any]) -> Dict[str, Any]:
+        rid = str(receipt.get("receipt_id") or "")
+        if not rid:
+            raise ValueError("receipt_id is required")
+        receipt["updated_at"] = _now_iso()
+        receipt.setdefault("origin_host", self.host)
+        if not receipt.get("origin_thread_id") and receipt.get("t3_thread_id"):
+            receipt["origin_thread_id"] = receipt["t3_thread_id"]
+        incoming_state = str(receipt.get("state") or "OPEN").upper()
+        local_rec, _lerr = self._read_local(rid)
+        local_state = (str(local_rec.get("state") or "").upper()
+                       if isinstance(local_rec, dict) else "")
+        if (local_rec and _is_terminal_state(local_state)
+                and (not _is_terminal_state(incoming_state)
+                     or incoming_state != local_state)):
+            if self.remote:
+                probe = self.lookup(rid)
+                if probe.get("found") is True:
+                    existing = probe.get("receipt") if isinstance(probe.get("receipt"), dict) else {}
+                    if probe.get("lookup_status") == "archived" or _is_terminal_state(existing.get("state")):
+                        out = dict(existing) if existing else dict(local_rec)
+                        out.update({"persist_status": "already_terminal",
+                                    "persisted_remotely": True,
+                                    "error": "already_terminal"})
+                        return out
+            out = dict(local_rec)
+            out.update({"persist_status": "already_terminal_local",
+                        "persisted_remotely": False,
+                        "error": "already_terminal_local"})
+            return out
+        if not self.remote:
+            receipt["persist_status"] = "local_only"
+            receipt["persisted_remotely"] = False
+            self._write(receipt)
+            return receipt
+        last_err = "remote unavailable"
+        for _attempt in range(5):
+            tombs, tsha, terr = self._read_tombstones()
+            if terr == "ref-moved":
+                continue
+            if terr is not None:
+                last_err = terr
+                break
+            if rid in (tombs or {}).get("tombstones", {}):
+                tomb_entry = (tombs or {}).get("tombstones", {}).get(rid) or {}
+                probe = self.lookup(rid)
+                base = (probe.get("receipt") if isinstance(probe.get("receipt"), dict)
+                        else dict(receipt))
+                out = dict(base)
+                out.setdefault("receipt_id", rid)
+                if not isinstance(probe.get("receipt"), dict):
+                    out["state"] = tomb_entry.get("state") or out.get("state") or "ANSWERED"
+                    out["origin_host"] = tomb_entry.get("origin_host") or out.get("origin_host")
+                    out["origin_thread_id"] = (tomb_entry.get("origin_thread_id")
+                                               or out.get("origin_thread_id"))
+                out.update({"persist_status": "already_terminal",
+                            "persisted_remotely": True,
+                            "error": "already_terminal"})
+                return out
+            active_ref = self._ref_for(rid)
+            mapping, lerr = _git_ls_remote(self.remote, [active_ref])
+            if lerr is not None:
+                last_err = lerr
+                break
+            active_sha = mapping.get(active_ref, "")
+            if active_sha:
+                try:
+                    files = _git_fetch_files(self.root, self.remote,
+                                             [(active_ref, active_sha, RECEIPT_BLOB_PATH)])
+                    existing = _parse_receipt_bytes(files[active_ref])
+                except _RefMoved:
+                    continue
+                except Exception as exc:  # noqa: BLE001
+                    last_err = "existing receipt unreadable: %s: %s" % (type(exc).__name__, exc)
+                    break
+                if _is_terminal_state(existing.get("state")):
+                    if not _is_terminal_state(incoming_state):
+                        out = dict(existing)
+                        out.update({"persist_status": "already_terminal",
+                                    "persisted_remotely": True,
+                                    "error": "already_terminal"})
+                        return out
+                    if str(existing.get("state")).upper() != incoming_state:
+                        out = dict(existing)
+                        out.update({"persist_status": "already_terminal",
+                                    "persisted_remotely": True,
+                                    "error": "already_terminal"})
+                        return out
+            outcome = self._push_one(receipt, ref=active_ref, old_active_sha=active_sha,
+                                     tombs=tombs or _empty_tombstones(), tomb_sha=tsha,
+                                     op="update:" + rid)
+            if outcome.get("ok"):
+                self._remove_retry(rid)
+                receipt["persist_status"] = "persisted"
+                receipt["persisted_remotely"] = True
+                self._write(receipt)
+                return receipt
+            if outcome.get("lease_conflict"):
+                continue
+            last_err = str(outcome.get("error") or "remote unavailable")
+            break
+        receipt["persist_status"] = "local_only"
+        receipt["persisted_remotely"] = False
+        receipt["error"] = last_err
+        self._write(receipt)
+        self._queue_retry(rid, "update", receipt, attempts=0)
+        return receipt
+
+    def transition(self, receipt_id: str, state: str, note: str = "") -> Dict[str, Any]:
+        new_state = str(state or "").upper()
+        if new_state not in TERMINAL_STATES:
+            return {"updated": False, "refused": True,
+                    "exact_failures": [{"code": "invalid_state", "field": "state",
+                                        "message": "state %r is not one of %s" % (state, TERMINAL_STATES),
+                                        "fix": "Set state to ANSWERED or WITHDRAWN."}],
+                    "exact_fix": "Set state to ANSWERED or WITHDRAWN."}
+        res = self.lookup(receipt_id)
+        rec = res.get("receipt") if isinstance(res.get("receipt"), dict) else None
+        if res.get("lookup_status") == "archived" or (rec is not None and _is_terminal_state(rec.get("state"))):
+            out = {"updated": False, "receipt": rec, "already_terminal": True, "refused": True,
+                   "lookup_status": res.get("lookup_status"), "coverage": res.get("coverage"),
+                   "authoritative": res.get("authoritative")}
+            if rec is not None:
+                out["exact_failures"] = [{
+                    "code": "already_terminal", "field": "state",
+                    "message": "receipt %s is already %s" % (rec.get("receipt_id"), rec.get("state")),
+                    "fix": "Only OPEN receipts can transition; read the terminal receipt as-is."}]
+                out["exact_fix"] = out["exact_failures"][0]["fix"]
+            return out
+        if rec is None:
+            return {"updated": False, "receipt": None, "found": res.get("found"),
+                    "lookup_status": res.get("lookup_status"), "coverage": res.get("coverage"),
+                    "authoritative": res.get("authoritative"), "error": res.get("error"),
+                    "refused": res.get("found") is False}
+        now = _now_iso()
+        updated = dict(rec)
+        updated.setdefault("transitions", []).append(
+            {"from": "OPEN", "to": new_state, "at": now, **({"note": note} if note else {})})
+        if note:
+            updated["resolution_note"] = note
+        updated["state"] = new_state
+        updated["updated_at"] = now
+        updated.setdefault("origin_host", self.host)
+        if not updated.get("origin_thread_id") and updated.get("t3_thread_id"):
+            updated["origin_thread_id"] = updated["t3_thread_id"]
+
+        if self.remote and res.get("found") is True and res.get("remote_sha"):
+            old_sha = str(res.get("remote_sha") or "")
+            last_err = "remote unavailable"
+            for _attempt in range(5):
+                tombs, tsha, terr = self._read_tombstones()
+                if terr == "ref-moved":
+                    continue
+                if terr is not None:
+                    last_err = terr
+                    break
+                if receipt_id in (tombs or {}).get("tombstones", {}):
+                    probe = self.lookup(receipt_id)
+                    winner = probe.get("receipt") if isinstance(probe.get("receipt"), dict) else updated
+                    out = {"updated": False, "receipt": winner, "already_terminal": True,
+                           "refused": True, "lookup_status": probe.get("lookup_status"),
+                           "coverage": probe.get("coverage"), "authoritative": probe.get("authoritative")}
+                    out["exact_failures"] = [{"code": "already_terminal", "field": "state",
+                                              "message": "receipt %s is already %s"
+                                                         % (receipt_id, winner.get("state")),
+                                              "fix": "Only OPEN receipts can transition; read the terminal receipt as-is."}]
+                    out["exact_fix"] = out["exact_failures"][0]["fix"]
+                    return out
+                outcome = self._push_one(updated, ref=self._ref_for(receipt_id),
+                                         old_active_sha=old_sha,
+                                         tombs=tombs or _empty_tombstones(), tomb_sha=tsha,
+                                         op="transition:" + receipt_id + ":" + new_state)
+                if outcome.get("ok"):
+                    self._remove_retry(receipt_id)
+                    updated["persist_status"] = "persisted"
+                    updated["persisted_remotely"] = True
+                    self._write(updated)
+                    return {"updated": True, "receipt": updated, "lookup_status": "found",
+                            "coverage": "canonical", "authoritative": True,
+                            "persist_status": "persisted", "persisted_remotely": True}
+                if outcome.get("lease_conflict"):
+                    probe = self.lookup(receipt_id)
+                    winner = probe.get("receipt") if isinstance(probe.get("receipt"), dict) else None
+                    if probe.get("lookup_status") == "archived" or (winner and _is_terminal_state(winner.get("state"))):
+                        out = {"updated": False, "receipt": winner, "already_terminal": True,
+                               "refused": True, "lookup_status": probe.get("lookup_status"),
+                               "coverage": probe.get("coverage"), "authoritative": probe.get("authoritative")}
+                        out["exact_failures"] = [{"code": "already_terminal", "field": "state",
+                                                  "message": "receipt %s is already %s"
+                                                             % (receipt_id, (winner or {}).get("state")),
+                                                  "fix": "Only OPEN receipts can transition; read the terminal receipt as-is."}]
+                        out["exact_fix"] = out["exact_failures"][0]["fix"]
+                        return out
+                    if probe.get("remote_sha"):
+                        old_sha = str(probe["remote_sha"])
+                        continue
+                    last_err = probe.get("error") or "ref moved"
+                    break
+                last_err = str(outcome.get("error") or "remote unavailable")
+                break
+            # offline fallback: local write + queued retry
+            updated["persist_status"] = "local_only"
+            updated["persisted_remotely"] = False
+            updated["error"] = last_err
+            self._write(updated)
+            self._queue_retry(receipt_id, "transition", updated, attempts=0)
+            return {"updated": True, "receipt": updated, "lookup_status": "unmeasured",
+                    "coverage": "local_only", "authoritative": False,
+                    "persist_status": "local_only", "persisted_remotely": False,
+                    "error": last_err}
+        updated["persist_status"] = "local_only"
+        updated["persisted_remotely"] = False
+        self._write(updated)
+        if self.remote:
+            self._queue_retry(receipt_id, "transition", updated, attempts=0)
+        return {"updated": True, "receipt": updated, "lookup_status": res.get("lookup_status"),
+                "coverage": res.get("coverage"), "authoritative": res.get("authoritative"),
+                "persist_status": "local_only", "persisted_remotely": False}
+
+    # ── retry flush & compaction ───────────────────────────────────────────────────────────────
+
+    def flush_retry_queue(self) -> Dict[str, Any]:
+        entries, errors = self._retry_entries()
+        result: Dict[str, Any] = {"flushed": [], "skipped": [], "failed": [],
+                                  "errors": list(errors), "ok": False}
+        if not self.remote:
+            result["error"] = "remote not configured"
+            return result
+        for entry in entries:
+            rid = str(entry["receipt"].get("receipt_id") or "")
+            rec = dict(entry["receipt"])
+            op = str(entry.get("op") or "update")
+            attempts = int(entry.get("attempts") or 0)
+            if attempts >= self.retry_max_attempts:
+                result["failed"].append({"receipt_id": rid,
+                                         "error": "retry attempts exhausted",
+                                         "attempts": attempts, "exhausted": True})
+                continue
+            try:
+                tombs, tsha, terr = self._read_tombstones()
+                if terr is not None:
+                    attempts = min(attempts + 1, self.retry_max_attempts)
+                    self._queue_retry(rid, op, rec, attempts=attempts)
+                    result["failed"].append({"receipt_id": rid, "error": terr,
+                                             "attempts": attempts})
+                    continue
+                if rid in (tombs or {}).get("tombstones", {}):
+                    self._remove_retry(rid)
+                    result["skipped"].append({"receipt_id": rid, "reason": "tombstoned"})
+                    continue
+                active_ref = self._ref_for(rid)
+                mapping, lerr = _git_ls_remote(self.remote, [active_ref])
+                if lerr is not None:
+                    attempts = min(attempts + 1, self.retry_max_attempts)
+                    self._queue_retry(rid, op, rec, attempts=attempts)
+                    result["failed"].append({"receipt_id": rid, "error": lerr,
+                                             "attempts": attempts})
+                    continue
+                active_sha = mapping.get(active_ref, "")
+                existing: Optional[Dict[str, Any]] = None
+                if active_sha:
+                    try:
+                        files = _git_fetch_files(self.root, self.remote,
+                                                 [(active_ref, active_sha, RECEIPT_BLOB_PATH)])
+                        existing = _parse_receipt_bytes(files[active_ref])
+                    except _RefMoved:
+                        attempts = min(attempts + 1, self.retry_max_attempts)
+                        self._queue_retry(rid, op, rec, attempts=attempts)
+                        result["failed"].append({"receipt_id": rid, "error": "ref moved",
+                                                 "attempts": attempts})
+                        continue
+                    except Exception as exc:  # noqa: BLE001
+                        attempts = min(attempts + 1, self.retry_max_attempts)
+                        self._queue_retry(rid, op, rec, attempts=attempts)
+                        result["failed"].append({"receipt_id": rid,
+                                                 "error": "%s: %s" % (type(exc).__name__, exc),
+                                                 "attempts": attempts})
+                        continue
+                    if _is_terminal_state(existing.get("state")):
+                        self._remove_retry(rid)
+                        result["skipped"].append({"receipt_id": rid,
+                                                  "reason": "already_terminal"})
+                        continue
+                local_rec, _lerr = self._read_local(rid)
+                local_state = (str(local_rec.get("state") or "").upper()
+                               if isinstance(local_rec, dict) else "")
+                retry_state = str(rec.get("state") or "OPEN").upper()
+                if (local_rec and _is_terminal_state(local_state)
+                        and (not _is_terminal_state(retry_state)
+                             or retry_state != local_state)):
+                    self._remove_retry(rid)
+                    result["skipped"].append({"receipt_id": rid,
+                                              "reason": "already_terminal_local"})
+                    continue
+                outcome = self._push_one(rec, ref=active_ref, old_active_sha=active_sha,
+                                         tombs=tombs or _empty_tombstones(), tomb_sha=tsha,
+                                         op=("create:" if not active_sha else "update:") + rid)
+                if outcome.get("ok"):
+                    self._remove_retry(rid)
+                    rec["persist_status"] = "persisted"
+                    rec["persisted_remotely"] = True
+                    self._write(rec)
+                    result["flushed"].append(rid)
+                    continue
+                attempts = min(attempts + 1, self.retry_max_attempts)
+                self._queue_retry(rid, op, rec, attempts=attempts)
+                result["failed"].append({"receipt_id": rid,
+                                         "error": outcome.get("error") or "push failed",
+                                         "lease_conflict": bool(outcome.get("lease_conflict")),
+                                         "attempts": attempts})
+            except (OSError, ValueError, KeyError, TypeError) as exc:
+                result["errors"].append({"file": entry.get("file"),
+                                         "error": "%s: %s" % (type(exc).__name__, exc)})
+        result["ok"] = not result["failed"] and not result["errors"]
+        return result
+
+    def compact_terminal(self, older_than_days: float = 30, *,
+                         now: Optional[float] = None) -> Dict[str, Any]:
+        if not self.remote:
+            return {"ok": False, "error": "remote not configured", "compacted": []}
+        now_epoch = float(now if now is not None else time.time())
+        cutoff = now_epoch - float(older_than_days) * 86400.0
+        last_err = "compaction failed"
+        for _attempt in range(5):
+            tombs, tsha, terr = self._read_tombstones()
+            if terr == "ref-moved":
+                continue
+            if terr is not None:
+                return {"ok": False, "error": terr, "compacted": []}
+            tomb_map = dict((tombs or {}).get("tombstones") or {})
+            mapping, lerr = _git_ls_remote(self.remote, [RECEIPT_REF_PREFIX + "*"])
+            if lerr is not None:
+                return {"ok": False, "error": lerr, "compacted": []}
+            active_items = [(ref, sha) for ref, sha in mapping.items()
+                            if ref.startswith(RECEIPT_REF_PREFIX)]
+            specs = [(ref, sha, RECEIPT_BLOB_PATH) for ref, sha in active_items]
+            try:
+                files = _git_fetch_files(self.root, self.remote, specs)
+            except _RefMoved:
+                continue
+            except Exception as exc:  # noqa: BLE001
+                return {"ok": False, "error": "%s: %s" % (type(exc).__name__, exc),
+                        "compacted": []}
+            active_by_ref: Dict[str, Tuple[str, Dict[str, Any]]] = {}
+            for ref, sha in active_items:
+                try:
+                    rec = _parse_receipt_bytes(files[ref])
+                except Exception as exc:  # noqa: BLE001
+                    return {"ok": False, "error": "receipt JSON error: %s: %s"
+                            % (type(exc).__name__, exc), "compacted": []}
+                rid = _receipt_rid_for_ref(ref, rec)
+                if rid in tomb_map:
+                    continue
+                active_by_ref[ref] = (sha, rec)
+            selected: List[Tuple[str, str, Dict[str, Any]]] = []
+            for ref, (sha, rec) in active_by_ref.items():
+                if not _is_terminal_state(rec.get("state")):
+                    continue
+                epoch = _parse_iso_epoch(rec.get("updated_at"))
+                if epoch is None or epoch > cutoff:
+                    continue
+                selected.append((ref, sha, rec))
+            if not selected:
+                return {"ok": True, "compacted": [], "months": {},
+                        "tombstones_epoch": int((tombs or {}).get("epoch") or 0)}
+            by_month: Dict[str, List[Tuple[str, str, Dict[str, Any]]]] = {}
+            for item in selected:
+                month = str(item[2].get("updated_at") or "")[:7]
+                if not re.fullmatch(r"\d{4}-\d{2}", month):
+                    ep = _parse_iso_epoch(item[2].get("updated_at")) or now_epoch
+                    month = time.strftime("%Y-%m", time.gmtime(ep))
+                by_month.setdefault(month, []).append(item)
+            archive_new: Dict[str, Tuple[str, str, bytes]] = {}
+            try:
+                for month, items in sorted(by_month.items()):
+                    arch_ref = self._archive_ref(month)
+                    arch_map, arch_sha, aerr = self._read_archive(month)
+                    if aerr == "ref-moved":
+                        raise _RefMoved()
+                    if aerr is not None:
+                        return {"ok": False, "error": aerr, "compacted": []}
+                    merged: Dict[str, Dict[str, Any]] = dict(arch_map or {})
+                    for ref_i, _sha, rec in items:
+                        rid = _receipt_rid_for_ref(ref_i, rec)
+                        if rid and rid not in merged:
+                            rec_copy = dict(rec)
+                            rec_copy["receipt_id"] = rid
+                            merged[rid] = rec_copy
+                    lines = [json.dumps(merged[rid], sort_keys=True, ensure_ascii=False,
+                                        separators=(",", ":"))
+                             for rid in sorted(merged)]
+                    blob = ("\n".join(lines) + ("\n" if lines else "")).encode("utf-8")
+                    archive_new[month] = (arch_ref, arch_sha, blob)
+            except _RefMoved:
+                last_err = "ref moved during archive read"
+                continue
+            new_tomb_map = dict(tomb_map)
+            for ref_i, _sha, rec in selected:
+                rid = _receipt_rid_for_ref(ref_i, rec)
+                month = str(rec.get("updated_at") or "")[:7]
+                if not re.fullmatch(r"\d{4}-\d{2}", month):
+                    month = time.strftime("%Y-%m", time.gmtime(
+                        _parse_iso_epoch(rec.get("updated_at")) or now_epoch))
+                new_tomb_map[rid] = {
+                    "receipt_id": rid,
+                    "state": rec.get("state"),
+                    "origin_host": rec.get("origin_host") or "",
+                    "origin_thread_id": (rec.get("origin_thread_id")
+                                         or rec.get("t3_thread_id") or ""),
+                    "created_at": rec.get("created_at"),
+                    "updated_at": rec.get("updated_at"),
+                    "archive_month": month,
+                }
+            new_tombs = {"epoch": int((tombs or {}).get("epoch") or 0) + 1,
+                         "last_op": "compact", "tombstones": new_tomb_map}
+            os.makedirs(self.root, exist_ok=True)
+            tmp = tempfile.mkdtemp(prefix=".git-compact-", dir=self.root)
+            try:
+                _git_init_bare(tmp)
+                updates: List[Tuple[str, Optional[str], Optional[str]]] = []
+                for month, (arch_ref, arch_sha, blob) in sorted(archive_new.items()):
+                    new_sha = _git_commit_file(tmp, ARCHIVE_BLOB_PATH, blob,
+                                               "compact %s" % month)
+                    updates.append((arch_ref, new_sha, arch_sha or ""))
+                tomb_sha_new = _git_commit_file(tmp, TOMBSTONE_BLOB_PATH,
+                                                _canonical_json_bytes(new_tombs), "compact")
+                updates.append((TOMBSTONE_REF, tomb_sha_new, tsha or ""))
+                for ref, sha, _rec in selected:
+                    updates.append((ref, None, sha))
+                rc, out, err = _git_push_atomic(self.remote, tmp, updates)
+            except Exception as exc:  # noqa: BLE001
+                last_err = "%s: %s" % (type(exc).__name__, exc)
+                continue
+            finally:
+                shutil.rmtree(tmp, ignore_errors=True)
+            if rc == 0:
+                for ref_i, _sha, rec in selected:
+                    self._remove_retry(_receipt_rid_for_ref(ref_i, rec))
+                return {"ok": True,
+                        "compacted": [_receipt_rid_for_ref(ref_i, rec)
+                                      for ref_i, _s, rec in selected],
+                        "months": sorted(by_month), "tombstones_epoch": new_tombs["epoch"]}
+            if _is_git_lease_conflict(err):
+                for ref, sha, _rec in selected:
+                    _ref_moved(self.remote, ref, sha)
+                last_err = (err or out).strip()[:300]
+                continue
+            return {"ok": False, "error": (err or out).strip()[:300], "compacted": []}
+        return {"ok": False, "error": last_err, "compacted": []}
+
+    # ── scanning / listing / guard ────────────────────────────────────────────────────────────
+
+    def scan(self) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+        """Return (receipts, errors). Local-only reads the cache; shared mode reads canonical refs."""
+        if not self.remote:
+            return self._local_scan_raw()
+        recs, err = self._canonical_all()
+        retry_entries, retry_errors = self._retry_entries()
+        _lrecs, local_errors = self._local_scan_raw()
+        errors: List[Dict[str, Any]] = list(retry_errors) + list(local_errors)
+        if err is not None:
+            cached, cerrs = self._local_scan_raw()
+            errors = [{"file": "remote", "error": err}] + list(cerrs)
+            combined = list(cached)
+            for ent in retry_entries:
+                rec = ent["receipt"]
+                rid = str(rec.get("receipt_id") or "")
+                if not any(str(r.get("receipt_id") or "") == rid for r in combined):
+                    combined.append(rec)
+            combined.sort(key=lambda r: (str(r.get("updated_at") or ""),
+                                         str(r.get("receipt_id") or "")), reverse=True)
+            return combined, errors
+        by_id = {str(r.get("receipt_id") or ""): r for r in recs}
+        for ent in retry_entries:
+            rec = ent["receipt"]
+            rid = str(rec.get("receipt_id") or "")
+            if rid in by_id:
+                continue
+            by_id[rid] = rec
+        combined = list(by_id.values())
+        combined.sort(key=lambda r: (str(r.get("updated_at") or ""),
+                                     str(r.get("receipt_id") or "")), reverse=True)
+        return combined, errors
+
     def all(self) -> List[Dict[str, Any]]:
         return self.scan()[0]
 
     def find(self, *, issue_ref: str = "", lane_id: str = "") -> List[Dict[str, Any]]:
-        out = []
-        for rec in self.all():
-            if issue_ref and str(rec.get("issue_ref") or "") != str(issue_ref):
+        if not self.remote:
+            out = []
+            for rec in self.all():
+                if issue_ref and str(rec.get("issue_ref") or "") != str(issue_ref):
+                    continue
+                if lane_id and str(rec.get("lane_id") or "") != str(lane_id):
+                    continue
+                if not issue_ref and not lane_id:
+                    continue
+                out.append(rec)
+            return out
+        res = self.lookup_find(issue_ref=issue_ref, lane_id=lane_id)
+        return list(res.get("receipts") or [])
+
+    def _canonical_active_receipts(self) -> Tuple[List[Dict[str, Any]], Optional[str]]:
+        if not self.remote:
+            recs, errs = self._local_scan_raw()
+            if errs:
+                return recs, errs[0].get("error")
+            return recs, None
+        recs, err = self._canonical_all()
+        return recs, err
+
+    def last_open_guard(self, receipt: Dict[str, Any], *, thread_id: str = "") -> Dict[str, Any]:
+        target_rid = str(receipt.get("receipt_id") or "")
+        origin_host = str(receipt.get("origin_host") or "")
+        origin_tid = str(receipt.get("origin_thread_id") or "")
+        if not self.remote and not origin_tid:
+            origin_tid = str(receipt.get("t3_thread_id") or thread_id or "")
+        if not origin_host:
+            if not self.remote:
+                origin_host = self.host
+            else:
+                return {"allowed": False, "abstained": True, "kind": "unsafe",
+                        "reason": "missing-origin-host",
+                        "detail": "receipt has no origin_host in shared mode"}
+        if not origin_tid:
+            return {"allowed": False, "abstained": True, "kind": "unsafe",
+                    "reason": "missing-origin-thread-id",
+                    "detail": "receipt has no origin_thread_id"}
+        if self.remote and origin_host != self.host:
+            return {"allowed": False, "abstained": True, "kind": "foreign",
+                    "reason": "foreign-host",
+                    "detail": "origin_host %s != current %s" % (origin_host, self.host)}
+        recs, err = self._canonical_active_receipts()
+        if err is not None:
+            return {"allowed": False, "abstained": True, "kind": "unsafe",
+                    "reason": "remote-unreadable" if self.remote else "store-unreadable",
+                    "detail": err}
+        if self.remote:
+            target_canon: Optional[Dict[str, Any]] = None
+            for rec in recs:
+                if str(rec.get("receipt_id") or "") == target_rid:
+                    target_canon = rec
+                    break
+            if target_canon is None:
+                return {"allowed": False, "abstained": True, "kind": "unsafe",
+                        "reason": "canonical-target-missing",
+                        "detail": "canonical store has no receipt for target %s" % target_rid}
+            if not _is_terminal_state(target_canon.get("state")):
+                return {"allowed": False, "abstained": True, "kind": "unsafe",
+                        "reason": "canonical-target-open",
+                        "detail": "canonical target %s is %s, not terminal"
+                                  % (target_rid, target_canon.get("state") or "OPEN")}
+        retry_entries, retry_errors = self._retry_entries()
+        if retry_errors:
+            return {"allowed": False, "abstained": True, "kind": "unsafe",
+                    "reason": "retry-queue-corrupt",
+                    "detail": retry_errors[0].get("error")}
+        remaining: List[str] = []
+        for rec in recs:
+            rid = str(rec.get("receipt_id") or "")
+            if rid == target_rid:
                 continue
-            if lane_id and str(rec.get("lane_id") or "") != str(lane_id):
+            if _is_terminal_state(rec.get("state")):
                 continue
-            if not issue_ref and not lane_id:
+            peer_host = str(rec.get("origin_host") or "")
+            peer_tid = str(rec.get("origin_thread_id") or "")
+            same_lane = bool(str(receipt.get("lane_id") or "").strip()
+                             and str(rec.get("lane_id") or "").strip()
+                             and str(rec.get("lane_id")) == str(receipt.get("lane_id")))
+            if self.remote and (not peer_host or not peer_tid):
+                peer_t3 = str(rec.get("t3_thread_id") or "").strip()
+                target_tid = origin_tid or str(thread_id or "").strip() or str(
+                    receipt.get("t3_thread_id") or "").strip()
+                strongly_related = (same_lane and bool(peer_t3 or peer_tid)) or (
+                    bool(peer_t3) and peer_t3 == target_tid) or (
+                    bool(peer_tid) and peer_tid == origin_tid)
+                if _is_submitted_human_gate_receipt(rec) or strongly_related:
+                    return {"allowed": False, "abstained": True, "kind": "unsafe",
+                            "reason": "peer-missing-origin-scope",
+                            "detail": "non-terminal peer %s lacks origin_host/origin_thread_id" % rid}
                 continue
-            out.append(rec)
-        return out
+            if not self.remote:
+                # Local-only mode has one store/box; ignore stale hostname stamps on peers.
+                peer_host = origin_host
+            if not peer_tid and not self.remote:
+                peer_tid = str(rec.get("t3_thread_id") or "")
+                if not peer_tid:
+                    lane = str(rec.get("lane_id") or "").strip()
+                    if lane and (lane == origin_tid or _looks_like_t3_thread_id(lane)):
+                        peer_tid = lane
+            if (peer_host == origin_host
+                    and (peer_tid == origin_tid or same_lane)
+                    and rid not in remaining):
+                remaining.append(rid)
+        for ent in retry_entries:
+            rec = ent["receipt"]
+            rid = str(rec.get("receipt_id") or "")
+            if _is_terminal_state(rec.get("state")):
+                continue
+            peer_host = str(rec.get("origin_host") or (self.host if not self.remote else ""))
+            if not self.remote:
+                peer_host = origin_host
+            peer_tid = str(rec.get("origin_thread_id") or "")
+            if not peer_tid and not self.remote:
+                peer_tid = str(rec.get("t3_thread_id") or "")
+            if not peer_host or not peer_tid:
+                return {"allowed": False, "abstained": True, "kind": "unsafe",
+                        "reason": "retry-entry-unscoped",
+                        "detail": "non-terminal retry %s lacks origin scope" % rid}
+            same_lane = bool(str(receipt.get("lane_id") or "").strip()
+                             and str(rec.get("lane_id") or "").strip()
+                             and str(rec.get("lane_id")) == str(receipt.get("lane_id")))
+            if peer_host != origin_host:
+                return {"allowed": False, "abstained": True, "kind": "unsafe",
+                        "reason": "pending-local-retry",
+                        "detail": "non-terminal retry %s for another host" % rid}
+            if (peer_tid == origin_tid or same_lane) and rid not in remaining:
+                remaining.append(rid)
+            elif rid not in remaining:
+                return {"allowed": False, "abstained": True, "kind": "unsafe",
+                        "reason": "pending-local-retry",
+                        "detail": "non-terminal retry %s pending locally" % rid}
+        if remaining:
+            return {"allowed": False, "abstained": True, "kind": "peer-open",
+                    "reason": "non-terminal-peer", "remaining": remaining}
+        return {"allowed": True, "abstained": False, "kind": "clear",
+                "reason": "last-open-confirmed", "remaining": []}
 
 
 # ═══════════════════════════════════════════════════════════════════════════════════════════════
@@ -1669,6 +3061,11 @@ def audit_open_human_gates(*, store: Optional[ReceiptStore] = None,
     violations: List[Dict[str, Any]] = []
     pinned_ok: List[Dict[str, Any]] = []
     receipt_store = store or ReceiptStore()
+    if receipt_store.remote:
+        try:
+            receipt_store.flush_retry_queue()
+        except Exception:  # noqa: BLE001
+            pass
     receipts, store_errors = receipt_store.scan()
     for err in store_errors:
         violations.append({"receipt_id": err.get("file") or "-", "thread_id": None,
@@ -1691,6 +3088,9 @@ def audit_open_human_gates(*, store: Optional[ReceiptStore] = None,
         for other in receipts:
             if other.get("receipt_id") == rec.get("receipt_id"):
                 continue
+            other_host = str(other.get("origin_host") or "").strip()
+            if receipt_store.remote and other_host and other_host != receipt_store.host:
+                continue
             surf = other.get("t3_surface")
             if (not isinstance(surf, dict) or surf.get("action") != "keep_pinned"
                     or surf.get("pinned") is False):
@@ -1711,10 +3111,21 @@ def audit_open_human_gates(*, store: Optional[ReceiptStore] = None,
         resolved_without_write = False
         write_ok = _t3_write_available(client)
         for tid in pending_tids:
-            if any(other.get("receipt_id") != rec.get("receipt_id")
-                   and _is_submitted_human_gate_receipt(other)
-                   and _same_gate_scope(rec, other, tid) for other in receipts):
-                deferred.append(tid)
+            guard = receipt_store.last_open_guard(rec, thread_id=tid)
+            if not guard.get("allowed"):
+                if guard.get("kind") in ("peer-open", "foreign"):
+                    deferred.append(tid)
+                    continue
+                entry = {"receipt_id": rec.get("receipt_id"), "thread_id": tid,
+                         "lane_id": rec.get("lane_id") or "",
+                         "issue_ref": rec.get("issue_ref") or ""}
+                entry["reason"] = "unconfirmed"
+                entry["error"] = ("T3_UNPIN_ABSTAINED: %s%s"
+                                  % (guard.get("reason") or "abstained",
+                                     (" — " + str(guard.get("detail")))
+                                     if guard.get("detail") else ""))
+                violations.append(entry)
+                failed.append(tid)
                 continue
             entry = {"receipt_id": rec.get("receipt_id"), "thread_id": tid,
                      "lane_id": rec.get("lane_id") or "", "issue_ref": rec.get("issue_ref") or ""}
@@ -1795,6 +3206,9 @@ def audit_open_human_gates(*, store: Optional[ReceiptStore] = None,
                                    "reason": "unconfirmed",
                                    "error": "unpin retried but receipt save failed: %s" % exc})
     for rec in [r for r in receipts if _is_submitted_human_gate_receipt(r)]:
+        rec_host = str(rec.get("origin_host") or "").strip()
+        if receipt_store.remote and rec_host and rec_host != receipt_store.host:
+            continue
         tid = str(rec.get("t3_thread_id") or "").strip()
         entry = {"receipt_id": rec.get("receipt_id"), "thread_id": tid,
                  "lane_id": rec.get("lane_id") or "", "issue_ref": rec.get("issue_ref") or ""}
@@ -2173,6 +3587,11 @@ def triage(question: str, context_summary: str = "", touched_files: Optional[Lis
         store = store or ReceiptStore()
         receipt = store.create(dict(payload))
         payload["receipt_id"] = receipt["receipt_id"]
+        for k in ("persist_status", "persisted_remotely"):
+            if k in receipt:
+                payload[k] = receipt[k]
+        if receipt.get("error"):
+            payload["persist_error"] = receipt["error"]
     return payload
 
 
@@ -3603,48 +5022,82 @@ def remind(*, receipt_id: str = "", issue_ref: str = "", lane_id: str = "",
         return {"found": False, "refused": True, "reminder": None,
                 "exact_failures": [failure], "exact_fix": failure["fix"]}
     rec: Optional[Dict[str, Any]] = None
+    meta: Dict[str, Any] = {}
     if receipt_id:
-        rec = store.get(receipt_id)
-        if rec is None:
-            return {"found": False, "refused": False, "reminder": None,
-                    "lookup": {"receipt_id": receipt_id, "issue_ref": None, "lane_id": None}}
+        meta = store.lookup(receipt_id)
+        rec = meta.get("receipt") if isinstance(meta.get("receipt"), dict) else None
+        if rec is None or (meta.get("found") is None
+                           and meta.get("lookup_status") != "local_only"):
+            out = {"found": meta.get("found"), "refused": False, "reminder": None,
+                   "lookup_status": meta.get("lookup_status"),
+                   "coverage": meta.get("coverage"),
+                   "authoritative": meta.get("authoritative"),
+                   "lookup": {"receipt_id": receipt_id, "issue_ref": None, "lane_id": None}}
+            if meta.get("error"):
+                out["error"] = meta["error"]
+            return out
         if str(rec.get("state") or "OPEN").upper() != "OPEN":
             failure = {"code": "already_terminal", "field": "receipt_id",
                        "message": "receipt %s is already %s" % (rec.get("receipt_id"), rec.get("state")),
                        "fix": "A resolved decision needs no reminder."}
-            return {"found": True, "refused": True, "reminder": None,
+            return {"found": meta.get("found"), "refused": True, "reminder": None,
                     "receipt_id": rec.get("receipt_id"), "state": rec.get("state"),
+                    "lookup_status": meta.get("lookup_status"),
+                    "coverage": meta.get("coverage"),
+                    "authoritative": meta.get("authoritative"),
                     "exact_failures": [failure], "exact_fix": failure["fix"]}
         if rec.get("superseded_by") or rec.get("stale") is True:
             failure = {"code": "stale_receipt", "field": "receipt_id",
                        "message": "receipt %s is stale or superseded" % rec.get("receipt_id"),
                        "fix": "Remind only against the current OPEN receipt."}
-            return {"found": True, "refused": True, "reminder": None,
+            return {"found": meta.get("found"), "refused": True, "reminder": None,
                     "receipt_id": rec.get("receipt_id"), "state": rec.get("state"),
+                    "lookup_status": meta.get("lookup_status"),
+                    "coverage": meta.get("coverage"),
+                    "authoritative": meta.get("authoritative"),
                     "exact_failures": [failure], "exact_fix": failure["fix"]}
         if not _is_submitted_human_gate_receipt(rec):
             failure = {"code": "ineligible_receipt", "field": "receipt_id",
                        "message": "receipt %s is not a submitted OPEN human-gate brief" % rec.get("receipt_id"),
                        "fix": "Submit a brief first, or omit the reminder."}
-            return {"found": True, "refused": True, "reminder": None,
+            return {"found": meta.get("found"), "refused": True, "reminder": None,
                     "receipt_id": rec.get("receipt_id"), "state": rec.get("state"),
+                    "lookup_status": meta.get("lookup_status"),
+                    "coverage": meta.get("coverage"),
+                    "authoritative": meta.get("authoritative"),
                     "exact_failures": [failure], "exact_fix": failure["fix"]}
     else:
-        matches = store.find(issue_ref=issue_ref, lane_id=lane_id)
+        meta = store.lookup_find(issue_ref=issue_ref, lane_id=lane_id)
+        matches = (list(meta.get("receipts") or [])
+                   if (meta.get("found") is True
+                       or meta.get("lookup_status") == "local_only") else [])
         if not matches:
-            return {"found": False, "refused": False, "reminder": None,
-                    "lookup": {"receipt_id": None, "issue_ref": issue_ref or None,
-                               "lane_id": lane_id or None}}
+            out = {"found": meta.get("found"), "refused": False, "reminder": None,
+                   "lookup_status": meta.get("lookup_status"),
+                   "coverage": meta.get("coverage"),
+                   "authoritative": meta.get("authoritative"),
+                   "lookup": {"receipt_id": None, "issue_ref": issue_ref or None,
+                              "lane_id": lane_id or None}}
+            if meta.get("error"):
+                out["error"] = meta["error"]
+            return out
         rec, err = _select_open_gate_for_reminder(matches)
         if err is not None:
-            out: Dict[str, Any] = {"found": True, "refused": True, "reminder": None,
-                                   "exact_failures": [err], "exact_fix": err["fix"]}
+            out = {"found": meta.get("found"), "refused": True, "reminder": None,
+                   "lookup_status": meta.get("lookup_status"),
+                   "coverage": meta.get("coverage"),
+                   "authoritative": meta.get("authoritative"),
+                   "exact_failures": [err], "exact_fix": err["fix"]}
             if "candidates" in err:
                 out["candidates"] = err["candidates"]
             return out
     assert rec is not None
     brief = rec.get("brief") if isinstance(rec.get("brief"), dict) else rec
     rid = str(rec.get("receipt_id") or receipt_id)
+    found_val = meta.get("found")
+    lookup_extra = {"lookup_status": meta.get("lookup_status"),
+                    "coverage": meta.get("coverage"),
+                    "authoritative": meta.get("authoritative")}
     ux_req = bool(rec.get("ux_prototype_required")
                   or _is_ux_ui_brief(brief, route=str(rec.get("route") or ""),
                                      required_workflow=str(rec.get("required_workflow") or ""),
@@ -3662,14 +5115,15 @@ def remind(*, receipt_id: str = "", issue_ref: str = "", lane_id: str = "",
         failures = lint_reminder(message, brief=brief,
                                  require_prototype=ux_req, prototype_shown=effective_proto)
         if failures:
-            return {"found": True, "refused": True, "reminder": None,
+            return {"found": found_val, "refused": True, "reminder": None,
                     "receipt_id": rid, "state": rec.get("state", "OPEN"),
+                    **lookup_extra,
                     "exact_failures": failures,
                     "exact_fix": " ".join(f["fix"] for f in failures),
                     "suggested": suggested, **extra}
-        return {"found": True, "refused": False, "reminder": message,
+        return {"found": found_val, "refused": False, "reminder": message,
                 "receipt_id": rid, "state": rec.get("state", "OPEN"),
-                "validated": True, **extra}
+                **lookup_extra, "validated": True, **extra}
     if ux_req and effective_proto is not True:
         failure = {
             "code": "missing_ux_prototype", "field": "prototype_shown",
@@ -3677,12 +5131,14 @@ def remind(*, receipt_id: str = "", issue_ref: str = "", lane_id: str = "",
             "fix": "Run html_preview at ~390px width then html_render directly in the owning thread "
                    "before asking, then pass prototype_shown=true; preview interactions cannot count as approval.",
         }
-        return {"found": True, "refused": True, "reminder": None,
+        return {"found": found_val, "refused": True, "reminder": None,
                 "receipt_id": rid, "state": rec.get("state", "OPEN"),
+                **lookup_extra,
                 "exact_failures": [failure], "exact_fix": failure["fix"],
                 "suggested": suggested, **extra}
-    return {"found": True, "refused": False, "reminder": suggested,
-            "receipt_id": rid, "state": rec.get("state", "OPEN"), **extra}
+    return {"found": found_val, "refused": False, "reminder": suggested,
+            "receipt_id": rid, "state": rec.get("state", "OPEN"),
+            **lookup_extra, **extra}
 
 
 def submit_brief(brief: Optional[Dict[str, Any]] = None, *,
@@ -3706,14 +5162,23 @@ def submit_brief(brief: Optional[Dict[str, Any]] = None, *,
 
     stage1_receipt = None
     if receipt_id:
-        stage1_receipt = store.get(receipt_id)
+        stage1_lookup = store.lookup(receipt_id)
+        stage1_receipt = (stage1_lookup.get("receipt")
+                          if isinstance(stage1_lookup.get("receipt"), dict) else None)
         if stage1_receipt is None:
             failure = [{
                 "code": "receipt_not_found", "field": "receipt_id",
                 "message": "Stage 1 receipt %r was not found" % receipt_id,
                 "fix": "Call owner_question action=triage first, or omit receipt_id and pass the Stage 1 route.",
             }]
-            return _ax_refusal(failure, receipt_id=receipt_id)
+            out = _ax_refusal(failure, receipt_id=receipt_id)
+            out["lookup_status"] = stage1_lookup.get("lookup_status")
+            out["coverage"] = stage1_lookup.get("coverage")
+            out["authoritative"] = stage1_lookup.get("authoritative")
+            out["found"] = stage1_lookup.get("found")
+            if stage1_lookup.get("error"):
+                out["error"] = stage1_lookup["error"]
+            return out
         if str(stage1_receipt.get("state") or "OPEN").upper() != "OPEN":
             failure = [{
                 "code": "receipt_not_open", "field": "receipt_id",
@@ -3913,8 +5378,23 @@ def submit_brief(brief: Optional[Dict[str, Any]] = None, *,
     })
     if t3_thread_id:
         receipt["t3_thread_id"] = t3_thread_id
+        receipt.setdefault("origin_thread_id", t3_thread_id)
     if persist:
-        store.save(receipt)
+        saved_first = store.save(receipt)
+        if (saved_first.get("persist_status") in ("already_terminal", "already_terminal_local")
+                or str(saved_first.get("state") or receipt.get("state")).upper() != "OPEN"):
+            state_now = saved_first.get("state") or receipt.get("state") or "terminal"
+            failure = [{
+                "code": "receipt_not_open", "field": "receipt_id",
+                "message": "Stage 1 receipt %s is already %s" % (rid, state_now),
+                "fix": "Submit the brief against an OPEN receipt; start a new triage receipt for a new question.",
+            }]
+            out = _ax_refusal(failure, receipt_id=rid)
+            out["state"] = state_now
+            out["lookup_status"] = ("local_only" if saved_first.get("persist_status")
+                                    == "already_terminal_local" else "found")
+            out["receipt"] = saved_first
+            return out
         if hasattr(t3, "set_deadline"):
             try:
                 t3.set_deadline(time.monotonic() + _t3_budget_seconds(
@@ -3928,7 +5408,40 @@ def submit_brief(brief: Optional[Dict[str, Any]] = None, *,
                       "reason": "persist-disabled"}
     receipt["t3_surface"] = t3_surface
     if persist:
-        store.save(receipt)
+        saved_second = store.save(receipt)
+        if (saved_second.get("persist_status") in ("already_terminal", "already_terminal_local")
+                or str(saved_second.get("state") or receipt.get("state")).upper() != "OPEN"):
+            state_now = saved_second.get("state") or receipt.get("state") or "terminal"
+            failure = [{
+                "code": "receipt_not_open", "field": "receipt_id",
+                "message": "Stage 1 receipt %s is already %s" % (rid, state_now),
+                "fix": "Submit the brief against an OPEN receipt; start a new triage receipt for a new question.",
+            }]
+            terminal_rec = (dict(saved_second)
+                            if isinstance(saved_second, dict) else {"receipt_id": rid})
+            terminal_rec.setdefault("receipt_id", rid)
+            tid = str((t3_surface or {}).get("thread_id") or "").strip()
+            if (tid and t3_surface.get("applicable")
+                    and t3_surface.get("pinned") is not False):
+                terminal_rec["t3_unpin_pending"] = True
+                terminal_rec["t3_unpin_pending_threads"] = [tid]
+                surf_term = dict(t3_surface)
+                surf_term.update({"action": "unpin", "thread_id": tid,
+                                  "pinned": True, "remaining_open_gates": []})
+                terminal_rec["t3_surface"] = surf_term
+                try:
+                    stored_term = store.save(terminal_rec)
+                    if isinstance(stored_term, dict) and stored_term.get("state"):
+                        terminal_rec = stored_term
+                except Exception:  # noqa: BLE001
+                    pass
+            out = _ax_refusal(failure, receipt_id=rid)
+            out["state"] = state_now
+            out["lookup_status"] = ("local_only" if saved_second.get("persist_status")
+                                    == "already_terminal_local" else "found")
+            out["receipt"] = terminal_rec
+            out["t3_surface"] = t3_surface
+            return out
     payload = {
         "refused": False,
         "receipt_id": rid,
@@ -3950,6 +5463,9 @@ def submit_brief(brief: Optional[Dict[str, Any]] = None, *,
         "usage": classifier.get("usage") or {},
         "t3_surface": t3_surface,
     }
+    for k in ("persist_status", "persisted_remotely"):
+        if k in receipt:
+            payload[k] = receipt[k]
     if t3_surface.get("error"):
         payload["error"] = t3_surface["error"]
     return payload
@@ -3966,12 +5482,16 @@ def status(*, receipt_id: str = "", issue_ref: str = "", lane_id: str = "",
     """Read receipts by receipt_id/issue_ref/lane_id; transition OPEN -> ANSWERED | WITHDRAWN."""
     store = store or ReceiptStore()
     matches: List[Dict[str, Any]] = []
+    meta: Dict[str, Any] = {}
     if receipt_id:
-        rec = store.get(receipt_id)
-        if rec is not None:
-            matches = [rec]
+        meta = store.lookup(receipt_id)
+        if isinstance(meta.get("receipt"), dict):
+            matches = [meta["receipt"]]
     elif issue_ref or lane_id:
-        matches = store.find(issue_ref=issue_ref, lane_id=lane_id)
+        meta = store.lookup_find(issue_ref=issue_ref, lane_id=lane_id)
+        matches = list(meta.get("receipts") or [])
+        if not matches and isinstance(meta.get("receipt"), dict):
+            matches = [meta["receipt"]]
     else:
         return {
             "found": False,
@@ -3985,15 +5505,25 @@ def status(*, receipt_id: str = "", issue_ref: str = "", lane_id: str = "",
             "exact_fix": "Pass receipt_id, issue_ref, or lane_id.",
         }
 
+    lookup_fields = {
+        "lookup_status": meta.get("lookup_status"),
+        "coverage": meta.get("coverage"),
+        "authoritative": meta.get("authoritative"),
+    }
     if not matches:
-        return {"found": False, "count": 0, "receipt": None, "receipts": [],
-                "lookup": {"receipt_id": receipt_id or None,
-                           "issue_ref": issue_ref or None, "lane_id": lane_id or None}}
+        out = {"found": meta.get("found"), "count": 0, "receipt": None, "receipts": [],
+               "lookup": {"receipt_id": receipt_id or None,
+                          "issue_ref": issue_ref or None, "lane_id": lane_id or None},
+               **lookup_fields}
+        if meta.get("error"):
+            out["error"] = meta["error"]
+        return out
 
     target = matches[0]
     was_submitted_gate = _is_submitted_human_gate_receipt(target)
     prior_surface = target.get("t3_surface") if isinstance(target.get("t3_surface"), dict) else None
     updated = False
+    persist_extra: Dict[str, Any] = {}
     if state:
         new_state = str(state).upper()
         failures: List[Dict[str, Any]] = []
@@ -4007,25 +5537,83 @@ def status(*, receipt_id: str = "", issue_ref: str = "", lane_id: str = "",
                                                                      target.get("state")),
                              "fix": "Only OPEN receipts can transition; read the terminal receipt as-is."})
         if failures:
-            return {"found": True, "count": len(matches), "receipt": target,
-                    "receipts": matches, "updated": False,
-                    "refused": True, "exact_failures": failures,
-                    "exact_fix": " ".join(f["fix"] for f in failures)}
-        now = _now_iso()
-        target.setdefault("transitions", []).append(
-            {"from": "OPEN", "to": new_state, "at": now, **({"note": note} if note else {})})
-        if note:
-            target["resolution_note"] = note
-        target["state"] = new_state
-        target["updated_at"] = now
-        store.save(target)
+            out_fail = {"found": meta.get("found"), "count": len(matches), "receipt": target,
+                        "receipts": matches, "updated": False, **lookup_fields,
+                        "refused": True, "exact_failures": failures,
+                        "exact_fix": " ".join(f["fix"] for f in failures)}
+            if any(f.get("code") == "already_terminal" for f in failures):
+                out_fail["already_terminal"] = True
+            return out_fail
+        tr = store.transition(str(target.get("receipt_id") or ""), new_state, note)
+        if not tr.get("updated"):
+            winner = tr.get("receipt") if isinstance(tr.get("receipt"), dict) else target
+            fail_list = tr.get("exact_failures") or [{
+                "code": "already_terminal", "field": "state",
+                "message": "receipt %s is already %s" % (winner.get("receipt_id"), winner.get("state")),
+                "fix": "Only OPEN receipts can transition; read the terminal receipt as-is."}]
+            out = {"found": meta.get("found"), "count": len(matches), "receipt": winner,
+                   "receipts": matches, "updated": False, **lookup_fields,
+                   "refused": True, "exact_failures": fail_list,
+                   "exact_fix": tr.get("exact_fix") or " ".join(f.get("fix", "") for f in fail_list)}
+            for k in ("lookup_status", "coverage", "authoritative"):
+                if tr.get(k) is not None:
+                    out[k] = tr.get(k)
+            if tr.get("lookup_status") in ("found", "archived") or tr.get("authoritative"):
+                out["found"] = True
+            if tr.get("error"):
+                out["error"] = tr["error"]
+            if any(f.get("code") == "already_terminal" for f in fail_list):
+                out["already_terminal"] = True
+            return out
+        target = tr["receipt"]
         updated = True
+        for k in ("persist_status", "persisted_remotely", "error"):
+            if k in tr:
+                persist_extra[k] = tr[k]
+        for k in ("lookup_status", "coverage", "authoritative"):
+            if tr.get(k) is not None:
+                meta[k] = tr[k]
+        if tr.get("lookup_status") in ("found", "archived") or tr.get("authoritative") is True:
+            meta["found"] = True
+        elif tr.get("persist_status") == "local_only":
+            meta["found"] = None
+        lookup_fields = {
+            "lookup_status": meta.get("lookup_status"),
+            "coverage": meta.get("coverage"),
+            "authoritative": meta.get("authoritative"),
+        }
 
+    found_val = meta.get("found")
     t3_surface: Optional[Dict[str, Any]] = None
     if updated and not was_submitted_gate:
         t3_surface = {"applicable": False, "action": "none", "thread_id": None,
                       "ok": True, "pinned": None, "remaining_open_gates": [],
                       "error": None, "reason": "not-a-submitted-human-gate"}
+    elif updated and store.remote and persist_extra.get("persist_status") == "local_only":
+        # The canonical receipt is still OPEN: never unpin while only the local retry queue
+        # holds the terminal transition (fail closed; the origin host unpins after flush).
+        origin_tid = str(target.get("origin_thread_id") or "").strip()
+        tid = origin_tid or str(target.get("t3_thread_id") or "").strip()
+        if not tid:
+            lane = str(target.get("lane_id") or "").strip()
+            if lane and _looks_like_t3_thread_id(lane):
+                tid = lane
+        t3_surface = {
+            "applicable": bool(tid), "action": "none", "thread_id": tid or None,
+            "ok": False, "pinned": None, "remaining_open_gates": [],
+            "error": "T3_UNPIN_ABSTAINED: transition persisted locally only; canonical receipt "
+                     "is still OPEN",
+            "reason": "transition-local-only-unpin-deferred",
+            "guard_reason": "local-only-transition",
+        }
+        if tid:
+            target["t3_unpin_pending"] = True
+            target["t3_unpin_pending_threads"] = [tid]
+        target["t3_surface"] = t3_surface
+        try:
+            store.save(target)
+        except Exception as exc:  # noqa: BLE001
+            t3_surface["error"] += " (receipt save failed: %s)" % exc
     elif updated:
         client = t3_client if t3_client is not None else T3ThreadClient()
         if hasattr(client, "set_deadline"):
@@ -4036,202 +5624,378 @@ def status(*, receipt_id: str = "", issue_ref: str = "", lane_id: str = "",
                 pass
         ctx = client.context() if hasattr(client, "context") else {}
         env_thread = str((ctx or {}).get("thread_id") or "")
-        thread_id = _receipt_t3_thread_id(target, client=client, env_thread_id=env_thread)
-        all_receipts, store_errors = store.scan()
-        remaining: List[str] = []
-        if store_errors:
-            detail = "; ".join("%s: %s" % (e.get("file"), e.get("error"))
-                               for e in store_errors[:3])
-            t3_surface = {
-                "applicable": bool(thread_id), "action": "none", "thread_id": thread_id,
-                "ok": False, "pinned": None, "remaining_open_gates": [],
-                "error": "T3_UNPIN_FAILED: receipt store unreadable — cannot confirm no other "
-                         "OPEN gate remains (%s)" % detail,
-                "reason": "receipt-store-unreadable"}
-            pending_threads: List[str] = []
-            if thread_id and _needs_unpin_check(
-                    target, is_target=True, prior_surface=prior_surface,
-                    target=target, thread_id=thread_id, client=client):
-                pending_threads.append(thread_id)
-            for rec in all_receipts:
-                if rec.get("receipt_id") == target.get("receipt_id"):
-                    continue
-                surf = rec.get("t3_surface")
-                if not isinstance(surf, dict):
-                    continue
-                if surf.get("action") == "unpin":
-                    continue
-                rec_tid = str(rec.get("t3_thread_id") or surf.get("thread_id") or "").strip()
-                if not rec_tid:
-                    continue
-                same_lane = bool(target.get("lane_id") and rec.get("lane_id")
-                                 and str(rec.get("lane_id")) == str(target.get("lane_id")))
-                if not same_lane and not (thread_id and rec_tid == thread_id):
-                    continue
-                if not _needs_unpin_check(
-                        rec, is_target=False, prior_surface=None,
-                        target=target, thread_id=rec_tid, client=client):
-                    continue
-                if rec_tid not in pending_threads:
-                    pending_threads.append(rec_tid)
-            if pending_threads:
-                target["t3_unpin_pending"] = True
-                target["t3_unpin_pending_threads"] = pending_threads
-                target["t3_surface"] = t3_surface
-                try:
-                    store.save(target)
-                except Exception as exc:  # noqa: BLE001
-                    t3_surface["error"] += " (receipt save failed: %s)" % exc
+        origin_host = str(target.get("origin_host") or "").strip()
+        origin_tid = str(target.get("origin_thread_id") or "").strip()
+        if store.remote and origin_host and origin_host != store.host:
+            thread_id = origin_tid or str(target.get("t3_thread_id") or "").strip()
         else:
-            for rec in all_receipts:
-                if rec.get("receipt_id") == target.get("receipt_id"):
-                    continue
-                if not _is_submitted_human_gate_receipt(rec):
-                    continue
-                same_lane = bool(target.get("lane_id") and rec.get("lane_id")
-                                 and str(rec.get("lane_id")) == str(target.get("lane_id")))
-                other_tid = str(rec.get("t3_thread_id") or "").strip()
-                if not other_tid and thread_id:
-                    other_lane = str(rec.get("lane_id") or "").strip()
-                    if other_lane == thread_id:
-                        other_tid = thread_id
-                    elif other_lane:
-                        other_tid = _receipt_t3_thread_id(
-                            rec, client=client, env_thread_id=env_thread) or ""
-                same_thread = bool(thread_id and other_tid == thread_id)
-                if same_lane or same_thread:
-                    remaining.append(rec.get("receipt_id"))
-            if remaining:
-                saved_pin = (prior_surface.get("pinned") if isinstance(prior_surface, dict)
-                             else True)
-                if (saved_pin is False and thread_id and isinstance(prior_surface, dict)
-                        and (prior_surface.get("native_action_required")
-                             or prior_surface.get("ok") is False)):
-                    live_pinned, _err = client.thread_pinned(thread_id)
-                    if live_pinned is True:
-                        saved_pin = True
-                    elif live_pinned is None and prior_surface.get("native_action_required"):
-                        saved_pin = None
-                t3_surface = {"applicable": bool(thread_id), "action": "keep_pinned",
-                              "thread_id": thread_id, "ok": True, "pinned": saved_pin,
-                              "remaining_open_gates": remaining, "error": None}
-                target.pop("t3_unpin_pending", None)
+            thread_id = _receipt_t3_thread_id(target, client=client, env_thread_id=env_thread)
+
+        if not thread_id and not origin_tid:
+            all_receipts, serrors = store.scan()
+            remaining_lane: List[str] = []
+            if not serrors:
+                for rec in all_receipts:
+                    if rec.get("receipt_id") == target.get("receipt_id"):
+                        continue
+                    if not _is_submitted_human_gate_receipt(rec):
+                        continue
+                    rec_host = str(rec.get("origin_host") or "").strip()
+                    if store.remote and rec_host and rec_host != store.host:
+                        continue
+                    same_lane = bool(target.get("lane_id") and rec.get("lane_id")
+                                     and str(rec.get("lane_id")) == str(target.get("lane_id")))
+                    if same_lane:
+                        remaining_lane.append(str(rec.get("receipt_id") or ""))
+            if serrors:
+                detail = "; ".join("%s: %s" % (e.get("file"), e.get("error"))
+                                   for e in serrors[:3])
+                t3_surface = {
+                    "applicable": False, "action": "none", "thread_id": None,
+                    "ok": False, "pinned": None, "remaining_open_gates": [],
+                    "error": "T3_UNPIN_FAILED: receipt store unreadable — cannot confirm no other "
+                             "OPEN gate remains (%s)" % detail,
+                    "reason": "receipt-store-unreadable"}
+            elif remaining_lane:
+                saved_pin = (prior_surface.get("pinned") if isinstance(prior_surface, dict) else True)
+                t3_surface = {"applicable": False, "action": "keep_pinned", "thread_id": None,
+                              "ok": True, "pinned": saved_pin,
+                              "remaining_open_gates": remaining_lane, "error": None}
+            else:
+                t3_surface = {"applicable": False, "action": "none", "thread_id": None,
+                              "ok": True, "pinned": None, "remaining_open_gates": [],
+                              "error": None, "reason": "no-t3-thread"}
+            target["t3_surface"] = t3_surface
+            try:
+                store.save(target)
+            except Exception as exc:  # noqa: BLE001
+                t3_surface["error"] = "receipt save failed: %s" % exc
+        else:
+            guard = store.last_open_guard(target, thread_id=thread_id or origin_tid or "")
+            if guard.get("kind") == "foreign":
+                otid = origin_tid or str(target.get("t3_thread_id") or "") or thread_id
+                t3_surface = {"applicable": bool(otid), "action": "none", "thread_id": otid,
+                              "ok": True, "pinned": None, "remaining_open_gates": [],
+                              "error": None, "reason": "foreign-host-origin-unpin-pending"}
+                if otid:
+                    target["t3_unpin_pending"] = True
+                    target["t3_unpin_pending_threads"] = [otid]
                 target["t3_surface"] = t3_surface
                 try:
                     store.save(target)
                 except Exception as exc:  # noqa: BLE001
                     t3_surface["error"] = "receipt save failed: %s" % exc
-            else:
-                threads_to_unpin: List[str] = []
-                if thread_id and _needs_unpin_check(
-                        target, is_target=True, prior_surface=prior_surface,
-                        target=target, thread_id=thread_id, client=client):
-                    threads_to_unpin.append(thread_id)
-                for rec in all_receipts:
-                    if rec.get("receipt_id") == target.get("receipt_id"):
-                        continue
-                    surf = rec.get("t3_surface")
-                    if not isinstance(surf, dict):
-                        continue
-                    if surf.get("action") == "unpin":
-                        continue
-                    same_lane = bool(target.get("lane_id") and rec.get("lane_id")
-                                     and str(rec.get("lane_id")) == str(target.get("lane_id")))
-                    rec_tid = str(rec.get("t3_thread_id") or surf.get("thread_id") or "").strip()
-                    if not rec_tid:
-                        continue
-                    if not same_lane and not (thread_id and rec_tid == thread_id):
-                        continue
-                    if not _needs_unpin_check(
-                            rec, is_target=False, prior_surface=None,
-                            target=target, thread_id=rec_tid, client=client):
-                        continue
-                    if rec_tid not in threads_to_unpin:
-                        threads_to_unpin.append(rec_tid)
-                if not threads_to_unpin:
-                    had_native = bool(isinstance(prior_surface, dict)
-                                      and prior_surface.get("native_action_required"))
-                    t3_surface = {
-                        "applicable": bool(thread_id), "action": "none", "thread_id": thread_id,
-                        "ok": True, "pinned": False, "remaining_open_gates": [], "error": None,
-                        "reason": ("confirmed-unpinned" if had_native
-                                   else ("submit-surface-did-not-pin" if thread_id else "no-t3-thread"))}
-                    if had_native:
-                        target.pop("t3_unpin_pending", None)
-                        target.pop("t3_unpin_pending_threads", None)
-                        target["t3_surface"] = t3_surface
-                        try:
-                            store.save(target)
-                        except Exception as exc:  # noqa: BLE001
-                            t3_surface["error"] = "receipt save failed: %s" % exc
-                else:
-                    surface = {
-                        "applicable": True, "action": "unpin", "thread_id": threads_to_unpin[0],
-                        "threads": threads_to_unpin, "ok": True, "pinned": False,
-                        "remaining_open_gates": [], "error": None}
-                    failed_threads: List[str] = []
-                    errors: List[str] = []
-                    if not _t3_write_available(client):
-                        still_needed: List[str] = []
-                        for tid in threads_to_unpin:
-                            live_pinned, _err = client.thread_pinned(tid)
-                            if live_pinned is not False:
-                                still_needed.append(tid)
-                        if not still_needed:
-                            surface["native"] = True
-                        else:
-                            failed_threads = still_needed
-                            errors.append(
-                                "T3_NATIVE_ORGANIZER_REQUIRED: no local T3 MCP write connection "
-                                "(T3_MCP_URL / T3_MCP_BEARER_TOKEN missing) — unpin every listed "
-                                "thread with the built-in t3_thread_organize tool and verify "
-                                "pinned=false via t3_thread_list")
-                            surface["native_action_required"] = _native_organizer_required(
-                                still_needed, for_pin=False)
-                    else:
-                        for tid in threads_to_unpin:
-                            try:
-                                client.organize("unpin", tid)
-                                pinned, perr = client.thread_pinned(tid)
-                                if pinned is False:
-                                    continue
-                                failed_threads.append(tid)
-                                errors.append("T3_UNPIN_FAILED: thread %s unpin could not be confirmed (%s)"
-                                              % (tid, perr or "pinned=%r" % (pinned,)))
-                            except Exception as exc:  # noqa: BLE001
-                                failed_threads.append(tid)
-                                errors.append("T3_UNPIN_FAILED: thread %s: %s" % (tid, exc))
-                    if failed_threads:
-                        surface["ok"] = False
-                        surface["pinned"] = True
-                        surface["error"] = "; ".join(errors)
-                        target["t3_unpin_pending"] = True
-                        target["t3_unpin_pending_threads"] = failed_threads
-                    else:
-                        target.pop("t3_unpin_pending", None)
-                        target.pop("t3_unpin_pending_threads", None)
-                    target["t3_surface"] = surface
+            elif not guard.get("allowed"):
+                if guard.get("kind") == "peer-open":
+                    remaining = list(guard.get("remaining") or [])
+                    saved_pin = (prior_surface.get("pinned") if isinstance(prior_surface, dict)
+                                 else True)
+                    if (saved_pin is False and thread_id and isinstance(prior_surface, dict)
+                            and (prior_surface.get("native_action_required")
+                                 or prior_surface.get("ok") is False)):
+                        live_pinned, _err = client.thread_pinned(thread_id)
+                        if live_pinned is True:
+                            saved_pin = True
+                        elif live_pinned is None and prior_surface.get("native_action_required"):
+                            saved_pin = None
+                    t3_surface = {"applicable": bool(thread_id), "action": "keep_pinned",
+                                  "thread_id": thread_id, "ok": True, "pinned": saved_pin,
+                                  "remaining_open_gates": remaining, "error": None}
+                    target.pop("t3_unpin_pending", None)
+                    target["t3_surface"] = t3_surface
                     try:
                         store.save(target)
                     except Exception as exc:  # noqa: BLE001
-                        surface["error"] = ((surface.get("error") or "T3_UNPIN_FAILED: ")
-                                            + " (receipt save failed: %s)" % exc)
-                        if not failed_threads:
+                        t3_surface["error"] = "receipt save failed: %s" % exc
+                else:
+                    reason = str(guard.get("reason") or "abstained")
+                    detail = str(guard.get("detail") or "")
+                    pending_threads: List[str] = []
+                    if thread_id and _needs_unpin_check(
+                            target, is_target=True, prior_surface=prior_surface,
+                            target=target, thread_id=thread_id, client=client):
+                        pending_threads.append(thread_id)
+                    if not pending_threads and thread_id:
+                        pending_threads.append(thread_id)
+                    if reason == "store-unreadable":
+                        t3_surface = {
+                            "applicable": bool(thread_id), "action": "none", "thread_id": thread_id,
+                            "ok": False, "pinned": None, "remaining_open_gates": [],
+                            "error": "T3_UNPIN_FAILED: receipt store unreadable — cannot confirm "
+                                     "no other OPEN gate remains (%s)" % detail,
+                            "reason": "receipt-store-unreadable", "guard_reason": reason}
+                    else:
+                        t3_surface = {
+                            "applicable": bool(thread_id), "action": "none", "thread_id": thread_id,
+                            "ok": False,
+                            "pinned": True if reason in ("remote-unreadable", "retry-queue-corrupt",
+                                                         "retry-entry-unscoped") else None,
+                            "remaining_open_gates": [],
+                            "error": "T3_UNPIN_ABSTAINED: %s%s"
+                                     % (reason, (" — " + detail) if detail else ""),
+                            "reason": "last-open-guard-abstained", "guard_reason": reason}
+                    if pending_threads:
+                        target["t3_unpin_pending"] = True
+                        target["t3_unpin_pending_threads"] = pending_threads
+                    target["t3_surface"] = t3_surface
+                    try:
+                        store.save(target)
+                    except Exception as exc:  # noqa: BLE001
+                        t3_surface["error"] = ((t3_surface.get("error") or "T3_UNPIN_FAILED: ")
+                                               + " (receipt save failed: %s)" % exc)
+            else:
+                all_receipts, store_errors = store.scan()
+                if store_errors:
+                    detail = "; ".join("%s: %s" % (e.get("file"), e.get("error"))
+                                       for e in store_errors[:3])
+                    t3_surface = {
+                        "applicable": bool(thread_id), "action": "none", "thread_id": thread_id,
+                        "ok": False, "pinned": None, "remaining_open_gates": [],
+                        "error": "T3_UNPIN_FAILED: receipt store unreadable — cannot confirm no other "
+                                 "OPEN gate remains (%s)" % detail,
+                        "reason": "receipt-store-unreadable"}
+                    pending_threads = [thread_id] if thread_id else []
+                    if pending_threads:
+                        target["t3_unpin_pending"] = True
+                        target["t3_unpin_pending_threads"] = pending_threads
+                    target["t3_surface"] = t3_surface
+                    try:
+                        store.save(target)
+                    except Exception as exc:  # noqa: BLE001
+                        t3_surface["error"] += " (receipt save failed: %s)" % exc
+                else:
+                    threads_to_unpin: List[str] = []
+                    if thread_id and _needs_unpin_check(
+                            target, is_target=True, prior_surface=prior_surface,
+                            target=target, thread_id=thread_id, client=client):
+                        threads_to_unpin.append(thread_id)
+                    for rec in all_receipts:
+                        if rec.get("receipt_id") == target.get("receipt_id"):
+                            continue
+                        rec_host = str(rec.get("origin_host") or "").strip()
+                        if store.remote and rec_host and rec_host != store.host:
+                            continue
+                        surf = rec.get("t3_surface")
+                        if not isinstance(surf, dict):
+                            continue
+                        if surf.get("action") == "unpin":
+                            continue
+                        same_lane = bool(target.get("lane_id") and rec.get("lane_id")
+                                         and str(rec.get("lane_id")) == str(target.get("lane_id")))
+                        rec_tid = str(rec.get("t3_thread_id") or surf.get("thread_id") or "").strip()
+                        if not rec_tid:
+                            continue
+                        if not same_lane and not (thread_id and rec_tid == thread_id):
+                            continue
+                        if not _needs_unpin_check(
+                                rec, is_target=False, prior_surface=None,
+                                target=target, thread_id=rec_tid, client=client):
+                            continue
+                        if rec_tid not in threads_to_unpin:
+                            threads_to_unpin.append(rec_tid)
+                    if not threads_to_unpin:
+                        had_native = bool(isinstance(prior_surface, dict)
+                                          and prior_surface.get("native_action_required"))
+                        t3_surface = {
+                            "applicable": bool(thread_id), "action": "none", "thread_id": thread_id,
+                            "ok": True, "pinned": False, "remaining_open_gates": [], "error": None,
+                            "reason": ("confirmed-unpinned" if had_native
+                                       else ("submit-surface-did-not-pin" if thread_id
+                                             else "no-t3-thread"))}
+                        if had_native:
+                            target.pop("t3_unpin_pending", None)
+                            target.pop("t3_unpin_pending_threads", None)
+                            target["t3_surface"] = t3_surface
+                            try:
+                                store.save(target)
+                            except Exception as exc:  # noqa: BLE001
+                                t3_surface["error"] = "receipt save failed: %s" % exc
+                    else:
+                        surface = {
+                            "applicable": True, "action": "unpin", "thread_id": threads_to_unpin[0],
+                            "threads": threads_to_unpin, "ok": True, "pinned": False,
+                            "remaining_open_gates": [], "error": None}
+                        failed_threads: List[str] = []
+                        errors: List[str] = []
+                        if not _t3_write_available(client):
+                            still_needed: List[str] = []
+                            for tid in threads_to_unpin:
+                                live_pinned, _err = client.thread_pinned(tid)
+                                if live_pinned is not False:
+                                    still_needed.append(tid)
+                            if not still_needed:
+                                surface["native"] = True
+                            else:
+                                failed_threads = still_needed
+                                errors.append(
+                                    "T3_NATIVE_ORGANIZER_REQUIRED: no local T3 MCP write connection "
+                                    "(T3_MCP_URL / T3_MCP_BEARER_TOKEN missing) — unpin every listed "
+                                    "thread with the built-in t3_thread_organize tool and verify "
+                                    "pinned=false via t3_thread_list")
+                                surface["native_action_required"] = _native_organizer_required(
+                                    still_needed, for_pin=False)
+                        else:
+                            for tid in threads_to_unpin:
+                                try:
+                                    client.organize("unpin", tid)
+                                    pinned, perr = client.thread_pinned(tid)
+                                    if pinned is False:
+                                        continue
+                                    failed_threads.append(tid)
+                                    errors.append("T3_UNPIN_FAILED: thread %s unpin could not be "
+                                                  "confirmed (%s)" % (tid, perr or "pinned=%r" % (pinned,)))
+                                except Exception as exc:  # noqa: BLE001
+                                    failed_threads.append(tid)
+                                    errors.append("T3_UNPIN_FAILED: thread %s: %s" % (tid, exc))
+                        if failed_threads:
                             surface["ok"] = False
                             surface["pinned"] = True
-                    t3_surface = surface
+                            surface["error"] = "; ".join(errors)
+                            target["t3_unpin_pending"] = True
+                            target["t3_unpin_pending_threads"] = failed_threads
+                        else:
+                            target.pop("t3_unpin_pending", None)
+                            target.pop("t3_unpin_pending_threads", None)
+                        target["t3_surface"] = surface
+                        try:
+                            store.save(target)
+                        except Exception as exc:  # noqa: BLE001
+                            surface["error"] = ((surface.get("error") or "T3_UNPIN_FAILED: ")
+                                                + " (receipt save failed: %s)" % exc)
+                            if not failed_threads:
+                                surface["ok"] = False
+                                surface["pinned"] = True
+                        t3_surface = surface
 
+    payload = {
+        "found": found_val, "count": len(matches), "receipt": target, "receipts": matches,
+        **lookup_fields, **persist_extra,
+    }
     if len(matches) == 1:
-        payload = {"found": True, "count": 1, "receipt": target, "receipts": matches,
-                   "updated": updated, "refused": False}
+        payload.update({"updated": updated, "refused": False})
     else:
-        payload = {"found": True, "count": len(matches), "receipt": target, "receipts": matches,
-                   "latest": target.get("receipt_id"), "updated": updated, "refused": False}
+        payload.update({"latest": target.get("receipt_id"), "updated": updated,
+                        "refused": False})
     if t3_surface is not None:
         payload["t3_surface"] = t3_surface
         if t3_surface.get("error"):
             payload["error"] = t3_surface["error"]
     return payload
+
+
+def list_open_receipts(*, issue_ref: str = "", pr: str = "",
+                       store: Optional[ReceiptStore] = None) -> Dict[str, Any]:
+    """Read-only wave-2 helper: list OPEN submitted human gates from the canonical store."""
+    store = store or ReceiptStore()
+    recs, errors = store.scan()
+    authoritative = bool(store.remote) and not errors
+    lookup_status = ("canonical" if authoritative else
+                     ("local_only" if not store.remote and not errors else "unmeasured"))
+    pr_s = str(pr or "").strip()
+    pr_core = pr_s.lstrip("#")
+    out_rows: List[Dict[str, Any]] = []
+    if not errors:
+        for rec in recs:
+            if not _is_submitted_human_gate_receipt(rec):
+                continue
+            ref = str(rec.get("issue_ref") or "")
+            if issue_ref and ref != str(issue_ref):
+                continue
+            if pr_s and not (ref == pr_s or (pr_core and ref.endswith("#" + pr_core))):
+                continue
+            out_rows.append({
+                "receipt_id": str(rec.get("receipt_id") or ""),
+                "state": str(rec.get("state") or "OPEN"),
+                "origin_host": str(rec.get("origin_host") or ""),
+                "t3_thread_id": str(rec.get("t3_thread_id") or ""),
+                "issue_ref": ref,
+                "updated_at": str(rec.get("updated_at") or ""),
+            })
+    if errors:
+        exit_code = 3
+        found: Optional[bool] = None
+    elif out_rows:
+        exit_code = 10
+        found = True
+    elif authoritative:
+        exit_code = 0
+        found = False
+    else:
+        exit_code = 3
+        found = None
+    result: Dict[str, Any] = {
+        "exit_code": exit_code,
+        "found": found,
+        "lookup_status": lookup_status,
+        "coverage": "canonical" if authoritative else lookup_status,
+        "authoritative": authoritative,
+        "count": len(out_rows),
+        "receipts": out_rows,
+    }
+    if errors:
+        result["errors"] = errors
+    return result
+
+
+def _cli_main(argv: Optional[List[str]] = None) -> int:
+    args = list(sys.argv[1:] if argv is None else argv)
+    if args and args[0] == "flush-retries":
+        res = ReceiptStore().flush_retry_queue()
+        print(json.dumps(res, sort_keys=True))
+        return 0 if res.get("ok") else 1
+    if args and args[0] == "compact":
+        older = 30.0
+        i = 1
+        while i < len(args):
+            if args[i] == "--older-than-days" and i + 1 < len(args):
+                older = float(args[i + 1])
+                i += 2
+            elif args[i].startswith("--older-than-days="):
+                older = float(args[i].split("=", 1)[1])
+                i += 1
+            else:
+                sys.stderr.write("unknown argument: %s\n" % args[i])
+                return 2
+        res = ReceiptStore().compact_terminal(older_than_days=older)
+        print(json.dumps(res, sort_keys=True))
+        return 0 if res.get("ok") else 1
+    if not args or args[0] != "list-open":
+        sys.stderr.write("usage: question_triage.py list-open [--issue-ref REF | --pr PR]"
+                         " | flush-retries | compact [--older-than-days N]\n")
+        return 2
+    issue_ref = ""
+    pr = ""
+    i = 1
+    while i < len(args):
+        tok = args[i]
+        if tok == "--issue-ref" and i + 1 < len(args):
+            issue_ref = args[i + 1]
+            i += 2
+        elif tok.startswith("--issue-ref="):
+            issue_ref = tok.split("=", 1)[1]
+            i += 1
+        elif tok == "--pr" and i + 1 < len(args):
+            pr = args[i + 1]
+            i += 2
+        elif tok.startswith("--pr="):
+            pr = tok.split("=", 1)[1]
+            i += 1
+        else:
+            sys.stderr.write("unknown argument: %s\n" % tok)
+            return 2
+    if issue_ref and pr:
+        sys.stderr.write("--issue-ref and --pr are mutually exclusive\n")
+        return 2
+    result = list_open_receipts(issue_ref=issue_ref, pr=pr)
+    print(json.dumps(result, sort_keys=True))
+    return int(result.get("exit_code") or 0)
+
+
+list_open = list_open_receipts
+
+
+if __name__ == "__main__":
+    raise SystemExit(_cli_main())
 
 
 __all__ = [
@@ -4247,6 +6011,6 @@ __all__ = [
     "evaluate_research_substance", "extract_tortoise_decision_ids",
     "is_unbriefed_tortoise_decision_text", "audit_unbriefed_tortoise_decisions",
     "route_answers", "triage", "lint_brief", "format_brief", "reminder_text", "lint_reminder", "remind",
-    "submit_brief", "status",
+    "submit_brief", "status", "list_open_receipts", "list_open",
     "T3SurfaceError", "T3ThreadClient", "audit_open_human_gates", "open_human_gate_receipts",
 ]

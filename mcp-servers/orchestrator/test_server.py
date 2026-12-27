@@ -3728,3 +3728,28 @@ def test_S26_tools_list_compact_frame_within_12kib_and_why_human_supported(env, 
     assert is_err is True and ref["refused"] is True and ref["return_to_agent"] is True, ref
     assert ref["next_action"] == "research_and_resubmit"
     assert ref["human_gate_preserved"] is True
+
+
+def test_S22_owner_question_drains_retry_queue_before_mutating_actions(env, monkeypatch, tmp_path):
+    mod = env[0]
+    receipts = _owner_env(monkeypatch, tmp_path)
+    remote = tmp_path / "oq-server-drain.git"
+    subprocess.run(["git", "init", "--bare", "-q", str(remote)], check=True)
+    monkeypatch.setenv("ORCH_QUESTION_RECEIPT_REMOTE", str(remote))
+    monkeypatch.setenv("GIT_ALLOW_PROTOCOL", "file")
+    rdir = receipts / "_retry"
+    rdir.mkdir(parents=True, exist_ok=True)
+    (rdir / "r-srv-drain.json").write_text(json.dumps({
+        "receipt_id": "r-srv-drain", "op": "create", "attempts": 0,
+        "receipt": {"receipt_id": "r-srv-drain", "state": "OPEN",
+                    "issue_ref": "agent-infra#4983", "human_gate": False,
+                    "origin_host": "host-a", "origin_thread_id": "mcp:drain"},
+    }), encoding="utf-8")
+    is_err, payload = call(mod, "owner_question", {
+        "action": "triage", "question": "Should I continue with the next step?",
+    })
+    assert is_err is False, payload
+    assert not (rdir / "r-srv-drain.json").exists()
+    refs = subprocess.check_output(["git", "ls-remote", str(remote)]).decode("utf-8")
+    assert "refs/owner-questions/r-srv-drain" in refs
+    assert "refs/owner-questions-meta/tombstones" in refs

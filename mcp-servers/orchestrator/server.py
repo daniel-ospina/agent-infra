@@ -3648,6 +3648,12 @@ def _owner_question(mods: Modules, args: Dict[str, Any],
         return True, {"error": "UNMEASURED(question_triage + %s: %s)"
                       % (type(exc).__name__, exc)}
     try:
+        if action in ("triage", "submit_brief") or (action == "status" and args.get("state")):
+            try:
+                if qt.ReceiptStore().remote:
+                    qt.ReceiptStore().flush_retry_queue()
+            except Exception:  # noqa: BLE001
+                pass
         if action == "triage":
             payload = qt.triage(
                 question=args.get("question") or "",
