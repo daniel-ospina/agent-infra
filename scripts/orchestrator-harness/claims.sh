@@ -1963,9 +1963,15 @@ claim_key_renew() {
   esac
   if [ "$ttl" -gt "$max" ] 2>/dev/null; then ttl="$max"; fi
   ref="$CLAIM_NS/$key"
-  cur="$(_git ls-remote origin "$ref" 2>/dev/null | awk '{print $1}')"
+  local _lr_out _lr_rc
+  _lr_out="$(_git ls-remote origin "$ref" 2>/dev/null)"; _lr_rc=$?
+  if [ "$_lr_rc" -ne 0 ]; then
+    CLAIM_RESULT="cannot renew — $ref is UNREADABLE (git ls-remote exited $_lr_rc) — NOT renewed; the claim keeps its current term"
+    echo "$CLAIM_RESULT"; return 2
+  fi
+  cur="$(printf '%s\n' "$_lr_out" | awk '{print $1}')"
   if [ -z "$cur" ]; then
-    CLAIM_RESULT="cannot read $ref (absent or network?) — NOT renewed; the claim keeps its current term"
+    CLAIM_RESULT="renewal refused — $ref is absent (no claim ref on origin) — NOT renewed"
     echo "$CLAIM_RESULT"; return 2
   fi
   if [ "$cur" != "$own" ]; then

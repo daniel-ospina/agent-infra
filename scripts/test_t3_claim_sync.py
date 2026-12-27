@@ -279,6 +279,8 @@ def test_extract_keys_uses_explicit_structured_metadata_only():
     assert "issue-5002" in sync.extract_keys({"branch": "fix/5002abc"})
     assert sync.extract_keys({"branch": "fix/1234567890123"}) == []
     assert "pr-5002" in sync.extract_keys({"branch": "pr-5002"})
+    # A GitHub-style issue object's internal database `id` is not an issue number.
+    assert sync.extract_keys({"issue": {"id": 1234567890, "number": 4995}}) == ["issue-4995"]
 
 
 def test_show_fallback_preserves_list_pr_metadata_and_show_failure_is_fail_closed(tmp_path):
@@ -661,3 +663,46 @@ def test_claim_repo_is_invocation_checkout_even_after_worktree_removed(tmp_path)
     assert rc2 == 0, (out2, err2)
     assert _refs(origin) == {}, out2
     assert json.loads(state.read_text())["claims"] == {}
+
+
+def test_release_retries_same_owner_newer_generation_then_drops_state(tmp_path):
+    origin, _head, boxa, _boxb = _fleet(tmp_path)
+    t3 = _write_fake_t3(tmp_path)
+    row = {"threadId": THREAD_ID, "settled": False, "title": "#4995",
+           "branch": "fix/4995", "archived": False, "worktreePath": str(boxa)}
+    fx = _fixture(tmp_path, t3, [row])
+    state = tmp_path / "state.json"
+    rc, out, err = _sync(boxa, state, t3, fx)
+    assert rc == 0, (out, err)
+    old_commit = json.loads(state.read_text())["claims"][THREAD_ID]["issue-4995"]["commit"]
+    # The interactive agent renews the adopted claim (same owner) -> state's commit is stale.
+    rrc, rout = _claim_cli("__mcp-claim-renew", boxa, "issue-4995", old_commit, THREAD_ID, 120,
+                           host="boxa", state_dir=tmp_path / "sa")
+    assert rrc == 0 and rout.get("rc") == "0", (rrc, rout)
+    newest = _refs(origin)["refs/claims/issue-4995"]
+    assert newest != old_commit
+    fx.write_text(json.dumps({"list": [dict(row, settled=True)]}))
+    rc2, out2, err2 = _sync(boxa, state, t3, fx)
+    assert rc2 == 0, (out2, err2)
+    assert _refs(origin) == {}, out2
+    assert json.loads(state.read_text())["claims"] == {}
+
+
+def test_active_thread_reacquires_when_tracked_ref_disappears(tmp_path):
+    origin, _head, boxa, _boxb = _fleet(tmp_path)
+    t3 = _write_fake_t3(tmp_path)
+    row = {"threadId": THREAD_ID, "settled": False, "title": "#4995",
+           "branch": "fix/4995", "archived": False, "worktreePath": str(boxa)}
+    fx = _fixture(tmp_path, t3, [row])
+    state = tmp_path / "state.json"
+    rc, out, err = _sync(boxa, state, t3, fx)
+    assert rc == 0, (out, err)
+    ref = "refs/claims/issue-4995"
+    old_sha = _refs(origin)[ref]
+    _git(["update-ref", "-d", ref], origin)
+    rc2, out2, err2 = _sync(boxa, state, t3, fx)
+    assert rc2 == 0, (out2, err2)
+    assert out2["errors"] == [], out2
+    assert out2["acquired"] and out2["acquired"][0]["key"] == "issue-4995", out2
+    assert ref in _refs(origin) and _refs(origin)[ref] != old_sha
+    assert json.loads(state.read_text())["claims"][THREAD_ID]["issue-4995"]["commit"] == _refs(origin)[ref]

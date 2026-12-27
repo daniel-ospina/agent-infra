@@ -190,7 +190,7 @@ def _issue_numbers_from(value: Any) -> List[int]:
         return out
     if isinstance(value, dict):
         out = []
-        for k in ("number", "issueNumber", "issue_number", "id"):
+        for k in ("number", "issueNumber", "issue_number"):
             n = _parse_positive_int(value.get(k))
             if n is not None:
                 out.append(n)
@@ -498,32 +498,57 @@ def _sync_locked(args: argparse.Namespace, state_path: str) -> Tuple[int, Dict[s
         stored_repo = rec.get("repo") or repo
         owner = rec.get("owner") or ""
         owner_host = _owner_host(owner)
-        owner_id = tid
-        fields, err = _claim_cli(claims_sh, "release", stored_repo, key, owner_id,
-                                 commit=rec.get("commit", ""), owner_host=owner_host)
-        if fields is None:
-            out["errors"].append("%s %s: %s" % (tid, key, err))
+        commit = rec.get("commit", "")
+        for attempt in (0, 1):
+            fields, err = _claim_cli(claims_sh, "release", stored_repo, key, tid,
+                                     commit=commit, owner_host=owner_host or None)
+            if fields is None:
+                out["errors"].append("%s %s: %s" % (tid, key, err))
+                had_error = True
+                return False
+            rc = fields.get("rc", "")
+            result = fields.get("result", "")
+            if rc == "0":
+                out["released"].append({"thread_id": tid, "key": key,
+                                        "ref": fields.get("ref", rec.get("ref", "")),
+                                        "owner": fields.get("owner", owner)})
+                return True
+            if rc == "2" and " is absent" in result.lower():
+                return True
+            if rc == "1" and _is_fence_refusal(result):
+                if attempt == 1:
+                    # The ref moved again after adopting the newer generation; keep the
+                    # updated record so the next tick retries instead of dropping ownership.
+                    out["skipped"].append({"thread_id": tid, "key": key,
+                                           "reason": "release-fenced-retry", "result": result})
+                    had_error = True
+                    return False
+                # A same-owner newer generation (the interactive agent called claim.renew,
+                # or a prior tick crashed after renew before saving state) looks like a
+                # commit fence mismatch. Re-check the holder: adopt it and retry fenced
+                # release; only drop state when it is a different owner / absent.
+                afields, aerr = _claim_cli(claims_sh, "adopt", stored_repo, key, tid,
+                                          owner_host=owner_host or None)
+                if afields is not None and afields.get("rc") == "0":
+                    commit = afields.get("commit", "") or commit
+                    owner = afields.get("owner", owner) or owner
+                    owner_host = _owner_host(owner)
+                    until = afields.get("until", "")
+                    rec["commit"] = commit
+                    rec["owner"] = owner
+                    rec["lease_until"] = int(until) if until.isdigit() else rec.get("lease_until")
+                    continue
+                if afields is not None and afields.get("rc") == "1":
+                    out["skipped"].append({"thread_id": tid, "key": key,
+                                           "reason": "release-fenced", "result": result})
+                    return True
+                out["errors"].append("%s %s: release fence re-check failed: %s" % (
+                    tid, key, aerr or (afields or {}).get("result", "")))
+                had_error = True
+                return False
+            out["errors"].append("%s %s: release rc=%s %s" % (tid, key, rc, result))
             had_error = True
             return False
-        rc = fields.get("rc", "")
-        if rc == "0":
-            out["released"].append({"thread_id": tid, "key": key,
-                                    "ref": fields.get("ref", rec.get("ref", "")),
-                                    "owner": fields.get("owner", owner)})
-            return True
-        result = fields.get("result", "")
-        if rc == "1" and _is_fence_refusal(result):
-            # Fence refused: the ref is no longer this thread's commit (expired,
-            # reclaimed, or already released). Drop local ownership without
-            # touching whoever holds it now.
-            out["skipped"].append({"thread_id": tid, "key": key, "reason": "release-fenced",
-                                   "result": result})
-            return True
-        if rc == "2" and " is absent" in result.lower():
-            return True
-        out["errors"].append("%s %s: release rc=%s %s" % (
-            tid, key, rc, fields.get("result", "")))
-        had_error = True
         return False
 
     def acquire_one(tid: str, key: str, target_repo: str) -> None:
@@ -584,6 +609,14 @@ def _sync_locked(args: argparse.Namespace, state_path: str) -> Tuple[int, Dict[s
             return
         rc = fields.get("rc", "")
         result = fields.get("result", "")
+        if rc == "2" and " is absent" in result.lower():
+            # The tracked ref vanished (agent released it, a crash between release and
+            # state save, or an external prune): drop the stale token and re-acquire.
+            claims.get(tid, {}).pop(key, None)
+            out["skipped"].append({"thread_id": tid, "key": key, "reason": "renew-absent",
+                                   "result": result})
+            acquire_one(tid, key, stored_repo)
+            return
         if rc == "0":
             rec2 = _claim_record(fields, stored_repo, rec.get("project") or repo)
             rec2["owner"] = rec2.get("owner") or owner
