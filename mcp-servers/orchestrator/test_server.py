@@ -3753,3 +3753,22 @@ def test_S22_owner_question_drains_retry_queue_before_mutating_actions(env, monk
     refs = subprocess.check_output(["git", "ls-remote", str(remote)]).decode("utf-8")
     assert "refs/owner-questions/r-srv-drain" in refs
     assert "refs/owner-questions-meta/tombstones" in refs
+
+
+def test_S22_owner_question_wave2_metadata_fields_passthrough(env, monkeypatch, tmp_path):
+    mod = env[0]
+    receipts = _owner_env(monkeypatch, tmp_path)
+    monkeypatch.setenv("GIT_ALLOW_PROTOCOL", "file")
+    is_err, payload = call(mod, "owner_question", {
+        "action": "triage", "question": "Should I continue with the next step?",
+        "issue_ref": "agent-infra#4983", "repo": "example/agent",
+        "pr_number": 42, "t3_thread_id": "mcp:wave2-srv",
+    })
+    assert is_err is False, payload
+    rid = payload["receipt_id"]
+    rec = json.loads((receipts / (rid + ".json")).read_text(encoding="utf-8"))
+    assert rec["repo"] == "example/agent" and rec["pr_number"] == 42
+    assert rec["t3_thread_id"] == "mcp:wave2-srv"
+    assert rec["origin_thread_id"] == "mcp:wave2-srv"
+    assert rec["origin_host"]
+    assert "reply_delivered_at" in rec and "reply_delivery_target" in rec

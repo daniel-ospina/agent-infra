@@ -101,11 +101,25 @@ git remote is canonical:
 - **Retry drain & maintenance.** `owner_question` mutating calls and `audit_open_human_gates()`
   best-effort drain the local `_retry/` queue when a shared remote is configured (bounded by
   `retry_max_attempts`; exhausted entries stay inspectable in `_retry/`). CLI subcommands:
-  `flush-retries` and `compact [--older-than-days N]`.
+  `migrate-local`, `flush-retries` and `compact [--older-than-days N]`.
+- **Rollout migration (`migrate-local`).** `ReceiptStore.migrate_local_receipts()` / CLI
+  `migrate-local` idempotently imports pre-existing local receipts into
+  `ORCH_QUESTION_RECEIPT_REMOTE`: canonical terminal wins over stale local `OPEN`, a local
+  terminal answer is imported over canonical `OPEN`, and unpushable receipts remain in `_retry/`
+  and stay visible on `list-open`/`status` (as unmeasured, never `not_found`). Migration never
+  touches T3 alerts/pins.
+- **Wave-2 metadata & reply delivery.** Receipt JSON preserves `origin_host`, `origin_thread_id`,
+  `t3_thread_id`, `repo`, `issue_ref`, `pr_number`, and idempotent reply-delivery tracking
+  (`reply_delivered_at`, `reply_delivery_target`) across create/save/transition/migration/archive.
+  `ReceiptStore.mark_reply_delivered()` records the first delivery marker only; later calls
+  report `already_delivered`. `list-open` rows expose the same issue/PR/reply metadata for pause
+  dispatch by issue/PR.
 - **Read-only helper / CLI (wave 2).**
-  `python3 mcp-servers/orchestrator/question_triage.py list-open [--issue-ref REF | --pr PR]` prints
-  structured JSON (`receipt_id`, `state`, `origin_host`, `t3_thread_id`, `issue_ref`, `updated_at`)
-  and exits `0` (none/ok), `10` (open gate(s) found), or `3` (unmeasured/unreadable).
+  `python3 mcp-servers/orchestrator/question_triage.py list-open [--issue-ref REF | --pr PR] [--repo REPO]` prints
+  structured JSON (`receipt_id`, `state`, `origin_host`, `t3_thread_id`, `issue_ref`, `repo`,
+  `pr_number`, `reply_delivered_at`, `reply_delivery_target`, `updated_at`)
+  and exits `0` (none/ok), `10` (open gate(s) found), or `3` (unmeasured/unreadable; rows are
+  still listed when local/retry receipts are visible during rollout).
 
 ## Lane-first surfacing in T3 Code (`#4951`)
 

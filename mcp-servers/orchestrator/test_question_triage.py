@@ -3944,3 +3944,250 @@ def test_4983_review_r10_shared_no_thread_branch_filters_foreign_sibling(tmp_pat
     assert res["t3_surface"]["reason"] == "no-t3-thread", res["t3_surface"]
     assert res["t3_surface"]["remaining_open_gates"] == []
     assert client.calls == []
+
+
+def _write_local_receipt(root, rec):
+    root.mkdir(parents=True, exist_ok=True)
+    (root / (rec["receipt_id"] + ".json")).write_text(
+        json.dumps(rec, indent=2, sort_keys=True), encoding="utf-8")
+
+
+def _synthetic_local_receipt(rid, state="OPEN", **extra):
+    rec = {
+        "receipt_id": rid,
+        "state": state,
+        "created_at": "2026-12-20T00:00:00Z",
+        "updated_at": "2026-12-20T00:01:00Z",
+        "transitions": [{"from": None, "to": "OPEN", "at": "2026-12-20T00:00:00Z"}],
+        "human_gate": True,
+        "brief_submitted": True,
+        "brief_text": "synthetic rollout brief",
+        "issue_ref": "example/agent#4983",
+        "repo": "example/agent",
+        "pr_number": 42,
+        "t3_thread_id": "mcp:" + rid,
+        "reply_delivery_target": "",
+        "custom_rollout_field": "keep-me",
+    }
+    rec.update(extra)
+    return rec
+
+
+def test_4983_migrate_local_receipts_rollout_terminal_idempotent_and_cli(tmp_path, monkeypatch):
+    remote = _git_remote(tmp_path, "remote-rollout.git")
+    old_root = tmp_path / "old-local-cache"
+    _write_local_receipt(old_root, _synthetic_local_receipt("r-rollout-open",
+                                                            reply_delivered_at=None))
+    # Canonical terminal must win over a stale local OPEN.
+    remote_store = _remote_store(tmp_path, remote, host="host-a", root="cache-rollout-remote")
+    _open_gate(remote_store, "r-rollout-terminal",
+               origin_thread_id="mcp:r-rollout-terminal", issue_ref="example/agent#1")
+    assert remote_store.transition("r-rollout-terminal", "ANSWERED", "remote answered")["updated"]
+    _write_local_receipt(old_root, _synthetic_local_receipt("r-rollout-terminal"))
+    # Local terminal over canonical OPEN should be imported (not lost).
+    _open_gate(remote_store, "r-rollout-local-answer",
+               origin_thread_id="mcp:r-rollout-local-answer", issue_ref="example/agent#2")
+    _write_local_receipt(old_root, _synthetic_local_receipt(
+        "r-rollout-local-answer", state="ANSWERED",
+        resolution_note="answered while offline",
+        transitions=[{"from": None, "to": "OPEN", "at": "2026-12-20T00:00:00Z"},
+                     {"from": "OPEN", "to": "ANSWERED", "at": "2026-12-20T00:00:30Z"}]))
+
+    # Migration must never create T3 alerts/pins.
+    monkeypatch.setattr(qt, "_surface_submit_brief_t3",
+                        lambda *a, **k: (_ for _ in ()).throw(AssertionError("no T3 alert/pin")))
+    store = qt.ReceiptStore(root=str(old_root), remote=remote, host="host-a")
+    res = store.migrate_local_receipts()
+    assert res["ok"] is True and res["errors"] == [], res
+    assert res["migrated"] == ["r-rollout-open"], res
+    assert res["updated"] == ["r-rollout-local-answer"], res
+    assert any(s["receipt_id"] == "r-rollout-terminal"
+               and s["reason"] == "remote_terminal_wins" for s in res["skipped"]), res
+    assert res["queued"] == []
+
+    reader = _remote_store(tmp_path, remote, host="host-b", root="cache-rollout-reader")
+    open_rec = reader.lookup("r-rollout-open")
+    assert open_rec["found"] is True and open_rec["receipt"]["state"] == "OPEN"
+    rr = open_rec["receipt"]
+    assert rr["origin_host"] == "host-a"
+    assert rr["origin_thread_id"] == "mcp:r-rollout-open"
+    assert rr["t3_thread_id"] == "mcp:r-rollout-open"
+    assert rr["repo"] == "example/agent" and rr["issue_ref"] == "example/agent#4983"
+    assert rr["pr_number"] == 42
+    assert rr["custom_rollout_field"] == "keep-me"
+    assert "reply_delivered_at" in rr and rr["reply_delivery_target"] == ""
+    assert reader.lookup("r-rollout-terminal")["receipt"]["state"] == "ANSWERED"
+    assert json.loads((old_root / "r-rollout-terminal.json").read_text(
+        encoding="utf-8"))["state"] == "ANSWERED"
+    local_ans = reader.lookup("r-rollout-local-answer")
+    assert local_ans["found"] is True and local_ans["receipt"]["state"] == "ANSWERED"
+    assert local_ans["receipt"]["resolution_note"] == "answered while offline"
+
+    epoch_before = json.loads(_git_show(remote, qt.TOMBSTONE_REF, "tombstones.json"))["epoch"]
+    res2 = store.migrate_local_receipts()
+    assert res2["ok"] is True and res2["migrated"] == [] and res2["updated"] == []
+    assert res2["queued"] == [] and res2["errors"] == []
+    epoch_after = json.loads(_git_show(remote, qt.TOMBSTONE_REF, "tombstones.json"))["epoch"]
+    assert epoch_after == epoch_before
+    refs = _git_ls(remote)
+    assert sum(1 for r in refs if r == "refs/owner-questions/r-rollout-open") == 1
+    listed = qt.list_open_receipts(store=reader)
+    assert listed["exit_code"] == 10
+    assert listed["receipts"][0]["receipt_id"] == "r-rollout-open"
+    assert listed["receipts"][0]["repo"] == "example/agent"
+    assert listed["receipts"][0]["pr_number"] == 42
+    filtered = qt.list_open_receipts(store=reader, repo="example/agent", pr_number=42)
+    assert filtered["receipts"][0]["receipt_id"] == "r-rollout-open"
+    assert qt.list_open_receipts(store=reader, repo="other/repo")["receipts"] == []
+    st = qt.status(receipt_id="r-rollout-open", store=reader)
+    assert st["found"] is True and st["receipt"]["pr_number"] == 42
+
+    # CLI migrate-local is idempotent on a fresh synthetic local root.
+    remote2 = _git_remote(tmp_path, "remote-rollout-cli.git")
+    root2 = tmp_path / "old-local-cli"
+    _write_local_receipt(root2, _synthetic_local_receipt("r-rollout-cli"))
+    env = os.environ.copy()
+    env.update({"ORCH_QUESTION_RECEIPT_REMOTE": remote2,
+                "ORCH_QUESTION_RECEIPT_DIR": str(root2),
+                "GIT_ALLOW_PROTOCOL": "file"})
+    for key in ("ORCH_QUESTION_RECEIPT_HOST", "ORCH_HOST_NAME"):
+        env.pop(key, None)
+    p1 = subprocess.run([sys.executable, _MOD_PATH, "migrate-local"],
+                        capture_output=True, text=True, env=env)
+    assert p1.returncode == 0, p1.stderr
+    d1 = json.loads(p1.stdout)
+    assert d1["migrated"] == ["r-rollout-cli"] and d1["queued"] == []
+    assert "refs/owner-questions/r-rollout-cli" in _git_ls(remote2)
+    ep1 = json.loads(_git_show(remote2, qt.TOMBSTONE_REF, "tombstones.json"))["epoch"]
+    p2 = subprocess.run([sys.executable, _MOD_PATH, "migrate-local"],
+                        capture_output=True, text=True, env=env)
+    assert p2.returncode == 0
+    d2 = json.loads(p2.stdout)
+    assert d2["migrated"] == [] and d2["skipped"]
+    ep2 = json.loads(_git_show(remote2, qt.TOMBSTONE_REF, "tombstones.json"))["epoch"]
+    assert ep2 == ep1
+
+
+def test_4983_migrate_local_receipts_offline_queues_visible_and_abstains(tmp_path):
+    old_root = tmp_path / "old-local-offline"
+    rec = _synthetic_local_receipt(
+        "r-rollout-offline", repo="example/agent", pr_number=77,
+        reply_delivered_at="2026-12-20T01:00:00Z",
+        reply_delivery_target="pi-cell-2:mcp:r-rollout-offline")
+    _write_local_receipt(old_root, rec)
+    offline = qt.ReceiptStore(root=str(old_root),
+                              remote=str(tmp_path / "unreachable-rollout.git"),
+                              host="host-a")
+    res = offline.migrate_local_receipts()
+    assert res["ok"] is True and res["complete"] is False, res
+    assert res["migrated"] == [] and res["queued"] == ["r-rollout-offline"], res
+    retry = old_root / "_retry" / "r-rollout-offline.json"
+    assert retry.is_file()
+    payload = json.loads(retry.read_text(encoding="utf-8"))
+    assert payload["receipt"]["repo"] == "example/agent"
+    assert payload["receipt"]["pr_number"] == 77
+    assert payload["receipt"]["reply_delivered_at"] == "2026-12-20T01:00:00Z"
+    assert payload["receipt"]["reply_delivery_target"] == "pi-cell-2:mcp:r-rollout-offline"
+
+    lk = offline.lookup("r-rollout-offline")
+    assert lk["found"] is None and lk["lookup_status"] == "unmeasured"
+    assert lk["receipt"]["receipt_id"] == "r-rollout-offline"
+    st = qt.status(receipt_id="r-rollout-offline", store=offline)
+    assert st["found"] is None and st["lookup_status"] == "unmeasured"
+    assert st["receipt"]["receipt_id"] == "r-rollout-offline"
+    listed = qt.list_open_receipts(store=offline)
+    assert listed["exit_code"] == 3 and listed["authoritative"] is False
+    assert [row["receipt_id"] for row in listed["receipts"]] == ["r-rollout-offline"]
+    assert listed["receipts"][0]["reply_delivered_at"] == "2026-12-20T01:00:00Z"
+
+    # Remote unconfigured abstains without pretending the receipt was migrated.
+    local_only = qt.ReceiptStore(root=str(tmp_path / "local-only-rollout"), remote="",
+                                 host="host-a")
+    _write_local_receipt(tmp_path / "local-only-rollout",
+                         _synthetic_local_receipt("r-local-only"))
+    res_local = local_only.migrate_local_receipts()
+    assert res_local["ok"] is False and res_local["remote"] is False
+    assert "remote not configured" in res_local.get("error", "")
+
+    # Once the remote is reachable, the queued receipt flushes exactly once.
+    remote = _git_remote(tmp_path, "remote-rollout-flush.git")
+    online = qt.ReceiptStore(root=str(old_root), remote=remote, host="host-a")
+    fl = online.flush_retry_queue()
+    assert "r-rollout-offline" in fl["flushed"], fl
+    assert not retry.exists()
+    canon = online.lookup("r-rollout-offline")
+    assert canon["found"] is True and canon["receipt"]["pr_number"] == 77
+    assert canon["receipt"]["reply_delivery_target"] == "pi-cell-2:mcp:r-rollout-offline"
+
+
+def test_4983_wave2_metadata_reply_delivery_and_submit_brief_preserved(tmp_path):
+    remote = _git_remote(tmp_path, "remote-wave2-meta.git")
+    store = _remote_store(tmp_path, remote, host="host-a", root="cache-wave2-meta")
+    rec = store.create({
+        "receipt_id": "r-wave2", "state": "OPEN",
+        "repo": "example/agent", "issue_ref": "agent-infra#4983", "pr_number": 42,
+        "t3_thread_id": "mcp:wave2", "origin_thread_id": "mcp:wave2",
+        "human_gate": True, "brief_submitted": True, "brief_text": "synthetic brief",
+    })
+    assert rec["persisted_remotely"] is True
+    canon = store.lookup("r-wave2")["receipt"]
+    assert canon["origin_host"] == "host-a"
+    assert canon["t3_thread_id"] == "mcp:wave2"
+    assert canon["repo"] == "example/agent" and canon["pr_number"] == 42
+    assert canon["reply_delivered_at"] is None and canon["reply_delivery_target"] == ""
+
+    # A partial save must not drop Wave-2 metadata from the canonical receipt.
+    saved = store.save({"receipt_id": "r-wave2", "state": "OPEN",
+                        "resolution_note": "partial metadata update"})
+    assert saved["persisted_remotely"] is True
+    canon2 = store.lookup("r-wave2")["receipt"]
+    assert canon2["repo"] == "example/agent" and canon2["pr_number"] == 42
+    assert canon2["t3_thread_id"] == "mcp:wave2" and canon2["origin_host"] == "host-a"
+    assert canon2["resolution_note"] == "partial metadata update"
+
+    first = store.mark_reply_delivered("r-wave2", target="pi-cell-2:mcp:wave2",
+                                       delivered_at="2026-12-20T02:00:00Z")
+    assert first["delivered"] is True and first["already_delivered"] is False
+    second = store.mark_reply_delivered("r-wave2", target="other-target",
+                                        delivered_at="2026-12-20T03:00:00Z")
+    assert second["delivered"] is False and second["already_delivered"] is True
+    assert second["reply_delivered_at"] == "2026-12-20T02:00:00Z"
+    assert second["reply_delivery_target"] == "pi-cell-2:mcp:wave2"
+    canon3 = store.lookup("r-wave2")["receipt"]
+    assert canon3["reply_delivered_at"] == "2026-12-20T02:00:00Z"
+    assert canon3["reply_delivery_target"] == "pi-cell-2:mcp:wave2"
+
+    # A stale copy without the delivery marker must not erase it.
+    stale = dict(canon3)
+    stale.pop("reply_delivered_at", None)
+    stale.pop("reply_delivery_target", None)
+    stale["resolution_note"] = "stale save after delivery"
+    store.save(stale)
+    canon4 = store.lookup("r-wave2")["receipt"]
+    assert canon4["reply_delivered_at"] == "2026-12-20T02:00:00Z"
+    assert canon4["reply_delivery_target"] == "pi-cell-2:mcp:wave2"
+
+    # Transition + compaction preserve metadata and delivery tracking.
+    assert store.transition("r-wave2", "ANSWERED", "synthetic answer")["updated"] is True
+    tr_rec = store.lookup("r-wave2")["receipt"]
+    assert tr_rec["repo"] == "example/agent" and tr_rec["pr_number"] == 42
+    assert tr_rec["reply_delivered_at"] == "2026-12-20T02:00:00Z"
+    cmp = store.compact_terminal(30, now=time.time() + 100000 * 86400)
+    assert cmp["ok"] is True and "r-wave2" in cmp["compacted"]
+    arch = store.lookup("r-wave2")
+    assert arch["lookup_status"] == "archived"
+    assert arch["receipt"]["repo"] == "example/agent"
+    assert arch["receipt"]["reply_delivery_target"] == "pi-cell-2:mcp:wave2"
+
+    # submit_brief preserves repo/pr_number/t3_thread_id metadata on its receipt.
+    client = _FakeT3Client(thread_id="mcp:wave2-submit", pinned=False, mcp_configured=False)
+    sub = qt.submit_brief(_t3_valid_brief(), route="HUMAN_APPROVAL",
+                          issue_ref="agent-infra#4983", lane_id="lane-wave2",
+                          repo="example/agent", pr_number=88,
+                          store=store, t3_client=client, prototype_shown=True)
+    assert sub["refused"] is False, sub
+    sub_rec = store.lookup(sub["receipt_id"])["receipt"]
+    assert sub_rec["repo"] == "example/agent" and sub_rec["pr_number"] == 88
+    assert sub_rec["t3_thread_id"] == "mcp:wave2-submit"
+    assert sub_rec["origin_thread_id"] == "mcp:wave2-submit"
+    assert sub_rec["origin_host"] == "host-a"
