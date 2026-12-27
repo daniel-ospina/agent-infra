@@ -4452,3 +4452,82 @@ def test_4993_list_open_repo_filter_keeps_empty_repo_receipts(tmp_path):
     assert listed["receipts"][0]["repo"] == ""
     other = qt.list_open_receipts(store=zero, pr="4993", repo="daniel-ospina/tortoise")
     assert other["receipts"] == []
+
+
+def _git_batch_refs(tmp_path, remote_name="remote-batch.git", count=3):
+    remote = _git_remote(tmp_path, remote_name)
+    refs, contents = [], []
+    for i in range(count):
+        ref = "refs/owner-questions/r-batch-%d" % i
+        data = ('{"receipt_id":"r-batch-%d","state":"OPEN"}' % i).encode("utf-8")
+        _git_push_file(remote, ref, "receipt.json", data)
+        refs.append(ref)
+        contents.append(data)
+    mapping, err = qt._git_ls_remote(remote, ["refs/owner-questions/*"])
+    assert err is None, err
+    specs = [(ref, mapping[ref], "receipt.json") for ref in refs]
+    return remote, refs, contents, specs
+
+
+def test_4993_git_fetch_files_batches_refspecs_into_one_fetch(tmp_path, monkeypatch):
+    remote, refs, contents, specs = _git_batch_refs(tmp_path, count=3)
+    real = qt._run_git
+    fetch_calls = []
+
+    def spy(args, **kw):
+        if args and args[0] == "fetch":
+            fetch_calls.append(list(args))
+        return real(args, **kw)
+
+    monkeypatch.setattr(qt, "_run_git", spy)
+    files = qt._git_fetch_files(str(tmp_path / "cache"), remote, specs)
+    assert len(fetch_calls) == 1, fetch_calls
+    assert all(("+%s:refs/oq-read/" % ref) in " ".join(fetch_calls[0]) for ref in refs)
+    for ref, data in zip(refs, contents):
+        assert files[ref] == data
+
+    # Chunking keeps each batch <= GIT_FETCH_BATCH_SIZE (2 here for 3 refs -> 2 fetches).
+    fetch_calls.clear()
+    monkeypatch.setattr(qt, "GIT_FETCH_BATCH_SIZE", 2)
+    files2 = qt._git_fetch_files(str(tmp_path / "cache2"), remote, specs)
+    assert len(fetch_calls) == 2, fetch_calls
+    assert all(files2[ref] == data for ref, data in zip(refs, contents))
+
+
+def test_4993_git_fetch_files_preserves_ref_moved(tmp_path):
+    remote, refs, _contents, specs = _git_batch_refs(tmp_path, count=1)
+    stale = "0" * 40
+    with pytest.raises(qt._RefMoved):
+        qt._git_fetch_files(str(tmp_path / "cache-stale"), remote,
+                            [(refs[0], stale, "receipt.json")])
+
+
+def test_4993_git_fetch_files_batch_failure_falls_back_per_ref(tmp_path, monkeypatch):
+    remote, refs, contents, specs = _git_batch_refs(tmp_path, count=2)
+    real = qt._run_git
+    fetch_calls = []
+
+    def fail_batches(args, **kw):
+        if args and args[0] == "fetch":
+            fetch_calls.append(list(args))
+            if sum(1 for a in args if a.startswith("+")) > 1:
+                return 128, b"", b"batch refused"
+        return real(args, **kw)
+
+    monkeypatch.setattr(qt, "_run_git", fail_batches)
+    files = qt._git_fetch_files(str(tmp_path / "cache-fb"), remote, specs)
+    assert len(fetch_calls) == 3, fetch_calls  # 1 failed batch + 2 per-ref fallbacks
+    assert all(files[ref] == data for ref, data in zip(refs, contents))
+
+    # Per-ref failure keeps the exact _GitOpError attribution when the ref did not move.
+    monkeypatch.setattr(qt, "_ref_moved", lambda remote_, ref, sha: False)
+
+    def fail_one(args, **kw):
+        if args and args[0] == "fetch" and any("+%s:" % refs[0] in a for a in args):
+            return 128, b"", b"denied"
+        return real(args, **kw)
+
+    monkeypatch.setattr(qt, "_run_git", fail_one)
+    with pytest.raises(qt._GitOpError) as exc_info:
+        qt._git_fetch_files(str(tmp_path / "cache-err"), remote, specs)
+    assert "git fetch %s failed: denied" % refs[0] in str(exc_info.value)
