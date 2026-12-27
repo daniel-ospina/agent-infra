@@ -131,6 +131,8 @@ def _write_fake_t3(tmp_path):
         "        print(fx['list_raw']); sys.exit(0)\n"
         "    print(json.dumps(fx.get('list', []))); sys.exit(0)\n"
         "if len(args) >= 4 and args[:2] == ['thread', 'show'] and args[3] == '--json':\n"
+        "    if os.getcwd() != os.environ.get('FAKE_T3_PROJECT'):\n"
+        "        sys.stderr.write(\"No T3 Code project matches '.'. Pass a project id or a path inside a project.\\n\"); sys.exit(1)\n"
         "    rc = int(fx.get('show_rc', 0))\n"
         "    if rc:\n"
         "        sys.stderr.write(fx.get('show_err', 'show failed') + '\\n'); sys.exit(rc)\n"
@@ -606,3 +608,56 @@ def test_old_repo_release_failure_does_not_overwrite_old_token(tmp_path):
     rec = json.loads(state.read_text())["claims"][THREAD_ID]["issue-4995"]
     assert rec["commit"] == old_commit
     assert any(x.get("reason") == "old-repo-release-pending" for x in out["skipped"]), out
+
+
+def test_sync_adopts_same_owner_immediate_claim_and_releases_on_settle(tmp_path):
+    origin, _head, boxa, _boxb = _fleet(tmp_path)
+    t3 = _write_fake_t3(tmp_path)
+    row = {"threadId": THREAD_ID, "settled": False, "title": "#4995",
+           "branch": "fix/4995", "archived": False, "worktreePath": str(boxa)}
+    fx = _fixture(tmp_path, t3, [row])
+    # The interactive agent already claimed immediately via the MCP/CLI path with the SAME owner.
+    rc, out = _claim_cli("__mcp-claim-acquire", boxa, "issue-4995", THREAD_ID, 120,
+                         host="boxa", state_dir=tmp_path / "sa")
+    assert rc == 0 and out.get("rc") == "0", (rc, out)
+    ref = "refs/claims/issue-4995"
+    immediate_sha = _refs(origin)[ref]
+    assert _owner_of(origin, ref) == "boxa:t3:" + THREAD_ID
+    state = tmp_path / "state.json"
+    rc2, out2, err2 = _sync(boxa, state, t3, fx)
+    assert rc2 == 0, (out2, err2)
+    assert [x["key"] for x in out2["adopted"]] == ["issue-4995"], out2
+    assert json.loads(state.read_text())["claims"][THREAD_ID]["issue-4995"]["commit"] == immediate_sha
+    # Adopted ownership is then renewed normally and released fenced on settle.
+    rc3, out3, err3 = _sync(boxa, state, t3, fx)
+    assert rc3 == 0 and out3["renewed"], (out3, err3)
+    assert _refs(origin)[ref] != immediate_sha
+    fx.write_text(json.dumps({"list": [dict(row, settled=True)]}))
+    rc4, out4, err4 = _sync(boxa, state, t3, fx)
+    assert rc4 == 0, (out4, err4)
+    assert _refs(origin) == {}
+    assert json.loads(state.read_text())["claims"] == {}
+
+
+def test_claim_repo_is_invocation_checkout_even_after_worktree_removed(tmp_path):
+    origin, _head, boxa, _boxb = _fleet(tmp_path)
+    linked = tmp_path / "linked-wt"
+    _git(["worktree", "add", "-q", "-b", "wtbranch", str(linked), "HEAD"], boxa)
+    t3 = _write_fake_t3(tmp_path)
+    row = {"threadId": THREAD_ID, "settled": False, "title": "#4995",
+           "branch": "fix/4995", "archived": False, "worktreePath": str(linked)}
+    fx = _fixture(tmp_path, t3, [row])
+    state = tmp_path / "state.json"
+    rc, out, err = _sync(boxa, state, t3, fx)
+    assert rc == 0, (out, err)
+    ref = "refs/claims/issue-4995"
+    assert ref in _refs(origin)
+    rec = json.loads(state.read_text())["claims"][THREAD_ID]["issue-4995"]
+    assert rec["repo"] == str(boxa), "claims must anchor to the invocation checkout, not worktreePath"
+    _git(["worktree", "remove", "--force", str(linked)], boxa)
+    assert not linked.exists()
+    fx.write_text(json.dumps({"list": [dict(row, settled=True)]}))
+    rc2, out2, err2 = _sync(boxa, state, t3, fx)
+    assert rc2 == 0, (out2, err2)
+    assert _refs(origin) == {}, out2
+    assert json.loads(state.read_text())["claims"] == {}

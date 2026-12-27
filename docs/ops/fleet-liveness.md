@@ -815,7 +815,10 @@ EXPLICIT structured keys — `linkedPullRequest`/`pullRequests` → `pr-<N>` and
 metadata carries a 40-hex head sha, `<N>-<sha12>`; structured `issue`/`issueRef`/`linkedIssue`/
 `linkedIssues` → `issue-<N>`; branch `fix/<N>*`/`feat/<N>*` → `issue-<N>`; branch `pr-<N>` →
 `pr-<N>`; title `#<N>` → `issue-<N>` — and acquires/renews/releases each key as
-`<host>:t3:<thread_id>` through `claims.sh`. State is one local `0600` JSON file (`--state`, default
+`<host>:t3:<thread_id>` through `claims.sh`. If the agent already minted the key itself through
+`claim.acquire` for the same `<host>:t3:<thread_id>`, the publisher adopts that live claim (its
+commit and lease) into state instead of treating it as peer contention, so it is renewed and
+fenced-released normally. State is one local `0600` JSON file (`--state`, default
 `$O/state/t3-claims.json`), so release fences the exact owner and claim commit; each record also
 names its project and a shared state file does not release another project's claims. `settled=true`, `archived=true`, a disappeared
 thread, or a dropped key is released fenced immediately; an unreadable `t3 thread list` (or
@@ -827,10 +830,11 @@ serialized by a state lock. The interactive agent itself can narrow the pre-sync
 `claim.acquire` on `T3CODE_THREAD_ID` immediately (AGENTS.md).
 
 *Stated host boundaries:* the window before a thread first names an issue/PR, or before the first
-sync tick, is unclaimed by construction; the helper is repo-scoped per invocation (using a readable
-`worktreePath` repo when present, else `--repo`) so a multi-repo host runs one tick per repo; and a
-per-head PR key cannot be derived when T3 exposes only a PR number without a head sha (the coarse
-`pr-<N>` key is still minted, and branch `fix/<N>*` still mints `issue-<N>`). A crashed/offline host
+sync tick, is unclaimed by construction; the helper is repo-scoped per invocation (all claims are
+anchored to the invocation's `--repo` checkout, never a disposable `worktreePath`) so a multi-repo
+host runs one tick per repo; and a per-head PR key cannot be derived when T3 exposes only a PR
+number without a head sha (the coarse `pr-<N>` key is still minted, and branch `fix/<N>*` still
+mints `issue-<N>`). A crashed/offline host
 stops renewing, and the bounded TTL lets normal `claims.sh` reclaim on another box.
 `claim_orphan_reason` never treats `<host>:t3:<id>` as a dead local PID while the lease is live.
 

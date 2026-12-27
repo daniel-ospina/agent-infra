@@ -1888,6 +1888,48 @@ claim_pr_release() {
   _claim_release_at "$(claim_pr_ref "${2:-}")" "${3:-}"
 }
 
+# claim_key_adopt <key> <owner> — adopt a live claim whose holder is exactly <owner> (used when
+# an interactive T3 thread already minted it via claim.acquire and the periodic publisher must
+# take over renewal/release state). Sets CLAIM_REF/CLAIM_OWNER/CLAIM_COMMIT/CLAIM_UNTIL; rc=0
+# adopted, rc=1 not ours/absent, rc=2 unreadable.
+claim_key_adopt() {
+  local key="${1:-}" owner="${2:-}" ref out ls_rc cur tmp lease holder until
+  if ! claim_key_valid "$key"; then
+    CLAIM_RESULT="invalid claim key '${key:-}' (expected issue-<N>, pr-<N> or <pr>-<sha12>)"
+    echo "$CLAIM_RESULT"; return 2
+  fi
+  if ! _claim_t3_owner_valid "$owner"; then
+    CLAIM_RESULT="invalid T3 owner '${owner:-}' (expected <host>:t3:<id>)"
+    echo "$CLAIM_RESULT"; return 2
+  fi
+  ref="$CLAIM_NS/$key"
+  out="$(_git ls-remote origin "$ref" 2>/dev/null)"; ls_rc=$?
+  if [ "$ls_rc" -ne 0 ]; then
+    CLAIM_RESULT="adopt: $ref is UNREADABLE (git ls-remote exited $ls_rc)"
+    echo "$CLAIM_RESULT"; return 2
+  fi
+  cur="$(printf '%s\n' "$out" | awk '{print $1}')"
+  if [ -z "$cur" ]; then
+    CLAIM_RESULT="adopt: $ref is absent"
+    echo "$CLAIM_RESULT"; return 1
+  fi
+  tmp="$CLAIM_TMP_NS/adopt-$RANDOM$$"
+  if ! _git fetch -q origin "+$ref:$tmp" 2>/dev/null; then
+    _git update-ref -d "$tmp" 2>/dev/null
+    CLAIM_RESULT="adopt: cannot fetch $ref to verify its holder"
+    echo "$CLAIM_RESULT"; return 2
+  fi
+  lease="$(_lease_of "$tmp")"; _git update-ref -d "$tmp" 2>/dev/null
+  holder="${lease%%$'\t'*}"; until="${lease##*$'\t'*}"
+  if [ "${holder:-}" != "$owner" ]; then
+    CLAIM_RESULT="adopt refused — $ref is held by ${holder:-?}, not $owner"
+    echo "$CLAIM_RESULT"; return 1
+  fi
+  CLAIM_REF="$ref"; CLAIM_OWNER="$owner"; CLAIM_COMMIT="$cur"; CLAIM_UNTIL="$until"
+  CLAIM_RESULT="adopted $ref owner=$owner lease_until=$until"
+  echo "$CLAIM_RESULT"; return 0
+}
+
 # claim_key_renew <key> <own-commit> <owner> [ttl] — fenced renewal with EXACT owner + commit fencing.
 # Fetches the current tip/lease, refuses unless the tip is <own-commit> AND the lease holder is
 # exactly <owner>, then moves the ref with `--force-with-lease=<ref>:<own-commit>` to a fresh term.
@@ -2928,7 +2970,7 @@ _claims_cli_main() {
   local verb="${1:-}" repo="" key="" owner_id="" owner="" ttl="" own="" rc=2
   shift 2>/dev/null || true
   case "$verb" in
-    __mcp-claim-acquire|__mcp-claim-renew|__mcp-claim-release) ;;
+    __mcp-claim-acquire|__mcp-claim-adopt|__mcp-claim-renew|__mcp-claim-release) ;;
     *) printf 'rc=2\nresult=unknown claims CLI verb\n'; return 0 ;;
   esac
   repo="${1:-}"; key="${2:-}"
@@ -2943,6 +2985,15 @@ _claims_cli_main() {
         _claims_cli_emit 2 "invalid T3 owner id '${owner_id:-}' (expected [A-Za-z0-9._:-]{1,200})"; return 0
       fi
       claim_key_acquire "$key" "$ttl" "$owner" >/dev/null 2>&1
+      rc=$?
+      _claims_cli_emit "$rc" "${CLAIM_RESULT:-}"
+      ;;
+    __mcp-claim-adopt)
+      owner_id="${3:-}"
+      if ! owner="$(claim_t3_owner "$owner_id")"; then
+        _claims_cli_emit 2 "invalid T3 owner id '${owner_id:-}' (expected [A-Za-z0-9._:-]{1,200})"; return 0
+      fi
+      claim_key_adopt "$key" "$owner" >/dev/null 2>&1
       rc=$?
       _claims_cli_emit "$rc" "${CLAIM_RESULT:-}"
       ;;

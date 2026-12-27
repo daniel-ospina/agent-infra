@@ -54,10 +54,11 @@ contacts a Mac or opens a cell->Mac channel.
 
 STATED HOST BOUNDARY
 --------------------
-* One target repo per invocation (`--repo`; default `$CLAIM_REPO`/`$REPO`/cwd).
-  A thread whose worktree belongs to a different repo uses the `worktreePath` repo
-  when it is a readable git worktree, else the invocation's repo; hosts with
-  several distinct repos should run one invocation per repo.
+* One target repo per invocation (`--repo`; default `$CLAIM_REPO`/`$REPO`/cwd). The
+  `t3 thread list`/`show` calls run in that checkout as cwd, and all claims are
+  anchored there — never to a disposable `worktreePath`, which may be removed
+  before settle. Hosts with several distinct repos run one invocation per repo
+  against a shared state file (records carry their project).
 * The window before a thread first names an issue/PR, or before the first sync
   tick, is unclaimed by construction. An interactive thread can close that window
   immediately with the MCP `claim.acquire` tool guided by AGENTS.md; the sync
@@ -284,9 +285,10 @@ def read_t3_list(t3_bin: str, project: str,
     return out, ""
 
 
-def read_t3_show(t3_bin: str, thread_id: str, timeout: float = 30.0) -> Tuple[Optional[Dict[str, Any]], str]:
+def read_t3_show(t3_bin: str, thread_id: str, project: str,
+                 timeout: float = 30.0) -> Tuple[Optional[Dict[str, Any]], str]:
     try:
-        proc = subprocess.run([t3_bin, "thread", "show", thread_id, "--json"],
+        proc = subprocess.run([t3_bin, "thread", "show", thread_id, "--json"], cwd=project,
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
                               timeout=timeout, check=False)
     except (OSError, subprocess.TimeoutExpired) as exc:
@@ -336,28 +338,16 @@ def resolve_claims_sh(explicit: str, repo: str) -> str:
     return ""
 
 
-def _resolve_thread_repo(thread: Dict[str, Any], default_repo: str) -> str:
-    wt = thread.get("worktreePath")
-    if isinstance(wt, str) and wt and os.path.isdir(wt):
-        try:
-            p = subprocess.run(["git", "-C", wt, "rev-parse", "--is-inside-work-tree"],
-                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-                               timeout=10, check=False)
-            if p.returncode == 0 and (p.stdout or "").strip() == "true":
-                return os.path.abspath(wt)
-        except (OSError, subprocess.TimeoutExpired):
-            pass
-    return default_repo
-
-
 def _claim_cli(claims_sh: str, verb: str, repo: str, key: str, owner_id: str,
                commit: str = "", ttl: Optional[int] = None,
                owner_host: Optional[str] = None) -> Tuple[Optional[Dict[str, str]], str]:
-    verb_arg = {"acquire": "__mcp-claim-acquire", "renew": "__mcp-claim-renew",
-                "release": "__mcp-claim-release"}[verb]
+    verb_arg = {"acquire": "__mcp-claim-acquire", "adopt": "__mcp-claim-adopt",
+                "renew": "__mcp-claim-renew", "release": "__mcp-claim-release"}[verb]
     argv = ["bash", claims_sh, verb_arg, repo, key]
     if verb == "acquire":
         argv += [owner_id, "" if ttl is None else str(ttl)]
+    elif verb == "adopt":
+        argv += [owner_id]
     elif verb == "renew":
         argv += [commit, owner_id, "" if ttl is None else str(ttl)]
     else:
@@ -464,8 +454,8 @@ def sync(args: argparse.Namespace) -> Tuple[int, Dict[str, Any]]:
             return 2, {
                 "measured_at": _now(), "repo": args.repo or "", "state": state_path,
                 "readable": False, "threads_seen": 0, "active_threads": 0,
-                "acquired": [], "renewed": [], "released": [], "skipped": [],
-                "errors": [lerr],
+                "acquired": [], "adopted": [], "renewed": [], "released": [],
+                "skipped": [], "errors": [lerr],
             }
         return _sync_locked(args, state_path)
 
@@ -482,8 +472,8 @@ def _sync_locked(args: argparse.Namespace, state_path: str) -> Tuple[int, Dict[s
     claims_sh = resolve_claims_sh(args.claims_sh or "", repo)
     out: Dict[str, Any] = {
         "measured_at": t0, "repo": repo, "state": state_path, "readable": False,
-        "threads_seen": 0, "active_threads": 0, "acquired": [], "renewed": [],
-        "released": [], "skipped": [], "errors": [],
+        "threads_seen": 0, "active_threads": 0, "acquired": [], "adopted": [],
+        "renewed": [], "released": [], "skipped": [], "errors": [],
     }
     if not claims_sh:
         out["errors"].append("claims.sh not found — refusing to run")
@@ -552,6 +542,29 @@ def _sync_locked(args: argparse.Namespace, state_path: str) -> Tuple[int, Dict[s
                                     "owner": rec["owner"], "commit": rec["commit"],
                                     "ref": rec["ref"], "lease_until": rec["lease_until"]})
         elif rc == "1" and _is_held_refusal(result):
+            # If the holder is this exact T3 thread (`<host>:t3:<tid>`), the thread
+            # minted it immediately via claim.acquire; adopt that live commit into
+            # state so this helper renews and fenced-releases it instead of treating
+            # it as a peer. Keep the holder's own host name for later fenced ops.
+            hm = re.search(r"\bheld by (\S+)", result or "")
+            holder = hm.group(1) if hm else ""
+            if holder.endswith(":t3:" + tid):
+                holder_host = holder.split(":t3:", 1)[0]
+                afields, aerr = _claim_cli(claims_sh, "adopt", target_repo, key, tid,
+                                           owner_host=holder_host or None)
+                if afields is not None and afields.get("rc") == "0":
+                    rec = _claim_record(afields, target_repo, repo)
+                    claims.setdefault(tid, {})[key] = rec
+                    out["adopted"].append({"thread_id": tid, "key": key,
+                                           "repo": target_repo, "owner": rec["owner"],
+                                           "commit": rec["commit"], "ref": rec["ref"],
+                                           "lease_until": rec["lease_until"]})
+                    return
+                if afields is None or afields.get("rc") not in ("0", "1"):
+                    out["errors"].append("%s %s: adopt failed: %s" % (
+                        tid, key, aerr or (afields or {}).get("result", "")))
+                    had_error = True
+                    return
             out["skipped"].append({"thread_id": tid, "key": key, "reason": "held",
                                    "result": result})
         else:
@@ -605,7 +618,7 @@ def _sync_locked(args: argparse.Namespace, state_path: str) -> Tuple[int, Dict[s
         if settled is not True and archived is not True and (
                 not isinstance(merged.get("branch"), str)
                 or not isinstance(merged.get("archived"), bool)):
-            show, err = read_t3_show(args.t3_bin, tid)
+            show, err = read_t3_show(args.t3_bin, tid, repo)
             if show is None:
                 out["errors"].append(err)
                 had_error = True
@@ -626,7 +639,10 @@ def _sync_locked(args: argparse.Namespace, state_path: str) -> Tuple[int, Dict[s
             stored = {}
         claims[tid] = stored
 
-        target_repo = _resolve_thread_repo(merged, repo)
+        # Claims are always anchored to the invocation's target checkout, never to
+        # `worktreePath`: a linked worktree is disposable, and a stored claim repo
+        # pointing at a removed worktree makes every later renew/release unreadable.
+        target_repo = repo
         desired = extract_keys(merged) if active else []
 
         # Release claims that are no longer desired or belong to a different repo.
@@ -711,10 +727,11 @@ def main(argv: Optional[List[str]] = None) -> int:
     if args.json:
         print(json.dumps(payload, sort_keys=True, indent=2))
     else:
-        print("t3_claim_sync: repo=%s threads=%d active=%d acquired=%d renewed=%d released=%d skipped=%d errors=%d"
+        print("t3_claim_sync: repo=%s threads=%d active=%d acquired=%d adopted=%d renewed=%d released=%d skipped=%d errors=%d"
               % (payload["repo"], payload["threads_seen"], payload["active_threads"],
-                 len(payload["acquired"]), len(payload["renewed"]),
-                 len(payload["released"]), len(payload["skipped"]), len(payload["errors"])))
+                 len(payload["acquired"]), len(payload.get("adopted", [])),
+                 len(payload["renewed"]), len(payload["released"]),
+                 len(payload["skipped"]), len(payload["errors"])))
         for e in payload["errors"]:
             print("  ERROR: %s" % e, file=sys.stderr)
     return rc
