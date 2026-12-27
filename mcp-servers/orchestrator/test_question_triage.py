@@ -3743,12 +3743,32 @@ def test_4983_review_r7_foreign_same_lane_receipt_not_unpinned(tmp_path):
                               "t3_surface": {"applicable": True, "action": "keep_pinned",
                                              "thread_id": "mcp:foreign2", "pinned": True}})
     assert foreign["persist_status"] == "persisted"
-    audit_client = _FakeT3Client(thread_id="mcp:own2", pinned=True)
-    audit_client.pinned = True
+    class _PerThreadClient:
+        def __init__(self, state):
+            self.state = dict(state)
+            self.calls = []
+
+        def context(self):
+            return {"thread_id": "", "in_t3_thread": False,
+                    "mcp_configured": True, "mcp_url": "http://127.0.0.1:3773/mcp"}
+
+        def organize(self, action, thread_id=None):
+            self.calls.append((action, thread_id))
+            if action == "unpin":
+                self.state[thread_id] = False
+            return {}
+
+        def thread_pinned(self, tid):
+            if tid not in self.state:
+                return None, "missing"
+            return self.state[tid], None
+
+    audit_client = _PerThreadClient({"mcp:own2": True, "mcp:foreign2": True})
     audit = qt.audit_open_human_gates(store=store_a, t3_client=audit_client)
     assert audit["ok"] is True, audit
     assert ("unpin", "mcp:own2") in audit_client.calls
     assert ("unpin", "mcp:foreign2") not in audit_client.calls
+    assert audit_client.state["mcp:foreign2"] is True
 
 
 def test_4983_review_r7_audit_drains_retry_then_unpins(tmp_path):
@@ -3776,9 +3796,9 @@ def test_4983_review_r7_status_no_thread_reports_store_unreadable(tmp_path):
     root.mkdir()
     (root / "corrupt.json").write_text("{bad", encoding="utf-8")
     store = qt.ReceiptStore(root=str(root), remote="", host="host-a")
-    rec = store.create({"receipt_id": "r-no-thread", "lane_id": "not-a-thread",
+    rec = store.create({"receipt_id": "r-no-thread",
                         "human_gate": True, "brief_submitted": True, "brief_text": "b"})
-    client = _FakeT3Client(thread_id="", pinned=False)
+    client = _FakeT3Client(thread_id="", pinned=False, probe_error="no thread")
     res = qt.status(receipt_id=rec["receipt_id"], state="ANSWERED", store=store,
                     t3_client=client)
     assert res["updated"] is True
@@ -3880,3 +3900,47 @@ def test_4983_review_r9_local_only_hostname_mismatch_peer_still_blocks_unpin(tmp
     guard2 = local2.last_open_guard(local2.get("r-old-host2"), thread_id="mcp:t2")
     assert guard2["allowed"] is False
     assert "r-pending-peer" in guard2["remaining"]
+
+
+def test_4983_review_r10_lookup_withholds_not_found_on_retry_errors_and_pending(tmp_path):
+    remote = _git_remote(tmp_path, "remote-r10-retry.git")
+    root = tmp_path / "cache-r10-retry"
+    store = qt.ReceiptStore(root=str(root), remote=remote, host="host-a")
+    rdir = root / "_retry"
+    rdir.mkdir(parents=True, exist_ok=True)
+    (rdir / "bad.json").write_bytes(b"\xff\xfe{bad")
+    lk = store.lookup("r-missing")
+    assert lk["found"] is None and lk["lookup_status"] == "unmeasured"
+    assert lk["error"]
+    lf = store.lookup_find(issue_ref="agent-infra#missing")
+    assert lf["found"] is None and lf["lookup_status"] == "unmeasured"
+    (rdir / "bad.json").unlink()
+    store._queue_retry("r-pending", "create", {
+        "receipt_id": "r-pending", "state": "OPEN", "issue_ref": "agent-infra#pend",
+        "origin_host": "host-a", "origin_thread_id": "mcp:pend",
+    })
+    pending = store.lookup("r-pending")
+    assert pending["found"] is None and pending["lookup_status"] == "unmeasured"
+    find_pending = store.lookup_find(issue_ref="agent-infra#pend")
+    assert find_pending["found"] is None and find_pending["lookup_status"] == "unmeasured"
+    assert find_pending["receipts"][0]["receipt_id"] == "r-pending"
+
+
+def test_4983_review_r10_shared_no_thread_branch_filters_foreign_sibling(tmp_path):
+    remote = _git_remote(tmp_path, "remote-r10-nothread.git")
+    store_a = _remote_store(tmp_path, remote, host="host-a", root="cache-r10-a")
+    store_b = _remote_store(tmp_path, remote, host="host-b", root="cache-r10-b")
+    store_a.create({"receipt_id": "r-nt-target", "lane_id": "lane-nt",
+                    "human_gate": True, "brief_submitted": True, "brief_text": "b",
+                    "origin_host": "host-a"})
+    store_b.create({"receipt_id": "r-nt-foreign", "origin_host": "host-b",
+                    "lane_id": "lane-nt", "origin_thread_id": "mcp:b",
+                    "t3_thread_id": "mcp:b", "human_gate": True,
+                    "brief_submitted": True, "brief_text": "b"})
+    client = _FakeT3Client(thread_id="", pinned=False, probe_error="no thread")
+    res = qt.status(receipt_id="r-nt-target", state="ANSWERED", store=store_a,
+                    t3_client=client)
+    assert res["updated"] is True
+    assert res["t3_surface"]["reason"] == "no-t3-thread", res["t3_surface"]
+    assert res["t3_surface"]["remaining_open_gates"] == []
+    assert client.calls == []
