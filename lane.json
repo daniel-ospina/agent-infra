@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/fix-w8-coldstart-685.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/685-w8-empty-coldstart"
+    },
+    {
+      "kind": "sha",
+      "value": "d8677c7bff0ac44aa496dd9d448b9c1626c72983"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/premise-labs/.worktrees/fix-w8-coldstart-685"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 172,
+  "ended_at": 1798396903,
+  "exit_code": 0,
+  "heartbeat_at": 1798396903,
+  "host": "pi-cell-5",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-5.kbg-fix-w8-coldstart-685-1798396731-p3438842-f5334c59",
+  "lease_until": 1798433503,
+  "pid": 3438842,
+  "reason": null,
+  "repo": "daniel-ospina/premise-labs",
+  "schema": 1,
+  "started_at": 1798396731,
+  "state": "DONE",
+  "tag": "fix-w8-coldstart-685",
+  "worktree": "/home/cmux/premise-labs/.worktrees/fix-w8-coldstart-685"
+}
