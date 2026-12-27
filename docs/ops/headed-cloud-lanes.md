@@ -112,7 +112,9 @@ Automated cloud dispatch defaults to `surface=auto` instead of an unconditional 
 - **Automated issue-lane dispatch (`crd_dispatch_issues`)** resolves the surface against the cell
   probe (capable=1). When `auto`/`t3` resolves headed T3, the remote batch installs a cell-side
   `wt_spawn` hook for `lane-$N` only: it dry-runs `lane.sh` in `dispatch-merge.sh`'s freshly
-  provisioned worktree to produce the canonical lane brief, releases that empty branch/worktree,
+  provisioned worktree to produce the canonical lane brief (restoring/removing the dry-run's
+  per-run `.owner`/`.outcome`/log artifacts so no false `outcome=done reason=dry-run` verdict
+  remains), releases that empty branch/worktree,
   launches the lane via `t3-lane-dispatch.sh` (T3 creates its own worktree on the same branch),
   and falls back headless (restoring the worktree) with an explicit warning on any failure.
   `chain-$N` still spawns headless alongside it. Shell PR worker commands (`fix-one.sh`,

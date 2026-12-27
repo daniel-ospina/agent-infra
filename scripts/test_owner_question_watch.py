@@ -580,10 +580,14 @@ def test_missing_t3_binary_retries_and_never_claims_surfaced(tmp_path, monkeypat
         notifier=notifier, cmux_bin=str(cmux), env=bad_env)
     out, rc = watcher.poll()
     assert rc == 0 and out["surfaced"] == []
+    assert out["native_action_required"] == []
     state = json.loads(state_file.read_text())
     entry = state["entries"]["oq-not3-1"]
     assert entry["status"] == "surface_error" and entry["surface_count"] == 0
     assert "t3 CLI binary not found" in entry["surface_error"]
+    group = state["groups"]["pi-cell-3|mcp:synthetic-lane-1"]
+    assert group["mac_pinned"] is False and group.get("pin_skip_reason") == "no-surfaced-entry"
+    assert not group.get("pin_native_action_required")
     assert not t3_log.exists() or t3_log.read_text().strip() == ""
 
     # Once the binary is present, the next poll retries and surfaces it exactly once.
@@ -670,6 +674,39 @@ def test_pin_and_unpin_state_never_lies_on_failure(tmp_path):
     st3 = json.loads((tmp_path / "s2.json").read_text())
     g3 = st3["groups"]["pi-cell-3|mcp:synthetic-lane-1"]
     assert g3["mac_pinned"] is False and g3["unpin_ok"] is True
+
+    # A native-action unpin failure is retried on a later poll and clears once the write works.
+    _open_cloud_question(remote, tmp_path, rid="oq-native-unpin-1")
+
+    class NativeUnpinThenOk(FakeNotifier):
+        def __init__(self):
+            super().__init__()
+            self.mcp_ready = False
+
+        def unpin_group(self, group, entry):
+            self.unpins.append(entry.get("receipt_id"))
+            if self.mcp_ready:
+                return {"ok": True, "mac_thread_id": self.mac_thread_id}
+            return {"ok": False, "error": "T3_NATIVE_ORGANIZER_REQUIRED",
+                    "native_action_required": {"tool": "t3_thread_organize",
+                                               "reason": "no local T3 MCP write connection"}}
+
+    n3 = NativeUnpinThenOk()
+    w3, _, _ = _mac_watcher(remote, tmp_path, n3, state_file=str(tmp_path / "s3.json"))
+    w3.poll()
+    r3, _ = w3.reply("oq-native-unpin-1", "answer native")
+    assert r3["delivered"] is True
+    sn = json.loads((tmp_path / "s3.json").read_text())
+    gn = sn["groups"]["pi-cell-3|mcp:synthetic-lane-1"]
+    assert gn["mac_pinned"] is True and gn["unpin_ok"] is False
+    assert gn.get("unpin_native_action_required")
+    n3.mcp_ready = True
+    o3, _ = w3.poll()
+    assert o3["ok"] is True
+    sn3 = json.loads((tmp_path / "s3.json").read_text())
+    gn3 = sn3["groups"]["pi-cell-3|mcp:synthetic-lane-1"]
+    assert gn3["mac_pinned"] is False and gn3["unpin_ok"] is True
+    assert not gn3.get("unpin_native_action_required")
 
 
 def test_real_cmux_table_shape_ambiguity_and_generic_hostname_fail_closed(tmp_path, monkeypatch):

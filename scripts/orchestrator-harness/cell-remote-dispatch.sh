@@ -1020,6 +1020,7 @@ crd_issue_t3_spawn() {
   case "$name" in
     lane-*)
       local n="${name#lane-}" toks lane_sh br prompt log rel wt_dirty tip main_tip
+      local _log_bak _own_bak _out_bak _had_log=0 _had_own=0 _had_out=0 _dry_rc=0
       toks="$(python3 - "$cmd" <<'PYTOK' 2>/dev/null || true
 import shlex, sys
 try:
@@ -1038,8 +1039,20 @@ PYTOK
         _crd_t3_fallback "$name" "$cwd" "$cmd"; return $?
       fi
       mkdir -p "$co/logs" "$co/state" 2>/dev/null || true
-      if ! ( cd "$cwd" && LANE_DRY_RUN=1 O="$co" O_WORK="$co" WT_DIR="$co/state" \
-             bash "$lane_sh" --repo-dir "$crepo" --repo "$slug" "$n" "$br" >>"$log" 2>&1 ); then
+      _log_bak="$co/logs/.crd-t3-bak.$$-log"
+      _own_bak="$co/logs/.crd-t3-bak.$$-owner"
+      _out_bak="$co/logs/.crd-t3-bak.$$-outcome"
+      if [ -f "$log" ]; then mv "$log" "$_log_bak" 2>/dev/null && _had_log=1; fi
+      if [ -f "$co/logs/lane-$n.owner" ]; then mv "$co/logs/lane-$n.owner" "$_own_bak" 2>/dev/null && _had_own=1; fi
+      if [ -f "$co/logs/lane-$n.outcome" ]; then mv "$co/logs/lane-$n.outcome" "$_out_bak" 2>/dev/null && _had_out=1; fi
+      ( cd "$cwd" && LANE_DRY_RUN=1 O="$co" O_WORK="$co" WT_DIR="$co/state" \
+        bash "$lane_sh" --repo-dir "$crepo" --repo "$slug" "$n" "$br" >>"$log" 2>&1 ) || _dry_rc=$?
+      # A dry run must never leave a false per-lane verdict (`outcome=done reason=dry-run`).
+      if [ "$_had_log" = "1" ]; then mv "$_log_bak" "$log" 2>/dev/null; else rm -f "$log"; fi
+      if [ "$_had_own" = "1" ]; then mv "$_own_bak" "$co/logs/lane-$n.owner" 2>/dev/null; else rm -f "$co/logs/lane-$n.owner"; fi
+      if [ "$_had_out" = "1" ]; then mv "$_out_bak" "$co/logs/lane-$n.outcome" 2>/dev/null; else rm -f "$co/logs/lane-$n.outcome"; fi
+      rm -f "$_log_bak" "$_own_bak" "$_out_bak" 2>/dev/null || true
+      if [ "$_dry_rc" -ne 0 ]; then
         echo "[crd-t3] WARNING: $name brief generation failed; headless fallback" >&2
         _crd_t3_fallback "$name" "$cwd" "$cmd"; return $?
       fi
@@ -1158,10 +1171,8 @@ PYCL
       label="$(crd_label_for_boxid "$bid" 2>/dev/null)" || label="$bid"
       _crd_surf_line="$(crd_resolve_surface "$vid" 1)"; _crd_surf_rc=$?
       if [ "$_crd_surf_rc" -ne 0 ]; then
-        _crd_warn "refusing issue batch on $label ($vid): explicit surface=t3 unavailable"
-        _crd_release_local_claims "$local_o" "$local_repo" "$@"
-        _crd_drop_local_dispatched_rows "$local_o" "$@"
-        return 1
+        _crd_warn "issue batch surface=t3 unavailable on $label ($vid): trying next eligible cell"
+        continue
       fi
       IFS="$(printf '\t')" read -r _crd_surf _crd_surf_reason <<<"$_crd_surf_line"
 

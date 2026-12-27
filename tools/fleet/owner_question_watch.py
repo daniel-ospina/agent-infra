@@ -933,35 +933,60 @@ class OwnerQuestionWatcher:
             if nres.get("ok") or nres.get("surfaced"):
                 surfaced.append(rid)
 
-        # 2) Pin each group with >=1 active receipt (deduplicated in group state).
+        # 2) Pin each group with >=1 actually-surfaced active receipt (deduplicated in group state).
         for gid in sorted(active_groups):
             rids = active_groups[gid]
             group = groups.get(gid) if isinstance(groups.get(gid), dict) else {}
+            group.setdefault("managed_by", MANAGED_BY)
+            group.setdefault("mac_pinned", False)
             group.update({
                 "origin_host": active_foreign[rids[0]].get("origin_host") or "",
                 "t3_thread_id": _origin_thread_id(active_foreign[rids[0]]),
                 "active_receipt_ids": list(rids),
                 "last_checked_at": now,
             })
+            surfaced_rids = [r for r in rids
+                             if (entries.get(r) or {}).get("status") == "active"]
             if not group.get("mac_thread_id"):
-                for rid in rids:
+                for rid in surfaced_rids or rids:
                     mt = entries.get(rid, {}).get("mac_thread_id")
                     if mt:
                         group["mac_thread_id"] = mt
                         break
-            if not group.get("mac_pinned"):
-                res_pin = self.notifier.pin_group(group, entries.get(rids[0]) or {})
+            if not group.get("mac_pinned") and surfaced_rids:
+                res_pin = self.notifier.pin_group(group, entries.get(surfaced_rids[0]) or {})
                 res_pin = res_pin if isinstance(res_pin, dict) else {"ok": False}
                 group["mac_pinned"] = bool(res_pin.get("ok"))
                 group["pin_native_action_required"] = res_pin.get("native_action_required")
                 group["pin_error"] = res_pin.get("error")
+                if res_pin.get("ok"):
+                    # A confirmed new pin clears any stale unpin bookkeeping from an earlier close.
+                    group.pop("unpin_ok", None)
+                    group.pop("unpin_error", None)
+                    group.pop("unpin_native_action_required", None)
+                    group.pop("unpin_skip_reason", None)
+                    group.pop("unpin_retry_pending", None)
+                    group["origin_unpin_status"] = "open"
                 if res_pin.get("native_action_required"):
                     native_actions.append({"group": gid, "kind": "pin",
                                            "native_action_required": res_pin.get("native_action_required")})
+            elif not group.get("mac_pinned"):
+                # Nothing was posted to Mac T3 for this group: no pin/native action may be emitted.
+                group["pin_skip_reason"] = "no-surfaced-entry"
             group["origin_unpin_status"] = group.get("origin_unpin_status") or "open"
             groups[gid] = group
 
+        # Watcher-managed groups with no remaining OPEN foreign receipt have no active lane scope.
+        for gid in list(groups.keys()):
+            group = groups.get(gid)
+            if (isinstance(group, dict) and group.get("managed_by") == MANAGED_BY
+                    and gid not in active_groups):
+                group["active_receipt_ids"] = []
+                groups[gid] = group
+
         # 3) Reconcile previously surfaced entries that are no longer OPEN foreign receipts.
+        attempted_unpin_gids: set = set()
+        attempted_origin_gids: set = set()
         for rid in sorted(list(entries.keys())):
             entry = entries.get(rid)
             if not isinstance(entry, dict) or entry.get("managed_by") != MANAGED_BY:
@@ -1007,6 +1032,8 @@ class OwnerQuestionWatcher:
             entry["last_checked_at"] = now
             cleared.append(rid)
             group = groups.get(gid) if isinstance(groups.get(gid), dict) else {
+                "managed_by": MANAGED_BY,
+                "mac_pinned": False,
                 "origin_host": entry.get("origin_host") or "",
                 "t3_thread_id": entry.get("t3_thread_id") or "",
                 "group_key": gid,
@@ -1039,6 +1066,7 @@ class OwnerQuestionWatcher:
                     was_pinned = bool(group.get("mac_pinned"))
                     ures: Dict[str, Any] = {"ok": True}
                     if was_pinned:
+                        attempted_unpin_gids.add(gid)
                         ures = self.notifier.unpin_group(group, entry)
                         ures = ures if isinstance(ures, dict) else {"ok": False}
                         if ures.get("ok"):
@@ -1061,7 +1089,12 @@ class OwnerQuestionWatcher:
                         group["mac_pinned"] = False
                         group["unpin_ok"] = True
                         group["unpin_skip_reason"] = "not-pinned"
-                    origin_res = self._maybe_unpin_origin(entry, group)
+                    if gid in attempted_origin_gids:
+                        origin_res = group.get("origin_unpin_detail") or {
+                            "status": group.get("origin_unpin_status") or "already-attempted"}
+                    else:
+                        attempted_origin_gids.add(gid)
+                        origin_res = self._maybe_unpin_origin(entry, group)
                     group["origin_unpin_status"] = origin_res.get("status")
                     group["origin_unpin_detail"] = origin_res
                     entry["origin_unpin_status"] = origin_res.get("status")
@@ -1079,15 +1112,18 @@ class OwnerQuestionWatcher:
             entries[rid] = entry
             groups[gid] = group
 
-        # Retry a failed Mac unpin on a group with no remaining open receipts (never claim unpinned
-        # when the T3 write did not succeed; a native-action requirement waits for the agent).
+        # Retry a previously failed Mac unpin on a group with no remaining open receipts (next poll,
+        # never twice in the same reconcile). A native-action marker is guidance, not a permanent park:
+        # once the notifier can write, the retry clears it honestly.
         for gid in sorted(list(groups.keys())):
             group = groups.get(gid)
             if not isinstance(group, dict):
                 continue
+            if gid in attempted_unpin_gids:
+                continue
             if group.get("active_receipt_ids") or not group.get("mac_pinned"):
                 continue
-            if group.get("unpin_ok") is True or group.get("unpin_native_action_required"):
+            if group.get("unpin_ok") is True:
                 continue
             if "unpin_ok" not in group:
                 continue
@@ -1100,6 +1136,7 @@ class OwnerQuestionWatcher:
                 group["mac_pinned"] = False
                 group["unpin_ok"] = True
                 group["unpin_error"] = None
+                group["unpin_native_action_required"] = None
                 group["mac_unpinned_at"] = now
             else:
                 group["unpin_ok"] = False

@@ -1059,6 +1059,9 @@ while [ $# -gt 0 ]; do
 done
 n="${pos[0]:-}"; br="${pos[1]:-}"
 mkdir -p "$O/logs"
+printf '%s\n' "$n.$$\$(date +%s)" > "$O/logs/lane-$n.owner"
+printf 'outcome=done reason=dry-run keygate=unreached lane=%s rc=0\n' "$n" > "$O/logs/lane-$n.outcome"
+printf '[lane %s] DRY RUN — prompt written; no agent started\n' "$n" >> "$O/logs/lane-$n.log"
 printf '# stub brief for issue %s branch %s\n' "$n" "$br" > "$O/logs/prompt-$n.txt"
 exit 0
 EOF_LANE
@@ -1117,6 +1120,8 @@ ck "(S9.1) issue batch on a probe-healthy cell launches lane-101 via t3-lane-dis
       && qF '--name lane-101' "$T9_LAUNCH" && qF '--branch feat/101-tm' "$T9_LAUNCH" \
       && qF '--brief ' "$T9_LAUNCH" && qF '/logs/prompt-101.txt' "$T9_LAUNCH" \
       && [ ! -f "$TMP/cells/vm-t3issue/tmux-sessions/lane-101.alive" ] \
+      && [ ! -e "$T9_O/logs/lane-101.outcome" ] && [ ! -e "$T9_O/logs/lane-101.owner" ] \
+      && ! grep -q 'DRY RUN' "$T9_O/logs/lane-101.log" 2>/dev/null \
       && [ -f "$TMP/cells/vm-t3issue/tmux-sessions/chain-101.alive" ] \
       && [ -s "$TMP/cells/vm-t3issue/tmux-sessions/chain-101.cmd" ] \
       && grep -qx '101' "$T9_O/.dispatched-ids" && echo 0 || echo 1)"
@@ -1136,6 +1141,7 @@ rm -f "$TMP/cells/vm-t3issue/t3-launch-fail"
 ck "(S9.2) failed T3 issue-lane launch falls back headless with explicit warning (lane-102 alive, worktree restored)" \
    "$([ "$T9B_RC" -eq 0 ] \
       && [ -f "$TMP/cells/vm-t3issue/tmux-sessions/lane-102.alive" ] \
+      && [ ! -e "$T9_O/logs/lane-102.outcome" ] && [ ! -e "$T9_O/logs/lane-102.owner" ] \
       && grep -q 'WARNING: lane-102 t3 launch failed; restoring worktree and falling back headless' "$TMP/t9b.out" \
       && [ -d "$T9_REPO/.worktrees/tm-102" ] && echo 0 || echo 1)"
 
