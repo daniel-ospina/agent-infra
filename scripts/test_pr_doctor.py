@@ -1167,6 +1167,8 @@ def _claim_fleet(tmp_path):
         d = tmp_path / name
         _git("clone", "-q", str(origin), str(d), cwd=tmp_path)
         _git("checkout", "-q", head, cwd=d)
+        _git("config", "user.email", "t@t", cwd=d)
+        _git("config", "user.name", "t", cwd=d)
         boxes[name] = d
     return origin, head, boxes["boxa"], boxes["boxb"]
 
