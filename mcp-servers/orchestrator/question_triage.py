@@ -1541,6 +1541,23 @@ class ReceiptStore:
                                                authoritative=False, receipt=cached, error=terr2)
                 if receipt_id in (tombs2 or {}).get("tombstones", {}):
                     continue
+                retry_entries, retry_errors = self._retry_entries()
+                if retry_errors:
+                    return self._lookup_result(found=None, lookup_status="unmeasured",
+                                               coverage="unmeasured", authoritative=False,
+                                               error=retry_errors[0].get("error"))
+                pending = None
+                for ent in retry_entries:
+                    er = ent["receipt"]
+                    if str(er.get("receipt_id") or "") == receipt_id:
+                        pending = er
+                        break
+                if pending is not None:
+                    return self._lookup_result(found=None, lookup_status="unmeasured",
+                                               coverage="local_only" if cached else "unmeasured",
+                                               authoritative=False,
+                                               receipt=cached or pending,
+                                               error="pending local retry for %s" % receipt_id)
                 _lrecs, lerrs = self._local_scan_raw()
                 if local_err or lerrs:
                     err = local_err.get("error") if local_err else lerrs[0].get("error")
@@ -1687,11 +1704,24 @@ class ReceiptStore:
                                        receipt=matches[0] if matches else None, error=err)
         matches = [r for r in recs if self._matches(r, issue_ref, lane_id)]
         if not matches:
+            retry_entries, retry_errors = self._retry_entries()
+            if retry_errors:
+                return self._lookup_result(found=None, lookup_status="unmeasured",
+                                           coverage="unmeasured", authoritative=False,
+                                           receipts=[], error=retry_errors[0].get("error"))
+            pending_matches = [ent["receipt"] for ent in retry_entries
+                               if self._matches(ent["receipt"], issue_ref, lane_id)]
             _crecs, cerrs = self._local_scan_raw()
             if cerrs:
                 return self._lookup_result(found=None, lookup_status="unmeasured",
                                            coverage="unmeasured", authoritative=False,
-                                           receipts=[], error=cerrs[0].get("error"))
+                                           receipts=pending_matches,
+                                           error=cerrs[0].get("error"))
+            if pending_matches:
+                return self._lookup_result(found=None, lookup_status="unmeasured",
+                                           coverage="local_only", authoritative=False,
+                                           receipts=pending_matches, receipt=pending_matches[0],
+                                           error="pending local retry")
             return self._lookup_result(found=False, lookup_status="not_found",
                                        coverage="canonical", authoritative=True, receipts=[])
         lookup_status = ("archived" if all(str(r.get("receipt_id") or "") in tomb_map
@@ -2060,10 +2090,15 @@ class ReceiptStore:
             rec = dict(entry["receipt"])
             op = str(entry.get("op") or "update")
             attempts = int(entry.get("attempts") or 0)
+            if attempts >= self.retry_max_attempts:
+                result["failed"].append({"receipt_id": rid,
+                                         "error": "retry attempts exhausted",
+                                         "attempts": attempts, "exhausted": True})
+                continue
             try:
                 tombs, tsha, terr = self._read_tombstones()
                 if terr is not None:
-                    attempts += 1
+                    attempts = min(attempts + 1, self.retry_max_attempts)
                     self._queue_retry(rid, op, rec, attempts=attempts)
                     result["failed"].append({"receipt_id": rid, "error": terr,
                                              "attempts": attempts})
@@ -2075,7 +2110,7 @@ class ReceiptStore:
                 active_ref = self._ref_for(rid)
                 mapping, lerr = _git_ls_remote(self.remote, [active_ref])
                 if lerr is not None:
-                    attempts += 1
+                    attempts = min(attempts + 1, self.retry_max_attempts)
                     self._queue_retry(rid, op, rec, attempts=attempts)
                     result["failed"].append({"receipt_id": rid, "error": lerr,
                                              "attempts": attempts})
@@ -2088,13 +2123,13 @@ class ReceiptStore:
                                                  [(active_ref, active_sha, RECEIPT_BLOB_PATH)])
                         existing = _parse_receipt_bytes(files[active_ref])
                     except _RefMoved:
-                        attempts += 1
+                        attempts = min(attempts + 1, self.retry_max_attempts)
                         self._queue_retry(rid, op, rec, attempts=attempts)
                         result["failed"].append({"receipt_id": rid, "error": "ref moved",
                                                  "attempts": attempts})
                         continue
                     except Exception as exc:  # noqa: BLE001
-                        attempts += 1
+                        attempts = min(attempts + 1, self.retry_max_attempts)
                         self._queue_retry(rid, op, rec, attempts=attempts)
                         result["failed"].append({"receipt_id": rid,
                                                  "error": "%s: %s" % (type(exc).__name__, exc),
@@ -2126,7 +2161,7 @@ class ReceiptStore:
                     self._write(rec)
                     result["flushed"].append(rid)
                     continue
-                attempts += 1
+                attempts = min(attempts + 1, self.retry_max_attempts)
                 self._queue_retry(rid, op, rec, attempts=attempts)
                 result["failed"].append({"receipt_id": rid,
                                          "error": outcome.get("error") or "push failed",
@@ -2388,10 +2423,21 @@ class ReceiptStore:
                 continue
             peer_host = str(rec.get("origin_host") or "")
             peer_tid = str(rec.get("origin_thread_id") or "")
+            same_lane = bool(str(receipt.get("lane_id") or "").strip()
+                             and str(rec.get("lane_id") or "").strip()
+                             and str(rec.get("lane_id")) == str(receipt.get("lane_id")))
             if self.remote and (not peer_host or not peer_tid):
-                return {"allowed": False, "abstained": True, "kind": "unsafe",
-                        "reason": "peer-missing-origin-scope",
-                        "detail": "non-terminal peer %s lacks origin_host/origin_thread_id" % rid}
+                peer_t3 = str(rec.get("t3_thread_id") or "").strip()
+                target_tid = origin_tid or str(thread_id or "").strip() or str(
+                    receipt.get("t3_thread_id") or "").strip()
+                strongly_related = (same_lane and bool(peer_t3 or peer_tid)) or (
+                    bool(peer_t3) and peer_t3 == target_tid) or (
+                    bool(peer_tid) and peer_tid == origin_tid)
+                if _is_submitted_human_gate_receipt(rec) or strongly_related:
+                    return {"allowed": False, "abstained": True, "kind": "unsafe",
+                            "reason": "peer-missing-origin-scope",
+                            "detail": "non-terminal peer %s lacks origin_host/origin_thread_id" % rid}
+                continue
             if not peer_host and not self.remote:
                 peer_host = self.host
             if not peer_tid and not self.remote:
@@ -2400,9 +2446,6 @@ class ReceiptStore:
                     lane = str(rec.get("lane_id") or "").strip()
                     if lane and (lane == origin_tid or _looks_like_t3_thread_id(lane)):
                         peer_tid = lane
-            same_lane = bool(str(receipt.get("lane_id") or "").strip()
-                             and str(rec.get("lane_id") or "").strip()
-                             and str(rec.get("lane_id")) == str(receipt.get("lane_id")))
             if (peer_host == origin_host
                     and (peer_tid == origin_tid or same_lane)
                     and rid not in remaining):
@@ -3015,6 +3058,11 @@ def audit_open_human_gates(*, store: Optional[ReceiptStore] = None,
     violations: List[Dict[str, Any]] = []
     pinned_ok: List[Dict[str, Any]] = []
     receipt_store = store or ReceiptStore()
+    if receipt_store.remote:
+        try:
+            receipt_store.flush_retry_queue()
+        except Exception:  # noqa: BLE001
+            pass
     receipts, store_errors = receipt_store.scan()
     for err in store_errors:
         violations.append({"receipt_id": err.get("file") or "-", "thread_id": None,
@@ -3036,6 +3084,9 @@ def audit_open_human_gates(*, store: Optional[ReceiptStore] = None,
                     pending_tids.append(s)
         for other in receipts:
             if other.get("receipt_id") == rec.get("receipt_id"):
+                continue
+            other_host = str(other.get("origin_host") or "").strip()
+            if other_host and other_host != receipt_store.host:
                 continue
             surf = other.get("t3_surface")
             if (not isinstance(surf, dict) or surf.get("action") != "keep_pinned"
@@ -3153,7 +3204,7 @@ def audit_open_human_gates(*, store: Optional[ReceiptStore] = None,
                                    "error": "unpin retried but receipt save failed: %s" % exc})
     for rec in [r for r in receipts if _is_submitted_human_gate_receipt(r)]:
         rec_host = str(rec.get("origin_host") or "").strip()
-        if receipt_store.remote and rec_host and rec_host != receipt_store.host:
+        if rec_host and rec_host != receipt_store.host:
             continue
         tid = str(rec.get("t3_thread_id") or "").strip()
         entry = {"receipt_id": rec.get("receipt_id"), "thread_id": tid,
@@ -5586,11 +5637,23 @@ def status(*, receipt_id: str = "", issue_ref: str = "", lane_id: str = "",
                         continue
                     if not _is_submitted_human_gate_receipt(rec):
                         continue
+                    rec_host = str(rec.get("origin_host") or "").strip()
+                    if rec_host and rec_host != store.host:
+                        continue
                     same_lane = bool(target.get("lane_id") and rec.get("lane_id")
                                      and str(rec.get("lane_id")) == str(target.get("lane_id")))
                     if same_lane:
                         remaining_lane.append(str(rec.get("receipt_id") or ""))
-            if remaining_lane:
+            if serrors:
+                detail = "; ".join("%s: %s" % (e.get("file"), e.get("error"))
+                                   for e in serrors[:3])
+                t3_surface = {
+                    "applicable": False, "action": "none", "thread_id": None,
+                    "ok": False, "pinned": None, "remaining_open_gates": [],
+                    "error": "T3_UNPIN_FAILED: receipt store unreadable — cannot confirm no other "
+                             "OPEN gate remains (%s)" % detail,
+                    "reason": "receipt-store-unreadable"}
+            elif remaining_lane:
                 saved_pin = (prior_surface.get("pinned") if isinstance(prior_surface, dict) else True)
                 t3_surface = {"applicable": False, "action": "keep_pinned", "thread_id": None,
                               "ok": True, "pinned": saved_pin,
@@ -5705,6 +5768,9 @@ def status(*, receipt_id: str = "", issue_ref: str = "", lane_id: str = "",
                         threads_to_unpin.append(thread_id)
                     for rec in all_receipts:
                         if rec.get("receipt_id") == target.get("receipt_id"):
+                            continue
+                        rec_host = str(rec.get("origin_host") or "").strip()
+                        if rec_host and rec_host != store.host:
                             continue
                         surf = rec.get("t3_surface")
                         if not isinstance(surf, dict):
@@ -5870,8 +5936,29 @@ def list_open_receipts(*, issue_ref: str = "", pr: str = "",
 
 def _cli_main(argv: Optional[List[str]] = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
+    if args and args[0] == "flush-retries":
+        res = ReceiptStore().flush_retry_queue()
+        print(json.dumps(res, sort_keys=True))
+        return 0 if res.get("ok") else 1
+    if args and args[0] == "compact":
+        older = 30.0
+        i = 1
+        while i < len(args):
+            if args[i] == "--older-than-days" and i + 1 < len(args):
+                older = float(args[i + 1])
+                i += 2
+            elif args[i].startswith("--older-than-days="):
+                older = float(args[i].split("=", 1)[1])
+                i += 1
+            else:
+                sys.stderr.write("unknown argument: %s\n" % args[i])
+                return 2
+        res = ReceiptStore().compact_terminal(older_than_days=older)
+        print(json.dumps(res, sort_keys=True))
+        return 0 if res.get("ok") else 1
     if not args or args[0] != "list-open":
-        sys.stderr.write("usage: question_triage.py list-open [--issue-ref REF | --pr PR]\n")
+        sys.stderr.write("usage: question_triage.py list-open [--issue-ref REF | --pr PR]"
+                         " | flush-retries | compact [--older-than-days N]\n")
         return 2
     issue_ref = ""
     pr = ""

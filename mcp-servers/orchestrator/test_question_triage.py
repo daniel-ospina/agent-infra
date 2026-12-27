@@ -3290,19 +3290,21 @@ def test_4983_review_r1_canonical_empty_does_not_resurrect_local_terminal(tmp_pa
         encoding="utf-8"))["receipt"]["state"] == "ANSWERED"
 
     online = qt.ReceiptStore(root=str(root), remote=remote, host="host-a")
-    assert online.lookup("r-term-off")["found"] is False  # canonical cleanly empty
+    pending = online.lookup("r-term-off")
+    assert pending["found"] is None and pending["lookup_status"] == "unmeasured"
+    assert online.lookup("r-term-off")["found"] is None
     refused = online.create({"receipt_id": "r-term-off", "issue_ref": "agent-infra#4983",
                              "origin_thread_id": "mcp:res"})
     assert refused["persist_status"] == "already_terminal_local"
     assert refused.get("error") == "already_terminal_local"
-    assert online.lookup("r-term-off")["found"] is False
+    assert online.lookup("r-term-off")["found"] is None
     retry = json.loads((root / "_retry" / "r-term-off.json").read_text(encoding="utf-8"))
     assert retry["receipt"]["state"] == "ANSWERED"
     # save() has the same local-terminal refusal.
     refused_save = online.save({"receipt_id": "r-term-off", "state": "OPEN",
                                 "origin_host": "host-a", "origin_thread_id": "mcp:res"})
     assert refused_save["persist_status"] == "already_terminal_local"
-    assert online.lookup("r-term-off")["found"] is False
+    assert online.lookup("r-term-off")["found"] is None
     # Once flushed, the queued terminal state becomes canonical.
     fl = online.flush_retry_queue()
     assert "r-term-off" in fl["flushed"]
@@ -3388,15 +3390,15 @@ def test_4983_review_r2_audit_defers_unpin_for_local_only_transition(tmp_path, m
     assert client.calls == []
     assert store.lookup("r-audit-defer")["receipt"]["state"] == "OPEN"
 
-    monkeypatch.setattr(store, "_push_one", real_push_one)
+    # While the push still fails, the audit's own retry-drain cannot reach canonical:
+    # canonical stays OPEN and the audit must not unpin.
     client2 = _FakeT3Client(thread_id="mcp:audit-defer", pinned=True)
     audit_before = qt.audit_open_human_gates(store=store, t3_client=client2)
     assert audit_before["ok"] is True
     assert ("unpin", "mcp:audit-defer") not in client2.calls
     assert store.lookup("r-audit-defer")["receipt"]["state"] == "OPEN"
-    # The queued terminal transition flushes; only then does the audit unpin.
-    fl = store.flush_retry_queue()
-    assert "r-audit-defer" in fl["flushed"]
+    # Once the remote accepts writes, the audit drains the retry and only then unpins.
+    monkeypatch.setattr(store, "_push_one", real_push_one)
     client3 = _FakeT3Client(thread_id="mcp:audit-defer", pinned=True)
     audit_after = qt.audit_open_human_gates(store=store, t3_client=client3)
     assert audit_after["ok"] is True, audit_after
@@ -3686,3 +3688,128 @@ def test_4983_review_r6_submit_brief_surface_race_persists_pending_unpin(tmp_pat
     assert audit["ok"] is True, audit
     assert ("unpin", "mcp:r6-pin") in audit_client.calls
     assert store.get(rid)["t3_unpin_pending"] is False
+
+
+def test_4983_review_r7_stage1_receipt_does_not_global_block_unpin(tmp_path):
+    remote = _git_remote(tmp_path, "remote-stage1.git")
+    store = _remote_store(tmp_path, remote, host="host-a", root="cache-stage1")
+    _open_gate(store, "r-posted", origin_thread_id="mcp:posted", lane_id="lane-posted")
+    # Stage-1-shaped receipt: origin_host set, no origin_thread_id, not a submitted brief.
+    store.create({"receipt_id": "oq-stage1", "origin_host": "host-a",
+                  "lane_id": "lane-posted", "human_gate": True,
+                  "route": "HUMAN_APPROVAL"})
+    client = _FakeT3Client(thread_id="mcp:posted", pinned=True)
+    res = qt.status(receipt_id="r-posted", state="ANSWERED", store=store,
+                    t3_client=client)
+    assert res["updated"] is True
+    assert res["t3_surface"]["action"] == "unpin", res["t3_surface"]
+    assert ("unpin", "mcp:posted") in client.calls
+
+
+def test_4983_review_r7_foreign_same_lane_receipt_not_unpinned(tmp_path):
+    remote = _git_remote(tmp_path, "remote-foreign-sibling.git")
+    store_a = _remote_store(tmp_path, remote, host="host-a", root="cache-fs-a")
+    store_b = _remote_store(tmp_path, remote, host="host-b", root="cache-fs-b")
+    _open_gate(store_a, "r-own", origin_thread_id="mcp:own", lane_id="lane-shared")
+    sibling = _open_gate(store_b, "r-foreign", origin_thread_id="mcp:foreign",
+                         lane_id="lane-shared")
+    assert sibling["persist_status"] == "persisted"
+    sib = store_b.get("r-foreign")
+    sib["t3_surface"] = {"applicable": True, "action": "keep_pinned",
+                         "thread_id": "mcp:foreign", "pinned": True}
+    store_b.save(sib)
+    client = _FakeT3Client(thread_id="mcp:own", pinned=True)
+    res = qt.status(receipt_id="r-own", state="ANSWERED", store=store_a,
+                    t3_client=client)
+    assert res["updated"] is True
+    assert res["t3_surface"]["action"] == "unpin"
+    assert ("unpin", "mcp:own") in client.calls
+    assert ("unpin", "mcp:foreign") not in client.calls
+    assert "mcp:foreign" not in (res["receipt"].get("t3_unpin_pending_threads") or [])
+
+    # Audit pending-unpin candidate loop also filters foreign-host siblings.
+    term = store_a.create({"receipt_id": "r-own-pending", "origin_host": "host-a",
+                           "origin_thread_id": "mcp:own2", "t3_thread_id": "mcp:own2",
+                           "lane_id": "lane-shared2", "state": "ANSWERED",
+                           "human_gate": True, "brief_submitted": True, "brief_text": "b",
+                           "t3_unpin_pending": True,
+                           "t3_unpin_pending_threads": ["mcp:own2"]})
+    assert term["persist_status"] == "persisted"
+    foreign = store_b.create({"receipt_id": "r-foreign2", "origin_host": "host-b",
+                              "origin_thread_id": "mcp:foreign2",
+                              "t3_thread_id": "mcp:foreign2",
+                              "lane_id": "lane-shared2", "state": "OPEN",
+                              "human_gate": True, "brief_submitted": True, "brief_text": "b",
+                              "t3_surface": {"applicable": True, "action": "keep_pinned",
+                                             "thread_id": "mcp:foreign2", "pinned": True}})
+    assert foreign["persist_status"] == "persisted"
+    audit_client = _FakeT3Client(thread_id="mcp:own2", pinned=True)
+    audit_client.pinned = True
+    audit = qt.audit_open_human_gates(store=store_a, t3_client=audit_client)
+    assert audit["ok"] is True, audit
+    assert ("unpin", "mcp:own2") in audit_client.calls
+    assert ("unpin", "mcp:foreign2") not in audit_client.calls
+
+
+def test_4983_review_r7_audit_drains_retry_then_unpins(tmp_path):
+    remote = _git_remote(tmp_path, "remote-drain-audit.git")
+    root = tmp_path / "cache-drain-audit"
+    offline = qt.ReceiptStore(root=str(root), remote=str(tmp_path / "offline-drain.git"),
+                              host="host-a")
+    _open_gate(offline, "r-drain", origin_thread_id="mcp:drain")
+    client = _FakeT3Client(thread_id="mcp:drain", pinned=True)
+    res = qt.status(receipt_id="r-drain", state="ANSWERED", store=offline,
+                    t3_client=client)
+    assert res["persist_status"] == "local_only"
+    assert (root / "_retry" / "r-drain.json").is_file()
+    online = qt.ReceiptStore(root=str(root), remote=remote, host="host-a")
+    audit_client = _FakeT3Client(thread_id="mcp:drain", pinned=True)
+    audit = qt.audit_open_human_gates(store=online, t3_client=audit_client)
+    assert audit["ok"] is True, audit
+    assert online.lookup("r-drain")["receipt"]["state"] == "ANSWERED"
+    assert ("unpin", "mcp:drain") in audit_client.calls
+    assert not (root / "_retry" / "r-drain.json").exists()
+
+
+def test_4983_review_r7_status_no_thread_reports_store_unreadable(tmp_path):
+    root = tmp_path / "cache-no-thread-corrupt"
+    root.mkdir()
+    (root / "corrupt.json").write_text("{bad", encoding="utf-8")
+    store = qt.ReceiptStore(root=str(root), remote="", host="host-a")
+    rec = store.create({"receipt_id": "r-no-thread", "lane_id": "not-a-thread",
+                        "human_gate": True, "brief_submitted": True, "brief_text": "b"})
+    client = _FakeT3Client(thread_id="", pinned=False)
+    res = qt.status(receipt_id=rec["receipt_id"], state="ANSWERED", store=store,
+                    t3_client=client)
+    assert res["updated"] is True
+    assert res["t3_surface"]["ok"] is False
+    assert res["t3_surface"]["reason"] == "receipt-store-unreadable"
+    assert res["t3_surface"]["error"].startswith("T3_UNPIN_FAILED:")
+
+
+def test_4983_review_r7_retry_max_attempts_and_cli_helpers(tmp_path):
+    root = tmp_path / "cache-max-attempts"
+    store = qt.ReceiptStore(root=str(root), remote=str(tmp_path / "bad-max.git"),
+                            host="host-a", retry_max_attempts=2)
+    store._queue_retry("r-exhausted", "create", {
+        "receipt_id": "r-exhausted", "state": "OPEN",
+        "origin_host": "host-a", "origin_thread_id": "mcp:exhausted",
+    }, attempts=2)
+    fl = store.flush_retry_queue()
+    assert any(f.get("exhausted") for f in fl["failed"]), fl
+    assert not fl["flushed"]
+    # CLI helpers: flush-retries and compact are exposed and run against the configured remote.
+    remote = _git_remote(tmp_path, "remote-cli-helpers.git")
+    env = os.environ.copy()
+    env.update({"ORCH_QUESTION_RECEIPT_REMOTE": remote,
+                "ORCH_QUESTION_RECEIPT_DIR": str(tmp_path / "cache-cli-helpers"),
+                "GIT_ALLOW_PROTOCOL": "file"})
+    p_flush = subprocess.run([sys.executable, _MOD_PATH, "flush-retries"],
+                             capture_output=True, text=True, env=env)
+    assert p_flush.returncode == 0, p_flush.stderr
+    assert json.loads(p_flush.stdout)["ok"] is True
+    p_comp = subprocess.run([sys.executable, _MOD_PATH, "compact",
+                             "--older-than-days", "30"],
+                            capture_output=True, text=True, env=env)
+    assert p_comp.returncode == 0, p_comp.stderr
+    assert json.loads(p_comp.stdout)["ok"] is True

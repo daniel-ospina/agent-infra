@@ -98,6 +98,10 @@ git remote is canonical:
   last-open guard that abstains on a foreign host, missing `origin_thread_id`, unreachable or
   malformed remote refs, any unreadable peer ref/JSON, any non-terminal peer on the same gate
   scope, or corrupt/non-terminal `_retry/*.json`.
+- **Retry drain & maintenance.** `owner_question` mutating calls and `audit_open_human_gates()`
+  best-effort drain the local `_retry/` queue when a shared remote is configured (bounded by
+  `retry_max_attempts`; exhausted entries stay inspectable in `_retry/`). CLI subcommands:
+  `flush-retries` and `compact [--older-than-days N]`.
 - **Read-only helper / CLI (wave 2).**
   `python3 mcp-servers/orchestrator/question_triage.py list-open [--issue-ref REF | --pr PR]` prints
   structured JSON (`receipt_id`, `state`, `origin_host`, `t3_thread_id`, `issue_ref`, `updated_at`)
