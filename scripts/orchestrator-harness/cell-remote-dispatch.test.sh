@@ -635,7 +635,7 @@ EOF_DMR
   _got_rc=$?
   ck "(R3.9 rc=$_code) CRD_DM_RAN=1 + CRD_DM_EXIT=$_code stops with NO failover, runs fenced release for 201/202, drops Mac dispatched.txt rows" \
      "$([ "$_got_rc" -eq "$_code" ] \
-        && [ "$(wc -l < "$DM_LOG2" | tr -d ' ')" -eq 1 ] \
+        && [ "$(wc -l < "$DM_LOG2" | tr -d ' ')" -eq 2 ] \
         && grep -qx '201' "$REL_LOG" && grep -qx '202' "$REL_LOG" \
         && ! grep -qx '201' "$O4/dispatched.txt" && ! grep -qx '202' "$O4/dispatched.txt" \
         && [ ! -f "$O4/state/issueclaim-201" ] && [ ! -f "$O4/state/issueclaim-202" ] && echo 0 || echo 1)"
@@ -667,7 +667,7 @@ for _mode in drop-mid-exec timeout-mid-exec; do
   _got_rc4=$?
   ck "(R3.10 $_mode) CRD_DM_RAN=1 with CRD_DM_EXIT absent stops with NO failover AND KEEPS claims + Mac dispatched.txt rows" \
      "$([ "$_got_rc4" -ne 0 ] \
-        && [ "$(wc -l < "$DM_LOG4" | tr -d ' ')" -eq 1 ] \
+        && [ "$(wc -l < "$DM_LOG4" | tr -d ' ')" -eq 2 ] \
         && [ ! -s "$REL_LOG" ] \
         && grep -qx '301' "$O4/dispatched.txt" && grep -qx '302' "$O4/dispatched.txt" \
         && [ -f "$O4/state/issueclaim-301" ] && [ -f "$O4/state/issueclaim-302" ] && echo 0 || echo 1)"
@@ -1010,6 +1010,134 @@ printf '%s\n%s\n%s\n%s\n' "/Users/d/demo" "org/demo" "88" "feat/s8" > "$S8_O2/st
 )
 ck "(S8.6) crd_wt_spawn records surface=headless + surface_reason=worker-command-not-headed-t3 with explicit log" \
    "$(grep -qx 'surface=headless' "$S8_O2/state/worker-fix-88" && grep -qx 'surface_reason=worker-command-not-headed-t3' "$S8_O2/state/worker-fix-88" && grep -q 'surface=headless reason=worker-command-not-headed-t3' "$S8_O2/orch.log" && echo 0 || echo 1)"
+
+# ── §9 (#4994): automated issue dispatch selects headed T3 when the probe passes ──────────────
+echo
+echo "── §9 (#4994): crd_dispatch_issues auto→headed T3 issue lane (with headless fallback) ──"
+
+setup_fake_cell "vm-t3issue" "demo"
+T9_REPO="$TMP/cells/vm-t3issue/demo"
+T9_ORIGIN="$TMP/t9-origin.git"
+git init --bare -q "$T9_ORIGIN"
+(
+  cd "$T9_REPO" || exit 1
+  git init -q -b main
+  git config user.email test@example.invalid
+  git config user.name test
+  printf 'seed\n' > README.md
+  git add README.md
+  git commit -q -m seed
+  git remote add origin "$T9_ORIGIN"
+  git push -q -u origin main
+  git fetch -q origin
+)
+T9_O="$TMP/cells/vm-t3issue/orchestrator"
+cat > "$T9_O/t3-lane-dispatch.sh" <<'EOF_T3ISS'
+#!/usr/bin/env bash
+case "${1:-}" in
+  --probe) printf '{"eligible":true,"reason":"","t3_version":"t3 v0.1.16"}\n'; exit 0 ;;
+esac
+printf '%s\n' "$*" >> "$HOME/t3-launch.log"
+if [ -f "$HOME/t3-launch-fail" ]; then
+  printf 'simulated t3 launch failure\n' >&2
+  exit 78
+fi
+printf '{"surface":"t3","threadId":"mcp:issue-lane","link":"https://t3.example/thread/issue-lane"}\n'
+exit 0
+EOF_T3ISS
+chmod +x "$T9_O/t3-lane-dispatch.sh"
+cat > "$T9_O/lane.sh" <<'EOF_LANE'
+#!/usr/bin/env bash
+# Minimal stub of lane.sh: extract --repo-dir/--repo/issue/branch and write the prompt file.
+repo_dir="" slug=""; pos=()
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --repo-dir) repo_dir="$2"; shift 2 ;;
+    --repo) slug="$2"; shift 2 ;;
+    *) pos+=("$1"); shift ;;
+  esac
+done
+n="${pos[0]:-}"; br="${pos[1]:-}"
+mkdir -p "$O/logs"
+printf '# stub brief for issue %s branch %s\n' "$n" "$br" > "$O/logs/prompt-$n.txt"
+exit 0
+EOF_LANE
+chmod +x "$T9_O/lane.sh"
+cat > "$T9_O/worker-terminal.sh" <<'EOF_WTT3'
+wt_spawn() {
+  local name="$1" cwd="$2"; shift 2; local cmd="$*"
+  if [ -n "${WT_REMOTE_DISPATCH_FN:-}" ] && declare -f "$WT_REMOTE_DISPATCH_FN" >/dev/null 2>&1; then
+    "$WT_REMOTE_DISPATCH_FN" "$name" "$cwd" "$cmd"
+    return $?
+  fi
+  mkdir -p "$HOME/tmux-sessions"
+  : > "$HOME/tmux-sessions/$name.alive"
+  printf '%s\n' "$cmd" > "$HOME/tmux-sessions/$name.cmd"
+  return 0
+}
+EOF_WTT3
+cat > "$T9_O/dispatch-merge.sh" <<'EOF_DMT3'
+#!/usr/bin/env bash
+set -u
+REPO="$1"; OR="$2"; shift 2
+O="${O:-$HOME/orchestrator}"; mkdir -p "$O/logs" "$O/state"
+. "$O/worker-terminal.sh"
+wt_provision() {
+  local repo="$1" rel="$2" br="$3" base="$4"
+  git -C "$repo" worktree add -b "$br" "$repo/$rel" "$base" --quiet 2>/dev/null || \
+    git -C "$repo" worktree add "$repo/$rel" "$br" --quiet
+}
+: > "$O/.dispatched-ids"
+for N in "$@"; do
+  WT="tm-$N"; BR="feat/$N-tm"
+  git -C "$REPO" worktree add -b "$BR" "$REPO/.worktrees/$WT" origin/main --quiet
+  WT_ABS="$REPO/.worktrees/$WT"
+  if wt_spawn "lane-$N" "$WT_ABS" "bash '$O/lane.sh' --repo-dir '$REPO' --repo '$OR' $N '$BR'"; then
+    echo "$N" >> "$O/.dispatched-ids"
+  fi
+  wt_spawn "chain-$N" "$REPO" "CHAIN_CLAIM_COMMIT='x' bash '$O/chain-merge.sh' '$REPO' '$OR' $N '$BR'" || true
+done
+exit 0
+EOF_DMT3
+chmod +x "$T9_O/dispatch-merge.sh"
+
+T9_LOG="$TMP/t9.log"; : > "$T9_LOG"
+(
+  export O="$TMP/t9-mac" O_WORK="$TMP/t9-mac" WT_DIR="$TMP/t9-mac/state" LOG="$T9_LOG"
+  mkdir -p "$O/state" "$O/logs"
+  export CRD_CELL_REPO_ROOT="$TMP/cells/vm-t3issue" CRD_CELL_O="$T9_O"
+  export CAP_CELL_FIRST=1 CRD_ACTIVE=1
+  export CAP_VM_MAP="pi-cell-t3issue 10.238.144.9 vm-t3issue" CAP_ELIGIBLE_CELLS="10.238.144.9 20 6500 cmux"
+  unset CRD_SURFACE
+  crd_dispatch_issues "$T9_REPO" "org/demo" 101
+) > "$TMP/t9.out" 2>&1; T9_RC=$?
+T9_LAUNCH="$(cat "$TMP/cells/vm-t3issue/t3-launch.log" 2>/dev/null || true)"
+ck "(S9.1) issue batch on a probe-healthy cell launches lane-101 via t3-lane-dispatch.sh with lane.sh's generated brief; chain-101 still spawns headless" \
+   "$([ "$T9_RC" -eq 0 ] \
+      && qF '--name lane-101' "$T9_LAUNCH" && qF '--branch feat/101-tm' "$T9_LAUNCH" \
+      && qF '--brief ' "$T9_LAUNCH" && qF '/logs/prompt-101.txt' "$T9_LAUNCH" \
+      && [ ! -f "$TMP/cells/vm-t3issue/tmux-sessions/lane-101.alive" ] \
+      && [ -f "$TMP/cells/vm-t3issue/tmux-sessions/chain-101.alive" ] \
+      && [ -s "$TMP/cells/vm-t3issue/tmux-sessions/chain-101.cmd" ] \
+      && grep -qx '101' "$T9_O/.dispatched-ids" && echo 0 || echo 1)"
+
+# Failed T3 launch falls back to the headless lane in a restored worktree (explicit warning).
+: > "$TMP/cells/vm-t3issue/t3-launch.log"
+: > "$TMP/cells/vm-t3issue/t3-launch-fail"
+(
+  export O="$TMP/t9-mac" O_WORK="$TMP/t9-mac" WT_DIR="$TMP/t9-mac/state" LOG="$T9_LOG"
+  export CRD_CELL_REPO_ROOT="$TMP/cells/vm-t3issue" CRD_CELL_O="$T9_O"
+  export CAP_CELL_FIRST=1 CRD_ACTIVE=1
+  export CAP_VM_MAP="pi-cell-t3issue 10.238.144.9 vm-t3issue" CAP_ELIGIBLE_CELLS="10.238.144.9 20 6500 cmux"
+  unset CRD_SURFACE
+  crd_dispatch_issues "$T9_REPO" "org/demo" 102
+) > "$TMP/t9b.out" 2>&1; T9B_RC=$?
+rm -f "$TMP/cells/vm-t3issue/t3-launch-fail"
+ck "(S9.2) failed T3 issue-lane launch falls back headless with explicit warning (lane-102 alive, worktree restored)" \
+   "$([ "$T9B_RC" -eq 0 ] \
+      && [ -f "$TMP/cells/vm-t3issue/tmux-sessions/lane-102.alive" ] \
+      && grep -q 'WARNING: lane-102 t3 launch failed; restoring worktree and falling back headless' "$TMP/t9b.out" \
+      && [ -d "$T9_REPO/.worktrees/tm-102" ] && echo 0 || echo 1)"
 
 echo
 echo "───────────────────────────────────────────────────────────────────────────────"

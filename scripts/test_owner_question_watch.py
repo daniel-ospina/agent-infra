@@ -564,6 +564,114 @@ def test_zero_inbound_listeners_or_peer_links_required(tmp_path):
     assert notifier.calls == 0
 
 
+def test_missing_t3_binary_retries_and_never_claims_surfaced(tmp_path, monkeypatch):
+    remote = _bare_remote(tmp_path)
+    _open_cloud_question(remote, tmp_path, rid="oq-not3-1")
+    bindir, t3, cmux, t3_log, cmux_log = _make_stubs(tmp_path)
+    bad_env = dict(os.environ)
+    bad_env["T3_BIN"] = str(tmp_path / "absent-t3")
+    bad_env["OWNER_QUESTION_WATCH_T3_THREAD_ID"] = "mcp:mac-inbox"
+    mac_store = qt.ReceiptStore(root=str(tmp_path / "mac-cache"),
+                                remote=str(remote), host="macbook")
+    state_file = tmp_path / "not3-state.json"
+    notifier = watch.MacT3Notifier(env=bad_env, qt_module=qt)
+    watcher = watch.OwnerQuestionWatcher(
+        store=mac_store, qt=qt, state_file=str(state_file), host="macbook",
+        notifier=notifier, cmux_bin=str(cmux), env=bad_env)
+    out, rc = watcher.poll()
+    assert rc == 0 and out["surfaced"] == []
+    state = json.loads(state_file.read_text())
+    entry = state["entries"]["oq-not3-1"]
+    assert entry["status"] == "surface_error" and entry["surface_count"] == 0
+    assert "t3 CLI binary not found" in entry["surface_error"]
+    assert not t3_log.exists() or t3_log.read_text().strip() == ""
+
+    # Once the binary is present, the next poll retries and surfaces it exactly once.
+    env = dict(os.environ)
+    env["PATH"] = str(bindir) + os.pathsep + os.environ.get("PATH", "")
+    env["T3_BIN"] = str(t3)
+    env["T3_LOG"] = str(t3_log)
+    env["OWNER_QUESTION_WATCH_T3_THREAD_ID"] = "mcp:mac-inbox"
+    monkeypatch.setenv("PATH", env["PATH"])
+    monkeypatch.setenv("T3_LOG", str(t3_log))
+    notifier.env = env
+    notifier.t3_bin = notifier._find_t3(None)
+    watcher.env = env
+    out2, rc2 = watcher.poll()
+    assert rc2 == 0 and out2["surfaced"] == ["oq-not3-1"]
+    state2 = json.loads(state_file.read_text())
+    assert state2["entries"]["oq-not3-1"]["status"] == "active"
+    assert state2["entries"]["oq-not3-1"]["surface_count"] == 1
+    assert len(t3_log.read_text().splitlines()) == 1
+
+
+def test_pin_and_unpin_state_never_lies_on_failure(tmp_path):
+    remote = _bare_remote(tmp_path)
+    _open_cloud_question(remote, tmp_path, rid="oq-pin-fail-1")
+
+    class FailPinNotifier(FakeNotifier):
+        def __init__(self):
+            super().__init__()
+            self.unpin_ok = False
+
+        def pin_group(self, group, entry):
+            super().pin_group(group, entry)
+            return {"ok": False, "error": "no MCP write"}
+
+        def unpin_group(self, group, entry):
+            super().unpin_group(group, entry)
+            return {"ok": False, "error": "no MCP write"}
+
+    notifier = FailPinNotifier()
+    watcher, mac_store, state_file = _mac_watcher(remote, tmp_path, notifier)
+    out, rc = watcher.poll()
+    assert rc == 0 and out["surfaced"] == ["oq-pin-fail-1"]
+    state = json.loads(state_file.read_text())
+    group = state["groups"]["pi-cell-3|mcp:synthetic-lane-1"]
+    assert group["mac_pinned"] is False
+    assert group["pin_error"] == "no MCP write"
+
+    # Clearing a group that was never pinned must not flip mac_pinned to True or call unpin.
+    rep, rrc = watcher.reply("oq-pin-fail-1", "answer")
+    assert rrc == 0 and rep["delivered"] is True
+    state2 = json.loads(state_file.read_text())
+    group2 = state2["groups"]["pi-cell-3|mcp:synthetic-lane-1"]
+    assert group2["mac_pinned"] is False
+    assert notifier.unpins == []
+
+    # Pinned group whose unpin fails stays honestly pinned and retries on the next poll.
+    _open_cloud_question(remote, tmp_path, rid="oq-pin-fail-2")
+
+    class PinOkUnpinFail(FakeNotifier):
+        def __init__(self):
+            super().__init__()
+            self.unpin_ok = False
+
+        def unpin_group(self, group, entry):
+            self.unpins.append(entry.get("receipt_id"))
+            if self.unpin_ok:
+                return {"ok": True, "mac_thread_id": self.mac_thread_id}
+            return {"ok": False, "error": "transient write error"}
+
+    n2 = PinOkUnpinFail()
+    w2, _, _ = _mac_watcher(remote, tmp_path, n2, state_file=str(tmp_path / "s2.json"))
+    o2, rc2 = w2.poll()
+    assert rc2 == 0 and o2["surfaced"] == ["oq-pin-fail-2"]
+    st = json.loads((tmp_path / "s2.json").read_text())
+    assert st["groups"]["pi-cell-3|mcp:synthetic-lane-1"]["mac_pinned"] is True
+    rep2, rr2 = w2.reply("oq-pin-fail-2", "answer")
+    assert rr2 == 0
+    st2 = json.loads((tmp_path / "s2.json").read_text())
+    g2 = st2["groups"]["pi-cell-3|mcp:synthetic-lane-1"]
+    assert g2["mac_pinned"] is True and g2["unpin_ok"] is False
+    n2.unpin_ok = True
+    o3, _ = w2.poll()
+    assert o3["ok"] is True
+    st3 = json.loads((tmp_path / "s2.json").read_text())
+    g3 = st3["groups"]["pi-cell-3|mcp:synthetic-lane-1"]
+    assert g3["mac_pinned"] is False and g3["unpin_ok"] is True
+
+
 def test_real_cmux_table_shape_ambiguity_and_generic_hostname_fail_closed(tmp_path, monkeypatch):
     # Real `cmux vm list` table: NAME (addressable) first, LABEL later, status words excluded.
     table = ("  NAME\tLABEL\tSTATE\tLINK\tPEERS\n"

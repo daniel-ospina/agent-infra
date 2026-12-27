@@ -1001,6 +1001,105 @@ _crd_release_local_claims() {
   done
 }
 
+# _crd_t3_issue_hook_b64 <pybin> -> base64 of the cell-side `wt_spawn` hook that makes
+# `dispatch-merge.sh` issue lanes headed T3 when the cell probe resolved surface=t3 (#4994).
+_crd_t3_issue_hook_b64() {
+  local pybin="${1:-}" script b64
+  IFS='' read -r -d '' script <<'CRD_T3_HOOK' || true
+# T3-headed issue-lane hook for `dispatch-merge.sh` when the cell surface resolved to t3 (#4994).
+# `dispatch-merge.sh` provisions the worktree then calls wt_spawn "lane-$N"; we dry-run lane.sh
+# in that empty worktree to produce its canonical brief, release the fresh branch/worktree for
+# T3 to create from origin/main, launch t3-lane-dispatch.sh, and fall back headless on any failure.
+crd_issue_t3_spawn() {
+  local name="${1:-}" cwd="${2:-}"
+  shift 2 || true
+  local cmd="$*"
+  local co="${CRD_T3_CELL_O:-$O}"
+  local crepo="${CRD_T3_CELL_REPO:-}"
+  local slug="${CRD_T3_SLUG:-}"
+  case "$name" in
+    lane-*)
+      local n="${name#lane-}" toks lane_sh br prompt log rel wt_dirty tip main_tip
+      toks="$(python3 - "$cmd" <<'PYTOK' 2>/dev/null || true
+import shlex, sys
+try:
+    for tok in shlex.split(sys.argv[1]):
+        print(tok)
+except Exception:
+    pass
+PYTOK
+)"
+      lane_sh="$(printf '%s\n' "$toks" | awk '/lane\.sh$/{print; exit}')"
+      br="$(printf '%s\n' "$toks" | tail -1)"
+      prompt="$co/logs/prompt-$n.txt"
+      log="$co/logs/lane-$n.log"
+      if [ -z "$lane_sh" ] || [ ! -f "$lane_sh" ] || [ -z "$br" ]; then
+        echo "[crd-t3] WARNING: $name could not parse lane.sh/branch; headless fallback" >&2
+        _crd_t3_fallback "$name" "$cwd" "$cmd"; return $?
+      fi
+      mkdir -p "$co/logs" "$co/state" 2>/dev/null || true
+      if ! ( cd "$cwd" && LANE_DRY_RUN=1 O="$co" O_WORK="$co" WT_DIR="$co/state" \
+             bash "$lane_sh" --repo-dir "$crepo" --repo "$slug" "$n" "$br" >>"$log" 2>&1 ); then
+        echo "[crd-t3] WARNING: $name brief generation failed; headless fallback" >&2
+        _crd_t3_fallback "$name" "$cwd" "$cmd"; return $?
+      fi
+      if [ ! -s "$prompt" ]; then
+        echo "[crd-t3] WARNING: $name brief missing at $prompt; headless fallback" >&2
+        _crd_t3_fallback "$name" "$cwd" "$cmd"; return $?
+      fi
+      rel="${cwd#"$crepo"/}"
+      case "$rel" in ''|"$cwd")
+        echo "[crd-t3] WARNING: $name worktree $cwd is not under $crepo; headless fallback" >&2
+        _crd_t3_fallback "$name" "$cwd" "$cmd"; return $? ;;
+      esac
+      wt_dirty="$(git -C "$cwd" status --porcelain --untracked-files=all 2>/dev/null)" || wt_dirty="UNREADABLE"
+      tip="$(git -C "$crepo" rev-parse --verify --quiet "refs/heads/$br" 2>/dev/null || true)"
+      main_tip="$(git -C "$crepo" rev-parse --verify --quiet "refs/remotes/origin/main" 2>/dev/null || true)"
+      if [ "$wt_dirty" = "UNREADABLE" ] || [ -n "$wt_dirty" ] || [ -z "$tip" ] || [ "$tip" != "$main_tip" ]; then
+        echo "[crd-t3] WARNING: $name provisioned worktree/branch is not an empty origin/main checkout; headless fallback" >&2
+        _crd_t3_fallback "$name" "$cwd" "$cmd"; return $?
+      fi
+      if ! git -C "$crepo" worktree remove "$cwd" >>"$log" 2>&1; then
+        echo "[crd-t3] WARNING: $name could not release provisioned worktree; headless fallback" >&2
+        _crd_t3_fallback "$name" "$cwd" "$cmd"; return $?
+      fi
+      if ! git -C "$crepo" branch -D "$br" >>"$log" 2>&1; then
+        wt_provision "$crepo" "$rel" "$br" "origin/main" >>"$log" 2>&1 || true
+        echo "[crd-t3] WARNING: $name could not release fresh branch $br; headless fallback" >&2
+        _crd_t3_fallback "$name" "$cwd" "$cmd"; return $?
+      fi
+      if bash "$co/t3-lane-dispatch.sh" --name "$name" --project "$crepo" \
+            --brief "$prompt" --base "origin/main" --branch "$br" --kind bg --json \
+            >>"$log" 2>&1; then
+        echo "[crd-t3] headed $name started on t3 (branch=$br)" >&2
+        return 0
+      fi
+      echo "[crd-t3] WARNING: $name t3 launch failed; restoring worktree and falling back headless" >&2
+      if ! wt_provision "$crepo" "$rel" "$br" "origin/main" >>"$log" 2>&1; then
+        echo "[crd-t3] ERROR: $name could not restore worktree for headless fallback" >&2
+        return 1
+      fi
+      _crd_t3_fallback "$name" "$cwd" "$cmd"; return $?
+      ;;
+    *)
+      _crd_t3_fallback "$name" "$cwd" "$cmd"; return $?
+      ;;
+  esac
+}
+
+_crd_t3_fallback() {
+  local _name="${1:-}" _cwd="${2:-}" _cmd="${3:-}"
+  local _hook="${WT_REMOTE_DISPATCH_FN:-}"
+  WT_REMOTE_DISPATCH_FN=""
+  wt_spawn "$_name" "$_cwd" "$_cmd"
+  local _rc=$?
+  WT_REMOTE_DISPATCH_FN="$_hook"
+  return "$_rc"
+}
+CRD_T3_HOOK
+  printf '%s' "$script" | "$pybin" -c 'import base64,sys; sys.stdout.write(base64.b64encode(sys.stdin.buffer.read()).decode("ascii"))'
+}
+
 # crd_dispatch_issues <local_repo> <slug> <issue_ids...>
 # Dispatches an issue batch to the highest-ranked eligible cloud cell via `dispatch-merge.sh`.
 # Enforces the 4-outcome sentinel contract (`CRD_DM_RAN=1`, `CRD_DM_EXIT=<rc>`):
@@ -1023,7 +1122,7 @@ crd_dispatch_issues() {
   local local_o="${O:-$HOME/orchestrator}"
   local cell_root="${CRD_CELL_REPO_ROOT:-${CAP_CELL_REPO_ROOT:-/home/cmux}}"
   local cell_o="${CRD_CELL_O:-$cell_root/orchestrator}"
-  local cell_repo pybin claims_b64 to_s ids_str="" iss _crd_surf_line _crd_surf_rc _crd_surf _crd_surf_reason
+  local cell_repo pybin claims_b64 t3hook_b64 to_s ids_str="" iss _crd_surf_line _crd_surf_rc _crd_surf _crd_surf_reason
   local bid lpc disk host vid label rscript out exec_rc dm_ran dm_exit ids_present ids_b64 dropped_ids
   local fb_fn="${CRD_ISSUE_LOCAL_FALLBACK_OK_FN:-${WT_LOCAL_FALLBACK_OK_FN:-}}"
 
@@ -1034,6 +1133,7 @@ crd_dispatch_issues() {
   [ -n "$ids_str" ] || return 0
 
   pybin="$(_crd_py)" || return 1
+  t3hook_b64="$(_crd_t3_issue_hook_b64 "$pybin")" || t3hook_b64=""
   cell_repo="$(crd_cell_repo "$slug" "$local_repo")" || cell_repo=""
   to_s="${CRD_DISPATCH_TIMEOUT:-$(( 60 * $# + 60 ))}"
 
@@ -1056,19 +1156,22 @@ PYCL
       [ -n "${bid:-}" ] || continue
       vid="$(crd_vm_for_boxid "$bid" 2>/dev/null)" || continue
       label="$(crd_label_for_boxid "$bid" 2>/dev/null)" || label="$bid"
-      _crd_surf_line="$(crd_resolve_surface "$vid" 0)"; _crd_surf_rc=$?
+      _crd_surf_line="$(crd_resolve_surface "$vid" 1)"; _crd_surf_rc=$?
       if [ "$_crd_surf_rc" -ne 0 ]; then
         _crd_warn "refusing issue batch on $label ($vid): explicit surface=t3 unavailable"
         _crd_release_local_claims "$local_o" "$local_repo" "$@"
         _crd_drop_local_dispatched_rows "$local_o" "$@"
         return 1
       fi
+      IFS="$(printf '\t')" read -r _crd_surf _crd_surf_reason <<<"$_crd_surf_line"
 
       IFS='' read -r -d '' rscript <<EOF_DM || true
 CELL_ROOT='$cell_root'
 CELL_O='$cell_o'
 CELL_REPO='$cell_repo'
 SLUG='$slug'
+SURFACE='$_crd_surf'
+T3HOOK_B64='$t3hook_b64'
 CLAIMS_B64='$claims_b64'
 IDS='$ids_str'
 
@@ -1106,8 +1209,23 @@ export O="\$CELL_O"
 export O_WORK="\$CELL_O"
 export WT_DIR="\$CELL_O/state"
 export WT_FORCE_TMUX=1
-export WT_REMOTE_DISPATCH_FN=""
 export WT_LOCAL_FALLBACK_OK_FN=""
+if [ "\$SURFACE" = "t3" ] && [ -n "\$T3HOOK_B64" ]; then
+  python3 - "\$CELL_O/state/.crd-t3-hook.sh" "\$T3HOOK_B64" <<'PYHOOK' || { echo 'CRD_ERR=t3-hook'; exit 94; }
+import base64, os, sys
+path, b64 = sys.argv[1], sys.argv[2]
+tmp = path + ".tmp.%d" % os.getpid()
+with open(tmp, "wb") as fh:
+    fh.write(base64.b64decode(b64))
+os.replace(tmp, path)
+PYHOOK
+  . "\$CELL_O/state/.crd-t3-hook.sh" || { echo 'CRD_ERR=t3-hook-source'; exit 94; }
+  export -f crd_issue_t3_spawn _crd_t3_fallback
+  export WT_REMOTE_DISPATCH_FN="crd_issue_t3_spawn"
+  export CRD_T3_CELL_O="\$CELL_O" CRD_T3_CELL_REPO="\$CELL_REPO" CRD_T3_SLUG="\$SLUG"
+else
+  export WT_REMOTE_DISPATCH_FN=""
+fi
 
 echo 'CRD_DM_RAN=1'
 _dm_rc=0

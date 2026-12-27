@@ -476,9 +476,13 @@ class MacT3Notifier:
         self.t3_bin = self._find_t3(t3_bin)
 
     def _find_t3(self, explicit: Optional[str]) -> Optional[str]:
-        for cand in (explicit, self.env.get("T3_BIN"), self.env.get("OWNER_QUESTION_WATCH_T3_BIN")):
-            if cand and os.path.isfile(str(cand)) and os.access(str(cand), os.X_OK):
-                return str(cand)
+        # An explicit override that is not executable is a named failure, not a silent fallback.
+        override = explicit
+        if not override:
+            override = self.env.get("T3_BIN") or self.env.get("OWNER_QUESTION_WATCH_T3_BIN")
+        if override:
+            return str(override) if (os.path.isfile(str(override))
+                                     and os.access(str(override), os.X_OK)) else None
         path = self.env.get("PATH", os.environ.get("PATH", ""))
         for directory in path.split(os.pathsep):
             if not directory:
@@ -530,8 +534,10 @@ class MacT3Notifier:
             }
             return out
         if not self.t3_bin:
+            # A missing local t3 binary is a transport failure: retry on the next poll rather than
+            # recording an active entry whose question was never posted.
             out["error"] = "t3 CLI binary not found on PATH or ~/.local/bin"
-            out["native_action_required"] = _native_action_required(mac_tid, for_pin=True)
+            out["native_action_required"] = None
             return out
         rc, stdout, stderr = self.runner(
             [self.t3_bin, "thread", "send", mac_tid, message],
@@ -874,15 +880,23 @@ class OwnerQuestionWatcher:
             nres = self.notifier.surface(rec, message, group_key=gid,
                                          mac_thread_id=mac_thread_id)
             nres = nres if isinstance(nres, dict) else {"ok": False}
-            if not nres.get("ok") and not nres.get("native_action_required"):
-                # Transport failure: keep the receipt retryable on the next poll (never claim surfaced).
+            native_req = nres.get("native_action_required")
+            native_terminal = bool(
+                isinstance(native_req, dict)
+                and native_req.get("kind") == "mac_inbox_thread_required"
+                and native_req.get("receipt_id") == rid
+                and str(native_req.get("message") or "").strip()
+            )
+            if not nres.get("ok") and not native_terminal:
+                # Transport failure (or an unusable native payload): keep retryable, never claim
+                # surfaced and never dedupe it as active.
                 entries[rid] = {
                     "receipt_id": rid, "managed_by": MANAGED_BY, "scope": "foreign",
                     "status": "surface_error", "surface_count": 0,
                     "origin_host": str(rec.get("origin_host") or ""),
                     "t3_thread_id": _origin_thread_id(rec),
                     "group_key": gid,
-                    "surface_error": nres.get("error"),
+                    "surface_error": nres.get("error") or "surface failed",
                     "last_checked_at": now,
                 }
                 continue
@@ -916,7 +930,8 @@ class OwnerQuestionWatcher:
             if not mac_thread_id and entry["mac_thread_id"]:
                 group["mac_thread_id"] = entry["mac_thread_id"]
                 groups[gid] = group
-            surfaced.append(rid)
+            if nres.get("ok") or nres.get("surfaced"):
+                surfaced.append(rid)
 
         # 2) Pin each group with >=1 active receipt (deduplicated in group state).
         for gid in sorted(active_groups):
@@ -1021,24 +1036,41 @@ class OwnerQuestionWatcher:
                     })
                     group["origin_unpin_status"] = "abstained-missing-origin-scope"
                 else:
-                    ures = self.notifier.unpin_group(group, entry)
-                    ures = ures if isinstance(ures, dict) else {"ok": False}
-                    group["mac_pinned"] = not bool(ures.get("ok"))
-                    group["mac_unpinned_at"] = now if ures.get("ok") else group.get("mac_unpinned_at")
-                    group["unpin_ok"] = bool(ures.get("ok"))
-                    group["unpin_error"] = ures.get("error")
-                    group["unpin_native_action_required"] = ures.get("native_action_required")
-                    if ures.get("native_action_required"):
-                        native_actions.append({"group": gid, "kind": "unpin",
-                                               "native_action_required": ures.get("native_action_required")})
+                    was_pinned = bool(group.get("mac_pinned"))
+                    ures: Dict[str, Any] = {"ok": True}
+                    if was_pinned:
+                        ures = self.notifier.unpin_group(group, entry)
+                        ures = ures if isinstance(ures, dict) else {"ok": False}
+                        if ures.get("ok"):
+                            group["mac_pinned"] = False
+                            group["mac_unpinned_at"] = now
+                            group["unpin_ok"] = True
+                            group["unpin_error"] = None
+                            group["unpin_native_action_required"] = None
+                        else:
+                            # Honest state: never flip an unpinned group to pinned (or a pinned one to
+                            # unpinned) because a write failed.
+                            group["mac_pinned"] = was_pinned
+                            group["unpin_ok"] = False
+                            group["unpin_error"] = ures.get("error")
+                            group["unpin_native_action_required"] = ures.get("native_action_required")
+                        if ures.get("native_action_required"):
+                            native_actions.append({"group": gid, "kind": "unpin",
+                                                   "native_action_required": ures.get("native_action_required")})
+                    else:
+                        group["mac_pinned"] = False
+                        group["unpin_ok"] = True
+                        group["unpin_skip_reason"] = "not-pinned"
                     origin_res = self._maybe_unpin_origin(entry, group)
                     group["origin_unpin_status"] = origin_res.get("status")
                     group["origin_unpin_detail"] = origin_res
                     entry["origin_unpin_status"] = origin_res.get("status")
+                    mac_cleared = bool(ures.get("ok"))
                     unpins.append({
                         "receipt_id": rid, "group": gid,
-                        "action": "cleared-last-open" if ures.get("ok") else "clear-native-required",
-                        "mac_unpinned": bool(ures.get("ok")),
+                        "action": ("cleared-last-open" if mac_cleared
+                                   else "clear-native-required"),
+                        "mac_unpinned": mac_cleared,
                         "origin_unpin": origin_res,
                         "guard": "last-open-confirmed",
                     })
