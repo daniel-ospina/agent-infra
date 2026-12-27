@@ -86,6 +86,75 @@ immediately when it knows its key, closing the window before the first sync tick
 `RECV_PROTOCOL_VERSION` remains `1` — all additions in `probe`, `stage`, `launch`, and `verify`
 are strictly additive.
 
+## Automated cloud dispatch surface default (#4994)
+
+Automated cloud dispatch defaults to `surface=auto` instead of an unconditional headless launch:
+
+- In `tools/fleet/remote_dispatch.py`, `--surface` already defaults to `auto` (headed T3 when the
+  cell probe reports `t3_headed_ready: true`, otherwise headless with an explicit
+  `t3_fallback_reason` in the JSON result).
+- `scripts/orchestrator-harness/cell-remote-dispatch.sh` now owns the same surface policy for its
+  callers (`CRD_SURFACE`, default `auto`; `--surface auto|headless|t3` on its direct CLI):
+  `crd_resolve_surface <vm_id>` probes the target cell's `t3-lane-dispatch.sh --probe --json`
+  through one bounded outbound `cmux vm exec`.
+  - `auto` → `t3` when the probe is eligible; otherwise `headless` and logs an explicit
+    `surface=headless reason=t3-probe-unavailable: <reason>` (or `worker-command-not-headed-t3`
+    for shell worker commands that are not brief-bearing T3 lane launches, and
+    `worker-command-not-headed-t3` is recorded as `surface=` / `surface_reason=` in the worker
+    record).
+  - `headless` → explicit no-probe opt-out (`surface=headless reason=explicit-headless`).
+  - `t3` → fails closed with an explicit reason when the probe is unavailable (never a silent
+    downgrade).
+  - `crd_dispatch_lane` (CLI: `cell-remote-dispatch.sh [--surface …] dispatch-lane …`) is the
+    brief-bearing automated cloud lane entry point: it resolves the surface, delegates the wire
+    launch to `tools/fleet/remote_dispatch.py`, and logs `t3_fallback_reason` when the driver
+    reports a headless fallback.
+- Shell PR/issue worker loops (`fix-one.sh`, `merge-one.sh`, `dispatch-merge.sh`) remain headless
+  for now: they are not brief-bearing T3 threads, so `auto` resolves headless with the explicit
+  `worker-command-not-headed-t3` reason instead of faking a headed launch. Routing their inner
+  `run_agent`/`lane.sh` launches onto T3 is a separate seam outside this module.
+
+## Outbound-only Mac question watcher & reply relay (#4994)
+
+`tools/fleet/owner_question_watch.py` surfaces foreign-host `OPEN` owner-question receipts in Mac
+T3 without any inbound access to the Mac (#4952 zero-peer-link preserved):
+
+- `poll` reads `question_triage.list_open_receipts()` from the shared canonical Git CAS store
+  (`ORCH_QUESTION_RECEIPT_REMOTE`; when unset and the default state file is used, the value may be
+  read non-executing from `$HOME/.pi/agent/keys.env`), keeps only submitted `human_gate=true`
+  receipts whose `origin_host != current_host`, and writes one deduplicated, self-contained Mac
+  question entry per `receipt_id` into the local watcher state
+  (`~/.pi/agent/state/owner-question-watch.json`, atomic 0600 `.tmp` + `os.replace`). The entry
+  preserves the receipt's context, evidence, options and consequences, recommendation and reason,
+  `why_human`, deep link when recorded, `origin_host`/`t3_thread_id`/`repo`/`issue_ref`/`pr_number`,
+  and the outbound reply route. Repeated polls are idempotent (`surface_count` stays 1).
+- **Last-open guard:** entries are grouped by `(origin_host, t3_thread_id)`. Answering one of two
+  open questions on the same origin thread keeps BOTH the Mac entry and the origin thread pinned;
+  Mac clears/unpins only when the authoritative canonical scan shows no other `OPEN` submitted
+  human-gate receipt remains on that group. Origin unpin stays guarded by the shared fail-closed
+  `question_triage.last_open_guard` on the origin lane (whose process holds the cell's local T3 MCP
+  write connection); an optional `OWNER_QUESTION_WATCH_ORIGIN_UNPIN_CMD` JSON argv hook can run an
+  outbound `cmux vm exec` unpin on last-open.
+- **Fail-closed abstention:** an unreachable/unreadable canonical store, peer-listing errors, or an
+  unmeasured receipt lookup exits `3` loudly and preserves existing watcher entries — no bogus
+  unpins and no duplicate alerts. Pre-existing local rollout receipts (`origin_host == current_host`
+  or unscoped) are never surfaced, migrated, wiped, or duplicated.
+- `reply --receipt-id <id> --message <text>` (or `--message-file`/`--keep-open`) resolves
+  `origin_host` → cmux VM id via `cmux vm list`, checks `reply_delivered_at` first (a second call
+  returns `already_delivered` with zero sends), sends outbound-only positional argv
+  (`cmux vm exec <vm-id> -- t3 thread send <t3_thread_id> <message>`, never `--message`), and only
+  after `cmux` exits `0` records `ReceiptStore.mark_reply_delivered(rid, target="<origin_host>:<t3_thread_id>")`
+  and transitions the receipt to `ANSWERED` unless `--keep-open` is given. A failed/offline send or
+  unresolvable host changes nothing, so the reply stays retryable.
+- **Stated host boundaries:** (1) T3 Code `0.1.16` has no `t3` CLI pin/unpin; Mac pin/unpin uses
+  the local T3 MCP endpoint (`T3_MCP_URL`/`T3_MCP_BEARER_TOKEN`) and posts into a configured Mac
+  inbox thread (`OWNER_QUESTION_WATCH_T3_THREAD_ID`) via the local `t3` CLI. Absent write credentials
+  return a structured `native_action_required` payload with exact `t3_thread_organize` actions
+  instead of claiming a pin/unpin. (2) A cell's T3 MCP write token is injected per-thread, not into
+  an arbitrary outbound `cmux vm exec` shell, so origin unpin is deferred to the origin lane's
+  shared last-open guard unless an explicit origin-unpin hook is configured. (3) Deep links appear
+  only when the receipt carries one; otherwise the owning thread id + `origin_host` are stated.
+
 ## Quiet-until-question lifecycle (Option A)
 
 Headed cloud background lanes launched by `t3-lane-dispatch.sh` default to quiet mode

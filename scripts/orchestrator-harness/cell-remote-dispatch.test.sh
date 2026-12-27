@@ -906,6 +906,111 @@ ck "(R6.2) install.sh DRIFTED list and cloud-cell-supervisor.sh check list both 
    "$(grep -q 'for f in .*cell-remote-dispatch\.sh' "$HERE/install.sh" \
       && grep -q 'for w in .*cell-remote-dispatch\.sh' "$ROOT/scripts/cloud-cell-supervisor.sh" && echo 0 || echo 1)"
 
+# ── §8 (#4994): default --surface auto picks headed T3 when probe passes, logs fallback reason,
+#         honors explicit --surface headless override ─────────────────────────────────────────
+echo
+echo "── §8 (#4994): surface policy — auto→T3 when probe passes, explicit headless, logged fallback ──"
+
+setup_fake_cell "vm-surf-t3" "demo"
+cat > "$TMP/cells/vm-surf-t3/orchestrator/t3-lane-dispatch.sh" <<'EOF_T3OK'
+#!/usr/bin/env bash
+case "${1:-}" in
+  --probe) printf '{"eligible":true,"reason":"","t3_version":"t3 v0.1.16","environment_id":"env-surf"}\n'; exit 0 ;;
+esac
+exit 1
+EOF_T3OK
+chmod +x "$TMP/cells/vm-surf-t3/orchestrator/t3-lane-dispatch.sh"
+
+setup_fake_cell "vm-surf-no" "demo"
+cat > "$TMP/cells/vm-surf-no/orchestrator/t3-lane-dispatch.sh" <<'EOF_T3NO'
+#!/usr/bin/env bash
+case "${1:-}" in
+  --probe) printf '{"eligible":false,"reason":"no tunnel","t3_version":"t3 v0.1.16"}\n'; exit 78 ;;
+esac
+exit 1
+EOF_T3NO
+chmod +x "$TMP/cells/vm-surf-no/orchestrator/t3-lane-dispatch.sh"
+
+setup_fake_cell "vm-surf-absent" "demo"
+
+DRIVER="$TMP/remote_dispatch_stub.py"
+cat > "$DRIVER" <<'EOF_DRV'
+import json, os, sys
+argv = sys.argv[1:]
+with open(os.environ["CRD_DRIVER_LOG"], "a", encoding="utf-8") as fh:
+    fh.write(json.dumps(argv) + "\n")
+surf = ""
+if "--surface" in argv:
+    surf = argv[argv.index("--surface") + 1]
+fb = os.environ.get("CRD_DRIVER_FALLBACK_REASON", "")
+out = {"surface": surf, "outcome": "launched", "name": argv[argv.index("--name") + 1]}
+if fb and surf == "headless":
+    out["t3_fallback_reason"] = fb
+print(json.dumps(out, sort_keys=True))
+EOF_DRV
+
+# (S8.1) default surface=auto picks headed T3 when the cell probe passes
+S8_O="$TMP/mac-s8"; mkdir -p "$S8_O/state" "$S8_O/logs"
+S8_BRIEF="$TMP/s8-brief.md"; printf '# brief\n' > "$S8_BRIEF"
+S8_DRIVER_LOG="$TMP/s8-driver.log"; : > "$S8_DRIVER_LOG"
+S8_SURF="$(unset CRD_SURFACE; export CRD_CELL_REPO_ROOT="$TMP/cells/vm-surf-t3" CRD_CELL_O="$TMP/cells/vm-surf-t3/orchestrator" LOG="$S8_O/orch.log"; crd_resolve_surface vm-surf-t3 1)"
+S8_RC=$?
+S8_AUTO_OUT="$(unset CRD_SURFACE; export CRD_CELL_REPO_ROOT="$TMP/cells/vm-surf-t3" CRD_CELL_O="$TMP/cells/vm-surf-t3/orchestrator" CRD_REMOTE_DISPATCH_PY="$DRIVER" CRD_DRIVER_LOG="$S8_DRIVER_LOG" LOG="$S8_O/orch.log"; crd_dispatch_lane vm-surf-t3 pi-cell-3 s8-t3 "$S8_BRIEF" org/repo feat/s8 main bg 2>&1)"
+ck "(S8.1) default surface=auto picks headed T3 when probe passes (resolver=$S8_SURF driver --surface t3)" \
+   "$([ "$S8_RC" -eq 0 ] && qF 't3' "$S8_SURF" && qF 'probe-ready' "$S8_SURF" \
+      && grep -q '"--surface", "t3"' "$S8_DRIVER_LOG" && qF '"surface": "t3"' "$S8_AUTO_OUT" && echo 0 || echo 1)"
+
+# (S8.2) probe fails -> explicit logged headless fallback reason
+S8_NO_OUT="$(unset CRD_SURFACE; export CRD_CELL_REPO_ROOT="$TMP/cells/vm-surf-no" CRD_CELL_O="$TMP/cells/vm-surf-no/orchestrator" LOG="$S8_O/orch-no.log"; crd_resolve_surface vm-surf-no 1 2>"$TMP/s8-no.err")"
+S8_NO_DRV_LOG="$TMP/s8-driver-no.log"; : > "$S8_NO_DRV_LOG"
+S8_NO_RUN="$(unset CRD_SURFACE; export CRD_CELL_REPO_ROOT="$TMP/cells/vm-surf-no" CRD_CELL_O="$TMP/cells/vm-surf-no/orchestrator" CRD_REMOTE_DISPATCH_PY="$DRIVER" CRD_DRIVER_LOG="$S8_NO_DRV_LOG" CRD_DRIVER_FALLBACK_REASON="no tunnel" LOG="$S8_O/orch-no.log"; crd_dispatch_lane vm-surf-no pi-cell-3 s8-fb "$S8_BRIEF" org/repo feat/s8 main bg 2>&1)"
+ck "(S8.2) probe failure logs explicit headless fallback reason and dispatches headless" \
+   "$(qF 'headless' "$S8_NO_OUT" && qF 'no tunnel' "$S8_NO_OUT" \
+      && grep -q 'surface=headless reason=t3-probe-unavailable: no tunnel' "$S8_O/orch-no.log" \
+      && grep -q '"--surface", "headless"' "$S8_NO_DRV_LOG" && echo 0 || echo 1)"
+
+# (S8.3) absent t3-lane-dispatch.sh is an explicit reason, never a crash
+S8_ABS_OUT="$(unset CRD_SURFACE; export CRD_CELL_REPO_ROOT="$TMP/cells/vm-surf-absent" CRD_CELL_O="$TMP/cells/vm-surf-absent/orchestrator" LOG="$S8_O/orch-abs.log"; crd_resolve_surface vm-surf-absent 1 2>/dev/null)"
+ck "(S8.3) absent t3-lane-dispatch.sh yields headless + explicit reason" \
+   "$(qF 'headless' "$S8_ABS_OUT" && qF 't3-lane-dispatch.sh absent' "$S8_ABS_OUT" \
+      && grep -q 'surface=headless reason=t3-probe-unavailable:' "$S8_O/orch-abs.log" && echo 0 || echo 1)"
+
+# (S8.4) explicit --surface headless override skips the probe entirely and passes headless
+S8_EXEC_LOG="$TMP/s8-exec.log"; : > "$S8_EXEC_LOG"
+S8_HL_LOG="$TMP/s8-driver-hl.log"; : > "$S8_HL_LOG"
+S8_HL_OUT="$(export CRD_SURFACE=headless CRD_CELL_REPO_ROOT="$TMP/cells/vm-surf-t3" CRD_CELL_O="$TMP/cells/vm-surf-t3/orchestrator" CRD_REMOTE_DISPATCH_PY="$DRIVER" CRD_DRIVER_LOG="$S8_HL_LOG" EXEC_LOG="$S8_EXEC_LOG" LOG="$S8_O/orch-hl.log"; crd_dispatch_lane vm-surf-t3 pi-cell-3 s8-hl "$S8_BRIEF" org/repo feat/s8 main bg 2>&1)"
+S8_HL_RC=$?
+S8_CLI="$(export CRD_CELL_REPO_ROOT="$TMP/cells/vm-surf-t3" CRD_CELL_O="$TMP/cells/vm-surf-t3/orchestrator" LOG="$S8_O/orch-cli.log" EXEC_LOG="$S8_EXEC_LOG"; bash "$CRD" --surface headless resolve-surface --vm vm-surf-t3 --json 2>/dev/null)"
+ck "(S8.4) explicit --surface headless skips probe (zero cmux exec) and resolves/dispatches headless" \
+   "$([ ! -s "$S8_EXEC_LOG" ] \
+      && grep -q '"--surface", "headless"' "$S8_HL_LOG" \
+      && qF 'explicit-headless' "$S8_CLI" && echo 0 || echo 1)"
+# crd_dispatch_lane takes no --surface arg; explicit opt-out is via CRD_SURFACE (the CLI --surface sets it).
+S8_CLI_SET="$(export CRD_CELL_REPO_ROOT="$TMP/cells/vm-surf-t3" CRD_CELL_O="$TMP/cells/vm-surf-t3/orchestrator" LOG="$S8_O/orch-cli.log"; bash "$CRD" --surface headless resolve-surface --vm vm-surf-t3 --json 2>/dev/null)"
+ck "  …CLI --surface headless resolves explicit-headless without any cmux exec (${S8_CLI_SET})" \
+   "$(qF '"surface": "headless"' "$S8_CLI_SET" && qF 'explicit-headless' "$S8_CLI_SET" && echo 0 || echo 1)"
+
+# (S8.5) explicit --surface t3 fails closed when probe is unavailable (no silent downgrade)
+S8_T3_LOG="$TMP/s8-driver-t3.log"; : > "$S8_T3_LOG"
+S8_T3_ERR="$(export CRD_SURFACE=t3 CRD_CELL_REPO_ROOT="$TMP/cells/vm-surf-no" CRD_CELL_O="$TMP/cells/vm-surf-no/orchestrator" CRD_REMOTE_DISPATCH_PY="$DRIVER" CRD_DRIVER_LOG="$S8_T3_LOG" LOG="$S8_O/orch-t3.log"; crd_resolve_surface vm-surf-no 1 2>&1 >/dev/null; crd_dispatch_lane vm-surf-no pi-cell-3 s8-t3fail "$S8_BRIEF" org/repo feat/s8 main bg 2>&1; echo RC=$?)"
+ck "(S8.5) explicit surface=t3 fails closed on unavailable probe (no driver call, explicit reason)" \
+   "$(qF 'surface=t3 unavailable: no tunnel' "$S8_T3_ERR" && qF 'RC=78' "$S8_T3_ERR" && [ ! -s "$S8_T3_LOG" ] && echo 0 || echo 1)"
+
+# (S8.6) crd_wt_spawn shell worker records surface=headless + explicit reason under auto
+S8_O2="$TMP/mac-s8b"; mkdir -p "$S8_O2/state" "$S8_O2/logs"
+setup_fake_cell "vm-surf-wt" "demo"
+printf '%s\n%s\n%s\n%s\n' "/Users/d/demo" "org/demo" "88" "feat/s8" > "$S8_O2/state/argv-88"
+(
+  unset CRD_SURFACE
+  export O="$S8_O2" O_WORK="$S8_O2" WT_DIR="$S8_O2/state" LOG="$S8_O2/orch.log"
+  export CRD_CELL_REPO_ROOT="$TMP/cells/vm-surf-wt" CRD_CELL_O="$TMP/cells/vm-surf-wt/orchestrator"
+  export CAP_CELL_FIRST=1 CRD_ACTIVE=1
+  export CAP_VM_MAP="pi-cell-8 10.238.144.8 vm-surf-wt" CAP_ELIGIBLE_CELLS="10.238.144.8 20 6500 cmux"
+  crd_wt_spawn "fix-88" "/Users/d/demo" "bash '$S8_O2/fix-one.sh' --argv '$S8_O2/state/argv-88'"
+)
+ck "(S8.6) crd_wt_spawn records surface=headless + surface_reason=worker-command-not-headed-t3 with explicit log" \
+   "$(grep -qx 'surface=headless' "$S8_O2/state/worker-fix-88" && grep -qx 'surface_reason=worker-command-not-headed-t3' "$S8_O2/state/worker-fix-88" && grep -q 'surface=headless reason=worker-command-not-headed-t3' "$S8_O2/orch.log" && echo 0 || echo 1)"
+
 echo
 echo "───────────────────────────────────────────────────────────────────────────────"
 echo "  passed: $PASS   failed: $FAIL"

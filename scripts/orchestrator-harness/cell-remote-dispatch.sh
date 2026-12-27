@@ -13,6 +13,11 @@ CRD_CELL_REPO_ROOT="${CRD_CELL_REPO_ROOT:-${CAP_CELL_REPO_ROOT:-/home/cmux}}"
 CRD_EXEC_TIMEOUT="${CRD_EXEC_TIMEOUT:-30}"
 CRD_ALIVE_TIMEOUT="${CRD_ALIVE_TIMEOUT:-15}"
 CRD_REAP_TIMEOUT="${CRD_REAP_TIMEOUT:-20}"
+# Automated cloud dispatch surface policy (#4994): default `auto` chooses headed T3 when the
+# cell's T3 probe is healthy, falling back to headless with an explicit logged reason. Explicit
+# `headless` is a no-probe opt-out; explicit `t3` fails closed when the probe is unavailable.
+CRD_SURFACE="${CRD_SURFACE:-auto}"
+CRD_T3_PROBE_TIMEOUT="${CRD_T3_PROBE_TIMEOUT:-10}"
 
 _crd_warn() {
   printf '[cell-remote-dispatch] %s\n' "$*" >&2
@@ -171,6 +176,175 @@ _crd_exec_b64() {
   return $?
 }
 
+# _crd_valid_surface <auto|headless|t3>
+_crd_valid_surface() {
+  case "${1:-}" in auto|headless|t3) return 0 ;; *) return 1 ;; esac
+}
+
+# crd_cell_t3_probe <vm_id> [cell_root] [cell_o]
+# One bounded outbound `cmux vm exec` asking the cell's `t3-lane-dispatch.sh --probe --json`
+# whether headed T3 lanes are eligible. Prints `<ready:0|1>\t<reason>`; unreachable/absent/
+# unparseable is reported as ready=0 with an explicit reason.
+crd_cell_t3_probe() {
+  local vid="${1:-}" cell_root="${2:-}" cell_o="${3:-}" rscript out rc pybin ready reason
+  local cell_root_def cell_o_def
+  cell_root_def="${CRD_CELL_REPO_ROOT:-${CAP_CELL_REPO_ROOT:-/home/cmux}}"
+  [ -n "$cell_root" ] || cell_root="$cell_root_def"
+  [ -n "$cell_o" ] || cell_o="${CRD_CELL_O:-$cell_root/orchestrator}"
+  pybin="$(_crd_py)" || { printf '0\tt3 probe unavailable: no python3\n'; return 0; }
+  [ -n "$vid" ] || { printf '0\tt3 probe unavailable: no cell vm id\n'; return 0; }
+  IFS='' read -r -d '' rscript <<EOF_T3PROBE || true
+CELL_ROOT='$cell_root'
+CELL_O='$cell_o'
+export HOME="\$CELL_ROOT"
+_p=""
+for _c in "\$CELL_O/t3-lane-dispatch.sh" "\$CELL_ROOT/agent-infra/scripts/orchestrator-harness/t3-lane-dispatch.sh" "\$CELL_ROOT/.pi/agent/scripts/t3-lane-dispatch.sh"; do
+  if [ -f "\$_c" ]; then _p="\$_c"; break; fi
+done
+if [ -z "\$_p" ]; then
+  echo 'CRD_T3_PROBE_ERR=t3-lane-dispatch.sh absent'
+  exit 0
+fi
+_out="\$(bash "\$_p" --probe --json 2>/dev/null)"; _rc=\$?
+echo "CRD_T3_PROBE_RC=\$_rc"
+echo 'CRD_T3_PROBE_BEGIN'
+printf '%s\n' "\$_out"
+echo 'CRD_T3_PROBE_END'
+exit 0
+EOF_T3PROBE
+  out="$(_crd_exec_b64 "${CRD_T3_PROBE_TIMEOUT:-10}" "$vid" "$rscript" 2>/dev/null)"; rc=$?
+  CRD_T3_PROBE_RAW="$out" "$pybin" - "$rc" <<'PYT3PROBE'
+import json, os, sys
+raw = os.environ.get("CRD_T3_PROBE_RAW", "")
+exec_rc = sys.argv[1]
+rc_line = ""
+err = ""
+in_blk = False
+blk = []
+for ln in raw.splitlines():
+    if ln.startswith("CRD_T3_PROBE_RC="):
+        rc_line = ln.split("=", 1)[1].strip()
+    elif ln.startswith("CRD_T3_PROBE_ERR="):
+        err = ln.split("=", 1)[1].strip()
+    elif ln == "CRD_T3_PROBE_BEGIN":
+        in_blk = True
+    elif ln == "CRD_T3_PROBE_END":
+        in_blk = False
+    elif in_blk:
+        blk.append(ln)
+body = "\n".join(blk).strip()
+if not body:
+    why = err or ("no output (exec_rc=%s)" % exec_rc)
+    print("0\tt3 probe unavailable: " + " ".join(why.split()))
+    raise SystemExit(0)
+idx = body.find("{")
+obj = {}
+if idx >= 0:
+    try:
+        parsed, _ = json.JSONDecoder().raw_decode(body, idx)
+        if isinstance(parsed, dict):
+            obj = parsed
+    except ValueError:
+        obj = {}
+if not obj:
+    print("0\tt3 probe returned no JSON object")
+    raise SystemExit(0)
+eligible = obj.get("eligible") is True and rc_line == "0"
+reason = " ".join(str(obj.get("reason") or ("" if eligible else "t3 probe reported ineligible")).split())
+if eligible:
+    print("1\t")
+else:
+    print("0\t" + (reason or "t3 probe reported ineligible"))
+PYT3PROBE
+  return 0
+}
+
+# crd_resolve_surface <vm_id> [t3_capable:1|0]
+# Prints `<surface>\t<reason>`; rc 0 resolved (auto/headless), rc 1 explicit `t3` unavailable,
+# rc 2 usage. `auto` logs an explicit headless fallback reason whenever the cell T3 probe fails or
+# is unavailable; explicit `headless` skips the probe entirely.
+crd_resolve_surface() {
+  local vid="${1:-}" capable="${2:-1}" req probe ready reason
+  req="${CRD_SURFACE:-auto}"
+  if ! _crd_valid_surface "$req"; then
+    _crd_warn "surface=${req} invalid (must be auto, headless, or t3)"
+    printf 'invalid\tinvalid-surface:%s\n' "$req"
+    return 2
+  fi
+  if [ "$req" = "headless" ]; then
+    printf 'headless\texplicit-headless\n'
+    return 0
+  fi
+  if [ "$capable" = "0" ]; then
+    if [ "$req" = "t3" ]; then
+      _crd_warn "surface=t3 unavailable: worker-command-not-headed-t3"
+      printf 't3-unavailable\tworker-command-not-headed-t3\n'
+      return 1
+    fi
+    _crd_warn "surface=headless reason=worker-command-not-headed-t3"
+    printf 'headless\tworker-command-not-headed-t3\n'
+    return 0
+  fi
+  probe="$(crd_cell_t3_probe "$vid")" || probe=""
+  IFS="$(printf '\t')" read -r ready reason <<<"$probe"
+  case "${ready:-}" in 1) ready=1 ;; *) ready=0 ;; esac
+  [ -n "${reason:-}" ] || reason="t3 probe unavailable"
+  if [ "$ready" = "1" ]; then
+    printf 't3\tprobe-ready\n'
+    return 0
+  fi
+  if [ "$req" = "t3" ]; then
+    _crd_warn "surface=t3 unavailable: $reason"
+    printf 't3-unavailable\t%s\n' "$reason"
+    return 1
+  fi
+  _crd_warn "surface=headless reason=t3-probe-unavailable: $reason"
+  printf 'headless\tt3-probe-unavailable: %s\n' "$reason"
+  return 0
+}
+
+# crd_dispatch_lane <vm_id> <box> <name> <brief> <repo> <branch> [base] [kind]
+# Automated brief-bearing cloud lane dispatch (#4994). Defaults to surface=auto: headed T3 when
+# the cell probe passes, else headless with an explicit logged fallback reason. Honors
+# CRD_SURFACE=auto|headless|t3 and delegates the wire launch to tools/fleet/remote_dispatch.py.
+crd_dispatch_lane() {
+  local vid="${1:-}" box="${2:-}" name="${3:-}" brief="${4:-}" repo="${5:-}" branch="${6:-}"
+  local base="${7:-}" kind="${8:-bg}" pybin driver surf_line surf reason rc out fb
+  [ -n "$vid" ] && [ -n "$box" ] && [ -n "$name" ] && [ -n "$brief" ] && [ -n "$repo" ] && [ -n "$branch" ] || return 2
+  pybin="$(_crd_py)" || return 2
+  driver="${CRD_REMOTE_DISPATCH_PY:-}"
+  if [ -z "$driver" ]; then
+    local _root _self="${BASH_SOURCE[0]:-$0}"
+    _root="$(cd "$(dirname "$_self")/../.." 2>/dev/null && pwd -P)" || _root=""
+    for _c in "$_root/tools/fleet/remote_dispatch.py" \
+              "${AGENT_INFRA_PATH:-}/tools/fleet/remote_dispatch.py"; do
+      if [ -n "$_c" ] && [ -f "$_c" ]; then driver="$_c"; break; fi
+    done
+  fi
+  [ -n "$driver" ] && [ -f "$driver" ] || { _crd_warn "surface dispatch refused: remote_dispatch.py not found"; return 78; }
+  surf_line="$(crd_resolve_surface "$vid" 1)"; rc=$?
+  IFS="$(printf '\t')" read -r surf reason <<<"$surf_line"
+  [ "$rc" -eq 0 ] || { _crd_warn "surface dispatch refused: ${reason:-t3 unavailable}"; return 78; }
+  set -- "$pybin" "$driver" dispatch --box "$box" --name "$name" --brief "$brief" \
+         --surface "$surf" --repo "$repo" --branch "$branch" --json
+  [ -n "$base" ] && set -- "$@" --base "$base"
+  [ -n "$kind" ] && set -- "$@" --kind "$kind"
+  out="$("$@" 2>&1)"; rc=$?
+  printf '%s\n' "$out"
+  fb="$(printf '%s' "$out" | "$pybin" -c 'import json,sys
+try:
+    raw=sys.stdin.read(); i=raw.find("{")
+    if i<0: raise ValueError()
+    d,_=json.JSONDecoder().raw_decode(raw,i)
+    print(str(d.get("t3_fallback_reason") or ""))
+except Exception:
+    print("")' 2>/dev/null)"
+  if [ -n "$fb" ]; then
+    _crd_warn "surface=headless reason=$fb"
+  fi
+  return "$rc"
+}
+
 # _crd_translate_cmd <raw_cmd> <local_o> <local_o_work> <local_cwd> <cell_o> <cell_repo> <pr>
 # Rewrites Mac harness script & argv paths to the target cell's paths without touching env values.
 _crd_translate_cmd() {
@@ -304,6 +478,7 @@ crd_wt_spawn() {
   local local_o local_o_work cell_root cell_o local_repo="" or_slug="" pr_line="" br_line="" cell_repo=""
   local argv_b64="" push_b64="" rcmd="" rcmd_b64="" tmp_manifest pybin now
   local bid lpc disk host vid label rscript out rc
+  local surf_line surf reason surf_rc
   [ "$#" -ge 3 ] || return 1
   shift 2; cmd="$*"
   case "$name" in ''|*[!A-Za-z0-9-]*) return 1 ;; esac
@@ -350,6 +525,13 @@ crd_wt_spawn() {
     [ -n "${bid:-}" ] || continue
     vid="$(crd_vm_for_boxid "$bid" 2>/dev/null)" || continue
     label="$(crd_label_for_boxid "$bid" 2>/dev/null)" || label="$bid"
+    surf_line="$(crd_resolve_surface "$vid" 0)"; surf_rc=$?
+    if [ "$surf_rc" -ne 0 ]; then
+      _crd_warn "refusing $name on $label ($vid): explicit surface=t3 unavailable"
+      rm -f "$tmp_manifest" 2>/dev/null || true
+      return 1
+    fi
+    IFS="$(printf '\t')" read -r surf reason <<<"$surf_line"
 
     IFS='' read -r -d '' rscript <<EOF_RS || true
 set -u
@@ -442,6 +624,8 @@ EOF_RS
         printf 'pr=%s\n' "$pr"
         printf 'role=%s\n' "$role"
         printf 'rev_paid=%s\n' "$rev_paid"
+        printf 'surface=%s\n' "$surf"
+        printf 'surface_reason=%s\n' "$reason"
         printf 'created=%s\n' "$now"
       } > "$dir/worker-$name.tmp.$$" && mv "$dir/worker-$name.tmp.$$" "$dir/worker-$name"
       if [ -n "$pr" ]; then
@@ -450,7 +634,7 @@ EOF_RS
         rm -f "$tmp_manifest" 2>/dev/null || true
       fi
       declare -f wt_forget >/dev/null 2>&1 && wt_forget
-      _crd_warn "SPAWNED $name remotely on $label ($vid, boxid=$bid, repo=$cell_repo)"
+      _crd_warn "SPAWNED $name remotely on $label ($vid, boxid=$bid, repo=$cell_repo, surface=$surf)"
       return 0
     fi
     _crd_warn "remote spawn of $name on $label ($vid) failed (rc=$rc); trying next eligible cell"
@@ -872,6 +1056,13 @@ PYCL
       [ -n "${bid:-}" ] || continue
       vid="$(crd_vm_for_boxid "$bid" 2>/dev/null)" || continue
       label="$(crd_label_for_boxid "$bid" 2>/dev/null)" || label="$bid"
+      _crd_surf_line="$(crd_resolve_surface "$vid" 0)"; _crd_surf_rc=$?
+      if [ "$_crd_surf_rc" -ne 0 ]; then
+        _crd_warn "refusing issue batch on $label ($vid): explicit surface=t3 unavailable"
+        _crd_release_local_claims "$local_o" "$local_repo" "$@"
+        _crd_drop_local_dispatched_rows "$local_o" "$@"
+        return 1
+      fi
 
       IFS='' read -r -d '' rscript <<EOF_DM || true
 CELL_ROOT='$cell_root'
@@ -1015,3 +1206,67 @@ EOF_DMCELLS
   rm -f "$local_o/.dispatched-ids" 2>/dev/null || true
   return 1
 }
+
+_crd_cli_usage() {
+  cat <<'EOF'
+usage:
+  cell-remote-dispatch.sh [--surface auto|headless|t3] resolve-surface --vm <vm_id> [--t3-capable 0|1] [--json]
+  cell-remote-dispatch.sh [--surface auto|headless|t3] dispatch-lane --vm <vm_id> --box <box> --name <name>
+                          --brief <path> --repo <owner/repo> --branch <br> [--base <ref>] [--kind bg|prfix] [--json]
+
+Default surface is auto: headed T3 when the cell's t3-lane-dispatch.sh --probe --json is eligible,
+else headless with an explicit logged reason. `headless` skips the probe; `t3` fails closed when
+unavailable. Sourcing this file has no side effects (library functions only).
+EOF
+}
+
+_crd_cli_main() {
+  local cmd="" vm="" box="" name="" brief="" repo="" branch="" base="" kind="bg"
+  local t3_capable=1 as_json=0 line out rc
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --surface)
+        [ $# -ge 2 ] || { _crd_cli_usage >&2; return 2; }
+        CRD_SURFACE="$2"; shift 2 ;;
+      --json) as_json=1; shift ;;
+      -h|--help) _crd_cli_usage; return 0 ;;
+      resolve-surface|dispatch-lane)
+        [ -z "$cmd" ] || { _crd_cli_usage >&2; return 2; }
+        cmd="$1"; shift ;;
+      --vm) [ $# -ge 2 ] || { _crd_cli_usage >&2; return 2; }; vm="$2"; shift 2 ;;
+      --box) [ $# -ge 2 ] || { _crd_cli_usage >&2; return 2; }; box="$2"; shift 2 ;;
+      --name) [ $# -ge 2 ] || { _crd_cli_usage >&2; return 2; }; name="$2"; shift 2 ;;
+      --brief) [ $# -ge 2 ] || { _crd_cli_usage >&2; return 2; }; brief="$2"; shift 2 ;;
+      --repo) [ $# -ge 2 ] || { _crd_cli_usage >&2; return 2; }; repo="$2"; shift 2 ;;
+      --branch) [ $# -ge 2 ] || { _crd_cli_usage >&2; return 2; }; branch="$2"; shift 2 ;;
+      --base) [ $# -ge 2 ] || { _crd_cli_usage >&2; return 2; }; base="$2"; shift 2 ;;
+      --kind) [ $# -ge 2 ] || { _crd_cli_usage >&2; return 2; }; kind="$2"; shift 2 ;;
+      --t3-capable) [ $# -ge 2 ] || { _crd_cli_usage >&2; return 2; }; t3_capable="$2"; shift 2 ;;
+      *) printf 'cell-remote-dispatch: unknown argument: %s\n' "$1" >&2; _crd_cli_usage >&2; return 2 ;;
+    esac
+  done
+  _crd_valid_surface "$CRD_SURFACE" || { _crd_warn "surface=$CRD_SURFACE invalid (auto|headless|t3)"; return 2; }
+  case "$cmd" in
+    resolve-surface)
+      [ -n "$vm" ] || { _crd_cli_usage >&2; return 2; }
+      line="$(crd_resolve_surface "$vm" "$t3_capable")"; rc=$?
+      if [ "$as_json" = "1" ]; then
+        local _surf="${line%%	*}" _reas="${line#*	}"
+        "$(_crd_py)" -c 'import json,sys; print(json.dumps({"surface":sys.argv[1],"reason":sys.argv[2]},sort_keys=True))' "$_surf" "$_reas"
+      else
+        printf 'surface=%s reason=%s\n' "${line%%	*}" "${line#*	}"
+      fi
+      return "$rc" ;;
+    dispatch-lane)
+      [ -n "$vm" ] || { _crd_cli_usage >&2; return 2; }
+      crd_dispatch_lane "$vm" "$box" "$name" "$brief" "$repo" "$branch" "$base" "$kind"
+      return $? ;;
+    *)
+      _crd_cli_usage >&2; return 2 ;;
+  esac
+}
+
+if [ "${BASH_SOURCE[0]:-$0}" = "$0" ]; then
+  _crd_cli_main "$@"
+  exit $?
+fi

@@ -1,0 +1,1235 @@
+#!/usr/bin/env python3
+"""owner_question_watch.py — outbound-only Mac watcher & reply relay (#4994).
+
+Cloud cells never receive inbound access to the Mac (#4952 zero-peer-link policy).
+The shared canonical owner-question receipt store (Git CAS, configured via
+`ORCH_QUESTION_RECEIPT_REMOTE`) is the ONLY channel between a cell's OPEN human
+gate and the Mac:
+
+  * `poll` reads OPEN submitted human-gate receipts whose `origin_host` is not
+    this host, surfaces ONE deduplicated self-contained Mac question entry per
+    `receipt_id` (persisted in a local state file, atomic write), keeps the Mac
+    entry pinned while any question on the same `(origin_host, t3_thread_id)`
+    remains OPEN, and clears/unpins it only after the last OPEN gate on that
+    origin thread closes (fail-closed on unmeasured peer listings).
+  * `reply` resolves `origin_host` -> cmux VM id via `cmux vm list` and sends
+    the reply OUTBOUND-ONLY:
+        cmux vm exec <vm-id> -- t3 thread send <t3_thread_id> <message>
+    (positional args, never a `--message` flag). Delivery is idempotent: a
+    canonical `reply_delivered_at` marker is checked first, and recorded via
+    `ReceiptStore.mark_reply_delivered()` ONLY after `cmux` exits 0. A failed or
+    offline send leaves the receipt retryable with no false delivery marker.
+
+Nothing here opens a listener, links T3 environments, or contacts a cell except
+through outbound `cmux vm list` / `cmux vm exec`.
+
+STATED HOST BOUNDARIES
+----------------------
+* Mac T3 surfacing: posting into a Mac T3 inbox thread uses the local `t3` CLI
+  (`t3 thread send <mac-thread-id> <message>`, configured with
+  `OWNER_QUESTION_WATCH_T3_THREAD_ID`). Pin/unpin writes are MCP-only in T3
+  0.1.16 (`T3_MCP_URL` / `T3_MCP_BEARER_TOKEN`); when those credentials are
+  absent the watcher returns a structured `native_action_required` payload
+  (exact `t3_thread_organize` actions) instead of claiming a pin/unpin that did
+  not happen. With no Mac inbox thread configured and no MCP write access, the
+  entry is still recorded once in local state with `native_action_required`.
+* Origin unpin: the cell's T3 MCP write token is injected per-thread, not into a
+  generic `cmux vm exec` shell. The origin lane's own
+  `owner_question(action="status", ...)` / `audit_open_human_gates` unpins under
+  the shared fail-closed last-open guard. The watcher clears/unpins the Mac
+  entry only on last-open and leaves origin unpin to that shared guard (or to an
+  explicit `OWNER_QUESTION_WATCH_ORIGIN_UNPIN_CMD` outbound hook if configured).
+* Deep links: included when the receipt carries a `thread_link`/`link` field;
+  otherwise the owning `t3_thread_id` + `origin_host` are stated plainly.
+"""
+
+from __future__ import annotations
+
+import argparse
+import datetime
+import hashlib
+import importlib.util
+import json
+import os
+import re
+import socket
+import subprocess
+import sys
+from typing import Any, Callable, Dict, List, Optional, Tuple
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+REPO_ROOT = os.path.abspath(os.path.join(HERE, "..", ".."))
+
+DEFAULT_STATE_REL = os.path.join(".pi", "agent", "state", "owner-question-watch.json")
+DEFAULT_RECEIPT_REL = os.path.join(".pi", "agent", "state", "owner-questions")
+
+EXIT_OK = 0
+EXIT_FAILED = 1
+EXIT_USAGE = 2
+EXIT_UNMEASURED = 3
+
+MANAGED_BY = "owner_question_watch"
+_THREAD_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$")
+_HOST_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$")
+_CMUX_TIMEOUT_S = 30.0
+_T3_TIMEOUT_S = 15.0
+
+
+# ── question_triage loading ──────────────────────────────────────────────────────────────────
+
+def _find_question_triage() -> str:
+    candidates = []
+    override = str(os.environ.get("ORCH_QUESTION_TRIAGE_PY") or "").strip()
+    if override:
+        candidates.append(override)
+    for root in (
+        REPO_ROOT,
+        str(os.environ.get("AGENT_INFRA_PATH") or "").strip(),
+        os.path.dirname(os.path.dirname(HERE)),
+    ):
+        if root:
+            candidates.append(os.path.join(root, "mcp-servers", "orchestrator",
+                                           "question_triage.py"))
+    home = os.environ.get("CELL_HOME") or os.environ.get("HOME") or os.path.expanduser("~")
+    candidates.append(os.path.join(home, "agent-infra", "mcp-servers", "orchestrator",
+                                   "question_triage.py"))
+    for cand in candidates:
+        if cand and os.path.isfile(cand):
+            return cand
+    raise RuntimeError("question_triage.py not found (set ORCH_QUESTION_TRIAGE_PY)")
+
+
+def load_question_triage(path: Optional[str] = None) -> Any:
+    module_path = path or _find_question_triage()
+    name = "owner_question_triage_under_test"
+    spec = importlib.util.spec_from_file_location(name, module_path)
+    if spec is None or spec.loader is None:
+        raise RuntimeError("cannot load question_triage from %s" % module_path)
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[name] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+# ── config / env helpers ─────────────────────────────────────────────────────────────────────
+
+def _default_state_file() -> str:
+    home = os.environ.get("CELL_HOME") or os.environ.get("HOME") or os.path.expanduser("~")
+    return os.path.join(home, DEFAULT_STATE_REL)
+
+
+def _default_receipt_dir() -> str:
+    home = os.environ.get("CELL_HOME") or os.environ.get("HOME") or os.path.expanduser("~")
+    return os.path.join(home, DEFAULT_RECEIPT_REL)
+
+
+def parse_keys_env(path: str) -> Dict[str, str]:
+    """Non-executing KEY=VALUE reader (never sources/evaluates the file)."""
+    out: Dict[str, str] = {}
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as fh:
+            lines = fh.readlines()
+    except OSError:
+        return out
+    for raw in lines:
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith("export "):
+            line = line[len("export "):].strip()
+        if "=" not in line:
+            continue
+        key, val = line.split("=", 1)
+        key = key.strip()
+        val = val.strip()
+        if not re.match(r"^[A-Za-z_][A-Za-z0-9_]*$", key):
+            continue
+        if len(val) >= 2 and val[0] == val[-1] and val[0] in ("'", '"'):
+            val = val[1:-1]
+        out[key] = val
+    return out
+
+
+def resolve_remote(remote_arg: Optional[str] = None, *, state_file: Optional[str] = None,
+                   env: Optional[Dict[str, str]] = None) -> str:
+    src = os.environ if env is None else env
+    if remote_arg is not None:
+        return str(remote_arg).strip()
+    env_val = str(src.get("ORCH_QUESTION_RECEIPT_REMOTE") or "").strip()
+    if env_val:
+        return env_val
+    # Only consult keys.env when the default state dir is in use and no explicit override.
+    default_state = _default_state_file()
+    explicit_state = state_file and os.path.abspath(state_file) != os.path.abspath(default_state)
+    if explicit_state:
+        return ""
+    home = src.get("CELL_HOME") or src.get("HOME") or os.path.expanduser("~")
+    keys_path = os.path.join(home, ".pi", "agent", "keys.env")
+    return str(parse_keys_env(keys_path).get("ORCH_QUESTION_RECEIPT_REMOTE") or "").strip()
+
+
+def resolve_host(host_arg: Optional[str] = None, *, env: Optional[Dict[str, str]] = None) -> str:
+    src = os.environ if env is None else env
+    if host_arg:
+        return str(host_arg).strip()
+    for key in ("ORCH_QUESTION_RECEIPT_HOST", "ORCH_HOST_NAME"):
+        val = str(src.get(key) or "").strip()
+        if val:
+            return val
+    return socket.gethostname()
+
+
+def _now_iso() -> str:
+    return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+# ── durable watcher state (atomic write) ─────────────────────────────────────────────────────
+
+class StateError(RuntimeError):
+    pass
+
+
+def load_state(path: str) -> Dict[str, Any]:
+    if not os.path.exists(path):
+        return {"version": 1, "entries": {}, "groups": {}}
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+    except Exception as exc:  # noqa: BLE001
+        raise StateError("watcher state unreadable: %s: %s" % (type(exc).__name__, exc))
+    if not isinstance(data, dict):
+        raise StateError("watcher state is not a JSON object")
+    entries = data.get("entries")
+    groups = data.get("groups")
+    if entries is not None and not isinstance(entries, dict):
+        raise StateError("watcher state entries is not an object")
+    if groups is not None and not isinstance(groups, dict):
+        raise StateError("watcher state groups is not an object")
+    data.setdefault("version", 1)
+    data.setdefault("entries", {})
+    data.setdefault("groups", {})
+    return data
+
+
+def save_state(path: str, state: Dict[str, Any]) -> None:
+    parent = os.path.dirname(os.path.abspath(path))
+    os.makedirs(parent, exist_ok=True)
+    tmp = "%s.tmp.%d.%s" % (path, os.getpid(), os.urandom(4).hex())
+    try:
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(state, fh, indent=2, sort_keys=True)
+            fh.write("\n")
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, path)
+    finally:
+        try:
+            if os.path.exists(tmp):
+                os.unlink(tmp)
+        except OSError:
+            pass
+
+
+# ── cmux transport helpers ───────────────────────────────────────────────────────────────────
+
+def default_runner(argv: List[str], *, timeout: float = _CMUX_TIMEOUT_S,
+                   input_text: Optional[str] = None) -> Tuple[int, str, str]:
+    try:
+        p = subprocess.run(argv, capture_output=True, text=True, timeout=timeout,
+                           input=input_text)
+        return p.returncode, p.stdout or "", p.stderr or ""
+    except subprocess.TimeoutExpired:
+        return 124, "", "timeout"
+    except OSError as exc:
+        return 127, "", "%s: %s" % (type(exc).__name__, exc)
+
+
+def _find_cmux(explicit: Optional[str] = None, *, env: Optional[Dict[str, str]] = None) -> Optional[str]:
+    src = os.environ if env is None else env
+    for cand in (explicit, src.get("OWNER_QUESTION_WATCH_CMUX"), src.get("CMUX_BIN"),
+                 src.get("CAP_CMUX_BIN")):
+        if cand and os.path.isfile(str(cand)) and os.access(str(cand), os.X_OK):
+            return str(cand)
+    path = src.get("PATH", os.environ.get("PATH", ""))
+    for directory in path.split(os.pathsep):
+        if not directory:
+            continue
+        cand = os.path.join(directory, "cmux")
+        if os.path.isfile(cand) and os.access(cand, os.X_OK):
+            return cand
+    fallback = "/Applications/cmux.app/Contents/Resources/bin/cmux"
+    if os.path.isfile(fallback) and os.access(fallback, os.X_OK):
+        return fallback
+    return None
+
+
+def _parse_vm_list(text: str, origin_host: str) -> Optional[str]:
+    raw = (text or "").strip()
+    if not raw:
+        return None
+    # JSON form: {"vms":[{"id":"vm-...","displayName":"pi-cell-3",...}]} (or legacy machines[])
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        data = None
+    if isinstance(data, dict):
+        items = data.get("vms") if isinstance(data.get("vms"), list) else data.get("machines")
+        if isinstance(items, list):
+            rows: List[Tuple[str, str]] = []
+            for item in items:
+                if not isinstance(item, dict):
+                    continue
+                vid = str(item.get("id") or "").strip()
+                name = str(item.get("displayName") or item.get("name") or "").strip()
+                if vid:
+                    rows.append((name, vid))
+            for name, vid in rows:
+                if name == origin_host:
+                    return vid
+            for name, vid in rows:
+                if vid == origin_host:
+                    return vid
+            return None
+    # Plain table form (NAME\tID\tSTATE... or NAME ID ...). Header row ignored by name.
+    rows = []
+    for line in text.splitlines():
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        cols = line.split()
+        if len(cols) < 2:
+            continue
+        c0, c1 = cols[0], cols[1]
+        if c0.upper() == "NAME" and c1.upper() in ("ID", "VM", "VM_ID"):
+            continue
+        rows.append((c0, c1))
+    for name, vid in rows:
+        if name == origin_host:
+            return vid
+    for name, vid in rows:
+        if vid == origin_host:
+            return vid
+    return None
+
+
+def resolve_vm_id(cmux_bin: str, origin_host: str, *,
+                  runner: Callable[..., Tuple[int, str, str]] = default_runner,
+                  timeout: float = _CMUX_TIMEOUT_S) -> Dict[str, Any]:
+    """Resolve `origin_host` (cell display name or id) -> cmux VM id via `cmux vm list`."""
+    if not origin_host or not _HOST_RE.match(origin_host):
+        return {"ok": False, "status": "host-unresolvable", "error": "invalid origin_host"}
+    rc, out, err = runner([cmux_bin, "vm", "list"], timeout=timeout)
+    vm_id = _parse_vm_list(out, origin_host) if rc == 0 else None
+    if vm_id:
+        return {"ok": True, "status": "resolved", "vm_id": vm_id, "source": "table"}
+    rc2, out2, err2 = runner([cmux_bin, "vm", "list", "--json"], timeout=timeout)
+    if rc2 == 0:
+        vm_id = _parse_vm_list(out2, origin_host)
+        if vm_id:
+            return {"ok": True, "status": "resolved", "vm_id": vm_id, "source": "json"}
+    detail = (err or err2 or "").strip()[:200]
+    return {
+        "ok": False,
+        "status": "host-unresolvable",
+        "error": "cmux vm list could not resolve %r (rc=%s/%s%s)"
+                 % (origin_host, rc, rc2, (": " + detail) if detail else ""),
+    }
+
+
+# ── Mac T3 notifier ──────────────────────────────────────────────────────────────────────────
+
+def _native_action_required(thread_id: str, *, for_pin: bool) -> Dict[str, Any]:
+    tid = str(thread_id or "").strip()
+    if for_pin:
+        actions = [
+            {"action": "unsnooze", "threadId": tid},
+            {"action": "pin", "threadId": tid},
+            {"action": "mark_unread", "threadId": tid, "best_effort": True},
+        ]
+        verify = {"tool": "t3_thread_list", "expect": {"pinned": True},
+                  "note": "read back pinned=true before treating the gate as surfaced"}
+    else:
+        actions = [{"action": "unpin", "threadId": tid}] if tid else []
+        verify = {"tool": "t3_thread_list", "expect": {"pinned": False},
+                  "thread_ids": [tid] if tid else [],
+                  "note": "read back pinned=false before treating it as unpinned"}
+    return {
+        "tool": "t3_thread_organize",
+        "thread_id": tid,
+        "actions": actions,
+        "mark_unread_best_effort": bool(for_pin),
+        "verify": verify,
+        "reason": "no local T3 MCP write connection in this process",
+    }
+
+
+class MacT3Notifier:
+    """Surfaces foreign-host questions into the Mac T3 inbox thread (outbound local write).
+
+    The MAC inbox thread id comes from OWNER_QUESTION_WATCH_T3_THREAD_ID (or an
+    explicit constructor arg). Posting uses the local `t3` CLI; pin/unpin uses
+    the local T3 MCP endpoint (T3_MCP_URL / T3_MCP_BEARER_TOKEN). Missing write
+    credentials never claim success — they return exact `native_action_required`.
+    """
+
+    def __init__(self, *, env: Optional[Dict[str, str]] = None,
+                 runner: Callable[..., Tuple[int, str, str]] = default_runner,
+                 t3_bin: Optional[str] = None,
+                 mac_thread_id: Optional[str] = None,
+                 mcp_call: Optional[Callable[[str, Dict[str, Any]], Dict[str, Any]]] = None,
+                 qt_module: Any = None,
+                 timeout: float = _T3_TIMEOUT_S) -> None:
+        self.env = dict(os.environ if env is None else env)
+        self.runner = runner
+        self.timeout = timeout
+        self.qt = qt_module
+        self.mcp_call = mcp_call
+        self.mac_thread_id = str(
+            mac_thread_id if mac_thread_id is not None
+            else (self.env.get("OWNER_QUESTION_WATCH_T3_THREAD_ID") or "")
+        ).strip()
+        self.t3_bin = self._find_t3(t3_bin)
+
+    def _find_t3(self, explicit: Optional[str]) -> Optional[str]:
+        for cand in (explicit, self.env.get("T3_BIN"), self.env.get("OWNER_QUESTION_WATCH_T3_BIN")):
+            if cand and os.path.isfile(str(cand)) and os.access(str(cand), os.X_OK):
+                return str(cand)
+        path = self.env.get("PATH", os.environ.get("PATH", ""))
+        for directory in path.split(os.pathsep):
+            if not directory:
+                continue
+            cand = os.path.join(directory, "t3")
+            if os.path.isfile(cand) and os.access(cand, os.X_OK):
+                return cand
+        for cand in (os.path.expanduser("~/.local/bin/t3"), "/opt/homebrew/bin/t3",
+                     "/usr/local/bin/t3"):
+            if os.path.isfile(cand) and os.access(cand, os.X_OK):
+                return cand
+        return None
+
+    def _mcp_available(self) -> bool:
+        return self.mcp_call is not None or bool(
+            (self.env.get("T3_MCP_URL") or "").strip()
+            and (self.env.get("T3_MCP_BEARER_TOKEN") or "").strip())
+
+    def _call_tool(self, name: str, args: Dict[str, Any]) -> Dict[str, Any]:
+        if self.mcp_call is not None:
+            return self.mcp_call(name, args)
+        qt = self.qt
+        if qt is None:
+            raise RuntimeError("question_triage module required for T3 MCP calls")
+        url = (self.env.get("T3_MCP_URL") or "").strip()
+        token = (self.env.get("T3_MCP_BEARER_TOKEN") or "").strip()
+        return qt._t3_mcp_tool_call(url, token, name, args, timeout=self.timeout)
+
+    def _organize(self, action: str, thread_id: str) -> Dict[str, Any]:
+        return self._call_tool("t3_thread_organize",
+                               {"action": action, "threadId": thread_id})
+
+    def surface(self, receipt: Dict[str, Any], message: str, *, group_key: str = "",
+                mac_thread_id: str = "") -> Dict[str, Any]:
+        rid = str(receipt.get("receipt_id") or "")
+        mac_tid = str(mac_thread_id or self.mac_thread_id or "").strip()
+        out: Dict[str, Any] = {
+            "ok": False, "surfaced": False, "entry_id": rid, "mac_thread_id": mac_tid,
+            "native_action_required": None, "error": None,
+        }
+        if not mac_tid:
+            out["native_action_required"] = {
+                "kind": "mac_inbox_thread_required",
+                "reason": ("no Mac T3 inbox thread configured "
+                           "(set OWNER_QUESTION_WATCH_T3_THREAD_ID) and no local T3 MCP write "
+                           "connection — post this entry into Mac T3 natively"),
+                "receipt_id": rid,
+                "message": message,
+            }
+            return out
+        if not self.t3_bin:
+            out["error"] = "t3 CLI binary not found on PATH or ~/.local/bin"
+            out["native_action_required"] = _native_action_required(mac_tid, for_pin=True)
+            return out
+        rc, stdout, stderr = self.runner(
+            [self.t3_bin, "thread", "send", mac_tid, message],
+            timeout=self.timeout,
+        )
+        if rc != 0:
+            out["error"] = "t3 thread send failed rc=%s: %s" % (
+                rc, (stderr or stdout).strip()[:200])
+            return out
+        out["surfaced"] = True
+        out["ok"] = True
+        return out
+
+    def pin_group(self, group: Dict[str, Any], entry: Dict[str, Any]) -> Dict[str, Any]:
+        mac_tid = str(group.get("mac_thread_id") or entry.get("mac_thread_id")
+                      or self.mac_thread_id or "").strip()
+        if entry.get("native_action_required") and not mac_tid:
+            return {"ok": False, "native_action_required": _native_action_required("", for_pin=True)}
+        if not mac_tid:
+            return {"ok": False, "native_action_required": {
+                "kind": "mac_inbox_thread_required",
+                "reason": "no Mac T3 inbox thread id to pin",
+            }}
+        if not self._mcp_available():
+            return {"ok": False, "native_action_required": _native_action_required(mac_tid, for_pin=True)}
+        errors: List[str] = []
+        try:
+            self._organize("unsnooze", mac_tid)
+            self._organize("pin", mac_tid)
+            self._organize("mark_unread", mac_tid)
+        except Exception as exc:  # noqa: BLE001
+            msg = str(exc)
+            if "no completed run to mark unread" not in msg.lower():
+                errors.append(msg)
+        if errors:
+            return {"ok": False, "error": "; ".join(errors),
+                    "native_action_required": _native_action_required(mac_tid, for_pin=True)}
+        return {"ok": True, "mac_thread_id": mac_tid}
+
+    def unpin_group(self, group: Dict[str, Any], entry: Dict[str, Any]) -> Dict[str, Any]:
+        mac_tid = str(group.get("mac_thread_id") or entry.get("mac_thread_id")
+                      or self.mac_thread_id or "").strip()
+        if not mac_tid:
+            return {"ok": False, "native_action_required": {
+                "kind": "mac_inbox_thread_required",
+                "reason": "no Mac T3 inbox thread id to unpin",
+            }}
+        if not self._mcp_available():
+            return {"ok": False, "native_action_required": _native_action_required(mac_tid, for_pin=False)}
+        try:
+            self._organize("unpin", mac_tid)
+        except Exception as exc:  # noqa: BLE001
+            return {"ok": False, "error": str(exc),
+                    "native_action_required": _native_action_required(mac_tid, for_pin=False)}
+        return {"ok": True, "mac_thread_id": mac_tid}
+
+
+# ── message rendering ────────────────────────────────────────────────────────────────────────
+
+def build_mac_question_message(receipt: Dict[str, Any], *, current_host: str,
+                               qt: Any = None) -> str:
+    rid = str(receipt.get("receipt_id") or "")
+    origin_host = str(receipt.get("origin_host") or "")
+    t3_thread_id = str(receipt.get("t3_thread_id") or receipt.get("origin_thread_id") or "")
+    repo = str(receipt.get("repo") or "")
+    issue_ref = str(receipt.get("issue_ref") or "")
+    pr_number = receipt.get("pr_number")
+    brief = receipt.get("brief") if isinstance(receipt.get("brief"), dict) else {}
+    # Prefer the self-contained reminder form (Context / Evidence / options+consequences /
+    # Recommendation+reason / Why your call) stored with the receipt; fall back to the full brief.
+    body = str(receipt.get("reminder_text") or "").strip()
+    if not body and qt is not None and hasattr(qt, "reminder_text"):
+        if brief or receipt.get("question") or receipt.get("context_summary"):
+            body = qt.reminder_text(brief or {
+                "title": receipt.get("question") or "",
+                "context": receipt.get("context_summary") or "",
+                "gate_type": receipt.get("gate_type") or "",
+                "research_and_contradiction_check": receipt.get("research_and_contradiction_check") or "",
+                "recommendation": receipt.get("recommendation") or "",
+            }, receipt_id=rid).strip()
+    if not body:
+        body = str(receipt.get("brief_text") or "").strip()
+    if not body:
+        if brief and qt is not None and hasattr(qt, "format_brief"):
+            body = qt.format_brief(brief, receipt_id=rid).strip()
+    if not body:
+        body = str(receipt.get("question") or receipt.get("context_summary") or "").strip()
+    title = ""
+    if isinstance(brief, dict):
+        title = str(brief.get("title") or "").strip()
+    if not title:
+        first_line = body.splitlines()[0].lstrip("# ").strip() if body else ""
+        title = first_line or ("Owner question on %s" % (origin_host or "a cloud lane"))
+    link = str(receipt.get("thread_link") or receipt.get("link") or "").strip()
+    header = ["[owner-question] %s — %s" % (rid, title)]
+    meta_bits = [
+        "Origin: %s" % (origin_host or "<unknown>"),
+        "Thread: %s" % (t3_thread_id or "<unknown>"),
+    ]
+    if repo:
+        meta_bits.append("Repo: %s" % repo)
+    if issue_ref:
+        meta_bits.append("Issue: %s" % issue_ref)
+    if pr_number not in (None, ""):
+        meta_bits.append("PR: #%s" % pr_number)
+    header.append(" · ".join(meta_bits))
+    if link:
+        header.append("Deep link: %s" % link)
+    else:
+        header.append("Deep link: (not recorded on receipt; use the owning thread id above)")
+    footer = [
+        "",
+        "Reply route (outbound-only from %s; zero cell->Mac peer links, #4952):" % current_host,
+        "  owner_question_watch.py reply --receipt-id %s --message '<your reply>'" % rid,
+        "  sends: cmux vm exec <vm-id> -- t3 thread send %s <message>" % (t3_thread_id or "<thread>"),
+        "Status: OPEN · reply_delivered_at=%s" % (receipt.get("reply_delivered_at") or "none"),
+    ]
+    return "\n".join(header + ["", body, ""] + footer).strip() + "\n"
+
+
+# ── group / scope helpers ────────────────────────────────────────────────────────────────────
+
+def _origin_thread_id(rec: Dict[str, Any]) -> str:
+    return str(rec.get("t3_thread_id") or rec.get("origin_thread_id") or "").strip()
+
+
+def group_key_for(rec: Dict[str, Any]) -> str:
+    return "%s|%s" % (str(rec.get("origin_host") or "").strip(), _origin_thread_id(rec))
+
+
+def _submitted_open(rec: Dict[str, Any], qt: Any) -> bool:
+    if not isinstance(rec, dict):
+        return False
+    if str(rec.get("state") or "OPEN").upper() != "OPEN":
+        return False
+    if qt is not None and hasattr(qt, "_is_submitted_human_gate_receipt"):
+        try:
+            return bool(qt._is_submitted_human_gate_receipt(rec))
+        except Exception:  # noqa: BLE001
+            return False
+    return bool(rec.get("human_gate") is True and (rec.get("brief_submitted") is True
+                or rec.get("brief_text") or rec.get("brief") or rec.get("t3_thread_id")))
+
+
+# ── watcher ──────────────────────────────────────────────────────────────────────────────────
+
+class OwnerQuestionWatcher:
+    def __init__(self, *, store: Any, qt: Any, state_file: str, host: str,
+                 notifier: Any = None, cmux_bin: Optional[str] = None,
+                 runner: Callable[..., Tuple[int, str, str]] = default_runner,
+                 env: Optional[Dict[str, str]] = None) -> None:
+        self.store = store
+        self.qt = qt
+        self.state_file = state_file
+        self.host = host
+        self.env = dict(os.environ if env is None else env)
+        self.notifier = notifier if notifier is not None else MacT3Notifier(
+            env=self.env, runner=runner, qt_module=qt)
+        self.runner = runner
+        self.cmux_bin = cmux_bin or _find_cmux(env=self.env)
+
+    # ── fail-closed helper ─────────────────────────────────────────────────────────────────
+
+    def _canonical_open(self) -> Tuple[Optional[Dict[str, Any]], Optional[Dict[str, Any]]]:
+        """Return (list_open_receipts_result, error_dict) — fail closed unless canonical was read.
+
+        A shared store with a clean canonical read and *unmigrated local* rollout receipts
+        reports `lookup_status == "local_only"`, `authoritative == False`, `exit_code == 3`
+        (no `errors`). That is a complete canonical snapshot plus protected local rows, so the
+        watcher processes the canonical foreign rows and leaves the local rows untouched.
+        Any error, an unreachable remote, or an unmeasured read abstains.
+        """
+        res = self.qt.list_open_receipts(store=self.store)
+        errors = res.get("errors") or []
+        status = str(res.get("lookup_status") or "")
+        remote = str(getattr(self.store, "remote", "") or "").strip()
+        if not remote:
+            return None, {
+                "ok": False, "abstained": True, "reason": "no-shared-remote",
+                "lookup_status": status, "coverage": res.get("coverage"),
+                "authoritative": res.get("authoritative"), "errors": errors,
+                "exit_code": res.get("exit_code"),
+            }
+        canonical_clean = (not errors) and status in ("canonical", "local_only")
+        if not canonical_clean:
+            return None, {
+                "ok": False, "abstained": True, "reason": "unmeasured-or-incomplete",
+                "lookup_status": res.get("lookup_status"),
+                "coverage": res.get("coverage"),
+                "authoritative": res.get("authoritative"),
+                "errors": errors,
+                "exit_code": res.get("exit_code"),
+            }
+        return res, None
+
+    def _abstain(self, reason: str, detail: Any, *, extra: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        """Preserve existing watcher entries; record only the failed poll metadata."""
+        out: Dict[str, Any] = {
+            "ok": False, "abstained": True, "reason": reason, "detail": detail,
+            "surfaced": [], "deduped": [], "cleared": [], "unpins": [], "kept_pinned": [],
+        }
+        try:
+            state = load_state(self.state_file)
+            state["last_poll"] = {
+                "at": _now_iso(), "status": "abstained", "reason": reason,
+            }
+            save_state(self.state_file, state)
+        except StateError as exc:
+            out["state_error"] = str(exc)
+        if extra:
+            out.update(extra)
+        return out
+
+    def _resolve_foreign_open(self) -> Tuple[Optional[Dict[str, Dict[str, Any]]], Optional[Dict[str, Any]],
+                                             List[str], List[str]]:
+        """Return (active_foreign_by_rid, error, skipped_local, skipped_unscoped)."""
+        res, err = self._canonical_open()
+        if err is not None:
+            return None, err, [], []
+        foreign: Dict[str, Dict[str, Any]] = {}
+        skipped_local: List[str] = []
+        skipped_unscoped: List[str] = []
+        for row in res.get("receipts") or []:
+            rid = str(row.get("receipt_id") or "").strip()
+            if not rid:
+                continue
+            origin_host = str(row.get("origin_host") or "").strip()
+            if not origin_host:
+                skipped_unscoped.append(rid)
+                continue
+            if origin_host == self.host:
+                skipped_local.append(rid)
+                continue
+            meta = self.store.lookup(rid)
+            if not (meta.get("authoritative") is True and meta.get("found") is True
+                    and meta.get("lookup_status") in ("found", "archived")):
+                return None, {
+                    "ok": False, "abstained": True, "reason": "receipt-lookup-unmeasured",
+                    "receipt_id": rid, "lookup_status": meta.get("lookup_status"),
+                    "error": meta.get("error"),
+                }, skipped_local, skipped_unscoped
+            rec = meta.get("receipt") if isinstance(meta.get("receipt"), dict) else {}
+            if not _submitted_open(rec, self.qt):
+                continue
+            rec_host = str(rec.get("origin_host") or origin_host).strip()
+            if not rec_host:
+                skipped_unscoped.append(rid)
+                continue
+            if rec_host == self.host:
+                skipped_local.append(rid)
+                continue
+            rec = dict(rec)
+            rec.setdefault("receipt_id", rid)
+            rec["origin_host"] = rec_host
+            foreign[rid] = rec
+        return foreign, None, skipped_local, skipped_unscoped
+
+    def _maybe_unpin_origin(self, entry: Dict[str, Any], group: Dict[str, Any]) -> Dict[str, Any]:
+        """Last-open origin unpin attempt (outbound-only). Never claims success it cannot prove."""
+        origin_host = str(entry.get("origin_host") or "").strip()
+        t3_tid = str(entry.get("t3_thread_id") or entry.get("origin_thread_id") or "").strip()
+        if not origin_host or not t3_tid:
+            return {"status": "abstained", "attempted": False,
+                    "reason": "missing-origin-scope"}
+        hook_raw = str(self.env.get("OWNER_QUESTION_WATCH_ORIGIN_UNPIN_CMD") or "").strip()
+        if not hook_raw:
+            return {
+                "status": "deferred-to-origin-guard", "attempted": False,
+                "reason": ("origin lane's owner_question(status)/audit unpins with the cell's local "
+                           "T3 MCP credentials under the shared fail-closed last-open guard; an "
+                           "outbound cmux exec has no T3 MCP write token"),
+            }
+        try:
+            hook = json.loads(hook_raw)
+            if not isinstance(hook, list) or not all(isinstance(x, str) and x for x in hook):
+                raise ValueError("hook must be a JSON list of strings")
+        except ValueError as exc:
+            return {"status": "hook-invalid", "attempted": False,
+                    "error": str(exc)}
+        if not self.cmux_bin:
+            return {"status": "cmux-absent", "attempted": False,
+                    "error": "no cmux binary found for outbound origin unpin"}
+        resolved = resolve_vm_id(self.cmux_bin, origin_host, runner=self.runner)
+        if not resolved.get("ok"):
+            return {"status": "host-unresolvable", "attempted": False,
+                    "error": resolved.get("error")}
+        vm_id = resolved["vm_id"]
+        argv = [self.cmux_bin, "vm", "exec", vm_id, "--"] + hook
+        rc, out, err = self.runner(argv, timeout=_CMUX_TIMEOUT_S)
+        return {
+            "status": "unpinned" if rc == 0 else "origin-unpin-failed",
+            "attempted": True, "vm_id": vm_id, "rc": rc,
+            "error": None if rc == 0 else ((err or out).strip()[:200] or "rc=%s" % rc),
+        }
+
+    def _reconcile(self, *, invoked_by: str, receipt_id: Optional[str] = None) -> Dict[str, Any]:
+        active_foreign, err, skipped_local, skipped_unscoped = self._resolve_foreign_open()
+        if err is not None:
+            if receipt_id is not None:
+                err = dict(err)
+                err["receipt_id"] = err.get("receipt_id") or receipt_id
+            return self._abstain(str(err.get("reason") or "unmeasured"), err.get("detail") or err)
+        try:
+            state = load_state(self.state_file)
+        except StateError as exc:
+            return {"ok": False, "abstained": True, "reason": "state-unreadable",
+                    "detail": str(exc), "surfaced": [], "deduped": [], "cleared": [], "unpins": []}
+        entries: Dict[str, Any] = state["entries"]
+        groups: Dict[str, Any] = state["groups"]
+        now = _now_iso()
+
+        # Group the authoritative OPEN foreign/submitted gates.
+        active_groups: Dict[str, List[str]] = {}
+        for rid, rec in active_foreign.items():
+            active_groups.setdefault(group_key_for(rec), []).append(rid)
+        for gid in active_groups:
+            active_groups[gid].sort()
+
+        surfaced: List[str] = []
+        deduped: List[str] = []
+        cleared: List[str] = []
+        unpins: List[Dict[str, Any]] = []
+        kept_pinned: List[Dict[str, Any]] = []
+        native_actions: List[Dict[str, Any]] = []
+
+        # 1) Surface each new foreign OPEN receipt exactly once (keyed by receipt_id in state).
+        for rid in sorted(active_foreign):
+            rec = active_foreign[rid]
+            existing = entries.get(rid)
+            if (isinstance(existing, dict) and existing.get("managed_by") == MANAGED_BY
+                    and existing.get("status") == "active"):
+                existing["last_checked_at"] = now
+                deduped.append(rid)
+                continue
+            gid = group_key_for(rec)
+            group = groups.get(gid) if isinstance(groups.get(gid), dict) else {}
+            mac_thread_id = str(group.get("mac_thread_id") or "").strip()
+            message = build_mac_question_message(rec, current_host=self.host, qt=self.qt)
+            digest = hashlib.sha256(message.encode("utf-8")).hexdigest()
+            nres = self.notifier.surface(rec, message, group_key=gid,
+                                         mac_thread_id=mac_thread_id)
+            nres = nres if isinstance(nres, dict) else {"ok": False}
+            if not nres.get("ok") and not nres.get("native_action_required"):
+                # Transport failure: keep the receipt retryable on the next poll (never claim surfaced).
+                entries[rid] = {
+                    "receipt_id": rid, "managed_by": MANAGED_BY, "scope": "foreign",
+                    "status": "surface_error", "surface_count": 0,
+                    "origin_host": str(rec.get("origin_host") or ""),
+                    "t3_thread_id": _origin_thread_id(rec),
+                    "group_key": gid,
+                    "surface_error": nres.get("error"),
+                    "last_checked_at": now,
+                }
+                continue
+            entry = {
+                "receipt_id": rid,
+                "managed_by": MANAGED_BY,
+                "scope": "foreign",
+                "status": "active",
+                "origin_host": str(rec.get("origin_host") or ""),
+                "t3_thread_id": _origin_thread_id(rec),
+                "origin_thread_id": str(rec.get("origin_thread_id") or _origin_thread_id(rec)),
+                "repo": str(rec.get("repo") or ""),
+                "issue_ref": str(rec.get("issue_ref") or ""),
+                "pr_number": rec.get("pr_number"),
+                "group_key": gid,
+                "message": message,
+                "message_digest": digest,
+                "surface_count": 1,
+                "first_surfaced_at": now,
+                "last_checked_at": now,
+                "surface_ok": bool(nres.get("ok")),
+                "surface_error": nres.get("error"),
+                "mac_thread_id": str(nres.get("mac_thread_id") or mac_thread_id or ""),
+                "mac_entry_id": str(nres.get("entry_id") or rid),
+                "native_action_required": nres.get("native_action_required"),
+            }
+            if entry["native_action_required"]:
+                native_actions.append({"receipt_id": rid, "kind": "surface",
+                                       "native_action_required": entry["native_action_required"]})
+            entries[rid] = entry
+            if not mac_thread_id and entry["mac_thread_id"]:
+                group["mac_thread_id"] = entry["mac_thread_id"]
+                groups[gid] = group
+            surfaced.append(rid)
+
+        # 2) Pin each group with >=1 active receipt (deduplicated in group state).
+        for gid in sorted(active_groups):
+            rids = active_groups[gid]
+            group = groups.get(gid) if isinstance(groups.get(gid), dict) else {}
+            group.update({
+                "origin_host": active_foreign[rids[0]].get("origin_host") or "",
+                "t3_thread_id": _origin_thread_id(active_foreign[rids[0]]),
+                "active_receipt_ids": list(rids),
+                "last_checked_at": now,
+            })
+            if not group.get("mac_thread_id"):
+                for rid in rids:
+                    mt = entries.get(rid, {}).get("mac_thread_id")
+                    if mt:
+                        group["mac_thread_id"] = mt
+                        break
+            if not group.get("mac_pinned"):
+                res_pin = self.notifier.pin_group(group, entries.get(rids[0]) or {})
+                res_pin = res_pin if isinstance(res_pin, dict) else {"ok": False}
+                group["mac_pinned"] = bool(res_pin.get("ok"))
+                group["pin_native_action_required"] = res_pin.get("native_action_required")
+                group["pin_error"] = res_pin.get("error")
+                if res_pin.get("native_action_required"):
+                    native_actions.append({"group": gid, "kind": "pin",
+                                           "native_action_required": res_pin.get("native_action_required")})
+            group["origin_unpin_status"] = group.get("origin_unpin_status") or "open"
+            groups[gid] = group
+
+        # 3) Reconcile previously surfaced entries that are no longer OPEN foreign receipts.
+        for rid in sorted(list(entries.keys())):
+            entry = entries.get(rid)
+            if not isinstance(entry, dict) or entry.get("managed_by") != MANAGED_BY:
+                continue
+            if entry.get("scope") != "foreign":
+                continue
+            if entry.get("status") != "active":
+                continue
+            if rid in active_foreign:
+                continue
+            meta = self.store.lookup(rid)
+            if meta.get("found") is None or meta.get("authoritative") is not True:
+                return self._abstain("receipt-lookup-unmeasured", {
+                    "receipt_id": rid, "lookup_status": meta.get("lookup_status"),
+                    "error": meta.get("error"),
+                })
+            terminal = False
+            cleared_state = ""
+            if meta.get("found") is True:
+                rec = meta.get("receipt") if isinstance(meta.get("receipt"), dict) else {}
+                cleared_state = str(rec.get("state") or "").upper()
+                if meta.get("lookup_status") == "archived":
+                    terminal = True
+                    cleared_state = cleared_state or "ARCHIVED"
+                elif cleared_state in tuple(getattr(self.qt, "TERMINAL_STATES", ("ANSWERED", "WITHDRAWN"))):
+                    terminal = True
+                elif cleared_state == "OPEN":
+                    # Still OPEN canonically but not in the submitted-open listing — leave untouched.
+                    continue
+                else:
+                    terminal = False
+            elif meta.get("found") is False:
+                terminal = True
+                cleared_state = "ABSENT"
+            if not terminal:
+                continue
+            gid = str(entry.get("group_key") or "")
+            remaining = sorted(active_groups.get(gid, []))
+            entry["status"] = "cleared"
+            entry["cleared_at"] = now
+            entry["cleared_state"] = cleared_state or "TERMINAL"
+            entry["clear_reason"] = "canonical-terminal"
+            entry["last_checked_at"] = now
+            cleared.append(rid)
+            group = groups.get(gid) if isinstance(groups.get(gid), dict) else {
+                "origin_host": entry.get("origin_host") or "",
+                "t3_thread_id": entry.get("t3_thread_id") or "",
+                "group_key": gid,
+            }
+            group["last_checked_at"] = now
+            if remaining:
+                # Shared last-open guard: another OPEN submitted human-gate receipt remains on the
+                # same (origin_host, t3_thread_id) — keep BOTH Mac and origin pinned.
+                entry["kept_pinned_reason"] = "remaining-open-gates"
+                entry["remaining_open_gates"] = remaining
+                group["active_receipt_ids"] = remaining
+                group["mac_pinned"] = True
+                group["origin_unpin_status"] = "kept-pinned"
+                kept_pinned.append({"receipt_id": rid, "group": gid, "remaining_open": remaining})
+                unpins.append({
+                    "receipt_id": rid, "group": gid, "action": "kept-pinned",
+                    "remaining_open_gates": remaining,
+                    "guard": "peer-open",
+                })
+            else:
+                if not (entry.get("origin_host")
+                        and (entry.get("t3_thread_id") or entry.get("origin_thread_id"))):
+                    entry["origin_unpin_status"] = "abstained-missing-origin-scope"
+                    unpins.append({
+                        "receipt_id": rid, "group": gid, "action": "abstained",
+                        "reason": "missing-origin-scope",
+                    })
+                    group["origin_unpin_status"] = "abstained-missing-origin-scope"
+                else:
+                    ures = self.notifier.unpin_group(group, entry)
+                    ures = ures if isinstance(ures, dict) else {"ok": False}
+                    group["mac_pinned"] = False
+                    group["mac_unpinned_at"] = now
+                    group["unpin_ok"] = bool(ures.get("ok"))
+                    group["unpin_error"] = ures.get("error")
+                    group["unpin_native_action_required"] = ures.get("native_action_required")
+                    if ures.get("native_action_required"):
+                        native_actions.append({"group": gid, "kind": "unpin",
+                                               "native_action_required": ures.get("native_action_required")})
+                    origin_res = self._maybe_unpin_origin(entry, group)
+                    group["origin_unpin_status"] = origin_res.get("status")
+                    group["origin_unpin_detail"] = origin_res
+                    entry["origin_unpin_status"] = origin_res.get("status")
+                    unpins.append({
+                        "receipt_id": rid, "group": gid,
+                        "action": "cleared-last-open" if ures.get("ok") else "clear-native-required",
+                        "mac_unpinned": bool(ures.get("ok")),
+                        "origin_unpin": origin_res,
+                        "guard": "last-open-confirmed",
+                    })
+                    group["active_receipt_ids"] = remaining
+            entry["origin_host"] = entry.get("origin_host") or group.get("origin_host")
+            entries[rid] = entry
+            groups[gid] = group
+
+        state["entries"] = entries
+        state["groups"] = groups
+        state["last_poll"] = {
+            "at": now, "status": "ok", "invoked_by": invoked_by,
+            "active_foreign_open": sorted(active_foreign),
+            "skipped_local": sorted(skipped_local),
+            "skipped_unscoped": sorted(skipped_unscoped),
+        }
+        try:
+            save_state(self.state_file, state)
+        except OSError as exc:
+            return {"ok": False, "abstained": True, "reason": "state-write-failed",
+                    "detail": str(exc), "surfaced": surfaced, "deduped": deduped,
+                    "cleared": cleared, "unpins": unpins}
+        return {
+            "ok": True, "abstained": False,
+            "surfaced": surfaced, "deduped": deduped, "cleared": cleared,
+            "unpins": unpins, "kept_pinned": kept_pinned,
+            "native_action_required": native_actions,
+            "active_foreign_open": sorted(active_foreign),
+            "skipped_local": sorted(skipped_local),
+            "skipped_unscoped": sorted(skipped_unscoped),
+            "state_file": self.state_file,
+        }
+
+    # ── public verbs ───────────────────────────────────────────────────────────────────────
+
+    def poll(self) -> Tuple[Dict[str, Any], int]:
+        out = self._reconcile(invoked_by="poll")
+        if out.get("abstained"):
+            return out, EXIT_UNMEASURED
+        return out, (EXIT_OK if out.get("ok") else EXIT_FAILED)
+
+    def reply(self, receipt_id: str, message: str, *, keep_open: bool = False) -> Tuple[Dict[str, Any], int]:
+        rid = str(receipt_id or "").strip()
+        msg = str(message or "")
+        if not rid:
+            return {"ok": False, "error": "receipt_id is required"}, EXIT_USAGE
+        if not msg.strip():
+            return {"ok": False, "error": "message is required"}, EXIT_USAGE
+        if "\x00" in msg:
+            return {"ok": False, "error": "message contains NUL byte"}, EXIT_USAGE
+
+        meta = self.store.lookup(rid)
+        if meta.get("found") is None or meta.get("authoritative") is not True:
+            return {
+                "ok": False, "abstained": True, "reason": "receipt-unmeasured",
+                "receipt_id": rid, "lookup_status": meta.get("lookup_status"),
+                "error": meta.get("error"), "sent": False, "delivered": False,
+            }, EXIT_UNMEASURED
+        if meta.get("found") is not True:
+            return {"ok": False, "receipt_id": rid, "status": "not-found",
+                    "sent": False, "delivered": False}, EXIT_FAILED
+        rec = dict(meta.get("receipt") or {})
+        cur_state = str(rec.get("state") or "OPEN").upper()
+        if rec.get("reply_delivered_at"):
+            return {
+                "ok": True, "receipt_id": rid, "status": "already_delivered",
+                "already_delivered": True, "sent": False, "delivered": False,
+                "reply_delivered_at": rec.get("reply_delivered_at"),
+                "reply_delivery_target": rec.get("reply_delivery_target") or "",
+                "state": cur_state,
+            }, EXIT_OK
+        if cur_state in tuple(getattr(self.qt, "TERMINAL_STATES", ("ANSWERED", "WITHDRAWN"))):
+            return {"ok": False, "receipt_id": rid, "status": "already_terminal",
+                    "state": cur_state, "sent": False, "delivered": False,
+                    "error": "receipt is %s without a reply-delivery marker" % cur_state}, EXIT_FAILED
+
+        origin_host = str(rec.get("origin_host") or "").strip()
+        if not origin_host:
+            return {"ok": False, "receipt_id": rid, "status": "missing-origin-host",
+                    "sent": False, "delivered": False}, EXIT_FAILED
+        if origin_host == self.host:
+            return {"ok": False, "receipt_id": rid, "status": "not-foreign-host",
+                    "sent": False, "delivered": False,
+                    "error": "origin_host %s is this host (%s)" % (origin_host, self.host)}, EXIT_FAILED
+        t3_tid = _origin_thread_id(rec)
+        if not t3_tid or not _THREAD_ID_RE.match(t3_tid):
+            return {"ok": False, "receipt_id": rid, "status": "missing-or-invalid-thread-id",
+                    "sent": False, "delivered": False}, EXIT_FAILED
+
+        if not self.cmux_bin:
+            return {"ok": False, "receipt_id": rid, "status": "cmux-absent",
+                    "sent": False, "delivered": False,
+                    "error": "no cmux binary found"}, EXIT_FAILED
+        resolved = resolve_vm_id(self.cmux_bin, origin_host, runner=self.runner)
+        if not resolved.get("ok"):
+            return {"ok": False, "receipt_id": rid, "status": "host-unresolvable",
+                    "sent": False, "delivered": False,
+                    "error": resolved.get("error")}, EXIT_UNMEASURED
+        vm_id = resolved["vm_id"]
+
+        send_argv = [self.cmux_bin, "vm", "exec", vm_id, "--",
+                     "t3", "thread", "send", t3_tid, msg]
+        rc, out, err = self.runner(send_argv, timeout=_CMUX_TIMEOUT_S)
+        if rc != 0:
+            return {
+                "ok": False, "receipt_id": rid, "status": "send-failed",
+                "sent": False, "delivered": False, "rc": rc,
+                "vm_id": vm_id, "thread_id": t3_tid,
+                "error": (err or out).strip()[:300] or "cmux vm exec rc=%s" % rc,
+                "retryable": True,
+            }, EXIT_FAILED
+
+        target = "%s:%s" % (origin_host, t3_tid)
+        mark = self.store.mark_reply_delivered(rid, target=target)
+        if isinstance(mark, dict) and mark.get("already_delivered"):
+            already = True
+        elif isinstance(mark, dict) and mark.get("delivered"):
+            already = False
+        else:
+            return {
+                "ok": False, "receipt_id": rid, "status": "delivery-marker-failed",
+                "sent": True, "delivered": False, "vm_id": vm_id, "thread_id": t3_tid,
+                "error": (mark or {}).get("error") if isinstance(mark, dict) else "unknown",
+                "persist_status": (mark or {}).get("persist_status") if isinstance(mark, dict) else None,
+            }, EXIT_FAILED
+
+        transitioned_to = None
+        transition_note = ""
+        transition_warning = None
+        if not keep_open:
+            tr = self.qt.status(receipt_id=rid, state="ANSWERED",
+                                note="reply delivered outbound by owner_question_watch",
+                                store=self.store)
+            if isinstance(tr, dict) and tr.get("updated"):
+                transitioned_to = "ANSWERED"
+            elif isinstance(tr, dict) and tr.get("already_terminal"):
+                transitioned_to = str((tr.get("receipt") or {}).get("state") or "TERMINAL")
+            else:
+                transition_warning = (tr or {}).get("error") or "transition did not apply"
+                transition_note = str(transition_warning)
+
+        # Reconcile Mac surfacing state after a successful reply/transition (fail-closed).
+        reconcile: Dict[str, Any]
+        if keep_open:
+            reconcile = {"ok": True, "skipped": "keep-open"}
+        else:
+            reconcile = self._reconcile(invoked_by="reply", receipt_id=rid)
+            if reconcile.get("abstained"):
+                transition_warning = transition_warning or (
+                    "watcher state reconcile abstained: %s" % reconcile.get("reason"))
+        final_state = (transitioned_to if transitioned_to in
+                       tuple(getattr(self.qt, "TERMINAL_STATES", ("ANSWERED", "WITHDRAWN")))
+                       else cur_state)
+        return {
+            "ok": True, "receipt_id": rid, "status": "delivered" if not already else "already_delivered",
+            "already_delivered": already, "sent": True, "delivered": True,
+            "vm_id": vm_id, "thread_id": t3_tid, "target": target,
+            "reply_delivered_at": (mark or {}).get("reply_delivered_at"),
+            "reply_delivery_target": (mark or {}).get("reply_delivery_target") or target,
+            "transitioned_to": transitioned_to,
+            "transition_warning": transition_warning or transition_note or None,
+            "state": final_state.upper(),
+            "watcher": reconcile,
+        }, EXIT_OK
+
+
+# ── CLI ──────────────────────────────────────────────────────────────────────────────────────
+
+def _build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(
+        prog="owner_question_watch.py",
+        description=(
+            "Outbound-only Mac watcher & reply relay for foreign-host OPEN owner-question "
+            "receipts (#4994, #4952 zero-peer-link)."),
+        epilog=(
+            "Environment:\n"
+            "  ORCH_QUESTION_RECEIPT_REMOTE  shared canonical Git CAS remote (also read "
+            "non-executing from $HOME/.pi/agent/keys.env when unset and the default state file "
+            "is used)\n"
+            "  ORCH_QUESTION_RECEIPT_HOST    this box's host name (default hostname)\n"
+            "  OWNER_QUESTION_WATCH_T3_THREAD_ID  Mac T3 inbox thread id for surfaced entries\n"
+            "  T3_MCP_URL / T3_MCP_BEARER_TOKEN   local Mac T3 MCP endpoint for pin/unpin writes\n"
+            "  OWNER_QUESTION_WATCH_ORIGIN_UNPIN_CMD  optional JSON argv outbound hook run on the "
+            "origin cell on last-open (otherwise origin unpin is deferred to the origin lane's "
+            "shared last-open guard)\n"
+            "  OWNER_QUESTION_WATCH_CMUX / CMUX_BIN   cmux binary override\n\n"
+            "Host boundaries: T3 0.1.16 has no T3 CLI pin/unpin, and a cell's T3 MCP write token is "
+            "injected per-thread, not into a generic outbound `cmux vm exec` shell. Missing Mac "
+            "T3 write credentials return structured `native_action_required` actions instead of "
+            "claiming a pin/unpin."),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    p.add_argument("--state-file", default=None,
+                   help="watcher state JSON (default ~/.pi/agent/state/owner-question-watch.json)")
+    p.add_argument("--current-host", default=None,
+                   help="this box's host name (default ORCH_QUESTION_RECEIPT_HOST/ORCH_HOST_NAME/hostname)")
+    p.add_argument("--remote", default=None,
+                   help="shared canonical receipt remote (default env/keys.env)")
+    p.add_argument("--receipt-dir", default=None,
+                   help="local receipt cache/retry dir (default ORCH_QUESTION_RECEIPT_DIR)")
+    p.add_argument("--cmux-bin", default=None, help="cmux executable (default PATH)")
+    p.add_argument("--json", action="store_true", help="emit JSON (default)")
+
+    sub = p.add_subparsers(dest="cmd", required=True)
+    pp = sub.add_parser("poll", help="reconcile foreign-host OPEN questions into Mac T3")
+    pp.add_argument("--json", action="store_true", help="emit JSON")
+
+    rp = sub.add_parser("reply", help="send an outbound reply to the owning cloud thread")
+    rp.add_argument("--receipt-id", required=True, help="OPEN receipt id")
+    rp.add_argument("--message", default=None, help="reply text")
+    rp.add_argument("--message-file", default=None, help="file containing reply text ('-' stdin)")
+    rp.add_argument("--keep-open", action="store_true",
+                    help="record delivery marker but leave receipt OPEN")
+    rp.add_argument("--json", action="store_true", help="emit JSON")
+    return p
+
+
+def _emit(payload: Dict[str, Any], *, as_json: bool) -> None:
+    if as_json:
+        print(json.dumps(payload, sort_keys=True))
+        return
+    if payload.get("abstained"):
+        sys.stdout.write("ABSTAINED: %s\n" % (payload.get("reason") or "unmeasured"))
+        return
+    if "surfaced" in payload:
+        sys.stdout.write(
+            "poll ok surfaced=%d deduped=%d cleared=%d\n"
+            % (len(payload.get("surfaced") or []), len(payload.get("deduped") or []),
+               len(payload.get("cleared") or [])))
+        return
+    sys.stdout.write("%s %s\n" % (payload.get("status") or ("ok" if payload.get("ok") else "failed"),
+                                  payload.get("receipt_id") or ""))
+
+
+def main(argv: Optional[List[str]] = None) -> int:
+    parser = _build_parser()
+    args = parser.parse_args(argv)
+    try:
+        qt = load_question_triage()
+    except Exception as exc:  # noqa: BLE001
+        sys.stderr.write("owner_question_watch: cannot load question_triage: %s\n" % exc)
+        return EXIT_FAILED
+    state_file = args.state_file or _default_state_file()
+    host = resolve_host(args.current_host)
+    remote = resolve_remote(args.remote, state_file=args.state_file)
+    receipt_dir = args.receipt_dir or os.environ.get("ORCH_QUESTION_RECEIPT_DIR") or _default_receipt_dir()
+    store = qt.ReceiptStore(root=receipt_dir, remote=remote or None, host=host)
+    env = dict(os.environ)
+    if remote:
+        env["ORCH_QUESTION_RECEIPT_REMOTE"] = remote
+    cmux_bin = args.cmux_bin or _find_cmux(env=env)
+    watcher = OwnerQuestionWatcher(
+        store=store, qt=qt, state_file=state_file, host=host,
+        notifier=MacT3Notifier(env=env, qt_module=qt), cmux_bin=cmux_bin, env=env)
+    if args.cmd == "poll":
+        payload, rc = watcher.poll()
+        _emit(payload, as_json=True)
+        return rc
+    if args.cmd == "reply":
+        msg = args.message
+        if msg is None and args.message_file:
+            if args.message_file == "-":
+                msg = sys.stdin.read()
+            else:
+                try:
+                    with open(args.message_file, "r", encoding="utf-8") as fh:
+                        msg = fh.read()
+                except OSError as exc:
+                    sys.stderr.write("owner_question_watch: cannot read message file: %s\n" % exc)
+                    return EXIT_USAGE
+        payload, rc = watcher.reply(args.receipt_id, msg or "", keep_open=args.keep_open)
+        _emit(payload, as_json=True)
+        return rc
+    return EXIT_USAGE
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
