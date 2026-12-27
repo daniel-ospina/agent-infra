@@ -2984,7 +2984,7 @@ _claims_cli_emit() { # <rc> <result>
 }
 
 _claims_cli_main() {
-  local verb="${1:-}" repo="" key="" owner_id="" owner="" ttl="" own="" rc=2
+  local verb="${1:-}" repo="" key="" owner_id="" owner="" ttl="" own="" rc=2 attempt
   shift 2>/dev/null || true
   case "$verb" in
     __mcp-claim-acquire|__mcp-claim-adopt|__mcp-claim-renew|__mcp-claim-release) ;;
@@ -3004,16 +3004,23 @@ _claims_cli_main() {
       claim_key_acquire "$key" "$ttl" "$owner" >/dev/null 2>&1
       rc=$?
       # An immediate claim.acquire racing the automatic publisher can see its OWN
-      # <host>:t3:<thread_id> claim as "held by". Adopt it and report success so the
-      # thread does not treat its own publisher as a competing lane.
-      if [ "$rc" -eq 1 ]; then
+      # <host>:t3:<thread_id> claim as "held by" or lose a reclaim race against it.
+      # Adopt it and report success; a ref that disappears/moves between the first read
+      # and adopt gets one fresh acquire+adopt attempt instead of surfacing stale contention.
+      for attempt in 1 2; do
+        [ "$rc" -eq 1 ] || break
         case "${CLAIM_RESULT:-}" in
-          "held by $owner "*)
-            claim_key_adopt "$key" "$owner" >/dev/null 2>&1
-            rc=$?
-            ;;
+          "held by $owner "*|*"lost the reclaim race"*) ;;
+          *) break ;;
         esac
-      fi
+        claim_key_adopt "$key" "$owner" >/dev/null 2>&1
+        rc=$?
+        [ "$rc" -eq 0 ] && break
+        if [ "$attempt" -eq 1 ]; then
+          claim_key_acquire "$key" "$ttl" "$owner" >/dev/null 2>&1
+          rc=$?
+        fi
+      done
       _claims_cli_emit "$rc" "${CLAIM_RESULT:-}"
       ;;
     __mcp-claim-adopt)

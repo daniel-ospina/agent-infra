@@ -297,6 +297,19 @@ def test_extract_keys_uses_explicit_structured_metadata_only():
     assert sync.extract_keys({"pullRequests": [dict(real_pr, repository="o/r")]}, "o/r") == ["pr-5002"]
     assert sync.extract_keys({"issues": [{"url": "https://github.com/o/r/issues/4995"}]}, "o/r") == ["issue-4995"]
     assert sync.extract_keys({"issues": [{"url": "https://github.com/other/repo/issues/4995"}]}, "o/r") == []
+    # Repository-object forms are scoped too.
+    other_full = {"pullRequests": [{"repository": {"full_name": "other/repo"}, "number": 42}]}
+    assert sync.extract_keys(other_full, "o/r") == []
+    assert sync.extract_keys({"pullRequests": [{"repository": {"full_name": "o/r"}, "number": 42}]}, "o/r") == ["pr-42"]
+    other_html = {"pullRequests": [{"repository": {"html_url": "https://github.com/other/repo"}, "number": 42}]}
+    assert sync.extract_keys(other_html, "o/r") == []
+    other_api = {"linkedPullRequest": {"repository_url": "https://api.github.com/repos/other/repo", "number": 42}}
+    assert sync.extract_keys(other_api, "o/r") == []
+    # Numeric-string structured metadata is accepted.
+    assert sync.extract_keys({"issue": "4995"}) == ["issue-4995"]
+    assert sync.extract_keys({"issues": ["4995"]}) == ["issue-4995"]
+    assert sync.extract_keys({"linkedPullRequest": "5001"}) == ["pr-5001"]
+    assert sync.extract_keys({"pullRequests": ["5001"]}) == ["pr-5001"]
 
 
 def test_show_fallback_preserves_list_pr_metadata_and_show_failure_is_fail_closed(tmp_path):
@@ -773,6 +786,12 @@ def test_repo_origin_slug_parses_github_remotes(tmp_path):
     assert sync._repo_origin_slug(str(repo)) == "owner/repo"
     _git(["remote", "set-url", "origin", "git@github.com:Owner/Repo.git"], repo)
     assert sync._repo_origin_slug(str(repo)) == "owner/repo"
+    _git(["remote", "set-url", "origin", "github.com:Owner/Repo.git"], repo)
+    assert sync._repo_origin_slug(str(repo)) == "owner/repo"
+    _git(["remote", "set-url", "origin", "https://host.example/git/Owner/Repo.git"], repo)
+    assert sync._repo_origin_slug(str(repo)) == "owner/repo"
+    _git(["remote", "set-url", "origin", "file:///tmp/foo/origin.git"], repo)
+    assert sync._repo_origin_slug(str(repo)) == ""
 
 
 def test_show_failure_still_renews_active_stored_claim(tmp_path):

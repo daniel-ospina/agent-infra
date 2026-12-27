@@ -35,9 +35,10 @@ FAIL-CLOSED
 -----------
 An unreadable `t3 thread list` (non-zero exit, non-JSON, wrong shape) exits 2
 BEFORE any claim read/write: it mints nothing and releases nothing. A per-thread
-`t3 thread show` failure leaves that thread's stored claims untouched and is
-reported. A corrupt/unreadable state file also refuses to run rather than
-overwriting or inventing ownership.
+`t3 thread show` failure mints/drops no keys; it still renews stored claims for a
+list-active row and releases stored claims for a list-inactive row. A
+corrupt/unreadable state file (including nested records) also refuses to run
+rather than overwriting or inventing ownership.
 
 BOUNDED TTL / RECOVERY
 ----------------------
@@ -164,17 +165,19 @@ def _slug_from_url(url: str) -> str:
     if not u:
         return ""
     if "://" in u:
-        rest = u.split("://", 1)[1]
+        scheme, rest = u.split("://", 1)
+        if scheme.lower() == "file":
+            return ""
         path = rest.split("/", 1)[1] if "/" in rest else ""
     else:
-        m = re.match(r"^[^@/\s]+@([^:/\s]+):(.+)$", u)
-        path = m.group(2) if m else ""
+        m = re.match(r"^(?:[^@/\s]+@)?[^:/\s]+:(.+)$", u)
+        path = m.group(1) if m else ""
     if not path:
         return ""
     path = path.split("?", 1)[0].split("#", 1)[0]
     parts = [x for x in path.split("/") if x]
     if len(parts) >= 2:
-        return _clean_repo_slug(parts[0] + "/" + parts[1])
+        return _clean_repo_slug(parts[-2] + "/" + parts[-1])
     return ""
 
 
@@ -185,13 +188,19 @@ def _slug_from_issue_url(value: str) -> str:
     return ""
 
 
+def _slug_from_any_url(value: str) -> str:
+    return _slug_from_issue_url(value) or _slug_from_url(value)
+
+
 def _metadata_repo_slug(value: Any) -> str:
     if isinstance(value, dict):
         for k in ("repository", "repo", "repoFullName", "repositoryFullName",
-                  "nameWithOwner", "fullName"):
+                  "repository_url", "repositoryUrl", "repo_url",
+                  "nameWithOwner", "name_with_owner", "fullName", "full_name",
+                  "repo_full_name"):
             v = value.get(k)
             if isinstance(v, str):
-                slug = _slug_from_url(v) if ("://" in v or v.startswith("git@")) else _clean_repo_slug(v)
+                slug = _clean_repo_slug(v) or _slug_from_any_url(v)
                 if slug:
                     return slug
             elif isinstance(v, dict):
@@ -206,12 +215,20 @@ def _metadata_repo_slug(value: Any) -> str:
         for k in ("url", "htmlUrl", "html_url", "link"):
             v = value.get(k)
             if isinstance(v, str):
-                slug = _slug_from_issue_url(v)
+                slug = _slug_from_any_url(v)
+                if slug:
+                    return slug
+        repo_name = value.get("name")
+        owner = value.get("owner")
+        if isinstance(repo_name, str) and isinstance(owner, dict):
+            login = owner.get("login")
+            if isinstance(login, str):
+                slug = _clean_repo_slug(login + "/" + repo_name)
                 if slug:
                     return slug
         return ""
     if isinstance(value, str):
-        return _slug_from_issue_url(value) or _clean_repo_slug(value)
+        return _slug_from_any_url(value) or _clean_repo_slug(value)
     return ""
 
 
@@ -273,6 +290,10 @@ def _pr_numbers(value: Any) -> List[int]:
             val = m.group(1) or m.group(2) or m.group(3)
             if val:
                 nums.append(int(val))
+        if not nums:
+            n = _parse_positive_int(value)
+            if n is not None:
+                nums.append(n)
         return nums
     n = _parse_positive_int(value)
     return [n] if n is not None else []
@@ -328,6 +349,10 @@ def _issue_numbers_from(value: Any) -> List[int]:
     if isinstance(value, str):
         out = [int(m.group(1)) for m in re.finditer(r"/issues/([0-9]{1,12})\b", value)]
         out.extend(int(m.group(1)) for m in _TITLE_ISSUE_RE.finditer(value))
+        if not out:
+            n = _parse_positive_int(value)
+            if n is not None:
+                out.append(n)
         return out
     n = _parse_positive_int(value)
     return [n] if n is not None else []
