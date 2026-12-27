@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/prd-daniel-ospina-tortoise-17473.log"
+    },
+    {
+      "kind": "branch",
+      "value": "feat/17449-marketing-talking-point"
+    },
+    {
+      "kind": "sha",
+      "value": "3aac72040d700bee0ad03b2ebaa4fa5e17a80d3d"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/prd-17473"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 14118,
+  "ended_at": 1798329766,
+  "exit_code": 0,
+  "heartbeat_at": 1798329766,
+  "host": "pi-cell-3",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-3.kbg-prd-daniel-ospina-tortoise-17473-1798315648-p450662-195aa4df",
+  "lease_until": 1798366366,
+  "pid": 450662,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1798315648,
+  "state": "DONE",
+  "tag": "prd-daniel-ospina-tortoise-17473",
+  "worktree": "/home/cmux/tortoise/.worktrees/prd-17473"
+}
