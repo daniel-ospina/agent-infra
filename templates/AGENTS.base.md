@@ -463,6 +463,24 @@ bash ~/.pi/agent/scripts/tortoise-graph.sh decision 'DECIDED: …' [--to OPTION_
 
 ---
 
+## ⛔ T3 THREAD CLAIMS — ADOPT WORK IMMEDIATELY (T3CODE_THREAD_ID)
+
+When `T3CODE_THREAD_ID` is set (an interactive/headed T3 Code thread), you are outside Pi's
+dispatch path and no background dispatcher will mint a claim for you. As soon as you know the
+issue or PR you are working (`issue-<N>` or `pr-<N>`), claim it **before** starting edits:
+
+- call `orchestrator:claim.acquire` with `repo=<your checkout>`, `key=issue-<N>` (or `pr-<N>`),
+  `thread_id=<T3CODE_THREAD_ID>` (omitting `thread_id` falls back to the env var);
+- if it refuses with `claim-contention`, another live lane owns it — stop and report rather than duplicate;
+- renew before the lease expires with `claim.renew` using the latest `commit`; release with
+  `claim.release` on completion or abort, using the latest `commit`.
+
+The host-side `tools/fleet/t3_claim_sync.py` publisher also reconciles local T3 threads every tick
+and adopts/renews/releases `<host>:t3:<thread_id>` claims from structured metadata
+(`linkedPullRequest`, branch `fix/<N>*`/`feat/<N>*`/`pr-<N>`, or explicit `#<N>` in the title), but
+it runs after a delay — call `claim.acquire` now so there is no unclaimed window. If the host crashes
+or goes offline, the bounded TTL expires and another box may reclaim the key through `claims.sh`.
+
 ## Debugging Discipline
 
 When encountering any bug, test failure, or unexpected behavior:

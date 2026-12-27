@@ -1,0 +1,493 @@
+"""Acceptance tests for the automatic T3 claim publisher (#4995).
+
+The fixture is an ORDINARY interactive T3 thread: no `--claim-key`, no hand-rolled
+claim call. `t3_claim_sync.py` reads the local T3 thread population, mints
+`<host>:t3:<thread_id>` claims on the repository's Git remote, and releases them
+fenced when the thread settles. The test then drives the three real consumers
+(`claims.sh` pre-flights, `refresh-candidates.sh`, `pr-doctor.py`) against that
+remote to show the claimed work is skipped while the thread is live, and freed
+after settle. A tiny TTL plus a second box shows deterministic expiry recovery.
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import os
+import shutil
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import pytest
+
+REPO = Path(__file__).resolve().parents[1]
+SYNC_PY = REPO / "tools" / "fleet" / "t3_claim_sync.py"
+CLAIMS_SH = REPO / "scripts" / "orchestrator-harness" / "claims.sh"
+REFRESH_SH = REPO / "scripts" / "orchestrator-harness" / "refresh-candidates.sh"
+PR_DOCTOR_PY = REPO / "scripts" / "pr-doctor.py"
+THREAD_ID = "mcp:11111111-2222-3333-4444-555555555555"
+ISSUE = 4995
+PR_NO = 5001
+CLAIM_KEYS = {"issue-%d" % ISSUE, "pr-%d" % PR_NO}
+
+
+def _load_sync():
+    spec = importlib.util.spec_from_file_location("t3_claim_sync_under_test", SYNC_PY)
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _load_pr_doctor():
+    spec = importlib.util.spec_from_file_location("pr_doctor_t3_sync_test", PR_DOCTOR_PY)
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _git(args, cwd):
+    p = subprocess.run(["git", *args], cwd=str(cwd), capture_output=True, text=True)
+    assert p.returncode == 0, (args, p.stdout, p.stderr)
+    return p.stdout.strip()
+
+
+def _fleet(tmp_path):
+    """Bare origin + two boxes' clones at one head (the second box is the peer)."""
+    src = tmp_path / "src"
+    src.mkdir()
+    _git(["init", "-q"], src)
+    (src / "f.txt").write_text("head\n")
+    _git(["add", "f.txt"], src)
+    _git(["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "head"], src)
+    head = _git(["rev-parse", "HEAD"], src)
+    origin = tmp_path / "origin.git"
+    _git(["init", "-q", "--bare", str(origin)], tmp_path)
+    _git(["push", "-q", str(origin), "HEAD:refs/heads/main"], src)
+    boxes = {}
+    for name in ("boxa", "boxb"):
+        d = tmp_path / name
+        _git(["clone", "-q", str(origin), str(d)], tmp_path)
+        _git(["checkout", "-q", head], d)
+        boxes[name] = d
+    return origin, head, boxes["boxa"], boxes["boxb"]
+
+
+def _base_env(host, state_dir):
+    env = dict(os.environ)
+    for k in ("CLAIM_REPO", "CLAIM_NS", "CLAIM_OWNER_ID", "CLAIM_KNOWN_HOSTS",
+              "CLAIM_DEAD_HOSTS", "T3_CLAIM_STATE", "CLAIM_T3_TTL", "REPO", "O",
+              "CLAIM_STATE_DIR", "CLAIM_OWNER_HOST"):
+        env.pop(k, None)
+    env["CLAIM_OWNER_HOST"] = host
+    env["CLAIM_STATE_DIR"] = str(state_dir)
+    return env
+
+
+def _refs(origin):
+    out = subprocess.run(["git", "ls-remote", str(origin), "refs/claims/*"],
+                         capture_output=True, text=True)
+    assert out.returncode == 0, out.stderr
+    refs = {}
+    for line in out.stdout.splitlines():
+        if line.strip():
+            sha, ref = line.split("\t", 1)
+            refs[ref] = sha
+    return refs
+
+
+def _claim_msg(origin, ref):
+    sha = _refs(origin).get(ref)
+    if not sha:
+        return ""
+    return subprocess.run(["git", "-C", str(origin), "cat-file", "commit", sha],
+                          capture_output=True, text=True).stdout
+
+
+def _owner_of(origin, ref):
+    for line in _claim_msg(origin, ref).splitlines():
+        if line.startswith("claim owner="):
+            return line.split("owner=", 1)[1].split()[0]
+    return ""
+
+
+def _write_fake_t3(tmp_path):
+    script = tmp_path / "fake-t3"
+    script.write_text(
+        "#!%s\n"
+        "import json, os, sys\n"
+        "fx = json.load(open(os.environ['FAKE_T3_FIXTURE']))\n"
+        "args = sys.argv[1:]\n"
+        "if args[:3] == ['thread', 'list', '--json']:\n"
+        "    rc = int(fx.get('list_rc', 0))\n"
+        "    if rc:\n"
+        "        sys.stderr.write(fx.get('list_err', 'list failed') + '\\n'); sys.exit(rc)\n"
+        "    if 'list_raw' in fx:\n"
+        "        print(fx['list_raw']); sys.exit(0)\n"
+        "    print(json.dumps(fx.get('list', []))); sys.exit(0)\n"
+        "if len(args) >= 4 and args[:2] == ['thread', 'show'] and args[3] == '--json':\n"
+        "    rc = int(fx.get('show_rc', 0))\n"
+        "    if rc:\n"
+        "        sys.stderr.write(fx.get('show_err', 'show failed') + '\\n'); sys.exit(rc)\n"
+        "    row = fx.get('show', {}).get(args[2])\n"
+        "    if row is None:\n"
+        "        print(json.dumps({'error': 'thread not found'})); sys.exit(0)\n"
+        "    print(json.dumps({'thread': row})); sys.exit(0)\n"
+        "sys.exit(2)\n" % sys.executable
+    )
+    script.chmod(0o755)
+    return script
+
+
+def _fixture(tmp_path, t3_bin, list_rows, show_rows=None, **extra):
+    fx_path = tmp_path / "t3-fixture.json"
+    payload = {"list": list_rows}
+    if show_rows is not None:
+        payload["show"] = show_rows
+    payload.update(extra)
+    fx_path.write_text(json.dumps(payload))
+    return fx_path
+
+
+def _sync(box, state, t3_bin, fixture, host="boxa", ttl=60):
+    env = _base_env(host, Path(str(state) + ".claims-state"))
+    env["CLAIM_REPO"] = str(box)
+    env["FAKE_T3_FIXTURE"] = str(fixture)
+    env["O"] = str(Path(state).parent)
+    p = subprocess.run(
+        [sys.executable, str(SYNC_PY), "--repo", str(box), "--state", str(state),
+         "--t3-bin", str(t3_bin), "--ttl", str(ttl), "--claims-sh", str(CLAIMS_SH),
+         "--json"],
+        env=env, capture_output=True, text=True,
+    )
+    try:
+        payload = json.loads(p.stdout)
+    except ValueError:
+        payload = {"raw": p.stdout, "stderr": p.stderr}
+    return p.returncode, payload, p.stderr
+
+
+def _claims_eval(box, host, state_dir, fn, *args):
+    env = _base_env(host, state_dir)
+    env["CLAIM_REPO"] = str(box)
+    return subprocess.run(
+        ["bash", "-c", 'f="$1"; shift; . "$f"; "$@"', "claims-eval",
+         str(CLAIMS_SH), fn, *[str(a) for a in args]],
+        env=env, capture_output=True, text=True,
+    )
+
+
+def _claim_cli(verb, box, key, *args, host, state_dir):
+    env = _base_env(host, state_dir)
+    p = subprocess.run(["bash", str(CLAIMS_SH), verb, str(box), key, *[str(a) for a in args]],
+                       env=env, capture_output=True, text=True)
+    out = {}
+    for line in p.stdout.splitlines():
+        if "=" in line:
+            k, v = line.split("=", 1)
+            out[k] = v
+    return p.returncode, out
+
+
+def _write_refresh_gh(bin_dir):
+    bin_dir.mkdir(parents=True, exist_ok=True)
+    body = bin_dir / "gh.body"
+    body.write_text(
+        "#!/bin/bash\n"
+        "case \"$1 $2\" in\n"
+        "  'auth token') exit 0 ;;\n"
+        "esac\n"
+        "case \"$*\" in\n"
+        "  *'rate_limit'*) printf '%s\\n' '{\"resources\":{\"core\":{\"remaining\":4321},\"graphql\":{\"remaining\":4321}}}' ;;\n"
+        "  *'/pulls?'*) printf '[]\\n' ;;\n"
+        "  *'labels=P0-blocker'*) printf '%s\\n' '[{\"number\":ISSUE_NO,\"title\":\"#ISSUE_NO a candidate\",\"assignees\":[]}]' ;;\n"
+        "  *) printf '[]\\n' ;;\n"
+        "esac\n".replace("ISSUE_NO", str(ISSUE))
+    )
+    body.chmod(0o755)
+    wrapper = bin_dir / "gh"
+    wrapper.write_text(
+        "#!/bin/bash\n"
+        "d=\"$(cd \"$(dirname \"$0\")\" && pwd)\"\n"
+        "if [ \"$1\" = api ] && [ \"$2\" = -i ]; then\n"
+        "  shift 2\n"
+        "  out=\"$(\"$d/gh.body\" api \"$@\" 2>\"$d/.gh.err\")\"; rc=$?\n"
+        "  [ -s \"$d/.gh.err\" ] && cat \"$d/.gh.err\" >&2\n"
+        "  rm -f \"$d/.gh.err\"\n"
+        "  [ \"$rc\" -eq 0 ] || exit \"$rc\"\n"
+        "  if [ -n \"$out\" ]; then printf 'HTTP/2.0 200 OK\\r\\ncontent-type: application/json\\r\\n\\r\\n%s\\n' \"$out\";\n"
+        "  else printf 'HTTP/2.0 204 No Content\\r\\ncontent-type: application/json\\r\\n\\r\\n'; fi\n"
+        "  exit 0\n"
+        "fi\n"
+        "exec \"$d/gh.body\" \"$@\"\n"
+    )
+    wrapper.chmod(0o755)
+
+
+def _run_refresh(tmp_path, repo_dir, name):
+    case = tmp_path / ("refresh-" + name)
+    for sub in ("home", "bin", "o", "state"):
+        (case / sub).mkdir(parents=True, exist_ok=True)
+    shutil.copy2(CLAIMS_SH, case / "o" / "claims.sh")
+    _write_refresh_gh(case / "bin")
+    scout = repo_dir / ".worktrees" / "dispatch-scout"
+    tool = scout / "tools" / "collision_preflight.py"
+    tool.parent.mkdir(parents=True, exist_ok=True)
+    tool.write_text("#!%s\nprint('VERDICT: CLEAN')\n" % sys.executable)
+    tool.chmod(0o755)
+    env = dict(os.environ)
+    for k in ("TORTOISE_REPO", "TORTOISE", "SCOUT_UV", "SCOUT_PY", "SCOUT_UV_EXTRAS",
+              "SCOUT_LOCK_STALE_SECS", "GH_HOST", "CELL_HOME", "GH_CONFIG_DIR",
+              "OR", "OR_OPERATOR_DECLARED", "CLAIM_OWNER_HOST", "CLAIM_REPO",
+              "CLAIM_NS", "CLAIM_STATE_DIR"):
+        env.pop(k, None)
+    env.update({
+        "HOME": str(case / "home"),
+        "PATH": str(case / "bin") + ":" + os.environ.get("PATH", "/usr/bin:/bin"),
+        "REPO": str(repo_dir),
+        "O": str(case / "o"),
+    })
+    p = subprocess.run(["bash", str(REFRESH_SH), "6"], env=env, cwd=str(repo_dir),
+                       capture_output=True, text=True, timeout=120)
+    candidates = (case / "o" / "candidates.txt")
+    return p, (candidates.read_text() if candidates.exists() else "")
+
+
+def test_extract_keys_uses_explicit_structured_metadata_only():
+    sync = _load_sync()
+    keys = sync.extract_keys({
+        "threadId": "mcp:t1",
+        "title": "fix #4995 interactive thread",
+        "branch": "fix/4995-t3-aware-claims",
+        "linkedPullRequest": {"number": 5001, "headSha": "a" * 40},
+        "pullRequests": [{"url": "https://github.com/o/r/pull/5002"}],
+    })
+    assert "issue-4995" in keys and "pr-5001" in keys and "5001-aaaaaaaaaaaa" in keys
+    assert "pr-5002" in keys
+    # No guessing from arbitrary numbers in a title or free text.
+    assert sync.extract_keys({"title": "issue 4995 without a hash"}) == []
+    assert sync.extract_keys({"branch": "random/4995-thing"}) == []
+    assert "issue-4995" in sync.extract_keys({"branch": "feat/4995-x"})
+    assert "issue-5002" in sync.extract_keys({"branch": "fix/5002abc"})
+    assert sync.extract_keys({"branch": "fix/1234567890123"}) == []
+    assert "pr-5002" in sync.extract_keys({"branch": "pr-5002"})
+
+
+def test_show_fallback_preserves_list_pr_metadata_and_show_failure_is_fail_closed(tmp_path):
+    origin, head, boxa, _boxb = _fleet(tmp_path)
+    t3 = _write_fake_t3(tmp_path)
+    # The list row lacks branch/archived (forcing show) but already carries a linked PR.
+    list_row = {"threadId": THREAD_ID, "settled": False, "title": "thread",
+                "linkedPullRequest": {"number": PR_NO, "headSha": head}}
+    show_row = {"threadId": THREAD_ID, "settled": False, "archived": False,
+                "title": "thread", "branch": "fix/4995",
+                "worktreePath": str(boxa), "linkedPullRequest": None}
+    fx = _fixture(tmp_path, t3, [list_row], {THREAD_ID: show_row})
+    state = tmp_path / "state.json"
+    rc, out, err = _sync(boxa, state, t3, fx)
+    assert rc == 0, (out, err)
+    keys = {"issue-4995", "pr-5001", "5001-%s" % head[:12]}
+    assert set(_refs(origin)) == {"refs/claims/" + k for k in keys}, out
+    saved = state.read_text()
+    before = _refs(origin)
+    # A per-thread show failure leaves that thread's stored claims untouched.
+    fx.write_text(json.dumps({"list": [list_row], "show_rc": 2, "show_err": "show down"}))
+    rc2, out2, err2 = _sync(boxa, state, t3, fx)
+    assert rc2 == 1, (out2, err2)
+    assert any("thread show" in e for e in out2["errors"]), out2
+    assert _refs(origin) == before
+    assert state.read_text() == saved
+
+
+def test_sync_renews_and_releases_fenced_when_thread_settles(tmp_path):
+    origin, _head, boxa, _boxb = _fleet(tmp_path)
+    t3 = _write_fake_t3(tmp_path)
+    row = {"threadId": THREAD_ID, "settled": False, "title": "ordinary T3 thread",
+           "branch": "fix/4995-t3-aware-claims", "archived": False,
+           "worktreePath": str(boxa)}
+    fx = _fixture(tmp_path, t3, [row])
+    state = tmp_path / "state.json"
+    rc, out, err = _sync(boxa, state, t3, fx, ttl=60)
+    assert rc == 0, (out, err)
+    assert [x["key"] for x in out["acquired"]] == ["issue-4995"]
+    ref = "refs/claims/issue-4995"
+    assert _owner_of(origin, ref) == "boxa:t3:" + THREAD_ID
+    first_sha = _refs(origin)[ref]
+    # Renewal moves the claim generation without changing the owner.
+    rc2, out2, err2 = _sync(boxa, state, t3, fx, ttl=60)
+    assert rc2 == 0, (out2, err2)
+    assert out2["renewed"] and _refs(origin)[ref] != first_sha
+    assert _owner_of(origin, ref) == "boxa:t3:" + THREAD_ID
+    # Settle releases the exact fenced generation.
+    settled = dict(row, settled=True)
+    fx.write_text(json.dumps({"list": [settled]}))
+    rc3, out3, err3 = _sync(boxa, state, t3, fx)
+    assert rc3 == 0, (out3, err3)
+    assert ref not in _refs(origin), out3
+    assert json.loads(state.read_text())["claims"] == {}
+
+
+def test_sync_releases_archived_and_disappeared_threads(tmp_path):
+    origin, _head, boxa, _boxb = _fleet(tmp_path)
+    t3 = _write_fake_t3(tmp_path)
+    row_a = {"threadId": "mcp:a", "settled": False, "title": "#4995 a",
+             "branch": "fix/4995", "archived": False, "worktreePath": str(boxa)}
+    row_b = {"threadId": "mcp:b", "settled": False, "title": "pr work",
+             "branch": "pr-5001", "archived": False, "worktreePath": str(boxa)}
+    fx = _fixture(tmp_path, t3, [row_a, row_b])
+    state = tmp_path / "state.json"
+    rc, out, err = _sync(boxa, state, t3, fx)
+    assert rc == 0, (out, err)
+    assert set(_refs(origin)) == {"refs/claims/issue-4995", "refs/claims/pr-5001"}
+    # One archived, the other disappeared from the list: both fenced releases happen.
+    archived = dict(row_a, archived=True)
+    fx.write_text(json.dumps({"list": [archived]}))
+    rc2, out2, err2 = _sync(boxa, state, t3, fx)
+    assert rc2 == 0, (out2, err2)
+    assert _refs(origin) == {}
+    assert json.loads(state.read_text())["claims"] == {}
+
+
+def test_unreadable_t3_list_and_corrupt_state_fail_closed(tmp_path):
+    origin, _head, boxa, _boxb = _fleet(tmp_path)
+    t3 = _write_fake_t3(tmp_path)
+    row = {"threadId": THREAD_ID, "settled": False, "title": "#4995",
+           "branch": "fix/4995", "archived": False, "worktreePath": str(boxa)}
+    fx = _fixture(tmp_path, t3, [row])
+    state = tmp_path / "state.json"
+    rc, out, err = _sync(boxa, state, t3, fx)
+    assert rc == 0, (out, err)
+    ref = "refs/claims/issue-4995"
+    before = _refs(origin)[ref]
+    saved_state = state.read_text()
+    # Non-zero / non-JSON / malformed shape list: mint nothing, release nothing.
+    for bad in ({"list_rc": 2, "list_err": "daemon down"}, {"list_raw": "not json"},
+                {"list": "not-a-list"}, {"list": [{"threadId": "bad id!"}]}):
+        fx.write_text(json.dumps(bad))
+        rc_bad, out_bad, err_bad = _sync(boxa, state, t3, fx)
+        assert rc_bad == 2, (bad, out_bad, err_bad)
+        assert out_bad.get("readable") is False
+        assert _refs(origin)[ref] == before, "unreadable list must not release the live claim"
+        assert state.read_text() == saved_state
+    # Corrupt state refuses too instead of overwriting ownership.
+    state.write_text("{not json")
+    fx.write_text(json.dumps({"list": [row]}))
+    rc_corrupt, out_corrupt, _ = _sync(boxa, state, t3, fx)
+    assert rc_corrupt == 2 and "state" in " ".join(out_corrupt["errors"])
+    assert _refs(origin)[ref] == before
+
+
+def test_active_t3_claim_is_never_orphan_reaped_and_ttl_expiry_recovers(tmp_path):
+    origin, _head, boxa, boxb = _fleet(tmp_path)
+    t3 = _write_fake_t3(tmp_path)
+    row = {"threadId": THREAD_ID, "settled": False, "title": "#4995",
+           "branch": "fix/4995", "archived": False, "worktreePath": str(boxa)}
+    fx = _fixture(tmp_path, t3, [row])
+    state = tmp_path / "state.json"
+    rc, out, err = _sync(boxa, state, t3, fx, ttl=30)
+    assert rc == 0, (out, err)
+    ref = "refs/claims/issue-4995"
+    owner = "boxa:t3:" + THREAD_ID
+    # The T3 owner is not a dead local PID: claim_orphan_reason abstains and claim_prune leaves it.
+    orphan = _claims_eval(boxa, "boxa", tmp_path / "sa", "claim_orphan_reason", owner, ref)
+    assert orphan.returncode != 0, (orphan.stdout, orphan.stderr)
+    prune = _claims_eval(boxa, "boxa", tmp_path / "sa", "claim_prune")
+    assert prune.returncode == 0, (prune.stdout, prune.stderr)
+    assert ref in _refs(origin), "claim_prune must not reap a live T3 owner"
+    # Another box cannot take it while the lease is unexpired.
+    peer_early = _claims_eval(boxb, "boxb", tmp_path / "sb", "claim_issue_acquire", str(boxb), ISSUE, 60)
+    assert peer_early.returncode != 0, (peer_early.stdout, peer_early.stderr)
+    assert _owner_of(origin, ref) == owner
+    # Let a tiny TTL lapse with no renewal (the crashed/offline-host case): normal claims.sh
+    # reclaims it on another box.
+    rc_short, out_short, err_short = _sync(boxa, state, t3, fx, ttl=1)
+    assert rc_short == 0, (out_short, err_short)
+    time.sleep(2.2)
+    peer = _claims_eval(boxb, "boxb", tmp_path / "sb", "claim_issue_acquire", str(boxb), ISSUE, 60)
+    assert peer.returncode == 0, (peer.stdout, peer.stderr)
+    assert _owner_of(origin, ref).startswith("boxb:")
+
+
+def test_end_to_end_interactive_thread_claims_skip_consumers_until_settle(tmp_path, monkeypatch):
+    origin, head, boxa, boxb = _fleet(tmp_path)
+    t3 = _write_fake_t3(tmp_path)
+    # T3 0.1.16 `thread list` omits branch/archived; the publisher must read `thread show`.
+    list_row = {"threadId": THREAD_ID, "settled": False, "title": "interactive #4995 thread"}
+    show_row = {"threadId": THREAD_ID, "settled": False, "archived": False,
+                "title": "interactive #4995 thread", "branch": "fix/4995-t3-aware-claims",
+                "worktreePath": str(boxa),
+                "linkedPullRequest": {"number": PR_NO, "headSha": head}}
+    fx = _fixture(tmp_path, t3, [list_row], {THREAD_ID: show_row})
+    state = tmp_path / "state.json"
+    rc, out, err = _sync(boxa, state, t3, fx, ttl=120)
+    assert rc == 0, (out, err)
+    refs = _refs(origin)
+    expected_keys = CLAIM_KEYS | {"%d-%s" % (PR_NO, head[:12])}
+    assert set(refs) == {"refs/claims/" + k for k in expected_keys}, (refs, out)
+    owner = "boxa:t3:" + THREAD_ID
+    for ref in refs:
+        assert _owner_of(origin, ref) == owner
+
+    # 1) claims.sh / refresh-candidates pre-flight: the issue is held, not queued.
+    pre_issue = _claims_eval(boxb, "boxb", tmp_path / "sb", "claim_issue_preflight", ISSUE)
+    assert pre_issue.returncode == 1, (pre_issue.stdout, pre_issue.stderr)
+    assert owner in pre_issue.stdout
+    pre_pr = _claims_eval(boxb, "boxb", tmp_path / "sb", "claim_pr_preflight", "o/r", PR_NO)
+    assert pre_pr.returncode == 1, (pre_pr.stdout, pre_pr.stderr)
+    pre_head = _claims_eval(boxb, "boxb", tmp_path / "sb", "claim_head_preflight",
+                            "o/r", PR_NO, head)
+    assert pre_head.returncode == 1, (pre_head.stdout, pre_head.stderr)
+    # the same claim refused to a normal background claimer
+    bg_rc, bg_out = _claim_cli("__mcp-claim-acquire", boxb, "issue-%d" % ISSUE,
+                               "peer-thread", 60, host="boxb", state_dir=tmp_path / "sb")
+    assert bg_rc == 0 and bg_out.get("rc") == "1", (bg_rc, bg_out)
+
+    p_ref, cands = _run_refresh(tmp_path, boxa, "held")
+    assert p_ref.returncode == 0, (p_ref.stdout, p_ref.stderr)
+    assert str(ISSUE) not in cands and "COLLISION (cross-box issue claim)" in p_ref.stdout, \
+        (cands, p_ref.stdout[-2000:])
+
+    # 2) pr-doctor's per-head gate skips the claimed PR head.
+    pr = _load_pr_doctor()
+    monkeypatch.setattr(pr, "REPO", "o/r")
+    monkeypatch.setattr(pr, "REPO_DIR", str(boxb))
+    monkeypatch.setenv("PRD_CLAIMS_SH", str(CLAIMS_SH))
+    monkeypatch.setenv("CLAIM_OWNER_HOST", "boxb")
+    monkeypatch.setenv("CLAIM_STATE_DIR", str(tmp_path / "sb"))
+    hold, commit = pr.pr_claim_gate({"number": PR_NO, "headRefOid": head}, dry=True)
+    assert hold is not None and pr.claim_hold_token(hold) == "holder-on-foreign-box", \
+        (hold, commit)
+    assert owner in hold
+
+    # 3) claim_orphan_reason does not reap an active, unexpired T3 claim.
+    orphan = _claims_eval(boxa, "boxa", tmp_path / "sa", "claim_orphan_reason",
+                          owner, "refs/claims/issue-%d" % ISSUE)
+    assert orphan.returncode != 0, (orphan.stdout, orphan.stderr)
+
+    # 4) Settle the thread: sync releases every key fenced, and consumers see work free again.
+    settled_show = dict(show_row, settled=True)
+    fx.write_text(json.dumps({"list": [dict(list_row, settled=True),
+                                        ], "show": {THREAD_ID: settled_show}}))
+    rc_settle, out_settle, err_settle = _sync(boxa, state, t3, fx)
+    assert rc_settle == 0, (out_settle, err_settle)
+    assert _refs(origin) == {}, (out_settle, _refs(origin))
+    released = _claims_eval(boxb, "boxb", tmp_path / "sb", "claim_issue_preflight", ISSUE)
+    assert released.returncode == 0, (released.stdout, released.stderr)
+    hold2, _c = pr.pr_claim_gate({"number": PR_NO, "headRefOid": head}, dry=True)
+    assert hold2 is None, hold2
+    p_ref2, cands2 = _run_refresh(tmp_path, boxa, "settled")
+    assert p_ref2.returncode == 0, (p_ref2.stdout, p_ref2.stderr)
+    assert str(ISSUE) in cands2, (cands2, p_ref2.stdout[-2000:])
+
+    # 5) TTL expiry: stop renewing (offline host) and a peer box reclaims via normal claims.sh.
+    fx.write_text(json.dumps({"list": [list_row], "show": {THREAD_ID: show_row}}))
+    state2 = tmp_path / "state2.json"
+    rc_short, out_short, err_short = _sync(boxa, state2, t3, fx, ttl=1)
+    assert rc_short == 0, (out_short, err_short)
+    time.sleep(2.2)
+    peer = _claims_eval(boxb, "boxb", tmp_path / "sb2", "claim_issue_acquire", str(boxb), ISSUE, 60)
+    assert peer.returncode == 0, (peer.stdout, peer.stderr)
+    assert _owner_of(origin, "refs/claims/issue-%d" % ISSUE).startswith("boxb:")

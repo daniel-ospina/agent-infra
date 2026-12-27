@@ -805,6 +805,31 @@ python3 tools/fleet/claim_lanes.py --snapshot ~/orchestrator/state/claims-snapsh
     --max-age-s 600 --pr 1525
 ```
 
+**Automatic claims for ordinary interactive T3 threads (#4995).** A T3 Code thread started outside
+the fleet dispatcher (no `--claim-key`) is represented by the host-side publisher
+`tools/fleet/t3_claim_sync.py`: it reads `t3 thread list --json` (plus `t3 thread show <id> --json`
+when T3 0.1.16's list omits `branch`/`archived`), extracts only EXPLICIT structured keys —
+`linkedPullRequest`/`pullRequests` → `pr-<N>` and, when structured metadata carries a 40-hex head
+sha, `<N>-<sha12>`; branch `fix/<N>*`/`feat/<N>*` → `issue-<N>`; branch `pr-<N>` → `pr-<N>`; title
+`#<N>` → `issue-<N>` — and acquires/renews/releases each key as `<host>:t3:<thread_id>` through
+`claims.sh`. State is one local `0600` JSON file (`--state`, default `$O/state/t3-claims.json`), so
+release fences the exact owner and claim commit. `settled=true`, `archived=true`, a disappeared
+thread, or a dropped key is released fenced immediately; an unreadable `t3 thread list` (or
+non-JSON/wrong-shape/duplicate/invalid thread id) exits 2 BEFORE any claim write — it mints nothing
+and releases nothing; a per-thread `t3 thread show` failure leaves that thread's stored claims
+untouched. The host controller (`orch-loop.sh`) runs the publisher in the background each cycle when
+both `t3` and the helper are present (`$T3_CLAIM_SYNC` overrides the path); concurrent ticks are
+serialized by a state lock. The interactive agent itself can narrow the pre-sync window by calling
+`claim.acquire` on `T3CODE_THREAD_ID` immediately (AGENTS.md).
+
+*Stated host boundaries:* the window before a thread first names an issue/PR, or before the first
+sync tick, is unclaimed by construction; the helper is repo-scoped per invocation (using a readable
+`worktreePath` repo when present, else `--repo`) so a multi-repo host runs one tick per repo; and a
+per-head PR key cannot be derived when T3 exposes only a PR number without a head sha (the coarse
+`pr-<N>` key is still minted, and branch `fix/<N>*` still mints `issue-<N>`). A crashed/offline host
+stops renewing, and the bounded TTL lets normal `claims.sh` reclaim on another box.
+`claim_orphan_reason` never treats `<host>:t3:<id>` as a dead local PID while the lease is live.
+
 **The two drivers, one contract.** The normalized record is exactly the three fields the body of
 `claim_snapshot` writes — `<ref>\t<owner>\t<lease_until>` — and it is preceded by a **header line**
 (`#2534`):
