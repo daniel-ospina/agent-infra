@@ -1783,6 +1783,8 @@ def l37_t3_owner_parses():
           "an empty T3 thread id is unusable, never guessed")
     check(cl.parse_owner("boxA:t4:123", HOST)[2] == "unknown",
           "only the explicit t3 owner kind is accepted")
+    check(cl.parse_owner("boxA:foo:t3:bar", HOST)[2] == "unknown",
+          "an extra segment before :t3: must not parse (shell parity)")
 
 
 @test("L38 --repo owner/name resolves to GitHub's remote; a checkout path still reads origin (#4269)")

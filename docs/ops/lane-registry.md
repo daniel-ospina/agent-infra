@@ -293,12 +293,13 @@ lane".
 **A filter is not a verdict either:** `lane.show` for an id absent from a **local-only** read answers
 `UNMEASURED`, not `not_found` — the lane may simply be on a box this read cannot see.
 
-**Both are reads. There is no flag that makes the server write**, and the surface is **pinned by a test**
+**The lane reads are reads; mutating names are annotated `readOnlyHint: false` and refused by
+`--read-only`**, and the surface is **pinned by a test**
 (`test_S3_the_surface_is_EXACTLY_the_approved_set_with_all_four_annotations`, which replaced
 `test_S3_the_surface_is_EXACTLY_two_read_only_tools` when Phase 2 landed): the pin is now the **exact
-approved set** — 12 tools / 13 names since `fleet.branch_watch` (#4340,
-`docs/ops/orchestrator-mcp-inventory.md` §5.10b) — and every tool's **four** MCP annotations, so a
-fourteenth name or a tool that omits an annotation reddens CI. That is what makes "do not expand the surface without owner
+approved set** — 17 MCP names, including `claim.acquire` / `claim.renew` / `claim.release` (#4995,
+`fleet.branch_watch` #4340, `owner_question` #4897) — and every tool's **four** MCP annotations, so a
+new name or a tool that omits an annotation reddens CI. That is what makes "do not expand the surface without owner
 approval" enforceable rather than aspirational.
 
 The server reports `registry_sha256` on `initialize` and on every payload, so a **stale deployed copy is

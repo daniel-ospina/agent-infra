@@ -2,9 +2,9 @@
 
 **Status:** Phase 1 deliverable. Ships **no code**. Phase 2 does not start until this document is
 reviewed. **What Phase 2 actually ships is 11 tools expressed as 12 MCP names** — 10 new names plus an
-*extension* of the two already-shipped ones (§5.9) — in one PR, one CI run. **The surface is 13 tools /
-14 names** (`fleet.branch_watch`, #4340, §5.10b; `owner_question`, #4897 — one unified tool for
-`triage`/`submit_brief`/`status`). The 14 rows below are the
+*extension* of the two already-shipped ones (§5.9) — in one PR, one CI run. **The surface is 16 tools /
+17 MCP names** (`fleet.branch_watch`, #4340, §5.10b; `owner_question`, #4897; plus the three
+`claim.acquire` / `claim.renew` / `claim.release` tools, #4995). The 14 rows below are the
 issue's original list; three of them do not ship as tools (#8 dropped, #2 merged into #1, #11 deferred)
 and the reasons are file evidence, not preference.
 
@@ -990,7 +990,7 @@ already produce**, and it must be expressible as a delta rather than a re-implem
 `4 → DELIVERED-NOT-CONSUMED` carry-forward (§5.0 V8). ⛔ **`lane_status` is therefore not a 12th name and
 not a 13th tool** — it is the delta on the pair, which is why the counts for Phase 2 are "11 tools /
 12 names" and never "12 tools" or "13 tools". (#4340 adds a genuine twelfth tool later — see §5.10b —
-so the CURRENT surface is 13 / 14; the arithmetic above is Phase 2's and is left as it was decided.)
+so the CURRENT surface is 16 / 17, including #4995's claim tools; the arithmetic above is Phase 2's and is left as it was decided.)
 
 **What this saves, stated concretely:** one tool that would have been a third delivery path (#8), one tool
 that is a rendering of another (#2), one tool that would have been a second lane-state vocabulary (#1 as a new
@@ -1002,7 +1002,7 @@ reaper (#9).
 
 ## 5.10 PHASE 2 AS IMPLEMENTED — the mapping, and what it did NOT do
 
-**Shipped surface: 13 tools / 14 MCP names** (§5.9 + §5.10b + #4897), in `mcp-servers/orchestrator/server.py`, every
+**Shipped surface: 16 tools / 17 MCP names** (§5.9 + §5.10b + #4897 + #4995), in `mcp-servers/orchestrator/server.py`, every
 tool a wrapper over a tracked implementation. Nothing here re-derives another module's answer; where a module could
 not answer the tool's own signature, the missing half was written **into that module**, once.
 
@@ -1012,7 +1012,8 @@ not answer the tool's own signature, the missing half was written **into that mo
 | `lane.artifact` (**row 3**) | `scripts/lane-wip.py` (words), `lane-artifacts.sh` (files, already typed), the board's `LANE-DONE` line | **`lane-wip.py --json` + a stated exit contract** (`0` answered · `2` usage/no-lane · `3` UNMEASURED) — §5.0 V3. ⛔ And, from **#4387**, the files axis searches **`<account-home>/orchestrator/bg/<name>.log` first** (where `nonblocking-dispatch.sh` writes) and `/tmp/<name>.log` second, so a headless cell lane is no longer reported `ABSENT-EVERYWHERE`; and `isError` is **false** for `words.outcome == "NO-LANE"` + `files.outcome == "FOUND"` — the normal shape for a headless lane, whose words axis has no interactive table row |
 | `fleet.census` (**row 4**) | `beta-progress.py::compute`, `capacity.sh` (`probe`), `box-status.sh`, `os.getloadavg()` | **`--repo` and `--json` on `beta-progress.py`** (it parsed no argv at all) — the repo parameter and the typed payload, and nothing else (§7.7) |
 | `pr.queue` (**row 5**) | `tools/fleet/pr_state.py --json` (the 15 actions + `fidelity`) | the **6-class VIEW** over the 15, in one direction only (§13 Q4); the `UNMAPPED` count makes a silent loss impossible |
-| `claim.check` (**row 6**) | `tools/fleet/claim_lanes.py --json` (the registry axis, `render_json`) | a **typed refusal** when no repo is named, because the reader never uses the cwd implicitly; the abstention doctrine travels in the payload |
+| `claim.check` (**row 6**) | `tools/fleet/claim_lanes.py --json` (the registry axis, `render_json`) | a **typed refusal** when no repo is named, because the reader never uses the cwd implicitly; the abstention doctrine travels in the payload; `--repo owner/name` resolves to GitHub's remote (#4269), and `t3:` non-PID owners parse with host scope |
+| `claim.acquire` / `claim.renew` / `claim.release` (**#4995**) | `scripts/orchestrator-harness/claims.sh` CLI bridge (positional argv) | guarded T3-owner lease acquire/renew/release using `<host>:t3:<id>`; release/renew fence on exact owner + claim commit; typed refusals and read-only handling |
 | `lane.dispatch` (**row 7**) | `nonblocking-dispatch.sh` (2/72–80), the `.pid` file, `git rev-parse`/`ls-remote` for the branch | the **two measured silent actuators as typed refusals** (`no-pid`, `branch-exists`) and the **mapping** onto the existing vocabulary — no gate re-implemented |
 | `box.exec` (**row 9**) | `cmux vm exec --timeout` | the `{rc, stdout, stderr, timed_out, truncated}` shape, an **ARGV-only** surface, and a **fail-closed allowlist** with a typed refusal. ⛔ And, from **#2345**, a **LINK REFUSAL is a CHANNEL fact, not the command's rc**: `outcome: CHANNEL-REFUSED` + `channel_refused` = `link-refused` / `no-known-daemon` / `daemon-binary-absent` and the class's own remedy — the peer never ran anything, so its rc is the TRANSPORT's (a refusal that exits **0** is reported too, as `fail_open`). ⛔ `channel_refused`, **not** `refused`: that key already means "this surface ran nothing" (`read-only`, `command-not-allowlisted`, …), which these classes do not mean. `peer` is carried only for `link-refused` and `peer_log` only where the transport's line names a `…peer-links/…` path — *not* for all three classes. ⛔ And the three classes are not symmetric: `daemon-binary-absent` has one measured cause and one remedy (the calling box), while `link-refused` and `no-known-daemon` each cover TWO causes that print the IDENTICAL line — pairing refused for a healthy peer, or the peer has no listener — so their `refusal_detail` names both and says to probe the peer's `:1337` from the CALLING box; no key here separates them |
 | `pr.review_record` (**row 10**) | `record-review.sh --check-carry` (positional) | the 7 verdicts → `current`/`stale`/`absent` **with each verdict's own next action kept**, plus the head-bound digests in one reply |
@@ -1109,7 +1110,7 @@ definition-of-done and remain open there.
 | 5 | `test_I5a_…`, `test_I5b_…` | a missing wrapped module **refuses to start** (rc 3, naming it); `deployed_drift` is `unknown`, never a pass; a one-byte change to a module changes its sha256 |
 | 6 | `test_I6_…` | MUTATION, **RED FIRST** — `git show b54b117fc:scripts/beta-progress.py` renders a negative age and HEAD clamps it, both executed |
 | surface delta | `test_S21_…` | `fleet.branch_watch` (#4340) is ONE name with a read-only arm and a mutating arm: `--read-only` still ANSWERS `status` and refuses only `notify`; `repo` is never implicit; an unreadable remote is `UNMEASURED` + `isError`, never `present: false` |
-| annotations | `test_S3_…` | every tool declares **all four** annotations; `box.exec` is `destructive + openWorld`; the surface is EXACTLY the approved 12 names |
+| annotations | `test_S3_…` | every tool declares **all four** annotations; `box.exec` is `destructive + openWorld`; the surface is EXACTLY the approved 17 names |
 
 **The two capacity calibrations are implemented as TWO rows, not one** (§10.1): `fleet.census` reports
 `platform` and the **applicable** ceiling with its source (1.2 LPC on macOS, 10.0 on a Linux cell) and states

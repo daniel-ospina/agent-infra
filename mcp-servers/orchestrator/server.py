@@ -18,6 +18,9 @@ another module's answer**, and where a module cannot answer the tool's own signa
     fleet.census          a repo-parameterised census: P0/P1 open·with-PR·NONE + box capacity, timestamped
     pr.queue              per-PR actions (15 answers), mapped to the issue's 6 classes as a VIEW
     claim.check           the ref-claim registry: abstention vocabulary ONLY, never freedom
+    claim.acquire         CAS-acquire refs/claims/<key> as a T3 non-PID owner
+    claim.renew           owner+commit-fenced renewal of a T3 claim
+    claim.release         owner+commit-fenced release of a T3 claim
     lane.dispatch         launch one lane; typed refusals, never stderr prose
     box.exec              {rc, stdout, stderr, timed_out, truncated, outcome} over `cmux vm exec`,
                           argv-only, allowlisted — and a LINK REFUSAL is `CHANNEL-REFUSED` +
@@ -162,8 +165,8 @@ TOOLS: List[Dict[str, Any]] = [
     {
         "name": "lane.list",
         "description": (
-            "Lanes with state records (RUNNING|DONE|FAILED|EXPIRED); liveness/pool/tree add axes. "
-            "Read-only."
+            "Lanes with state records (RUNNING|DONE|FAILED|EXPIRED); liveness/pool/tree add axes; "
+            "unreadable is UNMEASURED, never empty. Read-only."
         ),
         "inputSchema": {
             "type": "object",
@@ -203,8 +206,8 @@ TOOLS: List[Dict[str, Any]] = [
     {
         "name": "lane.artifact",
         "description": (
-            "One lane's WIP: last assistant turn (words) + artifact files; unreadable is UNMEASURED. "
-            "Read-only."
+            "One lane's WIP: last assistant turn (words) + artifact files; none written is a value, "
+            "not an error; unreadable is UNMEASURED. Read-only."
         ),
         "inputSchema": {
             "type": "object",
@@ -224,7 +227,8 @@ TOOLS: List[Dict[str, Any]] = [
     {
         "name": "fleet.census",
         "description": (
-            "Repo census: P0/P1 open/with-PR/NONE + box capacity, timestamped. Read-only."
+            "Repo census: P0/P1 open/with-PR/NONE + box capacity, timestamped; every figure carries "
+            "measured_at and source. Read-only."
         ),
         "inputSchema": {
             "type": "object",
@@ -241,7 +245,8 @@ TOOLS: List[Dict[str, Any]] = [
     {
         "name": "pr.queue",
         "description": (
-            "PR queue (pr_state.py): 15 actions, attestation fidelity, 6-class view. Read-only."
+            "PR queue (pr_state.py): 15 actions, attestation fidelity, 6-class view; unreadable board "
+            "is UNMEASURED, never an empty queue. Read-only."
         ),
         "inputSchema": {
             "type": "object",
@@ -260,7 +265,7 @@ TOOLS: List[Dict[str, Any]] = [
         "name": "claim.check",
         "description": (
             "Ref-claim registry for issue/PR/head: every verdict is an abstention, never freedom; "
-            "`repo` is a checkout or owner/name. Read-only."
+            "`readable:false` means unreadable; `repo` is a checkout or owner/name. Read-only."
         ),
         "inputSchema": {
             "type": "object",
@@ -332,7 +337,8 @@ TOOLS: List[Dict[str, Any]] = [
     {
         "name": "lane.dispatch",
         "description": (
-            "Launch ONE lane via nonblocking-dispatch.sh; typed refusals, pid from .pid. MUTATING."
+            "Launch ONE lane via nonblocking-dispatch.sh; typed refusals, ambiguous retry_safe:false, "
+            "pid from .pid. MUTATING."
         ),
         "inputSchema": {
             "type": "object",
@@ -363,7 +369,7 @@ TOOLS: List[Dict[str, Any]] = [
         "name": "box.exec",
         "description": (
             "Run ONE allowlisted command over cmux vm exec; argv is an ARRAY (no shell string); "
-            "typed refusals; branch on outcome. MUTATING."
+            "typed refusals; branch on outcome, read refused/unmeasured first, never rc alone. MUTATING."
         ),
         "inputSchema": {
             "type": "object",
@@ -383,7 +389,8 @@ TOOLS: List[Dict[str, Any]] = [
     {
         "name": "pr.review_record",
         "description": (
-            "PR review record: current|stale|absent + bound head + next action. Read-only."
+            "PR review record: current|stale|absent + bound head + next action; never a substitute for "
+            "fresh review. Read-only."
         ),
         "inputSchema": {
             "type": "object",
@@ -400,7 +407,8 @@ TOOLS: List[Dict[str, Any]] = [
     {
         "name": "pr.closure_audit",
         "description": (
-            "What a merge ACTUALLY closed vs merely mentioned. Read-only."
+            "What a merge ACTUALLY closed vs merely mentioned; a `#N` mention is NOT a closure. "
+            "Read-only."
         ),
         "inputSchema": {
             "type": "object",
@@ -416,7 +424,7 @@ TOOLS: List[Dict[str, Any]] = [
     {
         "name": "fleet.reminder",
         "description": (
-            "Durable reminder queue: set/list/cancel. MUTATING."
+            "Durable reminder queue: set/list/cancel; delivery confirmed by turn boundary. MUTATING."
         ),
         "inputSchema": {
             "type": "object",
@@ -438,7 +446,7 @@ TOOLS: List[Dict[str, Any]] = [
     {
         "name": "fleet.beat_checkpoint",
         "description": (
-            "Durable cycle record: read or write. MUTATING for write."
+            "Durable cycle record: read or write; ABSENT never HEALTHY. MUTATING for write."
         ),
         "inputSchema": {
             "type": "object",
@@ -483,7 +491,8 @@ TOOLS: List[Dict[str, Any]] = [
     {
         "name": "owner_question",
         "description": (
-            "Owner gate: triage|submit_brief|status|remind; guards, research checks, receipts. MUTATING."
+            "Owner gate: triage|submit_brief|status|remind; guards, research checks, receipts, "
+            "DEGRADED_UNSCORED; remind read-only. MUTATING."
         ),
         "inputSchema": {
             "type": "object",
@@ -2054,17 +2063,22 @@ def _claim_check(mods: Modules, args: Dict[str, Any]) -> Tuple[bool, Dict[str, A
 
 
 CLAIM_KEY_RE = re.compile(
-    r"^(?:issue-[0-9]{1,12}|pr-[0-9]{1,12}|[0-9]{1,12}-[0-9a-fA-F]{12})$")
-CLAIM_OWNER_ID_RE = re.compile(r"^[A-Za-z0-9._:-]{1,200}$")
-CLAIM_COMMIT_RE = re.compile(r"^[0-9a-fA-F]{40}$")
+    r"^(?:issue-[0-9]{1,12}|pr-[0-9]{1,12}|[0-9]{1,12}-[0-9a-fA-F]{12})\Z")
+CLAIM_OWNER_ID_RE = re.compile(r"^[A-Za-z0-9._:-]{1,200}\Z")
+CLAIM_COMMIT_RE = re.compile(r"^[0-9a-fA-F]{40}\Z")
+_CLAIM_CLI_KEYS = frozenset(("rc", "ref", "owner", "commit", "until", "result"))
 
 
-def _claim_kv(stdout: str) -> Dict[str, str]:
+def _claim_kv(stdout: str) -> Optional[Dict[str, str]]:
     out: Dict[str, str] = {}
     for line in (stdout or "").splitlines():
+        if not line.strip():
+            continue
         key, sep, val = line.partition("=")
-        if sep and key.strip():
-            out[key.strip()] = val
+        key = key.strip()
+        if not sep or key not in _CLAIM_CLI_KEYS or key in out:
+            return None
+        out[key] = val
     return out
 
 
@@ -2076,9 +2090,9 @@ def _claim_write(mods: Modules, action: str, args: Dict[str, Any]) -> Tuple[bool
     """
     repo = args.get("repo")
     key = args.get("key")
-    if not isinstance(repo, str) or not repo.strip():
+    if not isinstance(repo, str) or not repo.strip() or any(ord(ch) < 32 for ch in repo):
         return True, {"measured_at": _now(), "refused": "repo-required",
-                      "note": "pass `repo` as a git checkout path"}
+                      "note": "pass `repo` as a git checkout path (no control characters)"}
     if not isinstance(key, str) or not CLAIM_KEY_RE.match(key):
         return True, {"measured_at": _now(), "refused": "usage", "key": key,
                       "note": "key must be issue-<N>, pr-<N> or <pr>-<sha12>"}
@@ -2119,6 +2133,10 @@ def _claim_write(mods: Modules, action: str, args: Dict[str, Any]) -> Tuple[bool
         base["unmeasured"] = ran.unmeasured()
         return True, base
     fields = _claim_kv(ran.stdout)
+    if fields is None:
+        base["unmeasured"] = ("UNMEASURED(claims.sh __mcp-claim-%s + malformed key=value stdout: "
+                              "duplicate/unknown field)" % action)
+        return True, base
     if ran.rc != 0 or not fields.get("rc"):
         base["unmeasured"] = ran.unmeasured()
         return True, base

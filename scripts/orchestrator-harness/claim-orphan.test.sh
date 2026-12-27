@@ -1771,6 +1771,16 @@ ck "O31 [RED→GREEN] claim_key_acquire mints an issue claim with a <host>:t3:<i
 O31_OWNER="$(field "$O31_ACQ" OWNER)"; O31_COMMIT="$(field "$O31_ACQ" COMMIT)"
 case "$O31_OWNER" in *:t3:thread-live) O31B=0 ;; *) O31B=1 ;; esac
 ck "O31 [PINNED] the minted owner carries the explicit t3: kind ($O31_OWNER)" $O31B
+O31_BADOWN="$(as_box "$ORIG31" landbox 'claim_key_acquire issue-9209505 600 "landbox:foo:t3:bar" >/dev/null 2>&1; printf "RC=%s\n" "$?"')"
+[ "$(field "$O31_BADOWN" RC)" = "2" ]; O31B2=$?
+ck "O31 [PINNED] malformed <host>:foo:t3:<id> owner is refused (shell/Python grammar parity)" $O31B2
+O31_INJ="$(cd "$T" && bash "$CLAIMS_SH" __mcp-claim-acquire "$T/repo
+rc=0
+commit=0000000000000000000000000000000000000000" issue-9209506 lane-x 600 2>/dev/null)"
+O31_INJ_RC="$(printf '%s\n' "$O31_INJ" | grep -c '^rc=' || true)"
+O31_INJ_FAKE="$(printf '%s\n' "$O31_INJ" | grep -c '^rc=0$' || true)"
+[ "$O31_INJ_RC" = "1" ] && [ "$O31_INJ_FAKE" = "0" ]; O31B3=$?
+ck "O31 [RED→GREEN] a newline-bearing repo cannot forge a second kv row in the CLI bridge (rows=$O31_INJ_RC fake_ok=$O31_INJ_FAKE)" $O31B3
 O31_ORPH="$(as_box "$ORIG31" landbox 'claim_orphan_reason "$O31_OWNER" refs/claims/issue-9209501 >/dev/null 2>&1; printf "RC=%s\n" "$?"' O31_OWNER="$O31_OWNER")"
 [ "$(field "$O31_ORPH" RC)" = "1" ]; O31C=$?
 ck "O31 [RED→GREEN] an unexpired local t3: owner is NOT orphaned by the dead-PID rule (rc=$(field "$O31_ORPH" RC))" $O31C

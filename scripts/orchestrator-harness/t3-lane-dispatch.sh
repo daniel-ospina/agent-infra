@@ -747,6 +747,9 @@ _t3ld_valid_kind "$KIND" || _t3ld_refuse 2 "$AS_JSON" "usage" "kind must be bg o
 if [ -n "$CLAIM_KEY" ]; then
   _t3ld_valid_claim_key "$CLAIM_KEY" || _t3ld_refuse 2 "$AS_JSON" "usage" "invalid --claim-key '$CLAIM_KEY' (expected issue-N or pr-N)"
 fi
+if [ -n "$CLAIM_KEY" ] && [ -n "$FALLBACK_WT" ]; then
+  _t3ld_refuse 2 "$AS_JSON" "usage" "--claim-key cannot be combined with --fallback-headless (the headless path has no T3 claim protocol)"
+fi
 case "$QUIET_MODE" in
   0|1) ;;
   *) _t3ld_refuse 2 "$AS_JSON" "usage" "T3_LANE_QUIET_MODE must be 0 or 1" ;;

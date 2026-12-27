@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Tests for the orchestrator MCP server (#3382): the 12 tools / 13 names, and invariants 1-6.
+"""Tests for the orchestrator MCP server (#3382): the 17 MCP names, and invariants 1-6.
 
 THE SURFACE IS PINNED BY A TEST, NOT BY A DOCSTRING (S3). The owner steer of 2026-11-04 is that a tool
-surface grown without approval is a **contract change**, so the surface is an assertion: a thirteenth name,
+surface grown without approval is a **contract change**, so the surface is an assertion: any new name,
 or a tool that omits one of the four MCP annotations, reddens this suite. That is the only mechanism that
 makes "do not expand the surface" enforceable rather than aspirational.
 
@@ -31,7 +31,7 @@ Each case names the failure it excludes:
     S1  `initialize` names the server AND the registry's sha256 — a stale deployed copy is
         DETECTABLE, not silent (inventory invariant 5, and #3016's stale-checkout incident)
     S2  a notification is NEVER answered (answering one desynchronises a strict client)
-    S3  the surface is EXACTLY the approved set (12 tools / 13 names), and EVERY tool declares ALL FOUR
+    S3  the surface is EXACTLY the approved set (17 MCP names), and EVERY tool declares ALL FOUR
         MCP annotations — an unannotated tool is treated as destructive and open-world by default
     S4  `lane.list` answers the five questions the fleet could not ask on 2026-11-04
     S5  `lane.show` on a stale heartbeat with no terminal record reports EXPIRED, and the reason cites
@@ -182,7 +182,7 @@ def test_S2_a_notification_is_never_answered(env):
 
 
 def test_S3_the_surface_is_EXACTLY_the_approved_set_with_all_four_annotations(env):
-    """A fourteenth name, or a tool without all four annotations, is a CONTRACT CHANGE — it fails here.
+    """Any new name, or a tool without all four annotations, is a CONTRACT CHANGE — it fails here.
 
     The MCP spec's defaults are pessimistic: an unannotated tool is treated as destructive,
     non-idempotent and open-world. So "omitted" is not neutral, it is the worst available reading — which
@@ -1068,6 +1068,14 @@ def test_T_claim_write_t3_lease_acquire_renew_release_is_fenced(tmp_path, monkey
     refs = subprocess.run(["git", "-C", str(origin), "show-ref", "refs/claims/issue-4995"],
                           capture_output=True, text=True, check=True).stdout
     assert first in refs, refs
+    is_err, payload = one(mod, "claim.acquire", {
+        "repo": str(repo), "key": "issue-4995", "thread_id": "other-thread", "ttl": 600})
+    assert is_err and payload["outcome"] == "held", payload
+    assert payload["lease_until"] is None, payload
+    is_err, payload = one(mod, "claim.acquire", {
+        "repo": str(repo) + "\nrc=0\ncommit=" + "0" * 40,
+        "key": "issue-4995", "thread_id": "mcp:abc-123"})
+    assert is_err and payload["refused"] == "repo-required", payload
 
     # Fenced on commit + owner: wrong thread and stale commit are refused.
     is_err, payload = one(mod, "claim.release", {

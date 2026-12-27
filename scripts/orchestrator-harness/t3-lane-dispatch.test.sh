@@ -482,6 +482,13 @@ ck_bad="$(HOME="$H" T3CODE_HOME="$H/.t3" T3_STUB_LOG="$STUB_LOG" O="$O" PATH="$B
 ck "T24 invalid --claim-key refuses rc=2 usage (rc=$ckbad_rc)" \
   "$([ "$ckbad_rc" -eq 2 ] && [ "$(jsonf refused "$ck_bad")" = "usage" ] && echo 0 || echo 1)"
 
+# T25: --claim-key cannot silently degrade to the headless fallback (no claim protocol there).
+fb_claim="$(HOME="$H" T3CODE_HOME="$H/.t3" T3_STUB_LOG="$STUB_LOG" T3_STUB_REACH=0 O="$FB_O" PATH="$BIN:$PATH" \
+  bash "$SUT" --name fb-claim --project "$PROJ" --brief "$GOOD_BRIEF" --branch feat/fbclaim \
+  --claim-key issue-5003 --fallback-headless "$PROJ" --json 2>/dev/null)"; fb_claim_rc=$?
+ck "T25 --claim-key + --fallback-headless is refused rc=2 usage (rc=$fb_claim_rc)" \
+  "$([ "$fb_claim_rc" -eq 2 ] && [ "$(jsonf refused "$fb_claim")" = "usage" ] && echo 0 || echo 1)"
+
 echo
 echo "── results: $PASS passed, $FAIL failed ──"
 [ "$FAIL" -eq 0 ] || exit 1

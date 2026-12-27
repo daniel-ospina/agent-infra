@@ -589,9 +589,11 @@ claim_owner() {
 # `claim_orphan_reason` NEVER treats this shape as a dead local PID — its TTL (bounded by the
 # keying's ceiling) and its owner's fenced release/renew are the only expiry.
 _claim_t3_owner_valid() { # <owner> -> 0 when it is a syntactically valid <host>:t3:<id>
-  local o="${1:-}" host id
-  case "$o" in *":t3:"*) ;; *) return 1 ;; esac
-  host="${o%%:*}"; id="${o#*:t3:}"
+  local o="${1:-}" host rest id
+  case "$o" in *:*) ;; *) return 1 ;; esac
+  host="${o%%:*}"; rest="${o#*:}"
+  case "$rest" in t3:*) ;; *) return 1 ;; esac
+  id="${rest#t3:}"
   case "$host" in ''|*[!abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-]*) return 1 ;; esac
   case "$id" in ''|*[!abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._:-]*) return 1 ;; esac
   [ "${#host}" -le 128 ] && [ "${#id}" -le 200 ]
@@ -792,7 +794,9 @@ claim_orphan_reason() {
   # thread, never a probeable local process; an unexpired T3 claim stays HELD until its owner
   # releases/renews it or its TTL (bounded by the keying's ceiling) expires. Reaping it here would
   # delete live T3 work the moment a Pi box's prune ran.
-  case "$owner" in *":t3:"*) return 1 ;; esac
+  case "$owner" in *":t3:"*)
+    if _claim_t3_owner_valid "$owner"; then return 1; fi ;;
+  esac
   case "$owner" in *:*) have_pid=1 ;; esac
   # ⛔ THIS BOX HAS TWO ANSWERABLE NAMES, AND BOTH ARE LOCAL (P1, cycle-13 review): the seam or the
   # real `hostname -s`. Derived here, once, because `claim_host` returns the SEAM when
@@ -1714,7 +1718,6 @@ _claim_acquire_at() {
       echo "$CLAIM_RESULT"; return 1 ;;
   esac
   until=$(( now + ttl ))
-  CLAIM_UNTIL="$until"
   # ⛔ NOT `commit="$(_claim_commit …)"`: that runs in a SUBSHELL, so the reason this function sets
   # would be discarded and the caller would be back to an empty explanation. Called directly, the
   # globals survive; `>/dev/null` drops the echoed sha we already have in CLAIM_COMMIT_OUT.
@@ -1742,6 +1745,7 @@ _claim_acquire_at() {
       echo "$CLAIM_RESULT"; return 2
     fi
     CLAIM_COMMIT="$commit"
+    CLAIM_UNTIL="$until"
     CLAIM_RESULT="acquired $CLAIM_REF owner=$CLAIM_OWNER lease_until=$until"
     echo "$CLAIM_RESULT"; return 0
   fi
@@ -1817,7 +1821,7 @@ _claim_acquire_at() {
   if perr="$(_git push -q --force-with-lease="$CLAIM_REF:$cur" origin "$commit:$CLAIM_REF" 2>&1)"; then
     back="$(_git ls-remote origin "$CLAIM_REF" 2>/dev/null | awk '{print $1}')"
     if [ "$back" = "$commit" ]; then
-      CLAIM_COMMIT="$commit"
+      CLAIM_COMMIT="$commit"; CLAIM_UNTIL="$until"
       CLAIM_RESULT="reclaimed $reclaim_why"
       echo "$CLAIM_RESULT"; return 0
     fi
@@ -1835,7 +1839,7 @@ _claim_acquire_at() {
   perr="$(printf '%s' "${perr:-}" | tr '\n' ' ' | cut -c1-200)"
   if [ "$after" = "$commit" ]; then
     # the push landed despite its non-zero exit; the read-back is the authority.
-    CLAIM_COMMIT="$commit"
+    CLAIM_COMMIT="$commit"; CLAIM_UNTIL="$until"
     CLAIM_RESULT="reclaimed $reclaim_why (push exited non-zero but the ref is ours)"
     echo "$CLAIM_RESULT"; return 0
   fi
@@ -2908,8 +2912,11 @@ claim_host_is_local() {
 # The orchestrator MCP server's claim tools invoke this file directly with POSITIONAL argv (no shell
 # string, no caller data interpolated). Sourced callers never enter this block.
 _claims_cli_emit() { # <rc> <result>
+  local _r="${2:-}"
+  # One line per field: untrusted text (a repo path or CLAIM_RESULT) must never forge another kv row.
+  _r="$(printf '%s' "$_r" | tr '\n\r' '  ')"
   printf 'rc=%s\nref=%s\nowner=%s\ncommit=%s\nuntil=%s\nresult=%s\n' \
-    "${1:-2}" "${CLAIM_REF:-}" "${CLAIM_OWNER:-}" "${CLAIM_COMMIT:-}" "${CLAIM_UNTIL:-}" "${2:-}"
+    "${1:-2}" "${CLAIM_REF:-}" "${CLAIM_OWNER:-}" "${CLAIM_COMMIT:-}" "${CLAIM_UNTIL:-}" "$_r"
 }
 
 _claims_cli_main() {
