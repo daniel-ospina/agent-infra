@@ -16,6 +16,10 @@ LOOP="$HERE/orch-loop.sh"
 TMP="$(mktemp -d "${TMPDIR:-/tmp}/crd-test.XXXXXX")"
 trap 'rm -rf "$TMP"' EXIT
 
+# Disk-admission neutralisation for the provision seam this suite drives (hook in
+# cell-remote-dispatch.sh): all four terms exported, so no arm is decided by THIS HOST's free space.
+export DISK_MIN_FREE_MB=1 DISK_LANE_TREE_MB=0 DISK_LANE_SELF_MB=0 DISK_LANE_RESERVE_MB=0
+
 PASS=0; FAIL=0
 ck() {
   local label="$1" rc="$2"

@@ -1088,8 +1088,21 @@ PYTOK
         return 0
       fi
       echo "[crd-t3] WARNING: $name t3 launch failed; restoring worktree and falling back headless" >&2
-      if ! wt_provision "$crepo" "$rel" "$br" "origin/main" >>"$log" 2>&1; then
-        echo "[crd-t3] ERROR: $name could not restore worktree for headless fallback" >&2
+      wt_provision "$crepo" "$rel" "$br" "origin/main" >>"$log" 2>&1
+      _wt_rc=$?
+      if [ "$_wt_rc" = 4 ]; then
+        # The pre-start disk refusal (#3395/#2721): select the remedy from $WT_RESULT, never one
+        # remedy for all causes — an unanswerable probe is not a full disk.
+        case "${WT_RESULT:-}" in
+          *REFUSED-UNKNOWN*)
+            echo "[crd-t3] ERROR: $name worktree provision REFUSED-UNKNOWN (nothing created) — the free-space probe could NOT answer, so this is NOT a full disk: check that df is on PATH and that this cell's \$O carries spawn-gate.sh defining disk_admit. Waiting will NOT clear it." >&2 ;;
+          *)
+            echo "[crd-t3] ERROR: $name worktree provision REFUSED-DISK (nothing created) — reclaim space on the cell; this will NOT clear by waiting" >&2 ;;
+        esac
+        return 1
+      fi
+      if [ "$_wt_rc" -ne 0 ]; then
+        echo "[crd-t3] ERROR: $name could not restore worktree for headless fallback (rc=$_wt_rc)" >&2
         return 1
       fi
       _crd_t3_fallback "$name" "$cwd" "$cmd"; return $?

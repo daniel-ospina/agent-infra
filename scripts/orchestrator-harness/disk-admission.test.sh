@@ -433,7 +433,7 @@ arm_of() { # <script> -> the rc-4 arm's body (empty if there is no arm)
     awk '/(^|[[:space:]])(if|elif)[[:space:]]+\[.*_wt_rc[" ]*=[[:space:]]*["]?4/{f=1} f{print}' "$1" | awk '{print} /^[[:space:]]*fi[[:space:]]*$/{exit}'
   fi
 }
-for pair in "fix-one.sh:AGENT_DISK_REFUSED" "adopt-fix.sh:exit 77" "dispatch-merge.sh:break"; do
+for pair in "fix-one.sh:AGENT_DISK_REFUSED" "adopt-fix.sh:exit 77" "dispatch-merge.sh:break" "cell-remote-dispatch.sh:REFUSED-UNKNOWN"; do
   f="${pair%%:*}"; want="${pair##*:}"
   script="$HERE/$f"
   if [ ! -f "$script" ]; then bad "H) $f is missing — the census cannot be vacuous"; continue; fi
@@ -533,7 +533,7 @@ census_pop() { # <dir> -> space-separated paths RELATIVE TO <dir> of the files h
 # population is unchanged by the wider root, because the three callers are the only files under
 # `scripts/` that invoke `wt_provision` at all.
 _census_pop="$(census_pop "$(cd "$HERE/.." && pwd)")"
-_census_want='orchestrator-harness/adopt-fix.sh orchestrator-harness/dispatch-merge.sh orchestrator-harness/fix-one.sh '
+_census_want='orchestrator-harness/adopt-fix.sh orchestrator-harness/cell-remote-dispatch.sh orchestrator-harness/dispatch-merge.sh orchestrator-harness/fix-one.sh '
 if [ "$_census_pop" = "$_census_want" ]; then
   ok "H) the wt_provision caller population is EXACTLY the censused set (${_census_want% })"
 else
