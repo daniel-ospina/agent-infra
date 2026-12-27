@@ -399,7 +399,8 @@ def test_turn_end_clears_marker_after_native_unpin_without_write_creds(monkeypat
         "recommendation": "Option B, because it states the customer outcome clearly.",
     }
     sub = qt.submit_brief(brief, route="HUMAN_APPROVAL", lane_id="lane-nat",
-                          store=store, t3_client=client)
+                          store=store, t3_client=client, prototype_shown=True)
+    assert sub["refused"] is False, sub
     qt.status(receipt_id=sub["receipt_id"], state="ANSWERED", store=store, t3_client=client)
     res1 = te.check_open_human_gates(t3_client=client)
     assert res1["ok"] is False
@@ -436,7 +437,8 @@ def test_skipped_tool_passive_net_catches_lossy_reminders_and_passes_status_or_g
         ),
         "recommendation": "Option 1: Combine, because people move from goals to tasks without losing filters.",
     }
-    sub = qt.submit_brief(brief, route="HUMAN_APPROVAL", lane_id="lane-4979", store=store)
+    sub = qt.submit_brief(brief, route="HUMAN_APPROVAL", lane_id="lane-4979",
+                          store=store, prototype_shown=True)
     assert sub["refused"] is False, sub
 
     # Lossy reminder with Option 1 / Option 2 and bare recommendation bounces with suggested text.
@@ -483,6 +485,12 @@ def test_skipped_tool_passive_net_catches_lossy_reminders_and_passes_status_or_g
         lane_id="lane-other", store=store)
     assert d_ph["ask_signal"] == triage.ASKED and d_ph["opaque"] is True, d_ph
     assert "unsubstantiated_research" in {f["code"] for f in d_ph["reminder_failures"]}, d_ph
+    # Raw developer/tool instructions leaking into a visible decision reminder bounce (#4991).
+    d_leak = triage.ask_signal_detail(
+        qt.reminder_text(brief) + "\nRun html_preview and html_render inline first.",
+        lane_id="lane-4979", store=store)
+    assert d_leak["ask_signal"] == triage.ASKED and d_leak["opaque"] is True, d_leak
+    assert "developer_instructions_in_user_reply" in {f["code"] for f in d_leak["reminder_failures"]}, d_leak
     # Live-classifier opaque verdict on terse non-ask status ("799 passed") stays NOT_ASKED/non-opaque.
     def _opaque_live_transport(url, _headers, _body, _timeout=None):
         body = json.dumps({

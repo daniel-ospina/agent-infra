@@ -448,7 +448,7 @@ TOOLS: List[Dict[str, Any]] = [
     {
         "name": "owner_question",
         "description": (
-            "Owner gate (#4897/#4979/#4988): triage|submit_brief|status|remind. Guards+JEV, research-substance check, UX prototype, receipts, DEGRADED_UNSCORED. MUTATING (remind read-only)."
+            "Owner gate (#4897/#4979/#4988/#4991): triage|submit_brief|status|remind. Guards+JEV, completed relevant research, confirmed UX preview, receipts, DEGRADED_UNSCORED. MUTATING (remind read-only)."
         ),
         "inputSchema": {
             "type": "object",

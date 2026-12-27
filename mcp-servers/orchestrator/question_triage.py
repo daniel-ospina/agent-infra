@@ -192,9 +192,11 @@ BRIEF_QUESTIONS: Dict[str, Dict[str, Any]] = {
     "lacks_substantiated_research_or_human_rationale": {
         "type": "noul",
         "instructions": UNTRUSTED_STATE_FRAMING + (
-            "Does this brief lack checkable evidence of proportionate pre-question research "
-            "(what source, test, measurement, or codebase fact was checked and what it found), "
-            "lack an explicit prior-decision/contradiction check, omit practical implications, "
+            "Does this brief lack checkable evidence of proportionate COMPLETED pre-question "
+            "research that is DIRECTLY RELEVANT to this decision (not unrelated facts from "
+            "another topic and not only a future/planned experiment — a future validation_plan "
+            "is allowed on criteria_check only alongside completed research), lack an explicit "
+            "non-prospective prior-decision/contradiction check, omit practical implications, "
             "or fail to show why human judgment remains needed rather than further agent research?"
         ),
     },
@@ -2287,6 +2289,164 @@ _TORT_DONE_CUE_RE = re.compile(
     r"superseded|withdrawn|closed|already\s+decided)\b",
     re.I,
 )
+_FILE_PATH_SPAN_RE = re.compile(
+    r"\b[A-Za-z0-9_/-]+\.(?:py|sh|ts|tsx|js|mjs|md|json|ya?ml)\b", re.I
+)
+_DECIMAL_SPAN_RE = re.compile(r"\b\d+\.\d+\b")
+_CLAUSE_SPLIT_RE = re.compile(
+    r"[.!?;]+(?:\s+|$)|\n+|,\s*(?=(?:so\s+(?:we|i|users?|people)\s+will|"
+    r"and\s+(?:we|i)\s+will|which\s+will)\b)",
+    re.I,
+)
+_PROSPECTIVE_CLAUSE_RE = re.compile(
+    r"\b(?:will|shall|going\s+to|plan(?:s|ning)?\s+to|intend(?:s|ing)?\s+to|"
+    r"aim(?:s|ing)?\s+to|expect(?:s|ing)?\s+to|propos(?:e|es|ing)\s+to|"
+    r"schedul(?:e|ed|ing)\s+to|"
+    r"to\s+be\s+(?:tested|run|measured|validated|verified|evaluated|checked|audited|benchmarked))\b"
+    r"|\b(?:plan|planned|proposed|upcoming|future)\s+(?:to\s+)?(?:[a-z0-9_-]+\s+){0,2}"
+    r"(?:test|tests|testing|experiment|experiments|study|studies|benchmark|benchmarks|"
+    r"eval|evals|evaluation|audit|audits|validation|trial|trials|survey|check|checks)\b"
+    r"|\b(?:next\s+(?:week|month|sprint|quarter|cycle|release|iteration)|"
+    r"tomorrow|later\s+(?:this\s+week|this\s+month|on))\b",
+    re.I,
+)
+_TOPIC_GENERIC_WORDS = frozenset({
+    "option", "options", "choice", "choices", "decision", "decisions", "tradeoff", "tradeoffs",
+    "recommend", "recommendation", "recommended", "because", "since", "however", "whereas",
+    "while", "during", "without", "before", "after", "between", "against", "across", "around",
+    "within", "through", "about", "other", "another", "first", "second", "third", "new", "old",
+    "current", "existing", "make", "makes", "made", "use", "uses", "used", "using", "keep",
+    "keeps", "kept", "give", "gives", "given", "take", "takes", "took", "get", "gets", "got",
+    "see", "show", "shows", "showed", "shown", "find", "finds", "found", "run", "runs", "ran",
+    "test", "tests", "tested", "testing", "way", "ways", "thing", "things", "part", "parts",
+    "case", "cases", "time", "times", "people", "person", "user", "users", "team", "teams",
+    "participant", "participants", "good", "better", "best", "more", "most", "less", "fewer",
+    "many", "much", "very", "just", "still", "also", "only", "even", "both", "each", "every",
+    "either", "neither", "whether", "anyone", "someone", "something", "nothing", "everything",
+})
+_UNIT_QUANT_RE = re.compile(
+    r"^\$?\d+(?:\.\d+)?(?:ms|s|sec|min|hr|h|px|kb|mb|gb|%|x)$", re.I
+)
+_DEV_TOOL_INSTRUCTION_RE = re.compile(
+    r"\b(?:html_preview|html_render|t3_thread_organize|t3_thread_list|"
+    r"T3_NATIVE_ORGANIZER_REQUIRED)\b"
+    r"|\bowner_question\s*\(\s*action\s*="
+    r"|\bshow\s+the\s+phone-width\s+interactive\s+prototype\s+inline\b",
+    re.I,
+)
+
+
+def _split_clauses(text: str) -> List[str]:
+    """Split prose into clauses while preserving file paths and decimal numbers."""
+    raw = str(text or "")
+    if not raw.strip():
+        return []
+    saved: List[str] = []
+
+    def _mask(m: re.Match) -> str:
+        idx = len(saved)
+        saved.append(m.group(0))
+        return "\x00%d\x00" % idx
+
+    masked = _FILE_PATH_SPAN_RE.sub(_mask, raw)
+    masked = _DECIMAL_SPAN_RE.sub(_mask, masked)
+    out: List[str] = []
+    for part in _CLAUSE_SPLIT_RE.split(masked):
+        restored = re.sub(r"\x00(\d+)\x00", lambda m: saved[int(m.group(1))], part).strip()
+        if restored:
+            out.append(restored)
+    return out
+
+
+def _is_prospective_clause(clause: str) -> bool:
+    """True when a clause describes a future/planned action rather than a completed finding."""
+    return bool(_PROSPECTIVE_CLAUSE_RE.search(clause or ""))
+
+
+def _normalize_topic_stem(tok: str) -> str:
+    low = tok.lower().strip("._-")
+    if not low or low.isdigit():
+        return ""
+    if _UNIT_QUANT_RE.match(low) or _TORTOISE_DECISION_ID_RE.fullmatch(low):
+        return low
+    if not re.fullmatch(r"[a-z]+", low):
+        return low if len(low) >= 3 else ""
+    if len(low) >= 4 and low.endswith("ies"):
+        return low[:-3] + "y"
+    if len(low) >= 6 and low.endswith("tion"):
+        return low[:-3]
+    if len(low) >= 6 and low.endswith("ment"):
+        return low[:-4]
+    if len(low) >= 5 and low.endswith("ing"):
+        stem = low[:-3]
+        if len(stem) >= 3:
+            return stem
+    if len(low) >= 5 and low.endswith("ed"):
+        stem = low[:-2]
+        if len(stem) >= 3:
+            return stem
+    if len(low) >= 5 and low.endswith("ly"):
+        stem = low[:-2]
+        if len(stem) >= 3:
+            return stem
+    if len(low) >= 5 and low.endswith("es") and low[-3] in "sxzho":
+        stem = low[:-2]
+        if len(stem) >= 3:
+            return stem
+    if len(low) >= 4 and low.endswith("s") and not low.endswith(("ss", "us", "is")):
+        return low[:-1]
+    return low if len(low) >= 3 else ""
+
+
+def _topic_stems(text: str) -> set:
+    drop = _STOPWORDS | _META_RESEARCH_WORDS | _TOPIC_GENERIC_WORDS
+    stems = set()
+    cleaned = _CLASSIFIER_SCORE_RE.sub(" ", _strip_urls(text or ""))
+    for m in _FILE_PATH_SPAN_RE.finditer(cleaned):
+        path_tok = m.group(0).lower().strip("._-")
+        if path_tok:
+            stems.add(path_tok)
+            base = os.path.splitext(os.path.basename(path_tok))[0]
+            if len(base) >= 3 and base not in drop:
+                stems.add(base)
+    for tok in re.findall(r"[A-Za-z0-9$][A-Za-z0-9'%._/-]*", cleaned):
+        low = tok.lower().strip("._-")
+        if not low or low in drop:
+            continue
+        stem = _normalize_topic_stem(low)
+        if not stem or stem in drop:
+            continue
+        if _UNIT_QUANT_RE.match(stem) or _TORTOISE_DECISION_ID_RE.fullmatch(stem) or len(stem) >= 3:
+            stems.add(stem)
+        # Also include normalized stems of hyphenated components (e.g. turn-end -> turn, end)
+        if "-" in low and not _TORTOISE_DECISION_ID_RE.fullmatch(low):
+            for part in low.split("-"):
+                p_stem = _normalize_topic_stem(part)
+                if p_stem and len(p_stem) >= 3 and p_stem not in drop:
+                    stems.add(p_stem)
+    return stems
+
+
+def _decision_subject_stems(brief: Optional[Dict[str, Any]]) -> set:
+    """Extract topic stems from the decision itself — excluding evidence and validation_plan."""
+    if not isinstance(brief, dict):
+        return set()
+    parts: List[str] = []
+    for key in ("title", "context", "criteria", "recommendation", "why_human",
+                "question", "context_summary"):
+        val = _as_text(brief.get(key))
+        if val:
+            parts.append(val)
+    opts = brief.get("options")
+    if isinstance(opts, list):
+        for o in opts:
+            if isinstance(o, dict):
+                parts.append(" ".join(_as_text(o.get(k)) for k in
+                                      ("label", "name", "description", "summary", "analysis",
+                                       "cost", "forecloses")))
+            else:
+                parts.append(_as_text(o))
+    return _topic_stems("\n".join(parts))
 
 
 def _strip_urls(text: str) -> str:
@@ -2327,54 +2487,92 @@ def _pre_brief_requirements(decision: Dict[str, Any], *, question: str = "",
 
 
 def evaluate_research_substance(text: str, brief: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
-    """Structural check for prior-decision check + proportionate checkable research (#4988).
+    """Structural check for completed, decision-relevant research (#4988/#4991).
 
     Evaluates positive compositional components — never a keyword blacklist of test strings:
     - Raw URLs and bare classifier scores are stripped before counting evidence.
-    - `has_prior_decision_check` requires both a decision/record target AND an outcome (not
-      merely "checked prior briefs").
-    - `has_checkable_evidence` requires a primary evidence anchor (quantitative observation,
-      internal investigation artifact, or named external source/standard) AND substantive
-      finding prose after stripping boilerplate and meta-status verbs.
+    - `has_prior_decision_check` requires a non-prospective decision/record target AND an outcome
+      (not merely "checked prior briefs" or "next week we will check prior decisions").
+    - `has_completed_evidence` requires a primary evidence anchor AND substantive finding prose
+      in **completed** (non-prospective) clauses after stripping boilerplate and meta-status
+      verbs. A `criteria_check` `validation_plan` is never concatenated into completed evidence,
+      so proposed future validation stays allowed without substituting for completed research.
+    - `has_relevant_evidence` checks topical overlap between the completed finding and the
+      decision subject (title, context, options, criteria, recommendation, why_human) when
+      `brief` is supplied.
     """
     raw = _as_text(text)
     cleaned = _CLASSIFIER_SCORE_RE.sub(" ", _strip_urls(raw))
-    has_prior_target = bool(_PRIOR_DECISION_TARGET_RE.search(cleaned))
-    has_prior_outcome = bool(_PRIOR_DECISION_OUTCOME_RE.search(cleaned))
-    has_prior_check = has_prior_target and has_prior_outcome
+    clauses = _split_clauses(cleaned)
 
-    gt = _as_text((brief or {}).get("gate_type")) if isinstance(brief, dict) else ""
-    evidence_text = cleaned
-    if isinstance(brief, dict) and gt == "criteria_check":
-        val_plan = _CLASSIFIER_SCORE_RE.sub(" ", _strip_urls(_as_text(brief.get("validation_plan"))))
-        if val_plan:
-            evidence_text = "%s\n%s" % (cleaned, val_plan)
+    non_future_prior = [
+        c for c in clauses
+        if _PRIOR_DECISION_TARGET_RE.search(c) and not _is_prospective_clause(c)
+    ]
+    has_prior_check = any(_PRIOR_DECISION_OUTCOME_RE.search(c) for c in non_future_prior)
 
+    completed_clauses: List[str] = []
+    prospective_clauses: List[str] = []
+    for c in clauses:
+        rem = _PRIOR_BOILERPLATE_CLAUSE_RE.sub(" ", c).strip()
+        if not _substantive_words(rem, exclude=_META_RESEARCH_WORDS):
+            continue
+        if _is_prospective_clause(rem):
+            prospective_clauses.append(rem)
+        else:
+            completed_clauses.append(rem)
+
+    completed_text = "\n".join(completed_clauses)
     anchors: List[str] = []
-    if _PRIMARY_QUANT_ANCHOR_RE.search(evidence_text):
-        anchors.append("quantitative")
-    if _INTERNAL_EVIDENCE_ANCHOR_RE.search(evidence_text):
-        anchors.append("internal")
-    if _EXTERNAL_EVIDENCE_ANCHOR_RE.search(evidence_text):
-        anchors.append("external")
+    if completed_text:
+        if _PRIMARY_QUANT_ANCHOR_RE.search(completed_text):
+            anchors.append("quantitative")
+        if _INTERNAL_EVIDENCE_ANCHOR_RE.search(completed_text):
+            anchors.append("internal")
+        if _EXTERNAL_EVIDENCE_ANCHOR_RE.search(completed_text):
+            anchors.append("external")
 
-    # Remove negative prior-decision boilerplate and empty meta-activity claims so only
-    # the actual finding proposition remains.
-    stripped = _PRIOR_BOILERPLATE_CLAUSE_RE.sub(" ", evidence_text)
-    finding_words = _substantive_words(stripped, exclude=_META_RESEARCH_WORDS)
+    finding_words = _substantive_words(completed_text, exclude=_META_RESEARCH_WORDS)
     # Require concrete finding substance: >= 4 non-meta words, or >= 2 when a quantitative
     # measurement itself carries the observation (e.g. "p95 170ms").
-    has_finding = (
+    has_finding = bool(completed_clauses) and (
         len(finding_words) >= 4
         or ("quantitative" in anchors and len(finding_words) >= 2)
     )
-    has_evidence = bool(anchors) and has_finding
+    has_completed_evidence = bool(anchors) and has_finding
+
+    gt = _as_text((brief or {}).get("gate_type")) if isinstance(brief, dict) else ""
+    future_val_plan = False
+    if isinstance(brief, dict) and gt == "criteria_check":
+        val_plan = _CLASSIFIER_SCORE_RE.sub(" ", _strip_urls(_as_text(brief.get("validation_plan"))))
+        if val_plan:
+            future_val_plan = any(_is_prospective_clause(vc) for vc in _split_clauses(val_plan))
+
+    future_only = (not has_completed_evidence) and (
+        bool(prospective_clauses) or future_val_plan
+    )
+
+    if isinstance(brief, dict) and has_completed_evidence:
+        subj = _decision_subject_stems(brief)
+        ev_stems = _topic_stems(completed_text)
+        overlap = sorted(subj & ev_stems)
+        has_relevant_evidence = (not subj) or bool(overlap)
+    else:
+        overlap = []
+        has_relevant_evidence = has_completed_evidence
+
+    has_evidence = has_completed_evidence and has_relevant_evidence
     return {
         "has_prior_decision_check": has_prior_check,
         "has_evidence_anchor": bool(anchors),
         "evidence_anchors": anchors,
         "finding_word_count": len(finding_words),
         "has_finding": has_finding,
+        "has_completed_evidence": has_completed_evidence,
+        "future_only": future_only,
+        "future_only_validation_plan": bool(not has_completed_evidence and future_val_plan),
+        "has_relevant_evidence": has_relevant_evidence,
+        "relevance_overlap": overlap,
         "has_checkable_evidence": has_evidence,
     }
 
@@ -2653,18 +2851,37 @@ def lint_brief(brief: Dict[str, Any], *, required_workflow: str = "",
             failures.append({
                 "code": "missing_prior_decision_check",
                 "field": "research_and_contradiction_check",
-                "message": "research_and_contradiction_check lacks an explicit prior-decision check and outcome",
+                "message": "research_and_contradiction_check lacks an explicit non-prospective prior-decision check and outcome",
                 "fix": "State what prior decision, ruling, ontology rule, or prior brief you checked "
                        "and what it showed (e.g. none found, does not apply, or conflicts/reopens).",
             })
-        if not ev["has_checkable_evidence"]:
+        if not ev["has_completed_evidence"]:
+            if ev["future_only"]:
+                failures.append({
+                    "code": "future_only_evidence",
+                    "field": "research_and_contradiction_check",
+                    "message": "research_and_contradiction_check cites only a planned or future test without completed findings",
+                    "fix": "Keep future validation plans in validation_plan (for criteria_check), "
+                           "but complete proportionate pre-question research first and report what "
+                           "was actually checked and observed before asking.",
+                })
+            else:
+                failures.append({
+                    "code": "unsubstantiated_research",
+                    "field": "research_and_contradiction_check",
+                    "message": "research_and_contradiction_check lacks checkable completed primary evidence and what it found",
+                    "fix": "Return to research before asking: name the internal test/eval/measurement/code "
+                           "fact or external standard/doc checked AND the concrete completed finding "
+                           "(a generic assertion, classifier score, bare URL, or proposed future "
+                           "validation_plan alone is insufficient).",
+                })
+        elif not ev["has_relevant_evidence"]:
             failures.append({
-                "code": "unsubstantiated_research",
+                "code": "unrelated_research_evidence",
                 "field": "research_and_contradiction_check",
-                "message": "research_and_contradiction_check lacks checkable primary evidence and what it found",
-                "fix": "Return to research before asking: name the internal test/eval/measurement/code "
-                       "fact or external standard/doc checked AND the concrete finding (a generic "
-                       "assertion, classifier score, or bare URL is insufficient).",
+                "message": "cited research evidence has no clear connection to this decision's problem, options, or criteria",
+                "fix": "Perform and report checkable completed research directly relevant to this "
+                       "decision before asking (do not pair unrelated metrics or findings).",
             })
     if gt != "criteria_check" and isinstance(options, list) and len(options) >= 2:
         if any(not _has_option_implications(opt) for opt in options):
@@ -2702,19 +2919,26 @@ def lint_brief(brief: Dict[str, Any], *, required_workflow: str = "",
 
 def _ax_refusal(failures: List[Dict[str, Any]], *, receipt_id: Optional[str] = None,
                 classifier: Optional[Dict[str, Any]] = None,
-                human_gate_preserved: bool = False) -> Dict[str, Any]:
+                human_gate_preserved: bool = False,
+                ux_prototype_required: bool = False,
+                ux_prototype_action: Optional[Dict[str, Any]] = None,
+                draft_brief: Optional[str] = None,
+                draft_reminder_text: Optional[str] = None) -> Dict[str, Any]:
     fixes = []
     for f in failures:
         fx = f.get("fix") or f.get("message") or "Fix %s." % f.get("field", "the brief")
         if fx not in fixes:
             fixes.append(fx)
     exact_fix = " ".join(fixes)
+    codes = {f.get("code") for f in failures}
     research_codes = {
         "insufficient_context", "missing_prior_decision_check", "unsubstantiated_research",
+        "future_only_evidence", "unrelated_research_evidence",
         "missing_option_implications", "recommendation_missing_reason",
         "asks_owner_to_research", "missing_human_judgment_reason",
     }
-    return_to_agent = any(f.get("code") in research_codes for f in failures)
+    return_research = bool(codes & research_codes)
+    missing_proto = "missing_ux_prototype" in codes
     out: Dict[str, Any] = {
         "refused": True,
         "exact_failures": failures,
@@ -2726,11 +2950,22 @@ def _ax_refusal(failures: List[Dict[str, Any]], *, receipt_id: Optional[str] = N
         "model_served": (classifier or {}).get("model_served"),
         "banner": (classifier or {}).get("banner"),
     }
-    if return_to_agent:
+    if return_research:
         out["return_to_agent"] = True
         out["next_action"] = "research_and_resubmit"
         out["next_route"] = "RESEARCH_SOTA"
         out["human_gate_preserved"] = bool(human_gate_preserved)
+    elif missing_proto:
+        out["return_to_agent"] = True
+        out["next_action"] = "render_ux_prototype_and_resubmit"
+        out["human_gate_preserved"] = bool(human_gate_preserved)
+    if missing_proto or ux_prototype_required:
+        out["ux_prototype_required"] = True
+        out["ux_prototype_action"] = ux_prototype_action or _ux_prototype_action()
+    if draft_brief is not None:
+        out["draft_brief"] = draft_brief
+    if draft_reminder_text is not None:
+        out["draft_reminder_text"] = draft_reminder_text
     return out
 
 
@@ -2987,11 +3222,9 @@ def reminder_text(brief: Dict[str, Any], *, receipt_id: str = "",
         lines.append("Reply 'Approve criteria' or say what to change.")
     elif len(reply_tokens) >= 2:
         lines.append("Reply %s." % " or ".join("'%s'" % t for t in reply_tokens[:4]))
-    if ux_prototype_required:
-        lines.append(
-            "Prototype: show the phone-width interactive prototype inline in this thread "
-            "(html_preview ~390px + html_render); preview interactions do not count as approval."
-        )
+    # Keep agent/tool preparation instructions strictly in structured metadata
+    # (`ux_prototype_action`), never inside visible user-facing reminder text (#4991).
+    _ = ux_prototype_required
     text = "\n".join(lines).strip()
     if receipt_id:
         text += "\n\n(Receipt %s)" % receipt_id
@@ -3052,6 +3285,14 @@ def lint_reminder(text: str, brief: Optional[Dict[str, Any]] = None, *,
             "message": "status progress (e.g. test counts or deploy status) is mixed with a pending owner ask",
             "fix": "Keep technical progress separate and quiet; send a standalone self-contained "
                    "decision reminder only when Daniel actually needs to decide.",
+        })
+    if _DEV_TOOL_INSTRUCTION_RE.search(t) and (has_ask or brief is not None):
+        failures.append({
+            "code": "developer_instructions_in_user_reply", "field": "reminder",
+            "message": "visible user-facing reminder contains internal agent/tool instructions",
+            "fix": "Remove raw tool names and preparation instructions (e.g. html_preview/"
+                   "html_render/t3_thread_organize) from the visible message; keep them in "
+                   "structured tool metadata only.",
         })
     if has_ask:
         brief_rec = _as_text(brief.get("recommendation")) if isinstance(brief, dict) else ""
@@ -3126,19 +3367,25 @@ def lint_reminder(text: str, brief: Optional[Dict[str, Any]] = None, *,
                     "message": "reminder dropped why human judgment remains needed",
                     "fix": "Reuse reminder_text(brief) so the 'Why your call' line stays in the mobile message.",
                 })
-        elif (re.search(r"\b(?:checked|researched|investigated|reviewed|audited)\b", t, re.I)
+        elif (re.search(
+                r"\b(?:checked|researched|investigated|reviewed|audited|"
+                r"will\s+(?:test|benchmark|evaluate|measure|validate|recruit))\b", t, re.I)
               and not evaluate_research_substance(t)["has_checkable_evidence"]):
+            ev_s = evaluate_research_substance(t)
             failures.append({
-                "code": "unsubstantiated_research", "field": "reminder",
-                "message": "ask claims research was done without checkable evidence or findings",
-                "fix": "Complete proportionate research and include what was checked and found before asking.",
+                "code": ("future_only_evidence" if ev_s["future_only"] else "unsubstantiated_research"),
+                "field": "reminder",
+                "message": ("ask cites only a planned or future test without completed findings"
+                            if ev_s["future_only"]
+                            else "ask claims research was done without checkable evidence or findings"),
+                "fix": "Complete proportionate research and include what was checked and observed before asking.",
             })
-    if require_prototype and prototype_shown is False:
+    if require_prototype and prototype_shown is not True:
         failures.append({
             "code": "missing_ux_prototype", "field": "prototype_shown",
-            "message": "UI/UX decision reminder requires a viewable inline phone-width prototype first",
+            "message": "UI/UX decision reminder requires a confirmed inline phone-width prototype first (pass prototype_shown=true after rendering)",
             "fix": "Run html_preview at ~390px width then html_render directly in the owning thread "
-                   "before asking; preview interactions cannot count as approval.",
+                   "before asking, then pass prototype_shown=true; preview interactions cannot count as approval.",
         })
     return failures
 
@@ -3244,13 +3491,17 @@ def remind(*, receipt_id: str = "", issue_ref: str = "", lane_id: str = "",
                                      required_workflow=str(rec.get("required_workflow") or ""),
                                      guarded_flags=rec.get("guarded_flags")))
     suggested = reminder_text(brief, receipt_id=rid, ux_prototype_required=ux_req)
+    effective_proto = (
+        prototype_shown if prototype_shown is not None
+        else (True if rec.get("prototype_shown") is True else None)
+    )
     extra: Dict[str, Any] = {}
     if ux_req:
         extra["ux_prototype_required"] = True
         extra["ux_prototype_action"] = _ux_prototype_action()
     if message:
         failures = lint_reminder(message, brief=brief,
-                                 require_prototype=ux_req, prototype_shown=prototype_shown)
+                                 require_prototype=ux_req, prototype_shown=effective_proto)
         if failures:
             return {"found": True, "refused": True, "reminder": None,
                     "receipt_id": rid, "state": rec.get("state", "OPEN"),
@@ -3260,12 +3511,12 @@ def remind(*, receipt_id: str = "", issue_ref: str = "", lane_id: str = "",
         return {"found": True, "refused": False, "reminder": message,
                 "receipt_id": rid, "state": rec.get("state", "OPEN"),
                 "validated": True, **extra}
-    if ux_req and prototype_shown is False:
+    if ux_req and effective_proto is not True:
         failure = {
             "code": "missing_ux_prototype", "field": "prototype_shown",
-            "message": "UI/UX decision reminder requires a viewable inline phone-width prototype first",
+            "message": "UI/UX decision reminder requires a confirmed inline phone-width prototype first (pass prototype_shown=true after rendering)",
             "fix": "Run html_preview at ~390px width then html_render directly in the owning thread "
-                   "before asking; preview interactions cannot count as approval.",
+                   "before asking, then pass prototype_shown=true; preview interactions cannot count as approval.",
         }
         return {"found": True, "refused": True, "reminder": None,
                 "receipt_id": rid, "state": rec.get("state", "OPEN"),
@@ -3375,12 +3626,13 @@ def submit_brief(brief: Optional[Dict[str, Any]] = None, *,
         brief, route=route, required_workflow=required_workflow,
         guarded_flags=(stage1_receipt.get("guarded_flags") if stage1_receipt else None),
     )
-    if ux_proto_req and prototype_shown is False:
+    if ux_proto_req and prototype_shown is not True:
         failures.append({
             "code": "missing_ux_prototype", "field": "prototype_shown",
-            "message": "UI/UX decision brief requires a viewable inline phone-width prototype first",
-            "fix": "Run html_preview at ~390px width then html_render directly in the owning thread "
-                   "before asking; preview interactions cannot count as approval.",
+            "message": "UI/UX decision brief requires a confirmed inline phone-width prototype before notifying or pinning (pass prototype_shown=true after rendering)",
+            "fix": "Render a quick interactive phone-width (~390px) prototype inline using html_preview "
+                   "then html_render in the owning thread, then resubmit with prototype_shown=true "
+                   "(preview interactions do not count as approval).",
         })
 
     # Layer 2 structural check (only after mechanical passes? The spec says both
@@ -3434,8 +3686,25 @@ def submit_brief(brief: Optional[Dict[str, Any]] = None, *,
             or route in REACHES_DANIEL
             or gate_type in ("approval", "reopen", "criteria_check")
         )
-        return _ax_refusal(failures, receipt_id=receipt_id or None, classifier=classifier,
-                           human_gate_preserved=gate_preserved)
+        only_proto_missing = (
+            ux_proto_req and len(failures) == 1
+            and failures[0].get("code") == "missing_ux_prototype"
+        )
+        return _ax_refusal(
+            failures, receipt_id=receipt_id or None, classifier=classifier,
+            human_gate_preserved=gate_preserved,
+            ux_prototype_required=bool(ux_proto_req),
+            ux_prototype_action=(_ux_prototype_action() if ux_proto_req else None),
+            draft_brief=(
+                format_brief(brief, receipt_id=receipt_id or "DRAFT",
+                             banner=classifier.get("banner"))
+                if only_proto_missing else None
+            ),
+            draft_reminder_text=(
+                reminder_text(brief, receipt_id="", ux_prototype_required=False)
+                if only_proto_missing else None
+            ),
+        )
 
     banner = classifier.get("banner")
     rid = receipt_id or None

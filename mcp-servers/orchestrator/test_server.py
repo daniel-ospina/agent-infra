@@ -3349,6 +3349,7 @@ def test_S22_owner_question_submit_brief_refusal_and_degraded_pass(env, monkeypa
             "by 12% while plain copy scanned faster."
         ),
         "recommendation": "Option B, because it states the customer outcome clearly.",
+        "prototype_shown": True,
     }
     is_err, passed = call(mod, "owner_question", good)
     assert is_err is False and passed["refused"] is False, passed
@@ -3394,6 +3395,7 @@ def test_S22_owner_question_propagates_t3_surface_errors_as_tool_errors(env, mon
             "by 12% while plain copy scanned faster."
         ),
         "recommendation": "Option B, because it states the customer outcome clearly.",
+        "prototype_shown": True,
     }
     is_err, payload = call(mod, "owner_question", good)
     assert is_err is True, payload
@@ -3491,6 +3493,7 @@ def test_S23_owner_question_tolerates_run1_mark_unread_and_fails_loud_on_real_er
             "by 12% while plain copy scanned faster."
         ),
         "recommendation": "Option B, because it states the customer outcome clearly.",
+        "prototype_shown": True,
     }
     is_err, ok_payload = call(mod, "owner_question", good)
     assert is_err is False, ok_payload
@@ -3531,6 +3534,7 @@ def test_S24_owner_question_requests_native_organizer_without_write_connection(
             "by 12% while plain copy scanned faster."
         ),
         "recommendation": "Option B, because it states the customer outcome clearly.",
+        "prototype_shown": True,
     }
     is_err, payload = call(mod, "owner_question", good)
     assert is_err is True, payload
@@ -3578,6 +3582,15 @@ def test_S25_owner_question_remind_and_prototype_gate(env, monkeypatch, tmp_path
     assert "Option 2: Separate" in rem["reminder"]
     assert "resets the active filter" in rem["reminder"]
     assert "3 of 5" in rem["reminder"]
+    assert "html_preview" not in rem["reminder"]
+    assert "html_render" not in rem["reminder"]
+    assert rem["ux_prototype_action"]["tools"] == ["html_preview", "html_render"]
+
+    # Omitting prototype_shown on a UX brief refuses without pinning and returns clean draft.
+    is_err_o, refused_o = call(mod, "owner_question", ux_brief)
+    assert is_err_o is True and refused_o["refused"] is True
+    assert any(f["code"] == "missing_ux_prototype" for f in refused_o["exact_failures"])
+    assert "draft_reminder_text" in refused_o and "html_preview" not in refused_o["draft_reminder_text"]
 
     is_err_l, lossy = call(mod, "owner_question", {
         "action": "remind", "receipt_id": rid,

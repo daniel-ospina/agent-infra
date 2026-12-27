@@ -83,13 +83,16 @@ preamble to the prompt sent on stdin (never mutating the brief on disk) and reco
    mid-turn** — T3 `0.1.16` aborts active provider streams on `archive` (`Error: Thread archived.`).
 2. Keep subagents/reviewers internal (`task`/`subagent`); never spawn child T3 threads.
 3. Pop up ONLY when a genuine, researched owner question passes `orchestrator:owner_question`
-   (`triage` then `submit_brief`, including prior-decision check outcome, checkable primary evidence
-   + finding, option implications, recommendation + reason, and `why_human`; `#4988` — never open a
+   (`triage` then `submit_brief`, including non-prospective prior-decision check outcome, checkable
+   completed decision-relevant primary evidence + finding — future `validation_plan` stays allowed on
+   `criteria_check` alongside completed research, never instead of it — option implications,
+   recommendation + reason, and `why_human`; `#4988`/`#4991` — never open a
    bare pending Tortoise decision Event without `submit_brief(tortoise_decision_id=...)`;
    automatically dispatch routine bugs/filing/cleanup/engineering test strategy with deduplication
    instead of asking). For UI/UX choices, run `html_preview` (~390px) + `html_render` inline in this
-   thread before asking (no desktop-file links/placeholders; preview interactions cannot count as
-   approval). `submit_brief` itself auto-unsnoozes + pins on the cell's local T3 MCP (tolerating
+   thread before asking, then pass `prototype_shown=true` (omitting it refuses without pinning;
+   no desktop-file links/placeholders; preview interactions cannot count as approval; keep raw tool
+   instructions out of visible user-facing messages). `submit_brief` itself auto-unsnoozes + pins on the cell's local T3 MCP (tolerating
    T3's run-1 `"has no completed run to mark unread"` rejection while marking unread on run >= 2;
    `#4975`), or emits `T3_NATIVE_ORGANIZER_REQUIRED` when write credentials are absent (`#4980`).
    Post a single phone-sized self-contained brief preserving `Context:`, `Evidence:`, tradeoffs,
