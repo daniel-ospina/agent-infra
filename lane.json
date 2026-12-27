@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/prd-daniel-ospina-tortoise-17521.log"
+    },
+    {
+      "kind": "branch",
+      "value": "feat/17515-per-org-envelope-encryption"
+    },
+    {
+      "kind": "sha",
+      "value": "2901822b20f0e88b79326474e64c614582293c10"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/prd-17521"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 1064,
+  "ended_at": 1798352412,
+  "exit_code": 0,
+  "heartbeat_at": 1798352412,
+  "host": "pi-cell-5",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "pi-cell-5.kprfix-prd-daniel-ospina-tortoise-17521-1798351348-p203922-284f329a",
+  "lease_until": 1798389012,
+  "pid": 203922,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1798351348,
+  "state": "DONE",
+  "tag": "prd-daniel-ospina-tortoise-17521",
+  "worktree": "/home/cmux/tortoise/.worktrees/prd-17521"
+}
