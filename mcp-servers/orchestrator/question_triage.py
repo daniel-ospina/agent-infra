@@ -2294,22 +2294,35 @@ _FILE_PATH_SPAN_RE = re.compile(
 )
 _DECIMAL_SPAN_RE = re.compile(r"\b\d+\.\d+\b")
 _CLAUSE_SPLIT_RE = re.compile(
-    r"[.!?;]+(?:\s+|$)|\n+|,\s*(?=(?:so\s+(?:we|i|users?|people)\s+will|"
-    r"and\s+(?:we|i)\s+will|which\s+will)\b)",
+    r"[.!?;]+(?:\s+|$)|\n+|,\s*(?=(?:(?:so|and|but)\s+(?:(?:next\s+\w+|tomorrow|later)\s+)?"
+    r"(?:(?:we|i)['’]ll|(?:we['’]re|i['’]m)\s+going\s+to|"
+    r"(?:we|i|users?|people)\s+(?:will|won['’]t|plan(?:s|ning)?\s+to|(?:are|am)\s+going\s+to))|"
+    r"which\s+(?:will|won['’]t))\b)",
     re.I,
 )
 _PROSPECTIVE_CLAUSE_RE = re.compile(
-    r"\b(?:will|shall|going\s+to|plan(?:s|ning)?\s+to|intend(?:s|ing)?\s+to|"
-    r"aim(?:s|ing)?\s+to|expect(?:s|ing)?\s+to|propos(?:e|es|ing)\s+to|"
-    r"schedul(?:e|ed|ing)\s+to|"
-    r"to\s+be\s+(?:tested|run|measured|validated|verified|evaluated|checked|audited|benchmarked))\b"
+    r"\b(?:(?:i|we)['’]ll|(?:i['’]m|we['’]re)\s+going\s+to|"
+    r"(?:i|we|our\s+team|the\s+team|the\s+lane)\s+"
+    r"(?:will|won['’]t|shall|(?:are|am)\s+going\s+to|plan(?:s|ning)?\s+to|"
+    r"intend(?:s|ing)?\s+to|aim(?:s|ing)?\s+to|expect(?:s|ing)?\s+to|"
+    r"propos(?:e|es|ing)\s+to|schedul(?:e|ed|ing)\s+to))\b"
+    r"|\b(?:(?:i|we|you|they|he|she|it|that|there)['’]ll|"
+    r"will|won['’]t|shall|going\s+to|plan(?:s|ning)?\s+to|"
+    r"intend(?:s|ing)?\s+to|propos(?:e|es|ing)\s+to|schedul(?:e|ed|ing)\s+to)\s+"
+    r"(?:be\s+)?(?:test|run|measure|validate|verify|evaluate|check|audit|benchmark|"
+    r"recruit|conduct|study|survey|prototype|investigate)\w*\b"
+    r"|\bto\s+be\s+(?:tested|run|measured|validated|verified|evaluated|checked|audited|"
+    r"benchmarked|reviewed|recruited)\b"
     r"|\b(?:plan|planned|proposed|upcoming|future)\s+(?:to\s+)?(?:[a-z0-9_-]+\s+){0,2}"
     r"(?:test|tests|testing|experiment|experiments|study|studies|benchmark|benchmarks|"
-    r"eval|evals|evaluation|audit|audits|validation|trial|trials|survey|check|checks)\b"
+    r"eval|evals|evaluation|audit|audits|validation|trial|trials|survey|check|checks|research)\b"
     r"|\b(?:next\s+(?:week|month|sprint|quarter|cycle|release|iteration)|"
     r"tomorrow|later\s+(?:this\s+week|this\s+month|on))\b",
     re.I,
 )
+_IRREGULAR_TOPIC_STEMS = {
+    "lose": "los", "loses": "los", "lost": "los", "losing": "los",
+}
 _TOPIC_GENERIC_WORDS = frozenset({
     "option", "options", "choice", "choices", "decision", "decisions", "tradeoff", "tradeoffs",
     "recommend", "recommendation", "recommended", "because", "since", "however", "whereas",
@@ -2323,6 +2336,10 @@ _TOPIC_GENERIC_WORDS = frozenset({
     "participant", "participants", "good", "better", "best", "more", "most", "less", "fewer",
     "many", "much", "very", "just", "still", "also", "only", "even", "both", "each", "every",
     "either", "neither", "whether", "anyone", "someone", "something", "nothing", "everything",
+    "work", "stay", "cost", "risk", "delay", "speed", "error", "issue", "problem", "change",
+    "result", "report", "list", "item", "state", "step", "high", "low", "fast", "slow", "shift",
+    "end", "start", "drop", "rise", "break", "fail", "fix", "save", "move", "turn", "set",
+    "read", "write", "tool", "mode", "plan", "rule", "flow",
 })
 _UNIT_QUANT_RE = re.compile(
     r"^\$?\d+(?:\.\d+)?(?:ms|s|sec|min|hr|h|px|kb|mb|gb|%|x)$", re.I
@@ -2371,35 +2388,42 @@ def _normalize_topic_stem(tok: str) -> str:
         return low
     if not re.fullmatch(r"[a-z]+", low):
         return low if len(low) >= 3 else ""
-    if len(low) >= 4 and low.endswith("ies"):
-        return low[:-3] + "y"
-    if len(low) >= 6 and low.endswith("tion"):
-        return low[:-3]
-    if len(low) >= 6 and low.endswith("ment"):
-        return low[:-4]
-    if len(low) >= 5 and low.endswith("ing"):
-        stem = low[:-3]
-        if len(stem) >= 3:
-            return stem
-    if len(low) >= 5 and low.endswith("ed"):
-        stem = low[:-2]
-        if len(stem) >= 3:
-            return stem
-    if len(low) >= 5 and low.endswith("ly"):
-        stem = low[:-2]
-        if len(stem) >= 3:
-            return stem
-    if len(low) >= 5 and low.endswith("es") and low[-3] in "sxzho":
-        stem = low[:-2]
-        if len(stem) >= 3:
-            return stem
-    if len(low) >= 4 and low.endswith("s") and not low.endswith(("ss", "us", "is")):
-        return low[:-1]
-    return low if len(low) >= 3 else ""
+    if low in _IRREGULAR_TOPIC_STEMS:
+        return _IRREGULAR_TOPIC_STEMS[low]
+    stem = low
+    if len(stem) >= 4 and stem.endswith(("ies", "ied")):
+        return stem[:-3] + "y"
+    if len(stem) >= 6 and stem.endswith("tion"):
+        stem = stem[:-3]
+    elif len(stem) >= 6 and stem.endswith("ment"):
+        stem = stem[:-4]
+    elif len(stem) >= 5 and stem.endswith("ing") and len(stem) - 3 >= 3:
+        stem = stem[:-3]
+    elif len(stem) >= 5 and stem.endswith("ed") and len(stem) - 2 >= 3:
+        stem = stem[:-2]
+    elif len(stem) >= 5 and stem.endswith("ly") and len(stem) - 2 >= 3:
+        stem = stem[:-2]
+    elif len(stem) >= 5 and stem.endswith("es") and stem[-3] in "sxzho" and len(stem) - 2 >= 3:
+        stem = stem[:-2]
+    elif len(stem) >= 4 and stem.endswith("s") and not stem.endswith(("ss", "us", "is")):
+        stem = stem[:-1]
+    # Reverse 1-1-1 consonant doubling (pinning -> pinn -> pin) and silent trailing 'e'
+    # (merge -> merg == merging; combine -> combin == combining; navigate -> navigat == navigation).
+    if len(stem) >= 4 and stem[-1] == stem[-2] and stem[-1] not in "aeiouyls":
+        stem = stem[:-1]
+    if len(stem) >= 4 and stem.endswith("e") and stem[-2] not in "aeiouy":
+        stem = stem[:-1]
+    return stem if len(stem) >= 3 else ""
+
+
+_TOPIC_DROP_STEMS = (
+    _STOPWORDS | _META_RESEARCH_WORDS | _TOPIC_GENERIC_WORDS
+    | frozenset(filter(None, (_normalize_topic_stem(w) for w in _TOPIC_GENERIC_WORDS)))
+)
 
 
 def _topic_stems(text: str) -> set:
-    drop = _STOPWORDS | _META_RESEARCH_WORDS | _TOPIC_GENERIC_WORDS
+    drop = _TOPIC_DROP_STEMS
     stems = set()
     cleaned = _CLASSIFIER_SCORE_RE.sub(" ", _strip_urls(text or ""))
     for m in _FILE_PATH_SPAN_RE.finditer(cleaned):
@@ -2799,6 +2823,15 @@ def lint_brief(brief: Dict[str, Any], *, required_workflow: str = "",
                     "html_preview + html_render in the owning thread; keep essential context in "
                     "text and never rely on a desktop file or placeholder."),
         })
+    for match in _DEV_TOOL_INSTRUCTION_RE.finditer(prose):
+        tok = match.group(0).strip()
+        failures.append({
+            "code": "developer_instructions_in_user_reply", "field": "prose", "token": tok,
+            "message": "brief prose contains internal agent/tool instructions (%r)" % tok,
+            "fix": "Remove raw tool names and preparation instructions (e.g. html_preview/"
+                   "html_render/t3_thread_organize) from user-facing brief prose; keep them in "
+                   "structured tool metadata only.",
+        })
     jf, refs = jargon_free_score(prose)
     for kind, token in refs:
         failures.append({"code": "unexplained_reference", "field": "prose",
@@ -2958,6 +2991,10 @@ def _ax_refusal(failures: List[Dict[str, Any]], *, receipt_id: Optional[str] = N
     elif missing_proto:
         out["return_to_agent"] = True
         out["next_action"] = "render_ux_prototype_and_resubmit"
+        out["human_gate_preserved"] = bool(human_gate_preserved)
+    elif "developer_instructions_in_user_reply" in codes:
+        out["return_to_agent"] = True
+        out["next_action"] = "rewrite_user_copy_and_resubmit"
         out["human_gate_preserved"] = bool(human_gate_preserved)
     if missing_proto or ux_prototype_required:
         out["ux_prototype_required"] = True
@@ -3367,19 +3404,22 @@ def lint_reminder(text: str, brief: Optional[Dict[str, Any]] = None, *,
                     "message": "reminder dropped why human judgment remains needed",
                     "fix": "Reuse reminder_text(brief) so the 'Why your call' line stays in the mobile message.",
                 })
-        elif (re.search(
-                r"\b(?:checked|researched|investigated|reviewed|audited|"
-                r"will\s+(?:test|benchmark|evaluate|measure|validate|recruit))\b", t, re.I)
-              and not evaluate_research_substance(t)["has_checkable_evidence"]):
+        elif (re.search(r"\b(?:checked|researched|investigated|reviewed|audited)\b", t, re.I)
+              or (_is_prospective_clause(t)
+                  and re.search(
+                      r"\b(?:test|tests|testing|experiment|study|benchmark|eval|audit|"
+                      r"validate|validation|survey|research|participant|participants|"
+                      r"measure|verify|check)\w*\b", t, re.I))):
             ev_s = evaluate_research_substance(t)
-            failures.append({
-                "code": ("future_only_evidence" if ev_s["future_only"] else "unsubstantiated_research"),
-                "field": "reminder",
-                "message": ("ask cites only a planned or future test without completed findings"
-                            if ev_s["future_only"]
-                            else "ask claims research was done without checkable evidence or findings"),
-                "fix": "Complete proportionate research and include what was checked and observed before asking.",
-            })
+            if not ev_s["has_checkable_evidence"]:
+                failures.append({
+                    "code": ("future_only_evidence" if ev_s["future_only"] else "unsubstantiated_research"),
+                    "field": "reminder",
+                    "message": ("ask cites only a planned or future test without completed findings"
+                                if ev_s["future_only"]
+                                else "ask claims research was done without checkable evidence or findings"),
+                    "fix": "Complete proportionate research and include what was checked and observed before asking.",
+                })
     if require_prototype and prototype_shown is not True:
         failures.append({
             "code": "missing_ux_prototype", "field": "prototype_shown",

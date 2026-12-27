@@ -2284,7 +2284,7 @@ def test_4991_rejects_unrelated_future_and_planned_criteria_without_pinning(tmp_
     assert "future_only_evidence" in {f["code"] for f in res_cc["exact_failures"]}, res_cc
 
     # Non-prospective noun-phrase validation_plan also never substitutes for completed research.
-    cc_noun = dict(cc_bad, validation_plan="Usability study with 10 navigation participants measuring lost place.")
+    cc_noun = dict(cc_bad, validation_plan="Usability test with 10 participants checking navigation lost place.")
     client_noun = _FakeT3Client()
     res_noun = qt.submit_brief(cc_noun, route="HUMAN_APPROVAL", store=_store(tmp_path / "cc-noun"),
                                t3_client=client_noun, transport=tr, prototype_shown=True)
@@ -2401,3 +2401,95 @@ def test_4991_remind_and_lint_reminder_block_leaks_and_unconfirmed_ux(tmp_path):
     assert "future_only_evidence" in fut_codes, fut_codes
     # Plain developer status stays quiet even if it mentions html_preview.
     assert qt.lint_reminder("Fixed html_preview bug; 799 passed", None) == []
+    # Contractions and standalone future plans without brief are flagged (#4991 review round 1).
+    for fut in (
+        "We'll test the new navigation with 12 participants. Ready to pick Combine or Separate?",
+        "We plan to test the new navigation with 12 participants. Ready to pick Combine or Separate?",
+        "Next week we're running a navigation test. Ready to pick Combine or Separate?",
+    ):
+        fc = {f["code"] for f in qt.lint_reminder(fut, None)}
+        assert "future_only_evidence" in fc, (fut, fc)
+    # Non-research future follow-up in standalone ask is NOT flagged as future_only_evidence.
+    follow_up_codes = {f["code"] for f in qt.lint_reminder(
+        "Should Goals and Work share a tab? I recommend combining them because filters stay active. "
+        "I'll update the layout once you pick.", None
+    )}
+    assert "future_only_evidence" not in follow_up_codes, follow_up_codes
+
+
+def test_4991_review_r1_contractions_generic_overlap_morphology_mixed_and_brief_leak(tmp_path):
+    # 1. Future contractions ("We'll ...", "We're going to ...") refused as future_only_evidence.
+    for fut_ev in (
+        "No prior tab decision was found. We'll test the new navigation with 12 participants "
+        "to see whether anyone loses their place.",
+        "No prior tab decision was found. We'll gather 12 navigation responses before finalizing.",
+        "No prior tab decision was found. We're going to gather 12 navigation responses.",
+    ):
+        b = _reminder_brief_4979()
+        b["research_and_contradiction_check"] = fut_ev
+        b["why_human"] = "Choosing whether navigation speed matters more than filter continuity is your product tradeoff."
+        c1 = _FakeT3Client()
+        r1 = qt.submit_brief(b, route="HUMAN_APPROVAL",
+                             store=_store(tmp_path / f"r1-{hash(fut_ev) & 0xffff}"),
+                             t3_client=c1, prototype_shown=True)
+        assert r1["refused"] is True and c1.calls == [], (fut_ev, r1)
+        assert "future_only_evidence" in {f["code"] for f in r1["exact_failures"]}, (fut_ev, r1)
+
+    # 2. Single generic word ("stopped work") must NOT bypass unrelated_research_evidence.
+    b_gen = dict(b)
+    b_gen["research_and_contradiction_check"] = (
+        "No prior tab decision was found. In the warehouse audit, 9 of 12 printers stopped work "
+        "during the December holiday shift."
+    )
+    c2 = _FakeT3Client()
+    r2 = qt.submit_brief(b_gen, route="HUMAN_APPROVAL", store=_store(tmp_path / "r2"), t3_client=c2, prototype_shown=True)
+    assert r2["refused"] is True and c2.calls == [], r2
+    assert "unrelated_research_evidence" in {f["code"] for f in r2["exact_failures"]}, r2
+
+    # 3. Morphological variants (merge/merging, pin/pinning, bury/buried, lose/lost) match cleanly.
+    b_morph = {
+        "title": "Combine the two views into one screen?",
+        "gate_type": "decision",
+        "context": "People lose their place while moving between views.",
+        "options": [
+            {"label": "Option 1: Merge", "description": "Merge the views together",
+             "analysis": "Lower switch complexity but denser screen layout."},
+            {"label": "Option 2: Separate", "description": "Keep two separate views",
+             "analysis": "Simpler screen layout but more switching."},
+        ],
+        "research_and_contradiction_check": (
+            "No prior layout decision applies. Usability study with 12 participants measured "
+            "merging cut navigation errors by 40%."
+        ),
+        "recommendation": "Option 1: Merge, because switching less helps people finish.",
+        "why_human": "Trading layout density against switch complexity is a UX preference.",
+    }
+    r3 = qt.submit_brief(b_morph, route="HUMAN_APPROVAL", store=_store(tmp_path / "r3"), prototype_shown=True)
+    assert r3["refused"] is False, r3
+    assert qt._normalize_topic_stem("pinning") == qt._normalize_topic_stem("pin")
+    assert qt._normalize_topic_stem("buried") == qt._normalize_topic_stem("bury")
+    assert qt._normalize_topic_stem("navigating") == qt._normalize_topic_stem("navigation")
+    assert qt._normalize_topic_stem("lost") == qt._normalize_topic_stem("lose")
+
+    # 4. Comma-joined completed + future clause and completed spec/observation using "will"/"expect to" PASS.
+    for valid_ev in (
+        "No prior tab decision applies. In the phone test, 3 of 5 people lost their place, and next week we will validate with 10 more.",
+        "No prior tab decision applies. In the phone test, 3 of 5 people lost their place, and we'll validate with 10 more.",
+        "No prior tab decision applies. In the phone test, 3 of 5 people lost their place, so we plan to validate with 10 more.",
+        "No prior tab decision applies. Apple HIG states that more than five phone tabs will crowd 390px touch targets.",
+        "No prior tab decision applies. In the phone test, 3 of 5 users said they expect to keep active filters when switching tabs.",
+    ):
+        bv = _reminder_brief_4979()
+        bv["research_and_contradiction_check"] = valid_ev
+        bv["why_human"] = "Balancing thumb reach against filter continuity is your UX tradeoff."
+        rv = qt.submit_brief(bv, route="HUMAN_APPROVAL", store=_store(tmp_path / f"v-{hash(valid_ev) & 0xffff}"), prototype_shown=True)
+        assert rv["refused"] is False, (valid_ev, rv)
+
+    # 5. Raw developer/tool instructions inside brief prose are refused by lint_brief without pinning.
+    b_leak = _reminder_brief_4979()
+    b_leak["context"] = "Switching tabs resets the active filter. Run html_preview and html_render before deciding."
+    c5 = _FakeT3Client()
+    r5 = qt.submit_brief(b_leak, route="HUMAN_APPROVAL", store=_store(tmp_path / "r5"), t3_client=c5, prototype_shown=True)
+    assert r5["refused"] is True and c5.calls == [], r5
+    assert r5["human_gate_preserved"] is True and r5["return_to_agent"] is True
+    assert "developer_instructions_in_user_reply" in {f["code"] for f in r5["exact_failures"]}, r5
