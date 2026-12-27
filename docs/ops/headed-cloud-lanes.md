@@ -118,8 +118,10 @@ Automated cloud dispatch defaults to `surface=auto` instead of an unconditional 
   launches the lane via `t3-lane-dispatch.sh` (T3 creates its own worktree on the same branch),
   and falls back headless (restoring the worktree) with an explicit warning on any failure.
   `chain-$N` still spawns headless alongside it. Shell PR worker commands (`fix-one.sh`,
-  `merge-one.sh`) are not brief-bearing T3 lane launches, so `crd_wt_spawn` records/falls back
-  headless with the explicit `worker-command-not-headed-t3` reason.
+  `merge-one.sh`) are not brief-bearing T3 lane launches: under `auto`, `crd_wt_spawn` records/
+  falls back headless with the explicit `worker-command-not-headed-t3` reason; under explicit
+  `surface=t3`, the resolver logs `worker-command-not-headed-t3` and refuses the worker rather
+  than silently downgrading.
 
 ## Outbound-only Mac question watcher & reply relay (#4994)
 

@@ -849,3 +849,19 @@ def test_real_cmux_table_shape_ambiguity_and_generic_hostname_fail_closed(tmp_pa
     assert orc == 0 and ok["delivered"] is True, ok
     assert ("vm exec vm-cell-3 -- t3 thread send mcp:synthetic-lane-1 answer via map"
             in cmux_log.read_text())
+
+
+def test_farm_layout_finds_farmed_sibling_question_triage(tmp_path, monkeypatch):
+    # Farmed Mac layout: $DEST/scripts/fleet/owner_question_watch.py with the shared MCP module
+    # farmed beside it at $DEST/scripts/question_triage.py (mcp_module_srcs).
+    dest = tmp_path / "home" / ".pi" / "agent"
+    fleet_dir = dest / "scripts" / "fleet"
+    fleet_dir.mkdir(parents=True)
+    sibling = dest / "scripts" / "question_triage.py"
+    sibling.write_text("# farmed question_triage marker\n", encoding="utf-8")
+    monkeypatch.setattr(watch, "HERE", str(fleet_dir))
+    monkeypatch.setattr(watch, "REPO_ROOT", str(dest))
+    monkeypatch.delenv("ORCH_QUESTION_TRIAGE_PY", raising=False)
+    monkeypatch.delenv("AGENT_INFRA_PATH", raising=False)
+    found = watch._find_question_triage()
+    assert os.path.realpath(found) == os.path.realpath(str(sibling))

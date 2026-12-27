@@ -95,9 +95,18 @@ def _find_question_triage() -> str:
         if root:
             candidates.append(os.path.join(root, "mcp-servers", "orchestrator",
                                            "question_triage.py"))
+    # Farmed layouts: fleet tools live at $DEST/scripts/fleet/ and the shared MCP module
+    # (mcp_module_srcs) is farmed beside them at $DEST/scripts/question_triage.py.
+    candidates.append(os.path.join(os.path.dirname(HERE), "question_triage.py"))
     home = os.environ.get("CELL_HOME") or os.environ.get("HOME") or os.path.expanduser("~")
-    candidates.append(os.path.join(home, "agent-infra", "mcp-servers", "orchestrator",
-                                   "question_triage.py"))
+    candidates.extend([
+        os.path.join(home, "agent-infra", "mcp-servers", "orchestrator",
+                     "question_triage.py"),
+        os.path.join(home, ".pi", "agent", "scripts", "question_triage.py"),
+        os.path.join(home, ".pi", "agent", "scripts", "fleet", "question_triage.py"),
+        os.path.join(home, ".pi", "agent", "mcp-servers", "orchestrator",
+                     "question_triage.py"),
+    ])
     for cand in candidates:
         if cand and os.path.isfile(cand):
             return cand

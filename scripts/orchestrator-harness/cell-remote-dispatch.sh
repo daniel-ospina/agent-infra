@@ -141,6 +141,27 @@ EOF_EL
   return 1
 }
 
+# _crd_bounded <timeout_s> <cmd...> — bounded exec via cap_bounded when capacity.sh is loaded,
+# else timeout/gtimeout; never runs a remote command unbounded.
+_crd_bounded() {
+  local to="${1:-30}"
+  [ "$#" -gt 0 ] && shift
+  if declare -f cap_bounded >/dev/null 2>&1; then
+    cap_bounded "$to" "$@"
+    return $?
+  fi
+  if command -v timeout >/dev/null 2>&1; then
+    timeout -k 1 "$to" "$@"
+    return $?
+  fi
+  if command -v gtimeout >/dev/null 2>&1; then
+    gtimeout -k 1 "$to" "$@"
+    return $?
+  fi
+  echo "[cell-remote-dispatch] cannot bound remote exec: cap_bounded unavailable and neither timeout nor gtimeout is on PATH" >&2
+  return 1
+}
+
 # _crd_exec_b64 <timeout_s> <vm_id> <script_text> -> stdout of remote bash, rc of bounded exec.
 # Encodes the script in base64 so no metacharacter in branch names, paths, or state payloads can ever
 # be interpreted by an intermediate shell, and runs with </dev/null so stdin-less RPC execs never hang.
@@ -152,15 +173,9 @@ _crd_exec_b64() {
   local rdec="python3 -c 'import base64,sys; sys.stdout.buffer.write(base64.b64decode(sys.argv[1]))' '$b64' | bash"
   exec_spec="${CRD_CMUX_EXEC:-${CAP_CMUX_EXEC:-}}"
   if [ -n "$exec_spec" ]; then
-    if declare -f cap_bounded >/dev/null 2>&1; then
-      # shellcheck disable=SC2086
-      cap_bounded "$to" $exec_spec "$vid" -- bash -c "$rdec" </dev/null
-      return $?
-    else
-      # shellcheck disable=SC2086
-      $exec_spec "$vid" -- bash -c "$rdec" </dev/null
-      return $?
-    fi
+    # shellcheck disable=SC2086
+    _crd_bounded "$to" $exec_spec "$vid" -- bash -c "$rdec" </dev/null
+    return $?
   fi
   if declare -f cap_cmux_bin >/dev/null 2>&1; then
     bin="$(cap_cmux_bin 2>/dev/null)" || return 1
@@ -168,11 +183,7 @@ _crd_exec_b64() {
     bin="$(command -v cmux 2>/dev/null)" || bin="/Applications/cmux.app/Contents/Resources/bin/cmux"
     [ -x "$bin" ] || return 1
   fi
-  if declare -f cap_bounded >/dev/null 2>&1; then
-    cap_bounded "$to" "$bin" vm exec "$vid" -- bash -c "$rdec" </dev/null
-    return $?
-  fi
-  "$bin" vm exec "$vid" -- bash -c "$rdec" </dev/null
+  _crd_bounded "$to" "$bin" vm exec "$vid" -- bash -c "$rdec" </dev/null
   return $?
 }
 
@@ -1010,6 +1021,22 @@ _crd_t3_issue_hook_b64() {
 # `dispatch-merge.sh` provisions the worktree then calls wt_spawn "lane-$N"; we dry-run lane.sh
 # in that empty worktree to produce its canonical brief, release the fresh branch/worktree for
 # T3 to create from origin/main, launch t3-lane-dispatch.sh, and fall back headless on any failure.
+# Provision/restore a worktree; a pre-start disk refusal (rc=4) gets its cause-selected remedy
+# instead of reading as a generic add failure (#3395/#2721).
+_crd_t3_provision() {
+  local crepo="$1" rel="$2" br="$3" log="$4" _wt_rc
+  wt_provision "$crepo" "$rel" "$br" "origin/main" >>"$log" 2>&1
+  _wt_rc=$?
+  if [ "$_wt_rc" = 4 ]; then
+    case "${WT_RESULT:-}" in
+      *REFUSED-UNKNOWN*)
+        echo "[crd-t3] ERROR: worktree provision REFUSED-UNKNOWN (nothing created) — the free-space probe could NOT answer, so this is NOT a full disk: check that df is on PATH and that this cell's \$O carries spawn-gate.sh defining disk_admit. Waiting will NOT clear it." >>"$log" 2>&1 ;;
+      *)
+        echo "[crd-t3] ERROR: worktree provision REFUSED-DISK (nothing created) — reclaim space on the cell; this will NOT clear by waiting." >>"$log" 2>&1 ;;
+    esac
+  fi
+  return "$_wt_rc"
+}
 crd_issue_t3_spawn() {
   local name="${1:-}" cwd="${2:-}"
   shift 2 || true
@@ -1077,7 +1104,7 @@ PYTOK
         _crd_t3_fallback "$name" "$cwd" "$cmd"; return $?
       fi
       if ! git -C "$crepo" branch -D "$br" >>"$log" 2>&1; then
-        wt_provision "$crepo" "$rel" "$br" "origin/main" >>"$log" 2>&1 || true
+        _crd_t3_provision "$crepo" "$rel" "$br" "$log" || true
         echo "[crd-t3] WARNING: $name could not release fresh branch $br; headless fallback" >&2
         _crd_t3_fallback "$name" "$cwd" "$cmd"; return $?
       fi
@@ -1088,21 +1115,8 @@ PYTOK
         return 0
       fi
       echo "[crd-t3] WARNING: $name t3 launch failed; restoring worktree and falling back headless" >&2
-      wt_provision "$crepo" "$rel" "$br" "origin/main" >>"$log" 2>&1
-      _wt_rc=$?
-      if [ "$_wt_rc" = 4 ]; then
-        # The pre-start disk refusal (#3395/#2721): select the remedy from $WT_RESULT, never one
-        # remedy for all causes — an unanswerable probe is not a full disk.
-        case "${WT_RESULT:-}" in
-          *REFUSED-UNKNOWN*)
-            echo "[crd-t3] ERROR: $name worktree provision REFUSED-UNKNOWN (nothing created) — the free-space probe could NOT answer, so this is NOT a full disk: check that df is on PATH and that this cell's \$O carries spawn-gate.sh defining disk_admit. Waiting will NOT clear it." >&2 ;;
-          *)
-            echo "[crd-t3] ERROR: $name worktree provision REFUSED-DISK (nothing created) — reclaim space on the cell; this will NOT clear by waiting" >&2 ;;
-        esac
-        return 1
-      fi
-      if [ "$_wt_rc" -ne 0 ]; then
-        echo "[crd-t3] ERROR: $name could not restore worktree for headless fallback (rc=$_wt_rc)" >&2
+      if ! _crd_t3_provision "$crepo" "$rel" "$br" "$log"; then
+        echo "[crd-t3] ERROR: $name could not restore worktree for headless fallback (see $log)" >&2
         return 1
       fi
       _crd_t3_fallback "$name" "$cwd" "$cmd"; return $?
@@ -1245,7 +1259,7 @@ with open(tmp, "wb") as fh:
 os.replace(tmp, path)
 PYHOOK
   . "\$CELL_O/state/.crd-t3-hook.sh" || { echo 'CRD_PREEXEC_ERR=t3-hook-source'; exit 97; }
-  export -f crd_issue_t3_spawn _crd_t3_fallback
+  export -f crd_issue_t3_spawn _crd_t3_fallback _crd_t3_provision
   export WT_REMOTE_DISPATCH_FN="crd_issue_t3_spawn"
   export CRD_T3_CELL_O="\$CELL_O" CRD_T3_CELL_REPO="\$CELL_REPO" CRD_T3_SLUG="\$SLUG"
 else
@@ -1366,6 +1380,14 @@ EOF
 _crd_cli_main() {
   local cmd="" vm="" box="" name="" brief="" repo="" branch="" base="" kind="bg"
   local t3_capable=1 as_json=0 line out rc
+  if ! declare -f cap_bounded >/dev/null 2>&1; then
+    local _crd_cap
+    _crd_cap="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" 2>/dev/null && pwd)/capacity.sh"
+    if [ -f "$_crd_cap" ]; then
+      # shellcheck source=/dev/null
+      . "$_crd_cap" 2>/dev/null || true
+    fi
+  fi
   while [ $# -gt 0 ]; do
     case "$1" in
       --surface)
