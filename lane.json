@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/prd-daniel-ospina-tortoise-17569.log"
+    },
+    {
+      "kind": "branch",
+      "value": "feat/17489-canonical-drift-live-normalization"
+    },
+    {
+      "kind": "sha",
+      "value": "7517bc94103a0c806baa871559ea37ad4410d469"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/prd-17569"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 11804,
+  "ended_at": 1798408368,
+  "exit_code": 0,
+  "heartbeat_at": 1798408368,
+  "host": "pi-cell-3",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-3.kbg-prd-daniel-ospina-tortoise-17569-1798396564-p1924123-49314d5f",
+  "lease_until": 1798444968,
+  "pid": 1924123,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1798396564,
+  "state": "DONE",
+  "tag": "prd-daniel-ospina-tortoise-17569",
+  "worktree": "/home/cmux/tortoise/.worktrees/prd-17569"
+}
