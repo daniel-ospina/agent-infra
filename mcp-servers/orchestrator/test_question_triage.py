@@ -3149,7 +3149,8 @@ def test_4983_last_open_guard_cross_box_missing_origin_remote_errors_and_retry(t
                         t3_client=client_off)
     assert res_off["updated"] is True
     assert client_off.calls == []
-    assert res_off["t3_surface"]["guard_reason"] == "remote-unreadable"
+    assert res_off["t3_surface"]["guard_reason"] == "local-only-transition"
+    assert res_off["t3_surface"]["reason"] == "transition-local-only-unpin-deferred"
     assert store_offline.get("r-offline") is None  # failing closed on unmeasured get
     retry_off = json.loads((root_off / "_retry" / "r-offline.json").read_text(encoding="utf-8"))
     assert retry_off["receipt"]["state"] == "ANSWERED"
@@ -3170,7 +3171,7 @@ def test_4983_last_open_guard_cross_box_missing_origin_remote_errors_and_retry(t
                             t3_client=client_mal)
     assert res_mal["updated"] is True
     assert client_mal.calls == []
-    assert res_mal["t3_surface"]["guard_reason"] == "remote-unreadable"
+    assert res_mal["t3_surface"]["guard_reason"] == "local-only-transition"
 
     # Peer active ref JSON error abstains.
     remote_peer = _git_remote(tmp_path, "remote-peer-err.git")
@@ -3275,3 +3276,99 @@ def test_4983_list_open_cli_exit_codes_and_filters(tmp_path):
     data3 = json.loads(p3.stdout)
     assert data3["exit_code"] == 3 and data3["lookup_status"] == "unmeasured"
     assert data3["errors"]
+
+
+def test_4983_review_r1_canonical_empty_does_not_resurrect_local_terminal(tmp_path):
+    remote = _git_remote(tmp_path, "remote-resurrect.git")
+    bad = str(tmp_path / "offline-resurrect.git")
+    root = tmp_path / "cache-resurrect"
+    offline = qt.ReceiptStore(root=str(root), remote=bad, host="host-a")
+    offline.create({"receipt_id": "r-term-off", "issue_ref": "agent-infra#4983",
+                    "origin_thread_id": "mcp:res", "human_gate": False})
+    assert offline.transition("r-term-off", "ANSWERED")["updated"] is True
+    assert json.loads((root / "_retry" / "r-term-off.json").read_text(
+        encoding="utf-8"))["receipt"]["state"] == "ANSWERED"
+
+    online = qt.ReceiptStore(root=str(root), remote=remote, host="host-a")
+    assert online.lookup("r-term-off")["found"] is False  # canonical cleanly empty
+    refused = online.create({"receipt_id": "r-term-off", "issue_ref": "agent-infra#4983",
+                             "origin_thread_id": "mcp:res"})
+    assert refused["persist_status"] == "already_terminal_local"
+    assert refused.get("error") == "already_terminal_local"
+    assert online.lookup("r-term-off")["found"] is False
+    retry = json.loads((root / "_retry" / "r-term-off.json").read_text(encoding="utf-8"))
+    assert retry["receipt"]["state"] == "ANSWERED"
+    # save() has the same local-terminal refusal.
+    refused_save = online.save({"receipt_id": "r-term-off", "state": "OPEN",
+                                "origin_host": "host-a", "origin_thread_id": "mcp:res"})
+    assert refused_save["persist_status"] == "already_terminal_local"
+    assert online.lookup("r-term-off")["found"] is False
+    # Once flushed, the queued terminal state becomes canonical.
+    fl = online.flush_retry_queue()
+    assert "r-term-off" in fl["flushed"]
+    assert online.lookup("r-term-off")["receipt"]["state"] == "ANSWERED"
+    assert online.get("r-term-off")["state"] == "ANSWERED"
+
+
+def test_4983_review_r1_incomplete_tombstone_archive_is_unmeasured(tmp_path):
+    remote = _git_remote(tmp_path, "remote-incomplete.git")
+    store = _remote_store(tmp_path, remote, root="cache-incomplete")
+    _open_gate(store, "r-inc-1", origin_thread_id="mcp:inc1", issue_ref="agent-infra#1")
+    _open_gate(store, "r-inc-2", origin_thread_id="mcp:inc2", issue_ref="agent-infra#2")
+    stack = _open_gate(store, "r-inc-open", origin_thread_id="mcp:inc3",
+                       issue_ref="agent-infra#3")
+    assert stack["persist_status"] == "persisted"
+    for rid in ("r-inc-1", "r-inc-2"):
+        assert store.transition(rid, "ANSWERED")["updated"] is True
+    cmp = store.compact_terminal(30, now=time.time() + 100 * 86400)
+    assert cmp["ok"] is True
+    arch_refs = [r for r in _git_ls(remote) if r.startswith("refs/owner-questions-archive/")]
+    lines = [line for line in _git_show(remote, arch_refs[0], "archive.jsonl").splitlines()
+             if line.strip()]
+    assert len(lines) == 2
+    # Valid JSONL, but it omits tombstoned r-inc-2 (corrupt/incomplete archive).
+    _git_push_file(remote, arch_refs[0], "archive.jsonl", (lines[0] + "\n").encode("utf-8"))
+    lf = store.lookup_find(issue_ref="agent-infra#2")
+    assert lf["found"] is None and lf["lookup_status"] == "unmeasured"
+    assert lf["authoritative"] is False
+    st = qt.status(issue_ref="agent-infra#2", store=store)
+    assert st["found"] is None and st["lookup_status"] == "unmeasured"
+    assert st["coverage"] == "local_only"
+    listed = qt.list_open_receipts(store=store)
+    assert listed["exit_code"] == 3 and listed["authoritative"] is False
+    assert listed.get("errors")
+
+
+def test_4983_review_r1_unscoped_peer_abstains_and_local_transition_metadata(tmp_path, monkeypatch):
+    remote = _git_remote(tmp_path, "remote-unscoped.git")
+    store = _remote_store(tmp_path, remote, host="host-a", root="cache-unscoped")
+    _open_gate(store, "r-scoped-target", origin_thread_id="mcp:scope", lane_id="lane-scope")
+    store.create({"receipt_id": "r-unscoped-peer", "lane_id": "lane-scope",
+                  "human_gate": True, "brief_submitted": True, "brief_text": "b",
+                  "origin_host": "", "origin_thread_id": "mcp:other"})
+    client = _FakeT3Client(thread_id="mcp:scope", pinned=True)
+    res = qt.status(receipt_id="r-scoped-target", state="ANSWERED", store=store,
+                    t3_client=client)
+    assert res["updated"] is True
+    assert client.calls == []
+    assert res["t3_surface"]["guard_reason"] == "peer-missing-origin-scope"
+    assert store.get("r-scoped-target")["t3_unpin_pending"] is True
+
+    # Finding 4/5: a canonical-hit transition that falls back to local-only must not emit
+    # stale authoritative metadata and must not unpin while canonical is still OPEN.
+    remote2 = _git_remote(tmp_path, "remote-localonly.git")
+    store2 = _remote_store(tmp_path, remote2, host="host-a", root="cache-localonly")
+    _open_gate(store2, "r-lo", origin_thread_id="mcp:lo")
+    monkeypatch.setattr(store2, "_push_one", lambda *a, **k: {
+        "ok": False, "lease_conflict": True, "error": "stale info"})
+    client2 = _FakeT3Client(thread_id="mcp:lo", pinned=True)
+    res2 = qt.status(receipt_id="r-lo", state="ANSWERED", store=store2, t3_client=client2)
+    assert res2["updated"] is True
+    assert res2["persist_status"] == "local_only"
+    assert res2["found"] is None
+    assert res2["lookup_status"] == "unmeasured"
+    assert res2["coverage"] == "local_only"
+    assert res2["authoritative"] is False
+    assert client2.calls == []
+    assert res2["t3_surface"]["guard_reason"] == "local-only-transition"
+    assert store2.lookup("r-lo")["receipt"]["state"] == "OPEN"  # canonical unchanged

@@ -1588,6 +1588,9 @@ class ReceiptStore:
             if moved:
                 last_err = "ref moved during archive read"
                 continue
+            for tomb_rid in tomb_map:
+                if tomb_rid not in receipts:
+                    return [], tomb_map, "tombstone archive missing receipt %s" % tomb_rid
             out = list(receipts.values())
             out.sort(key=lambda r: (str(r.get("updated_at") or ""),
                                     str(r.get("receipt_id") or "")), reverse=True)
@@ -1673,21 +1676,23 @@ class ReceiptStore:
             receipt["origin_thread_id"] = receipt["t3_thread_id"]
 
         local_rec, _local_err = self._read_local(rid)
-        if local_rec and _is_terminal_state(local_rec.get("state")) and not _is_terminal_state(receipt.get("state")):
+        if (local_rec and _is_terminal_state(local_rec.get("state"))
+                and not _is_terminal_state(receipt.get("state"))):
             if self.remote:
                 probe = self.lookup(rid)
-                if probe.get("lookup_status") == "unmeasured" or probe.get("found") is None:
-                    out = dict(local_rec)
-                    out.update({"persist_status": "already_terminal_local",
-                                "persisted_remotely": False,
-                                "error": "already_terminal_local"})
-                    return out
-            else:
-                out = dict(local_rec)
-                out.update({"persist_status": "already_terminal_local",
-                            "persisted_remotely": False,
-                            "error": "already_terminal_local"})
-                return out
+                if probe.get("found") is True:
+                    existing = probe.get("receipt") if isinstance(probe.get("receipt"), dict) else {}
+                    if probe.get("lookup_status") == "archived" or _is_terminal_state(existing.get("state")):
+                        out = dict(existing) if existing else dict(local_rec)
+                        out.update({"persist_status": "already_terminal",
+                                    "persisted_remotely": True,
+                                    "error": "already_terminal"})
+                        return out
+            out = dict(local_rec)
+            out.update({"persist_status": "already_terminal_local",
+                        "persisted_remotely": False,
+                        "error": "already_terminal_local"})
+            return out
 
         if self.remote:
             probe = self.lookup(rid)
@@ -1702,14 +1707,6 @@ class ReceiptStore:
                 if out["persist_status"] == "already_terminal":
                     out["error"] = "already_terminal"
                 return out
-            if probe.get("found") is None:
-                if local_rec and _is_terminal_state(local_rec.get("state")):
-                    out = dict(local_rec)
-                    out.update({"persist_status": "already_terminal_local",
-                                "persisted_remotely": False,
-                                "error": "already_terminal_local"})
-                    return out
-
         self._write(receipt)
         if not self.remote:
             receipt["persist_status"] = "local_only"
@@ -1781,18 +1778,19 @@ class ReceiptStore:
                 and not _is_terminal_state(incoming_state)):
             if self.remote:
                 probe = self.lookup(rid)
-                if probe.get("lookup_status") == "unmeasured" or probe.get("found") is None:
-                    out = dict(local_rec)
-                    out.update({"persist_status": "already_terminal_local",
-                                "persisted_remotely": False,
-                                "error": "already_terminal_local"})
-                    return out
-            else:
-                out = dict(local_rec)
-                out.update({"persist_status": "already_terminal_local",
-                            "persisted_remotely": False,
-                            "error": "already_terminal_local"})
-                return out
+                if probe.get("found") is True:
+                    existing = probe.get("receipt") if isinstance(probe.get("receipt"), dict) else {}
+                    if probe.get("lookup_status") == "archived" or _is_terminal_state(existing.get("state")):
+                        out = dict(existing) if existing else dict(local_rec)
+                        out.update({"persist_status": "already_terminal",
+                                    "persisted_remotely": True,
+                                    "error": "already_terminal"})
+                        return out
+            out = dict(local_rec)
+            out.update({"persist_status": "already_terminal_local",
+                        "persisted_remotely": False,
+                        "error": "already_terminal_local"})
+            return out
         self._write(receipt)
         if not self.remote:
             receipt["persist_status"] = "local_only"
@@ -2296,6 +2294,10 @@ class ReceiptStore:
                 continue
             peer_host = str(rec.get("origin_host") or "")
             peer_tid = str(rec.get("origin_thread_id") or "")
+            if self.remote and (not peer_host or not peer_tid):
+                return {"allowed": False, "abstained": True, "kind": "unsafe",
+                        "reason": "peer-missing-origin-scope",
+                        "detail": "non-terminal peer %s lacks origin_host/origin_thread_id" % rid}
             if not peer_host and not self.remote:
                 peer_host = self.host
             if not peer_tid and not self.remote:
@@ -5377,6 +5379,11 @@ def status(*, receipt_id: str = "", issue_ref: str = "", lane_id: str = "",
             meta["found"] = True
         elif tr.get("persist_status") == "local_only":
             meta["found"] = None
+        lookup_fields = {
+            "lookup_status": meta.get("lookup_status"),
+            "coverage": meta.get("coverage"),
+            "authoritative": meta.get("authoritative"),
+        }
 
     found_val = meta.get("found")
     t3_surface: Optional[Dict[str, Any]] = None
@@ -5384,6 +5391,27 @@ def status(*, receipt_id: str = "", issue_ref: str = "", lane_id: str = "",
         t3_surface = {"applicable": False, "action": "none", "thread_id": None,
                       "ok": True, "pinned": None, "remaining_open_gates": [],
                       "error": None, "reason": "not-a-submitted-human-gate"}
+    elif updated and store.remote and persist_extra.get("persist_status") == "local_only":
+        # The canonical receipt is still OPEN: never unpin while only the local retry queue
+        # holds the terminal transition (fail closed; the origin host unpins after flush).
+        origin_tid = str(target.get("origin_thread_id") or "").strip()
+        tid = origin_tid or str(target.get("t3_thread_id") or "").strip()
+        t3_surface = {
+            "applicable": bool(tid), "action": "none", "thread_id": tid or None,
+            "ok": False, "pinned": None, "remaining_open_gates": [],
+            "error": "T3_UNPIN_ABSTAINED: transition persisted locally only; canonical receipt "
+                     "is still OPEN",
+            "reason": "transition-local-only-unpin-deferred",
+            "guard_reason": "local-only-transition",
+        }
+        if tid:
+            target["t3_unpin_pending"] = True
+            target["t3_unpin_pending_threads"] = [tid]
+        target["t3_surface"] = t3_surface
+        try:
+            store.save(target)
+        except Exception as exc:  # noqa: BLE001
+            t3_surface["error"] += " (receipt save failed: %s)" % exc
     elif updated:
         client = t3_client if t3_client is not None else T3ThreadClient()
         if hasattr(client, "set_deadline"):
