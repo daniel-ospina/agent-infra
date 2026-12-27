@@ -57,6 +57,7 @@ S22 `owner_question` (#4897) is ONE unified tool with `triage` / `submit_brief` 
 # server without changing this file is impossible (a pin read from the artefact it pins pins nothing).
 APPROVED = [
     "lane.list", "lane.show", "lane.artifact", "fleet.census", "pr.queue", "claim.check",
+    "claim.acquire", "claim.renew", "claim.release",
     "lane.dispatch", "box.exec", "pr.review_record", "pr.closure_audit", "fleet.reminder",
     "fleet.beat_checkpoint", "fleet.branch_watch", "owner_question",
 ]
@@ -1018,6 +1019,90 @@ def test_T_claim_check_is_an_abstention_and_never_freedom(tmp_path, monkeypatch)
     assert is_err and payload["refused"] == "repo-required"
 
 
+def test_T_claim_check_accepts_owner_slug_and_t3_owner(tmp_path, monkeypatch):
+    """#4269 + #4995: a slug resolves to the GitHub remote, and a `t3:` owner is parseable."""
+    mod = server_mod(monkeypatch)
+    origin = tmp_path / "origin.git"
+    subprocess.run(["git", "init", "-q", "--bare", str(origin)], check=True)
+    tree = subprocess.run(["git", "-C", str(origin), "hash-object", "-t", "tree", "/dev/null"],
+                          capture_output=True, text=True)
+    tree = tree.stdout.strip() or "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
+    body = ("tree %s\ncommitter t <t@t> 1798000000 +0000\n\n"
+            "claim owner=boxA:t3:thread-abc lease_until=9999999999 nonce=1\n" % tree)
+    raw = subprocess.run(["git", "-C", str(origin), "hash-object", "-w", "-t", "commit", "--literally",
+                          "--stdin"], input=body, capture_output=True, text=True, check=True).stdout.strip()
+    subprocess.run(["git", "-C", str(origin), "update-ref", "refs/claims/issue-4995", raw], check=True)
+    cfg = tmp_path / "gitconfig"
+    cfg.write_text('[url "file://%s"]\n\tinsteadOf = https://github.com/example/repo.git\n' % origin)
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(cfg))
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    monkeypatch.setenv("ORCH_MCP_CLAIM_LANES",
+                       os.path.abspath(os.path.join(_HERE, "..", "..", "tools", "fleet", "claim_lanes.py")))
+    is_err, payload = one(mod, "claim.check", {"issue": 4995, "repo": "example/repo"})
+    assert is_err is False, payload
+    assert payload["readable"] is True, payload
+    assert payload["issue_present"] is True, payload
+    claim = payload["issue_claims"][0]
+    assert claim["owner"] == "boxA:t3:thread-abc", claim
+    assert claim["scope"] == "foreign" and claim["owner_pid"] is None, claim
+    assert payload["verdict"]["reason"] == "claim-held", payload
+
+
+def test_T_claim_write_t3_lease_acquire_renew_release_is_fenced(tmp_path, monkeypatch):
+    mod = server_mod(monkeypatch)
+    monkeypatch.delenv("T3CODE_THREAD_ID", raising=False)
+    origin = tmp_path / "origin.git"
+    repo = tmp_path / "repo"
+    subprocess.run(["git", "init", "-q", "--bare", str(origin)], check=True)
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    subprocess.run(["git", "-C", str(repo), "remote", "add", "origin", str(origin)], check=True)
+
+    is_err, payload = one(mod, "claim.acquire", {"repo": str(repo), "key": "issue-4995"})
+    assert is_err and payload["refused"] == "owner-required", payload
+    is_err, payload = one(mod, "claim.acquire", {
+        "repo": str(repo), "key": "issue-4995", "thread_id": "mcp:abc-123", "ttl": 600})
+    assert is_err is False and payload["outcome"] == "acquired", payload
+    first = payload["commit"]
+    assert payload["owner"].endswith(":t3:mcp:abc-123"), payload
+    assert len(first) == 40 and payload["lease_until"] > 0, payload
+    refs = subprocess.run(["git", "-C", str(origin), "show-ref", "refs/claims/issue-4995"],
+                          capture_output=True, text=True, check=True).stdout
+    assert first in refs, refs
+
+    # Fenced on commit + owner: wrong thread and stale commit are refused.
+    is_err, payload = one(mod, "claim.release", {
+        "repo": str(repo), "key": "issue-4995", "thread_id": "other-thread", "commit": first})
+    assert is_err and payload["refused"] == "fence-refused", payload
+    is_err, payload = one(mod, "claim.renew", {
+        "repo": str(repo), "key": "issue-4995", "thread_id": "mcp:abc-123",
+        "commit": first, "ttl": 1200})
+    assert is_err is False and payload["outcome"] == "renewed", payload
+    second = payload["commit"]
+    assert second and second != first and payload["lease_until"] > 0, payload
+    is_err, payload = one(mod, "claim.release", {
+        "repo": str(repo), "key": "issue-4995", "thread_id": "mcp:abc-123", "commit": first})
+    assert is_err and payload["refused"] == "fence-refused", payload
+    is_err, payload = one(mod, "claim.release", {
+        "repo": str(repo), "key": "issue-4995", "thread_id": "mcp:abc-123", "commit": second})
+    assert is_err is False and payload["outcome"] == "released", payload
+    left = subprocess.run(["git", "-C", str(origin), "for-each-ref", "refs/claims"],
+                          capture_output=True, text=True, check=True).stdout.strip()
+    assert left == "", left
+
+    # zero shell-string injection: key validation refuses shell metacharacters before argv.
+    is_err, payload = one(mod, "claim.acquire", {
+        "repo": str(repo), "key": "issue-1;touch /tmp/pwn", "thread_id": "t1"})
+    assert is_err and payload["refused"] == "usage", payload
+
+    # T3CODE_THREAD_ID is the env fallback for thread_id (interactive T3 threads).
+    monkeypatch.setenv("T3CODE_THREAD_ID", "env-thread-1")
+    is_err, payload = one(mod, "claim.acquire", {"repo": str(repo), "key": "issue-4996"})
+    assert is_err is False and payload["owner"].endswith(":t3:env-thread-1"), payload
+    is_err, payload = one(mod, "claim.release", {
+        "repo": str(repo), "key": "issue-4996", "commit": payload["commit"]})
+    assert is_err is False and payload["outcome"] == "released", payload
+
+
 def test_T_review_record_reports_the_verdict_and_its_next_action(tmp_path, monkeypatch):
     mod = server_mod(monkeypatch)
     stubdir = tmp_path
@@ -1553,6 +1638,11 @@ def test_T_read_only_mode_refuses_every_mutating_tool(tmp_path, monkeypatch):
         "fleet.beat_checkpoint": {"action": "write", "state": {"a": "b"}},
         "fleet.branch_watch": {"op": "notify", "repo": "/tmp", "branches": ["b"],
                                "workspace": "w"},
+        "claim.acquire": {"repo": "/tmp", "key": "issue-1", "thread_id": "t"},
+        "claim.renew": {"repo": "/tmp", "key": "issue-1", "thread_id": "t",
+                        "commit": "0" * 40},
+        "claim.release": {"repo": "/tmp", "key": "issue-1", "thread_id": "t",
+                          "commit": "0" * 40},
         "owner_question": {"action": "triage", "question": "Should I continue?"},
     }
     assert set(calls) == set(mod.MUTATING_TOOL_NAMES), (

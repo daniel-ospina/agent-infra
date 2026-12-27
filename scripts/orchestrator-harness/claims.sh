@@ -402,7 +402,7 @@ export GIT_TERMINAL_PROMPT=0
 
 # Outputs of the last call. Globals, not stdout capture, because `$(claim_acquire …)` would run
 # it in a subshell and every one of these would be discarded by the caller.
-CLAIM_RESULT=""; CLAIM_COMMIT=""; CLAIM_REF=""; CLAIM_OWNER=""
+CLAIM_RESULT=""; CLAIM_COMMIT=""; CLAIM_REF=""; CLAIM_OWNER=""; CLAIM_UNTIL=""
 # Set by _claim_commit: the sha it built (also echoed, for the test seams that hand-build a lease)
 # and, when it could not, WHY. Globals for the same subshell reason as CLAIM_RESULT above — and a
 # REASON is the whole point: an empty string is what turned this into a weeks-long mystery.
@@ -580,6 +580,53 @@ claim_owner() {
   printf '%s:%s' "$host" "$$"
 }
 
+# ── T3 THREAD OWNERS (agent-infra#4995) ───────────────────────────────────────────────────────
+# A headed T3 Code thread is not a Pi process: it has no stable local PID, and a short-lived
+# bridge process's PID would be dead by design (the same inversion ISSUE claims have). So a T3
+# lease is owned by `<host>:t3:<id>` where `<id>` is the T3 thread id (or an explicit lane token
+# such as `lane-<name>` when the claim is minted before the thread exists). The host half keeps
+# the existing local/foreign scope rules usable; the `t3:` segment is the explicit owner_kind.
+# `claim_orphan_reason` NEVER treats this shape as a dead local PID — its TTL (bounded by the
+# keying's ceiling) and its owner's fenced release/renew are the only expiry.
+_claim_t3_owner_valid() { # <owner> -> 0 when it is a syntactically valid <host>:t3:<id>
+  local o="${1:-}" host id
+  case "$o" in *":t3:"*) ;; *) return 1 ;; esac
+  host="${o%%:*}"; id="${o#*:t3:}"
+  case "$host" in ''|*[!abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-]*) return 1 ;; esac
+  case "$id" in ''|*[!abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._:-]*) return 1 ;; esac
+  [ "${#host}" -le 128 ] && [ "${#id}" -le 200 ]
+}
+
+# claim_t3_owner <id> -> "<host>:t3:<id>" (rc 1 on an invalid or empty id)
+claim_t3_owner() {
+  local id="${1:-}" host
+  case "$id" in ''|*[!abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._:-]*) return 1 ;; esac
+  [ "${#id}" -le 200 ] || return 1
+  host="$(claim_host)"
+  [ -n "$host" ] || return 1
+  printf '%s:t3:%s' "$host" "$id"
+}
+
+# claim_key_valid <key> -> 0 for a mintable refs/claims/<key> shape (issue-<N>, pr-<N>, <pr>-<sha12>).
+claim_key_valid() {
+  local k="${1:-}" num rest
+  case "$k" in
+    issue-*|pr-*)
+      rest="${k#*-}"
+      case "$rest" in ''|*[!0123456789]*|0?*) return 1 ;; esac
+      [ "${#rest}" -le 12 ] || return 1
+      return 0 ;;
+    *)
+      num="${k%%-*}"; rest="${k#*-}"
+      [ "$num" != "$k" ] || return 1
+      case "$num" in ''|*[!0123456789]*|0?*) return 1 ;; esac
+      [ "${#num}" -le 12 ] || return 1
+      [ "${#rest}" -eq 12 ] || return 1
+      case "$rest" in *[!0123456789abcdefABCDEF]*) return 1 ;; esac
+      return 0 ;;
+  esac
+}
+
 # ── THIS BOX'S OWN FORMER NAMES (agent-infra#2094) ────────────────────────────────────────────
 # ⛔ THE RENAME MUST SELF-HEAL ON THE BOX THAT RENAMED, WITH NO FLEET CONFIGURATION. The incident's
 # blocked dispatch was the SAME box refusing its OWN lease, five minutes after it was renamed. A
@@ -741,6 +788,11 @@ claim_orphan_reason() {
   [ "$owner" = "?" ] && return 1                    # a snapshot reader's placeholder, not an identity
   host="${owner%%:*}"; pid="${owner##*:}"
   [ -n "$host" ] || return 1                        # `:123` names no host at all
+  # ⛔ A T3 THREAD OWNER IS A NON-PID IDENTITY (agent-infra#4995). Its holder is a headed T3
+  # thread, never a probeable local process; an unexpired T3 claim stays HELD until its owner
+  # releases/renews it or its TTL (bounded by the keying's ceiling) expires. Reaping it here would
+  # delete live T3 work the moment a Pi box's prune ran.
+  case "$owner" in *":t3:"*) return 1 ;; esac
   case "$owner" in *:*) have_pid=1 ;; esac
   # ⛔ THIS BOX HAS TWO ANSWERABLE NAMES, AND BOTH ARE LOCAL (P1, cycle-13 review): the seam or the
   # real `hostname -s`. Derived here, once, because `claim_host` returns the SEAM when
@@ -1520,7 +1572,29 @@ claim_pr_acquire() {
   _claim_acquire_at "$(claim_pr_ref "$2")" "${3:-$CLAIM_TTL}" "$CLAIM_TTL" "$CLAIM_TTL_MAX"
 }
 
-# _claim_acquire_at <ref> [ttl] [dflt] [max] — the ref-explicit CAS core that EVERY keying shares.
+# claim_key_acquire <key> [ttl] [owner] — CAS acquire of refs/claims/<key> with an optional explicit
+# owner (T3 thread leases use `<host>:t3:<id>`). Sets CLAIM_RESULT / CLAIM_COMMIT / CLAIM_REF /
+# CLAIM_OWNER / CLAIM_UNTIL exactly like the sibling wrappers.
+claim_key_acquire() {
+  local key="${1:-}" ttl="${2:-}" owner="${3:-}" dflt max
+  if ! claim_key_valid "$key"; then
+    CLAIM_RESULT="invalid claim key '${key:-}' (expected issue-<N>, pr-<N> or <pr>-<sha12>)"
+    echo "$CLAIM_RESULT"; return 2
+  fi
+  case "$key" in
+    issue-*) dflt="$CLAIM_ISSUE_TTL"; max="$CLAIM_ISSUE_TTL" ;;
+    *)       dflt="$CLAIM_TTL"; max="$CLAIM_TTL_MAX" ;;
+  esac
+  if [ -n "$owner" ] && ! _claim_t3_owner_valid "$owner"; then
+    CLAIM_RESULT="invalid T3 owner '${owner:-}' (expected <host>:t3:<id>)"
+    echo "$CLAIM_RESULT"; return 2
+  fi
+  _claim_acquire_at "$CLAIM_NS/$key" "${ttl:-$dflt}" "$dflt" "$max" "$owner"
+}
+
+# _claim_acquire_at <ref> [ttl] [dflt] [max] [owner_override] — the ref-explicit CAS core that EVERY
+# keying shares. `owner_override` is accepted ONLY for a valid `<host>:t3:<id>` owner (T3 threads);
+# every existing caller passes four args and keeps stamping `claim_owner`.
 # `max` is the keying's documented CEILING (see CLAIM_TTL_MAX): a ttl above it is clamped to it, and
 # an unparseable one falls back to `dflt`. Both exist so no caller can mint a term that outlives every
 # reaper's reach (agent-infra#2094), while the shipped 3000s/3600s merge leases keep working.
@@ -1529,7 +1603,7 @@ claim_pr_acquire() {
 # lease-as-data, CAS reclaim, and the infra-vs-lost-race classification) is exactly what must NOT
 # differ between them.
 _claim_acquire_at() {
-  local ref="$1" ttl="$2" dflt="${3:-$CLAIM_TTL}" max="${4:-$CLAIM_TTL_MAX}"
+  local ref="$1" ttl="$2" dflt="${3:-$CLAIM_TTL}" max="${4:-$CLAIM_TTL_MAX}" owner_override="${5:-}"
   # ⛔ THE ONCE-PER-PROCESS WARNING LIVES HERE, NOT ONLY IN `claim_owner` (agent-infra#2094 cycle-4
   # review). Every shipped mint is `CLAIM_OWNER="$(claim_owner)"`, and a flag set inside a command
   # substitution dies with the subshell — so a cell that inherited the seam logged one line per mint
@@ -1599,7 +1673,16 @@ _claim_acquire_at() {
   fi
 
   CLAIM_REF="$ref"
-  CLAIM_OWNER="$(claim_owner)"
+  CLAIM_UNTIL=""
+  if [ -n "$owner_override" ]; then
+    if ! _claim_t3_owner_valid "$owner_override"; then
+      CLAIM_RESULT="invalid owner override '${owner_override}' (expected <host>:t3:<id>)"
+      echo "$CLAIM_RESULT"; return 2
+    fi
+    CLAIM_OWNER="$owner_override"
+  else
+    CLAIM_OWNER="$(claim_owner)"
+  fi
   # ⛔ CLEAR IT AT ENTRY, NOT ONLY AT SOURCE TIME (cycle-2 adversarial review). `CLAIM_COMMIT` is a
   # GLOBAL that this file resets only when it is SOURCED — once per controller cycle — so an acquire
   # that fails BEFORE any push (rc=2: the ref is unreadable, the existing claim cannot be fetched)
@@ -1631,6 +1714,7 @@ _claim_acquire_at() {
       echo "$CLAIM_RESULT"; return 1 ;;
   esac
   until=$(( now + ttl ))
+  CLAIM_UNTIL="$until"
   # ⛔ NOT `commit="$(_claim_commit …)"`: that runs in a SUBSHELL, so the reason this function sets
   # would be discarded and the caller would be back to an empty explanation. Called directly, the
   # globals survive; `>/dev/null` drops the echoed sha we already have in CLAIM_COMMIT_OUT.
@@ -1798,6 +1882,121 @@ claim_issue_release() {
 # per-PR claim either.
 claim_pr_release() {
   _claim_release_at "$(claim_pr_ref "${2:-}")" "${3:-}"
+}
+
+# claim_key_renew <key> <own-commit> <owner> [ttl] — fenced renewal with EXACT owner + commit fencing.
+# Fetches the current tip/lease, refuses unless the tip is <own-commit> AND the lease holder is
+# exactly <owner>, then moves the ref with `--force-with-lease=<ref>:<own-commit>` to a fresh term.
+# Sets CLAIM_COMMIT to the NEW generation (the caller must use it for later renew/release).
+claim_key_renew() {
+  local key="${1:-}" own="${2:-}" owner="${3:-}" ttl="${4:-}" ref cur tmp lease holder now until dflt max new
+  if ! claim_key_valid "$key"; then
+    CLAIM_RESULT="invalid claim key '${key:-}' (expected issue-<N>, pr-<N> or <pr>-<sha12>)"
+    echo "$CLAIM_RESULT"; return 2
+  fi
+  if ! _claim_t3_owner_valid "$owner"; then
+    CLAIM_RESULT="invalid T3 owner '${owner:-}' (expected <host>:t3:<id>)"
+    echo "$CLAIM_RESULT"; return 2
+  fi
+  case "$own" in ''|*[!0-9a-f]*) CLAIM_RESULT="renewal refused — invalid claim commit token"; echo "$CLAIM_RESULT"; return 1 ;; esac
+  [ "${#own}" -eq 40 ] || { CLAIM_RESULT="renewal refused — invalid claim commit token"; echo "$CLAIM_RESULT"; return 1; }
+  case "$key" in
+    issue-*) dflt="$CLAIM_ISSUE_TTL"; max="$CLAIM_ISSUE_TTL" ;;
+    *)       dflt="$CLAIM_TTL"; max="$CLAIM_TTL_MAX" ;;
+  esac
+  now="$(date +%s 2>/dev/null)"
+  case "${now:-}" in
+    ''|0|0?*|*[!0123456789]*|?????????????*)
+      CLAIM_RESULT="could not renew: the LOCAL CLOCK is unreadable, so no lease deadline can be computed"
+      echo "$CLAIM_RESULT"; return 1 ;;
+  esac
+  case "${ttl:-}" in
+    ''|*[!0123456789]*|0?*) ttl="$dflt" ;;
+    0) ;;
+    *) if [ "${#ttl}" -gt 9 ]; then ttl="$max"; fi ;;
+  esac
+  if [ "$ttl" -gt "$max" ] 2>/dev/null; then ttl="$max"; fi
+  ref="$CLAIM_NS/$key"
+  cur="$(_git ls-remote origin "$ref" 2>/dev/null | awk '{print $1}')"
+  if [ -z "$cur" ]; then
+    CLAIM_RESULT="cannot read $ref (absent or network?) — NOT renewed; the claim keeps its current term"
+    echo "$CLAIM_RESULT"; return 2
+  fi
+  if [ "$cur" != "$own" ]; then
+    CLAIM_RESULT="renewal refused — commit fence mismatch for $ref (tip $cur != $own)"
+    echo "$CLAIM_RESULT"; return 1
+  fi
+  tmp="$CLAIM_TMP_NS/renew-$RANDOM$$"
+  if ! _git fetch -q origin "+$ref:$tmp" 2>/dev/null; then
+    _git update-ref -d "$tmp" 2>/dev/null
+    CLAIM_RESULT="cannot fetch $ref to verify its holder — NOT renewed; the claim keeps its current term"
+    echo "$CLAIM_RESULT"; return 2
+  fi
+  lease="$(_lease_of "$tmp")"; _git update-ref -d "$tmp" 2>/dev/null
+  holder="${lease%%$'\t'*}"
+  if [ "${holder:-}" != "$owner" ]; then
+    CLAIM_RESULT="renewal refused — owner fence mismatch for $ref (holder ${holder:-?} != $owner)"
+    echo "$CLAIM_RESULT"; return 1
+  fi
+  until=$(( now + ttl ))
+  CLAIM_COMMIT_OUT=""; CLAIM_COMMIT_ERR=""
+  _claim_commit "$owner" "$until" >/dev/null
+  new="${CLAIM_COMMIT_OUT:-}"
+  if [ -z "$new" ]; then
+    CLAIM_RESULT="could not build the renewal commit — ${CLAIM_COMMIT_ERR:-unknown failure}"
+    echo "$CLAIM_RESULT"; return 1
+  fi
+  if ! _git push -q --force-with-lease="$ref:$own" origin "$new:$ref" 2>/dev/null; then
+    CLAIM_RESULT="renewal refused — $ref no longer ours (fenced on $own; another box moved it)"
+    echo "$CLAIM_RESULT"; return 1
+  fi
+  CLAIM_REF="$ref"; CLAIM_OWNER="$owner"; CLAIM_UNTIL="$until"; CLAIM_COMMIT="$new"
+  CLAIM_RESULT="renewed $ref owner=$owner lease_until=$until"
+  echo "$CLAIM_RESULT"; return 0
+}
+
+# claim_key_release <key> <own-commit> <owner> — fenced release with EXACT owner + commit fencing.
+claim_key_release() {
+  local key="${1:-}" own="${2:-}" owner="${3:-}" ref cur tmp lease holder
+  if ! claim_key_valid "$key"; then
+    CLAIM_RESULT="invalid claim key '${key:-}' (expected issue-<N>, pr-<N> or <pr>-<sha12>)"
+    echo "$CLAIM_RESULT"; return 2
+  fi
+  if ! _claim_t3_owner_valid "$owner"; then
+    CLAIM_RESULT="invalid T3 owner '${owner:-}' (expected <host>:t3:<id>)"
+    echo "$CLAIM_RESULT"; return 2
+  fi
+  case "$own" in ''|*[!0-9a-f]*) CLAIM_RESULT="release refused — invalid claim commit token"; echo "$CLAIM_RESULT"; return 1 ;; esac
+  [ "${#own}" -eq 40 ] || { CLAIM_RESULT="release refused — invalid claim commit token"; echo "$CLAIM_RESULT"; return 1; }
+  ref="$CLAIM_NS/$key"
+  cur="$(_git ls-remote origin "$ref" 2>/dev/null | awk '{print $1}')"
+  if [ -z "$cur" ]; then
+    CLAIM_RESULT="release refused — $ref is absent or unreadable"
+    echo "$CLAIM_RESULT"; return 2
+  fi
+  if [ "$cur" != "$own" ]; then
+    CLAIM_RESULT="release refused — commit fence mismatch for $ref (tip $cur != $own)"
+    echo "$CLAIM_RESULT"; return 1
+  fi
+  tmp="$CLAIM_TMP_NS/rel-$RANDOM$$"
+  if ! _git fetch -q origin "+$ref:$tmp" 2>/dev/null; then
+    _git update-ref -d "$tmp" 2>/dev/null
+    CLAIM_RESULT="cannot fetch $ref to verify its holder — NOT released"
+    echo "$CLAIM_RESULT"; return 2
+  fi
+  lease="$(_lease_of "$tmp")"; _git update-ref -d "$tmp" 2>/dev/null
+  holder="${lease%%$'\t'*}"
+  if [ "${holder:-}" != "$owner" ]; then
+    CLAIM_RESULT="release refused — owner fence mismatch for $ref (holder ${holder:-?} != $owner)"
+    echo "$CLAIM_RESULT"; return 1
+  fi
+  if _git push -q --force-with-lease="$ref:$own" origin ":$ref" 2>/dev/null; then
+    CLAIM_REF="$ref"; CLAIM_OWNER="$owner"
+    CLAIM_RESULT="released $ref owner=$owner"
+    echo "$CLAIM_RESULT"; return 0
+  fi
+  CLAIM_RESULT="release refused — $ref no longer ours (fenced; another box owns it)"
+  echo "$CLAIM_RESULT"; return 1
 }
 
 # _claim_release_at <ref> [<own-commit>]
@@ -2704,3 +2903,60 @@ claim_host_is_local() {
   case " $(claim_former_hosts) " in *" $h "*) return 0 ;; esac
   return 1
 }
+
+# ── CLI BRIDGE (agent-infra#4995) ─────────────────────────────────────────────────────────────
+# The orchestrator MCP server's claim tools invoke this file directly with POSITIONAL argv (no shell
+# string, no caller data interpolated). Sourced callers never enter this block.
+_claims_cli_emit() { # <rc> <result>
+  printf 'rc=%s\nref=%s\nowner=%s\ncommit=%s\nuntil=%s\nresult=%s\n' \
+    "${1:-2}" "${CLAIM_REF:-}" "${CLAIM_OWNER:-}" "${CLAIM_COMMIT:-}" "${CLAIM_UNTIL:-}" "${2:-}"
+}
+
+_claims_cli_main() {
+  local verb="${1:-}" repo="" key="" owner_id="" owner="" ttl="" own="" rc=2
+  shift 2>/dev/null || true
+  case "$verb" in
+    __mcp-claim-acquire|__mcp-claim-renew|__mcp-claim-release) ;;
+    *) printf 'rc=2\nresult=unknown claims CLI verb\n'; return 0 ;;
+  esac
+  repo="${1:-}"; key="${2:-}"
+  if [ -z "$repo" ]; then
+    printf 'rc=2\nresult=repo is required\n'; return 0
+  fi
+  CLAIM_REPO="$repo"
+  case "$verb" in
+    __mcp-claim-acquire)
+      owner_id="${3:-}"; ttl="${4:-}"
+      if ! owner="$(claim_t3_owner "$owner_id")"; then
+        _claims_cli_emit 2 "invalid T3 owner id '${owner_id:-}' (expected [A-Za-z0-9._:-]{1,200})"; return 0
+      fi
+      claim_key_acquire "$key" "$ttl" "$owner" >/dev/null 2>&1
+      rc=$?
+      _claims_cli_emit "$rc" "${CLAIM_RESULT:-}"
+      ;;
+    __mcp-claim-renew)
+      own="${3:-}"; owner_id="${4:-}"; ttl="${5:-}"
+      if ! owner="$(claim_t3_owner "$owner_id")"; then
+        _claims_cli_emit 2 "invalid T3 owner id '${owner_id:-}' (expected [A-Za-z0-9._:-]{1,200})"; return 0
+      fi
+      claim_key_renew "$key" "$own" "$owner" "$ttl" >/dev/null 2>&1
+      rc=$?
+      _claims_cli_emit "$rc" "${CLAIM_RESULT:-}"
+      ;;
+    __mcp-claim-release)
+      own="${3:-}"; owner_id="${4:-}"
+      if ! owner="$(claim_t3_owner "$owner_id")"; then
+        _claims_cli_emit 2 "invalid T3 owner id '${owner_id:-}' (expected [A-Za-z0-9._:-]{1,200})"; return 0
+      fi
+      claim_key_release "$key" "$own" "$owner" >/dev/null 2>&1
+      rc=$?
+      _claims_cli_emit "$rc" "${CLAIM_RESULT:-}"
+      ;;
+  esac
+  return 0
+}
+
+if [ "${BASH_SOURCE[0]:-}" = "$0" ]; then
+  _claims_cli_main "$@"
+  exit 0
+fi

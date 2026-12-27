@@ -1773,6 +1773,59 @@ def l28_shell_written_snapshot_reads_back():
                 shutil.rmtree(d, ignore_errors=True)
 
 
+@test("L37 t3 non-PID owners parse with host scope; unparseable shapes still abstain (#4995)")
+def l37_t3_owner_parses():
+    check(cl.parse_owner("boxA:t3:thread-abc", HOST) == ("boxA", None, "foreign"),
+          "a T3 owner on another box is foreign and has no pid")
+    check(cl.parse_owner("%s:t3:mcp:abc-123" % HOST, HOST) == (HOST, None, "local"),
+          "a T3 owner on this box is local (colon in the thread id is allowed)")
+    check(cl.parse_owner("boxA:t3:", HOST)[2] == "unknown",
+          "an empty T3 thread id is unusable, never guessed")
+    check(cl.parse_owner("boxA:t4:123", HOST)[2] == "unknown",
+          "only the explicit t3 owner kind is accepted")
+
+
+@test("L38 --repo owner/name resolves to GitHub's remote; a checkout path still reads origin (#4269)")
+def l38_repo_slug_maps_to_github():
+    check(cl._github_slug_remote("daniel-ospina/agent-infra")
+          == "https://github.com/daniel-ospina/agent-infra.git",
+          "owner/name must map to the GitHub remote URL")
+    check(cl._github_slug_remote("daniel-ospina/agent-infra.git")
+          == "https://github.com/daniel-ospina/agent-infra.git",
+          "a .git suffix must not be doubled")
+    check(cl._github_slug_remote("not a slug") == "", "garbage is not a slug")
+    check(cl._resolve_remote("origin", "daniel-ospina/agent-infra", 5.0)
+          == "https://github.com/daniel-ospina/agent-infra.git",
+          "--repo slug resolves even without a local directory")
+    with bare_remote([("refs/claims/issue-4995", "boxA:t3:thread-abc", "9999999999")]) as remote:
+        cfgd = tempfile.mkdtemp(prefix="claims-gitcfg-")
+        cfg = os.path.join(cfgd, "gitconfig")
+        with open(cfg, "w", encoding="utf-8") as fh:
+            fh.write('[url "file://%s"]\n\tinsteadOf = https://github.com/example/repo.git\n' % remote)
+        old_global = os.environ.get("GIT_CONFIG_GLOBAL")
+        old_nosys = os.environ.get("GIT_CONFIG_NOSYSTEM")
+        os.environ["GIT_CONFIG_GLOBAL"] = cfg
+        os.environ["GIT_CONFIG_NOSYSTEM"] = "1"
+        try:
+            cr = cl.read_registry(repo="example/repo", host=HOST, now=NOW_S)
+            check(cr.readable is True and cr.present is True,
+                  "slug read must consult the resolved remote; got %r" % (cr,))
+            check(len(cr.claims) == 1 and cr.claims[0].owner == "boxA:t3:thread-abc",
+                  "T3 claim is visible through a slug read; got %r" % ([c.owner for c in cr.claims],))
+            check(cr.claims[0].scope == "foreign" and cr.claims[0].owner_pid is None,
+                  "T3 owner keeps host scope and has no pid")
+        finally:
+            if old_global is None:
+                os.environ.pop("GIT_CONFIG_GLOBAL", None)
+            else:
+                os.environ["GIT_CONFIG_GLOBAL"] = old_global
+            if old_nosys is None:
+                os.environ.pop("GIT_CONFIG_NOSYSTEM", None)
+            else:
+                os.environ["GIT_CONFIG_NOSYSTEM"] = old_nosys
+            shutil.rmtree(cfgd, ignore_errors=True)
+
+
 # ══════════════════════════════════════════════════════════════════════════
 # The mutation map: each entry reintroduces the defect its test catches.
 # ══════════════════════════════════════════════════════════════════════════

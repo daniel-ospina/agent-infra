@@ -135,6 +135,9 @@ if argv[:2] == ["thread", "list"]:
     print("[]")
     raise SystemExit(0)
 if argv[:2] == ["thread", "start"]:
+    if os.environ.get("T3_STUB_NO_THREAD_ID", "0") == "1":
+        print(json.dumps({}))
+        raise SystemExit(0)
     if os.environ.get("T3_STUB_WAIT_RC"):
         rc = int(os.environ["T3_STUB_WAIT_RC"])
         print(json.dumps({"threadId": "mcp:wait-1", "runId": "run:wait-1",
@@ -426,6 +429,58 @@ qbad_out="$(HOME="$H" T3CODE_HOME="$H/.t3" T3_STUB_LOG="$STUB_LOG" T3_LANE_QUIET
 qbad_starts="$(grep -c '"start"' "$STUB_LOG" 2>/dev/null || true)"
 ck "T20 deficient brief still refused rc=80 under T3_LANE_QUIET_MODE=1 (rc=$qbad_rc starts=$qbad_starts)" \
   "$([ "$qbad_rc" -eq 80 ] && [ "$(jsonf refused "$qbad_out")" = "brief-refused" ] && [ "${qbad_starts:-0}" -eq 0 ] && echo 0 || echo 1)"
+
+# ── T21-T23: --claim-key (agent-infra#4995) ──────────────────────────────────────────
+CLAIM_PROJ="$TMP/claim-proj"
+CLAIM_ORIGIN="$TMP/claim-origin.git"
+git init -q --bare "$CLAIM_ORIGIN"
+git init -q -b main "$CLAIM_PROJ"
+git -C "$CLAIM_PROJ" remote add origin "$CLAIM_ORIGIN"
+: > "$STUB_LOG"
+cl_out="$(HOME="$H" T3CODE_HOME="$H/.t3" T3_STUB_LOG="$STUB_LOG" O="$O" PATH="$BIN:$PATH" \
+  bash "$SUT" --name claim-lane --project "$CLAIM_PROJ" --brief "$GOOD_BRIEF" \
+  --base origin/main --branch feat/claim --claim-key issue-5001 --json 2>/dev/null)"; cl_rc=$?
+cl_ref="$(git -C "$CLAIM_PROJ" ls-remote origin refs/claims/issue-5001 2>/dev/null | awk '{print $1}')"
+cl_prompt_ok="$(python3 - "$STUB_LOG" "$cl_ref" <<'PY'
+import json, sys
+rows = [json.loads(line) for line in open(sys.argv[1]) if line.strip()]
+starts = [r for r in rows if r["argv"][:2] == ["thread", "start"]]
+assert len(starts) == 1, rows
+stdin = starts[0]["stdin"]
+assert "T3 claim protocol" in stdin, stdin[:500]
+assert "issue-5001" in stdin and 'owner_id="lane-claim-lane"' in stdin, stdin[:800]
+assert ":t3:lane-claim-lane" in stdin, stdin[:800]
+assert sys.argv[2] and sys.argv[2] in stdin, "claim commit must be in the prompt"
+print("OK")
+PY
+)"
+ck "T21 --claim-key acquires refs/claims/issue-5001 as a t3: owner and puts renew/release protocol in the prompt (rc=$cl_rc)" \
+  "$([ "$cl_rc" -eq 0 ] && [ -n "$cl_ref" ] && [ "$cl_prompt_ok" = "OK" ] && echo 0 || echo 1)"
+# T22: a second lane on the same claim key is refused cleanly before any thread start.
+: > "$STUB_LOG"
+cl2_out="$(HOME="$H" T3CODE_HOME="$H/.t3" T3_STUB_LOG="$STUB_LOG" O="$O" PATH="$BIN:$PATH" \
+  bash "$SUT" --name claim-lane-2 --project "$CLAIM_PROJ" --brief "$GOOD_BRIEF" \
+  --base origin/main --branch feat/claim2 --claim-key issue-5001 --json 2>/dev/null)"; cl2_rc=$?
+cl2_starts="$(grep -c '"start"' "$STUB_LOG" 2>/dev/null || true)"
+ck "T22 --claim-key contention refuses rc=1 claim-contention with zero thread start (rc=$cl2_rc starts=$cl2_starts)" \
+  "$([ "$cl2_rc" -eq 1 ] && [ "$(jsonf refused "$cl2_out")" = "claim-contention" ] && [ "${cl2_starts:-0}" -eq 0 ] && echo 0 || echo 1)"
+# T23: a launch failure (no threadId) releases the fenced claim via the EXIT trap.
+: > "$STUB_LOG"
+cl3_out="$(HOME="$H" T3CODE_HOME="$H/.t3" T3_STUB_LOG="$STUB_LOG" T3_STUB_NO_THREAD_ID=1 \
+  O="$O" PATH="$BIN:$PATH" \
+  bash "$SUT" --name claim-fail-lane --project "$CLAIM_PROJ" --brief "$GOOD_BRIEF" \
+  --base origin/main --branch feat/claimfail --claim-key issue-5002 --json 2>/dev/null)"; cl3_rc=$?
+cl3_left="$(git -C "$CLAIM_PROJ" ls-remote origin refs/claims/issue-5002 2>/dev/null | wc -l | tr -d ' ')"
+ck "T23 --claim-key releases the claim fenced when thread start returns no threadId (rc=$cl3_rc left=$cl3_left)" \
+  "$([ "$cl3_rc" -eq 1 ] && [ "$(jsonf refused "$cl3_out")" = "t3-launch-failed" ] && [ "${cl3_left:-1}" -eq 0 ] && echo 0 || echo 1)"
+
+# T24: invalid --claim-key refuses rc=2 usage
+: > "$STUB_LOG"
+ck_bad="$(HOME="$H" T3CODE_HOME="$H/.t3" T3_STUB_LOG="$STUB_LOG" O="$O" PATH="$BIN:$PATH" \
+  bash "$SUT" --name bad-claim --project "$CLAIM_PROJ" --brief "$GOOD_BRIEF" \
+  --branch feat/badclaim --claim-key 'issue-x' --json 2>/dev/null)"; ckbad_rc=$?
+ck "T24 invalid --claim-key refuses rc=2 usage (rc=$ckbad_rc)" \
+  "$([ "$ckbad_rc" -eq 2 ] && [ "$(jsonf refused "$ck_bad")" = "usage" ] && echo 0 || echo 1)"
 
 echo
 echo "── results: $PASS passed, $FAIL failed ──"

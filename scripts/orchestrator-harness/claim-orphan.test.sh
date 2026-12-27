@@ -1759,6 +1759,66 @@ O30F=1
 [ "$rc30g" -eq 1 ] && [ "$rec30g" = "$newer30" ] && O30F=0
 ck "O30 (PINNED) an OLDER chain cannot renew the NEWER generation's claim (rc=$rc30g, record still ${rec30g:0:12} = the newer generation) — a same-box overwrite makes own == tip, so only this guard sees it" $O30F
 
+# ── O31: T3 non-PID owners (agent-infra#4995) ───────────────────────────────────────────────────
+echo
+echo "── O31: T3 thread owners are never reaped as dead local PIDs; TTL + fenced owner release ──"
+ORIG31="$(mk_origin o31)"; ensure_work_repo "$ORIG31" || { echo "❌ fixture"; exit 2; }
+O31_ACQ="$(as_box "$ORIG31" landbox 'own="$(claim_t3_owner thread-live)"; \
+  claim_key_acquire issue-9209501 7200 "$own" >/dev/null; \
+  printf "RC=%s\nOWNER=%s\nCOMMIT=%s\n" "$?" "${CLAIM_OWNER:-}" "${CLAIM_COMMIT:-}"')"
+[ "$(field "$O31_ACQ" RC)" = "0" ]; O31A=$?
+ck "O31 [RED→GREEN] claim_key_acquire mints an issue claim with a <host>:t3:<id> owner" $O31A
+O31_OWNER="$(field "$O31_ACQ" OWNER)"; O31_COMMIT="$(field "$O31_ACQ" COMMIT)"
+case "$O31_OWNER" in *:t3:thread-live) O31B=0 ;; *) O31B=1 ;; esac
+ck "O31 [PINNED] the minted owner carries the explicit t3: kind ($O31_OWNER)" $O31B
+O31_ORPH="$(as_box "$ORIG31" landbox 'claim_orphan_reason "$O31_OWNER" refs/claims/issue-9209501 >/dev/null 2>&1; printf "RC=%s\n" "$?"' O31_OWNER="$O31_OWNER")"
+[ "$(field "$O31_ORPH" RC)" = "1" ]; O31C=$?
+ck "O31 [RED→GREEN] an unexpired local t3: owner is NOT orphaned by the dead-PID rule (rc=$(field "$O31_ORPH" RC))" $O31C
+O31_PRUNE="$(as_box "$ORIG31" landbox 'claim_prune' 2>&1)"
+has_ref "$ORIG31" refs/claims/issue-9209501; O31D=$?
+ck "O31 [RED→GREEN] claim_prune leaves the live T3 claim in place (no orphan reap)" $O31D
+case "$O31_PRUNE" in *"pruned orphaned-host refs/claims/issue-9209501"*) O31E=1 ;; *) O31E=0 ;; esac
+ck "O31 [PINNED] the prune pass does not even report the T3 claim as orphaned" $O31E
+# An EXPIRED T3 claim IS reclaimable: mint an expired lease directly, then acquire over it.
+ORIG31X="$(mk_origin o31x)"; ensure_work_repo "$ORIG31X" || { echo "❌ fixture"; exit 2; }
+as_box "$ORIG31X" landbox 'c="$(_claim_commit "landbox:t3:thread-exp" "$(( $(date +%s) - 60 ))")"
+  _git push -q origin "$c:refs/claims/issue-9209502" 2>/dev/null' >/dev/null
+O31_PRE="$(as_box "$ORIG31X" landbox 'claim_issue_preflight 9209502 >/dev/null 2>&1; printf "RC=%s\nRESULT=%s\n" "$?" "${CLAIM_RESULT:-}"')"
+[ "$(field "$O31_PRE" RC)" = "0" ]; O31F=$?
+ck "O31 [RED→GREEN] an EXPIRED t3: claim reads CLEAN/free to pre-flight (rc=$(field "$O31_PRE" RC))" $O31F
+O31_RE="$(as_box "$ORIG31X" landbox 'claim_issue_acquire "" 9209502 >/dev/null 2>&1; printf "RC=%s\nRESULT=%s\n" "$?" "${CLAIM_RESULT:-}"')"
+[ "$(field "$O31_RE" RC)" = "0" ]; O31G=$?
+ck "O31 [RED→GREEN] an expired t3: claim is RECLAIMABLE by CAS (rc=$(field "$O31_RE" RC))" $O31G
+# Fenced renew/release: wrong owner, stale commit, then exact owner+commit.
+ORIG31R="$(mk_origin o31r)"; ensure_work_repo "$ORIG31R" || { echo "❌ fixture"; exit 2; }
+O31R="$(as_box "$ORIG31R" landbox 'own="$(claim_t3_owner thread-a)"; claim_key_acquire issue-9209503 600 "$own" >/dev/null || exit 1; printf "%s\n%s\n" "${CLAIM_OWNER:-}" "${CLAIM_COMMIT:-}"')"
+O31R_OWNER="$(printf '%s\n' "$O31R" | sed -n 1p)"; O31R_COMMIT="$(printf '%s\n' "$O31R" | sed -n 2p)"
+O31_WRONG="$(as_box "$ORIG31R" landbox 'claim_key_renew issue-9209503 "$O31R_COMMIT" "$(claim_t3_owner thread-wrong)" 600 >/dev/null 2>&1; printf "RC=%s\n" "$?"' O31R_COMMIT="$O31R_COMMIT")"
+[ "$(field "$O31_WRONG" RC)" = "1" ]; O31H=$?
+ck "O31 [RED→GREEN] claim_key_renew REFUSES a wrong owner (rc=$(field "$O31_WRONG" RC))" $O31H
+O31_WREL="$(as_box "$ORIG31R" landbox 'claim_key_release issue-9209503 "$O31R_COMMIT" "$(claim_t3_owner thread-wrong)" >/dev/null 2>&1; printf "RC=%s\n" "$?"' O31R_COMMIT="$O31R_COMMIT")"
+[ "$(field "$O31_WREL" RC)" = "1" ]; O31I=$?
+ck "O31 [RED→GREEN] claim_key_release REFUSES a wrong owner (rc=$(field "$O31_WREL" RC))" $O31I
+O31_REN="$(as_box "$ORIG31R" landbox 'claim_key_renew issue-9209503 "$O31R_COMMIT" "$O31R_OWNER" 1200 >/dev/null 2>&1; printf "RC=%s\nCOMMIT=%s\n" "$?" "${CLAIM_COMMIT:-}"' O31R_COMMIT="$O31R_COMMIT" O31R_OWNER="$O31R_OWNER")"
+O31_NEW="$(field "$O31_REN" COMMIT)"
+[ "$(field "$O31_REN" RC)" = "0" ] && [ -n "$O31_NEW" ] && [ "$O31_NEW" != "$O31R_COMMIT" ]; O31J=$?
+ck "O31 [RED→GREEN] claim_key_renew moves the claim to a new generation for the exact owner (rc=$(field "$O31_REN" RC))" $O31J
+O31_STALE="$(as_box "$ORIG31R" landbox 'claim_key_release issue-9209503 "$O31R_COMMIT" "$O31R_OWNER" >/dev/null 2>&1; printf "RC=%s\n" "$?"' O31R_COMMIT="$O31R_COMMIT" O31R_OWNER="$O31R_OWNER")"
+[ "$(field "$O31_STALE" RC)" = "1" ]; O31K=$?
+ck "O31 [PINNED] release with a stale commit is refused by the fence (rc=$(field "$O31_STALE" RC))" $O31K
+O31_REL="$(as_box "$ORIG31R" landbox 'claim_key_release issue-9209503 "$O31_NEW" "$O31R_OWNER" >/dev/null 2>&1; printf "RC=%s\n" "$?"' O31_NEW="$O31_NEW" O31R_OWNER="$O31R_OWNER")"
+[ "$(field "$O31_REL" RC)" = "0" ]; O31L=$?
+has_ref "$ORIG31R" refs/claims/issue-9209503 && O31M=1 || O31M=0
+ck "O31 [RED→GREEN] fenced release by exact owner+commit removes the T3 claim (rc=$(field "$O31_REL" RC))" $O31L
+[ "$O31L" -eq 0 ] && [ "$O31M" -eq 0 ]; O31N=$?
+ck "O31 [PINNED] ...and the ref is gone from the origin" $O31N
+# orch-loop selection: a T3 claim on THIS box must read HELD, never own-free (no local Pi probe).
+FUT31T=$(( $(date +%s) + 3600 ))
+printf '%s\t%s\t%s\n' refs/claims/9209504-0123456789ab "$(hostname -s):t3:thread-local" "$FUT31T" > "$O16/state/claims-snapshot"
+T3SEL="$(as_box "$ORIG31" landbox '. "$O16/claimlive.sh" || exit 1; claim_selection_verdict 9209504 0123456789abcdef0123 >/dev/null; printf "RC=%s\nVERDICT=%s\n" "$?" "$CLAIM_SEL_VERDICT"' O="$O16" O16="$O16")"
+[ "$(field "$T3SEL" RC)" = "1" ] && [ "$(field "$T3SEL" VERDICT)" = "claim-held" ]; O31O=$?
+ck "O31 [RED→GREEN] orch-loop selection treats a local T3 claim as HELD, not own-free (rc=$(field "$T3SEL" RC) verdict=$(field "$T3SEL" VERDICT))" $O31O
+
 echo
 echo "─────────────────────────────────────────────────────────────"
 echo "  $PASS passed, $FAIL failed"

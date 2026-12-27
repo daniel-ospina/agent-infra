@@ -15,7 +15,15 @@
 set -u
 
 _T3LD_TMP=""
+_T3LD_CLAIM_HELD=0
+_T3LD_CLAIM_KEY=""
+_T3LD_CLAIM_OWNER=""
+_T3LD_CLAIM_COMMIT=""
 _t3ld_cleanup() {
+  if [ "${_T3LD_CLAIM_HELD:-0}" = "1" ] && declare -f claim_key_release >/dev/null 2>&1; then
+    claim_key_release "${_T3LD_CLAIM_KEY:-}" "${_T3LD_CLAIM_COMMIT:-}" "${_T3LD_CLAIM_OWNER:-}" >/dev/null 2>&1 || true
+    _T3LD_CLAIM_HELD=0
+  fi
   if [ -n "${_T3LD_TMP:-}" ] && [ -d "$_T3LD_TMP" ]; then
     rm -rf "$_T3LD_TMP" 2>/dev/null || true
   fi
@@ -135,6 +143,17 @@ _t3ld_valid_thread_id() {
   case "$_v" in ''|*[!abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._:-]*) return 1 ;; esac
   case "$_v" in [!abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789]*) return 1 ;; esac
   [ "${#_v}" -le 200 ]
+}
+
+_t3ld_valid_claim_key() {
+  local _v="${1:-}" _rest=""
+  case "$_v" in
+    issue-*|pr-*)
+      _rest="${_v#*-}"
+      case "$_rest" in ''|*[!0123456789]*|0?*) return 1 ;; esac
+      [ "${#_rest}" -le 12 ] ;;
+    *) return 1 ;;
+  esac
 }
 
 _t3ld_valid_ref() {
@@ -418,7 +437,7 @@ usage:
   t3-lane-dispatch.sh --probe [--provider <p>] [--json]
   t3-lane-dispatch.sh --name <n> --project <path> --brief <file> [--base <ref>] [--branch <br> | --no-worktree]
                       [--title <t>] [--provider <p>] [--model <m>] [--kind <bg|prfix>]
-                      [--visible] [--fallback-headless <wt>] [--wait] [--json] [--o <dir>]
+                      [--claim-key <issue-N|pr-N>] [--visible] [--fallback-headless <wt>] [--wait] [--json] [--o <dir>]
   t3-lane-dispatch.sh --status <name> [--o <dir>] [--json]
   t3-lane-dispatch.sh --send <name> <message-file-or--> [--o <dir>] [--wait] [--json]
   t3-lane-dispatch.sh --list [--o <dir>] [--json]
@@ -483,6 +502,7 @@ KIND="bg"
 QUIET_MODE="${T3_LANE_QUIET_MODE:-1}"
 FALLBACK_WT=""
 MSG_SRC=""
+CLAIM_KEY=""
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -508,6 +528,7 @@ while [ $# -gt 0 ]; do
     --provider) [ $# -ge 2 ] || { _t3ld_usage; exit 2; }; PROVIDER="${2:-}"; shift 2 ;;
     --model) [ $# -ge 2 ] || { _t3ld_usage; exit 2; }; MODEL="${2:-}"; shift 2 ;;
     --kind) [ $# -ge 2 ] || { _t3ld_usage; exit 2; }; KIND="${2:-}"; shift 2 ;;
+    --claim-key) [ $# -ge 2 ] || { _t3ld_usage; exit 2; }; CLAIM_KEY="${2:-}"; shift 2 ;;
     --visible) QUIET_MODE=0; shift ;;
     --fallback-headless) [ $# -ge 2 ] || { _t3ld_usage; exit 2; }; FALLBACK_WT="${2:-}"; shift 2 ;;
     --wait) DO_WAIT=1; shift ;;
@@ -723,6 +744,9 @@ fi
 
 _t3ld_valid_name "$NAME" || _t3ld_refuse 2 "$AS_JSON" "usage" "invalid lane name '$NAME'"
 _t3ld_valid_kind "$KIND" || _t3ld_refuse 2 "$AS_JSON" "usage" "kind must be bg or prfix"
+if [ -n "$CLAIM_KEY" ]; then
+  _t3ld_valid_claim_key "$CLAIM_KEY" || _t3ld_refuse 2 "$AS_JSON" "usage" "invalid --claim-key '$CLAIM_KEY' (expected issue-N or pr-N)"
+fi
 case "$QUIET_MODE" in
   0|1) ;;
   *) _t3ld_refuse 2 "$AS_JSON" "usage" "T3_LANE_QUIET_MODE must be 0 or 1" ;;
@@ -845,6 +869,33 @@ if [ "$_proj_err" = "FAIL" ]; then
   _t3ld_refuse 78 "$AS_JSON" "cannot-verify" "project $PROJECT_REAL is not registered in T3 Code — run: t3 project add --title $_proj_base $PROJECT_REAL"
 fi
 
+# 4b. Optional cross-box claim on a T3 non-PID owner. Acquired BEFORE the thread starts so a
+# contended issue/PR never launches a duplicate; the EXIT trap releases it fenced if launch aborts.
+CLAIM_OWNER_ID="lane-$NAME"
+if [ -n "$CLAIM_KEY" ]; then
+  CLAIM_SH="$(_t3ld_resolve_file "claims.sh" "$O" || printf '')"
+  if [ -z "$CLAIM_SH" ]; then
+    _t3ld_refuse 78 "$AS_JSON" "cannot-verify" "claims.sh not found — refusing to launch with --claim-key"
+  fi
+  # shellcheck source=/dev/null
+  . "$CLAIM_SH" || _t3ld_refuse 78 "$AS_JSON" "cannot-verify" "failed to source claims.sh"
+  CLAIM_REPO="$PROJECT_REAL"
+  _t3_owner="$(claim_t3_owner "$CLAIM_OWNER_ID")" || _t3ld_refuse 78 "$AS_JSON" "cannot-verify" "failed to build T3 claim owner"
+  claim_key_acquire "$CLAIM_KEY" "" "$_t3_owner" >/dev/null
+  _claim_rc=$?
+  if [ "$_claim_rc" -ne 0 ]; then
+    _claim_detail="${CLAIM_RESULT:-claim acquire failed}"
+    if [ "$_claim_rc" -eq 1 ]; then
+      _t3ld_refuse 1 "$AS_JSON" "claim-contention" "$_claim_detail"
+    fi
+    _t3ld_refuse 78 "$AS_JSON" "cannot-verify" "$_claim_detail"
+  fi
+  _T3LD_CLAIM_KEY="$CLAIM_KEY"
+  _T3LD_CLAIM_OWNER="${CLAIM_OWNER:-$_t3_owner}"
+  _T3LD_CLAIM_COMMIT="${CLAIM_COMMIT:-}"
+  _T3LD_CLAIM_HELD=1
+fi
+
 # 5. Launch via documented T3 CLI (stdin '-' keeps arbitrary brief content out of argv;
 #    stdout captured to a 0600 temp file to avoid Linux MAX_ARG_STRLEN E2BIG).
 ENV_ID="$(_t3ld_probe_field "$PROBE_JSON" environment_id)"
@@ -859,8 +910,10 @@ start_args+=(--json "$PROJECT_REAL" -)
 
 _t3ld_mktmp || _t3ld_refuse 78 "$AS_JSON" "cannot-verify" "failed to create temp directory"
 PROMPT_SRC="$BRIEF_REAL"
-if [ "$QUIET_MODE" = "1" ]; then
+if [ "$QUIET_MODE" = "1" ] || [ -n "$CLAIM_KEY" ]; then
   PROMPT_SRC="$_T3LD_TMP/prompt.md"
+  ( umask 077; : > "$PROMPT_SRC" ) || _t3ld_refuse 78 "$AS_JSON" "cannot-verify" "failed to prepare prompt file"
+  if [ "$QUIET_MODE" = "1" ]; then
   SNOOZE_UNTIL="$(python3 -c 'import datetime; print((datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(hours=24)).strftime("%Y-%m-%dT%H:%M:%SZ"))')" \
     || _t3ld_refuse 78 "$AS_JSON" "cannot-verify" "failed to compute snoozedUntil timestamp"
   (
@@ -880,8 +933,18 @@ sys.stdout.write(f"""<!-- t3-cloud-lane: quiet-until-question -->
 
 """)
 PY
-    cat "$BRIEF_REAL" >> "$PROMPT_SRC"
   ) || _t3ld_refuse 78 "$AS_JSON" "cannot-verify" "failed to assemble quiet-mode prompt"
+  fi
+  if [ -n "$CLAIM_KEY" ]; then
+    (
+      umask 077
+      printf '## T3 claim protocol (auto)\n'
+      printf 'You hold `refs/claims/%s` with owner `%s` and claim commit `%s`.\n' "$CLAIM_KEY" "$_T3LD_CLAIM_OWNER" "$_T3LD_CLAIM_COMMIT"
+      printf 'Before finishing (or on abort), release it with MCP tool `claim.release` passing repo="%s", key="%s", commit, owner_id="%s" (use the latest commit from a renewal).\n' "$PROJECT_REAL" "$CLAIM_KEY" "$CLAIM_OWNER_ID"
+      printf 'If work runs long, renew BEFORE the TTL with `claim.renew` (same fields plus optional ttl); the lease is fenced on owner+commit.\n\n---\n\n'
+    ) >> "$PROMPT_SRC"
+  fi
+  cat "$BRIEF_REAL" >> "$PROMPT_SRC"
 fi
 START_FILE="$_T3LD_TMP/start.json"
 "$T3_BIN" "${start_args[@]}" < "$PROMPT_SRC" > "$START_FILE"
@@ -921,6 +984,8 @@ if [ -z "$THREAD_ID" ]; then
   _t3ld_refuse "$START_RC" "$AS_JSON" "t3-launch-failed" "t3 thread start returned no threadId (rc=$START_RC)"
 fi
 _t3ld_valid_thread_id "$THREAD_ID" || _t3ld_refuse 78 "$AS_JSON" "cannot-verify" "t3 thread start returned an invalid threadId"
+# A real thread now owns the lease (the prompt tells it how to renew/release); stop the abort-release trap.
+_T3LD_CLAIM_HELD=0
 
 SHOW_FILE="$_T3LD_TMP/show.json"
 "$T3_BIN" thread show "$THREAD_ID" --json > "$SHOW_FILE" 2>/dev/null || : > "$SHOW_FILE"

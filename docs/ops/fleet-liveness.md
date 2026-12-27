@@ -763,7 +763,9 @@ A reader must not trust two contracts for one rule. Concretely:
 
 **What it is.** `scripts/orchestrator-harness/claims.sh` pushes an atomic git ref per PR head —
 `refs/claims/<pr>-<sha12>` — whose root commit's message is the payload:
-`claim owner=<host>:<pid> lease_until=<unix-seconds> nonce=…`. The ref is the **compare-and-swap**:
+`claim owner=<host>:<pid> lease_until=<unix-seconds> nonce=…`. A T3 Code thread lease uses the
+non-PID owner `<host>:t3:<id>` (agent-infra#4995); it is never judged as a dead local PID, so its
+TTL or its owner's fenced release/renew is the only expiry. The ref is the **compare-and-swap**:
 creating it is one atomic push, so two boxes racing the same PR head cannot both win, and the
 record survives the process that made it.
 
