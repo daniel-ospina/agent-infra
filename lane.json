@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/fix-dmeer-1924-c7.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/1924-c7"
+    },
+    {
+      "kind": "sha",
+      "value": "93af4021dc713da30b9fdc21d4386609e1b40877"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/DMeer/.worktrees/fix-dmeer-1924-c2"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 708,
+  "ended_at": 1798337411,
+  "exit_code": 0,
+  "heartbeat_at": 1798337411,
+  "host": "pi-cell-4",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "pi-cell-4.kprfix-fix-dmeer-1924-c7-1798336703-p1172703-73530255",
+  "lease_until": 1798374011,
+  "pid": 1172703,
+  "reason": null,
+  "repo": "daniel-ospina/DMeer",
+  "schema": 1,
+  "started_at": 1798336703,
+  "state": "DONE",
+  "tag": "fix-dmeer-1924-c7",
+  "worktree": "/home/cmux/DMeer/.worktrees/fix-dmeer-1924-c2"
+}
