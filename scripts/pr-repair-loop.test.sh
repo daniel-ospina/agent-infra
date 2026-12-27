@@ -1123,8 +1123,8 @@ OQ_OUT="$(env O="$TMP/state" PR_DOCTOR_REPO_DIR="$TMP/checkout" PR_REPAIR_SCRIPT
     REPAIR_DISK_FLOOR_MB=0 REPAIR_DISK_PER_WORKER_MB=1 "$LOOP" --once 2>&1)"
 OQ_RC=$?
 check "#4993 OPEN gate: pr-repair-loop completes while pr-doctor handles per-PR pause (rc=0)" 0 "$OQ_RC"
-if printf '%s' "$OQ_OUT" | grep -qF "$OQ_RID"; then ok "#4993 OPEN gate: loop log names the blocking receipt_id"; else bad "#4993 OPEN gate: receipt_id absent — $(printf '%s' "$OQ_OUT" | tail -3)"; fi
-if printf '%s' "$OQ_OUT" | grep -qF "pi-cell-3"; then ok "#4993 OPEN gate: loop log names origin_host"; else bad "#4993 OPEN gate: origin_host absent"; fi
+if grep -qF -- "$OQ_RID" <<<"$OQ_OUT"; then ok "#4993 OPEN gate: loop log names the blocking receipt_id"; else bad "#4993 OPEN gate: receipt_id absent — $(tail -3 <<<"$OQ_OUT")"; fi
+if grep -qF -- "pi-cell-3" <<<"$OQ_OUT"; then ok "#4993 OPEN gate: loop log names origin_host"; else bad "#4993 OPEN gate: origin_host absent"; fi
 [ -s "$OQ_MARK1" ] && ok "#4993 OPEN gate: unrelated pr-doctor dispatch was NOT aborted" || bad "#4993 OPEN gate: pr-doctor did not run"
 # 2) ANSWERED gate: dispatch resumes normally and the pause is gone.
 GIT_ALLOW_PROTOCOL=file python3 "$TMP/oq-helper.py" "$OQ_REAL" answer "$OQ_REMOTE" "$OQ_CACHE" "$OQ_RID" >/dev/null \
@@ -1137,7 +1137,7 @@ OQ_OUT2="$(env O="$TMP/state" PR_DOCTOR_REPO_DIR="$TMP/checkout" PR_REPAIR_SCRIP
 OQ_RC2=$?
 check "#4993 ANSWERED gate: pass completes (rc=0)" 0 "$OQ_RC2"
 [ -s "$OQ_MARK2" ] && ok "#4993 ANSWERED gate: dispatch proceeded" || bad "#4993 ANSWERED gate: pr-doctor did not run"
-if printf '%s' "$OQ_OUT2" | grep -qF "owner-gate: PAUSED"; then bad "#4993 ANSWERED gate: stale PAUSED still logged"; else ok "#4993 ANSWERED gate: no PAUSED verdict remains"; fi
+if grep -qF -- "owner-gate: PAUSED" <<<"$OQ_OUT2"; then bad "#4993 ANSWERED gate: stale PAUSED still logged"; else ok "#4993 ANSWERED gate: no PAUSED verdict remains"; fi
 # 3) UNMEASURED (configured remote unreachable): fail closed, nothing dispatched.
 OQ_MARK3="$TMP/oq-ran-unmeasured"
 OQ_OUT3="$(env O="$TMP/state" PR_DOCTOR_REPO_DIR="$TMP/checkout" PR_REPAIR_SCRIPTS="$OQ_FARM" \
@@ -1148,7 +1148,7 @@ OQ_RC3=$?
 check "#4993 UNMEASURED store: loop fails closed (rc=2)" 2 "$OQ_RC3"
 [ ! -s "$OQ_MARK3" ] && ok "#4993 UNMEASURED store: pr-doctor was NOT dispatched" || bad "#4993 UNMEASURED store: dispatch proceeded"
 reason_is "owner-gate-unmeasured"
-if printf '%s' "$OQ_OUT3" | grep -qi 'UNMEASURED'; then ok "#4993 UNMEASURED store: refusal names UNMEASURED"; else bad "#4993 UNMEASURED store: reason not explicit"; fi
+if grep -qi 'UNMEASURED' <<<"$OQ_OUT3"; then ok "#4993 UNMEASURED store: refusal names UNMEASURED"; else bad "#4993 UNMEASURED store: reason not explicit"; fi
 # 4) Missing helper: fail closed too.
 OQ_MARK4="$TMP/oq-ran-missing"
 OQ_OUT4="$(env O="$TMP/state" PR_DOCTOR_REPO_DIR="$TMP/checkout" PR_REPAIR_SCRIPTS="$OQ_FARM" \
