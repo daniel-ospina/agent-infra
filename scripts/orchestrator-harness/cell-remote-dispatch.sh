@@ -1104,7 +1104,10 @@ PYTOK
         _crd_t3_fallback "$name" "$cwd" "$cmd"; return $?
       fi
       if ! git -C "$crepo" branch -D "$br" >>"$log" 2>&1; then
-        _crd_t3_provision "$crepo" "$rel" "$br" "$log" || true
+        if ! _crd_t3_provision "$crepo" "$rel" "$br" "$log"; then
+          echo "[crd-t3] ERROR: $name could not restore worktree after failed branch release (see $log)" >&2
+          return 1
+        fi
         echo "[crd-t3] WARNING: $name could not release fresh branch $br; headless fallback" >&2
         _crd_t3_fallback "$name" "$cwd" "$cmd"; return $?
       fi

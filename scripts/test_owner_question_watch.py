@@ -420,7 +420,7 @@ def test_last_open_guard_keeps_both_pinned_until_last_question_closes(tmp_path, 
 
 # ── 5: offline/unreadable remote abstains loudly and preserves state ─────────────────────────
 
-def test_unmeasured_remote_abstains_preserving_state_with_no_alerts(tmp_path):
+def test_unmeasured_remote_abstains_preserving_state_with_no_alerts(tmp_path, monkeypatch):
     remote = _bare_remote(tmp_path)
     _open_cloud_question(remote, tmp_path, rid="oq-offline-1")
     notifier = FakeNotifier()
@@ -445,9 +445,9 @@ def test_unmeasured_remote_abstains_preserving_state_with_no_alerts(tmp_path):
     # Reply against an unreadable store fails closed before any send.
     bindir, t3, cmux, t3_log, cmux_log = _make_stubs(tmp_path)
     offline_watcher.cmux_bin = str(cmux)
-    os.environ["PATH"] = str(bindir) + os.pathsep + os.environ.get("PATH", "")
-    os.environ["T3_LOG"] = str(t3_log)
-    os.environ["CMUX_LOG"] = str(cmux_log)
+    monkeypatch.setenv("PATH", str(bindir) + os.pathsep + os.environ.get("PATH", ""))
+    monkeypatch.setenv("T3_LOG", str(t3_log))
+    monkeypatch.setenv("CMUX_LOG", str(cmux_log))
     rep, rrc = offline_watcher.reply("oq-offline-1", "reply while offline")
     assert rrc == 3 and rep["abstained"] is True and rep["sent"] is False
     assert not cmux_log.exists() or cmux_log.read_text().strip() == ""
@@ -609,9 +609,14 @@ def test_missing_t3_binary_retries_and_never_claims_surfaced(tmp_path, monkeypat
     assert len(t3_log.read_text().splitlines()) == 1
 
 
-def test_pin_and_unpin_state_never_lies_on_failure(tmp_path):
+def test_pin_and_unpin_state_never_lies_on_failure(tmp_path, monkeypatch):
     remote = _bare_remote(tmp_path)
     _open_cloud_question(remote, tmp_path, rid="oq-pin-fail-1")
+    bindir, t3, cmux, t3_log, cmux_log = _make_stubs(tmp_path)
+    monkeypatch.setenv("PATH", str(bindir) + os.pathsep + os.environ.get("PATH", ""))
+    monkeypatch.setenv("T3_LOG", str(t3_log))
+    monkeypatch.setenv("CMUX_LOG", str(cmux_log))
+    env = dict(os.environ)
 
     class FailPinNotifier(FakeNotifier):
         def __init__(self):
@@ -627,7 +632,8 @@ def test_pin_and_unpin_state_never_lies_on_failure(tmp_path):
             return {"ok": False, "error": "no MCP write"}
 
     notifier = FailPinNotifier()
-    watcher, mac_store, state_file = _mac_watcher(remote, tmp_path, notifier)
+    watcher, mac_store, state_file = _mac_watcher(remote, tmp_path, notifier,
+                                                  cmux_bin=str(cmux), env=env)
     out, rc = watcher.poll()
     assert rc == 0 and out["surfaced"] == ["oq-pin-fail-1"]
     state = json.loads(state_file.read_text())
@@ -658,7 +664,8 @@ def test_pin_and_unpin_state_never_lies_on_failure(tmp_path):
             return {"ok": False, "error": "transient write error"}
 
     n2 = PinOkUnpinFail()
-    w2, _, _ = _mac_watcher(remote, tmp_path, n2, state_file=str(tmp_path / "s2.json"))
+    w2, _, _ = _mac_watcher(remote, tmp_path, n2, state_file=str(tmp_path / "s2.json"),
+                            cmux_bin=str(cmux), env=env)
     o2, rc2 = w2.poll()
     assert rc2 == 0 and o2["surfaced"] == ["oq-pin-fail-2"]
     st = json.loads((tmp_path / "s2.json").read_text())
@@ -692,7 +699,8 @@ def test_pin_and_unpin_state_never_lies_on_failure(tmp_path):
                                                "reason": "no local T3 MCP write connection"}}
 
     n3 = NativeUnpinThenOk()
-    w3, _, _ = _mac_watcher(remote, tmp_path, n3, state_file=str(tmp_path / "s3.json"))
+    w3, _, _ = _mac_watcher(remote, tmp_path, n3, state_file=str(tmp_path / "s3.json"),
+                            cmux_bin=str(cmux), env=env)
     w3.poll()
     r3, _ = w3.reply("oq-native-unpin-1", "answer native")
     assert r3["delivered"] is True
@@ -854,11 +862,15 @@ def test_real_cmux_table_shape_ambiguity_and_generic_hostname_fail_closed(tmp_pa
 def test_farm_layout_finds_farmed_sibling_question_triage(tmp_path, monkeypatch):
     # Farmed Mac layout: $DEST/scripts/fleet/owner_question_watch.py with the shared MCP module
     # farmed beside it at $DEST/scripts/question_triage.py (mcp_module_srcs).
-    dest = tmp_path / "home" / ".pi" / "agent"
+    dest = tmp_path / "farm-dest"
     fleet_dir = dest / "scripts" / "fleet"
     fleet_dir.mkdir(parents=True)
     sibling = dest / "scripts" / "question_triage.py"
     sibling.write_text("# farmed question_triage marker\n", encoding="utf-8")
+    other_home = tmp_path / "other-home"
+    other_home.mkdir()
+    monkeypatch.setenv("HOME", str(other_home))
+    monkeypatch.setenv("CELL_HOME", str(other_home))
     monkeypatch.setattr(watch, "HERE", str(fleet_dir))
     monkeypatch.setattr(watch, "REPO_ROOT", str(dest))
     monkeypatch.delenv("ORCH_QUESTION_TRIAGE_PY", raising=False)
