@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/prd-daniel-ospina-tortoise-17542.log"
+    },
+    {
+      "kind": "branch",
+      "value": "feat/8692-permission-vocabulary-role-bundles"
+    },
+    {
+      "kind": "sha",
+      "value": "54a523db52e1ba7bb85b7d47a93d61c907f6f594"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/prd-17542"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 14435,
+  "ended_at": 1798398005,
+  "exit_code": 0,
+  "heartbeat_at": 1798398005,
+  "host": "pi-cell-3",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-3.kbg-prd-daniel-ospina-tortoise-17542-1798383570-p838425-1ca83a4d",
+  "lease_until": 1798434605,
+  "pid": 838425,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1798383570,
+  "state": "DONE",
+  "tag": "prd-daniel-ospina-tortoise-17542",
+  "worktree": "/home/cmux/tortoise/.worktrees/prd-17542"
+}
