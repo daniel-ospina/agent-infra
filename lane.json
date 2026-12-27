@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/prd-daniel-ospina-tortoise-17610.log"
+    },
+    {
+      "kind": "branch",
+      "value": "feat/17491-stage1-nli-triage-funnel-r2"
+    },
+    {
+      "kind": "sha",
+      "value": "ba465763fea046a3f6865c2ab8de75f17424c832"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/prd-17610"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 636,
+  "ended_at": 1798413913,
+  "exit_code": 0,
+  "heartbeat_at": 1798413913,
+  "host": "pi-cell-3",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-3.kbg-prd-daniel-ospina-tortoise-17610-1798413277-p126626-fc7a9aa8",
+  "lease_until": 1798450513,
+  "pid": 126626,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1798413277,
+  "state": "DONE",
+  "tag": "prd-daniel-ospina-tortoise-17610",
+  "worktree": "/home/cmux/tortoise/.worktrees/prd-17610"
+}
