@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/tortoise-17578-cycle4-fix.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/17570-update-knowledge-projection-sync"
+    },
+    {
+      "kind": "sha",
+      "value": "a20c2659963473d99897ad01785dab8682ce8908"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/tortoise-17578-cycle3-fix"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 351,
+  "ended_at": 1798414163,
+  "exit_code": 0,
+  "heartbeat_at": 1798414163,
+  "host": "pi-cell-3",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-3.kbg-tortoise-17578-cycle4-fix-1798413812-p518004-9bd650cc",
+  "lease_until": 1798450763,
+  "pid": 518004,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1798413812,
+  "state": "DONE",
+  "tag": "tortoise-17578-cycle4-fix",
+  "worktree": "/home/cmux/tortoise/.worktrees/tortoise-17578-cycle3-fix"
+}
