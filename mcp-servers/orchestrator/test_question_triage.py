@@ -3489,3 +3489,77 @@ def test_4983_review_r3_compact_uses_ref_derived_id_for_missing_receipt_id(tmp_p
     assert lk["found"] is True and lk["lookup_status"] == "archived"
     assert lk["receipt"]["receipt_id"] == "r-x"
     assert store.scan()[1] == []
+
+
+def test_4983_review_r4_submit_brief_refuses_if_receipt_terminalized_during_classify(tmp_path, monkeypatch):
+    store = _store(tmp_path)
+    stage1 = store.create({
+        "receipt_id": "r-stage1-race", "route": "HUMAN_APPROVAL",
+        "human_gate": True, "issue_ref": "agent-infra#4983",
+    })
+    calls = {"n": 0}
+
+    def racing_classify(state, questions, **kwargs):
+        calls["n"] += 1
+        qt.status(receipt_id="r-stage1-race", state="ANSWERED", note="answered mid-flight",
+                  store=store)
+        return {"answers": None, "model_served": None, "model_requested": None,
+                "usage": {}, "classifier_tier": "deterministic", "degraded": False,
+                "errors": [], "banner": None}
+
+    monkeypatch.setattr(qt, "classify_with_fallback", racing_classify)
+    client = _FakeT3Client()
+    res = qt.submit_brief(_t3_valid_brief(), receipt_id=stage1["receipt_id"],
+                          store=store, t3_client=client, prototype_shown=True)
+    assert calls["n"] == 1
+    assert res["refused"] is True, res
+    assert any(f["code"] == "receipt_not_open" for f in res["exact_failures"]), res
+    assert client.calls == [], "must not surface/pin an already-terminal receipt"
+    assert store.get("r-stage1-race")["state"] == "ANSWERED"
+
+
+def test_4983_review_r4_idless_open_receipt_can_transition(tmp_path):
+    remote = _git_remote(tmp_path, "remote-idless-open.git")
+    store = _remote_store(tmp_path, remote, host="host-a", root="cache-idless-open")
+    rec = {"state": "OPEN", "issue_ref": "agent-infra#idless",
+           "origin_host": "host-a", "origin_thread_id": "mcp:idless",
+           "updated_at": "2026-12-27T00:00:00Z"}
+    _git_push_file(remote, "refs/owner-questions/r-idless", "receipt.json", json.dumps(rec))
+    read = qt.status(issue_ref="agent-infra#idless", store=store)
+    assert read["found"] is True and read["receipt"]["receipt_id"] == "r-idless"
+    upd = qt.status(issue_ref="agent-infra#idless", state="ANSWERED", store=store)
+    assert upd["updated"] is True, upd
+    assert upd["receipt"]["receipt_id"] == "r-idless"
+    assert upd["receipt"]["state"] == "ANSWERED"
+    assert store.lookup("r-idless")["receipt"]["state"] == "ANSWERED"
+
+
+def test_4983_review_r4_retry_queue_temp_path_unique_under_concurrency(tmp_path):
+    root = tmp_path / "cache-retry-conc"
+    store = qt.ReceiptStore(root=str(root), remote=str(tmp_path / "offline.git"),
+                            host="host-a")
+    errors = []
+    barrier = threading.Barrier(8)
+
+    def writer(i):
+        try:
+            barrier.wait(timeout=10)
+            store._queue_retry("r-conc", "create", {
+                "receipt_id": "r-conc", "state": "OPEN", "n": i,
+                "origin_host": "host-a", "origin_thread_id": "mcp:conc",
+            })
+        except Exception as exc:  # noqa: BLE001
+            errors.append(exc)
+
+    threads = [threading.Thread(target=writer, args=(i,)) for i in range(8)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert errors == []
+    retry_path = root / "_retry" / "r-conc.json"
+    payload = json.loads(retry_path.read_text(encoding="utf-8"))
+    assert isinstance(payload, dict) and payload["receipt_id"] == "r-conc"
+    leftovers = [n for n in os.listdir(root / "_retry") if n.endswith(".tmp")
+                 or ".tmp." in n]
+    assert leftovers == []

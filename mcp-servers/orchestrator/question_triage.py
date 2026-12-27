@@ -1263,10 +1263,17 @@ class ReceiptStore:
     def _write(self, receipt: Dict[str, Any]) -> None:
         os.makedirs(self.root, exist_ok=True)
         path = self._path(receipt["receipt_id"])
-        tmp = "%s.tmp.%d" % (path, os.getpid())
-        with open(tmp, "w", encoding="utf-8") as fh:
-            json.dump(receipt, fh, indent=2, sort_keys=True)
-        os.replace(tmp, path)
+        tmp = "%s.%d.%s.json.tmp" % (path, os.getpid(), secrets.token_hex(4))
+        try:
+            with open(tmp, "w", encoding="utf-8") as fh:
+                json.dump(receipt, fh, indent=2, sort_keys=True)
+            os.replace(tmp, path)
+        finally:
+            try:
+                if os.path.exists(tmp):
+                    os.unlink(tmp)
+            except OSError:
+                pass
 
     def _read_local(self, receipt_id: str) -> Tuple[Optional[Dict[str, Any]], Optional[Dict[str, Any]]]:
         path = self._path(receipt_id)
@@ -1323,10 +1330,17 @@ class ReceiptStore:
             "queued_at": _now_iso(),
             "attempts": int(attempts or 0),
         }
-        tmp = path + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as fh:
-            json.dump(payload, fh, indent=2, sort_keys=True)
-        os.replace(tmp, path)
+        tmp = "%s.%d.%s.json.tmp" % (path, os.getpid(), secrets.token_hex(4))
+        try:
+            with open(tmp, "w", encoding="utf-8") as fh:
+                json.dump(payload, fh, indent=2, sort_keys=True)
+            os.replace(tmp, path)
+        finally:
+            try:
+                if os.path.exists(tmp):
+                    os.unlink(tmp)
+            except OSError:
+                pass
 
     def _remove_retry(self, receipt_id: str) -> None:
         try:
@@ -1503,9 +1517,12 @@ class ReceiptStore:
                         found=None, lookup_status="unmeasured", coverage="unmeasured",
                         authoritative=False,
                         error="tombstone archive %s missing receipt %s" % (month, receipt_id))
+                arch_rec = dict(arch[receipt_id])
+                if not str(arch_rec.get("receipt_id") or "").strip():
+                    arch_rec["receipt_id"] = receipt_id
                 return self._lookup_result(found=True, lookup_status="archived",
                                            coverage="canonical", authoritative=True,
-                                           receipt=arch[receipt_id], remote_sha=asha,
+                                           receipt=arch_rec, remote_sha=asha,
                                            tombstone=tomb_entry, archive_month=month)
             active_ref = self._ref_for(receipt_id)
             mapping, lerr = _git_ls_remote(self.remote, [active_ref])
@@ -1544,6 +1561,9 @@ class ReceiptStore:
                                            coverage="unmeasured", authoritative=False,
                                            error="active ref unreadable: %s: %s"
                                                  % (type(exc).__name__, exc))
+            if not str(rec.get("receipt_id") or "").strip():
+                rec = dict(rec)
+                rec["receipt_id"] = receipt_id
             return self._lookup_result(found=True, lookup_status="found",
                                        coverage="canonical", authoritative=True,
                                        receipt=rec, remote_sha=active_sha)
@@ -1584,6 +1604,9 @@ class ReceiptStore:
                 rid = _receipt_rid_for_ref(ref, rec)
                 if rid in tomb_map:
                     continue
+                if not str(rec.get("receipt_id") or "").strip():
+                    rec = dict(rec)
+                    rec["receipt_id"] = rid
                 receipts[rid] = rec
             months = sorted({str(e.get("archive_month") or "")
                              for e in tomb_map.values() if isinstance(e, dict)})
@@ -1600,6 +1623,9 @@ class ReceiptStore:
                 if not asha or arch is None:
                     return [], tomb_map, "tombstone archive %s missing" % month
                 for rid, rec in arch.items():
+                    if not str(rec.get("receipt_id") or "").strip():
+                        rec = dict(rec)
+                        rec["receipt_id"] = rid
                     receipts.setdefault(rid, rec)
             if moved:
                 last_err = "ref moved during archive read"
@@ -5287,7 +5313,21 @@ def submit_brief(brief: Optional[Dict[str, Any]] = None, *,
         receipt["t3_thread_id"] = t3_thread_id
         receipt.setdefault("origin_thread_id", t3_thread_id)
     if persist:
-        store.save(receipt)
+        saved_first = store.save(receipt)
+        if (saved_first.get("persist_status") in ("already_terminal", "already_terminal_local")
+                or str(saved_first.get("state") or receipt.get("state")).upper() != "OPEN"):
+            state_now = saved_first.get("state") or receipt.get("state") or "terminal"
+            failure = [{
+                "code": "receipt_not_open", "field": "receipt_id",
+                "message": "Stage 1 receipt %s is already %s" % (rid, state_now),
+                "fix": "Submit the brief against an OPEN receipt; start a new triage receipt for a new question.",
+            }]
+            out = _ax_refusal(failure, receipt_id=rid)
+            out["state"] = state_now
+            out["lookup_status"] = ("local_only" if saved_first.get("persist_status")
+                                    == "already_terminal_local" else "found")
+            out["receipt"] = saved_first
+            return out
         if hasattr(t3, "set_deadline"):
             try:
                 t3.set_deadline(time.monotonic() + _t3_budget_seconds(
@@ -5301,7 +5341,22 @@ def submit_brief(brief: Optional[Dict[str, Any]] = None, *,
                       "reason": "persist-disabled"}
     receipt["t3_surface"] = t3_surface
     if persist:
-        store.save(receipt)
+        saved_second = store.save(receipt)
+        if (saved_second.get("persist_status") in ("already_terminal", "already_terminal_local")
+                or str(saved_second.get("state") or receipt.get("state")).upper() != "OPEN"):
+            state_now = saved_second.get("state") or receipt.get("state") or "terminal"
+            failure = [{
+                "code": "receipt_not_open", "field": "receipt_id",
+                "message": "Stage 1 receipt %s is already %s" % (rid, state_now),
+                "fix": "Submit the brief against an OPEN receipt; start a new triage receipt for a new question.",
+            }]
+            out = _ax_refusal(failure, receipt_id=rid)
+            out["state"] = state_now
+            out["lookup_status"] = ("local_only" if saved_second.get("persist_status")
+                                    == "already_terminal_local" else "found")
+            out["receipt"] = saved_second
+            out["t3_surface"] = t3_surface
+            return out
     payload = {
         "refused": False,
         "receipt_id": rid,
