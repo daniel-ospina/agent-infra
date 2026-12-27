@@ -65,6 +65,14 @@ bash scripts/orchestrator-harness/t3-lane-dispatch.sh --list --json
 Records are written atomically (`0600`) to `$O/bg/<name>.t3.json`, with a dispatch row appended to
 `$O/bg/dispatch-log.tsv` (`t3:<threadId>` in the pid column).
 
+Ordinary interactive T3 threads launched WITHOUT `--claim-key` are reconciled automatically by the
+host-side `tools/fleet/t3_claim_sync.py` publisher (also run by `orch-loop.sh` each cycle when `t3`
+and the helper are present): it derives explicit keys from `pullRequests`/`linkedPullRequest`,
+branch `fix/<N>`/`feat/<N>`/`pr-<N>`, or `#<N>` in the title, mints `<host>:t3:<thread_id>` claims, and
+releases them fenced on settle/archive/disappearance. The agent should still call `claim.acquire`
+immediately when it knows its key, closing the window before the first sync tick. See
+[`fleet-liveness.md`](fleet-liveness.md) §7 for TTL recovery and the stated host boundaries.
+
 ## `surface` option across dispatch layers
 
 - `auto` (default): selects `t3` iff `t3_headed_ready` is true and `--repo`/`--branch` are given

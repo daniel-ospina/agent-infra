@@ -6460,6 +6460,40 @@ while true; do
     # exists in claims.sh for the workers that `cd "$REPO"` first; what changed is that the
     # controller no longer relies on it.
     CLAIM_REPO="$REPO"
+    # ── T3 interactive thread claims (agent-infra#4995) ────────────────────────────────────────
+    # The host-side publisher reconciles local T3 threads onto refs/claims/* with the non-PID
+    # <host>:t3:<thread_id> owner, then releases fenced on settle/archive/disappear. It runs in the
+    # background (the helper serializes ticks with a state lock) and fails closed when the T3 thread
+    # list is unreadable; a box without the t3 CLI or the helper simply skips it. The snapshot
+    # below therefore sees these claims on the next cycle, never mid-sweep.
+    _t3bin=""
+    for _t3bin_cand in "${T3_BIN:-}" "$(command -v t3 2>/dev/null || true)" \
+                      "${HOME:-}/.local/bin/t3" "/opt/homebrew/bin/t3" \
+                      "/usr/local/bin/t3"; do
+      if [ -n "$_t3bin_cand" ] && [ -f "$_t3bin_cand" ] && [ -x "$_t3bin_cand" ]; then
+        _t3bin="$_t3bin_cand"; break
+      fi
+    done
+    if [ -n "$_t3bin" ] && command -v python3 >/dev/null 2>&1; then
+      _t3cs=""
+      for _t3cs_cand in "${T3_CLAIM_SYNC:-}" \
+                       "${AGENT_INFRA_PATH:+$AGENT_INFRA_PATH/tools/fleet/t3_claim_sync.py}" \
+                       "${HARNESS_REPO:+$HARNESS_REPO/tools/fleet/t3_claim_sync.py}" \
+                       "${_HERE_RS:+$_HERE_RS/../../tools/fleet/t3_claim_sync.py}" \
+                       "${HOME:-}/.pi/agent/scripts/fleet/t3_claim_sync.py" \
+                       "$REPO/tools/fleet/t3_claim_sync.py"; do
+        [ -n "$_t3cs_cand" ] && [ -f "$_t3cs_cand" ] && { _t3cs="$_t3cs_cand"; break; }
+      done
+      if [ -n "$_t3cs" ]; then
+        ( python3 "$_t3cs" --repo "$REPO" --claims-sh "$_claims_home/claims.sh" \
+            --t3-bin "$_t3bin" --state "$O/state/t3-claims.json" >> "$LOG" 2>&1 ) &
+      else
+        if [ -z "$(find "$O/state/.t3-claim-sync-missing" -mmin -60 2>/dev/null)" ]; then
+          touch "$O/state/.t3-claim-sync-missing"
+          echo "[claims] T3 thread claim sync NOT RUN — no t3_claim_sync.py resolved (looked at \$T3_CLAIM_SYNC, \$AGENT_INFRA_PATH, \$HARNESS_REPO, beside this loop, the farmed scripts/fleet, and \$REPO); interactive T3 threads on this host mint no claims automatically (agent-infra#4995)" >> "$LOG"
+        fi
+      fi
+    fi
     # ⛔ ITS FAILURE REASON GOES TO $LOG, not to stderr. This job runs in a DETACHED tmux pane (see
     # launchd-controller.sh), so anything on stderr reaches no file at all: a registry refresh that
     # failed for ever was silent, and the sweep then decided from a frozen snapshot — expired leases
