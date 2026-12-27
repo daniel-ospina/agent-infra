@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/om-eval-16693.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/16693-operating-model-eval-followups"
+    },
+    {
+      "kind": "sha",
+      "value": "e4b4f2cf976f3c26e76b2f6f3409227340ff44dc"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/premise-labs/.worktrees/om-eval-16693"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 1006,
+  "ended_at": 1798410729,
+  "exit_code": 0,
+  "heartbeat_at": 1798410729,
+  "host": "pi-cell-5",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-5.kbg-om-eval-16693-1798409723-p1069778-2510960c",
+  "lease_until": 1798447329,
+  "pid": 1069778,
+  "reason": null,
+  "repo": "daniel-ospina/premise-labs",
+  "schema": 1,
+  "started_at": 1798409723,
+  "state": "DONE",
+  "tag": "om-eval-16693",
+  "worktree": "/home/cmux/premise-labs/.worktrees/om-eval-16693"
+}
