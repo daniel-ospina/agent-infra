@@ -1727,8 +1727,12 @@ class ReceiptStore:
             receipt["origin_thread_id"] = receipt["t3_thread_id"]
 
         local_rec, _local_err = self._read_local(rid)
-        if (local_rec and _is_terminal_state(local_rec.get("state"))
-                and not _is_terminal_state(receipt.get("state"))):
+        local_state = (str(local_rec.get("state") or "").upper()
+                       if isinstance(local_rec, dict) else "")
+        incoming_state = str(receipt.get("state") or "OPEN").upper()
+        if (local_rec and _is_terminal_state(local_state)
+                and (not _is_terminal_state(incoming_state)
+                     or incoming_state != local_state)):
             if self.remote:
                 probe = self.lookup(rid)
                 if probe.get("found") is True:
@@ -2101,14 +2105,17 @@ class ReceiptStore:
                         result["skipped"].append({"receipt_id": rid,
                                                   "reason": "already_terminal"})
                         continue
-                else:
-                    local_rec, _lerr = self._read_local(rid)
-                    if (local_rec and _is_terminal_state(local_rec.get("state"))
-                            and not _is_terminal_state(rec.get("state"))):
-                        self._remove_retry(rid)
-                        result["skipped"].append({"receipt_id": rid,
-                                                  "reason": "already_terminal_local"})
-                        continue
+                local_rec, _lerr = self._read_local(rid)
+                local_state = (str(local_rec.get("state") or "").upper()
+                               if isinstance(local_rec, dict) else "")
+                retry_state = str(rec.get("state") or "OPEN").upper()
+                if (local_rec and _is_terminal_state(local_state)
+                        and (not _is_terminal_state(retry_state)
+                             or retry_state != local_state)):
+                    self._remove_retry(rid)
+                    result["skipped"].append({"receipt_id": rid,
+                                              "reason": "already_terminal_local"})
+                    continue
                 outcome = self._push_one(rec, ref=active_ref, old_active_sha=active_sha,
                                          tombs=tombs or _empty_tombstones(), tomb_sha=tsha,
                                          op=("create:" if not active_sha else "update:") + rid)
@@ -5356,11 +5363,29 @@ def submit_brief(brief: Optional[Dict[str, Any]] = None, *,
                 "message": "Stage 1 receipt %s is already %s" % (rid, state_now),
                 "fix": "Submit the brief against an OPEN receipt; start a new triage receipt for a new question.",
             }]
+            terminal_rec = (dict(saved_second)
+                            if isinstance(saved_second, dict) else {"receipt_id": rid})
+            terminal_rec.setdefault("receipt_id", rid)
+            tid = str((t3_surface or {}).get("thread_id") or "").strip()
+            if (tid and t3_surface.get("applicable")
+                    and t3_surface.get("pinned") is not False):
+                terminal_rec["t3_unpin_pending"] = True
+                terminal_rec["t3_unpin_pending_threads"] = [tid]
+                surf_term = dict(t3_surface)
+                surf_term.update({"action": "unpin", "thread_id": tid,
+                                  "pinned": True, "remaining_open_gates": []})
+                terminal_rec["t3_surface"] = surf_term
+                try:
+                    stored_term = store.save(terminal_rec)
+                    if isinstance(stored_term, dict) and stored_term.get("state"):
+                        terminal_rec = stored_term
+                except Exception:  # noqa: BLE001
+                    pass
             out = _ax_refusal(failure, receipt_id=rid)
             out["state"] = state_now
             out["lookup_status"] = ("local_only" if saved_second.get("persist_status")
                                     == "already_terminal_local" else "found")
-            out["receipt"] = saved_second
+            out["receipt"] = terminal_rec
             out["t3_surface"] = t3_surface
             return out
     payload = {

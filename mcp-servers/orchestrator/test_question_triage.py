@@ -3616,3 +3616,73 @@ def test_4983_review_r5_remind_unmeasured_does_not_use_stale_cache(tmp_path):
     by_ref = qt.remind(issue_ref="agent-infra#88", store=offline_b)
     assert by_ref["found"] is None and by_ref["lookup_status"] == "unmeasured"
     assert by_ref["reminder"] is None
+
+
+def test_4983_review_r6_create_and_flush_refuse_different_terminal_state(tmp_path):
+    local = qt.ReceiptStore(root=str(tmp_path / "cache-r6-local"), remote="", host="host-a")
+    local.create({"receipt_id": "r-r6-l", "origin_thread_id": "mcp:r6l"})
+    assert local.transition("r-r6-l", "ANSWERED")["updated"] is True
+    bad_create = local.create({"receipt_id": "r-r6-l", "state": "WITHDRAWN",
+                               "origin_thread_id": "mcp:r6l"})
+    assert bad_create["persist_status"] == "already_terminal_local"
+    assert local.get("r-r6-l")["state"] == "ANSWERED"
+
+    root = tmp_path / "cache-r6-flush"
+    offline = qt.ReceiptStore(root=str(root), remote=str(tmp_path / "bad-r6.git"),
+                              host="host-a")
+    offline.create({"receipt_id": "r-r6-f", "origin_thread_id": "mcp:r6f"})
+    assert offline.transition("r-r6-f", "ANSWERED")["updated"] is True
+    # Queue a stale retry carrying a DIFFERENT terminal state than the local cache.
+    offline._queue_retry("r-r6-f", "create", {
+        "receipt_id": "r-r6-f", "state": "WITHDRAWN",
+        "origin_host": "host-a", "origin_thread_id": "mcp:r6f",
+    })
+    online = qt.ReceiptStore(root=str(root),
+                             remote=_git_remote(tmp_path, "remote-r6-flush.git"),
+                             host="host-a")
+    fl = online.flush_retry_queue()
+    assert any(s["receipt_id"] == "r-r6-f" and s["reason"] == "already_terminal_local"
+               for s in fl["skipped"]), fl
+    assert not (root / "_retry" / "r-r6-f.json").exists()
+    assert online.lookup("r-r6-f")["found"] is False  # WITHDRAWN never pushed
+    assert online._read_local("r-r6-f")[0]["state"] == "ANSWERED"
+
+
+def test_4983_review_r6_submit_brief_surface_race_persists_pending_unpin(tmp_path):
+    store = _store(tmp_path)
+    rid = "r-r6-pin-race"
+    store.create({"receipt_id": rid, "route": "HUMAN_APPROVAL",
+                  "human_gate": True, "issue_ref": "agent-infra#4983"})
+
+    class _RacePinClient(_FakeT3Client):
+        def __init__(self):
+            super().__init__(thread_id="mcp:r6-pin", pinned=False, mcp_configured=True)
+            self._nest = False
+
+        def organize(self, action, thread_id=None):
+            if action == "pin" and not self._nest:
+                self._nest = True
+                self.calls.append((action, thread_id))
+                self.pinned = True
+                # Concurrent answer lands while our pin side effect is in flight.
+                qt.status(receipt_id=rid, state="ANSWERED", store=store, t3_client=self)
+                # Our pin lands AFTER the answer's unpin.
+                self.pinned = True
+                self._nest = False
+                return {}
+            return super().organize(action, thread_id)
+
+    client = _RacePinClient()
+    res = qt.submit_brief(_t3_valid_brief(), receipt_id=rid, store=store,
+                          t3_client=client, prototype_shown=True)
+    assert res["refused"] is True, res
+    assert any(f["code"] == "receipt_not_open" for f in res["exact_failures"]), res
+    saved = store.get(rid)
+    assert saved["state"] == "ANSWERED"
+    assert saved.get("t3_unpin_pending") is True
+    assert saved.get("t3_unpin_pending_threads") == ["mcp:r6-pin"]
+    audit_client = _FakeT3Client(thread_id="mcp:r6-pin", pinned=True)
+    audit = qt.audit_open_human_gates(store=store, t3_client=audit_client)
+    assert audit["ok"] is True, audit
+    assert ("unpin", "mcp:r6-pin") in audit_client.calls
+    assert store.get(rid)["t3_unpin_pending"] is False
