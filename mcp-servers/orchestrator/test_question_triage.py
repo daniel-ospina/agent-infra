@@ -2606,3 +2606,62 @@ def test_4991_review_r2_round2_future_phrasings_relevance_and_leak(tmp_path):
         f["code"] == "developer_instructions_in_user_reply"
         for f in qt.lint_reminder(b_leak["research_and_contradiction_check"], b_leak)
     )
+
+
+def test_4991_review_r2_round3_future_tense_adjacency_and_ux_relevance(tmp_path):
+    # Unenumerated future phrasings (future passive, present+window, expect-to) stay prospective.
+    future_cases = (
+        "No prior tab decision applies. The navigation study will be completed in January in the phone test.",
+        "No prior tab decision applies. The navigation study will finish in January in the phone test.",
+        "No prior tab decision applies. The navigation study completes in January in the phone test.",
+        "No prior tab decision applies. We expect the navigation study to conclude in January in the phone test.",
+        "No prior tab decision applies. The navigation study is scheduled for Q1 and will be completed in the phone test.",
+        "No prior tab decision applies. A navigation study is planned for January and results will be reported in February in the phone test.",
+    )
+    for future_ev in future_cases:
+        ev = qt.evaluate_research_substance(future_ev, _reminder_brief_4979())
+        assert ev["future_only"] is True and ev["has_completed_evidence"] is False, (future_ev, ev)
+    b_fut = _reminder_brief_4979()
+    b_fut["research_and_contradiction_check"] = future_cases[0]
+    b_fut["why_human"] = "Choosing whether navigation speed matters more than filter continuity is your product tradeoff."
+    c_fut = _FakeT3Client()
+    r_fut = qt.submit_brief(b_fut, route="HUMAN_APPROVAL", store=_store(tmp_path / "fut"),
+                            t3_client=c_fut, prototype_shown=True)
+    assert r_fut["refused"] is True and c_fut.calls == [], r_fut
+    assert "future_only_evidence" in {f["code"] for f in r_fut["exact_failures"]}, r_fut
+
+    # Completed audits that mention a past plan or share a sentence with a future step still pass.
+    for done_ev in (
+        "No prior tab decision applies. The December navigation audit was planned in November and cut lost-place errors by 40% in the phone test.",
+        "No prior tab decision applies. In the phone test, 3 of 5 people lost their place, and we are launching a study in January to validate.",
+    ):
+        ev = qt.evaluate_research_substance(done_ev, _reminder_brief_4979())
+        assert ev["future_only"] is False and ev["has_completed_evidence"] is True, (done_ev, ev)
+
+    # An adjacent outcome-led clause counts; an evidence sentence with a pronoun does not.
+    assert qt.evaluate_research_substance(
+        "Checked prior decisions. It found 3 of 5 people lost their place when switching tabs.",
+        _reminder_brief_4979(),
+    )["has_prior_decision_check"] is False
+    assert qt.evaluate_research_substance(
+        "Checked prior decisions. None apply. In the phone test, 3 of 5 people lost their place when switching tabs.",
+        _reminder_brief_4979(),
+    )["has_prior_decision_check"] is True
+
+    # UX-standard evidence is relevant only when the finding itself is about a UX surface.
+    b_hig = _reminder_brief_4979()
+    b_hig["research_and_contradiction_check"] = (
+        "No prior tab decision applies. Apple HIG requires 44px touch targets; in the audit "
+        "3 of 5 users hit the wrong control."
+    )
+    assert qt.evaluate_research_substance(
+        b_hig["research_and_contradiction_check"], b_hig
+    )["has_relevant_evidence"] is True
+    b_hig_bad = _reminder_brief_4979()
+    b_hig_bad["research_and_contradiction_check"] = (
+        "No prior tab decision applies. Apple HIG requires 44px touch targets; in the warehouse "
+        "audit 9 of 12 printers ran out of toner during the December holiday shift."
+    )
+    assert qt.evaluate_research_substance(
+        b_hig_bad["research_and_contradiction_check"], b_hig_bad
+    )["has_relevant_evidence"] is False
