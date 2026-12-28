@@ -272,7 +272,10 @@ case "$cmd" in
             # path production never takes. This fixture is now byte-shaped like the real read.
             printf '%s\x1f%s\x1f%s\x1f%s\x1f%s\n' "${FIXTURE_URL:-}" "$(cat "$TMP/head")" \
               "${FIXTURE_TITLE:-fixture title}" "${FIXTURE_STATE:-OPEN}" "${FIXTURE_BASE:-main}" ;;
-          body) [ "${FIXTURE_READ_FAIL:-}" = "body" ] && { echo "HTTP 503" >&2; exit 1; }
+          body) if [ "${FIXTURE_READ_FAIL:-}" = "body" ] ||
+                   { [ "${FIXTURE_READ_FAIL:-}" = "body-after-record" ] && [ -f "$TMP/record-argv.txt" ]; }; then
+                  echo "HTTP 503" >&2; exit 1
+                fi
                 cat "$TMP/body.md" 2>/dev/null || printf '%s\n' "${FIXTURE_BODY:-fixture body}"
                 exit 0 ;;
           closingIssuesReferences)
@@ -4075,7 +4078,8 @@ ck $rc "  …and the marker block is not republished inside it either (the artif
 # answer. Driven with an AGENT_INFRA_PATH pointing at a fake tree that answers the section verbatim
 # and the predicate with nothing.
 reset
-FG="$TMP/fakegate"; mkdir -p "$FG/scripts/orchestrator-harness"
+FG="$TMP/fakegate"; mkdir -p "$FG/scripts/orchestrator-harness" "$FG/scripts/lib"
+cp "$ROOT/scripts/lib/closure-proof.py" "$FG/scripts/lib/closure-proof.py"
 bash "$GATE_SH" --mutation-section > "$TMP/mutsec.txt" 2>/dev/null
 {
   printf '#!/usr/bin/env bash\n'
@@ -5471,7 +5475,7 @@ err_not_has "--evidence comment:"; ck $? "(10) …and it does NOT print the live
 # and the seam then fell through to a full review of a head that already carries a valid, diff-identical
 # record — the exact money #4255 exists to stop spending.
 reset; FIXTURE_CC_TOKEN=carry-patch; FIXTURE_CC_RC=6; FIXTURE_CC_LIVE="$CARRY_LIVE"
-FIXTURE_LIVE_HEAD_AT_RECORD="$HEAD_FIXTURE"; seed_stale_record; FIXTURE_READ_FAIL=body
+FIXTURE_LIVE_HEAD_AT_RECORD="$HEAD_FIXTURE"; seed_stale_record; FIXTURE_READ_FAIL=body-after-record
 printf 'CLEAN\n' > "$TMP/reviewer-out"
 run "$SRC" 2284
 [ "$(rc_of)" = "12" ]; ck $? "(10b) a FAILED body read after the re-record => exit 12, a RETRY refusal (rc=$(rc_of))"
