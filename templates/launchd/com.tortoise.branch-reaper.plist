@@ -36,12 +36,16 @@
          checkout inference has nothing to resolve. The repo argument is the seam that
          tells it which checkout to sweep.
 
-         SHIPS IN DRY-RUN. The argument list below carries the scope flag but NO
-         execute flag, so the pass classifies and reports and deletes nothing.
-         Arming it is a deliberate, per-machine operator decision: add the
-         reaper's execute flag HERE and re-run scripts/install-launchd.sh.
-         Removing nothing is NOT arming — with no execute flag the reaper
-         dry-runs, which is the shipped state.
+         SHIPS IN DRY-RUN. The mode argument appended after local below is
+         RENDERED by scripts/install-launchd.sh from a dated arming record at
+         ~/.pi/agent/state/branch-reaper.armed: no record (or a half-written
+         record) renders dry-run, so the pass classifies and reports and deletes
+         nothing. Arming is a deliberate, per-machine operator step via the
+         installer's arm verb for branch-reaper (see install-launchd.sh help for
+         exact flags), which verifies both the farmed reaper script and shared
+         launcher exist, parses the reaper, writes the dated record, and
+         re-renders the installed plist. The disarm verb removes the record and
+         returns the unit to dry-run. No ambient env var can arm it.
 
          The repo argument is {{TORTOISE_REPO}}. A machine without a tortoise
          checkout leaves that placeholder unresolved, and install-launchd.sh
@@ -72,6 +76,7 @@
         <string>{{TORTOISE_REPO}}</string>
         <string>--scope</string>
         <string>local</string>
+        <string>{{BRANCH_REAPER_MODE}}</string>
     </array>
     <key>EnvironmentVariables</key>
     <dict>

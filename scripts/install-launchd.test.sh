@@ -3887,6 +3887,157 @@ assert_contains "$OUT" "launchctl bootout" "§18 ... with the exact command that
 rm -f "$STRAY_HOME/Library/LaunchAgents/com.eldato.hand-installed.plist"
 rm -f "$STRAY_HOME/Library/LaunchAgents/com.eldato.orchestrator-loop.plist"
 
+echo ""
+echo "── 19. task-session-prune / cache-reap / branch-reaper arming round trips (#1678/#1863) ──"
+A19_HOME="$T/home-arm19"; mkfakehome "$A19_HOME"
+mkdir -p "$A19_HOME/tortoise/.venv/bin" "$A19_HOME/tortoise/.git"
+mkstub "$A19_HOME/tortoise/.venv/bin/python"
+touch "$A19_HOME/.pi/agent/scripts/pi-reap-worktrees-launchd.py" "$A19_HOME/.pi/agent/scripts/cleanup-stale-branches.sh"
+TSP_ARM="$A19_HOME/.pi/agent/state/pi-task-session-prune.armed"
+CR_ARM="$A19_HOME/.pi/agent/state/pi-cache-reap.armed"
+BR_ARM="$A19_HOME/.pi/agent/state/branch-reaper.armed"
+TSP_PLIST="$A19_HOME/Library/LaunchAgents/com.eldato.pi-task-session-prune.plist"
+CR_PLIST="$A19_HOME/Library/LaunchAgents/com.eldato.pi-cache-reap.plist"
+BR_PLIST="$A19_HOME/Library/LaunchAgents/com.tortoise.branch-reaper.plist"
+run_arm19() {
+    (
+        export HOME="$A19_HOME"
+        export PATH="$T/bin:$PATH"
+        export FAKE_LAUNCHCTL_LOG="$LOG"
+        export TEMPLATES_DIR="$TEMPLATES"
+        export AGENTS_DIR="$A19_HOME/Library/LaunchAgents"
+        export SWARM_ROOT="$A19_HOME/swarm"
+        export PYTHON_BIN="$A19_HOME/swarm/.venv/bin/python"
+        export TORTOISE_REPO="$A19_HOME/tortoise"
+        export TASK_SESSION_PRUNE_ARM_FILE="$TSP_ARM"
+        export CACHE_REAP_ARM_FILE="$CR_ARM"
+        export BRANCH_REAPER_ARM_FILE="$BR_ARM"
+        export ELDATO_ALLOW_TEST_HOME=1
+        bash "$INSTALLER" "$@"
+    )
+}
+tsp_val() { grep -A1 'TASK_SESSION_PRUNE_DRY_RUN' "$TSP_PLIST" | tail -1 | sed -e 's/.*<string>//' -e 's|</string>.*||'; }
+cr_has()  { grep -qF "<string>$1</string>" "$CR_PLIST"; }
+br_has()  { grep -qF "<string>$1</string>" "$BR_PLIST"; }
+
+# Templates keep their placeholders (never literals).
+assert_contains "$(cat "$TEMPLATES/com.eldato.pi-task-session-prune.plist")" "{{TASK_SESSION_PRUNE_MODE}}" "§19 task-session-prune template keeps placeholder"
+assert_contains "$(cat "$TEMPLATES/com.eldato.pi-cache-reap.plist")" "{{CACHE_REAP_MODE}}" "§19 cache-reap template keeps placeholder"
+assert_contains "$(cat "$TEMPLATES/com.tortoise.branch-reaper.plist")" "{{BRANCH_REAPER_MODE}}" "§19 branch-reaper template keeps placeholder"
+
+# Default disarmed install.
+set +e; run_arm19 >/dev/null 2>&1; RC=$?; set -e
+assert_eq "$RC" "0" "§19 fresh unarmed install exits 0"
+assert_eq "$(tsp_val)" "1" "§19 task-session-prune defaults to dry-run (1)"
+cr_has "--dry-run" && ! cr_has "--apply" && ok "§19 cache-reap defaults to --dry-run" || bad "§19 cache-reap defaults to --dry-run"
+br_has "--dry-run" && ! br_has "--execute" && ok "§19 branch-reaper defaults to --dry-run" || bad "§19 branch-reaper defaults to --dry-run"
+
+# Missing-farm refusals write no arming records.
+NF19="$T/home-nofarm19"; mkdir -p "$NF19/Library/LaunchAgents" "$NF19/.pi/agent/state"
+for pair in \
+    "--arm-task-session-prune:pi-task-session-prune.armed" \
+    "--arm-cache-reap:pi-cache-reap.armed" \
+    "--arm-branch-reaper:branch-reaper.armed"; do
+    verb="${pair%%:*}"; rec="${pair##*:}"
+    set +e
+    OUT="$(HOME="$NF19" PATH="$T/bin:$PATH" FAKE_LAUNCHCTL_LOG="$LOG" TEMPLATES_DIR="$TEMPLATES" \
+        AGENTS_DIR="$NF19/Library/LaunchAgents" ELDATO_ALLOW_TEST_HOME=1 \
+        TASK_SESSION_PRUNE_ARM_FILE="$NF19/.pi/agent/state/pi-task-session-prune.armed" \
+        CACHE_REAP_ARM_FILE="$NF19/.pi/agent/state/pi-cache-reap.armed" \
+        BRANCH_REAPER_ARM_FILE="$NF19/.pi/agent/state/branch-reaper.armed" \
+        bash "$INSTALLER" "$verb" 2>&1)"
+    RC=$?
+    set -e
+    assert_eq "$RC" "1" "§19 $verb refuses missing farmed script"
+    [ ! -f "$NF19/.pi/agent/state/$rec" ] && ok "§19 $verb wrote no record on missing farm" || bad "§19 $verb wrote record on missing farm"
+done
+
+# Missing companion launcher refusal for branch-reaper.
+NL19="$T/home-nolauncher19"; mkfakehome "$NL19"
+touch "$NL19/.pi/agent/scripts/cleanup-stale-branches.sh"
+rm -f "$NL19/.pi/agent/scripts/pi-reap-worktrees-launchd.py"
+set +e
+OUT="$(HOME="$NL19" PATH="$T/bin:$PATH" FAKE_LAUNCHCTL_LOG="$LOG" TEMPLATES_DIR="$TEMPLATES" \
+    AGENTS_DIR="$NL19/Library/LaunchAgents" ELDATO_ALLOW_TEST_HOME=1 \
+    BRANCH_REAPER_ARM_FILE="$NL19/.pi/agent/state/branch-reaper.armed" \
+    bash "$INSTALLER" --arm-branch-reaper 2>&1)"
+RC=$?
+set -e
+assert_eq "$RC" "1" "§19 --arm-branch-reaper refuses missing shared launcher"
+[ ! -f "$NL19/.pi/agent/state/branch-reaper.armed" ] && ok "§19 ... and wrote no record" || bad "§19 ... and wrote no record"
+
+# Unparseable-farm refusals write no arming records.
+BP19="$T/home-badparse19"; mkfakehome "$BP19"
+for pair in \
+    "--arm-task-session-prune:pi-task-session-prune.sh:pi-task-session-prune.armed" \
+    "--arm-cache-reap:pi-cache-reap.sh:pi-cache-reap.armed" \
+    "--arm-branch-reaper:cleanup-stale-branches.sh:branch-reaper.armed"; do
+    verb="${pair%%:*}"; rest="${pair#*:}"; scr="${rest%%:*}"; rec="${rest##*:}"
+    printf 'if then fi (((\n' > "$BP19/.pi/agent/scripts/$scr"
+    touch "$BP19/.pi/agent/scripts/pi-reap-worktrees-launchd.py"
+    set +e
+    OUT="$(HOME="$BP19" PATH="$T/bin:$PATH" FAKE_LAUNCHCTL_LOG="$LOG" TEMPLATES_DIR="$TEMPLATES" \
+        AGENTS_DIR="$BP19/Library/LaunchAgents" ELDATO_ALLOW_TEST_HOME=1 \
+        TASK_SESSION_PRUNE_ARM_FILE="$BP19/.pi/agent/state/pi-task-session-prune.armed" \
+        CACHE_REAP_ARM_FILE="$BP19/.pi/agent/state/pi-cache-reap.armed" \
+        BRANCH_REAPER_ARM_FILE="$BP19/.pi/agent/state/branch-reaper.armed" \
+        bash "$INSTALLER" "$verb" 2>&1)"
+    RC=$?
+    set -e
+    assert_eq "$RC" "1" "§19 $verb refuses unparseable $scr"
+    assert_contains "$OUT" "does not parse" "§19 $verb names the parse failure"
+    [ ! -f "$BP19/.pi/agent/state/$rec" ] && ok "§19 $verb wrote no record on parse failure" || bad "§19 $verb wrote record on parse failure"
+done
+
+# Arm round trip + dated records + status + half-written fail-closed + ambient env refusal + disarm.
+set +e; OUT="$(run_arm19 --arm-task-session-prune --reason '§19 tsp' 2>&1)"; RC=$?; set -e
+assert_eq "$RC" "0" "§19 --arm-task-session-prune exits 0"
+assert_contains "$(cat "$TSP_ARM" 2>/dev/null || echo MISSING)" "armed-date=" "§19 tsp record dated"
+assert_eq "$(tsp_val)" "0" "§19 tsp renders 0 when armed"
+
+set +e; OUT="$(run_arm19 --arm-cache-reap --reason '§19 cr' 2>&1)"; RC=$?; set -e
+assert_eq "$RC" "0" "§19 --arm-cache-reap exits 0"
+assert_contains "$(cat "$CR_ARM" 2>/dev/null || echo MISSING)" "armed-date=" "§19 cr record dated"
+cr_has "--apply" && ! cr_has "--dry-run" && ok "§19 cr renders --apply when armed" || bad "§19 cr renders --apply when armed"
+
+set +e; OUT="$(run_arm19 --arm-branch-reaper --reason '§19 br' 2>&1)"; RC=$?; set -e
+assert_eq "$RC" "0" "§19 --arm-branch-reaper exits 0"
+assert_contains "$(cat "$BR_ARM" 2>/dev/null || echo MISSING)" "armed-date=" "§19 br record dated"
+br_has "--execute" && ! br_has "--dry-run" && ok "§19 br renders --execute when armed" || bad "§19 br renders --execute when armed"
+
+ST19="$(run_arm19 --status 2>&1 || true)"
+assert_contains "$ST19" "task-session-prune: ARMED" "§19 --status reports task-session-prune ARMED"
+assert_contains "$ST19" "cache-reap: ARMED" "§19 --status reports cache-reap ARMED"
+assert_contains "$ST19" "branch-reaper: ARMED" "§19 --status reports branch-reaper ARMED"
+
+# Half-written records fail closed to disarmed.
+for f in "$TSP_ARM" "$CR_ARM" "$BR_ARM"; do printf 'armed-by=someone\n' > "$f"; done
+set +e; run_arm19 >/dev/null 2>&1; RC=$?; set -e
+assert_eq "$RC" "0" "§19 half-written records still install"
+assert_eq "$(tsp_val)" "1" "§19 half-written tsp record renders 1"
+cr_has "--dry-run" && ! cr_has "--apply" && ok "§19 half-written cr record renders --dry-run" || bad "§19 half-written cr record renders --dry-run"
+br_has "--dry-run" && ! br_has "--execute" && ok "§19 half-written br record renders --dry-run" || bad "§19 half-written br record renders --dry-run"
+
+# Disarm removes records and reverts units.
+for verb in --disarm-task-session-prune --disarm-cache-reap --disarm-branch-reaper; do
+    set +e; run_arm19 "$verb" >/dev/null 2>&1; RC=$?; set -e
+    assert_eq "$RC" "0" "§19 $verb exits 0"
+done
+for f in "$TSP_ARM" "$CR_ARM" "$BR_ARM"; do
+    [ ! -f "$f" ] && ok "§19 $(basename "$f") removed on disarm" || bad "§19 $(basename "$f") still present"
+done
+
+# Ambient env vars cannot arm any of the three.
+TASK_SESSION_PRUNE_MODE=0 CACHE_REAP_MODE=--apply BRANCH_REAPER_MODE=--execute run_arm19 >/dev/null 2>&1
+assert_eq "$(tsp_val)" "1" "§19 ambient TASK_SESSION_PRUNE_MODE=0 cannot arm"
+cr_has "--dry-run" && ! cr_has "--apply" && ok "§19 ambient CACHE_REAP_MODE=--apply cannot arm" || bad "§19 ambient CACHE_REAP_MODE=--apply cannot arm"
+br_has "--dry-run" && ! br_has "--execute" && ok "§19 ambient BRANCH_REAPER_MODE=--execute cannot arm" || bad "§19 ambient BRANCH_REAPER_MODE=--execute cannot arm"
+
+ST19D="$(run_arm19 --status 2>&1 || true)"
+assert_contains "$ST19D" "task-session-prune: DISARMED" "§19 --status reports task-session-prune DISARMED"
+assert_contains "$ST19D" "cache-reap: DISARMED" "§19 --status reports cache-reap DISARMED"
+assert_contains "$ST19D" "branch-reaper: DISARMED" "§19 --status reports branch-reaper DISARMED"
+
 
 echo "  PASS=$PASS FAIL=$FAIL"
 [ "$FAIL" -eq 0 ] || { echo "  ❌ FAILURES — fix and re-run"; exit 1; }

@@ -92,6 +92,31 @@
 #                                    then reinstalls. Ships DISARMED — #1142.
 #   install-launchd.sh --disarm-orphan-reaper
 #                                    reverse it: the job goes back to dry-run
+#   install-launchd.sh --arm-task-session-prune [--reason TEXT]
+#                                    ARM the task-session prune on THIS box:
+#                                    writes the dated record that renders
+#                                    TASK_SESSION_PRUNE_DRY_RUN=0, refuses
+#                                    unless the farmed script exists and parses,
+#                                    then reinstalls. Ships DISARMED (#783/#1678).
+#   install-launchd.sh --disarm-task-session-prune
+#                                    reverse it: the job goes back to dry-run
+#   install-launchd.sh --arm-cache-reap [--reason TEXT]
+#                                    ARM the global cache reaper on THIS box:
+#                                    writes the dated record that renders
+#                                    --apply, refuses unless the farmed script
+#                                    exists and parses, then reinstalls. Ships
+#                                    DISARMED (#1987/#1678).
+#   install-launchd.sh --disarm-cache-reap
+#                                    reverse it: the job goes back to --dry-run
+#   install-launchd.sh --arm-branch-reaper [--reason TEXT]
+#                                    ARM the local branch reaper on THIS box:
+#                                    writes the dated record that renders
+#                                    --execute, refuses unless the farmed reaper
+#                                    and shared launcher exist and the reaper
+#                                    parses, then reinstalls. Ships DISARMED
+#                                    (#1787/#1678).
+#   install-launchd.sh --disarm-branch-reaper
+#                                    reverse it: the job goes back to --dry-run
 #   install-launchd.sh --help
 #
 # Env overrides (also used by install-launchd.test.sh):
@@ -101,6 +126,12 @@
 #                   $HOME/.pi/agent/state/worktree-hygiene.armed)
 #   REAP_ORPHAN_ARM_FILE        the arming record (default:
 #                   $HOME/.pi/agent/state/pi-reap-orphans.armed)
+#   TASK_SESSION_PRUNE_ARM_FILE the arming record (default:
+#                   $HOME/.pi/agent/state/pi-task-session-prune.armed)
+#   CACHE_REAP_ARM_FILE         the arming record (default:
+#                   $HOME/.pi/agent/state/pi-cache-reap.armed)
+#   BRANCH_REAPER_ARM_FILE      the arming record (default:
+#                   $HOME/.pi/agent/state/branch-reaper.armed)
 #   ELDATO_ALLOW_TEST_HOME   permit launchd management when $HOME is not the
 #                            real user home (tests ONLY — requires a launchctl
 #                            shim on PATH so nothing reaches the real domain)
@@ -161,6 +192,9 @@ PLIST_PLACEHOLDERS=(
     PI_BIN_DIR
     WORKTREE_HYGIENE_MODE
     REAP_ORPHAN_MODE
+    TASK_SESSION_PRUNE_MODE
+    CACHE_REAP_MODE
+    BRANCH_REAPER_MODE
     AI_DRAINER_O
     AI_DRAINER_STATE
     AI_MULTI_REPO_SLUG
@@ -213,6 +247,9 @@ resolve_env() {
     # --status and the installed unit both say plainly whether this box deletes.
     WORKTREE_HYGIENE_MODE="$(wt_hygiene_mode)"
     REAP_ORPHAN_MODE="$(reap_orphan_mode)"
+    TASK_SESSION_PRUNE_MODE="$(task_session_prune_mode)"
+    CACHE_REAP_MODE="$(cache_reap_mode)"
+    BRANCH_REAPER_MODE="$(branch_reaper_mode)"
     # ⛔ ENV-ONLY, NO DEFAULTS, like {{SWARM_ROOT}} above — and here the reason is stronger than
     # "which host has the canary": `install-launchd.sh` with no arguments installs EVERY template in
     # templates/launchd/, and pi-bootstrap/setup.sh runs exactly that on every Darwin box. A default
@@ -492,6 +529,115 @@ disarm_orphan_reaper() {
         echo "  orphan-reaper: not armed (no $REAP_ORPHAN_ARM_FILE)"
     fi
     return 0
+}
+
+# ── remaining deletion-reaper ARMING (#1678/#1863 parity) ──────────────────
+#
+# Same dated-record contract as worktree-hygiene and orphan-reaper above:
+#   * templates ship their {{..._MODE}} placeholder, never a literal armed value;
+#   * only a record carrying BOTH `armed-by=` and `armed-date=` renders armed;
+#   * no ambient env var can arm any of the three jobs;
+#   * arming refuses a box whose farmed target script(s) are absent or fail
+#     `bash -n`, writing no record.
+TASK_SESSION_PRUNE_ARM_FILE="${TASK_SESSION_PRUNE_ARM_FILE:-$HOME/.pi/agent/state/pi-task-session-prune.armed}"
+CACHE_REAP_ARM_FILE="${CACHE_REAP_ARM_FILE:-$HOME/.pi/agent/state/pi-cache-reap.armed}"
+BRANCH_REAPER_ARM_FILE="${BRANCH_REAPER_ARM_FILE:-$HOME/.pi/agent/state/branch-reaper.armed}"
+
+_arm_record_is_valid() { # $1 = arm file path
+    [ -f "$1" ] \
+        && grep -q '^armed-by=.' "$1" 2>/dev/null \
+        && grep -q '^armed-date=.' "$1" 2>/dev/null
+}
+
+_arm_farmed_reaper() { # $1 = label, $2 = arm file, $3 = farmed bash script, $4 = optional companion file (or ""), $5 = armed effect, $6 = reason
+    local label="$1" arm_file="$2" farmed="$3" companion="$4" effect="$5" reason="${6:-}"
+    if [ -f "$arm_file" ]; then
+        echo "  $label: ALREADY ARMED — $(sed -n 's/^armed-date=/since /p' "$arm_file" | head -1)"
+        echo "    record: $arm_file (not re-dated: the date is the audit datum)"
+        return 0
+    fi
+    if [ ! -f "$farmed" ]; then
+        echo "ERROR: refusing to arm $label: the farmed copy the job execs is absent" >&2
+        echo "       ($farmed). Run pi-bootstrap/setup.sh first — arming a unit whose" >&2
+        echo "       target does not exist produces a job launchd cannot start." >&2
+        return 1
+    fi
+    if [ -n "$companion" ] && [ ! -f "$companion" ]; then
+        echo "ERROR: refusing to arm $label: the farmed launcher the job execs is absent" >&2
+        echo "       ($companion). Run pi-bootstrap/setup.sh first — arming a unit whose" >&2
+        echo "       launcher does not exist produces a job launchd cannot start." >&2
+        return 1
+    fi
+    if ! bash -n "$farmed" 2>/dev/null; then
+        echo "ERROR: refusing to arm $label: $farmed does not parse (bash -n)." >&2
+        echo "       An armed pass would fail on every run and delete nothing." >&2
+        return 1
+    fi
+    mkdir -p "$(dirname "$arm_file")" 2>/dev/null || {
+        echo "ERROR: cannot create $(dirname "$arm_file") — refusing to arm" >&2; return 1; }
+    {
+        printf 'armed-by=%s\n' "$(id -un 2>/dev/null || printf 'unknown')"
+        printf 'armed-date=%s\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ' 2>/dev/null || date)"
+        printf 'armed-host=%s\n' "$(hostname 2>/dev/null || printf 'unknown')"
+        printf 'repo=%s\n' "${TORTOISE_REPO:-<unset>}"
+        printf 'reason=%s\n' "${reason:-<none given>}"
+    } > "$arm_file" || {
+        echo "ERROR: cannot write $arm_file — refusing to arm" >&2; rm -f "$arm_file"; return 1; }
+    echo "  $label: ARMED ($arm_file) — $effect"
+    return 0
+}
+
+_disarm_farmed_reaper() { # $1 = label, $2 = arm file, $3 = disarmed effect
+    local label="$1" arm_file="$2" effect="$3"
+    if [ -f "$arm_file" ]; then
+        echo "  $label: disarming — the record being removed:"
+        sed 's/^/    /' "$arm_file"
+        rm -f "$arm_file" || {
+            echo "ERROR: cannot remove $arm_file — the job is STILL ARMED" >&2; return 1; }
+        echo "  $label: DISARMED — $effect"
+    else
+        echo "  $label: not armed (no $arm_file)"
+    fi
+    return 0
+}
+
+task_session_prune_mode() {
+    if _arm_record_is_valid "$TASK_SESSION_PRUNE_ARM_FILE"; then printf '%s' '0'; else printf '%s' '1'; fi
+}
+cache_reap_mode() {
+    if _arm_record_is_valid "$CACHE_REAP_ARM_FILE"; then printf '%s' '--apply'; else printf '%s' '--dry-run'; fi
+}
+branch_reaper_mode() {
+    if _arm_record_is_valid "$BRANCH_REAPER_ARM_FILE"; then printf '%s' '--execute'; else printf '%s' '--dry-run'; fi
+}
+
+arm_task_session_prune() {
+    _arm_farmed_reaper "task-session-prune" "$TASK_SESSION_PRUNE_ARM_FILE" \
+        "$HOME/.pi/agent/scripts/pi-task-session-prune.sh" "" \
+        "every hourly pass now prunes expired transcripts" "${1:-}"
+}
+disarm_task_session_prune() {
+    _disarm_farmed_reaper "task-session-prune" "$TASK_SESSION_PRUNE_ARM_FILE" \
+        "every hourly pass goes back to dry-run"
+}
+arm_cache_reap() {
+    _arm_farmed_reaper "cache-reap" "$CACHE_REAP_ARM_FILE" \
+        "$HOME/.pi/agent/scripts/pi-cache-reap.sh" "" \
+        "every hourly pass now evicts over-bound caches" "${1:-}"
+}
+disarm_cache_reap() {
+    _disarm_farmed_reaper "cache-reap" "$CACHE_REAP_ARM_FILE" \
+        "every hourly pass goes back to --dry-run"
+}
+arm_branch_reaper() {
+    _arm_farmed_reaper "branch-reaper" "$BRANCH_REAPER_ARM_FILE" \
+        "$HOME/.pi/agent/scripts/cleanup-stale-branches.sh" \
+        "$HOME/.pi/agent/scripts/pi-reap-worktrees-launchd.py" \
+        "every daily pass now deletes stale local branches" "${1:-}"
+}
+disarm_branch_reaper() {
+    _disarm_farmed_reaper "branch-reaper" "$BRANCH_REAPER_ARM_FILE" \
+        "every daily pass goes back to --dry-run"
 }
 
 render() {
@@ -2539,6 +2685,21 @@ if [ "${1:-}" = "--status" ]; then
     else
         echo "     orphan-reaper: DISARMED (report-only; arm with --arm-orphan-reaper)"
     fi
+    if [ "$TASK_SESSION_PRUNE_MODE" = '0' ]; then
+        echo "     task-session-prune: ARMED ($TASK_SESSION_PRUNE_ARM_FILE) — hourly passes PRUNE"
+    else
+        echo "     task-session-prune: DISARMED (dry-run; arm with --arm-task-session-prune)"
+    fi
+    if [ "$CACHE_REAP_MODE" = '--apply' ]; then
+        echo "     cache-reap: ARMED ($CACHE_REAP_ARM_FILE) — hourly passes EVICT"
+    else
+        echo "     cache-reap: DISARMED (dry-run; arm with --arm-cache-reap)"
+    fi
+    if [ "$BRANCH_REAPER_MODE" = '--execute' ]; then
+        echo "     branch-reaper: ARMED ($BRANCH_REAPER_ARM_FILE) — daily passes DELETE"
+    else
+        echo "     branch-reaper: DISARMED (dry-run; arm with --arm-branch-reaper)"
+    fi
     exit "$status_rc"
 fi
 
@@ -2584,8 +2745,62 @@ if [ $# -gt 0 ]; then
             disarm_orphan_reaper || exit 1
             REAP_ORPHAN_MODE="$(reap_orphan_mode)"
             ;;
+        --arm-task-session-prune)
+            shift
+            arm_reason=""
+            if [ "${1:-}" = "--reason" ]; then arm_reason="${2:-}"; shift 2 || true; fi
+            if [ $# -gt 0 ]; then
+                echo "ERROR: unknown argument: $1 (use --arm-task-session-prune [--reason TEXT])" >&2; exit 2
+            fi
+            arm_task_session_prune "$arm_reason" || exit 1
+            TASK_SESSION_PRUNE_MODE="$(task_session_prune_mode)"
+            ;;
+        --disarm-task-session-prune)
+            shift
+            if [ $# -gt 0 ]; then
+                echo "ERROR: unknown argument: $1 (use --disarm-task-session-prune)" >&2; exit 2
+            fi
+            disarm_task_session_prune || exit 1
+            TASK_SESSION_PRUNE_MODE="$(task_session_prune_mode)"
+            ;;
+        --arm-cache-reap)
+            shift
+            arm_reason=""
+            if [ "${1:-}" = "--reason" ]; then arm_reason="${2:-}"; shift 2 || true; fi
+            if [ $# -gt 0 ]; then
+                echo "ERROR: unknown argument: $1 (use --arm-cache-reap [--reason TEXT])" >&2; exit 2
+            fi
+            arm_cache_reap "$arm_reason" || exit 1
+            CACHE_REAP_MODE="$(cache_reap_mode)"
+            ;;
+        --disarm-cache-reap)
+            shift
+            if [ $# -gt 0 ]; then
+                echo "ERROR: unknown argument: $1 (use --disarm-cache-reap)" >&2; exit 2
+            fi
+            disarm_cache_reap || exit 1
+            CACHE_REAP_MODE="$(cache_reap_mode)"
+            ;;
+        --arm-branch-reaper)
+            shift
+            arm_reason=""
+            if [ "${1:-}" = "--reason" ]; then arm_reason="${2:-}"; shift 2 || true; fi
+            if [ $# -gt 0 ]; then
+                echo "ERROR: unknown argument: $1 (use --arm-branch-reaper [--reason TEXT])" >&2; exit 2
+            fi
+            arm_branch_reaper "$arm_reason" || exit 1
+            BRANCH_REAPER_MODE="$(branch_reaper_mode)"
+            ;;
+        --disarm-branch-reaper)
+            shift
+            if [ $# -gt 0 ]; then
+                echo "ERROR: unknown argument: $1 (use --disarm-branch-reaper)" >&2; exit 2
+            fi
+            disarm_branch_reaper || exit 1
+            BRANCH_REAPER_MODE="$(branch_reaper_mode)"
+            ;;
         *)
-            echo "ERROR: unknown argument: $1 (use --status, --uninstall, --arm-worktree-hygiene, --disarm-worktree-hygiene, --arm-orphan-reaper, --disarm-orphan-reaper, or nothing)" >&2
+            echo "ERROR: unknown argument: $1 (use --status, --uninstall, --arm-worktree-hygiene, --disarm-worktree-hygiene, --arm-orphan-reaper, --disarm-orphan-reaper, --arm-task-session-prune, --disarm-task-session-prune, --arm-cache-reap, --disarm-cache-reap, --arm-branch-reaper, --disarm-branch-reaper, or nothing)" >&2
             exit 2 ;;
     esac
 fi

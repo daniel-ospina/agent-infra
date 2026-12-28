@@ -1038,8 +1038,8 @@ assert_contains "$(sed -n 's/^fleet_srcs=(\(.*\))$/\1/p' "$SETUP")" "pi-cache-re
 [ -f "$TEMPLATE" ] && ok "the launchd template exists" || bad "missing $TEMPLATE"
 assert_contains "$(cat "$TEMPLATE" 2>/dev/null)" "{{HOME}}/.pi/agent/scripts/pi-cache-reap.sh" \
     "the plist runs the FARMED script ($HOME/.pi/agent/scripts), not a ~/Documents path"
-assert_contains "$(cat "$TEMPLATE" 2>/dev/null)" "<string>--dry-run</string>" \
-    "the plist ships DRY-RUN, the stance #1678's owner ruling requires"
+assert_contains "$(cat "$TEMPLATE" 2>/dev/null)" "<string>{{CACHE_REAP_MODE}}</string>" \
+    "the plist carries the fail-closed placeholder (renders --dry-run without an arming record, #1678)"
 assert_not_contains "$(cat "$TEMPLATE" 2>/dev/null)" "<string>--apply</string>" \
     "the tracked template ships UNARMED (a gate does not enforce this — #1678 owns that: the installer should refuse to render an armed plist)"
 assert_contains "$(cat "$TEMPLATE" 2>/dev/null)" "#1678" \

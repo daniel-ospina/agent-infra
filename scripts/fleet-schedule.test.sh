@@ -4615,6 +4615,41 @@ grep -qvx 'reap=0' "$MARK19AU" 2>/dev/null \
   || ok "19au ⛔ the child resolved the SAME reaper arming record the parent did (armed, not dry-run)"
 pidAU="$(cat "$T/s19au/loop.pid" 2>/dev/null)"; kill "$pidAU" 2>/dev/null; sleep 1
 
+# 19aw — ⛔ RELATIVE `TASK_SESSION_PRUNE_ARM_FILE` / `CACHE_REAP_ARM_FILE` / `BRANCH_REAPER_ARM_FILE`
+# must reach the `cwd="/"` loop child resolved too (parity with 19am and 19au).
+mkdir -p "$T/bin19aw" "$T/tpl19aw" "$T/relcwd19aw"
+cp "$SCHED" "$T/bin19aw/fleet-schedule.py"
+printf '# none\n' > "$T/tpl19aw/RETIRED"
+printf 'armed-by=test-19aw\narmed-date=2026-12-28\n' > "$T/relcwd19aw/tsp19aw"
+printf 'armed-by=test-19aw\narmed-date=2026-12-28\n' > "$T/relcwd19aw/cr19aw"
+printf 'armed-by=test-19aw\narmed-date=2026-12-28\n' > "$T/relcwd19aw/br19aw"
+MARK19AW="$T/out/marker19aw.log"
+python3 - "$T/tpl19aw" "$MARK19AW" <<'PY19AW'
+import os, plistlib, sys
+d = {"Label": "com.test.reap19aw",
+     "ProgramArguments": ["/bin/sh", "-c",
+                          "echo tsp={{TASK_SESSION_PRUNE_MODE}} cr={{CACHE_REAP_MODE}} br={{BRANCH_REAPER_MODE}} >> %s" % sys.argv[2]],
+     "StartInterval": 2}
+with open(os.path.join(sys.argv[1], "com.test.reap19aw.plist"), "wb") as fh:
+    plistlib.dump(d, fh)
+PY19AW
+out19aw="$(cd "$T/relcwd19aw" && env -u AGENT_INFRA_PATH -u INFRA_ROOT -u CELL_HOME \
+  TASK_SESSION_PRUNE_ARM_FILE=tsp19aw CACHE_REAP_ARM_FILE=cr19aw BRANCH_REAPER_ARM_FILE=br19aw \
+  TEMPLATES_DIR="$T/tpl19aw" FLEET_SCHEDULE_STATE="$T/s19aw" FLEET_SCHEDULE_LOCK_ROOT="$L19/aw" \
+  FLEET_SCHEDULE_TICK=2 python3 "$T/bin19aw/fleet-schedule.py" --start 2>&1)"; rc19aw=$?
+[ "$rc19aw" -eq 0 ] \
+  && ok "19aw --start with RELATIVE tsp/cr/br arming records exits 0" \
+  || bad "19aw --start exited $rc19aw: $out19aw"
+wait19aw=0
+while [ ! -s "$MARK19AW" ] && [ "$wait19aw" -lt 25 ]; do sleep 1; wait19aw=$((wait19aw + 1)); done
+[ -s "$MARK19AW" ] \
+  && ok "19aw the loop child RAN the tsp/cr/br mode job" \
+  || bad "19aw the child never ran the job: $out19aw / $(tail -3 "$T/s19aw/loop.log" 2>/dev/null)"
+grep -qvx 'tsp=0 cr=--apply br=--execute' "$MARK19AW" 2>/dev/null \
+  && bad "19aw the child resolved a DIFFERENT arming record: $(head -3 "$MARK19AW")" \
+  || ok "19aw ⛔ the child resolved all three relative arming records (0 / --apply / --execute)"
+pidAW="$(cat "$T/s19aw/loop.pid" 2>/dev/null)"; kill "$pidAW" 2>/dev/null; sleep 1
+
 # 19av — ⛔ THE THREE ENV-VALUED PATH KNOBS MUST REACH THE CHILD RESOLVED TOO — and the `os.sep`
 # CONDITION on the last two is part of the contract, not an optimisation. `PYTHON_BIN`, `PI_NODE_BIN` and
 # `SWARM_ENV_FILE` are rendered VERBATIM into job argv, and the loop child runs with `cwd="/"`, so a
