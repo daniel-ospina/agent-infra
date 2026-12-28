@@ -1305,7 +1305,7 @@ def _git_fetch_files(root: str, remote: str,
             chunk = indexed[start:start + GIT_FETCH_BATCH_SIZE]
             batch_args = ["fetch", "--no-tags", "--quiet", remote]
             batch_args.extend("+%s:%s" % (ref, dest) for dest, ref, _sha, _path in chunk)
-            rc, _out, _err = _run_git(batch_args, cwd=tmp)
+            rc, _out, err = _run_git(batch_args, cwd=tmp)
             if rc == 0:
                 batched = _git_fetch_verify_batch(tmp, chunk)
                 if batched is not None:
@@ -1314,6 +1314,9 @@ def _git_fetch_files(root: str, remote: str,
                 for dest, ref, sha, path in chunk:
                     _git_fetch_verify_one(tmp, remote, ref, sha, path, dest, results)
                 continue
+            batch_err = (err or b"").decode("utf-8", "replace").strip()[:240]
+            if rc == 127 and "TimeoutExpired" in batch_err:
+                raise _GitOpError("git batch fetch timed out: %s" % batch_err)
             for dest, ref, sha, path in chunk:
                 rc, _out, err = _run_git(["fetch", "--no-tags", "--quiet", remote,
                                           "+%s:%s" % (ref, dest)], cwd=tmp)

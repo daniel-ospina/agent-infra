@@ -1693,7 +1693,7 @@ class OwnerQuestionWatcher:
             payload["abstained"] = True
             payload["reason"] = poll_out.get("reason")
         if log_file:
-            _append_rolling_log(log_file, {
+            log_entry: Dict[str, Any] = {
                 "at": payload["at"],
                 "ok": payload["ok"],
                 "abstained": bool(payload.get("abstained")),
@@ -1704,7 +1704,27 @@ class OwnerQuestionWatcher:
                 "routed": inbox_out.get("routed") or [],
                 "retryable": inbox_out.get("retryable") or [],
                 "inbox_error": inbox_out.get("error"),
-            }, max_bytes=max_log_bytes)
+            }
+            if poll_out.get("abstained"):
+                detail = poll_out.get("detail")
+                if isinstance(detail, dict):
+                    if detail.get("lookup_status") is not None:
+                        log_entry["lookup_status"] = str(detail.get("lookup_status"))[:40]
+                    raw_errs = detail.get("errors")
+                    raw_err = ""
+                    if isinstance(raw_errs, list) and raw_errs:
+                        raw_err = str(raw_errs[0])
+                    elif detail.get("error"):
+                        raw_err = str(detail.get("error"))
+                else:
+                    raw_err = str(detail or "")
+                if raw_err:
+                    raw_err = re.sub(r"(?:https?://\S+|git@\S+)", "<url>", raw_err)
+                    raw_err = re.sub(r"(?i)\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9_]+\b|github_pat_[A-Za-z0-9_]+", "<token>", raw_err)
+                    raw_err = re.sub(r"(?i)\bBearer\s+\S+", "Bearer <token>", raw_err)
+                    raw_err = re.sub(r"\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b", "<id>", raw_err)
+                    log_entry["error_summary"] = " ".join(raw_err.split())[:160]
+            _append_rolling_log(log_file, log_entry, max_bytes=max_log_bytes)
         return payload, rc
 
     def reply(self, receipt_id: str, message: str, *, keep_open: bool = False) -> Tuple[Dict[str, Any], int]:
