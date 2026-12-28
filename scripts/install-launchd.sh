@@ -612,27 +612,48 @@ _rollback_new_arm_record() { # $1 = reason for rollback
 
 _acquire_install_lock() {
     INSTALL_LOCK_DIR="${INSTALL_LAUNCHD_LOCK_DIR:-$AGENTS_DIR/.agent-infra-install-launchd.lock}"
-    local timeout="${INSTALL_LAUNCHD_LOCK_TIMEOUT:-60}" max_tenths waited=0 owner_pid=""
+    RECLAIM_LOCK_DIR="${INSTALL_LOCK_DIR}.reclaim"
+    HOLDING_RECLAIM_LOCK=0
+    INSTALL_LOCK_OWNER="$$-$(date +%s 2>/dev/null || printf 0)-${RANDOM:-0}"
+    local timeout="${INSTALL_LAUNCHD_LOCK_TIMEOUT:-60}" max_tenths waited=0 owner="" owner_pid="" cur_owner="" tmp_owner="" trash=""
     if ! [[ "$timeout" =~ ^[0-9]+$ ]] || [ "$timeout" -lt 1 ]; then timeout=60; fi
     max_tenths=$(( timeout * 10 ))
     mkdir -p "$AGENTS_DIR" 2>/dev/null || {
         echo "ERROR: cannot create $AGENTS_DIR — refusing concurrent mutation" >&2
         return 1
     }
+    trap '_release_install_lock' EXIT
     while true; do
         if mkdir "$INSTALL_LOCK_DIR" 2>/dev/null; then
-            printf '%s\n' "$$" > "$INSTALL_LOCK_DIR/pid" 2>/dev/null || {
-                rm -rf "$INSTALL_LOCK_DIR"
-                echo "ERROR: cannot record pid in $INSTALL_LOCK_DIR" >&2
+            tmp_owner="$INSTALL_LOCK_DIR/.owner.$$"
+            if ! printf '%s\n' "$INSTALL_LOCK_OWNER" > "$tmp_owner" 2>/dev/null \
+                || ! mv -f "$tmp_owner" "$INSTALL_LOCK_DIR/owner" 2>/dev/null; then
+                rm -f "$tmp_owner" 2>/dev/null || true
+                trash="${INSTALL_LOCK_DIR}.rel.$$"
+                mv "$INSTALL_LOCK_DIR" "$trash" 2>/dev/null && rm -rf "$trash" 2>/dev/null || true
+                echo "ERROR: cannot record owner in $INSTALL_LOCK_DIR" >&2
                 return 1
-            }
-            trap '_release_install_lock' EXIT
+            fi
             return 0
         fi
-        owner_pid="$(cat "$INSTALL_LOCK_DIR/pid" 2>/dev/null || true)"
-        if [[ "$owner_pid" =~ ^[0-9]+$ ]] && ! kill -0 "$owner_pid" 2>/dev/null; then
-            rm -rf "$INSTALL_LOCK_DIR" 2>/dev/null || true
-            continue
+        owner="$(cat "$INSTALL_LOCK_DIR/owner" 2>/dev/null || true)"
+        owner_pid="${owner%%-*}"
+        if [ -n "$owner" ] && [[ "$owner_pid" =~ ^[0-9]+$ ]] && ! kill -0 "$owner_pid" 2>/dev/null; then
+            # Serialize stale-lock reclamation and verify the exact same dead lock token before
+            # moving it aside, so two contenders cannot race to delete a newly acquired lock.
+            if mkdir "$RECLAIM_LOCK_DIR" 2>/dev/null; then
+                HOLDING_RECLAIM_LOCK=1
+                cur_owner="$(cat "$INSTALL_LOCK_DIR/owner" 2>/dev/null || true)"
+                if [ "$cur_owner" = "$owner" ] && ! kill -0 "$owner_pid" 2>/dev/null; then
+                    trash="${INSTALL_LOCK_DIR}.dead.$$.${RANDOM:-0}"
+                    if mv "$INSTALL_LOCK_DIR" "$trash" 2>/dev/null; then
+                        rm -rf "$trash" 2>/dev/null || true
+                    fi
+                fi
+                rmdir "$RECLAIM_LOCK_DIR" 2>/dev/null || true
+                HOLDING_RECLAIM_LOCK=0
+                continue
+            fi
         fi
         if [ "$waited" -ge "$max_tenths" ]; then
             echo "ERROR: another install-launchd.sh (pid ${owner_pid:-unknown}) holds $INSTALL_LOCK_DIR after ${timeout}s — refusing concurrent mutation" >&2
@@ -644,9 +665,18 @@ _acquire_install_lock() {
 }
 
 _release_install_lock() {
+    if [ "${HOLDING_RECLAIM_LOCK:-0}" = "1" ] && [ -n "${RECLAIM_LOCK_DIR:-}" ]; then
+        rmdir "$RECLAIM_LOCK_DIR" 2>/dev/null || true
+        HOLDING_RECLAIM_LOCK=0
+    fi
     [ -n "${INSTALL_LOCK_DIR:-}" ] || return 0
-    if [ -d "$INSTALL_LOCK_DIR" ] && [ "$(cat "$INSTALL_LOCK_DIR/pid" 2>/dev/null || true)" = "$$" ]; then
-        rm -rf "$INSTALL_LOCK_DIR" 2>/dev/null || true
+    if [ -d "$INSTALL_LOCK_DIR" ] \
+        && [ -n "${INSTALL_LOCK_OWNER:-}" ] \
+        && [ "$(cat "$INSTALL_LOCK_DIR/owner" 2>/dev/null || true)" = "$INSTALL_LOCK_OWNER" ]; then
+        local trash="${INSTALL_LOCK_DIR}.rel.$$"
+        if mv "$INSTALL_LOCK_DIR" "$trash" 2>/dev/null; then
+            rm -rf "$trash" 2>/dev/null || true
+        fi
     fi
 }
 

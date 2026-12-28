@@ -145,6 +145,13 @@ case "$1" in
         rm -f "$loaded_mark.$lbl"
         : > "$loaded_mark.unloaded.$lbl" ;;
     print)
+        if [ -n "${FAKE_LAUNCHCTL_OVERLAP_DIR:-}" ] && [ "$lbl" = "com.eldato.pi-cache-reap" ]; then
+            if ! mkdir "$FAKE_LAUNCHCTL_OVERLAP_DIR/in" 2>/dev/null; then
+                printf 'OVERLAP\n' >> "$FAKE_LAUNCHCTL_OVERLAP_DIR/fail"
+            fi
+            sleep 0.1
+            rmdir "$FAKE_LAUNCHCTL_OVERLAP_DIR/in" 2>/dev/null || true
+        fi
         # "loaded" in the fake domain, except for the one label a section declares out of it — and even
         # then a successful bootstrap puts it back, so "booted out → installer must bring it back" is
         # tested end to end rather than asserted against a canned exit code.
@@ -4291,6 +4298,35 @@ assert_eq "$RC_A" "0" "§19 P1-race routine install exited 0"
 assert_eq "$RC_B" "0" "§19 P1-race disarm exited 0"
 [ ! -f "$CR_ARM" ] && ok "§19 P1-race arming record removed after lock handoff" || bad "§19 P1-race arming record survived disarm"
 cr_has "--dry-run" && ! cr_has "--apply" && ok "§19 P1-race cache-reap ended disarmed (--dry-run, no --apply)" || bad "§19 P1-race cache-reap was re-armed by concurrent install"
+
+# P1 (re-review stale-lock reclaim): 4 simultaneous contenders reclaiming a dead lock must serialize.
+set +e; run_arm19 --arm-cache-reap --reason 'stale-reclaim' >/dev/null 2>&1; RC=$?; set -e
+assert_eq "$RC" "0" "§19 P1-stale fixture: cache-reap armed"
+(exit 0) & DEAD_PID=$!; wait "$DEAD_PID"
+STALE_LOCK="$A19_HOME/Library/LaunchAgents/.agent-infra-install-launchd.lock"
+rm -rf "$STALE_LOCK" "${STALE_LOCK}.reclaim"
+mkdir -p "$STALE_LOCK"
+printf '%s\n' "${DEAD_PID}-1700000000-stale" > "$STALE_LOCK/owner"
+OVL="$T/ovl19"; rm -rf "$OVL"; mkdir -p "$OVL"
+FAKE_LAUNCHCTL_OVERLAP_DIR="$OVL" run_arm19 >/dev/null 2>&1 &
+SP1=$!
+FAKE_LAUNCHCTL_OVERLAP_DIR="$OVL" run_arm19 >/dev/null 2>&1 &
+SP2=$!
+FAKE_LAUNCHCTL_OVERLAP_DIR="$OVL" run_arm19 >/dev/null 2>&1 &
+SP3=$!
+FAKE_LAUNCHCTL_OVERLAP_DIR="$OVL" run_arm19 --disarm-cache-reap >/dev/null 2>&1 &
+SP4=$!
+set +e
+wait "$SP1"; SRC1=$?
+wait "$SP2"; SRC2=$?
+wait "$SP3"; SRC3=$?
+wait "$SP4"; SRC4=$?
+set -e
+assert_eq "$SRC1:$SRC2:$SRC3:$SRC4" "0:0:0:0" "§19 P1-stale all 4 contenders exited 0"
+[ ! -f "$OVL/fail" ] && ok "§19 P1-stale zero concurrent overlap across stale-lock reclamation" || bad "§19 P1-stale two contenders overlapped after reclaiming stale lock"
+[ ! -f "$CR_ARM" ] && ok "§19 P1-stale arming record removed" || bad "§19 P1-stale arming record survived disarm"
+cr_has "--dry-run" && ! cr_has "--apply" && ok "§19 P1-stale cache-reap ended disarmed (--dry-run, no --apply)" || bad "§19 P1-stale cache-reap was re-armed during stale-lock race"
+[ ! -d "$STALE_LOCK" ] && [ ! -d "${STALE_LOCK}.reclaim" ] && ok "§19 P1-stale lock and reclaim dirs cleaned up" || bad "§19 P1-stale leftover lock/reclaim dir remained"
 
 
 echo "  PASS=$PASS FAIL=$FAIL"
