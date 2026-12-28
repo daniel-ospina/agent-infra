@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/prfix-17611-rebase.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/declare-aws-kms-fly-secrets"
+    },
+    {
+      "kind": "sha",
+      "value": "992f5b2408272a23fa7408a4bc1f3267097ac532"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/prfix-17611-rebase"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 232,
+  "ended_at": 1798431391,
+  "exit_code": 0,
+  "heartbeat_at": 1798431391,
+  "host": "pi-cell-5",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "pi-cell-5.kprfix-prfix-17611-rebase-1798431159-p1734284-19492449",
+  "lease_until": 1798467991,
+  "pid": 1734284,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1798431159,
+  "state": "DONE",
+  "tag": "prfix-17611-rebase",
+  "worktree": "/home/cmux/tortoise/.worktrees/prfix-17611-rebase"
+}
