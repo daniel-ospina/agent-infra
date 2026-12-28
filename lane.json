@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/prd-daniel-ospina-tortoise-17597.log"
+    },
+    {
+      "kind": "branch",
+      "value": "feat/16784-decide-goal-cascade-discovery"
+    },
+    {
+      "kind": "sha",
+      "value": "b7423411e88d1eae5bfb6dad02430853275b2271"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/prd-17597"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 2486,
+  "ended_at": 1798416454,
+  "exit_code": 1,
+  "heartbeat_at": 1798416454,
+  "host": "pi-cell-1",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-1.kbg-prd-daniel-ospina-tortoise-17597-1798413968-p2418933-d24ec71f",
+  "lease_until": 1798453054,
+  "pid": 2418933,
+  "reason": "exit:1",
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1798413968,
+  "state": "FAILED",
+  "tag": "prd-daniel-ospina-tortoise-17597",
+  "worktree": "/home/cmux/tortoise/.worktrees/prd-17597"
+}
