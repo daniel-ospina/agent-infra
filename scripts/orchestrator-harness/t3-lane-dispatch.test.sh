@@ -596,6 +596,60 @@ PY
 ck "T29 T3_LANE_PROVIDER/T3_LANE_MODEL defaults codex to gpt-6.2-sol, honors alias/unset-owner model and avoids cross-provider leak (rcs=$cx1_rc,$cx2_rc,$cx3_rc,$cx4_rc,$cx5_rc)" \
   "$([ "$cx1_rc" -eq 0 ] && [ "$cx2_rc" -eq 0 ] && [ "$cx3_rc" -eq 0 ] && [ "$cx4_rc" -eq 0 ] && [ "$cx5_rc" -eq 0 ] && [ "$cx_ok" = "OK" ] && echo 0 || echo 1)"
 
+# T30: keys.env defaults (T3_LANE_PROVIDER/T3_LANE_MODEL) load when ambient env is unset;
+# ambient env and explicit CLI flags win; symlinked keys.env is ignored.
+KF_DIR="$TMP/t30-keys"; mkdir -p "$KF_DIR"
+cat > "$KF_DIR/keys.env" <<'EOF_T30'
+export T3_LANE_PROVIDER=codex
+export T3_LANE_MODEL=gpt-6.2-sol
+export PI_LANE_MODEL=deepseek-flash
+export HOME=/nonexistent-should-not-leak
+EOF_T30
+ln -s "$KF_DIR/keys.env" "$KF_DIR/keys-link.env"
+t30a_out="$(env -u CODEX_API_KEY -u T3_LANE_PROVIDER -u T3_LANE_MODEL -u PI_LANE_PROVIDER -u PI_LANE_MODEL \
+  HOME="$H_CODEX" T3CODE_HOME="$H_CODEX/.t3" T3_STUB_LOG="$STUB_LOG" T3_LANE_ENV_FILE="$KF_DIR/keys.env" \
+  T3_LANE_CODEX_BIN="$BIN/codex" CODEX_STUB_AUTH=logged_in PATH="$BIN:$PATH" \
+  bash "$SUT" --probe --json 2>/dev/null)"; t30a_rc=$?
+ck "T30a probe loads T3_LANE_PROVIDER=codex from regular keys.env without leaking HOME (rc=$t30a_rc)" \
+  "$([ "$t30a_rc" -eq 0 ] && [ "$(jsonf eligible "$t30a_out")" = "true" ] && [ "$(jsonf provider "$t30a_out")" = "codex" ] && [ "$(jsonf provider_auth_ok "$t30a_out")" = "true" ] && echo 0 || echo 1)"
+: > "$STUB_LOG"
+env -u CODEX_API_KEY -u T3_LANE_PROVIDER -u T3_LANE_MODEL -u PI_LANE_PROVIDER -u PI_LANE_MODEL \
+  HOME="$H_CODEX" T3CODE_HOME="$H_CODEX/.t3" T3_STUB_LOG="$STUB_LOG" O="$O" T3_LANE_ENV_FILE="$KF_DIR/keys.env" \
+  T3_LANE_CODEX_BIN="$BIN/codex" CODEX_STUB_AUTH=logged_in PATH="$BIN:$PATH" \
+  bash "$SUT" --name t30-env --project "$PROJ" --brief "$GOOD_BRIEF" \
+  --base origin/main --branch feat/t30-env --json >/dev/null 2>&1; t30b_rc=$?
+env -u CODEX_API_KEY -u T3_LANE_PROVIDER -u T3_LANE_MODEL -u PI_LANE_PROVIDER -u PI_LANE_MODEL \
+  HOME="$H_CODEX" T3CODE_HOME="$H_CODEX/.t3" T3_STUB_LOG="$STUB_LOG" O="$O" T3_LANE_ENV_FILE="$KF_DIR/keys.env" \
+  T3_LANE_CODEX_BIN="$BIN/codex" CODEX_STUB_AUTH=logged_in PATH="$BIN:$PATH" \
+  bash "$SUT" --name t30-flag --project "$PROJ" --brief "$GOOD_BRIEF" \
+  --base origin/main --branch feat/t30-flag --provider pi --model deepseek/deepseek-v3 --json >/dev/null 2>&1; t30c_rc=$?
+env -u CODEX_API_KEY -u T3_LANE_PROVIDER -u T3_LANE_MODEL -u PI_LANE_PROVIDER -u PI_LANE_MODEL \
+  HOME="$H_CODEX" T3CODE_HOME="$H_CODEX/.t3" T3_STUB_LOG="$STUB_LOG" O="$O" T3_LANE_ENV_FILE="$KF_DIR/keys.env" \
+  T3_LANE_PROVIDER=pi T3_LANE_MODEL=deepseek/deepseek-flash T3_LANE_CODEX_BIN="$BIN/codex" CODEX_STUB_AUTH=logged_in PATH="$BIN:$PATH" \
+  bash "$SUT" --name t30-amb --project "$PROJ" --brief "$GOOD_BRIEF" \
+  --base origin/main --branch feat/t30-amb --json >/dev/null 2>&1; t30d_rc=$?
+t30_ok="$(python3 - "$STUB_LOG" <<'PY'
+import json, sys
+rows = [json.loads(line) for line in open(sys.argv[1]) if line.strip()]
+starts = [r["argv"] for r in rows if r["argv"][:2] == ["thread", "start"]]
+assert len(starts) == 3, starts
+def pm(argv):
+    return argv[argv.index("--provider") + 1], argv[argv.index("--model") + 1]
+assert pm(starts[0]) == ("codex", "gpt-6.2-sol"), pm(starts[0])
+assert pm(starts[1]) == ("pi", "deepseek/deepseek-v3"), pm(starts[1])
+assert pm(starts[2]) == ("pi", "deepseek/deepseek-flash"), pm(starts[2])
+print("OK")
+PY
+)"
+ck "T30b launch inherits keys.env codex/gpt-6.2-sol while flags and ambient env win (rcs=$t30b_rc,$t30c_rc,$t30d_rc)" \
+  "$([ "$t30b_rc" -eq 0 ] && [ "$t30c_rc" -eq 0 ] && [ "$t30d_rc" -eq 0 ] && [ "$t30_ok" = "OK" ] && echo 0 || echo 1)"
+t30e_out="$(env -u CODEX_API_KEY -u T3_LANE_PROVIDER -u T3_LANE_MODEL -u PI_LANE_PROVIDER -u PI_LANE_MODEL \
+  HOME="$H_CODEX" T3CODE_HOME="$H_CODEX/.t3" T3_STUB_LOG="$STUB_LOG" T3_LANE_ENV_FILE="$KF_DIR/keys-link.env" \
+  T3_LANE_CODEX_BIN="$BIN/codex" CODEX_STUB_AUTH=logged_in PATH="$BIN:$PATH" \
+  bash "$SUT" --probe --json 2>/dev/null)"; t30e_rc=$?
+ck "T30c symlinked T3_LANE_ENV_FILE is ignored and does not switch probe to codex (rc=$t30e_rc)" \
+  "$( { [ "$t30e_rc" -eq 0 ] || [ "$t30e_rc" -eq 78 ]; } && [ "$(jsonf provider "$t30e_out")" = "pi" ] && echo 0 || echo 1)"
+
 echo
 echo "── results: $PASS passed, $FAIL failed ──"
 [ "$FAIL" -eq 0 ] || exit 1

@@ -4714,3 +4714,37 @@ def test_5016_single_receipt_pending_unpin_recovery_and_last_open_guard(monkeypa
     assert saved["t3_surface"]["reason"] == "confirmed-unpinned"
     assert saved["t3_surface"]["native"] is True
     assert "native_action_required" not in saved["t3_surface"]
+
+def test_5015_git_fetch_files_batches_local_verify_and_falls_back(tmp_path, monkeypatch):
+    remote, refs, contents, specs = _git_batch_refs(tmp_path, count=5)
+    real = qt._run_git
+    calls = []
+
+    def spy(args, **kw):
+        calls.append(args[0] if args else "")
+        return real(args, **kw)
+
+    monkeypatch.setattr(qt, "_run_git", spy)
+    files = qt._git_fetch_files(str(tmp_path / "cache-batch"), remote, specs)
+    assert all(files[ref] == data for ref, data in zip(refs, contents))
+    # Exactly 1 fetch + 1 for-each-ref + 1 cat-file --batch (not 2*5=10 per-ref calls).
+    assert calls.count("fetch") == 1, calls
+    assert calls.count("for-each-ref") == 1, calls
+    assert calls.count("cat-file") == 1, calls
+    assert "rev-parse" not in calls, calls
+
+    # Malformed/failed cat-file --batch falls back cleanly to _git_fetch_verify_one.
+    def bad_batch(args, **kw):
+        if args[:2] == ["cat-file", "--batch"]:
+            return 0, b"corrupt header\n", b""
+        return real(args, **kw)
+
+    monkeypatch.setattr(qt, "_run_git", bad_batch)
+    files_fb = qt._git_fetch_files(str(tmp_path / "cache-batch-fb"), remote, specs)
+    assert all(files_fb[ref] == data for ref, data in zip(refs, contents))
+
+    # Mismatched sha in batched verify still raises _RefMoved via fallback.
+    monkeypatch.setattr(qt, "_run_git", real)
+    with pytest.raises(qt._RefMoved):
+        qt._git_fetch_files(str(tmp_path / "cache-batch-stale"), remote,
+                            [(refs[0], "0" * 40, "receipt.json")])

@@ -1230,6 +1230,212 @@ md026_expect "$(md026_fixture green-fence4 '````' '```' '## Inside a fence.' '``
 md026_expect "$(md026_fixture green-hr 'Prose line' '' '---' '## Heading after a rule')" \
   clean "thematic break is not a setext underline"
 
+# ── #5025: durable sync discovery, byte-accurate --list, --refresh-agents idempotence,
+# dirty-edit protection, symlink safety, and _sync_dest_agents_md propagation ───────────
+S5025="$TMP/sync-5025"
+S5025_ROOT="$S5025/repos"
+S5025_OUTSIDE="$S5025/outside"
+mkdir -p "$S5025_ROOT" "$S5025_OUTSIDE"
+S5025_VER="$(node -e "console.log(require('$ROOT/manifest.json').version)")"
+
+mk_repo() {
+  local dir="$1"
+  mkdir -p "$dir"
+  (
+    cd "$dir"
+    git init -q
+    git config user.email t@example.com
+    git config user.name Test
+    printf '%s\n' "$S5025_VER" > .agent-infra-version
+  )
+}
+
+# 1. Clean drifted repo (same manifest version, stale base head, custom tail + .mcp.json).
+mk_repo "$S5025_ROOT/drifted"
+{
+  printf '# Old Base\n\nStale pre-5025 base.\n\n<!-- AGENTS-BASE-END -->\n\n## Drifted Tail\nKeep drifted tail.\n'
+} > "$S5025_ROOT/drifted/AGENTS.md"
+printf '{"keep":true}\n' > "$S5025_ROOT/drifted/.mcp.json"
+git -C "$S5025_ROOT/drifted" add AGENTS.md .mcp.json .agent-infra-version
+git -C "$S5025_ROOT/drifted" commit -q -m init
+
+# 2. Clean current repo (already materialized).
+mk_repo "$S5025_ROOT/current"
+{ cat "$BASE"; printf '\n<!-- AGENTS-BASE-END -->\n\n## Current Tail\nKeep current tail.\n'; } > "$S5025_ROOT/current/AGENTS.md"
+git -C "$S5025_ROOT/current" add AGENTS.md .agent-infra-version
+git -C "$S5025_ROOT/current" commit -q -m init
+
+# 3. Symlinked repo outside $REPOS_ROOT (must be discovered!).
+mk_repo "$S5025_OUTSIDE/symrepo"
+printf '# Old Base\n\n<!-- AGENTS-BASE-END -->\n\n## Sym Tail\nKeep sym tail.\n' > "$S5025_OUTSIDE/symrepo/AGENTS.md"
+git -C "$S5025_OUTSIDE/symrepo" add AGENTS.md .agent-infra-version
+git -C "$S5025_OUTSIDE/symrepo" commit -q -m init
+ln -s "$S5025_OUTSIDE/symrepo" "$S5025_ROOT/symrepo"
+
+# 4. Duplicate symlink pointing at `current` (must be deduplicated!).
+ln -s "$S5025_ROOT/current" "$S5025_ROOT/current-dup"
+
+# 5. Dirty drifted repo (uncommitted local edit — must NOT be overwritten!).
+mk_repo "$S5025_ROOT/dirty-drifted"
+printf '# Old Base\n\n<!-- AGENTS-BASE-END -->\n\n## Dirty Tail\nInitial.\n' > "$S5025_ROOT/dirty-drifted/AGENTS.md"
+git -C "$S5025_ROOT/dirty-drifted" add AGENTS.md .agent-infra-version
+git -C "$S5025_ROOT/dirty-drifted" commit -q -m init
+printf 'User uncommitted note.\n' >> "$S5025_ROOT/dirty-drifted/AGENTS.md"
+
+# 6. Dirty-current repo (base head matches template, unstaged local copy — no-op!).
+mk_repo "$S5025_ROOT/dirty-current"
+printf '# Old\n' > "$S5025_ROOT/dirty-current/AGENTS.md"
+git -C "$S5025_ROOT/dirty-current" add AGENTS.md .agent-infra-version
+git -C "$S5025_ROOT/dirty-current" commit -q -m init
+{ cat "$BASE"; printf '\n<!-- AGENTS-BASE-END -->\n\n## DC Tail\nLocal.\n'; } > "$S5025_ROOT/dirty-current/AGENTS.md"
+
+# 7. Unmigrated legacy repo (no marker).
+mk_repo "$S5025_ROOT/legacy"
+printf '# Legacy Hand-Written\nNo marker here.\n' > "$S5025_ROOT/legacy/AGENTS.md"
+git -C "$S5025_ROOT/legacy" add AGENTS.md .agent-infra-version
+git -C "$S5025_ROOT/legacy" commit -q -m init
+
+# 8. Missing AGENTS.md repo.
+mk_repo "$S5025_ROOT/missing"
+
+# 9. Scratch dir (no .git), worktree (.git file), and hub dir (templates/AGENTS.base.md) — ALL must be excluded!
+mkdir -p "$S5025_ROOT/scratch-copy"
+printf '%s\n' "$S5025_VER" > "$S5025_ROOT/scratch-copy/.agent-infra-version"
+mkdir -p "$S5025_ROOT/wt-copy"
+printf 'gitdir: /nowhere\n' > "$S5025_ROOT/wt-copy/.git"
+printf '%s\n' "$S5025_VER" > "$S5025_ROOT/wt-copy/.agent-infra-version"
+mk_repo "$S5025_ROOT/hub-copy"
+mkdir -p "$S5025_ROOT/hub-copy/templates"
+cp "$BASE" "$S5025_ROOT/hub-copy/templates/AGENTS.base.md"
+
+LIST_JSON="$(AGENT_INFRA_PATH="$ROOT" AGENT_INFRA_REPOS_ROOT="$S5025_ROOT" bash "$ROOT/sync" --list --json)"
+if python3 - "$LIST_JSON" <<'PY'
+import json, sys
+data = json.loads(sys.argv[1])
+by_name = {r["name"]: r for r in data["repos"]}
+assert sorted(by_name) == ["current", "dirty-current", "dirty-drifted", "drifted", "legacy", "missing", "symrepo"], sorted(by_name)
+assert by_name["drifted"]["status"] == "drifted", by_name["drifted"]
+assert by_name["current"]["status"] == "current", by_name["current"]
+assert by_name["symrepo"]["status"] == "drifted" and by_name["symrepo"]["symlink"] is True, by_name["symrepo"]
+assert by_name["dirty-drifted"]["status"] == "dirty-drifted", by_name["dirty-drifted"]
+assert by_name["dirty-current"]["status"] == "dirty-current", by_name["dirty-current"]
+assert by_name["legacy"]["status"] == "unmigrated", by_name["legacy"]
+assert by_name["missing"]["status"] == "missing", by_name["missing"]
+assert by_name["drifted"]["base_bytes"] == data["base_bytes"]
+assert by_name["drifted"]["agents_bytes"] > 0 and by_name["drifted"]["tail_bytes"] > 0
+PY
+then
+  pass "#5025 sync --list --json discovers symlink, excludes scratch/worktree/hub, deduplicates, and reports byte-accurate status"
+else
+  fail "#5025 sync --list --json failed: $LIST_JSON"
+fi
+
+# Dry-run makes zero writes.
+DRIFT_BEFORE="$(shasum -a 256 "$S5025_ROOT/drifted/AGENTS.md" | awk '{print $1}')"
+DRY_JSON="$(AGENT_INFRA_PATH="$ROOT" AGENT_INFRA_REPOS_ROOT="$S5025_ROOT" bash "$ROOT/sync" --refresh-agents --dry-run --json)"
+DRIFT_AFTER_DRY="$(shasum -a 256 "$S5025_ROOT/drifted/AGENTS.md" | awk '{print $1}')"
+if [ "$DRIFT_BEFORE" = "$DRIFT_AFTER_DRY" ] && python3 -c 'import json,sys; d={r["name"]:r["action"] for r in json.loads(sys.argv[1])["repos"]}; assert d["drifted"]=="would-refresh" and d["symrepo"]=="would-refresh" and d["dirty-drifted"]=="skipped-dirty-drifted"' "$DRY_JSON"; then
+  pass "#5025 sync --refresh-agents --dry-run reports actions without mutating files"
+else
+  fail "#5025 sync --refresh-agents --dry-run failed"
+fi
+
+# Real refresh updates ONLY drifted + symrepo, preserves tail + .mcp.json + dirty/legacy; 2nd run is a strict no-op.
+DIRTY_BEFORE="$(cat "$S5025_ROOT/dirty-drifted/AGENTS.md")"
+LEGACY_BEFORE="$(cat "$S5025_ROOT/legacy/AGENTS.md")"
+REF1="$(AGENT_INFRA_PATH="$ROOT" AGENT_INFRA_REPOS_ROOT="$S5025_ROOT" bash "$ROOT/sync" --refresh-agents --json)"
+REF2="$(AGENT_INFRA_PATH="$ROOT" AGENT_INFRA_REPOS_ROOT="$S5025_ROOT" bash "$ROOT/sync" --refresh-agents --json)"
+if python3 - "$REF1" "$REF2" <<'PY'
+import json, sys
+r1 = {r["name"]: r["action"] for r in json.loads(sys.argv[1])["repos"]}
+r2 = {r["name"]: r["action"] for r in json.loads(sys.argv[2])["repos"]}
+assert r1["drifted"] == "refreshed" and r1["symrepo"] == "refreshed", r1
+assert r1["current"] == "noop-current", r1
+assert r1["dirty-current"] == "noop-dirty-current", r1
+assert r1["dirty-drifted"] == "skipped-dirty-drifted", r1
+assert r1["legacy"] == "skipped-unmigrated", r1
+assert r1["missing"] == "skipped-missing", r1
+assert r2["drifted"] == "noop-dirty-current" and r2["symrepo"] == "noop-dirty-current", r2
+PY
+then
+  ref_ok=1
+else
+  ref_ok=0
+fi
+if [ "$ref_ok" -eq 1 ] \
+   && grep -qF 'Keep drifted tail.' "$S5025_ROOT/drifted/AGENTS.md" \
+   && grep -qF 'Keep sym tail.' "$S5025_ROOT/symrepo/AGENTS.md" \
+   && grep -qF '{"keep":true}' "$S5025_ROOT/drifted/.mcp.json" \
+   && [ "$(cat "$S5025_ROOT/dirty-drifted/AGENTS.md")" = "$DIRTY_BEFORE" ] \
+   && [ "$(cat "$S5025_ROOT/legacy/AGENTS.md")" = "$LEGACY_BEFORE" ] \
+   && [ ! -e "$S5025_ROOT/missing/AGENTS.md" ]; then
+  pass "#5025 sync --refresh-agents refreshes only clean drifted repos, preserves tails/config/dirty/legacy, and 2nd run is a no-op"
+else
+  fail "#5025 sync --refresh-agents failed"
+fi
+
+# agent-infra update: refuses dirty-drifted, keeps dirty-current idempotent, never writes through symlink.
+HOME_5025="$S5025/home"
+mkdir -p "$HOME_5025/.pi/agent"
+UPD_DIRTY="$(cd "$S5025_ROOT/dirty-drifted" && HOME="$HOME_5025" AGENT_INFRA_PATH="$ROOT" node "$CLI" update 2>&1)"
+UPD_DC="$(cd "$S5025_ROOT/dirty-current" && HOME="$HOME_5025" AGENT_INFRA_PATH="$ROOT" node "$CLI" update 2>&1)"
+mk_repo "$S5025_ROOT/sym-agents"
+ln -s "$BASE" "$S5025_ROOT/sym-agents/AGENTS.md"
+UPD_SYM="$(cd "$S5025_ROOT/sym-agents" && HOME="$HOME_5025" AGENT_INFRA_PATH="$ROOT" node "$CLI" update 2>&1)"
+if grep -q 'uncommitted local edits' <<<"$UPD_DIRTY" \
+   && [ "$(cat "$S5025_ROOT/dirty-drifted/AGENTS.md")" = "$DIRTY_BEFORE" ] \
+   && grep -q 'base head current' <<<"$UPD_DC" \
+   && grep -q 'symlinked to shared template' <<<"$UPD_SYM" \
+   && [ -L "$S5025_ROOT/sym-agents/AGENTS.md" ]; then
+  pass "#5025 agent-infra update protects dirty AGENTS.md, stays idempotent on unstaged current copy, and preserves symlink"
+else
+  fail "#5025 agent-infra update guards failed"
+fi
+
+# setup.sh _sync_dest_agents_md: installs absent, updates unmodified stamped & historical shipped blob, preserves hand-edits & symlinks.
+SD_FN="$(sed -n '/^_sync_dest_agents_md() {/,/^}/p' "$ROOT/pi-bootstrap/setup.sh")"
+SD_T="$S5025/dest-agents"
+mkdir -p "$SD_T/absent" "$SD_T/stamped/state" "$SD_T/shipped" "$SD_T/edited" "$SD_T/symlink" "$SD_T/foreign"
+printf '# Old synthetic shipped base\n' > "$SD_T/stamped/AGENTS.md"
+shasum -a 256 "$SD_T/stamped/AGENTS.md" | awk '{print $1}' > "$SD_T/stamped/state/agents-md-shipped.sha256"
+printf '# Custom local rules\nDo not clobber.\n' > "$SD_T/edited/AGENTS.md"
+ln -s "$BASE" "$SD_T/symlink/AGENTS.md"
+printf '# Other target\n' > "$SD_T/other.md"
+ln -s "$SD_T/other.md" "$SD_T/foreign/AGENTS.md"
+HAVE_HIST_BLOB=0
+if git -C "$ROOT" cat-file -e 718a08740:templates/AGENTS.base.md 2>/dev/null; then
+  HAVE_HIST_BLOB=1
+  git -C "$ROOT" show 718a08740:templates/AGENTS.base.md > "$SD_T/shipped/AGENTS.md"
+fi
+SD_ERR="$SD_T/stderr.txt"
+(
+  INFRA_ROOT="$ROOT"
+  eval "$SD_FN"
+  DEST="$SD_T/absent"; _sync_dest_agents_md >/dev/null
+  DEST="$SD_T/stamped"; _sync_dest_agents_md >/dev/null
+  if [ "$HAVE_HIST_BLOB" -eq 1 ]; then
+    ! cmp -s "$BASE" "$SD_T/shipped/AGENTS.md" || exit 9
+    DEST="$SD_T/shipped"; _sync_dest_agents_md >/dev/null
+  fi
+  DEST="$SD_T/edited"; _sync_dest_agents_md >/dev/null
+  DEST="$SD_T/symlink"; _sync_dest_agents_md >/dev/null
+  DEST="$SD_T/foreign"; _sync_dest_agents_md >/dev/null
+) 2>"$SD_ERR"
+SD_RC=$?
+if [ "$SD_RC" -eq 0 ] \
+   && ! grep -qF 'No such file or directory' "$SD_ERR" \
+   && cmp -s "$BASE" "$SD_T/absent/AGENTS.md" \
+   && cmp -s "$BASE" "$SD_T/stamped/AGENTS.md" \
+   && { [ "$HAVE_HIST_BLOB" -eq 0 ] || cmp -s "$BASE" "$SD_T/shipped/AGENTS.md"; } \
+   && grep -qF 'Do not clobber.' "$SD_T/edited/AGENTS.md" \
+   && [ -L "$SD_T/symlink/AGENTS.md" ] \
+   && [ -L "$SD_T/foreign/AGENTS.md" ] \
+   && [ "$(readlink "$SD_T/foreign/AGENTS.md")" = "$SD_T/other.md" ]; then
+  pass "#5025 setup.sh _sync_dest_agents_md installs absent, upgrades stamped/shipped blob, preserves hand-edits and symlinks (zero stderr noise)"
+else
+  fail "#5025 setup.sh _sync_dest_agents_md failed (rc=$SD_RC): $(cat "$SD_ERR")"
+fi
+
 echo ""
 if [ "$failures" -eq 0 ]; then
   echo "✅ materialize-agents suite: all checks passed"

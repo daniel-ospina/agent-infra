@@ -1219,14 +1219,78 @@ def _git_fetch_verify_one(tmp: str, remote: str, ref: str, sha: str, path: str,
     results[ref] = out
 
 
+def _git_parse_batch_files(chunk: List[Tuple[str, str, str, str]],
+                           ref_output: bytes, batch_output: bytes) -> Optional[Dict[str, bytes]]:
+    """Parse one `for-each-ref` + `cat-file --batch` response pair.
+
+    Returns `{ref: content}` when every entry matches its expected sha and framed blob size;
+    returns `None` on any mismatch or framing defect so the caller falls back to
+    `_git_fetch_verify_one` (preserving `_RefMoved` and exact `_GitOpError` attribution).
+    """
+    ref_to_sha: Dict[str, str] = {}
+    for line in ref_output.decode("ascii", "replace").splitlines():
+        if not line.strip():
+            continue
+        parts = line.split(" ", 1)
+        if len(parts) != 2:
+            return None
+        ref_to_sha[parts[0].strip()] = parts[1].strip()
+    for dest, _ref, sha, _path in chunk:
+        if ref_to_sha.get(dest) != sha:
+            return None
+    out: Dict[str, bytes] = {}
+    pos = 0
+    total = len(batch_output)
+    for _dest, ref, _sha, _path in chunk:
+        nl = batch_output.find(b"\n", pos)
+        if nl == -1:
+            return None
+        header = batch_output[pos:nl].decode("ascii", "replace")
+        pos = nl + 1
+        fields = header.split(" ")
+        if len(fields) != 3 or fields[1] != "blob":
+            return None
+        try:
+            size = int(fields[2])
+        except ValueError:
+            return None
+        if size < 0 or pos + size > total:
+            return None
+        out[ref] = batch_output[pos:pos + size]
+        pos += size
+        if pos >= total or batch_output[pos:pos + 1] != b"\n":
+            return None
+        pos += 1
+    if pos != total:
+        return None
+    return out
+
+
+def _git_fetch_verify_batch(tmp: str,
+                            chunk: List[Tuple[str, str, str, str]]) -> Optional[Dict[str, bytes]]:
+    rc_refs, ref_out, _ref_err = _run_git(
+        ["for-each-ref", "--format=%(refname) %(objectname)", "refs/oq-read/"],
+        cwd=tmp,
+    )
+    if rc_refs != 0:
+        return None
+    query = "".join("%s:%s\n" % (sha, path) for _dest, _ref, sha, path in chunk).encode("utf-8")
+    rc_cat, cat_out, _cat_err = _run_git(["cat-file", "--batch"], cwd=tmp, input_bytes=query)
+    if rc_cat != 0:
+        return None
+    return _git_parse_batch_files(chunk, ref_out, cat_out)
+
+
 def _git_fetch_files(root: str, remote: str,
                      specs: List[Tuple[str, str, str]]) -> Dict[str, bytes]:
     """Fetch (ref, sha, path) blobs into a scratch bare repo and read them.
 
     Refspecs are batched into one `git fetch` per chunk (<= GIT_FETCH_BATCH_SIZE) so a store
-    with dozens of receipts is one HTTPS handshake, not one per receipt. If a batch fetch fails,
-    the chunk falls back to per-ref fetches so `_RefMoved` and the per-ref error attribution
-    stay exactly as they were.
+    with dozens of receipts is one HTTPS handshake, not one per receipt. Verified local reads
+    batch into one `git for-each-ref` + one `git cat-file --batch` per chunk (dropping per-ref
+    process spawning on Mac from ~25s to a few seconds). Any mismatch or error falls back to
+    `_git_fetch_verify_one` / per-ref fetches so `_RefMoved` and exact error attribution stay
+    unchanged.
     """
     if not specs:
         return {}
@@ -1243,6 +1307,10 @@ def _git_fetch_files(root: str, remote: str,
             batch_args.extend("+%s:%s" % (ref, dest) for dest, ref, _sha, _path in chunk)
             rc, _out, _err = _run_git(batch_args, cwd=tmp)
             if rc == 0:
+                batched = _git_fetch_verify_batch(tmp, chunk)
+                if batched is not None:
+                    results.update(batched)
+                    continue
                 for dest, ref, sha, path in chunk:
                     _git_fetch_verify_one(tmp, remote, ref, sha, path, dest, results)
                 continue
