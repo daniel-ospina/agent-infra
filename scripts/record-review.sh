@@ -8798,9 +8798,16 @@ if [[ "$VERDICT" == clean* ]] && [ -n "$REPO" ]; then
   CLOSURE_DIGEST="$(python3 "$CLOSURE_PROOF" check --read-graph --print-digest \
     --repo "$REPO" --pr "$PR" --head "$SHA" \
     --body-file /dev/fd/3 --tsv 3<<<"$CLOSURE_BODY" <<<"$CLOSURE_ARTIFACT")" || exit 3
-  if [ -n "$CLOSURE_DIGEST" ] && ! [[ "$CLOSURE_DIGEST" =~ ^[a-f0-9]{64}$ ]]; then
-    echo "Closure proof UNVERIFIED: invalid validated table digest" >&2
-    exit 3
+  if [ -n "$CLOSURE_DIGEST" ]; then
+    if ! [[ "$CLOSURE_DIGEST" =~ ^[a-f0-9]{64}$ ]]; then
+      echo "Closure proof UNVERIFIED: invalid validated table digest" >&2
+      exit 3
+    fi
+    CLOSURE_REF="$(evidence_ref_split "$EVIDENCE_VERIFIED")" || exit 3
+    case "${CLOSURE_REF%%$'\t'*}" in
+      comment|review|review-comment) EVIDENCE_VERIFIED="${CLOSURE_REF//$'\t'/:}" ;;
+      *) echo "Closure proof UNVERIFIED: a fresh GitHub review artifact is required." >&2; exit 3 ;;
+    esac
   fi
 fi
 

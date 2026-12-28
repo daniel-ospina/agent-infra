@@ -2144,6 +2144,7 @@ elif [ "$CC_OWED" -eq 1 ]; then
   CLOSURE_RECHECK_RC=0
   closure_proof_for_merge || CLOSURE_RECHECK_RC=$?
   if [ "$CLOSURE_RECHECK_RC" -eq 5 ]; then
+    CLOSURE_REVIEW_REQUIRED=1
     CC_OWED=0
   elif [ "$CLOSURE_RECHECK_RC" -ne 0 ]; then
     echo "[merge $PR] REFUSED: closure proof did not validate. See $L.log." >&2
@@ -2275,7 +2276,7 @@ verdict_class() {
 # below this line can end the process without a verdict — the cap kill, a TERM from the reaper, an
 # `exit` on a path this file has not foreseen — and `review_abandoned_record` (EXIT trap) is what
 # turns each of those into a COUNTED failed attempt with its reason instead of a log that just stops.
-if [ "${CC_OWED:-0}" != "1" ] && _cc_live_marker_skip; then
+if [ "${CC_OWED:-0}" != "1" ] && [ "${CLOSURE_REVIEW_REQUIRED:-0}" -ne 1 ] && _cc_live_marker_skip; then
   CC_OWED=1
 fi
 if [ "${CC_OWED:-0}" = "1" ]; then
