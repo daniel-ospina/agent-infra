@@ -2932,6 +2932,9 @@ _UNSUPPORTED_CLAIMS = [
     "The prior decision required document corroboration; approved blue tabs.",
     "The decision log requires document corroboration and governs blue tabs.",
     "The decision log on document corroboration governs blue tabs.",
+    "The prior decision required document corroboration. It approved blue tabs and the owner approved independent provenance.",
+    "The prior decision required document corroboration. It approved blue tabs, per the decision log.",
+    "The prior decision required document corroboration. Approved blue tabs and the owner approved independent provenance.",
     "The prior decision required document corroboration. Approved blue tabs.",
     "The owner\napproved blue tabs for navigation.",
     "The owner previously\nchose blue tabs for navigation.",
@@ -3037,6 +3040,21 @@ def test_5041_each_decision_predicate_needs_its_own_object(monkeypatch, verb):
         failure = qt._prior_decision_failure(_citation(), required=False, fields=[claim],
                                              subject={"document", "corroboration"})
         assert failure and failure["code"] == "prior_decision_unverified", claim
+
+
+@pytest.mark.parametrize("suffix", [
+    " and the owner approved independent provenance.",
+    ", per the decision log.",
+    " and the Tortoise record requires document corroboration.",
+])
+def test_5041_later_source_preserves_each_linked_claim(monkeypatch, suffix):
+    monkeypatch.setattr(qt, "_read_prior_decision", lambda did: _view())
+    for subject in ("It", "They", "This", "That", "These", "Those", ""):
+        for verb in ("approved", "required", "governed", "allowed", "forbids"):
+            claim = f"The prior decision required document corroboration. {subject} {verb} blue tabs{suffix}"
+            failure = qt._prior_decision_failure(_citation(), required=False, fields=[claim],
+                                                 subject={"document", "corroboration"})
+            assert failure and failure["code"] == "prior_decision_unverified", claim
 
 
 @pytest.mark.parametrize("claim", _UNSUPPORTED_CLAIMS)

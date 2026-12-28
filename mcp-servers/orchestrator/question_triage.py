@@ -4858,6 +4858,13 @@ def _prior_claims(field: str) -> Iterable[str]:
         if passive_count > 1 or (passive_count and _DIRECTIVE.search(clause)):
             yield ""
             continue
+        # Keep the prefix independent: adding another source cannot erase a claim.
+        prefix = clause[:markers[0].start()].strip() if markers else clause
+        continuation = bool(_DIRECTIVE.match(prefix) or (
+            _ADJACENT_OUTCOME_LEAD_RE.search(prefix) and _ADJACENT_DECISION_OUTCOME_RE.search(prefix)))
+        if ((linked or markers) and continuation and (not markers or _DIRECTIVE.search(prefix))
+                and not _APPLICABILITY_ONLY.fullmatch(prefix)):
+            yield prefix
         for j, marker in enumerate(markers):
             end = markers[j + 1].start() if j + 1 < len(markers) else len(clause)
             if marker["active"]:
@@ -4875,12 +4882,7 @@ def _prior_claims(field: str) -> Iterable[str]:
                 if not _APPLICABILITY_ONLY.fullmatch(clauses[i - 1]):
                     yield clauses[i - 1]
             linked = True
-        elif linked and (_DIRECTIVE.match(clause)
-                         or (_ADJACENT_OUTCOME_LEAD_RE.search(clause)
-                             and _ADJACENT_DECISION_OUTCOME_RE.search(clause))):
-            if not _APPLICABILITY_ONLY.fullmatch(clause):
-                yield clause
-        else:
+        elif not continuation:
             linked = False
 
 
