@@ -4733,7 +4733,7 @@ run_agent() { # run_agent <seconds> <logfile> <promptfile> [label]
   local lane_provider="${PI_LANE_PROVIDER:-deepseek}" lane_model="${PI_LANE_MODEL:-}"
   if [ -z "$lane_model" ]; then
     case "$lane_provider" in
-      codex) lane_model="gpt-6.2-sol" ;;
+      codex) lane_model="deepseek-flash" ;;
       *)     lane_model="deepseek-flash" ;;
     esac
   fi
