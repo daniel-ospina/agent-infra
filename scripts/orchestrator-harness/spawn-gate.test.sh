@@ -6943,6 +6943,44 @@ ck "R10c lane.sh handles literal rc=127 BEFORE capacity_record (line $_l127 < $_
 grep -qF 'elif [ "$rc" = "127" ]' "$HERE/adopt-fix.sh"; ck "R10d adopt-fix.sh handles literal rc=127" $?
 grep -qF 'elif [ "$AGENT_RC" = "127" ]' "$HERE/merge-one.sh"; ck "R10e merge-one.sh handles literal rc=127" $?
 
+# R11: PI_LANE_PROVIDER=codex invokes stub codex exec with default gpt-6.2-sol and prompt on stdin
+_r11="$TMP/r11-codex"; mkdir -p "$_r11/O/logs" "$_r11/O/state" "$_r11/repo" "$_r11/bin"
+git -C "$_r11/repo" init -q && git -C "$_r11/repo" remote add origin https://github.com/daniel-ospina/demo.git
+_r11_argv="$_r11/codex.argv"; _r11_stdin="$_r11/codex.stdin"; _r11_log="$_r11/O/logs/r11.log"; : > "$_r11_log"
+seed_capacity_instrument "$_r11/O"
+cat > "$_r11/bin/codex" <<'FCX'
+#!/usr/bin/env bash
+printf '%s\n' "$@" > "$R11_ARGV"
+cat > "$R11_STDIN"
+printf 'CLEAN 0 findings\n'
+FCX
+chmod +x "$_r11/bin/codex"
+_r11_res="$(cd "$_r11/repo" && env -u PI_LANE_MODEL PI_LANE_PROVIDER=codex CODEX_BIN="$_r11/bin/codex" \
+  R11_ARGV="$_r11_argv" R11_STDIN="$_r11_stdin" O="$_r11/O" KIND=reviewer \
+  LANE_PREFLIGHT=0 LANE_REGISTRY=0 MAX_LOAD=999999 MEM_MIN_AVAIL_MB=1 \
+  DISK_MIN_FREE_MB=1 DISK_LANE_TREE_MB=0 DISK_LANE_SELF_MB=0 DISK_LANE_RESERVE_MB=0 \
+  bash -c '. "$1"; load1() { printf 0; }; run_agent 30 "$2" "$3" "rev-codex"; printf "rc=%s started=%s" "$?" "$AGENT_STARTED"' \
+  _ "$GATE" "$_r11_log" "$_r44_rev" 2>/dev/null)"
+ck "R11a PI_LANE_PROVIDER=codex launches codex exec cleanly (got: $_r11_res)" $([ "$_r11_res" = "rc=0 started=1" ] && echo 0 || echo 1)
+grep -qF 'provider=codex model=gpt-6.2-sol' "$_r11_log" && grep -qF 'CLEAN 0 findings' "$_r11_log"
+ck "R11b …logs provider=codex model=gpt-6.2-sol and codex output" $?
+_r11_args_ok="$(python3 - "$_r11_argv" "$_r11_stdin" <<'PY'
+import sys
+args = [ln.rstrip("\n") for ln in open(sys.argv[1])]
+body = open(sys.argv[2]).read()
+assert args[0] == "exec", args
+assert "--ephemeral" in args and "--skip-git-repo-check" in args, args
+assert "--dangerously-bypass-approvals-and-sandbox" in args, args
+assert args[args.index("--model") + 1] == "gpt-6.2-sol", args
+assert args[-1] == "-", args
+assert len(body.strip()) > 0, body
+print("OK")
+PY
+)"
+ck "R11c …passes expected codex exec flags, default model, and brief via stdin" $([ "$_r11_args_ok" = "OK" ] && echo 0 || echo 1)
+[ -s "$_r11/O/state/walltime.tsv" ]
+ck "R11d …records walltime.tsv row for codex run" $?
+
 echo
 echo "================ RESULT: $PASS passed, $FAIL failed ================"
 [ "$FAIL" -eq 0 ]
