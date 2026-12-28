@@ -3994,7 +3994,7 @@ def triage(question: str, context_summary: str = "", touched_files: Optional[Lis
         )
 
     question_text = question + "\n" + context_summary
-    failure = _prior_decision_failure(prior_decision, required=conflict, text=question_text,
+    failure = _prior_decision_failure(prior_decision, required=conflict, fields=[question, context_summary],
                                       subject=_topic_stems(question_text))
     if failure:
         hold = bool(decision["human_gate"] or strategic_reweight)
@@ -4433,7 +4433,7 @@ def _option_prose(brief: Dict[str, Any]) -> List[str]:
     options = brief.get("options")
     if not isinstance(options, list):
         return []
-    return [" ".join(_option_label_and_consequence(opt, None)) for opt in options]
+    return [part for opt in options for part in _option_parts(opt) if part]
 
 
 def _decision_subject_stems(brief: Optional[Dict[str, Any]]) -> set:
@@ -4486,11 +4486,14 @@ def _pre_brief_requirements(decision: Dict[str, Any], *, question: str = "",
     return reqs
 
 
-def _decision_outcomes(clauses: List[str], index: int, start: int = 0) -> List[str]:
+def _decision_outcomes(clauses: List[str], index: int) -> List[str]:
     """Use the same stated and adjacent outcomes for research and graph checks."""
-    clause = clauses[index][start:]
-    if _PRIOR_DECISION_OUTCOME_RE.search(clause):
-        return [clause]
+    clause = clauses[index]
+    stated = [clause] if _PRIOR_DECISION_OUTCOME_RE.search(clause) else []
+    return stated + _adjacent_decision_outcomes(clauses, index)
+
+
+def _adjacent_decision_outcomes(clauses: List[str], index: int) -> List[str]:
     return [clauses[j] for j in (index - 1, index + 1)
             if 0 <= j < len(clauses) and not _is_prospective_clause(clauses[j])
             and _ADJACENT_OUTCOME_LEAD_RE.search(clauses[j])
@@ -4746,8 +4749,9 @@ _PRIOR_REFERENCE = re.compile(
     r"\b(?:prior|previous|past|earlier|standing|recorded|existing|binding|tortoise)\s+"
     r"(?:[\w-]+\s+){0,2}(?:decision|ruling|agreement|policy|choice|directive)s?\b", re.I)
 _PRIOR_ASSERTION = re.compile(
-    r"(?P<active>\b(?:owner|we)\s+(?:(?:previously|already)\s+)?(?:decided|chose|approved)\b)"
-    r"|\b(?:is|remains|are) (?:still )?binding\b", re.I)
+    r"(?P<active>\b(?:owner|we)\s+(?:(?:previously|already)\s+)?(?:decided|chose|approved)\b)\s*"
+    r"|(?P<passive>\b(?:is|remains|are)\s+(?:still\s+)?binding\b)", re.I)
+_PRIOR_MARKER = re.compile(rf"{_PRIOR_ASSERTION.pattern}|{_PRIOR_REFERENCE.pattern}\s*", re.I)
 _NO_PRIOR = re.compile(
     r"\bno\s+(?:applicable\s+)?(?:prior|previous|recorded|existing|earlier|standing|tortoise)\s+"
     r"(?:[\w-]+\s+){0,2}(?:decisions?|rulings?|policies|policy|choices?)\b"
@@ -4835,7 +4839,30 @@ def _grounded(prior: dict, view: dict, subject: set) -> bool:
     return True
 
 
-def _prior_decision_failure(prior: Any, *, required: bool, text: str, subject: set,
+def _prior_claims(field: str) -> Iterable[str]:
+    # A line wrap can split a marker. Keep field boundaries and separate claims intact.
+    text = _PRIOR_MARKER.sub(lambda m: re.sub(r"\s+", " ", m.group()), field)
+    clauses: List[str] = []
+    for part in _split_clauses(text):
+        if clauses and _ADJACENT_OUTCOME_LEAD_RE.fullmatch(clauses[-1]):
+            clauses[-1] += " " + part
+        else:
+            clauses.append(part)
+    for i, clause in enumerate(clauses):
+        markers = list(_PRIOR_MARKER.finditer(clause))
+        for j, marker in enumerate(markers):
+            end = markers[j + 1].start() if j + 1 < len(markers) else len(clause)
+            if marker["active"]:
+                yield clause[marker.end():end]
+            elif marker["passive"]:
+                yield clause[markers[j - 1].end() if j else 0:marker.start()]
+            elif _PRIOR_DECISION_OUTCOME_RE.search(clause[marker.start():end]):
+                yield clause[marker.start():end]
+        if markers:
+            yield from _adjacent_decision_outcomes(clauses, i)
+
+
+def _prior_decision_failure(prior: Any, *, required: bool, fields: List[str], subject: set,
                             previous: Optional[dict] = None, pending_id: str = "") -> Optional[dict]:
     def failure(code: str, message: str, fix: str) -> dict:
         return {"code": "prior_decision_" + code, "field": "prior_decision",
@@ -4847,6 +4874,7 @@ def _prior_decision_failure(prior: Any, *, required: bool, text: str, subject: s
                       "Provide prior_decision with decision_id, option_id, reason_id, exact outcome "
                       "and rationale, current assumptions and opposing_evidence keyed by objection ID. "
                       "Check supersession and relevance. Keep the pending question ID separate.")
+    text = "\n".join(fields)
     if _LOOKUP_FAILED.search(text):
         return unavailable
     if pending_id and not re.fullmatch(r"[\w.-]+", pending_id):
@@ -4871,16 +4899,8 @@ def _prior_decision_failure(prior: Any, *, required: bool, text: str, subject: s
                        "Use the original decision, selection and reason or triage the new claim.")
     # A topical question and a real citation cannot authenticate an unrelated claim.
     topics = _topic_stems(prior["outcome"]) | _topic_stems(prior["rationale"])
-    clauses = _split_clauses(text)
-    for i, clause in enumerate(clauses):
-        # Check each explicit assertion as well as any reported decision outcome.
-        outcomes = []
-        for assertion in _PRIOR_ASSERTION.finditer(clause):
-            outcomes.append(clause[assertion.end():] if assertion["active"] else clause[:assertion.start()])
-        reference = _PRIOR_REFERENCE.search(clause)
-        if reference:
-            outcomes.extend(_decision_outcomes(clauses, i, reference.start()))
-        for outcome in outcomes:
+    for field in fields:
+        for outcome in _prior_claims(field):
             claim = _PRIOR_DECISION_OUTCOME_RE.sub(" ", outcome)
             if not topics.intersection(_topic_stems(claim)):
                 return invalid
@@ -4896,13 +4916,13 @@ def _prior_decision_failure(prior: Any, *, required: bool, text: str, subject: s
         return unavailable
 
 
-def _brief_prose(brief: Dict[str, Any]) -> str:
+def _brief_prose(brief: Dict[str, Any]) -> List[str]:
     parts = []
     for key in ("title", "context", "research_and_contradiction_check", "recommendation",
                 "validation_plan", "criteria", "why_human"):
         parts.append(_as_text(brief.get(key)))
     parts.extend(_option_prose(brief))
-    return "\n".join(p for p in parts if p)
+    return [p for p in parts if p]
 
 
 def lint_brief(brief: Dict[str, Any], *, required_workflow: str = "",
@@ -4961,7 +4981,7 @@ def lint_brief(brief: Dict[str, Any], *, required_workflow: str = "",
                                  "message": "options must be distinct",
                                  "fix": "Give genuinely separate choices."})
 
-    raw_prose = _brief_prose(brief)
+    raw_prose = "\n".join(_brief_prose(brief))
     prose = prose_only(raw_prose)
     for match in _LOCAL_PROTOTYPE_RE.finditer(prose):
         tok = match.group(0).strip()
@@ -5292,25 +5312,26 @@ def is_pending_decision_reminder(text: str) -> bool:
     return bool(_PENDING_ASK.search(t) or _ROUTINE_DISPATCH_ASK.search(t))
 
 
-def _option_label_and_consequence(opt: Any, index: Optional[int]) -> Tuple[str, str]:
-    """Only renderers provide an index. Generated numbering is never author prose."""
-    fallback = "Option %d" % index if index is not None else ""
-    if isinstance(opt, dict):
-        label = _as_text(opt.get("label") or opt.get("name") or opt.get("id")
-                         or opt.get("key") or opt.get("title")) or fallback
-        desc = _as_text(opt.get("description") or opt.get("summary") or opt.get("text"))
-        analysis = _as_text(opt.get("analysis") or opt.get("cost") or opt.get("forecloses"))
-        if desc and analysis:
-            if desc.lower() in analysis.lower():
-                consequence = analysis
-            elif analysis.lower() in desc.lower():
-                consequence = desc
-            else:
-                consequence = "%s — %s" % (desc.rstrip("."), analysis)
-        else:
-            consequence = analysis or desc
-        return label, consequence
-    return fallback, _as_text(opt)
+def _option_parts(opt: Any) -> Tuple[str, str, str]:
+    """Keep claims in each rendered field independent of their neighbors."""
+    if not isinstance(opt, dict):
+        return "", _as_text(opt), ""
+    label = _as_text(opt.get("label") or opt.get("name") or opt.get("id")
+                     or opt.get("key") or opt.get("title"))
+    desc = _as_text(opt.get("description") or opt.get("summary") or opt.get("text"))
+    analysis = _as_text(opt.get("analysis") or opt.get("cost") or opt.get("forecloses"))
+    return label, desc, analysis
+
+
+def _option_label_and_consequence(opt: Any, index: int) -> Tuple[str, str]:
+    label, desc, analysis = _option_parts(opt)
+    if desc.lower() in analysis.lower():
+        consequence = analysis
+    elif analysis.lower() in desc.lower():
+        consequence = desc
+    else:
+        consequence = f"{desc.rstrip('.')} — {analysis}"
+    return label or f"Option {index}", consequence
 
 
 def _distinctive_option_term(label: str) -> str:
@@ -5865,6 +5886,7 @@ def submit_brief(brief: Optional[Dict[str, Any]] = None, *,
             return _ax_refusal(failure, receipt_id=receipt_id or None)
 
     gate_type = _as_text(brief.get("gate_type"))
+    claim_fields = [*_brief_prose(brief), question or "", context_summary or ""]
     if not question:
         question = " ".join(x for x in (_as_text(brief.get("title")),
                                         _as_text(brief.get("context"))) if x)
@@ -5890,7 +5912,7 @@ def submit_brief(brief: Optional[Dict[str, Any]] = None, *,
     prior_failure = _prior_decision_failure(
         prior, required=bool(needs_grounding), previous=previous,
         pending_id=_as_text(brief.get("tortoise_decision_id")),
-        text="\n".join([_brief_prose(brief), question, context_summary]),
+        fields=claim_fields,
         subject=_decision_subject_stems(brief))
     if prior_failure:
         failures.append(prior_failure)
