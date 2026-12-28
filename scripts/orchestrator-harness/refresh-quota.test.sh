@@ -302,11 +302,12 @@ rf() {
   local dir="$1" mode="$2"; shift 2
   local args=(6); [ "$mode" = check ] && args=(--check)
   OUT="$(env -u TORTOISE_REPO -u TORTOISE -u SCOUT_UV -u GH_HOST -u CELL_HOME -u SCOUT_PY \
-          -u SCOUT_UV_EXTRAS -u GH_CONFIG_DIR -u OR \
+          -u SCOUT_UV_EXTRAS -u GH_CONFIG_DIR -u OR -u ORCH_QUESTION_RECEIPT_REMOTE \
           -u COLLISION_PREFLIGHT_BOARD_CACHE -u COLLISION_PREFLIGHT_BOARD_CACHE_TTL \
           -u COLLISION_PREFLIGHT_CACHE -u COLLISION_PREFLIGHT_CORE_RESERVE \
           -u COLLISION_PREFLIGHT_CORE_PER_CANDIDATE -u COLLISION_PREFLIGHT_CORE_PACING \
           HOME="$dir/home" PATH="$dir/bin:$PATH" REPO="$dir/repo" O="$dir/o" \
+          ORCH_QUESTION_TRIAGE="$HERE/../../mcp-servers/orchestrator/question_triage.py" \
           QUOTA_CASE="$dir" "$@" \
           bash "$REFRESH" "${args[@]}" 2>&1)"
   RC=$?
