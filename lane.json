@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/prd-daniel-ospina-tortoise-17623.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/14348-fireworks-together-rates"
+    },
+    {
+      "kind": "sha",
+      "value": "5ec64c064517453e16743090a32030c1e999507e"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/prd-17623"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 11117,
+  "ended_at": 1798483787,
+  "exit_code": 0,
+  "heartbeat_at": 1798483787,
+  "host": "pi-cell-5",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "pi-cell-5.kprfix-prd-daniel-ospina-tortoise-17623-1798472670-p4082680-02cc7f90",
+  "lease_until": 1798520387,
+  "pid": 4082680,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1798472670,
+  "state": "DONE",
+  "tag": "prd-daniel-ospina-tortoise-17623",
+  "worktree": "/home/cmux/tortoise/.worktrees/prd-17623"
+}
