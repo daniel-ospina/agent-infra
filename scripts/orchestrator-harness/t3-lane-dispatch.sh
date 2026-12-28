@@ -242,7 +242,7 @@ _t3ld_normalize_model() { # sets T3_PROVIDER T3_MODEL from <provider> <model>
 
 _t3ld_run_probe() { # <provider> -> prints JSON object; sets rc 0 (eligible) or 78 (ineligible)
   local _prov="${1:-pi}" _t3_bin="" _t3_home _t3_ver="" _allow_unconn="${T3_LANE_ALLOW_UNCONNECTED:-0}"
-  local _status_file="" _connect_file="" _ts_bin="" _ts_status_file="" _ts_serve_file="" _out="" _rc=0
+  local _status_file="" _connect_file="" _ts_bin="" _ts_status_file="" _ts_serve_file="" _out="" _rc=0 _codex_bin=""
   _t3ld_env
   _t3_home="${T3CODE_HOME:-${HOME:-}/.t3}"
   if ! _t3_bin="$(_t3ld_find_t3)"; then
@@ -436,11 +436,11 @@ if not provider_enabled:
 
 provider_auth_ok = True
 if prov == "codex":
-    if os.environ.get("CODEX_API_KEY", "").strip():
-        provider_auth_ok = True
-    elif not codex_bin:
+    if not codex_bin:
         provider_auth_ok = False
         reasons.append("codex CLI binary not found on PATH or in ~/.local/bin")
+    elif os.environ.get("CODEX_API_KEY", "").strip():
+        provider_auth_ok = True
     else:
         try:
             proc = subprocess.run(

@@ -537,6 +537,22 @@ ck "T28 probe refuses missing codex binary (rc=$c3_rc)" \
   "$([ "$c3_rc" -eq 78 ] && [ "$(jsonf eligible "$c3_out")" = "false" ] && \
      [ "$(jsonf provider_auth_ok "$c3_out")" = "false" ] && echo 0 || echo 1)"
 
+# T28b: CODEX_API_KEY does not bypass the missing-binary check
+c3b_out="$(env CODEX_API_KEY=sk-test HOME="$H_CODEX" T3CODE_HOME="$H_CODEX/.t3" T3_STUB_LOG="$STUB_LOG" \
+  T3_LANE_CODEX_BIN="$TMP/no-such-codex" PATH="$BIN:$PATH" \
+  bash "$SUT" --probe --provider codex --json 2>/dev/null)"; c3b_rc=$?
+ck "T28b probe refuses missing codex binary even with CODEX_API_KEY (rc=$c3b_rc)" \
+  "$([ "$c3b_rc" -eq 78 ] && [ "$(jsonf eligible "$c3b_out")" = "false" ] && \
+     [ "$(jsonf provider_auth_ok "$c3b_out")" = "false" ] && echo 0 || echo 1)"
+
+# T28c: CODEX_API_KEY substitutes for codex login status when the binary is present
+c3c_out="$(env CODEX_API_KEY=sk-test HOME="$H_CODEX" T3CODE_HOME="$H_CODEX/.t3" T3_STUB_LOG="$STUB_LOG" \
+  T3_LANE_CODEX_BIN="$BIN/codex" CODEX_STUB_AUTH=logged_out PATH="$BIN:$PATH" \
+  bash "$SUT" --probe --provider codex --json 2>/dev/null)"; c3c_rc=$?
+ck "T28c probe admits codex with CODEX_API_KEY even when login status fails (rc=$c3c_rc)" \
+  "$([ "$c3c_rc" -eq 0 ] && [ "$(jsonf eligible "$c3c_out")" = "true" ] && \
+     [ "$(jsonf provider_auth_ok "$c3c_out")" = "true" ] && echo 0 || echo 1)"
+
 # T29: T3_LANE_PROVIDER=codex defaults model to gpt-6.2-sol and honors explicit T3_LANE_MODEL;
 # explicit --provider pi does not inherit codex's T3_LANE_MODEL.
 : > "$STUB_LOG"
