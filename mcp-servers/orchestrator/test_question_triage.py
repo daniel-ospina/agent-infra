@@ -2924,6 +2924,9 @@ _UNSUPPORTED_CLAIMS = [
     "The prior decision required document corroboration. It approved independent provenance. It approved blue tabs.",
     "The prior decision required document corroboration. It still applies to blue tabs.",
     "The prior decision approved document corroboration and approved blue tabs.",
+    "The prior decision required document corroboration, approved blue tabs, and required independent provenance.",
+    "The prior decision required document corroboration then approved blue tabs.",
+    "The owner approved blue tabs, required document corroboration.",
     "The owner\napproved blue tabs for navigation.",
     "The owner previously\nchose blue tabs for navigation.",
     "Blue tabs for navigation are\nstill binding.",
@@ -3016,6 +3019,9 @@ def test_5041_option_claim_cannot_borrow_its_consequence(tmp_path, monkeypatch, 
     "The owner\napproved document corroboration. It required independent provenance.",
     "The prior decision required document corroboration. It still applies.",
     "The prior decision approved document corroboration. It approved independent provenance.",
+    "The owner decided to require document corroboration.",
+    "The prior decision required document corroboration, approved independent provenance.",
+    "The owner chose Require document corroboration.",
 ])
 def test_5041_wrapped_and_adjacent_supported_claims(tmp_path, monkeypatch, context):
     monkeypatch.setattr(qt, "_read_prior_decision", lambda did: _view())

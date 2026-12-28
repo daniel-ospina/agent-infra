@@ -4749,11 +4749,11 @@ _PRIOR_REFERENCE = re.compile(
     r"\b(?:prior|previous|past|earlier|standing|recorded|existing|binding|tortoise)\s+"
     r"(?:[\w-]+\s+){0,2}" rf"{_DECISION_NOUN}\b", re.I)
 _PRIOR_ASSERTION = re.compile(
-    rf"(?P<active>\b(?:owner|we)\s+(?:(?:previously|already)\s+)?(?:{_CHOICE_VERBS})\b)\s*"
+    rf"\b(?:owner|we)\s+(?:(?:previously|already)\s+)?(?P<active>{_CHOICE_VERBS})\b\s*"
     r"|(?P<passive>\b(?:is|remains|are)\s+(?:still\s+)?binding\b)", re.I)
 _APPLICABILITY_ONLY = re.compile(r"(?:it|this|that|they|these|those)\s+(?:still\s+)?appl(?:y|ies)", re.I)
-_DIRECTIVE = re.compile(rf"\b(?:{_DIRECTIVE_VERBS})\b", re.I)
-_REPEATED_DIRECTIVE = re.compile(rf"\b(?:and|but|or)\s+(?=(?:{_DIRECTIVE_VERBS})\b)", re.I)
+# "decided to require" and "chose Require …" each introduce a single object.
+_DIRECTIVE = re.compile(rf"\b(?:{_DIRECTIVE_VERBS})\b(?:\s+(?:to\s+)?(?:{_DIRECTIVE_VERBS})\b)*", re.I)
 _PRIOR_MARKER = re.compile(rf"{_PRIOR_ASSERTION.pattern}|{_PRIOR_REFERENCE.pattern}\s*", re.I)
 _NO_PRIOR = re.compile(
     r"\bno\s+(?:applicable\s+)?(?:prior|previous|recorded|existing|earlier|standing|tortoise)\s+"
@@ -4854,7 +4854,7 @@ def _prior_claims(field: str) -> Iterable[str]:
         for j, marker in enumerate(markers):
             end = markers[j + 1].start() if j + 1 < len(markers) else len(clause)
             if marker["active"]:
-                yield clause[marker.end():end]
+                yield clause[marker.start("active"):end]
             elif marker["passive"]:
                 yield clause[markers[j - 1].end() if j else 0:marker.start()]
             elif _PRIOR_DECISION_OUTCOME_RE.search(clause[marker.start():end]):
@@ -4914,11 +4914,9 @@ def _prior_decision_failure(prior: Any, *, required: bool, fields: List[str], su
     topics = _topic_stems(prior["outcome"]) | _topic_stems(prior["rationale"])
     for field in fields:
         for outcome in _prior_claims(field):
-            for part in _REPEATED_DIRECTIVE.split(outcome):
-                # A matching topic before the verb cannot support a different choice after it.
-                verb = _DIRECTIVE.search(part)
-                if verb and part[verb.end():].strip():
-                    part = part[verb.end():]
+            # Each directive introduces its own object, regardless of punctuation.
+            objects = _DIRECTIVE.split(outcome)
+            for part in objects[1:] if len(objects) > 1 else objects:
                 claim = _PRIOR_DECISION_OUTCOME_RE.sub(" ", part)
                 if not topics.intersection(_topic_stems(claim)):
                     return invalid
