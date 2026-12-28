@@ -59,22 +59,12 @@ What the skill requires of you, in the order it requires it:
    path that can disagree, a peer probe beside a probe. Before writing anything:
    `rg` the tree, `git log --all --grep=<topic>`, `gh issue list --search '<topic>'`,
    `gh pr list --state all --search '<topic>'`. Say what you found and why your change is not a duplicate.
-5. **CONTRADICTION TEST FIRST** — before adopting anything research returns (a convergent standard, a SOTA
-   pattern, a comparable's practice), ask **"is there a recorded decision this would contradict?"** and ask
-   it *before* cost, quality or fit. A convergent answer that contradicts a decision is **not a candidate
-   for adoption at all**. The route is a **reopen**: put the evidence in front of the owner. Never adopt
-   over a decision quietly. (A *recorded decision* = owner ruling, decision section of a plan doc, decision
-   comment on an issue, or a Tortoise point carrying one — not merely existing practice.)
-6. **⛔ A CITED DECISION MUST BE VERIFIED TO EXIST — on `main`, not in a brief.** The contradiction test only
-   works if the decision record is really there. Measured 2026-10-31: a lane obeyed a brief that cited
-   `docs/ops/batch-integration.md` as a recorded decision; the lane went to read it and **the file does not
-   exist** (its PR, #10400, is still open and unmerged). Its own words: *"the contradiction test had nothing
-   to read."* The order was defective, not the lane. So when a brief or a PR body names a decision record —
-   a doc path, an issue, a comment — **check it before you rely on it**: `ls <path>`, `gh issue view <n> -R
-   <repo> --json state`, `git log --all --oneline -1 -- <path>`. A decision that is *proposed* (an open PR, a
-   draft doc) is not a decision and must not be tested against as one. **Report the dead citation as a defect
-   in the order** — do not silently conform to a rule whose source you could not read, because that is how a
-   phantom decision acquires authority.
+5. **CONTRADICTION TEST FIRST** — before cost, quality or fit, check prior authority inside Tortoise.
+   Issues, plans, PRs, chat, code and vendor practice are search leads only. Verify the current Event,
+   selected outcome and linked rationale. Reassess assumptions, opposing evidence and supersession.
+6. **Report what you verified.** An ID, open analysis or unselected record cannot bind later work.
+   Distinguish no applicable match from lookup failure. Reopen conflicts in Tortoise with evidence.
+   Preserve current instructions and independent approval and safety gates.
 7. **Adversarial check** — name the query that would falsify your diagnosis, and run it.
 7. **State the research in the output**: which sources, which queries, what they returned, what you
    rejected and why. A PR whose body does not show this is not finished, whatever its tests say.
@@ -509,7 +499,7 @@ The rule:
 
 If your work reaches a choice that only the owner can make, you do **not** choose it, you do **not** skip it, and you do **not** park it in prose:
 
-1. **Research the decision itself first** — `skills/research/SKILL.md` in full: state the search-tool pre-flight and the domain classification, use all three sources **including external search**, and **run the contradiction test before anything else** — if a recorded decision already answers it, quote it and you are done. A convergent practice that contradicts a recorded decision is *not* an option: it is a reopen, argued with evidence.
+1. **Research the decision itself first** — `skills/research/SKILL.md` in full: state the search-tool pre-flight and the domain classification, use all three sources **including external search**, and **run the contradiction test before anything else** — verify applicability and reasons inside Tortoise as above. A convergent practice that contradicts a recorded decision is *not* an option: it is a reopen, argued with evidence.
 2. **Post the question on the issue, in the four-part format, no jargon:**
    - **CONTEXT** — what is being decided, and precisely why it blocks.
    - **OPTIONS** — each with its cost, its risk, and what it makes impossible.

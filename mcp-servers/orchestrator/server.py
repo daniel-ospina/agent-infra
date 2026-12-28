@@ -507,6 +507,7 @@ TOOLS: List[Dict[str, Any]] = [
                 "pr_number": {"type": ["string", "integer", "null"]},
                 "t3_thread_id": {"type": "string"},
                 "has_recorded_decision_conflict": {"type": "boolean"},
+                "prior_decision": {"type": "object"},
                 "changes_surface_membership": {"type": "boolean"},
                 "strategic_reweight": {"type": "boolean"},
                 "crosses_multiple_priorities": {"type": "boolean"},
@@ -3667,18 +3668,19 @@ def _owner_question(mods: Modules, args: Dict[str, Any],
                 pr_number=args.get("pr_number"),
                 t3_thread_id=args.get("t3_thread_id") or "",
                 has_recorded_decision_conflict=args.get("has_recorded_decision_conflict"),
+                prior_decision=args.get("prior_decision"),
                 changes_surface_membership=args.get("changes_surface_membership"),
                 lane_id=args.get("lane_id") or "",
                 strategic_reweight=bool(args.get("strategic_reweight")),
                 crosses_multiple_priorities=bool(args.get("crosses_multiple_priorities")),
                 low_tortoise_coverage=bool(args.get("low_tortoise_coverage")),
             )
-            return False, payload
+            return bool(payload.get("refused")), payload
         if action == "submit_brief":
             brief = {k: args.get(k) for k in (
                 "title", "gate_type", "context", "options", "criteria", "validation_plan",
                 "research_and_contradiction_check", "recommendation", "why_human",
-                "tortoise_decision_id")}
+                "tortoise_decision_id", "prior_decision", "has_recorded_decision_conflict")}
             payload = qt.submit_brief(
                 brief,
                 receipt_id=args.get("receipt_id") or "",

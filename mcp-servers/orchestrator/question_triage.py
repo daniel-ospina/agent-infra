@@ -3896,6 +3896,7 @@ def triage(question: str, context_summary: str = "", touched_files: Optional[Lis
            changes_surface_membership: Optional[bool] = None, lane_id: str = "",
            *,
            repo: str = "", pr_number: Any = None, t3_thread_id: str = "",
+           prior_decision: Optional[dict] = None,
            strategic_reweight: bool = False,
            crosses_multiple_priorities: bool = False,
            low_tortoise_coverage: bool = False,
@@ -3937,7 +3938,7 @@ def triage(question: str, context_summary: str = "", touched_files: Optional[Lis
 
     # Layer 1 trivial / routine auto-dispatch fast path: deterministic, zero classifier cost,
     # only when no guarded flag fired.
-    if trivial_l1 or routine_l1:
+    if (trivial_l1 or routine_l1) and not conflict:
         decision = {
             "route": "AUTO_DO",
             "domain": "routine_impl",
@@ -3981,6 +3982,17 @@ def triage(question: str, context_summary: str = "", touched_files: Optional[Lis
             low_tortoise_coverage=low_tortoise_coverage,
         )
 
+    question_text = question + "\n" + context_summary
+    failure = _prior_decision_failure(prior_decision, required=conflict, text=question_text,
+                                      subject=_topic_stems(question_text))
+    if failure:
+        hold = bool(decision["human_gate"] or strategic_reweight)
+        return dict(_ax_refusal([failure], human_gate_preserved=hold, classifier=classifier),
+                    route="HUMAN_APPROVAL" if hold else "RESEARCH_SOTA",
+                    human_gate=hold, guarded_flags=decision["guarded_flags"],
+                    complexity=decision["complexity"], opaque=decision["opaque"],
+                    classifier_errors=classifier.get("errors") or [])
+
     mech_answers, mech_findings = language_marks(
         "\n".join([question, context_summary] + touched_files))
     payload: Dict[str, Any] = {
@@ -4020,6 +4032,9 @@ def triage(question: str, context_summary: str = "", touched_files: Optional[Lis
         "t3_thread_id": str(t3_thread_id or ""),
         "receipt_id": None,
     }
+    if prior_decision is not None:
+        payload["prior_decision"] = prior_decision
+        payload["has_recorded_decision_conflict"] = conflict
     payload["pre_brief_requirements"] = (
         _pre_brief_requirements(decision, question=question, context_summary=context_summary)
         if (decision["human_gate"] or decision["route"] in REACHES_DANIEL)
@@ -4402,25 +4417,24 @@ def _topic_stems(text: str) -> set:
     return stems
 
 
+def _option_prose(brief: Dict[str, Any]) -> List[str]:
+    """Include every label, description and consequence alias shown in either rendering."""
+    options = brief.get("options")
+    if not isinstance(options, list):
+        return []
+    return [" ".join(_option_label_and_consequence(opt, i)) for i, opt in enumerate(options, 1)]
+
+
 def _decision_subject_stems(brief: Optional[Dict[str, Any]]) -> set:
     """Extract topic stems from the decision itself — excluding evidence and validation_plan."""
     if not isinstance(brief, dict):
         return set()
-    parts: List[str] = []
-    for key in ("title", "context", "criteria", "recommendation", "why_human",
-                "question", "context_summary"):
+    parts = [_as_text(brief.get("title") or brief.get("question"))]
+    for key in ("context", "criteria", "recommendation", "why_human"):
         val = _as_text(brief.get(key))
         if val:
             parts.append(val)
-    opts = brief.get("options")
-    if isinstance(opts, list):
-        for o in opts:
-            if isinstance(o, dict):
-                parts.append(" ".join(_as_text(o.get(k)) for k in
-                                      ("label", "name", "description", "summary", "analysis",
-                                       "cost", "forecloses")))
-            else:
-                parts.append(_as_text(o))
+    parts.extend(_option_prose(brief))
     return _topic_stems("\n".join(parts))
 
 
@@ -4719,20 +4733,148 @@ def _as_text(value: Any) -> str:
     return str(value).strip()
 
 
+# The pending question's tortoise_decision_id is never evidence of an earlier choice.
+_PRIOR_REFERENCE = re.compile(
+    r"\b(?:prior|previous|past|earlier|standing|recorded|existing|binding|tortoise)\s+"
+    r"(?:[\w-]+\s+){0,2}(?:decision|ruling|agreement|policy|choice|directive)s?\b"
+    r"|\b(?:owner|we)\s+(?:(?:previously|already)\s+)?(?:decided|chose|approved)\b"
+    r"|\b(?:is|remains|are) (?:still )?binding\b", re.I)
+_NO_PRIOR = re.compile(
+    r"\bno\s+(?:applicable\s+)?(?:prior|previous|recorded|existing|earlier|standing|tortoise)\s+"
+    r"(?:[\w-]+\s+){0,2}(?:decisions?|rulings?|policies|policy|choices?)\b"
+    r"|\bchecked prior decisions?[. ]+none (?:apply|found)\b", re.I)
+_LOOKUP_FAILED = re.compile(
+    r"\b(?:tortoise|graph|lookup)\b[^.\n]{0,48}\b(?:unavailable|unreachable|failed|incomplete|timed out)\b"
+    r"|\b(?:could not|unable to|failed to) (?:reach|query|check|search) tortoise\b", re.I)
+
+
+def _read_prior_decision(decision_id: str) -> dict:
+    """One read of the hosted decision argument graph, with no caller-controlled host or credentials."""
+    from urllib.parse import quote
+
+    key = os.environ.get("TORTOISE_MCP_API_KEY") or os.environ.get("TORTOISE_API_KEY")
+    if not key:
+        raise OSError("missing Tortoise credential")
+    url = "https://api.premiselabs.co/v1/sense-making/decisions/" + quote(decision_id, safe="")
+    req = urllib.request.Request(url, headers={"Authorization": "Bearer " + key})
+    with urllib.request.build_opener(_NoRedirect()).open(req, timeout=10) as response:
+        return json.load(response)
+
+
+def _current(node: dict) -> bool:
+    return (node.get("status") == "live" and node.get("is_terminal") is False
+            and node.get("is_draft") is False and not node.get("superseded_by")
+            and not node.get("supersededBy") and not node.get("outdated"))
+
+
+def _argument_sources(edges: list, targets: set, mechanism: str) -> set:
+    sources = set()
+    for edge in edges:
+        if edge["edge_class"] != "argument" or edge["mechanism"] != mechanism:
+            continue
+        src, dst = edge["from_id"], edge["to_id"]
+        direction = edge["direction"]
+        if direction not in ("->", "<-", "<->"):
+            raise ValueError("unknown argument direction")
+        if dst in targets and direction != "<-":
+            sources.add(src)
+        if src in targets and direction != "->":
+            sources.add(dst)
+    return sources
+
+
+def _grounded(prior: dict, view: dict, subject: set) -> bool:
+    health = view["projection_status"]
+    if (health["healthy"] is not True or health["partial_cache"] is not False
+            or health["cache_degraded"] is not False):
+        raise ValueError("incomplete projection")
+    event = view["decision"]
+    oid, rid = prior["option_id"], prior["reason_id"]
+    if not (_current(event) and event["id"] == prior["decision_id"]
+            and event["layer"] == "Event" and event["kind"] == "decision"
+            and event.get("ended_at") and event.get("is_concluded") is True
+            and isinstance(event["selected"], list) and oid in event["selected"]):
+        return False
+
+    options = {o["id"]: o for o in view["options"]}
+    nodes = {n["id"]: n for n in view["nodes"]}
+    option, reason = options.get(oid, {}), nodes.get(rid, {})
+    if not (_current(option) and option["participation_role"] == "selected"
+            and option["title"] == prior["outcome"] and _current(reason)
+            and reason["layer"] == "Point" and reason["kind"] == "statement"
+            and reason["title"] == prior["rationale"]
+            and rid in _argument_sources(view["edges"], {oid}, "IMPL")):
+        return False
+
+    # The view spans all candidates. Neither a nearby reason nor a rank proves selection.
+    outcome = _topic_stems(option["title"])
+    rationale = _topic_stems(reason["title"])
+    assumptions = _topic_stems(prior["assumptions"])
+    if not (subject & (outcome | rationale) and len(rationale) >= 2 and len(assumptions) >= 2
+            and assumptions & (outcome | rationale)):
+        return False
+    objections = _argument_sources(view["edges"], {oid, rid}, "NAND")
+    responses = prior["opposing_evidence"]
+    if set(responses) != objections:
+        return False
+    for ref in objections:
+        objection = nodes.get(ref) or options.get(ref)
+        assessment = _topic_stems(responses[ref])
+        if not (objection and _current(objection) and len(assessment) >= 2
+                and assessment & _topic_stems(objection["title"])):
+            return False
+    return True
+
+
+def _prior_decision_failure(prior: Any, *, required: bool, text: str, subject: set,
+                            previous: Optional[dict] = None, pending_id: str = "") -> Optional[dict]:
+    def failure(code: str, message: str, fix: str) -> dict:
+        return {"code": "prior_decision_" + code, "field": "prior_decision",
+                "message": message, "fix": fix}
+
+    unavailable = failure("unavailable", "Tortoise decision lookup unavailable or incomplete.",
+                          "Retry the graph read. Do not report no match or rely on this decision.")
+    invalid = failure("unverified", "The claimed prior decision is not grounded in Tortoise.",
+                      "Provide prior_decision with decision_id, option_id, reason_id, exact outcome "
+                      "and rationale, current assumptions and opposing_evidence keyed by objection ID. "
+                      "Check supersession and relevance. Keep the pending question ID separate.")
+    if _LOOKUP_FAILED.search(text):
+        return unavailable
+    if prior is None:
+        if required or extract_tortoise_decision_ids(text) or _PRIOR_REFERENCE.search(_NO_PRIOR.sub("", text)):
+            return invalid
+        return None
+
+    keys = {"decision_id", "option_id", "reason_id", "outcome", "rationale", "assumptions"}
+    if not (isinstance(prior, dict) and set(prior) == keys | {"opposing_evidence"}
+            and all(isinstance(prior[k], str) and prior[k].strip() for k in keys)
+            and isinstance(prior["opposing_evidence"], dict)
+            and all(isinstance(v, str) for v in prior["opposing_evidence"].values())):
+        return invalid
+    if pending_id.casefold() == prior["decision_id"].strip().casefold():
+        return failure("mismatch", "The prior decision is already concluded.",
+                       "Use a separate pending decision for this question.")
+    if previous and any(previous.get(k) != prior[k] for k in ("decision_id", "option_id", "reason_id")):
+        return failure("mismatch", "The prior decision differs from the triage receipt.",
+                       "Use the original decision, selection and reason or triage the new claim.")
+    cited = set(extract_tortoise_decision_ids(text))
+    if (cited - {prior["decision_id"].lower(), prior["option_id"].lower(), prior["reason_id"].lower()}
+            or _NO_PRIOR.search(text) or prior["decision_id"] in (".", "..")):
+        return invalid
+    try:
+        view = _read_prior_decision(prior["decision_id"])
+        return None if _grounded(prior, view, subject) else invalid
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        # A 404 may mean a nonresident decision. Never equate a failed read with a search miss.
+        return unavailable
+
+
 def _brief_prose(brief: Dict[str, Any]) -> str:
     parts = []
     for key in ("title", "context", "research_and_contradiction_check", "recommendation",
                 "validation_plan", "criteria", "why_human"):
         parts.append(_as_text(brief.get(key)))
-    opts = brief.get("options")
-    if isinstance(opts, list):
-        for o in opts:
-            if isinstance(o, dict):
-                parts.append(" ".join(_as_text(o.get(k)) for k in
-                                      ("label", "name", "description", "summary", "analysis",
-                                       "cost", "forecloses")))
-            else:
-                parts.append(_as_text(o))
+    parts.extend(_option_prose(brief))
     return "\n".join(p for p in parts if p)
 
 
@@ -4865,8 +5007,8 @@ def lint_brief(brief: Dict[str, Any], *, required_workflow: str = "",
                 "code": "missing_prior_decision_check",
                 "field": "research_and_contradiction_check",
                 "message": "research_and_contradiction_check lacks an explicit non-prospective prior-decision check and outcome",
-                "fix": "State what prior decision, ruling, ontology rule, or prior brief you checked "
-                       "and what it showed (e.g. none found, does not apply, or conflicts/reopens).",
+                "fix": "State the Tortoise search outcome. Report no prior decision only after a "
+                       "successful search. Supply prior_decision for a binding choice.",
             })
         if not ev["has_completed_evidence"]:
             if ev["future_only"]:
@@ -4950,7 +5092,8 @@ def _ax_refusal(failures: List[Dict[str, Any]], *, receipt_id: Optional[str] = N
         "missing_option_implications", "recommendation_missing_reason",
         "asks_owner_to_research", "missing_human_judgment_reason",
     }
-    return_research = bool(codes & research_codes)
+    return_research = bool(codes & research_codes) or any(
+        str(code).startswith("prior_decision_") for code in codes)
     missing_proto = "missing_ux_prototype" in codes
     out: Dict[str, Any] = {
         "refused": True,
@@ -5638,6 +5781,8 @@ def submit_brief(brief: Optional[Dict[str, Any]] = None, *,
                 "fix": "Submit the brief against an OPEN receipt; start a new triage receipt for a new question.",
             }]
             return _ax_refusal(failure, receipt_id=receipt_id)
+    requested_revisit = (route == "TORTOISE_DECIDE_REVISIT"
+                         or required_workflow.strip().lower() in ("tortoise_decide_revisit", "reopen"))
     if stage1_receipt is not None:
         # The receipt's route is authoritative — caller args may not override it upward.
         route = str(stage1_receipt.get("route") or route or "")
@@ -5700,6 +5845,27 @@ def submit_brief(brief: Optional[Dict[str, Any]] = None, *,
 
     failures = lint_brief(brief, required_workflow=required_workflow,
                           gate_type=gate_type, route=route)
+    original = stage1_receipt or {}
+    previous = original.get("prior_decision")
+    prior = brief.get("prior_decision")
+    if prior is None:
+        prior = previous
+    revisit = (requested_revisit or route == "TORTOISE_DECIDE_REVISIT" or gate_type == "reopen"
+               or required_workflow.strip().lower() in ("tortoise_decide_revisit", "reopen")
+               or original.get("gate_type") == "reopen"
+               or original.get("has_recorded_decision_conflict")
+               or brief.get("has_recorded_decision_conflict"))
+    research = _as_text(brief.get("research_and_contradiction_check"))
+    # The prose lint accepts affirmative, adjacent and historical outcomes alike.
+    # Only an explicit no-match can stand alone. Pending Event IDs are separate metadata.
+    needs_grounding = revisit or (research and not _NO_PRIOR.search(research))
+    prior_failure = _prior_decision_failure(
+        prior, required=bool(needs_grounding), previous=previous,
+        pending_id=_as_text(brief.get("tortoise_decision_id")),
+        text="\n".join([_brief_prose(brief), question, context_summary]),
+        subject=_decision_subject_stems(brief))
+    if prior_failure:
+        failures.append(prior_failure)
     ux_proto_req = _is_ux_ui_brief(
         brief, route=route, required_workflow=required_workflow,
         guarded_flags=(stage1_receipt.get("guarded_flags") if stage1_receipt else None),
@@ -5762,6 +5928,7 @@ def submit_brief(brief: Optional[Dict[str, Any]] = None, *,
         gate_preserved = bool(
             (stage1_receipt and stage1_receipt.get("human_gate") is True)
             or route in REACHES_DANIEL
+            or (not route and required_workflow)  # validated above as a human workflow
             or gate_type in ("approval", "reopen", "criteria_check")
         )
         only_proto_missing = (
@@ -5815,6 +5982,8 @@ def submit_brief(brief: Optional[Dict[str, Any]] = None, *,
     t3_ctx = t3.context() if hasattr(t3, "context") else {}
     t3_thread_id = str((t3_ctx or {}).get("thread_id") or receipt.get("t3_thread_id")
                        or t3_thread_id or "").strip()
+    if prior is not None:
+        receipt["prior_decision"] = prior
     receipt.update({
         "human_gate": True,
         "brief_submitted": True,

@@ -138,7 +138,7 @@ A lane whose issue says *"implement this ruling"* does not pay for stages that e
 
 **All three must hold:**
 
-1. A **recorded decision** exists in its own home — an owner ruling, a decision section of a plan doc, a decision comment on an issue, or a Tortoise point carrying one.
+1. Verify the applicable prior decision inside Tortoise under the shared contradiction test. External references are search leads only. An unavailable lookup cannot authorize the lean path.
 2. The work is to **carry it out**.
 3. Nothing in the change **reverses** it (a departure is a **reopen** in the decision's own home, not a lean dispatch).
 
@@ -148,7 +148,7 @@ Write `**Rounds:** 1 (verifiers: 1, class: <class>)` with the plan comment **and
 
 **Does not skip:** the contract; **PROVE** (tests, mutation proof, exact-head review + attestation); every `AGENTS.md` hard rule the change touches; and a **one-question verifier round** — *"is the pointed artifact a decision that governs THIS change, or merely an artifact that exists?"* That round replaces PLAN-VERIFY's three questions because this is the path with the least scrutiny: skipping the review *and* the research check is exactly what would make the lean path a bypass.
 
-**The research artifact is satisfied — checkably, not by self-certification** (the *work* is not done, and is not faked: the basis is a decision). Post the `<!-- research: v1 -->` comment with `**Basis:** <pointer>` in place of the citation fields, where the pointer resolves **to a decision**: an owner ruling, a `**Decision:**`/`OVERRIDES:` line, a decision comment, or a Tortoise point of decision type — not merely an existing issue or section. Keep `FALSIFIER:` and `Gaps:`: carrying out a decision can still be wrong, and those two lines are the only place that is written down. Also write `Path: decided-ruling (<that same pointer>)` in the plan comment.
+**The research artifact requires a verified basis.** In the `<!-- research: v1 -->` comment cite the Tortoise decision, selected outcome and linked reasons under `**Basis:**`. Check supersession, changed assumptions and contrary evidence. Keep `FALSIFIER:` and `Gaps:`. An issue or document alone cannot qualify. If uncertain use the normal pipeline. Record `Path: decided-ruling (<decision location>)` with the plan.
 
 **An unresolvable pointer — or an artifact that is not a decision — is the bypass, not the path.** If the location does not resolve, or the "decision" is the lane's own judgement ("the fix is obvious"), this path is **not** available: run the normal pipeline, or reopen/produce the decision first. Ambiguous → **not lean**: ask, and record the answer where the work is gated.
 

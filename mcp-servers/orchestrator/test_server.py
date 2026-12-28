@@ -3375,6 +3375,7 @@ def test_FRAME_4_reload_smoke_all_lines_bounded_without_closing_transport(monkey
 # ── S22 — owner_question (#4897): one unified tool, three actions ─────────────────────────────
 
 def _owner_env(monkeypatch, tmp_path):
+    monkeypatch.delenv("ORCH_QUESTION_RECEIPT_REMOTE", raising=False)
     monkeypatch.delenv("TYPESAFE_API_KEY", raising=False)
     monkeypatch.delenv("JEV_API_KEY", raising=False)
     monkeypatch.delenv("ORCH_QUESTION_FALLBACK_URL", raising=False)
@@ -3449,6 +3450,10 @@ def test_S22_owner_question_submit_brief_refusal_and_degraded_pass(env, monkeypa
         "recommendation": "Option B, because it states the customer outcome clearly.",
         "prototype_shown": True,
     }
+    is_err, conflict = call(mod, "owner_question", dict(good, has_recorded_decision_conflict=True))
+    assert is_err and conflict["refused"]
+    assert conflict["exact_failures"][0]["code"] == "prior_decision_unverified"
+    assert not list((tmp_path / "receipts").glob("*.json"))
     is_err, passed = call(mod, "owner_question", good)
     assert is_err is False and passed["refused"] is False, passed
     assert passed["degraded"] is True and passed["banner"] in passed["brief"], passed
@@ -3701,6 +3706,41 @@ def test_S25_owner_question_remind_and_prototype_gate(env, monkeypatch, tmp_path
     server = server_mod.Server(server_mod.Modules(), read_only=True)
     ro_err, ro_payload = server.call("owner_question", {"action": "remind", "receipt_id": rid})
     assert ro_err is False and ro_payload["refused"] is False, ro_payload
+
+
+def test_5041_owner_question_forwards_prior_authority(env, monkeypatch, tmp_path):
+    mod = env[0]
+    receipts = _owner_env(monkeypatch, tmp_path)
+    monkeypatch.delenv("TORTOISE_MCP_API_KEY", raising=False)
+    monkeypatch.delenv("TORTOISE_API_KEY", raising=False)
+    for args in ({"action": "triage", "question": "Should I continue?"},
+                 {"action": "submit_brief", "route": "HUMAN_APPROVAL", "gate_type": "decision"}):
+        error, r = call(mod, "owner_question", dict(args, prior_decision={"decision_id": "raw"}))
+        assert error and r["refused"] and r["return_to_agent"]
+        assert any(f["code"] == "prior_decision_unverified" for f in r["exact_failures"])
+    assert not list(receipts.glob("*.json"))
+
+
+def test_5041_owner_question_schema_and_verified_call(env, monkeypatch, tmp_path):
+    _owner_env(monkeypatch, tmp_path)
+    srv = _load(_SERVER, "server_5041")
+    schema = next(t["inputSchema"] for t in srv.TOOLS if t["name"] == "owner_question")
+    assert schema["properties"]["prior_decision"]["type"] == "object"
+    qt = srv._load_question_triage(srv.Modules())
+    monkeypatch.setattr(srv, "_load_question_triage", lambda mods: qt)
+    # Drive the served module with the same hosted projection as the routing tests.
+    fixtures = _load(os.path.join(_HERE, "test_question_triage.py"), "prior_fixtures")
+    citation = fixtures._citation()
+    monkeypatch.setattr(qt, "_read_prior_decision", lambda did: fixtures._view())
+    err, result = call(env[0], "owner_question", {
+        "action": "triage", "question": "Change document corroboration copy?",
+        "touched_files": ["website/pricing.md"],
+        "has_recorded_decision_conflict": True, "prior_decision": citation}, mod=srv)
+    assert not err and result["prior_decision"] == citation and result["human_gate"]
+    err, submitted = call(env[0], "owner_question", dict(
+        fixtures._binding_brief(), action="submit_brief", receipt_id=result["receipt_id"],
+        prior_decision=citation, prototype_shown=True), mod=srv)
+    assert not err and not submitted["refused"]
 
 
 def test_S26_tools_list_compact_frame_within_12kib_and_why_human_supported(env, monkeypatch, tmp_path):
