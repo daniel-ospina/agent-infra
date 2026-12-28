@@ -5520,6 +5520,30 @@ def t73_real_installer_argv_contract():
 
 
 MUTATIONS = [
+    Mutation(
+        "T77",
+        '**report_mode(disarmed, skipped)',
+        '**report_mode(False)',
+        "#4470 omit disarmed reporting and skipped plans",
+    ),
+    Mutation(
+        "T75",
+        'for repo in sorted(repos):',
+        'for repo in sorted(repos)[:1]:',
+        "#4478 converge only one of the discovered repositories",
+    ),
+    Mutation(
+        "T78",
+        '        if c["dir"] in service_holds:',
+        '        if False:',
+        "#4478 allow a flattened unit collision to restart another pool",
+    ),
+    Mutation(
+        "T76",
+        'len(listeners) + pending < core_ceiling(ncpu)',
+        'True',
+        "#4478 ignore the host core ceiling when restoring a stopped runner",
+    ),
     # ── the runner containment ORDER (agent-infra#4428) ──────────────────────────────────────────
     # Both mutants express the SAME real defect in the two shapes it takes: move the drop-in after the
     # start (the runner then lives its whole life on `svc.sh`'s `KillMode=process`), and drop the early
@@ -5854,7 +5878,7 @@ MUTATIONS = [
     ),
     Mutation(
         "T30",
-        "    except Exception as exc:  # noqa: BLE001 — a pass that dies must still leave a RECORD",
+        "    except Exception as exc:  # A failed pass must still leave a record.",
         "    except ZeroDivisionError as exc:  # MUTATION: the backstop no longer catches",
         "the backstop is removed: an unexpected error exits with a bare traceback and `_log()` is "
         "never called, so the record of a pass that DID change the box is lost",
@@ -6415,8 +6439,8 @@ MUTATIONS = [
     ),
     Mutation(
         "T36",
-        '        names = [entry.name for entry in os.scandir(base)]',
-        '        names = [entry.name for entry in os.scandir(base)] if False else []',
+        '        names = os.listdir(base) if base_stat is not None else []',
+        '        names = []  # MUTATION: never inspect the runner root',
         "an UNLISTABLE runner root reads as EMPTY again — duplicates registered over invisible installs",
     ),
     Mutation(
@@ -6462,8 +6486,8 @@ MUTATIONS = [
     ),
     Mutation(
         "T57",
-        '    if record["verdict"] == "config-lost":\n        return 6',
-        '    if False:  # MUTATION: the verdict is published but the exit code stays 0\n        return 6',
+        '("config-lost", 6)',
+        '("config-lost", 0)',
         "the verdict is CORRECT and the EXIT CODE is 0 — a 9-minute timer reads `config-lost` in the "
         "log while the unit's own exit status says the pass was clean, which is the gap the review "
         "named: nothing in the repo consumes `--json`, so the exit code is the only channel a "
@@ -6534,8 +6558,8 @@ MUTATIONS = [
     ),
     Mutation(
         "T69",
-        "    if restart_history:\n        pruned = {n: t for n, t in restart_history.items() if n in still_dead}\n        if pruned != restart_history:\n            restart_history = pruned\n            history_dirty = True",
-        "    if False:  # MUTATION: a recovered runner keeps its stamp\n        restart_history = restart_history",
+        "        if pruned != restart_history:\n            restart_history = pruned",
+        "        if False:  # MUTATION: a recovered runner keeps its stamp\n            restart_history = pruned",
         "a stamp is never pruned, so a runner that recovered and then died AGAIN is held for the rest "
         "of the cooldown — a genuinely dead slot left unrepaired while the published reason asserts "
         "\"one offline read after OUR OWN restart is not a new death\" about a restart from an hour ago",
@@ -7283,6 +7307,224 @@ def t71_doc_cites_the_shipped_unit_timeout():
             "(--install-unit render) — a reason built on a bound that is not the shipped one reads "
             "as false and sizes a future pass against the wrong wall clock",
         )
+
+
+@test("T77 #4470 both output formats report disarmed plans and armed passes")
+def t74_report_mode():
+    with Env():
+        box = Box("mode")
+        try:
+            box.install("gh-runner-dead", "dead")
+            box.pool([("dead", "offline", False, [])])
+            rc, out = cli(box, "--dry-run", "--json")
+            record = json.loads(out)
+            check(rc == 0 and record["verdict"] == "under-target", out)
+            check((record["mode"], record["disarmed"], record["skipped_actions"])
+                  == ("dry-run", True, 2), out)
+            check(len(record["would_repair"]) == len(record["plan"]) == 1, out)
+            check(record["actions"] == [], out)
+            rc, out = cli(box, "--dry-run")
+            check(rc == 0, out)
+            contains(out, "mode=dry-run", "text report")
+            contains(out, "disarmed (--dry-run): skipped 2 planned action(s)", "text report")
+            contains(out, "verdict=under-target", "text report")
+
+            box.pool([("dead", "online", False, [])])
+            rc, out = cli(box, "--want", "0", "--json")
+            record = json.loads(out)
+            check(rc == 0 and record["verdict"] == "at-ceiling", out)
+            check((record["mode"], record["disarmed"], record["skipped_actions"])
+                  == ("armed", False, 0), out)
+            rc, out = cli(box, "--want", "0")
+            check(rc == 0 and "skipped" not in out, out)
+            contains(out, "mode=armed", "text report")
+            contains(out, "verdict=at-ceiling", "text report")
+        finally:
+            box.destroy()
+
+
+@test("T75 #4478 all-repos discovers config and service installs, and aggregates results")
+def t75_all_repos():
+    with Env():
+        box = Box("all-repos")
+        try:
+            rc, out = cli(box, "--all-repos", "--dry-run", "--json")
+            record = json.loads(out)
+            check(rc == 2 and record["repos"] == [] and record["verdict"] == "unmeasurable", out)
+            contains(record["error"], "no repository pools discovered", "empty discovery")
+            check(not box.calls("gh-calls.log"), "empty discovery touched GitHub")
+            rc, out = cli(box, "--all-repos", "--repo", "o/r")
+            check(rc == 2 and "not allowed with argument" in out, out)
+
+            agent_infra = "daniel-ospina/agent-infra"
+            tortoise = "daniel-ospina/tortoise"
+            tortoise_dir = box.install("gh-runner-t", "tortoise")
+            box.install("gh-runner-t2", "tortoise-2", repo=tortoise.upper())
+            external = box.install("custom-path", "infra", repo=agent_infra)
+            unit = Path(box.env["RUNNER_AUTOSCALE_UNIT_DIR"]) / (
+                "actions.runner.daniel-ospina-agent-infra.infra.service"
+            )
+            unit.write_text(f'[Service]\nWorkingDirectory="{external}"\nExecStart="{external}/runsvc.sh"\n')
+            alias = Path(box.root) / "gh-runner-infra-alias"
+            alias.symlink_to(external, target_is_directory=True)
+            lost = Path(box.install("gh-runner-lost", "lost")) / ".runner"
+            lost.write_text("")
+            box.alive([tortoise_dir, str(alias)])
+            box.pool([("infra", "online", False, []), ("tortoise", "online", False, [])])
+            box.queued(53)
+
+            gh = Path(box.env["RUNNER_AUTOSCALE_GH"])
+            original = gh.read_text()
+            gh.write_text(original.replace(
+                'if is /registration-token; then',
+                'if is repos/daniel-ospina/tortoise && is actions/runs; then echo 0; exit 0; fi\n'
+                'if is /registration-token; then',
+            ))
+            rc, out = cli(box, "--all-repos", "--want", "0", "--json", "--dry-run")
+            result = json.loads(out)
+            check([r["repo"] for r in result["repos"]] == [agent_infra, tortoise], out)
+            check(rc == 4 and result["verdict"] == "starvation", out)
+            infra = [r for r in result["repos"][0]["runners"] if r["name"] == "infra"]
+            check(len(infra) == 1 and infra[0]["alive"], out)
+            check([r["verdict"] for r in result["repos"]] == ["starvation", "config-lost"], out)
+            rc, out = cli(box, "--all-repos", "--want", "0", "--dry-run")
+            check(rc == 4 and out.index(f"repo={agent_infra}") < out.index(f"repo={tortoise}"), out)
+            contains(out, "scope=all-repos mode=dry-run verdict=starvation", "aggregate text report")
+
+            gh.write_text(gh.read_text().replace(
+                'if is /registration-token; then',
+                'if is repos/daniel-ospina/tortoise && is /actions/runners; then exit 1; fi\n'
+                'if is /registration-token; then',
+            ))
+            rc, out = cli(box, "--all-repos", "--want", "0", "--json", "--dry-run")
+            result = json.loads(out)
+            check(rc == 2 and result["verdict"] == "unmeasurable", out)
+            check([r["verdict"] for r in result["repos"]] == ["starvation", "unmeasurable"], out)
+            check(not box.calls("provisioner-calls.log"), "a dry run provisioned a runner")
+
+            # An orphan repair fails in the second pool even though the first is starved.
+            gh.write_text(original)
+            box.token_fails()
+            rc, out = cli(box, "--all-repos", "--want", "0", "--json")
+            result = json.loads(out)
+            check(rc == 3 and result["verdict"] == "action-failed", out)
+            check([r["verdict"] for r in result["repos"]] == ["starvation", "action-failed"], out)
+
+            # Exercise actual unit discovery without the alias under gh-runner*.
+            alias.unlink()
+            box.alive([tortoise_dir, external])
+            rc, out = cli(box, "--all-repos", "--want", "0", "--json", "--dry-run")
+            check([r["repo"] for r in json.loads(out)["repos"]] == [agent_infra, tortoise], out)
+            (Path(external) / ".runner").unlink()
+            rc, out = cli(box, "--all-repos", "--want", "0", "--json", "--dry-run")
+            result = json.loads(out)
+            check(rc == 2 and result["unattributed_units"] == [unit.name], out)
+            check([r["repo"] for r in result["repos"]] == [tortoise], out)
+            unit.unlink()
+            unit.symlink_to(unit.name)
+            rc, out = cli(box, "--all-repos", "--json", "--dry-run")
+            check(rc == 2 and json.loads(out)["verdict"] == "unmeasurable", out)
+        finally:
+            box.destroy()
+
+
+@test("T76 #4478 a stopped runner cannot restart above the shared box ceiling")
+def t76_all_repos_ceiling():
+    with Env():
+        box = Box("shared-ceiling")
+        try:
+            live = box.install("gh-runner-live", "live")
+            box.install("gh-runner-infra", "infra", repo="daniel-ospina/agent-infra")
+            box.alive([live])
+            box.pool([("live", "online", False, []), ("infra", "offline", False, [])])
+            box.env["RUNNER_AUTOSCALE_NPROC"] = "1"
+            for mode in ("--dry-run", "--status"):
+                rc, out = cli(box, "--all-repos", "--json", mode)
+                result = json.loads(out)
+                check(rc == 0 and result["skipped_actions"] == 0, out)
+                contains(out, "repair held by the shared core/memory ceiling", "capacity report")
+            rc, out = cli(box, "--all-repos", "--json")
+            result = json.loads(out)
+            check(rc == 0 and all(not r["actions"] for r in result["repos"]), out)
+            check(not box.calls("systemctl-calls.log"), "a full host restarted a stopped runner")
+
+            box.env["RUNNER_AUTOSCALE_NPROC"] = "8"
+            box.meminfo(3_000_000)
+            rc, out = cli(box, "--all-repos", "--dry-run", "--json")
+            result = json.loads(out)
+            check(rc == 0 and result["skipped_actions"] == 0, out)
+            contains(out, "repair held by the shared core/memory ceiling", "memory guard")
+
+            box.meminfo(7_500_000)
+            box.disk(0)
+            rc, out = cli(box, "--all-repos", "--dry-run", "--json")
+            result = json.loads(out)
+            check(rc == 0 and result["skipped_actions"] == 1, out)
+            check(all(not r["plan"] for r in result["repos"]), out)
+        finally:
+            box.destroy()
+
+
+@test("T78 #4478 a flattened unit name cannot restart a runner in another repo")
+def t78_all_repos_unit_identity():
+    with Env():
+        box = Box("unit-collision")
+        try:
+            box.install("gh-runner-first", "ci", repo="a-b/c")
+            second = box.install("gh-runner-second", "ci", repo="a/b-c")
+            box.alive([second])
+            box.pool([("ci", "offline", False, [])])
+            unit = Path(box.env["RUNNER_AUTOSCALE_UNIT_DIR"]) / "actions.runner.a-b-c.ci.service"
+            unit.write_text(f"[Service]\nWorkingDirectory={second}\nExecStart={second}/runsvc.sh\n")
+            gh = Path(box.env["RUNNER_AUTOSCALE_GH"])
+            gh.write_text(gh.read_text().replace(
+                'if is /registration-token; then',
+                "if is repos/a/b-c && is /actions/runners; then printf 'ci\\tonline\\ttrue\\tself-hosted-x64\\n'; exit 0; fi\n"
+                'if is /registration-token; then',
+            ))
+            rc, out = cli(box, "--all-repos", "--want", "0", "--json")
+            check(rc == 3 and json.loads(out)["verdict"] == "action-failed", out)
+            contains(out, "refusing to repair using an ambiguous unit name", "collision report")
+            check(not box.calls("systemctl-calls.log"), "a colliding install restarted the busy runner")
+
+            first = box.installs["gh-runner-first"]
+            unit.write_text(f"[Service]\nWorkingDirectory={first}\nExecStart={first}/runsvc.sh\n")
+            dropin = unit.parent / f"{unit.name}.d" / "override.conf"
+            dropin.parent.mkdir()
+            dropin.write_text(f"[Service]\nExecStart=\nExecStart={second}/runsvc.sh\n")
+            rc, out = cli(box, "--all-repos", "--want", "0", "--json")
+            check(rc == 3 and json.loads(out)["verdict"] == "action-failed", out)
+            check(not box.calls("systemctl-calls.log"), "an override redirected the restart")
+        finally:
+            box.destroy()
+
+
+@test("T79 #4478 aliased listener and worker paths with spaces protect the active install")
+def t79_all_repos_spaced_process_paths():
+    with Env():
+        box = Box("spaced-procs")
+        try:
+            path = box.install("gh-runner with spaces", "active")
+            alias = Path(box.root) / "gh-runner alias"
+            alias.symlink_to(path, target_is_directory=True)
+            box.pool([("active", "offline", False, [])])
+            ps = Path(box.dir) / "ps"
+            ps.write_text(
+                "#!/bin/sh\n"
+                f"printf '%s\\n' '{alias}/bin/Runner.Listener run' '{alias}/bin/Runner.Worker spawn'\n"
+            )
+            ps.chmod(0o755)
+            for kind in ("ALIVE", "BUSY"):
+                key = f"RUNNER_AUTOSCALE_{kind}_DIRS"
+                box.env.pop(key)
+                os.environ.pop(key, None)
+            box.env["RUNNER_AUTOSCALE_PS"] = str(ps)
+            rc, out = cli(box, "--all-repos", "--want", "0", "--json")
+            record = json.loads(out)["repos"][0]
+            check(rc == 0 and record["live"] == 1 and record["actions"] == [], out)
+            check(record["runners"][0]["state"] == "BUSY", out)
+        finally:
+            box.destroy()
 
 
 def main(argv=None) -> int:
