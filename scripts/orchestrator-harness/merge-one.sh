@@ -1118,7 +1118,12 @@ closure_proof_for_merge() {
 # pre-refactor code exited on exactly these paths. A `return` would let a caller fall through to
 # the review path AFTER the rail was invoked, paying for a review of a head that already merged.
 rail_attempt() {
-  if ! closure_proof_for_merge; then
+  local closure_rc=0
+  closure_proof_for_merge || closure_rc=$?
+  if [ "$closure_rc" -eq 5 ] && [ "${1:-}" = allow-review ]; then
+    return 5
+  fi
+  if [ "$closure_rc" -ne 0 ]; then
     echo "[merge $PR] REFUSED: closure proof did not validate. See $L.log." >&2
     exit 4
   fi
@@ -1348,7 +1353,8 @@ if [ "$MERGE_AUTHORITY" = "rail" ]; then
     exit 7
   fi
   if record_at_head; then
-    rail_attempt
+    rail_attempt allow-review
+    CLOSURE_REVIEW_REQUIRED=1
   fi
   # NO EVIDENCE AT THIS HEAD (agent-infra#1825): fall through to the review path below, which posts
   # the review comment, records the verdict at this head and re-triggers `pipeline-compliance` via
@@ -2130,6 +2136,21 @@ case "$CC_RC:$CC_TOKEN" in
     echo "[merge $PR] check-carry rc=$CC_RC (${CC_TOKEN:-<none>}) — a fresh review is owed (nothing here may skip one)" >> "$L.log" ;;
 esac
 
+# A same-head issue edit can leave the code record current and the closure
+# review stale. When the PR body proof is ready, review the new scope.
+if [ "${CLOSURE_REVIEW_REQUIRED:-0}" -eq 1 ]; then
+  CC_OWED=0
+elif [ "$CC_OWED" -eq 1 ]; then
+  CLOSURE_RECHECK_RC=0
+  closure_proof_for_merge || CLOSURE_RECHECK_RC=$?
+  if [ "$CLOSURE_RECHECK_RC" -eq 5 ]; then
+    CC_OWED=0
+  elif [ "$CLOSURE_RECHECK_RC" -ne 0 ]; then
+    echo "[merge $PR] REFUSED: closure proof did not validate. See $L.log." >&2
+    exit 4
+  fi
+fi
+
 # ── 1) fresh-context review, POSTED as a PR comment (the audit artifact) ──────
 # ⛔ agent-infra-SPECIFIC, and NOT in the tortoise original: the NO-SEARCH bound inside this prompt.
 # The reviewer's cwd is the MAIN checkout, which has no `.venv`, so a prompt that only says "run
@@ -2154,6 +2175,13 @@ TEST EXECUTION IS NOT AVAILABLE TO YOU. Your cwd is the main checkout and it has
   ⛔ Do not run \`uv sync\`, and do not create a virtualenv.
 If a point can only be settled by EXECUTING code, report it as \`UNVERIFIED\` and name the exact command that would settle it — the fixer runs tests, not you. Reasoning from the source is expected and is sufficient for everything else.
 Bound every command: explicit paths, \`-maxdepth\`, and never run the whole suite.
+
+## REQUIRED for PRs using a closing keyword
+Read the Closure Proof Table contract in the installed code-review skill.
+Run the shared closure-proof.py inventory for this PR at head $HEAD, review all
+issue comments and perform the read-only Tortoise WorkItem and Goal walk. Use
+existing test run and operational evidence. Include your own Closure Proof
+Table in your review comment. Missing proof or an open gap blocks CLEAN.
 
 ## REQUIRED: post your review as a PR comment (this is the merge-gate audit artifact)
 Write your review to a file, then:

@@ -25,6 +25,10 @@ HEADER = "| Issue | Item | Scope | Disposition | Evidence |"
 GRAPH = ("workitem", "goal", "siblings", "children", "decisions", "gaps")
 
 
+class ReviewRequired(ValueError):
+    """The latest scope requires a fresh review, even on the same Git head."""
+
+
 def visible_lines(text):
     fence = None
     for line in re.sub(r"<!--.*?(?:-->|\Z)", "", text, flags=re.DOTALL).splitlines():
@@ -218,7 +222,7 @@ def gh(*args):
 
 def recorded_table(record_file, repo, pr, head):
     if not record_file:
-        raise ValueError("a fresh closure review is required at the current head")
+        raise ReviewRequired("a fresh closure review is required at the current head")
     record = json.loads(Path(record_file).read_text(encoding="utf-8"))
     if (
         record.get("head_sha") != head
@@ -226,7 +230,7 @@ def recorded_table(record_file, repo, pr, head):
         or record.get("repo", "").casefold() != repo.casefold()
         or record.get("pr") != pr
     ):
-        raise ValueError("the closure review record must be clean, current and bound to this PR")
+        raise ReviewRequired("the closure review record must be clean, current and bound to this PR")
     ref = record.get("evidence", "")
     endpoint = f"repos/{repo}"
     if match := re.fullmatch(r"comment:(\d+)", ref):
@@ -242,10 +246,10 @@ def recorded_table(record_file, repo, pr, head):
         if artifact.get("pull_request_url", "").casefold() != expected.casefold():
             raise ValueError("the recorded closure artifact belongs to another PR")
     else:
-        raise ValueError("a fresh closure review with a recorded GitHub artifact is required")
+        raise ReviewRequired("a fresh closure review with a recorded GitHub artifact is required")
     rows = table(artifact["body"])
     if record.get("closure_proof_sha256") != proof_digest(rows):
-        raise ValueError("the recorded Closure Proof Table has changed")
+        raise ReviewRequired("the recorded Closure Proof Table has changed")
     return rows
 
 
@@ -299,7 +303,13 @@ def main():
         return 0
     rows = table(body if args.pr_body_proof else text) if args.mode == "check" else {}
     digest = proof_digest(rows) if args.print_digest else ""
-    reviewed = recorded_table(args.record, args.repo, args.pr, args.head) if args.record is not None else None
+    reviewed = None
+    review_errors = []
+    if args.record is not None:
+        try:
+            reviewed = recorded_table(args.record, args.repo, args.pr, args.head)
+        except ReviewRequired as exc:
+            review_errors.append(str(exc))
     errors = []
     for repo, number in refs:
         endpoint = f"repos/{repo}/issues/{number}"
@@ -321,15 +331,19 @@ def main():
             if args.read_graph and not failures:
                 failures = graph_read_errors(key, proof_rows, comments, pr_url, args.head)
             if reviewed is not None:
-                failures.extend(
-                    f"recorded review: {error}"
+                review_errors.extend(
+                    f"{key}: {error}"
                     for error in validate(key, issue, comments, reviewed, pr_url, args.head)
                 )
             errors.extend(f"{key}: {error}" for error in failures)
-    if rows or reviewed:
+    if rows:
         errors.append("unexpected Closure Proof Table rows")
     if errors:
         raise ValueError("; ".join(errors) + ". Use Refs and file follow-up work for gaps.")
+    if reviewed:
+        review_errors.append("unexpected rows in recorded review table")
+    if review_errors:
+        raise ReviewRequired("; ".join(review_errors))
     if digest:
         print(digest)
     return 0
@@ -338,5 +352,8 @@ def main():
 if __name__ == "__main__":
     try:
         sys.exit(main())
+    except ReviewRequired as exc:
+        print(f"Fresh closure review required: {exc}", file=sys.stderr)
+        sys.exit(5)
     except (ValueError, KeyError, TypeError, OSError, subprocess.SubprocessError) as exc:
         sys.exit(f"Closure proof UNVERIFIED: {exc}")
