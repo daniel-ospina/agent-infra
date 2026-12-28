@@ -66,14 +66,16 @@ The bias is toward **using all four sources** — the graph first, and external 
 | Rung | Tool | Cost | Precondition |
 |------|------|------|--------------|
 | **1** | `mcp__seo-intelligence__perplexity_search` / `perplexity_research` | ~$0.005/query (cheapest) | `mcp_load seo-intelligence` succeeds |
-| **2** | `web_search` with the model passed **explicitly** — `model="sonar"` (the cheapest, and the harness default); `model="sonar-pro"` only when justified | $1/$1 per M tokens (sonar); $3/$15 (sonar-pro) | always loadable |
-| **3** | `web_fetch` for primary sources (vendor docs, specs, RFCs) | free | always available — no precondition |
+| **2** | `web_search` with the model passed **explicitly** — `model="sonar"` (the cheapest, and the harness default); `model="sonar-pro"` only when justified | $1/$1 per M tokens (sonar); $3/$15 (sonar-pro) | Pi loads `builtin-tools` and its agent process has `PERPLEXITY_API_KEY` |
+| **3** | `web_fetch` for primary sources (vendor docs, specs, RFCs) | free | `web_fetch` is exposed and the target is reachable |
 
 > ⛔ **`exa` is NOT a search route and must not be used.** The owner's ruling (2026-10-31): *"exa should be uninstalled because I never wanted it. external research should be perplexity."* The `exa` MCP server has been removed from `templates/.mcp.base.json` and `.mcp.json` — the two source files every repo/global `.mcp.json` is materialised from. **If a tool offers `exa`, refuse it and say so** — do not load it, do not fall back to it. There is no rung for it on this ladder, and no case where it is the right route. This supersedes the earlier "lazy fallback" arrangement (#419): external search is **Perplexity, full stop**.
 
 **Credentials:** both Perplexity routes authenticate with **`PERPLEXITY_API_KEY`** — rung 1's MCP server inherits it from the environment, rung 2's `web_search` tool uses it directly. It lives in `/home/cmux/keys.env` on the cells (mode 0600). If a route fails on auth, fix the key — never substitute a different search engine to "make progress" (that is the fail-open this rule exists to prevent).
 
-**Rung 2's explicit-model rule:** `model="sonar"` is the default and the cheapest; `model="sonar-pro"` ($3/$15 per M tokens) is permitted **only when the extra quality is justified** — it is not approval-gated, but it must still be named explicitly, and it is never the default. **Rung 3 is a single tool:** `web_fetch` needs no precondition and is always available; it is not a search engine — it reads a URL you already have.
+**Cloud cells:** the installed Pi launcher inherits the key from its parent, or loads it from the cell's `keys.env` (override via `ENV_FILE`). Cells ship the built-in `web_search` tool for rung 2. The SEO MCP server requires dependencies that the cell installer omits. In dispatch logs, `[cell-research] inherited=false` means the Pi process received no key. Bring-up reports `MISSING_ENV` for a missing key, `TOOL_UNAVAILABLE` for unverified tool registration, and `DNS_EGRESS` if it cannot reach Perplexity. An HTTP 401 or 403 proves the API was reached and points to credentials or access. Record the observed failures in PREFLIGHT if no rung works.
+
+**Rung 2's explicit-model rule:** `model="sonar"` is the default and the cheapest; `model="sonar-pro"` ($3/$15 per M tokens) is permitted **only when the extra quality is justified** — it is not approval-gated, but it must still be named explicitly, and it is never the default. **Rung 3** reads a primary-source URL with `web_fetch` when the tool is exposed and the host is reachable.
 
 **⛔ The expensive-model prohibition is unchanged and absolute at every rung.** `model="sonar-deep-research"` and `model="sonar-reasoning-pro"` cost $5–40+ per call and require EXPLICIT user approval. Rung 2 is **not** a licence to reach for those — and never rely on the ambient default model either: **name the model on every `web_search` call**, so the call is priced rather than unpriced.
 
