@@ -1891,7 +1891,15 @@ key_gate_candidates() {
 # asserted about a prefixed id. The registry-and-auth reasoning needed to do better is pi's, not ours.
 key_gate_selected_model() { # <model> <explicit-provider>
   local m="${1:-}" p="${2:-}"
-  [ -n "$m" ] || m="${PI_LANE_MODEL:-deepseek-flash}"
+  if [ -z "$m" ]; then
+    if [ -n "${PI_LANE_MODEL:-}" ]; then
+      m="$PI_LANE_MODEL"
+    elif [ "$p" = "codex" ] || { [ -z "$p" ] && [ "${PI_LANE_PROVIDER:-}" = "codex" ]; }; then
+      m="gpt-6.2-sol"
+    else
+      m="deepseek-flash"
+    fi
+  fi
   # ⛔ `$PI_LANE_PROVIDER` OUTRANKS THE PREFIX, because `run_agent` PASSES IT AS `--provider` (round 3,
   # F5/P3, measured): the gate's precedence has to match the argv pi will actually receive. With
   # `PI_LANE_PROVIDER=deepseek` and a `venice/whatever` model the old order asserted venice (green) while
@@ -2522,14 +2530,34 @@ key_gate_box_default_assert() {
 # ⛔ AND THE COMPANION RUNS **FIRST** (fresh-context review, P2): printed after the verdict it put a green
 # `check=ok box_default=…` after a `result=REFUSED` line, and `grep check=ok` over a lane log then counted a
 # refused lane as healthy. The verdict is the last `check=` line in every arm, by construction.
+_key_gate_find_codex() {
+  local _c="" _home="${1:-${HOME:-}}"
+  if [ -n "${CODEX_BIN+x}" ]; then
+    if [ -n "$CODEX_BIN" ] && { command -v "$CODEX_BIN" >/dev/null 2>&1 || { [ -f "$CODEX_BIN" ] && [ -x "$CODEX_BIN" ]; }; }; then
+      printf '%s\n' "$CODEX_BIN"; return 0
+    fi
+    return 1
+  fi
+  if command -v codex >/dev/null 2>&1; then
+    printf '%s\n' "codex"; return 0
+  fi
+  for _c in /usr/local/bin/codex /usr/local/nvm/versions/node/v24.21.0/bin/codex "${_home}/.local/bin/codex" /opt/homebrew/bin/codex; do
+    if [ -f "$_c" ] && [ -x "$_c" ]; then printf '%s\n' "$_c"; return 0; fi
+  done
+  return 1
+}
+
 key_gate_assert() {
-  local rc sel
+  local rc sel sel_prov
   sel="$(key_gate_selected_model "${4:-}" "${3:-}")"
+  sel_prov="${sel%%$'\t'*}"
   # ⛔ THE cwd IS FORWARDED EXPLICITLY, and it is the same value the probe would default to (`${PWD:-}`) — so a
   # mutant that drops the argument changes NOTHING (measured, round 7): the parameter default is `${4:-${PWD:-}}`,
   # where `:-` treats an empty or absent `$4` alike. It stays explicit so a future `cd` between the two lines
   # cannot silently change which worktree's `.pi/settings.json` the companion reports.
-  key_gate_box_default_assert "${1:-key-gate}" "${2:-${HOME:-}}" warn "${PWD:-}" "$sel"
+  if [ "$sel_prov" != "codex" ]; then
+    key_gate_box_default_assert "${1:-key-gate}" "${2:-${HOME:-}}" warn "${PWD:-}" "$sel"
+  fi
   key_gate_assert_main "$@"; rc=$?
   return "$rc"
 }
@@ -2538,6 +2566,26 @@ key_gate_assert_main() {
   sel="$(key_gate_selected_model "$model" "$prov")"
   KEY_GATE_PROVIDER="${sel%%$'\t'*}"; KEY_GATE_MODEL="${sel#*$'\t'}"
   KEY_GATE_VAR=""; KEY_GATE_REASON=""; KEY_GATE_MODELS_JSON=""; KEY_GATE_AGENT_DIR=""
+  if [ "$KEY_GATE_PROVIDER" = "codex" ]; then
+    if [ -n "${CODEX_API_KEY:-}" ]; then
+      KEY_GATE_VAR="CODEX_API_KEY"
+      printf '[key-gate] %s check=ok provider=codex model=%s var=CODEX_API_KEY home=%s\n' \
+        "$label" "$KEY_GATE_MODEL" "${home:-<none>}"
+      return 0
+    fi
+    local _kg_codex=""
+    _kg_codex="$(_key_gate_find_codex "$home" 2>/dev/null || printf '')"
+    if [ -n "$_kg_codex" ] && HOME="${home:-${HOME:-}}" key_gate_bounded "${KEY_GATE_BOUND:-5}" "$_kg_codex" login status >/dev/null 2>&1; then
+      printf '[key-gate] %s check=ok provider=codex model=%s source=codex-login home=%s\n' \
+        "$label" "$KEY_GATE_MODEL" "${home:-<none>}"
+      return 0
+    fi
+    KEY_GATE_VAR="CODEX_API_KEY"
+    KEY_GATE_REASON="codex-not-logged-in"
+    printf '[key-gate] %s check=fail result=REFUSED reason=codex-not-logged-in model=%s provider=codex var=CODEX_API_KEY home=%s - neither CODEX_API_KEY is set nor does codex login status exit 0 (codex_bin=%s); run codex login --device-auth or export CODEX_API_KEY before re-dispatching\n' \
+      "$label" "$KEY_GATE_MODEL" "${home:-<none>}" "${_kg_codex:-<missing>}"
+    return "$KEY_GATE_REFUSED"
+  fi
   KEY_GATE_AGENT_DIR="$(key_gate_agent_dir "$home" "$cwd")"
   [ -n "$KEY_GATE_AGENT_DIR" ] && KEY_GATE_MODELS_JSON="$KEY_GATE_AGENT_DIR/models.json"
   local names n missing=""
