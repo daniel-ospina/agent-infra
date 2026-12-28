@@ -5,7 +5,7 @@
 <dict>
     <!-- branch reaper (#1787): a daily LOCAL-branch pass over the tortoise repo.
          The reaper itself is agent-infra/scripts/cleanup-stale-branches.sh,
-         farmed to {{HOME}}/.pi/agent/scripts/ by pi-bootstrap/setup.sh's
+         farmed to ~/.pi/agent/scripts/ by pi-bootstrap/setup.sh's
          fleet-scripts farm.
 
          WHY LOCAL SCOPE. This estate squash-merges, so a merged branch is NOT
@@ -25,7 +25,7 @@
          repository"). The reaper's whole job is `git` against that checkout, so
          a `bash <script>` entry point cannot work no matter where the script
          lives. The binary that DOES hold the access is the checkout's own
-         interpreter ({{TORTOISE_REPO}}/.venv/bin/python), the same one the
+         interpreter (<TORTOISE_REPO>/.venv/bin/python), the same one the
          working com.tortoise.worktree-reaper agent runs. So launchd starts that
          interpreter on pi-reap-worktrees-launchd.py, which reads the script
          itself and hands it to bash on stdin; bash and the `git` it spawns
@@ -47,7 +47,7 @@
          re-renders the installed plist. The disarm verb removes the record and
          returns the unit to dry-run. No ambient env var can arm it.
 
-         The repo argument is {{TORTOISE_REPO}}. A machine without a tortoise
+         The repo argument is the resolved TORTOISE_REPO path. A machine without a tortoise
          checkout leaves that placeholder unresolved, and install-launchd.sh
          then SKIPS this template by design (unresolved placeholder) instead of
          installing a broken target.
@@ -55,7 +55,7 @@
          WHERE THE REPORT GOES. The reaper PRINTS its report; it writes no file
          unless CLEANUP_BRANCH_LOG is set. So this job sets it: a scheduled pass
          appends its report to
-         {{HOME}}/.pi/agent/state/cleanup-stale-branches.log, and the script
+         ~/.pi/agent/state/cleanup-stale-branches.log, and the script
          TRUNCATES that file before a pass once it exceeds
          CLEANUP_BRANCH_LOG_MAX_BYTES (1 MiB default), so it holds the most
          recent passes and cannot grow without bound — the same shape as the

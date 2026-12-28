@@ -106,6 +106,7 @@ import math
 import os
 import re
 import signal
+import stat
 import subprocess
 import sys
 import time
@@ -266,13 +267,24 @@ def absolutize_path_knobs():
 
 
 def _arm_record_valid(env_var: str, home: str, filename: str) -> bool:
-    """True only when the arming record exists AND names both armed-by and armed-date."""
+    """True only when the arming record is a regular file naming both armed-by and armed-date."""
     record = os.environ.get(env_var) or os.path.join(home, ".pi", "agent", "state", filename)
+    fd = -1
     try:
-        with open(record, encoding="utf-8", errors="replace", newline="") as fh:
+        fd = os.open(record, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return False
+        with os.fdopen(fd, "r", encoding="utf-8", errors="replace", newline="") as fh:
+            fd = -1
             body = fh.read()
     except OSError:
         return False
+    finally:
+        if fd >= 0:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
     lines = body.split("\n")
     has_by = any(
         re.match(r"^armed-by=[ \t]*[^ \t\r\n\v\f]", line, re.ASCII) for line in lines
