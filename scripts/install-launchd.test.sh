@@ -4180,6 +4180,56 @@ assert_contains "$REAL_HELP_OUT" "--dry-run" "§19 P2 ... and documents --dry-ru
 # Restore stub for cleanliness.
 mkstub "$A19_HOME/.pi/agent/scripts/cleanup-stale-branches.sh"
 
+# P1 (re-review #1): A failed cmux gate must NOT bypass disarm enforcement.
+set +e; run_arm19 --arm-cache-reap --reason 'cmux-gate-disarm' >/dev/null 2>&1; RC=$?; set -e
+assert_eq "$RC" "0" "§19 P1-gate fixture: cache-reap armed"
+cr_has "--apply" && ok "§19 P1-gate fixture: cache-reap plist has --apply" || bad "§19 P1-gate fixture: cache-reap plist has --apply"
+TPL_NOCMUX="$T/tpl-nocmux19"
+rm -rf "$TPL_NOCMUX"; cp -R "$TEMPLATES" "$TPL_NOCMUX"; printf '# empty\n' > "$TPL_NOCMUX/LAUNCHD-INCOMPATIBLE"
+set +e
+OUT="$(HOME="$A19_HOME" PATH="$T/bin:$PATH" FAKE_LAUNCHCTL_LOG="$LOG" TEMPLATES_DIR="$TPL_NOCMUX" \
+    AGENTS_DIR="$A19_HOME/Library/LaunchAgents" SWARM_ROOT="$A19_HOME/swarm" PYTHON_BIN="$A19_HOME/swarm/.venv/bin/python" \
+    TORTOISE_REPO="$A19_HOME/tortoise" CACHE_REAP_ARM_FILE="$CR_ARM" ELDATO_ALLOW_TEST_HOME=1 \
+    bash "$INSTALLER" --disarm-cache-reap 2>&1)"
+RC=$?
+set -e
+assert_eq "$RC" "1" "§19 P1-gate disarm exits 1 when cmux gate fails"
+[ ! -f "$CR_ARM" ] && ok "§19 P1-gate arming record removed" || bad "§19 P1-gate arming record survived"
+[ ! -f "$CR_PLIST" ] && ok "§19 P1-gate armed cache-reap plist removed before gate exit" || bad "§19 P1-gate armed cache-reap plist survived gate failure"
+set +e
+PATH="$T/bin:$PATH" FAKE_LAUNCHCTL_LOG="$LOG" "$T/bin/launchctl" print "gui/$(id -u)/com.eldato.pi-cache-reap" >/dev/null 2>&1
+PRINT_RC=$?
+set -e
+assert_eq "$PRINT_RC" "1" "§19 P1-gate cache-reap confirmed unloaded in launchd before gate exit"
+
+# P1 (re-review #2): A disarmed on-disk plist must NOT conceal an older armed loaded job.
+set +e; run_arm19 >/dev/null 2>&1; RC=$?; set -e
+assert_eq "$RC" "0" "§19 P1-conceal fixture: disarmed cache-reap installed and loaded"
+cr_has "--dry-run" && ! cr_has "--apply" && ok "§19 P1-conceal fixture: on-disk plist is --dry-run" || bad "§19 P1-conceal fixture: on-disk plist is --dry-run"
+set +e
+OUT="$(FAKE_BOOTOUT_STUBBORN=com.eldato.pi-cache-reap run_arm19 --disarm-cache-reap 2>&1)"
+RC=$?
+set -e
+assert_eq "$RC" "1" "§19 P1-conceal stubborn bootout fails even when on-disk plist is already disarmed"
+assert_contains "$OUT" "failed to disarm com.eldato.pi-cache-reap" "§19 P1-conceal ... naming the failure"
+LOG_CONCEAL="$T/launchctl-conceal19.log"; : > "$LOG_CONCEAL"
+set +e
+OUT="$(HOME="$A19_HOME" PATH="$T/bin:$PATH" FAKE_LAUNCHCTL_LOG="$LOG_CONCEAL" TEMPLATES_DIR="$TEMPLATES" \
+    AGENTS_DIR="$A19_HOME/Library/LaunchAgents" SWARM_ROOT="$A19_HOME/swarm" PYTHON_BIN="$A19_HOME/swarm/.venv/bin/python" \
+    TORTOISE_REPO="$A19_HOME/tortoise" TASK_SESSION_PRUNE_ARM_FILE="$TSP_ARM" CACHE_REAP_ARM_FILE="$CR_ARM" \
+    BRANCH_REAPER_ARM_FILE="$BR_ARM" ELDATO_ALLOW_TEST_HOME=1 \
+    bash "$INSTALLER" --disarm-cache-reap 2>&1)"
+RC=$?
+set -e
+assert_eq "$RC" "0" "§19 P1-conceal disarm succeeds once bootout works"
+grep -q 'launchctl bootout .*com\.eldato\.pi-cache-reap' "$LOG_CONCEAL" \
+    && ok "§19 P1-conceal issued bootout despite disarmed on-disk plist" \
+    || bad "§19 P1-conceal skipped bootout when on-disk plist was already disarmed"
+grep -q 'launchctl bootstrap .*com\.eldato\.pi-cache-reap' "$LOG_CONCEAL" \
+    && ok "§19 P1-conceal re-bootstrapped disarmed plist after unloading old job" \
+    || bad "§19 P1-conceal failed to re-bootstrap disarmed plist"
+cr_has "--dry-run" && ! cr_has "--apply" && ok "§19 P1-conceal on-disk plist remains --dry-run" || bad "§19 P1-conceal on-disk plist remains --dry-run"
+
 
 echo "  PASS=$PASS FAIL=$FAIL"
 [ "$FAIL" -eq 0 ] || { echo "  ❌ FAILURES — fix and re-run"; exit 1; }

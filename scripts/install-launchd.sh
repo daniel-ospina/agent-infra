@@ -683,6 +683,25 @@ _disarm_farmed_reaper() { # $1 = label, $2 = arm file, $3 = disarmed effect
     return 0
 }
 
+_force_unload_disarmed_unit() { # $1 = unit label -> 0 when confirmed unloaded and no armed plist remains
+    local label="$1" plist="$AGENTS_DIR/$1.plist"
+    if [ -f "$plist" ]; then
+        launchctl bootout "$DOMAIN" "$plist" 2>/dev/null || true
+    fi
+    if job_loaded "$label"; then
+        launchctl bootout "$DOMAIN/$label" 2>/dev/null || true
+    fi
+    if [ -f "$plist" ] && _plist_still_armed "$plist" "$label"; then
+        rm -f "$plist"
+        echo "  $label: UNLOADED + REMOVED previously armed unit"
+    fi
+    if job_loaded "$label" || { [ -f "$plist" ] && _plist_still_armed "$plist" "$label"; }; then
+        echo "ERROR: failed to disarm $label — armed unit still on disk or old job still loaded in launchd" >&2
+        return 1
+    fi
+    return 0
+}
+
 task_session_prune_mode() {
     if _arm_record_is_valid "$TASK_SESSION_PRUNE_ARM_FILE"; then printf '%s' '0'; else printf '%s' '1'; fi
 }
@@ -2900,6 +2919,11 @@ fi
 
 echo "=== Installing agent-infra launchd agents (idempotent) ==="
 fail=0
+# Disarm enforcement runs BEFORE cmux_gate_required and BEFORE install_job, so neither a failed
+# gate nor a disarmed on-disk plist concealing an older armed loaded job can leave deletion live.
+if [ -n "$DISARM_TARGET_LABEL" ]; then
+    _force_unload_disarmed_unit "$DISARM_TARGET_LABEL" || exit 1
+fi
 # ⛔ THE GATE IS EVALUATED BEFORE THE FIRST TEMPLATE IS TOUCHED. A cmux-gated job that installs is
 # blind for its whole life and reports success; there is nothing to repair afterwards, so this is a
 # precondition of the run rather than a verdict on individual jobs.
@@ -2933,26 +2957,12 @@ if [ -n "$NEWLY_ARMED_LABEL" ]; then
         fail=1
     fi
 fi
-# Disarm enforcement: if the template was skipped/not re-rendered and the previously armed unit
-# survives on disk or remains loaded, unload + remove it and verify it is gone.
-if [ -n "$DISARM_TARGET_LABEL" ]; then
-    _d_plist="$AGENTS_DIR/$DISARM_TARGET_LABEL.plist"
-    if [ -f "$_d_plist" ] && _plist_still_armed "$_d_plist" "$DISARM_TARGET_LABEL"; then
-        launchctl bootout "$DOMAIN" "$_d_plist" 2>/dev/null || true
-        rm -f "$_d_plist"
-        if [ -f "$_d_plist" ] || job_loaded "$DISARM_TARGET_LABEL"; then
-            echo "ERROR: failed to disarm $DISARM_TARGET_LABEL — armed unit still on disk or loaded" >&2
-            fail=1
-        else
-            echo "  $DISARM_TARGET_LABEL: UNLOADED + REMOVED previously armed unit (disarm enforced because template was not re-rendered)"
-        fi
-    elif [ ! -f "$_d_plist" ] && job_loaded "$DISARM_TARGET_LABEL"; then
-        launchctl bootout "$DOMAIN/$DISARM_TARGET_LABEL" 2>/dev/null || true
-        if job_loaded "$DISARM_TARGET_LABEL"; then
-            echo "ERROR: failed to disarm $DISARM_TARGET_LABEL — job still loaded in launchd" >&2
-            fail=1
-        fi
-    fi
+# Defensive post-loop check: disarm must never leave an armed plist on disk.
+if [ -n "$DISARM_TARGET_LABEL" ] \
+    && [ -f "$AGENTS_DIR/$DISARM_TARGET_LABEL.plist" ] \
+    && _plist_still_armed "$AGENTS_DIR/$DISARM_TARGET_LABEL.plist" "$DISARM_TARGET_LABEL"; then
+    echo "ERROR: failed to disarm $DISARM_TARGET_LABEL — armed plist still on disk after install loop" >&2
+    fail=1
 fi
 if [ "$fail" -ne 0 ]; then
     echo "ERROR: one or more jobs FAILED — see above. Nothing was half-installed; re-run after fixing." >&2
