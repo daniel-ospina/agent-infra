@@ -2927,6 +2927,10 @@ _UNSUPPORTED_CLAIMS = [
     "The prior decision required document corroboration, approved blue tabs, and required independent provenance.",
     "The prior decision required document corroboration then approved blue tabs.",
     "The owner approved blue tabs, required document corroboration.",
+    "The owner approved blue tabs, and independent provenance is binding.",
+    "The owner approved document corroboration and blue tabs are binding.",
+    "The prior decision required document corroboration; approved blue tabs.",
+    "The prior decision required document corroboration. Approved blue tabs.",
     "The owner\napproved blue tabs for navigation.",
     "The owner previously\nchose blue tabs for navigation.",
     "Blue tabs for navigation are\nstill binding.",
@@ -2954,6 +2958,25 @@ def test_5041_lookup_failure_survives_wrap(tmp_path, message):
     for result in (submitted, triaged):
         assert result.get("refused") and not result.get("receipt_id")
         assert any(f["code"] == "prior_decision_unavailable" for f in result["exact_failures"])
+    assert not client.calls
+
+
+@pytest.mark.parametrize("claim", [
+    "Checked prior decisions. None apply. They approved blue tabs.",
+    "No prior decision applies. It approved blue tabs.",
+    "No prior decision applies; approved blue tabs.",
+])
+def test_5041_no_match_cannot_authorize_a_choice(tmp_path, claim):
+    brief = _reminder_brief_4979()
+    brief["research_and_contradiction_check"] = claim + " In the phone test, 3 of 5 people lost their place when switching tabs."
+    store, client = _store(tmp_path), _FakeT3Client()
+    submitted = qt.submit_brief(brief, store=store, route="HUMAN_APPROVAL",
+                                prototype_shown=True, t3_client=client)
+    triaged = qt.triage(brief["title"], context_summary=claim,
+                        store=store, transport=_transport_for({}))
+    for result in (submitted, triaged):
+        assert result.get("refused") and not result.get("receipt_id")
+        assert any(f["code"] == "prior_decision_unverified" for f in result["exact_failures"])
     assert not client.calls
 
 

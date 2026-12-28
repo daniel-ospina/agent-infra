@@ -4851,13 +4851,19 @@ def _prior_claims(field: str) -> Iterable[str]:
     linked = False
     for i, clause in enumerate(clauses):
         markers = list(_PRIOR_MARKER.finditer(clause))
+        # Mixed active and passive assertions have overlapping object spans.
+        # Ask for separate statements instead of assigning one citation to both.
+        passive_count = sum(bool(m["passive"]) for m in markers)
+        if passive_count > 1 or (passive_count and _DIRECTIVE.search(clause)):
+            yield ""
+            continue
         for j, marker in enumerate(markers):
             end = markers[j + 1].start() if j + 1 < len(markers) else len(clause)
             if marker["active"]:
                 yield clause[marker.start("active"):end]
             elif marker["passive"]:
                 yield clause[markers[j - 1].end() if j else 0:marker.start()]
-            elif _PRIOR_DECISION_OUTCOME_RE.search(clause[marker.start():end]):
+            elif not _NO_PRIOR.search(clause) and _PRIOR_DECISION_OUTCOME_RE.search(clause[marker.start():end]):
                 yield clause[marker.start():end]
         # Preserve reference across consecutive pronoun-led outcomes, including
         # applicability alone. New material ends the chain at the field boundary or sooner.
@@ -4866,7 +4872,9 @@ def _prior_claims(field: str) -> Iterable[str]:
                 if not _APPLICABILITY_ONLY.fullmatch(clauses[i - 1]):
                     yield clauses[i - 1]
             linked = True
-        elif linked and _ADJACENT_OUTCOME_LEAD_RE.search(clause) and _ADJACENT_DECISION_OUTCOME_RE.search(clause):
+        elif linked and (_DIRECTIVE.match(clause)
+                         or (_ADJACENT_OUTCOME_LEAD_RE.search(clause)
+                             and _ADJACENT_DECISION_OUTCOME_RE.search(clause))):
             if not _APPLICABILITY_ONLY.fullmatch(clause):
                 yield clause
         else:
@@ -4884,7 +4892,8 @@ def _prior_decision_failure(prior: Any, *, required: bool, fields: List[str], su
     invalid = failure("unverified", "The claimed prior decision is not grounded in Tortoise.",
                       "Provide prior_decision with decision_id, option_id, reason_id, exact outcome "
                       "and rationale, current assumptions and opposing_evidence keyed by objection ID. "
-                      "Check supersession and relevance. Keep the pending question ID separate.")
+                      "Check supersession and relevance. State distinct choices in separate sentences. "
+                      "Keep the pending question ID separate.")
     # Apply the same whitespace rules to unavailable reads, references and assertions.
     fields = [" ".join(field.split()) for field in fields]
     text = "\n".join(fields)
@@ -4894,7 +4903,8 @@ def _prior_decision_failure(prior: Any, *, required: bool, fields: List[str], su
         return invalid
     if prior is None:
         if (required or extract_tortoise_decision_ids(text) or _PRIOR_ASSERTION.search(text)
-                or _PRIOR_REFERENCE.search(_NO_PRIOR.sub("", text))):
+                or _PRIOR_REFERENCE.search(_NO_PRIOR.sub("", text))
+                or any(_DIRECTIVE.search(claim) for field in fields for claim in _prior_claims(field))):
             return invalid
         return None
 
