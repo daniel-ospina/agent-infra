@@ -1086,6 +1086,20 @@ review_clean_at_head() {
   return 1
 }
 
+# Recheck issue scope immediately before either harness merge path. A target
+# edit or a new diagnosis comment does not change the Git head or re-arm CI.
+closure_proof_for_merge() {
+  local proof="$SELF/../lib/closure-proof.py" body record
+  if [ ! -f "$proof" ]; then proof="$HOME/.pi/agent/scripts/lib/closure-proof.py"; fi
+  if [ ! -f "$proof" ] && [ -n "${AGENT_INFRA_PATH:-}" ]; then
+    proof="$AGENT_INFRA_PATH/scripts/lib/closure-proof.py"
+  fi
+  body="$(gh pr view "$PR" --repo "$OR" --json body --jq '.body // ""')" || return 1
+  record="$(review_record_file_for_pr)" || record=""
+  python3 "$proof" check --pr-body-proof --body-file /dev/fd/3 --record "$record" \
+    --repo "$OR" --pr "$PR" --head "$HEAD" 3<<<"$body" >> "$L.log" 2>&1
+}
+
 # rail_attempt — hand this PR to the repo's OWN rail, with a retry budget keyed on the HEAD.
 #
 # A rail refusal is head-specific (it blocks on THIS tree), so a later push re-arms it; the SAME
@@ -1104,6 +1118,10 @@ review_clean_at_head() {
 # pre-refactor code exited on exactly these paths. A `return` would let a caller fall through to
 # the review path AFTER the rail was invoked, paying for a review of a head that already merged.
 rail_attempt() {
+  if ! closure_proof_for_merge; then
+    echo "[merge $PR] REFUSED: closure proof did not validate. See $L.log." >&2
+    exit 4
+  fi
   RAIL_TRIES="${RAIL_TRIES:-3}"
   if ! is_limit "$RAIL_TRIES"; then
     echo "[merge $PR] RAIL_TRIES='$RAIL_TRIES' is not an integer in range — using 3" >> "$L.log"
@@ -3703,6 +3721,9 @@ else:
     if [ "$gate_verdict" = "PR_MERGED" ]; then
       echo "[merge $PR] MERGED $(date) (already merged externally during gate wait)" >> "$L.log"
       touch "$O/state/merged-$PR.done"
+    elif ! closure_proof_for_merge; then
+      echo "[merge $PR] REFUSED: closure proof did not validate. See $L.log." >&2
+      exit 4
     elif gh pr merge "$PR" --repo "$OR" --squash --match-head-commit "$HEAD" >> "$L.log" 2>&1; then
       echo "[merge $PR] MERGED $(date)" >> "$L.log"
       touch "$O/state/merged-$PR.done"

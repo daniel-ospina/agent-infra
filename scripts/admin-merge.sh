@@ -13237,6 +13237,19 @@ ${parity_forgiven_note}"
     fi
   fi
 
+  local closure_body closure_record
+  closure_body="$($GH pr view "$PR" --repo "$RAIL_REPO" --json body --jq '.body // ""')" || {
+    say_err "admin-merge: closure proof UNVERIFIED — could not read PR body"
+    exit 1
+  }
+  closure_record="$HOME/.pi/agent/reviews/${RAIL_REPO%/*}-${RAIL_REPO#*/}-$PR.json"
+  if ! "$PYTHON_BIN" "$_am_dir/lib/closure-proof.py" check --pr-body-proof \
+    --repo "$RAIL_REPO" --pr "$PR" --head "$head" --record "$closure_record" \
+    --body-file /dev/fd/3 3<<<"$closure_body"; then
+    say_err "admin-merge: refused closure proof before landing PR #$PR"
+    exit 1
+  fi
+
   # shellcheck disable=SC2086
   if ! $GH pr comment "$PR" ${repo_args[@]+"${repo_args[@]}"} --body-file "$TMP/evidence.md" >/dev/null; then
     say_err "admin-merge: ✗ could not post the evidence comment — refusing to merge without it"

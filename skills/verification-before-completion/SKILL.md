@@ -406,3 +406,13 @@ supabase functions list | grep <name> && agent-browser open $PROD_URL/api/test -
 - issue-scoping skill (Double Diamond + integrated verification gates)
 ---
 > Continue following the workflow as mandated by this skill. Do not skip steps.
+
+## Verifying an issue close
+
+A PR with a closing keyword needs the [Closure Proof Table](../code-review/SKILL.md#closure-proof-table-for-issue-closing-prs)
+before a clean review is recorded. Check each target and material diagnosis
+sub-cause against the observed outcome. A passing isolated test proves only
+the unit behavior. A live target needs a measurement through its operational
+entry point in the environment the issue requires. Confirm the read-only
+Tortoise connected-logic result and report unavailable or ambiguous evidence
+as `UNVERIFIED`. Use `Refs #N` and a linked follow-up for remaining work.

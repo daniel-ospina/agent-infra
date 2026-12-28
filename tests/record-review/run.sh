@@ -2634,6 +2634,8 @@ INNERPY
   else
     delta_write_record 7108 "$D_REVIEWED" clean-micro
     FIX_DELTA_HEAD="$D_MERGED"; : > "$TMP/failhead.n"
+    mkdir -p "$TMP/lib"
+    cp "$ROOT/scripts/lib/closure-proof.py" "$TMP/lib/closure-proof.py"
     delta_run_with "$TMP/nodelta-postcond.sh" "$TMP/dbin-failhead" 7108 "$TMP/out32g2"; OUT32G2="$(cat "$TMP/out32g2")"; DRC_G2="$DR_RC"
     [ "$DRC_G2" -ne 3 ] \
       && ! grep -q 'no carry arm ran' <<<"$OUT32G2" \

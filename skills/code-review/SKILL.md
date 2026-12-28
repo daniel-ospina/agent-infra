@@ -2013,3 +2013,64 @@ Targeted review on fix commits only. Reviewer **A**'s history half is static —
 - Cite and link each bug with full SHA + line range.
 ---
 > Continue following the workflow as mandated by this skill. Do not skip steps.
+
+## Closure Proof Table for issue-closing PRs
+
+Before declaring a fresh review clean, audit every issue named by a closing
+keyword. Read its full body and all comments. Use the shared inventory to find
+standard Targets and Satisfies items and diagnosis bullets.
+
+```sh
+python3 "$AGENT_INFRA_PATH/scripts/lib/closure-proof.py" inventory --repo OWNER/REPO --pr PR --head SHA
+```
+
+Include the following columns under `## Closure Proof Table` in the published
+review. Use lowercase `owner/repo#number` and the inventory item IDs.
+
+| Issue | Item | Scope | Disposition | Evidence |
+| --- | --- | --- | --- | --- |
+
+- Add a `snapshot` row with scope `audit`, disposition `REVIEWED`, and evidence
+  consisting of the full head and the inventory digest separated by one space.
+- Add a row for every target and material diagnosis sub-cause. Use
+  `C<comment-id>.reviewer.<ordinal>` for each sub-cause requiring semantic
+  extraction. When the issue has no structured scope, include
+  `targets / audit / UNVERIFIED` with the reason.
+- Use `PROVEN_E2E`, `PROVEN_UNIT_ONLY`, or `UNRESOLVED`. Use `UNVERIFIED` for
+  unavailable or ambiguous evidence. Show `run=`, `env=`, and `observed=` in
+  each proof. Scope `unit` permits `PROVEN_UNIT_ONLY` only when the source
+  criterion explicitly starts with `[unit]`. For operational targets measure
+  the outcome at its normal entry point in the required environment.
+- Use read-only Tortoise entity and connection reads on the issue's WorkItem
+  and parent Goal. Verify the canonical issue and goal links. Inspect one to
+  two hops for siblings, children, governing decisions, and outstanding NAND
+  or gap Points. The CLI fallback is
+  `tortoise-graph.sh closure-read <WorkItem ID or issue URL> <Goal ID> [<graph>]`.
+  Record six `graph` rows named `graph-workitem`, `graph-goal`, `graph-siblings`,
+  `graph-children`, `graph-decisions`, and `graph-gaps`. Use `CLEAR` only
+  with a complete read and no blocking constraint, giving `source=` and
+  `id=` values or a measured `observed=none`. Describe the disposition of
+  each related entity. Empty roots, unavailable, ambiguous, degraded and
+  truncated reads are `UNVERIFIED`. A known blocker is `UNRESOLVED`. The
+  review runner and recorder repeat the read-only root lookup through the
+  cell's configured Tortoise graph. The reviewer judges the relationships
+  and dispositions in its response.
+
+Keep known gaps open with `Refs #N` and a linked follow-up issue. A repository
+owner can approve a genuinely unmeasurable item by posting a top-level line on
+the closing issue in the form
+`Closure override https://github.com/OWNER/REPO/pull/PR @ FULL_HEAD ITEM: specific reason`.
+The override is scoped to that issue, item, and revision. Run the inventory
+again after the owner comment. A known unresolved cause cannot be waived by
+this mechanism.
+
+The agent-infra pipeline compliance check, harness merge worker, and admin
+merge rail validate against current issue scope. The merge paths also verify
+the table from the recorded review artifact. The integration contract for Tortoise's `pr-partial-close` arm is to invoke the
+same validator with `check --pr-body-proof --repo OWNER/REPO --pr PR --head SHA`
+from a trusted revision and propagate its exit status. The author supplies the
+initial proof table in the PR body. The fresh reviewer checks the underlying
+evidence independently and publishes their own table. Rerun it after closing-body edits and against the
+current issue state immediately before landing. Require the existing signed
+review independently. This proof check covers PR body keywords. Closing commit
+messages and manual Development links require separate merge-side controls.

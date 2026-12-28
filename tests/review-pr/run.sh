@@ -607,7 +607,7 @@ reset() {
         "$TMP/record-argv.txt" "$TMP/comment.md" "$TMP/comment-n" "$TMP"/comment-[0-9]*.md "$TMP/reviewer-out" "$TMP/rc" "$TMP/pi-env.txt" "$TMP/diff-body" "$TMP/pr-repo.log" "$TMP/served-diff.txt" "$TMP/reviewer-out.expanded" "$TMP/pi-slept.txt" "$TMP/recorder-local-repo.txt"
   rm -rf "$TMP/home/.pi/agent/reviews"; mkdir -p "$TMP/home/.pi/agent/reviews"
   printf '%s\n' "$HEAD_FIXTURE" > "$TMP/head"
-  printf '%s\n' "This PR fixes the thing. Closes #1876." > "$TMP/body.md"
+  printf '%s\n' "This PR fixes the thing. Refs #1876." > "$TMP/body.md"
   FIXTURE_MARKER_MISSING=0; FIXTURE_MARKER_DIFF=""; FIXTURE_NO_KEY=0; FIXTURE_DIFF_BYTES=""; FIXTURE_GH_WARNING=""
   FIXTURE_NO_URL=0; FIXTURE_FOREIGN_BODY=0; FIXTURE_API_ROW=""; FIXTURE_DIFF_MULTIBYTE=0
   FIXTURE_READ_FAIL=""; FIXTURE_NO_RECORD_FILE=0; FIXTURE_FLIP_DIFF=0
@@ -619,7 +619,7 @@ reset() {
   mkdir -p "$TMP/tmp"
   FIXTURE_URL="https://github.com/$REPO_FIXTURE/pull/2284"
   FIXTURE_REPO="$REPO_FIXTURE"; FIXTURE_TITLE="a fixture PR"; FIXTURE_STATE="OPEN"; FIXTURE_BASE="main"
-  FIXTURE_BODY="This PR fixes the thing. Closes #1876."
+  FIXTURE_BODY="This PR fixes the thing. Refs #1876."
   FIXTURE_DIFF="diff --git a/scripts/x.sh b/scripts/x.sh
 +the change under review"
   FIXTURE_ISSUE_URL="https://github.com/$REPO_FIXTURE/issues/1876"

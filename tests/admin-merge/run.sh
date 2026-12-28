@@ -262,7 +262,7 @@ if [ -z "${ADMIN_MERGE_SUITE_ADM:-}" ] && [ -f "$ROOT/scripts/lib/worktree-trust
   if [ "$(wt_tree_kind "$(dirname -- "$ORIG_ADM")")" = "linked" ]; then
     SUT_SCRIPTS="$TMP/sut/scripts"
     mkdir -p "$SUT_SCRIPTS/lib" "$SUT_SCRIPTS/orchestrator-harness"
-    for _sut_f in admin-merge.sh ci-failure-set.sh ci_exemption.py ci-workflow-pr-evaluable.sh lib/worktree-trust.sh orchestrator-harness/surface_policy.py; do
+    for _sut_f in admin-merge.sh ci-failure-set.sh ci_exemption.py ci-workflow-pr-evaluable.sh lib/worktree-trust.sh lib/closure-proof.py orchestrator-harness/surface_policy.py; do
       cp "$ROOT/scripts/$_sut_f" "$SUT_SCRIPTS/$_sut_f"
     done
     chmod +x "$SUT_SCRIPTS/admin-merge.sh"

@@ -1,0 +1,342 @@
+#!/usr/bin/env python3
+"""Validate a head-bound Closure Proof Table against current GitHub issue scope."""
+
+import argparse
+import hashlib
+import json
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+REPO = r"[\w.-]+/[\w.-]+"
+KEYWORD = re.compile(
+    rf"(?<!\w)[*_]{{0,3}}(?:clos(?:e|es|ed)|fix(?:es|ed)?|resolv(?:e|es|ed))"
+    rf":?\s+(?:(?:({REPO}))?#([1-9]\d*)|https://github\.com/({REPO})/issues/([1-9]\d*))"
+    r"(?![A-Za-z0-9])",
+    re.IGNORECASE,
+)
+HEADING = re.compile(r"^ {0,3}(#{1,6})\s+(.+?)\s*#*\s*$")
+ITEM = re.compile(r"^\s*(?:[-*+] |\d+[.)] )(.+)")
+CAUSE = re.compile(r"^\s*(?:[-*+]\s+)?(?:\*\*)?(\([a-z](?:\.\d+)+\)).+", re.IGNORECASE)
+DIAGNOSIS = re.compile(r"\b(?:root[- ]cause(?: diagnosis| analysis)?|diagnosis)\b", re.IGNORECASE)
+HEADER = "| Issue | Item | Scope | Disposition | Evidence |"
+GRAPH = ("workitem", "goal", "siblings", "children", "decisions", "gaps")
+
+
+def visible_lines(text):
+    fence = None
+    for line in re.sub(r"<!--.*?(?:-->|\Z)", "", text, flags=re.DOTALL).splitlines():
+        marker = re.match(r"^ {0,3}(`{3,}|~{3,})(.*)$", line)
+        if fence:
+            if marker and marker[1][0] == fence[0] and len(marker[1]) >= len(fence) and not marker[2].strip():
+                fence = None
+        elif marker:
+            fence = marker[1]
+        else:
+            yield line
+
+
+def closing_refs(body, repo):
+    return sorted({
+        ((match[1] or match[3] or repo).lower(), int(match[2] or match[4]))
+        for line in visible_lines(body) if not line.lstrip().startswith(">")
+        for match in KEYWORD.finditer(re.sub(r"`+[^`]*`+", "", line))
+    })
+
+
+def section_items(text, title):
+    level = None
+    for line in visible_lines(text):
+        heading = HEADING.match(line)
+        if heading:
+            if level and len(heading[1]) <= level:
+                level = None
+            if title(heading[2]):
+                level = len(heading[1])
+        elif level and (item := ITEM.match(line)):
+            yield item[1]
+
+
+def scope(issue, comments):
+    body = issue.get("body") or ""
+    targets = list(section_items(body, lambda name: name.casefold() in {"targets", "satisfies"}))
+    items = {f"T{index}": target for index, target in enumerate(targets, 1)}
+    for comment in comments:
+        text = comment.get("body") or ""
+        bullets = list(section_items(text, DIAGNOSIS.search))
+        for line in visible_lines(text):
+            if CAUSE.match(line) and line not in bullets:
+                bullets.append(line)
+        for index, cause in enumerate(bullets, 1):
+            items[f"C{comment['id']}.{index}"] = cause
+    return items
+
+
+def snapshot(issue, comments):
+    data = [issue.get("body"), [(c["id"], c.get("body")) for c in comments]]
+    return hashlib.sha256(json.dumps(data, ensure_ascii=False).encode()).hexdigest()
+
+
+def table(text):
+    active = False
+    found = False
+    rows = {}
+    for line in visible_lines(text):
+        if heading := HEADING.match(line):
+            active = heading[2] == "Closure Proof Table"
+            if active and found:
+                raise ValueError("duplicate Closure Proof Table")
+            found |= active
+        elif active and line.startswith("|"):
+            if line == HEADER or re.fullmatch(r"[ |:-]+", line):
+                continue
+            fields = [cell.strip() for cell in line.strip().strip("|").split("|")]
+            if len(fields) != 5 or not all(fields):
+                raise ValueError("malformed Closure Proof Table row")
+            issue, item, *values = fields
+            if (issue, item) in rows:
+                raise ValueError(f"duplicate proof row {issue} {item}")
+            rows[issue, item] = values
+    return rows
+
+
+def approved(comments, pr_url, head, item):
+    prefix = f"Closure override {pr_url} @ {head} {item}: "
+    return any(
+        comment.get("author_association") == "OWNER"
+        and any(line.startswith(prefix) and len(line.removeprefix(prefix).strip()) >= 20
+                for line in visible_lines(comment.get("body") or ""))
+        for comment in comments
+    )
+
+
+def graph_read_errors(key, rows, comments, pr_url, head):
+    graph_items = [f"graph-{item}" for item in GRAPH]
+    overridden = {
+        item for item in graph_items
+        if rows[key, item][1] == "UNVERIFIED" and approved(comments, pr_url, head, item)
+    }
+    if len(overridden) == len(graph_items):
+        return []
+    roots = [re.findall(r"\bid=([\w-]{12,})\b", rows[key, item][2])
+             for item in ("graph-workitem", "graph-goal")]
+    if any(len(ids) != 1 for ids in roots) or roots[0] == roots[1]:
+        return ["graph roots UNVERIFIED: require distinct WorkItem and Goal IDs"]
+    command = Path(__file__).resolve().parents[1] / "tortoise-graph.sh"
+    repo, number = key.rsplit("#", 1)
+    issue_url = f"https://github.com/{repo}/issues/{number}"
+    try:
+        payload = json.loads(subprocess.check_output(
+            ["bash", str(command), "closure-read", roots[0][0], roots[1][0]],
+            stderr=subprocess.DEVNULL, timeout=120, text=True,
+        ))
+        workitem = payload["workitem"]
+        entity = workitem["entity"]
+        if entity["id"] != roots[0][0] or not any(
+            re.search(re.escape(issue_url) + r"(?![A-Za-z0-9_/])", str(entity.get(field, "")), re.IGNORECASE)
+            for field in ("url", "sourceUrl", "description")
+        ):
+            return ["graph UNVERIFIED: WorkItem is missing the exact issue backlink"]
+        neighbors = (node for group in workitem["walk"]["connected"].values() for node in group)
+        if not any({node.get("_from"), node.get("_to")} == {roots[0][0], roots[1][0]}
+                   for node in neighbors):
+            return ["graph UNVERIFIED: WorkItem-to-Goal relationship missing"]
+    except (OSError, subprocess.SubprocessError, ValueError, TypeError, KeyError, AttributeError):
+        return ["graph UNVERIFIED: read-only WorkItem/Goal lookup did not establish complete connected data"]
+    return []
+
+
+def validate(key, issue, comments, rows, pr_url, head):
+    expected = scope(issue, comments)
+    digest = snapshot(issue, comments)
+    errors = []
+    if rows.pop((key, "snapshot"), None) != ["audit", "REVIEWED", f"{head} {digest}"]:
+        errors.append("missing current issue/comment snapshot or head binding")
+    if not any(item.startswith("T") for item in expected):
+        expected["targets"] = "No structured target declaration"
+    for item in GRAPH:
+        expected[f"graph-{item}"] = item
+    for (row_issue, item) in rows:
+        if (
+            row_issue == key
+            and (extra := re.fullmatch(r"C(\d+)\.reviewer\.\d+", item))
+            and any(str(comment["id"]) == extra[1] for comment in comments)
+        ):
+            expected[item] = item
+    for item in expected:
+        row = rows.pop((key, item), None)
+        if row is None:
+            errors.append(f"{item} is missing")
+            continue
+        kind, status, evidence = row
+        expected_kind = {"graph"} if item.startswith("graph-") else {"live", "unit"}
+        if item == "targets":
+            expected_kind = {"audit"}
+        if kind not in expected_kind or len(evidence) < 20 or evidence.lower() in {"unavailable evidence", "no evidence provided"}:
+            errors.append(f"{item} has invalid scope or missing concrete evidence")
+            continue
+        if item == "targets":
+            allowed = set()
+        elif item.startswith("graph-"):
+            allowed = {"CLEAR"}
+            label = {"graph-workitem": "WorkItem", "graph-goal": "Parent Goal"}.get(item)
+            if label:
+                canonical = re.findall(
+                    rf"^\s*[-*]\s+\*\*{label}:\*\*\s+`?([\w-]+)",
+                    issue.get("body") or "", re.MULTILINE,
+                )
+                measured_ids = set(re.findall(r"id=([\w-]{12,})\b", evidence))
+                if len(measured_ids) != 1 or (canonical and set(canonical) != measured_ids):
+                    allowed = set()
+        else:
+            allowed = {"PROVEN_E2E"}
+            if kind == "unit" and expected[item].lstrip().startswith("[unit]"):
+                allowed.add("PROVEN_UNIT_ONLY")
+        if status in allowed:
+            if status.startswith("PROVEN_") and not all(
+                re.search(rf"\b{field}=\S", evidence) for field in ("run", "env", "observed")
+            ):
+                errors.append(f"{item} requires run=, env= and observed= evidence")
+            elif status == "CLEAR" and (not re.search(r"\bsource=\S", evidence) or not re.search(r"\b(?:id|observed)=\S", evidence)):
+                errors.append(f"{item} requires its measured graph source")
+            continue
+        waivable = status == "UNVERIFIED" or (kind == "live" and status == "PROVEN_UNIT_ONLY")
+        if waivable and approved(comments, pr_url, head, item):
+            continue
+        errors.append(f"{item} is {status}")
+    return errors
+
+
+def gh(*args):
+    env = {key: val for key, val in os.environ.items() if key != "GH_REPO"}
+    output = subprocess.check_output(["gh", *args],
+                                     env=env, timeout=60, text=True)
+    return json.loads(output)
+
+
+def recorded_table(record_file, repo, pr, head):
+    if not record_file:
+        raise ValueError("a fresh closure review is required at the current head")
+    record = json.loads(Path(record_file).read_text(encoding="utf-8"))
+    if (
+        record.get("head_sha") != head
+        or record.get("verdict") != "clean"
+        or record.get("repo", "").casefold() != repo.casefold()
+        or record.get("pr") != pr
+    ):
+        raise ValueError("the closure review record must be clean, current and bound to this PR")
+    ref = record.get("evidence", "")
+    endpoint = f"repos/{repo}"
+    if match := re.fullmatch(r"comment:(\d+)", ref):
+        artifact = gh("api", f"{endpoint}/issues/comments/{match[1]}")
+        expected = f"https://api.github.com/{endpoint}/issues/{pr}"
+        if artifact.get("issue_url", "").casefold() != expected.casefold():
+            raise ValueError("the recorded closure artifact belongs to another PR")
+    elif match := re.fullmatch(r"review:(\d+)", ref):
+        artifact = gh("api", f"{endpoint}/pulls/{pr}/reviews/{match[1]}")
+    elif match := re.fullmatch(r"review-comment:(\d+)", ref):
+        artifact = gh("api", f"{endpoint}/pulls/comments/{match[1]}")
+        expected = f"https://api.github.com/{endpoint}/pulls/{pr}"
+        if artifact.get("pull_request_url", "").casefold() != expected.casefold():
+            raise ValueError("the recorded closure artifact belongs to another PR")
+    else:
+        raise ValueError("a fresh closure review with a recorded GitHub artifact is required")
+    rows = table(artifact["body"])
+    if record.get("closure_proof_sha256") != proof_digest(rows):
+        raise ValueError("the recorded Closure Proof Table has changed")
+    return rows
+
+
+def proof_digest(rows):
+    normalized = sorted((issue, item, values) for (issue, item), values in rows.items())
+    return hashlib.sha256(json.dumps(normalized, ensure_ascii=False).encode()).hexdigest()
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("mode", choices=["inventory", "check", "extract"])
+    parser.add_argument("--repo")
+    parser.add_argument("--pr", type=int)
+    parser.add_argument("--head")
+    parser.add_argument("--body-file")
+    parser.add_argument("--tsv", action="store_true")
+    parser.add_argument("--pr-body-proof", action="store_true")
+    parser.add_argument("--read-graph", action="store_true")
+    parser.add_argument("--record")
+    parser.add_argument("--print-digest", action="store_true")
+    args = parser.parse_args()
+    text = sys.stdin.read() if args.mode != "inventory" and not args.pr_body_proof else ""
+    if args.tsv:
+        escapes = {"n": "\n", "r": "\r", "t": "\t", "\\": "\\"}
+        text = re.sub(r"\\([nrt\\])", lambda match: escapes[match[1]], text)
+    if args.mode == "extract":
+        rows = table(text)
+        if rows:
+            print("## Closure Proof Table\n")
+            print(HEADER)
+            print("| --- | --- | --- | --- | --- |")
+            for (issue, item), values in rows.items():
+                print("| " + " | ".join([issue, item, *values]) + " |")
+        return 0
+
+    if not re.fullmatch(REPO, args.repo or "") or not args.pr:
+        raise ValueError("repo and PR number are required")
+    if args.body_file:
+        with open(args.body_file, encoding="utf-8") as handle:
+            body = handle.read()
+    else:
+        result = gh("pr", "view", str(args.pr), "--repo", args.repo, "--json", "body,headRefOid")
+        if args.head and result["headRefOid"] != args.head:
+            raise ValueError("PR head changed")
+        args.head = result["headRefOid"]
+        body = result["body"] or ""
+    if not re.fullmatch(r"[a-f0-9]{40}", args.head or ""):
+        raise ValueError("full head is required")
+    refs = closing_refs(body, args.repo)
+    if not refs:
+        return 0
+    rows = table(body if args.pr_body_proof else text) if args.mode == "check" else {}
+    digest = proof_digest(rows) if args.print_digest else ""
+    reviewed = recorded_table(args.record, args.repo, args.pr, args.head) if args.record is not None else None
+    errors = []
+    for repo, number in refs:
+        endpoint = f"repos/{repo}/issues/{number}"
+        issue = gh("api", endpoint)
+        if "pull_request" in issue:
+            raise ValueError(f"{repo}#{number} refers to a PR, not a closure issue")
+        comments = [comment for page in gh("api", "--paginate", "--slurp", endpoint + "/comments?per_page=100")
+                    for comment in page]
+        key = f"{repo}#{number}"
+        if args.mode == "inventory":
+            print(f"{key} snapshot {args.head} {snapshot(issue, comments)}")
+            for item, description in scope(issue, comments).items():
+                print(f"{item}: {description}")
+            print(f"Review all issue comments at https://github.com/{repo}/issues/{number}")
+        else:
+            pr_url = f"https://github.com/{args.repo}/pull/{args.pr}"
+            proof_rows = {row: values for row, values in rows.items() if row[0] == key}
+            failures = validate(key, issue, comments, rows, pr_url, args.head)
+            if args.read_graph and not failures:
+                failures = graph_read_errors(key, proof_rows, comments, pr_url, args.head)
+            if reviewed is not None:
+                failures.extend(
+                    f"recorded review: {error}"
+                    for error in validate(key, issue, comments, reviewed, pr_url, args.head)
+                )
+            errors.extend(f"{key}: {error}" for error in failures)
+    if rows or reviewed:
+        errors.append("unexpected Closure Proof Table rows")
+    if errors:
+        raise ValueError("; ".join(errors) + ". Use Refs and file follow-up work for gaps.")
+    if digest:
+        print(digest)
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except (ValueError, KeyError, TypeError, OSError, subprocess.SubprocessError) as exc:
+        sys.exit(f"Closure proof UNVERIFIED: {exc}")

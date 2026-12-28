@@ -424,6 +424,36 @@ def main(argv):
         return 2
     verb, rest = argv[0], argv[1:]
 
+    if verb == "closure-read":
+        if len(rest) not in (2, 3):
+            sys.stderr.write("usage: tortoise-graph.sh closure-read <workitem> <goal> [<graph>]\n")
+            return 2
+        graph = {"graph": rest[2]} if len(rest) == 3 else {}
+        result = {}
+        for role, node_id in zip(("workitem", "goal"), rest[:2]):
+            entity = json.loads(tool("tortoise_get_entity", {"id": node_id, **graph},
+                                     allow_empty=False))
+            if isinstance(entity, dict) and isinstance(entity.get("node"), dict):
+                entity = entity["node"]
+            expected_kind = {"workitem": "core:WorkItem", "goal": "core:goal"}[role]
+            if (not isinstance(entity, dict) or not entity.get("id")
+                    or entity.get("objectKind") != expected_kind):
+                sys.stderr.write(f"Closure graph UNVERIFIED: missing unique {role} identity\n")
+                return 4
+            resolved = entity["id"]
+            walk = json.loads(tool("tortoise_explore_connections",
+                                   {"node_id": resolved, "hops": 2,
+                                    "include_content": True, **graph}, allow_empty=False))
+            if (not isinstance(walk, dict) or not isinstance(walk.get("entity"), dict)
+                    or walk["entity"].get("id") != resolved
+                    or not isinstance(walk.get("connected"), dict)
+                    or walk.get("degraded") or walk.get("truncated")):
+                sys.stderr.write(f"Closure graph UNVERIFIED: incomplete {role} walk\n")
+                return 4
+            result[role] = {"entity": entity, "walk": walk}
+        print(json.dumps(result))
+        return 0
+
     if verb == "health":
         # ⛔ `tortoise_health` is RETIRED (#3883): it still answers, but is no longer advertised and
         # appends a retirement notice to its payload. `tortoise_graph_overview(section="health")` is
