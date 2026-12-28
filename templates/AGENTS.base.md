@@ -38,9 +38,11 @@ Use these steps on every turn, including background work, recovery and resumed s
    brief verbatim in its owning thread without changing labels. Keep internal instructions out of user text.
 5. Keep status updates separate. On any follow-up, wake or resumed turn omit unrelated asks. For a
    pending decision use `action=remind` and present the complete message unchanged, including reply
-   labels. Never infer an answer. Record `ANSWERED` or `WITHDRAWN` upon resolution and verify unpin only
-   after the last open question. For `transitioned_pending_native_unpin` perform the requested native
-   unpin once and verify `pinned=false` using the targeted readback. Never repeat the transition.
+   labels. Never infer an answer. On resolution call `action=status` with the original `receipt_id`
+   and `state=ANSWERED` or `state=WITHDRAWN`. Even on a tool error, inspect the saved result. For
+   `updated=true` with `t3_surface.action=unpin` and `t3_surface.native_action_required`, or
+   `transitioned_pending_native_unpin`, never repeat the transition. Only after the last open
+   question, perform each requested native unpin once and verify `pinned=false` via `t3_thread_list`.
    See `docs/ops/owner-question.md` in agent-infra.
 
 ## Research Discipline
@@ -96,7 +98,7 @@ This is a **runaway guard**. Use `research` each code-review cycle. At ten and e
 
 - Before edits check prior work, claims, branches, worktrees and rescued WIP. In T3 use `orchestrator:claim.acquire` for the issue or PR with `T3CODE_THREAD_ID`. Stop on contention. Renew and release with the latest commit while owner. Respect publisher takeover.
 - Parallelize independent work, respecting dependencies. Use Pi `task` with the configured default. Only prescribed second-model gates can use `$SECOND_MODEL`. Label any permitted stand-in. Include `RESEARCH FIRST`, `CONTRADICTION TEST` and `PREVIOUS WORK` from `scripts/orchestrator-harness/brief-gate.sh --section`. Verify liveness from the actual worktree and multiple signals. Missing data means unknown. Before killing, rebuilding or resetting, enumerate all matches, verify the target and owner and recheck live state immediately before acting. Never use a first match alone.
-- Snooze headed cloud work for 24h at startup. Unsnooze for a real question. Never archive mid-turn. Settle finished reviewers and completed goals only.
+- Snooze headed cloud work for 24h at startup. Keep reviewers internal. Unsnooze and pin only for an accepted question, marking unread when supported. After the last reply, unpin and snooze for another 24h when work resumes. Stay snoozed on quiet completion. Never archive mid-turn. Settle finished reviewers and completed goals only.
 - Run `commit-workflow` before committing, pushing or merging. Never use a bare shared stash. Use durable repo worktrees under `.worktrees/`, cell storage under the durable cell roots. Keep plans and work out of temporary storage. Inspect the full state, ignored files and ownership before removal. Never discard work from a single status, missing signal or wedge report. Never run bare `git worktree prune`. Stage named paths only, avoid multiline sed edits and commit via `git commit -F` with a worktree-unique message file. Preserve hooks. Regenerate conflicted generated files. Restrict any history repair to your own branch with a lease.
 - **Harness-owned PR review & merge**. For watched repos with `auto_merge_conditions`, test locally and hand a ready non-draft PR to the harness. Ignore queue boilerplate. Use `--draft` to hold outside auto-ready branch patterns. Follow through manually if deployment blocks further work or `orchestrator:fleet_census` confirms an outage. Otherwise let the controller drive review, repairs and merge. Record blockers in comments. Leave attested PR bodies intact.
 - Test observable behavior at the coarsest useful level. Verify CI on the current fetched SHA using all pages and the newest run per app, workflow and job. Any failed or unknown completed conclusion is red. Only success, skipped and neutral pass. Empty, incomplete or still-running results without a known failure are unknown. Use the repo merge rail. Only for queue-only outages under #2936, reproduce the actual steps locally, post the output and disclose the exceptional merge path. Require head-bound review and every check the change could fail. Preserve independent safety gates.
