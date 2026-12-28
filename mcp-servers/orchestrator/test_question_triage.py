@@ -2930,6 +2930,8 @@ _UNSUPPORTED_CLAIMS = [
     "The owner approved blue tabs, and independent provenance is binding.",
     "The owner approved document corroboration and blue tabs are binding.",
     "The prior decision required document corroboration; approved blue tabs.",
+    "The decision log requires document corroboration and governs blue tabs.",
+    "The decision log on document corroboration governs blue tabs.",
     "The prior decision required document corroboration. Approved blue tabs.",
     "The owner\napproved blue tabs for navigation.",
     "The owner previously\nchose blue tabs for navigation.",
@@ -3019,6 +3021,22 @@ def test_5041_uncited_prior_directive(tmp_path, noun):
         assert result["refused"] and not result.get("receipt_id")
         assert any(f["code"] == "prior_decision_unverified" for f in result["exact_failures"])
     assert not client.calls
+
+
+@pytest.mark.parametrize("verb", [
+    "decided", "chose", "approved", "ruled", "requires", "allows", "permits", "forbids",
+    "blocks", "governs", "governed", "established", "settled", "supersedes", "overrides",
+    "contradicts", "reopens", "matches", "applies to", "challenged", "changed", "conflicts with",
+])
+def test_5041_each_decision_predicate_needs_its_own_object(monkeypatch, verb):
+    monkeypatch.setattr(qt, "_read_prior_decision", lambda did: _view())
+    for prefix in ("The decision log on document corroboration",
+                   "The decision log requires document corroboration and",
+                   "The decision log requires document corroboration. It"):
+        claim = f"{prefix} {verb} blue tabs."
+        failure = qt._prior_decision_failure(_citation(), required=False, fields=[claim],
+                                             subject={"document", "corroboration"})
+        assert failure and failure["code"] == "prior_decision_unverified", claim
 
 
 @pytest.mark.parametrize("claim", _UNSUPPORTED_CLAIMS)

@@ -4086,15 +4086,16 @@ _PRIOR_SOURCE = rf"{_PRIOR_REFERENCE.pattern}|\btortoise\s+(?:records?|graph)\b|
 _PRIOR_DECISION_TARGET_RE = re.compile(
     rf"{_PRIOR_SOURCE}|\bontology\b|\bdecision\s+conflicts?\b|\bcontradict(?:ion|s|ed)?\b", re.I)
 _CHOICE_VERBS = r"decided|chose|approved"
-_DIRECTIVE_VERBS = rf"{_CHOICE_VERBS}|chosen|ruled|requires?|required|allows?|allowed|permits?|permitted|forbids?|forbidden|blocks?|blocked"
+# Use one vocabulary for recognizing a decision and isolating each of its objects.
+_DIRECTIVE_VERBS = (
+    rf"{_CHOICE_VERBS}|chosen|ruled|requires?|required|allows?|allowed|permits?|permitted|"
+    r"forbids?|forbidden|blocks?|blocked|governs?|governed|settled|established|"
+    r"conflicts?|conflicted|contradicts?|contradicted|reopens?|reopened|supersedes?|superseded|"
+    r"overrides?|overridden|appl(?:y|ies|ied)|match(?:es|ed)?|challenged|chang(?:es?|ed)"
+)
 _PRIOR_DECISION_OUTCOME_RE = re.compile(
     r"\b(?:no|none|nothing|not\s+found|neither|doesn['’]t|does\s+not|did\s+not|didn['’]t|"
-    r"without|absent|missing|conflicts?|conflicted|contradicts?|contradicted|reopens?|reopened|"
-    rf"supersedes?|superseded|overrides?|overridden|applies?|applied|{_DIRECTIVE_VERBS}|"
-    r"settled|established|matches?|matched|governs?|governed|challenged|"
-    r"changed|unchanged|found)\b",
-    re.I,
-)
+    rf"without|absent|missing|{_DIRECTIVE_VERBS}|unchanged|found)\b", re.I)
 _PRIOR_BOILERPLATE_CLAUSE_RE = re.compile(
     r"\bno\s+(?:prior|recorded|existing|earlier|previous|standing)\s+(?:[a-z0-9_-]+\s+){0,4}"
     r"(?:decisions?|rulings?|agreements?|briefs?|guidance|policy|policies|choices?|specs?)\s*"
@@ -4248,11 +4249,7 @@ _ADJACENT_OUTCOME_LEAD_RE = re.compile(
 )
 _ADJACENT_DECISION_OUTCOME_RE = re.compile(
     r"\b(?:no|none|nothing|neither|doesn['’]t|does\s+not|do\s+not|did\s+not|didn['’]t|"
-    r"applies?|applied|conflicts?|conflicted|contradicts?|contradicted|reopens?|reopened|"
-    r"supersedes?|superseded|overrides?|overridden|governs?|governed|"
-    rf"{_DIRECTIVE_VERBS}|match(?:es|ed)?|chang(?:es?|ed)|settled|established)\b",
-    re.I,
-)
+    rf"{_DIRECTIVE_VERBS})\b", re.I)
 _UX_STANDARD_ANCHOR_RE = re.compile(
     r"\b(?:apple\s+hig|human\s+interface\s+guidelines|wcag|material\s+design(?:\s*3)?|"
     r"material\s+3|nielsen\s+norman|nng)\b",
@@ -4849,7 +4846,7 @@ def _prior_claims(field: str) -> Iterable[str]:
     # Normalize soft wraps before parsing. A new pronoun-led directive starts a
     # separate claim even when the preceding sentence has no final punctuation.
     text = re.sub(rf"\s+(?=(?:they|it|this|that|these|those)\s+(?:still\s+)?"
-                  rf"(?:{_DIRECTIVE_VERBS}|appl(?:y|ies))\b)", "\n", field, flags=re.I)
+                  rf"(?:{_DIRECTIVE_VERBS})\b)", "\n", field, flags=re.I)
     clauses = _split_clauses(text)
     linked = False
     for i, clause in enumerate(clauses):
