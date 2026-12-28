@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/tmp/tmp.nkpAVJaDLL/fix.log"
+    },
+    {
+      "kind": "branch",
+      "value": "main"
+    },
+    {
+      "kind": "sha",
+      "value": "1b3fc798eeb0541cf34511c8e5d21292207763a8"
+    },
+    {
+      "kind": "worktree",
+      "value": "/opt/gh-runner-ai-cell1-3/_work/agent-infra/agent-infra"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 605,
+  "duration_s": 5,
+  "ended_at": 1798487381,
+  "exit_code": 0,
+  "heartbeat_at": 1798487381,
+  "host": "pi-cell-1",
+  "issue": null,
+  "kind": "fixer",
+  "lane_id": "pi-cell-1.kfixer-42-1798487376-p535495-af25240e",
+  "lease_until": 1798487986,
+  "pid": 535495,
+  "reason": null,
+  "repo": "daniel-ospina/agent-infra",
+  "schema": 1,
+  "started_at": 1798487376,
+  "state": "DONE",
+  "tag": "42",
+  "worktree": "/opt/gh-runner-ai-cell1-3/_work/agent-infra/agent-infra"
+}
