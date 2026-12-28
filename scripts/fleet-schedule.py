@@ -269,14 +269,19 @@ def _arm_record_valid(env_var: str, home: str, filename: str) -> bool:
     """True only when the arming record exists AND names both armed-by and armed-date."""
     record = os.environ.get(env_var) or os.path.join(home, ".pi", "agent", "state", filename)
     try:
-        with open(record, encoding="utf-8", errors="replace") as fh:
+        with open(record, encoding="utf-8", errors="replace", newline="") as fh:
             body = fh.read()
     except OSError:
         return False
-    return bool(
-        re.search(r"^armed-by=[ \t]*\S", body, re.M)
-        and re.search(r"^armed-date=\d{4}-\d{2}-\d{2}(T\d{2}:\d{2}:\d{2}Z)?$", body, re.M)
+    lines = body.split("\n")
+    has_by = any(
+        re.match(r"^armed-by=[ \t]*[^ \t\r\n\v\f]", line, re.ASCII) for line in lines
     )
+    has_date = any(
+        re.match(r"^armed-date=[0-9]{4}-[0-9]{2}-[0-9]{2}(T[0-9]{2}:[0-9]{2}:[0-9]{2}Z)?\Z", line, re.ASCII)
+        for line in lines
+    )
+    return has_by and has_date
 
 
 def wt_hygiene_mode(home: str) -> str:

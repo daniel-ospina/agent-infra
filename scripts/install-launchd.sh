@@ -363,11 +363,15 @@ sed_repl() {
 # the sweep's OWN `--preflight` first and refuses, naming the missing file. A
 # record whose lines do not both survive a truncation renders DISARMED: a
 # half-written arming file must never count as an arming.
+_arm_record_is_valid() { # $1 = arm file path
+    [ -f "$1" ] \
+        && LC_ALL=C grep -qE '^armed-by=[[:blank:]]*[^[:space:]]' "$1" 2>/dev/null \
+        && LC_ALL=C grep -qE '^armed-date=[0-9]{4}-[0-9]{2}-[0-9]{2}(T[0-9]{2}:[0-9]{2}:[0-9]{2}Z)?$' "$1" 2>/dev/null
+}
+
 WT_HYGIENE_ARM_FILE="${WORKTREE_HYGIENE_ARM_FILE:-$HOME/.pi/agent/state/worktree-hygiene.armed}"
 wt_hygiene_mode() {
-    if [ -f "$WT_HYGIENE_ARM_FILE" ] \
-        && grep -q '^armed-by=.' "$WT_HYGIENE_ARM_FILE" 2>/dev/null \
-        && grep -q '^armed-date=.' "$WT_HYGIENE_ARM_FILE" 2>/dev/null; then
+    if _arm_record_is_valid "$WT_HYGIENE_ARM_FILE"; then
         printf '%s' '--apply'
     else
         printf '%s' '--dry-run'
@@ -473,9 +477,7 @@ disarm_worktree_hygiene() {
 # copy is NOT an acceptable substitute: it is not what the job runs.
 REAP_ORPHAN_ARM_FILE="${REAP_ORPHAN_ARM_FILE:-$HOME/.pi/agent/state/pi-reap-orphans.armed}"
 reap_orphan_mode() {
-    if [ -f "$REAP_ORPHAN_ARM_FILE" ] \
-        && grep -q '^armed-by=.' "$REAP_ORPHAN_ARM_FILE" 2>/dev/null \
-        && grep -q '^armed-date=.' "$REAP_ORPHAN_ARM_FILE" 2>/dev/null; then
+    if _arm_record_is_valid "$REAP_ORPHAN_ARM_FILE"; then
         printf '%s' '0'      # REAP_ORPHAN_DRY_RUN=0 => --apply passes
     else
         printf '%s' '1'      # the shipped, default, safe value
@@ -544,20 +546,44 @@ CACHE_REAP_ARM_FILE="${CACHE_REAP_ARM_FILE:-$HOME/.pi/agent/state/pi-cache-reap.
 BRANCH_REAPER_ARM_FILE="${BRANCH_REAPER_ARM_FILE:-$HOME/.pi/agent/state/branch-reaper.armed}"
 NEWLY_ARMED_FILE=""
 NEWLY_ARMED_LABEL=""
+ARM_ANNOUNCEMENT=""
 DISARM_TARGET_LABEL=""
 ARM_REASON=""
 ARM_SHIFT=0
+TX_STDOUT_FILE=""
+TX_STDOUT_FD_OPEN=0
 
-_arm_record_is_valid() { # $1 = arm file path
-    [ -f "$1" ] \
-        && grep -qE '^armed-by=[[:space:]]*[^[:space:]]' "$1" 2>/dev/null \
-        && grep -qE '^armed-date=[0-9]{4}-[0-9]{2}-[0-9]{2}(T[0-9]{2}:[0-9]{2}:[0-9]{2}Z)?$' "$1" 2>/dev/null
+_is_armable_reaper_label() { # $1 = label -> 0 if one of the 5 armable destructive reapers
+    case "$1" in
+        com.tortoise.worktree-hygiene|com.eldato.pi-reap-orphans|com.eldato.pi-task-session-prune|com.eldato.pi-cache-reap|com.tortoise.branch-reaper)
+            return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+_reaper_record_armed() { # $1 = label -> 0 if the arming record for this reaper is valid
+    case "$1" in
+        com.tortoise.worktree-hygiene)    [ "${WORKTREE_HYGIENE_MODE:-}" = "--apply" ] ;;
+        com.eldato.pi-reap-orphans)       [ "${REAP_ORPHAN_MODE:-}" = "0" ] ;;
+        com.eldato.pi-task-session-prune) [ "${TASK_SESSION_PRUNE_MODE:-}" = "0" ] ;;
+        com.eldato.pi-cache-reap)         [ "${CACHE_REAP_MODE:-}" = "--apply" ] ;;
+        com.tortoise.branch-reaper)       [ "${BRANCH_REAPER_MODE:-}" = "--execute" ] ;;
+        *) return 1 ;;
+    esac
 }
 
 _plist_still_armed() { # $1 = plist path, $2 = unit label -> 0 if plist carries armed value
     local plist="$1" label="$2" val
     [ -f "$plist" ] || return 1
     case "$label" in
+        com.tortoise.worktree-hygiene)
+            grep -qF '<string>--apply</string>' "$plist" 2>/dev/null
+            ;;
+        com.eldato.pi-reap-orphans)
+            val="$(grep -A1 '<key>REAP_ORPHAN_DRY_RUN</key>' "$plist" 2>/dev/null | tail -1 || true)"
+            case "$val" in *'<string>0</string>'*) return 0 ;; esac
+            return 1
+            ;;
         com.eldato.pi-task-session-prune)
             val="$(grep -A1 '<key>TASK_SESSION_PRUNE_DRY_RUN</key>' "$plist" 2>/dev/null | tail -1 || true)"
             case "$val" in *'<string>0</string>'*) return 0 ;; esac
@@ -615,14 +641,14 @@ _acquire_install_lock() {
     RECLAIM_LOCK_DIR="${INSTALL_LOCK_DIR}.reclaim"
     HOLDING_RECLAIM_LOCK=0
     INSTALL_LOCK_OWNER="$$-$(date +%s 2>/dev/null || printf 0)-${RANDOM:-0}"
-    local timeout="${INSTALL_LAUNCHD_LOCK_TIMEOUT:-60}" max_tenths waited=0 owner="" owner_pid="" cur_owner="" tmp_owner="" trash=""
-    if ! [[ "$timeout" =~ ^[0-9]+$ ]] || [ "$timeout" -lt 1 ]; then timeout=60; fi
-    max_tenths=$(( timeout * 10 ))
+    local lock_wait_secs="${INSTALL_LAUNCHD_LOCK_TIMEOUT:-60}" max_tenths waited=0 owner="" owner_pid="" cur_owner="" tmp_owner="" trash=""
+    if ! [[ "$lock_wait_secs" =~ ^[0-9]+$ ]] || [ "$lock_wait_secs" -lt 1 ]; then lock_wait_secs=60; fi
+    max_tenths=$(( lock_wait_secs * 10 ))
     mkdir -p "$AGENTS_DIR" 2>/dev/null || {
         echo "ERROR: cannot create $AGENTS_DIR — refusing concurrent mutation" >&2
         return 1
     }
-    trap '_release_install_lock' EXIT
+    trap '_cleanup_on_exit' EXIT
     while true; do
         if mkdir "$INSTALL_LOCK_DIR" 2>/dev/null; then
             tmp_owner="$INSTALL_LOCK_DIR/.owner.$$"
@@ -660,7 +686,7 @@ _acquire_install_lock() {
             fi
         fi
         if [ "$waited" -ge "$max_tenths" ]; then
-            echo "ERROR: another install-launchd.sh (pid ${owner_pid:-unknown}) holds $INSTALL_LOCK_DIR after ${timeout}s — refusing concurrent mutation" >&2
+            echo "ERROR: another install-launchd.sh (pid ${owner_pid:-unknown}) holds $INSTALL_LOCK_DIR after ${lock_wait_secs}s — refusing concurrent mutation" >&2
             return 1
         fi
         sleep 0.1
@@ -684,11 +710,52 @@ _release_install_lock() {
     fi
 }
 
+_begin_tx_stdout_shield() { # $1 = arm | disarm
+    local mode="${1:-arm}"
+    trap '' PIPE
+    if TX_STDOUT_FILE="$(mktemp 2>/dev/null)"; then
+        exec 3>&1 1>"$TX_STDOUT_FILE"
+        TX_STDOUT_FD_OPEN=1
+        return 0
+    fi
+    TX_STDOUT_FILE=""
+    if [ "$mode" = "disarm" ]; then
+        echo "WARN: cannot create temp stdout buffer; continuing disarm with shielded stdout" >&2
+        exec 3>&1 1>/dev/null
+        TX_STDOUT_FD_OPEN=1
+        return 0
+    fi
+    echo "ERROR: cannot create temp stdout buffer — refusing arm transaction" >&2
+    return 1
+}
+
+_flush_tx_stdout_shield() {
+    if [ "${TX_STDOUT_FD_OPEN:-0}" = "1" ]; then
+        exec 1>&3 3>&-
+        TX_STDOUT_FD_OPEN=0
+    fi
+    if [ -n "${TX_STDOUT_FILE:-}" ]; then
+        if [ -f "$TX_STDOUT_FILE" ]; then
+            cat "$TX_STDOUT_FILE" 2>/dev/null || true
+            rm -f "$TX_STDOUT_FILE" 2>/dev/null || true
+        fi
+        TX_STDOUT_FILE=""
+    fi
+}
+
+_cleanup_on_exit() {
+    local _rc=$?
+    _release_install_lock
+    _flush_tx_stdout_shield
+    return "$_rc"
+}
+
 _arm_farmed_reaper() { # $1=label $2=arm_file $3=farmed_script $4=companion_or_empty $5=effect $6=reason $7=unit_label
     local label="$1" arm_file="$2" farmed="$3" companion="$4" effect="$5" reason="${6:-}" unit_label="${7:-}"
+    ARM_ANNOUNCEMENT=""
     if _arm_record_is_valid "$arm_file"; then
-        echo "  $label: ALREADY ARMED — $(sed -n 's/^armed-date=/since /p' "$arm_file" | head -1)"
-        echo "    record: $arm_file (not re-dated: the date is the audit datum)"
+        echo "  $label: ALREADY ARMED — $(sed -n 's/^armed-date=/since /p' "$arm_file" | head -1)" || true
+        echo "    record: $arm_file (not re-dated: the date is the audit datum)" || true
         return 0
     fi
     if [ -e "$arm_file" ]; then
@@ -759,7 +826,7 @@ _arm_farmed_reaper() { # $1=label $2=arm_file $3=farmed_script $4=companion_or_e
         echo "ERROR: cannot publish $arm_file from $tmp_arm — refusing to arm" >&2; rm -f "$tmp_arm"; return 1; }
     NEWLY_ARMED_FILE="$arm_file"
     NEWLY_ARMED_LABEL="$unit_label"
-    echo "  $label: ARMED ($arm_file) — $effect"
+    ARM_ANNOUNCEMENT="  $label: ARMED ($arm_file) — $effect"
     return 0
 }
 
@@ -786,28 +853,27 @@ _job_load_state() { # $1 = label -> 0 loaded, 1 confirmed absent, 2 unverifiable
     if [ "$rc" -ge 126 ]; then
         return 2
     fi
-    if [ -z "$out" ]; then
-        return 1
-    fi
     case "$out" in
-        *"Could not find service"*|*"No such process"*) return 1 ;;
+        *"Could not find service"*|*"Could not find specified service"*|*"No such process"*) return 1 ;;
         *) return 2 ;;
     esac
 }
 
 _force_unload_disarmed_unit() { # $1 = unit label -> 0 when confirmed unloaded and no armed plist remains
-    local label="$1" plist="$AGENTS_DIR/$1.plist" state=0
+    local label="$1" plist="$AGENTS_DIR/$1.plist" state=0 removed_armed_plist=0
     if [ -f "$plist" ]; then
         launchctl bootout "$DOMAIN" "$plist" >/dev/null 2>&1 || true
     fi
     state=0
     _job_load_state "$label" || state=$?
-    if [ "$state" -eq 0 ]; then
+    if [ "$state" -ne 1 ]; then
         launchctl bootout "$DOMAIN/$label" >/dev/null 2>&1 || true
     fi
     if [ -f "$plist" ] && _plist_still_armed "$plist" "$label"; then
         rm -f "$plist"
-        echo "  $label: UNLOADED + REMOVED previously armed unit" || true
+        if [ ! -e "$plist" ]; then
+            removed_armed_plist=1
+        fi
     fi
     if [ -f "$plist" ] && _plist_still_armed "$plist" "$label"; then
         echo "ERROR: failed to disarm $label — armed unit still on disk" >&2
@@ -822,6 +888,9 @@ _force_unload_disarmed_unit() { # $1 = unit label -> 0 when confirmed unloaded a
     if [ "$state" -eq 0 ]; then
         echo "ERROR: failed to disarm $label — old job still loaded in launchd" >&2
         return 1
+    fi
+    if [ "$removed_armed_plist" -eq 1 ]; then
+        echo "  $label: UNLOADED + REMOVED previously armed unit" || true
     fi
     return 0
 }
@@ -2059,6 +2128,10 @@ status_job() {
         # PERMANENT red on a legitimate box — the anti-pattern the OWNED-BY-OTHER-INSTALLERS exemption
         # exists to remove.
         if [ -f "$installed" ]; then
+            if _is_armable_reaper_label "$label" && ! _reaper_record_armed "$label" && _plist_still_armed "$installed" "$label"; then
+                echo "  ⛔ DRIFTED   $label: INSTALLED-SKIPPED plist still carries armed flag despite no valid arming record (needs$unset_ph) — run --disarm or unload + remove it"
+                return 1
+            fi
             # Still INSTALLED, so say so — this is not silently a clean box: the copy on disk is
             # neither refreshed nor removed by an install, so whatever renders today is what runs.
             # rc 0 because the box did not break: it stopped qualifying, which is the documented
@@ -2076,6 +2149,17 @@ status_job() {
             # counted for the VERDICT SENTENCE, never for the exit code.
             echo "  ⚠️ INSTALLED-SKIPPED   $label: INSTALLED, but SKIPPED now (needs$unset_ph, unset on this box — the installer SKIPs this template, so the installed copy is neither refreshed nor removed)"
             return 0
+        fi
+        if _is_armable_reaper_label "$label"; then
+            local _skip_state=0
+            _job_load_state "$label" || _skip_state=$?
+            if [ "$_skip_state" -eq 0 ]; then
+                echo "  ⛔ DRIFTED   $label: STILL LOADED in launchd although plist is absent and template is SKIPPED (needs$unset_ph) — an older armed job may still be active; unload with 'launchctl bootout $DOMAIN/$label'"
+                return 1
+            elif [ "$_skip_state" -eq 2 ]; then
+                echo "  ⛔ UNKNOWN   $label: template is SKIPPED (needs$unset_ph) and plist is absent, but launchd membership could not be verified — cannot confirm no older armed job remains loaded"
+                return 2
+            fi
         fi
         echo "  $label: NOT APPLICABLE (needs$unset_ph, unset on this box — the installer SKIPs it)"
         return 0
@@ -2165,8 +2249,23 @@ status_job() {
     rm -f "$_tmp"
     if [ "$_tcc_vrc" -eq 2 ]; then
         if [ -f "$installed" ]; then
+            if _is_armable_reaper_label "$label" && ! _reaper_record_armed "$label" && _plist_still_armed "$installed" "$label"; then
+                echo "  ⛔ DRIFTED   $label: INSTALLED-SKIPPED plist still carries armed flag despite no valid arming record (a macOS TCC root, #427) — run --disarm or unload + remove it"
+                return 1
+            fi
             echo "  ⚠️ INSTALLED-SKIPPED   $label: INSTALLED, but SKIPPED now (launchd cannot READ this unit's target — a macOS TCC root, #427; the installer SKIPs this template and DISARMS the copy, so what runs is not what the template describes)"
         else
+            if _is_armable_reaper_label "$label"; then
+                local _tcc_skip_state=0
+                _job_load_state "$label" || _tcc_skip_state=$?
+                if [ "$_tcc_skip_state" -eq 0 ]; then
+                    echo "  ⛔ DRIFTED   $label: STILL LOADED in launchd although plist is absent and template is SKIPPED (a macOS TCC root, #427) — an older armed job may still be active; unload with 'launchctl bootout $DOMAIN/$label'"
+                    return 1
+                elif [ "$_tcc_skip_state" -eq 2 ]; then
+                    echo "  ⛔ UNKNOWN   $label: template is SKIPPED (a macOS TCC root, #427) and plist is absent, but launchd membership could not be verified — cannot confirm no older armed job remains loaded"
+                    return 2
+                fi
+            fi
             echo "  $label: NOT APPLICABLE (launchd cannot READ this unit's target — a macOS TCC root, #427; no install step changes this box's layout)"
         fi
         return 0
@@ -2908,31 +3007,42 @@ if [ "${1:-}" = "--status" ]; then
     echo "Env: AGENT_INFRA_PATH=$AGENT_INFRA_PATH"
     echo "     TORTOISE_REPO=${TORTOISE_REPO:-<unset — session-checks will use the sibling tortoise or skip the hub leg>}"
     echo "     SWARM_ROOT=${SWARM_ROOT:-<unset — canary job skipped>}"
-    if [ "$WORKTREE_HYGIENE_MODE" = '--apply' ]; then
-        echo "     worktree-hygiene: ARMED ($WT_HYGIENE_ARM_FILE) — the job DELETES on its timer"
-    else
-        echo "     worktree-hygiene: DISARMED (dry-run; arm with --arm-worktree-hygiene)"
-    fi
-    if [ "$REAP_ORPHAN_MODE" = '0' ]; then
-        echo "     orphan-reaper: ARMED ($REAP_ORPHAN_ARM_FILE) — hourly passes SIGNAL"
-    else
-        echo "     orphan-reaper: DISARMED (report-only; arm with --arm-orphan-reaper)"
-    fi
-    if [ "$TASK_SESSION_PRUNE_MODE" = '0' ]; then
-        echo "     task-session-prune: ARMED ($TASK_SESSION_PRUNE_ARM_FILE) — hourly passes PRUNE"
-    else
-        echo "     task-session-prune: DISARMED (dry-run; arm with --arm-task-session-prune)"
-    fi
-    if [ "$CACHE_REAP_MODE" = '--apply' ]; then
-        echo "     cache-reap: ARMED ($CACHE_REAP_ARM_FILE) — hourly passes EVICT"
-    else
-        echo "     cache-reap: DISARMED (dry-run; arm with --arm-cache-reap)"
-    fi
-    if [ "$BRANCH_REAPER_MODE" = '--execute' ]; then
-        echo "     branch-reaper: ARMED ($BRANCH_REAPER_ARM_FILE) — daily passes DELETE"
-    else
-        echo "     branch-reaper: DISARMED (dry-run; arm with --arm-branch-reaper)"
-    fi
+    _status_arming_line() { # $1=short $2=label $3=arm_file $4=is_armed(0/1) $5=armed_desc $6=disarmed_desc $7=arm_verb
+        local short="$1" label="$2" arm_file="$3" is_armed="$4" armed_desc="$5" disarmed_desc="$6" arm_verb="$7" _st=0
+        if [ "$is_armed" -eq 1 ]; then
+            echo "     $short: ARMED ($arm_file) — $armed_desc"
+            return 0
+        fi
+        if [ -f "$TEMPLATES_DIR/$label.plist" ]; then
+            if [ -f "$AGENTS_DIR/$label.plist" ] && _plist_still_armed "$AGENTS_DIR/$label.plist" "$label"; then
+                echo "     $short: DRIFTED (record absent/invalid, but installed plist is STILL ARMED — run --disarm-$short)"
+                [ "$status_rc" -eq 0 ] && status_rc=1
+                return 0
+            elif [ ! -f "$AGENTS_DIR/$label.plist" ]; then
+                _job_load_state "$label" || _st=$?
+                if [ "$_st" -eq 0 ]; then
+                    echo "     $short: STILL LOADED in launchd (plist absent — older armed job may still be active; run --disarm-$short)"
+                    [ "$status_rc" -eq 0 ] && status_rc=1
+                    return 0
+                elif [ "$_st" -eq 2 ]; then
+                    echo "     $short: UNKNOWN (plist absent and launchd membership could not be verified)"
+                    status_rc=2
+                    return 0
+                fi
+            fi
+        fi
+        echo "     $short: DISARMED ($disarmed_desc; arm with $arm_verb)"
+    }
+    _wt_armed=0; [ "$WORKTREE_HYGIENE_MODE" = '--apply' ] && _wt_armed=1
+    _ro_armed=0; [ "$REAP_ORPHAN_MODE" = '0' ] && _ro_armed=1
+    _tsp_armed=0; [ "$TASK_SESSION_PRUNE_MODE" = '0' ] && _tsp_armed=1
+    _cr_armed=0; [ "$CACHE_REAP_MODE" = '--apply' ] && _cr_armed=1
+    _br_armed=0; [ "$BRANCH_REAPER_MODE" = '--execute' ] && _br_armed=1
+    _status_arming_line "worktree-hygiene" "com.tortoise.worktree-hygiene" "$WT_HYGIENE_ARM_FILE" "$_wt_armed" "the job DELETES on its timer" "dry-run" "--arm-worktree-hygiene"
+    _status_arming_line "orphan-reaper" "com.eldato.pi-reap-orphans" "$REAP_ORPHAN_ARM_FILE" "$_ro_armed" "hourly passes SIGNAL" "report-only" "--arm-orphan-reaper"
+    _status_arming_line "task-session-prune" "com.eldato.pi-task-session-prune" "$TASK_SESSION_PRUNE_ARM_FILE" "$_tsp_armed" "hourly passes PRUNE" "dry-run" "--arm-task-session-prune"
+    _status_arming_line "cache-reap" "com.eldato.pi-cache-reap" "$CACHE_REAP_ARM_FILE" "$_cr_armed" "hourly passes EVICT" "dry-run" "--arm-cache-reap"
+    _status_arming_line "branch-reaper" "com.tortoise.branch-reaper" "$BRANCH_REAPER_ARM_FILE" "$_br_armed" "daily passes DELETE" "dry-run" "--arm-branch-reaper"
     exit "$status_rc"
 fi
 
@@ -2990,6 +3100,7 @@ if [ $# -gt 0 ]; then
             if [ $# -gt 0 ]; then
                 echo "ERROR: unknown argument: $1 (use --arm-task-session-prune [--reason TEXT])" >&2; exit 2
             fi
+            _begin_tx_stdout_shield arm || exit 1
             arm_task_session_prune "$ARM_REASON" || exit 1
             TASK_SESSION_PRUNE_MODE="$(task_session_prune_mode)"
             ;;
@@ -2998,7 +3109,7 @@ if [ $# -gt 0 ]; then
             if [ $# -gt 0 ]; then
                 echo "ERROR: unknown argument: $1 (use --disarm-task-session-prune)" >&2; exit 2
             fi
-            trap '' PIPE
+            _begin_tx_stdout_shield disarm || exit 1
             disarm_task_session_prune || exit 1
             DISARM_TARGET_LABEL="com.eldato.pi-task-session-prune"
             TASK_SESSION_PRUNE_MODE="$(task_session_prune_mode)"
@@ -3010,6 +3121,7 @@ if [ $# -gt 0 ]; then
             if [ $# -gt 0 ]; then
                 echo "ERROR: unknown argument: $1 (use --arm-cache-reap [--reason TEXT])" >&2; exit 2
             fi
+            _begin_tx_stdout_shield arm || exit 1
             arm_cache_reap "$ARM_REASON" || exit 1
             CACHE_REAP_MODE="$(cache_reap_mode)"
             ;;
@@ -3018,7 +3130,7 @@ if [ $# -gt 0 ]; then
             if [ $# -gt 0 ]; then
                 echo "ERROR: unknown argument: $1 (use --disarm-cache-reap)" >&2; exit 2
             fi
-            trap '' PIPE
+            _begin_tx_stdout_shield disarm || exit 1
             disarm_cache_reap || exit 1
             DISARM_TARGET_LABEL="com.eldato.pi-cache-reap"
             CACHE_REAP_MODE="$(cache_reap_mode)"
@@ -3030,6 +3142,7 @@ if [ $# -gt 0 ]; then
             if [ $# -gt 0 ]; then
                 echo "ERROR: unknown argument: $1 (use --arm-branch-reaper [--reason TEXT])" >&2; exit 2
             fi
+            _begin_tx_stdout_shield arm || exit 1
             arm_branch_reaper "$ARM_REASON" || exit 1
             BRANCH_REAPER_MODE="$(branch_reaper_mode)"
             ;;
@@ -3038,7 +3151,7 @@ if [ $# -gt 0 ]; then
             if [ $# -gt 0 ]; then
                 echo "ERROR: unknown argument: $1 (use --disarm-branch-reaper)" >&2; exit 2
             fi
-            trap '' PIPE
+            _begin_tx_stdout_shield disarm || exit 1
             disarm_branch_reaper || exit 1
             DISARM_TARGET_LABEL="com.tortoise.branch-reaper"
             BRANCH_REAPER_MODE="$(branch_reaper_mode)"
@@ -3080,11 +3193,16 @@ done
 # Transactional arming: if a newly created authorization did not result in an installed, armed,
 # loaded unit, roll back the record so a later routine install cannot silently arm it.
 if [ -n "$NEWLY_ARMED_LABEL" ]; then
-    if ! [ -f "$AGENTS_DIR/$NEWLY_ARMED_LABEL.plist" ] \
+    if [ ! -f "$AGENTS_DIR/$NEWLY_ARMED_LABEL.plist" ] \
         || ! _plist_still_armed "$AGENTS_DIR/$NEWLY_ARMED_LABEL.plist" "$NEWLY_ARMED_LABEL" \
         || ! job_loaded "$NEWLY_ARMED_LABEL"; then
+        if ! _force_unload_disarmed_unit "$NEWLY_ARMED_LABEL"; then
+            echo "ERROR: arming rollback for $NEWLY_ARMED_LABEL could not verify launchd cleanup — manual 'launchctl bootout $DOMAIN/$NEWLY_ARMED_LABEL' required" >&2
+        fi
         _rollback_new_arm_record "$NEWLY_ARMED_LABEL did not install armed and loaded"
         fail=1
+    else
+        [ -n "${ARM_ANNOUNCEMENT:-}" ] && { echo "$ARM_ANNOUNCEMENT" || true; }
     fi
 fi
 # Defensive post-loop check: disarm must never leave an armed plist on disk.
@@ -3098,5 +3216,5 @@ if [ "$fail" -ne 0 ]; then
     echo "ERROR: one or more jobs FAILED — see above. Nothing was half-installed; re-run after fixing." >&2
     exit 1
 fi
-echo ""
-echo "Done. Run 'install-launchd.sh --status' to verify; 'launchctl list | grep eldato' to see jobs."
+echo "" || true
+echo "Done. Run 'install-launchd.sh --status' to verify; 'launchctl list | grep eldato' to see jobs." || true
