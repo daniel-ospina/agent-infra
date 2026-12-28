@@ -557,6 +557,17 @@ def _has_ask_mark(body: str) -> bool:
     return False
 
 
+_NEGATED_PENDING_CUE = re.compile(
+    r"\b(?:no\s+longer|not|never|isn['’]?t|aren['’]?t|wasn['’]?t|weren['’]?t)\s+(?:still\s+)?(?:pending|awaiting|waiting|open|blocked)\b"
+    r"|\b(?:nothing|none|zero)\s+(?:is|are|remains?|stays?)\s+(?:still\s+)?(?:pending|awaiting|waiting|open|blocked)\b"
+    r"|\bno\s+(?:(?:more|further|other|open|remaining|additional|new)\s+)?"
+    r"(?:decision|decisions|approval|approvals|choice|choices|question|questions|item|items|gate|gates|action|actions|input|sign[- ]?off|work|thing|things)\s+"
+    r"(?:is|are|remains?|stays?)\s+(?:still\s+)?(?:pending|awaiting|waiting|open|blocked)\b"
+    r"|\b(?:is|are|remains?|stays?)\s+not\s+(?:still\s+)?(?:pending|awaiting|waiting|open|blocked)\b",
+    re.I,
+)
+
+
 def asks_owner(text: str) -> str:
     """Does this assistant message END by asking the OWNER something? `asked | not-asked | unread`.
 
@@ -614,6 +625,10 @@ def asks_owner(text: str) -> str:
             imp = _IMPERATIVE.search(low)
             if imp is not None:
                 at.append(imp.start())
+            if _NEGATED_PENDING_CUE.search(low) and imp is None and not any(
+                p in low for p in _ASK_FRAME
+            ):
+                continue
             shaped = _HANDOFF_SHAPE.match(clause.strip().lower())
             if not at and not shaped:
                 continue
@@ -716,10 +731,6 @@ _DECLARATIVE_CUE = re.compile(
     r"(?:(?:your|the\s+owner['’]?s?|human)\s+)?(?:decision|approval|call|input|choice|sign[- ]?off|answer|go[- ]?ahead)\b|"
     r"\bpending\s+(?:your|owner|human)\s+(?:decision|approval|call|input|choice|sign[- ]?off|answer|go[- ]?ahead)\b", re.I)
 
-_NEGATED_PENDING_CUE = re.compile(
-    r"\b(?:no\s+longer|not|never|isn['’]?t|aren['’]?t|wasn['’]?t|weren['’]?t)\s+(?:still\s+)?(?:pending|awaiting|waiting|open|blocked)\b",
-    re.I,
-)
 _CLOSED_DECISION_CUE = re.compile(
     r"\b(?:answered|resolved|concluded|settled|withdrawn|superseded|closed|already\s+decided)\b",
     re.I,

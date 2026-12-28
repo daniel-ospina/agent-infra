@@ -253,7 +253,7 @@ def _local_receipt_store(qt: Any) -> Any:
     """Strictly offline local-cache store (zero git/network calls on hook hot path)."""
     root = os.environ.get("ORCH_QUESTION_RECEIPT_DIR") or os.path.join(
         _state_dir_home(), ".pi", "agent", "state", "owner-questions")
-    return qt.ReceiptStore(root=root, remote=None)
+    return qt.ReceiptStore(root=root, remote="")
 
 
 def _pending_native_receipts_for_thread(store: Any, thread_id: str) -> List[Dict[str, Any]]:
@@ -450,9 +450,13 @@ def _extract_call_output(ev: Dict[str, Any]) -> Optional[Tuple[str, Any, bool]]:
 
 def _is_capability_error_text(text: str) -> bool:
     low = (text or "").lower()
+    if re.search(r"\bthread\b.{0,40}\bnot\s+found\b", low):
+        return False
     return any(tok in low for tok in (
-        "unavailable", "not found", "not configured", "unreachable",
-        "permission denied", "unauthorized", "connection refused", "no such tool",
+        "no such tool", "tool not found", "unknown tool", "method not found",
+        "mcp is not configured", "not configured", "connection refused",
+        "unreachable", "permission denied", "unauthorized",
+        "tool unavailable", "mcp unavailable", "service unavailable",
     ))
 
 
@@ -810,9 +814,21 @@ def handle_stop(data: Dict[str, Any]) -> Dict[str, Any]:
             detail = {}
     asked = detail.get("ask_signal") == "asked"
     opaque = bool(detail.get("opaque"))
-    rank_without_brief = bool(turn_info["rank_options_called"] and (asked or pending_rem or tort_unbriefed))
+    human_gate_ask = bool(
+        asked and (
+            detail.get("human_gate") is True
+            or detail.get("route") in getattr(qt, "REACHES_DANIEL", ())
+        )
+    )
+    standalone_decision = bool(
+        asked and getattr(qt, "is_unsubmitted_standalone_decision_ask", lambda _t: False)(msg)
+    )
+    rank_without_brief = bool(
+        turn_info["rank_options_called"] and (asked or pending_rem or tort_unbriefed)
+    )
 
-    if not (pending_rem or tort_unbriefed or rank_without_brief or (asked and opaque)):
+    if not (pending_rem or tort_unbriefed or rank_without_brief
+            or (asked and opaque) or human_gate_ask or standalone_decision):
         _append_log({"at": _now_iso(), "event": "stop_allow", "code": "quiet",
                      "session_id": session_id, "turn_id": turn_id})
         return {}
@@ -843,6 +859,15 @@ def handle_stop(data: Dict[str, Any]) -> Dict[str, Any]:
             "call orchestrator:owner_question(action='remind', receipt_id='%s') and post its "
             "self-contained text verbatim." % open_rid,
             {"open_rid": open_rid},
+        )
+    if (human_gate_ask or standalone_decision) and not pending_rem and not (asked and opaque):
+        return _block(
+            "unsubmitted_decision_ask",
+            "Standalone owner decisions must go through orchestrator:owner_question(action='triage') "
+            "and (if a human gate) submit_brief(...) before surfacing to Daniel — do not ask "
+            "decision questions directly without a saved brief receipt.",
+            {"issue_ref": issue_ref or None, "open_rid": open_rid or None,
+             "route": detail.get("route")},
         )
     return _block(
         "unbriefed_or_contextless_ask",

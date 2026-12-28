@@ -384,3 +384,146 @@ def test_install_preserves_existing_hooks_checks_and_uninstalls(tmp_path):
     assert rc_u == 0 and sorted(un["removed"]) == ["Stop", "UserPromptSubmit"]
     after = json.loads(hooks_json.read_text())
     assert after == existing
+
+
+def test_5016_drainer_review_fixes(tmp_path, monkeypatch):
+    # P1 #1: negated plain status phrases allow cleanly in handle_stop.
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "AGENTS.md").write_text("See owner_question protocol.\n")
+    monkeypatch.setenv("ORCH_QUESTION_RECEIPT_DIR", str(tmp_path / "receipts"))
+    monkeypatch.setenv("ORCH_CODEX_HOOK_STATE", str(tmp_path / "state.json"))
+    monkeypatch.setenv("ORCH_CODEX_HOOK_LOG", str(tmp_path / "hook.jsonl"))
+    monkeypatch.setenv("ORCH_QUESTION_RECEIPT_REMOTE", "https://example.invalid/should-not-be-used.git")
+    for idx, txt in enumerate((
+        "Nothing is pending your decision.",
+        "All merged. No decisions are pending your approval.",
+        "Merged #42. No further choices are waiting on your approval.",
+    )):
+        out = hook.handle_stop({
+            "cwd": str(repo), "session_id": "s-neg", "turn_id": f"t-{idx}",
+            "stop_hook_active": False, "transcript_path": "",
+            "last_assistant_message": txt,
+        })
+        assert out == {}, (txt, out)
+
+    # P2 #3: _local_receipt_store passes remote="" so ReceiptStore ignores ORCH_QUESTION_RECEIPT_REMOTE.
+    qt = hook.load_question_triage()
+    assert qt is not None
+    lstore = hook._local_receipt_store(qt)
+    assert lstore.remote == ""
+
+    # P2 #5: thread-not-found / bare unavailable must NOT set turn-wide native_capability_error.
+    assert hook._is_capability_error_text("Error: thread thr-123 not found") is False
+    assert hook._is_capability_error_text("transient cache unavailable") is False
+    assert hook._is_capability_error_text("no such tool: t3_thread_organize") is True
+    assert hook._is_capability_error_text("tool not found: t3_thread_organize") is True
+    assert hook._is_capability_error_text("MCP is not configured on this host") is True
+
+
+def test_5016_standalone_readable_decision_blocked_once_and_controls_allowed(tmp_path, monkeypatch):
+    # Exact [Decision inbox] replay: temp HOME, ORCH_CODEX_HOOK_FORCE=1, no key, no receipt, no transcript.
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("CELL_HOME", str(home))
+    monkeypatch.setenv("ORCH_CODEX_HOOK_FORCE", "1")
+    monkeypatch.setenv("ORCH_QUESTION_RECEIPT_DIR", str(tmp_path / "empty-receipts"))
+    monkeypatch.setenv("ORCH_CODEX_HOOK_STATE", str(tmp_path / "state.json"))
+    monkeypatch.setenv("ORCH_CODEX_HOOK_LOG", str(tmp_path / "hook.jsonl"))
+    monkeypatch.delenv("ORCH_QUESTION_RECEIPT_REMOTE", raising=False)
+    monkeypatch.delenv("T3CODE_THREAD_ID", raising=False)
+
+    exact_msg = "Should I retain the logs indefinitely or keep automatic deletion after six months?"
+    b1 = hook.handle_stop({
+        "cwd": str(tmp_path), "session_id": "s-ret", "turn_id": "t-ret-1",
+        "stop_hook_active": False, "last_assistant_message": exact_msg,
+    })
+    assert b1["decision"] == "block" and "submit_brief" in b1["reason"], b1
+    # No repeat bounce on same turn or stop_hook_active=True.
+    assert hook.handle_stop({
+        "cwd": str(tmp_path), "session_id": "s-ret", "turn_id": "t-ret-1",
+        "stop_hook_active": False, "last_assistant_message": exact_msg,
+    }) == {}
+    assert hook.handle_stop({
+        "cwd": str(tmp_path), "session_id": "s-ret", "turn_id": "t-ret-2",
+        "stop_hook_active": True, "last_assistant_message": exact_msg,
+    }) == {}
+
+    # Additional standalone readable decisions & declarative guarded ask block once.
+    for idx, txt in enumerate((
+        "Retain logs indefinitely or auto-delete after six months?",
+        "Which pricing tier should we launch first: monthly or annual?",
+        "Approve the new onboarding copy.",
+    )):
+        bx = hook.handle_stop({
+            "cwd": str(tmp_path), "session_id": "s-more", "turn_id": f"tm-{idx}",
+            "stop_hook_active": False, "last_assistant_message": txt,
+        })
+        assert bx["decision"] == "block", (txt, bx)
+
+    # Normal chat / rhetorical / clarification / status / negated / closed controls stay quiet.
+    for idx, txt in enumerate((
+        "Why did the build fail? Because the lockfile was stale; I regenerated it and all checks pass.",
+        "Could this race? No — the mutex serializes all writes.",
+        "What changed? Three functions in auth.py were updated.",
+        "Did that link open cleanly on your phone?",
+        "Could you share the error log you saw?",
+        "Did you mean the staging URL or the production URL for the repro?",
+        "Nothing is pending your decision.",
+        "All merged. No decisions are pending your approval.",
+        "Merged #42. No further choices are waiting on your approval.",
+        "Decision on #123 was answered and superseded by #456.",
+    )):
+        out = hook.handle_stop({
+            "cwd": str(tmp_path), "session_id": "s-ok", "turn_id": f"tok-{idx}",
+            "stop_hook_active": False, "last_assistant_message": txt,
+        })
+        assert out == {}, (txt, out)
+
+    # Allowed cleanly once backed by real submit_brief + verified native pin + verbatim brief.
+    rdir = tmp_path / "empty-receipts"
+    store = qt.ReceiptStore(root=str(rdir), remote="")
+    brief = {
+        "title": "Log retention policy",
+        "gate_type": "decision",
+        "context": "Need to decide how long operational logs are retained.",
+        "options": [
+            {"label": "Retain indefinitely", "description": "Never auto-delete logs", "analysis": "Higher storage cost."},
+            {"label": "Delete after six months", "description": "Keep automatic 6-month purge", "analysis": "Lower cost and exposure."},
+        ],
+        "research_and_contradiction_check": "No prior ruling found; current job purges logs at 180 days.",
+        "recommendation": "Delete after six months, because it bounds storage and exposure.",
+        "why_human": "Retention policy is an owner governance decision.",
+    }
+    store.create({
+        "receipt_id": "oq-ret-1", "t3_thread_id": "thr-ret",
+        "human_gate": True, "brief_submitted": True, "brief": brief,
+        "t3_surface": {"applicable": True, "ok": True, "pinned": True},
+    })
+    rem_text = qt.reminder_text(brief, receipt_id="oq-ret-1")
+    submit_payload = {
+        "refused": False, "receipt_id": "oq-ret-1", "outcome": "persisted",
+        "t3_thread_id": "thr-ret", "surface_complete": True,
+        "visible_reply_contract": {
+            "preserve_option_labels": ["Retain indefinitely", "Delete after six months"],
+            "do_not_relabel_choices": True,
+        },
+        "t3_surface": {"applicable": True, "ok": True, "pinned": True},
+    }
+    tp_sub = _write_transcript(tmp_path / "t-ret-sub.jsonl", [
+        {"type": "event_msg", "payload": {"type": "user_message", "message": "logs"}},
+        {"type": "response_item", "payload": {
+            "type": "function_call", "call_id": "c1", "name": "owner_question",
+            "arguments": json.dumps({"action": "submit_brief"})}},
+        {"type": "response_item", "payload": {
+            "type": "function_call_output", "call_id": "c1",
+            "output": json.dumps({"content": [{"type": "text", "text": json.dumps(submit_payload)}]})}},
+    ])
+    assert hook.handle_stop({
+        "cwd": str(tmp_path), "session_id": "s-ret-ok", "turn_id": "t-ok",
+        "stop_hook_active": False, "transcript_path": tp_sub,
+        "last_assistant_message": rem_text,
+    }) == {}
+
+

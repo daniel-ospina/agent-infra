@@ -3151,6 +3151,7 @@ class T3ThreadClient:
         if not tid:
             raise T3SurfaceError("T3 organize(%s) needs a thread id (T3CODE_THREAD_ID is unset)" % action)
         self._pinned_cache.pop(tid, None)
+        self._project_threads_cache.clear()
         return self._call_tool("t3_thread_organize", {"action": action, "threadId": tid})
 
     def _run(self, argv: List[str], *, max_timeout_s: Optional[float] = None) -> Tuple[int, str, str]:
@@ -3468,7 +3469,7 @@ def reconcile_native_surface(receipt_id: str, *, thread_id: str, pinned: bool,
         str(rec.get("origin_thread_id") or "").strip(),
         str(surf.get("thread_id") or "").strip(),
     } - {""}
-    if allowed_tids and tid not in allowed_tids:
+    if tid not in allowed_tids:
         return {"ok": False, "updated": False, "reason": "thread-mismatch"}
     cur_state = str(rec.get("state") or "OPEN").upper()
     if pinned is True:
@@ -5227,7 +5228,13 @@ _PENDING_ASK = re.compile(
 )
 _NEGATED_PENDING_RE = re.compile(
     r"\b(?:no\s+longer|not|never|isn['’]?t|aren['’]?t|wasn['’]?t|weren['’]?t)\s+"
-    r"(?:still\s+)?(?:pending|awaiting|waiting|open|blocked)\b",
+    r"(?:still\s+)?(?:pending|awaiting|waiting|open|blocked)\b"
+    r"|\b(?:nothing|none|zero)\s+(?:is|are|remains?|stays?)\s+"
+    r"(?:still\s+)?(?:pending|awaiting|waiting|open|blocked)\b"
+    r"|\bno\s+(?:(?:more|further|other|open|remaining|additional|new)\s+)?"
+    r"(?:decision|decisions|approval|approvals|choice|choices|question|questions|item|items|gate|gates|action|actions|input|sign[- ]?off|work|thing|things)\s+"
+    r"(?:is|are|remains?|stays?)\s+(?:still\s+)?(?:pending|awaiting|waiting|open|blocked)\b"
+    r"|\b(?:is|are|remains?|stays?)\s+not\s+(?:still\s+)?(?:pending|awaiting|waiting|open|blocked)\b",
     re.I,
 )
 _CLOSED_DECISION_SENT_RE = re.compile(
@@ -5332,6 +5339,121 @@ def is_pending_decision_reminder(text: str) -> bool:
     """True when `text` looks like an outbound reminder/re-ask about an open decision."""
     t = prose_only(text or "")
     return bool(_has_active_pending_ask(t) or _ROUTINE_DISPATCH_ASK.search(t))
+
+
+_SELF_ANSWER_LEAD_RE = re.compile(
+    r"^(?:because\b|yes\b|no\b|short\s+answer\b|answer\s*:|verified\s*:|"
+    r"confirmed\s*:|result\s*:|here(?:'s|\s+is)\b|"
+    r"it\s+(?:is|was|does|did|won['’]?t|will|can|cannot)\b|"
+    r"there\s+(?:is|are|was|were)\b|nothing\b|none\b|"
+    r"(?:one|two|three|four|five|\d+)\s+\w+)",
+    re.I,
+)
+_EXPLANATORY_Q_RE = re.compile(r"^\s*(?:why|what|how|where|when)\b", re.I)
+_CLARIFICATION_Q_RE = re.compile(
+    r"\b(?:did\s+you\s+(?:mean|see|run|open|get)|was\s+(?:that|it|this)|"
+    r"were\s+you|have\s+you\s+seen|does\s+(?:that|this)\s+(?:match|look|work|open)|"
+    r"could\s+you\s+(?:share|paste|send|show|point))\b",
+    re.I,
+)
+_DECISION_OWNER_MODAL_RE = re.compile(
+    r"\b(?:should\s+(?:i|we)|shall\s+(?:i|we)|would\s+you\s+(?:like|prefer|rather|want)|"
+    r"do\s+you\s+(?:want|prefer|approve)|would\s+you\s+approve|"
+    r"can\s+(?:i|we)\s+(?:keep|retain|delete|drop|remove|change|switch|ship|launch|"
+    r"enable|disable|default|migrate|deprecate|expose|publish|rename|bill|charge))\b",
+    re.I,
+)
+_PURE_INFO_ASK_RE = re.compile(
+    r"\b(?:paste|share|send|show|tell\s+me)\b",
+    re.I,
+)
+_CHOICE_INTERROGATIVE_RE = re.compile(
+    r"\b(?:which|what)\s+(?:[a-z0-9_-]+\s+){0,3}"
+    r"(?:should\s+(?:i|we)|do\s+you\s+(?:want|prefer)|would\s+you\s+(?:prefer|like|pick|choose)|"
+    r"option|approach|policy|behavior|behaviour|default|strategy|direction|path|variant|"
+    r"design|tier|plan|cadence|retention|schedule|threshold|limit|name|label|copy)\b",
+    re.I,
+)
+_ALT_OR_RE = re.compile(r"\b\w+\b.+\bor\b.+\b\w+\b", re.I)
+_ALT_POLICY_CUE_RE = re.compile(
+    r"\b(?:prefer|keep|retain|drop|delete|switch|change|use|ship|launch|enable|disable|"
+    r"default|allow|block|enforce|warn|require|support|expose|rename|approve|choose|pick|"
+    r"decide|go\s+with|stay\s+with|move\s+to|leave|auto|manual|indefinitely|always|never|"
+    r"both|either)\b",
+    re.I,
+)
+
+
+def _strip_reported_prose(text: str) -> str:
+    body = prose_only(text or "")
+    body = re.sub(r"```.*?```", "\n\n", body, flags=re.S)
+    body = re.sub(r"`[^`\n]*`", " ", body)
+    body = re.sub(r"(?m)^\s*>.*$", "", body)
+    return body.strip()
+
+
+def _has_real_question_mark(sentence: str) -> bool:
+    for m in re.finditer(r"\?", sentence):
+        i = m.start()
+        start = i
+        while start > 0 and not sentence[start - 1].isspace():
+            start -= 1
+        end = i + 1
+        while end < len(sentence) and not sentence[end].isspace():
+            end += 1
+        word = sentence[start:end]
+        if "://" in word or word.endswith("/") or re.search(r"\?[A-Za-z_]+=", word):
+            continue
+        if re.search(r"[A-Za-z0-9]\?/", word):
+            continue
+        return True
+    return False
+
+
+def is_unsubmitted_standalone_decision_ask(text: str) -> bool:
+    """True when readable text poses a standalone owner decision without submission (#5016/#5038)."""
+    body = _strip_reported_prose(text)
+    if not body or is_trivial_ask(body):
+        return False
+    sents = _sentences(body)
+    for idx, sent in enumerate(sents):
+        if not _has_real_question_mark(sent):
+            continue
+        clauses = [c for c in _split_clauses(sent) if c]
+        active_clauses = [
+            c for c in clauses
+            if not _NEGATED_PENDING_RE.search(c)
+            and not (
+                _CLOSED_DECISION_SENT_RE.search(c)
+                and not re.search(
+                    r"\b(?:remains?|stays?|still)\s+(?:pending|awaiting|waiting|open|blocked)\b",
+                    c, re.I,
+                )
+            )
+        ]
+        if not active_clauses:
+            continue
+        active_sent = " ".join(active_clauses)
+        # Disarm self-answered or rhetorical Q+A pairs.
+        if idx + 1 < len(sents) and _SELF_ANSWER_LEAD_RE.search(sents[idx + 1].strip()):
+            continue
+        arm_a = bool(_DECISION_OWNER_MODAL_RE.search(active_sent)) and not (
+            bool(_PURE_INFO_ASK_RE.search(active_sent)) and not bool(_ALT_OR_RE.search(active_sent))
+        )
+        arm_b = bool(_CHOICE_INTERROGATIVE_RE.search(active_sent))
+        # Disarm pure explanatory/rhetorical why/what/how/where/when lacking an owner decision cue.
+        if _EXPLANATORY_Q_RE.search(active_sent) and not (arm_a or arm_b):
+            continue
+        # Disarm pure factual clarification / check-in questions without owner policy modals.
+        if _CLARIFICATION_Q_RE.search(active_sent) and not (
+            re.search(r"\b(?:should\s+(?:i|we)|do\s+you\s+(?:want|prefer|approve)|"
+                      r"would\s+you\s+(?:prefer|rather|approve))\b", active_sent, re.I)
+        ):
+            continue
+        arm_c = bool(_ALT_OR_RE.search(active_sent) and _ALT_POLICY_CUE_RE.search(active_sent))
+        if arm_a or arm_b or arm_c:
+            return True
+    return False
 
 
 def _option_label_and_consequence(opt: Any, index: int) -> Tuple[str, str]:

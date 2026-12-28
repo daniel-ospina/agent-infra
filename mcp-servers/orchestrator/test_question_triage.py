@@ -4748,3 +4748,80 @@ def test_5015_git_fetch_files_batches_local_verify_and_falls_back(tmp_path, monk
     with pytest.raises(qt._RefMoved):
         qt._git_fetch_files(str(tmp_path / "cache-batch-stale"), remote,
                             [(refs[0], "0" * 40, "receipt.json")])
+
+
+def test_5016_drainer_review_fixes(tmp_path, monkeypatch):
+    # P1 #1: clause-spanning negated status phrases must stay quiet, while mixed positive asks fire.
+    negated = (
+        "Nothing is pending your decision.",
+        "All merged. No decisions are pending your approval.",
+        "Merged #42. No further choices are waiting on your approval.",
+        "This item is not pending your approval.",
+    )
+    for txt in negated:
+        assert qt.is_pending_decision_reminder(txt) is False, txt
+        lint_res = qt.lint_reminder(txt)
+        bad_codes = {f["code"] for f in lint_res}
+        assert "pending_ask_without_recommendation" not in bad_codes, (txt, lint_res)
+        assert "mixed_status_and_decision" not in bad_codes, (txt, lint_res)
+        if "#42" not in txt:
+            assert lint_res == [], (txt, lint_res)
+    positives = (
+        "No code changes made; decision is still pending your approval.",
+        "No code changes were made and Option A is pending your approval.",
+    )
+    for txt in positives:
+        assert qt.is_pending_decision_reminder(txt) is True, txt
+
+    # #5016/#5038: standalone readable unsubmitted decision detector vs rhetorical/chat/status controls.
+    assert qt.is_unsubmitted_standalone_decision_ask(
+        "Should I retain the logs indefinitely or keep automatic deletion after six months?"
+    ) is True
+    assert qt.is_unsubmitted_standalone_decision_ask(
+        "Retain logs indefinitely or auto-delete after six months?"
+    ) is True
+    assert qt.is_unsubmitted_standalone_decision_ask(
+        "Which pricing tier should we launch first: monthly or annual?"
+    ) is True
+    for quiet_txt in (
+        "Why did the build fail? Because the lockfile was stale; I regenerated it and all checks pass.",
+        "Could this race? No — the mutex serializes all writes.",
+        "What changed? Three functions in auth.py were updated.",
+        "Did that link open cleanly on your phone?",
+        "Could you share the error log you saw?",
+        "Did you mean the staging URL or the production URL for the repro?",
+        "Nothing is pending your decision.",
+        "All merged. No decisions are pending your approval.",
+        "Merged #42. No further choices are waiting on your approval.",
+        "Decision on #123 was answered and superseded by #456.",
+    ):
+        assert qt.is_unsubmitted_standalone_decision_ask(quiet_txt) is False, quiet_txt
+
+    # P1 #2: reconcile_native_surface fails closed when a receipt has no thread id recorded.
+    store = qt.ReceiptStore(root=str(tmp_path / "reconcile-no-tid"), remote="")
+    rid = "oq-20261228T000000Z-notid001"
+    store.create({
+        "receipt_id": rid,
+        "state": "OPEN",
+        "t3_surface": {"applicable": True, "action": "pin", "status": "pending", "pinned": False},
+    })
+    res = qt.reconcile_native_surface(
+        rid, thread_id="thr-attacker", pinned=True, verified_by="test", store=store)
+    assert res["ok"] is False and res["updated"] is False and res["reason"] == "thread-mismatch"
+    assert store.get(rid)["t3_surface"]["pinned"] is False
+
+    # P2 #4: T3Surface.organize clears _project_threads_cache so CLI readback is not stale.
+    calls = []
+
+    def fake_mcp(name, args):
+        calls.append((name, args))
+        return {"ok": True}
+
+    client = qt.T3ThreadClient(env={"T3CODE_THREAD_ID": "thr-cache"}, mcp_call=fake_mcp)
+    client._pinned_cache["thr-cache"] = False
+    client._project_threads_cache["proj-1"] = [{"threadId": "thr-cache", "pinned": False}]
+    client.organize("pin", "thr-cache")
+    assert "thr-cache" not in client._pinned_cache
+    assert client._project_threads_cache == {}
+    assert calls == [("t3_thread_organize", {"action": "pin", "threadId": "thr-cache"})]
+
