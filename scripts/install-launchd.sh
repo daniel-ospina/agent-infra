@@ -550,8 +550,8 @@ ARM_SHIFT=0
 
 _arm_record_is_valid() { # $1 = arm file path
     [ -f "$1" ] \
-        && grep -q '^armed-by=.' "$1" 2>/dev/null \
-        && grep -q '^armed-date=.' "$1" 2>/dev/null
+        && grep -qE '^armed-by=[[:space:]]*[^[:space:]]' "$1" 2>/dev/null \
+        && grep -qE '^armed-date=[0-9]{4}-[0-9]{2}-[0-9]{2}(T[0-9]{2}:[0-9]{2}:[0-9]{2}Z)?$' "$1" 2>/dev/null
 }
 
 _plist_still_armed() { # $1 = plist path, $2 = unit label -> 0 if plist carries armed value
@@ -643,16 +643,20 @@ _acquire_install_lock() {
             # moving it aside, so two contenders cannot race to delete a newly acquired lock.
             if mkdir "$RECLAIM_LOCK_DIR" 2>/dev/null; then
                 HOLDING_RECLAIM_LOCK=1
+                reclaimed=0
                 cur_owner="$(cat "$INSTALL_LOCK_DIR/owner" 2>/dev/null || true)"
                 if [ "$cur_owner" = "$owner" ] && ! kill -0 "$owner_pid" 2>/dev/null; then
                     trash="${INSTALL_LOCK_DIR}.dead.$$.${RANDOM:-0}"
                     if mv "$INSTALL_LOCK_DIR" "$trash" 2>/dev/null; then
                         rm -rf "$trash" 2>/dev/null || true
+                        reclaimed=1
                     fi
                 fi
                 rmdir "$RECLAIM_LOCK_DIR" 2>/dev/null || true
                 HOLDING_RECLAIM_LOCK=0
-                continue
+                if [ "$reclaimed" -eq 1 ]; then
+                    continue
+                fi
             fi
         fi
         if [ "$waited" -ge "$max_tenths" ]; then
@@ -761,32 +765,62 @@ _arm_farmed_reaper() { # $1=label $2=arm_file $3=farmed_script $4=companion_or_e
 
 _disarm_farmed_reaper() { # $1 = label, $2 = arm file, $3 = disarmed effect
     local label="$1" arm_file="$2" effect="$3"
+    DISARM_ANNOUNCEMENT=""
     if [ -e "$arm_file" ]; then
-        echo "  $label: disarming — the record being removed:"
-        sed 's/^/    /' "$arm_file" 2>/dev/null || true
         rm -f "$arm_file" || {
             echo "ERROR: cannot remove $arm_file — the job is STILL ARMED" >&2; return 1; }
-        echo "  $label: DISARMED — $effect"
+        DISARM_ANNOUNCEMENT="  $label: DISARMED ($arm_file removed) — $effect"
     else
-        echo "  $label: not armed (no $arm_file)"
+        DISARM_ANNOUNCEMENT="  $label: not armed (no $arm_file)"
     fi
     return 0
 }
 
-_force_unload_disarmed_unit() { # $1 = unit label -> 0 when confirmed unloaded and no armed plist remains
-    local label="$1" plist="$AGENTS_DIR/$1.plist"
-    if [ -f "$plist" ]; then
-        launchctl bootout "$DOMAIN" "$plist" 2>/dev/null || true
+_job_load_state() { # $1 = label -> 0 loaded, 1 confirmed absent, 2 unverifiable/error
+    local label="$1" out="" rc=0
+    command -v launchctl >/dev/null 2>&1 || return 2
+    out="$(launchctl print "$DOMAIN/$label" 2>&1)" || rc=$?
+    if [ "$rc" -eq 0 ]; then
+        return 0
     fi
-    if job_loaded "$label"; then
-        launchctl bootout "$DOMAIN/$label" 2>/dev/null || true
+    if [ "$rc" -ge 126 ]; then
+        return 2
+    fi
+    if [ -z "$out" ]; then
+        return 1
+    fi
+    case "$out" in
+        *"Could not find service"*|*"No such process"*) return 1 ;;
+        *) return 2 ;;
+    esac
+}
+
+_force_unload_disarmed_unit() { # $1 = unit label -> 0 when confirmed unloaded and no armed plist remains
+    local label="$1" plist="$AGENTS_DIR/$1.plist" state=0
+    if [ -f "$plist" ]; then
+        launchctl bootout "$DOMAIN" "$plist" >/dev/null 2>&1 || true
+    fi
+    state=0
+    _job_load_state "$label" || state=$?
+    if [ "$state" -eq 0 ]; then
+        launchctl bootout "$DOMAIN/$label" >/dev/null 2>&1 || true
     fi
     if [ -f "$plist" ] && _plist_still_armed "$plist" "$label"; then
         rm -f "$plist"
-        echo "  $label: UNLOADED + REMOVED previously armed unit"
+        echo "  $label: UNLOADED + REMOVED previously armed unit" || true
     fi
-    if job_loaded "$label" || { [ -f "$plist" ] && _plist_still_armed "$plist" "$label"; }; then
-        echo "ERROR: failed to disarm $label — armed unit still on disk or old job still loaded in launchd" >&2
+    if [ -f "$plist" ] && _plist_still_armed "$plist" "$label"; then
+        echo "ERROR: failed to disarm $label — armed unit still on disk" >&2
+        return 1
+    fi
+    state=0
+    _job_load_state "$label" || state=$?
+    if [ "$state" -eq 2 ]; then
+        echo "ERROR: failed to disarm $label — cannot verify launchd state (launchctl query failed)" >&2
+        return 1
+    fi
+    if [ "$state" -eq 0 ]; then
+        echo "ERROR: failed to disarm $label — old job still loaded in launchd" >&2
         return 1
     fi
     return 0
@@ -2647,6 +2681,7 @@ fi
 
 # ── --uninstall must work on a BROKEN machine — before env resolution ──
 if [ "${1:-}" = "--uninstall" ]; then
+    _acquire_install_lock || exit 1
     echo "=== Uninstalling agent-infra launchd agents ==="
     for template in "$TEMPLATES_DIR"/*.plist; do
         [ -f "$template" ] || continue
@@ -2963,6 +2998,7 @@ if [ $# -gt 0 ]; then
             if [ $# -gt 0 ]; then
                 echo "ERROR: unknown argument: $1 (use --disarm-task-session-prune)" >&2; exit 2
             fi
+            trap '' PIPE
             disarm_task_session_prune || exit 1
             DISARM_TARGET_LABEL="com.eldato.pi-task-session-prune"
             TASK_SESSION_PRUNE_MODE="$(task_session_prune_mode)"
@@ -2982,6 +3018,7 @@ if [ $# -gt 0 ]; then
             if [ $# -gt 0 ]; then
                 echo "ERROR: unknown argument: $1 (use --disarm-cache-reap)" >&2; exit 2
             fi
+            trap '' PIPE
             disarm_cache_reap || exit 1
             DISARM_TARGET_LABEL="com.eldato.pi-cache-reap"
             CACHE_REAP_MODE="$(cache_reap_mode)"
@@ -3001,6 +3038,7 @@ if [ $# -gt 0 ]; then
             if [ $# -gt 0 ]; then
                 echo "ERROR: unknown argument: $1 (use --disarm-branch-reaper)" >&2; exit 2
             fi
+            trap '' PIPE
             disarm_branch_reaper || exit 1
             DISARM_TARGET_LABEL="com.tortoise.branch-reaper"
             BRANCH_REAPER_MODE="$(branch_reaper_mode)"
@@ -3011,13 +3049,15 @@ if [ $# -gt 0 ]; then
     esac
 fi
 
-echo "=== Installing agent-infra launchd agents (idempotent) ==="
-fail=0
 # Disarm enforcement runs BEFORE cmux_gate_required and BEFORE install_job, so neither a failed
 # gate nor a disarmed on-disk plist concealing an older armed loaded job can leave deletion live.
+# DISARMED is announced only AFTER verified unload succeeds.
 if [ -n "$DISARM_TARGET_LABEL" ]; then
     _force_unload_disarmed_unit "$DISARM_TARGET_LABEL" || exit 1
+    [ -n "${DISARM_ANNOUNCEMENT:-}" ] && { echo "$DISARM_ANNOUNCEMENT" || true; }
 fi
+echo "=== Installing agent-infra launchd agents (idempotent) ===" || true
+fail=0
 # ⛔ THE GATE IS EVALUATED BEFORE THE FIRST TEMPLATE IS TOUCHED. A cmux-gated job that installs is
 # blind for its whole life and reports success; there is nothing to repair afterwards, so this is a
 # precondition of the run rather than a verdict on individual jobs.

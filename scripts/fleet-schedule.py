@@ -273,7 +273,10 @@ def _arm_record_valid(env_var: str, home: str, filename: str) -> bool:
             body = fh.read()
     except OSError:
         return False
-    return bool(re.search(r"^armed-by=.", body, re.M) and re.search(r"^armed-date=.", body, re.M))
+    return bool(
+        re.search(r"^armed-by=[ \t]*\S", body, re.M)
+        and re.search(r"^armed-date=\d{4}-\d{2}-\d{2}(T\d{2}:\d{2}:\d{2}Z)?$", body, re.M)
+    )
 
 
 def wt_hygiene_mode(home: str) -> str:

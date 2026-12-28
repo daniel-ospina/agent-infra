@@ -4655,8 +4655,10 @@ else
 fi
 pidAW="$(cat "$T/s19aw/loop.pid" 2>/dev/null)"; kill "$pidAW" 2>/dev/null; sleep 1
 
-# 19aw2 — ⛔ Missing and partial (single-key) arming records must render DISARMED in the child.
+# 19aw2 — ⛔ Missing, whitespace-only, truncated-date, and partial arming records must render DISARMED in the child.
 printf 'armed-by=only\n' > "$T/relcwd19aw/partial-tsp19aw"
+printf 'armed-by=   \narmed-date=2026-12-28\n' > "$T/relcwd19aw/ws-cr19aw"
+printf 'armed-by=test\narmed-date=2\n' > "$T/relcwd19aw/trunc-br19aw"
 MARK19AW2="$T/out/marker19aw2.log"
 mkdir -p "$T/tpl19aw2"; printf '# none\n' > "$T/tpl19aw2/RETIRED"
 python3 - "$T/tpl19aw2" "$MARK19AW2" <<'PY19AW2'
@@ -4669,7 +4671,7 @@ with open(os.path.join(sys.argv[1], "com.test.reap19aw2.plist"), "wb") as fh:
     plistlib.dump(d, fh)
 PY19AW2
 out19aw2="$(cd "$T/relcwd19aw" && env -u AGENT_INFRA_PATH -u INFRA_ROOT -u CELL_HOME \
-  TASK_SESSION_PRUNE_ARM_FILE=partial-tsp19aw CACHE_REAP_ARM_FILE=missing-cr19aw BRANCH_REAPER_ARM_FILE=missing-br19aw \
+  TASK_SESSION_PRUNE_ARM_FILE=partial-tsp19aw CACHE_REAP_ARM_FILE=ws-cr19aw BRANCH_REAPER_ARM_FILE=trunc-br19aw \
   TEMPLATES_DIR="$T/tpl19aw2" FLEET_SCHEDULE_STATE="$T/s19aw2" FLEET_SCHEDULE_LOCK_ROOT="$L19/aw2" \
   FLEET_SCHEDULE_TICK=2 python3 "$T/bin19aw/fleet-schedule.py" --start 2>&1)"; rc19aw2=$?
 [ "$rc19aw2" -eq 0 ] \

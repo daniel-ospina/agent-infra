@@ -145,6 +145,10 @@ case "$1" in
         rm -f "$loaded_mark.$lbl"
         : > "$loaded_mark.unloaded.$lbl" ;;
     print)
+        if [ -n "${FAKE_PRINT_FAIL_RC:-}" ]; then
+            echo "launchctl print error (simulated rc=${FAKE_PRINT_FAIL_RC})" >&2
+            exit "${FAKE_PRINT_FAIL_RC}"
+        fi
         if [ -n "${FAKE_LAUNCHCTL_OVERLAP_DIR:-}" ] && [ "$lbl" = "com.eldato.pi-cache-reap" ]; then
             if ! mkdir "$FAKE_LAUNCHCTL_OVERLAP_DIR/in" 2>/dev/null; then
                 printf 'OVERLAP\n' >> "$FAKE_LAUNCHCTL_OVERLAP_DIR/fail"
@@ -4004,6 +4008,8 @@ assert_eq "$RC" "1" "§19 --arm-branch-reaper refuses missing shared launcher"
 
 # Unparseable-farm refusals write no arming records.
 BP19="$T/home-badparse19"; mkfakehome "$BP19"
+mkdir -p "$BP19/tortoise/.venv/bin" "$BP19/tortoise/.git"
+mkstub "$BP19/tortoise/.venv/bin/python"
 for pair in \
     "--arm-task-session-prune:pi-task-session-prune.sh:pi-task-session-prune.armed" \
     "--arm-cache-reap:pi-cache-reap.sh:pi-cache-reap.armed" \
@@ -4013,7 +4019,7 @@ for pair in \
     touch "$BP19/.pi/agent/scripts/pi-reap-worktrees-launchd.py"
     set +e
     OUT="$(HOME="$BP19" PATH="$T/bin:$PATH" FAKE_LAUNCHCTL_LOG="$LOG" TEMPLATES_DIR="$TEMPLATES" \
-        AGENTS_DIR="$BP19/Library/LaunchAgents" ELDATO_ALLOW_TEST_HOME=1 \
+        AGENTS_DIR="$BP19/Library/LaunchAgents" TORTOISE_REPO="$BP19/tortoise" ELDATO_ALLOW_TEST_HOME=1 \
         TASK_SESSION_PRUNE_ARM_FILE="$BP19/.pi/agent/state/pi-task-session-prune.armed" \
         CACHE_REAP_ARM_FILE="$BP19/.pi/agent/state/pi-cache-reap.armed" \
         BRANCH_REAPER_ARM_FILE="$BP19/.pi/agent/state/branch-reaper.armed" \
@@ -4113,6 +4119,17 @@ for verb in --arm-task-session-prune --arm-cache-reap --arm-branch-reaper; do
     assert_eq "$RC" "1" "§19 $verb refuses malformed record (not ALREADY ARMED)"
     assert_contains "$OUT" "malformed" "§19 $verb names the malformed record"
 done
+# Whitespace-only armed-by and truncated armed-date must also fail closed and refuse --arm-*.
+printf 'armed-by=   \narmed-date=2026-12-28\n' > "$CR_ARM"
+printf 'armed-by=test\narmed-date=2\n' > "$TSP_ARM"
+set +e; run_arm19 >/dev/null 2>&1; RC=$?; set -e
+assert_eq "$RC" "0" "§19 whitespace/truncated-date records still install disarmed"
+assert_eq "$(tsp_val)" "1" "§19 truncated armed-date=2 renders disarmed (1)"
+cr_has "--dry-run" && ! cr_has "--apply" && ok "§19 whitespace armed-by renders disarmed (--dry-run)" || bad "§19 whitespace armed-by renders disarmed (--dry-run)"
+set +e; OUT="$(run_arm19 --arm-cache-reap --reason 'ws' 2>&1)"; RC=$?; set -e
+assert_eq "$RC" "1" "§19 --arm-cache-reap refuses whitespace armed-by"
+set +e; OUT="$(run_arm19 --arm-task-session-prune --reason 'trunc' 2>&1)"; RC=$?; set -e
+assert_eq "$RC" "1" "§19 --arm-task-session-prune refuses truncated armed-date=2"
 for verb in --disarm-task-session-prune --disarm-cache-reap --disarm-branch-reaper; do
     set +e; run_arm19 "$verb" >/dev/null 2>&1; RC=$?; set -e
     assert_eq "$RC" "0" "§19 $verb clears malformed record"
@@ -4327,6 +4344,33 @@ assert_eq "$SRC1:$SRC2:$SRC3:$SRC4" "0:0:0:0" "§19 P1-stale all 4 contenders ex
 [ ! -f "$CR_ARM" ] && ok "§19 P1-stale arming record removed" || bad "§19 P1-stale arming record survived disarm"
 cr_has "--dry-run" && ! cr_has "--apply" && ok "§19 P1-stale cache-reap ended disarmed (--dry-run, no --apply)" || bad "§19 P1-stale cache-reap was re-armed during stale-lock race"
 [ ! -d "$STALE_LOCK" ] && [ ! -d "${STALE_LOCK}.reclaim" ] && ok "§19 P1-stale lock and reclaim dirs cleaned up" || bad "§19 P1-stale leftover lock/reclaim dir remained"
+
+# P1 (re-review #3): Failed/unavailable launchctl print must NOT count as confirmed unload.
+set +e; run_arm19 --arm-cache-reap --reason 'print-fail' >/dev/null 2>&1; RC=$?; set -e
+assert_eq "$RC" "0" "§19 P1-query fixture: cache-reap armed"
+set +e; OUT="$(FAKE_PRINT_FAIL_RC=127 run_arm19 --disarm-cache-reap 2>&1)"; RC=$?; set -e
+assert_eq "$RC" "1" "§19 P1-query disarm fails closed when launchctl print exits 127"
+assert_contains "$OUT" "cannot verify launchd state" "§19 P1-query ... naming unverifiable launchd state"
+assert_not_contains "$OUT" "cache-reap: DISARMED" "§19 P1-query ... and never announces DISARMED"
+
+# P1 (re-review #1): Closed stdout reader (SIGPIPE) must NOT interrupt disarm before unload.
+set +e; run_arm19 --arm-cache-reap --reason 'sigpipe-disarm' >/dev/null 2>&1; RC=$?; set -e
+assert_eq "$RC" "0" "§19 P1-sigpipe fixture: cache-reap armed"
+cr_has "--apply" && ok "§19 P1-sigpipe fixture: cache-reap plist has --apply" || bad "§19 P1-sigpipe fixture: cache-reap plist has --apply"
+set +e
+run_arm19 --disarm-cache-reap 2>/dev/null | true
+set -e
+[ ! -f "$CR_ARM" ] && ok "§19 P1-sigpipe arming record removed" || bad "§19 P1-sigpipe arming record survived"
+! cr_has "--apply" && ok "§19 P1-sigpipe armed --apply plist did not survive" || bad "§19 P1-sigpipe armed --apply plist survived closed stdout"
+set +e
+PATH="$T/bin:$PATH" FAKE_LAUNCHCTL_LOG="$LOG" "$T/bin/launchctl" print "gui/$(id -u)/com.eldato.pi-cache-reap" >/dev/null 2>&1
+SIG_PRINT_RC=$?
+set -e
+if [ "$SIG_PRINT_RC" -ne 0 ] || cr_has "--dry-run"; then
+    ok "§19 P1-sigpipe job is either unloaded or already re-bootstrapped disarmed"
+else
+    bad "§19 P1-sigpipe job stayed loaded with armed plist"
+fi
 
 
 echo "  PASS=$PASS FAIL=$FAIL"
