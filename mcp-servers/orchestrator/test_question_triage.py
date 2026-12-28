@@ -2873,8 +2873,63 @@ def test_5041_triage_refuses_unverified_conflict_even_on_auto_path(tmp_path):
         assert r["refused"] and r["route"] == "RESEARCH_SOTA" and not r.get("receipt_id")
 
 
-def test_5041_unavailable_is_not_absence(tmp_path, monkeypatch):
+@pytest.mark.parametrize("objects", [False, True])
+def test_5041_unlabeled_alternatives_have_no_synthetic_references(tmp_path, monkeypatch, objects):
+    monkeypatch.setattr(qt, "_read_prior_decision", lambda did: _view())
+    options = ["Keep document corroboration for every incoming session item to preserve provenance.",
+               "Accept session items with multiple independent sources to speed onboarding."]
+    if objects:
+        options = [{"description": option} for option in options]
+    result = qt.submit_brief(dict(_binding_brief(), options=options), prior_decision=_citation(),
+                             route="HUMAN_APPROVAL", store=_store(tmp_path),
+                             prototype_shown=True, t3_client=_FakeT3Client())
+    assert not result["refused"], result.get("exact_failures")
+
+
+@pytest.mark.parametrize("field", ["pending", "context", "research", "adjacent"])
+def test_5041_unrelated_prior_in_displayed_prose(tmp_path, monkeypatch, field):
+    monkeypatch.setattr(qt, "_read_prior_decision", lambda did: _view())
+    claim = "The prior decision required blue tabs for better navigation."
+    if field == "adjacent":
+        claim = "Checked prior decisions. They required blue tabs for better navigation."
+    if field == "pending":
+        brief = dict(_reminder_brief_4979(), tortoise_decision_id=claim)
+    elif field == "context":
+        brief = dict(_binding_brief(), prior_decision=_citation(),
+                     context="The owner decided to use blue tabs.")
+    else:
+        brief = dict(_binding_brief(), prior_decision=_citation(),
+                     research_and_contradiction_check=claim + " In 40 trials, session items cut onboarding time by 45%.")
+    client = _FakeT3Client()
+    result = qt.submit_brief(brief, route="HUMAN_APPROVAL", store=_store(tmp_path),
+                             prototype_shown=True, t3_client=client)
+    assert result["refused"] and any(f["code"] == "prior_decision_unverified"
+                                     for f in result["exact_failures"])
+    assert not client.calls
+
+
+@pytest.mark.parametrize("strategic", [False, True])
+def test_5041_degraded_verified_conflict(tmp_path, monkeypatch, strategic):
+    monkeypatch.setattr(qt, "_read_prior_decision", lambda did: _view())
+    store = _store(tmp_path)
+    first = qt.triage("Require document corroboration?", prior_decision=_citation(),
+                      has_recorded_decision_conflict=True, strategic_reweight=strategic, store=store)
+    assert first["degraded"] and first["banner"] == qt.DEGRADED_BANNER
+    assert first["route"] == first["required_workflow"] == "TORTOISE_DECIDE_REVISIT"
+    assert first["human_gate"] is strategic and first["gate_type"] == ("reopen" if strategic else None)
+    assert store.get(first["receipt_id"])["human_gate"] is strategic
+    submitted = qt.submit_brief(dict(_binding_brief(), gate_type="reopen"), store=store,
+                                receipt_id=first["receipt_id"], t3_client=_FakeT3Client(),
+                                prototype_shown=True)
+    assert not submitted["refused"] and submitted["human_gate"]
+
+
+@pytest.mark.parametrize("truncated", [False, True])
+def test_5041_unavailable_is_not_absence(tmp_path, monkeypatch, truncated):
     def offline(did):
+        if truncated:
+            from http.client import IncompleteRead
+            raise IncompleteRead(b"private details")
         raise OSError("private details")
     monkeypatch.setattr(qt, "_read_prior_decision", offline)
     r = qt.triage("Change document copy?", prior_decision=_citation(), touched_files=["website/pricing.md"],

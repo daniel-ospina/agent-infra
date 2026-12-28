@@ -28,6 +28,7 @@ tortoise#10183). Stage 3 (`status`) reads or transitions durable receipts
 
 from __future__ import annotations
 
+import http.client
 import json
 import math
 import os
@@ -3728,6 +3729,17 @@ def _route_guarded(complexity: float) -> str:
     return "TORTOISE_FULL"
 
 
+def _revisit_fields(strategic: bool) -> Dict[str, Any]:
+    return {
+        "route": "TORTOISE_DECIDE_REVISIT",
+        "required_workflow": "TORTOISE_DECIDE_REVISIT",
+        "human_gate": bool(strategic),
+        "gate_type": "reopen" if strategic else None,
+        "reasons": ["revisit requires strategic re-weighting: escalate as a reopen" if strategic else
+                    "revisit a recorded decision via tortoise-decide (pull WHY, add new evidence, re-rank)"],
+    }
+
+
 def route_answers(answers: Optional[Dict[str, Dict[str, Any]]], *,
                   layer1_guarded: List[str],
                   question: str, context: str,
@@ -3759,6 +3771,10 @@ def route_answers(answers: Optional[Dict[str, Dict[str, Any]]], *,
                 "reasons": ["degraded classifier + mechanical guarded flags: mandatory human approval"],
                 "banner": DEGRADED_BANNER,
             }
+        if has_recorded_decision_conflict:
+            return dict(_revisit_fields(strategic_reweight), domain="routine_impl",
+                        domain_confidence=None, complexity=2.0, guarded_flags=[],
+                        opaque=bool(opaque_sig), opaque_signals=opaque_sig, banner=DEGRADED_BANNER)
         return {
             "route": "RESEARCH_SOTA",
             "domain": "routine_impl",
@@ -3817,14 +3833,9 @@ def route_answers(answers: Optional[Dict[str, Dict[str, Any]]], *,
         if has_recorded_decision_conflict:
             reasons.append("recorded-decision conflict noted; revisit the WHY in Tortoise inside the approval prep")
     elif has_recorded_decision_conflict:
-        human_gate = bool(strategic_reweight)
-        route = "TORTOISE_DECIDE_REVISIT"
-        required_workflow = "TORTOISE_DECIDE_REVISIT"
-        if human_gate:
-            gate_type = "reopen"
-            reasons.append("revisit requires strategic re-weighting: escalate as a reopen")
-        else:
-            reasons.append("revisit a recorded decision via tortoise-decide (pull WHY, add new evidence, re-rank)")
+        return dict(_revisit_fields(strategic_reweight), domain=domain, domain_confidence=domain_conf,
+                    complexity=complexity, guarded_flags=[], opaque=opaque,
+                    opaque_signals=mechanical_opacity_signals(question), banner=None)
     elif opaque:
         route = "RESEARCH_SOTA"
         required_workflow = "clarify-or-research-before-asking"
@@ -4422,7 +4433,7 @@ def _option_prose(brief: Dict[str, Any]) -> List[str]:
     options = brief.get("options")
     if not isinstance(options, list):
         return []
-    return [" ".join(_option_label_and_consequence(opt, i)) for i, opt in enumerate(options, 1)]
+    return [" ".join(_option_label_and_consequence(opt, None)) for opt in options]
 
 
 def _decision_subject_stems(brief: Optional[Dict[str, Any]]) -> set:
@@ -4475,6 +4486,17 @@ def _pre_brief_requirements(decision: Dict[str, Any], *, question: str = "",
     return reqs
 
 
+def _decision_outcomes(clauses: List[str], index: int, start: int = 0) -> List[str]:
+    """Use the same stated and adjacent outcomes for research and graph checks."""
+    clause = clauses[index][start:]
+    if _PRIOR_DECISION_OUTCOME_RE.search(clause):
+        return [clause]
+    return [clauses[j] for j in (index - 1, index + 1)
+            if 0 <= j < len(clauses) and not _is_prospective_clause(clauses[j])
+            and _ADJACENT_OUTCOME_LEAD_RE.search(clauses[j])
+            and _ADJACENT_DECISION_OUTCOME_RE.search(clauses[j])]
+
+
 def evaluate_research_substance(text: str, brief: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """Structural check for completed, decision-relevant research (#4988/#4991).
 
@@ -4494,25 +4516,11 @@ def evaluate_research_substance(text: str, brief: Optional[Dict[str, Any]] = Non
     cleaned = _CLASSIFIER_SCORE_RE.sub(" ", _strip_urls(raw))
     clauses = _split_clauses(cleaned)
 
-    non_prospective_idx = {i for i, c in enumerate(clauses) if not _is_prospective_clause(c)}
-    has_prior_check = False
-    for i in sorted(non_prospective_idx):
-        c = clauses[i]
-        if not _PRIOR_DECISION_TARGET_RE.search(c):
-            continue
-        if _PRIOR_DECISION_OUTCOME_RE.search(c):
-            has_prior_check = True
-            break
-        for j in (i - 1, i + 1):
-            if j not in non_prospective_idx:
-                continue
-            adj = clauses[j]
-            if (_ADJACENT_OUTCOME_LEAD_RE.search(adj)
-                    and _ADJACENT_DECISION_OUTCOME_RE.search(adj)):
-                has_prior_check = True
-                break
-        if has_prior_check:
-            break
+    has_prior_check = any(
+        _PRIOR_DECISION_TARGET_RE.search(c) and not _is_prospective_clause(c)
+        and _decision_outcomes(clauses, i)
+        for i, c in enumerate(clauses)
+    )
 
     completed_clauses: List[str] = []
     prospective_clauses: List[str] = []
@@ -4840,6 +4848,8 @@ def _prior_decision_failure(prior: Any, *, required: bool, text: str, subject: s
                       "Check supersession and relevance. Keep the pending question ID separate.")
     if _LOOKUP_FAILED.search(text):
         return unavailable
+    if pending_id and not re.fullmatch(r"[\w.-]+", pending_id):
+        return invalid
     if prior is None:
         if required or extract_tortoise_decision_ids(text) or _PRIOR_REFERENCE.search(_NO_PRIOR.sub("", text)):
             return invalid
@@ -4857,6 +4867,17 @@ def _prior_decision_failure(prior: Any, *, required: bool, text: str, subject: s
     if previous and any(previous.get(k) != prior[k] for k in ("decision_id", "option_id", "reason_id")):
         return failure("mismatch", "The prior decision differs from the triage receipt.",
                        "Use the original decision, selection and reason or triage the new claim.")
+    # A topical question and a real citation cannot authenticate an unrelated claim.
+    topics = _topic_stems(prior["outcome"]) | _topic_stems(prior["rationale"])
+    clauses = _split_clauses(text)
+    for i, clause in enumerate(clauses):
+        reference = _PRIOR_REFERENCE.search(clause)
+        if not reference:
+            continue
+        for outcome in _decision_outcomes(clauses, i, reference.start()):
+            claim = _PRIOR_DECISION_OUTCOME_RE.sub(" ", outcome)
+            if not topics.intersection(_topic_stems(claim)):
+                return invalid
     cited = set(extract_tortoise_decision_ids(text))
     if (cited - {prior["decision_id"].lower(), prior["option_id"].lower(), prior["reason_id"].lower()}
             or _NO_PRIOR.search(text) or prior["decision_id"] in (".", "..")):
@@ -4864,7 +4885,7 @@ def _prior_decision_failure(prior: Any, *, required: bool, text: str, subject: s
     try:
         view = _read_prior_decision(prior["decision_id"])
         return None if _grounded(prior, view, subject) else invalid
-    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+    except (OSError, http.client.HTTPException, ValueError, KeyError, TypeError, AttributeError):
         # A 404 may mean a nonresident decision. Never equate a failed read with a search miss.
         return unavailable
 
@@ -5265,11 +5286,12 @@ def is_pending_decision_reminder(text: str) -> bool:
     return bool(_PENDING_ASK.search(t) or _ROUTINE_DISPATCH_ASK.search(t))
 
 
-def _option_label_and_consequence(opt: Any, index: int) -> Tuple[str, str]:
-    """Return (label, consequence) for one option, keeping description AND analysis."""
+def _option_label_and_consequence(opt: Any, index: Optional[int]) -> Tuple[str, str]:
+    """Only renderers provide an index. Generated numbering is never author prose."""
+    fallback = "Option %d" % index if index is not None else ""
     if isinstance(opt, dict):
         label = _as_text(opt.get("label") or opt.get("name") or opt.get("id")
-                         or opt.get("key") or opt.get("title")) or ("Option %d" % index)
+                         or opt.get("key") or opt.get("title")) or fallback
         desc = _as_text(opt.get("description") or opt.get("summary") or opt.get("text"))
         analysis = _as_text(opt.get("analysis") or opt.get("cost") or opt.get("forecloses"))
         if desc and analysis:
@@ -5282,7 +5304,7 @@ def _option_label_and_consequence(opt: Any, index: int) -> Tuple[str, str]:
         else:
             consequence = analysis or desc
         return label, consequence
-    return "Option %d" % index, _as_text(opt)
+    return fallback, _as_text(opt)
 
 
 def _distinctive_option_term(label: str) -> str:

@@ -500,12 +500,15 @@ The rule:
 If your work reaches a choice that only the owner can make, you do **not** choose it, you do **not** skip it, and you do **not** park it in prose:
 
 1. **Research the decision itself first** — `skills/research/SKILL.md` in full: state the search-tool pre-flight and the domain classification, use all three sources **including external search**, and **run the contradiction test before anything else** — verify applicability and reasons inside Tortoise as above. A convergent practice that contradicts a recorded decision is *not* an option: it is a reopen, argued with evidence.
-2. **Post the question on the issue, in the four-part format, no jargon:**
+   If a verified, still-applicable selection resolves the choice, follow it subject to current instructions and independent approval gates. Continue without repeating the question.
+2. **For unresolved choices, follow the shared Owner Questions protocol before surfacing anything.** Use `owner_question` for triage and brief submission. Supply `prior_decision` for binding claims. Present the accepted brief in the owning thread. Keep issue tracking separate and omit private details. Include these four parts in plain language:
    - **CONTEXT** — what is being decided, and precisely why it blocks.
    - **OPTIONS** — each with its cost, its risk, and what it makes impossible.
    - **ANALYSIS** — the evidence for each, with numbers and sources, including what is *not* measurable.
    - **RECOMMENDATION** — one option, the reason, and what evidence would change your mind.
-3. **Report** `BLOCKED-OWNER-DECISION(<issue> · comment <id> · <the one-line question>)` and stop that branch of work. Continue anything that does not depend on the answer.
+3. **Report** `BLOCKED-OWNER-DECISION` with the issue and receipt in the owning lane. Continue anything that does not depend on the answer.
+
+Treat historical quotes and examples throughout this brief as leads. Verify any prior authority in Tortoise before relying on it, including for deployment. Preserve current instructions and independent gates.
 
 ⛔ **A lane that invents an owner decision has produced a defect, not progress.** The same applies to a lane that quietly narrows scope to avoid the question: say what the question is, even if you can finish something smaller without it.
 
@@ -541,7 +544,7 @@ Do not cite `#9548` as a reason to pause, and do not hand this back as an owner 
 
 **The pattern that holds:**
 1. Work proceeds in the order of the **private-beta tracker (`#11081`)** — waves, one lane per issue.
-2. **When *that* lane reaches a choice only the owner can make**, *it* follows §0d: research the decision, run the contradiction test, then present the four-part packet **on the issue it is working**, and report `BLOCKED-OWNER-DECISION(...)`.
+2. **When that lane needs an owner decision**, it follows §0d through verification and delivery in the owning thread.
 3. The lane then **waits with its context intact**, so when the answer arrives it implements it. A separate lane would have to rediscover everything.
 4. The orchestrator's job is to **relay** the answer back into the lane's brief, not to pre-collect decisions in the abstract.
 
