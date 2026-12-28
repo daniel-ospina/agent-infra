@@ -260,17 +260,31 @@ def test_poll_surfaces_foreign_open_once_self_contained_and_protects_local(tmp_p
 
     message = notifier.surfaces[0]["message"]
     for needle in (
+        "**Decision needed** — Pick the rollout order",
         "Context", "Two rollout orders are viable for the next release.",
         "Evidence", "No prior rollout decision applies",
         "Option 1: canary first", "Bounds blast radius; slower rollout.",
         "Option 2: all cells first", "Fast rollout; wider blast radius.",
         "Recommendation", "Option 1, because it bounds blast radius.",
         "Why your call", "Choosing rollout risk is an owner policy call.",
-        "Origin: pi-cell-3", "mcp:synthetic-lane-1",
-        "reply --receipt-id oq-synthetic-1",
-        "cmux vm exec <vm-id> -- t3 thread send mcp:synthetic-lane-1",
+        "Origin: pi-cell-3", "org/app", "org/app#42", "PR #77",
+        "Ref: oq-synthetic-1",
+        "Reply directly in this thread",
     ):
         assert needle in message, (needle, message)
+    for forbidden in (
+        "owner_question_watch.py",
+        "reply --receipt-id",
+        "cmux vm exec",
+        "t3 thread send",
+        "t3_thread_organize",
+        "t3_thread_list",
+        "html_preview",
+        "html_render",
+        "--message",
+        "reply_delivered_at",
+    ):
+        assert forbidden not in message, (forbidden, message)
 
     state = json.loads(state_file.read_text())
     entry = state["entries"]["oq-synthetic-1"]
@@ -877,3 +891,273 @@ def test_farm_layout_finds_farmed_sibling_question_triage(tmp_path, monkeypatch)
     monkeypatch.delenv("AGENT_INFRA_PATH", raising=False)
     found = watch._find_question_triage()
     assert os.path.realpath(found) == os.path.realpath(str(sibling))
+
+
+# ── #5015: launchd activation, keys.env, flock, reply intake, shared-inbox guard, health ─────
+
+def test_5015_resolve_watch_config_trust_and_empty_opt_out(tmp_path, monkeypatch):
+    home = tmp_path / "cfg-home"
+    agent_dir = home / ".pi" / "agent"
+    agent_dir.mkdir(parents=True)
+    keys = agent_dir / "keys.env"
+    keys.write_text(
+        "ORCH_QUESTION_RECEIPT_REMOTE=/from/keys.git\n"
+        "export OWNER_QUESTION_WATCH_T3_THREAD_ID='mcp:inbox-from-keys'\n"
+        "OWNER_QUESTION_WATCH_HOST_MAP='{\"cmux\":\"pi-cell-3\"}'\n"
+        "OWNER_QUESTION_WATCH_ORIGIN_UNPIN_CMD='[\"true\"]'\n"
+        "readonly ORCH_QUESTION_RECEIPT_HOST=mac-from-keys\n"
+    )
+    keys.chmod(0o600)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("CELL_HOME", str(home))
+    for k in watch._KEYS_ENV_CONFIG_KEYS:
+        monkeypatch.delenv(k, raising=False)
+
+    cfg = watch.resolve_watch_config()
+    assert cfg["ORCH_QUESTION_RECEIPT_REMOTE"] == "/from/keys.git"
+    assert cfg["OWNER_QUESTION_WATCH_T3_THREAD_ID"] == "mcp:inbox-from-keys"
+    assert cfg["OWNER_QUESTION_WATCH_HOST_MAP"] == '{"cmux":"pi-cell-3"}'
+    assert cfg["OWNER_QUESTION_WATCH_ORIGIN_UNPIN_CMD"] == '["true"]'
+    assert cfg["ORCH_QUESTION_RECEIPT_HOST"] == "mac-from-keys"
+
+    # Explicit empty env var opts out instead of falling back to keys.env.
+    monkeypatch.setenv("OWNER_QUESTION_WATCH_T3_THREAD_ID", "")
+    assert watch.resolve_watch_config()["OWNER_QUESTION_WATCH_T3_THREAD_ID"] == ""
+    monkeypatch.delenv("OWNER_QUESTION_WATCH_T3_THREAD_ID")
+
+    # Non-default state file ignores keys.env.
+    assert watch.resolve_watch_config(state_file=str(tmp_path / "other.json"))[
+        "OWNER_QUESTION_WATCH_T3_THREAD_ID"] == ""
+
+    # Group/world-writable keys.env is untrusted and ignored.
+    keys.chmod(0o666)
+    try:
+        assert watch.resolve_watch_config()["ORCH_QUESTION_RECEIPT_REMOTE"] == ""
+    finally:
+        keys.chmod(0o600)
+
+
+def test_5015_watch_ordinary_reply_intake_restart_dedupe_and_retry(tmp_path, monkeypatch):
+    remote = _bare_remote(tmp_path)
+    state_file = tmp_path / "watch-e2e.json"
+    log_file = tmp_path / "watch-e2e.log"
+    bindir, t3, cmux, t3_log, cmux_log = _make_stubs(tmp_path)
+    monkeypatch.setenv("PATH", str(bindir) + os.pathsep + os.environ["PATH"])
+    monkeypatch.setenv("T3_LOG", str(t3_log))
+    monkeypatch.setenv("CMUX_LOG", str(cmux_log))
+
+    inbox_messages = [
+        {"role": "user", "runId": "r-hist", "text": "historical chat before watcher activation"},
+        {"role": "assistant", "runId": "r-hist", "text": "historical assistant reply"},
+    ]
+    sent_to_cell = []
+
+    def runner(argv, timeout=30, input_text=None):
+        if argv[:4] == [str(t3), "thread", "show", "mcp:mac-inbox"]:
+            return 0, json.dumps({"thread": {"threadId": "mcp:mac-inbox"},
+                                  "messages": inbox_messages, "error": None}), ""
+        if argv[:4] == [str(t3), "thread", "send", "mcp:mac-inbox"]:
+            inbox_messages.append({"role": "assistant", "runId": "r-watch", "text": argv[4]})
+            return 0, "{}", ""
+        if argv[:3] == [str(cmux), "vm", "list"]:
+            return 0, "NAME\tLABEL\tSTATE\nvm-cell-3\tpi-cell-3\trunning\n", ""
+        if argv[:3] == [str(cmux), "vm", "exec"]:
+            if os.environ.get("CMUX_FAIL_EXEC") == "1":
+                return 1, "", "cell temporarily unreachable"
+            sent_to_cell.append(argv[5:])
+            return 0, "ok", ""
+        return 1, "", "unexpected argv: %r" % (argv,)
+
+    def make_watcher():
+        env = dict(os.environ)
+        env["OWNER_QUESTION_WATCH_T3_THREAD_ID"] = "mcp:mac-inbox"
+        store = qt.ReceiptStore(root=str(tmp_path / "mac-cache"), remote=str(remote), host="macbook")
+        notifier = watch.MacT3Notifier(env=env, runner=runner, t3_bin=str(t3),
+                                       mac_thread_id="mcp:mac-inbox", qt_module=qt)
+        return watch.OwnerQuestionWatcher(
+            store=store, qt=qt, state_file=str(state_file), host="macbook",
+            notifier=notifier, cmux_bin=str(cmux), runner=runner, env=env), store
+
+    # First watch baselines historical chat (never replays it).
+    w1, _ = make_watcher()
+    out0, rc0 = w1.watch(log_file=str(log_file))
+    assert rc0 == 0 and out0["inbox"]["initialized"] is True
+    assert sent_to_cell == []
+    assert stat.S_IMODE(log_file.stat().st_mode) == 0o600
+
+    # Open a cloud question and also a withdrawn question (withdrawn must never be surfaced/replayed).
+    _open_cloud_question(remote, tmp_path, rid="oq-e2e-1", issue_ref="org/app#42", pr_number=77)
+    _open_cloud_question(remote, tmp_path, rid="oq-withdrawn-1", state="WITHDRAWN",
+                         title="Already withdrawn")
+    out1, rc1 = w1.watch(log_file=str(log_file))
+    assert rc1 == 0 and out1["poll"]["surfaced"] == ["oq-e2e-1"]
+    assert "oq-withdrawn-1" not in out1["poll"]["surfaced"]
+    # Agent-sent message and watcher's own post are ignored.
+    inbox_messages.append({
+        "role": "user", "runId": "r-agent",
+        "text": "[T3 Code: the agent in T3 thread \"other\"] status update",
+    })
+    out_ig, rc_ig = w1.watch(log_file=str(log_file))
+    assert rc_ig == 0 and out_ig["inbox"]["routed"] == [] and sent_to_cell == []
+
+    # Ordinary user reply fails transiently -> NOT marked processed, retries on next tick.
+    inbox_messages.append({"role": "user", "runId": "r-reply-1", "text": "Go with canary first"})
+    monkeypatch.setenv("CMUX_FAIL_EXEC", "1")
+    w2, _ = make_watcher()
+    out_fail, rc_fail = w2.watch(log_file=str(log_file))
+    assert rc_fail != 0 and len(out_fail["inbox"]["retryable"]) == 1
+    assert sent_to_cell == []
+
+    # Restart watcher with transport restored -> reply delivered ONCE.
+    monkeypatch.delenv("CMUX_FAIL_EXEC")
+    w3, store3 = make_watcher()
+    out_ok, rc_ok = w3.watch(log_file=str(log_file))
+    assert rc_ok == 0 and len(out_ok["inbox"]["routed"]) == 1
+    assert out_ok["inbox"]["routed"][0]["receipt_id"] == "oq-e2e-1"
+    assert sent_to_cell == [["t3", "thread", "send", "mcp:synthetic-lane-1", "Go with canary first"]]
+    canon = store3.lookup("oq-e2e-1")["receipt"]
+    assert canon["state"] == "ANSWERED" and canon.get("reply_delivered_at")
+
+    # Restart watcher again -> deduped, zero duplicate sends.
+    w4, _ = make_watcher()
+    out_dup, rc_dup = w4.watch(log_file=str(log_file))
+    assert rc_dup == 0 and out_dup["inbox"]["routed"] == []
+    assert len(sent_to_cell) == 1
+
+    # Explicit reference to a withdrawn receipt is ignored, never routed elsewhere.
+    _open_cloud_question(remote, tmp_path, rid="oq-e2e-2", title="New unrelated open")
+    w4.watch(log_file=str(log_file))
+    inbox_messages.append({"role": "user", "runId": "r-wd", "text": "Ref: oq-withdrawn-1 cancel"})
+    out_wd, rc_wd = w4.watch(log_file=str(log_file))
+    assert rc_wd == 0 and out_wd["inbox"]["routed"] == []
+    assert len(sent_to_cell) == 1
+
+
+def test_5015_multi_question_disambiguation_and_shared_inbox_guard(tmp_path):
+    remote = _bare_remote(tmp_path)
+    state_file = tmp_path / "watch-multi.json"
+    _open_cloud_question(remote, tmp_path, rid="oq-cell3-a", host="pi-cell-3",
+                         thread="mcp:lane-a", issue_ref="org/app#101", pr_number=201,
+                         title="Question A")
+    _open_cloud_question(remote, tmp_path, rid="oq-cell4-b", host="pi-cell-4",
+                         thread="mcp:lane-b", issue_ref="org/app#102", pr_number=202,
+                         title="Question B")
+    inbox_messages = []
+    sent = []
+
+    def runner(argv, timeout=30, input_text=None):
+        if argv[1:4] == ["thread", "show", "mcp:shared-inbox"]:
+            return 0, json.dumps({"thread": {"threadId": "mcp:shared-inbox"},
+                                  "messages": inbox_messages, "error": None}), ""
+        if argv[1:4] == ["thread", "send", "mcp:shared-inbox"]:
+            inbox_messages.append({"role": "assistant", "runId": "r-bot", "text": argv[4]})
+            return 0, "{}", ""
+        if argv[1:3] == ["vm", "list"]:
+            return 0, ("NAME\tLABEL\tSTATE\n"
+                       "vm-cell-3\tpi-cell-3\trunning\n"
+                       "vm-cell-4\tpi-cell-4\trunning\n"), ""
+        if argv[1:3] == ["vm", "exec"]:
+            sent.append((argv[3], argv[8], argv[9]))
+            return 0, "ok", ""
+        return 1, "", "unexpected"
+
+    class TrackingNotifier(watch.MacT3Notifier):
+        def __init__(self, *a, **kw):
+            super().__init__(*a, **kw)
+            self.pin_calls = []
+            self.unpin_calls = []
+
+        def pin_group(self, group, entry):
+            self.pin_calls.append(group.get("mac_thread_id"))
+            return {"ok": True, "mac_thread_id": self.mac_thread_id}
+
+        def unpin_group(self, group, entry):
+            self.unpin_calls.append(entry.get("receipt_id"))
+            return {"ok": True, "mac_thread_id": self.mac_thread_id}
+
+    env = dict(os.environ)
+    env["OWNER_QUESTION_WATCH_T3_THREAD_ID"] = "mcp:shared-inbox"
+    store = qt.ReceiptStore(root=str(tmp_path / "mac-cache"), remote=str(remote), host="macbook")
+    notifier = TrackingNotifier(env=env, runner=runner, t3_bin="/usr/bin/true",
+                                mac_thread_id="mcp:shared-inbox", qt_module=qt)
+    watcher = watch.OwnerQuestionWatcher(
+        store=store, qt=qt, state_file=str(state_file), host="macbook",
+        notifier=notifier, cmux_bin="/usr/bin/true", runner=runner, env=env)
+
+    # First tick initializes inbox cursor and surfaces both questions.
+    out, rc = watcher.watch()
+    assert rc == 0 and sorted(out["poll"]["surfaced"]) == ["oq-cell3-a", "oq-cell4-b"]
+
+    # Ambiguous plain reply -> never guesses, posts one disambiguation notice.
+    inbox_messages.append({"role": "user", "runId": "r-amb", "text": "Approve option 1"})
+    out_amb, rc_amb = watcher.watch()
+    assert rc_amb == 0 and sent == [] and len(out_amb["inbox"]["disambiguated"]) == 1
+    assert any("More than one decision is open" in m["text"] for m in inbox_messages)
+
+    # Disambiguated reply targeting PR #201 routes ONLY to pi-cell-3; shared Mac inbox stays pinned!
+    inbox_messages.append({"role": "user", "runId": "r-a", "text": "PR #201 approve"})
+    out_a, rc_a = watcher.watch()
+    assert rc_a == 0 and sent == [("vm-cell-3", "mcp:lane-a", "PR #201 approve")]
+    assert notifier.unpin_calls == [], "shared Mac inbox must remain pinned while cell-4 is open"
+    st_a = json.loads(state_file.read_text())
+    assert st_a["groups"]["pi-cell-3|mcp:lane-a"]["mac_unpin_deferred"] == "shared-inbox-peer-open"
+
+    # Answering the last remaining question on the shared inbox (by Ref) unpins cleanly.
+    inbox_messages.append({"role": "user", "runId": "r-b", "text": "Ref: oq-cell4-b reject"})
+    out_b, rc_b = watcher.watch()
+    assert rc_b == 0 and sent[-1] == ("vm-cell-4", "mcp:lane-b", "Ref: oq-cell4-b reject")
+    assert len(notifier.unpin_calls) >= 1
+    st_b = json.loads(state_file.read_text())
+    assert st_b["groups"]["pi-cell-4|mcp:lane-b"]["mac_pinned"] is False
+    assert st_b["groups"]["pi-cell-3|mcp:lane-a"]["mac_pinned"] is False
+
+
+def test_5015_flock_busy_skips_cleanly_mac_only_and_health(tmp_path, monkeypatch):
+    remote = _bare_remote(tmp_path)
+    state_file = tmp_path / "lock-watch.json"
+    notifier = FakeNotifier(mac_thread_id="")
+    watcher, _, _ = _mac_watcher(remote, tmp_path, notifier, state_file=str(state_file))
+
+    # Missing state -> unhealthy.
+    h0, rc0 = watch.health_check(str(state_file))
+    assert rc0 != 0 and h0["reason"] == "missing-state"
+
+    # Held flock -> non-blocking poll/watch exits 0 with skipped='busy'.
+    with watch.watch_lock(str(state_file), blocking=False) as got:
+        assert got is True
+        p_busy, p_rc = watcher.poll()
+        assert p_rc == 0 and p_busy["skipped"] == "busy"
+        w_busy, w_rc = watcher.watch()
+        assert w_rc == 0 and w_busy["skipped"] == "busy"
+
+    # Real pass -> healthy.
+    out, rc = watcher.watch()
+    assert rc == 0 and out["ok"] is True
+    h1, rc1 = watch.health_check(str(state_file), max_age_seconds=300)
+    assert rc1 == 0 and h1["healthy"] is True
+
+    # Stale timestamp -> unhealthy.
+    import datetime as _dt
+    future = _dt.datetime.now(_dt.timezone.utc) + _dt.timedelta(seconds=600)
+    h2, rc2 = watch.health_check(str(state_file), max_age_seconds=300, now=future)
+    assert rc2 != 0 and h2["reason"] == "stale"
+
+    # Non-ok last_poll -> unhealthy.
+    st = json.loads(state_file.read_text())
+    st["last_poll"]["status"] = "abstained"
+    st["last_poll"]["reason"] = "offline"
+    state_file.write_text(json.dumps(st))
+    h3, rc3 = watch.health_check(str(state_file))
+    assert rc3 != 0 and h3["reason"] == "last-poll-not-ok"
+
+    # --mac-only exits 0 cleanly on non-Darwin.
+    monkeypatch.setattr(watch.sys, "platform", "linux")
+    out_m, rc_m = watcher.watch(mac_only=True)
+    assert rc_m == 0 and out_m["skipped"] == "non-darwin"
+
+    # Rolling log cap stays bounded and 0600.
+    log_path = tmp_path / "rolling.log"
+    for i in range(40):
+        watch._append_rolling_log(str(log_path), {"i": i, "pad": "x" * 100}, max_bytes=1024)
+    assert log_path.stat().st_size <= 1024
+    assert stat.S_IMODE(log_path.stat().st_mode) == 0o600
