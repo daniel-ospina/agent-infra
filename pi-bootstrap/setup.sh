@@ -2098,6 +2098,12 @@ _record_setup_status \
   --receipt-revision "$_skills_receipt_rev" \
   --scripts-phase completed || true
 
+if [ "$(uname -s)" = Darwin ]; then
+  if ! python3 "$BOOTSTRAP_DIR/lib/check-desktop-research.py" --verify; then
+    echo "WARNING: Desktop research setup is incomplete. See pi-bootstrap/SETUP-NEW-MACHINE.md and rerun the desktop check." >&2
+  fi
+fi
+
 echo ""
 echo "Done! Next steps:"
 echo "  1. Open a NEW terminal window (so the shell profile takes effect), then run:  pi"
