@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/prd-daniel-ospina-tortoise-17621.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/17582-record-lexical-space-migration"
+    },
+    {
+      "kind": "sha",
+      "value": "9d08c0763eed30a14ab3f1f207aaf01bc13a4d37"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/prd-17621"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 36007,
+  "ended_at": 1798465511,
+  "exit_code": 143,
+  "heartbeat_at": 1798465511,
+  "host": "pi-cell-1",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-1.kbg-prd-daniel-ospina-tortoise-17621-1798429504-p2581379-ca26dc02",
+  "lease_until": 1798502111,
+  "pid": 2581379,
+  "reason": "bound:exceeded-wallclock",
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1798429504,
+  "state": "FAILED",
+  "tag": "prd-daniel-ospina-tortoise-17621",
+  "worktree": "/home/cmux/tortoise/.worktrees/prd-17621"
+}
