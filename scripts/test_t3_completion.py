@@ -112,6 +112,49 @@ def gate(state):
     return json.dumps({"receipt_id": "oq-test", "origin_thread_id": TID, "state": state})
 
 
+def test_routing_records_are_not_global_holds(lane):
+    routing = {"receipt_id": "oq-route", "state": "OPEN", "route": "RESEARCH_SOTA",
+               "human_gate": False, "question": "Which approach works?"}
+    preliminary = dict(routing, receipt_id="oq-preliminary", human_gate=True, route="HUMAN_APPROVAL",
+                       gate_type="approval", question="")
+    legacy = dict(preliminary, receipt_id="oq-legacy", route=None, degraded=True,
+                  classifier_tier="DEGRADED_UNSCORED", required_workflow="Tortoise-Decide:Full")
+    Path("gates/legacy.json").write_text(json.dumps(legacy))
+    Path("gates/research.json").write_text(json.dumps(routing))
+    Path("gates/local.json").write_text(json.dumps(dict(routing, receipt_id="oq-local", t3_thread_id=TID)))
+    Path("gates/preliminary.json").write_text(json.dumps(preliminary))
+    rc, result = call("check")
+    assert not rc and result["status"] == "verified"
+
+    # Submission can follow routing before the worker actually relays its reply.
+    reply = {"threadId": TID, "runId": "r2", "status": "completed", "reply": result["message"]}
+    for fields in ({"origin_thread_id": TID}, {"brief_text": "Choose a policy."},
+                   {"brief_submitted": True}, {"human_gate": None}, {"question": None},
+                   {"route": None}, {"human_gate": False, "guarded_flags": ["ux_copy"], "t3_thread_id": TID}):
+        Path("gates/preliminary.json").write_text(json.dumps({**preliminary, **fields}))
+        rc, result = call("wait", data=reply)
+        assert rc and result["status"] == "completed" and "reply" not in result
+        assert "receipt" in str(result["missing"])
+
+
+def test_submission_ahead_of_shared_routing(lane, monkeypatch):
+    monkeypatch.syspath_prepend(str(CHECK.parent))
+    import t3_completion as completion
+
+    row = {"receipt_id": "oq-test", "state": "OPEN", "route": "HUMAN_APPROVAL",
+           "human_gate": True, "gate_type": "approval", "question": "Proceed?"}
+    store = completion.questions.ReceiptStore()
+    store.remote = "synthetic"
+    monkeypatch.setattr(store, "_canonical_active_receipts", lambda: ([row], None))
+    monkeypatch.setattr(completion.questions, "ReceiptStore", lambda: store)
+    assert completion.decisions(TID) == []
+    Path("gates/oq-test.json").write_text(json.dumps(dict(row, t3_thread_id=TID, brief_submitted=True)))
+    with pytest.raises(completion.Gap, match="oq-test"):
+        completion.decisions(TID)
+    row.update(state="ANSWERED", t3_thread_id=TID)
+    assert completion.decisions(TID) == [("oq-test", "ANSWERED", None)]
+
+
 def test_pending_or_unknown(lane):
     lane["thread"]["pendingRequestCount"] = 1
     Path("show").write_text(json.dumps(lane))

@@ -42,6 +42,28 @@ def run(*args, cwd=None, prompt=None, timeout=15):
                           input=prompt, env=env, capture_output=True).stdout
 
 
+def routing_only(row, ids):
+    """Stage 1 also persists OPEN records, including research and unassigned triage."""
+    if (row.get("state") != "OPEN" or not row.get("receipt_id")
+            or not isinstance(row.get("question"), str)
+            or any(k in row for k in ("brief_submitted", "brief", "brief_text", "reminder_text", "t3_surface"))):
+        return False
+    route = row.get("route")
+    if row.get("human_gate") is False:
+        return (not row.get("guarded_flags") and not row.get("gate_type")
+                and route in questions.ROUTES
+                and route not in ("HUMAN_APPROVAL", "TORTOISE_LIGHT", "TORTOISE_FULL"))
+    # A worker's own approval must block even before a brief has been submitted.
+    if row.get("human_gate") is not True or any(ids):
+        return False
+    if route in questions.REACHES_DANIEL:
+        return row.get("gate_type") in questions.GATE_TYPES
+    # Older degraded classifier records emitted a null route.
+    return ("route" in row and route is None and row.get("degraded") is True
+            and row.get("classifier_tier") == questions.DEGRADED_TIER
+            and row.get("gate_type") == "approval" and bool(row.get("required_workflow")))
+
+
 def decisions(tid):
     store = questions.ReceiptStore()
     rows, error = store._canonical_active_receipts()
@@ -50,13 +72,17 @@ def decisions(tid):
         raise Gap("Cannot verify owner receipt store and pending writes")
     if store.remote:
         local, errors = store._local_scan_raw()
-        seen = {r.get("receipt_id") for r in rows}
         if errors:
             raise Gap("Cannot verify local owner receipts")
-        rows += [r for r in local if r.get("receipt_id") not in seen]
+        # Submission writes locally before queuing a retry. An older routing
+        # snapshot cannot supersede that write, but a canonical terminal state can.
+        terminal = {r.get("receipt_id") for r in rows if questions._is_terminal_state(r.get("state"))}
+        rows += [r for r in local if not r.get("receipt_id") or r["receipt_id"] not in terminal]
     resolved = []
     for row in rows + [e["receipt"] for e in retries]:
         ids = (row.get("origin_thread_id"), row.get("t3_thread_id"), row.get("lane_id"))
+        if routing_only(row, ids):
+            continue
         if tid not in ids:
             if not any(ids) and not questions._is_terminal_state(row.get("state")):
                 raise Gap("Unscoped owner receipt requires reconciliation")
