@@ -787,10 +787,12 @@ _rollback_new_arm_record() { # $1 = reason for rollback
 _acquire_install_lock() {
     INSTALL_LOCK_DIR="${INSTALL_LAUNCHD_LOCK_DIR:-$AGENTS_DIR/.agent-infra-install-launchd.lock}"
     RECLAIM_LOCK_DIR="${INSTALL_LOCK_DIR}.reclaim"
+    HOLDING_INSTALL_LOCK=0
     HOLDING_RECLAIM_LOCK=0
     INSTALL_LOCK_OWNER="$$-$(date +%s 2>/dev/null || printf 0)-${RANDOM:-0}"
-    local lock_wait_secs="${INSTALL_LAUNCHD_LOCK_TIMEOUT:-60}" max_tenths waited=0 owner="" owner_pid="" cur_owner="" tmp_owner="" trash=""
+    local lock_wait_secs="${INSTALL_LAUNCHD_LOCK_TIMEOUT:-60}" max_tenths waited=0 owner="" owner_pid="" cur_owner="" tmp_owner="" trash="" reclaimed=0 ownerless_seen=0 ownerless_grace="${INSTALL_LAUNCHD_OWNERLESS_GRACE_TENTHS:-20}" _otmp="" _opid="" has_live_tmp=0
     if ! [[ "$lock_wait_secs" =~ ^[0-9]+$ ]] || [ "$lock_wait_secs" -lt 1 ]; then lock_wait_secs=60; fi
+    if ! [[ "$ownerless_grace" =~ ^[0-9]+$ ]] || [ "$ownerless_grace" -lt 1 ]; then ownerless_grace=20; fi
     max_tenths=$(( lock_wait_secs * 10 ))
     mkdir -p "$AGENTS_DIR" 2>/dev/null || {
         echo "ERROR: cannot create $AGENTS_DIR — refusing concurrent mutation" >&2
@@ -801,38 +803,100 @@ _acquire_install_lock() {
     trap 'exit 143' TERM
     trap 'exit 129' HUP
     while true; do
+        trap '' INT TERM HUP
         if mkdir "$INSTALL_LOCK_DIR" 2>/dev/null; then
+            HOLDING_INSTALL_LOCK=1
             tmp_owner="$INSTALL_LOCK_DIR/.owner.$$"
             if ! printf '%s\n' "$INSTALL_LOCK_OWNER" > "$tmp_owner" 2>/dev/null \
                 || ! mv -f "$tmp_owner" "$INSTALL_LOCK_DIR/owner" 2>/dev/null; then
                 rm -f "$tmp_owner" 2>/dev/null || true
                 trash="${INSTALL_LOCK_DIR}.rel.$$"
                 mv "$INSTALL_LOCK_DIR" "$trash" 2>/dev/null && rm -rf "$trash" 2>/dev/null || true
+                HOLDING_INSTALL_LOCK=0
+                trap 'exit 130' INT
+                trap 'exit 143' TERM
+                trap 'exit 129' HUP
                 echo "ERROR: cannot record owner in $INSTALL_LOCK_DIR" >&2
                 return 1
             fi
+            trap 'exit 130' INT
+            trap 'exit 143' TERM
+            trap 'exit 129' HUP
             return 0
         fi
+        trap 'exit 130' INT
+        trap 'exit 143' TERM
+        trap 'exit 129' HUP
         owner="$(cat "$INSTALL_LOCK_DIR/owner" 2>/dev/null || true)"
         owner_pid="${owner%%-*}"
-        if [ -n "$owner" ] && [[ "$owner_pid" =~ ^[0-9]+$ ]] && ! kill -0 "$owner_pid" 2>/dev/null; then
-            # Serialize stale-lock reclamation and verify the exact same dead lock token before
-            # moving it aside, so two contenders cannot race to delete a newly acquired lock.
-            if mkdir "$RECLAIM_LOCK_DIR" 2>/dev/null; then
-                HOLDING_RECLAIM_LOCK=1
-                reclaimed=0
-                cur_owner="$(cat "$INSTALL_LOCK_DIR/owner" 2>/dev/null || true)"
-                if [ "$cur_owner" = "$owner" ] && ! kill -0 "$owner_pid" 2>/dev/null; then
-                    trash="${INSTALL_LOCK_DIR}.dead.$$.${RANDOM:-0}"
-                    if mv "$INSTALL_LOCK_DIR" "$trash" 2>/dev/null; then
-                        rm -rf "$trash" 2>/dev/null || true
-                        reclaimed=1
+        if [ -n "$owner" ]; then
+            ownerless_seen=0
+            if [[ "$owner_pid" =~ ^[0-9]+$ ]] && ! kill -0 "$owner_pid" 2>/dev/null; then
+                # Serialize stale-lock reclamation and verify the exact same dead lock token before
+                # moving it aside, so two contenders cannot race to delete a newly acquired lock.
+                trap '' INT TERM HUP
+                if mkdir "$RECLAIM_LOCK_DIR" 2>/dev/null; then
+                    HOLDING_RECLAIM_LOCK=1
+                    reclaimed=0
+                    cur_owner="$(cat "$INSTALL_LOCK_DIR/owner" 2>/dev/null || true)"
+                    if [ "$cur_owner" = "$owner" ] && ! kill -0 "$owner_pid" 2>/dev/null; then
+                        trash="${INSTALL_LOCK_DIR}.dead.$$.${RANDOM:-0}"
+                        if mv "$INSTALL_LOCK_DIR" "$trash" 2>/dev/null; then
+                            rm -rf "$trash" 2>/dev/null || true
+                            reclaimed=1
+                        fi
                     fi
+                    rmdir "$RECLAIM_LOCK_DIR" 2>/dev/null || true
+                    HOLDING_RECLAIM_LOCK=0
+                    trap 'exit 130' INT
+                    trap 'exit 143' TERM
+                    trap 'exit 129' HUP
+                    if [ "$reclaimed" -eq 1 ]; then
+                        continue
+                    fi
+                else
+                    trap 'exit 130' INT
+                    trap 'exit 143' TERM
+                    trap 'exit 129' HUP
                 fi
-                rmdir "$RECLAIM_LOCK_DIR" 2>/dev/null || true
-                HOLDING_RECLAIM_LOCK=0
-                if [ "$reclaimed" -eq 1 ]; then
-                    continue
+            fi
+        elif [ -d "$INSTALL_LOCK_DIR" ]; then
+            ownerless_seen=$(( ownerless_seen + 1 ))
+            if [ "$ownerless_seen" -ge "$ownerless_grace" ]; then
+                trap '' INT TERM HUP
+                if mkdir "$RECLAIM_LOCK_DIR" 2>/dev/null; then
+                    HOLDING_RECLAIM_LOCK=1
+                    reclaimed=0
+                    cur_owner="$(cat "$INSTALL_LOCK_DIR/owner" 2>/dev/null || true)"
+                    has_live_tmp=0
+                    for _otmp in "$INSTALL_LOCK_DIR"/.owner.*; do
+                        [ -e "$_otmp" ] || continue
+                        _opid="${_otmp##*.owner.}"
+                        if [[ "$_opid" =~ ^[0-9]+$ ]] && kill -0 "$_opid" 2>/dev/null; then
+                            has_live_tmp=1
+                            break
+                        fi
+                    done
+                    if [ -d "$INSTALL_LOCK_DIR" ] && [ -z "$cur_owner" ] && [ "$has_live_tmp" -eq 0 ]; then
+                        trash="${INSTALL_LOCK_DIR}.dead.$$.${RANDOM:-0}"
+                        if mv "$INSTALL_LOCK_DIR" "$trash" 2>/dev/null; then
+                            rm -rf "$trash" 2>/dev/null || true
+                            reclaimed=1
+                        fi
+                    fi
+                    rmdir "$RECLAIM_LOCK_DIR" 2>/dev/null || true
+                    HOLDING_RECLAIM_LOCK=0
+                    trap 'exit 130' INT
+                    trap 'exit 143' TERM
+                    trap 'exit 129' HUP
+                    if [ "$reclaimed" -eq 1 ]; then
+                        ownerless_seen=0
+                        continue
+                    fi
+                else
+                    trap 'exit 130' INT
+                    trap 'exit 143' TERM
+                    trap 'exit 129' HUP
                 fi
             fi
         fi
@@ -851,13 +915,16 @@ _release_install_lock() {
         HOLDING_RECLAIM_LOCK=0
     fi
     [ -n "${INSTALL_LOCK_DIR:-}" ] || return 0
-    if [ -d "$INSTALL_LOCK_DIR" ] \
-        && [ -n "${INSTALL_LOCK_OWNER:-}" ] \
-        && [ "$(cat "$INSTALL_LOCK_DIR/owner" 2>/dev/null || true)" = "$INSTALL_LOCK_OWNER" ]; then
-        local trash="${INSTALL_LOCK_DIR}.rel.$$"
-        if mv "$INSTALL_LOCK_DIR" "$trash" 2>/dev/null; then
-            rm -rf "$trash" 2>/dev/null || true
+    if [ "${HOLDING_INSTALL_LOCK:-0}" = "1" ] && [ -d "$INSTALL_LOCK_DIR" ]; then
+        local cur_owner=""
+        cur_owner="$(cat "$INSTALL_LOCK_DIR/owner" 2>/dev/null || true)"
+        if [ "$cur_owner" = "${INSTALL_LOCK_OWNER:-}" ] || [ ! -e "$INSTALL_LOCK_DIR/owner" ]; then
+            local trash="${INSTALL_LOCK_DIR}.rel.$$"
+            if mv "$INSTALL_LOCK_DIR" "$trash" 2>/dev/null; then
+                rm -rf "$trash" 2>/dev/null || true
+            fi
         fi
+        HOLDING_INSTALL_LOCK=0
     fi
 }
 
@@ -900,7 +967,7 @@ _cleanup_on_exit() {
     if [ "${ARM_TX_PENDING:-0}" = "1" ]; then
         ARM_TX_PENDING=0
         if [ -n "${NEWLY_ARMED_LABEL:-}" ]; then
-            if ! _force_unload_disarmed_unit "$NEWLY_ARMED_LABEL"; then
+            if ! _force_unload_disarmed_unit "$NEWLY_ARMED_LABEL" rollback; then
                 echo "ERROR: interrupted arming rollback for $NEWLY_ARMED_LABEL could not verify launchd cleanup — manual 'launchctl bootout $DOMAIN/$NEWLY_ARMED_LABEL' required" >&2
             fi
         fi
@@ -1030,9 +1097,15 @@ _job_load_state() { # $1 = label -> 0 loaded, 1 confirmed absent, 2 unverifiable
     esac
 }
 
-_force_unload_disarmed_unit() { # $1 = unit label -> 0 when confirmed unloaded and no armed plist remains
-    local label="$1" plist="$AGENTS_DIR/$1.plist" state=0 pstate=0 removed_armed_plist=0
-    _persist_disarm_pending "$label" || return 1
+_force_unload_disarmed_unit() { # $1 = unit label, $2 = mode (disarm|rollback) -> 0 when confirmed unloaded, no armed plist, and marker OK
+    local label="$1" mode="${2:-disarm}" plist="$AGENTS_DIR/$1.plist" state=0 pstate=0 removed_armed_plist=0 marker_ok=1
+    if ! _persist_disarm_pending "$label"; then
+        marker_ok=0
+        if [ "$mode" != "rollback" ]; then
+            return 1
+        fi
+        echo "ERROR: emergency rollback for $label could not persist disarm-pending marker — proceeding with unload + armed-plist removal anyway" >&2
+    fi
     if [ -f "$plist" ]; then
         launchctl bootout "$DOMAIN" "$plist" >/dev/null 2>&1 || true
     fi
@@ -1069,11 +1142,13 @@ _force_unload_disarmed_unit() { # $1 = unit label -> 0 when confirmed unloaded a
         echo "ERROR: failed to disarm $label — old job still loaded in launchd" >&2
         return 1
     fi
-    _clear_disarm_pending "$label"
+    if [ "$marker_ok" -eq 1 ]; then
+        _clear_disarm_pending "$label"
+    fi
     if [ "$removed_armed_plist" -eq 1 ]; then
         echo "  $label: UNLOADED + REMOVED previously armed unit" || true
     fi
-    return 0
+    [ "$marker_ok" -eq 1 ]
 }
 
 task_session_prune_mode() {
@@ -2177,16 +2252,16 @@ install_job() {
     # SKIP this unit loudly (not fixable on this box, #427) and keep installing the rest.
     tmp="$(mktemp)" || return 1
     printf '%s' "$rendered" > "$tmp"
-    if [ -n "${DISARM_TARGET_LABEL:-}" ] && [ "$label" = "$DISARM_TARGET_LABEL" ]; then
+    if _is_armable_reaper_label "$label" && ! _reaper_record_armed "$label"; then
         local _disarm_tpl_pst=0
         _plist_armed_state "$tmp" "$label" || _disarm_tpl_pst=$?
         if [ "$_disarm_tpl_pst" -eq 0 ]; then
             rm -f "$tmp"
-            echo "  FAIL $label: template still renders ARMED during disarm (literal armed flag/env in $template?) — refusing to install or bootstrap" >&2
+            echo "  FAIL $label: template still renders ARMED without a valid arming record (literal armed flag/env in $template?) — refusing to install or bootstrap" >&2
             return 1
         elif [ "$_disarm_tpl_pst" -eq 2 ]; then
             rm -f "$tmp"
-            echo "  FAIL $label: rendered template could not be parsed to verify disarmed state during disarm — refusing to install or bootstrap" >&2
+            echo "  FAIL $label: rendered template could not be parsed to verify disarmed state — refusing to install or bootstrap" >&2
             return 1
         fi
     fi
@@ -3263,50 +3338,48 @@ if [ "${1:-}" = "--status" ]; then
     echo "     TORTOISE_REPO=${TORTOISE_REPO:-<unset — session-checks will use the sibling tortoise or skip the hub leg>}"
     echo "     SWARM_ROOT=${SWARM_ROOT:-<unset — canary job skipped>}"
     _status_arming_line() { # $1=short $2=label $3=arm_file $4=is_armed(0/1) $5=armed_desc $6=disarmed_desc $7=arm_verb
-        local short="$1" label="$2" arm_file="$3" is_armed="$4" armed_desc="$5" disarmed_desc="$6" arm_verb="$7" _st=0 _pst=0 _pend=""
+        local short="$1" label="$2" arm_file="$3" is_armed="$4" armed_desc="$5" disarmed_desc="$6" arm_verb="$7" _st=0 _pst=0
         if [ "$is_armed" -eq 1 ]; then
             echo "     $short: ARMED ($arm_file) — $armed_desc"
             return 0
         fi
-        if [ -f "$TEMPLATES_DIR/$label.plist" ]; then
-            if _has_disarm_pending "$label"; then
-                _job_load_state "$label" || _st=$?
-                if [ "$_st" -eq 2 ]; then
-                    echo "     $short: UNKNOWN (previous disarm unload unresolved and launchd membership could not be verified)"
-                    status_rc=2
-                    return 0
-                elif [ "$_st" -eq 0 ]; then
-                    echo "     $short: STILL LOADED in launchd (previous disarm failed to unload older job — run --disarm-$short)"
-                    [ "$status_rc" -eq 0 ] && status_rc=1
-                    return 0
-                else
-                    echo "     $short: DRIFTED (previous disarm left unresolved marker — run --disarm-$short)"
-                    [ "$status_rc" -eq 0 ] && status_rc=1
-                    return 0
-                fi
-            fi
-            if [ -f "$AGENTS_DIR/$label.plist" ]; then
-                _plist_armed_state "$AGENTS_DIR/$label.plist" "$label" || _pst=$?
-                if [ "$_pst" -eq 0 ]; then
-                    echo "     $short: DRIFTED (record absent/invalid, but installed plist is STILL ARMED — run --disarm-$short)"
-                    [ "$status_rc" -eq 0 ] && status_rc=1
-                    return 0
-                elif [ "$_pst" -eq 2 ]; then
-                    echo "     $short: UNKNOWN (installed plist could not be parsed to verify disarmed state)"
-                    status_rc=2
-                    return 0
-                fi
+        if _has_disarm_pending "$label"; then
+            _job_load_state "$label" || _st=$?
+            if [ "$_st" -eq 2 ]; then
+                echo "     $short: UNKNOWN (previous disarm unload unresolved and launchd membership could not be verified)"
+                status_rc=2
+                return 0
+            elif [ "$_st" -eq 0 ]; then
+                echo "     $short: STILL LOADED in launchd (previous disarm failed to unload older job — run --disarm-$short)"
+                [ "$status_rc" -eq 0 ] && status_rc=1
+                return 0
             else
-                _job_load_state "$label" || _st=$?
-                if [ "$_st" -eq 0 ]; then
-                    echo "     $short: STILL LOADED in launchd (plist absent — older armed job may still be active; run --disarm-$short)"
-                    [ "$status_rc" -eq 0 ] && status_rc=1
-                    return 0
-                elif [ "$_st" -eq 2 ]; then
-                    echo "     $short: UNKNOWN (plist absent and launchd membership could not be verified)"
-                    status_rc=2
-                    return 0
-                fi
+                echo "     $short: DRIFTED (previous disarm left unresolved marker — run --disarm-$short)"
+                [ "$status_rc" -eq 0 ] && status_rc=1
+                return 0
+            fi
+        fi
+        if [ -f "$AGENTS_DIR/$label.plist" ]; then
+            _plist_armed_state "$AGENTS_DIR/$label.plist" "$label" || _pst=$?
+            if [ "$_pst" -eq 0 ]; then
+                echo "     $short: DRIFTED (record absent/invalid, but installed plist is STILL ARMED — run --disarm-$short)"
+                [ "$status_rc" -eq 0 ] && status_rc=1
+                return 0
+            elif [ "$_pst" -eq 2 ]; then
+                echo "     $short: UNKNOWN (installed plist could not be parsed to verify disarmed state)"
+                status_rc=2
+                return 0
+            fi
+        else
+            _job_load_state "$label" || _st=$?
+            if [ "$_st" -eq 0 ]; then
+                echo "     $short: STILL LOADED in launchd (plist absent — older armed job may still be active; run --disarm-$short)"
+                [ "$status_rc" -eq 0 ] && status_rc=1
+                return 0
+            elif [ "$_st" -eq 2 ]; then
+                echo "     $short: UNKNOWN (plist absent and launchd membership could not be verified)"
+                status_rc=2
+                return 0
             fi
         fi
         echo "     $short: DISARMED ($disarmed_desc; arm with $arm_verb)"
@@ -3474,7 +3547,7 @@ if [ -n "$NEWLY_ARMED_LABEL" ]; then
     if [ ! -f "$AGENTS_DIR/$NEWLY_ARMED_LABEL.plist" ] \
         || ! _plist_still_armed "$AGENTS_DIR/$NEWLY_ARMED_LABEL.plist" "$NEWLY_ARMED_LABEL" \
         || ! job_loaded "$NEWLY_ARMED_LABEL"; then
-        if ! _force_unload_disarmed_unit "$NEWLY_ARMED_LABEL"; then
+        if ! _force_unload_disarmed_unit "$NEWLY_ARMED_LABEL" rollback; then
             echo "ERROR: arming rollback for $NEWLY_ARMED_LABEL could not verify launchd cleanup — manual 'launchctl bootout $DOMAIN/$NEWLY_ARMED_LABEL' required" >&2
         fi
         _rollback_new_arm_record "$NEWLY_ARMED_LABEL did not install armed and loaded"

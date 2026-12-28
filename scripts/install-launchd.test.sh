@@ -1098,9 +1098,10 @@ $body    </array>
 </plist>
 PLIST
     [ "$clear" = "1" ] && rm -f "$home/Library/LaunchAgents/com.eldato.tccprobe.plist"
+    local probe_log="$T/launchctl-cmux-probe.log"; : > "$probe_log"
     ( export HOME="$home"
       export PATH="$T/bin:$PATH"
-      export FAKE_LAUNCHCTL_LOG="$LOG"
+      export FAKE_LAUNCHCTL_LOG="$probe_log"
       export TEMPLATES_DIR="$PROBE_DIR"
       export AGENTS_DIR="$home/Library/LaunchAgents"
       export ELDATO_ALLOW_TEST_HOME=1
@@ -1127,9 +1128,10 @@ probe_install_program() { # <home> <program-path> → installer stdout+stderr; r
 </plist>
 PLIST
     rm -f "$home/Library/LaunchAgents/com.eldato.tccprobe.plist"
+    local probe_log="$T/launchctl-cmux-probe.log"; : > "$probe_log"
     ( export HOME="$home"
       export PATH="$T/bin:$PATH"
-      export FAKE_LAUNCHCTL_LOG="$LOG"
+      export FAKE_LAUNCHCTL_LOG="$probe_log"
       export TEMPLATES_DIR="$PROBE_DIR"
       export AGENTS_DIR="$home/Library/LaunchAgents"
       export ELDATO_ALLOW_TEST_HOME=1
@@ -2009,9 +2011,10 @@ $body    </array>
 </plist>
 PLIST
     rm -f "$home/Library/LaunchAgents/com.eldato.tccprobe.plist"
+    local probe_log="$T/launchctl-cmux-probe.log"; : > "$probe_log"
     ( export HOME="$home"
       export PATH="$T/bin:$PATH"
-      export FAKE_LAUNCHCTL_LOG="$LOG"
+      export FAKE_LAUNCHCTL_LOG="$probe_log"
       export TEMPLATES_DIR="$PROBE_DIR"
       export AGENTS_DIR="$home/Library/LaunchAgents"
       export INSTALL_LAUNCHD_PLISTBUDDY="$FAKE_PB"
@@ -3098,9 +3101,10 @@ PLIST
     # `(DRIFTED (template changed — re-run installer))` and the exit-code row below passed vacuously.
     # `$(cat …)` strips trailing newlines, which is exactly the shape the installer writes.
     printf '%s' "$(cat "$PROBE_DIR/com.eldato.tccprobe.plist")" > "$home/Library/LaunchAgents/com.eldato.tccprobe.plist"
+    local probe_log="$T/launchctl-cmux-probe.log"; : > "$probe_log"
     ( export HOME="$home"
       export PATH="$T/bin:$PATH"
-      export FAKE_LAUNCHCTL_LOG="$LOG"
+      export FAKE_LAUNCHCTL_LOG="$probe_log"
       export TEMPLATES_DIR="$PROBE_DIR"
       export AGENTS_DIR="$home/Library/LaunchAgents"
       export ELDATO_ALLOW_TEST_HOME=1
@@ -3187,9 +3191,10 @@ printf 'com.eldato.orchestrator-loop\n' > "$GATE_ROOT/templates/launchd/OWNED-BY
 printf 'com.eldato.old\n' > "$GATE_ROOT/templates/launchd/RETIRED"
 printf '%s' "$(cat "$GATE_ROOT/templates/launchd/com.eldato.tccprobe.plist")" > "$GATE_HOME/Library/LaunchAgents/com.eldato.tccprobe.plist"
 gate_status() {
+    local gate_log="$T/launchctl-gate-probe.log"; : > "$gate_log"
     ( export HOME="$GATE_HOME"
       export PATH="$T/bin:$PATH"
-      export FAKE_LAUNCHCTL_LOG="$LOG"
+      export FAKE_LAUNCHCTL_LOG="$gate_log"
       export ELDATO_ALLOW_TEST_HOME=1
       unset TEMPLATES_DIR AGENTS_DIR TORTOISE_REPO SWARM_ROOT PYTHON_BIN
       bash "$GATE_ROOT/scripts/install-launchd.sh" --status 2>&1 )
@@ -3559,9 +3564,10 @@ cp "$REPO_TEMPLATES/LAUNCHD-INCOMPATIBLE" "$RETIRED_EMPTY_ROOT/templates/"
 # A comments-only RETIRED: the shape a repo has the day after its last retirement is cleared.
 printf '# nothing is retired right now\n' > "$RETIRED_EMPTY_ROOT/templates/RETIRED"
 retired_empty_status() {
+    local re_log="$T/launchctl-retired-empty.log"; : > "$re_log"
     ( export HOME="$RETIRED_EMPTY_ROOT/home"
       export PATH="$T/bin:$PATH"
-      export FAKE_LAUNCHCTL_LOG="$LOG"
+      export FAKE_LAUNCHCTL_LOG="$re_log"
       export TEMPLATES_DIR="$RETIRED_EMPTY_ROOT/templates"
       export AGENTS_DIR="$RETIRED_EMPTY_ROOT/home/Library/LaunchAgents"
       export ELDATO_ALLOW_TEST_HOME=1
@@ -4197,6 +4203,18 @@ assert_eq "$ST19_STUBBORN_RC" "1" "§19 P2 --status exits 1 while stubborn branc
 assert_contains "$ST19_STUBBORN" "⛔ DRIFTED   com.tortoise.branch-reaper: STILL LOADED in launchd" "§19 P2 ... flags skipped job STILL LOADED"
 assert_contains "$ST19_STUBBORN" "branch-reaper: STILL LOADED in launchd" "§19 P2 ... summary reports STILL LOADED"
 assert_not_contains "$ST19_STUBBORN" "branch-reaper: DISARMED" "§19 P2 ... and never reports DISARMED"
+# P2 (round 9 #3): Missing template must NOT hide unresolved disarm / loaded job from --status.
+TPL_NOBR="$T/tpl-nobr19"; rm -rf "$TPL_NOBR"; cp -R "$TEMPLATES" "$TPL_NOBR"; rm -f "$TPL_NOBR/com.tortoise.branch-reaper.plist"
+set +e
+ST19_NOBR="$(HOME="$A19_HOME" PATH="$T/bin:$PATH" FAKE_LAUNCHCTL_LOG="$LOG19" TEMPLATES_DIR="$TPL_NOBR" \
+    AGENTS_DIR="$A19_HOME/Library/LaunchAgents" SWARM_ROOT="$A19_HOME/swarm" PYTHON_BIN="$A19_HOME/swarm/.venv/bin/python" \
+    TORTOISE_REPO="" BRANCH_REAPER_ARM_FILE="$BR_ARM" ELDATO_ALLOW_TEST_HOME=1 \
+    bash "$INSTALLER" --status 2>&1)"
+ST19_NOBR_RC=$?
+set -e
+assert_eq "$ST19_NOBR_RC" "1" "§19 P2-missing-tpl-status exits 1 when template removed while job still loaded"
+assert_contains "$ST19_NOBR" "branch-reaper: STILL LOADED in launchd" "§19 P2-missing-tpl-status reports STILL LOADED without template"
+assert_not_contains "$ST19_NOBR" "branch-reaper: DISARMED" "§19 P2-missing-tpl-status never reports DISARMED without template"
 # Unverifiable launchd query during --status with absent plist + unavailable checkout must exit 2 UNKNOWN.
 set +e
 ST19_UNK="$(HOME="$A19_HOME" PATH="$T/bin:$PATH" FAKE_LAUNCHCTL_LOG="$LOG19" TEMPLATES_DIR="$TEMPLATES" \
@@ -4661,8 +4679,21 @@ for pair in "fifo:$FIFO_REC" "dir:$DIR_REC"; do
         WORKTREE_HYGIENE_ARM_FILE="$rec" REAP_ORPHAN_ARM_FILE="$rec" \
         TASK_SESSION_PRUNE_ARM_FILE="$rec" CACHE_REAP_ARM_FILE="$rec" BRANCH_REAPER_ARM_FILE="$rec" \
         ELDATO_ALLOW_TEST_HOME=1 \
-        bash "$INSTALLER" >/dev/null 2>&1
-    NR_RC=$?
+        bash "$INSTALLER" >/dev/null 2>&1 &
+    _nr_pid=$!
+    _nrw=0
+    while kill -0 "$_nr_pid" 2>/dev/null && [ "$_nrw" -lt 200 ]; do
+        sleep 0.1
+        _nrw=$(( _nrw + 1 ))
+    done
+    if kill -0 "$_nr_pid" 2>/dev/null; then
+        kill -9 "$_nr_pid" 2>/dev/null || true
+        wait "$_nr_pid" 2>/dev/null || true
+        NR_RC=124
+    else
+        wait "$_nr_pid"
+        NR_RC=$?
+    fi
     set -e
     assert_eq "$NR_RC" "0" "§19 P2-nonreg [$kind] Bash install exits 0 without blocking"
     grep -qF '<string>--dry-run</string>' "$WT_PLIST" && ! grep -qF '<string>--apply</string>' "$WT_PLIST" \
@@ -4732,10 +4763,24 @@ set +e; run_arm19 >/dev/null 2>&1; set -e
 # P2 (round 8 #6): disarm_orphan_reaper removes non-regular arming records (-e, not -f).
 LEG_RO_FIFO="$T/leg-ro-fifo19.armed"; rm -f "$LEG_RO_FIFO"; mkfifo "$LEG_RO_FIFO"
 set +e
-OUT_ROF_ARM="$(REAP_ORPHAN_ARM_FILE="$LEG_RO_FIFO" run_arm19 --arm-orphan-reaper 2>&1)"
-RC_ROF_ARM=$?
-OUT_ROF_DIS="$(REAP_ORPHAN_ARM_FILE="$LEG_RO_FIFO" run_arm19 --disarm-orphan-reaper 2>&1)"
-RC_ROF_DIS=$?
+REAP_ORPHAN_ARM_FILE="$LEG_RO_FIFO" run_arm19 --arm-orphan-reaper >/dev/null 2>&1 &
+_rofa_pid=$!
+_rofaw=0
+while kill -0 "$_rofa_pid" 2>/dev/null && [ "$_rofaw" -lt 200 ]; do sleep 0.1; _rofaw=$(( _rofaw + 1 )); done
+if kill -0 "$_rofa_pid" 2>/dev/null; then
+    kill -9 "$_rofa_pid" 2>/dev/null || true; wait "$_rofa_pid" 2>/dev/null || true; RC_ROF_ARM=124
+else
+    wait "$_rofa_pid"; RC_ROF_ARM=$?
+fi
+REAP_ORPHAN_ARM_FILE="$LEG_RO_FIFO" run_arm19 --disarm-orphan-reaper >/dev/null 2>&1 &
+_rofd_pid=$!
+_rofdw=0
+while kill -0 "$_rofd_pid" 2>/dev/null && [ "$_rofdw" -lt 200 ]; do sleep 0.1; _rofdw=$(( _rofdw + 1 )); done
+if kill -0 "$_rofd_pid" 2>/dev/null; then
+    kill -9 "$_rofd_pid" 2>/dev/null || true; wait "$_rofd_pid" 2>/dev/null || true; RC_ROF_DIS=124
+else
+    wait "$_rofd_pid"; RC_ROF_DIS=$?
+fi
 set -e
 assert_eq "$RC_ROF_ARM" "1" "§19 P2-legacy-fifo --arm-orphan-reaper refuses FIFO record"
 assert_eq "$RC_ROF_DIS" "0" "§19 P2-legacy-fifo --disarm-orphan-reaper exits 0 removing FIFO record"
@@ -4848,7 +4893,7 @@ OUT="$(HOME="$A19_HOME" PATH="$T/bin:$PATH" FAKE_LAUNCHCTL_LOG="$LOG19" TEMPLATE
 RC=$?
 set -e
 assert_eq "$RC" "1" "§19 P1-armed-tpl disarm refuses armed template (exit 1)"
-assert_contains "$OUT" "template still renders ARMED during disarm" "§19 P1-armed-tpl ... naming armed template refusal"
+assert_contains "$OUT" "template still renders ARMED" "§19 P1-armed-tpl ... naming armed template refusal"
 assert_not_contains "$OUT" "cache-reap: DISARMED" "§19 P1-armed-tpl ... and never announces DISARMED"
 [ ! -f "$CR_ARM" ] && ok "§19 P1-armed-tpl arming record removed" || bad "§19 P1-armed-tpl arming record survived"
 [ ! -f "$CR_PLIST" ] && ok "§19 P1-armed-tpl armed plist not reinstalled" || bad "§19 P1-armed-tpl armed plist survived/reinstalled"
@@ -4857,7 +4902,67 @@ HOME="$A19_HOME" AGENTS_DIR="$A19_HOME/Library/LaunchAgents" PATH="$T/bin:$PATH"
 AT_PRINT_RC=$?
 set -e
 assert_eq "$AT_PRINT_RC" "113" "§19 P1-armed-tpl job confirmed unloaded"
+# Round 9 #1: Routine install (no arming verb, no valid record) must ALSO refuse armed template.
+set +e
+OUT_RT="$(HOME="$A19_HOME" PATH="$T/bin:$PATH" FAKE_LAUNCHCTL_LOG="$LOG19" TEMPLATES_DIR="$TPL_ARMED" \
+    AGENTS_DIR="$A19_HOME/Library/LaunchAgents" SWARM_ROOT="$A19_HOME/swarm" PYTHON_BIN="$A19_HOME/swarm/.venv/bin/python" \
+    TORTOISE_REPO="$A19_HOME/tortoise" CACHE_REAP_ARM_FILE="$CR_ARM" ELDATO_ALLOW_TEST_HOME=1 \
+    bash "$INSTALLER" 2>&1)"
+RC_RT=$?
+set -e
+assert_eq "$RC_RT" "1" "§19 P1-armed-tpl routine install refuses armed template without record"
+assert_contains "$OUT_RT" "template still renders ARMED" "§19 P1-armed-tpl routine install names armed template refusal"
+[ ! -f "$CR_PLIST" ] && ok "§19 P1-armed-tpl routine install did not install armed plist" || bad "§19 P1-armed-tpl routine install wrote armed plist"
+set +e
+HOME="$A19_HOME" AGENTS_DIR="$A19_HOME/Library/LaunchAgents" PATH="$T/bin:$PATH" FAKE_LAUNCHCTL_LOG="$LOG19" "$T/bin/launchctl" print "gui/$(id -u)/com.eldato.pi-cache-reap" >/dev/null 2>&1
+AT_RT_RC=$?
+set -e
+assert_eq "$AT_RT_RC" "113" "§19 P1-armed-tpl routine install did not bootstrap armed job"
 set +e; run_arm19 --disarm-cache-reap >/dev/null 2>&1; set -e
+
+# P1 (round 9 #2): Emergency rollback still unloads job and removes armed plist even when both marker dirs are unwritable.
+RB_HOME="$T/rb-unw19"; rm -rf "$RB_HOME"; mkfakehome "$RB_HOME"
+mkdir -p "$RB_HOME/tortoise/.venv/bin" "$RB_HOME/tortoise/.git"
+mkstub "$RB_HOME/tortoise/.venv/bin/python"
+RB_STATE="$RB_HOME/.pi/agent/state"; RB_AGENTS="$RB_HOME/Library/LaunchAgents"
+RB_LOG="$T/launchctl-rb-unw19.log"; : > "$RB_LOG"
+RB_READY="$T/rb-unw19.ready"; RB_RELEASE="$T/rb-unw19.release"; RB_ERR="$T/rb-unw19.err"
+rm -f "$RB_READY" "$RB_READY.done" "$RB_RELEASE" "$RB_ERR"
+RB_LOCK="$T/rb-unw19.lock"; rm -rf "$RB_LOCK"
+HOME="$RB_HOME" PATH="$T/bin:$PATH" FAKE_LAUNCHCTL_LOG="$RB_LOG" TEMPLATES_DIR="$TEMPLATES" \
+    AGENTS_DIR="$RB_AGENTS" SWARM_ROOT="$RB_HOME/swarm" PYTHON_BIN="$RB_HOME/swarm/.venv/bin/python" \
+    TORTOISE_REPO="$RB_HOME/tortoise" CACHE_REAP_ARM_FILE="$RB_STATE/pi-cache-reap.armed" \
+    INSTALL_LAUNCHD_LOCK_DIR="$RB_LOCK" ELDATO_ALLOW_TEST_HOME=1 \
+    FAKE_LAUNCHCTL_HOLD_ONCE=com.eldato.pi-task-session-prune \
+    FAKE_LAUNCHCTL_HOLD_READY="$RB_READY" \
+    FAKE_LAUNCHCTL_HOLD_RELEASE="$RB_RELEASE" \
+    bash "$INSTALLER" --arm-cache-reap --reason 'rb-unw' >/dev/null 2>"$RB_ERR" &
+RB_PID=$!
+_rbw=0
+while [ ! -f "$RB_READY" ] && [ "$_rbw" -lt 150 ]; do sleep 0.1; _rbw=$(( _rbw + 1 )); done
+[ -f "$RB_READY" ] && ok "§19 P1-rollback-unw-marker fixture: paused mid-arm" || bad "§19 P1-rollback-unw-marker fixture: never paused"
+chmod 555 "$RB_STATE" "$RB_AGENTS"
+kill -TERM "$RB_PID" 2>/dev/null || true
+sleep 0.2
+: > "$RB_RELEASE"
+set +e; wait "$RB_PID"; RB_RC=$?; set -e
+RB_ERR_TXT="$(cat "$RB_ERR" 2>/dev/null || true)"
+assert_contains "$RB_ERR_TXT" "could not persist disarm-pending marker" "§19 P1-rollback-unw-marker reports marker persistence failure"
+set +e
+HOME="$RB_HOME" AGENTS_DIR="$RB_AGENTS" PATH="$T/bin:$PATH" FAKE_LAUNCHCTL_LOG="$RB_LOG" "$T/bin/launchctl" print "gui/$(id -u)/com.eldato.pi-cache-reap" >/dev/null 2>&1
+RB_PRINT_RC=$?
+set -e
+assert_eq "$RB_PRINT_RC" "113" "§19 P1-rollback-unw-marker still unloaded newly armed job despite unwritable markers"
+chmod 755 "$RB_STATE" "$RB_AGENTS"
+rm -rf "$RB_HOME" "$RB_LOCK" "$RB_LOG" "$RB_LOG.loaded"* "$RB_READY" "$RB_READY.done" "$RB_RELEASE" "$RB_ERR"
+
+# P2 (round 9 #4): Abandoned ownerless lock dir is safely reclaimed after grace period.
+OW_LOCK="$A19_HOME/Library/LaunchAgents/.agent-infra-install-launchd.lock"
+rm -rf "$OW_LOCK" "${OW_LOCK}.reclaim"
+mkdir -p "$OW_LOCK"
+set +e; INSTALL_LAUNCHD_OWNERLESS_GRACE_TENTHS=3 run_arm19 --disarm-cache-reap >/dev/null 2>&1; OW_RC=$?; set -e
+assert_eq "$OW_RC" "0" "§19 P2-ownerless-lock recovers abandoned ownerless lock and exits 0"
+[ ! -d "$OW_LOCK" ] && ok "§19 P2-ownerless-lock removed ownerless lock dir" || bad "§19 P2-ownerless-lock left ownerless lock dir behind"
 
 # P2 (round 8 #5): Unwritable primary marker dir falls back to AGENTS_DIR marker and keeps status non-DISARMED.
 UNW_DIR="$T/unw-state19"; rm -rf "$UNW_DIR"; mkdir -p "$UNW_DIR"
