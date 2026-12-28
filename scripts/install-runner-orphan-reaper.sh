@@ -965,6 +965,36 @@ verify_installed_unit() {
 }
 
 # ── the drop-in: bytes, and the write ────────────────────────────────────────────────────
+BASELINE_EMBEDDED=0
+baseline_bytes() {
+    local src="$TEMPLATES_DIR/actions-runner-restart-memory-default.conf"
+    BASELINE_EMBEDDED=0
+    if [ -n "$TEMPLATES_DIR" ] && [ -f "$src" ] && [ -r "$src" ]; then
+        cat "$src"
+        return 0
+    fi
+    # The EMBEDDED copy exists for a FARM-ONLY box (e.g. runner_autoscale.py calling
+    # --apply-dropins --no-reload --unit when TEMPLATES_DIR / AGENT_INFRA_PATH is unset).
+    # It matches templates/systemd/actions-runner-restart-memory-default.conf byte-for-byte;
+    # the caller notes when the embedded copy is used.
+    BASELINE_EMBEDDED=1
+    cat <<'BASELINE_EOF'
+# 05-restart-and-memory-default.conf — baseline runner self-recovery & per-runner OOM containment (agent-infra#4478)
+# Sorts before 10-restart-and-memory.conf, runner.conf, restart-on-failure.conf, and 20-orphan-containment.conf.
+# User=cmux safe: declares NO ProtectHome=, HOME=, Slice=, KillMode=, or TimeoutStopSec=.
+[Unit]
+StartLimitIntervalSec=1h
+StartLimitBurst=20
+
+[Service]
+Restart=on-failure
+RestartSec=30s
+OOMPolicy=stop
+MemoryMax=8G
+BASELINE_EOF
+    return 0
+}
+
 DROPIN_EMBEDDED=0
 dropin_bytes() {
     local src="$TEMPLATES_DIR/actions-runner-dropin.conf"
@@ -1021,12 +1051,8 @@ warn_shadowing_dropins() {
 }
 
 stage_dropins() {
-    local tmpd="$1" name="" baseline="$TEMPLATES_DIR/actions-runner-restart-memory-default.conf"
-    if [ -z "$TEMPLATES_DIR" ] || [ ! -f "$baseline" ] || [ ! -r "$baseline" ]; then
-        err "REFUSING: cannot read actions-runner-restart-memory-default.conf in ${TEMPLATES_DIR:-<unset>}"
-        return 1
-    fi
-    cat "$baseline" >"$tmpd/$BASELINE_NAME" || return 1
+    local tmpd="$1" name=""
+    baseline_bytes >"$tmpd/$BASELINE_NAME" || return 1
     dropin_bytes >"$tmpd/$DROPIN_NAME" || return 1
     for name in "${DROPIN_NAMES[@]}"; do
         vet_unit "$tmpd/$name" "$name" || return 1
@@ -1046,7 +1072,7 @@ install_one_dropin() { # install_one_dropin <unit> <scratch-dir> <name>
 }
 
 apply_dropins() { # apply_dropins <require:0|1> <scratch-dir> [unit]
-    local require="$1" tmpd="$2" units="" u="" name="" rc=0
+    local require="$1" tmpd="$2" units="" u="" name="" n=0 rc=0
     units="${3:-$(collect_runner_units)}"
     if [ -z "$units" ]; then
         err "NOTE: no actions.runner.*.service in $UNIT_DIR. Re-run --apply-dropins once a runner exists."
@@ -1054,11 +1080,21 @@ apply_dropins() { # apply_dropins <require:0|1> <scratch-dir> [unit]
         return 0
     fi
     while IFS= read -r u; do
+        [ -n "$u" ] || continue
+        n=$((n + 1))
         for name in "${DROPIN_NAMES[@]}"; do
             install_one_dropin "$u" "$tmpd" "$name" || rc=1
         done
         warn_shadowing_dropins "$u"
     done <<<"$units"
+    if [ "$n" -le 0 ]; then
+        err "REFUSING to report success: the runner-unit list was EMPTY after a non-empty scan (a glob"
+        err "that matched nothing would otherwise pass by not running)"
+        return 1
+    fi
+    if [ "$BASELINE_EMBEDDED" = "1" ]; then
+        log_line "  note: $BASELINE_NAME was sourced from the EMBEDDED copy"
+    fi
     if [ "$DROPIN_EMBEDDED" = "1" ]; then
         log_line "  note: $DROPIN_NAME was sourced from the EMBEDDED copy"
     fi
@@ -1212,7 +1248,12 @@ do_install() {
         log_line "--- $UNIT_NAME.service ---"; sed 's/^/  /' "$tmpd/$UNIT_NAME.service"
         log_line "--- $UNIT_NAME.timer ---"; sed 's/^/  /' "$tmpd/$UNIT_NAME.timer"
         log_line "--- $SLICE_NAME.slice ---"; sed 's/^/  /' "$tmpd/$SLICE_NAME.slice"
-        log_line "--- $BASELINE_NAME ---"; sed 's/^/  /' "$tmpd/$BASELINE_NAME"
+        if [ "$BASELINE_EMBEDDED" = "1" ]; then
+            log_line "--- $BASELINE_NAME (EMBEDDED copy: no template tree) ---"
+        else
+            log_line "--- $BASELINE_NAME ---"
+        fi
+        sed 's/^/  /' "$tmpd/$BASELINE_NAME"
         if [ "$DROPIN_EMBEDDED" = "1" ]; then
             log_line "--- $DROPIN_NAME (EMBEDDED copy: no template tree) ---"
         else
@@ -1335,12 +1376,7 @@ do_status() {
         dropin="absent"
         [ -f "$ddir/$DROPIN_NAME" ] && dropin="present"
         baseline="absent"
-        if [ -f "$ddir/$BASELINE_NAME" ]; then
-            baseline="present"
-        else
-            err "$BASELINE_NAME is MISSING for $u — run --apply-dropins"
-            rc=1
-        fi
+        [ -f "$ddir/$BASELINE_NAME" ] && baseline="present"
         case "$cg" in
             *"$SLICE_NAME.slice"*) under="in-slice" ;;
             '') under="unreadable" ;;
@@ -1361,6 +1397,10 @@ do_status() {
                 err "  $u's cgroup could not be read — an unreadable answer is not a clean one"
                 rc=1 ;;
         esac
+        if [ "$baseline" != "present" ]; then
+            err "$BASELINE_NAME is MISSING for $u — run --apply-dropins"
+            rc=1
+        fi
     done
     if [ "$n" -le 0 ]; then
         # ⛔ THIS IS rc=1, NOT A NOTE (#4428 review). The question `--status` answers is "is the
