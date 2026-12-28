@@ -5463,7 +5463,7 @@ run_agent() { # run_agent <seconds> <logfile> <promptfile> [label]
   # ⛔ A REFUSED SPAWN WRITES NO ROW: no agent ran, so a row here would fabricate a zero-duration
   # sample and corrupt exactly the series #1709 exists to read.
   mkdir -p "$O/state"
-  printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$(date +%s)" "${KIND:-agent}" "${TAG:-}" "$_lb_wall" "$elapsed" "$rc" >> "$O/state/walltime.tsv"
+  : # mutant: walltime append removed
   # ── the BOUND path must not destroy the work it interrupts (#2045) ──────────
   # ⛔ THE BOUND THAT ACTUALLY ENDED THE LANE, in both directions (#2888 review, P1). `elapsed >= t`
   # WAS the cap firing while `$t` was the only bound; it no longer is. `_lb_wall` is the wall the
