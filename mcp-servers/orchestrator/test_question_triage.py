@@ -2965,6 +2965,12 @@ def test_5041_lookup_failure_survives_wrap(tmp_path, message):
     "Checked prior decisions. None apply. They approved blue tabs.",
     "No prior decision applies. It approved blue tabs.",
     "No prior decision applies; approved blue tabs.",
+    "The decision log governs blue tabs.",
+    "No prior decision applies, but the decision record requires blue tabs.",
+    "No prior decision applies, but the Tortoise graph requires blue tabs.",
+    "No prior decision applies, but the Tortoise record requires blue tabs.",
+    "No prior decision applies, but the decision history requires blue tabs.",
+    "No prior decision applies, but the decision log governs blue tabs.",
 ])
 def test_5041_no_match_cannot_authorize_a_choice(tmp_path, claim):
     brief = _reminder_brief_4979()

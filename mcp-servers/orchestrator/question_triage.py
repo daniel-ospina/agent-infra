@@ -4756,6 +4756,12 @@ _NO_PRIOR = re.compile(
     r"\bno\s+(?:applicable\s+)?(?:prior|previous|recorded|existing|earlier|standing|tortoise)\s+"
     r"(?:[\w-]+\s+){0,2}" rf"{_DECISION_NOUN}\b"
     r"|\bchecked prior decisions?[. ]+none (?:apply|found)\b", re.I)
+# A report of an unsuccessful search cannot excuse a separate affirmative claim.
+_NEGATIVE_REPORT = re.compile(
+    r"(?:none|nothing|neither)(?:\s+(?:appl(?:y|ies)|found|was found|were found))?"
+    r"|(?:it|they)\s+(?:does|do|did)\s+not\s+apply"
+    r"|(?:the\s+)?(?:tortoise\s+(?:graph|records?)|decision\s+(?:logs?|records?|history))"
+    r"\s+(?:found|showed|returned)\s+(?:no\s+(?:prior\s+)?decisions?|nothing|none)", re.I)
 _LOOKUP_FAILED = re.compile(
     r"\b(?:tortoise|graph|lookup)\b[^.\n]{0,48}\b(?:unavailable|unreachable|failed|incomplete|timed out)\b"
     r"|\b(?:could not|unable to|failed to) (?:reach|query|check|search) tortoise\b", re.I)
@@ -4847,6 +4853,7 @@ def _prior_claims(field: str) -> Iterable[str]:
     clauses = _split_clauses(text)
     linked = False
     for i, clause in enumerate(clauses):
+        denied = [m.span() for m in _NO_PRIOR.finditer(clause)]
         markers = list(_PRIOR_MARKER.finditer(clause))
         # Mixed active and passive assertions have overlapping object spans.
         # Ask for separate statements instead of assigning one citation to both.
@@ -4860,7 +4867,9 @@ def _prior_claims(field: str) -> Iterable[str]:
                 yield clause[marker.start("active"):end]
             elif marker["passive"]:
                 yield clause[markers[j - 1].end() if j else 0:marker.start()]
-            elif not _NO_PRIOR.search(clause) and _PRIOR_DECISION_OUTCOME_RE.search(clause[marker.start():end]):
+            elif any(start <= marker.start() < stop for start, stop in denied):
+                continue
+            elif _PRIOR_DECISION_OUTCOME_RE.search(clause[marker.start():end]):
                 yield clause[marker.start():end]
         # Preserve reference across consecutive pronoun-led outcomes, including
         # applicability alone. New material ends the chain at the field boundary or sooner.
@@ -4901,7 +4910,8 @@ def _prior_decision_failure(prior: Any, *, required: bool, fields: List[str], su
     if prior is None:
         if (required or extract_tortoise_decision_ids(text) or _PRIOR_ASSERTION.search(text)
                 or _PRIOR_REFERENCE.search(_NO_PRIOR.sub("", text))
-                or any(_DIRECTIVE.search(claim) for field in fields for claim in _prior_claims(field))):
+                or any(not _NEGATIVE_REPORT.fullmatch(claim)
+                       for field in fields for claim in _prior_claims(field))):
             return invalid
         return None
 
