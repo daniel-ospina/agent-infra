@@ -137,6 +137,7 @@ USAGE  (the interpreter is NAMED, so a box whose `python3` is older than 3.12 is
   python3.12 scripts/orchestrator-harness/runner_autoscale.py --want 3   # REFUSED above the ceiling
   python3.12 scripts/orchestrator-harness/runner_autoscale.py --json     # one record (fleet view)
   python3.12 scripts/orchestrator-harness/runner_autoscale.py --repo owner/name
+  python3.12 scripts/orchestrator-harness/runner_autoscale.py --all-repos --dry-run
   (on a cell the converger currently runs from a LIVE-ONLY copy at
    `~/.pi/agent/scripts/runner_autoscale.py`. Until 2026-10-27 this file existed ONLY as that live
    copy on cell-4, so it could not be reviewed, tested or redeployed — the live-only class
@@ -631,6 +632,8 @@ class LocalRunner:
     # breath, but this file does NOT stat those two: the exemption rests on the empty `.runner`
     # ALONE (see `discover()`).
     config_lost: bool = False
+    canonical_paths: bool = False
+    service: tuple[str, str] | None = None
 
     @property
     def unit(self) -> str:
@@ -685,7 +688,7 @@ def _read_runner_config(directory: Path) -> tuple[str, str]:
     return name, repo
 
 
-def _listener_dirs() -> set[str]:
+def _listener_dirs(*, canonical_paths: bool = False) -> set[str]:
     """Install directories that currently have a live `Runner.Listener`.
 
     ⛔ This is the `running` operand of the memory arm, so it is MEASURED, never inferred from
@@ -695,11 +698,12 @@ def _listener_dirs() -> set[str]:
     seam = os.environ.get("RUNNER_AUTOSCALE_ALIVE_DIRS")
     if seam:
         try:
-            return {
+            dirs = {
                 ln.strip()
                 for ln in Path(seam).read_text(encoding="utf-8").splitlines()
                 if ln.strip()
             }
+            return {str(_resolved(path)) for path in dirs} if canonical_paths else dirs
         except OSError as exc:
             raise Unmeasurable(f"alive-dirs seam unreadable ({seam}: {exc})") from exc
     try:
@@ -719,6 +723,8 @@ def _listener_dirs() -> set[str]:
         raise Unmeasurable(
             f"process list unreadable (ps exited {proc.returncode}: {(proc.stderr or '').strip()[:200]})"
         )
+    if canonical_paths:
+        return _runner_process_dirs(proc.stdout, "Runner.Listener")
     dirs: set[str] = set()
     for line in proc.stdout.splitlines():
         if "Runner.Listener" not in line:
@@ -729,7 +735,30 @@ def _listener_dirs() -> set[str]:
     return dirs
 
 
-def discover(root: str | Path) -> list[LocalRunner]:
+def _resolved(path: str | Path) -> Path:
+    try:
+        return Path(path).resolve()
+    except (OSError, RuntimeError) as exc:
+        raise Unmeasurable(f"cannot resolve runner path {path}: {exc}") from exc
+
+
+def _runner_process_dirs(output: str, executable: str) -> set[str]:
+    """Resolve native runner argv[0], retaining spaces that ps leaves unquoted."""
+    suffix = f"/bin/{executable}"
+    direct = re.compile(r'^\s*"?(/.*?)' + re.escape(suffix) + r'(?=["\s]|$)')
+    dirs = set()
+    for line in output.splitlines():
+        match = direct.match(line)
+        if match:
+            dirs.add(str(_resolved(match[1] or "/")))
+        else:
+            for token in line.split():
+                if token.startswith("/") and token.endswith(suffix):
+                    dirs.add(str(_resolved(token.removesuffix(suffix) or "/")))
+    return dirs
+
+
+def discover(root: str | Path, extra_dirs: tuple[Path, ...] | None = None) -> list[LocalRunner]:
     """Every runner install under `root/gh-runner*`, sorted by directory name.
 
     A sibling directory with no `.runner` is SKIPPED (a download that never registered is a fact
@@ -767,23 +796,30 @@ def discover(root: str | Path) -> list[LocalRunner]:
     # for an unreadable base, which would read as "this box has no runners" and register duplicates.
     base_stat, base_reason = _inspect_path(base)
     if base_stat is None:
-        if base_reason is None:
+        if base_reason is not None:
+            raise Unmeasurable(f"the runner root {base} {base_reason} — cannot inventory this box")
+        if not extra_dirs:
             return []
-        raise Unmeasurable(f"the runner root {base} {base_reason} — cannot inventory this box")
     # ⛔ `Path.glob` CANNOT DETECT AN UNLISTABLE ROOT (review finding P1). 3.12's
     # `_WildcardSelector._select_from` wraps its `scandir` in `except OSError: pass`, so a directory
     # this account can stat but cannot LIST returns `[]` — "this box has no runners" — which is the
-    # duplicate-registration hole this comment claims to close. `os.scandir` is used directly so the
+    # duplicate-registration hole this comment claims to close. `os.listdir` is used directly so the
     # failure is raised where it happens.
     try:
-        names = [entry.name for entry in os.scandir(base)]
+        names = os.listdir(base) if base_stat is not None else []
     except OSError as exc:
         raise Unmeasurable(
             f"the runner root {base} cannot be listed ({exc.strerror or exc}) — cannot inventory "
             "this box"
         ) from exc
-    candidates = sorted(base / name for name in names if name.startswith("gh-runner"))
-    alive = _listener_dirs()
+    root_candidates = {base / name for name in names if name.startswith("gh-runner")}
+    canonical_paths = extra_dirs is not None
+    if canonical_paths:
+        candidates = sorted({_resolved(path) for path in root_candidates} | set(extra_dirs))
+        alive = _listener_dirs(canonical_paths=True)
+    else:
+        candidates = sorted(root_candidates)
+        alive = _listener_dirs()
     found: list[LocalRunner] = []
     for entry in candidates:
         entry_stat, entry_reason = _inspect_path(entry)
@@ -818,11 +854,15 @@ def discover(root: str | Path) -> list[LocalRunner]:
                     repo="",
                     alive=str(entry) in alive,
                     config_lost=True,
+                    canonical_paths=canonical_paths,
                 )
             )
             continue
         name, repo = _read_runner_config(entry)
-        found.append(LocalRunner(directory=entry, name=name, repo=repo, alive=str(entry) in alive))
+        found.append(LocalRunner(
+            directory=entry, name=name, repo=repo, alive=str(entry) in alive,
+            canonical_paths=canonical_paths,
+        ))
     return found
 
 
@@ -1623,8 +1663,10 @@ def _systemctl(args: list[str]) -> list[str]:
 
 def restart_runner(runner: LocalRunner) -> tuple[bool, str]:
     """Restart a runner's service unit. NEVER called on a BUSY runner (the caller decides)."""
-    rc, out = _run(_systemctl(["restart", runner.unit]), timeout=180)
-    return rc == 0, f"systemctl restart {runner.unit} rc={rc} {out[:200]}"
+    hierarchy, unit = runner.service or ("system", runner.unit)
+    systemctl = _systemctl_user if hierarchy == "user" else _systemctl
+    rc, out = _run(systemctl(["restart", unit]), timeout=180)
+    return rc == 0, f"systemctl restart {unit} rc={rc} {out[:200]}"
 
 
 # ── THE RESTART LOOP, AND THE ONE READ THAT FED IT (agent-infra#4153) ────────────────────────
@@ -2939,6 +2981,108 @@ def repo_problem(repo: str) -> str | None:
     return None
 
 
+def _runner_unit_overridden(
+    unit: str, hierarchy: str, unit_dirs: list[str], extra_system_dirs: tuple[str, ...]
+) -> bool:
+    # systemd applies type-wide and dash-prefix drop-ins as well as unit-specific ones.
+    dropin_dirs = {"service.d", f"{unit}.d"}
+    dropin_dirs.update(f"{unit[:index + 1]}.service.d" for index, char in enumerate(unit) if char == "-")
+    for base in unit_dirs:
+        system = base in extra_system_dirs or os.environ.get("RUNNER_AUTOSCALE_UNIT_DIR")
+        if ("system" if system else unit_dir_hierarchy(base)) != hierarchy:
+            continue
+        for name in sorted(dropin_dirs):
+            try:
+                dropins = list((Path(base) / name).iterdir())
+            except FileNotFoundError:
+                continue
+            except OSError as exc:
+                raise Unmeasurable(f"cannot read runner drop-ins under {base}/{name}: {exc}") from exc
+            for dropin in dropins:
+                if dropin.suffix != ".conf" or _resolved(dropin) == Path("/dev/null"):
+                    continue
+                try:
+                    content = dropin.read_text(encoding="utf-8")
+                except (OSError, UnicodeError) as exc:
+                    raise Unmeasurable(f"cannot read runner drop-in {dropin}: {exc}") from exc
+                if re.search(r"(?m)^\s*(ExecStart|WorkingDirectory|RootDirectory|RootImage)\s*=", content):
+                    return True
+    return False
+
+
+def runner_units() -> tuple[dict[tuple[str, str], Path | None], set[Path]]:
+    """Find installs outside the runner root using the service's WorkingDirectory.
+
+    GitHub flattens owner/repo into one unit-name component, which can also be
+    truncated. The install's .runner remains the authority for repository identity.
+    """
+    services: dict[tuple[str, str], Path | None] = {}
+    unverified: set[Path] = set()
+    unit_dirs = default_unit_dirs()
+    extra_system_dirs = ("/run/systemd/system", "/usr/local/lib/systemd/system")
+    if not os.environ.get("RUNNER_AUTOSCALE_UNIT_DIR"):
+        system_start = unit_dirs.index("/etc/systemd/system")
+        unit_dirs[system_start + 1:system_start + 1] = extra_system_dirs
+    for directory in unit_dirs:
+        try:
+            entries = sorted(Path(directory).iterdir())
+        except FileNotFoundError:
+            continue
+        except OSError as exc:
+            raise Unmeasurable(f"cannot list runner units under {directory}: {exc}") from exc
+        for unit in entries:
+            if not unit.match("actions.runner.*.service"):
+                continue
+            hierarchy = (
+                "system" if directory in extra_system_dirs or os.environ.get("RUNNER_AUTOSCALE_UNIT_DIR")
+                else unit_dir_hierarchy(directory)
+            )
+            service = (hierarchy, unit.name)
+            if service in services:
+                continue
+            services[service] = None
+            section = workdir = ""
+            exec_lines: list[str] = []
+            isolated_root = False
+            try:
+                if unit.is_symlink() and _resolved(unit) == Path("/dev/null"):
+                    continue
+                for raw in unit.read_text(encoding="utf-8").splitlines():
+                    line = raw.strip()
+                    if line.startswith("["):
+                        section = line
+                    elif section == "[Service]":
+                        key, _, value = line.partition("=")
+                        key = key.strip()
+                        if key == "WorkingDirectory":
+                            workdir = value.strip().strip('"')
+                        elif key == "ExecStart":
+                            exec_lines.append(value.strip())
+                        elif key in ("RootDirectory", "RootImage"):
+                            isolated_root |= bool(value.strip())
+            except (OSError, UnicodeError) as exc:
+                raise Unmeasurable(f"cannot read runner unit {unit}: {exc}") from exc
+            path = Path(workdir.removeprefix("-"))
+            if not path.is_absolute() or "%" in workdir:
+                continue
+            path = _resolved(path)
+            try:
+                commands = _exec_commands(exec_lines)
+                tokens = _exec_tokens(commands[0]) if len(commands) == 1 else []
+            except ValueError:
+                tokens = []
+            if (
+                not isolated_root and len(tokens) == 1
+                and Path(tokens[0]).is_absolute() and Path(tokens[0]).name == "runsvc.sh"
+                and _resolved(Path(tokens[0]).parent) == path
+                and not _runner_unit_overridden(unit.name, hierarchy, unit_dirs, extra_system_dirs)
+            ):
+                services[service] = path
+            else:
+                unverified.add(path)
+    return services, unverified
+
+
 def install_unit(
     repo: str, workdir: str | None = None, unit_dir: str | None = None
 ) -> list[str]:
@@ -3471,6 +3615,19 @@ def provision(target_count: int, repo: str = "", root: str = "") -> str:
 
 
 # ── the pass ─────────────────────────────────────────────────────────────────────────────────
+@dataclass
+class HostPass:
+    unit_dirs: tuple[Path, ...]
+    remaining: set[str]
+    services: dict[tuple[str, str], Path | None]
+    unverified_services: set[Path]
+    # Reserve room for listeners we started that have yet to show up in ps.
+    starting: set[str] = field(default_factory=set)
+
+    def pending(self, listeners: set[str]) -> int:
+        return len(self.starting - listeners)
+
+
 def converge(
     repo: str,
     *,
@@ -3482,6 +3639,7 @@ def converge(
     machine: str | None = None,
     online_wait_s: int | None = None,
     poll_s: int | None = None,
+    host_pass: HostPass | None = None,
 ) -> dict:
     """One convergence pass: decide, then (unless dry_run) act. Raises Unmeasurable."""
     record: dict = {
@@ -3516,7 +3674,7 @@ def converge(
     }
     ncpu = cores(nproc)
     mem_mb = mem_available_mb(meminfo)
-    local = discover(root)
+    local = discover(root, host_pass.unit_dirs) if host_pass else discover(root)
     pool = read_pool(repo)
     machine = machine or os.environ.get("RUNNER_AUTOSCALE_MACHINE") or os.uname().machine
     # ⛔ READ ONCE PER PASS, not once per runner: it is one file, and a pass that read it twice
@@ -3727,6 +3885,28 @@ def converge(
     # listener was actually gone, which is why only that case increments.
     live = sum(1 for c in classified if c["alive"])
     stop_pass = False
+    service_holds: dict[str, str] = {}
+    if host_pass:
+        generated_units: dict[str, set[Path]] = {}
+        for runner in local:
+            generated_units.setdefault(runner.unit.casefold(), set()).add(runner.directory)
+        for runner in local:
+            if _repo_slug(runner.repo) != _repo_slug(repo):
+                continue
+            services = [
+                service for service, path in host_pass.services.items() if path == runner.directory
+            ]
+            if len(services) == 1 and runner.directory not in host_pass.unverified_services:
+                runner.service = services[0]
+            elif (
+                runner.directory in host_pass.unverified_services
+                or services or ("system", runner.unit) in host_pass.services
+                or len(generated_units[runner.unit.casefold()]) > 1
+            ):
+                service_holds[str(runner.directory)] = (
+                    f"{runner.name}: no unique installed service for {runner.directory}; "
+                    "refusing to repair using an ambiguous unit name"
+                )
     # ⛔ ONE REGISTRATION PER NAME, PER PASS — AND THE SAME ONE ON EVERY PASS (review finding P2,
     # round 12). Two installs can share an `agentName` after a `cp -a` (the shape `discover()` is
     # written for), and the server holds ONE registration per name: two `--replace` calls in one pass
@@ -3739,6 +3919,8 @@ def converge(
     # target. `name_owner` is derived from `local`, which is that same sorted list.
     by_name: dict[str, list[str]] = {}
     for r in local:
+        if host_pass and _repo_slug(r.repo) != _repo_slug(repo):
+            continue
         by_name.setdefault(r.name, []).append(str(r.directory))
     duplicates = {name: dirs for name, dirs in by_name.items() if len(dirs) > 1}
     # ⛔ ONE OFFLINE READ IS NOT A DEATH, AND A RESTART KILLS A JOB (agent-infra#4153). Two guards,
@@ -3759,7 +3941,9 @@ def converge(
     restart_holds: dict[str, str] = {}
     restart_history: dict[str, float] = {}
     history_dirty = False
-    still_dead = {c["name"] for c in classified if c["state"] == "DEAD"}
+    still_dead = {
+        c["name"] for c in classified if c["state"] == "DEAD" and c["dir"] not in service_holds
+    }
     cooldown_s = _seam_seconds(
         "RUNNER_AUTOSCALE_RESTART_COOLDOWN_S",
         float(RESTART_COOLDOWN_DEFAULT_S),
@@ -3785,8 +3969,18 @@ def converge(
     restart_history, history_problem = read_restart_history()
     if history_problem:
         record["notes"].append(history_problem)
+    def history_key(name: str) -> str:
+        return f"{repo}/{name}" if host_pass else name
+
     if restart_history:
-        pruned = {n: t for n, t in restart_history.items() if n in still_dead}
+        dead_keys = {history_key(name) for name in still_dead}
+        prefix = f"{repo}/" if host_pass else ""
+        pruned = {
+            name: stamp for name, stamp in restart_history.items()
+            if name in dead_keys
+            or ("/" in name and (not prefix or not name.startswith(prefix)))
+            or (host_pass and "/" not in name)
+        }
         if pruned != restart_history:
             restart_history = pruned
             history_dirty = True
@@ -3795,14 +3989,16 @@ def converge(
         for c in classified:
             if c["state"] != "DEAD":
                 continue
-            stamp = restart_history.get(c["name"])
+            stamp = restart_history.get(history_key(c["name"]))
+            if stamp is None and host_pass:
+                stamp = restart_history.get(c["name"])
             if stamp is not None and (now - stamp) < cooldown_s:
                 restart_holds[c["name"]] = (
                     f"NOT restarted — this tool restarted it {int(now - stamp)}s ago and a runner "
                     f"needs minutes, not {int(confirm_s)}s, to re-register (cooldown "
                     f"{int(cooldown_s)}s); one offline read after OUR OWN restart is not a new death"
                 )
-        candidates = [c for c in classified if c["state"] == "DEAD" and c["name"] not in restart_holds]
+        candidates = [c for c in classified if c["state"] == "DEAD" and c["name"] in still_dead and c["name"] not in restart_holds]
         # ⛔ NO SECOND SAMPLE IN A DRY RUN: the sleep is real and a `--dry-run` changes nothing, so
         # paying it would make the read-only arm the slow one.
         if candidates and not dry_run:
@@ -3826,6 +4022,29 @@ def converge(
                             f"{confirm_s:.0f}s later says "
                             f"{'BUSY' if seen.busy else 'ONLINE'}: it was reconnecting, not dead"
                         )
+    def repair_fits(directory: str) -> bool:
+        nonlocal stop_pass
+        if host_pass is None or directory in host_pass.starting:
+            return True
+        try:
+            listeners = _listener_dirs(canonical_paths=True)
+            if directory in listeners:
+                return True
+            pending = host_pass.pending(listeners)
+            fits = (
+                len(listeners) + pending < core_ceiling(ncpu)
+                and mem_available_mb(meminfo) - (pending + 1) * MEM_PER_RUNNER_MB >= MEM_RESERVE_MB
+            )
+        except Unmeasurable as exc:
+            record["unverified"] = True
+            record["unverified_cause"] = "mid-pass-measurement"
+            record["notes"].append(f"{directory}: cannot measure room for a repair ({exc})")
+            stop_pass = True
+            return False
+        if not fits:
+            record["notes"].append(f"{directory}: repair held by the shared core/memory ceiling")
+        return fits
+
     # ⛔ THERE IS NO `""` GUARD HERE, AND ADDING ONE BACK WOULD BE DEAD CODE (#3355 review P2). It
     # reads like it prevents a CONFIG-LOST install from being deduplicated, but `_read_runner_config`
     # raises on an empty `agentName`/`gitHubUrl` (`_read_runner_config`'s `if not name or not repo:`
@@ -3836,6 +4055,8 @@ def converge(
     # the duplicate check inside this loop). A `""` key can therefore sit in `by_name` and never be
     # read: measured, replacing the old guard with `if False:` left the suite byte-identical.
     for c in classified:
+        if stop_pass:
+            break
         if c["state"] == "CONFIG-LOST":
             # Reported (in `record["config_lost"]` + `notes`, both filled at record-build time) and
             # never repaired: `register(..., repo)` needs the agent name this install no longer has,
@@ -3865,11 +4086,24 @@ def converge(
         # holds back is not a repair the plan contains, and a dry run that printed it while the real
         # pass refused it would be the same class of lie the record's own `would_repair` exists to
         # avoid. `restart_holds` only ever carries DEAD names, so ORPHANED repairs are untouched.
+        if c["dir"] in service_holds:
+            record["problems"].append(service_holds[c["dir"]])
+            continue
         if c["name"] in restart_holds:
             record["notes"].append(f"{c['name']}: {restart_holds[c['name']]}")
             record["restart_holds"].append(c["name"])
             continue
+        other_service = runner.service is not None and runner.service != ("system", runner.unit)
+        if c["state"] == "ORPHANED" and other_service:
+            record["problems"].append(
+                f"{c['name']}: refusing to re-register an install whose service "
+                f"({runner.service[0]} {runner.service[1]}) differs from the generated system "
+                f"unit ({runner.unit})"
+            )
+            continue
         if dry_run:
+            if not repair_fits(c["dir"]):
+                continue
             record["would_repair"].append(f"would repair {c['name']} ({c['state']})")
             continue
         if c["state"] == "DEAD":
@@ -3911,6 +4145,10 @@ def converge(
                 )
                 record["restart_holds"].append(c["name"])
                 continue
+            if not repair_fits(c["dir"]):
+                continue
+            if host_pass:
+                host_pass.starting.add(c["dir"])
             ok, detail = restart_runner(runner)
             restart_ok = ok
             record["actions"].append(f"restart {c['name']}: {detail}")
@@ -3919,7 +4157,7 @@ def converge(
             # disturbs the listener, and the cooldown's job is to stop this tool from touching the
             # same runner again before it has had time to re-register. Stamping only on success
             # would re-arm the restart on the very next pass.
-            restart_history[c["name"]] = time.time()
+            restart_history[history_key(c["name"])] = time.time()
             history_dirty = True
             # ⛔ "we could not look" is NOT "it is still offline". An unreadable pool after a
             # restart proves nothing about the runner, and acting on it re-registers (with
@@ -4024,6 +4262,17 @@ def converge(
         # the restart command FAILED, "still offline after restart" asserts an outcome of a restart
         # that may never have happened. The pool read is what says offline here, so that is what the
         # line names.
+        if other_service:
+            record["problems"].append(
+                f"{c['name']}: refusing to re-register an install whose service "
+                f"({runner.service[0]} {runner.service[1]}) differs from the generated system "
+                f"unit ({runner.unit})"
+            )
+            continue
+        if not repair_fits(c["dir"]):
+            continue
+        if host_pass:
+            host_pass.starting.add(c["dir"])
         record["actions"].append(
             (
                 f"{c['name']} still offline after restart — re-registering with --replace"
@@ -4085,7 +4334,7 @@ def converge(
     #     this same diff changed the bound; a reader who takes the number from here takes a bound the
     #     code no longer has (review P3-2 at a35ad9570f).
     def _found() -> list[LocalRunner]:
-        return discover(root)
+        return discover(root, host_pass.unit_dirs) if host_pass else discover(root)
 
     def _live(found: list[LocalRunner]) -> int:
         return sum(1 for r in found if r.alive)
@@ -4144,6 +4393,22 @@ def converge(
             break
         try:
             before = mem_available_mb(meminfo)
+            pending = 0
+            if host_pass:
+                listeners = _listener_dirs(canonical_paths=True)
+                pending = host_pass.pending(listeners)
+                if len(listeners) + pending >= min(target, core_ceiling(ncpu)):
+                    record["notes"].append(
+                        "fill held by the shared capacity target (including pending starts)"
+                    )
+                    stop_reason = "target"
+                    break
+                if any(
+                    not r.alive and _repo_slug(r.repo) in host_pass.remaining for r in _found()
+                ):
+                    record["notes"].append("fill deferred while another repository has a stopped install")
+                    stop_reason = "shared-repair"
+                    break
         except Unmeasurable as exc:
             # Already provisioned something this pass: the record must say so, never "nothing changed".
             record["unverified"] = True
@@ -4154,10 +4419,11 @@ def converge(
             )
             stop_reason = "measure"
             break
-        if before - MEM_PER_RUNNER_MB < MEM_RESERVE_MB:
+        if before - (pending + 1) * MEM_PER_RUNNER_MB < MEM_RESERVE_MB:
+            reserved = f"- pending_start_mb={pending * MEM_PER_RUNNER_MB} " if pending else ""
             record["notes"].append(
                 f"stop: mem_available_mb={before} - per_runner_mb={MEM_PER_RUNNER_MB} "
-                f"< reserve_mb={MEM_RESERVE_MB} — one more would starve a shard"
+                f"{reserved}< reserve_mb={MEM_RESERVE_MB} — one more would starve a shard"
             )
             stop_reason = "memory-reserve"
             break
@@ -4273,6 +4539,11 @@ def converge(
             )
             stop_reason = "measure"
             break
+        if host_pass:
+            initial_dirs = {str(r.directory) for r in local}
+            host_pass.starting.update(
+                str(r.directory) for r in measured if str(r.directory) not in initial_dirs
+            )
         previous_live, live = live, _live(measured)
         record["actions"].append(
             f"{note} (mem_available_mb {before} -> {after}; installs {len(measured)}, "
@@ -4681,6 +4952,8 @@ def _worker_alive(runner: LocalRunner, *, fresh: bool = False) -> bool:
             }
         except OSError as exc:
             raise Unmeasurable(f"busy-dirs seam unreadable ({seam}: {exc})") from exc
+        if runner.canonical_paths:
+            busy = {str(_resolved(path)) for path in busy}
         return str(runner.directory) in busy
     key = str(runner.directory)
     # ⛔ `fresh` RE-READS, because the cache is what makes a stale answer possible: the value is
@@ -4702,9 +4975,12 @@ def _worker_alive(runner: LocalRunner, *, fresh: bool = False) -> bool:
             raise Unmeasurable(f"process list unreadable ({exc})") from exc
         if proc.returncode != 0:
             raise Unmeasurable(f"process list unreadable (ps exited {proc.returncode})")
-        _WORKER_CACHE[key] = any(
+        lexical_match = any(
             "Runner.Worker" in line and f"{runner.directory}/bin" in line
             for line in proc.stdout.splitlines()
+        )
+        _WORKER_CACHE[key] = lexical_match or (
+            runner.canonical_paths and key in _runner_process_dirs(proc.stdout, "Runner.Worker")
         )
     return _WORKER_CACHE[key]
 
@@ -4732,7 +5008,9 @@ def _log(record: dict) -> None:
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(add_help=True, description=__doc__.split("\n")[0])
-    ap.add_argument("--repo", default=os.environ.get("RUNNER_AUTOSCALE_REPO") or DEFAULT_REPO)
+    scope = ap.add_mutually_exclusive_group()
+    scope.add_argument("--repo", default=os.environ.get("RUNNER_AUTOSCALE_REPO") or DEFAULT_REPO)
+    scope.add_argument("--all-repos", action="store_true", help="converge all local repository pools")
     ap.add_argument("--root", default=os.environ.get("RUNNER_AUTOSCALE_RUNNER_ROOT") or "/opt")
     ap.add_argument(
         "--want",
@@ -4796,6 +5074,8 @@ def main(argv: list[str] | None = None) -> int:
         return 5 if problems else 0
 
     if opts.install_unit:
+        if opts.all_repos:
+            ap.error("use install-runner-autoscale-timer.sh to schedule --all-repos")
         try:
             done = install_unit(opts.repo, opts.workdir)
         except UnitRefused as exc:
@@ -4819,72 +5099,132 @@ def main(argv: list[str] | None = None) -> int:
         print(f"verdict={UNIT_BASENAME} installed")
         return 0
 
-    try:
-        record = converge(
-            opts.repo, root=opts.root, want=opts.want, dry_run=opts.status or opts.dry_run
-        )
-    except Unmeasurable as exc:
-        payload = {"repo": opts.repo, "verdict": "unmeasurable", "error": str(exc)}
-        print(
-            json.dumps(payload) if opts.json else f"UNMEASURABLE (nothing changed): {exc}",
-            file=sys.stderr,
-        )
-        _log(payload)
-        return 2
-    except Exception as exc:  # noqa: BLE001 — a pass that dies must still leave a RECORD
-        # ⛔ THE BACKSTOP, and its whole purpose is the LOG (review finding P1). `converge` runs
-        # after the repair and fill steps, so an exception from here can mean real changes were
-        # already made — restarts, re-registrations, a provision — and exiting with a bare traceback
-        # left NO record of them (measured: `RUNNER_AUTOSCALE_POOL_READ_ATTEMPTS=abc` exited 1 with a
-        # stack trace and the log file untouched). One line here converts "the tool crashed" into
-        # "this pass could not complete, and here is the error", which is what a 9-minute timer needs
-        # in order to be diagnosable at all. The specific seams are parsed through `_env_int`/
-        # `_env_float` so this arm should stay unreachable; it is the guard that makes that claim
-        # checkable instead of a hope.
-        detail = f"{type(exc).__name__}: {exc}"
-        payload = {"repo": opts.repo, "verdict": "unmeasurable", "error": detail}
-        print(
-            json.dumps(payload)
-            if opts.json
-            else f"UNMEASURABLE (pass did not complete): {detail} — recorded, not lost",
-            file=sys.stderr,
-        )
-        _log(payload)
-        return 2
+    disarmed = opts.status or opts.dry_run
+    if opts.all_repos:
+        return run_all_repos(opts.root, opts.want, disarmed, opts.json)
 
+    record = run_repo(opts.repo, opts.root, opts.want, disarmed)
     _log(record)
     if opts.json:
-        print(json.dumps(record))
+        print(json.dumps(record), file=sys.stderr if "reading" not in record else sys.stdout)
     else:
-        print(f"repo={record['repo']} cell={os.uname().nodename} {record['reading']}")
-        for c in record.get("runners", []):
-            print(f"  {c['state']:<9} {c['name']} dir={c['dir']}")
-        for a in record["actions"]:
-            print(f"  - {a}")
-        for a in record.get("would_repair", []):
-            print(f"  - {a}")
-        for p in record.get("plan", []):
-            print(f"  · {p}")
-        for n in record.get("notes", []):
-            print(f"  · {n}")
-        if record.get("starvation"):
-            print(f"starvation={record['starvation']}")
-        if record.get("refusal"):
-            print(record["refusal"], file=sys.stderr)
-        if record["verdict"] in ("starvation", "config-lost"):
-            print(record.get("error", ""), file=sys.stderr)
-        print(f"verdict={record['verdict']}")
-    if record["verdict"] == "refused":
-        return 1
-    if record["verdict"] in ("action-failed", "guard-conflict"):
-        return 3
-    if record["verdict"] == "unmeasurable":
-        return 2
-    if record["verdict"] == "starvation":
-        return 4
-    if record["verdict"] == "config-lost":
-        return 6
-    return 0
+        print_record(record)
+    return VERDICTS[record["verdict"]][1]
+
+
+# Refusal precedes action/measurement in a single pass. The remaining order
+# follows converge's verdict chain, including starvation ahead of config loss.
+VERDICTS = {
+    verdict: (rank, code)
+    for rank, (verdict, code) in enumerate((
+        ("at-ceiling", 0), ("converged", 0), ("under-target", 0), ("over-ceiling", 0),
+        ("provisioner-refused", 0), ("config-lost", 6), ("starvation", 4),
+        ("unmeasurable", 2), ("guard-conflict", 3), ("action-failed", 3), ("refused", 1),
+    ))
+}
+
+
+def report_mode(disarmed: bool, skipped_actions: int = 0) -> dict:
+    return {
+        "mode": "dry-run" if disarmed else "armed",
+        "disarmed": disarmed,
+        "skipped_actions": skipped_actions,
+    }
+
+
+def run_repo(
+    repo: str, root: str, want: int | None, disarmed: bool, host_pass: HostPass | None = None
+) -> dict:
+    try:
+        kwargs = {"host_pass": host_pass} if host_pass else {}
+        record = converge(repo, root=root, want=want, dry_run=disarmed, **kwargs)
+    except Unmeasurable as exc:
+        record = {"repo": repo, "verdict": "unmeasurable", "error": str(exc)}
+    except Exception as exc:  # A failed pass must still leave a record.
+        record = {
+            "repo": repo, "verdict": "unmeasurable",
+            "error": f"{type(exc).__name__}: {exc}", "pass_incomplete": True,
+        }
+    skipped = len(record.get("would_repair", [])) + len(record.get("plan", []))
+    return {**record, **report_mode(disarmed, skipped)}
+
+
+def print_record(record: dict) -> None:
+    if "reading" not in record:
+        status = "pass did not complete" if record.get("pass_incomplete") else "nothing changed"
+        print(
+            f"UNMEASURABLE ({status}): {record['error']} repo={record['repo']} mode={record['mode']}",
+            file=sys.stderr,
+        )
+        return
+    print(f"repo={record['repo']} cell={os.uname().nodename} mode={record['mode']} {record['reading']}")
+    for c in record.get("runners", []):
+        print(f"  {c['state']:<9} {c['name']} dir={c['dir']}")
+    for a in record["actions"]:
+        print(f"  - {a}")
+    for a in record.get("would_repair", []):
+        print(f"  - {a}")
+    for p in record.get("plan", []):
+        print(f"  · {p}")
+    for n in record.get("notes", []):
+        print(f"  · {n}")
+    if record["skipped_actions"]:
+        print(
+            f"disarmed (--dry-run): skipped {record['skipped_actions']} planned action(s) "
+            "— arm via install-runner-autoscale-timer.sh --arm"
+        )
+    if record.get("starvation"):
+        print(f"starvation={record['starvation']}")
+    if record.get("refusal"):
+        print(record["refusal"], file=sys.stderr)
+    if record["verdict"] in ("starvation", "config-lost"):
+        print(record.get("error", ""), file=sys.stderr)
+    print(f"verdict={record['verdict']}")
+
+
+def run_all_repos(root: str, want: int | None, disarmed: bool, as_json: bool) -> int:
+    records = []
+    summary = {"scope": "all-repos", "repos": records, **report_mode(disarmed)}
+    try:
+        services, unverified = runner_units()
+        dirs = tuple(sorted({path for path in services.values() if path is not None} | unverified))
+        installs = discover(root, dirs)
+        repos = {_repo_slug(r.repo) for r in installs if not repo_problem(_repo_slug(r.repo))}
+        inventoried = {r.directory for r in installs}
+        missing = sorted({
+            unit for (_, unit), path in services.items() if path and path not in inventoried
+        })
+        if missing:
+            summary["unattributed_units"] = missing
+        if not repos:
+            summary["config_lost"] = [str(r.directory) for r in installs if r.config_lost]
+            raise Unmeasurable("no repository pools discovered; supply --repo owner/name explicitly")
+    except (Unmeasurable, OSError) as exc:
+        summary.update(verdict="unmeasurable", error=str(exc))
+    else:
+        host_pass = HostPass(dirs, repos.copy(), services, unverified)
+        for repo in sorted(repos):
+            host_pass.remaining.remove(repo)
+            records.append(run_repo(repo, root, want, disarmed, host_pass))
+        verdicts = [r["verdict"] for r in records]
+        if missing:
+            verdicts.append("unmeasurable")
+        summary["verdict"] = max(verdicts, key=lambda verdict: VERDICTS[verdict][0])
+        summary["skipped_actions"] = sum(r["skipped_actions"] for r in records)
+    _log(summary)
+    if as_json:
+        print(json.dumps(summary))
+    else:
+        for record in records:
+            print_record(record)
+        if "error" in summary:
+            print(f"UNMEASURABLE: {summary['error']}", file=sys.stderr)
+            for directory in summary.get("config_lost", []):
+                print(f"CONFIG-LOST {directory}", file=sys.stderr)
+        for unit in summary.get("unattributed_units", []):
+            print(f"UNMEASURABLE: {unit} has no .runner in its WorkingDirectory", file=sys.stderr)
+        print(f"scope=all-repos mode={summary['mode']} verdict={summary['verdict']}")
+    return VERDICTS[summary["verdict"]][1]
 
 
 if __name__ == "__main__":

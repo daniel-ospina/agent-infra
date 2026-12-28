@@ -111,7 +111,7 @@ node scripts/sync-tortoise-skills.mjs --status ~/.pi/agent/skills     # read-onl
 ```
 
 Managed upstream skills tracked in `scripts/tortoise-skills.json`:
-- `tortoise-decide` and `how-to-use-tortoise` are managed from upstream (`daniel-ospina/tortoise-skills-and-integrations`).
+- `tortoise-decide`, `how-to-use-tortoise` and `optimization-loop` are managed from upstream (`daniel-ospina/tortoise-skills-and-integrations`). The optimization guidelines are optional and can be used in any order.
 - `tortoise-file-finding/SKILL.md` is retired via `retired[]` (`#4981` — unmodified live copies are removed cleanly; locally edited copies refuse removal).
 
 Displaced files and trees are retained outside skill discovery under `<agentDir>/state/tortoise-skills-managed/destinations/<hash>/displaced/`

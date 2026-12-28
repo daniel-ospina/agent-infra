@@ -165,6 +165,16 @@ function buildFixtureWorkspace() {
   writeFile(path.join(upstream, 'LICENSE'), licContent);
   writeFile(path.join(upstream, 'skills/tortoise-decide/SKILL.md'), decideV1);
   writeFile(path.join(upstream, 'skills/how-to-use-tortoise/SKILL.md'), upHowTo);
+  const guidance = `---
+name: optimization-loop
+description: Optional guidance for improving a process.
+---
+
+# Optimization loops
+
+- Try alternate explanations.
+`;
+  writeFile(path.join(upstream, 'skills/optimization-loop/SKILL.md'), guidance);
   const c1 = commitAll(upstream, 'v1');
 
   // Commit 2: lock-only refresh (unrelated README change, decide content unchanged).
@@ -187,6 +197,8 @@ function buildFixtureWorkspace() {
   writeFile(path.join(repo, 'skills/tortoise-decide/SKILL.md'), renderedV1);
   writeFile(path.join(repo, 'skills/how-to-use-tortoise/SKILL.md'), localHowTo);
 
+  const renderedGuidance = renderManagedSkill('optimization-loop', guidance);
+  writeFile(path.join(repo, 'skills/optimization-loop/SKILL.md'), renderedGuidance);
   const pinV1 = {
     schemaVersion: 1,
     upstreamRepo: upstream,
@@ -201,6 +213,14 @@ function buildFixtureWorkspace() {
         renderedSha256: sha256(renderedV1),
         previousRenderedSha256: 'a64c107e14956939c624679166f8d7f9ab470fae743e455ade83d8c4407abca3',
         allowedTools: 'read write bash grep',
+      },
+      'optimization-loop': {
+        mode: 'managed',
+        upstreamPath: 'skills/optimization-loop/SKILL.md',
+        localPath: 'skills/optimization-loop/SKILL.md',
+        upstreamSha256: sha256(guidance),
+        renderedSha256: sha256(renderedGuidance),
+        allowedTools: '',
       },
       'how-to-use-tortoise': {
         mode: 'held',
@@ -302,6 +322,35 @@ test('S1: 3-revision sync, pin-only preserves previous digest, content bump adva
     r = runCli(['--rollback-source', '--repo', fx.repo], fx);
     assert.notEqual(r.status, 0);
     assert.match(r.stderr, /modified after import|source_edited/);
+  } finally {
+    fx.cleanup();
+  }
+});
+
+test('Optimization guidance stays optional, tracks installation and protects edits and permissions', () => {
+  const fx = buildFixtureWorkspace();
+  try {
+    const bootstrap = () => runCli(['--bootstrap', fx.destSkills, '--repo', fx.repo], fx);
+    const first = bootstrap();
+    assert.equal(first.status, 0, first.stderr);
+    const file = path.join(fx.destSkills, 'optimization-loop/SKILL.md');
+    const installed = fs.readFileSync(file, 'utf8');
+    assert.match(installed, /- Try alternate explanations\./);
+    assert.match(installed, /guidelines are optional/);
+    assert.doesNotMatch(installed, /Formal review gates|Do not skip steps/);
+    const receipt = JSON.parse(fs.readFileSync(path.join(profileStatePath(fx.destSkills), 'receipt.json'), 'utf8'));
+    assert.equal(receipt.tortoiseSkills['optimization-loop'].installedSha256, sha256(installed));
+
+    fs.appendFileSync(file, 'Personal idea\n');
+    assert.notEqual(bootstrap().status, 0);
+    assert.equal(fs.readFileSync(file, 'utf8'), installed + 'Personal idea\n');
+
+    const source = path.join(fx.upstream, 'skills/optimization-loop/SKILL.md');
+    writeFile(source, fs.readFileSync(source, 'utf8').replace('description:', 'allowed-tools: bash\ndescription:'));
+    const changed = commitAll(fx.upstream, 'add tool permission');
+    const sync = runCli(['--sync', changed, '--repo', fx.repo, '--upstream-repo', fx.upstream], fx);
+    assert.notEqual(sync.status, 0);
+    assert.match(sync.stderr, /permission_changed/);
   } finally {
     fx.cleanup();
   }

@@ -139,9 +139,9 @@ ACTIONFAIL
 cat >"$T/bin/systemctl" <<SYSTEMCTL_SHIM
 #!/usr/bin/env bash
 printf '%s\n' "\$*" >>"$T/systemctl.log"
-# ⛔ A USER-TARGET INSTALL CALLS `systemctl --user <verb>`, so the shim has to model the flag: the
-# verb is the first argument THAT IS NOT `--user`. Without this the user arm answered every verb with
-# the `*` fallback's silence, which read as `enabled=` / `timer_active=` (empty) — a fixture that
+# ⛔ A USER-TARGET INSTALL CALLS 'systemctl --user <verb>', so the shim has to model the flag: the
+# verb is the first argument THAT IS NOT '--user'. Without this the user arm answered every verb with
+# the '*' fallback's silence, which read as 'enabled=' / 'timer_active=' (empty) — a fixture that
 # cannot represent the target the installer supports.
 [ "\${1:-}" = "--user" ] && shift
 case "\$1" in
@@ -149,10 +149,10 @@ case "\$1" in
   is-active)    printf '%s\n' "\${SHIM_ACTIVE:-active}"; exit 0 ;;
   list-timers)  printf 'Thu 2026-10-29 15:36:43 UTC  8min left  n/a  now  $UNIT_NAME.timer $UNIT_NAME.service\n'; exit 0 ;;
   show)         printf '%s\n' "\${SHIM_LAST:-0}"; exit 0 ;;
-  # `choose_target` probes the user manager with `--user show-environment` (through the SYSTEMCTL seam,
+  # 'choose_target' probes the user manager with '--user show-environment' (through the SYSTEMCTL seam,
   # so this shim answers it). ⛔ WITHOUT A FAILURE MODE THE PROBE COULD NOT BE EXPRESSED, which is why
   # T47 used to depend on the HOST: it needed a box with no user manager, so it was green on a Mac and
-  # red on `ubuntu-latest`. `SHIM_USER_MANAGER=no` is "no user manager here", on any host.
+  # red on 'ubuntu-latest'. 'SHIM_USER_MANAGER=no' is "no user manager here", on any host.
   show-environment) [ "\${SHIM_USER_MANAGER:-yes}" = "no" ] && exit 1; exit 0 ;;
   cat)          cat "$T/sysd/\$2" 2>/dev/null; exit \$? ;;
   *)            exit 0 ;;
@@ -2407,6 +2407,52 @@ assert_absent "$OUT" 'GATE-BYPASS' "T68 …and it does NOT claim a GATE-BYPASS e
 # and not because the resolver quietly stopped finding a judge at all.
 OUT="$(run_install Linux "$D9" --dry-run)"; RC=$?
 assert_eq "$RC" 0 "T68 control: with the real judge the same invocation is clean (the shipped templates carry no hatch)"
+
+say_case "T69 --all-repos is opt-in, renders disarmed on both schedulers, and survives readback"
+D="$T/all-repos"; fresh "$D"; rm -f "$ARM"
+OUT="$(run_install Linux "$D" --dry-run --all-repos)"; RC=$?
+assert_eq "$RC" 0 "systemd all-repos preview passes the real unit veto"
+assert_contains "$OUT" "--all-repos --dry-run" "ExecStart selects all repos and ships disarmed"
+assert_absent "$OUT" '--repo "' "ExecStart has no competing repository argument"
+assert_absent "$OUT" '{{' "systemd preview resolves every placeholder"
+assert_nofile "$D/$UNIT_NAME.service" "the preview writes no service"
+assert_nofile "$ARM" "the preview writes no arming record"
+OUT="$(run_install Linux "$D" --all-repos --repo o/r)"; RC=$?
+assert_eq "$RC" 2 "the installer rejects conflicting scope arguments"
+OUT="$(run_install Linux "$D" --all-repos)"; RC=$?
+assert_eq "$RC" 0 "systemd installs the disarmed all-repos unit"
+OUT="$(run_install Linux "$D" --status --all-repos)"; RC=$?
+assert_eq "$RC" 0 "status accepts a valid all-repos unit"
+assert_contains "$OUT" "drift_artifact=no" "status re-renders the scope carried by the unit"
+box_sed_i '/^ExecStart=/ s|--all-repos|--all-repos --repo o/r|' "$D/$UNIT_NAME.service"
+OUT="$(run_install Linux "$D" --status --all-repos)"; RC=$?
+assert_eq "$RC" 1 "status rejects a unit that passes both mutually exclusive choices"
+
+D="$T/all-repos-darwin"; fresh "$D"
+OUT="$(run_install Darwin "$D" --dry-run --all-repos)"; RC=$?
+assert_eq "$RC" 0 "launchd all-repos preview passes the real unit veto"
+assert_contains "$OUT" "<string>--all-repos</string>" "the scope is a single plist argument"
+assert_contains "$OUT" "<string>--dry-run</string>" "the plist explicitly disarms the scheduled pass"
+assert_absent "$OUT" "<string>--repo</string>" "the plist has no competing repository argument"
+assert_absent "$OUT" '{{' "launchd preview resolves every placeholder"
+
+D="$T/all-repos-armed"; fresh "$D"
+printf 'armed-by=fixture\narmed-date=2026-10-29T00:00:00Z\n' >"$ARM"
+OUT="$(run_install Linux "$D" --all-repos)"; RC=$?
+assert_eq "$RC" 1 "an existing arming record cannot opt a new schedule into all repositories"
+assert_contains "$OUT" "REFUSING to expand an armed schedule" "the refusal names the scope change"
+assert_nofile "$D/$UNIT_NAME.service" "the refused expansion writes no service"
+OUT="$(run_install Linux "$D" --disarm --all-repos)"; RC=$?
+assert_eq "$RC" 1 "disarm cannot change the scope while an older arming record still exists"
+assert_file "$ARM" "the rejected scope change keeps the original arming record"
+assert_nofile "$D/$UNIT_NAME.service" "disarm did not prepare a broader artifact"
+rm -f "$ARM"
+OUT="$(run_install Linux "$D" --arm --all-repos --reason fixture)"; RC=$?
+assert_eq "$RC" 0 "an explicit arm measures and installs the multi-repo scope"
+assert_file "$ARM" "the explicit arm writes the dated record"
+assert_contains "$(grep '^ExecStart=' "$D/$UNIT_NAME.service")" "--all-repos" "the armed schedule selects all repos"
+assert_absent "$(grep '^ExecStart=' "$D/$UNIT_NAME.service")" "--dry-run" "the explicit arm enables the pass"
+rm -f "$ARM"
 
 echo
 echo "PASS=$PASS FAIL=$FAIL"

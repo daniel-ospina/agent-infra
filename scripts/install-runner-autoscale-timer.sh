@@ -95,6 +95,7 @@
 #
 # Usage:
 #   install-runner-autoscale-timer.sh [--install] [--dry-run] [--report-only]
+#       [--repo owner/name | --all-repos]
 #                                     [--arm [--reason TEXT]] [--disarm]
 #                                     [--status] [--uninstall] [--help]
 #
@@ -190,6 +191,8 @@ LABEL="com.eldato.${UNIT_NAME#eldato-}"
 STATE_DIR="${RUNNER_AUTOSCALE_STATE_DIR:-${HOME:?HOME is required}/.pi/agent/state}"
 ARM_FILE="${RUNNER_AUTOSCALE_ARM_FILE:-$STATE_DIR/runner-autoscale.armed}"
 REPO="${RUNNER_AUTOSCALE_REPO:-daniel-ospina/tortoise}"
+SCOPE_EXPLICIT=0
+SCOPE_CHECKED=0
 # ~9 minutes, the interval the converger renders into its own pair — see the timer template.
 INTERVAL_SEC=540
 MODE=--install
@@ -613,7 +616,13 @@ artifact_repo_value() { # artifact_repo_value <artifact>
     else
         line="$(unit_exec_line "$art" | tr ' ' '\n' | tr -d '"')"
     fi
-    printf '%s\n' "$line" | awk 'found { print; exit } $0 == "--repo" { found = 1 }'
+    printf '%s\n' "$line" | awk '
+        NF == 0 { next }
+        ++pos <= 2 { next }
+        found { print; exit }
+        $0 == "--all-repos" { print; exit }
+        $0 == "--repo" { found = 1 }
+    '
 }
 
 # note_repo_change — an install must not SILENTLY repoint the pool an installed artifact converges.
@@ -643,7 +652,11 @@ note_repo_change() {
     else
         err "note: the installed artifact converges repo '$declared' and this invocation resolves '$REPO', so THIS install repoints the capacity pass to '$REPO'."
     fi
-    err "      If that is not intended, re-run with:  RUNNER_AUTOSCALE_REPO='$declared' $0 $MODE"
+    if [ "$declared" = "--all-repos" ]; then
+        err "      To retain the installed scope, re-run with: $0 $MODE --all-repos"
+    else
+        err "      If that is not intended, re-run with:  RUNNER_AUTOSCALE_REPO='$declared' $0 $MODE"
+    fi
     return 0
 }
 
@@ -678,6 +691,8 @@ exec_remainder_after_script() {
     printf '%s\n' "${1:-}" | awk '
         { if (NF == 0) next
           if (++pos <= 2) next
+          if ($0 == "--all-repos") allrepos = 1
+          if ($0 ~ /^--repo=/) inline_repo = 1
           if (duppending) {                     # the token after a SECOND --repo pair
               duppending = 0
               if ($0 != "" && $0 !~ /^-/) {
@@ -695,8 +710,11 @@ exec_remainder_after_script() {
               if (repopairs++) { duppending = 1; next }   # a SECOND pair: its VALUE decides
               pending = 1; next
           }
-          print }
-        END { if (pending) print "--repo"; if (duppending) print "--repo" }'
+          if ($0 != "--all-repos") print }
+        END {
+            if (pending || duppending) print "--repo"
+            if (allrepos && (repopairs || inline_repo)) print "--repo-scope-conflict"
+        }'
 }
 
 # artifact_is_armed() — does the INSTALLED artifact actually CONVERGE? Used by `--arm`'s failure path,
@@ -921,6 +939,33 @@ provisioner_env_for() { # provisioner_env_for systemd|launchd
     esac
 }
 
+repo_args_for() {
+    case "$1:$REPO" in
+        systemd:--all-repos) printf '%s' '--all-repos' ;;
+        launchd:--all-repos) printf '%s' '        <string>--all-repos</string>' ;;
+        systemd:*) printf -- '--repo "%s"' "$REPO" ;;
+        launchd:*) printf '        <string>--repo</string><string>%s</string>' "$REPO" ;;
+    esac
+}
+
+# Reinstall and disarm keep an already opted-in scope. A single-repo arming
+# record must never authorize a change to all repositories.
+resolve_repo_scope() {
+    [ "$SCOPE_CHECKED" = 0 ] || return 0
+    local installed
+    installed="$(artifact_repo_value "$(artifact_path_for_target)")"
+    if [ "$SCOPE_EXPLICIT" = 0 ] && [ -z "${RUNNER_AUTOSCALE_REPO:-}" ] && [ "$installed" = "--all-repos" ]; then
+        REPO="--all-repos"
+    fi
+    if [ "$REPO" = "--all-repos" ] && [ "$installed" != "$REPO" ] \
+        && [ "$DRY_RUN" = 0 ] && arm_record_valid; then
+        err "REFUSING to expand an armed schedule to --all-repos. Run --disarm before opting in, then explicitly --arm --all-repos."
+        return 1
+    fi
+    # The arm path calls this before writing its new record and again when rendering.
+    SCOPE_CHECKED=1
+}
+
 render() { # render <template> <dest> <systemd|launchd>
     local tpl="$1" dest="$2" flavour="$3"
     sed -e "s|{{USER}}|$(repl_for "$flavour" "$(id -un)")|g" \
@@ -930,7 +975,7 @@ render() { # render <template> <dest> <systemd|launchd>
         -e "s|{{PYTHON}}|$(repl_for "$flavour" "$PYTHON")|g" \
         -e "s|{{PY_BIN}}|$(repl_for "$flavour" "$PYTHON")|g" \
         -e "s|{{SCRIPT}}|$(repl_for "$flavour" "$SCRIPT")|g" \
-        -e "s|{{REPO}}|$(repl_for "$flavour" "$REPO")|g" \
+        -e "s|{{REPO_ARGS}}|$(sed_escape_repl "$(repo_args_for "$flavour")")|g" \
         -e "s|{{MODE_FLAG}}|$(mode_flag)|g" \
         -e "s|{{MODE_ARG}}|$(sed_escape_repl "$(mode_arg_for)")|g" \
         -e "s|{{INTERVAL_SEC}}|$INTERVAL_SEC|g" \
@@ -1044,7 +1089,7 @@ refuse_unusable_target() { # refuse_unusable_target <target-or-"scheduled">
     # ⛔ `--repo` IS INTERPOLATED INTO THE COMMAND LINE, so it is validated rather than quoted-and-hoped:
     # the converger refuses the same shape (`repo_problem`), so a bad one here would be a red tick every
     # nine minutes; a newline would write an arbitrary directive into the unit.
-    if ! [[ "$REPO" =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ ]]; then
+    if [ "$REPO" != "--all-repos" ] && ! [[ "$REPO" =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ ]]; then
         err "REFUSING: --repo '$REPO' is not a plain owner/name (letters, digits, dot, dash, underscore) — it is interpolated into the scheduled command line, where a newline, a quote or a % becomes a directive or a specifier"
         return 1
     fi
@@ -1626,6 +1671,7 @@ do_install_systemd() {
     [ -f "$src_svc" ] && [ -f "$src_tim" ] || { err "templates missing under $TEMPLATES_DIR (expected $UNIT_NAME.service + $UNIT_NAME.timer)"; return 1; }
     choose_target || { err "no scheduler available: no passwordless sudo for a system unit, and no systemd user manager. Install by hand, or give the box sudo. NOT silently skipping — a converger that never runs is the failure this exists to remove."; return 1; }
     adopt_installed_state_dir
+    resolve_repo_scope || return 1
     refuse_report_only_over_record || return 1
     refuse_systemd_unsafe_values || return 1
     adopt_installed_provisioner
@@ -1750,6 +1796,7 @@ do_install_launchd() {
     [ -f "$src_plist" ] || { err "plist template missing: $src_plist (set LAUNCHD_TEMPLATES_DIR)"; return 1; }
     choose_target || { err "no scheduler available"; return 1; }
     adopt_installed_state_dir
+    resolve_repo_scope || return 1
     refuse_report_only_over_record || return 1
     adopt_installed_provisioner
     # ⛔ `--disarm` IS EXEMPT — AND ONLY `--disarm`. It forces a DISARMED render (`FORCE_MODE_FLAG`), where
@@ -1889,6 +1936,7 @@ do_arm() {
     # ARTIFACT. Do_arm writes it, and the re-render it triggers reads it; the two must agree or the verb
     # reports the label of one path against the state of the other.
     adopt_installed_state_dir
+    resolve_repo_scope || return 1
     if [ "$TARGET" = "system" ] || [ "$TARGET" = "user" ]; then
         # Once the target is known: a value the scheduler would corrupt (`%` specifiers, a stray backslash)
         # is a preflight fact too, and the re-render is where it used to be found.
@@ -1937,9 +1985,11 @@ do_arm() {
         log_line "dry-run: would run the preflight ('$SCRIPT --status --json') and then write $ARM_FILE"
         return 0
     fi
-    log_line "  runner-autoscale: preflight before arming ($SCRIPT --repo $REPO --status --json)"
+    local repo_args=(--repo "$REPO")
+    [ "$REPO" != "--all-repos" ] || repo_args=(--all-repos)
+    log_line "  runner-autoscale: preflight before arming ($SCRIPT ${repo_args[*]} --status --json)"
     rec_tmp="$(mktemp "${TMPDIR:-/tmp}/runner-autoscale-arm.XXXXXX")" || { err "cannot create a temp file"; return 1; }
-    "$PYTHON" "$SCRIPT" --repo "$REPO" --status --json >"$rec_tmp" 2>&1
+    "$PYTHON" "$SCRIPT" "${repo_args[@]}" --status --json >"$rec_tmp" 2>&1
     rc=$?
     json="$(cat "$rec_tmp")"
     # ⛔ ALLOW-LIST, NOT A BLACKLIST OF 2. 0 is a capacity answer (converged / at-ceiling / under-target /
@@ -2039,7 +2089,10 @@ do_disarm() {
     # directory the artifact declares. ⛔ BUT A PREVIEW MUST NOT DEPEND ON A SCHEDULER: `choose_target`
     # failing here is not this verb's refusal (the real path refuses through the re-render, with its own
     # message), so it only means "no artifact path to resolve" and the reader's default stands.
-    choose_target >/dev/null 2>&1 && adopt_installed_state_dir
+    if choose_target >/dev/null 2>&1; then
+        adopt_installed_state_dir
+        resolve_repo_scope || return 1
+    fi
     # ⛔ NOTHING IS MUTATED BEFORE A DRY RUN RETURNS, AND NOTHING IS DELETED BEFORE THE ARTIFACT
     # PROVES IT IS DISARMED. Both orders were wrong here once, and the failure is the one state the
     # whole design forbids — an ARMED box with no record on disk:
@@ -2101,7 +2154,7 @@ try:
 except Exception:
     print("unparsable record in the log"); raise SystemExit(0)
 bits = ["at=%s" % r.get("at", "?")]
-for k in ("verdict", "ceiling", "ncpu", "mem_available_mb", "live"):
+for k in ("verdict", "mode", "skipped_actions", "ceiling", "ncpu", "mem_available_mb", "live"):
     if k in r:
         bits.append("%s=%s" % (k, r[k]))
 print(" ".join(bits))
@@ -2539,7 +2592,7 @@ do_status() {
                     esac
                 fi
             done
-            if [ -n "$d_repo" ] && ! [[ "$d_repo" =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ ]]; then
+            if [ -n "$d_repo" ] && [ "$d_repo" != "--all-repos" ] && ! [[ "$d_repo" =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ ]]; then
                 err "the installed artifact declares --repo '$d_repo', which is not a plain owner/name (letters, digits, dot, dash, underscore). The writers REFUSE to render this, so the artifact is hand-edited or foreign; the pass would read a pool that is not the one on disk."
                 rc=1
             fi
@@ -2810,6 +2863,14 @@ ARM_REASON=""
 while [ $# -gt 0 ]; do
     case "$1" in
         --install)     MODE=--install ;;
+        --all-repos)
+            [ "$SCOPE_EXPLICIT" != repo ] || { err "--all-repos conflicts with --repo"; exit 2; }
+            SCOPE_EXPLICIT=all; REPO="--all-repos" ;;
+        --repo)
+            [ "$SCOPE_EXPLICIT" != all ] || { err "--repo conflicts with --all-repos"; exit 2; }
+            shift
+            [ -n "${1:-}" ] && [[ "$1" != -* ]] || { err "--repo requires owner/name"; exit 2; }
+            SCOPE_EXPLICIT=repo; REPO="$1" ;;
         --dry-run)     DRY_RUN=1 ;;
         --report-only) FORCE_MODE_FLAG="--dry-run"; REPORT_ONLY=1 ;;
         --arm)         MODE=--arm ;;
@@ -2845,6 +2906,11 @@ if [ "$REPORT_ONLY" = 1 ] && [ "$MODE" != "--install" ]; then
     err "be ignored by the verb while its render honoured it (a record written and 'ARMED' printed over a"
     err "disarmed artifact) or let a real removal run under a preview flag."
     exit 1
+fi
+
+if [ "$REPO" = "--all-repos" ] && [ "$SCOPE_EXPLICIT" != all ]; then
+    err "Use --all-repos to select all pools, or give --repo an owner/name value."
+    exit 2
 fi
 
 case "$MODE" in
