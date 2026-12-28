@@ -412,6 +412,24 @@ if [ -x ./scripts/check-pi-config-extensions.sh ]; then
   bash ./scripts/check-pi-config-extensions.sh
 fi
 
+# #5025 — refresh clean materialized consumer AGENTS.md base heads during normal
+# machine updates. Never touches dirty files, unmigrated legacy copies, scratch
+# dirs, worktrees, or unrelated config; non-fatal so a consumer edit never blocks
+# machine sync.
+if [ "${AGENT_INFRA_SKIP_CONSUMER_REFRESH:-0}" != "1" ] \
+   && [ -x ./sync ] \
+   && [ -d "${AGENT_INFRA_REPOS_ROOT:-$HOME/Documents/GitHub}" ]; then
+  case "$HOME" in
+    /tmp/*|/var/folders/*|/private/var/folders/*) ;;
+    *)
+      if [ -z "${ELDATO_TEST_HOME:-}" ]; then
+        echo "==> refreshing linked consumer AGENTS.md base heads (idempotent)"
+        ./sync --refresh-agents || echo "    ⚠️  consumer AGENTS.md refresh reported failures (non-fatal to machine sync)"
+      fi
+      ;;
+  esac
+fi
+
 _sync_completed=1
 if [ -f "$_skills_tool" ] && command -v node >/dev/null 2>&1; then
   node "$_skills_tool" --record-status --dest "$_skills_dest" \

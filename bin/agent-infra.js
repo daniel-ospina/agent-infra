@@ -283,16 +283,44 @@ function agentsMatchesBase(agentsDest, agentsSrc) {
 /** Refresh the base-owned head of an existing AGENTS.md via the shared
  *  materializer (--merge preserves the repo tail below AGENTS-BASE-END).
  *  Marker-less legacy files are left untouched: first-time migration needs a
- *  curated tail (--new), not an automatic overwrite. Returns a status word. */
-function refreshAgentsBaseHead(targetDir) {
+ *  curated tail (--new), not an automatic overwrite. Dirty uncommitted edits
+ *  are never overwritten (fail closed when git status cannot run). Symlinks
+ *  are never written through. Returns a status word. */
+function refreshAgentsBaseHead(targetDir, { force = false } = {}) {
+  const agentsSrc = path.join(TEMPLATES_SRC, 'AGENTS.base.md');
   const agentsDest = path.join(targetDir, 'AGENTS.md');
+  const linkTarget = resolveLink(agentsDest);
+  if (linkTarget !== null) {
+    return path.resolve(linkTarget) === path.resolve(agentsSrc)
+      ? 'symlink-current'
+      : 'symlink-other';
+  }
   let before;
   try {
     before = fs.readFileSync(agentsDest, 'utf-8');
   } catch {
     return 'unreadable';
   }
-  if (!AGENTS_BASE_MARKER_RE.test(before)) return 'no-marker';
+  const lines = before.replace(/\r/g, '').split('\n');
+  const markerIdx = lines.findIndex((l) => /^<!-- AGENTS-BASE-END -->[ \t]*$/.test(l));
+  if (markerIdx === -1) return 'no-marker';
+  const hasTail = lines.slice(markerIdx + 1).some((l) => l.length > 0);
+  // Check byte match BEFORE git status so an already-refreshed unstaged copy
+  // is reported as current (strict idempotence) rather than falsely dirty.
+  // Require a non-empty tail so tail-less marker files still reach --merge and get refused.
+  if (hasTail && agentsMatchesBase(agentsDest, agentsSrc)) return 'current';
+  if (!force && fs.existsSync(path.join(targetDir, '.git'))) {
+    let gs;
+    try {
+      gs = execFileSync('git', ['-C', targetDir, 'status', '--porcelain', '--', 'AGENTS.md'], {
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+    } catch {
+      return 'unmeasured';
+    }
+    if (String(gs || '').trim().length > 0) return 'dirty';
+  }
   const materializer = path.join(SCRIPTS_SRC, 'materialize-agents.sh');
   if (!fs.existsSync(materializer)) return 'no-materializer';
   try {
@@ -385,6 +413,14 @@ function cmdUpdate() {
         changes++;
       } else if (status === 'current') {
         console.log(`   ⏭️  AGENTS.md (base head current, tail preserved)`);
+      } else if (status === 'symlink-current') {
+        console.log(`   ⏭️  AGENTS.md (symlinked to shared template — left intact)`);
+      } else if (status === 'symlink-other') {
+        console.log(`   ⚠️  AGENTS.md (symlink points elsewhere — preserved)`);
+      } else if (status === 'dirty') {
+        console.log(`   ⚠️  AGENTS.md (preserved — uncommitted local edits; commit/stash before refreshing)`);
+      } else if (status === 'unmeasured') {
+        console.log(`   ⚠️  AGENTS.md (preserved — git status failed; cannot confirm clean before refreshing)`);
       } else if (status === 'no-marker') {
         console.log(`   ⏭️  AGENTS.md (preserved — no AGENTS-BASE-END marker; first-time migration needs a curated tail via scripts/materialize-agents.sh --new after moving the existing file aside)`);
       } else if (status === 'no-materializer') {
