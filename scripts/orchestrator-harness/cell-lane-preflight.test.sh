@@ -868,5 +868,43 @@ bash -n "$T_stub/bin/pi" 2>/dev/null && ok "A38 generated pi stub passes bash -n
 grep -Fq '`pi`' "$T_stub/bin/pi" && ok "A38 generated pi stub preserves literal \`pi\`" || bad "A38 generated pi stub lost literal \`pi\`"
 [ "$(_clp_shq "a'b")" = "'a'\''b'" ] && ok "A38 _clp_shq escapes single quotes cleanly" || bad "A38 _clp_shq failed: $(_clp_shq "a'b")"
 
+# A39 — --provider codex supports codex login status, refuses keys-unreadable and codex-missing
+A39="$WORK/a39-codex"; mkdir -p "$A39/bin" "$A39/empty-bin"
+cat > "$A39/bin/codex" <<'FCXPF'
+#!/usr/bin/env bash
+if [ "${1:-}" = "--version" ]; then echo "codex-cli 0.180.0"; exit 0; fi
+if [ "${1:-}" = "login" ] && [ "${2:-}" = "status" ]; then
+  [ "${CX_PF_AUTH:-0}" = "1" ] && exit 0 || exit 1
+fi
+if [ "${1:-}" = "exec" ]; then
+  printf '%s\n' "$@" > "${CX_PF_ARGV:?}"
+  echo "PF_OK_4f2c"
+  exit 0
+fi
+exit 1
+FCXPF
+chmod +x "$A39/bin/codex"
+A39_OUT="$(cd "$A39" && env -u CODEX_API_KEY -u PI_LANE_MODEL CELL_HOME="$A39" HOME="$A39" \
+  CODEX_BIN="$A39/bin/codex" CX_PF_AUTH=1 CX_PF_ARGV="$A39/argv" PATH="$A39/bin:/usr/bin:/bin" \
+  bash "$TARGET" --provider codex --bound 10 --attempts 1 2>/dev/null)"; A39_RC=$?
+[ "$A39_RC" -eq 0 ] && ok "A39a --provider codex passes via codex login status rc=0" || bad "A39a expected 0, got $A39_RC: $A39_OUT"
+assert_has "A39b emits model=codex/gpt-6.2-sol and key=codex-login" "model=codex/gpt-6.2-sol" "$A39_OUT"
+assert_has "A39c emits key=codex-login" "key=codex-login" "$A39_OUT"
+grep -qF 'read-only' "$A39/argv" && grep -qF 'gpt-6.2-sol' "$A39/argv" \
+  && ok "A39d codex exec token probe uses --sandbox read-only and default gpt-6.2-sol" \
+  || bad "A39d unexpected codex exec argv: $(cat "$A39/argv" 2>/dev/null)"
+
+A39B_OUT="$(cd "$A39" && env -u CODEX_API_KEY CELL_HOME="$A39" HOME="$A39" \
+  CODEX_BIN="$A39/bin/codex" CX_PF_AUTH=0 CX_PF_ARGV="$A39/argv2" PATH="$A39/bin:/usr/bin:/bin" \
+  bash "$TARGET" --provider codex --bound 10 --attempts 1 2>/dev/null)"; A39B_RC=$?
+[ "$A39B_RC" -eq 2 ] && ok "A39e logged-out codex refuses rc=2" || bad "A39e expected 2, got $A39B_RC: $A39B_OUT"
+assert_has "A39f logged-out codex emits why=keys-unreadable" "why=keys-unreadable" "$A39B_OUT"
+
+A39C_OUT="$(cd "$A39" && env -u CODEX_API_KEY CELL_HOME="$A39" HOME="$A39" \
+  CODEX_BIN="" PATH="/usr/bin:/bin" \
+  bash "$TARGET" --provider codex --bound 10 --attempts 1 2>/dev/null)"; A39C_RC=$?
+[ "$A39C_RC" -eq 2 ] && ok "A39g missing codex refuses rc=2" || bad "A39g expected 2, got $A39C_RC: $A39C_OUT"
+assert_has "A39h missing codex emits why=codex-missing" "why=codex-missing" "$A39C_OUT"
+
 printf '\ncell-lane-preflight: %d passed, %d failed\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]
