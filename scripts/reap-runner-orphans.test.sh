@@ -440,6 +440,93 @@ ck "$([ "$s5_bad" = 0 ] && echo 0 || echo 1)" \
    "nested slots: the INNER slot's live worker spares the root on all 32 hash seeds${s5_flipped:+ (FLIPPED on:$s5_flipped)}"
 
 # ═══════════════════════════════════════════════════════════════════════════════════════════════
+printf '\ninstaller: universal runner defaults and containment\n'
+INSTALLER="$HERE/install-runner-orphan-reaper.sh"
+TEMPLATES="$HERE/../templates/systemd"
+BASELINE=05-restart-and-memory-default.conf
+CONTAINMENT=20-orphan-containment.conf
+DEFAULT_TEMPLATE="$TEMPLATES/actions-runner-restart-memory-default.conf"
+CONTAINMENT_TEMPLATE="$TEMPLATES/actions-runner-dropin.conf"
+INSTALL_UNITS="$T/install-units"
+mkdir -p "$INSTALL_UNITS"
+RUNNER_UNITS=(
+    actions.runner.daniel-ospina-agent-infra.cell.service
+    actions.runner.daniel-ospina-tortoise.cell.service
+    actions.runner.premise-labs-gtm-suite.cell.service
+)
+OVERRIDES=(10-restart-and-memory.conf runner.conf restart-on-failure.conf)
+for unit in "${RUNNER_UNITS[@]}"; do
+    printf '[Service]\nUser=cmux\n' >"$INSTALL_UNITS/$unit"
+    mkdir -p "$INSTALL_UNITS/$unit.d"
+    for override in "${OVERRIDES[@]}"; do
+        printf '[Service]\nRestartSec=45s\n# %s\n' "$override" >"$T/$override"
+        cp "$T/$override" "$INSTALL_UNITS/$unit.d/$override"
+    done
+done
+
+cat >"$T/veto" <<'EOF'
+#!/usr/bin/env bash
+if [ "$#" -eq 3 ] && [ "$1" = "--unit-veto" ] &&
+    [ "${2##*/}" = "05-restart-and-memory-default.conf" ] &&
+    [ "$3" = "05-restart-and-memory-default.conf" ]; then
+    if [ "${REJECT_BASELINE:-0}" = "1" ]; then
+        printf 'fixture rejected the baseline\n' >&2
+        exit 1
+    fi
+fi
+exec bash "$REAL_GATE_POLICY" "$@"
+EOF
+
+run_installer() {
+    ELDATO_PLATFORM=Linux SYSTEMD_UNIT_DIR="$INSTALL_UNITS" SYSTEMCTL=true \
+        TEMPLATES_DIR="$TEMPLATES" GP_GUARD="$T/veto" \
+        REAL_GATE_POLICY="$HERE/orchestrator-harness/gate-policy.sh" \
+        bash "$INSTALLER" "$@"
+}
+
+rc=0
+OUT="$(REJECT_BASELINE=1 run_installer --apply-dropins 2>&1)" || rc=$?
+veto_rc=1
+case "$rc:$OUT" in
+    1:*"fixture rejected the baseline"*) veto_rc=0 ;;
+esac
+for unit in "${RUNNER_UNITS[@]}"; do
+    if [ -e "$INSTALL_UNITS/$unit.d/$BASELINE" ] || [ -e "$INSTALL_UNITS/$unit.d/$CONTAINMENT" ]; then
+        veto_rc=1
+    fi
+done
+ck "$veto_rc" "baseline unit veto refuses before writing either drop-in"
+
+rc=0
+run_installer --apply-dropins || rc=$?
+ck_rc 0 "$rc" "apply drop-ins across repositories"
+for unit in "${RUNNER_UNITS[@]}"; do
+    rc=0
+    cmp -s "$DEFAULT_TEMPLATE" "$INSTALL_UNITS/$unit.d/$BASELINE" &&
+        cmp -s "$CONTAINMENT_TEMPLATE" "$INSTALL_UNITS/$unit.d/$CONTAINMENT" || rc=$?
+    ck "$rc" "both drop-ins installed byte-for-byte for $unit"
+done
+
+keys() { sed -n 's/^\([[:alpha:]][[:alnum:]]*\)=.*/\1/p' "$1" | LC_ALL=C sort -u; }
+overlap="$(LC_ALL=C comm -12 <(keys "$DEFAULT_TEMPLATE") <(keys "$CONTAINMENT_TEMPLATE"))"
+first="$(printf '%s\n' "$BASELINE" "${OVERRIDES[@]}" "$CONTAINMENT" | LC_ALL=C sort | sed -n '1p')"
+rc=0
+[ -z "$overlap" ] && [ "$first" = "$BASELINE" ] || rc=$?
+ck "$rc" "baseline keys are disjoint from containment and baseline sorts before all overrides"
+
+rc=0
+run_installer --uninstall --remove-dropins || rc=$?
+ck_rc 0 "$rc" "uninstall with drop-in removal"
+rc=0
+for unit in "${RUNNER_UNITS[@]}"; do
+    ddir="$INSTALL_UNITS/$unit.d"
+    [ ! -e "$ddir/$BASELINE" ] && [ ! -e "$ddir/$CONTAINMENT" ] || rc=1
+    for override in "${OVERRIDES[@]}"; do
+        cmp -s "$T/$override" "$ddir/$override" || rc=1
+    done
+done
+ck "$rc" "uninstall removes both managed files and preserves operator drop-ins byte-for-byte"
+
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
 # ⛔ NEVER A VACUOUS PASS: a run in which no assertion executed reports success for nothing.
 if [ "$(( PASS + FAIL ))" -eq 0 ]; then

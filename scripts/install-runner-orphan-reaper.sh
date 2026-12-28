@@ -17,9 +17,10 @@
 # ── WHAT IT INSTALLS ─────────────────────────────────────────────────────────────────────────
 #   eldato-runner-orphans.service + .timer   the periodic `/proc` census + reap, every 5 minutes
 #   pi-runners.slice                        ONE CPU/memory ceiling for every runner unit
+#   05-restart-and-memory-default.conf        restart and memory defaults for each runner
 #   20-orphan-containment.conf               a DROP-IN on each `actions.runner.*.service`
 #
-# The three are one design and none is sufficient alone. The drop-in is the CONTAINMENT (it changes
+# The containment, slice, and reaper are one design and none is sufficient alone. The drop-in is the CONTAINMENT (it changes
 # what happens on the NEXT stop, so nothing leaks); the slice is the CEILING (so a leaked or live job
 # cannot starve the host or the peer `pi` lanes); the timer is the MOP (it collects what already
 # leaked before the containment was in force — and what still leaks through a path nobody finds).
@@ -34,6 +35,7 @@
 #     `Restart=`, `RestartSec=`, `MemoryMax=`   — `10-*` parity is `tortoise#15861`'s business.
 #   `10-tmpdir.conf` (owned by a box's bring-up where it exists) owns `Environment=TMPDIR=`.
 #   THIS file owns `Slice=`, `KillMode=`, `TimeoutStopSec=` and nothing else.
+# The `05-` baseline supplies defaults for restart and memory where operators have no overrides.
 # So `20-` is lexically later and wins for its three keys, and it CANNOT silently override a `10-*`
 # policy because it declares no key a `10-*` file declares. Merging the two would create exactly one
 # artifact that owns both sets — and then the next writer of either cannot change one without
@@ -85,7 +87,7 @@
 #   * a `--runner-user` the reaper cannot act for: if a LIVE `Runner.Worker`/`Runner.Listener` runs as
 #     a different uid, a reaper running as this one answers EPERM every five minutes;
 #   * a rendered unit/service/plist carrying a GATE-BYPASS environment entry — `gate-policy.sh
-#     --unit-veto` is run on the service, the timer AND the drop-in before anything is written
+#     --unit-veto` is run on the service, timer, and both drop-ins before anything is installed
 #     (agent-infra#4002: a scheduled job that hands the hatch to every process it spawns defeats
 #     #2319/#623 for ever and no spawned lane can un-inherit it). A veto (rc 1) OR an ungradable
 #     (rc 2) is a refusal — an ungraded artifact is not a clean one;
@@ -296,6 +298,8 @@ fi
 UNIT_NAME="eldato-runner-orphans"
 SLICE_NAME="pi-runners"
 DROPIN_NAME="20-orphan-containment.conf"
+BASELINE_NAME="05-restart-and-memory-default.conf"
+DROPIN_NAMES=("$BASELINE_NAME" "$DROPIN_NAME")
 MODE="install"
 DRY_RUN=0
 REPORT_ONLY=0
@@ -1016,60 +1020,49 @@ warn_shadowing_dropins() {
     return 0
 }
 
-install_one_dropin() { # install_one_dropin <unit> <scratch-dir>
-    local u="$1" tmpd="$2" ddir="" dest="" changed=0
-    ddir="$UNIT_DIR/$u.d"
-    dest="$ddir/$DROPIN_NAME"
-    vet_unit "$tmpd/$DROPIN_NAME" "$DROPIN_NAME" || return 1
-    if [ -f "$dest" ] && cmp -s "$tmpd/$DROPIN_NAME" "$dest"; then
+stage_dropins() {
+    local tmpd="$1" name="" baseline="$TEMPLATES_DIR/actions-runner-restart-memory-default.conf"
+    if [ -z "$TEMPLATES_DIR" ] || [ ! -f "$baseline" ] || [ ! -r "$baseline" ]; then
+        err "REFUSING: cannot read actions-runner-restart-memory-default.conf in ${TEMPLATES_DIR:-<unset>}"
+        return 1
+    fi
+    cat "$baseline" >"$tmpd/$BASELINE_NAME" || return 1
+    dropin_bytes >"$tmpd/$DROPIN_NAME" || return 1
+    for name in "${DROPIN_NAMES[@]}"; do
+        vet_unit "$tmpd/$name" "$name" || return 1
+    done
+}
+
+install_one_dropin() { # install_one_dropin <unit> <scratch-dir> <name>
+    local u="$1" tmpd="$2" name="$3" ddir="$UNIT_DIR/$1.d" dest=""
+    dest="$ddir/$name"
+    if [ -f "$dest" ] && cmp -s "$tmpd/$name" "$dest"; then
         log_line "  drop-in: $dest (unchanged)"
-        warn_shadowing_dropins "$u"
         return 0
     fi
     as_root mkdir -p "$ddir" 2>/dev/null || { err "cannot create $ddir (target=$TARGET)"; return 1; }
-    as_root install -m 0644 "$tmpd/$DROPIN_NAME" "$dest" || { err "cannot write $dest (target=$TARGET)"; return 1; }
-    changed=1
-    log_line "  drop-in: $dest (written, changed=$changed)"
-    if [ "$DROPIN_EMBEDDED" = "1" ]; then
-        err "NOTE: the EMBEDDED copy of $DROPIN_NAME was used — no template tree was found under"
-        err "      ${TEMPLATES_DIR:-<unset>}. The template is the source of truth; diff it before trusting"
-        err "      this box's containment to match the repo."
-    fi
-    warn_shadowing_dropins "$u"
-    return 0
+    as_root install -m 0644 "$tmpd/$name" "$dest" || { err "cannot write $dest (target=$TARGET)"; return 1; }
+    log_line "  drop-in: $dest (written, changed=1)"
 }
 
-# apply_dropins <require:0|1>
-#   require=1 — the STANDALONE `--apply-dropins` verb: an empty population is a FAILURE (the operator
-#               asked for containment and nothing got any).
-#   require=0 — the `--install` path: an empty population is a loud WARNING and the reaper half still
-#               installs, because a fresh box has no runners yet and refusing would leave it with no
-#               reaper at all.
-apply_dropins() {
-    local require="$1" tmpd="" units="" u="" n=0 rc=0
-    units="$(collect_runner_units)"
+apply_dropins() { # apply_dropins <require:0|1> <scratch-dir> [unit]
+    local require="$1" tmpd="$2" units="" u="" name="" rc=0
+    units="${3:-$(collect_runner_units)}"
     if [ -z "$units" ]; then
-        err "NOTE: no actions.runner.*.service in $UNIT_DIR — there is no runner unit to hold the"
-        err "      containment drop-in, so CONTAINMENT IS NOT INSTALLED on this box (the reaper half"
-        err "      still is). Re-run --apply-dropins once a runner exists."
+        err "NOTE: no actions.runner.*.service in $UNIT_DIR. Re-run --apply-dropins once a runner exists."
         [ "$require" = "1" ] && return 1
         return 0
     fi
-    tmpd="$(mktemp -d "${TMPDIR:-/tmp}/runner-orphans-dropin.XXXXXX")" || { err "cannot create a temp dir"; return 1; }
-    dropin_bytes >"$tmpd/$DROPIN_NAME"
     while IFS= read -r u; do
-        [ -n "$u" ] || continue
-        n=$((n + 1))
-        install_one_dropin "$u" "$tmpd" || rc=1
+        for name in "${DROPIN_NAMES[@]}"; do
+            install_one_dropin "$u" "$tmpd" "$name" || rc=1
+        done
+        warn_shadowing_dropins "$u"
     done <<<"$units"
-    rm -rf "$tmpd"
-    if [ "$n" -le 0 ]; then
-        err "REFUSING to report success: the runner-unit list was EMPTY after a non-empty scan (a glob"
-        err "that matched nothing would otherwise pass by not running)"
-        return 1
+    if [ "$DROPIN_EMBEDDED" = "1" ]; then
+        log_line "  note: $DROPIN_NAME was sourced from the EMBEDDED copy"
     fi
-    [ "$rc" -eq 0 ] || return 1
-    return 0
+    return "$rc"
 }
 
 # ── the verbs ────────────────────────────────────────────────────────────────────────────
@@ -1203,10 +1196,9 @@ do_install() {
     render "$src_svc" "$tmpd/$UNIT_NAME.service" || { rm -rf "$tmpd"; return 1; }
     render "$src_tim" "$tmpd/$UNIT_NAME.timer" || { rm -rf "$tmpd"; return 1; }
     render "$src_slice" "$tmpd/$SLICE_NAME.slice" || { rm -rf "$tmpd"; return 1; }
-    dropin_bytes >"$tmpd/$DROPIN_NAME"
+    stage_dropins "$tmpd" || { rm -rf "$tmpd"; return 1; }
     vet_unit "$tmpd/$UNIT_NAME.service" "$UNIT_NAME.service" || { rm -rf "$tmpd"; return 1; }
     vet_unit "$tmpd/$UNIT_NAME.timer" "$UNIT_NAME.timer" || { rm -rf "$tmpd"; return 1; }
-    vet_unit "$tmpd/$DROPIN_NAME" "$DROPIN_NAME" || { rm -rf "$tmpd"; return 1; }
 
     if [ "$DRY_RUN" = "1" ]; then
         ensure_state_dir || { rm -rf "$tmpd"; return 1; }
@@ -1220,6 +1212,7 @@ do_install() {
         log_line "--- $UNIT_NAME.service ---"; sed 's/^/  /' "$tmpd/$UNIT_NAME.service"
         log_line "--- $UNIT_NAME.timer ---"; sed 's/^/  /' "$tmpd/$UNIT_NAME.timer"
         log_line "--- $SLICE_NAME.slice ---"; sed 's/^/  /' "$tmpd/$SLICE_NAME.slice"
+        log_line "--- $BASELINE_NAME ---"; sed 's/^/  /' "$tmpd/$BASELINE_NAME"
         if [ "$DROPIN_EMBEDDED" = "1" ]; then
             log_line "--- $DROPIN_NAME (EMBEDDED copy: no template tree) ---"
         else
@@ -1250,6 +1243,7 @@ do_install() {
         && as_root install -m 0644 "$tmpd/$UNIT_NAME.timer" "$UNIT_DIR/$UNIT_NAME.timer" \
         && as_root install -m 0644 "$tmpd/$SLICE_NAME.slice" "$UNIT_DIR/$SLICE_NAME.slice" \
         || { err "install failed writing $UNIT_DIR (target=$TARGET)"; rm -rf "$tmpd"; return 1; }
+    apply_dropins 0 "$tmpd" || { rm -rf "$tmpd"; return 1; }
     rm -rf "$tmpd"
 
     $SYSCTL daemon-reload >/dev/null 2>&1 || { err "$SYSCTL daemon-reload failed — the units are on disk but not seen by the manager"; return 1; }
@@ -1259,10 +1253,6 @@ do_install() {
     verify_installed_unit || return 1
     $SYSCTL enable --now "$UNIT_NAME.timer" || { err "could not enable/start $UNIT_NAME.timer — an installed timer that is not enabled never fires"; return 1; }
 
-    apply_dropins 0 || return 1
-    if [ "$DROPIN_EMBEDDED" = "1" ]; then
-        log_line "  note:   the drop-in was written from the EMBEDDED copy (no template tree under ${TEMPLATES_DIR:-<unset>})"
-    fi
     log_line "installed: target=$TARGET dir=$UNIT_DIR changed=$changed"
     log_line "  reaper: $REAPER"
     log_line "  python: $PYTHON"
@@ -1308,20 +1298,9 @@ do_apply_dropins() {
             return 1
         fi
     fi
-    if [ -z "$ONLY_UNIT" ]; then
-        apply_dropins 1 || rc=1
-        if [ "$DROPIN_EMBEDDED" = "1" ]; then
-            log_line "  note:   the drop-in was written from the EMBEDDED copy (no template tree under ${TEMPLATES_DIR:-<unset>})"
-        fi
-    else
-        tmpd="$(mktemp -d "${TMPDIR:-/tmp}/runner-orphans-dropin.XXXXXX")" || { err "cannot create a temp dir"; return 1; }
-        dropin_bytes >"$tmpd/$DROPIN_NAME"
-        install_one_dropin "$ONLY_UNIT" "$tmpd" || rc=1
-        if [ "$DROPIN_EMBEDDED" = "1" ]; then
-            log_line "  note:   the drop-in was written from the EMBEDDED copy (no template tree under ${TEMPLATES_DIR:-<unset>})"
-        fi
-        rm -rf "$tmpd"
-    fi
+    tmpd="$(mktemp -d "${TMPDIR:-/tmp}/runner-orphans-dropin.XXXXXX")" || { err "cannot create a temp dir"; return 1; }
+    stage_dropins "$tmpd" && apply_dropins 1 "$tmpd" "$ONLY_UNIT" || rc=1
+    rm -rf "$tmpd"
     if [ "$NO_RELOAD" = "1" ]; then
         log_line "  reload: SKIPPED (--no-reload) — nothing is in force until a daemon-reload runs"
         return "$rc"
@@ -1336,7 +1315,7 @@ do_apply_dropins() {
 }
 
 do_status() {
-    local rc=0 u="" cg="" under="" dropin="" ddir="" ctrls="" cpu_ctrl="" mem_ctrl="" swap_ok="" n=0
+    local rc=0 u="" cg="" under="" dropin="" ddir="" baseline="" ctrls="" cpu_ctrl="" mem_ctrl="" swap_ok="" n=0
     local en="" ac="" last_res="" last_st=""
     if [ "$PLATFORM" = "Darwin" ]; then
         log_line "platform=Darwin — these are LINUX systemd artifacts: NOT APPLICABLE here."
@@ -1355,6 +1334,13 @@ do_status() {
         ddir="$UNIT_DIR/$u.service.d"
         dropin="absent"
         [ -f "$ddir/$DROPIN_NAME" ] && dropin="present"
+        baseline="absent"
+        if [ -f "$ddir/$BASELINE_NAME" ]; then
+            baseline="present"
+        else
+            err "$BASELINE_NAME is MISSING for $u — run --apply-dropins"
+            rc=1
+        fi
         case "$cg" in
             *"$SLICE_NAME.slice"*) under="in-slice" ;;
             '') under="unreadable" ;;
@@ -1362,16 +1348,16 @@ do_status() {
         esac
         case "$under" in
             in-slice)
-                log_line "  $u  cgroup=${cg:-<none>}  slice=OK  drop-in=$dropin"
+                log_line "  $u  cgroup=${cg:-<none>}  slice=OK  drop-in=$dropin $BASELINE_NAME=$baseline"
                 [ "$dropin" = "present" ] || { err "the drop-in is MISSING for $u — the containment is NOT installed for it; run --apply-dropins"; rc=1; } ;;
             OUTSIDE-SLICE)
-                log_line "  $u  cgroup=$cg  slice=PENDING-RESTART  drop-in=$dropin"
+                log_line "  $u  cgroup=$cg  slice=PENDING-RESTART  drop-in=$dropin $BASELINE_NAME=$baseline"
                 err "  PENDING-RESTART: $u runs OUTSIDE $SLICE_NAME.slice. The drop-in may well be installed —"
                 err "  it takes effect only when the unit is (re)started, and this unit has not been since."
                 err "  CONTAINMENT IS NOT IN FORCE for it. Run: systemctl restart $u"
                 rc=1 ;;
             *)
-                log_line "  $u  cgroup=<unreadable>  slice=UNKNOWN  drop-in=$dropin"
+                log_line "  $u  cgroup=<unreadable>  slice=UNKNOWN  drop-in=$dropin $BASELINE_NAME=$baseline"
                 err "  $u's cgroup could not be read — an unreadable answer is not a clean one"
                 rc=1 ;;
         esac
@@ -1432,7 +1418,7 @@ do_status() {
 }
 
 do_uninstall() {
-    local removed=0 u="" ddir="" n=0
+    local removed=0 u="" ddir="" name="" n=0
     if [ "$PLATFORM" = "Darwin" ]; then
         log_line "platform=Darwin — nothing to remove here (these artifacts are LINUX-only)."
         return 0
@@ -1442,25 +1428,24 @@ do_uninstall() {
     $SYSCTL disable --now "$UNIT_NAME.service" >/dev/null 2>&1 || true
     as_root rm -f "$UNIT_DIR/$UNIT_NAME.service" "$UNIT_DIR/$UNIT_NAME.timer" "$UNIT_DIR/$SLICE_NAME.slice" \
         || { err "cannot remove the unit files from $UNIT_DIR (target=$TARGET)"; return 1; }
-    # ⛔ ONLY OUR OWN DROP-IN, NEVER a `10-*` FILE AND NEVER ANOTHER DROP-IN. This installer owns
-    # exactly `20-orphan-containment.conf` in that directory; the `10-*` files belong to other
-    # installers (the disjoint-key contract) and removing them here would silently revert someone
-    # else's policy on an `--uninstall` the operator aimed at THIS fix.
+    # Remove only the two files owned by this installer.
     if [ "$REMOVE_DROPINS" = "1" ]; then
         for u in "$UNIT_DIR"/actions.runner.*.service; do
             [ -f "$u" ] || continue
             n=$((n + 1))
             ddir="$UNIT_DIR/${u##*/}.d"
-            [ -f "$ddir/$DROPIN_NAME" ] || continue
-            as_root rm -f "$ddir/$DROPIN_NAME" || { err "cannot remove $ddir/$DROPIN_NAME (target=$TARGET)"; return 1; }
+            for name in "${DROPIN_NAMES[@]}"; do
+                [ -e "$ddir/$name" ] || [ -L "$ddir/$name" ] || continue
+                as_root rm -f "$ddir/$name" || { err "cannot remove $ddir/$name (target=$TARGET)"; return 1; }
+                log_line "  drop-in: removed $ddir/$name"
+            done
             as_root rmdir --ignore-fail-on-non-empty "$ddir" 2>/dev/null || true
-            log_line "  drop-in: removed $ddir/$DROPIN_NAME"
         done
         if [ "$n" -le 0 ]; then
             err "NOTE: no actions.runner.*.service found — nothing to remove a drop-in FROM"
         fi
     else
-        log_line "  drop-in: LEFT IN PLACE ($DROPIN_NAME) — pass --remove-dropins to remove it."
+        log_line "  drop-in: LEFT IN PLACE ($BASELINE_NAME and $DROPIN_NAME) — pass --remove-dropins to remove them."
         log_line "           ⛔ It stays installed on purpose: the containment is the half that stops the"
         log_line "           NEXT leak, and removing the reaper while leaving every live runner leaking would"
         log_line "           be the worse state. --remove-dropins reverts both halves."
