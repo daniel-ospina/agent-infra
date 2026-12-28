@@ -1,0 +1,879 @@
+#!/usr/bin/env python3
+"""Synthetic end-to-end acceptance tests for owner_question_watch.py (#4994).
+
+Acceptance case (2), shared with #4983 / #4993 (zero real alerts/pins to Daniel,
+no private repository names/URLs/VM ids, #4952 zero-peer-link preserved):
+
+  1. A cloud question opens on `pi-cell-3` (`t3_thread_id="mcp:synthetic-lane-1"`,
+     repo, issue_ref, pr_number) in the shared canonical receipt store.
+  2. Repeated outbound-only Mac `poll` ticks yield ONE deduplicated self-contained
+     Mac question entry (call count = 1, not N).
+  3. Outbound `reply` routes via
+     `cmux vm exec <vm-id> -- t3 thread send mcp:synthetic-lane-1 <msg>`, records
+     `reply_delivered_at` / `reply_delivery_target`; a second call is idempotent
+     (`already_delivered`, zero duplicate `t3 thread send`).
+  4. Two OPEN questions on the same `(origin_host, t3_thread_id)`: answering the
+     first keeps BOTH Mac and origin pinned; answering the second (last open)
+     clears/unpins cleanly.
+  5. Offline/unreadable remote or failed `cmux vm exec` fails closed: zero bogus
+     unpins, zero false `reply_delivered_at`, reply stays retryable.
+  6. Pre-existing local rollout receipts remain protected (never wiped/duplicated).
+  7. Zero inbound listeners or cell->Mac peer links required.
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import os
+import stat
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+REPO = Path(__file__).resolve().parents[1]
+WATCH_PY = REPO / "tools" / "fleet" / "owner_question_watch.py"
+QT_PY = REPO / "mcp-servers" / "orchestrator" / "question_triage.py"
+
+
+def _load_watch():
+    spec = importlib.util.spec_from_file_location("owner_question_watch_under_test", WATCH_PY)
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+watch = _load_watch()
+qt = watch.load_question_triage(str(QT_PY))
+
+
+@pytest.fixture(autouse=True)
+def _isolate(monkeypatch, tmp_path):
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("CELL_HOME", str(home))
+    monkeypatch.setenv("GIT_ALLOW_PROTOCOL", "file")
+    for var in (
+        "ORCH_QUESTION_RECEIPT_REMOTE", "ORCH_QUESTION_RECEIPT_DIR",
+        "ORCH_QUESTION_RECEIPT_HOST", "ORCH_HOST_NAME",
+        "OWNER_QUESTION_WATCH_T3_THREAD_ID", "OWNER_QUESTION_WATCH_T3_BIN",
+        "OWNER_QUESTION_WATCH_CMUX", "OWNER_QUESTION_WATCH_ORIGIN_UNPIN_CMD",
+        "CMUX_BIN", "CAP_CMUX_BIN", "T3_BIN", "T3_MCP_URL", "T3_MCP_BEARER_TOKEN",
+        "T3CODE_THREAD_ID", "T3_THREAD_ID",
+    ):
+        monkeypatch.delenv(var, raising=False)
+    return home
+
+
+def _bare_remote(tmp_path):
+    remote = tmp_path / "owner-question-receipts.git"
+    subprocess.run(["git", "init", "--bare", "-q", str(remote)], check=True)
+    return remote
+
+
+def _brief(title="Pick the rollout order"):
+    return {
+        "title": title,
+        "gate_type": "decision",
+        "context": "Two rollout orders are viable for the next release.",
+        "options": [
+            {"label": "Option 1: canary first",
+             "description": "Roll out to one cell first",
+             "analysis": "Bounds blast radius; slower rollout."},
+            {"label": "Option 2: all cells first",
+             "description": "Roll out everywhere at once",
+             "analysis": "Fast rollout; wider blast radius."},
+        ],
+        "research_and_contradiction_check": (
+            "No prior rollout decision applies; checked the recorded decisions and found none."
+        ),
+        "recommendation": "Option 1, because it bounds blast radius.",
+        "why_human": "Choosing rollout risk is an owner policy call.",
+    }
+
+
+def _open_cloud_question(remote, tmp_path, *, rid="oq-synthetic-1", host="pi-cell-3",
+                         thread="mcp:synthetic-lane-1", repo="org/app",
+                         issue_ref="org/app#42", pr_number=77, title="Pick the rollout order",
+                         state="OPEN"):
+    store = qt.ReceiptStore(root=str(tmp_path / f"cache-{host}-{rid}"),
+                            remote=str(remote), host=host)
+    rec = store.create({
+        "receipt_id": rid,
+        "origin_host": host,
+        "origin_thread_id": thread,
+        "t3_thread_id": thread,
+        "repo": repo,
+        "issue_ref": issue_ref,
+        "pr_number": pr_number,
+        "lane_id": "lane-synthetic-1",
+        "human_gate": True,
+        "brief_submitted": True,
+        "question": title,
+        "context_summary": "Two rollout orders are viable for the next release.",
+    })
+    brief = _brief(title)
+    rec.update({
+        "human_gate": True,
+        "brief_submitted": True,
+        "gate_type": "decision",
+        "brief": brief,
+        "brief_text": qt.format_brief(brief, receipt_id=rid),
+        "reminder_text": qt.reminder_text(brief, receipt_id=rid),
+        "route": "TORTOISE_LIGHT",
+        "required_workflow": "TORTOISE_LIGHT",
+    })
+    saved = store.save(rec)
+    assert saved.get("persisted_remotely") is True, saved
+    if state != "OPEN":
+        tr = store.transition(rid, state, "test setup")
+        assert tr.get("updated") is True, tr
+    return store
+
+
+class FakeNotifier:
+    def __init__(self, mac_thread_id="mcp:mac-inbox"):
+        self.mac_thread_id = mac_thread_id
+        self.calls = 0
+        self.surfaces = []
+        self.pins = []
+        self.unpins = []
+
+    def surface(self, receipt, message, *, group_key="", mac_thread_id=""):
+        self.calls += 1
+        self.surfaces.append({
+            "receipt_id": receipt.get("receipt_id"),
+            "group_key": group_key,
+            "message": message,
+            "mac_thread_id": mac_thread_id or self.mac_thread_id,
+        })
+        return {
+            "ok": True, "surfaced": True,
+            "entry_id": "mac-entry-%s" % receipt.get("receipt_id"),
+            "mac_thread_id": mac_thread_id or self.mac_thread_id,
+            "native_action_required": None, "error": None,
+        }
+
+    def pin_group(self, group, entry):
+        self.pins.append(group.get("group_key") or group.get("t3_thread_id") or "")
+        return {"ok": True, "mac_thread_id": group.get("mac_thread_id") or self.mac_thread_id}
+
+    def unpin_group(self, group, entry):
+        self.unpins.append(entry.get("receipt_id"))
+        return {"ok": True, "mac_thread_id": group.get("mac_thread_id") or self.mac_thread_id}
+
+
+def _mac_watcher(remote, tmp_path, notifier, *, host="macbook", state_file=None,
+                 cmux_bin=None, env=None):
+    receipt_dir = tmp_path / "mac-cache"
+    store = qt.ReceiptStore(root=str(receipt_dir), remote=str(remote), host=host)
+    state_file = state_file or (tmp_path / "owner-question-watch.json")
+    watcher = watch.OwnerQuestionWatcher(
+        store=store, qt=qt, state_file=str(state_file), host=host,
+        notifier=notifier, cmux_bin=cmux_bin, env=env or dict(os.environ))
+    return watcher, store, Path(state_file)
+
+
+def _make_stubs(tmp_path):
+    bindir = tmp_path / "stub-bin"
+    bindir.mkdir(exist_ok=True)
+    t3_log = tmp_path / "t3-calls.jsonl"
+    cmux_log = tmp_path / "cmux-calls.jsonl"
+    t3 = bindir / "t3"
+    t3.write_text(
+        "#!/usr/bin/env python3\n"
+        "import json, os, sys\n"
+        "with open(os.environ['T3_LOG'], 'a', encoding='utf-8') as fh:\n"
+        "    fh.write(json.dumps({'argv': sys.argv[1:]}) + '\\n')\n"
+        "sys.exit(0)\n"
+    )
+    t3.chmod(0o755)
+    cmux = bindir / "cmux"
+    cmux.write_text(
+        "#!/usr/bin/env bash\n"
+        "printf '%s\\n' \"$*\" >> \"${CMUX_LOG:?}\"\n"
+        "if [ \"${1:-}\" = \"vm\" ] && [ \"${2:-}\" = \"list\" ]; then\n"
+        "  if [ \"${3:-}\" = \"--json\" ]; then\n"
+        "    printf '{\"vms\":[{\"id\":\"vm-cell-3\",\"displayName\":\"pi-cell-3\",\"status\":\"running\"}]}\\n'\n"
+        "  else\n"
+        "    printf 'NAME\\tLABEL\\tSTATE\\nvm-cell-3\\tpi-cell-3\\trunning\\n'\n"
+        "  fi\n"
+        "  exit 0\n"
+        "fi\n"
+        "if [ \"${1:-}\" = \"vm\" ] && [ \"${2:-}\" = \"exec\" ]; then\n"
+        "  if [ \"${CMUX_FAIL_EXEC:-0}\" = \"1\" ]; then exit 1; fi\n"
+        "  if [ \"${CMUX_UNREACHABLE:-0}\" = \"1\" ]; then exit 255; fi\n"
+        "  shift 4\n"
+        "  exec \"$@\"\n"
+        "fi\n"
+        "exit 1\n"
+    )
+    cmux.chmod(0o755)
+    return bindir, t3, cmux, t3_log, cmux_log
+
+
+# ── 1/2/6: dedup + self-contained entry + local rollout protection ───────────────────────────
+
+def test_poll_surfaces_foreign_open_once_self_contained_and_protects_local(tmp_path):
+    remote = _bare_remote(tmp_path)
+    _open_cloud_question(remote, tmp_path, rid="oq-synthetic-1")
+
+    # Pre-existing local rollout receipt (origin_host == mac) and a pre-seeded state entry.
+    local_store = qt.ReceiptStore(root=str(tmp_path / "mac-cache"), remote=str(remote), host="macbook")
+    local_rec = local_store.create({
+        "receipt_id": "oq-local-rollout-1",
+        "origin_host": "macbook",
+        "origin_thread_id": "mcp:local-1",
+        "t3_thread_id": "mcp:local-1",
+        "repo": "org/app",
+        "issue_ref": "org/app#7",
+        "human_gate": True,
+        "brief_submitted": True,
+        "brief_text": "local rollout question",
+        "brief": {"title": "Local rollout question", "gate_type": "decision"},
+    })
+    assert local_rec.get("persisted_remotely") is True
+    local_file = tmp_path / "mac-cache" / "oq-local-rollout-1.json"
+    local_bytes_before = local_file.read_bytes()
+    state_file = tmp_path / "owner-question-watch.json"
+    state_file.write_text(json.dumps({
+        "version": 1,
+        "entries": {"preexisting-unrelated": {"status": "kept", "note": "do not wipe"}},
+        "groups": {"preexisting-group": {"mac_pinned": True}},
+    }))
+
+    notifier = FakeNotifier()
+    watcher, _, _ = _mac_watcher(remote, tmp_path, notifier, state_file=str(state_file))
+
+    results = [watcher.poll() for _ in range(3)]
+    assert all(rc == 0 and out["ok"] is True for out, rc in results), results
+
+    # Deduplicated: exactly ONE Mac question entry across repeated polls.
+    assert notifier.calls == 1, notifier.surfaces
+    surfaced_once = sum(1 for out, _ in results if out["surfaced"] == ["oq-synthetic-1"])
+    assert surfaced_once == 1
+    assert sum(1 for out, _ in results if out["deduped"] == ["oq-synthetic-1"]) == 2
+
+    message = notifier.surfaces[0]["message"]
+    for needle in (
+        "Context", "Two rollout orders are viable for the next release.",
+        "Evidence", "No prior rollout decision applies",
+        "Option 1: canary first", "Bounds blast radius; slower rollout.",
+        "Option 2: all cells first", "Fast rollout; wider blast radius.",
+        "Recommendation", "Option 1, because it bounds blast radius.",
+        "Why your call", "Choosing rollout risk is an owner policy call.",
+        "Origin: pi-cell-3", "mcp:synthetic-lane-1",
+        "reply --receipt-id oq-synthetic-1",
+        "cmux vm exec <vm-id> -- t3 thread send mcp:synthetic-lane-1",
+    ):
+        assert needle in message, (needle, message)
+
+    state = json.loads(state_file.read_text())
+    entry = state["entries"]["oq-synthetic-1"]
+    assert entry["status"] == "active" and entry["surface_count"] == 1
+    assert entry["origin_host"] == "pi-cell-3"
+    assert entry["t3_thread_id"] == "mcp:synthetic-lane-1"
+    assert entry["repo"] == "org/app" and entry["issue_ref"] == "org/app#42"
+    assert entry["pr_number"] == 77
+    group = state["groups"]["pi-cell-3|mcp:synthetic-lane-1"]
+    assert group["mac_pinned"] is True and group["active_receipt_ids"] == ["oq-synthetic-1"]
+
+    # Protected: pre-existing local rollout receipt was never surfaced, wiped, or duplicated.
+    assert "oq-local-rollout-1" not in state["entries"]
+    assert local_file.read_bytes() == local_bytes_before
+    assert "oq-local-rollout-1" in results[0][0]["skipped_local"]
+    # Unrelated pre-existing watcher state survives untouched.
+    assert state["entries"]["preexisting-unrelated"] == {"status": "kept", "note": "do not wipe"}
+    assert state["groups"]["preexisting-group"] == {"mac_pinned": True}
+
+
+# ── 3/5: outbound positional idempotent reply + fail-closed failure ──────────────────────────
+
+def test_reply_outbound_positional_idempotent_and_fail_closed(tmp_path, monkeypatch):
+    remote = _bare_remote(tmp_path)
+    _open_cloud_question(remote, tmp_path, rid="oq-reply-1")
+    bindir, t3, cmux, t3_log, cmux_log = _make_stubs(tmp_path)
+    monkeypatch.setenv("PATH", str(bindir) + os.pathsep + os.environ["PATH"])
+    monkeypatch.setenv("T3_LOG", str(t3_log))
+    monkeypatch.setenv("CMUX_LOG", str(cmux_log))
+
+    notifier = FakeNotifier()
+    watcher, mac_store, state_file = _mac_watcher(remote, tmp_path, notifier, cmux_bin=str(cmux))
+    out, rc = watcher.poll()
+    assert rc == 0 and out["surfaced"] == ["oq-reply-1"]
+
+    out, rc = watcher.reply("oq-reply-1", "Option 1: canary first")
+    assert rc == 0 and out["ok"] is True and out["delivered"] is True, out
+    assert out["transitioned_to"] == "ANSWERED"
+
+    cmux_lines = cmux_log.read_text().splitlines()
+    assert any(
+        line == "vm exec vm-cell-3 -- t3 thread send mcp:synthetic-lane-1 Option 1: canary first"
+        for line in cmux_lines
+    ), cmux_lines
+    t3_calls = [json.loads(l) for l in t3_log.read_text().splitlines() if l.strip()]
+    sends = [c for c in t3_calls if c["argv"][:2] == ["thread", "send"]]
+    assert sends == [{"argv": ["thread", "send", "mcp:synthetic-lane-1", "Option 1: canary first"]}]
+
+    canon = mac_store.lookup("oq-reply-1")
+    assert canon["found"] is True and canon["authoritative"] is True
+    rec = canon["receipt"]
+    assert rec["state"] == "ANSWERED"
+    assert rec.get("reply_delivered_at")
+    assert rec.get("reply_delivery_target") == "pi-cell-3:mcp:synthetic-lane-1"
+    state = json.loads(state_file.read_text())
+    assert state["entries"]["oq-reply-1"]["status"] == "cleared"
+    assert state["groups"]["pi-cell-3|mcp:synthetic-lane-1"]["mac_pinned"] is False
+
+    # Second reply is idempotent: no duplicate `t3 thread send`, no state change.
+    before_cmux = len(cmux_log.read_text().splitlines())
+    before_t3 = len(t3_log.read_text().splitlines())
+    out2, rc2 = watcher.reply("oq-reply-1", "Option 1: canary first")
+    assert rc2 == 0 and out2["status"] == "already_delivered" and out2["already_delivered"] is True
+    assert len(cmux_log.read_text().splitlines()) == before_cmux
+    assert len(t3_log.read_text().splitlines()) == before_t3
+
+    # Failed cmux exec: fails closed, no delivery marker, no transition, retryable.
+    _open_cloud_question(remote, tmp_path, rid="oq-reply-fail", title="Second decision")
+    out, rc = watcher.poll()
+    assert rc == 0 and "oq-reply-fail" in out["surfaced"]
+    monkeypatch.setenv("CMUX_FAIL_EXEC", "1")
+    before_t3 = len(t3_log.read_text().splitlines())
+    fail, frc = watcher.reply("oq-reply-fail", "retry me later")
+    assert frc != 0 and fail["ok"] is False and fail["sent"] is False
+    assert fail["status"] == "send-failed" and fail.get("retryable") is True
+    # Stub cmux failed BEFORE exec -> t3 never invoked.
+    assert len(t3_log.read_text().splitlines()) == before_t3
+    rec_fail = mac_store.lookup("oq-reply-fail")["receipt"]
+    assert rec_fail["state"] == "OPEN" and not rec_fail.get("reply_delivered_at")
+    assert rec_fail.get("reply_delivery_target") in (None, "")
+
+    # Retry succeeds once the transport recovers.
+    monkeypatch.delenv("CMUX_FAIL_EXEC")
+    ok, rc3 = watcher.reply("oq-reply-fail", "retry me later")
+    assert rc3 == 0 and ok["delivered"] is True and ok["status"] == "delivered"
+    rec_ok = mac_store.lookup("oq-reply-fail")["receipt"]
+    assert rec_ok["state"] == "ANSWERED" and rec_ok.get("reply_delivered_at")
+    assert rec_ok["reply_delivery_target"] == "pi-cell-3:mcp:synthetic-lane-1"
+
+
+# ── 4: last-open guard on two questions sharing one origin thread ────────────────────────────
+
+def test_last_open_guard_keeps_both_pinned_until_last_question_closes(tmp_path, monkeypatch):
+    remote = _bare_remote(tmp_path)
+    _open_cloud_question(remote, tmp_path, rid="oq-pair-1", title="First paired decision")
+    _open_cloud_question(remote, tmp_path, rid="oq-pair-2", title="Second paired decision")
+    bindir, t3, cmux, t3_log, cmux_log = _make_stubs(tmp_path)
+    monkeypatch.setenv("PATH", str(bindir) + os.pathsep + os.environ.get("PATH", ""))
+    monkeypatch.setenv("T3_LOG", str(t3_log))
+    monkeypatch.setenv("CMUX_LOG", str(cmux_log))
+    hook_marker = tmp_path / "origin-unpin-hook-ran"
+    monkeypatch.setenv("OWNER_QUESTION_WATCH_ORIGIN_UNPIN_CMD",
+                       json.dumps(["touch", str(hook_marker)]))
+    env = dict(os.environ)
+    notifier = FakeNotifier()
+    watcher, mac_store, state_file = _mac_watcher(
+        remote, tmp_path, notifier, cmux_bin=str(cmux), env=env)
+    out, rc = watcher.poll()
+    assert rc == 0 and sorted(out["surfaced"]) == ["oq-pair-1", "oq-pair-2"]
+    assert notifier.calls == 2 and len(notifier.pins) == 1  # one pinned Mac group
+
+    # Answer the first: BOTH Mac and origin stay pinned (shared last-open guard abstains).
+    r1, rc1 = watcher.reply("oq-pair-1", "answer one")
+    assert rc1 == 0 and r1["transitioned_to"] == "ANSWERED"
+    assert notifier.unpins == []
+    assert not hook_marker.exists(), "origin unpin hook must not run while another gate is open"
+    state = json.loads(state_file.read_text())
+    group = state["groups"]["pi-cell-3|mcp:synthetic-lane-1"]
+    assert group["mac_pinned"] is True
+    assert group["active_receipt_ids"] == ["oq-pair-2"]
+    assert group["origin_unpin_status"] == "kept-pinned"
+    assert state["entries"]["oq-pair-1"]["status"] == "cleared"
+    assert state["entries"]["oq-pair-2"]["status"] == "active"
+
+    # Origin side shared guard agrees: target 1 still has a non-terminal peer on the thread.
+    origin_store = qt.ReceiptStore(root=str(tmp_path / "origin-verify-cache"),
+                                   remote=str(remote), host="pi-cell-3")
+    rec1 = origin_store.lookup("oq-pair-1")["receipt"]
+    guard1 = origin_store.last_open_guard(rec1, thread_id="mcp:synthetic-lane-1")
+    assert guard1["allowed"] is False and guard1["reason"] == "non-terminal-peer"
+    assert guard1.get("remaining") == ["oq-pair-2"]
+
+    # Answer the second (last open): Mac unpins and origin unpin is unblocked/attempted cleanly.
+    r2, rc2 = watcher.reply("oq-pair-2", "answer two")
+    assert rc2 == 0 and r2["transitioned_to"] == "ANSWERED"
+    assert notifier.unpins == ["oq-pair-2"]
+    assert hook_marker.exists(), "origin unpin hook should run on last-open close"
+    state = json.loads(state_file.read_text())
+    group = state["groups"]["pi-cell-3|mcp:synthetic-lane-1"]
+    assert group["mac_pinned"] is False and group["active_receipt_ids"] == []
+    assert group["origin_unpin_status"] == "unpinned"
+    assert state["entries"]["oq-pair-2"]["status"] == "cleared"
+
+    guard2 = origin_store.last_open_guard(rec1, thread_id="mcp:synthetic-lane-1")
+    assert guard2["allowed"] is True and guard2["reason"] == "last-open-confirmed"
+
+
+# ── 5: offline/unreadable remote abstains loudly and preserves state ─────────────────────────
+
+def test_unmeasured_remote_abstains_preserving_state_with_no_alerts(tmp_path, monkeypatch):
+    remote = _bare_remote(tmp_path)
+    _open_cloud_question(remote, tmp_path, rid="oq-offline-1")
+    notifier = FakeNotifier()
+    watcher, _, state_file = _mac_watcher(remote, tmp_path, notifier)
+    out, rc = watcher.poll()
+    assert rc == 0 and out["surfaced"] == ["oq-offline-1"]
+    state_before = json.loads(state_file.read_text())
+    calls_before = notifier.calls
+
+    offline = tmp_path / "missing-remote.git"
+    offline_watcher, offline_store, _ = _mac_watcher(
+        offline, tmp_path, notifier, state_file=str(state_file))
+    out, rc = offline_watcher.poll()
+    assert rc == 3 and out["abstained"] is True and out["ok"] is False, out
+    assert out["surfaced"] == [] and out["unpins"] == [] and out["cleared"] == []
+    assert notifier.calls == calls_before  # no duplicate alert while unmeasured
+    state_after = json.loads(state_file.read_text())
+    assert state_after["entries"] == state_before["entries"]
+    assert state_after["groups"] == state_before["groups"]
+    assert state_after["last_poll"]["status"] == "abstained"
+
+    # Reply against an unreadable store fails closed before any send.
+    bindir, t3, cmux, t3_log, cmux_log = _make_stubs(tmp_path)
+    offline_watcher.cmux_bin = str(cmux)
+    monkeypatch.setenv("PATH", str(bindir) + os.pathsep + os.environ.get("PATH", ""))
+    monkeypatch.setenv("T3_LOG", str(t3_log))
+    monkeypatch.setenv("CMUX_LOG", str(cmux_log))
+    rep, rrc = offline_watcher.reply("oq-offline-1", "reply while offline")
+    assert rrc == 3 and rep["abstained"] is True and rep["sent"] is False
+    assert not cmux_log.exists() or cmux_log.read_text().strip() == ""
+
+
+# ── 5: CLI end-to-end with synthetic t3/cmux stubs ────────────────────────────────────────────
+
+def test_cli_poll_and_reply_with_synthetic_t3_cmux_stubs(tmp_path):
+    remote = _bare_remote(tmp_path)
+    _open_cloud_question(remote, tmp_path, rid="oq-cli-1")
+    bindir, t3, cmux, t3_log, cmux_log = _make_stubs(tmp_path)
+    home = tmp_path / "cli-home"
+    home.mkdir()
+    state_file = tmp_path / "cli-watch-state.json"
+    env = dict(os.environ)
+    env.update({
+        "PATH": str(bindir) + os.pathsep + env.get("PATH", ""),
+        "HOME": str(home),
+        "CELL_HOME": str(home),
+        "ORCH_QUESTION_RECEIPT_REMOTE": str(remote),
+        "ORCH_QUESTION_RECEIPT_DIR": str(tmp_path / "cli-mac-cache"),
+        "ORCH_QUESTION_RECEIPT_HOST": "macbook",
+        "OWNER_QUESTION_WATCH_T3_THREAD_ID": "mcp:mac-inbox",
+        "T3_BIN": str(t3),
+        "OWNER_QUESTION_WATCH_CMUX": str(cmux),
+        "T3_LOG": str(t3_log),
+        "CMUX_LOG": str(cmux_log),
+        "GIT_ALLOW_PROTOCOL": "file",
+    })
+    base = [sys.executable, str(WATCH_PY), "--state-file", str(state_file),
+            "--current-host", "macbook"]
+
+    p1 = subprocess.run(base + ["poll", "--json"], env=env, capture_output=True, text=True)
+    assert p1.returncode == 0, (p1.stdout, p1.stderr)
+    out1 = json.loads(p1.stdout)
+    assert out1["surfaced"] == ["oq-cli-1"]
+    t3_calls_1 = [json.loads(l) for l in t3_log.read_text().splitlines() if l.strip()]
+    assert len(t3_calls_1) == 1
+    assert t3_calls_1[0]["argv"][:3] == ["thread", "send", "mcp:mac-inbox"]
+    assert "Context" in t3_calls_1[0]["argv"][3]
+    assert stat.S_IMODE(state_file.stat().st_mode) == 0o600
+
+    # Repeated poll is deduplicated (still exactly one Mac T3 question entry).
+    p2 = subprocess.run(base + ["poll", "--json"], env=env, capture_output=True, text=True)
+    assert p2.returncode == 0
+    assert json.loads(p2.stdout)["surfaced"] == []
+    assert len(t3_log.read_text().splitlines()) == 1
+
+    # Outbound positional reply via cmux vm exec -> t3 thread send <tid> <message>.
+    r1 = subprocess.run(base + ["reply", "--receipt-id", "oq-cli-1",
+                                "--message", "Option 1: canary first", "--json"],
+                        env=env, capture_output=True, text=True)
+    assert r1.returncode == 0, (r1.stdout, r1.stderr)
+    r_out = json.loads(r1.stdout)
+    assert r_out["delivered"] is True and r_out["status"] == "delivered"
+    cmux_text = cmux_log.read_text()
+    assert "vm exec vm-cell-3 -- t3 thread send mcp:synthetic-lane-1 Option 1: canary first" in cmux_text
+    t3_after = [json.loads(l) for l in t3_log.read_text().splitlines() if l.strip()]
+    assert len(t3_after) == 2
+    assert t3_after[-1]["argv"] == ["thread", "send", "mcp:synthetic-lane-1", "Option 1: canary first"]
+
+    # Second reply is idempotent (no duplicate t3 send).
+    r2 = subprocess.run(base + ["reply", "--receipt-id", "oq-cli-1",
+                                "--message", "Option 1: canary first", "--json"],
+                        env=env, capture_output=True, text=True)
+    assert r2.returncode == 0
+    assert json.loads(r2.stdout)["status"] == "already_delivered"
+    assert len(t3_log.read_text().splitlines()) == 2
+
+    # Canonical store shows delivered marker + terminal state.
+    reader = qt.ReceiptStore(root=str(tmp_path / "reader-cache"), remote=str(remote), host="macbook")
+    canon = reader.lookup("oq-cli-1")["receipt"]
+    assert canon["state"] == "ANSWERED"
+    assert canon["reply_delivered_at"]
+    assert canon["reply_delivery_target"] == "pi-cell-3:mcp:synthetic-lane-1"
+
+
+# ── config: non-executing keys.env fallback ───────────────────────────────────────────────────
+
+def test_resolve_remote_reads_keys_env_without_executing(tmp_path, monkeypatch):
+    home = tmp_path / "home2"
+    (home / ".pi" / "agent").mkdir(parents=True)
+    pwned = tmp_path / "pwned"
+    (home / ".pi" / "agent" / "keys.env").write_text(
+        "# comment\n"
+        "export ORCH_QUESTION_RECEIPT_REMOTE=\"%s\"\n"
+        "EVIL=$(touch %s)\n" % (tmp_path / "shared.git", pwned)
+    )
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("CELL_HOME", str(home))
+    monkeypatch.delenv("ORCH_QUESTION_RECEIPT_REMOTE", raising=False)
+    got = watch.resolve_remote(None)
+    assert got == str(tmp_path / "shared.git")
+    assert not pwned.exists(), "keys.env must never be executed/sourced"
+    # Explicit --state-file disables the keys.env fallback; explicit env wins.
+    assert watch.resolve_remote(None, state_file=str(tmp_path / "custom.json")) == ""
+    monkeypatch.setenv("ORCH_QUESTION_RECEIPT_REMOTE", "/explicit/remote.git")
+    assert watch.resolve_remote(None) == "/explicit/remote.git"
+
+
+# ── 7: zero inbound listeners / zero cell->Mac peer links ─────────────────────────────────────
+
+def test_zero_inbound_listeners_or_peer_links_required(tmp_path):
+    src = WATCH_PY.read_text()
+    for forbidden in ("socket.bind", "socketserver", "HTTPServer", "create_server",
+                      "t3_environment_link", "t3_environment_links", "shell=True"):
+        assert forbidden not in src, forbidden
+
+    # A local-only watcher (no shared remote) refuses rather than inventing a peer link.
+    notifier = FakeNotifier()
+    watcher, _, _ = _mac_watcher("", tmp_path, notifier)
+    out, rc = watcher.poll()
+    assert rc == 3 and out["abstained"] is True and out["reason"] == "no-shared-remote"
+    assert notifier.calls == 0
+
+
+def test_missing_t3_binary_retries_and_never_claims_surfaced(tmp_path, monkeypatch):
+    remote = _bare_remote(tmp_path)
+    _open_cloud_question(remote, tmp_path, rid="oq-not3-1")
+    bindir, t3, cmux, t3_log, cmux_log = _make_stubs(tmp_path)
+    bad_env = dict(os.environ)
+    bad_env["T3_BIN"] = str(tmp_path / "absent-t3")
+    bad_env["OWNER_QUESTION_WATCH_T3_THREAD_ID"] = "mcp:mac-inbox"
+    mac_store = qt.ReceiptStore(root=str(tmp_path / "mac-cache"),
+                                remote=str(remote), host="macbook")
+    state_file = tmp_path / "not3-state.json"
+    notifier = watch.MacT3Notifier(env=bad_env, qt_module=qt)
+    watcher = watch.OwnerQuestionWatcher(
+        store=mac_store, qt=qt, state_file=str(state_file), host="macbook",
+        notifier=notifier, cmux_bin=str(cmux), env=bad_env)
+    out, rc = watcher.poll()
+    assert rc == 0 and out["surfaced"] == []
+    assert out["native_action_required"] == []
+    state = json.loads(state_file.read_text())
+    entry = state["entries"]["oq-not3-1"]
+    assert entry["status"] == "surface_error" and entry["surface_count"] == 0
+    assert "t3 CLI binary not found" in entry["surface_error"]
+    group = state["groups"]["pi-cell-3|mcp:synthetic-lane-1"]
+    assert group["mac_pinned"] is False and group.get("pin_skip_reason") == "no-surfaced-entry"
+    assert not group.get("pin_native_action_required")
+    assert not t3_log.exists() or t3_log.read_text().strip() == ""
+
+    # Once the binary is present, the next poll retries and surfaces it exactly once.
+    env = dict(os.environ)
+    env["PATH"] = str(bindir) + os.pathsep + os.environ.get("PATH", "")
+    env["T3_BIN"] = str(t3)
+    env["T3_LOG"] = str(t3_log)
+    env["OWNER_QUESTION_WATCH_T3_THREAD_ID"] = "mcp:mac-inbox"
+    monkeypatch.setenv("PATH", env["PATH"])
+    monkeypatch.setenv("T3_LOG", str(t3_log))
+    notifier.env = env
+    notifier.t3_bin = notifier._find_t3(None)
+    watcher.env = env
+    out2, rc2 = watcher.poll()
+    assert rc2 == 0 and out2["surfaced"] == ["oq-not3-1"]
+    state2 = json.loads(state_file.read_text())
+    assert state2["entries"]["oq-not3-1"]["status"] == "active"
+    assert state2["entries"]["oq-not3-1"]["surface_count"] == 1
+    assert len(t3_log.read_text().splitlines()) == 1
+
+
+def test_pin_and_unpin_state_never_lies_on_failure(tmp_path, monkeypatch):
+    remote = _bare_remote(tmp_path)
+    _open_cloud_question(remote, tmp_path, rid="oq-pin-fail-1")
+    bindir, t3, cmux, t3_log, cmux_log = _make_stubs(tmp_path)
+    monkeypatch.setenv("PATH", str(bindir) + os.pathsep + os.environ.get("PATH", ""))
+    monkeypatch.setenv("T3_LOG", str(t3_log))
+    monkeypatch.setenv("CMUX_LOG", str(cmux_log))
+    env = dict(os.environ)
+
+    class FailPinNotifier(FakeNotifier):
+        def __init__(self):
+            super().__init__()
+            self.unpin_ok = False
+
+        def pin_group(self, group, entry):
+            super().pin_group(group, entry)
+            return {"ok": False, "error": "no MCP write"}
+
+        def unpin_group(self, group, entry):
+            super().unpin_group(group, entry)
+            return {"ok": False, "error": "no MCP write"}
+
+    notifier = FailPinNotifier()
+    watcher, mac_store, state_file = _mac_watcher(remote, tmp_path, notifier,
+                                                  cmux_bin=str(cmux), env=env)
+    out, rc = watcher.poll()
+    assert rc == 0 and out["surfaced"] == ["oq-pin-fail-1"]
+    state = json.loads(state_file.read_text())
+    group = state["groups"]["pi-cell-3|mcp:synthetic-lane-1"]
+    assert group["mac_pinned"] is False
+    assert group["pin_error"] == "no MCP write"
+
+    # Clearing a group that was never pinned must not flip mac_pinned to True or call unpin.
+    rep, rrc = watcher.reply("oq-pin-fail-1", "answer")
+    assert rrc == 0 and rep["delivered"] is True
+    state2 = json.loads(state_file.read_text())
+    group2 = state2["groups"]["pi-cell-3|mcp:synthetic-lane-1"]
+    assert group2["mac_pinned"] is False
+    assert notifier.unpins == []
+
+    # Pinned group whose unpin fails stays honestly pinned and retries on the next poll.
+    _open_cloud_question(remote, tmp_path, rid="oq-pin-fail-2")
+
+    class PinOkUnpinFail(FakeNotifier):
+        def __init__(self):
+            super().__init__()
+            self.unpin_ok = False
+
+        def unpin_group(self, group, entry):
+            self.unpins.append(entry.get("receipt_id"))
+            if self.unpin_ok:
+                return {"ok": True, "mac_thread_id": self.mac_thread_id}
+            return {"ok": False, "error": "transient write error"}
+
+    n2 = PinOkUnpinFail()
+    w2, _, _ = _mac_watcher(remote, tmp_path, n2, state_file=str(tmp_path / "s2.json"),
+                            cmux_bin=str(cmux), env=env)
+    o2, rc2 = w2.poll()
+    assert rc2 == 0 and o2["surfaced"] == ["oq-pin-fail-2"]
+    st = json.loads((tmp_path / "s2.json").read_text())
+    assert st["groups"]["pi-cell-3|mcp:synthetic-lane-1"]["mac_pinned"] is True
+    rep2, rr2 = w2.reply("oq-pin-fail-2", "answer")
+    assert rr2 == 0
+    st2 = json.loads((tmp_path / "s2.json").read_text())
+    g2 = st2["groups"]["pi-cell-3|mcp:synthetic-lane-1"]
+    assert g2["mac_pinned"] is True and g2["unpin_ok"] is False
+    n2.unpin_ok = True
+    o3, _ = w2.poll()
+    assert o3["ok"] is True
+    st3 = json.loads((tmp_path / "s2.json").read_text())
+    g3 = st3["groups"]["pi-cell-3|mcp:synthetic-lane-1"]
+    assert g3["mac_pinned"] is False and g3["unpin_ok"] is True
+
+    # A native-action unpin failure is retried on a later poll and clears once the write works.
+    _open_cloud_question(remote, tmp_path, rid="oq-native-unpin-1")
+
+    class NativeUnpinThenOk(FakeNotifier):
+        def __init__(self):
+            super().__init__()
+            self.mcp_ready = False
+
+        def unpin_group(self, group, entry):
+            self.unpins.append(entry.get("receipt_id"))
+            if self.mcp_ready:
+                return {"ok": True, "mac_thread_id": self.mac_thread_id}
+            return {"ok": False, "error": "T3_NATIVE_ORGANIZER_REQUIRED",
+                    "native_action_required": {"tool": "t3_thread_organize",
+                                               "reason": "no local T3 MCP write connection"}}
+
+    n3 = NativeUnpinThenOk()
+    w3, _, _ = _mac_watcher(remote, tmp_path, n3, state_file=str(tmp_path / "s3.json"),
+                            cmux_bin=str(cmux), env=env)
+    w3.poll()
+    r3, _ = w3.reply("oq-native-unpin-1", "answer native")
+    assert r3["delivered"] is True
+    sn = json.loads((tmp_path / "s3.json").read_text())
+    gn = sn["groups"]["pi-cell-3|mcp:synthetic-lane-1"]
+    assert gn["mac_pinned"] is True and gn["unpin_ok"] is False
+    assert gn.get("unpin_native_action_required")
+    n3.mcp_ready = True
+    o3, _ = w3.poll()
+    assert o3["ok"] is True
+    sn3 = json.loads((tmp_path / "s3.json").read_text())
+    gn3 = sn3["groups"]["pi-cell-3|mcp:synthetic-lane-1"]
+    assert gn3["mac_pinned"] is False and gn3["unpin_ok"] is True
+    assert not gn3.get("unpin_native_action_required")
+
+
+def test_mid_reconcile_lookup_failure_abstains_before_side_effects(tmp_path):
+    remote = _bare_remote(tmp_path)
+    _open_cloud_question(remote, tmp_path, rid="oq-order-old")
+    notifier = FakeNotifier()
+    watcher, mac_store, state_file = _mac_watcher(remote, tmp_path, notifier)
+    out, rc = watcher.poll()
+    assert rc == 0 and out["surfaced"] == ["oq-order-old"]
+
+    origin_store = qt.ReceiptStore(root=str(tmp_path / "origin-old"),
+                                   remote=str(remote), host="pi-cell-3")
+    assert origin_store.transition("oq-order-old", "ANSWERED")["updated"] is True
+    _open_cloud_question(remote, tmp_path, rid="oq-order-new", title="New question")
+
+    orig_lookup = mac_store.lookup
+
+    def flaky_lookup(rid, *a, **kw):
+        if rid == "oq-order-old":
+            return {"found": None, "lookup_status": "unmeasured",
+                    "authoritative": False, "error": "simulated transient read"}
+        return orig_lookup(rid, *a, **kw)
+
+    mac_store.lookup = flaky_lookup
+    out2, rc2 = watcher.poll()
+    assert rc2 == 3 and out2["abstained"] is True
+    # The abstain happened before any surface/pin side effect for the new receipt.
+    assert notifier.calls == 1
+    st = json.loads(state_file.read_text())
+    assert "oq-order-new" not in st["entries"]
+    assert st["entries"]["oq-order-old"]["status"] == "active"
+
+    mac_store.lookup = orig_lookup
+    out3, rc3 = watcher.poll()
+    assert rc3 == 0 and out3["surfaced"] == ["oq-order-new"]
+    assert out3["cleared"] == ["oq-order-old"] and notifier.calls == 2
+    out4, rc4 = watcher.poll()
+    assert rc4 == 0 and out4["surfaced"] == [] and notifier.calls == 2
+
+
+def test_two_same_group_closures_call_unpin_once_per_reconcile(tmp_path):
+    remote = _bare_remote(tmp_path)
+    _open_cloud_question(remote, tmp_path, rid="oq-close-1", title="First")
+    _open_cloud_question(remote, tmp_path, rid="oq-close-2", title="Second")
+
+    class FailUnpinOnce(FakeNotifier):
+        def __init__(self):
+            super().__init__()
+            self.fail = True
+
+        def unpin_group(self, group, entry):
+            self.unpins.append(entry.get("receipt_id"))
+            if self.fail:
+                return {"ok": False, "error": "transient write error"}
+            return {"ok": True, "mac_thread_id": self.mac_thread_id}
+
+    notifier = FailUnpinOnce()
+    watcher, mac_store, state_file = _mac_watcher(remote, tmp_path, notifier)
+    out, rc = watcher.poll()
+    assert rc == 0 and len(out["surfaced"]) == 2
+    origin_store = qt.ReceiptStore(root=str(tmp_path / "origin-close"),
+                                   remote=str(remote), host="pi-cell-3")
+    assert origin_store.transition("oq-close-1", "ANSWERED")["updated"] is True
+    assert origin_store.transition("oq-close-2", "ANSWERED")["updated"] is True
+    out2, rc2 = watcher.poll()
+    assert rc2 == 0 and sorted(out2["cleared"]) == ["oq-close-1", "oq-close-2"]
+    assert len(notifier.unpins) == 1, notifier.unpins
+    g = json.loads(state_file.read_text())["groups"]["pi-cell-3|mcp:synthetic-lane-1"]
+    assert g["mac_pinned"] is True and g["unpin_ok"] is False
+
+    notifier.fail = False
+    out3, rc3 = watcher.poll()
+    assert rc3 == 0 and len(notifier.unpins) == 2
+    g3 = json.loads(state_file.read_text())["groups"]["pi-cell-3|mcp:synthetic-lane-1"]
+    assert g3["mac_pinned"] is False and g3["unpin_ok"] is True
+
+
+def test_real_cmux_table_shape_ambiguity_and_generic_hostname_fail_closed(tmp_path, monkeypatch):
+    # Real `cmux vm list` table: NAME (addressable) first, LABEL later, status words excluded.
+    table = ("  NAME\tLABEL\tSTATE\tLINK\tPEERS\n"
+             "  vm-cell-3\tpi-cell-3\trunning\treachable\tlinked\n"
+             "* vm-cell-4\tpi-cell-4\trunning\t(this machine)\n")
+    notifier = FakeNotifier()
+
+    def runner_ok(argv, timeout=30):
+        if argv[1:3] == ["vm", "list"] and "--json" not in argv:
+            return 0, table, ""
+        if argv[1:3] == ["vm", "list"] and "--json" in argv:
+            return 0, json.dumps({"vms": [
+                {"id": "vm-cell-3", "displayName": "pi-cell-3", "status": "running"}]}), ""
+        return 1, "", "nope"
+
+    res = watch.resolve_vm_id("cmux", "pi-cell-3", runner=runner_ok)
+    assert res["ok"] is True and res["vm_id"] == "vm-cell-3" and res["source"] == "table"
+    res_id = watch.resolve_vm_id("cmux", "vm-cell-3", runner=runner_ok)
+    assert res_id["ok"] is True and res_id["vm_id"] == "vm-cell-3"
+    res_json = watch.resolve_vm_id("cmux", "pi-cell-3", env={"OWNER_QUESTION_WATCH_HOST_MAP": ""},
+                                   runner=lambda a, timeout=30: ((0, json.dumps(
+                                       {"vms": [{"id": "vm-cell-3", "displayName": "pi-cell-3"}]}), "")
+                                       if a[-1] == "--json" else (1, "", "no table")))
+    assert res_json["ok"] is True and res_json["vm_id"] == "vm-cell-3"
+
+    # Ambiguous label matches two boxes -> refuse, never guess.
+    amb_table = ("NAME\tLABEL\tSTATE\n"
+                 "vm-a\tshared-label\trunning\n"
+                 "vm-b\tshared-label\trunning\n")
+    amb = watch.resolve_vm_id("cmux", "shared-label",
+                              runner=lambda a, timeout=30: (0, amb_table, ""))
+    assert amb["ok"] is False and amb["status"] == "ambiguous-host"
+
+    # Generic shared hostname (real legacy cell hostname shape) fails closed; explicit map resolves.
+    generic = watch.resolve_vm_id("cmux", "cmux", runner=runner_ok)
+    assert generic["ok"] is False and generic["status"] == "host-unaddressable"
+    mapped = watch.resolve_vm_id("cmux", "cmux", runner=runner_ok,
+                                 env={"OWNER_QUESTION_WATCH_HOST_MAP":
+                                      json.dumps({"cmux": "pi-cell-3"})})
+    assert mapped["ok"] is True and mapped["vm_id"] == "vm-cell-3" and mapped["mapped"] is True
+
+    # End-to-end reply with a generic origin_host: fail closed unmapped, deliver when mapped.
+    remote = _bare_remote(tmp_path)
+    _open_cloud_question(remote, tmp_path, rid="oq-generic-1", host="cmux")
+    bindir, t3, cmux, t3_log, cmux_log = _make_stubs(tmp_path)
+    monkeypatch.setenv("PATH", str(bindir) + os.pathsep + os.environ.get("PATH", ""))
+    monkeypatch.setenv("T3_LOG", str(t3_log))
+    monkeypatch.setenv("CMUX_LOG", str(cmux_log))
+    w, _, _ = _mac_watcher(remote, tmp_path, notifier, cmux_bin=str(cmux),
+                           env=dict(os.environ))
+    out, rc = w.poll()
+    assert rc == 0 and out["surfaced"] == ["oq-generic-1"]
+    bad, brc = w.reply("oq-generic-1", "answer via map")
+    assert brc == 3 and bad["ok"] is False and bad["status"] == "host-unaddressable"
+    assert not cmux_log.exists() or "vm exec" not in cmux_log.read_text()
+    still_open = w.store.lookup("oq-generic-1")["receipt"]
+    assert still_open["state"] == "OPEN" and not still_open.get("reply_delivered_at")
+
+    env_map = dict(os.environ)
+    env_map["OWNER_QUESTION_WATCH_HOST_MAP"] = json.dumps({"cmux": "pi-cell-3"})
+    w2, _, _ = _mac_watcher(remote, tmp_path, notifier, cmux_bin=str(cmux), env=env_map)
+    ok, orc = w2.reply("oq-generic-1", "answer via map")
+    assert orc == 0 and ok["delivered"] is True, ok
+    assert ("vm exec vm-cell-3 -- t3 thread send mcp:synthetic-lane-1 answer via map"
+            in cmux_log.read_text())
+
+
+def test_farm_layout_finds_farmed_sibling_question_triage(tmp_path, monkeypatch):
+    # Farmed Mac layout: $DEST/scripts/fleet/owner_question_watch.py with the shared MCP module
+    # farmed beside it at $DEST/scripts/question_triage.py (mcp_module_srcs).
+    dest = tmp_path / "farm-dest"
+    fleet_dir = dest / "scripts" / "fleet"
+    fleet_dir.mkdir(parents=True)
+    sibling = dest / "scripts" / "question_triage.py"
+    sibling.write_text("# farmed question_triage marker\n", encoding="utf-8")
+    other_home = tmp_path / "other-home"
+    other_home.mkdir()
+    monkeypatch.setenv("HOME", str(other_home))
+    monkeypatch.setenv("CELL_HOME", str(other_home))
+    monkeypatch.setattr(watch, "HERE", str(fleet_dir))
+    monkeypatch.setattr(watch, "REPO_ROOT", str(dest))
+    monkeypatch.delenv("ORCH_QUESTION_TRIAGE_PY", raising=False)
+    monkeypatch.delenv("AGENT_INFRA_PATH", raising=False)
+    found = watch._find_question_triage()
+    assert os.path.realpath(found) == os.path.realpath(str(sibling))

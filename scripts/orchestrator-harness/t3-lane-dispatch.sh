@@ -50,6 +50,18 @@ _T3LD_SELF="${BASH_SOURCE[0]:-$0}"
 _T3LD_SELF_DIR="$(dirname -- "$_T3LD_SELF" 2>/dev/null)" || _T3LD_SELF_DIR=""
 _T3LD_HARNESS="$(_t3ld_realpath_dir "$_T3LD_SELF_DIR")" || _T3LD_HARNESS=""
 
+# The addressable cell identity an owner-question receipt should carry as origin_host (#4994).
+# Prefers the operator override (ORCH_QUESTION_RECEIPT_HOST / ORCH_HOST_NAME) then hostname -s;
+# generic shared hostnames are NOT addressable from the Mac and return empty.
+_t3ld_owner_question_host() {
+  local _h="${ORCH_QUESTION_RECEIPT_HOST:-${ORCH_HOST_NAME:-}}"
+  if [ -z "$_h" ]; then
+    _h="$(hostname -s 2>/dev/null || hostname 2>/dev/null || printf '')"
+  fi
+  case "$_h" in ''|cmux|localhost|localhost.*|unknown|host|box) _h="" ;; esac
+  printf '%s' "$_h"
+}
+
 _t3ld_env() {
   local _os _uid
   _os="$(uname -s 2>/dev/null || printf '')"
@@ -807,6 +819,13 @@ if [ "$_bg_rc" -ne 0 ]; then
 fi
 [ -n "$brief_out" ] && printf '%s\n' "$brief_out" >&2
 
+# Owner-question origin metadata (#4994): record this cell's addressable identity, and warn
+# loudly when the host identity is generic/unaddressable (a Mac watcher cannot route a reply to it).
+OQ_HOST="$(_t3ld_owner_question_host)"
+if [ -z "$OQ_HOST" ]; then
+  printf '[t3-lane-dispatch] WARNING: cell host identity is generic/unaddressable (%s) — owner_question receipts need ORCH_QUESTION_RECEIPT_HOST=<cell label or VM name> in the cell keys.env / T3 service env so the Mac watcher can route replies\n' "${ORCH_QUESTION_RECEIPT_HOST:-${ORCH_HOST_NAME:-$(hostname -s 2>/dev/null || hostname 2>/dev/null || printf 'unknown')}}" >&2
+fi
+
 # 2. Readiness probe (explicit fallback to nonblocking-dispatch.sh when requested).
 _t3ld_env
 PROBE_JSON="$(_t3ld_run_probe "$T3_PROVIDER")"
@@ -1002,7 +1021,7 @@ if [ -L "$REC_PATH" ]; then
   _t3ld_refuse 78 "$AS_JSON" "cannot-verify" "record path $REC_PATH is a symlink"
 fi
 
-LINK="$(python3 - "$BG_DIR" "$NAME" "$REC_PATH" "$THREAD_ID" "$RUN_ID" "$ENV_ID" \
+LINK="$(T3LD_ORIGIN_HOST="$OQ_HOST" python3 - "$BG_DIR" "$NAME" "$REC_PATH" "$THREAD_ID" "$RUN_ID" "$ENV_ID" \
   "$PROJECT_REAL" "$BASE" "$BRANCH" "$T3_PROVIDER" "$T3_MODEL" "$KIND" "$STARTED_AT" \
   "$START_FILE" "$SHOW_FILE" "$EPOCH_NOW" "$HMS_NOW" "$QUIET_MODE" <<'PY'
 import json, os, sys, tempfile
@@ -1047,6 +1066,7 @@ d = {
     "model": model,
     "kind": kind,
     "quietMode": (quiet_mode == "1"),
+    "originHost": os.environ.get("T3LD_ORIGIN_HOST", ""),
     "startedAt": started_at,
 }
 start_obj = load_first_obj(start_path)

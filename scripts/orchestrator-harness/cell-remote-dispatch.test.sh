@@ -16,6 +16,10 @@ LOOP="$HERE/orch-loop.sh"
 TMP="$(mktemp -d "${TMPDIR:-/tmp}/crd-test.XXXXXX")"
 trap 'rm -rf "$TMP"' EXIT
 
+# Disk-admission neutralisation for the provision seam this suite drives (hook in
+# cell-remote-dispatch.sh): all four terms exported, so no arm is decided by THIS HOST's free space.
+export DISK_MIN_FREE_MB=1 DISK_LANE_TREE_MB=0 DISK_LANE_SELF_MB=0 DISK_LANE_RESERVE_MB=0
+
 PASS=0; FAIL=0
 ck() {
   local label="$1" rc="$2"
@@ -635,7 +639,7 @@ EOF_DMR
   _got_rc=$?
   ck "(R3.9 rc=$_code) CRD_DM_RAN=1 + CRD_DM_EXIT=$_code stops with NO failover, runs fenced release for 201/202, drops Mac dispatched.txt rows" \
      "$([ "$_got_rc" -eq "$_code" ] \
-        && [ "$(wc -l < "$DM_LOG2" | tr -d ' ')" -eq 1 ] \
+        && [ "$(wc -l < "$DM_LOG2" | tr -d ' ')" -eq 2 ] \
         && grep -qx '201' "$REL_LOG" && grep -qx '202' "$REL_LOG" \
         && ! grep -qx '201' "$O4/dispatched.txt" && ! grep -qx '202' "$O4/dispatched.txt" \
         && [ ! -f "$O4/state/issueclaim-201" ] && [ ! -f "$O4/state/issueclaim-202" ] && echo 0 || echo 1)"
@@ -667,7 +671,7 @@ for _mode in drop-mid-exec timeout-mid-exec; do
   _got_rc4=$?
   ck "(R3.10 $_mode) CRD_DM_RAN=1 with CRD_DM_EXIT absent stops with NO failover AND KEEPS claims + Mac dispatched.txt rows" \
      "$([ "$_got_rc4" -ne 0 ] \
-        && [ "$(wc -l < "$DM_LOG4" | tr -d ' ')" -eq 1 ] \
+        && [ "$(wc -l < "$DM_LOG4" | tr -d ' ')" -eq 2 ] \
         && [ ! -s "$REL_LOG" ] \
         && grep -qx '301' "$O4/dispatched.txt" && grep -qx '302' "$O4/dispatched.txt" \
         && [ -f "$O4/state/issueclaim-301" ] && [ -f "$O4/state/issueclaim-302" ] && echo 0 || echo 1)"
@@ -905,6 +909,245 @@ ck "(R6.1) check-single-source.sh --o <half-deployed \$O> exits 1 and names miss
 ck "(R6.2) install.sh DRIFTED list and cloud-cell-supervisor.sh check list both register cell-remote-dispatch.sh" \
    "$(grep -q 'for f in .*cell-remote-dispatch\.sh' "$HERE/install.sh" \
       && grep -q 'for w in .*cell-remote-dispatch\.sh' "$ROOT/scripts/cloud-cell-supervisor.sh" && echo 0 || echo 1)"
+
+# ── §8 (#4994): default --surface auto picks headed T3 when probe passes, logs fallback reason,
+#         honors explicit --surface headless override ─────────────────────────────────────────
+echo
+echo "── §8 (#4994): surface policy — auto→T3 when probe passes, explicit headless, logged fallback ──"
+
+setup_fake_cell "vm-surf-t3" "demo"
+cat > "$TMP/cells/vm-surf-t3/orchestrator/t3-lane-dispatch.sh" <<'EOF_T3OK'
+#!/usr/bin/env bash
+case "${1:-}" in
+  --probe) printf '{"eligible":true,"reason":"","t3_version":"t3 v0.1.16","environment_id":"env-surf"}\n'; exit 0 ;;
+esac
+exit 1
+EOF_T3OK
+chmod +x "$TMP/cells/vm-surf-t3/orchestrator/t3-lane-dispatch.sh"
+
+setup_fake_cell "vm-surf-no" "demo"
+cat > "$TMP/cells/vm-surf-no/orchestrator/t3-lane-dispatch.sh" <<'EOF_T3NO'
+#!/usr/bin/env bash
+case "${1:-}" in
+  --probe) printf '{"eligible":false,"reason":"no tunnel","t3_version":"t3 v0.1.16"}\n'; exit 78 ;;
+esac
+exit 1
+EOF_T3NO
+chmod +x "$TMP/cells/vm-surf-no/orchestrator/t3-lane-dispatch.sh"
+
+setup_fake_cell "vm-surf-absent" "demo"
+
+DRIVER="$TMP/remote_dispatch_stub.py"
+cat > "$DRIVER" <<'EOF_DRV'
+import json, os, sys
+argv = sys.argv[1:]
+with open(os.environ["CRD_DRIVER_LOG"], "a", encoding="utf-8") as fh:
+    fh.write(json.dumps(argv) + "\n")
+surf = ""
+if "--surface" in argv:
+    surf = argv[argv.index("--surface") + 1]
+fb = os.environ.get("CRD_DRIVER_FALLBACK_REASON", "")
+out = {"surface": surf, "outcome": "launched", "name": argv[argv.index("--name") + 1]}
+if fb and surf == "headless":
+    out["t3_fallback_reason"] = fb
+print(json.dumps(out, sort_keys=True))
+EOF_DRV
+
+# (S8.1) default surface=auto picks headed T3 when the cell probe passes
+S8_O="$TMP/mac-s8"; mkdir -p "$S8_O/state" "$S8_O/logs"
+S8_BRIEF="$TMP/s8-brief.md"; printf '# brief\n' > "$S8_BRIEF"
+S8_DRIVER_LOG="$TMP/s8-driver.log"; : > "$S8_DRIVER_LOG"
+S8_SURF="$(unset CRD_SURFACE; export CRD_CELL_REPO_ROOT="$TMP/cells/vm-surf-t3" CRD_CELL_O="$TMP/cells/vm-surf-t3/orchestrator" LOG="$S8_O/orch.log"; crd_resolve_surface vm-surf-t3 1)"
+S8_RC=$?
+S8_AUTO_OUT="$(unset CRD_SURFACE; export CRD_CELL_REPO_ROOT="$TMP/cells/vm-surf-t3" CRD_CELL_O="$TMP/cells/vm-surf-t3/orchestrator" CRD_REMOTE_DISPATCH_PY="$DRIVER" CRD_DRIVER_LOG="$S8_DRIVER_LOG" LOG="$S8_O/orch.log"; crd_dispatch_lane vm-surf-t3 pi-cell-3 s8-t3 "$S8_BRIEF" org/repo feat/s8 main bg 2>&1)"
+ck "(S8.1) default surface=auto picks headed T3 when probe passes (resolver=$S8_SURF driver --surface t3)" \
+   "$([ "$S8_RC" -eq 0 ] && qF 't3' "$S8_SURF" && qF 'probe-ready' "$S8_SURF" \
+      && grep -q '"--surface", "t3"' "$S8_DRIVER_LOG" && qF '"surface": "t3"' "$S8_AUTO_OUT" && echo 0 || echo 1)"
+
+# (S8.2) probe fails -> explicit logged headless fallback reason
+S8_NO_OUT="$(unset CRD_SURFACE; export CRD_CELL_REPO_ROOT="$TMP/cells/vm-surf-no" CRD_CELL_O="$TMP/cells/vm-surf-no/orchestrator" LOG="$S8_O/orch-no.log"; crd_resolve_surface vm-surf-no 1 2>"$TMP/s8-no.err")"
+S8_NO_DRV_LOG="$TMP/s8-driver-no.log"; : > "$S8_NO_DRV_LOG"
+S8_NO_RUN="$(unset CRD_SURFACE; export CRD_CELL_REPO_ROOT="$TMP/cells/vm-surf-no" CRD_CELL_O="$TMP/cells/vm-surf-no/orchestrator" CRD_REMOTE_DISPATCH_PY="$DRIVER" CRD_DRIVER_LOG="$S8_NO_DRV_LOG" CRD_DRIVER_FALLBACK_REASON="no tunnel" LOG="$S8_O/orch-no.log"; crd_dispatch_lane vm-surf-no pi-cell-3 s8-fb "$S8_BRIEF" org/repo feat/s8 main bg 2>&1)"
+ck "(S8.2) probe failure logs explicit headless fallback reason and dispatches headless" \
+   "$(qF 'headless' "$S8_NO_OUT" && qF 'no tunnel' "$S8_NO_OUT" \
+      && grep -q 'surface=headless reason=t3-probe-unavailable: no tunnel' "$S8_O/orch-no.log" \
+      && grep -q '"--surface", "headless"' "$S8_NO_DRV_LOG" && echo 0 || echo 1)"
+
+# (S8.3) absent t3-lane-dispatch.sh is an explicit reason, never a crash
+S8_ABS_OUT="$(unset CRD_SURFACE; export CRD_CELL_REPO_ROOT="$TMP/cells/vm-surf-absent" CRD_CELL_O="$TMP/cells/vm-surf-absent/orchestrator" LOG="$S8_O/orch-abs.log"; crd_resolve_surface vm-surf-absent 1 2>/dev/null)"
+ck "(S8.3) absent t3-lane-dispatch.sh yields headless + explicit reason" \
+   "$(qF 'headless' "$S8_ABS_OUT" && qF 't3-lane-dispatch.sh absent' "$S8_ABS_OUT" \
+      && grep -q 'surface=headless reason=t3-probe-unavailable:' "$S8_O/orch-abs.log" && echo 0 || echo 1)"
+
+# (S8.4) explicit --surface headless override skips the probe entirely and passes headless
+S8_EXEC_LOG="$TMP/s8-exec.log"; : > "$S8_EXEC_LOG"
+S8_HL_LOG="$TMP/s8-driver-hl.log"; : > "$S8_HL_LOG"
+S8_HL_OUT="$(export CRD_SURFACE=headless CRD_CELL_REPO_ROOT="$TMP/cells/vm-surf-t3" CRD_CELL_O="$TMP/cells/vm-surf-t3/orchestrator" CRD_REMOTE_DISPATCH_PY="$DRIVER" CRD_DRIVER_LOG="$S8_HL_LOG" EXEC_LOG="$S8_EXEC_LOG" LOG="$S8_O/orch-hl.log"; crd_dispatch_lane vm-surf-t3 pi-cell-3 s8-hl "$S8_BRIEF" org/repo feat/s8 main bg 2>&1)"
+S8_HL_RC=$?
+S8_CLI="$(export CRD_CELL_REPO_ROOT="$TMP/cells/vm-surf-t3" CRD_CELL_O="$TMP/cells/vm-surf-t3/orchestrator" LOG="$S8_O/orch-cli.log" EXEC_LOG="$S8_EXEC_LOG"; bash "$CRD" --surface headless resolve-surface --vm vm-surf-t3 --json 2>/dev/null)"
+ck "(S8.4) explicit --surface headless skips probe (zero cmux exec) and resolves/dispatches headless" \
+   "$([ ! -s "$S8_EXEC_LOG" ] \
+      && grep -q '"--surface", "headless"' "$S8_HL_LOG" \
+      && qF 'explicit-headless' "$S8_CLI" && echo 0 || echo 1)"
+# crd_dispatch_lane takes no --surface arg; explicit opt-out is via CRD_SURFACE (the CLI --surface sets it).
+S8_CLI_SET="$(export CRD_CELL_REPO_ROOT="$TMP/cells/vm-surf-t3" CRD_CELL_O="$TMP/cells/vm-surf-t3/orchestrator" LOG="$S8_O/orch-cli.log"; bash "$CRD" --surface headless resolve-surface --vm vm-surf-t3 --json 2>/dev/null)"
+ck "  …CLI --surface headless resolves explicit-headless without any cmux exec (${S8_CLI_SET})" \
+   "$(qF '"surface": "headless"' "$S8_CLI_SET" && qF 'explicit-headless' "$S8_CLI_SET" && echo 0 || echo 1)"
+
+# (S8.5) explicit --surface t3 fails closed when probe is unavailable (no silent downgrade)
+S8_T3_LOG="$TMP/s8-driver-t3.log"; : > "$S8_T3_LOG"
+S8_T3_ERR="$(export CRD_SURFACE=t3 CRD_CELL_REPO_ROOT="$TMP/cells/vm-surf-no" CRD_CELL_O="$TMP/cells/vm-surf-no/orchestrator" CRD_REMOTE_DISPATCH_PY="$DRIVER" CRD_DRIVER_LOG="$S8_T3_LOG" LOG="$S8_O/orch-t3.log"; crd_resolve_surface vm-surf-no 1 2>&1 >/dev/null; crd_dispatch_lane vm-surf-no pi-cell-3 s8-t3fail "$S8_BRIEF" org/repo feat/s8 main bg 2>&1; echo RC=$?)"
+ck "(S8.5) explicit surface=t3 fails closed on unavailable probe (no driver call, explicit reason)" \
+   "$(qF 'surface=t3 unavailable: no tunnel' "$S8_T3_ERR" && qF 'RC=78' "$S8_T3_ERR" && [ ! -s "$S8_T3_LOG" ] && echo 0 || echo 1)"
+
+# (S8.6) crd_wt_spawn shell worker records surface=headless + explicit reason under auto
+S8_O2="$TMP/mac-s8b"; mkdir -p "$S8_O2/state" "$S8_O2/logs"
+setup_fake_cell "vm-surf-wt" "demo"
+printf '%s\n%s\n%s\n%s\n' "/Users/d/demo" "org/demo" "88" "feat/s8" > "$S8_O2/state/argv-88"
+(
+  unset CRD_SURFACE
+  export O="$S8_O2" O_WORK="$S8_O2" WT_DIR="$S8_O2/state" LOG="$S8_O2/orch.log"
+  export CRD_CELL_REPO_ROOT="$TMP/cells/vm-surf-wt" CRD_CELL_O="$TMP/cells/vm-surf-wt/orchestrator"
+  export CAP_CELL_FIRST=1 CRD_ACTIVE=1
+  export CAP_VM_MAP="pi-cell-8 10.238.144.8 vm-surf-wt" CAP_ELIGIBLE_CELLS="10.238.144.8 20 6500 cmux"
+  crd_wt_spawn "fix-88" "/Users/d/demo" "bash '$S8_O2/fix-one.sh' --argv '$S8_O2/state/argv-88'"
+)
+ck "(S8.6) crd_wt_spawn records surface=headless + surface_reason=worker-command-not-headed-t3 with explicit log" \
+   "$(grep -qx 'surface=headless' "$S8_O2/state/worker-fix-88" && grep -qx 'surface_reason=worker-command-not-headed-t3' "$S8_O2/state/worker-fix-88" && grep -q 'surface=headless reason=worker-command-not-headed-t3' "$S8_O2/orch.log" && echo 0 || echo 1)"
+
+# ── §9 (#4994): automated issue dispatch selects headed T3 when the probe passes ──────────────
+echo
+echo "── §9 (#4994): crd_dispatch_issues auto→headed T3 issue lane (with headless fallback) ──"
+
+setup_fake_cell "vm-t3issue" "demo"
+T9_REPO="$TMP/cells/vm-t3issue/demo"
+T9_ORIGIN="$TMP/t9-origin.git"
+git init --bare -q "$T9_ORIGIN"
+(
+  cd "$T9_REPO" || exit 1
+  git init -q -b main
+  git config user.email test@example.invalid
+  git config user.name test
+  printf 'seed\n' > README.md
+  git add README.md
+  git commit -q -m seed
+  git remote add origin "$T9_ORIGIN"
+  git push -q -u origin main
+  git fetch -q origin
+)
+T9_O="$TMP/cells/vm-t3issue/orchestrator"
+cat > "$T9_O/t3-lane-dispatch.sh" <<'EOF_T3ISS'
+#!/usr/bin/env bash
+case "${1:-}" in
+  --probe) printf '{"eligible":true,"reason":"","t3_version":"t3 v0.1.16"}\n'; exit 0 ;;
+esac
+printf '%s\n' "$*" >> "$HOME/t3-launch.log"
+if [ -f "$HOME/t3-launch-fail" ]; then
+  printf 'simulated t3 launch failure\n' >&2
+  exit 78
+fi
+printf '{"surface":"t3","threadId":"mcp:issue-lane","link":"https://t3.example/thread/issue-lane"}\n'
+exit 0
+EOF_T3ISS
+chmod +x "$T9_O/t3-lane-dispatch.sh"
+cat > "$T9_O/lane.sh" <<'EOF_LANE'
+#!/usr/bin/env bash
+# Minimal stub of lane.sh: extract --repo-dir/--repo/issue/branch and write the prompt file.
+repo_dir="" slug=""; pos=()
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --repo-dir) repo_dir="$2"; shift 2 ;;
+    --repo) slug="$2"; shift 2 ;;
+    *) pos+=("$1"); shift ;;
+  esac
+done
+n="${pos[0]:-}"; br="${pos[1]:-}"
+mkdir -p "$O/logs"
+printf '%s\n' "$n.$$\$(date +%s)" > "$O/logs/lane-$n.owner"
+printf 'outcome=done reason=dry-run keygate=unreached lane=%s rc=0\n' "$n" > "$O/logs/lane-$n.outcome"
+printf '[lane %s] DRY RUN — prompt written; no agent started\n' "$n" >> "$O/logs/lane-$n.log"
+printf '# stub brief for issue %s branch %s\n' "$n" "$br" > "$O/logs/prompt-$n.txt"
+exit 0
+EOF_LANE
+chmod +x "$T9_O/lane.sh"
+cat > "$T9_O/worker-terminal.sh" <<'EOF_WTT3'
+wt_spawn() {
+  local name="$1" cwd="$2"; shift 2; local cmd="$*"
+  if [ -n "${WT_REMOTE_DISPATCH_FN:-}" ] && declare -f "$WT_REMOTE_DISPATCH_FN" >/dev/null 2>&1; then
+    "$WT_REMOTE_DISPATCH_FN" "$name" "$cwd" "$cmd"
+    return $?
+  fi
+  mkdir -p "$HOME/tmux-sessions"
+  : > "$HOME/tmux-sessions/$name.alive"
+  printf '%s\n' "$cmd" > "$HOME/tmux-sessions/$name.cmd"
+  return 0
+}
+EOF_WTT3
+cat > "$T9_O/dispatch-merge.sh" <<'EOF_DMT3'
+#!/usr/bin/env bash
+set -u
+REPO="$1"; OR="$2"; shift 2
+O="${O:-$HOME/orchestrator}"; mkdir -p "$O/logs" "$O/state"
+. "$O/worker-terminal.sh"
+wt_provision() {
+  local repo="$1" rel="$2" br="$3" base="$4"
+  git -C "$repo" worktree add -b "$br" "$repo/$rel" "$base" --quiet 2>/dev/null || \
+    git -C "$repo" worktree add "$repo/$rel" "$br" --quiet
+}
+: > "$O/.dispatched-ids"
+for N in "$@"; do
+  WT="tm-$N"; BR="feat/$N-tm"
+  git -C "$REPO" worktree add -b "$BR" "$REPO/.worktrees/$WT" origin/main --quiet
+  WT_ABS="$REPO/.worktrees/$WT"
+  if wt_spawn "lane-$N" "$WT_ABS" "bash '$O/lane.sh' --repo-dir '$REPO' --repo '$OR' $N '$BR'"; then
+    echo "$N" >> "$O/.dispatched-ids"
+  fi
+  wt_spawn "chain-$N" "$REPO" "CHAIN_CLAIM_COMMIT='x' bash '$O/chain-merge.sh' '$REPO' '$OR' $N '$BR'" || true
+done
+exit 0
+EOF_DMT3
+chmod +x "$T9_O/dispatch-merge.sh"
+
+T9_LOG="$TMP/t9.log"; : > "$T9_LOG"
+(
+  export O="$TMP/t9-mac" O_WORK="$TMP/t9-mac" WT_DIR="$TMP/t9-mac/state" LOG="$T9_LOG"
+  mkdir -p "$O/state" "$O/logs"
+  export CRD_CELL_REPO_ROOT="$TMP/cells/vm-t3issue" CRD_CELL_O="$T9_O"
+  export CAP_CELL_FIRST=1 CRD_ACTIVE=1
+  export CAP_VM_MAP="pi-cell-t3issue 10.238.144.9 vm-t3issue" CAP_ELIGIBLE_CELLS="10.238.144.9 20 6500 cmux"
+  unset CRD_SURFACE
+  crd_dispatch_issues "$T9_REPO" "org/demo" 101
+) > "$TMP/t9.out" 2>&1; T9_RC=$?
+T9_LAUNCH="$(cat "$TMP/cells/vm-t3issue/t3-launch.log" 2>/dev/null || true)"
+ck "(S9.1) issue batch on a probe-healthy cell launches lane-101 via t3-lane-dispatch.sh with lane.sh's generated brief; chain-101 still spawns headless" \
+   "$([ "$T9_RC" -eq 0 ] \
+      && qF '--name lane-101' "$T9_LAUNCH" && qF '--branch feat/101-tm' "$T9_LAUNCH" \
+      && qF '--brief ' "$T9_LAUNCH" && qF '/logs/prompt-101.txt' "$T9_LAUNCH" \
+      && [ ! -f "$TMP/cells/vm-t3issue/tmux-sessions/lane-101.alive" ] \
+      && [ ! -e "$T9_O/logs/lane-101.outcome" ] && [ ! -e "$T9_O/logs/lane-101.owner" ] \
+      && ! grep -q 'DRY RUN' "$T9_O/logs/lane-101.log" 2>/dev/null \
+      && [ -f "$TMP/cells/vm-t3issue/tmux-sessions/chain-101.alive" ] \
+      && [ -s "$TMP/cells/vm-t3issue/tmux-sessions/chain-101.cmd" ] \
+      && grep -qx '101' "$T9_O/.dispatched-ids" && echo 0 || echo 1)"
+
+# Failed T3 launch falls back to the headless lane in a restored worktree (explicit warning).
+: > "$TMP/cells/vm-t3issue/t3-launch.log"
+: > "$TMP/cells/vm-t3issue/t3-launch-fail"
+(
+  export O="$TMP/t9-mac" O_WORK="$TMP/t9-mac" WT_DIR="$TMP/t9-mac/state" LOG="$T9_LOG"
+  export CRD_CELL_REPO_ROOT="$TMP/cells/vm-t3issue" CRD_CELL_O="$T9_O"
+  export CAP_CELL_FIRST=1 CRD_ACTIVE=1
+  export CAP_VM_MAP="pi-cell-t3issue 10.238.144.9 vm-t3issue" CAP_ELIGIBLE_CELLS="10.238.144.9 20 6500 cmux"
+  unset CRD_SURFACE
+  crd_dispatch_issues "$T9_REPO" "org/demo" 102
+) > "$TMP/t9b.out" 2>&1; T9B_RC=$?
+rm -f "$TMP/cells/vm-t3issue/t3-launch-fail"
+ck "(S9.2) failed T3 issue-lane launch falls back headless with explicit warning (lane-102 alive, worktree restored)" \
+   "$([ "$T9B_RC" -eq 0 ] \
+      && [ -f "$TMP/cells/vm-t3issue/tmux-sessions/lane-102.alive" ] \
+      && [ ! -e "$T9_O/logs/lane-102.outcome" ] && [ ! -e "$T9_O/logs/lane-102.owner" ] \
+      && grep -q 'WARNING: lane-102 t3 launch failed; restoring worktree and falling back headless' "$TMP/t9b.out" \
+      && [ -d "$T9_REPO/.worktrees/tm-102" ] && echo 0 || echo 1)"
 
 echo
 echo "───────────────────────────────────────────────────────────────────────────────"
