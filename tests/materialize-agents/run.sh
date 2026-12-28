@@ -1371,6 +1371,84 @@ else
   fail "#5025 setup.sh _sync_dest_agents_md failed (rc=$SD_RC): $(cat "$SD_ERR")"
 fi
 
+# #5025 stage 2: --worktrees discovery/summary/refresh + codex target dir + git log --all.
+WT_BASE_DIR="$(python3 -c 'import os,tempfile; base="/var/tmp" if os.path.isdir("/var/tmp") else None; print(tempfile.mkdtemp(prefix="oq5025wt-", dir=base))')"
+WT_CLEAN="$WT_BASE_DIR/wt-clean"
+WT_DIRTY="$WT_BASE_DIR/wt-dirty"
+git -C "$S5025_ROOT/drifted" worktree add -q -b wt-clean-b "$WT_CLEAN" HEAD
+git -C "$S5025_ROOT/drifted" worktree add -q -b wt-dirty-b "$WT_DIRTY" HEAD
+printf 'Local WT edit.\n' >> "$WT_DIRTY/AGENTS.md"
+WT_DIRTY_BEFORE="$(cat "$WT_DIRTY/AGENTS.md")"
+WT_LIST_JSON="$(AGENT_INFRA_PATH="$ROOT" AGENT_INFRA_REPOS_ROOT="$S5025_ROOT" bash "$ROOT/sync" --list --worktrees --json)"
+WT_LIST_OK=0
+if python3 - "$WT_LIST_JSON" <<'PY'
+import json, sys
+d = json.loads(sys.argv[1])
+ws = d["worktree_summary"]
+assert ws["total"] == 2, ws
+assert ws["missing_owner_question_16k"] == 2, ws
+by_name = {w["name"]: w for w in d["worktrees"]}
+assert by_name["wt-clean"]["status"] == "drifted" and by_name["wt-clean"]["owner_question_within_16k"] is False, by_name
+assert by_name["wt-dirty"]["status"] == "dirty-drifted" and by_name["wt-dirty"]["owner_question_within_16k"] is False, by_name
+PY
+then
+  WT_LIST_OK=1
+fi
+WT_REF1="$(AGENT_INFRA_PATH="$ROOT" AGENT_INFRA_REPOS_ROOT="$S5025_ROOT" bash "$ROOT/sync" --refresh-agents --worktrees --json)"
+WT_REF2="$(AGENT_INFRA_PATH="$ROOT" AGENT_INFRA_REPOS_ROOT="$S5025_ROOT" bash "$ROOT/sync" --refresh-agents --worktrees --json)"
+WT_REF_OK=0
+if python3 - "$WT_REF1" "$WT_REF2" <<'PY'
+import json, sys
+r1 = {w["name"]: w for w in json.loads(sys.argv[1])["worktrees"]}
+r2 = {w["name"]: w for w in json.loads(sys.argv[2])["worktrees"]}
+assert r1["wt-clean"]["action"] == "refreshed" and r1["wt-clean"]["owner_question_within_16k"] is True, r1
+assert r1["wt-dirty"]["action"] == "skipped-dirty-drifted", r1
+assert r2["wt-clean"]["action"] == "noop-dirty-current" and r2["wt-clean"]["owner_question_within_16k"] is True, r2
+assert r2["wt-dirty"]["action"] == "skipped-dirty-drifted", r2
+PY
+then
+  WT_REF_OK=1
+fi
+WT_DIRTY_AFTER="$(cat "$WT_DIRTY/AGENTS.md")"
+git -C "$S5025_ROOT/drifted" worktree remove --force "$WT_CLEAN" >/dev/null 2>&1 || true
+git -C "$S5025_ROOT/drifted" worktree remove --force "$WT_DIRTY" >/dev/null 2>&1 || true
+rm -rf "$WT_BASE_DIR"
+if [ "$WT_LIST_OK" -eq 1 ] && [ "$WT_REF_OK" -eq 1 ] && [ "$WT_DIRTY_AFTER" = "$WT_DIRTY_BEFORE" ]; then
+  pass "#5025 sync --list/--refresh-agents --worktrees reports owner_question<16KiB, refreshes only clean drifted worktrees, preserves dirty, and is idempotent"
+else
+  fail "#5025 --worktrees checks failed (list=$WT_LIST_OK ref=$WT_REF_OK)"
+fi
+
+# _sync_dest_agents_md explicit target dir (e.g. ~/.codex) and git log --all for non-ancestor historical blob.
+SD_CODEX="$S5025/codex-target"
+SD_NONANC="$S5025/nonanc-infra"
+mkdir -p "$SD_CODEX" "$SD_NONANC/templates"
+git -C "$SD_NONANC" init -q
+git -C "$SD_NONANC" config user.email t@example.com
+git -C "$SD_NONANC" config user.name Test
+printf '# Non-ancestor historical base\n' > "$SD_NONANC/templates/AGENTS.base.md"
+git -C "$SD_NONANC" add templates/AGENTS.base.md
+git -C "$SD_NONANC" commit -q -m old-hist
+git -C "$SD_NONANC" branch hist-only HEAD
+git -C "$SD_NONANC" checkout -q --orphan main-now
+cp "$BASE" "$SD_NONANC/templates/AGENTS.base.md"
+git -C "$SD_NONANC" add templates/AGENTS.base.md
+git -C "$SD_NONANC" commit -q -m current
+mkdir -p "$SD_NONANC/dest"
+git -C "$SD_NONANC" show hist-only:templates/AGENTS.base.md > "$SD_NONANC/dest/AGENTS.md"
+(
+  INFRA_ROOT="$ROOT"
+  eval "$SD_FN"
+  _sync_dest_agents_md "$SD_CODEX" "codex AGENTS.md" >/dev/null
+  INFRA_ROOT="$SD_NONANC"
+  _sync_dest_agents_md "$SD_NONANC/dest" "AGENTS.md" >/dev/null
+)
+if cmp -s "$BASE" "$SD_CODEX/AGENTS.md" && cmp -s "$BASE" "$SD_NONANC/dest/AGENTS.md"; then
+  pass "#5025 _sync_dest_agents_md syncs explicit codex dir and upgrades non-ancestor historical blob via git log --all"
+else
+  fail "#5025 _sync_dest_agents_md codex/non-ancestor check failed"
+fi
+
 echo ""
 if [ "$failures" -eq 0 ]; then
   echo "✅ materialize-agents suite: all checks passed"
