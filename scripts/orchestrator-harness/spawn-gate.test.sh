@@ -5814,7 +5814,7 @@ ck "…and says NOTHING WAS LOST, so a clean cap is distinguishable from a lost 
 cap_stub ignoreterm
 : > "$CO/logs/cap.log"; rm -rf "$CO/wip"; cap_clean; cap_dirty
 h0="$(date +%s)"
-res="$(drive_cap 1 "ignores SIGTERM")"
+res="$(drive_cap 5 "ignores SIGTERM")"
 h1="$(date +%s)"; took=$((h1 - h0))
 case "$res" in *"cap_hit=1 dir="*) rc=0 ;; *) rc=1 ;; esac
 ck "a worker that IGNORES SIGTERM is still killed at its cap and its work is still snapshotted ($res)" $rc
@@ -5823,11 +5823,13 @@ ck "a worker that IGNORES SIGTERM is still killed at its cap and its work is sti
 case "$res" in *"rc=0 "*) rcbad=1 ;; *"rc="*) rcbad=0 ;; *) rcbad=1 ;; esac
 ck "…and the run's exit status is NON-ZERO (a hard kill, not a clean finish): $res" $rcbad
 # The watchdog budget is cap + 15 s grace + a little. THE LOWER BOUND IS THE DISCRIMINATOR: a
-# worker that HONOURED the SIGTERM would be gone in ~1 s, so a run that takes less than the grace
+# worker that HONOURED the SIGTERM would be gone in ~5 s, so a run that takes less than the grace
 # proves the trap was ignored — and one that finishes inside the upper bound proves the SIGKILL then
-# landed. Without both, this arm passes on a worker that simply died early.
+# landed. Without both, this arm passes on a worker that simply died early. The 5 s cap (not 1 s)
+# leaves the stub time to install its TERM trap before the watchdog fires under runner load: at 1 s a
+# loaded box's bash startup lost the race and the arm failed with took=2-4 s while the code was right.
 { [ "$took" -ge 14 ] && [ "$took" -le 40 ]; }; rc=$?
-ck "…and the run took ${took}s (cap 1s + the 15s grace): the SIGTERM was IGNORED and the SIGKILL still landed" $rc
+ck "…and the run took ${took}s (cap 5s + the 15s grace): the SIGTERM was IGNORED and the SIGKILL still landed" $rc
 cap_stub sleep
 # ⛔ AND THE WORKTREE IS NAMED, NOT ASSUMED. fix-one.sh `cd`s into the MAIN checkout while its work
 # lives in the fixer's worktree, so run_agent's `$PWD` default would snapshot the wrong tree and
