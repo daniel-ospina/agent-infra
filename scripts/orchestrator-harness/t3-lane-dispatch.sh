@@ -636,9 +636,43 @@ while [ $# -gt 0 ]; do
   esac
 done
 
+_t3ld_emit_env_file() { # <env-file> -> prints KEY=VAL for allowed unset defaults
+  local _ef="$1" _k="" _v=""
+  (
+    set -a
+    # shellcheck source=/dev/null
+    . "$_ef" >/dev/null 2>&1 || exit 0
+    for _k in T3_LANE_PROVIDER T3_LANE_MODEL PI_LANE_PROVIDER PI_LANE_MODEL; do
+      eval '_v="${'"$_k"':-}"'
+      case "$_v" in
+        *$'\n'*|*$'\r'*) continue ;;
+      esac
+      [ -n "$_v" ] && printf '%s=%s\n' "$_k" "$_v"
+    done
+  )
+}
+
+_t3ld_load_env_defaults() {
+  local _ef="${T3_LANE_ENV_FILE:-${HOME:-}/keys.env}" _out="" _line=""
+  [ -n "$_ef" ] && [ ! -L "$_ef" ] && [ -f "$_ef" ] && [ -r "$_ef" ] || return 0
+  _out="$(_t3ld_emit_env_file "$_ef")" || return 0
+  [ -n "$_out" ] || return 0
+  while IFS= read -r _line || [ -n "$_line" ]; do
+    case "$_line" in
+      T3_LANE_PROVIDER=*) [ -z "${T3_LANE_PROVIDER+x}" ] && { T3_LANE_PROVIDER="${_line#T3_LANE_PROVIDER=}"; export T3_LANE_PROVIDER; } ;;
+      T3_LANE_MODEL=*)    [ -z "${T3_LANE_MODEL+x}" ]    && { T3_LANE_MODEL="${_line#T3_LANE_MODEL=}"; export T3_LANE_MODEL; } ;;
+      PI_LANE_PROVIDER=*) [ -z "${PI_LANE_PROVIDER+x}" ] && { PI_LANE_PROVIDER="${_line#PI_LANE_PROVIDER=}"; export PI_LANE_PROVIDER; } ;;
+      PI_LANE_MODEL=*)    [ -z "${PI_LANE_MODEL+x}" ]    && { PI_LANE_MODEL="${_line#PI_LANE_MODEL=}"; export PI_LANE_MODEL; } ;;
+    esac
+  done <<EOF_T3LD_ENV
+$_out
+EOF_T3LD_ENV
+}
+
 O="${OPT_O:-${O:-${HOME:-}/orchestrator}}"
 export O
 BG_DIR="$O/bg"
+_t3ld_load_env_defaults
 
 # ── --probe ─────────────────────────────────────────────────────────────────────────────────
 if [ "$MODE" = "probe" ]; then

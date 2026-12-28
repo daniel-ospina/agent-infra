@@ -150,7 +150,8 @@ set -u
 PROG=cell-lane-preflight
 KEYS=""
 BOUND=45
-MODEL="${PI_LANE_MODEL:-deepseek-flash}"
+MODEL="${PI_LANE_MODEL:-}"
+MODEL_SET=0
 PROVIDER="${PI_LANE_PROVIDER:-deepseek}"
 ATTEMPTS=2
 QUIET=0
@@ -377,7 +378,7 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --keys) [ $# -ge 2 ] || die_usage "--keys needs a path"; KEYS="$2"; shift 2 ;;
     --bound) [ $# -ge 2 ] || die_usage "--bound needs seconds"; BOUND="$2"; shift 2 ;;
-    --model) [ $# -ge 2 ] || die_usage "--model needs a value"; MODEL="$2"; shift 2 ;;
+    --model) [ $# -ge 2 ] || die_usage "--model needs a value"; MODEL="$2"; MODEL_SET=1; shift 2 ;;
     --provider) [ $# -ge 2 ] || die_usage "--provider needs a value"; PROVIDER="$2"; shift 2 ;;
     --attempts) [ $# -ge 2 ] || die_usage "--attempts needs a number"; ATTEMPTS="$2"; shift 2 ;;
     --repo) [ $# -ge 2 ] || die_usage "--repo needs a path"; REPO_ARG="$2"; shift 2 ;;
@@ -401,8 +402,59 @@ case "$MAX_BEHIND" in ''|*[!0-9]*) die_usage "CELL_PREFLIGHT_MAX_BEHIND must be 
 case "$FETCH_BOUND" in ''|*[!0-9]*) die_usage "CELL_PREFLIGHT_FETCH_BOUND must be a non-negative integer (read '$FETCH_BOUND')" ;; esac
 case "$EAI_AGAIN_BACKOFF_S" in ''|*[!0-9]*) die_usage "CELL_PREFLIGHT_EAI_AGAIN_BACKOFF_S must be a non-negative integer (read '$EAI_AGAIN_BACKOFF_S')" ;; esac
 
+if [ -z "${MODEL:-}" ] && [ "$MODEL_SET" = "0" ]; then
+  case "${PROVIDER:-}" in
+    codex) MODEL="gpt-6.2-sol" ;;
+    *)     MODEL="deepseek-flash" ;;
+  esac
+fi
+
+_pf_find_codex() {
+  local _c=""
+  if [ -n "${CODEX_BIN+x}" ]; then
+    if [ -n "$CODEX_BIN" ] && { command -v "$CODEX_BIN" >/dev/null 2>&1 || { [ -f "$CODEX_BIN" ] && [ -x "$CODEX_BIN" ]; }; }; then
+      printf '%s\n' "$CODEX_BIN"; return 0
+    fi
+    return 1
+  fi
+  if command -v codex >/dev/null 2>&1; then
+    printf '%s\n' "codex"; return 0
+  fi
+  for _c in /usr/local/bin/codex /usr/local/nvm/versions/node/v24.21.0/bin/codex "${HOME:-}/.local/bin/codex" /opt/homebrew/bin/codex; do
+    if [ -f "$_c" ] && [ -x "$_c" ]; then printf '%s\n' "$_c"; return 0; fi
+  done
+  return 1
+}
+
+_pf_codex_login_ok() {
+  local _c="$1" _pid="" _i=0 _rc=1
+  "$_c" login status >/dev/null 2>&1 </dev/null &
+  _pid=$!
+  while [ "$_i" -lt 5 ]; do
+    kill -0 "$_pid" 2>/dev/null || break
+    sleep 1; _i=$(( _i + 1 ))
+  done
+  if kill -0 "$_pid" 2>/dev/null; then
+    kill -9 "$_pid" 2>/dev/null || true
+    wait "$_pid" 2>/dev/null || true
+    return 1
+  fi
+  wait "$_pid" 2>/dev/null; _rc=$?
+  return "$_rc"
+}
+
 HOST="${HOST:-$(hostname 2>/dev/null || echo '?')}"
-PI_VER="$(pi --version 2>/dev/null | tail -1)"
+CODEX_CMD=""
+if [ "${PROVIDER:-}" = "codex" ]; then
+  CODEX_CMD="$(_pf_find_codex 2>/dev/null || printf '')"
+  if [ -n "$CODEX_CMD" ]; then
+    PI_VER="$("$CODEX_CMD" --version 2>/dev/null | tail -1)"
+  else
+    PI_VER="<missing>"
+  fi
+else
+  PI_VER="$(pi --version 2>/dev/null | tail -1)"
+fi
 
 # refuse <why> <reading> <exit-code> — a refusal ALWAYS carries the reading it used, and every one of
 # them is a verdict an operator can grep, never a bare "hung".
@@ -428,9 +480,16 @@ now_ms() {
 }
 
 # ── the tool must exist before we can measure anything with it ───────────────────────────────────
-if ! command -v pi >/dev/null 2>&1; then
-  emit "refused why=pi-missing" "PATH=${PATH//:/ }"
-  exit 2
+if [ "${PROVIDER:-}" = "codex" ]; then
+  if [ -z "$CODEX_CMD" ]; then
+    emit "refused why=codex-missing" "PATH=${PATH//:/ }"
+    exit 2
+  fi
+else
+  if ! command -v pi >/dev/null 2>&1; then
+    emit "refused why=pi-missing" "PATH=${PATH//:/ }"
+    exit 2
+  fi
 fi
 
 # ── the keys, extracted WITHOUT letting them touch this process's environment ─────────────────────
@@ -456,18 +515,26 @@ if [ -z "$KEY_AMBIENT" ]; then
       KEYS="$cand"; break
     done
   fi
-  if [ -z "$KEYS" ] || [ ! -r "$KEYS" ]; then
+  PF_KEY=""
+  if [ -n "$KEYS" ] && [ -r "$KEYS" ]; then
+    KEY_SOURCE="$KEYS"
+    # The subshell is the boundary: it may set HOME, PATH or anything else, and none of it survives.
+    PF_KEY="$( set -a; . "$KEYS" >/dev/null 2>&1; eval 'printf "%s" "${'"$KEY_VAR"':-}"' )"
+  fi
+  if [ -n "$PF_KEY" ]; then
+    export "$KEY_VAR=$PF_KEY"
+  elif [ "${PROVIDER:-}" = "codex" ] && _pf_codex_login_ok "$CODEX_CMD"; then
+    KEY_SOURCE="codex-login"
+  elif [ "${PROVIDER:-}" = "codex" ]; then
+    emit "refused why=keys-unreadable" "path=${KEYS:-<none>} CODEX_API_KEY=unset codex_login=unauthenticated"
+    exit 2
+  elif [ -z "$KEYS" ] || [ ! -r "$KEYS" ]; then
     emit "refused why=keys-unreadable" "path=${KEYS:-<none>} $KEY_VAR=unset"
     exit 2
-  fi
-  KEY_SOURCE="$KEYS"
-  # The subshell is the boundary: it may set HOME, PATH or anything else, and none of it survives.
-  PF_KEY="$( set -a; . "$KEYS" >/dev/null 2>&1; eval 'printf "%s" "${'"$KEY_VAR"':-}"' )"
-  if [ -z "$PF_KEY" ]; then
+  else
     emit "refused why=keys-unreadable" "path=$KEYS reason=$KEY_VAR-empty"
     exit 2
   fi
-  export "$KEY_VAR=$PF_KEY"
 fi
 
 # ── one bounded attempt ──────────────────────────────────────────────────────────────────────────
@@ -489,10 +556,16 @@ attempt() {
   # turned back off at once, so no caller's job-control state is changed by a probe.
   case $- in *m*) m_was=1 ;; esac
   set -m 2>/dev/null || true
-  # shellcheck disable=SC2086
-  pi -p --no-session --provider "$PROVIDER" --model "$MODEL" \
-     "Reply with exactly this token and nothing else: $TOKEN" \
-     >"$out" 2>&1 </dev/null &
+  if [ "${PROVIDER:-}" = "codex" ]; then
+    "$CODEX_CMD" exec --ephemeral --skip-git-repo-check --sandbox read-only --model "$MODEL" \
+       "Reply with exactly this token and nothing else: $TOKEN" \
+       >"$out" 2>&1 </dev/null &
+  else
+    # shellcheck disable=SC2086
+    pi -p --no-session --provider "$PROVIDER" --model "$MODEL" \
+       "Reply with exactly this token and nothing else: $TOKEN" \
+       >"$out" 2>&1 </dev/null &
+  fi
   pid=$!
   [ "$m_was" = "1" ] || set +m 2>/dev/null || true
   while [ "$i" -lt "$BOUND" ]; do

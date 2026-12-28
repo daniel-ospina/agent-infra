@@ -82,7 +82,13 @@ printf '[lane-exec] %s cwd=%s brief=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$PWD
 # `keys.env` sourced with `set -a`, the tmux server) otherwise changes the model for every lane with
 # no log line that says so, and a lane must not run a different model than its reviewer (merge-one.sh
 # resolves the identical pair). Resolving into locals also keeps the log and the argv from drifting.
-lane_provider="${PI_LANE_PROVIDER:-deepseek}" lane_model="${PI_LANE_MODEL:-deepseek-flash}"
+lane_provider="${PI_LANE_PROVIDER:-deepseek}" lane_model="${PI_LANE_MODEL:-}"
+if [ -z "$lane_model" ]; then
+  case "$lane_provider" in
+    codex) lane_model="gpt-6.2-sol" ;;
+    *)     lane_model="deepseek-flash" ;;
+  esac
+fi
 printf '[agent] provider=%s model=%s label=lane-exec\n' "$lane_provider" "$lane_model" >> "$LOG"
 
 # ── THE UV PIN, BEFORE THE `exec` (agent-infra#2159) ────────────────────────────────────────────
@@ -125,6 +131,19 @@ fi
 # ⛔ `${arr[@]+"${arr[@]}"}` — bash 3.2 (the interpreter the launchd plist invokes) treats an EMPTY
 # array expansion under `set -u` as an unbound variable and aborts. The guard is what makes "no extra
 # args" the common case rather than a crash.
+if [ "$lane_provider" = "codex" ]; then
+  _codex_bin="${CODEX_BIN:-codex}"
+  if ! command -v "$_codex_bin" >/dev/null 2>&1; then
+    for _c in /usr/local/bin/codex /usr/local/nvm/versions/node/v24.21.0/bin/codex "${HOME:-}/.local/bin/codex" /opt/homebrew/bin/codex; do
+      if [ -f "$_c" ] && [ -x "$_c" ]; then _codex_bin="$_c"; break; fi
+    done
+  fi
+  if [ -n "$BRIEF" ]; then
+    exec "$_codex_bin" exec --ephemeral --skip-git-repo-check --dangerously-bypass-approvals-and-sandbox --model "$lane_model" ${PI_EXTRA[@]+"${PI_EXTRA[@]}"} - >> "$LOG" 2>&1 < "$BRIEF"
+  else
+    exec "$_codex_bin" exec --ephemeral --skip-git-repo-check --dangerously-bypass-approvals-and-sandbox --model "$lane_model" ${PI_EXTRA[@]+"${PI_EXTRA[@]}"} "$PROMPT" >> "$LOG" 2>&1 < /dev/null
+  fi
+fi
 if [ -n "$BRIEF" ]; then
   exec pi -p --provider "$lane_provider" --model "$lane_model" --no-session ${PI_EXTRA[@]+"${PI_EXTRA[@]}"} "$(cat "$BRIEF")" >> "$LOG" 2>&1 < /dev/null
 else
