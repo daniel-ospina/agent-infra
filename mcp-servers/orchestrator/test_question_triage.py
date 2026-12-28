@@ -2920,6 +2920,8 @@ _UNSUPPORTED_CLAIMS = [
     "The prior decision approved blue tabs for navigation.",
     "The prior decision on document corroboration approved blue tabs for navigation.",
     "The prior decision required document corroboration. It approved blue tabs for navigation.",
+    "The prior decision required document corroboration. It still applies. It approved blue tabs.",
+    "The prior decision required document corroboration. It approved independent provenance. It approved blue tabs.",
     "The prior decision required document corroboration. It still applies to blue tabs.",
     "The prior decision approved document corroboration and approved blue tabs.",
     "The owner\napproved blue tabs for navigation.",
@@ -2933,6 +2935,24 @@ _UNSUPPORTED_CLAIMS = [
     "The owner approved blue tabs and we chose document corroboration.",
     "Document corroboration is binding\nIt required blue tabs for navigation.",
 ]
+
+@pytest.mark.parametrize("message", [
+    "Tortoise lookup failed.", "Tortoise lookup\nfailed.", "Tortoise lookup timed\nout.",
+    "Unable to\nreach Tortoise.", "Tortoise lookup\r\nunavailable.",
+])
+def test_5041_lookup_failure_survives_wrap(tmp_path, message):
+    brief = _reminder_brief_4979()
+    brief["research_and_contradiction_check"] = message + " " + brief["research_and_contradiction_check"]
+    store, client = _store(tmp_path), _FakeT3Client()
+    submitted = qt.submit_brief(brief, store=store, route="HUMAN_APPROVAL",
+                                prototype_shown=True, t3_client=client)
+    triaged = qt.triage(brief["title"], context_summary=brief["research_and_contradiction_check"],
+                        store=store, transport=_transport_for({}))
+    for result in (submitted, triaged):
+        assert result.get("refused") and not result.get("receipt_id")
+        assert any(f["code"] == "prior_decision_unavailable" for f in result["exact_failures"])
+    assert not client.calls
+
 
 @pytest.mark.parametrize("noun", ["policy", "policies", "guidance", "directives", "agreements"])
 def test_5041_uncited_prior_directive(tmp_path, noun):

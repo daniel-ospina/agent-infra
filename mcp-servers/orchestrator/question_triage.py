@@ -4845,10 +4845,10 @@ def _grounded(prior: dict, view: dict, subject: set) -> bool:
 def _prior_claims(field: str) -> Iterable[str]:
     # Normalize soft wraps before parsing. A new pronoun-led directive starts a
     # separate claim even when the preceding sentence has no final punctuation.
-    text = " ".join(field.split())
     text = re.sub(rf"\s+(?=(?:they|it|this|that|these|those)\s+(?:still\s+)?"
-                  rf"(?:{_DIRECTIVE_VERBS}|appl(?:y|ies))\b)", "\n", text, flags=re.I)
+                  rf"(?:{_DIRECTIVE_VERBS}|appl(?:y|ies))\b)", "\n", field, flags=re.I)
     clauses = _split_clauses(text)
+    linked = False
     for i, clause in enumerate(clauses):
         markers = list(_PRIOR_MARKER.finditer(clause))
         for j, marker in enumerate(markers):
@@ -4859,10 +4859,18 @@ def _prior_claims(field: str) -> Iterable[str]:
                 yield clause[markers[j - 1].end() if j else 0:marker.start()]
             elif _PRIOR_DECISION_OUTCOME_RE.search(clause[marker.start():end]):
                 yield clause[marker.start():end]
+        # Preserve reference across consecutive pronoun-led outcomes, including
+        # applicability alone. New material ends the chain at the field boundary or sooner.
         if markers:
-            for adjacent in _adjacent_decision_outcomes(clauses, i):
-                if not _APPLICABILITY_ONLY.fullmatch(adjacent):
-                    yield adjacent
+            if i and not linked and clauses[i - 1] in _adjacent_decision_outcomes(clauses, i):
+                if not _APPLICABILITY_ONLY.fullmatch(clauses[i - 1]):
+                    yield clauses[i - 1]
+            linked = True
+        elif linked and _ADJACENT_OUTCOME_LEAD_RE.search(clause) and _ADJACENT_DECISION_OUTCOME_RE.search(clause):
+            if not _APPLICABILITY_ONLY.fullmatch(clause):
+                yield clause
+        else:
+            linked = False
 
 
 def _prior_decision_failure(prior: Any, *, required: bool, fields: List[str], subject: set,
@@ -4877,6 +4885,8 @@ def _prior_decision_failure(prior: Any, *, required: bool, fields: List[str], su
                       "Provide prior_decision with decision_id, option_id, reason_id, exact outcome "
                       "and rationale, current assumptions and opposing_evidence keyed by objection ID. "
                       "Check supersession and relevance. Keep the pending question ID separate.")
+    # Apply the same whitespace rules to unavailable reads, references and assertions.
+    fields = [" ".join(field.split()) for field in fields]
     text = "\n".join(fields)
     if _LOOKUP_FAILED.search(text):
         return unavailable
