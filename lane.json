@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/prd-daniel-ospina-tortoise-17607.log"
+    },
+    {
+      "kind": "branch",
+      "value": "feat/17493-out-of-order-backfill-reconciliation"
+    },
+    {
+      "kind": "sha",
+      "value": "b5009d7c8dd9267da91ac5749ab092ae2693d6c5"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/prd-17607"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 36022,
+  "ended_at": 1798464348,
+  "exit_code": 143,
+  "heartbeat_at": 1798464348,
+  "host": "pi-cell-1",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-1.kbg-prd-daniel-ospina-tortoise-17607-1798428326-p1878540-882ddaea",
+  "lease_until": 1798500948,
+  "pid": 1878540,
+  "reason": "bound:exceeded-wallclock",
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1798428326,
+  "state": "FAILED",
+  "tag": "prd-daniel-ospina-tortoise-17607",
+  "worktree": "/home/cmux/tortoise/.worktrees/prd-17607"
+}
