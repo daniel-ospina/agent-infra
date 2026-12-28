@@ -1727,6 +1727,107 @@ if [ "$state_doc_n" -ne "$state_doc_declared" ]; then
 fi
 echo "    state documents: $state_doc_n installed and read back byte-identical to the checkout (#4319)"
 
+# ── Shared global AGENTS.md propagation (#5025) ──────────────────────────
+# Keeps $DEST/AGENTS.md aligned with templates/AGENTS.base.md without ever
+# writing through a symlink (Mac links ~/.pi/agent/AGENTS.md directly to the
+# template) and without clobbering a hand-edited global rules file. Only an
+# absent file, a marker-bearing materialized copy (via --merge), or a regular
+# file matching the prior stamped hash / an unmodified historical template blob
+# in git history is replaced atomically (mode 0644, temp + rename).
+_sync_dest_agents_md() {
+  local src="$INFRA_ROOT/templates/AGENTS.base.md"
+  local dest="$DEST/AGENTS.md"
+  local stamp="$DEST/state/agents-md-shipped.sha256"
+  [ -f "$src" ] || return 0
+  if [ -L "$dest" ]; then
+    local tgt_real src_real
+    tgt_real="$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$dest" 2>/dev/null || true)"
+    src_real="$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$src" 2>/dev/null || true)"
+    if [ -n "$tgt_real" ] && [ "$tgt_real" = "$src_real" ]; then
+      echo "    AGENTS.md: symlinked to templates/AGENTS.base.md (left intact)"
+    else
+      echo "    AGENTS.md: ⚠️  symlink points elsewhere (${tgt_real:-unknown}) — preserved"
+    fi
+    return 0
+  fi
+  if [ -d "$dest" ]; then
+    echo "    AGENTS.md: ⚠️  destination is a directory — preserved"
+    return 0
+  fi
+  mkdir -p "$DEST/state"
+  local src_sha tmp_file tmp_stamp
+  src_sha="$(shasum -a 256 "$src" 2>/dev/null | awk '{print $1}' || sha256sum "$src" | awk '{print $1}')"
+  if [ ! -e "$dest" ]; then
+    tmp_file="$dest.tmp.$$"
+    tmp_stamp="$stamp.tmp.$$"
+    if cp -f "$src" "$tmp_file" && chmod 644 "$tmp_file" && mv -f "$tmp_file" "$dest"; then
+      printf '%s\n' "$src_sha" > "$tmp_stamp" && mv -f "$tmp_stamp" "$stamp" || rm -f "$tmp_stamp"
+      echo "    AGENTS.md: installed from templates/AGENTS.base.md (${src_sha:0:12})"
+    else
+      rm -f "$tmp_file" 2>/dev/null || true
+      echo "    AGENTS.md: ⚠️  install failed" >&2
+    fi
+    return 0
+  fi
+  if cmp -s "$src" "$dest"; then
+    local existing_stamp=""
+    if [ -f "$stamp" ]; then
+      existing_stamp="$(tr -d '[:space:]' < "$stamp" 2>/dev/null || true)"
+    fi
+    if [ "$existing_stamp" != "$src_sha" ]; then
+      tmp_stamp="$stamp.tmp.$$"
+      printf '%s\n' "$src_sha" > "$tmp_stamp" && mv -f "$tmp_stamp" "$stamp" || rm -f "$tmp_stamp"
+    fi
+    echo "    AGENTS.md: current (byte-identical to templates/AGENTS.base.md)"
+    return 0
+  fi
+  if grep -qE '^<!-- AGENTS-BASE-END -->[[:space:]]*$' "$dest" && [ -f "$INFRA_ROOT/scripts/materialize-agents.sh" ]; then
+    if bash "$INFRA_ROOT/scripts/materialize-agents.sh" --merge "$DEST" >/dev/null 2>&1; then
+      echo "    AGENTS.md: base head refreshed via materialize-agents.sh --merge (tail preserved)"
+    else
+      echo "    AGENTS.md: ⚠️  --merge refused — preserved"
+    fi
+    return 0
+  fi
+  local cur_sha stamped_sha="" is_shipped=0
+  cur_sha="$(shasum -a 256 "$dest" 2>/dev/null | awk '{print $1}' || sha256sum "$dest" | awk '{print $1}')"
+  if [ -f "$stamp" ]; then
+    stamped_sha="$(tr -d '[:space:]' < "$stamp" 2>/dev/null || true)"
+  fi
+  if [ -n "$stamped_sha" ] && [ "$cur_sha" = "$stamped_sha" ]; then
+    is_shipped=1
+  elif [ -e "$INFRA_ROOT/.git" ] && command -v git >/dev/null 2>&1; then
+    local blob_oid
+    blob_oid="$(git hash-object "$dest" 2>/dev/null || true)"
+    if [ -n "$blob_oid" ] && python3 - "$INFRA_ROOT" "$blob_oid" <<'PY'
+import subprocess, sys
+infra, want = sys.argv[1], sys.argv[2]
+p = subprocess.run(
+    ["git", "-C", infra, "log", "--raw", "--no-abbrev", "--format=", "--", "templates/AGENTS.base.md"],
+    capture_output=True, text=True,
+)
+sys.exit(0 if p.returncode == 0 and any(want in ln.split()[2:4] for ln in p.stdout.splitlines() if len(ln.split()) >= 4) else 1)
+PY
+    then
+      is_shipped=1
+    fi
+  fi
+  if [ "$is_shipped" -eq 1 ]; then
+    tmp_file="$dest.tmp.$$"
+    tmp_stamp="$stamp.tmp.$$"
+    if cp -f "$src" "$tmp_file" && chmod 644 "$tmp_file" && mv -f "$tmp_file" "$dest"; then
+      printf '%s\n' "$src_sha" > "$tmp_stamp" && mv -f "$tmp_stamp" "$stamp" || rm -f "$tmp_stamp"
+      echo "    AGENTS.md: updated unmodified shipped copy (${cur_sha:0:12} → ${src_sha:0:12})"
+    else
+      rm -f "$tmp_file" 2>/dev/null || true
+      echo "    AGENTS.md: ⚠️  atomic update failed — previous copy preserved" >&2
+    fi
+  else
+    echo "    AGENTS.md: ⚠️  modified local copy preserved (not overwritten; reconcile manually or add AGENTS-BASE-END)"
+  fi
+}
+_sync_dest_agents_md
+
 # ── UNFARM leg (#1924) ────────────────────────────────────────────────────
 # Every farm above is COPY-ONLY: `farm_install` writes the names an array lists (its only
 # undeclared output is its own `<name>.tmp.<pid>` scratch, which `check-farm-drift.sh`
