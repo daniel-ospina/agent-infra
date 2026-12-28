@@ -600,6 +600,56 @@ _parse_arm_reason() { # $1 = verb, remaining argv after verb
     fi
 }
 
+_rollback_new_arm_record() { # $1 = reason for rollback
+    local why="$1"
+    [ -n "$NEWLY_ARMED_FILE" ] || return 0
+    if rm -f "$NEWLY_ARMED_FILE" && [ ! -e "$NEWLY_ARMED_FILE" ]; then
+        echo "ERROR: rolled back new arming record $NEWLY_ARMED_FILE because $why" >&2
+    else
+        echo "ERROR: FAILED to roll back new arming record $NEWLY_ARMED_FILE because $why — record STILL EXISTS on disk" >&2
+    fi
+}
+
+_acquire_install_lock() {
+    INSTALL_LOCK_DIR="${INSTALL_LAUNCHD_LOCK_DIR:-$AGENTS_DIR/.agent-infra-install-launchd.lock}"
+    local timeout="${INSTALL_LAUNCHD_LOCK_TIMEOUT:-60}" max_tenths waited=0 owner_pid=""
+    if ! [[ "$timeout" =~ ^[0-9]+$ ]] || [ "$timeout" -lt 1 ]; then timeout=60; fi
+    max_tenths=$(( timeout * 10 ))
+    mkdir -p "$AGENTS_DIR" 2>/dev/null || {
+        echo "ERROR: cannot create $AGENTS_DIR — refusing concurrent mutation" >&2
+        return 1
+    }
+    while true; do
+        if mkdir "$INSTALL_LOCK_DIR" 2>/dev/null; then
+            printf '%s\n' "$$" > "$INSTALL_LOCK_DIR/pid" 2>/dev/null || {
+                rm -rf "$INSTALL_LOCK_DIR"
+                echo "ERROR: cannot record pid in $INSTALL_LOCK_DIR" >&2
+                return 1
+            }
+            trap '_release_install_lock' EXIT
+            return 0
+        fi
+        owner_pid="$(cat "$INSTALL_LOCK_DIR/pid" 2>/dev/null || true)"
+        if [[ "$owner_pid" =~ ^[0-9]+$ ]] && ! kill -0 "$owner_pid" 2>/dev/null; then
+            rm -rf "$INSTALL_LOCK_DIR" 2>/dev/null || true
+            continue
+        fi
+        if [ "$waited" -ge "$max_tenths" ]; then
+            echo "ERROR: another install-launchd.sh (pid ${owner_pid:-unknown}) holds $INSTALL_LOCK_DIR after ${timeout}s — refusing concurrent mutation" >&2
+            return 1
+        fi
+        sleep 0.1
+        waited=$(( waited + 1 ))
+    done
+}
+
+_release_install_lock() {
+    [ -n "${INSTALL_LOCK_DIR:-}" ] || return 0
+    if [ -d "$INSTALL_LOCK_DIR" ] && [ "$(cat "$INSTALL_LOCK_DIR/pid" 2>/dev/null || true)" = "$$" ]; then
+        rm -rf "$INSTALL_LOCK_DIR" 2>/dev/null || true
+    fi
+}
+
 _arm_farmed_reaper() { # $1=label $2=arm_file $3=farmed_script $4=companion_or_empty $5=effect $6=reason $7=unit_label
     local label="$1" arm_file="$2" farmed="$3" companion="$4" effect="$5" reason="${6:-}" unit_label="${7:-}"
     if _arm_record_is_valid "$arm_file"; then
@@ -655,14 +705,24 @@ _arm_farmed_reaper() { # $1=label $2=arm_file $3=farmed_script $4=companion_or_e
     fi
     mkdir -p "$(dirname "$arm_file")" 2>/dev/null || {
         echo "ERROR: cannot create $(dirname "$arm_file") — refusing to arm" >&2; return 1; }
+    local tmp_arm=""
+    tmp_arm="$(mktemp "$(dirname "$arm_file")/.arm-tmp.XXXXXX")" || {
+        echo "ERROR: cannot create temp arming file in $(dirname "$arm_file") — refusing to arm" >&2; return 1; }
     {
         printf 'armed-by=%s\n' "$(id -un 2>/dev/null || printf 'unknown')"
         printf 'armed-date=%s\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ' 2>/dev/null || date)"
         printf 'armed-host=%s\n' "$(hostname 2>/dev/null || printf 'unknown')"
         printf 'repo=%s\n' "${TORTOISE_REPO:-<unset>}"
         printf 'reason=%s\n' "${reason:-<none given>}"
-    } > "$arm_file" || {
-        echo "ERROR: cannot write $arm_file — refusing to arm" >&2; rm -f "$arm_file"; return 1; }
+    } > "$tmp_arm" || {
+        echo "ERROR: cannot write $tmp_arm — refusing to arm" >&2; rm -f "$tmp_arm"; return 1; }
+    if ! _arm_record_is_valid "$tmp_arm" || ! grep -q '^reason=' "$tmp_arm" 2>/dev/null; then
+        echo "ERROR: temp arming record $tmp_arm failed completeness check — refusing to arm" >&2
+        rm -f "$tmp_arm"
+        return 1
+    fi
+    mv -f "$tmp_arm" "$arm_file" || {
+        echo "ERROR: cannot publish $arm_file from $tmp_arm — refusing to arm" >&2; rm -f "$tmp_arm"; return 1; }
     NEWLY_ARMED_FILE="$arm_file"
     NEWLY_ARMED_LABEL="$unit_label"
     echo "  $label: ARMED ($arm_file) — $effect"
@@ -2572,9 +2632,8 @@ if [ ! -d "$TEMPLATES_DIR" ]; then
     exit 1
 fi
 
-resolve_env
-
 if [ "${1:-}" = "--status" ]; then
+    resolve_env
     echo "=== agent-infra launchd status (templates: $TEMPLATES_DIR) ==="
     # ⛔ THE PER-JOB ROWS CARRY THE EXIT CODE (round 9). `status_rc` used to start at 0 AFTER the loop
     # and was raised only by the three set-level arms, so a declared job that was absent, unloaded or
@@ -2812,6 +2871,11 @@ if [ "${1:-}" = "--status" ]; then
     exit "$status_rc"
 fi
 
+# Hold a per-domain installer lock before reading arming records so a routine install cannot
+# cache an armed mode, wait, and re-arm a job after a concurrent disarm removed its record.
+_acquire_install_lock || exit 1
+resolve_env
+
 if [ $# -gt 0 ]; then
     # The arming verbs are handled here — after resolve_env (they need the repo +
     # the rendered mode) and before the "unknown argument" refusal below, so that
@@ -2928,10 +2992,7 @@ fi
 # blind for its whole life and reports success; there is nothing to repair afterwards, so this is a
 # precondition of the run rather than a verdict on individual jobs.
 if ! cmux_gate_required; then
-    if [ -n "$NEWLY_ARMED_FILE" ]; then
-        rm -f "$NEWLY_ARMED_FILE"
-        echo "ERROR: rolled back new arming record $NEWLY_ARMED_FILE because cmux_gate_required failed" >&2
-    fi
+    _rollback_new_arm_record "cmux_gate_required failed"
     exit 1
 fi
 # Retire first (#432): unload jobs whose work moved to session-checks.
@@ -2952,8 +3013,7 @@ if [ -n "$NEWLY_ARMED_LABEL" ]; then
     if ! [ -f "$AGENTS_DIR/$NEWLY_ARMED_LABEL.plist" ] \
         || ! _plist_still_armed "$AGENTS_DIR/$NEWLY_ARMED_LABEL.plist" "$NEWLY_ARMED_LABEL" \
         || ! job_loaded "$NEWLY_ARMED_LABEL"; then
-        rm -f "$NEWLY_ARMED_FILE"
-        echo "ERROR: rolled back new arming record $NEWLY_ARMED_FILE because $NEWLY_ARMED_LABEL did not install armed and loaded" >&2
+        _rollback_new_arm_record "$NEWLY_ARMED_LABEL did not install armed and loaded"
         fail=1
     fi
 fi

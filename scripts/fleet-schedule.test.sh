@@ -4647,9 +4647,12 @@ while [ ! -s "$MARK19AW" ] && [ "$wait19aw" -lt 25 ]; do sleep 1; wait19aw=$((wa
 [ -s "$MARK19AW" ] \
   && ok "19aw the loop child RAN the tsp/cr/br mode job" \
   || bad "19aw the child never ran the job: $out19aw / $(tail -3 "$T/s19aw/loop.log" 2>/dev/null)"
-grep -qvx 'tsp=0 cr=--apply br=--execute' "$MARK19AW" 2>/dev/null \
-  && bad "19aw the child resolved a DIFFERENT arming record: $(head -3 "$MARK19AW")" \
-  || ok "19aw ⛔ the child resolved all three relative arming records (including symlink/.. -> 0 / --apply / --execute)"
+if [ -s "$MARK19AW" ] && grep -qx 'tsp=0 cr=--apply br=--execute' "$MARK19AW" 2>/dev/null \
+  && ! grep -qvx 'tsp=0 cr=--apply br=--execute' "$MARK19AW" 2>/dev/null; then
+  ok "19aw ⛔ the child resolved all three relative arming records (including symlink/.. -> 0 / --apply / --execute)"
+else
+  bad "19aw the child resolved a DIFFERENT or missing arming record: $(head -3 "$MARK19AW" 2>/dev/null || echo MISSING)"
+fi
 pidAW="$(cat "$T/s19aw/loop.pid" 2>/dev/null)"; kill "$pidAW" 2>/dev/null; sleep 1
 
 # 19aw2 — ⛔ Missing and partial (single-key) arming records must render DISARMED in the child.
@@ -4677,9 +4680,12 @@ while [ ! -s "$MARK19AW2" ] && [ "$wait19aw2" -lt 25 ]; do sleep 1; wait19aw2=$(
 [ -s "$MARK19AW2" ] \
   && ok "19aw2 the loop child RAN the partial/missing mode job" \
   || bad "19aw2 the child never ran the job: $out19aw2 / $(tail -3 "$T/s19aw2/loop.log" 2>/dev/null)"
-grep -qvx 'tsp=1 cr=--dry-run br=--dry-run' "$MARK19AW2" 2>/dev/null \
-  && bad "19aw2 partial/missing records rendered armed: $(head -3 "$MARK19AW2")" \
-  || ok "19aw2 ⛔ partial/missing records rendered disarmed (1 / --dry-run / --dry-run)"
+if [ -s "$MARK19AW2" ] && grep -qx 'tsp=1 cr=--dry-run br=--dry-run' "$MARK19AW2" 2>/dev/null \
+  && ! grep -qvx 'tsp=1 cr=--dry-run br=--dry-run' "$MARK19AW2" 2>/dev/null; then
+  ok "19aw2 ⛔ partial/missing records rendered disarmed (1 / --dry-run / --dry-run)"
+else
+  bad "19aw2 partial/missing records rendered armed or missing: $(head -3 "$MARK19AW2" 2>/dev/null || echo MISSING)"
+fi
 pidAW2="$(cat "$T/s19aw2/loop.pid" 2>/dev/null)"; kill "$pidAW2" 2>/dev/null; sleep 1
 
 # 19av — ⛔ THE THREE ENV-VALUED PATH KNOBS MUST REACH THE CHILD RESOLVED TOO — and the `os.sep`

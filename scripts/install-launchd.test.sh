@@ -114,6 +114,16 @@ case "$1" in
 esac
 case "$1" in
     bootstrap)
+        if [ -n "${FAKE_LAUNCHCTL_HOLD_ONCE:-}" ] && [ "${FAKE_LAUNCHCTL_HOLD_ONCE}" = "$lbl" ] \
+            && [ -n "${FAKE_LAUNCHCTL_HOLD_READY:-}" ] && [ ! -f "${FAKE_LAUNCHCTL_HOLD_READY}.done" ]; then
+            : > "${FAKE_LAUNCHCTL_HOLD_READY}.done"
+            : > "${FAKE_LAUNCHCTL_HOLD_READY}"
+            _w=0
+            while [ ! -f "${FAKE_LAUNCHCTL_HOLD_RELEASE:?}" ] && [ "$_w" -lt 150 ]; do
+                sleep 0.1
+                _w=$(( _w + 1 ))
+            done
+        fi
         if [ -n "${FAKE_BOOTSTRAP_FAIL:-}" ]; then
             echo "bootstrap failed (simulated)" >&2
             exit 1
@@ -127,6 +137,9 @@ case "$1" in
         fi ;;
     bootout)
         if [ -n "${FAKE_BOOTOUT_STUBBORN:-}" ] && [ "${FAKE_BOOTOUT_STUBBORN}" = "$lbl" ]; then
+            exit 1
+        fi
+        if [ -n "${3:-}" ] && [ -n "${FAKE_BOOTOUT_PLIST_FAIL:-}" ] && [ "${FAKE_BOOTOUT_PLIST_FAIL}" = "$lbl" ]; then
             exit 1
         fi
         rm -f "$loaded_mark.$lbl"
@@ -4229,6 +4242,55 @@ grep -q 'launchctl bootstrap .*com\.eldato\.pi-cache-reap' "$LOG_CONCEAL" \
     && ok "§19 P1-conceal re-bootstrapped disarmed plist after unloading old job" \
     || bad "§19 P1-conceal failed to re-bootstrap disarmed plist"
 cr_has "--dry-run" && ! cr_has "--apply" && ok "§19 P1-conceal on-disk plist remains --dry-run" || bad "§19 P1-conceal on-disk plist remains --dry-run"
+
+# P3 (re-review): Label-fallback bootout runs when plist-form bootout fails on a disarmed plist.
+LOG_FALLBACK="$T/launchctl-fallback19.log"; : > "$LOG_FALLBACK"
+rm -f "$LOG_FALLBACK.loaded.unloaded.com.eldato.pi-cache-reap"
+: > "$LOG_FALLBACK.loaded.com.eldato.pi-cache-reap"
+set +e
+OUT="$(HOME="$A19_HOME" PATH="$T/bin:$PATH" FAKE_LAUNCHCTL_LOG="$LOG_FALLBACK" TEMPLATES_DIR="$TEMPLATES" \
+    AGENTS_DIR="$A19_HOME/Library/LaunchAgents" SWARM_ROOT="$A19_HOME/swarm" PYTHON_BIN="$A19_HOME/swarm/.venv/bin/python" \
+    TORTOISE_REPO="$A19_HOME/tortoise" TASK_SESSION_PRUNE_ARM_FILE="$TSP_ARM" CACHE_REAP_ARM_FILE="$CR_ARM" \
+    BRANCH_REAPER_ARM_FILE="$BR_ARM" ELDATO_ALLOW_TEST_HOME=1 \
+    FAKE_BOOTOUT_PLIST_FAIL=com.eldato.pi-cache-reap \
+    bash "$INSTALLER" --disarm-cache-reap 2>&1)"
+RC=$?
+set -e
+assert_eq "$RC" "0" "§19 P3 label fallback succeeds when plist bootout fails"
+_lbl_line="$(grep -n "launchctl bootout gui/$(id -u)/com.eldato.pi-cache-reap" "$LOG_FALLBACK" 2>/dev/null | head -1 | cut -d: -f1 || true)"
+_boot_line="$(grep -n 'launchctl bootstrap .*com\.eldato\.pi-cache-reap' "$LOG_FALLBACK" 2>/dev/null | head -1 | cut -d: -f1 || true)"
+if [ -n "${_lbl_line:-}" ] && [ -n "${_boot_line:-}" ] && [ "$_lbl_line" -lt "$_boot_line" ]; then
+    ok "§19 P3 label-form bootout ran before dry-run bootstrap"
+else
+    bad "§19 P3 label-form bootout did not precede bootstrap (lbl=${_lbl_line:-none} boot=${_boot_line:-none})"
+fi
+cr_has "--dry-run" && ! cr_has "--apply" && ok "§19 P3 on-disk plist stays --dry-run" || bad "§19 P3 on-disk plist stays --dry-run"
+
+# P1 (re-review concurrency): Concurrent routine install + disarm serialize on the installer lock.
+set +e; run_arm19 --arm-cache-reap --reason 'concurrency' >/dev/null 2>&1; RC=$?; set -e
+assert_eq "$RC" "0" "§19 P1-race fixture: cache-reap armed"
+cr_has "--apply" && ok "§19 P1-race fixture: cache-reap plist has --apply" || bad "§19 P1-race fixture: cache-reap plist has --apply"
+rm -f "$A19_HOME/Library/LaunchAgents/com.eldato.controller-watchdog.plist"
+HOLD_READY="$T/hold19.ready"; HOLD_RELEASE="$T/hold19.release"
+rm -f "$HOLD_READY" "$HOLD_READY.done" "$HOLD_RELEASE"
+FAKE_LAUNCHCTL_HOLD_ONCE=com.eldato.controller-watchdog \
+FAKE_LAUNCHCTL_HOLD_READY="$HOLD_READY" \
+FAKE_LAUNCHCTL_HOLD_RELEASE="$HOLD_RELEASE" \
+run_arm19 >/dev/null 2>&1 &
+PID_A=$!
+_hw=0
+while [ ! -f "$HOLD_READY" ] && [ "$_hw" -lt 150 ]; do sleep 0.1; _hw=$(( _hw + 1 )); done
+[ -f "$HOLD_READY" ] && ok "§19 P1-race fixture: routine install paused mid-run holding lock" || bad "§19 P1-race fixture: routine install never reached pause hook"
+run_arm19 --disarm-cache-reap >/dev/null 2>&1 &
+PID_B=$!
+sleep 0.5
+[ -f "$CR_ARM" ] && ok "§19 P1-race disarm waited on installer lock instead of racing ahead" || bad "§19 P1-race disarm removed record while routine install held lock"
+: > "$HOLD_RELEASE"
+set +e; wait "$PID_A"; RC_A=$?; wait "$PID_B"; RC_B=$?; set -e
+assert_eq "$RC_A" "0" "§19 P1-race routine install exited 0"
+assert_eq "$RC_B" "0" "§19 P1-race disarm exited 0"
+[ ! -f "$CR_ARM" ] && ok "§19 P1-race arming record removed after lock handoff" || bad "§19 P1-race arming record survived disarm"
+cr_has "--dry-run" && ! cr_has "--apply" && ok "§19 P1-race cache-reap ended disarmed (--dry-run, no --apply)" || bad "§19 P1-race cache-reap was re-armed by concurrent install"
 
 
 echo "  PASS=$PASS FAIL=$FAIL"
