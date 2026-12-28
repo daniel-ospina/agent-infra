@@ -2915,6 +2915,11 @@ def test_5041_unrelated_prior_in_displayed_prose(tmp_path, monkeypatch, field):
 
 
 @pytest.mark.parametrize("claim", [
+    "The prior decision approved blue tabs for navigation.",
+    "The prior decision on document corroboration approved blue tabs for navigation.",
+    "The prior decision required document corroboration. It approved blue tabs for navigation.",
+    "The prior decision required document corroboration. It still applies to blue tabs.",
+    "The prior decision approved document corroboration and approved blue tabs.",
     "The owner\napproved blue tabs for navigation.",
     "The owner previously\nchose blue tabs for navigation.",
     "Blue tabs for navigation are\nstill binding.",
@@ -2954,9 +2959,16 @@ def test_5041_option_claim_cannot_borrow_its_consequence(tmp_path, monkeypatch, 
     assert not client.calls
 
 
-def test_5041_wrapped_and_adjacent_supported_claims(tmp_path, monkeypatch):
+@pytest.mark.parametrize("context", [
+    "The owner\napproved document corroboration. It required independent provenance.",
+    "The prior decision required document corroboration. It still applies.",
+    "The prior decision approved document corroboration. It approved independent provenance.",
+])
+def test_5041_wrapped_and_adjacent_supported_claims(tmp_path, monkeypatch, context):
     monkeypatch.setattr(qt, "_read_prior_decision", lambda did: _view())
-    context = "The owner\napproved document corroboration. It required independent provenance."
+    triaged = qt.triage("Require document corroboration?", context_summary=context,
+                        prior_decision=_citation(), store=_store(tmp_path), transport=_transport_for({}))
+    assert not triaged.get("refused"), triaged.get("exact_failures")
     result = qt.submit_brief(dict(_binding_brief(), context=context), prior_decision=_citation(),
                              route="HUMAN_APPROVAL", store=_store(tmp_path),
                              prototype_shown=True, t3_client=_FakeT3Client())

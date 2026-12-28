@@ -4084,12 +4084,13 @@ _PRIOR_DECISION_TARGET_RE = re.compile(
     r"|\bdecision\s+(?:conflict|record|log|history)\b|\bcontradict(?:ion|s|ed)?\b",
     re.I,
 )
+_CHOICE_VERBS = r"decided|chose|approved"
+_DIRECTIVE_VERBS = rf"{_CHOICE_VERBS}|chosen|ruled|requires?|required|allows?|allowed|permits?|permitted|forbids?|forbidden|blocks?|blocked"
 _PRIOR_DECISION_OUTCOME_RE = re.compile(
     r"\b(?:no|none|nothing|not\s+found|neither|doesn['’]t|does\s+not|did\s+not|didn['’]t|"
     r"without|absent|missing|conflicts?|conflicted|contradicts?|contradicted|reopens?|reopened|"
-    r"supersedes?|superseded|overrides?|overridden|applies?|applied|decided|ruled|chose|chosen|"
-    r"settled|established|matches?|matched|governs?|governed|requires?|required|"
-    r"allows?|allowed|permits?|permitted|forbids?|forbidden|blocks?|blocked|challenged|"
+    rf"supersedes?|superseded|overrides?|overridden|applies?|applied|{_DIRECTIVE_VERBS}|"
+    r"settled|established|matches?|matched|governs?|governed|challenged|"
     r"changed|unchanged|found)\b",
     re.I,
 )
@@ -4248,9 +4249,7 @@ _ADJACENT_DECISION_OUTCOME_RE = re.compile(
     r"\b(?:no|none|nothing|neither|doesn['’]t|does\s+not|do\s+not|did\s+not|didn['’]t|"
     r"applies?|applied|conflicts?|conflicted|contradicts?|contradicted|reopens?|reopened|"
     r"supersedes?|superseded|overrides?|overridden|governs?|governed|"
-    r"allows?|allowed|permits?|permitted|forbids?|forbidden|blocks?|blocked|"
-    r"requires?|required|match(?:es|ed)?|chang(?:es?|ed)|"
-    r"settled|established|decided|ruled|chose|chosen)\b",
+    rf"{_DIRECTIVE_VERBS}|match(?:es|ed)?|chang(?:es?|ed)|settled|established)\b",
     re.I,
 )
 _UX_STANDARD_ANCHOR_RE = re.compile(
@@ -4749,8 +4748,11 @@ _PRIOR_REFERENCE = re.compile(
     r"\b(?:prior|previous|past|earlier|standing|recorded|existing|binding|tortoise)\s+"
     r"(?:[\w-]+\s+){0,2}(?:decision|ruling|agreement|policy|choice|directive)s?\b", re.I)
 _PRIOR_ASSERTION = re.compile(
-    r"(?P<active>\b(?:owner|we)\s+(?:(?:previously|already)\s+)?(?:decided|chose|approved)\b)\s*"
+    rf"(?P<active>\b(?:owner|we)\s+(?:(?:previously|already)\s+)?(?:{_CHOICE_VERBS})\b)\s*"
     r"|(?P<passive>\b(?:is|remains|are)\s+(?:still\s+)?binding\b)", re.I)
+_APPLICABILITY_ONLY = re.compile(r"(?:it|this|that|they|these|those)\s+(?:still\s+)?appl(?:y|ies)", re.I)
+_DIRECTIVE = re.compile(rf"\b(?:{_DIRECTIVE_VERBS})\b", re.I)
+_REPEATED_DIRECTIVE = re.compile(rf"\b(?:and|but|or)\s+(?=(?:{_DIRECTIVE_VERBS})\b)", re.I)
 _PRIOR_MARKER = re.compile(rf"{_PRIOR_ASSERTION.pattern}|{_PRIOR_REFERENCE.pattern}\s*", re.I)
 _NO_PRIOR = re.compile(
     r"\bno\s+(?:applicable\s+)?(?:prior|previous|recorded|existing|earlier|standing|tortoise)\s+"
@@ -4859,7 +4861,9 @@ def _prior_claims(field: str) -> Iterable[str]:
             elif _PRIOR_DECISION_OUTCOME_RE.search(clause[marker.start():end]):
                 yield clause[marker.start():end]
         if markers:
-            yield from _adjacent_decision_outcomes(clauses, i)
+            for adjacent in _adjacent_decision_outcomes(clauses, i):
+                if not _APPLICABILITY_ONLY.fullmatch(adjacent):
+                    yield adjacent
 
 
 def _prior_decision_failure(prior: Any, *, required: bool, fields: List[str], subject: set,
@@ -4901,9 +4905,14 @@ def _prior_decision_failure(prior: Any, *, required: bool, fields: List[str], su
     topics = _topic_stems(prior["outcome"]) | _topic_stems(prior["rationale"])
     for field in fields:
         for outcome in _prior_claims(field):
-            claim = _PRIOR_DECISION_OUTCOME_RE.sub(" ", outcome)
-            if not topics.intersection(_topic_stems(claim)):
-                return invalid
+            for part in _REPEATED_DIRECTIVE.split(outcome):
+                # A matching topic before the verb cannot support a different choice after it.
+                verb = _DIRECTIVE.search(part)
+                if verb and part[verb.end():].strip():
+                    part = part[verb.end():]
+                claim = _PRIOR_DECISION_OUTCOME_RE.sub(" ", part)
+                if not topics.intersection(_topic_stems(claim)):
+                    return invalid
     cited = set(extract_tortoise_decision_ids(text))
     if (cited - {prior["decision_id"].lower(), prior["option_id"].lower(), prior["reason_id"].lower()}
             or _NO_PRIOR.search(text) or prior["decision_id"] in (".", "..")):
