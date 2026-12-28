@@ -100,6 +100,42 @@ _t3ld_find_tailscale() {
   return 1
 }
 
+_t3ld_find_codex() {
+  local _bin=""
+  if [ -n "${T3_LANE_CODEX_BIN+x}" ]; then
+    if [ -n "$T3_LANE_CODEX_BIN" ] && [ -f "$T3_LANE_CODEX_BIN" ] && [ -x "$T3_LANE_CODEX_BIN" ]; then
+      printf '%s\n' "$T3_LANE_CODEX_BIN"
+      return 0
+    fi
+    return 1
+  fi
+  _bin="$(command -v codex 2>/dev/null || true)"
+  if [ -n "$_bin" ] && [ -f "$_bin" ] && [ -x "$_bin" ]; then
+    printf '%s\n' "$_bin"
+    return 0
+  fi
+  for _bin in "${HOME:-}/.local/bin/codex" "/usr/local/bin/codex" "/opt/homebrew/bin/codex"; do
+    if [ -n "$_bin" ] && [ -f "$_bin" ] && [ -x "$_bin" ]; then
+      printf '%s\n' "$_bin"
+      return 0
+    fi
+  done
+  return 1
+}
+
+_t3ld_default_model() { # <explicit_provider> <resolved_provider> -> stdout model
+  local _ep="$1" _rp="$2"
+  if [ -n "${MODEL:-}" ]; then
+    printf '%s\n' "$MODEL"
+  elif [ -n "${T3_LANE_MODEL:-}" ] && { [ -z "$_ep" ] || [ "$_ep" = "${T3_LANE_PROVIDER:-}" ]; }; then
+    printf '%s\n' "$T3_LANE_MODEL"
+  elif [ "$_rp" = "codex" ]; then
+    printf '%s\n' "gpt-6.2-sol"
+  else
+    printf '%s\n' "${PI_LANE_MODEL:-deepseek/deepseek-flash}"
+  fi
+}
+
 _t3ld_resolve_file() { # <basename> <o>
   local _name="$1" _o="$2" _cand
   for _cand in "$_o/$_name" "$_T3LD_HARNESS/$_name" \
@@ -223,6 +259,7 @@ print(json.dumps({
     "lan_enabled": False,
     "provider": sys.argv[1],
     "provider_enabled": False,
+    "provider_auth_ok": False,
 }, sort_keys=True))
 PY
     return 78
@@ -243,6 +280,7 @@ print(json.dumps({
     "lan_enabled": False,
     "provider": sys.argv[1],
     "provider_enabled": False,
+    "provider_auth_ok": False,
 }, sort_keys=True))
 PY
     return 78
@@ -263,10 +301,15 @@ PY
     : > "$_ts_serve_file"
   fi
 
-  _out="$(python3 - "$_prov" "$_t3_home" "$_t3_ver" "$_allow_unconn" "$_status_file" "$_connect_file" "$_ts_status_file" "$_ts_serve_file" <<'PY'
-import json, os, sys, urllib.parse
+  _codex_bin=""
+  if [ "$_prov" = "codex" ]; then
+    _codex_bin="$(_t3ld_find_codex 2>/dev/null || printf '')"
+  fi
 
-prov, t3_home, t3_ver, allow_unconn, status_path, connect_path, ts_status_path, ts_serve_path = sys.argv[1:9]
+  _out="$(python3 - "$_prov" "$_t3_home" "$_t3_ver" "$_allow_unconn" "$_status_file" "$_connect_file" "$_ts_status_file" "$_ts_serve_file" "$_codex_bin" <<'PY'
+import json, os, subprocess, sys, urllib.parse
+
+prov, t3_home, t3_ver, allow_unconn, status_path, connect_path, ts_status_path, ts_serve_path, codex_bin = sys.argv[1:10]
 
 def parse_obj_file(path):
     try:
@@ -391,6 +434,29 @@ if allow_unconn != "1":
 if not provider_enabled:
     reasons.append("provider '%s' is not enabled in %s" % (prov, settings_path))
 
+provider_auth_ok = True
+if prov == "codex":
+    if os.environ.get("CODEX_API_KEY", "").strip():
+        provider_auth_ok = True
+    elif not codex_bin:
+        provider_auth_ok = False
+        reasons.append("codex CLI binary not found on PATH or in ~/.local/bin")
+    else:
+        try:
+            proc = subprocess.run(
+                [codex_bin, "login", "status"],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                timeout=5,
+            )
+            if proc.returncode != 0:
+                provider_auth_ok = False
+                reasons.append("codex CLI is not logged in (run: codex login --device-auth)")
+        except (OSError, subprocess.TimeoutExpired):
+            provider_auth_ok = False
+            reasons.append("codex login status failed or timed out")
+
 eligible = (len(reasons) == 0)
 payload = {
     "eligible": eligible,
@@ -403,6 +469,7 @@ payload = {
     "lan_enabled": lan_enabled,
     "provider": prov,
     "provider_enabled": provider_enabled,
+    "provider_auth_ok": provider_auth_ok,
 }
 print(json.dumps(payload, sort_keys=True))
 raise SystemExit(0 if eligible else 78)
@@ -545,8 +612,8 @@ BG_DIR="$O/bg"
 
 # ── --probe ─────────────────────────────────────────────────────────────────────────────────
 if [ "$MODE" = "probe" ]; then
-  _p_raw="${PROVIDER:-${PI_LANE_PROVIDER:-pi}}"
-  _m_raw="${MODEL:-${PI_LANE_MODEL:-deepseek/deepseek-flash}}"
+  _p_raw="${PROVIDER:-${T3_LANE_PROVIDER:-${PI_LANE_PROVIDER:-pi}}}"
+  _m_raw="$(_t3ld_default_model "$PROVIDER" "$_p_raw")"
   _t3ld_normalize_model "$_p_raw" "$_m_raw"
   _t3ld_valid_provider "$T3_PROVIDER" || _t3ld_refuse 2 "$AS_JSON" "usage" "invalid provider '$T3_PROVIDER'"
   _pjson="$(_t3ld_run_probe "$T3_PROVIDER")"
@@ -776,8 +843,8 @@ elif [ "$BASE_GIVEN" != "1" ]; then
   BASE=""
 fi
 
-_prov_in="${PROVIDER:-${PI_LANE_PROVIDER:-pi}}"
-_model_in="${MODEL:-${PI_LANE_MODEL:-deepseek/deepseek-flash}}"
+_prov_in="${PROVIDER:-${T3_LANE_PROVIDER:-${PI_LANE_PROVIDER:-pi}}}"
+_model_in="$(_t3ld_default_model "$PROVIDER" "$_prov_in")"
 _t3ld_normalize_model "$_prov_in" "$_model_in"
 _t3ld_valid_provider "$T3_PROVIDER" || _t3ld_refuse 2 "$AS_JSON" "usage" "invalid provider '$T3_PROVIDER'"
 _t3ld_valid_model "$T3_MODEL" || _t3ld_refuse 2 "$AS_JSON" "usage" "invalid model '$T3_MODEL'"

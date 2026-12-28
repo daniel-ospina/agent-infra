@@ -489,6 +489,85 @@ fb_claim="$(HOME="$H" T3CODE_HOME="$H/.t3" T3_STUB_LOG="$STUB_LOG" T3_STUB_REACH
 ck "T25 --claim-key + --fallback-headless is refused rc=2 usage (rc=$fb_claim_rc)" \
   "$([ "$fb_claim_rc" -eq 2 ] && [ "$(jsonf refused "$fb_claim")" = "usage" ] && echo 0 || echo 1)"
 
+# ── T26-T29: codex auth probe & T3_LANE_PROVIDER / T3_LANE_MODEL defaults (#5009) ──────────
+cat > "$BIN/codex" <<'PY'
+#!/usr/bin/env python3
+import os, sys
+if sys.argv[1:] == ["login", "status"]:
+    mode = os.environ.get("CODEX_STUB_AUTH", "logged_out")
+    if mode == "logged_in":
+        print("Logged in using ChatGPT")
+        raise SystemExit(0)
+    sys.stderr.write("Not logged in\n")
+    raise SystemExit(1)
+sys.stderr.write("unexpected codex stub argv: %r\n" % (sys.argv[1:],))
+raise SystemExit(9)
+PY
+chmod +x "$BIN/codex"
+
+H_CODEX="$TMP/home-codex"
+mkdir -p "$H_CODEX/.t3/userdata"
+printf '11111111-2222-3333-4444-555555555555\n' > "$H_CODEX/.t3/userdata/environment-id"
+cat > "$H_CODEX/.t3/userdata/settings.json" <<'JSON'
+{"providerInstances":{"codex":{"driver":"codex","enabled":true,"usageAccess":"allowed"},"pi":{"driver":"pi","enabled":true,"usageAccess":"allowed"}}}
+JSON
+
+# T26: logged-out codex refuses probe with rc=78, eligible=false, provider_auth_ok=false
+c_out="$(env -u CODEX_API_KEY HOME="$H_CODEX" T3CODE_HOME="$H_CODEX/.t3" T3_STUB_LOG="$STUB_LOG" \
+  T3_LANE_CODEX_BIN="$BIN/codex" CODEX_STUB_AUTH=logged_out PATH="$BIN:$PATH" \
+  bash "$SUT" --probe --provider codex --json 2>/dev/null)"; c_rc=$?
+ck "T26 probe refuses logged-out codex (rc=$c_rc)" \
+  "$([ "$c_rc" -eq 78 ] && [ "$(jsonf eligible "$c_out")" = "false" ] && \
+     [ "$(jsonf provider_auth_ok "$c_out")" = "false" ] && \
+     grep -q 'codex login' <<<"$(jsonf reason "$c_out")" && echo 0 || echo 1)"
+
+# T27: logged-in codex passes probe with rc=0, eligible=true, provider_auth_ok=true
+c2_out="$(env -u CODEX_API_KEY HOME="$H_CODEX" T3CODE_HOME="$H_CODEX/.t3" T3_STUB_LOG="$STUB_LOG" \
+  T3_LANE_CODEX_BIN="$BIN/codex" CODEX_STUB_AUTH=logged_in PATH="$BIN:$PATH" \
+  bash "$SUT" --probe --provider codex --json 2>/dev/null)"; c2_rc=$?
+ck "T27 probe admits logged-in codex (rc=$c2_rc)" \
+  "$([ "$c2_rc" -eq 0 ] && [ "$(jsonf eligible "$c2_out")" = "true" ] && \
+     [ "$(jsonf provider_auth_ok "$c2_out")" = "true" ] && echo 0 || echo 1)"
+
+# T28: missing codex binary refuses probe with rc=78, eligible=false, provider_auth_ok=false
+c3_out="$(env -u CODEX_API_KEY HOME="$H_CODEX" T3CODE_HOME="$H_CODEX/.t3" T3_STUB_LOG="$STUB_LOG" \
+  T3_LANE_CODEX_BIN="$TMP/no-such-codex" PATH="$BIN:$PATH" \
+  bash "$SUT" --probe --provider codex --json 2>/dev/null)"; c3_rc=$?
+ck "T28 probe refuses missing codex binary (rc=$c3_rc)" \
+  "$([ "$c3_rc" -eq 78 ] && [ "$(jsonf eligible "$c3_out")" = "false" ] && \
+     [ "$(jsonf provider_auth_ok "$c3_out")" = "false" ] && echo 0 || echo 1)"
+
+# T29: T3_LANE_PROVIDER=codex defaults model to gpt-6.2-sol and honors explicit T3_LANE_MODEL;
+# explicit --provider pi does not inherit codex's T3_LANE_MODEL.
+: > "$STUB_LOG"
+env -u CODEX_API_KEY HOME="$H_CODEX" T3CODE_HOME="$H_CODEX/.t3" T3_STUB_LOG="$STUB_LOG" O="$O" \
+  T3_LANE_CODEX_BIN="$BIN/codex" CODEX_STUB_AUTH=logged_in T3_LANE_PROVIDER=codex PATH="$BIN:$PATH" \
+  bash "$SUT" --name cx-def --project "$PROJ" --brief "$GOOD_BRIEF" \
+  --base origin/main --branch feat/cx-def --json >/dev/null 2>&1; cx1_rc=$?
+env -u CODEX_API_KEY HOME="$H_CODEX" T3CODE_HOME="$H_CODEX/.t3" T3_STUB_LOG="$STUB_LOG" O="$O" \
+  T3_LANE_CODEX_BIN="$BIN/codex" CODEX_STUB_AUTH=logged_in T3_LANE_PROVIDER=codex T3_LANE_MODEL=gpt-6.3-astra PATH="$BIN:$PATH" \
+  bash "$SUT" --name cx-mod --project "$PROJ" --brief "$GOOD_BRIEF" \
+  --base origin/main --branch feat/cx-mod --json >/dev/null 2>&1; cx2_rc=$?
+env -u CODEX_API_KEY HOME="$H_CODEX" T3CODE_HOME="$H_CODEX/.t3" T3_STUB_LOG="$STUB_LOG" O="$O" \
+  T3_LANE_CODEX_BIN="$BIN/codex" CODEX_STUB_AUTH=logged_in T3_LANE_PROVIDER=codex T3_LANE_MODEL=gpt-6.3-astra PATH="$BIN:$PATH" \
+  bash "$SUT" --name pi-ovr --project "$PROJ" --brief "$GOOD_BRIEF" \
+  --base origin/main --branch feat/pi-ovr --provider pi --json >/dev/null 2>&1; cx3_rc=$?
+cx_ok="$(python3 - "$STUB_LOG" <<'PY'
+import json, sys
+rows = [json.loads(line) for line in open(sys.argv[1]) if line.strip()]
+starts = [r["argv"] for r in rows if r["argv"][:2] == ["thread", "start"]]
+assert len(starts) == 3, starts
+def pm(argv):
+    return argv[argv.index("--provider") + 1], argv[argv.index("--model") + 1]
+assert pm(starts[0]) == ("codex", "gpt-6.2-sol"), pm(starts[0])
+assert pm(starts[1]) == ("codex", "gpt-6.3-astra"), pm(starts[1])
+assert pm(starts[2]) == ("pi", "deepseek/deepseek-flash"), pm(starts[2])
+print("OK")
+PY
+)"
+ck "T29 T3_LANE_PROVIDER/T3_LANE_MODEL defaults codex to gpt-6.2-sol and avoids cross-provider leak (rcs=$cx1_rc,$cx2_rc,$cx3_rc)" \
+  "$([ "$cx1_rc" -eq 0 ] && [ "$cx2_rc" -eq 0 ] && [ "$cx3_rc" -eq 0 ] && [ "$cx_ok" = "OK" ] && echo 0 || echo 1)"
+
 echo
 echo "── results: $PASS passed, $FAIL failed ──"
 [ "$FAIL" -eq 0 ] || exit 1
