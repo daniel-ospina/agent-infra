@@ -2980,6 +2980,27 @@ def test_5041_no_match_cannot_authorize_a_choice(tmp_path, claim):
     assert not client.calls
 
 
+@pytest.mark.parametrize("source", [
+    "Tortoise record", "Tortoise graph", "decision record", "decision log", "decision history",
+])
+@pytest.mark.parametrize("cited", [False, True])
+def test_5041_record_directives_need_relevant_proof(tmp_path, monkeypatch, source, cited):
+    monkeypatch.setattr(qt, "_read_prior_decision", lambda did: _view())
+    claim = f"The {source} requires blue tabs for navigation."
+    prior = _citation() if cited else None
+    brief = _binding_brief() if cited else _reminder_brief_4979()
+    brief["context"] = claim
+    store, client = _store(tmp_path), _FakeT3Client()
+    submitted = qt.submit_brief(brief, prior_decision=prior, store=store, route="HUMAN_APPROVAL",
+                                prototype_shown=True, t3_client=client)
+    triaged = qt.triage(brief["title"], context_summary=claim, prior_decision=prior,
+                        store=store, transport=_transport_for({}))
+    for result in (submitted, triaged):
+        assert result.get("refused") and not result.get("receipt_id")
+        assert any(f["code"] == "prior_decision_unverified" for f in result["exact_failures"])
+    assert not client.calls
+
+
 @pytest.mark.parametrize("noun", ["policy", "policies", "guidance", "directives", "agreements"])
 def test_5041_uncited_prior_directive(tmp_path, noun):
     claim = f"The prior {noun} required blue tabs."

@@ -4078,13 +4078,13 @@ _CLASSIFIER_SCORE_RE = re.compile(
     re.I,
 )
 _DECISION_NOUN = r"(?:decisions?|rulings?|agreements?|briefs?|guidance|polic(?:y|ies)|choices?|specs?|directives?)"
+_PRIOR_REFERENCE = re.compile(
+    r"\b(?:prior|previous|past|earlier|standing|recorded|existing|binding|tortoise)\s+"
+    r"(?:[\w-]+\s+){0,2}" rf"{_DECISION_NOUN}\b", re.I)
+_PRIOR_SOURCE = rf"{_PRIOR_REFERENCE.pattern}|\btortoise\s+(?:records?|graph)\b|\bdecision\s+(?:records?|logs?|history)\b"
+# A contradiction is a research signal, not itself a source of authority.
 _PRIOR_DECISION_TARGET_RE = re.compile(
-    r"\b(?:prior|recorded|existing|earlier|previous|past|standing)\s+(?:[a-z0-9_-]+\s+){0,2}"
-    rf"{_DECISION_NOUN}\b"
-    r"|\bontology\b|\btortoise\s+(?:decision|record|graph)\b"
-    r"|\bdecision\s+(?:conflict|record|log|history)\b|\bcontradict(?:ion|s|ed)?\b",
-    re.I,
-)
+    rf"{_PRIOR_SOURCE}|\bontology\b|\bdecision\s+conflicts?\b|\bcontradict(?:ion|s|ed)?\b", re.I)
 _CHOICE_VERBS = r"decided|chose|approved"
 _DIRECTIVE_VERBS = rf"{_CHOICE_VERBS}|chosen|ruled|requires?|required|allows?|allowed|permits?|permitted|forbids?|forbidden|blocks?|blocked"
 _PRIOR_DECISION_OUTCOME_RE = re.compile(
@@ -4745,16 +4745,13 @@ def _as_text(value: Any) -> str:
 
 
 # The pending question's tortoise_decision_id is never evidence of an earlier choice.
-_PRIOR_REFERENCE = re.compile(
-    r"\b(?:prior|previous|past|earlier|standing|recorded|existing|binding|tortoise)\s+"
-    r"(?:[\w-]+\s+){0,2}" rf"{_DECISION_NOUN}\b", re.I)
 _PRIOR_ASSERTION = re.compile(
     rf"\b(?:owner|we)\s+(?:(?:previously|already)\s+)?(?P<active>{_CHOICE_VERBS})\b\s*"
     r"|(?P<passive>\b(?:is|remains|are)\s+(?:still\s+)?binding\b)", re.I)
 _APPLICABILITY_ONLY = re.compile(r"(?:it|this|that|they|these|those)\s+(?:still\s+)?appl(?:y|ies)", re.I)
 # "decided to require" and "chose Require …" each introduce a single object.
 _DIRECTIVE = re.compile(rf"\b(?:{_DIRECTIVE_VERBS})\b(?:\s+(?:to\s+)?(?:{_DIRECTIVE_VERBS})\b)*", re.I)
-_PRIOR_MARKER = re.compile(rf"{_PRIOR_ASSERTION.pattern}|{_PRIOR_REFERENCE.pattern}\s*", re.I)
+_PRIOR_MARKER = re.compile(rf"{_PRIOR_ASSERTION.pattern}|(?:{_PRIOR_SOURCE})\s*", re.I)
 _NO_PRIOR = re.compile(
     r"\bno\s+(?:applicable\s+)?(?:prior|previous|recorded|existing|earlier|standing|tortoise)\s+"
     r"(?:[\w-]+\s+){0,2}" rf"{_DECISION_NOUN}\b"
