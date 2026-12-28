@@ -4744,8 +4744,9 @@ def _as_text(value: Any) -> str:
 # The pending question's tortoise_decision_id is never evidence of an earlier choice.
 _PRIOR_REFERENCE = re.compile(
     r"\b(?:prior|previous|past|earlier|standing|recorded|existing|binding|tortoise)\s+"
-    r"(?:[\w-]+\s+){0,2}(?:decision|ruling|agreement|policy|choice|directive)s?\b"
-    r"|\b(?:owner|we)\s+(?:(?:previously|already)\s+)?(?:decided|chose|approved)\b"
+    r"(?:[\w-]+\s+){0,2}(?:decision|ruling|agreement|policy|choice|directive)s?\b", re.I)
+_PRIOR_ASSERTION = re.compile(
+    r"(?P<active>\b(?:owner|we)\s+(?:(?:previously|already)\s+)?(?:decided|chose|approved)\b)"
     r"|\b(?:is|remains|are) (?:still )?binding\b", re.I)
 _NO_PRIOR = re.compile(
     r"\bno\s+(?:applicable\s+)?(?:prior|previous|recorded|existing|earlier|standing|tortoise)\s+"
@@ -4851,7 +4852,8 @@ def _prior_decision_failure(prior: Any, *, required: bool, text: str, subject: s
     if pending_id and not re.fullmatch(r"[\w.-]+", pending_id):
         return invalid
     if prior is None:
-        if required or extract_tortoise_decision_ids(text) or _PRIOR_REFERENCE.search(_NO_PRIOR.sub("", text)):
+        if (required or extract_tortoise_decision_ids(text) or _PRIOR_ASSERTION.search(text)
+                or _PRIOR_REFERENCE.search(_NO_PRIOR.sub("", text))):
             return invalid
         return None
 
@@ -4871,10 +4873,14 @@ def _prior_decision_failure(prior: Any, *, required: bool, text: str, subject: s
     topics = _topic_stems(prior["outcome"]) | _topic_stems(prior["rationale"])
     clauses = _split_clauses(text)
     for i, clause in enumerate(clauses):
+        # Check each explicit assertion as well as any reported decision outcome.
+        outcomes = []
+        for assertion in _PRIOR_ASSERTION.finditer(clause):
+            outcomes.append(clause[assertion.end():] if assertion["active"] else clause[:assertion.start()])
         reference = _PRIOR_REFERENCE.search(clause)
-        if not reference:
-            continue
-        for outcome in _decision_outcomes(clauses, i, reference.start()):
+        if reference:
+            outcomes.extend(_decision_outcomes(clauses, i, reference.start()))
+        for outcome in outcomes:
             claim = _PRIOR_DECISION_OUTCOME_RE.sub(" ", outcome)
             if not topics.intersection(_topic_stems(claim)):
                 return invalid

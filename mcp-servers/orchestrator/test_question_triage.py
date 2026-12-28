@@ -2886,7 +2886,9 @@ def test_5041_unlabeled_alternatives_have_no_synthetic_references(tmp_path, monk
     assert not result["refused"], result.get("exact_failures")
 
 
-@pytest.mark.parametrize("field", ["pending", "context", "research", "adjacent"])
+@pytest.mark.parametrize("field", [
+    "pending", "context", "research", "adjacent", "approved", "binding", "intro", "both",
+])
 def test_5041_unrelated_prior_in_displayed_prose(tmp_path, monkeypatch, field):
     monkeypatch.setattr(qt, "_read_prior_decision", lambda did: _view())
     claim = "The prior decision required blue tabs for better navigation."
@@ -2894,9 +2896,13 @@ def test_5041_unrelated_prior_in_displayed_prose(tmp_path, monkeypatch, field):
         claim = "Checked prior decisions. They required blue tabs for better navigation."
     if field == "pending":
         brief = dict(_reminder_brief_4979(), tortoise_decision_id=claim)
-    elif field == "context":
-        brief = dict(_binding_brief(), prior_decision=_citation(),
-                     context="The owner decided to use blue tabs.")
+    elif field in ("context", "approved", "binding", "intro", "both"):
+        context = {"context": "The owner decided to use blue tabs.",
+                   "approved": "The owner approved blue tabs for navigation.",
+                   "intro": "After reviewing document corroboration, the owner decided to use blue tabs.",
+                   "both": "The prior decision on document corroboration is binding. It required blue tabs for navigation.",
+                   "binding": "The choice of blue tabs for navigation is binding."}
+        brief = dict(_binding_brief(), prior_decision=_citation(), context=context[field])
     else:
         brief = dict(_binding_brief(), prior_decision=_citation(),
                      research_and_contradiction_check=claim + " In 40 trials, session items cut onboarding time by 45%.")
