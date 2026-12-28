@@ -568,21 +568,33 @@ env -u CODEX_API_KEY HOME="$H_CODEX" T3CODE_HOME="$H_CODEX/.t3" T3_STUB_LOG="$ST
   T3_LANE_CODEX_BIN="$BIN/codex" CODEX_STUB_AUTH=logged_in T3_LANE_PROVIDER=codex T3_LANE_MODEL=gpt-6.3-astra PATH="$BIN:$PATH" \
   bash "$SUT" --name pi-ovr --project "$PROJ" --brief "$GOOD_BRIEF" \
   --base origin/main --branch feat/pi-ovr --provider pi --json >/dev/null 2>&1; cx3_rc=$?
+# Explicit --provider deepseek is the pi alias, so it still matches T3_LANE_PROVIDER=pi.
+env -u CODEX_API_KEY -u MODEL -u PI_LANE_PROVIDER -u PI_LANE_MODEL HOME="$H_CODEX" T3CODE_HOME="$H_CODEX/.t3" T3_STUB_LOG="$STUB_LOG" O="$O" \
+  T3_LANE_CODEX_BIN="$BIN/codex" CODEX_STUB_AUTH=logged_in T3_LANE_PROVIDER=pi T3_LANE_MODEL=deepseek/deepseek-v3 PATH="$BIN:$PATH" \
+  bash "$SUT" --name ds-alias --project "$PROJ" --brief "$GOOD_BRIEF" \
+  --base origin/main --branch feat/ds-alias --provider deepseek --json >/dev/null 2>&1; cx4_rc=$?
+# T3_LANE_MODEL with no T3_LANE_PROVIDER applies even when --provider is explicit.
+env -u CODEX_API_KEY -u T3_LANE_PROVIDER -u MODEL -u PI_LANE_PROVIDER -u PI_LANE_MODEL HOME="$H_CODEX" T3CODE_HOME="$H_CODEX/.t3" T3_STUB_LOG="$STUB_LOG" O="$O" \
+  T3_LANE_CODEX_BIN="$BIN/codex" CODEX_STUB_AUTH=logged_in T3_LANE_MODEL=gpt-6.3-astra PATH="$BIN:$PATH" \
+  bash "$SUT" --name cx-unset --project "$PROJ" --brief "$GOOD_BRIEF" \
+  --base origin/main --branch feat/cx-unset --provider codex --json >/dev/null 2>&1; cx5_rc=$?
 cx_ok="$(python3 - "$STUB_LOG" <<'PY'
 import json, sys
 rows = [json.loads(line) for line in open(sys.argv[1]) if line.strip()]
 starts = [r["argv"] for r in rows if r["argv"][:2] == ["thread", "start"]]
-assert len(starts) == 3, starts
+assert len(starts) == 5, starts
 def pm(argv):
     return argv[argv.index("--provider") + 1], argv[argv.index("--model") + 1]
 assert pm(starts[0]) == ("codex", "gpt-6.2-sol"), pm(starts[0])
 assert pm(starts[1]) == ("codex", "gpt-6.3-astra"), pm(starts[1])
 assert pm(starts[2]) == ("pi", "deepseek/deepseek-flash"), pm(starts[2])
+assert pm(starts[3]) == ("pi", "deepseek/deepseek-v3"), pm(starts[3])
+assert pm(starts[4]) == ("codex", "gpt-6.3-astra"), pm(starts[4])
 print("OK")
 PY
 )"
-ck "T29 T3_LANE_PROVIDER/T3_LANE_MODEL defaults codex to gpt-6.2-sol and avoids cross-provider leak (rcs=$cx1_rc,$cx2_rc,$cx3_rc)" \
-  "$([ "$cx1_rc" -eq 0 ] && [ "$cx2_rc" -eq 0 ] && [ "$cx3_rc" -eq 0 ] && [ "$cx_ok" = "OK" ] && echo 0 || echo 1)"
+ck "T29 T3_LANE_PROVIDER/T3_LANE_MODEL defaults codex to gpt-6.2-sol, honors alias/unset-owner model and avoids cross-provider leak (rcs=$cx1_rc,$cx2_rc,$cx3_rc,$cx4_rc,$cx5_rc)" \
+  "$([ "$cx1_rc" -eq 0 ] && [ "$cx2_rc" -eq 0 ] && [ "$cx3_rc" -eq 0 ] && [ "$cx4_rc" -eq 0 ] && [ "$cx5_rc" -eq 0 ] && [ "$cx_ok" = "OK" ] && echo 0 || echo 1)"
 
 echo
 echo "── results: $PASS passed, $FAIL failed ──"

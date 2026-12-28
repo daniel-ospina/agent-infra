@@ -123,13 +123,31 @@ _t3ld_find_codex() {
   return 1
 }
 
+_t3ld_canon_provider() {
+  case "${1:-}" in
+    deepseek) printf 'pi\n' ;;
+    *) printf '%s\n' "${1:-}" ;;
+  esac
+}
+
 _t3ld_default_model() { # <explicit_provider> <resolved_provider> -> stdout model
-  local _ep="$1" _rp="$2"
+  local _ep="$1" _rp="$2" _own="${T3_LANE_PROVIDER:-}" _target=""
   if [ -n "${MODEL:-}" ]; then
     printf '%s\n' "$MODEL"
-  elif [ -n "${T3_LANE_MODEL:-}" ] && { [ -z "$_ep" ] || [ "$_ep" = "${T3_LANE_PROVIDER:-}" ]; }; then
-    printf '%s\n' "$T3_LANE_MODEL"
-  elif [ "$_rp" = "codex" ]; then
+    return 0
+  fi
+  if [ -n "${T3_LANE_MODEL:-}" ]; then
+    if [ -z "$_own" ]; then
+      printf '%s\n' "$T3_LANE_MODEL"
+      return 0
+    fi
+    _target="${_ep:-$_rp}"
+    if [ "$(_t3ld_canon_provider "$_target")" = "$(_t3ld_canon_provider "$_own")" ]; then
+      printf '%s\n' "$T3_LANE_MODEL"
+      return 0
+    fi
+  fi
+  if [ "$_rp" = "codex" ]; then
     printf '%s\n' "gpt-6.2-sol"
   else
     printf '%s\n' "${PI_LANE_MODEL:-deepseek/deepseek-flash}"
