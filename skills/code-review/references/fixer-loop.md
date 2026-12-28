@@ -292,16 +292,16 @@ BEFORE_FIX=$(git -C "$WORKTREE_PATH" rev-parse HEAD) || { EXIT_REASON="git-error
 
 ### L2 — Build FIXER_PLAN_TEXT (via `os.environ` — avoids triple-quote injection from issue content)
 ```bash
-export RESEARCH_DIRECTION DIAGNOSIS_ACTION DIAGNOSIS_REASON
+export RESEARCH_SOURCE RESEARCH_DIRECTION DIAGNOSIS_ACTION DIAGNOSIS_REASON
 export __SURVIVING_JSON="$SURVIVING_ISSUES_JSON"
 export __ALLOWLIST_JSON="$ALLOWLIST_JSON"
-FIXER_PLAN_TEXT=$(python3 -c "
+FIXER_PLAN_TEXT=$(PR_NUMBER="$PR_NUMBER" python3 - <<'PY_PLAN'
 import os, json
 issues = json.loads(os.environ['__SURVIVING_JSON'])
 allowlist = json.loads(os.environ['__ALLOWLIST_JSON'])
-lines = ['Fix the following code-review issues in PR #$PR_NUMBER:', '',
+lines = ['Fix the following code-review issues in PR #' + os.environ['PR_NUMBER'] + ':', '',
          os.environ.get('DIAGNOSIS_ACTION', ''), os.environ.get('DIAGNOSIS_REASON', ''),
-         os.environ['RESEARCH_DIRECTION'], '',
+         os.environ['RESEARCH_SOURCE'], os.environ['RESEARCH_DIRECTION'], '',
          'VERIFY FIRST — a finding is a CLAIM, not a fact. For EACH issue, open',
          'the primary source it CITES (line range, file, gh output, commit) and',
          'confirm the source says what the finding says. If it does NOT hold: do',
@@ -313,15 +313,14 @@ lines = ['Fix the following code-review issues in PR #$PR_NUMBER:', '',
          'if it re-flags the issue the loop stops after 2 no-change cycles.',
          'Never apply a finding you have just verified as false.', '']
 for i in issues:
-    # #1537 -- carry the disposition with the finding: `outcome` is WHY it blocks, and the
-    # fixer must know that to make a minimal fix rather than a rewrite.
-    lines += [f\"[{i.get('severity','')}] {i.get('location','')}\",
-              f\"Blocks because: {i.get('outcome','') or 'undeclared (treated as blocking)'}\",
-              f\"Problem: {i.get('description','')}\",
-              f\"Fix: {i.get('suggestion','')}\", '']
+    lines += [f"[{i.get('severity','')}] {i.get('location','')}",
+              f"Blocks because: {i.get('outcome','') or 'undeclared (treated as blocking)'}",
+              f"Problem: {i.get('description','')}",
+              f"Fix: {i.get('suggestion','')}", '']
 lines.append('Files in scope: ' + str(allowlist))
 print('\n'.join(lines))
-")
+PY_PLAN
+) || { EXIT_REASON="tool-unavailable"; break; }
 unset __SURVIVING_JSON __ALLOWLIST_JSON
 ```
 
@@ -424,30 +423,42 @@ else:
 if [ "$ZERO_PROGRESS" = "true" ]; then DETECTOR_FIRED="zero-progress"; STALL_RECURRENCE=None; EXIT_REASON="zero-progress"; break; fi
 ```
 
-Call `mcp__ai-workflow-tools__code_review_pattern_scan` with `gh pr diff $PR_NUMBER`. Store result as `PATTERN_SCAN_RAW`. Parse via `os.environ`:
+Call `mcp__ai-workflow-tools__code_review_pattern_scan` with `gh pr diff $PR_NUMBER`. Store result as `PATTERN_SCAN_RAW`. Use a fresh result from this head only. Require
+`NO ISSUES FOUND` alone or one or more Step 4 `ISSUE:` blocks with single-line fields,
+including origin, file and outcome. Flat blocks must start with severity. An unavailable
+or malformed scan leaves the previous blockers in place. Recover the scan before resuming.
 
 ```bash
-export __SCAN_RAW="$PATTERN_SCAN_RAW"
-CURRENT_ISSUES_JSON=$(python3 -c "
+CURRENT_ISSUES_JSON=$(PATTERN_SCAN_RAW="${PATTERN_SCAN_RAW:-}" python3 - <<'PY_SCAN'
 import os, json, re
-text = os.environ.get('__SCAN_RAW', '')
+text = os.environ["PATTERN_SCAN_RAW"].strip()
+if text == "NO ISSUES FOUND":
+    print("[]")
+    raise SystemExit
+if text.startswith("ISSUE:"):
+    blocks = re.split(r"(?m)^[ \t]*ISSUE:[ \t]*\r?$", text)
+    if blocks.pop(0).strip() or not blocks:
+        raise SystemExit(1)
+elif text.startswith("severity:"):
+    blocks = re.split(r"\n(?=[ \t]*severity:)", text)
+else:
+    raise SystemExit(1)
 issues = []
-for block in re.split(r'\n(?=severity:)', text.strip()):
-    m = {}
-    # #1537 -- `origin`/`file`/`outcome` are the disposition fields (SKILL.md
-    # §"Finding disposition"). They are parsed HERE because this tuple is the only producer
-    # of CURRENT_ISSUES_JSON; without them every re-review finding is `malformed-blocking`
-    # and the loop can never get shorter (found in review round 2, where this tuple was the
-    # one place the fields were dropped).
-    for field in ('severity', 'origin', 'file', 'outcome', 'location', 'description', 'suggestion'):
-        match = re.search(rf'^{field}:\s*(.+?)$', block, re.MULTILINE)
-        if match:
-            m[field] = match.group(1).strip()
-    if 'location' in m and 'description' in m:
-        issues.append(m)
+for block in blocks:
+    issue = {}
+    for line in block.splitlines():
+        if not line.strip():
+            continue
+        key, sep, value = line.strip().partition(":")
+        if not sep or not re.fullmatch(r"[a-z_]+", key) or key in issue:
+            raise SystemExit(1)
+        issue[key] = value.strip()
+    if not all(issue.get(k) for k in ("severity", "origin", "file", "outcome", "location", "description")):
+        raise SystemExit(1)
+    issues.append(issue)
 print(json.dumps(issues))
-")
-unset __SCAN_RAW
+PY_SCAN
+) || { EXIT_REASON="tool-unavailable"; break; }
 ```
 
 ### L6.1 — Finding disposition: what BLOCKS, what is a FOLLOW-UP (#1537)
@@ -458,12 +469,10 @@ executable form is `disposition_json()` in the pre-loop setup above — ONE copy
 `extensions/loop-enforcer/review-scale.ts::dispositionOf`, whose agreement with the module is
 pinned by `review-scale.test.ts` (it EXECUTES the helper and compares verdicts, including the
 fail-closed arms: an absent `origin`/`outcome` and an unreadable changed-file set all stay
-BLOCKING). Both fields are optional on the wire, so the filter can only ever *shorten* the loop
-when a finding carries an explicit, checkable non-blocking declaration — a scanner that emits
-neither behaves exactly as before.
+BLOCKING). L6 requires the disposition fields before accepting the scan.
 
 ```bash
-DISPOSITION=$(disposition_json "$CURRENT_ISSUES_JSON" "$ALLOWLIST_JSON")
+DISPOSITION=$(disposition_json "$CURRENT_ISSUES_JSON" "$ALLOWLIST_JSON") || { EXIT_REASON="tool-unavailable"; break; }
 BLOCKING_ISSUES_JSON=$(python3 -c "import json,sys; print(json.dumps(json.loads(sys.argv[1])['blocking']))" "$DISPOSITION")
 FOLLOW_UPS_JSON=$(python3 -c "import json,sys; print(json.dumps(json.loads(sys.argv[1])['follow_ups']))" "$DISPOSITION")
 ```

@@ -474,6 +474,32 @@ async function twinEquivalence(): Promise<string[]> {
       { encoding: "utf8" })).actionable) {
     problems.push("Step 6 serialization lost attribution before the first Low repair");
   }
+  // Use the exact shell wrapper: Python alone misses shell expansion and quoting errors.
+  const shellBlock = (heading: string) => md.split(heading)[1].split("```bash\n")[1].split("\n```")[0];
+  const scan = shellBlock("Store result as `PATTERN_SCAN_RAW`");
+  const l2 = shellBlock("### L2 — Build FIXER_PLAN_TEXT");
+  const replay = (body: string, env: Record<string, string>) => execFileSync("bash",
+    ["-c", "set -eu\n" + body], { encoding: "utf8", env: { PATH: process.env.PATH, ...env } }).trim();
+  const plan = replay(l2 + '\nprintf "%s" "$FIXER_PLAN_TEXT"', {
+    PR_NUMBER: "1", RESEARCH_SOURCE: "primary-doc", RESEARCH_DIRECTION: "chosen-direction",
+    SURVIVING_ISSUES_JSON: initial ?? "[]", ALLOWLIST_JSON: JSON.stringify(CHANGED),
+  });
+  if (!plan.includes("primary-doc") || !plan.includes("chosen-direction")) problems.push("L2 lost research");
+  const flat = "severity: P1\norigin: diff\nfile: AGENTS.md\noutcome: loses work\nlocation: AGENTS.md:1\ndescription: can't save";
+  const issue = "ISSUE:\n  " + flat.replaceAll("\n", "\n  ");
+  for (const [raw, count] of [
+    [flat, 1], [issue, 1], [issue + "\n" + issue, 2], [flat + "\n" + flat, 2],
+    ["NO ISSUES FOUND", 0], ["", -1], ["garbage", -1], ["ISSUE:", -1],
+    [issue + "\nISSUE:\n  severity: P1", -1], ["NO ISSUES FOUND\n" + flat, -1],
+  ] as const) {
+    const out = replay("while true; do\n" + scan +
+      '\nbreak\ndone\nprintf "%s" "${EXIT_REASON:-${CURRENT_ISSUES_JSON:-missing}}"', { PATTERN_SCAN_RAW: raw });
+    const rows = out === "tool-unavailable" ? null : out === "missing" ? [] : JSON.parse(out);
+    if (out === "missing" || (rows?.length ?? -1) !== count ||
+        rows?.some((row: ReviewFinding) => real.dispositionOf(row, CHANGED).verdict !== "blocking")) {
+      problems.push("L6 lost or misread a scan: " + JSON.stringify(raw));
+    }
+  }
   const parsed = JSON.parse(stdout) as { blocking: ReviewFinding[]; follow_ups: ReviewFinding[] };
   // Identity is the four DECISION fields only: the twin echoes the whole finding back
   // plus its own `disposition`/`disposition_reason`, so a whole-object key never matches.
