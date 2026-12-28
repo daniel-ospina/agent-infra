@@ -1,0 +1,36 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/tmp/tmp.nkpAVJaDLL/pi.log"
+    },
+    {
+      "kind": "sha",
+      "value": "ddb0aa0d9cda3b0baba988da2b3d07a8f9dafdd6"
+    },
+    {
+      "kind": "worktree",
+      "value": "/tmp/tmp.nkpAVJaDLL/lbwt2"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 605,
+  "duration_s": 6,
+  "ended_at": 1798487400,
+  "exit_code": 0,
+  "heartbeat_at": 1798487400,
+  "host": "pi-cell-1",
+  "issue": 80,
+  "kind": "prfix",
+  "lane_id": "pi-cell-1.kprfix-80-1798487394-p543159-036ee254",
+  "lease_until": 1798488005,
+  "pid": 543159,
+  "reason": null,
+  "repo": null,
+  "schema": 1,
+  "started_at": 1798487394,
+  "state": "DONE",
+  "tag": "80",
+  "worktree": "/tmp/tmp.nkpAVJaDLL/lbwt2"
+}
