@@ -5236,9 +5236,9 @@ run_agent() { # run_agent <seconds> <logfile> <promptfile> [label]
           if [ -f "$_ra_c" ] && [ -x "$_ra_c" ]; then _ra_codex_bin="$_ra_c"; break; fi
         done
       fi
-      "$_ra_codex_bin" exec --ephemeral --skip-git-repo-check --dangerously-bypass-approvals-and-sandbox --model "$lane_model" - < "$prompt"
+      exec "$_ra_codex_bin" exec --ephemeral --skip-git-repo-check --dangerously-bypass-approvals-and-sandbox --model "$lane_model" - < "$prompt"
     else
-      pi -p --provider "$lane_provider" --model "$lane_model" --no-session "$(cat "$prompt")"
+      exec pi -p --provider "$lane_provider" --model "$lane_model" --no-session "$(cat "$prompt")"
     fi
   ) >> "$log" 2>&1 < /dev/null &
   pid=$!
