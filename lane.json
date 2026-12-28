@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/epic17497-17495-r2.log"
+    },
+    {
+      "kind": "branch",
+      "value": "feat/17495-mixed-acl-reconciliation-isolation"
+    },
+    {
+      "kind": "sha",
+      "value": "67a012167e8f3273c531872a9da220f9f9c1e0b7"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/epic17497-17495-r2"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 8,
+  "ended_at": 1798416326,
+  "exit_code": 1,
+  "heartbeat_at": 1798416326,
+  "host": "pi-cell-4",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "pi-cell-4.kprfix-epic17497-17495-r2-1798416318-p2395353-88cdccee",
+  "lease_until": 1798452926,
+  "pid": 2395353,
+  "reason": "exit:1",
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1798416318,
+  "state": "FAILED",
+  "tag": "epic17497-17495-r2",
+  "worktree": "/home/cmux/tortoise/.worktrees/epic17497-17495-r2"
+}
