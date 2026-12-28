@@ -4730,12 +4730,9 @@ run_agent() { # run_agent <seconds> <logfile> <promptfile> [label]
   # written immediately before the `pi` spawn, after every gate that can still refuse — see
   # `lane_registry_begin`'s neighbouring comment. `lane-exec.sh` and `merge-one.sh` emit theirs at their
   # own launch points, where nothing after them can refuse.
-  local lane_provider="${PI_LANE_PROVIDER:-deepseek}" lane_model="${PI_LANE_MODEL:-}"
-  if [ -z "$lane_model" ]; then
-    case "$lane_provider" in
-      codex) lane_model="gpt-6.2-sol" ;;
-      *)     lane_model="deepseek-flash" ;;
-    esac
+  local lane_provider="${PI_LANE_PROVIDER:-deepseek}" lane_model="${PI_LANE_MODEL:-deepseek-flash}"
+  if [ "$lane_provider" = "codex" ] && [ -z "${PI_LANE_MODEL:-}" ]; then
+    lane_model="gpt-6.2-sol"
   fi
   # ⛔ THE AGENT GETS ITS OWN PROCESS GROUP AND NONE OF ITS CHILDREN OUTLIVE THE TURN (#2163).
   # A `pi` that has finished its turn can leave tool children behind, and a wrapper that merely
