@@ -397,6 +397,11 @@ export function decideRound(input: RoundInput): RoundDecision {
   const blocking = graded.filter((d) => d.verdict !== "follow_up");
   const followUps = graded.filter((d) => d.verdict === "follow_up");
 
+  const actionable = blocking.every(d => d.verdict === "blocking" && typeof d.finding.outcome === "string");
+  if (!actionable || !Number.isSafeInteger(input.cyclesUsed) || input.cyclesUsed < 0) {
+    return { decision: "escalate", cap, capBasis: basis, blocking, followUps, disclosure: null,
+      reason: "verify the cycle count and each blocking outcome before repair — NOT a landing" };
+  }
   if ((input.cyclesUsed ?? 0) < 1) {
     return {
       decision: "continue",
@@ -413,7 +418,6 @@ export function decideRound(input: RoundInput): RoundDecision {
     if ((input.cyclesUsed ?? 0) >= cap) {
       const { research, cyclesUsed, filesChanged, diagnosis } = input;
       const known = Object.prototype.hasOwnProperty.call(CAP_BY_CLASS, input.riskClass?.trim().toLowerCase());
-      const actionable = blocking.every(d => d.verdict === "blocking" && typeof d.finding.outcome === "string");
       const hasText = (s: unknown) => typeof s === "string" && s.trim().length > 0;
       const reassessed = cyclesUsed < 10 || (diagnosis?.cycle === cyclesUsed &&
         (diagnosis.action === "continue" || diagnosis.action === "change-direction") &&

@@ -16,10 +16,11 @@ A cycle clears the gate **only** when a fresh reviewer pass on the latest commit
 
 ## Step 6.5 — Serialize surviving issues
 
-The confidence filter in Step 6 holds surviving issues as structured objects in Claude's context. Before entering the loop, serialize them to `SURVIVING_ISSUES_JSON` — a JSON array of `{severity, location, description, suggestion}` objects:
+Serialize every Step 6 finding without dropping `origin`, `file` or `outcome`. If attribution
+is missing, return to the reviewer for the evidence before dispatching a repair.
 
-```
-SURVIVING_ISSUES_JSON = '[{"severity":"P1","location":"...","description":"...","suggestion":"..."}]'
+```bash
+SURVIVING_ISSUES_JSON='[{"severity":"P1","origin":"diff","file":"skills/code-review/SKILL.md","outcome":"A pending fix can be reported clean","location":"skills/code-review/SKILL.md:42","description":"The verdict ignores pending fixes","suggestion":"Require a fresh verdict"}]'
 ```
 
 ## Pre-loop setup
@@ -252,8 +253,8 @@ CYCLE=$((CYCLE + 1))
 # adversarial-bound: cap=2
 BOUND=$CLASS_BOUND
 if [ "${ADVERSARIAL_BOUND:-0}" = "1" ] && [ "$BOUND" -gt 2 ]; then BOUND=2; fi
-if [ $CYCLE -gt $BOUND ] && ! {
-  [[ "$RISK_CLASS" =~ ^(low|low-medium|medium-high|high)$ && "${ACTIONABLE:-}" = true &&
+if [ "${ACTIONABLE:-}" != true ] || { [ $CYCLE -gt $BOUND ] && ! {
+  [[ "$RISK_CLASS" =~ ^(low|low-medium|medium-high|high)$ &&
      ( "$CYCLE" = 1 ||
        ( "${RESEARCH_CYCLE:-}" = "$((CYCLE - 1))" && "${CYCLE_FILE_COUNT:-}" =~ ^[1-9][0-9]*$ &&
          "${RESEARCH_SOURCE:-}" =~ [^[:space:]] && "${RESEARCH_DIRECTION:-}" =~ [^[:space:]] &&
@@ -262,7 +263,7 @@ if [ $CYCLE -gt $BOUND ] && ! {
        ( "${DIAGNOSIS_CYCLE:-}" = "$((CYCLE - 1))" &&
          "${DIAGNOSIS_CAUSE:-}" =~ [^[:space:]] && "${DIAGNOSIS_REASON:-}" =~ [^[:space:]] &&
          ( "${DIAGNOSIS_ACTION:-}" = continue || "${DIAGNOSIS_ACTION:-}" = change-direction ) ) ) ]]
-}; then
+}; }; then
   CYCLE=$LOOP_CYCLES
   if [ "$BOUND" -eq 0 ]; then EXIT_REASON="no-loop-budget"
   elif [ "${ADVERSARIAL_BOUND:-0}" = "1" ] && [ "$BOUND" -eq 2 ]; then EXIT_REASON="adversarial-capped"
@@ -667,25 +668,19 @@ Log dir: `operations/logs/` (NOT `operations/ai-workflow-tools/logs/`). The file
 **Cycle-status YAML**: Write on loop exit:
 
 ```bash
-CHECKPOINTS_JSON="$CHECKPOINTS_JSON" python3 -c "
+FOLLOW_UPS_JSON="$FOLLOW_UPS_JSON" CHECKPOINTS_JSON="$CHECKPOINTS_JSON" python3 -c "
 import json, yaml, os
 from datetime import datetime, timezone
 status = {
   'exit_reason': '$EXIT_REASON',
   'cycles': ${CYCLE:-0},
   'issues_per_cycle': json.loads('$ISSUES_PER_CYCLE_JSON'),
-  # #1537 -- the counts the loop is actually judged on. A total-only record cannot
-  # distinguish converging-with-follow-ups from not-converging, and a bare `cycles: N`
-  # cannot show WHICH ceiling applied (the flat 10 made every exit look in-budget).
   'blocking_per_cycle': json.loads('$BLOCKING_PER_CYCLE_JSON'),
   'landed': '$LANDED' == '1',
   'loop_cycles': ${LOOP_CYCLES:-0},
   'checkpoints': json.loads(os.environ['CHECKPOINTS_JSON']),
-  'follow_ups': json.loads('$FOLLOW_UPS_JSON'),
+  'follow_ups': json.loads(os.environ['FOLLOW_UPS_JSON']),
   'risk_class': '$RISK_CLASS',
-  # `BOUND` is assigned inside L1, which a pre-loop landing (L0) and an aborted allowlist never
-  # reach; `CLASS_BOUND` is the pre-loop resolution, so the record cannot fall back to a bare 10
-  # that contradicts the `risk_class` written beside it (found in review round 3).
   'cycle_cap': ${BOUND:-${CLASS_BOUND}},
   'files_changed_per_cycle': json.loads('$FILES_CHANGED_PER_CYCLE_JSON'),
   'pr_number': ${PR_NUMBER:-0},

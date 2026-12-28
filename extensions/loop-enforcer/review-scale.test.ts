@@ -321,6 +321,12 @@ export function runSuite(api: Api): CaseResult[] {
       "a round with no findings at all lands, and a plain clean round carries NO [PROPORTIONAL] line");
   }
 
+  for (const n of [0, 1, 3]) {
+    const d = api.decideRound({ riskClass: "high", cyclesUsed: n,
+      findings: [{ ...correctness, outcome: undefined }], changedFiles: CHANGED });
+    expect(`round:malformed-${n}`, d.decision === "escalate", "never dispatch fixes on incomplete findings");
+  }
+
   // ── (iii) continued: blocking findings keep the round alive, and never land ──────
   {
     const d = api.decideRound({ riskClass: "low-medium", cyclesUsed: 1, findings: [correctness], changedFiles: CHANGED });
@@ -339,7 +345,7 @@ export function runSuite(api: Api): CaseResult[] {
   {
     const d = api.decideRound({ riskClass: "low", cyclesUsed: 1, findings: [correctness], changedFiles: CHANGED });
     expect("round:low-class-escalates-immediately", d.decision === "escalate",
-      "Low's row is the skip sentinel: its single pass finding a blocker escalates instead of looping");
+      "Low cannot repeat a fix without evidence of progress");
   }
   {
     const d = api.decideRound({ riskClass: "high", cyclesUsed: 3, findings: [correctness], changedFiles: CHANGED });
@@ -461,6 +467,12 @@ async function twinEquivalence(): Promise<string[]> {
   ] as const) {
     const result = execFileSync("python3", ["-c", code, JSON.stringify(findings), JSON.stringify(CHANGED)], { encoding: "utf8" });
     if (JSON.parse(result).actionable !== expected) problems.push(`wrong checkpoint eligibility for ${JSON.stringify(findings)}`);
+  }
+  // A Low repair consumes the serialized Step 6 finding before any post-fix scan.
+  const initial = md.match(/^SURVIVING_ISSUES_JSON='(.+)'$/m)?.[1];
+  if (!initial || !JSON.parse(execFileSync("python3", ["-c", code, initial, JSON.stringify(CHANGED)],
+      { encoding: "utf8" })).actionable) {
+    problems.push("Step 6 serialization lost attribution before the first Low repair");
   }
   const parsed = JSON.parse(stdout) as { blocking: ReviewFinding[]; follow_ups: ReviewFinding[] };
   // Identity is the four DECISION fields only: the twin echoes the whole finding back
@@ -621,7 +633,7 @@ async function twinEquivalence(): Promise<string[]> {
 
   // The suite's own floor: a silently-shrunk case list would let the mutants "pass" by
   // pinning nothing. Keep this in step with the case list above.
-  const EXPECTED_CASES = 73;
+  const EXPECTED_CASES = 76;
   let floorFailures = 0;
   if (base.length !== EXPECTED_CASES) {
     floorFailures++;

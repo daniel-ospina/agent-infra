@@ -1536,7 +1536,9 @@ When the loop stops with unresolved blockers, retain the exit reason, evidence a
    cause. Preserve independent stops, approval requirements and all checkpoint obligations.
 3. For an authorized recovery, give a fresh fixer the evidence, worktree, PR and surviving issues.
    Require research before editing, verified results and a fresh review on the new head.
-4. Post the warning and surviving findings under Step 8. For a genuine human gate, include
+4. If a fresh review resolves all blockers, keep earlier warnings in the cycle history and
+   resume the normal Step 7 checks and follow-up filing. Only for unresolved work, post the
+   warning and surviving findings under Step 8. For a genuine human gate, include
    `### Requires Human Attention` with what was tried and why owner judgment is needed, and follow
    the user questions protocol. Never request permission solely because a count was reached.
 
