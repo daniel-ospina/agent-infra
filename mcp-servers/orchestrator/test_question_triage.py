@@ -4825,3 +4825,21 @@ def test_5016_drainer_review_fixes(tmp_path, monkeypatch):
     assert client._project_threads_cache == {}
     assert calls == [("t3_thread_organize", {"action": "pin", "threadId": "thr-cache"})]
 
+
+def test_5015_git_fetch_files_batch_timeout_fails_fast(tmp_path, monkeypatch):
+    remote, refs, contents, specs = _git_batch_refs(tmp_path, count=5)
+    real = qt._run_git
+    fetch_calls = []
+
+    def timeout_batch(args, **kw):
+        if args and args[0] == "fetch":
+            fetch_calls.append(args)
+            return 127, b"", b"TimeoutExpired: Command timed out after 20.0 seconds"
+        return real(args, **kw)
+
+    monkeypatch.setattr(qt, "_run_git", timeout_batch)
+    with pytest.raises(qt._GitOpError) as exc_info:
+        qt._git_fetch_files(str(tmp_path / "cache-batch-timeout"), remote, specs)
+    assert "timed out" in str(exc_info.value)
+    # Must NOT fall back into 5 sequential per-ref timeout calls.
+    assert len(fetch_calls) == 1, fetch_calls

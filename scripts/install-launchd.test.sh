@@ -464,10 +464,10 @@ assert_contains "$(cat "$OQW_INSTALLED")" "<key>RunAtLoad</key>" "owner-question
 assert_contains "$(cat "$OQW_INSTALLED")" "<integer>60</integer>" "owner-question-watch runs every 60s (StartInterval 60, #5015)"
 assert_contains "$(cat "$OQW_INSTALLED")" "<key>PATH</key>" "owner-question-watch plist carries explicit PATH (#5015)"
 assert_contains "$(cat "$OQW_INSTALLED")" "<key>HOME</key>" "owner-question-watch plist carries explicit HOME (#5015)"
-assert_contains "$(cat "$OQW_INSTALLED")" "<string>Background</string>" "owner-question-watch plist sets Background ProcessType (#5015)"
+assert_contains "$(cat "$OQW_INSTALLED")" "<string>Standard</string>" "owner-question-watch plist sets Standard ProcessType (#5015)"
 assert_not_contains "$(cat "$OQW_INSTALLED")" "<key>StandardOutPath</key>" "owner-question-watch plist is self-logging (no StandardOutPath key, #5015)"
 assert_not_contains "$(cat "$OQW_INSTALLED")" "<key>StandardErrorPath</key>" "owner-question-watch plist is self-logging (no StandardErrorPath key, #5015)"
-assert_contains "$(cat "$OQW_INSTALLED")" "agent-infra-plist-version: 0.1.0" "owner-question-watch template carries version marker (#5015)"
+assert_contains "$(cat "$OQW_INSTALLED")" "agent-infra-plist-version: 0.1.1" "owner-question-watch template carries version marker (#5015)"
 assert_contains "$(cat "$DBW_INSTALLED")" "$HOME1/.pi/agent/scripts/checkout-hygiene/deepseek-balance-watch.sh" "balance-watch plist rendered with fake HOME (#476)"
 assert_contains "$(cat "$DBW_INSTALLED")" "agent-infra-plist-version: 0.1.0" "balance-watch template carries version marker"
 # #476 — the balance poller is the SINGLE restore authority: must run every
