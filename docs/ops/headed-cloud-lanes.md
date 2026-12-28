@@ -34,7 +34,12 @@ No T3 peer link (`cell → Mac` or `Mac → cell`) is required.
 
 ```bash
 # Check whether this host can launch headed T3 lanes (exit 0 eligible, 78 ineligible)
+# Defaults to T3_LANE_PROVIDER (fallback: PI_LANE_PROVIDER, then pi) and T3_LANE_MODEL
+# (codex defaults to gpt-6.2-sol; pi/deepseek defaults to deepseek/deepseek-flash).
+# For --provider codex, --probe verifies codex is installed, and that `codex login status` succeeds
+# (or CODEX_API_KEY is set).
 bash scripts/orchestrator-harness/t3-lane-dispatch.sh --probe --json
+bash scripts/orchestrator-harness/t3-lane-dispatch.sh --probe --provider codex --json
 
 # Launch a headed lane (normalizes deepseek / deepseek-flash -> pi / deepseek/deepseek-flash)
 # Note: direct t3-lane-dispatch.sh takes `--base origin/main`, whereas
