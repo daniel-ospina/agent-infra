@@ -2808,6 +2808,8 @@ def _binding_brief():
 
 @pytest.mark.parametrize("route,gate,claim", [
     ("HUMAN_APPROVAL", "decision", "An issue says the prior decision requires documents."),
+    ("HUMAN_APPROVAL", "decision", "The prior policies required blue tabs."),
+    ("HUMAN_APPROVAL", "decision", "The prior guidance required blue tabs."),
     ("HUMAN_APPROVAL", "approval", "The prior decision 1a294e94198-1c6a5c82d098 applies."),
     ("HUMAN_APPROVAL", "reopen", "No prior decision applies."),
     ("TORTOISE_DECIDE_REVISIT", "decision", "No prior decision applies."),
@@ -2914,7 +2916,7 @@ def test_5041_unrelated_prior_in_displayed_prose(tmp_path, monkeypatch, field):
     assert not client.calls
 
 
-@pytest.mark.parametrize("claim", [
+_UNSUPPORTED_CLAIMS = [
     "The prior decision approved blue tabs for navigation.",
     "The prior decision on document corroboration approved blue tabs for navigation.",
     "The prior decision required document corroboration. It approved blue tabs for navigation.",
@@ -2930,6 +2932,37 @@ def test_5041_unrelated_prior_in_displayed_prose(tmp_path, monkeypatch, field):
     "The owner approved document corroboration\nIt required blue tabs for navigation.",
     "The owner approved blue tabs and we chose document corroboration.",
     "Document corroboration is binding\nIt required blue tabs for navigation.",
+]
+
+@pytest.mark.parametrize("noun", ["policy", "policies", "guidance", "directives", "agreements"])
+def test_5041_uncited_prior_directive(tmp_path, noun):
+    claim = f"The prior {noun} required blue tabs."
+    store, client = _store(tmp_path), _FakeT3Client()
+    submitted = qt.submit_brief(dict(_reminder_brief_4979(), context=claim), store=store,
+                                route="HUMAN_APPROVAL", prototype_shown=True, t3_client=client)
+    triaged = qt.triage("Allow blue tabs?", context_summary=claim,
+                        store=store, transport=_transport_for({}))
+    for result in (submitted, triaged):
+        assert result["refused"] and not result.get("receipt_id")
+        assert any(f["code"] == "prior_decision_unverified" for f in result["exact_failures"])
+    assert not client.calls
+
+
+@pytest.mark.parametrize("claim", _UNSUPPORTED_CLAIMS)
+def test_5041_line_wrap_invariance(monkeypatch, claim):
+    monkeypatch.setattr(qt, "_read_prior_decision", lambda did: _view())
+    for i, char in enumerate(claim):
+        if char == " ":
+            wrapped = claim[:i] + "\n" + claim[i+1:]
+            failure = qt._prior_decision_failure(_citation(), required=False, fields=[wrapped],
+                                                 subject={"document", "corroboration"})
+            assert failure and failure["code"] == "prior_decision_unverified", wrapped
+
+
+@pytest.mark.parametrize("claim", _UNSUPPORTED_CLAIMS + [
+    "The prior decision on document corroboration\napproved blue tabs.",
+    "The prior decision on document corroboration approved\nblue tabs.",
+    "The prior decision required document corroboration and\napproved blue tabs.",
 ])
 def test_5041_each_claim_needs_its_own_support(tmp_path, monkeypatch, claim):
     monkeypatch.setattr(qt, "_read_prior_decision", lambda did: _view())

@@ -4077,9 +4077,10 @@ _CLASSIFIER_SCORE_RE = re.compile(
     r"|\bnoul\b|\bconfidence\s*=\s*[\d.]+",
     re.I,
 )
+_DECISION_NOUN = r"(?:decisions?|rulings?|agreements?|briefs?|guidance|polic(?:y|ies)|choices?|specs?|directives?)"
 _PRIOR_DECISION_TARGET_RE = re.compile(
     r"\b(?:prior|recorded|existing|earlier|previous|past|standing)\s+(?:[a-z0-9_-]+\s+){0,2}"
-    r"(?:decisions?|rulings?|agreements?|briefs?|guidance|policy|policies|choices?|specs?)\b"
+    rf"{_DECISION_NOUN}\b"
     r"|\bontology\b|\btortoise\s+(?:decision|record|graph)\b"
     r"|\bdecision\s+(?:conflict|record|log|history)\b|\bcontradict(?:ion|s|ed)?\b",
     re.I,
@@ -4746,7 +4747,7 @@ def _as_text(value: Any) -> str:
 # The pending question's tortoise_decision_id is never evidence of an earlier choice.
 _PRIOR_REFERENCE = re.compile(
     r"\b(?:prior|previous|past|earlier|standing|recorded|existing|binding|tortoise)\s+"
-    r"(?:[\w-]+\s+){0,2}(?:decision|ruling|agreement|policy|choice|directive)s?\b", re.I)
+    r"(?:[\w-]+\s+){0,2}" rf"{_DECISION_NOUN}\b", re.I)
 _PRIOR_ASSERTION = re.compile(
     rf"(?P<active>\b(?:owner|we)\s+(?:(?:previously|already)\s+)?(?:{_CHOICE_VERBS})\b)\s*"
     r"|(?P<passive>\b(?:is|remains|are)\s+(?:still\s+)?binding\b)", re.I)
@@ -4756,7 +4757,7 @@ _REPEATED_DIRECTIVE = re.compile(rf"\b(?:and|but|or)\s+(?=(?:{_DIRECTIVE_VERBS})
 _PRIOR_MARKER = re.compile(rf"{_PRIOR_ASSERTION.pattern}|{_PRIOR_REFERENCE.pattern}\s*", re.I)
 _NO_PRIOR = re.compile(
     r"\bno\s+(?:applicable\s+)?(?:prior|previous|recorded|existing|earlier|standing|tortoise)\s+"
-    r"(?:[\w-]+\s+){0,2}(?:decisions?|rulings?|policies|policy|choices?)\b"
+    r"(?:[\w-]+\s+){0,2}" rf"{_DECISION_NOUN}\b"
     r"|\bchecked prior decisions?[. ]+none (?:apply|found)\b", re.I)
 _LOOKUP_FAILED = re.compile(
     r"\b(?:tortoise|graph|lookup)\b[^.\n]{0,48}\b(?:unavailable|unreachable|failed|incomplete|timed out)\b"
@@ -4842,14 +4843,12 @@ def _grounded(prior: dict, view: dict, subject: set) -> bool:
 
 
 def _prior_claims(field: str) -> Iterable[str]:
-    # A line wrap can split a marker. Keep field boundaries and separate claims intact.
-    text = _PRIOR_MARKER.sub(lambda m: re.sub(r"\s+", " ", m.group()), field)
-    clauses: List[str] = []
-    for part in _split_clauses(text):
-        if clauses and _ADJACENT_OUTCOME_LEAD_RE.fullmatch(clauses[-1]):
-            clauses[-1] += " " + part
-        else:
-            clauses.append(part)
+    # Normalize soft wraps before parsing. A new pronoun-led directive starts a
+    # separate claim even when the preceding sentence has no final punctuation.
+    text = " ".join(field.split())
+    text = re.sub(rf"\s+(?=(?:they|it|this|that|these|those)\s+(?:still\s+)?"
+                  rf"(?:{_DIRECTIVE_VERBS}|appl(?:y|ies))\b)", "\n", text, flags=re.I)
+    clauses = _split_clauses(text)
     for i, clause in enumerate(clauses):
         markers = list(_PRIOR_MARKER.finditer(clause))
         for j, marker in enumerate(markers):
