@@ -4531,3 +4531,186 @@ def test_4993_git_fetch_files_batch_failure_falls_back_per_ref(tmp_path, monkeyp
     with pytest.raises(qt._GitOpError) as exc_info:
         qt._git_fetch_files(str(tmp_path / "cache-err"), remote, specs)
     assert "git fetch %s failed: denied" % refs[0] in str(exc_info.value)
+
+
+# ── #5016: structural pending-decision predicate, unified contract, targeted readback ────────
+
+def test_5016_structural_pending_decision_predicate_and_controls():
+    rem = "Review finished. Feature #123 remains pending your decision. No runtime changes made."
+    assert qt.is_pending_decision_reminder(rem) is True
+    codes = {f["code"] for f in qt.lint_reminder(rem)}
+    assert "mixed_status_and_decision" in codes
+    assert "unexplained_issue_pointer" in codes
+    assert "pending_ask_without_recommendation" in codes
+
+    # Plain status controls stay completely quiet.
+    assert qt.is_pending_decision_reminder("Review finished. No runtime changes made.") is False
+    assert qt.lint_reminder("Review finished. No runtime changes made.") == []
+
+    # Negated / closed / superseded decisions stay quiet.
+    for quiet in (
+        "Feature #123 is no longer pending your decision.",
+        "Feature #123 was answered and resolved yesterday.",
+        "The prior choice on #123 is superseded by the merged change.",
+    ):
+        assert qt.is_pending_decision_reminder(quiet) is False, quiet
+
+
+def test_5016_native_handoff_contract_and_targeted_readback(tmp_path, monkeypatch):
+    monkeypatch.delenv("ORCH_T3_CLI_TIMEOUT_S", raising=False)
+    assert qt.T3_CLI_TIMEOUT_S == 10.0
+
+    cli_calls = []
+
+    def fake_cli(argv):
+        cli_calls.append(list(argv))
+        if argv[1:3] == ["thread", "show"]:
+            return 0, json.dumps({
+                "thread": {"threadId": argv[3], "projectId": "proj-1", "title": "Pricing review"},
+                "messages": [], "error": None,
+            }), ""
+        if argv[1:3] == ["thread", "list"]:
+            return 0, json.dumps([
+                {"threadId": "mcp:t-a", "pinned": True},
+                {"threadId": "mcp:t-b", "pinned": False},
+            ]), ""
+        return 1, "", "unexpected"
+
+    no_conn = qt.T3ThreadClient(
+        env={"T3CODE_THREAD_ID": "mcp:t-a", "PATH": "/usr/bin:/bin"}, run_cli=fake_cli)
+    store = _store(tmp_path)
+    res = qt.submit_brief(_t3_valid_brief(), route="HUMAN_APPROVAL",
+                          store=store, t3_client=no_conn, prototype_shown=True)
+    assert res["refused"] is False
+    assert res["outcome"] == "persisted_pending_native_surface"
+    assert res["persisted"] is True and res["surface_complete"] is False
+    assert res["do_not_resubmit"] is True
+    assert res["next_action"] == "execute_native_t3_organize_and_verify"
+    assert res["t3_surface"]["status"] == "native_action_required"
+    assert res["t3_surface"]["reason"] == "no-local-t3-write-connection"
+    assert res["visible_reply_contract"]["do_not_relabel_choices"] is True
+    assert res["native_action_required"]["verify"]["arguments"]["limit"] == 10
+    if any(c[1:3] == ["thread", "show"] for c in cli_calls):
+        assert res["native_action_required"]["verify"]["arguments"]["projectId"] == "proj-1"
+        assert res["native_action_required"]["verify"]["arguments"]["titleContains"] == "Pricing review"
+
+    # CLI project thread list is cached per project across multiple thread_pinned probes.
+    cli_calls.clear()
+    c2 = qt.T3ThreadClient(env={"PATH": "/usr/bin:/bin"}, run_cli=fake_cli)
+    # Force _t3_find_cli to resolve on CI/macOS even if t3 absent.
+    monkeypatch.setattr(qt, "_t3_find_cli", lambda _env=None: "/usr/bin/t3")
+    assert c2.thread_pinned("mcp:t-a", project_id="proj-1") == (True, None)
+    assert c2.thread_pinned("mcp:t-b", project_id="proj-1") == (False, None)
+    assert sum(1 for c in cli_calls if c[1:3] == ["thread", "list"]) == 1
+
+    # Single-receipt audit does NOT call store.scan().
+    def fail_scan():
+        raise AssertionError("single-receipt audit must not run full scan")
+
+    monkeypatch.setattr(store, "scan", fail_scan)
+    audit = qt.audit_open_human_gates(
+        store=store, t3_client=c2, receipt_id=res["receipt_id"])
+    assert audit["ok"] is True and audit["checked"] == 1 and audit["pinned"] == 1
+
+
+def test_5016_reconcile_native_surface_and_confirmed_unpinned_reason(tmp_path):
+    store = _store(tmp_path)
+    no_conn = _FakeT3Client(mcp_configured=False, thread_id="mcp:t-rec")
+    a = qt.submit_brief(_t3_valid_brief(), route="HUMAN_APPROVAL", lane_id="lane-rec",
+                        store=store, t3_client=no_conn, prototype_shown=True)
+    rid = a["receipt_id"]
+    # Refuses wrong thread or non-boolean pinned or empty verifier.
+    assert qt.reconcile_native_surface(
+        rid, thread_id="mcp:wrong", pinned=True, verified_by="hook", store=store)["ok"] is False
+    assert qt.reconcile_native_surface(
+        rid, thread_id="mcp:t-rec", pinned="yes", verified_by="hook", store=store)["ok"] is False
+    assert qt.reconcile_native_surface(
+        rid, thread_id="mcp:t-rec", pinned=True, verified_by="", store=store)["ok"] is False
+
+    # Heals OPEN receipt after verified pin readback.
+    healed = qt.reconcile_native_surface(
+        rid, thread_id="mcp:t-rec", pinned=True, verified_by="codex_stop_hook", store=store)
+    assert healed["ok"] is True and healed["updated"] is True
+    rec = store.get(rid)
+    assert rec["t3_surface"]["pinned"] is True and rec["t3_surface"]["native"] is True
+    assert "native_action_required" not in rec["t3_surface"]
+
+    # Peer OPEN gate blocks unpin reconciliation cleanly.
+    b = qt.submit_brief(_t3_valid_brief(), route="HUMAN_APPROVAL", lane_id="lane-rec",
+                        store=store, t3_client=no_conn, prototype_shown=True)
+    assert qt.status(receipt_id=rid, state="ANSWERED", store=store, t3_client=no_conn)["updated"] is True
+    blocked = qt.reconcile_native_surface(
+        rid, thread_id="mcp:t-rec", pinned=False, verified_by="codex_stop_hook", store=store)
+    assert blocked["ok"] is False and blocked["reason"] == "non-terminal-peer"
+
+    # Closing peer lets audit/reconcile clear pending with confirmed-unpinned reason.
+    assert qt.status(receipt_id=b["receipt_id"], state="WITHDRAWN",
+                     store=store, t3_client=no_conn)["updated"] is True
+    cleared = qt.reconcile_native_surface(
+        rid, thread_id="mcp:t-rec", pinned=False, verified_by="codex_stop_hook", store=store)
+    assert cleared["ok"] is True
+    rec_after = store.get(rid)
+    assert rec_after["t3_unpin_pending"] is False
+    assert rec_after["t3_surface"]["reason"] == "confirmed-unpinned"
+    assert "guard_reason" not in rec_after["t3_surface"]
+
+
+def test_5016_single_receipt_pending_unpin_recovery_and_last_open_guard(monkeypatch, tmp_path):
+    store = _store(tmp_path)
+
+    class _MetaClient(_FakeT3Client):
+        def probe_thread_metadata(self, thread_id):
+            return "proj-unpin", "Decision thread"
+
+    no_conn = _MetaClient(mcp_configured=False, thread_id="mcp:t-unpin-5016", pinned=True)
+    a = qt.submit_brief(_t3_valid_brief(), route="HUMAN_APPROVAL", lane_id="lane-u5016",
+                        store=store, t3_client=no_conn, prototype_shown=True)
+    rid = a["receipt_id"]
+    assert qt.reconcile_native_surface(
+        rid, thread_id="mcp:t-unpin-5016", pinned=True,
+        verified_by="native-pin-test", store=store)["ok"] is True
+
+    closed = qt.status(receipt_id=rid, state="ANSWERED", store=store, t3_client=no_conn)
+    assert closed["outcome"] == "transitioned_pending_native_unpin"
+    assert store.get(rid)["t3_unpin_pending"] is True
+
+    # Single-receipt audit while still pinned fails closed, refreshes bounded verify args,
+    # and never calls store.scan().
+    real_scan = store.scan
+
+    def fail_scan():
+        raise AssertionError("single-receipt audit must not run full scan")
+
+    monkeypatch.setattr(store, "scan", fail_scan)
+    audit_pinned = qt.audit_open_human_gates(
+        store=store, t3_client=no_conn, receipt_id=rid)
+    assert audit_pinned["ok"] is False
+    assert audit_pinned["violations"][0]["reason"] == "unconfirmed"
+    nar = store.get(rid)["t3_surface"]["native_action_required"]
+    assert nar["verify"]["arguments"]["limit"] == 10
+    assert nar["verify"]["arguments"]["projectId"] == "proj-unpin"
+    assert nar["verify"]["arguments"]["titleContains"] == "Decision thread"
+
+    # Peer OPEN gate blocks unpin reconciliation cleanly and keeps t3_unpin_pending intact.
+    monkeypatch.setattr(store, "scan", real_scan)
+    peer = qt.submit_brief(_t3_valid_brief(), route="HUMAN_APPROVAL", lane_id="lane-u5016",
+                           store=store, t3_client=no_conn, prototype_shown=True)
+    blocked = qt.reconcile_native_surface(
+        rid, thread_id="mcp:t-unpin-5016", pinned=False,
+        verified_by="native-unpin-test", store=store)
+    assert blocked["ok"] is False and blocked["reason"] == "non-terminal-peer"
+    assert store.get(rid)["t3_unpin_pending"] is True
+
+    # Closing the peer and verifying native unpin lets single-receipt audit clear cleanly.
+    assert qt.status(receipt_id=peer["receipt_id"], state="WITHDRAWN",
+                     store=store, t3_client=no_conn)["updated"] is True
+    no_conn.pinned = False
+    monkeypatch.setattr(store, "scan", fail_scan)
+    audit_clear = qt.audit_open_human_gates(
+        store=store, t3_client=no_conn, receipt_id=rid)
+    assert audit_clear["ok"] is True and audit_clear["violations"] == []
+    saved = store.get(rid)
+    assert saved["t3_unpin_pending"] is False
+    assert saved["t3_surface"]["reason"] == "confirmed-unpinned"
+    assert saved["t3_surface"]["native"] is True
+    assert "native_action_required" not in saved["t3_surface"]

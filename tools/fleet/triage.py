@@ -711,7 +711,19 @@ _DECLARATIVE_CUE = re.compile(
     r"\b(?:filing|file)\s+or\s+(?:implementing|implement|fixing|fix)\b|"
     r"\boption\s+[A-Za-z0-9]\b[^.]{0,40}\b(?:vs|better|prefer|instead|recommend|choose|pick)\b|"
     r"\bdecide\s+(?:whether|between)\b|\bneeds?\s+(?:your\s+)?(?:approval|decision|call)\b|"
-    r"\b(?:approval|decision|sign[- ]?off)\s+(?:needed|required)\b", re.I)
+    r"\b(?:approval|decision|sign[- ]?off)\s+(?:needed|required)\b|"
+    r"\b(?:is|are|remains?|stays?|still)\s+(?:pending|awaiting|waiting\s+(?:on|for)|open\s+(?:for|to)|blocked\s+on)\s+"
+    r"(?:(?:your|the\s+owner['’]?s?|human)\s+)?(?:decision|approval|call|input|choice|sign[- ]?off|answer|go[- ]?ahead)\b|"
+    r"\bpending\s+(?:your|owner|human)\s+(?:decision|approval|call|input|choice|sign[- ]?off|answer|go[- ]?ahead)\b", re.I)
+
+_NEGATED_PENDING_CUE = re.compile(
+    r"\b(?:no\s+longer|not|never|isn['’]?t|aren['’]?t|wasn['’]?t|weren['’]?t)\s+(?:still\s+)?(?:pending|awaiting|waiting|open|blocked)\b",
+    re.I,
+)
+_CLOSED_DECISION_CUE = re.compile(
+    r"\b(?:answered|resolved|concluded|settled|withdrawn|superseded|closed|already\s+decided)\b",
+    re.I,
+)
 
 
 def _declarative_ask(body: str) -> bool:
@@ -725,7 +737,9 @@ def _declarative_ask(body: str) -> bool:
     for sent in _sentences(readable):
         for clause in _clauses(sent):
             low = " ".join(clause.lower().split())
-            if not low or _DONE_CLAUSE.search(low):
+            if not low or _DONE_CLAUSE.search(low) or _CLOSED_DECISION_CUE.search(low):
+                continue
+            if _NEGATED_PENDING_CUE.search(low):
                 continue
             m = _DECLARATIVE_CUE.search(low)
             if m is None:
