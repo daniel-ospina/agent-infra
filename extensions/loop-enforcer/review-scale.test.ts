@@ -253,18 +253,35 @@ export function runSuite(api: Api): CaseResult[] {
 
   {
     const research = { cycle: 10, source: "spec §4", direction: "check exit status", progress: "regression now passes" };
-    const round = { riskClass: "high", cyclesUsed: 10, research, changedFiles: CHANGED, findings: [correctness], filesChanged: 1 };
+    const diagnosis = { cycle: 10, cause: "partial reads are being retried as missing", action: "change-direction" as const,
+                        reason: "separate unknown from absent before the retry" };
+    const round = { riskClass: "high", cyclesUsed: 10, research, diagnosis, changedFiles: CHANGED, findings: [correctness], filesChanged: 1 };
     for (const n of [9, 10, 11, 37]) {
-      const d = api.decideRound({ ...round, cyclesUsed: n, research: { ...research, cycle: n } });
+      const d = api.decideRound({ ...round, cyclesUsed: n, diagnosis: { ...diagnosis, cycle: n }, research: { ...research, cycle: n } });
       expect(`checkpoint:continue-${n}`, d.decision === "continue", `real repair continues after ${n} cycles`);
+    }
+    for (const [riskClass, n, adversarial] of [
+      ["low", 1, false], ["low-medium", 3, false], ["medium-high", 5, false],
+      ["high", 2, true], ["medium-high", 8, true], ["low-medium", 37, true],
+    ] as const) {
+      const input = { ...round, riskClass, cyclesUsed: n, adversarial, research: { ...research, cycle: n },
+        diagnosis: n >= 10 ? { ...diagnosis, cycle: n, action: "continue" as const } : undefined };
+      expect(`checkpoint:extend-${riskClass}-${n}`, api.decideRound(input).decision === "continue",
+        "a substantiated repair can continue after the initial budget");
+      expect(`checkpoint:require-${riskClass}-${n}`, api.decideRound({ ...input, research: undefined }).decision === "escalate",
+        "a blocker alone cannot extend a review");
+    }
+    for (const [key, value] of Object.entries({ cycle: 9, cause: " ", action: "stop", reason: "" })) {
+      const d = api.decideRound({ ...round, diagnosis: { ...diagnosis, [key]: value } });
+      expect(`diagnosis:${key}`, d.decision === "escalate", `long reviews require current ${key}`);
     }
     for (const [key, value] of Object.entries({ cycle: 9, source: " ", direction: "", progress: " " })) {
       const d = api.decideRound({ ...round, research: { ...research, [key]: value } });
       expect(`checkpoint:${key}`, d.decision === "escalate", `reject stale or missing ${key}`);
     }
     for (const [i, changed] of [
-      { research: undefined }, { filesChanged: 0 }, { adversarial: true },
-      ...["low", "low-medium", "medium-high", "unresolved"].map(riskClass => ({ riskClass })),
+      { research: undefined }, { filesChanged: 0 }, { diagnosis: undefined },
+      { riskClass: "unresolved" }, { cyclesUsed: 11, research: { ...research, cycle: 11 } },
       { findings: [correctness, { ...correctness, outcome: undefined }] },
       { findings: [{ ...correctness, origin: "other" }] },
     ].entries()) {
@@ -400,8 +417,8 @@ const FIXTURES: ReviewFinding[] = [
   { severity: "P2", origin: "annotation", file: "extensions/loop-enforcer/termination.ts" },
   // R3 F2 — an entry the disposition cannot read must BLOCK, not vanish (the twin used to
   // `continue` past these, so they appeared in neither list).
-  "not-a-dict",
-  null,
+  "not-a-dict" as unknown as ReviewFinding,
+  null as unknown as ReviewFinding,
 ];
 
 async function twinEquivalence(): Promise<string[]> {
@@ -486,6 +503,20 @@ async function twinEquivalence(): Promise<string[]> {
   }
 
   const MUTANTS: Mutant[] = [
+    {
+      id: "M9",
+      description: "ignore the long-review decision",
+      from: 'diagnosis.action === "continue" || diagnosis.action === "change-direction"',
+      to: 'true',
+      mustFail: ["diagnosis:action"],
+    },
+    {
+      id: "M10",
+      description: "restore the unconditional declared-threat ceiling",
+      from: "if (known && actionable &&",
+      to: "if (!input.adversarial && known && actionable &&",
+      mustFail: ["checkpoint:extend-high-2", "checkpoint:extend-low-medium-37"],
+    },
     {
       id: "M8",
       description: "extend High on research alone, with no evidence of improvement",
@@ -590,7 +621,7 @@ async function twinEquivalence(): Promise<string[]> {
 
   // The suite's own floor: a silently-shrunk case list would let the mutants "pass" by
   // pinning nothing. Keep this in step with the case list above.
-  const EXPECTED_CASES = 59;
+  const EXPECTED_CASES = 73;
   let floorFailures = 0;
   if (base.length !== EXPECTED_CASES) {
     floorFailures++;
