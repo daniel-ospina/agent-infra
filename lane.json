@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/prd-daniel-ospina-tortoise-17576.log"
+    },
+    {
+      "kind": "branch",
+      "value": "feat/17495-mixed-acl-reconciliation-isolation"
+    },
+    {
+      "kind": "sha",
+      "value": "040dfc50f4ffccaff404469a0bb6d2c8d30c5faa"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/prd-17576"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 6733,
+  "ended_at": 1798488532,
+  "exit_code": 0,
+  "heartbeat_at": 1798488532,
+  "host": "pi-cell-1",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-1.kbg-prd-daniel-ospina-tortoise-17576-1798481799-p3510773-a4cf9b21",
+  "lease_until": 1798525132,
+  "pid": 3510773,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1798481799,
+  "state": "DONE",
+  "tag": "prd-daniel-ospina-tortoise-17576",
+  "worktree": "/home/cmux/tortoise/.worktrees/prd-17576"
+}
