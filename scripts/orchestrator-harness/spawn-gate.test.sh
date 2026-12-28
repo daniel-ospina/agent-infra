@@ -6945,7 +6945,9 @@ grep -qF 'elif [ "$AGENT_RC" = "127" ]' "$HERE/merge-one.sh"; ck "R10e merge-one
 
 # R11: PI_LANE_PROVIDER=codex invokes stub codex exec with default gpt-6.2-sol and prompt on stdin
 _r11="$TMP/r11-codex"; mkdir -p "$_r11/O/logs" "$_r11/O/state" "$_r11/repo" "$_r11/bin"
+git init -q --bare "$_r11/origin.git"
 git -C "$_r11/repo" init -q && git -C "$_r11/repo" remote add origin https://github.com/daniel-ospina/demo.git
+git -C "$_r11/repo" config url."$_r11/origin.git".insteadOf https://github.com/daniel-ospina/demo.git
 _r11_argv="$_r11/codex.argv"; _r11_stdin="$_r11/codex.stdin"; _r11_log="$_r11/O/logs/r11.log"; : > "$_r11_log"
 seed_capacity_instrument "$_r11/O"
 cat > "$_r11/bin/codex" <<'FCX'
