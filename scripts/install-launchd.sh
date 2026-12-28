@@ -533,9 +533,11 @@ arm_orphan_reaper() { # $1 = optional reason
 }
 
 disarm_orphan_reaper() {
-    if [ -f "$REAP_ORPHAN_ARM_FILE" ]; then
+    if [ -e "$REAP_ORPHAN_ARM_FILE" ]; then
         echo "  orphan-reaper: disarming — the record being removed:"
-        sed 's/^/    /' "$REAP_ORPHAN_ARM_FILE"
+        if [ -f "$REAP_ORPHAN_ARM_FILE" ]; then
+            sed 's/^/    /' "$REAP_ORPHAN_ARM_FILE"
+        fi
         rm -f "$REAP_ORPHAN_ARM_FILE" || {
             echo "ERROR: cannot remove $REAP_ORPHAN_ARM_FILE — the job is STILL ARMED" >&2; return 1; }
         echo "  orphan-reaper: DISARMED — every hourly pass goes back to reporting only"
@@ -602,8 +604,59 @@ _disarm_pending_file() { # $1 = unit label -> prints companion pending-unload ma
     printf '%s' "${af%.armed}.disarm-pending"
 }
 
+_disarm_pending_fallback_file() { # $1 = unit label -> prints fallback marker path in AGENTS_DIR
+    printf '%s' "$AGENTS_DIR/.agent-infra-disarm-pending.$1"
+}
+
+_has_disarm_pending() { # $1 = unit label -> 0 if primary or fallback marker exists
+    local _p="" _fb=""
+    _p="$(_disarm_pending_file "$1" 2>/dev/null || true)"
+    _fb="$(_disarm_pending_fallback_file "$1")"
+    { [ -n "$_p" ] && [ -e "$_p" ]; } || [ -e "$_fb" ]
+}
+
+_write_pending_marker_to() { # $1 = path, $2 = label -> 0 if verified non-empty file exists
+    local path="$1" label="$2" tmp_p="" stamp=""
+    stamp="$(date -u '+%Y-%m-%dT%H:%M:%SZ' 2>/dev/null || date)"
+    mkdir -p "$(dirname "$path")" 2>/dev/null || return 1
+    if tmp_p="$(mktemp "$(dirname "$path")/.disarm-tmp.XXXXXX" 2>/dev/null)"; then
+        if printf 'label=%s\ndate=%s\n' "$label" "$stamp" > "$tmp_p" 2>/dev/null \
+            && mv -f "$tmp_p" "$path" 2>/dev/null; then
+            [ -f "$path" ] && [ -s "$path" ] && return 0
+        else
+            rm -f "$tmp_p" 2>/dev/null || true
+        fi
+    fi
+    if printf 'label=%s\ndate=%s\n' "$label" "$stamp" > "$path" 2>/dev/null; then
+        [ -f "$path" ] && [ -s "$path" ] && return 0
+    fi
+    return 1
+}
+
+_persist_disarm_pending() { # $1 = unit label -> 0 when primary or fallback marker is verified on disk
+    local label="$1" primary="" fallback=""
+    primary="$(_disarm_pending_file "$label" 2>/dev/null || true)"
+    if [ -n "$primary" ] && _write_pending_marker_to "$primary" "$label"; then
+        return 0
+    fi
+    fallback="$(_disarm_pending_fallback_file "$label")"
+    if _write_pending_marker_to "$fallback" "$label"; then
+        return 0
+    fi
+    echo "ERROR: cannot persist disarm-pending marker for $label (tried ${primary:-<none>} and $fallback) — refusing to remove authorization" >&2
+    return 1
+}
+
+_clear_disarm_pending() { # $1 = unit label
+    local label="$1" primary="" fallback=""
+    primary="$(_disarm_pending_file "$label" 2>/dev/null || true)"
+    fallback="$(_disarm_pending_fallback_file "$label")"
+    [ -n "$primary" ] && rm -f "$primary" 2>/dev/null || true
+    rm -f "$fallback" 2>/dev/null || true
+}
+
 _plist_armed_state() { # $1 = plist path, $2 = unit label -> 0 armed, 1 confirmed disarmed/absent, 2 unreadable/unparseable
-    local plist="$1" label="$2" py="" rc=0 buddy="" raw="" val=""
+    local plist="$1" label="$2" py="" rc=0 buddy="" raw="" val="" armed=0 line=""
     [ -f "$plist" ] || return 1
     if py="$(plist_python)"; then
         "$py" - "$plist" "$label" >/dev/null 2>&1 <<'PY' || rc=$?
@@ -618,57 +671,74 @@ if not isinstance(d, dict):
     sys.exit(2)
 pargs = d.get("ProgramArguments")
 env = d.get("EnvironmentVariables")
-if label in ("com.tortoise.worktree-hygiene", "com.eldato.pi-cache-reap"):
-    if not isinstance(pargs, list):
-        sys.exit(2)
-    sys.exit(0 if "--apply" in pargs else 1)
-if label == "com.tortoise.branch-reaper":
-    if not isinstance(pargs, list):
-        sys.exit(2)
-    sys.exit(0 if "--execute" in pargs else 1)
-if label == "com.eldato.pi-reap-orphans":
-    if env is not None and not isinstance(env, dict):
-        sys.exit(2)
-    val = (env or {}).get("REAP_ORPHAN_DRY_RUN", "")
-    sys.exit(0 if str(val) == "0" else 1)
-if label == "com.eldato.pi-task-session-prune":
-    if env is not None and not isinstance(env, dict):
-        sys.exit(2)
-    val = (env or {}).get("TASK_SESSION_PRUNE_DRY_RUN", "")
-    sys.exit(0 if str(val) == "0" else 1)
-sys.exit(1)
+if env is not None and not isinstance(env, dict):
+    sys.exit(2)
+env = env or {}
+if pargs is not None and not isinstance(pargs, list):
+    sys.exit(2)
+pargs = pargs or []
+
+specs = {
+    "com.tortoise.worktree-hygiene": (None, "--apply"),
+    "com.eldato.pi-reap-orphans": (("REAP_ORPHAN_DRY_RUN", "0"), "--apply"),
+    "com.eldato.pi-task-session-prune": (("TASK_SESSION_PRUNE_DRY_RUN", "0"), "--apply"),
+    "com.eldato.pi-cache-reap": (("CACHE_REAP_APPLY", "1"), "--apply"),
+    "com.tortoise.branch-reaper": (None, "--execute"),
+}
+if label not in specs:
+    sys.exit(11)
+env_spec, arm_flag = specs[label]
+armed = False
+if env_spec is not None:
+    key, armed_val = env_spec
+    armed = (str(env.get(key, "")) == armed_val)
+for arg in pargs:
+    if arg == arm_flag:
+        armed = True
+    elif arg == "--dry-run":
+        armed = False
+sys.exit(10 if armed else 11)
 PY
         case "$rc" in
-            0|1) return "$rc" ;;
+            10) return 0 ;;
+            11) return 1 ;;
             *) return 2 ;;
         esac
     fi
     buddy="${INSTALL_LAUNCHD_PLISTBUDDY:-/usr/libexec/PlistBuddy}"
     if [ -x "$buddy" ]; then
         "$buddy" -c "Print" "$plist" >/dev/null 2>&1 || return 2
+        local arm_flag=""
         case "$label" in
-            com.tortoise.worktree-hygiene|com.eldato.pi-cache-reap)
-                raw="$("$buddy" -c "Print :ProgramArguments" "$plist" 2>/dev/null)" || return 2
-                if grep -qE '^[[:space:]]*--apply$' <<<"$raw"; then return 0; fi
-                return 1
-                ;;
-            com.tortoise.branch-reaper)
-                raw="$("$buddy" -c "Print :ProgramArguments" "$plist" 2>/dev/null)" || return 2
-                if grep -qE '^[[:space:]]*--execute$' <<<"$raw"; then return 0; fi
-                return 1
-                ;;
+            com.tortoise.worktree-hygiene)
+                armed=0; arm_flag="--apply" ;;
             com.eldato.pi-reap-orphans)
                 val="$("$buddy" -c "Print :EnvironmentVariables:REAP_ORPHAN_DRY_RUN" "$plist" 2>/dev/null || true)"
-                if [ "$val" = "0" ]; then return 0; fi
-                return 1
-                ;;
+                [ "$val" = "0" ] && armed=1 || armed=0
+                arm_flag="--apply" ;;
             com.eldato.pi-task-session-prune)
                 val="$("$buddy" -c "Print :EnvironmentVariables:TASK_SESSION_PRUNE_DRY_RUN" "$plist" 2>/dev/null || true)"
-                if [ "$val" = "0" ]; then return 0; fi
-                return 1
-                ;;
+                [ "$val" = "0" ] && armed=1 || armed=0
+                arm_flag="--apply" ;;
+            com.eldato.pi-cache-reap)
+                val="$("$buddy" -c "Print :EnvironmentVariables:CACHE_REAP_APPLY" "$plist" 2>/dev/null || true)"
+                [ "$val" = "1" ] && armed=1 || armed=0
+                arm_flag="--apply" ;;
+            com.tortoise.branch-reaper)
+                armed=0; arm_flag="--execute" ;;
             *) return 1 ;;
         esac
+        raw="$("$buddy" -c "Print :ProgramArguments" "$plist" 2>/dev/null)" || return 2
+        while IFS= read -r line; do
+            line="${line#"${line%%[![:space:]]*}"}"
+            line="${line%"${line##*[![:space:]]}"}"
+            if [ "$line" = "$arm_flag" ]; then
+                armed=1
+            elif [ "$line" = "--dry-run" ]; then
+                armed=0
+            fi
+        done <<<"$raw"
+        [ "$armed" -eq 1 ] && return 0 || return 1
     fi
     return 2
 }
@@ -826,6 +896,7 @@ _flush_tx_stdout_shield() {
 
 _cleanup_on_exit() {
     local _rc=$?
+    trap '' INT TERM HUP
     if [ "${ARM_TX_PENDING:-0}" = "1" ]; then
         ARM_TX_PENDING=0
         if [ -n "${NEWLY_ARMED_LABEL:-}" ]; then
@@ -927,9 +998,12 @@ _arm_farmed_reaper() { # $1=label $2=arm_file $3=farmed_script $4=companion_or_e
     return 0
 }
 
-_disarm_farmed_reaper() { # $1 = label, $2 = arm file, $3 = disarmed effect
-    local label="$1" arm_file="$2" effect="$3"
+_disarm_farmed_reaper() { # $1 = label, $2 = arm file, $3 = disarmed effect, $4 = unit label
+    local label="$1" arm_file="$2" effect="$3" unit_label="${4:-}"
     DISARM_ANNOUNCEMENT=""
+    if [ -n "$unit_label" ]; then
+        _persist_disarm_pending "$unit_label" || return 1
+    fi
     if [ -e "$arm_file" ]; then
         rm -f "$arm_file" || {
             echo "ERROR: cannot remove $arm_file — the job is STILL ARMED" >&2; return 1; }
@@ -957,18 +1031,8 @@ _job_load_state() { # $1 = label -> 0 loaded, 1 confirmed absent, 2 unverifiable
 }
 
 _force_unload_disarmed_unit() { # $1 = unit label -> 0 when confirmed unloaded and no armed plist remains
-    local label="$1" plist="$AGENTS_DIR/$1.plist" state=0 pstate=0 removed_armed_plist=0 pending="" tmp_pending=""
-    pending="$(_disarm_pending_file "$label" 2>/dev/null || true)"
-    if [ -n "$pending" ]; then
-        mkdir -p "$(dirname "$pending")" 2>/dev/null || true
-        if tmp_pending="$(mktemp "$(dirname "$pending")/.disarm-tmp.XXXXXX" 2>/dev/null)"; then
-            printf 'label=%s\ndate=%s\n' "$label" "$(date -u '+%Y-%m-%dT%H:%M:%SZ' 2>/dev/null || date)" > "$tmp_pending" 2>/dev/null \
-                && mv -f "$tmp_pending" "$pending" 2>/dev/null \
-                || rm -f "$tmp_pending" 2>/dev/null || true
-        else
-            printf 'label=%s\ndate=%s\n' "$label" "$(date -u '+%Y-%m-%dT%H:%M:%SZ' 2>/dev/null || date)" > "$pending" 2>/dev/null || true
-        fi
-    fi
+    local label="$1" plist="$AGENTS_DIR/$1.plist" state=0 pstate=0 removed_armed_plist=0
+    _persist_disarm_pending "$label" || return 1
     if [ -f "$plist" ]; then
         launchctl bootout "$DOMAIN" "$plist" >/dev/null 2>&1 || true
     fi
@@ -1005,9 +1069,7 @@ _force_unload_disarmed_unit() { # $1 = unit label -> 0 when confirmed unloaded a
         echo "ERROR: failed to disarm $label — old job still loaded in launchd" >&2
         return 1
     fi
-    if [ -n "$pending" ]; then
-        rm -f "$pending" 2>/dev/null || true
-    fi
+    _clear_disarm_pending "$label"
     if [ "$removed_armed_plist" -eq 1 ]; then
         echo "  $label: UNLOADED + REMOVED previously armed unit" || true
     fi
@@ -1031,7 +1093,7 @@ arm_task_session_prune() {
 }
 disarm_task_session_prune() {
     _disarm_farmed_reaper "task-session-prune" "$TASK_SESSION_PRUNE_ARM_FILE" \
-        "every hourly pass goes back to dry-run"
+        "every hourly pass goes back to dry-run" "com.eldato.pi-task-session-prune"
 }
 arm_cache_reap() {
     _arm_farmed_reaper "cache-reap" "$CACHE_REAP_ARM_FILE" \
@@ -1040,7 +1102,7 @@ arm_cache_reap() {
 }
 disarm_cache_reap() {
     _disarm_farmed_reaper "cache-reap" "$CACHE_REAP_ARM_FILE" \
-        "every hourly pass goes back to --dry-run"
+        "every hourly pass goes back to --dry-run" "com.eldato.pi-cache-reap"
 }
 arm_branch_reaper() {
     _arm_farmed_reaper "branch-reaper" "$BRANCH_REAPER_ARM_FILE" \
@@ -1050,7 +1112,7 @@ arm_branch_reaper() {
 }
 disarm_branch_reaper() {
     _disarm_farmed_reaper "branch-reaper" "$BRANCH_REAPER_ARM_FILE" \
-        "every daily pass goes back to --dry-run"
+        "every daily pass goes back to --dry-run" "com.tortoise.branch-reaper"
 }
 
 render() {
@@ -2115,6 +2177,19 @@ install_job() {
     # SKIP this unit loudly (not fixable on this box, #427) and keep installing the rest.
     tmp="$(mktemp)" || return 1
     printf '%s' "$rendered" > "$tmp"
+    if [ -n "${DISARM_TARGET_LABEL:-}" ] && [ "$label" = "$DISARM_TARGET_LABEL" ]; then
+        local _disarm_tpl_pst=0
+        _plist_armed_state "$tmp" "$label" || _disarm_tpl_pst=$?
+        if [ "$_disarm_tpl_pst" -eq 0 ]; then
+            rm -f "$tmp"
+            echo "  FAIL $label: template still renders ARMED during disarm (literal armed flag/env in $template?) — refusing to install or bootstrap" >&2
+            return 1
+        elif [ "$_disarm_tpl_pst" -eq 2 ]; then
+            rm -f "$tmp"
+            echo "  FAIL $label: rendered template could not be parsed to verify disarmed state during disarm — refusing to install or bootstrap" >&2
+            return 1
+        fi
+    fi
     verify_targets "$tmp"
     local vrc=$?
     # ⛔ THE REASON, CAPTURED BEFORE THE TEMP FILE GOES (#3826 review P3). `vrc` cannot distinguish a
@@ -2257,8 +2332,7 @@ status_job() {
                     echo "  ⛔ UNKNOWN   $label: INSTALLED-SKIPPED plist could not be parsed to verify disarmed state (needs$unset_ph)"
                     return 2
                 fi
-                _skip_pending="$(_disarm_pending_file "$label" 2>/dev/null || true)"
-                if [ -n "$_skip_pending" ] && [ -e "$_skip_pending" ]; then
+                if _has_disarm_pending "$label"; then
                     _job_load_state "$label" || _skip_lstate=$?
                     if [ "$_skip_lstate" -eq 2 ]; then
                         echo "  ⛔ UNKNOWN   $label: previous disarm unload is unresolved and launchd membership could not be verified (needs$unset_ph)"
@@ -2267,7 +2341,7 @@ status_job() {
                         echo "  ⛔ DRIFTED   $label: STILL LOADED in launchd after failed disarm (needs$unset_ph) — an older armed job may still be active; unload with 'launchctl bootout $DOMAIN/$label'"
                         return 1
                     fi
-                    echo "  ⛔ DRIFTED   $label: previous disarm left unresolved marker ($_skip_pending) — run --disarm to reconcile"
+                    echo "  ⛔ DRIFTED   $label: previous disarm left unresolved marker — run --disarm to reconcile"
                     return 1
                 fi
             fi
@@ -2299,9 +2373,8 @@ status_job() {
                 echo "  ⛔ UNKNOWN   $label: template is SKIPPED (needs$unset_ph) and plist is absent, but launchd membership could not be verified — cannot confirm no older armed job remains loaded"
                 return 2
             fi
-            _skip_pending="$(_disarm_pending_file "$label" 2>/dev/null || true)"
-            if [ -n "$_skip_pending" ] && [ -e "$_skip_pending" ]; then
-                echo "  ⛔ DRIFTED   $label: previous disarm left unresolved marker ($_skip_pending) — run --disarm to reconcile"
+            if _has_disarm_pending "$label"; then
+                echo "  ⛔ DRIFTED   $label: previous disarm left unresolved marker — run --disarm to reconcile"
                 return 1
             fi
         fi
@@ -2403,8 +2476,7 @@ status_job() {
                     echo "  ⛔ UNKNOWN   $label: INSTALLED-SKIPPED plist could not be parsed to verify disarmed state (a macOS TCC root, #427)"
                     return 2
                 fi
-                _tcc_pending="$(_disarm_pending_file "$label" 2>/dev/null || true)"
-                if [ -n "$_tcc_pending" ] && [ -e "$_tcc_pending" ]; then
+                if _has_disarm_pending "$label"; then
                     _job_load_state "$label" || _tcc_lstate=$?
                     if [ "$_tcc_lstate" -eq 2 ]; then
                         echo "  ⛔ UNKNOWN   $label: previous disarm unload is unresolved and launchd membership could not be verified (a macOS TCC root, #427)"
@@ -2413,7 +2485,7 @@ status_job() {
                         echo "  ⛔ DRIFTED   $label: STILL LOADED in launchd after failed disarm (a macOS TCC root, #427) — an older armed job may still be active; unload with 'launchctl bootout $DOMAIN/$label'"
                         return 1
                     fi
-                    echo "  ⛔ DRIFTED   $label: previous disarm left unresolved marker ($_tcc_pending) — run --disarm to reconcile"
+                    echo "  ⛔ DRIFTED   $label: previous disarm left unresolved marker — run --disarm to reconcile"
                     return 1
                 fi
             fi
@@ -2429,9 +2501,8 @@ status_job() {
                     echo "  ⛔ UNKNOWN   $label: template is SKIPPED (a macOS TCC root, #427) and plist is absent, but launchd membership could not be verified — cannot confirm no older armed job remains loaded"
                     return 2
                 fi
-                _tcc_pending="$(_disarm_pending_file "$label" 2>/dev/null || true)"
-                if [ -n "$_tcc_pending" ] && [ -e "$_tcc_pending" ]; then
-                    echo "  ⛔ DRIFTED   $label: previous disarm left unresolved marker ($_tcc_pending) — run --disarm to reconcile"
+                if _has_disarm_pending "$label"; then
+                    echo "  ⛔ DRIFTED   $label: previous disarm left unresolved marker — run --disarm to reconcile"
                     return 1
                 fi
             fi
@@ -2440,9 +2511,8 @@ status_job() {
         return 0
     fi
     if _is_armable_reaper_label "$label"; then
-        local _pend="" _pend_st=0
-        _pend="$(_disarm_pending_file "$label" 2>/dev/null || true)"
-        if [ -n "$_pend" ] && [ -e "$_pend" ]; then
+        local _pend_st=0
+        if _has_disarm_pending "$label"; then
             _job_load_state "$label" || _pend_st=$?
             if [ "$_pend_st" -eq 2 ]; then
                 echo "  ⛔ UNKNOWN   $label: previous disarm unload is unresolved and launchd membership could not be verified — cannot confirm no older armed job remains loaded"
@@ -2451,7 +2521,7 @@ status_job() {
                 echo "  ⛔ DRIFTED   $label: STILL LOADED in launchd after failed disarm (an older armed job may still be active behind the on-disk plist) — run --disarm to force unload and reconcile"
                 return 1
             fi
-            echo "  ⛔ DRIFTED   $label: previous disarm left unresolved marker ($_pend) — run --disarm to reconcile"
+            echo "  ⛔ DRIFTED   $label: previous disarm left unresolved marker — run --disarm to reconcile"
             return 1
         fi
     fi
@@ -3199,8 +3269,7 @@ if [ "${1:-}" = "--status" ]; then
             return 0
         fi
         if [ -f "$TEMPLATES_DIR/$label.plist" ]; then
-            _pend="$(_disarm_pending_file "$label" 2>/dev/null || true)"
-            if [ -n "$_pend" ] && [ -e "$_pend" ]; then
+            if _has_disarm_pending "$label"; then
                 _job_load_state "$label" || _st=$?
                 if [ "$_st" -eq 2 ]; then
                     echo "     $short: UNKNOWN (previous disarm unload unresolved and launchd membership could not be verified)"
@@ -3376,7 +3445,6 @@ fi
 # DISARMED is announced only AFTER verified unload succeeds.
 if [ -n "$DISARM_TARGET_LABEL" ]; then
     _force_unload_disarmed_unit "$DISARM_TARGET_LABEL" || exit 1
-    [ -n "${DISARM_ANNOUNCEMENT:-}" ] && { echo "$DISARM_ANNOUNCEMENT" || true; }
 fi
 echo "=== Installing agent-infra launchd agents (idempotent) ===" || true
 fail=0
@@ -3414,8 +3482,7 @@ if [ -n "$NEWLY_ARMED_LABEL" ]; then
         fail=1
     else
         ARM_TX_PENDING=0
-        _arm_pend="$(_disarm_pending_file "$NEWLY_ARMED_LABEL" 2>/dev/null || true)"
-        [ -n "$_arm_pend" ] && rm -f "$_arm_pend" 2>/dev/null || true
+        _clear_disarm_pending "$NEWLY_ARMED_LABEL"
         [ -n "${ARM_ANNOUNCEMENT:-}" ] && { echo "$ARM_ANNOUNCEMENT" || true; }
     fi
 fi
@@ -3425,9 +3492,11 @@ if [ -n "$DISARM_TARGET_LABEL" ] && [ -f "$AGENTS_DIR/$DISARM_TARGET_LABEL.plist
     _plist_armed_state "$AGENTS_DIR/$DISARM_TARGET_LABEL.plist" "$DISARM_TARGET_LABEL" || _post_disarm_pst=$?
     if [ "$_post_disarm_pst" -eq 0 ]; then
         echo "ERROR: failed to disarm $DISARM_TARGET_LABEL — armed plist still on disk after install loop" >&2
+        _force_unload_disarmed_unit "$DISARM_TARGET_LABEL" || true
         fail=1
     elif [ "$_post_disarm_pst" -eq 2 ]; then
         echo "ERROR: failed to disarm $DISARM_TARGET_LABEL — cannot parse plist on disk after install loop" >&2
+        _force_unload_disarmed_unit "$DISARM_TARGET_LABEL" || true
         fail=1
     fi
 fi
@@ -3435,5 +3504,6 @@ if [ "$fail" -ne 0 ]; then
     echo "ERROR: one or more jobs FAILED — see above. Nothing was half-installed; re-run after fixing." >&2
     exit 1
 fi
+[ -n "${DISARM_ANNOUNCEMENT:-}" ] && { echo "$DISARM_ANNOUNCEMENT" || true; }
 echo "" || true
 echo "Done. Run 'install-launchd.sh --status' to verify; 'launchctl list | grep eldato' to see jobs." || true
