@@ -43,8 +43,7 @@
     <array>
         <string>{{PY_BIN}}</string>
         <string>{{SCRIPT}}</string>
-        <string>--repo</string>
-        <string>{{REPO}}</string>
+{{REPO_ARGS}}
         <!-- THE MODE ARGUMENT IS AN ELEMENT OR NOTHING, rendered by the installer. The pass has no
              "apply" flag: converging is its default and the only switch it accepts is the dry-run one, so
              an ARMED render omits this element entirely. An empty string element would be handed to the

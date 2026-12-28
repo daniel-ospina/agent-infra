@@ -82,7 +82,7 @@ IOSchedulingClass=idle
 # armed render leaves the value empty (`ExecStart=` then ends with a space, which systemd drops).
 # Measured on pi-cell-1: an armed install that rendered the affirmative flag made the pass exit 2 on
 # every tick (unrecognized arguments) — a schedule that was installed, enabled, listed and inert.
-ExecStart="{{PYTHON}}" "{{SCRIPT}}" --repo "{{REPO}}" {{MODE_FLAG}}
+ExecStart="{{PYTHON}}" "{{SCRIPT}}" {{REPO_ARGS}} {{MODE_FLAG}}
 # ⛔ THE TIMEOUT MUST NOT BE SHORTER THAN A LEGITIMATE PASS. This is the converger's own number — it
 # renders 5400 s into the pair it writes with `--install-unit`, and its comment there carries the
 # arithmetic: the provisioner alone is bounded at 1800 s, a DEAD restart adds up to 180 s plus a
