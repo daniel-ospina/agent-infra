@@ -139,9 +139,9 @@ ACTIONFAIL
 cat >"$T/bin/systemctl" <<SYSTEMCTL_SHIM
 #!/usr/bin/env bash
 printf '%s\n' "\$*" >>"$T/systemctl.log"
-# ⛔ A USER-TARGET INSTALL CALLS `systemctl --user <verb>`, so the shim has to model the flag: the
-# verb is the first argument THAT IS NOT `--user`. Without this the user arm answered every verb with
-# the `*` fallback's silence, which read as `enabled=` / `timer_active=` (empty) — a fixture that
+# ⛔ A USER-TARGET INSTALL CALLS 'systemctl --user <verb>', so the shim has to model the flag: the
+# verb is the first argument THAT IS NOT '--user'. Without this the user arm answered every verb with
+# the '*' fallback's silence, which read as 'enabled=' / 'timer_active=' (empty) — a fixture that
 # cannot represent the target the installer supports.
 [ "\${1:-}" = "--user" ] && shift
 case "\$1" in
@@ -149,10 +149,10 @@ case "\$1" in
   is-active)    printf '%s\n' "\${SHIM_ACTIVE:-active}"; exit 0 ;;
   list-timers)  printf 'Thu 2026-10-29 15:36:43 UTC  8min left  n/a  now  $UNIT_NAME.timer $UNIT_NAME.service\n'; exit 0 ;;
   show)         printf '%s\n' "\${SHIM_LAST:-0}"; exit 0 ;;
-  # `choose_target` probes the user manager with `--user show-environment` (through the SYSTEMCTL seam,
+  # 'choose_target' probes the user manager with '--user show-environment' (through the SYSTEMCTL seam,
   # so this shim answers it). ⛔ WITHOUT A FAILURE MODE THE PROBE COULD NOT BE EXPRESSED, which is why
   # T47 used to depend on the HOST: it needed a box with no user manager, so it was green on a Mac and
-  # red on `ubuntu-latest`. `SHIM_USER_MANAGER=no` is "no user manager here", on any host.
+  # red on 'ubuntu-latest'. 'SHIM_USER_MANAGER=no' is "no user manager here", on any host.
   show-environment) [ "\${SHIM_USER_MANAGER:-yes}" = "no" ] && exit 1; exit 0 ;;
   cat)          cat "$T/sysd/\$2" 2>/dev/null; exit \$? ;;
   *)            exit 0 ;;
