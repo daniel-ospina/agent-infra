@@ -246,17 +246,23 @@ def absolutize_path_knobs():
     `BRANCH_REAPER_ARM_FILE` 19aw · `PYTHON_BIN`/`PI_NODE_BIN` 19av plus its CONTROL row, which is what
     pins the bare-name exemption below.
     """
+    def _anchor_path(val: str) -> str:
+        """Anchor a relative path to cwd without lexically collapsing `symlink/..`."""
+        if ".." in val.split(os.sep):
+            return val if os.path.isabs(val) else os.path.join(os.getcwd(), val)
+        return os.path.abspath(val)
+
     for knob in ("TORTOISE_REPO", "SWARM_ROOT", "CELL_HOME", "SWARM_ENV_FILE",
                  "WORKTREE_HYGIENE_ARM_FILE", "REAP_ORPHAN_ARM_FILE",
                  "TASK_SESSION_PRUNE_ARM_FILE", "CACHE_REAP_ARM_FILE",
                  "BRANCH_REAPER_ARM_FILE"):
         val = os.environ.get(knob, "")
         if val:
-            os.environ[knob] = os.path.abspath(val)
+            os.environ[knob] = _anchor_path(val)
     for knob in ("PYTHON_BIN", "PI_NODE_BIN"):
         val = os.environ.get(knob, "")
         if val and os.sep in val:
-            os.environ[knob] = os.path.abspath(val)
+            os.environ[knob] = _anchor_path(val)
 
 
 def _arm_record_valid(env_var: str, home: str, filename: str) -> bool:

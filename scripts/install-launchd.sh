@@ -542,6 +542,11 @@ disarm_orphan_reaper() {
 TASK_SESSION_PRUNE_ARM_FILE="${TASK_SESSION_PRUNE_ARM_FILE:-$HOME/.pi/agent/state/pi-task-session-prune.armed}"
 CACHE_REAP_ARM_FILE="${CACHE_REAP_ARM_FILE:-$HOME/.pi/agent/state/pi-cache-reap.armed}"
 BRANCH_REAPER_ARM_FILE="${BRANCH_REAPER_ARM_FILE:-$HOME/.pi/agent/state/branch-reaper.armed}"
+NEWLY_ARMED_FILE=""
+NEWLY_ARMED_LABEL=""
+DISARM_TARGET_LABEL=""
+ARM_REASON=""
+ARM_SHIFT=0
 
 _arm_record_is_valid() { # $1 = arm file path
     [ -f "$1" ] \
@@ -549,24 +554,99 @@ _arm_record_is_valid() { # $1 = arm file path
         && grep -q '^armed-date=.' "$1" 2>/dev/null
 }
 
-_arm_farmed_reaper() { # $1 = label, $2 = arm file, $3 = farmed bash script, $4 = optional companion file (or ""), $5 = armed effect, $6 = reason
-    local label="$1" arm_file="$2" farmed="$3" companion="$4" effect="$5" reason="${6:-}"
-    if [ -f "$arm_file" ]; then
+_plist_still_armed() { # $1 = plist path, $2 = unit label -> 0 if plist carries armed value
+    local plist="$1" label="$2" val
+    [ -f "$plist" ] || return 1
+    case "$label" in
+        com.eldato.pi-task-session-prune)
+            val="$(grep -A1 '<key>TASK_SESSION_PRUNE_DRY_RUN</key>' "$plist" 2>/dev/null | tail -1 || true)"
+            case "$val" in *'<string>0</string>'*) return 0 ;; esac
+            return 1
+            ;;
+        com.eldato.pi-cache-reap)
+            grep -qF '<string>--apply</string>' "$plist" 2>/dev/null
+            ;;
+        com.tortoise.branch-reaper)
+            grep -qF '<string>--execute</string>' "$plist" 2>/dev/null
+            ;;
+        *)
+            return 1
+            ;;
+    esac
+}
+
+_cleanup_script_predates_dry_run() { # $1 = cleanup-stale-branches.sh path
+    [ -f "$1" ] \
+        && grep -qF 'Unknown arg:' "$1" 2>/dev/null \
+        && ! grep -qF -- '--dry-run)' "$1" 2>/dev/null
+}
+
+_parse_arm_reason() { # $1 = verb, remaining argv after verb
+    local verb="$1"
+    shift
+    ARM_REASON=""
+    ARM_SHIFT=0
+    if [ "${1:-}" = "--reason" ]; then
+        if [ $# -lt 2 ] || [ -z "${2:-}" ]; then
+            echo "ERROR: --reason requires a non-empty value (use $verb [--reason TEXT])" >&2
+            exit 2
+        fi
+        if [ "${2#-}" != "$2" ]; then
+            echo "ERROR: --reason value '$2' looks like a flag/verb — refusing (use $verb [--reason TEXT])" >&2
+            exit 2
+        fi
+        ARM_REASON="$2"
+        ARM_SHIFT=2
+    fi
+}
+
+_arm_farmed_reaper() { # $1=label $2=arm_file $3=farmed_script $4=companion_or_empty $5=effect $6=reason $7=unit_label
+    local label="$1" arm_file="$2" farmed="$3" companion="$4" effect="$5" reason="${6:-}" unit_label="${7:-}"
+    if _arm_record_is_valid "$arm_file"; then
         echo "  $label: ALREADY ARMED — $(sed -n 's/^armed-date=/since /p' "$arm_file" | head -1)"
         echo "    record: $arm_file (not re-dated: the date is the audit datum)"
         return 0
     fi
-    if [ ! -f "$farmed" ]; then
-        echo "ERROR: refusing to arm $label: the farmed copy the job execs is absent" >&2
-        echo "       ($farmed). Run pi-bootstrap/setup.sh first — arming a unit whose" >&2
-        echo "       target does not exist produces a job launchd cannot start." >&2
+    if [ -e "$arm_file" ]; then
+        echo "ERROR: refusing to arm $label: $arm_file exists but is malformed (missing armed-by= or armed-date=)." >&2
+        echo "       Run --disarm-$label to clear it, then re-run --arm-$label." >&2
         return 1
     fi
-    if [ -n "$companion" ] && [ ! -f "$companion" ]; then
-        echo "ERROR: refusing to arm $label: the farmed launcher the job execs is absent" >&2
-        echo "       ($companion). Run pi-bootstrap/setup.sh first — arming a unit whose" >&2
-        echo "       launcher does not exist produces a job launchd cannot start." >&2
-        return 1
+    if [ -z "$companion" ]; then
+        # Direct launchd launcher: must be regular, readable, non-empty, and executable.
+        if [ ! -f "$farmed" ] || [ ! -r "$farmed" ] || [ ! -s "$farmed" ] || [ ! -x "$farmed" ]; then
+            echo "ERROR: refusing to arm $label: the farmed copy the job execs is absent, unreadable, empty, or not executable" >&2
+            echo "       ($farmed). Run pi-bootstrap/setup.sh (and ensure +x) first — arming a unit" >&2
+            echo "       launchd cannot exec leaves an inert authorization on disk." >&2
+            return 1
+        fi
+    else
+        # Shared-launcher wrapped reaper: farmed script + companion must be readable non-empty files,
+        # and TORTOISE_REPO/.venv/bin/python must be executable (same rules as verify_targets).
+        if [ ! -f "$farmed" ] || [ ! -r "$farmed" ] || [ ! -s "$farmed" ]; then
+            echo "ERROR: refusing to arm $label: the farmed copy the job execs is absent, unreadable, or empty" >&2
+            echo "       ($farmed). Run pi-bootstrap/setup.sh first." >&2
+            return 1
+        fi
+        if [ ! -f "$companion" ] || [ ! -r "$companion" ] || [ ! -s "$companion" ]; then
+            echo "ERROR: refusing to arm $label: the farmed launcher the job execs is absent, unreadable, or empty" >&2
+            echo "       ($companion). Run pi-bootstrap/setup.sh first." >&2
+            return 1
+        fi
+        if [ -z "${TORTOISE_REPO:-}" ] \
+            || [ ! -f "$TORTOISE_REPO/.venv/bin/python" ] \
+            || [ ! -r "$TORTOISE_REPO/.venv/bin/python" ] \
+            || [ ! -s "$TORTOISE_REPO/.venv/bin/python" ] \
+            || [ ! -x "$TORTOISE_REPO/.venv/bin/python" ]; then
+            echo "ERROR: refusing to arm $label: TORTOISE_REPO/.venv/bin/python is missing or not executable" >&2
+            echo "       (TORTOISE_REPO=${TORTOISE_REPO:-<unset>}). Fix the tortoise checkout before arming." >&2
+            return 1
+        fi
+        if _cleanup_script_predates_dry_run "$farmed"; then
+            echo "ERROR: refusing to arm $label: $farmed predates --dry-run support." >&2
+            echo "       Run pi-bootstrap/setup.sh to refresh the farmed script first." >&2
+            return 1
+        fi
     fi
     if ! bash -n "$farmed" 2>/dev/null; then
         echo "ERROR: refusing to arm $label: $farmed does not parse (bash -n)." >&2
@@ -583,15 +663,17 @@ _arm_farmed_reaper() { # $1 = label, $2 = arm file, $3 = farmed bash script, $4 
         printf 'reason=%s\n' "${reason:-<none given>}"
     } > "$arm_file" || {
         echo "ERROR: cannot write $arm_file — refusing to arm" >&2; rm -f "$arm_file"; return 1; }
+    NEWLY_ARMED_FILE="$arm_file"
+    NEWLY_ARMED_LABEL="$unit_label"
     echo "  $label: ARMED ($arm_file) — $effect"
     return 0
 }
 
 _disarm_farmed_reaper() { # $1 = label, $2 = arm file, $3 = disarmed effect
     local label="$1" arm_file="$2" effect="$3"
-    if [ -f "$arm_file" ]; then
+    if [ -e "$arm_file" ]; then
         echo "  $label: disarming — the record being removed:"
-        sed 's/^/    /' "$arm_file"
+        sed 's/^/    /' "$arm_file" 2>/dev/null || true
         rm -f "$arm_file" || {
             echo "ERROR: cannot remove $arm_file — the job is STILL ARMED" >&2; return 1; }
         echo "  $label: DISARMED — $effect"
@@ -614,7 +696,7 @@ branch_reaper_mode() {
 arm_task_session_prune() {
     _arm_farmed_reaper "task-session-prune" "$TASK_SESSION_PRUNE_ARM_FILE" \
         "$HOME/.pi/agent/scripts/pi-task-session-prune.sh" "" \
-        "every hourly pass now prunes expired transcripts" "${1:-}"
+        "every hourly pass now prunes expired transcripts" "${1:-}" "com.eldato.pi-task-session-prune"
 }
 disarm_task_session_prune() {
     _disarm_farmed_reaper "task-session-prune" "$TASK_SESSION_PRUNE_ARM_FILE" \
@@ -623,7 +705,7 @@ disarm_task_session_prune() {
 arm_cache_reap() {
     _arm_farmed_reaper "cache-reap" "$CACHE_REAP_ARM_FILE" \
         "$HOME/.pi/agent/scripts/pi-cache-reap.sh" "" \
-        "every hourly pass now evicts over-bound caches" "${1:-}"
+        "every hourly pass now evicts over-bound caches" "${1:-}" "com.eldato.pi-cache-reap"
 }
 disarm_cache_reap() {
     _disarm_farmed_reaper "cache-reap" "$CACHE_REAP_ARM_FILE" \
@@ -633,7 +715,7 @@ arm_branch_reaper() {
     _arm_farmed_reaper "branch-reaper" "$BRANCH_REAPER_ARM_FILE" \
         "$HOME/.pi/agent/scripts/cleanup-stale-branches.sh" \
         "$HOME/.pi/agent/scripts/pi-reap-worktrees-launchd.py" \
-        "every daily pass now deletes stale local branches" "${1:-}"
+        "every daily pass now deletes stale local branches" "${1:-}" "com.tortoise.branch-reaper"
 }
 disarm_branch_reaper() {
     _disarm_farmed_reaper "branch-reaper" "$BRANCH_REAPER_ARM_FILE" \
@@ -1687,6 +1769,14 @@ install_job() {
     if grep -q '{{PATH}}' "$template" && [ -z "$(launchd_path)" ]; then
         echo "  SKIP $label: unresolved placeholder(s) {{PATH}} — every PATH entry is unreadable" >&2
         return 0
+    fi
+
+    # Pre-upgrade guard: do not replace an existing branch-reaper plist with `--dry-run`
+    # when the farmed cleanup-stale-branches.sh copy predates `--dry-run` support.
+    if [ "$label" = "com.tortoise.branch-reaper" ] && [ "$BRANCH_REAPER_MODE" = "--dry-run" ] \
+        && _cleanup_script_predates_dry_run "$HOME/.pi/agent/scripts/cleanup-stale-branches.sh"; then
+        echo "  FAIL $label: farmed $HOME/.pi/agent/scripts/cleanup-stale-branches.sh predates --dry-run support — run pi-bootstrap/setup.sh to refresh the farm first (existing plist left untouched)" >&2
+        return 1
     fi
 
     rendered="$(render "$template")"
@@ -2747,12 +2837,12 @@ if [ $# -gt 0 ]; then
             ;;
         --arm-task-session-prune)
             shift
-            arm_reason=""
-            if [ "${1:-}" = "--reason" ]; then arm_reason="${2:-}"; shift 2 || true; fi
+            _parse_arm_reason "--arm-task-session-prune" "$@"
+            [ "$ARM_SHIFT" -eq 2 ] && shift 2
             if [ $# -gt 0 ]; then
                 echo "ERROR: unknown argument: $1 (use --arm-task-session-prune [--reason TEXT])" >&2; exit 2
             fi
-            arm_task_session_prune "$arm_reason" || exit 1
+            arm_task_session_prune "$ARM_REASON" || exit 1
             TASK_SESSION_PRUNE_MODE="$(task_session_prune_mode)"
             ;;
         --disarm-task-session-prune)
@@ -2761,16 +2851,17 @@ if [ $# -gt 0 ]; then
                 echo "ERROR: unknown argument: $1 (use --disarm-task-session-prune)" >&2; exit 2
             fi
             disarm_task_session_prune || exit 1
+            DISARM_TARGET_LABEL="com.eldato.pi-task-session-prune"
             TASK_SESSION_PRUNE_MODE="$(task_session_prune_mode)"
             ;;
         --arm-cache-reap)
             shift
-            arm_reason=""
-            if [ "${1:-}" = "--reason" ]; then arm_reason="${2:-}"; shift 2 || true; fi
+            _parse_arm_reason "--arm-cache-reap" "$@"
+            [ "$ARM_SHIFT" -eq 2 ] && shift 2
             if [ $# -gt 0 ]; then
                 echo "ERROR: unknown argument: $1 (use --arm-cache-reap [--reason TEXT])" >&2; exit 2
             fi
-            arm_cache_reap "$arm_reason" || exit 1
+            arm_cache_reap "$ARM_REASON" || exit 1
             CACHE_REAP_MODE="$(cache_reap_mode)"
             ;;
         --disarm-cache-reap)
@@ -2779,16 +2870,17 @@ if [ $# -gt 0 ]; then
                 echo "ERROR: unknown argument: $1 (use --disarm-cache-reap)" >&2; exit 2
             fi
             disarm_cache_reap || exit 1
+            DISARM_TARGET_LABEL="com.eldato.pi-cache-reap"
             CACHE_REAP_MODE="$(cache_reap_mode)"
             ;;
         --arm-branch-reaper)
             shift
-            arm_reason=""
-            if [ "${1:-}" = "--reason" ]; then arm_reason="${2:-}"; shift 2 || true; fi
+            _parse_arm_reason "--arm-branch-reaper" "$@"
+            [ "$ARM_SHIFT" -eq 2 ] && shift 2
             if [ $# -gt 0 ]; then
                 echo "ERROR: unknown argument: $1 (use --arm-branch-reaper [--reason TEXT])" >&2; exit 2
             fi
-            arm_branch_reaper "$arm_reason" || exit 1
+            arm_branch_reaper "$ARM_REASON" || exit 1
             BRANCH_REAPER_MODE="$(branch_reaper_mode)"
             ;;
         --disarm-branch-reaper)
@@ -2797,6 +2889,7 @@ if [ $# -gt 0 ]; then
                 echo "ERROR: unknown argument: $1 (use --disarm-branch-reaper)" >&2; exit 2
             fi
             disarm_branch_reaper || exit 1
+            DISARM_TARGET_LABEL="com.tortoise.branch-reaper"
             BRANCH_REAPER_MODE="$(branch_reaper_mode)"
             ;;
         *)
@@ -2810,7 +2903,13 @@ fail=0
 # ⛔ THE GATE IS EVALUATED BEFORE THE FIRST TEMPLATE IS TOUCHED. A cmux-gated job that installs is
 # blind for its whole life and reports success; there is nothing to repair afterwards, so this is a
 # precondition of the run rather than a verdict on individual jobs.
-cmux_gate_required || exit 1
+if ! cmux_gate_required; then
+    if [ -n "$NEWLY_ARMED_FILE" ]; then
+        rm -f "$NEWLY_ARMED_FILE"
+        echo "ERROR: rolled back new arming record $NEWLY_ARMED_FILE because cmux_gate_required failed" >&2
+    fi
+    exit 1
+fi
 # Retire first (#432): unload jobs whose work moved to session-checks.
 retire_pass || fail=1
 for template in "$TEMPLATES_DIR"/*.plist; do
@@ -2823,6 +2922,38 @@ for template in "$TEMPLATES_DIR"/*.plist; do
     fi
     install_job "$template" || fail=1
 done
+# Transactional arming: if a newly created authorization did not result in an installed, armed,
+# loaded unit, roll back the record so a later routine install cannot silently arm it.
+if [ -n "$NEWLY_ARMED_LABEL" ]; then
+    if ! [ -f "$AGENTS_DIR/$NEWLY_ARMED_LABEL.plist" ] \
+        || ! _plist_still_armed "$AGENTS_DIR/$NEWLY_ARMED_LABEL.plist" "$NEWLY_ARMED_LABEL" \
+        || ! job_loaded "$NEWLY_ARMED_LABEL"; then
+        rm -f "$NEWLY_ARMED_FILE"
+        echo "ERROR: rolled back new arming record $NEWLY_ARMED_FILE because $NEWLY_ARMED_LABEL did not install armed and loaded" >&2
+        fail=1
+    fi
+fi
+# Disarm enforcement: if the template was skipped/not re-rendered and the previously armed unit
+# survives on disk or remains loaded, unload + remove it and verify it is gone.
+if [ -n "$DISARM_TARGET_LABEL" ]; then
+    _d_plist="$AGENTS_DIR/$DISARM_TARGET_LABEL.plist"
+    if [ -f "$_d_plist" ] && _plist_still_armed "$_d_plist" "$DISARM_TARGET_LABEL"; then
+        launchctl bootout "$DOMAIN" "$_d_plist" 2>/dev/null || true
+        rm -f "$_d_plist"
+        if [ -f "$_d_plist" ] || job_loaded "$DISARM_TARGET_LABEL"; then
+            echo "ERROR: failed to disarm $DISARM_TARGET_LABEL — armed unit still on disk or loaded" >&2
+            fail=1
+        else
+            echo "  $DISARM_TARGET_LABEL: UNLOADED + REMOVED previously armed unit (disarm enforced because template was not re-rendered)"
+        fi
+    elif [ ! -f "$_d_plist" ] && job_loaded "$DISARM_TARGET_LABEL"; then
+        launchctl bootout "$DOMAIN/$DISARM_TARGET_LABEL" 2>/dev/null || true
+        if job_loaded "$DISARM_TARGET_LABEL"; then
+            echo "ERROR: failed to disarm $DISARM_TARGET_LABEL — job still loaded in launchd" >&2
+            fail=1
+        fi
+    fi
+fi
 if [ "$fail" -ne 0 ]; then
     echo "ERROR: one or more jobs FAILED — see above. Nothing was half-installed; re-run after fixing." >&2
     exit 1

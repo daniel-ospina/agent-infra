@@ -4616,13 +4616,15 @@ grep -qvx 'reap=0' "$MARK19AU" 2>/dev/null \
 pidAU="$(cat "$T/s19au/loop.pid" 2>/dev/null)"; kill "$pidAU" 2>/dev/null; sleep 1
 
 # 19aw — ⛔ RELATIVE `TASK_SESSION_PRUNE_ARM_FILE` / `CACHE_REAP_ARM_FILE` / `BRANCH_REAPER_ARM_FILE`
-# must reach the `cwd="/"` loop child resolved too (parity with 19am and 19au).
-mkdir -p "$T/bin19aw" "$T/tpl19aw" "$T/relcwd19aw"
+# must reach the `cwd="/"` loop child resolved too (parity with 19am and 19au), preserving
+# `symlink/..` semantics, and missing/partial records must render disarmed in the child.
+mkdir -p "$T/bin19aw" "$T/tpl19aw" "$T/relcwd19aw/parent/sub"
 cp "$SCHED" "$T/bin19aw/fleet-schedule.py"
 printf '# none\n' > "$T/tpl19aw/RETIRED"
 printf 'armed-by=test-19aw\narmed-date=2026-12-28\n' > "$T/relcwd19aw/tsp19aw"
-printf 'armed-by=test-19aw\narmed-date=2026-12-28\n' > "$T/relcwd19aw/cr19aw"
+printf 'armed-by=test-19aw\narmed-date=2026-12-28\n' > "$T/relcwd19aw/parent/real-cr.armed"
 printf 'armed-by=test-19aw\narmed-date=2026-12-28\n' > "$T/relcwd19aw/br19aw"
+ln -sfn "$T/relcwd19aw/parent/sub" "$T/relcwd19aw/link19aw"
 MARK19AW="$T/out/marker19aw.log"
 python3 - "$T/tpl19aw" "$MARK19AW" <<'PY19AW'
 import os, plistlib, sys
@@ -4634,11 +4636,11 @@ with open(os.path.join(sys.argv[1], "com.test.reap19aw.plist"), "wb") as fh:
     plistlib.dump(d, fh)
 PY19AW
 out19aw="$(cd "$T/relcwd19aw" && env -u AGENT_INFRA_PATH -u INFRA_ROOT -u CELL_HOME \
-  TASK_SESSION_PRUNE_ARM_FILE=tsp19aw CACHE_REAP_ARM_FILE=cr19aw BRANCH_REAPER_ARM_FILE=br19aw \
+  TASK_SESSION_PRUNE_ARM_FILE=tsp19aw CACHE_REAP_ARM_FILE=link19aw/../real-cr.armed BRANCH_REAPER_ARM_FILE=br19aw \
   TEMPLATES_DIR="$T/tpl19aw" FLEET_SCHEDULE_STATE="$T/s19aw" FLEET_SCHEDULE_LOCK_ROOT="$L19/aw" \
   FLEET_SCHEDULE_TICK=2 python3 "$T/bin19aw/fleet-schedule.py" --start 2>&1)"; rc19aw=$?
 [ "$rc19aw" -eq 0 ] \
-  && ok "19aw --start with RELATIVE tsp/cr/br arming records exits 0" \
+  && ok "19aw --start with RELATIVE tsp/cr(symlink+..)/br arming records exits 0" \
   || bad "19aw --start exited $rc19aw: $out19aw"
 wait19aw=0
 while [ ! -s "$MARK19AW" ] && [ "$wait19aw" -lt 25 ]; do sleep 1; wait19aw=$((wait19aw + 1)); done
@@ -4647,8 +4649,38 @@ while [ ! -s "$MARK19AW" ] && [ "$wait19aw" -lt 25 ]; do sleep 1; wait19aw=$((wa
   || bad "19aw the child never ran the job: $out19aw / $(tail -3 "$T/s19aw/loop.log" 2>/dev/null)"
 grep -qvx 'tsp=0 cr=--apply br=--execute' "$MARK19AW" 2>/dev/null \
   && bad "19aw the child resolved a DIFFERENT arming record: $(head -3 "$MARK19AW")" \
-  || ok "19aw ⛔ the child resolved all three relative arming records (0 / --apply / --execute)"
+  || ok "19aw ⛔ the child resolved all three relative arming records (including symlink/.. -> 0 / --apply / --execute)"
 pidAW="$(cat "$T/s19aw/loop.pid" 2>/dev/null)"; kill "$pidAW" 2>/dev/null; sleep 1
+
+# 19aw2 — ⛔ Missing and partial (single-key) arming records must render DISARMED in the child.
+printf 'armed-by=only\n' > "$T/relcwd19aw/partial-tsp19aw"
+MARK19AW2="$T/out/marker19aw2.log"
+mkdir -p "$T/tpl19aw2"; printf '# none\n' > "$T/tpl19aw2/RETIRED"
+python3 - "$T/tpl19aw2" "$MARK19AW2" <<'PY19AW2'
+import os, plistlib, sys
+d = {"Label": "com.test.reap19aw2",
+     "ProgramArguments": ["/bin/sh", "-c",
+                          "echo tsp={{TASK_SESSION_PRUNE_MODE}} cr={{CACHE_REAP_MODE}} br={{BRANCH_REAPER_MODE}} >> %s" % sys.argv[2]],
+     "StartInterval": 2}
+with open(os.path.join(sys.argv[1], "com.test.reap19aw2.plist"), "wb") as fh:
+    plistlib.dump(d, fh)
+PY19AW2
+out19aw2="$(cd "$T/relcwd19aw" && env -u AGENT_INFRA_PATH -u INFRA_ROOT -u CELL_HOME \
+  TASK_SESSION_PRUNE_ARM_FILE=partial-tsp19aw CACHE_REAP_ARM_FILE=missing-cr19aw BRANCH_REAPER_ARM_FILE=missing-br19aw \
+  TEMPLATES_DIR="$T/tpl19aw2" FLEET_SCHEDULE_STATE="$T/s19aw2" FLEET_SCHEDULE_LOCK_ROOT="$L19/aw2" \
+  FLEET_SCHEDULE_TICK=2 python3 "$T/bin19aw/fleet-schedule.py" --start 2>&1)"; rc19aw2=$?
+[ "$rc19aw2" -eq 0 ] \
+  && ok "19aw2 --start with partial/missing tsp/cr/br arming records exits 0" \
+  || bad "19aw2 --start exited $rc19aw2: $out19aw2"
+wait19aw2=0
+while [ ! -s "$MARK19AW2" ] && [ "$wait19aw2" -lt 25 ]; do sleep 1; wait19aw2=$((wait19aw2 + 1)); done
+[ -s "$MARK19AW2" ] \
+  && ok "19aw2 the loop child RAN the partial/missing mode job" \
+  || bad "19aw2 the child never ran the job: $out19aw2 / $(tail -3 "$T/s19aw2/loop.log" 2>/dev/null)"
+grep -qvx 'tsp=1 cr=--dry-run br=--dry-run' "$MARK19AW2" 2>/dev/null \
+  && bad "19aw2 partial/missing records rendered armed: $(head -3 "$MARK19AW2")" \
+  || ok "19aw2 ⛔ partial/missing records rendered disarmed (1 / --dry-run / --dry-run)"
+pidAW2="$(cat "$T/s19aw2/loop.pid" 2>/dev/null)"; kill "$pidAW2" 2>/dev/null; sleep 1
 
 # 19av — ⛔ THE THREE ENV-VALUED PATH KNOBS MUST REACH THE CHILD RESOLVED TOO — and the `os.sep`
 # CONDITION on the last two is part of the contract, not an optimisation. `PYTHON_BIN`, `PI_NODE_BIN` and

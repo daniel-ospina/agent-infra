@@ -103,7 +103,13 @@ echo "launchctl $*" >> "${FAKE_LAUNCHCTL_LOG:?}"
 loaded_mark="${FAKE_LAUNCHCTL_LOG:?}.loaded"
 case "$1" in
     print)             lbl="${2##*/}" ;;                       # gui/<uid>/<label> → <label>
-    bootstrap|bootout) lbl="$(basename "${3:-}" .plist)" ;;     # <domain> <plist path> → <label>
+    bootstrap)         lbl="$(basename "${3:-}" .plist)" ;;     # <domain> <plist path> → <label>
+    bootout)
+        if [ -n "${3:-}" ]; then
+            lbl="$(basename "$3" .plist)"
+        else
+            lbl="${2##*/}"
+        fi ;;
     *)                 lbl="" ;;
 esac
 case "$1" in
@@ -115,13 +121,23 @@ case "$1" in
         # FAKE_BOOTSTRAP_NO_LOAD models the OTHER launchd shape: the request is ACCEPTED (exit 0) and
         # the job is not in the domain. It is the read-back's own control — with the read-back deleted
         # again, this box would read as converged.
-        [ -n "${FAKE_BOOTSTRAP_NO_LOAD:-}" ] || : > "$loaded_mark.$lbl" ;;
+        if [ -z "${FAKE_BOOTSTRAP_NO_LOAD:-}" ]; then
+            : > "$loaded_mark.$lbl"
+            rm -f "$loaded_mark.unloaded.$lbl"
+        fi ;;
     bootout)
-        rm -f "$loaded_mark.$lbl" ;;
+        if [ -n "${FAKE_BOOTOUT_STUBBORN:-}" ] && [ "${FAKE_BOOTOUT_STUBBORN}" = "$lbl" ]; then
+            exit 1
+        fi
+        rm -f "$loaded_mark.$lbl"
+        : > "$loaded_mark.unloaded.$lbl" ;;
     print)
         # "loaded" in the fake domain, except for the one label a section declares out of it — and even
         # then a successful bootstrap puts it back, so "booted out → installer must bring it back" is
         # tested end to end rather than asserted against a canned exit code.
+        if [ -f "$loaded_mark.unloaded.$lbl" ]; then
+            exit 1
+        fi
         if [ -n "${FAKE_JOB_NOT_LOADED:-}" ] && [ "${FAKE_JOB_NOT_LOADED}" = "$lbl" ] && [ ! -f "$loaded_mark.$lbl" ]; then
             exit 1
         fi ;;
@@ -3989,42 +4005,97 @@ for pair in \
     [ ! -f "$BP19/.pi/agent/state/$rec" ] && ok "§19 $verb wrote no record on parse failure" || bad "§19 $verb wrote record on parse failure"
 done
 
-# Arm round trip + dated records + status + half-written fail-closed + ambient env refusal + disarm.
+# Non-executable farmed scripts refuse (and write no record).
+for pair in \
+    "--arm-task-session-prune:pi-task-session-prune.sh:pi-task-session-prune.armed" \
+    "--arm-cache-reap:pi-cache-reap.sh:pi-cache-reap.armed"; do
+    verb="${pair%%:*}"; rest="${pair#*:}"; scr="${rest%%:*}"; rec="${rest##*:}"
+    chmod -x "$A19_HOME/.pi/agent/scripts/$scr"
+    set +e; OUT="$(run_arm19 "$verb" --reason 'noexec' 2>&1)"; RC=$?; set -e
+    chmod +x "$A19_HOME/.pi/agent/scripts/$scr"
+    assert_eq "$RC" "1" "§19 $verb refuses non-executable $scr"
+    assert_contains "$OUT" "not executable" "§19 $verb names the non-executable script"
+    [ ! -f "$A19_HOME/.pi/agent/state/$rec" ] && ok "§19 $verb wrote no record for non-executable $scr" || bad "§19 $verb wrote record for non-executable $scr"
+done
+
+# Bootstrap failure rolls back newly written arming record.
+set +e; OUT="$(FAKE_BOOTSTRAP_FAIL=1 run_arm19 --arm-cache-reap --reason 'fail-boot' 2>&1)"; RC=$?; set -e
+assert_eq "$RC" "1" "§19 bootstrap failure during --arm-cache-reap exits 1"
+assert_contains "$OUT" "rolled back" "§19 ... and names the rollback"
+[ ! -f "$CR_ARM" ] && ok "§19 ... and removes the newly created arming record" || bad "§19 ... and left arming record behind after failed bootstrap"
+
+# Conflicting flag-shaped --reason value is refused (exit 2, no record).
+set +e; OUT="$(run_arm19 --arm-cache-reap --reason --disarm-cache-reap 2>&1)"; RC=$?; set -e
+assert_eq "$RC" "2" "§19 flag-shaped --reason value exits 2"
+assert_contains "$OUT" "looks like a flag/verb" "§19 ... and explains why"
+[ ! -f "$CR_ARM" ] && ok "§19 ... and wrote no record" || bad "§19 ... and wrote a record"
+
+# Arm round trip + dated records + reason text + repeated-arm idempotence + status exit 0.
 set +e; OUT="$(run_arm19 --arm-task-session-prune --reason '§19 tsp' 2>&1)"; RC=$?; set -e
 assert_eq "$RC" "0" "§19 --arm-task-session-prune exits 0"
 assert_contains "$(cat "$TSP_ARM" 2>/dev/null || echo MISSING)" "armed-date=" "§19 tsp record dated"
+assert_contains "$(cat "$TSP_ARM" 2>/dev/null || echo MISSING)" "reason=§19 tsp" "§19 tsp record stores reason"
 assert_eq "$(tsp_val)" "0" "§19 tsp renders 0 when armed"
 
 set +e; OUT="$(run_arm19 --arm-cache-reap --reason '§19 cr' 2>&1)"; RC=$?; set -e
 assert_eq "$RC" "0" "§19 --arm-cache-reap exits 0"
+CR_ORIG_DATE="$(sed -n 's/^armed-date=//p' "$CR_ARM" 2>/dev/null | head -1)"
 assert_contains "$(cat "$CR_ARM" 2>/dev/null || echo MISSING)" "armed-date=" "§19 cr record dated"
+assert_contains "$(cat "$CR_ARM" 2>/dev/null || echo MISSING)" "reason=§19 cr" "§19 cr record stores reason"
 cr_has "--apply" && ! cr_has "--dry-run" && ok "§19 cr renders --apply when armed" || bad "§19 cr renders --apply when armed"
+
+# Repeated arm on a valid record is idempotent and preserves original date + reason.
+set +e; OUT="$(run_arm19 --arm-cache-reap --reason 'second reason' 2>&1)"; RC=$?; set -e
+assert_eq "$RC" "0" "§19 repeated --arm-cache-reap exits 0"
+assert_contains "$OUT" "ALREADY ARMED" "§19 repeated --arm-cache-reap reports ALREADY ARMED"
+assert_eq "$(sed -n 's/^armed-date=//p' "$CR_ARM" 2>/dev/null | head -1)" "$CR_ORIG_DATE" "§19 repeated arm preserves original armed-date"
+assert_contains "$(cat "$CR_ARM" 2>/dev/null || echo MISSING)" "reason=§19 cr" "§19 repeated arm preserves original reason"
 
 set +e; OUT="$(run_arm19 --arm-branch-reaper --reason '§19 br' 2>&1)"; RC=$?; set -e
 assert_eq "$RC" "0" "§19 --arm-branch-reaper exits 0"
 assert_contains "$(cat "$BR_ARM" 2>/dev/null || echo MISSING)" "armed-date=" "§19 br record dated"
+assert_contains "$(cat "$BR_ARM" 2>/dev/null || echo MISSING)" "reason=§19 br" "§19 br record stores reason"
 br_has "--execute" && ! br_has "--dry-run" && ok "§19 br renders --execute when armed" || bad "§19 br renders --execute when armed"
 
-ST19="$(run_arm19 --status 2>&1 || true)"
+set +e; ST19="$(run_arm19 --status 2>&1)"; ST19_RC=$?; set -e
+assert_eq "$ST19_RC" "0" "§19 --status exits 0 when armed"
 assert_contains "$ST19" "task-session-prune: ARMED" "§19 --status reports task-session-prune ARMED"
 assert_contains "$ST19" "cache-reap: ARMED" "§19 --status reports cache-reap ARMED"
 assert_contains "$ST19" "branch-reaper: ARMED" "§19 --status reports branch-reaper ARMED"
 
-# Half-written records fail closed to disarmed.
+# DIRECT armed -> disarmed transition (BEFORE half-written tests): proves disarm itself re-renders units.
+for verb in --disarm-task-session-prune --disarm-cache-reap --disarm-branch-reaper; do
+    set +e; run_arm19 "$verb" >/dev/null 2>&1; RC=$?; set -e
+    assert_eq "$RC" "0" "§19 direct $verb exits 0"
+done
+for f in "$TSP_ARM" "$CR_ARM" "$BR_ARM"; do
+    [ ! -f "$f" ] && ok "§19 $(basename "$f") removed on direct disarm" || bad "§19 $(basename "$f") still present"
+done
+assert_eq "$(tsp_val)" "1" "§19 direct disarm reverts tsp plist to 1"
+cr_has "--dry-run" && ! cr_has "--apply" && ok "§19 direct disarm reverts cr plist to --dry-run" || bad "§19 direct disarm reverts cr plist to --dry-run"
+br_has "--dry-run" && ! br_has "--execute" && ok "§19 direct disarm reverts br plist to --dry-run" || bad "§19 direct disarm reverts br plist to --dry-run"
+
+set +e; ST19D="$(run_arm19 --status 2>&1)"; ST19D_RC=$?; set -e
+assert_eq "$ST19D_RC" "0" "§19 --status exits 0 when disarmed"
+assert_contains "$ST19D" "task-session-prune: DISARMED" "§19 --status reports task-session-prune DISARMED"
+assert_contains "$ST19D" "cache-reap: DISARMED" "§19 --status reports cache-reap DISARMED"
+assert_contains "$ST19D" "branch-reaper: DISARMED" "§19 --status reports branch-reaper DISARMED"
+
+# Half-written / malformed records fail closed to disarmed AND refuse --arm-* (not ALREADY ARMED).
 for f in "$TSP_ARM" "$CR_ARM" "$BR_ARM"; do printf 'armed-by=someone\n' > "$f"; done
 set +e; run_arm19 >/dev/null 2>&1; RC=$?; set -e
 assert_eq "$RC" "0" "§19 half-written records still install"
 assert_eq "$(tsp_val)" "1" "§19 half-written tsp record renders 1"
 cr_has "--dry-run" && ! cr_has "--apply" && ok "§19 half-written cr record renders --dry-run" || bad "§19 half-written cr record renders --dry-run"
 br_has "--dry-run" && ! br_has "--execute" && ok "§19 half-written br record renders --dry-run" || bad "§19 half-written br record renders --dry-run"
-
-# Disarm removes records and reverts units.
+for verb in --arm-task-session-prune --arm-cache-reap --arm-branch-reaper; do
+    set +e; OUT="$(run_arm19 "$verb" --reason 'malformed' 2>&1)"; RC=$?; set -e
+    assert_eq "$RC" "1" "§19 $verb refuses malformed record (not ALREADY ARMED)"
+    assert_contains "$OUT" "malformed" "§19 $verb names the malformed record"
+done
 for verb in --disarm-task-session-prune --disarm-cache-reap --disarm-branch-reaper; do
     set +e; run_arm19 "$verb" >/dev/null 2>&1; RC=$?; set -e
-    assert_eq "$RC" "0" "§19 $verb exits 0"
-done
-for f in "$TSP_ARM" "$CR_ARM" "$BR_ARM"; do
-    [ ! -f "$f" ] && ok "§19 $(basename "$f") removed on disarm" || bad "§19 $(basename "$f") still present"
+    assert_eq "$RC" "0" "§19 $verb clears malformed record"
 done
 
 # Ambient env vars cannot arm any of the three.
@@ -4033,10 +4104,81 @@ assert_eq "$(tsp_val)" "1" "§19 ambient TASK_SESSION_PRUNE_MODE=0 cannot arm"
 cr_has "--dry-run" && ! cr_has "--apply" && ok "§19 ambient CACHE_REAP_MODE=--apply cannot arm" || bad "§19 ambient CACHE_REAP_MODE=--apply cannot arm"
 br_has "--dry-run" && ! br_has "--execute" && ok "§19 ambient BRANCH_REAPER_MODE=--execute cannot arm" || bad "§19 ambient BRANCH_REAPER_MODE=--execute cannot arm"
 
-ST19D="$(run_arm19 --status 2>&1 || true)"
-assert_contains "$ST19D" "task-session-prune: DISARMED" "§19 --status reports task-session-prune DISARMED"
-assert_contains "$ST19D" "cache-reap: DISARMED" "§19 --status reports cache-reap DISARMED"
-assert_contains "$ST19D" "branch-reaper: DISARMED" "§19 --status reports branch-reaper DISARMED"
+# P1: Disarming branch-reaper after losing TORTOISE_REPO must unload + remove the armed plist.
+set +e; run_arm19 --arm-branch-reaper --reason 'p1-arm' >/dev/null 2>&1; RC=$?; set -e
+assert_eq "$RC" "0" "§19 P1 fixture: branch-reaper armed"
+br_has "--execute" && ok "§19 P1 fixture: branch-reaper plist has --execute" || bad "§19 P1 fixture: branch-reaper plist has --execute"
+# Hide the fake tortoise checkout so resolve_env() cannot auto-discover $HOME/tortoise.
+mv "$A19_HOME/tortoise" "$A19_HOME/tortoise.gone"
+set +e
+OUT="$(HOME="$A19_HOME" PATH="$T/bin:$PATH" FAKE_LAUNCHCTL_LOG="$LOG" TEMPLATES_DIR="$TEMPLATES" \
+    AGENTS_DIR="$A19_HOME/Library/LaunchAgents" SWARM_ROOT="$A19_HOME/swarm" PYTHON_BIN="$A19_HOME/swarm/.venv/bin/python" \
+    TORTOISE_REPO="" BRANCH_REAPER_ARM_FILE="$BR_ARM" ELDATO_ALLOW_TEST_HOME=1 \
+    FAKE_BOOTOUT_STUBBORN=com.tortoise.branch-reaper \
+    bash "$INSTALLER" --disarm-branch-reaper 2>&1)"
+RC=$?
+set -e
+assert_eq "$RC" "1" "§19 P1 stubborn bootout during disarm exits 1 loudly"
+assert_contains "$OUT" "failed to disarm com.tortoise.branch-reaper" "§19 P1 ... and reports failure"
+# Now allow bootout and verify disarm removes the armed plist and status reports DISARMED (exit 0).
+printf 'armed-by=test\narmed-date=2026-12-28\n' > "$BR_ARM"
+printf '<plist><dict><key>ProgramArguments</key><array><string>--execute</string></array></dict></plist>\n' > "$BR_PLIST"
+set +e
+OUT="$(HOME="$A19_HOME" PATH="$T/bin:$PATH" FAKE_LAUNCHCTL_LOG="$LOG" TEMPLATES_DIR="$TEMPLATES" \
+    AGENTS_DIR="$A19_HOME/Library/LaunchAgents" SWARM_ROOT="$A19_HOME/swarm" PYTHON_BIN="$A19_HOME/swarm/.venv/bin/python" \
+    TORTOISE_REPO="" BRANCH_REAPER_ARM_FILE="$BR_ARM" ELDATO_ALLOW_TEST_HOME=1 \
+    bash "$INSTALLER" --disarm-branch-reaper 2>&1)"
+RC=$?
+set -e
+assert_eq "$RC" "0" "§19 P1 disarm without TORTOISE_REPO exits 0 after removing armed plist"
+assert_contains "$OUT" "UNLOADED + REMOVED" "§19 P1 ... and reports unloading + removing armed unit"
+[ ! -f "$BR_PLIST" ] && ok "§19 P1 armed branch-reaper plist is gone" || bad "§19 P1 armed branch-reaper plist survived disarm"
+set +e
+ST19_NO_REPO="$(HOME="$A19_HOME" PATH="$T/bin:$PATH" FAKE_LAUNCHCTL_LOG="$LOG" TEMPLATES_DIR="$TEMPLATES" \
+    AGENTS_DIR="$A19_HOME/Library/LaunchAgents" SWARM_ROOT="$A19_HOME/swarm" PYTHON_BIN="$A19_HOME/swarm/.venv/bin/python" \
+    TORTOISE_REPO="" BRANCH_REAPER_ARM_FILE="$BR_ARM" ELDATO_ALLOW_TEST_HOME=1 \
+    bash "$INSTALLER" --status 2>&1)"
+ST19_NO_REPO_RC=$?
+set -e
+assert_eq "$ST19_NO_REPO_RC" "0" "§19 P1 --status exits 0 after armed unit was removed"
+assert_contains "$ST19_NO_REPO" "branch-reaper: DISARMED" "§19 P1 --status reports branch-reaper DISARMED"
+mv "$A19_HOME/tortoise.gone" "$A19_HOME/tortoise"
+
+# P2: Pre-upgrade cleanup-stale-branches.sh compatibility + real shared launcher forwarding.
+PRE_UPG="$T/pre-upgrade-cleanup.sh"
+python3 - "$SCRIPT_DIR/cleanup-stale-branches.sh" "$PRE_UPG" <<'PY'
+import sys
+src = open(sys.argv[1], encoding="utf-8").read()
+block = """        --dry-run)
+            EXECUTE=false
+            shift
+            ;;
+"""
+assert block in src, "expected --dry-run case arm in cleanup-stale-branches.sh"
+open(sys.argv[2], "w", encoding="utf-8").write(src.replace(block, "", 1))
+PY
+set +e
+PRE_OUT="$(python3 "$SCRIPT_DIR/pi-reap-worktrees-launchd.py" --script "$PRE_UPG" --repo "$A19_HOME/tortoise" --scope local --dry-run 2>&1)"
+PRE_RC=$?
+set -e
+assert_eq "$PRE_RC" "1" "§19 P2 pre-upgrade script rejects --dry-run through real launcher"
+assert_contains "$PRE_OUT" "Unknown arg: --dry-run" "§19 P2 ... naming Unknown arg: --dry-run"
+# Guard in install-launchd.sh must refuse replacing an existing plist when farmed copy predates --dry-run.
+cp "$PRE_UPG" "$A19_HOME/.pi/agent/scripts/cleanup-stale-branches.sh"
+printf 'KEEP_ME_SENTINEL\n' > "$BR_PLIST"
+set +e; OUT="$(run_arm19 2>&1)"; RC=$?; set -e
+assert_eq "$RC" "1" "§19 P2 install refuses pre-upgrade farmed cleanup-stale-branches.sh"
+assert_contains "$OUT" "predates --dry-run" "§19 P2 ... and names predates --dry-run"
+assert_contains "$(cat "$BR_PLIST")" "KEEP_ME_SENTINEL" "§19 P2 ... leaving existing plist untouched"
+# Real PR cleanup-stale-branches.sh works through real launcher with --help.
+set +e
+REAL_HELP_OUT="$(python3 "$SCRIPT_DIR/pi-reap-worktrees-launchd.py" --script "$SCRIPT_DIR/cleanup-stale-branches.sh" --repo "$A19_HOME/tortoise" --scope local --dry-run --help 2>&1)"
+REAL_HELP_RC=$?
+set -e
+assert_eq "$REAL_HELP_RC" "0" "§19 P2 PR cleanup-stale-branches.sh succeeds through real launcher with --dry-run --help"
+assert_contains "$REAL_HELP_OUT" "--dry-run" "§19 P2 ... and documents --dry-run"
+# Restore stub for cleanliness.
+mkstub "$A19_HOME/.pi/agent/scripts/cleanup-stale-branches.sh"
 
 
 echo "  PASS=$PASS FAIL=$FAIL"
