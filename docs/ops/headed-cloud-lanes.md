@@ -179,6 +179,15 @@ T3 without any inbound access to the Mac (#4952 zero-peer-link preserved):
   an arbitrary outbound `cmux vm exec` shell, so origin unpin is deferred to the origin lane's
   shared last-open guard unless an explicit origin-unpin hook is configured. (3) Deep links appear
   only when the receipt carries one; otherwise the owning thread id + `origin_host` are stated.
+- **Scheduled Mac activation (`#5015`):** `templates/launchd/com.eldato.owner-question-watch.plist`
+  runs `~/.pi/agent/scripts/fleet/owner_question_watch.py watch --mac-only` every 60s under `launchd`
+  (serialized via `fcntl.flock`, self-logging capped `0600` JSONL log at
+  `~/.pi/agent/state/owner-question-watch.log`). Private routing values
+  (`ORCH_QUESTION_RECEIPT_REMOTE`, `OWNER_QUESTION_WATCH_T3_THREAD_ID`, optional host map) are read
+  non-executing from `~/.pi/agent/keys.env` (`0600`) when the default state file is used. Ordinary
+  replies in the configured Mac inbox thread route outbound-only after first-run baselining, with
+  explicit `Ref: oq-...` / `#issue` / `PR #N` disambiguation when multiple foreign gates are open,
+  and a shared-inbox last-open Mac unpin guard. Health check: `owner_question_watch.py health --json`.
 
 ## Quiet-until-question lifecycle (Option A)
 
