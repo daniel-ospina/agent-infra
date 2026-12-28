@@ -8,13 +8,12 @@
   },
   "skills": {
     "tortoise-decide": {
-      "mode": "managed",
+      "mode": "held",
       "upstreamPath": "skills/tortoise-decide/SKILL.md",
       "localPath": "skills/tortoise-decide/SKILL.md",
       "upstreamSha256": "00788381cf9f588478b6646c7760bb841c0f5a05980cbaad2962f31cd3f755fb",
-      "renderedSha256": "be1947da7f1777f2ddbb5cc3086f753a9a04c9cf7dafb0851ba08059b4c88375",
-      "previousRenderedSha256": "4bf716d72605386e250a794c245fa006d1e545bd680d3110b39c379f03440472",
-      "allowedTools": "read write bash grep"
+      "localSha256": "bc8b3e41baf8255f6b3b71e47e6cc03641453d3c1cefed68d0ccb7622aa5b843",
+      "holdReason": "#5033: living-analysis guidance pending upstream parity"
     },
     "how-to-use-tortoise": {
       "mode": "managed",
