@@ -1,0 +1,36 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/tmp/tmp.nkpAVJaDLL/O/logs/lane-9.log"
+    },
+    {
+      "kind": "sha",
+      "value": "ddb0aa0d9cda3b0baba988da2b3d07a8f9dafdd6"
+    },
+    {
+      "kind": "worktree",
+      "value": "/tmp/tmp.nkpAVJaDLL/lbwt"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 605,
+  "duration_s": 6,
+  "ended_at": 1798487293,
+  "exit_code": 0,
+  "heartbeat_at": 1798487293,
+  "host": "pi-cell-1",
+  "issue": 9,
+  "kind": "lane",
+  "lane_id": "pi-cell-1.klane-9-1798487287-p484037-265fdceb",
+  "lease_until": 1798487898,
+  "pid": 484037,
+  "reason": null,
+  "repo": null,
+  "schema": 1,
+  "started_at": 1798487287,
+  "state": "DONE",
+  "tag": "9",
+  "worktree": "/tmp/tmp.nkpAVJaDLL/lbwt"
+}
