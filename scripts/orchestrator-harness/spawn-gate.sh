@@ -5233,7 +5233,7 @@ run_agent() { # run_agent <seconds> <logfile> <promptfile> [label]
   (
     unset BRIEF_GATE_CALLER BRIEF_GATE_SKIP_TELEMETRY
     if [ "$lane_provider" = "codex" ]; then
-      _ra_codex_bin="${CODEX_BIN:-codex}"
+      _ra_codex_bin="/nonexistent/codex"
       if ! command -v "$_ra_codex_bin" >/dev/null 2>&1; then
         for _ra_c in /usr/local/bin/codex /usr/local/nvm/versions/node/v24.21.0/bin/codex "${HOME:-}/.local/bin/codex" /opt/homebrew/bin/codex; do
           if [ -f "$_ra_c" ] && [ -x "$_ra_c" ]; then _ra_codex_bin="$_ra_c"; break; fi
