@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator-dmeer/bg/prd-daniel-ospina-dmeer-1976.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/automations-parity-1970"
+    },
+    {
+      "kind": "sha",
+      "value": "27b532dbcbf9dcc3863d44ba48c23a7b52a8bc43"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/DMeer/.worktrees/prd-1976"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 2162,
+  "ended_at": 1798450858,
+  "exit_code": 0,
+  "heartbeat_at": 1798450858,
+  "host": "pi-cell-3",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "pi-cell-3.kprfix-prd-daniel-ospina-dmeer-1976-1798448696-p1349791-6290b8d0",
+  "lease_until": 1798487458,
+  "pid": 1349791,
+  "reason": null,
+  "repo": "daniel-ospina/DMeer",
+  "schema": 1,
+  "started_at": 1798448696,
+  "state": "DONE",
+  "tag": "prd-daniel-ospina-dmeer-1976",
+  "worktree": "/home/cmux/DMeer/.worktrees/prd-1976"
+}
