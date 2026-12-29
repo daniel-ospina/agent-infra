@@ -61,9 +61,10 @@
 #   cell-lane-preflight.sh [--keys <file>] [--bound S] [--model M] [--provider P] [--attempts N]
 #                          [--quiet]
 #
-#   --keys <file>   the env file the launcher sources. Default: $LANE_PREFLIGHT_KEYS, else the first
-#                   readable of `${CELL_HOME}/keys.env` and `$HOME/keys.env` — the ORDER this code
-#                   actually builds (an earlier USAGE claimed one path while the loop tried two).
+#   --keys <file>   the env file the launcher sources. Default: $LANE_PREFLIGHT_KEYS, else $ENV_FILE
+#                   (exclusive), else `$HOME/keys.env` -> `$HOME/pi-keys.env` -> `${CELL_HOME}/keys.env`
+#                   (when `CELL_HOME != HOME`; last non-empty wins, matching `spawn-gate.sh` and
+#                   `lane-env.sh`, and `wt_lane_pair()` for `$HOME/keys.env` -> `$HOME/pi-keys.env`).
 #                   Unreadable, with no AMBIENT key either, is a REFUSAL (a lane started without a key
 #                   burns its slot and reports `(no response)` at the end).
 #                   The credential is `<PROVIDER>_API_KEY` — `DEEPSEEK_API_KEY`, `VENICE_API_KEY` … —
@@ -153,6 +154,7 @@ BOUND=45
 MODEL="${PI_LANE_MODEL:-}"
 MODEL_SET=0
 PROVIDER="${PI_LANE_PROVIDER:-deepseek}"
+PROVIDER_SET=0
 ATTEMPTS=2
 QUIET=0
 TOKEN="PF_OK_4f2c"
@@ -379,7 +381,7 @@ while [ $# -gt 0 ]; do
     --keys) [ $# -ge 2 ] || die_usage "--keys needs a path"; KEYS="$2"; shift 2 ;;
     --bound) [ $# -ge 2 ] || die_usage "--bound needs seconds"; BOUND="$2"; shift 2 ;;
     --model) [ $# -ge 2 ] || die_usage "--model needs a value"; MODEL="$2"; MODEL_SET=1; shift 2 ;;
-    --provider) [ $# -ge 2 ] || die_usage "--provider needs a value"; PROVIDER="$2"; shift 2 ;;
+    --provider) [ $# -ge 2 ] || die_usage "--provider needs a value"; PROVIDER="$2"; PROVIDER_SET=1; shift 2 ;;
     --attempts) [ $# -ge 2 ] || die_usage "--attempts needs a number"; ATTEMPTS="$2"; shift 2 ;;
     --repo) [ $# -ge 2 ] || die_usage "--repo needs a path"; REPO_ARG="$2"; shift 2 ;;
     --quiet) QUIET=1; shift ;;
@@ -401,6 +403,64 @@ case "$ATTEMPTS" in ''|*[!0-9]*) die_usage "--attempts must be a positive intege
 case "$MAX_BEHIND" in ''|*[!0-9]*) die_usage "CELL_PREFLIGHT_MAX_BEHIND must be a non-negative integer (read '$MAX_BEHIND')" ;; esac
 case "$FETCH_BOUND" in ''|*[!0-9]*) die_usage "CELL_PREFLIGHT_FETCH_BOUND must be a non-negative integer (read '$FETCH_BOUND')" ;; esac
 case "$EAI_AGAIN_BACKOFF_S" in ''|*[!0-9]*) die_usage "CELL_PREFLIGHT_EAI_AGAIN_BACKOFF_S must be a non-negative integer (read '$EAI_AGAIN_BACKOFF_S')" ;; esac
+
+_pf_env_candidates() {
+  local _c="" _h="${HOME:-}" _ch="${CELL_HOME:-}"
+  if [ -n "${KEYS:-}" ]; then
+    [ -f "$KEYS" ] && [ -r "$KEYS" ] && printf '%s\n' "$KEYS"
+    return 0
+  fi
+  if [ -n "${LANE_PREFLIGHT_KEYS:-}" ]; then
+    [ -f "$LANE_PREFLIGHT_KEYS" ] && [ -r "$LANE_PREFLIGHT_KEYS" ] && printf '%s\n' "$LANE_PREFLIGHT_KEYS"
+    return 0
+  fi
+  if [ -n "${ENV_FILE:-}" ]; then
+    [ -f "$ENV_FILE" ] && [ -r "$ENV_FILE" ] && printf '%s\n' "$ENV_FILE"
+    return 0
+  fi
+  while [ "${#_h}" -gt 1 ] && [ "${_h%/}" != "$_h" ]; do _h="${_h%/}"; done
+  while [ "${#_ch}" -gt 1 ] && [ "${_ch%/}" != "$_ch" ]; do _ch="${_ch%/}"; done
+  for _c in "${_h:+${_h%/}/keys.env}" "${_h:+${_h%/}/pi-keys.env}"; do
+    [ -n "$_c" ] && [ -f "$_c" ] && [ -r "$_c" ] && printf '%s\n' "$_c"
+  done
+  if [ -n "$_ch" ] && [ "$_ch" != "$_h" ]; then
+    _c="${_ch%/}/keys.env"
+    [ -f "$_c" ] && [ -r "$_c" ] && printf '%s\n' "$_c"
+  fi
+  return 0
+}
+
+if [ "$MODEL_SET" = "0" ] && [ -z "${MODEL:-}" ]; then
+  _pf_fp=""; _pf_fm=""
+  while IFS= read -r _pf_cand; do
+    [ -n "$_pf_cand" ] || continue
+    _pf_pair="$( (
+      unset PI_LANE_PROVIDER PI_LANE_MODEL
+      set -a; . "$_pf_cand" >/dev/null 2>&1 || true
+      printf 'P=%s\nM=%s\n' "${PI_LANE_PROVIDER:-}" "${PI_LANE_MODEL:-}"
+    ) 2>/dev/null || true )"
+    _pf_pv="$(printf '%s\n' "$_pf_pair" | sed -n '1s/^P=//p' | tr -d '\r')"
+    _pf_mv="$(printf '%s\n' "$_pf_pair" | sed -n '2s/^M=//p' | tr -d '\r')"
+    case "$_pf_pv" in ''|*[[:space:]]*) _pf_pv="" ;; esac
+    case "$_pf_mv" in ''|*[[:space:]]*) _pf_mv="" ;; esac
+    if [ -n "$_pf_pv" ]; then
+      if [ "$_pf_pv" != "$_pf_fp" ]; then
+        _pf_fm=""
+      fi
+      _pf_fp="$_pf_pv"
+    fi
+    [ -n "$_pf_mv" ] && _pf_fm="$_pf_mv"
+  done <<EOF
+$(_pf_env_candidates)
+EOF
+  if [ "$PROVIDER_SET" = "0" ] && [ -z "${PI_LANE_PROVIDER:-}" ] && [ -n "$_pf_fp" ]; then
+    PROVIDER="$_pf_fp"
+  fi
+  _pf_fp_eff="${_pf_fp:-deepseek}"
+  if [ -n "$_pf_fm" ] && [ "$_pf_fp_eff" = "${PROVIDER:-deepseek}" ]; then
+    MODEL="$_pf_fm"
+  fi
+fi
 
 if [ -z "${MODEL:-}" ] && [ "$MODEL_SET" = "0" ]; then
   case "${PROVIDER:-}" in
@@ -502,26 +562,44 @@ fi
 # Measured against the deepseek variable, such a lane either refuses a box that holds the right key
 # (`keys-unreadable`) or reports a deepseek verdict about a venice lane. `<PROVIDER>_API_KEY`, with
 # anything outside [A-Z0-9] folded to `_`, is the same variable pi's own provider legs read.
-KEY_VAR="$(printf '%s' "${PROVIDER:-}" | tr '[:lower:]' '[:upper:]' | tr -c 'A-Z0-9\n' '_')_API_KEY"
+KEY_VAR="$(printf '%s' "${PROVIDER:-}" | LC_ALL=C tr '[:lower:]' '[:upper:]' | LC_ALL=C tr -c 'A-Z0-9\n' '_')_API_KEY"
+KEY_VAR_VALID=1
+case "$KEY_VAR" in _API_KEY|[0-9]*|*[!A-Za-z0-9_]*) KEY_VAR_VALID=0 ;; esac
 KEY_AMBIENT=""
-eval 'KEY_AMBIENT="${'"$KEY_VAR"':-}"'
+if [ "$KEY_VAR_VALID" = "1" ]; then
+  eval 'KEY_AMBIENT="${'"$KEY_VAR"':-}"'
+fi
 KEY_SOURCE=env
 if [ -z "$KEY_AMBIENT" ]; then
   KEYS="${KEYS:-${LANE_PREFLIGHT_KEYS:-}}"
-  if [ -z "$KEYS" ]; then
-    for cand in "${CELL_HOME:-}/keys.env" "${HOME:-}/keys.env"; do
-      [ -n "${cand%/keys.env}" ] || continue
-      [ -r "$cand" ] || continue
-      KEYS="$cand"; break
-    done
-  fi
   PF_KEY=""
-  if [ -n "$KEYS" ] && [ -r "$KEYS" ]; then
-    KEY_SOURCE="$KEYS"
-    # The subshell is the boundary: it may set HOME, PATH or anything else, and none of it survives.
-    PF_KEY="$( set -a; . "$KEYS" >/dev/null 2>&1; eval 'printf "%s" "${'"$KEY_VAR"':-}"' )"
+  if [ -n "$KEYS" ]; then
+    if [ -r "$KEYS" ] && [ "$KEY_VAR_VALID" = "1" ]; then
+      KEY_SOURCE="$KEYS"
+      # The subshell is the boundary: it may set HOME, PATH or anything else, and none of it survives.
+      PF_KEY="$( set -a; . "$KEYS" >/dev/null 2>&1; eval 'printf "%s" "${'"$KEY_VAR"':-}"' )"
+    fi
+  else
+    _pf_last_cand=""
+    while IFS= read -r cand; do
+      [ -n "$cand" ] || continue
+      _pf_last_cand="$cand"
+      [ "$KEY_VAR_VALID" = "1" ] || continue
+      # The subshell is the boundary: it may set HOME, PATH or anything else, and none of it survives.
+      _pf_val="$( set -a; . "$cand" >/dev/null 2>&1 || true; eval 'printf "%s" "${'"$KEY_VAR"':-}"' )"
+      if [ -n "$_pf_val" ]; then
+        PF_KEY="$_pf_val"
+        KEYS="$cand"
+        KEY_SOURCE="$cand"
+      fi
+    done <<EOF
+$(_pf_env_candidates)
+EOF
+    if [ -z "$PF_KEY" ] && [ -n "$_pf_last_cand" ]; then
+      KEYS="$_pf_last_cand"
+    fi
   fi
-  if [ -n "$PF_KEY" ]; then
+  if [ -n "$PF_KEY" ] && [ "$KEY_VAR_VALID" = "1" ]; then
     export "$KEY_VAR=$PF_KEY"
   elif [ "${PROVIDER:-}" = "codex" ] && _pf_codex_login_ok "$CODEX_CMD"; then
     KEY_SOURCE="codex-login"

@@ -61,6 +61,11 @@ SG="$HERE/spawn-gate.sh"
 # documented operator escape, declared where it applies (see capacity-transfer.test.sh's header).
 export LANE_PREFLIGHT=0
 export MEM_MIN_AVAIL_MB=1
+# ⛔ Isolate from the host box's keys.env / pi-keys.env (#3672/#5051): the end-to-end arms only redirect
+# HOME, and spawn-gate.sh::run_agent now resolves $ENV_FILE / $CELL_HOME/keys.env / $HOME/{pi-,}keys.env,
+# so a cell's ambient CELL_HOME/ENV_FILE would swap the stub pi for a real provider binary.
+export ENV_FILE=/dev/null
+unset PI_LANE_PROVIDER PI_LANE_MODEL CELL_HOME
 PASS=0; FAIL=0; SKIPPED=0
 ck() { # ck <name> <0|1>
   if [ "$2" -eq 0 ]; then printf '  ✅ %s\n' "$1"; PASS=$((PASS+1));

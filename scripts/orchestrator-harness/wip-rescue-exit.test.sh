@@ -65,6 +65,9 @@ PASS=0; FAIL=0
 # pi-equipped box the suite stayed green with the line deleted — measured, 71/0 — while a runner
 # would still cascade).
 export LANE_PREFLIGHT=0
+# Isolate from the host box's keys.env / pi-keys.env (same #3672/#5051 seam as spawn-gate.test.sh).
+export ENV_FILE=/dev/null
+unset PI_LANE_PROVIDER PI_LANE_MODEL CELL_HOME
 
 # ⛔ THE AMBIENT `WIP_PATH` IS CLEARED FOR THE SAME REASON `LANE_PREFLIGHT` IS — AND IT IS THE SAME
 # DECLARED-SEAM SHAPE, NOT A HIDDEN `unset` (measured 2026-11-07, running this suite FROM A FIXER LANE,
@@ -311,6 +314,15 @@ ck "S0 this suite's OWN pre-flight declaration is in force, so the arms below ca
 # that it reddens everywhere.
 ck "W0 this suite CLEARS an inherited WIP_PATH, so the arms below rescue the FIXTURE worktree and not the caller's" \
   $([ -z "${WIP_PATH:-}" ] && echo 0 || echo 1)
+# ⛔ X0 IS S0's MIRROR FOR THE HOST'S KEYS FILE (#5051). The arms below drive the shipped `run_agent`,
+# which resolves an UNSET `PI_LANE_PROVIDER` / `PI_LANE_MODEL` from `$ENV_FILE` (exclusively, when set)
+# else from `$HOME/keys.env`, `$HOME/pi-keys.env`, `$CELL_HOME/keys.env` — so on a box whose keys.env
+# declares `PI_LANE_PROVIDER=codex`, every `pi`-stub arm resolves that lane and `run_agent()` execs the
+# REAL codex binary instead of the stub (measured on a cell: `[agent] provider=codex
+# model=gpt-6.2-sol`, a live session, `PI_RAN` never written). The declarations at the top of this file
+# make THIS shell read the isolated values; this row is what makes deleting them red.
+ck "X0 this suite's OWN keys-file isolation is in force, so a stub-pi arm cannot resolve a host provider lane" \
+  $([ "${ENV_FILE:-}" = "/dev/null" ] && [ -z "${PI_LANE_PROVIDER:-}" ] && [ -z "${PI_LANE_MODEL:-}" ] && [ -z "${CELL_HOME:-}" ] && echo 0 || echo 1)
 pi_stub clean
 mkfake_pf pi-missing 2
 : > "$PFO/logs/preflight.log"; rm -f "$PFO/pi.log"

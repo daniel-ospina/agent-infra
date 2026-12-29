@@ -31,6 +31,9 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # escape, declared where it applies — not a silent bypass: unsetting it here turns the gate back on and
 # these arms go red, which is the assertion that the line is load-bearing rather than decorative.
 export LANE_PREFLIGHT=0
+# Isolate from the host box's keys.env / pi-keys.env (same #3672/#5051 seam as spawn-gate.test.sh).
+export ENV_FILE=/dev/null
+unset PI_LANE_PROVIDER PI_LANE_MODEL CELL_HOME
 BOUND="$HERE/lane-bound.sh"
 GATE="$HERE/spawn-gate.sh"
 PASS=0; FAIL=0
@@ -53,6 +56,14 @@ echo "==> lane-bound self-test ($HERE)"
 [ -s "$BOUND" ]; ck "lane-bound.sh exists and is non-empty" $?
 bash -n "$BOUND"; ck "lane-bound.sh parses under bash" $?
 sh -n "$BOUND"; ck "lane-bound.sh parses under POSIX sh" $?
+# ⛔ K0 — THE FILE-TOP KEYS-FILE ISOLATION IS IN FORCE (#5051), NOT DECORATIVE. `spawn-gate.sh`
+# resolves an UNSET `PI_LANE_PROVIDER` / `PI_LANE_MODEL` from `$ENV_FILE` (exclusively, when set) else
+# `$HOME/keys.env` / `$HOME/pi-keys.env` / `$CELL_HOME/keys.env`, so the arms below that drive the
+# shipped `run_agent` with a stub `pi` would `exec` the REAL codex binary on a box whose keys.env
+# declares that lane (measured on a cell: `[agent] provider=codex model=gpt-6.2-sol`, a live session,
+# the stub never ran). This row is what makes deleting the `export` / `unset` lines above red.
+ck "K0 this suite's OWN keys-file isolation is in force, so a stub-pi arm cannot resolve a host provider lane" \
+  $([ "${ENV_FILE:-}" = "/dev/null" ] && [ -z "${PI_LANE_PROVIDER:-}" ] && [ -z "${PI_LANE_MODEL:-}" ] && [ -z "${CELL_HOME:-}" ] && echo 0 || echo 1)
 
 # ⛔ A BOUND THAT CANNOT READ ITS OWN SIGNAL IS NOT A BOUND. `--log` is the output-growth signal; an
 # omitted one must be REFUSED rather than silently degrade to a CPU-only bound, because the operator

@@ -177,6 +177,10 @@ set -u
 HERE="$(cd "$(dirname "$0")" && pwd)"
 TARGET="$HERE/cell-lane-preflight.sh"
 [ -f "$TARGET" ] || { echo "cannot find $TARGET" >&2; exit 1; }
+# ⛔ Isolate from the host box's keys.env / pi-keys.env (#3672/#5051): preflight now honours $ENV_FILE /
+# $CELL_HOME/keys.env / $HOME/{pi-,}keys.env. The arms that exercise those seams set them explicitly
+# (A39, A40, A41); every other arm must not inherit the runner's.
+unset ENV_FILE PI_LANE_PROVIDER PI_LANE_MODEL CELL_HOME
 
 PASS=0 FAIL=0
 ok()   { PASS=$((PASS+1)); printf 'ok   %s\n' "$*"; }
@@ -370,6 +374,7 @@ assert_not_has "A4 is never reported ok" "LANE_CAPABILITY=ok" "$OUT"
 make_stub "$WORK/a5" answer
 mkdir -p "$WORK/a5/home"
 from_neutral env -u DEEPSEEK_API_KEY -u CELL_HOME -u LANE_PREFLIGHT_KEYS \
+  -u ENV_FILE -u PI_LANE_PROVIDER -u PI_LANE_MODEL \
   CELL_PREFLIGHT_REPO="$WORK/a5/no-checkout" \
   PATH="$WORK/a5/bin:$PATH" HOME="$WORK/a5/home" bash "$TARGET" --bound 5
 [ "$RC" -eq 2 ] && ok "A5 exit 2 when nothing can be measured" || bad "A5 expected exit 2, got $RC: $OUT"
@@ -377,7 +382,8 @@ assert_has "A5 names the unreadable keys" "why=keys-unreadable" "$OUT"
 
 # ── A6: pi absent → CANNOT MEASURE ────────────────────────────────────────────────────────────
 mkdir -p "$WORK/a6/bin"; make_keys "$WORK/a6"
-from_neutral env -u DEEPSEEK_API_KEY -u CELL_HOME CELL_PREFLIGHT_REPO="$WORK/a6/no-checkout" \
+from_neutral env -u DEEPSEEK_API_KEY -u CELL_HOME -u ENV_FILE -u PI_LANE_PROVIDER -u PI_LANE_MODEL \
+  CELL_PREFLIGHT_REPO="$WORK/a6/no-checkout" \
   PATH="$WORK/a6/bin:/usr/bin:/bin:/usr/sbin:/sbin" \
   HOME="$WORK/a6/home" bash "$TARGET" --keys "$WORK/a6/keys.env" --bound 5
 case "$RC" in
@@ -905,6 +911,133 @@ A39C_OUT="$(cd "$A39" && env -u CODEX_API_KEY CELL_HOME="$A39" HOME="$A39" \
   bash "$TARGET" --provider codex --bound 10 --attempts 1 2>/dev/null)"; A39C_RC=$?
 [ "$A39C_RC" -eq 2 ] && ok "A39g missing codex refuses rc=2" || bad "A39g expected 2, got $A39C_RC: $A39C_OUT"
 assert_has "A39h missing codex emits why=codex-missing" "why=codex-missing" "$A39C_OUT"
+
+# A40 — $HOME/pi-keys.env fallback (credential + standalone PI_LANE_*) and ENV_FILE=/dev/null isolation
+A40="$WORK/a40-pikeys"; mkdir -p "$A40/home" "$A40/bin"
+cat > "$A40/bin/pi" <<'FPI40'
+#!/usr/bin/env bash
+if [ "${1:-}" = "--version" ]; then echo "1.2.0"; exit 0; fi
+[ -n "${VENICE_API_KEY:-}" ] && echo "PF_OK_4f2c" && exit 0
+echo "missing VENICE_API_KEY" >&2; exit 1
+FPI40
+chmod +x "$A40/bin/pi"
+cat > "$A40/bin/codex" <<'FCX40'
+#!/usr/bin/env bash
+if [ "${1:-}" = "--version" ]; then echo "codex-cli 0.180.0"; exit 0; fi
+if [ "${1:-}" = "login" ] && [ "${2:-}" = "status" ]; then exit 0; fi
+if [ "${1:-}" = "exec" ]; then echo "PF_OK_4f2c"; exit 0; fi
+exit 1
+FCX40
+chmod +x "$A40/bin/codex"
+mk_repo "$A40/repo" 0 || bad "A40 fixture: could not build a git repo"
+printf 'export VENICE_API_KEY=sk-venice-a40\n' > "$A40/home/pi-keys.env"
+chmod 600 "$A40/home/pi-keys.env"
+
+A40A_OUT="$(cd "$A40" && env -u VENICE_API_KEY -u ENV_FILE -u CELL_HOME -u LANE_PREFLIGHT_KEYS \
+  -u PI_LANE_PROVIDER -u PI_LANE_MODEL HOME="$A40/home" PATH="$A40/bin:/usr/bin:/bin" \
+  bash "$TARGET" --provider venice --repo "$A40/repo" --bound 10 --attempts 1 2>/dev/null)"; A40A_RC=$?
+[ "$A40A_RC" -eq 0 ] && ok "A40a reads non-codex credential from \$HOME/pi-keys.env without --keys" || bad "A40a expected 0, got $A40A_RC: $A40A_OUT"
+assert_has "A40b emits key=.../pi-keys.env" "pi-keys.env" "$A40A_OUT"
+
+printf 'export PI_LANE_PROVIDER=codex\nexport PI_LANE_MODEL=gpt-6.2-sol\n' >> "$A40/home/pi-keys.env"
+A40B_OUT="$(cd "$A40" && env -u CODEX_API_KEY -u ENV_FILE -u CELL_HOME -u LANE_PREFLIGHT_KEYS \
+  -u PI_LANE_PROVIDER -u PI_LANE_MODEL HOME="$A40/home" CODEX_BIN="$A40/bin/codex" \
+  PATH="$A40/bin:/usr/bin:/bin" \
+  bash "$TARGET" --repo "$A40/repo" --bound 10 --attempts 1 2>/dev/null)"; A40B_RC=$?
+[ "$A40B_RC" -eq 0 ] && ok "A40c standalone preflight resolves PI_LANE_PROVIDER/MODEL from \$HOME/pi-keys.env" || bad "A40c expected 0, got $A40B_RC: $A40B_OUT"
+assert_has "A40d resolves codex/gpt-6.2-sol" "model=codex/gpt-6.2-sol" "$A40B_OUT"
+
+A40C_OUT="$(cd "$A40" && env -u VENICE_API_KEY -u CELL_HOME -u LANE_PREFLIGHT_KEYS \
+  -u PI_LANE_PROVIDER -u PI_LANE_MODEL ENV_FILE=/dev/null HOME="$A40/home" \
+  PATH="$A40/bin:/usr/bin:/bin" \
+  bash "$TARGET" --provider venice --repo "$A40/repo" --bound 10 --attempts 1 2>/dev/null)"; A40C_RC=$?
+[ "$A40C_RC" -eq 2 ] && ok "A40e ENV_FILE=/dev/null blocks \$HOME/pi-keys.env leakage" || bad "A40e expected 2, got $A40C_RC: $A40C_OUT"
+assert_has "A40f emits why=keys-unreadable under ENV_FILE=/dev/null" "why=keys-unreadable" "$A40C_OUT"
+
+# A41 — last-non-empty-wins parity (pi-keys > keys, CELL_HOME > HOME), half-pin clear, ambient provider+file model, --model alone, digit provider
+A41="$WORK/a41-parity"; mkdir -p "$A41/home" "$A41/cell" "$A41/bin"
+cat > "$A41/bin/pi" <<'FPI41'
+#!/usr/bin/env bash
+if [ "${1:-}" = "--version" ]; then echo "1.2.0"; exit 0; fi
+echo "KEY=${DEEPSEEK_API_KEY:-<unset>}" > "${A41_KEY_OUT:?}"
+[ -n "${DEEPSEEK_API_KEY:-}" ] && echo "PF_OK_4f2c" && exit 0
+echo "missing DEEPSEEK_API_KEY" >&2; exit 1
+FPI41
+chmod +x "$A41/bin/pi"
+cat > "$A41/bin/codex" <<'FCX41'
+#!/usr/bin/env bash
+if [ "${1:-}" = "--version" ]; then echo "codex-cli 0.180.0"; exit 0; fi
+if [ "${1:-}" = "login" ] && [ "${2:-}" = "status" ]; then exit 0; fi
+if [ "${1:-}" = "exec" ]; then echo "PF_OK_4f2c"; exit 0; fi
+exit 1
+FCX41
+chmod +x "$A41/bin/codex"
+mk_repo "$A41/repo" 0 || bad "A41 fixture: could not build a git repo"
+printf 'export PI_LANE_MODEL=deepseek-reasoner\nexport DEEPSEEK_API_KEY=sk-from-keys\n' > "$A41/home/keys.env"
+printf 'export DEEPSEEK_API_KEY=sk-from-pikeys\n' > "$A41/home/pi-keys.env"
+A41A_OUT="$(cd "$A41" && env -u DEEPSEEK_API_KEY -u ENV_FILE -u CELL_HOME -u LANE_PREFLIGHT_KEYS \
+  -u PI_LANE_MODEL PI_LANE_PROVIDER=deepseek A41_KEY_OUT="$A41/a.key" HOME="$A41/home" PATH="$A41/bin:/usr/bin:/bin" \
+  bash "$TARGET" --repo "$A41/repo" --bound 10 --attempts 1 2>/dev/null)"; A41A_RC=$?
+[ "$A41A_RC" -eq 0 ] && grep -qxF 'KEY=sk-from-pikeys' "$A41/a.key" \
+  && ok "A41a last-non-empty wins: pi-keys.env key overrides keys.env" \
+  || bad "A41a expected sk-from-pikeys (rc=$A41A_RC out=$A41A_OUT key=$(cat "$A41/a.key" 2>/dev/null))"
+assert_has "A41b ambient PI_LANE_PROVIDER still resolves PI_LANE_MODEL from env file" "model=deepseek/deepseek-reasoner" "$A41A_OUT"
+
+printf 'export DEEPSEEK_API_KEY=sk-from-cell\nexport PI_LANE_MODEL=deepseek-cell\n' > "$A41/cell/keys.env"
+A41B_OUT="$(cd "$A41" && env -u DEEPSEEK_API_KEY -u ENV_FILE -u LANE_PREFLIGHT_KEYS \
+  -u PI_LANE_PROVIDER -u PI_LANE_MODEL A41_KEY_OUT="$A41/b.key" HOME="$A41/home" CELL_HOME="$A41/cell" PATH="$A41/bin:/usr/bin:/bin" \
+  bash "$TARGET" --repo "$A41/repo" --bound 10 --attempts 1 2>/dev/null)"; A41B_RC=$?
+[ "$A41B_RC" -eq 0 ] && grep -qxF 'KEY=sk-from-cell' "$A41/b.key" \
+  && ok "A41c CELL_HOME/keys.env overrides HOME/* for key lookup" \
+  || bad "A41c expected sk-from-cell (rc=$A41B_RC out=$A41B_OUT key=$(cat "$A41/b.key" 2>/dev/null))"
+assert_has "A41d CELL_HOME/keys.env overrides HOME/* for model" "model=deepseek/deepseek-cell" "$A41B_OUT"
+
+printf 'export PI_LANE_PROVIDER=codex\n' > "$A41/home/pi-keys.env"
+A41C_OUT="$(cd "$A41" && env -u CODEX_API_KEY -u ENV_FILE -u CELL_HOME -u LANE_PREFLIGHT_KEYS \
+  -u PI_LANE_PROVIDER -u PI_LANE_MODEL HOME="$A41/home" CODEX_BIN="$A41/bin/codex" PATH="$A41/bin:/usr/bin:/bin" \
+  bash "$TARGET" --repo "$A41/repo" --bound 10 --attempts 1 2>/dev/null)"; A41C_RC=$?
+[ "$A41C_RC" -eq 0 ] && ok "A41e file1 model-only + file2 provider-only exits 0" || bad "A41e expected 0, got $A41C_RC: $A41C_OUT"
+assert_has "A41f clears bare file1 model so codex uses default gpt-6.2-sol" "model=codex/gpt-6.2-sol" "$A41C_OUT"
+
+A41D_OUT="$(cd "$A41" && env -u DEEPSEEK_API_KEY -u ENV_FILE -u CELL_HOME -u LANE_PREFLIGHT_KEYS \
+  -u PI_LANE_PROVIDER -u PI_LANE_MODEL A41_KEY_OUT="$A41/d.key" HOME="$A41/home" PATH="$A41/bin:/usr/bin:/bin" \
+  bash "$TARGET" --model deepseek-flash --repo "$A41/repo" --bound 10 --attempts 1 2>/dev/null)"; A41D_RC=$?
+[ "$A41D_RC" -eq 0 ] && assert_has "A41g --model without --provider does not flip provider from env file" "model=deepseek/deepseek-flash" "$A41D_OUT" \
+  || bad "A41g expected rc=0 and model=deepseek/deepseek-flash, got rc=$A41D_RC: $A41D_OUT"
+
+A41E_OUT="$(cd "$A41" && env -u ENV_FILE -u CELL_HOME -u LANE_PREFLIGHT_KEYS \
+  -u PI_LANE_PROVIDER -u PI_LANE_MODEL HOME="$A41/home" PATH="$A41/bin:/usr/bin:/bin" \
+  bash "$TARGET" --provider 9router --model m1 --repo "$A41/repo" --bound 10 --attempts 1 2>&1)"; A41E_RC=$?
+if [ "$A41E_RC" -eq 2 ] && grep -qF 'why=keys-unreadable' <<<"$A41E_OUT" && ! grep -qi 'bad substitution' <<<"$A41E_OUT"; then
+  ok "A41h digit-leading provider refuses cleanly without bad substitution"
+else
+  bad "A41h expected rc=2 keys-unreadable with no bad substitution, got rc=$A41E_RC: $A41E_OUT"
+fi
+
+mkdir -p "$A41/slash"
+printf 'export DEEPSEEK_API_KEY=sk-slash-keys\n' > "$A41/slash/keys.env"
+printf 'export DEEPSEEK_API_KEY=sk-slash-pikeys\n' > "$A41/slash/pi-keys.env"
+A41F_OUT="$(cd "$A41" && env -u DEEPSEEK_API_KEY -u ENV_FILE -u LANE_PREFLIGHT_KEYS \
+  -u PI_LANE_PROVIDER -u PI_LANE_MODEL A41_KEY_OUT="$A41/f.key" HOME="$A41/slash/" CELL_HOME="$A41/slash" PATH="$A41/bin:/usr/bin:/bin" \
+  bash "$TARGET" --repo "$A41/repo" --bound 10 --attempts 1 2>/dev/null)"; A41F_RC=$?
+[ "$A41F_RC" -eq 0 ] && grep -qxF 'KEY=sk-slash-pikeys' "$A41/f.key" \
+  && ok "A41i trailing-slash HOME equals CELL_HOME so pi-keys.env wins over keys.env" \
+  || bad "A41i expected rc=0 sk-slash-pikeys (rc=$A41F_RC out=$A41F_OUT key=$(cat "$A41/f.key" 2>/dev/null))"
+
+A41J_OUT="$(cd "$A41" && env -u DEEPSEEK_API_KEY -u ENV_FILE -u CELL_HOME -u LANE_PREFLIGHT_KEYS \
+  -u PI_LANE_PROVIDER PI_LANE_MODEL=deepseek-flash A41_KEY_OUT="$A41/j.key" HOME="$A41/home" PATH="$A41/bin:/usr/bin:/bin" \
+  bash "$TARGET" --repo "$A41/repo" --bound 10 --attempts 1 2>/dev/null)"; A41J_RC=$?
+[ "$A41J_RC" -eq 0 ] && assert_has "A41j ambient PI_LANE_MODEL does not pair with env-file PI_LANE_PROVIDER=codex" "model=deepseek/deepseek-flash" "$A41J_OUT" \
+  || bad "A41j expected rc=0 and model=deepseek/deepseek-flash, got rc=$A41J_RC: $A41J_OUT"
+
+mkdir -p "$A41/ws-switch"
+printf 'export PI_LANE_PROVIDER=deepseek\nexport PI_LANE_MODEL=deepseek-reasoner\n' > "$A41/ws-switch/keys.env"
+printf 'export PI_LANE_PROVIDER=codex\nexport PI_LANE_MODEL="bad model"\n' > "$A41/ws-switch/pi-keys.env"
+A41K_OUT="$(cd "$A41" && env -u CODEX_API_KEY -u ENV_FILE -u CELL_HOME -u LANE_PREFLIGHT_KEYS \
+  -u PI_LANE_PROVIDER -u PI_LANE_MODEL HOME="$A41/ws-switch" CODEX_BIN="$A41/bin/codex" PATH="$A41/bin:/usr/bin:/bin" \
+  bash "$TARGET" --repo "$A41/repo" --bound 10 --attempts 1 2>/dev/null)"; A41K_RC=$?
+[ "$A41K_RC" -eq 0 ] && assert_has "A41k provider switch with whitespace PI_LANE_MODEL clears prior model" "model=codex/gpt-6.2-sol" "$A41K_OUT" \
+  || bad "A41k expected rc=0 and model=codex/gpt-6.2-sol, got rc=$A41K_RC: $A41K_OUT"
 
 printf '\ncell-lane-preflight: %d passed, %d failed\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]

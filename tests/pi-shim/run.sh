@@ -36,6 +36,12 @@ pass() { checks=$((checks + 1)); echo "   ✅ $1"; }
 fail() { checks=$((checks + 1)); failures=$((failures + 1)); echo "   ❌ $1"; }
 
 export HOME="$TMP/home"
+# ⛔ Isolate from the host box's keys.env / pi-keys.env (#3672/#5051): these arms drive the real
+# spawn-gate.sh::run_agent with only HOME redirected, and it now resolves $ENV_FILE /
+# $CELL_HOME/keys.env / $HOME/{pi-,}keys.env — a cell's ambient CELL_HOME/ENV_FILE would swap the
+# stub pi for a real provider binary.
+export ENV_FILE=/dev/null
+unset PI_LANE_PROVIDER PI_LANE_MODEL CELL_HOME
 LEDGER="$HOME/.pi/agent/state/spawn-gate.tsv"
 mkdir -p "$HOME" "$TMP/shim" "$TMP/real" "$TMP/runner" "$TMP/fakebin" "$TMP/O/state"
 
