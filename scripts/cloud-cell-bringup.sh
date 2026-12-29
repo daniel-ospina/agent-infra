@@ -591,6 +591,12 @@ check_network() {
   local code diag_sh diag_out diag_rc _c _line
   code="$(curl -sS -o /dev/null -w '%{http_code}' --max-time 20 https://github.com 2>/dev/null)"
   [ "$code" = "200" ] && ok "network: github.com 200" || die "cannot reach github.com (http=$code)"
+  # An HTTP response proves reachability without sending a key or spending a query.
+  if code="$(curl -sS -o /dev/null -w '%{http_code}' --max-time 10 https://api.perplexity.ai/ 2>/dev/null)"; then
+    ok "research network: api.perplexity.ai reachable (HTTP $code)"
+  else
+    warn "research DNS_EGRESS: could not reach api.perplexity.ai (DNS, connection, TLS or timeout)"
+  fi
   # Advisory read-only DNS/resolver diagnostic (#4414, Track 4 of #2833) — runs AFTER curl
   # succeeds and is strictly WARN-only so bring-up never breaks on macOS/stubbed environments.
   if [ "${DOCTOR_DNS_DIAG:-on}" != "off" ]; then
@@ -1315,10 +1321,26 @@ check_provider_layer() {
   local layer_out layer_detail layer_rc attempt layer_tries=0 layer_timeouts=0 layer_rcs='' layer_evidence=''
   for attempt in 1 2; do
     layer_rc=0
-    layer_out="$(timeout 120 pi -p --no-session --provider "${PI_LANE_PROVIDER:-deepseek}" \
-                  ${PI_LANE_MODEL:+--model "$PI_LANE_MODEL"} \
-                  'Reply with exactly: LANE_READY' 2>&1)" || layer_rc=$?
-    [ -n "$(answer_line "$layer_out")" ] && { ok "the extension layer answers a lane-shaped turn (attempt $attempt)"; return 0; }
+    layer_out="$( {
+      unset PERPLEXITY_API_KEY
+      . "$CELL_HOME/.pi/agent/bin/cell-research-env.sh" "$ENV_FILE"
+      ENV_FILE="$ENV_FILE" timeout 120 pi -p --no-session --provider "${PI_LANE_PROVIDER:-deepseek}" \
+        ${PI_LANE_MODEL:+--model "$PI_LANE_MODEL"} 'Reply with exactly: LANE_READY'
+    } 2>&1)" || layer_rc=$?
+    if [ -n "$(answer_line "$layer_out")" ]; then
+      case "$(grep -m1 -E '^\[cell-research\] inherited=(true|false) web_search=(true|false)$' <<<"$layer_out")" in
+        *'inherited=true web_search=true')
+          ok "research: non-interactive Pi inherited PERPLEXITY_API_KEY and exposes web_search" ;;
+        *'inherited=false web_search=true')
+          warn "research MISSING_ENV: non-interactive Pi has no PERPLEXITY_API_KEY. Check $ENV_FILE." ;;
+        *'inherited=false web_search=false')
+          warn "research MISSING_ENV: non-interactive Pi has no PERPLEXITY_API_KEY. Check $ENV_FILE."
+          warn "research TOOL_UNAVAILABLE: non-interactive Pi has no active web_search." ;;
+        *) warn "research TOOL_UNAVAILABLE: non-interactive Pi did not confirm active web_search. Verify the installed builtin-tools extension." ;;
+      esac
+      ok "the extension layer answers a lane-shaped turn (attempt $attempt)"
+      return 0
+    fi
     # A spawn-gate refusal is CAPACITY, not the layer — classify it before blaming the layer, or the
     # operator is sent to bisect extensions on a box whose only problem is that it is busy (#1884).
     case "$layer_out" in
