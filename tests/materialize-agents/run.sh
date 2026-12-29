@@ -332,6 +332,71 @@ else
   fi
 fi
 
+# ── #5016 pin: ONE single-source owner-question/reminder/native-pin+unpin policy fits
+# inside the first 16 KiB so Codex's 32 KiB project_doc_max_bytes default never truncates it,
+# and the old duplicate verbose paragraph is removed.
+if python3 - "$BASE" "$ROOT/AGENTS.md" <<'PY'
+import sys
+required = (
+    "owner_question",
+    "submit_brief",
+    "remind",
+    "t3_thread_organize",
+    "native_action_required",
+    "transitioned_pending_native_unpin",
+)
+for path in sys.argv[1:]:
+    raw = open(path, "rb").read()
+    head = raw[:16384].decode("utf-8", errors="replace")
+    full = raw.decode("utf-8", errors="replace")
+    missing = [tok for tok in required if tok not in head]
+    if missing:
+        print(f"MISSING in first 16 KiB of {path}: {missing}", file=sys.stderr)
+        sys.exit(1)
+    if "BEFORE SURFACING A USER QUESTION" in full:
+        print(f"DUPLICATE legacy owner-question block still present in {path}", file=sys.stderr)
+        sys.exit(1)
+PY
+then
+  pass "first 16 KiB of templates/AGENTS.base.md and AGENTS.md holds single-source owner-question policy incl. unpin symmetry (#5016)"
+else
+  fail "templates/AGENTS.base.md or AGENTS.md failed single-source <16 KiB owner-question pin (#5016)"
+fi
+
+# Isolated consumer survival test: stale materialized AGENTS.md -> --merge -> --check + hook gate.
+CONSUMER_5016="$TMP/consumer-5016"
+mkdir -p "$CONSUMER_5016"
+{
+  printf '# Old Base\n\nStale pre-5016 base content.\n\n'
+  printf '%s\n' '<!-- AGENTS-BASE-END -->'
+  printf '\n## Repo-Specific Tail\n\nKeep this synthetic consumer tail verbatim.\n'
+} > "$CONSUMER_5016/AGENTS.md"
+bash "$MAT" --merge "$CONSUMER_5016" >/dev/null
+CHK_5016="$(bash "$MAT" --check "$CONSUMER_5016" 2>&1)"
+CHK_5016_RC=$?
+if [ "$CHK_5016_RC" -eq 0 ] \
+   && ! grep -q 'BASE-OWNED CONTENT DRIFTED' <<<"$CHK_5016" \
+   && grep -qF 'Keep this synthetic consumer tail verbatim.' "$CONSUMER_5016/AGENTS.md" \
+   && python3 - "$CONSUMER_5016/AGENTS.md" <<'PY'
+import sys
+head = open(sys.argv[1], "rb").read(16384).decode("utf-8", errors="replace")
+full = open(sys.argv[1], "r", encoding="utf-8").read()
+assert all(k in head for k in ("owner_question", "submit_brief", "remind", "t3_thread_organize", "native_action_required", "transitioned_pending_native_unpin"))
+assert "BEFORE SURFACING A USER QUESTION" not in full
+PY
+then
+  (
+    cd "$CONSUMER_5016"
+    git init -q
+    git add AGENTS.md
+    GATE_OUT="$(bash "$ROOT/scripts/check-agents-materialized.sh" 2>&1)"
+    grep -q 'materialization gate: passed' <<<"$GATE_OUT"
+  ) && pass "isolated consumer --merge preserves tail, passes --check + hook gate, and keeps single-source policy <16 KiB (#5016)" \
+    || fail "isolated consumer hook gate did not report passed (#5016)"
+else
+  fail "isolated consumer --merge/--check survival check failed (#5016): $CHK_5016"
+fi
+
 # ── Harness-owned PR review & merge rule pin (#4918) ───────────────────────
 # Both surfaces must carry the rule: in a harness-watched repo, open non-draft
 # PRs are reviewed/repaired/merged by the harness, so interactive sessions hand

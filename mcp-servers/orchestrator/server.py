@@ -3621,6 +3621,23 @@ def _load_question_triage(mods: Modules):
     return mod
 
 
+def _is_native_handoff_only(payload: Dict[str, Any]) -> bool:
+    """True when persistence succeeded and only native-only T3 organize/verify remains (#5016)."""
+    if payload.get("refused") or bool(payload.get("persist_error")):
+        return False
+    if payload.get("outcome") not in (
+        "persisted_pending_native_surface", "transitioned_pending_native_unpin"
+    ):
+        return False
+    surf = payload.get("t3_surface") or {}
+    if surf.get("reason") != "no-local-t3-write-connection":
+        return False
+    if not (surf.get("native_action_required") or payload.get("native_action_required")):
+        return False
+    err = str(surf.get("error") or "")
+    return not err or err.startswith("T3_NATIVE_ORGANIZER_REQUIRED:")
+
+
 def _owner_question(mods: Modules, args: Dict[str, Any],
                     read_only: bool) -> Tuple[bool, Dict[str, Any]]:
     """Unified owner_question tool (#4897/#4979): triage | submit_brief | status | remind."""
@@ -3694,8 +3711,10 @@ def _owner_question(mods: Modules, args: Dict[str, Any],
                 touched_files=touched,
                 prototype_shown=args.get("prototype_shown"),
             )
-            return (bool(payload.get("refused"))
-                    or bool((payload.get("t3_surface") or {}).get("error"))), payload
+            is_err = bool(payload.get("refused")) or (
+                bool((payload.get("t3_surface") or {}).get("error"))
+                and not _is_native_handoff_only(payload))
+            return is_err, payload
         if action == "remind":
             payload = qt.remind(
                 receipt_id=args.get("receipt_id") or "",
@@ -3713,8 +3732,10 @@ def _owner_question(mods: Modules, args: Dict[str, Any],
             state=args.get("state"),
             note=args.get("note") or "",
         )
-        return (bool(payload.get("refused"))
-                or bool((payload.get("t3_surface") or {}).get("error"))), payload
+        is_err = bool(payload.get("refused")) or (
+            bool((payload.get("t3_surface") or {}).get("error"))
+            and not _is_native_handoff_only(payload))
+        return is_err, payload
     except Exception as exc:                       # noqa: BLE001
         return True, {"error": "UNMEASURED(owner_question %s raised %s: %s)"
                       % (action, type(exc).__name__, exc)}
