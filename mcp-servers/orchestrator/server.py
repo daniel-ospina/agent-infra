@@ -2068,7 +2068,7 @@ def _claim_check(mods: Modules, args: Dict[str, Any]) -> Tuple[bool, Dict[str, A
 
 CLAIM_KEY_RE = re.compile(
     r"^(?:issue-[0-9]{1,12}|pr-[0-9]{1,12}|[0-9]{1,12}-[0-9a-fA-F]{12})\Z")
-CLAIM_OWNER_ID_RE = re.compile(r"^[A-Za-z0-9._:-]{1,200}\Z")
+CLAIM_OWNER_ID_RE = re.compile(r"^(?=.{1,200}\Z)(?:[A-Za-z0-9._:-]|%[0-9A-Fa-f]{2})+\Z")
 CLAIM_COMMIT_RE = re.compile(r"^[0-9a-fA-F]{40}\Z")
 _CLAIM_CLI_KEYS = frozenset(("rc", "ref", "owner", "commit", "until", "result"))
 
