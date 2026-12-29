@@ -1604,11 +1604,17 @@ class OwnerQuestionWatcher:
 
         cursor = state.get("inbox_cursor")
         initial = not isinstance(cursor, dict) or cursor.get("thread_id") != mac_tid
+        # A correction blocks even target selection until its post is seen.
+        # Recover its ordering before the matcher can classify a reply as early.
+        corrections = {e["message_digest"] for e in state["entries"].values()
+                       if isinstance(e, dict) and e.get("status") == "active"
+                       and e.get("corrected") and e.get("message_digest")}
         # A second CLI startup can starve the wider read. Reserve a full tick
         # for recovery, even across a restart or a failed recovery attempt.
         if initial:
             limit = INBOX_MESSAGES_LIMIT
-        elif state.get("inbox_recovery") == mac_tid or "through" not in cursor:
+        elif (state.get("inbox_recovery") == mac_tid or "through" not in cursor
+              or corrections.difference(cursor.get("visible_posts") or [])):
             limit = PROCESSED_CURSOR_CAP
         else:
             limit = INBOX_STEADY_LIMIT
@@ -1805,6 +1811,15 @@ class OwnerQuestionWatcher:
         # visibility in transcript order, including the already read prefix.
         prefix = known[0] if legacy and known else 0
         visible.update(known_digests.intersection(map(post_digest, messages[prefix:start])))
+        if truncated and corrections - visible:
+            unseen = corrections - visible
+            for i in batch:
+                msg = messages[i]
+                unseen.discard(post_digest(msg))
+                if not unseen:
+                    break
+                if msg["role"] == "user" and not _is_watcher_post(msg["text"], known_digests):
+                    return gap()
         # A failed clarification must not turn into an answer on retry.
         retry_routes = dict(prior_routes)
         end = start

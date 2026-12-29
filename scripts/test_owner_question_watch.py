@@ -1743,10 +1743,14 @@ def test_5066_legacy_unmarked_retry_is_not_an_ack(rolling_inbox, trailing):
 
 
 @pytest.mark.parametrize("following", [0, 6, 48])
-def test_5066_visible_post_before_the_successful_repost(rolling_inbox, following):
+@pytest.mark.parametrize("corrected", [False, True])
+def test_5066_visible_post_before_the_successful_repost(rolling_inbox, following, corrected):
     b = rolling_inbox
     state = watch.load_state(b.path)
     entry = state["entries"].pop("oq-test")
+    if corrected:
+        state["entries"]["oq-test"] = dict(entry, status="awaiting_submission", message_digest="old")
+        entry["corrected"] = True
     watch.save_state(b.path, state)
     b.append(following, role="system")
     b.tick()  # Original post reached the transcript before its sender timed out.
@@ -1756,10 +1760,25 @@ def test_5066_visible_post_before_the_successful_repost(rolling_inbox, following
     state["entries"]["oq-test"] = entry
     watch.save_state(b.path, state)
     first = b.tick()
-    if following:
+    if following and not corrected:
         assert not first["ok"] and not b.attempts
     assert b.tick()["ok"] and b.tick()["ok"]
     assert b.attempts == [("oq-test", f"synthetic-{following + 1}")]
+
+
+def test_5066_corrected_post_beyond_recovery_limit(rolling_inbox):
+    b = rolling_inbox
+    b.append(498, role="system")
+    b.tick()
+    cursor = b.cursor()
+    state = watch.load_state(b.path)
+    state["entries"]["oq-test"]["corrected"] = True
+    watch.save_state(b.path, state)
+    b.append(role="user")
+    b.rows.append(dict(b.rows[0], runId="repost"))
+    for _ in range(2):
+        assert not b.tick()["ok"] and b.calls[-1] == (500, 15)
+        assert b.cursor() == cursor and not b.attempts
 
 
 def test_5015_flock_busy_skips_cleanly_mac_only_and_health(tmp_path, monkeypatch):
