@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/prd-daniel-ospina-tortoise-17793.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/17581-source-dissent-calibration-nand"
+    },
+    {
+      "kind": "sha",
+      "value": "60747406ad6f3ff67e0d3bd23481b7c835849d68"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/prd-17793"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 709,
+  "ended_at": 1798580398,
+  "exit_code": 0,
+  "heartbeat_at": 1798580398,
+  "host": "pi-cell-3",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "pi-cell-3.kprfix-prd-daniel-ospina-tortoise-17793-1798579689-p1179392-364766b0",
+  "lease_until": 1798616998,
+  "pid": 1179392,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1798579689,
+  "state": "DONE",
+  "tag": "prd-daniel-ospina-tortoise-17793",
+  "worktree": "/home/cmux/tortoise/.worktrees/prd-17793"
+}
