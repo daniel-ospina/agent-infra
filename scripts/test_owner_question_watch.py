@@ -63,7 +63,8 @@ def _isolate(monkeypatch, tmp_path):
         "OWNER_QUESTION_WATCH_T3_THREAD_ID", "OWNER_QUESTION_WATCH_T3_BIN",
         "OWNER_QUESTION_WATCH_CMUX", "OWNER_QUESTION_WATCH_ORIGIN_UNPIN_CMD",
         "CMUX_BIN", "CAP_CMUX_BIN", "T3_BIN", "T3_MCP_URL", "T3_MCP_BEARER_TOKEN",
-        "T3CODE_THREAD_ID", "T3_THREAD_ID",
+        "T3CODE_THREAD_ID", "T3_THREAD_ID", "TYPESAFE_API_KEY", "JEV_API_KEY",
+        "ORCH_QUESTION_FALLBACK_URL",
     ):
         monkeypatch.delenv(var, raising=False)
     return home
@@ -873,6 +874,220 @@ def test_real_cmux_table_shape_ambiguity_and_generic_hostname_fail_closed(tmp_pa
             in cmux_log.read_text())
 
 
+def _routing_gate():
+    return dict(receipt_id="oq-stage-5055", state="OPEN", human_gate=True,
+                gate_type="criteria_check", question="Check the rollout?",
+                context_summary="Compare release timing.", t3_thread_id="mcp:synthetic")
+
+
+def _mixed_criteria():
+    brief = _brief()
+    brief.update(gate_type="criteria_check", criteria="Limit rollout risk.",
+                 validation_plan="Check failures on the first cell.",
+                 research_and_contradiction_check="No prior rollout decision applies. "
+                 "The rollout test found 3 failures across 10 cells.",
+                 recommendation="A because it limits the impact of failures.")
+    for option, label in zip(brief["options"], ("A", "B")):
+        option["label"] = label
+    return brief
+
+
+def test_5055_submission_evidence_and_legacy_controls():
+    record = _routing_gate()
+    for module in (None, qt):
+        for tid in ("", "mcp:synthetic"):
+            routing = dict(record, t3_thread_id=tid)
+            assert not watch._submitted_open(routing, module)
+            assert not qt._is_submitted_human_gate_receipt(routing)
+        for payload in ({"brief": _brief()}, {"brief_text": "Legacy full brief"}):
+            legacy = dict(record, **payload)
+            assert watch._submitted_open(legacy, module)
+            assert not watch._submitted_open(dict(legacy, brief_submitted=False), module)
+            assert not watch._submitted_open(dict(legacy, state="ANSWERED"), module)
+            assert not watch._submitted_open(dict(legacy, human_gate=False), module)
+        assert not watch._submitted_open(dict(record, brief_text="  ", brief={}), module)
+
+
+def test_5055_mixed_criteria_and_dangling_labels():
+    brief = _mixed_criteria()
+    text = qt.reminder_text(brief)
+    assert "Reply 'Approve criteria' or say what to change." in text
+    assert "Reply 'A'" not in text
+    assert qt.lint_reminder(text, brief) == []
+    for opt in brief["options"]:
+        assert opt["description"] in text and opt["analysis"] in text
+        stripped = text.replace(opt["analysis"], "")
+        assert "reminder_dropped_options" in {f["code"] for f in qt.lint_reminder(stripped, brief)}
+    lost = qt.reminder_text(dict(brief, options=[]))
+    lost_codes = {f["code"] for f in qt.lint_reminder(lost, brief)}
+    assert {"reminder_dropped_options", "undefined_option_reference"} <= lost_codes
+    for choice in ("C", "Choose C first", "C is best"):
+        dangling = dict(brief, recommendation=choice + " because it limits rollout risk.")
+        assert "undefined_option_reference" in {f["code"] for f in qt.lint_brief(dangling)}
+        assert "undefined_option_reference" in {f["code"] for f in qt.lint_reminder(
+            qt.reminder_text(dangling), brief)}
+    for pair, valid in (("1 over 2", True), ("3 over 2", False), ("1 over 3", False)):
+        numbered = dict(brief, options=_brief()["options"],
+                        recommendation=f"Choose {pair} because it limits rollout risk.")
+        for failures in (qt.lint_brief(numbered), qt.lint_reminder(qt.reminder_text(numbered), numbered)):
+            assert (not failures) if valid else "undefined_option_reference" in {f["code"] for f in failures}
+    explicit = dict(brief, options=[], recommendation="Choose A over B because it limits risk.")
+    assert "undefined_option_reference" in {f["code"] for f in qt.lint_brief(explicit)}
+    assert "undefined_option_reference" in {f["code"] for f in qt.lint_reminder(
+        qt.reminder_text(explicit), explicit)}
+    strings = dict(brief, options=["A: Roll out to one cell first to reduce the risk of failure",
+                                   "B: Roll out to all cells now to ship the change sooner"])
+    assert not qt.lint_brief(strings)
+    assert not qt.lint_reminder(qt.reminder_text(strings), strings)
+    pure = dict(brief, options=[], recommendation="A phased rollout helps because it limits risk.")
+    assert not qt.lint_brief(pure) and not qt.lint_reminder(qt.reminder_text(pure), pure)
+    for label in ("A. Canary", "A) Canary", "Option A: Canary"):
+        named = dict(brief, options=[dict(brief["options"][0], label=label), brief["options"][1]])
+        assert not qt.lint_brief(named) and not qt.lint_reminder(qt.reminder_text(named), named)
+    bad_opts = [dict(o, analysis="") for o in brief["options"]]
+    assert "missing_option_implications" in {f["code"] for f in qt.lint_brief(dict(brief, options=bad_opts))}
+
+
+@pytest.mark.parametrize("original,replacement", [("below 1%", "above 1%"),
+                                                   ("Stop if ten requests fail.", ""),
+                                                   ("below 10", "below 100"), ("reaches 5", "reaches 50")])
+def test_5055_remind_preserves_complete_criteria(tmp_path, original, replacement):
+    remote = _bare_remote(tmp_path)
+    store = qt.ReceiptStore(root=str(tmp_path / "origin"), remote=str(remote), host="pi-cell-3")
+    brief = dict(_mixed_criteria(), criteria="The rollout must keep the failure rate below 1%.",
+                 validation_plan="Check failures on the first cell. Stop if ten requests fail.")
+    if original in ("below 10", "reaches 5"):
+        brief.update(criteria="Keep the number of failed requests below 10",
+                     validation_plan="Repeat the rollout test and stop if the failure count reaches 5")
+    rid = store.create(_routing_gate())["receipt_id"]
+    submitted = qt.submit_brief(brief, receipt_id=rid, store=store, prototype_shown=True,
+                                t3_client=type("Offline", (), {"context": lambda self: {}})())
+    assert not submitted["refused"]
+    text = qt.remind(receipt_id=rid, store=store)["reminder"]
+    assert original in text
+    rejected = qt.remind(receipt_id=rid, store=store, message=text.replace(original, replacement))
+    assert rejected["refused"] and rejected["suggested"] == text
+    assert "criteria_check_dropped_details" in {f["code"] for f in rejected["exact_failures"]}
+    wrapped = text.replace("failure rate", "failure\nrate").replace("Stop if", "Stop  if")
+    assert qt.remind(receipt_id=rid, store=store, message=wrapped)["validated"]
+
+
+@pytest.mark.parametrize("bad", ["no_definition", "duplicate", "missing_label"])
+def test_5055_criteria_need_unambiguous_definitions(bad):
+    brief = _mixed_criteria()
+    if bad == "no_definition":
+        del brief["options"][0]["description"]
+    elif bad == "duplicate":
+        brief["options"][1]["label"] = "A"
+    else:
+        brief["recommendation"] = "Go with C because it limits rollout risk."
+    assert qt.lint_brief(brief)
+    assert qt.lint_reminder(qt.reminder_text(brief), brief)
+
+
+@pytest.mark.parametrize("old_entry", ["none", "before", "after", "changed_type"])
+def test_5055_same_id_delivery_and_upgrade(tmp_path, old_entry):
+    remote = _bare_remote(tmp_path)
+    origin = qt.ReceiptStore(root=str(tmp_path / "origin"), remote=str(remote), host="pi-cell-3")
+    gate_type = "approval" if old_entry == "changed_type" else "criteria_check"
+    routing = origin.create(dict(_routing_gate(), gate_type=gate_type, route="HUMAN_APPROVAL"))
+    rid = routing["receipt_id"]
+    notifier = FakeNotifier()
+    watcher, mac, state_file = _mac_watcher(remote, tmp_path, notifier, cmux_bin="synthetic")
+    watcher.runner = lambda *a, **kw: pytest.fail("unexpected outbound call")
+    assert qt.list_open_receipts(store=mac)["exit_code"] == 10
+    assert qt.open_human_gate_receipts(mac) == []
+    assert qt.remind(receipt_id=rid, store=mac)["refused"]
+    assert not qt.reconcile_native_surface(rid, thread_id=routing["t3_thread_id"], pinned=True,
+                                           verified_by="synthetic", store=origin)["ok"]
+    assert not watcher.reply(rid, "Approve criteria")[0]["sent"]
+    assert not origin.lookup(rid)["receipt"].get("reply_delivered_at")
+    assert watcher.poll()[0]["surfaced"] == []
+    if old_entry != "none":
+        # Pre-fix Mac message, with no stage marker and no approved brief.
+        msg = ("**Decision needed** — Check the rollout?\nOrigin: pi-cell-3\nRef: " + rid
+               + "\n\nCheck the rollout?\nContext: Compare release timing.\n"
+               "Reply 'Approve criteria' or say what to change.\n\n(Receipt " + rid
+               + ")\n\nReply directly in this thread to answer (include `Ref: " + rid
+               + "` if more than one question is open).\n")
+        if old_entry == "changed_type":
+            msg = msg.replace("Reply 'Approve criteria' or say what to change.\n", "")
+        state = watch.load_state(str(state_file))
+        state["entries"][rid] = dict(receipt_id=rid, managed_by=watch.MANAGED_BY,
+                                     scope="foreign", status="active", message=msg,
+                                     issue_ref="org/app#92", pr_number=80,
+                                     group_key=watch.group_key_for(routing))
+        watch.save_state(str(state_file), state)
+    if old_entry == "before":
+        assert watcher.poll()[0]["surfaced"] == []
+        assert watch.load_state(str(state_file))["entries"][rid]["status"] != "active"
+    assert not notifier.surfaces and not notifier.pins
+    brief = _mixed_criteria()
+    submitted = qt.submit_brief(brief, receipt_id=rid, store=origin, prototype_shown=True,
+                                t3_client=type("Offline", (), {"context": lambda self: {}})())
+    assert not submitted["refused"] and submitted["receipt_id"] == rid, submitted
+    rec = origin.lookup(rid)["receipt"]
+    rec["reminder_text"] = qt.reminder_text(dict(brief, options=[]), receipt_id=rid)
+    origin.save(rec)
+    reminder = qt.remind(receipt_id=rid, store=mac)["reminder"]
+    if old_entry == "none":
+        vote = reminder.replace("Reply 'Approve criteria' or say what to change.", "Reply 'A' or 'B'.")
+        rejected = qt.remind(receipt_id=rid, store=mac, message=vote)
+        assert rejected["refused"] and rejected["suggested"] == reminder
+        assert qt.remind(receipt_id=rid, store=mac, message=reminder)["validated"]
+        wrong_ref = reminder.replace(f"(Receipt {rid})", "(Receipt oq-other)")
+        assert qt.remind(receipt_id=rid, store=mac, message=wrong_ref)["refused"]
+    if old_entry == "before":
+        # A transient failure cannot turn an old reply into an answer to a peer.
+        surface = notifier.surface
+        notifier.surface = lambda *a, **kw: {"ok": False, "error": "transient"}
+        assert watcher.poll()[0]["surfaced"] == []
+        pending = watch.load_state(str(state_file))["entries"]
+        peer = {"receipt_id": "oq-valid", "issue_ref": "org/app#92", "pr_number": 80}
+        for text in ("Approve criteria", "#92 yes", "PR #80 yes", "oq-valid and oq-stage-5055 yes"):
+            assert watch._match_reply_target(text, [peer], pending)[0] is None
+        assert watch._match_reply_target("Ref: oq-valid yes", [peer], pending)[0] == peer
+        assert not watcher.reply(rid, "Approve criteria")[0]["sent"]
+        notifier.surface = surface
+    assert watcher.poll()[0]["surfaced"] == [rid]
+    for body in (notifier.surfaces[0]["message"], reminder):
+        for key in ("criteria", "validation_plan", "recommendation", "why_human"):
+            assert brief[key] in body
+        for opt in brief["options"]:
+            assert opt["analysis"] in body and opt["description"] in body
+    assert len(notifier.pins) == 1
+    # Valid old entries must stay deduplicated even when the origin metadata changes.
+    state = watch.load_state(str(state_file))
+    state["entries"][rid].pop("submitted", None)
+    watch.save_state(str(state_file), state)
+    rec = origin.lookup(rid)["receipt"]
+    rec["issue_ref"] = "org/app#92"
+    origin.save(rec)
+    again, _, _ = _mac_watcher(remote, tmp_path, notifier)
+    assert again.poll()[0]["deduped"] == [rid]
+    assert len(notifier.surfaces) == 1
+    assert origin.lookup(rid)["receipt"]["state"] == "OPEN"
+
+
+def test_5055_routing_peer_protects_pin_without_becoming_a_reply_target(tmp_path):
+    remote = _bare_remote(tmp_path)
+    origin = _open_cloud_question(remote, tmp_path, rid="oq-valid", thread="mcp:synthetic")
+    other = _open_cloud_question(remote, tmp_path, rid="oq-other", thread="mcp:other")
+    notifier = FakeNotifier()
+    watcher, _, _ = _mac_watcher(remote, tmp_path, notifier)
+    assert watcher.poll()[0]["surfaced"] == ["oq-other", "oq-valid"]
+    origin.create(_routing_gate())
+    assert other.transition("oq-other", "ANSWERED")["updated"]
+    assert origin.transition("oq-valid", "ANSWERED")["updated"]
+    tick, rc = watcher.poll()
+    assert rc == 0 and tick["kept_pinned"] and tick["active_foreign_open"] == []
+    assert len(notifier.surfaces) == len(notifier.pins) == 2 and not notifier.unpins
+    assert watcher.poll()[0]["surfaced"] == [] and not notifier.unpins
+    assert origin.transition("oq-stage-5055", "WITHDRAWN")["updated"]
+    assert watcher.poll()[0]["cleared"] == ["oq-valid"]
+    assert notifier.unpins == ["oq-valid"]
+
+
 def test_farm_layout_finds_farmed_sibling_question_triage(tmp_path, monkeypatch):
     # Farmed Mac layout: $DEST/scripts/fleet/owner_question_watch.py with the shared MCP module
     # farmed beside it at $DEST/scripts/question_triage.py (mcp_module_srcs).
@@ -880,7 +1095,7 @@ def test_farm_layout_finds_farmed_sibling_question_triage(tmp_path, monkeypatch)
     fleet_dir = dest / "scripts" / "fleet"
     fleet_dir.mkdir(parents=True)
     sibling = dest / "scripts" / "question_triage.py"
-    sibling.write_text("# farmed question_triage marker\n", encoding="utf-8")
+    sibling.write_bytes(QT_PY.read_bytes())
     other_home = tmp_path / "other-home"
     other_home.mkdir()
     monkeypatch.setenv("HOME", str(other_home))
@@ -888,9 +1103,13 @@ def test_farm_layout_finds_farmed_sibling_question_triage(tmp_path, monkeypatch)
     monkeypatch.setattr(watch, "HERE", str(fleet_dir))
     monkeypatch.setattr(watch, "REPO_ROOT", str(dest))
     monkeypatch.delenv("ORCH_QUESTION_TRIAGE_PY", raising=False)
-    monkeypatch.delenv("AGENT_INFRA_PATH", raising=False)
+    stale = other_home / "mcp-servers" / "orchestrator" / "question_triage.py"
+    stale.parent.mkdir(parents=True)
+    stale.write_text("raise AssertionError('stale checkout')", encoding="utf-8")
+    monkeypatch.setenv("AGENT_INFRA_PATH", str(other_home))
     found = watch._find_question_triage()
     assert os.path.realpath(found) == os.path.realpath(str(sibling))
+    assert not watch.load_question_triage()._is_submitted_human_gate_receipt(_routing_gate())
 
 
 # ── #5015: launchd activation, keys.env, flock, reply intake, shared-inbox guard, health ─────
@@ -989,9 +1208,13 @@ def test_5015_watch_ordinary_reply_intake_restart_dedupe_and_retry(tmp_path, mon
     _open_cloud_question(remote, tmp_path, rid="oq-e2e-1", issue_ref="org/app#42", pr_number=77)
     _open_cloud_question(remote, tmp_path, rid="oq-withdrawn-1", state="WITHDRAWN",
                          title="Already withdrawn")
+    # Even an explicit reply typed before the accepted question appeared cannot answer it.
+    inbox_messages.append({"role": "user", "runId": "r-early", "text": "Ref: oq-e2e-1 yes"})
     out1, rc1 = w1.watch(log_file=str(log_file))
+    assert sent_to_cell == [] and out1["inbox"]["routed"] == []
     assert rc1 == 0 and out1["poll"]["surfaced"] == ["oq-e2e-1"]
     assert "oq-withdrawn-1" not in out1["poll"]["surfaced"]
+    inbox_messages.append({"role": "user", "runId": "r-other", "text": "#999 approve"})
     # Agent-sent message and watcher's own post are ignored.
     inbox_messages.append({
         "role": "user", "runId": "r-agent",
@@ -999,6 +1222,43 @@ def test_5015_watch_ordinary_reply_intake_restart_dedupe_and_retry(tmp_path, mon
     })
     out_ig, rc_ig = w1.watch(log_file=str(log_file))
     assert rc_ig == 0 and out_ig["inbox"]["routed"] == [] and sent_to_cell == []
+
+    # A premature post cannot donate an answer to the sole submitted peer,
+    # even if it closes between the user reply and the next successful intake.
+    origin = qt.ReceiptStore(root=str(tmp_path / "early"), remote=str(remote), host="pi-cell-3")
+    routing = origin.create(_routing_gate())
+    rid = routing["receipt_id"]
+    state = watch.load_state(str(state_file))
+    state["entries"][rid] = dict(receipt_id=rid, managed_by=watch.MANAGED_BY, scope="foreign",
+                                 status="active", group_key=watch.group_key_for(routing))
+    watch.save_state(str(state_file), state)
+    for phase in ("pending", "withdrawn"):
+        inbox_messages.append({"role": "user", "runId": phase, "text": "Approve criteria"})
+        if phase == "withdrawn":
+            assert origin.transition(rid, "WITHDRAWN")["updated"]
+            assert rid in w1.poll()[0]["cleared"]
+        result, rc = make_watcher()[0].watch()
+        assert rc == 0 and not result["inbox"]["routed"] and not sent_to_cell
+        assert origin.lookup("oq-e2e-1")["receipt"]["state"] == "OPEN"
+
+    # A queued reference to the premature question must not follow its old
+    # issue number to another gate when submission changes the metadata.
+    other = origin.create(dict(_routing_gate(), receipt_id="oq-changed", issue_ref="org/app#42"))
+    state = watch.load_state(str(state_file))
+    state["entries"]["oq-changed"] = dict(receipt_id="oq-changed", managed_by=watch.MANAGED_BY,
+                                           scope="foreign", status="active", issue_ref="org/app#42",
+                                           group_key=watch.group_key_for(other))
+    watch.save_state(str(state_file), state)
+    assert w1.watch()[1] == 0
+    inbox_messages.append({"role": "user", "runId": "old-issue", "text": "#42 yes"})
+    origin.save(dict(other, brief_submitted=True, brief=_mixed_criteria(), issue_ref="org/app#43"))
+    changed, rc = w1.watch()
+    assert rc == 0 and changed["poll"]["surfaced"] == ["oq-changed"]
+    assert not sent_to_cell and not changed["inbox"]["routed"]
+    for open_id in ("oq-e2e-1", "oq-changed"):
+        assert origin.lookup(open_id)["receipt"]["state"] == "OPEN"
+    assert origin.transition("oq-changed", "WITHDRAWN")["updated"]
+    assert w1.watch()[1] == 0
 
     # Ordinary user reply fails transiently -> NOT marked processed, retries on next tick.
     inbox_messages.append({"role": "user", "runId": "r-reply-1", "text": "Go with canary first"})
@@ -1110,6 +1370,24 @@ def test_5015_multi_question_disambiguation_and_shared_inbox_guard(tmp_path):
     st_b = json.loads(state_file.read_text())
     assert st_b["groups"]["pi-cell-4|mcp:lane-b"]["mac_pinned"] is False
     assert st_b["groups"]["pi-cell-3|mcp:lane-a"]["mac_pinned"] is False
+
+    # Failed clarification must never turn an ambiguous reply into an answer
+    # to the surviving question, even after the new post becomes visible.
+    first = _open_cloud_question(remote, tmp_path, rid="oq-first")
+    assert watcher.watch()[1] == 0
+    inbox_messages.append({"role": "user", "runId": "early", "text": "Yes"})
+    second = _open_cloud_question(remote, tmp_path, rid="oq-second", thread="mcp:second")
+    surface = notifier.surface
+    notifier.surface = lambda rec, *a, **kw: (
+        {"ok": False} if rec["receipt_id"] == "disambiguate" else surface(rec, *a, **kw))
+    before = list(sent)
+    assert watcher.watch()[0]["inbox"]["retryable"][0]["reason"] == "disambiguation-send-failed"
+    assert first.transition("oq-first", "WITHDRAWN")["updated"]
+    notifier.surface = surface
+    retried, rc = watcher.watch()
+    assert rc == 0 and retried["inbox"]["ignored"][0]["reason"] == "reply-target-changed"
+    assert sent == before
+    assert second.lookup("oq-second")["receipt"]["state"] == "OPEN"
 
 
 def test_5015_flock_busy_skips_cleanly_mac_only_and_health(tmp_path, monkeypatch):

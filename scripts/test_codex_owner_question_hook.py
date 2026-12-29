@@ -84,8 +84,13 @@ def test_prompt_injects_compact_contract_and_pending_native_pin(monkeypatch, tmp
                        "native_action_required": {"tool": "t3_thread_organize",
                                                   "thread_id": "mcp:thread-5016"}},
     })
+    store.create({
+        "receipt_id": "oq-routing", "t3_thread_id": "mcp:thread-5016", "human_gate": True,
+        "t3_surface": {"native_action_required": {"thread_id": "mcp:thread-5016"}},
+    })
     out2 = hook.handle_prompt({"cwd": str(repo), "session_id": "s1", "turn_id": "t2"})
     assert "oq-pending-pin" in out2["hookSpecificOutput"]["additionalContext"]
+    assert "oq-routing" not in out2["hookSpecificOutput"]["additionalContext"]
 
 
 def test_stop_blocks_contextless_reminder_and_allows_controls_and_loop_guard(monkeypatch, tmp_path):

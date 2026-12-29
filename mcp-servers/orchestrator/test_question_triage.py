@@ -961,6 +961,23 @@ def _t3_valid_brief():
     }
 
 
+def test_5055_routing_hold_defers_only_a_previously_submitted_pin(tmp_path):
+    store = _store(tmp_path)
+    client = _FakeT3Client()
+    posted = qt.submit_brief(_t3_valid_brief(), route="HUMAN_APPROVAL", store=store,
+                             t3_client=client, prototype_shown=True)
+    store.create({"receipt_id": "oq-routing", "human_gate": True, "t3_thread_id": client.thread_id})
+    client.calls.clear()
+    first = qt.status(receipt_id=posted["receipt_id"], state="ANSWERED", store=store, t3_client=client)
+    assert first["t3_surface"]["action"] == "keep_pinned"
+    assert qt.audit_open_human_gates(store=store, t3_client=client)["ok"]
+    assert client.pinned and client.calls == []
+    qt.status(receipt_id="oq-routing", state="WITHDRAWN", store=store, t3_client=client)
+    for _ in range(2):
+        assert qt.audit_open_human_gates(store=store, t3_client=client)["ok"]
+    assert client.calls == [("unpin", client.thread_id)] and not client.pinned
+
+
 def test_submit_brief_auto_pins_and_marks_unread_in_t3_thread(tmp_path):
     client = _FakeT3Client()
     store = _store(tmp_path)
