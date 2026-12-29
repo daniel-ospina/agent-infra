@@ -1809,8 +1809,7 @@ class OwnerQuestionWatcher:
         visible = set(cursor.get("visible_posts") or []) & known_digests
         # A streaming post can finish behind a system update. Establish
         # visibility in transcript order, including the already read prefix.
-        prefix = known[0] if legacy and known else 0
-        visible.update(known_digests.intersection(map(post_digest, messages[prefix:start])))
+        visible.update(known_digests.intersection(map(post_digest, messages[:start])))
         if truncated and corrections - visible:
             unseen = corrections - visible
             for i in batch:

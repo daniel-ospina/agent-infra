@@ -1742,9 +1742,10 @@ def test_5066_legacy_unmarked_retry_is_not_an_ack(rolling_inbox, trailing):
     assert b.cursor() == state["inbox_cursor"]
 
 
-@pytest.mark.parametrize("following", [0, 6, 48])
+@pytest.mark.parametrize("following", [0, 6, 48, 49, 50])
+@pytest.mark.parametrize("legacy", [False, True])
 @pytest.mark.parametrize("corrected", [False, True])
-def test_5066_visible_post_before_the_successful_repost(rolling_inbox, following, corrected):
+def test_5066_visible_post_before_the_successful_repost(rolling_inbox, following, corrected, legacy):
     b = rolling_inbox
     state = watch.load_state(b.path)
     entry = state["entries"].pop("oq-test")
@@ -1758,9 +1759,12 @@ def test_5066_visible_post_before_the_successful_repost(rolling_inbox, following
     b.rows.append(dict(b.rows[0], runId="repost"))
     state = watch.load_state(b.path)
     state["entries"]["oq-test"] = entry
+    if legacy:
+        state["inbox_cursor"] = {k: state["inbox_cursor"][k] for k in
+                                 ("thread_id", "initialized_at", "processed_keys")}
     watch.save_state(b.path, state)
     first = b.tick()
-    if following and not corrected:
+    if following and not corrected and not legacy:
         assert not first["ok"] and not b.attempts
     assert b.tick()["ok"] and b.tick()["ok"]
     assert b.attempts == [("oq-test", f"synthetic-{following + 1}")]
