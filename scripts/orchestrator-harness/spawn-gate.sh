@@ -4291,18 +4291,20 @@ brief_gate_run() { # brief_gate_run <brief-file> <role> [round]
   fi
 }
 _sg_lane_env_files() {
-  local _f=""
+  local _f="" _h="${HOME:-}" _ch="${CELL_HOME:-}"
   if [ -n "${ENV_FILE:-}" ]; then
     if [ -f "$ENV_FILE" ] && [ -r "$ENV_FILE" ]; then
       printf '%s\n' "$ENV_FILE"
     fi
     return 0
   fi
-  for _f in "${HOME:+$HOME/keys.env}" "${HOME:+$HOME/pi-keys.env}"; do
+  while [ "${#_h}" -gt 1 ] && [ "${_h%/}" != "$_h" ]; do _h="${_h%/}"; done
+  while [ "${#_ch}" -gt 1 ] && [ "${_ch%/}" != "$_ch" ]; do _ch="${_ch%/}"; done
+  for _f in "${_h:+${_h%/}/keys.env}" "${_h:+${_h%/}/pi-keys.env}"; do
     [ -n "$_f" ] && [ -f "$_f" ] && [ -r "$_f" ] && printf '%s\n' "$_f"
   done
-  if [ -n "${CELL_HOME:-}" ] && [ "$CELL_HOME" != "${HOME:-}" ]; then
-    _f="$CELL_HOME/keys.env"
+  if [ -n "$_ch" ] && [ "$_ch" != "$_h" ]; then
+    _f="${_ch%/}/keys.env"
     [ -f "$_f" ] && [ -r "$_f" ] && printf '%s\n' "$_f"
   fi
   return 0

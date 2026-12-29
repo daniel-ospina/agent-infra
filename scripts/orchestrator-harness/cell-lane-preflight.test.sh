@@ -996,12 +996,27 @@ assert_has "A41f clears bare file1 model so codex uses default gpt-6.2-sol" "mod
 A41D_OUT="$(cd "$A41" && env -u DEEPSEEK_API_KEY -u ENV_FILE -u CELL_HOME -u LANE_PREFLIGHT_KEYS \
   -u PI_LANE_PROVIDER -u PI_LANE_MODEL A41_KEY_OUT="$A41/d.key" HOME="$A41/home" PATH="$A41/bin:/usr/bin:/bin" \
   bash "$TARGET" --model deepseek-flash --repo "$A41/repo" --bound 10 --attempts 1 2>/dev/null)"; A41D_RC=$?
-assert_has "A41g --model without --provider does not flip provider from env file" "model=deepseek/deepseek-flash" "$A41D_OUT"
+[ "$A41D_RC" -eq 0 ] && assert_has "A41g --model without --provider does not flip provider from env file" "model=deepseek/deepseek-flash" "$A41D_OUT" \
+  || bad "A41g expected rc=0 and model=deepseek/deepseek-flash, got rc=$A41D_RC: $A41D_OUT"
 
 A41E_OUT="$(cd "$A41" && env -u ENV_FILE -u CELL_HOME -u LANE_PREFLIGHT_KEYS \
   -u PI_LANE_PROVIDER -u PI_LANE_MODEL HOME="$A41/home" PATH="$A41/bin:/usr/bin:/bin" \
   bash "$TARGET" --provider 9router --model m1 --repo "$A41/repo" --bound 10 --attempts 1 2>&1)"; A41E_RC=$?
-[ "$A41E_RC" -eq 2 ] && assert_has "A41h digit-leading provider refuses cleanly without bad substitution" "why=keys-unreadable" "$A41E_OUT" || bad "A41h expected rc=2 keys-unreadable, got $A41E_RC: $A41E_OUT"
+if [ "$A41E_RC" -eq 2 ] && grep -qF 'why=keys-unreadable' <<<"$A41E_OUT" && ! grep -qi 'bad substitution' <<<"$A41E_OUT"; then
+  ok "A41h digit-leading provider refuses cleanly without bad substitution"
+else
+  bad "A41h expected rc=2 keys-unreadable with no bad substitution, got rc=$A41E_RC: $A41E_OUT"
+fi
+
+mkdir -p "$A41/slash"
+printf 'export DEEPSEEK_API_KEY=sk-slash-keys\n' > "$A41/slash/keys.env"
+printf 'export DEEPSEEK_API_KEY=sk-slash-pikeys\n' > "$A41/slash/pi-keys.env"
+A41F_OUT="$(cd "$A41" && env -u DEEPSEEK_API_KEY -u ENV_FILE -u LANE_PREFLIGHT_KEYS \
+  -u PI_LANE_PROVIDER -u PI_LANE_MODEL A41_KEY_OUT="$A41/f.key" HOME="$A41/slash/" CELL_HOME="$A41/slash" PATH="$A41/bin:/usr/bin:/bin" \
+  bash "$TARGET" --repo "$A41/repo" --bound 10 --attempts 1 2>/dev/null)"; A41F_RC=$?
+[ "$A41F_RC" -eq 0 ] && grep -qxF 'KEY=sk-slash-pikeys' "$A41/f.key" \
+  && ok "A41i trailing-slash HOME equals CELL_HOME so pi-keys.env wins over keys.env" \
+  || bad "A41i expected rc=0 sk-slash-pikeys (rc=$A41F_RC out=$A41F_OUT key=$(cat "$A41/f.key" 2>/dev/null))"
 
 printf '\ncell-lane-preflight: %d passed, %d failed\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]

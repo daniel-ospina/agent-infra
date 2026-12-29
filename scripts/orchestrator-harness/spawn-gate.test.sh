@@ -7064,7 +7064,7 @@ _r12e_out="$(cd "$_r12/repo" && env -u PI_LANE_PROVIDER -u PI_LANE_MODEL -u DEEP
 [ "$_r12e_out" = "rc=0 PKEY=<unset>" ] && grep -qF 'KEY=sk-r12-canary' "$_r12/e.pi"
 ck "R12e child pi receives DEEPSEEK_API_KEY from ENV_FILE without leaking to parent" $?
 
-# R12f: dual HOME/keys.env (model-only) + HOME/pi-keys.env (provider-only) clears bare model (no half-pin) and pi-keys wins
+# R12f: dual HOME/keys.env (model-only) + HOME/pi-keys.env (provider-only) clears bare model (no half-pin)
 printf 'export PI_LANE_MODEL=deepseek-reasoner\nexport DEEPSEEK_API_KEY=sk-from-keys\n' > "$_r12/dual-home/keys.env"
 printf 'export PI_LANE_PROVIDER=codex\nexport DEEPSEEK_API_KEY=sk-from-pikeys\n' > "$_r12/dual-home/pi-keys.env"
 _r12f_log="$_r12/O/logs/r12f.log"; : > "$_r12f_log"
@@ -7107,9 +7107,23 @@ _r12i_out="$(cd "$_r12/repo" && env -u PI_LANE_MODEL -u CELL_HOME \
   O="$_r12/O" KIND=reviewer LANE_PREFLIGHT=0 LANE_REGISTRY=0 MAX_LOAD=999999 MEM_MIN_AVAIL_MB=1 \
   DISK_MIN_FREE_MB=1 DISK_LANE_TREE_MB=0 DISK_LANE_SELF_MB=0 DISK_LANE_RESERVE_MB=0 \
   bash -c '. "$1"; load1() { printf 0; }; run_agent 30 "$2" "$3" "r12i"; printf "rc=%s" "$?"' \
-  _ "$GATE" "$_r12i_log" "$_r44_rev" 2>/dev/null)"
-[ "$_r12i_out" = "rc=0" ] && grep -qF 'KEY=<unset>' "$_r12/i.pi"
+  _ "$GATE" "$_r12i_log" "$_r44_rev" 2>"$_r12/i.err")"
+[ "$_r12i_out" = "rc=0" ] && grep -qF 'KEY=<unset>' "$_r12/i.pi" && ! grep -qi 'bad substitution' "$_r12/i.err" "$_r12i_log"
 ck "R12i digit-leading provider name 9router does not trigger bad substitution" $?
+
+# R12j: trailing-slash HOME equals CELL_HOME, and HOME/pi-keys.env overrides HOME/keys.env for injected child key
+mkdir -p "$_r12/slash"
+printf 'export PI_LANE_PROVIDER=deepseek\nexport DEEPSEEK_API_KEY=sk-slash-keys\n' > "$_r12/slash/keys.env"
+printf 'export DEEPSEEK_API_KEY=sk-slash-pikeys\n' > "$_r12/slash/pi-keys.env"
+_r12j_log="$_r12/O/logs/r12j.log"; : > "$_r12j_log"
+_r12j_out="$(cd "$_r12/repo" && env -u ENV_FILE -u PI_LANE_PROVIDER -u PI_LANE_MODEL -u DEEPSEEK_API_KEY \
+  HOME="$_r12/slash/" CELL_HOME="$_r12/slash" PATH="$_r12/bin:$PATH" R12_PI_OUT="$_r12/j.pi" \
+  O="$_r12/O" KIND=reviewer LANE_PREFLIGHT=0 LANE_REGISTRY=0 MAX_LOAD=999999 MEM_MIN_AVAIL_MB=1 \
+  DISK_MIN_FREE_MB=1 DISK_LANE_TREE_MB=0 DISK_LANE_SELF_MB=0 DISK_LANE_RESERVE_MB=0 \
+  bash -c '. "$1"; load1() { printf 0; }; run_agent 30 "$2" "$3" "r12j"; printf "rc=%s" "$?"' \
+  _ "$GATE" "$_r12j_log" "$_r44_rev" 2>/dev/null)"
+[ "$_r12j_out" = "rc=0" ] && grep -qF 'KEY=sk-slash-pikeys' "$_r12/j.pi"
+ck "R12j trailing-slash HOME equals CELL_HOME and pi-keys.env overrides keys.env for child key" $?
 
 echo
 echo "================ RESULT: $PASS passed, $FAIL failed ================"
