@@ -4325,16 +4325,15 @@ _sg_resolve_lane_env_pair() {
     ) 2>/dev/null || true )"
     _pv="$(printf '%s\n' "$_pair" | sed -n '1s/^P=//p' | tr -d '\r')"
     _mv="$(printf '%s\n' "$_pair" | sed -n '2s/^M=//p' | tr -d '\r')"
-    case "$_pv" in
-      ''|*[[:space:]]*) : ;;
-      *)
-        if [ "$_pv" != "$_sg_fp" ] && [ -z "$_mv" ]; then
-          _sg_fm=""
-        fi
-        _sg_fp="$_pv"
-        ;;
-    esac
-    case "$_mv" in ''|*[[:space:]]*) : ;; *) _sg_fm="$_mv" ;; esac
+    case "$_pv" in ''|*[[:space:]]*) _pv="" ;; esac
+    case "$_mv" in ''|*[[:space:]]*) _mv="" ;; esac
+    if [ -n "$_pv" ]; then
+      if [ "$_pv" != "$_sg_fp" ]; then
+        _sg_fm=""
+      fi
+      _sg_fp="$_pv"
+    fi
+    [ -n "$_mv" ] && _sg_fm="$_mv"
   done <<EOF
 $(_sg_lane_env_files)
 EOF
@@ -4801,22 +4800,22 @@ run_agent() { # run_agent <seconds> <logfile> <promptfile> [label]
   # `lane_registry_begin`'s neighbouring comment. `lane-exec.sh` and `merge-one.sh` emit theirs at their
   # own launch points, where nothing after them can refuse.
   local lane_provider="${PI_LANE_PROVIDER:-}" lane_model="${PI_LANE_MODEL:-}"
-  if [ -z "$lane_provider" ] || [ -z "$lane_model" ]; then
+  if [ -z "$lane_model" ]; then
     local _sg_fp="" _sg_fm="" _sg_fp_eff=""
     _sg_resolve_lane_env_pair
     if [ -z "$lane_provider" ]; then
       lane_provider="${_sg_fp:-deepseek}"
     fi
-    if [ -z "$lane_model" ]; then
-      _sg_fp_eff="${_sg_fp:-deepseek}"
-      if [ -n "$_sg_fm" ] && [ "$_sg_fp_eff" = "$lane_provider" ]; then
-        lane_model="$_sg_fm"
-      elif [ "$lane_provider" = "codex" ]; then
-        lane_model="gpt-6.2-sol"
-      else
-        lane_model="deepseek-flash"
-      fi
+    _sg_fp_eff="${_sg_fp:-deepseek}"
+    if [ -n "$_sg_fm" ] && [ "$_sg_fp_eff" = "$lane_provider" ]; then
+      lane_model="$_sg_fm"
+    elif [ "$lane_provider" = "codex" ]; then
+      lane_model="gpt-6.2-sol"
+    else
+      lane_model="deepseek-flash"
     fi
+  elif [ -z "$lane_provider" ]; then
+    lane_provider="deepseek"
   fi
   # ⛔ THE AGENT GETS ITS OWN PROCESS GROUP AND NONE OF ITS CHILDREN OUTLIVE THE TURN (#2163).
   # A `pi` that has finished its turn can leave tool children behind, and a wrapper that merely

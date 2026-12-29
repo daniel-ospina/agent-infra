@@ -7125,6 +7125,33 @@ _r12j_out="$(cd "$_r12/repo" && env -u ENV_FILE -u PI_LANE_PROVIDER -u PI_LANE_M
 [ "$_r12j_out" = "rc=0" ] && grep -qF 'KEY=sk-slash-pikeys' "$_r12/j.pi"
 ck "R12j trailing-slash HOME equals CELL_HOME and pi-keys.env overrides keys.env for child key" $?
 
+# R12k: ambient PI_LANE_MODEL with unset PI_LANE_PROVIDER does not pull codex from ENV_FILE (no half-pin)
+printf 'export PI_LANE_PROVIDER=codex\n' > "$_r12/k-codex.env"
+_r12k_log="$_r12/O/logs/r12k.log"; : > "$_r12k_log"
+_r12k_out="$(cd "$_r12/repo" && env -u PI_LANE_PROVIDER -u CELL_HOME \
+  HOME="$_r12/empty-home" PI_LANE_MODEL=deepseek-flash DEEPSEEK_API_KEY=sk-r12k-ambient ENV_FILE="$_r12/k-codex.env" \
+  PATH="$_r12/bin:$PATH" R12_PI_OUT="$_r12/k.pi" \
+  O="$_r12/O" KIND=reviewer LANE_PREFLIGHT=0 LANE_REGISTRY=0 MAX_LOAD=999999 MEM_MIN_AVAIL_MB=1 \
+  DISK_MIN_FREE_MB=1 DISK_LANE_TREE_MB=0 DISK_LANE_SELF_MB=0 DISK_LANE_RESERVE_MB=0 \
+  bash -c '. "$1"; load1() { printf 0; }; run_agent 30 "$2" "$3" "r12k"; printf "rc=%s" "$?"' \
+  _ "$GATE" "$_r12k_log" "$_r44_rev" 2>/dev/null)"
+[ "$_r12k_out" = "rc=0" ] && grep -qF 'provider=deepseek model=deepseek-flash' "$_r12k_log"
+ck "R12k ambient PI_LANE_MODEL does not pair with env-file PI_LANE_PROVIDER=codex" $?
+
+# R12l: provider switch in file2 with whitespace-containing PI_LANE_MODEL clears file1 model
+mkdir -p "$_r12/ws-switch"
+printf 'export PI_LANE_PROVIDER=deepseek\nexport PI_LANE_MODEL=deepseek-reasoner\n' > "$_r12/ws-switch/keys.env"
+printf 'export PI_LANE_PROVIDER=codex\nexport PI_LANE_MODEL="bad model"\n' > "$_r12/ws-switch/pi-keys.env"
+_r12l_log="$_r12/O/logs/r12l.log"; : > "$_r12l_log"
+_r12l_out="$(cd "$_r12/repo" && env -u ENV_FILE -u PI_LANE_PROVIDER -u PI_LANE_MODEL -u CELL_HOME \
+  HOME="$_r12/ws-switch" CODEX_BIN="$_r12/bin/codex" R12_ARGV="$_r12/l.argv" \
+  O="$_r12/O" KIND=reviewer LANE_PREFLIGHT=0 LANE_REGISTRY=0 MAX_LOAD=999999 MEM_MIN_AVAIL_MB=1 \
+  DISK_MIN_FREE_MB=1 DISK_LANE_TREE_MB=0 DISK_LANE_SELF_MB=0 DISK_LANE_RESERVE_MB=0 \
+  bash -c '. "$1"; load1() { printf 0; }; run_agent 30 "$2" "$3" "r12l"; printf "rc=%s" "$?"' \
+  _ "$GATE" "$_r12l_log" "$_r44_rev" 2>/dev/null)"
+[ "$_r12l_out" = "rc=0" ] && grep -qF 'provider=codex model=gpt-6.2-sol' "$_r12l_log"
+ck "R12l provider switch with whitespace PI_LANE_MODEL clears prior model" $?
+
 echo
 echo "================ RESULT: $PASS passed, $FAIL failed ================"
 [ "$FAIL" -eq 0 ]
