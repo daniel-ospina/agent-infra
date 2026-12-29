@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/prd-daniel-ospina-tortoise-17746.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/16385-decision-record"
+    },
+    {
+      "kind": "sha",
+      "value": "58f2e1cb53ff6bda15fefb1c40dfd0a59b626dd3"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/fix-16385-decision-record"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 57,
+  "ended_at": 1798537114,
+  "exit_code": 0,
+  "heartbeat_at": 1798537114,
+  "host": "pi-cell-2",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "pi-cell-2.kprfix-prd-daniel-ospina-tortoise-17746-1798537057-p1259011-f44bfb6d",
+  "lease_until": 1798573714,
+  "pid": 1259011,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1798537057,
+  "state": "DONE",
+  "tag": "prd-daniel-ospina-tortoise-17746",
+  "worktree": "/home/cmux/tortoise/.worktrees/fix-16385-decision-record"
+}
