@@ -906,5 +906,47 @@ A39C_OUT="$(cd "$A39" && env -u CODEX_API_KEY CELL_HOME="$A39" HOME="$A39" \
 [ "$A39C_RC" -eq 2 ] && ok "A39g missing codex refuses rc=2" || bad "A39g expected 2, got $A39C_RC: $A39C_OUT"
 assert_has "A39h missing codex emits why=codex-missing" "why=codex-missing" "$A39C_OUT"
 
+# A40 — $HOME/pi-keys.env fallback (credential + standalone PI_LANE_*) and ENV_FILE=/dev/null isolation
+A40="$WORK/a40-pikeys"; mkdir -p "$A40/home" "$A40/bin"
+cat > "$A40/bin/pi" <<'FPI40'
+#!/usr/bin/env bash
+if [ "${1:-}" = "--version" ]; then echo "1.2.0"; exit 0; fi
+[ -n "${VENICE_API_KEY:-}" ] && echo "PF_OK_4f2c" && exit 0
+echo "missing VENICE_API_KEY" >&2; exit 1
+FPI40
+chmod +x "$A40/bin/pi"
+cat > "$A40/bin/codex" <<'FCX40'
+#!/usr/bin/env bash
+if [ "${1:-}" = "--version" ]; then echo "codex-cli 0.180.0"; exit 0; fi
+if [ "${1:-}" = "login" ] && [ "${2:-}" = "status" ]; then exit 0; fi
+if [ "${1:-}" = "exec" ]; then echo "PF_OK_4f2c"; exit 0; fi
+exit 1
+FCX40
+chmod +x "$A40/bin/codex"
+mk_repo "$A40/repo" 0 || bad "A40 fixture: could not build a git repo"
+printf 'export VENICE_API_KEY=sk-venice-a40\n' > "$A40/home/pi-keys.env"
+chmod 600 "$A40/home/pi-keys.env"
+
+A40A_OUT="$(cd "$A40" && env -u VENICE_API_KEY -u ENV_FILE -u CELL_HOME -u LANE_PREFLIGHT_KEYS \
+  -u PI_LANE_PROVIDER -u PI_LANE_MODEL HOME="$A40/home" PATH="$A40/bin:/usr/bin:/bin" \
+  bash "$TARGET" --provider venice --repo "$A40/repo" --bound 10 --attempts 1 2>/dev/null)"; A40A_RC=$?
+[ "$A40A_RC" -eq 0 ] && ok "A40a reads non-codex credential from \$HOME/pi-keys.env without --keys" || bad "A40a expected 0, got $A40A_RC: $A40A_OUT"
+assert_has "A40b emits key=.../pi-keys.env" "pi-keys.env" "$A40A_OUT"
+
+printf 'export PI_LANE_PROVIDER=codex\nexport PI_LANE_MODEL=gpt-6.2-sol\n' >> "$A40/home/pi-keys.env"
+A40B_OUT="$(cd "$A40" && env -u CODEX_API_KEY -u ENV_FILE -u CELL_HOME -u LANE_PREFLIGHT_KEYS \
+  -u PI_LANE_PROVIDER -u PI_LANE_MODEL HOME="$A40/home" CODEX_BIN="$A40/bin/codex" \
+  PATH="$A40/bin:/usr/bin:/bin" \
+  bash "$TARGET" --repo "$A40/repo" --bound 10 --attempts 1 2>/dev/null)"; A40B_RC=$?
+[ "$A40B_RC" -eq 0 ] && ok "A40c standalone preflight resolves PI_LANE_PROVIDER/MODEL from \$HOME/pi-keys.env" || bad "A40c expected 0, got $A40B_RC: $A40B_OUT"
+assert_has "A40d resolves codex/gpt-6.2-sol" "model=codex/gpt-6.2-sol" "$A40B_OUT"
+
+A40C_OUT="$(cd "$A40" && env -u VENICE_API_KEY -u CELL_HOME -u LANE_PREFLIGHT_KEYS \
+  -u PI_LANE_PROVIDER -u PI_LANE_MODEL ENV_FILE=/dev/null HOME="$A40/home" \
+  PATH="$A40/bin:/usr/bin:/bin" \
+  bash "$TARGET" --provider venice --repo "$A40/repo" --bound 10 --attempts 1 2>/dev/null)"; A40C_RC=$?
+[ "$A40C_RC" -eq 2 ] && ok "A40e ENV_FILE=/dev/null blocks \$HOME/pi-keys.env leakage" || bad "A40e expected 2, got $A40C_RC: $A40C_OUT"
+assert_has "A40f emits why=keys-unreadable under ENV_FILE=/dev/null" "why=keys-unreadable" "$A40C_OUT"
+
 printf '\ncell-lane-preflight: %d passed, %d failed\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]

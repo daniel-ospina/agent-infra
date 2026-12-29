@@ -171,6 +171,23 @@ else
   bad "(A14) lane.sh not found beside this test"
 fi
 
+echo "── A15: \$HOME/pi-keys.env fallback when ENV_FILE unset and \$HOME/keys.env absent ──"
+mkdir -p "$T/home_pi" "$T/home_both"
+printf 'LANE_CANARY_A=from-pi-keys\n' > "$T/home_pi/pi-keys.env"
+out_pi="$(env -i PATH=/usr/bin:/bin HOME="$T/home_pi" bash -c \
+  'LANE_ENV_LABEL=t . "$1" >/dev/null 2>&1; bash -c "printf %s \"\${LANE_CANARY_A-<unset>}\""' _ "$LIB")"
+eq "$out_pi" "from-pi-keys" "(A15a) falls back to \$HOME/pi-keys.env when keys.env is absent"
+
+printf 'LANE_CANARY_A=from-keys\n' > "$T/home_both/keys.env"
+printf 'LANE_CANARY_A=from-pi-keys\n' > "$T/home_both/pi-keys.env"
+out_both="$(env -i PATH=/usr/bin:/bin HOME="$T/home_both" bash -c \
+  'LANE_ENV_LABEL=t . "$1" >/dev/null 2>&1; bash -c "printf %s \"\${LANE_CANARY_A-<unset>}\""' _ "$LIB")"
+eq "$out_both" "from-keys" "(A15b) \$HOME/keys.env wins over \$HOME/pi-keys.env when both exist"
+
+out_ev="$(env -i PATH=/usr/bin:/bin HOME="$T/home_both" ENV_FILE="$T/explicit.env" bash -c \
+  'LANE_ENV_LABEL=t . "$1" >/dev/null 2>&1; bash -c "printf %s \"\${LANE_CANARY_A-<unset>}\""' _ "$LIB")"
+eq "$out_ev" "from-envfile" "(A15c) ENV_FILE still wins over both \$HOME/keys.env and \$HOME/pi-keys.env"
+
 echo "───────────────────────────────────────────────────────────────────"
 if [ "$fail" -eq 0 ]; then echo "✅ lane-env suite: all $pass assertions passed"; else echo "❌ lane-env suite: $fail failure(s), $pass passed"; fi
 exit $([ "$fail" -eq 0 ] && echo 0 || echo 1)

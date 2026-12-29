@@ -69,7 +69,15 @@
 # the measurements for all four directions, and this paragraph is the record that the exception is
 # deliberate — the same obligation the dispatch-owned set above states for itself.
 
-_lane_env_file="${ENV_FILE:-${HOME:-/nonexistent}/keys.env}"
+if [ -n "${ENV_FILE:-}" ]; then
+  _lane_env_file="$ENV_FILE"
+elif [ -f "${HOME:-/nonexistent}/keys.env" ] && [ -r "${HOME:-/nonexistent}/keys.env" ]; then
+  _lane_env_file="${HOME}/keys.env"
+elif [ -f "${HOME:-/nonexistent}/pi-keys.env" ] && [ -r "${HOME:-/nonexistent}/pi-keys.env" ]; then
+  _lane_env_file="${HOME}/pi-keys.env"
+else
+  _lane_env_file="${HOME:-/nonexistent}/keys.env"
+fi
 _lane_env_log="${LANE_ENV_LOG:-}"
 _lane_env_label="${LANE_ENV_LABEL:-lane}"
 
