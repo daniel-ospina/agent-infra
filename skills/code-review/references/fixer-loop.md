@@ -16,10 +16,11 @@ A cycle clears the gate **only** when a fresh reviewer pass on the latest commit
 
 ## Step 6.5 — Serialize surviving issues
 
-The confidence filter in Step 6 holds surviving issues as structured objects in Claude's context. Before entering the loop, serialize them to `SURVIVING_ISSUES_JSON` — a JSON array of `{severity, location, description, suggestion}` objects:
+Serialize every Step 6 finding without dropping `origin`, `file` or `outcome`. If attribution
+is missing, return to the reviewer for the evidence before dispatching a repair.
 
-```
-SURVIVING_ISSUES_JSON = '[{"severity":"P1","location":"...","description":"...","suggestion":"..."}]'
+```bash
+SURVIVING_ISSUES_JSON='[{"severity":"P1","origin":"diff","file":"skills/code-review/SKILL.md","outcome":"A pending fix can be reported clean","location":"skills/code-review/SKILL.md:42","description":"The verdict ignores pending fixes","suggestion":"Require a fresh verdict"}]'
 ```
 
 ## Pre-loop setup
@@ -188,6 +189,8 @@ ISSUE_NUMBER_SAFE=${ISSUE_NUMBER:-$PR_NUMBER}
 ```bash
 FIXER_ISSUES_BEFORE=$(echo "$SURVIVING_ISSUES_JSON" | python3 -c "import sys,json; print(len(json.load(sys.stdin)))")
 CYCLE=0
+CHECKPOINTS_JSON='[]'
+unset DIAGNOSIS_CYCLE DIAGNOSIS_CAUSE DIAGNOSIS_ACTION DIAGNOSIS_REASON
 FILES_CHANGED_PER_CYCLE_JSON='[]'
 ISSUES_PER_CYCLE_JSON='[]'
 # #1537 — the count that DRIVES the loop is the blocking one. Both are recorded: a
@@ -221,20 +224,15 @@ EXIT_REASON=""
 
 ## L0 — Disposition the Step 6 findings BEFORE the loop (#1537)
 
-The loop is only entered when at least one issue survived Step 6, but "survived" is not "blocks".
-Disposition them **first**, for two reasons found in review:
-
-1. a `low` change's `—` row budgets **no loop at all**. Without this step it would break at L1 with
-   `no-loop-budget` having never classified its findings — so a `low` round whose only findings were
-   non-blocking would be reported as an un-reviewed exit and its `clean` record refused;
-2. at every class, entering a loop for findings that cannot block is the treadmill #1537 exists to
-   stop — the first round is already spent (Step 4 ran).
+Classify before spending a repair cycle. Step 4 already supplied a fresh review.
+Follow-ups alone land here. Low requires a concrete blocker even on the first repair.
 
 ```bash
 if [ "$SKIP_LOOP" != "true" ]; then
   DISPOSITION=$(disposition_json "$SURVIVING_ISSUES_JSON" "$ALLOWLIST_JSON")
   BLOCKING_ISSUES_JSON=$(python3 -c "import json,sys; print(json.dumps(json.loads(sys.argv[1])['blocking']))" "$DISPOSITION")
   FOLLOW_UPS_JSON=$(python3 -c "import json,sys; print(json.dumps(json.loads(sys.argv[1])['follow_ups']))" "$DISPOSITION")
+  ACTIONABLE=$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["actionable"])' "$DISPOSITION" | tr '[:upper:]' '[:lower:]')
   SURVIVING_ISSUES_JSON="$BLOCKING_ISSUES_JSON"
   if [ "$BLOCKING_ISSUES_JSON" = "[]" ]; then
     # Nothing blocks. The round already happened (Step 4), so this IS a landing: no loop ran, and
@@ -246,32 +244,27 @@ if [ "$SKIP_LOOP" != "true" ]; then
 fi
 ```
 
-⛔ **`RISK_CLASS=low` never enters the loop with a blocker** (SKILL.md: the `—` row is one reviewer
-pass and no re-review). If its single round reports a blocking finding, L0 leaves the loop armed and
-L1's zero-cycle budget exits `no-loop-budget` — which `record-review.sh` vetoes as evidence, correctly:
-that finding was never re-reviewed and must be fixed or escalated to a human.
-
 ## Loop (skip entirely if SKIP_LOOP=true)
 
 ### L1 — Exit conditions
 ```bash
 CYCLE=$((CYCLE + 1))
-LOOP_CYCLES=$((LOOP_CYCLES + 1))
-# The class's cap was resolved in the pre-loop setup (`CLASS_BOUND`), which `proportional-gates`
-# §Review Cycles owns; `review-scale.ts::cycleCapForClass` is its executable twin.
-# 2 = the adversarial-domain bound (#838, SKILL.md "Adversarial domain — declared threat
-# surface"), set ADVERSARIAL_BOUND=1 from the scoping declaration. It can only TIGHTEN the
-# class's cap, never widen it.
+# Initial checkpoints from proportional-gates. Declared threats require earlier proof.
 # adversarial-bound: cap=2
 BOUND=$CLASS_BOUND
 if [ "${ADVERSARIAL_BOUND:-0}" = "1" ] && [ "$BOUND" -gt 2 ]; then BOUND=2; fi
-if [ $CYCLE -gt $BOUND ] && ! {
-  [[ "$BOUND" = 10 && "$RISK_CLASS" = high && "${ADVERSARIAL_BOUND:-0}" = 0 &&
-     "${RESEARCH_CYCLE:-}" = "$((CYCLE - 1))" && "${ACTIONABLE:-}" = true &&
-     "${CYCLE_FILE_COUNT:-}" =~ ^[1-9][0-9]*$ &&
-     "${RESEARCH_SOURCE:-}" =~ [^[:space:]] && "${RESEARCH_DIRECTION:-}" =~ [^[:space:]] &&
-     "${PROGRESS_EVIDENCE:-}" =~ [^[:space:]] ]]
-}; then
+if [ "${ACTIONABLE:-}" != true ] || { [ $CYCLE -gt $BOUND ] && ! {
+  [[ "$RISK_CLASS" =~ ^(low|low-medium|medium-high|high)$ &&
+     ( "$CYCLE" = 1 ||
+       ( "${RESEARCH_CYCLE:-}" = "$((CYCLE - 1))" && "${CYCLE_FILE_COUNT:-}" =~ ^[1-9][0-9]*$ &&
+         "${RESEARCH_SOURCE:-}" =~ [^[:space:]] && "${RESEARCH_DIRECTION:-}" =~ [^[:space:]] &&
+         "${PROGRESS_EVIDENCE:-}" =~ [^[:space:]] ) ) &&
+     ( $CYCLE -le 10 ||
+       ( "${DIAGNOSIS_CYCLE:-}" = "$((CYCLE - 1))" &&
+         "${DIAGNOSIS_CAUSE:-}" =~ [^[:space:]] && "${DIAGNOSIS_REASON:-}" =~ [^[:space:]] &&
+         ( "${DIAGNOSIS_ACTION:-}" = continue || "${DIAGNOSIS_ACTION:-}" = change-direction ) ) ) ]]
+}; }; then
+  CYCLE=$LOOP_CYCLES
   if [ "$BOUND" -eq 0 ]; then EXIT_REASON="no-loop-budget"
   elif [ "${ADVERSARIAL_BOUND:-0}" = "1" ] && [ "$BOUND" -eq 2 ]; then EXIT_REASON="adversarial-capped"
   elif [ "$BOUND" -eq 10 ]; then EXIT_REASON="cycle-cap"
@@ -293,20 +286,22 @@ if ! [[ "${RESEARCH_SOURCE:-}" =~ [^[:space:]] && "${RESEARCH_DIRECTION:-}" =~ [
   EXIT_REASON="tool-unavailable"; break
 fi
 RESEARCH_CYCLE=$CYCLE
+LOOP_CYCLES=$CYCLE
 BEFORE_FIX=$(git -C "$WORKTREE_PATH" rev-parse HEAD) || { EXIT_REASON="git-error"; break; }
 ```
 
 ### L2 — Build FIXER_PLAN_TEXT (via `os.environ` — avoids triple-quote injection from issue content)
 ```bash
-export RESEARCH_DIRECTION
+export RESEARCH_SOURCE RESEARCH_DIRECTION DIAGNOSIS_ACTION DIAGNOSIS_REASON
 export __SURVIVING_JSON="$SURVIVING_ISSUES_JSON"
 export __ALLOWLIST_JSON="$ALLOWLIST_JSON"
-FIXER_PLAN_TEXT=$(python3 -c "
+FIXER_PLAN_TEXT=$(PR_NUMBER="$PR_NUMBER" python3 - <<'PY_PLAN'
 import os, json
 issues = json.loads(os.environ['__SURVIVING_JSON'])
 allowlist = json.loads(os.environ['__ALLOWLIST_JSON'])
-lines = ['Fix the following code-review issues in PR #$PR_NUMBER:', '',
-         os.environ['RESEARCH_DIRECTION'], '',
+lines = ['Fix the following code-review issues in PR #' + os.environ['PR_NUMBER'] + ':', '',
+         os.environ.get('DIAGNOSIS_ACTION', ''), os.environ.get('DIAGNOSIS_REASON', ''),
+         os.environ['RESEARCH_SOURCE'], os.environ['RESEARCH_DIRECTION'], '',
          'VERIFY FIRST — a finding is a CLAIM, not a fact. For EACH issue, open',
          'the primary source it CITES (line range, file, gh output, commit) and',
          'confirm the source says what the finding says. If it does NOT hold: do',
@@ -318,16 +313,21 @@ lines = ['Fix the following code-review issues in PR #$PR_NUMBER:', '',
          'if it re-flags the issue the loop stops after 2 no-change cycles.',
          'Never apply a finding you have just verified as false.', '']
 for i in issues:
-    # #1537 -- carry the disposition with the finding: `outcome` is WHY it blocks, and the
-    # fixer must know that to make a minimal fix rather than a rewrite.
-    lines += [f\"[{i.get('severity','')}] {i.get('location','')}\",
-              f\"Blocks because: {i.get('outcome','') or 'undeclared (treated as blocking)'}\",
-              f\"Problem: {i.get('description','')}\",
-              f\"Fix: {i.get('suggestion','')}\", '']
+    lines += [f"[{i.get('severity','')}] {i.get('location','')}",
+              f"Blocks because: {i.get('outcome','') or 'undeclared (treated as blocking)'}",
+              f"Problem: {i.get('description','')}",
+              f"Fix: {i.get('suggestion','')}", '']
 lines.append('Files in scope: ' + str(allowlist))
 print('\n'.join(lines))
-")
+PY_PLAN
+) || { EXIT_REASON="tool-unavailable"; break; }
 unset __SURVIVING_JSON __ALLOWLIST_JSON
+```
+
+Apply the recorded direction to the new research and fixer plan. Clear it before the next scan.
+
+```bash
+unset DIAGNOSIS_CYCLE DIAGNOSIS_CAUSE DIAGNOSIS_ACTION DIAGNOSIS_REASON
 ```
 
 ### L3 — Call `mcp__ai-workflow-tools__implementation_agent`
@@ -423,30 +423,42 @@ else:
 if [ "$ZERO_PROGRESS" = "true" ]; then DETECTOR_FIRED="zero-progress"; STALL_RECURRENCE=None; EXIT_REASON="zero-progress"; break; fi
 ```
 
-Call `mcp__ai-workflow-tools__code_review_pattern_scan` with `gh pr diff $PR_NUMBER`. Store result as `PATTERN_SCAN_RAW`. Parse via `os.environ`:
+Call `mcp__ai-workflow-tools__code_review_pattern_scan` with `gh pr diff $PR_NUMBER`. Store result as `PATTERN_SCAN_RAW`. Use a fresh result from this head only. Require
+`NO ISSUES FOUND` alone or one or more Step 4 `ISSUE:` blocks with single-line fields,
+including origin, file and outcome. Flat blocks must start with severity. An unavailable
+or malformed scan leaves the previous blockers in place. Recover the scan before resuming.
 
 ```bash
-export __SCAN_RAW="$PATTERN_SCAN_RAW"
-CURRENT_ISSUES_JSON=$(python3 -c "
+CURRENT_ISSUES_JSON=$(PATTERN_SCAN_RAW="${PATTERN_SCAN_RAW:-}" python3 - <<'PY_SCAN'
 import os, json, re
-text = os.environ.get('__SCAN_RAW', '')
+text = os.environ["PATTERN_SCAN_RAW"].strip()
+if text == "NO ISSUES FOUND":
+    print("[]")
+    raise SystemExit
+if text.startswith("ISSUE:"):
+    blocks = re.split(r"(?m)^[ \t]*ISSUE:[ \t]*\r?$", text)
+    if blocks.pop(0).strip() or not blocks:
+        raise SystemExit(1)
+elif text.startswith("severity:"):
+    blocks = re.split(r"\n(?=[ \t]*severity:)", text)
+else:
+    raise SystemExit(1)
 issues = []
-for block in re.split(r'\n(?=severity:)', text.strip()):
-    m = {}
-    # #1537 -- `origin`/`file`/`outcome` are the disposition fields (SKILL.md
-    # §"Finding disposition"). They are parsed HERE because this tuple is the only producer
-    # of CURRENT_ISSUES_JSON; without them every re-review finding is `malformed-blocking`
-    # and the loop can never get shorter (found in review round 2, where this tuple was the
-    # one place the fields were dropped).
-    for field in ('severity', 'origin', 'file', 'outcome', 'location', 'description', 'suggestion'):
-        match = re.search(rf'^{field}:\s*(.+?)$', block, re.MULTILINE)
-        if match:
-            m[field] = match.group(1).strip()
-    if 'location' in m and 'description' in m:
-        issues.append(m)
+for block in blocks:
+    issue = {}
+    for line in block.splitlines():
+        if not line.strip():
+            continue
+        key, sep, value = line.strip().partition(":")
+        if not sep or not re.fullmatch(r"[a-z_]+", key) or key in issue:
+            raise SystemExit(1)
+        issue[key] = value.strip()
+    if not all(issue.get(k) for k in ("severity", "origin", "file", "outcome", "location", "description")):
+        raise SystemExit(1)
+    issues.append(issue)
 print(json.dumps(issues))
-")
-unset __SCAN_RAW
+PY_SCAN
+) || { EXIT_REASON="tool-unavailable"; break; }
 ```
 
 ### L6.1 — Finding disposition: what BLOCKS, what is a FOLLOW-UP (#1537)
@@ -457,12 +469,10 @@ executable form is `disposition_json()` in the pre-loop setup above — ONE copy
 `extensions/loop-enforcer/review-scale.ts::dispositionOf`, whose agreement with the module is
 pinned by `review-scale.test.ts` (it EXECUTES the helper and compares verdicts, including the
 fail-closed arms: an absent `origin`/`outcome` and an unreadable changed-file set all stay
-BLOCKING). Both fields are optional on the wire, so the filter can only ever *shorten* the loop
-when a finding carries an explicit, checkable non-blocking declaration — a scanner that emits
-neither behaves exactly as before.
+BLOCKING). L6 requires the disposition fields before accepting the scan.
 
 ```bash
-DISPOSITION=$(disposition_json "$CURRENT_ISSUES_JSON" "$ALLOWLIST_JSON")
+DISPOSITION=$(disposition_json "$CURRENT_ISSUES_JSON" "$ALLOWLIST_JSON") || { EXIT_REASON="tool-unavailable"; break; }
 BLOCKING_ISSUES_JSON=$(python3 -c "import json,sys; print(json.dumps(json.loads(sys.argv[1])['blocking']))" "$DISPOSITION")
 FOLLOW_UPS_JSON=$(python3 -c "import json,sys; print(json.dumps(json.loads(sys.argv[1])['follow_ups']))" "$DISPOSITION")
 ```
@@ -470,7 +480,7 @@ FOLLOW_UPS_JSON=$(python3 -c "import json,sys; print(json.dumps(json.loads(sys.a
 **The gate clears on ZERO BLOCKING findings, not on zero findings.** When no blocking finding
 remains, the loop does **not** start another round: it records the follow-ups, and the agent files
 each one as an owned issue — naming its number in the PR comment — before the exit is honoured (`land`
-at the ceiling, SKILL.md §"The ceiling is the change's own"). A follow-up is *deferred*, never
+under SKILL.md §"Progress checkpoints"). A follow-up is *deferred*, never
 *dropped*: it is carried into the PR comment and `cycle-status.yaml` either way.
 
 If `BLOCKING_ISSUES_JSON` is an empty array → set **`LANDED=1`** first, then
@@ -612,6 +622,25 @@ fi
 SURVIVING_ISSUES_JSON="$BLOCKING_ISSUES_JSON"
 ```
 
+At cycle 10 and every subsequent cycle with remaining blockers, review the original
+objective, evidence from prior fixes, repeated failures and current primary sources.
+Set `DIAGNOSIS_CYCLE=$CYCLE`, `DIAGNOSIS_CAUSE`, `DIAGNOSIS_ACTION` (`continue`,
+`change-direction` or `stop`) and `DIAGNOSIS_REASON`. Explain the next concrete repair
+or why to stop. If the failures recur, choose a different approach or stop. Never
+extend a review to polish commentary. Preserve independent stops at L6.
+
+```bash
+export CYCLE RESEARCH_SOURCE RESEARCH_DIRECTION PROGRESS_EVIDENCE
+export DIAGNOSIS_CYCLE DIAGNOSIS_CAUSE DIAGNOSIS_ACTION DIAGNOSIS_REASON
+CHECKPOINTS_JSON=$(CHECKPOINTS_JSON="$CHECKPOINTS_JSON" python3 -c '
+import json, os
+history = json.loads(os.environ["CHECKPOINTS_JSON"])
+keys = "CYCLE RESEARCH_SOURCE RESEARCH_DIRECTION PROGRESS_EVIDENCE DIAGNOSIS_CYCLE DIAGNOSIS_CAUSE DIAGNOSIS_ACTION DIAGNOSIS_REASON"
+history.append({k.lower(): os.getenv(k) for k in keys.split()})
+print(json.dumps(history))
+') || { EXIT_REASON="tool-unavailable"; break; }
+```
+
 (Loop back to L1)
 
 ## Post-loop — cleanup and telemetry
@@ -648,24 +677,19 @@ Log dir: `operations/logs/` (NOT `operations/ai-workflow-tools/logs/`). The file
 **Cycle-status YAML**: Write on loop exit:
 
 ```bash
-python3 -c "
+FOLLOW_UPS_JSON="$FOLLOW_UPS_JSON" CHECKPOINTS_JSON="$CHECKPOINTS_JSON" python3 -c "
 import json, yaml, os
 from datetime import datetime, timezone
 status = {
   'exit_reason': '$EXIT_REASON',
   'cycles': ${CYCLE:-0},
   'issues_per_cycle': json.loads('$ISSUES_PER_CYCLE_JSON'),
-  # #1537 -- the counts the loop is actually judged on. A total-only record cannot
-  # distinguish converging-with-follow-ups from not-converging, and a bare `cycles: N`
-  # cannot show WHICH ceiling applied (the flat 10 made every exit look in-budget).
   'blocking_per_cycle': json.loads('$BLOCKING_PER_CYCLE_JSON'),
   'landed': '$LANDED' == '1',
   'loop_cycles': ${LOOP_CYCLES:-0},
-  'follow_ups': json.loads('$FOLLOW_UPS_JSON'),
+  'checkpoints': json.loads(os.environ['CHECKPOINTS_JSON']),
+  'follow_ups': json.loads(os.environ['FOLLOW_UPS_JSON']),
   'risk_class': '$RISK_CLASS',
-  # `BOUND` is assigned inside L1, which a pre-loop landing (L0) and an aborted allowlist never
-  # reach; `CLASS_BOUND` is the pre-loop resolution, so the record cannot fall back to a bare 10
-  # that contradicts the `risk_class` written beside it (found in review round 3).
   'cycle_cap': ${BOUND:-${CLASS_BOUND}},
   'files_changed_per_cycle': json.loads('$FILES_CHANGED_PER_CYCLE_JSON'),
   'pr_number': ${PR_NUMBER:-0},
@@ -694,17 +718,11 @@ with open('operations/logs/cycle-status.yaml', 'w') as f:
 - `EXIT_REASON == "zero-progress"`: `⚠️ Auto-fix made no changes for 2 consecutive cycles (zero-progress) — requires human review\n\n`
 - `EXIT_REASON == "convergence"` (**agent-judged** — the loop never sets this; the agent posts it after reading the remaining issue set): `⚠️ Auto-fix converged with issues unresolved — requires human review\n\n`
 - `EXIT_REASON == "honest-stuck"`: `⚠️ Auto-fix stuck (honest-stuck — issue count not shrinking for 3 cycles) — requires human review\n\n`
-- `EXIT_REASON == "cycle-cap"`: `⚠️ Auto-fix reached the 10-cycle safety cap — unresolved issues remain; escalate to a human\n\n`
-  (the **High** row's own ceiling; the tighter classes exit `proportional-capped` instead, so this
-  label keeps meaning exactly what `AGENTS.md` §Hard Cap quotes it for)
-- `EXIT_REASON == "adversarial-capped"`: `[ADVERSARIAL-BOUND] cycles=${CYCLE} threats=<K> covered=<K> residuals=<#N,…|none> — bounded by the declared threat surface (#838); residuals filed, not chased\n\n`
-- `EXIT_REASON == "tool-unavailable"` or `"push-failed"` or `"git-error"` or `"pr-closed"`: `⚠️ Auto-fix aborted (${EXIT_REASON}) — issues require human review\n\n`
+- For `cycle-cap`, `adversarial-capped`, `tool-unavailable`, `push-failed`, `git-error` or `pr-closed`: `⚠️ Auto-fix aborted (${EXIT_REASON}) — issues require human review`. Include blockers and missing evidence. For declared threats also report the actual coverage counts and residuals.
 - `EXIT_REASON == "proportional-capped"` — **two different events share this label, and they are distinguished by the blocking count**:
   - `LANDED == "1"` and `BLOCKING_ISSUES_JSON` is empty (**L0 or L6.1 landed it — a review round actually ran either way**): `[PROPORTIONAL] cycles=${LOOP_CYCLES} cap=${BOUND:-$CLASS_BOUND} blocking=0 follow-ups=<#N,…|none> — landed on the disposition rule (RISK_CLASS=${RISK_CLASS}); the follow-ups are filed, not chased (#1537)\n\n`. This is a **clean completion**: nothing blocking remains, and the follow-ups are named. Put the same `[PROPORTIONAL]` line in the PR body. `cycles=0` is the **pre-loop landing** (L0: Step 4's round already decided it and no loop cycle was spent) — it does not mean "nothing was reviewed".
-  - ⛔ **`LANDED != "1"` is NOT a landing, whatever `BLOCKING_ISSUES_JSON` says.** `LANDED` is set only by L6.1 after the scan; a loop that broke out at L1 (a `low` change's zero-cycle budget, or a ceiling reached with blockers from the previous cycle) never ran a scan, so `'[]'` there is the *initial* value, not a verdict. Keying the prefix on the blocking array alone minted a false PASS for exactly that case (found in review).
-  - `BLOCKING_ISSUES_JSON` is non-empty (**the ceiling BLOCKED it**): `⚠️ Auto-fix reached this change's proportional cycle ceiling (${CYCLE} of ${BOUND} cycles, RISK_CLASS=${RISK_CLASS}) — blocking issues remain; escalate to a human\n\n`. This is an **escalation exit**, never a completion, and it names each blocker. (A `low` change's single Step 4 pass is not a loop cycle, so it reads `1 of 0` — that IS the skip sentinel doing its job.)
-- `EXIT_REASON == "no-loop-budget"` (`low` class: its `—` row budgets no re-review loop, so the loop
-  never ran a scan): `[NO-LOOP-BUDGET] RISK_CLASS=low — the single Step 4 pass is the whole budget; its findings are in the review comment and were never re-reviewed (#1537)\n\n`. ⛔ This is **not** a landing: with no scan there is nothing to land on, and any blocking finding the single pass reported must be fixed or escalated to a human.
+  - Otherwise: `⚠️ Auto-fix aborted (proportional-capped) — issues require human review`. Name the unresolved blockers and missing evidence.
+- `EXIT_REASON == "no-loop-budget"`: `[NO-LOOP-BUDGET] RISK_CLASS=low — insufficient evidence to repair or continue`. Name the blockers. Never record clean.
 - `EXIT_REASON == "clean"`: no prefix (zero findings of any severity, and zero follow-ups)
 
 > **No ceiling is ever a landing permission.** `proportional-capped` lands only on `blocking=0`;

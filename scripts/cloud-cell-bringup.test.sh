@@ -174,6 +174,11 @@ cat > "$STUB/pi" <<'STUB'
 #!/bin/sh
 [ "$1" = "--version" ] && { echo "0.85.1"; exit 0; }
 [ -n "${PI_STUB_LOG:-}" ] && echo call >> "$PI_STUB_LOG"
+if [ "${CELL_RESEARCH_LAUNCH:-}" = 1 ]; then
+  inherited=false
+  [ -z "${PERPLEXITY_API_KEY:-}" ] || inherited=true
+  printf '[cell-research] inherited=%s web_search=true\n' "$inherited" >&2
+fi
 has_ne=0
 for a in "$@"; do [ "$a" = "--no-extensions" ] && has_ne=1; done
 if [ "${PI_STUB_MODE:-normal}" = broken ]; then
@@ -523,6 +528,14 @@ PI_STUB_LOG="$PI_CALLS" br ok normal --check
 case "$BR_OUT" in
   *"the extension layer answers a lane-shaped turn"*) ok "the layer-loaded turn is measured and reported (the detector is live on a healthy box)" ;;
   *) bad "a clean run never reports the layer-loaded turn — the layer detector is inert: $BR_OUT" ;;
+esac
+case "$BR_OUT" in
+  *"research MISSING_ENV"*) ok "non-interactive Pi reports missing Perplexity credential" ;;
+  *) bad "expected a missing-env finding from the Pi process" ;;
+esac
+case "$BR_OUT" in
+  *"research network: api.perplexity.ai reachable"*) ok "Perplexity reachability is measured independently" ;;
+  *) bad "expected an independent Perplexity network result" ;;
 esac
 # ... and it must be measured AFTER the layer is provisioned. The first `--check` on a cell installs
 # it, and a layer probe that ran before that install would measure an EMPTY extension set and certify

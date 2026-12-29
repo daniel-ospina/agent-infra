@@ -28,6 +28,7 @@ tortoise#10183). Stage 3 (`status`) reads or transitions durable receipts
 
 from __future__ import annotations
 
+import http.client
 import json
 import math
 import os
@@ -576,32 +577,36 @@ def language_marks(text: str) -> Tuple[Dict[str, Dict[str, Any]], Dict[str, Any]
                      "understandable": (un, un_findings)}
 
 
+_SHORT_LABEL = re.compile(r"^(?:option\s+)?([a-z0-9])(?:\s*[).:—–-]|$)", re.I)
+
+
 def _defined_option_labels(options: Any) -> set:
+    """Accept explicit labels only. An unlabelled position is not a definition."""
     labels = set()
-    if not isinstance(options, list):
-        return labels
-    for i, opt in enumerate(options):
-        label = ""
-        if isinstance(opt, dict):
-            for key in ("label", "id", "key", "name", "title"):
-                v = opt.get(key)
-                if isinstance(v, str) and v.strip():
-                    label = v.strip()
-                    break
-        elif isinstance(opt, str):
-            label = opt.strip()
-        if not label:
-            continue
-        m = re.match(r"^(?:option\s+)?([A-Za-z0-9])(?:\s*[\).:\-]|$)", label, re.I)
-        if m:
-            labels.add(m.group(1).upper())
-            continue
-        if len(label) <= 3 and re.fullmatch(r"[A-Za-z0-9]", label):
-            labels.add(label.upper())
-            continue
-        # An unlabelled list still gets natural A/B/C labels only when the option
-        # itself defines one — a bare position is not a definition.
+    for opt in options if isinstance(options, list) else []:
+        label, _, _ = _option_parts(opt)
+        match = _SHORT_LABEL.match(label)
+        if match:
+            labels.add(match[1].upper())
     return labels
+
+
+_CHOICE_LEAD = r"(?:(?:choose|pick|go\s+with|select|recommend|i\s+recommend|we\s+recommend)\s+)?"
+
+
+def _missing_choice(recommendation: str, defined: set) -> List[str]:
+    """Recognize a choice in the recommendation lead, not articles in ordinary prose."""
+    text = recommendation.strip()
+    match = re.match(r"^(?i:" + _CHOICE_LEAD + r")([A-Z0-9])\b", text)
+    if not match:
+        return []
+    tail = text[match.end():]
+    other = re.match(r"\s+(?:over|or|instead of|rather than)\s+([A-Z0-9])\b", tail)
+    if (not other and not match.start(1) and match[1] in ("A", "I")
+            and not re.match(r"^(?:$|\s*(?:[,.:—-]|(?:because|since|is|first|instead)\b))", tail)):
+        return []
+    refs = [match[1], other[1]] if other else [match[1]]
+    return ["Option " + ref for ref in refs if ref not in defined]
 
 
 def undefined_option_references(text: str, options: Any) -> List[str]:
@@ -2921,8 +2926,15 @@ class ReceiptStore:
                         "reason": "pending-local-retry",
                         "detail": "non-terminal retry %s pending locally" % rid}
         if remaining:
+            # A routing peer may close without ever owning a pin. Keep cleanup
+            # attached to the submitted receipt that actually acquired it.
+            routing_peer = any(
+                r.get("receipt_id") in remaining and _open_human_hold(r)
+                and not _is_submitted_human_gate_receipt(r)
+                for r in [*recs, *(entry["receipt"] for entry in retry_entries)])
             return {"allowed": False, "abstained": True, "kind": "peer-open",
-                    "reason": "non-terminal-peer", "remaining": remaining}
+                    "reason": "non-terminal-peer", "remaining": remaining,
+                    "routing_peer": routing_peer}
         return {"allowed": True, "abstained": False, "kind": "clear",
                 "reason": "last-open-confirmed", "remaining": []}
 
@@ -3296,14 +3308,19 @@ class T3ThreadClient:
         return None, "thread %s not found in project %s list" % (thread_id, proj)
 
 
+def _open_human_hold(rec: Dict[str, Any]) -> bool:
+    """Routing alone may pause dispatch and protect an existing pin."""
+    return rec.get("human_gate") is True and str(rec.get("state") or "OPEN").upper() == "OPEN"
+
+
 def _is_submitted_human_gate_receipt(rec: Dict[str, Any]) -> bool:
-    """A posted owner brief (Stage 2), not merely a Stage 1 routing flag."""
-    if str(rec.get("state") or "OPEN").upper() != "OPEN":
+    """Delivery requires Stage 2 evidence. Legacy receipts predate the marker."""
+    if not _open_human_hold(rec) or rec.get("stale") is True or rec.get("superseded_by"):
         return False
-    if rec.get("human_gate") is not True:
+    if "brief_submitted" in rec and rec["brief_submitted"] is not True:
         return False
-    return bool(rec.get("brief_submitted") is True or rec.get("brief_text")
-                or rec.get("brief") or rec.get("t3_thread_id"))
+    return bool((isinstance(rec.get("brief"), dict) and rec["brief"])
+                or (isinstance(rec.get("brief_text"), str) and rec["brief_text"].strip()))
 
 
 def open_human_gate_receipts(store: Optional[ReceiptStore] = None) -> List[Dict[str, Any]]:
@@ -3356,7 +3373,8 @@ def _is_unpin_pending_receipt(rec: Dict[str, Any]) -> bool:
         return True
     surf = rec.get("t3_surface")
     return (isinstance(surf, dict) and surf.get("pinned") is not False
-            and surf.get("action") not in ("unpin", "keep_pinned"))
+            and (surf.get("action") not in ("unpin", "keep_pinned")
+                 or (surf.get("action") == "keep_pinned" and surf.get("routing_peer") is True)))
 
 
 def _same_gate_scope(rec: Dict[str, Any], other: Dict[str, Any], thread_id: str) -> bool:
@@ -3479,7 +3497,12 @@ def reconcile_native_surface(receipt_id: str, *, thread_id: str, pinned: bool,
         if cur_state != "OPEN":
             return {"ok": False, "updated": False, "reason": "not-open"}
 
+        if not _is_submitted_human_gate_receipt(rec):
+            return {"ok": False, "updated": False, "reason": "not-submitted"}
+
         def _apply_pin(fresh: Dict[str, Any]) -> bool:
+            if not _is_submitted_human_gate_receipt(fresh):
+                return False
             fs = fresh.get("t3_surface") if isinstance(fresh.get("t3_surface"), dict) else {}
             fs.update({
                 "applicable": True, "action": "pin", "status": "verified",
@@ -3778,6 +3801,9 @@ def audit_open_human_gates(*, store: Optional[ReceiptStore] = None,
                 entry["error"] = "unpin retry failed: %s" % exc
             violations.append(entry)
             failed.append(tid)
+        if deferred and not failed and (rec.get("t3_surface") or {}).get("routing_peer"):
+            # Do not advertise a native unpin until the last-open guard allows it.
+            continue
         if failed or deferred:
             def _mark_pending(fresh: Dict[str, Any]) -> bool:
                 fresh["t3_unpin_pending"] = True
@@ -3912,6 +3938,17 @@ def _route_guarded(complexity: float) -> str:
     return "TORTOISE_FULL"
 
 
+def _revisit_fields(strategic: bool) -> Dict[str, Any]:
+    return {
+        "route": "TORTOISE_DECIDE_REVISIT",
+        "required_workflow": "TORTOISE_DECIDE_REVISIT",
+        "human_gate": bool(strategic),
+        "gate_type": "reopen" if strategic else None,
+        "reasons": ["revisit requires strategic re-weighting: escalate as a reopen" if strategic else
+                    "revisit a recorded decision via tortoise-decide (pull WHY, add new evidence, re-rank)"],
+    }
+
+
 def route_answers(answers: Optional[Dict[str, Dict[str, Any]]], *,
                   layer1_guarded: List[str],
                   question: str, context: str,
@@ -3943,6 +3980,10 @@ def route_answers(answers: Optional[Dict[str, Dict[str, Any]]], *,
                 "reasons": ["degraded classifier + mechanical guarded flags: mandatory human approval"],
                 "banner": DEGRADED_BANNER,
             }
+        if has_recorded_decision_conflict:
+            return dict(_revisit_fields(strategic_reweight), domain="routine_impl",
+                        domain_confidence=None, complexity=2.0, guarded_flags=[],
+                        opaque=bool(opaque_sig), opaque_signals=opaque_sig, banner=DEGRADED_BANNER)
         return {
             "route": "RESEARCH_SOTA",
             "domain": "routine_impl",
@@ -4001,14 +4042,9 @@ def route_answers(answers: Optional[Dict[str, Dict[str, Any]]], *,
         if has_recorded_decision_conflict:
             reasons.append("recorded-decision conflict noted; revisit the WHY in Tortoise inside the approval prep")
     elif has_recorded_decision_conflict:
-        human_gate = bool(strategic_reweight)
-        route = "TORTOISE_DECIDE_REVISIT"
-        required_workflow = "TORTOISE_DECIDE_REVISIT"
-        if human_gate:
-            gate_type = "reopen"
-            reasons.append("revisit requires strategic re-weighting: escalate as a reopen")
-        else:
-            reasons.append("revisit a recorded decision via tortoise-decide (pull WHY, add new evidence, re-rank)")
+        return dict(_revisit_fields(strategic_reweight), domain=domain, domain_confidence=domain_conf,
+                    complexity=complexity, guarded_flags=[], opaque=opaque,
+                    opaque_signals=mechanical_opacity_signals(question), banner=None)
     elif opaque:
         route = "RESEARCH_SOTA"
         required_workflow = "clarify-or-research-before-asking"
@@ -4080,6 +4116,7 @@ def triage(question: str, context_summary: str = "", touched_files: Optional[Lis
            changes_surface_membership: Optional[bool] = None, lane_id: str = "",
            *,
            repo: str = "", pr_number: Any = None, t3_thread_id: str = "",
+           prior_decision: Optional[dict] = None,
            strategic_reweight: bool = False,
            crosses_multiple_priorities: bool = False,
            low_tortoise_coverage: bool = False,
@@ -4121,7 +4158,7 @@ def triage(question: str, context_summary: str = "", touched_files: Optional[Lis
 
     # Layer 1 trivial / routine auto-dispatch fast path: deterministic, zero classifier cost,
     # only when no guarded flag fired.
-    if trivial_l1 or routine_l1:
+    if (trivial_l1 or routine_l1) and not conflict:
         decision = {
             "route": "AUTO_DO",
             "domain": "routine_impl",
@@ -4165,6 +4202,17 @@ def triage(question: str, context_summary: str = "", touched_files: Optional[Lis
             low_tortoise_coverage=low_tortoise_coverage,
         )
 
+    question_text = question + "\n" + context_summary
+    failure = _prior_decision_failure(prior_decision, required=conflict, fields=[question, context_summary],
+                                      subject=_topic_stems(question_text))
+    if failure:
+        hold = bool(decision["human_gate"] or strategic_reweight)
+        return dict(_ax_refusal([failure], human_gate_preserved=hold, classifier=classifier),
+                    route="HUMAN_APPROVAL" if hold else "RESEARCH_SOTA",
+                    human_gate=hold, guarded_flags=decision["guarded_flags"],
+                    complexity=decision["complexity"], opaque=decision["opaque"],
+                    classifier_errors=classifier.get("errors") or [])
+
     mech_answers, mech_findings = language_marks(
         "\n".join([question, context_summary] + touched_files))
     payload: Dict[str, Any] = {
@@ -4204,6 +4252,9 @@ def triage(question: str, context_summary: str = "", touched_files: Optional[Lis
         "t3_thread_id": str(t3_thread_id or ""),
         "receipt_id": None,
     }
+    if prior_decision is not None:
+        payload["prior_decision"] = prior_decision
+        payload["has_recorded_decision_conflict"] = conflict
     payload["pre_brief_requirements"] = (
         _pre_brief_requirements(decision, question=question, context_summary=context_summary)
         if (decision["human_gate"] or decision["route"] in REACHES_DANIEL)
@@ -4235,22 +4286,25 @@ _CLASSIFIER_SCORE_RE = re.compile(
     r"|\bnoul\b|\bconfidence\s*=\s*[\d.]+",
     re.I,
 )
+_DECISION_NOUN = r"(?:decisions?|rulings?|agreements?|briefs?|guidance|polic(?:y|ies)|choices?|specs?|directives?)"
+_PRIOR_REFERENCE = re.compile(
+    r"\b(?:prior|previous|past|earlier|standing|recorded|existing|binding|tortoise)\s+"
+    r"(?:[\w-]+\s+){0,2}" rf"{_DECISION_NOUN}\b", re.I)
+_PRIOR_SOURCE = rf"{_PRIOR_REFERENCE.pattern}|\btortoise\s+(?:records?|graph)\b|\bdecision\s+(?:records?|logs?|history)\b"
+# A contradiction is a research signal, not itself a source of authority.
 _PRIOR_DECISION_TARGET_RE = re.compile(
-    r"\b(?:prior|recorded|existing|earlier|previous|past|standing)\s+(?:[a-z0-9_-]+\s+){0,2}"
-    r"(?:decisions?|rulings?|agreements?|briefs?|guidance|policy|policies|choices?|specs?)\b"
-    r"|\bontology\b|\btortoise\s+(?:decision|record|graph)\b"
-    r"|\bdecision\s+(?:conflict|record|log|history)\b|\bcontradict(?:ion|s|ed)?\b",
-    re.I,
+    rf"{_PRIOR_SOURCE}|\bontology\b|\bdecision\s+conflicts?\b|\bcontradict(?:ion|s|ed)?\b", re.I)
+_CHOICE_VERBS = r"decided|chose|approved"
+# Use one vocabulary for recognizing a decision and isolating each of its objects.
+_DIRECTIVE_VERBS = (
+    rf"{_CHOICE_VERBS}|chosen|ruled|requires?|required|allows?|allowed|permits?|permitted|"
+    r"forbids?|forbidden|blocks?|blocked|governs?|governed|settled|established|"
+    r"conflicts?|conflicted|contradicts?|contradicted|reopens?|reopened|supersedes?|superseded|"
+    r"overrides?|overridden|appl(?:y|ies|ied)|match(?:es|ed)?|challenged|chang(?:es?|ed)"
 )
 _PRIOR_DECISION_OUTCOME_RE = re.compile(
     r"\b(?:no|none|nothing|not\s+found|neither|doesn['’]t|does\s+not|did\s+not|didn['’]t|"
-    r"without|absent|missing|conflicts?|conflicted|contradicts?|contradicted|reopens?|reopened|"
-    r"supersedes?|superseded|overrides?|overridden|applies?|applied|decided|ruled|chose|chosen|"
-    r"settled|established|matches?|matched|governs?|governed|requires?|required|"
-    r"allows?|allowed|permits?|permitted|forbids?|forbidden|blocks?|blocked|challenged|"
-    r"changed|unchanged|found)\b",
-    re.I,
-)
+    rf"without|absent|missing|{_DIRECTIVE_VERBS}|unchanged|found)\b", re.I)
 _PRIOR_BOILERPLATE_CLAUSE_RE = re.compile(
     r"\bno\s+(?:prior|recorded|existing|earlier|previous|standing)\s+(?:[a-z0-9_-]+\s+){0,4}"
     r"(?:decisions?|rulings?|agreements?|briefs?|guidance|policy|policies|choices?|specs?)\s*"
@@ -4404,13 +4458,7 @@ _ADJACENT_OUTCOME_LEAD_RE = re.compile(
 )
 _ADJACENT_DECISION_OUTCOME_RE = re.compile(
     r"\b(?:no|none|nothing|neither|doesn['’]t|does\s+not|do\s+not|did\s+not|didn['’]t|"
-    r"applies?|applied|conflicts?|conflicted|contradicts?|contradicted|reopens?|reopened|"
-    r"supersedes?|superseded|overrides?|overridden|governs?|governed|"
-    r"allows?|allowed|permits?|permitted|forbids?|forbidden|blocks?|blocked|"
-    r"requires?|required|match(?:es|ed)?|chang(?:es?|ed)|"
-    r"settled|established|decided|ruled|chose|chosen)\b",
-    re.I,
-)
+    rf"{_DIRECTIVE_VERBS})\b", re.I)
 _UX_STANDARD_ANCHOR_RE = re.compile(
     r"\b(?:apple\s+hig|human\s+interface\s+guidelines|wcag|material\s+design(?:\s*3)?|"
     r"material\s+3|nielsen\s+norman|nng)\b",
@@ -4586,25 +4634,24 @@ def _topic_stems(text: str) -> set:
     return stems
 
 
+def _option_prose(brief: Dict[str, Any]) -> List[str]:
+    """Include every label, description and consequence alias shown in either rendering."""
+    options = brief.get("options")
+    if not isinstance(options, list):
+        return []
+    return [part for opt in options for part in _option_parts(opt) if part]
+
+
 def _decision_subject_stems(brief: Optional[Dict[str, Any]]) -> set:
     """Extract topic stems from the decision itself — excluding evidence and validation_plan."""
     if not isinstance(brief, dict):
         return set()
-    parts: List[str] = []
-    for key in ("title", "context", "criteria", "recommendation", "why_human",
-                "question", "context_summary"):
+    parts = [_as_text(brief.get("title") or brief.get("question"))]
+    for key in ("context", "criteria", "recommendation", "why_human"):
         val = _as_text(brief.get(key))
         if val:
             parts.append(val)
-    opts = brief.get("options")
-    if isinstance(opts, list):
-        for o in opts:
-            if isinstance(o, dict):
-                parts.append(" ".join(_as_text(o.get(k)) for k in
-                                      ("label", "name", "description", "summary", "analysis",
-                                       "cost", "forecloses")))
-            else:
-                parts.append(_as_text(o))
+    parts.extend(_option_prose(brief))
     return _topic_stems("\n".join(parts))
 
 
@@ -4645,6 +4692,20 @@ def _pre_brief_requirements(decision: Dict[str, Any], *, question: str = "",
     return reqs
 
 
+def _decision_outcomes(clauses: List[str], index: int) -> List[str]:
+    """Use the same stated and adjacent outcomes for research and graph checks."""
+    clause = clauses[index]
+    stated = [clause] if _PRIOR_DECISION_OUTCOME_RE.search(clause) else []
+    return stated + _adjacent_decision_outcomes(clauses, index)
+
+
+def _adjacent_decision_outcomes(clauses: List[str], index: int) -> List[str]:
+    return [clauses[j] for j in (index - 1, index + 1)
+            if 0 <= j < len(clauses) and not _is_prospective_clause(clauses[j])
+            and _ADJACENT_OUTCOME_LEAD_RE.search(clauses[j])
+            and _ADJACENT_DECISION_OUTCOME_RE.search(clauses[j])]
+
+
 def evaluate_research_substance(text: str, brief: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """Structural check for completed, decision-relevant research (#4988/#4991).
 
@@ -4664,25 +4725,11 @@ def evaluate_research_substance(text: str, brief: Optional[Dict[str, Any]] = Non
     cleaned = _CLASSIFIER_SCORE_RE.sub(" ", _strip_urls(raw))
     clauses = _split_clauses(cleaned)
 
-    non_prospective_idx = {i for i, c in enumerate(clauses) if not _is_prospective_clause(c)}
-    has_prior_check = False
-    for i in sorted(non_prospective_idx):
-        c = clauses[i]
-        if not _PRIOR_DECISION_TARGET_RE.search(c):
-            continue
-        if _PRIOR_DECISION_OUTCOME_RE.search(c):
-            has_prior_check = True
-            break
-        for j in (i - 1, i + 1):
-            if j not in non_prospective_idx:
-                continue
-            adj = clauses[j]
-            if (_ADJACENT_OUTCOME_LEAD_RE.search(adj)
-                    and _ADJACENT_DECISION_OUTCOME_RE.search(adj)):
-                has_prior_check = True
-                break
-        if has_prior_check:
-            break
+    has_prior_check = any(
+        _PRIOR_DECISION_TARGET_RE.search(c) and not _is_prospective_clause(c)
+        and _decision_outcomes(clauses, i)
+        for i, c in enumerate(clauses)
+    )
 
     completed_clauses: List[str] = []
     prospective_clauses: List[str] = []
@@ -4775,8 +4822,7 @@ def _brief_recommendation_has_reason(rec: str) -> bool:
         return True
     # Strip option lead-in like "Option 1: Combine," or "Choose A" before counting rationale words.
     stripped = re.sub(
-        r"^(?:(?:choose|pick|go\s+with|select|recommend|i\s+recommend|we\s+recommend)\s+)?"
-        r"(?:option\s+[A-Za-z0-9]+(?:\s*[:\-–—]\s*[A-Za-z0-9_ -]{1,24})?|[A-Za-z0-9])"
+        "^" + _CHOICE_LEAD + r"(?:option\s+[A-Za-z0-9]+(?:\s*[:\-–—]\s*[A-Za-z0-9_ -]{1,24})?|[A-Za-z0-9])"
         r"(?:\s+(?:first|instead))?[\s,.:;—–-]*",
         "", t, flags=re.I,
     )
@@ -4903,21 +4949,220 @@ def _as_text(value: Any) -> str:
     return str(value).strip()
 
 
-def _brief_prose(brief: Dict[str, Any]) -> str:
+# The pending question's tortoise_decision_id is never evidence of an earlier choice.
+_PRIOR_ASSERTION = re.compile(
+    rf"\b(?:owner|we)\s+(?:(?:previously|already)\s+)?(?P<active>{_CHOICE_VERBS})\b\s*"
+    r"|(?P<passive>\b(?:is|remains|are)\s+(?:still\s+)?binding\b)", re.I)
+_APPLICABILITY_ONLY = re.compile(r"(?:it|this|that|they|these|those)\s+(?:still\s+)?appl(?:y|ies)", re.I)
+# "decided to require" and "chose Require …" each introduce a single object.
+_DIRECTIVE = re.compile(rf"\b(?:{_DIRECTIVE_VERBS})\b(?:\s+(?:to\s+)?(?:{_DIRECTIVE_VERBS})\b)*", re.I)
+_PRIOR_MARKER = re.compile(rf"{_PRIOR_ASSERTION.pattern}|(?:{_PRIOR_SOURCE})\s*", re.I)
+_NO_PRIOR = re.compile(
+    r"\bno\s+(?:applicable\s+)?(?:prior|previous|recorded|existing|earlier|standing|tortoise)\s+"
+    r"(?:[\w-]+\s+){0,2}" rf"{_DECISION_NOUN}\b"
+    r"|\bchecked prior decisions?[. ]+none (?:apply|found)\b", re.I)
+# A report of an unsuccessful search cannot excuse a separate affirmative claim.
+_NEGATIVE_REPORT = re.compile(
+    r"(?:none|nothing|neither)(?:\s+(?:appl(?:y|ies)|found|was found|were found))?"
+    r"|(?:it|they)\s+(?:does|do|did)\s+not\s+apply"
+    r"|(?:the\s+)?(?:tortoise\s+(?:graph|records?)|decision\s+(?:logs?|records?|history))"
+    r"\s+(?:found|showed|returned)\s+(?:no\s+(?:prior\s+)?decisions?|nothing|none)", re.I)
+_LOOKUP_FAILED = re.compile(
+    r"\b(?:tortoise|graph|lookup)\b[^.\n]{0,48}\b(?:unavailable|unreachable|failed|incomplete|timed out)\b"
+    r"|\b(?:could not|unable to|failed to) (?:reach|query|check|search) tortoise\b", re.I)
+
+
+def _read_prior_decision(decision_id: str) -> dict:
+    """One read of the hosted decision argument graph, with no caller-controlled host or credentials."""
+    from urllib.parse import quote
+
+    key = os.environ.get("TORTOISE_MCP_API_KEY") or os.environ.get("TORTOISE_API_KEY")
+    if not key:
+        raise OSError("missing Tortoise credential")
+    url = "https://api.premiselabs.co/v1/sense-making/decisions/" + quote(decision_id, safe="")
+    req = urllib.request.Request(url, headers={"Authorization": "Bearer " + key})
+    with urllib.request.build_opener(_NoRedirect()).open(req, timeout=10) as response:
+        return json.load(response)
+
+
+def _current(node: dict) -> bool:
+    return (node.get("status") == "live" and node.get("is_terminal") is False
+            and node.get("is_draft") is False and not node.get("superseded_by")
+            and not node.get("supersededBy") and not node.get("outdated"))
+
+
+def _argument_sources(edges: list, targets: set, mechanism: str) -> set:
+    sources = set()
+    for edge in edges:
+        if edge["edge_class"] != "argument" or edge["mechanism"] != mechanism:
+            continue
+        src, dst = edge["from_id"], edge["to_id"]
+        direction = edge["direction"]
+        if direction not in ("->", "<-", "<->"):
+            raise ValueError("unknown argument direction")
+        if dst in targets and direction != "<-":
+            sources.add(src)
+        if src in targets and direction != "->":
+            sources.add(dst)
+    return sources
+
+
+def _grounded(prior: dict, view: dict, subject: set) -> bool:
+    health = view["projection_status"]
+    if (health["healthy"] is not True or health["partial_cache"] is not False
+            or health["cache_degraded"] is not False):
+        raise ValueError("incomplete projection")
+    event = view["decision"]
+    oid, rid = prior["option_id"], prior["reason_id"]
+    if not (_current(event) and event["id"] == prior["decision_id"]
+            and event["layer"] == "Event" and event["kind"] == "decision"
+            and event.get("ended_at") and event.get("is_concluded") is True
+            and isinstance(event["selected"], list) and oid in event["selected"]):
+        return False
+
+    options = {o["id"]: o for o in view["options"]}
+    nodes = {n["id"]: n for n in view["nodes"]}
+    option, reason = options.get(oid, {}), nodes.get(rid, {})
+    if not (_current(option) and option["participation_role"] == "selected"
+            and option["title"] == prior["outcome"] and _current(reason)
+            and reason["layer"] == "Point" and reason["kind"] == "statement"
+            and reason["title"] == prior["rationale"]
+            and rid in _argument_sources(view["edges"], {oid}, "IMPL")):
+        return False
+
+    # The view spans all candidates. Neither a nearby reason nor a rank proves selection.
+    outcome = _topic_stems(option["title"])
+    rationale = _topic_stems(reason["title"])
+    assumptions = _topic_stems(prior["assumptions"])
+    if not (subject & (outcome | rationale) and len(rationale) >= 2 and len(assumptions) >= 2
+            and assumptions & (outcome | rationale)):
+        return False
+    objections = _argument_sources(view["edges"], {oid, rid}, "NAND")
+    responses = prior["opposing_evidence"]
+    if set(responses) != objections:
+        return False
+    for ref in objections:
+        objection = nodes.get(ref) or options.get(ref)
+        assessment = _topic_stems(responses[ref])
+        if not (objection and _current(objection) and len(assessment) >= 2
+                and assessment & _topic_stems(objection["title"])):
+            return False
+    return True
+
+
+def _prior_claims(field: str) -> Iterable[str]:
+    # Normalize soft wraps before parsing. A new pronoun-led directive starts a
+    # separate claim even when the preceding sentence has no final punctuation.
+    text = re.sub(rf"\s+(?=(?:they|it|this|that|these|those)\s+(?:still\s+)?"
+                  rf"(?:{_DIRECTIVE_VERBS})\b)", "\n", field, flags=re.I)
+    clauses = _split_clauses(text)
+    linked = False
+    for i, clause in enumerate(clauses):
+        denied = [m.span() for m in _NO_PRIOR.finditer(clause)]
+        markers = list(_PRIOR_MARKER.finditer(clause))
+        # Mixed active and passive assertions have overlapping object spans.
+        # Ask for separate statements instead of assigning one citation to both.
+        passive_count = sum(bool(m["passive"]) for m in markers)
+        if passive_count > 1 or (passive_count and _DIRECTIVE.search(clause)):
+            yield ""
+            continue
+        # Keep the prefix independent: adding another source cannot erase a claim.
+        prefix = clause[:markers[0].start()].strip() if markers else clause
+        continuation = bool(_DIRECTIVE.match(prefix) or (
+            _ADJACENT_OUTCOME_LEAD_RE.search(prefix) and _ADJACENT_DECISION_OUTCOME_RE.search(prefix)))
+        if ((linked or markers) and continuation and (not markers or _DIRECTIVE.search(prefix))
+                and not _APPLICABILITY_ONLY.fullmatch(prefix)):
+            yield prefix
+        for j, marker in enumerate(markers):
+            end = markers[j + 1].start() if j + 1 < len(markers) else len(clause)
+            if marker["active"]:
+                yield clause[marker.start("active"):end]
+            elif marker["passive"]:
+                yield clause[markers[j - 1].end() if j else 0:marker.start()]
+            elif any(start <= marker.start() < stop for start, stop in denied):
+                continue
+            elif _PRIOR_DECISION_OUTCOME_RE.search(clause[marker.start():end]):
+                yield clause[marker.start():end]
+        # Preserve reference across consecutive pronoun-led outcomes, including
+        # applicability alone. New material ends the chain at the field boundary or sooner.
+        if markers:
+            if i and not linked and clauses[i - 1] in _adjacent_decision_outcomes(clauses, i):
+                if not _APPLICABILITY_ONLY.fullmatch(clauses[i - 1]):
+                    yield clauses[i - 1]
+            linked = True
+        elif not continuation:
+            linked = False
+
+
+def _prior_decision_failure(prior: Any, *, required: bool, fields: List[str], subject: set,
+                            previous: Optional[dict] = None, pending_id: str = "") -> Optional[dict]:
+    def failure(code: str, message: str, fix: str) -> dict:
+        return {"code": "prior_decision_" + code, "field": "prior_decision",
+                "message": message, "fix": fix}
+
+    unavailable = failure("unavailable", "Tortoise decision lookup unavailable or incomplete.",
+                          "Retry the graph read. Do not report no match or rely on this decision.")
+    invalid = failure("unverified", "The claimed prior decision is not grounded in Tortoise.",
+                      "Provide prior_decision with decision_id, option_id, reason_id, exact outcome "
+                      "and rationale, current assumptions and opposing_evidence keyed by objection ID. "
+                      "Check supersession and relevance. State distinct choices in separate sentences. "
+                      "Keep the pending question ID separate.")
+    # Apply the same whitespace rules to unavailable reads, references and assertions.
+    fields = [" ".join(field.split()) for field in fields]
+    text = "\n".join(fields)
+    if _LOOKUP_FAILED.search(text):
+        return unavailable
+    if pending_id and not re.fullmatch(r"[\w.-]+", pending_id):
+        return invalid
+    if prior is None:
+        if (required or extract_tortoise_decision_ids(text) or _PRIOR_ASSERTION.search(text)
+                or _PRIOR_REFERENCE.search(_NO_PRIOR.sub("", text))
+                or any(not _NEGATIVE_REPORT.fullmatch(claim)
+                       for field in fields for claim in _prior_claims(field))):
+            return invalid
+        return None
+
+    keys = {"decision_id", "option_id", "reason_id", "outcome", "rationale", "assumptions"}
+    if not (isinstance(prior, dict) and set(prior) == keys | {"opposing_evidence"}
+            and all(isinstance(prior[k], str) and prior[k].strip() for k in keys)
+            and isinstance(prior["opposing_evidence"], dict)
+            and all(isinstance(v, str) for v in prior["opposing_evidence"].values())):
+        return invalid
+    if pending_id.casefold() == prior["decision_id"].strip().casefold():
+        return failure("mismatch", "The prior decision is already concluded.",
+                       "Use a separate pending decision for this question.")
+    if previous and any(previous.get(k) != prior[k] for k in ("decision_id", "option_id", "reason_id")):
+        return failure("mismatch", "The prior decision differs from the triage receipt.",
+                       "Use the original decision, selection and reason or triage the new claim.")
+    # A topical question and a real citation cannot authenticate an unrelated claim.
+    topics = _topic_stems(prior["outcome"]) | _topic_stems(prior["rationale"])
+    for field in fields:
+        for outcome in _prior_claims(field):
+            # Each directive introduces its own object, regardless of punctuation.
+            objects = _DIRECTIVE.split(outcome)
+            for part in objects[1:] if len(objects) > 1 else objects:
+                claim = _PRIOR_DECISION_OUTCOME_RE.sub(" ", part)
+                if not topics.intersection(_topic_stems(claim)):
+                    return invalid
+    cited = set(extract_tortoise_decision_ids(text))
+    if (cited - {prior["decision_id"].lower(), prior["option_id"].lower(), prior["reason_id"].lower()}
+            or _NO_PRIOR.search(text) or prior["decision_id"] in (".", "..")):
+        return invalid
+    try:
+        view = _read_prior_decision(prior["decision_id"])
+        return None if _grounded(prior, view, subject) else invalid
+    except (OSError, http.client.HTTPException, ValueError, KeyError, TypeError, AttributeError):
+        # A 404 may mean a nonresident decision. Never equate a failed read with a search miss.
+        return unavailable
+
+
+def _brief_prose(brief: Dict[str, Any]) -> List[str]:
     parts = []
     for key in ("title", "context", "research_and_contradiction_check", "recommendation",
                 "validation_plan", "criteria", "why_human"):
         parts.append(_as_text(brief.get(key)))
-    opts = brief.get("options")
-    if isinstance(opts, list):
-        for o in opts:
-            if isinstance(o, dict):
-                parts.append(" ".join(_as_text(o.get(k)) for k in
-                                      ("label", "name", "description", "summary", "analysis",
-                                       "cost", "forecloses")))
-            else:
-                parts.append(_as_text(o))
-    return "\n".join(p for p in parts if p)
+    parts.extend(_option_prose(brief))
+    return [p for p in parts if p]
 
 
 def lint_brief(brief: Dict[str, Any], *, required_workflow: str = "",
@@ -4952,12 +5197,16 @@ def lint_brief(brief: Dict[str, Any], *, required_workflow: str = "",
             failures.append({"code": "missing_field", "field": "validation_plan",
                              "message": "criteria_check requires 'validation_plan'",
                              "fix": "Describe the empirical validation/evals already run or planned."})
-    else:
+    if gt != "criteria_check" or options:
         if not isinstance(options, list) or len(options) < 2:
             failures.append({"code": "missing_options", "field": "options",
                              "message": "decision briefs require at least two distinct options",
                              "fix": "Provide an options array with at least two named options."})
         else:
+            if gt == "criteria_check" and _ambiguous_choices(options):
+                failures.append({"code": "ambiguous_options", "field": "options",
+                                 "message": "Criteria alternatives need distinct labels and definitions.",
+                                 "fix": "Define each choice and give it a unique label."})
             texts = []
             for opt in options:
                 if isinstance(opt, dict):
@@ -4976,7 +5225,7 @@ def lint_brief(brief: Dict[str, Any], *, required_workflow: str = "",
                                  "message": "options must be distinct",
                                  "fix": "Give genuinely separate choices."})
 
-    raw_prose = _brief_prose(brief)
+    raw_prose = "\n".join(_brief_prose(brief))
     prose = prose_only(raw_prose)
     for match in _LOCAL_PROTOTYPE_RE.finditer(prose):
         tok = match.group(0).strip()
@@ -5012,7 +5261,8 @@ def lint_brief(brief: Dict[str, Any], *, required_workflow: str = "",
         failures.append({"code": "unreadable_sentence", "field": "prose",
                          "message": finding,
                          "fix": "Split the sentence into shorter ones."})
-    for ref in undefined_option_references(prose, options):
+    for ref in (undefined_option_references(prose, options)
+                + _missing_choice(_as_text(brief.get("recommendation")), _defined_option_labels(options))):
         failures.append({"code": "undefined_option_reference", "field": "options",
                          "token": ref,
                          "message": "%s is referenced but not defined" % ref,
@@ -5049,8 +5299,8 @@ def lint_brief(brief: Dict[str, Any], *, required_workflow: str = "",
                 "code": "missing_prior_decision_check",
                 "field": "research_and_contradiction_check",
                 "message": "research_and_contradiction_check lacks an explicit non-prospective prior-decision check and outcome",
-                "fix": "State what prior decision, ruling, ontology rule, or prior brief you checked "
-                       "and what it showed (e.g. none found, does not apply, or conflicts/reopens).",
+                "fix": "State the Tortoise search outcome. Report no prior decision only after a "
+                       "successful search. Supply prior_decision for a binding choice.",
             })
         if not ev["has_completed_evidence"]:
             if ev["future_only"]:
@@ -5080,7 +5330,7 @@ def lint_brief(brief: Dict[str, Any], *, required_workflow: str = "",
                 "fix": "Perform and report checkable completed research directly relevant to this "
                        "decision before asking (do not pair unrelated metrics or findings).",
             })
-    if gt != "criteria_check" and isinstance(options, list) and len(options) >= 2:
+    if isinstance(options, list) and len(options) >= 2:
         if any(not _has_option_implications(opt) for opt in options):
             failures.append({
                 "code": "missing_option_implications", "field": "options",
@@ -5134,7 +5384,8 @@ def _ax_refusal(failures: List[Dict[str, Any]], *, receipt_id: Optional[str] = N
         "missing_option_implications", "recommendation_missing_reason",
         "asks_owner_to_research", "missing_human_judgment_reason",
     }
-    return_research = bool(codes & research_codes)
+    return_research = bool(codes & research_codes) or any(
+        str(code).startswith("prior_decision_") for code in codes)
     missing_proto = "missing_ux_prototype" in codes
     out: Dict[str, Any] = {
         "refused": True,
@@ -5459,24 +5710,45 @@ def is_unsubmitted_standalone_decision_ask(text: str) -> bool:
     return False
 
 
+def _option_parts(opt: Any) -> Tuple[str, str, str]:
+    """Keep claims in each rendered field independent of their neighbors."""
+    if not isinstance(opt, dict):
+        text = _as_text(opt)
+        short = _SHORT_LABEL.match(text)
+        if short:
+            return text[:short.end(1)], text[short.end():].strip(), ""
+        return "", text, ""
+    label = _as_text(opt.get("label") or opt.get("name") or opt.get("id")
+                     or opt.get("key") or opt.get("title"))
+    desc = _as_text(opt.get("description") or opt.get("summary") or opt.get("text"))
+    analysis = _as_text(opt.get("analysis") or opt.get("cost") or opt.get("forecloses"))
+    return label, desc, analysis
+
+
 def _option_label_and_consequence(opt: Any, index: int) -> Tuple[str, str]:
-    """Return (label, consequence) for one option, keeping description AND analysis."""
-    if isinstance(opt, dict):
-        label = _as_text(opt.get("label") or opt.get("name") or opt.get("id")
-                         or opt.get("key") or opt.get("title")) or ("Option %d" % index)
-        desc = _as_text(opt.get("description") or opt.get("summary") or opt.get("text"))
-        analysis = _as_text(opt.get("analysis") or opt.get("cost") or opt.get("forecloses"))
-        if desc and analysis:
-            if desc.lower() in analysis.lower():
-                consequence = analysis
-            elif analysis.lower() in desc.lower():
-                consequence = desc
-            else:
-                consequence = "%s — %s" % (desc.rstrip("."), analysis)
-        else:
-            consequence = analysis or desc
-        return label, consequence
-    return "Option %d" % index, _as_text(opt)
+    label, desc, analysis = _option_parts(opt)
+    if desc.lower() in analysis.lower():
+        consequence = analysis
+    elif analysis.lower() in desc.lower():
+        consequence = desc
+    else:
+        consequence = f"{desc.rstrip('.')} — {analysis}"
+    return label or f"Option {index}", consequence
+
+
+def _ambiguous_choices(options: Any) -> bool:
+    """A short identifier needs its own definition and can identify only one choice."""
+    seen = set()
+    for index, opt in enumerate(options, 1):
+        label, _ = _option_label_and_consequence(opt, index)
+        short = _SHORT_LABEL.match(label)
+        key = (short[1] if short else label).casefold()
+        if key in seen:
+            return True
+        seen.add(key)
+        if short and not label[short.end():].strip() and not _option_parts(opt)[1]:
+            return True
+    return False
 
 
 def _distinctive_option_term(label: str) -> str:
@@ -5555,12 +5827,11 @@ def reminder_text(brief: Dict[str, Any], *, receipt_id: str = "",
     criteria = _as_text(brief.get("criteria"))
     validation_plan = _as_text(brief.get("validation_plan"))
     reply_tokens: List[str] = []
-    if gate_type == "criteria_check" or ((criteria or validation_plan) and not options):
-        if criteria:
-            lines.append("Criteria: " + criteria)
-        if validation_plan:
-            lines.append("Validation plan: " + validation_plan)
-    elif isinstance(options, list) and options:
+    if criteria:
+        lines.append("Criteria: " + criteria)
+    if validation_plan:
+        lines.append("Validation plan: " + validation_plan)
+    if isinstance(options, list) and options:
         for i, opt in enumerate(options, 1):
             label, consequence = _option_label_and_consequence(opt, i)
             if label not in reply_tokens:
@@ -5586,7 +5857,7 @@ def reminder_text(brief: Dict[str, Any], *, receipt_id: str = "",
 
 
 def lint_reminder(text: str, brief: Optional[Dict[str, Any]] = None, *,
-                  require_prototype: bool = False,
+                  receipt_id: str = "", require_prototype: bool = False,
                   prototype_shown: Optional[bool] = None) -> List[Dict[str, Any]]:
     """Flag a reminder/follow-up message that lost its decision context (#4979).
 
@@ -5606,6 +5877,14 @@ def lint_reminder(text: str, brief: Optional[Dict[str, Any]] = None, *,
         })
     inline_defs = _inline_defined_option_tokens(t)
     option_refs = re.findall(r"\boption\s+([A-Za-z0-9]+)\b", t, re.I)
+    # A short label in a bullet is a definition only with its own inline consequence.
+    inline_defs.update(_defined_option_labels(re.findall(r"(?m)^- (.+?:[ \t]*\S.*)$", t)))
+    rec_line = re.search(r"(?im)^Recommendation:[ \t]*(.*)$", t)
+    if rec_line:
+        for ref in _missing_choice(rec_line[1], inline_defs):
+            failures.append({"code": "undefined_option_reference", "field": "reminder",
+                             "token": ref, "message": "Recommendation names an undefined choice",
+                             "fix": "Include each choice and its consequence inline."})
     for tok in sorted({("Option %s" % r.upper()) for r in option_refs if r.upper() not in inline_defs}):
         failures.append({
             "code": "undefined_option_reference", "field": "reminder", "token": tok,
@@ -5649,6 +5928,19 @@ def lint_reminder(text: str, brief: Optional[Dict[str, Any]] = None, *,
                    "html_render/t3_thread_organize) from the visible message; keep them in "
                    "structured tool metadata only.",
         })
+    if isinstance(brief, dict) and (brief.get("gate_type") == "criteria_check"
+                                    or brief.get("criteria") or brief.get("validation_plan")):
+        # Compare the whole decision, including the reply instructions. Even a
+        # complete field can be a prefix of a different threshold (10 vs 100).
+        # Standalone lint may have no receipt, while remind knows its exact ID.
+        footer = re.search(r"\n\n\(Receipt ([^\s()]+)\)\Z", (text or "").strip())
+        expected = reminder_text(brief, receipt_id=(receipt_id or footer[1]) if footer else "")
+        if (text or "").split() != expected.split():
+            failures.append({
+                "code": "criteria_check_dropped_details", "field": "reminder",
+                "message": "The reminder changed the submitted decision or its reply instructions.",
+                "fix": "Reuse reminder_text(brief) with the complete criteria and validation plan.",
+            })
     if has_ask:
         brief_rec = _as_text(brief.get("recommendation")) if isinstance(brief, dict) else ""
         has_rec_reason = _has_recommendation_with_reason(t)
@@ -5668,31 +5960,20 @@ def lint_reminder(text: str, brief: Optional[Dict[str, Any]] = None, *,
             })
         if isinstance(brief, dict):
             gt = _as_text(brief.get("gate_type"))
-            crit = _as_text(brief.get("criteria"))
-            vplan = _as_text(brief.get("validation_plan"))
-            if gt == "criteria_check" or ((crit or vplan) and not brief.get("options")):
-                low = t.lower()
-                missing_cc = []
-                if crit and "criteria:" not in low and crit.lower()[:24] not in low:
-                    missing_cc.append("criteria")
-                if vplan and "validation plan:" not in low and vplan.lower()[:24] not in low:
-                    missing_cc.append("validation_plan")
-                if missing_cc:
-                    failures.append({
-                        "code": "criteria_check_dropped_details", "field": "reminder",
-                        "message": "criteria_check reminder dropped %s" % ", ".join(missing_cc),
-                        "fix": "Preserve both Criteria and Validation plan via reminder_text(brief).",
-                    })
             opts = brief.get("options")
             if isinstance(opts, list) and len(opts) >= 2:
                 low = t.lower()
                 missing_opts = []
                 for i, opt in enumerate(opts, 1):
-                    label, _cons = _option_label_and_consequence(opt, i)
+                    label, consequence = _option_label_and_consequence(opt, i)
                     distinct = _distinctive_option_term(label).lower()
-                    if distinct and distinct not in low:
+                    if gt == "criteria_check":
+                        if not consequence or f"{label}: {consequence}".lower() not in low:
+                            missing_opts.append(label)
+                    elif distinct and distinct not in low:
                         missing_opts.append(label)
-                if missing_opts or (option_refs and len(inline_defs) < len(opts)):
+                if (missing_opts or (option_refs and len(inline_defs) < len(opts))
+                        or (gt == "criteria_check" and _ambiguous_choices(opts))):
                     failures.append({
                         "code": "reminder_dropped_options", "field": "reminder",
                         "message": "reminder omitted named options or their practical consequences",
@@ -5882,7 +6163,8 @@ def remind(*, receipt_id: str = "", issue_ref: str = "", lane_id: str = "",
                   or _is_ux_ui_brief(brief, route=str(rec.get("route") or ""),
                                      required_workflow=str(rec.get("required_workflow") or ""),
                                      guarded_flags=rec.get("guarded_flags")))
-    suggested = reminder_text(brief, receipt_id=rid, ux_prototype_required=ux_req)
+    suggested = (reminder_text(brief, receipt_id=rid, ux_prototype_required=ux_req)
+                 if isinstance(rec.get("brief"), dict) and rec["brief"] else rec["brief_text"].strip())
     effective_proto = (
         prototype_shown if prototype_shown is not None
         else (True if rec.get("prototype_shown") is True else None)
@@ -5892,7 +6174,7 @@ def remind(*, receipt_id: str = "", issue_ref: str = "", lane_id: str = "",
         extra["ux_prototype_required"] = True
         extra["ux_prototype_action"] = _ux_prototype_action()
     if message:
-        failures = lint_reminder(message, brief=brief,
+        failures = lint_reminder(message, brief=brief, receipt_id=rid,
                                  require_prototype=ux_req, prototype_shown=effective_proto)
         if failures:
             return {"found": found_val, "refused": True, "reminder": None,
@@ -6043,6 +6325,8 @@ def submit_brief(brief: Optional[Dict[str, Any]] = None, *,
                 "fix": "Submit the brief against an OPEN receipt; start a new triage receipt for a new question.",
             }]
             return _ax_refusal(failure, receipt_id=receipt_id)
+    requested_revisit = (route == "TORTOISE_DECIDE_REVISIT"
+                         or required_workflow.strip().lower() in ("tortoise_decide_revisit", "reopen"))
     if stage1_receipt is not None:
         # The receipt's route is authoritative — caller args may not override it upward.
         route = str(stage1_receipt.get("route") or route or "")
@@ -6097,6 +6381,7 @@ def submit_brief(brief: Optional[Dict[str, Any]] = None, *,
             return _ax_refusal(failure, receipt_id=receipt_id or None)
 
     gate_type = _as_text(brief.get("gate_type"))
+    claim_fields = [*_brief_prose(brief), question or "", context_summary or ""]
     if not question:
         question = " ".join(x for x in (_as_text(brief.get("title")),
                                         _as_text(brief.get("context"))) if x)
@@ -6105,6 +6390,27 @@ def submit_brief(brief: Optional[Dict[str, Any]] = None, *,
 
     failures = lint_brief(brief, required_workflow=required_workflow,
                           gate_type=gate_type, route=route)
+    original = stage1_receipt or {}
+    previous = original.get("prior_decision")
+    prior = brief.get("prior_decision")
+    if prior is None:
+        prior = previous
+    revisit = (requested_revisit or route == "TORTOISE_DECIDE_REVISIT" or gate_type == "reopen"
+               or required_workflow.strip().lower() in ("tortoise_decide_revisit", "reopen")
+               or original.get("gate_type") == "reopen"
+               or original.get("has_recorded_decision_conflict")
+               or brief.get("has_recorded_decision_conflict"))
+    research = _as_text(brief.get("research_and_contradiction_check"))
+    # The prose lint accepts affirmative, adjacent and historical outcomes alike.
+    # Only an explicit no-match can stand alone. Pending Event IDs are separate metadata.
+    needs_grounding = revisit or (research and not _NO_PRIOR.search(research))
+    prior_failure = _prior_decision_failure(
+        prior, required=bool(needs_grounding), previous=previous,
+        pending_id=_as_text(brief.get("tortoise_decision_id")),
+        fields=claim_fields,
+        subject=_decision_subject_stems(brief))
+    if prior_failure:
+        failures.append(prior_failure)
     ux_proto_req = _is_ux_ui_brief(
         brief, route=route, required_workflow=required_workflow,
         guarded_flags=(stage1_receipt.get("guarded_flags") if stage1_receipt else None),
@@ -6167,6 +6473,7 @@ def submit_brief(brief: Optional[Dict[str, Any]] = None, *,
         gate_preserved = bool(
             (stage1_receipt and stage1_receipt.get("human_gate") is True)
             or route in REACHES_DANIEL
+            or (not route and required_workflow)  # validated above as a human workflow
             or gate_type in ("approval", "reopen", "criteria_check")
         )
         only_proto_missing = (
@@ -6220,6 +6527,8 @@ def submit_brief(brief: Optional[Dict[str, Any]] = None, *,
     t3_ctx = t3.context() if hasattr(t3, "context") else {}
     t3_thread_id = str((t3_ctx or {}).get("thread_id") or receipt.get("t3_thread_id")
                        or t3_thread_id or "").strip()
+    if prior is not None:
+        receipt["prior_decision"] = prior
     receipt.update({
         "human_gate": True,
         "brief_submitted": True,
@@ -6573,6 +6882,8 @@ def status(*, receipt_id: str = "", issue_ref: str = "", lane_id: str = "",
                     t3_surface = {"applicable": bool(thread_id), "action": "keep_pinned",
                                   "thread_id": thread_id, "ok": True, "pinned": saved_pin,
                                   "remaining_open_gates": remaining, "error": None}
+                    if guard.get("routing_peer"):
+                        t3_surface["routing_peer"] = True
                     target.pop("t3_unpin_pending", None)
                     target["t3_surface"] = t3_surface
                     try:
@@ -6767,7 +7078,7 @@ def status(*, receipt_id: str = "", issue_ref: str = "", lane_id: str = "",
 def list_open_receipts(*, issue_ref: str = "", pr: str = "", repo: str = "",
                        pr_number: Any = None,
                        store: Optional[ReceiptStore] = None) -> Dict[str, Any]:
-    """Read-only wave-2 helper: list OPEN submitted human gates from the canonical store."""
+    """List OPEN human holds for dispatch. Consumers must verify submission before delivery."""
     store = store or ReceiptStore()
     recs, errors = store.scan()
     retry_entries, retry_errors = ([], [])
@@ -6794,7 +7105,7 @@ def list_open_receipts(*, issue_ref: str = "", pr: str = "", repo: str = "",
     repo_s = str(repo or "").strip()
     out_rows: List[Dict[str, Any]] = []
     for rec in recs:
-        if not _is_submitted_human_gate_receipt(rec):
+        if not _open_human_hold(rec):
             continue
         ref = str(rec.get("issue_ref") or "")
         rec_repo = str(rec.get("repo") or "")

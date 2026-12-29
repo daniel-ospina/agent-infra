@@ -46,6 +46,8 @@ def _isolate_home_and_credentials(monkeypatch, tmp_path):
     monkeypatch.setenv("HOME", str(fake_home))
     monkeypatch.setenv("CELL_HOME", str(fake_home))
     for var in (
+        "TORTOISE_MCP_API_KEY",
+        "TORTOISE_API_KEY",
         "TYPESAFE_API_KEY",
         "JEV_API_KEY",
         "DEEPSEEK_API_KEY",
@@ -257,7 +259,8 @@ def test_mechanisms_401_402_timeout_5xx_record_tier_error(tmp_path):
 
 # ── routing table + guarded paths ─────────────────────────────────────────────
 
-def test_routing_table_routes_every_documented_branch(tmp_path):
+def test_routing_table_routes_every_documented_branch(tmp_path, monkeypatch):
+    monkeypatch.setattr(qt, "_read_prior_decision", lambda did: _view())
     base = {
         "is_trivial_yes": 0.05, "is_process_self_fix": 0.05,
         "touches_ux_or_copy": 0.05, "touches_ontology_or_contract": 0.05,
@@ -293,11 +296,11 @@ def test_routing_table_routes_every_documented_branch(tmp_path):
     r = run(signals={"domain": "tech_architecture", "complexity": 2.7},
             low_tortoise_coverage=True)
     assert r["human_gate"] is True and r["gate_type"] == "criteria_check"
-    r = run(signals={"domain": "product_strategy", "complexity": 3.3},
-            has_recorded_decision_conflict=True)
+    r = run("Require document corroboration?", signals={"domain": "product_strategy", "complexity": 3.3},
+            prior_decision=_citation(), has_recorded_decision_conflict=True)
     assert r["route"] == "TORTOISE_DECIDE_REVISIT" and r["human_gate"] is False
-    r = run(signals={"domain": "product_strategy", "complexity": 3.3},
-            has_recorded_decision_conflict=True, strategic_reweight=True)
+    r = run("Require document corroboration?", signals={"domain": "product_strategy", "complexity": 3.3},
+            prior_decision=_citation(), has_recorded_decision_conflict=True, strategic_reweight=True)
     assert r["route"] == "TORTOISE_DECIDE_REVISIT"
     assert r["human_gate"] is True and r["gate_type"] == "reopen"
 
@@ -620,7 +623,7 @@ def test_calibration_corpus_is_50_labelled_cases():
     assert all(c.get("signals") for c in cases)
 
 
-def test_corpus_zero_false_auto_approve_on_guarded_and_catch_rates(tmp_path):
+def test_corpus_zero_false_auto_approve_on_guarded_and_catch_rates(tmp_path, monkeypatch):
     cases = _corpus()
     store = _store(tmp_path)
 
@@ -628,6 +631,11 @@ def test_corpus_zero_false_auto_approve_on_guarded_and_catch_rates(tmp_path):
         kw = {k: c[k] for k in ("has_recorded_decision_conflict", "changes_surface_membership",
                                 "crosses_multiple_priorities", "low_tortoise_coverage",
                                 "strategic_reweight") if k in c}
+        if kw.get("has_recorded_decision_conflict"):
+            view = _view()
+            view["options"][0]["title"] = c["question"]
+            kw["prior_decision"] = _citation(outcome=c["question"])
+            monkeypatch.setattr(qt, "_read_prior_decision", lambda did: view)
         return qt.triage(c["question"], context_summary=c.get("context_summary", ""),
                          touched_files=c.get("touched_files") or [],
                          issue_ref=c.get("source", ""),
@@ -834,7 +842,8 @@ def test_owner_secret_credential_guard_catches_owner_secrets_without_false_posit
         assert "owner_secret_credential" not in qt.text_guard_flags(neg), neg
 
 
-def test_submit_brief_promotes_human_gate_on_revisit_reopen_receipt(tmp_path):
+def test_submit_brief_promotes_human_gate_on_revisit_reopen_receipt(tmp_path, monkeypatch):
+    monkeypatch.setattr(qt, "_read_prior_decision", lambda did: _view())
     # #4951: Stage 1 TORTOISE_DECIDE_REVISIT starts human_gate=False; once submit_brief
     # accepts a reopen brief for Daniel, the persisted receipt must carry human_gate=True.
     revisit_sig = {
@@ -851,7 +860,7 @@ def test_submit_brief_promotes_human_gate_on_revisit_reopen_receipt(tmp_path):
     s1 = qt.triage(
         "Should Business Map items wait for linked documents before graduating?",
         has_recorded_decision_conflict=True,
-        strategic_reweight=False,
+        prior_decision=_citation(), strategic_reweight=False,
         transport=_transport_for(revisit_sig),
         store=store,
     )
@@ -950,6 +959,23 @@ def _t3_valid_brief():
         ),
         "recommendation": "Option B, because it states the customer outcome clearly.",
     }
+
+
+def test_5055_routing_hold_defers_only_a_previously_submitted_pin(tmp_path):
+    store = _store(tmp_path)
+    client = _FakeT3Client()
+    posted = qt.submit_brief(_t3_valid_brief(), route="HUMAN_APPROVAL", store=store,
+                             t3_client=client, prototype_shown=True)
+    store.create({"receipt_id": "oq-routing", "human_gate": True, "t3_thread_id": client.thread_id})
+    client.calls.clear()
+    first = qt.status(receipt_id=posted["receipt_id"], state="ANSWERED", store=store, t3_client=client)
+    assert first["t3_surface"]["action"] == "keep_pinned"
+    assert qt.audit_open_human_gates(store=store, t3_client=client)["ok"]
+    assert client.pinned and client.calls == []
+    qt.status(receipt_id="oq-routing", state="WITHDRAWN", store=store, t3_client=client)
+    for _ in range(2):
+        assert qt.audit_open_human_gates(store=store, t3_client=client)["ok"]
+    assert client.calls == [("unpin", client.thread_id)] and not client.pinned
 
 
 def test_submit_brief_auto_pins_and_marks_unread_in_t3_thread(tmp_path):
@@ -2104,7 +2130,8 @@ def test_4988_unguarded_choice_without_human_rationale_returns_to_agent(tmp_path
     assert any(f["code"] == "missing_human_judgment_reason" for f in res["exact_failures"]), res
 
 
-def test_4988_accepts_diverse_primary_evidence_and_why_human(tmp_path):
+def test_4988_accepts_diverse_primary_evidence_and_why_human(tmp_path, monkeypatch):
+    monkeypatch.setattr(qt, "_read_prior_decision", lambda did: _view())
     store = _store(tmp_path)
     # Case 1: non-numeric internal codebase observation paired with matching turn-end retry brief.
     turn_end_brief = {
@@ -2133,6 +2160,7 @@ def test_4988_accepts_diverse_primary_evidence_and_why_human(tmp_path):
          True),
         # Case 3: prior Tortoise decision conflict/reopen paired with matching onboarding brief.
         ({
+            "prior_decision": _citation(),
             "title": "Should onboarding graduate corroborated session items without documents?",
             "gate_type": "reopen",
             "context": "New workspace telemetry challenges the earlier document corroboration threshold.",
@@ -2748,6 +2776,535 @@ def test_4991_review_r4_structural_realis_and_ux_evidence(tmp_path):
         "Checked prior decisions. They did not apply. In the phone test, 3 of 5 people lost their place.",
     ):
         assert qt.evaluate_research_substance(adj_ev, _reminder_brief_4979())["has_prior_decision_check"] is True, adj_ev
+
+
+# #5041 — synthetic decision-argument view, independent of the caller's citation.
+def _citation(**changes):
+    return dict({
+        "decision_id": "1a294e94198-1c6a5c82d098", "option_id": "chosen", "reason_id": "why",
+        "outcome": "Require document corroboration",
+        "rationale": "Documents establish independent provenance for session items.",
+        "assumptions": "Session evidence now has independent provenance from multiple sources.",
+        "opposing_evidence": {},
+    }, **changes)
+
+
+def _view():
+    live = {"status": "live", "is_terminal": False, "is_draft": False}
+    return {
+        "projection_status": {"healthy": True, "partial_cache": False, "cache_degraded": False},
+        "decision": dict(live, id="1a294e94198-1c6a5c82d098", layer="Event", kind="decision",
+                         ended_at="2026-12-10T12:00:00Z", is_concluded=True, selected=["chosen"]),
+        "options": [dict(live, id="chosen", participation_role="selected",
+                         title="Require document corroboration")],
+        "nodes": [dict(live, id="why", layer="Point", kind="statement",
+                       title="Documents establish independent provenance for session items.")],
+        "edges": [{"from_id": "why", "to_id": "chosen", "mechanism": "IMPL",
+                   "direction": "->", "edge_class": "argument"}],
+    }
+
+
+def _binding_brief():
+    return {
+        "tortoise_decision_id": "pending",
+        "title": "Should onboarding accept session items without documents?",
+        "gate_type": "decision",
+        "context": "The document threshold delays onboarding for new teams.",
+        "options": [
+            {"label": "Keep documents", "analysis": "Independent proof slows down onboarding."},
+            {"label": "Allow sessions", "analysis": "Faster onboarding needs tighter verification."},
+        ],
+        "research_and_contradiction_check": (
+            "The prior decision required document corroboration to establish independent provenance. "
+            "In 40 trials, session items cut onboarding time by 45%."
+        ),
+        "recommendation": "Allow sessions because multiple sources protect provenance.",
+        "why_human": "Balancing faster onboarding against independent proof is a product tradeoff.",
+    }
+
+
+@pytest.mark.parametrize("route,gate,claim", [
+    ("HUMAN_APPROVAL", "decision", "An issue says the prior decision requires documents."),
+    ("HUMAN_APPROVAL", "decision", "The prior policies required blue tabs."),
+    ("HUMAN_APPROVAL", "decision", "The prior guidance required blue tabs."),
+    ("HUMAN_APPROVAL", "approval", "The prior decision 1a294e94198-1c6a5c82d098 applies."),
+    ("HUMAN_APPROVAL", "reopen", "No prior decision applies."),
+    ("TORTOISE_DECIDE_REVISIT", "decision", "No prior decision applies."),
+    ("HUMAN_APPROVAL", "decision", "Checked prior decisions. They require documents."),
+    ("HUMAN_APPROVAL", "decision", "No prior decision applies. The prior policy requires proof."),
+    ("HUMAN_APPROVAL", "decision", "No prior decision applies. Issue #123 is binding."),
+    ("HUMAN_APPROVAL", "decision", "No prior decision applies. Follow 1a294e94198-1c6a5c82d098."),
+    ("HUMAN_APPROVAL", "decision", "Tortoise lookup failed. No prior decision applies."),
+])
+def test_5041_direct_submission_cannot_assert_unverified_authority(tmp_path, route, gate, claim):
+    brief = dict(_binding_brief(), gate_type=gate, tortoise_decision_id="pending",
+                 research_and_contradiction_check=claim + " In 40 trials, session items cut onboarding time by 45%.")
+    client = _FakeT3Client()
+    store = _store(tmp_path)
+    result = qt.submit_brief(brief, route=route, store=store, t3_client=client, prototype_shown=True)
+    assert result["refused"] and result["human_gate_preserved"] and result["return_to_agent"]
+    assert any(f["code"].startswith("prior_decision_") for f in result["exact_failures"])
+    assert not client.calls and not qt.open_human_gate_receipts(store)
+
+
+@pytest.mark.parametrize("field", ["text", "id", "key", "title"])
+def test_5041_option_alias_cannot_carry_unsupported_claim(tmp_path, field):
+    brief = _reminder_brief_4979()
+    option = brief["options"][0]
+    option.pop("description" if field == "text" else "label")
+    option[field] = "The prior decision requires combined tabs."
+    client = _FakeT3Client()
+    result = qt.submit_brief(brief, route="HUMAN_APPROVAL", store=_store(tmp_path),
+                             t3_client=client, prototype_shown=True)
+    assert result["refused"] and any(f["code"] == "prior_decision_unverified"
+                                     for f in result["exact_failures"])
+    assert not client.calls
+
+
+@pytest.mark.parametrize("part,changes", [
+    ("decision", {"id": "another"}), ("decision", {"kind": "review"}),
+    ("decision", {"status": "superseded"}), ("decision", {"ended_at": None}),
+    ("decision", {"is_concluded": False}), ("decision", {"selected": []}),
+    ("decision", {"selected": ["other"]}), ("options", {"status": "draft"}),
+    ("options", {"participation_role": "considered"}), ("nodes", {"is_terminal": True}),
+    ("nodes", {"title": "A different reason"}), ("nodes", {"status": "deprecated"}),
+    ("edges", {"from_id": "other"}), ("edges", {"to_id": "rejected"}),
+    ("edges", {"direction": "<-"}), ("edges", {"mechanism": "NAND"}),
+    ("edges", {"edge_class": "structural"}), ("projection_status", {"healthy": False}),
+    ("projection_status", {"partial_cache": True}), ("projection_status", {"cache_degraded": True}),
+])
+def test_5041_graph_must_prove_claim(tmp_path, monkeypatch, part, changes):
+    view = _view()
+    row = view[part]
+    (row[0] if isinstance(row, list) else row).update(changes)
+    monkeypatch.setattr(qt, "_read_prior_decision", lambda did: view)
+    result = qt.submit_brief(_binding_brief(), prior_decision=_citation(), route="HUMAN_APPROVAL",
+                             store=_store(tmp_path), prototype_shown=True, t3_client=_FakeT3Client())
+    assert result["refused"] and result["next_action"] == "research_and_resubmit"
+    assert any(f["code"].startswith("prior_decision_") for f in result["exact_failures"])
+
+
+def test_5041_triage_refuses_unverified_conflict_even_on_auto_path(tmp_path):
+    for text in ("Should I continue?", "The prior decision requires document corroboration.",
+                 "The owner decided to require documents.", "Issue #123 is binding."):
+        r = qt.triage(text, has_recorded_decision_conflict=text.startswith("Should"),
+                      store=_store(tmp_path), transport=_transport_for({}))
+        assert r["refused"] and r["route"] == "RESEARCH_SOTA" and not r.get("receipt_id")
+
+
+@pytest.mark.parametrize("objects", [False, True])
+def test_5041_unlabeled_alternatives_have_no_synthetic_references(tmp_path, monkeypatch, objects):
+    monkeypatch.setattr(qt, "_read_prior_decision", lambda did: _view())
+    options = ["Keep document corroboration for every incoming session item to preserve provenance.",
+               "Accept session items with multiple independent sources to speed onboarding."]
+    if objects:
+        options = [{"description": option} for option in options]
+    result = qt.submit_brief(dict(_binding_brief(), options=options), prior_decision=_citation(),
+                             route="HUMAN_APPROVAL", store=_store(tmp_path),
+                             prototype_shown=True, t3_client=_FakeT3Client())
+    assert not result["refused"], result.get("exact_failures")
+
+
+@pytest.mark.parametrize("field", [
+    "pending", "context", "research", "adjacent", "approved", "binding", "intro", "both",
+])
+def test_5041_unrelated_prior_in_displayed_prose(tmp_path, monkeypatch, field):
+    monkeypatch.setattr(qt, "_read_prior_decision", lambda did: _view())
+    claim = "The prior decision required blue tabs for better navigation."
+    if field == "adjacent":
+        claim = "Checked prior decisions. They required blue tabs for better navigation."
+    if field == "pending":
+        brief = dict(_reminder_brief_4979(), tortoise_decision_id=claim)
+    elif field in ("context", "approved", "binding", "intro", "both"):
+        context = {"context": "The owner decided to use blue tabs.",
+                   "approved": "The owner approved blue tabs for navigation.",
+                   "intro": "After reviewing document corroboration, the owner decided to use blue tabs.",
+                   "both": "The prior decision on document corroboration is binding. It required blue tabs for navigation.",
+                   "binding": "The choice of blue tabs for navigation is binding."}
+        brief = dict(_binding_brief(), prior_decision=_citation(), context=context[field])
+    else:
+        brief = dict(_binding_brief(), prior_decision=_citation(),
+                     research_and_contradiction_check=claim + " In 40 trials, session items cut onboarding time by 45%.")
+    client = _FakeT3Client()
+    result = qt.submit_brief(brief, route="HUMAN_APPROVAL", store=_store(tmp_path),
+                             prototype_shown=True, t3_client=client)
+    assert result["refused"] and any(f["code"] == "prior_decision_unverified"
+                                     for f in result["exact_failures"])
+    assert not client.calls
+
+
+_UNSUPPORTED_CLAIMS = [
+    "The prior decision approved blue tabs for navigation.",
+    "The prior decision on document corroboration approved blue tabs for navigation.",
+    "The prior decision required document corroboration. It approved blue tabs for navigation.",
+    "The prior decision required document corroboration. It still applies. It approved blue tabs.",
+    "The prior decision required document corroboration. It approved independent provenance. It approved blue tabs.",
+    "The prior decision required document corroboration. It still applies to blue tabs.",
+    "The prior decision approved document corroboration and approved blue tabs.",
+    "The prior decision required document corroboration, approved blue tabs, and required independent provenance.",
+    "The prior decision required document corroboration then approved blue tabs.",
+    "The owner approved blue tabs, required document corroboration.",
+    "The owner approved blue tabs, and independent provenance is binding.",
+    "The owner approved document corroboration and blue tabs are binding.",
+    "The prior decision required document corroboration; approved blue tabs.",
+    "The decision log requires document corroboration and governs blue tabs.",
+    "The decision log on document corroboration governs blue tabs.",
+    "The prior decision required document corroboration. It approved blue tabs and the owner approved independent provenance.",
+    "The prior decision required document corroboration. It approved blue tabs, per the decision log.",
+    "The prior decision required document corroboration. Approved blue tabs and the owner approved independent provenance.",
+    "The prior decision required document corroboration. Approved blue tabs.",
+    "The owner\napproved blue tabs for navigation.",
+    "The owner previously\nchose blue tabs for navigation.",
+    "Blue tabs for navigation are\nstill binding.",
+    "The prior\ndecision required blue tabs for navigation.",
+    "The owner approved document corroboration. It required blue tabs for navigation.",
+    "The prior decision required document corroboration. It required blue tabs for navigation.",
+    "The owner approved document corroboration. It\nrequired blue tabs for navigation.",
+    "The owner approved document corroboration\nIt required blue tabs for navigation.",
+    "The owner approved blue tabs and we chose document corroboration.",
+    "Document corroboration is binding\nIt required blue tabs for navigation.",
+]
+
+@pytest.mark.parametrize("message", [
+    "Tortoise lookup failed.", "Tortoise lookup\nfailed.", "Tortoise lookup timed\nout.",
+    "Unable to\nreach Tortoise.", "Tortoise lookup\r\nunavailable.",
+])
+def test_5041_lookup_failure_survives_wrap(tmp_path, message):
+    brief = _reminder_brief_4979()
+    brief["research_and_contradiction_check"] = message + " " + brief["research_and_contradiction_check"]
+    store, client = _store(tmp_path), _FakeT3Client()
+    submitted = qt.submit_brief(brief, store=store, route="HUMAN_APPROVAL",
+                                prototype_shown=True, t3_client=client)
+    triaged = qt.triage(brief["title"], context_summary=brief["research_and_contradiction_check"],
+                        store=store, transport=_transport_for({}))
+    for result in (submitted, triaged):
+        assert result.get("refused") and not result.get("receipt_id")
+        assert any(f["code"] == "prior_decision_unavailable" for f in result["exact_failures"])
+    assert not client.calls
+
+
+@pytest.mark.parametrize("claim", [
+    "Checked prior decisions. None apply. They approved blue tabs.",
+    "No prior decision applies. It approved blue tabs.",
+    "No prior decision applies; approved blue tabs.",
+    "The decision log governs blue tabs.",
+    "No prior decision applies, but the decision record requires blue tabs.",
+    "No prior decision applies, but the Tortoise graph requires blue tabs.",
+    "No prior decision applies, but the Tortoise record requires blue tabs.",
+    "No prior decision applies, but the decision history requires blue tabs.",
+    "No prior decision applies, but the decision log governs blue tabs.",
+])
+def test_5041_no_match_cannot_authorize_a_choice(tmp_path, claim):
+    brief = _reminder_brief_4979()
+    brief["research_and_contradiction_check"] = claim + " In the phone test, 3 of 5 people lost their place when switching tabs."
+    store, client = _store(tmp_path), _FakeT3Client()
+    submitted = qt.submit_brief(brief, store=store, route="HUMAN_APPROVAL",
+                                prototype_shown=True, t3_client=client)
+    triaged = qt.triage(brief["title"], context_summary=claim,
+                        store=store, transport=_transport_for({}))
+    for result in (submitted, triaged):
+        assert result.get("refused") and not result.get("receipt_id")
+        assert any(f["code"] == "prior_decision_unverified" for f in result["exact_failures"])
+    assert not client.calls
+
+
+@pytest.mark.parametrize("source", [
+    "Tortoise record", "Tortoise graph", "decision record", "decision log", "decision history",
+])
+@pytest.mark.parametrize("cited", [False, True])
+def test_5041_record_directives_need_relevant_proof(tmp_path, monkeypatch, source, cited):
+    monkeypatch.setattr(qt, "_read_prior_decision", lambda did: _view())
+    claim = f"The {source} requires blue tabs for navigation."
+    prior = _citation() if cited else None
+    brief = _binding_brief() if cited else _reminder_brief_4979()
+    brief["context"] = claim
+    store, client = _store(tmp_path), _FakeT3Client()
+    submitted = qt.submit_brief(brief, prior_decision=prior, store=store, route="HUMAN_APPROVAL",
+                                prototype_shown=True, t3_client=client)
+    triaged = qt.triage(brief["title"], context_summary=claim, prior_decision=prior,
+                        store=store, transport=_transport_for({}))
+    for result in (submitted, triaged):
+        assert result.get("refused") and not result.get("receipt_id")
+        assert any(f["code"] == "prior_decision_unverified" for f in result["exact_failures"])
+    assert not client.calls
+
+
+@pytest.mark.parametrize("noun", ["policy", "policies", "guidance", "directives", "agreements"])
+def test_5041_uncited_prior_directive(tmp_path, noun):
+    claim = f"The prior {noun} required blue tabs."
+    store, client = _store(tmp_path), _FakeT3Client()
+    submitted = qt.submit_brief(dict(_reminder_brief_4979(), context=claim), store=store,
+                                route="HUMAN_APPROVAL", prototype_shown=True, t3_client=client)
+    triaged = qt.triage("Allow blue tabs?", context_summary=claim,
+                        store=store, transport=_transport_for({}))
+    for result in (submitted, triaged):
+        assert result["refused"] and not result.get("receipt_id")
+        assert any(f["code"] == "prior_decision_unverified" for f in result["exact_failures"])
+    assert not client.calls
+
+
+@pytest.mark.parametrize("verb", [
+    "decided", "chose", "approved", "ruled", "requires", "allows", "permits", "forbids",
+    "blocks", "governs", "governed", "established", "settled", "supersedes", "overrides",
+    "contradicts", "reopens", "matches", "applies to", "challenged", "changed", "conflicts with",
+])
+def test_5041_each_decision_predicate_needs_its_own_object(monkeypatch, verb):
+    monkeypatch.setattr(qt, "_read_prior_decision", lambda did: _view())
+    for prefix in ("The decision log on document corroboration",
+                   "The decision log requires document corroboration and",
+                   "The decision log requires document corroboration. It"):
+        claim = f"{prefix} {verb} blue tabs."
+        failure = qt._prior_decision_failure(_citation(), required=False, fields=[claim],
+                                             subject={"document", "corroboration"})
+        assert failure and failure["code"] == "prior_decision_unverified", claim
+
+
+@pytest.mark.parametrize("suffix", [
+    " and the owner approved independent provenance.",
+    ", per the decision log.",
+    " and the Tortoise record requires document corroboration.",
+])
+def test_5041_later_source_preserves_each_linked_claim(monkeypatch, suffix):
+    monkeypatch.setattr(qt, "_read_prior_decision", lambda did: _view())
+    for subject in ("It", "They", "This", "That", "These", "Those", ""):
+        for verb in ("approved", "required", "governed", "allowed", "forbids"):
+            claim = f"The prior decision required document corroboration. {subject} {verb} blue tabs{suffix}"
+            failure = qt._prior_decision_failure(_citation(), required=False, fields=[claim],
+                                                 subject={"document", "corroboration"})
+            assert failure and failure["code"] == "prior_decision_unverified", claim
+
+
+@pytest.mark.parametrize("claim", _UNSUPPORTED_CLAIMS)
+def test_5041_line_wrap_invariance(monkeypatch, claim):
+    monkeypatch.setattr(qt, "_read_prior_decision", lambda did: _view())
+    for i, char in enumerate(claim):
+        if char == " ":
+            wrapped = claim[:i] + "\n" + claim[i+1:]
+            failure = qt._prior_decision_failure(_citation(), required=False, fields=[wrapped],
+                                                 subject={"document", "corroboration"})
+            assert failure and failure["code"] == "prior_decision_unverified", wrapped
+
+
+@pytest.mark.parametrize("claim", _UNSUPPORTED_CLAIMS + [
+    "The prior decision on document corroboration\napproved blue tabs.",
+    "The prior decision on document corroboration approved\nblue tabs.",
+    "The prior decision required document corroboration and\napproved blue tabs.",
+])
+def test_5041_each_claim_needs_its_own_support(tmp_path, monkeypatch, claim):
+    monkeypatch.setattr(qt, "_read_prior_decision", lambda did: _view())
+    store, client = _store(tmp_path), _FakeT3Client()
+    submitted = qt.submit_brief(dict(_binding_brief(), context=claim), prior_decision=_citation(),
+                                route="HUMAN_APPROVAL", store=store, prototype_shown=True,
+                                t3_client=client)
+    triaged = qt.triage("Require document corroboration?", context_summary=claim,
+                        prior_decision=_citation(), store=store, transport=_transport_for({}))
+    for result in (submitted, triaged):
+        assert result["refused"] and not result.get("receipt_id")
+        assert any(f["code"] == "prior_decision_unverified" for f in result["exact_failures"])
+    assert not client.calls and not qt.open_human_gate_receipts(store)
+
+
+@pytest.mark.parametrize("field", ["label", "description"])
+def test_5041_option_claim_cannot_borrow_its_consequence(tmp_path, monkeypatch, field):
+    monkeypatch.setattr(qt, "_read_prior_decision", lambda did: _view())
+    brief = _binding_brief()
+    brief["options"][0].update({field: "The owner approved blue tabs",
+                                "analysis": "Document corroboration would protect provenance."})
+    client = _FakeT3Client()
+    result = qt.submit_brief(brief, prior_decision=_citation(), route="HUMAN_APPROVAL",
+                             store=_store(tmp_path), prototype_shown=True, t3_client=client)
+    assert result["refused"] and any(f["code"] == "prior_decision_unverified"
+                                     for f in result["exact_failures"])
+    assert not client.calls
+
+
+@pytest.mark.parametrize("context", [
+    "The owner\napproved document corroboration. It required independent provenance.",
+    "The prior decision required document corroboration. It still applies.",
+    "The prior decision approved document corroboration. It approved independent provenance.",
+    "The owner decided to require document corroboration.",
+    "The prior decision required document corroboration, approved independent provenance.",
+    "The owner chose Require document corroboration.",
+])
+def test_5041_wrapped_and_adjacent_supported_claims(tmp_path, monkeypatch, context):
+    monkeypatch.setattr(qt, "_read_prior_decision", lambda did: _view())
+    triaged = qt.triage("Require document corroboration?", context_summary=context,
+                        prior_decision=_citation(), store=_store(tmp_path), transport=_transport_for({}))
+    assert not triaged.get("refused"), triaged.get("exact_failures")
+    result = qt.submit_brief(dict(_binding_brief(), context=context), prior_decision=_citation(),
+                             route="HUMAN_APPROVAL", store=_store(tmp_path),
+                             prototype_shown=True, t3_client=_FakeT3Client())
+    assert not result["refused"], result.get("exact_failures")
+
+
+@pytest.mark.parametrize("strategic", [False, True])
+def test_5041_degraded_verified_conflict(tmp_path, monkeypatch, strategic):
+    monkeypatch.setattr(qt, "_read_prior_decision", lambda did: _view())
+    store = _store(tmp_path)
+    first = qt.triage("Require document corroboration?", prior_decision=_citation(),
+                      has_recorded_decision_conflict=True, strategic_reweight=strategic, store=store)
+    assert first["degraded"] and first["banner"] == qt.DEGRADED_BANNER
+    assert first["route"] == first["required_workflow"] == "TORTOISE_DECIDE_REVISIT"
+    assert first["human_gate"] is strategic and first["gate_type"] == ("reopen" if strategic else None)
+    assert store.get(first["receipt_id"])["human_gate"] is strategic
+    submitted = qt.submit_brief(dict(_binding_brief(), gate_type="reopen"), store=store,
+                                receipt_id=first["receipt_id"], t3_client=_FakeT3Client(),
+                                prototype_shown=True)
+    assert not submitted["refused"] and submitted["human_gate"]
+
+
+@pytest.mark.parametrize("truncated", [False, True])
+def test_5041_unavailable_is_not_absence(tmp_path, monkeypatch, truncated):
+    def offline(did):
+        if truncated:
+            from http.client import IncompleteRead
+            raise IncompleteRead(b"private details")
+        raise OSError("private details")
+    monkeypatch.setattr(qt, "_read_prior_decision", offline)
+    r = qt.triage("Change document copy?", prior_decision=_citation(), touched_files=["website/pricing.md"],
+                  store=_store(tmp_path), has_recorded_decision_conflict=True)
+    assert r["refused"] and r["human_gate"] and r["route"] == "HUMAN_APPROVAL"
+    assert r["exact_failures"][0]["code"] == "prior_decision_unavailable"
+    assert "private details" not in str(r)
+    plain = qt.submit_brief(_reminder_brief_4979(), route="HUMAN_APPROVAL", prototype_shown=True,
+                            store=_store(tmp_path), t3_client=_FakeT3Client())
+    assert not plain["refused"]
+
+
+@pytest.mark.parametrize("target", ["chosen", "why"])
+def test_5041_assessment_and_opposition(tmp_path, monkeypatch, target):
+    view = _view()
+    monkeypatch.setattr(qt, "_read_prior_decision", lambda did: view)
+    def submit(citation, brief=None):
+        return qt.submit_brief(brief or _binding_brief(), prior_decision=citation, route="HUMAN_APPROVAL",
+                               store=_store(tmp_path), prototype_shown=True, t3_client=_FakeT3Client())
+    assert not submit(_citation())["refused"]
+    for bad in ("checked", "The monthly shipment of pencils arrived before sundown."):
+        assert submit(_citation(assumptions=bad))["exact_failures"][0]["code"] == "prior_decision_unverified"
+    assert submit(_citation(outcome="Allow anything"))["refused"]
+    tabs = dict(_reminder_brief_4979(), why_human="Balancing thumb reach against filter continuity is your UX tradeoff.",
+                research_and_contradiction_check="The prior decision required separate tabs for direct access. "
+                "In the phone test, 3 of 5 people lost their place when switching tabs.")
+    assert submit(_citation(), tabs)["exact_failures"][0]["code"] == "prior_decision_unverified"
+    # A hidden fallback label must not make an unrelated selection applicable.
+    tabs["options"][0]["id"] = "document"
+    client = _FakeT3Client()
+    unrelated = qt.submit_brief(tabs, prior_decision=_citation(), route="HUMAN_APPROVAL",
+                                store=_store(tmp_path), prototype_shown=True, t3_client=client)
+    assert unrelated["refused"] and unrelated["exact_failures"][0]["code"] == "prior_decision_unverified"
+    assert not client.calls
+    for alias in ("question", "context_summary"):
+        hidden = dict(tabs, **{alias: "document"})
+        assert qt._decision_subject_stems(hidden) == qt._decision_subject_stems(tabs)
+        result = qt.submit_brief(hidden, prior_decision=_citation(), route="HUMAN_APPROVAL",
+                                 store=_store(tmp_path), prototype_shown=True, t3_client=client)
+        assert result["refused"] and result["exact_failures"][0]["code"] == "prior_decision_unverified"
+        assert not client.calls
+    tabs_view = _view()
+    tabs_view["options"][0]["title"] = "Keep separate tabs"
+    tabs_view["nodes"][0]["title"] = "Separate tabs provide direct access."
+    monkeypatch.setattr(qt, "_read_prior_decision", lambda did: tabs_view)
+    assert not submit(_citation(outcome="Keep separate tabs", rationale="Separate tabs provide direct access.",
+                                assumptions="Direct access remains important on phones."), tabs)["refused"]
+    monkeypatch.setattr(qt, "_read_prior_decision", lambda did: view)
+    view["nodes"].append(dict(view["nodes"][0], id="against", title="Documents can be forged."))
+    view["edges"].append(dict(view["edges"][0], from_id="against", to_id=target, mechanism="NAND"))
+    assert submit(_citation())["refused"]
+    for bad in ({"other": "Documents remain risky."}, {"against": "The monthly shipment of pencils arrived."}):
+        assert submit(_citation(opposing_evidence=bad))["exact_failures"][0]["code"] == "prior_decision_unverified"
+    addressed = _citation(opposing_evidence={"against": "Forged documents remain a provenance risk."})
+    assert not submit(addressed)["refused"]
+
+
+@pytest.mark.parametrize("via_receipt", [False, True])
+def test_5041_concluded_choice_cannot_be_pending(tmp_path, monkeypatch, via_receipt):
+    monkeypatch.setattr(qt, "_read_prior_decision", lambda did: _view())
+    store, client = _store(tmp_path), _FakeT3Client()
+    args = {"route": "TORTOISE_FULL", "prior_decision": _citation()}
+    if via_receipt:
+        first = qt.triage("Change document copy?", touched_files=["website/pricing.md"],
+                          prior_decision=_citation(), store=store)
+        args = {"receipt_id": first["receipt_id"]}
+    brief = dict(_binding_brief(), tortoise_decision_id=" " + _citation()["decision_id"].upper() + " ")
+    result = qt.submit_brief(brief, store=store, t3_client=client, prototype_shown=True, **args)
+    assert result["refused"] and result["exact_failures"][0]["code"] == "prior_decision_mismatch"
+    assert not client.calls
+
+
+def test_5041_guarded_receipt_rechecks_same_decision(tmp_path, monkeypatch):
+    view = _view()
+    monkeypatch.setattr(qt, "_read_prior_decision", lambda did: view)
+    store = _store(tmp_path)
+    first = qt.triage("Change onboarding document copy?", touched_files=["website/pricing.md"],
+                      has_recorded_decision_conflict=True, prior_decision=_citation(), store=store)
+    assert first["human_gate"] and first["route"] == "HUMAN_APPROVAL"
+    rid = first["receipt_id"]
+    assert store.get(rid)["prior_decision"] == _citation()
+    def submit(**kwargs):
+        return qt.submit_brief(_binding_brief(), receipt_id=rid, store=store,
+                               t3_client=_FakeT3Client(), prototype_shown=True, **kwargs)
+    # Both choices resolve, so accepting a replacement or silently ignoring it fails.
+    monkeypatch.setattr(qt, "_read_prior_decision",
+                        lambda did: dict(view, decision=dict(view["decision"], id=did)))
+    view["nodes"].append(dict(view["nodes"][0], id="other-reason", title="Documents prevent false claims."))
+    view["edges"].append(dict(view["edges"][0], from_id="other-reason"))
+    view["options"].append(dict(view["options"][0], id="other-option", title="Retain document provenance"))
+    view["decision"]["selected"].append("other-option")
+    view["edges"].append(dict(view["edges"][0], to_id="other-option"))
+    for replacement in (_citation(decision_id="1a294e94198-1c6a5c82d099"),
+                        _citation(option_id="other-option", outcome="Retain document provenance"),
+                        _citation(reason_id="other-reason", rationale="Documents prevent false claims.",
+                                  assumptions="Document corroboration can still prevent false claims.")):
+        assert not qt.submit_brief(_binding_brief(), route="HUMAN_APPROVAL", prior_decision=replacement,
+                                   store=_store(tmp_path / "other"), prototype_shown=True,
+                                   t3_client=_FakeT3Client())["refused"]
+        assert submit(prior_decision=replacement)["exact_failures"][0]["code"] == "prior_decision_mismatch"
+        assert store.get(rid)["prior_decision"] == _citation()
+    view["decision"].update(id=_citation()["decision_id"], status="superseded")
+    assert submit()["refused"] and not store.get(rid).get("brief_submitted")
+    view["decision"]["status"] = "live"
+    assert not submit()["refused"]
+
+
+@pytest.mark.parametrize("workflow", ["reopen", "tortoise_decide_revisit"])
+def test_5041_explicit_workflow_cannot_skip_prior(tmp_path, workflow):
+    r = qt.submit_brief(_reminder_brief_4979(), required_workflow=workflow, prototype_shown=True,
+                        store=_store(tmp_path), t3_client=_FakeT3Client())
+    assert r["refused"] and any(f["code"] == "prior_decision_unverified" for f in r["exact_failures"])
+    assert r["human_gate_preserved"]
+
+
+def test_5041_approval_receipt_cannot_mask_revisit(tmp_path):
+    store = _store(tmp_path)
+    first = qt.triage("Change tab copy?", touched_files=["website/pricing.md"], store=store)
+    for field in ({"required_workflow": "reopen"}, {"route": "TORTOISE_DECIDE_REVISIT"}):
+        result = qt.submit_brief(dict(_reminder_brief_4979(), tortoise_decision_id="pending"),
+                                 receipt_id=first["receipt_id"],
+                                 prototype_shown=True, store=store, t3_client=_FakeT3Client(), **field)
+        assert result["refused"] and result["exact_failures"][0]["code"] == "prior_decision_unverified"
+
+
+def test_5041_read_uses_hosted_decision_view(monkeypatch, tmp_path):
+    import io
+    monkeypatch.setenv("TORTOISE_MCP_API_KEY", "synthetic")
+    view = _view()
+    def read(self, req, timeout):
+        assert req.get_method() == "GET" and 0 < timeout <= 15
+        assert req.full_url == "https://api.premiselabs.co/v1/sense-making/decisions/" + _citation()["decision_id"]
+        assert req.get_header("Authorization") == "Bearer synthetic"
+        return io.BytesIO(json.dumps(view).encode())
+    monkeypatch.setattr(qt.urllib.request.OpenerDirector, "open", read)
+    def run():
+        return qt.triage("Require document corroboration?", prior_decision=_citation(),
+                         has_recorded_decision_conflict=True, store=_store(tmp_path),
+                         transport=_transport_for({}), persist=False)
+    assert run()["route"] == "TORTOISE_DECIDE_REVISIT"
+    view["projection_status"]["partial_cache"] = True
+    assert run()["exact_failures"][0]["code"] == "prior_decision_unavailable"
+    del view["projection_status"]
+    assert run()["exact_failures"][0]["code"] == "prior_decision_unavailable"
+    view.clear()
+    assert run()["exact_failures"][0]["code"] == "prior_decision_unavailable"
 
 
 # ── #4983 shared atomic Git CAS receipt store ─────────────────────────────────
