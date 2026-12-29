@@ -1264,6 +1264,12 @@ def test_5015_watch_ordinary_reply_intake_restart_dedupe_and_retry(tmp_path, mon
     assert origin.transition("oq-changed", "WITHDRAWN")["updated"]
     assert w1.watch()[1] == 0
 
+    # T3 includes system messages in the same window as ordinary replies.
+    inbox_messages.append({"role": "system", "runId": "r-system", "text": "Ref: oq-e2e-1 yes"})
+    assert w1.watch()[1] == 0
+    assert watch.health_check(str(state_file))[1] == 0
+    assert sent_to_cell == []
+
     # The cursor key excludes role. A malformed role must not consume a reply
     # that becomes readable on the next tick.
     inbox_messages.append({"role": "", "runId": "r-reply-1", "text": "Go with canary first"})

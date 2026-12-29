@@ -1629,7 +1629,8 @@ class OwnerQuestionWatcher:
                     "error": "t3 thread show returned an unexpected thread"}
         messages = show.get("messages")
         if not isinstance(messages, list) or any(
-                not isinstance(msg, dict) or str(msg.get("role")).lower() not in ("user", "assistant")
+                not isinstance(msg, dict)
+                or str(msg.get("role")).lower() not in ("user", "assistant", "system")
                 or not isinstance(msg.get("text"), str) for msg in messages):
             return {"ok": False, "checked": 0, "routed": [],
                     "error": "t3 thread show returned invalid messages"}
