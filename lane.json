@@ -1,0 +1,21 @@
+{
+  "artifacts": [],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "exit_code": null,
+  "heartbeat_at": 1798563472,
+  "host": "pi-cell-4",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-4.kbg-ai-4944-cache-safety-1229-1798563472-p1118865-05745d09",
+  "lease_until": 1798600072,
+  "pid": 1118865,
+  "reason": null,
+  "repo": "daniel-ospina/agent-infra",
+  "schema": 1,
+  "started_at": 1798563472,
+  "state": "RUNNING",
+  "tag": "ai-4944-cache-safety-1229",
+  "worktree": "/home/cmux/agent-infra/.worktrees/fix/4944-runner-cache-safety"
+}
