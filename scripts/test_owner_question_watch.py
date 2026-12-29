@@ -1641,6 +1641,37 @@ def test_5066_damaged_retry_cannot_consume_reply(rolling_inbox, damage):
     assert b.attempts == [("oq-test", "synthetic-1")]
 
 
+@pytest.mark.parametrize("damage", ["thread", "cursor", "mismatch"])
+def test_5066_pending_recovery_cannot_be_rebaselined(rolling_inbox, damage):
+    b = rolling_inbox
+    b.tick()
+    b.append(role="user")
+    b.fail = True
+    assert not b.tick()["ok"]
+    state = watch.load_state(b.path)
+    if damage == "thread":
+        del state["inbox_cursor"]["thread_id"]
+    elif damage == "cursor":
+        del state["inbox_cursor"]
+    else:
+        state["inbox_cursor"]["thread_id"] = "other"
+    watch.save_state(b.path, state)
+    b.append(role="user")
+    b.fail = False
+    assert not b.tick()["ok"] and watch.load_state(b.path) == state
+    assert b.attempts == [("oq-test", "synthetic-1")]
+
+
+def test_5066_new_thread_baselines_its_own_history(rolling_inbox):
+    b = rolling_inbox
+    b.tick()
+    state = watch.load_state(b.path)
+    state["inbox_cursor"]["thread_id"] = "other"
+    watch.save_state(b.path, state)
+    b.append(role="user")
+    assert b.tick()["initialized"] and not b.attempts
+
+
 @pytest.mark.parametrize("repost", [True, False])
 def test_5066_missing_or_hidden_original_stays_unresolved(rolling_inbox, repost):
     b = rolling_inbox
@@ -1665,6 +1696,7 @@ def test_5066_missing_or_hidden_original_stays_unresolved(rolling_inbox, repost)
 
 @pytest.mark.parametrize("field,value", [
     ("minimum_position", None), ("position", "invalid"), ("through", []), ("through", None),
+    ("thread_id", ""), ("thread_id", []),
     ("visible_posts", [[]]), ("remaining", False), ("item_count", -1),
     ("inbox_clear_remaining", None),
     ("inbox_clear_remaining", "invalid"),

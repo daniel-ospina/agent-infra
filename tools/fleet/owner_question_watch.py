@@ -1641,10 +1641,16 @@ class OwnerQuestionWatcher:
             return {"ok": False, "checked": 0, "routed": [], "error": str(exc)}
 
         cursor = state.get("inbox_cursor")
-        initial = not isinstance(cursor, dict) or cursor.get("thread_id") != mac_tid
+        prior_thread = cursor.get("thread_id") if isinstance(cursor, dict) else None
+        initial = prior_thread != mac_tid
 
         def failure(reason):
             return {"ok": False, "checked": 0, "routed": [], "error": reason}
+
+        # Never baseline away a known backlog or an unidentified checkpoint.
+        if initial and (state.get("inbox_recovery") == mac_tid or (
+                "inbox_cursor" in state and (not isinstance(prior_thread, str) or not prior_thread.strip()))):
+            return failure("invalid inbox thread checkpoint")
 
         def valid_digest(value):
             return isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value) is not None
