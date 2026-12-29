@@ -1837,6 +1837,15 @@ if [ -n "${HOME:-}" ] && [ -d "$_codex_agents_dir" ]; then
   case "$_codex_agents_dir" in
     "$HOME"/*) _sync_dest_agents_md "$_codex_agents_dir" "codex AGENTS.md" ;;
   esac
+  # Run the checkout's reader, never a command from the user's hook file.
+  _codex_summary="$(python3 -IBS -c '
+import sys
+sys.path.insert(0, sys.argv[1])
+from codex_owner_question_hook import setup_summary
+print(setup_summary(sys.argv[2], sys.argv[3]))
+' "$INFRA_ROOT/tools/fleet" "$_codex_agents_dir" "$DEST/scripts/fleet/codex_owner_question_hook.py" 2>/dev/null)" \
+    || _codex_summary="check unavailable"
+  echo "Codex owner-question hooks: ${_codex_summary:-check unavailable}. Execution unobserved. Inspect /hooks." >&2
 fi
 
 # ── UNFARM leg (#1924) ────────────────────────────────────────────────────

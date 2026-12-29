@@ -227,6 +227,39 @@ holds the code and reasoning (do not route T3 lane questions into detached hidde
    run >= 2; run 1 rejects `mark_unread` until a run completes) ONLY when a genuine owner question
    passes `submit_brief` (then `unpin` + `snooze` after Daniel replies and work resumes).
 
+## Checking the Codex hooks offline (#5070)
+
+When `CODEX_HOME` (by default `~/.codex`) exists, setup prints one advisory on stderr.
+To inspect the same registrations after setup, run the installed checker.
+
+```sh
+python3 -IBS "$HOME/.pi/agent/scripts/fleet/codex_owner_question_hook.py" install --check --json
+```
+
+The check reads the user’s `hooks.json` and `config.toml` locally. It leaves both files
+untouched, launches no hooks and sends no alerts. A missing Codex home stays quiet
+during setup. An unavailable check leaves setup free to continue.
+
+- **Registration** determines `ok` and the check’s exit status. Zero means one matching
+  command per event with the installed definition, including the 5-second
+  UserPromptSubmit and 10-second Stop timeouts. Exit 1 covers missing, changed,
+  duplicate or unreadable registrations. The `expected` and `entries` hashes cover
+  command text only.
+- **Local disablement** reflects explicit false values in `features.hooks`, the legacy
+  `features.codex_hooks` or the matching `hooks.state` entry’s `enabled` field.
+  A false `disabled` value only means no local switch disabled that entry.
+  Unavailable state yields `null`. Project and managed policies may also apply.
+- **Trust** is absent, invalid, unverified or unavailable. Even a plausible digest
+  can belong to an older definition at the same position. Codex compares the
+  [current definition hash](https://github.com/openai/codex/blob/cfbdbdcc4a6308425c91e70d30fca332f1bdd530/codex-rs/hooks/src/engine/discovery.rs#L1127-L1144).
+  The offline `trusted` flags and `all_trusted` stay false. Inspect the current
+  [Codex hook list](https://developers.openai.com/codex/hooks/#review-and-trust-hooks)
+  with `/hooks` for the provider’s verdict.
+- **Execution** remains `unobserved`. Only a lifecycle event can show that a handler ran.
+
+The reader treats malformed, nonregular and over-1-MiB inputs as unavailable.
+Reading an existing TOML file needs Python 3.11 or newer.
+
 ## Passive lane safety net & T3-provider boundary (`#4979`)
 
 `tools/fleet/triage.py` (`ask_signal` / `ask_signal_detail`), `scripts/turn-end.py`

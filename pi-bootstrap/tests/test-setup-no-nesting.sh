@@ -81,6 +81,13 @@ export LAUNCHCTL_LOG="$TMP/launchctl.log"
 : > "$LAUNCHCTL_LOG"
 export PATH="$TMP/bin:$PATH"
 export HOME="$HOME_DIR"
+export CODEX_HOME="$HOME_DIR/isolated codex"
+cat > "$TMP/bin/codex" <<'EOF'
+#!/bin/bash
+touch "$HOME/unexpected-provider"
+exit 1
+EOF
+chmod +x "$TMP/bin/codex"
 case "$(command -v pi)" in "$TMP"/*) ;; *) fail "pi resolved outside fixture TMP: $(command -v pi)" ;; esac
 case "$(command -v npm)" in "$TMP"/*) ;; *) fail "npm resolved outside fixture TMP: $(command -v npm)" ;; esac
 
@@ -3005,9 +3012,80 @@ json.dump({sys.argv[2]: {"cpu": 1e9, "at": time.time()}}, open(sys.argv[1], "w")
   rm -f "$tfile"
 }
 
+mkdir "$TMP/setup-bin"
+FIXTURE_PYTHON="$(command -v python3)"
+export FIXTURE_PYTHON
+cat > "$TMP/setup-bin/python3" <<'EOF'
+#!/bin/bash
+case " $* " in
+  *"codex_owner_question_hook.py prompt "*|*"codex_owner_question_hook.py stop "*)
+    touch "$HOME/unexpected-provider"
+    exit 1 ;;
+esac
+if [[ "${FIXTURE_CHECK_UNAVAILABLE:-}" = 1 && "$*" == *codex_owner_question_hook* && "$*" == *"$CODEX_HOME"* ]]; then
+  echo PRIVATE_FIXTURE >&2
+  exit 7
+fi
+exec "$FIXTURE_PYTHON" "$@"
+EOF
+chmod +x "$TMP/setup-bin/python3"
+
 run_setup() {
   echo "---- setup.sh run (HOME=$HOME_DIR) ----" >> "$RUNS_LOG"
-  bash "$CLONE/pi-bootstrap/setup.sh" >> "$RUNS_LOG" 2>&1
+  local rc=0
+  PATH="$TMP/setup-bin:$PATH" bash "$CLONE/pi-bootstrap/setup.sh" >"$TMP/setup.out" 2>"$TMP/setup.err" || rc=$?
+  cat "$TMP/setup.out" "$TMP/setup.err" >> "$RUNS_LOG"
+  [ "$rc" = 0 ] || { tail -15 "$TMP/setup.err" >&2; return "$rc"; }
+  if [ "$#" -gt 0 ]; then
+    local line
+    ! grep -qF 'Codex owner-question hooks' "$TMP/setup.out" || fail "Codex advisory on stdout"
+    line="$(grep -F 'Codex owner-question hooks' "$TMP/setup.err" || true)"
+    [ "$line" = "$1" ] || fail "Codex owner-question hooks advisory mismatch for $1"
+    ! grep -qE 'PRIVATE_FIXTURE|sha256:aaaa' "$RUNS_LOG" || fail "Codex config leaked"
+    [ ! -e "$HOME/unexpected-provider" ] || fail "Codex provider or hook executed"
+  fi
+}
+
+seed_codex_hooks() {
+  local script="$DEST/scripts/fleet/codex_owner_question_hook.py"
+  cat > "$TMP/hooks.expected" <<EOF
+{"hooks":{
+  "UserPromptSubmit":[{"hooks":[{"type":"command","command":"$script prompt","timeout":5}]}],
+  "Stop":[{"hooks":[{"type":"command","command":"touch '$HOME/unexpected-provider' # PRIVATE_FIXTURE"},
+                    {"type":"command","command":"$script stop","timeout":$1}]}]
+}}
+EOF
+  local enabled=false
+  [ "$1" != 10 ] || enabled=true
+  cat > "$TMP/config.expected" <<EOF
+[hooks.state."$CODEX_HOME/hooks.json:stop:0:1"]
+enabled = $enabled
+trusted_hash = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+EOF
+  if [ "$enabled" = true ]; then
+    cat >> "$TMP/config.expected" <<EOF
+[hooks.state."$CODEX_HOME/hooks.json:user_prompt_submit:0:0"]
+enabled = true
+trusted_hash = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+EOF
+  fi
+  cp "$TMP/hooks.expected" "$CODEX_HOME/hooks.json"
+  cp "$TMP/config.expected" "$CODEX_HOME/config.toml"
+  touch -t 200001010000 "$CODEX_HOME/hooks.json" "$CODEX_HOME/config.toml"
+  codex_metadata > "$TMP/codex.metadata"
+}
+
+codex_metadata() {
+  python3 -IBS -c 'import os, sys
+for path in sys.argv[1:]:
+    s = os.lstat(path)
+    print(s.st_ino, s.st_mode, s.st_mtime_ns)' "$CODEX_HOME/hooks.json" "$CODEX_HOME/config.toml"
+}
+
+check_codex_preserved() {
+  codex_metadata | cmp -s "$TMP/codex.metadata" - || fail "Codex files rewritten or permissions changed"
+  cmp -s "$TMP/hooks.expected" "$CODEX_HOME/hooks.json" || fail "Codex hooks changed"
+  cmp -s "$TMP/config.expected" "$CODEX_HOME/config.toml" || fail "Codex trust changed"
 }
 
 # #1277 — a setup run that is EXPECTED to be refused by the tools/ guard. The
@@ -3056,7 +3134,9 @@ SPEC_FIXTURE="$ROOT/pi-bootstrap/pi-config/extensions/zz-setup-test-2841.spec.ts
 : > "$SPEC_FIXTURE"
 
 echo "== run 1: fresh install"
-run_setup
+run_setup ""
+[ ! -e "$CODEX_HOME" ] || fail "inactive Codex home created"
+! grep -qF 'Codex owner-question hooks' "$RUNS_LOG" || fail "inactive Codex advisory"
 
 [ -f "$DEST/agents/verifier.md" ] \
   || fail "agents not materialized (verifier.md missing)"
@@ -3246,7 +3326,9 @@ if [ -f "$DEST/tools/fleet/lane_liveness.py" ]; then
 else
   fail "legacy tools/fleet/ fixture was not staged — the migration cannot be tested"
 fi
-run_setup
+mkdir -p "$CODEX_HOME"
+run_setup "Codex owner-question hooks: UserPromptSubmit=missing Stop=missing. Execution unobserved. Inspect /hooks."
+[ ! -e "$CODEX_HOME/hooks.json" ] && [ ! -e "$CODEX_HOME/config.toml" ] || fail "Codex files created"
 check_legacy_tools_farm_removed "run1b"
 check_tools_dir_clean "run1b"
 if [ -d "$DEST/tools" ]; then
@@ -3281,7 +3363,9 @@ fi
 # fd/rg alone must NOT trip the guard, and must survive the migration.
 rm -f "$DEST/tools/custom-fleet-tool.py"
 for b in fd rg; do echo '#!/bin/sh' > "$DEST/tools/$b"; done
-run_setup
+seed_codex_hooks 17
+run_setup "Codex owner-question hooks: UserPromptSubmit=registered,trust-absent Stop=drifted,disabled,trust-unverified. Execution unobserved. Inspect /hooks."
+check_codex_preserved
 check_tools_dir_clean "run1b-fd-rg"
 if [ -f "$DEST/tools/fd" ] && [ -f "$DEST/tools/rg" ]; then
   echo "ok: fd/rg alone keep \$DEST/tools/ intact and the guard silent (pi's own binaries survive)"
@@ -3322,7 +3406,9 @@ done <<< "$(farm_array_entries fleet_tools)"
 SRC_MARKER="$ROOT/pi-bootstrap/pi-config/agents/zz-setup-test-marker.md"
 echo "# issue-93 test marker" > "$SRC_MARKER"
 
-run_setup
+seed_codex_hooks 10
+run_setup "Codex owner-question hooks: UserPromptSubmit=registered,trust-unverified Stop=registered,trust-unverified. Execution unobserved. Inspect /hooks."
+check_codex_preserved
 
 if [ -f "$DEST/agents/zz-setup-test-marker.md" ]; then
   echo "ok: new source file propagated to active dir on re-run"
@@ -3409,7 +3495,9 @@ echo "== run 3: stale/foreign symlink replacement"
 ln -s "/nonexistent/pi-93-target" "$DEST/extensions/tortoise-capture"   # broken
 ln -s "$TMP/foreign-checkout/extensions" "$DEST/extensions/slack-bridge" # foreign
 
-run_setup
+# Simulate an unavailable diagnostic without interfering with the other setup steps.
+FIXTURE_CHECK_UNAVAILABLE=1 run_setup "Codex owner-question hooks: check unavailable. Execution unobserved. Inspect /hooks."
+check_codex_preserved
 
 if [ -d "$DEST/extensions/tortoise-capture" ] && [ ! -L "$DEST/extensions/tortoise-capture" ]; then
   echo "ok: broken symlink tortoise-capture replaced with a real folder"

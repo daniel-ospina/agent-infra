@@ -41,9 +41,10 @@ import importlib.util
 import json
 import os
 import re
+import stat
 import sys
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO_ROOT = os.path.abspath(os.path.join(HERE, "..", ".."))
@@ -860,8 +861,8 @@ def handle_stop(data: Dict[str, Any]) -> Dict[str, Any]:
 
 # ── installer ($CODEX_HOME/hooks.json) ───────────────────────────────────────────────────────
 
-def _hook_entry(command: str, timeout: int) -> Dict[str, Any]:
-    return {"hooks": [{"type": "command", "command": command, "timeout": timeout}]}
+def _command_hook(command: str, timeout: int) -> Dict[str, Any]:
+    return {"type": "command", "command": command, "timeout": timeout}
 
 
 def _is_our_entry(entry: Any) -> bool:
@@ -895,80 +896,136 @@ def _write_hooks_atomic(path: Path, data: Dict[str, Any]) -> None:
                 pass
 
 
-_TRUST_SECTION_RE = re.compile(r'^\s*\[hooks\.state\."([^"]+)"\]\s*$')
-_TRUST_HASH_RE = re.compile(r'^\s*trusted_hash\s*=\s*"(sha256:[0-9a-fA-F]+)"\s*$')
 _EVENT_SNAKE = {"UserPromptSubmit": "user_prompt_submit", "Stop": "stop"}
+_MAX_CONFIG_BYTES = 1024 * 1024
 
 
-def _read_trusted_hook_keys(codex_home: str) -> Set[str]:
-    cfg_path = Path(codex_home) / "config.toml"
-    trusted: Set[str] = set()
-    if not cfg_path.is_file():
-        return trusted
+def _read_hook_file(path: Path) -> Optional[Dict[str, Any]]:
+    """Missing files are empty. Unreadable or unsupported inputs are unknown."""
     try:
-        lines = cfg_path.read_text(encoding="utf-8", errors="replace").splitlines()
-    except OSError:
-        return trusted
-    cur_key = ""
-    for line in lines:
-        sec_m = _TRUST_SECTION_RE.match(line)
-        if sec_m:
-            cur_key = sec_m.group(1)
-            continue
-        if line.strip().startswith("["):
-            cur_key = ""
-            continue
-        if cur_key and _TRUST_HASH_RE.match(line):
-            trusted.add(cur_key)
-    return trusted
+        # A FIFO or device in a user-controlled directory must not hang setup.
+        if not stat.S_ISREG(path.stat().st_mode):
+            return None
+        with os.fdopen(os.open(path, os.O_RDONLY | os.O_NONBLOCK), "rb") as stream:
+            if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+                return None
+            data = stream.read(_MAX_CONFIG_BYTES + 1)
+        if len(data) > _MAX_CONFIG_BYTES:
+            return None
+        if path.suffix == ".toml":
+            import tomllib
+            return tomllib.loads(data.decode("utf-8"))
+        raw = json.loads(data.decode("utf-8"))
+        return raw if isinstance(raw, dict) else None
+    except FileNotFoundError:
+        return {}
+    except (ImportError, OSError, ValueError, RecursionError, OverflowError):
+        return None
 
 
-def _check_codex_hook_trust(codex_home: str, hooks_path: Path,
-                            hooks_obj: Dict[str, Any],
-                            expected: Dict[str, str]) -> Dict[str, Any]:
-    """Read-only check of Codex [hooks.state] trusted_hash entries (never modifies config.toml)."""
-    trusted_keys = _read_trusted_hook_keys(codex_home)
-    path_variants = {str(hooks_path)}
+def _local_state(config: Optional[Dict[str, Any]], path: Path,
+                 suffix: str) -> Tuple[str, Optional[bool]]:
+    """A positional record cannot prove equality with Codex's current definition hash."""
+    if config is None:
+        return "unavailable", None
     try:
-        path_variants.add(str(hooks_path.resolve()))
-    except OSError:
-        pass
-    per_event: Dict[str, bool] = {}
-    for event, want_cmd in expected.items():
-        ev_snake = _EVENT_SNAKE.get(event, event.lower())
-        entries = hooks_obj.get(event) if isinstance(hooks_obj.get(event), list) else []
-        is_trusted = False
-        for g_idx, entry in enumerate(entries):
-            if not isinstance(entry, dict):
-                continue
-            hooks_list = entry.get("hooks") if isinstance(entry.get("hooks"), list) else []
-            for h_idx, h in enumerate(hooks_list):
-                if isinstance(h, dict) and str(h.get("command") or "") == want_cmd:
-                    if any(
-                        "%s:%s:%d:%d" % (pv, ev_snake, g_idx, h_idx) in trusted_keys
-                        for pv in path_variants
-                    ):
-                        is_trusted = True
-                        break
-            if is_trusted:
-                break
-        per_event[event] = is_trusted
-    all_trusted = bool(per_event) and all(per_event.values())
-    out: Dict[str, Any] = {"trusted": per_event, "all_trusted": all_trusted}
-    if not all_trusted:
-        out["trust_note"] = (
-            "Run /hooks in Codex CLI (or approve in Codex settings) to trust the installed "
-            "entries; Codex silently skips untrusted hooks."
-        )
-    return out
+        features = config.get("features", {})
+        states = config.get("hooks", {}).get("state", {})
+        key = f"{path.absolute()}:{suffix}"
+        if key not in states:
+            key = f"{path.resolve()}:{suffix}"
+        state = states.get(key, {})
+        flags = (features.get("hooks", True), features.get("codex_hooks", True),
+                 state.get("enabled", True))
+    except (AttributeError, TypeError, OSError, RuntimeError):
+        return "unavailable", None
+    if not all(isinstance(value, bool) for value in flags):
+        return "unavailable", None
+    digest = state.get("trusted_hash")
+    if digest is None:
+        trust = "absent"
+    elif isinstance(digest, str) and re.fullmatch(r"sha256:[0-9a-fA-F]{64}", digest):
+        trust = "unverified"
+    else:
+        trust = "invalid"
+    return trust, not all(flags)
+
+
+def _registration(groups: Any, expected: Dict[str, Any]) -> Tuple[str, Optional[Tuple[int, int]]]:
+    if not isinstance(groups, list):
+        return "unavailable", None
+    matches = []
+    for i, group in enumerate(groups):
+        if not isinstance(group, dict) or not isinstance(group.get("hooks"), list):
+            return "unavailable", None
+        for j, handler in enumerate(group["hooks"]):
+            if not isinstance(handler, dict):
+                return "unavailable", None
+            command = handler.get("command")
+            if isinstance(command, str) and (command == expected["command"] or HOOK_MARKER in command):
+                matches.append((i, j, handler))
+    if not matches:
+        return "missing", None
+    if len(matches) != 1:
+        return "drifted", None
+    i, j, handler = matches[0]
+    exact = handler == expected and isinstance(handler.get("timeout"), int)
+    return ("registered" if exact else "drifted"), (i, j)
+
+
+def _diagnose_hooks(path: Path, raw: Optional[Dict[str, Any]],
+                    expected: Dict[str, Dict[str, Any]]) -> Dict[str, Any]:
+    hooks = raw.get("hooks", {}) if raw is not None else None
+    config = _read_hook_file(path.with_name("config.toml"))
+    events = {}
+    for event, definition in expected.items():
+        groups = hooks.get(event, []) if isinstance(hooks, dict) else None
+        registration, position = _registration(groups, definition)
+        trust, disabled = "unavailable", None
+        if position is not None:
+            i, j = position
+            trust, disabled = _local_state(config, path, f"{_EVENT_SNAKE[event]}:{i}:{j}")
+        events[event] = {"registration": registration, "trust": trust, "disabled": disabled}
+    return {
+        "events": events, "execution": "unobserved",
+        "trusted": dict.fromkeys(events, False), "all_trusted": False,
+        "trust_note": "Offline check cannot verify current trust. Inspect /hooks in Codex.",
+    }
+
+
+def setup_summary(codex_home: str, script_path: str) -> str:
+    report, _ = install_hooks(codex_home, script_path=script_path, check=True)
+    parts = []
+    for event, row in report["events"].items():
+        status = row["registration"]
+        if row["disabled"]:
+            status += ",disabled"
+        if row["registration"] in ("registered", "drifted"):
+            status += ",trust-" + row["trust"]
+        parts.append(f"{event}={status}")
+    return " ".join(parts)
 
 
 def install_hooks(codex_home: str, *, script_path: Optional[str] = None,
                   check: bool = False, uninstall: bool = False) -> Tuple[Dict[str, Any], int]:
     hooks_path = Path(codex_home) / "hooks.json"
-    target_script = os.path.abspath(script_path or os.path.abspath(__file__))
-    prompt_cmd = "%s prompt" % target_script
-    stop_cmd = "%s stop" % target_script
+    target_script = os.path.abspath(script_path or __file__)
+    expected = {
+        "UserPromptSubmit": _command_hook(f"{target_script} prompt", 5),
+        "Stop": _command_hook(f"{target_script} stop", 10),
+    }
+    commands = {k: {"command": v["command"], "sha256": _command_hash(v["command"])}
+                for k, v in expected.items()}
+    if check:
+        report = _diagnose_hooks(hooks_path, _read_hook_file(hooks_path), expected)
+        states = {k: row["registration"] for k, row in report["events"].items()}
+        ok = all(state == "registered" for state in states.values())
+        return {
+            "ok": ok, "path": str(hooks_path), "expected": commands,
+            "missing": [k for k, v in states.items() if v == "missing"],
+            "drifted": [k for k, v in states.items() if v == "drifted"],
+            **report,
+        }, (0 if ok else 1)
 
     if hooks_path.exists():
         try:
@@ -984,31 +1041,6 @@ def install_hooks(codex_home: str, *, script_path: Optional[str] = None,
 
     hooks_obj = raw.get("hooks") if isinstance(raw.get("hooks"), dict) else {}
     raw["hooks"] = hooks_obj
-
-    expected = {"UserPromptSubmit": prompt_cmd, "Stop": stop_cmd}
-    if check:
-        missing: List[str] = []
-        drifted: List[str] = []
-        for event, want_cmd in expected.items():
-            entries = hooks_obj.get(event) if isinstance(hooks_obj.get(event), list) else []
-            ours = [e for e in entries if _is_our_entry(e)]
-            if not ours:
-                missing.append(event)
-                continue
-            found_cmds = [
-                str(h.get("command") or "")
-                for e in ours for h in (e.get("hooks") or [])
-                if isinstance(h, dict) and HOOK_MARKER in str(h.get("command") or "")
-            ]
-            if want_cmd not in found_cmds:
-                drifted.append(event)
-        ok = (not missing and not drifted)
-        trust = _check_codex_hook_trust(codex_home, hooks_path, hooks_obj, expected)
-        return {
-            "ok": ok, "path": str(hooks_path), "missing": missing, "drifted": drifted,
-            "expected": {k: {"command": v, "sha256": _command_hash(v)} for k, v in expected.items()},
-            **trust,
-        }, (0 if ok else 1)
 
     if uninstall:
         removed: List[str] = []
@@ -1027,21 +1059,16 @@ def install_hooks(codex_home: str, *, script_path: Optional[str] = None,
             _write_hooks_atomic(hooks_path, raw)
         return {"ok": True, "path": str(hooks_path), "removed": removed}, 0
 
-    for event, (cmd, timeout) in (
-        ("UserPromptSubmit", (prompt_cmd, 5)),
-        ("Stop", (stop_cmd, 10)),
-    ):
+    for event, definition in expected.items():
         existing = hooks_obj.get(event) if isinstance(hooks_obj.get(event), list) else []
         kept = [e for e in existing if not _is_our_entry(e)]
-        kept.append(_hook_entry(cmd, timeout))
+        kept.append({"hooks": [definition]})
         hooks_obj[event] = kept
 
     _write_hooks_atomic(hooks_path, raw)
-    trust = _check_codex_hook_trust(codex_home, hooks_path, hooks_obj, expected)
     return {
         "ok": True, "path": str(hooks_path), "installed": list(expected.keys()),
-        "entries": {k: {"command": v, "sha256": _command_hash(v)} for k, v in expected.items()},
-        **trust,
+        "entries": commands, **_diagnose_hooks(hooks_path, raw, expected),
     }, 0
 
 
