@@ -1812,6 +1812,10 @@ grep -qF -- "$DELIVERY_HEAD" "$AUTH"; ck $? "…and the brief the worker receive
 cd "$FIXREPO" && O="$TMP/bg-o" PATH="$TMP/bin:$PATH" PI_LOG="$PI_LOG" MAX_LOAD=1000 DISK_MIN_FREE_MB=1 \
   bash "$NB" bgdelivery2 "$TMP/wt" "$AUTH" 20 >/dev/null 2>&1; rc=$?
 [ "$rc" -eq 0 ] && [ "$(grep -cF -- "$DELIVERY_HEAD" "$AUTH")" -eq 1 ]; ck $? "…and a SECOND dispatch does NOT append a second copy (idempotent, rc=$rc)"
+# The worker is backgrounded: wait for its durable verdict, as every sibling arm does. Without this
+# the provider-lane guard below reads `bgdelivery2.log` mid-worker (`[agent] provider=` is written at
+# the agent spawn, `.rc` at exit) and reddens a loaded shard while nothing is broken (review, cycle 2).
+for _i in $(seq 1 100); do [ -s "$TMP/bg-o/bg/bgdelivery2.rc" ] && break; sleep 0.1; done
 # ⛔ THE ROLE IS THE KIND'S, NOT A HARDCODED ONE (this PR's review, cycle 1 — P2). This dispatch passes
 # FOUR arguments, so `$WK` is the documented `bg` default and the role must be `bg`. It used to render
 # `prfix` unconditionally, which told an `ai-drainer.sh` hygiene lane "Your PR is ALREADY OPEN" — a
@@ -1845,17 +1849,6 @@ cd "$FIXREPO" && O="$TMP/bg-o" PATH="$TMP/bin:$PATH" PI_LOG="$PI_LOG" MAX_LOAD=1
   bash "$NB" bgdelivery4 "$TMP/wt" "$AUTH_TMPL" 20 prfix >/dev/null 2>&1; rc=$?
 [ "$rc" -eq 0 ]; ck $? "…and a prfix dispatch over a template-derived (lane) brief still LAUNCHES (rc=$rc)"
 for _i in $(seq 1 100); do [ -s "$TMP/bg-o/bg/bgdelivery4.rc" ] && break; sleep 0.1; done
-# ⛔ EVERY SPAWNING DISPATCH IN THIS SECTION STAYED ON THE STUBBED PROVIDER LANE (#5051). Asserted on
-# ALL FIVE worker logs, not on `bgok` alone: the four delivery arms assert only `rc=0` and brief
-# content — assertions a REAL codex lane satisfies — so an edit that drops the file-top `ENV_FILE` /
-# `unset PI_LANE_*` isolation (see the header) from one of them would go GREEN while a live paid agent
-# ran inside the test's own sandbox (MEASURED before the isolation: `[agent] provider=codex
-# model=gpt-6.2-sol` in `bgok.log`, a real codex session, `PI_RAN` never written, bash shard 7 red).
-# `[agent] provider=… model=…` is written by `run_agent()` only after every gate that can still
-# refuse (`spawn-gate.sh:5283`), so its presence here is a real admission on the stubbed lane.
-for _lg in bgok bgdelivery bgdelivery2 bgdelivery3 bgdelivery4; do
-  grep -q '^\[agent\] provider=deepseek model=deepseek-flash ' "$TMP/bg-o/bg/$_lg.log"; ck $? "…and $_lg stayed on the stubbed provider lane (deepseek/deepseek-flash), never a real binary out of the host's keys.env (#5051)"
-done
 grep -qF 'Your PR is ALREADY OPEN' "$AUTH_TMPL"; ck $? "⛔ …and the brief the worker received NOW carries the prfix sentence (a role-invariant heading would have skipped the append)"
 # ⛔ AND THE STALE ORDER IS MARKED SUPERSEDED, IN THAT ORDER (this PR's review, cycle 3 — P2). The arm
 # above proves the CORRECT sentence ARRIVED; it cannot see the FALSE one still sitting above it
@@ -1889,6 +1882,19 @@ out="$( cd "$FIXREPO" && O="$TMP/bg-o" AGENT_INFRA_PATH="$ROOT" PATH="$TMP/bin:$
 [ "$rc" -eq 0 ]; ck $? "⛔ …and the skew copy still LAUNCHES: the helper is found through the fallback homes, not \$SELF alone (rc=$rc: $(printf '%s' "$out" | tail -1))"
 for _i in $(seq 1 100); do [ -s "$TMP/bg-o/bg/bgskew.rc" ] && break; sleep 0.1; done
 grep -qF -- "$DELIVERY_HEAD" "$SKEWBRIEF"; ck $? "…and the worker's brief CARRIES the section, rendered by the helper it resolved (the fallback is not an empty pass)"
+# ⛔ EVERY `nonblocking-dispatch.sh` WORKER IN THIS SECTION STAYED ON THE STUBBED PROVIDER LANE
+# (#5051). Asserted on ALL SIX worker logs, not on `bgok` alone: the four delivery arms assert only
+# `rc=0` and brief content — assertions a REAL codex lane satisfies — so an edit that drops the
+# file-top `ENV_FILE` / `unset PI_LANE_*` isolation (see the header) from one of them would go GREEN
+# while a live paid agent ran inside the test's own sandbox (MEASURED before the isolation: `[agent]
+# provider=codex model=gpt-6.2-sol` in `bgok.log`, a real codex session, `PI_RAN` never written, bash
+# shard 7 red). `[agent] provider=… model=…` is written by `run_agent()` only after every gate that
+# can still refuse (`spawn-gate.sh:5283`), so its presence here is a real admission on the stub lane.
+# The `run_agent` driver arms above (`$TMP/ra.log`, `$TMP/m1.log`) need no row of this shape: each
+# already asserts `PI_RAN` in `$PI_LOG`, which a real codex lane never writes.
+for _lg in bgok bgdelivery bgdelivery2 bgdelivery3 bgdelivery4 bgskew; do
+  grep -q '^\[agent\] provider=deepseek model=deepseek-flash ' "$TMP/bg-o/bg/$_lg.log"; ck $? "…and $_lg stayed on the stubbed provider lane (deepseek/deepseek-flash), never a real binary out of the host's keys.env (#5051)"
+done
 
 # ── orch-send.sh + safe-send.sh: the pane-order paths. Stub `cmux` records every call, so "refused"
 # is again proven by absence.
