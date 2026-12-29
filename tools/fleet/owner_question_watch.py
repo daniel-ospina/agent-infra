@@ -1661,23 +1661,22 @@ class OwnerQuestionWatcher:
         if type(item_count) is not int or item_count < len(messages):
             item_count = None
 
+        # An assistant line may still be streaming. Its current text must
+        # never break a tie between two possible positions in the same run.
+        markers = [
+            ("assistant-run:" + str(m.get("runId") or ""))
+            if m["role"] == "assistant" and not identity.startswith("id:")
+            else anchor
+            for m, identity, anchor in zip(messages, identities, anchors)
+        ]
+
         def checkpoint(end):
-            if not end:
-                return {"through": None, "overlap": [], "position": 0}
-            i = end - 1
-            # Streaming may replace assistant text between ticks. Match the
-            # exact record first and retain a fallback only for a unique run.
-            msg = messages[i]
-            run = msg.get("runId")
-            if (msg["role"] != "assistant" or not isinstance(run, str) or not run
-                    or sum(m["role"] == "assistant" and m.get("runId") == run
-                           for m in messages) != 1):
-                run = None
             return {
-                "through": anchors[i], "assistant_run": run,
-                "unique": counts[anchors[i]] == 1,
-                "overlap": anchors[max(0, end - 3):end],
+                "through": anchors[end - 1] if end else None,
+                "unique": not end or counts[anchors[end - 1]] == 1,
+                "overlap": markers[max(0, end - 3):end],
                 "position": end if len(messages) < limit else None,
+                "minimum_position": end,
                 "item_count": item_count,
                 "remaining": len(messages) - end,
             }
@@ -1711,47 +1710,50 @@ class OwnerQuestionWatcher:
                 or not isinstance(prior_routes, dict)):
             return gap()
         legacy = "through" not in cursor
-        if legacy:
-            # A pre-upgrade baseline did not persist post visibility. Require
-            # the complete baseline before reconstructing that evidence.
-            if "visible_posts" not in cursor and not set(processed).issubset(keys):
-                return gap()
-            through = processed[-1] if processed else None
-            markers = identities
-        else:
-            through = cursor["through"]
-            markers = anchors
-            run = cursor.get("assistant_run")
-            if (run and through not in markers and limit == PROCESSED_CURSOR_CAP
-                    and len(messages) < limit):
-                markers = [m.get("runId") if m["role"] == "assistant" else None
-                           for m in messages]
-                through = run
-
-        if through is None:
-            if processed or len(messages) >= limit:
-                return gap()
-            start = 0
-        elif markers.count(through) == 1:
-            start = markers.index(through) + 1
-        else:
-            return gap()
-        # The same line can occur on both sides of a rolled window. A run
-        # can contain several lines, so a run ID cannot prove continuity.
         truncated = len(messages) >= limit
-        stable_id = start and identities[start - 1].startswith("id:")
         if legacy:
-            if truncated and not stable_id:
+            # Before retry_routes, a failed send could leave a hole between
+            # processed records. Its original target cannot be reconstructed.
+            if not set(processed).issubset(keys):
+                return gap()
+            known = [i for i, k in enumerate(keys) if k in processed]
+            if processed and (not known or identities.count(processed[-1]) != 1):
+                return gap()
+            start = known[-1] + 1 if known else 0
+            if truncated and (not start or not identities[start - 1].startswith("id:")):
+                return gap()
+            if known and any(keys[i] not in processed and keys[i] not in prior_routes
+                             for i in range(known[0], start)):
                 return gap()
         else:
             overlap = cursor.get("overlap")
             position = cursor.get("position")
             if (not isinstance(overlap, list) or not isinstance(cursor.get("visible_posts"), list)
-                    or (start and (not overlap or not cursor.get("unique")))
-                    or start < len(overlap)
-                    or (start and anchors[start - len(overlap):start - 1] != overlap[:-1])
-                    or (position is not None and not truncated and start != position)):
+                    or not cursor.get("unique") or counts[cursor["through"]] > 1):
                 return gap()
+
+            # Compare all possible placements, including an older copy whose
+            # preceding context has just fallen out of the short window.
+            if not overlap:
+                if processed or truncated:
+                    return gap()
+                start = 0
+            else:
+                matches = []
+                for end in range(1, len(messages) + 1):
+                    n = min(end, len(overlap))
+                    if (n == len(overlap) or truncated) and markers[end - n:end] == overlap[-n:]:
+                        matches.append(end)
+                if len(matches) != 1 or matches[0] < len(overlap):
+                    return gap()
+                start = matches[0]
+                if (position is not None and (start > position or (not truncated and start != position))
+                        or (not truncated and start < cursor["minimum_position"])):
+                    return gap()
+                if anchors[start - 1] != cursor["through"] and limit != PROCESSED_CURSOR_CAP:
+                    return gap()
+
+            stable_id = start and identities[start - 1].startswith("id:")
             previous = cursor.get("item_count")
             remaining = cursor.get("remaining")
             if item_count is not None and type(previous) is int and type(remaining) is int:
@@ -1778,12 +1780,6 @@ class OwnerQuestionWatcher:
             retries[anchors[i]] = route
         prior_routes = retries
 
-        # Only legacy state can contain successes recorded after a retry.
-        if legacy:
-            while start < len(keys) and keys[start] in processed:
-                start += 1
-            if any(k in processed for k in keys[start:]):
-                return gap()
         pending = [i for i, key in enumerate(anchors) if key in prior_routes or i >= start]
         batch = pending[:INBOX_MESSAGES_LIMIT]
         if any(counts[anchors[i]] != 1 for i in batch
@@ -1802,7 +1798,7 @@ class OwnerQuestionWatcher:
         if legacy:
             visible.update(known_digests.intersection(
                 post_digest(m) for k, m in keyed_msgs[:start] if k in processed))
-        elif start and through != cursor["through"]:
+        elif start and anchors[start - 1] != cursor["through"]:
             visible.update(known_digests.intersection([post_digest(messages[start - 1])]))
         # A failed clarification must not turn into an answer on retry.
         retry_routes = dict(prior_routes)

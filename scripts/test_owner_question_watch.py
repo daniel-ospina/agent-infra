@@ -1691,6 +1691,53 @@ def test_5066_saturated_legacy_boundary_cannot_replace_history(rolling_inbox):
     assert not b.tick()["ok"] and not b.attempts and b.cursor() == before
 
 
+@pytest.mark.parametrize("run", [None, "same-run"])
+def test_5066_edited_boundary_and_later_copy(rolling_inbox, run):
+    b = rolling_inbox
+    b.append(4)
+    suffix = [dict(role="system", runId=None, text=str(i)) for i in range(2)]
+    suffix.append(dict(role="assistant", runId=run, text="partial"))
+    b.rows.extend(dict(m) for m in suffix)
+    b.tick()
+    b.rows[-1]["text"] += " finished"
+    b.append(role="user")
+    b.rows.extend(suffix)
+    assert not b.tick()["ok"] and not b.attempts
+    out = b.tick()
+    assert not out["ok"] or b.attempts == [("oq-test", "synthetic-8")]
+
+
+def test_5066_prior_copy_outside_edited_baseline(rolling_inbox):
+    b = rolling_inbox
+    b.items = None
+    suffix = [dict(role="system", runId=None, text=str(i)) for i in range(2)]
+    suffix.append(dict(role="assistant", runId="r", text="partial"))
+    b.rows[:0] = suffix
+    b.append(role="user")
+    b.append(45)
+    b.rows.extend(dict(m) for m in suffix)
+    b.tick()
+    b.rows[-1]["text"] += " finished"
+    for _ in range(2):
+        b.tick()
+        assert not b.attempts
+
+
+def test_5066_legacy_unmarked_retry_is_not_an_ack(rolling_inbox):
+    b = rolling_inbox
+    b.tick()
+    state = watch.load_state(b.path)
+    b.append(role="user")
+    b.append()
+    state["inbox_cursor"] = {
+        "thread_id": "inbox", "initialized_at": "legacy", "last_checked_at": "legacy",
+        "processed_keys": [watch._inbox_message_key(m, {}) for m in b.rows[::2]],
+    }
+    watch.save_state(b.path, state)
+    assert not b.tick()["ok"] and not b.attempts
+    assert b.cursor() == state["inbox_cursor"]
+
+
 def test_5015_flock_busy_skips_cleanly_mac_only_and_health(tmp_path, monkeypatch):
     remote = _bare_remote(tmp_path)
     state_file = tmp_path / "lock-watch.json"
