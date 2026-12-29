@@ -257,6 +257,9 @@ def _run_refresh(tmp_path, repo_dir, name):
               "CLAIM_NS", "CLAIM_STATE_DIR"):
         env.pop(k, None)
     env.update({
+        "GIT_ALLOW_PROTOCOL": "file",
+        "ORCH_QUESTION_RECEIPT_REMOTE": _git(["remote", "get-url", "origin"], repo_dir),
+        "ORCH_QUESTION_RECEIPT_DIR": str(case / "receipts"),
         "HOME": str(case / "home"),
         "PATH": str(case / "bin") + ":" + os.environ.get("PATH", "/usr/bin:/bin"),
         "REPO": str(repo_dir),
@@ -340,6 +343,13 @@ def test_show_fallback_preserves_list_pr_metadata_and_show_failure_is_fail_close
     assert set(_refs(origin)) == set(before)
     assert set(json.loads(state.read_text())["claims"][THREAD_ID]) == keys
 
+    # Show metadata must positively identify the listed thread before changing its keys.
+    for identity in ({"threadId": 7}, {"threadId": None}, {}, {"threadId": "other"}):
+        fx = _fixture(tmp_path, t3, [list_row, {"threadId": "7"}],
+                      {THREAD_ID: show_row, "7": dict(identity, branch="fix/7")})
+        rc, out, _ = _sync(boxa, state, t3, fx)
+        assert rc == 1 and set(_refs(origin)) == set(before), (identity, out)
+
 
 def test_sync_renews_and_releases_fenced_when_thread_settles(tmp_path):
     origin, _head, boxa, _boxb = _fleet(tmp_path)
@@ -405,13 +415,23 @@ def test_unreadable_t3_list_and_corrupt_state_fail_closed(tmp_path):
     # Non-zero / non-JSON / malformed shape list: mint nothing, release nothing.
     for bad in ({"list_rc": 2, "list_err": "daemon down"}, {"list_raw": "not json"},
                 {"list": "not-a-list"}, {"list": [{"threadId": "bad id!"}]},
-                {"list": [row, row]}):
+                {"list": [row, row]},
+                {"list": [dict(row, branch="fix/2"), {"threadId": "bad%3"}]},
+                {"list_raw": '[{"threadId":"bad%","threadId":"ok"}]'},
+                {"list_raw": '[{"threadId":"bad","nested":[]}'},
+                {"list_raw": '[]\n[{"threadId":"bad%"}]'},
+                {"list_raw": 'null\n[]'}, {"list_raw": '[]\nfalse'},
+                {"list_raw": '[{"threadId":"ok","settled":NaN}]'}):
         fx.write_text(json.dumps(bad))
         rc_bad, out_bad, err_bad = _sync(boxa, state, t3, fx)
         assert rc_bad == 2, (bad, out_bad, err_bad)
         assert out_bad.get("readable") is False
-        assert _refs(origin)[ref] == before, "unreadable list must not release the live claim"
+        assert _refs(origin) == {ref: before}, "unreadable list must not change any claim"
         assert state.read_text() == saved_state
+    state.write_text('{"version":1,"claims":{},"claims":{}}')
+    fx.write_text(json.dumps({"list": [row]}))
+    assert _sync(boxa, state, t3, fx)[0] == 2
+    assert _refs(origin) == {ref: before}
     # Corrupt state refuses too instead of overwriting ownership.
     state.write_text("{not json")
     fx.write_text(json.dumps({"list": [row]}))
@@ -650,6 +670,45 @@ def test_old_repo_release_failure_does_not_overwrite_old_token(tmp_path):
     assert any(x.get("reason") == "old-repo-release-pending" for x in out["skipped"]), out
 
 
+def test_delegated_mixed_snapshot_preserves_each_generation(tmp_path):
+    origin, _, box, _ = _fleet(tmp_path)
+    t3 = _write_fake_t3(tmp_path)
+    state = tmp_path / "state.json"
+    tid = "thread:delegated-task:command%3Amcp%3Aexample"
+    ids = [THREAD_ID, tid, tid.replace("%3A", ":"), tid.replace("%3A", "%3a")]
+    rows = [{"threadId": value, "branch": "fix/%d" % n, "archived": False}
+            for n, value in enumerate(ids, 1)]
+    fx = _fixture(tmp_path, t3, rows)
+    key = "issue-2"
+    ref = "refs/claims/" + key
+    cli = {"host": "boxa", "state_dir": tmp_path / "sa"}
+    _, first = _claim_cli("__mcp-claim-acquire", box, key, tid, 120, **cli)
+    assert first["rc"] == "0", first
+    rc, out, _ = _sync(box, state, t3, fx, ttl=120)
+    assert rc == 0 and out["adopted"][0]["commit"] == first["commit"], out
+    assert set(json.loads(state.read_text())["claims"]) == set(ids)
+    for n, value in enumerate(ids, 1):
+        assert _owner_of(origin, "refs/claims/issue-%d" % n) == "boxa:t3:" + value
+    rc, out, _ = _sync(box, state, t3, fx, ttl=3600)
+    assert rc == 0 and len(out["renewed"]) == len(ids), out
+    current = _refs(origin)
+    assert current[ref] != first["commit"]
+    _, stale = _claim_cli("__mcp-claim-release", box, key, first["commit"], tid, **cli)
+    assert stale["rc"] == "1" and _refs(origin) == current
+    # A decoded spelling in the saved record must not authorize a write for the encoded key.
+    saved = state.read_text()
+    corrupt = saved.replace("boxa:t3:" + tid, "boxa:t3:" + ids[2])
+    state.write_text(corrupt)
+    rc, out, _ = _sync(box, state, t3, fx)
+    assert rc == 2 and not out["readable"] and state.read_text() == corrupt, out
+    assert _refs(origin) == current
+    state.write_text(saved)
+    rows[1]["settled"] = True
+    rc, out, _ = _sync(box, state, t3, _fixture(tmp_path, t3, rows))
+    assert rc == 0 and _refs(origin) == {k: v for k, v in current.items() if k != ref}, out
+    assert set(json.loads(state.read_text())["claims"]) == set(ids) - {tid}
+
+
 def test_sync_adopts_same_owner_immediate_claim_and_releases_on_settle(tmp_path):
     origin, _head, boxa, _boxb = _fleet(tmp_path)
     t3 = _write_fake_t3(tmp_path)
@@ -870,6 +929,8 @@ def test_corrupt_nested_state_fails_closed_before_writes(tmp_path):
         lambda d: d["claims"][THREAD_ID].__setitem__("issue-4995", "notdict"),
         lambda d: d["claims"][THREAD_ID].__setitem__("badkey", d["claims"][THREAD_ID]["issue-4995"]),
         lambda d: d["claims"][THREAD_ID]["issue-4995"].__setitem__("owner", 5),
+        lambda d: d["claims"][THREAD_ID]["issue-4995"].__setitem__("owner", "boxa:t3:peer:t3:" + THREAD_ID),
+        lambda d: d["claims"][THREAD_ID]["issue-4995"].__setitem__("owner", "boxa:t3:bad%2"),
         lambda d: d["claims"][THREAD_ID]["issue-4995"].__setitem__("commit", "zz"),
         lambda d: d["claims"][THREAD_ID]["issue-4995"].__setitem__("lease_until", "soon"),
     ):
@@ -882,6 +943,7 @@ def test_corrupt_nested_state_fails_closed_before_writes(tmp_path):
         assert rcb == 2, (bad, outb, errb)
         assert any("state" in e for e in outb["errors"]), outb
         assert _refs(origin) == before
+        assert state.read_text() == json.dumps(bad)
 
 
 def test_blocking_concurrent_tick_skips_without_writes(tmp_path):

@@ -1048,6 +1048,63 @@ def test_T_claim_check_accepts_owner_slug_and_t3_owner(tmp_path, monkeypatch):
     assert payload["verdict"]["reason"] == "claim-held", payload
 
 
+def test_T_claim_identity_grammar_matches_all_consumers(env, monkeypatch):
+    _, _, repo, tmp = env
+    mod = server_mod(monkeypatch)
+    root = os.path.abspath(os.path.join(_HERE, "..", ".."))
+    shell = os.path.join(root, "scripts", "orchestrator-harness", "claims.sh")
+    reader = _load(os.path.join(root, "tools", "fleet", "claim_lanes.py"), "claim_reader_test")
+    sync = _load(os.path.join(root, "tools", "fleet", "t3_claim_sync.py"), "claim_sync_test")
+    valid = ["lane-1", "mcp:a.b_c", "a%3A%3a%25%2F", "x" * 197 + "%00"]
+    invalid = ["", "%", "x%3", "x%g0", "x%%33", "%3A%", "x%3A\n", "a b", "a/b", "é", "x%3A ", "x\t",
+               "x" * 198 + "%3A"]
+    for tid in valid + invalid:
+        ok = tid in valid
+        err, result = one(mod, "claim.acquire", {
+            "repo": str(repo), "thread_id": tid, "key": "issue-5071"})
+        if ok:
+            assert not err and result["owner"].partition(":t3:")[2] == tid, result
+            err, result = one(mod, "claim.release", {
+                "repo": str(repo), "thread_id": tid, "key": "issue-5071", "commit": result["commit"]})
+            assert not err, result
+        else:
+            assert err and result["refused"] == "owner-required", result
+        owner = "box:t3:" + tid
+        assert (reader.parse_owner(owner, "box")[2] == "local") == ok, tid
+        for fn, arg in (("claim_t3_owner", tid), ("_claim_t3_owner_valid", owner)):
+            proc = subprocess.run(["bash", "-c", '. "$1"; "$2" "$3"', "fixture", shell, fn, arg],
+                                  capture_output=True)
+            assert (proc.returncode == 0) == ok, tid
+        fake = stub(tmp, "list.py", "print(%r)" % json.dumps([{"threadId": tid}]))
+        rows, _ = sync.read_t3_list(fake, str(repo))
+        assert (rows == [{"threadId": tid}]) == ok, tid
+
+
+def test_T_claim_delegated_identity_is_opaque(env, monkeypatch):
+    _, _, repo, _ = env
+    mod = server_mod(monkeypatch)
+    tid = "thread:delegated-task:command%3Amcp%3Aexample%253A1"
+    args = {"repo": str(repo), "key": "issue-5071"}
+    monkeypatch.setenv("T3CODE_THREAD_ID", tid)
+    err, first = one(mod, "claim.acquire", args)
+    assert not err and first["owner"].partition(":t3:")[2] == tid, first
+    err, checked = one(mod, "claim.check", {"repo": str(repo), "issue": 5071})
+    assert not err and checked["verdict"]["reason"] == "claim-held", checked
+    claim = checked["issue_claims"][0]
+    assert claim["owner"] == first["owner"] and claim["owner_pid"] is None
+    assert claim["scope"] in ("local", "foreign")
+    for peer in (tid.replace("%3A", ":"), tid.replace("%3A", "%3a"), tid.replace("%25", "%")):
+        err, held = one(mod, "claim.acquire", dict(args, thread_id=peer))
+        assert err and held["outcome"] == "held", held
+        for action in ("renew", "release"):
+            err, result = one(mod, "claim." + action, dict(args, owner_id=peer, commit=first["commit"]))
+            assert err and result["refused"] == "fence-refused", result
+    err, renewed = one(mod, "claim.renew", dict(args, thread_id=tid, commit=first["commit"]))
+    assert not err and renewed["commit"] != first["commit"], renewed
+    err, released = one(mod, "claim.release", dict(args, owner_id=tid, commit=renewed["commit"]))
+    assert not err and released["outcome"] == "released", released
+
+
 def test_T_claim_write_t3_lease_acquire_renew_release_is_fenced(tmp_path, monkeypatch):
     mod = server_mod(monkeypatch)
     monkeypatch.delenv("T3CODE_THREAD_ID", raising=False)

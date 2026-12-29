@@ -83,8 +83,9 @@ from typing import Any, Dict, Iterator, List, Optional, Tuple
 HERE = os.path.dirname(os.path.abspath(__file__))
 DEFAULT_TTL = 1800
 MAX_T3_TTL = 48000
-_OWNER_ID_RE = re.compile(r"^[A-Za-z0-9._:-]{1,200}\Z")
-_T3_OWNER_RE = re.compile(r"^[A-Za-z0-9._-]{1,128}:t3:[A-Za-z0-9._:-]{1,200}\Z")
+_OWNER_ID = r"(?=.{1,200}\Z)(?:[A-Za-z0-9._:-]|%[0-9A-Fa-f]{2})+"
+_OWNER_ID_RE = re.compile(r"^" + _OWNER_ID + r"\Z")
+_T3_OWNER_RE = re.compile(r"^(?P<host>[A-Za-z0-9._-]{1,128}):t3:(?P<id>" + _OWNER_ID + r")\Z")
 _KEY_RE = re.compile(r"^(?:issue-[0-9]{1,12}|pr-[0-9]{1,12}|[0-9]{1,12}-[0-9a-fA-F]{12})\Z")
 _TITLE_ISSUE_RE = re.compile(r"(?<![A-Za-z0-9_])#([0-9]{1,12})\b")
 _BRANCH_ISSUE_RE = re.compile(r"^(?:fix|feat)/([0-9]{1,12})(?=$|[^0-9])")
@@ -110,26 +111,32 @@ def _parse_kv(stdout: str) -> Optional[Dict[str, str]]:
     return out
 
 
-def _parse_json_tolerant(raw: str) -> Any:
-    """Parse the first JSON value, tolerating trailing (or leading) diagnostics.
+def _unique_fields(pairs):
+    obj = dict(pairs)
+    if len(obj) != len(pairs):
+        raise ValueError("duplicate JSON field")
+    return obj
 
-    T3 0.1.16 emits a trailing diagnostic line after JSON on some paths; the
-    established CLI consumer (t3-lane-dispatch.sh) already extracts the first
-    `{` with raw_decode rather than requiring whole-stdout json.loads.
-    """
+
+def _invalid_constant(token: str):
+    raise ValueError("invalid JSON constant " + token)
+
+
+def _parse_json_tolerant(raw: str) -> Any:
+    """T3 can print diagnostic lines around its JSON. Never recover a nested or second value."""
+    lines = raw.strip(" \t\r\n").split("\n")
+    # Only discard standalone text, never a JSON delimiter or scalar.
+    diagnostic = re.compile(r"[ \t]*(?!(?:true|false|null|NaN|Infinity)\b)[A-Za-z][^\[\]{}]*")
+    while lines and diagnostic.fullmatch(lines[-1]):
+        lines.pop()
+    start = 0
+    while start < len(lines) and diagnostic.fullmatch(lines[start]):
+        start += 1
     try:
-        return json.loads(raw or "")
+        return json.loads("\n".join(lines[start:]), object_pairs_hook=_unique_fields,
+                          parse_constant=_invalid_constant)
     except ValueError:
-        pass
-    dec = json.JSONDecoder()
-    for i, ch in enumerate(raw or ""):
-        if ch in "[{":
-            try:
-                val, _end = dec.raw_decode(raw, i)
-                return val
-            except ValueError:
-                continue
-    return None
+        return None
 
 
 def _lease_needs_renew(rec: Dict[str, Any], ttl: int, now: int) -> bool:
@@ -498,7 +505,7 @@ def read_t3_show(t3_bin: str, thread_id: str, project: str,
     if thread is None:
         return None, "t3 thread show %s returned no thread object" % thread_id
     got = thread.get("threadId")
-    if got is not None and str(got) != thread_id:
+    if got != thread_id:
         return None, "t3 thread show %s returned threadId %r" % (thread_id, got)
     return thread, ""
 
@@ -572,7 +579,7 @@ def load_state(path: str) -> Tuple[Optional[Dict[str, Any]], str]:
         return {"version": 1, "claims": {}}, ""
     try:
         with open(path, "r", encoding="utf-8") as fh:
-            data = json.load(fh)
+            data = json.load(fh, object_pairs_hook=_unique_fields, parse_constant=_invalid_constant)
     except (OSError, ValueError) as exc:
         return None, "state %s unreadable: %s" % (path, exc)
     if not isinstance(data, dict) or data.get("version") != 1 or not isinstance(data.get("claims"), dict):
@@ -590,7 +597,8 @@ def load_state(path: str) -> Tuple[Optional[Dict[str, Any]], str]:
             for fld in ("repo", "ref", "owner", "commit"):
                 if not isinstance(rec.get(fld), str) or not rec.get(fld):
                     return None, "state %s has an invalid %s for %s %s" % (path, fld, tid, key)
-            if not _T3_OWNER_RE.match(rec["owner"]):
+            owner = _T3_OWNER_RE.match(rec["owner"])
+            if not owner or owner["id"] != tid:
                 return None, "state %s has an invalid owner for %s %s" % (path, tid, key)
             if not re.match(r"^[0-9a-f]{40}\Z", rec["commit"]):
                 return None, "state %s has an invalid commit for %s %s" % (path, tid, key)
@@ -805,8 +813,9 @@ def _sync_locked(args: argparse.Namespace, state_path: str) -> Tuple[int, Dict[s
             # it as a peer. Keep the holder's own host name for later fenced ops.
             hm = re.search(r"\bheld by (\S+)", result or "")
             holder = hm.group(1) if hm else ""
-            if holder.endswith(":t3:" + tid):
-                holder_host = holder.split(":t3:", 1)[0]
+            match = _T3_OWNER_RE.match(holder)
+            if match and match["id"] == tid:
+                holder_host = match["host"]
                 afields, aerr = _claim_cli(claims_sh, "adopt", target_repo, key, tid,
                                            owner_host=holder_host or None)
                 if afields is not None and afields.get("rc") == "0":
@@ -871,7 +880,7 @@ def _sync_locked(args: argparse.Namespace, state_path: str) -> Tuple[int, Dict[s
 
     origin_slug = _repo_origin_slug(repo)
     for row in rows:
-        tid = str(row.get("threadId"))
+        tid = row["threadId"]
         seen.add(tid)
 
         merged: Dict[str, Any] = dict(row)
