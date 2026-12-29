@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<!-- agent-infra-plist-version: 0.1.0 -->
+<!-- agent-infra-plist-version: 0.1.1 -->
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
@@ -38,7 +38,11 @@
     <true/>
     <key>StartInterval</key>
     <integer>60</integer>
+    <!-- Standard (not Background): measured macOS PRIO_DARWIN_BG throttling
+         under load (LPC ~7) pushed a 6.5s canonical git read past 120s and
+         tripped GIT_TIMEOUT_S=20s, causing abstained unmeasured-or-incomplete
+         polls (#5015). -->
     <key>ProcessType</key>
-    <string>Background</string>
+    <string>Standard</string>
 </dict>
 </plist>
