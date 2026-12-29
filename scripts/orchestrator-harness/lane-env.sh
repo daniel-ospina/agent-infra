@@ -69,15 +69,6 @@
 # the measurements for all four directions, and this paragraph is the record that the exception is
 # deliberate — the same obligation the dispatch-owned set above states for itself.
 
-if [ -n "${ENV_FILE:-}" ]; then
-  _lane_env_file="$ENV_FILE"
-elif [ -f "${HOME:-/nonexistent}/keys.env" ] && [ -r "${HOME:-/nonexistent}/keys.env" ]; then
-  _lane_env_file="${HOME}/keys.env"
-elif [ -f "${HOME:-/nonexistent}/pi-keys.env" ] && [ -r "${HOME:-/nonexistent}/pi-keys.env" ]; then
-  _lane_env_file="${HOME}/pi-keys.env"
-else
-  _lane_env_file="${HOME:-/nonexistent}/keys.env"
-fi
 _lane_env_log="${LANE_ENV_LOG:-}"
 _lane_env_label="${LANE_ENV_LABEL:-lane}"
 
@@ -99,11 +90,27 @@ _lane_env_emit() { # <line>
   fi
 }
 
-if [ ! -f "$_lane_env_file" ] || [ ! -r "$_lane_env_file" ]; then
-  # Not fatal: a box whose credentials arrive from the ambient environment is legitimate (that is how a
-  # controller-spawned lane works). Named, so the 7-second death above is a grep and not an investigation.
-  _lane_env_emit "[$_lane_env_label] env: no readable $_lane_env_file — relying on the inherited environment for credentials"
-else
+_lane_env_home="${HOME:-}"
+_lane_env_cell="${CELL_HOME:-}"
+_lane_env_any=0
+for _lane_env_slot in env home_keys home_pikeys cell_keys; do
+  _lane_env_file=""
+  if [ -n "${ENV_FILE:-}" ]; then
+    [ "$_lane_env_slot" = "env" ] || break
+    _lane_env_file="$ENV_FILE"
+  else
+    case "$_lane_env_slot" in
+      env) continue ;;
+      home_keys)   [ -n "$_lane_env_home" ] && _lane_env_file="$_lane_env_home/keys.env" ;;
+      home_pikeys) [ -n "$_lane_env_home" ] && _lane_env_file="$_lane_env_home/pi-keys.env" ;;
+      cell_keys)
+        if [ -n "$_lane_env_cell" ] && [ "$_lane_env_cell" != "$_lane_env_home" ]; then
+          _lane_env_file="$_lane_env_cell/keys.env"
+        fi ;;
+    esac
+  fi
+  [ -n "$_lane_env_file" ] && [ -f "$_lane_env_file" ] && [ -r "$_lane_env_file" ] || continue
+  _lane_env_any=1
   _lane_env_pairs="$(grep -cE '^[[:space:]]*(export|declare([[:space:]]+-[a-zA-Z]+)*|readonly|typeset([[:space:]]+-[a-zA-Z]+)*)?[[:space:]]*[A-Za-z_][A-Za-z0-9_]*=' "$_lane_env_file" 2>/dev/null || true)"
   # the caller's own allexport state is restored, because turning it OFF is as much a side effect as on
   case "$-" in *a*) _lane_env_had_a=1 ;; *) _lane_env_had_a=0 ;; esac
@@ -121,5 +128,11 @@ else
   else
     _lane_env_emit "[$_lane_env_label] env: sourced $_lane_env_file (${_lane_env_pairs:-0} assignment(s) in the file, ${_lane_env_after:-0} exported now) — a lane started outside the controller otherwise inherits no credentials"
   fi
+done
+if [ "$_lane_env_any" = "0" ]; then
+  # Not fatal: a box whose credentials arrive from the ambient environment is legitimate (that is how a
+  # controller-spawned lane works). Named, so the 7-second death above is a grep and not an investigation.
+  _lane_env_missing="${ENV_FILE:-${_lane_env_home:-/nonexistent}/keys.env}"
+  _lane_env_emit "[$_lane_env_label] env: no readable $_lane_env_missing — relying on the inherited environment for credentials"
 fi
-unset _lane_env_file _lane_env_log _lane_env_label _lane_env_pairs _lane_env_after _lane_env_rc _lane_env_had_a
+unset _lane_env_file _lane_env_log _lane_env_label _lane_env_pairs _lane_env_after _lane_env_rc _lane_env_had_a _lane_env_home _lane_env_cell _lane_env_any _lane_env_slot _lane_env_missing

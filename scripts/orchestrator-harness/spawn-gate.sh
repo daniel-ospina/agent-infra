@@ -4298,13 +4298,13 @@ _sg_lane_env_files() {
     fi
     return 0
   fi
+  for _f in "${HOME:+$HOME/keys.env}" "${HOME:+$HOME/pi-keys.env}"; do
+    [ -n "$_f" ] && [ -f "$_f" ] && [ -r "$_f" ] && printf '%s\n' "$_f"
+  done
   if [ -n "${CELL_HOME:-}" ] && [ "$CELL_HOME" != "${HOME:-}" ]; then
     _f="$CELL_HOME/keys.env"
     [ -f "$_f" ] && [ -r "$_f" ] && printf '%s\n' "$_f"
   fi
-  for _f in "${HOME:+$HOME/keys.env}" "${HOME:+$HOME/pi-keys.env}"; do
-    [ -n "$_f" ] && [ -f "$_f" ] && [ -r "$_f" ] && printf '%s\n' "$_f"
-  done
   return 0
 }
 
@@ -4326,7 +4326,7 @@ _sg_resolve_lane_env_pair() {
     case "$_pv" in
       ''|*[[:space:]]*) : ;;
       *)
-        if [ -n "$_sg_fp" ] && [ "$_pv" != "$_sg_fp" ] && [ -z "$_mv" ]; then
+        if [ "$_pv" != "$_sg_fp" ] && [ -z "$_mv" ]; then
           _sg_fm=""
         fi
         _sg_fp="$_pv"
@@ -4340,8 +4340,8 @@ EOF
 
 _sg_extract_provider_key() {
   local _prov="${1:-}" _kvar="" _f="" _v="" _out=""
-  _kvar="$(printf '%s' "$_prov" | tr '[:lower:]' '[:upper:]' | tr -c 'A-Z0-9\n' '_')_API_KEY"
-  case "$_kvar" in _API_KEY|*[!A-Za-z0-9_]*) return 0 ;; esac
+  _kvar="$(printf '%s' "$_prov" | LC_ALL=C tr '[:lower:]' '[:upper:]' | LC_ALL=C tr -c 'A-Z0-9\n' '_')_API_KEY"
+  case "$_kvar" in _API_KEY|[0-9]*|*[!A-Za-z0-9_]*) return 0 ;; esac
   while IFS= read -r _f; do
     [ -n "$_f" ] || continue
     _v="$( (
@@ -5311,9 +5311,9 @@ run_agent() { # run_agent <seconds> <logfile> <promptfile> [label]
   AGENT_STARTED=1
   (
     unset BRIEF_GATE_CALLER BRIEF_GATE_SKIP_TELEMETRY
-    _ra_kvar="$(printf '%s' "$lane_provider" | tr '[:lower:]' '[:upper:]' | tr -c 'A-Z0-9\n' '_')_API_KEY"
+    _ra_kvar="$(printf '%s' "$lane_provider" | LC_ALL=C tr '[:lower:]' '[:upper:]' | LC_ALL=C tr -c 'A-Z0-9\n' '_')_API_KEY"
     case "$_ra_kvar" in
-      _API_KEY|*[!A-Za-z0-9_]*) : ;;
+      _API_KEY|[0-9]*|*[!A-Za-z0-9_]*) : ;;
       *)
         eval '_ra_kval="${'"$_ra_kvar"':-}"'
         if [ -z "$_ra_kval" ]; then

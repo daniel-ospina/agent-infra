@@ -417,17 +417,18 @@ _pf_env_candidates() {
     [ -f "$ENV_FILE" ] && [ -r "$ENV_FILE" ] && printf '%s\n' "$ENV_FILE"
     return 0
   fi
+  for _c in "${HOME:+$HOME/keys.env}" "${HOME:+$HOME/pi-keys.env}"; do
+    [ -n "$_c" ] && [ -f "$_c" ] && [ -r "$_c" ] && printf '%s\n' "$_c"
+  done
   if [ -n "${CELL_HOME:-}" ] && [ "$CELL_HOME" != "${HOME:-}" ]; then
     _c="$CELL_HOME/keys.env"
     [ -f "$_c" ] && [ -r "$_c" ] && printf '%s\n' "$_c"
   fi
-  for _c in "${HOME:+$HOME/keys.env}" "${HOME:+$HOME/pi-keys.env}"; do
-    [ -n "$_c" ] && [ -f "$_c" ] && [ -r "$_c" ] && printf '%s\n' "$_c"
-  done
   return 0
 }
 
-if [ "$PROVIDER_SET" = "0" ] && [ -z "${PI_LANE_PROVIDER:-}" ]; then
+if { [ "$PROVIDER_SET" = "0" ] && [ -z "${PI_LANE_PROVIDER:-}" ]; } \
+   || { [ "$MODEL_SET" = "0" ] && [ -z "${MODEL:-}" ]; }; then
   _pf_fp=""; _pf_fm=""
   while IFS= read -r _pf_cand; do
     [ -n "$_pf_cand" ] || continue
@@ -441,7 +442,7 @@ if [ "$PROVIDER_SET" = "0" ] && [ -z "${PI_LANE_PROVIDER:-}" ]; then
     case "$_pf_pv" in
       ''|*[[:space:]]*) : ;;
       *)
-        if [ -n "$_pf_fp" ] && [ "$_pf_pv" != "$_pf_fp" ] && [ -z "$_pf_mv" ]; then
+        if [ "$_pf_pv" != "$_pf_fp" ] && [ -z "$_pf_mv" ]; then
           _pf_fm=""
         fi
         _pf_fp="$_pf_pv"
@@ -451,7 +452,9 @@ if [ "$PROVIDER_SET" = "0" ] && [ -z "${PI_LANE_PROVIDER:-}" ]; then
   done <<EOF
 $(_pf_env_candidates)
 EOF
-  [ -n "$_pf_fp" ] && PROVIDER="$_pf_fp"
+  if [ "$PROVIDER_SET" = "0" ] && [ -z "${PI_LANE_PROVIDER:-}" ] && [ "$MODEL_SET" = "0" ] && [ -n "$_pf_fp" ]; then
+    PROVIDER="$_pf_fp"
+  fi
   _pf_fp_eff="${_pf_fp:-deepseek}"
   if [ "$MODEL_SET" = "0" ] && [ -z "${MODEL:-}" ] && [ -n "$_pf_fm" ] && [ "$_pf_fp_eff" = "${PROVIDER:-deepseek}" ]; then
     MODEL="$_pf_fm"
@@ -558,32 +561,44 @@ fi
 # Measured against the deepseek variable, such a lane either refuses a box that holds the right key
 # (`keys-unreadable`) or reports a deepseek verdict about a venice lane. `<PROVIDER>_API_KEY`, with
 # anything outside [A-Z0-9] folded to `_`, is the same variable pi's own provider legs read.
-KEY_VAR="$(printf '%s' "${PROVIDER:-}" | tr '[:lower:]' '[:upper:]' | tr -c 'A-Z0-9\n' '_')_API_KEY"
+KEY_VAR="$(printf '%s' "${PROVIDER:-}" | LC_ALL=C tr '[:lower:]' '[:upper:]' | LC_ALL=C tr -c 'A-Z0-9\n' '_')_API_KEY"
+KEY_VAR_VALID=1
+case "$KEY_VAR" in _API_KEY|[0-9]*|*[!A-Za-z0-9_]*) KEY_VAR_VALID=0 ;; esac
 KEY_AMBIENT=""
-eval 'KEY_AMBIENT="${'"$KEY_VAR"':-}"'
+if [ "$KEY_VAR_VALID" = "1" ]; then
+  eval 'KEY_AMBIENT="${'"$KEY_VAR"':-}"'
+fi
 KEY_SOURCE=env
 if [ -z "$KEY_AMBIENT" ]; then
   KEYS="${KEYS:-${LANE_PREFLIGHT_KEYS:-}}"
   PF_KEY=""
   if [ -n "$KEYS" ]; then
-    if [ -r "$KEYS" ]; then
+    if [ -r "$KEYS" ] && [ "$KEY_VAR_VALID" = "1" ]; then
       KEY_SOURCE="$KEYS"
       # The subshell is the boundary: it may set HOME, PATH or anything else, and none of it survives.
       PF_KEY="$( set -a; . "$KEYS" >/dev/null 2>&1; eval 'printf "%s" "${'"$KEY_VAR"':-}"' )"
     fi
   else
+    _pf_last_cand=""
     while IFS= read -r cand; do
       [ -n "$cand" ] || continue
-      KEYS="$cand"
-      KEY_SOURCE="$cand"
+      _pf_last_cand="$cand"
+      [ "$KEY_VAR_VALID" = "1" ] || continue
       # The subshell is the boundary: it may set HOME, PATH or anything else, and none of it survives.
-      PF_KEY="$( set -a; . "$cand" >/dev/null 2>&1; eval 'printf "%s" "${'"$KEY_VAR"':-}"' )"
-      [ -n "$PF_KEY" ] && break
+      _pf_val="$( set -a; . "$cand" >/dev/null 2>&1 || true; eval 'printf "%s" "${'"$KEY_VAR"':-}"' )"
+      if [ -n "$_pf_val" ]; then
+        PF_KEY="$_pf_val"
+        KEYS="$cand"
+        KEY_SOURCE="$cand"
+      fi
     done <<EOF
 $(_pf_env_candidates)
 EOF
+    if [ -z "$PF_KEY" ] && [ -n "$_pf_last_cand" ]; then
+      KEYS="$_pf_last_cand"
+    fi
   fi
-  if [ -n "$PF_KEY" ]; then
+  if [ -n "$PF_KEY" ] && [ "$KEY_VAR_VALID" = "1" ]; then
     export "$KEY_VAR=$PF_KEY"
   elif [ "${PROVIDER:-}" = "codex" ] && _pf_codex_login_ok "$CODEX_CMD"; then
     KEY_SOURCE="codex-login"
