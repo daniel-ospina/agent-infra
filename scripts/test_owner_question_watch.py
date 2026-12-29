@@ -1785,6 +1785,28 @@ def test_5066_corrected_post_beyond_recovery_limit(rolling_inbox):
         assert b.cursor() == cursor and not b.attempts
 
 
+@pytest.mark.parametrize("checked", [False, True])
+def test_5066_short_legacy_history_cannot_move_to_a_later_copy(rolling_inbox, checked):
+    b = rolling_inbox
+    post = b.rows.pop()
+    original = dict(role="assistant", runId=None, text="I")
+    b.rows.append(original)
+    b.tick()
+    state = watch.load_state(b.path)
+    before = {k: state["inbox_cursor"][k] for k in
+              ("thread_id", "initialized_at", "processed_keys")}
+    if checked:
+        before.update(last_checked_at="legacy", visible_posts=[], retry_routes={})
+    state["inbox_cursor"] = before
+    watch.save_state(b.path, state)
+    b.rows[0] = dict(original, text="I understand.")
+    b.rows.append(post)
+    b.append(role="user")
+    b.rows.append(original)
+    for _ in range(2):
+        assert not b.tick()["ok"] and b.cursor() == before and not b.attempts
+
+
 def test_5015_flock_busy_skips_cleanly_mac_only_and_health(tmp_path, monkeypatch):
     remote = _bare_remote(tmp_path)
     state_file = tmp_path / "lock-watch.json"

@@ -1722,6 +1722,12 @@ class OwnerQuestionWatcher:
             # processed records. Its original target cannot be reconstructed.
             if not set(processed).issubset(keys):
                 return gap()
+            # A short legacy baseline started at the beginning of the thread.
+            # Streaming text can recur later, so set membership alone is not
+            # proof that the original prefix survived.
+            short = len(processed) + len(prior_routes) < INBOX_MESSAGES_LIMIT
+            if "last_checked_at" not in cursor and short and keys[:len(processed)] != processed:
+                return gap()
             known = [i for i, k in enumerate(keys) if k in processed]
             if processed and (not known or identities.count(processed[-1]) != 1):
                 return gap()
@@ -1731,8 +1737,8 @@ class OwnerQuestionWatcher:
             if ("last_checked_at" in cursor and "retry_routes" not in cursor
                     and any(m["role"] == "user" for m in messages[start:])):
                 return gap()
-            if known and any(keys[i] not in processed and keys[i] not in prior_routes
-                             for i in range(known[0], start)):
+            first = 0 if short or not known else known[0]
+            if any(k not in processed and k not in prior_routes for k in keys[first:start]):
                 return gap()
         else:
             overlap = cursor.get("overlap")
