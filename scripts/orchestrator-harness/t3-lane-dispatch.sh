@@ -815,18 +815,28 @@ out = {
     "worktreePath": thread.get("worktreePath") or "",
     "waitingForInput": waiting,
     "status": norm,
+    "objectiveStatus": "unverified",
     "rawStatus": raw_status,
     "error": (show or {}).get("error"),
 }
 if as_json:
     print(json.dumps(out, sort_keys=True))
 else:
-    print("%s %s threadId=%s branch=%s waiting=%s link=%s" % (
+    print("%s turn=%s objective=unverified threadId=%s branch=%s waiting=%s link=%s" % (
         out["name"], out["status"], out["threadId"], out["branch"],
         str(out["waitingForInput"]).lower(), out["link"]))
 PY
   exit $?
 fi
+
+# A completed run is transport state. Only the worker can request a review,
+# and only a matching receipt may release its success reply to a waiting caller.
+_t3ld_wait_reply() {
+  local _check="$_T3LD_HARNESS/../t3_completion.py"
+  [ -f "$_check" ] || _check="${AGENT_INFRA_PATH:-}/scripts/t3_completion.py"
+  [ -f "$_check" ] || _t3ld_refuse 78 "$AS_JSON" "unverified" "objective verifier unavailable"
+  T3CODE_THREAD_ID="$THREAD_ID" python3 "$_check" wait < "$1"
+}
 
 # ── --send ──────────────────────────────────────────────────────────────────────────────────
 if [ "$MODE" = "send" ]; then
@@ -856,7 +866,22 @@ if [ "$MODE" = "send" ]; then
   [ -n "$THREAD_ID" ] || _t3ld_refuse 78 "$AS_JSON" "cannot-verify" "record $REC has no threadId"
   _t3ld_valid_thread_id "$THREAD_ID" || _t3ld_refuse 2 "$AS_JSON" "usage" "invalid threadId in $REC"
   send_args=(thread send "$THREAD_ID")
-  [ "$DO_WAIT" = "1" ] && send_args+=(--wait)
+  if [ "$DO_WAIT" = "1" ]; then
+    _t3ld_mktmp || _t3ld_refuse 78 "$AS_JSON" "cannot-verify" "cannot capture wait reply"
+    WAIT_FILE="$_T3LD_TMP/wait.json"
+    if [ "$MSG_SRC" = "-" ]; then
+      "$T3_BIN" "${send_args[@]}" --wait --json - > "$WAIT_FILE"
+    else
+      "$T3_BIN" "${send_args[@]}" --wait --json - < "$MSG_SRC" > "$WAIT_FILE"
+    fi
+    WAIT_RC=$?
+    if [ "$WAIT_RC" != "0" ]; then
+      cat "$WAIT_FILE"
+      exit "$WAIT_RC"
+    fi
+    _t3ld_wait_reply "$WAIT_FILE"
+    exit $?
+  fi
   [ "$AS_JSON" = "1" ] && send_args+=(--json)
   send_args+=(-)
   _t3ld_cleanup
@@ -1050,8 +1075,7 @@ fi
 start_args+=(--json "$PROJECT_REAL" -)
 
 _t3ld_mktmp || _t3ld_refuse 78 "$AS_JSON" "cannot-verify" "failed to create temp directory"
-PROMPT_SRC="$BRIEF_REAL"
-if [ "$QUIET_MODE" = "1" ] || [ -n "$CLAIM_KEY" ]; then
+{
   PROMPT_SRC="$_T3LD_TMP/prompt.md"
   ( umask 077; : > "$PROMPT_SRC" ) || _t3ld_refuse 78 "$AS_JSON" "cannot-verify" "failed to prepare prompt file"
   if [ "$QUIET_MODE" = "1" ]; then
@@ -1085,8 +1109,16 @@ PY
       printf 'If work runs long, renew BEFORE the TTL with `claim.renew` (same fields plus optional ttl); the lease is fenced on owner+commit.\n\n---\n\n'
     ) >> "$PROMPT_SRC"
   fi
+  cat >> "$PROMPT_SRC" <<'COMPLETION'
+Before claiming success or settling, run python3 "$AGENT_INFRA_PATH/scripts/t3_completion.py" check
+from the lane checkout. It independently checks the original request and accepted changes.
+Only relay its verified message once, verbatim. Otherwise treat progress as a checkpoint,
+continue only authorized work on the named gaps and recheck only after evidence changes.
+Never infer approval, reopen decisions or repeat a message. Keep quiet lanes snoozed.
+
+COMPLETION
   cat "$BRIEF_REAL" >> "$PROMPT_SRC"
-fi
+}
 START_FILE="$_T3LD_TMP/start.json"
 "$T3_BIN" "${start_args[@]}" < "$PROMPT_SRC" > "$START_FILE"
 START_RC=$?
@@ -1130,6 +1162,12 @@ _T3LD_CLAIM_HELD=0
 
 SHOW_FILE="$_T3LD_TMP/show.json"
 "$T3_BIN" thread show "$THREAD_ID" --json > "$SHOW_FILE" 2>/dev/null || : > "$SHOW_FILE"
+
+if [ "$DO_WAIT" = "1" ] && [ "$START_RC" = "0" ]; then
+  _t3ld_wait_reply "$START_FILE" > "$_T3LD_TMP/checked.json"
+  START_RC=$?
+  START_FILE="$_T3LD_TMP/checked.json"
+fi
 
 STARTED_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || printf '')"
 EPOCH_NOW="$(date +%s 2>/dev/null || printf '0')"
@@ -1196,6 +1234,9 @@ if isinstance(start_obj, dict):
         d["status"] = str(w_status)
     if w_error not in (None, ""):
         d["error"] = str(w_error)
+    for key in ("objectiveStatus", "missing"):
+        if key in start_obj:
+            d[key] = start_obj[key]
     if "reply" in start_obj:
         d["reply"] = start_obj["reply"]
 
@@ -1241,6 +1282,9 @@ PY
 if [ "$AS_JSON" = "1" ]; then
   cat "$REC_PATH"
 else
+  if [ "$DO_WAIT" = "1" ]; then
+    python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d.get("reply") or d.get("missing") or "Objective unverified")' "$REC_PATH"
+  fi
   printf 'launched %s surface=t3 threadId=%s branch=%s\n' "$NAME" "$THREAD_ID" "$BRANCH"
   [ -n "$LINK" ] && printf '  link:    %s\n' "$LINK"
   printf '  record:  %s\n' "$REC_PATH"

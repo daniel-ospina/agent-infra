@@ -4566,3 +4566,22 @@ def test_5015_git_fetch_files_batches_local_verify_and_falls_back(tmp_path, monk
     with pytest.raises(qt._RefMoved):
         qt._git_fetch_files(str(tmp_path / "cache-batch-stale"), remote,
                             [(refs[0], "0" * 40, "receipt.json")])
+
+
+def test_5015_git_fetch_files_batch_timeout_fails_fast(tmp_path, monkeypatch):
+    remote, refs, contents, specs = _git_batch_refs(tmp_path, count=5)
+    real = qt._run_git
+    fetch_calls = []
+
+    def timeout_batch(args, **kw):
+        if args and args[0] == "fetch":
+            fetch_calls.append(args)
+            return 127, b"", b"TimeoutExpired: Command timed out after 20.0 seconds"
+        return real(args, **kw)
+
+    monkeypatch.setattr(qt, "_run_git", timeout_batch)
+    with pytest.raises(qt._GitOpError) as exc_info:
+        qt._git_fetch_files(str(tmp_path / "cache-batch-timeout"), remote, specs)
+    assert "timed out" in str(exc_info.value)
+    # Must NOT fall back into 5 sequential per-ref timeout calls.
+    assert len(fetch_calls) == 1, fetch_calls
