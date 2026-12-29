@@ -165,10 +165,10 @@ if [ -n "$_lane_env_files" ]; then
     case "$_lane_env_pv" in ''|*[[:space:]]*) _lane_env_pv="" ;; esac
     case "$_lane_env_mv" in ''|*[[:space:]]*) _lane_env_mv="" ;; esac
     if [ -n "$_lane_env_pv" ]; then
-      [ "$_lane_env_pv" != "$_lane_env_fp" ] && _lane_env_fm=""
+      if [ "$_lane_env_pv" != "$_lane_env_fp" ]; then _lane_env_fm=""; fi
       _lane_env_fp="$_lane_env_pv"
     fi
-    [ -n "$_lane_env_mv" ] && _lane_env_fm="$_lane_env_mv"
+    if [ -n "$_lane_env_mv" ]; then _lane_env_fm="$_lane_env_mv"; fi
   done <<EOF
 $_lane_env_files
 EOF

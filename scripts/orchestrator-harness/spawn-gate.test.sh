@@ -7102,7 +7102,7 @@ ck "R12h existing ambient DEEPSEEK_API_KEY is preserved over ENV_FILE" $?
 
 # R12i: digit-leading provider name does not abort eval with bad substitution
 _r12i_log="$_r12/O/logs/r12i.log"; : > "$_r12i_log"
-_r12i_out="$(cd "$_r12/repo" && env -u PI_LANE_MODEL -u CELL_HOME \
+_r12i_out="$(cd "$_r12/repo" && env -u PI_LANE_MODEL -u CELL_HOME -u DEEPSEEK_API_KEY \
   HOME="$_r12/empty-home" PI_LANE_PROVIDER=9router ENV_FILE="$_r12/ds-keys.env" PATH="$_r12/bin:$PATH" R12_PI_OUT="$_r12/i.pi" \
   O="$_r12/O" KIND=reviewer LANE_PREFLIGHT=0 LANE_REGISTRY=0 MAX_LOAD=999999 MEM_MIN_AVAIL_MB=1 \
   DISK_MIN_FREE_MB=1 DISK_LANE_TREE_MB=0 DISK_LANE_SELF_MB=0 DISK_LANE_RESERVE_MB=0 \
