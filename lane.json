@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/prd-daniel-ospina-tortoise-17768.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/17757-antigravity-deferred-spool"
+    },
+    {
+      "kind": "sha",
+      "value": "ba854c2ab206f4eeb917a0974f1e47b1bc45e6cb"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/prd-17768"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 850,
+  "ended_at": 1798562383,
+  "exit_code": 0,
+  "heartbeat_at": 1798562383,
+  "host": "pi-cell-2",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "pi-cell-2.kprfix-prd-daniel-ospina-tortoise-17768-1798561533-p845659-69d038bb",
+  "lease_until": 1798598983,
+  "pid": 845659,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1798561533,
+  "state": "DONE",
+  "tag": "prd-daniel-ospina-tortoise-17768",
+  "worktree": "/home/cmux/tortoise/.worktrees/prd-17768"
+}
