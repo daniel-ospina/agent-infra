@@ -43,6 +43,8 @@ trap 'rm -rf "$TMP"' EXIT
 
 echo "==> t3-lane-dispatch.test.sh ($HERE)"
 
+# The default fixture declares only Pi. Exercise Codex explicitly in T26+.
+unset T3_LANE_PROVIDER T3_LANE_MODEL PI_LANE_PROVIDER PI_LANE_MODEL MODEL
 # Prepare isolated HOME / T3CODE_HOME / O / stub bin / project repo
 H="$TMP/home"
 O="$TMP/o"
@@ -137,6 +139,10 @@ if argv[:2] == ["thread", "list"]:
 if argv[:2] == ["thread", "start"]:
     if os.environ.get("T3_STUB_NO_THREAD_ID", "0") == "1":
         print(json.dumps({}))
+        raise SystemExit(0)
+    if os.environ.get("T3_STUB_DONE"):
+        print(json.dumps({"threadId": "mcp:abc-123", "runId": "run:abc-123:1",
+                          "status": "completed", "reply": "Done. PR green."}))
         raise SystemExit(0)
     if os.environ.get("T3_STUB_WAIT_RC"):
         rc = int(os.environ["T3_STUB_WAIT_RC"])
@@ -244,6 +250,7 @@ assert re.search(r'action="snooze", snoozedUntil="\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:
 assert 't3_thread_organize(action="archive")' not in stdin, "must never instruct mid-turn archive"
 for needle in ('NEVER call `action="archive"` mid-turn', "unsnooze", "pin", "mark_unread", "owner_question", 'action="settle"', 'action="remind"', 'html_preview', 'html_render', 'T3_NATIVE_ORGANIZER_REQUIRED', 'criteria_check', 'deduplication', 'why_human', 'Context:', 'Evidence:', 'tortoise_decision_id'):
     assert needle in stdin, f"missing {needle!r} in quiet preamble"
+assert "t3_completion.py" in stdin
 assert stdin.endswith(brief), "original brief must follow preamble verbatim"
 rec = json.load(open(sys.argv[3]))
 assert rec.get("quietMode") is True, rec
@@ -271,6 +278,11 @@ s_fail="$(HOME="$H" T3CODE_HOME="$H/.t3" T3_STUB_LOG="$STUB_LOG" O="$O" PATH="$B
 ck "T7 status classifies running/needs_input/completed/failed" \
   "$([ "$(jsonf status "$s_run")" = "running" ] && [ "$(jsonf status "$s_wait")" = "needs_input" ] && \
      [ "$(jsonf status "$s_done")" = "completed" ] && [ "$(jsonf status "$s_fail")" = "failed" ] && echo 0 || echo 1)"
+
+s_idle="$(HOME="$H" T3CODE_HOME="$H/.t3" T3_STUB_LOG="$STUB_LOG" O="$O" PATH="$BIN:$PATH" \
+  T3_STUB_STATUS=idle bash "$SUT" --status good-lane --json)"
+ck "T7b idle is a terminal run with no objective evidence" \
+  "$([ "$(jsonf status "$s_idle")" = completed ] && [ "$(jsonf objectiveStatus "$s_idle")" = unverified ] && echo 0 || echo 1)"
 
 # T8: --send forwards message on stdin and --list lists recorded lanes
 MSG="$TMP/reply.txt"; printf 'Proceed with option A\n' > "$MSG"
@@ -305,6 +317,13 @@ fb_out="$(HOME="$H" T3CODE_HOME="$H/.t3" T3_STUB_LOG="$STUB_LOG" T3_STUB_REACH=0
   --fallback-headless "$PROJ" 2>"$TMP/fb.err")"; fb_rc=$?
 ck "T9 --fallback-headless delegates when T3 ineligible (rc=$fb_rc out=$fb_out)" \
   "$([ "$fb_rc" -eq 0 ] && grep -q 'FALLBACK_CALLED fb-lane' <<<"$fb_out" && grep -q 'fallback=headless' "$TMP/fb.err" && echo 0 || echo 1)"
+
+unverified="$(HOME="$H" T3CODE_HOME="$H/.t3" T3_STUB_LOG="$STUB_LOG" O="$O" PATH="$BIN:$PATH" \
+  T3_STUB_DONE=1 bash "$SUT" --name done-lane --project "$PROJ" --brief "$GOOD_BRIEF" \
+  --branch feat/done --wait --json)"; u_rc=$?
+ck "T9b --wait withholds an unsupported success, including in the record" \
+  "$([ "$u_rc" != 0 ] && [ "$(jsonf objectiveStatus "$unverified")" = unverified ] && \
+     ! grep -q 'PR green' "$O/bg/done-lane.t3.json" && echo 0 || echo 1)"
 
 # T10: --wait propagates exit code 2 (needs input)
 w_out="$(HOME="$H" T3CODE_HOME="$H/.t3" T3_STUB_LOG="$STUB_LOG" O="$O" PATH="$BIN:$PATH" \
@@ -387,7 +406,8 @@ import json, sys
 rows = [json.loads(line) for line in open(sys.argv[1]) if line.strip()]
 starts = [r for r in rows if r["argv"][:2] == ["thread", "start"]]
 assert len(starts) == 1, rows
-assert starts[0]["stdin"] == open(sys.argv[2]).read(), "visible launch must pass exact brief"
+assert starts[0]["stdin"].endswith(open(sys.argv[2]).read())
+assert "t3_completion.py" in starts[0]["stdin"] and "quiet-until-question" not in starts[0]["stdin"]
 rec = json.load(open(sys.argv[3]))
 assert rec.get("quietMode") is False, rec
 print("OK")
@@ -406,7 +426,8 @@ import json, sys
 rows = [json.loads(line) for line in open(sys.argv[1]) if line.strip()]
 starts = [r for r in rows if r["argv"][:2] == ["thread", "start"]]
 assert len(starts) == 1, rows
-assert starts[0]["stdin"] == open(sys.argv[2]).read(), "T3_LANE_QUIET_MODE=0 must pass exact brief"
+assert starts[0]["stdin"].endswith(open(sys.argv[2]).read())
+assert "t3_completion.py" in starts[0]["stdin"] and "quiet-until-question" not in starts[0]["stdin"]
 rec = json.load(open(sys.argv[3]))
 assert rec.get("quietMode") is False, rec
 print("OK")
@@ -595,6 +616,60 @@ PY
 )"
 ck "T29 T3_LANE_PROVIDER/T3_LANE_MODEL defaults codex to gpt-6.2-sol, honors alias/unset-owner model and avoids cross-provider leak (rcs=$cx1_rc,$cx2_rc,$cx3_rc,$cx4_rc,$cx5_rc)" \
   "$([ "$cx1_rc" -eq 0 ] && [ "$cx2_rc" -eq 0 ] && [ "$cx3_rc" -eq 0 ] && [ "$cx4_rc" -eq 0 ] && [ "$cx5_rc" -eq 0 ] && [ "$cx_ok" = "OK" ] && echo 0 || echo 1)"
+
+# T30: keys.env defaults (T3_LANE_PROVIDER/T3_LANE_MODEL) load when ambient env is unset;
+# ambient env and explicit CLI flags win; symlinked keys.env is ignored.
+KF_DIR="$TMP/t30-keys"; mkdir -p "$KF_DIR"
+cat > "$KF_DIR/keys.env" <<'EOF_T30'
+export T3_LANE_PROVIDER=codex
+export T3_LANE_MODEL=gpt-6.2-sol
+export PI_LANE_MODEL=deepseek-flash
+export HOME=/nonexistent-should-not-leak
+EOF_T30
+ln -s "$KF_DIR/keys.env" "$KF_DIR/keys-link.env"
+t30a_out="$(env -u CODEX_API_KEY -u T3_LANE_PROVIDER -u T3_LANE_MODEL -u PI_LANE_PROVIDER -u PI_LANE_MODEL \
+  HOME="$H_CODEX" T3CODE_HOME="$H_CODEX/.t3" T3_STUB_LOG="$STUB_LOG" T3_LANE_ENV_FILE="$KF_DIR/keys.env" \
+  T3_LANE_CODEX_BIN="$BIN/codex" CODEX_STUB_AUTH=logged_in PATH="$BIN:$PATH" \
+  bash "$SUT" --probe --json 2>/dev/null)"; t30a_rc=$?
+ck "T30a probe loads T3_LANE_PROVIDER=codex from regular keys.env without leaking HOME (rc=$t30a_rc)" \
+  "$([ "$t30a_rc" -eq 0 ] && [ "$(jsonf eligible "$t30a_out")" = "true" ] && [ "$(jsonf provider "$t30a_out")" = "codex" ] && [ "$(jsonf provider_auth_ok "$t30a_out")" = "true" ] && echo 0 || echo 1)"
+: > "$STUB_LOG"
+env -u CODEX_API_KEY -u T3_LANE_PROVIDER -u T3_LANE_MODEL -u PI_LANE_PROVIDER -u PI_LANE_MODEL \
+  HOME="$H_CODEX" T3CODE_HOME="$H_CODEX/.t3" T3_STUB_LOG="$STUB_LOG" O="$O" T3_LANE_ENV_FILE="$KF_DIR/keys.env" \
+  T3_LANE_CODEX_BIN="$BIN/codex" CODEX_STUB_AUTH=logged_in PATH="$BIN:$PATH" \
+  bash "$SUT" --name t30-env --project "$PROJ" --brief "$GOOD_BRIEF" \
+  --base origin/main --branch feat/t30-env --json >/dev/null 2>&1; t30b_rc=$?
+env -u CODEX_API_KEY -u T3_LANE_PROVIDER -u T3_LANE_MODEL -u PI_LANE_PROVIDER -u PI_LANE_MODEL \
+  HOME="$H_CODEX" T3CODE_HOME="$H_CODEX/.t3" T3_STUB_LOG="$STUB_LOG" O="$O" T3_LANE_ENV_FILE="$KF_DIR/keys.env" \
+  T3_LANE_CODEX_BIN="$BIN/codex" CODEX_STUB_AUTH=logged_in PATH="$BIN:$PATH" \
+  bash "$SUT" --name t30-flag --project "$PROJ" --brief "$GOOD_BRIEF" \
+  --base origin/main --branch feat/t30-flag --provider pi --model deepseek/deepseek-v3 --json >/dev/null 2>&1; t30c_rc=$?
+env -u CODEX_API_KEY -u T3_LANE_PROVIDER -u T3_LANE_MODEL -u PI_LANE_PROVIDER -u PI_LANE_MODEL \
+  HOME="$H_CODEX" T3CODE_HOME="$H_CODEX/.t3" T3_STUB_LOG="$STUB_LOG" O="$O" T3_LANE_ENV_FILE="$KF_DIR/keys.env" \
+  T3_LANE_PROVIDER=pi T3_LANE_MODEL=deepseek/deepseek-flash T3_LANE_CODEX_BIN="$BIN/codex" CODEX_STUB_AUTH=logged_in PATH="$BIN:$PATH" \
+  bash "$SUT" --name t30-amb --project "$PROJ" --brief "$GOOD_BRIEF" \
+  --base origin/main --branch feat/t30-amb --json >/dev/null 2>&1; t30d_rc=$?
+t30_ok="$(python3 - "$STUB_LOG" <<'PY'
+import json, sys
+rows = [json.loads(line) for line in open(sys.argv[1]) if line.strip()]
+starts = [r["argv"] for r in rows if r["argv"][:2] == ["thread", "start"]]
+assert len(starts) == 3, starts
+def pm(argv):
+    return argv[argv.index("--provider") + 1], argv[argv.index("--model") + 1]
+assert pm(starts[0]) == ("codex", "gpt-6.2-sol"), pm(starts[0])
+assert pm(starts[1]) == ("pi", "deepseek/deepseek-v3"), pm(starts[1])
+assert pm(starts[2]) == ("pi", "deepseek/deepseek-flash"), pm(starts[2])
+print("OK")
+PY
+)"
+ck "T30b launch inherits keys.env codex/gpt-6.2-sol while flags and ambient env win (rcs=$t30b_rc,$t30c_rc,$t30d_rc)" \
+  "$([ "$t30b_rc" -eq 0 ] && [ "$t30c_rc" -eq 0 ] && [ "$t30d_rc" -eq 0 ] && [ "$t30_ok" = "OK" ] && echo 0 || echo 1)"
+t30e_out="$(env -u CODEX_API_KEY -u T3_LANE_PROVIDER -u T3_LANE_MODEL -u PI_LANE_PROVIDER -u PI_LANE_MODEL \
+  HOME="$H_CODEX" T3CODE_HOME="$H_CODEX/.t3" T3_STUB_LOG="$STUB_LOG" T3_LANE_ENV_FILE="$KF_DIR/keys-link.env" \
+  T3_LANE_CODEX_BIN="$BIN/codex" CODEX_STUB_AUTH=logged_in PATH="$BIN:$PATH" \
+  bash "$SUT" --probe --json 2>/dev/null)"; t30e_rc=$?
+ck "T30c symlinked T3_LANE_ENV_FILE is ignored and does not switch probe to codex (rc=$t30e_rc)" \
+  "$( { [ "$t30e_rc" -eq 0 ] || [ "$t30e_rc" -eq 78 ]; } && [ "$(jsonf provider "$t30e_out")" = "pi" ] && echo 0 || echo 1)"
 
 echo
 echo "── results: $PASS passed, $FAIL failed ──"

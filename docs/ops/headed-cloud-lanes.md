@@ -78,6 +78,29 @@ releases them fenced on settle/archive/disappearance. The agent should still cal
 immediately when it knows its key, closing the window before the first sync tick. See
 [`fleet-liveness.md`](fleet-liveness.md) §7 for TTL recovery and the stated host boundaries.
 
+## Checking completion (#5042)
+
+A terminal turn says the worker stopped. The receiver still uses JSON `status` for that
+accounting. A status poll does no review and returns `objectiveStatus=unverified`.
+
+Before claiming completion, a worker runs `python3 "$AGENT_INFRA_PATH/scripts/t3_completion.py" check`
+from the repository. This invokes one ephemeral, read-only Codex review of the T3 user inputs
+and current commit. It requires a configured Codex CLI and a complete local thread history.
+It validates the cited lines in Git and checks native pending input and the configured owner
+receipt store before and after review. Use it for outcomes provable from committed artifacts.
+External delivery, execution or rollout without independent proof remains unverified.
+A missing verifier, truncated history or unavailable store also leaves the objective unverified.
+
+Relay the verified message verbatim once. On a gap, continue only authorized independent work,
+then recheck after evidence changes. The checker never sends a message or changes a decision.
+Launch and send with `--wait` withhold zero-exit replies without matching proof and return
+nonzero for unverified results. An existing request for input still exits 2.
+
+The trusted project hook in `.codex/hooks.json` can request one corrective continuation for an
+explicit completion claim. It cannot retract text T3 has already displayed. It needs normal
+Codex hook trust. Other checkouts need their own trusted entry pointing at this helper.
+Neither the launcher nor the checker installs hooks or grants trust.
+
 ## `surface` option across dispatch layers
 
 - `auto` (default): selects `t3` iff `t3_headed_ready` is true and `--repo`/`--branch` are given
@@ -179,6 +202,15 @@ T3 without any inbound access to the Mac (#4952 zero-peer-link preserved):
   an arbitrary outbound `cmux vm exec` shell, so origin unpin is deferred to the origin lane's
   shared last-open guard unless an explicit origin-unpin hook is configured. (3) Deep links appear
   only when the receipt carries one; otherwise the owning thread id + `origin_host` are stated.
+- **Scheduled Mac activation (`#5015`):** `templates/launchd/com.eldato.owner-question-watch.plist`
+  runs `~/.pi/agent/scripts/fleet/owner_question_watch.py watch --mac-only` every 60s under `launchd`
+  (serialized via `fcntl.flock`, self-logging capped `0600` JSONL log at
+  `~/.pi/agent/state/owner-question-watch.log`). Private routing values
+  (`ORCH_QUESTION_RECEIPT_REMOTE`, `OWNER_QUESTION_WATCH_T3_THREAD_ID`, optional host map) are read
+  non-executing from `~/.pi/agent/keys.env` (`0600`) when the default state file is used. Ordinary
+  replies in the configured Mac inbox thread route outbound-only after first-run baselining, with
+  explicit `Ref: oq-...` / `#issue` / `PR #N` disambiguation when multiple foreign gates are open,
+  and a shared-inbox last-open Mac unpin guard. Health check: `owner_question_watch.py health --json`.
 
 ## Quiet-until-question lifecycle (Option A)
 

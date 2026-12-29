@@ -3270,6 +3270,38 @@ OUT="$(env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin HOME="$HFU" KG_GATE="$KG" PI_CO
 eqv "$(printf '%s\n' "$OUT" | sed -n 's/^AGENT=\(.*\)$/\1/p')" "" \
     "2k12 a percent-escaped file:// override answers cannot-say rather than a path pi would not read"
 
+# 2k13: codex provider passes on CODEX_API_KEY or `codex login status` rc=0, refuses 82 otherwise
+_CXH="$T/codex-kg"; mkdir -p "$_CXH/bin"
+cat > "$_CXH/bin/codex" <<'FCXKG'
+#!/usr/bin/env bash
+if [ "${1:-}" = "login" ] && [ "${2:-}" = "status" ]; then
+  [ "${CX_STUB_OK:-0}" = "1" ] && exit 0 || exit 1
+fi
+exit 1
+FCXKG
+chmod +x "$_CXH/bin/codex"
+OUT="$(env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin HOME="$_CXH" KG_GATE="$KG" \
+        CODEX_BIN="$_CXH/bin/codex" CX_STUB_OK=1 PI_LANE_PROVIDER=codex \
+        bash -c 'set -u; . "$KG_GATE" || exit 99; key_gate_assert "cx-login" "$HOME" codex ""; echo "RC=$?"' 2>&1)"
+eqv "$(printf '%s\n' "$OUT" | sed -n 's/^RC=\(.*\)$/\1/p')" "0" \
+    "2k13a codex provider passes on codex login status rc=0"
+case "$OUT" in *check=ok*provider=codex*model=gpt-6.2-sol*source=codex-login*) _cx13a=0 ;; *) _cx13a=1 ;; esac
+eqv "$_cx13a" "0" "2k13b codex login pass line carries model=gpt-6.2-sol and source=codex-login"
+
+OUT="$(env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin HOME="$_CXH" KG_GATE="$KG" \
+        CODEX_BIN="$_CXH/bin/codex" CX_STUB_OK=0 CODEX_API_KEY=sk-cx-test \
+        bash -c 'set -u; . "$KG_GATE" || exit 99; key_gate_assert "cx-env" "$HOME" codex gpt-6.3-astra; echo "RC=$?"' 2>&1)"
+eqv "$(printf '%s\n' "$OUT" | sed -n 's/^RC=\(.*\)$/\1/p')" "0" \
+    "2k13c codex provider passes on ambient CODEX_API_KEY even when login status fails"
+
+OUT="$(env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin HOME="$_CXH" KG_GATE="$KG" \
+        CODEX_BIN="$_CXH/bin/codex" CX_STUB_OK=0 \
+        bash -c 'set -u; . "$KG_GATE" || exit 99; key_gate_assert "cx-fail" "$HOME" codex ""; echo "RC=$?"' 2>&1)"
+eqv "$(printf '%s\n' "$OUT" | sed -n 's/^RC=\(.*\)$/\1/p')" "82" \
+    "2k13d codex provider refuses 82 when neither CODEX_API_KEY nor codex login status succeeds"
+case "$OUT" in *reason=codex-not-logged-in*) _cx13d=0 ;; *) _cx13d=1 ;; esac
+eqv "$_cx13d" "0" "2k13e codex refusal names reason=codex-not-logged-in"
+
 echo
 if [ "$FAIL" -gt 0 ]; then
   printf '❌ key-gate suite: %s passed, %s FAILED\n' "$PASS" "$FAIL"

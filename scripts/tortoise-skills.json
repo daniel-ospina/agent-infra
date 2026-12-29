@@ -1,20 +1,19 @@
 {
   "schemaVersion": 1,
   "upstreamRepo": "https://github.com/daniel-ospina/tortoise-skills-and-integrations.git",
-  "commit": "350c37bfb39cc5ab93b7b24e42acae1419699c7b",
+  "commit": "ebddba823e53973b39a0cee59aeb3edf29741f49",
   "license": {
     "path": "LICENSE",
     "sha256": "4cdfda7c00fe80c5a885258300419ccc1a13b60e1783442ba955eba599b23e62"
   },
   "skills": {
     "tortoise-decide": {
-      "mode": "managed",
+      "mode": "held",
       "upstreamPath": "skills/tortoise-decide/SKILL.md",
       "localPath": "skills/tortoise-decide/SKILL.md",
       "upstreamSha256": "72e9629eb4bcb648569d002095853566c751e8c1db159a2386e68e703d5e9965",
-      "renderedSha256": "4bf716d72605386e250a794c245fa006d1e545bd680d3110b39c379f03440472",
-      "previousRenderedSha256": "a64c107e14956939c624679166f8d7f9ab470fae743e455ade83d8c4407abca3",
-      "allowedTools": "read write bash grep"
+      "localSha256": "b19aaf838557c1eb90ee7d48e7522491b63c4a5f7d71f4f3a35c31955eea0312",
+      "holdReason": "#5033: living-analysis guidance pending upstream parity"
     },
     "how-to-use-tortoise": {
       "mode": "managed",
@@ -24,6 +23,15 @@
       "renderedSha256": "42caf0ec715611dc28fa0638bef009ca8763d7d625914f25cec3954934d77a95",
       "previousRenderedSha256": "cb2c71c496f4f13c70f9c37068fff9550618ef35a68d995ca3aeb73b41be5423",
       "allowedTools": "read write edit bash grep find"
+    },
+    "optimization-loop": {
+      "mode": "managed",
+      "upstreamPath": "skills/optimization-loop/SKILL.md",
+      "localPath": "skills/optimization-loop/SKILL.md",
+      "upstreamSha256": "9e8d919c23a9cdd144fd85c204228e043f327ea9a091dc1b7a8810d082d1300f",
+      "renderedSha256": "1318e3d99afe99d31d5734f6acd8f4cb1c784b5255b042e50e2d09199ff9fa55",
+      "previousRenderedSha256": "1318e3d99afe99d31d5734f6acd8f4cb1c784b5255b042e50e2d09199ff9fa55",
+      "allowedTools": ""
     }
   },
   "retired": [

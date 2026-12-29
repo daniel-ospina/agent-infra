@@ -440,6 +440,173 @@ ck "$([ "$s5_bad" = 0 ] && echo 0 || echo 1)" \
    "nested slots: the INNER slot's live worker spares the root on all 32 hash seeds${s5_flipped:+ (FLIPPED on:$s5_flipped)}"
 
 # ═══════════════════════════════════════════════════════════════════════════════════════════════
+printf '\ninstaller: universal runner defaults and containment\n'
+INSTALLER="$HERE/install-runner-orphan-reaper.sh"
+TEMPLATES="$HERE/../templates/systemd"
+BASELINE=05-restart-and-memory-default.conf
+CONTAINMENT=20-orphan-containment.conf
+DEFAULT_TEMPLATE="$TEMPLATES/actions-runner-restart-memory-default.conf"
+CONTAINMENT_TEMPLATE="$TEMPLATES/actions-runner-dropin.conf"
+INSTALL_UNITS="$T/install-units"
+mkdir -p "$INSTALL_UNITS"
+RUNNER_UNITS=(
+    actions.runner.daniel-ospina-agent-infra.cell.service
+    actions.runner.daniel-ospina-tortoise.cell.service
+    actions.runner.premise-labs-gtm-suite.cell.service
+)
+OVERRIDES=(10-restart-and-memory.conf runner.conf restart-on-failure.conf)
+for unit in "${RUNNER_UNITS[@]}"; do
+    printf '[Service]\nUser=cmux\n' >"$INSTALL_UNITS/$unit"
+    mkdir -p "$INSTALL_UNITS/$unit.d"
+    for override in "${OVERRIDES[@]}"; do
+        printf '[Service]\nRestartSec=45s\n# %s\n' "$override" >"$T/$override"
+        cp "$T/$override" "$INSTALL_UNITS/$unit.d/$override"
+    done
+done
+
+cat >"$T/veto" <<'EOF'
+#!/usr/bin/env bash
+if [ "$#" -eq 3 ] && [ "$1" = "--unit-veto" ] &&
+    [ "${2##*/}" = "05-restart-and-memory-default.conf" ] &&
+    [ "$3" = "05-restart-and-memory-default.conf" ]; then
+    if [ "${REJECT_BASELINE:-0}" = "1" ]; then
+        printf 'fixture rejected the baseline\n' >&2
+        exit 1
+    fi
+fi
+exec bash "$REAL_GATE_POLICY" "$@"
+EOF
+
+run_installer() {
+    ELDATO_PLATFORM=Linux SYSTEMD_UNIT_DIR="$INSTALL_UNITS" SYSTEMCTL=true \
+        TEMPLATES_DIR="$TEMPLATES" GP_GUARD="$T/veto" \
+        REAL_GATE_POLICY="$HERE/orchestrator-harness/gate-policy.sh" \
+        bash "$INSTALLER" "$@"
+}
+
+rc=0
+OUT="$(REJECT_BASELINE=1 run_installer --apply-dropins 2>&1)" || rc=$?
+veto_rc=1
+case "$rc:$OUT" in
+    1:*"fixture rejected the baseline"*) veto_rc=0 ;;
+esac
+for unit in "${RUNNER_UNITS[@]}"; do
+    if [ -e "$INSTALL_UNITS/$unit.d/$BASELINE" ] || [ -e "$INSTALL_UNITS/$unit.d/$CONTAINMENT" ]; then
+        veto_rc=1
+    fi
+done
+ck "$veto_rc" "baseline unit veto refuses before writing either drop-in"
+
+rc=0
+run_installer --apply-dropins || rc=$?
+ck_rc 0 "$rc" "apply drop-ins across repositories"
+for unit in "${RUNNER_UNITS[@]}"; do
+    rc=0
+    cmp -s "$DEFAULT_TEMPLATE" "$INSTALL_UNITS/$unit.d/$BASELINE" &&
+        cmp -s "$CONTAINMENT_TEMPLATE" "$INSTALL_UNITS/$unit.d/$CONTAINMENT" || rc=$?
+    ck "$rc" "both drop-ins installed byte-for-byte for $unit"
+done
+
+keys() { sed -n 's/^\([[:alpha:]][[:alnum:]]*\)=.*/\1/p' "$1" | LC_ALL=C sort -u; }
+base_keys="$(keys "$DEFAULT_TEMPLATE")"
+cont_keys="$(keys "$CONTAINMENT_TEMPLATE")"
+overlap="$(LC_ALL=C comm -12 <(printf '%s\n' "$base_keys") <(printf '%s\n' "$cont_keys"))"
+first="$(printf '%s\n' "$BASELINE" "${OVERRIDES[@]}" "$CONTAINMENT" | LC_ALL=C sort | sed -n '1p')"
+rc=0
+[ -n "$base_keys" ] && [ -n "$cont_keys" ] && [ -z "$overlap" ] && [ "$first" = "$BASELINE" ] || rc=$?
+ck "$rc" "baseline keys are non-empty, disjoint from containment, and baseline sorts before all overrides"
+
+rc=0
+run_installer --uninstall --remove-dropins || rc=$?
+ck_rc 0 "$rc" "uninstall with drop-in removal"
+rc=0
+for unit in "${RUNNER_UNITS[@]}"; do
+    ddir="$INSTALL_UNITS/$unit.d"
+    [ ! -e "$ddir/$BASELINE" ] && [ ! -e "$ddir/$CONTAINMENT" ] || rc=1
+    for override in "${OVERRIDES[@]}"; do
+        cmp -s "$T/$override" "$ddir/$override" || rc=1
+    done
+done
+ck "$rc" "uninstall removes both managed files and preserves operator drop-ins byte-for-byte"
+
+# Farm-only fallback: --apply-dropins --unit with TEMPLATES_DIR pointing to an empty dir
+# (mirrors runner_autoscale.py enable_unit() when AGENT_INFRA_PATH/TEMPLATES_DIR is absent).
+EMPTY_TEMPLATES="$T/empty-templates"
+mkdir -p "$EMPTY_TEMPLATES"
+FARM_UNIT="${RUNNER_UNITS[0]}"
+rc=0
+FARM_OUT="$(ELDATO_PLATFORM=Linux SYSTEMD_UNIT_DIR="$INSTALL_UNITS" SYSTEMCTL=true \
+    TEMPLATES_DIR="$EMPTY_TEMPLATES" GP_GUARD="$T/veto" \
+    REAL_GATE_POLICY="$HERE/orchestrator-harness/gate-policy.sh" \
+    bash "$INSTALLER" --apply-dropins --no-reload --unit "$FARM_UNIT" 2>&1)" || rc=$?
+ck_rc 0 "$rc" "farm-only --apply-dropins --unit succeeds without template files"
+rc=0
+cmp -s "$DEFAULT_TEMPLATE" "$INSTALL_UNITS/$FARM_UNIT.d/$BASELINE" || rc=$?
+ck "$rc" "farm-only embedded baseline matches template byte-for-byte"
+rc=0
+case "$FARM_OUT" in
+    *"$BASELINE was sourced from the EMBEDDED copy"*"$CONTAINMENT was sourced from the EMBEDDED copy"*) ;;
+    *) rc=1 ;;
+esac
+ck "$rc" "farm-only --apply-dropins reports embedded fallback for both drop-ins"
+
+# --status checks 05-restart-and-memory-default.conf (present -> rc=0, missing -> rc=1)
+run_installer --apply-dropins >/dev/null
+cat >"$T/systemctl-status" <<'EOF'
+#!/usr/bin/env bash
+case "$1:$2:$3:$4" in
+    show:-p:ControlGroup:--value) printf '/pi-runners.slice/actions.runner.service\n' ;;
+    show:-p:ActiveState:--value) printf 'active\n' ;;
+    show:-p:SubState:--value) printf 'running\n' ;;
+    show:-p:Result:--value) printf 'success\n' ;;
+    is-enabled:*) printf 'enabled\n' ;;
+    is-active:*) printf 'active\n' ;;
+    *) exit 0 ;;
+esac
+EOF
+chmod +x "$T/systemctl-status"
+rc=0
+STATUS_OK="$(ELDATO_PLATFORM=Linux SYSTEMD_UNIT_DIR="$INSTALL_UNITS" SYSTEMCTL="$T/systemctl-status" \
+    TEMPLATES_DIR="$TEMPLATES" GP_GUARD="$T/veto" \
+    REAL_GATE_POLICY="$HERE/orchestrator-harness/gate-policy.sh" \
+    bash "$INSTALLER" --status 2>&1)" || rc=$?
+ck_rc 0 "$rc" "status returns 0 when both drop-ins are present and units are in-slice"
+rc=0
+case "$STATUS_OK" in
+    *"$BASELINE=present"*) ;;
+    *) rc=1 ;;
+esac
+ck "$rc" "status reports baseline present"
+
+rm -f "$INSTALL_UNITS/$FARM_UNIT.d/$BASELINE"
+rc=0
+STATUS_MISS="$(ELDATO_PLATFORM=Linux SYSTEMD_UNIT_DIR="$INSTALL_UNITS" SYSTEMCTL="$T/systemctl-status" \
+    TEMPLATES_DIR="$TEMPLATES" GP_GUARD="$T/veto" \
+    REAL_GATE_POLICY="$HERE/orchestrator-harness/gate-policy.sh" \
+    bash "$INSTALLER" --status 2>&1)" || rc=$?
+ck_rc 1 "$rc" "status returns 1 when baseline drop-in is missing"
+rc=0
+case "$STATUS_MISS" in
+    *"$BASELINE=absent"*"$BASELINE is MISSING"*) ;;
+    *) rc=1 ;;
+esac
+ck "$rc" "status prints baseline absent before missing-baseline error"
+
+# --install --dry-run renders 05-restart-and-memory-default.conf
+rc=0
+DRY_OUT="$(ELDATO_PLATFORM=Linux SYSTEMD_UNIT_DIR="$INSTALL_UNITS" SYSTEMCTL=true \
+    TEMPLATES_DIR="$TEMPLATES" GP_GUARD="$T/veto" \
+    REAL_GATE_POLICY="$HERE/orchestrator-harness/gate-policy.sh" \
+    ELDATO_STATE_DIR="$T/state" \
+    bash "$INSTALLER" --dry-run 2>&1)" || rc=$?
+ck_rc 0 "$rc" "install --dry-run exits 0"
+rc=0
+case "$DRY_OUT" in
+    *"--- $BASELINE ---"*"MemoryMax=8G"*) ;;
+    *) rc=1 ;;
+esac
+ck "$rc" "install --dry-run renders baseline drop-in"
+
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
 # ⛔ NEVER A VACUOUS PASS: a run in which no assertion executed reports success for nothing.
 if [ "$(( PASS + FAIL ))" -eq 0 ]; then

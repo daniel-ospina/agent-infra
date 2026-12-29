@@ -41,7 +41,7 @@ export const SOURCE_STATE_REL = '.tortoise-skills-state';
 const COMMIT_SHA_RE = /^[0-9a-f]{40}$/;
 const SHA256_RE = /^[0-9a-f]{64}$/;
 const SPACE_SAFETY_MARGIN = 65536;
-const MANAGED_SKILL_NAMES = ['tortoise-decide', 'how-to-use-tortoise'];
+const MANAGED_SKILL_NAMES = ['tortoise-decide', 'how-to-use-tortoise', 'optimization-loop'];
 const REQUIRED_GATE_MARKER = 'MUST be read in full';
 const REQUIRED_CONTINUITY_MARKER = 'Continue following the workflow';
 
@@ -66,6 +66,12 @@ const DEFAULT_PIN_BASELINE = {
       localPath: 'skills/how-to-use-tortoise/SKILL.md',
       previousRenderedSha256: '2effbc78373e56feb60391f34a77d62665c0479cfa761965c49f32f49fad1da1',
       allowedTools: 'read write edit bash grep find',
+    },
+    'optimization-loop': {
+      mode: 'managed',
+      upstreamPath: 'skills/optimization-loop/SKILL.md',
+      localPath: 'skills/optimization-loop/SKILL.md',
+      allowedTools: '',
     },
   },
   retired: ['tortoise-file-finding/SKILL.md'],
@@ -584,6 +590,17 @@ export function renderManagedSkill(name, upstreamRaw) {
       /## Researching the decision \(`research-domain`\)/g,
       '## Researching the decision (`research` / `research-domain`)',
     );
+  } else if (name === 'optimization-loop') {
+    // Pi requires the read and continuity notices even for optional guidance.
+    body = [
+      '> ⛔ **This skill MUST be read in full.** Choose the suggestions that fit the task in any order.',
+      '',
+      body.trim(),
+      '',
+      '---',
+      '> Continue following the workflow for the task at hand. These guidelines are optional.',
+      '',
+    ].join('\n');
   } else if (name === 'how-to-use-tortoise') {
     if (!body.includes('TORTOISE_MCP_API_KEY') && /(### Hosted \(cloud\)\n\n[^\n]+)/.test(body)) {
       body = body.replace(/(### Hosted \(cloud\)\n\n[^\n]+)/, `$1\n${PI_HOW_TO_HOSTED_NOTE}`);
@@ -777,8 +794,9 @@ function readUpstreamFiles(repoRoot, upstreamUrl, commitSha) {
 
   return {
     license: readBlob('LICENSE'),
-    'tortoise-decide': readBlob('skills/tortoise-decide/SKILL.md'),
-    'how-to-use-tortoise': readBlob('skills/how-to-use-tortoise/SKILL.md'),
+    ...Object.fromEntries(MANAGED_SKILL_NAMES.map((name) => [
+      name, readBlob(DEFAULT_PIN_BASELINE.skills[name].upstreamPath),
+    ])),
   };
 }
 

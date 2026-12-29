@@ -4731,6 +4731,9 @@ run_agent() { # run_agent <seconds> <logfile> <promptfile> [label]
   # `lane_registry_begin`'s neighbouring comment. `lane-exec.sh` and `merge-one.sh` emit theirs at their
   # own launch points, where nothing after them can refuse.
   local lane_provider="${PI_LANE_PROVIDER:-deepseek}" lane_model="${PI_LANE_MODEL:-deepseek-flash}"
+  if [ "$lane_provider" = "codex" ] && [ -z "${PI_LANE_MODEL:-}" ]; then
+    lane_model="gpt-6.2-sol"
+  fi
   # ⛔ THE AGENT GETS ITS OWN PROCESS GROUP AND NONE OF ITS CHILDREN OUTLIVE THE TURN (#2163).
   # A `pi` that has finished its turn can leave tool children behind, and a wrapper that merely
   # `wait`s for pi then exits lets those children be reparented to init where nothing owns them —
@@ -4858,6 +4861,8 @@ run_agent() { # run_agent <seconds> <logfile> <promptfile> [label]
               _pf_remedy="This does NOT clear by waiting: the provider credential could not be read on this box — fix keys.env / the ambient <PROVIDER>_API_KEY before re-dispatching (the probe would have measured nothing)." ;;
             pi-missing)
               _pf_remedy="This does NOT clear by waiting: there is no pi on this box's PATH — install/repair the harness on the box before re-dispatching." ;;
+            codex-missing)
+              _pf_remedy="This does NOT clear by waiting: there is no codex binary on this box (checked CODEX_BIN, PATH, /usr/local/bin/codex, nvm, ~/.local/bin/codex, /opt/homebrew/bin/codex) — install @openai/codex before re-dispatching." ;;
             misconfigured)
               _pf_remedy="This does NOT clear by waiting: the lane's model/provider PAIR is empty, so no box could run it — fix the dispatch, not the box." ;;
             stale-code)
@@ -5224,7 +5229,21 @@ run_agent() { # run_agent <seconds> <logfile> <promptfile> [label]
   AGENT_STARTED=1
   (
     unset BRIEF_GATE_CALLER BRIEF_GATE_SKIP_TELEMETRY
-    pi -p --provider "$lane_provider" --model "$lane_model" --no-session "$(cat "$prompt")"
+    if [ "$lane_provider" = "codex" ]; then
+      _ra_codex_bin="${CODEX_BIN:-codex}"
+      if ! command -v "$_ra_codex_bin" >/dev/null 2>&1; then
+        for _ra_c in /usr/local/bin/codex /usr/local/nvm/versions/node/v24.21.0/bin/codex "${HOME:-}/.local/bin/codex" /opt/homebrew/bin/codex; do
+          if [ -f "$_ra_c" ] && [ -x "$_ra_c" ]; then _ra_codex_bin="$_ra_c"; break; fi
+        done
+      fi
+      exec "$_ra_codex_bin" exec --ephemeral --skip-git-repo-check --dangerously-bypass-approvals-and-sandbox --model "$lane_model" - < "$prompt"
+    else
+      if [ "$(type -t pi 2>/dev/null)" = "function" ]; then
+        pi -p --provider "$lane_provider" --model "$lane_model" --no-session "$(cat "$prompt")"
+      else
+        exec pi -p --provider "$lane_provider" --model "$lane_model" --no-session "$(cat "$prompt")"
+      fi
+    fi
   ) >> "$log" 2>&1 < /dev/null &
   pid=$!
   RUN_AGENT_PID="$pid"

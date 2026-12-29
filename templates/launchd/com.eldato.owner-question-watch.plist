@@ -1,0 +1,48 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- agent-infra-plist-version: 0.1.1 -->
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <!-- owner-question-watch (#5015): scheduled outbound-only Mac relay for
+         foreign-host OPEN owner-question receipts (#4994, #4952 zero-peer-link).
+
+         Runs the farmed executable directly under launchd (outside ~/Documents
+         for TCC safety, #427/#1277). Overlapping invocations serialize via an
+         OS-released fcntl.flock in owner_question_watch.py; non-Darwin callers
+         exit 0 cleanly under the mac-only flag.
+
+         Private configuration (ORCH_QUESTION_RECEIPT_REMOTE,
+         OWNER_QUESTION_WATCH_T3_THREAD_ID, optional host map) is read
+         non-executing from ~/.pi/agent/keys.env (0600, owned, not group/other
+         writable) — never embedded in this template.
+
+         No StandardOutPath/StandardErrorPath: the watcher appends a capped
+         0600 rolling JSONL log to ~/.pi/agent/state/owner-question-watch.log.
+         Rendered by scripts/install-launchd.sh (#304) — placeholders only. -->
+    <key>Label</key>
+    <string>com.eldato.owner-question-watch</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>{{HOME}}/.pi/agent/scripts/fleet/owner_question_watch.py</string>
+        <string>watch</string>
+        <string>--mac-only</string>
+    </array>
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>PATH</key>
+        <string>{{PATH}}</string>
+        <key>HOME</key>
+        <string>{{HOME}}</string>
+    </dict>
+    <key>RunAtLoad</key>
+    <true/>
+    <key>StartInterval</key>
+    <integer>60</integer>
+    <!-- Standard (not Background): measured macOS PRIO_DARWIN_BG throttling
+         under load (LPC ~7) pushed a 6.5s canonical git read past 120s and
+         tripped GIT_TIMEOUT_S=20s, causing abstained unmeasured-or-incomplete
+         polls (#5015). -->
+    <key>ProcessType</key>
+    <string>Standard</string>
+</dict>
+</plist>

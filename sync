@@ -2,17 +2,20 @@
 # sync — propagate agent-infra updates into product repos.
 #
 # Usage:
-#   ./sync <repo>      Propagate agent-infra updates into one linked repo
-#   ./sync --all       Propagate into every linked repo (what sync-all runs)
-#   ./sync --list      List linked repos and their version status (read-only)
+#   ./sync <repo>              Propagate agent-infra updates into one linked repo
+#   ./sync --all               Propagate into every linked repo (what sync-all runs)
+#   ./sync --list [--worktrees] [--json]
+#                              List linked repos with real AGENTS.md byte status (read-only)
+#   ./sync --refresh-agents [--worktrees] [--dry-run] [--json]
+#                              Refresh ONLY clean materialized AGENTS.md base heads
+#                              (preserves project tails, dirty files, unmigrated copies,
+#                              and all unrelated configs; second run is a no-op)
 #
-# A repo is "linked" when it contains a `.agent-infra-version` file (written by
-# `agent-infra init` / `agent-infra update`). For each linked repo this runs
-# `agent-infra update` from inside it, which refreshes symlinks, copies missing
-# templates (AGENTS.md, .mcp.json, .husky/), refreshes a materialized AGENTS.md
-# base head via materialize-agents.sh --merge (repo tail preserved; marker-less
-# legacy files are preserved for curated --new migration), and bumps the
-# version pin. One propagation path for the harness and the master AGENTS.base.md.
+# A repo is "linked" when it is a primary git checkout (directory `.git`, NOT a
+# worktree `.git` file and NOT a scratch copy without `.git`), carries
+# `.agent-infra-version`, and is NOT this hub checkout (`templates/AGENTS.base.md`).
+# Directory symlinks under $AGENT_INFRA_REPOS_ROOT are followed and deduplicated
+# by physical path.
 #
 # Repos are resolved under $AGENT_INFRA_REPOS_ROOT (default ~/Documents/GitHub);
 # override the env var to include repos outside the default location.
@@ -21,25 +24,30 @@
 # To PULL the latest agent-infra onto this machine instead, run ./sync.sh.
 set -euo pipefail
 
-AGENT_INFRA_PATH="${AGENT_INFRA_PATH:-$(cd "$(dirname "$0")" && pwd)}"
+AGENT_INFRA_PATH="${AGENT_INFRA_PATH:-$(cd -P "$(dirname "$0")" && pwd -P)}"
 REPOS_ROOT="${AGENT_INFRA_REPOS_ROOT:-$HOME/Documents/GitHub}"
 CLI="$AGENT_INFRA_PATH/bin/agent-infra.js"
 export AGENT_INFRA_PATH
 
 command -v node >/dev/null 2>&1 || { echo "❌ node not found — required to run $CLI" >&2; exit 1; }
+command -v python3 >/dev/null 2>&1 || { echo "❌ python3 not found — required to inspect linked repos" >&2; exit 1; }
 
 failures=0
 
 usage() {
   cat <<'EOF'
 Usage:
-  ./sync <repo>      Propagate agent-infra updates into one linked repo
-  ./sync --all       Propagate into every linked repo (same as ./sync-all)
-  ./sync --list      List linked repos and their version status (read-only)
+  ./sync <repo>              Propagate agent-infra updates into one linked repo
+  ./sync --all               Propagate into every linked repo (same as ./sync-all)
+  ./sync --list [--worktrees] [--json]
+                             List linked repos with version + AGENTS.md byte status (read-only)
+  ./sync --refresh-agents [--worktrees] [--dry-run] [--json]
+                             Refresh ONLY clean materialized AGENTS.md base heads
 
-A repo is "linked" when it contains .agent-infra-version (written by
-`agent-infra init` / `agent-infra update`). Repos are resolved under
-$AGENT_INFRA_REPOS_ROOT (default ~/Documents/GitHub).
+A repo is "linked" when it is a primary git checkout (.git directory) containing
+.agent-infra-version (excluding this hub checkout and scratch/worktree folders).
+Directory symlinks under $AGENT_INFRA_REPOS_ROOT (default ~/Documents/GitHub)
+are followed and deduplicated by physical path.
 
 To pull the latest agent-infra onto this machine instead: ./sync.sh
 EOF
@@ -47,17 +55,484 @@ EOF
 
 die() { echo "❌ $*" >&2; exit 1; }
 
-# Print one dir per linked repo (contains .agent-infra-version), sorted.
-discover_linked() {
-  find "$REPOS_ROOT" -maxdepth 2 -mindepth 2 -type f -name .agent-infra-version -exec dirname {} \; | sort -u
+phys_dir() {
+  (cd -P "$1" 2>/dev/null && pwd -P) || true
 }
 
-# Resolve a repo name to an absolute path, erroring if missing/unlinked.
+# Print one dir per linked primary git checkout, following directory symlinks,
+# excluding hub checkouts and scratch/worktree dirs, deduplicated by physical path.
+# Bash 3.2 compatible (no associative arrays, no mapfile).
+discover_linked() {
+  local self_phys entry phys seen="|" candidates=""
+  self_phys="$(phys_dir "$AGENT_INFRA_PATH")"
+  # Prefer real directories over symlinks when both exist under $REPOS_ROOT.
+  for entry in "$REPOS_ROOT"/*; do
+    [ -d "$entry" ] || continue
+    [ -L "$entry" ] && continue
+    [ -f "$entry/.agent-infra-version" ] || continue
+    [ -d "$entry/.git" ] || continue
+    phys="$(phys_dir "$entry")"
+    [ -n "$phys" ] || continue
+    [ "$phys" = "$self_phys" ] && continue
+    [ -f "$phys/templates/AGENTS.base.md" ] && continue
+    case "$seen" in *"|$phys|"*) continue ;; esac
+    seen="${seen}${phys}|"
+    candidates="${candidates}${entry}
+"
+  done
+  for entry in "$REPOS_ROOT"/*; do
+    [ -d "$entry" ] || continue
+    [ -L "$entry" ] || continue
+    [ -f "$entry/.agent-infra-version" ] || continue
+    [ -d "$entry/.git" ] || continue
+    phys="$(phys_dir "$entry")"
+    [ -n "$phys" ] || continue
+    [ "$phys" = "$self_phys" ] && continue
+    [ -f "$phys/templates/AGENTS.base.md" ] && continue
+    case "$seen" in *"|$phys|"*) continue ;; esac
+    seen="${seen}${phys}|"
+    candidates="${candidates}${entry}
+"
+  done
+  if [ -n "$candidates" ]; then
+    printf '%s' "$candidates" | LC_ALL=C sort -u
+  fi
+}
+
+# Resolve a repo name to an absolute path, erroring if missing/unlinked/hub/scratch.
 resolve_repo() {
-  local name="$1" dir="$REPOS_ROOT/$1"
+  local name="$1" dir="$REPOS_ROOT/$1" phys self_phys
   [ -d "$dir" ] || die "no such repo: $dir (is AGENT_INFRA_REPOS_ROOT correct?)"
   [ -f "$dir/.agent-infra-version" ] || die "$name is not linked to agent-infra — run: cd $dir && npx agent-infra init"
+  [ -d "$dir/.git" ] || die "$name is not a primary git checkout (.git directory required; scratch copies and worktrees are excluded)"
+  phys="$(phys_dir "$dir")"
+  self_phys="$(phys_dir "$AGENT_INFRA_PATH")"
+  if [ "$phys" = "$self_phys" ] || [ -f "$phys/templates/AGENTS.base.md" ]; then
+    die "$name is a hub checkout (templates/AGENTS.base.md) — refresh it with scripts/materialize-agents.sh --merge"
+  fi
   printf '%s\n' "$dir"
+}
+
+# Inspect discovered repos (and optionally refresh clean drifted AGENTS.md base heads)
+# in one Python pass for exact byte comparison, safe git status checks, and clean JSON.
+_sync_agents_py() {
+  local mode="$1" dry_run="$2" json_out="$3" include_wt="${4:-0}"
+  local repos_nl=""
+  repos_nl="$(discover_linked)"
+  python3 - "$AGENT_INFRA_PATH" "$REPOS_ROOT" "$mode" "$dry_run" "$json_out" "$include_wt" "$repos_nl" <<'PY'
+import json
+import os
+import re
+import subprocess
+import sys
+
+infra_path, repos_root, mode, dry_run_s, json_out_s, include_wt_s, repos_nl = sys.argv[1:8]
+dry_run = dry_run_s == "1"
+json_out = json_out_s == "1"
+include_wt = include_wt_s == "1"
+MARKER_RE = re.compile(r"^<!-- AGENTS-BASE-END -->[ \t]*$")
+OWNER_Q_LIMIT = 16384
+
+manifest_path = os.path.join(infra_path, "manifest.json")
+base_path = os.path.join(infra_path, "templates", "AGENTS.base.md")
+materializer = os.path.join(infra_path, "scripts", "materialize-agents.sh")
+
+try:
+    with open(manifest_path, "r", encoding="utf-8") as fh:
+        current_ver = str(json.load(fh)["version"]).strip()
+except Exception as exc:
+    sys.stderr.write(f"❌ cannot read {manifest_path}: {exc}\n")
+    sys.exit(1)
+
+try:
+    base_raw = open(base_path, "rb").read()
+    base_bytes = len(base_raw)
+    base_norm = base_raw.decode("utf-8").replace("\r", "").rstrip("\n")
+    base_real = os.path.realpath(base_path)
+except Exception as exc:
+    sys.stderr.write(f"❌ cannot read {base_path}: {exc}\n")
+    sys.exit(1)
+
+def _oq_meta(raw):
+    if raw is None:
+        return -1, False
+    off = raw.find(b"owner_question")
+    return off, (0 <= off < OWNER_Q_LIMIT)
+
+def _discover_worktrees(repo_dir, primary_real):
+    try:
+        p = subprocess.run(
+            ["git", "-C", repo_dir, "worktree", "list", "--porcelain"],
+            capture_output=True, text=True, timeout=15,
+        )
+    except Exception:
+        return []
+    if p.returncode != 0:
+        return []
+    out = []
+    seen = {primary_real}
+    cur_path = None
+    is_bare = False
+    def _flush():
+        if not cur_path or is_bare:
+            return
+        if cur_path.startswith("/tmp/") or cur_path.startswith("/private/tmp/"):
+            return
+        if not os.path.isdir(cur_path):
+            return
+        rp = os.path.realpath(cur_path)
+        if rp in seen:
+            return
+        seen.add(rp)
+        out.append(cur_path)
+    for ln in p.stdout.splitlines():
+        if not ln.strip():
+            _flush()
+            cur_path = None
+            is_bare = False
+        elif ln.startswith("worktree "):
+            cur_path = ln[len("worktree "):].strip()
+        elif ln == "bare":
+            is_bare = True
+    _flush()
+    return out
+
+def inspect_one(repo_dir, *, parent_repo=None, is_worktree=False):
+    name = os.path.basename(repo_dir.rstrip("/"))
+    real = os.path.realpath(repo_dir)
+    is_sym = os.path.islink(repo_dir)
+    ver_file = os.path.join(repo_dir, ".agent-infra-version")
+    version = None
+    ver_match = False
+    if os.path.isfile(ver_file):
+        try:
+            version = open(ver_file, "r", encoding="utf-8").read().strip()
+            ver_match = (version == current_ver)
+        except OSError as exc:
+            if not is_worktree:
+                return {
+                    "name": name, "path": repo_dir, "real_path": real, "symlink": is_sym,
+                    "version": None, "current_version": current_ver, "version_match": False,
+                    "status": "unmeasured", "reason": f"version unreadable: {exc}",
+                    "agents_bytes": None, "base_bytes": base_bytes, "tail_bytes": None,
+                    "dirty": None, "marker": None, "symlink_agents": None,
+                    "owner_question_offset": -1, "owner_question_within_16k": False,
+                }
+    elif not is_worktree:
+        return {
+            "name": name, "path": repo_dir, "real_path": real, "symlink": is_sym,
+            "version": None, "current_version": current_ver, "version_match": False,
+            "status": "unmeasured", "reason": "version unreadable: missing",
+            "agents_bytes": None, "base_bytes": base_bytes, "tail_bytes": None,
+            "dirty": None, "marker": None, "symlink_agents": None,
+            "owner_question_offset": -1, "owner_question_within_16k": False,
+        }
+    else:
+        ver_match = True
+    extra = {"parent_repo": parent_repo, "is_worktree": True} if is_worktree else {}
+    agents_path = os.path.join(repo_dir, "AGENTS.md")
+    if not os.path.lexists(agents_path):
+        return {
+            "name": name, "path": repo_dir, "real_path": real, "symlink": is_sym,
+            "version": version, "current_version": current_ver, "version_match": ver_match,
+            "status": "missing", "reason": "AGENTS.md absent",
+            "agents_bytes": 0, "base_bytes": base_bytes, "tail_bytes": 0,
+            "dirty": False, "marker": False, "symlink_agents": False,
+            "owner_question_offset": -1, "owner_question_within_16k": False,
+            **extra,
+        }
+    sym_agents = os.path.islink(agents_path)
+    if sym_agents:
+        target_real = os.path.realpath(agents_path)
+        if target_real == base_real:
+            oq_off, oq_ok = _oq_meta(base_raw)
+            return {
+                "name": name, "path": repo_dir, "real_path": real, "symlink": is_sym,
+                "version": version, "current_version": current_ver, "version_match": ver_match,
+                "status": "current" if ver_match else "version-stale",
+                "reason": "AGENTS.md symlinked to shared template",
+                "agents_bytes": base_bytes, "base_bytes": base_bytes, "tail_bytes": 0,
+                "dirty": False, "marker": None, "symlink_agents": True,
+                "owner_question_offset": oq_off, "owner_question_within_16k": oq_ok,
+                **extra,
+            }
+        return {
+            "name": name, "path": repo_dir, "real_path": real, "symlink": is_sym,
+            "version": version, "current_version": current_ver, "version_match": ver_match,
+            "status": "unmigrated", "reason": f"AGENTS.md symlinked to {target_real}",
+            "agents_bytes": None, "base_bytes": base_bytes, "tail_bytes": None,
+            "dirty": None, "marker": None, "symlink_agents": True,
+            "owner_question_offset": -1, "owner_question_within_16k": False,
+            **extra,
+        }
+    try:
+        raw = open(agents_path, "rb").read()
+        text = raw.decode("utf-8").replace("\r", "")
+    except Exception as exc:
+        return {
+            "name": name, "path": repo_dir, "real_path": real, "symlink": is_sym,
+            "version": version, "current_version": current_ver, "version_match": ver_match,
+            "status": "unmeasured", "reason": f"AGENTS.md unreadable: {exc}",
+            "agents_bytes": None, "base_bytes": base_bytes, "tail_bytes": None,
+            "dirty": None, "marker": None, "symlink_agents": False,
+            "owner_question_offset": -1, "owner_question_within_16k": False,
+            **extra,
+        }
+    oq_off, oq_ok = _oq_meta(raw)
+    try:
+        gp = subprocess.run(
+            ["git", "-C", repo_dir, "status", "--porcelain", "--", "AGENTS.md"],
+            capture_output=True, text=True, timeout=10,
+        )
+    except Exception as exc:
+        return {
+            "name": name, "path": repo_dir, "real_path": real, "symlink": is_sym,
+            "version": version, "current_version": current_ver, "version_match": ver_match,
+            "status": "unmeasured", "reason": f"git status failed: {exc}",
+            "agents_bytes": len(raw), "base_bytes": base_bytes, "tail_bytes": None,
+            "dirty": None, "marker": None, "symlink_agents": False,
+            "owner_question_offset": oq_off, "owner_question_within_16k": oq_ok,
+            **extra,
+        }
+    if gp.returncode != 0:
+        err = (gp.stderr or gp.stdout or "").strip().splitlines()
+        return {
+            "name": name, "path": repo_dir, "real_path": real, "symlink": is_sym,
+            "version": version, "current_version": current_ver, "version_match": ver_match,
+            "status": "unmeasured", "reason": f"git status rc={gp.returncode}: {err[0] if err else 'error'}",
+            "agents_bytes": len(raw), "base_bytes": base_bytes, "tail_bytes": None,
+            "dirty": None, "marker": None, "symlink_agents": False,
+            "owner_question_offset": oq_off, "owner_question_within_16k": oq_ok,
+            **extra,
+        }
+    dirty = bool(gp.stdout.strip())
+    lines = text.split("\n")
+    marker_idx = next((i for i, ln in enumerate(lines) if MARKER_RE.match(ln)), -1)
+    if marker_idx == -1:
+        st = "dirty-unmigrated" if dirty else "unmigrated"
+        return {
+            "name": name, "path": repo_dir, "real_path": real, "symlink": is_sym,
+            "version": version, "current_version": current_ver, "version_match": ver_match,
+            "status": st, "reason": "no AGENTS-BASE-END marker (needs curated --new migration)",
+            "agents_bytes": len(raw), "base_bytes": base_bytes, "tail_bytes": None,
+            "dirty": dirty, "marker": False, "symlink_agents": False,
+            "owner_question_offset": oq_off, "owner_question_within_16k": oq_ok,
+            **extra,
+        }
+    tail_lines = [ln for ln in lines[marker_idx + 1:] if ln != ""]
+    if not tail_lines:
+        return {
+            "name": name, "path": repo_dir, "real_path": real, "symlink": is_sym,
+            "version": version, "current_version": current_ver, "version_match": ver_match,
+            "status": "tailless", "reason": "AGENTS-BASE-END marker has empty repo tail — inspect manually",
+            "agents_bytes": len(raw), "base_bytes": base_bytes, "tail_bytes": 0,
+            "dirty": dirty, "marker": True, "symlink_agents": False,
+            "owner_question_offset": oq_off, "owner_question_within_16k": oq_ok,
+            **extra,
+        }
+    head = "\n".join(lines[:marker_idx]).rstrip("\n")
+    tail = "\n".join(lines[marker_idx + 1:])
+    tail_bytes = len(tail.encode("utf-8"))
+    head_matches = (head == base_norm)
+    if head_matches:
+        if dirty:
+            st = "dirty-current"
+            reason = "base head matches template; AGENTS.md has uncommitted local changes"
+        elif ver_match:
+            st = "current"
+            reason = "version and base head bytes match template"
+        else:
+            st = "version-stale"
+            reason = f"base head matches template; pinned v{version} != v{current_ver}"
+    else:
+        if dirty:
+            st = "dirty-drifted"
+            reason = "base head differs from template AND AGENTS.md has uncommitted local changes"
+        else:
+            st = "drifted"
+            reason = "base head differs from template"
+    return {
+        "name": name, "path": repo_dir, "real_path": real, "symlink": is_sym,
+        "version": version, "current_version": current_ver, "version_match": ver_match,
+        "status": st, "reason": reason,
+        "agents_bytes": len(raw), "base_bytes": base_bytes, "tail_bytes": tail_bytes,
+        "dirty": dirty, "marker": True, "symlink_agents": False,
+        "owner_question_offset": oq_off, "owner_question_within_16k": oq_ok,
+        **extra,
+    }
+
+def _apply_refresh(row):
+    nonlocal_failed = 0
+    st = row["status"]
+    if st == "current":
+        row["action"] = "noop-current"
+    elif st == "drifted":
+        if dry_run:
+            row["action"] = "would-refresh"
+        elif not os.path.isfile(materializer):
+            row["action"] = "failed"
+            row["refresh_error"] = f"missing materializer: {materializer}"
+            nonlocal_failed = 1
+        else:
+            before_b = row["agents_bytes"]
+            mp = subprocess.run(
+                ["bash", materializer, "--merge", row["path"]],
+                capture_output=True, text=True, timeout=30,
+            )
+            if mp.returncode != 0:
+                err = (mp.stderr or mp.stdout or "").strip().splitlines()
+                row["action"] = "failed"
+                row["refresh_error"] = err[0] if err else f"exit {mp.returncode}"
+                nonlocal_failed = 1
+            else:
+                after = inspect_one(row["path"], parent_repo=row.get("parent_repo"), is_worktree=bool(row.get("is_worktree")))
+                row["before_bytes"] = before_b
+                row["after_bytes"] = after["agents_bytes"]
+                row["agents_bytes"] = after["agents_bytes"]
+                row["tail_bytes"] = after["tail_bytes"]
+                row["status"] = after["status"]
+                row["reason"] = after["reason"]
+                row["dirty"] = after["dirty"]
+                row["owner_question_offset"] = after["owner_question_offset"]
+                row["owner_question_within_16k"] = after["owner_question_within_16k"]
+                if after["status"] in ("current", "dirty-current", "version-stale"):
+                    row["action"] = "refreshed"
+                else:
+                    row["action"] = "failed"
+                    row["refresh_error"] = f"post-merge status was {after['status']}"
+                    nonlocal_failed = 1
+    elif st == "dirty-current":
+        row["action"] = "noop-dirty-current"
+    elif st == "version-stale":
+        row["action"] = "noop-version-stale"
+    else:
+        row["action"] = f"skipped-{st}"
+    return nonlocal_failed
+
+def _summarize_worktrees(wt_rows):
+    counts = {
+        "total": len(wt_rows),
+        "current": 0, "drifted": 0, "dirty_current": 0, "dirty_drifted": 0,
+        "unmigrated": 0, "dirty_unmigrated": 0, "tailless": 0, "missing": 0,
+        "version_stale": 0, "unmeasured": 0,
+        "owner_question_within_16k": 0, "missing_owner_question_16k": 0,
+    }
+    for r in wt_rows:
+        key = r["status"].replace("-", "_")
+        if key in counts:
+            counts[key] += 1
+        if r.get("owner_question_within_16k"):
+            counts["owner_question_within_16k"] += 1
+        else:
+            counts["missing_owner_question_16k"] += 1
+    return counts
+
+repos = [ln for ln in repos_nl.splitlines() if ln.strip()]
+rows = [inspect_one(d) for d in repos]
+wt_rows = []
+for r in rows:
+    if mode == "list" or include_wt:
+        wt_paths = _discover_worktrees(r["path"], r["real_path"])
+        repo_wts = [inspect_one(wp, parent_repo=r["name"], is_worktree=True) for wp in wt_paths]
+        r["worktree_summary"] = _summarize_worktrees(repo_wts)
+        if include_wt:
+            wt_rows.extend(repo_wts)
+failed = 0
+
+if mode == "refresh-agents":
+    for row in rows:
+        failed += _apply_refresh(row)
+    if include_wt:
+        for wt_row in wt_rows:
+            failed += _apply_refresh(wt_row)
+
+if json_out:
+    out = {
+        "repos_root": repos_root,
+        "agent_infra_path": infra_path,
+        "version": current_ver,
+        "base_bytes": base_bytes,
+        "mode": mode,
+        "dry_run": dry_run,
+        "include_worktrees": include_wt,
+        "failed": failed,
+        "repos": rows,
+    }
+    if mode == "list" or include_wt:
+        all_wt_summary = _summarize_worktrees(wt_rows) if include_wt else {
+            k: sum(r.get("worktree_summary", {}).get(k, 0) for r in rows)
+            for k in (
+                "total", "current", "drifted", "dirty_current", "dirty_drifted",
+                "unmigrated", "dirty_unmigrated", "tailless", "missing",
+                "version_stale", "unmeasured",
+                "owner_question_within_16k", "missing_owner_question_16k",
+            )
+        }
+        out["worktree_summary"] = all_wt_summary
+    if include_wt:
+        out["worktrees"] = wt_rows
+    print(json.dumps(out, indent=2, sort_keys=True))
+    sys.exit(1 if failed else 0)
+
+def fmt_status(row):
+    st = row["status"]
+    b = f"{row['agents_bytes']}B" if row["agents_bytes"] is not None else "?"
+    t = f", tail {row['tail_bytes']}B" if row["tail_bytes"] is not None else ""
+    oq = "" if row.get("owner_question_within_16k") else ", owner_question>16KiB/absent"
+    if st == "current":
+        return f"✓ current ({b}{t}{oq})"
+    if st == "drifted":
+        return f"⚠️  drifted — base head differs (pinned v{row['version']}, {b}{t}{oq})"
+    if st == "dirty-current":
+        return f"~ dirty-current — base head matches, AGENTS.md unstaged/dirty ({b}{t}{oq})"
+    if st == "dirty-drifted":
+        return f"⚠️  dirty-drifted — base head differs AND AGENTS.md dirty; NOT overwritten ({b}{t}{oq})"
+    if st == "dirty-unmigrated":
+        return f"⚠️  dirty-unmigrated — no marker & dirty ({b}{oq})"
+    if st == "unmigrated":
+        return f"⚠️  unmigrated — no AGENTS-BASE-END marker ({b}{oq})"
+    if st == "missing":
+        return "⚠️  missing — AGENTS.md absent"
+    if st == "tailless":
+        return f"⚠️  tailless — AGENTS-BASE-END marker has empty repo tail; NOT overwritten ({b}{oq})"
+    if st == "version-stale":
+        return f"⚠️  pinned v{row['version']} → needs sync (base head current, {b}{t}{oq})"
+    return f"? unmeasured — {row['reason']}"
+
+if mode == "list":
+    print(f"Linked repos under {repos_root} (agent-infra v{current_ver}, base {base_bytes}B):")
+    if not rows:
+        print("   (none)")
+    for row in rows:
+        sym = " [symlink]" if row["symlink"] else ""
+        ws = row.get("worktree_summary") or {}
+        wt_note = ""
+        if ws.get("total", 0) > 0:
+            wt_note = f" | worktrees: {ws['total']} total, {ws['missing_owner_question_16k']} missing owner_question<16KiB"
+        print(f"   {row['name'] + sym:<24s} {fmt_status(row)}{wt_note}")
+    if include_wt and wt_rows:
+        print(f"\nLinked worktrees ({len(wt_rows)}):")
+        for wr in wt_rows:
+            print(f"   {wr['parent_repo']}/{wr['name']:<32s} {fmt_status(wr)}")
+else:
+    verb = "Dry-run refresh" if dry_run else "Refreshed"
+    print(f"{verb} consumer AGENTS.md base heads under {repos_root} (base {base_bytes}B):")
+    if not rows:
+        print("   (none)")
+    for row in rows:
+        act = row.get("action") or row["status"]
+        detail = row.get("refresh_error") or fmt_status(row)
+        print(f"   {row['name']:<24s} [{act}] {detail}")
+    if include_wt and wt_rows:
+        print(f"\nWorktrees ({len(wt_rows)}):")
+        for wr in wt_rows:
+            act = wr.get("action") or wr["status"]
+            detail = wr.get("refresh_error") or fmt_status(wr)
+            print(f"   {wr['parent_repo']}/{wr['name']:<32s} [{act}] {detail}")
+    if failed:
+        print(f"\n⚠️  {failed} repo(s)/worktree(s) failed — see output above.", file=sys.stderr)
+        sys.exit(1)
+PY
 }
 
 # Run agent-infra update inside one repo; report failure without aborting the run.
@@ -75,22 +550,34 @@ sync_one() {
 }
 
 list_linked() {
-  local dir version current found=0 status
+  local json_out=0 include_wt=0
+  shift || true
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --json)      json_out=1 ;;
+      --worktrees) include_wt=1 ;;
+      *) die "--list takes only --worktrees / --json (got: $1)" ;;
+    esac
+    shift
+  done
   [ -d "$REPOS_ROOT" ] || die "REPOS_ROOT not found: $REPOS_ROOT"
-  current="$(node -e "console.log(require('$AGENT_INFRA_PATH/manifest.json').version)")"
-  echo "Linked repos under $REPOS_ROOT (agent-infra v$current):"
-  while IFS= read -r dir; do
-    [ -n "$dir" ] || continue
-    found=1
-    version="$(cat "$dir/.agent-infra-version" | tr -d '[:space:]')"
-    if [ "$version" = "$current" ]; then
-      status="✓ current"
-    else
-      status="⚠️  pinned $version → needs sync"
-    fi
-    printf '   %-22s %s\n' "$(basename "$dir")" "$status"
-  done < <(discover_linked)
-  [ "$found" = "1" ] || echo "   (none)"
+  _sync_agents_py list 0 "$json_out" "$include_wt"
+}
+
+refresh_agents() {
+  local dry_run=0 json_out=0 include_wt=0
+  shift || true
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --dry-run)   dry_run=1 ;;
+      --json)      json_out=1 ;;
+      --worktrees) include_wt=1 ;;
+      *) die "--refresh-agents takes only --worktrees / --dry-run / --json (got: $1)" ;;
+    esac
+    shift
+  done
+  [ -d "$REPOS_ROOT" ] || die "REPOS_ROOT not found: $REPOS_ROOT"
+  _sync_agents_py refresh-agents "$dry_run" "$json_out" "$include_wt"
 }
 
 # --help anywhere in the args wins (never run a sync by accident)
@@ -99,8 +586,9 @@ for arg in "$@"; do
 done
 
 case "${1:-}" in
-  --help|-h) usage ;;
-  --list)    list_linked ;;
+  --help|-h)        usage ;;
+  --list)           list_linked "$@" ;;
+  --refresh-agents) refresh_agents "$@" ;;
   --all)
     [ $# -eq 1 ] || die "--all takes no additional arguments (got: $*)"
     [ -d "$REPOS_ROOT" ] || die "REPOS_ROOT not found: $REPOS_ROOT"
