@@ -1805,12 +1805,6 @@ class OwnerQuestionWatcher:
         # visibility in transcript order, including the already read prefix.
         prefix = known[0] if legacy and known else 0
         visible.update(known_digests.intersection(map(post_digest, messages[prefix:start])))
-        if truncated and any(messages[i]["role"] == "user" for i in batch):
-            unseen = {e.get("message_digest") for e in entries.values()
-                      if isinstance(e, dict) and e.get("status") == "active"
-                      and e.get("submitted") and e.get("message_digest")} - visible
-            if unseen.difference(map(post_digest, messages[start:])):
-                return gap()
         # A failed clarification must not turn into an answer on retry.
         retry_routes = dict(prior_routes)
         end = start
@@ -1871,6 +1865,13 @@ class OwnerQuestionWatcher:
 
             rid = str(target.get("receipt_id") or "")
             if target.get("submitted") and target.get("message_digest") not in visible:
+                if truncated:
+                    # A repost later in this slice cannot establish whether
+                    # the original was visible before this particular reply.
+                    retry_routes[anchors[i]] = route
+                    retryable.append({"key": key, "reason": "inbox history gap"
+                                      if limit == PROCESSED_CURSOR_CAP else "inbox recovery scheduled"})
+                    break
                 new_processed.append(key)
                 ignored.append({"key": key, "reason": "before-submitted-post"})
                 continue

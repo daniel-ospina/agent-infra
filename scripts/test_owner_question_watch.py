@@ -1742,19 +1742,24 @@ def test_5066_legacy_unmarked_retry_is_not_an_ack(rolling_inbox, trailing):
     assert b.cursor() == state["inbox_cursor"]
 
 
-def test_5066_visible_post_before_the_successful_repost(rolling_inbox):
+@pytest.mark.parametrize("following", [0, 6, 48])
+def test_5066_visible_post_before_the_successful_repost(rolling_inbox, following):
     b = rolling_inbox
     state = watch.load_state(b.path)
     entry = state["entries"].pop("oq-test")
     watch.save_state(b.path, state)
+    b.append(following, role="system")
     b.tick()  # Original post reached the transcript before its sender timed out.
     b.append(role="user")
     b.rows.append(dict(b.rows[0], runId="repost"))
     state = watch.load_state(b.path)
     state["entries"]["oq-test"] = entry
     watch.save_state(b.path, state)
+    first = b.tick()
+    if following:
+        assert not first["ok"] and not b.attempts
     assert b.tick()["ok"] and b.tick()["ok"]
-    assert b.attempts == [("oq-test", "synthetic-1")]
+    assert b.attempts == [("oq-test", f"synthetic-{following + 1}")]
 
 
 def test_5015_flock_busy_skips_cleanly_mac_only_and_health(tmp_path, monkeypatch):
