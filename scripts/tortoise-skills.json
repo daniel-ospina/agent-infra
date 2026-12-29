@@ -1,19 +1,20 @@
 {
   "schemaVersion": 1,
   "upstreamRepo": "https://github.com/daniel-ospina/tortoise-skills-and-integrations.git",
-  "commit": "e3bbb7b7399bf4b654bbd3fe23ba73f50bdcd0ab",
+  "commit": "6dd4ef0364fdd098cd48f124e89d32207851175f",
   "license": {
     "path": "LICENSE",
     "sha256": "4cdfda7c00fe80c5a885258300419ccc1a13b60e1783442ba955eba599b23e62"
   },
   "skills": {
     "tortoise-decide": {
-      "mode": "held",
+      "mode": "managed",
       "upstreamPath": "skills/tortoise-decide/SKILL.md",
       "localPath": "skills/tortoise-decide/SKILL.md",
-      "upstreamSha256": "00788381cf9f588478b6646c7760bb841c0f5a05980cbaad2962f31cd3f755fb",
-      "localSha256": "bc8b3e41baf8255f6b3b71e47e6cc03641453d3c1cefed68d0ccb7622aa5b843",
-      "holdReason": "#5033: living-analysis guidance pending upstream parity"
+      "upstreamSha256": "5dd442e88fce1ba4c31ea9a57604ef12451720a51720dd8eb4387ec6dd6d0d88",
+      "renderedSha256": "bc8b3e41baf8255f6b3b71e47e6cc03641453d3c1cefed68d0ccb7622aa5b843",
+      "previousRenderedSha256": "a64c107e14956939c624679166f8d7f9ab470fae743e455ade83d8c4407abca3",
+      "allowedTools": "read write bash grep"
     },
     "how-to-use-tortoise": {
       "mode": "managed",
