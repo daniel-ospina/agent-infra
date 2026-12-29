@@ -72,6 +72,10 @@ export MEM_MIN_AVAIL_MB=1
 # grade the recorder, and points it at `$TMP` — so the default here is "no writes anywhere", and
 # turning it back on is a deliberate act in one block.
 export BRIEF_GATE_NO_TELEMETRY=1
+# ⛔ Isolate from the host box's keys.env / pi-keys.env (#3672/#5051) so a box configured with
+# PI_LANE_PROVIDER=codex does not bypass the stub `pi` in §D's run_agent / nonblocking-dispatch arms.
+export ENV_FILE=/dev/null
+unset PI_LANE_PROVIDER PI_LANE_MODEL CELL_HOME
 ROOT="$(cd "$HERE/../.." && pwd)"
 GATE="$HERE/brief-gate.sh"
 PASS=0; FAIL=0

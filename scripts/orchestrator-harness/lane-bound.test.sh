@@ -31,6 +31,9 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # escape, declared where it applies — not a silent bypass: unsetting it here turns the gate back on and
 # these arms go red, which is the assertion that the line is load-bearing rather than decorative.
 export LANE_PREFLIGHT=0
+# Isolate from the host box's keys.env / pi-keys.env (same #3672/#5051 seam as spawn-gate.test.sh).
+export ENV_FILE=/dev/null
+unset PI_LANE_PROVIDER PI_LANE_MODEL CELL_HOME
 BOUND="$HERE/lane-bound.sh"
 GATE="$HERE/spawn-gate.sh"
 PASS=0; FAIL=0

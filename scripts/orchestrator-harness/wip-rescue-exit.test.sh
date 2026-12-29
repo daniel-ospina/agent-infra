@@ -65,6 +65,9 @@ PASS=0; FAIL=0
 # pi-equipped box the suite stayed green with the line deleted — measured, 71/0 — while a runner
 # would still cascade).
 export LANE_PREFLIGHT=0
+# Isolate from the host box's keys.env / pi-keys.env (same #3672/#5051 seam as spawn-gate.test.sh).
+export ENV_FILE=/dev/null
+unset PI_LANE_PROVIDER PI_LANE_MODEL CELL_HOME
 
 # ⛔ THE AMBIENT `WIP_PATH` IS CLEARED FOR THE SAME REASON `LANE_PREFLIGHT` IS — AND IT IS THE SAME
 # DECLARED-SEAM SHAPE, NOT A HIDDEN `unset` (measured 2026-11-07, running this suite FROM A FIXER LANE,
