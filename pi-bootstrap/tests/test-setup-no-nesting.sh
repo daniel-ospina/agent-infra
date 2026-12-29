@@ -978,17 +978,19 @@ script:lane-status.py script:lane-watchdog.py script:lane_registry.py script:mer
 script:objective.py script:orchestrator-harness/gate-policy.sh script:orchestrator-heartbeat.sh
 script:pi-cache-reap.sh script:pi-reap-worktrees-launchd.py script:pi-reap-worktrees.sh
 script:pr-doctor-trigger.py script:pr-doctor.py script:pr-repair-loop.sh script:publish-live-workspaces.py
-script:question_triage.py script:reap-lane-venvs.sh script:reap-runner-orphans.py script:record-review.sh script:registry-sync.sh
-script:repo-slug.sh script:repo-target.sh script:runner_autoscale.py script:safe-send.sh
-script:session-postmortem.sh script:tortoise_graph_client.py script:turn-classify.py script:turn-end.py
-script:undelivered-answers.py script:venv-real-cost.py script:watch-truncation.sh script:wip-sweep.sh
+script:question_triage.py script:reap-lane-venvs.sh script:reap-runner-orphans.py script:record-review.sh
+script:registry-sync.sh script:repo-slug.sh script:repo-target.sh script:runner_autoscale.py
+script:safe-send.sh script:session-postmortem.sh script:tortoise_graph_client.py script:turn-classify.py
+script:turn-end.py script:undelivered-answers.py script:venv-real-cost.py script:watch-truncation.sh
+script:wip-sweep.sh
 lib:beat-pair.sh lib:bounded.sh lib:box.sh lib:cell-dns-diag.sh lib:cell-home.sh lib:cmux-dispatch-path.sh
 lib:cmux-nudge-send.sh lib:cmux_payload.py lib:code-identity.py lib:diff-normalize.py lib:live-paths.sh
 lib:pid-identity.sh lib:systemd-unit-parse.sh lib:transcript-patterns.sh
 state:lane-confirm.py state:lane-triage.py state:lane-verdict.py
 foreign:nonblocking-dispatch.sh foreign:orch-loop.sh
-other:landing/batch-land.py other:orchestrator-harness/brief-gate.sh other:orchestrator-harness/capacity.sh
-other:orchestrator-harness/cloud-cell-doctor.sh other:orchestrator-harness/repo-slug.sh
+other:fleet/owner_question_workspace.py other:landing/batch-land.py other:orchestrator-harness/brief-gate.sh
+other:orchestrator-harness/capacity.sh other:orchestrator-harness/cloud-cell-doctor.sh
+other:orchestrator-harness/repo-slug.sh
 "
 
 # RE-CUT 2026-12-24 (#4962, computed by `--cut` from the CODE): ONE pin line added,
@@ -1337,6 +1339,28 @@ _producer_kind() { # <relative-path-or-name> [default-kind]
     *.py|*.sh)   printf '%s:%s\n' "${2:-script}" "$1" ;;
   esac
 }
+# Fleet HERE is scripts/fleet/. In a sibling-then-parent candidate list,
+# the parent is the flat farm route (the hooks also accept legacy siblings).
+_farm_join_source() {
+  case "$1" in
+    */tools/fleet/*.py)
+      awk '
+        function emit(line, nextline, parent) {
+          parent = line
+          if (line ~ /^[[:space:]]*os\.path\.join\(HERE, "[^"]+"\),$/) {
+            sub(/HERE,/, "os.path.dirname(HERE),", parent)
+            if (parent == nextline) { print line; return }
+          }
+          gsub(/os\.path\.join\(HERE,/, "os.path.join(SCRIPTS, \"fleet\",", line)
+          print line
+        }
+        NR > 1 { emit(prev, $0) }
+        { prev = $0 }
+        END { emit(prev, "") }
+      ' "$1" ;;
+    *) cat "$1" ;;
+  esac
+}
 _producer_scan() { # <file> -> "<kind>:<name>" lines
   local f="$1" rel line
   # F1 + F2 — a path anchored at the consumer's OWN directory: $SCRIPTS / $SCRIPT_DIR / `... && pwd)` /
@@ -1373,7 +1397,8 @@ _producer_scan() { # <file> -> "<kind>:<name>" lines
   # ...and a join may take SEVERAL quoted segments, so EVERY segment is captured and re-joined with `/`
   # (`os.path.join(SCRIPTS, "lib", "x.sh")` -> `lib/x.sh`). A single-segment regex silently missed the
   # sub-path form, which then read as `other:`-shaped garbage or as nothing at all.
-  { grep -ohE 'os\.path\.join\((SCRIPTS|SCRIPT_DIR|HERE)(, *"[A-Za-z0-9_./-]*")+' "$f" 2>/dev/null || true; } \
+  _farm_join_source "$f" \
+    | { grep -oE 'os\.path\.join\((SCRIPTS|SCRIPT_DIR|HERE)(, *"[A-Za-z0-9_./-]*")+' || true; } \
     | sed -E 's|^os\.path\.join\([A-Z_]+,? *||; s|" *, *"|/|g; s|^"||; s|"$||' \
     | while IFS= read -r line; do _producer_kind "$line" script; done
   { grep -ohE 'os\.path\.join\((STATE|STATE_DIR)(, *"[A-Za-z0-9_./-]*")+' "$f" 2>/dev/null || true; } \
@@ -1884,7 +1909,14 @@ printf '#!/bin/bash\nZ=$(/usr/bin/python3 "$SCRIPTS/hop2.py")\n' > "$PROBE_CLOSU
 printf '#!/bin/bash\nW=$(/usr/bin/python3 "$HOME/.pi/agent/state/lane-x.py")\nX=$(/usr/bin/python3 "$SCRIPTS/fleet/other-tool.py")\n' > "$PROBE_CLOSURE/scripts/hop2.py"
 printf '#!/bin/bash\nD=$(/usr/bin/python3 "$SCRIPTS/hop-deep.py")\n' > "$PROBE_CLOSURE/tools/fleet/other-tool.py"
 # A farm ROOT read from its OWN source dir, not from `scripts/` — proves `farm_source_dir` is applied.
-printf '#!/bin/bash\nF=$(/usr/bin/python3 "$SCRIPTS/hop-fleet.py")\n' > "$PROBE_CLOSURE/tools/fleet/tool-fleet.py"
+cat > "$PROBE_CLOSURE/tools/fleet/tool-fleet.py" <<'PYFLEET'
+driver = os.path.join(SCRIPTS, "hop-fleet.py")
+helper = os.path.join(HERE, "sibling.py")
+candidates = [
+    os.path.join(HERE, "shared.py"),
+    os.path.join(os.path.dirname(HERE), "shared.py"),
+]
+PYFLEET
 # A lib ROOT: `farm_source_dir lib_srcs` must read it from `scripts/lib/`, not `scripts/`. Its own exec
 # site is the proof — with the arm wrong the root is never found, `hop4.py` silently leaves the
 # population, and the set comparison stays green because it compares two sets that agree.
@@ -1907,7 +1939,7 @@ printf '#!/bin/bash\nS2=$(/usr/bin/python3 "$SCRIPTS/hop3.py")\n' > "$PROBE_CLOS
 # ENTRYPOINTS, so they ARE reported (every one of them — a second entrypoint that went unreported would
 # be exactly the hand-list gap this gate exists to close).
 closure_want="$(printf '%s\n' \
-  lib:entry3.sh lib:shared.sh other:fleet/other-tool.py script:entry.sh script:entry2.sh \
+  lib:entry3.sh lib:shared.sh other:fleet/other-tool.py other:fleet/sibling.py script:shared.py script:entry.sh script:entry2.sh \
   script:entry3.sh script:hop-deep.py \
   script:hop-fleet.py script:hop-mcp.py script:hop1.py script:hop2.py script:hop3.py script:hop4.py \
   script:hop5.py state:lane-x.py | sort)"
@@ -2659,6 +2691,16 @@ check_fleet_tools_farmed() {
       echo "ok: $label farmed $base == repo copy (#3259)"
     else
       fail "$label: farmed $base differs from (or is missing vs) tools/fleet/$base"
+    fi
+  done
+  # Both hooks load their workspace helper before argument parsing. Isolate
+  # startup from the checkout, user site and any configured override paths.
+  local hook
+  for hook in codex_owner_question_hook.py antigravity_owner_question_hook.py; do
+    if (cd "$TMP" && env -i HOME="$HOME_DIR" PATH="$PATH" python3 -IB "$DEST/scripts/fleet/$hook" --help >/dev/null); then
+      echo "ok: $label farmed $hook imports its workspace helper"
+    else
+      fail "$label: farmed $hook failed to start from scripts/fleet/"
     fi
   done
   # The farmed driver must actually start from the farmed layout: it imports its
