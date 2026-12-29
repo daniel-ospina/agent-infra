@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/prd-daniel-ospina-tortoise-17728.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/16819-ci-cancel-guard-sweep"
+    },
+    {
+      "kind": "sha",
+      "value": "fb46b3037630db6b02e0ff7dc4af92d447fb9753"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/prd-17728"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 3265,
+  "ended_at": 1798579063,
+  "exit_code": 0,
+  "heartbeat_at": 1798579063,
+  "host": "pi-cell-5",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "pi-cell-5.kprfix-prd-daniel-ospina-tortoise-17728-1798575798-p3883881-aa2a0c99",
+  "lease_until": 1798615663,
+  "pid": 3883881,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1798575798,
+  "state": "DONE",
+  "tag": "prd-daniel-ospina-tortoise-17728",
+  "worktree": "/home/cmux/tortoise/.worktrees/prd-17728"
+}
