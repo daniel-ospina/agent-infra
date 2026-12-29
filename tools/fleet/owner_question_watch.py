@@ -1724,23 +1724,19 @@ class OwnerQuestionWatcher:
             legacy_counts = Counter(identities)
             if any(legacy_counts[k] != 1 for k in set(processed).union(prior_routes)):
                 return gap()
-            # A short legacy baseline started at the beginning of the thread.
-            # Streaming text can recur later, so set membership alone is not
-            # proof that the original prefix survived.
+            # The old cursor did not record roles. A stale assistant key
+            # could match a later user reply. Require the entire ordered
+            # ledger, allowing holes only for explicitly pending retries.
             short = len(processed) + len(prior_routes) < INBOX_MESSAGES_LIMIT
             known = [i for i, k in enumerate(keys) if k in processed]
             start = known[-1] + 1 if known else 0
-            if "last_checked_at" not in cursor:
-                first_baseline = 0 if short else start - len(processed)
-                if keys[first_baseline:start] != processed:
-                    return gap()
+            first = 0 if short or not known else known[0]
+            if [k for k in keys[first:start] if k not in prior_routes] != processed:
+                return gap()
             if truncated and (not start or not identities[start - 1].startswith("id:")):
                 return gap()
             if ("last_checked_at" in cursor and "retry_routes" not in cursor
                     and any(m["role"] == "user" for m in messages[start:])):
-                return gap()
-            first = 0 if short or not known else known[0]
-            if any(k not in processed and k not in prior_routes for k in keys[first:start]):
                 return gap()
         else:
             overlap = cursor.get("overlap")

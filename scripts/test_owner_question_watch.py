@@ -1846,6 +1846,25 @@ def test_5066_legacy_baseline_cannot_be_reordered_on_widening(rolling_inbox):
     assert not b.tick()["ok"] and b.cursor() == before and not b.attempts
 
 
+@pytest.mark.parametrize("size", [49, 50, 51])
+def test_5066_checked_legacy_prefix_cannot_rotate_into_a_user_reply(rolling_inbox, size):
+    b = rolling_inbox
+    b.rows.insert(0, dict(role="assistant", runId=None, text="Yes"))
+    b.append(size - 2, role="system")
+    b.tick()
+    state = watch.load_state(b.path)
+    before = {k: state["inbox_cursor"][k] for k in
+              ("thread_id", "initialized_at", "visible_posts")}
+    before.update(last_checked_at="legacy", retry_routes={},
+                  processed_keys=[watch._inbox_message_key(m, {}) for m in b.rows])
+    state["inbox_cursor"] = before
+    watch.save_state(b.path, state)
+    b.rows[0]["text"] += ", understood."
+    b.rows.extend(dict(role="user", runId=None, text=t) for t in ("Yes", "No"))
+    for _ in range(2):
+        assert not b.tick()["ok"] and b.cursor() == before and not b.attempts
+
+
 def test_5015_flock_busy_skips_cleanly_mac_only_and_health(tmp_path, monkeypatch):
     remote = _bare_remote(tmp_path)
     state_file = tmp_path / "lock-watch.json"
