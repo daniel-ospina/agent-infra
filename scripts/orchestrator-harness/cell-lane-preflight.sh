@@ -441,7 +441,10 @@ if [ "$PROVIDER_SET" = "0" ] && [ -z "${PI_LANE_PROVIDER:-}" ]; then
     case "$_pf_pv" in
       ''|*[[:space:]]*) : ;;
       *)
-        if [ -n "$_pf_fp" ] && [ "$_pf_pv" != "$_pf_fp" ] && [ -z "$_pf_mv" ]; then
+        # Compare against the EFFECTIVE provider so far: with no recorded provider the
+        # earlier file's model belongs to the implicit deepseek default, so a later file
+        # naming a different provider must not inherit it (cross-file half-pin).
+        if [ "$_pf_pv" != "${_pf_fp:-deepseek}" ] && [ -z "$_pf_mv" ]; then
           _pf_fm=""
         fi
         _pf_fp="$_pf_pv"

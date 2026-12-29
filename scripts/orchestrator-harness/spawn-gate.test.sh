@@ -7064,6 +7064,27 @@ _r12e_out="$(cd "$_r12/repo" && env -u PI_LANE_PROVIDER -u PI_LANE_MODEL -u DEEP
 [ "$_r12e_out" = "rc=0 PKEY=<unset>" ] && grep -qF 'KEY=sk-r12-canary' "$_r12/e.pi"
 ck "R12e child pi receives DEEPSEEK_API_KEY from ENV_FILE without leaking to parent" $?
 
+# R12f: a model in one file whose provider is only the implicit default must NOT survive a
+# later file naming a different provider (cross-file half-pin: keys.env model + pi-keys.env provider)
+_r12f_home="$_r12/home-halfpin"; mkdir -p "$_r12f_home"
+cat > "$_r12f_home/keys.env" <<'KH12'
+export PI_LANE_MODEL=deepseek-flash
+KH12
+cat > "$_r12f_home/pi-keys.env" <<'PH12'
+export PI_LANE_PROVIDER=codex
+PH12
+_r12f_log="$_r12/O/logs/r12f.log"; : > "$_r12f_log"
+_r12f_out="$(cd "$_r12/repo" && env -u ENV_FILE -u PI_LANE_PROVIDER -u PI_LANE_MODEL -u CELL_HOME \
+  HOME="$_r12f_home" CODEX_BIN="$_r12/bin/codex" R12_ARGV="$_r12/f.argv" \
+  O="$_r12/O" KIND=reviewer LANE_PREFLIGHT=0 LANE_REGISTRY=0 MAX_LOAD=999999 MEM_MIN_AVAIL_MB=1 \
+  DISK_MIN_FREE_MB=1 DISK_LANE_TREE_MB=0 DISK_LANE_SELF_MB=0 DISK_LANE_RESERVE_MB=0 \
+  bash -c '. "$1"; load1() { printf 0; }; run_agent 30 "$2" "$3" "r12f"; printf "rc=%s" "$?"' \
+  _ "$GATE" "$_r12f_log" "$_r44_rev" 2>/dev/null)"
+# a codex provider must never be pinned to the deepseek model from the other file
+[ "$_r12f_out" = "rc=0" ] && grep -qF 'provider=codex model=gpt-6.2-sol' "$_r12f_log" && \
+  ! grep -qF 'provider=codex model=deepseek-flash' "$_r12f_log"
+ck "R12f cross-file half-pin: a provider-less file's model does not pin a later provider" $?
+
 echo
 echo "================ RESULT: $PASS passed, $FAIL failed ================"
 [ "$FAIL" -eq 0 ]
