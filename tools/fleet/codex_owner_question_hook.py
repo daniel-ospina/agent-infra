@@ -256,7 +256,7 @@ def _local_receipt_store(qt: Any) -> Any:
     return qt.ReceiptStore(root=root, remote="")
 
 
-def _pending_native_receipts_for_thread(store: Any, thread_id: str) -> List[Dict[str, Any]]:
+def _pending_native_receipts_for_thread(store: Any, qt: Any, thread_id: str) -> List[Dict[str, Any]]:
     if not thread_id or store is None:
         return []
     out: List[Dict[str, Any]] = []
@@ -267,7 +267,7 @@ def _pending_native_receipts_for_thread(store: Any, thread_id: str) -> List[Dict
     for rec in recs:
         if not isinstance(rec, dict):
             continue
-        if str(rec.get("state") or "OPEN").upper() != "OPEN":
+        if not qt._is_submitted_human_gate_receipt(rec):
             continue
         rec_tid = str(rec.get("t3_thread_id") or rec.get("origin_thread_id") or "").strip()
         surf = rec.get("t3_surface") if isinstance(rec.get("t3_surface"), dict) else {}
@@ -582,7 +582,7 @@ def handle_prompt(data: Dict[str, Any]) -> Dict[str, Any]:
         qt = load_question_triage()
         if qt is not None:
             lstore = _local_receipt_store(qt)
-            pending = _pending_native_receipts_for_thread(lstore, tid)
+            pending = _pending_native_receipts_for_thread(lstore, qt, tid)
             if pending:
                 rids = ", ".join(str(r.get("receipt_id") or "") for r in pending[:3])
                 lines.append(
