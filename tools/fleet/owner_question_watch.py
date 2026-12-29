@@ -65,6 +65,7 @@ import stat
 import subprocess
 import sys
 import time
+from collections import Counter
 from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -76,6 +77,7 @@ DEFAULT_RECEIPT_REL = os.path.join(".pi", "agent", "state", "owner-questions")
 DEFAULT_MAX_LOG_BYTES = 512 * 1024
 DEFAULT_HEALTH_MAX_AGE_S = 300.0
 INBOX_MESSAGES_LIMIT = 50
+INBOX_STEADY_LIMIT = 8
 PROCESSED_CURSOR_CAP = 500
 _LOCK_WAIT_SLICE_S = 0.05
 
@@ -1595,29 +1597,49 @@ class OwnerQuestionWatcher:
         mac_tid = str(getattr(self.notifier, "mac_thread_id", "") or "").strip()
         if not mac_tid:
             return {"ok": True, "checked": 0, "routed": [], "skipped": "no-inbox-thread"}
-        t3_bin = getattr(self.notifier, "t3_bin", None)
-        if not t3_bin:
-            return {"ok": False, "checked": 0, "routed": [], "error": "t3 CLI binary not found"}
-        rc, out, err = self.runner(
-            [t3_bin, "thread", "show", mac_tid, "--messages", str(INBOX_MESSAGES_LIMIT), "--json"],
-            timeout=getattr(self.notifier, "timeout", _T3_TIMEOUT_S),
-        )
-        if rc != 0:
-            return {"ok": False, "checked": 0, "routed": [],
-                    "error": "t3 thread show failed rc=%s: %s" % (rc, (err or out).strip()[:200])}
-        try:
-            show = json.loads(out)
-        except ValueError:
-            return {"ok": False, "checked": 0, "routed": [], "error": "t3 thread show returned non-JSON"}
-        if not isinstance(show, dict) or show.get("error"):
-            return {"ok": False, "checked": 0, "routed": [],
-                    "error": "t3 thread show error: %s" % (show.get("error") if isinstance(show, dict) else "invalid")}
-        messages = show.get("messages") if isinstance(show.get("messages"), list) else []
-
         try:
             state = load_state(self.state_file)
         except StateError as exc:
             return {"ok": False, "checked": 0, "routed": [], "error": str(exc)}
+
+        cursor = state.get("inbox_cursor")
+        initial = not isinstance(cursor, dict) or cursor.get("thread_id") != mac_tid
+        # A second CLI startup can starve the wider read. Reserve a full tick
+        # for recovery, even across a restart or a failed recovery attempt.
+        if initial:
+            limit = INBOX_MESSAGES_LIMIT
+        elif state.get("inbox_recovery") == mac_tid or "through" not in cursor:
+            limit = PROCESSED_CURSOR_CAP
+        else:
+            limit = INBOX_STEADY_LIMIT
+
+        def failure(reason):
+            return {"ok": False, "checked": 0, "routed": [], "error": reason}
+
+        t3_bin = getattr(self.notifier, "t3_bin", None)
+        if not t3_bin:
+            return failure("t3 CLI binary not found")
+        rc, out, _ = self.runner(
+            [t3_bin, "thread", "show", mac_tid, "--messages", str(limit), "--json"],
+            timeout=getattr(self.notifier, "timeout", _T3_TIMEOUT_S),
+        )
+        if rc != 0:
+            return failure("t3 thread show failed rc=%s" % rc)
+        try:
+            show = json.loads(out)
+        except ValueError:
+            return failure("t3 thread show returned non-JSON")
+        if not isinstance(show, dict) or show.get("error"):
+            return failure("t3 thread show returned an error")
+        if show.get("threadId", mac_tid) != mac_tid or (
+                "thread" in show and (not isinstance(show["thread"], dict)
+                                      or show["thread"].get("threadId") != mac_tid)):
+            return failure("t3 thread show returned an unexpected thread")
+        messages = show.get("messages")
+        if not isinstance(messages, list) or len(messages) > PROCESSED_CURSOR_CAP or any(
+                not isinstance(m, dict) or m.get("role") not in ("assistant", "system", "user")
+                or not isinstance(m.get("text"), str) for m in messages):
+            return failure("t3 thread show returned invalid messages")
 
         entries = state.get("entries") if isinstance(state.get("entries"), dict) else {}
         known_digests = {
@@ -1625,28 +1647,97 @@ class OwnerQuestionWatcher:
             for e in entries.values()
             if isinstance(e, dict) and e.get("message_digest")
         }
-        cursor = state.get("inbox_cursor")
         now = _now_iso()
         occ_counts: Dict[Tuple[str, str], int] = {}
-        keyed_msgs: List[Tuple[str, Dict[str, Any]]] = []
-        for msg in messages:
-            if not isinstance(msg, dict):
-                continue
-            key = _inbox_message_key(msg, occ_counts)
-            keyed_msgs.append((key, msg))
+        keyed_msgs = [(_inbox_message_key(m, occ_counts), m) for m in messages]
+        keys = [k for k, _ in keyed_msgs]
+        # Occurrence counters are local to a CLI slice. Never rely on one to
+        # distinguish repeated copies of the same message at a boundary.
+        identities = [_inbox_message_key(m, {}) for m in messages]
+        counts = Counter(identities)
+        anchors = [m["role"] + ":" + key for m, key in zip(messages, identities)]
 
-        if not isinstance(cursor, dict) or str(cursor.get("thread_id") or "") != mac_tid:
-            baseline = [k for k, _m in keyed_msgs]
+        def checkpoint(i):
+            # Streaming may replace assistant text between ticks. Match the
+            # exact record first and retain a fallback only for a unique run.
+            msg = messages[i]
+            run = msg.get("runId")
+            if (msg["role"] != "assistant" or not isinstance(run, str) or not run
+                    or sum(m["role"] == "assistant" and m.get("runId") == run
+                           for m in messages) != 1):
+                run = None
+            return {"through": anchors[i], "assistant_run": run}
+
+        def gap():
+            if state.get("inbox_recovery") != mac_tid:
+                state["inbox_recovery"] = mac_tid
+                save_state(self.state_file, state)
+            return failure("inbox history gap" if limit == PROCESSED_CURSOR_CAP
+                           else "inbox recovery scheduled")
+
+        def post_digest(m):
+            return hashlib.sha256((m["text"].strip() + "\n").encode()).hexdigest()
+
+        if initial:
             state["inbox_cursor"] = {
                 "thread_id": mac_tid,
                 "initialized_at": now,
-                "processed_keys": baseline[-PROCESSED_CURSOR_CAP:],
+                "processed_keys": keys,
+                **(checkpoint(-1) if anchors else {"through": None}),
+                "visible_posts": sorted(known_digests.intersection(map(post_digest, messages))),
             }
+            state.pop("inbox_recovery", None)
             save_state(self.state_file, state)
-            return {"ok": True, "initialized": True, "baselined": len(baseline),
-                    "checked": len(keyed_msgs), "routed": []}
+            return {"ok": True, "initialized": True, "baselined": len(keys),
+                    "checked": len(keys), "routed": []}
 
-        processed = set(str(k) for k in (cursor.get("processed_keys") or []))
+        processed = cursor.get("processed_keys")
+        prior_routes = cursor.get("retry_routes", {})
+        if (not isinstance(processed, list) or not all(isinstance(k, str) for k in processed)
+                or not isinstance(prior_routes, dict)):
+            return gap()
+        legacy = "through" not in cursor
+        if legacy:
+            # A pre-upgrade baseline did not persist post visibility. Require
+            # the complete baseline before reconstructing that evidence.
+            if "visible_posts" not in cursor and not set(processed).issubset(keys):
+                return gap()
+            through = processed[-1] if processed else None
+            markers = identities
+        else:
+            through = cursor["through"]
+            markers = anchors
+            run = cursor.get("assistant_run")
+            if (run and through not in markers and limit == PROCESSED_CURSOR_CAP
+                    and len(messages) < limit):
+                markers = [m.get("runId") if m["role"] == "assistant" else None
+                           for m in messages]
+                through = run
+
+        if through is None:
+            if processed or len(messages) >= limit:
+                return gap()
+            start = 0
+        elif markers.count(through) == 1:
+            start = markers.index(through) + 1
+        else:
+            return gap()
+        for key in prior_routes:
+            if (keys.count(key) != 1 or counts[identities[keys.index(key)]] != 1
+                    or messages[keys.index(key)]["role"] != "user"):
+                return gap()
+
+        # Only legacy state can contain successes recorded after a retry.
+        if legacy:
+            while start < len(keys) and keys[start] in processed:
+                start += 1
+            if any(k in processed for k in keys[start:]):
+                return gap()
+        pending = [i for i, key in enumerate(keys) if key in prior_routes or i >= start]
+        batch = pending[:INBOX_MESSAGES_LIMIT]
+        if any(counts[identities[i]] != 1 for i in batch
+               if messages[i]["role"] == "user" or i == batch[-1]):
+            return gap()
         routed: List[Dict[str, Any]] = []
         disambiguated: List[str] = []
         ignored: List[Dict[str, Any]] = []
@@ -1657,17 +1748,22 @@ class OwnerQuestionWatcher:
         # newly posted (or corrected) brief, even when it names that exact ID.
         # Use transcript order, including posts baselined on a previous tick.
         visible = set(cursor.get("visible_posts") or []) & known_digests
-        # Retry the original operation only. In particular a failed clarification
-        # cannot become an answer when a different set of questions is open.
-        prior_routes = cursor.get("retry_routes") or {}
-        retry_routes = {}
-        for key, msg in keyed_msgs:
-            text = str(msg.get("text") or "").strip()
-            digest = hashlib.sha256((text + "\n").encode("utf-8")).hexdigest()
+        if legacy:
+            visible.update(known_digests.intersection(
+                post_digest(m) for k, m in keyed_msgs[:start] if k in processed))
+        # A failed clarification must not turn into an answer on retry.
+        retry_routes = dict(prior_routes)
+        end = start
+        for i in batch:
+            if retryable:
+                break
+            key, msg = keyed_msgs[i]
+            end = max(end, i + 1)
+            retry_routes.pop(key, None)
+            text = msg["text"].strip()
+            digest = post_digest(msg)
             if digest in known_digests:
                 visible.add(digest)
-            if key in processed:
-                continue
             role = str(msg.get("role") or "").lower()
             if role != "user":
                 new_processed.append(key)
@@ -1738,16 +1834,23 @@ class OwnerQuestionWatcher:
         if not isinstance(final_cursor, dict) or str(final_cursor.get("thread_id") or "") != mac_tid:
             final_cursor = {"thread_id": mac_tid, "initialized_at": now, "processed_keys": []}
         self._record_processed_keys(final_cursor, list(cursor.get("processed_keys") or []) + new_processed)
-        for entry in final_state.get("entries", {}).values():
-            if isinstance(entry, dict):
-                entry.pop("pending_inbox_clear", None)
+        final_cursor.update(checkpoint(end - 1) if end else {"through": None})
+        catching_up = len(pending) > len(batch) or bool(retryable)
+        if catching_up:
+            final_state["inbox_recovery"] = mac_tid
+        else:
+            final_state.pop("inbox_recovery", None)
+            for entry in final_state.get("entries", {}).values():
+                if isinstance(entry, dict):
+                    entry.pop("pending_inbox_clear", None)
         final_cursor["retry_routes"] = retry_routes
         final_cursor["visible_posts"] = sorted(visible)
         final_cursor["last_checked_at"] = now
         final_state["inbox_cursor"] = final_cursor
         save_state(self.state_file, final_state)
         return {
-            "ok": not retryable,
+            "ok": not catching_up,
+            **({"error": "inbox recovery pending"} if catching_up and not retryable else {}),
             "checked": len(keyed_msgs),
             "routed": routed,
             "disambiguated": disambiguated,

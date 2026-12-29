@@ -1390,6 +1390,181 @@ def test_5015_multi_question_disambiguation_and_shared_inbox_guard(tmp_path):
     assert second.lookup("oq-second")["receipt"]["state"] == "OPEN"
 
 
+@pytest.fixture
+def rolling_inbox(tmp_path):
+    from types import SimpleNamespace
+    import hashlib
+
+    path = str(tmp_path / "state.json")
+    box = SimpleNamespace(rows=[], calls=[], attempts=[], fail=False, rc=0, path=path)
+    post = "synthetic watcher post"
+    digest = hashlib.sha256((post + "\n").encode()).hexdigest()
+    box.rows.append(dict(role="assistant", runId="baseline", text=post))
+    watch.save_state(path, {"entries": {"oq-test": dict(
+        receipt_id="oq-test", scope="foreign", status="active", managed_by=watch.MANAGED_BY,
+        submitted=True, message_digest=digest)}})
+
+    def read(argv, timeout):
+        limit = int(argv[-2])
+        box.calls.append((limit, timeout))
+        return box.rc, json.dumps({"messages": box.rows[-limit:]}), "private-marker"
+
+    def reply(rid, text):
+        box.attempts.append((rid, text))
+        return ({"status": "failed"}, 1) if box.fail else ({"status": "delivered"}, 0)
+
+    def tick():
+        watcher = watch.OwnerQuestionWatcher(
+            store=None, qt=None, state_file=path, host="test", env={}, runner=read,
+            notifier=SimpleNamespace(mac_thread_id="inbox", t3_bin="fake"))
+        watcher.reply = reply
+        return watcher.ingest_inbox_replies()
+
+    def append(count=1, role="assistant"):
+        for _ in range(count):
+            n = str(len(box.rows))
+            box.rows.append(dict(role=role, runId=n, text="synthetic-" + n))
+
+    box.tick, box.append = tick, append
+    box.cursor = lambda: watch.load_state(path)["inbox_cursor"]
+    return box
+
+
+@pytest.mark.parametrize("retry", [False, True])
+def test_5066_recover_after_timeout_and_restart(rolling_inbox, retry):
+    b = rolling_inbox
+    b.rows.insert(0, dict(role="user", runId="old", text="historical"))
+    assert b.tick()["initialized"]
+    assert b.calls == [(50, 15)]
+    b.append(role="user")
+    if retry:
+        b.fail = True
+        assert b.tick()["retryable"]
+        b.fail = False
+    cursor = b.cursor()
+    b.rc = 124
+    for _ in range(3):
+        out = b.tick()
+        assert not out["ok"] and "private-marker" not in str(out)
+        assert b.cursor() == cursor
+    b.append(50)
+    b.append(role="user")
+    if not retry:
+        b.rc = 0
+        assert not b.tick()["ok"] and b.cursor() == cursor
+        assert b.calls[-1] == (8, 15)
+    b.rc = 124
+    assert not b.tick()["ok"] and b.cursor() == cursor
+    b.rc = 0
+    out = b.tick()
+    assert not out["ok"] and len(out["routed"]) == 1
+    assert b.calls[-2:] == [(500, 15), (500, 15)]
+    assert b.tick()["ok"] and b.tick()["ok"]
+    assert b.attempts == [("oq-test", "synthetic-2")] * (1 + retry) + [("oq-test", "synthetic-53")]
+    assert not b.cursor()["retry_routes"]
+    assert "synthetic-" not in Path(b.path).read_text()
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_5066_baseline_visibility(rolling_inbox, legacy):
+    b = rolling_inbox
+    b.append(7)
+    b.tick()
+    if legacy:
+        state = watch.load_state(b.path)
+        state["inbox_cursor"] = {k: state["inbox_cursor"][k] for k in
+                                 ("thread_id", "initialized_at", "processed_keys")}
+        watch.save_state(b.path, state)
+    b.append(role="user")
+    assert b.tick()["ok"] and b.tick()["ok"]
+    assert b.calls[1] == (500 if legacy else 8, 15)
+    assert b.attempts == [("oq-test", "synthetic-8")]
+
+
+def test_5066_retry_blocks_later_reply(rolling_inbox):
+    b = rolling_inbox
+    b.tick()
+    b.append(2, role="user")
+    b.fail = True
+    assert not b.tick()["ok"]
+    assert b.attempts == [("oq-test", "synthetic-1")]
+    b.fail = False
+    assert b.tick()["ok"]
+    assert b.attempts[1:] == [("oq-test", "synthetic-1"), ("oq-test", "synthetic-2")]
+
+
+@pytest.mark.parametrize("gap", ["overflow", "ambiguous", "missing", "malformed"])
+def test_5066_never_advance_over_unknown_history(rolling_inbox, gap):
+    b = rolling_inbox
+    b.tick()
+    cursor = b.cursor()
+    if gap == "overflow":
+        b.append(500)
+    elif gap == "ambiguous":
+        b.rows.append(b.rows[0])
+    elif gap == "missing":
+        b.rows.clear()
+    else:
+        b.rows.append({"role": "user", "text": None})
+    b.append(role="user")
+    for _ in range(2):
+        assert not b.tick()["ok"]
+        assert b.cursor() == cursor and not b.attempts
+
+
+def test_5066_empty_baseline_and_truncated_recovery(rolling_inbox):
+    b = rolling_inbox
+    post = b.rows.pop()
+    assert b.tick()["baselined"] == 0
+    b.append(role="user")
+    b.rows.append(post)
+    b.append(6)
+    b.append(role="user")
+    assert not b.tick()["ok"] and not b.attempts
+    assert b.tick()["ok"] and b.tick()["ok"]
+    assert b.attempts == [("oq-test", "synthetic-8")]
+
+
+def test_5066_no_history_replay_on_widening(rolling_inbox):
+    b = rolling_inbox
+    b.rows.insert(0, dict(role="user", runId="old", text="historical"))
+    b.append(49)
+    assert b.tick()["baselined"] == 50
+    b.append(8)
+    b.append(role="user")
+    assert not b.tick()["ok"]
+    assert b.tick()["ok"] and b.tick()["ok"]
+    assert b.attempts == [("oq-test", "synthetic-59")]
+
+
+def test_5066_streaming_and_multiple_assistant_records(rolling_inbox):
+    b = rolling_inbox
+    b.append()
+    b.tick()
+    b.rows[-1]["text"] += " (complete)"
+    b.append(role="user")
+    assert not b.tick()["ok"]
+    assert b.tick()["ok"]
+    b.append()
+    b.tick()
+    b.rows.append(dict(b.rows[-1], text="other output in same run"))
+    b.append(role="user")
+    assert b.tick()["ok"]
+    assert b.attempts == [("oq-test", "synthetic-2"), ("oq-test", "synthetic-5")]
+
+
+def test_5066_missing_retry_cannot_be_replaced(rolling_inbox):
+    b = rolling_inbox
+    b.tick()
+    b.append(role="user")
+    b.fail = True
+    assert b.tick()["retryable"]
+    cursor = b.cursor()
+    b.rows[-1]["runId"] = "different"
+    b.fail = False
+    assert not b.tick()["ok"] and b.cursor() == cursor and len(b.attempts) == 1
+
+
 def test_5015_flock_busy_skips_cleanly_mac_only_and_health(tmp_path, monkeypatch):
     remote = _bare_remote(tmp_path)
     state_file = tmp_path / "lock-watch.json"
