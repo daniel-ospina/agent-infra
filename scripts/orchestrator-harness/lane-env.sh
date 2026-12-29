@@ -105,6 +105,7 @@ _lane_env_any=0
 # `pi-keys.env` provider-only exported `codex` + `deepseek-reasoner`, i.e. the cross-file half-pin
 # `spawn-gate.sh` and `cell-lane-preflight.sh` already clear. The ambient pair is captured before the
 # files are sourced so a caller's own explicit model is never dropped by the cleanup below.
+_lane_env_amb_p="${PI_LANE_PROVIDER:-}"
 _lane_env_amb_m="${PI_LANE_MODEL:-}"
 _lane_env_files=""
 for _lane_env_slot in env home_keys home_pikeys cell_keys; do
@@ -171,15 +172,34 @@ if [ -n "$_lane_env_files" ]; then
   done <<EOF
 $_lane_env_files
 EOF
-  [ -n "$_lane_env_fp" ] && export PI_LANE_PROVIDER="$_lane_env_fp"
-  _lane_env_eff_p="${PI_LANE_PROVIDER:-deepseek}"
-  _lane_env_fp_eff="${_lane_env_fp:-deepseek}"
-  if [ -n "$_lane_env_fm" ] && [ "$_lane_env_fp_eff" = "$_lane_env_eff_p" ]; then
-    export PI_LANE_MODEL="$_lane_env_fm"
-  elif [ -z "$_lane_env_amb_m" ]; then
-    # the sourced model belongs to a different provider (or was never defined) — drop it so
-    # `run_agent` resolves the launched provider's own default instead of a foreign model
-    unset PI_LANE_MODEL
+  if [ -n "$_lane_env_amb_m" ]; then
+    # Caller pinned ambient PI_LANE_MODEL: keep their pair intact; never pull a foreign provider from env files (R12k/A41j parity).
+    export PI_LANE_MODEL="$_lane_env_amb_m"
+    if [ -n "$_lane_env_amb_p" ]; then
+      export PI_LANE_PROVIDER="$_lane_env_amb_p"
+    else
+      unset PI_LANE_PROVIDER
+    fi
+  elif [ -n "$_lane_env_amb_p" ]; then
+    # Caller pinned ambient PI_LANE_PROVIDER only: keep it and only adopt a file model belonging to that same provider (R12d/A41b parity).
+    export PI_LANE_PROVIDER="$_lane_env_amb_p"
+    _lane_env_fp_eff="${_lane_env_fp:-deepseek}"
+    if [ -n "$_lane_env_fm" ] && [ "$_lane_env_fp_eff" = "$_lane_env_amb_p" ]; then
+      export PI_LANE_MODEL="$_lane_env_fm"
+    else
+      unset PI_LANE_MODEL
+    fi
+  else
+    if [ -n "$_lane_env_fp" ]; then
+      export PI_LANE_PROVIDER="$_lane_env_fp"
+    else
+      unset PI_LANE_PROVIDER
+    fi
+    if [ -n "$_lane_env_fm" ]; then
+      export PI_LANE_MODEL="$_lane_env_fm"
+    else
+      unset PI_LANE_MODEL
+    fi
   fi
 fi
 if [ "$_lane_env_any" = "0" ]; then
@@ -190,4 +210,4 @@ if [ "$_lane_env_any" = "0" ]; then
   [ -n "$_lane_env_missing" ] || _lane_env_missing="/nonexistent/keys.env"
   _lane_env_emit "[$_lane_env_label] env: no readable $_lane_env_missing — relying on the inherited environment for credentials"
 fi
-unset _lane_env_explicit _lane_env_file _lane_env_log _lane_env_label _lane_env_pairs _lane_env_after _lane_env_rc _lane_env_had_a _lane_env_home _lane_env_cell _lane_env_any _lane_env_slot _lane_env_missing _lane_env_amb_m _lane_env_files _lane_env_fp _lane_env_fm _lane_env_pf _lane_env_pair _lane_env_pv _lane_env_mv _lane_env_eff_p _lane_env_fp_eff
+unset _lane_env_explicit _lane_env_file _lane_env_log _lane_env_label _lane_env_pairs _lane_env_after _lane_env_rc _lane_env_had_a _lane_env_home _lane_env_cell _lane_env_any _lane_env_slot _lane_env_missing _lane_env_amb_p _lane_env_amb_m _lane_env_files _lane_env_fp _lane_env_fm _lane_env_pf _lane_env_pair _lane_env_pv _lane_env_mv _lane_env_fp_eff

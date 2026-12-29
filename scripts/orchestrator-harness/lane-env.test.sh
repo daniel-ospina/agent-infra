@@ -228,6 +228,21 @@ out_v="$(env -i PATH=/usr/bin:/bin HOME="$T/pair_valid" bash -c \
   'LANE_ENV_LABEL=t . "$1" >/dev/null 2>&1; bash -c "printf %s/%s \"\${PI_LANE_PROVIDER-<unset>}\" \"\${PI_LANE_MODEL-<unset>}\""' _ "$LIB")"
 eq "$out_v" "deepseek/deepseek-reasoner" "(A15j) a file pair for the same provider is still exported"
 
+mkdir -p "$T/pair_amb_m"
+printf 'export PI_LANE_PROVIDER=deepseek\nexport PI_LANE_MODEL=deepseek-reasoner\n' > "$T/pair_amb_m/keys.env"
+printf 'export PI_LANE_PROVIDER=codex\n' > "$T/pair_amb_m/pi-keys.env"
+out_am="$(env -i PATH=/usr/bin:/bin HOME="$T/pair_amb_m" PI_LANE_MODEL=deepseek-reasoner bash -c \
+  'LANE_ENV_LABEL=t . "$1" >/dev/null 2>&1; bash -c "printf %s/%s \"\${PI_LANE_PROVIDER-<unset>}\" \"\${PI_LANE_MODEL-<unset>}\""' _ "$LIB")"
+eq "$out_am" "<unset>/deepseek-reasoner" "(A15k) ambient PI_LANE_MODEL does not pair with env-file PI_LANE_PROVIDER=codex"
+
+out_ap="$(env -i PATH=/usr/bin:/bin HOME="$T/pair_valid" PI_LANE_PROVIDER=codex bash -c \
+  'LANE_ENV_LABEL=t . "$1" >/dev/null 2>&1; bash -c "printf %s/%s \"\${PI_LANE_PROVIDER-<unset>}\" \"\${PI_LANE_MODEL-<unset>}\""' _ "$LIB")"
+eq "$out_ap" "codex/<unset>" "(A15l) ambient PI_LANE_PROVIDER=codex is kept and foreign file model is dropped"
+
+out_ab="$(env -i PATH=/usr/bin:/bin HOME="$T/pair_valid" PI_LANE_PROVIDER=codex PI_LANE_MODEL=gpt-custom bash -c \
+  'LANE_ENV_LABEL=t . "$1" >/dev/null 2>&1; bash -c "printf %s/%s \"\${PI_LANE_PROVIDER-<unset>}\" \"\${PI_LANE_MODEL-<unset>}\""' _ "$LIB")"
+eq "$out_ab" "codex/gpt-custom" "(A15m) ambient PI_LANE_PROVIDER+PI_LANE_MODEL pair is preserved over env files"
+
 echo "───────────────────────────────────────────────────────────────────"
 if [ "$fail" -eq 0 ]; then echo "✅ lane-env suite: all $pass assertions passed"; else echo "❌ lane-env suite: $fail failure(s), $pass passed"; fi
 exit $([ "$fail" -eq 0 ] && echo 0 || echo 1)
