@@ -1,0 +1,32 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/tmp/tmp.CzMUjYACok/bg-o/bg/bgok.log"
+    },
+    {
+      "kind": "worktree",
+      "value": "/tmp/tmp.CzMUjYACok/wt"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 620,
+  "duration_s": 6,
+  "ended_at": 1798574875,
+  "exit_code": 0,
+  "heartbeat_at": 1798574875,
+  "host": "pi-cell-4",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-4.kbg-bgok-1798574869-p1308419-8c5b9e27",
+  "lease_until": 1798575495,
+  "pid": 1308419,
+  "reason": null,
+  "repo": "owner/repo",
+  "schema": 1,
+  "started_at": 1798574869,
+  "state": "DONE",
+  "tag": "bgok",
+  "worktree": "/tmp/tmp.CzMUjYACok/wt"
+}
