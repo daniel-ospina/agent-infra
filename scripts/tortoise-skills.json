@@ -25,13 +25,13 @@
       "allowedTools": "read write edit bash grep find"
     },
     "optimization-loop": {
-      "mode": "managed",
+      "mode": "held",
       "upstreamPath": "skills/optimization-loop/SKILL.md",
       "localPath": "skills/optimization-loop/SKILL.md",
       "upstreamSha256": "9e8d919c23a9cdd144fd85c204228e043f327ea9a091dc1b7a8810d082d1300f",
-      "renderedSha256": "1318e3d99afe99d31d5734f6acd8f4cb1c784b5255b042e50e2d09199ff9fa55",
-      "previousRenderedSha256": "1318e3d99afe99d31d5734f6acd8f4cb1c784b5255b042e50e2d09199ff9fa55",
-      "allowedTools": ""
+      "allowedTools": "",
+      "localSha256": "a464bc465a75d4c7b500f3fd927c25834e801f5a5157fba9968170a4797f1b81",
+      "holdReason": "#5057: refinement and model comparison guidance pending upstream parity"
     }
   },
   "retired": [
