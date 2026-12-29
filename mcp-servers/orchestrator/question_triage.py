@@ -577,32 +577,36 @@ def language_marks(text: str) -> Tuple[Dict[str, Dict[str, Any]], Dict[str, Any]
                      "understandable": (un, un_findings)}
 
 
+_SHORT_LABEL = re.compile(r"^(?:option\s+)?([a-z0-9])(?:\s*[).:—–-]|$)", re.I)
+
+
 def _defined_option_labels(options: Any) -> set:
+    """Accept explicit labels only. An unlabelled position is not a definition."""
     labels = set()
-    if not isinstance(options, list):
-        return labels
-    for i, opt in enumerate(options):
-        label = ""
-        if isinstance(opt, dict):
-            for key in ("label", "id", "key", "name", "title"):
-                v = opt.get(key)
-                if isinstance(v, str) and v.strip():
-                    label = v.strip()
-                    break
-        elif isinstance(opt, str):
-            label = opt.strip()
-        if not label:
-            continue
-        m = re.match(r"^(?:option\s+)?([A-Za-z0-9])(?:\s*[\).:\-]|$)", label, re.I)
-        if m:
-            labels.add(m.group(1).upper())
-            continue
-        if len(label) <= 3 and re.fullmatch(r"[A-Za-z0-9]", label):
-            labels.add(label.upper())
-            continue
-        # An unlabelled list still gets natural A/B/C labels only when the option
-        # itself defines one — a bare position is not a definition.
+    for opt in options if isinstance(options, list) else []:
+        label, _, _ = _option_parts(opt)
+        match = _SHORT_LABEL.match(label)
+        if match:
+            labels.add(match[1].upper())
     return labels
+
+
+_CHOICE_LEAD = r"(?:(?:choose|pick|go\s+with|select|recommend|i\s+recommend|we\s+recommend)\s+)?"
+
+
+def _missing_choice(recommendation: str, defined: set) -> List[str]:
+    """Recognize a choice in the recommendation lead, not articles in ordinary prose."""
+    text = recommendation.strip()
+    match = re.match(r"^(?i:" + _CHOICE_LEAD + r")([A-Z0-9])\b", text)
+    if not match:
+        return []
+    tail = text[match.end():]
+    other = re.match(r"\s+(?:over|or|instead of|rather than)\s+([A-Z0-9])\b", tail)
+    if (not other and not match.start(1) and match[1] in ("A", "I")
+            and not re.match(r"^(?:$|\s*(?:[,.:—-]|(?:because|since|is|first|instead)\b))", tail)):
+        return []
+    refs = [match[1], other[1]] if other else [match[1]]
+    return ["Option " + ref for ref in refs if ref not in defined]
 
 
 def undefined_option_references(text: str, options: Any) -> List[str]:
@@ -2922,8 +2926,15 @@ class ReceiptStore:
                         "reason": "pending-local-retry",
                         "detail": "non-terminal retry %s pending locally" % rid}
         if remaining:
+            # A routing peer may close without ever owning a pin. Keep cleanup
+            # attached to the submitted receipt that actually acquired it.
+            routing_peer = any(
+                r.get("receipt_id") in remaining and _open_human_hold(r)
+                and not _is_submitted_human_gate_receipt(r)
+                for r in [*recs, *(entry["receipt"] for entry in retry_entries)])
             return {"allowed": False, "abstained": True, "kind": "peer-open",
-                    "reason": "non-terminal-peer", "remaining": remaining}
+                    "reason": "non-terminal-peer", "remaining": remaining,
+                    "routing_peer": routing_peer}
         return {"allowed": True, "abstained": False, "kind": "clear",
                 "reason": "last-open-confirmed", "remaining": []}
 
@@ -3297,14 +3308,19 @@ class T3ThreadClient:
         return None, "thread %s not found in project %s list" % (thread_id, proj)
 
 
+def _open_human_hold(rec: Dict[str, Any]) -> bool:
+    """Routing alone may pause dispatch and protect an existing pin."""
+    return rec.get("human_gate") is True and str(rec.get("state") or "OPEN").upper() == "OPEN"
+
+
 def _is_submitted_human_gate_receipt(rec: Dict[str, Any]) -> bool:
-    """A posted owner brief (Stage 2), not merely a Stage 1 routing flag."""
-    if str(rec.get("state") or "OPEN").upper() != "OPEN":
+    """Delivery requires Stage 2 evidence. Legacy receipts predate the marker."""
+    if not _open_human_hold(rec) or rec.get("stale") is True or rec.get("superseded_by"):
         return False
-    if rec.get("human_gate") is not True:
+    if "brief_submitted" in rec and rec["brief_submitted"] is not True:
         return False
-    return bool(rec.get("brief_submitted") is True or rec.get("brief_text")
-                or rec.get("brief") or rec.get("t3_thread_id"))
+    return bool((isinstance(rec.get("brief"), dict) and rec["brief"])
+                or (isinstance(rec.get("brief_text"), str) and rec["brief_text"].strip()))
 
 
 def open_human_gate_receipts(store: Optional[ReceiptStore] = None) -> List[Dict[str, Any]]:
@@ -3357,7 +3373,8 @@ def _is_unpin_pending_receipt(rec: Dict[str, Any]) -> bool:
         return True
     surf = rec.get("t3_surface")
     return (isinstance(surf, dict) and surf.get("pinned") is not False
-            and surf.get("action") not in ("unpin", "keep_pinned"))
+            and (surf.get("action") not in ("unpin", "keep_pinned")
+                 or (surf.get("action") == "keep_pinned" and surf.get("routing_peer") is True)))
 
 
 def _same_gate_scope(rec: Dict[str, Any], other: Dict[str, Any], thread_id: str) -> bool:
@@ -3480,7 +3497,12 @@ def reconcile_native_surface(receipt_id: str, *, thread_id: str, pinned: bool,
         if cur_state != "OPEN":
             return {"ok": False, "updated": False, "reason": "not-open"}
 
+        if not _is_submitted_human_gate_receipt(rec):
+            return {"ok": False, "updated": False, "reason": "not-submitted"}
+
         def _apply_pin(fresh: Dict[str, Any]) -> bool:
+            if not _is_submitted_human_gate_receipt(fresh):
+                return False
             fs = fresh.get("t3_surface") if isinstance(fresh.get("t3_surface"), dict) else {}
             fs.update({
                 "applicable": True, "action": "pin", "status": "verified",
@@ -3779,6 +3801,9 @@ def audit_open_human_gates(*, store: Optional[ReceiptStore] = None,
                 entry["error"] = "unpin retry failed: %s" % exc
             violations.append(entry)
             failed.append(tid)
+        if deferred and not failed and (rec.get("t3_surface") or {}).get("routing_peer"):
+            # Do not advertise a native unpin until the last-open guard allows it.
+            continue
         if failed or deferred:
             def _mark_pending(fresh: Dict[str, Any]) -> bool:
                 fresh["t3_unpin_pending"] = True
@@ -4797,8 +4822,7 @@ def _brief_recommendation_has_reason(rec: str) -> bool:
         return True
     # Strip option lead-in like "Option 1: Combine," or "Choose A" before counting rationale words.
     stripped = re.sub(
-        r"^(?:(?:choose|pick|go\s+with|select|recommend|i\s+recommend|we\s+recommend)\s+)?"
-        r"(?:option\s+[A-Za-z0-9]+(?:\s*[:\-–—]\s*[A-Za-z0-9_ -]{1,24})?|[A-Za-z0-9])"
+        "^" + _CHOICE_LEAD + r"(?:option\s+[A-Za-z0-9]+(?:\s*[:\-–—]\s*[A-Za-z0-9_ -]{1,24})?|[A-Za-z0-9])"
         r"(?:\s+(?:first|instead))?[\s,.:;—–-]*",
         "", t, flags=re.I,
     )
@@ -5173,12 +5197,16 @@ def lint_brief(brief: Dict[str, Any], *, required_workflow: str = "",
             failures.append({"code": "missing_field", "field": "validation_plan",
                              "message": "criteria_check requires 'validation_plan'",
                              "fix": "Describe the empirical validation/evals already run or planned."})
-    else:
+    if gt != "criteria_check" or options:
         if not isinstance(options, list) or len(options) < 2:
             failures.append({"code": "missing_options", "field": "options",
                              "message": "decision briefs require at least two distinct options",
                              "fix": "Provide an options array with at least two named options."})
         else:
+            if gt == "criteria_check" and _ambiguous_choices(options):
+                failures.append({"code": "ambiguous_options", "field": "options",
+                                 "message": "Criteria alternatives need distinct labels and definitions.",
+                                 "fix": "Define each choice and give it a unique label."})
             texts = []
             for opt in options:
                 if isinstance(opt, dict):
@@ -5233,7 +5261,8 @@ def lint_brief(brief: Dict[str, Any], *, required_workflow: str = "",
         failures.append({"code": "unreadable_sentence", "field": "prose",
                          "message": finding,
                          "fix": "Split the sentence into shorter ones."})
-    for ref in undefined_option_references(prose, options):
+    for ref in (undefined_option_references(prose, options)
+                + _missing_choice(_as_text(brief.get("recommendation")), _defined_option_labels(options))):
         failures.append({"code": "undefined_option_reference", "field": "options",
                          "token": ref,
                          "message": "%s is referenced but not defined" % ref,
@@ -5301,7 +5330,7 @@ def lint_brief(brief: Dict[str, Any], *, required_workflow: str = "",
                 "fix": "Perform and report checkable completed research directly relevant to this "
                        "decision before asking (do not pair unrelated metrics or findings).",
             })
-    if gt != "criteria_check" and isinstance(options, list) and len(options) >= 2:
+    if isinstance(options, list) and len(options) >= 2:
         if any(not _has_option_implications(opt) for opt in options):
             failures.append({
                 "code": "missing_option_implications", "field": "options",
@@ -5684,7 +5713,11 @@ def is_unsubmitted_standalone_decision_ask(text: str) -> bool:
 def _option_parts(opt: Any) -> Tuple[str, str, str]:
     """Keep claims in each rendered field independent of their neighbors."""
     if not isinstance(opt, dict):
-        return "", _as_text(opt), ""
+        text = _as_text(opt)
+        short = _SHORT_LABEL.match(text)
+        if short:
+            return text[:short.end(1)], text[short.end():].strip(), ""
+        return "", text, ""
     label = _as_text(opt.get("label") or opt.get("name") or opt.get("id")
                      or opt.get("key") or opt.get("title"))
     desc = _as_text(opt.get("description") or opt.get("summary") or opt.get("text"))
@@ -5701,6 +5734,21 @@ def _option_label_and_consequence(opt: Any, index: int) -> Tuple[str, str]:
     else:
         consequence = f"{desc.rstrip('.')} — {analysis}"
     return label or f"Option {index}", consequence
+
+
+def _ambiguous_choices(options: Any) -> bool:
+    """A short identifier needs its own definition and can identify only one choice."""
+    seen = set()
+    for index, opt in enumerate(options, 1):
+        label, _ = _option_label_and_consequence(opt, index)
+        short = _SHORT_LABEL.match(label)
+        key = (short[1] if short else label).casefold()
+        if key in seen:
+            return True
+        seen.add(key)
+        if short and not label[short.end():].strip() and not _option_parts(opt)[1]:
+            return True
+    return False
 
 
 def _distinctive_option_term(label: str) -> str:
@@ -5779,12 +5827,11 @@ def reminder_text(brief: Dict[str, Any], *, receipt_id: str = "",
     criteria = _as_text(brief.get("criteria"))
     validation_plan = _as_text(brief.get("validation_plan"))
     reply_tokens: List[str] = []
-    if gate_type == "criteria_check" or ((criteria or validation_plan) and not options):
-        if criteria:
-            lines.append("Criteria: " + criteria)
-        if validation_plan:
-            lines.append("Validation plan: " + validation_plan)
-    elif isinstance(options, list) and options:
+    if criteria:
+        lines.append("Criteria: " + criteria)
+    if validation_plan:
+        lines.append("Validation plan: " + validation_plan)
+    if isinstance(options, list) and options:
         for i, opt in enumerate(options, 1):
             label, consequence = _option_label_and_consequence(opt, i)
             if label not in reply_tokens:
@@ -5810,7 +5857,7 @@ def reminder_text(brief: Dict[str, Any], *, receipt_id: str = "",
 
 
 def lint_reminder(text: str, brief: Optional[Dict[str, Any]] = None, *,
-                  require_prototype: bool = False,
+                  receipt_id: str = "", require_prototype: bool = False,
                   prototype_shown: Optional[bool] = None) -> List[Dict[str, Any]]:
     """Flag a reminder/follow-up message that lost its decision context (#4979).
 
@@ -5830,6 +5877,14 @@ def lint_reminder(text: str, brief: Optional[Dict[str, Any]] = None, *,
         })
     inline_defs = _inline_defined_option_tokens(t)
     option_refs = re.findall(r"\boption\s+([A-Za-z0-9]+)\b", t, re.I)
+    # A short label in a bullet is a definition only with its own inline consequence.
+    inline_defs.update(_defined_option_labels(re.findall(r"(?m)^- (.+?:[ \t]*\S.*)$", t)))
+    rec_line = re.search(r"(?im)^Recommendation:[ \t]*(.*)$", t)
+    if rec_line:
+        for ref in _missing_choice(rec_line[1], inline_defs):
+            failures.append({"code": "undefined_option_reference", "field": "reminder",
+                             "token": ref, "message": "Recommendation names an undefined choice",
+                             "fix": "Include each choice and its consequence inline."})
     for tok in sorted({("Option %s" % r.upper()) for r in option_refs if r.upper() not in inline_defs}):
         failures.append({
             "code": "undefined_option_reference", "field": "reminder", "token": tok,
@@ -5873,6 +5928,19 @@ def lint_reminder(text: str, brief: Optional[Dict[str, Any]] = None, *,
                    "html_render/t3_thread_organize) from the visible message; keep them in "
                    "structured tool metadata only.",
         })
+    if isinstance(brief, dict) and (brief.get("gate_type") == "criteria_check"
+                                    or brief.get("criteria") or brief.get("validation_plan")):
+        # Compare the whole decision, including the reply instructions. Even a
+        # complete field can be a prefix of a different threshold (10 vs 100).
+        # Standalone lint may have no receipt, while remind knows its exact ID.
+        footer = re.search(r"\n\n\(Receipt ([^\s()]+)\)\Z", (text or "").strip())
+        expected = reminder_text(brief, receipt_id=(receipt_id or footer[1]) if footer else "")
+        if (text or "").split() != expected.split():
+            failures.append({
+                "code": "criteria_check_dropped_details", "field": "reminder",
+                "message": "The reminder changed the submitted decision or its reply instructions.",
+                "fix": "Reuse reminder_text(brief) with the complete criteria and validation plan.",
+            })
     if has_ask:
         brief_rec = _as_text(brief.get("recommendation")) if isinstance(brief, dict) else ""
         has_rec_reason = _has_recommendation_with_reason(t)
@@ -5892,31 +5960,20 @@ def lint_reminder(text: str, brief: Optional[Dict[str, Any]] = None, *,
             })
         if isinstance(brief, dict):
             gt = _as_text(brief.get("gate_type"))
-            crit = _as_text(brief.get("criteria"))
-            vplan = _as_text(brief.get("validation_plan"))
-            if gt == "criteria_check" or ((crit or vplan) and not brief.get("options")):
-                low = t.lower()
-                missing_cc = []
-                if crit and "criteria:" not in low and crit.lower()[:24] not in low:
-                    missing_cc.append("criteria")
-                if vplan and "validation plan:" not in low and vplan.lower()[:24] not in low:
-                    missing_cc.append("validation_plan")
-                if missing_cc:
-                    failures.append({
-                        "code": "criteria_check_dropped_details", "field": "reminder",
-                        "message": "criteria_check reminder dropped %s" % ", ".join(missing_cc),
-                        "fix": "Preserve both Criteria and Validation plan via reminder_text(brief).",
-                    })
             opts = brief.get("options")
             if isinstance(opts, list) and len(opts) >= 2:
                 low = t.lower()
                 missing_opts = []
                 for i, opt in enumerate(opts, 1):
-                    label, _cons = _option_label_and_consequence(opt, i)
+                    label, consequence = _option_label_and_consequence(opt, i)
                     distinct = _distinctive_option_term(label).lower()
-                    if distinct and distinct not in low:
+                    if gt == "criteria_check":
+                        if not consequence or f"{label}: {consequence}".lower() not in low:
+                            missing_opts.append(label)
+                    elif distinct and distinct not in low:
                         missing_opts.append(label)
-                if missing_opts or (option_refs and len(inline_defs) < len(opts)):
+                if (missing_opts or (option_refs and len(inline_defs) < len(opts))
+                        or (gt == "criteria_check" and _ambiguous_choices(opts))):
                     failures.append({
                         "code": "reminder_dropped_options", "field": "reminder",
                         "message": "reminder omitted named options or their practical consequences",
@@ -6106,7 +6163,8 @@ def remind(*, receipt_id: str = "", issue_ref: str = "", lane_id: str = "",
                   or _is_ux_ui_brief(brief, route=str(rec.get("route") or ""),
                                      required_workflow=str(rec.get("required_workflow") or ""),
                                      guarded_flags=rec.get("guarded_flags")))
-    suggested = reminder_text(brief, receipt_id=rid, ux_prototype_required=ux_req)
+    suggested = (reminder_text(brief, receipt_id=rid, ux_prototype_required=ux_req)
+                 if isinstance(rec.get("brief"), dict) and rec["brief"] else rec["brief_text"].strip())
     effective_proto = (
         prototype_shown if prototype_shown is not None
         else (True if rec.get("prototype_shown") is True else None)
@@ -6116,7 +6174,7 @@ def remind(*, receipt_id: str = "", issue_ref: str = "", lane_id: str = "",
         extra["ux_prototype_required"] = True
         extra["ux_prototype_action"] = _ux_prototype_action()
     if message:
-        failures = lint_reminder(message, brief=brief,
+        failures = lint_reminder(message, brief=brief, receipt_id=rid,
                                  require_prototype=ux_req, prototype_shown=effective_proto)
         if failures:
             return {"found": found_val, "refused": True, "reminder": None,
@@ -6824,6 +6882,8 @@ def status(*, receipt_id: str = "", issue_ref: str = "", lane_id: str = "",
                     t3_surface = {"applicable": bool(thread_id), "action": "keep_pinned",
                                   "thread_id": thread_id, "ok": True, "pinned": saved_pin,
                                   "remaining_open_gates": remaining, "error": None}
+                    if guard.get("routing_peer"):
+                        t3_surface["routing_peer"] = True
                     target.pop("t3_unpin_pending", None)
                     target["t3_surface"] = t3_surface
                     try:
@@ -7018,7 +7078,7 @@ def status(*, receipt_id: str = "", issue_ref: str = "", lane_id: str = "",
 def list_open_receipts(*, issue_ref: str = "", pr: str = "", repo: str = "",
                        pr_number: Any = None,
                        store: Optional[ReceiptStore] = None) -> Dict[str, Any]:
-    """Read-only wave-2 helper: list OPEN submitted human gates from the canonical store."""
+    """List OPEN human holds for dispatch. Consumers must verify submission before delivery."""
     store = store or ReceiptStore()
     recs, errors = store.scan()
     retry_entries, retry_errors = ([], [])
@@ -7045,7 +7105,7 @@ def list_open_receipts(*, issue_ref: str = "", pr: str = "", repo: str = "",
     repo_s = str(repo or "").strip()
     out_rows: List[Dict[str, Any]] = []
     for rec in recs:
-        if not _is_submitted_human_gate_receipt(rec):
+        if not _open_human_hold(rec):
             continue
         ref = str(rec.get("issue_ref") or "")
         rec_repo = str(rec.get("repo") or "")

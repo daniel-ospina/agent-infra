@@ -264,7 +264,7 @@ def test_turn_end_human_gate_audit_fails_loud_on_unpinned_or_unconfirmed(monkeyp
     _open_gate(store, "r-error", thread_id="mcp:error")
     # A Stage 1 triage receipt is OPEN + human_gate=true but not a posted brief.
     store.create({"receipt_id": "r-stage1", "state": "OPEN", "human_gate": True,
-                  "route": "HUMAN_APPROVAL", "lane_id": "lane-1"})
+                  "route": "HUMAN_APPROVAL", "lane_id": "lane-1", "t3_thread_id": "mcp:stage1"})
 
     client = _AuditT3Client({"mcp:unpinned": False, "mcp:error": "ERROR"})
     res = te.check_open_human_gates(t3_client=client)
