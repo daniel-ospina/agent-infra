@@ -209,6 +209,25 @@ out_sl="$(env -i PATH=/usr/bin:/bin HOME="$T/home_both/" CELL_HOME="$T/home_both
   'LANE_ENV_LABEL=t . "$1" >/dev/null 2>&1; bash -c "printf \"%s/%s\" \"\${LANE_CANARY_A-<unset>}\" \"\${LANE_CANARY_B-<unset>}\""' _ "$LIB")"
 eq "$out_sl" "from-pi-keys/only-in-keys" "(A15g) trailing-slash HOME equals CELL_HOME so pi-keys.env still overrides keys.env"
 
+echo "── A15h–j: cross-file PI_LANE_* pairing (keys.env model + pi-keys.env provider must not half-pin) ──"
+mkdir -p "$T/pair_halfpin" "$T/pair_blank" "$T/pair_valid"
+printf 'export PI_LANE_MODEL=deepseek-reasoner\nexport DEEPSEEK_API_KEY=sk-a\n' > "$T/pair_halfpin/keys.env"
+printf 'export PI_LANE_PROVIDER=codex\n' > "$T/pair_halfpin/pi-keys.env"
+out_hp="$(env -i PATH=/usr/bin:/bin HOME="$T/pair_halfpin" bash -c \
+  'LANE_ENV_LABEL=t . "$1" >/dev/null 2>&1; bash -c "printf %s/%s \"\${PI_LANE_PROVIDER-<unset>}\" \"\${PI_LANE_MODEL-<unset>}\""' _ "$LIB")"
+eq "$out_hp" "codex/<unset>" "(A15h) provider switch across files clears the earlier file's PI_LANE_MODEL (no half-pin)"
+
+printf 'export PI_LANE_PROVIDER=deepseek\nexport PI_LANE_MODEL=deepseek-reasoner\n' > "$T/pair_blank/keys.env"
+printf 'export PI_LANE_PROVIDER=deepseek\nexport PI_LANE_MODEL=\n' > "$T/pair_blank/pi-keys.env"
+out_bl="$(env -i PATH=/usr/bin:/bin HOME="$T/pair_blank" bash -c \
+  'LANE_ENV_LABEL=t . "$1" >/dev/null 2>&1; bash -c "printf %s/%s \"\${PI_LANE_PROVIDER-<unset>}\" \"\${PI_LANE_MODEL-<unset>}\""' _ "$LIB")"
+eq "$out_bl" "deepseek/deepseek-reasoner" "(A15i) a later blank PI_LANE_MODEL= does not clobber an earlier non-empty model"
+
+printf 'export PI_LANE_PROVIDER=deepseek\nexport PI_LANE_MODEL=deepseek-reasoner\n' > "$T/pair_valid/keys.env"
+out_v="$(env -i PATH=/usr/bin:/bin HOME="$T/pair_valid" bash -c \
+  'LANE_ENV_LABEL=t . "$1" >/dev/null 2>&1; bash -c "printf %s/%s \"\${PI_LANE_PROVIDER-<unset>}\" \"\${PI_LANE_MODEL-<unset>}\""' _ "$LIB")"
+eq "$out_v" "deepseek/deepseek-reasoner" "(A15j) a file pair for the same provider is still exported"
+
 echo "───────────────────────────────────────────────────────────────────"
 if [ "$fail" -eq 0 ]; then echo "✅ lane-env suite: all $pass assertions passed"; else echo "❌ lane-env suite: $fail failure(s), $pass passed"; fi
 exit $([ "$fail" -eq 0 ] && echo 0 || echo 1)

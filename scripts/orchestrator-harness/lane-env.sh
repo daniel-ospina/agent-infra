@@ -100,6 +100,13 @@ while [ "${#_lane_env_cell}" -gt 1 ] && [ "${_lane_env_cell%/}" != "$_lane_env_c
   _lane_env_cell="${_lane_env_cell%/}"
 done
 _lane_env_any=0
+# ⛔ THE PAIR IS NOT MERGED LIKE A CREDENTIAL (#5051). Plain `.` under `set -a` lets a later file's
+# `PI_LANE_PROVIDER` ride along with an earlier file's `PI_LANE_MODEL` — `keys.env` model-only plus
+# `pi-keys.env` provider-only exported `codex` + `deepseek-reasoner`, i.e. the cross-file half-pin
+# `spawn-gate.sh` and `cell-lane-preflight.sh` already clear. The ambient pair is captured before the
+# files are sourced so a caller's own explicit model is never dropped by the cleanup below.
+_lane_env_amb_m="${PI_LANE_MODEL:-}"
+_lane_env_files=""
 for _lane_env_slot in env home_keys home_pikeys cell_keys; do
   _lane_env_file=""
   if [ -n "$_lane_env_explicit" ]; then
@@ -118,6 +125,8 @@ for _lane_env_slot in env home_keys home_pikeys cell_keys; do
   fi
   [ -n "$_lane_env_file" ] && [ -f "$_lane_env_file" ] && [ -r "$_lane_env_file" ] || continue
   _lane_env_any=1
+  _lane_env_files="${_lane_env_files}${_lane_env_file}
+"
   _lane_env_pairs="$(grep -cE '^[[:space:]]*(export|declare([[:space:]]+-[a-zA-Z]+)*|readonly|typeset([[:space:]]+-[a-zA-Z]+)*)?[[:space:]]*[A-Za-z_][A-Za-z0-9_]*=' "$_lane_env_file" 2>/dev/null || true)"
   # the caller's own allexport state is restored, because turning it OFF is as much a side effect as on
   case "$-" in *a*) _lane_env_had_a=1 ;; *) _lane_env_had_a=0 ;; esac
@@ -136,6 +145,43 @@ for _lane_env_slot in env home_keys home_pikeys cell_keys; do
     _lane_env_emit "[$_lane_env_label] env: sourced $_lane_env_file (${_lane_env_pairs:-0} assignment(s) in the file, ${_lane_env_after:-0} exported now) — a lane started outside the controller otherwise inherits no credentials"
   fi
 done
+# ⛔ THE PAIR, RESOLVED LIKE `spawn-gate.sh::_sg_resolve_lane_env_pair`: last non-empty wins, and a
+# provider switch across files clears a model written for the earlier provider. Empty assignments are
+# ignored, so a later `PI_LANE_MODEL=` cannot clobber an earlier non-empty one.
+if [ -n "$_lane_env_files" ]; then
+  _lane_env_fp=""; _lane_env_fm=""
+  while IFS= read -r _lane_env_pf; do
+    [ -n "$_lane_env_pf" ] || continue
+    _lane_env_pair="$( (
+      unset PI_LANE_PROVIDER PI_LANE_MODEL
+      set -a
+      # shellcheck disable=SC1090
+      . "$_lane_env_pf" >/dev/null 2>&1 || true
+      printf 'P=%s\nM=%s\n' "${PI_LANE_PROVIDER:-}" "${PI_LANE_MODEL:-}"
+    ) 2>/dev/null || true )"
+    _lane_env_pv="$(printf '%s\n' "$_lane_env_pair" | sed -n '1s/^P=//p' | tr -d '\r')"
+    _lane_env_mv="$(printf '%s\n' "$_lane_env_pair" | sed -n '2s/^M=//p' | tr -d '\r')"
+    case "$_lane_env_pv" in ''|*[[:space:]]*) _lane_env_pv="" ;; esac
+    case "$_lane_env_mv" in ''|*[[:space:]]*) _lane_env_mv="" ;; esac
+    if [ -n "$_lane_env_pv" ]; then
+      [ "$_lane_env_pv" != "$_lane_env_fp" ] && _lane_env_fm=""
+      _lane_env_fp="$_lane_env_pv"
+    fi
+    [ -n "$_lane_env_mv" ] && _lane_env_fm="$_lane_env_mv"
+  done <<EOF
+$_lane_env_files
+EOF
+  [ -n "$_lane_env_fp" ] && export PI_LANE_PROVIDER="$_lane_env_fp"
+  _lane_env_eff_p="${PI_LANE_PROVIDER:-deepseek}"
+  _lane_env_fp_eff="${_lane_env_fp:-deepseek}"
+  if [ -n "$_lane_env_fm" ] && [ "$_lane_env_fp_eff" = "$_lane_env_eff_p" ]; then
+    export PI_LANE_MODEL="$_lane_env_fm"
+  elif [ -z "$_lane_env_amb_m" ]; then
+    # the sourced model belongs to a different provider (or was never defined) — drop it so
+    # `run_agent` resolves the launched provider's own default instead of a foreign model
+    unset PI_LANE_MODEL
+  fi
+fi
 if [ "$_lane_env_any" = "0" ]; then
   # Not fatal: a box whose credentials arrive from the ambient environment is legitimate (that is how a
   # controller-spawned lane works). Named, so the 7-second death above is a grep and not an investigation.
@@ -144,4 +190,4 @@ if [ "$_lane_env_any" = "0" ]; then
   [ -n "$_lane_env_missing" ] || _lane_env_missing="/nonexistent/keys.env"
   _lane_env_emit "[$_lane_env_label] env: no readable $_lane_env_missing — relying on the inherited environment for credentials"
 fi
-unset _lane_env_explicit _lane_env_file _lane_env_log _lane_env_label _lane_env_pairs _lane_env_after _lane_env_rc _lane_env_had_a _lane_env_home _lane_env_cell _lane_env_any _lane_env_slot _lane_env_missing
+unset _lane_env_explicit _lane_env_file _lane_env_log _lane_env_label _lane_env_pairs _lane_env_after _lane_env_rc _lane_env_had_a _lane_env_home _lane_env_cell _lane_env_any _lane_env_slot _lane_env_missing _lane_env_amb_m _lane_env_files _lane_env_fp _lane_env_fm _lane_env_pf _lane_env_pair _lane_env_pv _lane_env_mv _lane_env_eff_p _lane_env_fp_eff
