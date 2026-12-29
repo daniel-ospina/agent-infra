@@ -1,0 +1,32 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/tmp/bgdbg.rlJkwA/bg-o/bg/bgdelivery4.log"
+    },
+    {
+      "kind": "worktree",
+      "value": "/tmp/bgdbg.rlJkwA/wt"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 620,
+  "duration_s": 21,
+  "ended_at": 1798573678,
+  "exit_code": 0,
+  "heartbeat_at": 1798573678,
+  "host": "pi-cell-4",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "pi-cell-4.kprfix-bgdelivery4-1798573657-p736284-acd85c87",
+  "lease_until": 1798574298,
+  "pid": 736284,
+  "reason": "cap-hit:rc=0",
+  "repo": "owner/repo",
+  "schema": 1,
+  "started_at": 1798573657,
+  "state": "FAILED",
+  "tag": "bgdelivery4",
+  "worktree": "/tmp/bgdbg.rlJkwA/wt"
+}
