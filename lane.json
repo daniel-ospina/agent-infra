@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/tmp/tmp.Y2rF3pbRjK/O/logs/capfail.log"
+    },
+    {
+      "kind": "branch",
+      "value": "work"
+    },
+    {
+      "kind": "sha",
+      "value": "626537468f4b20070d4d15d01dad72719ff4d4cb"
+    },
+    {
+      "kind": "worktree",
+      "value": "/tmp/tmp.Y2rF3pbRjK/wt"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 601,
+  "duration_s": 8,
+  "ended_at": 1798575743,
+  "exit_code": 143,
+  "heartbeat_at": 1798575743,
+  "host": "pi-cell-4",
+  "issue": 2834,
+  "kind": "lane",
+  "lane_id": "pi-cell-4.klane-2834-1798575735-p1782669-9ff905a4",
+  "lease_until": 1798576344,
+  "pid": 1782669,
+  "reason": "bound:exceeded-wallclock",
+  "repo": null,
+  "schema": 1,
+  "started_at": 1798575735,
+  "state": "FAILED",
+  "tag": "2834",
+  "worktree": "/tmp/tmp.Y2rF3pbRjK/wt"
+}
