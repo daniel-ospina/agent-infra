@@ -498,7 +498,7 @@ async function testShutdownUploadGate() {
 
   async function runShutdown(config: any, opts: any, ctx: any) {
     const handlers: Record<string, (event: any, ctx: any) => Promise<void>> = {};
-    createReflectHook(config, opts)({
+    createReflectHook(config, { productCapturePath: noConfig, ...opts })({
       on: (ev: string, fn: (event: any, ctx: any) => Promise<void>) => {
         handlers[ev] = fn;
       },
@@ -513,7 +513,7 @@ async function testShutdownUploadGate() {
       });
     }) as any;
     try {
-      await handlers["session_shutdown"]({ reason: "quit" }, ctx);
+      await handlers["session_shutdown"]?.({ reason: "quit" }, ctx);
     } finally {
       globalThis.fetch = origFetch;
     }
@@ -533,7 +533,7 @@ async function testShutdownUploadGate() {
     ok(readFileSync(jsonl, "utf-8").length > before, "local JSONL record must grow");
   });
 
-  await test("cloud:true + key → exactly one POST to /v1/sessions with the Bearer key", async () => {
+  await test("product capture owns uploads when present, absent sibling allows the legacy POST", async () => {
     // A non-git cwd is a DEFINITIVE "no repo root", not an unresolvable scope:
     // there is no repo-scoped deny file to miss, so the opt-in stands (review
     // cycle 2 P1). No faked `git init` is needed for this legitimate config.
@@ -544,7 +544,13 @@ async function testShutdownUploadGate() {
       team: "organisation-design-team",
       cloud: true,
     };
-    const calls = await runShutdown(config, { projectDir: dir, env: {} }, makeCtx(dir));
+    const productCapturePath = join(dir, "tortoise-capture.ts");
+    const opts = { projectDir: dir, env: {}, productCapturePath };
+    writeFileSync(productCapturePath, "export default () => {};");
+    equal((await runShutdown(config, opts, makeCtx(dir))).length, 0);
+
+    rmSync(productCapturePath);
+    const calls = await runShutdown(config, opts, makeCtx(dir));
     equal(calls.length, 1);
     ok(calls[0].url.endsWith("/v1/sessions"), `unexpected url ${calls[0].url}`);
     equal(calls[0].init.headers.Authorization, "Bearer tt_x");
@@ -1235,6 +1241,7 @@ async function testCaptureRetry() {
       {
         projectDir: dir,
         env: {},
+        productCapturePath: join(dir, "tortoise-capture.ts"),
         captureRetry: {
           retryDir: fixture.dir,
           retryLogPath: fixture.log,

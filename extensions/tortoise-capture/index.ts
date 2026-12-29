@@ -48,6 +48,7 @@ import {
 } from "../shared/capture-attribution.js";
 import {
   asConfigStringField,
+  hasProductCapture,
   resolveCaptureGate,
   type CaptureGateResult,
 } from "../shared/capture-gate.js";
@@ -615,8 +616,12 @@ export default function tortoiseCapture(
   // Test seam mirroring reflect-hook's `createReflectHook(config)`: the loader
   // calls this with `pi` alone (so `loadConfig()` still runs in production), and
   // tests inject a hermetic config without touching the module-level cache.
-  opts?: { config?: TortoiseConfig },
+  opts?: { config?: TortoiseConfig; productCapturePath?: string },
 ): void {
+  if (hasProductCapture(join(import.meta.dirname || __dirname, ".."), opts?.productCapturePath)) {
+    return;
+  }
+
   const config = opts?.config ?? loadConfig();
 
   if (!config.autoCapture) {
