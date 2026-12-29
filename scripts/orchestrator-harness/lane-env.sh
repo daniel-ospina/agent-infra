@@ -90,22 +90,29 @@ _lane_env_emit() { # <line>
   fi
 }
 
+_lane_env_explicit="${ENV_FILE:-}"
 _lane_env_home="${HOME:-}"
 _lane_env_cell="${CELL_HOME:-}"
+while [ "${#_lane_env_home}" -gt 1 ] && [ "${_lane_env_home%/}" != "$_lane_env_home" ]; do
+  _lane_env_home="${_lane_env_home%/}"
+done
+while [ "${#_lane_env_cell}" -gt 1 ] && [ "${_lane_env_cell%/}" != "$_lane_env_cell" ]; do
+  _lane_env_cell="${_lane_env_cell%/}"
+done
 _lane_env_any=0
 for _lane_env_slot in env home_keys home_pikeys cell_keys; do
   _lane_env_file=""
-  if [ -n "${ENV_FILE:-}" ]; then
+  if [ -n "$_lane_env_explicit" ]; then
     [ "$_lane_env_slot" = "env" ] || break
-    _lane_env_file="$ENV_FILE"
+    _lane_env_file="$_lane_env_explicit"
   else
     case "$_lane_env_slot" in
       env) continue ;;
-      home_keys)   [ -n "$_lane_env_home" ] && _lane_env_file="$_lane_env_home/keys.env" ;;
-      home_pikeys) [ -n "$_lane_env_home" ] && _lane_env_file="$_lane_env_home/pi-keys.env" ;;
+      home_keys)   [ -n "$_lane_env_home" ] && _lane_env_file="${_lane_env_home%/}/keys.env" ;;
+      home_pikeys) [ -n "$_lane_env_home" ] && _lane_env_file="${_lane_env_home%/}/pi-keys.env" ;;
       cell_keys)
         if [ -n "$_lane_env_cell" ] && [ "$_lane_env_cell" != "$_lane_env_home" ]; then
-          _lane_env_file="$_lane_env_cell/keys.env"
+          _lane_env_file="${_lane_env_cell%/}/keys.env"
         fi ;;
     esac
   fi
@@ -132,7 +139,8 @@ done
 if [ "$_lane_env_any" = "0" ]; then
   # Not fatal: a box whose credentials arrive from the ambient environment is legitimate (that is how a
   # controller-spawned lane works). Named, so the 7-second death above is a grep and not an investigation.
-  _lane_env_missing="${ENV_FILE:-${_lane_env_home:-/nonexistent}/keys.env}"
+  _lane_env_missing="${_lane_env_explicit:-${_lane_env_home:+${_lane_env_home%/}/keys.env}}"
+  [ -n "$_lane_env_missing" ] || _lane_env_missing="/nonexistent/keys.env"
   _lane_env_emit "[$_lane_env_label] env: no readable $_lane_env_missing — relying on the inherited environment for credentials"
 fi
-unset _lane_env_file _lane_env_log _lane_env_label _lane_env_pairs _lane_env_after _lane_env_rc _lane_env_had_a _lane_env_home _lane_env_cell _lane_env_any _lane_env_slot _lane_env_missing
+unset _lane_env_explicit _lane_env_file _lane_env_log _lane_env_label _lane_env_pairs _lane_env_after _lane_env_rc _lane_env_had_a _lane_env_home _lane_env_cell _lane_env_any _lane_env_slot _lane_env_missing

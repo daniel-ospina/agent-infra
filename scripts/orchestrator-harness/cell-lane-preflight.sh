@@ -61,9 +61,10 @@
 #   cell-lane-preflight.sh [--keys <file>] [--bound S] [--model M] [--provider P] [--attempts N]
 #                          [--quiet]
 #
-#   --keys <file>   the env file the launcher sources. Default: $LANE_PREFLIGHT_KEYS, else the first
-#                   readable of `${CELL_HOME}/keys.env` and `$HOME/keys.env` — the ORDER this code
-#                   actually builds (an earlier USAGE claimed one path while the loop tried two).
+#   --keys <file>   the env file the launcher sources. Default: $LANE_PREFLIGHT_KEYS, else $ENV_FILE
+#                   (exclusive), else `$HOME/keys.env` -> `$HOME/pi-keys.env` -> `${CELL_HOME}/keys.env`
+#                   (when `CELL_HOME != HOME`; last non-empty wins, matching `spawn-gate.sh`,
+#                   `lane-env.sh`, and `wt_lane_pair()`).
 #                   Unreadable, with no AMBIENT key either, is a REFUSAL (a lane started without a key
 #                   burns its slot and reports `(no response)` at the end).
 #                   The credential is `<PROVIDER>_API_KEY` — `DEEPSEEK_API_KEY`, `VENICE_API_KEY` … —
@@ -404,7 +405,7 @@ case "$FETCH_BOUND" in ''|*[!0-9]*) die_usage "CELL_PREFLIGHT_FETCH_BOUND must b
 case "$EAI_AGAIN_BACKOFF_S" in ''|*[!0-9]*) die_usage "CELL_PREFLIGHT_EAI_AGAIN_BACKOFF_S must be a non-negative integer (read '$EAI_AGAIN_BACKOFF_S')" ;; esac
 
 _pf_env_candidates() {
-  local _c=""
+  local _c="" _h="${HOME:-}" _ch="${CELL_HOME:-}"
   if [ -n "${KEYS:-}" ]; then
     [ -f "$KEYS" ] && [ -r "$KEYS" ] && printf '%s\n' "$KEYS"
     return 0
@@ -417,11 +418,13 @@ _pf_env_candidates() {
     [ -f "$ENV_FILE" ] && [ -r "$ENV_FILE" ] && printf '%s\n' "$ENV_FILE"
     return 0
   fi
-  for _c in "${HOME:+$HOME/keys.env}" "${HOME:+$HOME/pi-keys.env}"; do
+  while [ "${#_h}" -gt 1 ] && [ "${_h%/}" != "$_h" ]; do _h="${_h%/}"; done
+  while [ "${#_ch}" -gt 1 ] && [ "${_ch%/}" != "$_ch" ]; do _ch="${_ch%/}"; done
+  for _c in "${_h:+${_h%/}/keys.env}" "${_h:+${_h%/}/pi-keys.env}"; do
     [ -n "$_c" ] && [ -f "$_c" ] && [ -r "$_c" ] && printf '%s\n' "$_c"
   done
-  if [ -n "${CELL_HOME:-}" ] && [ "$CELL_HOME" != "${HOME:-}" ]; then
-    _c="$CELL_HOME/keys.env"
+  if [ -n "$_ch" ] && [ "$_ch" != "$_h" ]; then
+    _c="${_ch%/}/keys.env"
     [ -f "$_c" ] && [ -r "$_c" ] && printf '%s\n' "$_c"
   fi
   return 0
