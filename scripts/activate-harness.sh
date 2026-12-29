@@ -1240,15 +1240,16 @@ build_grid() {
         fi
     fi
     # ⛔ THE ROWS THAT KEEP #1678 TRUE, ON EVERY PLATFORM (review cycle-2 P2.10). Only the templates that
-    # pass the flag IN ARGV are guarded, and that set is MEASURED (`grep -c '<string>--dry-run</string>'`
-    # over templates/launchd): com.tortoise.worktree-reaper and com.eldato.pi-cache-reap. A template that
-    # merely mentions a dry run in a COMMENT does not ship one, and listing it here would be a guard that
-    # can never fire — the vacuous-check shape this file exists to remove. These are TRACKED files present
-    # in every checkout, so a CELL must be able to notice "somebody edited the template to armed" just as
-    # a Mac can; keeping the call inside the mac branch made that half of the invariant invisible on the
-    # four boxes that actually run install-launchd.sh least often.
+    # pass the mode item IN ARGV are guarded: `com.tortoise.worktree-reaper` keeps its literal
+    # `<string>--dry-run</string>`, and `com.eldato.pi-cache-reap` carries the fail-closed placeholder
+    # `<string>{{CACHE_REAP_MODE}}</string>` (which renders `--dry-run` unless a dated arming record exists).
+    # A template that merely mentions a dry run in a COMMENT does not ship one, and listing it here would
+    # be a guard that can never fire — the vacuous-check shape this file exists to remove. These are TRACKED
+    # files present in every checkout, so a CELL must be able to notice "somebody edited the template to
+    # armed" just as a Mac can; keeping the call inside the mac branch made that half of the invariant
+    # invisible on the four boxes that actually run install-launchd.sh least often.
     guarded_templates "$LAUNCHD_TEMPLATES/com.tortoise.worktree-reaper.plist" '<string>--dry-run</string>'
-    guarded_templates "$LAUNCHD_TEMPLATES/com.eldato.pi-cache-reap.plist" '<string>--dry-run</string>' 
+    guarded_templates "$LAUNCHD_TEMPLATES/com.eldato.pi-cache-reap.plist" '<string>{{CACHE_REAP_MODE}}</string>'
 }
 
 # ── convergence ─────────────────────────────────────────────────────────────────────────────

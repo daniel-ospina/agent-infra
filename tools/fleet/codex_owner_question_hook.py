@@ -5,8 +5,8 @@ Three subcommands (stdlib-only, fast & offline on the hot path):
 
   prompt    Codex `UserPromptSubmit` hook. Injects a compact (<500 char) reminder of the
             mandatory `orchestrator:owner_question` / native-pin / self-contained reminder
-            contract into BOTH new and resumed sessions for managed repos (any ancestor
-            `AGENTS.md` mentioning `owner_question`, or `ORCH_CODEX_HOOK_FORCE=1`). Also
+            contract into BOTH new and resumed sessions for managed repos, including
+            registered linked worktrees with missing or outdated instructions. Also
             surfaces any local OPEN receipt awaiting native pinning on `T3CODE_THREAD_ID`.
 
   stop      Codex `Stop` hook. Checks `last_assistant_message` and the current turn in
@@ -221,32 +221,12 @@ def _save_hook_state(path: str, state: Dict[str, Any]) -> None:
         pass
 
 
+_workspace = _load_py("codex_owner_question_workspace", os.path.join(HERE, "owner_question_workspace.py"))
+
+
 def is_managed_repo(cwd: str) -> bool:
-    if str(os.environ.get("ORCH_CODEX_HOOK_FORCE") or "").strip() == "1":
-        return True
-    if not cwd:
-        return False
-    try:
-        cur = os.path.abspath(cwd)
-    except OSError:
-        return False
-    seen: Set[str] = set()
-    while cur and cur not in seen:
-        seen.add(cur)
-        agents = os.path.join(cur, "AGENTS.md")
-        if os.path.isfile(agents):
-            try:
-                with open(agents, "r", encoding="utf-8", errors="replace") as fh:
-                    content = fh.read(200_000)
-                if "owner_question" in content:
-                    return True
-            except OSError:
-                pass
-        parent = os.path.dirname(cur)
-        if parent == cur:
-            break
-        cur = parent
-    return False
+    forced = str(os.environ.get("ORCH_CODEX_HOOK_FORCE") or "").strip() == "1"
+    return _workspace.agents_status(cwd, forced=forced)[0]
 
 
 def _local_receipt_store(qt: Any) -> Any:
