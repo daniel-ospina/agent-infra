@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/prd-daniel-ospina-tortoise-17755.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/17754-drift-signals"
+    },
+    {
+      "kind": "sha",
+      "value": "858f4f843adf5b90f36a3e33fa7644a56e5c8ce2"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/17754-drift-signals"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 605,
+  "ended_at": 1798543110,
+  "exit_code": 0,
+  "heartbeat_at": 1798543110,
+  "host": "pi-cell-3",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "pi-cell-3.kprfix-prd-daniel-ospina-tortoise-17755-1798542505-p266239-4cda1dc1",
+  "lease_until": 1798579710,
+  "pid": 266239,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1798542505,
+  "state": "DONE",
+  "tag": "prd-daniel-ospina-tortoise-17755",
+  "worktree": "/home/cmux/tortoise/.worktrees/17754-drift-signals"
+}
