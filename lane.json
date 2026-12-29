@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/prd-daniel-ospina-tortoise-17658.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/17485-eviction-drain"
+    },
+    {
+      "kind": "sha",
+      "value": "e5e3e913a1efa5df3ea906738f1cfebe3bd93796"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/prd-17658"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 32694,
+  "ended_at": 1798520785,
+  "exit_code": 0,
+  "heartbeat_at": 1798520785,
+  "host": "pi-cell-2",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-2.kbg-prd-daniel-ospina-tortoise-17658-1798488091-p3379721-ff3417f7",
+  "lease_until": 1798557385,
+  "pid": 3379721,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1798488091,
+  "state": "DONE",
+  "tag": "prd-daniel-ospina-tortoise-17658",
+  "worktree": "/home/cmux/tortoise/.worktrees/prd-17658"
+}
