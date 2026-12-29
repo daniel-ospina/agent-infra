@@ -1654,10 +1654,17 @@ class OwnerQuestionWatcher:
         # Occurrence counters are local to a CLI slice. Never rely on one to
         # distinguish repeated copies of the same message at a boundary.
         identities = [_inbox_message_key(m, {}) for m in messages]
-        counts = Counter(identities)
         anchors = [m["role"] + ":" + key for m, key in zip(messages, identities)]
 
-        def checkpoint(i):
+        counts = Counter(anchors)
+        item_count = show.get("thread", {}).get("itemCount")
+        if type(item_count) is not int or item_count < len(messages):
+            item_count = None
+
+        def checkpoint(end):
+            if not end:
+                return {"through": None, "overlap": [], "position": 0}
+            i = end - 1
             # Streaming may replace assistant text between ticks. Match the
             # exact record first and retain a fallback only for a unique run.
             msg = messages[i]
@@ -1666,7 +1673,13 @@ class OwnerQuestionWatcher:
                     or sum(m["role"] == "assistant" and m.get("runId") == run
                            for m in messages) != 1):
                 run = None
-            return {"through": anchors[i], "assistant_run": run}
+            return {
+                "through": anchors[i], "assistant_run": run,
+                "overlap": anchors[max(0, end - 3):end],
+                "position": end if len(messages) < limit else None,
+                "item_count": item_count,
+                "remaining": len(messages) - end,
+            }
 
         def gap():
             if state.get("inbox_recovery") != mac_tid:
@@ -1683,7 +1696,7 @@ class OwnerQuestionWatcher:
                 "thread_id": mac_tid,
                 "initialized_at": now,
                 "processed_keys": keys,
-                **(checkpoint(-1) if anchors else {"through": None}),
+                **checkpoint(len(keys)),
                 "visible_posts": sorted(known_digests.intersection(map(post_digest, messages))),
             }
             state.pop("inbox_recovery", None)
@@ -1722,10 +1735,43 @@ class OwnerQuestionWatcher:
             start = markers.index(through) + 1
         else:
             return gap()
-        for key in prior_routes:
-            if (keys.count(key) != 1 or counts[identities[keys.index(key)]] != 1
-                    or messages[keys.index(key)]["role"] != "user"):
+        if not legacy:
+            # One matching line in a truncated tail could be a later copy.
+            # Corroborate it with preceding records and, when both reads
+            # include the beginning, its absolute position.
+            overlap = cursor.get("overlap")
+            position = cursor.get("position")
+            if (not isinstance(overlap, list) or not isinstance(cursor.get("visible_posts"), list)
+                    or (start and not overlap) or start < len(overlap)
+                    or (len(messages) >= limit and len(overlap) < 2)
+                    or (start and anchors[start - len(overlap):start - 1] != overlap[:-1])
+                    or (position is not None and len(messages) < limit and start != position)):
                 return gap()
+
+            if len(messages) >= limit:
+                previous = cursor.get("item_count")
+                if item_count is not None and type(previous) is int:
+                    # Timeline items include non-messages. An upper bound
+                    # that could fill the slice requires more evidence.
+                    growth = item_count - previous
+                    if growth < 0 or growth + cursor["remaining"] >= limit:
+                        return gap()
+                elif not any(m.get("id") or m.get("messageId") or m.get("runId")
+                             for m in messages[start - len(overlap):start]):
+                    return gap()
+
+        # Migrate pending keys once. New retry identities include the role,
+        # independent of any same-text assistant echo in this CLI slice.
+        retries = {}
+        for key, route in prior_routes.items():
+            lookup = keys if legacy else anchors
+            if lookup.count(key) != 1:
+                return gap()
+            i = lookup.index(key)
+            if counts[anchors[i]] != 1 or messages[i]["role"] != "user":
+                return gap()
+            retries[anchors[i]] = route
+        prior_routes = retries
 
         # Only legacy state can contain successes recorded after a retry.
         if legacy:
@@ -1733,9 +1779,9 @@ class OwnerQuestionWatcher:
                 start += 1
             if any(k in processed for k in keys[start:]):
                 return gap()
-        pending = [i for i, key in enumerate(keys) if key in prior_routes or i >= start]
+        pending = [i for i, key in enumerate(anchors) if key in prior_routes or i >= start]
         batch = pending[:INBOX_MESSAGES_LIMIT]
-        if any(counts[identities[i]] != 1 for i in batch
+        if any(counts[anchors[i]] != 1 for i in batch
                if messages[i]["role"] == "user" or i == batch[-1]):
             return gap()
         routed: List[Dict[str, Any]] = []
@@ -1751,6 +1797,8 @@ class OwnerQuestionWatcher:
         if legacy:
             visible.update(known_digests.intersection(
                 post_digest(m) for k, m in keyed_msgs[:start] if k in processed))
+        elif start and through != cursor["through"]:
+            visible.update(known_digests.intersection([post_digest(messages[start - 1])]))
         # A failed clarification must not turn into an answer on retry.
         retry_routes = dict(prior_routes)
         end = start
@@ -1759,7 +1807,7 @@ class OwnerQuestionWatcher:
                 break
             key, msg = keyed_msgs[i]
             end = max(end, i + 1)
-            retry_routes.pop(key, None)
+            retry_routes.pop(anchors[i], None)
             text = msg["text"].strip()
             digest = post_digest(msg)
             if digest in known_digests:
@@ -1789,7 +1837,7 @@ class OwnerQuestionWatcher:
                 text, active_entries, cur_entries, visible=visible)
             route = {e["receipt_id"]: e.get("message_digest")
                      for e in ([target] if target else candidates)}
-            if key in prior_routes and prior_routes[key] != route:
+            if anchors[i] in prior_routes and prior_routes[anchors[i]] != route:
                 new_processed.append(key)
                 ignored.append({"key": key, "reason": "reply-target-changed"})
                 continue
@@ -1802,7 +1850,7 @@ class OwnerQuestionWatcher:
                         new_processed.append(key)
                         disambiguated.append(key)
                     else:
-                        retry_routes[key] = route
+                        retry_routes[anchors[i]] = route
                         retryable.append({"key": key, "reason": "disambiguation-send-failed"})
                 else:
                     new_processed.append(key)
@@ -1824,7 +1872,7 @@ class OwnerQuestionWatcher:
                 new_processed.append(key)
                 routed.append({"receipt_id": rid, "match": match_kind, "status": status or "delivered"})
             else:
-                retry_routes[key] = route
+                retry_routes[anchors[i]] = route
                 retryable.append({"receipt_id": rid, "match": match_kind,
                                   "status": status or "failed", "error": rep.get("error")})
 
@@ -1834,7 +1882,7 @@ class OwnerQuestionWatcher:
         if not isinstance(final_cursor, dict) or str(final_cursor.get("thread_id") or "") != mac_tid:
             final_cursor = {"thread_id": mac_tid, "initialized_at": now, "processed_keys": []}
         self._record_processed_keys(final_cursor, list(cursor.get("processed_keys") or []) + new_processed)
-        final_cursor.update(checkpoint(end - 1) if end else {"through": None})
+        final_cursor.update(checkpoint(end))
         catching_up = len(pending) > len(batch) or bool(retryable)
         if catching_up:
             final_state["inbox_recovery"] = mac_tid

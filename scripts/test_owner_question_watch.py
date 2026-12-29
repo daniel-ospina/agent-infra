@@ -1407,7 +1407,10 @@ def rolling_inbox(tmp_path):
     def read(argv, timeout):
         limit = int(argv[-2])
         box.calls.append((limit, timeout))
-        return box.rc, json.dumps({"messages": box.rows[-limit:]}), "private-marker"
+        result = {"messages": box.rows[-limit:]}
+        if hasattr(box, "items"):
+            result["thread"] = {"threadId": "inbox", "itemCount": box.items}
+        return box.rc, json.dumps(result), "private-marker"
 
     def reply(rid, text):
         box.attempts.append((rid, text))
@@ -1563,6 +1566,89 @@ def test_5066_missing_retry_cannot_be_replaced(rolling_inbox):
     b.rows[-1]["runId"] = "different"
     b.fail = False
     assert not b.tick()["ok"] and b.cursor() == cursor and len(b.attempts) == 1
+
+
+@pytest.mark.parametrize("run", [None, "same-run"])
+@pytest.mark.parametrize("between", [6, 7])
+def test_5066_repeated_boundary_beyond_short_window(rolling_inbox, run, between):
+    b = rolling_inbox
+    repeated = dict(role="system", text="status", runId=run)
+    b.rows.append(repeated)
+    b.tick()
+    cursor = b.cursor()
+    b.append(role="user")
+    b.append(between)
+    b.rows.append(repeated)
+    assert not b.tick()["ok"] and b.cursor() == cursor
+    assert not b.tick()["ok"] and b.cursor() == cursor
+    assert not b.attempts
+
+
+def test_5066_edited_duplicate_never_replays_history(rolling_inbox):
+    b = rolling_inbox
+    b.append()
+    b.append(role="user")
+    b.rows.append(dict(b.rows[1]))
+    b.tick()
+    b.rows[-1]["text"] += " (complete)"
+    for _ in range(2):
+        assert not b.tick()["ok"] and not b.attempts
+
+
+def test_5066_echo_does_not_mask_user_retry(rolling_inbox):
+    b = rolling_inbox
+    b.tick()
+    b.append(role="user")
+    b.rows.append(dict(b.rows[-1], role="assistant"))
+    b.fail = True
+    assert b.tick()["retryable"]
+    b.fail = False
+    assert b.tick()["ok"] and b.tick()["ok"]
+    assert b.attempts == [("oq-test", "synthetic-1")] * 2
+
+
+def test_5066_completed_stream_establishes_visibility(rolling_inbox):
+    b = rolling_inbox
+    post = b.rows[0]["text"]
+    b.rows[0]["text"] = post[:-1]
+    b.tick()
+    b.rows[0]["text"] = post
+    b.append(role="user")
+    assert not b.tick()["ok"]
+    assert b.tick()["ok"] and b.tick()["ok"]
+    assert b.attempts == [("oq-test", "synthetic-1")]
+
+
+def test_5066_repeated_suffix_cannot_replace_a_truncated_boundary(rolling_inbox):
+    b = rolling_inbox
+    suffix = [dict(role="system", runId=None, text=str(i)) for i in range(3)]
+    b.rows.extend(suffix)
+    b.tick()
+    before = b.cursor()
+    b.append(role="user")
+    b.append(6)
+    b.rows.extend(suffix)
+    for _ in range(2):
+        assert not b.tick()["ok"] and b.cursor() == before and not b.attempts
+
+
+def test_5066_timeline_growth_can_displace_a_whole_window(rolling_inbox):
+    b = rolling_inbox
+    b.append(9)
+    b.items = 100
+    b.tick()
+    b.append(role="user")
+    b.items += 1
+    assert b.tick()["ok"] and len(b.attempts) == 1
+    cursor = b.cursor()
+    suffix = b.rows[-3:]
+    b.append(role="user")
+    b.append(6)
+    b.rows.extend(suffix)
+    b.items += 10
+    assert not b.tick()["ok"] and b.cursor() == cursor
+    assert not b.tick()["ok"] and b.cursor() == cursor
+    assert len(b.attempts) == 1
 
 
 def test_5015_flock_busy_skips_cleanly_mac_only_and_health(tmp_path, monkeypatch):
