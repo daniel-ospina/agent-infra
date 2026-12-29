@@ -24,6 +24,38 @@ into the orchestrator MCP server in `mcp-servers/orchestrator/server.py`.
 | `status` | read receipts by `receipt_id`, `issue_ref`, or `lane_id`; transition `OPEN` -> `ANSWERED` or `WITHDRAWN` |
 | `remind` | Stage 4 (read-only): return a compact, self-contained phone-sized reminder for one unambiguous `OPEN` submitted human-gate receipt (never guesses on ambiguity; refuses resolved/stale/ineligible receipts; preserves `Context:`, `Evidence:`, `Why your call:`, and `criteria_check` criteria and validation plan), or validate a caller-supplied `message` and suggest the full replacement when lossy |
 
+## Binding prior decisions (#5041)
+
+Search the intended shared Tortoise graph first. Issues, plans, PRs, earlier chat, code and vendor
+practice can point to a decision. Only a current, applicable selection with linked reasons can bind
+later work. Follow the sources, conditions, supersession history and contrary evidence. Explain
+what changed and why the original choice still applies or deserves reopening. Direct instructions
+and independent approval and safety gates still apply.
+
+For a binding claim, send `prior_decision` at triage and submission. Set
+`has_recorded_decision_conflict=true` for a conflict. Keep `tortoise_decision_id` for the pending
+question. A living analysis may remain open indefinitely. It cannot establish prior authority.
+
+| Field in `prior_decision` | Evidence |
+|---|---|
+| `decision_id` | Live decision Event with an end time and a selection |
+| `option_id`, `outcome` | Selected option ID and its exact title |
+| `reason_id`, `rationale` | Current supporting statement ID and its exact text, linked toward that option by IMPL |
+| `assumptions` | How the conditions behind the choice hold or changed for this question |
+| `opposing_evidence` | Map each incoming NAND objection ID on the option or reason to an assessment of that objection. Use `{}` when there are none. |
+
+The server reads the hosted decision argument view using its configured Tortoise credential
+(`TORTOISE_MCP_API_KEY` or legacy `TORTOISE_API_KEY`). Configure it for the intended shared graph.
+A receipt retains the references and submission rechecks them even when omitted. Direct submissions
+and reopens use the same check. State the outcome and reasons in plain language in the research field.
+Topic overlap checks relevance mechanically. Agents remain responsible for evaluating the evidence.
+
+After a successful search with no applicable match, omit `prior_decision` and report “No prior
+decision applies” alongside the research findings. This is a report of the agent's search.
+A missing record, partial view, failed lookup or missing credential cannot prove absence.
+Retry unavailable reads. Repair unsupported claims before surfacing a brief. Refusal preserves
+independent holds and does not submit a brief or notify the owner.
+
 ## Routes
 
 - `AUTO_DO` — trivial / obvious yes (non-guarded)

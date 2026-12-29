@@ -191,7 +191,7 @@ python3 "$TORTOISE"/tools/collision_preflight.py "$ISSUE_NUMBER" --repo "$REPO_A
 
 **When it applies — all three must hold:**
 
-1. A **recorded decision** exists in its own home: an owner ruling, a decision section of a plan doc, a decision comment on an issue, or a Tortoise point carrying one (the same definition `AGENTS.md` uses for the contradiction test).
+1. Verify the applicable prior decision inside Tortoise under the shared contradiction test. External references are search leads only. An unavailable lookup cannot authorize the lean path.
 2. The work is to **carry it out** — the issue's ask is "implement this ruling", not "decide how".
 3. Nothing in the change **reverses** the decision. If the implementation would depart from it, that is a **reopen** in the decision's own home, not a lean dispatch.
 
@@ -204,7 +204,7 @@ python3 "$TORTOISE"/tools/collision_preflight.py "$ISSUE_NUMBER" --repo "$REPO_A
 - **PROVE** — tests, mutation proof for fail-closed branches, and the exact-head code review + attestation;
 - any `AGENTS.md` hard rule the change touches (surface approval, worktree isolation, never edit a PR body after recording a review).
 
-**The research artifact is satisfied by the decision reference** — checkably, not by self-certification: the `<!-- research: v1 -->` block may carry `**Basis:** <resolvable pointer>` (an `owner/repo#N`, a `**Decision:**`/`OVERRIDES:` line, a decision comment, a Tortoise point of decision type, or a `docs/plans/<file>.md#<section>` that **exists** — it must resolve *to a decision*, not merely to a document) in place of the citation fields, but `FALSIFIER:` and `Gaps:` stay — carrying out a decision can still be wrong. A `**Basis:**` that does not resolve, or a "decision" that is the lane's own judgement, is **not** this path: run the normal pipeline. Ambiguous → not lean. Step 2 of #2861 makes the merge gate check the pointer resolves.
+**The research artifact requires a verified basis.** In the `<!-- research: v1 -->` comment cite the Tortoise decision, selected outcome and linked reasons under `**Basis:**`. Check supersession, changed assumptions and contrary evidence. Keep `FALSIFIER:` and `Gaps:`. An issue or document alone cannot qualify. If uncertain use the normal pipeline. Record `Path: decided-ruling (<decision location>)` with the plan.
 
 **Signature in the artifact:** a lane on this path writes `Path: decided-ruling (<decision location>)` in the same comment that carries the Review Scope Contract. A lane that writes it without a resolvable decision location has **not** taken this path — it has skipped the gate.
 

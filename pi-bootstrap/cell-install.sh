@@ -2518,6 +2518,8 @@ install_spawn_gate() {
   if [ ! -f "$src" ]; then
     die "$src is missing from the checkout — the pi spawn-point gate (#1884) cannot be installed, so a hand-written runner's \`pi\` would be ungated and silent"
   fi
+  install_file "$INFRA_ROOT/pi-bootstrap/lib/cell-research-env.sh" "$DEST/bin/cell-research-env.sh" \
+    || die "could not install the cell Pi research environment loader"
   install_file "$src" "$dst" || die "could not install $dst"
   log_line "pi spawn-point gate installed at $dst (#1884)"
 }
@@ -2530,6 +2532,9 @@ guard_spawn_gate() {
   if [ ! -f "$src" ]; then
     fail "$src is missing from the checkout — verify cannot vouch for the spawn-point gate it did not read"
     return 0
+  fi
+  if ! cmp -s "$INFRA_ROOT/pi-bootstrap/lib/cell-research-env.sh" "$DEST/bin/cell-research-env.sh"; then
+    fail "cell Pi research environment loader missing or stale in $DEST/bin"
   fi
   if [ ! -f "$dst" ]; then
     fail "pi spawn-point gate MISSING: $dst — every \`pi\` started by a caller that does not source spawn-gate.sh (a hand-written runner, a tmux one-liner) would be UNGATED AND SILENT, which is #1884"
