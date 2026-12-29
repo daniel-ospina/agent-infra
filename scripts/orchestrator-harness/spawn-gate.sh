@@ -4799,12 +4799,14 @@ run_agent() { # run_agent <seconds> <logfile> <promptfile> [label]
   # written immediately before the `pi` spawn, after every gate that can still refuse — see
   # `lane_registry_begin`'s neighbouring comment. `lane-exec.sh` and `merge-one.sh` emit theirs at their
   # own launch points, where nothing after them can refuse.
-  local lane_provider="${PI_LANE_PROVIDER:-}" lane_model="${PI_LANE_MODEL:-}"
-  if [ -z "$lane_model" ]; then
+  # The env-overridable default pair stays literal here (red-fixer.test.sh (6) pins both halves,
+  # agent-infra#2208); the env-file resolution below only REPLACES a half that was not set ambiently.
+  local lane_provider="${PI_LANE_PROVIDER:-deepseek}" lane_model="${PI_LANE_MODEL:-deepseek-flash}"
+  if [ -z "${PI_LANE_MODEL:-}" ]; then
     local _sg_fp="" _sg_fm="" _sg_fp_eff=""
     _sg_resolve_lane_env_pair
-    if [ -z "$lane_provider" ]; then
-      lane_provider="${_sg_fp:-deepseek}"
+    if [ -z "${PI_LANE_PROVIDER:-}" ] && [ -n "$_sg_fp" ]; then
+      lane_provider="$_sg_fp"
     fi
     _sg_fp_eff="${_sg_fp:-deepseek}"
     if [ -n "$_sg_fm" ] && [ "$_sg_fp_eff" = "$lane_provider" ]; then
@@ -4814,8 +4816,6 @@ run_agent() { # run_agent <seconds> <logfile> <promptfile> [label]
     else
       lane_model="deepseek-flash"
     fi
-  elif [ -z "$lane_provider" ]; then
-    lane_provider="deepseek"
   fi
   # ⛔ THE AGENT GETS ITS OWN PROCESS GROUP AND NONE OF ITS CHILDREN OUTLIVE THE TURN (#2163).
   # A `pi` that has finished its turn can leave tool children behind, and a wrapper that merely
