@@ -1387,8 +1387,10 @@ class OwnerQuestionWatcher:
             # replies must not fall through to a surviving peer on withdrawal.
             if entry["status"] in ("active", "awaiting_submission") and state.get("inbox_cursor"):
                 entry["pending_inbox_clear"] = True
+                # reply() verified submission and delivery before reconciling.
+                # Legacy entries can lack the local submitted flag.
                 entry["inbox_answered"] = (invoked_by == "reply" and receipt_id == rid
-                                           and cleared_state == "ANSWERED" and bool(entry.get("submitted")))
+                                           and cleared_state == "ANSWERED")
                 entry.pop("inbox_clear_remaining", None)
             if not remaining and gid in routing_groups:
                 # Retry cleanup after the last hold clears, without treating it as an answer.

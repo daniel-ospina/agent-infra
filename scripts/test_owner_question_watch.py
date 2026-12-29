@@ -1294,7 +1294,7 @@ def test_5015_watch_ordinary_reply_intake_restart_dedupe_and_retry(tmp_path, mon
     assert len(sent_to_cell) == 1
 
 
-@pytest.mark.parametrize("retry_pair", [False, True])
+@pytest.mark.parametrize("retry_pair", [None, "current", "legacy"])
 def test_5015_multi_question_disambiguation_and_shared_inbox_guard(tmp_path, retry_pair):
     remote = _bare_remote(tmp_path)
     state_file = tmp_path / "watch-multi.json"
@@ -1355,6 +1355,10 @@ def test_5015_multi_question_disambiguation_and_shared_inbox_guard(tmp_path, ret
     assert rc == 0 and sorted(out["poll"]["surfaced"]) == ["oq-cell3-a", "oq-cell4-b"]
 
     if retry_pair:
+        if retry_pair == "legacy":
+            state = watch.load_state(str(state_file))
+            state["entries"]["oq-cell3-a"].pop("submitted")
+            watch.save_state(str(state_file), state)
         inbox_messages.extend({"role": "user", "runId": str(i), "text": text}
                               for i, text in enumerate(("#101 yes", "yes", "#101 again", "#102 yes")))
         assert watcher.watch()[0]["inbox"]["retryable"] and not sent
