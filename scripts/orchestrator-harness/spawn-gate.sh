@@ -4326,7 +4326,10 @@ _sg_resolve_lane_env_pair() {
     case "$_pv" in
       ''|*[[:space:]]*) : ;;
       *)
-        if [ -n "$_sg_fp" ] && [ "$_pv" != "$_sg_fp" ] && [ -z "$_mv" ]; then
+        # Compare against the EFFECTIVE provider so far: with no recorded provider the
+        # earlier file's model belongs to the implicit deepseek default, so a later file
+        # naming a different provider must not inherit it (cross-file half-pin).
+        if [ "$_pv" != "${_sg_fp:-deepseek}" ] && [ -z "$_mv" ]; then
           _sg_fm=""
         fi
         _sg_fp="$_pv"
