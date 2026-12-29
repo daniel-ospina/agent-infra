@@ -1807,6 +1807,45 @@ def test_5066_short_legacy_history_cannot_move_to_a_later_copy(rolling_inbox, ch
         assert not b.tick()["ok"] and b.cursor() == before and not b.attempts
 
 
+@pytest.mark.parametrize("pending", [False, True])
+def test_5066_legacy_occurrence_collision_after_retry(rolling_inbox, pending):
+    b = rolling_inbox
+    b.rows.insert(0, dict(role="assistant", runId=None, text="Yes"))
+    b.append(49)
+    b.tick()
+    state = watch.load_state(b.path)
+    cursor = state["inbox_cursor"]
+    b.append(role="user")
+    b.rows.append(dict(role="user", runId=None, text="Yes"))
+    first, second = [watch._inbox_message_key(m, {}) for m in b.rows[-2:]]
+    # Old cursors appended successes in delivery order. Widening now
+    # assigns the user key to the earlier assistant outside the baseline.
+    before = {k: cursor[k] for k in
+              ("thread_id", "initialized_at", "processed_keys", "visible_posts")}
+    before["last_checked_at"] = "legacy"
+    before["processed_keys"] += [first] if pending else [second, first]
+    before["retry_routes"] = {second: {"oq-test": cursor["visible_posts"][0]}} if pending else {}
+    state["inbox_cursor"] = before
+    watch.save_state(b.path, state)
+    for _ in range(2):
+        assert not b.tick()["ok"] and b.cursor() == before and not b.attempts
+
+
+def test_5066_legacy_baseline_cannot_be_reordered_on_widening(rolling_inbox):
+    b = rolling_inbox
+    b.rows[:0] = [dict(role="assistant", runId=None, text=t) for t in ("Yes", "I")]
+    b.append(47)
+    b.rows.extend([dict(role="user", runId=None, text="Yes"), dict(b.rows[1])])
+    assert b.tick()["baselined"] == 50
+    state = watch.load_state(b.path)
+    before = {k: state["inbox_cursor"][k] for k in
+              ("thread_id", "initialized_at", "processed_keys")}
+    state["inbox_cursor"] = before
+    watch.save_state(b.path, state)
+    b.rows[-1]["text"] += " understand."
+    assert not b.tick()["ok"] and b.cursor() == before and not b.attempts
+
+
 def test_5015_flock_busy_skips_cleanly_mac_only_and_health(tmp_path, monkeypatch):
     remote = _bare_remote(tmp_path)
     state_file = tmp_path / "lock-watch.json"

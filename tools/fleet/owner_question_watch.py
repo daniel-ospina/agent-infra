@@ -1718,20 +1718,22 @@ class OwnerQuestionWatcher:
         legacy = "through" not in cursor
         truncated = len(messages) >= limit
         if legacy:
-            # Before retry_routes, a failed send could leave a hole between
-            # processed records. Its original target cannot be reconstructed.
-            if not set(processed).issubset(keys):
+            # Every legacy key must map to one record, regardless of role.
+            # Widening can renumber occurrences and the last success can
+            # be an older retry, not the transcript boundary.
+            legacy_counts = Counter(identities)
+            if any(legacy_counts[k] != 1 for k in set(processed).union(prior_routes)):
                 return gap()
             # A short legacy baseline started at the beginning of the thread.
             # Streaming text can recur later, so set membership alone is not
             # proof that the original prefix survived.
             short = len(processed) + len(prior_routes) < INBOX_MESSAGES_LIMIT
-            if "last_checked_at" not in cursor and short and keys[:len(processed)] != processed:
-                return gap()
             known = [i for i, k in enumerate(keys) if k in processed]
-            if processed and (not known or identities.count(processed[-1]) != 1):
-                return gap()
             start = known[-1] + 1 if known else 0
+            if "last_checked_at" not in cursor:
+                first_baseline = 0 if short else start - len(processed)
+                if keys[first_baseline:start] != processed:
+                    return gap()
             if truncated and (not start or not identities[start - 1].startswith("id:")):
                 return gap()
             if ("last_checked_at" in cursor and "retry_routes" not in cursor
