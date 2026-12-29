@@ -825,7 +825,7 @@ Do NOT evaluate on: diff size, number of files touched, implementation speed.
 2. DRAFT THE PLAN: problem statement, proposed solution, implementation plan, testing strategy, verification plan, acceptance criteria, runtime prerequisites, and `### Integration Docs` (deps + versions + API-surface findings, from Codebase Explorer DEPENDENCIES + Phase 1.5 findings — see §Phase 1.5 Sub-step C).
 3. CLASSIFY THE DOMAIN — mandatory, binary. Is this gate/enforcement code whose correctness is "an attacker cannot make it fail open"? If YES, DECLARE THE ADVERSARIAL THREAT SURFACE: the in-scope bypass classes (each with the adversarial input and the required behaviour) and the classes explicitly OUT OF SCOPE. If NO, state `(not adversarial)` explicitly — an undeclared classification is a gap.
 
-Output the complete plan draft, including `### Adversarial Threat Surface` when (and only when) step 3 declared one. The declaration is what bounds the review at 2 cycles and makes threat-list coverage the acceptance criterion — see `AGENTS.md` §Hard Cap.
+Output the complete plan draft, including `### Adversarial Threat Surface` when (and only when) step 3 declared one. This caps plan review at two cycles. For code review it moves the first progress check to at most two completed fixes. Both require threat-list coverage.
 ```
 
 #### Agent B (Complex only):
@@ -906,7 +906,7 @@ Each review cycle dispatches FRESH `task` sub-agents.
 - Honest-stuck: issue count non-decreasing for 3 cycles → escalate. **Independent signal — fires regardless of recurrence** (a one-for-one churn has low recurrence but is not converging)
 - Zero-progress: plan unchanged for 2 cycles → escalate
 - Convergence: strict subset of prior cycle → escalate with remaining issues
-**Safety cap:** 10 cycles. **Adversarial domain** (a declared `### Adversarial Threat Surface`): **2 cycles** — acceptance is threat-list coverage, residuals are filed from cycle 1 and not chased, and a bounded exit must be disclosed (`[ADVERSARIAL-BOUND] cycles=<N> threats=<K> covered=<K> residuals=<#N,…|none>`). <!-- adversarial-bound: cap=2 -->
+**Plan review safety cap** is 10 cycles, or **2 cycles** for a declared `### Adversarial Threat Surface`. Require threat-list coverage, file out-of-scope residuals from cycle 1 and disclose any coverage-based exit (`[ADVERSARIAL-BOUND] cycles=<N> threats=<K> covered=<K> residuals=<#N,…|none>`). <!-- adversarial-bound: cap=2 -->
 
 ---
 

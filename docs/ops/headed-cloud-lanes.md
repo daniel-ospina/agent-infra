@@ -202,6 +202,21 @@ T3 without any inbound access to the Mac (#4952 zero-peer-link preserved):
   an arbitrary outbound `cmux vm exec` shell, so origin unpin is deferred to the origin lane's
   shared last-open guard unless an explicit origin-unpin hook is configured. (3) Deep links appear
   only when the receipt carries one; otherwise the owning thread id + `origin_host` are stated.
+- **Inbox recovery (#5066)** — The first read baselines up to 50 messages. Later reads ask
+  for eight during routine intake. After a withdrawal the watcher requests up to 500
+  immediately, so its first successful read sets the cutoff for queued replies.
+  If the last observed message or a pending retry falls outside that window,
+  the watcher reports incomplete intake and requests up to 500 on the next scheduled tick.
+  Each tick makes one inbox read with a 15-second timeout. A failed read leaves the cursor
+  intact. Recovery processes up to 50 records in order per tick and stops on a failed
+  delivery. A legacy cursor needs a wider read to recover the prior boundary.
+  If the wider read cannot identify the boundary or pending retries unambiguously,
+  `inbox history gap` requires operator reconciliation. Preserve the state file. Deleting
+  it would baseline unread replies. The CLI exposes only the latest messages, so a gap
+  beyond this window cannot be automatically recovered. A full 500-message legacy read
+  without stable message IDs also needs reconciliation. A run ID can cover several messages.
+  The timeline count includes non-message items, so a large jump can require a wider
+  read even when only a few replies arrived.
 - **Scheduled Mac activation (`#5015`):** `templates/launchd/com.eldato.owner-question-watch.plist`
   runs `~/.pi/agent/scripts/fleet/owner_question_watch.py watch --mac-only` every 60s under `launchd`
   (serialized via `fcntl.flock`, self-logging capped `0600` JSONL log at
@@ -210,7 +225,16 @@ T3 without any inbound access to the Mac (#4952 zero-peer-link preserved):
   non-executing from `~/.pi/agent/keys.env` (`0600`) when the default state file is used. Ordinary
   replies in the configured Mac inbox thread route outbound-only after first-run baselining, with
   explicit `Ref: oq-...` / `#issue` / `PR #N` disambiguation when multiple foreign gates are open,
-  and a shared-inbox last-open Mac unpin guard. Health check: `owner_question_watch.py health --json`.
+  and a shared-inbox last-open Mac unpin guard.
+- **Relay health** — Run `owner_question_watch.py health --json` to inspect local state without
+  contacting T3 or the receipt store. Exit 0 requires a successful receipt poll and, for a
+  configured inbox, successful reply intake. Each must be at most 300 seconds old by default
+  (`--max-age-seconds`). `last_poll_status`, `last_ok_at` and `age_seconds` describe the poll.
+  `last_inbox_status` and `inbox_age_seconds` describe intake. A timeout or retryable delivery
+  failure leaves intake `failed`. A new or interrupted read is `unmeasured`, including on upgrade
+  until the first successful watch. A standalone poll or direct reply cannot restore intake
+  health. The next successful watch can, even with zero messages. A watch with no inbox
+  configured records `disabled` and requires only the poll.
 
 ## Quiet-until-question lifecycle (Option A)
 

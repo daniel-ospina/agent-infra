@@ -24,6 +24,38 @@ into the orchestrator MCP server in `mcp-servers/orchestrator/server.py`.
 | `status` | read receipts by `receipt_id`, `issue_ref`, or `lane_id`; transition `OPEN` -> `ANSWERED` or `WITHDRAWN` |
 | `remind` | Stage 4 (read-only): return a compact, self-contained phone-sized reminder for one unambiguous `OPEN` submitted human-gate receipt (never guesses on ambiguity; refuses resolved/stale/ineligible receipts; preserves `Context:`, `Evidence:`, `Why your call:`, and `criteria_check` criteria and validation plan), or validate a caller-supplied `message` and suggest the full replacement when lossy |
 
+## Binding prior decisions (#5041)
+
+Search the intended shared Tortoise graph first. Issues, plans, PRs, earlier chat, code and vendor
+practice can point to a decision. Only a current, applicable selection with linked reasons can bind
+later work. Follow the sources, conditions, supersession history and contrary evidence. Explain
+what changed and why the original choice still applies or deserves reopening. Direct instructions
+and independent approval and safety gates still apply.
+
+For a binding claim, send `prior_decision` at triage and submission. Set
+`has_recorded_decision_conflict=true` for a conflict. Keep `tortoise_decision_id` for the pending
+question. A living analysis may remain open indefinitely. It cannot establish prior authority.
+
+| Field in `prior_decision` | Evidence |
+|---|---|
+| `decision_id` | Live decision Event with an end time and a selection |
+| `option_id`, `outcome` | Selected option ID and its exact title |
+| `reason_id`, `rationale` | Current supporting statement ID and its exact text, linked toward that option by IMPL |
+| `assumptions` | How the conditions behind the choice hold or changed for this question |
+| `opposing_evidence` | Map each incoming NAND objection ID on the option or reason to an assessment of that objection. Use `{}` when there are none. |
+
+The server reads the hosted decision argument view using its configured Tortoise credential
+(`TORTOISE_MCP_API_KEY` or legacy `TORTOISE_API_KEY`). Configure it for the intended shared graph.
+A receipt retains the references and submission rechecks them even when omitted. Direct submissions
+and reopens use the same check. State the outcome and reasons in plain language in the research field.
+Topic overlap checks relevance mechanically. Agents remain responsible for evaluating the evidence.
+
+After a successful search with no applicable match, omit `prior_decision` and report “No prior
+decision applies” alongside the research findings. This is a report of the agent's search.
+A missing record, partial view, failed lookup or missing credential cannot prove absence.
+Retry unavailable reads. Repair unsupported claims before surfacing a brief. Refusal preserves
+independent holds and does not submit a brief or notify the owner.
+
 ## Routes
 
 - `AUTO_DO` — trivial / obvious yes (non-guarded)
@@ -194,6 +226,39 @@ holds the code and reasoning (do not route T3 lane questions into detached hidde
    working and on clean finish, and call `unsnooze` + `pin` (plus best-effort `mark_unread` on
    run >= 2; run 1 rejects `mark_unread` until a run completes) ONLY when a genuine owner question
    passes `submit_brief` (then `unpin` + `snooze` after Daniel replies and work resumes).
+
+## Checking the Codex hooks offline (#5070)
+
+When `CODEX_HOME` (by default `~/.codex`) exists, setup prints one advisory on stderr.
+To inspect the same registrations after setup, run the installed checker.
+
+```sh
+python3 -IBS "$HOME/.pi/agent/scripts/fleet/codex_owner_question_hook.py" install --check --json
+```
+
+The check reads the user’s `hooks.json` and `config.toml` locally. It leaves both files
+untouched, launches no hooks and sends no alerts. A missing Codex home stays quiet
+during setup. An unavailable check leaves setup free to continue.
+
+- **Registration** determines `ok` and the check’s exit status. Zero means one matching
+  command per event with the installed definition, including the 5-second
+  UserPromptSubmit and 10-second Stop timeouts. Exit 1 covers missing, changed,
+  duplicate or unreadable registrations. The `expected` and `entries` hashes cover
+  command text only.
+- **Local disablement** reflects explicit false values in `features.hooks`, the legacy
+  `features.codex_hooks` or the matching `hooks.state` entry’s `enabled` field.
+  A false `disabled` value only means no local switch disabled that entry.
+  Unavailable state yields `null`. Project and managed policies may also apply.
+- **Trust** is absent, invalid, unverified or unavailable. Even a plausible digest
+  can belong to an older definition at the same position. Codex compares the
+  [current definition hash](https://github.com/openai/codex/blob/cfbdbdcc4a6308425c91e70d30fca332f1bdd530/codex-rs/hooks/src/engine/discovery.rs#L1127-L1144).
+  The offline `trusted` flags and `all_trusted` stay false. Inspect the current
+  [Codex hook list](https://developers.openai.com/codex/hooks/#review-and-trust-hooks)
+  with `/hooks` for the provider’s verdict.
+- **Execution** remains `unobserved`. Only a lifecycle event can show that a handler ran.
+
+The reader treats malformed, nonregular and over-1-MiB inputs as unavailable.
+Reading an existing TOML file needs Python 3.11 or newer.
 
 ## Passive lane safety net & T3-provider boundary (`#4979`)
 

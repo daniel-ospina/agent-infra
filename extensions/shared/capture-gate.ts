@@ -36,9 +36,27 @@
 // the operator file is the only enable, the env flag and the project file can
 // only deny. Env-wins for a data-egress switch is what made #803 surprising.
 
-import { existsSync, lstatSync, readFileSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync, statSync } from "node:fs";
 import { execSync } from "node:child_process";
+import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
+
+/** The product extension owns capture when installed alongside either legacy hook. */
+export function hasProductCapture(extensionsDir: string, productCapturePath?: string): boolean {
+  // Pi may resolve a legacy extension symlink into the checkout, so also
+  // check the active agent farm where the product installer writes its file.
+  const agentDir = process.env.PI_CODING_AGENT_DIR || join(homedir(), ".pi", "agent");
+  const candidates = productCapturePath === undefined
+    ? [join(extensionsDir, "tortoise-capture.ts"), join(agentDir, "extensions", "tortoise-capture.ts")]
+    : [productCapturePath];
+  return candidates.some((path) => {
+    try {
+      return statSync(path, { throwIfNoEntry: false })?.isFile() ?? false;
+    } catch {
+      return false;
+    }
+  });
+}
 
 /** Project-scoped deny file, relative to the repo root. */
 export const PROJECT_CAPTURE_RELPATH = join(".pi", "tortoise-capture.json");

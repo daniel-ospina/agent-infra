@@ -7069,6 +7069,13 @@ export default function (pi: ExtensionAPI) {
     },
   });
 
+  pi.on("session_start", () => {
+    if (process.env.CELL_RESEARCH_LAUNCH !== "1") return;
+    const inherited = Boolean(process.env.PERPLEXITY_API_KEY?.trim());
+    const available = pi.getActiveTools().includes("web_search");
+    process.stderr.write(`[cell-research] inherited=${inherited} web_search=${available}\n`);
+  });
+
   // ═══════════════════════════════════════════════════════════════
   // web_fetch — Fetch and extract a web page
   // ═══════════════════════════════════════════════════════════════

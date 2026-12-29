@@ -507,6 +507,7 @@ TOOLS: List[Dict[str, Any]] = [
                 "pr_number": {"type": ["string", "integer", "null"]},
                 "t3_thread_id": {"type": "string"},
                 "has_recorded_decision_conflict": {"type": "boolean"},
+                "prior_decision": {"type": "object"},
                 "changes_surface_membership": {"type": "boolean"},
                 "strategic_reweight": {"type": "boolean"},
                 "crosses_multiple_priorities": {"type": "boolean"},
@@ -2067,7 +2068,7 @@ def _claim_check(mods: Modules, args: Dict[str, Any]) -> Tuple[bool, Dict[str, A
 
 CLAIM_KEY_RE = re.compile(
     r"^(?:issue-[0-9]{1,12}|pr-[0-9]{1,12}|[0-9]{1,12}-[0-9a-fA-F]{12})\Z")
-CLAIM_OWNER_ID_RE = re.compile(r"^[A-Za-z0-9._:-]{1,200}\Z")
+CLAIM_OWNER_ID_RE = re.compile(r"^(?=.{1,200}\Z)(?:[A-Za-z0-9._:-]|%[0-9A-Fa-f]{2})+\Z")
 CLAIM_COMMIT_RE = re.compile(r"^[0-9a-fA-F]{40}\Z")
 _CLAIM_CLI_KEYS = frozenset(("rc", "ref", "owner", "commit", "until", "result"))
 
@@ -3621,6 +3622,23 @@ def _load_question_triage(mods: Modules):
     return mod
 
 
+def _is_native_handoff_only(payload: Dict[str, Any]) -> bool:
+    """True when persistence succeeded and only native-only T3 organize/verify remains (#5016)."""
+    if payload.get("refused") or bool(payload.get("persist_error")):
+        return False
+    if payload.get("outcome") not in (
+        "persisted_pending_native_surface", "transitioned_pending_native_unpin"
+    ):
+        return False
+    surf = payload.get("t3_surface") or {}
+    if surf.get("reason") != "no-local-t3-write-connection":
+        return False
+    if not (surf.get("native_action_required") or payload.get("native_action_required")):
+        return False
+    err = str(surf.get("error") or "")
+    return not err or err.startswith("T3_NATIVE_ORGANIZER_REQUIRED:")
+
+
 def _owner_question(mods: Modules, args: Dict[str, Any],
                     read_only: bool) -> Tuple[bool, Dict[str, Any]]:
     """Unified owner_question tool (#4897/#4979): triage | submit_brief | status | remind."""
@@ -3667,18 +3685,19 @@ def _owner_question(mods: Modules, args: Dict[str, Any],
                 pr_number=args.get("pr_number"),
                 t3_thread_id=args.get("t3_thread_id") or "",
                 has_recorded_decision_conflict=args.get("has_recorded_decision_conflict"),
+                prior_decision=args.get("prior_decision"),
                 changes_surface_membership=args.get("changes_surface_membership"),
                 lane_id=args.get("lane_id") or "",
                 strategic_reweight=bool(args.get("strategic_reweight")),
                 crosses_multiple_priorities=bool(args.get("crosses_multiple_priorities")),
                 low_tortoise_coverage=bool(args.get("low_tortoise_coverage")),
             )
-            return False, payload
+            return bool(payload.get("refused")), payload
         if action == "submit_brief":
             brief = {k: args.get(k) for k in (
                 "title", "gate_type", "context", "options", "criteria", "validation_plan",
                 "research_and_contradiction_check", "recommendation", "why_human",
-                "tortoise_decision_id")}
+                "tortoise_decision_id", "prior_decision", "has_recorded_decision_conflict")}
             payload = qt.submit_brief(
                 brief,
                 receipt_id=args.get("receipt_id") or "",
@@ -3694,8 +3713,10 @@ def _owner_question(mods: Modules, args: Dict[str, Any],
                 touched_files=touched,
                 prototype_shown=args.get("prototype_shown"),
             )
-            return (bool(payload.get("refused"))
-                    or bool((payload.get("t3_surface") or {}).get("error"))), payload
+            is_err = bool(payload.get("refused")) or (
+                bool((payload.get("t3_surface") or {}).get("error"))
+                and not _is_native_handoff_only(payload))
+            return is_err, payload
         if action == "remind":
             payload = qt.remind(
                 receipt_id=args.get("receipt_id") or "",
@@ -3713,8 +3734,10 @@ def _owner_question(mods: Modules, args: Dict[str, Any],
             state=args.get("state"),
             note=args.get("note") or "",
         )
-        return (bool(payload.get("refused"))
-                or bool((payload.get("t3_surface") or {}).get("error"))), payload
+        is_err = bool(payload.get("refused")) or (
+            bool((payload.get("t3_surface") or {}).get("error"))
+            and not _is_native_handoff_only(payload))
+        return is_err, payload
     except Exception as exc:                       # noqa: BLE001
         return True, {"error": "UNMEASURED(owner_question %s raised %s: %s)"
                       % (action, type(exc).__name__, exc)}

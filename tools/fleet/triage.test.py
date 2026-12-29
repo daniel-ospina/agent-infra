@@ -1911,6 +1911,17 @@ def leg_reminder_4979():
            and any(f["code"] == "developer_instructions_in_user_reply"
                    for f in d_leak.get("reminder_failures") or ()),
            str(d_leak))
+        for txt in (
+            "Nothing is pending your decision.",
+            "All merged. No decisions are pending your approval.",
+            "Merged #42. No further choices are waiting on your approval.",
+        ):
+            ok("negated pending status stays non-ask (%s)" % txt,
+               triage._declarative_ask(txt) is False and triage.asks_owner(txt) == triage.NOT_ASKED,
+               txt)
+        ok("mixed positive pending ask after negative clause still fires",
+           triage._declarative_ask(
+               "No code changes made; decision is still pending your approval.") is True)
 
 
 LEGS = (

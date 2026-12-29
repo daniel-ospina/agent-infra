@@ -43,7 +43,7 @@ set -euo pipefail
 # box with `ELDATO_ALLOW_TEST_HOME=1`, `FAKE_BOOTSTRAP_FAIL=1`, `FAKE_JOB_NOT_LOADED=<label>` or a
 # `TORTOISE_REPO` pointing at a broken checkout read differently from CI on the same code (measured:
 # 138/6, 49/80, 142/2 and §8 red respectively). Sections that need one set it explicitly, per run.
-unset ELDATO_ALLOW_TEST_HOME FAKE_BOOTSTRAP_FAIL FAKE_JOB_NOT_LOADED FAKE_BOOTSTRAP_NO_LOAD TORTOISE_REPO
+unset ELDATO_ALLOW_TEST_HOME FAKE_BOOTSTRAP_FAIL FAKE_JOB_NOT_LOADED FAKE_BOOTSTRAP_NO_LOAD TORTOISE_REPO FAKE_PRINT_SILENT_RC FAKE_PRINT_FAIL_RC FAKE_PRINT_FAIL_ONCE_AFTER_BOOTSTRAP FAKE_BOOTOUT_STUBBORN FAKE_BOOTOUT_PLIST_FAIL FAKE_LAUNCHCTL_HOLD_BOOTOUT_ONCE FAKE_LAUNCHCTL_HOLD_BOOTOUT_READY FAKE_LAUNCHCTL_HOLD_BOOTOUT_RELEASE FAKE_LAUNCHCTL_HOLD_BOOTOUT_GATE
 # #1863 F10 — and hold it EMPTY for the whole suite, not only inside `run_installer`: several sections
 # invoke the installer DIRECTLY (`bash "$INSTALLER" ...`) with a partial env list, so an ambient
 # TORTOISE_REPO (the orchestrator box sets it) leaked in and the {{TORTOISE_REPO}}-gated jobs resolved
@@ -103,11 +103,27 @@ echo "launchctl $*" >> "${FAKE_LAUNCHCTL_LOG:?}"
 loaded_mark="${FAKE_LAUNCHCTL_LOG:?}.loaded"
 case "$1" in
     print)             lbl="${2##*/}" ;;                       # gui/<uid>/<label> → <label>
-    bootstrap|bootout) lbl="$(basename "${3:-}" .plist)" ;;     # <domain> <plist path> → <label>
+    bootstrap)         lbl="$(basename "${3:-}" .plist)" ;;     # <domain> <plist path> → <label>
+    bootout)
+        if [ -n "${3:-}" ]; then
+            lbl="$(basename "$3" .plist)"
+        else
+            lbl="${2##*/}"
+        fi ;;
     *)                 lbl="" ;;
 esac
 case "$1" in
     bootstrap)
+        if [ -n "${FAKE_LAUNCHCTL_HOLD_ONCE:-}" ] && [ "${FAKE_LAUNCHCTL_HOLD_ONCE}" = "$lbl" ] \
+            && [ -n "${FAKE_LAUNCHCTL_HOLD_READY:-}" ] && [ ! -f "${FAKE_LAUNCHCTL_HOLD_READY}.done" ]; then
+            : > "${FAKE_LAUNCHCTL_HOLD_READY}.done"
+            : > "${FAKE_LAUNCHCTL_HOLD_READY}"
+            _w=0
+            while [ ! -f "${FAKE_LAUNCHCTL_HOLD_RELEASE:?}" ] && [ "$_w" -lt 150 ]; do
+                sleep 0.1
+                _w=$(( _w + 1 ))
+            done
+        fi
         if [ -n "${FAKE_BOOTSTRAP_FAIL:-}" ]; then
             echo "bootstrap failed (simulated)" >&2
             exit 1
@@ -115,15 +131,65 @@ case "$1" in
         # FAKE_BOOTSTRAP_NO_LOAD models the OTHER launchd shape: the request is ACCEPTED (exit 0) and
         # the job is not in the domain. It is the read-back's own control — with the read-back deleted
         # again, this box would read as converged.
-        [ -n "${FAKE_BOOTSTRAP_NO_LOAD:-}" ] || : > "$loaded_mark.$lbl" ;;
+        if [ -z "${FAKE_BOOTSTRAP_NO_LOAD:-}" ]; then
+            : > "$loaded_mark.$lbl"
+            rm -f "$loaded_mark.unloaded.$lbl"
+        fi ;;
     bootout)
-        rm -f "$loaded_mark.$lbl" ;;
+        if [ -n "${FAKE_LAUNCHCTL_HOLD_BOOTOUT_ONCE:-}" ] && [ "${FAKE_LAUNCHCTL_HOLD_BOOTOUT_ONCE}" = "$lbl" ] \
+            && [ -n "${FAKE_LAUNCHCTL_HOLD_BOOTOUT_READY:-}" ] && [ ! -f "${FAKE_LAUNCHCTL_HOLD_BOOTOUT_READY}.done" ] \
+            && { [ -z "${FAKE_LAUNCHCTL_HOLD_BOOTOUT_GATE:-}" ] || [ -f "${FAKE_LAUNCHCTL_HOLD_BOOTOUT_GATE}" ]; }; then
+            : > "${FAKE_LAUNCHCTL_HOLD_BOOTOUT_READY}.done"
+            : > "${FAKE_LAUNCHCTL_HOLD_BOOTOUT_READY}"
+            _bw=0
+            while [ ! -f "${FAKE_LAUNCHCTL_HOLD_BOOTOUT_RELEASE:?}" ] && [ "$_bw" -lt 150 ]; do
+                sleep 0.1
+                _bw=$(( _bw + 1 ))
+            done
+        fi
+        if [ -n "${FAKE_BOOTOUT_STUBBORN:-}" ] && [ "${FAKE_BOOTOUT_STUBBORN}" = "$lbl" ]; then
+            exit 1
+        fi
+        if [ -n "${3:-}" ] && [ -n "${FAKE_BOOTOUT_PLIST_FAIL:-}" ] && [ "${FAKE_BOOTOUT_PLIST_FAIL}" = "$lbl" ]; then
+            exit 1
+        fi
+        rm -f "$loaded_mark.$lbl"
+        : > "$loaded_mark.unloaded.$lbl" ;;
     print)
+        if [ -n "${FAKE_PRINT_SILENT_RC:-}" ]; then
+            exit "${FAKE_PRINT_SILENT_RC}"
+        fi
+        if [ -n "${FAKE_PRINT_FAIL_RC:-}" ]; then
+            echo "launchctl print error (simulated rc=${FAKE_PRINT_FAIL_RC})" >&2
+            exit "${FAKE_PRINT_FAIL_RC}"
+        fi
+        if [ -n "${FAKE_PRINT_FAIL_ONCE_AFTER_BOOTSTRAP:-}" ] && [ "${FAKE_PRINT_FAIL_ONCE_AFTER_BOOTSTRAP}" = "$lbl" ] \
+            && [ -f "$loaded_mark.$lbl" ] && [ ! -f "$loaded_mark.print-failed-once.$lbl" ]; then
+            : > "$loaded_mark.print-failed-once.$lbl"
+            echo "launchctl print read-back error (simulated once)" >&2
+            exit 5
+        fi
+        if [ -n "${FAKE_LAUNCHCTL_OVERLAP_DIR:-}" ] && [ "$lbl" = "com.eldato.pi-cache-reap" ]; then
+            if ! mkdir "$FAKE_LAUNCHCTL_OVERLAP_DIR/in" 2>/dev/null; then
+                printf 'OVERLAP\n' >> "$FAKE_LAUNCHCTL_OVERLAP_DIR/fail"
+            fi
+            sleep 0.1
+            rmdir "$FAKE_LAUNCHCTL_OVERLAP_DIR/in" 2>/dev/null || true
+        fi
         # "loaded" in the fake domain, except for the one label a section declares out of it — and even
         # then a successful bootstrap puts it back, so "booted out → installer must bring it back" is
         # tested end to end rather than asserted against a canned exit code.
+        if [ -f "$loaded_mark.unloaded.$lbl" ]; then
+            echo "Could not find service \"$lbl\" in domain for ${2%/*}" >&2
+            exit 113
+        fi
         if [ -n "${FAKE_JOB_NOT_LOADED:-}" ] && [ "${FAKE_JOB_NOT_LOADED}" = "$lbl" ] && [ ! -f "$loaded_mark.$lbl" ]; then
-            exit 1
+            echo "Could not find service \"$lbl\" in domain for ${2%/*}" >&2
+            exit 113
+        fi
+        if [ ! -f "$loaded_mark.$lbl" ] && [ ! -f "${AGENTS_DIR:-$HOME/Library/LaunchAgents}/$lbl.plist" ]; then
+            echo "Could not find service \"$lbl\" in domain for ${2%/*}" >&2
+            exit 113
         fi ;;
 esac
 exit 0
@@ -1048,9 +1114,10 @@ $body    </array>
 </plist>
 PLIST
     [ "$clear" = "1" ] && rm -f "$home/Library/LaunchAgents/com.eldato.tccprobe.plist"
+    local probe_log="$T/launchctl-cmux-probe.log"; : > "$probe_log"
     ( export HOME="$home"
       export PATH="$T/bin:$PATH"
-      export FAKE_LAUNCHCTL_LOG="$LOG"
+      export FAKE_LAUNCHCTL_LOG="$probe_log"
       export TEMPLATES_DIR="$PROBE_DIR"
       export AGENTS_DIR="$home/Library/LaunchAgents"
       export ELDATO_ALLOW_TEST_HOME=1
@@ -1077,9 +1144,10 @@ probe_install_program() { # <home> <program-path> → installer stdout+stderr; r
 </plist>
 PLIST
     rm -f "$home/Library/LaunchAgents/com.eldato.tccprobe.plist"
+    local probe_log="$T/launchctl-cmux-probe.log"; : > "$probe_log"
     ( export HOME="$home"
       export PATH="$T/bin:$PATH"
-      export FAKE_LAUNCHCTL_LOG="$LOG"
+      export FAKE_LAUNCHCTL_LOG="$probe_log"
       export TEMPLATES_DIR="$PROBE_DIR"
       export AGENTS_DIR="$home/Library/LaunchAgents"
       export ELDATO_ALLOW_TEST_HOME=1
@@ -1959,9 +2027,10 @@ $body    </array>
 </plist>
 PLIST
     rm -f "$home/Library/LaunchAgents/com.eldato.tccprobe.plist"
+    local probe_log="$T/launchctl-cmux-probe.log"; : > "$probe_log"
     ( export HOME="$home"
       export PATH="$T/bin:$PATH"
-      export FAKE_LAUNCHCTL_LOG="$LOG"
+      export FAKE_LAUNCHCTL_LOG="$probe_log"
       export TEMPLATES_DIR="$PROBE_DIR"
       export AGENTS_DIR="$home/Library/LaunchAgents"
       export INSTALL_LAUNCHD_PLISTBUDDY="$FAKE_PB"
@@ -2368,7 +2437,6 @@ if [ -f "$PROBE_HOME/Library/LaunchAgents/com.eldato.tccprobe.plist" ]; then
 else
     bad "§7c (a2) precondition: the unit is ARMED by a clean run"
 fi
-BOOTOUT_BEFORE="$(grep -c 'bootout.*com\.eldato\.tccprobe' "$LOG" || true)"
 set +e
 OUT="$(probe_install_keep_installed "$PROBE_HOME" /bin/bash "$PROBE_DEAD" 2>&1)"; RC=$?
 set -e
@@ -2379,7 +2447,9 @@ if [ -f "$PROBE_HOME/Library/LaunchAgents/com.eldato.tccprobe.plist" ]; then
 else
     ok "§7c (a2) …and DISARMS the plist the previous run installed"
 fi
-assert_eq "$(grep -c 'bootout.*com\.eldato\.tccprobe' "$LOG" || true)" "$((BOOTOUT_BEFORE + 1))" "§7c (a2) …with a real launchctl bootout for that label (not just rm)"
+# Each probe call starts a fresh launchctl log ($T/launchctl-cmux-probe.log, not $LOG), so the
+# disarm bootout is counted against a log that contains only this run.
+assert_eq "$(grep -c 'bootout.*com\.eldato\.tccprobe' "$T/launchctl-cmux-probe.log" || true)" "1" "§7c (a2) …with a real launchctl bootout for that label (not just rm)"
 
 # (d) a DATA argument under a TCC root WARNS and the unit still installs — the #3413 regression.
 set +e
@@ -2624,13 +2694,14 @@ echo "── 13. worktree-reaper installs under the TCC-holding interpreter (#13
 # XML lint alone). A fake tortoise with its own .venv python is the minimum
 # that lets the template resolve and install.
 HOME3="$T/home3"; mkfakehome "$HOME3"
+LOG_HOME3="$T/launchctl-home3.log"; : > "$LOG_HOME3"
 mkdir -p "$HOME3/tortoise/.venv/bin" "$HOME3/tortoise/.git"
 mkstub "$HOME3/tortoise/.venv/bin/python"
 WT_INSTALLED="$HOME3/Library/LaunchAgents/com.tortoise.worktree-reaper.plist"
 (
     export HOME="$HOME3"
     export PATH="$T/bin:$PATH"
-    export FAKE_LAUNCHCTL_LOG="$LOG"
+    export FAKE_LAUNCHCTL_LOG="$LOG_HOME3"
     export TEMPLATES_DIR="$TEMPLATES"
     export AGENTS_DIR="$HOME3/Library/LaunchAgents"
     export SWARM_ROOT="$HOME3/swarm"
@@ -3047,9 +3118,10 @@ PLIST
     # `(DRIFTED (template changed — re-run installer))` and the exit-code row below passed vacuously.
     # `$(cat …)` strips trailing newlines, which is exactly the shape the installer writes.
     printf '%s' "$(cat "$PROBE_DIR/com.eldato.tccprobe.plist")" > "$home/Library/LaunchAgents/com.eldato.tccprobe.plist"
+    local probe_log="$T/launchctl-cmux-probe.log"; : > "$probe_log"
     ( export HOME="$home"
       export PATH="$T/bin:$PATH"
-      export FAKE_LAUNCHCTL_LOG="$LOG"
+      export FAKE_LAUNCHCTL_LOG="$probe_log"
       export TEMPLATES_DIR="$PROBE_DIR"
       export AGENTS_DIR="$home/Library/LaunchAgents"
       export ELDATO_ALLOW_TEST_HOME=1
@@ -3136,9 +3208,10 @@ printf 'com.eldato.orchestrator-loop\n' > "$GATE_ROOT/templates/launchd/OWNED-BY
 printf 'com.eldato.old\n' > "$GATE_ROOT/templates/launchd/RETIRED"
 printf '%s' "$(cat "$GATE_ROOT/templates/launchd/com.eldato.tccprobe.plist")" > "$GATE_HOME/Library/LaunchAgents/com.eldato.tccprobe.plist"
 gate_status() {
+    local gate_log="$T/launchctl-gate-probe.log"; : > "$gate_log"
     ( export HOME="$GATE_HOME"
       export PATH="$T/bin:$PATH"
-      export FAKE_LAUNCHCTL_LOG="$LOG"
+      export FAKE_LAUNCHCTL_LOG="$gate_log"
       export ELDATO_ALLOW_TEST_HOME=1
       unset TEMPLATES_DIR AGENTS_DIR TORTOISE_REPO SWARM_ROOT PYTHON_BIN
       bash "$GATE_ROOT/scripts/install-launchd.sh" --status 2>&1 )
@@ -3508,9 +3581,10 @@ cp "$REPO_TEMPLATES/LAUNCHD-INCOMPATIBLE" "$RETIRED_EMPTY_ROOT/templates/"
 # A comments-only RETIRED: the shape a repo has the day after its last retirement is cleared.
 printf '# nothing is retired right now\n' > "$RETIRED_EMPTY_ROOT/templates/RETIRED"
 retired_empty_status() {
+    local re_log="$T/launchctl-retired-empty.log"; : > "$re_log"
     ( export HOME="$RETIRED_EMPTY_ROOT/home"
       export PATH="$T/bin:$PATH"
-      export FAKE_LAUNCHCTL_LOG="$LOG"
+      export FAKE_LAUNCHCTL_LOG="$re_log"
       export TEMPLATES_DIR="$RETIRED_EMPTY_ROOT/templates"
       export AGENTS_DIR="$RETIRED_EMPTY_ROOT/home/Library/LaunchAgents"
       export ELDATO_ALLOW_TEST_HOME=1
@@ -3902,6 +3976,1064 @@ assert_contains "$OUT" "com.eldato.hand-installed" "§18 ... and is named"
 assert_contains "$OUT" "launchctl bootout" "§18 ... with the exact command that removes it (the missing remediation)"
 rm -f "$STRAY_HOME/Library/LaunchAgents/com.eldato.hand-installed.plist"
 rm -f "$STRAY_HOME/Library/LaunchAgents/com.eldato.orchestrator-loop.plist"
+
+echo ""
+echo "── 19. task-session-prune / cache-reap / branch-reaper arming round trips (#1678/#1863) ──"
+A19_HOME="$T/home-arm19"; mkfakehome "$A19_HOME"
+LOG19="$T/launchctl-19.log"; : > "$LOG19"
+mkdir -p "$A19_HOME/tortoise/.venv/bin" "$A19_HOME/tortoise/.git"
+mkstub "$A19_HOME/tortoise/.venv/bin/python"
+touch "$A19_HOME/.pi/agent/scripts/pi-reap-worktrees-launchd.py" "$A19_HOME/.pi/agent/scripts/cleanup-stale-branches.sh"
+TSP_ARM="$A19_HOME/.pi/agent/state/pi-task-session-prune.armed"
+CR_ARM="$A19_HOME/.pi/agent/state/pi-cache-reap.armed"
+BR_ARM="$A19_HOME/.pi/agent/state/branch-reaper.armed"
+TSP_PLIST="$A19_HOME/Library/LaunchAgents/com.eldato.pi-task-session-prune.plist"
+CR_PLIST="$A19_HOME/Library/LaunchAgents/com.eldato.pi-cache-reap.plist"
+BR_PLIST="$A19_HOME/Library/LaunchAgents/com.tortoise.branch-reaper.plist"
+run_arm19() {
+    (
+        export HOME="$A19_HOME"
+        export PATH="$T/bin:$PATH"
+        export FAKE_LAUNCHCTL_LOG="$LOG19"
+        export TEMPLATES_DIR="$TEMPLATES"
+        export AGENTS_DIR="$A19_HOME/Library/LaunchAgents"
+        export SWARM_ROOT="$A19_HOME/swarm"
+        export PYTHON_BIN="$A19_HOME/swarm/.venv/bin/python"
+        export TORTOISE_REPO="$A19_HOME/tortoise"
+        export TASK_SESSION_PRUNE_ARM_FILE="$TSP_ARM"
+        export CACHE_REAP_ARM_FILE="$CR_ARM"
+        export BRANCH_REAPER_ARM_FILE="$BR_ARM"
+        export ELDATO_ALLOW_TEST_HOME=1
+        bash "$INSTALLER" "$@"
+    )
+}
+tsp_val() { grep -A1 'TASK_SESSION_PRUNE_DRY_RUN' "$TSP_PLIST" | tail -1 | sed -e 's/.*<string>//' -e 's|</string>.*||'; }
+cr_has()  { grep -qF "<string>$1</string>" "$CR_PLIST"; }
+br_has()  { grep -qF "<string>$1</string>" "$BR_PLIST"; }
+
+# Templates keep their placeholders (never literals).
+assert_contains "$(cat "$TEMPLATES/com.eldato.pi-task-session-prune.plist")" "{{TASK_SESSION_PRUNE_MODE}}" "§19 task-session-prune template keeps placeholder"
+assert_contains "$(cat "$TEMPLATES/com.eldato.pi-cache-reap.plist")" "{{CACHE_REAP_MODE}}" "§19 cache-reap template keeps placeholder"
+assert_contains "$(cat "$TEMPLATES/com.tortoise.branch-reaper.plist")" "{{BRANCH_REAPER_MODE}}" "§19 branch-reaper template keeps placeholder"
+
+# Default disarmed install.
+set +e; run_arm19 >/dev/null 2>&1; RC=$?; set -e
+assert_eq "$RC" "0" "§19 fresh unarmed install exits 0"
+assert_eq "$(tsp_val)" "1" "§19 task-session-prune defaults to dry-run (1)"
+cr_has "--dry-run" && ! cr_has "--apply" && ok "§19 cache-reap defaults to --dry-run" || bad "§19 cache-reap defaults to --dry-run"
+br_has "--dry-run" && ! br_has "--execute" && ok "§19 branch-reaper defaults to --dry-run" || bad "§19 branch-reaper defaults to --dry-run"
+
+# Missing-farm refusals write no arming records.
+NF19="$T/home-nofarm19"; mkdir -p "$NF19/Library/LaunchAgents" "$NF19/.pi/agent/state"
+for pair in \
+    "--arm-task-session-prune:pi-task-session-prune.armed" \
+    "--arm-cache-reap:pi-cache-reap.armed" \
+    "--arm-branch-reaper:branch-reaper.armed"; do
+    verb="${pair%%:*}"; rec="${pair##*:}"
+    set +e
+    OUT="$(HOME="$NF19" PATH="$T/bin:$PATH" FAKE_LAUNCHCTL_LOG="$LOG19" TEMPLATES_DIR="$TEMPLATES" \
+        AGENTS_DIR="$NF19/Library/LaunchAgents" ELDATO_ALLOW_TEST_HOME=1 \
+        TASK_SESSION_PRUNE_ARM_FILE="$NF19/.pi/agent/state/pi-task-session-prune.armed" \
+        CACHE_REAP_ARM_FILE="$NF19/.pi/agent/state/pi-cache-reap.armed" \
+        BRANCH_REAPER_ARM_FILE="$NF19/.pi/agent/state/branch-reaper.armed" \
+        bash "$INSTALLER" "$verb" 2>&1)"
+    RC=$?
+    set -e
+    assert_eq "$RC" "1" "§19 $verb refuses missing farmed script"
+    [ ! -f "$NF19/.pi/agent/state/$rec" ] && ok "§19 $verb wrote no record on missing farm" || bad "§19 $verb wrote record on missing farm"
+done
+
+# Missing companion launcher refusal for branch-reaper.
+NL19="$T/home-nolauncher19"; mkfakehome "$NL19"
+touch "$NL19/.pi/agent/scripts/cleanup-stale-branches.sh"
+rm -f "$NL19/.pi/agent/scripts/pi-reap-worktrees-launchd.py"
+set +e
+OUT="$(HOME="$NL19" PATH="$T/bin:$PATH" FAKE_LAUNCHCTL_LOG="$LOG19" TEMPLATES_DIR="$TEMPLATES" \
+    AGENTS_DIR="$NL19/Library/LaunchAgents" ELDATO_ALLOW_TEST_HOME=1 \
+    BRANCH_REAPER_ARM_FILE="$NL19/.pi/agent/state/branch-reaper.armed" \
+    bash "$INSTALLER" --arm-branch-reaper 2>&1)"
+RC=$?
+set -e
+assert_eq "$RC" "1" "§19 --arm-branch-reaper refuses missing shared launcher"
+[ ! -f "$NL19/.pi/agent/state/branch-reaper.armed" ] && ok "§19 ... and wrote no record" || bad "§19 ... and wrote no record"
+
+# Unparseable-farm refusals write no arming records.
+BP19="$T/home-badparse19"; mkfakehome "$BP19"
+mkdir -p "$BP19/tortoise/.venv/bin" "$BP19/tortoise/.git"
+mkstub "$BP19/tortoise/.venv/bin/python"
+for pair in \
+    "--arm-task-session-prune:pi-task-session-prune.sh:pi-task-session-prune.armed" \
+    "--arm-cache-reap:pi-cache-reap.sh:pi-cache-reap.armed" \
+    "--arm-branch-reaper:cleanup-stale-branches.sh:branch-reaper.armed"; do
+    verb="${pair%%:*}"; rest="${pair#*:}"; scr="${rest%%:*}"; rec="${rest##*:}"
+    printf 'if then fi (((\n' > "$BP19/.pi/agent/scripts/$scr"
+    touch "$BP19/.pi/agent/scripts/pi-reap-worktrees-launchd.py"
+    set +e
+    OUT="$(HOME="$BP19" PATH="$T/bin:$PATH" FAKE_LAUNCHCTL_LOG="$LOG19" TEMPLATES_DIR="$TEMPLATES" \
+        AGENTS_DIR="$BP19/Library/LaunchAgents" TORTOISE_REPO="$BP19/tortoise" ELDATO_ALLOW_TEST_HOME=1 \
+        TASK_SESSION_PRUNE_ARM_FILE="$BP19/.pi/agent/state/pi-task-session-prune.armed" \
+        CACHE_REAP_ARM_FILE="$BP19/.pi/agent/state/pi-cache-reap.armed" \
+        BRANCH_REAPER_ARM_FILE="$BP19/.pi/agent/state/branch-reaper.armed" \
+        bash "$INSTALLER" "$verb" 2>&1)"
+    RC=$?
+    set -e
+    assert_eq "$RC" "1" "§19 $verb refuses unparseable $scr"
+    assert_contains "$OUT" "does not parse" "§19 $verb names the parse failure"
+    [ ! -f "$BP19/.pi/agent/state/$rec" ] && ok "§19 $verb wrote no record on parse failure" || bad "§19 $verb wrote record on parse failure"
+done
+
+# Non-executable farmed scripts refuse (and write no record).
+for pair in \
+    "--arm-task-session-prune:pi-task-session-prune.sh:pi-task-session-prune.armed" \
+    "--arm-cache-reap:pi-cache-reap.sh:pi-cache-reap.armed"; do
+    verb="${pair%%:*}"; rest="${pair#*:}"; scr="${rest%%:*}"; rec="${rest##*:}"
+    chmod -x "$A19_HOME/.pi/agent/scripts/$scr"
+    set +e; OUT="$(run_arm19 "$verb" --reason 'noexec' 2>&1)"; RC=$?; set -e
+    chmod +x "$A19_HOME/.pi/agent/scripts/$scr"
+    assert_eq "$RC" "1" "§19 $verb refuses non-executable $scr"
+    assert_contains "$OUT" "not executable" "§19 $verb names the non-executable script"
+    [ ! -f "$A19_HOME/.pi/agent/state/$rec" ] && ok "§19 $verb wrote no record for non-executable $scr" || bad "§19 $verb wrote record for non-executable $scr"
+done
+
+# Bootstrap failure rolls back newly written arming record.
+set +e; OUT="$(FAKE_BOOTSTRAP_FAIL=1 run_arm19 --arm-cache-reap --reason 'fail-boot' 2>&1)"; RC=$?; set -e
+assert_eq "$RC" "1" "§19 bootstrap failure during --arm-cache-reap exits 1"
+assert_contains "$OUT" "rolled back" "§19 ... and names the rollback"
+[ ! -f "$CR_ARM" ] && ok "§19 ... and removes the newly created arming record" || bad "§19 ... and left arming record behind after failed bootstrap"
+
+# Conflicting flag-shaped --reason value is refused (exit 2, no record).
+set +e; OUT="$(run_arm19 --arm-cache-reap --reason --disarm-cache-reap 2>&1)"; RC=$?; set -e
+assert_eq "$RC" "2" "§19 flag-shaped --reason value exits 2"
+assert_contains "$OUT" "looks like a flag/verb" "§19 ... and explains why"
+[ ! -f "$CR_ARM" ] && ok "§19 ... and wrote no record" || bad "§19 ... and wrote a record"
+
+# Arm round trip + dated records + reason text + repeated-arm idempotence + status exit 0.
+set +e; OUT="$(run_arm19 --arm-task-session-prune --reason '§19 tsp' 2>&1)"; RC=$?; set -e
+assert_eq "$RC" "0" "§19 --arm-task-session-prune exits 0"
+assert_contains "$(cat "$TSP_ARM" 2>/dev/null || echo MISSING)" "armed-date=" "§19 tsp record dated"
+assert_contains "$(cat "$TSP_ARM" 2>/dev/null || echo MISSING)" "reason=§19 tsp" "§19 tsp record stores reason"
+assert_eq "$(tsp_val)" "0" "§19 tsp renders 0 when armed"
+
+set +e; OUT="$(run_arm19 --arm-cache-reap --reason '§19 cr' 2>&1)"; RC=$?; set -e
+assert_eq "$RC" "0" "§19 --arm-cache-reap exits 0"
+CR_ORIG_DATE="$(sed -n 's/^armed-date=//p' "$CR_ARM" 2>/dev/null | head -1)"
+assert_contains "$(cat "$CR_ARM" 2>/dev/null || echo MISSING)" "armed-date=" "§19 cr record dated"
+assert_contains "$(cat "$CR_ARM" 2>/dev/null || echo MISSING)" "reason=§19 cr" "§19 cr record stores reason"
+cr_has "--apply" && ! cr_has "--dry-run" && ok "§19 cr renders --apply when armed" || bad "§19 cr renders --apply when armed"
+
+# Repeated arm on a valid record is idempotent and preserves original date + reason.
+set +e; OUT="$(run_arm19 --arm-cache-reap --reason 'second reason' 2>&1)"; RC=$?; set -e
+assert_eq "$RC" "0" "§19 repeated --arm-cache-reap exits 0"
+assert_contains "$OUT" "ALREADY ARMED" "§19 repeated --arm-cache-reap reports ALREADY ARMED"
+assert_eq "$(sed -n 's/^armed-date=//p' "$CR_ARM" 2>/dev/null | head -1)" "$CR_ORIG_DATE" "§19 repeated arm preserves original armed-date"
+assert_contains "$(cat "$CR_ARM" 2>/dev/null || echo MISSING)" "reason=§19 cr" "§19 repeated arm preserves original reason"
+
+set +e; OUT="$(run_arm19 --arm-branch-reaper --reason '§19 br' 2>&1)"; RC=$?; set -e
+assert_eq "$RC" "0" "§19 --arm-branch-reaper exits 0"
+assert_contains "$(cat "$BR_ARM" 2>/dev/null || echo MISSING)" "armed-date=" "§19 br record dated"
+assert_contains "$(cat "$BR_ARM" 2>/dev/null || echo MISSING)" "reason=§19 br" "§19 br record stores reason"
+br_has "--execute" && ! br_has "--dry-run" && ok "§19 br renders --execute when armed" || bad "§19 br renders --execute when armed"
+
+set +e; ST19="$(run_arm19 --status 2>&1)"; ST19_RC=$?; set -e
+assert_eq "$ST19_RC" "0" "§19 --status exits 0 when armed"
+assert_contains "$ST19" "task-session-prune: ARMED" "§19 --status reports task-session-prune ARMED"
+assert_contains "$ST19" "cache-reap: ARMED" "§19 --status reports cache-reap ARMED"
+assert_contains "$ST19" "branch-reaper: ARMED" "§19 --status reports branch-reaper ARMED"
+
+# DIRECT armed -> disarmed transition (BEFORE half-written tests): proves disarm itself re-renders units.
+for verb in --disarm-task-session-prune --disarm-cache-reap --disarm-branch-reaper; do
+    set +e; run_arm19 "$verb" >/dev/null 2>&1; RC=$?; set -e
+    assert_eq "$RC" "0" "§19 direct $verb exits 0"
+done
+for f in "$TSP_ARM" "$CR_ARM" "$BR_ARM"; do
+    [ ! -f "$f" ] && ok "§19 $(basename "$f") removed on direct disarm" || bad "§19 $(basename "$f") still present"
+done
+assert_eq "$(tsp_val)" "1" "§19 direct disarm reverts tsp plist to 1"
+cr_has "--dry-run" && ! cr_has "--apply" && ok "§19 direct disarm reverts cr plist to --dry-run" || bad "§19 direct disarm reverts cr plist to --dry-run"
+br_has "--dry-run" && ! br_has "--execute" && ok "§19 direct disarm reverts br plist to --dry-run" || bad "§19 direct disarm reverts br plist to --dry-run"
+
+set +e; ST19D="$(run_arm19 --status 2>&1)"; ST19D_RC=$?; set -e
+assert_eq "$ST19D_RC" "0" "§19 --status exits 0 when disarmed"
+assert_contains "$ST19D" "task-session-prune: DISARMED" "§19 --status reports task-session-prune DISARMED"
+assert_contains "$ST19D" "cache-reap: DISARMED" "§19 --status reports cache-reap DISARMED"
+assert_contains "$ST19D" "branch-reaper: DISARMED" "§19 --status reports branch-reaper DISARMED"
+
+# Half-written / malformed records fail closed to disarmed AND refuse --arm-* (not ALREADY ARMED).
+for f in "$TSP_ARM" "$CR_ARM" "$BR_ARM"; do printf 'armed-by=someone\n' > "$f"; done
+set +e; run_arm19 >/dev/null 2>&1; RC=$?; set -e
+assert_eq "$RC" "0" "§19 half-written records still install"
+assert_eq "$(tsp_val)" "1" "§19 half-written tsp record renders 1"
+cr_has "--dry-run" && ! cr_has "--apply" && ok "§19 half-written cr record renders --dry-run" || bad "§19 half-written cr record renders --dry-run"
+br_has "--dry-run" && ! br_has "--execute" && ok "§19 half-written br record renders --dry-run" || bad "§19 half-written br record renders --dry-run"
+for verb in --arm-task-session-prune --arm-cache-reap --arm-branch-reaper; do
+    set +e; OUT="$(run_arm19 "$verb" --reason 'malformed' 2>&1)"; RC=$?; set -e
+    assert_eq "$RC" "1" "§19 $verb refuses malformed record (not ALREADY ARMED)"
+    assert_contains "$OUT" "malformed" "§19 $verb names the malformed record"
+done
+# Whitespace-only armed-by and truncated armed-date must also fail closed and refuse --arm-*.
+printf 'armed-by=   \narmed-date=2026-12-28\n' > "$CR_ARM"
+printf 'armed-by=test\narmed-date=2\n' > "$TSP_ARM"
+set +e; run_arm19 >/dev/null 2>&1; RC=$?; set -e
+assert_eq "$RC" "0" "§19 whitespace/truncated-date records still install disarmed"
+assert_eq "$(tsp_val)" "1" "§19 truncated armed-date=2 renders disarmed (1)"
+cr_has "--dry-run" && ! cr_has "--apply" && ok "§19 whitespace armed-by renders disarmed (--dry-run)" || bad "§19 whitespace armed-by renders disarmed (--dry-run)"
+set +e; OUT="$(run_arm19 --arm-cache-reap --reason 'ws' 2>&1)"; RC=$?; set -e
+assert_eq "$RC" "1" "§19 --arm-cache-reap refuses whitespace armed-by"
+set +e; OUT="$(run_arm19 --arm-task-session-prune --reason 'trunc' 2>&1)"; RC=$?; set -e
+assert_eq "$RC" "1" "§19 --arm-task-session-prune refuses truncated armed-date=2"
+for verb in --disarm-task-session-prune --disarm-cache-reap --disarm-branch-reaper; do
+    set +e; run_arm19 "$verb" >/dev/null 2>&1; RC=$?; set -e
+    assert_eq "$RC" "0" "§19 $verb clears malformed record"
+done
+
+# Ambient env vars cannot arm any of the three.
+TASK_SESSION_PRUNE_MODE=0 CACHE_REAP_MODE=--apply BRANCH_REAPER_MODE=--execute run_arm19 >/dev/null 2>&1
+assert_eq "$(tsp_val)" "1" "§19 ambient TASK_SESSION_PRUNE_MODE=0 cannot arm"
+cr_has "--dry-run" && ! cr_has "--apply" && ok "§19 ambient CACHE_REAP_MODE=--apply cannot arm" || bad "§19 ambient CACHE_REAP_MODE=--apply cannot arm"
+br_has "--dry-run" && ! br_has "--execute" && ok "§19 ambient BRANCH_REAPER_MODE=--execute cannot arm" || bad "§19 ambient BRANCH_REAPER_MODE=--execute cannot arm"
+
+# P1: Disarming branch-reaper after losing TORTOISE_REPO must unload + remove the armed plist.
+set +e; run_arm19 --arm-branch-reaper --reason 'p1-arm' >/dev/null 2>&1; RC=$?; set -e
+assert_eq "$RC" "0" "§19 P1 fixture: branch-reaper armed"
+br_has "--execute" && ok "§19 P1 fixture: branch-reaper plist has --execute" || bad "§19 P1 fixture: branch-reaper plist has --execute"
+# Hide the fake tortoise checkout so resolve_env() cannot auto-discover $HOME/tortoise.
+mv "$A19_HOME/tortoise" "$A19_HOME/tortoise.gone"
+set +e
+OUT="$(HOME="$A19_HOME" PATH="$T/bin:$PATH" FAKE_LAUNCHCTL_LOG="$LOG19" TEMPLATES_DIR="$TEMPLATES" \
+    AGENTS_DIR="$A19_HOME/Library/LaunchAgents" SWARM_ROOT="$A19_HOME/swarm" PYTHON_BIN="$A19_HOME/swarm/.venv/bin/python" \
+    TORTOISE_REPO="" BRANCH_REAPER_ARM_FILE="$BR_ARM" ELDATO_ALLOW_TEST_HOME=1 \
+    FAKE_BOOTOUT_STUBBORN=com.tortoise.branch-reaper \
+    bash "$INSTALLER" --disarm-branch-reaper 2>&1)"
+RC=$?
+set -e
+assert_eq "$RC" "1" "§19 P1 stubborn bootout during disarm exits 1 loudly"
+assert_contains "$OUT" "failed to disarm com.tortoise.branch-reaper" "§19 P1 ... and reports failure"
+# Immediate --status after stubborn bootout with unavailable TORTOISE_REPO must NOT say DISARMED.
+set +e
+ST19_STUBBORN="$(HOME="$A19_HOME" PATH="$T/bin:$PATH" FAKE_LAUNCHCTL_LOG="$LOG19" TEMPLATES_DIR="$TEMPLATES" \
+    AGENTS_DIR="$A19_HOME/Library/LaunchAgents" SWARM_ROOT="$A19_HOME/swarm" PYTHON_BIN="$A19_HOME/swarm/.venv/bin/python" \
+    TORTOISE_REPO="" BRANCH_REAPER_ARM_FILE="$BR_ARM" ELDATO_ALLOW_TEST_HOME=1 \
+    bash "$INSTALLER" --status 2>&1)"
+ST19_STUBBORN_RC=$?
+set -e
+assert_eq "$ST19_STUBBORN_RC" "1" "§19 P2 --status exits 1 while stubborn branch-reaper remains loaded"
+assert_contains "$ST19_STUBBORN" "⛔ DRIFTED   com.tortoise.branch-reaper: STILL LOADED in launchd" "§19 P2 ... flags skipped job STILL LOADED"
+assert_contains "$ST19_STUBBORN" "branch-reaper: STILL LOADED in launchd" "§19 P2 ... summary reports STILL LOADED"
+assert_not_contains "$ST19_STUBBORN" "branch-reaper: DISARMED" "§19 P2 ... and never reports DISARMED"
+# P2 (round 9 #3): Missing template must NOT hide unresolved disarm / loaded job from --status.
+TPL_NOBR="$T/tpl-nobr19"; rm -rf "$TPL_NOBR"; cp -R "$TEMPLATES" "$TPL_NOBR"; rm -f "$TPL_NOBR/com.tortoise.branch-reaper.plist"
+set +e
+ST19_NOBR="$(HOME="$A19_HOME" PATH="$T/bin:$PATH" FAKE_LAUNCHCTL_LOG="$LOG19" TEMPLATES_DIR="$TPL_NOBR" \
+    AGENTS_DIR="$A19_HOME/Library/LaunchAgents" SWARM_ROOT="$A19_HOME/swarm" PYTHON_BIN="$A19_HOME/swarm/.venv/bin/python" \
+    TORTOISE_REPO="" BRANCH_REAPER_ARM_FILE="$BR_ARM" ELDATO_ALLOW_TEST_HOME=1 \
+    bash "$INSTALLER" --status 2>&1)"
+ST19_NOBR_RC=$?
+set -e
+assert_eq "$ST19_NOBR_RC" "1" "§19 P2-missing-tpl-status exits 1 when template removed while job still loaded"
+assert_contains "$ST19_NOBR" "branch-reaper: STILL LOADED in launchd" "§19 P2-missing-tpl-status reports STILL LOADED without template"
+assert_not_contains "$ST19_NOBR" "branch-reaper: DISARMED" "§19 P2-missing-tpl-status never reports DISARMED without template"
+# Unverifiable launchd query during --status with absent plist + unavailable checkout must exit 2 UNKNOWN.
+set +e
+ST19_UNK="$(HOME="$A19_HOME" PATH="$T/bin:$PATH" FAKE_LAUNCHCTL_LOG="$LOG19" TEMPLATES_DIR="$TEMPLATES" \
+    AGENTS_DIR="$A19_HOME/Library/LaunchAgents" SWARM_ROOT="$A19_HOME/swarm" PYTHON_BIN="$A19_HOME/swarm/.venv/bin/python" \
+    TORTOISE_REPO="" BRANCH_REAPER_ARM_FILE="$BR_ARM" ELDATO_ALLOW_TEST_HOME=1 \
+    FAKE_PRINT_SILENT_RC=5 \
+    bash "$INSTALLER" --status 2>&1)"
+ST19_UNK_RC=$?
+set -e
+assert_eq "$ST19_UNK_RC" "2" "§19 P2 --status exits 2 when launchd membership cannot be verified"
+assert_contains "$ST19_UNK" "⛔ UNKNOWN   com.tortoise.branch-reaper" "§19 P2 ... flags skipped job UNKNOWN"
+assert_not_contains "$ST19_UNK" "branch-reaper: DISARMED" "§19 P2 ... and never reports DISARMED on UNKNOWN"
+# Now allow bootout and verify disarm removes the armed plist and status reports DISARMED (exit 0).
+printf 'armed-by=test\narmed-date=2026-12-28\n' > "$BR_ARM"
+printf '<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>ProgramArguments</key><array><string>--execute</string></array></dict></plist>\n' > "$BR_PLIST"
+set +e
+OUT="$(HOME="$A19_HOME" PATH="$T/bin:$PATH" FAKE_LAUNCHCTL_LOG="$LOG19" TEMPLATES_DIR="$TEMPLATES" \
+    AGENTS_DIR="$A19_HOME/Library/LaunchAgents" SWARM_ROOT="$A19_HOME/swarm" PYTHON_BIN="$A19_HOME/swarm/.venv/bin/python" \
+    TORTOISE_REPO="" BRANCH_REAPER_ARM_FILE="$BR_ARM" ELDATO_ALLOW_TEST_HOME=1 \
+    bash "$INSTALLER" --disarm-branch-reaper 2>&1)"
+RC=$?
+set -e
+assert_eq "$RC" "0" "§19 P1 disarm without TORTOISE_REPO exits 0 after removing armed plist"
+assert_contains "$OUT" "UNLOADED + REMOVED" "§19 P1 ... and reports unloading + removing armed unit"
+[ ! -f "$BR_PLIST" ] && ok "§19 P1 armed branch-reaper plist is gone" || bad "§19 P1 armed branch-reaper plist survived disarm"
+set +e
+ST19_NO_REPO="$(HOME="$A19_HOME" PATH="$T/bin:$PATH" FAKE_LAUNCHCTL_LOG="$LOG19" TEMPLATES_DIR="$TEMPLATES" \
+    AGENTS_DIR="$A19_HOME/Library/LaunchAgents" SWARM_ROOT="$A19_HOME/swarm" PYTHON_BIN="$A19_HOME/swarm/.venv/bin/python" \
+    TORTOISE_REPO="" BRANCH_REAPER_ARM_FILE="$BR_ARM" ELDATO_ALLOW_TEST_HOME=1 \
+    bash "$INSTALLER" --status 2>&1)"
+ST19_NO_REPO_RC=$?
+set -e
+assert_eq "$ST19_NO_REPO_RC" "0" "§19 P1 --status exits 0 after armed unit was removed"
+assert_contains "$ST19_NO_REPO" "branch-reaper: DISARMED" "§19 P1 --status reports branch-reaper DISARMED"
+mv "$A19_HOME/tortoise.gone" "$A19_HOME/tortoise"
+
+# P2: Pre-upgrade cleanup-stale-branches.sh compatibility + real shared launcher forwarding.
+PRE_UPG="$T/pre-upgrade-cleanup.sh"
+python3 - "$SCRIPT_DIR/cleanup-stale-branches.sh" "$PRE_UPG" <<'PY'
+import sys
+src = open(sys.argv[1], encoding="utf-8").read()
+block = """        --dry-run)
+            EXECUTE=false
+            shift
+            ;;
+"""
+assert block in src, "expected --dry-run case arm in cleanup-stale-branches.sh"
+open(sys.argv[2], "w", encoding="utf-8").write(src.replace(block, "", 1))
+PY
+set +e
+PRE_OUT="$(python3 "$SCRIPT_DIR/pi-reap-worktrees-launchd.py" --script "$PRE_UPG" --repo "$A19_HOME/tortoise" --scope local --dry-run 2>&1)"
+PRE_RC=$?
+set -e
+assert_eq "$PRE_RC" "1" "§19 P2 pre-upgrade script rejects --dry-run through real launcher"
+assert_contains "$PRE_OUT" "Unknown arg: --dry-run" "§19 P2 ... naming Unknown arg: --dry-run"
+# Guard in install-launchd.sh must refuse replacing an existing plist when farmed copy predates --dry-run.
+cp "$PRE_UPG" "$A19_HOME/.pi/agent/scripts/cleanup-stale-branches.sh"
+printf 'KEEP_ME_SENTINEL\n' > "$BR_PLIST"
+set +e; OUT="$(run_arm19 2>&1)"; RC=$?; set -e
+assert_eq "$RC" "1" "§19 P2 install refuses pre-upgrade farmed cleanup-stale-branches.sh"
+assert_contains "$OUT" "predates --dry-run" "§19 P2 ... and names predates --dry-run"
+assert_contains "$(cat "$BR_PLIST")" "KEEP_ME_SENTINEL" "§19 P2 ... leaving existing plist untouched"
+# Real PR cleanup-stale-branches.sh works through real launcher with --help.
+set +e
+REAL_HELP_OUT="$(python3 "$SCRIPT_DIR/pi-reap-worktrees-launchd.py" --script "$SCRIPT_DIR/cleanup-stale-branches.sh" --repo "$A19_HOME/tortoise" --scope local --dry-run --help 2>&1)"
+REAL_HELP_RC=$?
+set -e
+assert_eq "$REAL_HELP_RC" "0" "§19 P2 PR cleanup-stale-branches.sh succeeds through real launcher with --dry-run --help"
+assert_contains "$REAL_HELP_OUT" "--dry-run" "§19 P2 ... and documents --dry-run"
+# Restore stub for cleanliness.
+mkstub "$A19_HOME/.pi/agent/scripts/cleanup-stale-branches.sh"
+
+# P1 (re-review #1): A failed cmux gate must NOT bypass disarm enforcement.
+set +e; run_arm19 --arm-cache-reap --reason 'cmux-gate-disarm' >/dev/null 2>&1; RC=$?; set -e
+assert_eq "$RC" "0" "§19 P1-gate fixture: cache-reap armed"
+cr_has "--apply" && ok "§19 P1-gate fixture: cache-reap plist has --apply" || bad "§19 P1-gate fixture: cache-reap plist has --apply"
+TPL_NOCMUX="$T/tpl-nocmux19"
+rm -rf "$TPL_NOCMUX"; cp -R "$TEMPLATES" "$TPL_NOCMUX"; printf '# empty\n' > "$TPL_NOCMUX/LAUNCHD-INCOMPATIBLE"
+set +e
+OUT="$(HOME="$A19_HOME" PATH="$T/bin:$PATH" FAKE_LAUNCHCTL_LOG="$LOG19" TEMPLATES_DIR="$TPL_NOCMUX" \
+    AGENTS_DIR="$A19_HOME/Library/LaunchAgents" SWARM_ROOT="$A19_HOME/swarm" PYTHON_BIN="$A19_HOME/swarm/.venv/bin/python" \
+    TORTOISE_REPO="$A19_HOME/tortoise" CACHE_REAP_ARM_FILE="$CR_ARM" ELDATO_ALLOW_TEST_HOME=1 \
+    bash "$INSTALLER" --disarm-cache-reap 2>&1)"
+RC=$?
+set -e
+assert_eq "$RC" "1" "§19 P1-gate disarm exits 1 when cmux gate fails"
+[ ! -f "$CR_ARM" ] && ok "§19 P1-gate arming record removed" || bad "§19 P1-gate arming record survived"
+[ ! -f "$CR_PLIST" ] && ok "§19 P1-gate armed cache-reap plist removed before gate exit" || bad "§19 P1-gate armed cache-reap plist survived gate failure"
+set +e
+HOME="$A19_HOME" AGENTS_DIR="$A19_HOME/Library/LaunchAgents" PATH="$T/bin:$PATH" FAKE_LAUNCHCTL_LOG="$LOG19" "$T/bin/launchctl" print "gui/$(id -u)/com.eldato.pi-cache-reap" >/dev/null 2>&1
+PRINT_RC=$?
+set -e
+assert_eq "$PRINT_RC" "113" "§19 P1-gate cache-reap confirmed unloaded in launchd before gate exit"
+
+# P1 (re-review #2): A disarmed on-disk plist must NOT conceal an older armed loaded job.
+set +e; run_arm19 >/dev/null 2>&1; RC=$?; set -e
+assert_eq "$RC" "0" "§19 P1-conceal fixture: disarmed cache-reap installed and loaded"
+cr_has "--dry-run" && ! cr_has "--apply" && ok "§19 P1-conceal fixture: on-disk plist is --dry-run" || bad "§19 P1-conceal fixture: on-disk plist is --dry-run"
+set +e
+OUT="$(FAKE_BOOTOUT_STUBBORN=com.eldato.pi-cache-reap run_arm19 --disarm-cache-reap 2>&1)"
+RC=$?
+set -e
+assert_eq "$RC" "1" "§19 P1-conceal stubborn bootout fails even when on-disk plist is already disarmed"
+assert_contains "$OUT" "failed to disarm com.eldato.pi-cache-reap" "§19 P1-conceal ... naming the failure"
+set +e; ST19_CONCEAL="$(run_arm19 --status 2>&1)"; ST19_CONCEAL_RC=$?; set -e
+assert_eq "$ST19_CONCEAL_RC" "1" "§19 P2-conceal --status exits 1 while failed disarm leaves older job loaded"
+assert_contains "$ST19_CONCEAL" "⛔ DRIFTED   com.eldato.pi-cache-reap" "§19 P2-conceal ... flags cache-reap as DRIFTED"
+assert_not_contains "$ST19_CONCEAL" "cache-reap: DISARMED" "§19 P2-conceal ... and never reports DISARMED"
+assert_not_contains "$ST19_CONCEAL" "com.eldato.pi-cache-reap: installed=loaded" "§19 P2-conceal ... and never certifies installed=loaded (in sync)"
+LOG_CONCEAL="$T/launchctl-conceal19.log"; : > "$LOG_CONCEAL"
+set +e
+OUT="$(HOME="$A19_HOME" PATH="$T/bin:$PATH" FAKE_LAUNCHCTL_LOG="$LOG_CONCEAL" TEMPLATES_DIR="$TEMPLATES" \
+    AGENTS_DIR="$A19_HOME/Library/LaunchAgents" SWARM_ROOT="$A19_HOME/swarm" PYTHON_BIN="$A19_HOME/swarm/.venv/bin/python" \
+    TORTOISE_REPO="$A19_HOME/tortoise" TASK_SESSION_PRUNE_ARM_FILE="$TSP_ARM" CACHE_REAP_ARM_FILE="$CR_ARM" \
+    BRANCH_REAPER_ARM_FILE="$BR_ARM" ELDATO_ALLOW_TEST_HOME=1 \
+    bash "$INSTALLER" --disarm-cache-reap 2>&1)"
+RC=$?
+set -e
+assert_eq "$RC" "0" "§19 P1-conceal disarm succeeds once bootout works"
+grep -q 'launchctl bootout .*com\.eldato\.pi-cache-reap' "$LOG_CONCEAL" \
+    && ok "§19 P1-conceal issued bootout despite disarmed on-disk plist" \
+    || bad "§19 P1-conceal skipped bootout when on-disk plist was already disarmed"
+grep -q 'launchctl bootstrap .*com\.eldato\.pi-cache-reap' "$LOG_CONCEAL" \
+    && ok "§19 P1-conceal re-bootstrapped disarmed plist after unloading old job" \
+    || bad "§19 P1-conceal failed to re-bootstrap disarmed plist"
+cr_has "--dry-run" && ! cr_has "--apply" && ok "§19 P1-conceal on-disk plist remains --dry-run" || bad "§19 P1-conceal on-disk plist remains --dry-run"
+set +e; ST19_CONCEAL_OK="$(run_arm19 --status 2>&1)"; ST19_CONCEAL_OK_RC=$?; set -e
+assert_eq "$ST19_CONCEAL_OK_RC" "0" "§19 P2-conceal --status returns 0 after verified disarm reconciliation"
+assert_contains "$ST19_CONCEAL_OK" "cache-reap: DISARMED" "§19 P2-conceal ... and reports DISARMED once reconciled"
+
+# P3 (re-review): Label-fallback bootout runs when plist-form bootout fails on a disarmed plist.
+LOG_FALLBACK="$T/launchctl-fallback19.log"; : > "$LOG_FALLBACK"
+rm -f "$LOG_FALLBACK.loaded.unloaded.com.eldato.pi-cache-reap"
+: > "$LOG_FALLBACK.loaded.com.eldato.pi-cache-reap"
+set +e
+OUT="$(HOME="$A19_HOME" PATH="$T/bin:$PATH" FAKE_LAUNCHCTL_LOG="$LOG_FALLBACK" TEMPLATES_DIR="$TEMPLATES" \
+    AGENTS_DIR="$A19_HOME/Library/LaunchAgents" SWARM_ROOT="$A19_HOME/swarm" PYTHON_BIN="$A19_HOME/swarm/.venv/bin/python" \
+    TORTOISE_REPO="$A19_HOME/tortoise" TASK_SESSION_PRUNE_ARM_FILE="$TSP_ARM" CACHE_REAP_ARM_FILE="$CR_ARM" \
+    BRANCH_REAPER_ARM_FILE="$BR_ARM" ELDATO_ALLOW_TEST_HOME=1 \
+    FAKE_BOOTOUT_PLIST_FAIL=com.eldato.pi-cache-reap \
+    bash "$INSTALLER" --disarm-cache-reap 2>&1)"
+RC=$?
+set -e
+assert_eq "$RC" "0" "§19 P3 label fallback succeeds when plist bootout fails"
+_lbl_line="$(grep -n "launchctl bootout gui/$(id -u)/com.eldato.pi-cache-reap" "$LOG_FALLBACK" 2>/dev/null | head -1 | cut -d: -f1 || true)"
+_boot_line="$(grep -n 'launchctl bootstrap .*com\.eldato\.pi-cache-reap' "$LOG_FALLBACK" 2>/dev/null | head -1 | cut -d: -f1 || true)"
+if [ -n "${_lbl_line:-}" ] && [ -n "${_boot_line:-}" ] && [ "$_lbl_line" -lt "$_boot_line" ]; then
+    ok "§19 P3 label-form bootout ran before dry-run bootstrap"
+else
+    bad "§19 P3 label-form bootout did not precede bootstrap (lbl=${_lbl_line:-none} boot=${_boot_line:-none})"
+fi
+cr_has "--dry-run" && ! cr_has "--apply" && ok "§19 P3 on-disk plist stays --dry-run" || bad "§19 P3 on-disk plist stays --dry-run"
+
+# P1 (re-review concurrency): Concurrent routine install + disarm serialize on the installer lock.
+set +e; run_arm19 --arm-cache-reap --reason 'concurrency' >/dev/null 2>&1; RC=$?; set -e
+assert_eq "$RC" "0" "§19 P1-race fixture: cache-reap armed"
+cr_has "--apply" && ok "§19 P1-race fixture: cache-reap plist has --apply" || bad "§19 P1-race fixture: cache-reap plist has --apply"
+rm -f "$A19_HOME/Library/LaunchAgents/com.eldato.controller-watchdog.plist"
+HOLD_READY="$T/hold19.ready"; HOLD_RELEASE="$T/hold19.release"
+rm -f "$HOLD_READY" "$HOLD_READY.done" "$HOLD_RELEASE"
+FAKE_LAUNCHCTL_HOLD_ONCE=com.eldato.controller-watchdog \
+FAKE_LAUNCHCTL_HOLD_READY="$HOLD_READY" \
+FAKE_LAUNCHCTL_HOLD_RELEASE="$HOLD_RELEASE" \
+run_arm19 >/dev/null 2>&1 &
+PID_A=$!
+_hw=0
+while [ ! -f "$HOLD_READY" ] && [ "$_hw" -lt 150 ]; do sleep 0.1; _hw=$(( _hw + 1 )); done
+[ -f "$HOLD_READY" ] && ok "§19 P1-race fixture: routine install paused mid-run holding lock" || bad "§19 P1-race fixture: routine install never reached pause hook"
+run_arm19 --disarm-cache-reap >/dev/null 2>&1 &
+PID_B=$!
+sleep 0.5
+[ -f "$CR_ARM" ] && ok "§19 P1-race disarm waited on installer lock instead of racing ahead" || bad "§19 P1-race disarm removed record while routine install held lock"
+: > "$HOLD_RELEASE"
+set +e; wait "$PID_A"; RC_A=$?; wait "$PID_B"; RC_B=$?; set -e
+assert_eq "$RC_A" "0" "§19 P1-race routine install exited 0"
+assert_eq "$RC_B" "0" "§19 P1-race disarm exited 0"
+[ ! -f "$CR_ARM" ] && ok "§19 P1-race arming record removed after lock handoff" || bad "§19 P1-race arming record survived disarm"
+cr_has "--dry-run" && ! cr_has "--apply" && ok "§19 P1-race cache-reap ended disarmed (--dry-run, no --apply)" || bad "§19 P1-race cache-reap was re-armed by concurrent install"
+
+# P1 (re-review stale-lock reclaim): 4 simultaneous contenders reclaiming a dead lock must serialize.
+set +e; run_arm19 --arm-cache-reap --reason 'stale-reclaim' >/dev/null 2>&1; RC=$?; set -e
+assert_eq "$RC" "0" "§19 P1-stale fixture: cache-reap armed"
+(exit 0) & DEAD_PID=$!; wait "$DEAD_PID"
+STALE_LOCK="$A19_HOME/Library/LaunchAgents/.agent-infra-install-launchd.lock"
+rm -rf "$STALE_LOCK" "${STALE_LOCK}.reclaim"
+mkdir -p "$STALE_LOCK"
+printf '%s\n' "${DEAD_PID}-1700000000-stale" > "$STALE_LOCK/owner"
+OVL="$T/ovl19"; rm -rf "$OVL"; mkdir -p "$OVL"
+FAKE_LAUNCHCTL_OVERLAP_DIR="$OVL" run_arm19 >/dev/null 2>&1 &
+SP1=$!
+FAKE_LAUNCHCTL_OVERLAP_DIR="$OVL" run_arm19 >/dev/null 2>&1 &
+SP2=$!
+FAKE_LAUNCHCTL_OVERLAP_DIR="$OVL" run_arm19 >/dev/null 2>&1 &
+SP3=$!
+FAKE_LAUNCHCTL_OVERLAP_DIR="$OVL" run_arm19 --disarm-cache-reap >/dev/null 2>&1 &
+SP4=$!
+set +e
+wait "$SP1"; SRC1=$?
+wait "$SP2"; SRC2=$?
+wait "$SP3"; SRC3=$?
+wait "$SP4"; SRC4=$?
+set -e
+assert_eq "$SRC1:$SRC2:$SRC3:$SRC4" "0:0:0:0" "§19 P1-stale all 4 contenders exited 0"
+[ ! -f "$OVL/fail" ] && ok "§19 P1-stale zero concurrent overlap across stale-lock reclamation" || bad "§19 P1-stale two contenders overlapped after reclaiming stale lock"
+[ ! -f "$CR_ARM" ] && ok "§19 P1-stale arming record removed" || bad "§19 P1-stale arming record survived disarm"
+cr_has "--dry-run" && ! cr_has "--apply" && ok "§19 P1-stale cache-reap ended disarmed (--dry-run, no --apply)" || bad "§19 P1-stale cache-reap was re-armed during stale-lock race"
+[ ! -d "$STALE_LOCK" ] && [ ! -d "${STALE_LOCK}.reclaim" ] && ok "§19 P1-stale lock and reclaim dirs cleaned up" || bad "§19 P1-stale leftover lock/reclaim dir remained"
+
+# P1 (re-review #3): Failed/unavailable launchctl print must NOT count as confirmed unload.
+set +e; run_arm19 --arm-cache-reap --reason 'print-fail' >/dev/null 2>&1; RC=$?; set -e
+assert_eq "$RC" "0" "§19 P1-query fixture: cache-reap armed"
+set +e; OUT="$(FAKE_PRINT_FAIL_RC=127 run_arm19 --disarm-cache-reap 2>&1)"; RC=$?; set -e
+assert_eq "$RC" "1" "§19 P1-query disarm fails closed when launchctl print exits 127"
+assert_contains "$OUT" "cannot verify launchd state" "§19 P1-query ... naming unverifiable launchd state"
+assert_not_contains "$OUT" "cache-reap: DISARMED" "§19 P1-query ... and never announces DISARMED"
+set +e; run_arm19 --disarm-cache-reap >/dev/null 2>&1; RC=$?; set -e
+assert_eq "$RC" "0" "§19 P1-query cleanup: normal disarm reconciles pending marker"
+
+# P1 (re-review #1): Closed stdout reader (SIGPIPE) must NOT interrupt disarm before unload.
+set +e; run_arm19 --arm-cache-reap --reason 'sigpipe-disarm' >/dev/null 2>&1; RC=$?; set -e
+assert_eq "$RC" "0" "§19 P1-sigpipe fixture: cache-reap armed"
+cr_has "--apply" && ok "§19 P1-sigpipe fixture: cache-reap plist has --apply" || bad "§19 P1-sigpipe fixture: cache-reap plist has --apply"
+set +e
+run_arm19 --disarm-cache-reap 2>/dev/null | true
+set -e
+[ ! -f "$CR_ARM" ] && ok "§19 P1-sigpipe arming record removed" || bad "§19 P1-sigpipe arming record survived"
+if [ ! -f "$CR_PLIST" ] || ! cr_has "--apply"; then
+    ok "§19 P1-sigpipe armed --apply plist did not survive"
+else
+    bad "§19 P1-sigpipe armed --apply plist survived closed stdout"
+fi
+set +e
+HOME="$A19_HOME" AGENTS_DIR="$A19_HOME/Library/LaunchAgents" PATH="$T/bin:$PATH" FAKE_LAUNCHCTL_LOG="$LOG19" "$T/bin/launchctl" print "gui/$(id -u)/com.eldato.pi-cache-reap" >/dev/null 2>&1
+SIG_PRINT_RC=$?
+set -e
+if [ "$SIG_PRINT_RC" -ne 0 ] || cr_has "--dry-run"; then
+    ok "§19 P1-sigpipe job is either unloaded or already re-bootstrapped disarmed"
+else
+    bad "§19 P1-sigpipe job stayed loaded with armed plist"
+fi
+
+# P1 (round 6 #1): Silent launchctl print failure must NOT count as confirmed absence.
+set +e; run_arm19 --arm-cache-reap --reason 'silent-print' >/dev/null 2>&1; RC=$?; set -e
+assert_eq "$RC" "0" "§19 P1-silent fixture: cache-reap armed"
+set +e; OUT="$(FAKE_PRINT_SILENT_RC=5 run_arm19 --disarm-cache-reap 2>&1)"; RC=$?; set -e
+assert_eq "$RC" "1" "§19 P1-silent disarm fails closed on silent launchctl print exit 5"
+assert_contains "$OUT" "cannot verify launchd state" "§19 P1-silent ... naming unverifiable launchd state"
+assert_not_contains "$OUT" "cache-reap: DISARMED" "§19 P1-silent ... and never announces DISARMED"
+set +e; run_arm19 --disarm-cache-reap >/dev/null 2>&1; RC=$?; set -e
+assert_eq "$RC" "0" "§19 P1-silent cleanup: normal disarm exits 0"
+
+# P1 (round 6 #2): Failed arming read-back after bootstrap must boot out, remove plist, and roll back record.
+rm -f "$LOG19.loaded.print-failed-once.com.eldato.pi-cache-reap"
+set +e; OUT="$(FAKE_PRINT_FAIL_ONCE_AFTER_BOOTSTRAP=com.eldato.pi-cache-reap run_arm19 --arm-cache-reap --reason 'readback-fail' 2>&1)"; RC=$?; set -e
+assert_eq "$RC" "1" "§19 P1-arm-rb failed read-back after bootstrap exits 1"
+assert_not_contains "$OUT" "cache-reap: ARMED" "§19 P1-arm-rb ... and never announces ARMED"
+[ ! -f "$CR_ARM" ] && ok "§19 P1-arm-rb arming record rolled back" || bad "§19 P1-arm-rb arming record survived"
+[ ! -f "$CR_PLIST" ] && ok "§19 P1-arm-rb armed plist removed" || bad "§19 P1-arm-rb armed plist survived"
+set +e
+HOME="$A19_HOME" AGENTS_DIR="$A19_HOME/Library/LaunchAgents" PATH="$T/bin:$PATH" FAKE_LAUNCHCTL_LOG="$LOG19" "$T/bin/launchctl" print "gui/$(id -u)/com.eldato.pi-cache-reap" >/dev/null 2>&1
+ARB_PRINT_RC=$?
+set -e
+assert_eq "$ARB_PRINT_RC" "113" "§19 P1-arm-rb newly loaded job was booted out and confirmed absent"
+# Case B: unverifiable cleanup on persistent print failure still boots out label and rolls back record.
+rm -f "$CR_PLIST"
+PRE_RB_LINES="$(wc -l < "$LOG19")"
+set +e; OUT="$(FAKE_PRINT_FAIL_RC=5 run_arm19 --arm-cache-reap --reason 'unverifiable-rb' 2>&1)"; RC=$?; set -e
+assert_eq "$RC" "1" "§19 P1-arm-rb2 persistent print failure exits 1"
+assert_contains "$OUT" "could not verify launchd cleanup" "§19 P1-arm-rb2 ... reports unverified cleanup loudly"
+assert_not_contains "$OUT" "cache-reap: ARMED" "§19 P1-arm-rb2 ... and never announces ARMED"
+[ ! -f "$CR_ARM" ] && ok "§19 P1-arm-rb2 arming record rolled back" || bad "§19 P1-arm-rb2 arming record survived"
+awk -v start="$((PRE_RB_LINES + 1))" -v pat="launchctl bootout gui/$(id -u)/com.eldato.pi-cache-reap" \
+    'NR>=start && index($0, pat)>0 { found=1 } END { exit (found ? 0 : 1) }' "$LOG19" \
+    && ok "§19 P1-arm-rb2 issued label-form bootout during rollback" \
+    || bad "§19 P1-arm-rb2 did not issue label-form bootout during rollback"
+set +e; run_arm19 --disarm-cache-reap >/dev/null 2>&1; RC=$?; set -e
+assert_eq "$RC" "0" "§19 P1-arm-rb2 cleanup: restore disarmed state"
+
+# P1 (round 6 #3): Closed stdout reader (SIGPIPE) must NOT interrupt arming after record publish.
+set +e
+run_arm19 --arm-cache-reap --reason 'sigpipe-arm' 2>/dev/null | true
+set -e
+[ -f "$CR_ARM" ] && ok "§19 P1-sigpipe-arm completed and retained record" || bad "§19 P1-sigpipe-arm lost record"
+cr_has "--apply" && ok "§19 P1-sigpipe-arm installed armed --apply plist" || bad "§19 P1-sigpipe-arm did not install armed plist"
+set +e
+HOME="$A19_HOME" AGENTS_DIR="$A19_HOME/Library/LaunchAgents" PATH="$T/bin:$PATH" FAKE_LAUNCHCTL_LOG="$LOG19" "$T/bin/launchctl" print "gui/$(id -u)/com.eldato.pi-cache-reap" >/dev/null 2>&1
+SIG_ARM_RC=$?
+set -e
+assert_eq "$SIG_ARM_RC" "0" "§19 P1-sigpipe-arm job is loaded in launchd"
+set +e; run_arm19 --disarm-cache-reap >/dev/null 2>&1; set -e
+set +e
+FAKE_BOOTSTRAP_FAIL=1 run_arm19 --arm-cache-reap --reason 'sigpipe-arm-rb' 2>/dev/null | true
+set -e
+[ ! -f "$CR_ARM" ] && ok "§19 P1-sigpipe-arm-rb rolled back record on failed bootstrap despite closed stdout" || bad "§19 P1-sigpipe-arm-rb left abandoned arming record"
+if [ ! -f "$CR_PLIST" ] || ! cr_has "--apply"; then
+    ok "§19 P1-sigpipe-arm-rb did not leave armed --apply plist"
+else
+    bad "§19 P1-sigpipe-arm-rb left armed --apply plist"
+fi
+
+# P2 (round 6 #4): Strict cross-renderer record validation parity across ALL 5 jobs.
+PAR_REC="$T/parity19.armed"
+WT_PLIST="$A19_HOME/Library/LaunchAgents/com.tortoise.worktree-hygiene.plist"
+RO_PLIST="$A19_HOME/Library/LaunchAgents/com.eldato.pi-reap-orphans.plist"
+for spec in \
+    "date-only:armed" \
+    "utc-ts:armed" \
+    "ws-by:disarmed" \
+    "trunc-date:disarmed" \
+    "unicode-digits:disarmed" \
+    "crlf:disarmed"; do
+    case_name="${spec%%:*}"
+    expect="${spec##*:}"
+    python3 - "$PAR_REC" "$case_name" <<'PY'
+import sys
+path, kind = sys.argv[1], sys.argv[2]
+data = {
+    "date-only": "armed-by=test\narmed-date=2026-12-28\n",
+    "utc-ts": "armed-by=test\narmed-date=2026-12-28T12:34:56Z\n",
+    "ws-by": "armed-by=   \narmed-date=2026-12-28\n",
+    "trunc-date": "armed-by=test\narmed-date=2\n",
+    "unicode-digits": "armed-by=test\narmed-date=\u0662\u0660\u0662\u0666-\u0661\u0662-\u0662\u0668\n",
+    "crlf": "armed-by=test\r\narmed-date=2026-12-28\r\n",
+}[kind]
+with open(path, "w", encoding="utf-8", newline="") as fh:
+    fh.write(data)
+PY
+    set +e
+    HOME="$A19_HOME" PATH="$T/bin:$PATH" FAKE_LAUNCHCTL_LOG="$LOG19" TEMPLATES_DIR="$TEMPLATES" \
+        AGENTS_DIR="$A19_HOME/Library/LaunchAgents" SWARM_ROOT="$A19_HOME/swarm" PYTHON_BIN="$A19_HOME/swarm/.venv/bin/python" \
+        TORTOISE_REPO="$A19_HOME/tortoise" \
+        WORKTREE_HYGIENE_ARM_FILE="$PAR_REC" REAP_ORPHAN_ARM_FILE="$PAR_REC" \
+        TASK_SESSION_PRUNE_ARM_FILE="$PAR_REC" CACHE_REAP_ARM_FILE="$PAR_REC" BRANCH_REAPER_ARM_FILE="$PAR_REC" \
+        ELDATO_ALLOW_TEST_HOME=1 \
+        bash "$INSTALLER" >/dev/null 2>&1
+    PAR_RC=$?
+    set -e
+    assert_eq "$PAR_RC" "0" "§19 P2-parity [$case_name] Bash install exits 0"
+    if [ "$expect" = "armed" ]; then
+        grep -qF '<string>--apply</string>' "$WT_PLIST" \
+            && [ "$(grep -A1 'REAP_ORPHAN_DRY_RUN' "$RO_PLIST" | tail -1 | sed -e 's/.*<string>//' -e 's|</string>.*||')" = "0" ] \
+            && [ "$(tsp_val)" = "0" ] \
+            && cr_has "--apply" \
+            && br_has "--execute" \
+            && ok "§19 P2-parity [$case_name] Bash armed all 5 jobs" \
+            || bad "§19 P2-parity [$case_name] Bash did not arm all 5 jobs"
+    else
+        grep -qF '<string>--dry-run</string>' "$WT_PLIST" && ! grep -qF '<string>--apply</string>' "$WT_PLIST" \
+            && [ "$(grep -A1 'REAP_ORPHAN_DRY_RUN' "$RO_PLIST" | tail -1 | sed -e 's/.*<string>//' -e 's|</string>.*||')" = "1" ] \
+            && [ "$(tsp_val)" = "1" ] \
+            && cr_has "--dry-run" && ! cr_has "--apply" \
+            && br_has "--dry-run" && ! br_has "--execute" \
+            && ok "§19 P2-parity [$case_name] Bash kept all 5 jobs disarmed" \
+            || bad "§19 P2-parity [$case_name] Bash armed at least one job on malformed record"
+    fi
+    PY_PAR_OUT="$(python3 - "$SCRIPT_DIR/fleet-schedule.py" "$PAR_REC" "$A19_HOME" "$expect" <<'PY'
+import importlib.util, os, sys
+mod_path, rec, home, expect = sys.argv[1:]
+for k in ("WORKTREE_HYGIENE_ARM_FILE", "REAP_ORPHAN_ARM_FILE", "TASK_SESSION_PRUNE_ARM_FILE",
+          "CACHE_REAP_ARM_FILE", "BRANCH_REAPER_ARM_FILE"):
+    os.environ[k] = rec
+spec = importlib.util.spec_from_file_location("fleet_schedule", mod_path)
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+got = {
+    "wt": mod.wt_hygiene_mode(home),
+    "ro": mod.reap_orphan_mode(home),
+    "tsp": mod.task_session_prune_mode(home),
+    "cr": mod.cache_reap_mode(home),
+    "br": mod.branch_reaper_mode(home),
+}
+want = (
+    {"wt": "--apply", "ro": "0", "tsp": "0", "cr": "--apply", "br": "--execute"}
+    if expect == "armed"
+    else {"wt": "--dry-run", "ro": "1", "tsp": "1", "cr": "--dry-run", "br": "--dry-run"}
+)
+assert got == want, f"got={got} want={want}"
+print("OK")
+PY
+    )"
+    assert_eq "$PY_PAR_OUT" "OK" "§19 P2-parity [$case_name] Python matches Bash across all 5 jobs"
+done
+rm -f "$PAR_REC"
+set +e; run_arm19 >/dev/null 2>&1; set -e
+
+# P1 (round 7 #1): SIGTERM mid-arming rolls back the pending record, unloads the job, and removes the armed plist.
+set +e; run_arm19 --disarm-cache-reap >/dev/null 2>&1; set -e
+rm -f "$TSP_PLIST"
+ST_READY="$T/sigterm19.ready"; ST_RELEASE="$T/sigterm19.release"
+rm -f "$ST_READY" "$ST_READY.done" "$ST_RELEASE"
+HOME="$A19_HOME" PATH="$T/bin:$PATH" FAKE_LAUNCHCTL_LOG="$LOG19" TEMPLATES_DIR="$TEMPLATES" \
+    AGENTS_DIR="$A19_HOME/Library/LaunchAgents" SWARM_ROOT="$A19_HOME/swarm" PYTHON_BIN="$A19_HOME/swarm/.venv/bin/python" \
+    TORTOISE_REPO="$A19_HOME/tortoise" TASK_SESSION_PRUNE_ARM_FILE="$TSP_ARM" CACHE_REAP_ARM_FILE="$CR_ARM" \
+    BRANCH_REAPER_ARM_FILE="$BR_ARM" ELDATO_ALLOW_TEST_HOME=1 \
+    FAKE_LAUNCHCTL_HOLD_ONCE=com.eldato.pi-task-session-prune \
+    FAKE_LAUNCHCTL_HOLD_READY="$ST_READY" \
+    FAKE_LAUNCHCTL_HOLD_RELEASE="$ST_RELEASE" \
+    bash "$INSTALLER" --arm-cache-reap --reason 'sigterm-arm' >/dev/null 2>&1 &
+ST_PID=$!
+_stw=0
+while [ ! -f "$ST_READY" ] && [ "$_stw" -lt 150 ]; do sleep 0.1; _stw=$(( _stw + 1 )); done
+[ -f "$ST_READY" ] && ok "§19 P1-sigterm fixture: arm transaction paused after publishing record" || bad "§19 P1-sigterm fixture: never reached pause hook"
+[ -f "$CR_ARM" ] && ok "§19 P1-sigterm fixture: record published before SIGTERM" || bad "§19 P1-sigterm fixture: record missing before SIGTERM"
+kill -TERM "$ST_PID" 2>/dev/null || true
+sleep 0.2
+: > "$ST_RELEASE"
+set +e; wait "$ST_PID"; ST_RC=$?; set -e
+[ "$ST_RC" -ne 0 ] && ok "§19 P1-sigterm interrupted arm exits nonzero ($ST_RC)" || bad "§19 P1-sigterm interrupted arm exited 0"
+[ ! -f "$CR_ARM" ] && ok "§19 P1-sigterm rolled back arming record" || bad "§19 P1-sigterm left arming record behind"
+[ ! -f "$CR_PLIST" ] && ok "§19 P1-sigterm removed newly armed plist" || bad "§19 P1-sigterm left armed plist behind"
+set +e
+HOME="$A19_HOME" AGENTS_DIR="$A19_HOME/Library/LaunchAgents" PATH="$T/bin:$PATH" FAKE_LAUNCHCTL_LOG="$LOG19" "$T/bin/launchctl" print "gui/$(id -u)/com.eldato.pi-cache-reap" >/dev/null 2>&1
+ST_PRINT_RC=$?
+set -e
+assert_eq "$ST_PRINT_RC" "113" "§19 P1-sigterm unloaded newly armed job and confirmed absent"
+[ ! -d "$A19_HOME/Library/LaunchAgents/.agent-infra-install-launchd.lock" ] && ok "§19 P1-sigterm released installer lock" || bad "§19 P1-sigterm left installer lock behind"
+set +e; run_arm19 >/dev/null 2>&1; set -e
+
+# P1 (round 7 #2): Binary1 armed plist must be detected and removed on disarm; corrupt plist fails closed.
+set +e; run_arm19 --arm-cache-reap --reason 'binary-plist' >/dev/null 2>&1; RC=$?; set -e
+assert_eq "$RC" "0" "§19 P1-binary fixture: cache-reap armed"
+python3 - "$CR_PLIST" <<'PY'
+import plistlib, sys
+p = sys.argv[1]
+with open(p, "rb") as fh:
+    d = plistlib.load(fh)
+with open(p, "wb") as fh:
+    plistlib.dump(d, fh, fmt=plistlib.FMT_BINARY)
+PY
+set +e
+OUT="$(HOME="$A19_HOME" PATH="$T/bin:$PATH" FAKE_LAUNCHCTL_LOG="$LOG19" TEMPLATES_DIR="$TPL_NOCMUX" \
+    AGENTS_DIR="$A19_HOME/Library/LaunchAgents" SWARM_ROOT="$A19_HOME/swarm" PYTHON_BIN="$A19_HOME/swarm/.venv/bin/python" \
+    TORTOISE_REPO="$A19_HOME/tortoise" CACHE_REAP_ARM_FILE="$CR_ARM" ELDATO_ALLOW_TEST_HOME=1 \
+    bash "$INSTALLER" --disarm-cache-reap 2>&1)"
+RC=$?
+set -e
+assert_eq "$RC" "1" "§19 P1-binary disarm exits 1 on cmux gate failure after enforcing unload"
+[ ! -f "$CR_ARM" ] && ok "§19 P1-binary arming record removed" || bad "§19 P1-binary arming record survived"
+[ ! -f "$CR_PLIST" ] && ok "§19 P1-binary armed binary1 plist detected and removed" || bad "§19 P1-binary armed binary1 plist survived disarm"
+set +e
+HOME="$A19_HOME" AGENTS_DIR="$A19_HOME/Library/LaunchAgents" PATH="$T/bin:$PATH" FAKE_LAUNCHCTL_LOG="$LOG19" "$T/bin/launchctl" print "gui/$(id -u)/com.eldato.pi-cache-reap" >/dev/null 2>&1
+BIN_PRINT_RC=$?
+set -e
+assert_eq "$BIN_PRINT_RC" "113" "§19 P1-binary job confirmed unloaded"
+# Corrupt/unparseable plist fails disarm closed.
+printf 'not a valid plist\n' > "$CR_PLIST"
+set +e; OUT="$(run_arm19 --disarm-cache-reap 2>&1)"; RC=$?; set -e
+assert_eq "$RC" "1" "§19 P1-binary corrupt plist fails disarm closed"
+assert_contains "$OUT" "cannot parse" "§19 P1-binary ... naming parse failure"
+rm -f "$CR_PLIST"
+set +e; run_arm19 --disarm-cache-reap >/dev/null 2>&1; set -e
+
+# P2 (round 7 #4): Non-regular arming records (FIFO + directory) stay disarmed without blocking in Bash and Python.
+FIFO_REC="$T/fifo19.armed"; rm -f "$FIFO_REC"; mkfifo "$FIFO_REC"
+DIR_REC="$T/dir19.armed"; rm -rf "$DIR_REC"; mkdir -p "$DIR_REC"
+for pair in "fifo:$FIFO_REC" "dir:$DIR_REC"; do
+    kind="${pair%%:*}"; rec="${pair#*:}"
+    set +e
+    HOME="$A19_HOME" PATH="$T/bin:$PATH" FAKE_LAUNCHCTL_LOG="$LOG19" TEMPLATES_DIR="$TEMPLATES" \
+        AGENTS_DIR="$A19_HOME/Library/LaunchAgents" SWARM_ROOT="$A19_HOME/swarm" PYTHON_BIN="$A19_HOME/swarm/.venv/bin/python" \
+        TORTOISE_REPO="$A19_HOME/tortoise" \
+        WORKTREE_HYGIENE_ARM_FILE="$rec" REAP_ORPHAN_ARM_FILE="$rec" \
+        TASK_SESSION_PRUNE_ARM_FILE="$rec" CACHE_REAP_ARM_FILE="$rec" BRANCH_REAPER_ARM_FILE="$rec" \
+        ELDATO_ALLOW_TEST_HOME=1 \
+        bash "$INSTALLER" >/dev/null 2>&1 &
+    _nr_pid=$!
+    _nrw=0
+    while kill -0 "$_nr_pid" 2>/dev/null && [ "$_nrw" -lt 200 ]; do
+        sleep 0.1
+        _nrw=$(( _nrw + 1 ))
+    done
+    if kill -0 "$_nr_pid" 2>/dev/null; then
+        kill -9 "$_nr_pid" 2>/dev/null || true
+        wait "$_nr_pid" 2>/dev/null || true
+        NR_RC=124
+    else
+        wait "$_nr_pid"
+        NR_RC=$?
+    fi
+    set -e
+    assert_eq "$NR_RC" "0" "§19 P2-nonreg [$kind] Bash install exits 0 without blocking"
+    grep -qF '<string>--dry-run</string>' "$WT_PLIST" && ! grep -qF '<string>--apply</string>' "$WT_PLIST" \
+        && [ "$(grep -A1 'REAP_ORPHAN_DRY_RUN' "$RO_PLIST" | tail -1 | sed -e 's/.*<string>//' -e 's|</string>.*||')" = "1" ] \
+        && [ "$(tsp_val)" = "1" ] \
+        && cr_has "--dry-run" && ! cr_has "--apply" \
+        && br_has "--dry-run" && ! br_has "--execute" \
+        && ok "§19 P2-nonreg [$kind] Bash kept all 5 jobs disarmed" \
+        || bad "§19 P2-nonreg [$kind] Bash armed a job from non-regular record"
+    PY_NR_OUT="$(python3 - "$SCRIPT_DIR/fleet-schedule.py" "$rec" "$A19_HOME" <<'PY' &
+import importlib.util, os, sys
+mod_path, rec, home = sys.argv[1:]
+for k in ("WORKTREE_HYGIENE_ARM_FILE", "REAP_ORPHAN_ARM_FILE", "TASK_SESSION_PRUNE_ARM_FILE",
+          "CACHE_REAP_ARM_FILE", "BRANCH_REAPER_ARM_FILE"):
+    os.environ[k] = rec
+spec = importlib.util.spec_from_file_location("fleet_schedule", mod_path)
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+got = {
+    "wt": mod.wt_hygiene_mode(home),
+    "ro": mod.reap_orphan_mode(home),
+    "tsp": mod.task_session_prune_mode(home),
+    "cr": mod.cache_reap_mode(home),
+    "br": mod.branch_reaper_mode(home),
+}
+want = {"wt": "--dry-run", "ro": "1", "tsp": "1", "cr": "--dry-run", "br": "--dry-run"}
+assert got == want, f"got={got} want={want}"
+print("OK")
+PY
+_py_pid=$!
+_pw=0
+while kill -0 "$_py_pid" 2>/dev/null && [ "$_pw" -lt 50 ]; do
+    sleep 0.1
+    _pw=$(( _pw + 1 ))
+done
+if kill -0 "$_py_pid" 2>/dev/null; then
+    kill -9 "$_py_pid" 2>/dev/null || true
+    wait "$_py_pid" 2>/dev/null || true
+    echo "TIMEOUT"
+else
+    wait "$_py_pid" 2>/dev/null || echo "FAIL"
+fi
+    )"
+    assert_eq "$PY_NR_OUT" "OK" "§19 P2-nonreg [$kind] Python kept all 5 jobs disarmed without blocking"
+done
+rm -rf "$FIFO_REC" "$DIR_REC"
+
+# P2 (round 7 #5): Legacy arm verbs reject malformed records consistently instead of claiming ALREADY ARMED.
+LEG_WT="$T/leg-wt19.armed"; LEG_RO="$T/leg-ro19.armed"
+printf 'armed-by=test\narmed-date=2\n' > "$LEG_WT"
+printf 'armed-by=test\narmed-date=2\n' > "$LEG_RO"
+set +e
+OUT_WT="$(WORKTREE_HYGIENE_ARM_FILE="$LEG_WT" run_arm19 --arm-worktree-hygiene 2>&1)"
+RC_WT=$?
+OUT_RO="$(REAP_ORPHAN_ARM_FILE="$LEG_RO" run_arm19 --arm-orphan-reaper 2>&1)"
+RC_RO=$?
+set -e
+assert_eq "$RC_WT" "1" "§19 P2-legacy --arm-worktree-hygiene refuses malformed record"
+assert_not_contains "$OUT_WT" "ALREADY ARMED" "§19 P2-legacy worktree-hygiene does not claim ALREADY ARMED"
+assert_contains "$OUT_WT" "malformed" "§19 P2-legacy worktree-hygiene names malformed record"
+assert_eq "$RC_RO" "1" "§19 P2-legacy --arm-orphan-reaper refuses malformed record"
+assert_not_contains "$OUT_RO" "ALREADY ARMED" "§19 P2-legacy orphan-reaper does not claim ALREADY ARMED"
+assert_contains "$OUT_RO" "malformed" "§19 P2-legacy orphan-reaper names malformed record"
+rm -f "$LEG_WT" "$LEG_RO"
+set +e; run_arm19 >/dev/null 2>&1; set -e
+
+# P2 (round 8 #6): disarm_orphan_reaper removes non-regular arming records (-e, not -f).
+LEG_RO_FIFO="$T/leg-ro-fifo19.armed"; rm -f "$LEG_RO_FIFO"; mkfifo "$LEG_RO_FIFO"
+set +e
+REAP_ORPHAN_ARM_FILE="$LEG_RO_FIFO" run_arm19 --arm-orphan-reaper >/dev/null 2>&1 &
+_rofa_pid=$!
+_rofaw=0
+while kill -0 "$_rofa_pid" 2>/dev/null && [ "$_rofaw" -lt 200 ]; do sleep 0.1; _rofaw=$(( _rofaw + 1 )); done
+if kill -0 "$_rofa_pid" 2>/dev/null; then
+    kill -9 "$_rofa_pid" 2>/dev/null || true; wait "$_rofa_pid" 2>/dev/null || true; RC_ROF_ARM=124
+else
+    wait "$_rofa_pid"; RC_ROF_ARM=$?
+fi
+REAP_ORPHAN_ARM_FILE="$LEG_RO_FIFO" run_arm19 --disarm-orphan-reaper >/dev/null 2>&1 &
+_rofd_pid=$!
+_rofdw=0
+while kill -0 "$_rofd_pid" 2>/dev/null && [ "$_rofdw" -lt 200 ]; do sleep 0.1; _rofdw=$(( _rofdw + 1 )); done
+if kill -0 "$_rofd_pid" 2>/dev/null; then
+    kill -9 "$_rofd_pid" 2>/dev/null || true; wait "$_rofd_pid" 2>/dev/null || true; RC_ROF_DIS=124
+else
+    wait "$_rofd_pid"; RC_ROF_DIS=$?
+fi
+set -e
+assert_eq "$RC_ROF_ARM" "1" "§19 P2-legacy-fifo --arm-orphan-reaper refuses FIFO record"
+assert_eq "$RC_ROF_DIS" "0" "§19 P2-legacy-fifo --disarm-orphan-reaper exits 0 removing FIFO record"
+[ ! -e "$LEG_RO_FIFO" ] && ok "§19 P2-legacy-fifo FIFO record removed" || bad "§19 P2-legacy-fifo FIFO record survived disarm"
+rm -f "$LEG_RO_FIFO"
+
+# P1 (round 8 #1): A second SIGTERM during rollback must NOT abort rollback or lock release.
+set +e; run_arm19 --disarm-cache-reap >/dev/null 2>&1; set -e
+rm -f "$TSP_PLIST"
+ST2_READY="$T/sigterm2-19.ready"; ST2_RELEASE="$T/sigterm2-19.release"
+ST2_BO_READY="$T/sigterm2-bo19.ready"; ST2_BO_RELEASE="$T/sigterm2-bo19.release"
+rm -f "$ST2_READY" "$ST2_READY.done" "$ST2_RELEASE" "$ST2_BO_READY" "$ST2_BO_READY.done" "$ST2_BO_RELEASE"
+HOME="$A19_HOME" PATH="$T/bin:$PATH" FAKE_LAUNCHCTL_LOG="$LOG19" TEMPLATES_DIR="$TEMPLATES" \
+    AGENTS_DIR="$A19_HOME/Library/LaunchAgents" SWARM_ROOT="$A19_HOME/swarm" PYTHON_BIN="$A19_HOME/swarm/.venv/bin/python" \
+    TORTOISE_REPO="$A19_HOME/tortoise" TASK_SESSION_PRUNE_ARM_FILE="$TSP_ARM" CACHE_REAP_ARM_FILE="$CR_ARM" \
+    BRANCH_REAPER_ARM_FILE="$BR_ARM" ELDATO_ALLOW_TEST_HOME=1 \
+    FAKE_LAUNCHCTL_HOLD_ONCE=com.eldato.pi-task-session-prune \
+    FAKE_LAUNCHCTL_HOLD_READY="$ST2_READY" \
+    FAKE_LAUNCHCTL_HOLD_RELEASE="$ST2_RELEASE" \
+    FAKE_LAUNCHCTL_HOLD_BOOTOUT_ONCE=com.eldato.pi-cache-reap \
+    FAKE_LAUNCHCTL_HOLD_BOOTOUT_READY="$ST2_BO_READY" \
+    FAKE_LAUNCHCTL_HOLD_BOOTOUT_RELEASE="$ST2_BO_RELEASE" \
+    FAKE_LAUNCHCTL_HOLD_BOOTOUT_GATE="$ST2_READY" \
+    bash "$INSTALLER" --arm-cache-reap --reason 'sigterm2-arm' >/dev/null 2>&1 &
+ST2_PID=$!
+_st2w=0
+while [ ! -f "$ST2_READY" ] && [ "$_st2w" -lt 150 ]; do sleep 0.1; _st2w=$(( _st2w + 1 )); done
+[ -f "$ST2_READY" ] && ok "§19 P1-sigterm2 fixture: paused mid-arm" || bad "§19 P1-sigterm2 fixture: never paused mid-arm"
+kill -TERM "$ST2_PID" 2>/dev/null || true
+sleep 0.2
+: > "$ST2_RELEASE"
+_bo2w=0
+while [ ! -f "$ST2_BO_READY" ] && [ "$_bo2w" -lt 150 ]; do sleep 0.1; _bo2w=$(( _bo2w + 1 )); done
+[ -f "$ST2_BO_READY" ] && ok "§19 P1-sigterm2 fixture: paused inside rollback bootout" || bad "§19 P1-sigterm2 fixture: never paused inside rollback bootout"
+kill -TERM "$ST2_PID" 2>/dev/null || true
+sleep 0.2
+: > "$ST2_BO_RELEASE"
+set +e; wait "$ST2_PID"; ST2_RC=$?; set -e
+[ "$ST2_RC" -ne 0 ] && ok "§19 P1-sigterm2 exits nonzero ($ST2_RC)" || bad "§19 P1-sigterm2 exited 0"
+[ ! -f "$CR_ARM" ] && ok "§19 P1-sigterm2 rolled back record despite second SIGTERM" || bad "§19 P1-sigterm2 left record behind after second SIGTERM"
+[ ! -f "$CR_PLIST" ] && ok "§19 P1-sigterm2 removed armed plist despite second SIGTERM" || bad "§19 P1-sigterm2 left armed plist behind after second SIGTERM"
+set +e
+HOME="$A19_HOME" AGENTS_DIR="$A19_HOME/Library/LaunchAgents" PATH="$T/bin:$PATH" FAKE_LAUNCHCTL_LOG="$LOG19" "$T/bin/launchctl" print "gui/$(id -u)/com.eldato.pi-cache-reap" >/dev/null 2>&1
+ST2_PRINT_RC=$?
+set -e
+assert_eq "$ST2_PRINT_RC" "113" "§19 P1-sigterm2 unloaded job despite second SIGTERM"
+[ ! -d "$A19_HOME/Library/LaunchAgents/.agent-infra-install-launchd.lock" ] && ok "§19 P1-sigterm2 released installer lock despite second SIGTERM" || bad "§19 P1-sigterm2 left installer lock behind"
+set +e; run_arm19 >/dev/null 2>&1; set -e
+
+# P1 (round 8 #2): Arg/env precedence in binary1 plists must be detected as armed on disarm.
+python3 - "$TSP_PLIST" "$CR_PLIST" <<'PY'
+import plistlib, sys
+tsp_p, cr_p = sys.argv[1], sys.argv[2]
+with open(tsp_p, "wb") as fh:
+    plistlib.dump({
+        "Label": "com.eldato.pi-task-session-prune",
+        "ProgramArguments": ["/bin/bash", "/x/pi-task-session-prune.sh", "--apply"],
+        "EnvironmentVariables": {"TASK_SESSION_PRUNE_DRY_RUN": "1"},
+    }, fh, fmt=plistlib.FMT_BINARY)
+with open(cr_p, "wb") as fh:
+    plistlib.dump({
+        "Label": "com.eldato.pi-cache-reap",
+        "ProgramArguments": ["/bin/bash", "/x/pi-cache-reap.sh"],
+        "EnvironmentVariables": {"CACHE_REAP_APPLY": "1"},
+    }, fh, fmt=plistlib.FMT_BINARY)
+PY
+set +e
+HOME="$A19_HOME" PATH="$T/bin:$PATH" FAKE_LAUNCHCTL_LOG="$LOG19" TEMPLATES_DIR="$TPL_NOCMUX" \
+    AGENTS_DIR="$A19_HOME/Library/LaunchAgents" SWARM_ROOT="$A19_HOME/swarm" PYTHON_BIN="$A19_HOME/swarm/.venv/bin/python" \
+    TORTOISE_REPO="$A19_HOME/tortoise" TASK_SESSION_PRUNE_ARM_FILE="$TSP_ARM" CACHE_REAP_ARM_FILE="$CR_ARM" \
+    ELDATO_ALLOW_TEST_HOME=1 \
+    bash "$INSTALLER" --disarm-task-session-prune >/dev/null 2>&1
+HOME="$A19_HOME" PATH="$T/bin:$PATH" FAKE_LAUNCHCTL_LOG="$LOG19" TEMPLATES_DIR="$TPL_NOCMUX" \
+    AGENTS_DIR="$A19_HOME/Library/LaunchAgents" SWARM_ROOT="$A19_HOME/swarm" PYTHON_BIN="$A19_HOME/swarm/.venv/bin/python" \
+    TORTOISE_REPO="$A19_HOME/tortoise" TASK_SESSION_PRUNE_ARM_FILE="$TSP_ARM" CACHE_REAP_ARM_FILE="$CR_ARM" \
+    ELDATO_ALLOW_TEST_HOME=1 \
+    bash "$INSTALLER" --disarm-cache-reap >/dev/null 2>&1
+set -e
+[ ! -f "$TSP_PLIST" ] && ok "§19 P1-binary-arg removed task-session-prune binary plist with --apply overriding DRY_RUN=1" || bad "§19 P1-binary-arg missed --apply overriding DRY_RUN=1"
+[ ! -f "$CR_PLIST" ] && ok "§19 P1-binary-arg removed cache-reap binary plist armed via CACHE_REAP_APPLY=1" || bad "§19 P1-binary-arg missed CACHE_REAP_APPLY=1"
+set +e; run_arm19 >/dev/null 2>&1; set -e
+
+# P1 (round 8 #3): Broken Python interpreter (exit 1) must NOT be classified as confirmed disarmed.
+set +e; run_arm19 --arm-cache-reap --reason 'py-fail' >/dev/null 2>&1; RC=$?; set -e
+assert_eq "$RC" "0" "§19 P1-py-fail fixture: cache-reap armed"
+set +e; OUT="$(PYTHONHOME=/nonexistent run_arm19 --disarm-cache-reap 2>&1)"; RC=$?; set -e
+assert_eq "$RC" "1" "§19 P1-py-fail disarm fails closed with PYTHONHOME=/nonexistent"
+assert_not_contains "$OUT" "cache-reap: DISARMED" "§19 P1-py-fail ... and never announces DISARMED"
+assert_contains "$OUT" "cannot parse" "§19 P1-py-fail ... and names parse/verification failure"
+set +e; run_arm19 --disarm-cache-reap >/dev/null 2>&1; RC=$?; set -e
+assert_eq "$RC" "0" "§19 P1-py-fail cleanup: normal disarm exits 0"
+
+# P1 (round 8 #4): Disarm must refuse a template that still renders ARMED (literal --apply).
+TPL_ARMED="$T/tpl-armed19"
+rm -rf "$TPL_ARMED"; cp -R "$TEMPLATES" "$TPL_ARMED"
+python3 - "$TPL_ARMED/com.eldato.pi-cache-reap.plist" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+s = p.read_text(encoding="utf-8")
+assert "{{CACHE_REAP_MODE}}" in s
+p.write_text(s.replace("{{CACHE_REAP_MODE}}", "--apply"), encoding="utf-8")
+PY
+set +e; run_arm19 --arm-cache-reap --reason 'armed-tpl' >/dev/null 2>&1; RC=$?; set -e
+assert_eq "$RC" "0" "§19 P1-armed-tpl fixture: cache-reap armed"
+set +e
+OUT="$(HOME="$A19_HOME" PATH="$T/bin:$PATH" FAKE_LAUNCHCTL_LOG="$LOG19" TEMPLATES_DIR="$TPL_ARMED" \
+    AGENTS_DIR="$A19_HOME/Library/LaunchAgents" SWARM_ROOT="$A19_HOME/swarm" PYTHON_BIN="$A19_HOME/swarm/.venv/bin/python" \
+    TORTOISE_REPO="$A19_HOME/tortoise" CACHE_REAP_ARM_FILE="$CR_ARM" ELDATO_ALLOW_TEST_HOME=1 \
+    bash "$INSTALLER" --disarm-cache-reap 2>&1)"
+RC=$?
+set -e
+assert_eq "$RC" "1" "§19 P1-armed-tpl disarm refuses armed template (exit 1)"
+assert_contains "$OUT" "template still renders ARMED" "§19 P1-armed-tpl ... naming armed template refusal"
+assert_not_contains "$OUT" "cache-reap: DISARMED" "§19 P1-armed-tpl ... and never announces DISARMED"
+[ ! -f "$CR_ARM" ] && ok "§19 P1-armed-tpl arming record removed" || bad "§19 P1-armed-tpl arming record survived"
+[ ! -f "$CR_PLIST" ] && ok "§19 P1-armed-tpl armed plist not reinstalled" || bad "§19 P1-armed-tpl armed plist survived/reinstalled"
+set +e
+HOME="$A19_HOME" AGENTS_DIR="$A19_HOME/Library/LaunchAgents" PATH="$T/bin:$PATH" FAKE_LAUNCHCTL_LOG="$LOG19" "$T/bin/launchctl" print "gui/$(id -u)/com.eldato.pi-cache-reap" >/dev/null 2>&1
+AT_PRINT_RC=$?
+set -e
+assert_eq "$AT_PRINT_RC" "113" "§19 P1-armed-tpl job confirmed unloaded"
+# Round 9 #1: Routine install (no arming verb, no valid record) must ALSO refuse armed template.
+set +e
+OUT_RT="$(HOME="$A19_HOME" PATH="$T/bin:$PATH" FAKE_LAUNCHCTL_LOG="$LOG19" TEMPLATES_DIR="$TPL_ARMED" \
+    AGENTS_DIR="$A19_HOME/Library/LaunchAgents" SWARM_ROOT="$A19_HOME/swarm" PYTHON_BIN="$A19_HOME/swarm/.venv/bin/python" \
+    TORTOISE_REPO="$A19_HOME/tortoise" CACHE_REAP_ARM_FILE="$CR_ARM" ELDATO_ALLOW_TEST_HOME=1 \
+    bash "$INSTALLER" 2>&1)"
+RC_RT=$?
+set -e
+assert_eq "$RC_RT" "1" "§19 P1-armed-tpl routine install refuses armed template without record"
+assert_contains "$OUT_RT" "template still renders ARMED" "§19 P1-armed-tpl routine install names armed template refusal"
+[ ! -f "$CR_PLIST" ] && ok "§19 P1-armed-tpl routine install did not install armed plist" || bad "§19 P1-armed-tpl routine install wrote armed plist"
+set +e
+HOME="$A19_HOME" AGENTS_DIR="$A19_HOME/Library/LaunchAgents" PATH="$T/bin:$PATH" FAKE_LAUNCHCTL_LOG="$LOG19" "$T/bin/launchctl" print "gui/$(id -u)/com.eldato.pi-cache-reap" >/dev/null 2>&1
+AT_RT_RC=$?
+set -e
+assert_eq "$AT_RT_RC" "113" "§19 P1-armed-tpl routine install did not bootstrap armed job"
+set +e; run_arm19 --disarm-cache-reap >/dev/null 2>&1; set -e
+
+# P1 (round 9 #2): Emergency rollback still unloads job and removes armed plist even when both marker dirs are unwritable.
+RB_HOME="$T/rb-unw19"; rm -rf "$RB_HOME"; mkfakehome "$RB_HOME"
+mkdir -p "$RB_HOME/tortoise/.venv/bin" "$RB_HOME/tortoise/.git"
+mkstub "$RB_HOME/tortoise/.venv/bin/python"
+RB_STATE="$RB_HOME/.pi/agent/state"; RB_AGENTS="$RB_HOME/Library/LaunchAgents"
+RB_LOG="$T/launchctl-rb-unw19.log"; : > "$RB_LOG"
+RB_READY="$T/rb-unw19.ready"; RB_RELEASE="$T/rb-unw19.release"; RB_ERR="$T/rb-unw19.err"
+rm -f "$RB_READY" "$RB_READY.done" "$RB_RELEASE" "$RB_ERR"
+RB_LOCK="$T/rb-unw19.lock"; rm -rf "$RB_LOCK"
+HOME="$RB_HOME" PATH="$T/bin:$PATH" FAKE_LAUNCHCTL_LOG="$RB_LOG" TEMPLATES_DIR="$TEMPLATES" \
+    AGENTS_DIR="$RB_AGENTS" SWARM_ROOT="$RB_HOME/swarm" PYTHON_BIN="$RB_HOME/swarm/.venv/bin/python" \
+    TORTOISE_REPO="$RB_HOME/tortoise" CACHE_REAP_ARM_FILE="$RB_STATE/pi-cache-reap.armed" \
+    INSTALL_LAUNCHD_LOCK_DIR="$RB_LOCK" ELDATO_ALLOW_TEST_HOME=1 \
+    FAKE_LAUNCHCTL_HOLD_ONCE=com.eldato.pi-task-session-prune \
+    FAKE_LAUNCHCTL_HOLD_READY="$RB_READY" \
+    FAKE_LAUNCHCTL_HOLD_RELEASE="$RB_RELEASE" \
+    bash "$INSTALLER" --arm-cache-reap --reason 'rb-unw' >/dev/null 2>"$RB_ERR" &
+RB_PID=$!
+_rbw=0
+while [ ! -f "$RB_READY" ] && [ "$_rbw" -lt 150 ]; do sleep 0.1; _rbw=$(( _rbw + 1 )); done
+[ -f "$RB_READY" ] && ok "§19 P1-rollback-unw-marker fixture: paused mid-arm" || bad "§19 P1-rollback-unw-marker fixture: never paused"
+chmod 555 "$RB_STATE" "$RB_AGENTS"
+kill -TERM "$RB_PID" 2>/dev/null || true
+sleep 0.2
+: > "$RB_RELEASE"
+set +e; wait "$RB_PID"; RB_RC=$?; set -e
+RB_ERR_TXT="$(cat "$RB_ERR" 2>/dev/null || true)"
+assert_contains "$RB_ERR_TXT" "could not persist disarm-pending marker" "§19 P1-rollback-unw-marker reports marker persistence failure"
+set +e
+HOME="$RB_HOME" AGENTS_DIR="$RB_AGENTS" PATH="$T/bin:$PATH" FAKE_LAUNCHCTL_LOG="$RB_LOG" "$T/bin/launchctl" print "gui/$(id -u)/com.eldato.pi-cache-reap" >/dev/null 2>&1
+RB_PRINT_RC=$?
+set -e
+assert_eq "$RB_PRINT_RC" "113" "§19 P1-rollback-unw-marker still unloaded newly armed job despite unwritable markers"
+chmod 755 "$RB_STATE" "$RB_AGENTS"
+rm -rf "$RB_HOME" "$RB_LOCK" "$RB_LOG" "$RB_LOG.loaded"* "$RB_READY" "$RB_READY.done" "$RB_RELEASE" "$RB_ERR"
+
+# P2 (round 9 #4): Abandoned ownerless lock dir is safely reclaimed after grace period.
+OW_LOCK="$A19_HOME/Library/LaunchAgents/.agent-infra-install-launchd.lock"
+rm -rf "$OW_LOCK" "${OW_LOCK}.reclaim"
+mkdir -p "$OW_LOCK"
+set +e; INSTALL_LAUNCHD_OWNERLESS_GRACE_TENTHS=3 run_arm19 --disarm-cache-reap >/dev/null 2>&1; OW_RC=$?; set -e
+assert_eq "$OW_RC" "0" "§19 P2-ownerless-lock recovers abandoned ownerless lock and exits 0"
+[ ! -d "$OW_LOCK" ] && ok "§19 P2-ownerless-lock removed ownerless lock dir" || bad "§19 P2-ownerless-lock left ownerless lock dir behind"
+
+# P2 (round 8 #5): Unwritable primary marker dir falls back to AGENTS_DIR marker and keeps status non-DISARMED.
+UNW_DIR="$T/unw-state19"; rm -rf "$UNW_DIR"; mkdir -p "$UNW_DIR"
+UNW_ARM="$UNW_DIR/pi-cache-reap.armed"
+chmod 555 "$UNW_DIR"
+set +e
+OUT="$(HOME="$A19_HOME" PATH="$T/bin:$PATH" FAKE_LAUNCHCTL_LOG="$LOG19" TEMPLATES_DIR="$TEMPLATES" \
+    AGENTS_DIR="$A19_HOME/Library/LaunchAgents" SWARM_ROOT="$A19_HOME/swarm" PYTHON_BIN="$A19_HOME/swarm/.venv/bin/python" \
+    TORTOISE_REPO="$A19_HOME/tortoise" TASK_SESSION_PRUNE_ARM_FILE="$TSP_ARM" CACHE_REAP_ARM_FILE="$UNW_ARM" \
+    BRANCH_REAPER_ARM_FILE="$BR_ARM" ELDATO_ALLOW_TEST_HOME=1 \
+    FAKE_BOOTOUT_STUBBORN=com.eldato.pi-cache-reap \
+    bash "$INSTALLER" --disarm-cache-reap 2>&1)"
+RC=$?
+set -e
+assert_eq "$RC" "1" "§19 P2-marker-unwritable stubborn disarm exits 1"
+[ -f "$A19_HOME/Library/LaunchAgents/.agent-infra-disarm-pending.com.eldato.pi-cache-reap" ] \
+    && ok "§19 P2-marker-unwritable persisted fallback marker in AGENTS_DIR" \
+    || bad "§19 P2-marker-unwritable did not persist fallback marker"
+set +e
+ST_UNW="$(HOME="$A19_HOME" PATH="$T/bin:$PATH" FAKE_LAUNCHCTL_LOG="$LOG19" TEMPLATES_DIR="$TEMPLATES" \
+    AGENTS_DIR="$A19_HOME/Library/LaunchAgents" SWARM_ROOT="$A19_HOME/swarm" PYTHON_BIN="$A19_HOME/swarm/.venv/bin/python" \
+    TORTOISE_REPO="$A19_HOME/tortoise" TASK_SESSION_PRUNE_ARM_FILE="$TSP_ARM" CACHE_REAP_ARM_FILE="$UNW_ARM" \
+    BRANCH_REAPER_ARM_FILE="$BR_ARM" ELDATO_ALLOW_TEST_HOME=1 \
+    bash "$INSTALLER" --status 2>&1)"
+ST_UNW_RC=$?
+set -e
+assert_eq "$ST_UNW_RC" "1" "§19 P2-marker-unwritable --status exits 1 (not 0)"
+assert_contains "$ST_UNW" "⛔ DRIFTED   com.eldato.pi-cache-reap" "§19 P2-marker-unwritable --status flags DRIFTED"
+assert_not_contains "$ST_UNW" "cache-reap: DISARMED" "§19 P2-marker-unwritable --status never claims DISARMED"
+chmod 755 "$UNW_DIR"
+set +e
+HOME="$A19_HOME" PATH="$T/bin:$PATH" FAKE_LAUNCHCTL_LOG="$LOG19" TEMPLATES_DIR="$TEMPLATES" \
+    AGENTS_DIR="$A19_HOME/Library/LaunchAgents" SWARM_ROOT="$A19_HOME/swarm" PYTHON_BIN="$A19_HOME/swarm/.venv/bin/python" \
+    TORTOISE_REPO="$A19_HOME/tortoise" TASK_SESSION_PRUNE_ARM_FILE="$TSP_ARM" CACHE_REAP_ARM_FILE="$UNW_ARM" \
+    BRANCH_REAPER_ARM_FILE="$BR_ARM" ELDATO_ALLOW_TEST_HOME=1 \
+    bash "$INSTALLER" --disarm-cache-reap >/dev/null 2>&1
+RC=$?
+set -e
+assert_eq "$RC" "0" "§19 P2-marker-unwritable reconciliation disarm exits 0"
+[ ! -e "$A19_HOME/Library/LaunchAgents/.agent-infra-disarm-pending.com.eldato.pi-cache-reap" ] \
+    && ok "§19 P2-marker-unwritable cleared fallback marker on reconciliation" \
+    || bad "§19 P2-marker-unwritable left fallback marker behind"
+set +e
+ST_UNW_OK="$(HOME="$A19_HOME" PATH="$T/bin:$PATH" FAKE_LAUNCHCTL_LOG="$LOG19" TEMPLATES_DIR="$TEMPLATES" \
+    AGENTS_DIR="$A19_HOME/Library/LaunchAgents" SWARM_ROOT="$A19_HOME/swarm" PYTHON_BIN="$A19_HOME/swarm/.venv/bin/python" \
+    TORTOISE_REPO="$A19_HOME/tortoise" TASK_SESSION_PRUNE_ARM_FILE="$TSP_ARM" CACHE_REAP_ARM_FILE="$UNW_ARM" \
+    BRANCH_REAPER_ARM_FILE="$BR_ARM" ELDATO_ALLOW_TEST_HOME=1 \
+    bash "$INSTALLER" --status 2>&1)"
+ST_UNW_OK_RC=$?
+set -e
+assert_eq "$ST_UNW_OK_RC" "0" "§19 P2-marker-unwritable --status exits 0 once reconciled"
+assert_contains "$ST_UNW_OK" "cache-reap: DISARMED" "§19 P2-marker-unwritable --status reports DISARMED once reconciled"
+rm -rf "$UNW_DIR"
+set +e; run_arm19 >/dev/null 2>&1; set -e
 
 
 echo "  PASS=$PASS FAIL=$FAIL"

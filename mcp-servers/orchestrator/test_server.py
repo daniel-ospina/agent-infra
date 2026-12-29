@@ -1048,6 +1048,63 @@ def test_T_claim_check_accepts_owner_slug_and_t3_owner(tmp_path, monkeypatch):
     assert payload["verdict"]["reason"] == "claim-held", payload
 
 
+def test_T_claim_identity_grammar_matches_all_consumers(env, monkeypatch):
+    _, _, repo, tmp = env
+    mod = server_mod(monkeypatch)
+    root = os.path.abspath(os.path.join(_HERE, "..", ".."))
+    shell = os.path.join(root, "scripts", "orchestrator-harness", "claims.sh")
+    reader = _load(os.path.join(root, "tools", "fleet", "claim_lanes.py"), "claim_reader_test")
+    sync = _load(os.path.join(root, "tools", "fleet", "t3_claim_sync.py"), "claim_sync_test")
+    valid = ["lane-1", "mcp:a.b_c", "a%3A%3a%25%2F", "x" * 197 + "%00"]
+    invalid = ["", "%", "x%3", "x%g0", "x%%33", "%3A%", "x%3A\n", "a b", "a/b", "é", "x%3A ", "x\t",
+               "x" * 198 + "%3A"]
+    for tid in valid + invalid:
+        ok = tid in valid
+        err, result = one(mod, "claim.acquire", {
+            "repo": str(repo), "thread_id": tid, "key": "issue-5071"})
+        if ok:
+            assert not err and result["owner"].partition(":t3:")[2] == tid, result
+            err, result = one(mod, "claim.release", {
+                "repo": str(repo), "thread_id": tid, "key": "issue-5071", "commit": result["commit"]})
+            assert not err, result
+        else:
+            assert err and result["refused"] == "owner-required", result
+        owner = "box:t3:" + tid
+        assert (reader.parse_owner(owner, "box")[2] == "local") == ok, tid
+        for fn, arg in (("claim_t3_owner", tid), ("_claim_t3_owner_valid", owner)):
+            proc = subprocess.run(["bash", "-c", '. "$1"; "$2" "$3"', "fixture", shell, fn, arg],
+                                  capture_output=True)
+            assert (proc.returncode == 0) == ok, tid
+        fake = stub(tmp, "list.py", "print(%r)" % json.dumps([{"threadId": tid}]))
+        rows, _ = sync.read_t3_list(fake, str(repo))
+        assert (rows == [{"threadId": tid}]) == ok, tid
+
+
+def test_T_claim_delegated_identity_is_opaque(env, monkeypatch):
+    _, _, repo, _ = env
+    mod = server_mod(monkeypatch)
+    tid = "thread:delegated-task:command%3Amcp%3Aexample%253A1"
+    args = {"repo": str(repo), "key": "issue-5071"}
+    monkeypatch.setenv("T3CODE_THREAD_ID", tid)
+    err, first = one(mod, "claim.acquire", args)
+    assert not err and first["owner"].partition(":t3:")[2] == tid, first
+    err, checked = one(mod, "claim.check", {"repo": str(repo), "issue": 5071})
+    assert not err and checked["verdict"]["reason"] == "claim-held", checked
+    claim = checked["issue_claims"][0]
+    assert claim["owner"] == first["owner"] and claim["owner_pid"] is None
+    assert claim["scope"] in ("local", "foreign")
+    for peer in (tid.replace("%3A", ":"), tid.replace("%3A", "%3a"), tid.replace("%25", "%")):
+        err, held = one(mod, "claim.acquire", dict(args, thread_id=peer))
+        assert err and held["outcome"] == "held", held
+        for action in ("renew", "release"):
+            err, result = one(mod, "claim." + action, dict(args, owner_id=peer, commit=first["commit"]))
+            assert err and result["refused"] == "fence-refused", result
+    err, renewed = one(mod, "claim.renew", dict(args, thread_id=tid, commit=first["commit"]))
+    assert not err and renewed["commit"] != first["commit"], renewed
+    err, released = one(mod, "claim.release", dict(args, owner_id=tid, commit=renewed["commit"]))
+    assert not err and released["outcome"] == "released", released
+
+
 def test_T_claim_write_t3_lease_acquire_renew_release_is_fenced(tmp_path, monkeypatch):
     mod = server_mod(monkeypatch)
     monkeypatch.delenv("T3CODE_THREAD_ID", raising=False)
@@ -3375,6 +3432,7 @@ def test_FRAME_4_reload_smoke_all_lines_bounded_without_closing_transport(monkey
 # ── S22 — owner_question (#4897): one unified tool, three actions ─────────────────────────────
 
 def _owner_env(monkeypatch, tmp_path):
+    monkeypatch.delenv("ORCH_QUESTION_RECEIPT_REMOTE", raising=False)
     monkeypatch.delenv("TYPESAFE_API_KEY", raising=False)
     monkeypatch.delenv("JEV_API_KEY", raising=False)
     monkeypatch.delenv("ORCH_QUESTION_FALLBACK_URL", raising=False)
@@ -3449,6 +3507,10 @@ def test_S22_owner_question_submit_brief_refusal_and_degraded_pass(env, monkeypa
         "recommendation": "Option B, because it states the customer outcome clearly.",
         "prototype_shown": True,
     }
+    is_err, conflict = call(mod, "owner_question", dict(good, has_recorded_decision_conflict=True))
+    assert is_err and conflict["refused"]
+    assert conflict["exact_failures"][0]["code"] == "prior_decision_unverified"
+    assert not list((tmp_path / "receipts").glob("*.json"))
     is_err, passed = call(mod, "owner_question", good)
     assert is_err is False and passed["refused"] is False, passed
     assert passed["degraded"] is True and passed["banner"] in passed["brief"], passed
@@ -3635,15 +3697,38 @@ def test_S24_owner_question_requests_native_organizer_without_write_connection(
         "prototype_shown": True,
     }
     is_err, payload = call(mod, "owner_question", good)
-    assert is_err is True, payload
+    assert is_err is False, payload
     assert payload["refused"] is False
+    assert payload["persisted"] is True
+    assert payload["surface_complete"] is False
+    assert payload["do_not_resubmit"] is True
+    assert payload["outcome"] == "persisted_pending_native_surface"
+    assert payload["next_action"] == "execute_native_t3_organize_and_verify"
+    assert payload["visible_reply_contract"]["do_not_relabel_choices"] is True
+    assert payload["visible_reply_contract"]["preserve_option_labels"] == ["A", "B"]
     assert payload["receipt_id"] and payload["brief"]
     assert payload["t3_surface"]["ok"] is False
+    assert payload["t3_surface"]["pinned"] is False
+    assert payload["t3_surface"]["status"] == "native_action_required"
     assert payload["error"].startswith("T3_NATIVE_ORGANIZER_REQUIRED:")
     native = payload["t3_surface"]["native_action_required"]
+    assert payload["native_action_required"] == native
     assert native["tool"] == "t3_thread_organize"
     assert [a["action"] for a in native["actions"]] == ["unsnooze", "pin", "mark_unread"]
     assert native["verify"]["expect"]["pinned"] is True
+    assert native["verify"]["arguments"]["limit"] == 10
+
+    # Native-only unpin handoff also returns isError=False with explicit contract.
+    is_err_u, unpin = call(mod, "owner_question", {
+        "action": "status", "receipt_id": payload["receipt_id"], "state": "ANSWERED",
+    })
+    assert is_err_u is False, unpin
+    assert unpin["outcome"] == "transitioned_pending_native_unpin"
+    assert unpin["persisted"] is True and unpin["surface_complete"] is False
+    assert unpin["do_not_resubmit"] is True
+    assert unpin["next_action"] == "execute_native_t3_unpin_and_verify"
+    assert unpin["t3_surface"]["reason"] == "no-local-t3-write-connection"
+    assert unpin["error"].startswith("T3_NATIVE_ORGANIZER_REQUIRED:")
 
 
 def test_S25_owner_question_remind_and_prototype_gate(env, monkeypatch, tmp_path):
@@ -3701,6 +3786,41 @@ def test_S25_owner_question_remind_and_prototype_gate(env, monkeypatch, tmp_path
     server = server_mod.Server(server_mod.Modules(), read_only=True)
     ro_err, ro_payload = server.call("owner_question", {"action": "remind", "receipt_id": rid})
     assert ro_err is False and ro_payload["refused"] is False, ro_payload
+
+
+def test_5041_owner_question_forwards_prior_authority(env, monkeypatch, tmp_path):
+    mod = env[0]
+    receipts = _owner_env(monkeypatch, tmp_path)
+    monkeypatch.delenv("TORTOISE_MCP_API_KEY", raising=False)
+    monkeypatch.delenv("TORTOISE_API_KEY", raising=False)
+    for args in ({"action": "triage", "question": "Should I continue?"},
+                 {"action": "submit_brief", "route": "HUMAN_APPROVAL", "gate_type": "decision"}):
+        error, r = call(mod, "owner_question", dict(args, prior_decision={"decision_id": "raw"}))
+        assert error and r["refused"] and r["return_to_agent"]
+        assert any(f["code"] == "prior_decision_unverified" for f in r["exact_failures"])
+    assert not list(receipts.glob("*.json"))
+
+
+def test_5041_owner_question_schema_and_verified_call(env, monkeypatch, tmp_path):
+    _owner_env(monkeypatch, tmp_path)
+    srv = _load(_SERVER, "server_5041")
+    schema = next(t["inputSchema"] for t in srv.TOOLS if t["name"] == "owner_question")
+    assert schema["properties"]["prior_decision"]["type"] == "object"
+    qt = srv._load_question_triage(srv.Modules())
+    monkeypatch.setattr(srv, "_load_question_triage", lambda mods: qt)
+    # Drive the served module with the same hosted projection as the routing tests.
+    fixtures = _load(os.path.join(_HERE, "test_question_triage.py"), "prior_fixtures")
+    citation = fixtures._citation()
+    monkeypatch.setattr(qt, "_read_prior_decision", lambda did: fixtures._view())
+    err, result = call(env[0], "owner_question", {
+        "action": "triage", "question": "Change document corroboration copy?",
+        "touched_files": ["website/pricing.md"],
+        "has_recorded_decision_conflict": True, "prior_decision": citation}, mod=srv)
+    assert not err and result["prior_decision"] == citation and result["human_gate"]
+    err, submitted = call(env[0], "owner_question", dict(
+        fixtures._binding_brief(), action="submit_brief", receipt_id=result["receipt_id"],
+        prior_decision=citation, prototype_shown=True), mod=srv)
+    assert not err and not submitted["refused"]
 
 
 def test_S26_tools_list_compact_frame_within_12kib_and_why_human_supported(env, monkeypatch, tmp_path):

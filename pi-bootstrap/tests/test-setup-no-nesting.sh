@@ -81,6 +81,13 @@ export LAUNCHCTL_LOG="$TMP/launchctl.log"
 : > "$LAUNCHCTL_LOG"
 export PATH="$TMP/bin:$PATH"
 export HOME="$HOME_DIR"
+export CODEX_HOME="$HOME_DIR/isolated codex"
+cat > "$TMP/bin/codex" <<'EOF'
+#!/bin/bash
+touch "$HOME/unexpected-provider"
+exit 1
+EOF
+chmod +x "$TMP/bin/codex"
 case "$(command -v pi)" in "$TMP"/*) ;; *) fail "pi resolved outside fixture TMP: $(command -v pi)" ;; esac
 case "$(command -v npm)" in "$TMP"/*) ;; *) fail "npm resolved outside fixture TMP: $(command -v npm)" ;; esac
 
@@ -978,17 +985,19 @@ script:lane-status.py script:lane-watchdog.py script:lane_registry.py script:mer
 script:objective.py script:orchestrator-harness/gate-policy.sh script:orchestrator-heartbeat.sh
 script:pi-cache-reap.sh script:pi-reap-worktrees-launchd.py script:pi-reap-worktrees.sh
 script:pr-doctor-trigger.py script:pr-doctor.py script:pr-repair-loop.sh script:publish-live-workspaces.py
-script:question_triage.py script:reap-lane-venvs.sh script:reap-runner-orphans.py script:record-review.sh script:registry-sync.sh
-script:repo-slug.sh script:repo-target.sh script:runner_autoscale.py script:safe-send.sh
-script:session-postmortem.sh script:tortoise_graph_client.py script:turn-classify.py script:turn-end.py
-script:undelivered-answers.py script:venv-real-cost.py script:watch-truncation.sh script:wip-sweep.sh
+script:question_triage.py script:reap-lane-venvs.sh script:reap-runner-orphans.py script:record-review.sh
+script:registry-sync.sh script:repo-slug.sh script:repo-target.sh script:runner_autoscale.py
+script:safe-send.sh script:session-postmortem.sh script:tortoise_graph_client.py script:turn-classify.py
+script:turn-end.py script:undelivered-answers.py script:venv-real-cost.py script:watch-truncation.sh
+script:wip-sweep.sh
 lib:beat-pair.sh lib:bounded.sh lib:box.sh lib:cell-dns-diag.sh lib:cell-home.sh lib:cmux-dispatch-path.sh
 lib:cmux-nudge-send.sh lib:cmux_payload.py lib:code-identity.py lib:diff-normalize.py lib:live-paths.sh
 lib:pid-identity.sh lib:systemd-unit-parse.sh lib:transcript-patterns.sh
 state:lane-confirm.py state:lane-triage.py state:lane-verdict.py
 foreign:nonblocking-dispatch.sh foreign:orch-loop.sh
-other:landing/batch-land.py other:orchestrator-harness/brief-gate.sh other:orchestrator-harness/capacity.sh
-other:orchestrator-harness/cloud-cell-doctor.sh other:orchestrator-harness/repo-slug.sh
+other:fleet/owner_question_workspace.py other:landing/batch-land.py other:orchestrator-harness/brief-gate.sh
+other:orchestrator-harness/capacity.sh other:orchestrator-harness/cloud-cell-doctor.sh
+other:orchestrator-harness/repo-slug.sh
 "
 
 # RE-CUT 2026-12-24 (#4962, computed by `--cut` from the CODE): ONE pin line added,
@@ -1337,6 +1346,28 @@ _producer_kind() { # <relative-path-or-name> [default-kind]
     *.py|*.sh)   printf '%s:%s\n' "${2:-script}" "$1" ;;
   esac
 }
+# Fleet HERE is scripts/fleet/. In a sibling-then-parent candidate list,
+# the parent is the flat farm route (the hooks also accept legacy siblings).
+_farm_join_source() {
+  case "$1" in
+    */tools/fleet/*.py)
+      awk '
+        function emit(line, nextline, parent) {
+          parent = line
+          if (line ~ /^[[:space:]]*os\.path\.join\(HERE, "[^"]+"\),$/) {
+            sub(/HERE,/, "os.path.dirname(HERE),", parent)
+            if (parent == nextline) { print line; return }
+          }
+          gsub(/os\.path\.join\(HERE,/, "os.path.join(SCRIPTS, \"fleet\",", line)
+          print line
+        }
+        NR > 1 { emit(prev, $0) }
+        { prev = $0 }
+        END { emit(prev, "") }
+      ' "$1" ;;
+    *) cat "$1" ;;
+  esac
+}
 _producer_scan() { # <file> -> "<kind>:<name>" lines
   local f="$1" rel line
   # F1 + F2 — a path anchored at the consumer's OWN directory: $SCRIPTS / $SCRIPT_DIR / `... && pwd)` /
@@ -1373,7 +1404,8 @@ _producer_scan() { # <file> -> "<kind>:<name>" lines
   # ...and a join may take SEVERAL quoted segments, so EVERY segment is captured and re-joined with `/`
   # (`os.path.join(SCRIPTS, "lib", "x.sh")` -> `lib/x.sh`). A single-segment regex silently missed the
   # sub-path form, which then read as `other:`-shaped garbage or as nothing at all.
-  { grep -ohE 'os\.path\.join\((SCRIPTS|SCRIPT_DIR|HERE)(, *"[A-Za-z0-9_./-]*")+' "$f" 2>/dev/null || true; } \
+  _farm_join_source "$f" \
+    | { grep -oE 'os\.path\.join\((SCRIPTS|SCRIPT_DIR|HERE)(, *"[A-Za-z0-9_./-]*")+' || true; } \
     | sed -E 's|^os\.path\.join\([A-Z_]+,? *||; s|" *, *"|/|g; s|^"||; s|"$||' \
     | while IFS= read -r line; do _producer_kind "$line" script; done
   { grep -ohE 'os\.path\.join\((STATE|STATE_DIR)(, *"[A-Za-z0-9_./-]*")+' "$f" 2>/dev/null || true; } \
@@ -1884,7 +1916,14 @@ printf '#!/bin/bash\nZ=$(/usr/bin/python3 "$SCRIPTS/hop2.py")\n' > "$PROBE_CLOSU
 printf '#!/bin/bash\nW=$(/usr/bin/python3 "$HOME/.pi/agent/state/lane-x.py")\nX=$(/usr/bin/python3 "$SCRIPTS/fleet/other-tool.py")\n' > "$PROBE_CLOSURE/scripts/hop2.py"
 printf '#!/bin/bash\nD=$(/usr/bin/python3 "$SCRIPTS/hop-deep.py")\n' > "$PROBE_CLOSURE/tools/fleet/other-tool.py"
 # A farm ROOT read from its OWN source dir, not from `scripts/` — proves `farm_source_dir` is applied.
-printf '#!/bin/bash\nF=$(/usr/bin/python3 "$SCRIPTS/hop-fleet.py")\n' > "$PROBE_CLOSURE/tools/fleet/tool-fleet.py"
+cat > "$PROBE_CLOSURE/tools/fleet/tool-fleet.py" <<'PYFLEET'
+driver = os.path.join(SCRIPTS, "hop-fleet.py")
+helper = os.path.join(HERE, "sibling.py")
+candidates = [
+    os.path.join(HERE, "shared.py"),
+    os.path.join(os.path.dirname(HERE), "shared.py"),
+]
+PYFLEET
 # A lib ROOT: `farm_source_dir lib_srcs` must read it from `scripts/lib/`, not `scripts/`. Its own exec
 # site is the proof — with the arm wrong the root is never found, `hop4.py` silently leaves the
 # population, and the set comparison stays green because it compares two sets that agree.
@@ -1907,7 +1946,7 @@ printf '#!/bin/bash\nS2=$(/usr/bin/python3 "$SCRIPTS/hop3.py")\n' > "$PROBE_CLOS
 # ENTRYPOINTS, so they ARE reported (every one of them — a second entrypoint that went unreported would
 # be exactly the hand-list gap this gate exists to close).
 closure_want="$(printf '%s\n' \
-  lib:entry3.sh lib:shared.sh other:fleet/other-tool.py script:entry.sh script:entry2.sh \
+  lib:entry3.sh lib:shared.sh other:fleet/other-tool.py other:fleet/sibling.py script:shared.py script:entry.sh script:entry2.sh \
   script:entry3.sh script:hop-deep.py \
   script:hop-fleet.py script:hop-mcp.py script:hop1.py script:hop2.py script:hop3.py script:hop4.py \
   script:hop5.py state:lane-x.py | sort)"
@@ -2661,6 +2700,16 @@ check_fleet_tools_farmed() {
       fail "$label: farmed $base differs from (or is missing vs) tools/fleet/$base"
     fi
   done
+  # Both hooks load their workspace helper before argument parsing. Isolate
+  # startup from the checkout, user site and any configured override paths.
+  local hook
+  for hook in codex_owner_question_hook.py antigravity_owner_question_hook.py; do
+    if (cd "$TMP" && env -i HOME="$HOME_DIR" PATH="$PATH" python3 -IB "$DEST/scripts/fleet/$hook" --help >/dev/null); then
+      echo "ok: $label farmed $hook imports its workspace helper"
+    else
+      fail "$label: farmed $hook failed to start from scripts/fleet/"
+    fi
+  done
   # The farmed driver must actually start from the farmed layout: it imports its
   # sibling classifier and forks the shared identity library. `--help` is the
   # read-only mode (no cmux call, no store read, no issue); the pinned
@@ -2963,9 +3012,80 @@ json.dump({sys.argv[2]: {"cpu": 1e9, "at": time.time()}}, open(sys.argv[1], "w")
   rm -f "$tfile"
 }
 
+mkdir "$TMP/setup-bin"
+FIXTURE_PYTHON="$(command -v python3)"
+export FIXTURE_PYTHON
+cat > "$TMP/setup-bin/python3" <<'EOF'
+#!/bin/bash
+case " $* " in
+  *"codex_owner_question_hook.py prompt "*|*"codex_owner_question_hook.py stop "*)
+    touch "$HOME/unexpected-provider"
+    exit 1 ;;
+esac
+if [[ "${FIXTURE_CHECK_UNAVAILABLE:-}" = 1 && "$*" == *codex_owner_question_hook* && "$*" == *"$CODEX_HOME"* ]]; then
+  echo PRIVATE_FIXTURE >&2
+  exit 7
+fi
+exec "$FIXTURE_PYTHON" "$@"
+EOF
+chmod +x "$TMP/setup-bin/python3"
+
 run_setup() {
   echo "---- setup.sh run (HOME=$HOME_DIR) ----" >> "$RUNS_LOG"
-  bash "$CLONE/pi-bootstrap/setup.sh" >> "$RUNS_LOG" 2>&1
+  local rc=0
+  PATH="$TMP/setup-bin:$PATH" bash "$CLONE/pi-bootstrap/setup.sh" >"$TMP/setup.out" 2>"$TMP/setup.err" || rc=$?
+  cat "$TMP/setup.out" "$TMP/setup.err" >> "$RUNS_LOG"
+  [ "$rc" = 0 ] || { tail -15 "$TMP/setup.err" >&2; return "$rc"; }
+  if [ "$#" -gt 0 ]; then
+    local line
+    ! grep -qF 'Codex owner-question hooks' "$TMP/setup.out" || fail "Codex advisory on stdout"
+    line="$(grep -F 'Codex owner-question hooks' "$TMP/setup.err" || true)"
+    [ "$line" = "$1" ] || fail "Codex owner-question hooks advisory mismatch for $1"
+    ! grep -qE 'PRIVATE_FIXTURE|sha256:aaaa' "$RUNS_LOG" || fail "Codex config leaked"
+    [ ! -e "$HOME/unexpected-provider" ] || fail "Codex provider or hook executed"
+  fi
+}
+
+seed_codex_hooks() {
+  local script="$DEST/scripts/fleet/codex_owner_question_hook.py"
+  cat > "$TMP/hooks.expected" <<EOF
+{"hooks":{
+  "UserPromptSubmit":[{"hooks":[{"type":"command","command":"$script prompt","timeout":5}]}],
+  "Stop":[{"hooks":[{"type":"command","command":"touch '$HOME/unexpected-provider' # PRIVATE_FIXTURE"},
+                    {"type":"command","command":"$script stop","timeout":$1}]}]
+}}
+EOF
+  local enabled=false
+  [ "$1" != 10 ] || enabled=true
+  cat > "$TMP/config.expected" <<EOF
+[hooks.state."$CODEX_HOME/hooks.json:stop:0:1"]
+enabled = $enabled
+trusted_hash = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+EOF
+  if [ "$enabled" = true ]; then
+    cat >> "$TMP/config.expected" <<EOF
+[hooks.state."$CODEX_HOME/hooks.json:user_prompt_submit:0:0"]
+enabled = true
+trusted_hash = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+EOF
+  fi
+  cp "$TMP/hooks.expected" "$CODEX_HOME/hooks.json"
+  cp "$TMP/config.expected" "$CODEX_HOME/config.toml"
+  touch -t 200001010000 "$CODEX_HOME/hooks.json" "$CODEX_HOME/config.toml"
+  codex_metadata > "$TMP/codex.metadata"
+}
+
+codex_metadata() {
+  python3 -IBS -c 'import os, sys
+for path in sys.argv[1:]:
+    s = os.lstat(path)
+    print(s.st_ino, s.st_mode, s.st_mtime_ns)' "$CODEX_HOME/hooks.json" "$CODEX_HOME/config.toml"
+}
+
+check_codex_preserved() {
+  codex_metadata | cmp -s "$TMP/codex.metadata" - || fail "Codex files rewritten or permissions changed"
+  cmp -s "$TMP/hooks.expected" "$CODEX_HOME/hooks.json" || fail "Codex hooks changed"
+  cmp -s "$TMP/config.expected" "$CODEX_HOME/config.toml" || fail "Codex trust changed"
 }
 
 # #1277 — a setup run that is EXPECTED to be refused by the tools/ guard. The
@@ -3014,7 +3134,9 @@ SPEC_FIXTURE="$ROOT/pi-bootstrap/pi-config/extensions/zz-setup-test-2841.spec.ts
 : > "$SPEC_FIXTURE"
 
 echo "== run 1: fresh install"
-run_setup
+run_setup ""
+[ ! -e "$CODEX_HOME" ] || fail "inactive Codex home created"
+! grep -qF 'Codex owner-question hooks' "$RUNS_LOG" || fail "inactive Codex advisory"
 
 [ -f "$DEST/agents/verifier.md" ] \
   || fail "agents not materialized (verifier.md missing)"
@@ -3204,7 +3326,9 @@ if [ -f "$DEST/tools/fleet/lane_liveness.py" ]; then
 else
   fail "legacy tools/fleet/ fixture was not staged — the migration cannot be tested"
 fi
-run_setup
+mkdir -p "$CODEX_HOME"
+run_setup "Codex owner-question hooks: UserPromptSubmit=missing Stop=missing. Execution unobserved. Inspect /hooks."
+[ ! -e "$CODEX_HOME/hooks.json" ] && [ ! -e "$CODEX_HOME/config.toml" ] || fail "Codex files created"
 check_legacy_tools_farm_removed "run1b"
 check_tools_dir_clean "run1b"
 if [ -d "$DEST/tools" ]; then
@@ -3239,7 +3363,9 @@ fi
 # fd/rg alone must NOT trip the guard, and must survive the migration.
 rm -f "$DEST/tools/custom-fleet-tool.py"
 for b in fd rg; do echo '#!/bin/sh' > "$DEST/tools/$b"; done
-run_setup
+seed_codex_hooks 17
+run_setup "Codex owner-question hooks: UserPromptSubmit=registered,trust-absent Stop=drifted,disabled,trust-unverified. Execution unobserved. Inspect /hooks."
+check_codex_preserved
 check_tools_dir_clean "run1b-fd-rg"
 if [ -f "$DEST/tools/fd" ] && [ -f "$DEST/tools/rg" ]; then
   echo "ok: fd/rg alone keep \$DEST/tools/ intact and the guard silent (pi's own binaries survive)"
@@ -3280,7 +3406,9 @@ done <<< "$(farm_array_entries fleet_tools)"
 SRC_MARKER="$ROOT/pi-bootstrap/pi-config/agents/zz-setup-test-marker.md"
 echo "# issue-93 test marker" > "$SRC_MARKER"
 
-run_setup
+seed_codex_hooks 10
+run_setup "Codex owner-question hooks: UserPromptSubmit=registered,trust-unverified Stop=registered,trust-unverified. Execution unobserved. Inspect /hooks."
+check_codex_preserved
 
 if [ -f "$DEST/agents/zz-setup-test-marker.md" ]; then
   echo "ok: new source file propagated to active dir on re-run"
@@ -3367,7 +3495,9 @@ echo "== run 3: stale/foreign symlink replacement"
 ln -s "/nonexistent/pi-93-target" "$DEST/extensions/tortoise-capture"   # broken
 ln -s "$TMP/foreign-checkout/extensions" "$DEST/extensions/slack-bridge" # foreign
 
-run_setup
+# Simulate an unavailable diagnostic without interfering with the other setup steps.
+FIXTURE_CHECK_UNAVAILABLE=1 run_setup "Codex owner-question hooks: check unavailable. Execution unobserved. Inspect /hooks."
+check_codex_preserved
 
 if [ -d "$DEST/extensions/tortoise-capture" ] && [ ! -L "$DEST/extensions/tortoise-capture" ]; then
   echo "ok: broken symlink tortoise-capture replaced with a real folder"

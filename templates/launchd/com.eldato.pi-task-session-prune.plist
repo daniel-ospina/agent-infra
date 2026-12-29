@@ -18,7 +18,13 @@
          runs hourly, but reports only. ARMING IS A SEPARATE, MANUAL, OWNED
          STEP — the owner is the organisation-design-team operator on call for
          agent-infra, and arming requires a dated trigger (see the plan's
-         Task 7.4 AGENTS.md contract note). Do NOT flip this to 0 in a routine
+         Task 7.4 AGENTS.md contract note). The value below is RENDERED by
+         scripts/install-launchd.sh from a dated arming record at
+         ~/.pi/agent/state/pi-task-session-prune.armed (written and removed by
+         the installer's arm/disarm verbs for task-session-prune; see
+         install-launchd.sh help for exact flags). No ambient env var can arm
+         it, and a half-written record renders 1 (dry-run).
+         Do NOT replace the rendered value with a literal 0 in a routine
          template bump: the prune deletes transcripts, and an unowned always-on
          deleter is exactly what the retention contract forbids.
          Canonical script: agent-infra/scripts/pi-task-session-prune.sh
@@ -36,7 +42,7 @@
         <key>PATH</key>
         <string>{{PATH}}</string>
         <key>TASK_SESSION_PRUNE_DRY_RUN</key>
-        <string>1</string>
+        <string>{{TASK_SESSION_PRUNE_MODE}}</string>
     </dict>
     <key>StartInterval</key>
     <integer>3600</integer>

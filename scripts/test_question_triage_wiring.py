@@ -264,7 +264,7 @@ def test_turn_end_human_gate_audit_fails_loud_on_unpinned_or_unconfirmed(monkeyp
     _open_gate(store, "r-error", thread_id="mcp:error")
     # A Stage 1 triage receipt is OPEN + human_gate=true but not a posted brief.
     store.create({"receipt_id": "r-stage1", "state": "OPEN", "human_gate": True,
-                  "route": "HUMAN_APPROVAL", "lane_id": "lane-1"})
+                  "route": "HUMAN_APPROVAL", "lane_id": "lane-1", "t3_thread_id": "mcp:stage1"})
 
     client = _AuditT3Client({"mcp:unpinned": False, "mcp:error": "ERROR"})
     res = te.check_open_human_gates(t3_client=client)
@@ -677,3 +677,51 @@ def test_passive_net_unmeasured_does_not_treat_cached_brief_as_verified(monkeypa
     assert detail.get("lookup_status") == "unmeasured", detail
     assert "unbriefed_tortoise_decision" in {
         f["code"] for f in detail.get("reminder_failures") or ()}, detail
+
+
+def test_5016_pending_decision_reminder_with_and_without_brief_and_controls(monkeypatch, tmp_path):
+    _no_key(monkeypatch, tmp_path)
+    triage = _load(os.path.join(_ROOT, "tools", "fleet", "triage.py"), "triage_5016_wiring")
+    qt = triage.question_triage_module()
+
+    rem = "Review finished. Feature #123 remains pending your decision. No runtime changes made."
+    # Without brief: flagged asked + opaque + mixed_status_and_decision.
+    d_no_brief = triage.ask_signal_detail(rem, issue_ref="org/app#123")
+    assert d_no_brief["ask_signal"] == "asked"
+    assert d_no_brief["opaque"] is True
+    codes = {f["code"] for f in d_no_brief.get("reminder_failures") or ()}
+    assert "mixed_status_and_decision" in codes
+
+    # With matching OPEN brief: returns self-contained suggested reminder.
+    store = qt.ReceiptStore(root=str(tmp_path / "receipts"), remote=None)
+    brief = {
+        "title": "Feature rollout choice",
+        "gate_type": "decision",
+        "context": "Two rollout paths exist for Feature #123.",
+        "options": [
+            {"label": "Gradual", "description": "Start with 10%", "analysis": "Safer."},
+            {"label": "Full", "description": "Enable for 100%", "analysis": "Faster."},
+        ],
+        "research_and_contradiction_check": "No prior decision applies; canary test cut errors by 40%.",
+        "recommendation": "Gradual, because it reduces blast radius.",
+        "why_human": "Rollout risk is an owner call.",
+    }
+    store.create({
+        "receipt_id": "oq-5016-123", "issue_ref": "org/app#123", "lane_id": "lane-123",
+        "human_gate": True, "brief_submitted": True, "brief_text": "brief", "brief": brief,
+    })
+    d_brief = triage.ask_signal_detail(rem, issue_ref="org/app#123", store=store)
+    assert d_brief["ask_signal"] == "asked" and d_brief["opaque"] is True
+    assert d_brief["refusal"].get("suggested") and "Gradual" in d_brief["refusal"]["suggested"]
+
+    # Distinct key (#999) does NOT conflate with #123's brief.
+    d_other = triage.ask_signal_detail(
+        "Review finished. Feature #999 remains pending your decision. No runtime changes made.",
+        issue_ref="org/app#999", store=store)
+    assert not (d_other.get("refusal") or {}).get("suggested")
+
+    # Plain status control and closed/superseded reports stay quiet.
+    assert triage.ask_signal_detail(
+        "Review finished. No runtime changes made.", store=store)["ask_signal"] == "not-asked"
+    assert triage.ask_signal_detail(
+        "Decision on #123 was answered and superseded by #456.", store=store)["ask_signal"] == "not-asked"

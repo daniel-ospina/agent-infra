@@ -2122,10 +2122,11 @@ EXTERNAL: for anything non-obvious, look OUTSIDE this repo (vendor docs, a spec,
 and say what you looked up and what you took from it.
 RUNG: 3 — `web_fetch` on the primary source (no paid search rung is needed for a PR-hygiene pass).
 
-CONTRADICTION TEST: which RECORDED DECISION covers this work — an owner ruling, a decision section in
-a plan doc, a decision comment on an issue? Quote it, or say `no recorded decision reaches this work`.
-If a finding contradicts a recorded decision, it is NOT a candidate for adoption: reopen it in its own
-home and argue it; never adopt over it.
+CONTRADICTION TEST: Verify prior decisions inside Tortoise. Issues, plans, PRs, chat, code and
+    vendor practice are search leads only. Cite the current decision, selected outcome and linked
+    rationale. Check supersession, changed assumptions and opposing evidence before relying on it.
+    IDs alone and open or unselected records cannot bind. Distinguish no applicable match from an
+    unavailable lookup. Reopen conflicts with evidence. Preserve current instructions and safety gates.
 
 ## PREVIOUS WORK — did someone already start this? (agent-infra#3484)
 

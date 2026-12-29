@@ -53,7 +53,7 @@ steps:
 >
 > **Unified v3.3.0** — agent-neutral. Consolidates Claude (v1.8.0) and Pi (v2.0.0) versions. Test coverage Step 0, **5 merged reviewers** (A Guidance & History, B Correctness & Security with the bug scan's two ordered passes, C Architecture & Data, D Surface & Config, E Infrastructure — conditional), convergence-gated fixer loop, `--standard-tier` flag, Supabase error logging, merge-dedup step. Uses agent-neutral sub-agent dispatch.
 >
-> **v3.3.0 (reviewer merge).** The 11 dispatch slots are merged into 5 reviewers **by concern** — every former lens is covered by exactly one merged reviewer, and the bug scan's two passes stay two passes in order. `RISK_CLASS` (from `proportional-gates` §Change Classification) now **caps the count of the A/B/C/D panel**, at the counts `proportional-gates` §Review Cycles owns (Low 1, Low-Medium 2, Medium-High 3, High 4 — read its table; it is the single owner). The panel is filled in priority order — **B** (Correctness & Security), then the first surface-matched reviewer, then **A** (Guidance & History), then the second — and truncated to the class's count. File surfaces (`UI_TOUCHED`/`ARCH_TOUCHED`/`DATA_TOUCHED`/`CONFIG_TOUCHED`) therefore select **which** reviewers fill the panel and which **sections** of C/D apply — never **how many** run. `INFRA_RISK` scales depth inside the single reviewer E, which is appended whenever it is set — **at every class, Low included** (infra files are never trivial, Step 0.8) — and is never counted against the panel cap. The Low class runs **one reviewer round (both of B's bug-scan passes, in order), no re-review loop**. `ISSUE:` block shape and `check_type` values are unchanged. Supersedes the reviewer-*count* clause of agent-infra #80 (owner directive 2026-09-30, *"let's merge reviewers"*); surface-first **detection** is preserved.
+> **v3.3.0 (reviewer merge).** The 11 dispatch slots are merged into 5 reviewers **by concern** — every former lens is covered by exactly one merged reviewer, and the bug scan's two passes stay two passes in order. `RISK_CLASS` (from `proportional-gates` §Change Classification) now **caps the count of the A/B/C/D panel**, at the counts `proportional-gates` §Review Cycles owns (Low 1, Low-Medium 2, Medium-High 3, High 4 — read its table; it is the single owner). The panel is filled in priority order — **B** (Correctness & Security), then the first surface-matched reviewer, then **A** (Guidance & History), then the second — and truncated to the class's count. File surfaces (`UI_TOUCHED`/`ARCH_TOUCHED`/`DATA_TOUCHED`/`CONFIG_TOUCHED`) therefore select **which** reviewers fill the panel and which **sections** of C/D apply — never **how many** run. `INFRA_RISK` scales depth inside the single reviewer E, which is appended whenever it is set — **at every class, Low included** (infra files are never trivial, Step 0.8) — and is never counted against the panel cap. Low starts with B's two bug-scan passes in order and requires fresh review after any fix. `ISSUE:` block shape and `check_type` values are unchanged. Supersedes the reviewer-*count* clause of agent-infra #80 (owner directive 2026-09-30, *"let's merge reviewers"*); surface-first **detection** is preserved.
 
 # Code Review
 
@@ -594,11 +594,11 @@ Treat this as authoritative; weigh findings against it. Downgrade reviewer recom
 
 Resolve the change's **risk class** and extract complexity ratings from the linked issue, then detect file surfaces from the PR diff. The class caps the reviewer **count**; surfaces and ratings select which **sections** of a merged reviewer's brief apply (Step 4).
 
-**0a. Resolve the REVIEW CLASS — which questions this review asks (agent-infra#2861):** read **every** `### Review Scope Contract` block in the PR and each block's `Class:` line, and set `REVIEW_CLASS` to the **list**, one entry per block (`protocol; gate-enforcement`) (named distinctly from `check-pipeline-compliance.sh`'s `ARTIFACT_CLASS`, which is the docs-only *diff* class — two meanings for one name is how a reader confuses them), and route the question set through `review-discipline` (artifact class → canon → questions). **This is an output, not a paragraph**: export `REVIEW_CLASS` **and, when any resolved block is `gate-enforcement` whose `Threat classes` sub-block is present and is not the `(not adversarial)` sentinel, `export ADVERSARIAL_BOUND=1`** — that export is what arms the 2-cycle bound for a change shipped by `task-workflow-standard`, which declares its threat surface as a contract sub-block and never as a scoping `### Adversarial Threat Surface` (default `code` + `class-uncertain` when no block resolves, and the same for a compound/ambiguous `Class:` line), echo it, and pass it into each Step 4 reviewer brief as `REVIEW_CLASS: <class>. Questions your class asks: <from review-discipline>. Questions it must NOT ask: <…>` — a class that is resolved and never handed to the panel is decoration. **A multi-block contract is not reduced to one class:** suppressing a block's questions is exactly how the `gate-enforcement` block of a protocol change gets silently dropped (`review-discipline` §"Two classes match the same path?"), so the list is carried whole and the verdict is reported per block. The class **never** changes the reviewer count (that is Step 0 below) — it changes **what the panel is asked**: `docs-marketing` is reviewed for alignment with the marketing canon and must not be asked for code correctness or absolute factual correctness; `gate-enforcement` is asked whether the gate can fail open and whether every declared threat class is covered, with `THREAT SURFACE COVERED` as its clean exit. Acceptance is **coverage of the contract's `R<n>` surface**, not a cycle count: an uncovered `R<n>` blocks however many rounds ran. No contract in the PR and none in the linked issue's plan comment → treat the class as `code` and record `class-uncertain: <why>` in the review output.
+**0a. Resolve the REVIEW CLASS — which questions this review asks (agent-infra#2861):** read **every** `### Review Scope Contract` block in the PR and each block's `Class:` line, and set `REVIEW_CLASS` to the **list**, one entry per block (`protocol; gate-enforcement`) (named distinctly from `check-pipeline-compliance.sh`'s `ARTIFACT_CLASS`, which is the docs-only *diff* class — two meanings for one name is how a reader confuses them), and route the question set through `review-discipline` (artifact class → canon → questions). **This is an output, not a paragraph**: export `REVIEW_CLASS` **and, when any resolved block is `gate-enforcement` whose `Threat classes` sub-block is present and is not the `(not adversarial)` sentinel, `export ADVERSARIAL_BOUND=1`** — that export is what arms the two-fix checkpoint for a change shipped by `task-workflow-standard`, which declares its threat surface as a contract sub-block and never as a scoping `### Adversarial Threat Surface` (default `code` + `class-uncertain` when no block resolves, and the same for a compound/ambiguous `Class:` line), echo it, and pass it into each Step 4 reviewer brief as `REVIEW_CLASS: <class>. Questions your class asks: <from review-discipline>. Questions it must NOT ask: <…>` — a class that is resolved and never handed to the panel is decoration. **A multi-block contract is not reduced to one class:** suppressing a block's questions is exactly how the `gate-enforcement` block of a protocol change gets silently dropped (`review-discipline` §"Two classes match the same path?"), so the list is carried whole and the verdict is reported per block. The class **never** changes the reviewer count (that is Step 0 below) — it changes **what the panel is asked**: `docs-marketing` is reviewed for alignment with the marketing canon and must not be asked for code correctness or absolute factual correctness; `gate-enforcement` is asked whether the gate can fail open and whether every declared threat class is covered, with `THREAT SURFACE COVERED` as its clean exit. Acceptance is **coverage of the contract's `R<n>` surface**, not a cycle count: an uncovered `R<n>` blocks however many rounds ran. No contract in the PR and none in the linked issue's plan comment → treat the class as `code` and record `class-uncertain: <why>` in the review output.
 
 **0. Resolve the risk class — BEFORE dispatch (do not skip):**
 
-Classify the **change** with `proportional-gates` §Change Classification (overall risk = the highest dimension), and read the reviewer count and cycle cap from `proportional-gates` §Review Cycles — the **single owner** of the **code panel's** reviewer counts and cycle caps. (The pre-code `PLAN-VERIFY` verifier count in `task-workflow-standard` is a different gate and takes its count from `issue-scoping` §Tier Scaling; `review-discipline` §Boundaries states the exception.) Do **not** restate its cells here. This step must produce **one** of the four values §Review Cycles' own row labels name, and Step 4 consumes that exact value:
+Classify the **change** with `proportional-gates` §Change Classification (overall risk = the highest dimension), and read the reviewer count and first checkpoint from `proportional-gates` §Review Cycles — the **single owner** of the **code panel's** reviewer counts and first checkpoints. (The pre-code `PLAN-VERIFY` verifier count in `task-workflow-standard` is a different gate and takes its count from `issue-scoping` §Tier Scaling; `review-discipline` §Boundaries states the exception.) Do **not** restate its cells here. This step must produce **one** of the four values §Review Cycles' own row labels name, and Step 4 consumes that exact value:
 
 | Classification result (overall = the highest dimension) | `RISK_CLASS` |
 |---|---|
@@ -679,14 +679,14 @@ Store all variables (`RISK_CLASS`, `REVIEW_CLASS`, `UX_RATING`, `ARCH_RATING`, `
 ### Step 4 — Parallel Review (the risk class caps the panel; the surface selects which reviewers)
 
 Invoke `research` on every review round, including the first and re-reviews. Check for conflicting
-owner decisions first, then compare the proposed repair with current primary sources and contrary
+owner decisions and their rationale in Tortoise first, then compare the proposed repair with current primary sources and contrary
 evidence. Log one line per cycle with the source, decision and observed result. Use the same
 research for that cycle’s fix and fresh scan. Shorten or remove repetitive internal commentary
 once. Never start a cycle solely to polish it. Keep wrong executable instructions in scope.
 
 **The risk class caps the count of the A/B/C/D panel. The file surface selects *which*
-reviewers fill it — it never decides how many run.** Read the count and the cycle cap from
-`proportional-gates` §Review Cycles (the single owner of reviewer counts and cycle caps — do
+reviewers fill it — it never decides how many run.** Read the count and the first checkpoint from
+`proportional-gates` §Review Cycles (the single owner of reviewer counts and first checkpoints — do
 not restate its cells here) and the class from §Change Classification (`RISK_CLASS`, resolved
 in Step 3.6).
 
@@ -698,10 +698,8 @@ in Step 3.6).
   slot and **D** (Surface & Config) is the second — the reviewer-table order below.
 - **A class whose count exceeds the eligible roles is not padded.** With no surface match the
   panel is just B + A, whatever the class — the count is a ceiling, not a quota.
-- **`RISK_CLASS=low` → one reviewer round (both of B's bug-scan passes, in order), no re-review
-  loop.** `proportional-gates` §Review Cycles gives the Low row the skip sentinel (`—`) — one
-  reviewer pass, no re-review. Both of B's passes run; what Low skips is the re-review loop,
-  not the deep caller/callee pass (that pass is skipped only by `--standard-tier`).
+- **`RISK_CLASS=low`** starts with B. Run both passes in order unless `--standard-tier` skips
+  the deep caller/callee pass. A verified blocker enters the same fix and fresh review process.
 - **`INFRA_RISK` is orthogonal to the panel cap.** Reviewer **E** is appended whenever
   `INFRA_RISK` is set — **at every class, Low included** (Step 0.8: skills, ontology, templates
   and extensions are never trivial) — and is never counted against the class's count. The
@@ -880,7 +878,7 @@ ISSUE:
   suggestion: <what to fix>
 ```
 
-**Reviewer B — Correctness & Security** (always-on; at `RISK_CLASS=low` this reviewer is the whole panel — **one reviewer round: BOTH bug-scan passes below run, in order**, and the round carries no re-review loop; absorbs the former Bug Scan and Security Review agents):
+**Reviewer B — Correctness & Security** (always-on, including Low, absorbs the former Bug Scan and Security Review agents):
 
 **Part 1 — Bug scan (two passes, in order):**
 
@@ -974,7 +972,7 @@ ISSUE:
   suggestion: Move to the private premise-labs repo (or, if intentionally public, remove any private marker and add `audience: public` frontmatter).
 If no confidentiality findings: NO ISSUES FOUND
 
-At `RISK_CLASS=low` this is the whole review: **one reviewer round, and BOTH bug-scan passes above run in it, in order** — the skipped thing is the re-review loop (`proportional-gates` §Review Cycles — the Low row's skip sentinel), never pass 2. Return this reviewer's findings and stop.
+At `RISK_CLASS=low` run both bug-scan passes in order. Return this reviewer's findings and stop.
 
 **Reviewer C — Architecture & Data** (surface: `ARCH_TOUCHED` or `DATA_TOUCHED` — one dispatch; the flags select which sections apply, ratings scale depth inside them; absorbs the former Architecture and Data + Schema agents):
 
@@ -1270,7 +1268,7 @@ Filter out issues with score < 50. If none survive → go to Step 9 (Logging), t
 
 **Fixer configuration** — read `operations/ai-workflow-tools/config.json` (defaults if missing):
 - `fixer_enabled`: default `true`
-- `max_fix_cycles`: **REMOVED** — no cycle cap (convergence-gated instead)
+- `max_fix_cycles`: **REMOVED** — use progress checkpoints and independent stop conditions
 - `stall_threshold`: default `0.8`
 
 If `fixer_enabled == false` OR `--re-review` is active → skip fixer loop, go to Step 7.
@@ -1293,6 +1291,9 @@ finding as blocking — exactly the pre-#1537 behaviour, never a silent deferral
 "Finding Verification"). Dropping this step is how a false finding ships: a missed finding leaves the
 code as it was, but a false correction changes it *and marks the change as an improvement* (#5014).
 The fixer reports an unverifiable or falsified finding back instead of "fixing" it.
+
+Before each fix, verify the blocker and use `research`. Record the primary source, finding and repair direction.
+Give the fixer that evidence. A missing source or direction stops the repair until supplied.
 
 For each cycle:
 
@@ -1330,23 +1331,24 @@ For each cycle:
 
 3. **Stuckness detection (3-layer algorithm)**:
 
-   a. **Fingerprint-stall**: Hash each surviving issue's **location + severity** (SHA256) — the defect's *stable identity*, **never** its `description`/`suggestion`. Wording is the part a fresh, memoryless reviewer varies; hashing it made an identical defect re-described in new words hash differently, so recurrence read ~0 on a cycle where nothing was fixed — the most common real stall, and invisible to the primary detector. **Recurrence is `|current ∩ prev| / |prev|`** — "what fraction of *last cycle's* issues came back?". `|prev|` is the correct denominator and the *only* one: it is the stall signal, so a cycle that repeats all 10 prior issues must score 1.0. (A symmetric denominator — `max(|current|, |prev|)` — inverts this: repeating all 10 prior issues *plus* 5 new ones scores `10/15 = 0.67`, **below** threshold, so the loop reads as ordinary churn on a cycle where nothing was resolved. Do not use it.) If recurrence ≥ `stall_threshold` → escalate to human with stuck issues and attempted fixes. Do NOT auto-exit.
+   a. **Fingerprint-stall**: Hash each surviving issue's **location + severity** (SHA256) — the defect's *stable identity*, **never** its `description`/`suggestion`. Wording is the part a fresh, memoryless reviewer varies; hashing it made an identical defect re-described in new words hash differently, so recurrence read ~0 on a cycle where nothing was fixed — the most common real stall, and invisible to the primary detector. **Recurrence is `|current ∩ prev| / |prev|`** — "what fraction of *last cycle's* issues came back?". `|prev|` is the correct denominator and the *only* one: it is the stall signal, so a cycle that repeats all 10 prior issues must score 1.0. (A symmetric denominator — `max(|current|, |prev|)` — inverts this: repeating all 10 prior issues *plus* 5 new ones scores `10/15 = 0.67`, **below** threshold, so the loop reads as ordinary churn on a cycle where nothing was resolved. Do not use it.) If recurrence ≥ `stall_threshold`, stop and investigate the cause before resuming.
 
    b. **Honest-stuck**: Track **`blocking_per_cycle`** — the count of findings whose disposition is
       `blocking`, not the total (`issues_per_cycle` is still recorded, but a loop that keeps filing
-      non-blocking follow-ups is converging, not stuck; #1537). **This is an INDEPENDENT signal, not a refinement of recurrence** — it fires when the count is **non-decreasing for 3 consecutive cycles**, *regardless of recurrence*. Gating it behind `recurrence ≥ stall_threshold` was itself a regression: a loop that churns one-for-one (every issue fixed, a new one appearing in its place) has **low** recurrence but is not converging, and the gate left it undiagnosed until the cycle cap. Exit reason = `honest-stuck`. Escalate to human.
+      non-blocking follow-ups is converging, not stuck; #1537). **This is an INDEPENDENT signal, not a refinement of recurrence** — it fires when the count is **non-decreasing for 3 consecutive cycles**, *regardless of recurrence*. Gating it behind `recurrence ≥ stall_threshold` was itself a regression: a loop that churns one-for-one (every issue fixed, a new one appearing in its place) has **low** recurrence but is not converging, and the gate left it undiagnosed until the old cycle cap. Exit reason = `honest-stuck`. Stop and investigate under Step 6.5.
 
       ⚠️ **Fire if `recurrence ≥ stall_threshold` OR `blocking_per_cycle` is non-decreasing for 3 consecutive cycles.** Either is sufficient on its own. The two tests exist because they catch different pathologies — recurrence catches *the same issues coming back*, the count test catches *the loop not shrinking, however caused*. Recurrence is used only to pick the label (`honest-stuck` when the count is not shrinking, else `fingerprint-stall`); it is never a precondition for the count signal. The executable form lives in `references/fixer-loop.md`; **that file and this section must agree.**
 
-   c. **Zero-progress**: Track `files_changed_per_cycle`. If files changed = 0 for 2 consecutive cycles, the fixer is making zero code progress. Exit reason = `zero-progress`. Escalate to human. (Previously mapped onto `fingerprint-stall`, which made three distinct conditions indistinguishable in the persisted record.)
+   c. **Zero-progress**: Track `files_changed_per_cycle`. If files changed = 0 for 2 consecutive cycles, the fixer is making zero code progress. Exit reason = `zero-progress`. Stop and investigate under Step 6.5. (Previously mapped onto `fingerprint-stall`, which made three distinct conditions indistinguishable in the persisted record.)
 
-**Adversarial domain — declared threat surface (bound: 2 cycles).** Engages when the change declares a threat surface in **either** form: a `**Threat classes**` sub-block of a `### Review Scope Contract` (the shape `task-workflow-standard` writes, and the one 0a sees), **or** a scoping comment carrying a legacy `### Adversarial Threat Surface` declaration (gate/enforcement code: argv/path/symlink resolution, working-tree discard, merge/verify gates — anything whose correctness is "an attacker cannot make it fail open").
+**Adversarial domain — declared threat surface (checkpoint by two fixes).** Engages when the change declares a threat surface in **either** form: a `**Threat classes**` sub-block of a `### Review Scope Contract` (the shape `task-workflow-standard` writes, and the one 0a sees), **or** a scoping comment carrying a legacy `### Adversarial Threat Surface` declaration (gate/enforcement code: argv/path/symlink resolution, working-tree discard, merge/verify gates — anything whose correctness is "an attacker cannot make it fail open").
 
 - **Acceptance** = every in-scope threat class has a test that fails without the fix, plus green CI — *not* "the reviewer ran out of ideas". The scoping declaration is the reference: the reviewer verifies each listed class is covered and tries to reproduce an in-scope bypass.
 - **Clean-exit verdict:** a fresh reviewer returning **`THREAT SURFACE COVERED`** (all declared classes covered, no in-scope bypass reproduced) satisfies the clean-exit conditions below. A literal `NO ISSUES FOUND` is *not* required — never manufacture one.
-- **Cap: at most 2 cycles.** Enter the loop with `ADVERSARIAL_BOUND=1` exported — **0a sets it that way when a resolved `REVIEW_CLASS` entry is `gate-enforcement` and carries a `Threat classes` sub-block**, so the class the router already resolves is what arms the bound; without that, the bound is inert for exactly the changes this pipeline produces. **Note on `references/fixer-loop.md`'s L1 comment:** it still reads "from the scoping declaration" and is **byte-pinned verbatim** by `tier-config-parity.test.ts` ("the approved L1 fence is present verbatim, exactly once"), so it is not edited here — this paragraph is the authoritative statement of what the export reads, and the pinned wording is retired with the cap in sequence step 2 (#2861 §11). It **tightens** the class's cap and
-  never widens it, so `High` → 2 and a tighter class cap (e.g. `low`'s `—`) stays as it is. Findings **outside** the declared surface are filed as issues and **not** chased; in-scope findings surviving cycle 2 are filed and recorded, not iterated.
-- **Disclose:** when the merge rests on threat-list coverage rather than `NO ISSUES FOUND`, the PR body must carry `[ADVERSARIAL-BOUND] cycles=<N> threats=<K> covered=<K> residuals=<#N,…|none>` and the report must say so in plain words. Exit reason: `adversarial-capped`. <!-- adversarial-bound: cap=2 -->
+- **Checkpoint.** Export `ADVERSARIAL_BOUND=1` for either declaration above. Use the earlier of
+  the class checkpoint and two completed fixes. File out-of-scope residuals from round one.
+  Keep repairing verified in-scope blockers while the continuation checks below pass.
+- **Disclose:** when the merge rests on threat-list coverage rather than `NO ISSUES FOUND`, the PR body must carry `[ADVERSARIAL-BOUND] cycles=<N> threats=<K> covered=<K> residuals=<#N,…|none>` and the report must say so in plain words. An unmet checkpoint (`adversarial-capped`) cannot certify coverage. <!-- adversarial-bound: cap=2 -->
 
 ### Finding disposition — what BLOCKS, what is a FOLLOW-UP (#1537)
 
@@ -1420,50 +1422,37 @@ are low-quality).
 > the PR. `ISSUES <n> P3` survives in the harness parsers as the fail-closed fallback (it authorises
 > no push); it is never the shape a reviewer is told to emit.
 
-**Exit conditions — ALL must be true before proceeding to Step 8:**
+**Clean exit conditions**
 
-- [ ] Last `--re-review` returned **zero BLOCKING findings** — zero findings, or findings whose
-      disposition (above) is `follow_up` and which are filed as owned issues and named in the
-      review comment
-- [ ] If cycle 1 found any issues → at least 1 re-review cycle completed
-- [ ] Cycle log posted: each cycle's issues, fixes, dispositions, and re-review results documented
-- [ ] Adversarial domain only: a fresh reviewer returned `THREAT SURFACE COVERED` (every declared threat class test-covered, no in-scope bypass reproduced) — this substitutes for the first box
+- [ ] A fresh reviewer found zero blockers on the current head. After every fix, use `--re-review`.
+- [ ] Record issues, fixes, evidence and fresh verdicts in the cycle log. File follow-ups and name
+      their issue numbers in the review comment.
+- [ ] For declared threats, also require the coverage verdict, tests, CI and disclosure above.
 
-> **`RISK_CLASS=low` does not enter this loop.** `proportional-gates` §Review Cycles gives the
-> Low row the skip sentinel (`—`): **one reviewer round (both of B's bug-scan passes, in
-> order), no re-review loop** — Step 4 dispatches reviewer B (plus E if `INFRA_RISK` is set)
-> and nothing else. So for a Low change the exit conditions above are not the gate — B's
-> single round is the whole budget. If that round returns no **blocking** findings, record the verdict
-> **`clean`** (Step 10): `clean` attests that the review ran at this head and found nothing that
-> blocks — not that a re-review loop converged — so a single-round Low review satisfies it (see
-> Step 10's class note). Non-blocking findings from that round are filed as owned follow-ups and
-> named in the review comment. If the round returns a **blocking** finding, post it with the fix
-> (Step 8) and escalate to a human; do **not** run a re-review loop the `—` cell never budgeted.
+**Progress checkpoints (#5047).** There is no fixed maximum for productive repairs. Count completed
+fix cycles, excluding the initial review.
+Fresh reviewers and handoffs never reset the count. Use the class row in `proportional-gates`
+§Review Cycles, tightened for declared threats. Low (`—`, 0) may attempt a researched fix for a
+verified blocker before the first progress check. An unknown class gets no such exemption.
 
-**The ceiling is the change's own — it is not a flat 10 (#1537).** The loop's bound is the cap
-`proportional-gates` §Review Cycles assigns to this change's **`RISK_CLASS`** — that table owns the
-numbers, Step 3.6 already resolved the class before dispatch, and this file does not restate its
-cells. `extensions/loop-enforcer/review-scale.ts::cycleCapForClass` is the executable
-reader and `tier-config-parity.test.ts` pins it to that table. What happens **at** the ceiling is
-decided by the disposition rule above, not by the count:
+At the threshold and after each subsequent fix, authorize **one** further repair only when:
 
-- **No blocking finding remains → LAND.** File the follow-ups, name their issue numbers in the PR
-  comment, put `[PROPORTIONAL] cycles=<N> cap=<B> blocking=0 follow-ups=<#issue,…|none>` in the PR
-  body, record the verdict (Step 10). The round does **not** start another round — that is the
-  stopping rule, and it is what ended the 9- and 13-cycle loops.
-- **Explicit High at ten completed fixer cycles and after each subsequent cycle** → reassess
-  the approach using that cycle’s research and fresh scan. Continue one cycle at a time while
-  the evidence supports the repair, the last change demonstrably improved behavior and every
-  remaining blocker names an attributable wrong outcome. Respect all stall and abort signals.
-  A research checkpoint never authorizes a merge.
-- **Otherwise, a blocker at the bound → ESCALATE**, naming each blocker and the wrong outcome it produces
-  (`⚠️ Auto-fix reached this change's proportional cycle ceiling (N of B cycles) — blocking issues
-  remain; escalate to a human`). Exit reason `proportional-capped` at the tighter rows,
-  `cycle-cap` for an unmet High checkpoint or unresolved class. ⛔ **A ceiling is never a landing
-  permission**: landing with an unresolved blocking finding is forbidden at every cycle number, and a
-  ceiling exit is never reported as clean (`AGENTS.md` §Hard Cap).
-- The adversarial domain's own bound is **2** (above) — it can only *tighten* the class's cap, never
-  widen it, so `High` + adversarial = 2, not 20.
+1. The last cycle records a current primary source and the repair direction chosen with `research`.
+2. Files changed and a test or reproduction verifies a behavioral improvement. Shorten repetitive
+   internal commentary once. Wording edits alone earn no further cycle.
+3. A fresh reviewer identifies remaining blocking wrong outcomes attributable to this diff.
+   Missing or malformed evidence blocks continuation. Stalls, convergence, aborts and approval
+   requirements take precedence at every cycle count.
+4. **From ten completed fixes onward**, reassess after every fix with blockers. Compare the last
+   result with earlier attempts and explain why the work continues. Record `DIAGNOSIS_CAUSE`,
+   `DIAGNOSIS_ACTION` (`continue`, `change-direction` or `stop`) and `DIAGNOSIS_REASON` in L7 for
+   this cycle. Name the next experiment for a changed direction. Never reuse a prior diagnosis.
+
+A stop or missing proof leaves the review unresolved, including `no-loop-budget` when Low lacks
+continuation evidence. Preserve the exact exit reason and warning
+in `references/fixer-loop.md`, then investigate under Step 6.5. A checkpoint never supplies a
+verdict or overrides CI. On a successful disposition with filed follow-ups, retain
+`[PROPORTIONAL] cycles=<N> cap=<B> blocking=0 follow-ups=<#issue,…|none>` in the PR body.
 
 **The loop is not entered at all when nothing blocks.** The Gate Loop's first act is to disposition
 the Step 6 findings; if none is blocking, the round that already ran (Step 4) is the whole review, the
@@ -1476,16 +1465,15 @@ is the 9-cycle case fixed at its source: the first round decides, and a follow-u
 fresh-context re-review requirement and the `ai-review-gate` evidence record (Step 10) are untouched
 by this rule: it bounds the **repeat**, not the review.
 
-**Convergence rule:** If re-review issues are a strict subset of the previous cycle's issues (no new dimensions or files flagged), the fixer is in a refinement loop. Log convergence and escalate to human: present remaining issues with attempted fixes. Do NOT auto-exit — remaining issues must be acknowledged by a human before proceeding.
+**Convergence rule:** If re-review issues are a strict subset of the previous cycle's issues (no new dimensions or files flagged), the fixer is in a refinement loop. Stop, log convergence and diagnose under Step 6.5. Preserve the required human acknowledgment of surviving issues before proceeding.
 
 **Stall guard:** there is no separate fixed-cycle stall rule. "The same issue survives N cycles" is exactly what the 3-layer detection above measures — recurrence over a wording-invariant fingerprint, plus the count signal. Do not restate it here as a cycle count; a second, weaker statement of the same rule is how the loop ends up with two different answers to "are we stuck?".
 
 **Exit outcomes:**
 - `STATUS=failed` → fixer couldn't push. Post with `⚠️ Auto-fix failed (push error) — N issues remain`.
-- **Stall detected** → Escalate to human with stuck issues. Do NOT auto-exit.
-- **Convergence reached** → Escalate to human with remaining issues (shrinking, no new). Do NOT auto-exit.
+- **Stall, convergence or unmet checkpoint** → stop and investigate under Step 6.5. Preserve all unresolved findings.
 - **Clean** → no blocking findings after re-review. Proceed to Step 8 with "No issues found."
-- **Landed on the proportional ceiling** (`proportional-capped` with `blocking=0`) → proceed to Step 8:
+- **Filed follow-ups** (`proportional-capped` with `LANDED=1` and `blocking=0`) → proceed to Step 8:
   post the review with the **follow-ups and their issue numbers**, note the `[PROPORTIONAL]` line in
   the PR body, then record the verdict (Step 10). Report it as a **landing bounded by the disposition
   rule**, never as a `NO ISSUES FOUND` clean — the follow-ups exist and are named.
@@ -1493,23 +1481,22 @@ by this rule: it bounds the **repeat**, not the review.
 **Cycle-status YAML**: Write `operations/logs/cycle-status.yaml` on loop exit:
 
 ```yaml
-exit_reason: <clean|fingerprint-stall|honest-stuck|zero-progress|cycle-cap|proportional-capped|tool-unavailable|pr-closed|git-error|push-failed|adversarial-capped|convergence>
+exit_reason: <clean|fingerprint-stall|honest-stuck|zero-progress|cycle-cap|proportional-capped|no-loop-budget|tool-unavailable|pr-closed|git-error|push-failed|adversarial-capped|convergence>
 cycles: <N>
 issues_per_cycle: <json array>
 blocking_per_cycle: <json array>       # the count that actually drives the loop (#1537)
 follow_ups: <json array>               # {severity,file,outcome,reason} — filed, never chased
 risk_class: <low|low-medium|medium-high|high>
-cycle_cap: <int>                       # this change's cap, from proportional-gates §Review Cycles
+cycle_cap: <int>                       # first progress checkpoint, retained under its original key
+checkpoints: <json array>              # completed research, observed progress and long-review decisions
 files_changed_per_cycle: <json array>
 detector_fired: <fingerprint-stall|honest-stuck|zero-progress|''>   # which layer fired, or empty
 fingerprint_recurrence_last_cycle: <0.0-1.0|null>   # the predicate's actual input; null on a zero-progress exit, which fires before the scan
 skill: code-review
 ```
 
-> **`cycle_cap` and `risk_class` are recorded because a bare `cycles: N` cannot be audited.** The flat
-> 10 made every exit look in-budget; the class-keyed ceiling only means something if the record says
-> which ceiling applied. `blocking_per_cycle` is the same point one level down — `issues_per_cycle`
-> counts everything, and everything is what used to drive the loop.
+> Record `risk_class` and `cycle_cap` so a later reviewer can verify when progress checks began.
+> Use `blocking_per_cycle` for the count of unresolved blockers.
 
 > **`detector_fired` is never empty when `exit_reason` names a detector** — `zero-progress` sets it too. An empty `detector_fired` alongside a detector exit reads as "no layer fired", which is the opposite of what happened.
 >
@@ -1539,30 +1526,21 @@ This file enables cross-session staleness detection and loop enforcer integratio
 
 ### Step 6.5 — Orchestrator Escalation (unattended recovery)
 
-When the fixer loop exits with remaining issues (stall/cap/fail), the **orchestrator** (you, the main session) takes over BEFORE posting the PR comment:
+When the loop stops with unresolved blockers, retain the exit reason, evidence and cycle count.
 
-1. **Read the remaining issues** — understand what the fixer couldn't solve
-2. **Dispatch a deep-fix sub-agent** via Pi `task`:
-   ```
-   The automated fixer couldn't resolve these code-review issues after N cycles. You are the escalation path with FULL context and research capability.
-   
-   Remaining issues:
-   <surviving issues JSON>
-   
-   PR branch: <branch>
-   Affected files: <list>
-   
-   1. For EACH issue: research first — invoke the `research` skill before touching code
-   2. Checkout the PR branch
-   3. Fix each issue with the correct, researched approach
-   4. Commit with message: fix(code-review): deep escalation fix — PR #<N>
-   5. Push
-   6. Return FILES_WRITTEN and list which issues were resolved vs which remain unresolved with a brief explanation why
-   ```
-3. **If the deep-fix sub-agent resolves all issues** → re-review, then post "No issues found"
-4. **If issues still remain** → THEN post the PR comment with the warning + remaining issues. These are the genuinely hard problems that need human judgment. Add a `### Requires Human Attention` section explaining what was tried and why each issue couldn't be auto-resolved.
-
-**Pause only when:** a taxonomy-matching decision arises (human input taxonomy). Everything else proceeds unattended.
+1. Reproduce the surviving failure and compare the attempted fixes, research, changed files and
+   fresh findings. Distinguish a wrong approach from a missing prerequisite or commentary churn.
+2. Record the cause, the action (`continue`, `change-direction` or `stop`) and its reason before
+   escalating. A stall ends automatic iteration. Never dispatch another fixer just because the
+   previous one stopped. A new approach needs a specific test and evidence that addresses the
+   cause. Preserve independent stops, approval requirements and all checkpoint obligations.
+3. For an authorized recovery, give a fresh fixer the evidence, worktree, PR and surviving issues.
+   Require research before editing, verified results and a fresh review on the new head.
+4. If a fresh review resolves all blockers, keep earlier warnings in the cycle history and
+   resume the normal Step 7 checks and follow-up filing. Only for unresolved work, post the
+   warning and surviving findings under Step 8. For a genuine human gate, include
+   `### Requires Human Attention` with what was tried and why owner judgment is needed, and follow
+   the user questions protocol. Never request permission solely because a count was reached.
 
 ### Step 7 — Eligibility Re-check
 
@@ -1716,9 +1694,9 @@ using the block below.
 **Which verdict, by class.** `record-review.sh` accepts `clean`, `clean-micro` and `clean-low`:
 
 - **`clean`** — the normal verdict, and the one a **Low code-impact** change records when its
-  single reviewer round returns no issues. `clean` carries no tier guard in `record-review.sh`:
+  fresh reviewer returns no issues. `clean` carries no tier guard in `record-review.sh`:
   it attests that the review ran at this head and found nothing, **not** that a re-review loop
-  converged. The Low row's `—` cycle cell is a *budget*, not a verdict.
+  converged. Low requires fresh verification after a fix too.
 - **`clean-micro`** — micro tier, which skips this skill entirely (Step 10a).
 - **`clean-low`** — a deliberately narrower class: the **diff shape** is content-only
   (Step 10b). It is not the verdict for a general Low-class change.

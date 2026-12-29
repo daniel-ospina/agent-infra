@@ -484,12 +484,9 @@ TEMPLATES = {
         "rather than a choice handed back unexamined."
     ),
     "contradiction_skipped": (
-        "Sent back: **no contradiction check.** Name the recorded decision you "
-        "checked the options against — an owner ruling, a decision in a plan "
-        "doc, a decision comment, or a Tortoise point. If none applies, say so "
-        "explicitly. Check the canon first: `docs/ONTOLOGY.md`, "
-        "`docs/architecture/EXTRACTOR-V4-ARCHITECTURE.md`, "
-        "`docs/architecture/STORAGE-ARCHITECTURE.md`."
+        "Sent back: **no contradiction check.** Verify the current Tortoise decision, "
+        "selection and linked reasons. Check supersession, assumptions and contrary evidence. "
+        "Outside references are leads only. Distinguish no match from unavailable lookup."
     ),
     "jargon": (
         "Sent back: **internal shorthand.** Rewrite without codenames, ticket "

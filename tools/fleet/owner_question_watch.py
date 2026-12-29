@@ -65,6 +65,7 @@ import stat
 import subprocess
 import sys
 import time
+from collections import Counter
 from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -76,6 +77,7 @@ DEFAULT_RECEIPT_REL = os.path.join(".pi", "agent", "state", "owner-questions")
 DEFAULT_MAX_LOG_BYTES = 512 * 1024
 DEFAULT_HEALTH_MAX_AGE_S = 300.0
 INBOX_MESSAGES_LIMIT = 50
+INBOX_STEADY_LIMIT = 8
 PROCESSED_CURSOR_CAP = 500
 _LOCK_WAIT_SLICE_S = 0.05
 
@@ -98,6 +100,9 @@ def _find_question_triage() -> str:
     override = str(os.environ.get("ORCH_QUESTION_TRIAGE_PY") or "").strip()
     if override:
         candidates.append(override)
+    # A farm update installs the watcher and its shared predicate together.
+    # Prefer that pair over an unrelated checkout in AGENT_INFRA_PATH.
+    candidates.append(os.path.join(os.path.dirname(HERE), "question_triage.py"))
     for root in (
         REPO_ROOT,
         str(os.environ.get("AGENT_INFRA_PATH") or "").strip(),
@@ -106,9 +111,6 @@ def _find_question_triage() -> str:
         if root:
             candidates.append(os.path.join(root, "mcp-servers", "orchestrator",
                                            "question_triage.py"))
-    # Farmed layouts: fleet tools live at $DEST/scripts/fleet/ and the shared MCP module
-    # (mcp_module_srcs) is farmed beside them at $DEST/scripts/question_triage.py.
-    candidates.append(os.path.join(os.path.dirname(HERE), "question_triage.py"))
     home = os.environ.get("CELL_HOME") or os.environ.get("HOME") or os.path.expanduser("~")
     candidates.extend([
         os.path.join(home, "agent-infra", "mcp-servers", "orchestrator",
@@ -791,25 +793,11 @@ def build_mac_question_message(receipt: Dict[str, Any], *, current_host: str,
     issue_ref = str(receipt.get("issue_ref") or "")
     pr_number = receipt.get("pr_number")
     brief = receipt.get("brief") if isinstance(receipt.get("brief"), dict) else {}
-    # Prefer the self-contained reminder form (Context / Evidence / options+consequences /
-    # Recommendation+reason / Why your call) stored with the receipt; fall back to the full brief.
-    body = str(receipt.get("reminder_text") or "").strip()
-    if not body and qt is not None and hasattr(qt, "reminder_text"):
-        if brief or receipt.get("question") or receipt.get("context_summary"):
-            body = qt.reminder_text(brief or {
-                "title": receipt.get("question") or "",
-                "context": receipt.get("context_summary") or "",
-                "gate_type": receipt.get("gate_type") or "",
-                "research_and_contradiction_check": receipt.get("research_and_contradiction_check") or "",
-                "recommendation": receipt.get("recommendation") or "",
-            }, receipt_id=rid).strip()
-    if not body:
-        body = str(receipt.get("brief_text") or "").strip()
-    if not body:
-        if brief and qt is not None and hasattr(qt, "format_brief"):
-            body = qt.format_brief(brief, receipt_id=rid).strip()
-    if not body:
-        body = str(receipt.get("question") or receipt.get("context_summary") or "").strip()
+    # Older cached criteria reminders omitted options. Prefer the submitted source.
+    if brief and qt is not None and hasattr(qt, "reminder_text"):
+        body = qt.reminder_text(brief, receipt_id=rid).strip()
+    else:
+        body = str(receipt.get("brief_text") or receipt.get("reminder_text") or "").strip()
     title = ""
     if isinstance(brief, dict):
         title = str(brief.get("title") or "").strip()
@@ -857,8 +845,26 @@ def _submitted_open(rec: Dict[str, Any], qt: Any) -> bool:
             return bool(qt._is_submitted_human_gate_receipt(rec))
         except Exception:  # noqa: BLE001
             return False
-    return bool(rec.get("human_gate") is True and (rec.get("brief_submitted") is True
-                or rec.get("brief_text") or rec.get("brief") or rec.get("t3_thread_id")))
+    if (rec.get("human_gate") is not True or rec.get("stale") is True or rec.get("superseded_by")
+            or ("brief_submitted" in rec and rec["brief_submitted"] is not True)):
+        return False
+    return bool((isinstance(rec.get("brief"), dict) and rec["brief"])
+                or (isinstance(rec.get("brief_text"), str) and rec["brief_text"].strip()))
+
+
+def _premature_post(entry: Dict[str, Any], rec: Dict[str, Any], qt: Any) -> bool:
+    """Recognize only the old Stage 1 body. Headers and issue metadata can change."""
+    if entry.get("submitted") or rec.get("reply_delivered_at") or not rec.get("question"):
+        return False
+    message = str(entry.get("message") or "")
+    if not message.startswith("**Decision needed** —") or not hasattr(qt, "reminder_text"):
+        return False
+    body = message.partition("\n\n")[2].partition("\n\nReply directly in this thread")[0]
+    # submit_brief replaces gate_type. Stage 1 had just two possible renderings.
+    routing = {"title": rec["question"], "context": rec.get("context_summary") or ""}
+    return any(body == qt.reminder_text(dict(routing, gate_type=gate),
+                                        receipt_id=rec.get("receipt_id", "")).strip()
+               for gate in ("", "criteria_check"))
 
 
 _DISAMBIGUATION_PREFIX = "More than one decision is open"
@@ -902,13 +908,14 @@ def _is_watcher_post(text: str, known_digests: set) -> bool:
 
 
 def _match_reply_target(text: str, active_entries: List[Dict[str, Any]],
-                        all_entries: Dict[str, Any]) -> Tuple[Optional[Dict[str, Any]], str, List[Dict[str, Any]]]:
+                        all_entries: Dict[str, Any], *,
+                        visible: Optional[set] = None) -> Tuple[Optional[Dict[str, Any]], str, List[Dict[str, Any]]]:
     """Match an ordinary user reply to an active foreign entry; never guess when ambiguous."""
     active_by_rid = {str(e.get("receipt_id") or ""): e for e in active_entries if e.get("receipt_id")}
     mentioned_rids = _RECEIPT_ID_RE.findall(text or "")
     if mentioned_rids:
         matched_active = [active_by_rid[r] for r in dict.fromkeys(mentioned_rids) if r in active_by_rid]
-        if len(matched_active) == 1:
+        if len(matched_active) == 1 and len(set(mentioned_rids)) == 1:
             return matched_active[0], "explicit-receipt-id", []
         if len(matched_active) > 1:
             return None, "ambiguous", matched_active
@@ -919,17 +926,32 @@ def _match_reply_target(text: str, active_entries: List[Dict[str, Any]],
 
     pr_nums = set(_PR_REF_RE.findall(text or ""))
     issue_nums = set(_ISSUE_NUM_RE.findall(text or ""))
-    matched: List[Dict[str, Any]] = []
+
+    def references(entry):
+        pr = str(entry.get("pr_number") or "")
+        issue = _issue_number_from_ref(str(entry.get("issue_ref") or ""))
+        return pr in pr_nums or issue in issue_nums or pr in issue_nums
+
+    # A successful delivery can close one question mid-batch. It still
+    # blocks a plain reply or a shared number, but not a distinct reference.
+    for entry in all_entries.values():
+        if not isinstance(entry, dict) or entry.get("managed_by") != MANAGED_BY:
+            continue
+        if (entry.get("status") == "awaiting_submission"
+                or (entry.get("status") == "active" and entry.get("corrected")
+                    and entry.get("message_digest") not in (visible or set()))):
+            return None, "awaiting-submission", []
+        if entry.get("pending_inbox_clear") and (
+                not entry.get("inbox_answered") or not (pr_nums or issue_nums) or references(entry)):
+            return None, "awaiting-submission", []
+
     if pr_nums or issue_nums:
-        for entry in active_entries:
-            e_pr = str(entry.get("pr_number")) if entry.get("pr_number") not in (None, "") else ""
-            e_issue = _issue_number_from_ref(str(entry.get("issue_ref") or ""))
-            if (e_pr and e_pr in pr_nums) or (e_issue and e_issue in issue_nums) or (e_pr and e_pr in issue_nums):
-                matched.append(entry)
+        matched = [entry for entry in active_entries if references(entry)]
         if len(matched) == 1:
             return matched[0], "explicit-issue-or-pr", []
         if len(matched) > 1:
             return None, "ambiguous", matched
+        return None, "unknown-ref", []
 
     if len(active_entries) == 1:
         return active_entries[0], "single-active", []
@@ -968,6 +990,9 @@ class OwnerQuestionWatcher:
         self.cmux_bin = cmux_bin or _find_cmux(env=self.env)
 
     # ── fail-closed helper ─────────────────────────────────────────────────────────────────
+
+    def _inbox_thread(self) -> str:
+        return str(getattr(self.notifier, "mac_thread_id", "") or "").strip()
 
     def _canonical_open(self) -> Tuple[Optional[Dict[str, Any]], Optional[Dict[str, Any]]]:
         """Return (list_open_receipts_result, error_dict) — fail closed unless canonical was read.
@@ -1021,7 +1046,7 @@ class OwnerQuestionWatcher:
 
     def _resolve_foreign_open(self) -> Tuple[Optional[Dict[str, Dict[str, Any]]], Optional[Dict[str, Any]],
                                              List[str], List[str], set]:
-        """Return (active_foreign_by_rid, error, skipped_local, skipped_unscoped, local_open_tids)."""
+        """Resolve all holds before separating submitted deliveries from unpin guards."""
         res, err = self._canonical_open()
         if err is not None:
             return None, err, [], [], set()
@@ -1048,7 +1073,7 @@ class OwnerQuestionWatcher:
                     "error": meta.get("error"),
                 }, skipped_local, skipped_unscoped, set()
             rec = meta.get("receipt") if isinstance(meta.get("receipt"), dict) else {}
-            if not _submitted_open(rec, self.qt):
+            if rec.get("human_gate") is not True or str(rec.get("state") or "OPEN").upper() != "OPEN":
                 continue
             rec_host = str(rec.get("origin_host") or origin_host).strip()
             if not rec_host:
@@ -1128,7 +1153,7 @@ class OwnerQuestionWatcher:
         return False
 
     def _reconcile(self, *, invoked_by: str, receipt_id: Optional[str] = None) -> Dict[str, Any]:
-        active_foreign, err, skipped_local, skipped_unscoped, local_open_tids = self._resolve_foreign_open()
+        holds, err, skipped_local, skipped_unscoped, local_open_tids = self._resolve_foreign_open()
         if err is not None:
             if receipt_id is not None:
                 err = dict(err)
@@ -1143,7 +1168,15 @@ class OwnerQuestionWatcher:
         groups: Dict[str, Any] = state["groups"]
         now = _now_iso()
 
-        # Group the authoritative OPEN foreign/submitted gates.
+        # A routing hold can keep a prior pin in place but never initiate a pin.
+        active_foreign = {rid: rec for rid, rec in holds.items() if _submitted_open(rec, self.qt)}
+        routing_groups: Dict[str, List[str]] = {}
+        for rid in holds.keys() - active_foreign.keys():
+            routing_groups.setdefault(group_key_for(holds[rid]), []).append(rid)
+            prior = entries.get(rid)
+            if (isinstance(prior, dict) and prior.get("managed_by") == MANAGED_BY
+                    and prior.get("scope") == "foreign" and prior.get("status") == "active"):
+                prior["status"] = "awaiting_submission"
         active_groups: Dict[str, List[str]] = {}
         for rid, rec in active_foreign.items():
             active_groups.setdefault(group_key_for(rec), []).append(rid)
@@ -1165,9 +1198,10 @@ class OwnerQuestionWatcher:
             _entry = entries.get(_rid)
             if not isinstance(_entry, dict) or _entry.get("managed_by") != MANAGED_BY:
                 continue
-            if _entry.get("scope") != "foreign" or _entry.get("status") != "active":
+            if (_entry.get("scope") != "foreign"
+                    or _entry.get("status") not in ("active", "awaiting_submission", "held_closed")):
                 continue
-            if _rid in active_foreign:
+            if _rid in holds:
                 continue
             meta = self.store.lookup(_rid)
             if meta.get("found") is None or meta.get("authoritative") is not True:
@@ -1196,15 +1230,33 @@ class OwnerQuestionWatcher:
             if terminal:
                 terminal_by_rid[_rid] = cleared_state or "TERMINAL"
 
+        # A crash after sending must not turn a repost into evidence of a first
+        # post. Reserve new receipts together before any transport side effects.
+        inbox = self._inbox_thread()
+        cursor = state.get("inbox_cursor")
+        before_send = (cursor.get("item_count") if inbox and isinstance(cursor, dict)
+                       and cursor.get("thread_id") == inbox else None)
+        fresh = (active_foreign.keys() - entries.keys()) if inbox else set()
+        if fresh:
+            reserved = {rid: {"receipt_id": rid, "managed_by": MANAGED_BY, "scope": "foreign",
+                              "status": "surface_error", "surface_count": 0} for rid in fresh}
+            try:
+                save_state(self.state_file, {**state, "entries": {**entries, **reserved}})
+            except OSError as exc:
+                return {"ok": False, "abstained": True, "reason": "state-write-failed",
+                        "detail": str(exc), "surfaced": [], "deduped": [], "cleared": [], "unpins": []}
+
         # 1) Surface each new foreign OPEN receipt exactly once (keyed by receipt_id in state).
         for rid in sorted(active_foreign):
             rec = active_foreign[rid]
             existing = entries.get(rid)
             if (isinstance(existing, dict) and existing.get("managed_by") == MANAGED_BY
                     and existing.get("status") == "active"):
-                existing["last_checked_at"] = now
-                deduped.append(rid)
-                continue
+                if not _premature_post(existing, rec, self.qt):
+                    existing["last_checked_at"] = now
+                    deduped.append(rid)
+                    continue
+                existing["status"] = "awaiting_submission"
             gid = group_key_for(rec)
             group = groups.get(gid) if isinstance(groups.get(gid), dict) else {}
             mac_thread_id = str(group.get("mac_thread_id") or "").strip()
@@ -1223,6 +1275,9 @@ class OwnerQuestionWatcher:
             if not nres.get("ok") and not native_terminal:
                 # Transport failure (or an unusable native payload): keep retryable, never claim
                 # surfaced and never dedupe it as active.
+                if isinstance(existing, dict) and existing.get("status") == "awaiting_submission":
+                    existing.update(surface_error=nres.get("error") or "surface failed", last_checked_at=now)
+                    continue
                 entries[rid] = {
                     "receipt_id": rid, "managed_by": MANAGED_BY, "scope": "foreign",
                     "status": "surface_error", "surface_count": 0,
@@ -1238,6 +1293,10 @@ class OwnerQuestionWatcher:
                 "managed_by": MANAGED_BY,
                 "scope": "foreign",
                 "status": "active",
+                "submitted": True,
+                "first_post_after": (before_send if rid in fresh and nres.get("ok")
+                                     and nres.get("mac_thread_id") == inbox else None),
+                "corrected": isinstance(existing, dict) and existing.get("status") == "awaiting_submission",
                 "origin_host": str(rec.get("origin_host") or ""),
                 "t3_thread_id": _origin_thread_id(rec),
                 "origin_thread_id": str(rec.get("origin_thread_id") or _origin_thread_id(rec)),
@@ -1310,6 +1369,12 @@ class OwnerQuestionWatcher:
             group["origin_unpin_status"] = group.get("origin_unpin_status") or "open"
             groups[gid] = group
 
+        # Existing pins also protect a routing hold on the same shared inbox.
+        for gid in routing_groups:
+            held = groups.get(gid)
+            if isinstance(held, dict) and held.get("mac_pinned") and held.get("mac_thread_id"):
+                local_open_tids.add(held["mac_thread_id"])
+
         # Watcher-managed groups with no remaining OPEN foreign receipt have no active lane scope.
         for gid in list(groups.keys()):
             group = groups.get(gid)
@@ -1319,6 +1384,7 @@ class OwnerQuestionWatcher:
                 groups[gid] = group
 
         # 3) Reconcile previously surfaced entries that are no longer OPEN foreign receipts.
+        cleared_inboxes: set = set()
         attempted_unpin_gids: set = set()
         attempted_origin_gids: set = set()
         unpin_results: Dict[str, Any] = {}
@@ -1329,15 +1395,30 @@ class OwnerQuestionWatcher:
                 continue
             if entry.get("scope") != "foreign":
                 continue
-            if entry.get("status") != "active":
+            if entry.get("status") not in ("active", "awaiting_submission", "held_closed"):
                 continue
-            if rid in active_foreign:
+            if rid in holds:
                 continue
             if rid not in terminal_by_rid:
                 continue
             cleared_state = terminal_by_rid[rid]
             gid = str(entry.get("group_key") or "")
             remaining = sorted(active_groups.get(gid, []))
+            # Poll may run separately or before a failed inbox read. Queued
+            # replies must not fall through to a surviving peer on withdrawal.
+            if entry["status"] in ("active", "awaiting_submission") and state.get("inbox_cursor"):
+                entry["pending_inbox_clear"] = True
+                # reply() verified submission and delivery before reconciling.
+                # Legacy entries can lack the local submitted flag.
+                entry["inbox_answered"] = (invoked_by == "reply" and receipt_id == rid
+                                           and cleared_state == "ANSWERED")
+                entry.pop("inbox_clear_remaining", None)
+            if not remaining and gid in routing_groups:
+                # Retry cleanup after the last hold clears, without treating it as an answer.
+                entry["status"] = "held_closed"
+                kept_pinned.append({"receipt_id": rid, "group": gid,
+                                    "remaining_open": sorted(routing_groups[gid])})
+                continue
             entry["status"] = "cleared"
             entry["cleared_at"] = now
             entry["cleared_state"] = cleared_state or "TERMINAL"
@@ -1396,6 +1477,8 @@ class OwnerQuestionWatcher:
                                 ures = self.notifier.unpin_group(group, entry)
                                 ures = ures if isinstance(ures, dict) else {"ok": False}
                                 if ures.get("ok"):
+                                    if mac_tid:
+                                        cleared_inboxes.add(mac_tid)
                                     group["mac_pinned"] = False
                                     group["mac_unpinned_at"] = now
                                     group["unpin_ok"] = True
@@ -1452,7 +1535,7 @@ class OwnerQuestionWatcher:
                 continue
             if gid in attempted_unpin_gids:
                 continue
-            if group.get("active_receipt_ids") or not group.get("mac_pinned"):
+            if gid in routing_groups or group.get("active_receipt_ids") or not group.get("mac_pinned"):
                 continue
             if group.get("unpin_ok") is True:
                 continue
@@ -1468,9 +1551,12 @@ class OwnerQuestionWatcher:
             last_entry = next((e for e in entries.values()
                                if isinstance(e, dict) and e.get("group_key") == gid
                                and e.get("managed_by") == MANAGED_BY), {})
-            res_unpin = self.notifier.unpin_group(group, last_entry)
+            res_unpin = ({"ok": True} if retry_mac_tid in cleared_inboxes
+                         else self.notifier.unpin_group(group, last_entry))
             res_unpin = res_unpin if isinstance(res_unpin, dict) else {"ok": False}
             if res_unpin.get("ok"):
+                if retry_mac_tid:
+                    cleared_inboxes.add(retry_mac_tid)
                 group["mac_pinned"] = False
                 group["unpin_ok"] = True
                 group["unpin_error"] = None
@@ -1484,6 +1570,13 @@ class OwnerQuestionWatcher:
 
         state["entries"] = entries
         state["groups"] = groups
+        # Publish the poll and invalidate an unfinished watch together. Neither
+        # a manual poll nor reply()'s nested reconciliation measures intake.
+        thread = self._inbox_thread()
+        if invoked_by == "watch":
+            state["last_inbox"] = {"status": "unmeasured" if thread else "disabled"}
+        elif thread and _inbox_status(state, thread) == "unmeasured":
+            state["last_inbox"] = {"status": "unmeasured"}
         state["last_ok_at"] = now
         state["last_poll"] = {
             "at": now, "status": "ok", "invoked_by": invoked_by,
@@ -1539,32 +1632,88 @@ class OwnerQuestionWatcher:
         closed with a single disambiguation notice when >1 entry is active, and leave transient
         send failures unmarked so the next tick retries them cleanly.
         """
-        mac_tid = str(getattr(self.notifier, "mac_thread_id", "") or "").strip()
+        mac_tid = self._inbox_thread()
         if not mac_tid:
             return {"ok": True, "checked": 0, "routed": [], "skipped": "no-inbox-thread"}
-        t3_bin = getattr(self.notifier, "t3_bin", None)
-        if not t3_bin:
-            return {"ok": False, "checked": 0, "routed": [], "error": "t3 CLI binary not found"}
-        rc, out, err = self.runner(
-            [t3_bin, "thread", "show", mac_tid, "--messages", str(INBOX_MESSAGES_LIMIT), "--json"],
-            timeout=getattr(self.notifier, "timeout", _T3_TIMEOUT_S),
-        )
-        if rc != 0:
-            return {"ok": False, "checked": 0, "routed": [],
-                    "error": "t3 thread show failed rc=%s: %s" % (rc, (err or out).strip()[:200])}
-        try:
-            show = json.loads(out)
-        except ValueError:
-            return {"ok": False, "checked": 0, "routed": [], "error": "t3 thread show returned non-JSON"}
-        if not isinstance(show, dict) or show.get("error"):
-            return {"ok": False, "checked": 0, "routed": [],
-                    "error": "t3 thread show error: %s" % (show.get("error") if isinstance(show, dict) else "invalid")}
-        messages = show.get("messages") if isinstance(show.get("messages"), list) else []
-
         try:
             state = load_state(self.state_file)
         except StateError as exc:
             return {"ok": False, "checked": 0, "routed": [], "error": str(exc)}
+
+        cursor = state.get("inbox_cursor")
+        prior_thread = cursor.get("thread_id") if isinstance(cursor, dict) else None
+        initial = prior_thread != mac_tid
+
+        def failure(reason):
+            return {"ok": False, "checked": 0, "routed": [], "error": reason}
+
+        # Never baseline away a known backlog or an unidentified checkpoint.
+        if initial and (state.get("inbox_recovery") == mac_tid or (
+                "inbox_cursor" in state and (not isinstance(prior_thread, str) or not prior_thread.strip()))):
+            return failure("invalid inbox thread checkpoint")
+
+        def valid_digest(value):
+            return isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value) is not None
+
+        for entry in state["entries"].values():
+            if not isinstance(entry, dict):
+                continue
+            if entry.get("pending_inbox_clear") and "inbox_clear_remaining" in entry:
+                left = entry["inbox_clear_remaining"]
+                if type(left) is not int or not 0 < left <= PROCESSED_CURSOR_CAP:
+                    return failure("invalid inbox withdrawal checkpoint")
+            digest = entry.get("message_digest")
+            if ((digest is not None and not isinstance(digest, str))
+                    or (entry.get("status") == "active" and entry.get("submitted") and not valid_digest(digest))):
+                return failure("invalid inbox post digest")
+        if not initial:
+            posts = cursor.get("visible_posts", [])
+            if not isinstance(posts, list) or not all(map(valid_digest, posts)):
+                return failure("invalid inbox visibility checkpoint")
+
+        # A correction blocks even target selection until its post is seen.
+        # Recover its ordering before the matcher can classify a reply as early.
+        corrections = {e["message_digest"] for e in state["entries"].values()
+                       if isinstance(e, dict) and e.get("status") == "active"
+                       and e.get("corrected") and e.get("message_digest")}
+        # Establish a withdrawal cutoff on the first read. Deferring a
+        # wider read would also suppress replies arriving between ticks.
+        withdrawal = any(isinstance(e, dict) and e.get("pending_inbox_clear")
+                         for e in state["entries"].values())
+        # A second CLI startup can starve the wider read. Reserve a full tick
+        # for recovery, even across a restart or a failed recovery attempt.
+        if initial:
+            limit = INBOX_MESSAGES_LIMIT
+        elif (withdrawal or state.get("inbox_recovery") == mac_tid or "through" not in cursor
+              or corrections.difference(cursor.get("visible_posts") or [])):
+            limit = PROCESSED_CURSOR_CAP
+        else:
+            limit = INBOX_STEADY_LIMIT
+
+        t3_bin = getattr(self.notifier, "t3_bin", None)
+        if not t3_bin:
+            return failure("t3 CLI binary not found")
+        rc, out, _ = self.runner(
+            [t3_bin, "thread", "show", mac_tid, "--messages", str(limit), "--json"],
+            timeout=getattr(self.notifier, "timeout", _T3_TIMEOUT_S),
+        )
+        if rc != 0:
+            return failure("t3 thread show failed rc=%s" % rc)
+        try:
+            show = json.loads(out)
+        except ValueError:
+            return failure("t3 thread show returned non-JSON")
+        if not isinstance(show, dict) or show.get("error"):
+            return failure("t3 thread show returned an error")
+        if show.get("threadId", mac_tid) != mac_tid or (
+                "thread" in show and (not isinstance(show["thread"], dict)
+                                      or show["thread"].get("threadId") != mac_tid)):
+            return failure("t3 thread show returned an unexpected thread")
+        messages = show.get("messages")
+        if not isinstance(messages, list) or len(messages) > PROCESSED_CURSOR_CAP or any(
+                not isinstance(m, dict) or m.get("role") not in ("assistant", "system", "user")
+                or not isinstance(m.get("text"), str) for m in messages):
+            return failure("t3 thread show returned invalid messages")
 
         entries = state.get("entries") if isinstance(state.get("entries"), dict) else {}
         known_digests = {
@@ -1572,39 +1721,232 @@ class OwnerQuestionWatcher:
             for e in entries.values()
             if isinstance(e, dict) and e.get("message_digest")
         }
-        cursor = state.get("inbox_cursor")
         now = _now_iso()
         occ_counts: Dict[Tuple[str, str], int] = {}
-        keyed_msgs: List[Tuple[str, Dict[str, Any]]] = []
-        for msg in messages:
-            if not isinstance(msg, dict):
-                continue
-            key = _inbox_message_key(msg, occ_counts)
-            keyed_msgs.append((key, msg))
+        keyed_msgs = [(_inbox_message_key(m, occ_counts), m) for m in messages]
+        keys = [k for k, _ in keyed_msgs]
+        # Occurrence counters are local to a CLI slice. Never rely on one to
+        # distinguish repeated copies of the same message at a boundary.
+        identities = [_inbox_message_key(m, {}) for m in messages]
+        anchors = [m["role"] + ":" + key for m, key in zip(messages, identities)]
 
-        if not isinstance(cursor, dict) or str(cursor.get("thread_id") or "") != mac_tid:
-            baseline = [k for k, _m in keyed_msgs]
+        counts = Counter(anchors)
+        item_count = show.get("thread", {}).get("itemCount")
+        if type(item_count) is not int or item_count < len(messages):
+            item_count = None
+
+        # An assistant line may still be streaming. Its current text must
+        # never break a tie between two possible positions in the same run.
+        markers = [
+            ("assistant-run:" + str(m.get("runId") or ""))
+            if m["role"] == "assistant" and not identity.startswith("id:")
+            else anchor
+            for m, identity, anchor in zip(messages, identities, anchors)
+        ]
+
+        def checkpoint(end):
+            return {
+                "through": anchors[end - 1] if end else None,
+                "unique": not end or counts[anchors[end - 1]] == 1,
+                "overlap": markers[max(0, end - 3):end],
+                "position": end if len(messages) < limit else None,
+                "minimum_position": end,
+                "item_count": item_count,
+                "remaining": len(messages) - end,
+            }
+
+        def gap():
+            if state.get("inbox_recovery") != mac_tid:
+                state["inbox_recovery"] = mac_tid
+                save_state(self.state_file, state)
+            return failure("inbox history gap" if limit == PROCESSED_CURSOR_CAP
+                           else "inbox recovery scheduled")
+
+        def post_digest(m):
+            return hashlib.sha256((m["text"].strip() + "\n").encode()).hexdigest()
+
+        if initial:
             state["inbox_cursor"] = {
                 "thread_id": mac_tid,
                 "initialized_at": now,
-                "processed_keys": baseline[-PROCESSED_CURSOR_CAP:],
+                "processed_keys": keys,
+                **checkpoint(len(keys)),
+                "visible_posts": sorted(known_digests.intersection(map(post_digest, messages))),
             }
+            state.pop("inbox_recovery", None)
             save_state(self.state_file, state)
-            return {"ok": True, "initialized": True, "baselined": len(baseline),
-                    "checked": len(keyed_msgs), "routed": []}
+            return {"ok": True, "initialized": True, "baselined": len(keys),
+                    "checked": len(keys), "routed": []}
 
-        processed = set(str(k) for k in (cursor.get("processed_keys") or []))
+        processed = cursor.get("processed_keys")
+        prior_routes = cursor.get("retry_routes", {})
+        if (not isinstance(processed, list) or not all(isinstance(k, str) for k in processed)
+                or not isinstance(prior_routes, dict)):
+            return gap()
+        legacy = "through" not in cursor
+        truncated = len(messages) >= limit
+        if legacy:
+            if "minimum_position" in cursor or "retry_offsets" in cursor:
+                return gap()
+            # Every legacy key must map to one record, regardless of role.
+            # Widening can renumber occurrences and the last success can
+            # be an older retry, not the transcript boundary.
+            legacy_counts = Counter(identities)
+            if any(legacy_counts[k] != 1 for k in set(processed).union(prior_routes)):
+                return gap()
+            # The old cursor did not record roles. A stale assistant key
+            # could match a later user reply. Require the entire ordered
+            # ledger, allowing holes only for explicitly pending retries.
+            short = len(processed) + len(prior_routes) < INBOX_MESSAGES_LIMIT
+            known = [i for i, k in enumerate(keys) if k in processed]
+            start = known[-1] + 1 if known else 0
+            first = 0 if short or not known else known[0]
+            if [k for k in keys[first:start] if k not in prior_routes] != processed:
+                return gap()
+            if truncated and (not start or not identities[start - 1].startswith("id:")):
+                return gap()
+            if ("last_checked_at" in cursor and "retry_routes" not in cursor
+                    and any(m["role"] == "user" for m in messages[start:])):
+                return gap()
+        else:
+            overlap = cursor.get("overlap")
+            position = cursor.get("position")
+            minimum = cursor.get("minimum_position")
+            remaining = cursor.get("remaining")
+            through = cursor["through"]
+            previous = cursor.get("item_count")
+            if (type(minimum) is not int or type(remaining) is not int
+                    or minimum < 0 or remaining < 0 or minimum + remaining > PROCESSED_CURSOR_CAP
+                    or "position" not in cursor or "item_count" not in cursor
+                    or (previous is not None and (type(previous) is not int or previous < minimum + remaining))
+                    or (position is not None and (type(position) is not int or position != minimum))
+                    or not isinstance(overlap, list) or len(overlap) != min(3, minimum)
+                    or not all(isinstance(m, str) for m in overlap)
+                    or (minimum > 0 and not isinstance(through, str))
+                    or (minimum == 0 and through is not None)
+                    or "visible_posts" not in cursor or cursor.get("unique") is not True
+                    or counts[through] > 1):
+                return gap()
+
+            # The CLI clips the left side. A prior absolute position can
+            # only move left, and only in a truncated response.
+            lower = 0 if truncated else minimum
+            upper = len(messages)
+            if position is not None:
+                upper = min(upper, position)
+
+            # Timeline growth includes non-messages. Only compare placements
+            # that could leave the observed number of records outstanding.
+            possible = None
+            if item_count is not None and previous is not None:
+                if item_count < previous:
+                    return gap()
+                possible = item_count - previous + remaining
+                lower = max(lower, len(messages) - possible)
+                upper = min(upper, len(messages) - remaining)
+
+            if not overlap:
+                if processed or truncated or lower > 0:
+                    return gap()
+                start = 0
+            else:
+                matches = []
+                for end in range(max(1, lower), upper + 1):
+                    n = min(end, len(overlap))
+                    if (n == len(overlap) or truncated) and markers[end - n:end] == overlap[-n:]:
+                        matches.append(end)
+                if len(matches) != 1 or matches[0] < len(overlap):
+                    return gap()
+                start = matches[0]
+                if (truncated and (possible is None or possible >= limit)
+                        and not identities[start - 1].startswith("id:")):
+                    return gap()
+                if anchors[start - 1] != cursor["through"] and limit != PROCESSED_CURSOR_CAP:
+                    return gap()
+
+        # Migrate pending keys once. New retry identities include the role,
+        # independent of any same-text assistant echo in this CLI slice.
+        retries = {}
+        offsets = cursor.get("retry_offsets", {})
+        if (not legacy and "last_checked_at" in cursor
+                and not {"retry_routes", "retry_offsets"} <= cursor.keys()):
+            return gap()
+        if not legacy and (not isinstance(offsets, dict) or offsets.keys() != prior_routes.keys()):
+            return gap()
+        for key, route in prior_routes.items():
+            if (not isinstance(route, dict) or not route
+                    or any(not rid or not valid_digest(digest)
+                           for rid, digest in route.items())):
+                return gap()
+            lookup = keys if legacy else anchors
+            if lookup.count(key) != 1:
+                return gap()
+            i = lookup.index(key)
+            # A migrated retry may precede several successful records. A
+            # later copy must never replace it when the left edge rolls.
+            if not legacy and (type(offsets[key]) is not int or offsets[key] != i - start):
+                return gap()
+            if counts[anchors[i]] != 1 or messages[i]["role"] != "user":
+                return gap()
+            retries[anchors[i]] = route
+        prior_routes = retries
+
+        pending = [i for i, key in enumerate(anchors) if key in prior_routes or i >= start]
+        batch = pending[:INBOX_MESSAGES_LIMIT]
+        if any(counts[anchors[i]] != 1 for i in batch
+               if messages[i]["role"] == "user" or i == batch[-1]):
+            return gap()
         routed: List[Dict[str, Any]] = []
         disambiguated: List[str] = []
         ignored: List[Dict[str, Any]] = []
         retryable: List[Dict[str, Any]] = []
         new_processed: List[str] = []
 
-        for key, msg in keyed_msgs:
-            if key in processed:
-                continue
+        # Poll runs before intake. A reply already in the inbox may predate the
+        # newly posted (or corrected) brief, even when it names that exact ID.
+        # Use transcript order, including posts baselined on a previous tick.
+        visible = set(cursor.get("visible_posts") or []) & known_digests
+        # A streaming post can finish behind a system update. Establish
+        # visibility in transcript order, including the already read prefix.
+        visible.update(known_digests.intersection(map(post_digest, messages[:start])))
+        # A later copy could be an echo or a repost. Require coverage back
+        # to the first send. Timeline growth bounds new messages from above.
+        proven_posts = set()
+        if truncated and item_count is not None:
+            eligible = set()
+            if item_count == len(messages):
+                eligible = known_digests
+            else:
+                for entry in entries.values():
+                    if not isinstance(entry, dict) or entry.get("mac_thread_id") != mac_tid:
+                        continue
+                    before = entry.get("first_post_after")
+                    if type(before) is int and 0 < item_count - before <= len(messages):
+                        eligible.add(entry.get("message_digest"))
+            proven_posts = eligible.intersection(map(post_digest, messages))
+        if truncated and corrections - visible:
+            unseen = corrections - visible - proven_posts
+            for i in batch:
+                msg = messages[i]
+                unseen.discard(post_digest(msg))
+                if not unseen:
+                    break
+                if msg["role"] == "user" and not _is_watcher_post(msg["text"], known_digests):
+                    return gap()
+        # A failed clarification must not turn into an answer on retry.
+        retry_routes = dict(prior_routes)
+        end = start
+        for i in batch:
+            if retryable:
+                break
+            key, msg = keyed_msgs[i]
+            end = max(end, i + 1)
+            retry_routes.pop(anchors[i], None)
+            text = msg["text"].strip()
+            digest = post_digest(msg)
+            if digest in known_digests:
+                visible.add(digest)
             role = str(msg.get("role") or "").lower()
-            text = str(msg.get("text") or "").strip()
             if role != "user":
                 new_processed.append(key)
                 continue
@@ -1618,6 +1960,12 @@ class OwnerQuestionWatcher:
             except StateError:
                 cur_state = state
             cur_entries = cur_state.get("entries") if isinstance(cur_state.get("entries"), dict) else {}
+            # A withdrawal only guards the backlog visible on its first
+            # successful read. New arrivals can share the final batch.
+            for entry in cur_entries.values():
+                if (isinstance(entry, dict) and entry.get("pending_inbox_clear")
+                        and i - start >= entry.get("inbox_clear_remaining", len(messages) - start)):
+                    entry.pop("pending_inbox_clear", None)
             active_entries = [
                 e for e in cur_entries.values()
                 if isinstance(e, dict)
@@ -1625,7 +1973,14 @@ class OwnerQuestionWatcher:
                 and e.get("scope") == "foreign"
                 and e.get("status") == "active"
             ]
-            target, match_kind, candidates = _match_reply_target(text, active_entries, cur_entries)
+            target, match_kind, candidates = _match_reply_target(
+                text, active_entries, cur_entries, visible=visible)
+            route = {e["receipt_id"]: e.get("message_digest")
+                     for e in ([target] if target else candidates)}
+            if anchors[i] in prior_routes and prior_routes[anchors[i]] != route:
+                new_processed.append(key)
+                ignored.append({"key": key, "reason": "reply-target-changed"})
+                continue
             if target is None:
                 if match_kind == "ambiguous":
                     notice = _format_disambiguation_notice(candidates)
@@ -1635,6 +1990,7 @@ class OwnerQuestionWatcher:
                         new_processed.append(key)
                         disambiguated.append(key)
                     else:
+                        retry_routes[anchors[i]] = route
                         retryable.append({"key": key, "reason": "disambiguation-send-failed"})
                 else:
                     new_processed.append(key)
@@ -1642,14 +1998,28 @@ class OwnerQuestionWatcher:
                 continue
 
             rid = str(target.get("receipt_id") or "")
+            if target.get("submitted") and target.get("message_digest") not in visible:
+                if truncated and target.get("message_digest") not in proven_posts:
+                    retry_routes[anchors[i]] = route
+                    retryable.append({"key": key, "reason": "inbox history gap"
+                                      if limit == PROCESSED_CURSOR_CAP else "inbox recovery scheduled"})
+                    break
+                new_processed.append(key)
+                ignored.append({"key": key, "reason": "before-submitted-post"})
+                continue
             rep, rrc = self.reply(rid, text)
             status = str(rep.get("status") or "")
+            if status == "not-submitted":
+                new_processed.append(key)
+                ignored.append({"key": key, "reason": status})
+                continue
             if rrc == EXIT_OK or status in ("already_delivered", "already_terminal", "not-found"):
                 new_processed.append(key)
                 routed.append({"receipt_id": rid, "match": match_kind, "status": status or "delivered"})
             else:
+                retry_routes[anchors[i]] = route
                 retryable.append({"receipt_id": rid, "match": match_kind,
-                                  "status": status or "failed", "error": rep.get("error")})
+                                  "status": status or "failed"})
 
         # Reload after any reply() reconcile so we preserve its updated entries/groups/last_poll.
         final_state = load_state(self.state_file)
@@ -1657,11 +2027,32 @@ class OwnerQuestionWatcher:
         if not isinstance(final_cursor, dict) or str(final_cursor.get("thread_id") or "") != mac_tid:
             final_cursor = {"thread_id": mac_tid, "initialized_at": now, "processed_keys": []}
         self._record_processed_keys(final_cursor, list(cursor.get("processed_keys") or []) + new_processed)
+        final_cursor.update(checkpoint(end))
+        catching_up = len(pending) > len(batch) or bool(retryable)
+        if catching_up:
+            final_state["inbox_recovery"] = mac_tid
+        else:
+            final_state.pop("inbox_recovery", None)
+        for entry in final_state.get("entries", {}).values():
+            if not isinstance(entry, dict) or not entry.get("pending_inbox_clear"):
+                continue
+            remaining = entry.get("inbox_clear_remaining", len(messages) - start) - (end - start)
+            if remaining > 0:
+                entry["inbox_clear_remaining"] = remaining
+            else:
+                entry.pop("pending_inbox_clear", None)
+                entry.pop("inbox_answered", None)
+                entry.pop("inbox_clear_remaining", None)
+        final_cursor["retry_routes"] = retry_routes
+        final_cursor["retry_offsets"] = {key: i - end for i, key in enumerate(anchors)
+                                         if key in retry_routes}
+        final_cursor["visible_posts"] = sorted(visible)
         final_cursor["last_checked_at"] = now
         final_state["inbox_cursor"] = final_cursor
         save_state(self.state_file, final_state)
         return {
-            "ok": not retryable,
+            "ok": not catching_up,
+            **({"error": "inbox recovery pending"} if catching_up and not retryable else {}),
             "checked": len(keyed_msgs),
             "routed": routed,
             "disambiguated": disambiguated,
@@ -1681,8 +2072,21 @@ class OwnerQuestionWatcher:
                 inbox_out: Dict[str, Any] = {"ok": True, "skipped": "poll-abstained", "routed": []}
                 rc = EXIT_UNMEASURED
             else:
+                started = _now_iso()
                 inbox_out = self.ingest_inbox_replies()
                 rc = EXIT_OK if (poll_out.get("ok") and inbox_out.get("ok")) else EXIT_FAILED
+                if self._inbox_thread():
+                    # Intake can update the cursor and reconcile delivered replies.
+                    # Reload under the same lock and never store transport output.
+                    try:
+                        state = load_state(self.state_file)
+                        state["last_inbox"] = {
+                            "at": started, "status": "ok" if rc == EXIT_OK else "failed",
+                        }
+                        save_state(self.state_file, state)
+                    except (StateError, OSError):
+                        inbox_out.update(ok=False, error="inbox status write failed")
+                        rc = EXIT_FAILED
         payload: Dict[str, Any] = {
             "ok": rc == EXIT_OK,
             "at": _now_iso(),
@@ -1761,6 +2165,16 @@ class OwnerQuestionWatcher:
             return {"ok": False, "receipt_id": rid, "status": "already_terminal",
                     "state": cur_state, "sent": False, "delivered": False,
                     "error": "receipt is %s without a reply-delivery marker" % cur_state}, EXIT_FAILED
+
+        try:
+            entry = load_state(self.state_file)["entries"].get(rid) or {}
+        except StateError as exc:
+            return {"ok": False, "abstained": True, "reason": "state-unreadable",
+                    "error": str(exc), "sent": False, "delivered": False}, EXIT_UNMEASURED
+        if (not _submitted_open(rec, self.qt) or entry.get("status") == "awaiting_submission"
+                or _premature_post(entry, rec, self.qt)):
+            return {"ok": False, "receipt_id": rid, "status": "not-submitted",
+                    "sent": False, "delivered": False}, EXIT_FAILED
 
         origin_host = str(rec.get("origin_host") or "").strip()
         if not origin_host:
@@ -1853,9 +2267,27 @@ class OwnerQuestionWatcher:
         }, EXIT_OK
 
 
+def _inbox_status(state: Dict[str, Any], thread: str) -> str:
+    """A health process may lack the watcher's environment. Keep persisted failures."""
+    inbox = state.get("last_inbox")
+    status = inbox.get("status") if isinstance(inbox, dict) else None
+    if status == "failed":
+        return "failed"
+    if status == "ok":
+        cursor = state.get("inbox_cursor")
+        measured = cursor.get("thread_id") if isinstance(cursor, dict) else None
+        if measured and (not thread or thread == measured):
+            return "ok"
+    # A legacy cursor establishes configuration, never a successful latest read.
+    if not thread and (status == "disabled" or (
+            "last_inbox" not in state and "inbox_cursor" not in state)):
+        return "disabled"
+    return "unmeasured"
+
+
 def health_check(state_file: str, *, max_age_seconds: float = DEFAULT_HEALTH_MAX_AGE_S,
                  now: Optional[datetime.datetime] = None) -> Tuple[Dict[str, Any], int]:
-    """Return structured watcher health; exit 0 iff recent last_poll.status == 'ok'."""
+    """Check receipt freshness and configured reply intake without contacting either service."""
     if not os.path.exists(state_file):
         return {"ok": False, "healthy": False, "reason": "missing-state",
                 "state_file": state_file}, EXIT_FAILED
@@ -1868,32 +2300,36 @@ def health_check(state_file: str, *, max_age_seconds: float = DEFAULT_HEALTH_MAX
     status = str(last_poll.get("status") or "")
     last_ok_raw = last_poll.get("last_ok_at") or state.get("last_ok_at") or (
         last_poll.get("at") if status == "ok" else None)
+    ref_now = now if now is not None else datetime.datetime.now(datetime.timezone.utc)
+    thread = resolve_watch_config(state_file=state_file)["OWNER_QUESTION_WATCH_T3_THREAD_ID"]
+    inbox_status = _inbox_status(state, thread)
+    result = {
+        "ok": False, "healthy": False, "state_file": state_file,
+        "last_poll_status": status or "missing", "last_ok_at": last_ok_raw,
+        "active_foreign_open": last_poll.get("active_foreign_open") or [],
+        "last_inbox_status": inbox_status, "max_age_seconds": max_age_seconds,
+    }
     if status != "ok":
-        return {"ok": False, "healthy": False, "reason": "last-poll-not-ok",
-                "last_poll_status": status or "missing",
-                "last_poll_reason": last_poll.get("reason"),
-                "last_ok_at": last_ok_raw,
-                "active_foreign_open": last_poll.get("active_foreign_open") or [],
-                "state_file": state_file}, EXIT_FAILED
+        result.update(reason="last-poll-not-ok", last_poll_reason=last_poll.get("reason"))
+        return result, EXIT_FAILED
     last_ok_dt = _parse_iso_utc(last_ok_raw)
     if last_ok_dt is None:
-        return {"ok": False, "healthy": False, "reason": "invalid-last-ok-timestamp",
-                "last_ok_at": last_ok_raw, "state_file": state_file}, EXIT_FAILED
-    ref_now = now if now is not None else datetime.datetime.now(datetime.timezone.utc)
-    age_s = max(0.0, (ref_now - last_ok_dt).total_seconds())
-    if age_s > max_age_seconds:
-        return {"ok": False, "healthy": False, "reason": "stale",
-                "age_seconds": round(age_s, 2),
-                "max_age_seconds": max_age_seconds,
-                "last_ok_at": last_ok_raw,
-                "active_foreign_open": last_poll.get("active_foreign_open") or [],
-                "state_file": state_file}, EXIT_FAILED
-    return {"ok": True, "healthy": True,
-            "age_seconds": round(age_s, 2),
-            "max_age_seconds": max_age_seconds,
-            "last_ok_at": last_ok_raw,
-            "active_foreign_open": last_poll.get("active_foreign_open") or [],
-            "state_file": state_file}, EXIT_OK
+        return dict(result, reason="invalid-last-ok-timestamp"), EXIT_FAILED
+    age_s = (ref_now - last_ok_dt).total_seconds()
+    result["age_seconds"] = round(age_s, 2)
+    if not 0 <= age_s <= max_age_seconds:
+        return dict(result, reason="stale"), EXIT_FAILED
+    if inbox_status != "disabled":
+        if inbox_status != "ok":
+            return dict(result, reason="last-inbox-not-ok"), EXIT_FAILED
+        checked = _parse_iso_utc(state["last_inbox"].get("at"))
+        if checked is None:
+            return dict(result, reason="invalid-inbox-timestamp"), EXIT_FAILED
+        inbox_age = (ref_now - checked).total_seconds()
+        result["inbox_age_seconds"] = round(inbox_age, 2)
+        if not 0 <= inbox_age <= max_age_seconds:
+            return dict(result, reason="stale-inbox"), EXIT_FAILED
+    return dict(result, ok=True, healthy=True), EXIT_OK
 
 
 # ── CLI ──────────────────────────────────────────────────────────────────────────────────────
@@ -1946,9 +2382,9 @@ def _build_parser() -> argparse.ArgumentParser:
                     help="maximum rolling log size in bytes")
     wp.add_argument("--json", action="store_true", help="emit JSON")
 
-    hp = sub.add_parser("health", help="verify watcher last_poll status and freshness")
+    hp = sub.add_parser("health", help="verify receipt polling and configured reply intake")
     hp.add_argument("--max-age-seconds", type=float, default=DEFAULT_HEALTH_MAX_AGE_S,
-                    help="maximum allowed age of last_ok_at in seconds (default 300)")
+                    help="maximum age of each required measurement in seconds (default 300)")
     hp.add_argument("--json", action="store_true", help="emit JSON")
 
     rp = sub.add_parser("reply", help="send an outbound reply to the owning cloud thread")

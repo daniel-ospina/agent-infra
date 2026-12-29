@@ -106,6 +106,7 @@ import math
 import os
 import re
 import signal
+import stat
 import subprocess
 import sys
 import time
@@ -157,6 +158,9 @@ PLACEHOLDERS = (
     "PI_BIN_DIR",
     "WORKTREE_HYGIENE_MODE",
     "REAP_ORPHAN_MODE",
+    "TASK_SESSION_PRUNE_MODE",
+    "CACHE_REAP_MODE",
+    "BRANCH_REAPER_MODE",
     # ⛔ ENV-ONLY WITH NO DEFAULT, exactly like install-launchd.sh treats them — and here the
     # reason is the same one that put them there: a plain placeholder would put a LANE DISPATCHER
     # (ai-drainer) and a SECOND CONTROLLER (ai-multi-repo, which double-dispatches every queue)
@@ -213,14 +217,15 @@ def absolutize_path_knobs():
       CELL_HOME      `home` — and `WORKTREE_HYGIENE_MODE` / `REAP_ORPHAN_MODE` / `SWARM_ENV_FILE` are
                      all derived from it by `open()`.
       SWARM_ENV_FILE a path read with `open()`.
-      WORKTREE_HYGIENE_ARM_FILE / REAP_ORPHAN_ARM_FILE
-                     the two arming records: each OVERRIDES the `home/.pi/agent/state/...` default and is
-                     then read with `open()`, so a relative override decides `--apply` vs `--dry-run` (and
-                     `0` vs `1` for the reaper) by the CALLER'S cwd — measured end-to-end as a marker
-                     carrying `wt=--apply` from the inline pass and `wt=--dry-run` from the loop child under
-                     one `SCHEDULE VERIFIED`, on the two shipped templates that carry those placeholders.
-                     They are NOT "derived from CELL_HOME" whenever the override is set, which is why the
-                     completeness claim below has to name them explicitly.
+      WORKTREE_HYGIENE_ARM_FILE / REAP_ORPHAN_ARM_FILE / TASK_SESSION_PRUNE_ARM_FILE /
+      CACHE_REAP_ARM_FILE / BRANCH_REAPER_ARM_FILE
+                     the five arming records: each OVERRIDES the `home/.pi/agent/state/...` default
+                     and is then read with `open()`, so a relative override decides armed vs dry-run
+                     by the CALLER'S cwd — measured end-to-end as a marker carrying `wt=--apply` from
+                     the inline pass and `wt=--dry-run` from the loop child under one
+                     `SCHEDULE VERIFIED`, on the shipped templates that carry those placeholders.
+                     They are NOT "derived from CELL_HOME" whenever the override is set, which is why
+                     the completeness claim below has to name them explicitly.
       PYTHON_BIN / PI_NODE_BIN  executables: a value WITH a separator is cwd-resolved; a BARE NAME is a
                      PATH lookup and is identical in both processes, so it is left alone (abspath on
                      `python3` would invent a file that does not exist).
@@ -238,18 +243,57 @@ def absolutize_path_knobs():
     `PI_NODE_BIN`, whose absence was invisible to every other check). The map, so the next knob cannot
     repeat it: `TORTOISE_REPO` 19ak · `SWARM_ROOT` 19as (via the DERIVED `{{PYTHON_BIN}}`) · `CELL_HOME`
     19at (via both arming records) · `SWARM_ENV_FILE` 19av · `WORKTREE_HYGIENE_ARM_FILE` 19am ·
-    `REAP_ORPHAN_ARM_FILE` 19au · `PYTHON_BIN`/`PI_NODE_BIN` 19av plus its CONTROL row, which is what pins
-    the bare-name exemption below.
+    `REAP_ORPHAN_ARM_FILE` 19au · `TASK_SESSION_PRUNE_ARM_FILE`/`CACHE_REAP_ARM_FILE`/
+    `BRANCH_REAPER_ARM_FILE` 19aw · `PYTHON_BIN`/`PI_NODE_BIN` 19av plus its CONTROL row, which is what
+    pins the bare-name exemption below.
     """
+    def _anchor_path(val: str) -> str:
+        """Anchor a relative path to cwd without lexically collapsing `symlink/..`."""
+        if ".." in val.split(os.sep):
+            return val if os.path.isabs(val) else os.path.join(os.getcwd(), val)
+        return os.path.abspath(val)
+
     for knob in ("TORTOISE_REPO", "SWARM_ROOT", "CELL_HOME", "SWARM_ENV_FILE",
-                 "WORKTREE_HYGIENE_ARM_FILE", "REAP_ORPHAN_ARM_FILE"):
+                 "WORKTREE_HYGIENE_ARM_FILE", "REAP_ORPHAN_ARM_FILE",
+                 "TASK_SESSION_PRUNE_ARM_FILE", "CACHE_REAP_ARM_FILE",
+                 "BRANCH_REAPER_ARM_FILE"):
         val = os.environ.get(knob, "")
         if val:
-            os.environ[knob] = os.path.abspath(val)
+            os.environ[knob] = _anchor_path(val)
     for knob in ("PYTHON_BIN", "PI_NODE_BIN"):
         val = os.environ.get(knob, "")
         if val and os.sep in val:
-            os.environ[knob] = os.path.abspath(val)
+            os.environ[knob] = _anchor_path(val)
+
+
+def _arm_record_valid(env_var: str, home: str, filename: str) -> bool:
+    """True only when the arming record is a regular file naming both armed-by and armed-date."""
+    record = os.environ.get(env_var) or os.path.join(home, ".pi", "agent", "state", filename)
+    fd = -1
+    try:
+        fd = os.open(record, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return False
+        with os.fdopen(fd, "r", encoding="utf-8", errors="replace", newline="") as fh:
+            fd = -1
+            body = fh.read()
+    except OSError:
+        return False
+    finally:
+        if fd >= 0:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+    lines = body.split("\n")
+    has_by = any(
+        re.match(r"^armed-by=[ \t]*[^ \t\r\n\v\f]", line, re.ASCII) for line in lines
+    )
+    has_date = any(
+        re.match(r"^armed-date=[0-9]{4}-[0-9]{2}-[0-9]{2}(T[0-9]{2}:[0-9]{2}:[0-9]{2}Z)?\Z", line, re.ASCII)
+        for line in lines
+    )
+    return has_by and has_date
 
 
 def wt_hygiene_mode(home: str) -> str:
@@ -262,17 +306,7 @@ def wt_hygiene_mode(home: str) -> str:
     no mode at all — neither a dry run nor an apply — which is the one shape that reads as
     armed without being armed. The value is therefore always one of the two flags.
     """
-    record = os.environ.get("WORKTREE_HYGIENE_ARM_FILE") or os.path.join(
-        home, ".pi", "agent", "state", "worktree-hygiene.armed"
-    )
-    try:
-        with open(record, encoding="utf-8", errors="replace") as fh:
-            body = fh.read()
-    except OSError:
-        return "--dry-run"
-    if re.search(r"^armed-by=.", body, re.M) and re.search(r"^armed-date=.", body, re.M):
-        return "--apply"
-    return "--dry-run"
+    return "--apply" if _arm_record_valid("WORKTREE_HYGIENE_ARM_FILE", home, "worktree-hygiene.armed") else "--dry-run"
 
 
 def reap_orphan_mode(home: str) -> str:
@@ -284,17 +318,22 @@ def reap_orphan_mode(home: str) -> str:
     neither "on" nor "off" — the one shape that reads as armed without being armed. The
     arming record is the SAME file the installer uses, so a cell armed by hand is armed here.
     """
-    record = os.environ.get("REAP_ORPHAN_ARM_FILE") or os.path.join(
-        home, ".pi", "agent", "state", "pi-reap-orphans.armed"
-    )
-    try:
-        with open(record, encoding="utf-8", errors="replace") as fh:
-            body = fh.read()
-    except OSError:
-        return "1"
-    if re.search(r"^armed-by=.", body, re.M) and re.search(r"^armed-date=.", body, re.M):
-        return "0"
-    return "1"
+    return "0" if _arm_record_valid("REAP_ORPHAN_ARM_FILE", home, "pi-reap-orphans.armed") else "1"
+
+
+def task_session_prune_mode(home: str) -> str:
+    """`0` (prune) only when the dated arming record names armed-by and armed-date; else `1`."""
+    return "0" if _arm_record_valid("TASK_SESSION_PRUNE_ARM_FILE", home, "pi-task-session-prune.armed") else "1"
+
+
+def cache_reap_mode(home: str) -> str:
+    """`--apply` only when the dated arming record names armed-by and armed-date; else `--dry-run`."""
+    return "--apply" if _arm_record_valid("CACHE_REAP_ARM_FILE", home, "pi-cache-reap.armed") else "--dry-run"
+
+
+def branch_reaper_mode(home: str) -> str:
+    """`--execute` only when the dated arming record names armed-by and armed-date; else `--dry-run`."""
+    return "--execute" if _arm_record_valid("BRANCH_REAPER_ARM_FILE", home, "branch-reaper.armed") else "--dry-run"
 
 
 def placeholder_values() -> dict:
@@ -340,6 +379,9 @@ def placeholder_values() -> dict:
         "PI_BIN_DIR": pi_bin_dir,
         "WORKTREE_HYGIENE_MODE": wt_hygiene_mode(home),
         "REAP_ORPHAN_MODE": reap_orphan_mode(home),
+        "TASK_SESSION_PRUNE_MODE": task_session_prune_mode(home),
+        "CACHE_REAP_MODE": cache_reap_mode(home),
+        "BRANCH_REAPER_MODE": branch_reaper_mode(home),
         # ⛔ ENV-ONLY, EMPTY MEANS SKIP — never defaulted. These three pairs identify a SECOND
         # dispatcher and a SECOND controller; a default here would put both on every box that
         # installed the layer (see the comment at PLACEHOLDERS). Empty ⇒ named SKIP.

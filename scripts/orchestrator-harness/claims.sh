@@ -595,15 +595,19 @@ _claim_t3_owner_valid() { # <owner> -> 0 when it is a syntactically valid <host>
   case "$rest" in t3:*) ;; *) return 1 ;; esac
   id="${rest#t3:}"
   case "$host" in ''|*[!abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-]*) return 1 ;; esac
-  case "$id" in ''|*[!abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._:-]*) return 1 ;; esac
-  [ "${#host}" -le 128 ] && [ "${#id}" -le 200 ]
+  [ "${#host}" -le 128 ] && _claim_t3_id_valid "$id"
+}
+
+_claim_t3_id_valid() {
+  # T3 escapes delegated task IDs. Count the wire spelling and never decode it for comparison.
+  local LC_ALL=C id="${1:-}" pattern='^([A-Za-z0-9._:-]|%[0-9A-Fa-f]{2})+$'
+  [ "${#id}" -le 200 ] && [[ "$id" =~ $pattern ]]
 }
 
 # claim_t3_owner <id> -> "<host>:t3:<id>" (rc 1 on an invalid or empty id)
 claim_t3_owner() {
   local id="${1:-}" host
-  case "$id" in ''|*[!abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._:-]*) return 1 ;; esac
-  [ "${#id}" -le 200 ] || return 1
+  _claim_t3_id_valid "$id" || return 1
   host="$(claim_host)"
   [ -n "$host" ] || return 1
   printf '%s:t3:%s' "$host" "$id"
@@ -2996,11 +3000,15 @@ _claims_cli_main() {
   fi
   CLAIM_REPO="$repo"
   case "$verb" in
+    __mcp-claim-acquire|__mcp-claim-adopt) owner_id="${3:-}"; ttl="${4:-}" ;;
+    __mcp-claim-renew|__mcp-claim-release) own="${3:-}"; owner_id="${4:-}"; ttl="${5:-}" ;;
+  esac
+  if ! owner="$(claim_t3_owner "$owner_id")"; then
+    _claims_cli_emit 2 "invalid T3 owner id '$owner_id' (expected 1-200 characters from [A-Za-z0-9._:-] or %HH escapes)"
+    return 0
+  fi
+  case "$verb" in
     __mcp-claim-acquire)
-      owner_id="${3:-}"; ttl="${4:-}"
-      if ! owner="$(claim_t3_owner "$owner_id")"; then
-        _claims_cli_emit 2 "invalid T3 owner id '${owner_id:-}' (expected [A-Za-z0-9._:-]{1,200})"; return 0
-      fi
       claim_key_acquire "$key" "$ttl" "$owner" >/dev/null 2>&1
       rc=$?
       # An immediate claim.acquire racing the automatic publisher can see its OWN
@@ -3024,28 +3032,16 @@ _claims_cli_main() {
       _claims_cli_emit "$rc" "${CLAIM_RESULT:-}"
       ;;
     __mcp-claim-adopt)
-      owner_id="${3:-}"
-      if ! owner="$(claim_t3_owner "$owner_id")"; then
-        _claims_cli_emit 2 "invalid T3 owner id '${owner_id:-}' (expected [A-Za-z0-9._:-]{1,200})"; return 0
-      fi
       claim_key_adopt "$key" "$owner" >/dev/null 2>&1
       rc=$?
       _claims_cli_emit "$rc" "${CLAIM_RESULT:-}"
       ;;
     __mcp-claim-renew)
-      own="${3:-}"; owner_id="${4:-}"; ttl="${5:-}"
-      if ! owner="$(claim_t3_owner "$owner_id")"; then
-        _claims_cli_emit 2 "invalid T3 owner id '${owner_id:-}' (expected [A-Za-z0-9._:-]{1,200})"; return 0
-      fi
       claim_key_renew "$key" "$own" "$owner" "$ttl" >/dev/null 2>&1
       rc=$?
       _claims_cli_emit "$rc" "${CLAIM_RESULT:-}"
       ;;
     __mcp-claim-release)
-      own="${3:-}"; owner_id="${4:-}"
-      if ! owner="$(claim_t3_owner "$owner_id")"; then
-        _claims_cli_emit 2 "invalid T3 owner id '${owner_id:-}' (expected [A-Za-z0-9._:-]{1,200})"; return 0
-      fi
       claim_key_release "$key" "$own" "$owner" >/dev/null 2>&1
       rc=$?
       _claims_cli_emit "$rc" "${CLAIM_RESULT:-}"

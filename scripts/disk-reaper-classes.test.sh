@@ -609,7 +609,7 @@ case_m() { # <owner-script>
 # then read `<path> (deleted)`). The witness here is the tree BECOMING dirty between classification and
 # removal: a `git` stand-in answers CLEAN on the first `status` call and DIRTY on the next.
 case_n() { # <owner-script>
-    local owner="$1" base root repo wt out base2 root2 repo2 wt2 intrus out2 err base3 root3 repo3 wt3 out3
+    local owner="$1" base root repo wt out base3 root3 repo3 wt3 out3
     base="$(newbase n)"; root="$base/scratch"
     repo="$(mk_repo "$base")"
     wt="$(mk_linked_wt "$repo" "$root" wt1 feat/n-toctou)"
@@ -631,35 +631,6 @@ STUB
                "a tree that CHANGED during the pass is PRESERVED (the re-probe saw it)"
     case_check "$(grep -qF 'reason=toctou' <<<"$out" && echo 0 || echo 1)" \
                "and it is KEPT BY NAME with reason=toctou"
-    # ⛔ THE CENSUS ARM TOO. A dirty tree was only ONE of the two witnesses: handing the witnesses the
-    # census DIRECTORY instead of its TSV made the live-process half read nothing, always "clean", and
-    # every candidate printed `read error: 0: Is a directory` — and this case still passed, because it
-    # only ever exercised the dirty arm. The intruder below starts INSIDE the candidate after the
-    # pass-start census (the stub holds the first `status` open), so only a working re-probe can see it.
-    base2="$(newbase n2)"; root2="$base2/scratch"
-    repo2="$(mk_repo "$base2")"
-    wt2="$(mk_linked_wt "$repo2" "$root2" wt-entered feat/n-entered)"
-    age_path "$wt2" 400
-    mkdir -p "$base2/bin"
-    cat >"$base2/bin/git" <<SLOW
-#!/usr/bin/env bash
-[ "\$1" = "-C" ] && [ "\$3" = "status" ] && sleep 2
-exec "$REAL_GIT" "\$@"
-SLOW
-    chmod +x "$base2/bin/git"
-    ( sleep 0.8; cd "$wt2" 2>/dev/null || exit 0; exec sleep 6 ) &
-    local intrus=$!; SLEEPERS="$SLEEPERS $intrus"
-    out2="$(PATH="$base2/bin:$PATH" REAL_GIT="$REAL_GIT" REAP_AW_STATE_DIR="$base2/state" \
-            REAP_AW_ROOTS="$root2" bash "$owner" --apply 2>"$base2/err")"
-    err="$(cat "$base2/err" 2>/dev/null)"
-    [ -n "${DRC_DEBUG:-}" ] && printf 'N2\n%s\n--stderr--\n%s\n' "$out2" "$err" >&2
-    case_check "$([ -d "$wt2" ] && echo 0 || echo 1)" \
-               "a tree a lane ENTERS mid-pass is PRESERVED (the re-probe's census is read, not a directory)"
-    case_check "$(grep -qF 'reason=toctou' <<<"$out2" && echo 0 || echo 1)" \
-               "and it is KEPT BY NAME with reason=toctou (entered-during-pass)"
-    case_check "$(grep -qF 'Is a directory' <<<"$err" && echo 1 || echo 0)" \
-               "and the witnesses were handed the census FILE, not its directory (no read error)"
-    kill "$intrus" 2>/dev/null
     # ⛔ AND A TREE GIT CANNOT REPORT AT RE-PROBE TIME. `dirty=''` used to be read as CLEAN here while
     # the classifier treats the same datum as `clean-unknown` (KEEP) — so a git that answers the first
     # `status` and afterwards fails removed a tree whose state could not be read. Reachable only with a
@@ -687,6 +658,65 @@ FAILSTUB
     return $((CASE_FAIL > 0))
 }
 
+# The first status follows the initial census. Hold the fixture shell in the tree
+# until its child finishes, so even a slow recheck sees the same live cwd.
+case_n_entered() (
+    local owner="$1" mode="$2" base root repo wt pid deadline rc out err
+    base="$(newbase n2)" || return 1
+    root="$base/scratch"
+    repo="$(mk_repo "$base")"
+    wt="$(mk_linked_wt "$repo" "$root" wt-entered feat/n-entered)"
+    age_path "$wt" 400
+    mkdir -p "$base/bin"
+    cat >"$base/bin/git" <<'STUB'
+#!/usr/bin/env bash
+if [[ $1 == -C && $2 == "$CANDIDATE" && $3 == status && ! -e "$SYNC/status" ]]; then
+    : >"$SYNC/status" || exit 1
+    deadline=$((SECONDS + 30))
+    while [ ! -f "$SYNC/entered" ]; do
+        [ "$SECONDS" -lt "$deadline" ] || exit 1
+        sleep 0.05
+    done
+    : >"$SYNC/ready" || exit 1
+fi
+exec "$REAL_GIT" "$@"
+STUB
+    chmod +x "$base/bin/git"
+    # A signal interrupts wait. Stay in the tree and drain this subshell's
+    # bounded job before returning control to fixture cleanup.
+    . "$HERE/lib/bounded.sh" || return 1
+    [ "$TB_TIMEOUT_KIND" != invalid ] || return 1
+    trap 'trap "" HUP INT TERM; wait; exit 1' HUP INT TERM
+    TMPDIR="$base" TB_BOUND_TMP_FALLBACKS="" PATH="$base/bin:$PATH" REAL_GIT="$REAL_GIT" SYNC="$base" CANDIDATE="$wt" \
+        REAP_AW_STATE_DIR="$base/state" REAP_AW_ROOTS="$root" \
+        tb_timeout 120 bash "$owner" --apply >"$base/out" 2>"$base/err" &
+    pid=$!
+    deadline=$((SECONDS + 60))
+    while [ ! -f "$base/status" ] && kill -0 "$pid" 2>/dev/null && [ "$SECONDS" -lt "$deadline" ]; do
+        sleep 0.05
+    done
+    if [ -f "$base/status" ] && cd "$wt" && [ "$(pwd -P)" = "$wt" ]; then
+        : >"$base/entered"
+    fi
+    wait "$pid"; rc=$?
+    out="$(cat "$base/out")"; err="$(cat "$base/err")"
+    [ -n "${DRC_DEBUG:-}" ] && printf 'N2 rc=%s\n%s\n--stderr--\n%s\n' "$rc" "$out" "$err" >&2
+    case_check "$([ "$rc" = 0 ] && [ -f "$base/ready" ] && echo 0 || echo 1)" \
+               "the first status observed verified entry and the pass completed (rc=$rc)"
+    case_check "$(grep -qF 'Is a directory' <<<"$err" && echo 1 || echo 0)" \
+               "the witnesses were handed the census FILE, not its directory (no read error)"
+    if [ "$mode" = stale ]; then
+        case_check "$([ ! -d "$wt" ] && grep -qF "REAPED $wt " <<<"$out" && echo 0 || echo 1)" \
+                   "reusing the initial census loses the entered worktree"
+    else
+        case_check "$([ -d "$wt" ] && echo 0 || echo 1)" \
+                   "a tree a lane ENTERS mid-pass is PRESERVED"
+        case_check "$(grep -qF "KEPT   $wt reason=toctou (entered-during-pass (cwd pid " <<<"$out" && echo 0 || echo 1)" \
+                   "the fresh census names a cwd witness for the entered tree"
+    fi
+    return $((CASE_FAIL > 0))
+)
+
 # ── the mutations ──────────────────────────────────────────────────────────────────────────────
 MUT_A='s/if lp_path_held "\$CENSUS" "\$canon"; then/if false; then/'
 MUT_B='s/if remove_one "\$canon" "\$repo"; then/if false; then/'
@@ -704,6 +734,7 @@ MUT_K='s/^        AW_SETUP_FAIL=1$/        :/'
 MUT_L='s/_lp_rel "\$_cand" "\$path"/_lp_rel "" "$path"/'
 MUT_C2='s/^if \[ -n "\${REAP_AW_PROC_ROOT:-}" \] && /if false \&\& /'
 MUT_N='s/if ! toctou_preserve "\$canon"; then/if false; then/'
+MUT_N2='s|if ! lp_census "\$fresh"|if ! cp "$CENSUS" "$fresh/live-paths.tsv"|'
 MUT_M='s/if command -v "\$_lp_ps_probe" >\/dev\/null 2>\&1; then/command -v "$_lp_ps_probe" >\/dev\/null 2>\&1 || return 0; if true; then/'
 
 echo "── disk-reaper-classes.test.sh — #2542 classes ─────────────────────────────────────────────"
@@ -907,6 +938,13 @@ if apply_mutation "$AW_OWNER" "$T/mut-n/reap-abandoned-worktrees.sh" "$MUT_N"; t
     expect_fail "N mutation: dropping the pre-removal re-probe turns the case RED" case_n "$T/mut-n/reap-abandoned-worktrees.sh"
 else
     bad "N mutation could not be applied (the re-probe arm moved) — the case is not checking it any more"
+fi
+
+expect_pass "N a mid-pass entrant is protected by the fresh census" case_n_entered "$AW_OWNER" fresh
+if apply_mutation "$AW_OWNER" "$T/mut-n2/reap-abandoned-worktrees.sh" "$MUT_N2"; then
+    expect_pass "N mutation: a stale census misses the entrant" case_n_entered "$T/mut-n2/reap-abandoned-worktrees.sh" stale
+else
+    bad "N mutation could not be applied (the fresh census moved)"
 fi
 
 # ═══ P: the LANDED arm (#4194) is INVOKED — an owner nothing calls reclaims nothing ═════════════

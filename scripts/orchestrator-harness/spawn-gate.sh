@@ -5238,6 +5238,10 @@ run_agent() { # run_agent <seconds> <logfile> <promptfile> [label]
       fi
       exec "$_ra_codex_bin" exec --ephemeral --skip-git-repo-check --dangerously-bypass-approvals-and-sandbox --model "$lane_model" - < "$prompt"
     else
+      # Some lane PATHs resolve the real Pi before the installed shim.
+      if [ -r "${HOME:-/nonexistent}/.pi/agent/bin/cell-research-env.sh" ]; then
+        . "$HOME/.pi/agent/bin/cell-research-env.sh" "${ENV_FILE:-$HOME/keys.env}"
+      fi
       if [ "$(type -t pi 2>/dev/null)" = "function" ]; then
         pi -p --provider "$lane_provider" --model "$lane_model" --no-session "$(cat "$prompt")"
       else
@@ -6278,6 +6282,9 @@ pi_shim_main() {
     exit "$PI_GATE_REFUSED"
   fi
   pi_gate_ledger allowed "$load" "$MAX_LOAD" "$cwd" "$caller" "${mav:-UNREADABLE}" "$MEM_MIN_AVAIL_MB"
+  if [ -r "${self%/*}/cell-research-env.sh" ]; then
+    . "${self%/*}/cell-research-env.sh" "${ENV_FILE:-${self%/.pi/agent/bin/*}/keys.env}"
+  fi
   exec "$real" "$@"
 }
 

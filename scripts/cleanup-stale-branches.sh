@@ -372,7 +372,7 @@ CLEANUP_BRANCH_LOG_MAX_BYTES="${CLEANUP_BRANCH_LOG_MAX_BYTES:-$DEFAULT_LOG_MAX_B
 help() {
     cat <<'EOF'
 Usage: bash scripts/cleanup-stale-branches.sh [--scope remote|local|both]
-                                              [--cutoff N] [--execute]
+                                              [--cutoff N] [--dry-run|--execute]
                                               [--pr-map-file PATH] [--pr-limit N]
                                               [--repo PATH]
 
@@ -388,6 +388,8 @@ Usage: bash scripts/cleanup-stale-branches.sh [--scope remote|local|both]
                         status non-zero (the status means "everything selected
                         was reaped").
   --cutoff N       Days after which a branch is stale (default: 14).
+  --dry-run        Report stale branches without deleting (default; overrides
+                   an earlier --execute).
   --execute        Delete stale branches (default: dry-run, list only).
   --pr-map-file P  local scope only: read the branch->PR-state map from P
                    instead of calling `gh`. P holds the raw `gh pr list --json
@@ -478,6 +480,10 @@ while [[ $# -gt 0 ]]; do
             require_value "$1" "$#"
             REPO_ROOT="$2"
             shift 2
+            ;;
+        --dry-run)
+            EXECUTE=false
+            shift
             ;;
         --execute)
             EXECUTE=true

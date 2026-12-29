@@ -21,12 +21,17 @@ Before claiming a T3 objective is complete or settling a goal-bearing thread, ru
 
 Use these steps on every turn, including background work, recovery and resumed sessions. Never present a bare choice or issue number. Keep the full decision understandable on a phone.
 
-1. **Contradiction test first.** Check prior owner decisions in Tortoise, plans and issues before
-   adopting findings. Existing practice alone is insufficient. If evidence changes, reopen the decision
-   in its original home with the new evidence and seek approval before reversal. Record deliberate
-   departures from common practice with `OVERRIDES:`, the default and reason on the issue and in the
-   decision record.
-2. Before asking, call `orchestrator:owner_question` with `action=triage`. For `AUTO_DO`, deduplicate and
+1. **Contradiction test first.** Only a prior decision verified inside the relevant Tortoise graph
+   can bind later work. Issues, plans, PRs, past chat, code, vendor practice and `OVERRIDES:` are
+   search leads only. Verify the current decision Event, selected outcome and linked reasons,
+   evidence and conditions. Check supersession, changed assumptions and opposing evidence to
+   explain why it still applies. An ID, “checked”, stale record or open/unselected analysis cannot
+   establish authority. Report no applicable match separately from unavailable or incomplete
+   lookup. Reopen conflicts in Tortoise with evidence before reversal. Keep current direct owner
+   instructions and independent safety and approval gates intact. Record deliberate departures
+   with `OVERRIDES:`, the default and reason on the issue and decision.
+2. Before asking, call `orchestrator:owner_question` with `action=triage`. Supply `prior_decision`
+   for binding claims at triage and submission, separate from the pending ID. For `AUTO_DO`, deduplicate and
    dispatch routine bugs, filing and repairs. Preserve human approval for UX/copy, ontology, public
    surface changes and irreversible risks. Use `tortoise-decide` for reopens. For secrets use
    `request_secret` or the external-store credential gate.
@@ -94,9 +99,9 @@ Use the skill's fresh-context reviewer every round. Run to a clean verdict or a 
 
 #### Hard Cap
 
-Follow the skill's bound and `proportional-gates`. Default to 10 cycles only when unspecified. Respect explicitly uncapped workflows. For adversarial review declare the threat surface, test every class, require green CI and a fresh verdict within two cycles. File residuals from round one. Report `THREAT SURFACE COVERED` with the prescribed evidence. <!-- adversarial-bound: cap=2 -->
+Use the skill's bound and `proportional-gates` for workflows other than code review. Default to 10 cycles only when unspecified. Respect explicitly uncapped workflows. Keep the two-cycle plan limit for declared threats. Require tests for every declared class, green CI and a fresh `THREAT SURFACE COVERED` verdict. File out-of-scope residuals from round one and disclose coverage. <!-- adversarial-bound: cap=2 -->
 
-This is a **runaway guard**. Use `research` each code-review cycle. At ten and each subsequent High cycle reassess and continue only with verified behavioral progress. Respect tighter caps. Simplify commentary and rethink repeated fixes. For unresolved stalls, caps, convergence or aborts, follow the skill's recovery, exact markers and escalation path. Never call unresolved work clean.
+**Code review** has no fixed round limit. Use progress checkpoints as a **runaway guard**. Run `research` before each fix with a primary source, verify behavioral progress and re-review with fresh context. Require evidence for another repair at the class checkpoint and after each subsequent fix. For declared threats check by the second fix. Low may fix a verified blocker once before this check. From ten fixes onward diagnose the pattern each time and justify continuing, changing direction or stopping. Skip commentary churn. Stop on stalls, investigate before escalating and preserve all safety gates. Follow `code-review` for evidence and exit markers. Never call unresolved work clean.
 
 ## Delivery and coordination
 
