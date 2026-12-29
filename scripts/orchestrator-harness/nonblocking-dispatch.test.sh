@@ -1122,9 +1122,11 @@ fi
 echo "T11 — #5051 real spawn-gate resolves PI_LANE_PROVIDER=codex from ENV_FILE without clobbering REPO"
 O11="$TMP/o11"; H11="$TMP/home11"; B11="$TMP/bin11"; WT11="$TMP/wt11"
 mkdir -p "$O11/bg" "$O11/state" "$O11/gh-rest" "$H11/.config/gh" "$B11" "$WT11"
+git init -q --bare "$TMP/origin11.git" 2>/dev/null || bad "T11 fixture bare origin init failed"
 git -C "$WT11" init -q 2>/dev/null || bad "T11 fixture git init failed"
 git -C "$WT11" -c user.email=t@t -c user.name=t commit -q --allow-empty -m init 2>/dev/null || bad "T11 fixture commit failed"
 git -C "$WT11" remote add origin https://github.com/daniel-ospina/demo.git
+git -C "$WT11" config url."$TMP/origin11.git".insteadOf https://github.com/daniel-ospina/demo.git
 cp "$HERE/spawn-gate.sh" "$O11/spawn-gate.sh"
 cp "$HERE/repo-slug.sh" "$O11/repo-slug.sh"
 cp "$HERE/lane-bound.sh" "$O11/lane-bound.sh" 2>/dev/null || true

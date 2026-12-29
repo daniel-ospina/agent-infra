@@ -1036,10 +1036,10 @@ esac
 # #5051 moved the defaults behind the env-file pass: `run_agent` now reads the ambient override into
 # the two variables, then resolves the built-in default from `${_sg_fp:-deepseek}` (env file first)
 # and the codex/deepseek-flash model arms, so the pin follows that shape.
-if grep -q 'pi -p --provider "$lane_provider" --model "$lane_model"' "$HERE/spawn-gate.sh" \
-   && grep -q 'local lane_provider="${PI_LANE_PROVIDER:-}" lane_model="${PI_LANE_MODEL:-}"' "$HERE/spawn-gate.sh" \
-   && grep -q 'lane_provider="${_sg_fp:-deepseek}"' "$HERE/spawn-gate.sh" \
-   && grep -q 'lane_model="deepseek-flash"' "$HERE/spawn-gate.sh"; then
+if grep -qF 'pi -p --provider "$lane_provider" --model "$lane_model"' "$HERE/spawn-gate.sh" \
+   && grep -qF 'local lane_provider="${PI_LANE_PROVIDER:-}" lane_model="${PI_LANE_MODEL:-}"' "$HERE/spawn-gate.sh" \
+   && grep -qF 'lane_provider="${_sg_fp:-deepseek}"' "$HERE/spawn-gate.sh" \
+   && grep -qF 'lane_model="deepseek-flash"' "$HERE/spawn-gate.sh"; then
   ok "(6) the gated invocation NAMES provider+model explicitly (spawn-gate.sh), from env-overridable defaults that resolve (agent-infra#2208)"
 else
   bad "(6) spawn-gate.sh does not pin --provider/--model from overridable defaults"
