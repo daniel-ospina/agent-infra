@@ -1173,8 +1173,9 @@ def test_5015_watch_ordinary_reply_intake_restart_dedupe_and_retry(tmp_path, mon
 
     def runner(argv, timeout=30, input_text=None):
         if argv[:4] == [str(t3), "thread", "show", "mcp:mac-inbox"]:
-            return 0, json.dumps({"thread": {"threadId": "mcp:mac-inbox"},
-                                  "messages": inbox_messages, "error": None}), ""
+            return 0, json.dumps({"thread": {"threadId": "mcp:mac-inbox",
+                                              "itemCount": len(inbox_messages)},
+                                  "messages": inbox_messages[-int(argv[-2]):], "error": None}), ""
         if argv[:4] == [str(t3), "thread", "send", "mcp:mac-inbox"]:
             inbox_messages.append({"role": "assistant", "runId": "r-watch", "text": argv[4]})
             return 0, "{}", ""
@@ -1307,8 +1308,9 @@ def test_5015_multi_question_disambiguation_and_shared_inbox_guard(tmp_path):
 
     def runner(argv, timeout=30, input_text=None):
         if argv[1:4] == ["thread", "show", "mcp:shared-inbox"]:
-            return 0, json.dumps({"thread": {"threadId": "mcp:shared-inbox"},
-                                  "messages": inbox_messages, "error": None}), ""
+            return 0, json.dumps({"thread": {"threadId": "mcp:shared-inbox",
+                                              "itemCount": len(inbox_messages)},
+                                  "messages": inbox_messages[-int(argv[-2]):], "error": None}), ""
         if argv[1:4] == ["thread", "send", "mcp:shared-inbox"]:
             inbox_messages.append({"role": "assistant", "runId": "r-bot", "text": argv[4]})
             return 0, "{}", ""
@@ -1408,8 +1410,9 @@ def rolling_inbox(tmp_path):
         limit = int(argv[-2])
         box.calls.append((limit, timeout))
         result = {"messages": box.rows[-limit:]}
-        if hasattr(box, "items"):
-            result["thread"] = {"threadId": "inbox", "itemCount": box.items}
+        items = getattr(box, "items", len(box.rows))
+        if items is not None:
+            result["thread"] = {"threadId": "inbox", "itemCount": items}
         return box.rc, json.dumps(result), "private-marker"
 
     def reply(rid, text):
@@ -1619,9 +1622,11 @@ def test_5066_completed_stream_establishes_visibility(rolling_inbox):
     assert b.attempts == [("oq-test", "synthetic-1")]
 
 
-def test_5066_repeated_suffix_cannot_replace_a_truncated_boundary(rolling_inbox):
+@pytest.mark.parametrize("run", [None, "same-run"])
+def test_5066_repeated_suffix_cannot_replace_a_truncated_boundary(rolling_inbox, run):
     b = rolling_inbox
-    suffix = [dict(role="system", runId=None, text=str(i)) for i in range(3)]
+    b.items = None
+    suffix = [dict(role="system", runId=run, text=str(i)) for i in range(3)]
     b.rows.extend(suffix)
     b.tick()
     before = b.cursor()
@@ -1649,6 +1654,41 @@ def test_5066_timeline_growth_can_displace_a_whole_window(rolling_inbox):
     assert not b.tick()["ok"] and b.cursor() == cursor
     assert not b.tick()["ok"] and b.cursor() == cursor
     assert len(b.attempts) == 1
+
+
+@pytest.mark.parametrize("offset", [0, 2])
+def test_5066_edited_full_baseline_cannot_replay_an_older_suffix(rolling_inbox, offset):
+    b = rolling_inbox
+    b.append(42 - offset)
+    suffix = [dict(role="system", runId=None, text=str(i)) for i in range(2)]
+    suffix.append(dict(role="assistant", runId="same", text="partial"))
+    b.rows.extend(suffix)
+    b.append(role="user")
+    b.append(offset)
+    b.rows.extend(dict(m) for m in suffix)
+    b.items = 50
+    assert b.tick()["baselined"] == 50
+    before = b.cursor()
+    b.rows[-1]["text"] += " finished"
+    for _ in range(2):
+        assert not b.tick()["ok"] and not b.attempts and b.cursor() == before
+
+
+def test_5066_saturated_legacy_boundary_cannot_replace_history(rolling_inbox):
+    b = rolling_inbox
+    status = dict(role="system", runId=None, text="status")
+    b.rows.append(status)
+    b.tick()
+    state = watch.load_state(b.path)
+    before = {k: state["inbox_cursor"][k] for k in
+              ("thread_id", "initialized_at", "processed_keys", "visible_posts")}
+    state["inbox_cursor"] = before
+    watch.save_state(b.path, state)
+    b.append(role="user")
+    b.append(498)
+    b.rows.append(status)
+    b.items = 502
+    assert not b.tick()["ok"] and not b.attempts and b.cursor() == before
 
 
 def test_5015_flock_busy_skips_cleanly_mac_only_and_health(tmp_path, monkeypatch):

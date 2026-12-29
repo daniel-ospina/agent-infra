@@ -1675,6 +1675,7 @@ class OwnerQuestionWatcher:
                 run = None
             return {
                 "through": anchors[i], "assistant_run": run,
+                "unique": counts[anchors[i]] == 1,
                 "overlap": anchors[max(0, end - 3):end],
                 "position": end if len(messages) < limit else None,
                 "item_count": item_count,
@@ -1735,30 +1736,34 @@ class OwnerQuestionWatcher:
             start = markers.index(through) + 1
         else:
             return gap()
-        if not legacy:
-            # One matching line in a truncated tail could be a later copy.
-            # Corroborate it with preceding records and, when both reads
-            # include the beginning, its absolute position.
+        # The same line can occur on both sides of a rolled window. A run
+        # can contain several lines, so a run ID cannot prove continuity.
+        truncated = len(messages) >= limit
+        stable_id = start and identities[start - 1].startswith("id:")
+        if legacy:
+            if truncated and not stable_id:
+                return gap()
+        else:
             overlap = cursor.get("overlap")
             position = cursor.get("position")
             if (not isinstance(overlap, list) or not isinstance(cursor.get("visible_posts"), list)
-                    or (start and not overlap) or start < len(overlap)
-                    or (len(messages) >= limit and len(overlap) < 2)
+                    or (start and (not overlap or not cursor.get("unique")))
+                    or start < len(overlap)
                     or (start and anchors[start - len(overlap):start - 1] != overlap[:-1])
-                    or (position is not None and len(messages) < limit and start != position)):
+                    or (position is not None and not truncated and start != position)):
                 return gap()
-
-            if len(messages) >= limit:
-                previous = cursor.get("item_count")
-                if item_count is not None and type(previous) is int:
-                    # Timeline items include non-messages. An upper bound
-                    # that could fill the slice requires more evidence.
-                    growth = item_count - previous
-                    if growth < 0 or growth + cursor["remaining"] >= limit:
-                        return gap()
-                elif not any(m.get("id") or m.get("messageId") or m.get("runId")
-                             for m in messages[start - len(overlap):start]):
+            previous = cursor.get("item_count")
+            remaining = cursor.get("remaining")
+            if item_count is not None and type(previous) is int and type(remaining) is int:
+                # T3 counts non-message items too. Growth bounds the number
+                # of new records, including on a wider retry after an edit.
+                growth = item_count - previous
+                possible = growth + remaining
+                if (growth < 0 or len(messages) - start > possible
+                        or (truncated and possible >= limit and not stable_id)):
                     return gap()
+            elif truncated and not stable_id:
+                return gap()
 
         # Migrate pending keys once. New retry identities include the role,
         # independent of any same-text assistant echo in this CLI slice.
