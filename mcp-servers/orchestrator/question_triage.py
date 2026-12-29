@@ -3115,6 +3115,7 @@ class T3ThreadClient:
         self._mcp_call = mcp_call
         self._run_cli = run_cli
         self._pinned_cache: Dict[str, Tuple[Optional[bool], Optional[str]]] = {}
+        self._project_threads_cache: Dict[str, List[Dict[str, Any]]] = {}
         self._deadline: Optional[float] = None
 
     def set_deadline(self, deadline: Optional[float]) -> None:
@@ -3153,37 +3154,78 @@ class T3ThreadClient:
         if not tid:
             raise T3SurfaceError("T3 organize(%s) needs a thread id (T3CODE_THREAD_ID is unset)" % action)
         self._pinned_cache.pop(tid, None)
+        self._project_threads_cache.clear()
         return self._call_tool("t3_thread_organize", {"action": action, "threadId": tid})
 
-    def _run(self, argv: List[str]) -> Tuple[int, str, str]:
+    def _run(self, argv: List[str], *, max_timeout_s: Optional[float] = None) -> Tuple[int, str, str]:
         if self._run_cli is not None:
             return self._run_cli(argv)
         remaining = self._remaining_s()
         if remaining is not None and remaining <= 0:
             return 999, "", "T3 probe time budget exceeded"
-        timeout = T3_CLI_TIMEOUT_S if remaining is None else max(0.05, min(T3_CLI_TIMEOUT_S, remaining))
+        cap = T3_CLI_TIMEOUT_S if max_timeout_s is None else min(T3_CLI_TIMEOUT_S, max_timeout_s)
+        timeout = cap if remaining is None else max(0.05, min(cap, remaining))
         try:
             p = subprocess.run(argv, capture_output=True, text=True, timeout=timeout)
             return p.returncode, p.stdout or "", p.stderr or ""
         except Exception as exc:  # noqa: BLE001
             return 999, "", "%s: %s" % (type(exc).__name__, exc)
 
-    def thread_pinned(self, thread_id: str) -> Tuple[Optional[bool], Optional[str]]:
+    def probe_thread_metadata(self, thread_id: str) -> Tuple[str, str]:
+        """Opportunistic bounded (<= 3s) lookup of (project_id, title) via `t3 thread show`."""
+        if not thread_id:
+            return "", ""
+        cli = _t3_find_cli(self._env)
+        if cli is None and self._run_cli is None:
+            return "", ""
+        rc, out, _err = self._run(
+            [cli or "t3", "thread", "show", str(thread_id), "--json"], max_timeout_s=3.0)
+        if rc != 0:
+            return "", ""
+        try:
+            show = json.loads(out)
+        except ValueError:
+            return "", ""
+        if not isinstance(show, dict) or show.get("error"):
+            return "", ""
+        thread = show.get("thread") if isinstance(show.get("thread"), dict) else {}
+        return str(thread.get("projectId") or "").strip(), str(thread.get("title") or "").strip()
+
+    def thread_pinned(self, thread_id: str, *, project_id: str = "",
+                      title_contains: str = "") -> Tuple[Optional[bool], Optional[str]]:
         """Return (True/False, None) when local T3 answers, else (None, error)."""
         if not thread_id:
             return None, "missing thread id"
         cached = self._pinned_cache.get(thread_id)
         if cached is not None:
             return cached
-        result = self._thread_pinned_uncached(thread_id)
+        result = self._thread_pinned_uncached(
+            thread_id, project_id=project_id, title_contains=title_contains)
         self._pinned_cache[thread_id] = result
         return result
 
-    def _thread_pinned_uncached(self, thread_id: str) -> Tuple[Optional[bool], Optional[str]]:
+    def _thread_pinned_uncached(self, thread_id: str, *, project_id: str = "",
+                                title_contains: str = "") -> Tuple[Optional[bool], Optional[str]]:
         e = _t3_env(self._env)
         mcp_err = None
         if self._mcp_call is not None or (e["mcp_url"] and e["mcp_token"]):
             try:
+                if project_id or title_contains:
+                    fargs: Dict[str, Any] = {"limit": 20}
+                    if project_id:
+                        fargs["projectId"] = project_id
+                    else:
+                        fargs["allProjects"] = True
+                    if title_contains:
+                        fargs["titleContains"] = title_contains[:60]
+                    fpayload = self._call_tool("t3_thread_list", fargs)
+                    fthreads = fpayload.get("threads") if isinstance(fpayload.get("threads"), list) else []
+                    for t in fthreads:
+                        if isinstance(t, dict) and str(t.get("threadId") or "") == str(thread_id):
+                            pinned = t.get("pinned")
+                            if isinstance(pinned, bool):
+                                return pinned, None
+                            return None, "thread %s has no boolean pinned state" % thread_id
                 cursor = None
                 for _ in range(20):
                     remaining = self._remaining_s()
@@ -3213,34 +3255,45 @@ class T3ThreadClient:
         cli = _t3_find_cli(self._env)
         if cli is None:
             return None, mcp_err or "t3 CLI not found and T3 MCP not configured"
-        rc, out, err = self._run([cli, "thread", "show", str(thread_id), "--json"])
-        if rc != 0:
-            return None, "t3 thread show failed rc=%s: %s" % (rc, (err or out).strip()[:200])
-        try:
-            show = json.loads(out)
-        except ValueError:
-            return None, "t3 thread show returned non-JSON: %s" % out.strip()[:160]
-        if not isinstance(show, dict) or show.get("error"):
-            return None, "t3 thread show error: %s" % (
-                show.get("error") if isinstance(show, dict) else "invalid")
-        thread = show.get("thread") if isinstance(show.get("thread"), dict) else {}
-        project_id = str(thread.get("projectId") or "")
-        if not project_id:
-            return None, "t3 thread show returned no projectId"
-        rc, out, err = self._run([cli, "thread", "list", "--project", project_id, "--json"])
-        if rc != 0:
-            return None, "t3 thread list failed rc=%s: %s" % (rc, (err or out).strip()[:200])
-        try:
-            rows = json.loads(out)
-        except ValueError:
-            return None, "t3 thread list returned non-JSON: %s" % out.strip()[:160]
-        for row in rows if isinstance(rows, list) else []:
+        proj = str(project_id or "").strip()
+        if not proj:
+            rc, out, err = self._run([cli, "thread", "show", str(thread_id), "--json"])
+            if rc != 0:
+                return None, "t3 thread show failed rc=%s: %s" % (rc, (err or out).strip()[:200])
+            try:
+                show = json.loads(out)
+            except ValueError:
+                return None, "t3 thread show returned non-JSON: %s" % out.strip()[:160]
+            if not isinstance(show, dict) or show.get("error"):
+                return None, "t3 thread show error: %s" % (
+                    show.get("error") if isinstance(show, dict) else "invalid")
+            thread = show.get("thread") if isinstance(show.get("thread"), dict) else {}
+            proj = str(thread.get("projectId") or "")
+            if not proj:
+                return None, "t3 thread show returned no projectId"
+        rows = self._project_threads_cache.get(proj)
+        if rows is None:
+            rc, out, err = self._run([cli, "thread", "list", "--project", proj, "--json"])
+            if rc != 0:
+                return None, "t3 thread list failed rc=%s: %s" % (rc, (err or out).strip()[:200])
+            try:
+                parsed = json.loads(out)
+            except ValueError:
+                return None, "t3 thread list returned non-JSON: %s" % out.strip()[:160]
+            if isinstance(parsed, dict) and isinstance(parsed.get("threads"), list):
+                rows = parsed["threads"]
+            elif isinstance(parsed, list):
+                rows = parsed
+            else:
+                rows = []
+            self._project_threads_cache[proj] = rows
+        for row in rows:
             if isinstance(row, dict) and str(row.get("threadId") or "") == str(thread_id):
                 pinned = row.get("pinned")
                 if isinstance(pinned, bool):
                     return pinned, None
                 return None, "thread %s has no boolean pinned state" % thread_id
-        return None, "thread %s not found in project %s list" % (thread_id, project_id)
+        return None, "thread %s not found in project %s list" % (thread_id, proj)
 
 
 def _is_submitted_human_gate_receipt(rec: Dict[str, Any]) -> bool:
@@ -3337,13 +3390,15 @@ def _t3_write_available(client: Any) -> bool:
     return bool((ctx or {}).get("mcp_configured") is True)
 
 
-def _native_organizer_required(thread_ids: Any, *, for_pin: bool) -> Dict[str, Any]:
+def _native_organizer_required(thread_ids: Any, *, for_pin: bool,
+                               project_id: str = "", title: str = "") -> Dict[str, Any]:
     """A structured request for the lane to perform the organize action natively.
 
     When the local producer has no T3 MCP write connection, the lane's own process still
     carries the built-in `t3-code` MCP server (`t3_thread_organize` / `t3_thread_list`).
-    This instruction names the exact call(s) and the readback that VERIFIES them, so a lane
-    never treats the gate as surfaced or unpinned on an unconfirmed state (no false success).
+    This instruction names the exact call(s) and a bounded targeted readback that VERIFIES
+    them, so a lane never treats the gate as surfaced or unpinned on an unconfirmed state
+    (no false success, no unbounded full scan).
     """
     raw = [thread_ids] if isinstance(thread_ids, str) else list(thread_ids or [])
     threads: List[str] = []
@@ -3351,6 +3406,13 @@ def _native_organizer_required(thread_ids: Any, *, for_pin: bool) -> Dict[str, A
         tid = str(item or "").strip()
         if tid and tid not in threads:
             threads.append(tid)
+    verify_args: Dict[str, Any] = {"limit": 10}
+    if project_id:
+        verify_args["projectId"] = str(project_id).strip()
+    else:
+        verify_args["allProjects"] = True
+    if title:
+        verify_args["titleContains"] = str(title).strip()[:60]
     if for_pin:
         tid = threads[0] if threads else ""
         actions = [
@@ -3358,11 +3420,15 @@ def _native_organizer_required(thread_ids: Any, *, for_pin: bool) -> Dict[str, A
             {"action": "pin", "threadId": tid},
             {"action": "mark_unread", "threadId": tid},
         ]
-        verify = {"tool": "t3_thread_list", "expect": {"pinned": True},
-                  "note": "read back pinned=true before treating the gate as surfaced"}
+        verify = {"tool": "t3_thread_list",
+                  "arguments": verify_args,
+                  "expect": {"threadId": tid, "pinned": True},
+                  "note": "read back pinned=true using the bounded filtered arguments before treating the gate as surfaced"}
     else:
         actions = [{"action": "unpin", "threadId": tid} for tid in threads]
-        verify = {"tool": "t3_thread_list", "expect": {"pinned": False},
+        verify = {"tool": "t3_thread_list",
+                  "arguments": verify_args,
+                  "expect": {"threadId": threads[0] if len(threads) == 1 else "", "pinned": False},
                   "thread_ids": list(threads),
                   "note": "read back pinned=false for every listed thread before treating it as unpinned"}
     out: Dict[str, Any] = {
@@ -3380,6 +3446,76 @@ def _native_organizer_required(thread_ids: Any, *, for_pin: bool) -> Dict[str, A
     if not for_pin:
         out["thread_ids"] = list(threads)
     return out
+
+
+def reconcile_native_surface(receipt_id: str, *, thread_id: str, pinned: bool,
+                             verified_by: str,
+                             store: Optional[ReceiptStore] = None) -> Dict[str, Any]:
+    """Reconcile a receipt's `t3_surface` after verified native readback (#5016).
+
+    Refuses unverified, non-boolean, missing-verifier, or wrong-thread claims, and
+    enforces `last_open_guard` before clearing a terminal unpin-pending marker.
+    """
+    rid = str(receipt_id or "").strip()
+    tid = str(thread_id or "").strip()
+    verifier = str(verified_by or "").strip()
+    if not rid or not tid or not isinstance(pinned, bool) or not verifier:
+        return {"ok": False, "updated": False, "reason": "invalid-arguments"}
+    st = store or ReceiptStore()
+    lk = st.lookup(rid)
+    rec = lk.get("receipt") if isinstance(lk.get("receipt"), dict) else None
+    if not rec:
+        return {"ok": False, "updated": False, "reason": "not-found"}
+    surf = rec.get("t3_surface") if isinstance(rec.get("t3_surface"), dict) else {}
+    allowed_tids = {
+        str(rec.get("t3_thread_id") or "").strip(),
+        str(rec.get("origin_thread_id") or "").strip(),
+        str(surf.get("thread_id") or "").strip(),
+    } - {""}
+    if tid not in allowed_tids:
+        return {"ok": False, "updated": False, "reason": "thread-mismatch"}
+    cur_state = str(rec.get("state") or "OPEN").upper()
+    if pinned is True:
+        if cur_state != "OPEN":
+            return {"ok": False, "updated": False, "reason": "not-open"}
+
+        def _apply_pin(fresh: Dict[str, Any]) -> bool:
+            fs = fresh.get("t3_surface") if isinstance(fresh.get("t3_surface"), dict) else {}
+            fs.update({
+                "applicable": True, "action": "pin", "status": "verified",
+                "thread_id": tid, "ok": True, "pinned": True, "native": True,
+                "error": None, "reason": "verified-native-pin", "verified_by": verifier,
+            })
+            fs.pop("native_action_required", None)
+            fresh["t3_surface"] = fs
+            return True
+
+        ok = _save_receipt_if_unchanged(st, rid, ("OPEN",), _apply_pin)
+        return {"ok": ok, "updated": ok, "receipt_id": rid, "thread_id": tid, "pinned": True}
+
+    if cur_state not in TERMINAL_STATES:
+        return {"ok": False, "updated": False, "reason": "not-terminal"}
+    guard = st.last_open_guard(rec, thread_id=tid)
+    if not guard.get("allowed"):
+        return {"ok": False, "updated": False, "reason": guard.get("reason") or "guard-abstained",
+                "guard": guard}
+
+    def _apply_unpin(fresh: Dict[str, Any]) -> bool:
+        fs = fresh.get("t3_surface") if isinstance(fresh.get("t3_surface"), dict) else {}
+        fs.update({
+            "applicable": True, "action": "unpin", "status": "verified",
+            "thread_id": tid, "ok": True, "pinned": False, "native": True,
+            "error": None, "reason": "confirmed-unpinned", "verified_by": verifier,
+        })
+        fs.pop("native_action_required", None)
+        fs.pop("guard_reason", None)
+        fresh["t3_surface"] = fs
+        fresh["t3_unpin_pending"] = False
+        fresh.pop("t3_unpin_pending_threads", None)
+        return True
+
+    ok = _save_receipt_if_unchanged(st, rid, TERMINAL_STATES, _apply_unpin)
+    return {"ok": ok, "updated": ok, "receipt_id": rid, "thread_id": tid, "pinned": False}
 
 
 def _save_receipt_if_unchanged(store: ReceiptStore, receipt_id: str,
@@ -3440,13 +3576,21 @@ def _surface_submit_brief_t3(receipt: Dict[str, Any], *, client: Any) -> Dict[st
                                "unsnoozed": False, "pinned": False, "marked_unread": False,
                                "error": None}
     if not _t3_write_available(client):
+        proj_id, title_hint = ("", "")
+        if hasattr(client, "probe_thread_metadata"):
+            try:
+                proj_id, title_hint = client.probe_thread_metadata(thread_id)
+            except Exception:  # noqa: BLE001
+                proj_id, title_hint = ("", "")
+        surface["status"] = "native_action_required"
         surface["error"] = (
             "T3_NATIVE_ORGANIZER_REQUIRED: this process has no local T3 MCP write connection "
             "(T3_MCP_URL / T3_MCP_BEARER_TOKEN missing) — brief IS saved (refused=false); "
             "execute the native t3_thread_organize actions and confirm pinned=true via "
-            "t3_thread_list before posting/waiting; do not re-submit")
+            "bounded targeted t3_thread_list before posting/waiting; do not re-submit")
         surface["reason"] = "no-local-t3-write-connection"
-        surface["native_action_required"] = _native_organizer_required(thread_id, for_pin=True)
+        surface["native_action_required"] = _native_organizer_required(
+            thread_id, for_pin=True, project_id=proj_id, title=title_hint)
         return surface
     try:
         client.organize("unsnooze", thread_id)
@@ -3486,8 +3630,14 @@ def _surface_submit_brief_t3(receipt: Dict[str, Any], *, client: Any) -> Dict[st
 
 def audit_open_human_gates(*, store: Optional[ReceiptStore] = None,
                            t3_client: Optional[Any] = None,
-                           budget_s: Optional[float] = None) -> Dict[str, Any]:
-    """Check every posted OPEN human-gate brief tied to local T3 is actually pinned."""
+                           budget_s: Optional[float] = None,
+                           receipt_id: str = "",
+                           thread_id: str = "") -> Dict[str, Any]:
+    """Check posted OPEN human-gate briefs tied to local T3 are pinned.
+
+    Passing `receipt_id` performs a single targeted `store.lookup(receipt_id)` instead of a
+    full store scan (#5016). `thread_id` narrows the checked receipts to one thread.
+    """
     client = t3_client if t3_client is not None else T3ThreadClient()
     ctx = client.context() if hasattr(client, "context") else {}
     env_thread = str((ctx or {}).get("thread_id") or "")
@@ -3507,7 +3657,30 @@ def audit_open_human_gates(*, store: Optional[ReceiptStore] = None,
             receipt_store.flush_retry_queue()
         except Exception:  # noqa: BLE001
             pass
-    receipts, store_errors = receipt_store.scan()
+    target_rid = str(receipt_id or "").strip()
+    target_tid = str(thread_id or "").strip()
+    if target_rid:
+        lk = receipt_store.lookup(target_rid)
+        rec_one = lk.get("receipt") if isinstance(lk.get("receipt"), dict) else None
+        if rec_one is None:
+            violations.append({
+                "receipt_id": target_rid, "thread_id": target_tid or None,
+                "lane_id": "", "issue_ref": "",
+                "reason": "unconfirmed",
+                "error": lk.get("error") or ("receipt %s not found" % target_rid),
+            })
+            return {"ok": False, "checked": 1, "pinned": 0, "violations": violations}
+        receipts, store_errors = [rec_one], []
+    else:
+        receipts, store_errors = receipt_store.scan()
+    if target_tid:
+        receipts = [
+            r for r in receipts
+            if str(r.get("t3_thread_id") or "").strip() == target_tid
+            or str(r.get("origin_thread_id") or "").strip() == target_tid
+            or str((r.get("t3_surface") or {}).get("thread_id") or "").strip() == target_tid
+            or target_tid in (r.get("t3_unpin_pending_threads") or [])
+        ]
     for err in store_errors:
         violations.append({"receipt_id": err.get("file") or "-", "thread_id": None,
                            "lane_id": "", "issue_ref": "", "reason": "unconfirmed",
@@ -3610,12 +3783,18 @@ def audit_open_human_gates(*, store: Optional[ReceiptStore] = None,
                 fresh["t3_unpin_pending"] = True
                 fresh["t3_unpin_pending_threads"] = failed + deferred
                 if not write_ok and failed:
+                    proj_id, title_hint = ("", "")
+                    if len(failed) == 1 and hasattr(client, "probe_thread_metadata"):
+                        try:
+                            proj_id, title_hint = client.probe_thread_metadata(failed[0])
+                        except Exception:  # noqa: BLE001
+                            proj_id, title_hint = ("", "")
                     surf_f = fresh.get("t3_surface")
                     if not isinstance(surf_f, dict):
                         surf_f = {"applicable": True, "action": "unpin",
                                   "thread_id": failed[0], "remaining_open_gates": []}
                     surf_f["native_action_required"] = _native_organizer_required(
-                        failed, for_pin=False)
+                        failed, for_pin=False, project_id=proj_id, title=title_hint)
                     fresh["t3_surface"] = surf_f
                 return True
             try:
@@ -3631,10 +3810,12 @@ def audit_open_human_gates(*, store: Optional[ReceiptStore] = None,
                 surf_f = fresh.get("t3_surface")
                 if isinstance(surf_f, dict):
                     surf_f.update({"action": "unpin", "ok": True,
-                                   "pinned": False, "error": None})
+                                   "pinned": False, "error": None,
+                                   "reason": "confirmed-unpinned"})
                     if resolved_without_write:
                         surf_f["native"] = True
                     surf_f.pop("native_action_required", None)
+                    surf_f.pop("guard_reason", None)
                 return True
             try:
                 _save_receipt_if_unchanged(
@@ -5042,13 +5223,34 @@ _PENDING_ASK = re.compile(
     r"|\b(?:pick|choose)\s+option\b"
     r"|\bchoose\s+between\b"
     r"|\bgo\s+with\s+option\b"
-    r"|\bdecide\s+whether\b",
+    r"|\bdecide\s+whether\b"
+    r"|\b(?:is|are|remains?|stays?|still)\s+(?:pending|awaiting|waiting\s+(?:on|for)|open\s+(?:for|to)|blocked\s+on)\s+"
+    r"(?:(?:your|the\s+owner['’]?s?|human)\s+)?(?:decision|approval|call|input|choice|sign[- ]?off|answer|go[- ]?ahead)\b"
+    r"|\bpending\s+(?:your|owner|human)\s+(?:decision|approval|call|input|choice|sign[- ]?off|answer|go[- ]?ahead)\b",
+    re.I,
+)
+_NEGATED_PENDING_RE = re.compile(
+    r"\b(?:no\s+longer|not|never|isn['’]?t|aren['’]?t|wasn['’]?t|weren['’]?t)\s+"
+    r"(?:still\s+)?(?:pending|awaiting|waiting|open|blocked)\b"
+    r"|\b(?:nothing|none|zero)\s+(?:is|are|remains?|stays?)\s+"
+    r"(?:still\s+)?(?:pending|awaiting|waiting|open|blocked)\b"
+    r"|\bno\s+(?:(?:more|further|other|open|remaining|additional|new)\s+)?"
+    r"(?:decision|decisions|approval|approvals|choice|choices|question|questions|item|items|gate|gates|action|actions|input|sign[- ]?off|work|thing|things)\s+"
+    r"(?:is|are|remains?|stays?)\s+(?:still\s+)?(?:pending|awaiting|waiting|open|blocked)\b"
+    r"|\b(?:is|are|remains?|stays?)\s+not\s+(?:still\s+)?(?:pending|awaiting|waiting|open|blocked)\b",
+    re.I,
+)
+_CLOSED_DECISION_SENT_RE = re.compile(
+    r"\b(?:answered|resolved|concluded|settled|withdrawn|superseded|closed|already\s+decided)\b",
     re.I,
 )
 _STATUS_PROGRESS_LEAD = re.compile(
     r"\b\d+\s+(?:passed|passing|green|failed|skipped|tests?)\b"
     r"|\ball\s+green\b"
-    r"|\bdeploy(?:ed|ment)?\s+(?:succeeded|finished|is\s+live|complete)\b",
+    r"|\bdeploy(?:ed|ment)?\s+(?:succeeded|finished|is\s+live|complete)\b"
+    r"|\b(?:review|audit|check|checks|pass|verification|migration|build|test|tests|run)\s+"
+    r"(?:finished|complete|completed|done|passed)\b"
+    r"|\bno\s+(?:runtime|code|file|repo|state|config)\s+changes?\s+(?:made|needed|applied)\b",
     re.I,
 )
 _ROUTINE_DISPATCH_ASK = re.compile(
@@ -5119,10 +5321,142 @@ def _ux_prototype_action() -> Dict[str, Any]:
     }
 
 
+def _has_active_pending_ask(text: str) -> bool:
+    """True when at least one non-negated, non-closed clause asks/depends on owner decision."""
+    for clause in _split_clauses(prose_only(text or "")):
+        if not clause:
+            continue
+        if _NEGATED_PENDING_RE.search(clause):
+            continue
+        if _CLOSED_DECISION_SENT_RE.search(clause) and not re.search(
+            r"\b(?:remains?|stays?|still)\s+(?:pending|awaiting|waiting|open|blocked)\b",
+            clause, re.I,
+        ):
+            continue
+        if _PENDING_ASK.search(clause):
+            return True
+    return False
+
+
 def is_pending_decision_reminder(text: str) -> bool:
     """True when `text` looks like an outbound reminder/re-ask about an open decision."""
     t = prose_only(text or "")
-    return bool(_PENDING_ASK.search(t) or _ROUTINE_DISPATCH_ASK.search(t))
+    return bool(_has_active_pending_ask(t) or _ROUTINE_DISPATCH_ASK.search(t))
+
+
+_SELF_ANSWER_LEAD_RE = re.compile(
+    r"^(?:because\b|yes\b|no\b|short\s+answer\b|answer\s*:|verified\s*:|"
+    r"confirmed\s*:|result\s*:|here(?:'s|\s+is)\b|"
+    r"it\s+(?:is|was|does|did|won['’]?t|will|can|cannot)\b|"
+    r"there\s+(?:is|are|was|were)\b|nothing\b|none\b|"
+    r"(?:one|two|three|four|five|\d+)\s+\w+)",
+    re.I,
+)
+_EXPLANATORY_Q_RE = re.compile(r"^\s*(?:why|what|how|where|when)\b", re.I)
+_CLARIFICATION_Q_RE = re.compile(
+    r"\b(?:did\s+you\s+(?:mean|see|run|open|get)|was\s+(?:that|it|this)|"
+    r"were\s+you|have\s+you\s+seen|does\s+(?:that|this)\s+(?:match|look|work|open)|"
+    r"could\s+you\s+(?:share|paste|send|show|point))\b",
+    re.I,
+)
+_DECISION_OWNER_MODAL_RE = re.compile(
+    r"\b(?:should\s+(?:i|we)|shall\s+(?:i|we)|would\s+you\s+(?:like|prefer|rather|want)|"
+    r"do\s+you\s+(?:want|prefer|approve)|would\s+you\s+approve|"
+    r"can\s+(?:i|we)\s+(?:keep|retain|delete|drop|remove|change|switch|ship|launch|"
+    r"enable|disable|default|migrate|deprecate|expose|publish|rename|bill|charge))\b",
+    re.I,
+)
+_PURE_INFO_ASK_RE = re.compile(
+    r"\b(?:paste|share|send|show|tell\s+me)\b",
+    re.I,
+)
+_CHOICE_INTERROGATIVE_RE = re.compile(
+    r"\b(?:which|what)\s+(?:[a-z0-9_-]+\s+){0,3}"
+    r"(?:should\s+(?:i|we)|do\s+you\s+(?:want|prefer)|would\s+you\s+(?:prefer|like|pick|choose)|"
+    r"option|approach|policy|behavior|behaviour|default|strategy|direction|path|variant|"
+    r"design|tier|plan|cadence|retention|schedule|threshold|limit|name|label|copy)\b",
+    re.I,
+)
+_ALT_OR_RE = re.compile(r"\b\w+\b.+\bor\b.+\b\w+\b", re.I)
+_ALT_POLICY_CUE_RE = re.compile(
+    r"\b(?:prefer|keep|retain|drop|delete|switch|change|use|ship|launch|enable|disable|"
+    r"default|allow|block|enforce|warn|require|support|expose|rename|approve|choose|pick|"
+    r"decide|go\s+with|stay\s+with|move\s+to|leave|auto|manual|indefinitely|always|never|"
+    r"both|either)\b",
+    re.I,
+)
+
+
+def _strip_reported_prose(text: str) -> str:
+    body = prose_only(text or "")
+    body = re.sub(r"```.*?```", "\n\n", body, flags=re.S)
+    body = re.sub(r"`[^`\n]*`", " ", body)
+    body = re.sub(r"(?m)^\s*>.*$", "", body)
+    return body.strip()
+
+
+def _has_real_question_mark(sentence: str) -> bool:
+    for m in re.finditer(r"\?", sentence):
+        i = m.start()
+        start = i
+        while start > 0 and not sentence[start - 1].isspace():
+            start -= 1
+        end = i + 1
+        while end < len(sentence) and not sentence[end].isspace():
+            end += 1
+        word = sentence[start:end]
+        if "://" in word or word.endswith("/") or re.search(r"\?[A-Za-z_]+=", word):
+            continue
+        if re.search(r"[A-Za-z0-9]\?/", word):
+            continue
+        return True
+    return False
+
+
+def is_unsubmitted_standalone_decision_ask(text: str) -> bool:
+    """True when readable text poses a standalone owner decision without submission (#5016/#5038)."""
+    body = _strip_reported_prose(text)
+    if not body or is_trivial_ask(body):
+        return False
+    sents = _sentences(body)
+    for idx, sent in enumerate(sents):
+        if not _has_real_question_mark(sent):
+            continue
+        clauses = [c for c in _split_clauses(sent) if c]
+        active_clauses = [
+            c for c in clauses
+            if not _NEGATED_PENDING_RE.search(c)
+            and not (
+                _CLOSED_DECISION_SENT_RE.search(c)
+                and not re.search(
+                    r"\b(?:remains?|stays?|still)\s+(?:pending|awaiting|waiting|open|blocked)\b",
+                    c, re.I,
+                )
+            )
+        ]
+        if not active_clauses:
+            continue
+        active_sent = " ".join(active_clauses)
+        # Disarm self-answered or rhetorical Q+A pairs.
+        if idx + 1 < len(sents) and _SELF_ANSWER_LEAD_RE.search(sents[idx + 1].strip()):
+            continue
+        arm_a = bool(_DECISION_OWNER_MODAL_RE.search(active_sent)) and not (
+            bool(_PURE_INFO_ASK_RE.search(active_sent)) and not bool(_ALT_OR_RE.search(active_sent))
+        )
+        arm_b = bool(_CHOICE_INTERROGATIVE_RE.search(active_sent))
+        # Disarm pure explanatory/rhetorical why/what/how/where/when lacking an owner decision cue.
+        if _EXPLANATORY_Q_RE.search(active_sent) and not (arm_a or arm_b):
+            continue
+        # Disarm pure factual clarification / check-in questions without owner policy modals.
+        if _CLARIFICATION_Q_RE.search(active_sent) and not (
+            re.search(r"\b(?:should\s+(?:i|we)|do\s+you\s+(?:want|prefer|approve)|"
+                      r"would\s+you\s+(?:prefer|rather|approve))\b", active_sent, re.I)
+        ):
+            continue
+        arm_c = bool(_ALT_OR_RE.search(active_sent) and _ALT_POLICY_CUE_RE.search(active_sent))
+        if arm_a or arm_b or arm_c:
+            return True
+    return False
 
 
 def _option_label_and_consequence(opt: Any, index: int) -> Tuple[str, str]:
@@ -5297,9 +5631,10 @@ def lint_reminder(text: str, brief: Optional[Dict[str, Any]] = None, *,
             "fix": "Assign routine bugs, filing, and cleanup to the owning lane with deduplication; "
                    "keep engineering test/review strategy with engineering.",
         })
-    has_ask = bool(_PENDING_ASK.search(t) or "?" in t or _ROUTINE_DISPATCH_ASK.search(t)
+    has_pending = _has_active_pending_ask(t)
+    has_ask = bool(has_pending or "?" in t or _ROUTINE_DISPATCH_ASK.search(t)
                    or _REPLY_PROMPT_RE.search(t))
-    if has_ask and _PENDING_ASK.search(t) and _STATUS_PROGRESS_LEAD.search(t):
+    if has_ask and has_pending and _STATUS_PROGRESS_LEAD.search(t):
         failures.append({
             "code": "mixed_status_and_decision", "field": "reminder",
             "message": "status progress (e.g. test counts or deploy status) is mixed with a pending owner ask",
@@ -5324,7 +5659,7 @@ def lint_reminder(text: str, brief: Optional[Dict[str, Any]] = None, *,
                 "fix": "Reuse reminder_text(brief) — carry the decision, named options with "
                        "consequences, recommendation AND reason, and exact replies.",
             })
-        elif not brief_rec and not has_rec_reason and _PENDING_ASK.search(t):
+        elif not brief_rec and not has_rec_reason and has_pending:
             failures.append({
                 "code": "pending_ask_without_recommendation", "field": "reminder",
                 "message": "a pending-decision ask lacks a recommendation with rationale",
@@ -5584,6 +5919,73 @@ def remind(*, receipt_id: str = "", issue_ref: str = "", lane_id: str = "",
     return {"found": found_val, "refused": False, "reminder": suggested,
             "receipt_id": rid, "state": rec.get("state", "OPEN"),
             **lookup_extra, **extra}
+
+
+def _option_labels_for_contract(brief: Optional[Dict[str, Any]]) -> List[str]:
+    opts = (brief or {}).get("options") if isinstance(brief, dict) else None
+    if not isinstance(opts, list):
+        return []
+    labels: List[str] = []
+    for i, opt in enumerate(opts, 1):
+        lbl, _cons = _option_label_and_consequence(opt, i)
+        if lbl:
+            labels.append(lbl)
+    return labels
+
+
+def _attach_submit_brief_contract(payload: Dict[str, Any], *, brief: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """Attach the single unambiguous response contract on submit_brief payloads (#5016)."""
+    if payload.get("refused"):
+        payload["outcome"] = "refused"
+        payload["persisted"] = False
+        payload["surface_complete"] = False
+        payload["do_not_resubmit"] = False
+        return payload
+    surf = payload.get("t3_surface") if isinstance(payload.get("t3_surface"), dict) else {}
+    payload["persisted"] = bool(payload.get("receipt_id"))
+    payload["do_not_resubmit"] = bool(payload["persisted"])
+    payload["visible_reply_contract"] = {
+        "use_verbatim_from": "reminder_text",
+        "preserve_option_labels": _option_labels_for_contract(brief),
+        "do_not_relabel_choices": True,
+    }
+    if (surf.get("reason") == "no-local-t3-write-connection"
+            and surf.get("native_action_required")):
+        surf["status"] = "native_action_required"
+        payload["outcome"] = "persisted_pending_native_surface"
+        payload["surface_complete"] = False
+        payload["next_action"] = "execute_native_t3_organize_and_verify"
+        payload["native_action_required"] = surf["native_action_required"]
+    elif surf.get("ok") is True or surf.get("applicable") is False:
+        payload["outcome"] = "persisted_and_surfaced"
+        payload["surface_complete"] = True
+    else:
+        payload["outcome"] = "persisted_surface_failed"
+        payload["surface_complete"] = False
+    return payload
+
+
+def _attach_status_contract(payload: Dict[str, Any], *, updated: bool) -> Dict[str, Any]:
+    """Attach the single unambiguous response contract on status transition payloads (#5016)."""
+    if payload.get("refused") or not updated:
+        return payload
+    surf = payload.get("t3_surface") if isinstance(payload.get("t3_surface"), dict) else {}
+    payload["persisted"] = True
+    payload["do_not_resubmit"] = True
+    if (surf.get("reason") == "no-local-t3-write-connection"
+            and surf.get("native_action_required")):
+        surf["status"] = "native_action_required"
+        payload["outcome"] = "transitioned_pending_native_unpin"
+        payload["surface_complete"] = False
+        payload["next_action"] = "execute_native_t3_unpin_and_verify"
+        payload["native_action_required"] = surf["native_action_required"]
+    elif surf.get("ok") is True or surf.get("applicable") is False:
+        payload["outcome"] = "transitioned_and_surfaced"
+        payload["surface_complete"] = True
+    else:
+        payload["outcome"] = "transitioned_surface_failed"
+        payload["surface_complete"] = False
+    return payload
 
 
 def submit_brief(brief: Optional[Dict[str, Any]] = None, *,
@@ -5932,9 +6334,13 @@ def submit_brief(brief: Optional[Dict[str, Any]] = None, *,
     for k in ("persist_status", "persisted_remotely"):
         if k in receipt:
             payload[k] = receipt[k]
+    if persist and store.remote and isinstance(saved_second, dict) and saved_second.get("persist_status") == "local_only":
+        payload["persist_error"] = (
+            saved_second.get("error") or "canonical remote persistence failed (queued locally)"
+        )
     if t3_surface.get("error"):
         payload["error"] = t3_surface["error"]
-    return payload
+    return _attach_submit_brief_contract(payload, brief=brief)
 
 
 # ═══════════════════════════════════════════════════════════════════════════════════════════════
@@ -6293,13 +6699,22 @@ def status(*, receipt_id: str = "", issue_ref: str = "", lane_id: str = "",
                                 surface["native"] = True
                             else:
                                 failed_threads = still_needed
+                                proj_id, title_hint = ("", "")
+                                if hasattr(client, "probe_thread_metadata") and len(still_needed) == 1:
+                                    try:
+                                        proj_id, title_hint = client.probe_thread_metadata(still_needed[0])
+                                    except Exception:  # noqa: BLE001
+                                        proj_id, title_hint = ("", "")
+                                surface["reason"] = "no-local-t3-write-connection"
+                                surface["status"] = "native_action_required"
                                 errors.append(
                                     "T3_NATIVE_ORGANIZER_REQUIRED: no local T3 MCP write connection "
                                     "(T3_MCP_URL / T3_MCP_BEARER_TOKEN missing) — unpin every listed "
                                     "thread with the built-in t3_thread_organize tool and verify "
-                                    "pinned=false via t3_thread_list")
+                                    "pinned=false via bounded targeted t3_thread_list")
                                 surface["native_action_required"] = _native_organizer_required(
-                                    still_needed, for_pin=False)
+                                    still_needed, for_pin=False,
+                                    project_id=proj_id, title=title_hint)
                         else:
                             for tid in threads_to_unpin:
                                 try:
@@ -6346,7 +6761,7 @@ def status(*, receipt_id: str = "", issue_ref: str = "", lane_id: str = "",
         payload["t3_surface"] = t3_surface
         if t3_surface.get("error"):
             payload["error"] = t3_surface["error"]
-    return payload
+    return _attach_status_contract(payload, updated=updated)
 
 
 def list_open_receipts(*, issue_ref: str = "", pr: str = "", repo: str = "",
@@ -6465,8 +6880,40 @@ def _cli_main(argv: Optional[List[str]] = None) -> int:
         res = ReceiptStore().compact_terminal(older_than_days=older)
         print(json.dumps(res, sort_keys=True))
         return 0 if res.get("ok") else 1
+    if args and args[0] == "audit-open-gates":
+        rid = ""
+        tid = ""
+        budget: Optional[float] = None
+        i = 1
+        while i < len(args):
+            tok = args[i]
+            if tok == "--receipt-id" and i + 1 < len(args):
+                rid = args[i + 1]
+                i += 2
+            elif tok.startswith("--receipt-id="):
+                rid = tok.split("=", 1)[1]
+                i += 1
+            elif tok == "--thread-id" and i + 1 < len(args):
+                tid = args[i + 1]
+                i += 2
+            elif tok.startswith("--thread-id="):
+                tid = tok.split("=", 1)[1]
+                i += 1
+            elif tok == "--budget-s" and i + 1 < len(args):
+                budget = float(args[i + 1])
+                i += 2
+            elif tok.startswith("--budget-s="):
+                budget = float(tok.split("=", 1)[1])
+                i += 1
+            else:
+                sys.stderr.write("unknown argument: %s\n" % tok)
+                return 2
+        res = audit_open_human_gates(receipt_id=rid, thread_id=tid, budget_s=budget)
+        print(json.dumps(res, sort_keys=True))
+        return 0 if res.get("ok") else 1
     if not args or args[0] != "list-open":
         sys.stderr.write("usage: question_triage.py list-open [--issue-ref REF | --pr PR] [--repo REPO]"
+                         " | audit-open-gates [--receipt-id RID] [--thread-id TID] [--budget-s N]"
                          " | migrate-local | flush-retries | compact [--older-than-days N]\n")
         return 2
     issue_ref = ""
@@ -6526,4 +6973,5 @@ __all__ = [
     "route_answers", "triage", "lint_brief", "format_brief", "reminder_text", "lint_reminder", "remind",
     "submit_brief", "status", "list_open_receipts", "list_open",
     "T3SurfaceError", "T3ThreadClient", "audit_open_human_gates", "open_human_gate_receipts",
+    "reconcile_native_surface",
 ]

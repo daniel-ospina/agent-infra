@@ -3635,15 +3635,38 @@ def test_S24_owner_question_requests_native_organizer_without_write_connection(
         "prototype_shown": True,
     }
     is_err, payload = call(mod, "owner_question", good)
-    assert is_err is True, payload
+    assert is_err is False, payload
     assert payload["refused"] is False
+    assert payload["persisted"] is True
+    assert payload["surface_complete"] is False
+    assert payload["do_not_resubmit"] is True
+    assert payload["outcome"] == "persisted_pending_native_surface"
+    assert payload["next_action"] == "execute_native_t3_organize_and_verify"
+    assert payload["visible_reply_contract"]["do_not_relabel_choices"] is True
+    assert payload["visible_reply_contract"]["preserve_option_labels"] == ["A", "B"]
     assert payload["receipt_id"] and payload["brief"]
     assert payload["t3_surface"]["ok"] is False
+    assert payload["t3_surface"]["pinned"] is False
+    assert payload["t3_surface"]["status"] == "native_action_required"
     assert payload["error"].startswith("T3_NATIVE_ORGANIZER_REQUIRED:")
     native = payload["t3_surface"]["native_action_required"]
+    assert payload["native_action_required"] == native
     assert native["tool"] == "t3_thread_organize"
     assert [a["action"] for a in native["actions"]] == ["unsnooze", "pin", "mark_unread"]
     assert native["verify"]["expect"]["pinned"] is True
+    assert native["verify"]["arguments"]["limit"] == 10
+
+    # Native-only unpin handoff also returns isError=False with explicit contract.
+    is_err_u, unpin = call(mod, "owner_question", {
+        "action": "status", "receipt_id": payload["receipt_id"], "state": "ANSWERED",
+    })
+    assert is_err_u is False, unpin
+    assert unpin["outcome"] == "transitioned_pending_native_unpin"
+    assert unpin["persisted"] is True and unpin["surface_complete"] is False
+    assert unpin["do_not_resubmit"] is True
+    assert unpin["next_action"] == "execute_native_t3_unpin_and_verify"
+    assert unpin["t3_surface"]["reason"] == "no-local-t3-write-connection"
+    assert unpin["error"].startswith("T3_NATIVE_ORGANIZER_REQUIRED:")
 
 
 def test_S25_owner_question_remind_and_prototype_gate(env, monkeypatch, tmp_path):
