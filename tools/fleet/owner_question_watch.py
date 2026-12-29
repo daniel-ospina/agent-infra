@@ -1230,6 +1230,22 @@ class OwnerQuestionWatcher:
             if terminal:
                 terminal_by_rid[_rid] = cleared_state or "TERMINAL"
 
+        # A crash after sending must not turn a repost into evidence of a first
+        # post. Reserve new receipts together before any transport side effects.
+        inbox = self._inbox_thread()
+        cursor = state.get("inbox_cursor")
+        before_send = (cursor.get("item_count") if inbox and isinstance(cursor, dict)
+                       and cursor.get("thread_id") == inbox else None)
+        fresh = (active_foreign.keys() - entries.keys()) if inbox else set()
+        if fresh:
+            reserved = {rid: {"receipt_id": rid, "managed_by": MANAGED_BY, "scope": "foreign",
+                              "status": "surface_error", "surface_count": 0} for rid in fresh}
+            try:
+                save_state(self.state_file, {**state, "entries": {**entries, **reserved}})
+            except OSError as exc:
+                return {"ok": False, "abstained": True, "reason": "state-write-failed",
+                        "detail": str(exc), "surfaced": [], "deduped": [], "cleared": [], "unpins": []}
+
         # 1) Surface each new foreign OPEN receipt exactly once (keyed by receipt_id in state).
         for rid in sorted(active_foreign):
             rec = active_foreign[rid]
@@ -1278,6 +1294,8 @@ class OwnerQuestionWatcher:
                 "scope": "foreign",
                 "status": "active",
                 "submitted": True,
+                "first_post_after": (before_send if rid in fresh and nres.get("ok")
+                                     and nres.get("mac_thread_id") == inbox else None),
                 "corrected": isinstance(existing, dict) and existing.get("status") == "awaiting_submission",
                 "origin_host": str(rec.get("origin_host") or ""),
                 "t3_thread_id": _origin_thread_id(rec),
@@ -1624,6 +1642,29 @@ class OwnerQuestionWatcher:
 
         cursor = state.get("inbox_cursor")
         initial = not isinstance(cursor, dict) or cursor.get("thread_id") != mac_tid
+
+        def failure(reason):
+            return {"ok": False, "checked": 0, "routed": [], "error": reason}
+
+        def valid_digest(value):
+            return isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value) is not None
+
+        for entry in state["entries"].values():
+            if not isinstance(entry, dict):
+                continue
+            if entry.get("pending_inbox_clear") and "inbox_clear_remaining" in entry:
+                left = entry["inbox_clear_remaining"]
+                if type(left) is not int or not 0 < left <= PROCESSED_CURSOR_CAP:
+                    return failure("invalid inbox withdrawal checkpoint")
+            digest = entry.get("message_digest")
+            if ((digest is not None and not isinstance(digest, str))
+                    or (entry.get("status") == "active" and entry.get("submitted") and not valid_digest(digest))):
+                return failure("invalid inbox post digest")
+        if not initial:
+            posts = cursor.get("visible_posts", [])
+            if not isinstance(posts, list) or not all(map(valid_digest, posts)):
+                return failure("invalid inbox visibility checkpoint")
+
         # A correction blocks even target selection until its post is seen.
         # Recover its ordering before the matcher can classify a reply as early.
         corrections = {e["message_digest"] for e in state["entries"].values()
@@ -1642,9 +1683,6 @@ class OwnerQuestionWatcher:
             limit = PROCESSED_CURSOR_CAP
         else:
             limit = INBOX_STEADY_LIMIT
-
-        def failure(reason):
-            return {"ok": False, "checked": 0, "routed": [], "error": reason}
 
         t3_bin = getattr(self.notifier, "t3_bin", None)
         if not t3_bin:
@@ -1742,6 +1780,8 @@ class OwnerQuestionWatcher:
         legacy = "through" not in cursor
         truncated = len(messages) >= limit
         if legacy:
+            if "minimum_position" in cursor or "retry_offsets" in cursor:
+                return gap()
             # Every legacy key must map to one record, regardless of role.
             # Widening can renumber occurrences and the last success can
             # be an older retry, not the transcript boundary.
@@ -1765,23 +1805,34 @@ class OwnerQuestionWatcher:
         else:
             overlap = cursor.get("overlap")
             position = cursor.get("position")
-            if (not isinstance(overlap, list) or not isinstance(cursor.get("visible_posts"), list)
-                    or not cursor.get("unique") or counts[cursor["through"]] > 1):
+            minimum = cursor.get("minimum_position")
+            remaining = cursor.get("remaining")
+            through = cursor["through"]
+            previous = cursor.get("item_count")
+            if (type(minimum) is not int or type(remaining) is not int
+                    or minimum < 0 or remaining < 0 or minimum + remaining > PROCESSED_CURSOR_CAP
+                    or "position" not in cursor or "item_count" not in cursor
+                    or (previous is not None and (type(previous) is not int or previous < minimum + remaining))
+                    or (position is not None and (type(position) is not int or position != minimum))
+                    or not isinstance(overlap, list) or len(overlap) != min(3, minimum)
+                    or not all(isinstance(m, str) for m in overlap)
+                    or (minimum > 0 and not isinstance(through, str))
+                    or (minimum == 0 and through is not None)
+                    or "visible_posts" not in cursor or cursor.get("unique") is not True
+                    or counts[through] > 1):
                 return gap()
 
             # The CLI clips the left side. A prior absolute position can
             # only move left, and only in a truncated response.
-            lower = 0 if truncated else cursor["minimum_position"]
+            lower = 0 if truncated else minimum
             upper = len(messages)
             if position is not None:
                 upper = min(upper, position)
 
             # Timeline growth includes non-messages. Only compare placements
             # that could leave the observed number of records outstanding.
-            previous = cursor.get("item_count")
-            remaining = cursor.get("remaining")
             possible = None
-            if item_count is not None and type(previous) is int and type(remaining) is int:
+            if item_count is not None and previous is not None:
                 if item_count < previous:
                     return gap()
                 possible = item_count - previous + remaining
@@ -1811,14 +1862,23 @@ class OwnerQuestionWatcher:
         # independent of any same-text assistant echo in this CLI slice.
         retries = {}
         offsets = cursor.get("retry_offsets", {})
+        if (not legacy and "last_checked_at" in cursor
+                and not {"retry_routes", "retry_offsets"} <= cursor.keys()):
+            return gap()
+        if not legacy and (not isinstance(offsets, dict) or offsets.keys() != prior_routes.keys()):
+            return gap()
         for key, route in prior_routes.items():
+            if (not isinstance(route, dict) or not route
+                    or any(not rid or not valid_digest(digest)
+                           for rid, digest in route.items())):
+                return gap()
             lookup = keys if legacy else anchors
             if lookup.count(key) != 1:
                 return gap()
             i = lookup.index(key)
             # A migrated retry may precede several successful records. A
             # later copy must never replace it when the left edge rolls.
-            if not legacy and (not isinstance(offsets, dict) or offsets.get(key) != i - start):
+            if not legacy and (type(offsets[key]) is not int or offsets[key] != i - start):
                 return gap()
             if counts[anchors[i]] != 1 or messages[i]["role"] != "user":
                 return gap()
@@ -1843,8 +1903,23 @@ class OwnerQuestionWatcher:
         # A streaming post can finish behind a system update. Establish
         # visibility in transcript order, including the already read prefix.
         visible.update(known_digests.intersection(map(post_digest, messages[:start])))
+        # A later copy could be an echo or a repost. Require coverage back
+        # to the first send. Timeline growth bounds new messages from above.
+        proven_posts = set()
+        if truncated and item_count is not None:
+            eligible = set()
+            if item_count == len(messages):
+                eligible = known_digests
+            else:
+                for entry in entries.values():
+                    if not isinstance(entry, dict) or entry.get("mac_thread_id") != mac_tid:
+                        continue
+                    before = entry.get("first_post_after")
+                    if type(before) is int and 0 < item_count - before <= len(messages):
+                        eligible.add(entry.get("message_digest"))
+            proven_posts = eligible.intersection(map(post_digest, messages))
         if truncated and corrections - visible:
-            unseen = corrections - visible
+            unseen = corrections - visible - proven_posts
             for i in batch:
                 msg = messages[i]
                 unseen.discard(post_digest(msg))
@@ -1918,9 +1993,7 @@ class OwnerQuestionWatcher:
 
             rid = str(target.get("receipt_id") or "")
             if target.get("submitted") and target.get("message_digest") not in visible:
-                if truncated:
-                    # A repost later in this slice cannot establish whether
-                    # the original was visible before this particular reply.
+                if truncated and target.get("message_digest") not in proven_posts:
                     retry_routes[anchors[i]] = route
                     retryable.append({"key": key, "reason": "inbox history gap"
                                       if limit == PROCESSED_CURSOR_CAP else "inbox recovery scheduled"})
