@@ -46,7 +46,7 @@ issue, or open a PR, and state its outcome in your final message. It exists beca
 day acted on a false premise: one re-derived a root the tracker already held, one opened a duplicate
 PR. Both were brief defects — the lane was never asked to look first.
 
-INTERNAL: read what this repo and its tracker ALREADY hold, before you decide anything: the issue AND every comment (root-cause corrections live there), `git log --all --grep` for a prior attempt, the open PRs touching the same files, the architecture doc for the seam you are about to change. Quote file:line, issue and PR numbers. If the work is ALREADY DONE, already decided, or already decomposed into other issues, STOP and report that with evidence instead of re-deriving it.
+INTERNAL: read what this repo and its tracker ALREADY hold, before you decide anything: the issue AND every comment (root-cause corrections live there), `git log --all --grep` for a prior attempt, the open PRs touching the same files, the architecture doc for the seam you are about to change. Quote file:line, issue and PR numbers. If the work is ALREADY DONE, settled by a verified Tortoise decision, or already decomposed into other issues, STOP and report that with evidence instead of re-deriving it.
 EXTERNAL: look OUTSIDE this repo for how comparable systems solve this — vendor docs, specs, the
     `research` skill (state the rung in the RUNG line below). Say what you looked up and what you
     took from it. Skipping the rung is not allowed; `web_fetch` on a primary source always exists.
@@ -54,11 +54,11 @@ RUNG: 2 — web_search model="sonar"   ⛔ REPLACE with the rung you will actual
     1 = perplexity MCP (`mcp__seo-intelligence__perplexity_search`) · 2 = `web_search` with the model
     passed explicitly (`sonar`) · 3 = `web_fetch`. If the rung you wanted does
     not load, name the rung you took AND the error you saw — a silent fallback erases the config gap.
-CONTRADICTION TEST: which RECORDED DECISION covers this work — an owner ruling, a decision section in
-    a plan doc, a decision comment on an issue, a Tortoise point carrying one? Quote it, and say
-    `no recorded decision reaches this work` if none does. If a finding contradicts a recorded
-    decision, it is NOT a candidate for adoption: reopen the decision and argue it in its own home;
-    never adopt over it.
+CONTRADICTION TEST: Verify prior decisions inside Tortoise. Issues, plans, PRs, chat, code and
+    vendor practice are search leads only. Cite the current decision, selected outcome and linked
+    rationale. Check supersession, changed assumptions and opposing evidence before relying on it.
+    IDs alone and open or unselected records cannot bind. Distinguish no applicable match from an
+    unavailable lookup. Reopen conflicts with evidence. Preserve current instructions and safety gates.
 
 ## PREVIOUS WORK — did someone already start this? (agent-infra#3484)
 

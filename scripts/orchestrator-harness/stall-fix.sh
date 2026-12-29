@@ -300,12 +300,10 @@ RUNG: 3 — `web_fetch` / exa (`mcp_load exa`); the diagnosis is INTERNAL and ne
 so run rung 3 only if a pattern question arises. Name the rung you actually took; if it does not
 load, name the error — a silent fallback erases the config gap.
 
-CONTRADICTION TEST: the owner decision of **2026-10-27** (option 1 on the drain-deadlock decision)
-covers this work: the issue path MAY open and the stall must ALSO put a worker on the land problem.
-The 2026-10-18 ruling — "a stalled drain is a land/capacity problem and opening new work is how it
-gets hidden; the escalation must never grow a release valve" — is NOT reversed here: you are
-dispatched to DIAGNOSE the land problem, not to open new work or change dispatch policy. If your
-finding contradicts either, record it and stop; do not adopt over it.
+CONTRADICTION TEST: Use the 2026-10-27 drain-deadlock and 2026-10-18 capacity discussions as
+search leads. Verify current selection and linked reasons in Tortoise, including supersession,
+changed assumptions and opposing evidence. Distinguish no match from lookup failure. Diagnose
+the land problem only. Do not open new work or change dispatch policy.
 
 ## PREVIOUS WORK — did someone already start this? (agent-infra#3484)
 
