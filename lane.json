@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/prd-daniel-ospina-tortoise-17721.log"
+    },
+    {
+      "kind": "branch",
+      "value": "feat/14245-overage-credits-and-comp"
+    },
+    {
+      "kind": "sha",
+      "value": "3f903abc76ca1ecfcc85bf6ceb21df15df8b7d6a"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/prd-17721"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 1145,
+  "ended_at": 1798540577,
+  "exit_code": 0,
+  "heartbeat_at": 1798540577,
+  "host": "pi-cell-2",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "pi-cell-2.kprfix-prd-daniel-ospina-tortoise-17721-1798539432-p2399616-cc0d6d82",
+  "lease_until": 1798577177,
+  "pid": 2399616,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1798539432,
+  "state": "DONE",
+  "tag": "prd-daniel-ospina-tortoise-17721",
+  "worktree": "/home/cmux/tortoise/.worktrees/prd-17721"
+}
