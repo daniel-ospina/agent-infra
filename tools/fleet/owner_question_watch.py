@@ -1622,13 +1622,14 @@ class OwnerQuestionWatcher:
         if not isinstance(show, dict) or show.get("error"):
             return {"ok": False, "checked": 0, "routed": [],
                     "error": "t3 thread show returned an error"}
-        if "thread" in show and (not isinstance(show["thread"], dict)
-                                 or show["thread"].get("threadId") != mac_tid):
+        if show.get("threadId", mac_tid) != mac_tid or (
+                "thread" in show and (not isinstance(show["thread"], dict)
+                                      or show["thread"].get("threadId") != mac_tid)):
             return {"ok": False, "checked": 0, "routed": [],
                     "error": "t3 thread show returned an unexpected thread"}
         messages = show.get("messages")
         if not isinstance(messages, list) or any(
-                not isinstance(msg, dict) or not isinstance(msg.get("role"), str)
+                not isinstance(msg, dict) or str(msg.get("role")).lower() not in ("user", "assistant")
                 or not isinstance(msg.get("text"), str) for msg in messages):
             return {"ok": False, "checked": 0, "routed": [],
                     "error": "t3 thread show returned invalid messages"}

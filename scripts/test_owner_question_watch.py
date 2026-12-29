@@ -1264,8 +1264,17 @@ def test_5015_watch_ordinary_reply_intake_restart_dedupe_and_retry(tmp_path, mon
     assert origin.transition("oq-changed", "WITHDRAWN")["updated"]
     assert w1.watch()[1] == 0
 
+    # The cursor key excludes role. A malformed role must not consume a reply
+    # that becomes readable on the next tick.
+    inbox_messages.append({"role": "", "runId": "r-reply-1", "text": "Go with canary first"})
+    before = watch.load_state(str(state_file))["inbox_cursor"]
+    assert w1.watch()[1] == watch.EXIT_FAILED
+    assert watch.health_check(str(state_file))[1] == watch.EXIT_FAILED
+    assert watch.load_state(str(state_file))["inbox_cursor"] == before
+    assert sent_to_cell == []
+
     # Ordinary user reply fails transiently -> NOT marked processed, retries on next tick.
-    inbox_messages.append({"role": "user", "runId": "r-reply-1", "text": "Go with canary first"})
+    inbox_messages[-1]["role"] = "user"
     monkeypatch.setenv("CMUX_FAIL_EXEC", "1")
     w2, _ = make_watcher()
     out_fail, rc_fail = w2.watch(log_file=str(log_file))
@@ -1501,6 +1510,8 @@ def test_5064_timeout_poll_restart_and_recovery(relay, tmp_path):
 @pytest.mark.parametrize("response", [
     "not JSON", '{"error":"private-marker"}', '{}', '{"messages":null}',
     '{"thread":{"threadId":"other"},"messages":[]}',
+    '{"threadId":"other","messages":[]}',
+    '{"messages":[{"role":"unknown","text":"private-marker"}]}',
     '{"messages":[null]}', '{"messages":[{"role":"user","text":{}}]}',
 ])
 def test_5064_unreadable_inbox_cannot_advance_cursor(relay, response):
