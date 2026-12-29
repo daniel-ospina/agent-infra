@@ -1898,6 +1898,33 @@ def test_5066_migrated_retry_stays_before_the_boundary(rolling_inbox, displaced)
         assert b.attempts[1:] == [("oq-test", "Yes"), ("oq-test", "No")]
 
 
+@pytest.mark.parametrize("second_clear", [False, True])
+def test_5066_withdrawal_guard_ends_at_observed_backlog(rolling_inbox, second_clear):
+    b = rolling_inbox
+    b.tick()
+
+    def withdraw(rid):
+        state = watch.load_state(b.path)
+        state["entries"]["oq-test"]["issue_ref"] = "repo#32"
+        state["entries"][rid] = dict(managed_by=watch.MANAGED_BY, status="cleared",
+                                     pending_inbox_clear=True)
+        watch.save_state(b.path, state)
+
+    withdraw("oq-first")
+    b.append(59, role="system")
+    b.rows.append(dict(role="user", runId="early", text="Regarding #32 early"))
+    assert not b.tick()["ok"] and not b.tick()["ok"]
+    assert b.cursor()["remaining"] == 10
+    b.rows.append(dict(role="user", runId="late", text="Regarding #32 yes"))
+    if second_clear:
+        withdraw("oq-second")
+    out = b.tick()
+    assert out["ok"]
+    assert b.attempts == ([] if second_clear else [("oq-test", "Regarding #32 yes")])
+    assert [m["reason"] for m in out["ignored"]] == ["awaiting-submission"] * (1 + second_clear)
+    assert b.tick()["ok"]
+
+
 def test_5015_flock_busy_skips_cleanly_mac_only_and_health(tmp_path, monkeypatch):
     remote = _bare_remote(tmp_path)
     state_file = tmp_path / "lock-watch.json"

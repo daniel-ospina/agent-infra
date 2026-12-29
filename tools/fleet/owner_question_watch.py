@@ -1382,6 +1382,7 @@ class OwnerQuestionWatcher:
             # replies must not fall through to a surviving peer on withdrawal.
             if entry["status"] in ("active", "awaiting_submission") and state.get("inbox_cursor"):
                 entry["pending_inbox_clear"] = True
+                entry.pop("inbox_clear_remaining", None)
             if not remaining and gid in routing_groups:
                 # Retry cleanup after the last hold clears, without treating it as an answer.
                 entry["status"] = "held_closed"
@@ -1855,6 +1856,12 @@ class OwnerQuestionWatcher:
             except StateError:
                 cur_state = state
             cur_entries = cur_state.get("entries") if isinstance(cur_state.get("entries"), dict) else {}
+            # A withdrawal only guards the backlog visible on its first
+            # successful read. New arrivals can share the final batch.
+            for entry in cur_entries.values():
+                if (isinstance(entry, dict) and entry.get("pending_inbox_clear")
+                        and i - start >= entry.get("inbox_clear_remaining", len(messages) - start)):
+                    entry.pop("pending_inbox_clear", None)
             active_entries = [
                 e for e in cur_entries.values()
                 if isinstance(e, dict)
@@ -1924,9 +1931,15 @@ class OwnerQuestionWatcher:
             final_state["inbox_recovery"] = mac_tid
         else:
             final_state.pop("inbox_recovery", None)
-            for entry in final_state.get("entries", {}).values():
-                if isinstance(entry, dict):
-                    entry.pop("pending_inbox_clear", None)
+        for entry in final_state.get("entries", {}).values():
+            if not isinstance(entry, dict) or not entry.get("pending_inbox_clear"):
+                continue
+            remaining = entry.get("inbox_clear_remaining", len(messages) - start) - (end - start)
+            if remaining > 0:
+                entry["inbox_clear_remaining"] = remaining
+            else:
+                entry.pop("pending_inbox_clear", None)
+                entry.pop("inbox_clear_remaining", None)
         final_cursor["retry_routes"] = retry_routes
         final_cursor["retry_offsets"] = {key: i - end for i, key in enumerate(anchors)
                                          if key in retry_routes}
