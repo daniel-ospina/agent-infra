@@ -6983,6 +6983,87 @@ ck "R11c …passes expected codex exec flags, default model, and brief via stdin
 [ -s "$_r11/O/state/walltime.tsv" ]
 ck "R11d …records walltime.tsv row for codex run" $?
 
+# R12: run_agent resolves PI_LANE_PROVIDER/MODEL from ENV_FILE or $HOME/pi-keys.env without
+# leaking MAX_LOAD/OR/REPO, avoids half-pinning, and injects unset <PROVIDER>_API_KEY in child.
+_r12="$TMP/r12-env-pair"; mkdir -p "$_r12/O/logs" "$_r12/O/state" "$_r12/repo" "$_r12/bin" "$_r12/home"
+git -C "$_r12/repo" init -q && git -C "$_r12/repo" remote add origin https://github.com/daniel-ospina/demo.git
+seed_capacity_instrument "$_r12/O"
+cat > "$_r12/bin/codex" <<'FCX12'
+#!/usr/bin/env bash
+printf '%s\n' "$@" > "$R12_ARGV"
+cat >/dev/null
+printf 'CLEAN 0 findings\n'
+FCX12
+cat > "$_r12/bin/pi" <<'FPI12'
+#!/usr/bin/env bash
+printf 'MODEL=%s\nKEY=%s\n' "${*}" "${DEEPSEEK_API_KEY:-<unset>}" > "$R12_PI_OUT"
+printf 'ok\n'
+FPI12
+chmod +x "$_r12/bin/codex" "$_r12/bin/pi"
+
+# R12a: ENV_FILE selects codex/gpt-6.2-sol without leaking MAX_LOAD/OR/REPO into parent
+cat > "$_r12/keys.env" <<'KF12'
+export PI_LANE_PROVIDER=codex
+export PI_LANE_MODEL=gpt-6.2-sol
+export MAX_LOAD=7
+export OR=wrong/repo
+export REPO=/wrong/path
+KF12
+_r12a_log="$_r12/O/logs/r12a.log"; : > "$_r12a_log"
+_r12a_out="$(cd "$_r12/repo" && env -u PI_LANE_PROVIDER -u PI_LANE_MODEL -u CELL_HOME \
+  ENV_FILE="$_r12/keys.env" CODEX_BIN="$_r12/bin/codex" R12_ARGV="$_r12/a.argv" \
+  O="$_r12/O" OR="real/repo" REPO="$_r12/repo" KIND=reviewer \
+  LANE_PREFLIGHT=0 LANE_REGISTRY=0 MAX_LOAD=999999 MEM_MIN_AVAIL_MB=1 \
+  DISK_MIN_FREE_MB=1 DISK_LANE_TREE_MB=0 DISK_LANE_SELF_MB=0 DISK_LANE_RESERVE_MB=0 \
+  bash -c '. "$1"; load1() { printf 0; }; run_agent 30 "$2" "$3" "r12a"; printf "rc=%s ML=%s OR=%s REPO=%s" "$?" "$MAX_LOAD" "$OR" "$REPO"' \
+  _ "$GATE" "$_r12a_log" "$_r44_rev" 2>/dev/null)"
+ck "R12a ENV_FILE codex pair runs without leaking MAX_LOAD/OR/REPO (got: $_r12a_out)" \
+  $([ "$_r12a_out" = "rc=0 ML=999999 OR=real/repo REPO=$_r12/repo" ] && echo 0 || echo 1)
+grep -qF 'provider=codex model=gpt-6.2-sol' "$_r12a_log"
+ck "R12b …logs provider=codex model=gpt-6.2-sol from ENV_FILE" $?
+
+# R12c: $HOME/pi-keys.env fallback when ENV_FILE and keys.env are absent
+cat > "$_r12/home/pi-keys.env" <<'PK12'
+export PI_LANE_PROVIDER=codex
+export PI_LANE_MODEL=gpt-6.2-sol
+PK12
+_r12c_log="$_r12/O/logs/r12c.log"; : > "$_r12c_log"
+_r12c_out="$(cd "$_r12/repo" && env -u ENV_FILE -u PI_LANE_PROVIDER -u PI_LANE_MODEL -u CELL_HOME \
+  HOME="$_r12/home" CODEX_BIN="$_r12/bin/codex" R12_ARGV="$_r12/c.argv" \
+  O="$_r12/O" KIND=reviewer LANE_PREFLIGHT=0 LANE_REGISTRY=0 MAX_LOAD=999999 MEM_MIN_AVAIL_MB=1 \
+  DISK_MIN_FREE_MB=1 DISK_LANE_TREE_MB=0 DISK_LANE_SELF_MB=0 DISK_LANE_RESERVE_MB=0 \
+  bash -c '. "$1"; load1() { printf 0; }; run_agent 30 "$2" "$3" "r12c"; printf "rc=%s" "$?"' \
+  _ "$GATE" "$_r12c_log" "$_r44_rev" 2>/dev/null)"
+[ "$_r12c_out" = "rc=0" ] && grep -qF 'provider=codex model=gpt-6.2-sol' "$_r12c_log"
+ck "R12c \$HOME/pi-keys.env resolves codex/gpt-6.2-sol with ENV_FILE unset" $?
+
+# R12d: ambient PI_LANE_PROVIDER=codex does NOT half-pin PI_LANE_MODEL=deepseek-flash from keys.env
+cat > "$_r12/ds-keys.env" <<'DK12'
+export PI_LANE_PROVIDER=deepseek
+export PI_LANE_MODEL=deepseek-flash
+export DEEPSEEK_API_KEY=sk-r12-canary
+DK12
+_r12d_log="$_r12/O/logs/r12d.log"; : > "$_r12d_log"
+_r12d_out="$(cd "$_r12/repo" && env -u PI_LANE_MODEL -u CELL_HOME \
+  PI_LANE_PROVIDER=codex ENV_FILE="$_r12/ds-keys.env" CODEX_BIN="$_r12/bin/codex" R12_ARGV="$_r12/d.argv" \
+  O="$_r12/O" KIND=reviewer LANE_PREFLIGHT=0 LANE_REGISTRY=0 MAX_LOAD=999999 MEM_MIN_AVAIL_MB=1 \
+  DISK_MIN_FREE_MB=1 DISK_LANE_TREE_MB=0 DISK_LANE_SELF_MB=0 DISK_LANE_RESERVE_MB=0 \
+  bash -c '. "$1"; load1() { printf 0; }; run_agent 30 "$2" "$3" "r12d"; printf "rc=%s" "$?"' \
+  _ "$GATE" "$_r12d_log" "$_r44_rev" 2>/dev/null)"
+[ "$_r12d_out" = "rc=0" ] && grep -qF 'provider=codex model=gpt-6.2-sol' "$_r12d_log"
+ck "R12d ambient codex provider does not half-pin deepseek-flash from keys.env" $?
+
+# R12e: non-codex provider receives unset <PROVIDER>_API_KEY from ENV_FILE inside child agent only
+_r12e_log="$_r12/O/logs/r12e.log"; : > "$_r12e_log"
+_r12e_out="$(cd "$_r12/repo" && env -u PI_LANE_PROVIDER -u PI_LANE_MODEL -u DEEPSEEK_API_KEY -u CELL_HOME \
+  PATH="$_r12/bin:$PATH" ENV_FILE="$_r12/ds-keys.env" R12_PI_OUT="$_r12/e.pi" \
+  O="$_r12/O" KIND=reviewer LANE_PREFLIGHT=0 LANE_REGISTRY=0 MAX_LOAD=999999 MEM_MIN_AVAIL_MB=1 \
+  DISK_MIN_FREE_MB=1 DISK_LANE_TREE_MB=0 DISK_LANE_SELF_MB=0 DISK_LANE_RESERVE_MB=0 \
+  bash -c '. "$1"; load1() { printf 0; }; run_agent 30 "$2" "$3" "r12e"; printf "rc=%s PKEY=%s" "$?" "${DEEPSEEK_API_KEY:-<unset>}"' \
+  _ "$GATE" "$_r12e_log" "$_r44_rev" 2>/dev/null)"
+[ "$_r12e_out" = "rc=0 PKEY=<unset>" ] && grep -qF 'KEY=sk-r12-canary' "$_r12/e.pi"
+ck "R12e child pi receives DEEPSEEK_API_KEY from ENV_FILE without leaking to parent" $?
+
 echo
 echo "================ RESULT: $PASS passed, $FAIL failed ================"
 [ "$FAIL" -eq 0 ]

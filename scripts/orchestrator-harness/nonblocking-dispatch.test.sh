@@ -1119,6 +1119,74 @@ else
   bad "a bg dispatch wrote a prfix scope marker"
 fi
 
+echo "T11 — #5051 real spawn-gate resolves PI_LANE_PROVIDER=codex from ENV_FILE without clobbering REPO"
+O11="$TMP/o11"; H11="$TMP/home11"; B11="$TMP/bin11"; WT11="$TMP/wt11"
+mkdir -p "$O11/bg" "$O11/state" "$O11/gh-rest" "$H11/.config/gh" "$B11" "$WT11"
+git -C "$WT11" init -q 2>/dev/null || bad "T11 fixture git init failed"
+git -C "$WT11" -c user.email=t@t -c user.name=t commit -q --allow-empty -m init 2>/dev/null || bad "T11 fixture commit failed"
+git -C "$WT11" remote add origin https://github.com/daniel-ospina/demo.git
+cp "$HERE/spawn-gate.sh" "$O11/spawn-gate.sh"
+cp "$HERE/repo-slug.sh" "$O11/repo-slug.sh"
+cp "$HERE/lane-bound.sh" "$O11/lane-bound.sh" 2>/dev/null || true
+cp "$HERE/lane_registry.py" "$O11/lane_registry.py" 2>/dev/null || true
+cp "$HERE/capacity.sh" "$O11/capacity.sh" 2>/dev/null || true
+cp "$HERE/gh-auth.sh" "$O11/gh-auth.sh" 2>/dev/null || true
+cat > "$O11/gh-rest/gh" <<'FGH11'
+#!/usr/bin/env bash
+case "$*" in
+  *"auth status"*) exit 0 ;;
+  *"state=open"*"--jq length"*) echo "0"; exit 0 ;;
+  *"state=closed"*"merged_at"*) date +%s; exit 0 ;;
+  *) echo "[]"; exit 0 ;;
+esac
+FGH11
+chmod +x "$O11/gh-rest/gh"
+printf '#!/usr/bin/env bash\nexit 0\n' > "$O11/brief-gate.sh"
+printf '#!/usr/bin/env bash\ncase "$1" in --section) echo "RESEARCH FIRST: INTERNAL: stub" ;; --delivery-brief) printf "COMMIT\n- **PR:** stub\n" ;; esac\nexit 0\n' > "$O11/reviewer-preflight.sh"
+printf '%s\n' 'apply_gate_policy() { GP_MODE=bypassed; }' > "$O11/gate-policy.sh"
+cat > "$B11/codex" <<'FCX11'
+#!/usr/bin/env bash
+printf '%s\n' "$@" > "$NB11_ARGV"
+printf 'REPO=%s\nCLAIM_REPO=%s\n' "${REPO:-}" "${CLAIM_REPO:-}" > "$NB11_ENV"
+cat >/dev/null
+sleep 3
+echo "CLEAN 0 findings"
+FCX11
+chmod +x "$B11/codex"
+cat > "$H11/keys.env" <<'KF11'
+export PI_LANE_PROVIDER=codex
+export PI_LANE_MODEL=gpt-6.2-sol
+export REPO=/wrong/from-keys
+export CLAIM_REPO=/wrong/from-keys
+export MAX_LOAD=1
+KF11
+out11="$(env -u RECV_HARNESS_DIR -u AGENT_INFRA_PATH -u CELL_HOME -u PI_LANE_PROVIDER -u PI_LANE_MODEL \
+  -u REPO -u CLAIM_REPO -u WORKTREE -u GH_REPO \
+  HOME="$H11" TMPDIR="$TMPDIR" ENV_FILE="$H11/keys.env" \
+  O="$O11" O_WORK="$O11" NB_START_SETTLE=2 \
+  CODEX_BIN="$B11/codex" NB11_ARGV="$TMP/t11.argv" NB11_ENV="$TMP/t11.env" \
+  LANE_PREFLIGHT=0 LANE_REGISTRY=0 MAX_LOAD=999999 MEM_MIN_AVAIL_MB=1 \
+  DISK_MIN_FREE_MB=1 DISK_LANE_TREE_MB=0 DISK_LANE_SELF_MB=0 DISK_LANE_RESERVE_MB=0 \
+  bash "$DISPATCH" t11 "$WT11" "$BRIEF" 30 2>&1)"; rc11=$?
+pid11="$(cat "$O11/bg/t11.pid" 2>/dev/null || echo)"
+[ -n "$pid11" ] && PIDS+=("$pid11")
+for _i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+  [ -s "$O11/bg/t11.rc" ] && break
+  sleep 0.25
+done
+if [ "$rc11" = 0 ]; then ok "T11a dispatch succeeds with real spawn-gate + ENV_FILE codex"; else bad "T11a expected rc=0, got $rc11: $out11"; fi
+if grep -qF 'provider=codex model=gpt-6.2-sol' "$O11/bg/t11.log" 2>/dev/null; then
+  ok "T11b nonblocking-dispatch launched codex/gpt-6.2-sol from ENV_FILE"
+else
+  bad "T11b expected codex/gpt-6.2-sol in log: $(cat "$O11/bg/t11.log" 2>/dev/null)"
+fi
+WT_REAL_11="$(cd -P "$WT11" && pwd -P)"
+if grep -qxF "REPO=$WT_REAL_11" "$TMP/t11.env" 2>/dev/null && grep -qxF "CLAIM_REPO=$WT_REAL_11" "$TMP/t11.env" 2>/dev/null; then
+  ok "T11c ENV_FILE did not clobber REPO/CLAIM_REPO in the worker"
+else
+  bad "T11c unexpected worker REPO/CLAIM_REPO: $(cat "$TMP/t11.env" 2>/dev/null)"
+fi
+
 echo "I1 — the existing dispatcher cases never selected the competing ambient controller"
 if [ ! -e "$COMPETING_CONTROLLER/marker" ]; then
   ok "fixture-only dispatch: the competing ambient controller's marker is untouched"
