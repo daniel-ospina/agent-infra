@@ -2437,7 +2437,6 @@ if [ -f "$PROBE_HOME/Library/LaunchAgents/com.eldato.tccprobe.plist" ]; then
 else
     bad "§7c (a2) precondition: the unit is ARMED by a clean run"
 fi
-BOOTOUT_BEFORE="$(grep -c 'bootout.*com\.eldato\.tccprobe' "$LOG" || true)"
 set +e
 OUT="$(probe_install_keep_installed "$PROBE_HOME" /bin/bash "$PROBE_DEAD" 2>&1)"; RC=$?
 set -e
@@ -2448,7 +2447,9 @@ if [ -f "$PROBE_HOME/Library/LaunchAgents/com.eldato.tccprobe.plist" ]; then
 else
     ok "§7c (a2) …and DISARMS the plist the previous run installed"
 fi
-assert_eq "$(grep -c 'bootout.*com\.eldato\.tccprobe' "$LOG" || true)" "$((BOOTOUT_BEFORE + 1))" "§7c (a2) …with a real launchctl bootout for that label (not just rm)"
+# Each probe call starts a fresh launchctl log ($T/launchctl-cmux-probe.log, not $LOG), so the
+# disarm bootout is counted against a log that contains only this run.
+assert_eq "$(grep -c 'bootout.*com\.eldato\.tccprobe' "$T/launchctl-cmux-probe.log" || true)" "1" "§7c (a2) …with a real launchctl bootout for that label (not just rm)"
 
 # (d) a DATA argument under a TCC root WARNS and the unit still installs — the #3413 regression.
 set +e
