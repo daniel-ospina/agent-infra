@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/prd-daniel-ospina-tortoise-17665.log"
+    },
+    {
+      "kind": "branch",
+      "value": "feat/8125-bless-main-graded-reflex"
+    },
+    {
+      "kind": "sha",
+      "value": "3f3a0bcdfba93e2b13a9781c68bc29d16291ea91"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/prd-17665"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 21279,
+  "ended_at": 1798511548,
+  "exit_code": 0,
+  "heartbeat_at": 1798511548,
+  "host": "pi-cell-2",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-2.kbg-prd-daniel-ospina-tortoise-17665-1798490269-p286114-fd901713",
+  "lease_until": 1798548148,
+  "pid": 286114,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1798490269,
+  "state": "DONE",
+  "tag": "prd-daniel-ospina-tortoise-17665",
+  "worktree": "/home/cmux/tortoise/.worktrees/prd-17665"
+}
