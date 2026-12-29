@@ -1177,8 +1177,9 @@ def test_5015_watch_ordinary_reply_intake_restart_dedupe_and_retry(tmp_path, mon
 
     def runner(argv, timeout=30, input_text=None):
         if argv[:4] == [str(t3), "thread", "show", "mcp:mac-inbox"]:
-            return 0, json.dumps({"thread": {"threadId": "mcp:mac-inbox"},
-                                  "messages": inbox_messages, "error": None}), ""
+            return 0, json.dumps({"thread": {"threadId": "mcp:mac-inbox",
+                                              "itemCount": len(inbox_messages)},
+                                  "messages": inbox_messages[-int(argv[-2]):], "error": None}), ""
         if argv[:4] == [str(t3), "thread", "send", "mcp:mac-inbox"]:
             inbox_messages.append({"role": "assistant", "runId": "r-watch", "text": argv[4]})
             return 0, "{}", ""
@@ -1316,7 +1317,8 @@ def test_5015_watch_ordinary_reply_intake_restart_dedupe_and_retry(tmp_path, mon
     assert len(sent_to_cell) == 1
 
 
-def test_5015_multi_question_disambiguation_and_shared_inbox_guard(tmp_path):
+@pytest.mark.parametrize("retry_pair", [None, "current", "legacy"])
+def test_5015_multi_question_disambiguation_and_shared_inbox_guard(tmp_path, retry_pair):
     remote = _bare_remote(tmp_path)
     state_file = tmp_path / "watch-multi.json"
     _open_cloud_question(remote, tmp_path, rid="oq-cell3-a", host="pi-cell-3",
@@ -1326,12 +1328,14 @@ def test_5015_multi_question_disambiguation_and_shared_inbox_guard(tmp_path):
                          thread="mcp:lane-b", issue_ref="org/app#102", pr_number=202,
                          title="Question B")
     inbox_messages = []
+    fail_first = [True] if retry_pair else []
     sent = []
 
     def runner(argv, timeout=30, input_text=None):
         if argv[1:4] == ["thread", "show", "mcp:shared-inbox"]:
-            return 0, json.dumps({"thread": {"threadId": "mcp:shared-inbox"},
-                                  "messages": inbox_messages, "error": None}), ""
+            return 0, json.dumps({"thread": {"threadId": "mcp:shared-inbox",
+                                              "itemCount": len(inbox_messages)},
+                                  "messages": inbox_messages[-int(argv[-2]):], "error": None}), ""
         if argv[1:4] == ["thread", "send", "mcp:shared-inbox"]:
             inbox_messages.append({"role": "assistant", "runId": "r-bot", "text": argv[4]})
             return 0, "{}", ""
@@ -1340,6 +1344,8 @@ def test_5015_multi_question_disambiguation_and_shared_inbox_guard(tmp_path):
                        "vm-cell-3\tpi-cell-3\trunning\n"
                        "vm-cell-4\tpi-cell-4\trunning\n"), ""
         if argv[1:3] == ["vm", "exec"]:
+            if fail_first and fail_first.pop():
+                return 1, "", "transient"
             sent.append((argv[3], argv[8], argv[9]))
             return 0, "ok", ""
         return 1, "", "unexpected"
@@ -1370,6 +1376,21 @@ def test_5015_multi_question_disambiguation_and_shared_inbox_guard(tmp_path):
     # First tick initializes inbox cursor and surfaces both questions.
     out, rc = watcher.watch()
     assert rc == 0 and sorted(out["poll"]["surfaced"]) == ["oq-cell3-a", "oq-cell4-b"]
+
+    if retry_pair:
+        if retry_pair == "legacy":
+            state = watch.load_state(str(state_file))
+            state["entries"]["oq-cell3-a"].pop("submitted")
+            watch.save_state(str(state_file), state)
+        inbox_messages.extend({"role": "user", "runId": str(i), "text": text}
+                              for i, text in enumerate(("#101 yes", "yes", "#101 again", "#102 yes")))
+        assert watcher.watch()[0]["inbox"]["retryable"] and not sent
+        retried, rc = watcher.watch()
+        assert rc == 0 and sent == [("vm-cell-3", "mcp:lane-a", "#101 yes"),
+                                    ("vm-cell-4", "mcp:lane-b", "#102 yes")]
+        assert len(retried["inbox"]["ignored"]) == 2
+        assert watcher.watch()[1] == 0 and len(sent) == 2
+        return
 
     # Ambiguous plain reply -> never guesses, posts one disambiguation notice.
     inbox_messages.append({"role": "user", "runId": "r-amb", "text": "Approve option 1"})
@@ -1411,6 +1432,744 @@ def test_5015_multi_question_disambiguation_and_shared_inbox_guard(tmp_path):
     assert rc == 0 and retried["inbox"]["ignored"][0]["reason"] == "reply-target-changed"
     assert sent == before
     assert second.lookup("oq-second")["receipt"]["state"] == "OPEN"
+
+
+@pytest.fixture
+def rolling_inbox(tmp_path):
+    from types import SimpleNamespace
+    import hashlib
+
+    path = str(tmp_path / "state.json")
+    box = SimpleNamespace(rows=[], calls=[], attempts=[], fail=False, rc=0, path=path)
+    post = "synthetic watcher post"
+    digest = hashlib.sha256((post + "\n").encode()).hexdigest()
+    box.rows.append(dict(role="assistant", runId="baseline", text=post))
+    watch.save_state(path, {"entries": {"oq-test": dict(
+        receipt_id="oq-test", scope="foreign", status="active", managed_by=watch.MANAGED_BY,
+        submitted=True, message_digest=digest)}})
+
+    def read(argv, timeout):
+        limit = int(argv[-2])
+        box.calls.append((limit, timeout))
+        result = {"messages": box.rows[-limit:]}
+        items = getattr(box, "items", len(box.rows))
+        if items is not None:
+            result["thread"] = {"threadId": "inbox", "itemCount": items}
+        return box.rc, json.dumps(result), "private-marker"
+
+    def reply(rid, text):
+        box.attempts.append((rid, text))
+        return ({"status": "failed"}, 1) if box.fail else ({"status": "delivered"}, 0)
+
+    def tick():
+        watcher = watch.OwnerQuestionWatcher(
+            store=None, qt=None, state_file=path, host="test", env={}, runner=read,
+            notifier=SimpleNamespace(mac_thread_id="inbox", t3_bin="fake"))
+        watcher.reply = reply
+        return watcher.ingest_inbox_replies()
+
+    def append(count=1, role="assistant"):
+        for _ in range(count):
+            n = str(len(box.rows))
+            box.rows.append(dict(role=role, runId=n, text="synthetic-" + n))
+
+    box.tick, box.append = tick, append
+    box.cursor = lambda: watch.load_state(path)["inbox_cursor"]
+    return box
+
+
+@pytest.mark.parametrize("retry", [False, True])
+def test_5066_recover_after_timeout_and_restart(rolling_inbox, retry):
+    b = rolling_inbox
+    b.rows.insert(0, dict(role="user", runId="old", text="historical"))
+    assert b.tick()["initialized"]
+    assert b.calls == [(50, 15)]
+    b.append(role="user")
+    if retry:
+        b.fail = True
+        assert b.tick()["retryable"]
+        b.fail = False
+    cursor = b.cursor()
+    b.rc = 124
+    for _ in range(3):
+        out = b.tick()
+        assert not out["ok"] and "private-marker" not in str(out)
+        assert b.cursor() == cursor
+    b.append(50)
+    b.append(role="user")
+    if not retry:
+        b.rc = 0
+        assert not b.tick()["ok"] and b.cursor() == cursor
+        assert b.calls[-1] == (8, 15)
+    b.rc = 124
+    assert not b.tick()["ok"] and b.cursor() == cursor
+    b.rc = 0
+    out = b.tick()
+    assert not out["ok"] and len(out["routed"]) == 1
+    assert b.calls[-2:] == [(500, 15), (500, 15)]
+    assert b.tick()["ok"] and b.tick()["ok"]
+    assert b.attempts == [("oq-test", "synthetic-2")] * (1 + retry) + [("oq-test", "synthetic-53")]
+    assert not b.cursor()["retry_routes"]
+    assert "synthetic-" not in Path(b.path).read_text()
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_5066_baseline_visibility(rolling_inbox, legacy):
+    b = rolling_inbox
+    b.append(7)
+    b.tick()
+    if legacy:
+        state = watch.load_state(b.path)
+        state["inbox_cursor"] = {k: state["inbox_cursor"][k] for k in
+                                 ("thread_id", "initialized_at", "processed_keys")}
+        watch.save_state(b.path, state)
+    b.append(role="user")
+    assert b.tick()["ok"] and b.tick()["ok"]
+    assert b.calls[1] == (500 if legacy else 8, 15)
+    assert b.attempts == [("oq-test", "synthetic-8")]
+
+
+def test_5066_retry_blocks_later_reply(rolling_inbox):
+    b = rolling_inbox
+    b.tick()
+    b.append(2, role="user")
+    b.fail = True
+    assert not b.tick()["ok"]
+    assert b.attempts == [("oq-test", "synthetic-1")]
+    b.fail = False
+    assert b.tick()["ok"]
+    assert b.attempts[1:] == [("oq-test", "synthetic-1"), ("oq-test", "synthetic-2")]
+
+
+def _post_to_rolling_inbox(b, *, crash=False):
+    class Poster(FakeNotifier):
+        def surface(self, receipt, message, **kwargs):
+            b.rows.append(dict(role="user", runId=str(len(b.rows)), text=message))
+            if crash:
+                raise RuntimeError("interrupted after send")
+            return super().surface(receipt, message, **kwargs)
+
+    publisher = watch.OwnerQuestionWatcher(
+        store=None, qt=None, state_file=b.path, host="test", env={}, notifier=Poster("inbox"))
+    rec = dict(receipt_id="oq-test", origin_host="cell", t3_thread_id="lane",
+               human_gate=True, brief_submitted=True, brief_text="synthetic brief")
+    publisher._resolve_foreign_open = lambda: ({"oq-test": rec}, None, [], [], set())
+    assert publisher.poll()[1] == watch.EXIT_OK
+
+
+@pytest.mark.parametrize("size", [500, 501, 620])
+def test_5066_before_submitted_post_cannot_block_ordered_retry(rolling_inbox, size):
+    b = rolling_inbox
+    post = b.rows.pop()
+    if size > 500:
+        watch.save_state(b.path, {"entries": {}})
+    b.append(size - 4)
+    b.tick()
+    b.append(role="user")
+    if size > 500:
+        _post_to_rolling_inbox(b)
+    else:
+        b.rows.append(post)
+    b.append(2, role="user")
+    b.fail = True
+    if size == 500:
+        assert not b.tick()["ok"] and not b.attempts
+    assert not b.tick()["ok"]
+    first = ("oq-test", f"synthetic-{size - 2}")
+    second = ("oq-test", f"synthetic-{size - 1}")
+    assert b.attempts == [first]
+    b.fail = False
+    assert b.tick()["ok"] and b.tick()["ok"]
+    assert b.attempts == [first, first, second]
+    assert b.calls == [(50, 15), (8, 15)] + [(500, 15)] * (2 if size == 500 else 1) + [(8, 15)]
+
+
+@pytest.mark.parametrize("following", [50, 498])
+@pytest.mark.parametrize("prior_cursor", [False, True])
+def test_5066_later_echo_cannot_hide_first_post(rolling_inbox, following, prior_cursor):
+    b = rolling_inbox
+    b.rows.clear()
+    watch.save_state(b.path, {"entries": {}})
+    if prior_cursor:
+        b.append(10)
+        b.tick()
+    _post_to_rolling_inbox(b)
+    post = b.rows[-1]
+    b.append(following, role="system")
+    if prior_cursor:
+        # The initial read for this thread must not grant ordering proof for
+        # a later baseline that no longer includes the original post.
+        state = watch.load_state(b.path)
+        del state["inbox_cursor"]
+        watch.save_state(b.path, state)
+    assert b.tick()["initialized"]
+    b.append(role="user")
+    b.rows.append(dict(post, runId="echo", role="assistant"))
+    assert not b.tick()["ok"] and not b.attempts
+    if following == 50:
+        assert b.tick()["ok"] and b.tick()["ok"]
+        assert b.attempts == [("oq-test", f"synthetic-{len(b.rows) - 2}")]
+    else:
+        assert b.tick()["retryable"][0]["reason"] == "inbox history gap"
+        assert not b.attempts
+
+
+@pytest.mark.parametrize("damage", ["missing", "invalid", "empty", "offset", "maps", "digest", "null"])
+def test_5066_damaged_retry_cannot_consume_reply(rolling_inbox, damage):
+    b = rolling_inbox
+    b.tick()
+    b.append(role="user")
+    b.fail = True
+    assert not b.tick()["ok"]
+    state = watch.load_state(b.path)
+    cursor = state["inbox_cursor"]
+    key = next(iter(cursor["retry_routes"]))
+    if damage == "missing":
+        cursor["retry_routes"].clear()
+    elif damage == "maps":
+        del cursor["retry_routes"], cursor["retry_offsets"]
+    elif damage in ("digest", "null"):
+        cursor["retry_routes"][key]["oq-test"] = "invalid" if damage == "digest" else None
+    elif damage == "offset":
+        cursor["retry_offsets"][key] = -1.0
+    else:
+        cursor["retry_routes"][key] = None if damage == "invalid" else {}
+    watch.save_state(b.path, state)
+    b.fail = False
+    b.append(role="user")
+    assert not b.tick()["ok"] and b.cursor() == cursor
+    assert b.attempts == [("oq-test", "synthetic-1")]
+
+
+@pytest.mark.parametrize("damage", ["thread", "cursor", "mismatch"])
+def test_5066_pending_recovery_cannot_be_rebaselined(rolling_inbox, damage):
+    b = rolling_inbox
+    b.tick()
+    b.append(role="user")
+    b.fail = True
+    assert not b.tick()["ok"]
+    state = watch.load_state(b.path)
+    if damage == "thread":
+        del state["inbox_cursor"]["thread_id"]
+    elif damage == "cursor":
+        del state["inbox_cursor"]
+    else:
+        state["inbox_cursor"]["thread_id"] = "other"
+    watch.save_state(b.path, state)
+    b.append(role="user")
+    b.fail = False
+    assert not b.tick()["ok"] and watch.load_state(b.path) == state
+    assert b.attempts == [("oq-test", "synthetic-1")]
+
+
+def test_5066_new_thread_baselines_its_own_history(rolling_inbox):
+    b = rolling_inbox
+    b.tick()
+    state = watch.load_state(b.path)
+    state["inbox_cursor"]["thread_id"] = "other"
+    watch.save_state(b.path, state)
+    b.append(role="user")
+    assert b.tick()["initialized"] and not b.attempts
+
+
+@pytest.mark.parametrize("repost", [True, False])
+def test_5066_missing_or_hidden_original_stays_unresolved(rolling_inbox, repost):
+    b = rolling_inbox
+    if repost:
+        b.rows.clear()
+        watch.save_state(b.path, {"entries": {}})
+        with pytest.raises(RuntimeError, match="interrupted after send"):
+            _post_to_rolling_inbox(b, crash=True)
+    else:
+        b.rows[0]["text"] = "unrelated"
+    b.append(497)
+    b.tick()
+    b.append(role="user")
+    if repost:
+        _post_to_rolling_inbox(b)
+    b.append(role="user")
+    assert not b.tick()["ok"]
+    for _ in range(2):
+        assert b.tick()["retryable"][0]["reason"] == "inbox history gap"
+    assert not b.attempts
+
+
+@pytest.mark.parametrize("field,value", [
+    ("minimum_position", None), ("position", "invalid"), ("through", []), ("through", None),
+    ("thread_id", ""), ("thread_id", []),
+    ("visible_posts", [[]]), ("remaining", False), ("item_count", -1),
+    ("inbox_clear_remaining", None),
+    ("inbox_clear_remaining", "invalid"),
+])
+def test_5066_invalid_checkpoint_cannot_consume_reply(rolling_inbox, field, value):
+    b = rolling_inbox
+    b.tick()
+    b.append(role="user")
+    state = watch.load_state(b.path)
+    cursor = state["inbox_cursor"]
+    if field == "inbox_clear_remaining":
+        state["entries"]["oq-test"].update(pending_inbox_clear=True, inbox_clear_remaining=value)
+    elif field in ("minimum_position", "through") and value is None:
+        del cursor[field]
+    else:
+        cursor[field] = value
+    watch.save_state(b.path, state)
+    result = b.tick()
+    assert not result["ok"] and result["error"]
+    assert b.cursor() == cursor and not b.attempts
+
+
+def test_5066_full_window_without_item_count_requires_recovery(rolling_inbox):
+    b = rolling_inbox
+    b.items = None
+    b.append(12)
+    b.tick()
+    b.append(role="user")
+    assert not b.tick()["ok"] and not b.attempts
+    assert b.tick()["ok"] and b.attempts == [("oq-test", "synthetic-13")]
+    assert b.calls == [(50, 15), (8, 15), (500, 15)]
+
+
+@pytest.mark.parametrize("gap", ["overflow", "ambiguous", "missing", "malformed"])
+def test_5066_never_advance_over_unknown_history(rolling_inbox, gap):
+    b = rolling_inbox
+    b.tick()
+    cursor = b.cursor()
+    if gap == "overflow":
+        b.append(500)
+    elif gap == "ambiguous":
+        b.rows.append(b.rows[0])
+    elif gap == "missing":
+        b.rows.clear()
+    else:
+        b.rows.append({"role": "user", "text": None})
+    b.append(role="user")
+    for _ in range(2):
+        assert not b.tick()["ok"]
+        assert b.cursor() == cursor and not b.attempts
+
+
+def test_5066_empty_baseline_and_truncated_recovery(rolling_inbox):
+    b = rolling_inbox
+    post = b.rows.pop()
+    assert b.tick()["baselined"] == 0
+    b.append(role="user")
+    b.rows.append(post)
+    b.append(6)
+    b.append(role="user")
+    assert not b.tick()["ok"] and not b.attempts
+    assert b.tick()["ok"] and b.tick()["ok"]
+    assert b.attempts == [("oq-test", "synthetic-8")]
+
+
+def test_5066_no_history_replay_on_widening(rolling_inbox):
+    b = rolling_inbox
+    b.rows.insert(0, dict(role="user", runId="old", text="historical"))
+    b.append(49)
+    assert b.tick()["baselined"] == 50
+    b.append(8)
+    b.append(role="user")
+    assert not b.tick()["ok"]
+    assert b.tick()["ok"] and b.tick()["ok"]
+    assert b.attempts == [("oq-test", "synthetic-59")]
+
+
+def test_5066_streaming_and_multiple_assistant_records(rolling_inbox):
+    b = rolling_inbox
+    b.append()
+    b.tick()
+    b.rows[-1]["text"] += " (complete)"
+    b.append(role="user")
+    assert not b.tick()["ok"]
+    assert b.tick()["ok"]
+    b.append()
+    b.tick()
+    b.rows.append(dict(b.rows[-1], text="other output in same run"))
+    b.append(role="user")
+    assert b.tick()["ok"]
+    assert b.attempts == [("oq-test", "synthetic-2"), ("oq-test", "synthetic-5")]
+
+
+def test_5066_missing_retry_cannot_be_replaced(rolling_inbox):
+    b = rolling_inbox
+    b.tick()
+    b.append(role="user")
+    b.fail = True
+    assert b.tick()["retryable"]
+    cursor = b.cursor()
+    b.rows[-1]["runId"] = "different"
+    b.fail = False
+    assert not b.tick()["ok"] and b.cursor() == cursor and len(b.attempts) == 1
+
+
+@pytest.mark.parametrize("run", [None, "same-run"])
+@pytest.mark.parametrize("between", [6, 7])
+def test_5066_repeated_boundary_beyond_short_window(rolling_inbox, run, between):
+    b = rolling_inbox
+    repeated = dict(role="system", text="status", runId=run)
+    b.rows.append(repeated)
+    b.tick()
+    cursor = b.cursor()
+    b.append(role="user")
+    b.append(between)
+    b.rows.append(repeated)
+    assert not b.tick()["ok"] and b.cursor() == cursor
+    assert not b.tick()["ok"] and b.cursor() == cursor
+    assert not b.attempts
+
+
+def test_5066_edited_duplicate_never_replays_history(rolling_inbox):
+    b = rolling_inbox
+    b.append()
+    b.append(role="user")
+    b.rows.append(dict(b.rows[1]))
+    b.tick()
+    b.rows[-1]["text"] += " (complete)"
+    for _ in range(2):
+        assert not b.tick()["ok"] and not b.attempts
+
+
+def test_5066_echo_does_not_mask_user_retry(rolling_inbox):
+    b = rolling_inbox
+    b.tick()
+    b.append(role="user")
+    b.rows.append(dict(b.rows[-1], role="assistant"))
+    b.fail = True
+    assert b.tick()["retryable"]
+    b.fail = False
+    assert b.tick()["ok"] and b.tick()["ok"]
+    assert b.attempts == [("oq-test", "synthetic-1")] * 2
+
+
+@pytest.mark.parametrize("following", [0, 1, 9])
+def test_5066_completed_stream_establishes_visibility(rolling_inbox, following):
+    b = rolling_inbox
+    post = b.rows[0]["text"]
+    b.rows[0]["text"] = post[:-1]
+    b.append(following, role="system")
+    b.tick()
+    b.rows[0]["text"] = post
+    b.append(role="user")
+    b.tick()
+    assert b.tick()["ok"] and b.tick()["ok"]
+    assert b.attempts == [("oq-test", f"synthetic-{following + 1}")]
+
+
+@pytest.mark.parametrize("run", [None, "same-run"])
+def test_5066_repeated_suffix_cannot_replace_a_truncated_boundary(rolling_inbox, run):
+    b = rolling_inbox
+    b.items = None
+    suffix = [dict(role="system", runId=run, text=str(i)) for i in range(3)]
+    b.rows.extend(suffix)
+    b.tick()
+    before = b.cursor()
+    b.append(role="user")
+    b.append(6)
+    b.rows.extend(suffix)
+    for _ in range(2):
+        assert not b.tick()["ok"] and b.cursor() == before and not b.attempts
+
+
+def test_5066_timeline_growth_can_displace_a_whole_window(rolling_inbox):
+    b = rolling_inbox
+    b.append(9)
+    b.items = 100
+    b.tick()
+    b.append(role="user")
+    b.items += 1
+    assert b.tick()["ok"] and len(b.attempts) == 1
+    cursor = b.cursor()
+    suffix = b.rows[-3:]
+    b.append(role="user")
+    b.append(6)
+    b.rows.extend(suffix)
+    b.items += 10
+    assert not b.tick()["ok"] and b.cursor() == cursor
+    assert not b.tick()["ok"] and b.cursor() == cursor
+    assert len(b.attempts) == 1
+
+
+@pytest.mark.parametrize("offset", [0, 2])
+def test_5066_edited_full_baseline_cannot_replay_an_older_suffix(rolling_inbox, offset):
+    b = rolling_inbox
+    b.append(42 - offset)
+    suffix = [dict(role="system", runId=None, text=str(i)) for i in range(2)]
+    suffix.append(dict(role="assistant", runId="same", text="partial"))
+    b.rows.extend(suffix)
+    b.append(role="user")
+    b.append(offset)
+    b.rows.extend(dict(m) for m in suffix)
+    b.items = 50
+    assert b.tick()["baselined"] == 50
+    before = b.cursor()
+    b.rows[-1]["text"] += " finished"
+    for _ in range(2):
+        assert not b.tick()["ok"] and not b.attempts and b.cursor() == before
+
+
+def test_5066_saturated_legacy_boundary_cannot_replace_history(rolling_inbox):
+    b = rolling_inbox
+    status = dict(role="system", runId=None, text="status")
+    b.rows.append(status)
+    b.tick()
+    state = watch.load_state(b.path)
+    before = {k: state["inbox_cursor"][k] for k in
+              ("thread_id", "initialized_at", "processed_keys", "visible_posts")}
+    state["inbox_cursor"] = before
+    watch.save_state(b.path, state)
+    b.append(role="user")
+    b.append(498)
+    b.rows.append(status)
+    b.items = 502
+    assert not b.tick()["ok"] and not b.attempts and b.cursor() == before
+
+
+@pytest.mark.parametrize("run", [None, "same-run"])
+def test_5066_edited_boundary_and_later_copy(rolling_inbox, run):
+    b = rolling_inbox
+    b.append(4)
+    suffix = [dict(role="system", runId=None, text=str(i)) for i in range(2)]
+    suffix.append(dict(role="assistant", runId=run, text="partial"))
+    b.rows.extend(dict(m) for m in suffix)
+    b.tick()
+    b.rows[-1]["text"] += " finished"
+    b.append(role="user")
+    b.rows.extend(suffix)
+    assert not b.tick()["ok"] and not b.attempts
+    out = b.tick()
+    assert not out["ok"] or b.attempts == [("oq-test", "synthetic-8")]
+
+
+def test_5066_prior_copy_outside_edited_baseline(rolling_inbox):
+    b = rolling_inbox
+    b.items = None
+    suffix = [dict(role="system", runId=None, text=str(i)) for i in range(2)]
+    suffix.append(dict(role="assistant", runId="r", text="partial"))
+    b.rows[:0] = suffix
+    b.append(role="user")
+    b.append(45)
+    b.rows.extend(dict(m) for m in suffix)
+    b.tick()
+    b.rows[-1]["text"] += " finished"
+    for _ in range(2):
+        b.tick()
+        assert not b.attempts
+
+
+@pytest.mark.parametrize("trailing", [False, True])
+def test_5066_legacy_unmarked_retry_is_not_an_ack(rolling_inbox, trailing):
+    b = rolling_inbox
+    b.tick()
+    state = watch.load_state(b.path)
+    b.append(role="user")
+    b.append()
+    state["inbox_cursor"] = {
+        "thread_id": "inbox", "initialized_at": "legacy", "last_checked_at": "legacy",
+        "processed_keys": [watch._inbox_message_key(m, {}) for m in
+                           (b.rows[:1] if trailing else b.rows[::2])],
+    }
+    watch.save_state(b.path, state)
+    assert not b.tick()["ok"] and not b.attempts
+    assert b.cursor() == state["inbox_cursor"]
+
+
+@pytest.mark.parametrize("following", [0, 6, 48, 49, 50])
+@pytest.mark.parametrize("legacy", [False, True])
+@pytest.mark.parametrize("corrected", [False, True])
+def test_5066_visible_post_before_the_successful_repost(rolling_inbox, following, corrected, legacy):
+    b = rolling_inbox
+    state = watch.load_state(b.path)
+    entry = state["entries"].pop("oq-test")
+    if corrected:
+        state["entries"]["oq-test"] = dict(entry, status="awaiting_submission", message_digest="old")
+        entry["corrected"] = True
+    watch.save_state(b.path, state)
+    b.append(following, role="system")
+    b.tick()  # Original post reached the transcript before its sender timed out.
+    b.append(role="user")
+    b.rows.append(dict(b.rows[0], runId="repost"))
+    state = watch.load_state(b.path)
+    state["entries"]["oq-test"] = entry
+    if legacy:
+        state["inbox_cursor"] = {k: state["inbox_cursor"][k] for k in
+                                 ("thread_id", "initialized_at", "processed_keys")}
+    watch.save_state(b.path, state)
+    first = b.tick()
+    if following and not corrected and not legacy:
+        assert not first["ok"] and not b.attempts
+    assert b.tick()["ok"] and b.tick()["ok"]
+    assert b.attempts == [("oq-test", f"synthetic-{following + 1}")]
+
+
+def test_5066_corrected_post_beyond_recovery_limit(rolling_inbox):
+    b = rolling_inbox
+    b.append(498, role="system")
+    b.tick()
+    cursor = b.cursor()
+    state = watch.load_state(b.path)
+    state["entries"]["oq-test"]["corrected"] = True
+    watch.save_state(b.path, state)
+    b.append(role="user")
+    b.rows.append(dict(b.rows[0], runId="repost"))
+    for _ in range(2):
+        assert not b.tick()["ok"] and b.calls[-1] == (500, 15)
+        assert b.cursor() == cursor and not b.attempts
+
+
+@pytest.mark.parametrize("checked", [False, True])
+def test_5066_short_legacy_history_cannot_move_to_a_later_copy(rolling_inbox, checked):
+    b = rolling_inbox
+    post = b.rows.pop()
+    original = dict(role="assistant", runId=None, text="I")
+    b.rows.append(original)
+    b.tick()
+    state = watch.load_state(b.path)
+    before = {k: state["inbox_cursor"][k] for k in
+              ("thread_id", "initialized_at", "processed_keys")}
+    if checked:
+        before.update(last_checked_at="legacy", visible_posts=[], retry_routes={})
+    state["inbox_cursor"] = before
+    watch.save_state(b.path, state)
+    b.rows[0] = dict(original, text="I understand.")
+    b.rows.append(post)
+    b.append(role="user")
+    b.rows.append(original)
+    for _ in range(2):
+        assert not b.tick()["ok"] and b.cursor() == before and not b.attempts
+
+
+@pytest.mark.parametrize("pending", [False, True])
+def test_5066_legacy_occurrence_collision_after_retry(rolling_inbox, pending):
+    b = rolling_inbox
+    b.rows.insert(0, dict(role="assistant", runId=None, text="Yes"))
+    b.append(49)
+    b.tick()
+    state = watch.load_state(b.path)
+    cursor = state["inbox_cursor"]
+    b.append(role="user")
+    b.rows.append(dict(role="user", runId=None, text="Yes"))
+    first, second = [watch._inbox_message_key(m, {}) for m in b.rows[-2:]]
+    # Old cursors appended successes in delivery order. Widening now
+    # assigns the user key to the earlier assistant outside the baseline.
+    before = {k: cursor[k] for k in
+              ("thread_id", "initialized_at", "processed_keys", "visible_posts")}
+    before["last_checked_at"] = "legacy"
+    before["processed_keys"] += [first] if pending else [second, first]
+    before["retry_routes"] = {second: {"oq-test": cursor["visible_posts"][0]}} if pending else {}
+    state["inbox_cursor"] = before
+    watch.save_state(b.path, state)
+    for _ in range(2):
+        assert not b.tick()["ok"] and b.cursor() == before and not b.attempts
+
+
+def test_5066_legacy_baseline_cannot_be_reordered_on_widening(rolling_inbox):
+    b = rolling_inbox
+    b.rows[:0] = [dict(role="assistant", runId=None, text=t) for t in ("Yes", "I")]
+    b.append(47)
+    b.rows.extend([dict(role="user", runId=None, text="Yes"), dict(b.rows[1])])
+    assert b.tick()["baselined"] == 50
+    state = watch.load_state(b.path)
+    before = {k: state["inbox_cursor"][k] for k in
+              ("thread_id", "initialized_at", "processed_keys")}
+    state["inbox_cursor"] = before
+    watch.save_state(b.path, state)
+    b.rows[-1]["text"] += " understand."
+    assert not b.tick()["ok"] and b.cursor() == before and not b.attempts
+
+
+@pytest.mark.parametrize("size", [49, 50, 51])
+def test_5066_checked_legacy_prefix_cannot_rotate_into_a_user_reply(rolling_inbox, size):
+    b = rolling_inbox
+    b.rows.insert(0, dict(role="assistant", runId=None, text="Yes"))
+    b.append(size - 2, role="system")
+    b.tick()
+    state = watch.load_state(b.path)
+    before = {k: state["inbox_cursor"][k] for k in
+              ("thread_id", "initialized_at", "visible_posts")}
+    before.update(last_checked_at="legacy", retry_routes={},
+                  processed_keys=[watch._inbox_message_key(m, {}) for m in b.rows])
+    state["inbox_cursor"] = before
+    watch.save_state(b.path, state)
+    b.rows[0]["text"] += ", understood."
+    b.rows.extend(dict(role="user", runId=None, text=t) for t in ("Yes", "No"))
+    for _ in range(2):
+        assert not b.tick()["ok"] and b.cursor() == before and not b.attempts
+
+
+@pytest.mark.parametrize("displaced", [False, True])
+def test_5066_migrated_retry_stays_before_the_boundary(rolling_inbox, displaced):
+    b = rolling_inbox
+    b.tick()
+    state = watch.load_state(b.path)
+    cursor = state["inbox_cursor"]
+    reply = dict(role="user", runId=None, text="Yes")
+    b.rows.append(reply)
+    b.append(3, role="system")
+    before = {k: cursor[k] for k in
+              ("thread_id", "initialized_at", "processed_keys", "visible_posts")}
+    before["last_checked_at"] = "legacy"
+    before["processed_keys"] += [watch._inbox_message_key(m, {}) for m in b.rows[2:]]
+    before["retry_routes"] = {watch._inbox_message_key(reply, {}):
+                              {"oq-test": cursor["visible_posts"][0]}}
+    state["inbox_cursor"] = before
+    watch.save_state(b.path, state)
+    b.fail = True
+    assert b.tick()["retryable"] and b.attempts == [("oq-test", "Yes")]
+    saved = b.cursor()
+    b.fail = False
+    b.rows.append(dict(reply, text="No"))
+    if displaced:
+        b.append(495, role="system")
+        b.rows.append(dict(reply))
+        for _ in range(2):
+            assert not b.tick()["ok"] and b.cursor() == saved
+        assert b.attempts == [("oq-test", "Yes")]
+    else:
+        assert b.tick()["ok"]
+        assert b.attempts[1:] == [("oq-test", "Yes"), ("oq-test", "No")]
+
+
+@pytest.mark.parametrize("second_clear", [False, True])
+def test_5066_withdrawal_guard_ends_at_observed_backlog(rolling_inbox, second_clear):
+    b = rolling_inbox
+    b.tick()
+
+    def withdraw(rid):
+        state = watch.load_state(b.path)
+        state["entries"]["oq-test"]["issue_ref"] = "repo#32"
+        state["entries"][rid] = dict(managed_by=watch.MANAGED_BY, status="cleared",
+                                     pending_inbox_clear=True)
+        watch.save_state(b.path, state)
+
+    withdraw("oq-first")
+    b.append(59, role="system")
+    b.rows.append(dict(role="user", runId="early", text="Regarding #32 early"))
+    assert not b.tick()["ok"] and b.calls[-1] == (500, 15)
+    assert b.cursor()["remaining"] == 10
+    b.rows.append(dict(role="user", runId="late", text="Regarding #32 yes"))
+    if second_clear:
+        withdraw("oq-second")
+    out = b.tick()
+    assert out["ok"]
+    assert b.attempts == ([] if second_clear else [("oq-test", "Regarding #32 yes")])
+    assert [m["reason"] for m in out["ignored"]] == ["awaiting-submission"] * (1 + second_clear)
+    assert b.tick()["ok"]
+
+
+@pytest.mark.parametrize("count", [7, 8, 9, 49])
+def test_5066_first_read_after_withdrawal_sets_cutoff(rolling_inbox, count):
+    b = rolling_inbox
+    b.tick()
+    state = watch.load_state(b.path)
+    state["entries"]["oq-test"]["issue_ref"] = "repo#32"
+    state["entries"]["oq-first"] = dict(managed_by=watch.MANAGED_BY, status="cleared",
+                                       pending_inbox_clear=True)
+    watch.save_state(b.path, state)
+    b.append(count, role="system")
+    b.tick()
+    b.rows.append(dict(role="user", runId="late", text="Regarding #32 yes"))
+    assert b.tick()["ok"] and b.tick()["ok"]
+    assert b.attempts == [("oq-test", "Regarding #32 yes")]
 
 
 def test_5015_flock_busy_skips_cleanly_mac_only_and_health(tmp_path, monkeypatch):
@@ -1477,6 +2236,18 @@ def relay(tmp_path):
             notifier=SimpleNamespace(mac_thread_id=thread, t3_bin="fake-t3"),
             runner=runner)
     return make
+
+
+def test_5066_corrupt_checkpoint_records_failed_intake(relay):
+    reader = relay(lambda *a, **kw: (0, '{"messages":[]}', ""))
+    assert reader.watch()[1] == watch.EXIT_OK
+    state = watch.load_state(reader.state_file)
+    del state["inbox_cursor"]["minimum_position"]
+    watch.save_state(reader.state_file, state)
+    result, rc = reader.watch()
+    assert rc == watch.EXIT_FAILED and not result["inbox"]["ok"]
+    assert watch.health_check(reader.state_file)[0]["last_inbox_status"] == "failed"
+    assert watch.load_state(reader.state_file)["inbox_cursor"] == state["inbox_cursor"]
 
 
 def test_5064_timeout_poll_restart_and_recovery(relay, tmp_path):
