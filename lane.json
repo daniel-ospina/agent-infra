@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/prd-daniel-ospina-tortoise-17687.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/17675-write-lane-reconciliation"
+    },
+    {
+      "kind": "sha",
+      "value": "3f7912c3f2724551dca7f7b32f5f6ea279a4da57"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/prd-17687"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 12932,
+  "ended_at": 1798513563,
+  "exit_code": 0,
+  "heartbeat_at": 1798513563,
+  "host": "pi-cell-3",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-3.kbg-prd-daniel-ospina-tortoise-17687-1798500631-p2326041-640360c7",
+  "lease_until": 1798550163,
+  "pid": 2326041,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1798500631,
+  "state": "DONE",
+  "tag": "prd-daniel-ospina-tortoise-17687",
+  "worktree": "/home/cmux/tortoise/.worktrees/prd-17687"
+}
