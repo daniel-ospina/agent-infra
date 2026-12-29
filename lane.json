@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/prd-daniel-ospina-tortoise-17684.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/17674-mcp-bridge-entrypoint"
+    },
+    {
+      "kind": "sha",
+      "value": "2137e4c8683310bea746f71a18a570e026b3f6dd"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/prd-17684"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 4015,
+  "ended_at": 1798507295,
+  "exit_code": 0,
+  "heartbeat_at": 1798507295,
+  "host": "pi-cell-3",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-3.kbg-prd-daniel-ospina-tortoise-17684-1798503280-p3373139-d26cc548",
+  "lease_until": 1798543895,
+  "pid": 3373139,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1798503280,
+  "state": "DONE",
+  "tag": "prd-daniel-ospina-tortoise-17684",
+  "worktree": "/home/cmux/tortoise/.worktrees/prd-17684"
+}
