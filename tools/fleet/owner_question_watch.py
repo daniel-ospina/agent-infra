@@ -924,24 +924,29 @@ def _match_reply_target(text: str, active_entries: List[Dict[str, Any]],
             return None, "ignored-non-active-ref", []
         return None, "unknown-ref", []
 
-    # Until a premature post is corrected, only a unique receipt ID is
-    # authoritative. Issue and PR numbers can identify multiple gates.
-    if any(isinstance(e, dict) and e.get("managed_by") == MANAGED_BY
-           and (e.get("status") == "awaiting_submission" or e.get("pending_inbox_clear")
-                or (e.get("status") == "active" and e.get("corrected")
-                    and e.get("message_digest") not in (visible or set())))
-           for e in all_entries.values()):
-        return None, "awaiting-submission", []
-
     pr_nums = set(_PR_REF_RE.findall(text or ""))
     issue_nums = set(_ISSUE_NUM_RE.findall(text or ""))
-    matched: List[Dict[str, Any]] = []
+
+    def references(entry):
+        pr = str(entry.get("pr_number") or "")
+        issue = _issue_number_from_ref(str(entry.get("issue_ref") or ""))
+        return pr in pr_nums or issue in issue_nums or pr in issue_nums
+
+    # A successful delivery can close one question mid-batch. It still
+    # blocks a plain reply or a shared number, but not a distinct reference.
+    for entry in all_entries.values():
+        if not isinstance(entry, dict) or entry.get("managed_by") != MANAGED_BY:
+            continue
+        if (entry.get("status") == "awaiting_submission"
+                or (entry.get("status") == "active" and entry.get("corrected")
+                    and entry.get("message_digest") not in (visible or set()))):
+            return None, "awaiting-submission", []
+        if entry.get("pending_inbox_clear") and (
+                not entry.get("inbox_answered") or not (pr_nums or issue_nums) or references(entry)):
+            return None, "awaiting-submission", []
+
     if pr_nums or issue_nums:
-        for entry in active_entries:
-            e_pr = str(entry.get("pr_number")) if entry.get("pr_number") not in (None, "") else ""
-            e_issue = _issue_number_from_ref(str(entry.get("issue_ref") or ""))
-            if (e_pr and e_pr in pr_nums) or (e_issue and e_issue in issue_nums) or (e_pr and e_pr in issue_nums):
-                matched.append(entry)
+        matched = [entry for entry in active_entries if references(entry)]
         if len(matched) == 1:
             return matched[0], "explicit-issue-or-pr", []
         if len(matched) > 1:
@@ -1382,6 +1387,8 @@ class OwnerQuestionWatcher:
             # replies must not fall through to a surviving peer on withdrawal.
             if entry["status"] in ("active", "awaiting_submission") and state.get("inbox_cursor"):
                 entry["pending_inbox_clear"] = True
+                entry["inbox_answered"] = (invoked_by == "reply" and receipt_id == rid
+                                           and cleared_state == "ANSWERED" and bool(entry.get("submitted")))
                 entry.pop("inbox_clear_remaining", None)
             if not remaining and gid in routing_groups:
                 # Retry cleanup after the last hold clears, without treating it as an answer.
@@ -1943,6 +1950,7 @@ class OwnerQuestionWatcher:
                 entry["inbox_clear_remaining"] = remaining
             else:
                 entry.pop("pending_inbox_clear", None)
+                entry.pop("inbox_answered", None)
                 entry.pop("inbox_clear_remaining", None)
         final_cursor["retry_routes"] = retry_routes
         final_cursor["retry_offsets"] = {key: i - end for i, key in enumerate(anchors)

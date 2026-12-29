@@ -1294,7 +1294,8 @@ def test_5015_watch_ordinary_reply_intake_restart_dedupe_and_retry(tmp_path, mon
     assert len(sent_to_cell) == 1
 
 
-def test_5015_multi_question_disambiguation_and_shared_inbox_guard(tmp_path):
+@pytest.mark.parametrize("retry_pair", [False, True])
+def test_5015_multi_question_disambiguation_and_shared_inbox_guard(tmp_path, retry_pair):
     remote = _bare_remote(tmp_path)
     state_file = tmp_path / "watch-multi.json"
     _open_cloud_question(remote, tmp_path, rid="oq-cell3-a", host="pi-cell-3",
@@ -1304,6 +1305,7 @@ def test_5015_multi_question_disambiguation_and_shared_inbox_guard(tmp_path):
                          thread="mcp:lane-b", issue_ref="org/app#102", pr_number=202,
                          title="Question B")
     inbox_messages = []
+    fail_first = [True] if retry_pair else []
     sent = []
 
     def runner(argv, timeout=30, input_text=None):
@@ -1319,6 +1321,8 @@ def test_5015_multi_question_disambiguation_and_shared_inbox_guard(tmp_path):
                        "vm-cell-3\tpi-cell-3\trunning\n"
                        "vm-cell-4\tpi-cell-4\trunning\n"), ""
         if argv[1:3] == ["vm", "exec"]:
+            if fail_first and fail_first.pop():
+                return 1, "", "transient"
             sent.append((argv[3], argv[8], argv[9]))
             return 0, "ok", ""
         return 1, "", "unexpected"
@@ -1349,6 +1353,17 @@ def test_5015_multi_question_disambiguation_and_shared_inbox_guard(tmp_path):
     # First tick initializes inbox cursor and surfaces both questions.
     out, rc = watcher.watch()
     assert rc == 0 and sorted(out["poll"]["surfaced"]) == ["oq-cell3-a", "oq-cell4-b"]
+
+    if retry_pair:
+        inbox_messages.extend({"role": "user", "runId": str(i), "text": text}
+                              for i, text in enumerate(("#101 yes", "yes", "#101 again", "#102 yes")))
+        assert watcher.watch()[0]["inbox"]["retryable"] and not sent
+        retried, rc = watcher.watch()
+        assert rc == 0 and sent == [("vm-cell-3", "mcp:lane-a", "#101 yes"),
+                                    ("vm-cell-4", "mcp:lane-b", "#102 yes")]
+        assert len(retried["inbox"]["ignored"]) == 2
+        assert watcher.watch()[1] == 0 and len(sent) == 2
+        return
 
     # Ambiguous plain reply -> never guesses, posts one disambiguation notice.
     inbox_messages.append({"role": "user", "runId": "r-amb", "text": "Approve option 1"})
