@@ -56,13 +56,12 @@ import os
 import re
 import sys
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO_ROOT = os.path.abspath(os.path.join(HERE, "..", ".."))
 HOOK_KEY = "owner-question-lifecycle"
 HOOK_MARKER = "antigravity_owner_question_hook.py"
-PROTOCOL_WINDOW_BYTES = 16384
 
 DEFAULT_HOOKS_REL = os.path.join(".gemini", "config", "hooks.json")
 DEFAULT_LOG_REL = os.path.join(".pi", "agent", "state", "antigravity-owner-question-hook.jsonl")
@@ -251,41 +250,12 @@ def _save_json_dict(path: str, payload: Dict[str, Any]) -> None:
         pass
 
 
-def _find_agents_md(cwd: str) -> Optional[str]:
-    if not cwd:
-        return None
-    try:
-        cur = os.path.abspath(cwd)
-    except OSError:
-        return None
-    seen: Set[str] = set()
-    while cur and cur not in seen:
-        seen.add(cur)
-        cand = os.path.join(cur, "AGENTS.md")
-        if os.path.isfile(cand):
-            return cand
-        parent = os.path.dirname(cur)
-        if parent == cur:
-            break
-        cur = parent
-    return None
+_workspace = _load_py("antigravity_owner_question_workspace", os.path.join(HERE, "owner_question_workspace.py"))
 
 
 def _agents_status(cwd: str) -> Tuple[bool, bool, Optional[str]]:
-    """Return `(is_managed, missing_in_16k, agents_path)` for `cwd`."""
     forced = str(os.environ.get("ORCH_AGY_HOOK_FORCE") or "").strip() == "1"
-    agents_path = _find_agents_md(cwd)
-    if not agents_path:
-        return forced, False, None
-    try:
-        with open(agents_path, "rb") as fh:
-            raw = fh.read(200_000)
-    except OSError:
-        return forced, False, agents_path
-    is_managed = forced or (b"owner_question" in raw)
-    head = raw[:PROTOCOL_WINDOW_BYTES]
-    missing_16k = is_managed and (b"owner_question" not in head or b"submit_brief" not in head)
-    return is_managed, missing_16k, agents_path
+    return _workspace.agents_status(cwd, forced=forced)
 
 
 def _local_receipt_store(qt: Any) -> Any:
