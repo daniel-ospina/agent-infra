@@ -33,10 +33,9 @@
  *      here). Prose about the change's own process/description has no shipped-behaviour
  *      surface and never blocks — the owner's measured pathology was three rounds of
  *      defects in a PR description's prose about its own process.
- *   3. **CEILING** — `decideRound()` applies the class's cap from the canonical
- *      `proportional-gates` §Review Cycles table (via `REVIEW_CYCLE_CAPS`, which
- *      `tier-config-parity.test.ts` pins against that table). At the ceiling: **land if
- *      no blocking finding remains, otherwise ESCALATE naming the blocker.** It never
+ *   3. **CHECKPOINT** — require proof of progress at the class or declared-threat
+ *      threshold. From ten completed repairs, require a fresh diagnosis too. A
+ *      missing prerequisite escalates the blocker. The evaluator never
  *      returns `land` with a blocking finding — that is the invariant this module
  *      exists to hold, and `review-scale.test.ts` drives it directly.
  *
@@ -154,9 +153,10 @@ export interface RoundInput {
   changedFiles: readonly string[];
   /** The adversarial domain's `ADVERSARIAL_BOUND` (`#838`). */
   adversarial?: boolean;
-  /** Evidence from the completed fix and fresh scan. Only explicit High can extend. */
+  /** Evidence from the completed fix and fresh scan. Required at each checkpoint. */
   research?: { cycle: number; source: string; direction: string; progress: string };
   filesChanged?: number;
+  diagnosis?: { cycle: number; cause: string; action: "continue" | "change-direction" | "stop"; reason: string };
 }
 
 export interface RoundDecision {
@@ -397,6 +397,11 @@ export function decideRound(input: RoundInput): RoundDecision {
   const blocking = graded.filter((d) => d.verdict !== "follow_up");
   const followUps = graded.filter((d) => d.verdict === "follow_up");
 
+  const actionable = blocking.every(d => d.verdict === "blocking" && typeof d.finding.outcome === "string");
+  if (!actionable || !Number.isSafeInteger(input.cyclesUsed) || input.cyclesUsed < 0) {
+    return { decision: "escalate", cap, capBasis: basis, blocking, followUps, disclosure: null,
+      reason: "verify the cycle count and each blocking outcome before repair — NOT a landing" };
+  }
   if ((input.cyclesUsed ?? 0) < 1) {
     return {
       decision: "continue",
@@ -411,15 +416,19 @@ export function decideRound(input: RoundInput): RoundDecision {
 
   if (blocking.length > 0) {
     if ((input.cyclesUsed ?? 0) >= cap) {
-      const { research, cyclesUsed, filesChanged } = input;
-      if (input.riskClass?.trim().toLowerCase() === "high" && !input.adversarial &&
+      const { research, cyclesUsed, filesChanged, diagnosis } = input;
+      const known = Object.prototype.hasOwnProperty.call(CAP_BY_CLASS, input.riskClass?.trim().toLowerCase());
+      const hasText = (s: unknown) => typeof s === "string" && s.trim().length > 0;
+      const reassessed = cyclesUsed < 10 || (diagnosis?.cycle === cyclesUsed &&
+        (diagnosis.action === "continue" || diagnosis.action === "change-direction") &&
+        hasText(diagnosis.cause) && hasText(diagnosis.reason));
+      if (known && actionable && reassessed &&
           Number.isSafeInteger(cyclesUsed) && research?.cycle === cyclesUsed &&
           Number.isSafeInteger(filesChanged) && (filesChanged ?? 0) > 0 &&
-          [research.source, research.direction, research.progress].every(s => typeof s === "string" && s.trim()) &&
-          blocking.every(d => d.verdict === "blocking" && typeof d.finding.outcome === "string")) {
+          [research.source, research.direction, research.progress].every(hasText)) {
         return {
           decision: "continue", cap, capBasis: basis, blocking, followUps, disclosure: null,
-          reason: `High checkpoint after cycle ${cyclesUsed} — verify the next repair with a fresh review`,
+          reason: `Evidence verified after cycle ${cyclesUsed} — verify the next repair with a fresh review`,
         };
       }
       return {
@@ -429,7 +438,7 @@ export function decideRound(input: RoundInput): RoundDecision {
         blocking,
         followUps,
         disclosure: null,
-        reason: `the change's ceiling is spent (${input.cyclesUsed}/${cap}) and ${blocking.length} blocking finding(s) remain — escalate naming them; this exit is NOT a landing and is never reported as clean`,
+        reason: `insufficient evidence to continue past the checkpoint (${input.cyclesUsed}/${cap}) and ${blocking.length} blocking finding(s) remain — escalate naming them; this exit is NOT a landing and is never reported as clean`,
       };
     }
     return {
@@ -439,7 +448,7 @@ export function decideRound(input: RoundInput): RoundDecision {
       blocking,
       followUps,
       disclosure: null,
-      reason: `${blocking.length} blocking finding(s) within the ${cap}-cycle ceiling (${input.cyclesUsed}/${cap}) — fix and re-review with a FRESH reviewer`,
+      reason: `${blocking.length} blocking finding(s) before the ${cap}-cycle checkpoint (${input.cyclesUsed}/${cap}) — fix and re-review with a FRESH reviewer`,
     };
   }
 
