@@ -1610,16 +1610,18 @@ def test_5066_echo_does_not_mask_user_retry(rolling_inbox):
     assert b.attempts == [("oq-test", "synthetic-1")] * 2
 
 
-def test_5066_completed_stream_establishes_visibility(rolling_inbox):
+@pytest.mark.parametrize("following", [0, 1, 9])
+def test_5066_completed_stream_establishes_visibility(rolling_inbox, following):
     b = rolling_inbox
     post = b.rows[0]["text"]
     b.rows[0]["text"] = post[:-1]
+    b.append(following, role="system")
     b.tick()
     b.rows[0]["text"] = post
     b.append(role="user")
-    assert not b.tick()["ok"]
+    b.tick()
     assert b.tick()["ok"] and b.tick()["ok"]
-    assert b.attempts == [("oq-test", "synthetic-1")]
+    assert b.attempts == [("oq-test", f"synthetic-{following + 1}")]
 
 
 @pytest.mark.parametrize("run", [None, "same-run"])
@@ -1723,7 +1725,8 @@ def test_5066_prior_copy_outside_edited_baseline(rolling_inbox):
         assert not b.attempts
 
 
-def test_5066_legacy_unmarked_retry_is_not_an_ack(rolling_inbox):
+@pytest.mark.parametrize("trailing", [False, True])
+def test_5066_legacy_unmarked_retry_is_not_an_ack(rolling_inbox, trailing):
     b = rolling_inbox
     b.tick()
     state = watch.load_state(b.path)
@@ -1731,11 +1734,27 @@ def test_5066_legacy_unmarked_retry_is_not_an_ack(rolling_inbox):
     b.append()
     state["inbox_cursor"] = {
         "thread_id": "inbox", "initialized_at": "legacy", "last_checked_at": "legacy",
-        "processed_keys": [watch._inbox_message_key(m, {}) for m in b.rows[::2]],
+        "processed_keys": [watch._inbox_message_key(m, {}) for m in
+                           (b.rows[:1] if trailing else b.rows[::2])],
     }
     watch.save_state(b.path, state)
     assert not b.tick()["ok"] and not b.attempts
     assert b.cursor() == state["inbox_cursor"]
+
+
+def test_5066_visible_post_before_the_successful_repost(rolling_inbox):
+    b = rolling_inbox
+    state = watch.load_state(b.path)
+    entry = state["entries"].pop("oq-test")
+    watch.save_state(b.path, state)
+    b.tick()  # Original post reached the transcript before its sender timed out.
+    b.append(role="user")
+    b.rows.append(dict(b.rows[0], runId="repost"))
+    state = watch.load_state(b.path)
+    state["entries"]["oq-test"] = entry
+    watch.save_state(b.path, state)
+    assert b.tick()["ok"] and b.tick()["ok"]
+    assert b.attempts == [("oq-test", "synthetic-1")]
 
 
 def test_5015_flock_busy_skips_cleanly_mac_only_and_health(tmp_path, monkeypatch):

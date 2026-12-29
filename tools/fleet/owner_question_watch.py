@@ -1722,6 +1722,9 @@ class OwnerQuestionWatcher:
             start = known[-1] + 1 if known else 0
             if truncated and (not start or not identities[start - 1].startswith("id:")):
                 return gap()
+            if ("last_checked_at" in cursor and "retry_routes" not in cursor
+                    and any(m["role"] == "user" for m in messages[start:])):
+                return gap()
             if known and any(keys[i] not in processed and keys[i] not in prior_routes
                              for i in range(known[0], start)):
                 return gap()
@@ -1732,40 +1735,43 @@ class OwnerQuestionWatcher:
                     or not cursor.get("unique") or counts[cursor["through"]] > 1):
                 return gap()
 
-            # Compare all possible placements, including an older copy whose
-            # preceding context has just fallen out of the short window.
+            # The CLI clips the left side. A prior absolute position can
+            # only move left, and only in a truncated response.
+            lower = 0 if truncated else cursor["minimum_position"]
+            upper = len(messages)
+            if position is not None:
+                upper = min(upper, position)
+
+            # Timeline growth includes non-messages. Only compare placements
+            # that could leave the observed number of records outstanding.
+            previous = cursor.get("item_count")
+            remaining = cursor.get("remaining")
+            possible = None
+            if item_count is not None and type(previous) is int and type(remaining) is int:
+                if item_count < previous:
+                    return gap()
+                possible = item_count - previous + remaining
+                lower = max(lower, len(messages) - possible)
+                upper = min(upper, len(messages) - remaining)
+
             if not overlap:
-                if processed or truncated:
+                if processed or truncated or lower > 0:
                     return gap()
                 start = 0
             else:
                 matches = []
-                for end in range(1, len(messages) + 1):
+                for end in range(max(1, lower), upper + 1):
                     n = min(end, len(overlap))
                     if (n == len(overlap) or truncated) and markers[end - n:end] == overlap[-n:]:
                         matches.append(end)
                 if len(matches) != 1 or matches[0] < len(overlap):
                     return gap()
                 start = matches[0]
-                if (position is not None and (start > position or (not truncated and start != position))
-                        or (not truncated and start < cursor["minimum_position"])):
+                if (truncated and (possible is None or possible >= limit)
+                        and not identities[start - 1].startswith("id:")):
                     return gap()
                 if anchors[start - 1] != cursor["through"] and limit != PROCESSED_CURSOR_CAP:
                     return gap()
-
-            stable_id = start and identities[start - 1].startswith("id:")
-            previous = cursor.get("item_count")
-            remaining = cursor.get("remaining")
-            if item_count is not None and type(previous) is int and type(remaining) is int:
-                # T3 counts non-message items too. Growth bounds the number
-                # of new records, including on a wider retry after an edit.
-                growth = item_count - previous
-                possible = growth + remaining
-                if (growth < 0 or len(messages) - start > possible
-                        or (truncated and possible >= limit and not stable_id)):
-                    return gap()
-            elif truncated and not stable_id:
-                return gap()
 
         # Migrate pending keys once. New retry identities include the role,
         # independent of any same-text assistant echo in this CLI slice.
@@ -1795,11 +1801,16 @@ class OwnerQuestionWatcher:
         # newly posted (or corrected) brief, even when it names that exact ID.
         # Use transcript order, including posts baselined on a previous tick.
         visible = set(cursor.get("visible_posts") or []) & known_digests
-        if legacy:
-            visible.update(known_digests.intersection(
-                post_digest(m) for k, m in keyed_msgs[:start] if k in processed))
-        elif start and anchors[start - 1] != cursor["through"]:
-            visible.update(known_digests.intersection([post_digest(messages[start - 1])]))
+        # A streaming post can finish behind a system update. Establish
+        # visibility in transcript order, including the already read prefix.
+        prefix = known[0] if legacy and known else 0
+        visible.update(known_digests.intersection(map(post_digest, messages[prefix:start])))
+        if truncated and any(messages[i]["role"] == "user" for i in batch):
+            unseen = {e.get("message_digest") for e in entries.values()
+                      if isinstance(e, dict) and e.get("status") == "active"
+                      and e.get("submitted") and e.get("message_digest")} - visible
+            if unseen.difference(map(post_digest, messages[start:])):
+                return gap()
         # A failed clarification must not turn into an answer on retry.
         retry_routes = dict(prior_routes)
         end = start
