@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/prd-daniel-ospina-tortoise-17742.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/17739-capture-backfill-and-last-error"
+    },
+    {
+      "kind": "sha",
+      "value": "d9879de3cd56741fab5fc170d4e1c66dfcc70986"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/prd-17742"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 4561,
+  "ended_at": 1798553578,
+  "exit_code": 0,
+  "heartbeat_at": 1798553578,
+  "host": "pi-cell-5",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "pi-cell-5.kprfix-prd-daniel-ospina-tortoise-17742-1798549017-p3916076-06ca8747",
+  "lease_until": 1798590178,
+  "pid": 3916076,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1798549017,
+  "state": "DONE",
+  "tag": "prd-daniel-ospina-tortoise-17742",
+  "worktree": "/home/cmux/tortoise/.worktrees/prd-17742"
+}
