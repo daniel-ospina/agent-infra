@@ -8780,9 +8780,11 @@ if { [ "$VERDICT" = "clean" ] || [ "$VERDICT" = "not-clean" ]; } && [ -z "$CARRY
   echo "✅ tortoise#7391 review evidence verified: $EVIDENCE" >&2
 fi
 
-# Closure proof is checked before a clean-family record can be written.
+# Closure proof is checked before a full clean record can be written. clean-micro
+# and clean-low certify the micro/low PROCESS (a label or content shape), not a
+# Closure Proof Table, so they must stay recordable without one.
 CLOSURE_DIGEST=""
-if [[ "$VERDICT" == clean* ]] && [ -n "$REPO" ]; then
+if [ "$VERDICT" = clean ] && [ -n "$REPO" ]; then
   CLOSURE_PROOF="${DIFF_NORMALIZER%/*}/closure-proof.py"
   if [ ! -f "$CLOSURE_PROOF" ] && [ -n "${AGENT_INFRA_PATH:-}" ]; then
     CLOSURE_PROOF="$AGENT_INFRA_PATH/scripts/lib/closure-proof.py"
