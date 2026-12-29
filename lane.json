@@ -1,0 +1,21 @@
+{
+  "artifacts": [],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 605,
+  "exit_code": null,
+  "heartbeat_at": 1798578320,
+  "host": "pi-cell-4",
+  "issue": 80,
+  "kind": "prfix",
+  "lane_id": "pi-cell-4.kprfix-80-1798578320-p2848850-423eee44",
+  "lease_until": 1798578925,
+  "pid": 2848850,
+  "reason": null,
+  "repo": null,
+  "schema": 1,
+  "started_at": 1798578320,
+  "state": "RUNNING",
+  "tag": "80",
+  "worktree": "/tmp/tmp.9FrLj4Joe7/lbwt2"
+}
