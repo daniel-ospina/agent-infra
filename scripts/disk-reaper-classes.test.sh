@@ -682,9 +682,14 @@ fi
 exec "$REAL_GIT" "$@"
 STUB
     chmod +x "$base/bin/git"
-    PATH="$base/bin:$PATH" REAL_GIT="$REAL_GIT" SYNC="$base" CANDIDATE="$wt" \
+    # A signal interrupts wait. Stay in the tree and drain this subshell's
+    # bounded job before returning control to fixture cleanup.
+    . "$HERE/lib/bounded.sh" || return 1
+    [ "$TB_TIMEOUT_KIND" != invalid ] || return 1
+    trap 'trap "" HUP INT TERM; wait; exit 1' HUP INT TERM
+    TMPDIR="$base" TB_BOUND_TMP_FALLBACKS="" PATH="$base/bin:$PATH" REAL_GIT="$REAL_GIT" SYNC="$base" CANDIDATE="$wt" \
         REAP_AW_STATE_DIR="$base/state" REAP_AW_ROOTS="$root" \
-        bash "$owner" --apply >"$base/out" 2>"$base/err" &
+        tb_timeout 120 bash "$owner" --apply >"$base/out" 2>"$base/err" &
     pid=$!
     deadline=$((SECONDS + 60))
     while [ ! -f "$base/status" ] && kill -0 "$pid" 2>/dev/null && [ "$SECONDS" -lt "$deadline" ]; do
