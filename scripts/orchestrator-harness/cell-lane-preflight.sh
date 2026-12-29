@@ -63,8 +63,8 @@
 #
 #   --keys <file>   the env file the launcher sources. Default: $LANE_PREFLIGHT_KEYS, else $ENV_FILE
 #                   (exclusive), else `$HOME/keys.env` -> `$HOME/pi-keys.env` -> `${CELL_HOME}/keys.env`
-#                   (when `CELL_HOME != HOME`; last non-empty wins, matching `spawn-gate.sh`,
-#                   `lane-env.sh`, and `wt_lane_pair()`).
+#                   (when `CELL_HOME != HOME`; last non-empty wins, matching `spawn-gate.sh` and
+#                   `lane-env.sh`, and `wt_lane_pair()` for `$HOME/keys.env` -> `$HOME/pi-keys.env`).
 #                   Unreadable, with no AMBIENT key either, is a REFUSAL (a lane started without a key
 #                   burns its slot and reports `(no response)` at the end).
 #                   The credential is `<PROVIDER>_API_KEY` — `DEEPSEEK_API_KEY`, `VENICE_API_KEY` … —
@@ -430,8 +430,7 @@ _pf_env_candidates() {
   return 0
 }
 
-if { [ "$PROVIDER_SET" = "0" ] && [ -z "${PI_LANE_PROVIDER:-}" ]; } \
-   || { [ "$MODEL_SET" = "0" ] && [ -z "${MODEL:-}" ]; }; then
+if [ "$MODEL_SET" = "0" ] && [ -z "${MODEL:-}" ]; then
   _pf_fp=""; _pf_fm=""
   while IFS= read -r _pf_cand; do
     [ -n "$_pf_cand" ] || continue
@@ -442,24 +441,23 @@ if { [ "$PROVIDER_SET" = "0" ] && [ -z "${PI_LANE_PROVIDER:-}" ]; } \
     ) 2>/dev/null || true )"
     _pf_pv="$(printf '%s\n' "$_pf_pair" | sed -n '1s/^P=//p' | tr -d '\r')"
     _pf_mv="$(printf '%s\n' "$_pf_pair" | sed -n '2s/^M=//p' | tr -d '\r')"
-    case "$_pf_pv" in
-      ''|*[[:space:]]*) : ;;
-      *)
-        if [ "$_pf_pv" != "$_pf_fp" ] && [ -z "$_pf_mv" ]; then
-          _pf_fm=""
-        fi
-        _pf_fp="$_pf_pv"
-        ;;
-    esac
-    case "$_pf_mv" in ''|*[[:space:]]*) : ;; *) _pf_fm="$_pf_mv" ;; esac
+    case "$_pf_pv" in ''|*[[:space:]]*) _pf_pv="" ;; esac
+    case "$_pf_mv" in ''|*[[:space:]]*) _pf_mv="" ;; esac
+    if [ -n "$_pf_pv" ]; then
+      if [ "$_pf_pv" != "$_pf_fp" ]; then
+        _pf_fm=""
+      fi
+      _pf_fp="$_pf_pv"
+    fi
+    [ -n "$_pf_mv" ] && _pf_fm="$_pf_mv"
   done <<EOF
 $(_pf_env_candidates)
 EOF
-  if [ "$PROVIDER_SET" = "0" ] && [ -z "${PI_LANE_PROVIDER:-}" ] && [ "$MODEL_SET" = "0" ] && [ -n "$_pf_fp" ]; then
+  if [ "$PROVIDER_SET" = "0" ] && [ -z "${PI_LANE_PROVIDER:-}" ] && [ -n "$_pf_fp" ]; then
     PROVIDER="$_pf_fp"
   fi
   _pf_fp_eff="${_pf_fp:-deepseek}"
-  if [ "$MODEL_SET" = "0" ] && [ -z "${MODEL:-}" ] && [ -n "$_pf_fm" ] && [ "$_pf_fp_eff" = "${PROVIDER:-deepseek}" ]; then
+  if [ -n "$_pf_fm" ] && [ "$_pf_fp_eff" = "${PROVIDER:-deepseek}" ]; then
     MODEL="$_pf_fm"
   fi
 fi

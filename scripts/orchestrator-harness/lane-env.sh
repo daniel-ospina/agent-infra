@@ -140,6 +140,7 @@ if [ "$_lane_env_any" = "0" ]; then
   # Not fatal: a box whose credentials arrive from the ambient environment is legitimate (that is how a
   # controller-spawned lane works). Named, so the 7-second death above is a grep and not an investigation.
   _lane_env_missing="${_lane_env_explicit:-${_lane_env_home:+${_lane_env_home%/}/keys.env}}"
+  [ -n "$_lane_env_missing" ] || _lane_env_missing="${_lane_env_cell:+${_lane_env_cell%/}/keys.env}"
   [ -n "$_lane_env_missing" ] || _lane_env_missing="/nonexistent/keys.env"
   _lane_env_emit "[$_lane_env_label] env: no readable $_lane_env_missing — relying on the inherited environment for credentials"
 fi

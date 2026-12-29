@@ -1018,5 +1018,20 @@ A41F_OUT="$(cd "$A41" && env -u DEEPSEEK_API_KEY -u ENV_FILE -u LANE_PREFLIGHT_K
   && ok "A41i trailing-slash HOME equals CELL_HOME so pi-keys.env wins over keys.env" \
   || bad "A41i expected rc=0 sk-slash-pikeys (rc=$A41F_RC out=$A41F_OUT key=$(cat "$A41/f.key" 2>/dev/null))"
 
+A41J_OUT="$(cd "$A41" && env -u DEEPSEEK_API_KEY -u ENV_FILE -u CELL_HOME -u LANE_PREFLIGHT_KEYS \
+  -u PI_LANE_PROVIDER PI_LANE_MODEL=deepseek-flash A41_KEY_OUT="$A41/j.key" HOME="$A41/home" PATH="$A41/bin:/usr/bin:/bin" \
+  bash "$TARGET" --repo "$A41/repo" --bound 10 --attempts 1 2>/dev/null)"; A41J_RC=$?
+[ "$A41J_RC" -eq 0 ] && assert_has "A41j ambient PI_LANE_MODEL does not pair with env-file PI_LANE_PROVIDER=codex" "model=deepseek/deepseek-flash" "$A41J_OUT" \
+  || bad "A41j expected rc=0 and model=deepseek/deepseek-flash, got rc=$A41J_RC: $A41J_OUT"
+
+mkdir -p "$A41/ws-switch"
+printf 'export PI_LANE_PROVIDER=deepseek\nexport PI_LANE_MODEL=deepseek-reasoner\n' > "$A41/ws-switch/keys.env"
+printf 'export PI_LANE_PROVIDER=codex\nexport PI_LANE_MODEL="bad model"\n' > "$A41/ws-switch/pi-keys.env"
+A41K_OUT="$(cd "$A41" && env -u CODEX_API_KEY -u ENV_FILE -u CELL_HOME -u LANE_PREFLIGHT_KEYS \
+  -u PI_LANE_PROVIDER -u PI_LANE_MODEL HOME="$A41/ws-switch" CODEX_BIN="$A41/bin/codex" PATH="$A41/bin:/usr/bin:/bin" \
+  bash "$TARGET" --repo "$A41/repo" --bound 10 --attempts 1 2>/dev/null)"; A41K_RC=$?
+[ "$A41K_RC" -eq 0 ] && assert_has "A41k provider switch with whitespace PI_LANE_MODEL clears prior model" "model=codex/gpt-6.2-sol" "$A41K_OUT" \
+  || bad "A41k expected rc=0 and model=codex/gpt-6.2-sol, got rc=$A41K_RC: $A41K_OUT"
+
 printf '\ncell-lane-preflight: %d passed, %d failed\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]
