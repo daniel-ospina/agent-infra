@@ -78,6 +78,29 @@ releases them fenced on settle/archive/disappearance. The agent should still cal
 immediately when it knows its key, closing the window before the first sync tick. See
 [`fleet-liveness.md`](fleet-liveness.md) §7 for TTL recovery and the stated host boundaries.
 
+## Checking completion (#5042)
+
+A terminal turn says the worker stopped. The receiver still uses JSON `status` for that
+accounting. A status poll does no review and returns `objectiveStatus=unverified`.
+
+Before claiming completion, a worker runs `python3 "$AGENT_INFRA_PATH/scripts/t3_completion.py" check`
+from the repository. This invokes one ephemeral, read-only Codex review of the T3 user inputs
+and current commit. It requires a configured Codex CLI and a complete local thread history.
+It validates the cited lines in Git and checks native pending input and the configured owner
+receipt store before and after review. Use it for outcomes provable from committed artifacts.
+External delivery, execution or rollout without independent proof remains unverified.
+A missing verifier, truncated history or unavailable store also leaves the objective unverified.
+
+Relay the verified message verbatim once. On a gap, continue only authorized independent work,
+then recheck after evidence changes. The checker never sends a message or changes a decision.
+Launch and send with `--wait` withhold zero-exit replies without matching proof and return
+nonzero for unverified results. An existing request for input still exits 2.
+
+The trusted project hook in `.codex/hooks.json` can request one corrective continuation for an
+explicit completion claim. It cannot retract text T3 has already displayed. It needs normal
+Codex hook trust. Other checkouts need their own trusted entry pointing at this helper.
+Neither the launcher nor the checker installs hooks or grants trust.
+
 ## `surface` option across dispatch layers
 
 - `auto` (default): selects `t3` iff `t3_headed_ready` is true and `--repo`/`--branch` are given

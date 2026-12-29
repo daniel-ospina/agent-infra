@@ -13,6 +13,10 @@ Repair stale claims, flags and faulty checks. Respect P0 and approval gates. Rev
 
 **When the owner approves the content of an exact change, apply it.** A changed proposal needs fresh approval. **Unsure which diff was approved**? Show that exact diff, ask for the one-line confirmation and never apply it until confirmed.
 
+## T3 completion
+
+Before claiming a T3 objective is complete or settling a goal-bearing thread, run `python3 "$AGENT_INFRA_PATH/scripts/t3_completion.py" check` from its checkout. Relay only the verified outcome and evidence once. A finished step, successful exit or green PR is a checkpoint. On missing evidence, continue only authorized steps and recheck only when evidence changes. Otherwise report the specific gap without implying success. Never infer approval, reopen an answered decision or wake a quiet thread.
+
 ## ⛔ USER QUESTIONS PROTOCOL
 
 Use these steps on every turn, including background work, recovery and resumed sessions. Never present a bare choice or issue number. Keep the full decision understandable on a phone.

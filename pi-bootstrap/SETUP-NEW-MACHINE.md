@@ -127,6 +127,52 @@ host).
 > Tip: if you ever lose the file, every key is re-generatable from each
 > provider's dashboard (DeepSeek, OpenRouter, Z.ai, Anthropic, Moonshot, Qwen).
 
+### Desktop research and T3 Code
+
+Desktop setup checks that a fresh non-interactive zsh exports `PERPLEXITY_API_KEY`
+and that the SEO MCP server lists both Perplexity tools. If setup reports an
+incomplete research configuration, finish these steps and rerun it.
+
+1. Create `~/.zshenv` if needed and set its mode to `0600`. Move the existing
+   Perplexity export there from `~/.zshrc`, or source a private credential file
+   containing the export. If `ZDOTDIR` is set, use that directory for the profile.
+   Keep the startup file silent. Enter secrets through your editor or credential
+   store so they stay out of shell history and MCP configuration.
+2. Run `npm ci --prefix mcp-servers/seo-intelligence` from the agent-infra checkout.
+   If Node is installed outside the system path (for example, through Homebrew),
+   add its bin directory to `PATH` in `~/.zshenv` so a GUI-launched T3 process
+   can find it.
+3. In T3 Code, add or update the `seo-intelligence` MCP server for the Mac
+   environment using the MCP server update tool. Use this configuration,
+   substituting the absolute path to your persistent checkout.
+
+   ```json
+   {
+     "name": "seo-intelligence",
+     "server": {
+       "command": "/bin/zsh",
+       "args": [
+         "-c",
+         "cd -- \"$1\" && exec ./node_modules/.bin/tsx ./server.ts",
+         "seo-intelligence",
+         "/absolute/path/to/agent-infra/mcp-servers/seo-intelligence"
+       ]
+     }
+   }
+   ```
+
+4. Run the desktop check from agent-infra. Pass each consumer workspace root to
+   also check its `.mcp.json`. Omit the workspace arguments to check only the
+   local shell and server. Start a fresh T3 agent in the target environment and
+   run a cheap `perplexity_search` to confirm registration and API access.
+
+   ```bash
+   python3 pi-bootstrap/lib/check-desktop-research.py --verify /path/to/workspace
+   ```
+
+The workspace check is read-only and can run independently by omitting
+`--verify`. Its findings identify the file and the entry to repair.
+
 ## Step 4 — What pi should do here
 
 Read `HANDOFF.md` (in this same folder) — it's the instructions for this

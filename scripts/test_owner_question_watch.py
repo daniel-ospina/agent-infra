@@ -1161,3 +1161,44 @@ def test_5015_flock_busy_skips_cleanly_mac_only_and_health(tmp_path, monkeypatch
         watch._append_rolling_log(str(log_path), {"i": i, "pad": "x" * 100}, max_bytes=1024)
     assert log_path.stat().st_size <= 1024
     assert stat.S_IMODE(log_path.stat().st_mode) == 0o600
+
+
+def test_5015_watch_abstained_log_redacts_detail(tmp_path, monkeypatch):
+    log_path = tmp_path / "abstain.log"
+    state_file = tmp_path / "state.json"
+
+    class FakeStore:
+        remote = "https://example.invalid/owner-q.git"
+
+    class FakeQt:
+        TERMINAL_STATES = ("ANSWERED", "WITHDRAWN")
+
+        @staticmethod
+        def list_open_receipts(store=None):
+            return {
+                "lookup_status": "unmeasured",
+                "coverage": "unmeasured",
+                "authoritative": False,
+                "errors": [
+                    "git batch fetch timed out for https://github.com/org/priv.git "
+                    "token=ghp_1234567890abcdef tid=11111111-2222-3333-4444-555555555555"
+                ],
+                "exit_code": 3,
+            }
+
+    watcher = watch.OwnerQuestionWatcher(
+        store=FakeStore(), qt=FakeQt(), state_file=str(state_file),
+        host="mac-test", env={},
+    )
+    out, rc = watcher.watch(log_file=str(log_path))
+    assert rc == watch.EXIT_UNMEASURED
+    assert out["abstained"] is True
+    row = json.loads(log_path.read_text().strip())
+    assert row["lookup_status"] == "unmeasured"
+    assert "timed out" in row["error_summary"]
+    assert "https://" not in row["error_summary"]
+    assert "ghp_" not in row["error_summary"]
+    assert "11111111-2222-3333-4444-555555555555" not in row["error_summary"]
+    assert "<url>" in row["error_summary"]
+    assert "<token>" in row["error_summary"]
+    assert "<id>" in row["error_summary"]
