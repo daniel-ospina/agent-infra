@@ -63,6 +63,7 @@ import {
 import {
   asConfigStringField,
   captureStatusLine,
+  hasProductCapture,
   resolveCaptureGate,
   resolveProjectRoot,
   type CaptureGateResult,
@@ -1017,8 +1018,17 @@ export async function captureToHosted(
 
 export function createReflectHook(
   config: ReflectConfig,
-  opts?: { projectDir?: string; env?: NodeJS.ProcessEnv; captureRetry?: CaptureRetryDeps },
+  opts?: {
+    projectDir?: string;
+    env?: NodeJS.ProcessEnv;
+    captureRetry?: CaptureRetryDeps;
+    productCapturePath?: string;
+  },
 ): (pi: ExtensionAPI) => void {
+  if (hasProductCapture(import.meta.dirname || __dirname, opts?.productCapturePath)) {
+    return () => {};
+  }
+
   const env = opts?.env ?? process.env;
   // The gate's projectDir is the RAW session cwd, never `resolveProjectRoot(cwd)`:
   // `resolveProjectCaptureScope` already resolves the repo root AND walks every

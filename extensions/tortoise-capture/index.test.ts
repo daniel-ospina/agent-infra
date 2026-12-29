@@ -626,6 +626,50 @@ describe("#803 capture egress gate (repo opt-out + env deny)", () => {
     ).toBe(false);
   });
 
+  test.each([true, false])("agent_end with product capture installed: %s", async (installed) => {
+    const root = mkdtempSync(join(tmpdir(), "capture-owner-"));
+    dirs.push(root);
+    const extensionsDir = join(root, "extensions");
+    mkdirSync(extensionsDir);
+    const productCapturePath = join(extensionsDir, "tortoise-capture.ts");
+    if (installed) writeFileSync(productCapturePath, "export default () => {};");
+    const apiUrl = "https://capture.example";
+    const fetchMock = vi.fn(async () => new Response('{}', { status: 200 }));
+    vi.stubGlobal("fetch", fetchMock);
+    vi.stubEnv("HOME", root);
+    vi.stubEnv("PI_CODING_AGENT_DIR", root);
+    vi.stubEnv("TORTOISE_FALLBACK_DIR", join(root, "spool"));
+    vi.stubEnv("TORTOISE_API_URL", undefined);
+    vi.stubEnv("TORTOISE_API_KEY", undefined);
+    vi.stubEnv("TORTOISE_CAPTURE_CLOUD", undefined);
+    const handlers: Record<string, (event: any, ctx: any) => Promise<void>> = {};
+    try {
+      vi.resetModules();
+      const { default: capture } = await import("./index");
+      capture({ on: (name: string, fn: any) => { handlers[name] = fn; } } as any, {
+        config: { autoCapture: true, cloud: true, apiKey: "tt_x", apiUrl },
+      });
+      await handlers["agent_end"]?.(
+        { messages: [{ role: "user", content: "ship it" }] },
+        { cwd: root, sessionManager: { getSessionId: () => `owner-${installed}`, getEntries: () => [] } },
+      );
+      if (installed) {
+        expect(handlers["agent_end"]).toBeUndefined();
+        expect(fetchMock).not.toHaveBeenCalled();
+      } else {
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+        expect(fetchMock).toHaveBeenCalledWith(
+          `${apiUrl}/v1/sessions`,
+          expect.objectContaining({ method: "POST" }),
+        );
+      }
+    } finally {
+      vi.unstubAllGlobals();
+      vi.unstubAllEnvs();
+      vi.resetModules();
+    }
+  });
+
   test("REAL agent_end handler: an INTERMEDIATE package deny blocks egress from a descendant cwd", async () => {
     // #803 review cycle 4 P1 + P2: the handler used to pass
     // `resolveProjectRoot(ctx.cwd)` and built its gate inline, so (a) a deny at
@@ -672,6 +716,7 @@ describe("#803 capture egress gate (repo opt-out + env deny)", () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     try {
       tortoiseCapture(pi as any, {
+        productCapturePath: join(home, "tortoise-capture.ts"),
         config: {
           autoCapture: true,
           cloud: true,
@@ -1008,7 +1053,7 @@ describe("config boundary normalisation (#803 review P1)", () => {
     try {
       const handlers: string[] = [];
       const pi = { on: (name: string) => handlers.push(name) } as any;
-      expect(() => tortoiseCapture(pi)).not.toThrow();
+      expect(() => tortoiseCapture(pi, { productCapturePath: join(home, "tortoise-capture.ts") })).not.toThrow();
       expect(handlers).toContain("agent_end");
     } finally {
       process.env.HOME = savedHome;
