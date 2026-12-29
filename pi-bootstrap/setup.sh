@@ -1399,6 +1399,7 @@ fi
 fleet_tools=(liveness.py lane_liveness.py claim_lanes.py fleet-health.py map-sessions.py pr_state.py triage.py triage_arms.py branch_watch.py remote_dispatch.py dispatch_preflight.py fleet_snapshot.py outcome_canary.py successor_preflight.py t3_claim_sync.py owner_question_watch.py owner_question_workspace.py codex_owner_question_hook.py antigravity_owner_question_hook.py)
 mkdir -p "$DEST/scripts/fleet"
 tools_copied=0
+tool_names=""
 for base in "${fleet_tools[@]}"; do
   farm_declared_rel+="scripts/fleet/$base"$'\n'
   f="$INFRA_ROOT/tools/fleet/$base"
@@ -1413,12 +1414,14 @@ for base in "${fleet_tools[@]}"; do
   fi
   if farm_install "$f" "$dest"; then
     tools_copied=$((tools_copied+1))
+    tool_name=${base%.py}
+    tool_names+="${tool_names:+ + }${tool_name//_/-}"
   else
     echo "    scripts/fleet farm: farm_install FAILED for $f — the previous copy (if any) is untouched" >&2
     farm_missing+="scripts/fleet/$base (install failed)"$'\n'
   fi
 done
-echo "    scripts/fleet farm: $tools_copied copied (lane-liveness + claim-lanes + fleet-health + map-sessions + pr-state + triage/triage-arms + branch-watch + remote-dispatch + dispatch-preflight + fleet-snapshot + outcome-canary + successor-preflight + t3-claim-sync + owner-question-watch + codex-owner-question-hook + antigravity-owner-question-hook, #1178/#1777/#2866/#4046/#4340/#4386/#3259)"
+echo "    scripts/fleet farm: $tools_copied copied ($tool_names, #1178/#1777/#2866/#4046/#4340/#4386/#3259)"
 
 # Migration off the deprecated location (#1277). The farm used to write
 # $DEST/tools/fleet/, one of the very paths pi's startup scan rejects — so a
