@@ -6986,7 +6986,9 @@ ck "R11d …records walltime.tsv row for codex run" $?
 # R12: run_agent resolves PI_LANE_PROVIDER/MODEL from ENV_FILE or $HOME/pi-keys.env without
 # leaking MAX_LOAD/OR/REPO, avoids half-pinning, and injects unset <PROVIDER>_API_KEY in child.
 _r12="$TMP/r12-env-pair"; mkdir -p "$_r12/O/logs" "$_r12/O/state" "$_r12/repo" "$_r12/bin" "$_r12/home" "$_r12/empty-home" "$_r12/dual-home" "$_r12/cell"
+git init -q --bare "$_r12/origin.git"
 git -C "$_r12/repo" init -q && git -C "$_r12/repo" remote add origin https://github.com/daniel-ospina/demo.git
+git -C "$_r12/repo" config url."$_r12/origin.git".insteadOf https://github.com/daniel-ospina/demo.git
 seed_capacity_instrument "$_r12/O"
 cat > "$_r12/bin/codex" <<'FCX12'
 #!/usr/bin/env bash
