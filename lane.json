@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/prd-daniel-ospina-tortoise-17707.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/17700-redeem-clamp-and-mutant-guards"
+    },
+    {
+      "kind": "sha",
+      "value": "d8af88663bb05c5463cf15b60491d640ea5a9ce2"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/prd-17707"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 877,
+  "ended_at": 1798521016,
+  "exit_code": 0,
+  "heartbeat_at": 1798521016,
+  "host": "pi-cell-3",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "pi-cell-3.kprfix-prd-daniel-ospina-tortoise-17707-1798520139-p2263097-e32a4c5d",
+  "lease_until": 1798557616,
+  "pid": 2263097,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1798520139,
+  "state": "DONE",
+  "tag": "prd-daniel-ospina-tortoise-17707",
+  "worktree": "/home/cmux/tortoise/.worktrees/prd-17707"
+}
