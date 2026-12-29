@@ -371,7 +371,7 @@ def test_install_preserves_existing_hooks_checks_and_uninstalls(tmp_path):
     assert chk1["trusted"] == {"UserPromptSubmit": False, "Stop": False}
     assert "/hooks" in chk1["trust_note"]
 
-    # Read-only config.toml trust check reports trusted=True once Codex records trusted_hash.
+    # Short digests at the right positions provide no evidence of trust.
     resolved_hp = str(hooks_json.resolve())
     (codex_home / "config.toml").write_text(
         f'[hooks.state."{resolved_hp}:user_prompt_submit:1:0"]\n'
@@ -380,9 +380,12 @@ def test_install_preserves_existing_hooks_checks_and_uninstalls(tmp_path):
         'trusted_hash = "sha256:fedcba9876543210"\n'
     )
     chk_t, rc_t = hook.install_hooks(str(codex_home), script_path=script, check=True)
-    assert rc_t == 0 and chk_t["all_trusted"] is True
-    assert chk_t["trusted"] == {"UserPromptSubmit": True, "Stop": True}
-    assert "trust_note" not in chk_t
+    assert rc_t == 0 and chk_t["all_trusted"] is False
+    assert chk_t["trusted"] == {"UserPromptSubmit": False, "Stop": False}
+    assert "/hooks" in chk_t["trust_note"]
+    assert {key: row["trust"] for key, row in chk_t["events"].items()} == {
+        "UserPromptSubmit": "invalid", "Stop": "invalid",
+    }
 
     # Uninstall removes only our entries and preserves existing hooks.
     un, rc_u = hook.install_hooks(str(codex_home), script_path=script, uninstall=True)

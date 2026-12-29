@@ -17,6 +17,135 @@ PROTOCOL = "owner_question submit_brief"
 LEGACY = "Follow the project rules."
 
 
+def home_snapshot(home):
+    files = {}
+    for path in home.iterdir():
+        s = path.lstat()
+        files[path.name] = (s.st_ino, s.st_mode, s.st_mtime_ns,
+                            path.read_bytes() if path.is_file() else None)
+    return files
+
+
+def codex_install(home, *, check=True, rc=0):
+    script = FLEET / "codex_owner_question_hook.py"
+    provider = home / "codex"
+    if not provider.exists():
+        provider.write_text('#!/bin/sh\ntouch "$HOME/provider-invoked"\nexit 1\n')
+        provider.chmod(0o700)
+    for path in home.iterdir():
+        os.utime(path, (1, 1))
+    before = home_snapshot(home)
+    run = subprocess.run(
+        [sys.executable, "-IBS", str(script), "install", "--json", *(["--check"] if check else [])],
+        env={"HOME": str(home), "CODEX_HOME": str(home), "PATH": f"{home}:/usr/bin:/bin"},
+        cwd=home, timeout=5, capture_output=True, text=True, stdin=subprocess.DEVNULL,
+    )
+    assert run.returncode == rc and run.stderr == "", run
+    assert not (home / "provider-invoked").exists()
+    assert not (home / "PRIVATE_FIXTURE").exists()
+    assert "PRIVATE_FIXTURE" not in run.stdout and "sha256:" + "0" * 64 not in run.stdout
+    if check:
+        assert before == home_snapshot(home)
+    elif "config.toml" in before:
+        assert before["config.toml"] == home_snapshot(home)["config.toml"]
+    result = json.loads(run.stdout)
+    assert result["ok"] is (rc == 0)
+    assert result["all_trusted"] is False
+    assert result["trusted"] == {"UserPromptSubmit": False, "Stop": False}
+    assert result["execution"] == "unobserved"
+    assert set(result["events"]) == {"UserPromptSubmit", "Stop"}
+    return result
+
+
+def test_codex_missing_registrations(tmp_path):
+    missing = codex_install(tmp_path, rc=1)
+    assert sorted(missing["missing"]) == ["Stop", "UserPromptSubmit"]
+
+
+@pytest.mark.parametrize(("digest", "trust"), [("0" * 64, "unverified"), ("abcd", "invalid")])
+def test_codex_same_position_stale_hash_never_establishes_trust(tmp_path, digest, trust):
+    hooks = tmp_path / "hooks.json"
+    config = tmp_path / "config.toml"
+    config.write_text("".join(
+        f'[hooks.state."{hooks}:{event}:0:0"]\ntrusted_hash = "sha256:{digest}"\n'
+        for event in ("user_prompt_submit", "stop")
+    ))
+    original = config.read_bytes()
+    installed = codex_install(tmp_path, check=False)
+    assert config.read_bytes() == original
+    for report in (installed, codex_install(tmp_path)):
+        assert report["events"] == {
+            event: {"registration": "registered", "trust": trust, "disabled": False}
+            for event in ("UserPromptSubmit", "Stop")
+        }
+    raw = json.loads(hooks.read_bytes())
+    raw["hooks"]["Stop"][0]["hooks"][0]["timeout"] = 17
+    hooks.write_text(json.dumps(raw))
+    changed = codex_install(tmp_path, rc=1)
+    assert changed["drifted"] == ["Stop"] and changed["missing"] == []
+    assert changed["events"]["Stop"]["trust"] == trust
+
+
+@pytest.mark.parametrize("change", ["duplicate", "type", "command", "timeout"])
+def test_codex_registration_drift(tmp_path, change):
+    codex_install(tmp_path, check=False)
+    path = tmp_path / "hooks.json"
+    raw = json.loads(path.read_bytes())
+    handlers = raw["hooks"]["UserPromptSubmit"][0]["hooks"]
+    if change == "duplicate":
+        handlers.append(handlers[0])
+    elif change == "command":
+        handlers[0]["command"] += " --PRIVATE_FIXTURE"
+    elif change == "type":
+        handlers[0]["type"] = "prompt"
+    else:
+        del handlers[0]["timeout"]
+    path.write_text(json.dumps(raw))
+    report = codex_install(tmp_path, rc=1)
+    assert report["drifted"] == ["UserPromptSubmit"] and report["missing"] == []
+    assert report["events"]["Stop"]["registration"] == "registered"
+
+
+@pytest.mark.parametrize("feature", ["hooks", "codex_hooks"])
+def test_codex_disabled_and_foreign_hooks(tmp_path, feature):
+    hooks = tmp_path / "hooks.json"
+    foreign = {"type": "command", "command": "touch PRIVATE_FIXTURE"}
+    hooks.write_text(json.dumps({"hooks": {"Stop": [{"hooks": [foreign]}]}}))
+    codex_install(tmp_path, check=False)
+    assert json.loads(hooks.read_bytes())["hooks"]["Stop"][0]["hooks"] == [foreign]
+    assert codex_install(tmp_path)["events"]["Stop"]["trust"] == "absent"
+    config = tmp_path / "config.toml"
+    config.write_text(f'[hooks.state."{hooks}:stop:1:0"]\nenabled = false\n')
+    events = codex_install(tmp_path)["events"]
+    assert events["Stop"]["disabled"] is True and events["UserPromptSubmit"]["disabled"] is False
+    for enabled in (True, False):
+        config.write_text(f"[features]\n{feature} = {str(enabled).lower()}\n")
+        states = codex_install(tmp_path)["events"]
+        assert [row["disabled"] for row in states.values()] == [not enabled] * 2
+
+
+@pytest.mark.parametrize("bad", ["malformed", "fifo", "directory", "oversize"])
+@pytest.mark.parametrize("filename", ["config.toml", "hooks.json"])
+def test_codex_unavailable_inputs(tmp_path, bad, filename):
+    codex_install(tmp_path, check=False)
+    path = tmp_path / filename
+    path.unlink(missing_ok=True)
+    if bad == "fifo":
+        os.mkfifo(path)
+    elif bad == "directory":
+        path.mkdir()
+    elif bad == "oversize":
+        path.write_text(" " * (1024 * 1024 + 1) + ("{}" if path.suffix == ".json" else ""))
+    else:
+        path.write_text("[PRIVATE_FIXTURE")
+    if filename == "config.toml":
+        for row in codex_install(tmp_path)["events"].values():
+            assert row == {"registration": "registered", "trust": "unavailable", "disabled": None}
+    else:
+        rows = codex_install(tmp_path, rc=1)["events"]
+        assert [e["registration"] for e in rows.values()] == ["unavailable"] * 2
+
+
 def git(repo, *args):
     subprocess.run(
         ["git", "-C", str(repo), *args], check=True, timeout=10, text=True,
