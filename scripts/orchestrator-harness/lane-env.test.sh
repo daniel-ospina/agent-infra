@@ -240,13 +240,6 @@ out_ap="$(env -i PATH=/usr/bin:/bin HOME="$T/pair_ambp" PI_LANE_PROVIDER=codex b
   'LANE_ENV_LABEL=t . "$1" >/dev/null 2>&1; bash -c "printf %s/%s \"\${PI_LANE_PROVIDER-<unset>}\" \"\${PI_LANE_MODEL-<unset>}\""' _ "$LIB")"
 eq "$out_ap" "codex/<unset>" "(A15l) ambient provider keeps a file model for another provider from riding along"
 
-mkdir -p "$T/blank_cred"
-printf 'LANE_CANARY_A=from-keys\nexport DEEPSEEK_API_KEY=sk-real\n' > "$T/blank_cred/keys.env"
-printf 'LANE_CANARY_A=\nexport DEEPSEEK_API_KEY=\n' > "$T/blank_cred/pi-keys.env"
-out_bc="$(env -i PATH=/usr/bin:/bin HOME="$T/blank_cred" bash -c \
-  'LANE_ENV_LABEL=t . "$1" >/dev/null 2>&1; bash -c "printf %s/%s \"\${LANE_CANARY_A-<unset>}\" \"\${DEEPSEEK_API_KEY-<unset>}\""' _ "$LIB")"
-eq "$out_bc" "from-keys/sk-real" "(A15m) a later blank credential assignment does not clobber an earlier non-empty value"
-
 echo "───────────────────────────────────────────────────────────────────"
 if [ "$fail" -eq 0 ]; then echo "✅ lane-env suite: all $pass assertions passed"; else echo "❌ lane-env suite: $fail failure(s), $pass passed"; fi
 exit $([ "$fail" -eq 0 ] && echo 0 || echo 1)

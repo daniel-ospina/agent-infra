@@ -90,33 +90,6 @@ _lane_env_emit() { # <line>
   fi
 }
 
-_lane_env_keep_non_empty() { # <pre export -p> <post export -p>
-  # ⛔ LAST NON-EMPTY WINS (#5051): a second file that carries a blank placeholder (`KEY=`) must not
-  # blank a value the first file defined — `spawn-gate.sh::_sg_extract_provider_key` and
-  # `cell-lane-preflight.sh`'s credential loop both skip blank values. `export -p` is bash's own
-  # eval-safe quoting, so re-evaluating the pre-source line restores the value byte-for-byte.
-  local _line="" _name="" _pval="" _pline="" _prev=""
-  while IFS= read -r _line; do
-    case "$_line" in declare\ -x\ *=*) ;; *) continue ;; esac
-    _name="${_line#declare -x }"; _name="${_name%%=*}"
-    case "$_name" in ''|*[!A-Za-z0-9_]*) continue ;; esac
-    _pval="${_line#*=}"
-    case "$_pval" in '""'|"''"|'') ;; *) continue ;; esac
-    while IFS= read -r _pline; do
-      case "$_pline" in
-        "declare -x ${_name}="*)
-          _prev="${_pline#*=}"
-          case "$_prev" in '""'|"''"|'') : ;; *) eval "export ${_pline#declare -x }" ;; esac
-          break ;;
-      esac
-    done <<PREEOF
-$1
-PREEOF
-  done <<POSTEOF
-$2
-POSTEOF
-}
-
 _lane_env_explicit="${ENV_FILE:-}"
 _lane_env_home="${HOME:-}"
 _lane_env_cell="${CELL_HOME:-}"
@@ -158,14 +131,12 @@ for _lane_env_slot in env home_keys home_pikeys cell_keys; do
   _lane_env_pairs="$(grep -cE '^[[:space:]]*(export|declare([[:space:]]+-[a-zA-Z]+)*|readonly|typeset([[:space:]]+-[a-zA-Z]+)*)?[[:space:]]*[A-Za-z_][A-Za-z0-9_]*=' "$_lane_env_file" 2>/dev/null || true)"
   # the caller's own allexport state is restored, because turning it OFF is as much a side effect as on
   case "$-" in *a*) _lane_env_had_a=1 ;; *) _lane_env_had_a=0 ;; esac
-  _lane_env_pre="$(export -p 2>/dev/null)"
   set -a
   # shellcheck disable=SC1090
   . "$_lane_env_file"
   _lane_env_rc=$?
   [ "$_lane_env_had_a" = "1" ] || set +a
   _lane_env_after="$(export -p 2>/dev/null | grep -c '^[[:space:]]*\(export\|declare -x\)[[:space:]]' || true)"
-  _lane_env_keep_non_empty "$_lane_env_pre" "$(export -p 2>/dev/null)"
   if [ "$_lane_env_rc" -ne 0 ]; then
     # ⛔ A FILE THAT DOES NOT PARSE MUST NOT REPORT SUCCESS. `.` returns non-zero on a syntax error, and
     # everything after the failing line is MISSING — a lane that then dies 7 seconds later would send the
@@ -228,4 +199,4 @@ if [ "$_lane_env_any" = "0" ]; then
   [ -n "$_lane_env_missing" ] || _lane_env_missing="/nonexistent/keys.env"
   _lane_env_emit "[$_lane_env_label] env: no readable $_lane_env_missing — relying on the inherited environment for credentials"
 fi
-unset _lane_env_explicit _lane_env_file _lane_env_log _lane_env_label _lane_env_pairs _lane_env_after _lane_env_rc _lane_env_had_a _lane_env_home _lane_env_cell _lane_env_any _lane_env_slot _lane_env_missing _lane_env_amb_p _lane_env_amb_m _lane_env_files _lane_env_fp _lane_env_fm _lane_env_pf _lane_env_pair _lane_env_pv _lane_env_mv _lane_env_eff_p _lane_env_eff_m _lane_env_fp_eff _lane_env_pre
+unset _lane_env_explicit _lane_env_file _lane_env_log _lane_env_label _lane_env_pairs _lane_env_after _lane_env_rc _lane_env_had_a _lane_env_home _lane_env_cell _lane_env_any _lane_env_slot _lane_env_missing _lane_env_amb_p _lane_env_amb_m _lane_env_files _lane_env_fp _lane_env_fm _lane_env_pf _lane_env_pair _lane_env_pv _lane_env_mv _lane_env_eff_p _lane_env_eff_m _lane_env_fp_eff
