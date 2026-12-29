@@ -190,8 +190,24 @@ out_cell="$(env -i PATH=/usr/bin:/bin HOME="$T/home_both" CELL_HOME="$T/cell_ove
 eq "$out_cell" "from-cell/only-in-keys" "(A15c) \$CELL_HOME/keys.env overrides \$HOME/* while keeping non-colliding keys"
 
 out_ev="$(env -i PATH=/usr/bin:/bin HOME="$T/home_both" CELL_HOME="$T/cell_override" ENV_FILE="$T/explicit.env" bash -c \
-  'LANE_ENV_LABEL=t . "$1" >/dev/null 2>&1; bash -c "printf %s \"\${LANE_CANARY_A-<unset>}\""' _ "$LIB")"
-eq "$out_ev" "from-envfile" "(A15d) ENV_FILE still wins exclusively over \$HOME/* and \$CELL_HOME/*"
+  'LANE_ENV_LABEL=t . "$1" >/dev/null 2>&1; bash -c "printf \"%s/%s\" \"\${LANE_CANARY_A-<unset>}\" \"\${LANE_CANARY_B-<unset>}\""' _ "$LIB")"
+eq "$out_ev" "from-envfile/<unset>" "(A15d) ENV_FILE still wins exclusively over \$HOME/* and \$CELL_HOME/*"
+
+printf 'unset ENV_FILE\nLANE_CANARY_A=from-explicit\n' > "$T/explicit_unset.env"
+out_eu="$(env -i PATH=/usr/bin:/bin HOME="$T/home_both" CELL_HOME="$T/cell_override" ENV_FILE="$T/explicit_unset.env" bash -c \
+  'LANE_ENV_LABEL=t . "$1" >/dev/null 2>&1; bash -c "printf \"%s/%s\" \"\${LANE_CANARY_A-<unset>}\" \"\${LANE_CANARY_B-<unset>}\""' _ "$LIB")"
+eq "$out_eu" "from-explicit/<unset>" "(A15e) explicit ENV_FILE containing unset ENV_FILE does not fall through to \$HOME/* or \$CELL_HOME/*"
+
+mkdir -p "$T/home_setev"
+printf 'export ENV_FILE=%q\nLANE_CANARY_A=from-keys\n' "$T/explicit.env" > "$T/home_setev/keys.env"
+printf 'LANE_CANARY_B=from-pikeys-b\n' > "$T/home_setev/pi-keys.env"
+out_se="$(env -i PATH=/usr/bin:/bin HOME="$T/home_setev" CELL_HOME="$T/cell_override" bash -c \
+  'LANE_ENV_LABEL=t . "$1" >/dev/null 2>&1; bash -c "printf \"%s/%s\" \"\${LANE_CANARY_A-<unset>}\" \"\${LANE_CANARY_B-<unset>}\""' _ "$LIB")"
+eq "$out_se" "from-cell/from-pikeys-b" "(A15f) export ENV_FILE inside \$HOME/keys.env does not truncate \$HOME/pi-keys.env or \$CELL_HOME/keys.env"
+
+out_sl="$(env -i PATH=/usr/bin:/bin HOME="$T/home_both/" CELL_HOME="$T/home_both" bash -c \
+  'LANE_ENV_LABEL=t . "$1" >/dev/null 2>&1; bash -c "printf \"%s/%s\" \"\${LANE_CANARY_A-<unset>}\" \"\${LANE_CANARY_B-<unset>}\""' _ "$LIB")"
+eq "$out_sl" "from-pi-keys/only-in-keys" "(A15g) trailing-slash HOME equals CELL_HOME so pi-keys.env still overrides keys.env"
 
 echo "───────────────────────────────────────────────────────────────────"
 if [ "$fail" -eq 0 ]; then echo "✅ lane-env suite: all $pass assertions passed"; else echo "❌ lane-env suite: $fail failure(s), $pass passed"; fi
