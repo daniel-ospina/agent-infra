@@ -321,9 +321,13 @@ def test_reply_outbound_positional_idempotent_and_fail_closed(tmp_path, monkeypa
     out, rc = watcher.poll()
     assert rc == 0 and out["surfaced"] == ["oq-reply-1"]
 
+    # No inbox CLI on this notifier. A direct reply can reconcile, but cannot
+    # certify that the watcher can read ordinary replies.
+    assert watcher.watch()[1] == watch.EXIT_FAILED
     out, rc = watcher.reply("oq-reply-1", "Option 1: canary first")
     assert rc == 0 and out["ok"] is True and out["delivered"] is True, out
     assert out["transitioned_to"] == "ANSWERED"
+    assert watch.health_check(str(state_file))[1] == watch.EXIT_FAILED
 
     cmux_lines = cmux_log.read_text().splitlines()
     assert any(
@@ -1260,12 +1264,30 @@ def test_5015_watch_ordinary_reply_intake_restart_dedupe_and_retry(tmp_path, mon
     assert origin.transition("oq-changed", "WITHDRAWN")["updated"]
     assert w1.watch()[1] == 0
 
+    # T3 includes system messages in the same window as ordinary replies.
+    inbox_messages.append({"role": "system", "runId": "r-system", "text": "Ref: oq-e2e-1 yes"})
+    assert w1.watch()[1] == 0
+    assert watch.health_check(str(state_file))[1] == 0
+    assert sent_to_cell == []
+
+    # The cursor key excludes role. A malformed role must not consume a reply
+    # that becomes readable on the next tick.
+    inbox_messages.append({"role": "", "runId": "r-reply-1", "text": "Go with canary first"})
+    before = watch.load_state(str(state_file))["inbox_cursor"]
+    assert w1.watch()[1] == watch.EXIT_FAILED
+    assert watch.health_check(str(state_file))[1] == watch.EXIT_FAILED
+    assert watch.load_state(str(state_file))["inbox_cursor"] == before
+    assert sent_to_cell == []
+
     # Ordinary user reply fails transiently -> NOT marked processed, retries on next tick.
-    inbox_messages.append({"role": "user", "runId": "r-reply-1", "text": "Go with canary first"})
+    inbox_messages[-1]["role"] = "user"
     monkeypatch.setenv("CMUX_FAIL_EXEC", "1")
     w2, _ = make_watcher()
     out_fail, rc_fail = w2.watch(log_file=str(log_file))
     assert rc_fail != 0 and len(out_fail["inbox"]["retryable"]) == 1
+    assert "cell temporarily unreachable" not in json.dumps(out_fail)
+    assert "cell temporarily unreachable" not in log_file.read_text()
+    assert watch.health_check(str(state_file))[1] == watch.EXIT_FAILED
     assert sent_to_cell == []
 
     # Restart watcher with transport restored -> reply delivered ONCE.
@@ -1273,6 +1295,7 @@ def test_5015_watch_ordinary_reply_intake_restart_dedupe_and_retry(tmp_path, mon
     w3, store3 = make_watcher()
     out_ok, rc_ok = w3.watch(log_file=str(log_file))
     assert rc_ok == 0 and len(out_ok["inbox"]["routed"]) == 1
+    assert watch.health_check(str(state_file))[1] == watch.EXIT_OK
     assert out_ok["inbox"]["routed"][0]["receipt_id"] == "oq-e2e-1"
     assert sent_to_cell == [["t3", "thread", "send", "mcp:synthetic-lane-1", "Go with canary first"]]
     canon = store3.lookup("oq-e2e-1")["receipt"]
@@ -1439,6 +1462,131 @@ def test_5015_flock_busy_skips_cleanly_mac_only_and_health(tmp_path, monkeypatch
         watch._append_rolling_log(str(log_path), {"i": i, "pad": "x" * 100}, max_bytes=1024)
     assert log_path.stat().st_size <= 1024
     assert stat.S_IMODE(log_path.stat().st_mode) == 0o600
+
+
+@pytest.fixture
+def relay(tmp_path):
+    from types import SimpleNamespace
+
+    def make(runner, thread="synthetic-inbox"):
+        return watch.OwnerQuestionWatcher(
+            store=SimpleNamespace(remote="synthetic"),
+            qt=SimpleNamespace(list_open_receipts=lambda **kw: {
+                "lookup_status": "canonical", "receipts": []}),
+            state_file=str(tmp_path / "relay.json"), host="synthetic", env={},
+            notifier=SimpleNamespace(mac_thread_id=thread, t3_bin="fake-t3"),
+            runner=runner)
+    return make
+
+
+def test_5064_timeout_poll_restart_and_recovery(relay, tmp_path):
+    calls = []
+    log = tmp_path / "relay.log"
+
+    def timeout(argv, *, timeout):
+        calls.append((argv, timeout))
+        return 124, "", "Bearer private-marker https://example.invalid/private"
+
+    reader = relay(timeout)
+    path = Path(reader.state_file)
+    for i in range(4):
+        result, rc = reader.watch(log_file=str(log))
+        assert rc == 1 and not result["ok"] and result["poll"]["ok"]
+        assert len(calls) == i + 1
+        health, code = watch.health_check(str(path))
+        assert code == 1 and not health["healthy"] and not health["ok"]
+        assert health["last_poll_status"] == "ok" and health["last_inbox_status"] == "failed"
+        assert "rc=124" in result["inbox"]["error"]
+        assert "private-marker" not in json.dumps([health, result]) + log.read_text() + path.read_text()
+    assert calls[0] == (["fake-t3", "thread", "show", "synthetic-inbox",
+                          "--messages", "50", "--json"], 15.0)
+    assert "inbox_cursor" not in watch.load_state(str(path))
+    assert relay(timeout).poll()[1] == 0
+    assert len(calls) == 4
+    cli = subprocess.run([sys.executable, str(WATCH_PY), "--state-file", str(path),
+                          "health", "--json"], text=True, capture_output=True)
+    assert cli.returncode == 1 and json.loads(cli.stdout)["reason"] == "last-inbox-not-ok"
+    assert "synthetic-inbox" not in cli.stdout
+    recovered = relay(lambda *a, **kw: (0, '{"messages":[]}', ""))
+    assert recovered.watch()[1] == 0
+    health, code = watch.health_check(str(path))
+    assert code == 0 and health["healthy"] and health["last_inbox_status"] == "ok"
+
+
+@pytest.mark.parametrize("response", [
+    "not JSON", '{"error":"private-marker"}', '{}', '{"messages":null}',
+    '{"thread":{"threadId":"other"},"messages":[]}',
+    '{"threadId":"other","messages":[]}',
+    '{"messages":[{"role":"unknown","text":"private-marker"}]}',
+    '{"messages":[null]}', '{"messages":[{"role":"user","text":{}}]}',
+])
+def test_5064_unreadable_inbox_cannot_advance_cursor(relay, response):
+    reader = relay(lambda *a, **kw: (0, '{"messages":[]}', ""))
+    assert reader.watch()[1] == 0
+    cursor = watch.load_state(reader.state_file)["inbox_cursor"]
+
+    def read(*args, **kwargs):
+        # Concurrent health must not see the previous success after a new poll.
+        assert watch.health_check(reader.state_file)[1] == 1
+        return 0, response, ""
+
+    reader.runner = read
+    result, rc = reader.watch()
+    assert rc == 1 and "private-marker" not in json.dumps(result)
+    assert watch.health_check(reader.state_file)[1] == 1
+    assert watch.load_state(reader.state_file)["inbox_cursor"] == cursor
+
+
+def test_5064_config_and_independent_freshness(relay, monkeypatch):
+    reader = relay(lambda *a, **kw: (0, '{"messages":[]}', ""))
+    path = reader.state_file
+    assert reader.poll()[1] == 0
+    assert watch.health_check(path)[1] == 1
+    assert reader.watch()[1] == 0
+    state = watch.load_state(path)
+    monkeypatch.setenv("OWNER_QUESTION_WATCH_T3_THREAD_ID", "different-inbox")
+    assert watch.health_check(path)[1] == 1
+    monkeypatch.setenv("OWNER_QUESTION_WATCH_T3_THREAD_ID", "synthetic-inbox")
+    assert watch.health_check(path)[1] == 0
+    for stamp in ("2000-01-01T00:00:00Z", "bad", "2999-01-01T00:00:00Z"):
+        state["last_inbox"]["at"] = stamp
+        watch.save_state(path, state)
+        assert reader.poll()[1] == 0
+        health, rc = watch.health_check(path)
+        assert rc == 1 and health["last_poll_status"] == "ok"
+    del state["last_inbox"]
+    watch.save_state(path, state)
+    assert watch.health_check(path)[1] == 1
+    monkeypatch.delenv("OWNER_QUESTION_WATCH_T3_THREAD_ID")
+    assert watch.health_check(path)[1] == 1  # legacy cursor alone proves no recent read
+    disabled = relay(lambda *a, **kw: pytest.fail("unexpected read"), thread="")
+    assert disabled.watch()[1] == 0
+    assert watch.health_check(path)[1] == 0
+    monkeypatch.setenv("OWNER_QUESTION_WATCH_T3_THREAD_ID", "synthetic-inbox")
+    assert watch.health_check(path)[1] == 1
+    assert reader.poll()[1] == 0
+    monkeypatch.delenv("OWNER_QUESTION_WATCH_T3_THREAD_ID")
+    assert watch.health_check(path)[1] == 1
+    assert reader.watch()[1] == 0
+    assert relay(None, thread="changed").poll()[1] == 0
+    assert watch.health_check(path)[1] == 1
+
+
+def test_5064_status_write_failure_keeps_unmeasured(relay, monkeypatch):
+    reader = relay(lambda *a, **kw: (0, '{"messages":[]}', ""))
+    assert reader.watch()[1] == 0
+    save = watch.save_state
+
+    def fail_final(path, state):
+        if state["last_inbox"]["status"] == "ok":
+            raise OSError("private-marker")
+        save(path, state)
+
+    monkeypatch.setattr(watch, "save_state", fail_final)
+    result, rc = reader.watch()
+    assert rc == 1 and not result["ok"] and "private-marker" not in json.dumps(result)
+    health, rc = watch.health_check(reader.state_file)
+    assert rc == 1 and health["last_inbox_status"] == "unmeasured"
 
 
 def test_5015_watch_abstained_log_redacts_detail(tmp_path, monkeypatch):
