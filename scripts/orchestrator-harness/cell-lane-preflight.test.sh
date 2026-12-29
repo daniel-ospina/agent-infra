@@ -177,6 +177,10 @@ set -u
 HERE="$(cd "$(dirname "$0")" && pwd)"
 TARGET="$HERE/cell-lane-preflight.sh"
 [ -f "$TARGET" ] || { echo "cannot find $TARGET" >&2; exit 1; }
+# ⛔ Isolate from the host box's keys.env / pi-keys.env (#3672/#5051): preflight now honours $ENV_FILE /
+# $CELL_HOME/keys.env / $HOME/{pi-,}keys.env. The arms that exercise those seams set them explicitly
+# (A39, A40, A41); every other arm must not inherit the runner's.
+unset ENV_FILE PI_LANE_PROVIDER PI_LANE_MODEL CELL_HOME
 
 PASS=0 FAIL=0
 ok()   { PASS=$((PASS+1)); printf 'ok   %s\n' "$*"; }
@@ -370,6 +374,7 @@ assert_not_has "A4 is never reported ok" "LANE_CAPABILITY=ok" "$OUT"
 make_stub "$WORK/a5" answer
 mkdir -p "$WORK/a5/home"
 from_neutral env -u DEEPSEEK_API_KEY -u CELL_HOME -u LANE_PREFLIGHT_KEYS \
+  -u ENV_FILE -u PI_LANE_PROVIDER -u PI_LANE_MODEL \
   CELL_PREFLIGHT_REPO="$WORK/a5/no-checkout" \
   PATH="$WORK/a5/bin:$PATH" HOME="$WORK/a5/home" bash "$TARGET" --bound 5
 [ "$RC" -eq 2 ] && ok "A5 exit 2 when nothing can be measured" || bad "A5 expected exit 2, got $RC: $OUT"
@@ -377,7 +382,8 @@ assert_has "A5 names the unreadable keys" "why=keys-unreadable" "$OUT"
 
 # ── A6: pi absent → CANNOT MEASURE ────────────────────────────────────────────────────────────
 mkdir -p "$WORK/a6/bin"; make_keys "$WORK/a6"
-from_neutral env -u DEEPSEEK_API_KEY -u CELL_HOME CELL_PREFLIGHT_REPO="$WORK/a6/no-checkout" \
+from_neutral env -u DEEPSEEK_API_KEY -u CELL_HOME -u ENV_FILE -u PI_LANE_PROVIDER -u PI_LANE_MODEL \
+  CELL_PREFLIGHT_REPO="$WORK/a6/no-checkout" \
   PATH="$WORK/a6/bin:/usr/bin:/bin:/usr/sbin:/sbin" \
   HOME="$WORK/a6/home" bash "$TARGET" --keys "$WORK/a6/keys.env" --bound 5
 case "$RC" in

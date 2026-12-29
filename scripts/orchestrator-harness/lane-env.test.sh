@@ -209,7 +209,7 @@ out_sl="$(env -i PATH=/usr/bin:/bin HOME="$T/home_both/" CELL_HOME="$T/home_both
   'LANE_ENV_LABEL=t . "$1" >/dev/null 2>&1; bash -c "printf \"%s/%s\" \"\${LANE_CANARY_A-<unset>}\" \"\${LANE_CANARY_B-<unset>}\""' _ "$LIB")"
 eq "$out_sl" "from-pi-keys/only-in-keys" "(A15g) trailing-slash HOME equals CELL_HOME so pi-keys.env still overrides keys.env"
 
-echo "── A15h–j: cross-file PI_LANE_* pairing (keys.env model + pi-keys.env provider must not half-pin) ──"
+echo "── A15h–l: cross-file PI_LANE_* pairing (keys.env model + pi-keys.env provider must not half-pin) ──"
 mkdir -p "$T/pair_halfpin" "$T/pair_blank" "$T/pair_valid"
 printf 'export PI_LANE_MODEL=deepseek-reasoner\nexport DEEPSEEK_API_KEY=sk-a\n' > "$T/pair_halfpin/keys.env"
 printf 'export PI_LANE_PROVIDER=codex\n' > "$T/pair_halfpin/pi-keys.env"
