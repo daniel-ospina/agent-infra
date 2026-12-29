@@ -984,6 +984,9 @@ class OwnerQuestionWatcher:
 
     # ── fail-closed helper ─────────────────────────────────────────────────────────────────
 
+    def _inbox_thread(self) -> str:
+        return str(getattr(self.notifier, "mac_thread_id", "") or "").strip()
+
     def _canonical_open(self) -> Tuple[Optional[Dict[str, Any]], Optional[Dict[str, Any]]]:
         """Return (list_open_receipts_result, error_dict) — fail closed unless canonical was read.
 
@@ -1537,6 +1540,13 @@ class OwnerQuestionWatcher:
 
         state["entries"] = entries
         state["groups"] = groups
+        # Publish the poll and invalidate an unfinished watch together. Neither
+        # a manual poll nor reply()'s nested reconciliation measures intake.
+        thread = self._inbox_thread()
+        if invoked_by == "watch":
+            state["last_inbox"] = {"status": "unmeasured" if thread else "disabled"}
+        elif thread and _inbox_status(state, thread) == "unmeasured":
+            state["last_inbox"] = {"status": "unmeasured"}
         state["last_ok_at"] = now
         state["last_poll"] = {
             "at": now, "status": "ok", "invoked_by": invoked_by,
@@ -1592,27 +1602,36 @@ class OwnerQuestionWatcher:
         closed with a single disambiguation notice when >1 entry is active, and leave transient
         send failures unmarked so the next tick retries them cleanly.
         """
-        mac_tid = str(getattr(self.notifier, "mac_thread_id", "") or "").strip()
+        mac_tid = self._inbox_thread()
         if not mac_tid:
             return {"ok": True, "checked": 0, "routed": [], "skipped": "no-inbox-thread"}
         t3_bin = getattr(self.notifier, "t3_bin", None)
         if not t3_bin:
             return {"ok": False, "checked": 0, "routed": [], "error": "t3 CLI binary not found"}
-        rc, out, err = self.runner(
+        rc, out, _ = self.runner(
             [t3_bin, "thread", "show", mac_tid, "--messages", str(INBOX_MESSAGES_LIMIT), "--json"],
             timeout=getattr(self.notifier, "timeout", _T3_TIMEOUT_S),
         )
         if rc != 0:
             return {"ok": False, "checked": 0, "routed": [],
-                    "error": "t3 thread show failed rc=%s: %s" % (rc, (err or out).strip()[:200])}
+                    "error": "t3 thread show failed rc=%s" % rc}
         try:
             show = json.loads(out)
         except ValueError:
             return {"ok": False, "checked": 0, "routed": [], "error": "t3 thread show returned non-JSON"}
         if not isinstance(show, dict) or show.get("error"):
             return {"ok": False, "checked": 0, "routed": [],
-                    "error": "t3 thread show error: %s" % (show.get("error") if isinstance(show, dict) else "invalid")}
-        messages = show.get("messages") if isinstance(show.get("messages"), list) else []
+                    "error": "t3 thread show returned an error"}
+        if "thread" in show and (not isinstance(show["thread"], dict)
+                                 or show["thread"].get("threadId") != mac_tid):
+            return {"ok": False, "checked": 0, "routed": [],
+                    "error": "t3 thread show returned an unexpected thread"}
+        messages = show.get("messages")
+        if not isinstance(messages, list) or any(
+                not isinstance(msg, dict) or not isinstance(msg.get("role"), str)
+                or not isinstance(msg.get("text"), str) for msg in messages):
+            return {"ok": False, "checked": 0, "routed": [],
+                    "error": "t3 thread show returned invalid messages"}
 
         try:
             state = load_state(self.state_file)
@@ -1630,8 +1649,6 @@ class OwnerQuestionWatcher:
         occ_counts: Dict[Tuple[str, str], int] = {}
         keyed_msgs: List[Tuple[str, Dict[str, Any]]] = []
         for msg in messages:
-            if not isinstance(msg, dict):
-                continue
             key = _inbox_message_key(msg, occ_counts)
             keyed_msgs.append((key, msg))
 
@@ -1730,7 +1747,7 @@ class OwnerQuestionWatcher:
             else:
                 retry_routes[key] = route
                 retryable.append({"receipt_id": rid, "match": match_kind,
-                                  "status": status or "failed", "error": rep.get("error")})
+                                  "status": status or "failed"})
 
         # Reload after any reply() reconcile so we preserve its updated entries/groups/last_poll.
         final_state = load_state(self.state_file)
@@ -1767,8 +1784,21 @@ class OwnerQuestionWatcher:
                 inbox_out: Dict[str, Any] = {"ok": True, "skipped": "poll-abstained", "routed": []}
                 rc = EXIT_UNMEASURED
             else:
+                started = _now_iso()
                 inbox_out = self.ingest_inbox_replies()
                 rc = EXIT_OK if (poll_out.get("ok") and inbox_out.get("ok")) else EXIT_FAILED
+                if self._inbox_thread():
+                    # Intake can update the cursor and reconcile delivered replies.
+                    # Reload under the same lock and never store transport output.
+                    try:
+                        state = load_state(self.state_file)
+                        state["last_inbox"] = {
+                            "at": started, "status": "ok" if rc == EXIT_OK else "failed",
+                        }
+                        save_state(self.state_file, state)
+                    except (StateError, OSError):
+                        inbox_out.update(ok=False, error="inbox status write failed")
+                        rc = EXIT_FAILED
         payload: Dict[str, Any] = {
             "ok": rc == EXIT_OK,
             "at": _now_iso(),
@@ -1949,9 +1979,27 @@ class OwnerQuestionWatcher:
         }, EXIT_OK
 
 
+def _inbox_status(state: Dict[str, Any], thread: str) -> str:
+    """A health process may lack the watcher's environment. Keep persisted failures."""
+    inbox = state.get("last_inbox")
+    status = inbox.get("status") if isinstance(inbox, dict) else None
+    if status == "failed":
+        return "failed"
+    if status == "ok":
+        cursor = state.get("inbox_cursor")
+        measured = cursor.get("thread_id") if isinstance(cursor, dict) else None
+        if measured and (not thread or thread == measured):
+            return "ok"
+    # A legacy cursor establishes configuration, never a successful latest read.
+    if not thread and (status == "disabled" or (
+            "last_inbox" not in state and "inbox_cursor" not in state)):
+        return "disabled"
+    return "unmeasured"
+
+
 def health_check(state_file: str, *, max_age_seconds: float = DEFAULT_HEALTH_MAX_AGE_S,
                  now: Optional[datetime.datetime] = None) -> Tuple[Dict[str, Any], int]:
-    """Return structured watcher health; exit 0 iff recent last_poll.status == 'ok'."""
+    """Check receipt freshness and configured reply intake without contacting either service."""
     if not os.path.exists(state_file):
         return {"ok": False, "healthy": False, "reason": "missing-state",
                 "state_file": state_file}, EXIT_FAILED
@@ -1964,32 +2012,36 @@ def health_check(state_file: str, *, max_age_seconds: float = DEFAULT_HEALTH_MAX
     status = str(last_poll.get("status") or "")
     last_ok_raw = last_poll.get("last_ok_at") or state.get("last_ok_at") or (
         last_poll.get("at") if status == "ok" else None)
+    ref_now = now if now is not None else datetime.datetime.now(datetime.timezone.utc)
+    thread = resolve_watch_config(state_file=state_file)["OWNER_QUESTION_WATCH_T3_THREAD_ID"]
+    inbox_status = _inbox_status(state, thread)
+    result = {
+        "ok": False, "healthy": False, "state_file": state_file,
+        "last_poll_status": status or "missing", "last_ok_at": last_ok_raw,
+        "active_foreign_open": last_poll.get("active_foreign_open") or [],
+        "last_inbox_status": inbox_status, "max_age_seconds": max_age_seconds,
+    }
     if status != "ok":
-        return {"ok": False, "healthy": False, "reason": "last-poll-not-ok",
-                "last_poll_status": status or "missing",
-                "last_poll_reason": last_poll.get("reason"),
-                "last_ok_at": last_ok_raw,
-                "active_foreign_open": last_poll.get("active_foreign_open") or [],
-                "state_file": state_file}, EXIT_FAILED
+        result.update(reason="last-poll-not-ok", last_poll_reason=last_poll.get("reason"))
+        return result, EXIT_FAILED
     last_ok_dt = _parse_iso_utc(last_ok_raw)
     if last_ok_dt is None:
-        return {"ok": False, "healthy": False, "reason": "invalid-last-ok-timestamp",
-                "last_ok_at": last_ok_raw, "state_file": state_file}, EXIT_FAILED
-    ref_now = now if now is not None else datetime.datetime.now(datetime.timezone.utc)
-    age_s = max(0.0, (ref_now - last_ok_dt).total_seconds())
-    if age_s > max_age_seconds:
-        return {"ok": False, "healthy": False, "reason": "stale",
-                "age_seconds": round(age_s, 2),
-                "max_age_seconds": max_age_seconds,
-                "last_ok_at": last_ok_raw,
-                "active_foreign_open": last_poll.get("active_foreign_open") or [],
-                "state_file": state_file}, EXIT_FAILED
-    return {"ok": True, "healthy": True,
-            "age_seconds": round(age_s, 2),
-            "max_age_seconds": max_age_seconds,
-            "last_ok_at": last_ok_raw,
-            "active_foreign_open": last_poll.get("active_foreign_open") or [],
-            "state_file": state_file}, EXIT_OK
+        return dict(result, reason="invalid-last-ok-timestamp"), EXIT_FAILED
+    age_s = (ref_now - last_ok_dt).total_seconds()
+    result["age_seconds"] = round(age_s, 2)
+    if not 0 <= age_s <= max_age_seconds:
+        return dict(result, reason="stale"), EXIT_FAILED
+    if inbox_status != "disabled":
+        if inbox_status != "ok":
+            return dict(result, reason="last-inbox-not-ok"), EXIT_FAILED
+        checked = _parse_iso_utc(state["last_inbox"].get("at"))
+        if checked is None:
+            return dict(result, reason="invalid-inbox-timestamp"), EXIT_FAILED
+        inbox_age = (ref_now - checked).total_seconds()
+        result["inbox_age_seconds"] = round(inbox_age, 2)
+        if not 0 <= inbox_age <= max_age_seconds:
+            return dict(result, reason="stale-inbox"), EXIT_FAILED
+    return dict(result, ok=True, healthy=True), EXIT_OK
 
 
 # ── CLI ──────────────────────────────────────────────────────────────────────────────────────
@@ -2042,9 +2094,9 @@ def _build_parser() -> argparse.ArgumentParser:
                     help="maximum rolling log size in bytes")
     wp.add_argument("--json", action="store_true", help="emit JSON")
 
-    hp = sub.add_parser("health", help="verify watcher last_poll status and freshness")
+    hp = sub.add_parser("health", help="verify receipt polling and configured reply intake")
     hp.add_argument("--max-age-seconds", type=float, default=DEFAULT_HEALTH_MAX_AGE_S,
-                    help="maximum allowed age of last_ok_at in seconds (default 300)")
+                    help="maximum age of each required measurement in seconds (default 300)")
     hp.add_argument("--json", action="store_true", help="emit JSON")
 
     rp = sub.add_parser("reply", help="send an outbound reply to the owning cloud thread")

@@ -210,7 +210,16 @@ T3 without any inbound access to the Mac (#4952 zero-peer-link preserved):
   non-executing from `~/.pi/agent/keys.env` (`0600`) when the default state file is used. Ordinary
   replies in the configured Mac inbox thread route outbound-only after first-run baselining, with
   explicit `Ref: oq-...` / `#issue` / `PR #N` disambiguation when multiple foreign gates are open,
-  and a shared-inbox last-open Mac unpin guard. Health check: `owner_question_watch.py health --json`.
+  and a shared-inbox last-open Mac unpin guard.
+- **Relay health** — Run `owner_question_watch.py health --json` to inspect local state without
+  contacting T3 or the receipt store. Exit 0 requires a successful receipt poll and, for a
+  configured inbox, successful reply intake. Each must be at most 300 seconds old by default
+  (`--max-age-seconds`). `last_poll_status`, `last_ok_at` and `age_seconds` describe the poll.
+  `last_inbox_status` and `inbox_age_seconds` describe intake. A timeout or retryable delivery
+  failure leaves intake `failed`. A new or interrupted read is `unmeasured`, including on upgrade
+  until the first successful watch. A standalone poll or direct reply cannot restore intake
+  health. The next successful watch can, even with zero messages. A watch with no inbox
+  configured records `disabled` and requires only the poll.
 
 ## Quiet-until-question lifecycle (Option A)
 
