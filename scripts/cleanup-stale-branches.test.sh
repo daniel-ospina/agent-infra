@@ -5027,6 +5027,32 @@ assert_not_contains "$OUT" "no-pr-surface" \
 assert_eq "$(git -C "$DT_GH_UPPER" rev-parse -q --verify refs/heads/dt-gh-merged 2>/dev/null || echo GONE)" "$DT_GH_OID" \
     "#4343 (e2): the branch survives behind the uppercase endpoint"
 
+echo ""
+echo "== 21. --dry-run is accepted and overrides an earlier --execute =="
+DR_ORIGIN="$FIX/dryrun-flag-origin.git"
+DR_REPO="$FIX/dryrun-flag-repo"
+new_repo "$DR_REPO" "$DR_ORIGIN"
+cd "$DR_REPO"
+echo base > dr.txt; git add dr.txt; old_commit "init"; git push -q origin main
+git checkout -q -b stale-dr main
+echo old > stale-dr.txt; git add stale-dr.txt; old_commit "stale-dr"
+git push -q -u origin stale-dr
+git checkout -q main
+git merge -q --ff-only stale-dr
+git push -q origin main
+DR_OID="$(git -C "$DR_ORIGIN" rev-parse refs/heads/stale-dr)"
+run_script bash "$SCRIPT" --repo "$DR_REPO" --scope remote --execute --dry-run
+assert_eq "$RC" "0" "--execute --dry-run exits 0"
+assert_contains "$OUT" "DRY-RUN (list only)" "--dry-run overrides an earlier --execute"
+assert_eq "$(git -C "$DR_ORIGIN" rev-parse -q --verify refs/heads/stale-dr 2>/dev/null || echo GONE)" "$DR_OID" \
+    "--dry-run deletes nothing on origin even after --execute"
+printf '[{"headRefName":"stale-dr","state":"MERGED","headRefOid":"%s","baseRefName":"main"}]\n' "$DR_OID" > "$FIX/dryrun-map.json"
+run_script bash "$SCRIPT" --repo "$DR_REPO" --scope local --execute --dry-run --pr-map-file "$FIX/dryrun-map.json"
+assert_eq "$RC" "0" "local scope --execute --dry-run exits 0"
+assert_contains "$OUT" "DRY-RUN (list only)" "local scope --dry-run overrides an earlier --execute"
+assert_eq "$(git -C "$DR_REPO" rev-parse -q --verify refs/heads/stale-dr 2>/dev/null || echo GONE)" "$DR_OID" \
+    "local scope --dry-run keeps the local branch intact"
+
 cd "$REPO"
 echo ""
 echo "── Summary ───────────────────────────────────────────────────────"
