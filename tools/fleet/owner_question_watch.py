@@ -1786,11 +1786,16 @@ class OwnerQuestionWatcher:
         # Migrate pending keys once. New retry identities include the role,
         # independent of any same-text assistant echo in this CLI slice.
         retries = {}
+        offsets = cursor.get("retry_offsets", {})
         for key, route in prior_routes.items():
             lookup = keys if legacy else anchors
             if lookup.count(key) != 1:
                 return gap()
             i = lookup.index(key)
+            # A migrated retry may precede several successful records. A
+            # later copy must never replace it when the left edge rolls.
+            if not legacy and (not isinstance(offsets, dict) or offsets.get(key) != i - start):
+                return gap()
             if counts[anchors[i]] != 1 or messages[i]["role"] != "user":
                 return gap()
             retries[anchors[i]] = route
@@ -1923,6 +1928,8 @@ class OwnerQuestionWatcher:
                 if isinstance(entry, dict):
                     entry.pop("pending_inbox_clear", None)
         final_cursor["retry_routes"] = retry_routes
+        final_cursor["retry_offsets"] = {key: i - end for i, key in enumerate(anchors)
+                                         if key in retry_routes}
         final_cursor["visible_posts"] = sorted(visible)
         final_cursor["last_checked_at"] = now
         final_state["inbox_cursor"] = final_cursor

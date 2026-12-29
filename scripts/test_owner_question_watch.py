@@ -1865,6 +1865,39 @@ def test_5066_checked_legacy_prefix_cannot_rotate_into_a_user_reply(rolling_inbo
         assert not b.tick()["ok"] and b.cursor() == before and not b.attempts
 
 
+@pytest.mark.parametrize("displaced", [False, True])
+def test_5066_migrated_retry_stays_before_the_boundary(rolling_inbox, displaced):
+    b = rolling_inbox
+    b.tick()
+    state = watch.load_state(b.path)
+    cursor = state["inbox_cursor"]
+    reply = dict(role="user", runId=None, text="Yes")
+    b.rows.append(reply)
+    b.append(3, role="system")
+    before = {k: cursor[k] for k in
+              ("thread_id", "initialized_at", "processed_keys", "visible_posts")}
+    before["last_checked_at"] = "legacy"
+    before["processed_keys"] += [watch._inbox_message_key(m, {}) for m in b.rows[2:]]
+    before["retry_routes"] = {watch._inbox_message_key(reply, {}):
+                              {"oq-test": cursor["visible_posts"][0]}}
+    state["inbox_cursor"] = before
+    watch.save_state(b.path, state)
+    b.fail = True
+    assert b.tick()["retryable"] and b.attempts == [("oq-test", "Yes")]
+    saved = b.cursor()
+    b.fail = False
+    b.rows.append(dict(reply, text="No"))
+    if displaced:
+        b.append(495, role="system")
+        b.rows.append(dict(reply))
+        for _ in range(2):
+            assert not b.tick()["ok"] and b.cursor() == saved
+        assert b.attempts == [("oq-test", "Yes")]
+    else:
+        assert b.tick()["ok"]
+        assert b.attempts[1:] == [("oq-test", "Yes"), ("oq-test", "No")]
+
+
 def test_5015_flock_busy_skips_cleanly_mac_only_and_health(tmp_path, monkeypatch):
     remote = _bare_remote(tmp_path)
     state_file = tmp_path / "lock-watch.json"
