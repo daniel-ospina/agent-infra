@@ -203,7 +203,9 @@ T3 without any inbound access to the Mac (#4952 zero-peer-link preserved):
   shared last-open guard unless an explicit origin-unpin hook is configured. (3) Deep links appear
   only when the receipt carries one; otherwise the owning thread id + `origin_host` are stated.
 - **Inbox recovery (#5066)** — The first read baselines up to 50 messages. Later reads ask
-  for eight. If the last observed message or a pending retry falls outside that window,
+  for eight during routine intake. After a withdrawal the watcher requests up to 500
+  immediately, so its first successful read sets the cutoff for queued replies.
+  If the last observed message or a pending retry falls outside that window,
   the watcher reports incomplete intake and requests up to 500 on the next scheduled tick.
   Each tick makes one inbox read with a 15-second timeout. A failed read leaves the cursor
   intact. Recovery processes up to 50 records in order per tick and stops on a failed

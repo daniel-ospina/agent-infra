@@ -1913,7 +1913,7 @@ def test_5066_withdrawal_guard_ends_at_observed_backlog(rolling_inbox, second_cl
     withdraw("oq-first")
     b.append(59, role="system")
     b.rows.append(dict(role="user", runId="early", text="Regarding #32 early"))
-    assert not b.tick()["ok"] and not b.tick()["ok"]
+    assert not b.tick()["ok"] and b.calls[-1] == (500, 15)
     assert b.cursor()["remaining"] == 10
     b.rows.append(dict(role="user", runId="late", text="Regarding #32 yes"))
     if second_clear:
@@ -1923,6 +1923,22 @@ def test_5066_withdrawal_guard_ends_at_observed_backlog(rolling_inbox, second_cl
     assert b.attempts == ([] if second_clear else [("oq-test", "Regarding #32 yes")])
     assert [m["reason"] for m in out["ignored"]] == ["awaiting-submission"] * (1 + second_clear)
     assert b.tick()["ok"]
+
+
+@pytest.mark.parametrize("count", [7, 8, 9, 49])
+def test_5066_first_read_after_withdrawal_sets_cutoff(rolling_inbox, count):
+    b = rolling_inbox
+    b.tick()
+    state = watch.load_state(b.path)
+    state["entries"]["oq-test"]["issue_ref"] = "repo#32"
+    state["entries"]["oq-first"] = dict(managed_by=watch.MANAGED_BY, status="cleared",
+                                       pending_inbox_clear=True)
+    watch.save_state(b.path, state)
+    b.append(count, role="system")
+    b.tick()
+    b.rows.append(dict(role="user", runId="late", text="Regarding #32 yes"))
+    assert b.tick()["ok"] and b.tick()["ok"]
+    assert b.attempts == [("oq-test", "Regarding #32 yes")]
 
 
 def test_5015_flock_busy_skips_cleanly_mac_only_and_health(tmp_path, monkeypatch):

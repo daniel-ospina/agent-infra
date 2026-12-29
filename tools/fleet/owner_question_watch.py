@@ -1610,11 +1610,15 @@ class OwnerQuestionWatcher:
         corrections = {e["message_digest"] for e in state["entries"].values()
                        if isinstance(e, dict) and e.get("status") == "active"
                        and e.get("corrected") and e.get("message_digest")}
+        # Establish a withdrawal cutoff on the first read. Deferring a
+        # wider read would also suppress replies arriving between ticks.
+        withdrawal = any(isinstance(e, dict) and e.get("pending_inbox_clear")
+                         for e in state["entries"].values())
         # A second CLI startup can starve the wider read. Reserve a full tick
         # for recovery, even across a restart or a failed recovery attempt.
         if initial:
             limit = INBOX_MESSAGES_LIMIT
-        elif (state.get("inbox_recovery") == mac_tid or "through" not in cursor
+        elif (withdrawal or state.get("inbox_recovery") == mac_tid or "through" not in cursor
               or corrections.difference(cursor.get("visible_posts") or [])):
             limit = PROCESSED_CURSOR_CAP
         else:
