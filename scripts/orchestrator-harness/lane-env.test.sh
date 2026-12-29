@@ -171,22 +171,27 @@ else
   bad "(A14) lane.sh not found beside this test"
 fi
 
-echo "── A15: \$HOME/pi-keys.env fallback when ENV_FILE unset and \$HOME/keys.env absent ──"
-mkdir -p "$T/home_pi" "$T/home_both"
+echo "── A15: \$HOME/pi-keys.env & \$CELL_HOME/keys.env precedence (matches wt_lane_pair / spawn-gate / preflight) ──"
+mkdir -p "$T/home_pi" "$T/home_both" "$T/cell_override"
 printf 'LANE_CANARY_A=from-pi-keys\n' > "$T/home_pi/pi-keys.env"
 out_pi="$(env -i PATH=/usr/bin:/bin HOME="$T/home_pi" bash -c \
   'LANE_ENV_LABEL=t . "$1" >/dev/null 2>&1; bash -c "printf %s \"\${LANE_CANARY_A-<unset>}\""' _ "$LIB")"
 eq "$out_pi" "from-pi-keys" "(A15a) falls back to \$HOME/pi-keys.env when keys.env is absent"
 
-printf 'LANE_CANARY_A=from-keys\n' > "$T/home_both/keys.env"
+printf 'LANE_CANARY_A=from-keys\nLANE_CANARY_B=only-in-keys\n' > "$T/home_both/keys.env"
 printf 'LANE_CANARY_A=from-pi-keys\n' > "$T/home_both/pi-keys.env"
 out_both="$(env -i PATH=/usr/bin:/bin HOME="$T/home_both" bash -c \
-  'LANE_ENV_LABEL=t . "$1" >/dev/null 2>&1; bash -c "printf %s \"\${LANE_CANARY_A-<unset>}\""' _ "$LIB")"
-eq "$out_both" "from-keys" "(A15b) \$HOME/keys.env wins over \$HOME/pi-keys.env when both exist"
+  'LANE_ENV_LABEL=t . "$1" >/dev/null 2>&1; bash -c "printf \"%s/%s\" \"\${LANE_CANARY_A-<unset>}\" \"\${LANE_CANARY_B-<unset>}\""' _ "$LIB")"
+eq "$out_both" "from-pi-keys/only-in-keys" "(A15b) \$HOME/pi-keys.env overrides \$HOME/keys.env while keeping non-colliding keys"
 
-out_ev="$(env -i PATH=/usr/bin:/bin HOME="$T/home_both" ENV_FILE="$T/explicit.env" bash -c \
+printf 'LANE_CANARY_A=from-cell\n' > "$T/cell_override/keys.env"
+out_cell="$(env -i PATH=/usr/bin:/bin HOME="$T/home_both" CELL_HOME="$T/cell_override" bash -c \
+  'LANE_ENV_LABEL=t . "$1" >/dev/null 2>&1; bash -c "printf \"%s/%s\" \"\${LANE_CANARY_A-<unset>}\" \"\${LANE_CANARY_B-<unset>}\""' _ "$LIB")"
+eq "$out_cell" "from-cell/only-in-keys" "(A15c) \$CELL_HOME/keys.env overrides \$HOME/* while keeping non-colliding keys"
+
+out_ev="$(env -i PATH=/usr/bin:/bin HOME="$T/home_both" CELL_HOME="$T/cell_override" ENV_FILE="$T/explicit.env" bash -c \
   'LANE_ENV_LABEL=t . "$1" >/dev/null 2>&1; bash -c "printf %s \"\${LANE_CANARY_A-<unset>}\""' _ "$LIB")"
-eq "$out_ev" "from-envfile" "(A15c) ENV_FILE still wins over both \$HOME/keys.env and \$HOME/pi-keys.env"
+eq "$out_ev" "from-envfile" "(A15d) ENV_FILE still wins exclusively over \$HOME/* and \$CELL_HOME/*"
 
 echo "───────────────────────────────────────────────────────────────────"
 if [ "$fail" -eq 0 ]; then echo "✅ lane-env suite: all $pass assertions passed"; else echo "❌ lane-env suite: $fail failure(s), $pass passed"; fi

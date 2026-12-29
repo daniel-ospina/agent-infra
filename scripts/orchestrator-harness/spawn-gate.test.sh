@@ -6985,7 +6985,7 @@ ck "R11d …records walltime.tsv row for codex run" $?
 
 # R12: run_agent resolves PI_LANE_PROVIDER/MODEL from ENV_FILE or $HOME/pi-keys.env without
 # leaking MAX_LOAD/OR/REPO, avoids half-pinning, and injects unset <PROVIDER>_API_KEY in child.
-_r12="$TMP/r12-env-pair"; mkdir -p "$_r12/O/logs" "$_r12/O/state" "$_r12/repo" "$_r12/bin" "$_r12/home"
+_r12="$TMP/r12-env-pair"; mkdir -p "$_r12/O/logs" "$_r12/O/state" "$_r12/repo" "$_r12/bin" "$_r12/home" "$_r12/empty-home" "$_r12/dual-home" "$_r12/cell"
 git -C "$_r12/repo" init -q && git -C "$_r12/repo" remote add origin https://github.com/daniel-ospina/demo.git
 seed_capacity_instrument "$_r12/O"
 cat > "$_r12/bin/codex" <<'FCX12'
@@ -7011,7 +7011,7 @@ export REPO=/wrong/path
 KF12
 _r12a_log="$_r12/O/logs/r12a.log"; : > "$_r12a_log"
 _r12a_out="$(cd "$_r12/repo" && env -u PI_LANE_PROVIDER -u PI_LANE_MODEL -u CELL_HOME \
-  ENV_FILE="$_r12/keys.env" CODEX_BIN="$_r12/bin/codex" R12_ARGV="$_r12/a.argv" \
+  HOME="$_r12/empty-home" ENV_FILE="$_r12/keys.env" CODEX_BIN="$_r12/bin/codex" R12_ARGV="$_r12/a.argv" \
   O="$_r12/O" OR="real/repo" REPO="$_r12/repo" KIND=reviewer \
   LANE_PREFLIGHT=0 LANE_REGISTRY=0 MAX_LOAD=999999 MEM_MIN_AVAIL_MB=1 \
   DISK_MIN_FREE_MB=1 DISK_LANE_TREE_MB=0 DISK_LANE_SELF_MB=0 DISK_LANE_RESERVE_MB=0 \
@@ -7045,7 +7045,7 @@ export DEEPSEEK_API_KEY=sk-r12-canary
 DK12
 _r12d_log="$_r12/O/logs/r12d.log"; : > "$_r12d_log"
 _r12d_out="$(cd "$_r12/repo" && env -u PI_LANE_MODEL -u CELL_HOME \
-  PI_LANE_PROVIDER=codex ENV_FILE="$_r12/ds-keys.env" CODEX_BIN="$_r12/bin/codex" R12_ARGV="$_r12/d.argv" \
+  HOME="$_r12/empty-home" PI_LANE_PROVIDER=codex ENV_FILE="$_r12/ds-keys.env" CODEX_BIN="$_r12/bin/codex" R12_ARGV="$_r12/d.argv" \
   O="$_r12/O" KIND=reviewer LANE_PREFLIGHT=0 LANE_REGISTRY=0 MAX_LOAD=999999 MEM_MIN_AVAIL_MB=1 \
   DISK_MIN_FREE_MB=1 DISK_LANE_TREE_MB=0 DISK_LANE_SELF_MB=0 DISK_LANE_RESERVE_MB=0 \
   bash -c '. "$1"; load1() { printf 0; }; run_agent 30 "$2" "$3" "r12d"; printf "rc=%s" "$?"' \
@@ -7053,16 +7053,63 @@ _r12d_out="$(cd "$_r12/repo" && env -u PI_LANE_MODEL -u CELL_HOME \
 [ "$_r12d_out" = "rc=0" ] && grep -qF 'provider=codex model=gpt-6.2-sol' "$_r12d_log"
 ck "R12d ambient codex provider does not half-pin deepseek-flash from keys.env" $?
 
-# R12e: non-codex provider receives unset <PROVIDER>_API_KEY from ENV_FILE inside child agent only
+# R12e: non-codex provider receives unset <PROVIDER>_API_KEY from ENV_FILE inside child agent only (hermetic HOME)
 _r12e_log="$_r12/O/logs/r12e.log"; : > "$_r12e_log"
 _r12e_out="$(cd "$_r12/repo" && env -u PI_LANE_PROVIDER -u PI_LANE_MODEL -u DEEPSEEK_API_KEY -u CELL_HOME \
-  PATH="$_r12/bin:$PATH" ENV_FILE="$_r12/ds-keys.env" R12_PI_OUT="$_r12/e.pi" \
+  HOME="$_r12/empty-home" PATH="$_r12/bin:$PATH" ENV_FILE="$_r12/ds-keys.env" R12_PI_OUT="$_r12/e.pi" \
   O="$_r12/O" KIND=reviewer LANE_PREFLIGHT=0 LANE_REGISTRY=0 MAX_LOAD=999999 MEM_MIN_AVAIL_MB=1 \
   DISK_MIN_FREE_MB=1 DISK_LANE_TREE_MB=0 DISK_LANE_SELF_MB=0 DISK_LANE_RESERVE_MB=0 \
   bash -c '. "$1"; load1() { printf 0; }; run_agent 30 "$2" "$3" "r12e"; printf "rc=%s PKEY=%s" "$?" "${DEEPSEEK_API_KEY:-<unset>}"' \
   _ "$GATE" "$_r12e_log" "$_r44_rev" 2>/dev/null)"
 [ "$_r12e_out" = "rc=0 PKEY=<unset>" ] && grep -qF 'KEY=sk-r12-canary' "$_r12/e.pi"
 ck "R12e child pi receives DEEPSEEK_API_KEY from ENV_FILE without leaking to parent" $?
+
+# R12f: dual HOME/keys.env (model-only) + HOME/pi-keys.env (provider-only) clears bare model (no half-pin) and pi-keys wins
+printf 'export PI_LANE_MODEL=deepseek-reasoner\nexport DEEPSEEK_API_KEY=sk-from-keys\n' > "$_r12/dual-home/keys.env"
+printf 'export PI_LANE_PROVIDER=codex\nexport DEEPSEEK_API_KEY=sk-from-pikeys\n' > "$_r12/dual-home/pi-keys.env"
+_r12f_log="$_r12/O/logs/r12f.log"; : > "$_r12f_log"
+_r12f_out="$(cd "$_r12/repo" && env -u ENV_FILE -u PI_LANE_PROVIDER -u PI_LANE_MODEL -u CELL_HOME \
+  HOME="$_r12/dual-home" CODEX_BIN="$_r12/bin/codex" R12_ARGV="$_r12/f.argv" \
+  O="$_r12/O" KIND=reviewer LANE_PREFLIGHT=0 LANE_REGISTRY=0 MAX_LOAD=999999 MEM_MIN_AVAIL_MB=1 \
+  DISK_MIN_FREE_MB=1 DISK_LANE_TREE_MB=0 DISK_LANE_SELF_MB=0 DISK_LANE_RESERVE_MB=0 \
+  bash -c '. "$1"; load1() { printf 0; }; run_agent 30 "$2" "$3" "r12f"; printf "rc=%s" "$?"' \
+  _ "$GATE" "$_r12f_log" "$_r44_rev" 2>/dev/null)"
+[ "$_r12f_out" = "rc=0" ] && grep -qF 'provider=codex model=gpt-6.2-sol' "$_r12f_log"
+ck "R12f dual file1 model-only + file2 provider-only clears bare model (codex/gpt-6.2-sol)" $?
+
+# R12g: CELL_HOME/keys.env overrides HOME/* for both model and injected key
+printf 'export PI_LANE_PROVIDER=deepseek\nexport PI_LANE_MODEL=deepseek-cell\nexport DEEPSEEK_API_KEY=sk-from-cell\n' > "$_r12/cell/keys.env"
+_r12g_log="$_r12/O/logs/r12g.log"; : > "$_r12g_log"
+_r12g_out="$(cd "$_r12/repo" && env -u ENV_FILE -u PI_LANE_PROVIDER -u PI_LANE_MODEL -u DEEPSEEK_API_KEY \
+  HOME="$_r12/dual-home" CELL_HOME="$_r12/cell" PATH="$_r12/bin:$PATH" R12_PI_OUT="$_r12/g.pi" \
+  O="$_r12/O" KIND=reviewer LANE_PREFLIGHT=0 LANE_REGISTRY=0 MAX_LOAD=999999 MEM_MIN_AVAIL_MB=1 \
+  DISK_MIN_FREE_MB=1 DISK_LANE_TREE_MB=0 DISK_LANE_SELF_MB=0 DISK_LANE_RESERVE_MB=0 \
+  bash -c '. "$1"; load1() { printf 0; }; run_agent 30 "$2" "$3" "r12g"; printf "rc=%s" "$?"' \
+  _ "$GATE" "$_r12g_log" "$_r44_rev" 2>/dev/null)"
+[ "$_r12g_out" = "rc=0" ] && grep -qF 'provider=deepseek model=deepseek-cell' "$_r12g_log" && grep -qF 'KEY=sk-from-cell' "$_r12/g.pi"
+ck "R12g CELL_HOME/keys.env overrides HOME/* for model and child key" $?
+
+# R12h: existing ambient DEEPSEEK_API_KEY is preserved over ENV_FILE
+_r12h_log="$_r12/O/logs/r12h.log"; : > "$_r12h_log"
+_r12h_out="$(cd "$_r12/repo" && env -u PI_LANE_PROVIDER -u PI_LANE_MODEL -u CELL_HOME \
+  HOME="$_r12/empty-home" DEEPSEEK_API_KEY=sk-ambient-wins PATH="$_r12/bin:$PATH" ENV_FILE="$_r12/ds-keys.env" R12_PI_OUT="$_r12/h.pi" \
+  O="$_r12/O" KIND=reviewer LANE_PREFLIGHT=0 LANE_REGISTRY=0 MAX_LOAD=999999 MEM_MIN_AVAIL_MB=1 \
+  DISK_MIN_FREE_MB=1 DISK_LANE_TREE_MB=0 DISK_LANE_SELF_MB=0 DISK_LANE_RESERVE_MB=0 \
+  bash -c '. "$1"; load1() { printf 0; }; run_agent 30 "$2" "$3" "r12h"; printf "rc=%s" "$?"' \
+  _ "$GATE" "$_r12h_log" "$_r44_rev" 2>/dev/null)"
+[ "$_r12h_out" = "rc=0" ] && grep -qF 'KEY=sk-ambient-wins' "$_r12/h.pi"
+ck "R12h existing ambient DEEPSEEK_API_KEY is preserved over ENV_FILE" $?
+
+# R12i: digit-leading provider name does not abort eval with bad substitution
+_r12i_log="$_r12/O/logs/r12i.log"; : > "$_r12i_log"
+_r12i_out="$(cd "$_r12/repo" && env -u PI_LANE_MODEL -u CELL_HOME \
+  HOME="$_r12/empty-home" PI_LANE_PROVIDER=9router ENV_FILE="$_r12/ds-keys.env" PATH="$_r12/bin:$PATH" R12_PI_OUT="$_r12/i.pi" \
+  O="$_r12/O" KIND=reviewer LANE_PREFLIGHT=0 LANE_REGISTRY=0 MAX_LOAD=999999 MEM_MIN_AVAIL_MB=1 \
+  DISK_MIN_FREE_MB=1 DISK_LANE_TREE_MB=0 DISK_LANE_SELF_MB=0 DISK_LANE_RESERVE_MB=0 \
+  bash -c '. "$1"; load1() { printf 0; }; run_agent 30 "$2" "$3" "r12i"; printf "rc=%s" "$?"' \
+  _ "$GATE" "$_r12i_log" "$_r44_rev" 2>/dev/null)"
+[ "$_r12i_out" = "rc=0" ] && grep -qF 'KEY=<unset>' "$_r12/i.pi"
+ck "R12i digit-leading provider name 9router does not trigger bad substitution" $?
 
 echo
 echo "================ RESULT: $PASS passed, $FAIL failed ================"
