@@ -984,20 +984,27 @@ def _is_watcher_post(text: str, known_digests: set) -> bool:
 def _match_reply_target(text: str, active_entries: List[Dict[str, Any]],
                         all_entries: Dict[str, Any], *,
                         visible: Optional[set] = None,
+                        later_posts: Optional[set] = None,
                         retry: Optional[dict] = None) -> Tuple[Optional[Dict[str, Any]], str, List[Dict[str, Any]]]:
     """Match an ordinary user reply to an active foreign entry; never guess when ambiguous."""
     active_by_rid = {str(e.get("receipt_id") or ""): e for e in active_entries if e.get("receipt_id")}
-    # A single retry is already bound to a receipt and posted revision.
-    # Never rematch it against unrelated withdrawals, corrections or new posts.
-    if retry and len(retry) == 1:
-        rid, digest = next(iter(retry.items()))
-        entry = active_by_rid.get(rid)
-        if entry and entry.get("message_digest") == digest:
-            return entry, "bound-retry", []
-        return None, "reply-target-changed", []
+    # Retry the original delivery or clarification. A later post cannot join
+    # the choices, and a withdrawal cannot turn a clarification into a send.
+    if retry:
+        bound = []
+        for rid, digest in retry.items():
+            entry = active_by_rid.get(rid)
+            if not entry or entry.get("message_digest") != digest:
+                return None, "reply-target-changed", []
+            bound.append(entry)
+        if len(bound) == 1:
+            return bound[0], "bound-retry", []
+        return None, "ambiguous", bound
     mentioned_rids = _RECEIPT_ID_RE.findall(text or "")
     if mentioned_rids:
         matched_active = [active_by_rid[r] for r in dict.fromkeys(mentioned_rids) if r in active_by_rid]
+        if later_posts and any(e.get("message_digest") in later_posts for e in matched_active):
+            return None, "before-submitted-post", []
         if len(matched_active) == 1 and len(set(mentioned_rids)) == 1:
             return matched_active[0], "explicit-receipt-id", []
         if len(matched_active) > 1:
@@ -1007,11 +1014,10 @@ def _match_reply_target(text: str, active_entries: List[Dict[str, Any]],
             return None, "ignored-non-active-ref", []
         return None, "unknown-ref", []
 
-    # A new fallback cannot have been a choice for an older queued answer.
-    # It joins implicit matching at its post in the chronological transcript.
-    if visible is not None:
-        active_entries = [e for e in active_entries
-                          if not e.get("posted_during_retry") or e.get("message_digest") in visible]
+    # Poll can post a fallback after the reply but before intake. Only exclude
+    # a later post when the transcript covers its first appearance.
+    if later_posts:
+        active_entries = [e for e in active_entries if e.get("message_digest") not in later_posts]
 
     pr_nums = set(_PR_REF_RE.findall(text or ""))
     issue_nums = set(_ISSUE_NUM_RE.findall(text or ""))
@@ -1442,8 +1448,6 @@ class OwnerQuestionWatcher:
             existing = entries.get(rid)
             if (isinstance(existing, dict) and existing.get("managed_by") == MANAGED_BY
                     and existing.get("status") == "active"):
-                if isinstance(cursor, dict) and not cursor.get("retry_routes"):
-                    existing.pop("posted_during_retry", None)
                 existing["last_checked_at"] = now
                 deduped.append(rid)
                 continue
@@ -1511,10 +1515,6 @@ class OwnerQuestionWatcher:
                 "mac_entry_id": str(nres.get("entry_id") or rid),
                 "native_action_required": nres.get("native_action_required"),
             }
-            # A transport failure consumes the first-send reservation but
-            # does not make the eventual post precede an outstanding reply.
-            if not entry["corrected"] and isinstance(cursor, dict) and cursor.get("retry_routes"):
-                entry["posted_during_retry"] = True
             if entry["native_action_required"]:
                 native_actions.append({"receipt_id": rid, "kind": "surface",
                                        "native_action_required": entry["native_action_required"]})
@@ -2130,6 +2130,8 @@ class OwnerQuestionWatcher:
                     if type(before) is int and 0 < item_count - before <= len(messages):
                         eligible.add(entry.get("message_digest"))
             proven_posts = eligible.intersection(map(post_digest, messages))
+        if not truncated:
+            proven_posts = known_digests.intersection(map(post_digest, messages))
         if truncated and corrections - visible:
             unseen = corrections - visible - proven_posts
             for i in batch:
@@ -2180,7 +2182,8 @@ class OwnerQuestionWatcher:
                 and e.get("status") == "active"
             ]
             target, match_kind, candidates = _match_reply_target(
-                text, active_entries, cur_entries, visible=visible, retry=prior_routes.get(anchors[i]))
+                text, active_entries, cur_entries, visible=visible, later_posts=proven_posts - visible,
+                retry=prior_routes.get(anchors[i]))
             route = {e["receipt_id"]: e.get("message_digest")
                      for e in ([target] if target else candidates)}
             if anchors[i] in prior_routes and prior_routes[anchors[i]] != route:
@@ -2189,6 +2192,14 @@ class OwnerQuestionWatcher:
                 continue
             if target is None:
                 if match_kind == "ambiguous":
+                    # An unseen choice may be an earlier post outside this
+                    # window. Recover before consuming or binding the reply.
+                    if anchors[i] not in prior_routes and any(
+                            e.get("submitted") and e["message_digest"] not in visible for e in candidates):
+                        end = i
+                        retryable.append({"key": key, "reason": "inbox history gap"
+                                          if limit == PROCESSED_CURSOR_CAP else "inbox recovery scheduled"})
+                        break
                     notice = _format_disambiguation_notice(candidates)
                     nres = self.notifier.surface(
                         {"receipt_id": "disambiguate"}, notice, mac_thread_id=mac_tid)

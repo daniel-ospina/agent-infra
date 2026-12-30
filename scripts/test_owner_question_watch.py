@@ -1416,8 +1416,9 @@ def test_5015_multi_question_disambiguation_and_shared_inbox_guard(tmp_path, ret
     # to the surviving question, even after the new post becomes visible.
     first = _open_cloud_question(remote, tmp_path, rid="oq-first")
     assert watcher.watch()[1] == 0
-    inbox_messages.append({"role": "user", "runId": "early", "text": "Yes"})
     second = _open_cloud_question(remote, tmp_path, rid="oq-second", thread="mcp:second")
+    assert watcher.poll()[0]["surfaced"] == ["oq-second"]
+    inbox_messages.append({"role": "user", "runId": "ambiguous", "text": "Yes"})
     surface = notifier.surface
     notifier.surface = lambda rec, *a, **kw: (
         {"ok": False} if rec["receipt_id"] == "disambiguate" else surface(rec, *a, **kw))
@@ -1438,6 +1439,8 @@ def rolling_inbox(tmp_path):
 
     path = str(tmp_path / "state.json")
     box = SimpleNamespace(rows=[], calls=[], attempts=[], fail=False, rc=0, path=path)
+    box.notifier = FakeNotifier("inbox")
+    box.notifier.t3_bin = "fake"
     post = "synthetic watcher post"
     digest = hashlib.sha256((post + "\n").encode()).hexdigest()
     box.rows.append(dict(role="assistant", runId="baseline", text=post))
@@ -1461,7 +1464,7 @@ def rolling_inbox(tmp_path):
     def tick():
         watcher = watch.OwnerQuestionWatcher(
             store=None, qt=None, state_file=path, host="test", env={}, runner=read,
-            notifier=SimpleNamespace(mac_thread_id="inbox", t3_bin="fake"))
+            notifier=box.notifier)
         watcher.reply = reply
         return watcher.ingest_inbox_replies()
 
@@ -2390,8 +2393,8 @@ class OriginTransport(FakeNotifier):
         if argv == [self.t3_bin, "environment", "list", "--json"]:
             return 0, json.dumps(self.links), ""
         if argv[:4] == [self.t3_bin, "thread", "show", self.mac_thread_id]:
-            return 0, json.dumps(dict(thread=dict(threadId=self.mac_thread_id,
-                                                   itemCount=len(self.inbox)), messages=self.inbox)), ""
+            thread = dict(threadId=self.mac_thread_id, itemCount=len(self.inbox))
+            return 0, json.dumps(dict(thread=thread, messages=self.inbox[-int(argv[-2]):])), ""
         if argv == ["cmux", "vm", "list"]:
             return 0, "NAME\tLABEL\tSTATE\nvm-3\tpi-cell-3\trunning\n", ""
         assert argv[:7] == ["cmux", "vm", "exec", "vm-3", "--", "sh", "-c"]
@@ -2799,6 +2802,65 @@ def test_5084_restored_text_cannot_move_pending_reply(origins):
     assert t.unpins == ["oq-current"]
 
 
+def test_5084_unproven_later_copy_cannot_narrow_choices(rolling_inbox):
+    import hashlib
+
+    b = rolling_inbox
+    b.append(50, role="system")
+    b.rows.append(dict(role="assistant", runId="other", text="another question"))
+    state = watch.load_state(b.path)
+    state["entries"]["oq-other"] = dict(
+        state["entries"]["oq-test"], receipt_id="oq-other",
+        message_digest=hashlib.sha256(b"another question\n").hexdigest())
+    watch.save_state(b.path, state)
+    b.tick()  # The first question fell outside the baseline.
+    b.append(role="user")
+    b.rows.append(dict(b.rows[0], runId="echo"))
+    assert not b.tick()["ok"] and not b.attempts and not b.notifier.surfaces
+    # The wider read recovers both posts before the reply.
+    assert b.tick()["disambiguated"] and not b.attempts
+
+
+def test_5084_early_refs_cannot_redirect_or_block_later_reply(origins):
+    t, create, restart = origins
+    _, old = create("oq-older", "mcp:missing")
+    _, rec = create()
+    show = t.deliver(rec)
+    restart().watch()
+    t.inbox.append(dict(role="user", runId="early", text="Ref: oq-current yes"))
+    t.inbox.append(dict(role="user", runId="mixed", text="oq-older or oq-current?"))
+    show["thread"]["pinned"] = False
+    t.deliver(old)
+    restart().poll()
+    t.inbox.append(dict(role="user", runId="later", text="Ref: oq-current no"))
+    out, rc = restart().watch()
+    assert rc == 0 and not out["inbox"]["disambiguated"]
+    assert t.replies == [["mcp:visible", "Ref: oq-current no"]]
+
+
+@pytest.mark.parametrize("answer", ["Approve criteria", "Approve #42", "PR #77 yes"])
+def test_5084_first_intake_before_fallback(origins, answer):
+    t, create, restart = origins
+    older, old = create("oq-older", "mcp:missing")
+    current, rec = create()
+    show = t.deliver(rec)
+    first, _ = restart().watch()
+    assert first["poll"]["surfaced"] == ["oq-older"]
+    assert first["poll"]["origin_visible"] == ["oq-current"]
+    t.inbox.append(dict(role="user", runId="owner", text=answer))
+    show["thread"]["pinned"] = False
+    t.deliver(old)
+    out, rc = restart().watch()
+    assert out["poll"]["surfaced"] == ["oq-current"]
+    assert t.replies == [["mcp:missing", answer]]
+    assert rc == 0 and not out["inbox"]["disambiguated"] and not out["inbox"]["retryable"]
+    assert older.lookup("oq-older")["receipt"]["state"] == "ANSWERED"
+    assert current.lookup("oq-current")["receipt"]["state"] == "OPEN"
+    t.inbox.append(dict(role="user", runId="later", text="Yes"))
+    assert restart().watch()[0]["inbox"]["routed"]
+    assert t.replies == [["mcp:missing", answer], ["mcp:visible", "Yes"]]
+
+
 @pytest.mark.parametrize("failed_fallback", [False, True])
 @pytest.mark.parametrize("retired", [False, True])
 def test_5084_loss_does_not_swallow_pending_plain_reply(origins, failed_fallback, retired):
@@ -2876,8 +2938,10 @@ def test_5084_multiline_title_does_not_split_submitted_body(origins):
 
 
 @pytest.mark.parametrize("retired", [False, True])
-def test_5084_new_fallback_does_not_change_queued_clarification(origins, retired):
+@pytest.mark.parametrize("history", [0, 510])
+def test_5084_new_fallback_does_not_change_queued_clarification(origins, retired, history):
     t, create, restart = origins
+    t.inbox.extend(dict(role="system", runId=str(i), text=str(i)) for i in range(history))
     create("oq-first", "mcp:first")
     create("oq-second", "mcp:second")
     current, rec = create()
