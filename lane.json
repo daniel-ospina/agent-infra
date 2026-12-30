@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/prd-daniel-ospina-tortoise-17797.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/16820-cancelled-provision-uncut-health"
+    },
+    {
+      "kind": "sha",
+      "value": "eb4fe549996ec9a3090e95efd50a23afffefc95c"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/prd-17797"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 64,
+  "ended_at": 1798646545,
+  "exit_code": 0,
+  "heartbeat_at": 1798646545,
+  "host": "pi-cell-5",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-5.kbg-prd-daniel-ospina-tortoise-17797-1798646481-p4042945-73b6cd0b",
+  "lease_until": 1798683145,
+  "pid": 4042945,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1798646481,
+  "state": "DONE",
+  "tag": "prd-daniel-ospina-tortoise-17797",
+  "worktree": "/home/cmux/tortoise/.worktrees/prd-17797"
+}
