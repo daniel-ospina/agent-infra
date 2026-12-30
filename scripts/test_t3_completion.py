@@ -280,3 +280,259 @@ def test_native_dependencies_block_check_and_wait(lane, field, value, gap):
     Path("show").write_text(json.dumps(lane))
     rc, result = call("wait", data={"threadId": TID, "runId": "r2", "status": "completed", "reply": msg})
     assert rc and gap in str(result["missing"]) and "reply" not in result
+
+
+@pytest.mark.parametrize("size", [1000, 1492])
+def test_cli_full_window(lane, size):
+    lane["messages"][1:1] = [lane["messages"][1]] * (size - 3)
+    lane["thread"]["itemCount"] = size
+    Path("show").write_text(json.dumps(lane))
+    Path("t3").write_text("""#!/usr/bin/env python3
+import json, sys
+show = json.load(open('show'))
+show['messages'] = show['messages'][-int(sys.argv[5]):]
+print(json.dumps(show))
+""")
+    rc, result = call("check")
+    assert not rc, result
+    assert REQUEST in Path("prompt").read_text()
+
+
+@pytest.mark.parametrize("change", ["missing-prefix", "ambiguous-cap", "same-text-new-id", "pending"])
+def test_scope_is_not_just_text(lane, change):
+    data = {"threadId": TID, "runId": "r2", "status": "completed", "reply": call("check")[1]["message"]}
+    if change == "missing-prefix":
+        lane["hasMore"] = True
+    elif change == "ambiguous-cap":
+        lane["messages"][1:1] = [lane["messages"][1]] * 997
+        lane["thread"]["itemCount"] = 1900
+    elif change == "same-text-new-id":
+        lane["messages"][0]["runId"] = "another"
+    else:
+        lane["thread"]["pendingQuestionRequestIds"] = ["question"]
+    Path("show").write_text(json.dumps(lane))
+    assert call("wait", data=data)[0]
+
+
+def test_all_decision_aliases(lane):
+    for alias in [{"origin_thread_id": TID}, {"t3_surface": {"thread_id": TID}}, {"lane_id": TID}]:
+        row = dict(alias, receipt_id="earlier", state="OPEN", t3_thread_id="gone")
+        Path("gates/a.json").write_text(json.dumps(row))
+        Path("gates/b.json").write_text(gate("ANSWERED"))
+        assert "earlier" in str(call("check")[1]["missing"])
+    assert not Path("argv").exists()
+
+
+@pytest.fixture
+def paged(lane, monkeypatch):
+    monkeypatch.syspath_prepend(str(CHECK.parent))
+    import t3_completion as verifier
+    monkeypatch.setattr(verifier, "STATE", Path("state"))
+    monkeypatch.setenv("T3_MCP_URL", "synthetic")
+    thread = dict(lane["thread"], itemCount=1102, createdAt="start", updatedAt="end", projectId="project")
+    items = [dict(position=i, itemId=f"i{i}", type="assistant_message") for i in range(1102)]
+    for index, author, text in [(0, "agent", REQUEST), (500, "agent", "Question. Drop red?"),
+                                (1101, "user", CHANGE)]:
+        items[index].update(type="user_message", messageId=f"m{index}", runId="r1" if not index else "r2",
+                            sourceThreadId=TID, visibility="local", createdBy=author, text=text,
+                            creationSource="web" if author == "user" else "mcp", textTruncated=False)
+
+    def read(tool, args):
+        assert tool == "t3_thread_read" and args["threadId"] == TID
+        if "itemId" in args:
+            assert args["itemId"] == "i0" and args["textOffset"] == 7
+            rows = [dict(items[0], text=REQUEST[7:], textTruncated=False)]
+        elif "afterPosition" in args:
+            start = args["afterPosition"] + 1
+            rows = items[start:start + args["limit"]]
+            if not start:
+                rows[0] = dict(rows[0], text=REQUEST[:7], textTruncated=True, nextTextOffset=7)
+        else:
+            rows = items[-1:]
+        pos = rows[-1]["position"]
+        return dict(thread=dict(thread), items=rows, hasMore=pos < len(items)-1, nextPosition=pos)
+
+    client = verifier.questions.T3ThreadClient(mcp_call=read)
+    monkeypatch.setattr(verifier.questions, "T3ThreadClient", lambda: client)
+    return verifier, thread, items, client
+
+
+def test_paginated_assignment_and_human_change(paged):
+    verifier, thread, items, _ = paged
+    proof = verifier.check(TID)
+    prompt = json.loads(Path("prompt").read_text()[len(verifier.REVIEW):])
+    assert [m["text"] for _, m in prompt["inputs"]] == [REQUEST, CHANGE]
+    assert prompt["automation"][0]["text"] == "Question. Drop red?"
+    assert [m["author"] for _, m in prompt["inputs"]] == ["agent", "user"]
+    # The worker's final response changes the timeline without changing intent.
+    items.append(dict(position=1102, type="assistant_message", itemId="final"))
+    thread.update(status="completed", updatedAt="later", itemCount=len(items))
+    reply = dict(threadId=TID, runId="r2", status="completed", reply=proof["message"])
+    items[0]["messageId"] = "replaced"
+    with pytest.raises(verifier.Gap):
+        verifier.check(TID, reply)
+    items[0]["messageId"] = "m0"
+    assert verifier.check(TID, reply) == proof
+
+
+@pytest.mark.parametrize("fault", ["wrong-page", "stale", "truncated", "repeated", "foreign", "cursor", "offset"])
+def test_refuse_incomplete_pagination(paged, fault):
+    verifier, thread, items, client = paged
+    original = client._mcp_call
+
+    def changed(tool, args):
+        result = original(tool, args)
+        if args.get("afterPosition") == 99:
+            if fault == "wrong-page":
+                result["items"].pop(0)
+            if fault == "stale":
+                result["thread"]["updatedAt"] = "different"
+            if fault == "truncated":
+                result["hasMore"] = False
+            if fault == "repeated":
+                result["items"][0]["itemId"] = "i99"
+            if fault == "cursor":
+                result["nextPosition"] = 99
+        if fault == "offset" and "itemId" in args:
+            result["items"][0]["messageId"] = "wrong"
+        return result
+
+    if fault == "foreign":
+        items[500]["sourceThreadId"] = "other"
+    client._mcp_call = changed
+    with pytest.raises(verifier.Gap):
+        verifier.check(TID)
+    assert not Path("argv").exists()
+
+
+def test_refresh_after_terminal_gate_only_before_relay(lane):
+    first = call("check")[1]["message"]
+    reply = dict(threadId=TID, runId="r2", status="completed", reply=first)
+    Path("gates/g.json").write_text(gate("OPEN"))
+    assert call("wait", data=reply)[0]
+    Path("gates/g.json").write_text(gate("ANSWERED"))
+    assert call("wait", data=reply)[0]
+    refreshed = call("check")[1]["message"]
+    assert not call("wait", data=dict(reply, reply=refreshed))[0]
+    Path("gates/g2.json").write_text(json.dumps(dict(json.loads(gate("WITHDRAWN")), receipt_id="oq-2")))
+    assert "already issued" in str(call("check")[1])
+    assert len(Path("argv").read_text().splitlines()) == 2
+
+
+def test_current_workflow_evidence_and_goal_provenance(lane):
+    subprocess.run(["git", "remote", "add", "origin", "https://github.com/example/lane.git"], check=True)
+    head = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+    observation = dict(id=17, head_sha=head, status="completed", conclusion="success",
+                       run_attempt=1, repository={"full_name": "example/lane"}, name="Integration",
+                       html_url="https://github.com/example/lane/actions/runs/17")
+    Path("gh").write_text('#!/bin/sh\n[ "$*" = "api --hostname github.com repos/example/lane/actions/runs/17" ] || exit 1\ncat observation\n')
+    Path("gh").chmod(0o700)
+    target = dict(target="integration", path="@workflow/17", line=1, quote="Integration attempt 1 success")
+    Path("review").write_text(json.dumps(dict(PROOF, requirements=[*PROOF["requirements"], "integration"],
+                                              targets=[*PROOF["targets"], target])))
+    assert call("check", "--goal-id", "goal-1")[0]
+    for changed in (dict(head_sha="old"), dict(conclusion="failure"), dict(status="queued"),
+                    dict(repository={"full_name": "other/project"})):
+        Path("observation").write_text(json.dumps({**observation, **changed}))
+        assert call("check", "--workflow-run", "17")[0]
+    Path("observation").write_text(json.dumps(observation))
+    rc, result = call("check", "--workflow-run", "17", "--goal-id", "goal-1")
+    assert not rc, result
+    assert "goal-1" in Path("prompt").read_text()
+    assert observation["html_url"] in result["message"]
+    reply = dict(threadId=TID, runId="r2", status="completed", reply=result["message"])
+    Path("observation").write_text(json.dumps(dict(observation, run_attempt=2)))
+    assert call("wait", data=reply)[0]
+    review = json.loads(Path("review").read_text())
+    review["targets"][-1]["quote"] = "Integration attempt 2 success"
+    Path("review").write_text(json.dumps(review))
+    reply["reply"] = call("check")[1]["message"]
+    assert "already issued" in str(call("check")[1])
+    previous = Path("gh").read_text()
+    Path("gh").write_text(previous + f"echo '{gate('OPEN')}' > gates/late.json\n")
+    rc, rejected = call("wait", data=reply)
+    assert rc and "oq-test" in str(rejected)
+    Path("gh").write_text(previous)
+    Path("gates/late.json").unlink()
+    assert not call("wait", data=reply)[0]
+
+
+@pytest.mark.parametrize("copied", [False, True])
+def test_managed_terminal_status_revalidates_without_consuming(lane, copied):
+    launcher = LAUNCH
+    if copied:
+        launcher = Path("state") / LAUNCH.name
+        launcher.write_bytes(LAUNCH.read_bytes())
+
+    def status():
+        Path("show").write_text(json.dumps(lane))
+        p = subprocess.run(["bash", str(launcher), "--status", "example", "--json"],
+                           check=True, text=True, capture_output=True, timeout=15)
+        return json.loads(p.stdout)
+
+    lane["thread"].update(archived=False, settled=False, activeRunId=None,
+                          projectId="project", createdAt="start", updatedAt="now")
+    record = dict(surface="t3", threadId=TID, runId="r1", worktreePath=str(Path.cwd()),
+                  projectId="project", threadCreatedAt="start")
+    Path("state/bg/example.t3.json").write_text(json.dumps(record))
+    assert status()["objectiveStatus"] == "unverified"
+    proof = call("check")[1]["message"]
+    lane["thread"]["status"] = "completed"
+    lane["messages"].append(dict(role="assistant", text=proof, runId="r2"))
+    for change in [dict(pinned=True), dict(pinned=None), dict(activeRunId="r2"), dict(archived=True),
+                   dict(pendingRequestCount=1), dict(settled=True), dict(projectId="other")]:
+        before = lane["thread"]
+        lane["thread"] = dict(before, **change)
+        assert status()["objectiveStatus"] == "unverified"
+        lane["thread"] = before
+    Path("gates/g.json").write_text(gate("OPEN"))
+    assert status()["objectiveStatus"] == "unverified"
+    Path("gates/g.json").unlink()
+    for _ in range(2):
+        result = status()
+        assert result["objectiveStatus"] == "verified" and "reply" not in result
+    assert len(Path("argv").read_text().splitlines()) == 1
+    assert not call("wait", data=dict(threadId=TID, status="completed", runId="r2", reply=proof))[0]
+
+
+def test_goals_do_not_reissue_success(lane):
+    assert not call("check")[0]
+    for goal_id in ["goal-1", "goal-2"]:
+        assert "already issued" in str(call("check", "--goal-id", goal_id)[1])
+    assert len(Path("argv").read_text().splitlines()) == 1
+
+
+def test_managed_cli_consumes_verified_native_projection(paged, monkeypatch):
+    verifier, thread, items, _ = paged
+    result = verifier.check(TID)
+    reply = dict(threadId=TID, runId="r2", status="completed", reply=result["message"])
+    monkeypatch.setenv("T3CODE_THREAD_ID", "outside-caller")
+    rows = [dict(role="user", runId=i["runId"], text=i["text"]) for i in items if i["type"] == "user_message"]
+    rows[1:1] = [dict(role="assistant", runId="r1", text="progress")] * 996
+    rows.append(dict(role="assistant", runId="r2", text=result["message"]))
+    assert len(rows) == 1000
+    thread.update(status="completed", updatedAt="later", itemCount=len(items)+1)
+    for change in [dict(text="Changed"), dict(runId="new")]:
+        Path("show").write_text(json.dumps(dict(thread=thread, messages=[dict(rows[0], **change), *rows[1:]])))
+        with pytest.raises(verifier.Gap):
+            verifier.check(TID, reply)
+    Path("show").write_text(json.dumps(dict(thread=thread, messages=rows)))
+    assert verifier.check(TID, reply) == result
+
+
+@pytest.mark.parametrize("relayed", [False, True])
+def test_cli_then_native_never_reissues_same_projection(paged, monkeypatch, relayed):
+    verifier, thread, items, _ = paged
+    thread["runCount"] = 2
+    items[500]["type"] = "assistant_message"
+    rows = [dict(role="user", runId=i["runId"], text=i["text"]) if i["type"] == "user_message"
+            else dict(role="assistant", runId="r1", text="progress") for i in items]
+    Path("show").write_text(json.dumps(dict(thread=thread, messages=rows)))
+    with monkeypatch.context() as cli:
+        cli.delenv("T3_MCP_URL")
+        proof = verifier.check(TID)
+        if relayed:
+            verifier.check(TID, dict(threadId=TID, runId="r2", status="completed", reply=proof["message"]))
+    with pytest.raises(verifier.Gap, match="already issued"):
+        verifier.check(TID)
+    assert len(Path("argv").read_text().splitlines()) == 1

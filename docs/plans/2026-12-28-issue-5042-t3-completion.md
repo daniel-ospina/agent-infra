@@ -1,3 +1,14 @@
+---
+title: Verify T3 objective completion
+type: engineering
+domain: operations
+doc_status: live
+subjects.team: organisation-design-team
+created: 2026-12-28
+aboutSubjects: organisation-design-team
+aboutObjects: agent-infra, issue-5042, t3-completion
+---
+
 <!-- research-path: https://github.com/daniel-ospina/agent-infra/issues/5042#issuecomment-8165233100 -->
 # Verify the objective before reporting success
 
@@ -29,3 +40,13 @@ Write synthetic replays first, implement the check, then connect both CLI paths 
 **Out of scope** Host compromise, deliberate modification of private state, T3 rendering before provider Stop, PR closure policy, other providers' hooks and owner-question mutation.
 **Acceptance** Each risk has a falsifiable test and no known open in-scope defect.
 <!-- plan-review: cycles=2, status=clean, version=2.3.0 -->
+
+## Long histories and terminal status (2026-12-30)
+
+The [1,000-message refusal](https://github.com/daniel-ospina/agent-infra/issues/5042#issuecomment-8173058026) exposed a latest-window limit. With local T3 MCP configured, the verifier walks activity from position zero, follows split input text, and compares the latest state before and after the walk. It refuses inconsistent positions, mixed histories and unstable pages. A walk has a 45-second, 512-call and 10,000-item bound. The original delegation stays in scope. Subsequent agent posts provide dependency context. Only attributed human revisions can waive earlier requirements.
+
+Without MCP, T3 0.1.16 internally pages the requested CLI window. Its projected inputs lack author metadata. They can introduce constraints but cannot prove permission or remove an earlier requirement. The verifier refuses ambiguous truncation, including a 1,000-message result with additional unaccounted items. When the worker had MCP access, the CLI can reuse its verified attribution record only for the same project, thread creation, run and ordered digest of every input role, run and text. The record contains identifiers and author metadata without message bodies. Goal-only changes cannot issue another success.
+
+Workers may supply repeated `--workflow-run ID` and `--goal-id ID` options to `check`. Supply the full set together. The private state retains these references for the checkout, scope and commit. Each check, wait and status read fetches the named GitHub Actions runs again. An exact attempt on the current commit proves only that run succeeded. Goal references are unverified Tortoise provenance. Other operational claims without independent evidence remain gaps.
+
+The launch record captures the original project, creation time and run. Managed `--status` reads current evidence for an inactive thread and matches the last assistant reply without consuming delivery. Transport status remains separate. Legacy records and unavailable evidence remain unverified. [#5085](https://github.com/daniel-ospina/agent-infra/issues/5085) owns conditional actions at the terminal transition, including the guard against answering a question that opens between inspection and a send. Status polling never sends, settles or changes visibility.
