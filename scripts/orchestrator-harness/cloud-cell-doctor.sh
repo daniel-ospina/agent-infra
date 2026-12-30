@@ -571,10 +571,11 @@ state_write_rehearsal() { # <role> <own_rc> <result...>
 # Keep pid|start identity as the durable role record. Only the short read/modify/write
 # transaction needs a kernel lock. A SIGKILL cannot strand that lock or a stale reaper.
 lock_claim() {
-  local d="$1" tmp="$1.own.XXXXXX"
-  # The caller has validated this identity under the guard. Publish in one rename.
-  tmp="$(mktemp "$tmp")" || return 1
-  printf '%s|%s\n' "$$" "$2" > "$tmp" &&
+  local d="$1" tmp="$1.own.tmp.$$"
+  # Use the recoverable staging name even on a fresh claim. A killed writer
+  # cannot run its own cleanup, but its successor can verify the PID.
+  [ ! -e "$tmp" ] && [ ! -L "$tmp" ] || return 1
+  ( umask 077; set -C; printf '%s|%s\n' "$$" "$2" > "$tmp" ) &&
     mv -f "$tmp" "$d/own" 2>/dev/null && return 0
   rm -f "$tmp"
   return 1
@@ -677,9 +678,9 @@ reclaim_lock() { # <lock dir> [unlock] — 0 success, 1 busy, 3 cannot verify
       fi
     fi
 
-    # Older writers staged inside the directory. A killed publisher can leave
-    # it nonempty even after recovery, making every later rmdir fail.
-    for path in "$d"/.own.tmp.*; do
+    # Old writers staged inside the directory. New writers stage beside it
+    # so a failed rename cannot refresh the legacy 60-second grace period.
+    for path in "$d"/.own.tmp.* "$d".own.tmp.*; do
       [ ! -L "$path" ] || exit 3
       [ -e "$path" ] || continue
       writer=${path##*.}
@@ -3594,7 +3595,7 @@ run_status() {
 #       recorded against NO role is a verdict nothing can read, so an absent role is the caller's bug
 #       (`run_merge`/`run_hygiene` both pass their own name literally).
 #   EMBEDDING — an ANNOTATION, never an exemption (review P2): a value that embeds the positional —
-#   `tmp="$1.own.XXXXXX"`, `d="$ROLES_DIR/.$1.lock"` — is GRADED on the read (`bare` above, hence
+#   `tmp="$1.own.tmp.$$"`, `d="$ROLES_DIR/.$1.lock"` — is GRADED on the read (`bare` above, hence
 #   `lock_claim`'s `tmp` and `role_unlock`'s `d` are on the REQUIRED list) and merely ANNOTATED as
 #   embedding.
 #   It used to be a separate ungraded bucket, and that bucket swallowed `local dry="$1 "` and

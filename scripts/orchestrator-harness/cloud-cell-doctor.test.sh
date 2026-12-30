@@ -2110,6 +2110,17 @@ lock_round broken; broken_rc=$?
   || bad "lock: failed claim leaked a lock or destroyed prior evidence"
 
 (
+  mkdir "$T/locktest/interrupted" && cd "$T/locktest/interrupted" || exit 1
+  . ../lib.sh
+  # Exit the publishing subshell before rename, skipping normal error cleanup.
+  bash -c '. ../lib.sh; mv() { exit 91; }; role_lock reap'
+  [ "$?" = 91 ] && touch -t 200001010000 .reap.lock || exit 1
+  role_lock reap && role_unlock reap && [ ! -e .reap.lock ] &&
+    ! compgen -G '.reap.lock.own.*' >/dev/null
+) && ok "lock: recovery removes staging left by an interrupted publication" \
+  || bad "lock: interrupted publication left orphan staging"
+
+(
   mkdir "$T/locktest/legacy" && cd "$T/locktest/legacy" || exit 1
   . ../lib.sh
   mkdir .reap.lock || exit 1
