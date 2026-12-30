@@ -2080,6 +2080,85 @@ lock_round broken; broken_rc=$?
   || bad "lock: ambiguous owner was overwritten"
 
 (
+  mkdir "$T/locktest/darwin" && cd "$T/locktest/darwin" || exit 1
+  . ../lib.sh
+  calendar_sample='Mon Jan  1 00:00:00 2024'
+  sample="$calendar_sample    "
+  pid_ident() { printf '%s\n' "$sample"; }
+  role_lock reap && [ "$(cat .reap.lock/own)" = "$$|$sample" ] || exit 1
+  role_lock reap; rc=$?
+  [ "$rc" = 1 ] && [ "$(cat .reap.lock/own)" = "$$|$sample" ] || exit 1
+  role_unlock reap && [ ! -e .reap.lock ] || exit 1
+  # An older doctor wrote the padded bytes verbatim, even for a now-dead PID.
+  mkdir .reap.lock && printf '999999|%s\n' "$sample" >.reap.lock/own || exit 1
+  role_lock reap && [ "$(cat .reap.lock/own)" = "$$|$sample" ] && role_unlock reap || exit 1
+  for suffix in $'\t' '    x' $'\nmore'; do
+    sample="$calendar_sample$suffix"
+    role_lock reap; rc=$?
+    [ "$rc" = 3 ] && [ ! -e .reap.lock ] || exit 1
+    mkdir .reap.lock && printf '999999|%s\n' "$sample" >.reap.lock/own || exit 1
+    sample="$calendar_sample"
+    role_lock reap; rc=$?
+    [ "$rc" = 3 ] && [ "$(cat .reap.lock/own)" = "999999|$calendar_sample$suffix" ] || exit 1
+    rm .reap.lock/own && rmdir .reap.lock || exit 1
+  done
+) && ok "lock: Darwin padding survives claim, contention, unlock and dead-owner recovery" \
+  || bad "lock: padded calendar rejected or malformed suffix accepted"
+
+(
+  mkdir "$T/locktest/watchdog" && cd "$T/locktest/watchdog" || exit 1
+  . ../lib.sh
+  # Force real pid_ident and bounded through ps and the shell watchdog on Linux too.
+  cat() {
+    case "$1" in
+      /proc/*/stat) return 1 ;; # portability-ok: simulate Darwin by refusing the procfs read
+      *) command cat "$@" ;;
+    esac
+  }
+  BOUND_TIMEOUT_BIN="" PS_BIN=probe_ps SLEEP_BIN=watchdog_sleep
+  try_guard() {
+    perl -MFcntl=:flock -e '
+      open my $guard, ">>", ".reap.lock.guard" or exit 3;
+      flock($guard, LOCK_EX | LOCK_NB) or exit($!{EWOULDBLOCK} ? 1 : 3);
+    '
+  }
+  # The foreground sleeper outlives the cancelled watchdog. Keep it alive until
+  # the independent opener has tried the guard, regardless of machine speed.
+  watchdog_sleep() {
+    (
+      read -r phase <phase || exit 1
+      : >"sleeping.$phase"
+      barrier check && : >"alive.$phase" && barrier release
+    )
+    :
+  }
+  probe_ps() {
+    local phase
+    read -r phase <phase && barrier "sleeping.$phase" || return 1
+    if [ "$phase" != caller ]; then
+      try_guard
+      [ "$?" = 1 ] || return 1
+    fi
+    case "$phase/$4" in
+      caller/lstart=) echo current >phase; echo 'Mon Jan  1 00:00:00 2024' ;;
+      current/lstart=) echo elapsed >phase; echo 'Mon Jan  1 00:00:00 2024' ;;
+      elapsed/etime=) : >probed; echo '00:10' ;;
+      *) return 1 ;;
+    esac
+  }
+  mkdir .reap.lock && echo "$$|Sun Dec 31 14:00:00 2023" >.reap.lock/own || exit 1
+  echo caller >phase
+  role_lock reap; rc=$?
+  : >check
+  failed=0
+  [ "$rc" = 1 ] && [ -f probed ] && barrier alive.current && barrier alive.elapsed &&
+    try_guard && [ "$(cat .reap.lock/own)" = "$$|Sun Dec 31 14:00:00 2023" ] || failed=1
+  : >release
+  [ "$failed" = 0 ]
+) && ok "lock: probes stay serialized and surviving watchdog sleepers release the guard" \
+  || bad "lock: ps probes lost the guard or a watchdog retained it after contention"
+
+(
   mkdir "$T/locktest/failure" && cd "$T/locktest/failure" || exit 1
   . ../lib.sh
   mkdir .reap.lock && echo "$$" >.reap.lock/pid && touch -t 200001010000 .reap.lock || exit 1

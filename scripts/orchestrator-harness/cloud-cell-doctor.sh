@@ -584,7 +584,8 @@ lock_claim() {
 reclaim_lock() { # <lock dir> [unlock] — 0 success, 1 busy, 3 cannot verify
   local d="$1" action="${2:-}" rc mine key name own pid ident current path now stamp elapsed writer
   local ticks='^proc:(0|[1-9][0-9]{0,19})$'
-  local calendar='^[A-Za-z]{3} [A-Za-z]{3} [ 0-9][0-9] [0-9]{2}:[0-9]{2}:[0-9]{2} [0-9]{4}$'
+  # Darwin ps left-aligns lstart in 28 columns. Preserve padding in the owner token.
+  local calendar='^[A-Za-z]{3} [A-Za-z]{3} [ 0-9][0-9] [0-9]{2}:[0-9]{2}:[0-9]{2} [0-9]{4} *$'
   # A doctor pass can hold both doctor and reap. Remember the acquired identity
   # for each role: a later /proc read may fall back to ps, or vice versa.
   name=${d##*/}; name=${name#.}; name=${name%.lock}
@@ -657,14 +658,16 @@ reclaim_lock() { # <lock dir> [unlock] — 0 success, 1 busy, 3 cannot verify
       num_ok "$pid" && [ "$pid" != 0 ] || exit 3
       if kill -0 "$pid" 2>/dev/null; then
         [ -n "$own" ] || exit 1
-        current="$(pid_ident "$pid" 9>&-)" || exit 3
+        # A temporary function redirection saves a duplicate that the fallback
+        # watchdog can inherit. Close only the probe subshell's copy, for both reads.
+        current="$(exec 9>&- && pid_ident "$pid")" || exit 3
         [ "$ident" != "$current" ] || exit 1
         if [[ $ident =~ $calendar && $current =~ $calendar ]]; then
           # TZ alone changes lstart. Confirm reuse independently with the same
           # five-second margin as service_controller_present.
           stamp="$(mtime_epoch "$d/own")" && now="$(date +%s)" || exit 3
           [[ $stamp =~ ^[0-9]{1,12}$ && $now =~ ^[0-9]{1,12}$ ]] || exit 3
-          elapsed="$(bounded "$READ_CALL_TIMEOUT" "$PS_BIN" -p "$pid" -o etime= 9>&-)" || exit 3
+          elapsed="$(exec 9>&- && bounded "$READ_CALL_TIMEOUT" "$PS_BIN" -p "$pid" -o etime=)" || exit 3
           perl -e '
             $ARGV[0] =~ /^\s*(?:(\d+)-)?(?:(\d+):)?(\d+):(\d+)\s*$/ or exit 1;
             exit (($1*86400 + $2*3600 + $3*60 + $4 + 5 < $ARGV[1]) ? 0 : 1);
