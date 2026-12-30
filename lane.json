@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/prd-daniel-ospina-tortoise-17830.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/17632-served-skills-sync"
+    },
+    {
+      "kind": "sha",
+      "value": "d60f27ca36eb6a4a3f6e05f59664273ba89878e7"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/prd-17830"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 1853,
+  "ended_at": 1798649480,
+  "exit_code": 0,
+  "heartbeat_at": 1798649480,
+  "host": "pi-cell-3",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-3.kbg-prd-daniel-ospina-tortoise-17830-1798647627-p409940-e57e6c24",
+  "lease_until": 1798686080,
+  "pid": 409940,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1798647627,
+  "state": "DONE",
+  "tag": "prd-daniel-ospina-tortoise-17830",
+  "worktree": "/home/cmux/tortoise/.worktrees/prd-17830"
+}
