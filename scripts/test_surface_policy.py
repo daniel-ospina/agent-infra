@@ -1544,3 +1544,23 @@ def test_orch_parity_farm_layout_and_harness_pin_file(monkeypatch, tmp_path):
     monkeypatch.setenv("AGENT_INFRA_PATH", pin_repo.name)
     assert (Path(pin_repo.name) / "scripts" / "orchestrator-harness" / "surface_policy.py").is_file()
     assert farm_mod.check_orch_harness_parity() is False
+
+
+def test_default_gh_text_detaches_stdin(monkeypatch):
+    """#5095: _default_gh_text must pass stdin=subprocess.DEVNULL so gh shims never drain caller loops."""
+    captured = {}
+
+    class _FakeProc:
+        returncode = 0
+        stdout = "ok"
+        stderr = ""
+
+    def _fake_run(cmd, **kwargs):
+        captured["cmd"] = cmd
+        captured["kwargs"] = kwargs
+        return _FakeProc()
+
+    monkeypatch.setattr(sp.subprocess, "run", _fake_run)
+    assert sp._default_gh_text(["pr", "view", "1"]) == "ok"
+    assert captured["kwargs"].get("stdin") is sp.subprocess.DEVNULL
+

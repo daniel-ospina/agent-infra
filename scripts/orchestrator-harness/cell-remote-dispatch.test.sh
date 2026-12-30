@@ -1149,6 +1149,28 @@ ck "(S9.2) failed T3 issue-lane launch falls back headless with explicit warning
       && grep -q 'WARNING: lane-102 t3 launch failed; restoring worktree and falling back headless' "$TMP/t9b.out" \
       && [ -d "$T9_REPO/.worktrees/tm-102" ] && echo 0 || echo 1)"
 
+# S10: Linux tmux ENOENT ("error connecting to /tmp/tmux-1000/default (No such file or directory)")
+# must be classified as empty/dead (not unknown), preventing leaked remote-cell review slot saturation.
+T10_BIN="$TMP/t10-bin"
+mkdir -p "$T10_BIN"
+cat > "$T10_BIN/tmux" <<'EOF_T10_TMUX'
+#!/usr/bin/env bash
+echo "error connecting to /tmp/tmux-1000/default (No such file or directory)" >&2
+exit 1
+EOF_T10_TMUX
+chmod +x "$T10_BIN/tmux"
+T10_ALIVE_OUT="$(
+  PATH="$T10_BIN:$PATH" crd_remote_alive_table "vm-t10" "review-17607 review-17609"
+)" ; T10_ALIVE_RC=$?
+T10_CLOSE_RC=0
+PATH="$T10_BIN:$PATH" crd_remote_close "vm-t10" "review-17607" || T10_CLOSE_RC=$?
+ck "(S10.1) crd_remote_alive_table classifies Linux tmux ENOENT as dead (not unknown)" \
+   "$([ "$T10_ALIVE_RC" -eq 0 ] \
+      && printf '%s\n' "$T10_ALIVE_OUT" | grep -qx 'review-17607	dead' \
+      && printf '%s\n' "$T10_ALIVE_OUT" | grep -qx 'review-17609	dead' && echo 0 || echo 1)"
+ck "(S10.2) crd_remote_close classifies Linux tmux ENOENT as proven closed" \
+   "$([ "$T10_CLOSE_RC" -eq 0 ] && echo 0 || echo 1)"
+
 echo
 echo "───────────────────────────────────────────────────────────────────────────────"
 echo "  passed: $PASS   failed: $FAIL"

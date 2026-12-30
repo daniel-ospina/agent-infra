@@ -641,6 +641,7 @@ def parse_unified_diff_paths(diff_text: str) -> Optional[list[dict[str, str]]]:
 def _default_gh_text(args: Sequence[str], *, timeout: int = 60) -> str:
     proc = subprocess.run(
         ["gh", *args],
+        stdin=subprocess.DEVNULL,
         capture_output=True,
         text=True,
         timeout=timeout,

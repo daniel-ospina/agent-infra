@@ -703,6 +703,51 @@ STUB
   esac
 fi
 
+# ── F: #5095 — auto-rail candidate loops must read from fd 3 and detach stdin on surface_policy ────
+if grep -Eq '^[[:space:]]*while IFS=.*read -r -u 3 _kind pr _att' "$SUT" \
+   && grep -Eq '^[[:space:]]*done 3< "\$_cand"' "$SUT" \
+   && ! grep -Eq '^[[:space:]]*done < "\$_cand"' "$SUT"; then
+  ok "F·1: both auto-rail candidate loops read from fd 3 (no bare 'done < \"\$_cand\"' vulnerable to stdin drain, #5095)"
+else
+  bad "F·1: auto-rail still has a candidate loop reading from fd 0 ('done < \"\$_cand\"') — a stdin-reading child can drop all remaining candidates (#5095)"
+fi
+
+# Runtime check: auto_rail_surface_gate must NOT drain fd 0 even when called inside a bare fd-0 loop.
+_f2_dir="$T/f2-stdin"
+mkdir -p "$_f2_dir"
+cat >"$_f2_dir/surface_policy.py" <<'EOF_F2_SP'
+import sys
+# Drain stdin if caller forgot </dev/null — simulates gh-shim eating fd 0.
+_ = sys.stdin.read()
+cmd = sys.argv[1] if len(sys.argv) > 1 else ""
+if cmd == "is-active":
+    print("ACTIVE")
+    sys.exit(0)
+if cmd == "evaluate":
+    pr = sys.argv[sys.argv.index("--pr") + 1]
+    print("PARK_HUMAN_BASELINE" if pr == "17693" else "PASS")
+    sys.exit(0)
+if cmd == "ensure-auto-disabled":
+    sys.exit(0)
+if cmd == "resolve-park-state-dir":
+    sys.exit(1)
+EOF_F2_SP
+printf 'green\t17693\tat-head\ngreen\t17724\tat-head\ngreen\t17727\tat-head\n' >"$_f2_dir/cand.tsv"
+_f2_seen=$(bash -c '
+  set -u
+  LOG="/dev/null"
+  log_line() { :; }
+  _AR_HERE="'"$_f2_dir"'"
+  eval "$(awk "/^auto_rail_surface_gate\(\) \{/,/^\}/" "'"$SUT"'")"
+  seen=""
+  while IFS=$'\''\t'\'' read -r _k _pr _a; do
+    auto_rail_surface_gate "daniel-ospina/tortoise" "$_pr" "deadbeef" "main" || true
+    seen="${seen}${_pr},"
+  done < "'"$_f2_dir/cand.tsv"'"
+  printf "%s" "$seen"
+')
+ck "$_f2_seen" "17693,17724,17727," "F·2: PARK_HUMAN_BASELINE on candidate #1 with stdin-draining surface_policy.py still visits all 3 candidates even on fd 0 (#5095)"
+
 echo "───────────────────────────────────────────────────────────────────"
 if [ "$fail" -eq 0 ]; then echo "✅ auto-rail batch suite: all $pass assertions passed"
 else echo "❌ auto-rail batch suite: $fail failure(s), $pass passed"; fi
