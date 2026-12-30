@@ -730,6 +730,9 @@ PY
 fi
 
 # ── --status ────────────────────────────────────────────────────────────────────────────────
+_T3LD_CHECK="$_T3LD_HARNESS/../t3_completion.py"
+[ -f "$_T3LD_CHECK" ] || _T3LD_CHECK="${AGENT_INFRA_PATH:-}/scripts/t3_completion.py"
+
 if [ "$MODE" = "status" ]; then
   _t3ld_valid_name "$NAME" || _t3ld_refuse 2 "$AS_JSON" "usage" "invalid lane name '$NAME'"
   REC="$BG_DIR/$NAME.t3.json"
@@ -755,8 +758,8 @@ PY
   _t3ld_mktmp || _t3ld_refuse 78 "$AS_JSON" "cannot-verify" "failed to create temp directory"
   SHOW_FILE="$_T3LD_TMP/show.json"
   "$T3_BIN" thread show "$THREAD_ID" --json > "$SHOW_FILE" 2>/dev/null || : > "$SHOW_FILE"
-  python3 - "$REC" "$SHOW_FILE" "$AS_JSON" <<'PY'
-import json, os, sys
+  python3 - "$REC" "$SHOW_FILE" "$AS_JSON" "$_T3LD_CHECK" <<'PY'
+import json, os, subprocess, sys
 
 rec_path, show_path, as_json = sys.argv[1], sys.argv[2], (sys.argv[3] == "1")
 fd = os.open(rec_path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
@@ -819,11 +822,22 @@ out = {
     "rawStatus": raw_status,
     "error": (show or {}).get("error"),
 }
+# A status probe can consume current proof without creating a review or a new turn.
+# T3 0.1.16 omits pinned when the thread has no pin.
+if norm == "completed" and rec.get("threadCreatedAt") and thread.get("pinned", False) is False:
+    try:
+        check = subprocess.run([sys.executable, sys.argv[4], "status"], text=True,
+                               input=json.dumps([rec, show]), stdout=subprocess.PIPE,
+                               stderr=subprocess.DEVNULL, timeout=10, check=False)
+        if check.returncode == 0 and check.stdout.strip() == "verified":
+            out["objectiveStatus"] = "verified"
+    except (OSError, subprocess.SubprocessError):
+        pass
 if as_json:
     print(json.dumps(out, sort_keys=True))
 else:
-    print("%s turn=%s objective=unverified threadId=%s branch=%s waiting=%s link=%s" % (
-        out["name"], out["status"], out["threadId"], out["branch"],
+    print("%s turn=%s objective=%s threadId=%s branch=%s waiting=%s link=%s" % (
+        out["name"], out["status"], out["objectiveStatus"], out["threadId"], out["branch"],
         str(out["waitingForInput"]).lower(), out["link"]))
 PY
   exit $?
@@ -832,10 +846,8 @@ fi
 # A completed run is transport state. Only the worker can request a review,
 # and only a matching receipt may release its success reply to a waiting caller.
 _t3ld_wait_reply() {
-  local _check="$_T3LD_HARNESS/../t3_completion.py"
-  [ -f "$_check" ] || _check="${AGENT_INFRA_PATH:-}/scripts/t3_completion.py"
-  [ -f "$_check" ] || _t3ld_refuse 78 "$AS_JSON" "unverified" "objective verifier unavailable"
-  T3CODE_THREAD_ID="$THREAD_ID" python3 "$_check" wait < "$1"
+  [ -f "$_T3LD_CHECK" ] || _t3ld_refuse 78 "$AS_JSON" "unverified" "objective verifier unavailable"
+  T3_COMPLETION_WAIT_THREAD="$THREAD_ID" python3 "$_T3LD_CHECK" wait < "$1"
 }
 
 # ── --send ──────────────────────────────────────────────────────────────────────────────────
@@ -1112,6 +1124,8 @@ PY
   cat >> "$PROMPT_SRC" <<'COMPLETION'
 Before claiming success or settling, run python3 "$AGENT_INFRA_PATH/scripts/t3_completion.py" check
 from the lane checkout. It independently checks the original request and accepted changes.
+When available, include --goal-id ID for Tortoise provenance and --workflow-run ID
+for a specific GitHub Actions run on this commit. Neither proves a broader goal.
 Only relay its verified message once, verbatim. Otherwise treat progress as a checkpoint,
 continue only authorized work on the named gaps and recheck only after evidence changes.
 Never infer approval, reopen decisions or repeat a message. Keep quiet lanes snoozed.
@@ -1216,6 +1230,8 @@ d = {
     "link": link,
     "environmentId": env_id,
     "project": proj,
+    "projectId": th.get("projectId") if th.get("threadId") == tid else None,
+    "threadCreatedAt": th.get("createdAt") if th.get("threadId") == tid else None,
     "base": base,
     "branch": branch,
     "worktreePath": wt_path,
