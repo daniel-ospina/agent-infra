@@ -1944,7 +1944,8 @@ say_case "role lock: complete independent contenders stay alive until the coordi
 mkdir -p "$T/locktest"
 {
   sed -n '/^num_ok() {/p; /^pid_ident() {/,/^}/p; /^bounded() {/,/^}/p; /^mtime_epoch() {/,/^}/p
-          /^lock_claim() {/,/^}/p; /^reclaim_lock() {/,/^}/p; /^role_lock() {/,/^}/p; /^role_unlock() {/,/^}/p' "$DOCTOR"
+          /^lock_claim() {/,/^}/p; /^reclaim_lock() {/,/^}/p; /^role_lock() {/,/^}/p; /^role_unlock() {/,/^}/p
+          /^pending_role_unlocks=/p; /^run_role_pass() {/,/^}/p' "$DOCTOR"
   cat <<'LIB'
 ROLES_DIR=$PWD
 PS_BIN=/bin/ps READ_CALL_TIMEOUT=5 BOUND_TIMEOUT_BIN=timeout BOUND_KILL_S=1 SLEEP_BIN=sleep
@@ -2325,6 +2326,123 @@ lock_round broken; broken_rc=$?
   role_unlock reap && [ "$(cat .reap.lock/own)" = "$$|proc:12" ]
 ) && ok "lock: unlock uses the acquired token across probe changes and preserves a successor" \
   || bad "lock: unlock stranded a holder or removed a replacement"
+
+for fault in once repeated successor empty legacy leftover; do
+  (
+    mkdir "$T/locktest/release-$fault" && cd "$T/locktest/release-$fault" || exit 1
+    . ../lib.sh
+    ran=0
+    log() { printf '%s\n' "$*" >>events; }
+    run_reap() { ran=$((ran+1)); }
+    pid_ident() { echo "$sample"; }
+    sample=proc:11
+    rmdir() {
+      [ "$1" = "$ROLES_DIR/.reap.lock" ] && [ ! -e "$1/own" ] || return 1
+      echo failed >>attempts
+      case "$fault" in
+        successor) echo "$$|proc:12" >"$1/own" ;;
+        empty) command rmdir "$1" && mkdir "$1" && : >replaced ;;
+        legacy) echo "$$" >"$1/pid" ;;
+      esac
+      return 1
+    }
+    if [ "$fault" = leftover ]; then
+      unset -f rmdir
+      run_reap() { ran=$((ran+1)); [ "$ran" != 1 ] || : >.reap.lock/unexpected; }
+    fi
+    run_role_pass reap 2>first.err
+    [ "$?" = 3 ] && [ "$ran" = 1 ] && { [ -f attempts ] || [ -f .reap.lock/unexpected ]; } &&
+      [ "$pending_role_unlocks" = " reap " ] || exit 1
+    if [ "$fault" = repeated ]; then
+      run_role_pass reap
+      [ "$?" = 3 ] && [ "$ran" = 1 ] && [ "$pending_role_unlocks" = " reap " ] &&
+        [ "$(grep -c failed attempts)" = 2 ] && grep -q 'cannot retry role unlock' events || exit 1
+    fi
+    unset -f rmdir 2>/dev/null || true
+    case "$fault" in
+      once|repeated|leftover)
+        if [ "$fault" = leftover ]; then rm .reap.lock/unexpected || exit 1; fi
+        run_role_pass reap && [ "$ran" = 2 ] && [ ! -e .reap.lock ] &&
+          [ "$pending_role_unlocks" = " " ] && run_role_pass reap && [ "$ran" = 3 ] && [ ! -e .reap.lock ] ;;
+      successor)
+        sample=proc:12
+        run_role_pass reap && [ "$ran" = 1 ] && [ "$(cat .reap.lock/own)" = "$$|proc:12" ] ;;
+      empty|legacy)
+        [ "$fault" != empty ] || [ -f replaced ] || exit 1
+        run_role_pass reap
+        [ "$?" = 3 ] && [ "$ran" = 1 ] && [ -d .reap.lock ] && [ ! -e .reap.lock/own ] &&
+          { [ "$fault" = empty ] || [ "$(cat .reap.lock/pid)" = "$$" ]; } || exit 1
+        touch -t 200001010000 .reap.lock && run_role_pass reap || exit 1
+        if [ "$fault" = empty ]; then
+          [ "$ran" = 2 ] && [ ! -e .reap.lock ]
+        else
+          [ "$ran" = 1 ] && [ "$(cat .reap.lock/pid)" = "$$" ]
+        fi ;;
+    esac
+  ) && ok "lock: loop handles failed final rmdir ($fault)" \
+    || bad "lock: loop lost release state or disturbed a replacement ($fault)"
+done
+
+(
+  mkdir "$T/locktest/permissions" && cd "$T/locktest/permissions" || exit 1
+  . ../lib.sh
+  ran=0
+  log() { :; }
+  run_reap() {
+    ran=$((ran+1))
+    [ "$ran" != 1 ] || chmod u-w "$ROLES_DIR"
+  }
+  # Root can ignore mode bits. Model the same refusal on privileged runners.
+  if [ "$EUID" = 0 ]; then
+    mv() { [ "$ran" != 1 ] || return 1; command mv "$@"; }
+    rmdir() { [ "$ran" != 1 ] || return 1; command rmdir "$@"; }
+  fi
+  run_role_pass reap 2>first.err; first=$?
+  chmod u+w . || exit 1
+  unset -f mv rmdir 2>/dev/null || true
+  [ "$first" = 3 ] && [ "$ran" = 1 ] && [ -s .reap.lock/own ] &&
+    run_role_pass reap && [ "$ran" = 2 ] && [ ! -e .reap.lock ]
+) && ok "lock: loop recovers when the roles directory becomes writable again" \
+  || bad "lock: transient parent permissions stranded the loop"
+
+(
+  mkdir "$T/locktest/staging" && cd "$T/locktest/staging" || exit 1
+  . ../lib.sh
+  ran=0
+  log() { :; }
+  run_reap() { ran=$((ran+1)); }
+  staging="$ROLES_DIR/.reap.lock.release.$$"
+  rm() { [ "${2:-}" != "$staging" ] && command rm "$@"; }
+  run_role_pass reap
+  [ "$?" = 3 ] && [ "$ran" = 1 ] && [ ! -e .reap.lock ] && [ -s "$staging" ] || exit 1
+  unset -f rm
+  saved="$(cat "$staging")" && echo "$$|proc:0" >"$staging" || exit 1
+  run_role_pass reap
+  [ "$?" = 3 ] && [ "$ran" = 1 ] && [ "$(cat "$staging")" = "$$|proc:0" ] || exit 1
+  echo "$saved" >"$staging" && run_role_pass reap && [ "$ran" = 2 ] &&
+    [ ! -e "$staging" ] && [ ! -e .reap.lock ]
+) && ok "lock: loop retries final staging cleanup only for its own token" \
+  || bad "lock: failed staging cleanup stranded the loop or removed foreign state"
+
+(
+  mkdir "$T/locktest/release-reuse" && cd "$T/locktest/release-reuse" || exit 1
+  . ../lib.sh
+  pid_ident() { echo "$sample"; }
+  sample=proc:11
+  staging="$ROLES_DIR/.reap.lock.release.$$"
+  # Die between directory removal and cleanup of the checked record.
+  ( rm() { if [ "${2:-}" = "$staging" ]; then exit 91; fi; command rm "$@"; }
+    role_lock reap && role_unlock reap )
+  [ "$?" = 91 ] && [ ! -e .reap.lock ] && [ "$(cat "$staging")" = "$$|proc:11" ] || exit 1
+  role_lock reap && exit 1
+  [ "$(cat "$staging")" = "$$|proc:11" ] || exit 1
+  sample="Mon Jan  1 00:00:00 2024"
+  role_lock reap && exit 1
+  [ "$(cat "$staging")" = "$$|proc:11" ] || exit 1
+  sample=proc:12
+  role_lock reap && [ ! -e "$staging" ] && role_unlock reap && [ ! -e .reap.lock ]
+) && ok "lock: interrupted release preserves live or mixed evidence and recovers a recycled PID" \
+  || bad "lock: interrupted release lost its process identity"
 
 reset_state
 (

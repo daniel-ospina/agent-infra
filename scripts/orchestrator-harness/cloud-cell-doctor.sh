@@ -636,6 +636,16 @@ reclaim_lock() { # <lock dir> [unlock] — 0 success, 1 busy, 3 cannot verify
       [ -f "$d/own" ] && own="$(cat "$d/own")" && [ -n "$own" ] || exit 3
     fi
     if [ "$action" = unlock ]; then
+      # A failed cleanup can leave our own staging name. A different
+      # token there is never ours to remove, even with a matching PID.
+      path="$d.release.$$"
+      if [ -e "$path" ] || [ -L "$path" ]; then
+        [ -f "$path" ] && [ ! -L "$path" ] && writer="$(cat "$path")" &&
+          [ "$writer" = "$$|$mine" ] || exit 3
+        rm -f "$path" || exit 3
+      fi
+    fi
+    if [ "$action" = unlock ] && { [ -n "$own" ] || [ ! -e "$d" ]; }; then
       [ "$own" = "$$|$mine" ] || exit 0
       # Keep the checked owner until legacy cleanup succeeds, so an I/O
       # failure leaves a release the same loop can actually retry.
@@ -645,8 +655,29 @@ reclaim_lock() { # <lock dir> [unlock] — 0 success, 1 busy, 3 cannot verify
         perl -e 'exit 1 if kill 0, $ARGV[0]; exit($!{ESRCH} ? 0 : 1)' "$pid" || exit 3
         rm -f "$d/pid" || exit 3
       fi
-      rm -f "$d/own" || exit 3
-      rmdir "$d" || exit 3
+      # Move the checked record first. If the parent is not writable this
+      # fails with ownership intact. Pin the directory against inode reuse.
+      exec 8<"$d" || exit 3
+      mv "$d/own" "$path" || exit 3
+      if ! rmdir "$d"; then
+        # Restore without overwriting a successor or adopting legacy state.
+        # The next unlock cleans our staging link, including after an error.
+        perl -e '
+          my ($d, $tmp) = @ARGV;
+          my @held = stat STDIN;
+          my @now = lstat $d;
+          @held && @now && $held[0] == $now[0] && $held[1] == $now[1] or exit 1;
+          opendir my $dir, $d or exit 1;
+          $! = 0;
+          while (defined(my $entry = readdir $dir)) {
+            exit 1 if $entry eq "pid" || $entry =~ /\A\.own\.tmp\./;
+          }
+          exit 1 if $!;
+          link $tmp, "$d/own" or exit 1;
+        ' -- "$d" "$path" <&8
+        exit 3
+      fi
+      rm -f "$path" || exit 3
       exit 0
     fi
 
@@ -659,19 +690,29 @@ reclaim_lock() { # <lock dir> [unlock] — 0 success, 1 busy, 3 cannot verify
       if [ "$path" = "$d" ] && [ -n "$own" ]; then continue; fi
       stamp="$(mtime_epoch "$path")" && now="$(date +%s)" || exit 3
       [[ $stamp =~ ^[0-9]{1,12}$ && $now =~ ^[0-9]{1,12}$ ]] || exit 3
-      [ $((10#$now - 10#$stamp)) -ge 60 ] || exit 1
+      if [ $((10#$now - 10#$stamp)) -lt 60 ]; then
+        [ "$action" != unlock ] || exit 3
+        exit 1
+      fi
     done
+    # If rollback could not prove ownership, only a normal claim may
+    # recover the directory after the legacy grace period.
+    [ "$action" != unlock ] || exit 0
 
-    pid=""
-    if [ -n "$own" ]; then
-      pid="${own%%|*}"; ident="${own#*|}"
-      [ -n "$pid" ] || exit 3
-      [[ $ident =~ $ticks ]] || ident="$(role_calendar "$ident" owner)" || exit 3
-    elif [ -e "$d/pid" ] || [ -L "$d/pid" ]; then
-      # A pid-only legacy record can prove death, never PID reuse.
-      [ -f "$d/pid" ] && [ ! -L "$d/pid" ] && pid="$(cat "$d/pid")" && [ -n "$pid" ] || exit 3
-    fi
-    if [ -n "$pid" ]; then
+    # A release record is the complete owner file moved under the guard.
+    # Check its incarnation just like own, including after PID reuse.
+    require_dead_owner() {
+      pid=""
+      if [ -n "$own" ]; then
+        pid="${own%%|*}"; ident="${own#*|}"
+        [ -n "$pid" ] || exit 3
+        [[ $ident =~ $ticks ]] || ident="$(role_calendar "$ident" owner)" || exit 3
+      elif [ -e "$d/pid" ] || [ -L "$d/pid" ]; then
+        # A pid-only legacy record can prove death, never PID reuse.
+        [ -f "$d/pid" ] && [ ! -L "$d/pid" ] && pid="$(cat "$d/pid")" && [ -n "$pid" ] || exit 3
+      else
+        return 0
+      fi
       num_ok "$pid" && [ "$pid" != 0 ] || exit 3
       if kill -0 "$pid" 2>/dev/null; then
         [ -n "$own" ] || exit 1
@@ -686,7 +727,7 @@ reclaim_lock() { # <lock dir> [unlock] — 0 success, 1 busy, 3 cannot verify
           [ "$ident" != "$current" ] || exit 1
           # TZ alone changes lstart. Confirm reuse independently with the same
           # five-second margin as service_controller_present.
-          stamp="$(mtime_epoch "$d/own")" && now="$(date +%s)" || exit 3
+          stamp="$(mtime_epoch "$1")" && now="$(date +%s)" || exit 3
           [[ $stamp =~ ^[0-9]{1,12}$ && $now =~ ^[0-9]{1,12}$ ]] || exit 3
           elapsed="$(exec 9>&- && bounded "$READ_CALL_TIMEOUT" "$PS_BIN" -p "$pid" -o etime=)" || exit 3
           # Darwin prints 60:00 and 24:00:00 at the exact hour/day boundaries.
@@ -702,7 +743,16 @@ reclaim_lock() { # <lock dir> [unlock] — 0 success, 1 busy, 3 cannot verify
         # Bash cannot distinguish permission failure from a dead process.
         perl -e 'exit 1 if kill 0, $ARGV[0]; exit($!{ESRCH} ? 0 : 1)' "$pid" || exit 3
       fi
-    fi
+    }
+    require_dead_owner "$d/own"
+    for path in "$d".release.*; do
+      [ ! -L "$path" ] || exit 3
+      [ -e "$path" ] || continue
+      [ -f "$path" ] && own="$(cat "$path")" && [ -n "$own" ] &&
+        [ "${own%%|*}" = "${path##*.}" ] || exit 3
+      require_dead_owner "$path"
+      rm -f "$path" || exit 3
+    done
 
     # Old writers staged inside the directory. New writers stage beside it
     # so a failed rename cannot refresh the legacy 60-second grace period.
