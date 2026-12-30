@@ -790,7 +790,7 @@ SPAWN_CWD="$(pwd)"
 # line exists to remove — and `launcher=none` alone names a verdict with no cause.
 wt_startup_banner >> "$LOG"
 touch "$O/dispatched.txt" "$O/candidates.txt" "$O/checked.txt"
-chmod +x "$O"/*.sh 2>/dev/null
+# Deployment owns script modes. Even a refused start can race its verification (#5082).
 
 # ── input validation ───────────────────────────────────────────────────────────
 # These values come from the GitHub API and are then embedded in shell strings that tmux runs via
@@ -5916,8 +5916,8 @@ unowned_scan() { # <open_prs>
 # spawns no pass and takes no lock (`LOCKF`/`acq`/the EXIT trap are all BELOW it). An invocation still
 # does what EVERY invocation does above it, and that is not nothing: `mkdir -p "$O/logs" "$O/state"`,
 # the `[startup] worker launcher=…` append to `$O/logs/orch-loop.log`, `touch` of `candidates.txt` /
-# `checked.txt` / `dispatched.txt`, and `chmod +x "$O"/*.sh`. So a monitor pointed at ANOTHER box's
-# `$O` creates those files and appends to that log — said plainly rather than claimed away.
+# `checked.txt` / `dispatched.txt`. A monitor pointed at another box's `$O` creates those files and
+# appends to that log. Startup leaves deployed script modes alone.
 # ⛔ AND 78 IS REACHABLE, OUTSIDE THE 0/1/2 BELOW: the startup guards (a missing repo-authority.sh /
 # worker-terminal.sh, an unusable REPO) exit 78 before this case runs. That is deliberate — a box that
 # cannot run at all has a bigger problem than its record, and answering 0/1/2 would grade a controller
