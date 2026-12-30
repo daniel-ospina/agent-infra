@@ -5673,7 +5673,29 @@ pr_owned() { # <pr> <head-sha> [<head-ref>] -> 0 when something is currently wor
   return 1
 }
 
-# claim_selection_verdict <pr> <head-sha> -> the PUBLISHED verdict for SELECTION
+# Refresh once the snapshot reaches half its lifetime. After a failed refresh,
+# stand down for the rest of the cycle, even if a failed publish left a fresh file.
+refresh_sweep_claim_snapshot() {
+  local snapshot="$O/state/claims-snapshot" header read_at now
+  [ -z "${CLAIM_SWEEP_REFRESH_FAILURE:-}" ] || return 1
+  command -v claim_snapshot >/dev/null 2>&1 || return 0
+  IFS=$'\t' read -r header read_at _ 2>/dev/null < "$snapshot" || return 0
+  [ "$header" = '#claim-snapshot' ] || return 0
+  now="$(date +%s 2>/dev/null)" || return 0
+  case "$read_at" in ''|0*|*[!0123456789]*|?????????????*) return 0 ;; esac
+  case "$now" in ''|0*|*[!0123456789]*|?????????????*) return 0 ;; esac
+  [ "$(( now - read_at ))" -ge "$(( (CLAIM_SNAPSHOT_MAX_AGE + 1) / 2 ))" ] || return 0
+
+  if claim_snapshot "$snapshot" 2>>"$LOG" &&
+      [ "${CLAIM_SNAPSHOT_FETCH:-}" = ok ] && [ "${CLAIM_SNAPSHOT_WRITE:-}" = ok ]; then
+    echo "[claims] mid-sweep snapshot refreshed refs=${CLAIM_SNAPSHOT_REFS:-?}" >>"$LOG"
+    return 0
+  fi
+  CLAIM_SWEEP_REFRESH_FAILURE="mid-sweep snapshot refresh failed (read=${CLAIM_SNAPSHOT_FETCH:-?} write=${CLAIM_SNAPSHOT_WRITE:-?})"
+  return 1
+}
+
+# claim_selection_verdict <pr> <head-sha> [sweep] -> the PUBLISHED verdict for SELECTION
 #   rc 0 = FREE  (claim-absent | claim-expired | claim-orphaned | claim-own)
 #   rc 1 = HELD  (claim-held — a foreign, live, non-orphaned window: SKIP this head; or
 #                 claim-lease-unreadable — an ABSTENTION: the lease cannot be read, so this head is
@@ -5697,6 +5719,12 @@ pr_owned() { # <pr> <head-sha> [<head-ref>] -> 0 when something is currently wor
 claim_selection_verdict() {
   local pr="${1:-}" sha="${2:-}" ref host me rc
   CLAIM_SEL_VERDICT=""; CLAIM_SEL_OWNER=""; CLAIM_SEL_UNTIL=""; CLAIM_SEL_WHY=""
+  if [ "${3:-}" = sweep ]; then
+    refresh_sweep_claim_snapshot || :
+  fi
+  if [ -n "${CLAIM_SWEEP_REFRESH_FAILURE:-}" ]; then
+    CLAIM_SEL_VERDICT="claim-unreadable"; CLAIM_SEL_WHY="$CLAIM_SWEEP_REFRESH_FAILURE"; return 2
+  fi
   if [ -z "$sha" ]; then
     CLAIM_SEL_VERDICT="claim-absent"; CLAIM_SEL_WHY="no head sha to key a claim on"; return 0
   fi
@@ -6465,7 +6493,7 @@ while true; do
     # <host>:t3:<thread_id> owner, then releases fenced on settle/archive/disappear. It runs in the
     # background (the helper serializes ticks with a state lock) and fails closed when the T3 thread
     # list is unreadable; a box without the t3 CLI or the helper simply skips it. The snapshot
-    # below therefore sees these claims on the next cycle, never mid-sweep.
+    # below sees these claims on the next successful refresh.
     _t3bin=""
     for _t3bin_cand in "${T3_BIN:-}" "$(command -v t3 2>/dev/null || true)" \
                       "${HOME:-}/.local/bin/t3" "/opt/homebrew/bin/t3" \
@@ -6499,6 +6527,7 @@ while true; do
     # failed for ever was silent, and the sweep then decided from a frozen snapshot — expired leases
     # read free (spawn -> CAS-refusal churn) and live ones read held (the fleet refuses work) with
     # nothing in the operator's only surface saying why. Same idiom as `claim_prune` below.
+    CLAIM_SWEEP_REFRESH_FAILURE=""
     claim_snapshot "$O/state/claims-snapshot" 2>>"$LOG"
     # ⛔ THE READ'S OWN VERDICT IS PUBLISHED EVERY CYCLE (agent-infra#2466). Without this line the
     # only way to learn that selection is standing down is to notice that nothing happened — the
@@ -6525,7 +6554,7 @@ while true; do
     elif [ "${CLAIM_SNAPSHOT_FETCH:-}" = "ok" ]; then
       echo "[claims] ⛔ snapshot write=failed (read=ok) — nothing was published, so the PREVIOUS snapshot is still in place — believed ONLY while that file's own header says ok and it is inside ${CLAIM_SNAPSHOT_MAX_AGE:-?}s, and claim-unreadable otherwise (or when there is no previous snapshot at all). This is a WRITE failure under \$O/state (disk, permissions), not a network one: check the disk, not the registry" >> "$LOG"
     elif [ "${CLAIM_SNAPSHOT_WRITE:-}" = "ok" ]; then
-      echo "[claims] ⛔ claim-unreadable: the fetch did NOT answer (read=${CLAIM_SNAPSHOT_FETCH:-?} refs=${CLAIM_SNAPSHOT_REFS:-?}) — its failed header WAS published, so every selection answer this cycle is claim-unreadable: no PR is spawned or armed and no issue dispatched on the assumption that silence means freedom" >> "$LOG"
+      echo "[claims] ⛔ claim-unreadable: the fetch did NOT answer (read=${CLAIM_SNAPSHOT_FETCH:-?} refs=${CLAIM_SNAPSHOT_REFS:-?}) — its failed header WAS published, so selection is claim-unreadable until a successful refresh: no PR is spawned or armed and no issue dispatched on the assumption that silence means freedom" >> "$LOG"
     else
       echo "[claims] ⛔ BOTH halves failed (fetch=${CLAIM_SNAPSHOT_FETCH:-?} write=${CLAIM_SNAPSHOT_WRITE:-?}): nothing was fetched AND nothing was published, so selection this cycle ran on WHATEVER SNAPSHOT WAS ALREADY ON DISK — believed only while that file's own header says ok and it is inside ${CLAIM_SNAPSHOT_MAX_AGE:-?}s, and unreadable otherwise (or when there is no previous snapshot at all). The cause is on THIS BOX on both sides — \$REPO/.git for the fetch, \$O/state for the publish — not only in the registry" >> "$LOG"
     fi
@@ -7092,7 +7121,7 @@ while true; do
     # ⛔ rc 2 IS A `wait`, NOT AN `act`: an unreadable registry means the sweep does not know, and
     # "does not know" must never arm a merge or spawn a lane. The reason is a PUBLISHED verdict
     # word, not prose, so the log and `state/prdisp.tsv` can be read mechanically.
-    claim_selection_verdict "$PR" "${HEAD_N:-}"
+    claim_selection_verdict "$PR" "${HEAD_N:-}" sweep
     case $? in
       0) # ⛔ THE FREE DECISION IS PRINTED TOO, with its verdict word (agent-infra#2466). A log that
          # records only the SKIPS answers "why is that PR not moving?" and not "why did THIS box take
