@@ -1132,10 +1132,10 @@ CMP
   start="$D/start"
   mkdir "$start"
   cp -p "$S"/*.sh "$S"/*.py "$start/"
-  echo "$" > "$start/.orch.lock"
+  echo "$$" > "$start/.orch.lock"
   "${clean[@]}" O="$start" bash "$start/orch-loop.sh" --check-refresh > "$D/probe"
   grep -F 'refresh-contract relation=ok' "$D/probe"
-  [ "$(cat "$start/.orch.lock")" = "$" ]
+  [ "$(cat "$start/.orch.lock")" = "$$" ]
   modes "$start" > "$D/probe-modes"
   rm "$start/.orch.lock"
   cp -p "$S"/*.sh "$start/"
