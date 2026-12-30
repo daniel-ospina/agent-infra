@@ -1473,7 +1473,7 @@ def rolling_inbox(tmp_path):
             n = str(len(box.rows))
             box.rows.append(dict(role=role, runId=n, text="synthetic-" + n))
 
-    box.tick, box.append = tick, append
+    box.tick, box.append, box.reply = tick, append, reply
     box.cursor = lambda: watch.load_state(path)["inbox_cursor"]
     return box
 
@@ -2399,3 +2399,365 @@ def test_5015_watch_abstained_log_redacts_detail(tmp_path, monkeypatch):
     assert "<url>" in row["error_summary"]
     assert "<token>" in row["error_summary"]
     assert "<id>" in row["error_summary"]
+
+
+@pytest.fixture
+def sparse_history(rolling_inbox):
+    """Reproduce a full CLI checkpoint and six placements of the same run marker."""
+    b = rolling_inbox
+    b.append(493)
+    for i in range(6):
+        b.rows.append(dict(role="assistant", runId="stream", text=f"line-{i}"))
+    b.rows.insert(480, b.rows.pop(0))
+    b.items = 36404
+    assert b.tick()["initialized"]
+    state = watch.load_state(b.path)
+    state["inbox_recovery"] = "inbox"
+    watch.save_state(b.path, state)
+    assert b.tick()["ok"]
+    cursor = b.cursor()
+    assert cursor["minimum_position"] == 500 and cursor["position"] is None
+    b.append(132)
+    for i in range(2):
+        b.rows[500+i].update(runId="stream")
+    b.items += 1127
+    assert sum(all(m["runId"] == "stream" for m in b.rows[i:i+3]) for i in range(132, 630)) == 6
+    assert not b.tick()["ok"]
+    assert b.tick()["error"] == "inbox history gap" and b.cursor() == cursor
+
+    b.pages = []
+    b.history = [
+        dict(position=36404 + (i-500)*8, sourceThreadId="inbox", visibility="local",
+             itemId=f"item-{i}", messageId=f"msg-{i}", type="assistant_message",
+             createdBy="agent", creationSource="provider", runId=m["runId"],
+             status="completed", text=m["text"], textTruncated=False)
+        for i, m in enumerate(b.rows)
+    ]
+
+    def human(i, text="Ref: oq-test accept", **changes):
+        row = b.history[i]
+        row.update(type="user_message", text=text, createdBy="user", creationSource="web")
+        row.update(changes)
+
+    def page(name, args):
+        assert name == "t3_thread_read" and args["view"] == "messages"
+        assert args["threadId"] == "inbox" and 0 < args["limit"] <= 100
+        b.pages.append(args)
+        limit = min(args["limit"], getattr(b, "page_size", 100))
+        before = args.get("beforePosition")
+        if before is None:
+            rows = [m for m in b.history if m["position"] > args["afterPosition"]][:limit]
+        else:
+            rows = [m for m in b.history if m["position"] < before][-limit:]
+        return dict(thread=dict(threadId="inbox", itemCount=b.items), items=rows,
+                    nextPosition=rows[-1]["position"] if rows else None,
+                    hasMore=bool(rows and rows[-1] != b.history[-1]))
+
+    def native(log=None):
+        notifier = watch.MacT3Notifier(env={}, mac_thread_id="inbox", mcp_call=b.read)
+        watcher = watch.OwnerQuestionWatcher(store=None, qt=None, state_file=b.path, host="test",
+                                             notifier=notifier, env={}, runner=lambda *a, **kw: pytest.fail("CLI"))
+        watcher.reply = b.reply
+        if log:
+            watcher._reconcile = lambda **kw: {"ok": True}
+            return watcher.watch(log_file=str(log))[0]["inbox"]
+        return watcher.ingest_inbox_replies()
+
+    b.human, b.native, b.read = human, native, page
+    return b
+
+
+def test_5083_sparse_history_recovers_only_ordered_human_answers(sparse_history):
+    b = sparse_history
+    b.human(500, "unrelated chat")
+    b.human(501, createdBy="agent", creationSource="mcp")
+    b.human(502, senderThreadId="other")
+    b.human(503, "Ref: oq-stale reject")
+    b.human(504, "what happened in #123?")
+    b.human(505, "Ref: oq-test first")
+    b.human(630, "Ref: oq-test last", creationSource="mobile")
+    assert not b.native()["ok"] and b.attempts == [("oq-test", "Ref: oq-test first")]
+    assert not b.native()["ok"] and len(b.attempts) == 1
+    assert b.native()["ok"] and b.native()["ok"]
+    assert b.attempts == [("oq-test", "Ref: oq-test first"), ("oq-test", "Ref: oq-test last")]
+    assert len(b.pages) <= 5
+    assert "unrelated chat" not in Path(b.path).read_text()
+
+
+@pytest.mark.parametrize("damage", [
+    "ambiguous", "different-cut", "foreign-thread", "missing-author", "truncated",
+    "duplicate", "out-of-order", "bad-position", "bad-next", "regressed", "timeout",
+])
+def test_5083_unverified_page_has_no_effects(sparse_history, damage):
+    b = sparse_history
+    b.human(501)
+    before = b.cursor()
+    read = b.read
+
+    def damaged(name, args):
+        page = read(name, args)
+        rows = page["items"]
+        if "beforePosition" in args:
+            if damage == "ambiguous":
+                rows[-2]["text"] = rows[-1]["text"]
+            if damage == "different-cut":
+                rows[-1]["text"] = "changed"
+        else:
+            if damage == "timeout":
+                raise TimeoutError("private-marker")
+            if damage == "foreign-thread":
+                page["thread"]["threadId"] = "other"
+            if damage == "missing-author":
+                rows[2]["createdBy"] = None
+            if damage == "truncated":
+                rows[2]["textTruncated"] = True
+            if damage == "duplicate":
+                rows[-1]["messageId"] = rows[2]["messageId"]
+            if damage == "out-of-order":
+                rows[-3], rows[-2] = rows[-2], rows[-3]
+            if damage == "bad-position":
+                rows[-2]["position"] = True
+            if damage == "bad-next":
+                page["nextPosition"] += 1
+            if damage == "regressed":
+                page["thread"]["itemCount"] -= 1
+        return page
+
+    b.read = damaged
+    result = b.native()
+    assert not result["ok"] and result["error"] and "private-marker" not in str(result)
+    assert b.cursor() == before and not b.attempts
+    assert len(b.pages) <= 2
+
+
+@pytest.mark.parametrize("changed", [None, "target", "author", "id", "text", "offline"])
+def test_5083_failed_send_blocks_later_replies(sparse_history, changed):
+    b = sparse_history
+    b.human(501, "Ref: oq-test first")
+    b.human(502, "Ref: oq-test second")
+    b.fail = True
+    assert b.native()["retryable"] and len(b.attempts) == 1
+    b.fail = False
+    cursor = b.cursor()
+    if changed == "target":
+        state = watch.load_state(b.path)
+        state["entries"]["oq-test"]["status"] = "cleared"
+        watch.save_state(b.path, state)
+        assert b.native()["ignored"][0]["reason"] == "reply-target-changed"
+        assert len(b.attempts) == 1
+    elif changed:
+        if changed == "offline":
+            b.read = None
+        elif changed == "text":
+            b.history[501]["text"] = "Ref: oq-test changed"
+        elif changed == "id":
+            b.history[501]["itemId"] = "different"
+        else:
+            b.history[501]["createdBy"] = "agent"
+        result = b.native()
+        assert not result["ok"] and b.cursor() == cursor and len(b.attempts) == 1
+    else:
+        assert not b.native()["ok"]
+        assert [msg for _, msg in b.attempts] == ["Ref: oq-test first"] * 2 + ["Ref: oq-test second"]
+        assert not b.cursor()["retry_routes"]
+
+
+def test_5083_short_pages_withdrawal_and_steady_reply(sparse_history, tmp_path):
+    b = sparse_history
+    state = watch.load_state(b.path)
+    state["entries"]["oq-old"] = dict(managed_by=watch.MANAGED_BY, status="cleared",
+                                      pending_inbox_clear=True)
+    watch.save_state(b.path, state)
+    b.page_size = 12
+    b.human(510, "unrelated chat")
+    b.human(530, visibility="inherited")
+    b.human(550, visibility="synthetic")
+    b.human(570, sourceThreadId="other")
+    b.human(605, "late chat")
+    log = tmp_path / "internal.log"
+    for _ in range(11):
+        assert not b.native(log)["ok"]
+        state = watch.load_state(b.path)
+        assert state["last_inbox"]["status"] == "failed"
+        assert state["entries"]["oq-old"]["inbox_clear_before"] == b.items
+    b.history.append(dict(b.history[-1], position=b.items, itemId="fresh", messageId="fresh-id"))
+    b.items += 1
+    b.human(-1, "accept")
+    b.page_size = 20
+    assert b.native(log)["ok"]
+    assert b.attempts == [("oq-test", "accept")]
+    state = watch.load_state(b.path)
+    assert state["last_inbox"]["status"] == "ok"
+    assert "pending_inbox_clear" not in state["entries"]["oq-old"]
+    assert "unrelated chat" not in log.read_text()
+    assert sum(json.loads(line)["unaddressed_history"] for line in log.read_text().splitlines()) == 2
+
+
+def test_5083_default_config_only_reads_with_one_deadline(sparse_history, monkeypatch):
+    b = sparse_history
+    keys = Path(watch._keys_env_path())
+    keys.parent.mkdir(parents=True)
+    keys.write_text("T3_MCP_URL=http://localhost/test\nT3_MCP_BEARER_TOKEN=synthetic\n")
+    notifier = watch.MacT3Notifier(env={}, mac_thread_id="inbox")
+    watcher = watch.OwnerQuestionWatcher(store=None, qt=qt, state_file=b.path, host="test",
+                                         notifier=notifier, env={})
+    assert watcher._history_reader() is None
+    watcher.state_file = watch._default_state_file()
+    watch.save_state(watcher.state_file, watch.load_state(b.path))
+    deadlines = []
+
+    def call(url, token, name, args, *, deadline):
+        assert (url, token) == ("http://localhost/test", "synthetic")
+        deadlines.append(deadline)
+        return b.read(name, args)
+
+    monkeypatch.setattr(qt, "_t3_mcp_tool_call", call)
+    start = watch.time.monotonic()
+    assert not watcher.ingest_inbox_replies()["ok"]
+    assert len(deadlines) == 2 and deadlines[0] == deadlines[1]
+    assert start < deadlines[0] <= watch.time.monotonic() + 15
+    assert not notifier._mcp_available()
+    watcher.env["T3_MCP_URL"] = ""
+    assert watcher._history_reader() is None
+
+
+def test_5083_streaming_assistant_can_finish_at_native_boundary(sparse_history):
+    b = sparse_history
+    b.history[-1].update(status="running", text="in progress")
+    assert not b.native()["ok"] and not b.native()["ok"] and b.native()["ok"]
+    b.history[-1].update(status="completed", text="now done")
+    b.history.append(dict(b.history[-1], position=b.items, itemId="next", messageId="next-id"))
+    b.items += 1
+    b.human(-1, "accept")
+    assert b.native()["ok"] and b.attempts == [("oq-test", "accept")]
+
+
+@pytest.mark.parametrize("damage", ["itemId", "messageId", "continuation", "source"])
+def test_5083_page_continuity_before_any_delivery(sparse_history, damage):
+    b = sparse_history
+    b.human(501)
+    b.human(551)
+    assert not b.native()["ok"]
+    cursor = b.cursor()
+    if damage == "continuation":
+        del b.history[550:]
+    elif damage == "source":
+        b.human(552, creationSource="invalid")
+    else:
+        b.history[551][damage] = b.history[501][damage]
+    assert not b.native()["ok"] and b.cursor() == cursor and len(b.attempts) == 1
+
+
+def test_5083_early_reply_before_later_page_post(sparse_history):
+    import hashlib
+
+    b = sparse_history
+    state = watch.load_state(b.path)
+    state["entries"]["oq-test"].update(mac_thread_id="inbox", first_post_after=36404,
+                                          message_digest=hashlib.sha256(b"new post\n").hexdigest())
+    watch.save_state(b.path, state)
+    b.human(551, "Ref: oq-test early")
+    b.human(570, "new post", createdBy="agent", creationSource="mcp")
+    b.human(600, "Ref: oq-test valid")
+    assert not b.native()["ok"]
+    assert b.native()["ignored"][0]["reason"] == "before-submitted-post"
+    assert b.native()["ok"] and b.attempts == [("oq-test", "Ref: oq-test valid")]
+
+
+def test_5083_beyond_cli_window_with_restart_and_deadline(sparse_history, monkeypatch):
+    b = sparse_history
+    for i in range(500):
+        b.history.append(dict(b.history[-1], position=b.items, itemId=f"extra-{i}",
+                              messageId=f"extra-message-{i}"))
+        b.items += 1
+    b.human(500, "Ref: oq-test first")
+    b.human(-1, "Ref: oq-test last")
+    before = b.cursor()
+    with monkeypatch.context() as patch:
+        ticks = iter((0, 0, 14, 14, 16))
+        patch.setattr(watch.time, "monotonic", lambda: next(ticks))
+        assert not b.native()["ok"]
+    assert len(b.pages) == 2 and b.cursor() == before and not b.attempts
+    for _ in range(12):
+        assert not b.native()["ok"]
+    assert b.native()["ok"]
+    assert len(b.pages) == 16
+    assert b.attempts == [("oq-test", "Ref: oq-test first"), ("oq-test", "Ref: oq-test last")]
+    assert len(b.cursor()["timeline"]["recent"]) == 500
+
+
+@pytest.mark.parametrize("loss", ["bridge", "replaced", "short-retry", "changed"])
+def test_5083_observed_backlog_cannot_disappear(sparse_history, loss):
+    b = sparse_history
+    b.human(550, "Ref: oq-test lost")
+    if loss == "bridge":
+        read = b.read
+
+        def hide_new(name, args):
+            page = read(name, args)
+            if "beforePosition" in args:
+                del b.history[500:]
+            return page
+
+        b.read = hide_new
+    elif loss == "replaced":
+        assert not b.native()["ok"]
+        del b.history[550:]
+        for i in range(51):
+            b.history.append(dict(b.history[-1], itemId=f"a-{i}", messageId=f"b-{i}", position=b.items))
+            b.items += 1
+        b.human(550, "Ref: oq-test new")
+    else:
+        b.human(501)
+        b.human(520, "Ref: oq-test lost")
+        b.fail = True
+        assert b.native()["retryable"]
+        b.fail = False
+        b.page_size = 3
+        assert not b.native()["ok"]
+        if loss == "short-retry":
+            del b.history[505:]
+        else:
+            b.history[505]["messageId"] = "different"
+    before = b.cursor()
+    attempts = b.attempts.copy()
+    assert not b.native()["ok"] and b.cursor() == before and b.attempts == attempts
+
+
+@pytest.mark.parametrize("ref", ["oq-test-", "oq-a--", "oq-test.", "oq-missing"])
+def test_5083_history_requires_exact_receipt(sparse_history, ref):
+    b = sparse_history
+    b.human(502, f"Ref: {ref} accept")
+    b.human(503, f"Ref: {ref} or oq-test reject")
+    assert not b.native()["ok"] and not b.attempts
+
+
+def test_5083_completed_sparse_range_cannot_sprout_replies(sparse_history):
+    b = sparse_history
+    assert not b.native()["ok"] and not b.native()["ok"] and b.native()["ok"]
+    b.items += 10
+    assert b.native()["ok"]
+    before = b.cursor()
+    b.history.append(dict(b.history[-1], position=b.items - 1, itemId="late", messageId="late-message"))
+    b.human(-1, "unrelated chat")
+    assert not b.native()["ok"] and b.cursor() == before and not b.attempts
+
+
+def test_5083_promise_past_last_position_cannot_commit(sparse_history):
+    b = sparse_history
+    del b.history[502:]
+    b.human(501)
+    b.history[-1]["position"] = b.items - 1
+    read = b.read
+
+    def impossible(name, args):
+        page = read(name, args)
+        if "afterPosition" in args:
+            page["hasMore"] = True
+        return page
+
+    b.read = impossible
+    before = b.cursor()
+    assert not b.native()["ok"] and not b.attempts and b.cursor() == before
+    b.read = read
+    assert b.native()["ok"] and len(b.attempts) == 1

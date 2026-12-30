@@ -1623,6 +1623,153 @@ class OwnerQuestionWatcher:
                 seen.add(key)
         cursor["processed_keys"] = existing[-PROCESSED_CURSOR_CAP:]
 
+    def _history_reader(self):
+        """Use only an existing local T3 connection, without enabling organizer writes."""
+        injected = getattr(self.notifier, "mcp_call", None)
+        if injected is not None:
+            return lambda args, deadline: injected("t3_thread_read", args)
+        config = self.env
+        if (_is_default_state_file(self.state_file)
+                and "T3_MCP_URL" not in config and "T3_MCP_BEARER_TOKEN" not in config):
+            config = parse_keys_env(_keys_env_path(config))
+        url = config.get("T3_MCP_URL", "").strip()
+        token = config.get("T3_MCP_BEARER_TOKEN", "").strip()
+        if url and token:
+            return lambda args, deadline: self.qt._t3_mcp_tool_call(
+                url, token, "t3_thread_read", args, deadline=deadline)
+        return None
+
+    def _history_page(self, read, thread, cursor):
+        """Bridge a CLI snapshot once, then re-read the stable boundary on every page."""
+        deadline = time.monotonic() + getattr(self.notifier, "timeout", _T3_TIMEOUT_S)
+        previous = cursor["item_count"]
+        if type(previous) is not int or previous <= 0:
+            raise ValueError
+
+        def fetch(limit, **bounds):
+            if time.monotonic() >= deadline:
+                raise TimeoutError
+            page = read(dict(threadId=thread, view="messages", limit=limit, runLimit=1,
+                             maxCharsPerItem=20000, **bounds), deadline)
+            if time.monotonic() >= deadline:
+                raise TimeoutError
+            count = page["thread"]["itemCount"]
+            items = page["items"]
+            if (page.get("error") or page["thread"]["threadId"] != thread
+                    or type(count) is not int or count < previous
+                    or not isinstance(items, list) or not 0 < len(items) <= limit
+                    or type(page["hasMore"]) is not bool
+                    or type(page["nextPosition"]) is not int
+                    or page["nextPosition"] != items[-1]["position"]):
+                raise ValueError
+            last = bounds.get("afterPosition", -1)
+            seen = set()
+            rows = []
+            for item in items:
+                pos = item["position"]
+                if (type(pos) is not int or not last < pos < bounds.get("beforePosition", count)
+                        or item["textTruncated"] is not False or not isinstance(item["text"], str)
+                        or item["visibility"] not in ("local", "inherited", "synthetic")
+                        or item["createdBy"] not in ("user", "agent", "system", None)
+                        or item["creationSource"] not in ("web", "mobile", "mcp", "provider", "server", None)
+                        or not all(isinstance(item[k], str) and item[k].strip()
+                                   for k in ("itemId", "messageId", "sourceThreadId"))
+                        or item["messageId"] in seen or item["itemId"] in seen):
+                    raise ValueError
+                last = pos
+                seen.update((item["messageId"], item["itemId"]))
+                role = {"user_message": "user", "assistant_message": "assistant"}[item["type"]]
+                local = item["visibility"] == "local" and item["sourceThreadId"] == thread
+                human = (local and item["createdBy"] == "user"
+                         and item["creationSource"] in ("web", "mobile")
+                         and item.get("senderThreadId") is None and item.get("subagentId") is None)
+                if role == "user" and local and (item["createdBy"] is None
+                                                  or item["creationSource"] is None):
+                    raise ValueError
+                rows.append(dict(item, role=role, human=human, local=local))
+            return rows, count, page["hasMore"]
+
+        if "timeline" not in cursor:
+            # itemCount counts activity, not messages. The last message strictly
+            # before that cut must match BOTH the old CLI key and its run context.
+            n = len(cursor["overlap"])
+            if not 1 <= n <= 3 or cursor["remaining"] != 0 or cursor.get("retry_routes"):
+                raise ValueError
+            prefix, previous, has_newer = fetch(n, beforePosition=previous)
+            old = [dict(role=m["role"], runId=m["runId"], text=m["text"]) for m in prefix]
+            keys = [m["role"] + ":" + _inbox_message_key(m, {}) for m in old]
+            markers = ["assistant-run:" + str(m["runId"] or "") if m["role"] == "assistant"
+                       else key for m, key in zip(old, keys)]
+            if (markers != cursor["overlap"] or keys[-1] != cursor["through"]
+                    or keys.count(keys[-1]) != 1 or keys[-1].split(":", 1)[1] not in cursor["processed_keys"]):
+                raise ValueError
+            boundary = prefix[-1]
+            cutoff = previous
+            floor = cursor["item_count"]
+            recent = [[m["itemId"], m["messageId"]] for m in prefix]
+            expected = []
+            next_before = previous if has_newer else None
+            covered = floor if has_newer else previous
+        else:
+            boundary = cursor["timeline"]
+            cutoff = boundary["cutoff"]
+            floor = boundary["floor"]
+            recent = boundary["recent"]
+            expected = boundary["pending"]
+            next_before = boundary["next_before"]
+            covered = boundary["covered"]
+            if (type(covered) is not int or not 0 < covered <= previous
+                    or not isinstance(expected, list) or len(expected) > INBOX_MESSAGES_LIMIT
+                    or (next_before is not None and (type(next_before) is not int
+                                                    or not 0 < next_before <= previous))
+                    or cursor["remaining"] != len(expected) + int(next_before is not None)):
+                raise ValueError
+            if (type(cutoff) is not int or type(floor) is not int or not 0 < floor <= cutoff <= previous
+                    or not isinstance(recent, list) or not 1 <= len(recent) <= PROCESSED_CURSOR_CAP
+                    or any(not isinstance(pair, list) or len(pair) != 2
+                           or not all(isinstance(v, str) and v for v in pair) for pair in recent)
+                    or recent[-1] != [boundary["itemId"], boundary["messageId"]]):
+                raise ValueError
+        pos = boundary["position"]
+        if type(pos) is not int or not 0 <= pos < previous:
+            raise ValueError
+        rows, count, more = fetch(INBOX_MESSAGES_LIMIT + 1, afterPosition=pos - 1)
+        if (any(rows[0][k] != boundary[k] for k in ("position", "itemId", "messageId", "type", "human"))
+                or (more and len(rows) == 1)
+                or ("timeline" not in cursor and (
+                    rows[0]["text"] != boundary["text"] or rows[0]["runId"] != boundary["runId"]
+                    or (len(rows) > 1 and rows[1]["position"] < cursor["item_count"])))):
+            raise ValueError
+        seen = {value for pair in recent for value in pair}
+        if any(m["itemId"] in seen or m["messageId"] in seen for m in rows[1:]):
+            raise ValueError
+
+        # A retry can leave part of a page unread. Byte limits can shorten the
+        # next page, so carry the entire observed suffix until it is consumed.
+        # hasMore also promises at least one row below that snapshot's count.
+        observed = [[m["position"], m["itemId"], m["messageId"], m["role"], m["human"],
+                     _inbox_message_key(m, {}) if m["role"] == "user" else None] for m in rows[1:]]
+        common = min(len(observed), len(expected))
+        if observed[:common] != expected[:common]:
+            raise ValueError
+        # A completed range may include trailing non-message activity. A new
+        # row inside it contradicts the earlier read, even with a fresh ID.
+        if len(observed) > len(expected):
+            first_new = observed[len(expected)][0]
+            if first_new < covered or (next_before is not None and first_new >= next_before):
+                raise ValueError
+            next_before = None
+        if not more and (len(observed) < len(expected) or next_before is not None):
+            raise ValueError
+        if more and next_before is None:
+            next_before = count
+        covered = max(covered, rows[-1]["position"] + 1) if more else count
+        if next_before is not None and covered >= next_before:
+            raise ValueError
+        proof = dict(cutoff=cutoff, floor=floor, recent=recent, covered=covered,
+                     pending=observed + expected[common:], next_before=next_before)
+        return rows, count, more, proof
+
     def ingest_inbox_replies(self) -> Dict[str, Any]:
         """Read ordinary user replies from the Mac inbox thread and relay them once.
 
@@ -1690,30 +1837,57 @@ class OwnerQuestionWatcher:
         else:
             limit = INBOX_STEADY_LIMIT
 
-        t3_bin = getattr(self.notifier, "t3_bin", None)
-        if not t3_bin:
-            return failure("t3 CLI binary not found")
-        rc, out, _ = self.runner(
-            [t3_bin, "thread", "show", mac_tid, "--messages", str(limit), "--json"],
-            timeout=getattr(self.notifier, "timeout", _T3_TIMEOUT_S),
-        )
-        if rc != 0:
-            return failure("t3 thread show failed rc=%s" % rc)
-        try:
-            show = json.loads(out)
-        except ValueError:
-            return failure("t3 thread show returned non-JSON")
-        if not isinstance(show, dict) or show.get("error"):
-            return failure("t3 thread show returned an error")
-        if show.get("threadId", mac_tid) != mac_tid or (
-                "thread" in show and (not isinstance(show["thread"], dict)
-                                      or show["thread"].get("threadId") != mac_tid)):
-            return failure("t3 thread show returned an unexpected thread")
-        messages = show.get("messages")
-        if not isinstance(messages, list) or len(messages) > PROCESSED_CURSOR_CAP or any(
-                not isinstance(m, dict) or m.get("role") not in ("assistant", "system", "user")
-                or not isinstance(m.get("text"), str) for m in messages):
-            return failure("t3 thread show returned invalid messages")
+        # A full, unresolved CLI snapshot can have hundreds of indistinguishable
+        # placements. Do not spend another CLI timeout before trying a position read.
+        native = not initial and "timeline" in cursor
+        bridge = (not initial and state.get("inbox_recovery") == mac_tid
+                  and cursor.get("through") and cursor.get("remaining") == 0
+                  and not cursor.get("retry_routes") and cursor.get("item_count") is not None
+                  and (cursor.get("minimum_position") == PROCESSED_CURSOR_CAP
+                       or state.get("inbox_history_gap") == mac_tid))
+        reader = self._history_reader() if native or bridge else None
+        more = False
+        if native and not reader:
+            return failure("inbox history reader unavailable")
+        if reader:
+            try:
+                messages, item_count, more, proof = self._history_page(reader, mac_tid, cursor)
+                for entry in state["entries"].values():
+                    if not isinstance(entry, dict) or not entry.get("pending_inbox_clear"):
+                        continue
+                    cleared_before = entry.get("inbox_clear_before", item_count)
+                    if (type(cleared_before) is not int or not 0 < cleared_before <= item_count
+                            or "inbox_clear_remaining" in entry):
+                        return failure("invalid inbox withdrawal checkpoint")
+            except Exception:
+                return failure("inbox history page unverified")
+        else:
+            t3_bin = getattr(self.notifier, "t3_bin", None)
+            if not t3_bin:
+                return failure("t3 CLI binary not found")
+            rc, out, _ = self.runner(
+                [t3_bin, "thread", "show", mac_tid, "--messages", str(limit), "--json"],
+                timeout=getattr(self.notifier, "timeout", _T3_TIMEOUT_S),
+            )
+            if rc != 0:
+                return failure("t3 thread show failed rc=%s" % rc)
+            try:
+                show = json.loads(out)
+            except ValueError:
+                return failure("t3 thread show returned non-JSON")
+            if not isinstance(show, dict) or show.get("error"):
+                return failure("t3 thread show returned an error")
+            if show.get("threadId", mac_tid) != mac_tid or (
+                    "thread" in show and (not isinstance(show["thread"], dict)
+                                          or show["thread"].get("threadId") != mac_tid)):
+                return failure("t3 thread show returned an unexpected thread")
+            messages = show.get("messages")
+            if not isinstance(messages, list) or len(messages) > PROCESSED_CURSOR_CAP or any(
+                    not isinstance(m, dict) or m.get("role") not in ("assistant", "system", "user")
+                    or not isinstance(m.get("text"), str) for m in messages):
+                return failure("t3 thread show returned invalid messages")
+
+            item_count = show.get("thread", {}).get("itemCount")
 
         entries = state.get("entries") if isinstance(state.get("entries"), dict) else {}
         known_digests = {
@@ -1727,11 +1901,13 @@ class OwnerQuestionWatcher:
         keys = [k for k, _ in keyed_msgs]
         # Occurrence counters are local to a CLI slice. Never rely on one to
         # distinguish repeated copies of the same message at a boundary.
-        identities = [_inbox_message_key(m, {}) for m in messages]
+        # Native assistant text can keep streaming at a stable item ID.
+        # User text stays part of the anchor, including during delivery retry.
+        identities = [("id:" + m["messageId"] if reader and m["role"] == "assistant"
+                       else _inbox_message_key(m, {})) for m in messages]
         anchors = [m["role"] + ":" + key for m, key in zip(messages, identities)]
 
         counts = Counter(anchors)
-        item_count = show.get("thread", {}).get("itemCount")
         if type(item_count) is not int or item_count < len(messages):
             item_count = None
 
@@ -1756,13 +1932,17 @@ class OwnerQuestionWatcher:
             }
 
         def gap():
-            if state.get("inbox_recovery") != mac_tid:
+            if limit == PROCESSED_CURSOR_CAP:
+                state["inbox_history_gap"] = mac_tid
+            if state.get("inbox_recovery") != mac_tid or limit == PROCESSED_CURSOR_CAP:
                 state["inbox_recovery"] = mac_tid
                 save_state(self.state_file, state)
             return failure("inbox history gap" if limit == PROCESSED_CURSOR_CAP
                            else "inbox recovery scheduled")
 
         def post_digest(m):
+            if reader and not m["local"]:
+                return None
             return hashlib.sha256((m["text"].strip() + "\n").encode()).hexdigest()
 
         if initial:
@@ -1784,7 +1964,7 @@ class OwnerQuestionWatcher:
                 or not isinstance(prior_routes, dict)):
             return gap()
         legacy = "through" not in cursor
-        truncated = len(messages) >= limit
+        truncated = bool(reader) or len(messages) >= limit
         if legacy:
             if "minimum_position" in cursor or "retry_offsets" in cursor:
                 return gap()
@@ -1828,41 +2008,47 @@ class OwnerQuestionWatcher:
                     or counts[through] > 1):
                 return gap()
 
-            # The CLI clips the left side. A prior absolute position can
-            # only move left, and only in a truncated response.
-            lower = 0 if truncated else minimum
-            upper = len(messages)
-            if position is not None:
-                upper = min(upper, position)
-
-            # Timeline growth includes non-messages. Only compare placements
-            # that could leave the observed number of records outstanding.
-            possible = None
-            if item_count is not None and previous is not None:
-                if item_count < previous:
+            if reader:
+                start = 1
+                if (not minimum or not overlap or (native and (
+                        through != anchors[0] or overlap[-1] != markers[0]))):
                     return gap()
-                possible = item_count - previous + remaining
-                lower = max(lower, len(messages) - possible)
-                upper = min(upper, len(messages) - remaining)
-
-            if not overlap:
-                if processed or truncated or lower > 0:
-                    return gap()
-                start = 0
             else:
-                matches = []
-                for end in range(max(1, lower), upper + 1):
-                    n = min(end, len(overlap))
-                    if (n == len(overlap) or truncated) and markers[end - n:end] == overlap[-n:]:
-                        matches.append(end)
-                if len(matches) != 1 or matches[0] < len(overlap):
-                    return gap()
-                start = matches[0]
-                if (truncated and (possible is None or possible >= limit)
-                        and not identities[start - 1].startswith("id:")):
-                    return gap()
-                if anchors[start - 1] != cursor["through"] and limit != PROCESSED_CURSOR_CAP:
-                    return gap()
+                # The CLI clips the left side. A prior absolute position can
+                # only move left, and only in a truncated response.
+                lower = 0 if truncated else minimum
+                upper = len(messages)
+                if position is not None:
+                    upper = min(upper, position)
+
+                # Timeline growth includes non-messages. Only compare placements
+                # that could leave the observed number of records outstanding.
+                possible = None
+                if item_count is not None and previous is not None:
+                    if item_count < previous:
+                        return gap()
+                    possible = item_count - previous + remaining
+                    lower = max(lower, len(messages) - possible)
+                    upper = min(upper, len(messages) - remaining)
+
+                if not overlap:
+                    if processed or truncated or lower > 0:
+                        return gap()
+                    start = 0
+                else:
+                    matches = []
+                    for end in range(max(1, lower), upper + 1):
+                        n = min(end, len(overlap))
+                        if (n == len(overlap) or truncated) and markers[end - n:end] == overlap[-n:]:
+                            matches.append(end)
+                    if len(matches) != 1 or matches[0] < len(overlap):
+                        return gap()
+                    start = matches[0]
+                    if (truncated and (possible is None or possible >= limit)
+                            and not identities[start - 1].startswith("id:")):
+                        return gap()
+                    if anchors[start - 1] != cursor["through"] and limit != PROCESSED_CURSOR_CAP:
+                        return gap()
 
         # Migrate pending keys once. New retry identities include the role,
         # independent of any same-text assistant echo in this CLI slice.
@@ -1912,7 +2098,14 @@ class OwnerQuestionWatcher:
         # A later copy could be an echo or a repost. Require coverage back
         # to the first send. Timeline growth bounds new messages from above.
         proven_posts = set()
-        if truncated and item_count is not None:
+        if reader:
+            # Native continuity proves coverage from the previous read, even
+            # when a newly submitted post is on a later page.
+            proven_posts = {e.get("message_digest") for e in entries.values()
+                            if isinstance(e, dict) and e.get("mac_thread_id") == mac_tid
+                            and type(e.get("first_post_after")) is int
+                            and proof["floor"] <= e["first_post_after"] <= item_count}
+        elif truncated and item_count is not None:
             eligible = set()
             if item_count == len(messages):
                 eligible = known_digests
@@ -1947,12 +2140,22 @@ class OwnerQuestionWatcher:
             if digest in known_digests:
                 visible.add(digest)
             role = str(msg.get("role") or "").lower()
-            if role != "user":
+            if role != "user" or (reader and not msg["human"]):
                 new_processed.append(key)
                 continue
             if not text or _is_watcher_post(text, known_digests) or text.startswith(_AGENT_SEND_PREFIX):
                 new_processed.append(key)
                 continue
+
+            if reader and (msg["position"] < proof["cutoff"] or text.lower().startswith("ref:")):
+                # Never let a malformed or partial address fall through to the
+                # single-active rule, or let another mention redirect a reply.
+                address = re.match(r"(?i:ref):\s*(\S+)\s+\S", text)
+                if (not address or not _RECEIPT_ID_RE.fullmatch(address[1])
+                        or set(_RECEIPT_ID_RE.findall(text)) != {address[1]}):
+                    new_processed.append(key)
+                    ignored.append({"key": key, "reason": "unaddressed-history"})
+                    continue
 
             # Refresh active foreign entries before routing each reply.
             try:
@@ -1964,7 +2167,8 @@ class OwnerQuestionWatcher:
             # successful read. New arrivals can share the final batch.
             for entry in cur_entries.values():
                 if (isinstance(entry, dict) and entry.get("pending_inbox_clear")
-                        and i - start >= entry.get("inbox_clear_remaining", len(messages) - start)):
+                        and (msg["position"] >= entry.get("inbox_clear_before", item_count) if reader
+                             else i - start >= entry.get("inbox_clear_remaining", len(messages) - start))):
                     entry.pop("pending_inbox_clear", None)
             active_entries = [
                 e for e in cur_entries.values()
@@ -2028,7 +2232,16 @@ class OwnerQuestionWatcher:
             final_cursor = {"thread_id": mac_tid, "initialized_at": now, "processed_keys": []}
         self._record_processed_keys(final_cursor, list(cursor.get("processed_keys") or []) + new_processed)
         final_cursor.update(checkpoint(end))
-        catching_up = len(pending) > len(batch) or bool(retryable)
+        if reader:
+            proof.update({k: messages[end - 1][k]
+                          for k in ("position", "itemId", "messageId", "type", "human")})
+            proof["recent"].extend([m["itemId"], m["messageId"]] for m in messages[start:end])
+            proof["recent"] = proof["recent"][-PROCESSED_CURSOR_CAP:]
+            proof["pending"] = proof["pending"][end - start:]
+            final_cursor["remaining"] = len(proof["pending"]) + int(proof["next_before"] is not None)
+            final_cursor["timeline"] = proof
+        final_state.pop("inbox_history_gap", None)
+        catching_up = more or len(pending) > len(batch) or bool(retryable)
         if catching_up:
             final_state["inbox_recovery"] = mac_tid
         else:
@@ -2036,8 +2249,13 @@ class OwnerQuestionWatcher:
         for entry in final_state.get("entries", {}).values():
             if not isinstance(entry, dict) or not entry.get("pending_inbox_clear"):
                 continue
+            if reader:
+                cutoff = entry.setdefault("inbox_clear_before", item_count)
+                if (more or end < len(messages)) and messages[end - 1]["position"] + 1 < cutoff:
+                    continue
+                entry.pop("inbox_clear_before", None)
             remaining = entry.get("inbox_clear_remaining", len(messages) - start) - (end - start)
-            if remaining > 0:
+            if not reader and remaining > 0:
                 entry["inbox_clear_remaining"] = remaining
             else:
                 entry.pop("pending_inbox_clear", None)
@@ -2108,6 +2326,8 @@ class OwnerQuestionWatcher:
                 "routed": inbox_out.get("routed") or [],
                 "retryable": inbox_out.get("retryable") or [],
                 "inbox_error": inbox_out.get("error"),
+                "unaddressed_history": sum(row.get("reason") == "unaddressed-history"
+                                           for row in inbox_out.get("ignored", [])),
             }
             if poll_out.get("abstained"):
                 detail = poll_out.get("detail")
