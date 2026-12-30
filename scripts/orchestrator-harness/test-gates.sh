@@ -5035,5 +5035,53 @@ for _sw_pair in \
 done
 
 echo
+# Drive the shipped sweep verdict with a controlled clock and snapshot publisher.
+mid_sweep_claim_refresh() (
+  . "$HERE/claims.sh"
+  eval "$(ex refresh_sweep_claim_snapshot; ex claim_selection_verdict)"
+  O="$TMP/mid-sweep"
+  LOG="$O/log"
+  mkdir -p "$O/state"
+  CLAIM_SNAPSHOT_MAX_AGE=900
+  local fixture_now=1449 refreshes=0 result mode="$1" head=0123456789abcdef
+  date() { printf '%s\n' "$fixture_now"; }
+  claim_snapshot() {
+    refreshes=$((refreshes + 1))
+    CLAIM_SNAPSHOT_FETCH=ok
+    CLAIM_SNAPSHOT_WRITE=ok
+    case "$mode" in
+      fetch) CLAIM_SNAPSHOT_FETCH=failed ;;
+      write) CLAIM_SNAPSHOT_WRITE=failed; return 0 ;;
+    esac
+    printf '#claim-snapshot\t%s\t%s\t0\n' "$fixture_now" "$CLAIM_SNAPSHOT_FETCH" > "$1"
+  }
+  printf '#claim-snapshot\t1000\tok\t0\n' > "$O/state/claims-snapshot"
+  claim_selection_verdict 1 "$head" sweep && [ "$refreshes" = 0 ] || return 1
+  fixture_now=1450
+  result=0
+  claim_selection_verdict 2 "$head" sweep || result=$?
+  [ "$refreshes" = 1 ] || return 1
+  if [ "$mode" = ok ]; then
+    [ "$result:$CLAIM_SEL_VERDICT" = '0:claim-absent' ] || return 1
+    fixture_now=1901
+    claim_selection_verdict 3 "$head" sweep && [ "$refreshes" = 2 ]
+  else
+    [ "$result:$CLAIM_SEL_VERDICT" = '2:claim-unreadable' ] || return 1
+    fixture_now=1451
+    result=0
+    claim_selection_verdict 3 "$head" sweep || result=$?
+    [ "$result:$CLAIM_SEL_VERDICT:$refreshes" = '2:claim-unreadable:1' ]
+  fi
+)
+for refresh_mode in ok fetch write; do
+  if mid_sweep_claim_refresh "$refresh_mode"; then
+    echo "  ✅ mid-sweep claims refresh ($refresh_mode)"
+    PASS=$((PASS+1))
+  else
+    echo "  ❌ mid-sweep claims refresh ($refresh_mode)"
+    FAIL=$((FAIL+1))
+  fi
+done
+
 echo "================ RESULT: $PASS passed, $FAIL failed ================"
 [ "$FAIL" -eq 0 ]
