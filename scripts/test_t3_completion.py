@@ -1,4 +1,5 @@
 """Synthetic T3 delivery replays. No user message, external verifier or remote store."""
+import hashlib
 import json
 import os
 import subprocess
@@ -536,3 +537,147 @@ def test_cli_then_native_never_reissues_same_projection(paged, monkeypatch, rela
     with pytest.raises(verifier.Gap, match="already issued"):
         verifier.check(TID)
     assert len(Path("argv").read_text().splitlines()) == 1
+
+
+def legacy_receipt(state, texts):
+    # a7943406 used the ordered CLI user texts, including agent notices.
+    key = hashlib.sha256(json.dumps([TID, texts], sort_keys=True).encode()).hexdigest()
+    return state / (key + ".relayed")
+
+
+def test_legacy_delivery_survives_new_evidence(lane):
+    state = Path.home() / ".pi/agent/state/t3-completion"
+    state.mkdir(parents=True)
+    receipt = legacy_receipt(state, [REQUEST, CHANGE])
+    receipt.write_text("old proof")
+    reply = dict(threadId=TID, runId="r2", status="completed", reply=PROOF["outcome"])
+    rc, result = call("wait", data=reply)
+    assert rc and "reply" not in result and "Missing independent" in str(result)
+    Path("gates/g.json").write_text(gate("ANSWERED"))
+    subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example.org",
+                    "commit", "--allow-empty", "-qm", "upgrade"], check=True)
+    rc, result = call("check")
+    assert rc and "already issued" in str(result) and not Path("argv").exists()
+    assert receipt.read_text() == "old proof"
+
+
+@pytest.mark.parametrize("trailing", [0, 1, 2])
+def test_legacy_notices_preserve_order_and_allow_human_revision(paged, trailing):
+    verifier, thread, items, _ = paged
+    texts = [REQUEST, items[500]["text"], CHANGE]
+    for n in range(2):
+        items.append(dict(items[500], position=len(items), itemId=f"notice{n}", messageId=f"m-notice{n}",
+                          text=f'Automated update "{n}" — 🐢'))
+    thread["itemCount"] = len(items)
+    texts += [m["text"] for m in items[1102:1102 + trailing]]
+    receipt = legacy_receipt(verifier.STATE, texts)
+    receipt.write_text("old proof")
+    with pytest.raises(verifier.Gap, match="already issued"):
+        verifier.check(TID)
+    assert not Path("argv").exists()
+
+    # Identical prose can still be a new, authenticated request.
+    items.append(dict(items[1101], position=len(items), itemId="human", messageId="m-human",
+                      runId="r3", text=items[-1]["text"]))
+    thread.update(itemCount=len(items), latestRunId="r3")
+    Path("review").write_text(json.dumps(dict(PROOF, requests=[1, 2, 3])))
+    result = verifier.check(TID)
+    reply = dict(threadId=TID, runId="r3", status="completed", reply=result["message"])
+    assert verifier.check(TID, reply) == result
+    with pytest.raises(verifier.Gap, match="already relayed"):
+        verifier.check(TID, reply)
+    assert receipt.read_text() == "old proof"
+
+
+def test_legacy_relay_during_review(paged, monkeypatch):
+    verifier, _, items, _ = paged
+    review = verifier.review
+
+    def concurrent(snap):
+        message = review(snap)
+        legacy_receipt(verifier.STATE, [REQUEST, items[500]["text"], CHANGE]).write_text("old proof")
+        return message
+
+    monkeypatch.setattr(verifier, "review", concurrent)
+    with pytest.raises(verifier.Gap, match="already issued"):
+        verifier.check(TID)
+
+
+@pytest.mark.parametrize("legacy_first", [True, False])
+def test_native_proof_cli_wait_competes_with_legacy_writer(paged, monkeypatch, legacy_first):
+    verifier, thread, items, _ = paged
+    rows = [dict(role="user", runId=i["runId"], text=i["text"]) for i in items if i["type"] == "user_message"]
+    receipt = legacy_receipt(verifier.STATE, [row["text"] for row in rows])
+    result = verifier.check(TID)
+    assert not receipt.exists()
+    monkeypatch.delenv("T3_MCP_URL")
+    Path("show").write_text(json.dumps(dict(thread=thread, messages=rows)))
+    reply = dict(threadId=TID, runId="r2", status="completed", reply=result["message"])
+    with pytest.raises(verifier.Gap, match="does not match"):
+        verifier.check(TID, dict(reply, reply="unsupported"))
+    assert not receipt.exists()
+    if legacy_first:
+        # Insert the old writer after any existence check, at exclusive creation.
+        once = verifier.once
+
+        def race(path, value):
+            if path == receipt:
+                assert once(receipt, "old proof")
+            return once(path, value)
+
+        monkeypatch.setattr(verifier, "once", race)
+        with pytest.raises(verifier.Gap, match="already relayed"):
+            verifier.check(TID, reply)
+        assert receipt.read_text() == "old proof"
+    else:
+        assert verifier.check(TID, reply) == result
+        with pytest.raises(FileExistsError):
+            receipt.open("x")
+
+
+def test_legacy_last_eligible_window(paged):
+    verifier, thread, items, _ = paged
+    notice, human = items[500], items[1101]
+    items[1:] = [dict(notice, position=n, itemId=f"i{n}", messageId=f"m{n}", text=f"Update {n}")
+                 for n in range(1, 1000)]
+    items[998] = dict(human, position=998, itemId="i998", messageId="m998")
+    thread["itemCount"] = len(items)
+    # The old CLI accepted 999 messages. Only a request resets delivery at 1,000.
+    legacy_receipt(verifier.STATE, [m["text"] for m in items[:999]]).write_text("old proof")
+    with pytest.raises(verifier.Gap, match="already issued"):
+        verifier.check(TID)
+    items[999] = dict(human, position=999, itemId="i999", messageId="m999", text="Keep both entries.")
+    Path("review").write_text(json.dumps(dict(PROOF, requests=[1, 2, 3])))
+    result = verifier.check(TID)
+    reply = dict(threadId=TID, runId="r2", status="completed", reply=result["message"])
+    assert verifier.check(TID, reply) == result
+
+
+@pytest.mark.parametrize("delivered_during_wait", [False, True])
+def test_cli_needs_attribution_after_legacy_delivery(paged, monkeypatch, delivered_during_wait):
+    verifier, thread, items, _ = paged
+    rows = [dict(role="user", runId=i["runId"], text=i["text"]) for i in items if i["type"] == "user_message"]
+    receipt = legacy_receipt(verifier.STATE, [REQUEST, items[500]["text"]])
+    Path("show").write_text(json.dumps(dict(thread=thread, messages=rows)))
+    with monkeypatch.context() as cli:
+        cli.delenv("T3_MCP_URL")
+        Path("review").write_text(json.dumps(dict(PROOF, requests=[1, 2, 3])))
+        if delivered_during_wait:
+            result = verifier.check(TID)
+            reply = dict(threadId=TID, runId="r2", status="completed", reply=result["message"])
+            receipt.write_text("old proof")
+            with pytest.raises(verifier.Gap, match="attribution"):
+                verifier.check(TID, reply)
+        else:
+            receipt.write_text("old proof")
+            with pytest.raises(verifier.Gap, match="attribution"):
+                verifier.check(TID)
+            assert not Path("argv").exists()
+    assert receipt.read_text() == "old proof"
+    if not delivered_during_wait:
+        # The native view proves the same final text was a human revision.
+        Path("review").write_text(json.dumps(PROOF))
+        result = verifier.check(TID)
+        monkeypatch.delenv("T3_MCP_URL")
+        reply = dict(threadId=TID, runId="r2", status="completed", reply=result["message"])
+        assert verifier.check(TID, reply) == result

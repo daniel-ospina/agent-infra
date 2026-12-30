@@ -218,6 +218,13 @@ def input_manifest(thread, messages):
     return projection, [{k: row.get(k) for k in fields} for row in inputs]
 
 
+def input_author(m):
+    author = m.get("createdBy", "system" if m["role"] == "system" else "unknown")
+    if author == "user" and m.get("creationSource") not in ("web", "mobile"):
+        return "unknown"
+    return author
+
+
 def objective_inputs(messages):
     requests, context = [], []
     for m in messages:
@@ -227,12 +234,10 @@ def objective_inputs(messages):
                 or not m["text"].strip() or m.get("textTruncated") or not isinstance(m.get("runId"), str)
                 or not m["runId"].strip()):
             raise Gap("Missing text or identity for an original or changed request")
-        author = m.get("createdBy", "system" if m["role"] == "system" else "unknown")
+        author = input_author(m)
         if author not in ("user", "agent", "system", "unknown"):
             raise Gap("Unknown thread input role. Verify scope before completion")
         row = {k: m.get(k) for k in ("runId", "itemId", "messageId", "creationSource", "senderThreadId", "text")}
-        if author == "user" and m.get("creationSource") not in ("web", "mobile"):
-            author = "unknown"
         row["author"] = author
         if author == "system" or (requests and author == "agent"):
             context.append(row)
@@ -241,6 +246,34 @@ def objective_inputs(messages):
     if not requests or messages[0]["role"] == "assistant":
         raise Gap("Need complete original thread and subsequent requests")
     return requests, context
+
+
+def legacy_relay_keys(tid, messages):
+    """a7943406 hashed CLI user texts before attribution split off agent notices."""
+    users = [m for m in messages if m["role"] == "user"]
+    # A human revision rules out earlier receipts. CLI-only inputs may be
+    # notices: check those prefixes for ambiguity, never reserve them as ours.
+    human = request = 0
+    for index, row in enumerate(users):
+        author = input_author(row)
+        if author == "user":
+            human = index
+        if author in ("user", "unknown"):
+            request = index
+    # The old reader refused 1,000 messages. Stream the JSON prefixes so a
+    # long tail of notices doesn't serialize the entire assignment repeatedly.
+    prefix = hashlib.sha256(f'[{json.dumps(tid)}, ['.encode())
+    keys, uncertain = [], []
+    for index, row in enumerate(users[:999]):
+        if index:
+            prefix.update(b", ")
+        prefix.update(json.dumps(row["text"]).encode())
+        if index >= human:
+            key = prefix.copy()
+            key.update(b"]]")
+            destination = keys if index >= request else uncertain
+            destination.append(key.hexdigest())
+    return keys, uncertain
 
 
 def workflow(root, head, run_id):
@@ -324,6 +357,7 @@ def scope(tid, terminal=None):
     return {"thread": tid, "run": run_id, "requests": requests, "context": context,
             "project": thread.get("projectId"), "created": thread.get("createdAt"),
             "projection": projection, "metadata": metadata,
+            "legacy_relays": legacy_relay_keys(tid, messages),
             "gates": gates, "root": str(root), "head": head}
 
 
@@ -459,8 +493,8 @@ def once(path, value):
 
 
 def proof_id(snap):
-    # A provenance-only update is not a new outcome or new evidence.
-    return digest({key: value for key, value in snap.items() if key != "goals"})
+    # Provenance and derived delivery aliases must not invalidate current proofs.
+    return digest({k: v for k, v in snap.items() if k not in ("goals", "legacy_relays")})
 
 
 def check(tid, reply=None, sources=None):
@@ -475,10 +509,18 @@ def check(tid, reply=None, sources=None):
                               snap["gates"], snap["workflows"]]) + ".issued")
     revision = proof_id(snap)
     proof = STATE / revision
-    relayed = [STATE / (token + ".relayed") for token in sorted({key, snap["projection"]})]
+    legacy, uncertain = snap["legacy_relays"]
+    tokens = {key, snap["projection"], *legacy}
+    relayed = [STATE / (token + ".relayed") for token in sorted(tokens)]
+
+    def require_attribution():
+        if any((STATE / (token + ".relayed")).exists() for token in uncertain):
+            raise Gap("Need T3 author attribution for changes after a delivered objective")
+
     failed = STATE / (revision + ".partial")
     if failed.exists():
         raise Gap(*json.loads(failed.read_text()))
+    require_attribution()
     if reply is not None:
         if not proof.exists():
             raise Gap("Missing independent objective evidence. Run t3_completion.py check first")
@@ -501,7 +543,8 @@ def check(tid, reply=None, sources=None):
         raise
     if snapshot(tid) != snap:
         raise Gap("Inputs, decisions or revision changed during review. Recheck current scope")
-    if not once(issued, revision):
+    require_attribution()
+    if any(path.exists() for path in relayed) or not once(issued, revision):
         raise Gap("Outcome already issued. Do not repeat it")
     if snap["project"] and snap["created"] and all(m["itemId"] for m in snap["metadata"]):
         path = STATE / (snap["projection"] + ".scope")
