@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/prd-daniel-ospina-tortoise-17794.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/17461-cimd-refusal-diagnostics"
+    },
+    {
+      "kind": "sha",
+      "value": "47b83828b2605a11a5720487b82f684fd6420aaa"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/prd-17794"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 811,
+  "ended_at": 1798647995,
+  "exit_code": 0,
+  "heartbeat_at": 1798647995,
+  "host": "pi-cell-1",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-1.kbg-prd-daniel-ospina-tortoise-17794-1798647184-p2378859-dea0e53b",
+  "lease_until": 1798684595,
+  "pid": 2378859,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1798647184,
+  "state": "DONE",
+  "tag": "prd-daniel-ospina-tortoise-17794",
+  "worktree": "/home/cmux/tortoise/.worktrees/prd-17794"
+}
