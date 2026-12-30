@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator-dmeer/bg/prd-daniel-ospina-dmeer-1978.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/cockpit-r3-hardening"
+    },
+    {
+      "kind": "sha",
+      "value": "f653539b61cb7b7ca7831002d8e15b09966db806"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/DMeer/.worktrees/prd-1978"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 574,
+  "ended_at": 1798672872,
+  "exit_code": 0,
+  "heartbeat_at": 1798672872,
+  "host": "pi-cell-3",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-3.kbg-prd-daniel-ospina-dmeer-1978-1798672298-p93015-c4e22dfe",
+  "lease_until": 1798709472,
+  "pid": 93015,
+  "reason": null,
+  "repo": "daniel-ospina/DMeer",
+  "schema": 1,
+  "started_at": 1798672298,
+  "state": "DONE",
+  "tag": "prd-daniel-ospina-dmeer-1978",
+  "worktree": "/home/cmux/DMeer/.worktrees/prd-1978"
+}
