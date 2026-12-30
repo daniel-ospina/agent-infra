@@ -568,94 +568,140 @@ state_write_rehearsal() { # <role> <own_rc> <result...>
   state_write "$role" "$prev" "dry-run (a rehearsal, no action taken): $*"
 }
 
-# One pass at a time per role. The loop and an operator verb can meet; the loser SKIPS (and says so)
-# rather than running a second pass — two reaps sampling each other, or two rails on one PR, are the
-# double-dispatch the harness's claim layer exists to prevent. A lock whose owner is gone is
-# reclaimed (the same fail-closed direction orch-loop's `acq()` uses for a dead pid).
-# Write this process's ownership of a freshly-created lock dir: `pid|ident` in ONE file, so a reader
-# never sees a pid without its identity.
+# Keep pid|start identity as the durable role record. Only the short read/modify/write
+# transaction needs a kernel lock. A SIGKILL cannot strand that lock or a stale reaper.
 lock_claim() {
-  local d="$1" tmp="$1/.own.tmp.$$"
-  printf '%s|%s\n' "$$" "$(pid_ident "$$")" > "$tmp" 2>/dev/null && mv -f "$tmp" "$d/own" 2>/dev/null \
-    && return 0
-  rm -f "$tmp" 2>/dev/null
+  local d="$1" tmp="$1.own.XXXXXX"
+  # The caller has validated this identity under the guard. Publish in one rename.
+  tmp="$(mktemp "$tmp")" || return 1
+  printf '%s|%s\n' "$$" "$2" > "$tmp" &&
+    mv -f "$tmp" "$d/own" 2>/dev/null && return 0
+  rm -f "$tmp"
   return 1
 }
-# Reclaim a lock whose owner is gone — ATOMICALLY. `rm -rf "$d"; mkdir "$d"` is a two-step race: with
-# two reclaimers (a fresh loop's first pass and an operator's manual verb, both seeing a lock leaked by
-# a SIGKILLed loop), A's rm removes the dead lock, A's mkdir claims it, then B's rm deletes A's FRESH
-# lock and B claims it too — both believe they hold it, and two reaps sample each other / two rails hit
-# one PR. Renaming the dead dir to a unique tombstone first is indivisible: only ONE reclaimer can
-# move that exact directory, so the loser's `mkdir` fails and it backs off.
-reclaim_lock() { # <lock dir>
-  # ⛔ A RECLAIM MUST NOT REMOVE THE LOCK DIRECTORY. `rm -rf "$d"; mkdir "$d"` re-opens the window
-  # between the two steps, and `mv "$d" tomb` is no better: a loser whose `mv` finds the winner has not
-  # re-created `$d` yet will move the winner's FRESH lock away and claim it too (measured: 4 racers, 2
-  # winners; 6 racers, 3). So the directory stays and only its `own` record is replaced — under an
-  # exclusive meta-lock (`mkdir $d.reclaim`), which is the single atomic primitive that decides who
-  # may rewrite it. Everyone else backs off and retries on a later pass.
-  local d="$1" meta="$d.reclaim" own pid ident age i
-  if ! mkdir "$meta" 2>/dev/null; then
-    # A reclaimer killed mid-flight leaves the meta-lock behind. Bound it, or the role wedges.
-    age=$(( $(date +%s) - $(mtime_epoch "$meta" || printf 0) ))
-    [ -n "${age:-}" ] && [ "$age" -ge 0 ] && [ "$age" -lt 60 ] && return 1
-    rm -rf "$meta" 2>/dev/null || return 1
-    mkdir "$meta" 2>/dev/null || return 1
-  fi
-  # Re-verify UNDER the meta-lock: the owner may have been reclaimed (or come back) meanwhile.
-  own="$(cat "$d/own" 2>/dev/null)"
-  pid="${own%%|*}"; ident="${own#*|}"
-  if num_ok "${pid:-}" && kill -0 "$pid" 2>/dev/null && [ "$ident" = "$(pid_ident "$pid")" ]; then
-    rmdir "$meta" 2>/dev/null || true
-    return 1
-  fi
-  i=0
-  while [ "$i" -lt 2 ]; do
-    i=$((i + 1))
-    if lock_claim "$d"; then
-      [ "$(cat "$d/own" 2>/dev/null)" = "$$|$(pid_ident "$$")" ] && { rmdir "$meta" 2>/dev/null || true; return 0; }
+
+reclaim_lock() { # <lock dir> [unlock] — 0 success, 1 busy, 3 cannot verify
+  local d="$1" action="${2:-}" rc mine key name own pid ident current path now stamp elapsed writer
+  local ticks='^proc:(0|[1-9][0-9]{0,19})$'
+  local calendar='^[A-Za-z]{3} [A-Za-z]{3} [ 0-9][0-9] [0-9]{2}:[0-9]{2}:[0-9]{2} [0-9]{4}$'
+  # A doctor pass can hold both doctor and reap. Remember the acquired identity
+  # for each role: a later /proc read may fall back to ps, or vice versa.
+  name=${d##*/}; name=${name#.}; name=${name%.lock}
+  case "$name" in ''|*[!a-zA-Z0-9_]*) return 3 ;; esac
+  key="_doctor_owner_$name"
+  case "$action" in
+    '') mine="$(pid_ident "$$")" && [ -n "$mine" ] || return 3 ;;
+    unlock) mine="${!key:-}"; [ -n "$mine" ] || return 0 ;;
+    *) return 3 ;;
+  esac
+  (
+    # Never unlink this sibling. Even a paused stale reader must serialize on the
+    # same inode as fresh claims and unlocks. Native flock survives the helper's
+    # exit on the shared open description, until this subshell closes fd 9.
+    [ ! -L "$d.guard" ] && { [ ! -e "$d.guard" ] || [ -f "$d.guard" ]; } || exit 3
+    exec 9>>"$d.guard" || exit 3
+    rc=0
+    perl -MConfig -MFcntl=:flock -e '
+      die "native flock required\n" unless $Config{d_flock};
+      alarm 30;
+      flock(STDIN, LOCK_EX | ($ARGV[0] eq "unlock" ? 0 : LOCK_NB))
+        or exit($!{EWOULDBLOCK} ? 75 : 3);
+    ' "$action" <&9 || rc=$?
+    [ "$rc" != 75 ] || exit 1
+    [ "$rc" = 0 ] || exit 3
+
+    [[ $mine =~ $ticks || $mine =~ $calendar ]] || exit 3
+    [ ! -L "$d" ] && [ ! -L "$d/own" ] || exit 3
+    own=""
+    if [ -e "$d/own" ]; then
+      [ -f "$d/own" ] && own="$(cat "$d/own")" && [ -n "$own" ] || exit 3
     fi
-    # The directory is gone (its owner released it mid-reclaim): re-create it atomically, then retry
-    # the claim once. A third party that beat us here simply wins the `mkdir`.
-    mkdir "$d" 2>/dev/null || true
-  done
-  rmdir "$meta" 2>/dev/null || true
-  return 1
+    if [ "$action" = unlock ]; then
+      [ "$own" = "$$|$mine" ] || exit 0
+      rm -f "$d/own" || exit 3
+      rmdir "$d" || exit 3
+      exit 0
+    fi
+
+    # A pre-guard reclaimer or an old creator may still be publishing. Epochs
+    # exceed num_ok's nine-digit limit. Never put unknown output into arithmetic.
+    for path in "$d.reclaim" "$d"; do
+      [ ! -L "$path" ] || exit 3
+      [ -e "$path" ] || continue
+      [ -d "$path" ] && [ -x "$path" ] || exit 3
+      if [ "$path" = "$d" ] && [ -n "$own" ]; then continue; fi
+      stamp="$(mtime_epoch "$path")" && now="$(date +%s)" || exit 3
+      [[ $stamp =~ ^[0-9]{1,12}$ && $now =~ ^[0-9]{1,12}$ ]] || exit 3
+      [ $((10#$now - 10#$stamp)) -ge 60 ] || exit 1
+    done
+
+    pid=""
+    if [ -n "$own" ]; then
+      pid="${own%%|*}"; ident="${own#*|}"
+      [ -n "$pid" ] || exit 3
+      [[ $ident =~ $ticks || $ident =~ $calendar ]] || exit 3
+    elif [ -e "$d/pid" ] || [ -L "$d/pid" ]; then
+      # A pid-only legacy record can prove death, never PID reuse.
+      [ -f "$d/pid" ] && [ ! -L "$d/pid" ] && pid="$(cat "$d/pid")" && [ -n "$pid" ] || exit 3
+    fi
+    if [ -n "$pid" ]; then
+      num_ok "$pid" && [ "$pid" != 0 ] || exit 3
+      if kill -0 "$pid" 2>/dev/null; then
+        [ -n "$own" ] || exit 1
+        current="$(pid_ident "$pid" 9>&-)" || exit 3
+        [ "$ident" != "$current" ] || exit 1
+        if [[ $ident =~ $calendar && $current =~ $calendar ]]; then
+          # TZ alone changes lstart. Confirm reuse independently with the same
+          # five-second margin as service_controller_present.
+          stamp="$(mtime_epoch "$d/own")" && now="$(date +%s)" || exit 3
+          [[ $stamp =~ ^[0-9]{1,12}$ && $now =~ ^[0-9]{1,12}$ ]] || exit 3
+          elapsed="$(bounded "$READ_CALL_TIMEOUT" "$PS_BIN" -p "$pid" -o etime= 9>&-)" || exit 3
+          perl -e '
+            $ARGV[0] =~ /^\s*(?:(\d+)-)?(?:(\d+):)?(\d+):(\d+)\s*$/ or exit 1;
+            exit (($1*86400 + $2*3600 + $3*60 + $4 + 5 < $ARGV[1]) ? 0 : 1);
+          ' "$elapsed" "$((10#$now - 10#$stamp))" || exit 1
+        else
+          [[ $ident =~ $ticks && $current =~ $ticks ]] || exit 3
+        fi
+      else
+        # Bash cannot distinguish permission failure from a dead process.
+        perl -e 'exit 1 if kill 0, $ARGV[0]; exit($!{ESRCH} ? 0 : 1)' "$pid" || exit 3
+      fi
+    fi
+
+    # Older writers staged inside the directory. A killed publisher can leave
+    # it nonempty even after recovery, making every later rmdir fail.
+    for path in "$d"/.own.tmp.*; do
+      [ ! -L "$path" ] || exit 3
+      [ -e "$path" ] || continue
+      writer=${path##*.}
+      [ -f "$path" ] && num_ok "$writer" && [ "$writer" != 0 ] || exit 3
+      perl -e 'exit 1 if kill 0, $ARGV[0]; exit($!{ESRCH} ? 0 : 1)' "$writer" || exit 3
+      rm -f "$path" || exit 3
+    done
+    if [ -d "$d.reclaim" ]; then rmdir "$d.reclaim" || exit 3; fi
+    if [ ! -d "$d" ]; then
+      mkdir "$d" || exit 3
+      lock_claim "$d" "$mine" && exit 0
+      rmdir "$d"
+      exit 3
+    fi
+    lock_claim "$d" "$mine" || exit 3
+    # A failed publication must leave the legacy evidence intact.
+    if [ -z "$own" ] && [ -n "$pid" ]; then rm -f "$d/pid" || true; fi
+  ) || return $?
+  if [ "$action" = unlock ]; then unset "$key"; else printf -v "$key" '%s' "$mine"; fi
 }
+
 role_lock() {
-  # ⛔ ONE `local` per value: `local role="$1" d="…$role…"` reads `$role` before bash has assigned it
-  # in this scope, so it resolves to the CALLER's variable — fine when the caller happens to have one
-  # (run_role_pass does, by dynamic scoping), and an unbound-variable abort under `set -u` from any
-  # other caller. The lock must not depend on who called it.
   local role="$1"
-  local d="$ROLES_DIR/.$role.lock" own pid ident age
-  mkdir -p "$ROLES_DIR" || return 1
-  if mkdir "$d" 2>/dev/null; then lock_claim "$d" && return 0; rm -rf "$d"; return 1; fi
-  own="$(cat "$d/own" 2>/dev/null)"
-  pid="${own%%|*}"; ident="${own#*|}"
-  if num_ok "${pid:-}" && kill -0 "$pid" 2>/dev/null; then
-    # ⛔ `kill -0` alone is not identity: a lock leaked by a killed pass holds a DEAD pid, and if the
-    # OS recycles it the role would be wedged FOREVER (every pass SKIPs). Reclaim only when the
-    # recorded incarnation no longer matches — or when the lock predates `own` in this version and is
-    # old enough that no live pass can still be between `mkdir` and the write.
-    if [ -n "$ident" ] && [ "$ident" = "$(pid_ident "$pid")" ]; then return 1; fi
-    reclaim_lock "$d" && return 0
-    return 1
-  fi
-  if [ -z "$own" ]; then
-    age=$(( $(date +%s) - $(mtime_epoch "$d" || printf 0) ))
-    [ -n "${age:-}" ] && [ "$age" -ge 0 ] && [ "$age" -lt 60 ] && return 1
-  fi
-  reclaim_lock "$d" && return 0
-  return 1
+  mkdir -p "$ROLES_DIR" || return 3
+  reclaim_lock "$ROLES_DIR/.$role.lock"
 }
-# ⛔ Only the OWNER removes the lock directory. An unfenced `rm -rf` races a reclaimer that has just
-# taken the lock over (its owner looked dead for a moment), deleting the new holder's lock and letting a
-# third pass in.
+
 role_unlock() {
   local d="$ROLES_DIR/.$1.lock"
-  [ "$(cat "$d/own" 2>/dev/null)" = "$$|$(pid_ident "$$")" ] && rm -rf "$d" 2>/dev/null
-  return 0
+  reclaim_lock "$d" unlock
 }
 
 # ── portable probes ─────────────────────────────────────────────────────────────────────────────
@@ -663,10 +709,10 @@ role_unlock() {
 # filesystem block before failing, and the caller would read that as a number — report.sh's note).
 mtime_epoch() {
   local m
-  m="$(stat -c %Y "$1" 2>/dev/null)"
+  m="$(stat -c %Y "$1" 2>/dev/null)" || m=""
   case "$m" in ''|*[!0-9]*) m="" ;; esac
   if [ -z "$m" ]; then
-    m="$(stat -f %m "$1" 2>/dev/null)"
+    m="$(stat -f %m "$1" 2>/dev/null)" || m=""
     case "$m" in ''|*[!0-9]*) m="" ;; esac
   fi
   printf '%s' "$m"
@@ -3542,7 +3588,7 @@ run_status() {
 #       recorded against NO role is a verdict nothing can read, so an absent role is the caller's bug
 #       (`run_merge`/`run_hygiene` both pass their own name literally).
 #   EMBEDDING — an ANNOTATION, never an exemption (review P2): a value that embeds the positional —
-#   `tmp="$1/.own.tmp.$$"`, `d="$ROLES_DIR/.$1.lock"` — is GRADED on the read (`bare` above, hence
+#   `tmp="$1.own.XXXXXX"`, `d="$ROLES_DIR/.$1.lock"` — is GRADED on the read (`bare` above, hence
 #   `lock_claim`'s `tmp` and `role_unlock`'s `d` are on the REQUIRED list) and merely ANNOTATED as
 #   embedding.
 #   It used to be a separate ungraded bucket, and that bucket swallowed `local dry="$1 "` and
@@ -3589,12 +3635,23 @@ run_status() {
 #   would allow it. Keying by index was rejected for now because it multiplies the list by every
 #   read position and the index is not what makes a read safe (the FUNCTION's contract is); if this
 #   ever needs closing, key the list by `function:name:index` and re-derive it mechanically.
+# A failed release by the long-lived loop must not leave it skipping its own
+# record forever. Retry only releases requested by this process, under the guard.
+pending_role_unlocks=" "
 run_role_pass() { # <role> [--dry-run]
   local role="$1" rc; shift
-  if ! role_lock "$role"; then
-    log "[$role] SKIP another $role pass is running"
-    return 0
-  fi
+  case "$pending_role_unlocks" in
+    *" $role "*)
+      role_unlock "$role" || { log "[$role] cannot retry role unlock"; return 3; }
+      pending_role_unlocks="${pending_role_unlocks/ $role / }" ;;
+  esac
+  rc=0
+  role_lock "$role" || rc=$?
+  case "$rc" in
+    0) ;;
+    1) log "[$role] SKIP another $role pass is running"; return 0 ;;
+    *) log "[$role] CANNOT-VERIFY role lock"; return 3 ;;
+  esac
   # The in-progress marker is what lets `status` tell "its first pass is still running" from "it never
   # ran" without guessing from a flat grace window (see role_row).
   : > "$ROLES_DIR/.$role.running" 2>/dev/null || true
@@ -3606,7 +3663,11 @@ run_role_pass() { # <role> [--dry-run]
     *) rm -f "$ROLES_DIR/.$role.running"; role_unlock "$role"; printf 'FATAL: unknown role "%s"\n' "$role" >&2; return 2 ;;
   esac
   rm -f "$ROLES_DIR/.$role.running" 2>/dev/null || true
-  role_unlock "$role"
+  if ! role_unlock "$role"; then
+    pending_role_unlocks="$pending_role_unlocks$role "
+    log "[$role] CANNOT-VERIFY role unlock"
+    return 3
+  fi
   return "$rc"
 }
 

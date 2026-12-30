@@ -1716,7 +1716,12 @@ mk_lane lane-51 5151
 "$REAL_SLEEP" 30 & HOLD2=$!
 mkdir -p "$T/o/state/roles/.reap.lock"
 # A LIVE pid, but a DIFFERENT incarnation: this is the recycled-pid case a bare `kill -0` cannot see.
-printf '%s|proc:1\n' "$HOLD2" > "$T/o/state/roles/.reap.lock/own"
+case "$(ident_of "$HOLD2")" in
+  proc:*) old_ident=proc:1 ;;
+  *) old_ident="Sat Jan  1 00:00:00 2000"; echo 00:01 >"$T/ps/etime.$HOLD2" ;;
+esac
+printf '%s|%s\n' "$HOLD2" "$old_ident" > "$T/o/state/roles/.reap.lock/own"
+touch -t 202001010000 "$T/o/state/roles/.reap.lock/own"
 OUT="$(bash "$DOCTOR" reap 2>&1)"; RC=$?
 [ "$RC" -eq 0 ] && ! result_has "SKIP another reap pass is running" \
   && ok "lock: a lock held by a live WRONG-incarnation pid is RECLAIMED (no permanent wedge)" \
@@ -1935,47 +1940,230 @@ result_has "STOP arrived during this pass" && ok "merge: the pass SAYS it was st
   || bad "merge: the stop is not recorded in the pass result — $OUT"
 : > "$T/o/state/roles/.desired"
 
-say_case "the role lock's reclaim is atomic (one winner, never a stolen fresh lock)"
-# Drive the SHIPPED `role_lock`/`reclaim_lock`/`lock_claim` with stubs for the probes around them. A
-# dead-owner lock, then FOUR reclaimers at once. Two designs fail this: `rm -rf; mkdir` (B deletes A's
-# fresh lock) and `mv $d tomb` (a loser whose mv fails moves the winner's FRESH lock away) — the
-# second was measured at 2 winners before the meta-lock.
-rm -rf "$T/locktest"; mkdir -p "$T/locktest/.reap.lock"
-printf '999999|proc:1\n' > "$T/locktest/.reap.lock/own"
+say_case "role lock: complete independent contenders stay alive until the coordinator releases them"
+mkdir -p "$T/locktest"
 {
-  printf '%s\n' 'pid_ident() { printf "proc:1\n"; }'
-  cat <<'NUMOK'
-num_ok() { case "${1:-}" in ''|*[!0-9]*) return 1 ;; esac; return 0; }
-NUMOK
-  # ⛔ The REAL `mtime_epoch`, never a constant: `reclaim_lock` bounds a killed reclaimer's meta-lock
-  # at 60 s, so a stub that answers 1 makes EVERY meta-lock look ancient — the second racer then deletes
-  # a meta-lock created milliseconds ago and claims the lock too (measured on CI: 3 "winners" of 6).
-  # The stub was the defect; the shipped code's own age check is what keeps the reclaim to one winner.
-  sed -n '/^mtime_epoch() {/,/^}/p' "$DOCTOR"
-  sed -n '/^lock_claim() {/,/^}/p' "$DOCTOR"
-  sed -n '/^reclaim_lock() {/,/^}/p' "$DOCTOR"
-  sed -n '/^role_lock() {/,/^}/p' "$DOCTOR"
+  sed -n '/^num_ok() {/p; /^pid_ident() {/,/^}/p; /^bounded() {/,/^}/p; /^mtime_epoch() {/,/^}/p
+          /^lock_claim() {/,/^}/p; /^reclaim_lock() {/,/^}/p; /^role_lock() {/,/^}/p; /^role_unlock() {/,/^}/p' "$DOCTOR"
+  cat <<'LIB'
+ROLES_DIR=$PWD
+PS_BIN=/bin/ps READ_CALL_TIMEOUT=5 BOUND_TIMEOUT_BIN=timeout BOUND_KILL_S=1 SLEEP_BIN=sleep
+barrier() {
+  local end=$((SECONDS + 15))
+  until [ -f "$1" ]; do
+    [ "$SECONDS" -lt "$end" ] || return 1
+    sleep .01
+  done
+}
+LIB
 } > "$T/locktest/lib.sh"
-: > "$T/locktest/winners"
-for i in 1 2 3 4 5 6; do
-  ( ROLES_DIR="$T/locktest"; . "$T/locktest/lib.sh"; role_lock reap && printf 'w%s\n' "$i" >> "$T/locktest/winners" ) &
+cat > "$T/locktest/worker" <<'WORKER'
+set -uo pipefail
+. ../lib.sh
+case "$1" in
+  broken) role_lock() { return 0; } ;;
+  stale)
+    # Pause after the real mtime read which formerly authorized deletion of a successor.
+    stat() {
+      local value
+      value="$(command stat "$@")" || return 1
+      if [ "${3:-}" = "$ROLES_DIR/.reap.lock.reclaim" ]; then
+        : >saw_old
+        barrier resume || return 1
+      fi
+      printf '%s\n' "$value"
+    } ;;
+esac
+: >"ready.$$"
+barrier go || exit 21
+role_lock reap && rc=0 || rc=$?
+case "$rc" in 0|1) ;; *) exit 22 ;; esac
+echo "$rc" >"result.$$"
+: >"done.$$"
+barrier release || exit 23
+WORKER
+
+lock_round() (
+  local kind="$1" p winner="" count=0 failed=0 rc
+  local -a workers
+  mkdir "$T/locktest/$kind" && cd "$T/locktest/$kind" || exit 1
+  . ../lib.sh
+  if [ "$kind" != fresh ]; then
+    # A real dead owner. Its successor must also be recoverable after all workers exit.
+    bash -c '. ../lib.sh; role_lock reap' || exit 1
+  fi
+  for p in 1 2 3 4 5 6; do
+    bash ../worker "$kind" 2>>errors & workers[$p]=$!
+  done
+  for p in "${workers[@]}"; do barrier "ready.$p" || { failed=1; break; }; done
+  : >go
+  for p in "${workers[@]}"; do barrier "done.$p" || { failed=1; break; }; done
+  for p in "${workers[@]}"; do
+    kill -0 "$p" 2>/dev/null || failed=1
+    read -r rc <"result.$p" || { failed=1; continue; }
+    case "$rc" in 0) count=$((count+1)); winner=$p ;; 1) ;; *) failed=1 ;; esac
+  done
+  if [ "$count" -eq 1 ]; then
+    [ "$(cat .reap.lock/own)" = "$winner|$(pid_ident "$winner")" ] || failed=1
+  fi
+  : >release
+  for p in "${workers[@]}"; do wait "$p" || failed=1; done
+  [ ! -s errors ] && [ "$failed" = 0 ] || { cat errors >&2; exit 1; }
+  [ "$count" -le 1 ] || exit 2
+  [ "$count" = 1 ] && role_lock reap && role_unlock reap && [ ! -e .reap.lock ]
+)
+for round in fresh dead; do
+  lock_round "$round" && ok "lock: $round — one of six live holders, then recovery after exit" \
+    || bad "lock: $round — expected six complete results and one live holder, then recovery"
 done
-wait
-W="$(awk 'END{printf "%d\n", NR+0}' "$T/locktest/winners")"
-[ "$W" -le 1 ] && ok "lock: at most ONE of six concurrent reclaimers holds the lock (got $W)" \
-  || bad "lock: $W reclaimers held the same lock (the reclaim is not atomic)"
-# …and the role is still usable afterwards: the meta-lock must not wedge it.
-rm -rf "$T/locktest/.reap.lock" "$T/locktest/.reap.lock.reclaim"; mkdir -p "$T/locktest/.reap.lock"
-printf '999999|proc:1\n' > "$T/locktest/.reap.lock/own"
-( ROLES_DIR="$T/locktest"; . "$T/locktest/lib.sh"; role_lock reap ) \
-  && ok "lock: a dead-owner lock is still RECLAIMED (no wedge from the meta-lock)" \
-  || bad "lock: a dead-owner lock could not be reclaimed"
-# A meta-lock left by a KILLED reclaimer must not disable the role: it is bounded, then reclaimed.
-mkdir -p "$T/locktest/.reap.lock.reclaim"; printf '999999|proc:1\n' > "$T/locktest/.reap.lock/own"
-touch -d '@1' "$T/locktest/.reap.lock.reclaim" 2>/dev/null || touch -t 197001010000 "$T/locktest/.reap.lock.reclaim"
-( ROLES_DIR="$T/locktest"; . "$T/locktest/lib.sh"; role_lock reap ) \
-  && ok "lock: an ANCIENT meta-lock (a killed reclaimer) does not wedge the role" \
-  || bad "lock: a stale meta-lock disabled the role permanently"
+lock_round broken; broken_rc=$?
+[ "$broken_rc" = 2 ] && ok "lock: broken control detected overlapping holders" \
+  || bad "lock: the broken control did not prove overlap (rc=$broken_rc)"
+
+(
+  mkdir "$T/locktest/stale" && cd "$T/locktest/stale" || exit 1
+  . ../lib.sh
+  bash -c '. ../lib.sh; role_lock reap' || exit 1
+  mkdir .reap.lock.reclaim && touch -t 200001010000 .reap.lock.reclaim || exit 1
+  : >go
+  bash ../worker stale 2>errors & reader=$!
+  failed=0
+  barrier saw_old || failed=1
+  if role_lock reap || [ ! -d .reap.lock.reclaim ]; then failed=1; fi
+  : >resume
+  barrier "done.$reader" && kill -0 "$reader" && [ "$(cat "result.$reader")" = 0 ] || failed=1
+  # A late unlock from a contender must leave the replacement intact.
+  role_unlock reap
+  [ "$(cat .reap.lock/own)" = "$reader|$(pid_ident "$reader")" ] || failed=1
+  : >release
+  wait "$reader" && [ ! -s errors ] && [ "$failed" = 0 ] && [ ! -e .reap.lock.reclaim ]
+) && ok "lock: stale reader excludes replacement until publication, foreign unlock preserves it" \
+  || bad "lock: a stale read or foreign unlock crossed the ownership transition"
+
+(
+  mkdir "$T/locktest/refuse" && cd "$T/locktest/refuse" || exit 1
+  . ../lib.sh
+  mkdir .reap.lock || exit 1
+  for path in .reap.lock .reap.lock.reclaim; do
+    if [ "$path" = .reap.lock.reclaim ]; then
+      mkdir "$path" || exit 1
+      echo '999999|proc:1' >.reap.lock/own
+    fi
+    for value in '' bad 9999999999 "$(date +%s)"; do
+      ( mtime_epoch() { printf '%s' "$value"; }; role_lock reap ) 2>errors && exit 1
+      [ ! -s errors ] && [ -d "$path" ] || exit 1
+    done
+    ( stat() { echo 1; return 1; }; role_lock reap ) && exit 1
+    [ -d "$path" ] || exit 1
+    touch -t 200001010000 "$path" && role_lock reap && role_unlock reap || exit 1
+    [ "$path" != .reap.lock ] || mkdir .reap.lock || exit 1
+  done
+) && ok "lock: unknown, malformed, future and fresh ages refuse, ancient directories recover" \
+  || bad "lock: unsafe age handling or ancient lock wedged"
+
+(
+  mkdir "$T/locktest/identity" && cd "$T/locktest/identity" || exit 1
+  . ../lib.sh
+  mkdir .reap.lock || exit 1
+  for record in '' bad '|proc:1' '0|proc:1' '999999|' '999999|unknown' "$$|proc:1" "$$|Mon Jan  1 00:00:00 2024"; do
+    echo "$record" >.reap.lock/own
+    ( pid_ident() { printf 'Sun Dec 31 14:00:00 2023\n'; }; role_lock reap ) && exit 1
+    [ "$(cat .reap.lock/own)" = "$record" ] || exit 1
+  done
+  echo "$$|proc:1" >.reap.lock/own
+  ( kill() { return 1; }; role_lock reap ) && exit 1
+  [ "$(cat .reap.lock/own)" = "$$|proc:1" ] || exit 1
+  echo "$PPID|proc:1" >.reap.lock/own
+  ( pid_ident() { [ "$1" = "$$" ] && echo proc:2; }; role_lock reap ) && exit 1
+  [ "$(cat .reap.lock/own)" = "$PPID|proc:1" ]
+) && ok "lock: malformed, unreadable, mixed and timezone-shifted identities cannot authorize theft" \
+  || bad "lock: ambiguous owner was overwritten"
+
+(
+  mkdir "$T/locktest/failure" && cd "$T/locktest/failure" || exit 1
+  . ../lib.sh
+  mkdir .reap.lock && echo "$$" >.reap.lock/pid && touch -t 200001010000 .reap.lock || exit 1
+  role_lock reap && exit 1
+  [ "$(cat .reap.lock/pid)" = "$$" ] || exit 1
+  echo 999999 >.reap.lock/pid
+  ( mv() { return 1; }; role_lock reap ) && exit 1
+  [ "$(cat .reap.lock/pid)" = 999999 ] || exit 1
+  role_lock reap && role_unlock reap && [ ! -e .reap.lock ] || exit 1
+  ( pid_ident() { return 1; }; role_lock reap ) && exit 1
+  [ ! -e .reap.lock ] || exit 1
+  ( mv() { return 1; }; role_lock reap ) && exit 1
+  [ ! -e .reap.lock ] && ! compgen -G '.reap.lock.own.*' >/dev/null || exit 1
+  mkdir .reap.lock && echo '999999|proc:1' >.reap.lock/own || exit 1
+  ( mv() { return 1; }; role_lock reap ) && exit 1
+  [ "$(cat .reap.lock/own)" = '999999|proc:1' ] && role_lock reap && role_unlock reap && [ ! -e .reap.lock ]
+) && ok "lock: failed identity or publish leaves no orphan and preserves prior evidence" \
+  || bad "lock: failed claim leaked a lock or destroyed prior evidence"
+
+(
+  mkdir "$T/locktest/legacy" && cd "$T/locktest/legacy" || exit 1
+  . ../lib.sh
+  mkdir .reap.lock || exit 1
+  echo "$$|proc:1" >".reap.lock/.own.tmp.$$"
+  touch -t 200001010000 .reap.lock
+  role_lock reap && exit 1
+  [ -f ".reap.lock/.own.tmp.$$" ] && rm ".reap.lock/.own.tmp.$$" || exit 1
+  echo '999999|proc:1' >.reap.lock/.own.tmp.999999
+  touch -t 200001010000 .reap.lock
+  role_lock reap && role_unlock reap && role_lock reap && role_unlock reap && [ ! -e .reap.lock ]
+) && ok "lock: an interrupted legacy writer recovers twice, live staging is preserved" \
+  || bad "lock: interrupted legacy publication wedged the next pass"
+
+(
+  mkdir "$T/locktest/direct" && cd "$T/locktest/direct" || exit 1
+  . ../lib.sh
+  mkdir .reap.lock && echo '999999|proc:1' >.reap.lock/own || exit 1
+  reclaim_lock "$PWD/.reap.lock" && [ "$(cat .reap.lock/own)" = "$$|$(pid_ident "$$")" ] &&
+    role_unlock reap && [ ! -e .reap.lock ]
+) && ok "lock: standalone one-argument reclaim publishes and releases the caller" \
+  || bad "lock: direct reclaim lost its caller identity"
+
+(
+  mkdir "$T/locktest/token" && cd "$T/locktest/token" || exit 1
+  . ../lib.sh
+  pid_ident() { echo "$sample"; }
+  sample=proc:11
+  role_lock reap || exit 1
+  sample="Mon Jan  1 00:00:00 2024"
+  role_unlock reap && [ ! -e .reap.lock ] && role_lock reap || exit 1
+  sample=proc:11
+  role_unlock reap && [ ! -e .reap.lock ] && role_lock reap || exit 1
+  echo "$$|proc:12" >.reap.lock/own
+  sample=proc:12
+  role_unlock reap && [ "$(cat .reap.lock/own)" = "$$|proc:12" ]
+) && ok "lock: unlock uses the acquired token across probe changes and preserves a successor" \
+  || bad "lock: unlock stranded a holder or removed a replacement"
+
+reset_state
+(
+  . "$DOCTOR"
+  ran=0
+  run_reap() { ran=$((ran+1)); }
+  perl() { if [ "$ran" = 1 ]; then return 77; fi; command perl "$@"; }
+  run_role_pass reap >/dev/null 2>&1; first=$?
+  [ "$first" = 3 ] && [ "$ran" = 1 ] && [ -s "$ROLES_DIR/.reap.lock/own" ] || exit 1
+  unset -f perl
+  run_role_pass reap >/dev/null && [ "$ran" = 2 ] && [ ! -e "$ROLES_DIR/.reap.lock" ]
+) && ok "lock: a persistent caller retries failed unlock before its next pass" \
+  || bad "lock: a failed release silently wedged the loop"
+reset_state
+(
+  . "$DOCTOR"
+  perl() { return 127; }
+  run_role_pass reap >/dev/null 2>&1
+  [ "$?" = 3 ] && [ ! -e "$ROLES_DIR/.reap.running" ]
+) && ok "lock: unavailable guard is cannot-verify, never a successful skip" \
+  || bad "lock: unavailable guard was misreported"
+reset_state
+mkdir "$T/o/state/roles/.reap.lock.guard" || bad "lock: cannot stage nested failure"
+OUT="$(bash "$DOCTOR" doctor 2>&1)"; RC=$?
+[ "$RC" = 3 ] && [ ! -e "$T/o/state/roles/reap.state" ] \
+  && ok "lock: doctor propagates its nested reap guard failure" \
+  || bad "lock: nested guard failure rc=$RC — $OUT"
 
 say_case "round 8: a stop mid-pass does not erase an earlier cannot-verify; a missing checkout is not a refusal"
 # hygiene: uv prune FAILS, then a stop lands before the worktree step — the pass must stay rc=3.
