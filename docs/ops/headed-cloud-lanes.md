@@ -12,7 +12,7 @@ aboutObjects: agent-infra, issue-4952, t3-code, cloud-cells, owner_question
 # Headed cloud-cell lanes via T3 Code (#4952)
 
 Cloud-cell lanes on `pi-cell-1..5` can run as headed T3 Code threads hosted directly on the cell —
-with **zero peer links** and **zero access from any cloud cell back to Daniel's Mac**.
+without requiring peer links and with **zero access from any cloud cell back to the Mac**.
 
 ## Zero-peer-link architecture
 
@@ -159,8 +159,26 @@ T3 without any inbound access to the Mac (#4952 zero-peer-link preserved):
 - `poll` reads `question_triage.list_open_receipts()` from the shared canonical Git CAS store
   (`ORCH_QUESTION_RECEIPT_REMOTE`; when unset and the default state file is used, the value may be
   read non-executing from `$HOME/.pi/agent/keys.env`), keeps only submitted `human_gate=true`
-  receipts whose `origin_host != current_host`, and writes one deduplicated, self-contained Mac
-  question entry per `receipt_id` into the local watcher state
+  receipts whose `origin_host != current_host`, and checks the originating thread first (#5084).
+- **Origin delivery.** On every poll the watcher checks the Mac's existing outbound links with
+  `t3 environment list --json`. It uses outbound cmux to read the actual reply target with
+  `t3 thread show <id> --messages 8 --json`. The thread's V2 link must identify one reachable,
+  unexpired, writable environment. The thread must be pinned, unsnoozed, unarchived, unsettled
+  and top-level. An assistant message must contain the exact current reminder including the
+  receipt ID. A historical origin ID or another question on the same issue cannot establish
+  delivery. The watcher reports these IDs in `origin_visible` without saving transcripts or
+  creating inbox entries. This verifies availability, not whether the owner has read a brief.
+- **Fallback.** A missing, inaccessible or ambiguous link, CLI failure, missing delivery in
+  the latest eight messages or later loss of visibility uses the existing Mac inbox. The
+  origin CLI probes share 15 seconds per tick. Reply cleanup does not repeat the probes.
+  Both origin reads and replies use a noninteractive shell on the cell. It checks for
+  an executable `t3` on the cell's PATH, then `$HOME/.local/bin/t3`. It runs the selected
+  binary once, without loading profiles or trying another binary on failure.
+  No new links, credentials, pin transfers or user setting changes are required.
+  Existing inbox posts retain their reply route. An edited brief needs a fresh delivery.
+  A changed target on an already posted receipt is reported in `route_conflicts` and
+  cannot receive the old answer. Resolve the conflict at the originating lane.
+- The fallback writes one deduplicated, self-contained Mac entry per receipt into local state
   (`~/.pi/agent/state/owner-question-watch.json`, atomic 0600 `.tmp` + `os.replace`). The entry
   preserves the receipt's context, evidence, options and consequences, recommendation and reason,
   `why_human`, deep link when recorded, `origin_host`/`t3_thread_id`/`repo`/`issue_ref`/`pr_number`,
@@ -181,7 +199,7 @@ T3 without any inbound access to the Mac (#4952 zero-peer-link preserved):
   addresses the NAME column — the first table column / JSON `id` — while `pi-cell-N` is a LABEL
   later in the row; matching is ambiguity-refusing). Checks `reply_delivered_at` first (a second
   call returns `already_delivered` with zero sends), sends outbound-only positional argv
-  (`cmux vm exec <vm-id> -- t3 thread send <t3_thread_id> <message>`, never `--message`), and only
+  (`t3 thread send <t3_thread_id> <message>` via `cmux vm exec`, never `--message`), and only
   after `cmux` exits `0` records `ReceiptStore.mark_reply_delivered(rid, target="<origin_host>:<t3_thread_id>")`
   and transitions the receipt to `ANSWERED` unless `--keep-open` is given. A failed/offline send or
   unresolvable host changes nothing, so the reply stays retryable.

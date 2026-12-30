@@ -5725,9 +5725,9 @@ cannot guess:
   CI job that cannot read prose: `0` the seeded `$O` copy can record (no skew), `1` DIVERGENCE — the
   seeded copy is MISSING or cannot record, so the controller would run a different copy, `2` no script
   here can record (or none was found), so origination cannot be proven. It takes no lock and writes no record, but it is
-  not inert: like every invocation it may create `$O/logs`, `$O/state` and the queue files, append
-  the `[startup]` line to `$O/logs/orch-loop.log`, and `chmod +x "$O"/*.sh` — so point it at a box's own
-  `$O`. `78` means the controller could not start at all (a startup guard fired), which is never
+  not inert. Like every invocation it may create `$O/logs`, `$O/state` and the queue files and append
+  the `[startup]` line to `$O/logs/orch-loop.log`, so point it at a box's own `$O`. Startup preserves
+  deployed script modes. `78` means the controller could not start at all (a startup guard fired), which is never
   "healthy" (agent-infra#2308).
 * `state/refresh-last` also carries a TOMBSTONE: every pass writes `result=running` **before** it does
   any work, so a pass killed by SIGKILL, the OOM killer, the cycle timeout, or an uncaught error in a

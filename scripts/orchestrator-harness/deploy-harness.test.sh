@@ -1068,6 +1068,107 @@ printf '{"payloadSha256":"%s"}\n' "$STAMP_LIVE" > "$O19/.agent-infra-stamp.json"
 notify_reset; deploy "$SRC19" "$O19"
 grep -qi "identity record STALE" <<< "$OUT" && bad "a CURRENT stamp was reported as stale (false alarm)" || ok "a current identity record is not flagged"
 
+# Run the shipped startup through acquisition and the EXIT trap, never a dispatch cycle.
+say_case "19a. controller startup preserves deployed modes during verification (#5082)"
+(
+  set -e
+  umask 022
+  D="$T/controller"; R="$D/repo"; S="$R/scripts/orchestrator-harness"; O="$D/runtime"
+  mkdir -p "$O" "$D/bin" "$D/home"
+  make_src "$S"
+  cp -p "$HERE"/{controller-state,repo-slug,repo-authority,gate-policy,worker-terminal,nochk-guard}.sh "$S/"
+  cp -p "$HERE"/{fix-one,stall-fix,dispatch-merge,nonblocking-dispatch,refresh-candidates,harness-provenance}.sh "$S/"
+  cp -p "$HERE"/{check-class,nochk-resolve}.py "$S/"
+  chmod 0644 "$S/worker-terminal.sh"
+  awk '/^while true; do$/ { found=1; exit }
+       { print }
+       NR == 1 { print "cmux() { return 1; }" }
+       END { if (!found) exit 1 }' "$HERE/orch-loop.sh" > "$S/orch-loop.sh"
+  cat >> "$S/orch-loop.sh" <<'HOLDER'
+[ "$(cat "$O/.orch.lock")" = "$$" ] && [ -x "$O_WORK/stall-fix.sh" ] &&
+  [ -x "$O_WORK/nonblocking-dispatch.sh" ] || exit 1
+echo "holder ready"
+HOLDER
+
+  # No ambient Git worktree, controller state, user configuration or notification targets.
+  clean=(env -i HOME="$D/home" PATH="$D/bin:$PATH" LC_ALL=C REPO="$R" OR=fixture/repo)
+  "${clean[@]}" git init -q "$R"
+  "${clean[@]}" git -C "$R" add scripts/orchestrator-harness
+  echo fixture > "$D/message"
+  "${clean[@]}" git -C "$R" -c user.name=fixture -c user.email=test@example.invalid commit -q -F "$D/message"
+  head_sha=$("${clean[@]}" git -C "$R" rev-parse HEAD)
+  # Freeze the expected paths independently of the deployer's filesystem walk.
+  tree="$head_sha:scripts/orchestrator-harness"
+  "${clean[@]}" git -C "$R" ls-tree -rz --name-only "$tree" > "$D/manifest"
+  modes() (
+    cd "$1"
+    for f in *.sh; do
+      mode=$(mode_of_test "$f")
+      [ -n "$mode" ]
+      echo "$f $mode"
+    done
+  )
+  modes "$S" > "$D/expected"
+
+  # cmp is the first comparison after all renames. Run the loser synchronously
+  # before the first mode check, then delegate every comparison to the real cmp.
+  cat > "$D/bin/cmp" <<'CMP'
+#!/usr/bin/env bash
+if [ "$1" = -s ] && [ "$3" = "$O/${2##*/}" ] && mkdir "$HOME/entered" 2>/dev/null; then
+  bash "$O/orch-loop.sh" > "$HOME/loser" 2>&1
+  echo "$?" > "$HOME/rc"
+fi
+exec "$REAL_CMP" "$@"
+CMP
+  chmod +x "$D/bin/cmp"
+  echo "$$" > "$O/.orch.lock"
+  printf '{"commit":"old","payloadSha256":"old"}\n' > "$O/.agent-infra-stamp.json"
+  rc=0
+  "${clean[@]}" O="$O" REAL_CMP="$REAL_CMP" bash "$DEPLOY" --repo "$R" --o "$O" --no-notify > "$D/out" 2>&1 || rc=$?
+  if [ "$rc" != 0 ]; then cat "$D/out"; fi
+  [ "$(cat "$D/home/rc")" = 75 ] && grep -F '[singleton] rc=1' "$D/home/loser" &&
+    [ "$(cat "$O/.orch.lock")" = "$$" ] || { cat "$D/home/loser"; exit 1; }
+  modes "$O" > "$D/loser-modes"
+
+  # Start each path from the same declared modes even on a broken controller.
+  start="$D/start"
+  mkdir "$start"
+  cp -p "$S"/*.sh "$S"/*.py "$start/"
+  echo "$$" > "$start/.orch.lock"
+  "${clean[@]}" O="$start" bash "$start/orch-loop.sh" --check-refresh > "$D/probe"
+  grep -F 'refresh-contract relation=ok' "$D/probe"
+  [ "$(cat "$start/.orch.lock")" = "$$" ]
+  modes "$start" > "$D/probe-modes"
+  rm "$start/.orch.lock"
+  cp -p "$S"/*.sh "$start/"
+  "${clean[@]}" O="$start" bash "$start/orch-loop.sh" > "$D/holder"
+  grep -Fx 'holder ready' "$D/holder"
+  [ ! -e "$start/.orch.lock" ]
+  modes "$start" > "$D/holder-modes"
+
+  for path in loser probe holder; do
+    diff -u "$D/expected" "$D/$path-modes" || rc=1
+  done
+  [ "$rc" = 0 ]
+  [ -x "$O/nonblocking-dispatch.sh" ] && [ -x "$O/stall-fix.sh" ] || exit 1
+  count=0
+  while IFS= read -r -d '' rel; do
+    [ -f "$O/$rel" ] && [ ! -L "$O/$rel" ] || exit 1
+    "${clean[@]}" git -C "$R" cat-file blob "$tree/$rel" | cmp - "$O/$rel"
+    count=$((count + 1))
+  done < "$D/manifest"
+  [ "$count" -gt 0 ]
+  grep -F "VERIFIED — $count/$count " "$D/out"
+  grep -Fx "commit=$head_sha" "$O/.harness-provenance"
+  grep -Fx "files=$count" "$O/.harness-provenance"
+  grep -Fx "$(sha256_of "$S/worker-terminal.sh")  worker-terminal.sh" "$O/.harness-provenance"
+  grep -F "\"commit\": \"$head_sha\"" "$O/.agent-infra-stamp.json"
+  payload=$(cd "$O" && export LC_ALL=C && for f in *.sh; do $SHA_CMD "$f"; done | $SHA_CMD | awk '{print $1}')
+  grep -F "\"payloadSha256\": \"$payload\"" "$O/.agent-infra-stamp.json"
+)
+[ "$?" = 0 ] && ok "19a: loser, probe and holder preserve modes and the verified deployment refreshes both records" \
+              || bad "19a: controller startup or overlapping deployment failed"
+
 # ── 19b. THE LEGACY STAMP IS REFRESHED BY THE WRITER (agent-infra#4865) ─────────────────────────
 # A deploy from a source that ships harness-provenance.sh used to leave .agent-infra-stamp.json stale
 # and merely call it "superseded". Readers still on the stamp (bin/harness doctor, harness-up, bringup
