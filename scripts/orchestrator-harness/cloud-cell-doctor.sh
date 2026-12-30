@@ -584,15 +584,14 @@ lock_claim() {
 reclaim_lock() { # <lock dir> [unlock] — 0 success, 1 busy, 3 cannot verify
   local d="$1" action="${2:-}" rc mine key name own pid ident current path now stamp elapsed writer
   local ticks='^proc:(0|[1-9][0-9]{0,19})$'
-  # Darwin ps left-aligns lstart in 28 columns. Preserve padding in the owner token.
-  local calendar='^[A-Za-z]{3} [A-Za-z]{3} [ 0-9][0-9] [0-9]{2}:[0-9]{2}:[0-9]{2} [0-9]{4} *$'
   # A doctor pass can hold both doctor and reap. Remember the acquired identity
   # for each role: a later /proc read may fall back to ps, or vice versa.
   name=${d##*/}; name=${name#.}; name=${name%.lock}
   case "$name" in ''|*[!a-zA-Z0-9_]*) return 3 ;; esac
   key="_doctor_owner_$name"
   case "$action" in
-    '') mine="$(pid_ident "$$")" && [ -n "$mine" ] || return 3 ;;
+    # Darwin formats lstart with the caller's locale. Pin both role probes only.
+    '') mine="$(LC_ALL=C pid_ident "$$")" && [ -n "$mine" ] || return 3 ;;
     unlock) mine="${!key:-}"; [ -n "$mine" ] || return 0 ;;
     *) return 3 ;;
   esac
@@ -612,7 +611,25 @@ reclaim_lock() { # <lock dir> [unlock] — 0 success, 1 busy, 3 cannot verify
     [ "$rc" != 75 ] || exit 1
     [ "$rc" = 0 ] || exit 3
 
-    [[ $mine =~ $ticks || $mine =~ $calendar ]] || exit 3
+    # Compare calendars without locale order or Darwin's column padding. Only
+    # old records may be day-first. UTC validates the fields, not the owner's TZ.
+    role_calendar() {
+      LC_ALL=C perl -MTime::Local=timegm -e '
+        my ($start, $source) = @ARGV;
+        $start =~ s/\A([A-Za-z]{3}) ([ 0-9][0-9]) ([A-Za-z]{3}) /$1 $3 $2 / if $source eq "owner";
+        $start =~ /\A([A-Za-z]{3}) ([A-Za-z]{3}) ([ 0-9][0-9]) ([0-9]{2}):([0-9]{2}):([0-9]{2}) ([0-9]{4}) *\z/ or exit 1;
+        my ($wd, $mon, $day, $h, $m, $s, $y) = ($1,$2,$3,$4,$5,$6,$7);
+        my %month; @month{qw(Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec)} = 0..11;
+        exists $month{$mon} && $y >= 1970 or exit 1;
+        my $t = eval { timegm($s, $m, $h, $day, $month{$mon}, $y) };
+        defined $t or exit 1;
+        my $calendar = scalar gmtime($t);
+        substr($calendar, 0, 3) eq $wd or exit 1;
+        print $calendar;
+      ' -- "$@"
+    }
+    # Publish and unlock with the original bytes, including any trailing spaces.
+    [[ $mine =~ $ticks ]] || role_calendar "$mine" probe >/dev/null || exit 3
     [ ! -L "$d" ] && [ ! -L "$d/own" ] || exit 3
     own=""
     if [ -e "$d/own" ]; then
@@ -649,7 +666,7 @@ reclaim_lock() { # <lock dir> [unlock] — 0 success, 1 busy, 3 cannot verify
     if [ -n "$own" ]; then
       pid="${own%%|*}"; ident="${own#*|}"
       [ -n "$pid" ] || exit 3
-      [[ $ident =~ $ticks || $ident =~ $calendar ]] || exit 3
+      [[ $ident =~ $ticks ]] || ident="$(role_calendar "$ident" owner)" || exit 3
     elif [ -e "$d/pid" ] || [ -L "$d/pid" ]; then
       # A pid-only legacy record can prove death, never PID reuse.
       [ -f "$d/pid" ] && [ ! -L "$d/pid" ] && pid="$(cat "$d/pid")" && [ -n "$pid" ] || exit 3
@@ -660,20 +677,26 @@ reclaim_lock() { # <lock dir> [unlock] — 0 success, 1 busy, 3 cannot verify
         [ -n "$own" ] || exit 1
         # A temporary function redirection saves a duplicate that the fallback
         # watchdog can inherit. Close only the probe subshell's copy, for both reads.
-        current="$(exec 9>&- && pid_ident "$pid")" || exit 3
-        [ "$ident" != "$current" ] || exit 1
-        if [[ $ident =~ $calendar && $current =~ $calendar ]]; then
+        current="$(exec 9>&- && LC_ALL=C pid_ident "$pid")" || exit 3
+        if [[ $ident =~ $ticks ]]; then
+          [[ $current =~ $ticks ]] || exit 3
+          [ "$ident" != "$current" ] || exit 1
+        else
+          current="$(role_calendar "$current" probe)" || exit 3
+          [ "$ident" != "$current" ] || exit 1
           # TZ alone changes lstart. Confirm reuse independently with the same
           # five-second margin as service_controller_present.
           stamp="$(mtime_epoch "$d/own")" && now="$(date +%s)" || exit 3
           [[ $stamp =~ ^[0-9]{1,12}$ && $now =~ ^[0-9]{1,12}$ ]] || exit 3
           elapsed="$(exec 9>&- && bounded "$READ_CALL_TIMEOUT" "$PS_BIN" -p "$pid" -o etime=)" || exit 3
+          # Darwin prints 60:00 and 24:00:00 at the exact hour/day boundaries.
           perl -e '
-            $ARGV[0] =~ /^\s*(?:(\d+)-)?(?:(\d+):)?(\d+):(\d+)\s*$/ or exit 1;
-            exit (($1*86400 + $2*3600 + $3*60 + $4 + 5 < $ARGV[1]) ? 0 : 1);
-          ' "$elapsed" "$((10#$now - 10#$stamp))" || exit 1
-        else
-          [[ $ident =~ $ticks && $current =~ $ticks ]] || exit 3
+            $ARGV[0] =~ /\A *(?:(?:([0-9]+)-)?([0-9]{2}):)?([0-9]{2}):([0-9]{2}) *\z/ or exit 3;
+            my ($d, $h, $m, $s) = ($1, $2, $3, $4);
+            exit 3 if $s > 59 || ($m > 59 && (defined $h || $m != 60 || $s != 0));
+            exit 3 if $h > 23 && (defined $d || $h != 24 || $m != 0 || $s != 0);
+            exit (($d*86400 + $h*3600 + $m*60 + $s + 5 < $ARGV[1]) ? 0 : 1);
+          ' -- "$elapsed" "$((10#$now - 10#$stamp))" || { [ "$?" = 1 ] && exit 1; exit 3; }
         fi
       else
         # Bash cannot distinguish permission failure from a dead process.
