@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/prd-daniel-ospina-tortoise-17744.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/17736-event-slots-and-graph-hygiene"
+    },
+    {
+      "kind": "sha",
+      "value": "0b6140b2b907c7657373ef8ac044d254ae494c53"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/fix-17744"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 21445,
+  "ended_at": 1798603152,
+  "exit_code": 1,
+  "heartbeat_at": 1798603152,
+  "host": "pi-cell-5",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "pi-cell-5.kprfix-prd-daniel-ospina-tortoise-17744-1798581707-p2569497-65116332",
+  "lease_until": 1798639752,
+  "pid": 2569497,
+  "reason": "transport:dns:EAI_AGAIN",
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1798581707,
+  "state": "FAILED",
+  "tag": "prd-daniel-ospina-tortoise-17744",
+  "worktree": "/home/cmux/tortoise/.worktrees/fix-17744"
+}
