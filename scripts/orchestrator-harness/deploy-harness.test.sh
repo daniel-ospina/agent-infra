@@ -1097,7 +1097,9 @@ HOLDER
   echo fixture > "$D/message"
   "${clean[@]}" git -C "$R" -c user.name=fixture -c user.email=test@example.invalid commit -q -F "$D/message"
   head_sha=$("${clean[@]}" git -C "$R" rev-parse HEAD)
-  count=$(find "$S" -type f | wc -l | tr -d ' ')
+  # Freeze the expected paths independently of the deployer's filesystem walk.
+  tree="$head_sha:scripts/orchestrator-harness"
+  "${clean[@]}" git -C "$R" ls-tree -rz --name-only "$tree" > "$D/manifest"
   modes() (
     cd "$1"
     for f in *.sh; do
@@ -1149,6 +1151,13 @@ CMP
   done
   [ "$rc" = 0 ]
   [ -x "$O/nonblocking-dispatch.sh" ] && [ -x "$O/stall-fix.sh" ] || exit 1
+  count=0
+  while IFS= read -r -d '' rel; do
+    [ -f "$O/$rel" ] && [ ! -L "$O/$rel" ] || exit 1
+    "${clean[@]}" git -C "$R" cat-file blob "$tree/$rel" | cmp - "$O/$rel"
+    count=$((count + 1))
+  done < "$D/manifest"
+  [ "$count" -gt 0 ]
   grep -F "VERIFIED — $count/$count " "$D/out"
   grep -Fx "commit=$head_sha" "$O/.harness-provenance"
   grep -Fx "files=$count" "$O/.harness-provenance"
