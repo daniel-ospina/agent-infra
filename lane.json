@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/prd-daniel-ospina-tortoise-17780.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/17772-hermes-seam-creds-isolation"
+    },
+    {
+      "kind": "sha",
+      "value": "e0b64fc299351df39edbd18d2ad286bb38f49459"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/prd-17780"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 412,
+  "ended_at": 1798647562,
+  "exit_code": 0,
+  "heartbeat_at": 1798647562,
+  "host": "pi-cell-1",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-1.kbg-prd-daniel-ospina-tortoise-17780-1798647150-p2367914-050400e8",
+  "lease_until": 1798684162,
+  "pid": 2367914,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1798647150,
+  "state": "DONE",
+  "tag": "prd-daniel-ospina-tortoise-17780",
+  "worktree": "/home/cmux/tortoise/.worktrees/prd-17780"
+}
