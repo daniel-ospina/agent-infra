@@ -2484,6 +2484,48 @@ def test_5083_sparse_history_recovers_only_ordered_human_answers(sparse_history)
     assert "unrelated chat" not in Path(b.path).read_text()
 
 
+@pytest.fixture
+def corrected_history(sparse_history):
+    import hashlib
+
+    b = sparse_history
+    state = watch.load_state(b.path)
+    state["entries"]["oq-test"].update(corrected=True, mac_thread_id="inbox",
+                                       message_digest=hashlib.sha256(b"new post\n").hexdigest())
+    watch.save_state(b.path, state)
+    b.human(570, "new post", createdBy="agent", creationSource="mcp")
+    b.human(600, "Ref: oq-test valid")
+    return b
+
+
+@pytest.mark.parametrize("automation", [False, True])
+def test_5083_correction_across_native_pages(corrected_history, automation):
+    b = corrected_history
+    if automation:
+        b.human(501, "Ref: oq-test automation", createdBy="agent", creationSource="mcp")
+    for index in (549, 599):
+        assert b.native()["error"] == "inbox recovery pending"
+        assert b.cursor()["timeline"]["itemId"] == b.history[index]["itemId"]
+        assert not b.attempts
+    for _ in range(2):
+        assert b.native()["ok"]
+        assert b.attempts == [("oq-test", "Ref: oq-test valid")]
+
+
+@pytest.mark.parametrize("author, error", [
+    ({}, "inbox history gap"),
+    ({"createdBy": None}, "inbox history page unverified"),
+    ({"creationSource": None}, "inbox history page unverified"),
+])
+def test_5083_unseen_correction_preserves_possible_reply(corrected_history, author, error):
+    b = corrected_history
+    b.human(501, "Ref: oq-test early", **author)
+    before = b.cursor()
+    for _ in range(2):
+        assert b.native()["error"] == error
+        assert b.cursor() == before and not b.attempts
+
+
 @pytest.mark.parametrize("damage", [
     "ambiguous", "different-cut", "foreign-thread", "missing-author", "truncated",
     "duplicate", "out-of-order", "bad-position", "bad-next", "regressed", "timeout",

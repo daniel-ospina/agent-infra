@@ -1945,6 +1945,10 @@ class OwnerQuestionWatcher:
                 return None
             return hashlib.sha256((m["text"].strip() + "\n").encode()).hexdigest()
 
+        def is_reply_author(m):
+            # CLI rows lack provenance. Native user-role rows can also be automation.
+            return m["role"] == "user" and (not reader or m["human"])
+
         if initial:
             state["inbox_cursor"] = {
                 "thread_id": mac_tid,
@@ -2124,7 +2128,7 @@ class OwnerQuestionWatcher:
                 unseen.discard(post_digest(msg))
                 if not unseen:
                     break
-                if msg["role"] == "user" and not _is_watcher_post(msg["text"], known_digests):
+                if is_reply_author(msg) and not _is_watcher_post(msg["text"], known_digests):
                     return gap()
         # A failed clarification must not turn into an answer on retry.
         retry_routes = dict(prior_routes)
@@ -2139,8 +2143,7 @@ class OwnerQuestionWatcher:
             digest = post_digest(msg)
             if digest in known_digests:
                 visible.add(digest)
-            role = str(msg.get("role") or "").lower()
-            if role != "user" or (reader and not msg["human"]):
+            if not is_reply_author(msg):
                 new_processed.append(key)
                 continue
             if not text or _is_watcher_post(text, known_digests) or text.startswith(_AGENT_SEND_PREFIX):
