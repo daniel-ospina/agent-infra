@@ -618,6 +618,14 @@ reclaim_lock() { # <lock dir> [unlock] — 0 success, 1 busy, 3 cannot verify
     fi
     if [ "$action" = unlock ]; then
       [ "$own" = "$$|$mine" ] || exit 0
+      # Keep the checked owner until legacy cleanup succeeds, so an I/O
+      # failure leaves a release the same loop can actually retry.
+      if [ -e "$d/pid" ] || [ -L "$d/pid" ]; then
+        [ -f "$d/pid" ] && [ ! -L "$d/pid" ] && pid="$(cat "$d/pid")" || exit 3
+        num_ok "$pid" && [ "$pid" != 0 ] || exit 3
+        perl -e 'exit 1 if kill 0, $ARGV[0]; exit($!{ESRCH} ? 0 : 1)' "$pid" || exit 3
+        rm -f "$d/pid" || exit 3
+      fi
       rm -f "$d/own" || exit 3
       rmdir "$d" || exit 3
       exit 0
@@ -687,8 +695,6 @@ reclaim_lock() { # <lock dir> [unlock] — 0 success, 1 busy, 3 cannot verify
       exit 3
     fi
     lock_claim "$d" "$mine" || exit 3
-    # A failed publication must leave the legacy evidence intact.
-    if [ -z "$own" ] && [ -n "$pid" ]; then rm -f "$d/pid" || true; fi
   ) || return $?
   if [ "$action" = unlock ]; then unset "$key"; else printf -v "$key" '%s' "$mine"; fi
 }

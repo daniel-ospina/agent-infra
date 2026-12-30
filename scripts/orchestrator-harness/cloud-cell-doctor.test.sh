@@ -2088,6 +2088,16 @@ lock_round broken; broken_rc=$?
   echo 999999 >.reap.lock/pid
   ( mv() { return 1; }; role_lock reap ) && exit 1
   [ "$(cat .reap.lock/pid)" = 999999 ] || exit 1
+  rm() { [ "${2:-}" != "$PWD/.reap.lock/pid" ] && command rm "$@"; }
+  role_lock reap || exit 1
+  role_unlock reap && exit 1
+  [ -s .reap.lock/own ] && [ -s .reap.lock/pid ] || exit 1
+  unset -f rm
+  echo "$$" >.reap.lock/pid
+  role_unlock reap && exit 1
+  [ -s .reap.lock/own ] && [ "$(cat .reap.lock/pid)" = "$$" ] || exit 1
+  echo 999999 >.reap.lock/pid
+  role_unlock reap && [ ! -e .reap.lock ] || exit 1
   role_lock reap && role_unlock reap && [ ! -e .reap.lock ] || exit 1
   ( pid_ident() { return 1; }; role_lock reap ) && exit 1
   [ ! -e .reap.lock ] || exit 1
