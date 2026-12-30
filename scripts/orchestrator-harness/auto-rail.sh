@@ -259,7 +259,7 @@ auto_rail_surface_gate() { # <repo> <pr> <head> <base_br> -> 0 allow, 1 refuse
     log_line "$repo #$pr SURFACE-POLICY-REFUSED: missing $_sp_py (fail-closed)"
     return 1
   fi
-  _act_out="$(python3 "$_sp_py" is-active --repo "$repo" 2>/dev/null)" || _act_rc=$?
+  _act_out="$(python3 "$_sp_py" is-active --repo "$repo" </dev/null 2>/dev/null)" || _act_rc=$?
   if [ "$_act_rc" -eq 10 ] && [ "$_act_out" = "INACTIVE" ]; then
     return 0
   fi
@@ -271,22 +271,22 @@ auto_rail_surface_gate() { # <repo> <pr> <head> <base_br> -> 0 allow, 1 refuse
     log_line "$repo #$pr SURFACE-POLICY-REFUSED: missing head_sha or base_br (fail-closed)"
     return 1
   fi
-  _sv="$(python3 "$_sp_py" evaluate --repo "$repo" --pr "$pr" --head-sha "$head_sha" --expected-base-ref "$base_br")" || _sp_rc=$?
+  _sv="$(python3 "$_sp_py" evaluate --repo "$repo" --pr "$pr" --head-sha "$head_sha" --expected-base-ref "$base_br" </dev/null)" || _sp_rc=$?
   if [ "$_sp_rc" -eq 0 ] && [ "$_sv" = "PASS" ]; then
     return 0
   fi
   _da_rc=0
-  python3 "$_sp_py" ensure-auto-disabled --repo "$repo" --pr "$pr" >/dev/null 2>&1 || _da_rc=$?
+  python3 "$_sp_py" ensure-auto-disabled --repo "$repo" --pr "$pr" </dev/null >/dev/null 2>&1 || _da_rc=$?
   if [ "$_da_rc" -ne 0 ]; then
     log_line "$repo #$pr SURFACE-POLICY-WARN: ensure-auto-disabled failed (rc=$_da_rc)"
   fi
   if [ "$_sp_rc" -eq 0 ]; then
     case "$_sv" in
       PARK_HUMAN_*)
-        _pdir="$(python3 "$_sp_py" resolve-park-state-dir 2>/dev/null)" || _pdir=""
+        _pdir="$(python3 "$_sp_py" resolve-park-state-dir </dev/null 2>/dev/null)" || _pdir=""
         if [ -n "$_pdir" ]; then
           if ! python3 "$_sp_py" park-write --state-dir "$_pdir" --pr "$pr" --head "$head_sha" \
-               --reason "surface-policy: $_sv (human decision required)" --origin human --preserve-human >/dev/null 2>&1; then
+               --reason "surface-policy: $_sv (human decision required)" --origin human --preserve-human </dev/null >/dev/null 2>&1; then
             log_line "$repo #$pr SURFACE-POLICY-WARN: park-write failed in $_pdir for $_sv"
           fi
         fi ;;
@@ -2673,7 +2673,8 @@ PY
           # that number is the one a live group could still be inside.
           find "$RAIL_DIR" -maxdepth 1 -name 'batch-group-*.tsv' -mmin +360 -delete 2>/dev/null || true
           : > "$_batch_group"
-          while IFS=$'\t' read -r _kind pr _att; do
+          # Read candidates from fd 3 (never fd 0) so no subprocess in the loop can drain $_cand (#5095).
+          while IFS=$'\t' read -r -u 3 _kind pr _att; do
             [ "${_kind:-}" = green ] || continue
             [ "$_batch_n" -lt "$MAX" ] || break
             # ⛔ THE GROUP TAKES ONLY ROWS THE DRIVER CAN DISPATCH (#4176 review cycle 1).
@@ -2721,7 +2722,7 @@ PY
             printf '%s\t%s\t%s\n' "$pr" "$_bhead" \
               "$RAIL_DIR/auto-$(printf '%s' "$repo" | tr '/' '-')-$pr.out" >> "$_batch_group"
             _batch_n=$(( _batch_n + 1 ))
-          done < "$_cand"
+          done 3< "$_cand"
           rm -f "$_heads_file"
           if [ "$_batch_n" -gt 0 ]; then
             _glog="$RAIL_DIR/batch-$(printf '%s' "$repo" | tr '/' '-')-$(date +%s).log"
@@ -2748,7 +2749,8 @@ PY
     elif [ "$BATCH_LAND" = 1 ]; then
       log_line "$repo BATCH-UNAVAILABLE — no usable batch-land.py on any candidate path (it must exist, be non-empty AND compile) with a tree carrying scripts/lib/diff-normalize.py above it; this pass falls back to ONE RAIL PER PR — the pre-#4176 path, identical checks, but without the one-read decision, the ordering and the record carry-forward this change adds"
     fi
-    while IFS=$'\t' read -r _kind pr _att; do
+    # Read candidates from fd 3 (never fd 0) so no subprocess in the loop can drain $_cand (#5095).
+    while IFS=$'\t' read -r -u 3 _kind pr _att; do
       [ -z "${pr:-}" ] && continue
       # ⛔ THE DEFERRAL IS SCOPED TO THE POPULATION THE GROUP ACTUALLY OWNS (#4176 review cycle 3, P1,
       # two reviewers). The group builder admits only `_att = at-head` rows, so `_kind = green`
@@ -2818,7 +2820,7 @@ PY
       # with an EMPTY head, which no later pass's real head can ever match — so the same PR was railed
       # again every interval, each launch taking a MAX slot from the candidates this actuator exists to
       # serve. Skip the candidate instead, and say so.
-      _hrow=$(gh pr view "$pr" --repo "$repo" --json headRefOid,baseRefName --jq '"\(.headRefOid)\t\(.baseRefName)"' 2>/dev/null) \
+      _hrow=$(gh pr view "$pr" --repo "$repo" --json headRefOid,baseRefName --jq '"\(.headRefOid)\t\(.baseRefName)"' </dev/null 2>/dev/null) \
         || { log_line "$repo #$pr HEAD-READ-FAILED: gh rc=$? — skipping this candidate (a cooldown keyed to an empty head would re-rail it every pass)"; continue; }
       head="${_hrow%%$'\t'*}"
       base_br="${_hrow#*$'\t'}"
@@ -3043,7 +3045,7 @@ PY
       # BACK when the launch is proven not to have started (round 5: `nohup … &` returns 0 whether or not
       # anything ran). See `launch_rail` for what the verification does and does not prove.
       launch_rail "$repo" "$pr" "$head" "$_out" || continue
-    done < "$_cand"
+    done 3< "$_cand"
     rm -f "$_cand"
     # ⛔ THE GROUP FILE IS NOT DELETED HERE. It was handed to a DETACHED driver ~3 s ago and that driver
     # may not have opened it yet; deleting it re-creates exactly the race the unique name removes (rc 2,

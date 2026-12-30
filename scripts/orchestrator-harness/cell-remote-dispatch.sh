@@ -679,7 +679,7 @@ if [ "\$_rc" -eq 0 ]; then
   exit 0
 fi
 case "\$_out" in
-  *'no server running'*|*'no current client'*|*'find session'*)
+  *'no server running'*|*'no current client'*|*'find session'*|*'error connecting to '*'tmux'*'No such file or directory'*)
     echo 'CRD_TMUX_OK=1'
     echo 'CRD_TMUX_END=1'
     exit 0 ;;
@@ -734,7 +734,7 @@ if [ "\$_crc" -eq 0 ]; then
   exit 1
 fi
 case "\$_chk" in
-  *'find session'*|*'no server running'*|*'no current client'*|*'session not found'*)
+  *'find session'*|*'no server running'*|*'no current client'*|*'session not found'*|*'error connecting to '*'tmux'*'No such file or directory'*)
     echo 'CRD_CLOSED=1'
     exit 0 ;;
   *)
