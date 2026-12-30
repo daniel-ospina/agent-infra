@@ -3,11 +3,10 @@
 
 Cloud cells never receive inbound access to the Mac (#4952 zero-peer-link policy).
 The shared canonical owner-question receipt store (Git CAS, configured via
-`ORCH_QUESTION_RECEIPT_REMOTE`) is the ONLY channel between a cell's OPEN human
-gate and the Mac:
+`ORCH_QUESTION_RECEIPT_REMOTE`) determines which human gates are OPEN:
 
   * `poll` reads OPEN submitted human-gate receipts whose `origin_host` is not
-    this host, surfaces ONE deduplicated self-contained Mac question entry per
+    this host, checks for a visible origin delivery, and otherwise posts a Mac entry per
     `receipt_id` (persisted in a local state file, atomic write), keeps the Mac
     entry pinned while any question on the same `(origin_host, t3_thread_id)`
     remains OPEN, and clears/unpins it only after the last OPEN gate on that
@@ -20,8 +19,8 @@ gate and the Mac:
     `ReceiptStore.mark_reply_delivered()` ONLY after `cmux` exits 0. A failed or
     offline send leaves the receipt retryable with no false delivery marker.
 
-Nothing here opens a listener, links T3 environments, or contacts a cell except
-through outbound `cmux vm list` / `cmux vm exec`.
+The watcher reads existing outbound T3 links and uses outbound cmux probes.
+It never creates a link or opens a listener.
 
 STATED HOST BOUNDARIES
 ----------------------
@@ -784,6 +783,14 @@ class MacT3Notifier:
 
 # ── message rendering ────────────────────────────────────────────────────────────────────────
 
+def _submitted_body(receipt: dict, qt: Any) -> str:
+    # Older cached criteria reminders omitted options. Prefer the submitted source.
+    brief = receipt.get("brief")
+    if isinstance(brief, dict) and brief and hasattr(qt, "reminder_text"):
+        return qt.reminder_text(brief, receipt_id=str(receipt.get("receipt_id") or "")).strip()
+    return str(receipt.get("brief_text") or receipt.get("reminder_text") or "").strip()
+
+
 def build_mac_question_message(receipt: Dict[str, Any], *, current_host: str,
                                qt: Any = None) -> str:
     rid = str(receipt.get("receipt_id") or "")
@@ -793,11 +800,7 @@ def build_mac_question_message(receipt: Dict[str, Any], *, current_host: str,
     issue_ref = str(receipt.get("issue_ref") or "")
     pr_number = receipt.get("pr_number")
     brief = receipt.get("brief") if isinstance(receipt.get("brief"), dict) else {}
-    # Older cached criteria reminders omitted options. Prefer the submitted source.
-    if brief and qt is not None and hasattr(qt, "reminder_text"):
-        body = qt.reminder_text(brief, receipt_id=rid).strip()
-    else:
-        body = str(receipt.get("brief_text") or receipt.get("reminder_text") or "").strip()
+    body = _submitted_body(receipt, qt)
     title = ""
     if isinstance(brief, dict):
         title = str(brief.get("title") or "").strip()
@@ -850,6 +853,61 @@ def _submitted_open(rec: Dict[str, Any], qt: Any) -> bool:
         return False
     return bool((isinstance(rec.get("brief"), dict) and rec["brief"])
                 or (isinstance(rec.get("brief_text"), str) and rec["brief_text"].strip()))
+
+
+def _visible_origin_messages(show: Any, tid: str, links: list) -> set:
+    """Bind the VM's thread to an accessible Mac link by ID, never by display name."""
+    if not isinstance(show, dict) or show.get("error") or show.get("threadId", tid) != tid:
+        return set()
+    thread = show.get("thread")
+    if (not isinstance(thread, dict) or thread.get("threadId") != tid
+            or thread.get("pinned") is not True or thread.get("snoozed") is not False
+            or thread.get("archived") is not False or thread.get("settled") is not False
+            or thread.get("readOnly") or thread.get("parentThreadId") is not None
+            or thread.get("relationshipToParent") is not None):
+        return set()
+    # T3 0.1.16 returns a Markdown link for a titled thread and an autolink otherwise.
+    link = thread.get("link")
+    if not isinstance(link, str):
+        return set()
+    if link.startswith("[") and link.endswith(")"):
+        link = link.rpartition("](")[2][:-1]
+    elif link.startswith("<") and link.endswith(">"):
+        link = link[1:-1]
+    match = re.fullmatch(r"t3-thread://v2/([\w.-]+)/" + re.escape(tid), link)
+    if not match:
+        return set()
+    peers = [p for p in links if isinstance(p, dict) and p.get("environmentId") == match[1]]
+    if len(peers) != 1:
+        return set()
+    peer = peers[0]
+    expiry = _parse_iso_utc(peer.get("expiresAt"))
+    if (peer.get("status") != "reachable" or peer.get("lastError")
+            or peer.get("access") not in ("approval-required", "auto-accept-edits", "auto", "full-access")
+            or not expiry or expiry <= datetime.datetime.now(datetime.timezone.utc)):
+        return set()
+    messages = show.get("messages")
+    if not isinstance(messages, list):
+        return set()
+    return {re.sub(r"^\[\d\d:\d\d [AP]M\]\s+", "", m["text"].strip())
+            for m in messages if isinstance(m, dict) and m.get("role") == "assistant"
+            and isinstance(m.get("text"), str)}
+
+
+def _changed_post(entry: dict, rec: dict, qt: Any) -> bool:
+    """Ignore header metadata changes, but never answer a different submitted question."""
+    if rec.get("reply_delivered_at"):
+        return False
+    message = entry.get("message") or ""
+    if not message.startswith("**Decision needed** —"):
+        return False
+    expected = _submitted_body(rec, qt)
+    if "body_digest" in entry:
+        return entry["body_digest"] != hashlib.sha256(expected.encode("utf-8")).hexdigest()
+    # A legacy title can contain blank lines. Anchor on the reference line.
+    header = re.search(r"\nRef: " + re.escape(rec["receipt_id"]) + r"\n(?:Link: [^\n]*\n)?\n", message)
+    posted = message.rpartition("\n\nReply directly in this thread")[0]
+    return not header or posted[header.end():] != expected
 
 
 def _premature_post(entry: Dict[str, Any], rec: Dict[str, Any], qt: Any) -> bool:
@@ -909,9 +967,18 @@ def _is_watcher_post(text: str, known_digests: set) -> bool:
 
 def _match_reply_target(text: str, active_entries: List[Dict[str, Any]],
                         all_entries: Dict[str, Any], *,
-                        visible: Optional[set] = None) -> Tuple[Optional[Dict[str, Any]], str, List[Dict[str, Any]]]:
+                        visible: Optional[set] = None,
+                        retry: Optional[dict] = None) -> Tuple[Optional[Dict[str, Any]], str, List[Dict[str, Any]]]:
     """Match an ordinary user reply to an active foreign entry; never guess when ambiguous."""
     active_by_rid = {str(e.get("receipt_id") or ""): e for e in active_entries if e.get("receipt_id")}
+    # A single retry is already bound to a receipt and posted revision.
+    # Never rematch it against unrelated withdrawals, corrections or new posts.
+    if retry and len(retry) == 1:
+        rid, digest = next(iter(retry.items()))
+        entry = active_by_rid.get(rid)
+        if entry and entry.get("message_digest") == digest:
+            return entry, "bound-retry", []
+        return None, "reply-target-changed", []
     mentioned_rids = _RECEIPT_ID_RE.findall(text or "")
     if mentioned_rids:
         matched_active = [active_by_rid[r] for r in dict.fromkeys(mentioned_rids) if r in active_by_rid]
@@ -923,6 +990,12 @@ def _match_reply_target(text: str, active_entries: List[Dict[str, Any]],
         if any(r in all_entries for r in mentioned_rids):
             return None, "ignored-non-active-ref", []
         return None, "unknown-ref", []
+
+    # A new fallback cannot have been a choice for an older queued answer.
+    # It joins implicit matching at its post in the chronological transcript.
+    if visible is not None:
+        active_entries = [e for e in active_entries
+                          if not e.get("posted_during_retry") or e.get("message_digest") in visible]
 
     pr_nums = set(_PR_REF_RE.findall(text or ""))
     issue_nums = set(_ISSUE_NUM_RE.findall(text or ""))
@@ -1094,6 +1167,56 @@ class OwnerQuestionWatcher:
         }
         return foreign, None, skipped_local, skipped_unscoped, local_open_tids
 
+    def _visible_origins(self, candidates: dict) -> set:
+        """Only new deliveries can choose the origin. An existing inbox post can have queued replies."""
+        t3 = getattr(self.notifier, "t3_bin", None)
+        if not candidates or not t3 or not self.cmux_bin:
+            return set()
+
+        # The scheduled watcher holds its lock through inbox intake. Share one
+        # timeout across link discovery, VM resolution (including retries) and reads.
+        deadline = time.monotonic() + _T3_TIMEOUT_S
+
+        def run(argv, *, timeout=_T3_TIMEOUT_S):
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return 124, "", ""
+            try:
+                return self.runner(argv, timeout=min(timeout, remaining))
+            except (OSError, UnicodeError, subprocess.TimeoutExpired):
+                return 1, "", ""
+
+        def read(argv):
+            try:
+                rc, out, _ = run(argv)
+                return json.loads(out) if rc == 0 else None
+            except (ValueError, RecursionError):
+                return None
+
+        links = read([t3, "environment", "list", "--json"])
+        if not isinstance(links, list) or not links:
+            return set()
+        vms = {}
+        messages = {}
+        visible = set()
+        for rid, rec in candidates.items():
+            host, tid = rec["origin_host"], _origin_thread_id(rec)
+            if host not in vms:
+                result = resolve_vm_id(self.cmux_bin, host, runner=run, env=self.env)
+                vms[host] = result.get("vm_id") if result.get("ok") else None
+            if not vms[host]:
+                continue
+            if (host, tid) not in messages:
+                show = read([self.cmux_bin, "vm", "exec", vms[host], "--",
+                             "t3", "thread", "show", tid, "--messages", str(INBOX_STEADY_LIMIT), "--json"])
+                messages[host, tid] = _visible_origin_messages(show, tid, links)
+            # Re-render from the submitted fields. A cached reminder or pin
+            # can survive an edit, and an issue may carry multiple receipts.
+            expected = self.qt.reminder_text(rec["brief"], receipt_id=rid).strip()
+            if expected in messages[host, tid]:
+                visible.add(rid)
+        return visible
+
     def _maybe_unpin_origin(self, entry: Dict[str, Any], group: Dict[str, Any]) -> Dict[str, Any]:
         """Last-open origin unpin attempt (outbound-only). Never claims success it cannot prove."""
         origin_host = str(entry.get("origin_host") or "").strip()
@@ -1169,14 +1292,65 @@ class OwnerQuestionWatcher:
         now = _now_iso()
 
         # A routing hold can keep a prior pin in place but never initiate a pin.
-        active_foreign = {rid: rec for rid, rec in holds.items() if _submitted_open(rec, self.qt)}
+        submitted = {rid: rec for rid, rec in holds.items() if _submitted_open(rec, self.qt)}
+        candidates = {}
+        moved = set()
+        deferred = set()
+        for rid, rec in submitted.items():
+            prior = entries.get(rid) or {}
+            if (prior.get("status") in ("active", "awaiting_submission", "held_closed")
+                    and prior.get("group_key") not in (None, group_key_for(rec))):
+                moved.add(rid)
+                continue
+            if prior.get("status") == "active" and (
+                    _changed_post(prior, rec, self.qt) or _premature_post(prior, rec, self.qt)):
+                prior["status"] = "awaiting_submission"
+            if prior.get("status") == "active":
+                continue
+            # A nested reply may clean up a prior post, never initiate or retry one.
+            if invoked_by == "reply":
+                deferred.add(rid)
+                continue
+            tid = _origin_thread_id(rec)
+            if (not _THREAD_ID_RE.fullmatch(tid)
+                    or rec.get("receipt_id") != rid or rec.get("reply_delivered_at")
+                    or rec.get("origin_thread_id", tid) != tid
+                    or not isinstance(rec.get("brief"), dict)
+                    or self.qt.lint_brief(rec["brief"], route=str(rec.get("route") or ""),
+                                          required_workflow=str(rec.get("required_workflow") or ""))):
+                continue
+            candidates[rid] = rec
+        origin_visible = set()
+        if candidates and self.cmux_bin and getattr(self.notifier, "t3_bin", None):
+            origin_visible = self._visible_origins(candidates)
+            for rid, rec in candidates.items():
+                latest = self.store.lookup(rid)
+                if (latest.get("authoritative") is not True or latest.get("found") is not True
+                        or latest.get("lookup_status") != "found" or latest.get("receipt") != rec):
+                    return self._abstain("receipt-changed-during-probe", {"receipt_id": rid})
+        # An origin delivery is a last-open hold, never an inbox post, reply
+        # target or watcher-owned pin. Re-probe it even after a restart.
+        active_foreign = {rid: rec for rid, rec in submitted.items() if rid not in origin_visible
+                          and rid not in deferred and rid not in moved}
         routing_groups: Dict[str, List[str]] = {}
         for rid in holds.keys() - active_foreign.keys():
             routing_groups.setdefault(group_key_for(holds[rid]), []).append(rid)
             prior = entries.get(rid)
-            if (isinstance(prior, dict) and prior.get("managed_by") == MANAGED_BY
-                    and prior.get("scope") == "foreign" and prior.get("status") == "active"):
+            if rid in moved:
+                # Keep ownership on the original group until canonical closure.
+                routing_groups.setdefault(prior["group_key"], []).append(rid)
+                continue
+            if not (isinstance(prior, dict) and prior.get("managed_by") == MANAGED_BY
+                    and prior.get("scope") == "foreign"):
+                continue
+            if prior.get("status") == "active":
                 prior["status"] = "awaiting_submission"
+            if rid in origin_visible and prior.get("status") == "awaiting_submission":
+                # Retire the obsolete inbox revision under the existing backlog
+                # guard. An open origin must not block unrelated replies forever.
+                prior["status"] = "held_closed"
+                if state.get("inbox_cursor"):
+                    prior["pending_inbox_clear"] = True
         active_groups: Dict[str, List[str]] = {}
         for rid, rec in active_foreign.items():
             active_groups.setdefault(group_key_for(rec), []).append(rid)
@@ -1252,10 +1426,15 @@ class OwnerQuestionWatcher:
             existing = entries.get(rid)
             if (isinstance(existing, dict) and existing.get("managed_by") == MANAGED_BY
                     and existing.get("status") == "active"):
-                if not _premature_post(existing, rec, self.qt):
-                    existing["last_checked_at"] = now
-                    deduped.append(rid)
-                    continue
+                if isinstance(cursor, dict) and not cursor.get("retry_routes"):
+                    existing.pop("posted_during_retry", None)
+                existing["last_checked_at"] = now
+                deduped.append(rid)
+                continue
+            # Once the old inbox backlog has drained, a revision delivered
+            # only at origin is a new inbox choice if its visibility is lost.
+            if (isinstance(existing, dict) and existing.get("status") == "held_closed"
+                    and existing.get("pending_inbox_clear")):
                 existing["status"] = "awaiting_submission"
             gid = group_key_for(rec)
             group = groups.get(gid) if isinstance(groups.get(gid), dict) else {}
@@ -1275,7 +1454,7 @@ class OwnerQuestionWatcher:
             if not nres.get("ok") and not native_terminal:
                 # Transport failure (or an unusable native payload): keep retryable, never claim
                 # surfaced and never dedupe it as active.
-                if isinstance(existing, dict) and existing.get("status") == "awaiting_submission":
+                if isinstance(existing, dict) and existing.get("status") in ("awaiting_submission", "held_closed"):
                     existing.update(surface_error=nres.get("error") or "surface failed", last_checked_at=now)
                     continue
                 entries[rid] = {
@@ -1306,6 +1485,7 @@ class OwnerQuestionWatcher:
                 "group_key": gid,
                 "message": message,
                 "message_digest": digest,
+                "body_digest": hashlib.sha256(_submitted_body(rec, self.qt).encode("utf-8")).hexdigest(),
                 "surface_count": 1,
                 "first_surfaced_at": now,
                 "last_checked_at": now,
@@ -1315,6 +1495,10 @@ class OwnerQuestionWatcher:
                 "mac_entry_id": str(nres.get("entry_id") or rid),
                 "native_action_required": nres.get("native_action_required"),
             }
+            # A transport failure consumes the first-send reservation but
+            # does not make the eventual post precede an outstanding reply.
+            if not entry["corrected"] and isinstance(cursor, dict) and cursor.get("retry_routes"):
+                entry["posted_during_retry"] = True
             if entry["native_action_required"]:
                 native_actions.append({"receipt_id": rid, "kind": "surface",
                                        "native_action_required": entry["native_action_required"]})
@@ -1413,11 +1597,13 @@ class OwnerQuestionWatcher:
                 entry["inbox_answered"] = (invoked_by == "reply" and receipt_id == rid
                                            and cleared_state == "ANSWERED")
                 entry.pop("inbox_clear_remaining", None)
-            if not remaining and gid in routing_groups:
-                # Retry cleanup after the last hold clears, without treating it as an answer.
+            # Only a posted peer can take over cleanup. A failed fallback can
+            # close without ever acquiring an active inbox entry of its own.
+            if (remaining or gid in routing_groups) and not any(
+                    entries.get(peer, {}).get("status") == "active" for peer in remaining):
                 entry["status"] = "held_closed"
                 kept_pinned.append({"receipt_id": rid, "group": gid,
-                                    "remaining_open": sorted(routing_groups[gid])})
+                                    "remaining_open": sorted(remaining + routing_groups.get(gid, []))})
                 continue
             entry["status"] = "cleared"
             entry["cleared_at"] = now
@@ -1581,7 +1767,9 @@ class OwnerQuestionWatcher:
         state["last_poll"] = {
             "at": now, "status": "ok", "invoked_by": invoked_by,
             "last_ok_at": now,
-            "active_foreign_open": sorted(active_foreign),
+            "active_foreign_open": sorted(submitted),
+            "origin_visible": sorted(origin_visible),
+            "route_conflicts": sorted(moved),
             "skipped_local": sorted(skipped_local),
             "skipped_unscoped": sorted(skipped_unscoped),
         }
@@ -1596,7 +1784,9 @@ class OwnerQuestionWatcher:
             "surfaced": surfaced, "deduped": deduped, "cleared": cleared,
             "unpins": unpins, "kept_pinned": kept_pinned,
             "native_action_required": native_actions,
-            "active_foreign_open": sorted(active_foreign),
+            "active_foreign_open": sorted(submitted),
+            "origin_visible": sorted(origin_visible),
+            "route_conflicts": sorted(moved),
             "skipped_local": sorted(skipped_local),
             "skipped_unscoped": sorted(skipped_unscoped),
             "state_file": self.state_file,
@@ -1974,7 +2164,7 @@ class OwnerQuestionWatcher:
                 and e.get("status") == "active"
             ]
             target, match_kind, candidates = _match_reply_target(
-                text, active_entries, cur_entries, visible=visible)
+                text, active_entries, cur_entries, visible=visible, retry=prior_routes.get(anchors[i]))
             route = {e["receipt_id"]: e.get("message_digest")
                      for e in ([target] if target else candidates)}
             if anchors[i] in prior_routes and prior_routes[anchors[i]] != route:
@@ -2104,6 +2294,7 @@ class OwnerQuestionWatcher:
                 "reason": payload.get("reason"),
                 "surfaced": poll_out.get("surfaced") or [],
                 "deduped": len(poll_out.get("deduped") or []),
+                "origin_visible": len(poll_out.get("origin_visible") or []),
                 "cleared": poll_out.get("cleared") or [],
                 "routed": inbox_out.get("routed") or [],
                 "retryable": inbox_out.get("retryable") or [],
@@ -2172,7 +2363,8 @@ class OwnerQuestionWatcher:
             return {"ok": False, "abstained": True, "reason": "state-unreadable",
                     "error": str(exc), "sent": False, "delivered": False}, EXIT_UNMEASURED
         if (not _submitted_open(rec, self.qt) or entry.get("status") == "awaiting_submission"
-                or _premature_post(entry, rec, self.qt)):
+                or _premature_post(entry, rec, self.qt) or _changed_post(entry, rec, self.qt)
+                or (entry.get("group_key") and entry["group_key"] != group_key_for(rec))):
             return {"ok": False, "receipt_id": rid, "status": "not-submitted",
                     "sent": False, "delivered": False}, EXIT_FAILED
 
