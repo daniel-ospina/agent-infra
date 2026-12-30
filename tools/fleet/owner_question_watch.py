@@ -12,8 +12,8 @@ The shared canonical owner-question receipt store (Git CAS, configured via
     remains OPEN, and clears/unpins it only after the last OPEN gate on that
     origin thread closes (fail-closed on unmeasured peer listings).
   * `reply` resolves `origin_host` -> cmux VM id via `cmux vm list` and sends
-    the reply OUTBOUND-ONLY:
-        cmux vm exec <vm-id> -- t3 thread send <t3_thread_id> <message>
+    the reply via outbound cmux, resolving t3 on the cell before running
+        t3 thread send <t3_thread_id> <message>
     (positional args, never a `--message` flag). Delivery is idempotent: a
     canonical `reply_delivered_at` marker is checked first, and recorded via
     `ReceiptStore.mark_reply_delivered()` ONLY after `cmux` exits 0. A failed or
@@ -425,6 +425,22 @@ def save_state(path: str, state: Dict[str, Any]) -> None:
 
 
 # ── cmux transport helpers ───────────────────────────────────────────────────────────────────
+
+def _remote_t3_argv(cmux_bin: str, vm_id: str, *args: str) -> List[str]:
+    """Resolve t3 in the noninteractive cell shell before a single execution."""
+    # sh -c consumes "t3" as $0. Keep thread IDs and message text in "$@".
+    # Never retry with another binary after a possibly successful send.
+    script = """\
+bin=$(command -v t3) || bin=
+if ! [ -f "$bin" ] || ! [ -x "$bin" ]; then
+    [ -n "$HOME" ] || exit 127
+    bin="$HOME/.local/bin/t3"
+    [ -f "$bin" ] && [ -x "$bin" ] || exit 127
+fi
+exec "$bin" "$@"
+"""
+    return [cmux_bin, "vm", "exec", vm_id, "--", "sh", "-c", script, "t3", *args]
+
 
 def default_runner(argv: List[str], *, timeout: float = _CMUX_TIMEOUT_S,
                    input_text: Optional[str] = None) -> Tuple[int, str, str]:
@@ -1207,8 +1223,8 @@ class OwnerQuestionWatcher:
             if not vms[host]:
                 continue
             if (host, tid) not in messages:
-                show = read([self.cmux_bin, "vm", "exec", vms[host], "--",
-                             "t3", "thread", "show", tid, "--messages", str(INBOX_STEADY_LIMIT), "--json"])
+                show = read(_remote_t3_argv(self.cmux_bin, vms[host], "thread", "show", tid,
+                                            "--messages", str(INBOX_STEADY_LIMIT), "--json"))
                 messages[host, tid] = _visible_origin_messages(show, tid, links)
             # Re-render from the submitted fields. A cached reminder or pin
             # can survive an edit, and an issue may carry multiple receipts.
@@ -2393,8 +2409,7 @@ class OwnerQuestionWatcher:
                     "error": resolved.get("error")}, EXIT_UNMEASURED
         vm_id = resolved["vm_id"]
 
-        send_argv = [self.cmux_bin, "vm", "exec", vm_id, "--",
-                     "t3", "thread", "send", t3_tid, msg]
+        send_argv = _remote_t3_argv(self.cmux_bin, vm_id, "thread", "send", t3_tid, msg)
         rc, out, err = self.runner(send_argv, timeout=_CMUX_TIMEOUT_S)
         if rc != 0:
             return {

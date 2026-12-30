@@ -171,7 +171,9 @@ T3 without any inbound access to the Mac (#4952 zero-peer-link preserved):
 - **Fallback.** A missing, inaccessible or ambiguous link, CLI failure, missing delivery in
   the latest eight messages or later loss of visibility uses the existing Mac inbox. The
   origin CLI probes share 15 seconds per tick. Reply cleanup does not repeat the probes.
-  Roll out through the normal Mac watcher update with T3 and cmux on the job's PATH.
+  Both origin reads and replies use a noninteractive shell on the cell. It checks for
+  an executable `t3` on the cell's PATH, then `$HOME/.local/bin/t3`. It runs the selected
+  binary once, without loading profiles or trying another binary on failure.
   No new links, credentials, pin transfers or user setting changes are required.
   Existing inbox posts retain their reply route. An edited brief needs a fresh delivery.
   A changed target on an already posted receipt is reported in `route_conflicts` and
@@ -197,7 +199,7 @@ T3 without any inbound access to the Mac (#4952 zero-peer-link preserved):
   addresses the NAME column — the first table column / JSON `id` — while `pi-cell-N` is a LABEL
   later in the row; matching is ambiguity-refusing). Checks `reply_delivered_at` first (a second
   call returns `already_delivered` with zero sends), sends outbound-only positional argv
-  (`cmux vm exec <vm-id> -- t3 thread send <t3_thread_id> <message>`, never `--message`), and only
+  (`t3 thread send <t3_thread_id> <message>` via `cmux vm exec`, never `--message`), and only
   after `cmux` exits `0` records `ReceiptStore.mark_reply_delivered(rid, target="<origin_host>:<t3_thread_id>")`
   and transitions the receipt to `ANSWERED` unless `--keep-open` is given. A failed/offline send or
   unresolvable host changes nothing, so the reply stays retryable.

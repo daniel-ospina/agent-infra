@@ -9,7 +9,7 @@ no private repository names/URLs/VM ids, #4952 zero-peer-link preserved):
   2. Repeated outbound-only Mac `poll` ticks yield ONE deduplicated self-contained
      Mac question entry (call count = 1, not N).
   3. Outbound `reply` routes via
-     `cmux vm exec <vm-id> -- t3 thread send mcp:synthetic-lane-1 <msg>`, records
+     `cmux vm exec` to the cell's `t3 thread send mcp:synthetic-lane-1 <msg>`, records
      `reply_delivered_at` / `reply_delivery_target`; a second call is idempotent
      (`already_delivered`, zero duplicate `t3 thread send`).
   4. Two OPEN questions on the same `(origin_host, t3_thread_id)`: answering the
@@ -329,11 +329,7 @@ def test_reply_outbound_positional_idempotent_and_fail_closed(tmp_path, monkeypa
     assert out["transitioned_to"] == "ANSWERED"
     assert watch.health_check(str(state_file))[1] == watch.EXIT_FAILED
 
-    cmux_lines = cmux_log.read_text().splitlines()
-    assert any(
-        line == "vm exec vm-cell-3 -- t3 thread send mcp:synthetic-lane-1 Option 1: canary first"
-        for line in cmux_lines
-    ), cmux_lines
+    assert "vm exec vm-cell-3 -- sh -c " in cmux_log.read_text()
     t3_calls = [json.loads(l) for l in t3_log.read_text().splitlines() if l.strip()]
     sends = [c for c in t3_calls if c["argv"][:2] == ["thread", "send"]]
     assert sends == [{"argv": ["thread", "send", "mcp:synthetic-lane-1", "Option 1: canary first"]}]
@@ -523,7 +519,7 @@ def test_cli_poll_and_reply_with_synthetic_t3_cmux_stubs(tmp_path):
     r_out = json.loads(r1.stdout)
     assert r_out["delivered"] is True and r_out["status"] == "delivered"
     cmux_text = cmux_log.read_text()
-    assert "vm exec vm-cell-3 -- t3 thread send mcp:synthetic-lane-1 Option 1: canary first" in cmux_text
+    assert "vm exec vm-cell-3 -- sh -c " in cmux_text
     t3_after = [json.loads(l) for l in t3_log.read_text().splitlines() if l.strip()]
     assert len(t3_after) == 2
     assert t3_after[-1]["argv"] == ["thread", "send", "mcp:synthetic-lane-1", "Option 1: canary first"]
@@ -874,8 +870,9 @@ def test_real_cmux_table_shape_ambiguity_and_generic_hostname_fail_closed(tmp_pa
     w2, _, _ = _mac_watcher(remote, tmp_path, notifier, cmux_bin=str(cmux), env=env_map)
     ok, orc = w2.reply("oq-generic-1", "answer via map")
     assert orc == 0 and ok["delivered"] is True, ok
-    assert ("vm exec vm-cell-3 -- t3 thread send mcp:synthetic-lane-1 answer via map"
-            in cmux_log.read_text())
+    assert "vm exec vm-cell-3 -- sh -c " in cmux_log.read_text()
+    assert json.loads(t3_log.read_text())["argv"] == [
+        "thread", "send", "mcp:synthetic-lane-1", "answer via map"]
 
 
 def _routing_gate():
@@ -1188,7 +1185,7 @@ def test_5015_watch_ordinary_reply_intake_restart_dedupe_and_retry(tmp_path, mon
         if argv[:3] == [str(cmux), "vm", "exec"]:
             if os.environ.get("CMUX_FAIL_EXEC") == "1":
                 return 1, "", "cell temporarily unreachable"
-            sent_to_cell.append(argv[5:])
+            sent_to_cell.append(argv[-5:])
             return 0, "ok", ""
         return 1, "", "unexpected argv: %r" % (argv,)
 
@@ -1346,7 +1343,7 @@ def test_5015_multi_question_disambiguation_and_shared_inbox_guard(tmp_path, ret
         if argv[1:3] == ["vm", "exec"]:
             if fail_first and fail_first.pop():
                 return 1, "", "transient"
-            sent.append((argv[3], argv[8], argv[9]))
+            sent.append((argv[3], *argv[-2:]))
             return 0, "ok", ""
         return 1, "", "unexpected"
 
@@ -2397,16 +2394,18 @@ class OriginTransport(FakeNotifier):
                                                    itemCount=len(self.inbox)), messages=self.inbox)), ""
         if argv == ["cmux", "vm", "list"]:
             return 0, "NAME\tLABEL\tSTATE\nvm-3\tpi-cell-3\trunning\n", ""
-        assert argv[:7] == ["cmux", "vm", "exec", "vm-3", "--", "t3", "thread"]
-        if argv[7] == "show":
-            assert argv[9:] == ["--messages", "8", "--json"]
-            self.reads.append(argv[8])
-            if argv[8] in self.shows:
-                return 0, json.dumps(self.shows[argv[8]]), ""
+        assert argv[:7] == ["cmux", "vm", "exec", "vm-3", "--", "sh", "-c"]
+        name, command, action, tid, *args = argv[8:]
+        assert (name, command) == ("t3", "thread")
+        if action == "show":
+            assert args == ["--messages", "8", "--json"]
+            self.reads.append(tid)
+            if tid in self.shows:
+                return 0, json.dumps(self.shows[tid]), ""
             return 1, "", "thread_not_found"
-        assert argv[7] == "send"
-        self.replies.append(argv[8:])
-        return (0, "ok", "") if argv[8] in self.shows else (1, "", "thread_not_found")
+        assert action == "send"
+        self.replies.append([tid, *args])
+        return (0, "ok", "") if tid in self.shows else (1, "", "thread_not_found")
 
 
 @pytest.fixture
@@ -2429,6 +2428,88 @@ def origins(tmp_path):
         watcher.runner = transport.run
         return watcher
     return transport, create, restart
+
+
+@pytest.mark.parametrize("install", ["home", "missing", "nonexecutable", "failing-path"])
+def test_5084_noninteractive_cmux(origins, tmp_path, install):
+    transport, create, restart = origins
+    store, rec = create()
+    home = tmp_path / "cell home"
+    bindir = tmp_path / "cell-bin"
+    bindir.mkdir()
+    (bindir / "sh").symlink_to("/bin/sh")
+    local = home / ".local/bin/t3"
+    local.parent.mkdir(parents=True)
+    (home / ".profile").write_text("exit 91\n")
+    (home / "show").write_text(json.dumps(transport.deliver(rec)))
+    log = home / "calls"
+    log.touch()
+
+    def install_t3(path, rc):
+        path.write_text(f"""#!{sys.executable}
+import json, sys
+from pathlib import Path
+home = Path.home()
+with (home / 'calls').open('a') as out:
+    print(json.dumps(sys.argv), file=out)
+if sys.argv[1:3] == ['thread', 'show']:
+    print((home / 'show').read_text())
+sys.exit({rc})
+""")
+        path.chmod(0o755)
+
+    if install != "missing":
+        install_t3(local, 0)
+    if install == "nonexecutable":
+        local.chmod(0o644)
+    if install == "failing-path":
+        # A binary can accept the send and still exit 127. Never try the other one.
+        install_t3(bindir / "t3", 127)
+
+    cmux = tmp_path / "cmux"
+    cmux.write_text(f"""#!{sys.executable}
+import os, shlex, sys
+if sys.argv[1:] == ['vm', 'list']:
+    print('NAME\\tLABEL\\tSTATE\\nvm-3\\tpi-cell-3\\trunning')
+    sys.exit(0)
+assert sys.argv[1:5] == ['vm', 'exec', 'vm-3', '--']
+os.execve('/bin/sh', ['sh', '-c', shlex.join(sys.argv[5:])],
+          {{'HOME': {str(home)!r}, 'PATH': {str(bindir)!r}}})
+""")
+    cmux.chmod(0o755)
+    watcher = restart()
+    watcher.cmux_bin = str(cmux)
+
+    def run(argv, timeout):
+        if argv[0] == transport.t3_bin:
+            return transport.run(argv, timeout)
+        assert argv[0] == str(cmux)
+        return watch.default_runner(argv, timeout=timeout)
+
+    watcher.runner = run
+    rid, tid = rec["receipt_id"], rec["t3_thread_id"]
+    visible = install == "home"
+    for _ in range(2):
+        result, rc = watcher.poll()
+        assert rc == 0 and result["origin_visible"] == ([rid] if visible else [])
+    assert len(transport.surfaces) == (0 if visible else 1)
+    message = "  '\"; $(> \"$HOME/expanded\") `echo hi` * $HOME \\\nsecond line\t& | < >\n"
+    result, rc = watcher.reply(rid, message)
+    saved = store.lookup(rid)["receipt"]
+    if visible:
+        assert rc == 0 and result["delivered"] and saved["state"] == "ANSWERED"
+        assert watcher.reply(rid, message)[0]["already_delivered"]
+    else:
+        assert rc == watch.EXIT_FAILED and result["status"] == "send-failed"
+        assert result["rc"] == 127 and not result["delivered"]
+        assert saved["state"] == "OPEN" and not saved.get("reply_delivered_at")
+        assert not transport.unpins
+    assert not (home / "expanded").exists()
+    binary = str(local if visible else bindir / "t3")
+    calls = [json.loads(line) for line in log.read_text().splitlines()]
+    shows = [[binary, "thread", "show", tid, "--messages", "8", "--json"]] * (2 if visible else 1)
+    expected = shows + [[binary, "thread", "send", tid, message]]
+    assert calls == (expected if install in ("home", "failing-path") else [])
 
 
 @pytest.mark.parametrize("route, workflow", [
