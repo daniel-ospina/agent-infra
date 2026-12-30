@@ -126,6 +126,7 @@ SH
 # deciding a worktree is its git state (dirty / unreachable / aged) — the gates this suite asserts.
 cat > "$T/bin/ps"  <<'SH'
 #!/bin/bash
+if [ "${4:-}" = lstart= ]; then printf 'Wed Jan  1 00:00:00 2020    \n'; exit 0; fi
 printf '1 0 /sbin/launchd\n'
 exit 0
 SH
