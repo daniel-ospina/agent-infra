@@ -530,11 +530,11 @@ when researching the new repair. Do not replace the previous cycle's class evide
 
 ```bash
 if ! node -e 'if (process.argv.slice(1).some(v => !v.trim())) process.exit(1)' -- "${RESEARCH_SOURCE:-}" "${RESEARCH_DIRECTION:-}"; then
-  EXIT_REASON="tool-unavailable"; break
+  CYCLE=$LOOP_CYCLES; EXIT_REASON="tool-unavailable"; break
 fi
 RESEARCH_CYCLE=$CYCLE
 BEFORE_FIX=$REVIEWED_HEAD
-verify_heads "$BEFORE_FIX" || { EXIT_REASON="git-error"; break; }
+verify_heads "$BEFORE_FIX" || { CYCLE=$LOOP_CYCLES; EXIT_REASON="git-error"; break; }
 ```
 
 ### L2 — Build FIXER_PLAN_TEXT (via `os.environ` — avoids triple-quote injection from issue content)
@@ -542,7 +542,7 @@ verify_heads "$BEFORE_FIX" || { EXIT_REASON="git-error"; break; }
 export RESEARCH_SOURCE RESEARCH_DIRECTION "${JOINT_FIELDS[@]}"
 # Recheck after research, before rendering the authorization.
 unset FIXER_PLAN_TEXT
-joint_review_allows_repair || { EXIT_REASON="tool-unavailable"; break; }
+joint_review_allows_repair || { CYCLE=$LOOP_CYCLES; EXIT_REASON="tool-unavailable"; break; }
 export DISPATCH_ISSUES_JSON
 export __ALLOWLIST_JSON="$ALLOWLIST_JSON"
 FIXER_PLAN_TEXT=$(CYCLE="$CYCLE" PR_NUMBER="$PR_NUMBER" python3 - "${JOINT_FIELDS[@]}" <<'PY_PLAN'
@@ -592,7 +592,7 @@ for i in issues:
 lines.append('Files in scope: ' + json.dumps([field(f) for f in allowlist]))
 print('\n'.join(lines))
 PY_PLAN
-) || { EXIT_REASON="tool-unavailable"; break; }
+) || { CYCLE=$LOOP_CYCLES; EXIT_REASON="tool-unavailable"; break; }
 unset __ALLOWLIST_JSON
 ```
 
@@ -611,8 +611,8 @@ STATUS dispatch (read from first line of MCP result in Claude's context):
 | STATUS | Action |
 |---|---|
 | `ok` | Continue to L4 |
-| `unavailable` | `EXIT_REASON="tool-unavailable"`, break |
-| `capped` | `EXIT_REASON="cycle-cap"`, break |
+| `unavailable` | `CYCLE=$LOOP_CYCLES`, `EXIT_REASON="tool-unavailable"`, break |
+| `capped` | `CYCLE=$LOOP_CYCLES`, `EXIT_REASON="cycle-cap"`, break |
 | `no-op` | No break — fall through to L4 → L5 → L6. A fixer SELF-REPORT never clears the gate (line 13: "the implementation_agent's self-report — DONE, no-op, tests green — is necessary but never sufficient"). If nothing actually changed, the L6 zero-progress detector escalates after 2 consecutive cycles; `clean` can only come from the fresh scan at L6. This row used to `EXIT_REASON="clean"`, break — a self-report clearing the gate with issues outstanding |
 | `paused-needs-files` | Read FILES_NEEDED section; if absent/empty, proceed with current allowlist (no retry); if non-empty, merge into allowlist and retry L3 once |
 
@@ -632,7 +632,7 @@ Stop for reconciliation before committing a partial repair.
 
 ```bash
 # Git reports text deletions and source files even when their MIME type isn't text/*.
-python3 - "$WORKTREE_PATH" <<'PY_STAGE' || { EXIT_REASON="git-error"; break; }
+python3 - "$WORKTREE_PATH" <<'PY_STAGE' || { CYCLE=$LOOP_CYCLES; EXIT_REASON="git-error"; break; }
 import subprocess, sys
 git = ["git", "-C", sys.argv[1]]
 if subprocess.check_output([*git, "ls-files", "--others", "--exclude-standard", "-z"]):
@@ -652,14 +652,14 @@ if paths:
     subprocess.run([*git, "--literal-pathspecs", "add", "--", *paths], check=True)
 list(text_paths("--cached"))
 PY_STAGE
-git -C "$WORKTREE_PATH" diff --quiet || { EXIT_REASON="git-error"; break; }
+git -C "$WORKTREE_PATH" diff --quiet || { CYCLE=$LOOP_CYCLES; EXIT_REASON="git-error"; break; }
 if git -C "$WORKTREE_PATH" diff --cached --quiet; then
   :
 elif [ "$?" -eq 1 ]; then
   git -C "$WORKTREE_PATH" commit -F - <<< "fix(code-review): automated fixer cycle $CYCLE — PR #$PR_NUMBER" \
-    || { EXIT_REASON="git-error"; break; }
+    || { CYCLE=$LOOP_CYCLES; EXIT_REASON="git-error"; break; }
 else
-  EXIT_REASON="git-error"; break
+  CYCLE=$LOOP_CYCLES; EXIT_REASON="git-error"; break
 fi
 # No changes and internally committed fixes both fall through to L5 and the fresh scan.
 ```
@@ -671,15 +671,15 @@ if git -C "$WORKTREE_PATH" diff --quiet "$BEFORE_FIX" HEAD; then
   CYCLE_FILE_COUNT=0
 elif [ "$?" -eq 1 ]; then
   COMMIT_HEADLINES=$(git -C "$WORKTREE_PATH" log --format=%s "${BEFORE_FIX}..HEAD") \
-    || { EXIT_REASON="git-error"; break; }
+    || { CYCLE=$LOOP_CYCLES; EXIT_REASON="git-error"; break; }
   grep -Fx -- "fix(code-review): automated fixer cycle $CYCLE — PR #$PR_NUMBER" <<< "$COMMIT_HEADLINES" >/dev/null \
-    || { EXIT_REASON="git-error"; break; }
+    || { CYCLE=$LOOP_CYCLES; EXIT_REASON="git-error"; break; }
 else
-  EXIT_REASON="git-error"; break
+  CYCLE=$LOOP_CYCLES; EXIT_REASON="git-error"; break
 fi
-FIX_HEAD=$(git -C "$WORKTREE_PATH" rev-parse HEAD) || { EXIT_REASON="git-error"; break; }
-git -C "$WORKTREE_PATH" push origin HEAD || { EXIT_REASON="push-failed"; break; }
-verify_heads "$FIX_HEAD" || { EXIT_REASON="git-error"; break; }
+FIX_HEAD=$(git -C "$WORKTREE_PATH" rev-parse HEAD) || { CYCLE=$LOOP_CYCLES; EXIT_REASON="git-error"; break; }
+git -C "$WORKTREE_PATH" push origin HEAD || { CYCLE=$LOOP_CYCLES; EXIT_REASON="push-failed"; break; }
+verify_heads "$FIX_HEAD" || { CYCLE=$LOOP_CYCLES; EXIT_REASON="git-error"; break; }
 ```
 
 ### L6 — Update count, re-review (pattern_scan only), stall detection
@@ -688,13 +688,13 @@ verify_heads "$FIX_HEAD" || { EXIT_REASON="git-error"; break; }
 FILES_CHANGED_PER_CYCLE_JSON=$(python3 -c '
 import json, sys
 print(json.dumps(json.loads(sys.argv[1]) + [int(sys.argv[2])]))
-' "$FILES_CHANGED_PER_CYCLE_JSON" "$CYCLE_FILE_COUNT") || { EXIT_REASON="tool-unavailable"; break; }
+' "$FILES_CHANGED_PER_CYCLE_JSON" "$CYCLE_FILE_COUNT") || { CYCLE=$LOOP_CYCLES; EXIT_REASON="tool-unavailable"; break; }
 ZERO_PROGRESS=$(python3 -c '
 import json, sys
 print("true" if json.loads(sys.argv[1])[-2:] == [0, 0] else "false")
 ' "$FILES_CHANGED_PER_CYCLE_JSON")
 if [ "$ZERO_PROGRESS" = "true" ]; then
-  DETECTOR_FIRED="zero-progress"; STALL_RECURRENCE=None; EXIT_REASON="zero-progress"
+  DETECTOR_FIRED="zero-progress"; STALL_RECURRENCE=None; CYCLE=$LOOP_CYCLES; EXIT_REASON="zero-progress"
   break
 fi
 ```
@@ -721,7 +721,7 @@ each `ISSUE:` block. Keep the class spelling exact. Flat blocks must start with 
 or malformed scan leaves the previous blockers in place. Stop on a failed scan.
 
 ```bash
-verify_heads "$FIX_HEAD" || { EXIT_REASON="git-error"; break; }
+verify_heads "$FIX_HEAD" || { CYCLE=$LOOP_CYCLES; EXIT_REASON="git-error"; break; }
 CURRENT_ISSUES_JSON=$(PATTERN_SCAN_RAW="${PATTERN_SCAN_RAW:-}" python3 - <<'PY_SCAN'
 import os, json, re
 text = os.environ["PATTERN_SCAN_RAW"].replace("\r\n", "\n")
@@ -755,7 +755,7 @@ for block in blocks:
     issues.append(issue)
 print(json.dumps(issues))
 PY_SCAN
-) || { EXIT_REASON="tool-unavailable"; break; }
+) || { CYCLE=$LOOP_CYCLES; EXIT_REASON="tool-unavailable"; break; }
 ```
 
 ### L6.1 — Finding disposition: what BLOCKS, what is a FOLLOW-UP (#1537)
@@ -769,20 +769,20 @@ fail-closed arms: an absent `origin`/`outcome` and an unreadable changed-file se
 BLOCKING). L6 requires the disposition fields before accepting the scan.
 
 ```bash
-verify_heads "$FIX_HEAD" || { EXIT_REASON="git-error"; break; }
+verify_heads "$FIX_HEAD" || { CYCLE=$LOOP_CYCLES; EXIT_REASON="git-error"; break; }
 if DIFF_FILES=$(gh pr diff "$PR_NUMBER" --name-only); then
   CHANGED_FILES_JSON=$(python3 -c "
 import sys, json
 print(json.dumps([l.rstrip() for l in sys.stdin if l.strip()]))
-" <<< "$DIFF_FILES") || { EXIT_REASON="git-error"; break; }
+" <<< "$DIFF_FILES") || { CYCLE=$LOOP_CYCLES; EXIT_REASON="git-error"; break; }
 else
-  EXIT_REASON="git-error"; break
+  CYCLE=$LOOP_CYCLES; EXIT_REASON="git-error"; break
 fi
-verify_heads "$FIX_HEAD" || { EXIT_REASON="git-error"; break; }
+verify_heads "$FIX_HEAD" || { CYCLE=$LOOP_CYCLES; EXIT_REASON="git-error"; break; }
 if [ -z "${CHANGED_FILES_JSON//[[:space:]]/}" ] || [ "${CHANGED_FILES_JSON//[[:space:]]/}" = "[]" ]; then
-  EXIT_REASON="git-error"; break
+  CYCLE=$LOOP_CYCLES; EXIT_REASON="git-error"; break
 fi
-DISPOSITION=$(disposition_json "$CURRENT_ISSUES_JSON" "$CHANGED_FILES_JSON" "${PENDING_ISSUES_JSON-[]}" "${FOLLOW_UPS_JSON-[]}") || { EXIT_REASON="tool-unavailable"; break; }
+DISPOSITION=$(disposition_json "$CURRENT_ISSUES_JSON" "$CHANGED_FILES_JSON" "${PENDING_ISSUES_JSON-[]}" "${FOLLOW_UPS_JSON-[]}") || { CYCLE=$LOOP_CYCLES; EXIT_REASON="tool-unavailable"; break; }
 BLOCKING_ISSUES_JSON=$(python3 -c "import json,sys; print(json.dumps(json.loads(sys.argv[1])['blocking']))" "$DISPOSITION")
 FOLLOW_UPS_JSON=$(python3 -c "import json,sys; print(json.dumps(json.loads(sys.argv[1])['follow_ups']))" "$DISPOSITION")
 LOOP_CYCLES=$CYCLE

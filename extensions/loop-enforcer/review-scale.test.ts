@@ -1002,7 +1002,7 @@ async function twinEquivalence(): Promise<string[]> {
     const emptyDiff = { PR_DIFF_FILES: "", PATTERN_SCAN_RAW: "NO ISSUES FOUND" };
     paired("L6.1 rejects empty diff", rescan(disposition, emptyDiff)[0] === "0/git-error",
       rescan(mutate(disposition, '= "[]"', '= "other"'), emptyDiff)[0] === "1/clean");
-    const checkHead = 'verify_heads "$FIX_HEAD" || { EXIT_REASON="git-error"; break; }';
+    const checkHead = 'verify_heads "$FIX_HEAD" || { CYCLE=$LOOP_CYCLES; EXIT_REASON="git-error"; break; }';
     const cleanScan = { PATTERN_SCAN_RAW: "NO ISSUES FOUND" };
     // Drift only on one side of the fetch, after L6 has verified the scan.
     const beforeFetch = 'LIVE_SHA=' + fixHead + "\n" + mutate(disposition, "if DIFF_FILES=", 'LIVE_SHA="$FIX_HEAD"\nif DIFF_FILES=');
@@ -1033,14 +1033,14 @@ async function twinEquivalence(): Promise<string[]> {
     git("commit", "-qm", "base");
     const base = git("rev-parse", "HEAD");
     git("commit", "-q", "--allow-empty", "-m", "same tree");
-    const attempt = (step = push, patch = {}, before = base, stage = l4) => replay([init,
-      'git() { if [ "$3" = push ]; then test "$4/$5" = origin/HEAD && test "$FAIL" != push; else ( command git "$@" ); fi; }',
+    const mockPush = 'git() { if [ "$3" = push ]; then test "$4/$5" = origin/HEAD && test "$FAIL" != push; else ( command git "$@" ); fi; }';
+    const attempt = (step = push, patch = {}, before = base, stage = l4) => replay([init, mockPush,
       'gh() { test "$5" = headRefOid && command git -C "$WORKTREE_PATH" rev-parse "${LIVE_REF-HEAD}"; }',
       "CYCLE_FILE_COUNT=1 CYCLE=1", loop(stage, step, "echo scan"), 'echo "$CYCLE_FILE_COUNT/$EXIT_REASON"'].join("\n"),
       { WORKTREE_CREATED: "true", WORKTREE_PATH: repo, BEFORE_FIX: before, FAIL: "", ...patch });
     paired("same tree", attempt() === "scan\n0/", attempt(mutate(push, "CYCLE_FILE_COUNT=0", ":")) === "scan\n1/");
     paired("diff unavailable", attempt(push, {}, "missing") === "1/git-error",
-      attempt(mutate(push, 'else\n  EXIT_REASON="git-error"; break', "else\n  :"), {}, "missing") === "scan\n1/");
+      attempt(mutate(push, 'else\n  CYCLE=$LOOP_CYCLES; EXIT_REASON="git-error"; break', "else\n  :"), {}, "missing") === "scan\n1/");
     writeFileSync(join(repo, "file"), "changed\n");
     if (!attempt().endsWith("scan\n1/") || git("show", "HEAD:file") !== "changed") problems.push("L4 failed to commit text");
     unlinkSync(join(repo, "file"));
@@ -1091,6 +1091,37 @@ async function twinEquivalence(): Promise<string[]> {
     git("commit", "-qm", headline(1), "--", "moved.ts");
     paired("marked repair reaches scan", attempt(push, {}, beforeInternal) === "scan\n1/",
       attempt(mutate(push, "cycle $CYCLE —", "cycle 2 —"), {}, beforeInternal) === "1/git-error");
+
+    // Retry in the same shell so initialization sees any speculative cycle left by the abort.
+    const validResearch = "RESEARCH_SOURCE=spec RESEARCH_DIRECTION=repair";
+    const retryAfter = (name: string, reason: string, ...steps: string[]) => {
+      const first = steps.join("\n");
+      const retry = (attemptOne: string) => replay([
+        mockPush, init, "ACTIONABLE=true", loop(CANONICAL_L1_FENCE, attemptOne),
+        'echo "$EXIT_REASON $CYCLE/$LOOP_CYCLES"', "unset LIVE_SHA",
+        init, 'echo "recovered $CYCLE"', "ACTIONABLE=true",
+        loop(CANONICAL_L1_FENCE, validResearch, research, l2,
+          'grep -Fx "If you commit internally, use exact commit headline: ' + headline(3) + '" <<< "$FIXER_PLAN_TEXT" >/dev/null',
+          'echo "plan for cycle $CYCLE"'),
+        'echo "$EXIT_REASON"',
+      ].join("\n"), {
+        RISK_CLASS: "high", CLASS_BOUND: "10", SURVIVING_ISSUES_JSON: blocker,
+        PR_COMMITS: [headline(1), headline(2)].join("\n"), WORKTREE_PATH: repo,
+        HEAD_SHA: beforeInternal, REVIEWED_HEAD: beforeInternal, FAIL: "push",
+      });
+      paired("restart after " + name, retry(first) === reason + " 2/2\nrecovered 2\nplan for cycle 3",
+        retry(first.replaceAll("CYCLE=$LOOP_CYCLES; ", "")) === reason + " 3/2\nrecovered 3\ncycle-cap");
+    };
+    retryAfter("missing research", "tool-unavailable", research);
+    retryAfter("head drift", "git-error", validResearch, "LIVE_SHA=" + fixHead, research);
+    retryAfter("plan failure", "tool-unavailable", 'RESEARCH_SOURCE="$BAD_SEP" RESEARCH_DIRECTION=repair', research, l2);
+    writeFileSync(join(repo, "untracked"), "pending\n");
+    retryAfter("staging failure", "git-error", validResearch, research, l2, l4);
+    unlinkSync(join(repo, "untracked"));
+    retryAfter("unmarked commit", "git-error", validResearch, research, l2, l4, push);
+    git("commit", "-q", "--allow-empty", "-m", headline(3));
+    retryAfter("push failure", "push-failed", validResearch, research, l2, l4, push);
+
     if (replay([init, loop(scan), 'echo "$EXIT_REASON"'].join("\n"),
       { LIVE_SHA: fixHead, PATTERN_SCAN_RAW: "NO ISSUES FOUND" }) !== "git-error") problems.push("head changed during scan");
 
@@ -1189,8 +1220,8 @@ async function twinEquivalence(): Promise<string[]> {
       audit(mutate(post, "json.loads(os.environ['CHECKPOINTS_JSON'])", "[]")).checkpoints.length === 0);
     const jsonl = readFileSync(join(dirname(status), "code-review-fix-loop.jsonl"), "utf8").trim().split("\n");
     if (JSON.parse(jsonl[0]).fix_loop_cycles !== 3 || jsonl.length !== 2) problems.push("post-loop JSONL did not append");
-    console.log("  in-session mutation controls caught: " + controls + "/141 (24 Unicode whitespace cases, C.UTF-8)");
-    if (controls !== 141) problems.push("in-session mutation control count changed");
+    console.log("  in-session mutation controls caught: " + controls + "/147 (24 Unicode whitespace cases, C.UTF-8)");
+    if (controls !== 147) problems.push("in-session mutation control count changed");
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
