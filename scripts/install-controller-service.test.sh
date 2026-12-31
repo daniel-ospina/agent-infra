@@ -221,7 +221,7 @@ case "\${1:-}" in
     # a fixture reason. The double therefore starts ONE long-lived sleep per state dir and records its pid:
     # a process that is alive across REPEATED installs (the idempotency arms install twice, and a pid tied to
     # the invoking installer would be gone by the second run — a false RED on the very re-install those arms
-    # test). The suite's cleanup kills it by pid, and only while its command is still `sleep` (see cleanup).
+    # test). The suite's cleanup kills it by pid, and only while its command is still sleep (see cleanup).
     if [ ! -f "\$S/mainpid" ]; then
       sleep 900 >/dev/null 2>&1 &
       printf '%s\n' "\$!" > "\$S/mainpid"
@@ -232,7 +232,7 @@ case "\${1:-}" in
     # start that stays up doing nothing (the arm that must be refused), and SC_PROOF=stale models a
     # heartbeat left behind by a controller that died BEFORE this start (the arm the binding exists for).
     # ⛔ SC_PROOF_DIR MOVES WHERE THE HEARTBEAT LANDS (review P1 round 9, #2402): the real supervisor sources
-    # keys.env, so an `O=` line puts the controller's heartbeat in the RESOLVED state dir, not in the
+    # keys.env, so an O= line puts the controller's heartbeat in the RESOLVED state dir, not in the
     # installer's \$O. Unset keeps every pre-existing arm writing to \$O, exactly as before.
     _pdir="\$(dirname "\$S")/o"; [ -z "\${SC_PROOF_DIR:-}" ] || _pdir="\$SC_PROOF_DIR"
     case "\${SC_PROOF:-heartbeat}" in
@@ -4029,7 +4029,7 @@ chmod +x "$VB/bin/systemctl"
 VB_RC=0; CONTROLLER_PROOF_TIMEOUT=6 inst vb --install > "$T/vb.out" 2>&1 || VB_RC=$?
 [ "$VB_RC" -ne 0 ] \
   && ok '§V-2: install REFUSES when the manager cannot be read at the end of the proof wait' \
-  || bad "§V-2: exited 0 over an UNREADABLE manager read — the `|| true` fold is back, and the report printed a pid it read before the poll: $(cat "$T/vb.out")"
+  || bad "§V-2: exited 0 over an UNREADABLE manager read — the fallback to success is back, and the report printed a pid it read before the poll: $(cat "$T/vb.out")"
 case "$(cat "$T/vb.out")" in
   *'at the end of the proof wait'*) ok '§V-2: and the refusal is the POST-POLL one (not the pre-start cannot-read gate)' ;;
   *) bad "§V-2: did not refuse at the post-poll gate — the arm is aiming at the wrong read: $(cat "$T/vb.out")" ;;
