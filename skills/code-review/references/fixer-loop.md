@@ -64,7 +64,7 @@ RISK_CLASS="${RISK_CLASS:-}"
 # made every attributable finding fall through as a follow-up), so there is exactly one.
 # A shell twin of `extensions/loop-enforcer/review-scale.ts::dispositionOf`; the equivalence is
 # pinned by review-scale.test.ts, which EXECUTES this function and compares verdicts.
-disposition_json() { # <issues-json> <allowlist-json> [pending-json] [follow-ups-json] [full-diff-verified] -> {"blocking":[...],"follow_ups":[...]}
+disposition_json() { # <issues-json> <allowlist-json> [pending-json] [follow-ups-json] [clear-pending] [coverage-verified] -> {"blocking":[...],"follow_ups":[...],"actionable":bool}
   python3 -c "
 import sys, json, re
 issues = json.loads(sys.argv[1] or '[]')
@@ -99,7 +99,7 @@ for f in issues:
         # finding is blocking. A dropped entry would be a fail-open deferral -- found in
         # review round 3, where the twin returned it in neither list.
         actionable = False
-        blocking.append({'disposition': 'blocking', 'disposition_reason': 'non-object finding (malformed - treated as blocking)'})
+        blocking.append({'malformed_value': f, 'disposition': 'blocking', 'disposition_reason': 'non-object finding (malformed - treated as blocking)'})
         continue
     origin = str(f.get('origin') or '').strip(JS_SPACE).lower()
     outcome = str(f.get('outcome') or '').strip(JS_SPACE)
@@ -169,8 +169,11 @@ for f in issues:
 # pending blocker one-to-one against fresh blockers from this scan only,
 # preserving distinct severities, origins, classes, and duplicate occurrences.
 prior = json.loads(sys.argv[3]) if len(sys.argv) > 3 else []
-full_diff_verified = (len(sys.argv) > 5 and sys.argv[5] == 'true')
-if (full_diff_verified and bool(changed) and sys.argv[1] and isinstance(issues, list)
+clear_pending = len(sys.argv) > 5 and sys.argv[5] == 'true'
+coverage_verified = sys.argv[6] == 'true' if len(sys.argv) > 6 else True
+if not coverage_verified:
+    actionable = False
+if (clear_pending and bool(changed) and sys.argv[1] and isinstance(issues, list)
         and actionable):
     prior = []
 fresh = list(blocking)
@@ -245,7 +248,7 @@ for old in json.loads(sys.argv[4]) if len(sys.argv) > 4 else []:
     if old not in follow_ups:
         follow_ups.append(old)
 print(json.dumps({'blocking': blocking, 'follow_ups': follow_ups, 'actionable': actionable and bool(blocking)}))
-" "$1" "$2" "${3:-[]}" "${4:-[]}" "${5:-false}"
+" "$1" "$2" "${3:-[]}" "${4:-[]}" "${5:-false}" "${6:-true}"
 }
 
 # The ceiling is THIS change's own (#1537) — `proportional-gates` §Review Cycles owns the
@@ -299,6 +302,7 @@ JOINT_FIELDS=(
 )
 if [ "$SKIP_LOOP" != true ]; then EXIT_REASON=""; fi
 abort_cycle() {
+  unset NEXT_FILES_CHANGED
   unset SCAN_SCOPE SCAN_VERIFIED_HEAD FULL_DIFF_VERIFIED L0_CLEAR_PENDING PRIOR_BLOCKERS_JSON
   CYCLE=$LOOP_CYCLES
   EXIT_REASON="$1"
@@ -391,6 +395,7 @@ unset SCAN_SCOPE SCAN_VERIFIED_HEAD FULL_DIFF_VERIFIED L0_CLEAR_PENDING
 DISPATCH_ISSUES_JSON='[]'
 PENDING_ISSUES_JSON="${PENDING_ISSUES_JSON-[]}"
 CHECKPOINTS_JSON='[]'
+unset NEXT_FILES_CHANGED
 FILES_CHANGED_PER_CYCLE_JSON='[]'
 ISSUES_PER_CYCLE_JSON='[]'
 BLOCKING_PER_CYCLE_JSON='[]'
@@ -505,7 +510,7 @@ fi
 if [ "$SKIP_LOOP" != "true" ]; then
   if ! verify_heads "${REVIEWED_HEAD:-}"; then
     EXIT_REASON="git-error"; SKIP_LOOP=true
-  elif ! DISPOSITION=$(disposition_json "$SURVIVING_ISSUES_JSON" "$ALLOWLIST_JSON" "${PENDING_ISSUES_JSON-[]}" "${FOLLOW_UPS_JSON-[]}" "$L0_CLEAR_PENDING") ||
+  elif ! DISPOSITION=$(disposition_json "$SURVIVING_ISSUES_JSON" "$ALLOWLIST_JSON" "${PENDING_ISSUES_JSON-[]}" "${FOLLOW_UPS_JSON-[]}" "$L0_CLEAR_PENDING" "$FULL_DIFF_VERIFIED") ||
        ! NEXT_BLOCKING=$(python3 -c "import json,sys; print(json.dumps(json.loads(sys.argv[1])['blocking']))" "$DISPOSITION") ||
        ! NEXT_FOLLOW_UPS=$(python3 -c "import json,sys; print(json.dumps(json.loads(sys.argv[1])['follow_ups']))" "$DISPOSITION") ||
        ! NEXT_ACTIONABLE=$(python3 -c 'import json,sys; v=json.loads(sys.argv[1])["actionable"]; assert isinstance(v, bool); print("true" if v else "false")' "$DISPOSITION"); then
@@ -605,7 +610,8 @@ pending and dispatched blockers and keeps the fresh blockers actionable. With ze
 blockers it lands as `clean` or, if follow-ups remain, `proportional-capped`.
 Malformed or unattributed blockers make even a verified scan non-actionable.
 Such scans and partial, unverified or stale-head scans retain unmatched blockers
-from both sets. Any retained blocker makes the result non-actionable.
+from both sets. After a fix, authorizing another repair requires verified full-diff
+coverage at the fixed head, even when every prior blocker matches or none existed.
 Honor L7's decision when researching the new repair.
 Do not replace the previous cycle's class evidence.
 
@@ -780,8 +786,8 @@ print("true" if json.loads(sys.argv[1])[-2:] == [0, 0] else "false")
 if [ "$ZERO_PROGRESS" != "true" ] && [ "$ZERO_PROGRESS" != "false" ]; then
   abort_cycle "tool-unavailable"; break
 fi
-FILES_CHANGED_PER_CYCLE_JSON="$NEXT_FILES_CHANGED"
 if [ "$ZERO_PROGRESS" = "true" ]; then
+  FILES_CHANGED_PER_CYCLE_JSON="$NEXT_FILES_CHANGED"
   DETECTOR_FIRED="zero-progress"; STALL_RECURRENCE=None; abort_cycle "zero-progress"; break
 fi
 ```
@@ -815,7 +821,8 @@ pending and dispatched blockers and keeps the fresh blockers actionable. With ze
 blockers it lands as `clean` or, if follow-ups remain, `proportional-capped`.
 Malformed or unattributed blockers make even a verified scan non-actionable.
 Such scans and partial, unverified or stale-head scans retain unmatched blockers
-from both sets. Any retained blocker makes the result non-actionable.
+from both sets. After a fix, authorizing another repair requires verified full-diff
+coverage at the fixed head, even when every prior blocker matches or none existed.
 Without verified coverage, stop a zero-blocker result before recording the cycle.
 
 ```bash
@@ -903,7 +910,7 @@ if not all(isinstance(row, dict) for row in prior):
 print(json.dumps(prior, allow_nan=False))
 PY_PRIOR
 ) || { abort_cycle "tool-unavailable"; break; }
-DISPOSITION=$(disposition_json "$CURRENT_ISSUES_JSON" "$CHANGED_FILES_JSON" "$PRIOR_BLOCKERS_JSON" "${FOLLOW_UPS_JSON-[]}" "$FULL_DIFF_VERIFIED") || { abort_cycle "tool-unavailable"; break; }
+DISPOSITION=$(disposition_json "$CURRENT_ISSUES_JSON" "$CHANGED_FILES_JSON" "$PRIOR_BLOCKERS_JSON" "${FOLLOW_UPS_JSON-[]}" "$FULL_DIFF_VERIFIED" "$FULL_DIFF_VERIFIED") || { abort_cycle "tool-unavailable"; break; }
 NEXT_BLOCKING=$(python3 -c "import json,sys; print(json.dumps(json.loads(sys.argv[1])['blocking']))" "$DISPOSITION") || { abort_cycle "tool-unavailable"; break; }
 NEXT_FOLLOW_UPS=$(python3 -c "import json,sys; print(json.dumps(json.loads(sys.argv[1])['follow_ups']))" "$DISPOSITION") || { abort_cycle "tool-unavailable"; break; }
 NEXT_ACTIONABLE=$(python3 -c 'import json,sys; v=json.loads(sys.argv[1])["actionable"]; assert isinstance(v, bool); print("true" if v else "false")' "$DISPOSITION") || { abort_cycle "tool-unavailable"; break; }
@@ -914,6 +921,8 @@ BLOCKING_ISSUES_JSON="$NEXT_BLOCKING"
 FOLLOW_UPS_JSON="$NEXT_FOLLOW_UPS"
 if [ "$FULL_DIFF_VERIFIED" = true ] && { [ "$NEXT_BLOCKING" = "[]" ] || [ "$NEXT_ACTIONABLE" = true ]; }; then PENDING_ISSUES_JSON='[]'; fi
 DISPATCH_ISSUES_JSON='[]'
+if [ -n "${NEXT_FILES_CHANGED:-}" ]; then FILES_CHANGED_PER_CYCLE_JSON="$NEXT_FILES_CHANGED"; fi
+unset NEXT_FILES_CHANGED
 LOOP_CYCLES=$CYCLE
 REVIEWED_HEAD=$FIX_HEAD
 SURVIVING_ISSUES_JSON="$BLOCKING_ISSUES_JSON"

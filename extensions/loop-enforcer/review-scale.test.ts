@@ -17,6 +17,7 @@
  * pinning nothing.
  */
 
+import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync, unlinkSync } from "fs";
 import { dirname, join } from "path";
@@ -1118,7 +1119,7 @@ async function twinEquivalence(): Promise<string[]> {
         noProgress(mutate(badFlag, '!= "false"', '!= "invalid"')) === "clean/1/3/3/[0, 0]");
       const failedFlag = mutate(count, "ZERO_PROGRESS=$(python3", "ZERO_PROGRESS=$(false");
       const uncheckedFlag = mutate(failedFlag, failedFlag.slice(failedFlag.indexOf(' || {', failedFlag.indexOf('ZERO_PROGRESS=')),
-        failedFlag.indexOf('FILES_CHANGED_PER_CYCLE_JSON=')), ' || :\n');
+        failedFlag.indexOf('if [ "$ZERO_PROGRESS" = "true" ]')), ' || :\n');
       paired("L6 empty failed check " + mode, noProgress(failedFlag) === aborted,
         noProgress(uncheckedFlag) === "clean/1/3/3/[0, 0]");
 
@@ -1330,6 +1331,10 @@ async function twinEquivalence(): Promise<string[]> {
       deltaRows[0].severity === "P1" && deltaRows[0].disposition === "blocking",
       review(blocker, "", mutate(l0, beforeCommit, '[ "$FULL_DIFF_VERIFIED" != true ]')) ===
         "0/tool-unavailable/true\nscope:\n[1]\n" + blocker);
+    const deltaAction = (step: string) => replay([init, helper, step, 'echo "$ACTIONABLE"'].join("\n"),
+      { RE_REVIEW: "true", SURVIVING_ISSUES_JSON: blocker });
+    paired("L0 delta cannot authorize a repair", deltaAction(l0) === "false",
+      deltaAction(mutate(l0, '"$L0_CLEAR_PENDING" "$FULL_DIFF_VERIFIED"', '"$L0_CLEAR_PENDING"')) === "true");
     const beforeLanding = '[ "${FULL_DIFF_VERIFIED:-}" != true ]';
     const lateStop = mutate(readScan, beforeCommit, "false");
     // The backstop can prevent landing, but cannot restore a prematurely committed cycle.
@@ -1457,8 +1462,8 @@ async function twinEquivalence(): Promise<string[]> {
       ["empty diff", "[]", [], '"[]" true', "and bool(changed)"],
       ["empty input", "", CHANGED, '"[]" true', "and sys.argv[1]"],
       ["non-list", "{}", CHANGED, '"[]" true', "and isinstance(issues, list)"],
-      ["three arguments", "[]", CHANGED, "", "full_diff_verified and"],
-      ["four arguments", "[]", CHANGED, '"[]"', "full_diff_verified and"],
+      ["three arguments", "[]", CHANGED, "", "clear_pending and"],
+      ["four arguments", "[]", CHANGED, '"[]"', "clear_pending and"],
     ] as const) {
       const direct = (fn: string) => JSON.parse(replay([fn, 'disposition_json "$FRESH" "$FILES" "$HELD" ' + args].join("\n"),
         { FRESH: fresh, FILES: JSON.stringify(files), HELD: held }));
@@ -1519,17 +1524,17 @@ async function twinEquivalence(): Promise<string[]> {
     const files = (step: string, csv: string, mode = "set -euo pipefail") => replay([
       mode, init, mockPush, faultTools, 'CYCLE=3 LOOP_CYCLES=2',
       'gh() { command git -C "$WORKTREE_PATH" rev-parse HEAD; }',
-      loop(step, 'echo "L4/$CYCLE_FILE_COUNT"', l4, push, count, 'echo "L6/$FILES_CHANGED_PER_CYCLE_JSON"'),
+      loop(step, 'echo "L4/$CYCLE_FILE_COUNT"', l4, push, count, 'echo "L6/$NEXT_FILES_CHANGED/$FILES_CHANGED_PER_CYCLE_JSON"'),
       'echo "$EXIT_REASON/$CYCLE/$LOOP_CYCLES"',
     ].join("\n"), { FILES_WRITTEN_CSV: csv, WORKTREE_CREATED: "true", WORKTREE_PATH: repo, BEFORE_FIX: base, FAIL: "" });
     for (const [csv, expected] of [["(none)", 0], ["", 0], [" (none) , ", 0], ["a.ts, (none), b.ts", 2]] as const) {
       const badCount = mutate(l3, 'if p and p != "(none)"', '');
-      paired("L3 files " + csv, files(l3, csv) === "L4/" + expected + "\nL6/[0]\n/3/2",
+      paired("L3 files " + csv, files(l3, csv) === "L4/" + expected + "\nL6/[0]/[]\n/3/2",
         files(badCount, csv).startsWith("L4/" + csv.split(",").length + "\n"));
     }
     for (const mode of modes) {
       paired("L3 failure " + mode, files(faultAt(l3, "CYCLE_FILE_COUNT", false), "", mode) === "tool-unavailable/2/2",
-        files(faultAt(l3, "CYCLE_FILE_COUNT", true), "", mode) === "L4/0\nL6/[0]\n/3/2");
+        files(faultAt(l3, "CYCLE_FILE_COUNT", true), "", mode) === "L4/0\nL6/[0]/[]\n/3/2");
     }
     const attempt = (step = push, patch = {}, before = base, stage = l4) => replay([init, mockPush,
       'gh() { test "$5" = headRefOid && command git -C "$WORKTREE_PATH" rev-parse "${LIVE_REF-HEAD}"; }',
@@ -1682,7 +1687,7 @@ async function twinEquivalence(): Promise<string[]> {
     paired("checkpoint 3 progress", checkpoint(log, multilineProgress) === "tool-unavailable",
       JSON.parse(checkpoint(mutate(log, "< 3", "<= 3"), multilineProgress))[0].progress_evidence === "a\nb");
     // A complete L6 → L7 → L1 → L2 transition shares one shell. No summary is read or written mid-loop.
-    const transition = [init, helper, proof, 'APPROACH_CHECK_RAW="$RAW"', "unset \"${REVIEW_FIELDS[@]}\"",
+    const transition = [init, helper, proof, verified, 'APPROACH_CHECK_RAW="$RAW"', "unset \"${REVIEW_FIELDS[@]}\"",
       "DIAGNOSIS_ACTION=change-direction DIAGNOSIS_TARGET=reader DIAGNOSIS_STOPPING_INVARIANT=matrix",
       loop(readScan, progress, log, CANONICAL_L1_FENCE, "RESEARCH_SOURCE=next RESEARCH_DIRECTION=plan", research, l2, clear),
       'printf "%s" "${EXIT_REASON:-$FIXER_PLAN_TEXT}"'].join("\n");
@@ -1698,6 +1703,28 @@ async function twinEquivalence(): Promise<string[]> {
     paired("verified L6.1 and L7 authorize only the fresh blocker at L1",
       afterReview === "true/[]" && cycle === "4" && isDeepStrictEqual(JSON.parse(repair), [freshReader]),
       isDeepStrictEqual(nextRepair(oldGuard), ["false/" + resolvedTimer]));
+    const previousFingerprint = createHash("sha256").update(reader.location + ":" + reader.severity).digest("hex");
+    const cycleFive = (scope: string, step: string) => replay([
+      init, helper, proof, 'LOOP_CYCLES=3 APPROACH_CHECK_RAW="$RAW" DISPATCH_ISSUES_JSON="$SENT"',
+      'PREV_FINGERPRINTS_JSON="$FINGERPRINTS"', 'unset "${REVIEW_FIELDS[@]}"', scope,
+      loop(step, progress, log, 'echo "$ACTIONABLE/$STALL_RECURRENCE"', CANONICAL_L1_FENCE,
+        "RESEARCH_SOURCE=next RESEARCH_DIRECTION=plan", research, l2, 'echo "dispatch/$CYCLE"'),
+      'echo "$CYCLE/$EXIT_REASON"',
+    ].join("\n"), { N: "4", RAW: approachRaw.replace("CYCLE: 3", "CYCLE: 4"),
+      FIX_HEAD: fixHead, HEAD_SHA: fixHead, SENT: JSON.stringify([reader]),
+      FINGERPRINTS: JSON.stringify([previousFingerprint]), PATTERN_SCAN_RAW: issue.replace("AGENTS.md:1", "AGENTS.md:51") });
+    const omitCoverage = mutate(readScan, '"$FULL_DIFF_VERIFIED" "$FULL_DIFF_VERIFIED"', '"$FULL_DIFF_VERIFIED"');
+    const authorized = "true/0.0\ndispatch/5\n5/";
+    for (const [name, scope] of [...invalidProofs, ["unverified", ""]]) {
+      paired(name + " scan with all blockers matched cannot dispatch cycle 5",
+        cycleFive(scope, readScan) === "false/0.0\n4/no-loop-budget",
+        cycleFive(scope, omitCoverage) === authorized);
+      paired(name + " scan without prior blockers cannot authorize repair",
+        dispatchScan(readScan, scope, issue, [], "[]").actionable === false,
+        dispatchScan(omitCoverage, scope, issue, [], "[]").actionable === true);
+    }
+    paired("verified scan authorizes cycle 5", cycleFive(verified, readScan) === authorized,
+      cycleFive(verified, unverified) === "false/0.0\n4/no-loop-budget");
     const drift = (step: string) => replay(mutate(transition, research,
       'HEAD_SHA="$NEXT" LIVE_SHA="$NEXT"\n' + step), { ...inputs, NEXT: fixHead });
     paired("both heads moved after scan", drift(research) === "git-error",
@@ -1734,6 +1761,31 @@ async function twinEquivalence(): Promise<string[]> {
       audit(mutate(post, "json.loads(os.environ['CHECKPOINTS_JSON'])", "[]")).checkpoints.length === 0);
     const jsonl = readFileSync(join(dirname(status), "code-review-fix-loop.jsonl"), "utf8").trim().split("\n");
     if (JSON.parse(jsonl[0]).fix_loop_cycles !== 3 || jsonl.length !== 2) problems.push("post-loop JSONL did not append");
+    const fileAudit = (step: string, patch: Record<string, string> = {}, zero = false) => {
+      writeFileSync(status, "null");
+      replay([init, helper, verified, faultTools, 'CYCLE=3 CYCLE_FILE_COUNT=1 FILES_CHANGED_PER_CYCLE_JSON="[1,2]"',
+        zero ? 'CYCLE=2 CYCLE_FILE_COUNT=0 FILES_CHANGED_PER_CYCLE_JSON="[0]"' : "",
+        loop(step), 'test -z "${NEXT_FILES_CHANGED+x}"', cleanup, post].join("\n"),
+      { LOOP_CYCLES: zero ? "1" : "2", PATTERN_SCAN_RAW: emptyScan, ...patch });
+      const summary = readStatus();
+      return [summary.exit_reason, summary.cycles, summary.files_changed_per_cycle];
+    };
+    const eager = (step: string) => mutate(step, 'if [ "$ZERO_PROGRESS" = "true" ]; then',
+      'FILES_CHANGED_PER_CYCLE_JSON="$NEXT_FILES_CHANGED"\nif [ "$ZERO_PROGRESS" = "true" ]; then');
+    for (const [name, step, patch, reason] of [
+      ["NEXT_ACTIONABLE", faultAt(readScan, "NEXT_ACTIONABLE", false), {}, "tool-unavailable"],
+      ["DISPOSITION", mutate(readScan, "DISPOSITION=$(disposition_json", "DISPOSITION=$(false"), {}, "tool-unavailable"],
+      ["PY_SCAN", readScan, { PATTERN_SCAN_RAW: "invalid" }, "tool-unavailable"],
+      ["gh pr diff", readScan, failedDiff, "git-error"],
+    ] as const) {
+      paired(name + " failure preserves audited file counts",
+        isDeepStrictEqual(fileAudit(step, patch), [reason, 2, [1, 2]]),
+        isDeepStrictEqual(fileAudit(eager(step), patch), [reason, 2, [1, 2, 1]]));
+    }
+    paired("zero progress records both empty attempts",
+      isDeepStrictEqual(fileAudit(readScan, {}, true), ["zero-progress", 1, [0, 0]]),
+      isDeepStrictEqual(fileAudit(mutate(readScan, '  FILES_CHANGED_PER_CYCLE_JSON="$NEXT_FILES_CHANGED"', "  :"), {}, true),
+        ["zero-progress", 1, [0]]));
     const report = (step: string, counters: string) => replay([
       "set -euo pipefail", counters, unavailable, init, step, post,
       'echo "$EXIT_REASON/${CYCLE-unset}/${LOOP_CYCLES-unset}/$FIXER_ISSUES_AFTER"',
@@ -1764,28 +1816,32 @@ async function twinEquivalence(): Promise<string[]> {
       paired("rejected audit counter " + value, rejectedCount(cleanup, value) === inherited + "/0/0/0",
         rejectedCount(mutate(cleanup, "REPORT_CYCLES=0", "REPORT_CYCLES=1"), value) === inherited + "/1/1/1");
     }
-    const expectedControls = 336;
+    // Compare decision fields including file presence. Malformed rows carry their original JSON value.
+    const keyOf = (row: ReviewFinding & { malformed_value?: unknown }) => {
+      const f = row && typeof row === "object" && "malformed_value" in row ? row.malformed_value : row;
+      if (f === null || typeof f !== "object" || Array.isArray(f)) return JSON.stringify([typeof f, f]);
+      const finding = f as ReviewFinding;
+      return JSON.stringify([finding.severity, finding.origin, finding.file !== undefined, finding.file, finding.outcome]);
+    };
+    const keys = (rows: ReviewFinding[]) => rows.map(keyOf).sort();
+    const expected = {
+      blocking: keys(FIXTURES.filter(f => real.dispositionOf(f, CHANGED).verdict !== "follow_up")),
+      follow_ups: keys(FIXTURES.filter(f => real.dispositionOf(f, CHANGED).verdict === "follow_up")),
+    };
+    const parity = (output: string) => {
+      const parsed = JSON.parse(output);
+      return isDeepStrictEqual({ blocking: keys(parsed.blocking), follow_ups: keys(parsed.follow_ups) }, expected);
+    };
+    const dropString = mutate(code, "if not isinstance(f, dict):",
+      "if not isinstance(f, dict):\n        if f is not None: continue");
+    const missingString = execFileSync("python3", ["-c", dropString, JSON.stringify(FIXTURES), JSON.stringify(CHANGED)],
+      { encoding: "utf8" });
+    paired("twin preserves each finding including the malformed string and null", parity(stdout), !parity(missingString));
+    const expectedControls = 350;
     console.log(`  in-session mutation controls caught: ${controls}/${expectedControls} (24 Unicode whitespace cases, C.UTF-8)`);
     if (controls !== expectedControls) problems.push("in-session mutation control count changed");
   } finally {
     rmSync(root, { recursive: true, force: true });
-  }
-  const parsed = JSON.parse(stdout) as { blocking: ReviewFinding[]; follow_ups: ReviewFinding[] };
-  // Identity is the four DECISION fields only: the twin echoes the whole finding back
-  // plus its own `disposition`/`disposition_reason`, so a whole-object key never matches.
-  const keyOf = (f: ReviewFinding) =>
-    JSON.stringify([f?.severity, f?.origin, f?.file !== undefined, f?.file, f?.outcome]);
-  const twinBlocking = new Set((parsed.blocking ?? []).map(keyOf));
-  const twinFollow = new Set((parsed.follow_ups ?? []).map(keyOf));
-  for (const f of FIXTURES) {
-    const expected = real.dispositionOf(f, CHANGED).verdict === "follow_up" ? "follow_up" : "blocking";
-    const key = keyOf(f);
-    const actual = twinBlocking.has(key) ? "blocking" : twinFollow.has(key) ? "follow_up" : "MISSING";
-    if (actual !== expected) {
-      problems.push(
-        `twin disagrees on ${JSON.stringify(f)}: module says ${expected}, doc twin says ${actual}`,
-      );
-    }
   }
   return problems;
 }
