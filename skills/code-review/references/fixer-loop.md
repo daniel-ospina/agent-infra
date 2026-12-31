@@ -171,7 +171,7 @@ for f in issues:
 prior = json.loads(sys.argv[3]) if len(sys.argv) > 3 else []
 full_diff_verified = (len(sys.argv) > 5 and sys.argv[5] == 'true')
 if (full_diff_verified and bool(changed) and sys.argv[1] and isinstance(issues, list)
-        and blocking == [] and actionable):
+        and actionable):
     prior = []
 fresh = list(blocking)
 used = set()
@@ -517,7 +517,7 @@ fi
 if [ "$SKIP_LOOP" != true ]; then
   BLOCKING_ISSUES_JSON="$NEXT_BLOCKING"
   FOLLOW_UPS_JSON="$NEXT_FOLLOW_UPS"
-  if [ "$NEXT_BLOCKING" = "[]" ] && [ "$L0_CLEAR_PENDING" = true ]; then PENDING_ISSUES_JSON='[]'; fi
+  if [ "$L0_CLEAR_PENDING" = true ] && { [ "$NEXT_BLOCKING" = "[]" ] || [ "$NEXT_ACTIONABLE" = true ]; }; then PENDING_ISSUES_JSON='[]'; fi
   ACTIONABLE="$NEXT_ACTIONABLE"
   SURVIVING_ISSUES_JSON="$BLOCKING_ISSUES_JSON"
   if [ "$BLOCKING_ISSUES_JSON" = "[]" ]; then
@@ -600,11 +600,12 @@ exact, case-sensitive class covered by both records. Keep missing or other class
 `PENDING_ISSUES_JSON` and retain the full `SURVIVING_ISSUES_JSON` on abort. Only set
 `SCAN_SCOPE=full-diff` and `SCAN_VERIFIED_HEAD="$FIX_HEAD"` when the fresh L6 scan
 covers the entire `gh pr diff $PR_NUMBER` at `$FIX_HEAD` and rechecks both pending and dispatched blockers.
-With zero blockers, this verified scan clears resolved pending blockers and lands
-as `clean` for `NO ISSUES FOUND` or `proportional-capped` if any follow-ups remain.
-Partial, unverified or stale-head scans retain unmatched blockers from both sets
-until a verified full-diff scan checks them. A verified scan with blockers still
-holds unmatched pending blockers.
+When all fresh blockers are actionable, a verified full-diff scan clears resolved
+pending and dispatched blockers and keeps the fresh blockers actionable. With zero
+blockers it lands as `clean` or, if follow-ups remain, `proportional-capped`.
+Malformed or unattributed blockers make even a verified scan non-actionable.
+Such scans and partial, unverified or stale-head scans retain unmatched blockers
+from both sets. Any retained blocker makes the result non-actionable.
 Honor L7's decision when researching the new repair.
 Do not replace the previous cycle's class evidence.
 
@@ -809,11 +810,12 @@ or malformed scan leaves the previous blockers in place. Stop on a failed scan.
 Set `SCAN_SCOPE=full-diff` and `SCAN_VERIFIED_HEAD="$FIX_HEAD"` only if this fresh
 scan reviewed the entire `gh pr diff $PR_NUMBER` at `$FIX_HEAD` and rechecked all
 pending and dispatched blockers. Leave both unset for narrowed, partial or unverified scans.
-A verified scan with zero blockers (`NO ISSUES FOUND` or follow-ups only)
-clears resolved pending blockers and lands as `clean` or, if follow-ups remain,
-`proportional-capped`. Partial, unverified or stale-head scans preserve unresolved
-pending and dispatched blockers. Only a verified full-diff scan can resolve omitted
-dispatched blockers. It retains unmatched pending blockers while any findings block.
+When all fresh blockers are actionable, a verified full-diff scan clears resolved
+pending and dispatched blockers and keeps the fresh blockers actionable. With zero
+blockers it lands as `clean` or, if follow-ups remain, `proportional-capped`.
+Malformed or unattributed blockers make even a verified scan non-actionable.
+Such scans and partial, unverified or stale-head scans retain unmatched blockers
+from both sets. Any retained blocker makes the result non-actionable.
 Without verified coverage, stop a zero-blocker result before recording the cycle.
 
 ```bash
@@ -885,9 +887,8 @@ fi
 FULL_DIFF_VERIFIED=false
 if full_diff_verified_for "$FIX_HEAD"; then
   FULL_DIFF_VERIFIED=true
-  PRIOR_BLOCKERS_JSON="${PENDING_ISSUES_JSON-[]}"
-else
-  PRIOR_BLOCKERS_JSON=$(python3 - "${PENDING_ISSUES_JSON-[]}" "${DISPATCH_ISSUES_JSON-[]}" <<'PY_PRIOR'
+fi
+PRIOR_BLOCKERS_JSON=$(python3 - "${PENDING_ISSUES_JSON-[]}" "${DISPATCH_ISSUES_JSON-[]}" <<'PY_PRIOR'
 import json, sys
 
 def reject_constant(value):
@@ -901,17 +902,17 @@ if not all(isinstance(row, dict) for row in prior):
     raise SystemExit(1)
 print(json.dumps(prior, allow_nan=False))
 PY_PRIOR
-  ) || { abort_cycle "tool-unavailable"; break; }
-fi
+) || { abort_cycle "tool-unavailable"; break; }
 DISPOSITION=$(disposition_json "$CURRENT_ISSUES_JSON" "$CHANGED_FILES_JSON" "$PRIOR_BLOCKERS_JSON" "${FOLLOW_UPS_JSON-[]}" "$FULL_DIFF_VERIFIED") || { abort_cycle "tool-unavailable"; break; }
 NEXT_BLOCKING=$(python3 -c "import json,sys; print(json.dumps(json.loads(sys.argv[1])['blocking']))" "$DISPOSITION") || { abort_cycle "tool-unavailable"; break; }
 NEXT_FOLLOW_UPS=$(python3 -c "import json,sys; print(json.dumps(json.loads(sys.argv[1])['follow_ups']))" "$DISPOSITION") || { abort_cycle "tool-unavailable"; break; }
+NEXT_ACTIONABLE=$(python3 -c 'import json,sys; v=json.loads(sys.argv[1])["actionable"]; assert isinstance(v, bool); print("true" if v else "false")' "$DISPOSITION") || { abort_cycle "tool-unavailable"; break; }
 if [ "$NEXT_BLOCKING" = "[]" ] && [ "$FULL_DIFF_VERIFIED" != true ]; then
   abort_cycle "tool-unavailable"; break
 fi
 BLOCKING_ISSUES_JSON="$NEXT_BLOCKING"
 FOLLOW_UPS_JSON="$NEXT_FOLLOW_UPS"
-if [ "$NEXT_BLOCKING" = "[]" ] && [ "$FULL_DIFF_VERIFIED" = true ]; then PENDING_ISSUES_JSON='[]'; fi
+if [ "$FULL_DIFF_VERIFIED" = true ] && { [ "$NEXT_BLOCKING" = "[]" ] || [ "$NEXT_ACTIONABLE" = true ]; }; then PENDING_ISSUES_JSON='[]'; fi
 DISPATCH_ISSUES_JSON='[]'
 LOOP_CYCLES=$CYCLE
 REVIEWED_HEAD=$FIX_HEAD

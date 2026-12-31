@@ -1132,7 +1132,7 @@ async function twinEquivalence(): Promise<string[]> {
       const rescanState = (step: string) => run(previous, 'CYCLE=3 REVIEWED_HEAD=prior SURVIVING_ISSUES_JSON="[3]"',
         loop(verified, scan, step, totals, detect),
         'echo "$EXIT_REASON/$LANDED/$CYCLE/$LOOP_CYCLES/$REVIEWED_HEAD/$BLOCKING_ISSUES_JSON/$FOLLOW_UPS_JSON/$SURVIVING_ISSUES_JSON"');
-      for (const key of ["NEXT_BLOCKING", "NEXT_FOLLOW_UPS"]) {
+      for (const key of ["NEXT_BLOCKING", "NEXT_FOLLOW_UPS", "NEXT_ACTIONABLE"]) {
         paired("L6.1 " + key + mode, rescanState(faultAt(disposition, key, false)) === "tool-unavailable/0/2/2/prior/[1]/[2]/[3]",
           rescanState(faultAt(disposition, key, true)) === "proportional-capped/1/3/3/" + baseHead + "/[]/[2]/[]");
       }
@@ -1199,7 +1199,8 @@ async function twinEquivalence(): Promise<string[]> {
       paired(name + " scan keeps pending blockers", isDeepStrictEqual(scopedScan(scope), heldState),
         isDeepStrictEqual(scopedScan(scope, readScan, "[]", "NO ISSUES FOUND", mutate(init, guard, "true")), resolved));
     }
-    const emptyOnly = mutate(helper, "and blocking == []", "and len(issues) == 0 and blocking == []");
+    const eligibility = "and actionable):";
+    const emptyOnly = mutate(helper, eligibility, "and len(issues) == 0 and actionable):");
     for (const [name, raw] of [["P3", p3], ["out-of-scope", issue.replaceAll("AGENTS.md", "other.ts")]]) {
       const follow = scopedScan(verified, readScan, "[]", raw);
       const [row] = scanRows(raw);
@@ -1254,6 +1255,9 @@ async function twinEquivalence(): Promise<string[]> {
     const pathReview = (row: unknown, fn = helper) => replay([
       init, fn, reviewed, l0, 'echo "$LANDED/$ACTIONABLE/$PENDING_ISSUES_JSON"', 'echo "$EXIT_REASON"', 'echo "$FOLLOW_UPS_JSON"',
     ].join("\n"), { RE_REVIEW: "true", SURVIVING_ISSUES_JSON: JSON.stringify([row]), PENDING_ISSUES_JSON: held }).split("\n");
+    const bomReader = { ...blockers[0], file: "\ufeffAGENTS.md" };
+    paired("L0 trims the cited path before attribution", pathReview(bomReader)[0] === "0/true/[]",
+      pathReview(bomReader, keepBom)[0] === "1/false/[]");
     const blocked = "0/false/" + held;
     const diffGuard = "if 'file' in f and (f['file'] is None or not cited or re.fullmatch(r'[./]+', cited)):";
     const annotationGuard = "if 'file' in f and (f['file'] is None or not rawfile or re.fullmatch(r'[./]+', rawfile)):";
@@ -1262,7 +1266,6 @@ async function twinEquivalence(): Promise<string[]> {
       ["non-text file", { ...blockers[0], file: ["AGENTS.md"] }, coerceFields],
       ["non-text outcome", { ...blockers[0], severity: "P3", outcome: { text: "lost" } }, coerceFields],
       ["blank outcome", { ...blockers[0], severity: "P3", outcome: "\ufeff" }, keepBom],
-      ["BOM-prefixed path", { ...blockers[0], file: "\ufeffAGENTS.md" }, keepBom],
       ["BOM diff path", { ...blockers[0], file: "\ufeff" }, keepBom],
       ["null diff path", { ...blockers[0], file: null }, allowBlank],
       ["space diff path", { ...blockers[0], file: "   " }, allowBlank],
@@ -1312,13 +1315,13 @@ async function twinEquivalence(): Promise<string[]> {
       paired("L6 rejects " + field + " " + JSON.stringify(value),
         rejected.status === "0/tool-unavailable" && rejected.actionable === undefined &&
         isDeepStrictEqual(rejected.pending, heldState.pending) && isDeepStrictEqual(rejected.deferred, []),
-        accepted.status === "0/" && accepted.actionable === false);
+        accepted.status === "0/" && accepted.actionable === (field !== "file"));
     }
     const bomPath = issue.replace("file: AGENTS.md", "file: \ufeffAGENTS.md");
     const cited = scopedScan(verified, readScan, "[]", bomPath);
-    paired("L6 trims the cited path before attribution", cited.status === "0/" && !cited.actionable &&
+    paired("L6 trims the cited path before attribution", cited.status === "0/" && cited.actionable &&
       cited.surviving[0]?.file === "AGENTS.md" && cited.surviving[0]?.disposition === "blocking" &&
-      isDeepStrictEqual(cited.pending, heldState.pending) && isDeepStrictEqual(cited.surviving.slice(1), heldState.surviving),
+      cited.pending.length === 0 && cited.surviving.length === 1,
       scopedScan(verified, withScan(scanWithoutBom), "[]", bomPath, init, keepBom).status === "1/proportional-capped");
     const [deltaStatus, deltaProof, deltaBlocking, deltaSurviving] = review(blocker).split("\n");
     const deltaRows = JSON.parse(deltaSurviving);
@@ -1365,9 +1368,20 @@ async function twinEquivalence(): Promise<string[]> {
         { ...blockedScan, rows: [reader, secondReader], pending: [] }),
       dispatchScan(pendingOnly, partialScope, emptyScan, []).state === "0/tool-unavailable/1/1/");
     const unverified = mutate(readScan, 'full_diff_verified_for "$FIX_HEAD"', "false");
-    paired("verified scan resolves omitted dispatched sibling",
-      isDeepStrictEqual(dispatchScan(readScan, verified, issue), { ...blockedScan, rows: [freshReader, timer], pending: [timer] }),
-      isDeepStrictEqual(dispatchScan(unverified, verified, issue).rows, [freshReader, timer, secondReader]));
+    const freshOnly = { ...blockedScan, actionable: true, rows: [freshReader], pending: [] };
+    const retained = { ...blockedScan, rows: [freshReader, timer, secondReader], pending: [timer] };
+    const keepPending = (step: string) => mutate(step, ' || [ "$NEXT_ACTIONABLE" = true ]', "");
+    paired("verified scan resolves omitted pending and dispatched blockers",
+      isDeepStrictEqual(dispatchScan(readScan, verified, issue), freshOnly),
+      isDeepStrictEqual(dispatchScan(unverified, verified, issue), retained));
+    paired("L6.1 clears pending state before the next cycle",
+      isDeepStrictEqual(dispatchScan(readScan, verified, issue), freshOnly),
+      isDeepStrictEqual(dispatchScan(keepPending(readScan), verified, issue), { ...freshOnly, pending: [timer] }));
+    for (const [name, scope] of [...invalidProofs, ["unverified", ""]]) {
+      paired(name + " scan retains both unmatched sets",
+        isDeepStrictEqual(dispatchScan(readScan, scope, issue), retained),
+        isDeepStrictEqual(dispatchScan(mutate(readScan, 'full_diff_verified_for "$FIX_HEAD"', "true"), scope, issue), freshOnly));
+    }
     for (const [raw, reason] of [[emptyScan, "clean"], [p3, "proportional-capped"]]) {
       paired("verified scan clears both sets for " + reason,
         isDeepStrictEqual(dispatchScan(readScan, verified, raw),
@@ -1406,15 +1420,38 @@ async function twinEquivalence(): Promise<string[]> {
     const stallError = "STALL_THRESHOLD=0\n" + readScan;
     paired("stall failure consumes scan proof", noPending(verified, emptyScan, stallError) === "0/tool-unavailable" + committed,
       noPending(verified, emptyScan, mutate(stallError, "unset FULL_DIFF_VERIFIED; EXIT_REASON", "EXIT_REASON")) === "0/tool-unavailable" + committed + "x");
-    for (const [name, payload] of [["blocker", blocker], ["malformed", "[null]"]]) {
-      const step = [count, 'CURRENT_ISSUES_JSON="$PATTERN_SCAN_RAW"', disposition, totals, detect].join("\n");
-      const result = scopedScan(verified, step, "[]", payload);
-      const bypass = scopedScan(verified, step, "[]", payload, init,
-        mutate(helper, "and blocking == [] and actionable", ""));
-      paired("verified " + name + " keeps unmatched pending blockers",
-        result.surviving[0]?.disposition === "blocking" &&
-        isDeepStrictEqual(result, { ...heldState, surviving: [result.surviving[0], ...heldState.surviving] }),
-        bypass.surviving.length === 1);
+    const resolvedTimer = JSON.stringify([timer]);
+    const oldGuard = mutate(helper, eligibility, "and blocking == [] and actionable):");
+    const classify = (fn: string) => JSON.parse(replay([fn,
+      'disposition_json "$SURVIVING_ISSUES_JSON" "$ALLOWLIST_JSON" "$PENDING_ISSUES_JSON" "[]" true',
+    ].join("\n"), { SURVIVING_ISSUES_JSON: blocker, PENDING_ISSUES_JSON: resolvedTimer }));
+    paired("verified disposition replaces resolved pending blocker",
+      isDeepStrictEqual(classify(helper), { blocking: [freshReader], follow_ups: [], actionable: true }),
+      isDeepStrictEqual(classify(oldGuard), { blocking: [freshReader, timer], follow_ups: [], actionable: false }));
+    const initialOrRetry = (step: string, retry: boolean) => replay([init, helper, reviewed, step,
+      'echo "$ACTIONABLE"', 'echo "$PENDING_ISSUES_JSON"', 'echo "$SURVIVING_ISSUES_JSON"',
+    ].join("\n"), { RE_REVIEW: String(retry), SURVIVING_ISSUES_JSON: blocker, PENDING_ISSUES_JSON: resolvedTimer })
+      .split("\n").map(line => JSON.parse(line));
+    paired("L0 verified re-review clears resolved pending blocker",
+      isDeepStrictEqual(initialOrRetry(l0, true), [true, [], [freshReader]]),
+      isDeepStrictEqual(initialOrRetry(keepPending(l0), true), [true, [timer], [freshReader]]));
+    paired("L0 initial review retains handoff alongside fresh blocker",
+      isDeepStrictEqual(initialOrRetry(l0, false), [false, [timer], [freshReader, timer]]),
+      isDeepStrictEqual(initialOrRetry(mutate(l0, "L0_CLEAR_PENDING=false", "L0_CLEAR_PENDING=true"), false),
+        [true, [], [freshReader]]));
+    const rawScan = mutate(readScan, scan, 'CURRENT_ISSUES_JSON="$PATTERN_SCAN_RAW"');
+    for (const rows of [[null], [reader, null]]) {
+      const runMalformed = (step: string) => dispatchScan(step, verified, JSON.stringify(rows), [timer], JSON.stringify([secondReader]));
+      const result = runMalformed(rawScan);
+      const fresh = result.rows.slice(0, rows.length);
+      paired("verified malformed scan retains both prior sets with " + rows.length + " findings",
+        fresh.at(-1)?.disposition === "blocking" && (!rows[0] || isDeepStrictEqual(fresh[0], freshReader)) &&
+        isDeepStrictEqual(result, { ...blockedScan, rows: [...fresh, timer, secondReader], pending: [timer] }),
+        isDeepStrictEqual(runMalformed(mutate(rawScan, '"$PRIOR_BLOCKERS_JSON"', '"$PENDING_ISSUES_JSON"')).rows, [...fresh, timer]));
+      paired("malformed scan cannot resolve by omission " + rows.length,
+        result.actionable === false && result.rows.length === rows.length + 2,
+        isDeepStrictEqual(scopedScan(verified, rawScan, "[]", JSON.stringify(rows), init,
+          mutate(helper, eligibility, "):")).surviving, fresh));
     }
     for (const [name, fresh, files, args, guard] of [
       ["empty diff", "[]", [], '"[]" true', "and bool(changed)"],
@@ -1651,6 +1688,16 @@ async function twinEquivalence(): Promise<string[]> {
       'printf "%s" "${EXIT_REASON:-$FIXER_PLAN_TEXT}"'].join("\n");
     const inputs = { N: "3", RAW: approachRaw.replace("sound", "whack-a-mole-reframe"), PATTERN_SCAN_RAW: issue + "\n" + other,
       REVIEWED_HEAD: fixHead, WORKTREE_CREATED: "true" };
+    const nextRepair = (fn: string) => replay([init, fn, proof, verified, 'APPROACH_CHECK_RAW="$RAW" ACTIONABLE=false',
+      'unset "${REVIEW_FIELDS[@]}"', loop(readScan, progress, log,
+        'echo "$ACTIONABLE/$PENDING_ISSUES_JSON"', CANONICAL_L1_FENCE,
+        "RESEARCH_SOURCE=next RESEARCH_DIRECTION=plan", research, l2,
+        'echo "$CYCLE"', 'echo "$DISPATCH_ISSUES_JSON"'),
+    ].join("\n"), { N: "3", RAW: approachRaw, PATTERN_SCAN_RAW: issue, PENDING_ISSUES_JSON: resolvedTimer }).split("\n");
+    const [afterReview, cycle, repair] = nextRepair(helper);
+    paired("verified L6.1 and L7 authorize only the fresh blocker at L1",
+      afterReview === "true/[]" && cycle === "4" && isDeepStrictEqual(JSON.parse(repair), [freshReader]),
+      isDeepStrictEqual(nextRepair(oldGuard), ["false/" + resolvedTimer]));
     const drift = (step: string) => replay(mutate(transition, research,
       'HEAD_SHA="$NEXT" LIVE_SHA="$NEXT"\n' + step), { ...inputs, NEXT: fixHead });
     paired("both heads moved after scan", drift(research) === "git-error",
@@ -1717,7 +1764,7 @@ async function twinEquivalence(): Promise<string[]> {
       paired("rejected audit counter " + value, rejectedCount(cleanup, value) === inherited + "/0/0/0",
         rejectedCount(mutate(cleanup, "REPORT_CYCLES=0", "REPORT_CYCLES=1"), value) === inherited + "/1/1/1");
     }
-    const expectedControls = 324;
+    const expectedControls = 336;
     console.log(`  in-session mutation controls caught: ${controls}/${expectedControls} (24 Unicode whitespace cases, C.UTF-8)`);
     if (controls !== expectedControls) problems.push("in-session mutation control count changed");
   } finally {
