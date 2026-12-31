@@ -54,22 +54,17 @@ def marked(blob):
     blob = blob.removeprefix(b"\xef\xbb\xbf")
     if not blob.startswith(b"---"):
         return False
-    # Match extractFrontmatter in scripts/frontmatter-validate.mjs, including delimiter comments.
     blob = blob.replace(b"\r\n", b"\n").replace(b"\r", b"\n")
-    # In a unified patch the next file's --- line would look like a closing delimiter.
+    # A unified patch deleting a line containing "--" has a standalone "---" too.
     if re.match(rb"--- [^\n]+\n\+\+\+ [^\n]+\n@@ -\d", blob):
         return False
-    end = blob.find(b"\n---", 3)
-    if end == -1:
-        # Retain the gate's existing protection for explicit YAML document ends.
-        explicit = re.search(rb"\n\.\.\.[ \t]*(?=\n|$)", blob)
-        if explicit:
-            end = explicit.start()
-    if end == -1:
+    # A Markdown rule in the body must not extend an explicitly ended YAML header.
+    end = re.search(rb"\n(?:---|\.\.\.)(?:[ \t]+#.*|[ \t]*)$", blob, re.MULTILINE)
+    if not end:
         if re.fullmatch(rb"---[ \t]*(?:#.*)?", blob.partition(b"\n")[0]):
             raise ValueError("unterminated frontmatter")
         return False
-    header = yaml.load(blob[4:end], Loader=Frontmatter)
+    header = yaml.load(blob[4:end.start()], Loader=Frontmatter)
     if not isinstance(header, dict) or "canonical" not in header:
         return False
     if type(header["canonical"]) is not bool:

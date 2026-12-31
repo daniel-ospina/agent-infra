@@ -12,7 +12,7 @@ aboutObjects: agent-infra, issue-4336, issue-5108
 # The spend governor (`#4336` Part C)
 
 `scripts/orchestrator-harness/spend-governor.sh` — a **pre-dispatch gate** for remediation spend.
-Given a prospective dispatch it emits one line and its **exit code is the verdict**:
+For each dispatch, check both the exit code and the decision line.
 
 ```
 allowed pr=4350 class=remediation reason=under-budget remaining=2718136 ceiling=2718136 remediation=0 product=13590681 unattributed=0 unmeasured=0 attempts=0/3 breaker=closed attribution=declared window=24h coverage=ledger-OK
@@ -25,12 +25,12 @@ All three of those lines were produced by reading **real transcripts** on this b
 
 | verdict | exit | meaning |
 |---|---|---|
-| `allowed` | 0 | dispatch it |
+| `allowed` | 0 | dispatch only after validating the allowance for this PR and class |
 | `held` | 3 | budget is LOW, or the meter could not be read — do not dispatch, label the blocked PR |
 | `denied` | 4 | FREEZE / breaker open / attempt cap / **unreadable ledger** / **ledger that will not accept a row** — do not dispatch |
 | usage error | 2 | a typo, never a verdict (so a bad flag can never look like a denial) |
 
-⛔ A gate that only prints is advisory. The exit code is the enforcement.
+Stop on empty, malformed or contradictory output, even with exit 0.
 
 ## Why it exists
 
@@ -221,10 +221,17 @@ deletes tests. Explain any deletion in review. Classify promised textual output
 as `behavior`. Stop collecting evidence at the first match. An absent or failed
 mutation run cannot stand in for a kill.
 
+## Governor calls and settlement
+
+For a direct remediation launch, pass the dispatcher to `red-triage.py`.
+This example assumes a consistent rerun, a behavior assertion and a killed
+mutant. Supply the observed values for the current failure.
+
 ```bash
-python3 -I "$gate" triage "${change[@]}" --rerun-head "$RERUN_SHA" \
-  --rerun consistent --assertion behavior --mutant killed \
-  -- "$TRUSTED_DISPATCHER" "$PR" "$HEAD_SHA"
+python3 -I scripts/orchestrator-harness/red-triage.py triage \
+  --repo "$REPO" --pr "$PR" --base "$BASE" --head "$HEAD_SHA" \
+  --rerun-head "$RERUN_SHA" --rerun consistent --assertion behavior --mutant killed \
+  -- "$TRUSTED_DISPATCHER" "$PR" "$HEAD_SHA" || exit "$?"
 ```
 
 Omit `--` and the command for classification alone. Only a product defect with
@@ -237,17 +244,6 @@ The dispatcher inherits the class and must retain load, claim, review and other
 gates. It owns exactly one settlement per launch, including failures, as below.
 Do not call `decide` twice. A dispatcher's exit status propagates to the caller.
 Run `bash scripts/orchestrator-harness/red-triage.test.sh` to exercise both commands.
-
-## Governor calls and settlement
-
-For direct governor callers only, stop on every nonzero verdict. The triage
-launcher already performs this step for a product fix.
-
-```bash
-bash scripts/orchestrator-harness/spend-governor.sh decide \
-  --pr "$PR" --class remediation || exit "$?"
-TASK_DISPATCH_CLASS=remediation dispatch
-```
 
 In the dispatcher's completion callback, record one outcome (`landed`, `failed`
 or `abandoned`). Set `NO_MODEL_CALL=1` only when verified independently. Empty

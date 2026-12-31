@@ -42,6 +42,7 @@ expect() {
     printf 'FAIL %s expected %s %s, got %s %s\n' "$name" "$status" "$token" "$rc" "$out" >&2
     exit 1
   fi
+  last_output=$out
   count=$((count + 1))
 }
 identity=(--repo acme/example --pr 17)
@@ -54,7 +55,7 @@ permission() {
 printf '%s\n' --- 'canonical: false' --- 'canonical: true' > docs/ordinary.md
 printf 'canonical: true\n' > docs/ONTOLOGY-CHANGELOG.md
 for file in one two; do
-  printf '%s\n' "--- a/$file" "+++ b/$file" '@@ -1 +1 @@' '-title: old' '+title: new'
+  printf '%s\n' "--- a/$file" "+++ b/$file" '@@ -1,2 +1 @@' '-title: old' '---' '+title: new'
 done > ordinary.patch
 printf '# canonical: true\n' >> comment.py
 printf 'ok\n' > $'newline\nname'
@@ -97,16 +98,16 @@ cp "$here/canonical-paths.tsv" "$manifest"
 base256=$(snapshot "$manifest")
 printf 'changed\n' > docs/ONTOLOGY.md
 head256=$(snapshot docs/ONTOLOGY.md)
-signed256() {
+signed_gate() {
   local name=$1 status=$2 token=$3 from=$4 to=$5
   printf 'canonical-approval-v1 acme/example 17 %s %s\n' "$from" "$to" > "$tmp/$name"
   ssh-keygen -q -Y sign -n canonical-paths -f "$tmp/key" "$tmp/$name"
   expect "$name" "$status" "$token" gate "${identity[@]}" --base "$from" --head "$to" \
     --signers "$tmp/signers" --signature "$tmp/$name.sig"
 }
-signed256 full-sha256 0 owner-approved "$base256" "$head256"
-signed256 short-base 2 'full commit' "${base256:0:40}" "$head256"
-signed256 short-head 2 'full commit' "$base256" "${head256:0:40}"
+signed_gate full-sha256 0 owner-approved "$base256" "$head256"
+signed_gate short-base 2 'full commit' "${base256:0:40}" "$head256"
+signed_gate short-head 2 'full commit' "$base256" "${head256:0:40}"
 cd "$tmp/repo"
 git mv docs/ONTOLOGY.md moved.md
 head=$(snapshot)
@@ -144,6 +145,15 @@ for style in cr-only commented compact yaml-end; do
   head=$(snapshot note)
   permission "$style-strip" 4 owner-approval
 done
+base=$head
+printf '%s\n' --- 'canonical: true' ... 'Body text' --- 'More text' > note
+head=$(snapshot note)
+permission yaml-rule-unsigned 4 owner-approval
+signed_gate yaml-rule-signed 0 owner-approved "$base" "$head"
+base=$head
+printf '%s\n' --- '---key: one' '...key: two' '---#key: three' '...#key: four' 'canonical: true' --- body > prefixes
+head=$(snapshot prefixes)
+permission delimiter-prefixes 4 owner-approval
 for path in docs/architecture/STORAGE-ARCHITECTURE.md config/surface-manifest.yml \
   docs/product/canonical-mcp-tools.md docs/product/mcp-sdk-surface.md \
   mcp-servers/orchestrator/server.py mcp-servers/seo-intelligence/server.ts \
@@ -229,16 +239,21 @@ triage unknown 2 error "${behavior[@]}" --mutant unknown "${launch[@]}"
 triage missing 2 error "${behavior[@]}" "${launch[@]}"
 triage missing-assertion 2 'missing assertion' "${same[@]}" --mutant killed "${launch[@]}"
 triage contradictory 2 repeated "${behavior[@]}" --mutant survived --mutant killed "${launch[@]}"
+triage contradictory-head 2 repeated --rerun-head "$canonical" "${product[@]}" "${launch[@]}"
+triage contradictory-rerun 2 repeated --rerun inconsistent "${product[@]}" "${launch[@]}"
+triage contradictory-assertion 2 repeated --assertion shape "${product[@]}" "${launch[@]}"
+triage contradictory-kind 2 repeated "${same[@]}" --assertion line --test-kind product --test-kind incidental "${launch[@]}"
 triage flake 3 quarantine --rerun-head "$head" --rerun inconsistent --assertion shape "${launch[@]}"
 for kind in shape text line format prose; do
   triage "$kind" 3 delete-change-detector "${same[@]}" --assertion "$kind" --test-kind incidental "${launch[@]}"
 done
 triage vacuous 3 delete-vacuous-test "${behavior[@]}" --mutant survived --test-kind incidental "${launch[@]}"
 preserve() {
-  local name=$1
+  local name=$1 kind
   shift
-  triage "$name-shape" 3 preserve-test "${same[@]}" --assertion shape "$@" "${launch[@]}"
-  triage "$name-text" 3 preserve-test "${same[@]}" --assertion text "$@" "${launch[@]}"
+  for kind in shape text line format prose; do
+    triage "$name-$kind" 3 preserve-test "${same[@]}" --assertion "$kind" "$@" "${launch[@]}"
+  done
   triage "$name-survived" 3 preserve-test "${behavior[@]}" --mutant survived "$@" "${launch[@]}"
 }
 preserve product --test-kind product
@@ -249,43 +264,78 @@ triage canonical 4 owner-approval --rerun-head "$head" --rerun consistent --asse
 triage order 3 delete-change-detector --rerun-head "$head" --rerun consistent --assertion line --test-kind incidental "${launch[@]}"
 head=$ordinary
 triage dry 0 product-defect "${product[@]}"
+jq -e '.outcome == "product-defect" and .action == "fix-product"' <<< "$last_output" >/dev/null || {
+  printf 'FAIL dry unexpected classification: %s\n' "$last_output" >&2
+  exit 1
+}
 test ! -e "$PI_CODING_AGENT_DIR"
 
+invalid_allowance() {
+  printf '%s\n' "$2" > "$tmp/decision"
+  triage "$1" 2 'invalid governor allowance' "${product[@]}" "${launch[@]}"
+}
 bad_governor() {
-  local gate="$tmp/red-triage.py" allowance
+  local gate="$tmp/red-triage.py" allowance low status
   cp "$here/red-triage.py" "$gate"
   : > "$tmp/spend-governor.sh"
   triage silent 2 'invalid governor allowance' "${product[@]}" "${launch[@]}"
   allowance=$(PI_CODING_AGENT_DIR="$tmp/sample" bash "$governor" decide --class remediation --pr 17)
   printf '%s\n' 'cat "$HOME/decision"' > "$tmp/spend-governor.sh"
-  printf '%s\n' 'allowed pr=17 class=remediation' > "$tmp/decision"
-  triage incomplete 2 'invalid governor allowance' "${product[@]}" "${launch[@]}"
-  printf '%s\n' "${allowance/pr=17/pr=18}" > "$tmp/decision"
-  triage misattributed 2 'invalid governor allowance' "${product[@]}" "${launch[@]}"
-  printf '%s\n' "${allowance/class=remediation/class=product}" > "$tmp/decision"
-  triage wrong-class 2 'invalid governor allowance' "${product[@]}" "${launch[@]}"
-  printf '%s\n' "${allowance/allowed/denied}" > "$tmp/decision"
-  triage false-success 2 'invalid governor allowance' "${product[@]}" "${launch[@]}"
-  printf '%s\n' "${allowance/attempts=0/attempts=1}" > "$tmp/decision"
-  triage empty-attempts 2 'invalid governor allowance' "${product[@]}" "${launch[@]}"
-  printf '%s\n' "${allowance/no-spend-yet/under-budget}" > "$tmp/decision"
-  triage inconsistent-budget 2 'invalid governor allowance' "${product[@]}" "${launch[@]}"
+  invalid_allowance incomplete 'allowed pr=17 class=remediation'
+  invalid_allowance misattributed "${allowance/pr=17/pr=18}"
+  invalid_allowance wrong-class "${allowance/class=remediation/class=product}"
+  invalid_allowance false-success "${allowance/allowed/denied}"
+  invalid_allowance empty-attempts "${allowance/attempts=0/attempts=1}"
+  invalid_allowance empty-unattributed "${allowance/unattributed=0/unattributed=1}"
+  invalid_allowance inconsistent-budget "${allowance/no-spend-yet/under-budget}"
+  invalid_allowance false-zero-balance "${allowance/remaining=0/remaining=1}"
+  invalid_allowance false-zero-ceiling "${allowance/ceiling=0/ceiling=1}"
+  invalid_allowance false-zero-product "${allowance/product=0/product=1}"
+  invalid_allowance false-zero-remediation "${allowance/remediation=0/remediation=1}"
   printf '%s\n' "$allowance" "$allowance" > "$tmp/decision"
   triage multiple 2 'invalid governor allowance' "${product[@]}" "${launch[@]}"
+  printf '%s\n' "$allowance" > "$tmp/decision"
+  expect requested-pr 2 'invalid governor allowance' triage --repo acme/example --pr 19 \
+    --base "$base" --head "$head" "${product[@]}" "${launch[@]}"
+
   PI_CODING_AGENT_DIR="$tmp/sample" bash "$governor" settle --pr 16 --class product \
     --dispatch-id funded --outcome landed --tokens 50000000 --quiet
   allowance=$(PI_CODING_AGENT_DIR="$tmp/sample" bash "$governor" decide --class remediation --pr 17)
-  printf '%s\n' "${allowance/attempts=1/attempts=3}" > "$tmp/decision"
-  triage exhausted 2 'invalid governor allowance' "${product[@]}" "${launch[@]}"
-  printf '%s\n' "${allowance/remaining=10000000/remaining=9000000}" > "$tmp/decision"
-  triage wrong-balance 2 'invalid governor allowance' "${product[@]}" "${launch[@]}"
-  printf '%s\n' "${allowance/product=50000000/product=10000000}" > "$tmp/decision"
-  triage wrong-ceiling 2 'invalid governor allowance' "${product[@]}" "${launch[@]}"
-  allowance=${allowance/remaining=10000000/remaining=2000000}
-  printf '%s\n' "${allowance/remediation=0/remediation=8000000}" > "$tmp/decision"
-  triage below-estimate 2 'invalid governor allowance' "${product[@]}" "${launch[@]}"
+  invalid_allowance unmeasured "${allowance/unmeasured=0/unmeasured=1}"
+  invalid_allowance open-breaker "${allowance/breaker=closed/breaker=open}"
+  invalid_allowance wrong-window "${allowance/window=24h/window=48h}"
+  invalid_allowance wrong-attribution "${allowance/attribution=declared/attribution=heuristic}"
+  invalid_allowance wrong-limit "${allowance/attempts=1\/3/attempts=1/4}"
+  invalid_allowance wrong-coverage "${allowance/ledger-OK/ledger-EMPTY}"
+  invalid_allowance exhausted "${allowance/attempts=1/attempts=3}"
+  invalid_allowance wrong-balance "${allowance/remaining=10000000/remaining=9000000}"
+  invalid_allowance wrong-ceiling "${allowance/product=50000000/product=10000000}"
+  low=${allowance/remaining=10000000/remaining=2000000}
+  invalid_allowance below-estimate "${low/remediation=0/remediation=8000000}"
+
+  printf '%s\n' "$allowance" > "$tmp/decision"
+  for status in 3 4; do
+    printf '%s\n' 'cat "$HOME/decision"' "exit $status" > "$tmp/spend-governor.sh"
+    triage "refused-$status" "$status" "$allowance" "${product[@]}" "${launch[@]}"
+  done
 }
 bad_governor
+
+timeouts() {
+  local bin="$tmp/slow" gate="$tmp/slow/red-triage.py"
+  mkdir "$bin"
+  # Shorten only the fixture's deadline. Even without a timeout each stub exits on its own.
+  sed 's/^TIMEOUT = 60$/TIMEOUT = 0.5/' "$here/red-triage.py" > "$gate"
+  printf '%s\n' '#!/bin/sh' 'exec sleep 2' > "$bin/git"
+  chmod +x "$bin/git"
+  PATH="$bin:$PATH" permission git-timeout 2 'timed out'
+  mv "$bin/git" "$bin/ssh-keygen"
+  PATH="$bin:$PATH" expect signature-timeout 2 'timed out' gate "${identity[@]}" \
+    --base "$base" --head "$canonical" "${approval[@]}"
+  mv "$bin/ssh-keygen" "$bin/spend-governor.sh"
+  triage governor-timeout 2 'timed out' "${product[@]}" "${launch[@]}"
+}
+timeouts
 
 ledger="$PI_CODING_AGENT_DIR/audit/provider-failover.jsonl"
 printf 'LAUNCH:remediation\n' >> "$tmp/expected"
