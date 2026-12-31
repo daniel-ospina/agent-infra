@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/verify-17702-map-handoff.log"
+    },
+    {
+      "kind": "branch",
+      "value": "verify/17702-map-handoff"
+    },
+    {
+      "kind": "sha",
+      "value": "f5025f5cced6691e15469ab4a40b17dcde5e59cd"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/verify-17702-map-handoff"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 248,
+  "ended_at": 1798750998,
+  "exit_code": 0,
+  "heartbeat_at": 1798750998,
+  "host": "pi-cell-5",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-5.kbg-verify-17702-map-handoff-1798750750-p3065403-9db4512a",
+  "lease_until": 1798787598,
+  "pid": 3065403,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1798750750,
+  "state": "DONE",
+  "tag": "verify-17702-map-handoff",
+  "worktree": "/home/cmux/tortoise/.worktrees/verify-17702-map-handoff"
+}
