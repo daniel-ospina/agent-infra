@@ -1268,6 +1268,10 @@ Filter out issues with score < 50. Serialize the fresh findings, using `[]` when
 For a nested scan, return the result to the active controller for L6.1 disposition
 with pending blockers, even when the scan is empty. Otherwise run Initialize and L0
 in `references/fixer-loop.md`. Only a landing with no blockers can clear the gate.
+For a standalone `--re-review` (`RE_REVIEW=true`), clearing the gate requires a
+fresh review of the full PR diff at `$REVIEWED_HEAD`. After `## Initialize` and
+before L0, set `SCAN_SCOPE=full-diff` and `SCAN_VERIFIED_HEAD="$REVIEWED_HEAD"`
+only if that review covered the full diff.
 
 **Fixer configuration** — read `operations/ai-workflow-tools/config.json` (defaults if missing):
 - `fixer_enabled`: default `true`
@@ -1987,7 +1991,9 @@ Targeted review on fix commits only. Reviewer **A**'s history half is static —
 
 **Step A — Identify fix commits:** Sub-agent finds commits pushed after the most recent "### Code review" bot comment. Returns fix commit SHAs + distinct file count + combined delta diff.
 
-**Step B — Scope check:** If >4 files changed → fall back to full review.
+**Step B — Scope check:** If more than four files changed, fall back to full review.
+With four or fewer changed files, a standalone delta review can report blockers
+but cannot set `LANDED=1`, return `clean` or `proportional-capped`, or record a clean verdict.
 
 **Step C — CLAUDE.md paths:** Same as Step 2.
 
@@ -1995,7 +2001,10 @@ Targeted review on fix commits only. Reviewer **A**'s history half is static —
 
 **Step E — Continue from Step 5:** Score, filter and reconcile under Step 6. Return a nested
 scan to the active controller. For a standalone re-review, skip repair dispatch, re-check,
-comment, log and record the eligible verdict (Step 10). Append `(re-review: fix-commits delta)` to comment header.
+comment, log and record only an eligible verdict (Step 10). To clear the gate, review
+the full diff at `$REVIEWED_HEAD` afresh and set `SCAN_SCOPE=full-diff` and
+`SCAN_VERIFIED_HEAD="$REVIEWED_HEAD"` after `## Initialize` as described in Step 6.
+Append `(re-review: fix-commits delta)` to the comment header for delta reviews.
 
 ## False Positives to Ignore
 

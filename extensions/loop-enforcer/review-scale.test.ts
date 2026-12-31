@@ -677,9 +677,11 @@ async function twinEquivalence(): Promise<string[]> {
       'if DIFF_FILES=$(gh pr diff "$PR_NUMBER" --name-only); then\n  ALLOWLIST_JSON=$(python3',
       'if ALLOWLIST_JSON=$(gh pr diff "$PR_NUMBER" --name-only | python3'),
       '" <<< "$DIFF_FILES") || ALLOWLIST_JSON=\'[]\'', '"); then :');
+    // Isolate a failed allowlist fetch from the review's own diff coverage.
+    const reviewed = 'SCAN_SCOPE=full-diff SCAN_VERIFIED_HEAD="$REVIEWED_HEAD"';
     const partial = (step: string, reReview: string) => replay([
       'gh() { case "$2" in diff) echo other.ts; return 1 ;; view) if [ "$5" = headRefOid ]; then echo "$HEAD_SHA"; fi ;; esac; }',
-      step, init, l0,
+      step, init, reviewed, l0,
       'echo "$EXIT_REASON/$SKIP_LOOP/$LANDED"', 'echo "$FOLLOW_UPS_JSON"', 'echo "$SURVIVING_ISSUES_JSON"',
     ].join("\n"), { RE_REVIEW: reReview }).split("\n");
     for (const reReview of ["false", "true"]) {
@@ -1139,9 +1141,9 @@ async function twinEquivalence(): Promise<string[]> {
       paired("discard scan proof at " + name, replay(source) === "scope:",
         replay(mutate(source, target, "\n:")) === "scope:xxxx");
     }
-    const scopedScan = (scope = verified, step = readScan, prior = "[]", raw = "NO ISSUES FOUND") => {
+    const scopedScan = (scope = verified, step = readScan, prior = "[]", raw = "NO ISSUES FOUND", initialize = init) => {
       const [status, proofState, surviving, pending, deferred, result] = replay([
-        init, helper, "CYCLE=2 CYCLE_FILE_COUNT=1", 'PENDING_ISSUES_JSON="$HELD"', scope, loop(step),
+        initialize, helper, "CYCLE=2 CYCLE_FILE_COUNT=1", 'PENDING_ISSUES_JSON="$HELD"', scope, loop(step),
         'echo "$LANDED/$EXIT_REASON"', scopeState, 'echo "$SURVIVING_ISSUES_JSON"', 'echo "$PENDING_ISSUES_JSON"',
         'echo "$FOLLOW_UPS_JSON"', 'echo "$DISPOSITION"',
       ].join("\n"), { FIX_HEAD: fixHead, HEAD_SHA: fixHead, PATTERN_SCAN_RAW: raw, HELD: held, FOLLOW_UPS_JSON: prior }).split("\n");
@@ -1159,12 +1161,13 @@ async function twinEquivalence(): Promise<string[]> {
     paired("verified clean scan keeps follow-ups", isDeepStrictEqual(deferredScan(readScan),
       { ...resolved, status: "1/proportional-capped", deferred: [processProse] }),
       isDeepStrictEqual(deferredScan(mutate(readScan, '"${FOLLOW_UPS_JSON-[]}"', '"[]"')), resolved));
-    for (const [name, scope, guard] of [
-      ["partial", 'SCAN_SCOPE=partial SCAN_VERIFIED_HEAD="$FIX_HEAD"', '[ "${SCAN_SCOPE:-}" = "full-diff" ]'],
-      ["stale", "SCAN_SCOPE=full-diff SCAN_VERIFIED_HEAD=" + baseHead, '[ "${SCAN_VERIFIED_HEAD:-}" = "$FIX_HEAD" ]'],
-    ]) {
+    const invalidProofs = [
+      ["partial", "SCAN_SCOPE=partial SCAN_VERIFIED_HEAD=" + fixHead, '[ "${SCAN_SCOPE:-}" = "full-diff" ]'],
+      ["stale", "SCAN_SCOPE=full-diff SCAN_VERIFIED_HEAD=" + baseHead, '[ "${SCAN_VERIFIED_HEAD:-}" = "$1" ]'],
+    ];
+    for (const [name, scope, guard] of invalidProofs) {
       paired(name + " scan keeps pending blockers", isDeepStrictEqual(scopedScan(scope), heldState),
-        isDeepStrictEqual(scopedScan(scope, mutate(readScan, guard, "true")), resolved));
+        isDeepStrictEqual(scopedScan(scope, readScan, "[]", "NO ISSUES FOUND", mutate(init, guard, "true")), resolved));
     }
     const p3Scan = (step: string) => scopedScan(verified, step, "[]", p3);
     paired("non-empty scan keeps pending state", isDeepStrictEqual(p3Scan(readScan).pending, JSON.parse(held)),
@@ -1177,6 +1180,42 @@ async function twinEquivalence(): Promise<string[]> {
     const rejectedScan = "0/tool-unavailable/1/1/" + baseHead + "/" + blocker + "\nscope:";
     const committed = "/2/2/" + fixHead + "/[]\nscope:";
     const beforeCommit = '[ "$NEXT_BLOCKING" = "[]" ] && [ "$FULL_DIFF_VERIFIED" != true ]';
+    // Keep FIX_HEAD distinct so a standalone review must check REVIEWED_HEAD.
+    const review = (findings: string, scope = "", step = l0, initialize = init, mode = "RE_REVIEW=true") =>
+      replay([mode, initialize, helper, 'BLOCKING_ISSUES_JSON="[1]"', scope, step,
+        'echo "$LANDED/$EXIT_REASON/$SKIP_LOOP"', scopeState, 'echo "$BLOCKING_ISSUES_JSON"', 'echo "$SURVIVING_ISSUES_JSON"',
+      ].join("\n"), { REVIEWED_HEAD: fixHead, HEAD_SHA: fixHead, SURVIVING_ISSUES_JSON: findings });
+    const unguarded = mutate(l0, '[ "$FULL_DIFF_VERIFIED" != true ]', "false");
+    const requireProof = mutate(l0, '[ "${RE_REVIEW:-false}" != true ] || ', "");
+    for (const [findings, reason] of [["[]", "clean"], [JSON.stringify(scanRows(p3)), "proportional-capped"]]) {
+      const stopped = "0/tool-unavailable/true\nscope:\n[1]\n" + findings;
+      const landed = "1/" + reason + "/true\nscope:\n[]\n[]";
+      for (const [name, scope, guard] of [...invalidProofs, ["missing", "", ""]]) {
+        const rejected = review(findings, scope) === stopped;
+        paired("L0 " + name + " cannot land " + reason, rejected, review(findings, scope, unguarded) === landed);
+        if (guard) paired("L0 " + name + " proof for " + reason, rejected,
+          review(findings, scope, l0, mutate(init, guard, "true")) === landed);
+      }
+      const inherited = reviewed + "\n" + init;
+      paired("L0 discards inherited proof for " + reason, review(findings, "", l0, inherited) === stopped,
+        review(findings, "", l0, mutate(inherited, "\nunset " + scopeVars, "\n:")) === landed);
+      const fresh = review(findings, reviewed);
+      paired("L0 verified " + reason, fresh === landed,
+        review(findings, reviewed, mutate(l0, 'full_diff_verified_for "${REVIEWED_HEAD:-}"', "false")) === stopped);
+      paired("L0 consumes proof for " + reason, fresh === landed,
+        review(findings, reviewed, mutate(l0, "unset " + scopeVars, ":")) === landed.replace("scope:", "scope:xxx"));
+      for (const mode of ["RE_REVIEW=false", "unset RE_REVIEW"]) {
+        paired("L0 initial " + mode + " lands " + reason, review(findings, "", l0, init, mode) === landed,
+          review(findings, "", requireProof, init, mode) === stopped);
+      }
+    }
+    const [deltaStatus, deltaProof, deltaBlocking, deltaSurviving] = review(blocker).split("\n");
+    const deltaRows = JSON.parse(deltaSurviving);
+    paired("L0 delta reports a P1 blocker", deltaStatus === "0//true" && deltaProof === "scope:" &&
+      deltaBlocking === deltaSurviving && deltaRows.length === 1 &&
+      deltaRows[0].severity === "P1" && deltaRows[0].disposition === "blocking",
+      review(blocker, "", mutate(l0, beforeCommit, '[ "$FULL_DIFF_VERIFIED" != true ]')) ===
+        "0/tool-unavailable/true\nscope:\n[1]\n" + blocker);
     const beforeLanding = '[ "${FULL_DIFF_VERIFIED:-}" != true ]';
     const lateStop = mutate(readScan, beforeCommit, "false");
     // The backstop can prevent landing, but cannot restore a prematurely committed cycle.
@@ -1503,7 +1542,7 @@ async function twinEquivalence(): Promise<string[]> {
       paired("rejected audit counter " + value, rejectedCount(cleanup, value) === inherited + "/0/0/0",
         rejectedCount(mutate(cleanup, "REPORT_CYCLES=0", "REPORT_CYCLES=1"), value) === inherited + "/1/1/1");
     }
-    const expectedControls = 249;
+    const expectedControls = 270;
     console.log(`  in-session mutation controls caught: ${controls}/${expectedControls} (24 Unicode whitespace cases, C.UTF-8)`);
     if (controls !== expectedControls) problems.push("in-session mutation control count changed");
   } finally {

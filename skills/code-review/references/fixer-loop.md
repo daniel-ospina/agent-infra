@@ -290,6 +290,9 @@ abort_cycle() {
   CYCLE=$LOOP_CYCLES
   EXIT_REASON="$1"
 }
+full_diff_verified_for() {
+  [ "${SCAN_SCOPE:-}" = "full-diff" ] && [ "${SCAN_VERIFIED_HEAD:-}" = "$1" ]
+}
 read_fixer_history() {
   local count all
   # Protect empty final headlines from command substitution's newline trimming.
@@ -470,10 +473,17 @@ verify_heads() {
 
 ## L0 — Disposition the Step 6 findings BEFORE the loop (#1537)
 
-Classify before spending a repair cycle. Step 4 already supplied a fresh review.
-Follow-ups alone land here. Low requires a concrete blocker even on the first repair.
+Initial Step 4 reviews cover the full PR diff. A standalone `--re-review`
+(`RE_REVIEW=true`) can report blockers from a delta. To land with zero blockers,
+it must cover the full diff at `$REVIEWED_HEAD` and set `SCAN_SCOPE=full-diff`
+and `SCAN_VERIFIED_HEAD="$REVIEWED_HEAD"` after `## Initialize`.
+Low requires a concrete blocker even on the first repair.
 
 ```bash
+FULL_DIFF_VERIFIED=false
+if [ "${RE_REVIEW:-false}" != true ] || full_diff_verified_for "${REVIEWED_HEAD:-}"; then
+  FULL_DIFF_VERIFIED=true
+fi
 if [ "$SKIP_LOOP" != "true" ]; then
   if ! verify_heads "${REVIEWED_HEAD:-}"; then
     EXIT_REASON="git-error"; SKIP_LOOP=true
@@ -481,6 +491,8 @@ if [ "$SKIP_LOOP" != "true" ]; then
        ! NEXT_BLOCKING=$(python3 -c "import json,sys; print(json.dumps(json.loads(sys.argv[1])['blocking']))" "$DISPOSITION") ||
        ! NEXT_FOLLOW_UPS=$(python3 -c "import json,sys; print(json.dumps(json.loads(sys.argv[1])['follow_ups']))" "$DISPOSITION") ||
        ! NEXT_ACTIONABLE=$(python3 -c 'import json,sys; v=json.loads(sys.argv[1])["actionable"]; assert isinstance(v, bool); print("true" if v else "false")' "$DISPOSITION"); then
+    EXIT_REASON="tool-unavailable"; SKIP_LOOP=true
+  elif [ "$NEXT_BLOCKING" = "[]" ] && [ "$FULL_DIFF_VERIFIED" != true ]; then
     EXIT_REASON="tool-unavailable"; SKIP_LOOP=true
   fi
 fi
@@ -490,8 +502,6 @@ if [ "$SKIP_LOOP" != true ]; then
   ACTIONABLE="$NEXT_ACTIONABLE"
   SURVIVING_ISSUES_JSON="$BLOCKING_ISSUES_JSON"
   if [ "$BLOCKING_ISSUES_JSON" = "[]" ]; then
-    # Nothing blocks. The round already happened (Step 4), so this IS a landing: no loop ran, and
-    # none is owed. LANDED=1 keeps the prefix table honest about that.
     LANDED=1
     if [ "$FOLLOW_UPS_JSON" = "[]" ]; then EXIT_REASON="clean"; else EXIT_REASON="proportional-capped"; fi
     SKIP_LOOP=true
@@ -499,6 +509,7 @@ if [ "$SKIP_LOOP" != true ]; then
     SKIP_LOOP=true
   fi
 fi
+unset SCAN_SCOPE SCAN_VERIFIED_HEAD FULL_DIFF_CLEAN FULL_DIFF_VERIFIED
 ```
 
 Create a repair checkout only for actionable blockers. A follow-up-only review
@@ -848,7 +859,7 @@ if [ -z "${CHANGED_FILES_JSON//[[:space:]]/}" ] || [ "${CHANGED_FILES_JSON//[[:s
 fi
 FULL_DIFF_VERIFIED=false
 FULL_DIFF_CLEAN=false
-if [ "${SCAN_SCOPE:-}" = "full-diff" ] && [ "${SCAN_VERIFIED_HEAD:-}" = "$FIX_HEAD" ]; then
+if full_diff_verified_for "$FIX_HEAD"; then
   FULL_DIFF_VERIFIED=true
   if [ "$CURRENT_ISSUES_JSON" = "[]" ]; then
     FULL_DIFF_CLEAN=true
