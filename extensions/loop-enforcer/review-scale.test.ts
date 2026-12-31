@@ -608,8 +608,14 @@ async function twinEquivalence(): Promise<string[]> {
   const scan = shellBlock("Store result as `PATTERN_SCAN_RAW`");
   const l2 = shellBlock("### L2 — Build FIXER_PLAN_TEXT");
   const root = mkdtempSync(join(tmpdir(), "review-handoff-"));
+  const baseHead = "a".repeat(40);
+  const fixHead = "b".repeat(40);
+  const gitFixture = [
+    'git() { test "$3" = rev-parse && echo "$HEAD_SHA"; }',
+    'gh() { case "$5" in state) echo OPEN ;; headRefOid) echo "${LIVE_SHA-$HEAD_SHA}" ;; *) return 1 ;; esac; }',
+  ].join("\n");
   const replay = (body: string, env: Record<string, string>) => execFileSync("bash",
-    ["-c", "set -eu\n" + body], { encoding: "utf8", stdio: "pipe", cwd: root, env: { PATH: process.env.PATH, ...env } }).trim();
+    ["-c", "set -eu\n" + gitFixture + "\n" + body], { encoding: "utf8", stdio: "pipe", cwd: root, env: { PATH: process.env.PATH, HEAD_SHA: baseHead, WORKTREE_PATH: "fixture", ATTEMPT_HEAD: baseHead, PR_NUMBER: "1", ...env } }).trim();
   const flat = "severity: P1\norigin: diff\nfile: AGENTS.md\noutcome: loses work\nlocation: AGENTS.md:1\ndescription: can't save\ndefect_class: reader";
   const issue = "ISSUE:\n  " + flat.replaceAll("\n", "\n  ");
   const other = issue.replace("reader", "timer").replace("can't save", "timer broken");
@@ -620,8 +626,9 @@ async function twinEquivalence(): Promise<string[]> {
   const disposition = shellBlock("### L6.1 — Finding disposition");
   const loop = (...steps: string[]) => ["while true; do", ...steps, "break", "done"].join("\n");
   const helper = md.slice(fnStart, fnEnd + 2);
-  const parser = init.slice(init.indexOf("parse_approach_check_record()"), init.indexOf("cycle_status()"));
-  const review = [helper, parser, 'SCANNED_FILES_JSON=$FILES_CHANGED_PER_CYCLE_JSON', scan, disposition].join("\n");
+  const parser = init.slice(init.indexOf("REVIEW_FIELDS="), init.indexOf("unset CYCLE")) +
+    init.slice(init.indexOf("parse_approach_check_record()"), init.indexOf("cycle_status()"));
+  const review = [helper, parser, "ATTEMPT_HEAD=$HEAD_SHA", 'SCANNED_FILES_JSON=$FILES_CHANGED_PER_CYCLE_JSON', scan, disposition].join("\n");
   const l0 = shellBlock("## L0 — Disposition");
   const skill = readFileSync(join(HERE, "..", "..", "skills", "code-review", "SKILL.md"), "utf8");
   const step6 = skill.split("### Step 6 — Filter & Fix")[1].split("### Gate Loop")[0];
@@ -633,7 +640,7 @@ async function twinEquivalence(): Promise<string[]> {
   if (!reconciles(step6, precondition) || reconciles(step6 + "If none survive → go to Step 9", precondition) ||
       reconciles(step6, precondition + "AND at least one issue survived Step 6")) problems.push("empty scan bypasses L0");
   for (const suffix of [" "]) {
-    const rows = JSON.parse(replay(loop(scan) + '\nprintf "%s" "$CURRENT_ISSUES_JSON"', { PATTERN_SCAN_RAW: issue + suffix }));
+    const rows = JSON.parse(replay(loop(parser, scan) + '\nprintf "%s" "$CURRENT_ISSUES_JSON"', { PATTERN_SCAN_RAW: issue + suffix }));
     if (rows[0]?.defect_class !== "reader" + suffix) problems.push("L6 normalized the class before matching");
   }
   const path = join(root, "status.yaml");
@@ -670,11 +677,12 @@ async function twinEquivalence(): Promise<string[]> {
         saved.checkpoints[0].diagnosis_cycle !== "3" || saved.cycle_file_count !== 1 || blockers.length !== 2) {
       problems.push("L7 lost proof or blockers");
     }
-    const dispatch = (change = "", mode = "resume", extra = {}, plan = l2) => JSON.parse(replay([
-      "shopt -s nocasematch", init, helper, l0, 'gh() { echo OPEN; }',
-      loop(CANONICAL_L1_FENCE, "RESEARCH_SOURCE=new-doc RESEARCH_DIRECTION=new-plan", change, plan, clear),
+    const dispatch = (change = "", mode = "resume", extra = {}, plan = l2, initialize = init) => JSON.parse(replay([
+      "shopt -s nocasematch", initialize, helper, l0,
+      'if [ "$SKIP_LOOP" != true ]; then',
+      loop(CANONICAL_L1_FENCE, "RESEARCH_SOURCE=new-doc RESEARCH_DIRECTION=new-plan", change, plan, clear), "fi",
       'if [ -n "$EXIT_REASON" ]; then', post, "fi",
-      'python3 -c \'import json,sys; print(json.dumps(sys.argv[1:]))\' "${FIXER_PLAN_TEXT:-}" "${APPROACH_CHECK:-}${DIAGNOSIS_TARGET:-}" "$SURVIVING_ISSUES_JSON" "$PENDING_ISSUES_JSON" "$DISPATCH_ISSUES_JSON" "$EXIT_REASON"',
+      'python3 -c \'import json,sys; print(json.dumps(sys.argv[1:]))\' "${FIXER_PLAN_TEXT:-}" "${APPROACH_CHECK:-}${DIAGNOSIS_TARGET:-}" "$SURVIVING_ISSUES_JSON" "$PENDING_ISSUES_JSON" "${DISPATCH_ISSUES_JSON:-[]}" "$EXIT_REASON"',
     ].join("\n"), { ...resumeEnv, LOOP_MODE: mode, ...extra })) as string[];
     for (const mode of ["new", "resume"]) {
       const [brief, stale, surviving, pending, sent] = dispatch("", mode);
@@ -692,10 +700,11 @@ async function twinEquivalence(): Promise<string[]> {
       if (brief || surviving !== checkpoint || exit !== "tool-unavailable") problems.push("L2 accepted " + change);
     }
     if (readStatus().cycles !== 3 || !dispatch()[0]) problems.push("rejected L2 lost the last completed checkpoint");
+    const fourthMetrics = "ISSUES_PER_CYCLE_JSON='[4,3,2,1]' BLOCKING_PER_CYCLE_JSON='[4,3,2,1]' FILES_CHANGED_PER_CYCLE_JSON='[1,1,1,1]'";
     const writer = issue.replace("reader", "writer");
     for (const record of [raw.replace(": 3", ": 4").replace("reader", "writer"), "bad"]) {
-      const again = replay([init, helper, l0, "gh() { echo OPEN; }", loop(CANONICAL_L1_FENCE, clear,
-        "unset ATTEMPT_BASE", "LOOP_CYCLES=4", 'APPROACH_CHECK_RAW="$RAW"', review), post,
+      const again = replay([init, helper, l0, loop(CANONICAL_L1_FENCE, clear,
+        "unset ATTEMPT_BASE", "LOOP_CYCLES=4", fourthMetrics, 'APPROACH_CHECK_RAW="$RAW"', review), post,
         'printf "%s" "$SURVIVING_ISSUES_JSON"'].join("\n"), { ...resumeEnv, RAW: record, PATTERN_SCAN_RAW: writer });
       const recovered = replay([init, helper, l0, 'printf "%s" "$SURVIVING_ISSUES_JSON"'].join("\n"),
         { ...resumeEnv, SURVIVING_ISSUES_JSON: JSON.stringify([{ ...blockers[0], defect_class: "writer" }]) });
@@ -706,8 +715,8 @@ async function twinEquivalence(): Promise<string[]> {
       }
       writeFileSync(path, JSON.stringify(saved));
     }
-    const malformedFixer = [init, helper, l0, "gh() { echo OPEN; }", loop(CANONICAL_L1_FENCE, clear,
-      "unset ATTEMPT_BASE", "LOOP_CYCLES=4", 'APPROACH_CHECK_RAW="$RAW"', review,
+    const malformedFixer = [init, helper, l0, loop(CANONICAL_L1_FENCE, clear,
+      "unset ATTEMPT_BASE", "LOOP_CYCLES=4", fourthMetrics, 'APPROACH_CHECK_RAW="$RAW"', review,
       "DIAGNOSIS_REASON=$'line1\\nline2'", log), post, 'echo "$EXIT_REASON"'].join("\n");
     const fixerEnv = { ...resumeEnv, PATTERN_SCAN_RAW: writer, RAW: "APPROACH_CYCLE: 4\n" +
       "APPROACH_CHECK: sound\nAPPROACH_CLASS: writer\nAPPROACH_EVIDENCE: updated scan" };
@@ -722,7 +731,7 @@ async function twinEquivalence(): Promise<string[]> {
       problems.push("a rejected diagnosis restored the previous repair authorization");
     }
     writeFileSync(path, JSON.stringify(saved));
-    replay([init, "gh() { echo UNKNOWN; }", "ACTIONABLE=true", loop(CANONICAL_L1_FENCE), post].join("\n"), resumeEnv);
+    replay([init, helper, l0, "gh() { echo UNKNOWN; }", "ACTIONABLE=true", loop(CANONICAL_L1_FENCE), post].join("\n"), resumeEnv);
     if (readStatus().cycles !== 3 || readStatus().loop_cycles !== 3 || !dispatch()[0]) {
       problems.push("pre-dispatch abort consumed a fix or its proof");
     }
@@ -772,7 +781,7 @@ async function twinEquivalence(): Promise<string[]> {
       }
     }
     reset(sound);
-    if (!probe(fresh, mutate(init, "any(key in env for key in review)", "False")).includes("/sound/")) {
+    if (!dispatch("", "resume", fresh, l2, mutate(init, "any(k in fresh for k in review)", "False"))[0].includes("APPROACH_CHECK: sound")) {
       problems.push("fresh-verdict control did not restore the stale assessment");
     }
     reset(sound);
@@ -782,11 +791,99 @@ async function twinEquivalence(): Promise<string[]> {
       problems.push("fresh bounded diagnosis cannot replace stale authorization");
     }
 
+    // Each control replays the same input with just the named guard removed.
+    let controls = 0;
+    const paired = (name: string, rejected: boolean, bypassed: boolean) => {
+      if (!rejected || !bypassed) problems.push(name + (rejected ? " mutant survived" : " failed open"));
+      else controls++;
+    };
+    const edited = JSON.stringify([{ ...blockers[0], description: "different failure" }, blockers[1]]);
+    const reviewer = { APPROACH_CYCLE: "3", APPROACH_CHECK: "sound", APPROACH_CLASS: "reader", APPROACH_EVIDENCE: "fixture: A" };
+    const replacement = { ...reviewer, ...diagnosis, RESEARCH_CYCLE: "3", RESEARCH_SOURCE: "fresh",
+      RESEARCH_DIRECTION: "repair", PROGRESS_EVIDENCE: "reproducer passes" };
+    for (const mode of ["new", "resume"]) {
+      for (const [name, patch, ignore] of [
+        ["commit", { HEAD_SHA: fixHead }, 'k == "head_sha"'],
+        ["findings", { SURVIVING_ISSUES_JSON: edited }, 'k == "findings_digest"'],
+        ["commit and findings", { HEAD_SHA: fixHead, SURVIVING_ISSUES_JSON: edited }, "True"],
+      ] as const) {
+        reset(sound);
+        const [brief, , , , , reason] = dispatch("", mode, patch);
+        const held = readStatus();
+        reset(sound);
+        const weak = mutate(init, "row[k] == v", ignore + " or row[k] == v");
+        paired(mode + " stale " + name, !brief && reason === "cycle-cap" && held.cycles === 3 &&
+          isDeepStrictEqual(held.checkpoints, sound.checkpoints) && isDeepStrictEqual(held.prev_fingerprints, sound.prev_fingerprints),
+          dispatch("", mode, patch, l2, weak)[0].includes("APPROACH_CHECK: sound"));
+      }
+      reset(sound);
+      if (!dispatch("", mode, { SURVIVING_ISSUES_JSON: JSON.stringify([blockers[1], processProse, blockers[0]]) })[0]) {
+        problems.push(mode + " order or follow-up changed proof identity");
+      }
+      reset(sound);
+      const renewed = { HEAD_SHA: "d".repeat(64), SURVIVING_ISSUES_JSON: edited };
+      if (!dispatch("", mode, { ...renewed, ...replacement })[0] || !dispatch("", mode, renewed)[0] ||
+          readStatus().checkpoints[0].head_sha !== renewed.HEAD_SHA ||
+          readStatus().checkpoints[0].findings_digest === sound.checkpoints[0].findings_digest) {
+        problems.push(mode + " failed to rebind fresh evidence");
+      }
+      for (const patch of [{ LIVE_SHA: fixHead }, { HEAD_SHA: "bad" }, { LIVE_SHA: "" }]) {
+        reset(sound);
+        const result = dispatch("", mode, patch);
+        if (result[0] || result[5] !== "git-error" || !isDeepStrictEqual(readStatus(), sound)) {
+          problems.push(mode + " accepted mismatched or unreadable startup head");
+        }
+      }
+      for (const [name, patch, mutant] of [
+        ["raw sound", { APPROACH_CHECK_RAW: approachRaw, APPROACH_CHECK: "whack-a-mole-reframe" },
+          mutate(init, "supplied.some(", "false && supplied.some(")],
+        ["raw reframe", { ...reviewer, ...fresh, ...diagnosis },
+          mutate(init, "supplied.some(", "false && supplied.some(")],
+        ["empty field", { APPROACH_CHECK_RAW: approachRaw, APPROACH_EVIDENCE: "" },
+          mutate(init, "supplied.some(", "false && supplied.some(")],
+        ["partial", { APPROACH_CHECK: "sound" }, mutate(init, "APPROACH_CHECK=invalid", ":")],
+        ["malformed", { ...reviewer, APPROACH_EVIDENCE: "bad\nline" }, mutate(init, "APPROACH_CHECK=invalid", ":")],
+      ] as const) {
+        reset(sound);
+        const result = dispatch("", mode, patch);
+        const invalid = readStatus().checkpoints[0];
+        const rejected = !result[0] && result[5] === "cycle-cap" && invalid.approach_check === "invalid" &&
+          !invalid.diagnosis_action && !dispatch("", mode)[0];
+        reset(sound);
+        paired(mode + " " + name, rejected, !!dispatch("", mode, patch, l2, mutant)[0]);
+      }
+      reset(sound);
+      if (!dispatch("", mode, { ...reviewer, APPROACH_CHECK_RAW: approachRaw })[0]) {
+        problems.push(mode + " refused identical reviewer inputs");
+      }
+      const counters = 'n == state["completed_cycles"]';
+      const parity = "require(complete_history(state))";
+      const short = { issues_per_cycle: [4, 3], blocking_per_cycle: [4, 3], files_changed_per_cycle: [1, 1] };
+      for (const [name, patch, mutant] of [
+        ["3/2", { ...short, loop_cycles: 2, completed_cycles: 2 },
+          mutate(mutate(init, counters, 'state["loop_cycles"] <= n'), parity, "pass")],
+        ["4/3", { cycles: 4, cycle_phase: "idle" },
+          mutate(mutate(init, counters, 'state["loop_cycles"] <= n'), parity, "pass")],
+        ["completed", { completed_cycles: 2 }, mutate(init, counters, "True")],
+        ...Object.entries(short).map(([key, v]) => [key, { [key]: v }, mutate(init, parity, "pass")] as const),
+        ["missing checkpoint", { checkpoints: [] }, mutate(init, "require(n > 0 and last == n)", "pass")],
+        ["idle with checkpoint", { cycle_phase: "idle" }, mutate(init, "require(not last or last < n)", "pass")],
+      ] as const) {
+        const bad = { ...sound, ...patch };
+        reset(bad);
+        const status = (script: string) => replay(["{", script, "} 2>&1",
+          'echo "$EXIT_REASON/$SKIP_LOOP/$LANDED/${CYCLE:-unset}"'].join("\n"), { ...resumeEnv, LOOP_MODE: mode });
+        paired(mode + " invalid " + name,
+          status(init) === "Invalid review handoff\ntool-unavailable/true/0/unset" && isDeepStrictEqual(readStatus(), bad),
+          status(mutant).startsWith("/false/0/"));
+      }
+    }
+
     for (const [detector, patch, predicate] of [
       ["honest-stuck", { blocking_per_cycle: [1, 1, 1] }, "len(blocking) >= 3"],
       ["fingerprint-stall", { fingerprint_recurrence_last_cycle: 1 }, "recurrence >= threshold"],
       ["fingerprint-stall", { fingerprint_recurrence_last_cycle: 0.4, stall_threshold: 0.4 }, "recurrence >= threshold"],
-      ["zero-progress", { files_changed_per_cycle: [0, 0], cycle_file_count: 0, checkpoints: [] },
+      ["zero-progress", { files_changed_per_cycle: [1, 0, 0], cycle_file_count: 0, checkpoints: [], cycle_phase: "idle" },
         'state["files_changed_per_cycle"][-2:] == [0, 0]'],
       ["zero-progress", { detector_fired: "zero-progress" }, 'or state["detector_fired"]'],
     ] as const) {
@@ -825,13 +922,33 @@ async function twinEquivalence(): Promise<string[]> {
         cycles: 0, loop_cycles: 0, issues_per_cycle: [], blocking_per_cycle: [], checkpoints: [], files_changed_per_cycle: [] }));
       if (useDefault(1, 'echo "$SKIP_LOOP/${CYCLE:-x}"') !== "false/0") problems.push("landed legacy load failed");
     }
+    const interrupted = { ...legacy, cycles: 1, loop_cycles: 1, exit_reason: "tool-unavailable",
+      issues_per_cycle: [], blocking_per_cycle: [], checkpoints: [] };
+    const legacyDispatch = [
+      helper, l0, 'if [ "$SKIP_LOOP" != true ]; then',
+      "CYCLE_FILE_COUNT=1 RESEARCH_CYCLE=1 RESEARCH_SOURCE=spec RESEARCH_DIRECTION=repair PROGRESS_EVIDENCE=verified",
+      loop(CANONICAL_L1_FENCE, "echo repair"), "fi", 'echo "$EXIT_REASON"',
+    ].join("\n");
+    for (const mode of ["new", "resume"]) {
+      for (const files_changed_per_cycle of [[], [1]]) {
+        const record = { ...interrupted, files_changed_per_cycle };
+        writeFileSync(latest, JSON.stringify(record));
+        const unsafe = mutate(init, 'if state.get("legacy_history") and not complete_history(state):', "if False:");
+        paired(mode + " interrupted legacy scan " + files_changed_per_cycle.length,
+          useDefault(1, legacyDispatch, init, mode) === "tool-unavailable" && isDeepStrictEqual(yamlAt(latest), record),
+          useDefault(1, legacyDispatch, unsafe, mode) === "repair");
+      }
+      writeFileSync(latest, JSON.stringify({ ...interrupted, files_changed_per_cycle: [1],
+        issues_per_cycle: [1], blocking_per_cycle: [1] }));
+      if (useDefault(1, legacyDispatch, init, mode) !== "repair") problems.push(mode + " refused recovered history");
+    }
     writeFileSync(latest, JSON.stringify(legacy));
     const loaded = 'echo "$SKIP_LOOP/${CYCLE:-x}/${LOOP_CYCLES:-x}/${CYCLE_FILE_COUNT:-x}"';
     const historyOnly = loaded + '\nif [[ -n "${PROGRESS_EVIDENCE:-}${RESEARCH_SOURCE:-}${RESEARCH_DIRECTION:-}" ]]; then echo leaked; fi';
     for (const mode of ["new", "resume"]) {
       if (useDefault(1, historyOnly, init, mode) !== "false/3/3/0" ||
-          useDefault(1, historyOnly, mutate(init, "legacy_row(row) or safe(", "False or safe("), mode) === "false/3/3/0" ||
-          useDefault(1, historyOnly, mutate(init, "if legacy_row(row) else", "if False else"), mode) === "false/3/3/0") {
+          useDefault(1, historyOnly, mutate(init, "legacy or safe(", "False or safe("), mode) === "false/3/3/0" ||
+          useDefault(1, historyOnly, mutate(init, 'emit("CYCLE_FILE_COUNT", 0)', 'emit("CYCLE_FILE_COUNT", 1)'), mode) === "false/3/3/0") {
         problems.push(mode + " legacy multiline checkpoint was lost or restored as proof, or control survived");
       }
     }
@@ -844,7 +961,7 @@ async function twinEquivalence(): Promise<string[]> {
     if (yamlAt(latest).pr_number !== 2 || yamlAt(scoped(2)).cycles !== 0 || useDefault(1, loaded) !== "false/3/3/0") {
       problems.push("latest exit erased an unfinished legacy PR");
     }
-    useDefault(1, [helper, l0, "gh() { echo OPEN; }", loop(CANONICAL_L1_FENCE, "echo unexpected-dispatch"), post].join("\n"));
+    useDefault(1, [helper, l0, loop(CANONICAL_L1_FENCE, "echo unexpected-dispatch"), post].join("\n"));
     const upgraded = yamlAt(scoped(1));
     for (const key of ["cycles", "loop_cycles", "checkpoints", "issues_per_cycle", "blocking_per_cycle", "files_changed_per_cycle"] as const) {
       if (!isDeepStrictEqual(upgraded[key], legacy[key])) problems.push("legacy history changed: " + key);
@@ -857,11 +974,14 @@ async function twinEquivalence(): Promise<string[]> {
 
     for (const cycle of [1, 2]) {
       const proof = "first\nsecond\n";
-      const multiline = [init, "CYCLE=LOOP LOOP_CYCLES=LOOP RESEARCH_CYCLE=LOOP CYCLE_FILE_COUNT=1".replaceAll("=LOOP", "=" + cycle),
+      const metrics = JSON.stringify(Array(cycle).fill(1));
+      const multiline = [init, helper, l0,
+        "ISSUES_PER_CYCLE_JSON=" + metrics + " BLOCKING_PER_CYCLE_JSON=" + metrics + " FILES_CHANGED_PER_CYCLE_JSON=" + metrics,
+        "CYCLE=LOOP LOOP_CYCLES=LOOP RESEARCH_CYCLE=LOOP CYCLE_FILE_COUNT=1".replaceAll("=LOOP", "=" + cycle),
         'RESEARCH_SOURCE="$PROOF" RESEARCH_DIRECTION="$PROOF" PROGRESS_EVIDENCE="$PROOF"', loop(log)].join("\n");
       const earlyEnv = { ...env, CYCLE_STATUS_PATH: path + cycle, PROOF: proof, CLASS_BOUND: "0", RISK_CLASS: "low" };
       replay(multiline, earlyEnv);
-      const restoredProof = replay([init, "ACTIONABLE=true", 'gh() { echo OPEN; }',
+      const restoredProof = replay([init, helper, l0,
         'test "$PROGRESS_EVIDENCE" = "$PROOF" && test "$RESEARCH_DIRECTION" = "$PROOF" || exit 1',
         loop(CANONICAL_L1_FENCE, "echo allowed")].join("\n"), earlyEnv);
       if (restoredProof !== "allowed") problems.push("lost multiline progress after " + cycle);
@@ -878,7 +998,7 @@ async function twinEquivalence(): Promise<string[]> {
       problems.push("research can introduce an authorization header or control survived");
     }
     const scanExit = (input: string, script = scan) =>
-      replay(loop(script) + '\necho "${EXIT_REASON:-accepted}"', { PATTERN_SCAN_RAW: input });
+      replay(loop(parser, script) + '\necho "${EXIT_REASON:-accepted}"', { PATTERN_SCAN_RAW: input });
     for (const c of ["\r", "\u0085", "\u009b", "\u2028", "\u2029"]) {
       const bad = "text" + c + forged;
       if (scanExit(issue.replace("can't save", bad)) !== "tool-unavailable" ||
@@ -890,7 +1010,7 @@ async function twinEquivalence(): Promise<string[]> {
       problems.push("scan control survived");
     }
     const c1 = Array.from({ length: 32 }, (_, i) => String.fromCharCode(128 + i));
-    const proofScript = [init, "ACTIONABLE=true", "gh() { echo OPEN; }",
+    const proofScript = [init, helper, l0,
       'APPROACH_EVIDENCE="proof$CONTROL"', loop(CANONICAL_L1_FENCE, "echo allowed"), 'echo "$EXIT_REASON"'].join("\n");
     for (const c of c1) {
       if (replay(proofScript, { ...resumeEnv, CONTROL: c }) !== "cycle-cap" ||
@@ -909,17 +1029,17 @@ async function twinEquivalence(): Promise<string[]> {
     const count = shellBlock("### L6 — Update count");
     const totals = shellBlock("Append this cycle's counts");
     const detect = shellBlock("Fingerprint stall detection (all multi-field");
-    const attempt = (mode: string, fail: string, rawScan: string, pushStep = push, step4 = fail === "push" ? checkpoint : "[]", reconcile = l0) =>
-      replay([init, helper, reconcile, 'gh() { echo OPEN; }', 'WORKTREE_PATH=fixture',
+    const attempt = (mode: string, fail: string, rawScan: string, pushStep = push, step4 = fail === "push" ? checkpoint : "[]", reconcile = l0, extra = {}, initialize = init, scanStep = scan) =>
+      replay([initialize, helper, reconcile,
         'git() { case "$3" in',
         '  push) echo push; test "$FAIL" != push ;;',
         '  diff) case "$FAIL" in empty) return 0 ;; git-error) return 2 ;; *) return 1 ;; esac ;;',
         '  *) echo "$HEAD_SHA" ;; esac; }',
-        loop(enter, CANONICAL_L1_FENCE, "echo repair", "BEFORE_FIX=$BASE RESEARCH_CYCLE=4",
+        loop(enter, CANONICAL_L1_FENCE, "echo repair", "BEFORE_FIX=$HEAD_SHA HEAD_SHA=$FIX_HEAD RESEARCH_CYCLE=4",
           "RESEARCH_SOURCE=spec RESEARCH_DIRECTION=retry ATTEMPT_FILE_COUNT=2", clear, pushStep,
-          count, "echo scan", scan, disposition, totals, detect), post, 'echo "$EXIT_REASON"',
-      ].join("\n"), { ...resumeEnv, LOOP_MODE: mode, BASE: "a".repeat(40), HEAD_SHA: "b".repeat(40),
-        FAIL: fail, SURVIVING_ISSUES_JSON: step4, PATTERN_SCAN_RAW: rawScan });
+          count, "echo scan", scanStep, disposition, totals, detect), post, 'echo "$EXIT_REASON"',
+      ].join("\n"), { ...resumeEnv, LOOP_MODE: mode, HEAD_SHA: step4 === checkpoint ? baseHead : fixHead, FIX_HEAD: fixHead,
+        FAIL: fail, SURVIVING_ISSUES_JSON: step4, PATTERN_SCAN_RAW: rawScan, ...extra });
     for (const mode of ["new", "resume"]) {
       reset();
       const failedPush = attempt(mode, "push", "");
@@ -957,6 +1077,22 @@ async function twinEquivalence(): Promise<string[]> {
         problems.push("corrected assessment cannot finish the completed scan");
       }
       const retry = { ...scanning, pending_issues: [], surviving_issues: [blockers[0]] };
+      reset(retry);
+      const divergent = { LIVE_SHA: baseHead };
+      const refused = attempt(mode, "", "NO ISSUES FOUND", push, "[]", l0, divergent);
+      const held = readStatus();
+      reset(retry);
+      const localOnly = mutate(init, '[ "$worktree" = "$live" ]', "true");
+      paired(mode + " divergent scan", refused === "git-error" && !held.landed &&
+        held.cycle_phase === "awaiting-scan" && held.completed_cycles === 3,
+        attempt(mode, "", "NO ISSUES FOUND", push, "[]", l0, divergent, localOnly) === "scan\nclean" && readStatus().landed);
+      reset(pushed);
+      if (attempt(mode, "", "NO ISSUES FOUND", push, "[]", l0, divergent) !== "push\ngit-error" ||
+          readStatus().cycle_phase !== "awaiting-push" || readStatus().landed) problems.push(mode + " advanced after a divergent push");
+      reset(retry);
+      const changedDuringScan = mutate(scan, "verify_heads", "LIVE_SHA=$BASE_SHA\nverify_heads");
+      if (attempt(mode, "", "NO ISSUES FOUND", push, "[]", l0, { BASE_SHA: baseHead }, init, changedDuringScan) !==
+          "scan\ngit-error" || readStatus().landed) problems.push(mode + " accepted a head change during scan");
       const freshReview = JSON.stringify([{ ...blockers[0], defect_class: "writer" }, processProse]);
       reset(retry);
       if (attempt(mode, "", "", push, freshReview) !== "scan\ntool-unavailable" ||
@@ -992,7 +1128,9 @@ async function twinEquivalence(): Promise<string[]> {
           "push\nscan\ntool-unavailable") problems.push("push retry control survived");
     }
     reset();
-    const firstAbort = { ...saved, cycles: 0, loop_cycles: 0, completed_cycles: 0, checkpoints: [], exit_reason: "tool-unavailable",
+    console.log("  handoff regression controls caught: " + controls + "/38");
+    if (controls !== 38) problems.push("handoff control count changed");
+    const firstAbort = { ...saved, cycle_phase: "idle", cycles: 0, loop_cycles: 0, completed_cycles: 0, checkpoints: [], exit_reason: "tool-unavailable",
       issues_per_cycle: [], blocking_per_cycle: [], files_changed_per_cycle: [], cycle_file_count: 0, prev_fingerprints: [] };
     for (const previous of [firstAbort, saved]) {
       writeFileSync(path, JSON.stringify(previous));
@@ -1006,15 +1144,11 @@ async function twinEquivalence(): Promise<string[]> {
         }
       }
     }
-    writeFileSync(path, JSON.stringify({ ...saved, cycles: 4 }));
-    if (probe() !== "/false/0/4///" || probe({}, init.replace('int(history[-1]["cycle"]) == n', "True")) === "/false/0/4///") {
-      problems.push("stale checkpoint guard missing");
-    }
     writeFileSync(path, JSON.stringify({ ...saved, exit_reason: "convergence" }));
     for (const mode of ["new", "resume"]) {
       if (!probe({ LOOP_MODE: mode }).startsWith("convergence/true/0/3/")) problems.push("resume ignored convergence");
     }
-    writeFileSync(path, JSON.stringify({ ...saved, landed: true, exit_reason: "clean", surviving_issues: [], cycles: 4, loop_cycles: 4, completed_cycles: 4 }));
+    writeFileSync(path, JSON.stringify({ ...saved, landed: true, exit_reason: "clean", surviving_issues: [], cycle_phase: "idle", checkpoints: [] }));
     if (probe({ LOOP_MODE: "new" }) !== "/false/0/0///") problems.push("landed history reused");
     for (const bad of ["", "[bad", "null", ...[
       { landed: true, exit_reason: "clean" }, { landed: true, exit_reason: "convergence", surviving_issues: [] },
@@ -1022,6 +1156,9 @@ async function twinEquivalence(): Promise<string[]> {
       { detector_fired: "unknown" }, { completed_cycles: 2 },
       { cycle_file_count: 0 }, { files_changed_per_cycle: [1, 1, 0] },
       { cycles: -1 }, { cycles: true }, { cycles: 1.5 }, { loop_cycles: 4 }, { loop_cycles: -1 },
+      { checkpoints: [{ ...saved.checkpoints[0], head_sha: "bad" }] },
+      { checkpoints: [{ ...saved.checkpoints[0], findings_digest: undefined }] },
+      { legacy_history: true }, { legacy_history: "true" }, { completed_cycles: undefined },
       { checkpoints: [{}] }, { checkpoints: {} }, { issues_per_cycle: [false] }, { prev_fingerprints: [1] },
       { blocking_per_cycle: {} }, { files_changed_per_cycle: [null] }, { follow_ups: [1] }, { landed: "true" },
     ].map(patch => JSON.stringify({ ...saved, ...patch }))]) {
@@ -1035,7 +1172,7 @@ async function twinEquivalence(): Promise<string[]> {
       ["NO ISSUES FOUND", 0], ["", -1], ["garbage", -1], ["ISSUE:", -1],
       [issue + "\nISSUE:\n  severity: P1", -1], ["NO ISSUES FOUND\n" + flat, -1],
     ] as const) {
-      const out = replay("while true; do\n" + scan +
+      const out = replay(parser + "\nwhile true; do\n" + scan +
         '\nbreak\ndone\nprintf "%s" "${EXIT_REASON:-${CURRENT_ISSUES_JSON:-missing}}"', { PATTERN_SCAN_RAW: raw });
       const rows = out === "tool-unavailable" ? null : out === "missing" ? [] : JSON.parse(out);
       if (out === "missing" || (rows?.length ?? -1) !== count ||
