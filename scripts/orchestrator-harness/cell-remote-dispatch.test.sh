@@ -1166,8 +1166,8 @@ T10_CLOSE_RC=0
 PATH="$T10_BIN:$PATH" crd_remote_close "vm-t10" "review-17607" || T10_CLOSE_RC=$?
 ck "(S10.1) crd_remote_alive_table classifies Linux tmux ENOENT as dead (not unknown)" \
    "$([ "$T10_ALIVE_RC" -eq 0 ] \
-      && printf '%s\n' "$T10_ALIVE_OUT" | grep -qx 'review-17607	dead' \
-      && printf '%s\n' "$T10_ALIVE_OUT" | grep -qx 'review-17609	dead' && echo 0 || echo 1)"
+      && grep -qx 'review-17607	dead' <<<"$T10_ALIVE_OUT" \
+      && grep -qx 'review-17609	dead' <<<"$T10_ALIVE_OUT" && echo 0 || echo 1)"
 ck "(S10.2) crd_remote_close classifies Linux tmux ENOENT as proven closed" \
    "$([ "$T10_CLOSE_RC" -eq 0 ] && echo 0 || echo 1)"
 

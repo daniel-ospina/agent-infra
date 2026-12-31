@@ -1410,7 +1410,7 @@ REVIEW_PER_PASS=1
 # failure the arm's message names while the arm stayed GREEN, and a per-candidate reset makes
 # REVIEW_PER_PASS inert. The increment has the mirror problem: "exists somewhere" is satisfied by an
 # increment ABOVE `launch_review`, which spends the repo's only slot on a dispatch that FAILED.
-_while_ln=$(grep -nF 'read -r _kind pr _att; do' "$SUT" | head -1 | cut -d: -f1)
+_while_ln=$(grep -nE '^[[:space:]]*while IFS=.*read -r -u 3 _kind pr _att; do' "$SUT" | head -1 | cut -d: -f1)
 _forrepo_ln=$(grep -nF 'for repo in $REPOS; do' "$SUT" | head -1 | cut -d: -f1)
 _reset_ln=$(grep -nE '^[[:space:]]*_rdispatched=0$' "$SUT" | head -1 | cut -d: -f1)
 _inc_ln=$(grep -nE '^[[:space:]]*_rdispatched=\$\(\( _rdispatched \+ 1 \)\)$' "$SUT" | head -1 | cut -d: -f1)
@@ -2196,12 +2196,8 @@ grep -qE '^[[:space:]]*\*\)' <<<"$_rdl" \
 [ "$(grep -cF 'publish_review_state "$repo" "$pr" review-in-flight "$head"' <<<"$_rdl")" -eq 1 ] \
   || bad "the in-flight publish must be the ONE publish inside the pending arm — measured: $(grep -cF 'publish_review_state "$repo" "$pr" review-in-flight "$head"' <<<"$_rdl") occurrence(s) in the dispatch block. An unconditional sibling after 'esac' satisfies 'after the case line' and re-publishes the claim for a dispatch that already finished"
 
-# ⛔ A DISPATCH MUST NOT EAT THE LOOP'S CANDIDATE LIST (review round 4, P2, reproduced): the loop body
-# runs from `done < "$_cand"`, so a backgrounded child INHERITS the candidate file as fd 0 — and `pi -p`
-# reads piped stdin and appends it to the prompt. One dispatch would then drain every remaining row of
-# that repo: later candidates are silently abandoned for the pass (including attested greens whose rail
-# never launched), and the reviewer is fed the other PRs' rows as extra prompt text. Driven, not grepped:
-# the shipped `launch_review` runs inside a reading loop against a reviewer that CONSUMES stdin.
+# Production reads candidates on fd 3. This fixture deliberately uses fd 0 to verify
+# that launch_review isolates stdin even when a reviewer consumes all its input.
 _stdinrev=$(mktemp); printf '#!/bin/bash\ncat >/dev/null\nexit 6\n' > "$_stdinrev"; chmod +x "$_stdinrev"
 _candstub="$_rdir/cand.stdin"
 printf 'green\t101\tabsent\ngreen\t102\tat-head\ngreen\t103\tabsent\n' > "$_candstub"
@@ -2235,14 +2231,11 @@ _r9="$_rdir/r9.out"; run_review "$_rnonl" 42 acme/widget "$_r9"
 [ "$(review_state "$_r9")" = issues ] \
   || bad "a reviewer whose last output has NO trailing newline must still be read as 'issues' (got '$(review_state "$_r9")') — the exit line glues onto its output, the anchored parse finds nothing, and a REJECTED head reads 'pending': it is re-dispatched as a fresh PAID review after the cooldown and 'review-found-issues' is never published"
 rm -f "$_rnonl"
-# ⛔ THE DISPATCH MUST NOT INHERIT THE CANDIDATE FILE AS STDIN (P2, measured). The loop reads candidates
-# with `done < "$_cand"`, so a background child inherits fd 0 pointed at that file; `pi` DRAINS PIPED
-# STDIN into its prompt, so a reviewer consumed the rest of the repo's candidate list — of four candidates
-# one was processed and three were eaten, while the pass line had already reported `candidates=4`.
+# Keep stdin detached at both launch sites because pi appends piped input to its prompt.
 grep -qF 'bash "$1" "$2" --repo "$3" >> "$4" 2>&1 < /dev/null' "$SUT" \
-  || bad "run_review must run the reviewer with '< /dev/null' — the loop's stdin is the CANDIDATE FILE and pi drains piped stdin, so an inherited fd 0 makes the reviewer eat the remainder of this repo's candidate list (silently: the pass line already counted them)"
+  || bad "run_review must redirect stdin from /dev/null so the reviewer cannot drain its caller's input"
 grep -qF '"$out" >> "$LOG" 2>&1 < /dev/null &' "$SUT" \
-  || bad "the nohup dispatch must redirect stdin from /dev/null too — otherwise the background wrapper inherits the candidate file even if run_review's own redirection were dropped"
+  || bad "the nohup dispatch must redirect stdin from /dev/null so the background wrapper cannot inherit its caller's input"
 # ⛔ AND THE FAIL-CLOSED NUMBER MUST NOT BE PUBLISHED AS A MEASUREMENT (review round 6, P3, measured): the
 # value returned for an unreadable ledger is the CAP, and the EXHAUSTED comment used to print it as
 # "N dispatch(es)" — a past-tense fact the loop never measured (on a mode-0200 root-owned ledger the append
