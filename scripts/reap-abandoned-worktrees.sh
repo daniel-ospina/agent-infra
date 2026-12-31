@@ -684,6 +684,10 @@ remove_one() { # <worktree-canonical-path> <repo> — 0 removed, 1 not removed (
 # (open-pr, dirty, no-pr, main-checkout) untouched; this arm adds a population those proofs cannot
 # describe, and it carries every guard they carry that DOES apply (age floor, live-pid census,
 # argv-named, pin, containment, toctou re-proof) plus the keep list.
+bare_repo() {
+    { [ -L "$1/HEAD" ] || [ -e "$1/HEAD" ]; } && [ ! -L "$1/objects" ] && [ -d "$1/objects" ] &&
+        [ ! -L "$1/refs" ] && [ -d "$1/refs" ]
+}
 git_below() { # <dir> — is a git marker INSIDE the tree? Then a git arm owns it, not this one.
     local d="$1" x y
     # ⛔ DEPTH 3, NOT ONE LEVEL (review of #3278, measured): a repo nested at `x/a/b/.git` was
@@ -699,12 +703,12 @@ git_below() { # <dir> — is a git marker INSIDE the tree? Then a git arm owns i
         [ -e "$x/.git" ] && return 0
         # a BARE repo nested in the tree is the same object class as a nested `.git`: `HEAD` +
         # `objects/` + `refs/` ARE the repository (review of #3278 round 2).
-        if [ -e "$x/HEAD" ] && [ -d "$x/objects" ] && [ -d "$x/refs" ]; then return 0; fi
+        if bare_repo "$x"; then return 0; fi
         for y in "$x"/*/; do
             y="${y%/}"
             [ -L "$y" ] && continue
             [ -e "$y/.git" ] && return 0
-            if [ -e "$y/HEAD" ] && [ -d "$y/objects" ] && [ -d "$y/refs" ]; then return 0; fi
+            if bare_repo "$y"; then return 0; fi
         done
     done
     return 1
@@ -787,6 +791,16 @@ def inside(path):
 def held(target):
     return inside(target) or target == root + " (deleted)"
 
+def git_head(path):
+    # Git can use external refs or objects. Look for an independent HEAD
+    # witness without ever resolving the metadata links.
+    head = os.path.join(path, "HEAD")
+    mode = os.lstat(head).st_mode
+    if not stat.S_ISREG(mode):
+        return stat.S_ISLNK(mode)
+    with open(head, "rb", opener=lambda p, flags: os.open(p, flags | os.O_NOFOLLOW | os.O_NONBLOCK)) as f:
+        return re.match(rb"ref:|[0-9a-fA-F]{40}", f.read(40))
+
 def check_tree():
     cutoff = time.time_ns() - int(minutes) * 60_000_000_000
     readonly = []
@@ -799,8 +813,15 @@ def check_tree():
     if not rows:
         keep("census-unreadable")
     for row in rows:
-        fields = row.rstrip(b"\n").split(b" ")
-        if len(fields) < 10 or not fields[4] or fields[-4] != b"-":
+        if not row.endswith(b"\n"):
+            keep("census-unreadable")
+        fields = row[:-1].split(b" ")
+        if len(fields) < 10 or fields[-4] != b"-":
+            keep("census-unreadable")
+        mandatory = fields[:6] + fields[-3:]
+        if (not all(mandatory) or b"-" in fields[:-4] or b"-" in fields[-3:]
+                or not fields[0].isdigit() or not fields[1].isdigit() or not re.fullmatch(rb"\d+:\d+", fields[2])
+                or not fields[3].startswith(b"/") or not fields[4].startswith(b"/")):
             keep("census-unreadable")
         target = re.sub(rb"\\([0-7]{3})", lambda m: bytes([int(m[1], 8)]), fields[4])
         if inside(os.fsdecode(target)):
@@ -816,6 +837,8 @@ def check_tree():
         if not directory.st_mode & stat.S_IWUSR and (mode == "repair" or not readonly):
             readonly.append((path, directory))
         names = set()
+        dir_names = set()
+        linked_markers = set()
         with os.scandir(path) as entries:
             for entry in entries:
                 names.add(entry.name)
@@ -829,24 +852,28 @@ def check_tree():
                 if info.st_mtime_ns > cutoff:
                     keep("young")
                 if stat.S_ISDIR(info.st_mode):
+                    dir_names.add(entry.name)
                     pending.append(entry.path)
-        if {"HEAD", "objects", "refs"} <= names:
+                elif entry.name in ("objects", "refs") and stat.S_ISLNK(info.st_mode):
+                    linked_markers.add(entry.name)
+        if "HEAD" in names and {"objects", "refs"} <= dir_names:
+            keep("bare-repo")
+        if (linked_markers and "HEAD" in names and {"objects", "refs"} <= dir_names | linked_markers
+                and git_head(path)):
             keep("bare-repo")
     if os.lstat(root).st_mtime_ns > cutoff:
         keep("young")
     return readonly
 
-def check_process(pid):
-    base = os.path.join(proc, pid)
-    for name in ("cwd", "exe"):
-        target = os.readlink(os.path.join(base, name))
-        if not target.startswith("/"):
-            keep("census-unreadable")
-        if held(target):
-            keep("live-cwd")
-    # The shared argv pass skips unreadable files. Require positive readability here.
-    with open(os.path.join(base, "cmdline"), "rb") as args:
-        args.read()
+def check_location(base, name):
+    target = os.readlink(os.path.join(base, name))
+    if not target.startswith("/"):
+        keep("census-unreadable")
+    if held(target):
+        keep("live-cwd")
+
+def check_task(base, pid):
+    check_location(base, "cwd")
     table = os.path.join(base, "fd")
     for fd in os.listdir(table):
         if pid == str(os.getpid()) and fd in pinned:
@@ -863,16 +890,35 @@ def check_process(pid):
         if held(target):
             keep("live-fd")
 
-def check_exited_group(base, fields):
-    # An exited leader loses its /proc links while other threads can still
-    # hold files. Only a completely observed, entirely exited group is clear.
+def group_tasks(base, fields):
     tasks = os.path.join(base, "task")
     tids = os.listdir(tasks)
     # stat field 20 counts threads, including the leader. Fields start at 3.
     if len(fields) < 18 or fields[17] != str(len(tids)).encode() or os.path.basename(base) not in tids:
         keep("census-unreadable")
-    for tid in tids:
-        with open(os.path.join(tasks, tid, "stat"), "rb") as status:
+    return [os.path.join(tasks, tid) for tid in tids]
+
+def process_stat(base):
+    with open(os.path.join(base, "stat"), "rb") as status:
+        return status.read().rpartition(b") ")[2].split()
+
+def check_process(pid):
+    base = os.path.join(proc, pid)
+    check_location(base, "exe")
+    # The shared argv pass skips unreadable files. Require positive readability here.
+    with open(os.path.join(base, "cmdline"), "rb") as args:
+        args.read()
+    check_task(base, pid)
+    # A live leader need not share its descriptor table or cwd with workers.
+    for task in group_tasks(base, process_stat(base)):
+        if os.path.basename(task) != pid:
+            check_task(task, pid)
+
+def check_exited_group(base, fields):
+    # An exited leader loses its /proc links while other threads can still
+    # hold files. Only a completely observed, entirely exited group is clear.
+    for task in group_tasks(base, fields):
+        with open(os.path.join(task, "stat"), "rb") as status:
             if not status.read().rpartition(b") ")[2].startswith(b"Z "):
                 keep("census-unreadable")
 
@@ -886,8 +932,7 @@ def check_live():
         except FileNotFoundError:
             if pid not in os.listdir(proc):
                 continue
-            with open(os.path.join(proc, pid, "stat"), "rb") as status:
-                fields = status.read().rpartition(b") ")[2].split()
+            fields = process_stat(os.path.join(proc, pid))
             if fields[:1] == [b"Z"]:
                 check_exited_group(os.path.join(proc, pid), fields)
                 continue
@@ -911,6 +956,8 @@ def restore(fd, original):
         raise OSError("changed directory identity")
     if info.st_nlink:
         os.fchmod(fd, stat.S_IMODE(original.st_mode))
+        if stat.S_IMODE(os.fstat(fd).st_mode) != stat.S_IMODE(original.st_mode):
+            raise OSError("failed to restore directory mode")
 
 def repair_and_remove(readonly):
     import signal
@@ -926,8 +973,17 @@ def repair_and_remove(readonly):
         for path, original in readonly:
             fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
             cleanup.callback(os.close, fd)
-            if not os.path.samestat(os.fstat(fd), original):
+            current = os.fstat(fd)
+            if (not os.path.samestat(current, original) or current.st_mode != original.st_mode
+                    or current.st_uid != original.st_uid or current.st_gid != original.st_gid):
                 keep("tree-changed")
+            # Even uid 0 can lack CAP_FSETID. Do not rely on elevated
+            # privileges to restore special bits after a canceled removal.
+            if original.st_mode & stat.S_ISUID and original.st_uid != os.geteuid():
+                keep("readonly-special-mode")
+            if (original.st_mode & stat.S_ISGID and original.st_gid != os.getegid()
+                    and original.st_gid not in os.getgroups()):
+                keep("readonly-special-mode")
             pinned.add(str(fd))
             cleanup.callback(restore, fd, original)
             os.fchmod(fd, stat.S_IMODE(original.st_mode) | stat.S_IWUSR)
@@ -1102,7 +1158,7 @@ sweep_root() { # <root>
             fi
             # ⛔ A BARE REPO HAS NO `.git` AT ALL: `HEAD` + `objects/` + `refs/` ARE the repository.
             # Classifying it gitless would take every commit in it (review of #3278, measured).
-            if [ -e "$d/HEAD" ] && [ -d "$d/objects" ] && [ -d "$d/refs" ]; then
+            if bare_repo "$d"; then
                 KEPT=$((KEPT + 1)); log_line "PRESERVED($d, bare-repo) HEAD+objects/+refs/ — this IS a git repository, not scratch"; continue
             fi
             # ⛔ THE HOME/STATE GUARD IS NOT HERE — it runs on the CANONICAL path below (review of

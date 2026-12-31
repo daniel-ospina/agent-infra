@@ -190,7 +190,8 @@ newbase() { mktemp -d "$T/$1.XXXXXX"; }
 # answer, so an empty dir is not a valid seam: `$proc/self/cwd` plus one numbered pid is). The single
 # pid stands at `/`, so no fixture tree is named or held by anything.
 mkproc() {
-    mkdir -p "$1/11/fd" "$1/self" || return 1
+    mkdir -p "$1/11/fd" "$1/11/task/11" "$1/self" || return 1
+    printf '11 (sh) S 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 1\n' >"$1/11/stat" || return 1
     printf '1 0 0:1 / / rw - tmpfs tmpfs rw\n' >"$1/self/mountinfo" || return 1
     ln -s / "$1/11/cwd" 2>/dev/null || true
     ln -s / "$1/11/exe" 2>/dev/null || true
@@ -993,8 +994,6 @@ case_holders() {
             cd "$1/root/cwd/sub" && exec 9<"$1/root/fd only/open" || exit 1
             if [ -d "/proc/$$/fd" ]; then
                 ln -s "/proc/$$" "$1/proc/$$" || exit 1
-                # Exercise the probe process listing its own transient descriptors.
-                ln -s /proc/self "$1/proc/99999999" || exit 1
             else
                 unlink "$1/proc/11/cwd" && ln -s "$PWD" "$1/proc/11/cwd" || exit 1
                 ln -s "$1/root/fd only/open" "$1/proc/11/fd/9" || exit 1
@@ -1016,7 +1015,8 @@ case_unknown() {
     UNDER_TEST="$1"
     newfixture unknown || return 1
     mkdir "$FB/root/old"; age_path "$FB/root/old" 400
-    mkdir "$FB/proc/12"
+    mkdir -p "$FB/proc/12/task/12"
+    sed 's/^11 /12 /' "$FB/proc/11/stat" >"$FB/proc/12/stat"
     ln -s / "$FB/proc/12/cwd"; ln -s / "$FB/proc/12/exe"
     : >"$FB/proc/12/cmdline"
     pass "$FB" --include-gitless --apply
@@ -1123,7 +1123,7 @@ LIB
 }
 
 original_mode() {
-    [ -d "$1" ] && python3 -I -c 'import os, stat, sys; sys.exit(stat.S_IMODE(os.lstat(sys.argv[1]).st_mode) != 0o555)' "$1"
+    [ -d "$1" ] && python3 -I -c 'import os, stat, sys; sys.exit(stat.S_IMODE(os.lstat(sys.argv[1]).st_mode) != int(sys.argv[2], 8))' "$1" "${2:-555}"
 }
 
 case_tasks() {
@@ -1148,6 +1148,26 @@ case_tasks() {
     pass "$FB" --include-gitless --apply
     [ "$OUT_RC" = 0 ] && grep -qF "REAPED $path " <<<"$OUT"
     case_check "$?" "a lone zombie does not block collection"
+
+    mkdir -p "$path" "$FB/proc/11/task/13/fd" || return 1
+    age_path "$path" 400
+    rmdir "$FB/proc/11/task/11" || return 1
+    ln -s / "$FB/proc/11/task/13/cwd"
+    pass "$FB" --include-gitless --apply
+    [ "$OUT_RC" = 3 ] && [ -d "$path" ] && grep -q 'reason=census-unreadable' <<<"$OUT"
+    case_check "$?" "a live group without its leader entry cannot clear the tree"
+    mkdir -p "$path" "$FB/proc/11/task/11"; age_path "$path" 400
+    sed 's/ 1$/ 2/' "$FB/proc/11/stat" >"$FB/two"
+    mv "$FB/two" "$FB/proc/11/stat"
+    rmdir "$FB/proc/11/task/13/fd" || return 1
+    pass "$FB" --include-gitless --apply
+    [ "$OUT_RC" = 3 ] && [ -d "$path" ] && grep -q 'reason=census-unreadable' <<<"$OUT"
+    case_check "$?" "an unreadable worker fd table prevents removal"
+    mkdir -p "$path" "$FB/proc/11/task/13/fd"; age_path "$path" 400
+    unlink "$FB/proc/11/task/13/cwd" && ln -s "$path" "$FB/proc/11/task/13/cwd" || return 1
+    pass "$FB" --include-gitless --apply
+    [ "$OUT_RC" = 0 ] && [ -d "$path" ] && grep -q 'reason=live-cwd' <<<"$OUT"
+    case_check "$?" "a worker's private cwd protects the tree"
     return $((CASE_FAIL > 0))
 }
 
@@ -1208,8 +1228,73 @@ if result.returncode or target.exists() or b"reaped=1 " not in result.stdout:
 WORKER
 }
 
-case_mountinfo() {
+# The leader stays alive and runs the delegate while the worker holds both files.
+case_live_worker() {
     local path
+    newfixture live-worker || return 1
+    for path in "$FB/root/writable" "$FB/root/readonly"; do
+        mkdir "$path" && touch "$path/file" || return 1
+        age_path "$path/file" 400; age_path "$path" 400
+    done
+    chmod 0555 "$FB/root/readonly" || return 1
+    HOME="$FB/home" REAP_AW_STATE_DIR="$FB/state" REAP_AW_PROC_ROOT="$FB/proc" \
+        python3 -I - "$FB" "$1" <<'WORKER'
+import ctypes, os, pathlib, subprocess, sys, threading
+base = pathlib.Path(sys.argv[1])
+proc = pathlib.Path("/proc") / str(os.getpid())
+targets = [base / "root" / name / "file" for name in ("writable", "readonly")]
+if os.getenv("AW_FULL_PROC") == "1":
+    os.environ["REAP_AW_PROC_ROOT"] = "/proc"
+else:
+    if proc.name == "11":
+        (base / "proc/11").rename(base / "synthetic-leader")
+    (base / "proc" / proc.name).symlink_to(proc)
+command = ["bash", sys.argv[2], "--root", str(base / "root"), "--include-gitless", "--apply"]
+
+def worker(private):
+    if private:
+        libc = ctypes.CDLL(None, use_errno=True)
+        # CLOSE_RANGE_UNSHARE also works when the container disallows unshare(2).
+        CLONE_FILES, CLOSE_RANGE_UNSHARE = 0x400, 2
+        if libc.unshare(CLONE_FILES) and libc.close_range(3, -1, CLOSE_RANGE_UNSHARE):
+            raise OSError(ctypes.get_errno(), "cannot unshare worker fd table")
+    with targets[0].open() as first, targets[1].open() as second:
+        ready.set()
+        done.wait()
+
+def links(directory):
+    return {os.readlink(fd) for fd in directory.iterdir() if fd.is_symlink()}
+
+for private in (False, True):
+    ready, done = threading.Event(), threading.Event()
+    thread = threading.Thread(target=worker, args=(private,))
+    thread.start()
+    try:
+        if not ready.wait(5):
+            sys.exit("worker failed to open files")
+        task, = (t for t in (proc / "task").iterdir() if t.name != proc.name)
+        expected = set(map(str, targets))
+        if expected & links(proc / "fd") != (set() if private else expected):
+            sys.exit("unexpected leader descriptors")
+        if not expected <= links(task / "fd"):
+            sys.exit("missing worker descriptors")
+        result = subprocess.run(command, stdout=subprocess.PIPE)
+        if (result.returncode or result.stdout.count(b"reason=live-fd") != 2
+                or not expected <= links(task / "fd") or not all(p.exists() for p in targets)):
+            sys.exit(result.stdout.decode())
+        print("     · live leader, %s fd table protects writable and read-only trees" %
+              ("independent" if private else "shared"))
+    finally:
+        done.set()
+        thread.join()
+result = subprocess.run(command, stdout=subprocess.PIPE)
+if result.returncode or b"reaped=2 " not in result.stdout or any(p.parent.exists() for p in targets):
+    sys.exit(result.stdout.decode())
+WORKER
+}
+
+case_mountinfo() {
+    local path row
     UNDER_TEST="$1"
     newfixture mounts || return 1
     path="$FB/root/"$'carriage\rreturn'
@@ -1223,6 +1308,15 @@ case_mountinfo() {
     pass "$FB" --include-gitless --apply
     [ "$OUT_RC" = 3 ] && [ -d "$path" ] && grep -q 'reason=census-unreadable' <<<"$OUT"
     case_check "$?" "a truncated mount table fails closed"
+    for row in '0:1 / / rw - tmpfs tmpfs \n' '0:1 / / rw x tmpfs tmpfs rw\n' \
+               '0:1 / / rw - tmpfs - rw\n' '0:1 / / rw - tmpfs tmpfs rw' \
+               '0:1 / / rw - - tmpfs tmpfs rw\n' 'x:y / / rw - tmpfs tmpfs rw\n'; do
+        printf '2 1 %b' "$row" >"$FB/proc/self/mountinfo"
+        mkdir -p "$FB/root/plain"; age_path "$FB/root/plain" 400
+        pass "$FB" --include-gitless --apply
+        [ "$OUT_RC" = 3 ] && [ -d "$FB/root/plain" ] && grep -q 'reason=census-unreadable' <<<"$OUT"
+        case_check "$?" "an incomplete or malformed mount record fails closed [$row]"
+    done
     return $((CASE_FAIL > 0))
 }
 
@@ -1241,6 +1335,93 @@ case_links() {
     [ "$OUT_RC" = 0 ] && [ -d "$FB/outside/.git" ] && [ ! -e "$FB/root/direct" ] && [ ! -e "$FB/root/deep" ] &&
         grep -q 'reaped=2 ' <<<"$OUT"
     case_check "$?" "neither shallow level treats a symlink target as a nested checkout"
+    return $((CASE_FAIL > 0))
+}
+
+case_bare_markers() {
+    local root path repo marker
+    UNDER_TEST="$1"
+    newfixture markers || return 1
+    root="$FB/root"
+    repo="$root/genuine/a/b/c"
+    git init -q --bare "$repo" || return 1
+    mkdir -p "$root/files" "$root/links" "$root/nested/sub" || return 1
+    touch "$root/files/HEAD" "$root/files/objects" "$root/files/refs"
+    for path in "$root/links" "$root/nested/sub"; do
+        printf 'ordinary file\n' >"$path/HEAD"
+        ln -s "$repo/objects" "$path/objects" && ln -s "$repo/refs" "$path/refs" || return 1
+    done
+    for marker in objects refs; do
+        path="$root/git-$marker"
+        git init -q --bare "$path" && mv "$path/$marker" "$FB/$marker" &&
+            ln -s "$FB/$marker" "$path/$marker" || return 1
+    done
+    python3 -I - "$root" <<'AGE' || return 1
+import os, sys
+for directory, dirs, files in os.walk(sys.argv[1]):
+    for name in dirs + files:
+        os.utime(os.path.join(directory, name), (1, 1), follow_symlinks=False)
+AGE
+    pass "$FB" --include-gitless --apply
+    [ "$OUT_RC" = 0 ] && [ ! -e "$root/files" ] && grep -qF "REAPED $root/files " <<<"$OUT"
+    case_check "$?" "three regular marker files do not make a bare repository"
+    [ ! -e "$root/links" ] && [ ! -e "$root/nested" ] && grep -q 'reaped=3 ' <<<"$OUT"
+    case_check "$?" "symlinked objects and refs do not count as directories"
+    [ -f "$repo/HEAD" ] && [ -d "$repo/objects" ] && [ -d "$repo/refs" ] &&
+        grep -qF "$root/genuine reason=bare-repo" <<<"$OUT"
+    case_check "$?" "a genuine deeply nested bare repository survives"
+    for marker in objects refs; do
+        path="$root/git-$marker"
+        [ -f "$path/HEAD" ] && [ -L "$path/$marker" ] && grep -qF "$path reason=bare-repo" <<<"$OUT"
+        case_check "$?" "a genuine Git HEAD protects a repository with external $marker"
+    done
+    return $((CASE_FAIL > 0))
+}
+
+case_special_mode() {
+    local path uid gid foreign_gid
+    newfixture special || return 1
+    uid="$(id -u)"; gid="$(id -g)"; foreign_gid=0
+    # Run the delegate without CAP_FSETID even in a root test container.
+    if [ "$uid" = 0 ]; then
+        uid=65534; gid=65534
+    else
+        foreign_gid="$(python3 -I -c 'import os; print(max(os.getgroups() + [os.getegid()]) + 1)')" || return 1
+    fi
+    mkdir "$FB/lib" "$FB/root/foreign" "$FB/root/member" || return 1
+    cp "$1" "$FB/owner.sh" && cp "$HERE/lib/cell-home.sh" "$FB/lib/" || return 1
+    cp "$LIVE_LIB" "$FB/late.sh" || return 1
+    cat >>"$FB/late.sh" <<'LIB'
+if [ -n "${AW_TARGET:-}" ]; then
+    printf 'agent\0--repo\0%s\0' "$AW_TARGET" >"$LP_PROC_ROOT/11/cmdline"
+fi
+LIB
+    for path in "$FB/root/foreign" "$FB/root/member"; do
+        touch "$path/file"; age_path "$path/file" 400; age_path "$path" 400
+    done
+    if [ "$FOREIGN_MECH" = root ]; then
+        chown -hR "$uid:$gid" "$FB" || return 1
+    fi
+    as_priv chgrp "$foreign_gid" "$FB/root/foreign" && as_priv chmod 2555 "$FB/root/foreign" "$FB/root/member" || return 1
+    if [ "$FOREIGN_MECH" = root ]; then chmod 0711 "$T" || return 1; fi
+    OUT="$(HOME="$FB/home" REAP_AW_STATE_DIR="$FB/state" REAP_AW_PROC_ROOT="$FB/proc" \
+        REAP_AW_LIVE_PATHS="$FB/late.sh" python3 -I - "$FB" "$uid" "$gid" <<'DROP'
+import os, sys
+base = sys.argv[1]
+if os.geteuid() == 0:
+    os.setgroups([])
+    os.setgid(int(sys.argv[3]))
+    os.setuid(int(sys.argv[2]))
+os.execlp("bash", "bash", base + "/owner.sh", "--root", base + "/root", "--include-gitless", "--apply")
+DROP
+    )"; OUT_RC=$?
+    if [ "$FOREIGN_MECH" = root ]; then chmod 0700 "$T" || return 1; fi
+    [ "$OUT_RC" = 0 ] && [ -f "$FB/root/foreign/file" ] && original_mode "$FB/root/foreign" 2555 &&
+        grep -qF "$FB/root/foreign reason=toctou (readonly-special-mode)" <<<"$OUT"
+    case_check "$?" "a foreign-group 02555 directory is preserved before chmod"
+    [ -f "$FB/root/member/file" ] && original_mode "$FB/root/member" 2555 &&
+        grep -qF "$FB/root/member reason=toctou (argv-named-during-pass)" <<<"$OUT"
+    case_check "$?" "a late argv witness restores 02555 for a group member"
     return $((CASE_FAIL > 0))
 }
 
@@ -1275,10 +1456,15 @@ expect_pass "P live changes during the re-probe" case_recheck "$OWNER"
 expect_pass "Q incomplete and fully exited task groups" case_tasks "$OWNER"
 if [ -d /proc/self/task ]; then
     expect_pass "R an exited leader with a live worker holding a file" case_worker "$OWNER"
+    expect_pass "R live leader and independent worker descriptors" case_live_worker "$OWNER"
 fi
 expect_pass "S mount paths and incomplete rows" case_mountinfo "$OWNER"
 expect_pass "T symlinks to external repositories" case_links "$OWNER"
 expect_pass "U second census failure" case_reprobe_error "$OWNER"
+expect_pass "V bare repository marker types" case_bare_markers "$OWNER"
+if [ -n "$FOREIGN_MECH" ] && [ -d /proc/self/task ]; then
+    expect_pass "W setgid preparation and cancellation" case_special_mode "$OWNER"
+fi
 
 scratch_mutation() {
     local dest="$T/$1/reap-abandoned-worktrees.sh"
@@ -1297,10 +1483,18 @@ scratch_mutation MUT_LONE_ZOMBIE case_tasks 's/if fields\[:1\] == \[b"Z"\]:/if F
 scratch_mutation MUT_TASKS case_tasks 's/if len(fields) < 18 .*:/if False:/'
 if [ -d /proc/self/task ]; then
     scratch_mutation MUT_WORKER case_worker 's/if not status.read().rpartition.*:/if False:/'
+    scratch_mutation MUT_LIVE_WORKER case_live_worker 's/check_task(task, pid)/pass/'
 fi
 scratch_mutation MUT_MOUNT_CR case_mountinfo 's/\.split(b" ")/.split()/'
 scratch_mutation MUT_MOUNT_ESCAPE case_mountinfo 's/target = re.sub(.*fields\[4\])/target = fields[4]/'
 scratch_mutation MUT_MOUNT_SHORT case_mountinfo 's/if len(fields) < 10 .*:/if False:/'
+scratch_mutation MUT_MOUNT_SEPARATOR case_mountinfo 's/ or fields\[-4\] != b"-"//'
+scratch_mutation MUT_MOUNT_EMPTY case_mountinfo 's/not all(mandatory) or //'
+scratch_mutation MUT_BARE_FILES case_bare_markers 's/<= dir_names:/<= names:/'
+scratch_mutation MUT_EXTERNAL_METADATA case_bare_markers 's/and git_head(path)/and False/'
+if [ -n "$FOREIGN_MECH" ] && [ -d /proc/self/task ]; then
+    scratch_mutation MUT_SETGID case_special_mode 's/original.st_mode \& stat.S_ISGID/False/'
+fi
 scratch_mutation MUT_LATE_ARGV case_recheck 's/if lp_path_named "\$2\/live-paths.tsv" "\$AW_TARGET";/if false;/'
 scratch_mutation MUT_RESTORE case_recheck 's/cleanup.callback(restore, fd, original)/pass/'
 scratch_mutation MUT_RM_RESTORE case_l 's/cleanup.callback(restore, fd, original)/pass/'

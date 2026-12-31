@@ -1013,7 +1013,8 @@ fi
 # beside an aged owned gitless tree. The owned tree is reaped, the foreign one untouched, the class
 # verdict ok and the record carries not_owned=1.
 scratch_proc() {
-    mkdir -p "$1/proc/11/fd" "$1/proc/self" &&
+    mkdir -p "$1/proc/11/fd" "$1/proc/11/task/11" "$1/proc/self" &&
+        printf '11 (sh) S 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 1\n' >"$1/proc/11/stat" &&
         printf '1 0 0:1 / / rw - tmpfs tmpfs rw\n' >"$1/proc/self/mountinfo" &&
         ln -s / "$1/proc/11/cwd" && ln -s / "$1/proc/11/exe" &&
         ln -s / "$1/proc/self/cwd" && printf 'sh\0' >"$1/proc/11/cmdline"
