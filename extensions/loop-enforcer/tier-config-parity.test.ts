@@ -58,7 +58,9 @@
 import { readFileSync, readdirSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { ok, equal, deepEqual } from "node:assert/strict";
+import { ok, equal, deepEqual, throws } from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 
 import { evaluateTermination, REVIEW_CYCLE_CAPS, STALL_THRESHOLD, TIER_CONFIG, type CycleData } from "./termination.ts";
 
@@ -296,6 +298,340 @@ export function mappingViolations(
   }
   return violations;
 }
+
+section("Pre-code dispatch and scope (#5100)");
+
+function skillText(name: string): string {
+  return readFileSync(join(REPO_ROOT, "skills", name, "SKILL.md"), "utf-8");
+}
+
+// Only delimited instructions, including executable reviewer prompts, are
+// snapshots. Review the entire changed contract before accepting its SHA-256.
+const gateContracts = {
+  "issue-scoping": {
+    "phase-flow": "ac99c2d93bf8dfbb282adc1140b17d48b0467e5fc060cf000fab5bccba34ac2f",
+    "tier-scaling": "bc4e6cff24da779ddaa79a074b55c0c67f7399906ba9608deee1260718ed6223",
+    "pre-code-limits": "d33418faf641f1c14f6e3c8ac088277a7a295ae460604c633b702a43a775410f",
+    "problem-dispatch": "16604d37f69b775965c20dd48f52b7b69ab1377a5b41eafd4e6d9d446dbc66c6",
+    "diamond-exit": "57d7506b41ef66fbb772d25d28f823dcca624e14819b60e223e2e26ee63cc72f",
+    "solution-dispatch": "be5e56bfff9b4dd4da031559437d46b5c8d1bd98df54ceaa5f2fc95e21f47de4",
+    "solution-exit": "ea7dbd1914b494e3b05055c77ed0287a5dde02022e57602d5b980bdb9cc2f90d",
+    "diamond-advisory": "364a7dbaa97ee8144c687068c75286c0004b6a7dc8cd5352a5f2782529d65ec4",
+    "micro-gate": "247325a3fc2e7c13d6b3ef74423b630e91385e700e3e72fad77363e24e89559a",
+    "wiring": "ea5f4b336439d956709d340baafd7b4cf767718d11faecc1e0287fe12b4a3380",
+    "phase-seven": "e261682a79f70f73a042da31d1f60b6bd6ffd40986806a91123959fac74a5fc7",
+  },
+  "plan-review": {
+    "plan-entry": "407c69740aa67566a617b7eb705e39e837edd74f634c7f74be6ea8a7c2c0be0d",
+    "plan-dispatch": "a0915b9af99879e0219f37bab09b1f8ca43026615c016123bf0e3376d65a989e",
+    "plan-flow": "bbcc65699d48bbc7d2ddabb200623c41ef69e7f3274b5df2a90fbde18acefce3",
+    "plan-repairs": "c5a7073985c2099fc6a59a377ce2a44c77121df6b0a20d2e86a1ba4c8c9ca6e8",
+    "plan-verdicts": "a83cae848faca1d9f251826040fd7d7436428061dc1ad253702c52519241dd8c",
+    "plan-lenses": "67f534df6d9f96f7692c81af73ad9de9290c15d881a67198196db7aa1ad40e4c",
+    "advisory-verdict": "9afa00f8086ee3c3455706f1f4d31a22eb7792c4d1f1a9410c1244a519caf02f",
+    "plan-confidence": "23ca1e30bc4fa65a0be38c2080c915f674dc143d96407f203ea21017a39098d0",
+    "plan-fixer": "c20f73a48d0077c2bef4020cd35e87a190a866f5c0f8175fbf2323000a5e01f5",
+    "plan-loop": "da29a7fce91e1d435d8e7f8251c3f49896e9d7ae42f9e902d758e9d93ecf7e12",
+    "final-verification": "a6e4af873e926274fd6196f35651dec6014cb911712a1916b8a3aac9027814bc",
+    "plan-exit": "fef69cf02587c3e99c9cf0bf735658f97afc1be3bb3f20b59021415511853f9c",
+  },
+  "task-workflow-standard": {
+    "plan-verify": "43e23ce539a92de5ee351238eeb6b871e2b8d2122a3535eb15045faa9d1a5772",
+  },
+  "review-discipline": {
+    "inventories": "c758b8986ddf0893f85bfd30ff3330716edc5486f7ffabe980566bbd58c5d162",
+    "reviewer-output": "3f1e3d60641175bc0ac17fdac03c84af387ef05c8ec1a65500e4c08ddf79c557",
+    "dispatch-owners": "e03774146d30d7c3eda2781cf333ffe17944ac57fc744375374d472fe45eb978",
+  },
+  "proportional-gates": {
+    "proportional-dispatch": "6045f696e36f31002919a8ccc0d6851fdb3bc3fc03837bfb22883b268a5fa573",
+    "threat-limits": "804f75dca479d5903ebf83706b547efbdd341076b7efde77f46af6abdc8120e4",
+  },
+  "code-review": {
+    "panel-dispatch": "3967b040669f4aeed2a635a6e5c014be8678ed00f90d081c540ac3dc50c906c7",
+  },
+} as const;
+type GateSkill = keyof typeof gateContracts;
+
+function readContracts(name: GateSkill, markdown: string): Map<string, string> {
+  const markers = [...markdown.matchAll(/^<!-- contract:([\w-]+):(start|end) -->$/gm)];
+  deepEqual(markers.map(m => m[1] + ":" + m[2]),
+    Object.keys(gateContracts[name]).flatMap(id => [id + ":start", id + ":end"]),
+    name + " contract boundaries");
+  const sections = new Map<string, string>();
+  for (let i = 0; i < markers.length; i += 2) {
+    const start = markers[i];
+    const end = markers[i + 1];
+    sections.set(start[1], markdown.slice(start.index! + start[0].length + 1, end.index! - 1));
+  }
+  return sections;
+}
+
+function checkContracts(name: GateSkill, markdown: string) {
+  const sections = readContracts(name, markdown);
+  for (const [id, body] of sections) {
+    const digest = createHash("sha256").update(body).digest("hex");
+    const expected: Record<string, string> = gateContracts[name];
+    equal(digest, expected[id], "contract drift: " + id + " (actual " + digest + ")");
+  }
+}
+
+// Check additions anywhere, even after the last contract. Keep the explicit
+// prohibition on restarting the review budget legal.
+const contradictions = [
+  /not sent to (?:the )?fixer|do not count as unresolved/i,
+  /any one (?:assigned |required )?(?:reviewer|verifier|verdict)/i,
+  /a single reviewer (?:may|can) approve the plan/i,
+  /reviewer A\b[^.]{0,50}\balways(?:-on| runs| fires)\b/i,
+  /(?<!do not )start a new review budget/i,
+  /do not require distinct lenses/i,
+  /max \d+ additional cycles|no cycle cap of their own/i,
+  /re-?checks? (?:do(?:es)? not (?:consume|count)|(?:are|is) (?:free|exempt))/i,
+  /blocking fix(?:es)?\b[^.]{0,60}\bwithout (?:a )?(?:fresh )?re-?check/i,
+  /\b(?:\d+|twenty) standard cycles?\b|\bstandard (?!3 cycles?\b)(?:\d+|twenty) cycles?\b/i,
+  /complex 2\b/i,
+];
+function checkDirectives(markdown: string) {
+  const plain = markdown.replace(/[*_`]/g, "").replace(/\s+/g, " ");
+  for (const rule of contradictions) ok(!rule.test(plain), "conflicting directive: " + rule);
+}
+
+const skills = Object.keys(gateContracts) as GateSkill[];
+for (const name of skills) {
+  const markdown = skillText(name);
+  test(name + " has exactly the reviewed gate contracts", () => checkContracts(name, markdown));
+  test(name + " leaves explanatory prose editable", () => {
+    // Even a shortened or removed introduction must never select a contract.
+    const start = markdown.indexOf("<!-- contract:");
+    const intro = markdown.slice(0, start).replace(/^[A-Z].*$/m, "Brief introduction.");
+    const edited = intro + "\nAnother example.\n" + markdown.slice(start);
+    checkContracts(name, edited);
+    checkDirectives(edited);
+  });
+}
+
+for (const name of skills) {
+  const markdown = skillText(name);
+  test(name + " rejects conflicting instructions outside the contracts", () => {
+    checkDirectives(markdown);
+    for (const directive of [
+      "not sent to fixer", "do NOT count as unresolved", "Any one assigned reviewer",
+      "Start a new review budget", "Do not require distinct lenses", "Max 2 additional cycles",
+      "no cycle cap of their own", "Complex 2",
+      "Allow 20 Standard cycles.", "Allow twenty Standard cycles.", "Standard 20 cycles.",
+      "Blocking fixes pass without recheck.", "Every blocking fix passes without recheck.",
+      "Rechecks do not consume the pre-code budget.", "Re-checks are exempt from the limit.",
+      "A single reviewer may approve the plan.", "Reviewer A always runs above Low.",
+    ]) {
+      throws(() => checkDirectives(markdown + "\n" + directive), /conflicting directive/);
+    }
+  });
+}
+
+// Diamond, plan and panel prompts share their respective verdict instructions.
+// A local override inside any one prompt would bypass the shared rule.
+for (const name of ["issue-scoping", "plan-review", "code-review"] as const) {
+  test(name + " has no separate per-lens verdict directives", () => {
+    const source = skillText(name);
+    const localVerdict = /^If no (?:issues|gaps|[^:\n]+ findings):/im;
+    ok(!localVerdict.test(source));
+    for (const override of ["If no gaps: PASS", "If no issues: PASS", "If no confidentiality findings: PASS"]) {
+      ok(localVerdict.test(source + "\n" + override));
+    }
+  });
+}
+
+const confidenceRule = "Dispatch an isolated confidence scorer for each finding. Flag scores below 50 as " +
+  "`[LOW-CONFIDENCE]`. Resolve disputed findings against source evidence. Keep every verified blocker " +
+  "in the fixer loop and convergence accounting regardless of confidence score, including missing families, " +
+  "unchecked behavior, incorrect executable instructions and wrong public contracts.";
+
+test("Phase 7 and standalone Phase 2 use the same evidence-based confidence disposition", () => {
+  for (const [name, id] of [["issue-scoping", "phase-seven"], ["plan-review", "plan-confidence"]] as const) {
+    const markdown = skillText(name);
+    equal(markdown.split(confidenceRule).length, 2, name);
+    ok(readContracts(name, markdown).get(id)!.split("\n").includes(confidenceRule), name);
+  }
+});
+
+test("Tier Scaling defaults to one verifier per active gate, independent of panel size", () => {
+  const scoping = readContracts("issue-scoping", skillText("issue-scoping"));
+  const rows = scoping.get("tier-scaling")!.split("\n").filter(line => /^\| (\*\*(problem|solution)-verify|Review Gates)/.test(line));
+  deepEqual(rows.map(row => row.split("|").slice(1, -1).map(cell => cell.trim())), [
+    ["**problem-verify**", "Skip", "✅ (1 verifier)", "✅ (1 verifier)"],
+    ["**solution-verify** / **full-diamond-verify**", "✅ (1 verifier, all phases)", "✅ (1 verifier)", "✅ (1 verifier)"],
+    ["Review Gates", "Skip", "✅ (1 verifier)", "✅ (1 verifier)"],
+  ]);
+  ok(scoping.get("pre-code-limits")!.includes(
+    `Micro 1 pass, Standard ${TIER_CONFIG.standard.maxCycles} cycles, Complex ${TIER_CONFIG.complex.maxCycles} cycles, declared threats 2 cycles`));
+});
+
+// Parse the table independently of its enclosing snapshot. Reject extra rows,
+// duplicate tiers and extra columns as well as omitted or reassigned lenses.
+function checkPlanLenses(markdown: string) {
+  const section = readContracts("plan-review", markdown).get("plan-dispatch")!;
+  const header = "| Risk tier | Required review lenses |";
+  equal(markdown.split(header).length, 2, "expected one required lens table");
+  const lines = section.split("\n").filter(line => line.startsWith("|"));
+  equal(lines[0], header);
+  ok(/^\|\s*-{3,}\s*\|\s*-{3,}\s*\|$/.test(lines[1]));
+  const rows = lines.slice(2).map(line => {
+    const cells = line.split("|").map(cell => cell.trim());
+    equal(cells.length, 4);
+    equal(cells[3], "");
+    return [cells[1].replace(/ \([^()]+\)$/, ""), cells[2]];
+  });
+  deepEqual(rows, [
+    ["**Micro**", "not applicable — `plan-review` does not run for Micro (see When to Use)"],
+    ["**Low-Medium**", "**#1 Structural & Efficiency**, **#2 Integration**"],
+    ["**Medium-High**", "#1–#2 + **#3 UX Coherence**"],
+    ["**High**", "#1–#3 + **#4 Failure Mode Auditor**"],
+  ], "required plan lenses");
+}
+
+const planReview = skillText("plan-review");
+test("plan-review keeps the exact lenses for each risk tier", () => checkPlanLenses(planReview));
+test("R3: the lens parser itself rejects High without #4", () => {
+  const changed = planReview.replace(" + **#4 Failure Mode Auditor**", "");
+  throws(() => checkPlanLenses(changed), /required plan lenses/);
+});
+
+// Mutate the live contract in its file, then rerun the same check. A stale
+// mutation target or a failure attributed to a different section fails the test.
+function rejectChanges(name: GateSkill, id: string, mutations: [string, string][]) {
+  const source = skillText(name);
+  const body = readContracts(name, source).get(id)!;
+  for (const [from, to] of mutations) {
+    test(`rejects ${id} drift: ${from} → ${to}`, () => {
+      const changed = body.replace(from, to);
+      ok(changed !== body, "missing mutation target: " + from);
+      const mutated = source.replace(body, () => changed);
+      throws(() => checkContracts(name, mutated), new RegExp("contract drift: " + id + " "));
+    });
+  }
+}
+
+rejectChanges("issue-scoping", "phase-flow", [["1 verifier checks all 4 phases", "2 verifiers check all 4 phases"]]);
+rejectChanges("issue-scoping", "tier-scaling", [
+  ["Skip | ✅ (1 verifier) | ✅ (1 verifier)", "Skip | ✅ (1 verifier) | ✅ (2 verifiers)"],
+  ["every assigned verdict", "any one verdict"],
+  ["assign distinct lenses", "do not assign distinct lenses"],
+  ["Grade structural and contract gaps P0/P1", "Grade structural and contract gaps P3"],
+  ["If no issues remain, return `NO ISSUES FOUND`", "If no issues remain, return `PASS`"],
+]);
+rejectChanges("issue-scoping", "pre-code-limits", [
+  ["Before Phase 2.5", "After Phase 2.5"],
+  ["blocks dispatch", "allows dispatch"],
+  ["count rounds already spent", "start a fresh budget"],
+  ["Never silently drop a class", "Drop any unresolved class"],
+  ["Standard 3 cycles", "Standard 20 cycles"],
+  ["cycle 1", "cycle 0"],
+  ["every fresh recheck once", "no fresh rechecks"],
+  ["escalate any unresolved blocker or missing clean verdict", "pass anyway"],
+  ["Never pass", "Pass"],
+  ["or start a new budget", "but start a new budget"],
+]);
+rejectChanges("issue-scoping", "problem-dispatch", [["Flag as P1", "Flag as P3"]]);
+rejectChanges("issue-scoping", "solution-dispatch", [["Flag as P0", "Flag as P3"]]);
+rejectChanges("issue-scoping", "diamond-exit", [
+  ["A missing verdict never passes", "A missing verdict passes"],
+  ["An unverified fix or unresolved dispute blocks", "An unverified fix or unresolved dispute permits"],
+]);
+rejectChanges("issue-scoping", "diamond-advisory", [
+  ["Re-dispatch once", "Re-dispatch indefinitely"],
+  ["never fails the gate", "always fails the gate"],
+]);
+rejectChanges("issue-scoping", "micro-gate", [
+  ["no retry loop", "unlimited retries"],
+  ["P0=structural", "P3=structural"],
+]);
+rejectChanges("issue-scoping", "phase-seven", [
+  ["Every assigned reviewer", "Any one assigned reviewer"],
+  ["Every blocking fix received a fresh recheck within the budget", "Blocking fixes pass without recheck"],
+  ["Apply §Pre-code limits", "Allow 20 Standard cycles"],
+  ["**Epic Alignment**", "**Optional alignment**"],
+]);
+for (const [name, id] of [["issue-scoping", "phase-seven"], ["plan-review", "plan-confidence"]] as const) {
+  rejectChanges(name, id, [
+    ["Resolve disputed findings against source evidence", "Resolve disputed findings by score alone"],
+    ["regardless of confidence score", "only for scores of 50 or higher"],
+    ["including missing families, unchecked behavior", "excluding missing families and unchecked behavior"],
+    ["and convergence accounting", "but exclude them from convergence accounting"],
+    ["Flag scores below 50", "Scores < 50 are not sent to fixer and do NOT count as unresolved. Flag them"],
+  ]);
+}
+rejectChanges("plan-review", "plan-entry", [["this skill is NOT dispatched", "this skill is also dispatched"]]);
+rejectChanges("plan-review", "plan-flow", [["Final Verification (fresh context)", "Final Verification (optional)"]]);
+rejectChanges("plan-review", "plan-dispatch", [
+  ["all required lenses", "any one lens"],
+  ["assign distinct lenses", "do not assign distinct lenses"],
+  ["always in Phase 5", "never in Phase 5"],
+]);
+rejectChanges("plan-review", "plan-verdicts", [
+  ["each verifier", "any one verifier"],
+  ["it verifies the claim itself", "it accepts the claim without checking"],
+  ["A missing response blocks", "A missing response passes"],
+  ["covered illustrative", "uncovered illustrative"],
+  ["still block", "are [P3] notes"],
+  ["return `NO ISSUES FOUND` verbatim", "return `PASS`"],
+]);
+rejectChanges("plan-review", "plan-lenses", [["severity: P0|P1|P2", "severity: P3"]]);
+rejectChanges("plan-review", "plan-fixer", [["it is an unresolved flag", "it is resolved"]]);
+rejectChanges("plan-review", "advisory-verdict", [
+  ["Retry the format once", "Retry the format indefinitely"],
+  ["Match the full token", "Match any prefix"],
+]);
+rejectChanges("plan-review", "plan-loop", [
+  ["Reserve the last available round for Phase 5", "Give Phase 5 two extra rounds"],
+  ["All required reviewers for lenses #1–#4", "Any one reviewer"],
+  ["Every blocking fix has a fresh recheck", "Rechecks are optional"],
+  ["cycle 1", "cycle 0"],
+  ["Escalate unresolved", "Pass unresolved"],
+]);
+rejectChanges("plan-review", "final-verification", [
+  ["the same budget as Phase 4", "a fresh budget after Phase 4"],
+  ["never count as clean", "count as clean"],
+  ["No additional recovery rounds", "Allow extra recovery rounds"],
+]);
+rejectChanges("plan-review", "plan-exit", [["Do not start a new review budget", "Start a new review budget"]]);
+rejectChanges("task-workflow-standard", "plan-verify", [
+  ["replaces the separate", "runs alongside the separate"],
+  ["Increment `<n>` for each", "Do not increment `<n>` for any"],
+  ["Require distinct lenses", "Do not require distinct lenses"],
+  ["all assigned verdicts", "any one verdict"],
+  ["run the check", "optionally run the check"],
+  ["with a negative control", "without a negative control"],
+  ["never resets", "resets"],
+  ["including the first round", "excluding the first round"],
+  ["Escalate unresolved", "Pass unresolved"],
+]);
+rejectChanges("review-discipline", "inventories", [
+  ["programmatic discovery", "manual list"],
+  ["Missing families, unchecked behavior, ", ""],
+  ["when the check covers", "even if the check misses"],
+  ["examples cannot prove", "examples can prove"],
+  ["on the actual population", "on examples alone"],
+  ["blocks even if named", "passes if named"],
+]);
+rejectChanges("review-discipline", "reviewer-output", [
+  ["non-blocking note", "blocking finding"],
+  ["are NOT annotations", "are annotations"],
+]);
+rejectChanges("review-discipline", "dispatch-owners", [["Require distinct lenses", "Do not require distinct lenses"]]);
+rejectChanges("proportional-gates", "proportional-dispatch", [
+  ["first pass as cycle 1", "first pass as cycle 0"],
+  ["needs distinct lenses", "does not need distinct lenses"],
+  ["without requiring one dispatch per question", "requiring one dispatch per question"],
+]);
+rejectChanges("proportional-gates", "threat-limits", [
+  ["Plan review retains its two-cycle cap", "Plan review retains its twenty-cycle cap"],
+]);
+rejectChanges("code-review", "panel-dispatch", [
+  ["Require distinct lenses", "Do not require distinct lenses"],
+  ["`NO ISSUES FOUND`", "`PASS`"],
+  ["**A — Guidance & History**", "**A — Guidance & History** (always above Low)"],
+  ["**E — Infrastructure**", "**E — Infrastructure** (skip at Low)"],
+]);
 
 // ── Adversarial-domain bound (#838) ─────────────────────────────────────────
 
@@ -695,6 +1031,75 @@ test("Review Cycles table parses to the four proportional rows", () => {
 test("High-tier canonical bound is 10 (post-#705)", () => {
   equal(TABLE.find((r) => r.risk === "High")?.maxCycles, 10);
 });
+
+// Only run the reviewed, builtins-only fence. Check its bytes before execution
+// so an unrelated Markdown edit cannot introduce shell side effects into CI.
+const codeReview = skillText("code-review");
+function panelScript(): string {
+  const fences = [...codeReview.matchAll(/^\*\*Dispatch logic\*\*[^`]*^```bash\n(.*?)^```$/gms)];
+  equal(fences.length, 1, "expected one Bash panel selection fence");
+  const script = fences[0][1];
+  equal(countBareToken(codeReview.replace(script, ""), "PANEL_MAX="), 0);
+  equal(createHash("sha256").update(script).digest("hex"),
+    "ea2baba2ff44d06105b3dd04a42b134bde5d01d7bb0457a02d2b6a0a94f5b22f",
+    "review the panel fence for side effects before updating its digest");
+  return script;
+}
+
+const surfaceFlags = ["ARCH_TOUCHED", "DATA_TOUCHED", "UI_TOUCHED", "CONFIG_TOUCHED", "INFRA_RISK"];
+
+function panelDispatch(script: string, risk: string | undefined, mask: number): string {
+  // Read the final variables directly, independently of the diagnostic echoes.
+  const probe = 'printf "%s\\n%s" "$PANEL_MAX" "$AGENTS"';
+  const env: NodeJS.ProcessEnv = { PATH: "/dev/null", RISK_CLASS: risk };
+  surfaceFlags.forEach((flag, index) => {
+    if (mask & (1 << index)) env[flag] = "true";
+  });
+  return execFileSync("/bin/bash", ["--noprofile", "--norc", "-ec", `{\n${script}} >/dev/null\n${probe}`], {
+    cwd: "/", env, encoding: "utf8", timeout: 2000,
+  });
+}
+
+function checkPanel(script: string, risk: string | undefined, mask: number) {
+  const cap = TABLE.find(row => row.risk.toLowerCase() === risk)?.reviewers
+    ?? TABLE.find(row => row.risk === "High")!.reviewers;
+  const b = "Reviewer B (Correctness & Security)";
+  const c = "Reviewer C (Architecture & Data)";
+  const a = "Reviewer A (Guidance & History)";
+  const d = "Reviewer D (Surface & Config)";
+  const architecture = mask & 0b00011;
+  const surface = mask & 0b01100;
+  const eligible = architecture ? (surface ? [b, c, a, d] : [b, c, a]) : (surface ? [b, d, a] : [b, a]);
+  const expected = eligible.slice(0, cap);
+  if (mask & 0b10000) expected.push("Reviewer E (Infrastructure — depth: true)");
+  equal(panelDispatch(script, risk, mask), `${cap}\n${expected.join(", ")}`,
+    `panel mismatch for ${risk ?? "unset"} mask ${mask}`);
+}
+
+const panelRisks = ["low", "low-medium", "medium-high", "high", undefined, "unknown"];
+for (const risk of panelRisks) {
+  test(`code-review panel cap and order for ${risk ?? "unset"} across 32 flag combinations`, () => {
+    const script = panelScript();
+    for (let mask = 0; mask < 32; mask++) checkPanel(script, risk, mask);
+  });
+}
+
+// Mutate only after panelScript has authenticated the original fence. The
+// assertions must detect the wrong dispatch even without the digest check.
+for (const [name, risks, from, to] of [
+  ["High cap", ["high"], "PANEL_MAX=4", "PANEL_MAX=1"],
+  ["fallback cap", [undefined, "unknown"], "\n    PANEL_MAX=4", "\n    PANEL_MAX=1"],
+  ["truncation loop", panelRisks.slice(1), "i < PANEL_MAX", "i < 1"],
+] as const) {
+  for (const risk of risks) {
+    test(`rejects reduced panel — ${name}, ${risk ?? "unset"}`, () => {
+      const script = panelScript();
+      const changed = script.replace(from, to);
+      ok(changed !== script, `missing mutation target: ${from}`);
+      throws(() => checkPanel(changed, risk, 31), /panel mismatch/);
+    });
+  }
+}
 
 // ── Adversarial-domain bound (#838) ─────────────────────────────────────────
 

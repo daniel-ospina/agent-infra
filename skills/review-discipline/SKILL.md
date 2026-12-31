@@ -81,6 +81,17 @@ The author writes this into the plan/scoping artifact — not into the reviewer'
 
 **Acceptance is coverage, not cycles.** The contract is met when every `R<n>` (and every `T<n>`, where declared) has its evidence — not when a review counter reaches a number. A reviewer that stops at *n* cycles with an uncovered `R<n>` has failed the contract, however long it ran.
 
+<!-- contract:inventories:start -->
+### Scoping and plan inventories
+
+**Discovery coverage** (#5100). Verify the invariant, bucket rules and programmatic discovery check. Missing families, unchecked behavior, incorrect executable instructions and wrong public contracts block. Use [P3] only for an illustrative omission when the check covers that member and its required behavior.
+
+- At scope and plan time, identify the authoritative sources, discovery predicate, exclusions and expected behavior per bucket. Require a falsifiable check that fails on missing input, skipped families, unknown members and violations. An inventory copied from the examples cannot prove completeness.
+- At BUILD/PROVE, run the check on the actual population. Show it fails when a required member loses coverage or a new member matches no bucket. A route missing from the examples but discovered, classified and tested is advisory. A route the predicate misses, or one assigned the wrong policy, blocks even if named in prose.
+- Preserve explicit enumeration requirements, including public API lists and executable protocol tables. Record advisory notes outside the fix loop. Never ask for another round solely to expand the examples.
+<!-- contract:inventories:end -->
+
+<!-- contract:reviewer-output:start -->
 ## Reviewer output shape
 
 ```
@@ -112,12 +123,15 @@ OUT-OF-SCOPE: <what> — suggested issue: <title>
 - Evidence is a command output or a `file:line` — and for a cited line, **open it and quote it**. Never an impression.
 - The reviewer does not propose scope expansion; it may note one after `OUT-OF-SCOPE`.
 - `THREAT SURFACE COVERED` is the clean exit **only** for a declared `Threat classes` block (gate-enforcement), and it must name the classes it checked.
+<!-- contract:reviewer-output:end -->
 
+<!-- contract:dispatch-owners:start -->
 ## Boundaries
 
-- **This skill does not decide review counts or cycle bounds.** Those are `proportional-gates` §Review Cycles (the **code panel's** counts) and the contract above (acceptance). The **one exception, stated so the two owners cannot disagree**: the pre-code `PLAN-VERIFY` verifier count comes from `issue-scoping` §Tier Scaling (standard 1, complex 2), because that gate is not the code panel and `proportional-gates`' `standard` = 2 is a code-panel number (`agent-infra:extensions/loop-enforcer/termination.ts:135`). A surface-coverage exit is not a licence to stop early: uncovered `R<n>` items block.
+- **Dispatch and limits.** `issue-scoping` §Tier Scaling owns the frontier verifier default for scoping and PLAN-VERIFY. `proportional-gates` §Review Cycles owns the code panel and tier budgets. Require distinct lenses or distinct model families for parallel reviews under those rules. Uncovered `R<n>` items still block.
 - **It does not weaken the hard rules.** Attestation at the exact head, MCP/SDK surface approval, worktree isolation, and "never edit a PR body after recording a review" apply to every class — including `docs-marketing`.
-- **It does not select reviewers.** Panel composition and depth stay with `code-review` (Step 3.6 risk class) and `proportional-gates`, **except** the pre-code `PLAN-VERIFY` count above; this skill says **which questions** a panel or verifier asks.
+- **It does not select reviewers.** Apply the questions for every matching class, even when one verifier covers multiple blocks.
+<!-- contract:dispatch-owners:end -->
 
 ---
 > Continue following the workflow as mandated by this skill. Do not skip steps.
