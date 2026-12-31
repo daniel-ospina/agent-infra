@@ -88,7 +88,8 @@ export HOME="$T/home"; mkdir -p "$HOME"
 # printed `SKIP reason=stamp-unparseable` with it set. A case must fail for the code's reason, never the
 # box's — and the `REPO`/`AGENT_INFRA_PATH` fallbacks let the entry point scan the machine's real
 # checkouts instead of the fixture.
-unset CELL_HOME REAP_AW_STAMP REAP_AW_DIRTY REAP_AW_TEST_NOT_OWNED REAP_DI_MARKERS REAP_DI_UNIT_DIRS \
+unset RUNNER_ROOT RUNNER_TEMP RUNNER_WORKSPACE GITHUB_WORKSPACE LP_PROC_ROOT REAP_AW_PROC_ROOT \
+      CELL_HOME REAP_AW_STAMP REAP_AW_DIRTY REAP_AW_TEST_NOT_OWNED REAP_DI_MARKERS REAP_DI_UNIT_DIRS \
       DISK_REAPER_REPOS REPO TORTOISE_REPO AGENT_INFRA_PATH 2>/dev/null || true
 # ⛔ THE RUNNER `_work` CLASS'S GLOBS ARE PINNED INTO THE FIXTURE, exactly as REAP_AW_ROOTS/
 # REAP_DI_ROOTS are: every case here passes `--only`, but a mutant entry point with an arm deleted can
@@ -1009,6 +1010,12 @@ fi
 # gitless tree (the portability seam; the real chown arm is reap-abandoned-worktrees.test.sh L4)
 # beside an aged owned gitless tree. The owned tree is reaped, the foreign one untouched, the class
 # verdict ok and the record carries not_owned=1.
+scratch_proc() {
+    mkdir -p "$1/proc/11/fd" "$1/proc/self" &&
+        printf '1 0 0:1 / / rw - tmpfs tmpfs rw\n' >"$1/proc/self/mountinfo" &&
+        ln -s / "$1/proc/11/cwd" && ln -s / "$1/proc/11/exe" &&
+        ln -s / "$1/proc/self/cwd" && printf 'sh\0' >"$1/proc/11/cmdline"
+}
 case_q() { # <owner-script> <entry-point>
     local owner="$1" pass="$2" base root repo foreign owned out rc status
     base="$(newbase q)"; root="$base/scratch"; repo="$(mk_repo "$base")"
@@ -1017,12 +1024,14 @@ case_q() { # <owner-script> <entry-point>
     mkdir -p "$foreign" "$owned"
     printf 'user data\n' >"$foreign/child-user-file"
     printf 'owned data\n' >"$owned/owned-file"
+    scratch_proc "$base" || return 1
+    age_path "$foreign/child-user-file" 400; age_path "$owned/owned-file" 400
     age_path "$foreign" 400; age_path "$owned" 400
     printf '#!/usr/bin/env bash\nexit 0\n' >"$base/bin/pi-reap-worktrees.sh"
     chmod +x "$base/bin/pi-reap-worktrees.sh"
     out="$(DISK_REAPER_STATE_DIR="$base/state" REAP_AW_ROOTS="$root" REAP_DI_ROOTS="$base/no-dups" \
            WORKTREE_REAPER="$base/bin/pi-reap-worktrees.sh" \
-           ABANDONED_WT_REAPER="$owner" REAP_AW_TEST_NOT_OWNED="$foreign" \
+           ABANDONED_WT_REAPER="$owner" REAP_AW_PROC_ROOT="$base/proc" REAP_AW_TEST_NOT_OWNED="$foreign" \
            bash "$pass" --apply --only worktree --repo "$repo" 2>&1)"; rc=$?
     [ -n "${DRC_DEBUG:-}" ] && printf 'Q rc=%s\n%s\n' "$rc" "$out" >&2
     status="$(cat "$base/state/disk-reaper.status" 2>/dev/null)"
@@ -1048,6 +1057,8 @@ case_r() { # <owner-script> <entry-point>
     base="$(newbase r)"; root="$base/scratch"; repo="$(mk_repo "$base")"
     mkdir -p "$root" "$base/bin" "$base/tmp"
     tree="$root/a-owned"; mkdir -p "$tree"; printf 'x\n' >"$tree/f"
+    scratch_proc "$base" || return 1
+    age_path "$tree/f" 400
     age_path "$tree" 400
     # ⛔ UID-INDEPENDENT removal failure: `chmod 555 "$root"` is bypassed by root (CAP_DAC_OVERRIDE),
     # which false-REDs this case and lets MUT_R pass BECAUSE it is already red (#3442 inverted
@@ -1060,7 +1071,7 @@ case_r() { # <owner-script> <entry-point>
     chmod +x "$base/bin/pi-reap-worktrees.sh"
     out="$(PATH="$base/bin:$PATH" TMPDIR="$base/tmp" DISK_REAPER_STATE_DIR="$base/state" REAP_AW_ROOTS="$root" REAP_DI_ROOTS="$base/no-dups" \
            WORKTREE_REAPER="$base/bin/pi-reap-worktrees.sh" \
-           ABANDONED_WT_REAPER="$owner" \
+           ABANDONED_WT_REAPER="$owner" REAP_AW_PROC_ROOT="$base/proc" \
            bash "$pass" --apply --only worktree --repo "$repo" 2>&1)"; rc=$?
     [ -n "${DRC_DEBUG:-}" ] && printf 'R rc=%s\n%s\n' "$rc" "$out" >&2
     status="$(cat "$base/state/disk-reaper.status" 2>/dev/null)"

@@ -29,11 +29,10 @@
 #
 # ⛔ FAIL-CLOSED. If the process list cannot be read at all, NOTHING is reaped and the pass says
 # `SKIP reason=census-unreadable` (exit 3). "Could not enumerate" is never read as "nothing is live".
-# A PARTIAL read (this user cannot see root's entries) is a real census and is reported as one, with
-# the population size — refusing on a partial read would make the sweep inert on every real box,
-# which is the inert-enforcer shape this family exists to remove.
+# The linked arm accepts a partial census. Gitless removal additionally requires a complete
+# Linux cwd/exe/fd check and an age proof for every descendant, repeated before removal.
 #
-# ⛔ WHAT IS A CANDIDATE, EXACTLY. A directory immediately under a scratch root (`--root`, default
+# ⛔ WHAT IS A LINKED CANDIDATE. A directory immediately under a scratch root (`--root`, default
 # `/tmp`) whose `.git` is a FILE — i.e. a LINKED git worktree. That single test is what keeps a
 # reaper for `worktree` debris from being a reaper for the machine:
 #   * a primary checkout has `.git` as a DIRECTORY, so `/tmp/cell-ai` (the hub) and `/tmp/cell-t3`
@@ -93,6 +92,7 @@
 #   --root DIR              scratch root to sweep at depth 1 (repeatable; default /tmp)
 #   --aged-minutes N        the age dial (default 180)
 #   --dirty keep|reap       the uncommitted-work dial (default keep; see the header)
+#   --include-gitless       also inspect plain scratch trees (requires Python 3 and readable procfs)
 #   --print-config          `roots=…` / `aged_minutes=…` for the caller's df accounting
 #   --list                  print every candidate and every keep with its reason, remove nothing
 #
@@ -416,7 +416,7 @@ budget_before_removal() { budget_spent "$1"; }
 # file_mtime <path> — epoch mtime, portable across GNU (stat -c %Y) and BSD (stat -f %m).
 file_mtime() {
     local m
-    m="$(stat -c '%Y' "$1" 2>/dev/null)"
+    m="$(stat -c '%Y' "$1" 2>/dev/null)" || m=""
     case "$m" in ''|*[!0-9]*) ;; *) printf '%s' "$m"; return 0 ;; esac
     stat -f '%m' "$1" 2>/dev/null
 }
@@ -751,23 +751,178 @@ owner_uid_of() {
     printf '%s\n' "$u"
 }
 
-remove_gitless() { # <canon> — no git, so no branch/ref/reflog exists that could preserve anything
-    if gb rm -rf "$1" >/dev/null 2>&1; then REMOVE_HOW="rm-gitless"; return 0; fi
-    # ⛔ A READ-ONLY DIRECTORY INSIDE THE TREE DEFEATS `rm -rf` (mode `dr-xr-xr-x`: unlinking an entry
-    # needs WRITE on the directory, not just on the file), and the arm then reports
-    # `removal-failed` on every pass — measured on cell-3: /tmp/atom-e2e held
-    # `…/scripts/olddir` (dr-xr-xr-x, from a 17-day-old test fixture) and kept the hourly pass RED at
-    # rc=4 through two runs, long after the tree itself was proven removable. The tree has already been
-    # proven removable by every guard above (age, no live pid, no `.git`, not kept, inside the root, no
-    # symlink), so restoring the owner's write bit and completing the SAME decision is not a new one.
-    gb chmod -R u+rwX -- "$1" >/dev/null 2>&1
-    if gb rm -rf "$1" >/dev/null 2>&1; then REMOVE_HOW="rm-gitless(chmod)"; return 0; fi
+# Keep this probe with the deployed delegate. A failed glob cannot distinguish an empty
+# fd table from an inaccessible one, and line-oriented ls output loses unusual filenames.
+gitless_probe() { # tree | live | final, canonical path, [previous device:inode]
+    gb python3 -I - "$1" "$2" "${3:-}" "$AGED_MINUTES" "$LP_PROC_ROOT" <<'PY'
+import os
+import re
+import stat
+import sys
+import time
+
+mode, root, previous, minutes, proc = sys.argv[1:]
+
+def keep(reason):
+    print(reason)
+    sys.exit(0)
+
+def inside(path):
+    return path == root or path.startswith(root + "/")
+
+def held(target):
+    return inside(target) or target == root + " (deleted)"
+
+def check_tree():
+    cutoff = time.time_ns() - int(minutes) * 60_000_000_000
+    readonly = False
+    # Bind mounts can share the parent's device. Never descend into a mounted tree.
+    try:
+        with open(os.path.join(proc, "self", "mountinfo"), "rb") as mounts:
+            rows = mounts.readlines()
+    except OSError:
+        keep("census-unreadable")
+    if not rows:
+        keep("census-unreadable")
+    for row in rows:
+        target = re.sub(rb"\\([0-7]{3})", lambda m: bytes([int(m[1], 8)]), row.split()[4])
+        if inside(os.fsdecode(target)):
+            keep("mount")
+        if target == b"/proc" and b"hidepid=" in row and b"hidepid=0" not in row:
+            keep("census-unreadable")
+    pending = [root]
+    while pending:
+        path = pending.pop()
+        directory = os.lstat(path)
+        if not stat.S_ISDIR(directory.st_mode):
+            keep("tree-changed")
+        if not directory.st_mode & stat.S_IWUSR:
+            readonly = True
+        names = set()
+        with os.scandir(path) as entries:
+            for entry in entries:
+                names.add(entry.name)
+                if entry.name == ".git":
+                    keep("git-below")
+                if path == root and entry.name == "pyvenv.cfg":
+                    keep("venv")
+                if entry.name in ("_work", ".runner", "Runner.Listener", "Runner.Worker"):
+                    keep("runner")
+                info = entry.stat(follow_symlinks=False)
+                if info.st_mtime_ns > cutoff:
+                    keep("young")
+                if stat.S_ISDIR(info.st_mode):
+                    pending.append(entry.path)
+        if {"HEAD", "objects", "refs"} <= names:
+            keep("bare-repo")
+    if os.lstat(root).st_mtime_ns > cutoff:
+        keep("young")
+    return readonly
+
+def check_process(pid):
+    base = os.path.join(proc, pid)
+    for name in ("cwd", "exe"):
+        target = os.readlink(os.path.join(base, name))
+        if not target.startswith("/"):
+            keep("census-unreadable")
+        if held(target):
+            keep("live-cwd")
+    # The shared argv pass skips unreadable files. Require positive readability here.
+    with open(os.path.join(base, "cmdline"), "rb") as args:
+        args.read()
+    table = os.path.join(base, "fd")
+    for fd in os.listdir(table):
+        try:
+            target = os.readlink(os.path.join(table, fd))
+        except FileNotFoundError:
+            # Listing our own table again would reopen the same transient descriptor.
+            try:
+                os.lstat(os.path.join(table, fd))
+            except FileNotFoundError:
+                continue
+            raise
+        if held(target):
+            keep("live-fd")
+
+def check_live():
+    pids = [p for p in os.listdir(proc) if p.isdecimal()]
+    if not pids:
+        keep("census-unreadable")
+    for pid in pids:
+        try:
+            check_process(pid)
+        except FileNotFoundError:
+            if pid not in os.listdir(proc):
+                continue
+            # Zombies have no cwd, executable or open files.
+            with open(os.path.join(proc, pid, "stat"), "rb") as status:
+                if status.read().rpartition(b") ")[2].startswith(b"Z "):
+                    continue
+            raise
+
+def identity():
+    info = os.lstat(root)
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or os.path.realpath(root) != root:
+        keep("tree-changed")
+    return f"{info.st_dev}:{info.st_ino}"
+
+try:
+    token = identity()
+    if previous and token != previous:
+        keep("tree-changed")
+    readonly = mode != "live" and check_tree()
+    if mode != "tree":
+        try:
+            check_live()
+        except OSError:
+            keep("census-unreadable")
+    if identity() != token:
+        keep("tree-changed")
+    print(token + (":readonly" if readonly else ""))
+except OSError:
+    keep("tree-unreadable")
+PY
+}
+
+gitless_safe() {
+    local result
+    result="$(gitless_probe "$@")" || result=probe-unavailable
+    TREE_READONLY=0
+    case "$result" in *:readonly) TREE_READONLY=1; result="${result%:readonly}" ;; esac
+    if [[ "$result" =~ ^[0-9]+:[0-9]+$ ]]; then
+        TREE_ID="$result"
+        return 0
+    fi
+    PROBE_WHY="${result:-probe-unavailable}"
+    case "$PROBE_WHY" in
+        census-unreadable|probe-unavailable) SWEEP_RC=3; CENSUS_STATUS=unreadable ;;
+        tree-unreadable) SWEEP_RC=3 ;;
+    esac
     return 1
+}
+
+remove_gitless() { # 0 removed, 1 removal failed, 2 preserved on the final check
+    REMOVE_HOW="rm-gitless"
+    while :; do
+        if ! gitless_safe final "$1" "$TREE_ID"; then
+            PROBE_WHY="toctou ($PROBE_WHY)"
+            return 2
+        fi
+        if budget_spent "$deadline"; then PROBE_WHY=budget; return 2; fi
+        [ "$TREE_READONLY" = 1 ] || break
+        [ "$REMOVE_HOW" = rm-gitless ] || return 1
+        # A partial rm refreshes parent mtimes and defeats a safe retry. Prepare only
+        # directories, never potentially hard-linked files, then prove idleness again.
+        gb find "$1" -type d ! -perm -200 -exec chmod u+w -- {} + >/dev/null 2>&1 || return 1
+        REMOVE_HOW="rm-gitless(chmod)"
+    done
+    gb rm -rf "$1" >/dev/null 2>&1 || return 1
 }
 
 # ── the sweep ─────────────────────────────────────────────────────────────────────────────────
 CAND=0; REAPED=0; KEPT=0; FAILED=0; NOT_OWNED=0; REMOVE_HOW=""
 sweep_root() { # <root>
+    local TREE_ID TREE_READONLY PROBE_WHY timestamp
     local root="$1" d canon base mt age repo out deadline dirty_n root_canon gitless GITLESS_KEEP_WHY _ou _ref _refc GITLESS_DONE=0
     deadline=$(( $(now) + BUDGET ))
     [ -d "$root" ] || { log_line "note: scratch root $root does not exist — nothing to sweep there"; return 0; }
@@ -804,7 +959,7 @@ sweep_root() { # <root>
         # ONLY a linked worktree. A primary checkout's `.git` is a DIRECTORY and is NEVER a candidate
         # (this is the test that keeps the hub and the cell's own repo out of reach, by construction).
         gitless=0
-        if [ -f "$d/.git" ]; then
+        if [ -f "$d/.git" ] && [ ! -L "$d/.git" ]; then
             :   # a linked worktree — the four proofs below own it, unchanged
         elif [ -L "$d/.git" ] || [ -e "$d/.git" ]; then
             # `.git` is a DIRECTORY or a SYMLINK: a primary checkout (or a checkout whose gitdir link
@@ -865,6 +1020,10 @@ sweep_root() { # <root>
             # could not be removed; the increment sits after the age test, with the bounds it serves.
             gitless=1
         fi
+        # Command substitution strips trailing newlines, which can alias a different sibling.
+        case "$d" in
+            *$'\n'*|*$'\t'*) KEPT=$((KEPT + 1)); log_line "KEPT   reason=unrepresentable-path"; continue ;;
+        esac
         canon="$(lp_canon "$d")" || canon=""
         base="$(basename "$d")"
         if [ -z "$canon" ] || [ "$canon" = "$root_canon" ]; then
@@ -886,15 +1045,19 @@ sweep_root() { # <root>
         # for why it is NOT fixed by exporting `CELL_HOME`). Resolving it here covers every caller —
         # the systemd unit, the darwin launcher, a manual run — instead of trusting each to export it.
         if [ "$gitless" = 1 ]; then
-            for _ref in "${HOME:-}" "$CELL_HOME_DEFAULT" "${REAP_AW_STATE_DIR:-}"; do
+            case "$base" in
+                actions-runner*|gh-runner*|_work)
+                    KEPT=$((KEPT + 1)); log_line "KEPT   $canon reason=runner"; continue ;;
+            esac
+            for _ref in "${HOME:-}" "$CELL_HOME_DEFAULT" "$STATE_DIR" "${RUNNER_ROOT:-}" \
+                        "${RUNNER_TEMP:-}" "${RUNNER_WORKSPACE:-}" "${GITHUB_WORKSPACE:-}"; do
                 [ -n "$_ref" ] || continue
                 _refc="$(lp_canon "$_ref" 2>/dev/null)" || _refc=""
                 [ -n "$_refc" ] || _refc="${_ref%/}"
                 [ -n "$_refc" ] || continue
-                case "$canon" in
-                    "$_refc"|"$_refc"/*)
-                        KEPT=$((KEPT + 1)); log_line "PRESERVED($canon, home-or-state) the cell HOME / pass state dir is never a candidate"; continue 2 ;;
-                esac
+                if _lp_rel "$canon" "$_refc" || _lp_rel "$_refc" "$canon"; then
+                    KEPT=$((KEPT + 1)); log_line "PRESERVED($canon, home-or-state) protected home, state or runner path"; continue 2
+                fi
             done
         fi
         # ⛔ THE KEEP LIST IS CHECKED ON THE CANONICAL PATH, and it is checked for GITLESS candidates
@@ -902,11 +1065,15 @@ sweep_root() { # <root>
         if [ "$gitless" = 1 ] && gitless_keep "$canon"; then
             KEPT=$((KEPT + 1)); log_line "PRESERVED($canon, keep-list) ${GITLESS_KEEP_WHY:-named in the gitless keep list}"; continue
         fi
-        mt="$(file_mtime "$d")"
+        mt="$(file_mtime "$d")" || mt=""
         if ! num "$mt"; then
             KEPT=$((KEPT + 1)); log_line "KEPT   $canon reason=no-mtime (cannot prove its age)"; continue
         fi
-        age=$(( ( $(now) - mt ) / 60 ))
+        timestamp="$(now)" || timestamp=""
+        if ! num "$timestamp"; then
+            KEPT=$((KEPT + 1)); SWEEP_RC=3; log_line "KEPT   $canon reason=no-clock"; continue
+        fi
+        age=$(( ( timestamp - mt ) / 60 ))
         [ "$age" -lt 0 ] && age=0
         # ── the guards, in order, each of them NAMED ──────────────────────────────────────────
         if pinned "$canon" "$base"; then
@@ -946,7 +1113,12 @@ sweep_root() { # <root>
         if budget_spent "$deadline"; then
             KEPT=$((KEPT + 1)); log_line "KEPT   $canon reason=budget (the ${BUDGET}s sweep budget is spent; unprocessed trees are PRESERVED)"; continue
         fi
-        if [ "$gitless" = 1 ]; then GITLESS_DONE=$((GITLESS_DONE + 1)); fi
+        if [ "$gitless" = 1 ]; then
+            if ! gitless_safe tree "$canon"; then
+                KEPT=$((KEPT + 1)); log_line "KEPT   $canon reason=$PROBE_WHY"; continue
+            fi
+            GITLESS_DONE=$((GITLESS_DONE + 1))
+        fi
         if lp_path_named "$CENSUS" "$canon"; then
             KEPT=$((KEPT + 1)); log_line "KEPT   $canon reason=argv-named ($LP_NAME_WHY; age=${age}m)"
             continue
@@ -978,6 +1150,9 @@ sweep_root() { # <root>
                     continue ;;
             esac
         fi
+        if [ "$gitless" = 1 ] && ! gitless_safe live "$canon" "$TREE_ID"; then
+            KEPT=$((KEPT + 1)); log_line "KEPT   $canon reason=$PROBE_WHY"; continue
+        fi
         CAND=$((CAND + 1))
         if [ "$DRY_RUN" = 1 ]; then
             # ⛔ THE PATH IS ALONE ON ITS LINE, and the metadata is an indented line beneath it — the
@@ -1003,6 +1178,9 @@ sweep_root() { # <root>
             if remove_gitless "$canon"; then
                 REAPED=$((REAPED + 1)); log_line "REAPED $canon how=${REMOVE_HOW:-rm} age=${age}m $out"
                 log "reaped $canon how=rm-gitless age=${age}m"
+            elif [ "$?" = 2 ]; then
+                KEPT=$((KEPT + 1)); log_line "KEPT   $canon reason=$PROBE_WHY"
+                log "PRESERVE $canon $PROBE_WHY"
             else
                 FAILED=$((FAILED + 1)); log_line "ERR    $canon reason=remove-failed (a live holder would fail exactly this way; look before retrying)"
                 log "REMOVAL FAILED $canon age=${age}m"
@@ -1059,6 +1237,7 @@ fi
 log_line "reap-abandoned-worktrees: $(lp_description); pin=$([ -n "$PIN_SHAS" ] && printf '%s' "$(printf '%s' "$PIN_SHAS" | head -1)" || printf none)"
 
 SWEEP_RC=0
+CENSUS_STATUS=ok
 while IFS= read -r r; do
     [ -n "$r" ] || continue
     # A root this sweep cannot even resolve is a FAILURE of the sweep, not a quiet skip: nothing was
@@ -1066,7 +1245,7 @@ while IFS= read -r r; do
     sweep_root "$r" || SWEEP_RC=3
 done <<<"$(printf '%s\n' "$ROOTS" | tr ':' '\n')"
 
-log_line "SUMMARY class=abandoned-worktree mode=$MODE_TEXT candidates=$CAND reaped=$REAPED kept=$KEPT failed=$FAILED not_owned=$NOT_OWNED census=ok rows=$LP_CENSUS_ROWS pids=$LP_CENSUS_PIDS aged=${AGED_MINUTES}m dirty=$DIRTY_MODE budget=${BUDGET}s gitless_max=${GITLESS_MAX:-none}"
+log_line "SUMMARY class=abandoned-worktree mode=$MODE_TEXT candidates=$CAND reaped=$REAPED kept=$KEPT failed=$FAILED not_owned=$NOT_OWNED census=$CENSUS_STATUS rows=$LP_CENSUS_ROWS pids=$LP_CENSUS_PIDS aged=${AGED_MINUTES}m dirty=$DIRTY_MODE budget=${BUDGET}s gitless_max=${GITLESS_MAX:-none}"
 log "SUMMARY mode=$MODE_TEXT candidates=$CAND reaped=$REAPED kept=$KEPT failed=$FAILED not_owned=$NOT_OWNED"
 
 [ "$FAILED" -gt 0 ] && exit 4

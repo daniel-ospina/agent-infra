@@ -151,7 +151,8 @@ trap cleanup_T EXIT
 # default would run as an APPLY and fail for the box's reason (review of #3278, measured: A, C, E and
 # G red with `REAP_AW_DRY_RUN=0` against a correct implementation). `REAP_AW_LOG` and
 # `REAP_AW_STATE_DIR` are set per-invocation by `pass()`, so they are listed here too and re-set there.
-unset CELL_HOME REAP_AW_STAMP REAP_AW_DIRTY REAP_AW_ROOTS REAP_AW_AGED_MINUTES \
+unset RUNNER_ROOT RUNNER_TEMP RUNNER_WORKSPACE GITHUB_WORKSPACE \
+      CELL_HOME REAP_AW_STAMP REAP_AW_DIRTY REAP_AW_ROOTS REAP_AW_AGED_MINUTES \
       REAP_AW_BUDGET_SECONDS REAP_AW_GITLESS_MAX REAP_AW_GITLESS_KEEP REAP_AW_PROC_ROOT \
       REAP_AW_TEST_NOT_OWNED \
       REAP_AW_DRY_RUN REAP_AW_GIT_TIMEOUT REAP_AW_LIVE_PATHS REAP_AW_LOCK_STALE_SECONDS \
@@ -189,7 +190,8 @@ newbase() { mktemp -d "$T/$1.XXXXXX"; }
 # answer, so an empty dir is not a valid seam: `$proc/self/cwd` plus one numbered pid is). The single
 # pid stands at `/`, so no fixture tree is named or held by anything.
 mkproc() {
-    mkdir -p "$1/11" "$1/self" || return 1
+    mkdir -p "$1/11/fd" "$1/self" || return 1
+    printf '1 0 0:1 / / rw - tmpfs tmpfs rw\n' >"$1/self/mountinfo" || return 1
     ln -s / "$1/11/cwd" 2>/dev/null || true
     ln -s / "$1/11/exe" 2>/dev/null || true
     printf 'sh\0-c\0:\0' >"$1/11/cmdline" 2>/dev/null || true
@@ -249,21 +251,15 @@ pass_roots() {
     OUT_RC=$?
 }
 
-# slow_held <dest-lib> <real-lib> — a live-paths library that IS the shipped one with a single change:
-# `lp_path_held` sleeps two seconds. That is the only way to make a 1 s budget expire between the
-# pre-census gate and the gate above the destructive call, because the CENSUS ITSELF is built once per
-# pass (before any deadline exists) — the per-candidate cost is the `lp_path_named`/`lp_path_held`
-# QUERIES, which the library's own header measures at 3.6 s and 8.1 s on a 33k-row table. Getting that
-# window wrong is how the first cut of these cases failed: slowing the `ls` probe only slowed the
-# startup, the pre-removal gate never saw the budget, and the tree was reaped (measured, review round 11).
-# ⛔ It still answers NOT-HELD, exactly like the real query on a table with nothing holding the tree —
-# only the COST is inflated, so the assertion is about the budget's arithmetic, never about the census.
+# Advance only the fixture clock during the per-candidate query. Real wall-clock
+# seconds can tick between the deadline calculation and the first gate.
 slow_held() {
     local dest="$1" real="$2"
     {
-        printf '# a STUB over the real library: one function slowed, every answer unchanged\n'
         printf '. "%s"\n' "$real"
-        printf 'lp_path_held() { sleep 2; LP_HOLD_WHY="stub: the cost is real, the answer is not-held"; return 1; }\n'
+        printf 'fixture_now=%s\n' "$(date +%s)"
+        printf 'date() { if [ "$1" = +%%s ]; then echo "$fixture_now"; else command date "$@"; fi; }\n'
+        printf 'lp_path_held() { fixture_now=$((fixture_now + 2)); return 1; }\n'
     } >"$dest" || return 1
     bash -n "$dest" || return 1
     return 0
@@ -498,6 +494,7 @@ case_g() { # <owner-script>
     # a sentinel file, so the `--apply` survival row below proves the TARGET'S CONTENTS survived and not
     # merely that a directory of some name still exists.
     printf 'must survive\n' >"$outside/keep-me"
+    age_path "$outside/keep-me" 400
     ln -s "$outside" "$root/a-link"
     # ⛔ AGE THE LINK, not only the target — see `age_link`. Ageing the target alone leaves the LINK young
     # (lstat), and the age floor then keeps it for an unrelated reason, masking both gates.
@@ -812,6 +809,8 @@ case_l() { # <owner-script>
     mkdir -p "$root/c-foreign-gitbelow/inner/.git"
     mk_gitless "$root" d-owned >/dev/null
     printf 'owned content\n' >"$root/d-owned/content.txt"
+    age_path "$root/a-foreign/child-user-file" 400
+    age_path "$root/d-owned/content.txt" 400
     age_path "$root/a-foreign" 400
     age_path "$root/b-foreign-linked" 400
     age_path "$root/c-foreign-gitbelow" 400
@@ -919,6 +918,8 @@ case_l() { # <owner-script>
         as_priv chmod 1777 "$root"; as_priv chmod 0777 "$root/ForeignDir"
         priv_age "$root/ForeignDir" 400
         priv_age "$root/OwnedDir" 400
+        priv_age "$root/ForeignDir/child-user-file" 400
+        priv_age "$root/OwnedDir/owned-file" 400
         OUT="$(HOME="$FB/home" CELL_HOME="" REAP_AW_STATE_DIR="$FB/state" REAP_AW_LOG="$FB/state/log" \
                REAP_AW_PROC_ROOT="$FB/proc" bash "$owner" --root "$root" --include-gitless --apply 2>&1)"; OUT_RC=$?
         [ -n "${AW_DEBUG:-}" ] && printf '%s\n' "$OUT" >&2
@@ -936,6 +937,164 @@ case_l() { # <owner-script>
 # ── the suite ────────────────────────────────────────────────────────────────────────────────────────────────
 printf '\nreap-abandoned-worktrees.test.sh — the gitless BOUND (#3278)\n\n'
 
+case_scratch() {
+    local root path
+    UNDER_TEST="$1"
+    newfixture scratch || return 1
+    root="$FB/root"
+    mkdir -p "$root/a-copy/.hidden" "$root/b-179" "$root/c-180" "$root/d-181" "$root/e-old/readonly" \
+        "$root/actions-runner-2" "$root/pool/slot/_work" "$root/custom" "$root/repo/.hidden/x/y/.git"
+    printf 'fresh\n' >"$root/a-copy/.hidden/output"
+    mkdir "$root/mounted" "$root/venv"; touch "$root/venv/pyvenv.cfg"
+    age_path "$root/venv/pyvenv.cfg" 400
+    printf '2 1 0:1 / %s rw - tmpfs tmpfs rw\n' "$root/mounted" >>"$FB/proc/self/mountinfo"
+    touch "$root/e-old/sibling" "$root/e-old/readonly/file"
+    for path in "$root/e-old/sibling" "$root/e-old/readonly/file" "$root/e-old/readonly"; do age_path "$path" 400; done
+    chmod 0555 "$root/e-old/readonly" || return 1
+    for path in "$root"/* "$root/a-copy/.hidden" "$root/pool/slot" "$root/pool/slot/_work" \
+                "$root/repo/.hidden" "$root/repo/.hidden/x" "$root/repo/.hidden/x/y" "$root/repo/.hidden/x/y/.git"; do
+        age_path "$path" 400
+    done
+    age_path "$root/b-179" 179
+    age_path "$root/c-180" 180
+    age_path "$root/d-181" 181
+    RUNNER_ROOT="$root/custom" REAP_AW_GITLESS_KEEP="$root/unrelated" pass "$FB" --include-gitless --apply
+    [ -n "${AW_DEBUG:-}" ] && printf '%s\n' "$OUT" >&2
+    case_check "$OUT_RC" "the gitless pass succeeds"
+    [ -f "$root/a-copy/.hidden/output" ] && grep -qF "$root/a-copy reason=young" <<<"$OUT"
+    case_check "$?" "a recent hidden descendant protects an old parent"
+    [ -d "$root/b-179" ] && [ ! -e "$root/c-180" ] && [ ! -e "$root/d-181" ]
+    case_check "$?" "default floor keeps 179 minutes and admits 180 and 181"
+    [ ! -e "$root/e-old" ] && grep -qF "REAPED $root/e-old how=rm-gitless(chmod)" <<<"$OUT"
+    case_check "$?" "an old mixed writable and read-only tree is fully removed"
+    [ -d "$root/actions-runner-2" ] && [ -d "$root/pool/slot/_work" ] && [ -d "$root/custom" ]
+    case_check "$?" "flat, pooled and configured runner roots survive a custom keep list"
+    [ -d "$root/repo/.hidden/x/y/.git" ]
+    case_check "$?" "hidden deep checkouts are never scratch"
+    [ -d "$root/mounted" ] && [ -f "$root/venv/pyvenv.cfg" ] && grep -q 'reason=mount' <<<"$OUT"
+    case_check "$?" "mounts and virtualenv roots are preserved"
+    return $((CASE_FAIL > 0))
+}
+
+case_holders() {
+    local root path
+    newfixture holders || return 1
+    root="$FB/root"
+    mkdir -p "$root/cwd/sub" "$root/fd only" "$root/fd only-copy"
+    printf 'held\n' >"$root/fd only/open"
+    for path in "$root"/* "$root/cwd/sub" "$root/fd only/open"; do age_path "$path" 400; done
+    # Expose the real holder's kernel links in an otherwise controlled census. Neither
+    # candidate is an argv element, and the similarly named sibling must be reaped.
+    OUT="$(HOME="$FB/home" REAP_AW_STATE_DIR="$FB/state" REAP_AW_PROC_ROOT="$FB/proc" \
+        bash -c '
+            cd "$1/root/cwd/sub" && exec 9<"$1/root/fd only/open" || exit 1
+            if [ -d "/proc/$$/fd" ]; then
+                ln -s "/proc/$$" "$1/proc/$$" || exit 1
+                # Exercise the probe process listing its own transient descriptors.
+                ln -s /proc/self "$1/proc/99999999" || exit 1
+            else
+                unlink "$1/proc/11/cwd" && ln -s "$PWD" "$1/proc/11/cwd" || exit 1
+                ln -s "$1/root/fd only/open" "$1/proc/11/fd/9" || exit 1
+            fi
+            exec bash "$2" --root "$1/root" --include-gitless --apply
+        ' holder "$FB" "$1" 2>&1)"; OUT_RC=$?
+    [ -n "${AW_DEBUG:-}" ] && printf '%s\n' "$OUT" >&2
+    case_check "$OUT_RC" "the pass can inspect the live holder"
+    [ -d "$root/cwd/sub" ] && grep -qF "$root/cwd reason=live-cwd" <<<"$OUT"
+    case_check "$?" "a live process in a subdirectory protects its tree"
+    [ -f "$root/fd only/open" ] && grep -qF "$root/fd only reason=live-fd" <<<"$OUT"
+    case_check "$?" "an open descriptor alone protects its tree"
+    [ ! -e "$root/fd only-copy" ]
+    case_check "$?" "a common prefix does not protect the abandoned sibling"
+    return $((CASE_FAIL > 0))
+}
+
+case_unknown() {
+    UNDER_TEST="$1"
+    newfixture unknown || return 1
+    mkdir "$FB/root/old"; age_path "$FB/root/old" 400
+    mkdir "$FB/proc/12"
+    ln -s / "$FB/proc/12/cwd"; ln -s / "$FB/proc/12/exe"
+    : >"$FB/proc/12/cmdline"
+    pass "$FB" --include-gitless --apply
+    [ "$OUT_RC" = 3 ] && [ -d "$FB/root/old" ] && grep -q 'reason=census-unreadable' <<<"$OUT" &&
+        grep -q 'SUMMARY .*census=unreadable' <<<"$OUT"
+    case_check "$?" "a missing fd table for one visible pid invalidates the clearance"
+    mkdir -p "$FB/root/old"; age_path "$FB/root/old" 400
+    REAP_AW_PROC_ROOT="$FB/missing" HOME="$FB/home" REAP_AW_STATE_DIR="$FB/state" \
+        bash "$1" --root "$FB/root" --include-gitless --apply >/dev/null 2>&1
+    [ "$?" = 3 ] && [ -d "$FB/root/old" ]
+    case_check "$?" "an unavailable process table preserves everything"
+    mkdir "$FB/proc/12/fd" "$FB/bin"
+    printf '#!/bin/sh\necho 1\nexit 1\n' >"$FB/bin/stat"; chmod +x "$FB/bin/stat"
+    PATH="$FB/bin:$PATH" pass "$FB" --include-gitless --apply
+    [ -d "$FB/root/old" ] && grep -q 'reason=no-mtime' <<<"$OUT"
+    case_check "$?" "unknown age is never old"
+    return $((CASE_FAIL > 0))
+}
+
+case_recheck() {
+    local path
+    UNDER_TEST="$1"
+    newfixture recheck || return 1
+    for path in "$FB/root/entered" "$FB/root/changed"; do
+        mkdir "$path" && touch "$path/file" || return 1
+        age_path "$path/file" 400; age_path "$path" 400
+    done
+    # Inject only after the initial classification, during the fresh census.
+    printf '. "%s"\n' "$LIVE_LIB" >"$FB/recheck.sh"
+    cat >>"$FB/recheck.sh" <<'LIB'
+lp_path_held() {
+    if [ "$1" != "$CENSUS" ]; then
+        case "$2" in
+            */entered) ln -s "$2/file" "$LP_PROC_ROOT/11/fd/8" ;;
+            */changed) printf 'new\n' >"$2/file" ;;
+        esac
+    fi
+    return 1
+}
+LIB
+    REAP_AW_LIVE_PATHS="$FB/recheck.sh" pass "$FB" --include-gitless --apply
+    [ "$OUT_RC" = 0 ] && [ -f "$FB/root/entered/file" ] && grep -q 'reason=toctou (live-fd)' <<<"$OUT"
+    case_check "$?" "a newly opened descriptor stops removal"
+    [ -s "$FB/root/changed/file" ] && grep -q 'reason=toctou (young)' <<<"$OUT"
+    case_check "$?" "writing an existing file after classification stops removal"
+
+    newfixture prep || return 1
+    path="$FB/root/readonly"
+    mkdir "$path" "$FB/bin" && touch "$path/file" || return 1
+    age_path "$path/file" 400; age_path "$path" 400
+    chmod 0555 "$path" || return 1
+    cat >"$FB/bin/find" <<'FIND'
+#!/bin/sh
+"$REAL_FIND" "$@" || exit 1
+ln -s "$1/file" "$REAP_AW_PROC_ROOT/11/fd/8"
+FIND
+    chmod +x "$FB/bin/find"
+    REAL_FIND="$(command -v find)" PATH="$FB/bin:$PATH" pass "$FB" --include-gitless --apply
+    [ "$OUT_RC" = 0 ] && [ -f "$path/file" ] && grep -q 'reason=toctou (live-fd)' <<<"$OUT" &&
+        grep -q 'reaped=0 kept=1 failed=0' <<<"$OUT"
+    case_check "$?" "a descriptor opened during permission repair is a keep, never a removal failure"
+    return $((CASE_FAIL > 0))
+}
+
+expect_pass "M scratch age, runner and repository boundaries" case_scratch "$OWNER"
+expect_pass "N real cwd and descriptor holders" case_holders "$OWNER"
+expect_pass "O incomplete process and age evidence" case_unknown "$OWNER"
+expect_pass "P live changes during the re-probe" case_recheck "$OWNER"
+
+scratch_mutation() {
+    local dest="$T/$1/reap-abandoned-worktrees.sh"
+    if apply_mutation "$OWNER" "$dest" -e "$3"; then
+        expect_fail "$1 must make $2 fail" "$2" "$dest"
+    else
+        bad "$1 could not be applied"
+    fi
+}
+scratch_mutation MUT_FD case_holders 's/for fd in os.listdir(table):/for fd in ():/'
+scratch_mutation MUT_DESCENDANT case_scratch 's/if info.st_mtime_ns > cutoff:/if False:/'
+scratch_mutation MUT_PARTIAL case_unknown 's/if pid not in os.listdir(proc):/if True:/'
+scratch_mutation MUT_RECHECK case_recheck 's/if ! gitless_safe final /if false \&\& ! gitless_safe final /'
 expect_pass "A the #3278 fixture: the 13th (aged) tree is classified, not capped" case_a "$OWNER"
 expect_pass "B --apply removes the 13th and leaves all twelve young trees" case_b "$OWNER"
 expect_pass "C the default ceiling of 10 reaches AGED trees (the young ones spend no slot)" case_c "$OWNER"

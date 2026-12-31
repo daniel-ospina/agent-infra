@@ -301,8 +301,10 @@ witness plus an owner ruling on what scratch counts as evidence — see **#3043*
 would otherwise be a false state claim.** #3272 (`f2d40ef8`) added
 `scripts/reap-abandoned-worktrees.sh --include-gitless` — reached from this pass's abandoned arm, with
 `DISK_REAPER_GITLESS=0` as the off-switch — so a `/tmp/<name>` tree with **no `.git` at all** is a
-candidate once the liveness witness this section asks for answers (a live-pid cwd/exe census; a live
-lane preserves the tree with `reason=live-cwd`). It carries a keep list (`REAP_AW_GITLESS_KEEP`,
+candidate only when the entire tree meets the age floor and the process checks clear it.
+A live cwd, executable or open file preserves the tree. Incomplete process data prevents
+gitless removal (see [the scratch checks](disk-reaper.md#classworktree-second-arm--abandoned-scratch-worktrees)).
+It carries a keep list (`REAP_AW_GITLESS_KEEP`,
 default `/tmp/actions-runner:/tmp/venv-shared*`), is bounded **per root** by a **wall-clock budget**
 (`REAP_AW_BUDGET_SECONDS`, default 300 s) that gates its **expensive per-candidate work** (the census,
 `git status`, the re-probe, removal) — not the whole class: the eligibility scan is proportional to the
