@@ -507,7 +507,7 @@ function rejectChanges(name: GateSkill, id: string, mutations: [string, string][
   const body = readContracts(name, source).get(id)!;
   for (const [from, to] of mutations) {
     test(`rejects ${id} drift: ${from} → ${to}`, () => {
-      const changed = body.replace(from, to);
+      const changed = body.replace(from, () => to);
       ok(changed !== body, "missing mutation target: " + from);
       const mutated = source.replace(body, () => changed);
       throws(() => checkContracts(name, mutated), new RegExp("contract drift: " + id + " "));
@@ -1043,7 +1043,7 @@ for (const [name, risks, from, to] of [
   for (const risk of risks) {
     test(`rejects reduced panel — ${name}, ${risk ?? "unset"}`, () => {
       const script = panelScript();
-      const changed = script.replace(from, to);
+      const changed = script.replace(from, () => to);
       ok(changed !== script, `missing mutation target: ${from}`);
       throws(() => checkPanel(changed, risk, 31), /panel mismatch/);
     });
@@ -1236,7 +1236,9 @@ for (const [name, original, replacement] of [
   test(`rejects checkpoint drift — ${name}`, () => {
     const target = CANONICAL_JOINT_VALIDATOR.includes(original) ? CANONICAL_JOINT_VALIDATOR : CANONICAL_L1_BLOCK;
     ok(target.includes(original), `missing mutation target: ${original}`);
-    const changed = FENCE_SRC.replace(target, target.replace(original, replacement));
+    const mutatedTarget = target.replace(original, () => replacement);
+    ok(mutatedTarget !== target, `mutation did not change target: ${original}`);
+    const changed = FENCE_SRC.replace(target, () => mutatedTarget);
     ok(changed !== FENCE_SRC && l1FenceViolations(changed).length > 0);
   });
 }
@@ -1310,14 +1312,14 @@ test("rejects an ADDED undeclared surface (subject set is capped, not just floor
 test("rejects a COMMENTED-OUT adversarial branch (cycle-2 counterexample)", () => {
   const commented = FENCE_SRC.replace(
     ADVERSARIAL_BRANCH,
-    `# ${ADVERSARIAL_BRANCH}`,
+    () => `# ${ADVERSARIAL_BRANCH}`,
   );
   ok(commented !== FENCE_SRC, "control did not apply — the adversarial branch was not found");
   ok(l1FenceViolations(commented).length > 0, "a commented-out branch must fail the exact-text pin");
 });
 
 test("rejects `CLASS_BOUND=10` → `CLASS_BOUND=100` (the old `includes('BOUND=10')` substring hole)", () => {
-  const bumped = FENCE_SRC.replace(HIGH_ROW, HIGH_ROW.replace("10", "100"));
+  const bumped = FENCE_SRC.replace(HIGH_ROW, () => HIGH_ROW.replace("10", "100"));
   ok(bumped !== FENCE_SRC, "control did not apply — the High row's default was not found");
   ok(
     bumped.includes("CLASS_BOUND=10"),
@@ -1358,7 +1360,7 @@ test("rejects a DECOY block placed earlier (cycle-3 counterexample)", () => {
 test("rejects a FORGED stdout marker inside the fence (cycle-2 counterexample)", () => {
   const forged = FENCE_SRC.replace(
     ADVERSARIAL_BRANCH,
-    ADVERSARIAL_BRANCH +
+    () => ADVERSARIAL_BRANCH +
       '\n[ "${ADVERSARIAL_BOUND:-0}" = "1" ] && { (( BOUND = 10 )); printf "BOUND=%d\\n" 2; }',
   );
   ok(forged !== FENCE_SRC, "control did not apply — the adversarial branch was not found");
@@ -1366,7 +1368,7 @@ test("rejects a FORGED stdout marker inside the fence (cycle-2 counterexample)",
 });
 
 test("rejects a neutered guard variable (`ADVERSARIAL_BOUND=0` injected — cycle-3 counterexample)", () => {
-  const neutered = FENCE_SRC.replace(CASE_HEAD, `ADVERSARIAL_BOUND=0\n${CASE_HEAD}`);
+  const neutered = FENCE_SRC.replace(CASE_HEAD, () => `ADVERSARIAL_BOUND=0\n${CASE_HEAD}`);
   ok(neutered !== FENCE_SRC, "control did not apply — the pre-loop case head was not found");
   // The class rows moved to the pre-loop block, so an injected guard reassignment there is
   // caught by the REACHABILITY arm (the one that polices every pre-loop ADVERSARIAL_BOUND
@@ -1383,7 +1385,7 @@ test("rejects a PRE-LOOP guard neutering that leaves the L1 block byte-identical
   // only the reachability check can see it.
   const neutered = FENCE_SRC.replace(
     ADVERSARIAL_GUARD_SETUP,
-    `${ADVERSARIAL_GUARD_SETUP}\nADVERSARIAL_BOUND=0`,
+    () => `${ADVERSARIAL_GUARD_SETUP}\nADVERSARIAL_BOUND=0`,
   );
   ok(neutered !== FENCE_SRC, "control did not apply — the guard setup line was not found");
   deepEqual(
@@ -1405,7 +1407,7 @@ test("rejects other pre-loop guard neutering spellings (`export` / `unset` / `pr
     'printf -v ADVERSARIAL_BOUND "%d" 0',
   ];
   for (const line of spellings) {
-    const neutered = FENCE_SRC.replace(ADVERSARIAL_GUARD_SETUP, `${ADVERSARIAL_GUARD_SETUP}\n${line}`);
+    const neutered = FENCE_SRC.replace(ADVERSARIAL_GUARD_SETUP, () => `${ADVERSARIAL_GUARD_SETUP}\n${line}`);
     ok(neutered !== FENCE_SRC, `control did not apply for: ${line}`);
     ok(
       adversarialReachabilityViolations(neutered).length > 0,
@@ -1442,7 +1444,7 @@ test("rejects the approved fence moved out of the `### L1` section (heading anch
   // made the old `.replace` hit the wrong heading).
   const moved = FENCE_SRC.replace(
     CANONICAL_L1_BLOCK,
-    CANONICAL_L1_BLOCK.replace("### L1 — Exit conditions", "### L1b — relocated"),
+    () => CANONICAL_L1_BLOCK.replace("### L1 — Exit conditions", "### L1b — relocated"),
   );
   ok(moved !== FENCE_SRC, "control did not apply — the canonical L1 block was not found");
   ok(l1FenceViolations(moved).length > 0, "a relocated fence must fail the exact-text pin");
@@ -1715,7 +1717,7 @@ test("tripwire control: re-added bound / tier / spread are caught", () => {
     ["spread", "evaluateTermination(...([cycleData, 20] as any))"],
   ];
   for (const [label, replacement] of variants) {
-    const mutated = INDEX_SRC.replace("evaluateTermination(cycleData)", replacement);
+    const mutated = INDEX_SRC.replace("evaluateTermination(cycleData)", () => replacement);
     // Anchor on the REAL call text: if index.ts's call moves, this control says
     // so instead of failing with a misleading "must be caught" (cycle-4).
     ok(mutated !== INDEX_SRC, `control "${label}" did not apply — index.ts's call text moved; update this control`);
@@ -1731,7 +1733,7 @@ test("tripwire control: legitimate refactors still pass", () => {
     ["chained map with a comma", "evaluateTermination(cycleData.map((c, i) => c))"],
   ];
   for (const [label, replacement] of legitimate) {
-    const mutated = INDEX_SRC.replace("evaluateTermination(cycleData)", replacement);
+    const mutated = INDEX_SRC.replace("evaluateTermination(cycleData)", () => replacement);
     ok(mutated !== INDEX_SRC, `control "${label}" did not apply — update this control`);
     deepEqual(liveCallShapeViolations(mutated), [], `"${label}" is a legitimate refactor`);
   }

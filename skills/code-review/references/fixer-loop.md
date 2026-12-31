@@ -280,6 +280,12 @@ ISSUE_NUMBER_SAFE=${ISSUE_NUMBER:-$PR_NUMBER}
 
 ## Initialize
 
+Outside an active repair, `PENDING_ISSUES_JSON` is the authoritative set of
+unresolved blockers (`[]` when landed) and `DISPATCH_ISSUES_JSON` is `[]`.
+Only from L1 dispatch until L6.1 reconciliation do the two lists partition
+the live blockers. Recover both on interruption. L0 and L6.1 publish the
+reconciled set immediately, before any later step can stop the loop.
+
 On handoff, recover the completed fix count from inherited counters and this PR's
 fixer commits. Use the highest count or cycle number, and fail closed if history
 or inherited state is unreadable. Carry pending and dispatched blockers into L0. Discard inherited
@@ -306,9 +312,6 @@ abort_cycle() {
   unset SCAN_SCOPE SCAN_VERIFIED_HEAD FULL_DIFF_VERIFIED L0_CLEAR_PENDING PRIOR_BLOCKERS_JSON
   CYCLE=$LOOP_CYCLES
   EXIT_REASON="$1"
-}
-preserve_blockers() {
-  if [ "$BLOCKING_ISSUES_JSON" != "[]" ]; then PENDING_ISSUES_JSON="$BLOCKING_ISSUES_JSON"; fi
 }
 full_diff_verified_for() {
   [ "${SCAN_SCOPE:-}" = "full-diff" ] && [ "${SCAN_VERIFIED_HEAD:-}" = "$1" ]
@@ -361,7 +364,10 @@ if not re.fullmatch(r"[1-9][0-9]*", pr):
 pending = valid_findings(pending)
 dispatched = valid_findings(dispatched)
 valid_findings(follow_ups)
-merged = list(pending) + [row for row in dispatched if row not in pending]
+merged = []
+for row in pending + dispatched:
+    if row not in merged:
+        merged.append(row)
 if any(value and not re.fullmatch(r"0|[1-9][0-9]*", value) for value in (cycle_val, loop_cycles_val, prior_cycles_val)):
     raise SystemExit(1)
 
@@ -530,7 +536,8 @@ fi
 if [ "$SKIP_LOOP" != true ]; then
   BLOCKING_ISSUES_JSON="$NEXT_BLOCKING"
   FOLLOW_UPS_JSON="$NEXT_FOLLOW_UPS"
-  if [ "$L0_CLEAR_PENDING" = true ] && { [ "$NEXT_BLOCKING" = "[]" ] || [ "$NEXT_ACTIONABLE" = true ]; }; then PENDING_ISSUES_JSON='[]'; fi
+  PENDING_ISSUES_JSON="$BLOCKING_ISSUES_JSON"
+  DISPATCH_ISSUES_JSON='[]'
   ACTIONABLE="$NEXT_ACTIONABLE"
   SURVIVING_ISSUES_JSON="$BLOCKING_ISSUES_JSON"
   if [ "$BLOCKING_ISSUES_JSON" = "[]" ]; then
@@ -815,7 +822,8 @@ Store those four lines as `APPROACH_CHECK_RAW` without a trailing newline. Never
 verdict or resolve conflicting verdicts as sound. Include a distinct lens when available
 in the evidence. Keep the findings parser and clean verdict unchanged.
 
-Call `mcp__ai-workflow-tools__code_review_pattern_scan` with `gh pr diff $PR_NUMBER`. Store result as `PATTERN_SCAN_RAW`. Use a fresh result from this head only. Require
+For every nested re-review, regardless of file count, run a fresh full-diff review at `$FIX_HEAD`.
+Skip standalone Smart Re-Review. Call `mcp__ai-workflow-tools__code_review_pattern_scan` with `gh pr diff $PR_NUMBER`. Store result as `PATTERN_SCAN_RAW`. Use a fresh result from this head only. Require
 `NO ISSUES FOUND` alone or one or more Step 4 `ISSUE:` blocks with single-line fields,
 including origin, file and outcome. From cycle 3 include `defect_class: <class>` on
 each `ISSUE:` block. Keep the class spelling exact. Flat blocks must start with severity. An unavailable
@@ -927,7 +935,7 @@ if [ "$NEXT_BLOCKING" = "[]" ] && [ "$FULL_DIFF_VERIFIED" != true ]; then
 fi
 BLOCKING_ISSUES_JSON="$NEXT_BLOCKING"
 FOLLOW_UPS_JSON="$NEXT_FOLLOW_UPS"
-if [ "$FULL_DIFF_VERIFIED" = true ] && { [ "$NEXT_BLOCKING" = "[]" ] || [ "$NEXT_ACTIONABLE" = true ]; }; then PENDING_ISSUES_JSON='[]'; fi
+PENDING_ISSUES_JSON="$BLOCKING_ISSUES_JSON"
 DISPATCH_ISSUES_JSON='[]'
 if [ -n "${NEXT_FILES_CHANGED:-}" ]; then FILES_CHANGED_PER_CYCLE_JSON="$NEXT_FILES_CHANGED"; fi
 unset NEXT_FILES_CHANGED
@@ -960,10 +968,10 @@ bpc = json.loads(os.environ['__BPC'] or '[]')
 ipc.append(len(json.loads(os.environ['__CUR'] or '[]')))
 bpc.append(len(json.loads(os.environ['__BLC'] or '[]')))
 print(json.dumps({'all': ipc, 'blocking': bpc}))
-") || { unset __IPC __BPC __CUR __BLC __RESULT FULL_DIFF_VERIFIED; EXIT_REASON="tool-unavailable"; preserve_blockers; break; }
+") || { unset __IPC __BPC __CUR __BLC __RESULT FULL_DIFF_VERIFIED; EXIT_REASON="tool-unavailable"; break; }
 export __RESULT="$RESULT"
-NEXT_IPC=$(python3 -c "import json,os; print(json.dumps(json.loads(os.environ['__RESULT'])['all']))") || { unset __IPC __BPC __CUR __BLC __RESULT FULL_DIFF_VERIFIED; EXIT_REASON="tool-unavailable"; preserve_blockers; break; }
-NEXT_BPC=$(python3 -c "import json,os; print(json.dumps(json.loads(os.environ['__RESULT'])['blocking']))") || { unset __IPC __BPC __CUR __BLC __RESULT FULL_DIFF_VERIFIED; EXIT_REASON="tool-unavailable"; preserve_blockers; break; }
+NEXT_IPC=$(python3 -c "import json,os; print(json.dumps(json.loads(os.environ['__RESULT'])['all']))") || { unset __IPC __BPC __CUR __BLC __RESULT FULL_DIFF_VERIFIED; EXIT_REASON="tool-unavailable"; break; }
+NEXT_BPC=$(python3 -c "import json,os; print(json.dumps(json.loads(os.environ['__RESULT'])['blocking']))") || { unset __IPC __BPC __CUR __BLC __RESULT FULL_DIFF_VERIFIED; EXIT_REASON="tool-unavailable"; break; }
 ISSUES_PER_CYCLE_JSON="$NEXT_IPC"
 BLOCKING_PER_CYCLE_JSON="$NEXT_BPC"
 unset __IPC __BPC __CUR __BLC __RESULT
@@ -996,7 +1004,7 @@ if counts[-1]:
         detector = 'fingerprint-stall'
 print(recurrence, len(current_fps - prev_fps), json.dumps(sorted(current_fps)), detector, sep='\t')
 PY_STALL
-) || { unset FULL_DIFF_VERIFIED; EXIT_REASON="tool-unavailable"; preserve_blockers; break; }
+) || { unset FULL_DIFF_VERIFIED; EXIT_REASON="tool-unavailable"; break; }
 unset __CURR_ISSUES __PREV_FPS __STALL_THRESHOLD __COUNTS
 IFS=$'\t' read -r STALL_RECURRENCE STALL_NEW_COUNT PREV_FINGERPRINTS_JSON DETECTOR_FIRED <<< "$STALL_RESULT"
 
@@ -1011,11 +1019,11 @@ if [ "$BLOCKING_ISSUES_JSON" = "[]" ]; then
   break
 fi
 unset FULL_DIFF_VERIFIED
-if [ -n "$DETECTOR_FIRED" ]; then EXIT_REASON="$DETECTOR_FIRED"; PENDING_ISSUES_JSON="$BLOCKING_ISSUES_JSON"; break; fi
+if [ -n "$DETECTOR_FIRED" ]; then EXIT_REASON="$DETECTOR_FIRED"; break; fi
 if (( CYCLE >= 3 )); then
   reconcile_review
   if [ -z "${APPROACH_CHECK:-}" ] || [ "$APPROACH_CHECK" = invalid ]; then
-    EXIT_REASON="tool-unavailable"; PENDING_ISSUES_JSON="$BLOCKING_ISSUES_JSON"; break
+    EXIT_REASON="tool-unavailable"; break
   fi
 fi
 unset APPROACH_CHECK_RAW
@@ -1028,7 +1036,7 @@ Set `PROGRESS_EVIDENCE` only for a verified improvement (e.g. a reproducer now p
 A commit, shorter commentary, or a smaller finding count alone is insufficient.
 
 ```bash
-NEXT_ACTIONABLE=$(python3 -c 'import json,sys; v=json.loads(sys.argv[1])["actionable"]; assert isinstance(v, bool); print("true" if v else "false")' "$DISPOSITION") || { EXIT_REASON="tool-unavailable"; PENDING_ISSUES_JSON="$BLOCKING_ISSUES_JSON"; break; }
+NEXT_ACTIONABLE=$(python3 -c 'import json,sys; v=json.loads(sys.argv[1])["actionable"]; assert isinstance(v, bool); print("true" if v else "false")' "$DISPOSITION") || { EXIT_REASON="tool-unavailable"; break; }
 ACTIONABLE="$NEXT_ACTIONABLE"
 if [ "$CYCLE_FILE_COUNT" = 0 ]; then unset PROGRESS_EVIDENCE; fi
 ```
@@ -1069,7 +1077,7 @@ for key in ("CYCLE", "RESEARCH_CYCLE", "CYCLE_FILE_COUNT", *research, *sys.argv[
 history.append(row)
 print(json.dumps(history))
 PY_CHECKPOINT
-) || { EXIT_REASON="tool-unavailable"; PENDING_ISSUES_JSON="$BLOCKING_ISSUES_JSON"; break; }
+) || { EXIT_REASON="tool-unavailable"; break; }
 CHECKPOINTS_JSON=$NEXT_CHECKPOINTS
 ```
 
@@ -1078,9 +1086,9 @@ CHECKPOINTS_JSON=$NEXT_CHECKPOINTS
 ## Post-loop — cleanup and telemetry
 
 ```bash
-# A standalone review can replace the surviving rows before the next initialization.
+# Recover interrupted dispatches without reintroducing stale citations.
 if [ "${LANDED:-0}" != 1 ]; then
-  if next_pending=$(python3 - "${PENDING_ISSUES_JSON-[]}" "${DISPATCH_ISSUES_JSON-[]}" "${BLOCKING_ISSUES_JSON-[]}" <<'PY_HANDOFF'
+  if next_pending=$(python3 - "${PENDING_ISSUES_JSON-[]}" "${DISPATCH_ISSUES_JSON-[]}" <<'PY_HANDOFF'
 import json, sys
 
 def reject_constant(value):

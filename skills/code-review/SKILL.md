@@ -1279,7 +1279,8 @@ only if that review covered the full diff.
 - `stall_threshold`: default `0.8`
 
 If `fixer_enabled == false` or `--re-review` is active, skip repair dispatch after
-disposition and go to Step 7. Keep unresolved findings in the report.
+disposition. L0 records unresolved blockers in `PENDING_ISSUES_JSON`.
+Carry them through cleanup and Step 7, including when reporting directly from L0.
 
 ### Gate Loop — MANDATORY (Fixer + Re-Review)
 
@@ -1337,8 +1338,10 @@ For each cycle:
    no-change branch, which falls through to the fresh scan instead of exiting clean — exactly for
    this reason).
 
-2. **Re-review**: Run `--re-review` on the new commits. This dispatches FRESH reviewer
-   sub-agents via `task`. Keep prior conclusions and proposed fixes out of their context.
+2. **Re-review**: Dispatch fresh reviewer sub-agents via `task` on the full
+   `gh pr diff $PR_NUMBER` at `$FIX_HEAD` for every fix, regardless of file count.
+   After verifying full coverage, set `SCAN_SCOPE=full-diff` and
+   `SCAN_VERIFIED_HEAD="$FIX_HEAD"` and return the scan to L6.1. Keep prior conclusions and proposed fixes out of their context.
    From the third completed fix, include a compact history of defect classes and observed
    outcomes. Require a single-line `defect_class: <class>` on each `ISSUE:` block
    and preserve it through disposition. With blockers, require a separate `APPROACH_CHECK` per `review-discipline`
@@ -1439,7 +1442,7 @@ are low-quality).
 
 **Clean exit conditions**
 
-- [ ] A fresh reviewer found zero blockers on the current head. After every fix, use `--re-review`.
+- [ ] A fresh reviewer found zero blockers on the current head. After every fix, review the full diff as in Gate Loop Step 2.
 - [ ] Record issues, fixes, evidence and fresh verdicts in the cycle log. File follow-ups and name
       their issue numbers in the review comment.
 - [ ] For declared threats, also require the coverage verdict, tests, CI and disclosure above.
@@ -1538,7 +1541,7 @@ This file enables cross-session staleness detection and loop enforcer integratio
 **FORBIDDEN — these bypass the quality gate entirely:**
 
 - ❌ Run fixer → push → declare done without re-reviewing
-  Fixing without re-reviewing = no review. Always run `--re-review` after fixes.
+  Fixing without re-reviewing = no review. Always run Gate Loop Step 2 after fixes.
 
 - ❌ Self-declare "the fix should address the issue" as completion
   Only a clean re-review (zero **blocking** findings — see the disposition rule) is a valid exit signal.
@@ -1549,7 +1552,7 @@ This file enables cross-session staleness detection and loop enforcer integratio
 
 - ❌ Re-review in the same conversation context
   Confirmation bias makes same-context re-review unreliable.
-  Always use `--re-review` which dispatches fresh `task` sub-agents.
+  Dispatch fresh `task` sub-agents for the full diff.
 
 ### Step 6.5 — Orchestrator Escalation (unattended recovery)
 
@@ -1983,24 +1986,28 @@ Runs 2 reviewers. Used when full review is disproportionate.
 
 ### Standard-Tier + Re-review
 
-If `--re-review` with `--standard-tier`: identify fix commits (delta diff identification from Smart Re-Review Step A), scope the reviewers to the delta diff. If >4 files changed → fall back to full standard-tier. Append `(standard-tier re-review: fix-commits delta)`.
+For standalone `--re-review` with `--standard-tier`: identify fix commits (delta diff identification from Smart Re-Review Step A), scope the reviewers to the delta diff. If >4 files changed → fall back to full standard-tier. Append `(standard-tier re-review: fix-commits delta)`.
 
 ## Smart Re-Review (`--re-review`)
 
-Targeted review on fix commits only. Reviewer **A**'s history half is static — prior history and prior PR comments won't have changed — but A still re-runs its guidance half on the delta.
+Delta inspection is only for standalone `--re-review` runs. Nested Gate Loop
+reviews always follow Gate Loop Step 2, including fixes touching four or fewer
+files. Review the full `gh pr diff $PR_NUMBER` at `$FIX_HEAD` and set
+`SCAN_SCOPE=full-diff` and `SCAN_VERIFIED_HEAD="$FIX_HEAD"` only on completion.
+
+For standalone inspection, target the fix commits. Reviewer **A**'s history half is static — prior history and prior PR comments won't have changed — but A still re-runs its guidance half on the delta.
 
 **Step A — Identify fix commits:** Sub-agent finds commits pushed after the most recent "### Code review" bot comment. Returns fix commit SHAs + distinct file count + combined delta diff.
 
 **Step B — Scope check:** If more than four files changed, fall back to full review.
 With four or fewer changed files, a standalone delta review can report blockers
-but cannot set `LANDED=1`, return `clean` or `proportional-capped`, or record a clean verdict.
+but cannot set `LANDED=1`, return `clean` or `proportional-capped`, authorize repairs, or record a clean verdict.
 
 **Step C — CLAUDE.md paths:** Same as Step 2.
 
 **Step D — Targeted review:** Launch **A** and **B** (2 reviewers) on the delta diff only. B runs both bug-scan passes in order on the delta plus its security section. A near-duplicate "code comments subset" dispatch is no longer needed — the comments lens lives inside A.
 
-**Step E — Continue from Step 5:** Score, filter and reconcile under Step 6. Return a nested
-scan to the active controller. For a standalone re-review, skip repair dispatch, re-check,
+**Step E — Continue from Step 5:** Score, filter and reconcile under Step 6. Skip repair dispatch, re-check,
 comment, log and record only an eligible verdict (Step 10). To clear the gate, review
 the full diff at `$REVIEWED_HEAD` afresh and set `SCAN_SCOPE=full-diff` and
 `SCAN_VERIFIED_HEAD="$REVIEWED_HEAD"` after `## Initialize` as described in Step 6.

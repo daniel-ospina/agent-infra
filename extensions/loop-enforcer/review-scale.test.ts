@@ -688,7 +688,9 @@ async function twinEquivalence(): Promise<string[]> {
   const loop = (...steps: string[]) => ["while true; do", ...steps, "break", "done"].join("\n");
   const mutate = (body: string, from: string, to: string) => {
     if (!body.includes(from)) throw Error("missing protocol mutation: " + from);
-    return body.replace(from, () => to);
+    const changed = body.replace(from, () => to);
+    if (changed === body) throw Error("no-op protocol mutation: " + from);
+    return changed;
   };
   let controls = 0;
   const paired = (name: string, correct: boolean, bypassed: boolean) => {
@@ -1261,9 +1263,14 @@ async function twinEquivalence(): Promise<string[]> {
       init, fn, reviewed, l0, 'echo "$LANDED/$ACTIONABLE/$PENDING_ISSUES_JSON"', 'echo "$EXIT_REASON"', 'echo "$FOLLOW_UPS_JSON"',
     ].join("\n"), { RE_REVIEW: "true", SURVIVING_ISSUES_JSON: JSON.stringify([row]), PENDING_ISSUES_JSON: held }).split("\n");
     const bomReader = { ...blockers[0], file: "\ufeffAGENTS.md" };
-    paired("L0 trims the cited path before attribution", pathReview(bomReader)[0] === "0/true/[]",
+    paired("L0 trims the cited path before attribution", pathReview(bomReader)[0] === "0/true/" + recoveredJson(JSON.stringify([{ ...bomReader,
+      disposition: "blocking", disposition_reason: "about this change and names a wrong outcome: loses work" }])),
       pathReview(bomReader, keepBom)[0] === "1/false/[]");
-    const blocked = "0/false/" + recoveredHeld;
+    const keepsHeld = (status: string) => {
+      if (!status.startsWith("0/false/")) return false;
+      const [fresh, ...prior] = JSON.parse(status.slice("0/false/".length));
+      return fresh?.disposition === "blocking" && isDeepStrictEqual(prior, heldState.pending);
+    };
     const diffGuard = "if 'file' in f and (f['file'] is None or not cited or re.fullmatch(r'[./]+', cited)):";
     const annotationGuard = "if 'file' in f and (f['file'] is None or not rawfile or re.fullmatch(r'[./]+', rawfile)):";
     const allowBlank = mutate(helper, diffGuard, "if False:");
@@ -1280,7 +1287,7 @@ async function twinEquivalence(): Promise<string[]> {
       ["BOM annotation path", { ...blockers[0], origin: "annotation", file: "\ufeff" }, keepBom],
     ] as const) {
       const [status, , followUps] = pathReview(row);
-      paired("L0 " + name + " keeps pending blockers", status === blocked && followUps === "[]",
+      paired("L0 " + name + " keeps pending blockers", keepsHeld(status) && followUps === "[]",
         pathReview(row, mutant)[0] === "1/false/[]");
     }
     for (const [origin, guard] of [["diff", diffGuard], ["annotation", annotationGuard]]) {
@@ -1290,19 +1297,20 @@ async function twinEquivalence(): Promise<string[]> {
         const finding = { ...blockers[0], origin, file };
         const raw = issue.replace("origin: diff", "origin: " + origin).replace("file: AGENTS.md", "file: " + file);
         const [landed, exit] = pathReview(finding, acceptDots);
-        paired(`L0 ${origin} ${file} keeps pending blockers`, pathReview(finding)[0] === blocked,
+        paired(`L0 ${origin} ${file} keeps pending blockers`, keepsHeld(pathReview(finding)[0]),
           landed === "1/false/[]" && exit === "proportional-capped");
         const scanResult = scopedScan(verified, readScan, "[]", raw);
         paired(`L6 ${origin} ${file} keeps pending blockers`,
           scanResult.status === "0/" && scanResult.actionable === false &&
-          isDeepStrictEqual(scanResult.pending, heldState.pending) && scanResult.surviving[0]?.disposition === "blocking",
+          isDeepStrictEqual(scanResult.pending, scanResult.surviving) &&
+          isDeepStrictEqual(scanResult.pending.slice(1), heldState.pending) && scanResult.surviving[0]?.disposition === "blocking",
           scopedScan(verified, readScan, "[]", raw, init, acceptDots).status === "1/proportional-capped");
       }
       const row = { ...blockers[0], origin, file: undefined };
       const [status, reason, followUps] = pathReview(row);
       paired("L0 omitted " + origin + " path remains a follow-up",
         status === "1/false/[]" && reason === "proportional-capped" && JSON.parse(followUps)[0]?.disposition === "follow_up",
-        pathReview(row, mutate(helper, guard, "if not f.get('file'):"))[0] === blocked);
+        keepsHeld(pathReview(row, mutate(helper, guard, "if not f.get('file'):"))[0]));
     }
 
     const scanWithoutBom = mutate(scan, "\\ufeff", "");
@@ -1326,7 +1334,7 @@ async function twinEquivalence(): Promise<string[]> {
     const cited = scopedScan(verified, readScan, "[]", bomPath);
     paired("L6 trims the cited path before attribution", cited.status === "0/" && cited.actionable &&
       cited.surviving[0]?.file === "AGENTS.md" && cited.surviving[0]?.disposition === "blocking" &&
-      cited.pending.length === 0 && cited.surviving.length === 1,
+      isDeepStrictEqual(cited.pending, cited.surviving) && cited.surviving.length === 1,
       scopedScan(verified, withScan(scanWithoutBom), "[]", bomPath, init, keepBom).status === "1/proportional-capped");
     const [deltaStatus, deltaProof, deltaBlocking, deltaSurviving] = review(blocker).split("\n");
     const deltaRows = JSON.parse(deltaSurviving);
@@ -1355,7 +1363,18 @@ async function twinEquivalence(): Promise<string[]> {
     const overlapping = (initialize: string) => JSON.parse(replay([initialize, 'echo "$PENDING_ISSUES_JSON"'].join("\n"),
       { PENDING_ISSUES_JSON: blocker, DISPATCH_ISSUES_JSON: dispatched }));
     paired("recover overlapping partitions once", isDeepStrictEqual(overlapping(init), [reader, secondReader]),
-      isDeepStrictEqual(overlapping(mutate(init, " if row not in pending", "")), [reader, reader, secondReader]));
+      isDeepStrictEqual(overlapping(mutate(init, "if row not in merged:", "if True:")), [reader, reader, secondReader]));
+    const freshReader = scopedScan(verified, readScan, "[]", issue).surviving[0];
+    for (const key of ["PENDING_ISSUES_JSON", "DISPATCH_ISSUES_JSON"]) {
+      const duplicates = (initialize: string) => replay([
+        initialize, helper, 'echo "$PENDING_ISSUES_JSON"', l0, 'echo "$ACTIONABLE"', 'echo "$PENDING_ISSUES_JSON"',
+      ].join("\n"), { [key]: JSON.stringify([reader, reader]), SURVIVING_ISSUES_JSON: blocker })
+        .split("\n").map(line => JSON.parse(line));
+      paired(key + " deduplicates repeated rows before matching",
+        isDeepStrictEqual(duplicates(init), [[reader], true, [freshReader]]),
+        isDeepStrictEqual(duplicates(mutate(init, "if row not in merged:", "if True:")),
+          [[reader, reader], false, [freshReader, reader]]));
+    }
     const skippedInit = (initialize: string) => replay([initialize, 'echo "$PENDING_ISSUES_JSON/$DISPATCH_ISSUES_JSON"'].join("\n"),
       { SKIP_LOOP: "true", PENDING_ISSUES_JSON: blocker, DISPATCH_ISSUES_JSON: dispatched });
     paired("skipped initialization leaves both partitions untouched", skippedInit(init) === blocker + "/" + dispatched,
@@ -1372,26 +1391,26 @@ async function twinEquivalence(): Promise<string[]> {
     };
     const pendingOnly = mutate(readScan, '"$PRIOR_BLOCKERS_JSON"', '"${PENDING_ISSUES_JSON-[]}"');
     const blockedScan = { state: "0//2/2/", sentAfter: "[]", actionable: false };
-    const freshReader = scopedScan(verified, readScan, "[]", issue).surviving[0];
     for (const pending of [[timer], []]) {
       const partial = (step: string) => dispatchScan(step, partialScope, issue, pending);
-      const expected = { ...blockedScan, rows: [freshReader, ...pending, secondReader], pending };
+      const expected = { ...blockedScan, rows: [freshReader, ...pending, secondReader], pending: [freshReader, ...pending, secondReader] };
       paired("partial scan retains dispatched sibling with " + pending.length + " pending",
         isDeepStrictEqual(partial(readScan), expected),
         isDeepStrictEqual(partial(pendingOnly).rows, [freshReader, ...pending]));
     }
     paired("partial clean scan retains dispatched blockers",
       isDeepStrictEqual(dispatchScan(readScan, partialScope, emptyScan, []),
-        { ...blockedScan, rows: [reader, secondReader], pending: [] }),
+        { ...blockedScan, rows: [reader, secondReader], pending: [reader, secondReader] }),
       dispatchScan(pendingOnly, partialScope, emptyScan, []).state === "0/tool-unavailable/1/1/");
     const unverified = mutate(readScan, 'full_diff_verified_for "$FIX_HEAD"', "false");
-    const freshOnly = { ...blockedScan, actionable: true, rows: [freshReader], pending: [] };
-    const retained = { ...blockedScan, rows: [freshReader, timer, secondReader], pending: [timer] };
-    const keepPending = (step: string) => mutate(step, ' || [ "$NEXT_ACTIONABLE" = true ]', "");
+    const freshOnly = { ...blockedScan, actionable: true, rows: [freshReader], pending: [freshReader] };
+    const retained = { ...blockedScan, rows: [freshReader, timer, secondReader], pending: [freshReader, timer, secondReader] };
+    const publish = 'PENDING_ISSUES_JSON="$BLOCKING_ISSUES_JSON"';
+    const keepPending = (step: string) => mutate(step, publish, ":");
     paired("verified scan resolves omitted pending and dispatched blockers",
       isDeepStrictEqual(dispatchScan(readScan, verified, issue), freshOnly),
       isDeepStrictEqual(dispatchScan(unverified, verified, issue), retained));
-    paired("L6.1 clears pending state before the next cycle",
+    paired("L6.1 publishes reconciled blockers before the next cycle",
       isDeepStrictEqual(dispatchScan(readScan, verified, issue), freshOnly),
       isDeepStrictEqual(dispatchScan(keepPending(readScan), verified, issue), { ...freshOnly, pending: [timer] }));
     for (const [name, scope] of [...invalidProofs, ["unverified", ""]]) {
@@ -1450,12 +1469,12 @@ async function twinEquivalence(): Promise<string[]> {
     ].join("\n"), { RE_REVIEW: String(retry), SURVIVING_ISSUES_JSON: blocker, PENDING_ISSUES_JSON: resolvedTimer })
       .split("\n").map(line => JSON.parse(line));
     paired("L0 verified re-review clears resolved pending blocker",
-      isDeepStrictEqual(initialOrRetry(l0, true), [true, [], [freshReader]]),
+      isDeepStrictEqual(initialOrRetry(l0, true), [true, [freshReader], [freshReader]]),
       isDeepStrictEqual(initialOrRetry(keepPending(l0), true), [true, [timer], [freshReader]]));
     paired("L0 initial review retains handoff alongside fresh blocker",
-      isDeepStrictEqual(initialOrRetry(l0, false), [false, [timer], [freshReader, timer]]),
+      isDeepStrictEqual(initialOrRetry(l0, false), [false, [freshReader, timer], [freshReader, timer]]),
       isDeepStrictEqual(initialOrRetry(mutate(l0, "L0_CLEAR_PENDING=false", "L0_CLEAR_PENDING=true"), false),
-        [true, [], [freshReader]]));
+        [true, [freshReader], [freshReader]]));
     const rawScan = mutate(readScan, scan, 'CURRENT_ISSUES_JSON="$PATTERN_SCAN_RAW"');
     for (const rows of [[null], [reader, null]]) {
       const runMalformed = (step: string) => dispatchScan(step, verified, JSON.stringify(rows), [timer], JSON.stringify([secondReader]));
@@ -1463,7 +1482,7 @@ async function twinEquivalence(): Promise<string[]> {
       const fresh = result.rows.slice(0, rows.length);
       paired("verified malformed scan retains both prior sets with " + rows.length + " findings",
         fresh.at(-1)?.disposition === "blocking" && (!rows[0] || isDeepStrictEqual(fresh[0], freshReader)) &&
-        isDeepStrictEqual(result, { ...blockedScan, rows: [...fresh, timer, secondReader], pending: [timer] }),
+        isDeepStrictEqual(result, { ...blockedScan, rows: [...fresh, timer, secondReader], pending: [...fresh, timer, secondReader] }),
         isDeepStrictEqual(runMalformed(mutate(rawScan, '"$PRIOR_BLOCKERS_JSON"', '"$PENDING_ISSUES_JSON"')).rows, [...fresh, timer]));
       paired("malformed scan cannot resolve by omission " + rows.length,
         result.actionable === false && result.rows.length === rows.length + 2,
@@ -1540,26 +1559,26 @@ async function twinEquivalence(): Promise<string[]> {
       'SKIP_LOOP=false RE_REVIEW=true SURVIVING_ISSUES_JSON="$FRESH"', initialize, scope, step,
       'echo "$LANDED/$ACTIONABLE"', 'echo "$PENDING_ISSUES_JSON"', 'echo "$SURVIVING_ISSUES_JSON"',
     ].join("\n");
-    const afterAbort = (rows: object[], scope = "", initialize = init, step = l0) => {
+    const afterAbort = (rows: object[], scope = "", initialize = init, step = l0, finish = "") => {
       const [reason, sent, held, state, pending, surviving] = replay([
         init, helper, proof, faultTools, loop(CANONICAL_L1_FENCE, "RESEARCH_SOURCE=spec RESEARCH_DIRECTION=repair",
           research, l2, clear, faultAt(l3, "CYCLE_FILE_COUNT", false)),
         'echo "$EXIT_REASON"', 'echo "$DISPATCH_ISSUES_JSON"', 'echo "$PENDING_ISSUES_JSON"',
-        resume(initialize, scope, step),
+        finish, resume(initialize, scope, step),
       ].join("\n"), { N: "3", SURVIVING_ISSUES_JSON: JSON.stringify(blockers), FRESH: JSON.stringify(rows) }).split("\n");
       return [reason, JSON.parse(sent), JSON.parse(held), state, JSON.parse(pending), JSON.parse(surviving)];
     };
     const abortedDispatch = ["tool-unavailable", [reader], [timer]];
     const dropDispatch = mutate(init, '"${DISPATCH_ISSUES_JSON-[]}"', '"[]"');
     paired("delta after L3 abort retains both partitions",
-      isDeepStrictEqual(afterAbort([delta]), [...abortedDispatch, "0/false", [timer, reader], [freshDelta, timer, reader]]),
-      isDeepStrictEqual(afterAbort([delta], "", dropDispatch), [...abortedDispatch, "0/false", [timer], [freshDelta, timer]]));
+      isDeepStrictEqual(afterAbort([delta]), [...abortedDispatch, "0/false", [freshDelta, timer, reader], [freshDelta, timer, reader]]),
+      isDeepStrictEqual(afterAbort([delta], "", dropDispatch), [...abortedDispatch, "0/false", [freshDelta, timer], [freshDelta, timer]]));
     for (const rows of [[], [replacement]]) {
       const fresh = rows.map(row => ({ ...freshReader, ...row }));
       paired("full review after L3 abort clears both partitions with " + rows.length + " blockers",
-        isDeepStrictEqual(afterAbort(rows, reviewed), [...abortedDispatch, fresh.length ? "0/true" : "1/false", [], fresh]),
+        isDeepStrictEqual(afterAbort(rows, reviewed), [...abortedDispatch, fresh.length ? "0/true" : "1/false", fresh, fresh]),
         isDeepStrictEqual(afterAbort(rows, reviewed, init, mutate(l0, "L0_CLEAR_PENDING=true", "L0_CLEAR_PENDING=false")),
-          [...abortedDispatch, "0/false", [timer, reader], [...fresh, timer, reader]]));
+          [...abortedDispatch, "0/false", [...fresh, timer, reader], [...fresh, timer, reader]]));
     }
     for (const mode of modes) {
       for (const raw of ["", "[", "{}", "[null]", '[{"n":NaN}]', '[{"n":Infinity}]']) {
@@ -1571,20 +1590,34 @@ async function twinEquivalence(): Promise<string[]> {
           rejected(dropDispatch).startsWith("/false/"));
       }
     }
-    const preserve = 'PENDING_ISSUES_JSON="$BLOCKING_ISSUES_JSON"';
-    for (const [name, setup, reason] of [
-      ["detector", "BLOCKING_PER_CYCLE_JSON='[1,1]'", "honest-stuck"],
-      ["invalid assessment", "APPROACH_CHECK_RAW=bad", "tool-unavailable"],
+    const deltaState = (...rows: object[]) => ["0/false", [freshDelta, ...rows], [freshDelta, ...rows]];
+    const continued = (body: string, patch: Record<string, string> = {}) => {
+      const [exit, state, pending, surviving] = replay([init, helper, faultTools, body,
+        'echo "exit/$EXIT_REASON"', resume(init),
+      ].join("\n"), { PATTERN_SCAN_RAW: issue, FRESH: JSON.stringify([delta]), RAW: approachRaw, ...patch }).split("\n");
+      return [exit, state, JSON.parse(pending), JSON.parse(surviving)];
+    };
+    for (const mode of ["FIXER_ENABLED=false", "RE_REVIEW=true"]) {
+      const direct = (step: string) => continued([mode, reviewed, step, 'test "$SKIP_LOOP" = true'].join("\n"),
+        { SURVIVING_ISSUES_JSON: blocker });
+      paired(mode + " carries L0 blockers without cleanup",
+        isDeepStrictEqual(direct(l0), ["exit/", ...deltaState(freshReader)]),
+        isDeepStrictEqual(direct(keepPending(l0)), ["exit/", ...deltaState()]));
+    }
+    for (const [name, setup, step, reason] of [
+      ...["RESULT", "NEXT_IPC", "NEXT_BPC", "STALL_RESULT"].map(key =>
+        [key, "", faultAt(readScan, key, false), "tool-unavailable"]),
+      ["detector", "BLOCKING_PER_CYCLE_JSON='[1,1]'", readScan, "honest-stuck"],
+      ["invalid assessment", "APPROACH_CHECK_RAW=bad", readScan, "tool-unavailable"],
+      ["NEXT_ACTIONABLE", "", readScan + "\n" + faultAt(progress, "NEXT_ACTIONABLE", false), "tool-unavailable"],
+      ["PY_CHECKPOINT", "CHECKPOINTS_JSON='{}'", [readScan, progress, log].join("\n"), "tool-unavailable"],
     ]) {
-      const afterStop = (step: string) => {
-        const [exit, state, pending, surviving] = replay([init, helper, "CYCLE=3 CYCLE_FILE_COUNT=1", setup, verified,
-          loop(step), 'echo "$EXIT_REASON"', resume(init),
-        ].join("\n"), { PATTERN_SCAN_RAW: issue, FRESH: JSON.stringify([delta]) }).split("\n");
-        return [exit, state, JSON.parse(pending), JSON.parse(surviving)];
-      };
+      const afterStop = (scanStep: string) => continued([
+        'CYCLE=3 CYCLE_FILE_COUNT=1 APPROACH_CHECK_RAW="$RAW"', setup, verified, loop(scanStep, "exit 1"),
+      ].join("\n"));
       paired(name + " retains rescanned blocker across delta",
-        isDeepStrictEqual(afterStop(readScan), [reason, "0/false", [freshReader], [freshDelta, freshReader]]),
-        isDeepStrictEqual(afterStop(readScan.replaceAll(preserve, ":")), [reason, "0/false", [], [freshDelta]]));
+        isDeepStrictEqual(afterStop(step), ["exit/" + reason, ...deltaState(freshReader)]),
+        isDeepStrictEqual(afterStop(keepPending(step)), ["exit/" + reason, ...deltaState()]));
     }
     const files = (step: string, csv: string, mode = "set -euo pipefail") => replay([
       mode, init, mockPush, faultTools, 'CYCLE=3 LOOP_CYCLES=2',
@@ -1766,8 +1799,8 @@ async function twinEquivalence(): Promise<string[]> {
     ].join("\n"), { N: "3", RAW: approachRaw, PATTERN_SCAN_RAW: issue, PENDING_ISSUES_JSON: resolvedTimer }).split("\n");
     const [afterReview, cycle, repair] = nextRepair(helper);
     paired("verified L6.1 and L7 authorize only the fresh blocker at L1",
-      afterReview === "true/[]" && cycle === "4" && isDeepStrictEqual(JSON.parse(repair), [freshReader]),
-      isDeepStrictEqual(nextRepair(oldGuard), ["false/" + resolvedTimer]));
+      afterReview === "true/" + recoveredJson(JSON.stringify([freshReader])) && cycle === "4" && isDeepStrictEqual(JSON.parse(repair), [freshReader]),
+      isDeepStrictEqual(nextRepair(oldGuard), ["false/" + recoveredJson(JSON.stringify([freshReader, timer]))]));
     const previousFingerprint = createHash("sha256").update(reader.location + ":" + reader.severity).digest("hex");
     const cycleFive = (scope: string, step: string) => replay([
       init, helper, proof, 'LOOP_CYCLES=3 APPROACH_CHECK_RAW="$RAW" DISPATCH_ISSUES_JSON="$SENT"',
@@ -1836,21 +1869,41 @@ async function twinEquivalence(): Promise<string[]> {
       const [pending, sent, state] = finish(step, setup);
       return [JSON.parse(pending), JSON.parse(sent), state];
     };
-    paired("unlanded cleanup merges all partitions in order",
-      isDeepStrictEqual(handoffRows(cleanup), [[timer, reader, secondReader, delta], [], "0/end"]),
-      isDeepStrictEqual(handoffRows(mutate(cleanup, "if row not in merged:", "if True:")),
-        [[timer, reader, secondReader, secondReader, delta], [], "0/end"]));
+    const resurrect = mutate(cleanup, " <<'PY_HANDOFF'", ' "${BLOCKING_ISSUES_JSON-[]}" <<\'PY_HANDOFF\'');
+    paired("unlanded cleanup ignores stale blocking rows",
+      isDeepStrictEqual(handoffRows(cleanup), [[timer, reader, secondReader], [], "0/end"]),
+      isDeepStrictEqual(handoffRows(resurrect), [[timer, reader, secondReader, delta], [], "0/end"]));
     const skipHandoff = mutate(cleanup, '[ "${LANDED:-0}" != 1 ]', "false");
     for (const mode of ["FIXER_ENABLED=false", "RE_REVIEW=true"]) {
-      const exit = [mode, reviewed, l0, 'test "$SKIP_LOOP" = true'].join("\n");
+      const exit = (step: string) => [mode, reviewed, step, 'test "$SKIP_LOOP" = true'].join("\n");
       paired("cleanup retains L0 blocker after " + mode,
-        isDeepStrictEqual(handoffRows(cleanup, exit), [[freshReader], [], "0/end"]),
-        isDeepStrictEqual(handoffRows(skipHandoff, exit), [[], [], "0/end"]));
+        isDeepStrictEqual(handoffRows(cleanup, exit(l0)), [[freshReader], [], "0/end"]),
+        isDeepStrictEqual(handoffRows(cleanup, exit(keepPending(l0))), [[], [], "0/end"]));
     }
-    const landedSetup = 'LANDED=1 BLOCKING_ISSUES_JSON="$CURRENT"';
-    paired("landed cleanup ignores stale rows", isDeepStrictEqual(handoffRows(cleanup, landedSetup), [[], [], "1/end"]),
+    const landedSetup = 'LANDED=1 DISPATCH_ISSUES_JSON="$SENT"';
+    paired("landed cleanup ignores stale rows", isDeepStrictEqual(handoffRows(cleanup, landedSetup), [[], [reader, secondReader], "1/end"]),
       isDeepStrictEqual(handoffRows(mutate(cleanup, '[ "${LANDED:-0}" != 1 ]', "true"), landedSetup),
-        [[secondReader, delta], [], "1/end"]));
+        [[reader, secondReader], [], "1/end"]));
+    paired("cleanup recovers L3 abort before initialization",
+      isDeepStrictEqual(afterAbort([delta], "", dropDispatch, l0, cleanup), [...abortedDispatch, ...deltaState(timer, reader)]),
+      isDeepStrictEqual(afterAbort([delta], "", dropDispatch, l0, skipHandoff), [...abortedDispatch, ...deltaState(timer)]));
+    for (const [file, from, to] of [["src/a.ts", "10", "11"], ["AGENTS.md", "1", "51"]]) {
+      const old = { ...freshReader, file, location: file + ":" + from };
+      const moved = { ...old, location: file + ":" + to };
+      const patch = { PENDING_ISSUES_JSON: JSON.stringify([old]), SURVIVING_ISSUES_JSON: JSON.stringify([moved]),
+        PR_DIFF_FILES: file, ALLOWLIST_JSON: JSON.stringify([file]), OLD: JSON.stringify([old]),
+        PATTERN_SCAN_RAW: issue.replace("AGENTS.md:1", moved.location).replace("file: AGENTS.md", "file: " + file),
+        FRESH: "[]" };
+      for (const [stage, step] of [
+        ["L0", "RE_REVIEW=true\n" + l0],
+        ["L6.1", ["CYCLE=2 CYCLE_FILE_COUNT=1", partialScope, loop(readScan)].join("\n")],
+      ]) {
+        const shift = (finish: string) => continued([step, 'BLOCKING_ISSUES_JSON="$OLD"', finish].join("\n"), patch);
+        paired(stage + " keeps only " + moved.location + " across cleanup and delta",
+          isDeepStrictEqual(shift(cleanup), ["exit/", "0/false", [moved], [moved]]),
+          isDeepStrictEqual(shift(resurrect), ["exit/", "0/false", [moved, old], [moved, old]]));
+      }
+    }
     const ignoreMalformed = mutate(cleanup, '"${DISPATCH_ISSUES_JSON-[]}"', '"[]"');
     for (const raw of ["", "[", "{}", "[null]", '[{"n":NaN}]', '[{"n":Infinity}]']) {
       paired("malformed cleanup preserves inputs " + raw,
@@ -1933,7 +1986,7 @@ async function twinEquivalence(): Promise<string[]> {
     const missingString = execFileSync("python3", ["-c", dropString, JSON.stringify(FIXTURES), JSON.stringify(CHANGED)],
       { encoding: "utf8" });
     paired("twin preserves each finding including the malformed string and null", parity(stdout), !parity(missingString));
-    const expectedControls = 379;
+    const expectedControls = 394;
     console.log(`  in-session mutation controls caught: ${controls}/${expectedControls} (24 Unicode whitespace cases, C.UTF-8)`);
     if (controls !== expectedControls) problems.push("in-session mutation control count changed");
   } finally {
@@ -2178,7 +2231,7 @@ async function twinEquivalence(): Promise<string[]> {
       console.error(`  ❌ [${m.id}] MUTATION DID NOT APPLY — the anchor text is gone from review-scale.ts: ${m.from}`);
       continue;
     }
-    const mutated = SOURCE.replace(m.from, m.to);
+    const mutated = SOURCE.replace(m.from, () => m.to);
     const file = join(HERE, `.review-scale.mutant-${m.id}.ts`);
     writeFileSync(file, mutated, "utf-8");
     try {
