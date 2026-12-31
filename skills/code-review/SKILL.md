@@ -1462,7 +1462,9 @@ primary source, alternative, cause, action and reason in L7 for the same cycle a
 as the reviewer's `APPROACH_CHECK`. For `whack-a-mole-reframe`, block `continue` without
 an evidence-backed `APPROACH_REFUTATION`. Any `change-direction` must name one target
 and a testable stopping invariant within that class. Pass the record to the next fixer.
-Parse the four single-line reviewer fields from `APPROACH_CHECK_RAW` using L6.
+Parse `APPROACH_CHECK_RAW` with the shared Initialize/L6 parser. Supply fresh
+reviewer fields before Initialize. A changed assessment invalidates the prior
+diagnosis, including any refutation or change of direction.
 Only dispatch blockers whose `defect_class` exactly matches `APPROACH_CLASS`, including
 case. Retain missing and other classes as pending blockers through aborts and fresh
 reviews. Never file them as follow-ups just because they lack proof. Escalate if none
@@ -1498,18 +1500,25 @@ by this rule: it bounds the **repeat**, not the review.
   the PR body, then record the verdict (Step 10). Report it as a **landing bounded by the disposition
   rule**, never as a `NO ISSUES FOUND` clean — the follow-ups exist and are named.
 
-**Cycle-status YAML**. Write `CYCLE_STATUS_PATH` (default `operations/logs/cycle-status.yaml`)
-at L7 and on exit. Give each concurrent PR a separate durable path. On handoff use
-`LOOP_MODE=resume` with the same path and PR number. The default `new` also restores
-unfinished cycles for this PR. Validate before L0 and restore proof only from the
-latest checkpoint matching the completed cycle. Invalid modes or corrupt state, and a
-missing or wrong-PR resume, stop with `tool-unavailable` without replacing the file.
+**Cycle-status YAML**. Keep the resumable record at `CYCLE_STATUS_PATH`, defaulting to
+`operations/logs/cycle-status-pr-${PR_NUMBER}.yaml`. The latest exit also updates
+`operations/logs/cycle-status.yaml` for older readers. Consult that summary only if the
+PR file is absent. Both `new` and `resume` recover unfinished work. A missing explicit
+resume, a foreign unfinished custom file or invalid state stops without overwriting it.
+Recompute stalls before L0. Retry an interrupted push or scan on its recorded head
+before another repair, even on empty Step 4 results. Only a completed scan advances
+the count. Only restore proof from the checkpoint for that count.
 
 ```yaml
 exit_reason: <clean|fingerprint-stall|honest-stuck|zero-progress|cycle-cap|proportional-capped|no-loop-budget|tool-unavailable|pr-closed|git-error|push-failed|adversarial-capped|convergence>
 pr_number: <positive integer>
 cycles: <N>
 loop_cycles: <N>
+completed_cycles: <N>                    # same as loop_cycles
+cycle_phase: <idle|awaiting-push|awaiting-scan|checkpointed>
+attempt_base: <pre-fix commit|null>
+attempt_head: <fix commit>              # interrupted attempts also retain their research, file count and pending issues
+stall_threshold: <number>
 landed: <boolean>
 prev_fingerprints: <json array>
 surviving_issues: <json array>          # unresolved blockers to recheck on handoff

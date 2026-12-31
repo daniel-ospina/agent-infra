@@ -408,11 +408,12 @@ export function dispositionOf(finding: ReviewFinding, changedFiles: readonly str
 }
 
 function hasText(value: unknown): boolean {
-  return typeof value === "string" && value.trim().length > 0;
+  return typeof value === "string" && value.trim().length > 0 &&
+    !/[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u2028\u2029]/.test(value);
 }
 
 function hasSingleLineText(value: unknown): boolean {
-  return typeof value === "string" && value.trim().length > 0 && !/[\u0000-\u001f\u007f\u0085\u2028\u2029]/.test(value);
+  return typeof value === "string" && value.trim().length > 0 && !/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/.test(value);
 }
 
 /** Parse the separate L6 reviewer record without normalizing the class or verdict. */
