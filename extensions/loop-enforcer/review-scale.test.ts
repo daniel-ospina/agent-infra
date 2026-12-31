@@ -17,6 +17,7 @@
  * pinning nothing.
  */
 
+import { ok, equal } from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync, unlinkSync } from "fs";
@@ -27,6 +28,18 @@ import { CANONICAL_JOINT_VALIDATOR, CANONICAL_L1_FENCE } from "./review-gate-fix
 import * as real from "./review-scale.ts";
 import { REVIEW_CYCLE_CAPS } from "./termination.ts";
 import type { Disposition, RoundDecision, CapResolution, ReviewFinding } from "./review-scale.ts";
+
+function replaceExact(source: string, from: string, to: string): string {
+  const index = source.indexOf(from);
+  ok(index !== -1, "missing mutation target: " + from);
+  const changed = source.replace(from, () => to);
+  ok(changed !== source, "no-op mutation: " + from);
+  equal(changed.length, source.length - from.length + to.length, "mutation length");
+  equal(changed.slice(0, index), source.slice(0, index), "mutation prefix");
+  equal(changed.slice(index, index + to.length), to, "literal replacement");
+  equal(changed.slice(index + to.length), source.slice(index + from.length), "mutation suffix");
+  return changed;
+}
 
 type Api = {
   parseApproachCheckRecord: typeof real.parseApproachCheckRecord;
@@ -91,14 +104,14 @@ const invalidRecords = {
   conflict: approachRaw + "\nAPPROACH_CHECK: whack-a-mole-reframe",
   unknown: approachRaw + "\nEXTRA: x",
   missing: approachRaw.split("\n").slice(0, 3).join("\n"),
-  wrongKey: approachRaw.replace("APPROACH_CLASS", "CLASS"),
-  empty: approachRaw.replace("reader", "\ufeff"),
-  zero: approachRaw.replace("3", "0"),
-  negative: approachRaw.replace("3", "-3"),
-  fraction: approachRaw.replace("3", "3.1"),
-  unsafe: approachRaw.replace("3", "9007199254740992"),
-  uppercase: approachRaw.replace("sound", "SOUND"),
-  unknownVerdict: approachRaw.replace("sound", "maybe"),
+  wrongKey: replaceExact(approachRaw, "APPROACH_CLASS", "CLASS"),
+  empty: replaceExact(approachRaw, "reader", "\ufeff"),
+  zero: replaceExact(approachRaw, "3", "0"),
+  negative: replaceExact(approachRaw, "3", "-3"),
+  fraction: replaceExact(approachRaw, "3", "3.1"),
+  unsafe: replaceExact(approachRaw, "3", "9007199254740992"),
+  uppercase: replaceExact(approachRaw, "sound", "SOUND"),
+  unknownVerdict: replaceExact(approachRaw, "sound", "maybe"),
   multiline: approachRaw + "\nmore",
   control: approachRaw + "\t",
   separator: approachRaw + "\u2028forged",
@@ -398,18 +411,27 @@ export function runSuite(api: Api): CaseResult[] {
     for (const [name, proof, expected] of [
       ["patch", diagnosis, "escalate"],
       ["unsupported", { ...refuted, refutationEvidence: undefined }, "escalate"],
-      ["no-refutation", { ...refuted, refutation: "" }, "escalate"],
+      ["blank-evidence", { ...refuted, refutationEvidence: " " }, "escalate"],
+      ["no-refutation", { ...refuted, refutation: undefined }, "escalate"],
+      ["blank-refutation", { ...refuted, refutation: "" }, "escalate"],
       ["refuted", refuted, "continue"],
       ["bounded", reframe, "continue"],
-      ["no-target", { ...reframe, target: "" }, "escalate"],
+      ["no-target", { ...reframe, target: undefined }, "escalate"],
+      ["blank-target", { ...reframe, target: "" }, "escalate"],
       ["no-stop", { ...reframe, stoppingInvariant: undefined }, "escalate"],
+      ["blank-stop", { ...reframe, stoppingInvariant: " " }, "escalate"],
       ["bad-action", { ...refuted, ...reframe, action: "retry" }, "escalate"],
     ] as const) {
       const d = api.decideRound({ ...flagged, diagnosis: proof as real.RoundInput["diagnosis"] });
       expect(`joint:${name}`, d.decision === expected, `reframe requested: ${name}`);
     }
-    expect("joint:sound-unbounded", api.decideRound({ ...round, diagnosis: { ...reframe, target: " " } }).decision === "escalate",
-      "even a voluntary change of direction must be bounded");
+    for (const [name, patch] of [
+      ["no-target", { target: undefined }], ["blank-target", { target: " " }],
+      ["no-stop", { stoppingInvariant: undefined }], ["blank-stop", { stoppingInvariant: "" }],
+    ] as const) {
+      expect(`joint:sound-${name}`, api.decideRound({ ...round, diagnosis: { ...reframe, ...patch } }).decision === "escalate",
+        "even a voluntary change of direction must be bounded: " + name);
+    }
     for (const n of [1, 2, 3, 11]) {
       const input = { ...round, cyclesUsed: n, research: undefined, approachCheck: undefined, diagnosis: undefined };
       expect(`joint:clean-${n}`, api.decideRound({ ...input, findings: [] }).decision === "land", "clean scans never need diagnosis");
@@ -528,6 +550,9 @@ export function runSuite(api: Api): CaseResult[] {
 }
 
 async function main(): Promise<void> {
+  for (const token of ["$'", "$&", "$$"]) {
+    equal(replaceExact("left X right X", "X", token), "left " + token + " right X", "replaceExact preserves literal " + token);
+  }
   // ── Runner ─────────────────────────────────────────────────────────────────────────
   const base = runSuite(real as unknown as Api);
   let failed = 0;
@@ -669,7 +694,7 @@ async function twinEquivalence(): Promise<string[]> {
     ["-c", "set -eu\n" + gitFixture + "\n" + body], { encoding: "utf8", stdio: "pipe", cwd: root, env: { ...env, ...patch } }).trim();
   const flat = "severity: P1\norigin: diff\nfile: AGENTS.md\noutcome: loses work\nlocation: AGENTS.md:1\ndescription: can't save\ndefect_class: reader";
   const issue = "ISSUE:\n  " + flat.replaceAll("\n", "\n  ");
-  const other = issue.replace("reader", "timer").replace("can't save", "timer broken");
+  const other = replaceExact(replaceExact(issue, "reader", "timer"), "can't save", "timer broken");
   const init = shellBlock("## Initialize");
   const l0 = shellBlock("## L0 — Disposition");
   const research = shellBlock("**Before each fix**");
@@ -686,11 +711,12 @@ async function twinEquivalence(): Promise<string[]> {
   const post = shellBlock("**Cycle-status YAML**");
   const helper = md.slice(fnStart, fnEnd + 2);
   const loop = (...steps: string[]) => ["while true; do", ...steps, "break", "done"].join("\n");
-  const mutate = (body: string, from: string, to: string) => {
-    if (!body.includes(from)) throw Error("missing protocol mutation: " + from);
-    const changed = body.replace(from, () => to);
-    if (changed === body) throw Error("no-op protocol mutation: " + from);
-    return changed;
+  const mutate = replaceExact;
+  const mutateAll = (body: string, from: string, to: string) => {
+    const count = body.split(from).length - 1;
+    ok(count > 0 && !to.includes(from));
+    for (let i = 0; i < count; i++) body = replaceExact(body, from, to);
+    return body;
   };
   let controls = 0;
   const paired = (name: string, correct: boolean, bypassed: boolean) => {
@@ -818,7 +844,7 @@ async function twinEquivalence(): Promise<string[]> {
       [flat, 1], [issue, 1], [issue + "\n" + issue, 2], [flat + "\n" + flat, 2],
       ["NO ISSUES FOUND", 0], ["", -1], ["garbage", -1], ["ISSUE:", -1],
       [issue + "\nISSUE:\n  severity: P1", -1], ["NO ISSUES FOUND\n" + flat, -1],
-      [issue + "\n  severity: P2", -1], [issue.replace("origin:", "unknown:"), -1],
+      [issue + "\n  severity: P2", -1], [replaceExact(issue, "origin:", "unknown:"), -1],
     ] as const) {
       const rows = scanRows(input);
       if ((rows?.length ?? -1) !== expected || rows?.some((row: ReviewFinding) =>
@@ -828,7 +854,7 @@ async function twinEquivalence(): Promise<string[]> {
       scanRows(issue + " ", mutate(scan, 'value.removeprefix(" ")', "value.strip()"))[0].defect_class === "reader");
     const brokenScan = mutate(scan, "if re.search(", "if False and re.search(");
     for (const c of ["\r", "\u0085", "\u009b", "\u2028", "\u2029"]) {
-      const bad = issue.replace("can't save", "text" + c + "forged");
+      const bad = replaceExact(issue, "can't save", "text" + c + "forged");
       paired("scan control " + c.charCodeAt(0), scanRows(bad) === null, scanRows(bad, brokenScan)?.length === 1);
     }
 
@@ -930,8 +956,8 @@ async function twinEquivalence(): Promise<string[]> {
     const prefixCheck = init.split("\n").find(line => line.includes("b.startswith("))!;
     paired("inconsistent history pages", recovery({ PR_COMMITS: page }) === "git-error/true",
       recovery({ PR_COMMITS: page }, mutate(init, prefixCheck, ":")) === "/false");
-    const firstPage = page.replace("other", headline(3));
-    const folded = { PR_COMMITS: firstPage, ALL_COMMITS: firstPage.replace("fix(", "Fix(") + "\nother" };
+    const firstPage = replaceExact(page, "other", headline(3));
+    const folded = { PR_COMMITS: firstPage, ALL_COMMITS: replaceExact(firstPage, "fix(", "Fix(") + "\nother" };
     const insensitive = mutate(init, prefixCheck,
       '[[ "$all" == "$PR_COMMIT_LINES" || "$all" == "$PR_COMMIT_LINES"$\'\\n\'* ]] || return 1');
     paired("history prefix under nocasematch", restart(folded, "shopt -s nocasematch\n" + init) === "git-error/true",
@@ -940,7 +966,7 @@ async function twinEquivalence(): Promise<string[]> {
       const state = 'echo "$EXIT_REASON/$SKIP_LOOP/$LANDED"';
       const blank = (initialize: string, step: string) => replay([initialize, state, helper, step, state].join("\n"),
         { [key]: "", SURVIVING_ISSUES_JSON: "[]" });
-      const defaultEmpty = (body: string) => body.replaceAll(key + "-[]", key + ":-[]");
+      const defaultEmpty = (body: string) => mutateAll(body, key + "-[]", key + ":-[]");
       paired("empty inherited " + key, blank(init, l0) === "tool-unavailable/true/0\ntool-unavailable/true/0",
         blank(defaultEmpty(init), defaultEmpty(l0)) === "/false/0\nclean/true/1");
     }
@@ -1161,7 +1187,7 @@ async function twinEquivalence(): Promise<string[]> {
     }
     paired("L6 assessment", assess(approachRaw) === "sound/3/[1]/0" && assess("bad") === "tool-unavailable/3/[1]/0",
       assess("bad", mutate(readScan, '|| [ "$APPROACH_CHECK" = invalid ]', "")) === "invalid/3/[1]/0");
-    const p3 = issue.replace("P1", "P3");
+    const p3 = replaceExact(issue, "P1", "P3");
     const scanInputs = "SCAN_SCOPE SCAN_VERIFIED_HEAD";
     const scopeVars = scanInputs + " FULL_DIFF_VERIFIED L0_CLEAR_PENDING";
     const seeded = verified + " FULL_DIFF_VERIFIED=true L0_CLEAR_PENDING=true";
@@ -1204,7 +1230,7 @@ async function twinEquivalence(): Promise<string[]> {
     }
     const eligibility = "and actionable):";
     const emptyOnly = mutate(helper, eligibility, "and len(issues) == 0 and actionable):");
-    for (const [name, raw] of [["P3", p3], ["out-of-scope", issue.replaceAll("AGENTS.md", "other.ts")]]) {
+    for (const [name, raw] of [["P3", p3], ["out-of-scope", mutateAll(issue, "AGENTS.md", "other.ts")]]) {
       const follow = scopedScan(verified, readScan, "[]", raw);
       const [row] = scanRows(raw);
       const deferred = [{ ...row, disposition: "follow_up", disposition_reason: follow.deferred[0]?.disposition_reason }];
@@ -1247,7 +1273,7 @@ async function twinEquivalence(): Promise<string[]> {
       paired("L0 verified " + reason, fresh === landed,
         review(findings, reviewed, mutate(l0, 'full_diff_verified_for "${REVIEWED_HEAD:-}"', "false")) === stopped);
       paired("L0 consumes proof for " + reason, fresh === landed,
-        review(findings, reviewed, mutate(l0, "unset " + scopeVars, ":")) === landed.replace("scope:", "scope:xxxx"));
+        review(findings, reviewed, mutate(l0, "unset " + scopeVars, ":")) === replaceExact(landed, "scope:", "scope:xxxx"));
       const recheck = (step: string) => replay([init, helper, reviewed, step, 'echo "$LANDED/$EXIT_REASON/$PENDING_ISSUES_JSON"'].join("\n"),
         { RE_REVIEW: "true", REVIEWED_HEAD: fixHead, HEAD_SHA: fixHead, SURVIVING_ISSUES_JSON: findings, PENDING_ISSUES_JSON: held });
       paired("L0 verified " + reason + " clears pending blockers", recheck(l0) === "1/" + reason + "/[]",
@@ -1295,7 +1321,8 @@ async function twinEquivalence(): Promise<string[]> {
       const acceptDots = mutate(helper, ` or re.fullmatch(r'[./]+', ${field})`, "");
       for (const file of [".", "./.", "/./"]) {
         const finding = { ...blockers[0], origin, file };
-        const raw = issue.replace("origin: diff", "origin: " + origin).replace("file: AGENTS.md", "file: " + file);
+        const raw = replaceExact(origin === "diff" ? issue : replaceExact(issue, "origin: diff", "origin: " + origin),
+          "file: AGENTS.md", "file: " + file);
         const [landed, exit] = pathReview(finding, acceptDots);
         paired(`L0 ${origin} ${file} keeps pending blockers`, keepsHeld(pathReview(finding)[0]),
           landed === "1/false/[]" && exit === "proportional-capped");
@@ -1322,7 +1349,7 @@ async function twinEquivalence(): Promise<string[]> {
       ["defect_class", "reader", "  ", mutate(scan, 'if "defect_class" in issue', 'if False')],
       ["defect_class", "reader", "\ufeff", scanWithoutBom],
     ]) {
-      const raw = issue.replace(field + ": " + original, field + ": " + value);
+      const raw = replaceExact(issue, field + ": " + original, field + ": " + value);
       const rejected = scopedScan(verified, readScan, "[]", raw);
       const accepted = scopedScan(verified, withScan(mutant), "[]", raw);
       paired("L6 rejects " + field + " " + JSON.stringify(value),
@@ -1330,7 +1357,7 @@ async function twinEquivalence(): Promise<string[]> {
         isDeepStrictEqual(rejected.pending, heldState.pending) && isDeepStrictEqual(rejected.deferred, []),
         accepted.status === "0/" && accepted.actionable === (field !== "file"));
     }
-    const bomPath = issue.replace("file: AGENTS.md", "file: \ufeffAGENTS.md");
+    const bomPath = replaceExact(issue, "file: AGENTS.md", "file: \ufeffAGENTS.md");
     const cited = scopedScan(verified, readScan, "[]", bomPath);
     paired("L6 trims the cited path before attribution", cited.status === "0/" && cited.actionable &&
       cited.surviving[0]?.file === "AGENTS.md" && cited.surviving[0]?.disposition === "blocking" &&
@@ -1505,14 +1532,14 @@ async function twinEquivalence(): Promise<string[]> {
     const rescan = (step: string, patch: Record<string, string> = {}) => replay([
       init, helper, "CYCLE=1 CYCLE_FILE_COUNT=1", loop(count, verified, scan, step, totals, detect),
       'echo "$LANDED/$EXIT_REASON"', 'echo "$ALLOWLIST_JSON"', 'echo "$BLOCKING_ISSUES_JSON"', 'echo "$FOLLOW_UPS_JSON"',
-    ].join("\n"), { PATTERN_SCAN_RAW: issue.replaceAll("AGENTS.md", "new.ts"), PR_DIFF_FILES: "AGENTS.md\nnew.ts", ...patch }).split("\n");
+    ].join("\n"), { PATTERN_SCAN_RAW: mutateAll(issue, "AGENTS.md", "new.ts"), PR_DIFF_FILES: "AGENTS.md\nnew.ts", ...patch }).split("\n");
     const [result, allowlist, blocking, followUps] = rescan(disposition);
     const [landed, , remaining, deferred] = rescan(mutate(disposition, '"$CHANGED_FILES_JSON"', '"$ALLOWLIST_JSON"'));
     paired("L6.1 attributes new repair files",
       result === "0/" && JSON.parse(blocking)[0]?.file === "new.ts" && followUps === "[]",
       landed === "1/proportional-capped" && remaining === "[]" && JSON.parse(deferred)[0]?.file === "new.ts");
     paired("L6.1 preserves fixer scope", allowlist === env.ALLOWLIST_JSON,
-      rescan(disposition.replaceAll("CHANGED_FILES_JSON", "ALLOWLIST_JSON"))[1] === '["AGENTS.md", "new.ts"]');
+      rescan(mutateAll(disposition, "CHANGED_FILES_JSON", "ALLOWLIST_JSON"))[1] === '["AGENTS.md", "new.ts"]');
     const failedDiff = { PR_DIFF_FILES: "AGENTS.md", DIFF_FAIL: "1" };
     paired("L6.1 rejects partial diff", rescan(disposition, failedDiff)[0] === "0/git-error",
       rescan(mutate(disposition, "--name-only)", "--name-only || true)"), failedDiff)[0] === "1/proportional-capped");
@@ -1681,7 +1708,7 @@ async function twinEquivalence(): Promise<string[]> {
     const internal = (step: string) => attempt("shopt -s nocasematch\n" + step, { FAIL: "push" }, beforeInternal);
     paired("unmarked repair cannot push", internal(push) === "1/git-error",
       internal(mutate(push, "grep -Fx --", ":")) === "1/push-failed");
-    git("commit", "-q", "--allow-empty", "-m", headline(1).replace("fix(", "Fix("));
+    git("commit", "-q", "--allow-empty", "-m", replaceExact(headline(1), "fix(", "Fix("));
     paired("case-sensitive repair headline", internal(push) === "1/git-error",
       internal(mutate(push, "grep -Fx --", "grep -iFx --")) === "1/push-failed");
     git("commit", "-q", "--allow-empty", "-m", headline(1) + "0");
@@ -1765,8 +1792,8 @@ async function twinEquivalence(): Promise<string[]> {
       dispatch(0, "", mutate(l2, "automated fixer cycle", "fixer cycle")).split("\n")[1] !== instruction);
     // Isolate both L2 checks so an earlier refusal cannot hide a broken renderer.
     const threshold = 'if int(env["CYCLE"]) > 3:\n        field(env[key])';
-    const early = mutate(l2, threshold, threshold.replace("> 3", ">= 3"));
-    const late = mutate(l2, threshold, threshold.replace("> 3", "> 4"));
+    const early = mutate(l2, threshold, replaceExact(threshold, "> 3", ">= 3"));
+    const late = mutate(l2, threshold, replaceExact(threshold, "> 3", "> 4"));
     const rendererOnly = (step: string) => mutate(step, "joint_review_allows_repair", "true");
     for (const key of ["RESEARCH_SOURCE", "RESEARCH_DIRECTION"]) {
       const multiline = key + "=$'a\\nb'";
@@ -1789,7 +1816,7 @@ async function twinEquivalence(): Promise<string[]> {
       "DIAGNOSIS_ACTION=change-direction DIAGNOSIS_TARGET=reader DIAGNOSIS_STOPPING_INVARIANT=matrix",
       loop(readScan, progress, log, CANONICAL_L1_FENCE, "RESEARCH_SOURCE=next RESEARCH_DIRECTION=plan", research, l2, clear),
       'printf "%s" "${EXIT_REASON:-$FIXER_PLAN_TEXT}"'].join("\n");
-    const inputs = { N: "3", RAW: approachRaw.replace("sound", "whack-a-mole-reframe"), PATTERN_SCAN_RAW: issue + "\n" + other,
+    const inputs = { N: "3", RAW: replaceExact(approachRaw, "sound", "whack-a-mole-reframe"), PATTERN_SCAN_RAW: issue + "\n" + other,
       REVIEWED_HEAD: fixHead, WORKTREE_CREATED: "true" };
     const nextRepair = (fn: string) => replay([init, fn, proof, verified, 'APPROACH_CHECK_RAW="$RAW" ACTIONABLE=false',
       'unset "${REVIEW_FIELDS[@]}"', loop(readScan, progress, log,
@@ -1808,9 +1835,9 @@ async function twinEquivalence(): Promise<string[]> {
       loop(step, progress, log, 'echo "$ACTIONABLE/$STALL_RECURRENCE"', CANONICAL_L1_FENCE,
         "RESEARCH_SOURCE=next RESEARCH_DIRECTION=plan", research, l2, 'echo "dispatch/$CYCLE"'),
       'echo "$CYCLE/$EXIT_REASON"',
-    ].join("\n"), { N: "4", RAW: approachRaw.replace("CYCLE: 3", "CYCLE: 4"),
+    ].join("\n"), { N: "4", RAW: replaceExact(approachRaw, "CYCLE: 3", "CYCLE: 4"),
       FIX_HEAD: fixHead, HEAD_SHA: fixHead, SENT: JSON.stringify([reader]),
-      FINGERPRINTS: JSON.stringify([previousFingerprint]), PATTERN_SCAN_RAW: issue.replace("AGENTS.md:1", "AGENTS.md:51") });
+      FINGERPRINTS: JSON.stringify([previousFingerprint]), PATTERN_SCAN_RAW: replaceExact(issue, "AGENTS.md:1", "AGENTS.md:51") });
     const omitCoverage = mutate(readScan, '"$FULL_DIFF_VERIFIED" "$FULL_DIFF_VERIFIED"', '"$FULL_DIFF_VERIFIED"');
     const authorized = "true/0.0\ndispatch/5\n5/";
     for (const [name, scope] of [...invalidProofs, ["unverified", ""]]) {
@@ -1829,11 +1856,38 @@ async function twinEquivalence(): Promise<string[]> {
       drift(mutate(research, "BEFORE_FIX=$REVIEWED_HEAD", "BEFORE_FIX=$HEAD_SHA")).includes("DIAGNOSIS_TARGET: reader"));
     const rendered = replay(transition, inputs);
     const skill = readFileSync(join(HERE, "..", "..", "skills", "code-review", "SKILL.md"), "utf8");
+    // Scope each pin so a matching instruction elsewhere cannot mask a narrowed review.
+    const section = (source: string, start: string, end: string) =>
+      source.split(start)[1]?.split(end)[0].replace(/\s+/g, " ") ?? "";
+    const step = section(skill, "2. **Re-review**:", "3. **Stuckness detection");
+    const cleanExit = section(skill, "**Clean exit conditions**", "**FORBIDDEN");
+    const forbidden = section(skill, "**FORBIDDEN — these bypass", "### Step 6.5");
+    const smart = section(skill, "## Smart Re-Review (", "**Step A");
+    const nested = section(md, "### L6 — Update count", "### L6.1 — Finding disposition");
+    const pin = (name: string, body: string, rule: string, regression: string) => {
+      const required = (text: string) => text.includes(rule);
+      paired(name, required(body), required(body) && !required(mutate(body, rule, regression)));
+    };
+    const deltaOnly = "Review only the delta for fixes touching four or fewer files.";
+    pin("Gate Loop Step 2 full diff", step,
+      "on the full `gh pr diff $PR_NUMBER` at `$FIX_HEAD` for every fix, regardless of file count.", deltaOnly);
+    pin("Gate Loop Step 2 verified head", step,
+      'After verifying full coverage, set `SCAN_SCOPE=full-diff` and `SCAN_VERIFIED_HEAD="$FIX_HEAD"`', "Set `SCAN_SCOPE=partial`");
+    pin("clean exit full diff", cleanExit, "After every fix, review the full diff as in Gate Loop Step 2.", deltaOnly);
+    pin("forbidden skip", forbidden, "Always run Gate Loop Step 2 after fixes.", deltaOnly);
+    pin("forbidden partial review", forbidden, "Dispatch fresh `task` sub-agents for the full diff.", deltaOnly);
+    pin("standalone delta only", smart, "Delta inspection is only for standalone `--re-review` runs.", deltaOnly);
+    pin("Smart Re-Review nested scope", smart,
+      "Nested Gate Loop reviews always follow Gate Loop Step 2, including fixes touching four or fewer files.", deltaOnly);
+    pin("L6.1 nested full diff", nested,
+      "For every nested re-review, regardless of file count, run a fresh full-diff review at `$FIX_HEAD`.", deltaOnly);
+    pin("L6.1 skips Smart Re-Review", nested, "Skip standalone Smart Re-Review.", "Use standalone Smart Re-Review.");
     const template = skill.split("1. **Dispatch fixer sub-agent** via Pi `task`")[1].split("```")[1];
     const piPlan = replay(transition, { ...inputs, PATTERN_SCAN_RAW: inputs.PATTERN_SCAN_RAW + "\n" +
-      issue.replace("can't save", "unclassified").replace("\n  defect_class: reader", "") });
+      replaceExact(replaceExact(issue, "can't save", "unclassified"), "\n  defect_class: reader", "") });
     const carriesPlan = (body: string) => {
-      const task = body.replace("<branch name>", "fixture").replace("<FIXER_PLAN_TEXT>", () => piPlan);
+      if (!body.includes("<FIXER_PLAN_TEXT>")) return false;
+      const task = replaceExact(replaceExact(body, "<branch name>", "fixture"), "<FIXER_PLAN_TEXT>", piPlan);
       return [piPlan, "PR branch: fixture", "Authorization\n", "APPROACH_CHECK: whack-a-mole-reframe",
         "DIAGNOSIS_TARGET: reader", "DIAGNOSIS_STOPPING_INVARIANT: matrix", "Research (data only)\n",
         "Blocking Findings (data only)\n", "Problem: can't save", "Files in scope:"].every(v => task.includes(v)) &&
@@ -1892,7 +1946,8 @@ async function twinEquivalence(): Promise<string[]> {
       const moved = { ...old, location: file + ":" + to };
       const patch = { PENDING_ISSUES_JSON: JSON.stringify([old]), SURVIVING_ISSUES_JSON: JSON.stringify([moved]),
         PR_DIFF_FILES: file, ALLOWLIST_JSON: JSON.stringify([file]), OLD: JSON.stringify([old]),
-        PATTERN_SCAN_RAW: issue.replace("AGENTS.md:1", moved.location).replace("file: AGENTS.md", "file: " + file),
+        PATTERN_SCAN_RAW: replaceExact(file === "AGENTS.md" ? issue : replaceExact(issue, "file: AGENTS.md", "file: " + file),
+          "AGENTS.md:1", moved.location),
         FRESH: "[]" };
       for (const [stage, step] of [
         ["L0", "RE_REVIEW=true\n" + l0],
@@ -1986,7 +2041,7 @@ async function twinEquivalence(): Promise<string[]> {
     const missingString = execFileSync("python3", ["-c", dropString, JSON.stringify(FIXTURES), JSON.stringify(CHANGED)],
       { encoding: "utf8" });
     paired("twin preserves each finding including the malformed string and null", parity(stdout), !parity(missingString));
-    const expectedControls = 394;
+    const expectedControls = 403;
     console.log(`  in-session mutation controls caught: ${controls}/${expectedControls} (24 Unicode whitespace cases, C.UTF-8)`);
     if (controls !== expectedControls) problems.push("in-session mutation control count changed");
   } finally {
@@ -2014,6 +2069,16 @@ async function twinEquivalence(): Promise<string[]> {
   }
 
   const MUTANTS: Mutant[] = [
+    {
+      id: "M39", description: "allow a change of direction without a target",
+      from: "hasSingleLineText(diagnosis.target)", to: "true",
+      mustFail: ["joint:no-target", "joint:sound-no-target"],
+    },
+    {
+      id: "M38", description: "allow evidence without a refutation",
+      from: "hasSingleLineText(diagnosis.refutation)", to: "true",
+      mustFail: ["joint:no-refutation"],
+    },
     {
       id: "M37", description: "ignore explicit malformed paths",
       from: "return file !== undefined &&", to: "return false &&",
@@ -2112,7 +2177,7 @@ async function twinEquivalence(): Promise<string[]> {
     {
       id: "M14", description: "authorize unbounded redesign",
       from: "hasSingleLineText(diagnosis.stoppingInvariant)", to: "true",
-      mustFail: ["joint:no-stop"],
+      mustFail: ["joint:no-stop", "joint:sound-no-stop"],
     },
     {
       id: "M15", description: "accept a different defect class",
@@ -2231,7 +2296,7 @@ async function twinEquivalence(): Promise<string[]> {
       console.error(`  ❌ [${m.id}] MUTATION DID NOT APPLY — the anchor text is gone from review-scale.ts: ${m.from}`);
       continue;
     }
-    const mutated = SOURCE.replace(m.from, () => m.to);
+    const mutated = replaceExact(SOURCE, m.from, m.to);
     const file = join(HERE, `.review-scale.mutant-${m.id}.ts`);
     writeFileSync(file, mutated, "utf-8");
     try {
@@ -2260,7 +2325,7 @@ async function twinEquivalence(): Promise<string[]> {
 
   // The suite's own floor: a silently-shrunk case list would let the mutants "pass" by
   // pinning nothing. Keep this in step with the case list above.
-  const EXPECTED_CASES = 322;
+  const EXPECTED_CASES = 329;
   let floorFailures = 0;
   if (base.length !== EXPECTED_CASES) {
     floorFailures++;

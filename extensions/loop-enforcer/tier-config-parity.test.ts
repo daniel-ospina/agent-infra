@@ -94,6 +94,24 @@ function section(name: string) {
   console.log(`\n${name}:`);
 }
 
+function replaceExact(source: string, from: string, to: string): string {
+  const index = source.indexOf(from);
+  ok(index !== -1, "missing mutation target: " + from);
+  const changed = source.replace(from, () => to);
+  ok(changed !== source, "no-op mutation: " + from);
+  equal(changed.length, source.length - from.length + to.length, "mutation length");
+  equal(changed.slice(0, index), source.slice(0, index), "mutation prefix");
+  equal(changed.slice(index, index + to.length), to, "literal replacement");
+  equal(changed.slice(index + to.length), source.slice(index + from.length), "mutation suffix");
+  return changed;
+}
+
+for (const token of ["$'", "$&", "$$"]) {
+  test("replaceExact preserves literal " + token, () => {
+    equal(replaceExact("left X right X", "X", token), "left " + token + " right X");
+  });
+}
+
 // ── Parser: canonical table → rows ──────────────────────────────────────────
 
 export interface RiskRow {
@@ -407,7 +425,9 @@ for (const name of skills) {
   test(name + " leaves explanatory prose editable", () => {
     // Even a shortened or removed introduction must never select a contract.
     const start = markdown.indexOf("<!-- contract:");
-    const intro = markdown.slice(0, start).replace(/^[A-Z].*$/m, "Brief introduction.");
+    const prefix = markdown.slice(0, start);
+    const line = prefix.match(/^[A-Z].*$/m)?.[0];
+    const intro = line ? replaceExact(prefix, line, "Brief introduction.") : prefix;
     const edited = intro + "\nAnother example.\n" + markdown.slice(start);
     checkContracts(name, edited);
     checkDirectives(edited);
@@ -496,7 +516,7 @@ function checkPlanLenses(markdown: string) {
 const planReview = skillText("plan-review");
 test("plan-review keeps the exact lenses for each risk tier", () => checkPlanLenses(planReview));
 test("R3: the lens parser itself rejects High without #4", () => {
-  const changed = planReview.replace(" + **#4 Failure Mode Auditor**", "");
+  const changed = replaceExact(planReview, " + **#4 Failure Mode Auditor**", "");
   throws(() => checkPlanLenses(changed), /required plan lenses/);
 });
 
@@ -507,9 +527,8 @@ function rejectChanges(name: GateSkill, id: string, mutations: [string, string][
   const body = readContracts(name, source).get(id)!;
   for (const [from, to] of mutations) {
     test(`rejects ${id} drift: ${from} → ${to}`, () => {
-      const changed = body.replace(from, () => to);
-      ok(changed !== body, "missing mutation target: " + from);
-      const mutated = source.replace(body, () => changed);
+      const changed = replaceExact(body, from, to);
+      const mutated = replaceExact(source, body, changed);
       throws(() => checkContracts(name, mutated), new RegExp("contract drift: " + id + " "));
     });
   }
@@ -988,7 +1007,7 @@ function panelScript(): string {
   const fences = [...codeReview.matchAll(/^\*\*Dispatch logic\*\*[^`]*^```bash\n(.*?)^```$/gms)];
   equal(fences.length, 1, "expected one Bash panel selection fence");
   const script = fences[0][1];
-  equal(countBareToken(codeReview.replace(script, ""), "PANEL_MAX="), 0);
+  equal(countBareToken(replaceExact(codeReview, script, ""), "PANEL_MAX="), 0);
   equal(createHash("sha256").update(script).digest("hex"),
     "ea2baba2ff44d06105b3dd04a42b134bde5d01d7bb0457a02d2b6a0a94f5b22f",
     "review the panel fence for side effects before updating its digest");
@@ -1043,8 +1062,7 @@ for (const [name, risks, from, to] of [
   for (const risk of risks) {
     test(`rejects reduced panel — ${name}, ${risk ?? "unset"}`, () => {
       const script = panelScript();
-      const changed = script.replace(from, () => to);
-      ok(changed !== script, `missing mutation target: ${from}`);
+      const changed = replaceExact(script, from, to);
       throws(() => checkPanel(changed, risk, 31), /panel mismatch/);
     });
   }
@@ -1156,7 +1174,7 @@ test("the code reviewer scopes the cycle-three exception to a structured approac
       text.includes("APPROACH_CHECK: sound") && text.includes("APPROACH_CHECK: whack-a-mole-reframe");
   };
   ok(scoped(discipline));
-  ok(!scoped(discipline.replace("At `cycle >= 3` with blockers", "")));
+  ok(!scoped(replaceExact(discipline, "At `cycle >= 3` with blockers", "")));
 });
 
 // Execute only the trusted L1 test constant. The independent byte pin above
@@ -1235,11 +1253,9 @@ for (const [name, original, replacement] of [
 ]) {
   test(`rejects checkpoint drift — ${name}`, () => {
     const target = CANONICAL_JOINT_VALIDATOR.includes(original) ? CANONICAL_JOINT_VALIDATOR : CANONICAL_L1_BLOCK;
-    ok(target.includes(original), `missing mutation target: ${original}`);
-    const mutatedTarget = target.replace(original, () => replacement);
-    ok(mutatedTarget !== target, `mutation did not change target: ${original}`);
-    const changed = FENCE_SRC.replace(target, () => mutatedTarget);
-    ok(changed !== FENCE_SRC && l1FenceViolations(changed).length > 0);
+    const mutatedTarget = replaceExact(target, original, replacement);
+    const changed = replaceExact(FENCE_SRC, target, mutatedTarget);
+    ok(l1FenceViolations(changed).length > 0);
   });
 }
 
@@ -1261,7 +1277,7 @@ test("the pre-loop setup defines ADVERSARIAL_BOUND exactly once, never reassigne
 
 test("rejects a divergent adversarial cap on one surface", () => {
   const path = "skills/plan-review/SKILL.md";
-  const mutated = { ...ADVERSARIAL_SOURCES, [path]: ADVERSARIAL_SOURCES[path].replace("cap=2", "cap=3") };
+  const mutated = { ...ADVERSARIAL_SOURCES, [path]: replaceExact(ADVERSARIAL_SOURCES[path], "cap=2", "cap=3") };
   ok(mutated[path] !== ADVERSARIAL_SOURCES[path], "control did not apply — the anchor text moved");
   const v = adversarialBoundViolations(mutated);
   ok(v.some((s) => s.includes(path)), `expected a ${path} violation, got: ${v.join(" | ")}`);
@@ -1270,7 +1286,7 @@ test("rejects a divergent adversarial cap on one surface", () => {
 
 test("rejects a MISSING anchor (the vacuity hole a naive grep reads as clean)", () => {
   const path = "AGENTS.md";
-  const stripped = ADVERSARIAL_SOURCES[path].replace(/ ?<!-- adversarial-bound: cap=2 -->/, "");
+  const stripped = replaceExact(ADVERSARIAL_SOURCES[path], "<!-- adversarial-bound: cap=2 -->", "");
   ok(stripped !== ADVERSARIAL_SOURCES[path], "control did not apply — the AGENTS.md anchor was not found");
   const v = adversarialBoundViolations({ ...ADVERSARIAL_SOURCES, [path]: stripped });
   ok(v.some((s) => s.includes(path) && s.includes("found 0")), `expected found-0, got: ${v.join(" | ")}`);
@@ -1310,16 +1326,16 @@ test("rejects an ADDED undeclared surface (subject set is capped, not just floor
 // forgery class is closed structurally rather than by a fourth hardening.
 
 test("rejects a COMMENTED-OUT adversarial branch (cycle-2 counterexample)", () => {
-  const commented = FENCE_SRC.replace(
-    ADVERSARIAL_BRANCH,
-    () => `# ${ADVERSARIAL_BRANCH}`,
+  const commented = replaceExact(
+    FENCE_SRC, ADVERSARIAL_BRANCH,
+    `# ${ADVERSARIAL_BRANCH}`,
   );
   ok(commented !== FENCE_SRC, "control did not apply — the adversarial branch was not found");
   ok(l1FenceViolations(commented).length > 0, "a commented-out branch must fail the exact-text pin");
 });
 
 test("rejects `CLASS_BOUND=10` → `CLASS_BOUND=100` (the old `includes('BOUND=10')` substring hole)", () => {
-  const bumped = FENCE_SRC.replace(HIGH_ROW, () => HIGH_ROW.replace("10", "100"));
+  const bumped = replaceExact(FENCE_SRC, HIGH_ROW, replaceExact(HIGH_ROW, "10", "100"));
   ok(bumped !== FENCE_SRC, "control did not apply — the High row's default was not found");
   ok(
     bumped.includes("CLASS_BOUND=10"),
@@ -1332,7 +1348,7 @@ test("rejects `CLASS_BOUND=10` → `CLASS_BOUND=100` (the old `includes('BOUND=1
 });
 
 test("rejects a re-tuned CLASS row (the proportional ceiling widened in the shell twin alone, #1537)", () => {
-  const widened = FENCE_SRC.replace("low-medium)  CLASS_BOUND=3 ;;", "low-medium)  CLASS_BOUND=4 ;;");
+  const widened = replaceExact(FENCE_SRC, "low-medium)  CLASS_BOUND=3 ;;", "low-medium)  CLASS_BOUND=4 ;;");
   ok(widened !== FENCE_SRC, "control did not apply — the low-medium row was not found");
   ok(
     classBoundViolations(CANONICAL_L1_FENCE, widened).length > 0,
@@ -1358,9 +1374,9 @@ test("rejects a DECOY block placed earlier (cycle-3 counterexample)", () => {
 });
 
 test("rejects a FORGED stdout marker inside the fence (cycle-2 counterexample)", () => {
-  const forged = FENCE_SRC.replace(
-    ADVERSARIAL_BRANCH,
-    () => ADVERSARIAL_BRANCH +
+  const forged = replaceExact(
+    FENCE_SRC, ADVERSARIAL_BRANCH,
+    ADVERSARIAL_BRANCH +
       '\n[ "${ADVERSARIAL_BOUND:-0}" = "1" ] && { (( BOUND = 10 )); printf "BOUND=%d\\n" 2; }',
   );
   ok(forged !== FENCE_SRC, "control did not apply — the adversarial branch was not found");
@@ -1368,7 +1384,7 @@ test("rejects a FORGED stdout marker inside the fence (cycle-2 counterexample)",
 });
 
 test("rejects a neutered guard variable (`ADVERSARIAL_BOUND=0` injected — cycle-3 counterexample)", () => {
-  const neutered = FENCE_SRC.replace(CASE_HEAD, () => `ADVERSARIAL_BOUND=0\n${CASE_HEAD}`);
+  const neutered = replaceExact(FENCE_SRC, CASE_HEAD, `ADVERSARIAL_BOUND=0\n${CASE_HEAD}`);
   ok(neutered !== FENCE_SRC, "control did not apply — the pre-loop case head was not found");
   // The class rows moved to the pre-loop block, so an injected guard reassignment there is
   // caught by the REACHABILITY arm (the one that polices every pre-loop ADVERSARIAL_BOUND
@@ -1383,9 +1399,9 @@ test("rejects a PRE-LOOP guard neutering that leaves the L1 block byte-identical
   // The deleted harness's `adversarialBoundAssignments()` caught this. It is
   // the regression this control pins: the canonical L1 block is untouched, so
   // only the reachability check can see it.
-  const neutered = FENCE_SRC.replace(
-    ADVERSARIAL_GUARD_SETUP,
-    () => `${ADVERSARIAL_GUARD_SETUP}\nADVERSARIAL_BOUND=0`,
+  const neutered = replaceExact(
+    FENCE_SRC, ADVERSARIAL_GUARD_SETUP,
+    `${ADVERSARIAL_GUARD_SETUP}\nADVERSARIAL_BOUND=0`,
   );
   ok(neutered !== FENCE_SRC, "control did not apply — the guard setup line was not found");
   deepEqual(
@@ -1407,7 +1423,7 @@ test("rejects other pre-loop guard neutering spellings (`export` / `unset` / `pr
     'printf -v ADVERSARIAL_BOUND "%d" 0',
   ];
   for (const line of spellings) {
-    const neutered = FENCE_SRC.replace(ADVERSARIAL_GUARD_SETUP, () => `${ADVERSARIAL_GUARD_SETUP}\n${line}`);
+    const neutered = replaceExact(FENCE_SRC, ADVERSARIAL_GUARD_SETUP, `${ADVERSARIAL_GUARD_SETUP}\n${line}`);
     ok(neutered !== FENCE_SRC, `control did not apply for: ${line}`);
     ok(
       adversarialReachabilityViolations(neutered).length > 0,
@@ -1430,8 +1446,8 @@ test("rejects a second L1-shaped section a fixer could copy (renamed-heading dec
 });
 
 test("rejects an unconditional adversarial branch (guard removed)", () => {
-  const unconditional = FENCE_SRC.replace(
-    ADVERSARIAL_BRANCH,
+  const unconditional = replaceExact(
+    FENCE_SRC, ADVERSARIAL_BRANCH,
     "if true; then BOUND=2; fi",
   );
   ok(unconditional !== FENCE_SRC, "control did not apply — the adversarial branch was not found");
@@ -1442,9 +1458,9 @@ test("rejects the approved fence moved out of the `### L1` section (heading anch
   // Anchor the mutation on the canonical block itself so the control cannot
   // rewrite some other occurrence (cycle-1 review: a decoy earlier in the doc
   // made the old `.replace` hit the wrong heading).
-  const moved = FENCE_SRC.replace(
-    CANONICAL_L1_BLOCK,
-    () => CANONICAL_L1_BLOCK.replace("### L1 — Exit conditions", "### L1b — relocated"),
+  const moved = replaceExact(
+    FENCE_SRC, CANONICAL_L1_BLOCK,
+    replaceExact(CANONICAL_L1_BLOCK, "### L1 — Exit conditions", "### L1b — relocated"),
   );
   ok(moved !== FENCE_SRC, "control did not apply — the canonical L1 block was not found");
   ok(l1FenceViolations(moved).length > 0, "a relocated fence must fail the exact-text pin");
@@ -1717,7 +1733,7 @@ test("tripwire control: re-added bound / tier / spread are caught", () => {
     ["spread", "evaluateTermination(...([cycleData, 20] as any))"],
   ];
   for (const [label, replacement] of variants) {
-    const mutated = INDEX_SRC.replace("evaluateTermination(cycleData)", () => replacement);
+    const mutated = replaceExact(INDEX_SRC, "evaluateTermination(cycleData)", replacement);
     // Anchor on the REAL call text: if index.ts's call moves, this control says
     // so instead of failing with a misleading "must be caught" (cycle-4).
     ok(mutated !== INDEX_SRC, `control "${label}" did not apply — index.ts's call text moved; update this control`);
@@ -1733,15 +1749,15 @@ test("tripwire control: legitimate refactors still pass", () => {
     ["chained map with a comma", "evaluateTermination(cycleData.map((c, i) => c))"],
   ];
   for (const [label, replacement] of legitimate) {
-    const mutated = INDEX_SRC.replace("evaluateTermination(cycleData)", () => replacement);
+    const mutated = replaceExact(INDEX_SRC, "evaluateTermination(cycleData)", replacement);
     ok(mutated !== INDEX_SRC, `control "${label}" did not apply — update this control`);
     deepEqual(liveCallShapeViolations(mutated), [], `"${label}" is a legitimate refactor`);
   }
 });
 
 test("rejects a non-numeric Reviewers cell (same strictness as Max Cycles)", () => {
-  const bogus = MARKDOWN.replace(
-    "| Low-Medium (small plan, existing patterns) | 2 reviewers | 3 |",
+  const bogus = replaceExact(
+    MARKDOWN, "| Low-Medium (small plan, existing patterns) | 2 reviewers | 3 |",
     "| Low-Medium (small plan, existing patterns) | many reviewers | 3 |",
   );
   ok(bogus !== MARKDOWN, "control did not apply — the Low-Medium row text moved; update this control");
@@ -1755,7 +1771,7 @@ test("rejects a non-numeric Reviewers cell (same strictness as Max Cycles)", () 
 });
 
 test("rejects a non-numeric, non-skip Max Cycles cell (no silent 0)", () => {
-  const bogus = MARKDOWN.replace("| Low | 1 reviewer | — |", "| Low | 1 reviewer | unlimited |");
+  const bogus = replaceExact(MARKDOWN, "| Low | 1 reviewer | — |", "| Low | 1 reviewer | unlimited |");
   ok(bogus !== MARKDOWN, "control did not apply — the Low row text moved; update this control");
   let threw = false;
   try {
