@@ -55,6 +55,7 @@ Automated review-fix cycle for implementation plans. Ensures plan quality before
 
 `plan-review <plan-doc-path> [--issue <number>] [--epic <path>] [--tier standard|complex]`
 
+<!-- contract:plan-dispatch:start -->
 ## Proportional Review Cycles
 
 Use `issue-scoping` §Tier Scaling for pre-code dispatch and `proportional-gates` §Review Cycles for the cycle budget. Tier crosswalk: `micro` → Low, `standard` → Low-Medium, `complex` → High.
@@ -66,11 +67,12 @@ Use `issue-scoping` §Tier Scaling for pre-code dispatch and `proportional-gates
 | **Medium-High** (large plan, some novelty) | #1–#2 + **#3 UX Coherence** |
 | **High** (novel architecture, first-of-kind) | #1–#3 + **#4 Failure Mode Auditor** |
 
-**Reviewer #5 (Duplication & Architecture, #688) is conditional and additive** — dispatched alongside the tier's set whenever the plan introduces a new component, a new write path, a new shared-state owner, or a new definition of an existing vocabulary, and again on the final cycle. It is orthogonal to the risk tiers, not a fifth one; see the Reviewer #5 section in Phase 1. **#5 is never a replacement for another reviewer.**
+**Reviewer #5 (Duplication & Architecture, #688)** is additive. Dispatch it when the plan introduces a new component, write path, shared-state owner or definition of an existing vocabulary, and always in Phase 5. It never replaces a required lens.
 
 **Proportional dispatch.** One fresh frontier verifier covers all required lenses by default. If splitting the work, name the reason and assign distinct lenses or distinct model families. Preserve every required question, including High-risk failure modes. Record and validate any increase in risk tier.
 
 **Adversarial domain — declared threat surface (plan review limit of 2 cycles).** When the change declares a threat surface — a `**Threat classes**` sub-block of a `### Review Scope Contract` (`task-workflow-standard`'s shape) or a scoping comment carrying a legacy `### Adversarial Threat Surface` declaration — for gate/enforcement code whose correctness is "an attacker cannot make it fail open" — the plan review is bounded by that surface, not by reviewer exhaustion: **cap 2 cycles**, acceptance = every declared threat class covered by a test + green CI, residuals **filed from cycle 1, not chased**. A fresh reviewer returning **`THREAT SURFACE COVERED`** (all declared classes covered, no in-scope bypass reproduced) is a **clean exit** for this domain — a literal `NO ISSUES FOUND` is not required, and when the merge rests on threat-list coverage the PR body must disclose it (`[ADVERSARIAL-BOUND] cycles=<N> threats=<K> covered=<K> residuals=<#N,…|none>`). Statement of record: `AGENTS.md` §Hard Cap. <!-- adversarial-bound: cap=2 -->
+<!-- contract:plan-dispatch:end -->
 
 ## Input Resolution
 
@@ -99,9 +101,10 @@ Phase 5: Final Verification (fresh context)
 ```
 
 
+<!-- contract:plan-repairs:start -->
 ## Self-Healing Protocol (NEW in v3.1.0)
 
-Apply the actions below only within the remaining cycle budget and before a stall. Escalate when no fresh verification fits.
+Apply these actions under Phase 4’s budget and stall rules. Escalate when no fresh verification fits.
 
 | Issue severity | Action |
 |---------------|--------|
@@ -111,14 +114,17 @@ Apply the actions below only within the remaining cycle budget and before a stal
 | **P0**, needs substantial work | Research, review carefully, run through issue-workflow, return to plan-review cycle. Do NOT pause unless the fix fails. |
 | **P0**, requires human input (data loss, security, ontology choice, significant architectural change, cost >$10/mo, legal/compliance) | Research, then pause with a structured question: present context, options, analysis, and a recommendation in plain language. |
 
-**Stall detection:** A fingerprint persisting across 2+ cycles is precisely what the `fingerprint-stall` detector measures — do not hand-diagnose it here. Follow the 3-layer stuckness algorithm in Phase 4: recurrence ≥ `stall_threshold` (default `0.8`) → escalate to a human. Filing a GitHub issue is a **remedy** for a stalled issue, never an alternative to the detector — filing it and continuing is how a stalled loop silently runs to its cycle cap.
+Follow Phase 4 for stall detection. Filing an issue does not authorize another round.
+<!-- contract:plan-repairs:end -->
 
 
+<!-- contract:plan-verdicts:start -->
 ### Phase 1 — Review
 
 Dispatch via Pi `task` per §Proportional Review Cycles. Provide the plan, issue, epic and available research with every assigned lens below. Require an explicit verdict from each verifier. A missing response blocks.
 
-Include `review-discipline` §Scoping and plan inventories in the prompt. Verify the invariant and discovery check. Keep covered illustrative omissions as separate `[P3]` notes outside `ISSUE:` blocks and the fix loop. Require `NO ISSUES FOUND` when only notes remain. Wrong executable instructions, public contracts and actual coverage gaps still block.
+Include `review-discipline` §Scoping and plan inventories in the prompt. Apply its discovery coverage rule. Keep covered illustrative omissions as separate `[P3]` notes outside `ISSUE:` blocks and the fix loop. Require `NO ISSUES FOUND` when only notes remain. Wrong executable instructions, public contracts and actual coverage gaps still block.
+<!-- contract:plan-verdicts:end -->
 
 Every reviewer reads whichever of `## Verified Research Context` and `## Prior State (Tortoise)` are present **before** judging — an absent section means none was available, not a finding. Treat them as strong but fallible: where a reviewer doubts a finding it verifies the claim itself rather than inheriting it.
 
@@ -327,7 +333,7 @@ If no gaps: NO ISSUES FOUND
 
 **Reviewer #5 — Duplication & Whole-Architecture (#688) — CONDITIONAL, not proportional:**
 
-Dispatched **in addition** to the proportional set above — when the plan introduces a new component, a new write path, a new shared-state owner, or a new definition of an existing vocabulary. Not triggered by plan length. Also dispatched on the FINAL cycle when the plan's data-model / interface / E2E steps introduced surfaces the earlier architecture review never saw.
+Use the dispatch conditions in §Proportional Review Cycles.
 
 Read `skills/reviewers/duplication-architecture/SKILL.md` in full and run checks **D1–D9** (duplication) and **A1–A6** (whole-architecture). Do not paraphrase those checks from memory — the skill is the specification. Condensed prompt:
 
@@ -396,17 +402,18 @@ If clean: NO ISSUES FOUND — CLEAN
 If a source was unavailable: NO ISSUES FOUND — DEGRADED (<source> unavailable)
 ```
 
-**Disposition — controller-level, and #5 is NOT part of the cycle loop.** Reviewer #5 is advisory; its findings must not be merged into Phase 2, must not affect convergence, and must not trigger a re-dispatch of any reviewer. (One format retry is allowed if its output is unparseable or missing verdicts — that is a retry for *malformed output*, not a re-review on its findings.) Phase 4 step 2's `Issues found → Phase 2-3` applies to the proportional reviewers only.
+<!-- contract:advisory-verdict:start -->
+**Reviewer #5 disposition.** Match the full token. Keep these findings out of Phase 2, the fixer and convergence accounting. They never trigger another review round. Only `NO ISSUES FOUND — CLEAN` permits a clean signature. Carry all other results to final verification and report any remaining caveats or issues as an escalation.
 
 | Result | Action |
 |---|---|
 | `NO ISSUES FOUND — CLEAN` | Record verdicts in the plan doc. |
 | `NO ISSUES FOUND — DEGRADED (<source>)` | Record + name the unavailable source. **Not clean, not blocking.** |
 | `ISSUES:` with a verdict | Record each verdict. `unify` → fold into the plan. `keep separate` / `unify-contract-keep-drivers` → record the **reason**. |
-| `ISSUES:` with **no** verdict | Invalid. Re-dispatch once; if it repeats, record `⚠️ unverdict findings` and proceed. |
+| Missing or malformed verdict | Retry the format once. If still invalid, record the missing verdict as a caveat and proceed to final verification or escalation. |
+<!-- contract:advisory-verdict:end -->
 
-⚠️ **Both tokens contain the substring `NO ISSUES FOUND`.** Never test #5's result with a substring match — `…— DEGRADED` is not a pass. Match the full token.
-
+<!-- contract:plan-confidence:start -->
 ### Phase 2 — Merge & Dedup
 
 1. Parse all `ISSUE:` blocks from reviewer outputs
@@ -416,7 +423,7 @@ If a source was unavailable: NO ISSUES FOUND — DEGRADED (<source> unavailable)
 
 ### Phase 2.5 — Confidence Scoring (NEW — CPI-7)
 
-After merge-dedup, before Phase 3 (Fix): dispatch isolated confidence scorer sub-agents via Pi `task` for each issue.
+After merge and deduplication, apply the Phase 7 confidence rule from `issue-scoping` before Phase 3.
 
 **Rubric (same as code-review Step 5):**
 ```
@@ -430,7 +437,8 @@ e. 100: Absolutely certain. Confirmed by evidence.
 Return ONLY the number.
 ```
 
-**Filter:** Issues scoring < 50 are tagged `[LOW-CONFIDENCE]` P2 — surfaced for human judgment, not sent to fixer. Issues scoring >= 50 proceed to Phase 3 (Fix). Low-confidence issues do NOT count as unresolved for convergence purposes.
+Dispatch an isolated confidence scorer for each finding. Flag scores below 50 as `[LOW-CONFIDENCE]`. Resolve disputed findings against source evidence. Keep every verified blocker in the fixer loop and convergence accounting regardless of confidence score, including missing families, unchecked behavior, incorrect executable instructions and wrong public contracts.
+<!-- contract:plan-confidence:end -->
 
 ### Phase 3 — Fix (1 Agent with Research)
 
@@ -463,30 +471,22 @@ SUMMARY:
 - New content introduced: yes/no
 ```
 
-Write the updated plan to disk. If the fixer introduced substantial new content (new tasks, architectural decisions) → next cycle needed.
+Write the updated plan to disk. Follow Phase 4 for rechecks.
 
+<!-- contract:plan-loop:start -->
 ### Phase 4 — Gate Loop — MANDATORY
 
 > **Not dispatched by `task-workflow-standard`** — its PLAN-VERIFY is the plan review and writes the marker (see §When to Use).
 
-Each review cycle dispatches FRESH `task` sub-agents. The reviewers have no memory
-of prior cycles, no investment in defending prior fixes. This prevents confirmation bias.
-
 For each cycle:
-1. Dispatch the Phase 1 verifier set in fresh sessions. Add Reviewer #5 when triggered and on the final round. Otherwise log `#5: not triggered`.
-2. Check all required verdicts against the exit conditions below. If clean, proceed to Phase 5. Parse #5 separately using its full token. Never send #5 findings or [P3] notes to the fixer.
+1. Dispatch the Phase 1 verifier set in fresh `task` sessions. Apply §Proportional Review Cycles for Reviewer #5 and log `#5: not triggered` when absent.
+2. Check all required verdicts against the exit conditions below. Apply the Phase 1 disposition table separately to #5. If only advisory findings remain or the round is clean, proceed to Phase 5. Missing required verdicts block advancement.
 3. For blocking findings, run Phases 2–3 only if another round remains. Reserve the last available round for Phase 5. If only that round remains after a fix, use Phase 5 as the full fresh recheck. Otherwise repeat Phase 1 until ready for final verification.
-
-**Why task sub-agents:** `pi -p` spawns a fresh session. The reviewer has no context
-of the original plan draft, no awareness of what was "just fixed." It evaluates the
-current plan text with fresh eyes — the closest available proxy for an independent reviewer.
 
 **Exit conditions — ALL must be true to certify the final plan.** Use these checks in Phase 4 and again in Phase 5.
 
 - [ ] All required reviewers for lenses #1–#4 in the last round returned "NO ISSUES FOUND" (verbatim, not paraphrased)
-- [ ] Reviewer #5 (if dispatched) was parsed against its **full** token and dispositioned per the table above — `NO ISSUES FOUND — CLEAN`, `— DEGRADED (<source>)` recorded as a caveat, or `ISSUES:` recorded with its verdicts. None of these blocks the cycle; all three satisfy this box. Substring-matching `NO ISSUES FOUND` and reading `— DEGRADED` as clean fails this box.
-
-  ⚠️ **This box gates *proceeding*, not *cleanliness* — the two are different predicates and this is the one place a reader mid-loop consults.** All three dispositions satisfy it, but only `NO ISSUES FOUND — CLEAN` yields a **clean** exit. `ISSUES:` (and a `— DEGRADED` recorded as a caveat) yields an **escalation** exit: proceed to Phase 5 with the surviving issues documented and carried into the escalation payload, and **never report it as clean or complete**. Per `AGENTS.md` §Hard Cap, an exit that leaves issues unresolved is an escalation exit, not a completion.
+- [ ] Reviewer #5 (if dispatched) was parsed and handled per the Phase 1 disposition table. Only its clean token permits a clean signature.
 - [ ] Every blocking fix has a fresh recheck
 - [ ] Cycle log posted: each cycle's issues and fixes documented
 - [ ] Adversarial domain only: a fresh reviewer returned `THREAT SURFACE COVERED` (every declared threat class test-covered, no in-scope bypass reproduced) — this substitutes for the first box
@@ -495,17 +495,15 @@ current plan text with fresh eyes — the closest available proxy for an indepen
 
 **Half-budget research rule.** Once half the **governing budget**, rounded up, is spent — the tier's **Max Cycles** (`proportional-gates` §Review Cycles), or the adversarial domain's **2** when that domain applies (above) — every surviving issue needs research backing before the next fix: the fixer cites the source, or records `internal-only, no external source` when Phase 3's skip condition applies (purely internal: typo, formatting, in-repo convention). An unresearched re-fix does not count as a fix.
 
-**Stuckness detection (3-layer algorithm)**:
+**Stuckness and convergence**
 
-a. **Fingerprint-stall**: Hash each surviving issue's **location + severity** (SHA256) — the defect's *stable identity*, **never** its `dimension`/`description`/`suggestion`. Wording is the part a fresh, memoryless reviewer varies; hashing it made an identical defect re-described in new words hash differently, so recurrence read ~0 on a cycle where nothing was fixed — the most common real stall, invisible to the primary detector. **Recurrence is `|current ∩ prev| / |prev|`** — "what fraction of *last cycle's* issues came back?". `|prev|` is the correct denominator and the *only* one: it is the stall signal, so a cycle that repeats all 10 prior issues must score 1.0. (A symmetric denominator — `max(|current|, |prev|)` — inverts this: repeating all 10 prior issues *plus* 5 new ones scores `10/15 = 0.67`, **below** threshold, so the loop reads as ordinary churn on a cycle where nothing was resolved. Do not use it.) **`stall_threshold` defaults to `0.8`** — the same value `code-review/references/fixer-loop.md` reads from `STALL_THRESHOLD`. If recurrence ≥ `stall_threshold` → escalate to human with stuck issues and attempted fixes. Do NOT auto-exit.
+While blockers remain, escalate on any of these signals. Report remaining issues and attempted fixes for human acknowledgment before proceeding.
 
-b. **Honest-stuck**: Track `issues_per_cycle`. **This is an INDEPENDENT signal, not a refinement of recurrence** — it fires when the count is **non-decreasing for 3 consecutive cycles**, *regardless of recurrence*. Gating it behind `recurrence ≥ stall_threshold` was itself a regression: a loop that churns one-for-one (every issue fixed, a new one appearing in its place) has **low** recurrence but is not converging, and the gate left it undiagnosed until the cycle cap. Exit reason = `honest-stuck`. Escalate to human. **Do NOT auto-exit — remaining issues must be acknowledged by a human before proceeding.**
-
-   ⚠️ **Fire if `recurrence ≥ stall_threshold` OR `issues_per_cycle` is non-decreasing for 3 consecutive cycles.** Either is sufficient on its own. The two tests exist because they catch different pathologies — recurrence catches *the same issues coming back*, the count test catches *the loop not shrinking, however caused*. Recurrence is used only to pick the label (`honest-stuck` when the count is not shrinking, else `fingerprint-stall`); it is never a precondition for the count signal.
-
-c. **Zero-progress**: Track whether the plan doc was modified each cycle. If the plan doc is unchanged for 2 consecutive cycles, the fixer is making zero progress. Exit reason = `zero-progress`. Escalate to human. **Do NOT auto-exit — remaining issues must be acknowledged by a human before proceeding.** (Previously mapped onto `fingerprint-stall`, which made three distinct conditions — identical issues recurring, new issues outpacing fixes, and the fixer writing nothing at all — indistinguishable in the persisted record.)
-
-**Convergence rule:** If cycle N issues are a strict subset of cycle N-1 issues (no new dimensions or locations, only previously-flagged items remain), the reviewer is in a refinement loop — fixes are shrinking the problem space but not eliminating it. Log convergence and escalate to human: present remaining issues with attempted fixes. Do NOT auto-exit — remaining issues must be acknowledged by a human before proceeding.
+- **Fingerprint-stall** — Hash each issue’s location and severity with SHA256. Escalate when recurrence `|current ∩ prev| / |prev|` is at least `stall_threshold` (default `0.8`).
+- **Honest-stuck** — Escalate when `issues_per_cycle` is non-decreasing for 3 consecutive cycles, regardless of recurrence. Use `honest-stuck` when both count and recurrence fire.
+- **Zero-progress** — Escalate when the plan is unchanged for 2 consecutive cycles.
+- **Convergence** — Escalate when remaining issues are a strict subset of the previous round’s issues with no new dimensions or locations.
+<!-- contract:plan-loop:end -->
 
 **Cycle-status YAML**: Write `operations/logs/cycle-status.yaml` on loop exit:
 
@@ -522,28 +520,21 @@ fingerprint_recurrence_last_cycle: <0.0-1.0|null>   # the predicate's actual inp
 
 **Progress report:** Log the cycle number, actual reviewer count, findings, fixes and remaining blockers separately.
 
-**FORBIDDEN — these bypass the quality gate entirely:**
-
-- ❌ Run review → get issues → fix → declare done without re-dispatching reviewers
-  This IS skipping the review. Fixing without re-reviewing = no review.
-
-- ❌ Self-declare "I addressed the feedback" as completion
-  Only "NO ISSUES FOUND" from all fresh reviewers is a valid exit signal — except in the adversarial domain, where a fresh reviewer's `THREAT SURFACE COVERED` substitutes (see "Adversarial domain" above).
-
-- ❌ Re-review in the same conversation context
-  Confirmation bias makes same-context re-review unreliable.
-  Always use `task` for fresh sessions.
-
+<!-- contract:final-verification:start -->
 ### Phase 5 — Final Verification
 
-Final verification counts against the same budget as Phase 4. Dispatch the full Phase 1 review in fresh context with #5. Check the Phase 4 exit conditions first. A fully verified clean result wins even on the last round. Apply stall and convergence checks only while blockers remain. Missing verdicts never count as clean. A final round may also verify the last fix. For example, with a two-cycle limit, round 2 checks the final plan including any fixes from round 1.
+Final verification counts against the same budget as Phase 4. Dispatch the full Phase 1 review in fresh context with #5. Check the Phase 4 exit conditions first. A fully verified clean result wins even on the last round. Apply stall and convergence checks only while blockers remain. Missing verdicts never count as clean. A final round may also verify the last fix.
 
 If blockers remain, repair and repeat final verification only within the remaining budget. Escalate at the limit or on a stall. No additional recovery rounds.
+<!-- contract:final-verification:end -->
+
+For example, with a two-cycle limit, round 2 checks the final plan including any fixes from round 1.
 
 Append a summary line to the plan comment when double-gate runs:
 - `🔍 Final verification: found N residuals — resolved in M fix cycles`
 - Or: `🔍 Final verification: clean`
 
+<!-- contract:plan-exit:start -->
 ## Exit & Signature
 
 On exit, append to the bottom of the plan doc:
@@ -555,6 +546,7 @@ On exit, append to the bottom of the plan doc:
 **Clean exit:** Return control to writing-plans for Execution Handoff. **Do NOT pause or ask the user for confirmation.** The review cycle IS the quality gate — if it passed, proceed immediately.
 
 **Capped/Stalled exit:** Report unresolved items and attempted fixes. Do not start a new review budget or sign the plan clean.
+<!-- contract:plan-exit:end -->
 
 ```
 ## Plan Review — Requires Human Input
@@ -570,6 +562,6 @@ On exit, append to the bottom of the plan doc:
 
 ## Announce
 
-At invocation, name the plan, required lenses, verifier assignments and applicable cycle budget. Escalate unresolved findings at the cap.
+At invocation, name the plan, required lenses, verifier assignments and applicable cycle budget.
 ---
 > Continue following the workflow as mandated by this skill. Do not skip steps.

@@ -105,25 +105,27 @@ Escalate to `project-workflow` instead if this needs MECE decomposition into chi
 
 **Supersession, stated once:** for this pipeline, `issue-scoping`'s `Phase 2.5 problem-verify`, `Phase 5.5 solution-verify`, and its `Phase 8` plan-comment shape (including its standalone `### Adversarial Threat Surface`) are **not** dispatched or emitted — PLAN-VERIFY below is the one round that covers both diamonds' questions, and §2b above is the artifact CI check (b) reads. Those phases remain live for `epic-workflow` / `project-workflow`, which consume `issue-scoping` directly.
 
+<!-- contract:plan-verify:start -->
 ### 3. PLAN-VERIFY — one verifier round
 
 Follow `issue-scoping` §Tier Scaling. Default to one fresh frontier verifier for both Standard and Complex tasks. Require distinct lenses or distinct model families for any additional dispatch in the round. Include every contract block’s questions and must-NOT-ask list from `review-discipline`. Require all assigned verdicts, with full coverage of Q1–Q3 across the round.
 
-**Discovery coverage** (#5100). Verify the invariant, bucket rules and programmatic discovery check. Missing families, unchecked behavior, incorrect executable instructions and wrong public contracts block. Use [P3] only for an illustrative omission when the check covers that member and its required behavior.
-
-For large catalogs, apply this rule to Q2 and Q3. Include `review-discipline` §Scoping and plan inventories in the brief and run the check with a negative control in PROVE.
+For Q2 and Q3, include `review-discipline` §Scoping and plan inventories in the brief. Apply its discovery coverage rule and run the check with a negative control in PROVE.
 
 - **Q1 — problem before solution:** is the confirmed problem pinned by evidence, and does the plan follow from it rather than from the issue's proposed fix?
-- **Q2 — research-to-validate:** extract the plan's **load-bearing factual claims** (a claim whose falsity changes the design). For each, open the cited locator **and quote the line**; report every uncited claim, every locator that does not resolve, and every citation that does not bear on the claim it is attached to. *This question exists because planning changes which research was needed* — the research was written before the plan named its claims.
+- **Q2 — research-to-validate:** extract the plan's **load-bearing factual claims** (a claim whose falsity changes the design). For each, open the cited locator **and quote the line**; report every uncited claim, every locator that does not resolve, and every citation that does not bear on the claim it is attached to.
 - **Q3 — contract coverage (plan-side half):** does each `R<n>` name a check that **could exist and be falsified** — specifically, would deleting the branch the check guards make it red? Is anything in the diff's blast radius missing from the surface? (Running it and pasting the red is PROVE's half; Q3 does not run it.)
 
-On close, write **one number, twice**: `<!-- plan-review: cycles=<n>, status=<clean|threat-surface-covered>, version=2.3.0 -->` into the plan doc — the **record**, in its owner's key (`skills/plan-review` defines the marker; `cycles=`, not a second vocabulary) — and `**Rounds:** <rounds> (verifiers: <count per round>, class: <class>)` into the plan comment as its **mirror**, because the comment is the artifact §13 of agent-infra#2861 greps. **`<n>` = verifier rounds spent at this gate, the initial round included**; a fix plus its fresh re-check is `2`. The field is a measurement, not a claim of virtue: write what was spent, and if the two disagree the doc's `cycles=` is right. `writing-plans/05` requires the signature before Execution Handoff.
+On clean close, write `<!-- plan-review: cycles=<n>, status=<clean|threat-surface-covered>, version=2.3.0 -->` in the plan doc before Execution Handoff. Mirror the same count as `**Rounds:** <rounds> (verifiers: <count per round>, class: <class>)` in the plan comment. The plan doc’s `cycles=` is authoritative.
 
-Verdict is `NO ISSUES FOUND`, or issues tagged with the `R<n>` they violate. Log [P3] notes separately. They never trigger a fix or recheck. **Residual rules:** an issue on the declared surface blocks and is fixed; anything outside it is `OUT-OF-SCOPE:` — recorded, filed, **not looped on** — **unless it is (a) caused by the change, (b) newly reachable or value-bearing because of it, or (c) purpose-defeating: those block whatever the declared surface says** (`review-discipline`). That exception is the one that matters: both P0s found in this design's own review were caused by its diff and outside its declared surface. After a fix, dispatch a fresh verifier against the full declared surface. Increment `<n>` for each PLAN-VERIFY re-check. A fresh verifier never resets the pre-code budget. Apply `issue-scoping` §Pre-code limits to this single merged gate, including the first round. Escalate unresolved plan blockers at the bound or on a stall.
+Verdict is `NO ISSUES FOUND`, or issues tagged with the `R<n>` they violate. Log [P3] notes separately. They never trigger a fix or recheck. Apply `review-discipline` to residuals. Fix findings on the declared surface, purpose-defeating gaps and any issue the change causes, makes reachable or gives new value. File other `OUT-OF-SCOPE:` findings outside the loop.
+
+Apply `issue-scoping` §Pre-code limits to this single merged gate, including the first round. After a fix, dispatch a fresh verifier against the full declared surface within the remaining budget. Increment `<n>` for each PLAN-VERIFY re-check. A fresh verifier never resets the pre-code budget. Escalate unresolved plan blockers or missing verdicts at the bound or on a stall.
 
 **Adversarial domain — declared threat surface (pre-code limit of 2 cycles).** When the plan declares in-scope threats in its `Threat classes` sub-block (excluding `(not adversarial)`), that domain is bounded by the surface rather than by reviewer exhaustion: acceptance = every declared class covered by a test + green CI, residuals **filed from cycle 1, not chased**, and a fresh verifier returning **`THREAT SURFACE COVERED`** (no in-scope bypass reproduced) is this domain's clean exit, substituting for `NO ISSUES FOUND`. When the merge rests on threat-list coverage rather than a literal `NO ISSUES FOUND`, disclose it in the PR body (`[ADVERSARIAL-BOUND] cycles=<N> threats=<K> covered=<K> residuals=<#N,…|none>`). Statement of record: `AGENTS.md` §Hard Cap. <!-- adversarial-bound: cap=2 -->
 
-> **Pre-code only.** Target one blocking round and allow up to two for a declared threat surface. During subsequent code review, the same declaration triggers a progress checkpoint by the second completed fix. See `code-review` for the continuation requirements.
+> **Pre-code only.** See `code-review` for the subsequent progress checkpoints.
+<!-- contract:plan-verify:end -->
 
 ### 4. BUILD
 

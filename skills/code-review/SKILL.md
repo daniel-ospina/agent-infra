@@ -684,6 +684,7 @@ evidence. Log one line per cycle with the source, decision and observed result. 
 research for that cycle’s fix and fresh scan. Shorten or remove repetitive internal commentary
 once. Never start a cycle solely to polish it. Keep wrong executable instructions in scope.
 
+<!-- contract:panel-dispatch:start -->
 **The risk class caps the count of the A/B/C/D panel. The file surface selects *which*
 reviewers fill it — it never decides how many run.** Read the count and the first checkpoint from
 `proportional-gates` §Review Cycles (the single owner of reviewer counts and first checkpoints — do
@@ -707,6 +708,7 @@ in Step 3.6).
   largest dispatched set is therefore the class's panel **plus** E. Surface flags never add E.
 - The **ratings** scale **depth inside** each merged reviewer. The class does not — it selects
   the panel and its size.
+<!-- contract:panel-dispatch:end -->
 
 Five merged reviewers, each covering the lenses that were previously separate agents
 (11 → 5; for a normal, non-infrastructure PR only the primary set fires):

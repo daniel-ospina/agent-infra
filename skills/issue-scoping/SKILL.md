@@ -134,6 +134,7 @@ Phase 7: Review Gates (lenses #1–#4 + bounded fix loop)
 Phase 8: Finalize + post plan
 ```
 
+<!-- contract:tier-scaling:start -->
 ### Tier Scaling
 
 | Phase | Micro | Standard | Complex |
@@ -152,31 +153,33 @@ Phase 8: Finalize + post plan
 
 **Dispatch.** Default to one fresh frontier verifier per active pre-code gate, including merged PLAN-VERIFY. Give it every applicable question. If extra scrutiny is justified, record the reason and assign distinct lenses or distinct model families before dispatch. Check the combined coverage and require every assigned verdict. Fresh sessions alone do not distinguish parallel copies.
 
-**Discovery coverage** (#5100). Verify the invariant, bucket rules and programmatic discovery check. Missing families, unchecked behavior, incorrect executable instructions and wrong public contracts block. Use [P3] only for an illustrative omission when the check covers that member and its required behavior.
+Include `review-discipline` §Scoping and plan inventories in every verifier brief. Apply its discovery coverage rule to the invariant, bucket rules and programmatic check. Grade structural and contract gaps P0/P1 in the diamond gates.
 
-Include this rule and `review-discipline` §Scoping and plan inventories in every verifier brief. Grade structural and contract gaps P0/P1 in the diamond gates.
-
-> **Micro tier:** Runs all 4 diamond phases (1 sub-agent each) + a single full-diamond-verify gate at the end. Prevents solving the wrong problem the wrong way, even for small changes.
+> **Micro tier:** Run all four diamond phases with one sub-agent each before the single full-diamond check.
 
 > **Skill-domain + shared-code override:** Micro-tier issues touching `skills/`, `extensions/` (agent-infra) / `operations/pi-config/` (consumer repos), `src/lib/`, `src/hooks/`, `src/services/`, `supabase/migrations/`, or `src/types/` (excluding `_deprecated/`) are upgraded to Standard.
+<!-- contract:tier-scaling:end -->
 
 ---
 
+<!-- contract:pre-code-limits:start -->
 ### Pre-code limits
 
 Before Phase 2.5, record the Phase 2 classification with the confirmed problem. For gate or enforcement work whose correctness depends on preventing a fail-open result, declare `### Adversarial Threat Surface` with in-scope classes, inputs, required behavior and exclusions. Otherwise record `(not adversarial)`. A missing classification blocks dispatch. Carry it through solution and plan review. If new evidence reveals a threat, tighten the bound immediately and count rounds already spent.
 
 **Per gate:** Micro 1 pass, Standard 3 cycles, Complex 10 cycles, declared threats 2 cycles (the tighter limit wins). Follow `proportional-gates` §Review Cycles. Count the initial round as cycle 1 and every fresh recheck once, regardless of panel size, changed framing or replacement reviewers. Apply this to problem-verify, solution-verify, full-diamond-verify and Phase 7. At a stall or the limit, escalate any unresolved blocker or missing clean verdict with the cycle log. Never pass on exhaustion or start a new budget for the same gate.
+<!-- contract:pre-code-limits:end -->
 
 ## Phase 2.5 — problem-verify: Verify Problem Diamond (Standard + Complex)
 
 **Purpose:** Before a single line of solution code is considered, verify that the problem diamond was done properly. A shallow problem-diverge or evidence-free converge will produce a plan that solves the wrong thing.
 
+<!-- contract:problem-dispatch:start -->
 ### Gate Mechanics
 
 1. Dispatch via `task` under §Tier Scaling and §Pre-code limits. Supply the classification and discovery rule with the prompt.
-2. The controller adjudicates findings against evidence. A missing verdict never passes.
-3. Recheck fixes in fresh context within the remaining budget. Exit only with all required verdicts and no unresolved P0/P1. Log advisory notes without a new round.
+2. Follow the controller logic below for evidence, rechecks and exit.
+<!-- contract:problem-dispatch:end -->
 
 ### Verifier Prompt
 
@@ -244,6 +247,7 @@ P4 = suggestion (nice to have)
 If no issues: NO ISSUES FOUND
 ```
 
+<!-- contract:diamond-exit:start -->
 ### Controller Logic
 
 After every verifier returns:
@@ -255,19 +259,16 @@ VERIFIER <n>: [P0: ..., P1: ..., P2: ...]   # one block per verifier dispatched 
 **Step 1 — Identify all P0 and P1 issues** across all verifiers.
 
 **Step 2 — For each P0/P1, controller decides:**
-Evaluate the rationale; if in doubt, research, and then decide between:
-- **Fix:** The issue is real → apply the fix to the problem definition/converge output surgically (avoid changing that which doesn't need changing)
-- **Ignore:** The issue is a false positive → note rationale in cycle log. Example: "Verifier 2 flagged 'no adversarial queries' but the diverge report explicitly ran 4 disconfirmation queries"
+Resolve disputes against source evidence. Fix verified gaps in the problem definition or convergence output. Record the evidence for dismissed findings in the cycle log.
 
-**Step 3 — Recheck within §Pre-code limits.** Research disputed findings and log evidence for false positives. After a blocking fix, dispatch fresh verifiers over the full required surface if budget remains. An unverified fix or unresolved dispute blocks advancement.
+**Step 3 — Recheck within §Pre-code limits.** After a blocking fix, dispatch fresh verifiers over the full required surface if budget remains. An unverified fix or unresolved dispute blocks advancement.
 
 **Half-budget research rule.** Once half the applicable limit (rounded up) is spent, research each surviving blocker before the next fix. Use external sources for non-local questions and record sources in the cycle log.
 
 **Step 4 — Handle P2/P3/P4:**
 - Record advisory notes separately. They require no new round.
-- A gate with only P2/P3/P4 remaining may pass once all required verdicts arrive. A change to a blocking requirement still needs a fresh check.
-
-**Stuckness escalation:** Escalate repeated unresolved P0/P1 findings on a stall or at the cap, whichever comes first. Include evidence, options and the decision needed.
+- Exit only with all required verdicts, no unresolved P0/P1 and every blocking fix verified. A missing verdict never passes. Include evidence, options and the decision needed in any escalation under §Pre-code limits.
+<!-- contract:diamond-exit:end -->
 
 **Cycle log entry:**
 ```
@@ -283,9 +284,11 @@ Evaluate the rationale; if in doubt, research, and then decide between:
 
 **Purpose:** Before the plan goes to wiring check and review, verify that the solution diamond produced genuinely distinct approaches and converged on the best outcome — not the easiest.
 
+<!-- contract:solution-dispatch:start -->
 ### Gate Mechanics
 
-Same as problem-verify, at the tier's verifier count.
+Follow problem-verify §Gate Mechanics for the solution diamond.
+<!-- contract:solution-dispatch:end -->
 
 ### Verifier Prompt
 
@@ -344,9 +347,11 @@ P4 = suggestion (nice to have)
 If no issues: NO ISSUES FOUND
 ```
 
+<!-- contract:solution-exit:start -->
 ### Controller Logic
 
 Apply the problem-verify controller logic, including §Pre-code limits and half-budget research.
+<!-- contract:solution-exit:end -->
 
 ### Duplication & Architecture Reviewer (#688) — controller dispatch
 
@@ -406,10 +411,11 @@ Return:
 
 **Purpose:** Micro tier runs all 4 diamond phases with 1 sub-agent each. A single verifier checks all phases at the end — catching the same failure modes as the Standard/Complex gates but with proportional cost.
 
+<!-- contract:micro-gate:start -->
 ### Gate Mechanics
 
-1. **Dispatch 1 verifier sub-agent** via `task`
-2. Apply §Pre-code limits. Micro gets one pass with no retry loop. Escalate blockers or a missing verdict.
+Dispatch via `task` under §Tier Scaling and §Pre-code limits. Micro gets one pass with no retry loop. Record the single verdict and advisory notes. Escalate blockers or a missing verdict.
+<!-- contract:micro-gate:end -->
 
 ### Verifier Prompt
 
@@ -439,10 +445,6 @@ CHECK ACROSS ALL PHASES:
 Severity: P0=structural, P1=important gap, P2=improvement, P3=nitpick, P4=suggestion.
 If no issues: NO ISSUES FOUND
 ```
-
-### Controller Logic
-
-Record the single verdict and any advisory notes. Never certify a blocking fix without fresh review.
 
 ---
 
@@ -846,7 +848,9 @@ Stress-test the alternatives against failure modes and recovery, then independen
 
 After plan draft (Phase 5) and solution-verify (Phase 5.5): verify ALL connections needed to deliver value are covered.
 
-For large sets, a wiring row may cover a whole bucket. Link its discovery predicate, responsible check and expected behavior. Missing coverage still blocks.
+<!-- contract:wiring:start -->
+For large sets, a wiring row may cover a bucket. Link its discovery predicate, responsible check and expected behavior per `review-discipline` §Scoping and plan inventories.
+<!-- contract:wiring:end -->
 
 ### List Touch Points
 
@@ -875,6 +879,7 @@ gh issue list --search "<touch point keywords>" --state open --limit 10 --json n
 
 ---
 
+<!-- contract:phase-seven:start -->
 ## Phase 7 — Review Gates
 
 Skip for Micro. Apply §Tier Scaling to the following lenses. Include the discovery rule in the brief.
@@ -894,7 +899,7 @@ After all required verdicts arrive, record [P3] notes separately. Group blocking
 
 #### Confidence Scoring
 
-Dispatch an isolated confidence scorer for each finding. Flag scores below 50 as `[LOW-CONFIDENCE]`. Resolve disputed findings against source evidence. Keep every verified blocker in the fixer loop regardless of confidence score, including missing families, unchecked behavior, incorrect executable instructions and wrong public contracts.
+Dispatch an isolated confidence scorer for each finding. Flag scores below 50 as `[LOW-CONFIDENCE]`. Resolve disputed findings against source evidence. Keep every verified blocker in the fixer loop and convergence accounting regardless of confidence score, including missing families, unchecked behavior, incorrect executable instructions and wrong public contracts.
 
 Each review cycle dispatches FRESH `task` sub-agents.
 
@@ -904,13 +909,14 @@ Each review cycle dispatches FRESH `task` sub-agents.
 - [ ] Cycle log posted
 - [ ] Adversarial domain only: a fresh reviewer returned `THREAT SURFACE COVERED` (every declared threat class test-covered, no in-scope bypass reproduced) — this substitutes for the first box
 
-**Stuckness detection:**
+**Stuckness detection while blockers remain:**
 - Fingerprint-stall: recurrence `|current ∩ prev| / |prev|` ≥ `stall_threshold` (default `0.8`) → escalate
 - Honest-stuck: issue count non-decreasing for 3 cycles → escalate. **Independent signal — fires regardless of recurrence** (a one-for-one churn has low recurrence but is not converging)
 - Zero-progress: plan unchanged for 2 cycles → escalate
 - Convergence: strict subset of prior cycle → escalate with remaining issues
 
 **Plan review safety cap.** Apply §Pre-code limits. Require tests for every declared threat class, green CI and a fresh `THREAT SURFACE COVERED` verdict for threat-based acceptance. File out-of-scope residuals from cycle 1 and disclose coverage-based exits (`[ADVERSARIAL-BOUND] cycles=<N> threats=<K> covered=<K> residuals=<#N,…|none>`). <!-- adversarial-bound: cap=2 -->
+<!-- contract:phase-seven:end -->
 
 ---
 
@@ -979,7 +985,7 @@ Pause for human approval if: confidence < 50, P0 issues remain after review, wir
 
 - **Double diamond is non-negotiable.** Micro tier runs all 4 phases (1 sub-agent each). No issue gets scoped without exploring alternative problems AND solutions.
 - **Verification gates after each diamond.** Follow §Tier Scaling and §Pre-code limits, including the single Micro pass.
-- **Controller is the tiebreaker, not a script.** When verifiers disagree, the main agent decides. Verifiers flag issues; controller fixes or ignores with rationale.
+- **Controller adjudication.** Follow the problem-verify controller logic for disputed diamond findings.
 - **Problem phases use research skill.** Discover and Define invoke `research` for adversarial queries — not just web_search.
 - **Quality over convenience in solution selection.** The converge step picks the better outcome, not the easier implementation.
 - **Fix root causes, not symptoms.** When problem-diverge discovers a deeper cause, target that — not the symptom the issue described.
