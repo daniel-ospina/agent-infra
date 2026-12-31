@@ -344,7 +344,7 @@ const gateContracts = {
     "dispatch-owners": "e03774146d30d7c3eda2781cf333ffe17944ac57fc744375374d472fe45eb978",
   },
   "code-review": {
-    "panel-dispatch": "955c242e8ae0a5e15287906e18fe079fb0561aff3d41869b27adcaf2b361eae5",
+    "panel-dispatch": "f8da0b1244e41a4d32a991e163d4b390d4659a726662e119671609d567813d99",
   },
 } as const;
 type GateSkill = keyof typeof gateContracts;
@@ -377,6 +377,8 @@ function checkContracts(name: GateSkill, markdown: string) {
 const contradictions = [
   /not sent to (?:the )?fixer|do not count as unresolved/i,
   /any one (?:assigned |required )?(?:reviewer|verifier|verdict)/i,
+  /a single reviewer (?:may|can) approve the plan/i,
+  /reviewer A\b[^.]{0,50}\balways(?:-on| runs| fires)\b/i,
   /(?<!do not )start a new review budget/i,
   /do not require distinct lenses/i,
   /max \d+ additional cycles|no cycle cap of their own/i,
@@ -411,6 +413,7 @@ for (const name of [...skills, "proportional-gates"]) {
       "Start a new review budget", "Do not require distinct lenses", "Max 2 additional cycles",
       "no cycle cap of their own", "Complex 2",
       "Rechecks do not consume the pre-code budget.", "Re-checks are exempt from the limit.",
+      "A single reviewer may approve the plan.", "Reviewer A always runs above Low.",
     ]) {
       throws(() => checkDirectives(markdown + "\n" + directive), /conflicting directive/);
     }
@@ -619,7 +622,11 @@ rejectChanges("review-discipline", "reviewer-output", [
   ["are NOT annotations", "are annotations"],
 ]);
 rejectChanges("review-discipline", "dispatch-owners", [["Require distinct lenses", "Do not require distinct lenses"]]);
-rejectChanges("code-review", "panel-dispatch", [["Require distinct lenses", "Do not require distinct lenses"]]);
+rejectChanges("code-review", "panel-dispatch", [
+  ["Require distinct lenses", "Do not require distinct lenses"],
+  ["**A — Guidance & History**", "**A — Guidance & History** (always above Low)"],
+  ["**E — Infrastructure**", "**E — Infrastructure** (skip at Low)"],
+]);
 
 // ── Adversarial-domain bound (#838) ─────────────────────────────────────────
 
