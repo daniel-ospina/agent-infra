@@ -17,10 +17,16 @@ import {
   rmSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { ok, equal, deepEqual } from "node:assert/strict";
 
 import { resolveMcpJsonPath, resolveMcpConfigPaths, mergeMcpLayers, expandEnvVars, buildMcpServerEnv, McpServerManager, classifyServers } from "./index.js";
+import {
+  AGENT_INFRA_GRAPH,
+  resolveTortoiseRoute,
+  scopeToolArguments,
+  prepareTortoiseConnectConfig,
+} from "../shared/tortoise-route.mjs";
 
 let passed = 0;
 let failed = 0;
@@ -83,6 +89,18 @@ function gitInit(dir: string) {
 }
 function writeJson(dir: string, file: string, data: unknown) {
   writeFileSync(join(dir, file), JSON.stringify(data, null, 2));
+}
+function agentInfraRepo(route: unknown = { write_graph: AGENT_INFRA_GRAPH, read_graphs: [AGENT_INFRA_GRAPH] }, name = "agent-infra") {
+  const repo = tempDir("mcp-tortoise-route-");
+  gitInit(repo);
+  writeJson(repo, "package.json", { name });
+  if (route !== null) {
+    if (typeof route === "string") writeFileSync(join(repo, ".tortoise.json"), route);
+    else writeJson(repo, ".tortoise.json", route);
+  }
+  const nested = join(repo, "a", "b");
+  mkdirSync(nested, { recursive: true });
+  return { repo, nested };
 }
 
 // ── Tests ────────────────────────────────────────────────────────────────
@@ -221,13 +239,30 @@ await test("parses as valid config with the expected server set", () => {
   );
   const repoTortoise = repoConfig.mcpServers?.tortoise;
   ok(repoTortoise !== undefined, "the repo-root .mcp.json declares tortoise (the copy a lane resolves first)");
-  for (const key of ["type", "url", "headers", "lazy", "timeoutMs"] as const) {
+  for (const key of ["type", "url", "lazy", "timeoutMs"] as const) {
     equal(
       JSON.stringify(repoTortoise?.[key]),
       JSON.stringify(tortoise[key]),
       `the repo-root .mcp.json's tortoise.${key} matches the template (a revert here is invisible to --verify)`,
     );
   }
+  // #5127: the repo copy carries the SAME env-indirect auth as the template plus
+  // the Agent Infra narrowing headers for config readers; the template itself
+  // must stay unpinned for every other consumer repo.
+  equal(
+    JSON.stringify(repoTortoise?.headers?.Authorization),
+    JSON.stringify(tortoise.headers?.Authorization),
+    "the repo-root .mcp.json's tortoise Authorization matches the template (env-indirect, no literal key)",
+  );
+  equal(repoTortoise?.headers?.["X-Tortoise-Write-Graph"], AGENT_INFRA_GRAPH, "repo tortoise entry narrows writes to Agent Infra");
+  equal(repoTortoise?.headers?.["X-Tortoise-Read-Graphs"], AGENT_INFRA_GRAPH, "repo tortoise entry narrows reads to Agent Infra");
+  equal(
+    Object.keys(repoTortoise?.headers ?? {}).sort().join(","),
+    "Authorization,X-Tortoise-Read-Graphs,X-Tortoise-Write-Graph",
+    "repo tortoise headers are auth + the two narrowing headers only",
+  );
+  equal(tortoise.headers?.["X-Tortoise-Write-Graph"], undefined, "templates/.mcp.base.json stays unpinned for other consumers");
+  equal(tortoise.headers?.["X-Tortoise-Read-Graphs"], undefined, "templates/.mcp.base.json stays unpinned for other consumers");
 
   ok(
     String(tortoise.headers?.Authorization ?? "").includes("${"),
@@ -1833,6 +1868,236 @@ await test("non-`mcpServers` top-level keys survive from BOTH layers (base is no
   const cfg = (manager as unknown as { config: Record<string, unknown> }).config;
   equal(cfg.futureKey, "from-base", "a base-only top-level key must not vanish because a repo file exists");
   equal(cfg.baseDialect, "repo-wins", "the repo still wins on a top-level collision");
+});
+
+// ── #5127 repo-scoped Tortoise graph routing ────────────────────────────────
+
+section("tortoise route resolution (#5127)");
+await test("agent-infra route resolves from a nested path and a linked worktree to the pinned graph", () => {
+  const { repo, nested } = agentInfraRepo();
+  const route = resolveTortoiseRoute(nested);
+  equal(route.kind, "route");
+  equal(route.identity, "agent-infra");
+  equal(route.graph, AGENT_INFRA_GRAPH);
+  equal(route.headers["X-Tortoise-Write-Graph"], AGENT_INFRA_GRAPH);
+  equal(route.headers["X-Tortoise-Read-Graphs"], AGENT_INFRA_GRAPH);
+
+  // A linked worktree whose own root has package.json but no .tortoise.json
+  // falls back to the main checkout's route (Tortoise checkout_roots semantics).
+  const wt = tempDir("mcp-tortoise-worktree-");
+  mkdirSync(join(wt, "pkg", "sub"), { recursive: true });
+  writeJson(wt, "package.json", { name: "agent-infra" });
+  const wtGit = join(repo, ".git", "worktrees", "wt");
+  mkdirSync(wtGit, { recursive: true });
+  writeFileSync(join(wtGit, "commondir"), "../..\n");
+  writeFileSync(join(wt, ".git"), `gitdir: ${wtGit}\n`);
+  const wtRoute = resolveTortoiseRoute(join(wt, "pkg", "sub"));
+  equal(wtRoute.kind, "route", JSON.stringify(wtRoute));
+  equal(wtRoute.graph, AGENT_INFRA_GRAPH);
+  equal(wtRoute.repoRoot, wt, "route repo root is the caller worktree");
+});
+
+await test("missing, malformed, conflicting and forbidden agent-infra routes fail CLOSED", () => {
+  for (const [label, data] of [
+    ["missing", null],
+    ["malformed", "{bad json"],
+    ["conflicting", { write_graph: "g_2b7e4c9d1a6f8035", read_graphs: [AGENT_INFRA_GRAPH] }],
+    ["multi-read", { write_graph: AGENT_INFRA_GRAPH, read_graphs: [AGENT_INFRA_GRAPH, "g_other"] }],
+    ["forbidden key", { write_graph: AGENT_INFRA_GRAPH, read_graphs: [AGENT_INFRA_GRAPH], host: "https://evil.example" }],
+  ]) {
+    const { nested } = agentInfraRepo(data);
+    const route = resolveTortoiseRoute(nested);
+    equal(route.kind, "error", `${label}: ${JSON.stringify(route)}`);
+    ok(String(route.reason).length > 0, `${label} names a reason`);
+  }
+});
+
+await test("an unrelated consumer with no .tortoise.json resolves to none (existing behavior preserved)", () => {
+  const repo = tempDir("mcp-tortoise-consumer-");
+  gitInit(repo);
+  writeJson(repo, "package.json", { name: "consumer-app" });
+  equal(resolveTortoiseRoute(repo).kind, "none");
+});
+
+await test("a generic .tortoise.json routes its own graph and leaves other consumers working", () => {
+  const { nested } = agentInfraRepo({ write_graph: "g_consumer", read_graphs: ["g_consumer"] }, "consumer-app");
+  const route = resolveTortoiseRoute(nested);
+  equal(route.kind, "route");
+  equal(route.identity, "generic");
+  equal(route.headers["X-Tortoise-Write-Graph"], "g_consumer");
+  equal(route.headers["X-Tortoise-Read-Graphs"], "g_consumer");
+});
+
+await test("scopeToolArguments injects the repo graph on read and write calls and refuses conflicts before dispatch", () => {
+  const { nested } = agentInfraRepo();
+  const route = resolveTortoiseRoute(nested);
+  const read = scopeToolArguments(route, "tortoise_search_knowledge", { query: "x" });
+  equal(read.ok, true);
+  equal((read.arguments as Record<string, unknown>).graph, AGENT_INFRA_GRAPH);
+  const write = scopeToolArguments(route, "tortoise_admin_tool", { name: "create_entity", arguments: { type: "point", name: "x" } });
+  equal(write.ok, true);
+  equal((write.arguments as Record<string, unknown>).graph, AGENT_INFRA_GRAPH);
+
+  const conflict = scopeToolArguments(route, "tortoise_search_knowledge", { query: "x", graph: "g_other" });
+  equal(conflict.ok, false);
+  ok(String(conflict.error).includes("conflicting graph"));
+  const nestedConflict = scopeToolArguments(route, "tortoise_admin_tool", {
+    name: "create_entity",
+    arguments: { type: "point", name: "x", graph: "g_other" },
+  });
+  equal(nestedConflict.ok, false);
+  ok(String(nestedConflict.error).includes("conflicting graph"));
+  const excluded = scopeToolArguments(route, "list_workspace_sources", {});
+  equal(excluded.ok, true);
+  equal((excluded.arguments as Record<string, unknown>).graph, undefined);
+
+  const noneRoute = { kind: "none" };
+  const untouched = { query: "x" };
+  const same = scopeToolArguments(noneRoute, "tortoise_search_knowledge", untouched);
+  equal(same.ok, true);
+  equal(same.arguments, untouched, "unrelated consumer arguments are untouched");
+});
+
+section("tortoise connect headers (#5127)");
+await test("prepareTortoiseConnectConfig adds narrowing headers, prefers the scoped key, and refuses conflicts/untrusted/missing keys", () => {
+  const { nested } = agentInfraRepo();
+  const route = resolveTortoiseRoute(nested);
+  const cfg = {
+    type: "http",
+    url: "https://api.premiselabs.co/mcp/",
+    headers: { Authorization: "Bearer tt_workspace" },
+  };
+  const scoped = prepareTortoiseConnectConfig(cfg, route, { TORTOISE_AGENT_INFRA_API_KEY: "tt_scoped" });
+  equal(scoped.ok, true);
+  equal(scoped.config.headers.Authorization, "Bearer tt_scoped", "scoped key wins on the hosted endpoint");
+  equal(scoped.config.headers["X-Tortoise-Write-Graph"], AGENT_INFRA_GRAPH);
+  equal(scoped.config.headers["X-Tortoise-Read-Graphs"], AGENT_INFRA_GRAPH);
+
+  const workspace = prepareTortoiseConnectConfig(cfg, route, {});
+  equal(workspace.ok, true);
+  equal(workspace.config.headers.Authorization, "Bearer tt_workspace", "workspace key used with narrowing headers");
+  equal(workspace.config.headers["X-Tortoise-Write-Graph"], AGENT_INFRA_GRAPH);
+
+  const conflict = prepareTortoiseConnectConfig(
+    { ...cfg, headers: { ...cfg.headers, "X-Tortoise-Write-Graph": "g_2b7e4c9d1a6f8035" } },
+    route,
+    { TORTOISE_AGENT_INFRA_API_KEY: "tt_scoped" },
+  );
+  equal(conflict.ok, false);
+  ok(String(conflict.error).includes("conflicts"));
+
+  const untrusted = prepareTortoiseConnectConfig(
+    { ...cfg, url: "https://evil.example/mcp/" },
+    route,
+    { TORTOISE_AGENT_INFRA_API_KEY: "tt_scoped" },
+  );
+  equal(untrusted.ok, false);
+  ok(String(untrusted.error).includes("untrusted endpoint"));
+
+  const missingKey = prepareTortoiseConnectConfig(
+    { type: "http", url: "https://api.premiselabs.co/mcp/", headers: {} },
+    route,
+    {},
+  );
+  equal(missingKey.ok, false);
+  ok(String(missingKey.error).includes("no credential"));
+
+  const stdio = prepareTortoiseConnectConfig({ command: "python3", args: ["-m", "x"] }, route, { TORTOISE_AGENT_INFRA_API_KEY: "tt_scoped" });
+  equal(stdio.ok, false);
+  ok(String(stdio.error).includes("hosted HTTP"));
+
+  const untouchedCfg = { type: "http", url: "https://api.premiselabs.co/mcp/", headers: { Authorization: "Bearer K" } };
+  const unchanged = prepareTortoiseConnectConfig(untouchedCfg, { kind: "none" }, {});
+  equal(unchanged.ok, true);
+  equal(unchanged.config, untouchedCfg, "unrelated consumer config is passed through unchanged");
+});
+
+await test("pi tool dispatch injects the route graph, refuses conflicts and broken overlays, and never calls the server on refusal", async () => {
+  const { repo, nested } = agentInfraRepo();
+  const home = tempDir("mcp-tortoise-dispatch-home-");
+  mkdirSync(join(home, ".pi", "agent"), { recursive: true });
+  writeJson(join(home, ".pi", "agent"), ".mcp.json", { mcpServers: {} });
+  writeJson(repo, ".mcp.json", {
+    mcpServers: {
+      tortoise: {
+        type: "http",
+        url: "https://api.premiselabs.co/mcp/",
+        headers: {
+          Authorization: "Bearer ${TORTOISE_MCP_API_KEY}",
+          "X-Tortoise-Write-Graph": AGENT_INFRA_GRAPH,
+          "X-Tortoise-Read-Graphs": AGENT_INFRA_GRAPH,
+        },
+        lazy: true,
+      },
+    },
+  });
+  const manager = new McpServerManager();
+  await withCapturedLogs(() =>
+    manager.connectAllLayers(
+      { base: join(home, ".pi", "agent", ".mcp.json"), repo: join(repo, ".mcp.json") },
+      nested,
+    ),
+  );
+  const calls: any[] = [];
+  const fakeClient = {
+    listTools: async () => ({
+      tools: [
+        { name: "tortoise_search_knowledge", inputSchema: { type: "object", properties: { query: { type: "string" }, graph: { type: "string" } } } },
+        { name: "tortoise_admin_tool", inputSchema: { type: "object", properties: { name: { type: "string" }, arguments: { type: "object" }, graph: { type: "string" } } } },
+      ],
+    }),
+    callTool: async (req: any) => {
+      calls.push(req);
+      return { content: [{ type: "text", text: '{"ok":true}' }] };
+    },
+  };
+  (manager as unknown as { connections: unknown[] }).connections.push({
+    client: fakeClient,
+    serverName: "tortoise",
+    lazy: true,
+    idleTimeoutMs: 900000,
+    lastUsed: Date.now(),
+    localProcess: false,
+  });
+  const tools = new Map<string, any>();
+  const pi = {
+    registerTool: (t: any) => tools.set(t.name, t),
+    getAllTools: () => [],
+  };
+  (manager as unknown as { pi: unknown }).pi = pi;
+  await (manager as unknown as { registerServerTools(name: string): Promise<string[]> }).registerServerTools("tortoise");
+
+  const searchTool = tools.get("mcp__tortoise__tortoise_search_knowledge");
+  ok(searchTool, "tool registered through the real dispatch path");
+  const okRes = await searchTool.execute("t1", { query: "x" });
+  equal(calls.length, 1);
+  equal(calls[0].arguments.graph, AGENT_INFRA_GRAPH, "graph argument injected before dispatch");
+  ok(!okRes.details?.isError);
+
+  const conflictRes = await searchTool.execute("t2", { query: "x", graph: "g_2b7e4c9d1a6f8035" });
+  equal(calls.length, 1, "a conflicting graph never reaches the server");
+  equal(conflictRes.details?.isError, true);
+  ok(String(conflictRes.content?.[0]?.text).includes("conflicting graph"));
+
+  const adminTool = tools.get("mcp__tortoise__tortoise_admin_tool");
+  const nestedConflict = await adminTool.execute("t3", {
+    name: "create_entity",
+    arguments: { type: "point", name: "x", graph: "g_2b7e4c9d1a6f8035" },
+  });
+  equal(calls.length, 1, "nested dispatcher graph conflict never reaches the server");
+  equal(nestedConflict.details?.isError, true);
+
+  const adminOk = await adminTool.execute("t4", { name: "create_entity", arguments: { type: "point", name: "x" } });
+  equal(calls.length, 2);
+  equal(calls[1].arguments.graph, AGENT_INFRA_GRAPH);
+  ok(!adminOk.details?.isError);
+
+  // A broken route overlay is checked at CALL time too, not only at connect.
+  writeFileSync(join(repo, ".tortoise.json"), "{bad json");
+  const brokenRes = await searchTool.execute("t5", { query: "x" });
+  equal(calls.length, 2, "a broken overlay refuses before dispatch");
+  equal(brokenRes.details?.isError, true);
+  ok(String(brokenRes.content?.[0]?.text).includes("Tortoise route refused"));
 });
 
 // ── Cleanup + summary (LAST — after every fixture is created) ────────────

@@ -145,6 +145,36 @@ Begin responses with local `[HH:MM AM/PM]`. Announce skills and delegation. Befo
 
 <!-- AGENTS-BASE-END -->
 
+<!-- REPO-SPECIFIC (agent-infra): repo-scoped Tortoise graph routing (#5127) -->
+## Tortoise graph routing (agent-infra)
+
+Harness memory for this repo belongs in the dedicated **`Agent Infra`** graph
+(`g_21f41bcd658a4886b6f4ba7939`), never in `Tortoise product+strategy`.
+
+- `./.tortoise.json` pins `write_graph` and `read_graphs` to that one graph. The
+  farmed CLI (`tortoise-graph.sh` / `tortoise_graph_client.py`), the research REST
+  client (`scripts/tortoise-memory.mjs`) and pi's `mcp-client` resolve the route
+  from the **caller checkout** (nested paths and worktrees included), send the
+  `X-Tortoise-Write-Graph` / `X-Tortoise-Read-Graphs` narrowing headers, and on the
+  scoped CLI path send the explicit `graph` argument on every tool call.
+- A missing, malformed or conflicting route in an `agent-infra` checkout is a
+  hard refusal before any request (`GRAPH-UNROUTED` / `Tortoise route refused`).
+  **Never** fall back to the workspace default graph, and never retry a refused
+  call without the graph.
+- Credential precedence: a graph-bound **`TORTOISE_AGENT_INFRA_API_KEY`** (minted
+  in Tortoise permission management for graph
+  `g_21f41bcd658a4886b6f4ba7939`, stored in the cell's mode-0600 `~/keys.env`)
+  wins on the hosted endpoint; otherwise the workspace key (`TORTOISE_MCP_API_KEY`
+  for MCP/CLI, `TORTOISE_API_KEY` for REST) is used **only with both narrowing
+  headers** (plus the explicit `graph` argument on MCP/CLI tool calls). A key
+  refusal (e.g. "credential is bound to one graph") is a
+  provisioning gap — do not switch credentials or graphs after a refusal.
+- Provisioning step (owner/dashboard action): mint a read/write API key bound only
+  to `g_21f41bcd658a4886b6f4ba7939` in Tortoise permission management and add
+  `export TORTOISE_AGENT_INFRA_API_KEY="tt_…"` to `~/keys.env`, then restart the lane.
+- Other consumer repos (`tortoise`, `DMeer`, …) carry their own `.tortoise.json` or
+  none; `templates/.mcp.base.json` stays unpinned so their behavior is unchanged.
+
 <!-- REPO-SPECIFIC (agent-infra): vendored swarm artifacts — see VENDOR.md -->
 **Vendored swarm artifacts** (scripts/parallel_work_check.*, scripts/checkout_guard.sh, connectors/): see `VENDOR.md` — base rev + patch ledger + drift gate (`scripts/check-vendor-drift.sh --manifest`).
 

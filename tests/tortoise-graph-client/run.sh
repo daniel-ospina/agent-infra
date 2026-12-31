@@ -46,6 +46,10 @@ STUB="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/stub.py"
 # and must not redden a suite (measured, #4406 review cycle 7).
 LINKWIRE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/link_wire.py"
 TMP="$(mktemp -d "${TMPDIR:-/tmp}/graph-client-suite.XXXXXX")"
+UNSCOPED="$TMP/unscoped"
+mkdir -p "$UNSCOPED"
+CALL_CWD="$UNSCOPED"
+CALL_SCOPED_KEY=""
 SRV_PID=""
 cleanup() {
   [ -n "$SRV_PID" ] && kill "$SRV_PID" 2>/dev/null
@@ -84,9 +88,10 @@ else
   echo "FAILURES=$failures"; exit 1
 fi
 
-mode() { printf '%s' "$1" > "$TMP/mode"; : > "$TMP/calls.jsonl"; }
-call() {   # call <desc-out-var-prefix> <args…>; sets OUT/ERR/RC
-  OUT="$(TORTOISE_API_URL="http://127.0.0.1:$PORT" TORTOISE_MCP_API_KEY="stub-key" \
+mode() { printf '%s' "$1" > "$TMP/mode"; : > "$TMP/calls.jsonl"; : > "$TMP/headers.jsonl"; }
+call() {   # call <args…>; sets OUT/ERR/RC; runs from CALL_CWD (default: unscoped fixture)
+  OUT="$(cd "$CALL_CWD" && TORTOISE_API_URL="http://127.0.0.1:$PORT" TORTOISE_MCP_API_KEY="stub-key" \
+         TORTOISE_AGENT_INFRA_API_KEY="$CALL_SCOPED_KEY" \
          bash "$WRAPPER" "$@" 2>"$TMP/err")"
   RC=$?
   ERR="$(cat "$TMP/err")"
@@ -1083,6 +1088,91 @@ grep -q 'GRAPH-RETIRED-TOOL' <<<"$ERR" \
   || fail "…but never named the retirement (stderr: $ERR)"
 [ -z "$OUT" ] && pass "…and prints NOTHING on stdout" \
   || fail "…but printed a payload on stdout: $(printf '%s' "$OUT" | head -c 120)"
+
+echo "== repo-scoped graph routing (#5127): route from caller cwd, headers, explicit graph, fail closed"
+AI_GRAPH="g_21f41bcd658a4886b6f4ba7939"
+SCOPED="$TMP/scoped-ai"
+mkdir -p "$SCOPED/.git" "$SCOPED/sub/deep"
+printf '%s\n' '{"name":"agent-infra"}' > "$SCOPED/package.json"
+printf '%s\n' "{\"write_graph\":\"$AI_GRAPH\",\"read_graphs\":[\"$AI_GRAPH\"]}" > "$SCOPED/.tortoise.json"
+CALL_CWD="$SCOPED/sub/deep"
+CALL_SCOPED_KEY="scoped-key"
+mode ok
+call search 'scoped routing'
+[ "$RC" -eq 0 ] && pass "scoped read succeeds from a nested path in an agent-infra checkout" \
+  || fail "scoped read exited $RC (stderr: $ERR)"
+python3 - "$TMP/calls.jsonl" "$TMP/headers.jsonl" "$AI_GRAPH" <<'PY' \
+  && pass "scoped read uses the hosted v2 call with the explicit Agent Infra graph AND the scoped key + both narrowing headers" \
+  || fail "scoped read did not carry the v2 tool + explicit graph + narrowing headers + scoped key"
+import json, sys
+calls_path, headers_path, graph = sys.argv[1:4]
+calls = [json.loads(l) for l in open(calls_path) if l.strip()]
+toolcalls = [c for c in calls if c.get("method") == "tools/call"]
+assert len(toolcalls) == 1, toolcalls
+p = toolcalls[0].get("params") or {}
+assert p.get("name") == "tortoise_search", p.get("name")
+args = p.get("arguments") or {}
+assert args.get("graph") == graph, args
+assert args.get("query") == "scoped routing", args
+headers = [json.loads(l)["headers"] for l in open(headers_path) if l.strip()]
+assert headers, "no request headers recorded"
+for h in headers:
+    assert h.get("authorization") == "Bearer scoped-key", h.get("authorization")
+    assert h.get("x-tortoise-write-graph") == graph, h
+    assert h.get("x-tortoise-read-graphs") == graph, h
+PY
+mode ok
+call evidence 'MEASURED: 7 things' --to pt_target
+[ "$RC" -eq 0 ] && pass "scoped write+link succeeds on both v2 write steps" \
+  || fail "scoped write+link exited $RC (stderr: $ERR)"
+python3 - "$TMP/calls.jsonl" "$TMP/headers.jsonl" "$AI_GRAPH" <<'PY' \
+  && pass "scoped write AND its link both send the explicit graph, v2 tier dispatchers and narrowing headers (no unscoped fallback)" \
+  || fail "scoped write/link missing explicit graph, v2 dispatcher, or narrowing headers"
+import json, sys
+calls_path, headers_path, graph = sys.argv[1:4]
+toolcalls = [json.loads(l) for l in open(calls_path) if l.strip()]
+toolcalls = [c for c in toolcalls if c.get("method") == "tools/call"]
+assert len(toolcalls) == 2, len(toolcalls)
+seen = {}
+for c in toolcalls:
+    p = c.get("params") or {}
+    name, args = p.get("name"), p.get("arguments") or {}
+    assert args.get("graph") == graph, (name, args)
+    seen[name] = args
+assert "tortoise_admin_tool" in seen and seen["tortoise_admin_tool"].get("name") == "create_entity", seen
+assert "tortoise_write_tool" in seen and seen["tortoise_write_tool"].get("name") == "link_entities", seen
+for hline in open(headers_path):
+    h = json.loads(hline)["headers"]
+    assert h.get("x-tortoise-write-graph") == graph, h
+    assert h.get("x-tortoise-read-graphs") == graph, h
+PY
+# Missing / malformed / conflicting routes must refuse BEFORE any request.
+for _case in missing malformed conflicting; do
+  FX="$TMP/scoped-$_case"
+  mkdir -p "$FX/.git" "$FX/sub"
+  printf '%s\n' '{"name":"agent-infra"}' > "$FX/package.json"
+  case "$_case" in
+    missing) : ;;
+    malformed) printf '%s' '{bad json' > "$FX/.tortoise.json" ;;
+    conflicting) printf '%s\n' '{"write_graph":"g_2b7e4c9d1a6f8035","read_graphs":["g_21f41bcd658a4886b6f4ba7939"]}' > "$FX/.tortoise.json" ;;
+  esac
+  CALL_CWD="$FX/sub"
+  mode ok
+  call search 'x'
+  [ "$RC" -eq 3 ] && grep -q 'GRAPH-UNROUTED' <<<"$ERR" && [ ! -s "$TMP/calls.jsonl" ] \
+    && pass "agent-infra $_case route exits 3 GRAPH-UNROUTED and sends NO request" \
+    || fail "agent-infra $_case route exited $RC with '${ERR}' and $(grep -c . "$TMP/calls.jsonl" 2>/dev/null || echo 0) recorded request(s) — must refuse before any call"
+done
+# A refusal is a single failed call — no retry without the graph and no retry with another credential.
+CALL_CWD="$SCOPED/sub/deep"
+mode deny
+call get pt_abc
+_n="$(grep -c '"method": "tools/call"' "$TMP/calls.jsonl" 2>/dev/null || echo 0)"
+[ "$RC" -eq 3 ] && grep -q 'GRAPH-UNREACHABLE(HTTP 403)' <<<"$ERR" && [ "$_n" -eq 1 ] \
+  && pass "a refused scoped call exits 3 after ONE request — no retry without graph, no credential/graph fallback" \
+  || fail "a refused scoped call exited $RC with $_n tools/call request(s) (want 3, one request): ${ERR}"
+CALL_CWD="$UNSCOPED"
+CALL_SCOPED_KEY=""
 
 echo
 if [ "$failures" -eq 0 ]; then

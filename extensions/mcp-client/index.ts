@@ -36,6 +36,11 @@ import { readFile, writeFile, rm } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { isPrintMode } from "../shared/print-mode.js";
+import {
+  resolveTortoiseRoute,
+  scopeToolArguments,
+  prepareTortoiseConnectConfig,
+} from "../shared/tortoise-route.mjs";
 // #4348 — the served-revision stamp a long-lived local server publishes, and the give-up budget
 // that keeps replacing a stale process from becoming a restart loop. Pure module, no SDK imports.
 import {
@@ -1825,6 +1830,8 @@ export class McpServerManager {
   // #199: parsed config (all declared servers, incl. lazy) + extension API,
   // retained so mcp_catalog / mcp_load work after eager connect is done.
   private config: McpJson | null = null;
+  // #5127: directory whose checkout supplies the repo-scoped Tortoise route.
+  private routingDir: string = process.cwd();
   private pi: ExtensionAPI | null = null;
   private registeredTools = new Set<string>();
   private seededTools = false;
@@ -1927,7 +1934,10 @@ export class McpServerManager {
    * `"<name>": null` is NOT that: it is dropped with a warning (see `asMcpJson`), and the base's entry
    * still applies.
    */
-  async connectAllLayers(paths: McpConfigPaths): Promise<void> {
+  async connectAllLayers(paths: McpConfigPaths, startDir?: string): Promise<void> {
+    // Resolve the repo route from the CALLER checkout, never from a farmed script path.
+    this.routingDir =
+      startDir ?? (paths.repo ? dirname(paths.repo) : paths.base ? dirname(paths.base) : process.cwd());
     const read = async (p: string | null, layer: "base" | "repo"): Promise<McpJson | null> => {
       if (!p) return null;
       let raw: string;
@@ -2088,6 +2098,16 @@ export class McpServerManager {
     config: McpServerConfig,
     timeoutMs: number = 15000
   ): Promise<void> {
+    // #5127: a routed checkout's tortoise entry is checked before any transport is built.
+    // A missing/broken/conflicting route fails CLOSED here (no silent default-graph fallback).
+    const tortoiseRoute = name === "tortoise" ? resolveTortoiseRoute(this.routingDir) : null;
+    if (tortoiseRoute && tortoiseRoute.kind === "error") {
+      throw new Error(`Tortoise route refused: ${tortoiseRoute.reason}`);
+    }
+    if (tortoiseRoute && tortoiseRoute.kind === "route" && !config.url) {
+      const prepared = prepareTortoiseConnectConfig(config, tortoiseRoute, process.env);
+      throw new Error(prepared.ok ? "Tortoise route refused: routed checkout requires the hosted HTTP tortoise MCP entry" : prepared.error);
+    }
     const client = new Client(
       { name: "pi-mcp-client", version: "1.0.0" },
       { capabilities: {} }
@@ -2101,7 +2121,16 @@ export class McpServerManager {
 
     if (config.url) {
       // URL-based transport (e.g., Supabase MCP, remote servers)
-      const headers = config.headers ? expandEnvVars(config.headers) : undefined;
+      let headers = config.headers ? expandEnvVars(config.headers) : undefined;
+      if (tortoiseRoute) {
+        const prepared = prepareTortoiseConnectConfig(
+          { ...config, headers },
+          tortoiseRoute,
+          process.env
+        );
+        if (!prepared.ok) throw new Error(prepared.error);
+        headers = prepared.config?.headers as Record<string, string> | undefined;
+      }
       const opts: ConstructorParameters<typeof StreamableHTTPClientTransport>[1] = {
         requestInit: headers ? { headers } : undefined,
       };
@@ -2600,6 +2629,19 @@ export class McpServerManager {
                   };
                 }
               }
+              // #5127: refuse a missing/broken route or a conflicting caller-supplied graph BEFORE dispatch.
+              let callParams: Record<string, unknown> = params;
+              if (serverName === "tortoise") {
+                const route = resolveTortoiseRoute(this.routingDir);
+                const scoped = scopeToolArguments(route, tool.name, params);
+                if (!scoped.ok) {
+                  return {
+                    content: [{ type: "text" as const, text: scoped.error }],
+                    details: { serverName, toolName: tool.name, isError: true },
+                  };
+                }
+                callParams = (scoped.arguments ?? params) as Record<string, unknown>;
+              }
               console.log(`[mcp-client] → ${serverName}/${tool.name}`);
               // #4348 acceptance 4: a replacement that has BEGUN closing the old process is spawning
               // the new one — wait it out, then count and read the connection with NO `await` between
@@ -2621,7 +2663,7 @@ export class McpServerManager {
                 }
                 this.markUsed(serverName);
                 result = await live.client.callTool(
-                  { name: tool.name, arguments: params },
+                  { name: tool.name, arguments: callParams },
                   undefined,
                   { timeout: 3_600_000 }
                 );
@@ -3030,7 +3072,7 @@ export default async function (pi: ExtensionAPI) {
     return;
   }
 
-  await manager.connectAllLayers(layers);
+  await manager.connectAllLayers(layers, searchedDir);
   await manager.registerTools(pi);
   // #199: catalog + on-demand load tools (also present in sub-agents).
   manager.registerLifecycleTools(pi);

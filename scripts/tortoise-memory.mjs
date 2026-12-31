@@ -18,9 +18,15 @@
  *   node scripts/tortoise-memory.mjs status
  *
  * Env:
- *   TORTOISE_API_KEY    hosted API key (tt_...)
- *   TORTOISE_BASE_URL   override of the API host; default https://api.premiselabs.co
- *   TORTOISE_TIMEOUT_MS per-request timeout in ms (default 10000; clamped to 1..600000)
+ *   TORTOISE_AGENT_INFRA_API_KEY  graph-bound Agent Infra key (preferred in an agent-infra checkout)
+ *   TORTOISE_API_KEY              hosted API key (tt_...) — workspace/legacy fallback
+ *   TORTOISE_BASE_URL             override of the API host; default https://api.premiselabs.co
+ *   TORTOISE_TIMEOUT_MS           per-request timeout in ms (default 10000; clamped to 1..600000)
+ *
+ * Repo routing: a `.tortoise.json` at the caller checkout pins the graph. In an
+ * agent-infra checkout the route must pin the Agent Infra graph; a missing, malformed
+ * or conflicting route fails CLOSED before any request. Both GET and POST carry the
+ * X-Tortoise-Write-Graph / X-Tortoise-Read-Graphs narrowing headers.
  *
  * ── Read-path failure contract (tortoise#3805 / #3832, agent-infra#1182) ──
  * ONE vocabulary, carried in the `status` field of every payload:
@@ -75,6 +81,10 @@
  * `./is-main.mjs` entry-point guard (no symlink-sensitive raw argv compare, #708).
  */
 import { isMain } from "./is-main.mjs";
+import {
+  resolveTortoiseRoute,
+  isTrustedTortoiseEndpoint,
+} from "../extensions/shared/tortoise-route.mjs";
 
 // The API host — NOT the dashboard (tortoise.premiselabs.co). #3805 / #1182.
 const DEFAULT_BASE_URL = "https://api.premiselabs.co";
@@ -120,7 +130,29 @@ export const EXIT_UNAVAILABLE = 3;
 export const EXIT_NOT_CONFIGURED = 4;
 
 const BASE_URL = resolveBaseUrl();
-const API_KEY = process.env.TORTOISE_API_KEY || "";
+const ROUTE = resolveTortoiseRoute(process.cwd());
+
+/** Prefer the graph-bound Agent Infra key for a routed agent-infra checkout. */
+export function resolveMemoryApiKey(route, env = process.env) {
+  if (route && route.kind === "route" && route.identity === "agent-infra") {
+    const scoped = String(env.TORTOISE_AGENT_INFRA_API_KEY || "").trim();
+    if (scoped) return scoped;
+  }
+  return env.TORTOISE_API_KEY || "";
+}
+
+/** Request headers for the routed checkout: headers are always sent with the call. */
+export function buildRequestHeaders(route, apiKey, hasBody = false) {
+  const headers = {
+    Authorization: `Bearer ${apiKey}`,
+    ...(hasBody ? { "Content-Type": "application/json" } : {}),
+  };
+  if (route && route.kind === "route") Object.assign(headers, route.headers || {});
+  return headers;
+}
+
+const API_KEY = resolveMemoryApiKey(ROUTE, process.env);
+const SCOPED_KEY = String(process.env.TORTOISE_AGENT_INFRA_API_KEY || "").trim();
 const REQUEST_TIMEOUT_MS = resolveTimeoutMs();
 
 /** A typed degradation: never-configured or unreachable (never a query error). */
@@ -219,6 +251,12 @@ function bodyOrUnreadable({ text, error }) {
 
 async function api(path, opts = {}) {
   const { method = "GET", body, params } = opts;
+  if (ROUTE.kind === "error") {
+    throw new MemoryStateError(
+      STATUS_NOT_CONFIGURED,
+      `GRAPH-UNROUTED: ${ROUTE.reason} — refusing to use the workspace default graph`,
+    );
+  }
   if (!API_KEY) {
     throw new MemoryStateError(
       STATUS_NOT_CONFIGURED,
@@ -246,15 +284,20 @@ async function api(path, opts = {}) {
         `into a request URL (the store was never reached): ${String(e.message || e)}`,
     );
   }
+  // A routed agent-infra checkout refuses to send the graph-bound scoped key to an
+  // untrusted destination (only the hosted endpoint or a loopback self-host is allowed).
+  if (ROUTE.kind === "route" && ROUTE.identity === "agent-infra" && SCOPED_KEY && !isTrustedTortoiseEndpoint(BASE_URL)) {
+    throw new MemoryStateError(
+      STATUS_NOT_CONFIGURED,
+      `GRAPH-UNROUTED: refusing to send TORTOISE_AGENT_INFRA_API_KEY to untrusted destination ${BASE_URL}`,
+    );
+  }
   let res;
   try {
     res = await fetch(url.toString(), {
       method,
       signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-      headers: {
-        Authorization: `Bearer ${API_KEY}`,
-        ...(body ? { "Content-Type": "application/json" } : {}),
-      },
+      headers: buildRequestHeaders(ROUTE, API_KEY, !!body),
       ...(body ? { body: JSON.stringify(body) } : {}),
     });
   } catch (e) {
@@ -656,6 +699,12 @@ export async function main() {
   const [cmd, ...args] = process.argv.slice(2);
   const mocked = process.env.TORTOISE_MOCK === "1";
   try {
+    if (ROUTE.kind === "error") {
+      throw new MemoryStateError(
+        STATUS_NOT_CONFIGURED,
+        `GRAPH-UNROUTED: ${ROUTE.reason} — refusing to use the workspace default graph`,
+      );
+    }
     // An unknown command is the SAME usage surface in both modes, so it can
     // never reach a payload that blends a USAGE error with a STORE-STATE word.
     if (!Object.prototype.hasOwnProperty.call(COMMANDS, cmd)) {
