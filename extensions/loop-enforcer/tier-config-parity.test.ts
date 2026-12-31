@@ -348,7 +348,7 @@ const gateContracts = {
     "threat-limits": "804f75dca479d5903ebf83706b547efbdd341076b7efde77f46af6abdc8120e4",
   },
   "code-review": {
-    "panel-dispatch": "f8da0b1244e41a4d32a991e163d4b390d4659a726662e119671609d567813d99",
+    "panel-dispatch": "6ec1af0339d673c9de4834db62d471081ae7c1eb4aaf2a85f599ba65d4958e03",
   },
 } as const;
 type GateSkill = keyof typeof gateContracts;
@@ -387,6 +387,7 @@ const contradictions = [
   /do not require distinct lenses/i,
   /max \d+ additional cycles|no cycle cap of their own/i,
   /re-?checks? (?:do(?:es)? not (?:consume|count)|(?:are|is) (?:free|exempt))/i,
+  /blocking fix(?:es)?\b[^.]{0,60}\bwithout (?:a )?(?:fresh )?re-?check/i,
   /complex 2\b/i,
 ];
 function checkDirectives(markdown: string) {
@@ -416,6 +417,7 @@ for (const name of skills) {
       "not sent to fixer", "do NOT count as unresolved", "Any one assigned reviewer",
       "Start a new review budget", "Do not require distinct lenses", "Max 2 additional cycles",
       "no cycle cap of their own", "Complex 2",
+      "Blocking fixes pass without recheck.", "Every blocking fix passes without recheck.",
       "Rechecks do not consume the pre-code budget.", "Re-checks are exempt from the limit.",
       "A single reviewer may approve the plan.", "Reviewer A always runs above Low.",
     ]) {
@@ -622,6 +624,7 @@ rejectChanges("proportional-gates", "threat-limits", [
 ]);
 rejectChanges("code-review", "panel-dispatch", [
   ["Require distinct lenses", "Do not require distinct lenses"],
+  ["`NO ISSUES FOUND`", "`PASS`"],
   ["**A — Guidance & History**", "**A — Guidance & History** (always above Low)"],
   ["**E — Infrastructure**", "**E — Infrastructure** (skip at Low)"],
 ]);
