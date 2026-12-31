@@ -246,7 +246,7 @@ JOINT_FIELDS=(
   APPROACH_REFUTATION APPROACH_REFUTATION_EVIDENCE
 )
 PROOF_FIELDS=(RESEARCH_CYCLE RESEARCH_SOURCE RESEARCH_DIRECTION PROGRESS_EVIDENCE CYCLE_FILE_COUNT "${JOINT_FIELDS[@]}")
-unset CYCLE LOOP_CYCLES ATTEMPT_BASE ATTEMPT_HEAD CYCLE_PHASE RESERVED_FROM
+unset CYCLE LOOP_CYCLES ATTEMPT_BASE ATTEMPT_HEAD CYCLE_PHASE RESERVED_FROM JOURNAL_REVISION
 CHECKPOINT_VALID=0
 REQUIRE_FRESH_PROOF=0
 LANDED=0
@@ -337,16 +337,19 @@ verify_heads() {
   CURRENT_HEAD=$worktree
 }
 
-# A single classifier serves both the fresh scan and the saved scan.
+# The local recovery journal cycle-status-pr-<N>.yaml checks cross-field integrity against
+# HEAD, git diff and the live PR headRefOid, but unkeyed digests cannot detect a whole-file rewrite.
 cycle_status() (
   export JOINT_VALIDATOR PR_NUMBER CYCLE_STATUS_PATH LOOP_MODE CYCLE LOOP_CYCLES CHECKPOINTS_JSON
   export ISSUES_PER_CYCLE_JSON BLOCKING_PER_CYCLE_JSON FILES_CHANGED_PER_CYCLE_JSON
   export PREV_FINGERPRINTS_JSON FOLLOW_UPS_JSON RISK_CLASS LANDED EXIT_REASON
   export CYCLE_PHASE ATTEMPT_BASE ATTEMPT_HEAD DISPATCH_ISSUES_JSON PENDING_ISSUES_JSON STALL_THRESHOLD
+  export JOURNAL_REVISION
   export LEGACY_HISTORY LEGACY_CHECKPOINTS_JSON COMPLETED_FILE_COUNT CURRENT_HEAD FRESH_PROOF_JSON
   export DETECTOR_FIRED STALL_RECURRENCE SURVIVING_ISSUES_JSON "${PROOF_FIELDS[@]}"
   CYCLE_CAP="${BOUND:-${CLASS_BOUND:-0}}" python3 - "$1" "${PROOF_FIELDS[@]}" <<'PY_STATUS'
 import fcntl, hashlib, json, os, re, subprocess, sys, tempfile, yaml
+from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -360,7 +363,7 @@ counts = ["issues_per_cycle", "blocking_per_cycle", "files_changed_per_cycle"]
 arrays = counts + ["prev_fingerprints", "follow_ups", "checkpoints"]
 pending = ("awaiting-push", "awaiting-scan")
 ATTEMPT_KEYS = ("attempt_base", "attempt_head", "attempt_file_count", "dispatched_issues",
-                "pending_issues", "research_source", "research_direction")
+                "pending_issues", "dispatched_digest", "pending_digest", "research_source", "research_direction")
 BASE_KEYS = {*arrays, "pr_number", "cycles", "loop_cycles", "completed_cycles", "cycle_phase",
              "stall_threshold", "surviving_issues", "landed", "exit_reason", "risk_class", "cycle_cap",
              "detector_fired", "fingerprint_recurrence_last_cycle", "cycle_file_count", "skill", "ts",
@@ -461,12 +464,16 @@ def validate_phase(state, last):
 
     require(not state["landed"] and survivors and all(k in state for k in ATTEMPT_KEYS))
     require(sha(state["attempt_base"]) and sha(state["attempt_head"]) and number(state["attempt_file_count"]))
+    if state["attempt_base"] == state["attempt_head"]:
+        require(state["attempt_file_count"] == 0)
     for k in research[:2]:
         value = state[k.lower()]
         require(safe(k, value, n + 1) and value.strip())
     sent, held = state["dispatched_issues"], state["pending_issues"]
     require(isinstance(sent, list) and sent and isinstance(held, list))
     require(all(isinstance(f, dict) for f in sent + held))
+    require(state["dispatched_digest"] == canonical_digest(sent))
+    require(state["pending_digest"] == canonical_digest(held))
     # Sorted rows preserve multiplicity, including identical reports.
     require(canonical(sent + held) == canonical(survivors))
     if n >= 3:
@@ -558,6 +565,9 @@ def emit(key, value):
     # Record separator is forbidden in proof and escaped by JSON in arrays.
     print(key + "=" + str(value).replace("\n", "\x1e"))
 
+def revision(record):
+    return hashlib.sha256(json.dumps(record, sort_keys=True).encode()).hexdigest()
+
 def persist():
     validate(state)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -565,8 +575,19 @@ def persist():
     try:
         fcntl.flock(lock, fcntl.LOCK_EX)
         old = read(path)
+        # Another retry may have saved blockers or completed its scan in any phase.
+        require(revision(old) == env["JOURNAL_REVISION"])
         require(old is None or old["landed"] or old["pr_number"] == pr)
+        if (old and old.get("cycle_phase") in pending and state["cycle_phase"] in pending and
+                all(old.get(k) == state[k] for k in ("pr_number", "attempt_base", "attempt_head"))):
+            validate(old)
+            require(state["dispatched_digest"] == old["dispatched_digest"])
+            # Compare under the lock so a stale retry cannot drop even a duplicate report.
+            before = Counter(canonical([f]) for f in old["pending_issues"])
+            after = Counter(canonical([f]) for f in state["pending_issues"])
+            require(not (before - after))
         atomic_write(path, state)
+        env["JOURNAL_REVISION"] = revision(state)
     finally:
         os.close(lock)
     if op == "exit" and path != summary:
@@ -586,6 +607,7 @@ require(mode in ("new", "resume") and pr > 0)
 threshold = float(env["STALL_THRESHOLD"])
 if op == "load":
     state = read(path)
+    emit("JOURNAL_REVISION", revision(state))
     fallback = state is None and path == scoped(pr)
     if fallback:
         state = read(summary)
@@ -672,6 +694,8 @@ if phase in pending:
                  pending_issues=json.loads(env["PENDING_ISSUES_JSON"]), attempt_file_count=state["cycle_file_count"],
                  cycle_file_count=int(env["COMPLETED_FILE_COUNT"]), research_source=env["RESEARCH_SOURCE"],
                  research_direction=env["RESEARCH_DIRECTION"])
+    state["dispatched_digest"] = canonical_digest(state["dispatched_issues"])
+    state["pending_digest"] = canonical_digest(state["pending_issues"])
 
 if op == "authorize":
     n = state["cycles"]
@@ -709,6 +733,7 @@ if op == "authorize":
         # A conflicting reviewer record revokes the old verdict even on refusal.
         row.update({k.lower(): v for k, v in restored.items()})
         persist()
+        emit("JOURNAL_REVISION", env["JOURNAL_REVISION"])
         emit("CHECKPOINTS_JSON", json.dumps(history))
     elif not legacy and current and not matches:
         # Keep the reconciled blockers on exit without attributing old proof to them.
@@ -722,12 +747,15 @@ if op == "authorize":
 
 if op != "replace":
     persist()
+if op == "save":
+    print(env["JOURNAL_REVISION"])
 if op in ("checkpoint", "replace"):
     row = {key.lower(): env.get(key) for key in proof}
     state["cycle_phase"] = "checkpointed"
     state["checkpoints"].append(dict(cycle=state["cycles"], **binding(), **row))
     persist()
-    print(json.dumps(state["checkpoints"]))
+    emit("JOURNAL_REVISION", env["JOURNAL_REVISION"])
+    emit("CHECKPOINTS_JSON", json.dumps(state["checkpoints"]))
 PY_STATUS
 )
 
@@ -748,7 +776,7 @@ save_replacement() {
     LEGACY_HISTORY=0
   fi
   updated=$(CYCLE=$RESERVED_FROM cycle_status replace) || return 1
-  CHECKPOINTS_JSON=$updated
+  apply_status "$updated"
   CYCLE_PHASE=checkpointed
   COMPLETED_FILE_COUNT=$CYCLE_FILE_COUNT
   REQUIRE_FRESH_PROOF=0
@@ -795,6 +823,9 @@ import json, sys
 held, sent = map(json.loads, sys.argv[1:])
 print(json.dumps(held + sent))
 ' "$PENDING_ISSUES_JSON" "$DISPATCH_ISSUES_JSON")
+    if ! JOURNAL_REVISION=$(cycle_status save); then
+      EXIT_REASON="tool-unavailable"; SKIP_LOOP=true; STATUS_READY=false
+    fi
   elif [ "$BLOCKING_ISSUES_JSON" = "[]" ]; then
     # Nothing blocks. The round already happened (Step 4), so this IS a landing: no loop ran, and
     # none is owed. LANDED=1 keeps the prefix table honest about that.
@@ -819,6 +850,7 @@ Enter L5 with the original commit in the worktree even if Step 4 has no findings
 Run L1 through L4 only inside this branch, closed at L5.
 
 ```bash
+FRESH_ATTEMPT=0
 if [[ "$CYCLE_PHASE" != awaiting-* ]]; then
 ```
 
@@ -1009,6 +1041,7 @@ fi
 ### L5 — Push
 
 ```bash
+  FRESH_ATTEMPT=1
   ATTEMPT_BASE=$BEFORE_FIX
   ATTEMPT_HEAD=$(git -C "$WORKTREE_PATH" rev-parse HEAD) || { EXIT_REASON="git-error"; break; }
   CYCLE_FILE_COUNT=$ATTEMPT_FILE_COUNT
@@ -1021,22 +1054,34 @@ fi
 fi
 CYCLE=$((LOOP_CYCLES + 1))
 BEFORE_FIX=$ATTEMPT_BASE
-if [ "$CYCLE_PHASE" = awaiting-push ]; then
-  verify_heads "$ATTEMPT_HEAD" local-only || { EXIT_REASON="git-error"; break; }
-  # Record Git's negative observation before a retry can replace progress text.
-  if git -C "$WORKTREE_PATH" diff --quiet "$ATTEMPT_BASE" "$ATTEMPT_HEAD"; then
-    CYCLE_FILE_COUNT=0
-  elif [ "$?" -ne 1 ]; then
+if git -C "$WORKTREE_PATH" diff --quiet "$ATTEMPT_BASE" "$ATTEMPT_HEAD"; then
+  if [ "$FRESH_ATTEMPT" = 0 ] && [ "$CYCLE_FILE_COUNT" != 0 ]; then
     EXIT_REASON="git-error"; break
   fi
-  cycle_status save || { EXIT_REASON="tool-unavailable"; break; }
+  CYCLE_FILE_COUNT=0
+elif [ "$?" -ne 1 ]; then
+  # A failed comparison cannot substantiate the fixer's count.
+  if [ "$FRESH_ATTEMPT" = 1 ]; then CYCLE_FILE_COUNT=0; fi
+  EXIT_REASON="git-error"; break
+elif [ "$FRESH_ATTEMPT" = 0 ] && [ "$CYCLE_FILE_COUNT" = 0 ]; then
+  # Git now confirms changes after an interruption. Count paths without parsing filenames.
+  CYCLE_FILE_COUNT=$(set -o pipefail
+    git -C "$WORKTREE_PATH" diff --name-only -z "$ATTEMPT_BASE" "$ATTEMPT_HEAD" |
+      python3 -c 'import sys; print(sys.stdin.buffer.read().count(b"\0"))'
+  ) || { CYCLE_FILE_COUNT=0; EXIT_REASON="git-error"; break; }
+  if [ "$CYCLE_FILE_COUNT" = 0 ]; then EXIT_REASON="git-error"; break; fi
+fi
+if [ "$CYCLE_PHASE" = awaiting-push ]; then
+  verify_heads "$ATTEMPT_HEAD" local-only || { EXIT_REASON="git-error"; break; }
+  JOURNAL_REVISION=$(cycle_status save) || { EXIT_REASON="tool-unavailable"; break; }
   git -C "$WORKTREE_PATH" push origin HEAD || { EXIT_REASON="push-failed"; break; }
 fi
 verify_heads "$ATTEMPT_HEAD" || { EXIT_REASON="git-error"; break; }
 if [ "$CYCLE_PHASE" = awaiting-push ]; then
   CYCLE_PHASE=awaiting-scan
-  cycle_status save || { EXIT_REASON="tool-unavailable"; break; }
+  JOURNAL_REVISION=$(cycle_status save) || { EXIT_REASON="tool-unavailable"; break; }
 fi
+FRESH_ATTEMPT=0
 ```
 
 ### L6 — Update count, re-review (pattern_scan only), stall detection
@@ -1276,7 +1321,7 @@ if ! updated=$(cycle_status checkpoint); then
   EXIT_REASON="tool-unavailable"; break
 fi
 CYCLE_PHASE=checkpointed
-CHECKPOINTS_JSON="$updated"
+apply_status "$updated"
 ```
 
 (Loop back to L1)

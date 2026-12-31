@@ -797,12 +797,13 @@ async function twinEquivalence(): Promise<string[]> {
       if (!rejected || !bypassed) problems.push(name + (rejected ? " mutant survived" : " failed open"));
       else controls++;
     };
-    const invalidHandoff = (mode: string, name: string, bad: typeof saved, mutant: string) => {
+    const invalidHandoff = (mode: string, name: string, bad: typeof saved, mutant: string, baseline = init) => {
       reset(bad);
       const status = (script: string) => replay(["{", script, "} 2>&1",
         'echo "$EXIT_REASON/$SKIP_LOOP/$LANDED/${CYCLE:-unset}"'].join("\n"), { ...resumeEnv, LOOP_MODE: mode });
-      paired(mode + " invalid " + name,
-        status(init) === "Invalid review handoff\ntool-unavailable/true/0/unset" && isDeepStrictEqual(readStatus(), bad),
+      const rejects = (script: string) => status(script) === "Invalid review handoff\ntool-unavailable/true/0/unset" &&
+        isDeepStrictEqual(readStatus(), bad);
+      paired(mode + " invalid " + name, rejects(init) && (baseline === init || rejects(baseline)),
         status(mutant).startsWith("/false/0/"));
     };
     const edited = JSON.stringify([{ ...blockers[0], description: "different failure" }, blockers[1]]);
@@ -1115,21 +1116,47 @@ async function twinEquivalence(): Promise<string[]> {
     const count = shellBlock("### L6 — Update count");
     const totals = shellBlock("Append this cycle's counts");
     const detect = shellBlock("Fingerprint stall detection (all multi-field");
+    const noSentDigest = mutate(init, 'require(state["dispatched_digest"] == canonical_digest(sent))', "pass");
+    const pendingCheck = 'require(state["pending_digest"] == canonical_digest(held))';
+    const noPendingDigest = mutate(init, pendingCheck, "pass");
+    const noDigests = mutate(noSentDigest, pendingCheck, "pass");
+    const firstAbort = { ...saved, cycle_phase: "idle", cycles: 0, loop_cycles: 0, completed_cycles: 0, checkpoints: [], exit_reason: "tool-unavailable",
+      issues_per_cycle: [], blocking_per_cycle: [], files_changed_per_cycle: [], cycle_file_count: 0, prev_fingerprints: [] };
+    const repo = join(root, "git");
+    mkdirSync(repo);
+    const git = (...args: string[]) => execFileSync("git", ["-C", repo, ...args],
+      { encoding: "utf8", env: { PATH: process.env.PATH, HOME: root } }).trim();
+    git("init", "-q");
+    const commit = (message: string) => {
+      git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.org", "commit", "-q", "--allow-empty", "-m", message);
+      return git("rev-parse", "HEAD");
+    };
+    const base = commit("base");
+    const empty = commit("empty");
+    writeFileSync(join(repo, "file"), "changed");
+    git("add", "file");
+    const changed = commit("changed");
     const attempt = (mode: string, fail: string, rawScan: string, pushStep = push, step4 = fail === "push" ? checkpoint : "[]", reconcile = l0, extra = {}, initialize = init, scanStep = scan) =>
       replay([initialize, helper, reconcile,
-        'git() { case "$3" in',
+        'if [ "$SKIP_LOOP" != true ]; then',
+        'git() { if [[ "$WORKTREE_PATH" != fixture && "$3" != push ]]; then command git "$@"; return; fi; case "$3" in',
         '  push) echo push; test "$FAIL" != push ;;',
         '  diff) case "$FAIL" in empty) return 0 ;; git-error) return 2 ;; *) return 1 ;; esac ;;',
         '  *) echo "$HEAD_SHA" ;; esac; }',
         loop(enter, CANONICAL_L1_FENCE, "echo repair", "BEFORE_FIX=$HEAD_SHA HEAD_SHA=$FIX_HEAD RESEARCH_CYCLE=4",
           "RESEARCH_SOURCE=spec RESEARCH_DIRECTION=retry ATTEMPT_FILE_COUNT=2", clear, pushStep,
-          count, "echo scan", scanStep, disposition, totals, detect), post, 'echo "$EXIT_REASON"',
+          count, "echo scan", scanStep, disposition, totals, detect), "fi", post, 'echo "$EXIT_REASON"',
       ].join("\n"), { ...resumeEnv, LOOP_MODE: mode, HEAD_SHA: step4 === checkpoint ? baseHead : fixHead, FIX_HEAD: fixHead,
         FAIL: fail, SURVIVING_ISSUES_JSON: step4, PATTERN_SCAN_RAW: rawScan, ...extra });
     for (const mode of ["new", "resume"]) {
       reset();
       const failedPush = attempt(mode, "push", "");
       const pushed = readStatus();
+      const schema = skill.match(/^```yaml\n(attempt_base:[\s\S]*?)\n```/m)?.[1] ?? "";
+      const documented = schema.split("\n").map(line => line.split(":")[0]).sort();
+      if (!isDeepStrictEqual(documented, Object.keys(pushed).filter(k => !(k in saved)).sort())) {
+        problems.push("documented attempt fields differ from the saved handoff");
+      }
       if (failedPush !== "repair\npush\npush-failed" || pushed.completed_cycles !== 3 || pushed.cycles !== 3 ||
           pushed.loop_cycles !== 3 || pushed.attempt_base !== "a".repeat(40) || pushed.attempt_head !== "b".repeat(40) ||
           pushed.cycle_phase !== "awaiting-push" || pushed.exit_reason !== "push-failed" ||
@@ -1144,7 +1171,8 @@ async function twinEquivalence(): Promise<string[]> {
         const phase = prior.cycle_phase;
         const [reader] = prior.dispatched_issues;
         const [timer] = prior.pending_issues;
-        const noBinding = mutate(init, "require(any(canonical_digest(sent + held[:i]) == digest for i in sizes))", "pass");
+        // Isolate the older cover, class and checkpoint checks from the independent digests.
+        const noBinding = mutate(noDigests, "require(any(canonical_digest(sent + held[:i]) == digest for i in sizes))", "pass");
         const noCover = mutate(noBinding, "require(canonical(sent + held) == canonical(survivors))", "pass");
         const noTag = mutate(init, "require(all(k not in state for k in ATTEMPT_KEYS))", "pass");
         const noProof = mutate(init, "require(subprocess.run(", "require(True or subprocess.run(");
@@ -1161,16 +1189,25 @@ async function twinEquivalence(): Promise<string[]> {
           ["duplicate dispatch", { dispatched_issues: [reader, reader] }, noCover],
           ["edited dispatch", { dispatched_issues: [{ ...reader, description: "changed" }] }, noCover],
           ["other class", { dispatched_issues: [reader, timer], pending_issues: [] },
-            mutate(init, 'require(all(f.get("defect_class") == assessed for f in sent))', "pass")],
-          ["base", { attempt_base: fixHead },
+            mutate(noDigests, 'require(all(f.get("defect_class") == assessed for f in sent))', "pass")],
+          ["base", { attempt_base: "c".repeat(40) },
             mutate(init, 'require(state["checkpoints"][-1]["head_sha"] == state["attempt_base"])', "pass")],
           ["relabel checkpointed", { cycle_phase: "checkpointed" }, noTag],
           ["relabel idle", { cycle_phase: "idle" }, mutate(noTag, "require(not last or last < n)", "pass")],
         ] as const) {
-          invalidHandoff(mode, phase + " " + name, { ...prior, ...patch }, weak);
+          invalidHandoff(mode, phase + " " + name, { ...prior, ...patch }, weak,
+            "pending_issues" in patch || "dispatched_issues" in patch ? noDigests : init);
         }
         reset(prior);
         const prefix = prior === pushed ? "push\n" : "";
+        const failedDiff = attempt(mode, "git-error", other);
+        const unscanned = readStatus();
+        reset(prior);
+        paired(mode + " " + phase + " diff error", failedDiff === "git-error" &&
+          unscanned.cycle_phase === phase && unscanned.completed_cycles === 3 && !unscanned.landed,
+          attempt(mode, "git-error", other, mutate(push, 'elif [ "$?" -ne 1 ]; then', "elif false; then")) ===
+            prefix + "scan\ntool-unavailable");
+        reset(prior);
         if (attempt(mode, "", "NO ISSUES FOUND") !== prefix + "scan\ntool-unavailable" ||
             readStatus().landed || readStatus().surviving_issues[0]?.defect_class !== "timer") {
           problems.push(mode + " " + phase + " lost the unassessed timer on retry");
@@ -1205,6 +1242,95 @@ async function twinEquivalence(): Promise<string[]> {
       if (attempt(mode, "", "", push, single, l0, { ...replacement, HEAD_SHA: baseHead }) !==
           "repair\npush\nscan\ntool-unavailable") problems.push(mode + " failed single-reader dispatch");
       const retry = readStatus();
+      const timerReview = JSON.stringify([blockers[1]]);
+      // Exit without the post-loop writer, as on interruption between L5 and L6.
+      const interrupt = (reconcile: string) => {
+        reset(retry);
+        const out = attempt(mode, "", "", push + "\nexit 0", timerReview, reconcile);
+        const journal = readStatus();
+        const next = attempt(mode, "", "NO ISSUES FOUND");
+        return { out, journal, next, final: readStatus() };
+      };
+      const kept = interrupt(l0);
+      const lost = interrupt(mutate(l0, "if ! JOURNAL_REVISION=$(cycle_status save)", "if ! true"));
+      paired(mode + " interruption before L6",
+        !kept.out && isDeepStrictEqual(kept.journal.dispatched_issues, retry.dispatched_issues) &&
+        isDeepStrictEqual(kept.journal.pending_issues, [blockers[1]]) && /^[a-f0-9]{64}$/.test(kept.journal.pending_digest) &&
+        kept.next === "scan\ntool-unavailable" && kept.final.landed === false &&
+        isDeepStrictEqual(kept.final.surviving_issues, [blockers[1]]),
+        !lost.out && !lost.journal.pending_issues.length && lost.next === "scan\nclean" && lost.final.landed);
+
+      // A second L0 can append a finding while the first scan is in flight.
+      const noRevision = mutate(init, 'require(revision(old) == env["JOURNAL_REVISION"])', "pass");
+      for (const finished of [false, true]) {
+        const overlappingScan = (script: string) => {
+          reset(retry);
+          const during = ['( SURVIVING_ISSUES_JSON="$TIMER_REVIEW"', l0,
+            ...(finished ? [loop(scan, disposition, totals, detect), post] : []), ")", scan].join("\n");
+          return attempt(mode, "", "NO ISSUES FOUND", push, "[]", l0, { TIMER_REVIEW: timerReview }, script, during);
+        };
+        const staleExit = overlappingScan(init);
+        const current = readStatus();
+        paired(mode + " stale scan exit after " + (finished ? "L6" : "L0"),
+          staleExit === "scan\ntool-unavailable" && !current.landed &&
+          current.cycle_phase === (finished ? "idle" : "awaiting-scan") &&
+          isDeepStrictEqual(finished ? current.surviving_issues : current.pending_issues, [blockers[1]]),
+          overlappingScan(noRevision) === "scan\nclean" && readStatus().landed);
+      }
+
+      reset({ ...firstAbort, surviving_issues: [blockers[0]] });
+      if (attempt(mode, "push", "", push, single, l0, { HEAD_SHA: baseHead }) !== "repair\npush\npush-failed") {
+        problems.push(mode + " failed first dispatch");
+      }
+      const first = readStatus();
+      for (const prior of [retry, first]) for (const phase of ["awaiting-push", "awaiting-scan"]) {
+        const label = [mode, phase, prior.cycles].join(" ");
+        const before = { ...prior, cycle_phase: phase };
+        reset(before);
+        const reconcileOnly = (script: string, step4: string, change = "") => replay([
+          script, helper, change, l0, 'echo "$EXIT_REASON/$SKIP_LOOP/$STATUS_READY"',
+        ].join("\n"), { ...resumeEnv, LOOP_MODE: mode, SURVIVING_ISSUES_JSON: step4 });
+        if (reconcileOnly(init, timerReview) !== "/false/true") problems.push(label + " retry save failed");
+        const appended = readStatus();
+        if (appended.cycle_phase !== phase || !isDeepStrictEqual(appended.pending_issues, [blockers[1]]) ||
+            !isDeepStrictEqual(appended.dispatched_issues, prior.dispatched_issues) ||
+            appended.dispatched_digest !== prior.dispatched_digest || appended.pending_digest === prior.pending_digest) {
+          problems.push(label + " retry changed dispatch or lost pending");
+        }
+        invalidHandoff(mode, label + " erased suffix", { ...appended, pending_issues: [],
+          surviving_issues: prior.dispatched_issues }, noPendingDigest);
+        for (const key of ["dispatched_digest", "pending_digest"]) {
+          for (const value of [undefined, "invalid"]) {
+            reset({ ...appended, [key]: value });
+            if (probe({ LOOP_MODE: mode }) !== closed) problems.push(label + " accepted invalid " + key);
+          }
+        }
+        if (prior === first) {
+          const moved = { ...appended, dispatched_issues: appended.surviving_issues, pending_issues: [] };
+          invalidHandoff(mode, label + " reassigned pending", moved, noDigests);
+          invalidHandoff(mode, label + " edited dispatch only", { ...moved, pending_digest: prior.pending_digest }, noSentDigest);
+        }
+        // Simulate stale in-memory partitions. The writer recomputes digests before taking the lock.
+        for (const [change, guard] of [
+          ["PENDING_ISSUES_JSON='[]'", "require(not (before - after))"],
+          ...(prior === first ? [['DISPATCH_ISSUES_JSON="$PENDING_ISSUES_JSON"',
+            'require(state["dispatched_digest"] == old["dispatched_digest"])']] : []),
+        ]) {
+          reset(appended);
+          const refused = reconcileOnly(init, "[]", change) === "tool-unavailable/true/false" &&
+            isDeepStrictEqual(readStatus(), appended);
+          reset(appended);
+          paired(label + " stale save " + change, refused,
+            reconcileOnly(mutate(init, guard, "pass"), "[]", change) === "/false/true" &&
+            !isDeepStrictEqual(readStatus().surviving_issues, appended.surviving_issues));
+        }
+        reset(appended);
+        reconcileOnly(init, JSON.stringify([blockers[1], { ...blockers[0], defect_class: "writer" }]));
+        const again = readStatus();
+        if (again.pending_issues.map((f: { defect_class: string }) => f.defect_class).join() !== "timer,writer" ||
+            !isDeepStrictEqual(again.dispatched_issues, prior.dispatched_issues)) problems.push(label + " lost a retry blocker");
+      }
+      reset(retry);
       const divergent = { LIVE_SHA: baseHead };
       const refused = attempt(mode, "", "NO ISSUES FOUND", push, "[]", l0, divergent);
       const held = readStatus();
@@ -1253,12 +1379,62 @@ async function twinEquivalence(): Promise<string[]> {
       reset(pushed);
       if (attempt(mode, "", "", mutate(push, 'if [ "$CYCLE_PHASE" = awaiting-push ]', "if false")) ===
           "push\nscan\ntool-unavailable") problems.push("push retry control survived");
+
+      // The fixer may commit internally. Run L4 and L5 against its real checkout, stopping
+      // before the network call or before scanning, without the exit writer as a safety net.
+      const l4 = shellBlock("### L4 — Detect changes");
+      const noSameHead = mutate(init, 'require(state["attempt_file_count"] == 0)', "pass");
+      const noDiff = mutate(push, 'git -C "$WORKTREE_PATH" diff --quiet "$ATTEMPT_BASE" "$ATTEMPT_HEAD"', "false");
+      for (const head of [base, empty, changed]) {
+        git("switch", "-q", "--detach", head);
+        const realHead = { WORKTREE_PATH: repo, HEAD_SHA: head, FIX_HEAD: head };
+        const cycleFive = () => !!dispatch("", mode, { ...complete, HEAD_SHA: head })[0];
+        if (head === changed) {
+          const unavailable = mutate(push, 'git -C "$WORKTREE_PATH" diff --quiet "$ATTEMPT_BASE" "$ATTEMPT_HEAD"', "(exit 2)");
+          const retryChanged = (step: string) => {
+            reset({ ...saved, checkpoints: [{ ...saved.checkpoints[0], head_sha: base }] });
+            const error = attempt(mode, "", "", unavailable, checkpoint, l0, { ...realHead, HEAD_SHA: base });
+            const next = attempt(mode, "", other, step, "[]", l0, realHead);
+            return [error, next, readStatus().cycle_file_count].join("/");
+          };
+          const noRecount = mutate(push, 'elif [ "$FRESH_ATTEMPT" = 0 ] && [ "$CYCLE_FILE_COUNT" = 0 ]; then', "elif false; then");
+          const scanned = "repair\ngit-error/push\nscan\ntool-unavailable/";
+          paired(mode + " changed diff after Git error", retryChanged(push) === scanned + "1",
+            retryChanged(noRecount) === scanned + "0");
+        }
+        for (const phase of ["awaiting-push", "awaiting-scan"]) {
+          const label = [mode, phase, head === base ? "same commit" : head === empty ? "same tree" : "changed"].join(" ");
+          const stop = phase === "awaiting-push" ?
+            mutate(push, 'git -C "$WORKTREE_PATH" push origin HEAD', "exit 0") : push + "\nexit 0";
+          reset({ ...saved, checkpoints: [{ ...saved.checkpoints[0], head_sha: base }] });
+          const start = attempt(mode, "", "", l4 + "\n" + stop, checkpoint, l0, { ...realHead, HEAD_SHA: base });
+          const attemptState = readStatus();
+          const prefix = phase === "awaiting-push" ? "push\n" : "";
+          if (start !== (prefix ? "repair" : "repair\npush") || attemptState.cycle_phase !== phase ||
+              attemptState.attempt_base !== base || attemptState.attempt_head !== head ||
+              attemptState.attempt_file_count !== (head === changed ? 2 : 0) ||
+              attempt(mode, "", other, push, "[]", l0, realHead) !== prefix + "scan\ntool-unavailable" ||
+              readStatus().cycle_file_count !== attemptState.attempt_file_count || cycleFive() !== (head === changed)) {
+            problems.push(label + " genuine Git recovery failed");
+          }
+          if (head === changed) continue;
+          const bad = { ...attemptState, attempt_file_count: 1 };
+          if (head === base) invalidHandoff(mode, label + " positive count", bad, noSameHead);
+          reset(bad);
+          const rejected = attempt(mode, "", other, push, "[]", l0, realHead);
+          const stopped = readStatus();
+          reset(bad);
+          paired(label + " false progress",
+            rejected === (head === base ? "tool-unavailable" : "git-error") &&
+            stopped.completed_cycles === 3 && !stopped.landed && stopped.cycle_phase === phase,
+            attempt(mode, "", other, noDiff, "[]", l0, realHead, head === base ? noSameHead : init) ===
+              prefix + "scan\ntool-unavailable" && cycleFive());
+        }
+      }
     }
     reset();
-    console.log("  handoff regression controls caught: " + controls + "/152");
-    if (controls !== 152) problems.push("handoff control count changed");
-    const firstAbort = { ...saved, cycle_phase: "idle", cycles: 0, loop_cycles: 0, completed_cycles: 0, checkpoints: [], exit_reason: "tool-unavailable",
-      issues_per_cycle: [], blocking_per_cycle: [], files_changed_per_cycle: [], cycle_file_count: 0, prev_fingerprints: [] };
+    console.log("  handoff regression controls caught: " + controls + "/204");
+    if (controls !== 204) problems.push("handoff control count changed");
     for (const previous of [firstAbort, saved]) {
       writeFileSync(path, JSON.stringify(previous));
       for (const mode of ["new", "resume"]) {

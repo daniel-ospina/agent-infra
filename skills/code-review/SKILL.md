@@ -1530,10 +1530,12 @@ fingerprint_recurrence_last_cycle: <0.0-1.0|null>   # the predicate's actual inp
 skill: code-review
 ```
 
-Include all seven fields below only in `awaiting-push` and `awaiting-scan`.
+Include all fields below only in `awaiting-push` and `awaiting-scan`.
 Omit them entirely in `idle` and `checkpointed`. The two issue lists together
 must account for every surviving blocker exactly once per occurrence. Preserve
 the original dispatch and append new Step 4 blockers to the pending list.
+Use `cycle_status save` to compute each list's canonical digest and persist
+the reconciled blockers before retrying the push or scan.
 
 ```yaml
 attempt_base: <pre-fix commit>
@@ -1541,6 +1543,8 @@ attempt_head: <fix commit>
 attempt_file_count: <N>
 dispatched_issues: <nonempty json array>
 pending_issues: <json array>
+dispatched_digest: <SHA-256 of canonical dispatched_issues>
+pending_digest: <SHA-256 of canonical pending_issues>
 research_source: <primary reference>
 research_direction: <repair decision>
 ```
