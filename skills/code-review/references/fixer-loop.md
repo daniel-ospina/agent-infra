@@ -161,7 +161,15 @@ for f in issues:
     (blocking if verdict == 'blocking' else follow_ups).append({**f, 'disposition': verdict, 'disposition_reason': reason})
 # A partial scan does not resolve another class by omission. Match a newly
 # attributed finding to its previous unclassified form, preserving distinct classes.
-for old in json.loads(sys.argv[3]) if len(sys.argv) > 3 else []:
+prior = json.loads(sys.argv[3]) if len(sys.argv) > 3 else []
+if len(sys.argv) > 5 and sys.argv[5] in ('awaiting-push', 'awaiting-scan'):
+    # Keep the reviewed partition intact until L6. Append only additional reports.
+    for old in prior:
+        if old in blocking:
+            blocking.remove(old)
+    blocking = prior + blocking
+    prior = []
+for old in prior:
     if not any(all(old.get(k) == f.get(k) for k in ('file', 'location', 'outcome'))
                and (not old.get('defect_class') or old.get('defect_class') == f.get('defect_class'))
                for f in blocking):
@@ -171,7 +179,7 @@ for old in json.loads(sys.argv[4]) if len(sys.argv) > 4 else []:
     if old not in follow_ups:
         follow_ups.append(old)
 print(json.dumps({'blocking': blocking, 'follow_ups': follow_ups, 'actionable': actionable and bool(blocking)}))
-" "$1" "$2" "${3:-[]}" "${4:-[]}"
+" "$1" "$2" "${3:-[]}" "${4:-[]}" "${5:-}"
 }
 
 # The ceiling is THIS change's own (#1537) — `proportional-gates` §Review Cycles owns the
@@ -207,7 +215,8 @@ Use `LOOP_MODE=resume` for a handoff. Keep the same PR-specific `CYCLE_STATUS_PA
 across checkouts. Even `new` recovers an unfinished review of this PR. Preserve Step 3.6
 risk and declared-threat checks on re-entry. Recover an invalid status before retrying.
 Supply the fresh reviewer record here as `APPROACH_CHECK_RAW` or the four individual
-review fields. If both are supplied, every supplied field must match exactly.
+review fields. Supply either zero or all four individual fields, even with a raw
+record. When both forms are present they must match exactly.
 A changed record needs fresh matching diagnosis fields before L1. L0 binds
 the proof to the live commit and the full set of surviving blockers. Supply
 new research and verified progress when either changes, even within the
@@ -237,11 +246,42 @@ JOINT_FIELDS=(
 )
 PROOF_FIELDS=(RESEARCH_CYCLE RESEARCH_SOURCE RESEARCH_DIRECTION PROGRESS_EVIDENCE CYCLE_FILE_COUNT "${JOINT_FIELDS[@]}")
 unset CYCLE LOOP_CYCLES ATTEMPT_BASE ATTEMPT_HEAD CYCLE_PHASE RESERVED_FROM
+CHECKPOINT_VALID=0
+REQUIRE_FRESH_PROOF=0
 LANDED=0
 BLOCKING_ISSUES_JSON='[]'
 STALL_NEW_COUNT=0
 STALL_THRESHOLD="${STALL_THRESHOLD:-0.8}"
 STATUS_READY=false
+
+# L1 and interrupted attempts check the same joint proof.
+JOINT_VALIDATOR='
+    const [cycle, raw] = process.argv.slice(1);
+    const e = process.env;
+    const text = s => typeof s === "string" && s.trim().length > 0 && !/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/.test(s);
+    const required = [e.RESEARCH_SOURCE, e.RESEARCH_DIRECTION, e.PROGRESS_EVIDENCE,
+      e.APPROACH_CLASS, e.APPROACH_EVIDENCE, e.DIAGNOSIS_CAUSE, e.DIAGNOSIS_REASON,
+      e.DIAGNOSIS_SOURCE, e.DIAGNOSIS_ALTERNATIVE];
+    const refutation = [e.APPROACH_REFUTATION, e.APPROACH_REFUTATION_EVIDENCE];
+    const bounds = [e.DIAGNOSIS_TARGET, e.DIAGNOSIS_STOPPING_INVARIANT];
+    if (e.APPROACH_CYCLE !== cycle || e.DIAGNOSIS_CYCLE !== cycle ||
+        !["sound", "whack-a-mole-reframe"].includes(e.APPROACH_CHECK) ||
+        e.DIAGNOSIS_CLASS !== e.APPROACH_CLASS ||
+        ![...bounds, ...refutation].every(s => s === undefined || text(s))) process.exit(1);
+    if (e.DIAGNOSIS_ACTION === "change-direction") required.push(...bounds);
+    else if (e.DIAGNOSIS_ACTION !== "continue") process.exit(1);
+    else if (e.APPROACH_CHECK !== "sound") required.push(...refutation);
+    if (!required.every(text)) process.exit(1);
+    const issues = JSON.parse(raw);
+    if (!Array.isArray(issues)) process.exit(1);
+    const dispatch = [], pending = [];
+    for (const issue of issues) {
+      if (issue.defect_class === e.APPROACH_CLASS) dispatch.push(issue);
+      else pending.push(issue);
+    }
+    if (!dispatch.length) process.exit(1);
+    console.log(JSON.stringify(dispatch) + "\t" + JSON.stringify(pending));
+  '
 
 parse_approach_check_record() {
   local record
@@ -271,16 +311,16 @@ parse_approach_check_record() {
 }
 
 reconcile_review() {
-  local key
-  for key in APPROACH_CHECK_RAW "${REVIEW_FIELDS[@]}"; do
-    if [[ -v $key ]]; then
-      if ! parse_approach_check_record; then
-        unset "${JOINT_FIELDS[@]}"
-        APPROACH_CHECK=invalid
-      fi
-      break
-    fi
+  local key supplied_count=0
+  for key in "${REVIEW_FIELDS[@]}"; do
+    if [[ ${!key+x} ]]; then (( ++supplied_count )); fi
   done
+  if [[ -v APPROACH_CHECK_RAW ]] || (( supplied_count )); then
+    if ! (( supplied_count == 0 || supplied_count == 4 )) || ! parse_approach_check_record; then
+      unset "${JOINT_FIELDS[@]}"
+      APPROACH_CHECK=invalid
+    fi
+  fi
   unset APPROACH_CHECK_RAW
 }
 
@@ -298,14 +338,14 @@ verify_heads() {
 
 # A single classifier serves both the fresh scan and the saved scan.
 cycle_status() (
-  export PR_NUMBER CYCLE_STATUS_PATH LOOP_MODE CYCLE LOOP_CYCLES CHECKPOINTS_JSON
+  export JOINT_VALIDATOR PR_NUMBER CYCLE_STATUS_PATH LOOP_MODE CYCLE LOOP_CYCLES CHECKPOINTS_JSON
   export ISSUES_PER_CYCLE_JSON BLOCKING_PER_CYCLE_JSON FILES_CHANGED_PER_CYCLE_JSON
   export PREV_FINGERPRINTS_JSON FOLLOW_UPS_JSON RISK_CLASS LANDED EXIT_REASON
-  export CYCLE_PHASE ATTEMPT_BASE ATTEMPT_HEAD PENDING_ISSUES_JSON STALL_THRESHOLD
+  export CYCLE_PHASE ATTEMPT_BASE ATTEMPT_HEAD DISPATCH_ISSUES_JSON PENDING_ISSUES_JSON STALL_THRESHOLD
   export LEGACY_HISTORY LEGACY_CHECKPOINTS_JSON COMPLETED_FILE_COUNT CURRENT_HEAD FRESH_PROOF_JSON
   export DETECTOR_FIRED STALL_RECURRENCE SURVIVING_ISSUES_JSON "${PROOF_FIELDS[@]}"
   CYCLE_CAP="${BOUND:-${CLASS_BOUND:-0}}" python3 - "$1" "${PROOF_FIELDS[@]}" <<'PY_STATUS'
-import fcntl, hashlib, json, os, re, sys, tempfile, yaml
+import fcntl, hashlib, json, os, re, subprocess, sys, tempfile, yaml
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -318,6 +358,12 @@ pr = int(env["PR_NUMBER"])
 counts = ["issues_per_cycle", "blocking_per_cycle", "files_changed_per_cycle"]
 arrays = counts + ["prev_fingerprints", "follow_ups", "checkpoints"]
 pending = ("awaiting-push", "awaiting-scan")
+ATTEMPT_KEYS = ("attempt_base", "attempt_head", "attempt_file_count", "dispatched_issues",
+                "pending_issues", "research_source", "research_direction")
+BASE_KEYS = {*arrays, "pr_number", "cycles", "loop_cycles", "completed_cycles", "cycle_phase",
+             "stall_threshold", "surviving_issues", "landed", "exit_reason", "risk_class", "cycle_cap",
+             "detector_fired", "fingerprint_recurrence_last_cycle", "cycle_file_count", "skill", "ts",
+             "legacy_history", "legacy_checkpoints"}
 detectors = ("honest-stuck", "fingerprint-stall", "zero-progress")
 research = ("RESEARCH_SOURCE", "RESEARCH_DIRECTION", "PROGRESS_EVIDENCE")
 
@@ -376,12 +422,17 @@ def scoped(owner):
 def sha(value):
     return isinstance(value, str) and re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", value)
 
-def binding():
+def canonical(issues):
     # Stall fingerprints deliberately ignore wording. Authorization cannot.
     keys = ("severity", "origin", "file", "outcome", "location", "description", "suggestion", "defect_class")
-    rows = [{k: item.get(k) for k in keys} for item in state["surviving_issues"]]
-    canonical = json.dumps(sorted(rows, key=json.dumps), sort_keys=True, separators=(",", ":"))
-    return dict(head_sha=env["CURRENT_HEAD"], findings_digest=hashlib.sha256(canonical.encode()).hexdigest())
+    rows = [{k: item.get(k) for k in keys} for item in issues]
+    return json.dumps(sorted(rows, key=json.dumps), sort_keys=True, separators=(",", ":"))
+
+def canonical_digest(issues):
+    return hashlib.sha256(canonical(issues).encode()).hexdigest()
+
+def binding():
+    return dict(head_sha=env["CURRENT_HEAD"], findings_digest=canonical_digest(state["surviving_issues"]))
 
 def legacy_row(row):
     return isinstance(row["cycle"], str) and set(row) <= {
@@ -393,26 +444,63 @@ def complete_history(state):
     n = state["cycles"]
     return n == state["loop_cycles"] and all(len(state[k]) == n for k in counts)
 
+def validate_phase(state, last):
+    phase, n = state["cycle_phase"], state["cycles"]
+    survivors = state["surviving_issues"]
+    require(set(state) <= BASE_KEYS.union(ATTEMPT_KEYS))
+    if phase not in pending:
+        require(all(k not in state for k in ATTEMPT_KEYS))
+        if phase == "checkpointed":
+            require(n > 0 and last == n)
+            require(not state["landed"] and survivors and
+                    state["checkpoints"][-1]["findings_digest"] == canonical_digest(survivors))
+        else:
+            require(not last or last < n)
+        return
+
+    require(not state["landed"] and survivors and all(k in state for k in ATTEMPT_KEYS))
+    require(sha(state["attempt_base"]) and sha(state["attempt_head"]) and number(state["attempt_file_count"]))
+    for k in research[:2]:
+        value = state[k.lower()]
+        require(safe(k, value, n + 1) and value.strip())
+    sent, held = state["dispatched_issues"], state["pending_issues"]
+    require(isinstance(sent, list) and sent and isinstance(held, list))
+    require(all(isinstance(f, dict) for f in sent + held))
+    # Sorted rows preserve multiplicity, including identical reports.
+    require(canonical(sent + held) == canonical(survivors))
+    if n >= 3:
+        require(last == n)
+        row = state["checkpoints"][-1]
+        assessed = row.get("approach_class")
+        require(isinstance(assessed, str) and assessed.strip())
+        # Exact cover puts every other class in held.
+        require(all(f.get("defect_class") == assessed for f in sent))
+        # Recheck the completed repair in isolation from the attempt's new research.
+        require(row.get("research_cycle") == str(n) and state["cycle_file_count"] > 0)
+        evidence = {k: row[k.lower()] for k in proof if row.get(k.lower()) is not None}
+        require(subprocess.run(["node", "-e", env["JOINT_VALIDATOR"], "--", str(n), json.dumps(sent)],
+                               env={"PATH": env["PATH"], **evidence}, stdout=subprocess.DEVNULL).returncode == 0)
+    if last and last == n:
+        require(state["checkpoints"][-1]["head_sha"] == state["attempt_base"])
+        # Re-entry may append Step 4 findings, never erase a reviewed blocker
+        # from both halves of the accounting. Early repairs dispatched all.
+        digest = state["checkpoints"][-1]["findings_digest"]
+        sizes = range(len(held), -1, -1) if n >= 3 else (0,)
+        require(any(canonical_digest(sent + held[:i]) == digest for i in sizes))
+
 def validate(state):
     n = state["cycles"]
     legacy = state.get("legacy_history", False)
     require(type(legacy) is bool and number(n) and number(state["loop_cycles"]))
     if legacy:
         require(state["loop_cycles"] <= n and state["cycle_file_count"] == 0)
+        require(state["cycle_phase"] not in pending and not set(state).intersection(ATTEMPT_KEYS))
     else:
         require(number(state.get("completed_cycles")) and n == state["completed_cycles"])
     require(number(state["cycle_cap"]) and number(state["cycle_file_count"]))
     require(state["risk_class"] in ("low", "low-medium", "medium-high", "high", "unresolved"))
     phase = state["cycle_phase"]
     require(phase in ("idle", "checkpointed", *pending))
-    if phase in pending:
-        require(not legacy and not state["landed"] and n == state["loop_cycles"])
-        for k in ("attempt_base", "attempt_head"):
-            require(sha(state.get(k)))
-        require(isinstance(state["pending_issues"], list) and all(isinstance(f, dict) for f in state["pending_issues"]))
-        require(number(state["attempt_file_count"]))
-        for k in research[:2]:
-            require(safe(k, state[k.lower()], n + 1))
     reason = state["exit_reason"]
     require(reason in (*detectors, "", "clean", "convergence", "cycle-cap", "proportional-capped",
                        "adversarial-capped", "no-loop-budget", "tool-unavailable", "pr-closed", "git-error", "push-failed"))
@@ -444,6 +532,7 @@ def validate(state):
         if legacy:
             require(legacy_row(row))
         else:
+            require(set(row) <= {"cycle", "head_sha", "findings_digest", *(k.lower() for k in proof)})
             require(sha(row.get("head_sha")))
             digest = row.get("findings_digest")
             require(isinstance(digest, str) and re.fullmatch("[0-9a-f]{64}", digest))
@@ -451,10 +540,8 @@ def validate(state):
             v = row.get(key.lower())
             require(v is None or isinstance(v, str) and (legacy or safe(key, v, cycle)))
     if not legacy:
-        if phase == "checkpointed":
-            require(n > 0 and last == n)
-        elif phase == "idle":
-            require(not last or last < n)
+        validate_phase(state, last)
+        require(state["cycle_file_count"] == (state["files_changed_per_cycle"][-1] if n else 0))
     if last and last == n:
         count = state["cycle_file_count"]
         recorded = state["checkpoints"][-1].get("cycle_file_count")
@@ -536,18 +623,18 @@ if op == "load":
         stop = stop or "tool-unavailable"
     emit("LEGACY_CHECKPOINTS_JSON", json.dumps(state.get("legacy_checkpoints", [])))
     if phase in pending:
-        emit("SAVED_ISSUES_JSON", json.dumps(state["surviving_issues"]))
+        emit("DISPATCH_ISSUES_JSON", json.dumps(state["dispatched_issues"]))
         emit("ATTEMPT_BASE", state["attempt_base"])
         emit("ATTEMPT_HEAD", state["attempt_head"])
         emit("CYCLE_FILE_COUNT", state["attempt_file_count"])
         emit("RESEARCH_CYCLE", n + 1)
         for key in research[:2]:
             emit(key, state[key.lower()])
-    elif state.get("legacy_history"):
-        emit("CYCLE_FILE_COUNT", 0)
     elif n and not stop:
         # Hold caller input apart from saved history until L0 has reconciled blockers.
         emit("FRESH_PROOF_JSON", json.dumps({k: env[k] for k in proof if k in env}))
+        if state.get("legacy_history"):
+            emit("CYCLE_FILE_COUNT", 0)
     emit("PENDING_ISSUES_JSON", json.dumps(state["pending_issues"] if phase in pending else state["surviving_issues"]))
     emit("CYCLE", n)
     emit("LOOP_CYCLES", state["loop_cycles"])
@@ -566,7 +653,7 @@ state = {key: json.loads(env[key.upper() + "_JSON"]) for key in arrays}
 phase = env["CYCLE_PHASE"]
 completed = int(env["LOOP_CYCLES"])
 state.update(pr_number=pr, cycles=int(env["CYCLE"]), loop_cycles=completed, completed_cycles=completed,
-             cycle_phase=phase, attempt_base=None, stall_threshold=threshold,
+             cycle_phase=phase, stall_threshold=threshold,
              surviving_issues=json.loads(env["SURVIVING_ISSUES_JSON"]),
              landed=env["LANDED"] == "1", exit_reason=env["EXIT_REASON"], risk_class=env["RISK_CLASS"],
              cycle_cap=int(env["CYCLE_CAP"]), detector_fired=env["DETECTOR_FIRED"],
@@ -580,6 +667,7 @@ if env["LEGACY_HISTORY"] == "1" and phase not in pending:
     state["cycle_file_count"] = 0
 if phase in pending:
     state.update(cycles=completed, attempt_base=env["ATTEMPT_BASE"], attempt_head=env["ATTEMPT_HEAD"],
+                 dispatched_issues=json.loads(env["DISPATCH_ISSUES_JSON"]),
                  pending_issues=json.loads(env["PENDING_ISSUES_JSON"]), attempt_file_count=state["cycle_file_count"],
                  cycle_file_count=int(env["COMPLETED_FILE_COUNT"]), research_source=env["RESEARCH_SOURCE"],
                  research_direction=env["RESEARCH_DIRECTION"])
@@ -587,10 +675,12 @@ if phase in pending:
 if op == "authorize":
     n = state["cycles"]
     history = state["checkpoints"]
-    current = phase == "checkpointed"
+    current = bool(history) and int(history[-1]["cycle"]) == n
     row = history[-1] if current else {"cycle": n}
     identity = binding()
-    matches = current and all(row[k] == v for k, v in identity.items())
+    legacy = state.get("legacy_history", False)
+    matches = not legacy and current and all(row[k] == v for k, v in identity.items())
+    emit("CHECKPOINT_VALID", int(matches))
     restored = {k: row.get(k.lower()) if matches else None for k in proof}
     fresh = json.loads(env["FRESH_PROOF_JSON"])
     groups = []
@@ -608,29 +698,30 @@ if op == "authorize":
         valid = all(safe(k, fresh[k], n) for k in keys if k in fresh)
         for k in keys:
             restored[k] = fresh.get(k) if valid else None
-    # Inside the initial budget L1 can dispatch without progress. Do not rebind
-    # an early checkpoint until the replacement proof is complete.
-    if current and not matches and n < 3:
-        if not state["cycle_file_count"] or not all((restored[k] or "").strip() for k in research):
-            emit("ACTIONABLE", "false")
-            raise SystemExit
-    if matches or groups:
+    if legacy:
+        if fresh.get("CYCLE_FILE_COUNT") == str(state["files_changed_per_cycle"][-1]):
+            restored["CYCLE_FILE_COUNT"] = fresh["CYCLE_FILE_COUNT"]
+    else:
+        # Only the completed scan can attest how many files changed.
         restored["CYCLE_FILE_COUNT"] = str(state["cycle_file_count"])
-    if groups:
-        row.update(identity, **{k.lower(): v for k, v in restored.items()})
-        if not current:
-            history.append(row)
-        state["cycle_phase"] = "checkpointed"
+    if matches and groups:
+        # A conflicting reviewer record revokes the old verdict even on refusal.
+        row.update({k.lower(): v for k, v in restored.items()})
         persist()
-        emit("CYCLE_PHASE", "checkpointed")
+        emit("CHECKPOINTS_JSON", json.dumps(history))
+    elif not legacy and current and not matches:
+        # Keep the reconciled blockers on exit without attributing old proof to them.
+        history.pop()
+        emit("CYCLE_PHASE", "idle")
         emit("CHECKPOINTS_JSON", json.dumps(history))
     for key, value in restored.items():
         if value is not None:
             emit(key, value)
     raise SystemExit
 
-persist()
-if op == "checkpoint":
+if op != "replace":
+    persist()
+if op in ("checkpoint", "replace"):
     row = {key.lower(): env.get(key) for key in proof}
     state["cycle_phase"] = "checkpointed"
     state["checkpoints"].append(dict(cycle=state["cycles"], **binding(), **row))
@@ -646,6 +737,21 @@ apply_status() {
     value="${assignment#*=}"
     printf -v "${assignment%%=*}" '%s' "${value//$'\036'/$'\n'}"
   done <<< "$1"
+}
+
+save_replacement() {
+  local updated
+  if [ "$LEGACY_HISTORY" = 1 ]; then
+    LEGACY_CHECKPOINTS_JSON=$CHECKPOINTS_JSON
+    CHECKPOINTS_JSON='[]'
+    LEGACY_HISTORY=0
+  fi
+  updated=$(CYCLE=$RESERVED_FROM cycle_status replace) || return 1
+  CHECKPOINTS_JSON=$updated
+  CYCLE_PHASE=checkpointed
+  COMPLETED_FILE_COUNT=$CYCLE_FILE_COUNT
+  REQUIRE_FRESH_PROOF=0
+  CHECKPOINT_VALID=1
 }
 
 reconcile_review
@@ -675,29 +781,29 @@ if [ "$SKIP_LOOP" != "true" ]; then
   fi
 fi
 if [ "$SKIP_LOOP" != "true" ]; then
-  DISPOSITION=$(disposition_json "$SURVIVING_ISSUES_JSON" "$ALLOWLIST_JSON" "$PENDING_ISSUES_JSON" "$FOLLOW_UPS_JSON")
+  DISPOSITION=$(disposition_json "$SURVIVING_ISSUES_JSON" "$ALLOWLIST_JSON" "$PENDING_ISSUES_JSON" "$FOLLOW_UPS_JSON" "$CYCLE_PHASE")
   BLOCKING_ISSUES_JSON=$(python3 -c "import json,sys; print(json.dumps(json.loads(sys.argv[1])['blocking']))" "$DISPOSITION")
   FOLLOW_UPS_JSON=$(python3 -c "import json,sys; print(json.dumps(json.loads(sys.argv[1])['follow_ups']))" "$DISPOSITION")
   ACTIONABLE=$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["actionable"])' "$DISPOSITION" | tr '[:upper:]' '[:lower:]')
   SURVIVING_ISSUES_JSON="$BLOCKING_ISSUES_JSON"
   if [[ "$CYCLE_PHASE" = awaiting-* ]]; then
-    # Step 4's new blockers need explicit reconciliation at L6. Keep the old
-    # dispatch for abort reporting only, so a successful scan can resolve it.
+    # A retry never expands the original dispatch. Step 4 blockers await L6.
     PENDING_ISSUES_JSON="$BLOCKING_ISSUES_JSON"
     SURVIVING_ISSUES_JSON=$(python3 -c '
 import json, sys
-current, saved = map(json.loads, sys.argv[1:])
-print(json.dumps(current + [f for f in saved if f not in current]))
-' "$PENDING_ISSUES_JSON" "$SAVED_ISSUES_JSON")
+held, sent = map(json.loads, sys.argv[1:])
+print(json.dumps(held + sent))
+' "$PENDING_ISSUES_JSON" "$DISPATCH_ISSUES_JSON")
   elif [ "$BLOCKING_ISSUES_JSON" = "[]" ]; then
     # Nothing blocks. The round already happened (Step 4), so this IS a landing: no loop ran, and
     # none is owed. LANDED=1 keeps the prefix table honest about that.
     LANDED=1
     if [ "$FOLLOW_UPS_JSON" = "[]" ]; then EXIT_REASON="clean"; else EXIT_REASON="proportional-capped"; fi
     SKIP_LOOP=true
-  elif [ -n "${FRESH_PROOF_JSON:-}" ]; then
+  elif (( CYCLE > 0 )); then
     if STATUS_VARS=$(cycle_status authorize); then
       apply_status "$STATUS_VARS"
+      if [ "$CHECKPOINT_VALID" != 1 ]; then REQUIRE_FRESH_PROOF=1; fi
     else
       EXIT_REASON="tool-unavailable"; SKIP_LOOP=true; STATUS_READY=false
     fi
@@ -734,36 +840,10 @@ joint_review_allows_repair() {
   fi
   local partition
   export RESEARCH_SOURCE RESEARCH_DIRECTION PROGRESS_EVIDENCE "${JOINT_FIELDS[@]}"
-  partition=$(node -e '
-    const [cycle, raw] = process.argv.slice(1);
-    const e = process.env;
-    const text = s => typeof s === "string" && s.trim().length > 0 && !/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/.test(s);
-    const required = [e.RESEARCH_SOURCE, e.RESEARCH_DIRECTION, e.PROGRESS_EVIDENCE,
-      e.APPROACH_CLASS, e.APPROACH_EVIDENCE, e.DIAGNOSIS_CAUSE, e.DIAGNOSIS_REASON,
-      e.DIAGNOSIS_SOURCE, e.DIAGNOSIS_ALTERNATIVE];
-    const refutation = [e.APPROACH_REFUTATION, e.APPROACH_REFUTATION_EVIDENCE];
-    const bounds = [e.DIAGNOSIS_TARGET, e.DIAGNOSIS_STOPPING_INVARIANT];
-    if (e.APPROACH_CYCLE !== cycle || e.DIAGNOSIS_CYCLE !== cycle ||
-        !["sound", "whack-a-mole-reframe"].includes(e.APPROACH_CHECK) ||
-        e.DIAGNOSIS_CLASS !== e.APPROACH_CLASS ||
-        ![...bounds, ...refutation].every(s => s === undefined || text(s))) process.exit(1);
-    if (e.DIAGNOSIS_ACTION === "change-direction") required.push(...bounds);
-    else if (e.DIAGNOSIS_ACTION !== "continue") process.exit(1);
-    else if (e.APPROACH_CHECK !== "sound") required.push(...refutation);
-    if (!required.every(text)) process.exit(1);
-    const issues = JSON.parse(raw);
-    if (!Array.isArray(issues)) process.exit(1);
-    const dispatch = [], pending = [];
-    for (const issue of issues) {
-      if (issue.defect_class === e.APPROACH_CLASS) dispatch.push(issue);
-      else pending.push(issue);
-    }
-    if (!dispatch.length) process.exit(1);
-    console.log(JSON.stringify(dispatch) + "\t" + JSON.stringify(pending));
-  ' -- "$((CYCLE - 1))" "$SURVIVING_ISSUES_JSON") || return 1
+  partition=$(node -e "$JOINT_VALIDATOR" -- "$((CYCLE - 1))" "$SURVIVING_ISSUES_JSON") || return 1
   IFS=$'\t' read -r DISPATCH_ISSUES_JSON PENDING_ISSUES_JSON <<< "$partition"
 }
-if [ "${ACTIONABLE:-}" != true ] || { (( CYCLE > BOUND || CYCLE > 3 || ${LEGACY_HISTORY:-0} )) && ! {
+if [ "${ACTIONABLE:-}" != true ] || { (( CYCLE > BOUND || CYCLE > 3 || ${REQUIRE_FRESH_PROOF:-0} )) && ! {
   { [ "$RISK_CLASS" = low ] || [ "$RISK_CLASS" = low-medium ] ||
     [ "$RISK_CLASS" = medium-high ] || [ "$RISK_CLASS" = high ]; } &&
   [[ ( "$CYCLE" = 1 ||
@@ -780,6 +860,9 @@ if [ "${ACTIONABLE:-}" != true ] || { (( CYCLE > BOUND || CYCLE > 3 || ${LEGACY_
   elif [ "$BOUND" -eq 10 ]; then EXIT_REASON="cycle-cap"
   else EXIT_REASON="proportional-capped"; fi
   break
+fi
+if [ "${REQUIRE_FRESH_PROOF:-0}" = 1 ] && ! save_replacement; then
+  EXIT_REASON="tool-unavailable"; STATUS_READY=false; break
 fi
 unset RESEARCH_CYCLE RESEARCH_SOURCE RESEARCH_DIRECTION ACTIONABLE
 PR_STATE=$(gh pr view $PR_NUMBER --json state --jq '.state' 2>/dev/null || echo "UNKNOWN")

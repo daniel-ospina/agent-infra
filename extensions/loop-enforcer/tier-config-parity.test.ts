@@ -64,7 +64,7 @@ import { createHash } from "node:crypto";
 
 import { evaluateTermination, REVIEW_CYCLE_CAPS, STALL_THRESHOLD, TIER_CONFIG, type CycleData } from "./termination.ts";
 import { spawnSync } from "node:child_process";
-import { CANONICAL_L1_FENCE } from "./review-gate-fixture.ts";
+import { CANONICAL_JOINT_VALIDATOR, CANONICAL_L1_FENCE } from "./review-gate-fixture.ts";
 export { CANONICAL_L1_FENCE };
 import { decideRound, type RoundInput } from "./review-scale.ts";
 
@@ -848,6 +848,9 @@ function countBoundAssignments(text: string): number {
  */
 export function l1FenceViolations(md: string): string[] {
   const violations: string[] = [];
+  if (md.split(CANONICAL_JOINT_VALIDATOR).length !== 2 || countBareToken(md, "JOINT_VALIDATOR=") !== 1) {
+    violations.push("fixer-loop: the shared joint proof validator must appear exactly once, byte-for-byte");
+  }
   const occurrences = md.split(CANONICAL_L1_BLOCK).length - 1;
   if (occurrences !== 1) {
     violations.push(
@@ -1160,7 +1163,7 @@ test("the code reviewer scopes the cycle-three exception to a structured approac
 // still rejects any change to the Markdown fence, including decoy blocks.
 test("the approved L1 gate agrees with decideRound before and after three repairs", () => {
   const script = [
-    "set -eu", "shopt -s nocasematch", "gh() { echo OPEN; }", "while true; do", CANONICAL_L1_FENCE,
+    "set -eu", "shopt -s nocasematch", "gh() { echo OPEN; }", CANONICAL_JOINT_VALIDATOR, "while true; do", CANONICAL_L1_FENCE,
     "exit 0", "done", 'test -n "$EXIT_REASON" && exit 42',
   ].join("\n");
   for (const [n, adversarial] of [[1, false], [2, false], [2, true], [3, false], [10, false]] as const) {
@@ -1228,8 +1231,9 @@ for (const [name, original, replacement] of [
   ["missing progress", '"${PROGRESS_EVIDENCE:-}" =~ [^[:space:]]', "1 = 1"],
 ]) {
   test(`rejects checkpoint drift — ${name}`, () => {
-    ok(CANONICAL_L1_FENCE.includes(original), `missing mutation target: ${original}`);
-    const changed = FENCE_SRC.replace(CANONICAL_L1_BLOCK, CANONICAL_L1_BLOCK.replace(original, replacement));
+    const target = CANONICAL_JOINT_VALIDATOR.includes(original) ? CANONICAL_JOINT_VALIDATOR : CANONICAL_L1_BLOCK;
+    ok(target.includes(original), `missing mutation target: ${original}`);
+    const changed = FENCE_SRC.replace(target, target.replace(original, replacement));
     ok(changed !== FENCE_SRC && l1FenceViolations(changed).length > 0);
   });
 }

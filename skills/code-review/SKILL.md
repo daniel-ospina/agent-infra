@@ -1502,7 +1502,9 @@ PR file is absent. Both `new` and `resume` recover unfinished work. A missing ex
 resume, a foreign unfinished custom file or invalid state stops without overwriting it.
 Recompute stalls before L0. Retry an interrupted push or scan on its recorded head
 before another repair, even on empty Step 4 results. Only a completed scan advances
-the count. Only restore proof from the checkpoint for that count.
+the count. Restore proof only from a native checkpoint for that count whose
+head and findings digest match the live head and reconciled blockers. Otherwise
+require fresh proof before dispatch, including after an interrupted early scan.
 
 ```yaml
 exit_reason: <clean|fingerprint-stall|honest-stuck|zero-progress|cycle-cap|proportional-capped|no-loop-budget|tool-unavailable|pr-closed|git-error|push-failed|adversarial-capped|convergence>
@@ -1511,8 +1513,6 @@ cycles: <N>
 loop_cycles: <N>
 completed_cycles: <N>                    # same as loop_cycles
 cycle_phase: <idle|awaiting-push|awaiting-scan|checkpointed>
-attempt_base: <pre-fix commit|null>
-attempt_head: <fix commit>              # interrupted attempts also retain their research, file count and pending issues
 stall_threshold: <number>
 landed: <boolean>
 prev_fingerprints: <json array>
@@ -1528,6 +1528,21 @@ files_changed_per_cycle: <json array>
 detector_fired: <fingerprint-stall|honest-stuck|zero-progress|''>   # which layer fired, or empty
 fingerprint_recurrence_last_cycle: <0.0-1.0|null>   # the predicate's actual input; null on a zero-progress exit, which fires before the scan
 skill: code-review
+```
+
+Include all seven fields below only in `awaiting-push` and `awaiting-scan`.
+Omit them entirely in `idle` and `checkpointed`. The two issue lists together
+must account for every surviving blocker exactly once per occurrence. Preserve
+the original dispatch and append new Step 4 blockers to the pending list.
+
+```yaml
+attempt_base: <pre-fix commit>
+attempt_head: <fix commit>
+attempt_file_count: <N>
+dispatched_issues: <nonempty json array>
+pending_issues: <json array>
+research_source: <primary reference>
+research_direction: <repair decision>
 ```
 
 > Record `risk_class` and `cycle_cap` so a later reviewer can verify when progress checks began.

@@ -22,7 +22,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, unlinkSync
 import { dirname, join } from "path";
 import { fileURLToPath, pathToFileURL } from "url";
 import { tmpdir } from "node:os";
-import { CANONICAL_L1_FENCE } from "./review-gate-fixture.ts";
+import { CANONICAL_JOINT_VALIDATOR, CANONICAL_L1_FENCE } from "./review-gate-fixture.ts";
 import * as real from "./review-scale.ts";
 import { REVIEW_CYCLE_CAPS } from "./termination.ts";
 import type { Disposition, RoundDecision, CapResolution, ReviewFinding } from "./review-scale.ts";
@@ -797,6 +797,14 @@ async function twinEquivalence(): Promise<string[]> {
       if (!rejected || !bypassed) problems.push(name + (rejected ? " mutant survived" : " failed open"));
       else controls++;
     };
+    const invalidHandoff = (mode: string, name: string, bad: typeof saved, mutant: string) => {
+      reset(bad);
+      const status = (script: string) => replay(["{", script, "} 2>&1",
+        'echo "$EXIT_REASON/$SKIP_LOOP/$LANDED/${CYCLE:-unset}"'].join("\n"), { ...resumeEnv, LOOP_MODE: mode });
+      paired(mode + " invalid " + name,
+        status(init) === "Invalid review handoff\ntool-unavailable/true/0/unset" && isDeepStrictEqual(readStatus(), bad),
+        status(mutant).startsWith("/false/0/"));
+    };
     const edited = JSON.stringify([{ ...blockers[0], description: "different failure" }, blockers[1]]);
     const reviewer = { APPROACH_CYCLE: "3", APPROACH_CHECK: "sound", APPROACH_CLASS: "reader", APPROACH_EVIDENCE: "fixture: A" };
     const replacement = { ...reviewer, ...diagnosis, RESEARCH_CYCLE: "3", RESEARCH_SOURCE: "fresh",
@@ -813,7 +821,9 @@ async function twinEquivalence(): Promise<string[]> {
         reset(sound);
         const weak = mutate(init, "row[k] == v", ignore + " or row[k] == v");
         paired(mode + " stale " + name, !brief && reason === "cycle-cap" && held.cycles === 3 &&
-          isDeepStrictEqual(held.checkpoints, sound.checkpoints) && isDeepStrictEqual(held.prev_fingerprints, sound.prev_fingerprints),
+          held.cycle_phase === "idle" && !held.checkpoints.length &&
+          held.surviving_issues[0].description === ("SURVIVING_ISSUES_JSON" in patch ? "different failure" : blockers[0].description) &&
+          isDeepStrictEqual(held.prev_fingerprints, sound.prev_fingerprints),
           dispatch("", mode, patch, l2, weak)[0].includes("APPROACH_CHECK: sound"));
       }
       reset(sound);
@@ -835,11 +845,11 @@ async function twinEquivalence(): Promise<string[]> {
         }
       }
       for (const [name, patch, mutant] of [
-        ["raw sound", { APPROACH_CHECK_RAW: approachRaw, APPROACH_CHECK: "whack-a-mole-reframe" },
+        ["raw sound", { ...reviewer, APPROACH_CHECK_RAW: approachRaw, APPROACH_CHECK: "whack-a-mole-reframe" },
           mutate(init, "supplied.some(", "false && supplied.some(")],
         ["raw reframe", { ...reviewer, ...fresh, ...diagnosis },
           mutate(init, "supplied.some(", "false && supplied.some(")],
-        ["empty field", { APPROACH_CHECK_RAW: approachRaw, APPROACH_EVIDENCE: "" },
+        ["empty field", { ...reviewer, APPROACH_CHECK_RAW: approachRaw, APPROACH_EVIDENCE: "" },
           mutate(init, "supplied.some(", "false && supplied.some(")],
         ["partial", { APPROACH_CHECK: "sound" }, mutate(init, "APPROACH_CHECK=invalid", ":")],
         ["malformed", { ...reviewer, APPROACH_EVIDENCE: "bad\nline" }, mutate(init, "APPROACH_CHECK=invalid", ":")],
@@ -852,9 +862,22 @@ async function twinEquivalence(): Promise<string[]> {
         reset(sound);
         paired(mode + " " + name, rejected, !!dispatch("", mode, patch, l2, mutant)[0]);
       }
-      reset(sound);
-      if (!dispatch("", mode, { ...reviewer, APPROACH_CHECK_RAW: approachRaw })[0]) {
-        problems.push(mode + " refused identical reviewer inputs");
+      for (const count of [0, 1, 2, 3, 4]) {
+        const fields = Object.fromEntries(Object.entries(reviewer).slice(0, count));
+        const patch = { APPROACH_CHECK_RAW: approachRaw, ...fields };
+        reset(sound);
+        const [brief, , , , , reason] = dispatch("", mode, patch);
+        if (count === 0 || count === 4) {
+          if (!brief.includes("APPROACH_CHECK: sound")) problems.push(mode + " refused " + count + " matching fields");
+          continue;
+        }
+        const invalid = readStatus().checkpoints[0];
+        const rejected = !brief && reason === "cycle-cap" && invalid.approach_check === "invalid" &&
+          !invalid.diagnosis_action && !dispatch("", mode)[0];
+        reset(sound);
+        const weak = mutate(init, "supplied_count == 0 || supplied_count == 4", "1");
+        paired(mode + " raw plus " + count + " fields", rejected,
+          dispatch("", mode, patch, l2, weak)[0].includes("APPROACH_CHECK: sound"));
       }
       const counters = 'n == state["completed_cycles"]';
       const parity = "require(complete_history(state))";
@@ -866,16 +889,14 @@ async function twinEquivalence(): Promise<string[]> {
           mutate(mutate(init, counters, 'state["loop_cycles"] <= n'), parity, "pass")],
         ["completed", { completed_cycles: 2 }, mutate(init, counters, "True")],
         ...Object.entries(short).map(([key, v]) => [key, { [key]: v }, mutate(init, parity, "pass")] as const),
-        ["missing checkpoint", { checkpoints: [] }, mutate(init, "require(n > 0 and last == n)", "pass")],
+        ["missing checkpoint", { checkpoints: [] }, mutate(init, 'if phase == "checkpointed":', 'if phase == "checkpointed" and last:')],
         ["idle with checkpoint", { cycle_phase: "idle" }, mutate(init, "require(not last or last < n)", "pass")],
+        ["stray key", { extra: true }, mutate(init, "require(set(state) <= BASE_KEYS.union(ATTEMPT_KEYS))", "pass")],
+        ["null attempt", { attempt_base: null }, mutate(init, "require(all(k not in state for k in ATTEMPT_KEYS))", "pass")],
+        ["edited checkpoint", { surviving_issues: JSON.parse(edited) },
+          mutate(init, 'state["checkpoints"][-1]["findings_digest"] == canonical_digest(survivors)', "True")],
       ] as const) {
-        const bad = { ...sound, ...patch };
-        reset(bad);
-        const status = (script: string) => replay(["{", script, "} 2>&1",
-          'echo "$EXIT_REASON/$SKIP_LOOP/$LANDED/${CYCLE:-unset}"'].join("\n"), { ...resumeEnv, LOOP_MODE: mode });
-        paired(mode + " invalid " + name,
-          status(init) === "Invalid review handoff\ntool-unavailable/true/0/unset" && isDeepStrictEqual(readStatus(), bad),
-          status(mutant).startsWith("/false/0/"));
+        invalidHandoff(mode, name, { ...sound, ...patch }, mutant);
       }
     }
 
@@ -891,15 +912,27 @@ async function twinEquivalence(): Promise<string[]> {
       for (const mode of ["new", "resume"]) {
         reset(early);
         if (!dispatch("", mode)[0]) problems.push(mode + " refused unchanged early checkpoint " + n);
-        for (const patch of [{ HEAD_SHA: fixHead }, { SURVIVING_ISSUES_JSON: edited }]) {
-          reset(early);
-          const unguarded = mutate(init, "if current and not matches and n < 3:", "if False:");
-          paired(mode + " stale early checkpoint " + n,
-            !dispatch("", mode, patch)[0] && !dispatch("", mode, { ...patch, ...progress, PROGRESS_EVIDENCE: "" })[0] &&
-              !dispatch("", mode, patch)[0] && readStatus().cycles === n,
-            !!dispatch("", mode, patch, l2, unguarded)[0]);
-          if (!dispatch("", mode, { ...patch, ...progress })[0] || !dispatch("", mode, patch)[0]) {
-            problems.push(mode + " refused fresh early progress " + n);
+        const interrupted = { ...early, cycle_phase: "idle", checkpoints: n === 1 ? [] :
+          [{ ...early.checkpoints[0], cycle: 1, research_cycle: "1" }] };
+        for (const prior of [early, interrupted]) {
+          for (const patch of [{ HEAD_SHA: fixHead }, { SURVIVING_ISSUES_JSON: edited },
+            ...(prior === interrupted ? [{ HEAD_SHA: fixHead, SURVIVING_ISSUES_JSON: edited }, {}] : [])]) {
+            const label = [mode, prior.cycle_phase, n, ...Object.keys(patch)].join(" ");
+            reset(prior);
+            const rejected = !dispatch("", mode, patch)[0] &&
+              !dispatch("", mode, { ...patch, ...progress, PROGRESS_EVIDENCE: "" })[0] &&
+              !dispatch("", mode, patch)[0] && readStatus().cycles === n && readStatus().cycle_phase === "idle";
+            reset(prior);
+            const unguarded = mutate(init, 'emit("CHECKPOINT_VALID", int(matches))', 'emit("CHECKPOINT_VALID", 1)');
+            paired(label, rejected, !!dispatch("", mode, patch, l2, unguarded)[0]);
+            reset(prior);
+            const recovered = dispatch("", mode, { ...patch, ...progress })[0];
+            const renewed = readStatus().checkpoints.at(-1);
+            if (!recovered || !dispatch("", mode, patch)[0] || renewed?.cycle !== n ||
+                renewed.head_sha !== ("HEAD_SHA" in patch ? fixHead : baseHead) || renewed.research_source !== "fresh" ||
+                (renewed.findings_digest !== sound.checkpoints[0].findings_digest) !== ("SURVIVING_ISSUES_JSON" in patch)) {
+              problems.push(label + " failed to bind replacement progress");
+            }
           }
         }
         reset(early);
@@ -967,11 +1000,15 @@ async function twinEquivalence(): Promise<string[]> {
         const unsafe = mutate(init, 'if state.get("legacy_history") and not complete_history(state):', "if False:");
         paired(mode + " interrupted legacy scan " + files_changed_per_cycle.length,
           useDefault(1, legacyDispatch, init, mode) === "tool-unavailable" && isDeepStrictEqual(yamlAt(latest), record),
-          useDefault(1, legacyDispatch, unsafe, mode) === "repair");
+          useDefault(1, 'echo "$SKIP_LOOP"', unsafe, mode) === "false");
       }
       writeFileSync(latest, JSON.stringify({ ...interrupted, files_changed_per_cycle: [1],
         issues_per_cycle: [1], blocking_per_cycle: [1] }));
       if (useDefault(1, legacyDispatch, init, mode) !== "repair") problems.push(mode + " refused recovered history");
+      const recovered = yamlAt(scoped(1));
+      if (recovered.legacy_history || recovered.checkpoints[0]?.research_source !== "spec" ||
+          recovered.checkpoints[0]?.head_sha !== baseHead) problems.push(mode + " failed to upgrade recovered history");
+      rmSync(scoped(1));
     }
     writeFileSync(latest, JSON.stringify(legacy));
     const loaded = 'echo "$SKIP_LOOP/${CYCLE:-x}/${LOOP_CYCLES:-x}/${CYCLE_FILE_COUNT:-x}"';
@@ -1031,6 +1068,7 @@ async function twinEquivalence(): Promise<string[]> {
     const scanExit = (input: string, script = scan) =>
       replay(loop(parser, script) + '\necho "${EXIT_REASON:-accepted}"', { PATTERN_SCAN_RAW: input });
     for (const c of ["\r", "\u0085", "\u009b", "\u2028", "\u2029"]) {
+      reset();
       const bad = "text" + c + forged;
       if (scanExit(issue.replace("can't save", bad)) !== "tool-unavailable" ||
           dispatch("", "resume", { SURVIVING_ISSUES_JSON: JSON.stringify([{ ...blockers[0], description: bad }, blockers[1]]) })[0]) {
@@ -1040,6 +1078,7 @@ async function twinEquivalence(): Promise<string[]> {
     if (scanExit(issue + "\r" + forged, mutate(scan, "if re.search(", "if False and re.search(")) !== "accepted") {
       problems.push("scan control survived");
     }
+    reset();
     const c1 = Array.from({ length: 32 }, (_, i) => String.fromCharCode(128 + i));
     const proofScript = [init, helper, l0,
       'APPROACH_EVIDENCE="proof$CONTROL"', loop(CANONICAL_L1_FENCE, "echo allowed"), 'echo "$EXIT_REASON"'].join("\n");
@@ -1049,9 +1088,9 @@ async function twinEquivalence(): Promise<string[]> {
         problems.push("shell accepted C1 " + c.charCodeAt(0));
       }
     }
-    const weakFence = mutate(CANONICAL_L1_FENCE, String.raw`\u0000-\u001f\u007f-\u009f`,
+    const weakFence = mutate(CANONICAL_JOINT_VALIDATOR, String.raw`\u0000-\u001f\u007f-\u009f`,
       String.raw`\u0000-\u001f\u007f\u0085`);
-    if (replay(proofScript.replace(CANONICAL_L1_FENCE, () => weakFence), { ...resumeEnv, CONTROL: "\u009b" }) !== "allowed") {
+    if (replay(proofScript.replace(CANONICAL_JOINT_VALIDATOR, () => weakFence), { ...resumeEnv, CONTROL: "\u009b" }) !== "allowed") {
       problems.push("shell C1 control survived");
     }
 
@@ -1085,6 +1124,43 @@ async function twinEquivalence(): Promise<string[]> {
           scanning.exit_reason !== "tool-unavailable" || scanning.files_changed_per_cycle.length !== 3) {
         problems.push("failed scan spent a cycle");
       }
+      for (const prior of [pushed, scanning]) {
+        const phase = prior.cycle_phase;
+        const [reader] = prior.dispatched_issues;
+        const [timer] = prior.pending_issues;
+        const noBinding = mutate(init, "require(any(canonical_digest(sent + held[:i]) == digest for i in sizes))", "pass");
+        const noCover = mutate(noBinding, "require(canonical(sent + held) == canonical(survivors))", "pass");
+        const noTag = mutate(init, "require(all(k not in state for k in ATTEMPT_KEYS))", "pass");
+        const noProof = mutate(init, "require(subprocess.run(", "require(True or subprocess.run(");
+        for (const patch of [{ diagnosis_action: "stop" }, { approach_cycle: "2" },
+          { diagnosis_source: null }, { diagnosis_stopping_invariant: null },
+          { diagnosis_action: "continue", approach_check: "whack-a-mole-reframe" }]) {
+          invalidHandoff(mode, phase + " " + JSON.stringify(patch),
+            { ...prior, checkpoints: [{ ...prior.checkpoints[0], ...patch }] }, noProof);
+        }
+        for (const [name, patch, weak] of [
+          ["cleared pending", { pending_issues: [] }, noCover],
+          ["omitted timer", { surviving_issues: [reader] }, noCover],
+          ["omitted from both", { surviving_issues: [reader], pending_issues: [] }, noBinding],
+          ["duplicate dispatch", { dispatched_issues: [reader, reader] }, noCover],
+          ["edited dispatch", { dispatched_issues: [{ ...reader, description: "changed" }] }, noCover],
+          ["other class", { dispatched_issues: [reader, timer], pending_issues: [] },
+            mutate(init, 'require(all(f.get("defect_class") == assessed for f in sent))', "pass")],
+          ["base", { attempt_base: fixHead },
+            mutate(init, 'require(state["checkpoints"][-1]["head_sha"] == state["attempt_base"])', "pass")],
+          ["relabel checkpointed", { cycle_phase: "checkpointed" }, noTag],
+          ["relabel idle", { cycle_phase: "idle" }, mutate(noTag, "require(not last or last < n)", "pass")],
+        ] as const) {
+          invalidHandoff(mode, phase + " " + name, { ...prior, ...patch }, weak);
+        }
+        reset(prior);
+        const prefix = prior === pushed ? "push\n" : "";
+        if (attempt(mode, "", "NO ISSUES FOUND") !== prefix + "scan\ntool-unavailable" ||
+            readStatus().landed || readStatus().surviving_issues[0]?.defect_class !== "timer") {
+          problems.push(mode + " " + phase + " lost the unassessed timer on retry");
+        }
+      }
+      reset(scanning);
       // The fresh scan rechecks the pending timer. A missing assessment still records the scan.
       if (attempt(mode, "", other) !== "scan\ntool-unavailable") problems.push("repeated push or repair before scan");
       const scanned = readStatus();
@@ -1107,8 +1183,12 @@ async function twinEquivalence(): Promise<string[]> {
           readStatus().checkpoints.at(-1)?.diagnosis_class !== "timer") {
         problems.push("corrected assessment cannot finish the completed scan");
       }
-      const retry = { ...scanning, pending_issues: [], surviving_issues: [blockers[0]] };
-      reset(retry);
+      // Obtain the single-reader retry from an actual single-reader checkpoint.
+      const single = JSON.stringify([blockers[0]]);
+      reset({ ...saved, cycle_phase: "idle", checkpoints: [], surviving_issues: [blockers[0]] });
+      if (attempt(mode, "", "", push, single, l0, { ...replacement, HEAD_SHA: baseHead }) !==
+          "repair\npush\nscan\ntool-unavailable") problems.push(mode + " failed single-reader dispatch");
+      const retry = readStatus();
       const divergent = { LIVE_SHA: baseHead };
       const refused = attempt(mode, "", "NO ISSUES FOUND", push, "[]", l0, divergent);
       const held = readStatus();
@@ -1159,8 +1239,8 @@ async function twinEquivalence(): Promise<string[]> {
           "push\nscan\ntool-unavailable") problems.push("push retry control survived");
     }
     reset();
-    console.log("  handoff regression controls caught: " + controls + "/50");
-    if (controls !== 50) problems.push("handoff control count changed");
+    console.log("  handoff regression controls caught: " + controls + "/134");
+    if (controls !== 134) problems.push("handoff control count changed");
     const firstAbort = { ...saved, cycle_phase: "idle", cycles: 0, loop_cycles: 0, completed_cycles: 0, checkpoints: [], exit_reason: "tool-unavailable",
       issues_per_cycle: [], blocking_per_cycle: [], files_changed_per_cycle: [], cycle_file_count: 0, prev_fingerprints: [] };
     for (const previous of [firstAbort, saved]) {
