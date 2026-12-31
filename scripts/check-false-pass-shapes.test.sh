@@ -1366,7 +1366,7 @@ shim_for() {
   local dir="$TMP/shim-$1" marker="$2"
   mkdir -p "$dir"
   {
-    printf '#!/bin/bash\n'
+    printf '#!/usr/bin/env bash\n'
     printf 'for a in "$@"; do\n'
     printf '  case "$a" in *%s*) echo "shim: rejecting this awk program" >&2; exit 1 ;; esac\n' "$marker"
     printf 'done\n'
@@ -1871,7 +1871,7 @@ ck $? "H10 a baseline count that OVER-RECORDS reality FAILS (it is what lets a n
 # inside the counter for it. The count is now one reader with its status checked.
 SHIM_SORT="$TMP/shim-sort"
 mkdir -p "$SHIM_SORT"
-printf '#!/bin/bash\necho "shim: sort refused" >&2\nexit 1\n' > "$SHIM_SORT/sort"
+printf '#!/usr/bin/env bash\necho "shim: sort refused" >&2\nexit 1\n' > "$SHIM_SORT/sort"
 chmod +x "$SHIM_SORT/sort"
 D="$(fixture h11)"
 cat > "$D/scripts/h11.sh" <<'EOS'
@@ -2225,7 +2225,15 @@ verify() {
   return "$bad"
 }
 EOS
-bash -n "$D/scripts/i1.sh" || fail "I1 fixture is not bash -n clean (the fixture is wrong, not the check)"
+# Bash 3.2 parses the apostrophe inside this parameter default as an open
+# quote. Keep scanning the original input there and pin the parser difference.
+if [ "${BASH_VERSINFO[0]}" -eq 3 ]; then
+  LC_ALL=C bash -n "$D/scripts/i1.sh" 2>"$D/parse-error"
+  [ "$?" -eq 2 ] && grep -q 'unexpected EOF while looking for matching' "$D/parse-error" \
+    || fail "I1 expected the Bash 3.2 unmatched quote diagnostic"
+else
+  bash -n "$D/scripts/i1.sh" || fail "I1 fixture is not bash -n clean (the fixture is wrong, not the check)"
+fi
 out="$(run_check "$D")"; rc=$?
 [ "$rc" -eq 1 ] && grep -q 'empty-as-pass' <<<"$out" && grep -qE '0 partial scan\(s\)' <<<"$out" \
   && ! grep -q 'unterminated-quote' <<<"$out"
@@ -2432,6 +2440,193 @@ bash -n "$D/scripts/i12.sh" || fail "I12 fixture is not bash -n clean (the fixtu
 out="$(run_check "$D")"; rc=$?
 [ "$rc" -eq 1 ] && grep -q 'empty-as-pass' <<<"$out" && grep -qE '0 partial scan\(s\)' <<<"$out"
 ck $? "I12 a \"\${…}\" that spans physical lines keeps its nesting: its closers are not block braces"
+
+# #4854: the descriptor after the delimiter used to invalidate the opener.
+hdr "J. heredocs with trailing redirects in command substitutions"
+D="$(fixture j1)"
+cat > "$D/scripts/j1.sh" <<'EOS'
+#!/bin/bash
+out="$(
+  LC_ALL=C bash - "$LIB" "$BIN" "$OUT" <<'SH' 2>&1
+check_case() {
+  python3 - <<'PY'
+print("}")
+PY
+}
+SH
+)"
+EOS
+bash -n "$D/scripts/j1.sh" || fail "J1 invalid fixture"
+out="$(run_check "$D")"; rc=$?
+[ "$rc" -eq 0 ] && grep -q '0 partial scan(s)' <<<"$out" && grep -q '^PASS:' <<<"$out"
+ck $? "J1 a function in the redirected worker heredoc leaves no partial scope"
+
+D="$(fixture j2)"
+cat > "$D/scripts/j2.sh" <<'EOS'
+#!/bin/bash
+out="$(printf '%s' "$(bash -s <<"SH" 2>/dev/null
+verify() {
+  local bad=0 arg
+  local result=$(read_config)
+  for arg in $(list_targets); do
+    [ -e "$arg" ] || bad=1
+  done
+  return "$bad"
+}
+SH
+)")"
+after() {
+  local out=$(broken)
+}
+EOS
+bash -n "$D/scripts/j2.sh" || fail "J2 invalid fixture"
+out="$(run_check "$D")"; rc=$?
+[ "$rc" -eq 1 ] && grep -q '0 partial scan(s)' <<<"$out" && grep -q '3 finding(s)' <<<"$out" \
+  && grep -q 'j2.sh:5: discarded-status' <<<"$out" && grep -q 'j2.sh:6: empty-as-pass' <<<"$out" \
+  && grep -q 'j2.sh:14: discarded-status' <<<"$out"
+ck $? "J2 nested shell input and the following function report independent findings at original lines"
+
+D="$(fixture j3)"
+cat > "$D/scripts/j3.sh" <<'EOS'
+#!/bin/bash
+out=$(cat <<-TAG 2>&1
+	generated() {
+	  local x=$(read_config)
+	}
+	TAG
+)
+bash -s <<'SCRIPT' 2>&1
+run() {
+  local x=$(broken)
+}
+SCRIPT
+EOS
+bash -n "$D/scripts/j3.sh" || fail "J3 invalid fixture"
+out="$(run_check "$D")"; rc=$?
+[ "$rc" -eq 1 ] && grep -q '0 partial scan(s)' <<<"$out" && grep -q '2 finding(s)' <<<"$out" \
+  && grep -q 'j3.sh:4: discarded-status' <<<"$out" && grep -q 'j3.sh:10: discarded-status' <<<"$out"
+ck $? "J3 tab-stripped expanded data and standalone shell input retain their line checks"
+
+D="$(fixture j4)"
+cat > "$D/scripts/j4.sh" <<'EOS'
+#!/bin/bash
+data="$(cat <<'FIXTURE' 2>&1
+fake() {
+  local ignored=$(broken)
+}
+FIXTURE
+)"
+out="$(bash -s <<'SCRIPT' 2>&1
+cat <<MISSING 2>&1
+SCRIPT
+)"
+EOS
+out="$(run_check "$D")"; rc=$?
+[ "$rc" -eq 1 ] && grep -q '1 finding(s)' <<<"$out" && grep -q 'j4.sh:9: unterminated-heredoc' <<<"$out" \
+  && ! grep -q 'discarded-status' <<<"$out"
+ck $? "J4 quoted data stays inert while an unfinished inner heredoc fails at its opener"
+
+D="$(fixture j5)"
+cat > "$D/scripts/j5.sh" <<'EOS'
+#!/bin/bash
+out="$(LC_ALL=C bash -eu -o pipefail <<'SH' 2>&1
+verify() {
+  local result=$(read_config)
+}
+verify
+SH
+)"
+bash -c 'cat' <<'DATA' 2>&1
+local ignored=$(broken)
+DATA
+EOS
+bash -n "$D/scripts/j5.sh" || fail "J5 invalid fixture"
+out="$(run_check "$D")"; rc=$?
+[ "$rc" -eq 1 ] && grep -q '0 partial scan(s)' <<<"$out" && grep -q '1 finding(s)' <<<"$out" \
+  && grep -q 'j5.sh:4: discarded-status' <<<"$out"
+ck $? "J5 shell options preserve stdin scripts while -c reads its code from an argument"
+
+D="$(fixture j6)"
+cat > "$D/scripts/j6.sh" <<'EOS'
+#!/bin/bash
+out="$(bash <<'NO' <<'YES' 2>&1
+local ignored=$(broken)
+NO
+verify() {
+  local result=$(read_config)
+}
+verify
+YES
+)"
+EOS
+bash -n "$D/scripts/j6.sh" || fail "J6 invalid fixture"
+out="$(run_check "$D")"; rc=$?
+[ "$rc" -eq 1 ] && grep -q '0 partial scan(s)' <<<"$out" && grep -q '1 finding(s)' <<<"$out" \
+  && grep -q 'j6.sh:6: discarded-status' <<<"$out"
+ck $? "J6 only the last stdin heredoc feeds the shell"
+
+D="$(fixture j7)"
+cat > "$D/scripts/j7.sh" <<'EOS'
+#!/bin/bash
+out="$(! A="two words" bash 4</dev/null < /dev/null > /dev/null 3<<'DATA' <<'SH' 2>&1
+local ignored=$(broken)
+DATA
+verify() {
+  local result=$(read_config)
+}
+verify
+SH
+)"
+EOS
+bash -n "$D/scripts/j7.sh" || fail "J7 invalid fixture"
+out="$(run_check "$D")"; rc=$?
+[ "$rc" -eq 1 ] && grep -q '0 partial scan(s)' <<<"$out" && grep -q '1 finding(s)' <<<"$out" \
+  && grep -q 'j7.sh:6: discarded-status' <<<"$out"
+ck $? "J7 assignments and other file descriptors leave the stdin script visible"
+
+D="$(fixture j8)"
+cat > "$D/scripts/j8.sh" <<'EOS'
+#!/bin/bash
+wrapper() { bash /dev/stdin <<'SH' 2>&1
+verify() {
+  local result=$(read_config)
+}
+verify
+SH
+}
+wrapper
+bash -s <<'DATA' </dev/null
+local ignored=$(broken)
+DATA
+bash -s <<'DATA' <<<':'
+local ignored=$(broken)
+DATA
+EOS
+bash -n "$D/scripts/j8.sh" || fail "J8 invalid fixture"
+out="$(run_check "$D")"; rc=$?
+[ "$rc" -eq 1 ] && grep -q '0 partial scan(s)' <<<"$out" && grep -q '1 finding(s)' <<<"$out" \
+  && grep -q 'j8.sh:4: discarded-status' <<<"$out"
+ck $? "J8 a function can feed a shell inline, and later stdin redirects replace the heredoc"
+
+D="$(fixture j9)"
+for options in '&>/dev/null' '&>>/dev/null' '2>| /dev/null' '--rcfile /dev/null' '--init-file /dev/null' \
+               '-s -- "arg"' '2>"/dev/null"'; do
+  {
+    printf 'out="$(A="foo" bash %s ' "$options"
+    cat <<'EOS'
+<<'SH' 2>&1
+verify() {
+  local result=$(read_config)
+}
+verify
+SH
+)"
+EOS
+  } > "$D/scripts/j9.sh"
+  out="$(run_check "$D")"; rc=$?
+  [ "$rc" -eq 1 ] && grep -q '0 partial scan(s)' <<<"$out" && grep -q 'j9.sh:3: discarded-status' <<<"$out"
+  ck $? "J9 bash $options still reads its script from the heredoc"
+done
 
 # ── F. the real tree ────────────────────────────────────────────────────────hdr "F. the repo's own scan set is clean under the shipped baseline (this is what CI enforces)"
 
