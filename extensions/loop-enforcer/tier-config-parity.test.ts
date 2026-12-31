@@ -58,7 +58,7 @@
 import { readFileSync, readdirSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { ok, equal, deepEqual } from "node:assert/strict";
+import { ok, equal, deepEqual, notDeepEqual } from "node:assert/strict";
 
 import { evaluateTermination, REVIEW_CYCLE_CAPS, STALL_THRESHOLD, TIER_CONFIG, type CycleData } from "./termination.ts";
 
@@ -329,14 +329,46 @@ test("extra reviewers require distinct lenses or model families", () => {
   }
 });
 
-test("classify before problem verification and count rechecks through final verification", () => {
-  const gate = scoping.indexOf("## Phase 2.5 — problem-verify:");
+const gate = scoping.indexOf("## Phase 2.5 — problem-verify:");
+const limits = scoping.slice(0, gate).split("\n### Pre-code limits\n")[1] ?? "";
+const planVerify = taskWorkflow.split("\n### 3. PLAN-VERIFY")[1]?.split("\n### ")[0] ?? "";
+const reviewPhase = planReview.split("\n### Phase 1 — Review\n")[1]?.split("\n---")[0] ?? "";
+
+function pinInstruction(name: string, section: string, rule: string, inversions: [string, string][]) {
+  const matches = (text: string) => text.includes(rule);
+  test(name, () => ok(matches(section), `missing instruction: ${rule}`));
+  for (const [from, to] of inversions) {
+    test(`rejects ${name} drift — ${from} → ${to}`, () => {
+      const changed = section.replace(rule, rule.replace(from, to));
+      ok(changed !== section, `missing mutation target: ${from}`);
+      ok(!matches(changed));
+    });
+  }
+}
+
+pinInstruction("threat classification before problem verification", limits,
+  "\nBefore Phase 2.5, record the Phase 2 classification with the confirmed problem. " +
+  "For gate or enforcement work whose correctness depends on preventing a fail-open result, declare `### Adversarial Threat Surface` " +
+  "with in-scope classes, inputs, required behavior and exclusions. Otherwise record `(not adversarial)`. A missing classification blocks dispatch.",
+  [["Before Phase 2.5", "After Phase 2.5"], ["blocks dispatch", "allows dispatch"]]);
+
+pinInstruction("initial round and recheck counting", limits,
+  "§Review Cycles. Count the initial round as cycle 1 and every fresh recheck once, regardless of panel size, changed framing or replacement reviewers.",
+  [["cycle 1", "cycle 0"]]);
+
+pinInstruction("per-gate budget exhaustion", limits,
+  "Never pass on exhaustion or start a new budget for the same gate.",
+  [["Never pass", "Pass"]]);
+
+pinInstruction("PLAN-VERIFY budget continuity", planVerify,
+  "Increment `<n>` for each PLAN-VERIFY re-check. A fresh verifier never resets the pre-code budget.",
+  [["never resets", "resets"]]);
+
+test("apply per-gate limits through final verification", () => {
   ok(gate > 0, "missing problem verification gate");
-  const beforeGate = scoping.slice(0, gate);
-  ok(beforeGate.includes("### Adversarial Threat Surface"));
   const { standard, complex } = TIER_CONFIG;
-  ok(beforeGate.includes(`Micro 1 pass, Standard ${standard.maxCycles} cycles, Complex ${complex.maxCycles} cycles, declared threats 2 cycles`));
-  ok(beforeGate.includes("escalate any unresolved blocker or missing clean verdict"));
+  ok(limits.includes(`Micro 1 pass, Standard ${standard.maxCycles} cycles, Complex ${complex.maxCycles} cycles, declared threats 2 cycles`));
+  ok(limits.includes("escalate any unresolved blocker or missing clean verdict"));
   ok(!scoping.includes("no cycle cap of their own"));
   ok(planReview.includes("Final verification counts against the same budget"));
   ok(!planReview.includes("Max 2 additional cycles"));
@@ -363,6 +395,18 @@ test("reject dropped families and inverted discovery conditions", () => {
   ok(!hasDiscoveryRule(scoping.replace("Missing families, unchecked behavior, ", "")));
   ok(!hasDiscoveryRule(discipline.replace("when the check covers", "even if the check misses")));
 });
+
+pinInstruction("plan-review discovery disposition", reviewPhase,
+  "Include `review-discipline` §Scoping and plan inventories in the prompt. Verify the invariant and discovery check. " +
+  "Keep covered illustrative omissions as separate `[P3]` notes outside `ISSUE:` blocks " +
+  "and the fix loop. Require `NO ISSUES FOUND` when only notes remain. " +
+  "Wrong executable instructions, public contracts and actual coverage gaps still block.",
+  [["covered illustrative", "uncovered illustrative"], ["still block", "are [P3] notes"]]);
+
+pinInstruction("PLAN-VERIFY discovery proof", planVerify,
+  "For large catalogs, apply this rule to Q2 and Q3. Include `review-discipline` §Scoping and plan inventories in the brief " +
+  "and run the check with a negative control in PROVE.",
+  [["run the check", "optionally run the check"], ["with a negative control", "without a negative control"]]);
 
 // ── Adversarial-domain bound (#838) ─────────────────────────────────────────
 
@@ -762,6 +806,42 @@ test("Review Cycles table parses to the four proportional rows", () => {
 test("High-tier canonical bound is 10 (post-#705)", () => {
   equal(TABLE.find((r) => r.risk === "High")?.maxCycles, 10);
 });
+
+// Compare the ordered case arms in the dispatch fence without executing Markdown.
+const codeReview = skillText("code-review");
+const panelCase = [
+  'case "$RISK_CLASS" in',
+  ...TABLE.map(({ risk, reviewers }) => `${risk.toLowerCase()}) PANEL_MAX=${reviewers} ;;`),
+  "*)",
+  `PANEL_MAX=${TABLE.find(row => row.risk === "High")!.reviewers}`,
+  "echo",
+  ";;",
+  "esac",
+];
+
+function panelDispatch(markdown: string): string[] {
+  const dispatch = markdown.match(/^\*\*Dispatch logic\*\*[^`]*^```bash\n(.*?)^```$/ms)?.[1] ?? "";
+  const block = dispatch.match(/^case "\$RISK_CLASS" in\n.*?^esac$/ms)?.[0] ?? "";
+  if (countBareToken(markdown.replace(block, ""), "PANEL_MAX=")) return [];
+  return block.split("\n").map(line =>
+    line.trim().replace(/\s+#.*$/, "").replace(/\s+/g, " ").replace(/^echo "[^"]*"$/, "echo")
+  );
+}
+
+test("code-review PANEL_MAX follows Review Cycles and falls back to High", () => {
+  deepEqual(panelDispatch(codeReview), panelCase);
+});
+
+for (const [name, arm] of [
+  ["High", /^\s*high\)\s+PANEL_MAX=4/m],
+  ["fallback", /^\s*\*\)\s+PANEL_MAX=4/m],
+] as const) {
+  test(`rejects a reduced ${name} PANEL_MAX`, () => {
+    const changed = codeReview.replace(arm, row => row.replace("PANEL_MAX=4", "PANEL_MAX=1"));
+    ok(changed !== codeReview, "missing panel mutation target");
+    notDeepEqual(panelDispatch(changed), panelCase);
+  });
+}
 
 // ── Adversarial-domain bound (#838) ─────────────────────────────────────────
 
