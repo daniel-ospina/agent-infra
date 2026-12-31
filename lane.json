@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/tmp/mandate-preflight.DUUffY/seam5.log"
+    },
+    {
+      "kind": "branch",
+      "value": "feat/5127-agent-infra-tortoise-graph-routing"
+    },
+    {
+      "kind": "sha",
+      "value": "b101f5d0d1b1a04d35a0580e136877c96a0fd688"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/.t3/worktrees/agent-infra-main/feat-5127-agent-infra-t-ad98da2f31f3d619"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 605,
+  "duration_s": 6,
+  "ended_at": 1798760980,
+  "exit_code": 0,
+  "heartbeat_at": 1798760980,
+  "host": "pi-cell-3",
+  "issue": null,
+  "kind": "reviewer",
+  "lane_id": "pi-cell-3.kreviewer-0-1798760974-p814718-9cf56723",
+  "lease_until": 1798761585,
+  "pid": 814718,
+  "reason": null,
+  "repo": "daniel-ospina/agent-infra",
+  "schema": 1,
+  "started_at": 1798760974,
+  "state": "DONE",
+  "tag": "0",
+  "worktree": "/home/cmux/.t3/worktrees/agent-infra-main/feat-5127-agent-infra-t-ad98da2f31f3d619"
+}
