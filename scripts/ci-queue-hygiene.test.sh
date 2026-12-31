@@ -44,10 +44,12 @@ case "$all" in
   *"/actions/runs?status=waiting"*) cat "$FX/waiting.json"; exit 0 ;;
 esac
 case "$all" in
-  *"-X POST"*"/cancel")
-    if [ -f "$FX/cancel.fail" ]; then echo "gh: HTTP 502 (cancel stub)" >&2; exit 1; fi
-    id="$(printf '%s' "$all" | sed -n 's#.*actions/runs/\([0-9]*\)/cancel.*#\1#p')"
-    echo "$id" >>"$POSTS"; exit 0 ;;
+  "api -X POST "*"/actions/runs/"*)
+    endpoint="${all##*/}"
+    id="${all%/*}"; id="${id##*/}"
+    printf '%s %s\n' "$id" "$endpoint" >>"$POSTS"
+    [ ! -f "$FX/$endpoint.fail" ] || { cat "$FX/$endpoint.fail" >&2; exit 1; }
+    exit 0 ;;
 esac
 case "$all" in
   *"--jq .default_branch"*)
@@ -59,8 +61,38 @@ case "$all" in
     [ -f "$FX/default.fail" ] && { echo "gh: HTTP 502 (default branch stub)" >&2; exit 1; }
     printf '%s\n' "${FIXTURE_DEFAULT-main}"; exit 0 ;;
 esac
+if [[ "$all" == "api -X GET repos/o/r/pulls "* ]]; then
+  count="$(wc -l <"$POSTS" | tr -d ' ')"
+  if [ -f "$FX/heads-$count" ]; then
+    cat "$FX/heads-$count"
+    exit 0
+  fi
+  python3 - "$FX/prs.json" "${all#* head=o:}" <<'PYHEADS'
+import json, sys
+branch = sys.argv[2].rsplit(" -f per_page=", 1)[0]
+print(json.dumps([{"state": "open", "head": {"ref": branch, "sha": p["headRefOid"],
+    "repo": {"full_name": p["headRepository"]["nameWithOwner"]}}}
+    for p in json.load(open(sys.argv[1])) if p["headRefName"] == branch and "headRepository" in p]))
+PYHEADS
+  exit $?
+fi
+if [[ "$all" =~ /actions/runs/([0-9]+)$ ]]; then
+  id="${BASH_REMATCH[1]}"
+  count="$(awk -v id="$id" '$1 == id {n++} END {print n+0}' "$POSTS")"
+  response="$FX/run-$count"
+  if [ -f "$response" ]; then
+    cat "$response"
+  elif [ "$count" -eq 0 ]; then
+    echo '{"status":"queued","run_attempt":1}'
+  else
+    echo '{"status":"completed","conclusion":"cancelled","run_attempt":1}'
+  fi
+  exit 0
+fi
 echo "gh stub: unhandled args: $all" >&2; exit 1
 STUB
+printf '#!/usr/bin/env bash\nexit 0\n' >"$WORK/bin/sleep"
+chmod +x "$WORK/bin/sleep"
 chmod +x "$WORK/bin/gh"
 
 # fixture "<repo>:<branch>:<sha> ..."   (repo is the PR's head REPOSITORY full name, or "" if unknown)
@@ -87,7 +119,7 @@ json.dump(rows, open(fx + "/prs.json", "w"))
 open(fx + "/search_total", "w").write(str(len(rows)))
 now = datetime.datetime.now(datetime.timezone.utc)
 def run(rid, branch, sha, age, status, repo_full):
-    r = {"id": int(rid), "status": status, "head_branch": branch,
+    r = {"id": int(rid), "run_attempt": 1, "status": status, "head_branch": branch,
          "created_at": (now - datetime.timedelta(seconds=int(age))).strftime("%Y-%m-%dT%H:%M:%SZ")}
     if sha != "-":
         r["head_sha"] = sha           # "-" models an ABSENT field, not an empty string
@@ -355,7 +387,7 @@ python3 - "$WORK/fx" <<'PY'
 import json, sys, datetime
 fx = sys.argv[1]
 now = datetime.datetime.now(datetime.timezone.utc)
-row = {"id": 1200, "status": "queued", "head_branch": "feat/dead", "head_sha": "yyy000",
+row = {"id": 1200, "run_attempt": 1, "status": "queued", "head_branch": "feat/dead", "head_sha": "yyy000",
        "created_at": (now - datetime.timedelta(seconds=3600)).strftime("%Y-%m-%dT%H:%M:%SZ"),
        "head_repository": {"full_name": "o/r"}}
 json.dump({"total_count": 1, "workflow_runs": [row]}, open(fx + "/queued.json", "w"))
@@ -447,10 +479,91 @@ eq "--repo shape exit" "$RC" 64
 
 echo; echo "(m) a failed cancel POST is exit 1 and names the run"
 fixture "o/r:feat/dead:www999" "1300 feat/dead www000 3600"
-: >"$WORK/fx/cancel.fail"
+printf 'gh: HTTP 502 (cancel stub)\n' >"$WORK/fx/cancel.fail"
+echo '{"status":"queued","run_attempt":1}' >"$WORK/fx/run-1"
 run --apply
 eq "exit (POST failed)" "$RC" 1
+eq "a non-conflict failure does not escalate" "$(posts)" 1
 has "cancel FAILED 1300" && ok "names the run" || bad "did not name the run"
+
+echo; echo "(m2) a cancel still queued after acceptance escalates once and verifies release"
+fixture "o/r:feat/dead:www999" "1300 feat/dead www000 3600"
+echo '{"status":"queued","run_attempt":1}' >"$WORK/fx/run-1"
+run --apply --json
+eq "exit (force verified)" "$RC" 0
+eq "request sequence" "$(cat "$WORK/posts")" $'1300 cancel\n1300 force-cancel'
+has '"released":1' && ok "verified release" || bad "release absent"
+
+echo; echo "(m3) a completed 409 needs no escalation even if it ended for another reason"
+echo 'gh: Cannot cancel a workflow run that is completed. (HTTP 409)' >"$WORK/fx/cancel.fail"
+echo '{"status":"completed","conclusion":"success","run_attempt":1}' >"$WORK/fx/run-1"
+run --apply --json
+eq "exit (already completed)" "$RC" 0
+eq "posts" "$(posts)" 1
+has '"released":0' && ok "completion was not attributed to cancellation" || bad "incorrect release count"
+
+echo; echo "(m4) an active 409 can escalate, but acceptance alone proves no release"
+echo '{"status":"pending","run_attempt":1}' >"$WORK/fx/run-1"
+cp "$WORK/fx/run-1" "$WORK/fx/run-2"
+run --apply --json
+eq "exit (force accepted)" "$RC" 0
+eq "posts" "$(posts)" 2
+has '"pending_release":1' && ok "unreleased run counted" || bad "unreleased run omitted"
+has '"released":0' && ok "acceptance did not count as release" || bad "incorrect release count"
+
+echo; echo "(m5) a run picked up after normal cancel is reported without escalating"
+rm "$WORK/fx/cancel.fail"
+echo '{"status":"in_progress","run_attempt":1}' >"$WORK/fx/run-1"
+run --apply --json
+eq "posts" "$(posts)" 1
+has 'started_after_cancel 1300' && ok "runner pickup logged" || bad "runner pickup omitted"
+
+echo; echo "(m6) a changed attempt or an unreadable state cannot authorize escalation"
+for response in '{"status":"queued","run_attempt":2}' '{}' 'invalid JSON'; do
+  printf '%s\n' "$response" >"$WORK/fx/run-1"
+  run --apply --json
+  eq "posts ($response)" "$(posts)" 1
+  has '"pending_release":1' && ok "unverified release reported" || bad "unverified release omitted"
+done
+
+echo; echo "(m7) a run picked up before normal cancel receives no POST"
+echo '{"status":"in_progress","run_attempt":1}' >"$WORK/fx/run-0"
+run --apply --json
+eq "posts" "$(posts)" 0
+has '"pending_release":1' && ok "in-progress run counted" || bad "in-progress run omitted"
+
+echo; echo "(m8) a failed force-cancel is reported after reading the final state"
+rm "$WORK/fx/run-0"
+echo '{"status":"waiting","run_attempt":1}' >"$WORK/fx/run-1"
+cp "$WORK/fx/run-1" "$WORK/fx/run-2"
+echo 'gh: HTTP 403' >"$WORK/fx/force-cancel.fail"
+run --apply --json
+eq "exit (force failed)" "$RC" 1
+eq "posts" "$(posts)" 2
+has '"pending_release":1' && ok "unreleased run counted" || bad "unreleased run omitted"
+
+echo; echo "(m9) a force-cancel 409 is resolved only by terminal readback"
+echo 'gh: HTTP 409' >"$WORK/fx/force-cancel.fail"
+run --apply --json
+eq "exit (active force conflict)" "$RC" 1
+echo '{"status":"completed","conclusion":"cancelled","run_attempt":1}' >"$WORK/fx/run-2"
+run --apply --json
+eq "exit (terminal force conflict)" "$RC" 0
+has '"released":1' && ok "terminal release verified" || bad "terminal release omitted"
+
+echo; echo "(m10) a branch restored to the candidate head cannot be force-cancelled"
+echo '[{"state":"open","head":{"ref":"feat/dead","sha":"www000","repo":{"full_name":"o/r"}}}]' >"$WORK/fx/heads-1"
+run --apply --json
+eq "posts" "$(posts)" 1
+has 'force-cancel skipped 1300' && ok "loss of supersession logged" || bad "loss of supersession omitted"
+
+echo; echo "(m11) malformed or ambiguous fresh PR proof prevents a POST"
+for response in '[{"state":"open","head":{"ref":"feat/dead","sha":42,"repo":{"full_name":"o/r"}}}]' '[{},{}]'; do
+  printf '%s\n' "$response" >"$WORK/fx/heads-0"
+  run --apply --json
+  eq "posts with invalid PR proof" "$(posts)" 0
+  eq "exit with invalid PR proof" "$RC" 1
+done
 
 echo; echo "(n) --help renders help, not the shebang and not the tail of the script"
 : >"$WORK/posts"
