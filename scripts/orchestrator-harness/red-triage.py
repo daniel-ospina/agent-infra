@@ -12,10 +12,11 @@ import yaml
 
 MANIFEST = "scripts/orchestrator-harness/canonical-paths.tsv"
 GATE = "scripts/orchestrator-harness/red-triage.py"
+TIMEOUT = 60
 
 
 def git(*args):
-    return subprocess.check_output(["git", "--no-replace-objects", *args])
+    return subprocess.check_output(["git", "--no-replace-objects", *args], timeout=TIMEOUT)
 
 
 def policy(base):
@@ -23,11 +24,13 @@ def policy(base):
     paths = {MANIFEST, GATE}
     required = {"document", "roster", "contract"}
     seen = set()
-    for line in raw.splitlines():
+    # splitlines() would consume control characters embedded in a path.
+    for line in raw.replace("\r\n", "\n").split("\n"):
         if not line or line.startswith("#"):
             continue
         kind, path = line.split("\t")
         if (kind not in required or path in paths or path.strip() != path
+                or any(ord(c) < 0x20 or ord(c) == 0x7f for c in path)
                 or any(part in ("", ".", "..") for part in path.split("/"))
                 or any(c in path for c in "*?[]\\")):
             raise ValueError(f"invalid canonical path entry {line!r}")
@@ -49,23 +52,34 @@ class Frontmatter(yaml.SafeLoader):
 def marked(blob):
     # Only the YAML header counts. A body can include examples of the marker.
     blob = blob.removeprefix(b"\xef\xbb\xbf")
-    if not blob.startswith(b"---") or blob.partition(b"\n")[0].rstrip() != b"---":
+    if not blob.startswith(b"---"):
         return False
-    lines = blob.split(b"\n")
-    for end in range(1, len(lines)):
-        if lines[end].rstrip() in (b"---", b"..."):
-            header = yaml.load(b"\n".join(lines[1:end]), Loader=Frontmatter)
-            if not isinstance(header, dict) or "canonical" not in header:
-                return False
-            if type(header["canonical"]) is not bool:
-                raise ValueError("canonical must be a boolean")
-            return header["canonical"]
-    raise ValueError("unterminated frontmatter")
+    # Match extractFrontmatter in scripts/frontmatter-validate.mjs, including delimiter comments.
+    blob = blob.replace(b"\r\n", b"\n").replace(b"\r", b"\n")
+    # In a unified patch the next file's --- line would look like a closing delimiter.
+    if re.match(rb"--- [^\n]+\n\+\+\+ [^\n]+\n@@ -\d", blob):
+        return False
+    end = blob.find(b"\n---", 3)
+    if end == -1:
+        # Retain the gate's existing protection for explicit YAML document ends.
+        explicit = re.search(rb"\n\.\.\.[ \t]*(?=\n|$)", blob)
+        if explicit:
+            end = explicit.start()
+    if end == -1:
+        if re.fullmatch(rb"---[ \t]*(?:#.*)?", blob.partition(b"\n")[0]):
+            raise ValueError("unterminated frontmatter")
+        return False
+    header = yaml.load(blob[4:end], Loader=Frontmatter)
+    if not isinstance(header, dict) or "canonical" not in header:
+        return False
+    if type(header["canonical"]) is not bool:
+        raise ValueError("canonical must be a boolean")
+    return header["canonical"]
 
 
 def protected_changes(paths, before, after):
     # Raw records carry both object IDs. Never follow a symlink in an untrusted tree.
-    raw = git("diff", "--raw", "--no-abbrev", "--no-renames", "--no-ext-diff",
+    raw = git("diff", "--no-relative", "--raw", "--no-abbrev", "--no-renames", "--no-ext-diff",
               "--ignore-submodules=none", "-z", before, after, "--")
     records = iter(raw.split(b"\0"))
     for meta in records:
@@ -108,7 +122,7 @@ def approved(args):
     result = subprocess.run(
         ["ssh-keygen", "-Y", "verify", "-f", args.signers, "-I", "owner",
          "-n", "canonical-paths", "-s", args.signature],
-        input=message.encode(), stdout=subprocess.DEVNULL)
+        input=message.encode(), stdout=subprocess.DEVNULL, timeout=TIMEOUT)
     return result.returncode == 0
 
 
@@ -138,6 +152,23 @@ def triage(args):
     return verdict(0, "product-defect", "fix-product")
 
 
+def valid_allowance(pr, output):
+    # Check one complete cmd_decide line against the defaults used by this invocation.
+    allowance = re.fullmatch(
+        rf"allowed pr={pr} class=remediation reason=(no-spend-yet|under-budget) "
+        r"remaining=(\d+) ceiling=(\d+) remediation=(\d+) product=(\d+) "
+        r"unattributed=(\d+) unmeasured=0 attempts=([0-2])/3 breaker=closed "
+        r"attribution=declared window=24h coverage=ledger-(EMPTY|OK)\n", output.decode("ascii"))
+    if not allowance:
+        return False
+    reason, balance, ceiling, spent, product, unattributed, attempts, coverage = allowance.groups()
+    if reason == "no-spend-yet":
+        return (balance == ceiling == spent == product == "0"
+                and (coverage == "OK" or attempts == unattributed == "0"))
+    return (coverage == "OK" and int(ceiling) == int(product) * 20 // 100
+            and int(balance) == int(ceiling) - int(spent) and int(balance) >= 2_795_272)
+
+
 class Once(argparse.Action):
     def __call__(self, parser, namespace, values, option_string=None):
         if getattr(namespace, self.dest) is not None:
@@ -165,7 +196,8 @@ def main():
     if not re.fullmatch(r"[\w.-]+/[\w.-]+", args.repo) or not re.fullmatch(r"[1-9][0-9]*", args.pr):
         raise ValueError("expected owner/repo and positive PR number")
     for rev in (args.base, args.head):
-        if not re.fullmatch(r"[a-f0-9]{40}(?:[a-f0-9]{24})?", rev) or git("cat-file", "-t", rev) != b"commit\n":
+        if (not re.fullmatch(r"[a-f0-9]{40}(?:[a-f0-9]{24})?", rev)
+                or git("rev-parse", "--verify", f"{rev}^{{commit}}") != f"{rev}\n".encode()):
             raise ValueError("expected full commit IDs")
     if args.mode == "gate":
         paths = canonical_paths(args.base, args.head)
@@ -181,7 +213,12 @@ def main():
     if status or not args.command:
         return status
     governor = Path(__file__).with_name("spend-governor.sh")
-    result = subprocess.run(["bash", governor, "decide", "--class", "remediation", "--pr", args.pr])
+    result = subprocess.run(["bash", governor, "decide", "--class", "remediation", "--pr", args.pr],
+                            stdout=subprocess.PIPE, timeout=TIMEOUT)
+    if not result.returncode and not valid_allowance(args.pr, result.stdout):
+        raise ValueError("invalid governor allowance")
+    sys.stdout.buffer.write(result.stdout)
+    sys.stdout.buffer.flush()
     if result.returncode:
         return result.returncode
     os.environ["TASK_DISPATCH_CLASS"] = "remediation"
@@ -191,6 +228,6 @@ def main():
 if __name__ == "__main__":
     try:
         sys.exit(main())
-    except (OSError, ValueError, subprocess.CalledProcessError, yaml.YAMLError) as exc:
+    except (OSError, ValueError, subprocess.SubprocessError, yaml.YAMLError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         sys.exit(2)

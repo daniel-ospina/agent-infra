@@ -228,7 +228,11 @@ python3 -I "$gate" triage "${change[@]}" --rerun-head "$RERUN_SHA" \
 ```
 
 Omit `--` and the command for classification alone. Only a product defect with
-a command runs `decide --class remediation`. A hold or denial still stops launch.
+a command runs `decide --class remediation`. Launch requires exit 0 and one complete
+`allowed` audit line for the requested PR and the `remediation` class. A silent or
+invalid success stops triage with exit 2. Holds and denials retain their exit codes.
+If the governor defaults change, update `valid_allowance` and its fixtures together.
+It checks the attempt limit, window, ceiling, remaining balance and dispatch estimate.
 The dispatcher inherits the class and must retain load, claim, review and other
 gates. It owns exactly one settlement per launch, including failures, as below.
 Do not call `decide` twice. A dispatcher's exit status propagates to the caller.
