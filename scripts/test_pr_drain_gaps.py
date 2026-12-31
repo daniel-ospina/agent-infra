@@ -287,7 +287,8 @@ def test_batch_land_review_gated_plan_and_drive(monkeypatch, tmp_path):
     assert "CARRY-STALE" in out11 and "BLOCKED(base-repointed)" in out11
     assert "CONFLICTED" in out18
     assert "state=refused rc=0 confirmed_merged=false" in out19
-    assert "SURFACE-POLICY-REFUSED verdict=PARK_HUMAN_SURFACE_GUARD" in out23
+    assert "state=refused rc=1 confirmed_merged=false" in out23
+    assert "SURFACE-POLICY-REFUSED verdict=HOLD_MISSING_CHECK" in out23
 
     # Empty/malformed repo in drive_review_gated fails closed (ConfigError caught, appended to bad).
     landed_bad, bad_repo = bl.drive_review_gated(
