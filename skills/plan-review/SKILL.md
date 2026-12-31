@@ -1,6 +1,6 @@
 ---
 name: plan-review
-description: Review-fix cycle for implementation plans. Sits between writing-plans and executing-plans. Launches proportional parallel reviewers, merges issues, fixes with research, and loops until clean or convergence. Invoked by writing-plans after saving the plan doc.
+description: Review implementation plans with risk-specific lenses, researched fixes and bounded fresh verification before execution.
 subjects.team: organisation-design-team
 version: 2.3.0
 allowed-tools: read write edit bash grep find web_search web_fetch todo_write task
@@ -57,9 +57,9 @@ Automated review-fix cycle for implementation plans. Ensures plan quality before
 
 ## Proportional Review Cycles
 
-Reviewer counts and cycle caps: `proportional-gates` §Review Cycles — never restated here. Tier crosswalk: `micro` → Low, `standard` → Low-Medium, `complex` → High.
+Use `issue-scoping` §Tier Scaling for pre-code dispatch and `proportional-gates` §Review Cycles for the cycle budget. Tier crosswalk: `micro` → Low, `standard` → Low-Medium, `complex` → High.
 
-| Risk tier | Reviewers dispatched |
+| Risk tier | Required review lenses |
 |------|-----------|
 | **Micro** | not applicable — `plan-review` does not run for Micro (see When to Use) |
 | **Low-Medium** (small plan, existing patterns) | **#1 Structural & Efficiency**, **#2 Integration** |
@@ -68,7 +68,7 @@ Reviewer counts and cycle caps: `proportional-gates` §Review Cycles — never r
 
 **Reviewer #5 (Duplication & Architecture, #688) is conditional and additive** — dispatched alongside the tier's set whenever the plan introduces a new component, a new write path, a new shared-state owner, or a new definition of an existing vocabulary, and again on the final cycle. It is orthogonal to the risk tiers, not a fifth one; see the Reviewer #5 section in Phase 1. **#5 is never a replacement for another reviewer.**
 
-**Proportional dispatch:** the tier sets the count; the agent decides whether the plan's size and novelty justify reporting up a tier, notes the decision, and a reviewer sub-agent validates it.
+**Proportional dispatch.** One fresh frontier verifier covers all required lenses by default. If splitting the work, name the reason and assign distinct lenses or distinct model families. Preserve every required question, including High-risk failure modes. Record and validate any increase in risk tier.
 
 **Adversarial domain — declared threat surface (plan review limit of 2 cycles).** When the change declares a threat surface — a `**Threat classes**` sub-block of a `### Review Scope Contract` (`task-workflow-standard`'s shape) or a scoping comment carrying a legacy `### Adversarial Threat Surface` declaration — for gate/enforcement code whose correctness is "an attacker cannot make it fail open" — the plan review is bounded by that surface, not by reviewer exhaustion: **cap 2 cycles**, acceptance = every declared threat class covered by a test + green CI, residuals **filed from cycle 1, not chased**. A fresh reviewer returning **`THREAT SURFACE COVERED`** (all declared classes covered, no in-scope bypass reproduced) is a **clean exit** for this domain — a literal `NO ISSUES FOUND` is not required, and when the merge rests on threat-list coverage the PR body must disclose it (`[ADVERSARIAL-BOUND] cycles=<N> threats=<K> covered=<K> residuals=<#N,…|none>`). Statement of record: `AGENTS.md` §Hard Cap. <!-- adversarial-bound: cap=2 -->
 
@@ -87,7 +87,7 @@ Before starting the first cycle:
 ## Review Cycle
 
 ```
-Phase 1: Review (N parallel agents, per risk tier)
+Phase 1: Review (all required lenses)
     ↓
 Phase 2: Merge & Dedup
     ↓
@@ -95,13 +95,13 @@ Phase 3: Fix (1 agent + research)
     ↓
 Phase 4: Cycle Status → [clean|issues|stalled]
     ↓
-Phase 5: Final Verification (Claude)
+Phase 5: Final Verification (fresh context)
 ```
 
 
 ## Self-Healing Protocol (NEW in v3.1.0)
 
-When review finds issues, the agent attempts to resolve them autonomously before pausing:
+Apply the actions below only within the remaining cycle budget and before a stall. Escalate when no fresh verification fits.
 
 | Issue severity | Action |
 |---------------|--------|
@@ -114,9 +114,11 @@ When review finds issues, the agent attempts to resolve them autonomously before
 **Stall detection:** A fingerprint persisting across 2+ cycles is precisely what the `fingerprint-stall` detector measures — do not hand-diagnose it here. Follow the 3-layer stuckness algorithm in Phase 4: recurrence ≥ `stall_threshold` (default `0.8`) → escalate to a human. Filing a GitHub issue is a **remedy** for a stalled issue, never an alternative to the detector — filing it and continuing is how a stalled loop silently runs to its cycle cap.
 
 
-### Phase 1 — Review (Parallel Agents)
+### Phase 1 — Review
 
-Launch the proportional reviewer count (N) for the risk tier (`proportional-gates` §Review Cycles) **in parallel** via Pi `task`. Each receives the full plan doc, issue spec (if available), epic doc (if available), and research context (if resolved). Each returns `ISSUE:` blocks or `NO ISSUES FOUND`.
+Dispatch via Pi `task` per §Proportional Review Cycles. Provide the plan, issue, epic and available research with every assigned lens below. Require an explicit verdict from each verifier. A missing response blocks.
+
+Include `review-discipline` §Scoping and plan inventories in the prompt. Verify the invariant and discovery check. Keep covered illustrative omissions as separate `[P3]` notes outside `ISSUE:` blocks and the fix loop. Require `NO ISSUES FOUND` when only notes remain. Wrong executable instructions, public contracts and actual coverage gaps still block.
 
 Every reviewer reads whichever of `## Verified Research Context` and `## Prior State (Tortoise)` are present **before** judging — an absent section means none was available, not a finding. Treat them as strong but fallible: where a reviewer doubts a finding it verifies the claim itself rather than inheriting it.
 
@@ -410,7 +412,7 @@ If a source was unavailable: NO ISSUES FOUND — DEGRADED (<source> unavailable)
 1. Parse all `ISSUE:` blocks from reviewer outputs
 2. Dedup: same location + similar description → keep higher severity
 3. Sort: P0 > P1 > P2, then structural > integration > UX > failure > good-easy
-4. If zero issues → plan is clean, proceed to Phase 5
+4. Check required verdicts and exit conditions in Phase 4, even with zero issue blocks.
 
 ### Phase 2.5 — Confidence Scoring (NEW — CPI-7)
 
@@ -471,25 +473,25 @@ Each review cycle dispatches FRESH `task` sub-agents. The reviewers have no memo
 of prior cycles, no investment in defending prior fixes. This prevents confirmation bias.
 
 For each cycle:
-1. Dispatch all N reviewers in parallel via `task` tool (fresh `pi -p` sessions), **plus Reviewer #5** when its trigger fires (new component / new write path / new shared-state owner / new vocabulary definition) or on the final cycle. #5 is dispatched **alongside** the proportional set, never instead of it — N does not drop because #5 fired. If the trigger does not fire, the cycle runs the proportional N only, and the cycle log records `#5: not triggered`.
-2. Parse responses. Every proportional reviewer returning `NO ISSUES FOUND` → exit clean (adversarial domain: `THREAT SURFACE COVERED` from a fresh reviewer substitutes — see the Adversarial domain subsection above); issues found → Phase 2-3. **Reviewer #5 is parsed separately** (see its disposition table): `ISSUES` from #5 does **not** enter Phase 2-3, does **not** trigger a re-dispatch, and does **not** affect convergence. Match its full token — `NO ISSUES FOUND — DEGRADED` is not clean.
-3. After fixes applied, go to step 1 (repeat cycle)
+1. Dispatch the Phase 1 verifier set in fresh sessions. Add Reviewer #5 when triggered and on the final round. Otherwise log `#5: not triggered`.
+2. Check all required verdicts against the exit conditions below. If clean, proceed to Phase 5. Parse #5 separately using its full token. Never send #5 findings or [P3] notes to the fixer.
+3. For blocking findings, run Phases 2–3 only if another round remains. Reserve the last available round for Phase 5. If only that round remains after a fix, use Phase 5 as the full fresh recheck. Otherwise repeat Phase 1 until ready for final verification.
 
 **Why task sub-agents:** `pi -p` spawns a fresh session. The reviewer has no context
 of the original plan draft, no awareness of what was "just fixed." It evaluates the
 current plan text with fresh eyes — the closest available proxy for an independent reviewer.
 
-**Exit conditions — ALL must be true before proceeding to Phase 5:**
+**Exit conditions — ALL must be true to certify the final plan.** Use these checks in Phase 4 and again in Phase 5.
 
-- [ ] Last cycle's proportional reviewers all returned "NO ISSUES FOUND" (verbatim, not paraphrased)
+- [ ] All required reviewers for lenses #1–#4 in the last round returned "NO ISSUES FOUND" (verbatim, not paraphrased)
 - [ ] Reviewer #5 (if dispatched) was parsed against its **full** token and dispositioned per the table above — `NO ISSUES FOUND — CLEAN`, `— DEGRADED (<source>)` recorded as a caveat, or `ISSUES:` recorded with its verdicts. None of these blocks the cycle; all three satisfy this box. Substring-matching `NO ISSUES FOUND` and reading `— DEGRADED` as clean fails this box.
 
   ⚠️ **This box gates *proceeding*, not *cleanliness* — the two are different predicates and this is the one place a reader mid-loop consults.** All three dispositions satisfy it, but only `NO ISSUES FOUND — CLEAN` yields a **clean** exit. `ISSUES:` (and a `— DEGRADED` recorded as a caveat) yields an **escalation** exit: proceed to Phase 5 with the surviving issues documented and carried into the escalation payload, and **never report it as clean or complete**. Per `AGENTS.md` §Hard Cap, an exit that leaves issues unresolved is an escalation exit, not a completion.
-- [ ] If cycle 1 found any issues → at least 1 re-review cycle completed
+- [ ] Every blocking fix has a fresh recheck
 - [ ] Cycle log posted: each cycle's issues and fixes documented
 - [ ] Adversarial domain only: a fresh reviewer returned `THREAT SURFACE COVERED` (every declared threat class test-covered, no in-scope bypass reproduced) — this substitutes for the first box
 
-**Plan review limits.** Stop on a clean exit or convergence. Escalate unresolved plan issues at the tier's **Max Cycles** in `proportional-gates` §Review Cycles. For a declared threat surface use the two-cycle plan limit above. The subsequent `code-review` skill uses those thresholds as progress checkpoints.
+**Plan review limits.** Count the initial pass as cycle 1. Stop on final clean verification or escalate on convergence. Escalate unresolved plan issues at the tier's **Max Cycles** in `proportional-gates` §Review Cycles. For a declared threat surface use the two-cycle plan limit above. The subsequent `code-review` skill uses those thresholds as progress checkpoints.
 
 **Half-budget research rule.** Once half the **governing budget**, rounded up, is spent — the tier's **Max Cycles** (`proportional-gates` §Review Cycles), or the adversarial domain's **2** when that domain applies (above) — every surviving issue needs research backing before the next fix: the fixer cites the source, or records `internal-only, no external source` when Phase 3's skip condition applies (purely internal: typo, formatting, in-repo convention). An unresearched re-fix does not count as a fix.
 
@@ -518,7 +520,7 @@ fingerprint_recurrence_last_cycle: <0.0-1.0|null>   # the predicate's actual inp
 
 > **Why `detector_fired` and `fingerprint_recurrence_last_cycle` are recorded:** without them, "why did this loop exit?" cannot be answered after the fact — the predicate's inputs are gone and only the verdict survives. That is what made a real non-convergent run undiagnosable.
 
-**Progress report:** After each cycle, output: "Plan review cycle N: X issues found across N reviewers, Y fixed, Z remaining."
+**Progress report:** Log the cycle number, actual reviewer count, findings, fixes and remaining blockers separately.
 
 **FORBIDDEN — these bypass the quality gate entirely:**
 
@@ -534,13 +536,9 @@ fingerprint_recurrence_last_cycle: <0.0-1.0|null>   # the predicate's actual inp
 
 ### Phase 5 — Final Verification
 
-After plan is clean (Phase 4 says clean), dispatch the tier's reviewers (the same N as the review cycles, proportional to plan risk) via Pi `task` — one per Phase 1 prompt, not concatenated — to re-review the final plan.
+Final verification counts against the same budget as Phase 4. Dispatch the full Phase 1 review in fresh context with #5. Check the Phase 4 exit conditions first. A fully verified clean result wins even on the last round. Apply stall and convergence checks only while blockers remain. Missing verdicts never count as clean. A final round may also verify the last fix. For example, with a two-cycle limit, round 2 checks the final plan including any fixes from round 1.
 
-If any reviewer finds issues:
-- Fix them (Phase 3)
-- Re-verify (Phase 5 again)
-- Max 2 additional cycles
-- On 3rd failure → surface to user
+If blockers remain, repair and repeat final verification only within the remaining budget. Escalate at the limit or on a stall. No additional recovery rounds.
 
 Append a summary line to the plan comment when double-gate runs:
 - `🔍 Final verification: found N residuals — resolved in M fix cycles`
@@ -556,15 +554,7 @@ On exit, append to the bottom of the plan doc:
 
 **Clean exit:** Return control to writing-plans for Execution Handoff. **Do NOT pause or ask the user for confirmation.** The review cycle IS the quality gate — if it passed, proceed immediately.
 
-**Capped/Stalled exit:** Before halting, the orchestrator (you, the main session) makes one deep-fix attempt:
-
-1. Read all remaining issues
-2. Research each one (web_search for correct approaches)
-3. Fix the plan directly with researched solutions
-4. Re-run the review cycle (Phase 1-4)
-5. If still capped/stalled → THEN output "Requires Human Input" with full context
-
-This gives one orchestrator-level recovery before waking the human.
+**Capped/Stalled exit:** Report unresolved items and attempted fixes. Do not start a new review budget or sign the plan clean.
 
 ```
 ## Plan Review — Requires Human Input
@@ -580,6 +570,6 @@ This gives one orchestrator-level recovery before waking the human.
 
 ## Announce
 
-At invocation: "Running plan-review on `[plan-doc-path]` with N parallel reviewers (proportional to plan risk). Capped per plan risk tier (`proportional-gates` §Review Cycles) — escalates to human at cap. Does not auto-exit with remaining issues."
+At invocation, name the plan, required lenses, verifier assignments and applicable cycle budget. Escalate unresolved findings at the cap.
 ---
 > Continue following the workflow as mandated by this skill. Do not skip steps.

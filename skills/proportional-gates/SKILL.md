@@ -20,7 +20,7 @@ Rigid rules ("always run 4 reviewers", "always typecheck", "always use a worktre
 
 **Proportional gates** replace mechanical rules with a single principle: **match verification depth to change risk and novelty.** An agent uses judgment to decide what gates to run. A reviewer validates those decisions.
 
-This skill is the canonical reference. Consuming skills cite `proportional-gates` §Review Cycles by name and never copy its cells; the domain tables (workspace isolation, pre-flight verification, dependency verification, research depth) may be inlined — see §Consuming These Tables.
+This skill is the canonical reference. See §Consuming These Tables for the rules on inlining and the tested pre-code mirror.
 
 ---
 
@@ -92,7 +92,9 @@ Before deciding what gates to run, classify the change:
 
 **Other workflows** keep their existing limits. `—` means one reviewer pass without a loop (0 cycles). Numeric budgets count the first pass as cycle 1. Tier crosswalk: `micro` → Low, `standard` → Low-Medium, `complex` → High. Changes to this table require matching changes in `extensions/loop-enforcer/termination.ts` and `tier-config-parity.test.ts` in the same commit.
 
-**Proportional dispatch:** The agent decides how many reviewers to launch based on plan size and novelty. A 20-line plan following existing patterns = 2 reviewers. A 200-line plan with new architecture = 4 reviewers.
+**Proportional dispatch.** The Reviewers column sets the code panel ceiling. Keep all eligible High-risk lenses within that ceiling and the independent infrastructure reviewer when required. Any parallel review needs distinct lenses or distinct model families. Never pad a panel with copies of the same brief on the same model.
+
+**Pre-code dispatch.** Use `issue-scoping` §Tier Scaling for the frontier verifier default. Risk determines the questions and Max Cycles, without requiring one dispatch per question. Standalone plan review retains its separate duplication and architecture check when due.
 
 **The Low *code-impact* class is a property of the CHANGE, not of the linked issue (#1348).** A
 docs/stylesheet-only PR may be linked to a `complexity:standard` issue and still be Low. The merge gate
@@ -154,9 +156,9 @@ This is the same generate-review loop applied to gate selection itself. The agen
 
 ## Consuming These Tables
 
-Consuming skills **cite** `proportional-gates` §Review Cycles by name and never copy its cells — a copy is a second source of truth, and it is not the table the parity test parses, so it drifts silently.
+Cite `proportional-gates` §Review Cycles by name. Unchecked copies drift silently.
 
-The **judgment principle** and the domain tables (e.g. workspace isolation, pre-flight verification, dependency verification, research depth) may be restated or inlined in a consuming skill's own words — "replace rigid rules with judgment-based gating", and the Reviewer-Validates-Judgment pattern above. Reviewer counts and cycle caps may not.
+The **judgment principle** and the domain tables (e.g. workspace isolation, pre-flight verification, dependency verification, research depth) may be restated or inlined in a consuming skill's own words — "replace rigid rules with judgment-based gating", and the Reviewer-Validates-Judgment pattern above. The numeric pre-code limits in `issue-scoping` are a tested mirror of Max Cycles. Do not copy other counts or caps.
 
 ---
 

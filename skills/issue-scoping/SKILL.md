@@ -6,7 +6,7 @@ subjects.team: organisation-design-team
 version: 5.1.0
 allowed-tools: read write edit bash grep find web_search web_fetch todo_write task
 ---
-> **Orchestration note:** This skill uses body-text orchestration, not YAML steps. The Process Flow + Tier Scaling table define the routing. The sequence enforcer reads the Process Flow and Tier Scaling sections, not frontmatter steps. This avoids the tier-branching problem — Micro, Standard, and Complex follow different gate paths that can't be expressed in a flat steps list.
+> **Orchestration note:** The controller follows Process Flow and Tier Scaling. This skill has no YAML steps. The sequence enforcer accounts for actual verifier dispatches at YAML gates and does not read this table.
 > ⛔ **This skill MUST be read in full — not skimmed.** Formal review gates depend on its workflow.
 > Skipping steps silently bypasses quality checks. Missing gates = undetected breakages.
 
@@ -121,7 +121,7 @@ This prevents silent scope creep — the user knows what was found and can prior
 ```
 Phase 0: Tier classification + Skill-domain detection + Epic/component detection
 Phase 1: problem-diverge
-Phase 2: problem-converge
+Phase 2: problem-converge + classify the threat surface
 Phase 1.5: External Research (Standard+Complex — axis matrix + question-driven + persist; see §Phase 1.5)
 Phase 2.5: 🛡️ problem-verify (Standard+Complex — verifiers per Tier Scaling + controller)
 Phase 3: Codebase Explorer + UX Prototype Gate (fed with verified problem)
@@ -130,7 +130,7 @@ Phase 5: solution-converge
 Phase 5.5: 🛡️ solution-verify (Standard+Complex — verifiers per Tier Scaling + controller)
            └─ OR full-diamond-verify (Micro: 1 verifier checks all 4 phases)
 Phase 6: Wiring Check
-Phase 7: Parallel Review Gates (Agents #1–#4 + fix loop)
+Phase 7: Review Gates (lenses #1–#4 + bounded fix loop)
 Phase 8: Finalize + post plan
 ```
 
@@ -140,15 +140,21 @@ Phase 8: Finalize + post plan
 |-------|-------|----------|---------|
 | problem-diverge sub-agents | 1 | 1 | 2 |
 | problem-converge sub-agents | 1 | 1 | 2 |
-| **problem-verify** | Skip | ✅ (1 verifier) | ✅ (2 verifiers) |
+| **problem-verify** | Skip | ✅ (1 verifier) | ✅ (1 verifier) |
 | solution-diverge sub-agents | 1 | 1 | 2 |
 | solution-converge sub-agents | 1 | 1 | 2 |
 | **Phase 1.5 External Research** | Skip (proportional: codebase-first + fire only on demonstrated gap) | ✅ (axis matrix, 8-cap) | ✅ (axis matrix, 14-cap) |
-| **solution-verify** / **full-diamond-verify** | ✅ (1 verifier, all phases) | ✅ (1 verifier) | ✅ (2 verifiers) |
+| **solution-verify** / **full-diamond-verify** | ✅ (1 verifier, all phases) | ✅ (1 verifier) | ✅ (1 verifier) |
 | Codebase Explorer | Skip | ✅ | ✅ |
 | UX Prototype Gate | Skip | If UX_RATING ≥ medium | If UX_RATING ≥ medium |
 | Wiring Check | ✅ | ✅ | ✅ |
-| Parallel Review Gates | Skip | ✅ | ✅ |
+| Review Gates | Skip | ✅ (1 verifier) | ✅ (1 verifier) |
+
+**Dispatch.** Default to one fresh frontier verifier per active pre-code gate, including merged PLAN-VERIFY. Give it every applicable question. If extra scrutiny is justified, record the reason and assign distinct lenses or distinct model families before dispatch. Check the combined coverage and require every assigned verdict. Fresh sessions alone do not distinguish parallel copies.
+
+**Discovery coverage** (#5100). Verify the invariant, bucket rules and programmatic discovery check. Missing families, unchecked behavior, incorrect executable instructions and wrong public contracts block. Use [P3] only for an illustrative omission when the check covers that member and its required behavior.
+
+Include this rule and `review-discipline` §Scoping and plan inventories in every verifier brief. Grade structural and contract gaps P0/P1 in the diamond gates.
 
 > **Micro tier:** Runs all 4 diamond phases (1 sub-agent each) + a single full-diamond-verify gate at the end. Prevents solving the wrong problem the wrong way, even for small changes.
 
@@ -156,17 +162,21 @@ Phase 8: Finalize + post plan
 
 ---
 
+### Pre-code limits
+
+Before Phase 2.5, record the Phase 2 classification with the confirmed problem. For gate or enforcement work whose correctness depends on preventing a fail-open result, declare `### Adversarial Threat Surface` with in-scope classes, inputs, required behavior and exclusions. Otherwise record `(not adversarial)`. A missing classification blocks dispatch. Carry it through solution and plan review. If new evidence reveals a threat, tighten the bound immediately and count rounds already spent.
+
+**Per gate:** Micro 1 pass, Standard 3 cycles, Complex 10 cycles, declared threats 2 cycles (the tighter limit wins). Follow `proportional-gates` §Review Cycles. Count the initial round as cycle 1 and every fresh recheck once, regardless of panel size, changed framing or replacement reviewers. Apply this to problem-verify, solution-verify, full-diamond-verify and Phase 7. At a stall or the limit, escalate any unresolved blocker or missing clean verdict with the cycle log. Never pass on exhaustion or start a new budget for the same gate.
+
 ## Phase 2.5 — problem-verify: Verify Problem Diamond (Standard + Complex)
 
 **Purpose:** Before a single line of solution code is considered, verify that the problem diamond was done properly. A shallow problem-diverge or evidence-free converge will produce a plan that solves the wrong thing.
 
 ### Gate Mechanics
 
-1. **Dispatch the tier's verifier count** (Tier Scaling, above) in parallel via `task` — all receive the same inputs and reach independent conclusions
-2. **Controller (main agent) adjudicates** — not a script, not mechanical voting
-3. **Re-dispatch rule:** If any verifier finds P0 or P1 → controller decides fix-or-ignore → re-dispatch all verifiers → repeat
-4. **Pass-through rule:** If verifiers find only P2/P3/P4 → controller incorporates them → gate passes. No re-launch needed.
-5. **Exit:** No verifier returns a P0 or P1
+1. Dispatch via `task` under §Tier Scaling and §Pre-code limits. Supply the classification and discovery rule with the prompt.
+2. The controller adjudicates findings against evidence. A missing verdict never passes.
+3. Recheck fixes in fresh context within the remaining budget. Exit only with all required verdicts and no unresolved P0/P1. Log advisory notes without a new round.
 
 ### Verifier Prompt
 
@@ -249,19 +259,15 @@ Evaluate the rationale; if in doubt, research, and then decide between:
 - **Fix:** The issue is real → apply the fix to the problem definition/converge output surgically (avoid changing that which doesn't need changing)
 - **Ignore:** The issue is a false positive → note rationale in cycle log. Example: "Verifier 2 flagged 'no adversarial queries' but the diverge report explicitly ran 4 disconfirmation queries"
 
-**Step 3 — Re-dispatch if any P0/P1 was fixed:**
-- If controller fixed anything → re-dispatch every verifier that's affected (fresh `task` sessions)
-- If controller only ignored → research to confirm, and if research backs controller then next step
-- If no P0/P1 found at all → gate passes
+**Step 3 — Recheck within §Pre-code limits.** Research disputed findings and log evidence for false positives. After a blocking fix, dispatch fresh verifiers over the full required surface if budget remains. An unverified fix or unresolved dispute blocks advancement.
 
-**Half-budget research rule.** Once this gate has run 2 re-verify cycles without clearing P0/P1, each surviving issue must be researched before the next fix — external sources where the issue is not purely internal — and the cycle log records the source used. These gates carry no cycle cap of their own: the 2 is half the 3-cycle stuckness escalation below, rounded up, used here as the research trigger.
+**Half-budget research rule.** Once half the applicable limit (rounded up) is spent, research each surviving blocker before the next fix. Use external sources for non-local questions and record sources in the cycle log.
 
 **Step 4 — Handle P2/P3/P4:**
-- Controller incorporates reasonable P2+ findings
-- Does NOT trigger re-dispatch
-- Gate passes if only P2+ remain
+- Record advisory notes separately. They require no new round.
+- A gate with only P2/P3/P4 remaining may pass once all required verdicts arrive. A change to a blocking requirement still needs a fresh check.
 
-**Stuckness escalation:** If the SAME P0/P1 is flagged by verifiers for 3 consecutive cycles and the controller has ignored it each time → escalate to a human with a clear decision explained, options, analysis, and no jargon.
+**Stuckness escalation:** Escalate repeated unresolved P0/P1 findings on a stall or at the cap, whichever comes first. Include evidence, options and the decision needed.
 
 **Cycle log entry:**
 ```
@@ -340,7 +346,7 @@ If no issues: NO ISSUES FOUND
 
 ### Controller Logic
 
-Same as problem-verify: identify P0/P1 → fix or ignore → re-dispatch if fixed → pass if only P2+. The half-budget research rule applies here too.
+Apply the problem-verify controller logic, including §Pre-code limits and half-budget research.
 
 ### Duplication & Architecture Reviewer (#688) — controller dispatch
 
@@ -403,8 +409,7 @@ Return:
 ### Gate Mechanics
 
 1. **Dispatch 1 verifier sub-agent** via `task`
-2. **Controller reviews findings:** P0/P1 → fix or ignore → re-dispatch → repeat. P2+ only → incorporate and pass.
-3. **Exit:** Verifier returns no P0s and no P1s.
+2. Apply §Pre-code limits. Micro gets one pass with no retry loop. Escalate blockers or a missing verdict.
 
 ### Verifier Prompt
 
@@ -437,7 +442,7 @@ If no issues: NO ISSUES FOUND
 
 ### Controller Logic
 
-Same as Standard/Complex gates but with single verifier: P0/P1 → fix or ignore → re-dispatch → repeat. P2+ → incorporate and pass.
+Record the single verdict and any advisory notes. Never certify a blocking fix without fresh review.
 
 ---
 
@@ -646,12 +651,13 @@ Output:
 - Evidence, rejected alternatives
 
 ### Falsification Check
+### Domain classification per §Pre-code limits
 ### Confidence (0-100)
 ```
 
 #### Agent B (Complex only):
 
-Independently evaluate the same framings. Same output format.
+Challenge the leading framing with counterexamples and alternative root causes. Use the same output format.
 
 ### Merge & Decide
 
@@ -823,14 +829,14 @@ Do NOT evaluate on: diff size, number of files touched, implementation speed.
 
 1. PICK THE BEST APPROACH. Document why. Document rejected alternatives. When the choice is genuinely contested (2+ viable approaches, no clear winner), deliberate it on the graph instead of arguing in prose: options/criteria/findings → IMPL/NAND → `tortoise_check_confidence`, and report the ranking (`tortoise-decide`). If the graph is unreachable, argue it in prose and record the ranking with its reasoning — Tortoise is advisory, never blocking.
 2. DRAFT THE PLAN: problem statement, proposed solution, implementation plan, testing strategy, verification plan, acceptance criteria, runtime prerequisites, and `### Integration Docs` (deps + versions + API-surface findings, from Codebase Explorer DEPENDENCIES + Phase 1.5 findings — see §Phase 1.5 Sub-step C).
-3. CLASSIFY THE DOMAIN — mandatory, binary. Is this gate/enforcement code whose correctness is "an attacker cannot make it fail open"? If YES, DECLARE THE ADVERSARIAL THREAT SURFACE: the in-scope bypass classes (each with the adversarial input and the required behaviour) and the classes explicitly OUT OF SCOPE. If NO, state `(not adversarial)` explicitly — an undeclared classification is a gap.
+3. Recheck the Phase 2 domain classification against the chosen approach. Preserve and refine the declared classes and exclusions under §Pre-code limits. Never silently drop a class.
 
-Output the complete plan draft, including `### Adversarial Threat Surface` when (and only when) step 3 declared one. This caps plan review at two cycles. For code review it moves the first progress check to at most two completed fixes. Both require threat-list coverage.
+Output the complete plan draft with the updated `### Adversarial Threat Surface` or `(not adversarial)`. A declared surface requires threat-list coverage and moves the first code-review progress check to at most two completed fixes.
 ```
 
 #### Agent B (Complex only):
 
-Same agent, independently dispatched. Controller merges if both choose same approach; decides with rationale if different.
+Stress-test the alternatives against failure modes and recovery, then independently select an approach. The controller records how any disagreement was resolved.
 
 **Merge tiebreaker:** When equal, prefer better outcome. When one is clearly better and the other easier, pick the better one.
 
@@ -839,6 +845,8 @@ Same agent, independently dispatched. Controller merges if both choose same appr
 ## Phase 6 — Wiring Check
 
 After plan draft (Phase 5) and solution-verify (Phase 5.5): verify ALL connections needed to deliver value are covered.
+
+For large sets, a wiring row may cover a whole bucket. Link its discovery predicate, responsible check and expected behavior. Missing coverage still blocks.
 
 ### List Touch Points
 
@@ -867,19 +875,14 @@ gh issue list --search "<touch point keywords>" --state open --limit 10 --json n
 
 ---
 
-## Phase 7 — Parallel Review Gates
+## Phase 7 — Review Gates
 
-All agents run **in parallel** via `task`. Skip for Micro.
+Skip for Micro. Apply §Tier Scaling to the following lenses. Include the discovery rule in the brief.
 
-### Agents
-
-**Agent #1 — Codebase & Docs Review:** Codebase patterns, project docs, test infrastructure, bug risk assessment.
-
-**Agent #2 — UX Patterns & Component Reuse:** Existing components, patterns, anti-patterns, layout conventions.
-
-**Agent #3 — Epic Alignment** (conditional, skip if no epic).
-
-**Agent #4 — Devil's Advocate Hypothesis Challenge** (Standard + Complex): Adversarial reasoning, pre-mortem, scoring.
+1. **Codebase & Docs Review** — patterns, project docs, test infrastructure and bug risk.
+2. **UX Patterns & Component Reuse** — existing components, patterns, anti-patterns and layout conventions.
+3. **Epic Alignment** — only with an epic.
+4. **Devil's Advocate Hypothesis Challenge** — adversarial reasoning, pre-mortem and scoring.
 
 ### Gate Loop — MANDATORY
 
@@ -887,7 +890,7 @@ All agents run **in parallel** via `task`. Skip for Micro.
 
 #### Merge-Dedup
 
-After parallel agents return: group by similarity, keep highest severity.
+After all required verdicts arrive, record [P3] notes separately. Group blocking findings by similarity and keep the highest severity.
 
 #### Confidence Scoring
 
@@ -896,8 +899,8 @@ Dispatch isolated confidence scorer per issue. Issues < 50 → `[LOW-CONFIDENCE]
 Each review cycle dispatches FRESH `task` sub-agents.
 
 **Exit conditions (ALL must be true):**
-- [ ] Last reviewer response: "NO ISSUES FOUND" (verbatim)
-- [ ] If cycle 1 found issues → at least 1 re-review cycle completed
+- [ ] Every assigned reviewer returned "NO ISSUES FOUND" (verbatim). Report [P3] notes separately.
+- [ ] Every blocking fix received a fresh recheck within the budget
 - [ ] Cycle log posted
 - [ ] Adversarial domain only: a fresh reviewer returned `THREAT SURFACE COVERED` (every declared threat class test-covered, no in-scope bypass reproduced) — this substitutes for the first box
 
@@ -906,7 +909,8 @@ Each review cycle dispatches FRESH `task` sub-agents.
 - Honest-stuck: issue count non-decreasing for 3 cycles → escalate. **Independent signal — fires regardless of recurrence** (a one-for-one churn has low recurrence but is not converging)
 - Zero-progress: plan unchanged for 2 cycles → escalate
 - Convergence: strict subset of prior cycle → escalate with remaining issues
-**Plan review safety cap** is 10 cycles, or **2 cycles** for a declared `### Adversarial Threat Surface`. Require threat-list coverage, file out-of-scope residuals from cycle 1 and disclose any coverage-based exit (`[ADVERSARIAL-BOUND] cycles=<N> threats=<K> covered=<K> residuals=<#N,…|none>`). <!-- adversarial-bound: cap=2 -->
+
+**Plan review safety cap.** Apply §Pre-code limits. Require tests for every declared threat class, green CI and a fresh `THREAT SURFACE COVERED` verdict for threat-based acceptance. File out-of-scope residuals from cycle 1 and disclose coverage-based exits (`[ADVERSARIAL-BOUND] cycles=<N> threats=<K> covered=<K> residuals=<#N,…|none>`). <!-- adversarial-bound: cap=2 -->
 
 ---
 
@@ -974,8 +978,8 @@ Pause for human approval if: confidence < 50, P0 issues remain after review, wir
 ## Key Principles
 
 - **Double diamond is non-negotiable.** Micro tier runs all 4 phases (1 sub-agent each). No issue gets scoped without exploring alternative problems AND solutions.
-- **Verification gates after each diamond.** Standard+Complex gate at the tier's verifier count; Micro gets a single full-diamond verifier. P0/P1 → fix → re-verify. P2+ → incorporate and pass.
-- **Controller is the tiebreaker, not a script.** When verifiers disagree (Complex), the main agent decides. Verifiers flag issues; controller fixes or ignores with rationale.
+- **Verification gates after each diamond.** Follow §Tier Scaling and §Pre-code limits, including the single Micro pass.
+- **Controller is the tiebreaker, not a script.** When verifiers disagree, the main agent decides. Verifiers flag issues; controller fixes or ignores with rationale.
 - **Problem phases use research skill.** Discover and Define invoke `research` for adversarial queries — not just web_search.
 - **Quality over convenience in solution selection.** The converge step picks the better outcome, not the easier implementation.
 - **Fix root causes, not symptoms.** When problem-diverge discovers a deeper cause, target that — not the symptom the issue described.

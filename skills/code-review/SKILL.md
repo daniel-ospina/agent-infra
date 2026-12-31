@@ -690,6 +690,7 @@ reviewers fill it — it never decides how many run.** Read the count and the fi
 not restate its cells here) and the class from §Change Classification (`RISK_CLASS`, resolved
 in Step 3.6).
 
+- **Require distinct lenses or distinct model families** for parallel reviewers. Preserve the assigned roles even when the models differ. The single frontier verifier default applies only before code review.
 - **Fill in priority order, then truncate.** **B** (Correctness & Security) first, then the
   first surface-matched reviewer, then **A** (Guidance & History), then the second
   surface-matched reviewer — truncated to the class's count. So a surface match can *displace*

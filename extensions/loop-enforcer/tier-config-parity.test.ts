@@ -297,6 +297,73 @@ export function mappingViolations(
   return violations;
 }
 
+section("Pre-code dispatch and scope (#5100)");
+
+function skillText(name: string): string {
+  return readFileSync(join(REPO_ROOT, "skills", name, "SKILL.md"), "utf-8");
+}
+
+const scoping = skillText("issue-scoping");
+const taskWorkflow = skillText("task-workflow-standard");
+const planReview = skillText("plan-review");
+const discipline = skillText("review-discipline");
+
+test("Tier Scaling defaults to one verifier per active gate, independent of panel size", () => {
+  const rows = scoping.split("\n").filter(line => /^\| (\*\*(problem|solution)-verify|Review Gates)/.test(line));
+  deepEqual(rows.map(row => row.split("|").slice(1, -1).map(cell => cell.trim())), [
+    ["**problem-verify**", "Skip", "✅ (1 verifier)", "✅ (1 verifier)"],
+    ["**solution-verify** / **full-diamond-verify**", "✅ (1 verifier, all phases)", "✅ (1 verifier)", "✅ (1 verifier)"],
+    ["Review Gates", "Skip", "✅ (1 verifier)", "✅ (1 verifier)"],
+  ]);
+  ok(taskWorkflow.includes("one fresh frontier verifier for both Standard and Complex"));
+  ok(planReview.includes("One fresh frontier verifier covers all required lenses"));
+  for (const consumer of [taskWorkflow, discipline, planReview]) {
+    ok(consumer.includes("issue-scoping` §Tier Scaling"));
+    ok(!/complex\s+2\b/i.test(consumer));
+  }
+});
+
+test("extra reviewers require distinct lenses or model families", () => {
+  for (const name of ["issue-scoping", "task-workflow-standard", "proportional-gates", "plan-review", "code-review"]) {
+    ok(skillText(name).includes("distinct lenses or distinct model families"), name);
+  }
+});
+
+test("classify before problem verification and count rechecks through final verification", () => {
+  const gate = scoping.indexOf("## Phase 2.5 — problem-verify:");
+  ok(gate > 0, "missing problem verification gate");
+  const beforeGate = scoping.slice(0, gate);
+  ok(beforeGate.includes("### Adversarial Threat Surface"));
+  const { standard, complex } = TIER_CONFIG;
+  ok(beforeGate.includes(`Micro 1 pass, Standard ${standard.maxCycles} cycles, Complex ${complex.maxCycles} cycles, declared threats 2 cycles`));
+  ok(beforeGate.includes("escalate any unresolved blocker or missing clean verdict"));
+  ok(!scoping.includes("no cycle cap of their own"));
+  ok(planReview.includes("Final verification counts against the same budget"));
+  ok(!planReview.includes("Max 2 additional cycles"));
+});
+
+// Pin the dispositions together. A surviving contract exception can otherwise
+// supply "block" even when the missing-family rule has been deleted.
+const discoveryRule = "**Discovery coverage** (#5100). Verify the invariant, bucket rules and programmatic discovery check. " +
+  "Missing families, unchecked behavior, incorrect executable instructions and wrong public contracts block. " +
+  "Use [P3] only for an illustrative omission when the check covers that member and its required behavior.";
+
+function hasDiscoveryRule(markdown: string): boolean {
+  const rules = markdown.split("\n").filter(line => line.startsWith("**Discovery coverage**"));
+  return rules.length === 1 && rules[0] === discoveryRule;
+}
+
+test("only illustrative omissions covered by discovery can be advisory", () => {
+  for (const name of ["issue-scoping", "task-workflow-standard", "review-discipline"]) {
+    ok(hasDiscoveryRule(skillText(name)), `missing or changed discovery rule in ${name}`);
+  }
+});
+
+test("reject dropped families and inverted discovery conditions", () => {
+  ok(!hasDiscoveryRule(scoping.replace("Missing families, unchecked behavior, ", "")));
+  ok(!hasDiscoveryRule(discipline.replace("when the check covers", "even if the check misses")));
+});
+
 // ── Adversarial-domain bound (#838) ─────────────────────────────────────────
 
 /**
