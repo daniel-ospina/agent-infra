@@ -784,6 +784,76 @@ ck "§GQL …and the queue read still carries its --label filter over REST (P0 o
    "$([ "$_rc" -eq 0 ] && [ "${_il_ok:-1}" = 0 ] && has 'labels=P0-blocker' "$(cat "$TMP/gql.log")" \
       && echo 0 || echo 1)"
 
+# The lane resolves the quota wrapper first, followed by the argv guard and real gh.
+mkdir -p "$TMP/lane-guard" "$TMP/lane-real"
+ln -s "$TMP/stub-gh" "$TMP/lane-real/gh"
+cat >"$TMP/lane-guard/gh" <<'GUARD'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"$LANE_GUARD_LOG"
+case "$*" in
+  *--admin*) exit 42 ;;
+  *) printf 'guarded fallback\n' ;;
+esac
+GUARD
+# The limiter sees the guard as a child, while the adapter skips it for translated GETs.
+printf '#%9000s\n# harness-gh-shim-marker\n' '' >>"$TMP/lane-guard/gh"
+chmod +x "$TMP/lane-guard/gh"
+lane_run() {
+  PATH="${LANE_QUOTA_DIR:-$HERE/gh-limit}:$TMP/lane-guard:$TMP/lane-real:$PATH" \
+    LANE_GUARD_LOG="$TMP/lane-guard.log" STUB_LOG="$TMP/lane.log" \
+    GH_LIMIT_DIR="$TMP/lane-limit" GH_LIMIT_CONDITIONAL=0 GH_LIMIT_READ_CACHE=0 \
+    gh "$@"
+}
+out="$(lane_run pr list --repo o/r --limit 1 --json number)"; rc=$?
+ck "lane wrapper routes supported JSON reads through the rate-limited REST adapter" \
+   "$([ "$rc" -eq 0 ] && [ "$(printf '%s' "$out" | json_eq 'd[0]["number"]==9001')" = 0 ] \
+      && has 'api repos/o/r/pulls?state=open&per_page=1' "$(cat "$TMP/lane.log" 2>/dev/null)" \
+      && [ -f "$TMP/lane-limit/gh.lock" ] && [ ! -e "$TMP/lane-guard.log" ] && echo 0 || echo 1)"
+out="$(lane_run pr view 8833 --repo o/r --json number,title)"; rc=$?
+ck "lane wrapper translates supported PR views" \
+   "$([ "$rc" -eq 0 ] && [ "$(printf '%s' "$out" | json_eq 'd["number"]==8833')" = 0 ] && echo 0 || echo 1)"
+out="$(lane_run issue view 8491 --repo=o/r --json=number)"; rc=$?
+ck "lane wrapper translates supported issue views with equals-form flags" \
+   "$([ "$rc" -eq 0 ] && [ "$(printf '%s' "$out" | json_eq 'd["number"]==8491')" = 0 ] && echo 0 || echo 1)"
+out="$(lane_run pr list --repo o/r --state merged --json number)"; rc=$?
+ck "lane wrapper preserves unsupported reads via the original guarded path" \
+   "$([ "$rc" -eq 0 ] && [ "$out" = "guarded fallback" ] && echo 0 || echo 1)"
+out="$(lane_run pr view 8833 --repo o/r)"; rc=$?
+ck "lane wrapper preserves native formatting for non-JSON reads" \
+   "$([ "$rc" -eq 0 ] && [ "$out" = "guarded fallback" ] && echo 0 || echo 1)"
+out="$(lane_run pr list --repo o/r --label priority --json number)"; rc=$?
+ck "lane wrapper preserves filters unsupported by the REST pull list" \
+   "$([ "$rc" -eq 0 ] && [ "$out" = "guarded fallback" ] && echo 0 || echo 1)"
+out="$(lane_run pr list --repo o/r --json number,changedFiles)"; rc=$?
+ck "lane wrapper delegates projections unavailable on the REST list through the guard" \
+   "$([ "$rc" -eq 0 ] && [ "$out" = "guarded fallback" ] && echo 0 || echo 1)"
+out="$(lane_run pr view 8833 --repo github.com/o/r --json number)"; rc=$?
+ck "lane wrapper delegates host-qualified repositories through the guard" \
+   "$([ "$rc" -eq 0 ] && [ "$out" = "guarded fallback" ] && echo 0 || echo 1)"
+out="$(lane_run pr list --repo o/r --head other --json number)"; rc=$?
+ck "lane wrapper preserves native branch filtering across forks" \
+   "$([ "$rc" -eq 0 ] && [ "$out" = "guarded fallback" ] && echo 0 || echo 1)"
+out="$(lane_run pr view 8833 --repo o/r --json autoMergeRequest)"; rc=$?
+ck "lane wrapper preserves the native shape of auto-merge request objects" \
+   "$([ "$rc" -eq 0 ] && [ "$out" = "guarded fallback" ] && echo 0 || echo 1)"
+out="$(lane_run pr list --repo o/r --limit 101 --json number)"; rc=$?
+ck "lane wrapper delegates larger PR lists through the guard" \
+   "$([ "$rc" -eq 0 ] && [ "$out" = "guarded fallback" ] && echo 0 || echo 1)"
+out="$(lane_run pr view 8833 --repo o/r --json body)"; rc=$?
+ck "lane wrapper preserves native handling of empty PR descriptions" \
+   "$([ "$rc" -eq 0 ] && [ "$out" = "guarded fallback" ] && echo 0 || echo 1)"
+ln -s "$HERE/gh-limit.py" "$TMP/shims/gh-limit.py"
+printf '#!/usr/bin/env bash\n# harness-gh-shim-marker\nprintf "old adapter\\n"\n' >"$TMP/shims/gh-rest/gh"
+out="$(LANE_QUOTA_DIR="$TMP/shims/gh-limit" lane_run pr list --repo o/r --json number)"; rc=$?
+ck "lane wrapper keeps the guarded path with a pre-upgrade REST adapter beside it" \
+   "$([ "$rc" -eq 0 ] && [ "$out" = "guarded fallback" ] && echo 0 || echo 1)"
+out="$(GH_REST_REAL_GH="$TMP/missing-gh" lane_run pr view 8833 --repo o/r --json number)"; rc=$?
+ck "lane wrapper falls back through the guard when the REST adapter cannot resolve gh" \
+   "$([ "$rc" -eq 0 ] && [ "$out" = "guarded fallback" ] && echo 0 || echo 1)"
+lane_run pr merge 8833 --repo o/r --admin --squash >/dev/null 2>&1; rc=$?
+ck "lane wrapper forwards admin merges to the argv guard without REST translation" \
+   "$([ "$rc" -eq 42 ] && has 'pr merge 8833 --repo o/r --admin --squash' "$(cat "$TMP/lane-guard.log")" && echo 0 || echo 1)"
+
 echo
 printf 'gh-rest: %d passed, %d failed\n' "$pass" "$fail"
 [ "$fail" -eq 0 ] || exit 1

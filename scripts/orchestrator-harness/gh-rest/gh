@@ -46,6 +46,7 @@
 # (the #984 argv guard) carries its marker at byte 31551 ON PURPOSE, so the quota layer resolves the
 # guard as its CHILD (`extensions/review-enforcer`: "ORDER IS THE WHOLE CORRECTNESS ARGUMENT"); its pin
 # is `tests/gh-shim/run.sh` §15(d), not this file.
+# harness-gh-rest-lane-reads-v1
 set -uo pipefail
 
 # ── resolve the REAL gh, never this file ──────────────────────────────────────────────────────────
@@ -206,6 +207,17 @@ _is_harness_shim() {  # a harness shim: its OWN sentinel line, and nothing else 
   # gate bypass, which no amount of saved hops justifies.
   return 1
 }
+ORIG=("$@")
+delegate() {
+  if [ -n "${GH_REST_LANE_WRAPPER:-}" ]; then
+    local wrapper="$GH_REST_LANE_WRAPPER"
+    unset GH_REST_LANE_WRAPPER
+    exec "$wrapper" "${ORIG[@]}"
+  fi
+  run_real "${ORIG[@]}"
+  exit $?
+}
+
 REAL_GH="${GH_REST_REAL_GH:-}"
 if [ -z "$REAL_GH" ]; then
   IFS=: read -r -a _dirs <<<"${PATH:-/usr/bin:/bin}"
@@ -220,9 +232,8 @@ if [ -z "$REAL_GH" ]; then
   done
 fi
 [ -n "$REAL_GH" ] && [ -x "$REAL_GH" ] || {
+  [ -z "${GH_REST_LANE_WRAPPER:-}" ] || delegate
   echo "gh-rest: cannot locate the real gh (set GH_REST_REAL_GH)" >&2; exit 127; }
-
-ORIG=("$@")
 
 # ── THE LIMIT LAYER: every gh call this adapter makes passes through it (#1988) ──────────────────
 # Serialisation, the documented backoff, bucket naming and conditional REST live in ONE helper
@@ -279,7 +290,6 @@ run_real() {
   rm -f "$_errf"
   return "$_rc"
 }
-delegate() { run_real "${ORIG[@]}"; exit $?; }
 die() { echo "gh-rest: $*" >&2; exit 1; }
 # A projection/filter failure must NOT look like an empty result ("" and rc 0 is indistinguishable
 # from "no rows" to every caller in this harness).
@@ -396,6 +406,34 @@ stage_payload() {  # stage_payload <tag> <content>  → path on stdout; rc 1 (no
 [ $# -ge 2 ] || delegate
 SUB="$1 $2"
 
+# The lane entry point handles only the CLI shapes whose REST projection preserves output.
+# Normal adapter callers keep their existing command and flag support.
+if [ -n "${GH_REST_LANE_WRAPPER:-}" ]; then
+  case "$SUB" in "pr list"|"pr view"|"issue view") ;; *) delegate ;; esac
+  lane_args=("${@:3}")
+  while [ "${#lane_args[@]}" -gt 0 ]; do
+    flag="${lane_args[0]%%=*}"
+    case "$SUB:$flag" in
+      *:--repo|*:--json|*:--jq|"pr list":--limit) ;;
+      *" list":--state)
+        case "${lane_args[0]}" in
+          --state=open) ;;
+          --state) [ "${lane_args[1]:-}" = open ] || delegate ;;
+          *) delegate ;;
+        esac ;;
+      *:-*) delegate ;;
+      *) lane_args=("${lane_args[@]:1}"); continue ;;
+    esac
+    case "${lane_args[0]}" in
+      *=) delegate ;;
+      *=*) lane_args=("${lane_args[@]:1}") ;;
+      *)
+        case "${lane_args[1]:-}" in ""|-*) delegate ;; esac
+        lane_args=("${lane_args[@]:2}") ;;
+    esac
+  done
+fi
+
 # ── argument parser ──────────────────────────────────────────────────────────────────────────────
 # Positionals start at $3: $1 is the group (`pr`), $2 the action (`view`), $3 the PR number.
 REPO=""; JSON_F=""; JQ=""; STATE=""; LIMIT=""; METHOD=""; AUTO=0; SHA=""; BODY=""
@@ -447,6 +485,27 @@ parse() {
 }
 parse "$@"
 NUM="${POS[0]:-}"
+if [ -n "${GH_REST_LANE_WRAPPER:-}" ]; then
+  [[ "$JSON_F" =~ ^[[:alnum:]]+(,[[:alnum:]]+)*$ ]] || delegate
+  # REST endpoint paths expect OWNER/REPO, while the CLI also accepts HOST/OWNER/REPO.
+  [[ "$REPO" =~ ^[[:alnum:]_.-]+/[[:alnum:]_.-]+$ ]] || delegate
+  # Keep the lane contract to fields whose REST projection matches the native JSON shape.
+  lane_fields="number title state url createdAt updatedAt"
+  case "$SUB" in
+    "pr list")
+      [ "${#POS[@]}" -eq 0 ] || delegate
+      [[ "${LIMIT:-30}" =~ ^([1-9][0-9]?|100)$ ]] || delegate
+      lane_fields+=" headRefName baseRefName headRefOid baseRefOid isDraft" ;;
+    "pr view")
+      [ "${#POS[@]}" -eq 1 ] || delegate
+      lane_fields+=" headRefName baseRefName headRefOid baseRefOid isDraft changedFiles" ;;
+    "issue view") [ "${#POS[@]}" -eq 1 ] || delegate ;;
+  esac
+  IFS=, read -r -a requested_fields <<<"$JSON_F"
+  for field in "${requested_fields[@]}"; do
+    case " $lane_fields " in *" $field "*) ;; *) delegate ;; esac
+  done
+fi
 # Every handler calls this first: an unmodelled flag means "not my call to make".
 honour() { [ -z "$UNSUPPORTED" ] || delegate; }
 
@@ -645,8 +704,14 @@ print(json.dumps(out))' "$__runs_f" "$__sts_f" | emit || __proj_rc=$?
   fi
   [ -n "$BASEF" ]  && q="$q&base=$BASEF"
   [ -n "$LABELS" ] && q="$q&labels=$LABELS"
-  raw="$(read_json 'add // []' api --paginate "repos/$REPO/pulls?$q")" \
-    || die "the PR list read failed (the refusal is on stderr)"
+  if [ -n "${GH_REST_LANE_WRAPPER:-}" ]; then
+    # One page covers the requested limit, so one budgeted invocation is one REST read.
+    raw="$(read_json 'add // []' api "repos/$REPO/pulls?state=open&per_page=${LIMIT:-30}")" \
+      || die "the PR list read failed (the refusal is on stderr)"
+  else
+    raw="$(read_json 'add // []' api --paginate "repos/$REPO/pulls?$q")" \
+      || die "the PR list read failed (the refusal is on stderr)"
+  fi
   printf '%s' "$raw" | python3 -c "$PROJECT" "${JSON_F:-number,title,state}" pull "${LIMIT:-30}" | emit || exit 1
   exit 0 ;;
 
