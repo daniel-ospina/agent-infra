@@ -64,11 +64,115 @@ RISK_CLASS="${RISK_CLASS:-}"
 # made every attributable finding fall through as a follow-up), so there is exactly one.
 # A shell twin of `extensions/loop-enforcer/review-scale.ts::dispositionOf`; the equivalence is
 # pinned by review-scale.test.ts, which EXECUTES this function and compares verdicts.
+REVIEW_JSON_PY='
+import json, re, sys
+
+def inputs():
+    fields = sys.stdin.read().split(chr(0))
+    if fields.pop() != "":
+        raise SystemExit(1)
+    return fields
+
+def reject_constant(value):
+    raise ValueError(value)
+
+def finite_json(raw):
+    try:
+        rows = json.loads(raw, parse_constant=reject_constant)
+        json.dumps(rows, allow_nan=False)
+        return rows
+    except (ValueError, RecursionError):
+        raise ValueError("invalid JSON") from None
+
+def valid_findings(raw, *, scan=False):
+    rows = finite_json(raw)
+    # The disposition rule wraps non-object scan entries as malformed blockers.
+    if not isinstance(rows, list) or (not scan and not all(isinstance(row, dict) for row in rows)):
+        raise ValueError("invalid findings")
+    return rows
+
+def unique(rows):
+    merged = []
+    for row in rows:
+        if row not in merged:
+            merged.append(row)
+    return merged
+'
+# The shell owns each input until a successful parse. The same decoder runs
+# after an interruption, including when the original parser failed to start.
+SCAN_INPUT_PY='
+def pattern_scan(text):
+    JS_SPACE = ("\t\n\v\f\r \xa0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006"
+                "\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff")
+    text = text.replace("\r\n", "\n")
+    if re.search(r"[\x00-\x09\x0b-\x1f\x7f-\x9f\u2028\u2029]", text):
+        raise ValueError()
+    text = text.lstrip()
+    if text.strip() == "NO ISSUES FOUND":
+        return []
+    if text.startswith("ISSUE:"):
+        blocks = re.split(r"(?m)^[ \t]*ISSUE:[ \t]*\r?$", text)
+        if blocks.pop(0).strip() or not blocks:
+            raise ValueError()
+    elif text.startswith("severity:"):
+        blocks = re.split(r"\n(?=[ \t]*severity:)", text)
+    else:
+        raise ValueError()
+    issues = []
+    for block in blocks:
+        issue = {}
+        for line in block.split("\n"):
+            if not line.strip():
+                continue
+            key, sep, value = line.lstrip().partition(":")
+            if not sep or not re.fullmatch(r"[a-z_]+", key) or key in issue:
+                raise ValueError()
+            # Preserve class identity for L1. Only the separator space is syntax.
+            issue[key] = value.removeprefix(" ") if key == "defect_class" else value.strip(JS_SPACE)
+        if not all(issue.get(k) for k in ("severity", "origin", "file", "outcome", "location", "description")):
+            raise ValueError()
+        if "defect_class" in issue and not issue["defect_class"].strip(JS_SPACE):
+            raise ValueError()
+        issues.append(issue)
+    return issues
+
+def merge_scans(prior_scan, fresh):
+    # Match identical occurrences once across retries, never within a scan.
+    unmatched = list(prior_scan)
+    for row in fresh:
+        if row in unmatched:
+            unmatched.remove(row)
+    return unmatched + fresh
+
+def stage_inputs(inherited, queue):
+    prior_scan = valid_findings(inherited, scan=True)
+    rejected = False
+    for part in queue:
+        try:
+            if part.startswith("P"):
+                fresh = pattern_scan(part[1:])
+            elif part.startswith("J"):
+                surviving = part[1:]
+                fresh = valid_findings(surviving, scan=True)
+            else:
+                raise ValueError()
+        except (ValueError, RecursionError):
+            rejected = True
+            fresh = []
+        before = prior_scan
+        prior_scan = merge_scans(prior_scan, fresh)
+    return json.dumps(before), json.dumps(prior_scan), len(fresh), rejected
+'
 disposition_json() { # <issues-json> <allowlist-json> [pending-json] [follow-ups-json] [clear-pending] [coverage-verified] -> {"blocking":[...],"follow_ups":[...],"actionable":bool}
-  python3 -c "
-import sys, json, re
-issues = json.loads(sys.argv[1] or '[]')
-allow = json.loads(sys.argv[2] or '[]')
+  review_findings json "$@"
+}
+
+# The public twin returns JSON. Loop callers receive all fields in one checked
+# record. json.dumps escapes tabs and newlines, including those in descriptions.
+review_findings() {
+  printf '%s\0' "$1" "$2" "$3" "${4-[]}" "${5-[]}" "${6-false}" "${7-true}" "${8-[]}" |
+    python3 -S -c "$REVIEW_JSON_PY
+mode, raw_issues, scope, pending, history, clear, coverage, extra = inputs()
 # Match String.trim(): Python's default strip leaves U+FEFF on a cited path.
 JS_SPACE = ('\t\n\v\f\r \xa0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006'
             '\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff')
@@ -76,62 +180,91 @@ JS_SPACE = ('\t\n\v\f\r \xa0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006'
 # leading './' groups, then leading '/'. lstrip('./') is a CHARACTER SET, not a prefix -- it
 # mangles a leading-dot path ('.github/workflows/ci.yml' -> 'github/...') and disagrees with
 # the module, which the twin-equivalence pin catches.
-changed = {re.sub(r'^(\./)+', '', p.strip(JS_SPACE)).lstrip('/') for p in allow if p.strip(JS_SPACE)}
-# Executable/protocol documents (#4384) MUST match review-scale.ts::EXECUTABLE_DOC_PATHS verbatim.
-EXEC = (r'(^|/)AGENTS\.md$', r'^(templates|skills|\.github|\.husky|enforcement|docs/ops)/',
-        r'^(MEMORY|VENDOR)\.md$', r'^config/(surface-manifest|ci-surfaces)\.yml$')
-def is_executable_doc(raw):
-    n = re.sub(r'^(\./)+', '', str(raw or '').strip(JS_SPACE)).lstrip('/')
-    return bool(n) and any(re.search(rx, n) for rx in EXEC)
-def traversal(raw):
-    # Refused BEFORE attribution: a climbing path would otherwise be graded by what it normalises to.
-    t = str(raw or '').strip(JS_SPACE)
-    if not t:
-        return False
-    if t.startswith('~') or re.search(r'[\x00-\x1f\x7f]', t) or '//' in t:
-        return True
-    return '..' in t.split('/')
-blocking, follow_ups = [], []
-actionable = True
-for f in issues:
-    if not isinstance(f, dict):
-        # Fail closed: an entry the disposition cannot read is MALFORMED, and a malformed
-        # finding is blocking. A dropped entry would be a fail-open deferral -- found in
-        # review round 3, where the twin returned it in neither list.
-        actionable = False
-        blocking.append({'malformed_value': f, 'disposition': 'blocking', 'disposition_reason': 'non-object finding (malformed - treated as blocking)'})
-        continue
-    origin = str(f.get('origin') or '').strip(JS_SPACE).lower()
-    outcome = str(f.get('outcome') or '').strip(JS_SPACE)
-    verdict, reason = 'blocking', ''
-    attributed = False
-    # Stringifying a malformed path can turn a blocker into an out-of-scope follow-up.
-    if any(f.get(k) is not None and not isinstance(f[k], str) for k in ('origin', 'severity', 'file', 'outcome')):
-        reason = 'non-text decision field (malformed - treated as blocking)'
-    elif not origin:
-        verdict, reason = 'blocking', 'no origin declared (malformed - treated as blocking)'
-    elif origin == 'process':
-        verdict, reason = 'follow_up', 'about the change own process prose - resolve by DELETION'
-    elif origin == 'pre-existing':
-        verdict, reason = 'follow_up', 'pre-existing code the change does not touch - file an issue'
-    elif origin not in ('diff', 'annotation'):
-        verdict, reason = 'blocking', 'unknown origin (malformed - treated as blocking)'
-    elif origin == 'annotation':
-        rawfile = str(f.get('file') or '').strip(JS_SPACE)
-        if traversal(rawfile):
-            verdict, reason = 'blocking', 'cites a path that escapes the tree - refused before attribution (malformed - treated as blocking)'
-        elif 'file' in f and (f['file'] is None or not rawfile or re.fullmatch(r'[./]+', rawfile)):
-            verdict, reason = 'blocking', 'blank, null, or dot/slash-only annotation path (malformed - treated as blocking)'
-        elif not rawfile:
-            verdict, reason = 'follow_up', 'annotation finding cites no file - not attributable; file an issue'
-        elif not is_executable_doc(rawfile):
-            verdict, reason = 'follow_up', 'internal annotation - P3 by category; resolve by DELETION'
+def norm_path(raw):
+    return re.sub(r'^(\./)+', '', str(raw or '').strip(JS_SPACE)).lstrip('/')
+allow = finite_json(scope or '[]')
+if not isinstance(allow, list) or not all(isinstance(path, str) for path in allow):
+    raise SystemExit(1)
+allow = set(filter(bool, map(norm_path, allow)))
+if mode in ('initial', 'rescan') and not allow:
+    raise SystemExit(1)
+
+def disposition(issues, changed, prior, history, clear_pending=False, coverage_verified=True):
+    # Match review-scale.ts::EXECUTABLE_DOC_PATHS verbatim.
+    EXEC = (r'(^|/)AGENTS\.md$', r'^(templates|skills|\.github|\.husky|enforcement|docs/ops)/',
+            r'^(MEMORY|VENDOR)\.md$', r'^config/(surface-manifest|ci-surfaces)\.yml$')
+    def is_executable_doc(raw):
+        n = norm_path(raw)
+        return bool(n) and any(re.search(rx, n) for rx in EXEC)
+    def traversal(raw):
+        # Refused BEFORE attribution: a climbing path would otherwise be graded by what it normalises to.
+        t = str(raw or '').strip(JS_SPACE)
+        if not t:
+            return False
+        if t.startswith('~') or re.search(r'[\x00-\x1f\x7f]', t) or '//' in t:
+            return True
+        return '..' in t.split('/')
+    blocking, follow_ups = [], []
+    actionable = True
+    for f in issues:
+        if not isinstance(f, dict):
+            # Fail closed: an entry the disposition cannot read is MALFORMED, and a malformed
+            # finding is blocking. A dropped entry would be a fail-open deferral -- found in
+            # review round 3, where the twin returned it in neither list.
+            actionable = False
+            blocking.append({'malformed_value': f, 'disposition': 'blocking', 'disposition_reason': 'non-object finding (malformed - treated as blocking)'})
+            continue
+        origin = str(f.get('origin') or '').strip(JS_SPACE).lower()
+        outcome = str(f.get('outcome') or '').strip(JS_SPACE)
+        verdict, reason = 'blocking', ''
+        attributed = False
+        # Stringifying a malformed path can turn a blocker into an out-of-scope follow-up.
+        if any(f.get(k) is not None and not isinstance(f[k], str) for k in ('origin', 'severity', 'file', 'outcome')):
+            reason = 'non-text decision field (malformed - treated as blocking)'
+        elif not origin:
+            verdict, reason = 'blocking', 'no origin declared (malformed - treated as blocking)'
+        elif origin == 'process':
+            verdict, reason = 'follow_up', 'about the change own process prose - resolve by DELETION'
+        elif origin == 'pre-existing':
+            verdict, reason = 'follow_up', 'pre-existing code the change does not touch - file an issue'
+        elif origin not in ('diff', 'annotation'):
+            verdict, reason = 'blocking', 'unknown origin (malformed - treated as blocking)'
+        elif origin == 'annotation':
+            rawfile = str(f.get('file') or '').strip(JS_SPACE)
+            if traversal(rawfile):
+                verdict, reason = 'blocking', 'cites a path that escapes the tree - refused before attribution (malformed - treated as blocking)'
+            elif 'file' in f and (f['file'] is None or not rawfile or re.fullmatch(r'[./]+', rawfile)):
+                verdict, reason = 'blocking', 'blank, null, or dot/slash-only annotation path (malformed - treated as blocking)'
+            elif not rawfile:
+                verdict, reason = 'follow_up', 'annotation finding cites no file - not attributable; file an issue'
+            elif not is_executable_doc(rawfile):
+                verdict, reason = 'follow_up', 'internal annotation - P3 by category; resolve by DELETION'
+            else:
+                # An executable/protocol document is contract text: ordinary fail-closed rules apply.
+                norm_rawfile = norm_path(rawfile)
+                if not changed:
+                    verdict, reason = 'blocking', 'the changed-file set is UNAVAILABLE - attribution cannot be checked (fail closed)'
+                elif norm_rawfile not in changed:
+                    verdict, reason = 'follow_up', 'not attributable to this change - file an issue'
+                elif not outcome:
+                    verdict, reason = 'blocking', 'no outcome declared (malformed - treated as blocking)'
+                elif outcome.lower() == 'none':
+                    verdict, reason = 'follow_up', 'outcome: none - a suggestion, recorded'
+                elif str(f.get('severity') or '').strip(JS_SPACE).upper() == 'P3':
+                    verdict, reason = 'follow_up', 'P3 - recorded, never blocking'
+                else:
+                    attributed = True
+                    reason = 'about this change and names a wrong outcome: ' + outcome
         else:
-            # An executable/protocol document is contract text: ordinary fail-closed rules apply.
-            norm_rawfile = re.sub(r'^(\./)+', '', rawfile).lstrip('/')
-            if not changed:
+            cited = str(f.get('file') or '').strip(JS_SPACE)
+            norm_cited = norm_path(cited)
+            if 'file' in f and (f['file'] is None or not cited or re.fullmatch(r'[./]+', cited)):
+                verdict, reason = 'blocking', 'blank, null, or dot/slash-only diff path (malformed - treated as blocking)'
+            elif not cited:
+                verdict, reason = 'follow_up', 'not attributable to this change - file an issue'
+            elif not changed:
                 verdict, reason = 'blocking', 'the changed-file set is UNAVAILABLE - attribution cannot be checked (fail closed)'
-            elif norm_rawfile not in changed:
+            elif norm_cited not in changed:
                 verdict, reason = 'follow_up', 'not attributable to this change - file an issue'
             elif not outcome:
                 verdict, reason = 'blocking', 'no outcome declared (malformed - treated as blocking)'
@@ -142,113 +275,128 @@ for f in issues:
             else:
                 attributed = True
                 reason = 'about this change and names a wrong outcome: ' + outcome
+        if verdict == 'blocking' and not attributed:
+            actionable = False
+        (blocking if verdict == 'blocking' else follow_ups).append({**f, 'disposition': verdict, 'disposition_reason': reason})
+    # A partial scan does not resolve another class by omission. Match each prior
+    # pending blocker one-to-one against fresh blockers from this scan only,
+    # preserving distinct severities, origins, classes, and duplicate occurrences.
+    if not coverage_verified:
+        actionable = False
+    if (clear_pending and bool(changed) and raw_issues and isinstance(issues, list)
+            and actionable):
+        prior = []
+    fresh = list(blocking)
+    used = set()
+    def pending_matches(old, cur, exact_loc=True):
+        if not isinstance(old, dict):
+            return False
+        if not isinstance(old.get('outcome'), str) or not old.get('outcome').strip(JS_SPACE):
+            return False
+        if not str(old.get('origin') or '').strip(JS_SPACE) or not str(old.get('severity') or '').strip(JS_SPACE):
+            return False
+        if (norm_path(old.get('file')) != norm_path(cur.get('file'))
+                or (exact_loc and str(old.get('location') or '').strip(JS_SPACE) != str(cur.get('location') or '').strip(JS_SPACE))
+                or old.get('outcome').strip(JS_SPACE) != str(cur.get('outcome') or '').strip(JS_SPACE)
+                or str(old.get('severity')).strip(JS_SPACE).upper() != str(cur.get('severity') or '').strip(JS_SPACE).upper()
+                or str(old.get('origin')).strip(JS_SPACE).lower() != str(cur.get('origin') or '').strip(JS_SPACE).lower()):
+            return False
+        old_class = old.get('defect_class')
+        cur_class = cur.get('defect_class')
+        if (old_class is not None and not isinstance(old_class, str)) or (cur_class is not None and not isinstance(cur_class, str)):
+            return False
+        return not old_class or old_class == cur_class
+    indexed_prior = list(enumerate(prior))
+    matched_prior = set()
+    for classified in (True, False):
+        for exact_desc in (True, False):
+            for idx, old in indexed_prior:
+                if idx in matched_prior:
+                    continue
+                is_classified = isinstance(old, dict) and bool(old.get('defect_class'))
+                if is_classified != classified:
+                    continue
+                candidates = [i for i, cur in enumerate(fresh)
+                              if i not in used and pending_matches(old, cur)
+                              and (not exact_desc or (bool(old.get('description')) and old.get('description') == cur.get('description')))]
+                if len(candidates) == 1:
+                    used.add(candidates[0])
+                    matched_prior.add(idx)
+                elif len(candidates) > 1 and (classified or (exact_desc and len({fresh[i].get('defect_class') for i in candidates}) == 1)):
+                    used.add(candidates[0])
+                    matched_prior.add(idx)
+    # After exact matches, accept a moved citation only if both sides identify each other uniquely.
+    def same_file_line_loc(row):
+        loc = row.get('location')
+        match = isinstance(loc, str) and re.fullmatch(r'^(.+?):(L?[1-9][0-9]*(?::[1-9][0-9]*)?(?:-L?[1-9][0-9]*(?::[1-9][0-9]*)?)?)$', loc)
+        return bool(match) and norm_path(match[1]) == norm_path(row.get('file'))
+
+    def shifted_matches(old, cur):
+        return (pending_matches(old, cur, exact_loc=False)
+                and same_file_line_loc(old) and same_file_line_loc(cur)
+                and isinstance(old.get('description'), str) and bool(old['description'].strip(JS_SPACE))
+                and old['description'] == cur.get('description'))
+
+    # Exact matches can survive rewording. Count every unresolved tie before accepting a move.
+    shifted = {idx: [i for i, cur in enumerate(fresh)
+                     if i not in used and (pending_matches(old, cur) or shifted_matches(old, cur))]
+               for idx, old in indexed_prior if idx not in matched_prior}
+    for idx, cands in shifted.items():
+        if len(cands) == 1:
+            cand = cands[0]
+            competing = [j for j, options in shifted.items() if cand in options]
+            if len(competing) == 1 and not pending_matches(prior[idx], fresh[cand]):
+                matched_prior.add(idx)
+                used.add(cand)
+    for idx, old in indexed_prior:
+        if idx not in matched_prior:
+            blocking.append(old)
+            actionable = False
+    return blocking, unique(follow_ups + history), actionable and bool(blocking)
+
+try:
+    prior = valid_findings(pending)
+    if mode == 'rescan':
+        prior += valid_findings(extra)
+    issues = finite_json(raw_issues or '[]') if mode == 'json' else valid_findings(raw_issues, scan=True)
+    try:
+        deferred = valid_findings(history)
+    except ValueError:
+        if mode != 'recover':
+            raise
+        deferred = None
+    # Remove one exact staged row per raw finding. In particular, never use
+    # citation matching to remove a different blocker before attribution.
+    unpublished = valid_findings(extra, scan=True) if mode == 'initial' else issues if mode == 'recover' else []
+    if unpublished:
+        placeholders, _, _ = disposition(unpublished, [], [], [])
+        for row in placeholders:
+            if row in prior:
+                prior.remove(row)
+    if mode == 'initial' and unpublished:
+        prior, deferred, _ = disposition(unpublished, allow, prior, deferred)
+    if mode == 'recover' and not allow:
+        # Without scope, keep unrelated authoritative rows even on a citation match.
+        blocking, follow_ups, actionable = disposition(issues, [], [], deferred or [], False, False)
+        blocking += prior
     else:
-        cited = str(f.get('file') or '').strip(JS_SPACE)
-        norm_cited = re.sub(r'^(\./)+', '', cited).lstrip('/')
-        if 'file' in f and (f['file'] is None or not cited or re.fullmatch(r'[./]+', cited)):
-            verdict, reason = 'blocking', 'blank, null, or dot/slash-only diff path (malformed - treated as blocking)'
-        elif not cited:
-            verdict, reason = 'follow_up', 'not attributable to this change - file an issue'
-        elif not changed:
-            verdict, reason = 'blocking', 'the changed-file set is UNAVAILABLE - attribution cannot be checked (fail closed)'
-        elif norm_cited not in changed:
-            verdict, reason = 'follow_up', 'not attributable to this change - file an issue'
-        elif not outcome:
-            verdict, reason = 'blocking', 'no outcome declared (malformed - treated as blocking)'
-        elif outcome.lower() == 'none':
-            verdict, reason = 'follow_up', 'outcome: none - a suggestion, recorded'
-        elif str(f.get('severity') or '').strip(JS_SPACE).upper() == 'P3':
-            verdict, reason = 'follow_up', 'P3 - recorded, never blocking'
-        else:
-            attributed = True
-            reason = 'about this change and names a wrong outcome: ' + outcome
-    if verdict == 'blocking' and not attributed:
-        actionable = False
-    (blocking if verdict == 'blocking' else follow_ups).append({**f, 'disposition': verdict, 'disposition_reason': reason})
-# A partial scan does not resolve another class by omission. Match each prior
-# pending blocker one-to-one against fresh blockers from this scan only,
-# preserving distinct severities, origins, classes, and duplicate occurrences.
-prior = json.loads(sys.argv[3]) if len(sys.argv) > 3 else []
-clear_pending = len(sys.argv) > 5 and sys.argv[5] == 'true'
-coverage_verified = sys.argv[6] == 'true' if len(sys.argv) > 6 else True
-if not coverage_verified:
-    actionable = False
-if (clear_pending and bool(changed) and sys.argv[1] and isinstance(issues, list)
-        and actionable):
-    prior = []
-fresh = list(blocking)
-used = set()
-def norm_path(raw):
-    return re.sub(r'^(\./)+', '', str(raw or '').strip(JS_SPACE)).lstrip('/')
-def pending_matches(old, cur, exact_loc=True):
-    if not isinstance(old, dict):
-        return False
-    if not isinstance(old.get('outcome'), str) or not old.get('outcome').strip(JS_SPACE):
-        return False
-    if not str(old.get('origin') or '').strip(JS_SPACE) or not str(old.get('severity') or '').strip(JS_SPACE):
-        return False
-    if (norm_path(old.get('file')) != norm_path(cur.get('file'))
-            or (exact_loc and str(old.get('location') or '').strip(JS_SPACE) != str(cur.get('location') or '').strip(JS_SPACE))
-            or old.get('outcome').strip(JS_SPACE) != str(cur.get('outcome') or '').strip(JS_SPACE)
-            or str(old.get('severity')).strip(JS_SPACE).upper() != str(cur.get('severity') or '').strip(JS_SPACE).upper()
-            or str(old.get('origin')).strip(JS_SPACE).lower() != str(cur.get('origin') or '').strip(JS_SPACE).lower()):
-        return False
-    old_class = old.get('defect_class')
-    cur_class = cur.get('defect_class')
-    if (old_class is not None and not isinstance(old_class, str)) or (cur_class is not None and not isinstance(cur_class, str)):
-        return False
-    return not old_class or old_class == cur_class
-indexed_prior = list(enumerate(prior))
-matched_prior = set()
-for classified in (True, False):
-    for exact_desc in (True, False):
-        for idx, old in indexed_prior:
-            if idx in matched_prior:
-                continue
-            is_classified = isinstance(old, dict) and bool(old.get('defect_class'))
-            if is_classified != classified:
-                continue
-            candidates = [i for i, cur in enumerate(fresh)
-                          if i not in used and pending_matches(old, cur)
-                          and (not exact_desc or (bool(old.get('description')) and old.get('description') == cur.get('description')))]
-            if len(candidates) == 1:
-                used.add(candidates[0])
-                matched_prior.add(idx)
-            elif len(candidates) > 1 and (classified or (exact_desc and len({fresh[i].get('defect_class') for i in candidates}) == 1)):
-                used.add(candidates[0])
-                matched_prior.add(idx)
-# After exact matches, accept a moved citation only if both sides identify each other uniquely.
-def same_file_line_loc(row):
-    loc = row.get('location')
-    match = isinstance(loc, str) and re.fullmatch(r'^(.+?):(L?[1-9][0-9]*(?::[1-9][0-9]*)?(?:-L?[1-9][0-9]*(?::[1-9][0-9]*)?)?)$', loc)
-    return bool(match) and norm_path(match[1]) == norm_path(row.get('file'))
+        blocking, follow_ups, actionable = disposition(issues, allow, prior, deferred or [],
+                                                      clear == 'true', coverage == 'true')
+    if mode == 'json':
+        print(json.dumps({'blocking': blocking, 'follow_ups': follow_ups, 'actionable': actionable}))
+    else:
+        print(json.dumps(blocking), json.dumps(follow_ups) if deferred is not None else 'invalid',
+              json.dumps(actionable), 'verified' if allow and deferred is not None else 'retained', sep='\t')
+except (ValueError, RecursionError):
+    raise SystemExit(1)
+"
+}
 
-def shifted_matches(old, cur):
-    return (pending_matches(old, cur, exact_loc=False)
-            and same_file_line_loc(old) and same_file_line_loc(cur)
-            and isinstance(old.get('description'), str) and bool(old['description'].strip(JS_SPACE))
-            and old['description'] == cur.get('description'))
-
-# Exact matches can survive rewording. Count every unresolved tie before accepting a move.
-shifted = {idx: [i for i, cur in enumerate(fresh)
-                 if i not in used and (pending_matches(old, cur) or shifted_matches(old, cur))]
-           for idx, old in indexed_prior if idx not in matched_prior}
-for idx, cands in shifted.items():
-    if len(cands) == 1:
-        cand = cands[0]
-        competing = [j for j, options in shifted.items() if cand in options]
-        if len(competing) == 1 and not pending_matches(prior[idx], fresh[cand]):
-            matched_prior.add(idx)
-            used.add(cand)
-for idx, old in indexed_prior:
-    if idx not in matched_prior:
-        blocking.append(old)
-        actionable = False
-for old in json.loads(sys.argv[4]) if len(sys.argv) > 4 else []:
-    if old not in follow_ups:
-        follow_ups.append(old)
-print(json.dumps({'blocking': blocking, 'follow_ups': follow_ups, 'actionable': actionable and bool(blocking)}))
-" "$1" "$2" "${3:-[]}" "${4:-[]}" "${5:-false}" "${6:-true}"
+read_disposition() {
+  IFS=$'\t' read -r NEXT_BLOCKING NEXT_FOLLOW_UPS NEXT_ACTIONABLE PUBLICATION <<< "$1" &&
+    [[ "$NEXT_BLOCKING" == \[*\] && "$NEXT_FOLLOW_UPS" == \[*\] ]] &&
+    { [ "$NEXT_ACTIONABLE" = true ] || [ "$NEXT_ACTIONABLE" = false ]; } &&
+    [ "$PUBLICATION" = verified ]
 }
 
 # The ceiling is THIS change's own (#1537) — `proportional-gates` §Review Cycles owns the
@@ -285,7 +433,12 @@ unresolved blockers (`[]` when landed) and `DISPATCH_ISSUES_JSON` is `[]`.
 Only from L1 dispatch until L6.1 reconciliation do the two lists partition
 the live blockers. Recover both on interruption. L0 and L6.1 publish the
 reconciled set immediately, before any later step can stop the loop.
-Keep the latest scan until that publication. After a repair, only a fresh
+An interrupted scan remains in `UNRECONCILED_SCAN_JSON` until publication
+against verified scope. Without scope, pending rows are provisional. On retry
+L0 reclassifies the raw findings before applying the new scan's coverage.
+Keep `UNRECONCILED_INPUTS` across retries when a parser or inherited scan
+fails. Each entry contains a Step 6 JSON list (`J`) or raw L6 text (`P`).
+A bad partition cannot erase a good scan, or vice versa. After a repair, only a fresh
 changed-file list verified at the fixed head can establish attribution.
 
 On handoff, recover the completed fix count from inherited counters and this PR's
@@ -301,8 +454,12 @@ to match review-scale.ts. L6 accepts the raw review record or all four individua
 fields. If both are present they must agree exactly.
 
 ```bash
-UNRECONCILED_SCAN_JSON="${SURVIVING_ISSUES_JSON-[]}"
-UNRECONCILED_ALLOWLIST_JSON="${ALLOWLIST_JSON-[]}"
+# Inherited exports would put large payloads back in every child's environment.
+export -n UNRECONCILED_SCAN_JSON SURVIVING_ISSUES_JSON PENDING_ISSUES_JSON DISPATCH_ISSUES_JSON \
+  FOLLOW_UPS_JSON BLOCKING_ISSUES_JSON CURRENT_ISSUES_JSON PATTERN_SCAN_RAW ALLOWLIST_JSON
+UNRECONCILED_INPUTS+=("J${SURVIVING_ISSUES_JSON-}")
+PRIOR_UNRECONCILED_JSON="${UNRECONCILED_SCAN_JSON-[]}"
+UNRECONCILED_ALLOWLIST_JSON='[]'
 REVIEW_FIELDS=(APPROACH_CYCLE APPROACH_CHECK APPROACH_CLASS APPROACH_EVIDENCE)
 JOINT_FIELDS=(
   "${REVIEW_FIELDS[@]}"
@@ -313,7 +470,7 @@ JOINT_FIELDS=(
 if [ "$SKIP_LOOP" != true ]; then EXIT_REASON=""; fi
 abort_cycle() {
   unset NEXT_FILES_CHANGED
-  unset SCAN_SCOPE SCAN_VERIFIED_HEAD FULL_DIFF_VERIFIED L0_CLEAR_PENDING PRIOR_BLOCKERS_JSON
+  unset SCAN_SCOPE SCAN_VERIFIED_HEAD FULL_DIFF_VERIFIED L0_CLEAR_PENDING
   CYCLE=$LOOP_CYCLES
   EXIT_REASON="$1"
 }
@@ -349,66 +506,70 @@ read_fixer_history() {
 if [ "$SKIP_LOOP" != true ]; then
   if ! read_fixer_history; then
     EXIT_REASON="git-error"; SKIP_LOOP=true
-  elif init_out=$(python3 - "$PR_NUMBER" "$PR_COMMIT_LINES" "${PENDING_ISSUES_JSON-[]}" \
-      "${DISPATCH_ISSUES_JSON-[]}" "${FOLLOW_UPS_JSON-[]}" "${CYCLE:-}" "${LOOP_CYCLES:-}" "${PRIOR_CYCLES:-}" <<'PY_INIT'
-import json, re, sys
+  fi
+fi
+# Validate the scans independently of history, counters and partitions.
+if init_out=$(printf '%s\0' "$PRIOR_UNRECONCILED_JSON" \
+    "${PENDING_ISSUES_JSON-[]}" "${DISPATCH_ISSUES_JSON-[]}" "${FOLLOW_UPS_JSON-[]}" \
+    "${PR_NUMBER-}" "${PR_COMMIT_LINES-}" "${CYCLE:-}" "${LOOP_CYCLES:-}" "${PRIOR_CYCLES:-}" "${UNRECONCILED_INPUTS[@]}" |
+  python3 -S -c "$REVIEW_JSON_PY$SCAN_INPUT_PY"'
+inherited, pending, dispatched, follow_ups, pr, headlines, cycle_val, loop_cycles_val, prior_cycles_val, *queue = inputs()
+try:
+    previous, scan, count, rejected = stage_inputs(inherited, queue)
+except ValueError:
+    raise SystemExit(1)
+try:
+    if rejected:
+        raise ValueError()
+    if not re.fullmatch(r"[1-9][0-9]*", pr):
+        raise ValueError()
+    pending = valid_findings(pending)
+    dispatched = valid_findings(dispatched)
+    valid_findings(follow_ups)
+    merged = unique(pending + dispatched)
+    if any(value and not re.fullmatch(r"0|[1-9][0-9]*", value) for value in (cycle_val, loop_cycles_val, prior_cycles_val)):
+        raise ValueError()
 
-def reject_constant(value):
-    raise SystemExit(1)
-
-def valid_findings(raw):
-    rows = json.loads(raw, parse_constant=reject_constant)
-    if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
-        raise SystemExit(1)
-    return rows
-
-pr, headlines, pending, dispatched, follow_ups, cycle_val, loop_cycles_val, prior_cycles_val = sys.argv[1:]
-if not re.fullmatch(r"[1-9][0-9]*", pr):
-    raise SystemExit(1)
-pending = valid_findings(pending)
-dispatched = valid_findings(dispatched)
-valid_findings(follow_ups)
-merged = []
-for row in pending + dispatched:
-    if row not in merged:
-        merged.append(row)
-if any(value and not re.fullmatch(r"0|[1-9][0-9]*", value) for value in (cycle_val, loop_cycles_val, prior_cycles_val)):
-    raise SystemExit(1)
-
-fixer = re.compile(rf"fix\(code-review\): automated fixer cycle ([1-9][0-9]*) (?:—|–|--|-) PR #{pr}")
-cycles = set()
-for line in headlines.split("\n"):
-    match = fixer.fullmatch(line)
-    if match:
-        cycles.add(int(match[1]))
-# L1 increments CYCLE speculatively. Only use it for callers without a completed counter.
-shell_counters = (loop_cycles_val, prior_cycles_val) if loop_cycles_val else (cycle_val, prior_cycles_val)
-completed = max(len(cycles), max(cycles, default=0), *(int(value or 0) for value in shell_counters))
-# L1 increments in signed shell arithmetic. A wrap would bypass the checkpoint.
-if completed >= 2**63 - 1:
-    raise SystemExit(1)
-print(completed, json.dumps(merged, allow_nan=False), sep="\t")
-PY_INIT
-  ) && next_before=$(python3 -c '
-import json, sys
-def reject_constant(value):
-    raise SystemExit(1)
-rows = json.loads(sys.argv[1], parse_constant=reject_constant)
-if not isinstance(rows, list):
-    raise SystemExit(1)
-print(len(rows))
-' "${SURVIVING_ISSUES_JSON-}"); then
-    IFS=$'\t' read -r recovered recovered_pending <<< "$init_out"
-    PENDING_ISSUES_JSON="$recovered_pending"
-    DISPATCH_ISSUES_JSON='[]'
-    RESOLVED_PRIOR_CYCLES="$recovered"
-    FIXER_ISSUES_BEFORE="$next_before"
-    CYCLE="$RESOLVED_PRIOR_CYCLES"
-    LOOP_CYCLES="$RESOLVED_PRIOR_CYCLES"
+    fixer = re.compile(rf"fix\(code-review\): automated fixer cycle ([1-9][0-9]*) (?:—|–|--|-) PR #{pr}")
+    cycles = set()
+    for line in headlines.split("\n"):
+        match = fixer.fullmatch(line)
+        if match:
+            cycles.add(int(match[1]))
+    # L1 increments CYCLE speculatively. Only use it for callers without a completed counter.
+    shell_counters = (loop_cycles_val, prior_cycles_val) if loop_cycles_val else (cycle_val, prior_cycles_val)
+    completed = max(len(cycles), max(cycles, default=0), *(int(value or 0) for value in shell_counters))
+    # L1 increments in signed shell arithmetic. A wrap would bypass the checkpoint.
+    if completed >= 2**63 - 1:
+        raise ValueError()
+    print(previous, scan, completed, json.dumps(merged), count, sep="\t")
+except (ValueError, RecursionError):
+    print(previous, scan, "invalid", sep="\t")
+'); then
+  IFS=$'\t' read -r previous next_scan recovered recovered_pending next_before <<< "$init_out"
+  if [[ "$previous" == \[*\] && "$next_scan" == \[*\] ]]; then
+    PRIOR_UNRECONCILED_JSON="$previous"
+    UNRECONCILED_SCAN_JSON="$next_scan"
+    unset UNRECONCILED_INPUTS
   else
     EXIT_REASON="tool-unavailable"; SKIP_LOOP=true
   fi
+  if [ "$SKIP_LOOP" != true ]; then
+    if [[ "$recovered" =~ ^[0-9]+$ && "$recovered_pending" == \[*\] && "$next_before" =~ ^[0-9]+$ ]]; then
+      PENDING_ISSUES_JSON="$recovered_pending"
+      DISPATCH_ISSUES_JSON='[]'
+      RESOLVED_PRIOR_CYCLES="$recovered"
+      FIXER_ISSUES_BEFORE="$next_before"
+      CYCLE="$RESOLVED_PRIOR_CYCLES"
+      LOOP_CYCLES="$RESOLVED_PRIOR_CYCLES"
+    else
+      EXIT_REASON="tool-unavailable"; SKIP_LOOP=true
+    fi
+  fi
+else
+  EXIT_REASON="tool-unavailable"; SKIP_LOOP=true
 fi
+unset init_out previous next_scan recovered recovered_pending next_before
 unset RESEARCH_CYCLE RESEARCH_SOURCE RESEARCH_DIRECTION PROGRESS_EVIDENCE CYCLE_FILE_COUNT
 unset APPROACH_CHECK_RAW "${JOINT_FIELDS[@]}" BOUND
 unset SCAN_SCOPE SCAN_VERIFIED_HEAD FULL_DIFF_VERIFIED L0_CLEAR_PENDING
@@ -427,7 +588,8 @@ DETECTOR_FIRED=""
 STALL_THRESHOLD="${STALL_THRESHOLD:-0.8}"
 
 JOINT_VALIDATOR='
-    const [cycle, raw] = process.argv.slice(1);
+    const [cycle] = process.argv.slice(1);
+    const raw = require("node:fs").readFileSync(0, "utf8");
     const e = process.env;
     const text = s => typeof s === "string" && s.trim().length > 0 && !/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/.test(s);
     const required = [e.RESEARCH_SOURCE, e.RESEARCH_DIRECTION, e.PROGRESS_EVIDENCE,
@@ -528,13 +690,14 @@ fi
 if [ "$SKIP_LOOP" != "true" ]; then
   if ! verify_heads "${REVIEWED_HEAD:-}"; then
     EXIT_REASON="git-error"; SKIP_LOOP=true
-  elif ! DISPOSITION=$(disposition_json "$SURVIVING_ISSUES_JSON" "$ALLOWLIST_JSON" "${PENDING_ISSUES_JSON-[]}" "${FOLLOW_UPS_JSON-[]}" "$L0_CLEAR_PENDING" "$FULL_DIFF_VERIFIED") ||
-       ! NEXT_BLOCKING=$(python3 -c "import json,sys; print(json.dumps(json.loads(sys.argv[1])['blocking']))" "$DISPOSITION") ||
-       ! NEXT_FOLLOW_UPS=$(python3 -c "import json,sys; print(json.dumps(json.loads(sys.argv[1])['follow_ups']))" "$DISPOSITION") ||
-       ! NEXT_ACTIONABLE=$(python3 -c 'import json,sys; v=json.loads(sys.argv[1])["actionable"]; assert isinstance(v, bool); print("true" if v else "false")' "$DISPOSITION"); then
-    EXIT_REASON="tool-unavailable"; SKIP_LOOP=true
-  elif [ "$NEXT_BLOCKING" = "[]" ] && [ "$FULL_DIFF_VERIFIED" != true ]; then
-    EXIT_REASON="tool-unavailable"; SKIP_LOOP=true
+  else
+    UNRECONCILED_ALLOWLIST_JSON="${ALLOWLIST_JSON-[]}"
+    if ! result=$(review_findings initial "$SURVIVING_ISSUES_JSON" "$UNRECONCILED_ALLOWLIST_JSON" \
+         "${PENDING_ISSUES_JSON-[]}" "${FOLLOW_UPS_JSON-[]}" "$L0_CLEAR_PENDING" "$FULL_DIFF_VERIFIED" "$PRIOR_UNRECONCILED_JSON") ||
+       ! read_disposition "$result" ||
+       { [ "$NEXT_BLOCKING" = "[]" ] && [ "$FULL_DIFF_VERIFIED" != true ]; }; then
+      EXIT_REASON="tool-unavailable"; SKIP_LOOP=true
+    fi
   fi
 fi
 if [ "$SKIP_LOOP" != true ]; then
@@ -544,6 +707,7 @@ if [ "$SKIP_LOOP" != true ]; then
   DISPATCH_ISSUES_JSON='[]'
   UNRECONCILED_SCAN_JSON='[]'
   UNRECONCILED_ALLOWLIST_JSON='[]'
+  PRIOR_UNRECONCILED_JSON='[]'
   ACTIONABLE="$NEXT_ACTIONABLE"
   SURVIVING_ISSUES_JSON="$BLOCKING_ISSUES_JSON"
   if [ "$BLOCKING_ISSUES_JSON" = "[]" ]; then
@@ -593,7 +757,7 @@ joint_review_allows_repair() {
   fi
   local partition
   export RESEARCH_SOURCE RESEARCH_DIRECTION PROGRESS_EVIDENCE "${JOINT_FIELDS[@]}"
-  partition=$(node -e "$JOINT_VALIDATOR" -- "$((CYCLE - 1))" "$SURVIVING_ISSUES_JSON") || return 1
+  partition=$(printf '%s' "$SURVIVING_ISSUES_JSON" | node -e "$JOINT_VALIDATOR" -- "$((CYCLE - 1))") || return 1
   IFS=$'\t' read -r DISPATCH_ISSUES_JSON PENDING_ISSUES_JSON <<< "$partition"
 }
 if [ "${ACTIONABLE:-}" != true ] || { (( CYCLE > BOUND || CYCLE > 3 )) && ! {
@@ -645,19 +809,17 @@ BEFORE_FIX=$REVIEWED_HEAD
 verify_heads "$BEFORE_FIX" || { abort_cycle "git-error"; break; }
 ```
 
-### L2 — Build FIXER_PLAN_TEXT (via `os.environ` — avoids triple-quote injection from issue content)
+### L2 — Build FIXER_PLAN_TEXT
 ```bash
 export RESEARCH_SOURCE RESEARCH_DIRECTION "${JOINT_FIELDS[@]}"
 # Recheck after research, before rendering the authorization.
 unset FIXER_PLAN_TEXT
 joint_review_allows_repair || { abort_cycle "tool-unavailable"; break; }
-export DISPATCH_ISSUES_JSON
-export __ALLOWLIST_JSON="$ALLOWLIST_JSON"
-FIXER_PLAN_TEXT=$(CYCLE="$CYCLE" PR_NUMBER="$PR_NUMBER" python3 - "${JOINT_FIELDS[@]}" <<'PY_PLAN'
+FIXER_PLAN_TEXT=$(printf '%s\0' "$DISPATCH_ISSUES_JSON" "$ALLOWLIST_JSON" |
+  CYCLE="$CYCLE" PR_NUMBER="$PR_NUMBER" python3 -S /dev/fd/3 "${JOINT_FIELDS[@]}" 3<<'PY_PLAN'
 import os, json, re, sys
 env = os.environ
-issues = json.loads(env['DISPATCH_ISSUES_JSON'])
-allowlist = json.loads(env['__ALLOWLIST_JSON'])
+issues, allowlist = map(json.loads, sys.stdin.read().split(chr(0))[:-1])
 
 def field(value):
     if not isinstance(value, str) or re.search(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]", value):
@@ -701,7 +863,6 @@ lines.append('Files in scope: ' + json.dumps([field(f) for f in allowlist]))
 print('\n'.join(lines))
 PY_PLAN
 ) || { abort_cycle "tool-unavailable"; break; }
-unset __ALLOWLIST_JSON
 ```
 
 Apply the recorded direction to the new research and fixer plan. Clear it before the next scan.
@@ -727,7 +888,7 @@ STATUS dispatch (read from first line of MCP result in Claude's context):
 Read FILES_WRITTEN section (comma-separated). Set `FILES_WRITTEN_CSV` from Claude's context, then:
 
 ```bash
-CYCLE_FILE_COUNT=$(python3 -c '
+CYCLE_FILE_COUNT=$(python3 -S -c '
 import sys
 items = [p.strip() for p in sys.argv[1].split(",")]
 print(sum(1 for p in items if p and p != "(none)"))
@@ -796,14 +957,14 @@ verify_heads "$FIX_HEAD" || { abort_cycle "git-error"; break; }
 ### L6 — Update count, re-review (pattern_scan only), stall detection
 
 ```bash
-NEXT_FILES_CHANGED=$(python3 -c '
+NEXT_FILES_CHANGED=$(python3 -S -c '
 import json, sys
-print(json.dumps(json.loads(sys.argv[1]) + [int(sys.argv[2])]))
-' "$FILES_CHANGED_PER_CYCLE_JSON" "$CYCLE_FILE_COUNT") || { abort_cycle "tool-unavailable"; break; }
-ZERO_PROGRESS=$(python3 -c '
+print(json.dumps(json.load(sys.stdin) + [int(sys.argv[1])]))
+' "$CYCLE_FILE_COUNT" <<< "$FILES_CHANGED_PER_CYCLE_JSON") || { abort_cycle "tool-unavailable"; break; }
+ZERO_PROGRESS=$(python3 -S -c '
 import json, sys
-print("true" if json.loads(sys.argv[1])[-2:] == [0, 0] else "false")
-' "$NEXT_FILES_CHANGED") || { abort_cycle "tool-unavailable"; break; }
+print("true" if json.load(sys.stdin)[-2:] == [0, 0] else "false")
+' <<< "$NEXT_FILES_CHANGED") || { abort_cycle "tool-unavailable"; break; }
 if [ "$ZERO_PROGRESS" != "true" ] && [ "$ZERO_PROGRESS" != "false" ]; then
   abort_cycle "tool-unavailable"; break
 fi
@@ -848,47 +1009,17 @@ coverage at the fixed head, even when every prior blocker matches or none existe
 Without verified coverage, stop a zero-blocker result before recording the cycle.
 
 ```bash
-verify_heads "$FIX_HEAD" || { abort_cycle "git-error"; break; }
-CURRENT_ISSUES_JSON=$(PATTERN_SCAN_RAW="${PATTERN_SCAN_RAW:-}" python3 - <<'PY_SCAN'
-import os, json, re
-JS_SPACE = ('\t\n\v\f\r \xa0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006'
-            '\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff')
-text = os.environ["PATTERN_SCAN_RAW"].replace("\r\n", "\n")
-if re.search(r"[\x00-\x09\x0b-\x1f\x7f-\x9f\u2028\u2029]", text):
-    raise SystemExit(1)
-text = text.lstrip()
-if text.strip() == "NO ISSUES FOUND":
-    print("[]")
-    raise SystemExit
-if text.startswith("ISSUE:"):
-    blocks = re.split(r"(?m)^[ \t]*ISSUE:[ \t]*\r?$", text)
-    if blocks.pop(0).strip() or not blocks:
-        raise SystemExit(1)
-elif text.startswith("severity:"):
-    blocks = re.split(r"\n(?=[ \t]*severity:)", text)
-else:
-    raise SystemExit(1)
-issues = []
-for block in blocks:
-    issue = {}
-    for line in block.split("\n"):
-        if not line.strip():
-            continue
-        key, sep, value = line.lstrip().partition(":")
-        if not sep or not re.fullmatch(r"[a-z_]+", key) or key in issue:
-            raise SystemExit(1)
-        # Preserve class identity for L1. Only the separator space is syntax.
-        issue[key] = value.removeprefix(" ") if key == "defect_class" else value.strip(JS_SPACE)
-    if not all(issue.get(k) for k in ("severity", "origin", "file", "outcome", "location", "description")):
-        raise SystemExit(1)
-    if "defect_class" in issue and not issue["defect_class"].strip(JS_SPACE):
-        raise SystemExit(1)
-    issues.append(issue)
-print(json.dumps(issues))
-PY_SCAN
-) || { abort_cycle "tool-unavailable"; break; }
-UNRECONCILED_SCAN_JSON="$CURRENT_ISSUES_JSON"
 UNRECONCILED_ALLOWLIST_JSON='[]'
+UNRECONCILED_INPUTS+=("P${PATTERN_SCAN_RAW-}")
+CURRENT_ISSUES_JSON=$(printf '%s' "${PATTERN_SCAN_RAW-}" | python3 -S -c "$REVIEW_JSON_PY$SCAN_INPUT_PY"'
+try:
+    print(json.dumps(pattern_scan(sys.stdin.buffer.read().decode("utf-8"))))
+except ValueError:
+    raise SystemExit(1)
+') && [[ "$CURRENT_ISSUES_JSON" == \[*\] ]] || { abort_cycle "tool-unavailable"; break; }
+UNRECONCILED_SCAN_JSON="$CURRENT_ISSUES_JSON"
+unset UNRECONCILED_INPUTS
+verify_heads "$FIX_HEAD" || { abort_cycle "git-error"; break; }
 ```
 
 ### L6.1 — Finding disposition: what BLOCKS, what is a FOLLOW-UP (#1537)
@@ -904,7 +1035,7 @@ BLOCKING). L6 requires the disposition fields before accepting the scan.
 ```bash
 verify_heads "$FIX_HEAD" || { abort_cycle "git-error"; break; }
 if DIFF_FILES=$(gh pr diff "$PR_NUMBER" --name-only); then
-  CHANGED_FILES_JSON=$(python3 -c "
+  CHANGED_FILES_JSON=$(python3 -S -c "
 import sys, json
 print(json.dumps([l.rstrip() for l in sys.stdin if l.strip()]))
 " <<< "$DIFF_FILES") || { abort_cycle "git-error"; break; }
@@ -920,25 +1051,9 @@ FULL_DIFF_VERIFIED=false
 if full_diff_verified_for "$FIX_HEAD"; then
   FULL_DIFF_VERIFIED=true
 fi
-PRIOR_BLOCKERS_JSON=$(python3 - "${PENDING_ISSUES_JSON-[]}" "${DISPATCH_ISSUES_JSON-[]}" <<'PY_PRIOR'
-import json, sys
-
-def reject_constant(value):
-    raise ValueError(value)
-
-pending, dispatched = [json.loads(raw, parse_constant=reject_constant) for raw in sys.argv[1:]]
-if not isinstance(pending, list) or not isinstance(dispatched, list):
-    raise SystemExit(1)
-prior = pending + dispatched
-if not all(isinstance(row, dict) for row in prior):
-    raise SystemExit(1)
-print(json.dumps(prior, allow_nan=False))
-PY_PRIOR
-) || { abort_cycle "tool-unavailable"; break; }
-DISPOSITION=$(disposition_json "$CURRENT_ISSUES_JSON" "$CHANGED_FILES_JSON" "$PRIOR_BLOCKERS_JSON" "${FOLLOW_UPS_JSON-[]}" "$FULL_DIFF_VERIFIED" "$FULL_DIFF_VERIFIED") || { abort_cycle "tool-unavailable"; break; }
-NEXT_BLOCKING=$(python3 -c "import json,sys; print(json.dumps(json.loads(sys.argv[1])['blocking']))" "$DISPOSITION") || { abort_cycle "tool-unavailable"; break; }
-NEXT_FOLLOW_UPS=$(python3 -c "import json,sys; print(json.dumps(json.loads(sys.argv[1])['follow_ups']))" "$DISPOSITION") || { abort_cycle "tool-unavailable"; break; }
-NEXT_ACTIONABLE=$(python3 -c 'import json,sys; v=json.loads(sys.argv[1])["actionable"]; assert isinstance(v, bool); print("true" if v else "false")' "$DISPOSITION") || { abort_cycle "tool-unavailable"; break; }
+result=$(review_findings rescan "$CURRENT_ISSUES_JSON" "$CHANGED_FILES_JSON" \
+  "${PENDING_ISSUES_JSON-[]}" "${FOLLOW_UPS_JSON-[]}" "$FULL_DIFF_VERIFIED" "$FULL_DIFF_VERIFIED" \
+  "${DISPATCH_ISSUES_JSON-[]}") && read_disposition "$result" || { abort_cycle "tool-unavailable"; break; }
 if [ "$NEXT_BLOCKING" = "[]" ] && [ "$FULL_DIFF_VERIFIED" != true ]; then
   abort_cycle "tool-unavailable"; break
 fi
@@ -948,12 +1063,13 @@ PENDING_ISSUES_JSON="$BLOCKING_ISSUES_JSON"
 DISPATCH_ISSUES_JSON='[]'
 UNRECONCILED_SCAN_JSON='[]'
 UNRECONCILED_ALLOWLIST_JSON='[]'
+PRIOR_UNRECONCILED_JSON='[]'
 if [ -n "${NEXT_FILES_CHANGED:-}" ]; then FILES_CHANGED_PER_CYCLE_JSON="$NEXT_FILES_CHANGED"; fi
 unset NEXT_FILES_CHANGED
 LOOP_CYCLES=$CYCLE
 REVIEWED_HEAD=$FIX_HEAD
 SURVIVING_ISSUES_JSON="$BLOCKING_ISSUES_JSON"
-unset SCAN_SCOPE SCAN_VERIFIED_HEAD PRIOR_BLOCKERS_JSON
+unset SCAN_SCOPE SCAN_VERIFIED_HEAD
 ```
 
 **A verified full-diff scan clears the gate with zero blocking findings.** When no blocking finding
@@ -968,43 +1084,34 @@ Append this cycle's counts — TOTAL in `issues_per_cycle`, **blocking** in `blo
 because the blocking count is the one that drives the loop. **Without this, `ISSUES_PER_CYCLE_JSON` stays `[]` forever, `honest-stuck`'s `len(...) < 3` guard is permanently true, and that layer can never fire** — which is how it went unnoticed until a review found the layer was documented as live but was dead code.
 
 ```bash
-export __IPC="$ISSUES_PER_CYCLE_JSON"
-export __BPC="$BLOCKING_PER_CYCLE_JSON"
-export __CUR="$CURRENT_ISSUES_JSON"
-export __BLC="$BLOCKING_ISSUES_JSON"
-RESULT=$(python3 -c "
-import os, json
-ipc = json.loads(os.environ['__IPC'] or '[]')
-bpc = json.loads(os.environ['__BPC'] or '[]')
-ipc.append(len(json.loads(os.environ['__CUR'] or '[]')))
-bpc.append(len(json.loads(os.environ['__BLC'] or '[]')))
-print(json.dumps({'all': ipc, 'blocking': bpc}))
-") || { unset __IPC __BPC __CUR __BLC __RESULT FULL_DIFF_VERIFIED; EXIT_REASON="tool-unavailable"; break; }
-export __RESULT="$RESULT"
-NEXT_IPC=$(python3 -c "import json,os; print(json.dumps(json.loads(os.environ['__RESULT'])['all']))") || { unset __IPC __BPC __CUR __BLC __RESULT FULL_DIFF_VERIFIED; EXIT_REASON="tool-unavailable"; break; }
-NEXT_BPC=$(python3 -c "import json,os; print(json.dumps(json.loads(os.environ['__RESULT'])['blocking']))") || { unset __IPC __BPC __CUR __BLC __RESULT FULL_DIFF_VERIFIED; EXIT_REASON="tool-unavailable"; break; }
+RESULT=$(printf '%s\0' "$ISSUES_PER_CYCLE_JSON" "$BLOCKING_PER_CYCLE_JSON" "$CURRENT_ISSUES_JSON" "$BLOCKING_ISSUES_JSON" |
+  python3 -S -c "$REVIEW_JSON_PY"'
+ipc, bpc, current, blocking = map(finite_json, inputs())
+ipc.append(len(current))
+bpc.append(len(blocking))
+print(json.dumps(ipc), json.dumps(bpc), sep="\t")
+') && IFS=$'\t' read -r NEXT_IPC NEXT_BPC <<< "$RESULT" &&
+  [[ "$NEXT_IPC" == \[*\] && "$NEXT_BPC" == \[*\] ]] ||
+  { unset FULL_DIFF_VERIFIED; EXIT_REASON="tool-unavailable"; break; }
 ISSUES_PER_CYCLE_JSON="$NEXT_IPC"
 BLOCKING_PER_CYCLE_JSON="$NEXT_BPC"
-unset __IPC __BPC __CUR __BLC __RESULT
 ```
 
-Fingerprint stall detection (all multi-field JSON via `os.environ` — avoids bash double-quote injection):
+Fingerprint stall detection (all multi-field JSON via stdin):
 
 ```bash
-export __CURR_ISSUES="$BLOCKING_ISSUES_JSON"
-export __PREV_FPS="$PREV_FINGERPRINTS_JSON"
-export __STALL_THRESHOLD="$STALL_THRESHOLD"
-export __COUNTS="$BLOCKING_PER_CYCLE_JSON"
-STALL_RESULT=$(python3 - <<'PY_STALL'
-import os, json, hashlib
-current_issues = json.loads(os.environ['__CURR_ISSUES'])
-prev_fps = set(json.loads(os.environ['__PREV_FPS']))
+STALL_RESULT=$(printf '%s\0' "$BLOCKING_ISSUES_JSON" "$PREV_FINGERPRINTS_JSON" "$BLOCKING_PER_CYCLE_JSON" "$STALL_THRESHOLD" |
+  python3 -S /dev/fd/3 3<<'PY_STALL'
+import sys, json, hashlib
+issues, previous, history, limit = sys.stdin.read().split(chr(0))[:-1]
+current_issues = json.loads(issues)
+prev_fps = set(json.loads(previous))
 # Wording can change while the location and severity stay the same.
 current_fps = {hashlib.sha256((i.get('location', '') + ':' + i.get('severity', '')).encode()).hexdigest()
                for i in current_issues}
 recurrence = len(current_fps & prev_fps) / len(prev_fps) if prev_fps else 0.0
-counts = json.loads(os.environ['__COUNTS'])
-threshold = float(os.environ['__STALL_THRESHOLD'])
+counts = json.loads(history)
+threshold = float(limit)
 if not 0 < threshold <= 1:
     raise SystemExit(1)
 detector = ''
@@ -1016,7 +1123,6 @@ if counts[-1]:
 print(recurrence, len(current_fps - prev_fps), json.dumps(sorted(current_fps)), detector, sep='\t')
 PY_STALL
 ) || { unset FULL_DIFF_VERIFIED; EXIT_REASON="tool-unavailable"; break; }
-unset __CURR_ISSUES __PREV_FPS __STALL_THRESHOLD __COUNTS
 IFS=$'\t' read -r STALL_RECURRENCE STALL_NEW_COUNT PREV_FINGERPRINTS_JSON DETECTOR_FIRED <<< "$STALL_RESULT"
 
 if [ "$BLOCKING_ISSUES_JSON" = "[]" ]; then
@@ -1047,7 +1153,10 @@ Set `PROGRESS_EVIDENCE` only for a verified improvement (e.g. a reproducer now p
 A commit, shorter commentary, or a smaller finding count alone is insufficient.
 
 ```bash
-NEXT_ACTIONABLE=$(python3 -c 'import json,sys; v=json.loads(sys.argv[1])["actionable"]; assert isinstance(v, bool); print("true" if v else "false")' "$DISPOSITION") || { EXIT_REASON="tool-unavailable"; break; }
+case "${NEXT_ACTIONABLE-}" in
+  true|false) ;;
+  *) EXIT_REASON="tool-unavailable"; break ;;
+esac
 ACTIONABLE="$NEXT_ACTIONABLE"
 if [ "$CYCLE_FILE_COUNT" = 0 ]; then unset PROGRESS_EVIDENCE; fi
 ```
@@ -1070,9 +1179,9 @@ Keep this separate from the completed repair's research and verified progress.
 
 ```bash
 export CYCLE RESEARCH_CYCLE RESEARCH_SOURCE RESEARCH_DIRECTION PROGRESS_EVIDENCE CYCLE_FILE_COUNT "${JOINT_FIELDS[@]}"
-NEXT_CHECKPOINTS=$(CHECKPOINTS_JSON="$CHECKPOINTS_JSON" python3 - "${JOINT_FIELDS[@]}" <<'PY_CHECKPOINT'
+NEXT_CHECKPOINTS=$(printf '%s' "$CHECKPOINTS_JSON" | python3 -S /dev/fd/3 "${JOINT_FIELDS[@]}" 3<<'PY_CHECKPOINT'
 import json, os, re, sys
-history = json.loads(os.environ["CHECKPOINTS_JSON"])
+history = json.load(sys.stdin)
 research = ("RESEARCH_SOURCE", "RESEARCH_DIRECTION", "PROGRESS_EVIDENCE")
 row = {}
 for key in ("CYCLE", "RESEARCH_CYCLE", "CYCLE_FILE_COUNT", *research, *sys.argv[1:]):
@@ -1097,78 +1206,45 @@ CHECKPOINTS_JSON=$NEXT_CHECKPOINTS
 ## Post-loop — cleanup and telemetry
 
 ```bash
-# Recover interrupted dispatches without reintroducing stale citations.
+# Recover the authoritative partitions independently of scan and follow-up validity.
 if [ "${LANDED:-0}" != 1 ]; then
-  if next_pending=$(python3 - "${PENDING_ISSUES_JSON-[]}" "${DISPATCH_ISSUES_JSON-[]}" <<'PY_HANDOFF'
-import json, sys
-
-def reject_constant(value):
+  if next_pending=$(printf '%s\0' "${PENDING_ISSUES_JSON-[]}" "${DISPATCH_ISSUES_JSON-[]}" |
+      python3 -S -c "$REVIEW_JSON_PY"'
+try:
+    rows = [row for raw in inputs() for row in valid_findings(raw)]
+    print(json.dumps(unique(rows)))
+except ValueError:
     raise SystemExit(1)
-
-merged = []
-for raw in sys.argv[1:]:
-    rows = json.loads(raw, parse_constant=reject_constant)
-    if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
-        raise SystemExit(1)
-    for row in rows:
-        if row not in merged:
-            merged.append(row)
-print(json.dumps(merged, allow_nan=False))
-PY_HANDOFF
-  ); then
+') && [[ "$next_pending" == \[*\] ]]; then
     PENDING_ISSUES_JSON="$next_pending"
     DISPATCH_ISSUES_JSON='[]'
-    # A corrupt scan must not prevent recovery of the authoritative partitions.
-    if [ -n "${UNRECONCILED_SCAN_JSON:-}" ] &&
-       [ "$UNRECONCILED_SCAN_JSON" != "[]" ] &&
-       prior_valid=$(python3 - "$UNRECONCILED_SCAN_JSON" "${FOLLOW_UPS_JSON-[]}" <<'PY_VALIDATE'
-import json, sys
-
-def reject_constant(value):
-    raise ValueError(value)
-
-def read_list(raw):
-    rows = json.loads(raw, parse_constant=reject_constant)
-    if not isinstance(rows, list):
-        raise ValueError()
-    json.dumps(rows, allow_nan=False)
-    return rows
-
+    # A failed parser can leave valid inputs outside the last good JSON list.
+    if [ -n "${UNRECONCILED_INPUTS[0]+x}" ] &&
+       staged=$(printf '%s\0' "${UNRECONCILED_SCAN_JSON-[]}" "${UNRECONCILED_INPUTS[@]}" |
+         python3 -S -c "$REVIEW_JSON_PY$SCAN_INPUT_PY"'
+inherited, *queue = inputs()
 try:
-    read_list(sys.argv[1])
-except (ValueError, RecursionError):
+    print(stage_inputs(inherited, queue)[1])
+except ValueError:
     raise SystemExit(1)
-try:
-    valid = all(isinstance(row, dict) for row in read_list(sys.argv[2]))
-except (ValueError, RecursionError):
-    valid = False
-print("true" if valid else "false")
-PY_VALIDATE
-       ); then
-      # Isolate invalid history for classification, but keep it invalid for the next Initialize.
-      if recovered=$(
-           if [ "$prior_valid" != true ]; then FOLLOW_UPS_JSON='[]'; fi
-           disposition_json "$UNRECONCILED_SCAN_JSON" "${UNRECONCILED_ALLOWLIST_JSON-[]}" "$PENDING_ISSUES_JSON" "${FOLLOW_UPS_JSON-[]}" false false
-         ) &&
-         rec_blocking=$(python3 -c 'import json,sys; print(json.dumps(json.loads(sys.argv[1])["blocking"], allow_nan=False))' "$recovered") &&
-         rec_follow_ups=$(python3 - "$recovered" <<'PY_FOLLOW_UPS'
-import json, sys
-
-# Repeated suggestions share one handoff entry. Keep blocker multiplicity intact.
-unique = []
-for row in json.loads(sys.argv[1])["follow_ups"]:
-    if row not in unique:
-        unique.append(row)
-print(json.dumps(unique, allow_nan=False))
-PY_FOLLOW_UPS
-         ); then
-        PENDING_ISSUES_JSON="$rec_blocking"
-        if [ "$prior_valid" = true ]; then FOLLOW_UPS_JSON="$rec_follow_ups"; fi
+') && [[ "$staged" == \[*\] ]]; then
+      UNRECONCILED_SCAN_JSON="$staged"
+      unset UNRECONCILED_INPUTS
+    fi
+    if [ "${UNRECONCILED_SCAN_JSON-[]}" != "[]" ] &&
+       recovered=$(review_findings recover "$UNRECONCILED_SCAN_JSON" "${UNRECONCILED_ALLOWLIST_JSON-[]}" \
+         "$PENDING_ISSUES_JSON" "${FOLLOW_UPS_JSON-[]}" false false) &&
+       IFS=$'\t' read -r rec_blocking rec_follow_ups rec_actionable publication <<< "$recovered" &&
+       [[ "$rec_blocking" == \[*\] && "$rec_actionable" == false ]]; then
+      PENDING_ISSUES_JSON="$rec_blocking"
+      if [[ "$rec_follow_ups" == \[*\] ]]; then
+        FOLLOW_UPS_JSON="$rec_follow_ups"
+        if [ "$publication" = verified ]; then UNRECONCILED_SCAN_JSON='[]'; fi
       fi
     fi
   fi
 fi
-unset UNRECONCILED_SCAN_JSON UNRECONCILED_ALLOWLIST_JSON next_pending prior_valid recovered rec_blocking rec_follow_ups
+unset UNRECONCILED_ALLOWLIST_JSON PRIOR_UNRECONCILED_JSON staged next_pending recovered rec_blocking rec_follow_ups rec_actionable publication
 if [ -n "${LOOP_CYCLES:-}" ]; then CYCLE="$LOOP_CYCLES"; fi
 # Rejected handoff values must never become Python source in either audit writer.
 REPORT_CYCLES="${LOOP_CYCLES:-0}"
@@ -1180,10 +1256,16 @@ if [ "$WORKTREE_CREATED" = true ]; then
 fi
 mkdir -p operations/logs
 
-FIXER_ISSUES_AFTER=$(python3 -c 'import sys,json; print(len(json.loads(sys.argv[1])))' "${SURVIVING_ISSUES_JSON-}" 2>/dev/null || echo "0")
+FIXER_ISSUES_AFTER=0
+if [ -n "${SURVIVING_ISSUES_JSON-}" ]; then
+  FIXER_ISSUES_AFTER=$(printf '%s' "$SURVIVING_ISSUES_JSON" | python3 -S -c "$REVIEW_JSON_PY
+print(len(valid_findings(sys.stdin.read(), scan=True)))
+" 2>/dev/null || echo 0)
+fi
 
-python3 -c "
-import json
+printf '%s\0' "${ISSUES_PER_CYCLE_JSON:-[]}" "${FILES_CHANGED_PER_CYCLE_JSON:-[]}" |
+  python3 -S -c "$REVIEW_JSON_PY
+issues, files = map(finite_json, inputs())
 from datetime import datetime, timezone
 er = '$EXIT_REASON'
 entry = {
@@ -1193,8 +1275,8 @@ entry = {
   'fix_loop_enabled': '$FIXER_ENABLED' == 'true',
   'fix_loop_cycles': $REPORT_CYCLES,
   'fix_loop_exit_reason': er or None,
-  'fix_loop_issues_per_cycle': json.loads('${ISSUES_PER_CYCLE_JSON:-[]}'),
-  'fix_loop_files_changed_per_cycle': json.loads('${FILES_CHANGED_PER_CYCLE_JSON:-[]}')
+  'fix_loop_issues_per_cycle': issues,
+  'fix_loop_files_changed_per_cycle': files
 }
 print(json.dumps(entry, ensure_ascii=False))
 " >> operations/logs/code-review-fix-loop.jsonl || echo 'warn: fix-loop JSONL not appended (see stderr above)' >&2
@@ -1205,22 +1287,24 @@ Log dir: `operations/logs/` (NOT `operations/ai-workflow-tools/logs/`). The file
 **Cycle-status YAML**. Write the audit summary only on loop exit. Never read it as authorization.
 
 ```bash
-FOLLOW_UPS_JSON="$FOLLOW_UPS_JSON" CHECKPOINTS_JSON="$CHECKPOINTS_JSON" python3 -c "
-import json, yaml, os
+printf '%s\0' "$FOLLOW_UPS_JSON" "$CHECKPOINTS_JSON" "$ISSUES_PER_CYCLE_JSON" "$BLOCKING_PER_CYCLE_JSON" "$FILES_CHANGED_PER_CYCLE_JSON" |
+  python3 -c "$REVIEW_JSON_PY
+import yaml, os
+follow_ups, checkpoints, issues, blocking, files = map(finite_json, inputs())
 from datetime import datetime, timezone
 status = {
   'exit_reason': '$EXIT_REASON',
   'skill': 'code-review',
   'cycles': ${REPORT_CYCLES:-0},
-  'issues_per_cycle': json.loads('$ISSUES_PER_CYCLE_JSON'),
-  'blocking_per_cycle': json.loads('$BLOCKING_PER_CYCLE_JSON'),
+  'issues_per_cycle': issues,
+  'blocking_per_cycle': blocking,
   'landed': '$LANDED' == '1',
   'loop_cycles': ${REPORT_CYCLES:-0},
-  'checkpoints': json.loads(os.environ['CHECKPOINTS_JSON']),
-  'follow_ups': json.loads(os.environ['FOLLOW_UPS_JSON']),
+  'checkpoints': checkpoints,
+  'follow_ups': follow_ups,
   'risk_class': '$RISK_CLASS',
   'cycle_cap': ${BOUND:-${CLASS_BOUND}},
-  'files_changed_per_cycle': json.loads('$FILES_CHANGED_PER_CYCLE_JSON'),
+  'files_changed_per_cycle': files,
   'pr_number': ${PR_NUMBER:-0},
   'detector_fired': '$DETECTOR_FIRED',
   'fingerprint_recurrence_last_cycle': ${STALL_RECURRENCE:-0},

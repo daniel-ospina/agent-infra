@@ -31,7 +31,8 @@ import { APPROACH_CYCLE } from "./review-scale.ts";
  */
 export const CANONICAL_JOINT_VALIDATOR = [
   "JOINT_VALIDATOR='",
-  "    const [cycle, raw] = process.argv.slice(1);",
+  "    const [cycle] = process.argv.slice(1);",
+  "    const raw = require(\"node:fs\").readFileSync(0, \"utf8\");",
   "    const e = process.env;",
   "    const text = s => typeof s === \"string\" && s.trim().length > 0 && !/[\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]/.test(s);",
   "    const required = [e.RESEARCH_SOURCE, e.RESEARCH_DIRECTION, e.PROGRESS_EVIDENCE,",
@@ -77,7 +78,7 @@ export const CANONICAL_L1_FENCE = [
   "  fi",
   "  local partition",
   "  export RESEARCH_SOURCE RESEARCH_DIRECTION PROGRESS_EVIDENCE \"${JOINT_FIELDS[@]}\"",
-  "  partition=$(node -e \"$JOINT_VALIDATOR\" -- \"$((CYCLE - 1))\" \"$SURVIVING_ISSUES_JSON\") || return 1",
+  "  partition=$(printf '%s' \"$SURVIVING_ISSUES_JSON\" | node -e \"$JOINT_VALIDATOR\" -- \"$((CYCLE - 1))\") || return 1",
   "  IFS=$'\\t' read -r DISPATCH_ISSUES_JSON PENDING_ISSUES_JSON <<< \"$partition\"",
   "}",
   `if [ "\${ACTIONABLE:-}" != true ] || { (( CYCLE > BOUND || CYCLE > ${APPROACH_CYCLE} )) && ! {`,
