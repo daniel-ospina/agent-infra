@@ -64,7 +64,7 @@ RISK_CLASS="${RISK_CLASS:-}"
 # made every attributable finding fall through as a follow-up), so there is exactly one.
 # A shell twin of `extensions/loop-enforcer/review-scale.ts::dispositionOf`; the equivalence is
 # pinned by review-scale.test.ts, which EXECUTES this function and compares verdicts.
-disposition_json() { # <issues-json> <allowlist-json> [pending-json] [follow-ups-json] -> {"blocking":[...],"follow_ups":[...]}
+disposition_json() { # <issues-json> <allowlist-json> [pending-json] [follow-ups-json] [full-diff-clean] -> {"blocking":[...],"follow_ups":[...]}
   python3 -c "
 import sys, json, re
 issues = json.loads(sys.argv[1] or '[]')
@@ -156,6 +156,10 @@ for f in issues:
 # pending blocker one-to-one against fresh blockers from this scan only,
 # preserving distinct severities, origins, classes, and duplicate occurrences.
 prior = json.loads(sys.argv[3]) if len(sys.argv) > 3 else []
+full_diff_clean = (len(sys.argv) > 5 and sys.argv[5] == 'true')
+if (full_diff_clean and bool(changed) and sys.argv[1] and isinstance(issues, list) and len(issues) == 0
+        and blocking == [] and actionable):
+    prior = []
 fresh = list(blocking)
 used = set()
 def norm_path(raw):
@@ -228,7 +232,7 @@ for old in json.loads(sys.argv[4]) if len(sys.argv) > 4 else []:
     if old not in follow_ups:
         follow_ups.append(old)
 print(json.dumps({'blocking': blocking, 'follow_ups': follow_ups, 'actionable': actionable and bool(blocking)}))
-" "$1" "$2" "${3:-[]}" "${4:-[]}"
+" "$1" "$2" "${3:-[]}" "${4:-[]}" "${5:-false}"
 }
 
 # The ceiling is THIS change's own (#1537) — `proportional-gates` §Review Cycles owns the
@@ -282,6 +286,7 @@ JOINT_FIELDS=(
 )
 if [ "$SKIP_LOOP" != true ]; then EXIT_REASON=""; fi
 abort_cycle() {
+  unset SCAN_SCOPE SCAN_VERIFIED_HEAD FULL_DIFF_CLEAN
   CYCLE=$LOOP_CYCLES
   EXIT_REASON="$1"
 }
@@ -349,11 +354,13 @@ print(completed)
 PY_INIT
   ) && next_before=$(python3 -c '
 import json, sys
-rows = json.loads(sys.argv[1])
+def reject_constant(value):
+    raise SystemExit(1)
+rows = json.loads(sys.argv[1], parse_constant=reject_constant)
 if not isinstance(rows, list):
     raise SystemExit(1)
 print(len(rows))
-' "${SURVIVING_ISSUES_JSON-[]}"); then
+' "${SURVIVING_ISSUES_JSON-}"); then
     RESOLVED_PRIOR_CYCLES="$recovered"
     FIXER_ISSUES_BEFORE="$next_before"
     CYCLE="$RESOLVED_PRIOR_CYCLES"
@@ -364,6 +371,7 @@ print(len(rows))
 fi
 unset RESEARCH_CYCLE RESEARCH_SOURCE RESEARCH_DIRECTION PROGRESS_EVIDENCE CYCLE_FILE_COUNT
 unset APPROACH_CHECK_RAW "${JOINT_FIELDS[@]}" BOUND
+unset SCAN_SCOPE SCAN_VERIFIED_HEAD FULL_DIFF_CLEAN
 DISPATCH_ISSUES_JSON='[]'
 PENDING_ISSUES_JSON="${PENDING_ISSUES_JSON-[]}"
 CHECKPOINTS_JSON='[]'
@@ -559,11 +567,13 @@ Include that decision in the fixer brief. If research cannot supply both, stop b
 L1 increments before checking. Cycle 4 is the first dispatch requiring the joint proof
 from three completed fixes, even if the class checkpoint is later. Only dispatch the
 exact, case-sensitive class covered by both records. Keep missing or other classes in
-`PENDING_ISSUES_JSON` and retain the full `SURVIVING_ISSUES_JSON` on abort. Recheck
-pending blockers in every fresh scan. A missing pending item stops repair until a
-fresh reviewer explicitly confirms its resolution or supplies its updated finding.
-Remove only verified resolutions from the pending input before disposition. Honor L7's decision
-when researching the new repair. Do not replace the previous cycle's class evidence.
+`PENDING_ISSUES_JSON` and retain the full `SURVIVING_ISSUES_JSON` on abort. Only set
+`SCAN_SCOPE=full-diff` and `SCAN_VERIFIED_HEAD="$FIX_HEAD"` when the fresh L6 scan
+covers the entire `gh pr diff $PR_NUMBER` at `$FIX_HEAD` and rechecks pending blockers.
+Leave both unset for partial or unverified scans. Only a verified `NO ISSUES FOUND`
+can clear pending blockers. Non-empty, partial or unverified scans retain unmatched
+blockers and hold repair. Honor L7's decision when researching the new repair.
+Do not replace the previous cycle's class evidence.
 
 ```bash
 if ! node -e 'if (process.argv.slice(1).some(v => !v.trim())) process.exit(1)' -- "${RESEARCH_SOURCE:-}" "${RESEARCH_DIRECTION:-}"; then
@@ -636,7 +646,7 @@ unset __ALLOWLIST_JSON
 Apply the recorded direction to the new research and fixer plan. Clear it before the next scan.
 
 ```bash
-unset PROGRESS_EVIDENCE "${JOINT_FIELDS[@]}"
+unset PROGRESS_EVIDENCE "${JOINT_FIELDS[@]}" SCAN_SCOPE SCAN_VERIFIED_HEAD FULL_DIFF_CLEAN
 ```
 
 ### L3 — Call `mcp__ai-workflow-tools__implementation_agent`
@@ -763,6 +773,12 @@ including origin, file and outcome. From cycle 3 include `defect_class: <class>`
 each `ISSUE:` block. Keep the class spelling exact. Flat blocks must start with severity. An unavailable
 or malformed scan leaves the previous blockers in place. Stop on a failed scan.
 
+Set `SCAN_SCOPE=full-diff` and `SCAN_VERIFIED_HEAD="$FIX_HEAD"` only if this fresh
+scan reviewed the entire `gh pr diff $PR_NUMBER` at `$FIX_HEAD` and rechecked all
+pending blockers. Leave both unset for narrowed, partial or unverified scans.
+Only an explicit `NO ISSUES FOUND` with that verification clears pending blockers.
+Otherwise reconcile fresh findings and keep every unmatched blocker on hold.
+
 ```bash
 verify_heads "$FIX_HEAD" || { abort_cycle "git-error"; break; }
 CURRENT_ISSUES_JSON=$(PATTERN_SCAN_RAW="${PATTERN_SCAN_RAW:-}" python3 - <<'PY_SCAN'
@@ -825,14 +841,20 @@ verify_heads "$FIX_HEAD" || { abort_cycle "git-error"; break; }
 if [ -z "${CHANGED_FILES_JSON//[[:space:]]/}" ] || [ "${CHANGED_FILES_JSON//[[:space:]]/}" = "[]" ]; then
   abort_cycle "git-error"; break
 fi
-DISPOSITION=$(disposition_json "$CURRENT_ISSUES_JSON" "$CHANGED_FILES_JSON" "${PENDING_ISSUES_JSON-[]}" "${FOLLOW_UPS_JSON-[]}") || { abort_cycle "tool-unavailable"; break; }
+FULL_DIFF_CLEAN=false
+if [ "${SCAN_SCOPE:-}" = "full-diff" ] && [ "${SCAN_VERIFIED_HEAD:-}" = "$FIX_HEAD" ] && [ "$CURRENT_ISSUES_JSON" = "[]" ]; then
+  FULL_DIFF_CLEAN=true
+fi
+DISPOSITION=$(disposition_json "$CURRENT_ISSUES_JSON" "$CHANGED_FILES_JSON" "${PENDING_ISSUES_JSON-[]}" "${FOLLOW_UPS_JSON-[]}" "$FULL_DIFF_CLEAN") || { abort_cycle "tool-unavailable"; break; }
 NEXT_BLOCKING=$(python3 -c "import json,sys; print(json.dumps(json.loads(sys.argv[1])['blocking']))" "$DISPOSITION") || { abort_cycle "tool-unavailable"; break; }
 NEXT_FOLLOW_UPS=$(python3 -c "import json,sys; print(json.dumps(json.loads(sys.argv[1])['follow_ups']))" "$DISPOSITION") || { abort_cycle "tool-unavailable"; break; }
 BLOCKING_ISSUES_JSON="$NEXT_BLOCKING"
 FOLLOW_UPS_JSON="$NEXT_FOLLOW_UPS"
+if [ "$FULL_DIFF_CLEAN" = true ]; then PENDING_ISSUES_JSON='[]'; fi
 LOOP_CYCLES=$CYCLE
 REVIEWED_HEAD=$FIX_HEAD
 SURVIVING_ISSUES_JSON="$BLOCKING_ISSUES_JSON"
+unset SCAN_SCOPE SCAN_VERIFIED_HEAD FULL_DIFF_CLEAN
 ```
 
 **The gate clears on ZERO BLOCKING findings, not on zero findings.** When no blocking finding
@@ -981,7 +1003,7 @@ if [ "$WORKTREE_CREATED" = true ]; then
 fi
 mkdir -p operations/logs
 
-FIXER_ISSUES_AFTER=$(python3 -c 'import sys,json; print(len(json.loads(sys.argv[1])))' "$SURVIVING_ISSUES_JSON" 2>/dev/null || echo "0")
+FIXER_ISSUES_AFTER=$(python3 -c 'import sys,json; print(len(json.loads(sys.argv[1])))' "${SURVIVING_ISSUES_JSON-}" 2>/dev/null || echo "0")
 
 python3 -c "
 import json
