@@ -270,16 +270,17 @@ export function runSuite(api: Api): CaseResult[] {
           `require ${key} after ${n} completed repairs`);
       }
     }
+    // A missing refutation would independently reject unknown verdicts and mask a broken allowlist.
+    const refuted = { ...diagnosis, refutation: "the dispatch already handles every read error",
+      refutationEvidence: "read matrix: 12 of 12 cases passed" };
     for (const [key, value] of Object.entries({ cycle: 9, verdict: "maybe", defectClass: "other", evidence: "  " })) {
-      const d = api.decideRound({ ...round, approachCheck: { ...approachCheck, [key]: value } });
+      const d = api.decideRound({ ...round, diagnosis: refuted, approachCheck: { ...approachCheck, [key]: value } });
       expect(`reviewer:${key}`, d.decision === "escalate", `reject invalid reviewer ${key}`);
     }
     expect("joint:blank-class", api.decideRound({ ...round,
       approachCheck: { ...approachCheck, defectClass: " " }, diagnosis: { ...diagnosis, defectClass: " " },
     }).decision === "escalate", "matching blanks cannot identify a defect class");
     const flagged = { ...round, approachCheck: { ...approachCheck, verdict: "whack-a-mole-reframe" as const } };
-    const refuted = { ...diagnosis, refutation: "the dispatch already handles every read error",
-      refutationEvidence: "read matrix: 12 of 12 cases passed" };
     const reframe = { ...diagnosis, action: "change-direction" as const, target: "reader result type",
       stoppingInvariant: "all read errors propagate in the matrix" };
     for (const [name, proof, expected] of [
@@ -290,7 +291,7 @@ export function runSuite(api: Api): CaseResult[] {
       ["bounded", reframe, "continue"],
       ["no-target", { ...reframe, target: "" }, "escalate"],
       ["no-stop", { ...reframe, stoppingInvariant: " " }, "escalate"],
-      ["bad-action", { ...reframe, action: "retry" }, "escalate"],
+      ["bad-action", { ...refuted, ...reframe, action: "retry" }, "escalate"],
     ] as const) {
       const d = api.decideRound({ ...flagged, diagnosis: proof as real.RoundInput["diagnosis"] });
       expect(`joint:${name}`, d.decision === expected, `reframe requested: ${name}`);
@@ -643,6 +644,18 @@ async function twinEquivalence(): Promise<string[]> {
       id: "M17", description: "accept two unspecified defect classes",
       from: "hasText(approachCheck.defectClass)", to: "true",
       mustFail: ["joint:blank-class"],
+    },
+    {
+      id: "M18", description: "accept any nonblank reviewer verdict",
+      from: 'approachCheck.verdict === "sound" || approachCheck.verdict === "whack-a-mole-reframe"',
+      to: "hasText(approachCheck.verdict)",
+      mustFail: ["reviewer:verdict"],
+    },
+    {
+      id: "M19", description: "treat an unknown action as a local repair",
+      from: 'diagnosis.action === "continue" || diagnosis.action === "change-direction"',
+      to: 'diagnosis.action !== "stop"',
+      mustFail: ["joint:bad-action"],
     },
     {
       id: "M9",
