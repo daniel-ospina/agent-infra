@@ -975,6 +975,9 @@ async function twinEquivalence(): Promise<string[]> {
           const retry = async (first: string) => replay([
             mode, "CYCLE=3 LOOP_CYCLES=3 RESOLVED_PRIOR_CYCLES=3 FIXER_ISSUES_BEFORE=7",
             fault, first, 'echo "$EXIT_REASON/$SKIP_LOOP/$CYCLE/$LOOP_CYCLES/$RESOLVED_PRIOR_CYCLES/$FIXER_ISSUES_BEFORE"',
+            // Repair rejected Step 6 input explicitly before testing the counter on retry.
+            name === "surviving" || name === "non-list"
+              ? 'test "${UNRECONCILED_INPUTS[0]-}" = "J$SURVIVING_ISSUES_JSON" && UNRECONCILED_INPUTS=("J$ROWS")' : "",
             gitFixture, 'SKIP_LOOP=false ACTIONABLE=true PENDING_ISSUES_JSON="[]" SURVIVING_ISSUES_JSON="$ROWS"',
             init, 'echo "$CYCLE/$FIXER_ISSUES_BEFORE"', loop(CANONICAL_L1_FENCE, "echo dispatch"), 'echo "$EXIT_REASON"',
           ].join("\n"), { RISK_CLASS: "high", CLASS_BOUND: "10", PR_COMMITS: [headline(1), headline(2)].join("\n"), ROWS: blocker });
@@ -1168,10 +1171,10 @@ async function twinEquivalence(): Promise<string[]> {
       }
       if (key === "NEXT_IPC" || key === "NEXT_BPC") {
         const field = key === "NEXT_IPC" ? "ipc" : "bpc";
-        const fault = mutate(step, "json.dumps(" + field + ")", '"invalid"');
+        const fault = mutate(step, "json_text(" + field + ")", '"invalid"');
         return masked ? mutate(fault, '"$' + key + '" == \\[*\\]', "1 == 1") : fault;
       }
-      if (key === "RESULT" || key === "STALL_RESULT") {
+      if (key === "RESULT" || key === "STALL_RESULT" || key === "NEXT_FILES_CHANGED") {
         const start = step.indexOf(key + "=$(");
         const target = step.indexOf("python3 ", start);
         return step.slice(0, target) + (masked ? "masked" : "failed") + step.slice(target + 7);
@@ -1711,7 +1714,7 @@ async function twinEquivalence(): Promise<string[]> {
         ["detector", "BLOCKING_PER_CYCLE_JSON='[1,1]'", readScan, "honest-stuck"],
         ["invalid assessment", "APPROACH_CHECK_RAW=bad", readScan, "tool-unavailable"],
         ["NEXT_ACTIONABLE", "", readScan + "\n" + faultAt(progress, "NEXT_ACTIONABLE", false), "tool-unavailable"],
-        ["PY_CHECKPOINT", "CHECKPOINTS_JSON='{}'", [readScan, progress, log].join("\n"), "tool-unavailable"],
+        ["PY_CHECKPOINT", "", [readScan, progress, "CHECKPOINTS_JSON='{}'", log].join("\n"), "tool-unavailable"],
       ]) {
         const afterStop = async (scanStep: string) => await continued([
           'CYCLE=3 CYCLE_FILE_COUNT=1 APPROACH_CHECK_RAW="$RAW"', setup, verified, loop(scanStep, "exit 1"),
@@ -2010,7 +2013,7 @@ async function twinEquivalence(): Promise<string[]> {
         saved.checkpoints[0].approach_check === "whack-a-mole-reframe" && saved.checkpoints[0].diagnosis_target === "reader" &&
         saved.checkpoints[0].progress_evidence === "improved" && saved.blocking_per_cycle[0] === 2 && saved.issues_per_cycle[0] === 2 &&
         !saved.landed && saved.exit_reason === "push-failed",
-        (await audit(mutate(post, "'checkpoints': checkpoints", "'checkpoints': []"))).checkpoints.length === 0);
+        (await audit(mutate(post, "'checkpoints': checkpoints(audit)", "'checkpoints': []"))).checkpoints.length === 0);
       const jsonl = readFileSync(join(dirname(status), "code-review-fix-loop.jsonl"), "utf8").trim().split("\n");
       if (JSON.parse(jsonl[0]).fix_loop_cycles !== 3 || jsonl.length !== 2) problems.push("post-loop JSONL did not append");
     });
@@ -2073,6 +2076,80 @@ async function twinEquivalence(): Promise<string[]> {
     const discard = cleanup + "\nunset UNRECONCILED_SCAN_JSON";
     const loseScan = "UNRECONCILED_SCAN_JSON=[]\n" + cleanup;
     const movedHead = { LIVE_SHA: fixHead, ALLOWLIST_JSON: '["other.ts"]' };
+    group("unpublished inputs", async (paired) => {
+      const first = ['python3() { return 7; }', init, 'unset -f python3'].join("\n");
+      const opts = { first, full: true, patch: { PENDING_ISSUES_JSON: resolvedTimer } };
+      const result = await roundTrip([newRow], opts);
+      const fold = mutate(helper, "issues = merge_scans(unpublished, issues)",
+        "prior, deferred, _ = disposition(unpublished, allow, prior, deferred)");
+      paired("same-head empty full retry clears only published blockers",
+        isDeepStrictEqual(result.before, { exit: "tool-unavailable/0", pending: [staged(newRow), timer], follow: [], raw: [newRow] }) &&
+        isDeepStrictEqual(result.after, { exit: "/0", pending: [committedRow], follow: [], raw: [] }),
+        (await roundTrip([newRow], { ...opts, fn: fold })).after.exit === "clean/1");
+
+      const truncated = issue + "\nISSUE:\n  severity: P1";
+      const recoverQueue = async (finish: string) => (await replay([
+        init, helper, 'UNRECONCILED_INPUTS=("P$RAW") UNRECONCILED_ALLOWLIST_JSON="$ALLOWLIST_JSON"',
+        finish, 'if [ "${UNRECONCILED_INPUTS[0]-}" = "P$RAW" ]; then echo held; else echo lost; fi',
+        'echo "$UNRECONCILED_SCAN_JSON"', 'echo "$PENDING_ISSUES_JSON"', retry,
+      ].join("\n"), { SURVIVING_ISSUES_JSON: blocker, RAW: truncated, RETRY_FILES: retryFiles, FULL: "true" })).split("\n");
+      const [queue, saved, pending, exit] = await recoverQueue(cleanup);
+      const lost = await recoverQueue(mutate(cleanup, '"held" if rejected else "ready"', '"ready"'));
+      paired("truncated ISSUE after complete P1 holds raw input and prevents publication",
+        queue === "held" && isDeepStrictEqual(JSON.parse(saved), [reader]) &&
+        isDeepStrictEqual(JSON.parse(pending), [staged(reader)]) && exit === "tool-unavailable/0",
+        lost[0] === "lost" && lost[1] === "[]" && lost[3] === "clean/1");
+    });
+
+    group("changed filename bytes", async (paired) => {
+      const file = "new.ts\u0085";
+      const row = { ...correctness, file, severity: "P1" };
+      const files = ["other.ts ", file];
+      const run = async (pre: string) => (await replay([
+        pre, initialize, 'CURRENT_ISSUES_JSON="$SURVIVING_ISSUES_JSON"', l0,
+        'echo "$ALLOWLIST_JSON"', 'echo "$LANDED/$PENDING_ISSUES_JSON"',
+        "CYCLE=1 LANDED=0", verified, loop(disposition, totals, detect),
+        'echo "$CHANGED_FILES_JSON"', 'echo "$LANDED/$PENDING_ISSUES_JSON"',
+      ].join("\n"), { PR_DIFF_FILES: files.join("\r\n") + "\r\n", SURVIVING_ISSUES_JSON: JSON.stringify([row]) })).split("\n");
+      const good = await run(setup);
+      const stripped = await run(mutate(setup, 'line[:-1] if line.endswith("\\r") else line', "line.rstrip()"));
+      for (const [i, phase] of [[0, "L0"], [2, "L6.1"]] as const) {
+        paired(phase + " preserves final U+0085",
+          real.dispositionOf(row, files).verdict === "blocking" && isDeepStrictEqual(JSON.parse(good[i]), files) &&
+          good[i + 1].startsWith("0/") && JSON.parse(good[i + 1].slice(2))[0]?.file === file,
+          stripped[i + 1] === "1/[]");
+      }
+    });
+
+    group("finite cycle histories", async (paired) => {
+      const permissive = mutate(mutate(mutate(count, "cycle_counts(files)", "json.loads(files)"),
+        "json_text(", "json.dumps("), "cycle_counts(sys.stdin.read())", "json.load(sys.stdin)");
+      const unchecked = mutate(log, "history = checkpoints(sys.stdin.read())", "history = json.load(sys.stdin)");
+      const cases = ["NaN", "Infinity", "-Infinity", "1e400", "true", '"1"'];
+      const exercise = async (key: string, step: string) => (await replay([
+        init, "for value in " + cases.map(v => "'" + v + "'").join(" ") + "; do", 'CYCLE=1 CYCLE_FILE_COUNT=1 EXIT_REASON=""',
+        key + '="[$value]"', loop(step, 'echo accepted; continue 2'),
+        'echo "$EXIT_REASON/$LOOP_CYCLES/$LANDED"', 'done',
+      ].join("\n"))).split("\n");
+      for (const [key, step, weak] of [
+        ["FILES_CHANGED_PER_CYCLE_JSON", count, permissive],
+        ["CHECKPOINTS_JSON", count, mutate(count, "checkpoints(audit)", "pass")],
+        ["CHECKPOINTS_JSON", log, mutate(unchecked, "json_text(history)", "json.dumps(history)")],
+      ]) {
+        const rejected = await exercise(key, step);
+        const accepted = await exercise(key, weak);
+        cases.forEach((value, i) => paired((step === log ? "L7 " : "L6 ") + key + " " + value,
+          rejected[i] === "tool-unavailable/0/0", accepted[i] === "accepted"));
+      }
+      const overwritten = async (fn: string) => replay([
+        init, fn, "CYCLE=1 CYCLE_FILE_COUNT=1", 'CHECKPOINTS_JSON=\'[{"cycle":"1","prior":1e400,"prior":null}]\'',
+        verified, loop(readScan), 'echo "$EXIT_REASON/$LOOP_CYCLES/$LANDED"',
+      ].join("\n"), { PATTERN_SCAN_RAW: emptyScan });
+      paired("overflow before a repeated key cannot land a clean cycle",
+        await overwritten(helper) === "tool-unavailable/0/0",
+        await overwritten(mutate(helper, "parse_float=finite_float, ", "")) === "clean/1/1");
+    });
+
     group("pre-L0 recovery", async (paired) => {
       for (const [name, first, patch] of [["history", historyFailure, {}], ["head", init, movedHead]] as const) {
         const options = { first, patch };
@@ -2196,7 +2273,8 @@ async function twinEquivalence(): Promise<string[]> {
       for (const raw of ["[", '{"a":1}', "[NaN]", "[Infinity]", "[".repeat(30000), '[{"n":1e400}]']) {
         const run = async (finish: string) => (await replay([
           init, helper, l0, finish, 'echo "$EXIT_REASON/$LANDED"', 'echo "$PENDING_ISSUES_JSON"',
-          'echo "$UNRECONCILED_SCAN_JSON"', retry,
+          'echo "$UNRECONCILED_SCAN_JSON"', 'test "${UNRECONCILED_INPUTS[0]-}" = "J$SURVIVING_ISSUES_JSON"',
+          'UNRECONCILED_INPUTS=("J[]")', retry,
         ].join("\n"), { SURVIVING_ISSUES_JSON: raw, UNRECONCILED_SCAN_JSON: JSON.stringify([newRow]),
           PENDING_ISSUES_JSON: resolvedTimer, DISPATCH_ISSUES_JSON: blocker, RETRY_FILES: retryFiles, FULL: "false" })).split("\n");
         const [exit, pending, saved, state, recovered] = await run(cleanup);
@@ -2210,21 +2288,22 @@ async function twinEquivalence(): Promise<string[]> {
 
     group("finite JSON", async (paired) => {
       const overflow = '[{"n":1e400}]';
-      const unsafe = mutate(init, "json.dumps(rows, allow_nan=False)", "pass");
+      const unsafe = (fn: string) => mutate(mutate(fn, "parse_float=finite_float, ", ""),
+        "allow_nan=False, **options", "allow_nan=True, **options");
       for (const key of ["PENDING_ISSUES_JSON", "DISPATCH_ISSUES_JSON", "FOLLOW_UPS_JSON", "SURVIVING_ISSUES_JSON", "UNRECONCILED_SCAN_JSON"]) {
         const inputs = { [key]: overflow };
-        paired("finite " + key, await recovery(inputs) === "tool-unavailable/true", await recovery(inputs, unsafe) === "/false");
+        paired("finite " + key, await recovery(inputs) === "tool-unavailable/true", await recovery(inputs, unsafe(init)) === "/false");
       }
       const invalid = 'UNRECONCILED_SCAN_JSON=\'' + overflow + '\' UNRECONCILED_ALLOWLIST_JSON="$ALLOWLIST_JSON"';
       const recover = (fn: string) => replay([init, fn, invalid, cleanup, 'echo "$UNRECONCILED_SCAN_JSON"'].join("\n"));
       paired("recovery rejects non-finite raw scan", await recover(helper) === overflow,
-        await recover(mutate(helper, "json.dumps(rows, allow_nan=False)", "pass")) === "[]");
+        await recover(unsafe(helper)) === "[]");
       const badFollow = 'FOLLOW_UPS_JSON=\'' + overflow + "'";
       for (const [stage, body] of [["L0", l0], ["L6.1", loop(verified, scan, disposition)]]) {
         const run = (fn: string) => replay([init, fn, "CYCLE=1", badFollow, body, 'echo "$EXIT_REASON/$LANDED"'].join("\n"),
           { PATTERN_SCAN_RAW: issue, SURVIVING_ISSUES_JSON: blocker });
         paired(stage + " rejects nonfinite history", await run(helper) === "tool-unavailable/0",
-          await run(mutate(helper, "json.dumps(rows, allow_nan=False)", "pass")) === "/0");
+          await run(unsafe(helper)) === "/0");
       }
     });
 
@@ -2302,7 +2381,7 @@ async function twinEquivalence(): Promise<string[]> {
       const failure = mutate(cleanup, 'false false) &&', 'false false; exit 7) &&');
       const verifiedAbort = mutate(l0, "result=$(review_findings", "result=$(false");
       const opts = { first: init, step: verifiedAbort, patch: { ALLOWLIST_JSON: retryFiles } };
-      const stage = "print(stage_inputs(inherited, queue)[1])";
+      const stage = 'print(scan, "held" if rejected else "ready", sep="\\t")';
       const failedStage = 'UNRECONCILED_INPUTS=("J$QUEUED")\n' + mutate(cleanup, stage, stage + "\n    raise SystemExit(7)");
       const queued = { ...opts, patch: { ...opts.patch, QUEUED: JSON.stringify([suggestion]) } };
       const pendingStage = await roundTrip([newRow], { ...queued, finish: failedStage });
@@ -2521,7 +2600,7 @@ async function twinEquivalence(): Promise<string[]> {
         results[index] = await tasks[index]();
       }
     }
-    await Promise.all(Array.from({ length: Math.max(2, Math.min(12, cpus().length)) }, worker));
+    await Promise.all(Array.from({ length: Math.max(2, Math.min(16, cpus().length)) }, worker));
     // Aggregate in declaration order, independent of child completion order.
     let controls = 0;
     for (const result of results) {
@@ -2562,7 +2641,7 @@ async function twinEquivalence(): Promise<string[]> {
     paired("public twin returns one verdict per duplicate suggestion",
       suggestionCount(helper) === duplicate.filter(f => real.dispositionOf(f, CHANGED).verdict === "follow_up").length,
       suggestionCount(mutate(helper, "if mode == 'json':", "if False:")) === 1);
-    const expectedControls = 485;
+    const expectedControls = 508;
     console.log(`  in-session mutation controls caught: ${controls}/${expectedControls} (24 Unicode whitespace cases, C.UTF-8)`);
     if (controls !== expectedControls) problems.push("in-session mutation control count changed");
   } finally {
