@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/prd-daniel-ospina-tortoise-17942.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/15959-failover-spend-pricing"
+    },
+    {
+      "kind": "sha",
+      "value": "4be8d1976954e9fe2c6aaedf511fa7c0a0b0baf3"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/prd-17942"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 66,
+  "ended_at": 1798750237,
+  "exit_code": 0,
+  "heartbeat_at": 1798750237,
+  "host": "pi-cell-5",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-5.kbg-prd-daniel-ospina-tortoise-17942-1798750171-p2822460-509c42bc",
+  "lease_until": 1798786837,
+  "pid": 2822460,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1798750171,
+  "state": "DONE",
+  "tag": "prd-daniel-ospina-tortoise-17942",
+  "worktree": "/home/cmux/tortoise/.worktrees/prd-17942"
+}
