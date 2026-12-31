@@ -2302,6 +2302,14 @@ async function twinEquivalence(): Promise<string[]> {
       const failure = mutate(cleanup, 'false false) &&', 'false false; exit 7) &&');
       const verifiedAbort = mutate(l0, "result=$(review_findings", "result=$(false");
       const opts = { first: init, step: verifiedAbort, patch: { ALLOWLIST_JSON: retryFiles } };
+      const stage = "print(stage_inputs(inherited, queue)[1])";
+      const failedStage = 'UNRECONCILED_INPUTS=("J$QUEUED")\n' + mutate(cleanup, stage, stage + "\n    raise SystemExit(7)");
+      const queued = { ...opts, patch: { ...opts.patch, QUEUED: JSON.stringify([suggestion]) } };
+      const pendingStage = await roundTrip([newRow], { ...queued, finish: failedStage });
+      paired("a failed queued input cannot publish an older scan against verified scope",
+        isDeepStrictEqual(pendingStage.before.raw, [newRow]) && isDeepStrictEqual(pendingStage.before.pending, [staged(newRow)]) &&
+        isDeepStrictEqual(pendingStage.after, { exit: "/0", pending: [committedRow], follow: [savedP3], raw: [] }),
+        (await roundTrip([newRow], { ...queued, finish: mutate(failedStage, "UNRECONCILED_ALLOWLIST_JSON='[]'", ":") })).before.raw.length === 0);
       const failed = await roundTrip([newRow], { ...opts, finish: failure });
       paired("nonzero recovery status retains raw P1 despite complete stdout",
         isDeepStrictEqual(failed.before, { exit: "tool-unavailable/0", raw: [newRow], pending: [], follow: [] }) &&
@@ -2489,6 +2497,22 @@ async function twinEquivalence(): Promise<string[]> {
       });
     }
 
+    // In a mixed scan one malformed blocker makes the whole scan non-actionable.
+    // Run each fixture alone to distinguish it from an actionable blocker.
+    for (const [i, finding] of FIXTURES.entries()) {
+      group("individual disposition " + i, async (_, problems) => {
+        const lines = (await replay([helper, 'disposition_json "$ROW" "$ALLOWLIST_JSON"',
+          'disposition_json "$ROW" "[]"'].join("\n"), { ROW: JSON.stringify([finding]) })).split("\n");
+        for (const [index, files] of [CHANGED, []].entries()) {
+          const { blocking, follow_ups, actionable } = JSON.parse(lines[index]);
+          const expected = real.dispositionOf(finding, files).verdict;
+          if (blocking.length + follow_ups.length !== 1 || (follow_ups.length === 1) !== (expected === "follow_up") ||
+              actionable !== (expected === "blocking")) {
+            problems.push(`individual disposition ${i}, scope ${index}: expected ${expected}, got ${lines[index]}`);
+          }
+        }
+      });
+    }
     const results: Awaited<ReturnType<typeof tasks[number]>>[] = [];
     let next = 0;
     async function worker() {
@@ -2538,7 +2562,7 @@ async function twinEquivalence(): Promise<string[]> {
     paired("public twin returns one verdict per duplicate suggestion",
       suggestionCount(helper) === duplicate.filter(f => real.dispositionOf(f, CHANGED).verdict === "follow_up").length,
       suggestionCount(mutate(helper, "if mode == 'json':", "if False:")) === 1);
-    const expectedControls = 484;
+    const expectedControls = 485;
     console.log(`  in-session mutation controls caught: ${controls}/${expectedControls} (24 Unicode whitespace cases, C.UTF-8)`);
     if (controls !== expectedControls) problems.push("in-session mutation control count changed");
   } finally {

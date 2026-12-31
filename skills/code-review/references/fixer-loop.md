@@ -1264,6 +1264,9 @@ except ValueError:
       UNRECONCILED_SCAN_JSON="$staged"
       unset UNRECONCILED_INPUTS
     fi
+    # A failed staging process leaves the queue intact. Keep the raw scan
+    # and expose only provisional blockers until all inputs are accounted for.
+    if [ -n "${UNRECONCILED_INPUTS[0]+x}" ]; then UNRECONCILED_ALLOWLIST_JSON='[]'; fi
     if [ "${UNRECONCILED_SCAN_JSON-[]}" != "[]" ] &&
        recovered=$(review_findings recover "$UNRECONCILED_SCAN_JSON" "${UNRECONCILED_ALLOWLIST_JSON-[]}" \
          "$PENDING_ISSUES_JSON" "${FOLLOW_UPS_JSON-[]}" false false) &&
