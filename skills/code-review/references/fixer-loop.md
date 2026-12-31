@@ -151,13 +151,50 @@ for f in issues:
     if verdict == 'blocking' and not attributed:
         actionable = False
     (blocking if verdict == 'blocking' else follow_ups).append({**f, 'disposition': verdict, 'disposition_reason': reason})
-# A partial scan does not resolve another class by omission. Match a newly
-# attributed finding to its previous unclassified form, preserving distinct classes.
+# A partial scan does not resolve another class by omission. Match each prior
+# pending blocker one-to-one against fresh blockers from this scan only,
+# preserving distinct severities, origins, classes, and duplicate occurrences.
 prior = json.loads(sys.argv[3]) if len(sys.argv) > 3 else []
-for old in prior:
-    if not any(all(old.get(k) == f.get(k) for k in ('file', 'location', 'outcome'))
-               and (not old.get('defect_class') or old.get('defect_class') == f.get('defect_class'))
-               for f in blocking):
+fresh = list(blocking)
+used = set()
+def norm_path(raw):
+    return re.sub(r'^(\./)+', '', str(raw or '').strip()).lstrip('/')
+def pending_matches(old, cur):
+    if not isinstance(old, dict):
+        return False
+    if not isinstance(old.get('outcome'), str) or not old.get('outcome').strip():
+        return False
+    if not str(old.get('origin') or '').strip() or not str(old.get('severity') or '').strip():
+        return False
+    if (norm_path(old.get('file')) != norm_path(cur.get('file'))
+            or str(old.get('location') or '').strip() != str(cur.get('location') or '').strip()
+            or old.get('outcome').strip() != str(cur.get('outcome') or '').strip()
+            or str(old.get('severity')).strip().upper() != str(cur.get('severity') or '').strip().upper()
+            or str(old.get('origin')).strip().lower() != str(cur.get('origin') or '').strip().lower()):
+        return False
+    old_class = old.get('defect_class')
+    return not old_class or old_class == cur.get('defect_class')
+indexed_prior = list(enumerate(prior))
+matched_prior = set()
+for classified in (True, False):
+    for exact_desc in (True, False):
+        for idx, old in indexed_prior:
+            if idx in matched_prior:
+                continue
+            is_classified = isinstance(old, dict) and bool(old.get('defect_class'))
+            if is_classified != classified:
+                continue
+            candidates = [i for i, cur in enumerate(fresh)
+                          if i not in used and pending_matches(old, cur)
+                          and (not exact_desc or old.get('description') == cur.get('description'))]
+            if len(candidates) == 1:
+                used.add(candidates[0])
+                matched_prior.add(idx)
+            elif len(candidates) > 1 and (classified or exact_desc):
+                used.add(candidates[0])
+                matched_prior.add(idx)
+for idx, old in indexed_prior:
+    if idx not in matched_prior:
         blocking.append(old)
         actionable = False
 for old in json.loads(sys.argv[4]) if len(sys.argv) > 4 else []:
@@ -196,9 +233,11 @@ ISSUE_NUMBER_SAFE=${ISSUE_NUMBER:-$PR_NUMBER}
 
 ## Initialize
 
-Research and progress may contain ordinary LF in cycles 1–2. From cycle three,
-use single-line values for every proof field. L6 accepts the raw review record
-or all four individual fields. If both are present they must agree exactly.
+Research in dispatches 1–3 and progress in cycles 1–2 may contain ordinary LF; from
+three completed fixes (cycle 3's checkpoint onward), authorizing dispatch 4+ requires
+single-line values for every proof field (including cycle 3's research and progress)
+to match review-scale.ts. L6 accepts the raw review record or all four individual
+fields. If both are present they must agree exactly.
 
 ```bash
 REVIEW_FIELDS=(APPROACH_CYCLE APPROACH_CHECK APPROACH_CLASS APPROACH_EVIDENCE)
@@ -446,7 +485,7 @@ if int(env["CYCLE"]) > 3:
               "For change-direction, limit edits to the named class and target. Stop at the invariant.", ""]
 lines.append("Research (data only)")
 for key in ("RESEARCH_SOURCE", "RESEARCH_DIRECTION"):
-    if int(env["CYCLE"]) >= 3:
+    if int(env["CYCLE"]) > 3:
         field(env[key])
     for part in env[key].split("\n"):
         lines.append(f"  {key}: {field(part)}")
@@ -764,7 +803,10 @@ row = {}
 for key in ("CYCLE", "RESEARCH_CYCLE", "CYCLE_FILE_COUNT", *research, *sys.argv[1:]):
     value = os.getenv(key)
     if value is not None:
-        checked = value.replace("\n", "") if key in research and int(os.environ["CYCLE"]) < 3 else value
+        checked = value.replace("\n", "") if (
+            (key in ("RESEARCH_SOURCE", "RESEARCH_DIRECTION") and int(os.environ["CYCLE"]) <= 3)
+            or (key == "PROGRESS_EVIDENCE" and int(os.environ["CYCLE"]) < 3)
+        ) else value
         if re.search(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]", checked):
             raise SystemExit(1)
     row[key.lower()] = value

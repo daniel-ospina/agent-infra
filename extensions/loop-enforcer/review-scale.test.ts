@@ -764,6 +764,39 @@ async function twinEquivalence(): Promise<string[]> {
     }
 
     const blockers = scanRows(issue + "\n" + other);
+    const pending = (name: string, prior: object[], fresh: object[], remaining: object[], mutant: string) => {
+      const run = (fn: string) => JSON.parse(replay([fn, 'disposition_json "$FRESH" "$ALLOWLIST_JSON" "$PRIOR"'].join("\n"),
+        { FRESH: JSON.stringify(fresh), PRIOR: JSON.stringify(prior) }));
+      const matches = ({ actionable, blocking }: { actionable: boolean; blocking: Record<string, unknown>[] }) =>
+        actionable === (remaining.length === 0) &&
+        isDeepStrictEqual(blocking.slice(0, fresh.length).map(({ disposition, disposition_reason, ...row }) => row), fresh) &&
+        isDeepStrictEqual(blocking.slice(fresh.length), remaining);
+      paired("pending " + name, matches(run(helper)), !matches(run(mutant)));
+    };
+    const a = { ...blockers[0], description: "desc A" };
+    const b = { ...a, description: "desc B" };
+    const p2 = { ...a, severity: "P2" };
+    const annotation = { ...a, origin: "annotation" };
+    const upper = { ...a, defect_class: "Reader" };
+    const unknown = { ...a };
+    delete unknown.defect_class;
+    const different = { ...b, defect_class: "timer" };
+    pending("severity", [a, p2], [p2], [a],
+      mutate(helper, "or str(old.get('severity'))", "or False and str(old.get('severity'))"));
+    pending("origin", [a, annotation], [annotation], [a],
+      mutate(helper, "or str(old.get('origin'))", "or False and str(old.get('origin'))"));
+    pending("class case", [upper, a], [a], [upper],
+      mutate(helper, "old_class == cur.get('defect_class')", "old_class.lower() == cur.get('defect_class').lower()"));
+    pending("duplicate", [a, a], [a], [a], mutate(helper, "i not in used and ", ""));
+    pending("description", [a, b], [b], [a], mutate(helper, "for exact_desc in (True, False)", "for exact_desc in (False,)"));
+    pending("empty scan", [a, b], [], [a, b], mutate(helper, "if idx not in matched_prior:",
+      "if idx not in matched_prior and not any(pending_matches(old, cur) for cur in blocking):"));
+    const reversed = mutate(helper, "for classified in (True, False)", "for classified in (False, True)");
+    pending("reserve classified match", [unknown, a], [a], [unknown], reversed);
+    pending("remaining class", [unknown, a], [a, different], [], reversed);
+    const ambiguous = { ...unknown, description: "prior" };
+    pending("ambiguous class", [ambiguous], [a, different], [ambiguous],
+      mutate(helper, " and (classified or exact_desc)", ""));
     const unclassified = { ...blockers[0], defect_class: undefined, location: "AGENTS.md:3", description: "unclassified" };
     const findings = JSON.stringify([...blockers, unclassified]);
     const brief = (change = "", plan = l2, rows = findings, validator = CANONICAL_JOINT_VALIDATOR, clearStep = clear) =>
@@ -912,6 +945,30 @@ async function twinEquivalence(): Promise<string[]> {
       paired("multiline checkpoint " + n, JSON.parse(checkpoint(log, value, n))[0].progress_evidence === "a\nb",
         checkpoint(mutate(log, "< 3", "< 1"), value, n) === "tool-unavailable");
     }
+    const dispatch = (completed: number, patch: string, planStep = l2) => replay([init, proof,
+      loop(CANONICAL_L1_FENCE, "RESEARCH_SOURCE=spec RESEARCH_DIRECTION=repair", patch, research, planStep),
+      'echo "${EXIT_REASON:-$FIXER_PLAN_TEXT}"'].join("\n"), { N: String(completed), SURVIVING_ISSUES_JSON: findings });
+    // Isolate both L2 checks so an earlier refusal cannot hide a broken renderer.
+    const threshold = 'if int(env["CYCLE"]) > 3:\n        field(env[key])';
+    const early = mutate(l2, threshold, threshold.replace("> 3", ">= 3"));
+    const late = mutate(l2, threshold, threshold.replace("> 3", "> 4"));
+    const rendererOnly = (step: string) => mutate(step, "joint_review_allows_repair", "true");
+    for (const key of ["RESEARCH_SOURCE", "RESEARCH_DIRECTION"]) {
+      const multiline = key + "=$'a\\nb'";
+      const indented = "  " + key + ": a\n  " + key + ": b";
+      paired("dispatch 3 " + key, dispatch(2, multiline).includes(indented), dispatch(2, multiline, early) === "tool-unavailable");
+      const unchecked = dispatch(3, multiline, rendererOnly(late));
+      paired("dispatch 4 validator " + key, dispatch(3, multiline, late) === "tool-unavailable", unchecked.includes(indented));
+      paired("dispatch 4 renderer " + key, dispatch(3, multiline, rendererOnly(l2)) === "tool-unavailable", unchecked.includes(indented));
+      paired("checkpoint 3 " + key, JSON.parse(checkpoint(log, multiline))[0][key.toLowerCase()] === "a\nb",
+        checkpoint(mutate(log, "<= 3", "< 3"), multiline) === "tool-unavailable");
+      const recorded = [multiline, loop(log), 'test -z "$EXIT_REASON" && test "$CHECKPOINTS_JSON" != "[]" || exit 1'].join("\n");
+      paired("dispatch 4 prior " + key, gate(3, recorded) === "escalate",
+        gate(3, recorded, CANONICAL_L1_FENCE, mutate(CANONICAL_JOINT_VALIDATOR, "e." + key + ", ", "")) === "continue");
+    }
+    const multilineProgress = "PROGRESS_EVIDENCE=$'a\\nb'";
+    paired("checkpoint 3 progress", checkpoint(log, multilineProgress) === "tool-unavailable",
+      JSON.parse(checkpoint(mutate(log, "< 3", "<= 3"), multilineProgress))[0].progress_evidence === "a\nb");
     // A complete L6 → L7 → L1 → L2 transition shares one shell. No summary is read or written mid-loop.
     const transition = [init, helper, proof, 'APPROACH_CHECK_RAW="$RAW"', "unset \"${REVIEW_FIELDS[@]}\"",
       "DIAGNOSIS_ACTION=change-direction DIAGNOSIS_TARGET=reader DIAGNOSIS_STOPPING_INVARIANT=matrix",
@@ -939,8 +996,8 @@ async function twinEquivalence(): Promise<string[]> {
       audit(mutate(post, "json.loads(os.environ['CHECKPOINTS_JSON'])", "[]")).checkpoints.length === 0);
     const jsonl = readFileSync(join(dirname(status), "code-review-fix-loop.jsonl"), "utf8").trim().split("\n");
     if (JSON.parse(jsonl[0]).fix_loop_cycles !== 3 || jsonl.length !== 2) problems.push("post-loop JSONL did not append");
-    console.log("  in-session mutation controls caught: " + controls + "/69 (24 Unicode whitespace cases, C.UTF-8)");
-    if (controls !== 69) problems.push("in-session mutation control count changed");
+    console.log("  in-session mutation controls caught: " + controls + "/89 (24 Unicode whitespace cases, C.UTF-8)");
+    if (controls !== 89) problems.push("in-session mutation control count changed");
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
