@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/dmeer-1990-fix-r5.log"
+    },
+    {
+      "kind": "branch",
+      "value": "feat/1909-viral-radar-automation"
+    },
+    {
+      "kind": "sha",
+      "value": "c3d044cc7bf84cf2afafd345427cc10239ca18aa"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/DMeer/.worktrees/dmeer-1909-viral-radar-automation"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 172,
+  "ended_at": 1798759335,
+  "exit_code": 1,
+  "heartbeat_at": 1798759335,
+  "host": "pi-cell-5",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "pi-cell-5.kprfix-dmeer-1990-fix-r5-1798759163-p3598637-66a9f871",
+  "lease_until": 1798795935,
+  "pid": 3598637,
+  "reason": "exit:1",
+  "repo": "daniel-ospina/DMeer",
+  "schema": 1,
+  "started_at": 1798759163,
+  "state": "FAILED",
+  "tag": "dmeer-1990-fix-r5",
+  "worktree": "/home/cmux/DMeer/.worktrees/dmeer-1909-viral-radar-automation"
+}
