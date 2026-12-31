@@ -2725,13 +2725,23 @@ PR_HEAD_ERR=""
 # it into `skipped=<repo> reason=<why>` and keeps reclaiming the repos it CAN verify.
 PR_SKIP_REASON=""
 PR_SKIP_REMEDY=""
+# The host is case-insensitive. Keep the repository spelling and strip userinfo
+# before passing a slug to gh. A broken GitHub URL must not disable the veto.
 github_slug() {
-    local url="$1"
-    case "$url" in
-        *github.com[:/]*)
-            printf '%s\n' "$url" | sed -E 's#^[^/]*//##; s#^git@##; s#github\.com[:/]##; s#\.git$##' ;;
-        *) printf '' ;;
-    esac
+    printf '%s\n' "$1" | LC_ALL=C awk '
+        {
+            scheme = sub(/^[[:alpha:]][[:alnum:]+.-]*:\/\//, "")
+            sub(/^[^\/]*@/, "")
+            if (tolower($0) !~ /^((ssh|www)[.])?github[.]com[.]?([:\/]|$)/) next
+            # In scp syntax the colon starts the path, even for numeric owners.
+            if (scheme) {
+                if (!sub(/^[^:\/]+(:[0-9]+)?\//, "")) exit 1
+            } else if (!sub(/^[^:\/]+[:\/]/, "")) exit 1
+            sub(/\/$/, "")
+            sub(/[.]git$/, "")
+            if ($0 !~ /^[[:alnum:]_.-]+\/[[:alnum:]_.-]+$/) exit 1
+            print
+        }'
 }
 
 # pr_scratch_cleanup — remove every pass-scoped PR scratch file (#4371 R3). ONE definition, called
@@ -2804,10 +2814,11 @@ pr_state_load() {
                 PR_SKIP_REMEDY="git returned no readable origin URL. Check the remote configuration."
                 return 1
             fi
-            slug="$(github_slug "$origin_url")" || return 1
-            case "$origin_url" in
-                *github.com[:/]*) [ -n "$slug" ] || { GH_STATE=unavailable; PR_SKIP_REASON=invalid-repo-slug; return 1; } ;;
-            esac
+            if ! slug="$(github_slug "$origin_url")"; then
+                GH_STATE="unavailable"; PR_SKIP_REASON="invalid-repo-slug"
+                PR_SKIP_REMEDY="Check the GitHub origin or set REAP_WT_REPO_SLUG to owner/repo."
+                return 1
+            fi
         fi
     fi
     case "$slug" in
@@ -2964,11 +2975,13 @@ pr_state_load() {
 # a malformed row or missing final trailer, even if earlier pages looked valid.
 # A deleted fork may still have a head SHA but no branch name.
 pr_rows_normalize() {
-    awk -F'\t' -v mode="$2" '
+    # Git forbids ASCII space and control bytes, not Unicode whitespace.
+    LC_ALL=C awk -F'\t' -v mode="$2" '
         $0 == "@end" { complete=1; next }
         { complete=0 }
         NF != 4 || $4 !~ /^[1-9][0-9]*$/ || $3 !~ /^(OPEN|MERGED|CLOSED)$/ { exit 1 }
         mode == "open" && $3 != "OPEN" { exit 1 }
+        $1 ~ /[[:space:][:cntrl:]~^:?*\[\\]|\.\.|@\{|(^|\/)[.\/]|\.lock(\/|$)|[.\/]$/ { exit 1 }
         $2 !~ /^[a-fA-F0-9]+$/ || length($2) != 40 { exit 1 }
         { print }
         END { if (!complete) exit 1 }

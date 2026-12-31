@@ -357,6 +357,8 @@ case "${FAKE_GH_BROKEN:-}" in
     empty) exit 0 ;;
     partial) printf 'other\t1111111111111111111111111111111111111111\tOPEN\t8\n'; exit 0 ;;
     malformed) printf 'bad\trow\n@end\n'; exit 0 ;;
+    badslash) printf '/feat/g14v\t%040d\tOPEN\t8\n@end\n' 1; exit 0 ;;
+    badref) printf 'bad ref\t%040d\tOPEN\t8\n@end\n' 1; exit 0 ;;
 esac
 trap 'if [ "$?" = 0 ]; then printf "@end\n"; fi' EXIT
 case "${1:-}:${2:-}" in
@@ -2406,7 +2408,24 @@ ENV=G14v; REPO="$(mk_repo "$ENV")"
 "$REAL_GIT" -C "$REPO" remote add origin https://github.com/example/fixture.git
 WT_V="$(add_named_wt "$REPO" "$ENV-anc" feat/g14v)"
 V_SHA="$("$REAL_GIT" -C "$WT_V" rev-parse HEAD)"
-for broken in empty malformed partial; do
+for origin in https://GitHub.COM/Example/Fixture.git git@GITHUB.com:Example/Fixture.git \
+        ssh://git@ssh.github.com:443/Example/Fixture.git https://www.github.com/Example/Fixture.git \
+        git@GitHub.com:123/Fixture.git ssh://git@GitHub.com:22/123/Fixture.git; do
+    case "$origin" in
+        *123/Fixture.git) expected_slug=123/Fixture ;;
+        *) expected_slug=Example/Fixture ;;
+    esac
+    "$REAL_GIT" -C "$REPO" remote set-url origin "$origin"
+    : >"$T/$ENV/origin-args"
+    OUT="$(FAKE_GH_REFS=feat/g14v FAKE_GH_ARGS_LOG="$T/$ENV/origin-args" run_reaper "$ENV" --dry-run --repo "$REPO" 2>&1)"
+    assert_contains "$(row_for "$OUT" "$WT_V")" "reason=open-pr" "G14v mixed-case host retains the PR veto ($origin)"
+    assert_contains "$(cat "$T/$ENV/origin-args")" "--repo $expected_slug " "G14v preserves owner and repo spelling ($origin)"
+done
+"$REAL_GIT" -C "$REPO" remote set-url origin https://github.com/example/fixture.git
+V_UNICODE="$(printf 'feat/a\343\200\200b\t%s\tOPEN\t8' "$V_SHA")"
+OUT="$(FAKE_GH_PRS="$V_UNICODE" run_reaper "$ENV" --dry-run --repo "$REPO" 2>&1)"
+assert_contains "$(row_for "$OUT" "$WT_V")" "reason=open-pr" "G14v a valid UTF-8 ref containing U+3000 retains its SHA veto"
+for broken in empty malformed partial badref badslash; do
     OUT="$(FAKE_GH_BROKEN="$broken" run_reaper "$ENV" --apply --repo "$REPO" 2>&1)"; RC=$?
     assert_eq "$RC" 3 "G14v $broken open response refuses removal"
     assert_contains "$OUT" "reason=gh-open-pr-list-unreadable" "G14v $broken response is reported"
