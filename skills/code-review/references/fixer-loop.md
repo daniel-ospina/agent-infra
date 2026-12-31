@@ -224,7 +224,8 @@ initial budget. From cycle three also supply the joint proof.
 If a scan completed without an L7 checkpoint, supply the reviewed cycle's full
 research, verified progress, reviewer and diagnosis fields before Initialize.
 To correct rejected evidence, resubmit the full research and progress record for
-the same cycle. Use the scanned file count. Never infer progress from the scan alone.
+the same cycle, including a positive `CYCLE_FILE_COUNT`. The completed scan
+must also show changes and remains authoritative for the recorded count.
 The old summary lacks proof of file changes. Keep its multiline checkpoints as
 history only. If the old writer stopped partway through a cycle, recover missing
 counts from the recorded scan and Git evidence before retrying. Never pad the
@@ -701,8 +702,8 @@ if op == "authorize":
     if legacy:
         if fresh.get("CYCLE_FILE_COUNT") == str(state["files_changed_per_cycle"][-1]):
             restored["CYCLE_FILE_COUNT"] = fresh["CYCLE_FILE_COUNT"]
-    else:
-        # Only the completed scan can attest how many files changed.
+    elif matches or re.fullmatch("[1-9][0-9]*", fresh.get("CYCLE_FILE_COUNT", "")):
+        # A fresh claim of progress cannot override the completed scan.
         restored["CYCLE_FILE_COUNT"] = str(state["cycle_file_count"])
     if matches and groups:
         # A conflicting reviewer record revokes the old verdict even on refusal.

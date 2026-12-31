@@ -807,8 +807,21 @@ async function twinEquivalence(): Promise<string[]> {
     };
     const edited = JSON.stringify([{ ...blockers[0], description: "different failure" }, blockers[1]]);
     const reviewer = { APPROACH_CYCLE: "3", APPROACH_CHECK: "sound", APPROACH_CLASS: "reader", APPROACH_EVIDENCE: "fixture: A" };
-    const replacement = { ...reviewer, ...diagnosis, RESEARCH_CYCLE: "3", RESEARCH_SOURCE: "fresh",
+    const replacement = { ...reviewer, ...diagnosis, CYCLE_FILE_COUNT: "1", RESEARCH_CYCLE: "3", RESEARCH_SOURCE: "fresh",
       RESEARCH_DIRECTION: "repair", PROGRESS_EVIDENCE: "reproducer passes" };
+    const checkFreshCount = (mode: string, prior: typeof saved, proof: Record<string, string>) => {
+      const weak = mutate(init, 'elif matches or re.fullmatch("[1-9][0-9]*", fresh.get("CYCLE_FILE_COUNT", "")):', "else:");
+      for (const count of [undefined, "0", "invalid"]) {
+        const patch = { ...proof };
+        if (count === undefined) delete patch.CYCLE_FILE_COUNT;
+        else patch.CYCLE_FILE_COUNT = count;
+        reset(prior);
+        const rejected = !dispatch("", mode, patch)[0] && readStatus().cycle_phase === "idle";
+        reset(prior);
+        paired(mode + " replacement count " + count + " at " + prior.cycles, rejected,
+          !!dispatch("", mode, patch, l2, weak)[0]);
+      }
+    };
     for (const mode of ["new", "resume"]) {
       for (const [name, patch, ignore] of [
         ["commit", { HEAD_SHA: fixHead }, 'k == "head_sha"'],
@@ -832,6 +845,8 @@ async function twinEquivalence(): Promise<string[]> {
       }
       reset(sound);
       const renewed = { HEAD_SHA: "d".repeat(64), SURVIVING_ISSUES_JSON: edited };
+      checkFreshCount(mode, sound, { ...renewed, ...replacement });
+      reset(sound);
       if (!dispatch("", mode, { ...renewed, ...replacement })[0] || !dispatch("", mode, renewed)[0] ||
           readStatus().checkpoints[0].head_sha !== renewed.HEAD_SHA ||
           readStatus().checkpoints[0].findings_digest === sound.checkpoints[0].findings_digest) {
@@ -907,13 +922,14 @@ async function twinEquivalence(): Promise<string[]> {
         checkpoints: [{ cycle: n, cycle_file_count: "1", research_cycle: String(n), research_source: "original",
           research_direction: "repair", progress_evidence: "verified", head_sha: baseHead,
           findings_digest: sound.checkpoints[0].findings_digest }] };
-      const progress = { RESEARCH_CYCLE: String(n), RESEARCH_SOURCE: "fresh", RESEARCH_DIRECTION: "repair",
+      const progress = { CYCLE_FILE_COUNT: "1", RESEARCH_CYCLE: String(n), RESEARCH_SOURCE: "fresh", RESEARCH_DIRECTION: "repair",
         PROGRESS_EVIDENCE: "verified" };
       for (const mode of ["new", "resume"]) {
         reset(early);
         if (!dispatch("", mode)[0]) problems.push(mode + " refused unchanged early checkpoint " + n);
         const interrupted = { ...early, cycle_phase: "idle", checkpoints: n === 1 ? [] :
           [{ ...early.checkpoints[0], cycle: 1, research_cycle: "1" }] };
+        checkFreshCount(mode, interrupted, progress);
         for (const prior of [early, interrupted]) {
           for (const patch of [{ HEAD_SHA: fixHead }, { SURVIVING_ISSUES_JSON: edited },
             ...(prior === interrupted ? [{ HEAD_SHA: fixHead, SURVIVING_ISSUES_JSON: edited }, {}] : [])]) {
@@ -1239,8 +1255,8 @@ async function twinEquivalence(): Promise<string[]> {
           "push\nscan\ntool-unavailable") problems.push("push retry control survived");
     }
     reset();
-    console.log("  handoff regression controls caught: " + controls + "/134");
-    if (controls !== 134) problems.push("handoff control count changed");
+    console.log("  handoff regression controls caught: " + controls + "/152");
+    if (controls !== 152) problems.push("handoff control count changed");
     const firstAbort = { ...saved, cycle_phase: "idle", cycles: 0, loop_cycles: 0, completed_cycles: 0, checkpoints: [], exit_reason: "tool-unavailable",
       issues_per_cycle: [], blocking_per_cycle: [], files_changed_per_cycle: [], cycle_file_count: 0, prev_fingerprints: [] };
     for (const previous of [firstAbort, saved]) {
