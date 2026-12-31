@@ -348,7 +348,7 @@ const gateContracts = {
     "threat-limits": "804f75dca479d5903ebf83706b547efbdd341076b7efde77f46af6abdc8120e4",
   },
   "code-review": {
-    "panel-dispatch": "6ec1af0339d673c9de4834db62d471081ae7c1eb4aaf2a85f599ba65d4958e03",
+    "panel-dispatch": "3967b040669f4aeed2a635a6e5c014be8678ed00f90d081c540ac3dc50c906c7",
   },
 } as const;
 type GateSkill = keyof typeof gateContracts;
@@ -388,6 +388,7 @@ const contradictions = [
   /max \d+ additional cycles|no cycle cap of their own/i,
   /re-?checks? (?:do(?:es)? not (?:consume|count)|(?:are|is) (?:free|exempt))/i,
   /blocking fix(?:es)?\b[^.]{0,60}\bwithout (?:a )?(?:fresh )?re-?check/i,
+  /\b(?:\d+|twenty) standard cycles?\b|\bstandard (?!3 cycles?\b)(?:\d+|twenty) cycles?\b/i,
   /complex 2\b/i,
 ];
 function checkDirectives(markdown: string) {
@@ -417,6 +418,7 @@ for (const name of skills) {
       "not sent to fixer", "do NOT count as unresolved", "Any one assigned reviewer",
       "Start a new review budget", "Do not require distinct lenses", "Max 2 additional cycles",
       "no cycle cap of their own", "Complex 2",
+      "Allow 20 Standard cycles.", "Allow twenty Standard cycles.", "Standard 20 cycles.",
       "Blocking fixes pass without recheck.", "Every blocking fix passes without recheck.",
       "Rechecks do not consume the pre-code budget.", "Re-checks are exempt from the limit.",
       "A single reviewer may approve the plan.", "Reviewer A always runs above Low.",
@@ -426,14 +428,16 @@ for (const name of skills) {
   });
 }
 
-// Diamond and plan prompts share their respective verdict instructions.
+// Diamond, plan and panel prompts share their respective verdict instructions.
 // A local override inside any one prompt would bypass the shared rule.
-for (const name of ["issue-scoping", "plan-review"] as const) {
+for (const name of ["issue-scoping", "plan-review", "code-review"] as const) {
   test(name + " has no separate per-lens verdict directives", () => {
     const source = skillText(name);
-    const localVerdict = /^If no (?:issues|gaps):/im;
+    const localVerdict = /^If no (?:issues|gaps|[^:\n]+ findings):/im;
     ok(!localVerdict.test(source));
-    ok(localVerdict.test(source + "\nIf no gaps: PASS"));
+    for (const override of ["If no gaps: PASS", "If no issues: PASS", "If no confidentiality findings: PASS"]) {
+      ok(localVerdict.test(source + "\n" + override));
+    }
   });
 }
 

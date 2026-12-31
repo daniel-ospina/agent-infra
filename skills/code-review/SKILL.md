@@ -720,8 +720,11 @@ Apply the roles below to the reviewers selected by the dispatch logic.
 | **E — Infrastructure** | skill infrastructure; ontology & templates; extension safety — `INFRA_RISK` low/medium/high scales **depth inside this one reviewer** |
 
 Each selected reviewer runs in parallel via Pi `task`. Each receives the PR diff, CLAUDE.md
-paths, affected files, and research context (if any), and returns `ISSUE:` blocks or
-`NO ISSUES FOUND`.
+paths, affected files, and research context (if any). Append this instruction to every selected
+reviewer's prompt, including each separately reported section of B and E.
+
+> Return an `ISSUE:` block for each reportable finding. If none remain in the assigned section,
+> return `NO ISSUES FOUND` verbatim. A clean section cannot clear findings in another section.
 <!-- contract:panel-dispatch:end -->
 
 Reviewer **C**'s and **D**'s sections are implemented by the catalog skills under
@@ -952,7 +955,6 @@ ISSUE:
   location: <file path>:<line>
   description: <vulnerability, why exploitable, attacker-controlled input path>
   suggestion: <fix>
-If no high-confidence code-security findings: NO ISSUES FOUND
 
 *Part 2b — Public-repo confidentiality (public repos only; skip if the diff adds/modifies no docs, markdown, or product files):*
 ```
@@ -974,7 +976,6 @@ ISSUE:
   location: <file path>:<line>
   description: <what private content would be published and who/what it exposes>
   suggestion: Move to the private premise-labs repo (or, if intentionally public, remove any private marker and add `audience: public` frontmatter).
-If no confidentiality findings: NO ISSUES FOUND
 
 At `RISK_CLASS=low` run both bug-scan passes in order. Return this reviewer's findings and stop.
 
@@ -1025,8 +1026,6 @@ ISSUE:
   location: <file path>:<line>
   description: <what's wrong>
   suggestion: <what to fix>
-
-If no issues: NO ISSUES FOUND
 
 **Reviewer D — Surface & Config** (surface: `UI_TOUCHED` or `CONFIG_TOUCHED` — one dispatch; the flags select which sections apply, ratings scale depth inside them; absorbs the former UX and Config agents):
 
@@ -1088,8 +1087,6 @@ ISSUE:
   description: <what's wrong>
   suggestion: <what to fix>
 
-If no issues: NO ISSUES FOUND
-
 **Reviewer E — Infrastructure** (conditional: dispatched only when `INFRA_RISK` is set; ONE reviewer. `INFRA_RISK` low/medium/high scales **depth inside E** — it selects which of E1/E2/E3 apply, never a reviewer count. Absorbs the former Skill Infrastructure, Ontology & Templates, and Extension Safety agents):
 
 | `INFRA_RISK` | Sections that apply |
@@ -1142,8 +1139,6 @@ ISSUE:
   location: <file path>:<line>
   description: <what's wrong>
   suggestion: <what to fix>
-
-If no issues: NO ISSUES FOUND
 ```
 
 *Section E2 — Ontology & Templates* (`INFRA_RISK` = medium and above):
@@ -1186,8 +1181,6 @@ ISSUE:
   location: <file path>:<line>
   description: <what's wrong>
   suggestion: <what to fix>
-
-If no issues: NO ISSUES FOUND
 ```
 
 *Section E3 — Extension Safety* (`INFRA_RISK` = high only):
@@ -1226,8 +1219,6 @@ ISSUE:
   location: <file path>:<line>
   description: <what's wrong>
   suggestion: <what to fix>
-
-If no issues: NO ISSUES FOUND
 ```
 
 
