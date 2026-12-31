@@ -1378,7 +1378,7 @@ async function twinEquivalence(): Promise<string[]> {
       return [state, JSON.parse(readFileSync(auditPath, "utf8")).fix_loop_cycles, summary.cycles, summary.loop_cycles].join("/");
     };
     for (const value of ["abc", "01", "-1", "9223372036854775807"]) {
-      const inherited = "tool-unavailable/3/" + value;
+      const inherited = "tool-unavailable/" + value + "/" + value;
       paired("rejected audit counter " + value, rejectedCount(cleanup, value) === inherited + "/0/0/0",
         rejectedCount(mutate(cleanup, "REPORT_CYCLES=0", "REPORT_CYCLES=1"), value) === inherited + "/1/1/1");
     }

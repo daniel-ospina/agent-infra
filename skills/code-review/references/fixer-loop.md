@@ -970,11 +970,10 @@ CHECKPOINTS_JSON=$NEXT_CHECKPOINTS
 ## Post-loop — cleanup and telemetry
 
 ```bash
+if [ -n "${LOOP_CYCLES:-}" ]; then CYCLE="$LOOP_CYCLES"; fi
 # Rejected handoff values must never become Python source in either audit writer.
 REPORT_CYCLES="${LOOP_CYCLES:-0}"
-if [[ "$REPORT_CYCLES" =~ ^(0|[1-9][0-9]*)$ ]] && [ "$REPORT_CYCLES" -lt 9223372036854775807 ] 2>/dev/null; then
-  if [ -n "${LOOP_CYCLES:-}" ]; then CYCLE="$LOOP_CYCLES"; fi
-else
+if ! [[ "$REPORT_CYCLES" =~ ^(0|[1-9][0-9]*)$ ]] || ! [ "$REPORT_CYCLES" -lt 9223372036854775807 ] 2>/dev/null; then
   REPORT_CYCLES=0
 fi
 if [ "$WORKTREE_CREATED" = true ]; then
