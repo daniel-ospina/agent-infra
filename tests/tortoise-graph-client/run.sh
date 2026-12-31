@@ -1146,6 +1146,74 @@ for hline in open(headers_path):
     assert h.get("x-tortoise-write-graph") == graph, h
     assert h.get("x-tortoise-read-graphs") == graph, h
 PY
+# Generic split read/write route: reads use the read graph for the explicit
+# argument, writes use the write graph (not one graph for every call).
+GENERIC="$TMP/generic-split"
+mkdir -p "$GENERIC/.git"
+printf '%s\n' '{"name":"consumer-app"}' > "$GENERIC/package.json"
+printf '%s\n' '{"write_graph":"g_write","read_graphs":["g_read"]}' > "$GENERIC/.tortoise.json"
+CALL_CWD="$GENERIC"
+CALL_SCOPED_KEY=""
+mode ok
+call search 'generic read'
+[ "$RC" -eq 0 ] && pass "generic split route: scoped read succeeds" \
+  || fail "generic split route read exited $RC (stderr: $ERR)"
+python3 - "$TMP/calls.jsonl" "$TMP/headers.jsonl" <<'PY' \
+  && pass "generic split route: read call sends graph=g_read and headers read=g_read / write=g_write" \
+  || fail "generic split route read used the wrong graph/header"
+import json, sys
+calls = [json.loads(l) for l in open(sys.argv[1]) if l.strip()]
+tc = [c for c in calls if c.get("method") == "tools/call"]
+assert len(tc) == 1, tc
+p = tc[0].get("params") or {}
+assert p.get("name") == "tortoise_search", p.get("name")
+args = p.get("arguments") or {}
+assert args.get("graph") == "g_read", args
+headers = [json.loads(l)["headers"] for l in open(sys.argv[2]) if l.strip()]
+for h in headers:
+    assert h.get("x-tortoise-read-graphs") == "g_read", h
+    assert h.get("x-tortoise-write-graph") == "g_write", h
+PY
+mode ok
+call evidence 'MEASURED: 3 things' --to pt_target
+[ "$RC" -eq 0 ] && pass "generic split route: scoped write+link succeeds" \
+  || fail "generic split route write exited $RC (stderr: $ERR)"
+python3 - "$TMP/calls.jsonl" <<'PY' \
+  && pass "generic split route: BOTH write steps send graph=g_write (never the read graph)" \
+  || fail "generic split route wrote with the wrong graph"
+import json, sys
+calls = [json.loads(l) for l in open(sys.argv[1]) if l.strip()]
+tc = [c for c in calls if c.get("method") == "tools/call"]
+assert len(tc) == 2, len(tc)
+for c in tc:
+    p = c.get("params") or {}
+    args = p.get("arguments") or {}
+    assert p.get("name") in ("tortoise_admin_tool", "tortoise_write_tool"), p.get("name")
+    assert args.get("graph") == "g_write", args
+PY
+# Read-only route must refuse writes locally before dispatch; reads still work.
+READONLY="$TMP/generic-readonly"
+mkdir -p "$READONLY/.git"
+printf '%s\n' '{"name":"consumer-app"}' > "$READONLY/package.json"
+printf '%s\n' '{"write_graph":null,"read_graphs":["g_read"]}' > "$READONLY/.tortoise.json"
+CALL_CWD="$READONLY"
+mode ok
+call evidence 'MEASURED: 2 things'
+[ "$RC" -eq 3 ] && grep -q 'GRAPH-UNROUTED' <<<"$ERR" && [ ! -s "$TMP/calls.jsonl" ] \
+  && pass "read-only route refuses a write verb BEFORE dispatch (exit 3, no request)" \
+  || fail "read-only route write exited $RC with '${ERR}' and $(grep -c . "$TMP/calls.jsonl" 2>/dev/null || echo 0) request(s)"
+mode ok
+call search 'read allowed'
+[ "$RC" -eq 0 ] && pass "read-only route still allows a read with graph=g_read" \
+  || fail "read-only route read exited $RC (stderr: $ERR)"
+python3 - "$TMP/calls.jsonl" <<'PY' \
+  && pass "read-only route read sends graph=g_read and never a write" \
+  || fail "read-only route read did not carry g_read"
+import json, sys
+calls = [json.loads(l) for l in open(sys.argv[1]) if l.strip()]
+tc = [c for c in calls if c.get("method") == "tools/call"]
+assert len(tc) == 1 and (tc[0].get("params") or {}).get("arguments", {}).get("graph") == "g_read", tc
+PY
 # Missing / malformed / conflicting routes must refuse BEFORE any request.
 for _case in missing malformed conflicting; do
   FX="$TMP/scoped-$_case"

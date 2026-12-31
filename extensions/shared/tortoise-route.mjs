@@ -360,7 +360,28 @@ export function scopeToolArguments(route, toolName, params) {
   } catch (err) {
     return { ok: false, error: `Tortoise route refused: ${String((err && err.message) || err)}` };
   }
-  if (expected === null) return { ok: true, arguments: params };
+  if (expected === null) {
+    if (GRAPH_WRITE_TOOL_NAMES.has(toolName)) {
+      return {
+        ok: false,
+        error:
+          `Tortoise route refused: write tool ${toolName} has no writable target in ` +
+          `${route.routeFile} (write_graph is absent or read-only) — refusing to dispatch`,
+      };
+    }
+    // A lone read graph is injected above; an explicit wildcard read_graphs "*"
+    // is an intentional all-graphs read and needs no argument. Ambiguous/absent
+    // read targets fail closed rather than letting the server choose its default.
+    if (route.readGraphsPresent && route.readGraphs.length === 1 && route.readGraphs[0] === "*") {
+      return { ok: true, arguments: params };
+    }
+    return {
+      ok: false,
+      error:
+        `Tortoise route refused: read tool ${toolName} has no single read target in ` +
+        `${route.routeFile} (read_graphs is absent or ambiguous) — refusing to dispatch`,
+    };
+  }
   const args = params && typeof params === "object" && !Array.isArray(params) ? { ...params } : {};
   if (DISPATCHER_TOOLS.has(toolName) && args.arguments && typeof args.arguments === "object" && !Array.isArray(args.arguments)) {
     const nested = args.arguments;

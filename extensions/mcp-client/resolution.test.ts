@@ -1920,12 +1920,30 @@ await test("an unrelated consumer with no .tortoise.json resolves to none (exist
 });
 
 await test("a generic .tortoise.json routes its own graph and leaves other consumers working", () => {
-  const { nested } = agentInfraRepo({ write_graph: "g_consumer", read_graphs: ["g_consumer"] }, "consumer-app");
+  const { nested } = agentInfraRepo({ write_graph: "g_write", read_graphs: ["g_read"] }, "consumer-app");
   const route = resolveTortoiseRoute(nested);
   equal(route.kind, "route");
   equal(route.identity, "generic");
-  equal(route.headers["X-Tortoise-Write-Graph"], "g_consumer");
-  equal(route.headers["X-Tortoise-Read-Graphs"], "g_consumer");
+  equal(route.headers["X-Tortoise-Write-Graph"], "g_write");
+  equal(route.headers["X-Tortoise-Read-Graphs"], "g_read");
+  const read = scopeToolArguments(route, "tortoise_search_knowledge", { query: "x" });
+  equal(read.ok, true);
+  equal((read.arguments as Record<string, unknown>).graph, "g_read", "read tier uses the read graph");
+  const write = scopeToolArguments(route, "tortoise_admin_tool", { name: "create_entity", arguments: {} });
+  equal(write.ok, true);
+  equal((write.arguments as Record<string, unknown>).graph, "g_write", "write tier uses the write graph");
+});
+
+await test("a read-only generic route refuses writes before dispatch and still allows reads", () => {
+  const { nested } = agentInfraRepo({ write_graph: null, read_graphs: ["g_read"] }, "consumer-app");
+  const route = resolveTortoiseRoute(nested);
+  equal(route.kind, "route");
+  const write = scopeToolArguments(route, "tortoise_admin_tool", { name: "create_entity", arguments: {} });
+  equal(write.ok, false);
+  ok(String(write.error).includes("no writable target"));
+  const read = scopeToolArguments(route, "tortoise_search_knowledge", { query: "x" });
+  equal(read.ok, true);
+  equal((read.arguments as Record<string, unknown>).graph, "g_read");
 });
 
 await test("scopeToolArguments injects the repo graph on read and write calls and refuses conflicts before dispatch", () => {

@@ -39,6 +39,18 @@ _READ_GRAPHS_NONE = "__none__"
 _ALLOWED_ROUTING_KEYS = {"org", "write_graph", "read_graphs"}
 _MAX_ROUTING_BYTES = 64 * 1024
 _MAX_GIT_FILE_BYTES = 8192
+_GRAPH_ARGUMENT_EXCLUDED = frozenset({"configure_workspace_source", "list_workspace_sources"})
+_GRAPH_WRITE_TOOL_NAMES = frozenset({
+    "tortoise_ingest", "tortoise_write_tool", "tortoise_admin_tool",
+    "create_entity", "link_entities", "link_evidence", "link_provenance",
+    "annotate_evidence", "update_entity", "retract_entity", "supersede_entity",
+    "delete_entity", "manage_choices", "adjust_relevance", "conclude_decision",
+    "register_source", "capture_session", "configure_workspace_source",
+    "set_source_trust",
+    # legacy wrapper spellings translated to v2 on the scoped path
+    "tortoise_create_entity", "tortoise_link_entities",
+    "tortoise_create_point", "tortoise_create_operator",
+})
 
 ROUTE = {"kind": "none"}
 
@@ -300,42 +312,79 @@ def _configure_route():
             sys.exit(3)
 
 
+def _route_graph_for_tool(name):
+    """The project graph to inject for one tool call, respecting read/write tier.
+
+    Mirrors extensions/shared/tortoise-route.mjs graphForToolCall / Tortoise
+    project_routing.graph_for_tool_call. Returns (graph_or_None, error_or_None);
+    a routed call with no usable target for its tier is refused BEFORE dispatch.
+    """
+    if ROUTE.get("kind") != "route":
+        return None, None
+    if not name or name in _GRAPH_ARGUMENT_EXCLUDED:
+        return None, None
+    if name in _GRAPH_WRITE_TOOL_NAMES:
+        if ROUTE.get("writeGraphPresent") and ROUTE.get("writeGraph") is not None:
+            return ROUTE["writeGraph"], None
+        return None, ("write tool %s has no writable target in %s (write_graph is absent or "
+                      "read-only) — refusing to dispatch" % (name, ROUTE.get("routeFile") or ".tortoise.json"))
+    reads = ROUTE.get("readGraphs") or []
+    if ROUTE.get("readGraphsPresent") and len(reads) == 1 and reads[0] != "*":
+        return reads[0], None
+    if ROUTE.get("readGraphsPresent") and len(reads) == 1 and reads[0] == "*":
+        return None, None  # explicit all-graphs read needs no explicit graph argument
+    return None, ("read tool %s has no single read target in %s (read_graphs is absent or "
+                  "ambiguous) — refusing to dispatch" % (name, ROUTE.get("routeFile") or ".tortoise.json"))
+
+
 def _v2_tool_call(name, args):
     """Translate the legacy wrapper verbs to the hosted MCP v2 surface.
 
     The live endpoint advertises 8 v2 tools; the scoped CLI path uses them with
-    the explicit repo graph. The UNSCOPED path keeps its byte-compatible legacy
-    requests for existing consumer fixtures.
+    the explicit repo graph for the call's read/write TIER. The UNSCOPED path
+    keeps its byte-compatible legacy requests for existing consumer fixtures.
     """
-    graph = ROUTE.get("graph")
+    graph, route_err = _route_graph_for_tool(name)
+    if route_err:
+        sys.stderr.write("GRAPH-UNROUTED: %s\n" % route_err)
+        sys.exit(3)
     args = dict(args or {})
     if "graph" in args and args.get("graph") not in (None, graph):
         sys.stderr.write("GRAPH-ROUTE-CONFLICT: arguments target %r but the repo route pins %r\n"
                          % (args.get("graph"), graph))
         sys.exit(4)
     if name == "tortoise_graph_overview":
-        return "tortoise_read_tool", {"name": "graph_overview", "arguments": args, "graph": graph}
+        out = {"name": "graph_overview", "arguments": args}
+        if graph is not None:
+            out["graph"] = graph
+        return "tortoise_read_tool", out
     if name == "tortoise_search_knowledge":
         out = dict(args)
-        out["graph"] = graph
+        if graph is not None:
+            out["graph"] = graph
         return "tortoise_search", out
     if name == "tortoise_get_entity":
         out = {"id_or_url": args.get("id", "")}
-        if "graph" in args:
-            out["graph"] = args["graph"]
-        else:
+        if graph is not None:
             out["graph"] = graph
         return "tortoise_get", out
     if name == "tortoise_create_entity":
-        if isinstance(args.get("graph"), str) and args["graph"] != graph:
+        if "graph" in args and args.get("graph") is not None and args["graph"] != graph:
             sys.stderr.write("GRAPH-ROUTE-CONFLICT: nested graph %r conflicts with repo route %r\n"
                              % (args["graph"], graph))
             sys.exit(4)
-        return "tortoise_admin_tool", {"name": "create_entity", "arguments": args, "graph": graph}
+        out = {"name": "create_entity", "arguments": args}
+        if graph is not None:
+            out["graph"] = graph
+        return "tortoise_admin_tool", out
     if name == "tortoise_link_entities":
-        return "tortoise_write_tool", {"name": "link_entities", "arguments": args, "graph": graph}
+        out = {"name": "link_entities", "arguments": args}
+        if graph is not None:
+            out["graph"] = graph
+        return "tortoise_write_tool", out
     out = dict(args)
-    out["graph"] = graph
+    if graph is not None:
+        out["graph"] = graph
     return name, out
 
 # The retirement notice a retired-but-still-answering tool appends to its payload (#3883).

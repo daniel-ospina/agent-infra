@@ -2087,24 +2087,26 @@ test("routing: scoped key is refused for an untrusted destination, with no HTTP 
   }
 });
 
-test("routing: a valid generic .tortoise.json routes its own graph for another consumer", async () => {
+test("routing: a valid generic .tortoise.json routes its own split read/write graphs for another consumer", async () => {
   const fixture = agentInfraFixture(
-    { write_graph: "g_consumer", read_graphs: ["g_consumer"] },
+    { write_graph: "g_write", read_graphs: ["g_read"] },
     { name: "consumer-app" },
   );
   const stub = await captureStub();
   try {
-    const r = await run(
-      ["search", "--query", "x"],
-      { TORTOISE_BASE_URL: stub.url, TORTOISE_API_KEY: "tt_workspace", TORTOISE_AGENT_INFRA_API_KEY: "tt_scoped" },
-      SCRIPT,
-      { cwd: fixture.nested },
-    );
-    assert.equal(r.code, EXIT_OK, `stderr: ${r.stderr}`);
-    assert.equal(stub.requests.length, 1);
-    assert.equal(stub.requests[0].headers["x-tortoise-write-graph"], "g_consumer");
-    assert.equal(stub.requests[0].headers["x-tortoise-read-graphs"], "g_consumer");
-    assert.equal(stub.requests[0].headers.authorization, "Bearer tt_workspace", "generic route must not use the agent-infra scoped key");
+    const env = { TORTOISE_BASE_URL: stub.url, TORTOISE_API_KEY: "tt_workspace", TORTOISE_AGENT_INFRA_API_KEY: "tt_scoped" };
+    const read = await run(["search", "--query", "x"], env, SCRIPT, { cwd: fixture.nested });
+    assert.equal(read.code, EXIT_OK, `stderr: ${read.stderr}`);
+    const write = await run(["write-claim", "--content", "c"], env, SCRIPT, { cwd: fixture.nested });
+    assert.equal(write.code, EXIT_OK, `stderr: ${write.stderr}`);
+    assert.equal(stub.requests.length, 2);
+    for (const req of stub.requests) {
+      assert.equal(req.headers["x-tortoise-write-graph"], "g_write");
+      assert.equal(req.headers["x-tortoise-read-graphs"], "g_read");
+      assert.equal(req.headers.authorization, "Bearer tt_workspace", "generic route must not use the agent-infra scoped key");
+    }
+    assert.equal(stub.requests[0].method, "GET");
+    assert.equal(stub.requests[1].method, "POST");
   } finally {
     stub.server.close();
     fs.rmSync(fixture.root, { recursive: true, force: true });
