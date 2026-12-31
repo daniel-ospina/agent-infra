@@ -55,14 +55,16 @@
  * Run: npx tsx extensions/loop-enforcer/tier-config-parity.test.ts
  */
 
-import { spawnSync } from "node:child_process";
 import { readFileSync, readdirSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { ok, equal, deepEqual } from "node:assert/strict";
 
 import { evaluateTermination, REVIEW_CYCLE_CAPS, STALL_THRESHOLD, TIER_CONFIG, type CycleData } from "./termination.ts";
-import { APPROACH_CYCLE, decideRound, type RoundInput } from "./review-scale.ts";
+import { spawnSync } from "node:child_process";
+import { CANONICAL_L1_FENCE } from "./review-gate-fixture.ts";
+export { CANONICAL_L1_FENCE };
+import { decideRound, type RoundInput } from "./review-scale.ts";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(HERE, "..", "..");
@@ -446,83 +448,6 @@ export function nonAdversarialCapViolations(table: RiskRow[]): string[] {
   return violations;
 }
 
-/**
- * #838 — the ONE approved L1 fixer-loop fence, byte-for-byte.
- *
- * The decisive simplification: this pin is EXACT TEXT. Earlier revisions tried
- * to *observe* the fence by executing the markdown in bash and parsing its
- * stdout — first-match, then last-match, then behind a statement allowlist.
- * Three review cycles found three holes, all of the same family ("pin vacuity",
- * threat class 5):
- *
- *   1. `printf "BOUND=%d\n" 2` forged the marker a first-match regex read
- *      (37/0 green while the real loop executed the 10-cycle cap).
- *   2. The sentinel + last-match fix fell to shadowed `command`/`[`/`builtin`/
- *      `printf`.
- *   3. The allowlist fix fell to an allowlist-clean DECOY block placed earlier:
- *      the selector bound to the first matching block while the aggregator
- *      summed every block, so the real fence was never checked and never
- *      executed — the pin returned `[]` while the fence executed `BOUND=20`.
- *
- * Executing attacker-influenceable text and parsing its output is what made
- * every one of those forgeries possible, so the observation channel is GONE:
- * no bash execution, no stdout parsing, no regex extraction of the bound. The
- * doc must contain this one block, exactly once. Any edit to it — a commented-out
- * branch, `CLASS_BOUND=10` → `100`, a forged marker — changes the text and fails the
- * pin, and there is nothing left to forge. The harness (`execFileSync`,
- * `BOUND_SENTINEL`, the statement allowlist, the last-match read) is deleted, not
- * kept as dead weight. What this does NOT claim is stated in the LIMIT below:
- * it polices the approved block and the guard's reachability, not arbitrary
- * extra prose elsewhere in the document.
- */
-export const CANONICAL_L1_FENCE = [
-  "CYCLE=$((CYCLE + 1))",
-  "# Initial checkpoints from proportional-gates. Declared threats require earlier proof.",
-  "# adversarial-bound: cap=2",
-  "BOUND=$CLASS_BOUND",
-  "if [ \"${ADVERSARIAL_BOUND:-0}\" = \"1\" ] && [ \"$BOUND\" -gt 2 ]; then BOUND=2; fi",
-  "joint_review_allows_repair() {",
-  `  (( CYCLE <= ${APPROACH_CYCLE} )) && return 0`,
-  "  [[ \"${APPROACH_CYCLE:-}\" = \"$((CYCLE - 1))\" && \"${DIAGNOSIS_CYCLE:-}\" = \"$((CYCLE - 1))\" &&",
-  "     ( \"${APPROACH_CHECK:-}\" = sound || \"${APPROACH_CHECK:-}\" = whack-a-mole-reframe ) &&",
-  "     \"${DIAGNOSIS_CLASS:-}\" = \"${APPROACH_CLASS:-}\" ]] || return 1",
-  "  local fields=(",
-  "    \"${RESEARCH_SOURCE:-}\" \"${RESEARCH_DIRECTION:-}\" \"${PROGRESS_EVIDENCE:-}\"",
-  "    \"${APPROACH_CLASS:-}\" \"${APPROACH_EVIDENCE:-}\" \"${DIAGNOSIS_CAUSE:-}\" \"${DIAGNOSIS_REASON:-}\"",
-  "    \"${DIAGNOSIS_SOURCE:-}\" \"${DIAGNOSIS_ALTERNATIVE:-}\"",
-  "  )",
-  "  case \"${DIAGNOSIS_ACTION:-}\" in",
-  "    continue)",
-  "      if [ \"$APPROACH_CHECK\" != sound ]; then",
-  "        fields+=(\"${APPROACH_REFUTATION:-}\" \"${APPROACH_REFUTATION_EVIDENCE:-}\")",
-  "      fi ;;",
-  "    change-direction)",
-  "      fields+=(\"${DIAGNOSIS_TARGET:-}\" \"${DIAGNOSIS_STOPPING_INVARIANT:-}\") ;;",
-  "    *) return 1 ;;",
-  "  esac",
-  "  # Use the same Unicode whitespace definition as review-scale.ts, regardless of locale.",
-  "  node -e 'process.exit(process.argv.slice(1).every(s => s.trim()) ? 0 : 1)' -- \"${fields[@]}\"",
-  "}",
-  `if [ "\${ACTIONABLE:-}" != true ] || { (( CYCLE > BOUND || CYCLE > ${APPROACH_CYCLE} )) && ! {`,
-  "  [[ \"$RISK_CLASS\" =~ ^(low|low-medium|medium-high|high)$ &&",
-  "     ( \"$CYCLE\" = 1 ||",
-  "       ( \"${RESEARCH_CYCLE:-}\" = \"$((CYCLE - 1))\" && \"${CYCLE_FILE_COUNT:-}\" =~ ^[1-9][0-9]*$ &&",
-  "         \"${RESEARCH_SOURCE:-}\" =~ [^[:space:]] && \"${RESEARCH_DIRECTION:-}\" =~ [^[:space:]] &&",
-  "         \"${PROGRESS_EVIDENCE:-}\" =~ [^[:space:]] ) ) ]] &&",
-  "  joint_review_allows_repair",
-  "}; }; then",
-  "  CYCLE=$LOOP_CYCLES",
-  "  if [ \"$BOUND\" -eq 0 ]; then EXIT_REASON=\"no-loop-budget\"",
-  "  elif [ \"${ADVERSARIAL_BOUND:-0}\" = \"1\" ] && [ \"$BOUND\" -eq 2 ]; then EXIT_REASON=\"adversarial-capped\"",
-  "  elif [ \"$BOUND\" -eq 10 ]; then EXIT_REASON=\"cycle-cap\"",
-  "  else EXIT_REASON=\"proportional-capped\"; fi",
-  "  break",
-  "fi",
-  "unset RESEARCH_CYCLE RESEARCH_SOURCE RESEARCH_DIRECTION PROGRESS_EVIDENCE ACTIONABLE",
-  "PR_STATE=$(gh pr view $PR_NUMBER --json state --jq '.state' 2>/dev/null || echo \"UNKNOWN\")",
-  "if [ \"$PR_STATE\" != \"OPEN\" ]; then EXIT_REASON=\"pr-closed\"; break; fi",
-].join("\n");
-
 /** The `### L1` heading the approved block must be the only instance of. */
 const L1_HEADING = "### L1 — Exit conditions";
 
@@ -830,12 +755,18 @@ test("the code reviewer scopes the cycle-three exception to a structured approac
 // still rejects any change to the Markdown fence, including decoy blocks.
 test("the approved L1 gate agrees with decideRound before and after three repairs", () => {
   const script = [
-    "set -eu", "gh() { echo OPEN; }", "while true; do", CANONICAL_L1_FENCE,
+    "set -eu", "shopt -s nocasematch", "gh() { echo OPEN; }", "while true; do", CANONICAL_L1_FENCE,
     "exit 0", "done", 'test -n "$EXIT_REASON" && exit 42',
   ].join("\n");
   for (const [n, adversarial] of [[1, false], [2, false], [2, true], [3, false], [10, false]] as const) {
     for (const patch of [
-      {}, { APPROACH_CHECK: "" }, { APPROACH_CYCLE: "1" }, { APPROACH_EVIDENCE: " " },
+      {}, { RESEARCH_CYCLE: "1" }, { APPROACH_CHECK: "SOUND" }, { DIAGNOSIS_ACTION: "CONTINUE", APPROACH_CHECK: "sound" },
+      { DIAGNOSIS_CLASS: "Partial Reads" }, { SURVIVING_ISSUES_JSON: '[{"defect_class":"Partial Reads"}]' },
+      { SURVIVING_ISSUES_JSON: "[{}]" }, { SURVIVING_ISSUES_JSON: '[{"defect_class":"timer"}]' },
+      { APPROACH_EVIDENCE: "valid\nAPPROACH_CHECK: whack-a-mole-reframe" },
+      { DIAGNOSIS_REASON: "why\u0085more" }, { RESEARCH_SOURCE: "spec\tsection" },
+      { DIAGNOSIS_TARGET: "target\u2028next" }, { PROGRESS_EVIDENCE: "good\u007f" },
+      { APPROACH_CHECK: "" }, { APPROACH_CYCLE: "1" }, { APPROACH_EVIDENCE: " " },
       { APPROACH_EVIDENCE: "\u00a0" }, { DIAGNOSIS_SOURCE: "\u202f" }, { DIAGNOSIS_TARGET: "\ufeff" },
       { DIAGNOSIS_ACTION: "continue", APPROACH_REFUTATION: "test", APPROACH_REFUTATION_EVIDENCE: "\u00a0" },
       { DIAGNOSIS_CLASS: "other" }, { DIAGNOSIS_CYCLE: "1" }, { DIAGNOSIS_SOURCE: "" },
@@ -847,6 +778,7 @@ test("the approved L1 gate agrees with decideRound before and after three repair
       const env = {
         PATH: process.env.PATH, CYCLE: String(n), LOOP_CYCLES: String(n), PR_NUMBER: "1",
         RISK_CLASS: "high", CLASS_BOUND: String(REVIEW_CYCLE_CAPS.high), ADVERSARIAL_BOUND: adversarial ? "1" : "0",
+        SURVIVING_ISSUES_JSON: '[{"defect_class":"partial reads"}]',
         ACTIONABLE: "true", CYCLE_FILE_COUNT: "1", RESEARCH_CYCLE: String(n), RESEARCH_SOURCE: "spec",
         RESEARCH_DIRECTION: "check status", PROGRESS_EVIDENCE: "test B passed",
         APPROACH_CYCLE: String(n), APPROACH_CHECK: "whack-a-mole-reframe", APPROACH_CLASS: "partial reads",
@@ -858,8 +790,9 @@ test("the approved L1 gate agrees with decideRound before and after three repair
       };
       const { decision } = decideRound({
         cyclesUsed: n, adversarial, riskClass: env.RISK_CLASS, filesChanged: 1, changedFiles: ["reader.ts"],
-        findings: [{ severity: "P1", file: "reader.ts", origin: "diff", outcome: "lost errors" }],
-        research: { cycle: n, source: env.RESEARCH_SOURCE, direction: env.RESEARCH_DIRECTION, progress: env.PROGRESS_EVIDENCE },
+        findings: [{ severity: "P1", file: "reader.ts", origin: "diff", outcome: "lost errors",
+          defectClass: JSON.parse(env.SURVIVING_ISSUES_JSON)[0].defect_class }],
+        research: { cycle: Number(env.RESEARCH_CYCLE), source: env.RESEARCH_SOURCE, direction: env.RESEARCH_DIRECTION, progress: env.PROGRESS_EVIDENCE },
         approachCheck: { cycle: Number(env.APPROACH_CYCLE), defectClass: env.APPROACH_CLASS,
           verdict: env.APPROACH_CHECK as NonNullable<RoundInput["approachCheck"]>["verdict"], evidence: env.APPROACH_EVIDENCE },
         diagnosis: { cycle: Number(env.DIAGNOSIS_CYCLE), defectClass: env.DIAGNOSIS_CLASS, source: env.DIAGNOSIS_SOURCE,
@@ -877,14 +810,16 @@ test("the approved L1 gate agrees with decideRound before and after three repair
 // #838 keeps this a text pin. review-scale.test.ts exercises the round decisions.
 for (const [name, original, replacement] of [
   ["missing increment", "CYCLE=$((CYCLE + 1))", "CYCLE=$CYCLE"],
-  ["stale research", "$((CYCLE - 1))", "$((CYCLE - 2))"],
+  ["stale research", '"${RESEARCH_CYCLE:-}" = "$((CYCLE - 1))"', "1 = 1"],
   ["unverified first fix", '"${ACTIONABLE:-}" != true', "1 = 0"],
   ["late review", "CYCLE > 3", "CYCLE > 10"],
-  ["missing reviewer", '"${APPROACH_CYCLE:-}" = "$((CYCLE - 1))"', "1 = 1"],
-  ["missing refutation", '"${APPROACH_REFUTATION_EVIDENCE:-}"', "1 = 1"],
-  ["unbounded reframe", '"${DIAGNOSIS_STOPPING_INVARIANT:-}"', "1 = 1"],
-  ["missing diagnosis", '"${DIAGNOSIS_CYCLE:-}" = "$((CYCLE - 1))"', "1 = 1"],
-  ["ignore stop", "*) return 1 ;;", "*) return 0 ;;"],
+  ["missing reviewer", "e.APPROACH_CYCLE !== cycle", "false"],
+  ["missing refutation", "required.push(...refutation)", "true"],
+  ["unbounded reframe", "required.push(...bounds)", "true"],
+  ["missing diagnosis", "e.DIAGNOSIS_CYCLE !== cycle", "false"],
+  ["ignore stop", 'e.DIAGNOSIS_ACTION !== "continue"', "false"],
+  ["unassessed class", "issue.defect_class === e.APPROACH_CLASS", "true"],
+  ["empty dispatch", "!dispatch.length", "false"],
   ["missing progress", '"${PROGRESS_EVIDENCE:-}" =~ [^[:space:]]', "1 = 1"],
 ]) {
   test(`rejects checkpoint drift — ${name}`, () => {

@@ -17,14 +17,17 @@
  * pinning nothing.
  */
 
-import { readFileSync, writeFileSync, unlinkSync } from "fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync, unlinkSync } from "fs";
 import { dirname, join } from "path";
 import { fileURLToPath, pathToFileURL } from "url";
+import { tmpdir } from "node:os";
+import { CANONICAL_L1_FENCE } from "./review-gate-fixture.ts";
 import * as real from "./review-scale.ts";
 import { REVIEW_CYCLE_CAPS } from "./termination.ts";
 import type { Disposition, RoundDecision, CapResolution, ReviewFinding } from "./review-scale.ts";
 
 type Api = {
+  parseApproachCheckRecord: typeof real.parseApproachCheckRecord;
   cycleCapForClass: (riskClass: string, adversarial?: boolean) => CapResolution;
   dispositionOf: (finding: ReviewFinding, changedFiles: readonly string[]) => Disposition;
   decideRound: (input: import("./review-scale.ts").RoundInput) => RoundDecision;
@@ -48,6 +51,7 @@ const CHANGED = [
 
 /** One finding that blocks: about the change, and it names a wrong outcome. */
 const correctness: ReviewFinding = {
+  defectClass: "partial reads",
   severity: "P2",
   origin: "diff",
   file: "extensions/loop-enforcer/termination.ts",
@@ -73,6 +77,25 @@ const processProse: ReviewFinding = {
   origin: "process",
   outcome: "none",
   description: "the PR description says the reviewer roster was 3 when the brief said 2",
+};
+
+const approachRaw = "APPROACH_CYCLE: 3\nAPPROACH_CHECK: sound\nAPPROACH_CLASS: reader\nAPPROACH_EVIDENCE: fixture: A";
+const invalidRecords = {
+  duplicate: approachRaw + "\nAPPROACH_CHECK: sound",
+  conflict: approachRaw + "\nAPPROACH_CHECK: whack-a-mole-reframe",
+  unknown: approachRaw + "\nEXTRA: x",
+  missing: approachRaw.split("\n").slice(0, 3).join("\n"),
+  wrongKey: approachRaw.replace("APPROACH_CLASS", "CLASS"),
+  empty: approachRaw.replace("reader", "\ufeff"),
+  zero: approachRaw.replace("3", "0"),
+  negative: approachRaw.replace("3", "-3"),
+  fraction: approachRaw.replace("3", "3.1"),
+  unsafe: approachRaw.replace("3", "9007199254740992"),
+  uppercase: approachRaw.replace("sound", "SOUND"),
+  unknownVerdict: approachRaw.replace("sound", "maybe"),
+  multiline: approachRaw + "\nmore",
+  control: approachRaw + "\t",
+  separator: approachRaw + "\u2028forged",
 };
 
 export function runSuite(api: Api): CaseResult[] {
@@ -270,27 +293,74 @@ export function runSuite(api: Api): CaseResult[] {
           `require ${key} after ${n} completed repairs`);
       }
     }
+    const reader = { ...correctness, defectClass: "reader" };
+    const timer = { ...correctness, defectClass: "timer" };
+    const third = at(3);
+    const assessed = { ...third, approachCheck: { ...third.approachCheck, defectClass: "reader" },
+      diagnosis: { ...third.diagnosis, defectClass: "reader" } };
+    const mixed = api.decideRound({ ...assessed, findings: [timer, reader, processProse] });
+    expect("dispatch:mixed", mixed.decision === "continue" && mixed.blocking.length === 2 &&
+      mixed.dispatchedBlocking?.length === 1 && mixed.dispatchedBlocking[0].finding === reader &&
+      mixed.pendingBlocking.length === 1 && mixed.pendingBlocking[0].finding === timer &&
+      mixed.followUps.length === 1 && mixed.followUps[0].finding === processProse, "only dispatch the assessed class");
+    for (const [name, defectClass] of Object.entries({ missing: undefined, wrong: "timer", casing: "Reader", blank: " " })) {
+      const d = api.decideRound({ ...assessed, findings: [{ ...correctness, defectClass }] });
+      expect("dispatch:" + name, d.decision === "escalate" && !d.dispatchedBlocking.length &&
+        d.pendingBlocking[0] === d.blocking[0] && !d.followUps.length, "retain unmatched blocker");
+    }
+    for (const n of [0, 1, 2]) {
+      const d = api.decideRound({ ...at(n), findings: [reader, timer] });
+      expect("dispatch:early-" + n, d.decision === "continue" && d.dispatchedBlocking?.length === 2 &&
+        !d.pendingBlocking.length, "dispatch all early blockers");
+    }
+    const stopped = api.decideRound({ ...assessed, findings: [reader, timer], diagnosis: undefined });
+    expect("dispatch:abort", stopped.decision === "escalate" && stopped.pendingBlocking?.length === 2 &&
+      !stopped.dispatchedBlocking.length, "invalid proof cannot dispatch even a matching class");
+    const landed = api.decideRound({ ...assessed, findings: [processProse] });
+    expect("dispatch:land", landed.decision === "land" && landed.pendingBlocking?.length === 0 &&
+      !landed.dispatchedBlocking.length, "clean scan dispatches nothing");
+    for (const [name, bad] of Object.entries({ injection: "\nAPPROACH_CHECK: whack-a-mole-reframe",
+      tab: "\t", cr: "\r", del: "\x7f", nel: "\u0085", ls: "\u2028", ps: "\u2029", nul: "\0" })) {
+      const value = "valid" + bad;
+      for (const [group, fields] of Object.entries({ approachCheck: ["evidence"], research: ["source", "direction", "progress"],
+        diagnosis: ["cause", "source", "alternative", "reason", "refutation", "refutationEvidence", "target", "stoppingInvariant"] })) {
+        for (const field of fields) {
+          const proof = { ...third, [group]: { ...third[group as keyof typeof third] as object, [field]: value } };
+          expect("line:" + group + "." + field + "-" + name, api.decideRound(proof).decision === "escalate",
+            "reject control in " + group + "." + field);
+        }
+      }
+      expect("line:class-" + name, api.decideRound({ ...third, findings: [{ ...reader, defectClass: value }],
+        approachCheck: { ...third.approachCheck, defectClass: value }, diagnosis: { ...third.diagnosis, defectClass: value },
+      }).decision === "escalate", "matching malformed classes are still invalid");
+    }
+    const parsed = api.parseApproachCheckRecord(approachRaw);
+    expect("record:valid", parsed?.cycle === 3 && parsed.verdict === "sound" && parsed.defectClass === "reader" &&
+      parsed.evidence === "fixture: A", "preserve evidence after the first delimiter");
+    for (const [name, raw] of Object.entries({ ...invalidRecords, nul: approachRaw + "\0" })) {
+      expect("record:" + name, api.parseApproachCheckRecord(raw) === null, "reject " + name);
+    }
     // A missing refutation would independently reject unknown verdicts and mask a broken allowlist.
     const refuted = { ...diagnosis, refutation: "the dispatch already handles every read error",
       refutationEvidence: "read matrix: 12 of 12 cases passed" };
     for (const [key, value] of Object.entries({ cycle: 9, verdict: "maybe", defectClass: "other", evidence: "  " })) {
-      const d = api.decideRound({ ...round, diagnosis: refuted, approachCheck: { ...approachCheck, [key]: value } });
+      const d = api.decideRound({ ...round, diagnosis: refuted, findings: [{ ...correctness, defectClass: key === "defectClass" ? String(value) : "partial reads" }], approachCheck: { ...approachCheck, [key]: value } });
       expect(`reviewer:${key}`, d.decision === "escalate", `reject invalid reviewer ${key}`);
     }
     expect("joint:blank-class", api.decideRound({ ...round,
-      approachCheck: { ...approachCheck, defectClass: " " }, diagnosis: { ...diagnosis, defectClass: " " },
+      findings: [{ ...correctness, defectClass: " " }], approachCheck: { ...approachCheck, defectClass: " " }, diagnosis: { ...diagnosis, defectClass: " " },
     }).decision === "escalate", "matching blanks cannot identify a defect class");
     const flagged = { ...round, approachCheck: { ...approachCheck, verdict: "whack-a-mole-reframe" as const } };
     const reframe = { ...diagnosis, action: "change-direction" as const, target: "reader result type",
       stoppingInvariant: "all read errors propagate in the matrix" };
     for (const [name, proof, expected] of [
       ["patch", diagnosis, "escalate"],
-      ["unsupported", { ...refuted, refutationEvidence: " " }, "escalate"],
+      ["unsupported", { ...refuted, refutationEvidence: undefined }, "escalate"],
       ["no-refutation", { ...refuted, refutation: "" }, "escalate"],
       ["refuted", refuted, "continue"],
       ["bounded", reframe, "continue"],
       ["no-target", { ...reframe, target: "" }, "escalate"],
-      ["no-stop", { ...reframe, stoppingInvariant: " " }, "escalate"],
+      ["no-stop", { ...reframe, stoppingInvariant: undefined }, "escalate"],
       ["bad-action", { ...refuted, ...reframe, action: "retry" }, "escalate"],
     ] as const) {
       const d = api.decideRound({ ...flagged, diagnosis: proof as real.RoundInput["diagnosis"] });
@@ -522,39 +592,190 @@ async function twinEquivalence(): Promise<string[]> {
   const scan = shellBlock("Store result as `PATTERN_SCAN_RAW`");
   const l2 = shellBlock("### L2 — Build FIXER_PLAN_TEXT");
   const replay = (body: string, env: Record<string, string>) => execFileSync("bash",
-    ["-c", "set -eu\n" + body], { encoding: "utf8", env: { PATH: process.env.PATH, ...env } }).trim();
-  const plan = replay(l2 + '\nprintf "%s" "$FIXER_PLAN_TEXT"', {
-    PR_NUMBER: "1", RESEARCH_SOURCE: "primary-doc", RESEARCH_DIRECTION: "chosen-direction",
-    SURVIVING_ISSUES_JSON: initial ?? "[]", ALLOWLIST_JSON: JSON.stringify(CHANGED),
-  });
-  if (!plan.includes("primary-doc") || !plan.includes("chosen-direction")) problems.push("L2 lost research");
-  const flat = "severity: P1\norigin: diff\nfile: AGENTS.md\noutcome: loses work\nlocation: AGENTS.md:1\ndescription: can't save";
+    ["-c", "set -eu\n" + body], { encoding: "utf8", stdio: "pipe", env: { PATH: process.env.PATH, ...env } }).trim();
+  const flat = "severity: P1\norigin: diff\nfile: AGENTS.md\noutcome: loses work\nlocation: AGENTS.md:1\ndescription: can't save\ndefect_class: reader";
   const issue = "ISSUE:\n  " + flat.replaceAll("\n", "\n  ");
-  // Keep reviewer evidence separate from the L6 finding parser. Replay the
-  // handoff through the checkpoint log and next brief, including its reset.
+  const other = issue.replace("reader", "timer").replace("can't save", "timer broken");
   const init = shellBlock("## Initialize");
   const log = shellBlock("Preserve L6 stops.");
+  const post = shellBlock("**Cycle-status YAML**");
   const clear = shellBlock("Clear it before the next scan.");
-  const dispatch = (brief: string) => JSON.parse(replay([
-    init, "CYCLE=3", scan, 'SURVIVING_ISSUES_JSON="$CURRENT_ISSUES_JSON"',
-    'APPROACH_CYCLE=3 APPROACH_CHECK=whack-a-mole-reframe APPROACH_CLASS=reads APPROACH_EVIDENCE=partial',
-    'DIAGNOSIS_CYCLE=3 DIAGNOSIS_CLASS=reads DIAGNOSIS_SOURCE=contract DIAGNOSIS_ALTERNATIVE=tagged',
-    'DIAGNOSIS_CAUSE=ignored DIAGNOSIS_REASON=propagate DIAGNOSIS_ACTION=change-direction',
-    'DIAGNOSIS_TARGET=reader DIAGNOSIS_STOPPING_INVARIANT=error-matrix',
-    log, "CYCLE=4", brief, clear,
-    'python3 -c \'import json,sys; print(json.dumps(sys.argv[1:]))\' "$CHECKPOINTS_JSON" "$FIXER_PLAN_TEXT" "${APPROACH_CHECK:-}${DIAGNOSIS_TARGET:-}"',
-  ].join("\n"), {
-    PR_NUMBER: "1", RESEARCH_SOURCE: "primary-doc", RESEARCH_DIRECTION: "chosen-direction",
-    SURVIVING_ISSUES_JSON: initial ?? "[]", ALLOWLIST_JSON: JSON.stringify(CHANGED), PATTERN_SCAN_RAW: issue,
-  })) as string[];
-  const [history, nextBrief, stale] = dispatch(l2);
-  const checkpoint = JSON.parse(history)[0];
-  if (checkpoint.approach_check !== "whack-a-mole-reframe" || checkpoint.diagnosis_target !== "reader" ||
-      checkpoint.diagnosis_cycle !== "3" || stale) problems.push("L7 lost joint proof or L2 reused it");
-  const complete = (text: string) => ["loses work", "APPROACH_CHECK: whack-a-mole-reframe",
-    "DIAGNOSIS_TARGET: reader", "DIAGNOSIS_STOPPING_INVARIANT: error-matrix"].every(field => text.includes(field));
-  if (!complete(nextBrief) || complete(dispatch("unset DIAGNOSIS_TARGET\n" + l2)[1])) {
-    problems.push("L2 must deliver the bounded repair to the fixer");
+  const disposition = shellBlock("### L6.1 — Finding disposition");
+  const loop = (...steps: string[]) => ["while true; do", ...steps, "break", "done"].join("\n");
+  const helper = md.slice(fnStart, fnEnd + 2);
+  const review = [helper, scan, disposition].join("\n");
+  const l0 = shellBlock("## L0 — Disposition");
+  const skill = readFileSync(join(HERE, "..", "..", "skills", "code-review", "SKILL.md"), "utf8");
+  const step6 = skill.split("### Step 6 — Filter & Fix")[1].split("### Gate Loop")[0];
+  const precondition = md.split("## Precondition")[1].split("## Gate-clearing rule")[0];
+  const reconciles = (step: string, entry: string) =>
+    step.includes("Run Initialize and L0 before any verdict, even with an empty scan.") &&
+    entry.includes("Step 6 always reconciles saved blockers in Initialize and L0.") &&
+    !step.includes("If none survive") && !entry.includes("at least one issue survived Step 6");
+  if (!reconciles(step6, precondition) || reconciles(step6 + "If none survive → go to Step 9", precondition) ||
+      reconciles(step6, precondition + "AND at least one issue survived Step 6")) problems.push("empty scan bypasses L0");
+  for (const suffix of [" ", "\t", "\u0085", "\u2028", "\u2029"]) {
+    const rows = JSON.parse(replay(loop(scan) + '\nprintf "%s" "$CURRENT_ISSUES_JSON"', { PATTERN_SCAN_RAW: issue + suffix }));
+    if (rows[0]?.defect_class !== "reader" + suffix) problems.push("L6 normalized the class before matching");
+  }
+  const root = mkdtempSync(join(tmpdir(), "review-handoff-"));
+  const path = join(root, "status.yaml");
+  const env = {
+    PR_NUMBER: "1", CYCLE_STATUS_PATH: path, SKIP_LOOP: "false", RISK_CLASS: "high", CLASS_BOUND: "10",
+    SURVIVING_ISSUES_JSON: initial ?? "[]", ALLOWLIST_JSON: JSON.stringify(CHANGED), PATTERN_SCAN_RAW: issue + "\n" + other,
+  };
+  try {
+    const raw = approachRaw.replace("sound", "whack-a-mole-reframe");
+    const scanResult = loop("CYCLE=3", review) + '\nprintf "%s" "${EXIT_REASON:-$APPROACH_CHECK}"';
+    for (const [name, invalid] of Object.entries(invalidRecords)) {
+      if (replay(scanResult, { ...env, APPROACH_CHECK_RAW: invalid }) !== "tool-unavailable") {
+        problems.push("L6 accepted " + name);
+      }
+    }
+    if (replay(scanResult, { ...env, APPROACH_CHECK_RAW: approachRaw }) !== "sound") problems.push("L6 rejected sound");
+
+    // Save in one process. The next process has only the status file and fresh blockers.
+    const checkpoint = replay([init, loop(
+      "CYCLE=3 LOOP_CYCLES=3 CYCLE_FILE_COUNT=1 RESEARCH_CYCLE=3",
+      "RESEARCH_SOURCE=primary-doc RESEARCH_DIRECTION=chosen-direction PROGRESS_EVIDENCE=improved",
+      "ISSUES_PER_CYCLE_JSON='[4,3,2]' BLOCKING_PER_CYCLE_JSON='[4,3,2]' FILES_CHANGED_PER_CYCLE_JSON='[1,1,1]'",
+      'PREV_FINGERPRINTS_JSON=\'["prior"]\' APPROACH_CHECK_RAW="$RAW"', review,
+      "DIAGNOSIS_CYCLE=3 DIAGNOSIS_CLASS=reader DIAGNOSIS_SOURCE=contract DIAGNOSIS_ALTERNATIVE=tagged",
+      "DIAGNOSIS_CAUSE=ignored DIAGNOSIS_REASON=propagate DIAGNOSIS_ACTION=change-direction",
+      "DIAGNOSIS_TARGET=reader DIAGNOSIS_STOPPING_INVARIANT=error-matrix", log,
+    ), 'printf "%s" "$SURVIVING_ISSUES_JSON"'].join("\n"), { ...env, RAW: raw });
+    const blockers = JSON.parse(checkpoint);
+    const resumeEnv = { ...env, SURVIVING_ISSUES_JSON: checkpoint, LOOP_MODE: "resume" };
+    const readStatus = () => JSON.parse(execFileSync("python3", ["-c",
+      "import json,sys,yaml; print(json.dumps(yaml.safe_load(open(sys.argv[1]))))", path], { encoding: "utf8" }));
+    const saved = readStatus();
+    if (saved.checkpoints[0].approach_check !== "whack-a-mole-reframe" || saved.checkpoints[0].diagnosis_target !== "reader" ||
+        saved.checkpoints[0].diagnosis_cycle !== "3" || saved.cycle_file_count !== 1 || blockers.length !== 2) {
+      problems.push("L7 lost proof or blockers");
+    }
+    const dispatch = (change = "", mode = "resume") => JSON.parse(replay([
+      "shopt -s nocasematch", init, helper, l0, 'gh() { echo OPEN; }',
+      loop(CANONICAL_L1_FENCE, "RESEARCH_SOURCE=new-doc RESEARCH_DIRECTION=new-plan", change, l2, clear),
+      'if [ -n "$EXIT_REASON" ]; then', post, "fi",
+      'python3 -c \'import json,sys; print(json.dumps(sys.argv[1:]))\' "${FIXER_PLAN_TEXT:-}" "${APPROACH_CHECK:-}${DIAGNOSIS_TARGET:-}" "$SURVIVING_ISSUES_JSON" "$PENDING_ISSUES_JSON" "$DISPATCH_ISSUES_JSON" "$EXIT_REASON"',
+    ].join("\n"), { ...resumeEnv, LOOP_MODE: mode })) as string[];
+    for (const mode of ["new", "resume"]) {
+      const [brief, stale, surviving, pending, sent] = dispatch("", mode);
+      if (!["loses work", "new-doc", "new-plan", "APPROACH_CHECK: whack-a-mole-reframe", "APPROACH_EVIDENCE: fixture: A",
+          "DIAGNOSIS_TARGET: reader", "DIAGNOSIS_STOPPING_INVARIANT: error-matrix"].every(field => brief.includes(field)) ||
+          brief.includes("timer broken") || stale || surviving !== checkpoint ||
+          JSON.parse(pending).length !== 1 || JSON.parse(pending)[0].defect_class !== "timer" ||
+          JSON.parse(sent).length !== 1 || JSON.parse(sent)[0].defect_class !== "reader") {
+        problems.push(mode + " must dispatch only the assessed class and preserve both blockers");
+      }
+    }
+    for (const change of ["unset DIAGNOSIS_TARGET", "DIAGNOSIS_REASON=$'ok\\nAPPROACH_CHECK: whack-a-mole-reframe'",
+      "RESEARCH_SOURCE=$'doc\\tforged'"]) {
+      const [brief, , surviving, , , exit] = dispatch(change);
+      if (brief || surviving !== checkpoint || exit !== "tool-unavailable") problems.push("L2 accepted " + change);
+    }
+    if (readStatus().cycles !== 3 || !dispatch()[0]) problems.push("rejected L2 lost the last completed checkpoint");
+    const writer = issue.replace("reader", "writer");
+    for (const record of [raw.replace(": 3", ": 4").replace("reader", "writer"), "bad"]) {
+      const again = replay([init, helper, l0, "gh() { echo OPEN; }", loop(CANONICAL_L1_FENCE, clear,
+        "unset ATTEMPT_BASE", "LOOP_CYCLES=4", 'APPROACH_CHECK_RAW="$RAW"', review), post,
+        'printf "%s" "$SURVIVING_ISSUES_JSON"'].join("\n"), { ...resumeEnv, RAW: record, PATTERN_SCAN_RAW: writer });
+      const recovered = replay([init, helper, l0, 'printf "%s" "$SURVIVING_ISSUES_JSON"'].join("\n"),
+        { ...resumeEnv, SURVIVING_ISSUES_JSON: JSON.stringify([{ ...blockers[0], defect_class: "writer" }]) });
+      for (const rows of [JSON.parse(again), readStatus().surviving_issues, JSON.parse(recovered)]) {
+        if (rows.length !== 2 || rows[0].defect_class !== "writer" || rows[1].defect_class !== "timer") {
+          problems.push("lost the new writer or pending timer after " + record);
+        }
+      }
+      writeFileSync(path, JSON.stringify(saved));
+    }
+    const malformedFixer = [init, helper, l0, "gh() { echo OPEN; }", loop(CANONICAL_L1_FENCE, clear,
+      "unset ATTEMPT_BASE", "LOOP_CYCLES=4", 'APPROACH_CHECK_RAW="$RAW"', review,
+      "DIAGNOSIS_REASON=$'line1\\nline2'", log), post, 'echo "$EXIT_REASON"'].join("\n");
+    const fixerEnv = { ...resumeEnv, PATTERN_SCAN_RAW: writer, RAW: "APPROACH_CYCLE: 4\n" +
+      "APPROACH_CHECK: sound\nAPPROACH_CLASS: writer\nAPPROACH_EVIDENCE: updated scan" };
+    replay(malformedFixer.replace(post, ""), fixerEnv);
+    if (readStatus().cycles !== 4 || readStatus().checkpoints.length !== 1) problems.push("L7 lost the completed scan");
+    writeFileSync(path, JSON.stringify(saved));
+    const rejected = replay(malformedFixer, fixerEnv);
+    const aborted = readStatus();
+    if (rejected !== "tool-unavailable" || aborted.cycles !== 4 || aborted.checkpoints.length !== 1 ||
+        aborted.surviving_issues[0].defect_class !== "writer" || aborted.surviving_issues[1].defect_class !== "timer" ||
+        replay(init + '\necho "$CYCLE/${APPROACH_CLASS:-}"', resumeEnv) !== "4/") {
+      problems.push("a rejected diagnosis restored the previous repair authorization");
+    }
+    writeFileSync(path, JSON.stringify(saved));
+    replay([init, "gh() { echo UNKNOWN; }", "ACTIONABLE=true", loop(CANONICAL_L1_FENCE), post].join("\n"), resumeEnv);
+    if (readStatus().cycles !== 3 || readStatus().loop_cycles !== 3 || !dispatch()[0]) {
+      problems.push("pre-dispatch abort consumed a fix or its proof");
+    }
+    writeFileSync(path, JSON.stringify(saved));
+    const restored = replay([init, 'EXIT_REASON=cycle-cap', post,
+      'echo "$CYCLE/$LOOP_CYCLES/$ISSUES_PER_CYCLE_JSON/$BLOCKING_PER_CYCLE_JSON/$FILES_CHANGED_PER_CYCLE_JSON/$PREV_FINGERPRINTS_JSON"'].join("\n"), resumeEnv);
+    if (restored !== '3/3/[4, 3, 2]/[4, 3, 2]/[1, 1, 1]/["prior"]' ||
+        readStatus().exit_reason !== "cycle-cap" || readStatus().checkpoints.length !== 1) problems.push("post-loop history lost");
+
+    const probe = (patch: Record<string, string> = {}, initialize = init) => replay([
+      "shopt -s nocasematch", initialize, 'if [ "$SKIP_LOOP" = true ]; then', post, "fi",
+      'echo "$EXIT_REASON/$SKIP_LOOP/$LANDED/${CYCLE:-unset}/${APPROACH_CHECK:-}/${RESEARCH_SOURCE:-}/${CYCLE_FILE_COUNT:-}"',
+    ].join("\n"), { ...resumeEnv, ...patch });
+    const closed = "tool-unavailable/true/0/unset///";
+    const handoffMutants: [string, string, string, Record<string, string>][] = [
+      ["mode", 'mode in ("new", "resume")', "True", { LOOP_MODE: "NEW" }],
+      ["wrong PR", 'require(state["pr_number"] == pr)', "pass", { PR_NUMBER: "2" }],
+      ["silent reset", 'or state["landed"]:', "or True:", { LOOP_MODE: "new" }],
+      ["missing resume", 'require(mode == "new" and not path.is_symlink())', "pass", { CYCLE_STATUS_PATH: path + ".missing" }],
+    ];
+    for (const [name, from, to, patch] of handoffMutants) {
+      const changed = init.replace(from, to);
+      if (!init.includes(from) || probe(patch, changed) === probe(patch)) problems.push("handoff mutant survived: " + name);
+    }
+    const invalidLoads: Record<string, string>[] = [{ LOOP_MODE: "" }, { LOOP_MODE: "RESUME" }, { LOOP_MODE: "NEW" }, { LOOP_MODE: "other" }, { PR_NUMBER: "2" },
+      { CYCLE_STATUS_PATH: path + ".missing" }, { CYCLE_STATUS_PATH: root }];
+    for (const patch of invalidLoads) {
+      if (probe(patch) !== closed) problems.push("resume accepted " + JSON.stringify(patch));
+    }
+    if (probe({ LOOP_MODE: "new", PR_NUMBER: "2" }) !== "/false/0/0///") problems.push("new PR inherited cycles");
+    const firstAbort = { ...saved, cycles: 0, loop_cycles: 0, checkpoints: [], exit_reason: "tool-unavailable",
+      issues_per_cycle: [], blocking_per_cycle: [], files_changed_per_cycle: [], cycle_file_count: 0, prev_fingerprints: [] };
+    for (const previous of [firstAbort, saved]) {
+      writeFileSync(path, JSON.stringify(previous));
+      for (const mode of ["new", "resume"]) {
+        for (const fresh of [[], [processProse]]) {
+          const pending = replay([init, helper, l0, 'echo "$LANDED/$ACTIONABLE/$SURVIVING_ISSUES_JSON"'].join("\n"),
+            { ...resumeEnv, LOOP_MODE: mode, SURVIVING_ISSUES_JSON: JSON.stringify(fresh) });
+          if (!pending.startsWith("0/false/") || JSON.parse(pending.slice(8)).length !== 2) {
+            problems.push(mode + " lost unresolved blockers after an empty or follow-up-only scan");
+          }
+        }
+      }
+    }
+    writeFileSync(path, JSON.stringify({ ...saved, cycles: 4 }));
+    if (probe() !== "/false/0/4///" || probe({}, init.replace('history[-1]["cycle"] == state["cycles"]', "True")) === "/false/0/4///") {
+      problems.push("stale checkpoint guard missing");
+    }
+    writeFileSync(path, JSON.stringify({ ...saved, exit_reason: "convergence" }));
+    for (const mode of ["new", "resume"]) {
+      if (!probe({ LOOP_MODE: mode }).startsWith("convergence/true/0/3/")) problems.push("resume ignored convergence");
+    }
+    writeFileSync(path, JSON.stringify({ ...saved, landed: true, exit_reason: "clean", surviving_issues: [], cycles: 4, loop_cycles: 4 }));
+    if (probe({ LOOP_MODE: "new" }) !== "/false/0/0///") problems.push("landed history reused");
+    for (const bad of ["", "[bad", "null", ...[
+      { surviving_issues: undefined }, { surviving_issues: [] }, { landed: true, exit_reason: "clean" },
+      { landed: true, exit_reason: "convergence", surviving_issues: [] },
+      { exit_reason: "honest-stuck", detector_fired: "" }, { detector_fired: "zero-progress" },
+      { cycle_file_count: 0 }, { files_changed_per_cycle: [1, 1, 0] },
+      { cycles: -1 }, { cycles: true }, { cycles: 1.5 }, { loop_cycles: 4 }, { loop_cycles: -1 },
+      { checkpoints: [{}] }, { checkpoints: {} }, { issues_per_cycle: [false] }, { prev_fingerprints: [1] },
+      { blocking_per_cycle: {} }, { files_changed_per_cycle: [null] }, { follow_ups: [1] }, { landed: "true" },
+    ].map(patch => JSON.stringify({ ...saved, ...patch }))]) {
+      writeFileSync(path, bad);
+      if (probe() !== closed || probe({ LOOP_MODE: "new" }) !== closed || readFileSync(path, "utf8") !== bad) {
+        problems.push("bad handoff accepted or overwritten: " + bad.slice(0, 60));
+      }
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
   }
   for (const [raw, count] of [
     [flat, 1], [issue, 1], [issue + "\n" + issue, 2], [flat + "\n" + flat, 2],
@@ -611,6 +832,66 @@ async function twinEquivalence(): Promise<string[]> {
 
   const MUTANTS: Mutant[] = [
     {
+      id: "M20", description: "dispatch other classes",
+      from: "if (!joint || matches)", to: "if (true)", mustFail: ["dispatch:mixed", "dispatch:wrong"],
+    },
+    {
+      id: "M21", description: "drop pending blockers",
+      from: "else pendingBlocking.push(blocker);", to: "", mustFail: ["dispatch:mixed"],
+    },
+    {
+      id: "M22", description: "allow a repair with no assessed blockers",
+      from: "dispatchedBlocking.length > 0", to: "true", mustFail: ["dispatch:missing", "dispatch:wrong"],
+    },
+    {
+      id: "M23", description: "ignore case when binding the assessment",
+      from: "name === input.approachCheck?.defectClass",
+      to: "name.toLowerCase() === input.approachCheck?.defectClass.toLowerCase()", mustFail: ["dispatch:casing"],
+    },
+    {
+      id: "M24", description: "dispatch blockers after escalation",
+      from: "const held = { dispatchedBlocking: []", to: "const held = { dispatchedBlocking: blocking",
+      mustFail: ["dispatch:abort"],
+    },
+    {
+      id: "M25", description: "allow multi-line evidence",
+      from: String.raw`&& !/[\u0000-\u001f\u007f\u0085\u2028\u2029]/.test(value)`, to: "",
+      mustFail: ["line:approachCheck.evidence-injection", "line:diagnosis.cause-ps", "record:control"],
+    },
+    {
+      id: "M26", description: "allow forged research lines",
+      from: "joint ? hasSingleLineText : hasText", to: "hasText", mustFail: ["line:research.source-injection"],
+    },
+    {
+      id: "M27", description: "print unchecked optional fields",
+      from: "value === undefined || hasSingleLineText(value)", to: "true", mustFail: ["line:diagnosis.target-tab"],
+    },
+    {
+      id: "M28", description: "accept duplicate or conflicting keys",
+      from: "fields.has(key)", to: "false", mustFail: ["record:duplicate", "record:conflict"],
+    },
+    {
+      id: "M29", description: "accept extra fields",
+      from: "fields.size !== 4", to: "false", mustFail: ["record:unknown"],
+    },
+    {
+      id: "M30", description: "allow missing evidence under a substituted key",
+      from: "|| !defectClass || !evidence", to: "|| !evidence", mustFail: ["record:wrongKey"],
+    },
+    {
+      id: "M31", description: "allow zero or negative reviewer cycles",
+      from: "!/^[1-9][0-9]*$/.test(cycle)", to: "false", mustFail: ["record:zero", "record:negative"],
+    },
+    {
+      id: "M32", description: "allow inexact reviewer cycles",
+      from: "!Number.isSafeInteger(Number(cycle))", to: "false", mustFail: ["record:unsafe"],
+    },
+    {
+      id: "M33", description: "permit any verdict when parsing",
+      from: '(verdict !== "sound" && verdict !== "whack-a-mole-reframe")', to: "false",
+      mustFail: ["record:uppercase", "record:unknownVerdict"],
+    },
+    {
       id: "M11", description: "defer joint review until the tier checkpoint",
       from: "cyclesUsed >= APPROACH_CYCLE || cyclesUsed >= cap", to: "cyclesUsed >= cap",
       mustFail: ["joint:approachCheck-3", "joint:diagnosis-9"],
@@ -622,12 +903,12 @@ async function twinEquivalence(): Promise<string[]> {
     },
     {
       id: "M13", description: "allow an unrefuted local patch",
-      from: "hasText(diagnosis.refutationEvidence)", to: "true",
+      from: "hasSingleLineText(diagnosis.refutationEvidence)", to: "true",
       mustFail: ["joint:unsupported"],
     },
     {
       id: "M14", description: "authorize unbounded redesign",
-      from: "hasText(diagnosis.stoppingInvariant)", to: "true",
+      from: "hasSingleLineText(diagnosis.stoppingInvariant)", to: "true",
       mustFail: ["joint:no-stop"],
     },
     {
@@ -637,12 +918,13 @@ async function twinEquivalence(): Promise<string[]> {
     },
     {
       id: "M16", description: "skip class research",
-      from: "hasText(diagnosis.alternative)", to: "true",
+      from: "hasSingleLineText(diagnosis.alternative)", to: "true",
       mustFail: ["diagnosis:alternative"],
     },
     {
       id: "M17", description: "accept two unspecified defect classes",
-      from: "hasText(approachCheck.defectClass)", to: "true",
+      from: 'typeof value === "string" && value.trim().length > 0 && !',
+      to: 'typeof value === "string" && !',
       mustFail: ["joint:blank-class"],
     },
     {
@@ -775,7 +1057,7 @@ async function twinEquivalence(): Promise<string[]> {
 
   // The suite's own floor: a silently-shrunk case list would let the mutants "pass" by
   // pinning nothing. Keep this in step with the case list above.
-  const EXPECTED_CASES = 125;
+  const EXPECTED_CASES = 256;
   let floorFailures = 0;
   if (base.length !== EXPECTED_CASES) {
     floorFailures++;

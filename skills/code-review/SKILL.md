@@ -732,6 +732,7 @@ this review's process, `pre-existing` if the code is not part of this change), `
 are citing, and `outcome:` the wrong outcome this can produce for a user, caller or gate — or
 `none` if you cannot name one."* A block without them is dispositioned `malformed-blocking`
 (`AGENTS.md` → Finding Verification: it must be verified against a primary source anyway).
+After three completed fixes, also include `defect_class: <class>` in each block.
 
 **Dispatch logic** (bash; run it as written — the panel cap must be the class's count and
 nothing else):
@@ -1264,14 +1265,20 @@ Return ONLY the number.
 
 ### Step 6 — Filter & Fix
 
-Filter out issues with score < 50. If none survive → go to Step 9 (Logging), then Step 10 (record the verdict), then stop.
+Filter out issues with score < 50. Serialize the fresh findings, using `[]` when none survive.
+Run Initialize and L0 before any verdict, even with an empty scan. Follow
+`references/fixer-loop.md` for handoff validation and disposition. In an active loop,
+return the scan to the controller for L6.1 reconciliation without starting a nested loop.
+Only a reconciled landing can proceed to a clean verdict. Report any pending blockers
+or failed load as unresolved.
 
 **Fixer configuration** — read `operations/ai-workflow-tools/config.json` (defaults if missing):
 - `fixer_enabled`: default `true`
 - `max_fix_cycles`: **REMOVED** — use progress checkpoints and independent stop conditions
 - `stall_threshold`: default `0.8`
 
-If `fixer_enabled == false` OR `--re-review` is active → skip fixer loop, go to Step 7.
+If `fixer_enabled == false` or `--re-review` is active, skip repair dispatch after
+reconciliation and go to Step 7. Keep unresolved findings in the report.
 
 ### Gate Loop — MANDATORY (Fixer + Re-Review)
 
@@ -1304,7 +1311,7 @@ For each cycle:
    never run `git checkout` to change branches inside a hub main checkout.
    
    Issues to fix:
-   <surviving issues JSON>
+   <DISPATCH_ISSUES_JSON from L1 only>
    
    Affected files: <list from PR diff>
    PR branch: <branch name>
@@ -1329,7 +1336,8 @@ For each cycle:
 2. **Re-review**: Run `--re-review` on the new commits. This dispatches FRESH reviewer
    sub-agents via `task`. Keep prior conclusions and proposed fixes out of their context.
    From the third completed fix, include a compact history of defect classes and observed
-   outcomes. With blockers, require a separate `APPROACH_CHECK` per `review-discipline`
+   outcomes. Require a single-line `defect_class: <class>` on each `ISSUE:` block
+   and preserve it through disposition. With blockers, require a separate `APPROACH_CHECK` per `review-discipline`
    and `references/fixer-loop.md` L6. Use a distinct lens or model when available.
 
 3. **Stuckness detection (3-layer algorithm)**:
@@ -1454,7 +1462,11 @@ primary source, alternative, cause, action and reason in L7 for the same cycle a
 as the reviewer's `APPROACH_CHECK`. For `whack-a-mole-reframe`, block `continue` without
 an evidence-backed `APPROACH_REFUTATION`. Any `change-direction` must name one target
 and a testable stopping invariant within that class. Pass the record to the next fixer.
-Never reuse a diagnosis, waive a stall or ask for open-ended refactoring.
+Parse the four single-line reviewer fields from `APPROACH_CHECK_RAW` using L6.
+Only dispatch blockers whose `defect_class` exactly matches `APPROACH_CLASS`, including
+case. Retain missing and other classes as pending blockers through aborts and fresh
+reviews. Never file them as follow-ups just because they lack proof. Escalate if none
+match. Never reuse a diagnosis, waive a stall or ask for open-ended refactoring.
 
 A stop or missing proof leaves the review unresolved, including `no-loop-budget` when Low lacks
 continuation evidence. Preserve the exact exit reason and warning
@@ -1462,8 +1474,8 @@ in `references/fixer-loop.md`, then investigate under Step 6.5. A checkpoint nev
 verdict or overrides CI. On a successful disposition with filed follow-ups, retain
 `[PROPORTIONAL] cycles=<N> cap=<B> blocking=0 follow-ups=<#issue,…|none>` in the PR body.
 
-**The loop is not entered at all when nothing blocks.** The Gate Loop's first act is to disposition
-the Step 6 findings; if none is blocking, the round that already ran (Step 4) is the whole review, the
+**No repair runs when nothing blocks.** After L0 reconciles the Step 6 findings with
+saved blockers, if none is blocking, the round that already ran (Step 4) is the whole review, the
 follow-ups are filed, and the change lands with `[PROPORTIONAL] cycles=0 cap=<B> blocking=0 …` (`cycles` counts LOOP cycles:
 a pre-loop landing spends none, because Step 4's round is the one that decided it). That
 is the 9-cycle case fixed at its source: the first round decides, and a follow-up never buys a second.
@@ -1486,11 +1498,22 @@ by this rule: it bounds the **repeat**, not the review.
   the PR body, then record the verdict (Step 10). Report it as a **landing bounded by the disposition
   rule**, never as a `NO ISSUES FOUND` clean — the follow-ups exist and are named.
 
-**Cycle-status YAML**: Write `operations/logs/cycle-status.yaml` on loop exit:
+**Cycle-status YAML**. Write `CYCLE_STATUS_PATH` (default `operations/logs/cycle-status.yaml`)
+at L7 and on exit. Give each concurrent PR a separate durable path. On handoff use
+`LOOP_MODE=resume` with the same path and PR number. The default `new` also restores
+unfinished cycles for this PR. Validate before L0 and restore proof only from the
+latest checkpoint matching the completed cycle. Invalid modes or corrupt state, and a
+missing or wrong-PR resume, stop with `tool-unavailable` without replacing the file.
 
 ```yaml
 exit_reason: <clean|fingerprint-stall|honest-stuck|zero-progress|cycle-cap|proportional-capped|no-loop-budget|tool-unavailable|pr-closed|git-error|push-failed|adversarial-capped|convergence>
+pr_number: <positive integer>
 cycles: <N>
+loop_cycles: <N>
+landed: <boolean>
+prev_fingerprints: <json array>
+surviving_issues: <json array>          # unresolved blockers to recheck on handoff
+cycle_file_count: <N>
 issues_per_cycle: <json array>
 blocking_per_cycle: <json array>       # the count that actually drives the loop (#1537)
 follow_ups: <json array>               # {severity,file,outcome,reason} — filed, never chased
@@ -1976,7 +1999,9 @@ Targeted review on fix commits only. Reviewer **A**'s history half is static —
 
 **Step D — Targeted review:** Launch **A** and **B** (2 reviewers) on the delta diff only. B runs both bug-scan passes in order on the delta plus its security section. A near-duplicate "code comments subset" dispatch is no longer needed — the comments lens lives inside A.
 
-**Step E — Continue from Step 5:** Scoring, filter (skip fixer loop — `--re-review` disables it), re-check, comment, logging, then record the verdict (Step 10). Append `(re-review: fix-commits delta)` to comment header.
+**Step E — Continue from Step 5:** Score, filter and reconcile under Step 6. Return a nested
+scan to the active controller. For a standalone re-review, skip repair dispatch, re-check,
+comment, log and record the eligible verdict (Step 10). Append `(re-review: fix-commits delta)` to comment header.
 
 ## False Positives to Ignore
 
