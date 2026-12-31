@@ -103,6 +103,38 @@
 # way its own suite drives it), except for the explicit real process fixtures in N and R.
 # Run R with AW_FULL_PROC=1 inside an isolated Linux container to scan the full kernel table. The census's own correctness is owned by `scripts/disk-reaper-classes.test.sh`
 # (cases M and O) — this suite assumes it answers, and measures what the bound does with the answer.
+# Both suites need the probe's actual PID in each synthetic procfs. The
+# wrapper execs Python in place, so its numeric entry survives the exec.
+mkproc() {
+    local proc="$1" bin="$1/bin"
+    mkdir -p "$proc/11/fd" "$proc/11/task/11" "$proc/self" "$bin" || return 1
+    printf '11 (sh) S 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 1\n' >"$proc/11/stat" || return 1
+    printf '1 0 0:1 / / rw - tmpfs tmpfs rw\n' >"$proc/self/mountinfo" || return 1
+    printf 'CapPrm:\t0000000000000000\n' >"$proc/self/status" || return 1
+    ln -s / "$proc/11/cwd" && ln -s / "$proc/11/exe" && ln -s / "$proc/self/cwd" || return 1
+    printf 'sh\0-c\0:\0' >"$proc/11/cmdline" || return 1
+    AW_BASE_PATH="${AW_BASE_PATH:-$PATH}"
+    AW_PYTHON="${AW_PYTHON:-$(command -v python3)}" || return 1
+    export AW_BASE_PATH AW_PYTHON
+    cat >"$bin/python3" <<'PROBE'
+#!/bin/sh
+set -eu
+proc=${0%/bin/python3}
+if [ "${LP_PROC_ROOT:-}" = "$proc" ] && [ ! -e "$proc/omit-self" ]; then
+    base="$proc/$$"
+    mkdir -p "$base/fd" "$base/task/$$"
+    printf '%s (python) S 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 1\n' "$$" >"$base/stat"
+    printf 'python\0' >"$base/cmdline"
+    ln -sfn / "$base/exe"
+    ln -sfn / "$base/cwd"
+fi
+exec "$AW_PYTHON" "$@"
+PROBE
+    chmod +x "$bin/python3" || return 1
+    export PATH="$bin:$AW_BASE_PATH"
+}
+if [ "${BASH_SOURCE[0]:-}" != "$0" ]; then return 0; fi
+
 set -uo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -185,19 +217,6 @@ expect_fail() { # <label> <fn> [args...] — the mutant MUST be caught
 OUT=""; OUT_RC=0
 UNDER_TEST="$OWNER"
 newbase() { mktemp -d "$T/$1.XXXXXX"; }
-
-# mkproc <dir> — a SYNTHETIC process table that LOOKS like one (the owner refuses a table that cannot
-# answer, so an empty dir is not a valid seam: `$proc/self/cwd` plus one numbered pid is). The single
-# pid stands at `/`, so no fixture tree is named or held by anything.
-mkproc() {
-    mkdir -p "$1/11/fd" "$1/11/task/11" "$1/self" || return 1
-    printf '11 (sh) S 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 1\n' >"$1/11/stat" || return 1
-    printf '1 0 0:1 / / rw - tmpfs tmpfs rw\n' >"$1/self/mountinfo" || return 1
-    ln -s / "$1/11/cwd" 2>/dev/null || true
-    ln -s / "$1/11/exe" 2>/dev/null || true
-    printf 'sh\0-c\0:\0' >"$1/11/cmdline" 2>/dev/null || true
-    ln -s / "$1/self/cwd" 2>/dev/null || true
-}
 
 # age_path <path> <minutes> — set an mtime N minutes in the past (GNU and BSD `date`).
 # ⛔ AGE LAST, ALWAYS: creating a file inside a directory updates the DIRECTORY's mtime, so an earlier
@@ -1126,6 +1145,86 @@ original_mode() {
     [ -d "$1" ] && python3 -I -c 'import os, stat, sys; sys.exit(stat.S_IMODE(os.lstat(sys.argv[1]).st_mode) != int(sys.argv[2], 8))' "$1" "${2:-555}"
 }
 
+case_kthreads() {
+    local path pid
+    UNDER_TEST="$1"
+    newfixture kthreads || return 1
+    path="$FB/root/old"; pid="$FB/proc/12"
+    mkdir "$path" "$pid" || return 1
+    age_path "$path" 400
+    : >"$pid/cmdline"
+    printf '12 (kworker) S 2 0 0 0 -1 2129984 0 0 0 0 0 0 0 0 20 0 1\n' >"$pid/stat"
+    pass "$FB" --include-gitless --dry-run
+    [ "$OUT_RC" = 0 ] && grep -qF "remove $path" <<<"$OUT" && grep -q 'kthreads=1' <<<"$OUT"
+    case_check "$?" "a verified kernel thread needs no executable"
+    for row in '2 32832' '1 2129984' '2 2129984'; do
+        printf '12 (worker) S %s 0 0 0 -1 %s 0 0 0 0 0 0 0 0 20 0 1\n' "${row% *}" "${row#* }" >"$pid/stat"
+        if [ "$row" = '2 2129984' ]; then printf 'agent\0' >"$pid/cmdline"; fi
+        pass "$FB" --include-gitless --apply
+        [ "$OUT_RC" = 3 ] && [ -d "$path" ] && grep -q 'reason=census-unreadable' <<<"$OUT"
+        case_check "$?" "missing exe needs the flag, kernel parent and empty cmdline ($row)"
+    done
+    return $((CASE_FAIL > 0))
+}
+
+case_restricted() {
+    local path pid
+    UNDER_TEST="$1"
+    newfixture restricted || return 1
+    path="$FB/root/old"; pid="$FB/proc/12"
+    mkdir -p "$path" "$pid/fd" "$pid/task/12" || return 1
+    age_path "$path" 400
+    sed 's/^11 /12 /' "$FB/proc/11/stat" >"$pid/stat" || return 1
+    ln -s / "$pid/exe" && ln -s / "$pid/cwd" || return 1
+    printf 'agent\0' >"$pid/cmdline"
+    printf 'CapPrm:\t0000000000000000\n' >"$pid/status"
+    chmod 000 "$pid/fd" || return 1
+    pass "$FB" --include-gitless --apply
+    [ "$OUT_RC" = 3 ] && [ -d "$path" ] && grep -q 'reason=census-unreadable' <<<"$OUT"
+    case_check "$?" "same-UID unreadable fd fails closed"
+    printf 'CapPrm:\t0000000800000000\n' >"$pid/status"
+    pass "$FB" --include-gitless --dry-run
+    [ "$OUT_RC" = 0 ] && grep -qF "remove $path" <<<"$OUT" && grep -q 'privileged=1' <<<"$OUT"
+    case_check "$?" "a denied higher-capability PID is counted"
+    if [ "$FOREIGN_MECH" = sudo ]; then
+        printf 'CapPrm:\t0000000000000000\n' >"$pid/status"
+        as_priv chown 0 "$pid/fd" || return 1
+        pass "$FB" --include-gitless --dry-run
+        [ "$OUT_RC" = 0 ] && grep -qF "remove $path" <<<"$OUT" && grep -q 'privileged=1' <<<"$OUT"
+        case_check "$?" "a root-owned fd directory counts even for a same-UID process"
+        as_priv chown 0 "$pid" || return 1
+        pass "$FB" --include-gitless --dry-run
+        [ "$OUT_RC" = 0 ] && grep -qF "remove $path" <<<"$OUT" && grep -q 'other_uid=1' <<<"$OUT"
+        case_check "$?" "a denied foreign PID is counted once"
+    fi
+    printf 'agent\0--repo=%s\0' "$path" >"$pid/cmdline"
+    pass "$FB" --include-gitless --apply
+    [ "$OUT_RC" = 0 ] && [ -d "$path" ] && grep -q 'reason=argv-named' <<<"$OUT"
+    case_check "$?" "restricted argv still protects a tree"
+    chmod 000 "$pid/cmdline" || return 1
+    pass "$FB" --include-gitless --apply
+    [ "$OUT_RC" = 3 ] && [ -d "$path" ] && grep -q 'reason=census-unreadable' <<<"$OUT"
+    case_check "$?" "a restricted PID still requires readable cmdline"
+    return $((CASE_FAIL > 0))
+}
+
+case_visibility() {
+    UNDER_TEST="$1"
+    newfixture visibility || return 1
+    mkdir "$FB/root/old" || return 1
+    age_path "$FB/root/old" 400
+    touch "$FB/proc/omit-self"
+    pass "$FB" --include-gitless --apply
+    [ "$OUT_RC" = 3 ] && [ -d "$FB/root/old" ] && grep -q 'reason=census-unreadable' <<<"$OUT"
+    case_check "$?" "a census without the probe PID is incomplete"
+    rm "$FB/proc/omit-self"
+    printf '2 1 0:2 / /proc rw,hidepid=0 - proc proc rw,hidepid=2\n' >>"$FB/proc/self/mountinfo"
+    pass "$FB" --include-gitless --apply
+    [ "$OUT_RC" = 3 ] && [ -d "$FB/root/old" ] && grep -q 'reason=census-unreadable' <<<"$OUT"
+    case_check "$?" "a zero hidepid option cannot mask a nonzero one"
+    return $((CASE_FAIL > 0))
+}
+
 case_tasks() {
     local path
     UNDER_TEST="$1"
@@ -1456,6 +1555,11 @@ expect_pass "N real cwd and descriptor holders" case_holders "$OWNER"
 expect_pass "O incomplete process and age evidence" case_unknown "$OWNER"
 expect_pass "P live changes during the re-probe" case_recheck "$OWNER"
 
+expect_pass "Q kernel thread identification" case_kthreads "$OWNER"
+expect_pass "Q census visibility" case_visibility "$OWNER"
+if [ "$(id -u)" != 0 ]; then
+    expect_pass "Q unprivileged restrictions" case_restricted "$OWNER"
+fi
 expect_pass "Q incomplete and fully exited task groups" case_tasks "$OWNER"
 if [ -d /proc/self/task ]; then
     expect_pass "R an exited leader with a live worker holding a file" case_worker "$OWNER"
@@ -1477,6 +1581,11 @@ scratch_mutation() {
         bad "$1 could not be applied"
     fi
 }
+scratch_mutation MUT_KTHREAD case_kthreads 's/if kernel_thread:/if False:/'
+scratch_mutation MUT_MISSING_EXE case_kthreads 's/if kernel_thread:/if kernel_thread or pid == "12":/'
+if [ "$(id -u)" != 0 ]; then
+    scratch_mutation MUT_PERMISSION case_restricted 's/if permitted(base) \& ~permitted(os.path.join(proc, "self")):/if True:/'
+fi
 scratch_mutation MUT_FD case_holders 's/for fd in os.listdir(table):/for fd in ():/'
 scratch_mutation MUT_DESCENDANT case_scratch 's/if info.st_mtime_ns > cutoff:/if False:/'
 scratch_mutation MUT_PARTIAL case_unknown 's/if pid not in os.listdir(proc):/if True:/'

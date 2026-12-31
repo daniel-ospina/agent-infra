@@ -827,8 +827,10 @@ def check_tree():
         target = re.sub(rb"\\([0-7]{3})", lambda m: bytes([int(m[1], 8)]), fields[4])
         if inside(os.fsdecode(target)):
             keep("mount")
-        if target == b"/proc" and b"hidepid=" in row and b"hidepid=0" not in row:
-            keep("census-unreadable")
+        if target == b"/proc":
+            options = fields[5].split(b",") + fields[-1].split(b",")
+            if any(opt.startswith(b"hidepid=") and opt != b"hidepid=0" for opt in options):
+                keep("census-unreadable")
     pending = [root]
     while pending:
         path = pending.pop()
@@ -903,17 +905,58 @@ def process_stat(base):
     with open(os.path.join(base, "stat"), "rb") as status:
         return status.read().rpartition(b") ")[2].split()
 
-def check_process(pid):
+def permitted(base):
+    with open(os.path.join(base, "status"), "rb") as status:
+        for line in status:
+            if line.startswith(b"CapPrm:"):
+                value = line.split(b":", 1)[1].strip()
+                if re.fullmatch(rb"[0-9a-fA-F]+", value):
+                    return int(value, 16)
+                break
+    keep("census-unreadable")
+
+def restricted_category(base, err):
+    euid = os.geteuid()
+    if euid == 0:
+        return None
+    if os.lstat(base).st_uid != euid:
+        return "other_uid"
+    if err.filename and os.lstat(err.filename).st_uid != euid:
+        return "privileged"
+    if permitted(base) & ~permitted(os.path.join(proc, "self")):
+        return "privileged"
+    return None
+
+def check_process(pid, counts):
     base = os.path.join(proc, pid)
-    check_location(base, "exe")
     # The shared argv pass skips unreadable files. Require positive readability here.
     with open(os.path.join(base, "cmdline"), "rb") as args:
-        args.read()
-    check_task(base, pid)
-    # A live leader need not share its descriptor table or cwd with workers.
-    for task in group_tasks(base, process_stat(base)):
-        if os.path.basename(task) != pid:
-            check_task(task, pid)
+        cmdline = args.read()
+    fields = process_stat(base)
+    kernel_thread = (
+        not cmdline
+        and len(fields) > 6
+        and fields[1] in (b"0", b"2")
+        and fields[6].isdigit()
+        and bool(int(fields[6]) & 0x00200000)
+    )
+    if kernel_thread:
+        counts["kthreads"] += 1
+        return False
+    try:
+        check_location(base, "exe")
+        check_task(base, pid)
+        # A live leader need not share its descriptor table or cwd with workers.
+        for task in group_tasks(base, process_stat(base)):
+            if os.path.basename(task) != pid:
+                check_task(task, pid)
+    except PermissionError as err:
+        category = restricted_category(base, err)
+        if category is None:
+            raise
+        counts[category] += 1
+        return False
+    return True
 
 def check_exited_group(base, fields):
     # An exited leader loses its /proc links while other threads can still
@@ -924,13 +967,17 @@ def check_exited_group(base, fields):
                 keep("census-unreadable")
 
 def check_live():
+    self_pid = str(os.getpid())
     pids = [p for p in os.listdir(proc) if p.isdecimal()]
-    if not pids:
+    if not pids or self_pid not in pids:
         keep("census-unreadable")
+    counts = {"kthreads": 0, "other_uid": 0, "privileged": 0}
+    saw_self = False
     for pid in pids:
         try:
-            check_process(pid)
-        except FileNotFoundError:
+            if check_process(pid, counts) and pid == self_pid:
+                saw_self = True
+        except (FileNotFoundError, ProcessLookupError):
             if pid not in os.listdir(proc):
                 continue
             fields = process_stat(os.path.join(proc, pid))
@@ -938,6 +985,9 @@ def check_live():
                 check_exited_group(os.path.join(proc, pid), fields)
                 continue
             raise
+    if not saw_self:
+        keep("census-unreadable")
+    return counts
 
 def identity():
     info = os.lstat(root)
@@ -947,7 +997,7 @@ def identity():
 
 def verify_live():
     try:
-        check_live()
+        return check_live()
     except OSError:
         keep("census-unreadable")
 
@@ -1001,28 +1051,33 @@ def repair_and_remove(readonly):
             keep("census-unreadable")
         if identity() != previous or check_tree():
             keep("tree-changed")
-        verify_live()
+        counts = verify_live()
         if identity() != previous:
             keep("tree-changed")
         if time.time() >= int(deadline):
             keep("budget")
         if subprocess.call(["rm", "-rf", root], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL):
             keep("remove-failed")
+        return counts
+
+def format_counts(counts):
+    if counts is None:
+        return ""
+    return f" kthreads={counts['kthreads']} other_uid={counts['other_uid']} privileged={counts['privileged']}"
 
 try:
     token = identity()
     if previous and token != previous:
         keep("tree-changed")
     readonly = mode != "live" and check_tree()
-    if mode != "tree":
-        verify_live()
+    counts = verify_live() if mode != "tree" else None
     if identity() != token:
         keep("tree-changed")
     if mode == "repair":
-        repair_and_remove(readonly)
-        print(token)
+        counts = repair_and_remove(readonly)
+        print(token + format_counts(counts))
     else:
-        print(token + (":readonly" if readonly else ""))
+        print(token + (":readonly" if readonly else "") + format_counts(counts))
 except Preserve as reason:
     print(reason)
 except OSError:
@@ -1031,12 +1086,20 @@ PY
 }
 
 gitless_safe() {
-    local result
+    local result head stats
     result="$(gitless_probe "$@")" || result=probe-unavailable
+    head="${result%% *}"
+    stats=""
+    if [ "$head" != "$result" ]; then stats="${result#* }"; fi
     TREE_READONLY=0
-    case "$result" in *:readonly) TREE_READONLY=1; result="${result%:readonly}" ;; esac
-    if [[ "$result" =~ ^[0-9]+:[0-9]+$ ]]; then
-        TREE_ID="$result"
+    PROBE_STATS=""
+    case "$head" in *:readonly) TREE_READONLY=1; head="${head%:readonly}" ;; esac
+    if [[ "$head" =~ ^[0-9]+:[0-9]+$ ]]; then
+        TREE_ID="$head"
+        if [ -n "$stats" ]; then
+            PROBE_STATS="$stats"
+            LAST_PROBE_STATS="$stats"
+        fi
         return 0
     fi
     PROBE_WHY="${result:-probe-unavailable}"
@@ -1070,9 +1133,9 @@ remove_gitless() { # 0 removed, 1 removal failed, 2 preserved on the final check
 }
 
 # ── the sweep ─────────────────────────────────────────────────────────────────────────────────
-CAND=0; REAPED=0; KEPT=0; FAILED=0; NOT_OWNED=0; REMOVE_HOW=""
+CAND=0; REAPED=0; KEPT=0; FAILED=0; NOT_OWNED=0; REMOVE_HOW=""; LAST_PROBE_STATS=""
 sweep_root() { # <root>
-    local TREE_ID TREE_READONLY PROBE_WHY timestamp
+    local TREE_ID TREE_READONLY PROBE_WHY PROBE_STATS timestamp
     local root="$1" d canon base mt age repo out deadline dirty_n root_canon gitless GITLESS_KEEP_WHY _ou _ref _refc GITLESS_DONE=0
     deadline=$(( $(now) + BUDGET ))
     [ -d "$root" ] || { log_line "note: scratch root $root does not exist — nothing to sweep there"; return 0; }
@@ -1108,7 +1171,7 @@ sweep_root() { # <root>
         fi
         # ONLY a linked worktree. A primary checkout's `.git` is a DIRECTORY and is NEVER a candidate
         # (this is the test that keeps the hub and the cell's own repo out of reach, by construction).
-        gitless=0
+        gitless=0; PROBE_STATS=""
         if [ -f "$d/.git" ] && [ ! -L "$d/.git" ]; then
             :   # a linked worktree — the four proofs below own it, unchanged
         elif [ -L "$d/.git" ] || [ -e "$d/.git" ]; then
@@ -1310,7 +1373,7 @@ sweep_root() { # <root>
             # sizes a dry-run candidate with `du` on THE REST OF THE LINE, so a `(age=…)` suffix made
             # every candidate measure as `? bytes unmeasured` (measured: 17 of 17 on this box).
             log_line "remove $canon"
-            log_line "         age=${age}m $out"
+            log_line "         age=${age}m $out${PROBE_STATS:+ $PROBE_STATS}"
             continue
         fi
         if budget_before_removal "$deadline"; then
@@ -1326,7 +1389,7 @@ sweep_root() { # <root>
         fi
         if [ "$gitless" = 1 ]; then
             if remove_gitless "$canon"; then
-                REAPED=$((REAPED + 1)); log_line "REAPED $canon how=${REMOVE_HOW:-rm} age=${age}m $out"
+                REAPED=$((REAPED + 1)); log_line "REAPED $canon how=${REMOVE_HOW:-rm} age=${age}m $out${PROBE_STATS:+ $PROBE_STATS}"
                 log "reaped $canon how=rm-gitless age=${age}m"
             elif [ "$?" = 2 ]; then
                 KEPT=$((KEPT + 1)); log_line "KEPT   $canon reason=$PROBE_WHY"
@@ -1395,7 +1458,7 @@ while IFS= read -r r; do
     sweep_root "$r" || SWEEP_RC=3
 done <<<"$(printf '%s\n' "$ROOTS" | tr ':' '\n')"
 
-log_line "SUMMARY class=abandoned-worktree mode=$MODE_TEXT candidates=$CAND reaped=$REAPED kept=$KEPT failed=$FAILED not_owned=$NOT_OWNED census=$CENSUS_STATUS rows=$LP_CENSUS_ROWS pids=$LP_CENSUS_PIDS aged=${AGED_MINUTES}m dirty=$DIRTY_MODE budget=${BUDGET}s gitless_max=${GITLESS_MAX:-none}"
+log_line "SUMMARY class=abandoned-worktree mode=$MODE_TEXT candidates=$CAND reaped=$REAPED kept=$KEPT failed=$FAILED not_owned=$NOT_OWNED census=$CENSUS_STATUS rows=$LP_CENSUS_ROWS pids=$LP_CENSUS_PIDS aged=${AGED_MINUTES}m dirty=$DIRTY_MODE budget=${BUDGET}s gitless_max=${GITLESS_MAX:-none}${LAST_PROBE_STATS:+ $LAST_PROBE_STATS}"
 log "SUMMARY mode=$MODE_TEXT candidates=$CAND reaped=$REAPED kept=$KEPT failed=$FAILED not_owned=$NOT_OWNED"
 
 [ "$FAILED" -gt 0 ] && exit 4

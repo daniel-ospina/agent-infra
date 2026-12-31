@@ -398,11 +398,20 @@ does not follow symlinks. Mounts, virtualenv roots, nested Git repositories, run
 `_work` trees are preserved. The delegate also protects the configured runner root, temp and
 workspace paths, even with a custom keep list.
 
-The delegate checks cwd, executable and open file descriptors for each visible process.
-An open file keeps the whole tree (`reason=live-fd`). Before removal the delegate repeats
-the tree and process checks and verifies that the directory still has the same device and
-inode. These checks narrow the race window. They cannot prevent a process from entering
-after the last check.
+The delegate verifies `/proc/self/mountinfo` (failing closed on any `hidepid != 0` option on
+`/proc`), confirms its own probe PID appears and is verified in `/proc`, and requires readable
+`/proc/<pid>/cmdline` across all UIDs. Verified Linux kernel threads (`PF_KTHREAD`, empty
+`cmdline`, and parent `0` or `2`) are skipped and counted (`kthreads=`). For normal same-UID
+processes, the delegate checks `exe`, `cwd`, and open file descriptors across every thread
+(`task/<tid>`); an open file keeps the whole tree (`reason=live-fd`). Under an unprivileged
+caller such as the scheduled `User=cmux` timer, a `PermissionError` on `exe`/`cwd`/`fd`/`task`
+is skipped and declared only for other-UID processes (`other_uid=`) or same-UID processes that
+hold extra permitted capabilities or have root-owned non-dumpable procfs entries such as
+`systemd --user` and `(sd-pam)` (`privileged=`); those counts appear in the candidate/reaped
+record and `SUMMARY`. Callers running as `root` (`euid == 0`) never skip `PermissionError`.
+Before removal the delegate repeats the tree and process checks and verifies that the directory
+still has the same device and inode. These checks narrow the race window. They cannot prevent a
+process from entering after the last check.
 
 **The rest of the contract is kept verbatim (#2542 / #2594):**
 
@@ -424,9 +433,13 @@ after the last check.
 * when the process list cannot be read **at all**, the sweep is *skipped* and says so
   (`SKIP reason=census-unreadable`, exit 3) — "could not enumerate" is never read as "nothing is live".
   The linked arm accepts a partial census. The gitless arm keeps the tree and reports exit 3
-  for an incomplete process check (`census-unreadable`) or unavailable probe (`probe-unavailable`).
-  On a host where the service user cannot inspect another user's process, this can prevent
-  all gitless reclamation. Check these reasons before relying on the timer for free space.
+  for an incomplete process check (`census-unreadable`) or unavailable probe (`probe-unavailable`),
+  including missing probe self PID, any `hidepid != 0` option on `/proc`, unreadable
+  `/proc/self/mountinfo`, unreadable `cmdline` on any live PID, non-kthread missing `exe`, or any
+  same-UID permission/read error (and any `PermissionError` when running as `root`). Under
+  unprivileged `User=cmux`, verified kernel threads (`kthreads=`), unread other-UID processes
+  (`other_uid=`), and higher-capability or root-owned non-dumpable same-UID helpers
+  (`privileged=`) are declared in the pass output and `SUMMARY`.
 * the report is a **`df` delta** taken by the entry point, never a `du` sum.
 
 **The third dial, `--dirty keep|reap` (default `keep`).** A candidate whose `git status --porcelain`
