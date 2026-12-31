@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/prd-daniel-ospina-tortoise-17959.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/4546-ci-orphan-gate"
+    },
+    {
+      "kind": "sha",
+      "value": "02e6acd88a727459b960386445fb24c0b5413e32"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/prd-17959"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 5373,
+  "ended_at": 1798758172,
+  "exit_code": 0,
+  "heartbeat_at": 1798758172,
+  "host": "pi-cell-1",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-1.kbg-prd-daniel-ospina-tortoise-17959-1798752799-p1847302-46903338",
+  "lease_until": 1798794772,
+  "pid": 1847302,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1798752799,
+  "state": "DONE",
+  "tag": "prd-daniel-ospina-tortoise-17959",
+  "worktree": "/home/cmux/tortoise/.worktrees/prd-17959"
+}
