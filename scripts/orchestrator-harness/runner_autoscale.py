@@ -37,22 +37,11 @@ THE AUTHORITY IT ENCODES — owner ruling, agent-infra#2344 comment 6347825624
   no such record this tool does not invent the gate's intent.
 
 THE CEILING IS A PREDICATE, NOT A NUMBER
-    ceiling = min(core_ceiling, runners_live + headroom_by_memory)
+    ceiling = min(core_ceiling, memory_ceiling, disk_ceiling)
 
-  core_ceiling — the owner's table, from CORES (never a flat 3–5):
-      >= 8 cores -> 3      4..7 cores -> 2      1..3 cores -> 1
-  headroom_by_memory = max(0, (mem_available_mb - MEM_RESERVE_MB) // MEM_PER_RUNNER_MB)
-  and `runners_live` is how many LISTENERS are actually alive on this box (a measured process
-  count, not an install count): `MemAvailable` has already paid for their memory, so the memory
-  arm must be additive over them — otherwise the ceiling would shrink as runners come up, and a
-  healthy box at its target would read "over ceiling".
-
-  Measured per-shard cost (3 live shards, whole `Runner.Worker` tree, 2026-10-22):
-  1431 / 1378 / 870 MB + a 2-container FalkorDB sidecar pair at 55–140 MB ⇒ 1–1.5 GB, so
-  MEM_PER_RUNNER_MB=1500 and MEM_RESERVE_MB=2048. Sanity check against the owner's own readings:
-  cell-3 4 cores / 5.9 GB → min(2, 2+2)=2 ✓ (the ruling's 2); cell-4 8 cores / 7.5 GB with 1
-  live → min(3, 1+3)=3 ✓ (the ruling's 3); a box at 3 live with 5.5 GB free → min(3, 3+2)=3, so
-  a fourth is refused by CORES with the reading printed (this is the live case measured below).
+  The memory ceiling reserves 24 GiB per listener (#5021), including idle listeners that can
+  accept CodeQL immediately. It is bounded by 80% of physical RAM (the default runner slice
+  limit) and by current MemAvailable when considering additional starts.
 
 WHAT IT DOES, IN ORDER (every step idempotent; safe to run every few minutes)
   1. MEASURE   cores, MemAvailable. Unreadable ⇒ exit 2 and NO action — "cannot verify" is
@@ -379,7 +368,7 @@ GATE_QUEUE_THRESHOLD = 10
 STARVATION_QUEUE_AGE_S = 1800
 
 # ── the sizing predicate (owner ruling, agent-infra#2344 comment 6347825624) ────────────────────
-MEM_PER_RUNNER_MB = 1500
+MEM_PER_RUNNER_MB = 24 * 1024
 MEM_RESERVE_MB = 2048
 
 # ⛔ THE DISK ARM EXISTS BECAUSE THE TOOL HAD NONE. Measured incident: the provisioner refused a
@@ -469,22 +458,26 @@ def cores(nproc: str | None = None) -> int:
     return n
 
 
-def mem_available_mb(meminfo: str | None = None) -> int:
-    """MemAvailable in MiB, from /proc/meminfo (or a file with the same shape).
-
-    ⛔ MemAvailable, not MemFree: MemFree excludes reclaimable page cache, so a healthy 15 GB box
-    with a warm cache reads ~0.5 GB "free" and would refuse every addition forever.
-    ⛔ A missing/garbled value raises — an absent reading is never 0 MB and never "plenty".
-    """
+def read_memory_mb(field: str, meminfo: str | None = None) -> int:
     path = Path(meminfo or os.environ.get("RUNNER_AUTOSCALE_MEMINFO") or "/proc/meminfo")
     try:
         text = path.read_text(encoding="utf-8", errors="replace")
     except OSError as exc:
         raise Unmeasurable(f"cannot read {path} ({exc.strerror or exc})") from exc
-    m = re.search(r"^MemAvailable:\s+(\d+)\s+kB", text, re.MULTILINE)
-    if not m:
-        raise Unmeasurable(f"no MemAvailable line in {path}")
-    return int(m.group(1)) // 1024
+    match = re.search(rf"^{field}:[ \t]+(\d+)[ \t]+kB[ \t]*$", text, re.MULTILINE)
+    if not match:
+        raise Unmeasurable(f"no {field} line in {path}")
+    return int(match.group(1)) // 1024
+
+
+def mem_available_mb(meminfo: str | None = None) -> int:
+    # MemAvailable includes reclaimable page cache.
+    return read_memory_mb("MemAvailable", meminfo)
+
+
+def memory_slot_limit(total_mb: int) -> int:
+    budget_mb = min(total_mb * 80 // 100, total_mb - MEM_RESERVE_MB)
+    return max(0, budget_mb // MEM_PER_RUNNER_MB)
 
 
 def core_ceiling(ncpu: int) -> int:
@@ -586,12 +579,13 @@ def disk_allows_one_more(free_mb: int, per_runner_mb: int) -> bool:
 
 
 def ceiling(
-    ncpu: int, mem_mb: int, running: int, free_mb: int | None, per_runner_mb: int
+    ncpu: int, mem_mb: int, running: int, free_mb: int | None, per_runner_mb: int,
+    mem_slots: int,
 ) -> tuple[int, str, str]:
     """(ceiling, bound, reading). `running` = listeners ALREADY alive on this box."""
     by_core = core_ceiling(ncpu)
     headroom = max(0, (mem_mb - MEM_RESERVE_MB) // MEM_PER_RUNNER_MB)
-    by_mem = max(0, running) + headroom
+    by_mem = min(mem_slots, max(0, running) + headroom)
     # ⛔ THE DISK ARM COUNTS RUNNERS ALREADY ON DISK, like the memory arm counts the ones already in
     # RAM: `running` is included because their bytes are already paid for.
     # ⛔ AND AN UNREAD DISK BOUNDS NOTHING — it does not silently become "no arm". The caller that
@@ -610,7 +604,7 @@ def ceiling(
     reading = (
         f"ncpu={ncpu} mem_available_mb={mem_mb} running={max(0, running)} "
         f"per_runner_mb={MEM_PER_RUNNER_MB} reserve_mb={MEM_RESERVE_MB} "
-        f"by_cores={by_core} by_memory={by_mem} {disk_part} bound={bound} ceiling={value}"
+        f"by_cores={by_core} memory_slots={mem_slots} by_memory={by_mem} {disk_part} bound={bound} ceiling={value}"
     )
     return value, bound, reading
 
@@ -3624,9 +3618,6 @@ class HostPass:
     # Reserve room for listeners we started that have yet to show up in ps.
     starting: set[str] = field(default_factory=set)
 
-    def pending(self, listeners: set[str]) -> int:
-        return len(self.starting - listeners)
-
 
 def converge(
     repo: str,
@@ -3674,6 +3665,7 @@ def converge(
     }
     ncpu = cores(nproc)
     mem_mb = mem_available_mb(meminfo)
+    mem_slots = memory_slot_limit(read_memory_mb("MemTotal", meminfo))
     local = discover(root, host_pass.unit_dirs) if host_pass else discover(root)
     pool = read_pool(repo)
     machine = machine or os.environ.get("RUNNER_AUTOSCALE_MACHINE") or os.uname().machine
@@ -3796,7 +3788,7 @@ def converge(
             f"disk NOT measured: {exc} — nothing will be ADDED this pass (an unmeasured disk is not "
             "permission to add), and repair/orphan handling and the starvation alarm still run"
         )
-    ceil, bound, reading = ceiling(ncpu, mem_mb, running, disk_free_mb, per_runner_disk_mb)
+    ceil, bound, reading = ceiling(ncpu, mem_mb, running, disk_free_mb, per_runner_disk_mb, mem_slots)
     reading = f"{reading} {disk_reading}"
     for c in classified:
         if c["state"] != "CONFIG-LOST":
@@ -4022,17 +4014,20 @@ def converge(
                             f"{confirm_s:.0f}s later says "
                             f"{'BUSY' if seen.busy else 'ONLINE'}: it was reconnecting, not dead"
                         )
+    starting = host_pass.starting if host_pass else set()
+
     def repair_fits(directory: str) -> bool:
         nonlocal stop_pass
-        if host_pass is None or directory in host_pass.starting:
+        if directory in starting:
             return True
         try:
             listeners = _listener_dirs(canonical_paths=True)
             if directory in listeners:
                 return True
-            pending = host_pass.pending(listeners)
+            pending = len(starting - listeners)
             fits = (
                 len(listeners) + pending < core_ceiling(ncpu)
+                and len(listeners) + pending < mem_slots
                 and mem_available_mb(meminfo) - (pending + 1) * MEM_PER_RUNNER_MB >= MEM_RESERVE_MB
             )
         except Unmeasurable as exc:
@@ -4147,8 +4142,7 @@ def converge(
                 continue
             if not repair_fits(c["dir"]):
                 continue
-            if host_pass:
-                host_pass.starting.add(c["dir"])
+            starting.add(c["dir"])
             ok, detail = restart_runner(runner)
             restart_ok = ok
             record["actions"].append(f"restart {c['name']}: {detail}")
@@ -4271,8 +4265,7 @@ def converge(
             continue
         if not repair_fits(c["dir"]):
             continue
-        if host_pass:
-            host_pass.starting.add(c["dir"])
+        starting.add(c["dir"])
         record["actions"].append(
             (
                 f"{c['name']} still offline after restart — re-registering with --replace"
@@ -4393,16 +4386,16 @@ def converge(
             break
         try:
             before = mem_available_mb(meminfo)
-            pending = 0
+            listeners = _listener_dirs(canonical_paths=True)
+            pending = len(starting - listeners)
+            slot_limit = min(target, core_ceiling(ncpu)) if host_pass else mem_slots
+            if len(listeners) + pending >= slot_limit:
+                record["notes"].append(
+                    "fill held by the host capacity target (including pending starts)"
+                )
+                stop_reason = "target"
+                break
             if host_pass:
-                listeners = _listener_dirs(canonical_paths=True)
-                pending = host_pass.pending(listeners)
-                if len(listeners) + pending >= min(target, core_ceiling(ncpu)):
-                    record["notes"].append(
-                        "fill held by the shared capacity target (including pending starts)"
-                    )
-                    stop_reason = "target"
-                    break
                 if any(
                     not r.alive and _repo_slug(r.repo) in host_pass.remaining for r in _found()
                 ):
