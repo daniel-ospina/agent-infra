@@ -837,6 +837,26 @@ async function twinEquivalence(): Promise<string[]> {
     const unavailable = 'gh() { if [ "$5" = commits ]; then return 1; fi; }';
     paired("history unavailable", recovery({}, init, unavailable) === "git-error/true",
       recovery({}, mutate(init, 'EXIT_REASON="git-error"; SKIP_LOOP=true', ":"), unavailable) === "/false");
+    const modes = ["set -euo pipefail", "set +e"];
+    // Two recorded commits plus a completed no-op still require proof for cycle four.
+    for (const mode of modes) {
+      for (const [name, fault, reason] of [
+        ["history", unavailable, "git-error"],
+        ["pre-loop", "DIFF_FAIL=1\n" + setup, "git-error"],
+        ["pending", "PENDING_ISSUES_JSON='['", "tool-unavailable"],
+        ["surviving", "SURVIVING_ISSUES_JSON='['", "tool-unavailable"],
+        ["non-list", "SURVIVING_ISSUES_JSON='{}'", "tool-unavailable"],
+      ]) {
+        const retry = (first: string) => replay([
+          mode, "CYCLE=3 LOOP_CYCLES=3 RESOLVED_PRIOR_CYCLES=3 FIXER_ISSUES_BEFORE=7",
+          fault, first, 'echo "$EXIT_REASON/$SKIP_LOOP/$CYCLE/$LOOP_CYCLES/$RESOLVED_PRIOR_CYCLES/$FIXER_ISSUES_BEFORE"',
+          gitFixture, 'SKIP_LOOP=false ACTIONABLE=true PENDING_ISSUES_JSON="[]" SURVIVING_ISSUES_JSON="$ROWS"',
+          init, 'echo "$CYCLE/$FIXER_ISSUES_BEFORE"', loop(CANONICAL_L1_FENCE, "echo dispatch"), 'echo "$EXIT_REASON"',
+        ].join("\n"), { RISK_CLASS: "high", CLASS_BOUND: "10", PR_COMMITS: [headline(1), headline(2)].join("\n"), ROWS: blocker });
+        paired("failed initialization " + name + mode, retry(init) === reason + "/true/3/3/3/7\n3/1\ncycle-cap",
+          retry(init + "\nCYCLE=0 LOOP_CYCLES=0") === reason + "/true/0/0/3/7\n2/1\ndispatch");
+      }
+    }
     const page = Array(100).fill("other").join("\n");
     const history = { PR_COMMITS: page, ALL_COMMITS: [page, headline(1), headline(2), headline(3)].join("\n") };
     paired("fixers beyond first page", restart(history) === "3/3/" + blocker,
@@ -881,7 +901,7 @@ async function twinEquivalence(): Promise<string[]> {
       recovery(overflow, mutate(init, "completed >=", "completed >")) === "/false");
     const pending = (name: string, prior: object[], fresh: object[], remaining: object[], mutant: string) => {
       const run = (fn: string) => JSON.parse(replay([fn, 'disposition_json "$FRESH" "$ALLOWLIST_JSON" "$PRIOR"'].join("\n"),
-        { FRESH: JSON.stringify(fresh), PRIOR: JSON.stringify(prior) }));
+        { FRESH: JSON.stringify(fresh), PRIOR: JSON.stringify(prior), ALLOWLIST_JSON: JSON.stringify([...CHANGED, "a.ts", "b.ts"]) }));
       const matches = ({ actionable, blocking }: { actionable: boolean; blocking: Record<string, unknown>[] }) =>
         actionable === (remaining.length === 0) &&
         isDeepStrictEqual(blocking.slice(0, fresh.length).map(({ disposition, disposition_reason, ...row }) => row), fresh) &&
@@ -930,6 +950,48 @@ async function twinEquivalence(): Promise<string[]> {
       mutate(helper, "old_class is not None", "False"));
     pending("non-string fresh class", [unknown], [{ ...a, defect_class: ["reader"] }], [unknown],
       mutate(helper, "cur_class is not None", "False"));
+    const line = { ...a, file: "a.ts", location: "a.ts:50" };
+    const movedLine = { ...line, location: "a.ts:51" };
+    const exactOnly = mutate(helper, "exact_loc=False", "exact_loc=True");
+    for (const [from, to] of [
+      ["a.ts:50", "a.ts:51"], ["a.ts:50-55", "a.ts:52-57"], ["a.ts:50:4", "a.ts:51:4"],
+      ["a.ts:50", "./a.ts:51"], ["a.ts:L50:2-L55:4", "a.ts:L52:2-L57:4"],
+    ]) {
+      pending("shift to " + to, [{ ...line, location: from }], [{ ...line, location: to }], [], exactOnly);
+    }
+    const untyped = { ...unknown, file: line.file, location: "a.ts:49" };
+    const firstWins = mutate(helper, "len(competing) == 1", "True");
+    for (const priors of [[line, line], [untyped, line], [line, untyped]]) {
+      pending("competing shifts " + priors.map(p => p.location), priors, [movedLine], priors, firstWins);
+    }
+    const otherLine = { ...line, location: "a.ts:52" };
+    pending("two fresh shifts", [line], [movedLine, otherLine], [line], mutate(helper, "len(cands) == 1", "len(cands) >= 1"));
+    const atLine = { ...untyped, location: line.location };
+    const shiftedOnly = mutate(helper, "pending_matches(old, cur) or shifted_matches(old, cur)",
+      "not pending_matches(old, cur) and shifted_matches(old, cur)");
+    for (const description of [line.description, "reworded"]) {
+      const exact = { ...line, description };
+      pending("shift with exact ambiguity " + description, [atLine], [exact, { ...exact, defect_class: "writer" }, movedLine],
+        [atLine], shiftedOnly);
+    }
+    pending("exact match reserved", [line, movedLine], [movedLine], [line],
+      mutate(helper, "i not in used and (pending_matches", "(pending_matches"));
+    pending("shift across files", [line], [{ ...movedLine, file: "b.ts", location: "b.ts:51" }], [line],
+      mutate(helper, "norm_path(old.get('file')) !=", "False and norm_path(old.get('file')) !="));
+    const ignorePath = mutate(helper, "norm_path(match[1]) == norm_path(row.get('file'))", "True");
+    const wrongPath = { ...line, location: "b.ts:51" };
+    pending("wrong fresh path", [line], [wrongPath], [line], ignorePath);
+    pending("wrong prior path", [wrongPath], [line], [wrongPath], ignorePath);
+    const symbol = { ...line, location: "a.ts:fnA" };
+    pending("non-line shift", [symbol], [{ ...symbol, location: "a.ts:fnB" }], [symbol],
+      mutate(helper, "same_file_line_loc(old) and same_file_line_loc(cur)", "True"));
+    pending("reworded shift", [line], [{ ...movedLine, description: "changed" }], [line],
+      mutate(helper, "old['description'] == cur.get('description')", "True"));
+    for (const description of ["", "  "]) {
+      const blank = { ...line, description };
+      pending("blank shift " + description.length, [blank], [{ ...movedLine, description }], [blank],
+        mutate(helper, "bool(old['description'].strip())", "True"));
+    }
     const unclassified = { ...blockers[0], defect_class: undefined, location: "AGENTS.md:3", description: "unclassified" };
     const findings = JSON.stringify([...blockers, unclassified]);
     const brief = (change = "", plan = l2, rows = findings, validator = CANONICAL_JOINT_VALIDATOR, clearStep = clear) =>
@@ -970,6 +1032,62 @@ async function twinEquivalence(): Promise<string[]> {
       !!brief("", mutate(l2, "or re.search(", "or False and re.search("), badFinding)[0]);
 
     const readScan = [count, scan, disposition, totals, detect].join("\n");
+    // A nonzero exit can accompany valid-looking stdout. Mask only that status in the mutant.
+    const faultAt = (step: string, key: string, masked: boolean) => {
+      const target = key + "=$(python3";
+      return mutate(step, target, key + "=$(" + (masked ? "masked" : "failed"));
+    };
+    const faultTools = [
+      'failed() { command python3 "$@"; return 1; }',
+      'masked() { failed "$@" || :; }',
+    ].join("\n");
+    for (const mode of modes) {
+      const run = (...steps: string[]) => replay([mode, init, helper, faultTools, ...steps].join("\n"),
+        { PATTERN_SCAN_RAW: "NO ISSUES FOUND", LOOP_CYCLES: "2", SURVIVING_ISSUES_JSON: "[]" });
+      const noProgress = (step: string) => run("CYCLE=3 CYCLE_FILE_COUNT=0 FILES_CHANGED_PER_CYCLE_JSON='[0]'",
+        loop(step, scan, disposition, totals, detect),
+        'echo "$EXIT_REASON/$LANDED/$CYCLE/$LOOP_CYCLES/$FILES_CHANGED_PER_CYCLE_JSON"');
+      const aborted = "tool-unavailable/0/2/2/[0]";
+      for (const key of ["NEXT_FILES_CHANGED", "ZERO_PROGRESS"]) {
+        paired("L6 " + key + mode, noProgress(faultAt(count, key, false)) === aborted,
+          noProgress(faultAt(count, key, true)) === "zero-progress/0/2/2/[0, 0]");
+      }
+      const badFlag = mutate(count, 'print("true" if', 'print("invalid" if');
+      paired("L6 non-boolean flag " + mode, noProgress(badFlag) === aborted,
+        noProgress(mutate(badFlag, '!= "false"', '!= "invalid"')) === "clean/1/3/3/[0, 0]");
+      const failedFlag = mutate(count, "ZERO_PROGRESS=$(python3", "ZERO_PROGRESS=$(false");
+      const uncheckedFlag = mutate(failedFlag, failedFlag.slice(failedFlag.indexOf(' || {', failedFlag.indexOf('ZERO_PROGRESS=')),
+        failedFlag.indexOf('FILES_CHANGED_PER_CYCLE_JSON=')), ' || :\n');
+      paired("L6 empty failed check " + mode, noProgress(failedFlag) === aborted,
+        noProgress(uncheckedFlag) === "clean/1/3/3/[0, 0]");
+
+      const previous = 'ACTIONABLE=prior BLOCKING_ISSUES_JSON="[1]" FOLLOW_UPS_JSON="[2]"';
+      const l0State = (step: string) => run(previous, step,
+        'echo "$EXIT_REASON/$LANDED/$SKIP_LOOP/$BLOCKING_ISSUES_JSON/$FOLLOW_UPS_JSON/$ACTIONABLE/$SURVIVING_ISSUES_JSON"');
+      for (const key of ["NEXT_BLOCKING", "NEXT_FOLLOW_UPS", "NEXT_ACTIONABLE"]) {
+        paired("L0 " + key + mode, l0State(faultAt(l0, key, false)) === "tool-unavailable/0/true/[1]/[2]/prior/[]",
+          l0State(faultAt(l0, key, true)) === "proportional-capped/1/true/[]/[2]/false/[]");
+      }
+      const rescanState = (step: string) => run(previous, 'CYCLE=3 REVIEWED_HEAD=prior SURVIVING_ISSUES_JSON="[3]"',
+        loop(scan, step, totals, detect),
+        'echo "$EXIT_REASON/$LANDED/$CYCLE/$LOOP_CYCLES/$REVIEWED_HEAD/$BLOCKING_ISSUES_JSON/$FOLLOW_UPS_JSON/$SURVIVING_ISSUES_JSON"');
+      for (const key of ["NEXT_BLOCKING", "NEXT_FOLLOW_UPS"]) {
+        paired("L6.1 " + key + mode, rescanState(faultAt(disposition, key, false)) === "tool-unavailable/0/2/2/prior/[1]/[2]/[3]",
+          rescanState(faultAt(disposition, key, true)) === "proportional-capped/1/3/3/" + baseHead + "/[]/[2]/[]");
+      }
+      const totalsState = (step: string) => run('CYCLE=3 ISSUES_PER_CYCLE_JSON="[2]" BLOCKING_PER_CYCLE_JSON="[1]"',
+        loop(scan, disposition, step, detect),
+        'echo "$EXIT_REASON/$LANDED/$CYCLE/$LOOP_CYCLES/$ISSUES_PER_CYCLE_JSON/$BLOCKING_PER_CYCLE_JSON"',
+        'echo "exports:${__IPC+x}${__BPC+x}${__CUR+x}${__BLC+x}${__RESULT+x}"');
+      for (const key of ["RESULT", "NEXT_IPC", "NEXT_BPC"]) {
+        paired("L6.1 totals " + key + mode, totalsState(faultAt(totals, key, false)) === "tool-unavailable/0/3/3/[2]/[1]\nexports:",
+          totalsState(faultAt(totals, key, true)) === "clean/1/3/3/[2, 0]/[1, 0]\nexports:");
+      }
+      const actionableState = (step: string) => run("ACTIONABLE=prior CYCLE_FILE_COUNT=0 PROGRESS_EVIDENCE=proof DISPOSITION='{\"actionable\":true}'",
+        loop(step, "echo continued"), 'echo "$EXIT_REASON/$ACTIONABLE/${PROGRESS_EVIDENCE-unset}"');
+      paired("L7 actionable " + mode, actionableState(faultAt(progress, "NEXT_ACTIONABLE", false)) === "tool-unavailable/prior/proof",
+        actionableState(faultAt(progress, "NEXT_ACTIONABLE", true)) === "continued\n/true/unset");
+    }
     const assess = (value: string, script = readScan) => replay([init, helper,
       'CYCLE=3 CYCLE_FILE_COUNT=1 APPROACH_CHECK_RAW="$RAW"', loop(script),
       'echo "${EXIT_REASON:-$APPROACH_CHECK}/$LOOP_CYCLES/$BLOCKING_PER_CYCLE_JSON/$LANDED"'].join("\n"),
@@ -1002,7 +1120,7 @@ async function twinEquivalence(): Promise<string[]> {
     const emptyDiff = { PR_DIFF_FILES: "", PATTERN_SCAN_RAW: "NO ISSUES FOUND" };
     paired("L6.1 rejects empty diff", rescan(disposition, emptyDiff)[0] === "0/git-error",
       rescan(mutate(disposition, '= "[]"', '= "other"'), emptyDiff)[0] === "1/clean");
-    const checkHead = 'verify_heads "$FIX_HEAD" || { CYCLE=$LOOP_CYCLES; EXIT_REASON="git-error"; break; }';
+    const checkHead = 'verify_heads "$FIX_HEAD" || { abort_cycle "git-error"; break; }';
     const cleanScan = { PATTERN_SCAN_RAW: "NO ISSUES FOUND" };
     // Drift only on one side of the fetch, after L6 has verified the scan.
     const beforeFetch = 'LIVE_SHA=' + fixHead + "\n" + mutate(disposition, "if DIFF_FILES=", 'LIVE_SHA="$FIX_HEAD"\nif DIFF_FILES=');
@@ -1034,13 +1152,29 @@ async function twinEquivalence(): Promise<string[]> {
     const base = git("rev-parse", "HEAD");
     git("commit", "-q", "--allow-empty", "-m", "same tree");
     const mockPush = 'git() { if [ "$3" = push ]; then test "$4/$5" = origin/HEAD && test "$FAIL" != push; else ( command git "$@" ); fi; }';
+    const l3 = shellBlock("### L3 — Call");
+    const files = (step: string, csv: string, mode = "set -euo pipefail") => replay([
+      mode, init, mockPush, faultTools, 'CYCLE=3 LOOP_CYCLES=2',
+      'gh() { command git -C "$WORKTREE_PATH" rev-parse HEAD; }',
+      loop(step, 'echo "L4/$CYCLE_FILE_COUNT"', l4, push, count, 'echo "L6/$FILES_CHANGED_PER_CYCLE_JSON"'),
+      'echo "$EXIT_REASON/$CYCLE/$LOOP_CYCLES"',
+    ].join("\n"), { FILES_WRITTEN_CSV: csv, WORKTREE_CREATED: "true", WORKTREE_PATH: repo, BEFORE_FIX: base, FAIL: "" });
+    for (const [csv, expected] of [["(none)", 0], ["", 0], [" (none) , ", 0], ["a.ts, (none), b.ts", 2]] as const) {
+      const badCount = mutate(l3, 'if p and p != "(none)"', '');
+      paired("L3 files " + csv, files(l3, csv) === "L4/" + expected + "\nL6/[0]\n/3/2",
+        files(badCount, csv).startsWith("L4/" + csv.split(",").length + "\n"));
+    }
+    for (const mode of modes) {
+      paired("L3 failure " + mode, files(faultAt(l3, "CYCLE_FILE_COUNT", false), "", mode) === "tool-unavailable/2/2",
+        files(faultAt(l3, "CYCLE_FILE_COUNT", true), "", mode) === "L4/0\nL6/[0]\n/3/2");
+    }
     const attempt = (step = push, patch = {}, before = base, stage = l4) => replay([init, mockPush,
       'gh() { test "$5" = headRefOid && command git -C "$WORKTREE_PATH" rev-parse "${LIVE_REF-HEAD}"; }',
       "CYCLE_FILE_COUNT=1 CYCLE=1", loop(stage, step, "echo scan"), 'echo "$CYCLE_FILE_COUNT/$EXIT_REASON"'].join("\n"),
       { WORKTREE_CREATED: "true", WORKTREE_PATH: repo, BEFORE_FIX: before, FAIL: "", ...patch });
     paired("same tree", attempt() === "scan\n0/", attempt(mutate(push, "CYCLE_FILE_COUNT=0", ":")) === "scan\n1/");
     paired("diff unavailable", attempt(push, {}, "missing") === "1/git-error",
-      attempt(mutate(push, 'else\n  CYCLE=$LOOP_CYCLES; EXIT_REASON="git-error"; break', "else\n  :"), {}, "missing") === "scan\n1/");
+      attempt(mutate(push, 'else\n  abort_cycle "git-error"; break', "else\n  :"), {}, "missing") === "scan\n1/");
     writeFileSync(join(repo, "file"), "changed\n");
     if (!attempt().endsWith("scan\n1/") || git("show", "HEAD:file") !== "changed") problems.push("L4 failed to commit text");
     unlinkSync(join(repo, "file"));
@@ -1096,10 +1230,10 @@ async function twinEquivalence(): Promise<string[]> {
     const validResearch = "RESEARCH_SOURCE=spec RESEARCH_DIRECTION=repair";
     const retryAfter = (name: string, reason: string, ...steps: string[]) => {
       const first = steps.join("\n");
-      const retry = (attemptOne: string) => replay([
-        mockPush, init, "ACTIONABLE=true", loop(CANONICAL_L1_FENCE, attemptOne),
+      const retry = (initialize: string, retryInit = init) => replay([
+        mockPush, initialize, "ACTIONABLE=true", loop(CANONICAL_L1_FENCE, first),
         'echo "$EXIT_REASON $CYCLE/$LOOP_CYCLES"', "unset LIVE_SHA",
-        init, 'echo "recovered $CYCLE"', "ACTIONABLE=true",
+        retryInit, 'echo "recovered $CYCLE"', "ACTIONABLE=true",
         loop(CANONICAL_L1_FENCE, validResearch, research, l2,
           'grep -Fx "If you commit internally, use exact commit headline: ' + headline(3) + '" <<< "$FIXER_PLAN_TEXT" >/dev/null',
           'echo "plan for cycle $CYCLE"'),
@@ -1109,8 +1243,13 @@ async function twinEquivalence(): Promise<string[]> {
         PR_COMMITS: [headline(1), headline(2)].join("\n"), WORKTREE_PATH: repo,
         HEAD_SHA: beforeInternal, REVIEWED_HEAD: beforeInternal, FAIL: "push",
       });
-      paired("restart after " + name, retry(first) === reason + " 2/2\nrecovered 2\nplan for cycle 3",
-        retry(first.replaceAll("CYCLE=$LOOP_CYCLES; ", "")) === reason + " 3/2\nrecovered 3\ncycle-cap");
+      const noRollback = mutate(init, "CYCLE=$LOOP_CYCLES", ":");
+      const speculative = mutate(init, "(loop_cycles_val, prior_cycles_val) if loop_cycles_val else ", "");
+      const interrupted = retry(noRollback);
+      paired("rollback after " + name, retry(init) === reason + " 2/2\nrecovered 2\nplan for cycle 3",
+        interrupted === reason + " 3/2\nrecovered 2\nplan for cycle 3");
+      paired("completed count after " + name, interrupted === reason + " 3/2\nrecovered 2\nplan for cycle 3",
+        retry(noRollback, speculative) === reason + " 3/2\nrecovered 3\ncycle-cap");
     };
     retryAfter("missing research", "tool-unavailable", research);
     retryAfter("head drift", "git-error", validResearch, "LIVE_SHA=" + fixHead, research);
@@ -1220,8 +1359,31 @@ async function twinEquivalence(): Promise<string[]> {
       audit(mutate(post, "json.loads(os.environ['CHECKPOINTS_JSON'])", "[]")).checkpoints.length === 0);
     const jsonl = readFileSync(join(dirname(status), "code-review-fix-loop.jsonl"), "utf8").trim().split("\n");
     if (JSON.parse(jsonl[0]).fix_loop_cycles !== 3 || jsonl.length !== 2) problems.push("post-loop JSONL did not append");
-    console.log("  in-session mutation controls caught: " + controls + "/147 (24 Unicode whitespace cases, C.UTF-8)");
-    if (controls !== 147) problems.push("in-session mutation control count changed");
+    const report = (step: string, counters: string) => replay([
+      "set -euo pipefail", counters, unavailable, init, step, post,
+      'echo "$EXIT_REASON/${CYCLE-unset}/${LOOP_CYCLES-unset}/$FIXER_ISSUES_AFTER"',
+    ].join("\n"));
+    paired("post-loop speculative counter", report(cleanup, "CYCLE=3 LOOP_CYCLES=2") === "git-error/2/2/1",
+      report(mutate(cleanup, 'CYCLE="$LOOP_CYCLES"', ":"), "CYCLE=3 LOOP_CYCLES=2") === "git-error/3/2/1");
+    paired("post-loop uninitialized counters", report(cleanup, "unset CYCLE LOOP_CYCLES") === "git-error/unset/unset/1" &&
+      readStatus().cycles === 0, report(mutate(cleanup, 'if [ -n "${LOOP_CYCLES:-}" ]; then CYCLE="$LOOP_CYCLES"; fi',
+        'CYCLE="${LOOP_CYCLES:-0}"'), "unset CYCLE LOOP_CYCLES") === "git-error/0/unset/1");
+    const auditPath = join(dirname(status), "code-review-fix-loop.jsonl");
+    const rejectedCount = (step: string, value: string) => {
+      writeFileSync(auditPath, "");
+      writeFileSync(status, "null");
+      const state = replay(["set -euo pipefail", init, step, post, 'echo "$EXIT_REASON/$CYCLE/$LOOP_CYCLES"'].join("\n"),
+        { CYCLE: "3", LOOP_CYCLES: value });
+      const summary = readStatus();
+      return [state, JSON.parse(readFileSync(auditPath, "utf8")).fix_loop_cycles, summary.cycles, summary.loop_cycles].join("/");
+    };
+    for (const value of ["abc", "01", "-1", "9223372036854775807"]) {
+      const inherited = "tool-unavailable/3/" + value;
+      paired("rejected audit counter " + value, rejectedCount(cleanup, value) === inherited + "/0/0/0",
+        rejectedCount(mutate(cleanup, "REPORT_CYCLES=0", "REPORT_CYCLES=1"), value) === inherited + "/1/1/1");
+    }
+    console.log("  in-session mutation controls caught: " + controls + "/220 (24 Unicode whitespace cases, C.UTF-8)");
+    if (controls !== 220) problems.push("in-session mutation control count changed");
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
