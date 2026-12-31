@@ -1160,10 +1160,10 @@ exit 1
 EOF_T10_TMUX
 chmod +x "$T10_BIN/tmux"
 T10_ALIVE_OUT="$(
-  PATH="$T10_BIN:$PATH" crd_remote_alive_table "vm-t10" "review-17607 review-17609"
+  FAKE_BIN="$T10_BIN" crd_remote_alive_table "vm-t10" "review-17607 review-17609"
 )" ; T10_ALIVE_RC=$?
 T10_CLOSE_RC=0
-PATH="$T10_BIN:$PATH" crd_remote_close "vm-t10" "review-17607" || T10_CLOSE_RC=$?
+FAKE_BIN="$T10_BIN" crd_remote_close "vm-t10" "review-17607" || T10_CLOSE_RC=$?
 ck "(S10.1) crd_remote_alive_table classifies Linux tmux ENOENT as dead (not unknown)" \
    "$([ "$T10_ALIVE_RC" -eq 0 ] \
       && grep -qx 'review-17607	dead' <<<"$T10_ALIVE_OUT" \
