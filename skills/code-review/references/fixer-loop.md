@@ -173,7 +173,10 @@ def pending_matches(old, cur):
             or str(old.get('origin')).strip().lower() != str(cur.get('origin') or '').strip().lower()):
         return False
     old_class = old.get('defect_class')
-    return not old_class or old_class == cur.get('defect_class')
+    cur_class = cur.get('defect_class')
+    if (old_class is not None and not isinstance(old_class, str)) or (cur_class is not None and not isinstance(cur_class, str)):
+        return False
+    return not old_class or old_class == cur_class
 indexed_prior = list(enumerate(prior))
 matched_prior = set()
 for classified in (True, False):
@@ -186,11 +189,11 @@ for classified in (True, False):
                 continue
             candidates = [i for i, cur in enumerate(fresh)
                           if i not in used and pending_matches(old, cur)
-                          and (not exact_desc or old.get('description') == cur.get('description'))]
+                          and (not exact_desc or (bool(old.get('description')) and old.get('description') == cur.get('description')))]
             if len(candidates) == 1:
                 used.add(candidates[0])
                 matched_prior.add(idx)
-            elif len(candidates) > 1 and (classified or exact_desc):
+            elif len(candidates) > 1 and (classified or (exact_desc and len({fresh[i].get('defect_class') for i in candidates}) == 1)):
                 used.add(candidates[0])
                 matched_prior.add(idx)
 for idx, old in indexed_prior:

@@ -786,9 +786,10 @@ async function twinEquivalence(): Promise<string[]> {
     pending("origin", [a, annotation], [annotation], [a],
       mutate(helper, "or str(old.get('origin'))", "or False and str(old.get('origin'))"));
     pending("class case", [upper, a], [a], [upper],
-      mutate(helper, "old_class == cur.get('defect_class')", "old_class.lower() == cur.get('defect_class').lower()"));
+      mutate(helper, "old_class == cur_class", "old_class.lower() == cur_class.lower()"));
     pending("duplicate", [a, a], [a], [a], mutate(helper, "i not in used and ", ""));
-    pending("description", [a, b], [b], [a], mutate(helper, "for exact_desc in (True, False)", "for exact_desc in (False,)"));
+    const skipExact = mutate(helper, "for exact_desc in (True, False)", "for exact_desc in (False,)");
+    pending("description", [a, b], [b], [a], skipExact);
     pending("empty scan", [a, b], [], [a, b], mutate(helper, "if idx not in matched_prior:",
       "if idx not in matched_prior and not any(pending_matches(old, cur) for cur in blocking):"));
     const reversed = mutate(helper, "for classified in (True, False)", "for classified in (False, True)");
@@ -796,7 +797,24 @@ async function twinEquivalence(): Promise<string[]> {
     pending("remaining class", [unknown, a], [a, different], [], reversed);
     const ambiguous = { ...unknown, description: "prior" };
     pending("ambiguous class", [ambiguous], [a, different], [ambiguous],
-      mutate(helper, " and (classified or exact_desc)", ""));
+      mutate(helper, "classified or (exact_desc", "True or (exact_desc"));
+    const ignoreClasses = mutate(helper, " and len({fresh[i].get('defect_class') for i in candidates}) == 1", "");
+    pending("ambiguous exact description", [unknown], [a, upper], [unknown], ignoreClasses);
+    pending("ambiguous exact description reversed", [unknown], [upper, a], [unknown], ignoreClasses);
+    const upperB = { ...upper, description: "desc B" };
+    pending("unique description", [unknown], [a, upperB], [], skipExact);
+    pending("unique description reversed", [unknown], [upperB, a], [], skipExact);
+    pending("same-class exact duplicates", [unknown], [a, a], [],
+      mutate(helper, "classified or (exact_desc", "classified or (False"));
+    const empty = { ...unknown, description: "" };
+    const emptyA = { ...a, description: "" };
+    pending("empty description", [empty], [emptyA, emptyA], [empty],
+      mutate(helper, "bool(old.get('description')) and ", ""));
+    const malformed = { ...a, defect_class: [] };
+    pending("non-string prior class", [malformed], [a], [malformed],
+      mutate(helper, "old_class is not None", "False"));
+    pending("non-string fresh class", [unknown], [{ ...a, defect_class: ["reader"] }], [unknown],
+      mutate(helper, "cur_class is not None", "False"));
     const unclassified = { ...blockers[0], defect_class: undefined, location: "AGENTS.md:3", description: "unclassified" };
     const findings = JSON.stringify([...blockers, unclassified]);
     const brief = (change = "", plan = l2, rows = findings, validator = CANONICAL_JOINT_VALIDATOR, clearStep = clear) =>
@@ -996,8 +1014,8 @@ async function twinEquivalence(): Promise<string[]> {
       audit(mutate(post, "json.loads(os.environ['CHECKPOINTS_JSON'])", "[]")).checkpoints.length === 0);
     const jsonl = readFileSync(join(dirname(status), "code-review-fix-loop.jsonl"), "utf8").trim().split("\n");
     if (JSON.parse(jsonl[0]).fix_loop_cycles !== 3 || jsonl.length !== 2) problems.push("post-loop JSONL did not append");
-    console.log("  in-session mutation controls caught: " + controls + "/89 (24 Unicode whitespace cases, C.UTF-8)");
-    if (controls !== 89) problems.push("in-session mutation control count changed");
+    console.log("  in-session mutation controls caught: " + controls + "/97 (24 Unicode whitespace cases, C.UTF-8)");
+    if (controls !== 97) problems.push("in-session mutation control count changed");
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
