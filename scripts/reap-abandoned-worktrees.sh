@@ -818,10 +818,11 @@ def check_tree():
         fields = row[:-1].split(b" ")
         if len(fields) < 10 or fields[-4] != b"-":
             keep("census-unreadable")
+        # An nsfs root can be net:[inode]. Only the mount point must be absolute.
         mandatory = fields[:6] + fields[-3:]
         if (not all(mandatory) or b"-" in fields[:-4] or b"-" in fields[-3:]
                 or not fields[0].isdigit() or not fields[1].isdigit() or not re.fullmatch(rb"\d+:\d+", fields[2])
-                or not fields[3].startswith(b"/") or not fields[4].startswith(b"/")):
+                or not fields[4].startswith(b"/")):
             keep("census-unreadable")
         target = re.sub(rb"\\([0-7]{3})", lambda m: bytes([int(m[1], 8)]), fields[4])
         if inside(os.fsdecode(target)):

@@ -1298,10 +1298,13 @@ case_mountinfo() {
     UNDER_TEST="$1"
     newfixture mounts || return 1
     path="$FB/root/"$'carriage\rreturn'
-    mkdir "$path" "$FB/root/space dir" || return 1
-    age_path "$path" 400; age_path "$FB/root/space dir" 400
+    mkdir "$path" "$FB/root/space dir" "$FB/root/plain" || return 1
+    age_path "$path" 400; age_path "$FB/root/space dir" 400; age_path "$FB/root/plain" 400
+    printf '425 28 0:4 net:[4026532722] /run/docker/netns/d803f88a8ced rw shared:219 - nsfs nsfs rw\n' >>"$FB/proc/self/mountinfo" || return 1
     printf '2 1 0:1 / %s rw - tmpfs tmpfs rw\n' "$path" "$FB/root/space\040dir" >>"$FB/proc/self/mountinfo"
     pass "$FB" --include-gitless --apply
+    [ "$OUT_RC" = 0 ] && [ ! -e "$FB/root/plain" ] && grep -qF "REAPED $FB/root/plain how=rm-gitless" <<<"$OUT"
+    case_check "$?" "a Docker nsfs root permits reaping unrelated aged scratch"
     [ "$OUT_RC" = 0 ] && [ -d "$path" ] && [ -d "$FB/root/space dir" ] && [ "$(grep -c 'reason=mount' <<<"$OUT")" = 2 ]
     case_check "$?" "literal CR and octal-escaped space both survive mountinfo parsing"
     printf '2 1 0:1 / %s\n' "$path" >"$FB/proc/self/mountinfo"
