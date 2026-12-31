@@ -417,7 +417,8 @@ def read(file):
 def atomic_write(file, state):
     file.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile(mode="w", dir=file.parent, delete=False) as stream:
-        yaml.safe_dump(state, stream)
+        # L1 serializes findings in insertion order. Preserve it for byte-identical retries.
+        yaml.safe_dump(state, stream, sort_keys=False)
     os.replace(stream.name, file)
 
 def scoped(owner):
@@ -476,6 +477,7 @@ def validate_phase(state, last):
     require(state["pending_digest"] == canonical_digest(held))
     # Sorted rows preserve multiplicity, including identical reports.
     require(canonical(sent + held) == canonical(survivors))
+    dispatch = json.dumps(sent)
     if n >= 3:
         require(last == n)
         row = state["checkpoints"][-1]
@@ -486,8 +488,11 @@ def validate_phase(state, last):
         # Recheck the completed repair in isolation from the attempt's new research.
         require(row.get("research_cycle") == str(n) and state["cycle_file_count"] > 0)
         evidence = {k: row[k.lower()] for k in proof if row.get(k.lower()) is not None}
-        require(subprocess.run(["node", "-e", env["JOINT_VALIDATOR"], "--", str(n), json.dumps(sent)],
-                               env={"PATH": env["PATH"], **evidence}, stdout=subprocess.DEVNULL).returncode == 0)
+        # From cycle three L1 uses the joint validator's JSON.stringify, including its escaping.
+        checked = subprocess.run(["node", "-e", env["JOINT_VALIDATOR"], "--", str(n), dispatch],
+                                 env={"PATH": env["PATH"], **evidence}, stdout=subprocess.PIPE, text=True)
+        require(checked.returncode == 0)
+        dispatch = checked.stdout.split("\t", 1)[0]
     if last and last == n:
         require(state["checkpoints"][-1]["head_sha"] == state["attempt_base"])
         # Re-entry may append Step 4 findings, never erase a reviewed blocker
@@ -495,6 +500,7 @@ def validate_phase(state, last):
         digest = state["checkpoints"][-1]["findings_digest"]
         sizes = range(len(held), -1, -1) if n >= 3 else (0,)
         require(any(canonical_digest(sent + held[:i]) == digest for i in sizes))
+    return dispatch
 
 def validate(state):
     n = state["cycles"]
@@ -547,8 +553,9 @@ def validate(state):
         for key in proof:
             v = row.get(key.lower())
             require(v is None or isinstance(v, str) and (legacy or safe(key, v, cycle)))
+    dispatch = None
     if not legacy:
-        validate_phase(state, last)
+        dispatch = validate_phase(state, last)
         require(state["cycle_file_count"] == (state["files_changed_per_cycle"][-1] if n else 0))
     if last and last == n:
         count = state["cycle_file_count"]
@@ -560,6 +567,7 @@ def validate(state):
             changed = state["files_changed_per_cycle"]
             require(not changed or changed[-1] == count)
     json.dumps(state, allow_nan=False)
+    return dispatch
 
 def emit(key, value):
     # Record separator is forbidden in proof and escaped by JSON in arrays.
@@ -619,7 +627,7 @@ if op == "load":
             require(not set(state).intersection({"completed_cycles", "cycle_phase", "legacy_history", "attempt_head"}))
             state.update(legacy_history=True, surviving_issues=[], cycle_file_count=0, prev_fingerprints=[],
                          cycle_phase="checkpointed" if state["checkpoints"] else "idle")
-        validate(state)
+        dispatch = validate(state)
         if mode == "resume":
             require(state["pr_number"] == pr)
         elif state["landed"]:
@@ -646,7 +654,7 @@ if op == "load":
         stop = stop or "tool-unavailable"
     emit("LEGACY_CHECKPOINTS_JSON", json.dumps(state.get("legacy_checkpoints", [])))
     if phase in pending:
-        emit("DISPATCH_ISSUES_JSON", json.dumps(state["dispatched_issues"]))
+        emit("DISPATCH_ISSUES_JSON", dispatch)
         emit("ATTEMPT_BASE", state["attempt_base"])
         emit("ATTEMPT_HEAD", state["attempt_head"])
         emit("CYCLE_FILE_COUNT", state["attempt_file_count"])

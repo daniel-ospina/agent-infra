@@ -1175,7 +1175,7 @@ async function twinEquivalence(): Promise<string[]> {
         const noBinding = mutate(noDigests, "require(any(canonical_digest(sent + held[:i]) == digest for i in sizes))", "pass");
         const noCover = mutate(noBinding, "require(canonical(sent + held) == canonical(survivors))", "pass");
         const noTag = mutate(init, "require(all(k not in state for k in ATTEMPT_KEYS))", "pass");
-        const noProof = mutate(init, "require(subprocess.run(", "require(True or subprocess.run(");
+        const noProof = mutate(init, "require(checked.returncode == 0)", "pass");
         for (const patch of [{ diagnosis_action: "stop" }, { approach_cycle: "2" },
           { diagnosis_source: null }, { diagnosis_stopping_invariant: null },
           { diagnosis_action: "continue", approach_check: "whack-a-mole-reframe" }]) {
@@ -1243,6 +1243,39 @@ async function twinEquivalence(): Promise<string[]> {
           "repair\npush\nscan\ntool-unavailable") problems.push(mode + " failed single-reader dispatch");
       const retry = readStatus();
       const timerReview = JSON.stringify([blockers[1]]);
+      // Capture the actual L1 string. Parsed objects hide changes in key order, spaces and escapes.
+      for (const prior of [firstAbort, saved]) {
+        const reader = { ...blockers[0], description: "café:  two spaces" };
+        const original = { ...prior, cycle_phase: "idle", checkpoints: [], surviving_issues: [reader] };
+        const capture = (script: string) => {
+          reset(original);
+          const trace = attempt(mode, "push", "", 'printf "%s\\n" "$DISPATCH_ISSUES_JSON"\n' + push,
+            JSON.stringify([reader]), l0, { ...replacement, HEAD_SHA: baseHead }, script);
+          const [repair, bytes, pushed, reason] = trace.split("\n");
+          if (repair !== "repair" || !bytes || pushed !== "push" || reason !== "push-failed") {
+            throw Error("failed to capture dispatch: " + trace);
+          }
+          return { bytes, state: readStatus() };
+        };
+        const originalDispatch = capture(init);
+        const sorted = capture(mutate(init, "sort_keys=False", "sort_keys=True"));
+        for (const phase of ["awaiting-push", "awaiting-scan"]) {
+          const reload = (state: typeof saved, script = init) => {
+            reset({ ...state, cycle_phase: phase });
+            return replay([script, helper, l0, 'printf "%s" "$DISPATCH_ISSUES_JSON"'].join("\n"),
+              { ...resumeEnv, LOOP_MODE: mode, SURVIVING_ISSUES_JSON: timerReview });
+          };
+          const label = [mode, phase, prior.cycles, "dispatch bytes"].join(" ");
+          const exact = reload(originalDispatch.state) === originalDispatch.bytes;
+          paired(label + " order", exact, sorted.bytes === originalDispatch.bytes &&
+            reload(sorted.state) !== originalDispatch.bytes);
+          if (prior === saved) {
+            const pythonOnly = mutate(init, 'emit("DISPATCH_ISSUES_JSON", dispatch)',
+              'emit("DISPATCH_ISSUES_JSON", json.dumps(state["dispatched_issues"]))');
+            paired(label + " encoding", exact, reload(originalDispatch.state, pythonOnly) !== originalDispatch.bytes);
+          }
+        }
+      }
       // Exit without the post-loop writer, as on interruption between L5 and L6.
       const interrupt = (reconcile: string) => {
         reset(retry);
@@ -1433,8 +1466,8 @@ async function twinEquivalence(): Promise<string[]> {
       }
     }
     reset();
-    console.log("  handoff regression controls caught: " + controls + "/204");
-    if (controls !== 204) problems.push("handoff control count changed");
+    console.log("  handoff regression controls caught: " + controls + "/216");
+    if (controls !== 216) problems.push("handoff control count changed");
     for (const previous of [firstAbort, saved]) {
       writeFileSync(path, JSON.stringify(previous));
       for (const mode of ["new", "resume"]) {
