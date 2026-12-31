@@ -305,18 +305,18 @@ function skillText(name: string): string {
   return readFileSync(join(REPO_ROOT, "skills", name, "SKILL.md"), "utf-8");
 }
 
-// Only the delimited instructions are snapshots. Review the entire changed
-// contract before accepting its new SHA-256. Examples and rationale live outside.
+// Only delimited instructions, including executable reviewer prompts, are
+// snapshots. Review the entire changed contract before accepting its SHA-256.
 const gateContracts = {
   "issue-scoping": {
     "tier-scaling": "3a0ac1fa98c3bd1397378f14e4b37e8720550f2654b573445bc52850f06ded42",
     "pre-code-limits": "44856b080ca67c8bda87262cfcab934ce8e69583eacf72795b3ec25a148b1613",
-    "problem-dispatch": "a23d7f8e99b891608d7ddb0949463f87965789e2736214fe8d6bcee209b60897",
+    "problem-dispatch": "16604d37f69b775965c20dd48f52b7b69ab1377a5b41eafd4e6d9d446dbc66c6",
     "diamond-exit": "57d7506b41ef66fbb772d25d28f823dcca624e14819b60e223e2e26ee63cc72f",
-    "solution-dispatch": "027c968a1bfb148708ff57c0c8d578aef17877065a3377050a5070946c1a978b",
+    "solution-dispatch": "be5e56bfff9b4dd4da031559437d46b5c8d1bd98df54ceaa5f2fc95e21f47de4",
     "solution-exit": "ea7dbd1914b494e3b05055c77ed0287a5dde02022e57602d5b980bdb9cc2f90d",
-    "diamond-advisory": "efac76cc83ed69eee0bad7224dc9d8a6200b2f5109317e2bbc36cfad85b7160f",
-    "micro-gate": "e8001c726b9e0533dadf042aa228629a6662c81c2e7ae7fca7b7aa1850d702b2",
+    "diamond-advisory": "364a7dbaa97ee8144c687068c75286c0004b6a7dc8cd5352a5f2782529d65ec4",
+    "micro-gate": "247325a3fc2e7c13d6b3ef74423b630e91385e700e3e72fad77363e24e89559a",
     "wiring": "ea5f4b336439d956709d340baafd7b4cf767718d11faecc1e0287fe12b4a3380",
     "phase-seven": "e261682a79f70f73a042da31d1f60b6bd6ffd40986806a91123959fac74a5fc7",
   },
@@ -324,8 +324,10 @@ const gateContracts = {
     "plan-dispatch": "a0915b9af99879e0219f37bab09b1f8ca43026615c016123bf0e3376d65a989e",
     "plan-repairs": "c5a7073985c2099fc6a59a377ce2a44c77121df6b0a20d2e86a1ba4c8c9ca6e8",
     "plan-verdicts": "db5350600aee7d0c2ab0de428c43804225fda41ded2da247bb64f492a83fc7ad",
+    "plan-lenses": "67f534df6d9f96f7692c81af73ad9de9290c15d881a67198196db7aa1ad40e4c",
     "advisory-verdict": "9afa00f8086ee3c3455706f1f4d31a22eb7792c4d1f1a9410c1244a519caf02f",
     "plan-confidence": "23ca1e30bc4fa65a0be38c2080c915f674dc143d96407f203ea21017a39098d0",
+    "plan-fixer": "c20f73a48d0077c2bef4020cd35e87a190a866f5c0f8175fbf2323000a5e01f5",
     "plan-loop": "da29a7fce91e1d435d8e7f8251c3f49896e9d7ae42f9e902d758e9d93ecf7e12",
     "final-verification": "a6e4af873e926274fd6196f35651dec6014cb911712a1916b8a3aac9027814bc",
     "plan-exit": "fef69cf02587c3e99c9cf0bf735658f97afc1be3bb3f20b59021415511853f9c",
@@ -335,6 +337,7 @@ const gateContracts = {
   },
   "review-discipline": {
     "inventories": "c758b8986ddf0893f85bfd30ff3330716edc5486f7ffabe980566bbd58c5d162",
+    "reviewer-output": "3f1e3d60641175bc0ac17fdac03c84af387ef05c8ec1a65500e4c08ddf79c557",
     "dispatch-owners": "e03774146d30d7c3eda2781cf333ffe17944ac57fc744375374d472fe45eb978",
   },
   "code-review": {
@@ -386,7 +389,12 @@ for (const name of skills) {
   const markdown = skillText(name);
   test(name + " has exactly the reviewed gate contracts", () => checkContracts(name, markdown));
   test(name + " leaves explanatory prose editable", () => {
-    checkContracts(name, markdown + "\nA different illustrative example.\n");
+    // Even a shortened or removed introduction must never select a contract.
+    const start = markdown.indexOf("<!-- contract:");
+    const intro = markdown.slice(0, start).replace(/^[A-Z].*$/m, "Brief introduction.");
+    const edited = intro + "\nAnother example.\n" + markdown.slice(start);
+    checkContracts(name, edited);
+    checkDirectives(edited);
   });
 }
 
@@ -518,6 +526,8 @@ rejectChanges("issue-scoping", "pre-code-limits", [
   ["Never pass", "Pass"],
   ["or start a new budget", "but start a new budget"],
 ]);
+rejectChanges("issue-scoping", "problem-dispatch", [["Flag as P1", "Flag as P3"]]);
+rejectChanges("issue-scoping", "solution-dispatch", [["Flag as P0", "Flag as P3"]]);
 rejectChanges("issue-scoping", "diamond-exit", [
   ["A missing verdict never passes", "A missing verdict passes"],
   ["An unverified fix or unresolved dispute blocks", "An unverified fix or unresolved dispute permits"],
@@ -526,7 +536,10 @@ rejectChanges("issue-scoping", "diamond-advisory", [
   ["Re-dispatch once", "Re-dispatch indefinitely"],
   ["never fails the gate", "always fails the gate"],
 ]);
-rejectChanges("issue-scoping", "micro-gate", [["no retry loop", "unlimited retries"]]);
+rejectChanges("issue-scoping", "micro-gate", [
+  ["no retry loop", "unlimited retries"],
+  ["P0=structural", "P3=structural"],
+]);
 rejectChanges("issue-scoping", "phase-seven", [
   ["Every assigned reviewer", "Any one assigned reviewer"],
   ["Every blocking fix received a fresh recheck within the budget", "Blocking fixes pass without recheck"],
@@ -554,6 +567,8 @@ rejectChanges("plan-review", "plan-verdicts", [
   ["still block", "are [P3] notes"],
   ["return `NO ISSUES FOUND` verbatim", "return `PASS`"],
 ]);
+rejectChanges("plan-review", "plan-lenses", [["severity: P0|P1|P2", "severity: P3"]]);
+rejectChanges("plan-review", "plan-fixer", [["it is an unresolved flag", "it is resolved"]]);
 rejectChanges("plan-review", "advisory-verdict", [
   ["Retry the format once", "Retry the format indefinitely"],
   ["Match the full token", "Match any prefix"],
@@ -587,6 +602,10 @@ rejectChanges("review-discipline", "inventories", [
   ["examples cannot prove", "examples can prove"],
   ["on the actual population", "on examples alone"],
   ["blocks even if named", "passes if named"],
+]);
+rejectChanges("review-discipline", "reviewer-output", [
+  ["non-blocking note", "blocking finding"],
+  ["are NOT annotations", "are annotations"],
 ]);
 rejectChanges("review-discipline", "dispatch-owners", [["Require distinct lenses", "Do not require distinct lenses"]]);
 rejectChanges("code-review", "panel-dispatch", [["Require distinct lenses", "Do not require distinct lenses"]]);

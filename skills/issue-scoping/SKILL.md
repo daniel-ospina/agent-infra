@@ -181,7 +181,6 @@ Before Phase 2.5, record the Phase 2 classification with the confirmed problem. 
 
 1. Dispatch via `task` under §Tier Scaling and §Pre-code limits. Supply the classification and discovery rule with the prompt.
 2. Follow the controller logic below for evidence, rechecks and exit.
-<!-- contract:problem-dispatch:end -->
 
 ### Verifier Prompt
 
@@ -246,6 +245,7 @@ P2 = improvement (could be more thorough)
 P3 = nitpick (minor)
 P4 = suggestion (nice to have)
 ```
+<!-- contract:problem-dispatch:end -->
 
 <!-- contract:diamond-exit:start -->
 ### Controller Logic
@@ -288,7 +288,6 @@ Resolve disputes against source evidence. Fix verified gaps in the problem defin
 ### Gate Mechanics
 
 Follow problem-verify §Gate Mechanics for the solution diamond.
-<!-- contract:solution-dispatch:end -->
 
 ### Verifier Prompt
 
@@ -344,6 +343,7 @@ P2 = improvement (could be more thorough)
 P3 = nitpick (minor)
 P4 = suggestion (nice to have)
 ```
+<!-- contract:solution-dispatch:end -->
 
 <!-- contract:solution-exit:start -->
 ### Controller Logic
@@ -351,10 +351,12 @@ P4 = suggestion (nice to have)
 Apply the problem-verify controller logic, including §Pre-code limits and half-budget research.
 <!-- contract:solution-exit:end -->
 
-<!-- contract:diamond-advisory:start -->
 ### Duplication & Architecture Reviewer (#688) — controller dispatch
 
-**The verifier(s) above do NOT run the duplication check and must not be told to dispatch reviewers.** They have no `task` tool and no `verdict:` field in their schema, so a nested dispatch would have no route back into the gate. After the verifier loop settles, the **controller** dispatches one more `task` sub-agent:
+The solution verifiers have no `task` tool and no `verdict:` field in their schema, so a nested dispatch would have no route back into the gate.
+
+<!-- contract:diamond-advisory:start -->
+**The verifier(s) above do NOT run the duplication check and must not be told to dispatch reviewers.** After the verifier loop settles, the **controller** dispatches one more `task` sub-agent:
 
 ```
 Read skills/reviewers/duplication-architecture/SKILL.md IN FULL — the file is the
@@ -415,7 +417,6 @@ Return:
 ### Gate Mechanics
 
 Dispatch via `task` under §Tier Scaling and §Pre-code limits. Micro gets one pass with no retry loop. Record the single verdict and advisory notes. Escalate blockers or a missing verdict.
-<!-- contract:micro-gate:end -->
 
 ### Verifier Prompt
 
@@ -444,6 +445,7 @@ CHECK ACROSS ALL PHASES:
 
 Severity: P0=structural, P1=important gap, P2=improvement, P3=nitpick, P4=suggestion.
 ```
+<!-- contract:micro-gate:end -->
 
 ---
 

@@ -91,6 +91,7 @@ The author writes this into the plan/scoping artifact — not into the reviewer'
 - Preserve explicit enumeration requirements, including public API lists and executable protocol tables. Record advisory notes outside the fix loop. Never ask for another round solely to expand the examples.
 <!-- contract:inventories:end -->
 
+<!-- contract:reviewer-output:start -->
 ## Reviewer output shape
 
 ```
@@ -122,6 +123,7 @@ OUT-OF-SCOPE: <what> — suggested issue: <title>
 - Evidence is a command output or a `file:line` — and for a cited line, **open it and quote it**. Never an impression.
 - The reviewer does not propose scope expansion; it may note one after `OUT-OF-SCOPE`.
 - `THREAT SURFACE COVERED` is the clean exit **only** for a declared `Threat classes` block (gate-enforcement), and it must name the classes it checked.
+<!-- contract:reviewer-output:end -->
 
 <!-- contract:dispatch-owners:start -->
 ## Boundaries

@@ -132,6 +132,7 @@ Every reviewer reads whichever of `## Verified Research Context` and `## Prior S
 
 ---
 
+<!-- contract:plan-lenses:start -->
 **Reviewer #1 — Structural & Efficiency** (merged, all 6 dimensions):
 
 ```
@@ -319,6 +320,7 @@ ISSUE:
   description: <failure mode + why existing tests miss it>
   suggestion: <test that would catch it>
 ```
+<!-- contract:plan-lenses:end -->
 
 ---
 
@@ -429,6 +431,7 @@ Return ONLY the number.
 Dispatch an isolated confidence scorer for each finding. Flag scores below 50 as `[LOW-CONFIDENCE]`. Resolve disputed findings against source evidence. Keep every verified blocker in the fixer loop and convergence accounting regardless of confidence score, including missing families, unchecked behavior, incorrect executable instructions and wrong public contracts.
 <!-- contract:plan-confidence:end -->
 
+<!-- contract:plan-fixer:start -->
 ### Phase 3 — Fix (1 Agent with Research)
 
 Dispatch a fixer sub-agent via Pi `task`:
@@ -461,6 +464,7 @@ SUMMARY:
 ```
 
 Write the updated plan to disk. Follow Phase 4 for rechecks.
+<!-- contract:plan-fixer:end -->
 
 <!-- contract:plan-loop:start -->
 ### Phase 4 — Gate Loop — MANDATORY
