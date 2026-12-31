@@ -2876,7 +2876,7 @@ cat >"$T/t55/bin/gh" <<'SHIM'
 # credentials are absent for THIS pass's HOME.
 case "$*" in
     *t55-bad*) exit 4 ;;
-    *) : ;;
+    *) echo "@end" ;;
 esac
 exit 0
 SHIM
