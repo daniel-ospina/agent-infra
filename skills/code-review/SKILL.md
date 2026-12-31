@@ -1321,7 +1321,7 @@ For each cycle:
    3. Confirm the PR branch is checked out in your worktree — if not, STOP and report; do NOT `git checkout <branch>` in a hub (#626)
    4. Make the minimal verified repair in the approved direction. For a change of direction, stay within the named defect class and target. Stop at the stated invariant.
    5. Commit with message: fix(code-review): automated fixer cycle N — PR #<N>
-   6. Push
+   6. Do NOT push — return control to the controller so L4/L5 validates the commit headline and tree before pushing.
    
    Return FILES_WRITTEN: <comma-separated>, STATUS: done|failed, and any FALSIFIED:/UNVERIFIABLE: lines.
    ```

@@ -308,13 +308,12 @@ if any(value and not re.fullmatch(r"0|[1-9][0-9]*", value) for value in counters
     raise SystemExit(1)
 
 fixer = re.compile(rf"fix\(code-review\): automated fixer cycle ([1-9][0-9]*) (?:—|–|--|-) PR #{pr}")
-commit_count = max_num = 0
+cycles = set()
 for line in headlines.split("\n"):
     match = fixer.fullmatch(line)
     if match:
-        commit_count += 1
-        max_num = max(max_num, int(match[1]))
-completed = max(commit_count, max_num, *(int(value or 0) for value in counters))
+        cycles.add(int(match[1]))
+completed = max(len(cycles), max(cycles, default=0), *(int(value or 0) for value in counters))
 # L1 increments in signed shell arithmetic. A wrap would bypass the checkpoint.
 if completed >= 2**63 - 1:
     raise SystemExit(1)
@@ -770,7 +769,20 @@ fail-closed arms: an absent `origin`/`outcome` and an unreadable changed-file se
 BLOCKING). L6 requires the disposition fields before accepting the scan.
 
 ```bash
-DISPOSITION=$(disposition_json "$CURRENT_ISSUES_JSON" "$ALLOWLIST_JSON" "${PENDING_ISSUES_JSON:-[]}" "${FOLLOW_UPS_JSON:-[]}") || { EXIT_REASON="tool-unavailable"; break; }
+verify_heads "$FIX_HEAD" || { EXIT_REASON="git-error"; break; }
+if DIFF_FILES=$(gh pr diff "$PR_NUMBER" --name-only); then
+  CHANGED_FILES_JSON=$(python3 -c "
+import sys, json
+print(json.dumps([l.rstrip() for l in sys.stdin if l.strip()]))
+" <<< "$DIFF_FILES") || { EXIT_REASON="git-error"; break; }
+else
+  EXIT_REASON="git-error"; break
+fi
+verify_heads "$FIX_HEAD" || { EXIT_REASON="git-error"; break; }
+if [ -z "${CHANGED_FILES_JSON//[[:space:]]/}" ] || [ "${CHANGED_FILES_JSON//[[:space:]]/}" = "[]" ]; then
+  EXIT_REASON="git-error"; break
+fi
+DISPOSITION=$(disposition_json "$CURRENT_ISSUES_JSON" "$CHANGED_FILES_JSON" "${PENDING_ISSUES_JSON-[]}" "${FOLLOW_UPS_JSON-[]}") || { EXIT_REASON="tool-unavailable"; break; }
 BLOCKING_ISSUES_JSON=$(python3 -c "import json,sys; print(json.dumps(json.loads(sys.argv[1])['blocking']))" "$DISPOSITION")
 FOLLOW_UPS_JSON=$(python3 -c "import json,sys; print(json.dumps(json.loads(sys.argv[1])['follow_ups']))" "$DISPOSITION")
 LOOP_CYCLES=$CYCLE
