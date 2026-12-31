@@ -55,10 +55,12 @@
  * Run: npx tsx extensions/loop-enforcer/tier-config-parity.test.ts
  */
 
+import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { readFileSync, readdirSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { ok, equal, deepEqual, notDeepEqual } from "node:assert/strict";
+import { ok, equal, deepEqual, throws } from "node:assert/strict";
 
 import { evaluateTermination, REVIEW_CYCLE_CAPS, STALL_THRESHOLD, TIER_CONFIG, type CycleData } from "./termination.ts";
 
@@ -315,8 +317,6 @@ test("Tier Scaling defaults to one verifier per active gate, independent of pane
     ["**solution-verify** / **full-diamond-verify**", "✅ (1 verifier, all phases)", "✅ (1 verifier)", "✅ (1 verifier)"],
     ["Review Gates", "Skip", "✅ (1 verifier)", "✅ (1 verifier)"],
   ]);
-  ok(taskWorkflow.includes("one fresh frontier verifier for both Standard and Complex"));
-  ok(planReview.includes("One fresh frontier verifier covers all required lenses"));
   for (const consumer of [taskWorkflow, discipline, planReview]) {
     ok(consumer.includes("issue-scoping` §Tier Scaling"));
     ok(!/complex\s+2\b/i.test(consumer));
@@ -329,48 +329,35 @@ test("extra reviewers require distinct lenses or model families", () => {
   }
 });
 
-const gate = scoping.indexOf("## Phase 2.5 — problem-verify:");
-const limits = scoping.slice(0, gate).split("\n### Pre-code limits\n")[1] ?? "";
-const planVerify = taskWorkflow.split("\n### 3. PLAN-VERIFY")[1]?.split("\n### ")[0] ?? "";
-const reviewPhase = planReview.split("\n### Phase 1 — Review\n")[1]?.split("\n---")[0] ?? "";
+// Compare the entire block between paragraph boundaries. In particular,
+// an unchanged sentence cannot hide a qualification elsewhere in its paragraph.
+function pinBlock(name: string, markdown: string, start: string, end: string,
+                  expected: string, inversions: [string, string][]) {
+  function readBlock(source: string): string {
+    const prefix = "\n\n" + start;
+    const suffix = "\n\n" + end;
+    const begin = source.indexOf(prefix);
+    const stop = source.indexOf(suffix, begin + prefix.length);
+    ok(begin >= 0 && begin === source.lastIndexOf(prefix), `missing or duplicate ${start}`);
+    ok(stop > begin, `missing boundary: ${end}`);
+    return source.slice(begin + 2, stop);
+  }
 
-function pinInstruction(name: string, section: string, rule: string, inversions: [string, string][]) {
-  const matches = (text: string) => text.includes(rule);
-  test(name, () => ok(matches(section), `missing instruction: ${rule}`));
+  const check = (source: string) => equal(readBlock(source), expected, name);
+  test(name, () => check(markdown));
   for (const [from, to] of inversions) {
     test(`rejects ${name} drift — ${from} → ${to}`, () => {
-      const changed = section.replace(rule, rule.replace(from, to));
-      ok(changed !== section, `missing mutation target: ${from}`);
-      ok(!matches(changed));
+      const block = readBlock(markdown);
+      const changed = block.replace(from, to);
+      ok(changed !== block, `missing mutation target: ${from}`);
+      const mutated = markdown.replace(block, () => changed);
+      throws(() => check(mutated), { actual: changed, expected });
     });
   }
 }
 
-pinInstruction("threat classification before problem verification", limits,
-  "\nBefore Phase 2.5, record the Phase 2 classification with the confirmed problem. " +
-  "For gate or enforcement work whose correctness depends on preventing a fail-open result, declare `### Adversarial Threat Surface` " +
-  "with in-scope classes, inputs, required behavior and exclusions. Otherwise record `(not adversarial)`. A missing classification blocks dispatch.",
-  [["Before Phase 2.5", "After Phase 2.5"], ["blocks dispatch", "allows dispatch"]]);
-
-pinInstruction("initial round and recheck counting", limits,
-  "§Review Cycles. Count the initial round as cycle 1 and every fresh recheck once, regardless of panel size, changed framing or replacement reviewers.",
-  [["cycle 1", "cycle 0"]]);
-
-pinInstruction("per-gate budget exhaustion", limits,
-  "Never pass on exhaustion or start a new budget for the same gate.",
-  [["Never pass", "Pass"]]);
-
-pinInstruction("PLAN-VERIFY budget continuity", planVerify,
-  "Increment `<n>` for each PLAN-VERIFY re-check. A fresh verifier never resets the pre-code budget.",
-  [["never resets", "resets"]]);
-
-test("apply per-gate limits through final verification", () => {
-  ok(gate > 0, "missing problem verification gate");
-  const { standard, complex } = TIER_CONFIG;
-  ok(limits.includes(`Micro 1 pass, Standard ${standard.maxCycles} cycles, Complex ${complex.maxCycles} cycles, declared threats 2 cycles`));
-  ok(limits.includes("escalate any unresolved blocker or missing clean verdict"));
+test("reject retired uncapped or additional-cycle instructions", () => {
   ok(!scoping.includes("no cycle cap of their own"));
-  ok(planReview.includes("Final verification counts against the same budget"));
   ok(!planReview.includes("Max 2 additional cycles"));
 });
 
@@ -396,17 +383,156 @@ test("reject dropped families and inverted discovery conditions", () => {
   ok(!hasDiscoveryRule(discipline.replace("when the check covers", "even if the check misses")));
 });
 
-pinInstruction("plan-review discovery disposition", reviewPhase,
-  "Include `review-discipline` §Scoping and plan inventories in the prompt. Verify the invariant and discovery check. " +
-  "Keep covered illustrative omissions as separate `[P3]` notes outside `ISSUE:` blocks " +
-  "and the fix loop. Require `NO ISSUES FOUND` when only notes remain. " +
-  "Wrong executable instructions, public contracts and actual coverage gaps still block.",
-  [["covered illustrative", "uncovered illustrative"], ["still block", "are [P3] notes"]]);
+pinBlock("issue-scoping dispatch", scoping,
+  "**Dispatch.** Default", "**Discovery coverage**",
+  "**Dispatch.** Default to one fresh frontier verifier per active pre-code gate, including merged PLAN-VERIFY. " +
+  "Give it every applicable question. If extra scrutiny is justified, record the reason and assign distinct " +
+  "lenses or distinct model families before dispatch. Check the combined coverage and require every assigned " +
+  "verdict. Fresh sessions alone do not distinguish parallel copies.",
+  [["every assigned verdict", "any one verdict"]]);
 
-pinInstruction("PLAN-VERIFY discovery proof", planVerify,
-  "For large catalogs, apply this rule to Q2 and Q3. Include `review-discipline` §Scoping and plan inventories in the brief " +
-  "and run the check with a negative control in PROVE.",
-  [["run the check", "optionally run the check"], ["with a negative control", "without a negative control"]]);
+pinBlock("issue-scoping pre-code limits", scoping,
+  "### Pre-code limits", "## Phase 2.5 — problem-verify:",
+  "### Pre-code limits\n\n" +
+  "Before Phase 2.5, record the Phase 2 classification with the confirmed problem. For gate or enforcement " +
+  "work whose correctness depends on preventing a fail-open result, declare `### Adversarial Threat Surface` " +
+  "with in-scope classes, inputs, required behavior and exclusions. Otherwise record `(not adversarial)`. A " +
+  "missing classification blocks dispatch. Carry it through solution and plan review. If new evidence reveals " +
+  "a threat, tighten the bound immediately and count rounds already spent.\n\n" +
+  `**Per gate:** Micro 1 pass, Standard ${TIER_CONFIG.standard.maxCycles} cycles, ` +
+  `Complex ${TIER_CONFIG.complex.maxCycles} cycles, declared threats 2 cycles (the tighter ` +
+  "limit wins). Follow `proportional-gates` §Review Cycles. Count the initial round as cycle 1 and every " +
+  "fresh recheck once, regardless of panel size, changed framing or replacement reviewers. Apply this to " +
+  "problem-verify, solution-verify, full-diamond-verify and Phase 7. At a stall or the limit, escalate any " +
+  "unresolved blocker or missing clean verdict with the cycle log. Never pass on exhaustion or start a new " +
+  "budget for the same gate.",
+  [
+    ["Before Phase 2.5", "After Phase 2.5"],
+    ["blocks dispatch", "allows dispatch"],
+    ["count rounds already spent", "start a fresh budget"],
+    ["cycle 1", "cycle 0"],
+    ["Never pass", "Pass"],
+    ["or start a new budget", "but start a new budget"],
+  ]);
+
+pinBlock("Phase 7 confidence scoring", scoping,
+  "#### Confidence Scoring", "Each review cycle dispatches FRESH",
+  "#### Confidence Scoring\n\n" +
+  "Dispatch an isolated confidence scorer for each finding. Flag scores below 50 as `[LOW-CONFIDENCE]`. " +
+  "Resolve disputed findings against source evidence. Keep every verified blocker in the fixer loop " +
+  "regardless of confidence score, including missing families, unchecked behavior, incorrect executable " +
+  "instructions and wrong public contracts.",
+  [
+    ["Resolve disputed findings against source evidence", "Resolve disputed findings by score alone"],
+    ["regardless of confidence score", "only for scores of 50 or higher"],
+    ["including missing families, unchecked behavior", "excluding missing families and unchecked behavior"],
+  ]);
+
+pinBlock("plan-review proportional dispatch", planReview,
+  "**Proportional dispatch.**", "**Adversarial domain",
+  "**Proportional dispatch.** One fresh frontier verifier covers all required lenses by default. If splitting " +
+  "the work, name the reason and assign distinct lenses or distinct model families. Preserve every required " +
+  "question, including High-risk failure modes. Record and validate any increase in risk tier.",
+  [["all required lenses", "any one lens"]]);
+
+pinBlock("plan-review dispatch and discovery", planReview,
+  "### Phase 1 — Review", "Every reviewer reads whichever",
+  "### Phase 1 — Review\n\n" +
+  "Dispatch via Pi `task` per §Proportional Review Cycles. Provide the plan, issue, epic and available " +
+  "research with every assigned lens below. Require an explicit verdict from each verifier. A missing " +
+  "response blocks.\n\n" +
+  "Include `review-discipline` §Scoping and plan inventories in the prompt. Verify the invariant and " +
+  "discovery check. Keep covered illustrative omissions as separate `[P3]` notes outside `ISSUE:` blocks and " +
+  "the fix loop. Require `NO ISSUES FOUND` when only notes remain. Wrong executable instructions, public " +
+  "contracts and actual coverage gaps still block.",
+  [
+    ["each verifier", "any one verifier"],
+    ["A missing response blocks", "A missing response passes"],
+    ["covered illustrative", "uncovered illustrative"],
+    ["still block", "are [P3] notes"],
+  ]);
+
+pinBlock("plan-review counting", planReview,
+  "**Plan review limits.**", "**Half-budget research rule.**",
+  "**Plan review limits.** Count the initial pass as cycle 1. Stop on final clean verification or escalate on " +
+  "convergence. Escalate unresolved plan issues at the tier's **Max Cycles** in `proportional-gates` §Review " +
+  "Cycles. For a declared threat surface use the two-cycle plan limit above. The subsequent `code-review` " +
+  "skill uses those thresholds as progress checkpoints.",
+  [
+    ["cycle 1", "cycle 0"],
+    ["Escalate unresolved", "Pass unresolved"],
+  ]);
+
+pinBlock("plan-review final verification", planReview,
+  "### Phase 5 — Final Verification", "Append a summary line",
+  "### Phase 5 — Final Verification\n\n" +
+  "Final verification counts against the same budget as Phase 4. Dispatch the full Phase 1 review in fresh " +
+  "context with #5. Check the Phase 4 exit conditions first. A fully verified clean result wins even on the " +
+  "last round. Apply stall and convergence checks only while blockers remain. Missing verdicts never count as " +
+  "clean. A final round may also verify the last fix. For example, with a two-cycle limit, round 2 checks the " +
+  "final plan including any fixes from round 1.\n\n" +
+  "If blockers remain, repair and repeat final verification only within the remaining budget. Escalate at the " +
+  "limit or on a stall. No additional recovery rounds.",
+  [
+    ["the same budget as Phase 4", "a fresh budget after Phase 4"],
+    ["never count as clean", "count as clean"],
+    ["No additional recovery rounds", "Allow extra recovery rounds"],
+  ]);
+
+pinBlock("PLAN-VERIFY dispatch and discovery proof", taskWorkflow,
+  "### 3. PLAN-VERIFY", "- **Q1 — problem before solution:",
+  "### 3. PLAN-VERIFY — one verifier round\n\n" +
+  "Follow `issue-scoping` §Tier Scaling. Default to one fresh frontier verifier for both Standard and Complex " +
+  "tasks. Require distinct lenses or distinct model families for any additional dispatch in the round. " +
+  "Include every contract block’s questions and must-NOT-ask list from `review-discipline`. Require all " +
+  "assigned verdicts, with full coverage of Q1–Q3 across the round.\n\n" +
+  discoveryRule + "\n\n" +
+  "For large catalogs, apply this rule to Q2 and Q3. Include `review-discipline` §Scoping and plan " +
+  "inventories in the brief and run the check with a negative control in PROVE.",
+  [
+    ["all assigned verdicts", "any one verdict"],
+    ["run the check", "optionally run the check"],
+    ["with a negative control", "without a negative control"],
+  ]);
+
+pinBlock("PLAN-VERIFY budget continuity", taskWorkflow,
+  "Verdict is `NO ISSUES FOUND`", "**Adversarial domain",
+  "Verdict is `NO ISSUES FOUND`, or issues tagged with the `R<n>` they violate. Log [P3] notes separately. " +
+  "They never trigger a fix or recheck. **Residual rules:** an issue on the declared surface blocks and is " +
+  "fixed; anything outside it is `OUT-OF-SCOPE:` — recorded, filed, **not looped on** — **unless it is (a) " +
+  "caused by the change, (b) newly reachable or value-bearing because of it, or (c) purpose-defeating: those " +
+  "block whatever the declared surface says** (`review-discipline`). That exception is the one that matters: " +
+  "both P0s found in this design's own review were caused by its diff and outside its declared surface. After " +
+  "a fix, dispatch a fresh verifier against the full declared surface. Increment `<n>` for each PLAN-VERIFY " +
+  "re-check. A fresh verifier never resets the pre-code budget. Apply `issue-scoping` §Pre-code limits to " +
+  "this single merged gate, including the first round. Escalate unresolved plan blockers at the bound or on a " +
+  "stall.",
+  [
+    ["never resets", "resets"],
+    ["including the first round", "excluding the first round"],
+    ["Escalate unresolved", "Pass unresolved"],
+  ]);
+
+pinBlock("scoping and plan inventories", discipline,
+  "### Scoping and plan inventories", "## Reviewer output shape",
+  "### Scoping and plan inventories\n\n" +
+  discoveryRule + "\n\n" +
+  "For large code inventories, use the authoritative source to distinguish missing coverage from a missing " +
+  "example.\n\n" +
+  "- At scope and plan time, identify the authoritative sources, discovery predicate, exclusions and expected " +
+  "behavior per bucket. Require a falsifiable check that fails on missing input, skipped families, unknown " +
+  "members and violations. An inventory copied from the examples cannot prove completeness.\n" +
+  "- At BUILD/PROVE, run the check on the actual population. Show it fails when a required member loses " +
+  "coverage or a new member matches no bucket. A route missing from the examples but discovered, classified " +
+  "and tested is advisory. A route the predicate misses, or one assigned the wrong policy, blocks even if " +
+  "named in prose.\n" +
+  "- Preserve explicit enumeration requirements, including public API lists and executable protocol tables. " +
+  "Record advisory notes outside the fix loop. Never ask for another round solely to expand the examples.",
+  [
+    ["examples cannot prove", "examples can prove"],
+    ["on the actual population", "on examples alone"],
+    ["blocks even if named", "passes if named"],
+  ]);
 
 // ── Adversarial-domain bound (#838) ─────────────────────────────────────────
 
@@ -807,39 +933,67 @@ test("High-tier canonical bound is 10 (post-#705)", () => {
   equal(TABLE.find((r) => r.risk === "High")?.maxCycles, 10);
 });
 
-// Compare the ordered case arms in the dispatch fence without executing Markdown.
+// Only run the reviewed, builtins-only fence. Check its bytes before execution
+// so an unrelated Markdown edit cannot introduce shell side effects into CI.
 const codeReview = skillText("code-review");
-const panelCase = [
-  'case "$RISK_CLASS" in',
-  ...TABLE.map(({ risk, reviewers }) => `${risk.toLowerCase()}) PANEL_MAX=${reviewers} ;;`),
-  "*)",
-  `PANEL_MAX=${TABLE.find(row => row.risk === "High")!.reviewers}`,
-  "echo",
-  ";;",
-  "esac",
-];
-
-function panelDispatch(markdown: string): string[] {
-  const dispatch = markdown.match(/^\*\*Dispatch logic\*\*[^`]*^```bash\n(.*?)^```$/ms)?.[1] ?? "";
-  const block = dispatch.match(/^case "\$RISK_CLASS" in\n.*?^esac$/ms)?.[0] ?? "";
-  if (countBareToken(markdown.replace(block, ""), "PANEL_MAX=")) return [];
-  return block.split("\n").map(line =>
-    line.trim().replace(/\s+#.*$/, "").replace(/\s+/g, " ").replace(/^echo "[^"]*"$/, "echo")
-  );
+function panelScript(): string {
+  const fences = [...codeReview.matchAll(/^\*\*Dispatch logic\*\*[^`]*^```bash\n(.*?)^```$/gms)];
+  equal(fences.length, 1, "expected one Bash panel selection fence");
+  const script = fences[0][1];
+  equal(countBareToken(codeReview.replace(script, ""), "PANEL_MAX="), 0);
+  equal(createHash("sha256").update(script).digest("hex"),
+    "ea2baba2ff44d06105b3dd04a42b134bde5d01d7bb0457a02d2b6a0a94f5b22f",
+    "review the panel fence for side effects before updating its digest");
+  return script;
 }
 
-test("code-review PANEL_MAX follows Review Cycles and falls back to High", () => {
-  deepEqual(panelDispatch(codeReview), panelCase);
-});
+function panelDispatch(script: string, risk: string | undefined): string {
+  // Read the final variables directly, independently of the diagnostic echoes.
+  const probe = 'printf "%s\\n%s" "$PANEL_MAX" "$AGENTS"';
+  return execFileSync("/bin/bash", ["--noprofile", "--norc", "-ec", `{\n${script}} >/dev/null\n${probe}`], {
+    cwd: "/",
+    env: {
+      PATH: "/dev/null",
+      RISK_CLASS: risk,
+      ARCH_TOUCHED: "true", DATA_TOUCHED: "true",
+      UI_TOUCHED: "true", CONFIG_TOUCHED: "true", INFRA_RISK: "true",
+    },
+    encoding: "utf8",
+    timeout: 2000,
+  });
+}
 
-for (const [name, arm] of [
-  ["High", /^\s*high\)\s+PANEL_MAX=4/m],
-  ["fallback", /^\s*\*\)\s+PANEL_MAX=4/m],
+const reviewers = [
+  "Reviewer B (Correctness & Security)",
+  "Reviewer C (Architecture & Data)",
+  "Reviewer A (Guidance & History)",
+  "Reviewer D (Surface & Config)",
+];
+const infraReviewer = "Reviewer E (Infrastructure — depth: true)";
+
+function checkPanel(script: string, risk?: string) {
+  const cap = TABLE.find(row => row.risk.toLowerCase() === risk)?.reviewers
+    ?? TABLE.find(row => row.risk === "High")!.reviewers;
+  const expected = [...reviewers.slice(0, cap), infraReviewer].join(", ");
+  equal(panelDispatch(script, risk), `${cap}\n${expected}`, `panel mismatch for ${risk ?? "unset"}`);
+}
+
+for (const risk of ["low", "low-medium", "medium-high", "high", undefined, "unknown"]) {
+  test(`code-review panel cap and ordered reviewers for ${risk ?? "unset"}`, () => {
+    checkPanel(panelScript(), risk);
+  });
+}
+
+for (const [name, risk, from, to] of [
+  ["High cap", "high", "PANEL_MAX=4", "PANEL_MAX=1"],
+  ["fallback cap", undefined, "\n    PANEL_MAX=4", "\n    PANEL_MAX=1"],
+  ["truncation loop", "high", "i < PANEL_MAX", "i < 1"],
 ] as const) {
-  test(`rejects a reduced ${name} PANEL_MAX`, () => {
-    const changed = codeReview.replace(arm, row => row.replace("PANEL_MAX=4", "PANEL_MAX=1"));
-    ok(changed !== codeReview, "missing panel mutation target");
-    notDeepEqual(panelDispatch(changed), panelCase);
+  test(`rejects reduced code-review panel — ${name}`, () => {
+    const script = panelScript();
+    const changed = script.replace(from, to);
+    ok(changed !== script, `missing mutation target: ${from}`);
+    throws(() => checkPanel(changed, risk), /panel mismatch/);
   });
 }
 

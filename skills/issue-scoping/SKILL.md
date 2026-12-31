@@ -894,7 +894,7 @@ After all required verdicts arrive, record [P3] notes separately. Group blocking
 
 #### Confidence Scoring
 
-Dispatch isolated confidence scorer per issue. Issues < 50 → `[LOW-CONFIDENCE]` P2, logged but NOT in fixer loop.
+Dispatch an isolated confidence scorer for each finding. Flag scores below 50 as `[LOW-CONFIDENCE]`. Resolve disputed findings against source evidence. Keep every verified blocker in the fixer loop regardless of confidence score, including missing families, unchecked behavior, incorrect executable instructions and wrong public contracts.
 
 Each review cycle dispatches FRESH `task` sub-agents.
 
