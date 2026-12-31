@@ -286,7 +286,7 @@ JOINT_FIELDS=(
 )
 if [ "$SKIP_LOOP" != true ]; then EXIT_REASON=""; fi
 abort_cycle() {
-  unset SCAN_SCOPE SCAN_VERIFIED_HEAD FULL_DIFF_CLEAN
+  unset SCAN_SCOPE SCAN_VERIFIED_HEAD FULL_DIFF_CLEAN FULL_DIFF_VERIFIED
   CYCLE=$LOOP_CYCLES
   EXIT_REASON="$1"
 }
@@ -371,7 +371,7 @@ print(len(rows))
 fi
 unset RESEARCH_CYCLE RESEARCH_SOURCE RESEARCH_DIRECTION PROGRESS_EVIDENCE CYCLE_FILE_COUNT
 unset APPROACH_CHECK_RAW "${JOINT_FIELDS[@]}" BOUND
-unset SCAN_SCOPE SCAN_VERIFIED_HEAD FULL_DIFF_CLEAN
+unset SCAN_SCOPE SCAN_VERIFIED_HEAD FULL_DIFF_CLEAN FULL_DIFF_VERIFIED
 DISPATCH_ISSUES_JSON='[]'
 PENDING_ISSUES_JSON="${PENDING_ISSUES_JSON-[]}"
 CHECKPOINTS_JSON='[]'
@@ -570,9 +570,11 @@ exact, case-sensitive class covered by both records. Keep missing or other class
 `PENDING_ISSUES_JSON` and retain the full `SURVIVING_ISSUES_JSON` on abort. Only set
 `SCAN_SCOPE=full-diff` and `SCAN_VERIFIED_HEAD="$FIX_HEAD"` when the fresh L6 scan
 covers the entire `gh pr diff $PR_NUMBER` at `$FIX_HEAD` and rechecks pending blockers.
-Leave both unset for partial or unverified scans. Only a verified `NO ISSUES FOUND`
-can clear pending blockers. Non-empty, partial or unverified scans retain unmatched
-blockers and hold repair. Honor L7's decision when researching the new repair.
+Leave both unset for partial or unverified scans. Clearing the gate (`LANDED=1`,
+`clean` or `proportional-capped`) requires this verification even when
+`PENDING_ISSUES_JSON` is empty. Only a verified `NO ISSUES FOUND` can clear
+pending blockers. Keep unmatched blockers on hold for every other result.
+Honor L7's decision when researching the new repair.
 Do not replace the previous cycle's class evidence.
 
 ```bash
@@ -646,7 +648,7 @@ unset __ALLOWLIST_JSON
 Apply the recorded direction to the new research and fixer plan. Clear it before the next scan.
 
 ```bash
-unset PROGRESS_EVIDENCE "${JOINT_FIELDS[@]}" SCAN_SCOPE SCAN_VERIFIED_HEAD FULL_DIFF_CLEAN
+unset PROGRESS_EVIDENCE "${JOINT_FIELDS[@]}" SCAN_SCOPE SCAN_VERIFIED_HEAD FULL_DIFF_CLEAN FULL_DIFF_VERIFIED
 ```
 
 ### L3 — Call `mcp__ai-workflow-tools__implementation_agent`
@@ -776,8 +778,11 @@ or malformed scan leaves the previous blockers in place. Stop on a failed scan.
 Set `SCAN_SCOPE=full-diff` and `SCAN_VERIFIED_HEAD="$FIX_HEAD"` only if this fresh
 scan reviewed the entire `gh pr diff $PR_NUMBER` at `$FIX_HEAD` and rechecked all
 pending blockers. Leave both unset for narrowed, partial or unverified scans.
-Only an explicit `NO ISSUES FOUND` with that verification clears pending blockers.
-Otherwise reconcile fresh findings and keep every unmatched blocker on hold.
+Partial or unverified scans can never drop pending blockers or land as `clean`
+or `proportional-capped`. Even with empty `PENDING_ISSUES_JSON`, zero blockers
+without verified full-diff coverage must stop before recording the cycle.
+Only a verified `NO ISSUES FOUND` clears pending blockers. Otherwise reconcile
+fresh findings and keep every unmatched blocker on hold.
 
 ```bash
 verify_heads "$FIX_HEAD" || { abort_cycle "git-error"; break; }
@@ -841,13 +846,20 @@ verify_heads "$FIX_HEAD" || { abort_cycle "git-error"; break; }
 if [ -z "${CHANGED_FILES_JSON//[[:space:]]/}" ] || [ "${CHANGED_FILES_JSON//[[:space:]]/}" = "[]" ]; then
   abort_cycle "git-error"; break
 fi
+FULL_DIFF_VERIFIED=false
 FULL_DIFF_CLEAN=false
-if [ "${SCAN_SCOPE:-}" = "full-diff" ] && [ "${SCAN_VERIFIED_HEAD:-}" = "$FIX_HEAD" ] && [ "$CURRENT_ISSUES_JSON" = "[]" ]; then
-  FULL_DIFF_CLEAN=true
+if [ "${SCAN_SCOPE:-}" = "full-diff" ] && [ "${SCAN_VERIFIED_HEAD:-}" = "$FIX_HEAD" ]; then
+  FULL_DIFF_VERIFIED=true
+  if [ "$CURRENT_ISSUES_JSON" = "[]" ]; then
+    FULL_DIFF_CLEAN=true
+  fi
 fi
 DISPOSITION=$(disposition_json "$CURRENT_ISSUES_JSON" "$CHANGED_FILES_JSON" "${PENDING_ISSUES_JSON-[]}" "${FOLLOW_UPS_JSON-[]}" "$FULL_DIFF_CLEAN") || { abort_cycle "tool-unavailable"; break; }
 NEXT_BLOCKING=$(python3 -c "import json,sys; print(json.dumps(json.loads(sys.argv[1])['blocking']))" "$DISPOSITION") || { abort_cycle "tool-unavailable"; break; }
 NEXT_FOLLOW_UPS=$(python3 -c "import json,sys; print(json.dumps(json.loads(sys.argv[1])['follow_ups']))" "$DISPOSITION") || { abort_cycle "tool-unavailable"; break; }
+if [ "$NEXT_BLOCKING" = "[]" ] && [ "$FULL_DIFF_VERIFIED" != true ]; then
+  abort_cycle "tool-unavailable"; break
+fi
 BLOCKING_ISSUES_JSON="$NEXT_BLOCKING"
 FOLLOW_UPS_JSON="$NEXT_FOLLOW_UPS"
 if [ "$FULL_DIFF_CLEAN" = true ]; then PENDING_ISSUES_JSON='[]'; fi
@@ -857,7 +869,7 @@ SURVIVING_ISSUES_JSON="$BLOCKING_ISSUES_JSON"
 unset SCAN_SCOPE SCAN_VERIFIED_HEAD FULL_DIFF_CLEAN
 ```
 
-**The gate clears on ZERO BLOCKING findings, not on zero findings.** When no blocking finding
+**A verified full-diff scan clears the gate with zero blocking findings.** When no blocking finding
 remains, the loop does **not** start another round: it records the follow-ups, and the agent files
 each one as an owned issue — naming its number in the PR comment — before the exit is honoured (`land`
 under SKILL.md §"Progress checkpoints"). A follow-up is *deferred*, never
@@ -880,10 +892,10 @@ bpc = json.loads(os.environ['__BPC'] or '[]')
 ipc.append(len(json.loads(os.environ['__CUR'] or '[]')))
 bpc.append(len(json.loads(os.environ['__BLC'] or '[]')))
 print(json.dumps({'all': ipc, 'blocking': bpc}))
-") || { unset __IPC __BPC __CUR __BLC __RESULT; EXIT_REASON="tool-unavailable"; break; }
+") || { unset __IPC __BPC __CUR __BLC __RESULT FULL_DIFF_VERIFIED; EXIT_REASON="tool-unavailable"; break; }
 export __RESULT="$RESULT"
-NEXT_IPC=$(python3 -c "import json,os; print(json.dumps(json.loads(os.environ['__RESULT'])['all']))") || { unset __IPC __BPC __CUR __BLC __RESULT; EXIT_REASON="tool-unavailable"; break; }
-NEXT_BPC=$(python3 -c "import json,os; print(json.dumps(json.loads(os.environ['__RESULT'])['blocking']))") || { unset __IPC __BPC __CUR __BLC __RESULT; EXIT_REASON="tool-unavailable"; break; }
+NEXT_IPC=$(python3 -c "import json,os; print(json.dumps(json.loads(os.environ['__RESULT'])['all']))") || { unset __IPC __BPC __CUR __BLC __RESULT FULL_DIFF_VERIFIED; EXIT_REASON="tool-unavailable"; break; }
+NEXT_BPC=$(python3 -c "import json,os; print(json.dumps(json.loads(os.environ['__RESULT'])['blocking']))") || { unset __IPC __BPC __CUR __BLC __RESULT FULL_DIFF_VERIFIED; EXIT_REASON="tool-unavailable"; break; }
 ISSUES_PER_CYCLE_JSON="$NEXT_IPC"
 BLOCKING_PER_CYCLE_JSON="$NEXT_BPC"
 unset __IPC __BPC __CUR __BLC __RESULT
@@ -916,15 +928,21 @@ if counts[-1]:
         detector = 'fingerprint-stall'
 print(recurrence, len(current_fps - prev_fps), json.dumps(sorted(current_fps)), detector, sep='\t')
 PY_STALL
-) || { EXIT_REASON="tool-unavailable"; break; }
+) || { unset FULL_DIFF_VERIFIED; EXIT_REASON="tool-unavailable"; break; }
 unset __CURR_ISSUES __PREV_FPS __STALL_THRESHOLD __COUNTS
 IFS=$'\t' read -r STALL_RECURRENCE STALL_NEW_COUNT PREV_FINGERPRINTS_JSON DETECTOR_FIRED <<< "$STALL_RESULT"
 
 if [ "$BLOCKING_ISSUES_JSON" = "[]" ]; then
+  if [ "${FULL_DIFF_VERIFIED:-}" != true ]; then
+    unset FULL_DIFF_VERIFIED
+    EXIT_REASON="tool-unavailable"; break
+  fi
+  unset FULL_DIFF_VERIFIED
   LANDED=1
   if [ "$FOLLOW_UPS_JSON" = "[]" ]; then EXIT_REASON="clean"; else EXIT_REASON="proportional-capped"; fi
   break
 fi
+unset FULL_DIFF_VERIFIED
 if [ -n "$DETECTOR_FIRED" ]; then EXIT_REASON="$DETECTOR_FIRED"; break; fi
 if (( CYCLE >= 3 )); then
   reconcile_review
