@@ -64,25 +64,28 @@ RISK_CLASS="${RISK_CLASS:-}"
 # made every attributable finding fall through as a follow-up), so there is exactly one.
 # A shell twin of `extensions/loop-enforcer/review-scale.ts::dispositionOf`; the equivalence is
 # pinned by review-scale.test.ts, which EXECUTES this function and compares verdicts.
-disposition_json() { # <issues-json> <allowlist-json> [pending-json] [follow-ups-json] [full-diff-clean] -> {"blocking":[...],"follow_ups":[...]}
+disposition_json() { # <issues-json> <allowlist-json> [pending-json] [follow-ups-json] [full-diff-verified] -> {"blocking":[...],"follow_ups":[...]}
   python3 -c "
 import sys, json, re
 issues = json.loads(sys.argv[1] or '[]')
 allow = json.loads(sys.argv[2] or '[]')
+# Match String.trim(): Python's default strip leaves U+FEFF on a cited path.
+JS_SPACE = ('\t\n\v\f\r \xa0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006'
+            '\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff')
 # Path normalisation MUST match review-scale.ts::normalisePath exactly: strip any number of
 # leading './' groups, then leading '/'. lstrip('./') is a CHARACTER SET, not a prefix -- it
 # mangles a leading-dot path ('.github/workflows/ci.yml' -> 'github/...') and disagrees with
 # the module, which the twin-equivalence pin catches.
-changed = {re.sub(r'^(\./)+', '', p.strip()).lstrip('/') for p in allow if p.strip()}
+changed = {re.sub(r'^(\./)+', '', p.strip(JS_SPACE)).lstrip('/') for p in allow if p.strip(JS_SPACE)}
 # Executable/protocol documents (#4384) MUST match review-scale.ts::EXECUTABLE_DOC_PATHS verbatim.
 EXEC = (r'(^|/)AGENTS\.md$', r'^(templates|skills|\.github|\.husky|enforcement|docs/ops)/',
         r'^(MEMORY|VENDOR)\.md$', r'^config/(surface-manifest|ci-surfaces)\.yml$')
 def is_executable_doc(raw):
-    n = re.sub(r'^(\./)+', '', str(raw or '').strip()).lstrip('/')
+    n = re.sub(r'^(\./)+', '', str(raw or '').strip(JS_SPACE)).lstrip('/')
     return bool(n) and any(re.search(rx, n) for rx in EXEC)
 def traversal(raw):
     # Refused BEFORE attribution: a climbing path would otherwise be graded by what it normalises to.
-    t = str(raw or '').strip()
+    t = str(raw or '').strip(JS_SPACE)
     if not t:
         return False
     if t.startswith('~') or re.search(r'[\x00-\x1f\x7f]', t) or '//' in t:
@@ -98,11 +101,14 @@ for f in issues:
         actionable = False
         blocking.append({'disposition': 'blocking', 'disposition_reason': 'non-object finding (malformed - treated as blocking)'})
         continue
-    origin = str(f.get('origin') or '').strip().lower()
-    outcome = f.get('outcome')
+    origin = str(f.get('origin') or '').strip(JS_SPACE).lower()
+    outcome = str(f.get('outcome') or '').strip(JS_SPACE)
     verdict, reason = 'blocking', ''
     attributed = False
-    if not origin:
+    # Stringifying a malformed path can turn a blocker into an out-of-scope follow-up.
+    if any(f.get(k) is not None and not isinstance(f[k], str) for k in ('origin', 'severity', 'file', 'outcome')):
+        reason = 'non-text decision field (malformed - treated as blocking)'
+    elif not origin:
         verdict, reason = 'blocking', 'no origin declared (malformed - treated as blocking)'
     elif origin == 'process':
         verdict, reason = 'follow_up', 'about the change own process prose - resolve by DELETION'
@@ -111,7 +117,7 @@ for f in issues:
     elif origin not in ('diff', 'annotation'):
         verdict, reason = 'blocking', 'unknown origin (malformed - treated as blocking)'
     elif origin == 'annotation':
-        rawfile = str(f.get('file') or '').strip()
+        rawfile = str(f.get('file') or '').strip(JS_SPACE)
         if traversal(rawfile):
             verdict, reason = 'blocking', 'cites a path that escapes the tree - refused before attribution (malformed - treated as blocking)'
         elif not rawfile:
@@ -125,30 +131,30 @@ for f in issues:
                 verdict, reason = 'blocking', 'the changed-file set is UNAVAILABLE - attribution cannot be checked (fail closed)'
             elif re.sub(r'^(\./)+', '', cited).lstrip('/') not in changed:
                 verdict, reason = 'follow_up', 'not attributable to this change - file an issue'
-            elif outcome is None or str(outcome).strip() == '':
+            elif not outcome:
                 verdict, reason = 'blocking', 'no outcome declared (malformed - treated as blocking)'
-            elif str(outcome).strip().lower() == 'none':
+            elif outcome.lower() == 'none':
                 verdict, reason = 'follow_up', 'outcome: none - a suggestion, recorded'
-            elif str(f.get('severity') or '').strip().upper() == 'P3':
+            elif str(f.get('severity') or '').strip(JS_SPACE).upper() == 'P3':
                 verdict, reason = 'follow_up', 'P3 - recorded, never blocking'
             else:
-                attributed = isinstance(outcome, str)
-                reason = 'about this change and names a wrong outcome: ' + str(outcome).strip()
+                attributed = True
+                reason = 'about this change and names a wrong outcome: ' + outcome
     else:
-        cited = str(f.get('file') or '').strip()
+        cited = str(f.get('file') or '').strip(JS_SPACE)
         if not changed:
             verdict, reason = 'blocking', 'the changed-file set is UNAVAILABLE - attribution cannot be checked (fail closed)'
         elif not cited or re.sub(r'^(\./)+', '', cited).lstrip('/') not in changed:
             verdict, reason = 'follow_up', 'not attributable to this change - file an issue'
-        elif outcome is None or str(outcome).strip() == '':
+        elif not outcome:
             verdict, reason = 'blocking', 'no outcome declared (malformed - treated as blocking)'
-        elif str(outcome).strip().lower() == 'none':
+        elif outcome.lower() == 'none':
             verdict, reason = 'follow_up', 'outcome: none - a suggestion, recorded'
-        elif str(f.get('severity') or '').strip().upper() == 'P3':
+        elif str(f.get('severity') or '').strip(JS_SPACE).upper() == 'P3':
             verdict, reason = 'follow_up', 'P3 - recorded, never blocking'
         else:
-            attributed = isinstance(outcome, str)
-            reason = 'about this change and names a wrong outcome: ' + str(outcome).strip()
+            attributed = True
+            reason = 'about this change and names a wrong outcome: ' + outcome
     if verdict == 'blocking' and not attributed:
         actionable = False
     (blocking if verdict == 'blocking' else follow_ups).append({**f, 'disposition': verdict, 'disposition_reason': reason})
@@ -156,14 +162,14 @@ for f in issues:
 # pending blocker one-to-one against fresh blockers from this scan only,
 # preserving distinct severities, origins, classes, and duplicate occurrences.
 prior = json.loads(sys.argv[3]) if len(sys.argv) > 3 else []
-full_diff_clean = (len(sys.argv) > 5 and sys.argv[5] == 'true')
-if (full_diff_clean and bool(changed) and sys.argv[1] and isinstance(issues, list) and len(issues) == 0
+full_diff_verified = (len(sys.argv) > 5 and sys.argv[5] == 'true')
+if (full_diff_verified and bool(changed) and sys.argv[1] and isinstance(issues, list)
         and blocking == [] and actionable):
     prior = []
 fresh = list(blocking)
 used = set()
 def norm_path(raw):
-    return re.sub(r'^(\./)+', '', str(raw or '').strip()).lstrip('/')
+    return re.sub(r'^(\./)+', '', str(raw or '').strip(JS_SPACE)).lstrip('/')
 def pending_matches(old, cur, exact_loc=True):
     if not isinstance(old, dict):
         return False
@@ -286,7 +292,7 @@ JOINT_FIELDS=(
 )
 if [ "$SKIP_LOOP" != true ]; then EXIT_REASON=""; fi
 abort_cycle() {
-  unset SCAN_SCOPE SCAN_VERIFIED_HEAD FULL_DIFF_CLEAN FULL_DIFF_VERIFIED
+  unset SCAN_SCOPE SCAN_VERIFIED_HEAD FULL_DIFF_VERIFIED L0_CLEAR_PENDING
   CYCLE=$LOOP_CYCLES
   EXIT_REASON="$1"
 }
@@ -374,7 +380,7 @@ print(len(rows))
 fi
 unset RESEARCH_CYCLE RESEARCH_SOURCE RESEARCH_DIRECTION PROGRESS_EVIDENCE CYCLE_FILE_COUNT
 unset APPROACH_CHECK_RAW "${JOINT_FIELDS[@]}" BOUND
-unset SCAN_SCOPE SCAN_VERIFIED_HEAD FULL_DIFF_CLEAN FULL_DIFF_VERIFIED
+unset SCAN_SCOPE SCAN_VERIFIED_HEAD FULL_DIFF_VERIFIED L0_CLEAR_PENDING
 DISPATCH_ISSUES_JSON='[]'
 PENDING_ISSUES_JSON="${PENDING_ISSUES_JSON-[]}"
 CHECKPOINTS_JSON='[]'
@@ -473,7 +479,8 @@ verify_heads() {
 
 ## L0 — Disposition the Step 6 findings BEFORE the loop (#1537)
 
-Initial Step 4 reviews cover the full PR diff. A standalone `--re-review`
+Initial Step 4 reviews cover the full PR diff and preserve pending blockers
+from the handoff. A standalone `--re-review`
 (`RE_REVIEW=true`) can report blockers from a delta. To land with zero blockers,
 it must cover the full diff at `$REVIEWED_HEAD` and set `SCAN_SCOPE=full-diff`
 and `SCAN_VERIFIED_HEAD="$REVIEWED_HEAD"` after `## Initialize`.
@@ -481,13 +488,17 @@ Low requires a concrete blocker even on the first repair.
 
 ```bash
 FULL_DIFF_VERIFIED=false
-if [ "${RE_REVIEW:-false}" != true ] || full_diff_verified_for "${REVIEWED_HEAD:-}"; then
+L0_CLEAR_PENDING=false
+if [ "${RE_REVIEW:-false}" != true ]; then
   FULL_DIFF_VERIFIED=true
+elif full_diff_verified_for "${REVIEWED_HEAD:-}"; then
+  FULL_DIFF_VERIFIED=true
+  L0_CLEAR_PENDING=true
 fi
 if [ "$SKIP_LOOP" != "true" ]; then
   if ! verify_heads "${REVIEWED_HEAD:-}"; then
     EXIT_REASON="git-error"; SKIP_LOOP=true
-  elif ! DISPOSITION=$(disposition_json "$SURVIVING_ISSUES_JSON" "$ALLOWLIST_JSON" "${PENDING_ISSUES_JSON-[]}" "${FOLLOW_UPS_JSON-[]}") ||
+  elif ! DISPOSITION=$(disposition_json "$SURVIVING_ISSUES_JSON" "$ALLOWLIST_JSON" "${PENDING_ISSUES_JSON-[]}" "${FOLLOW_UPS_JSON-[]}" "$L0_CLEAR_PENDING") ||
        ! NEXT_BLOCKING=$(python3 -c "import json,sys; print(json.dumps(json.loads(sys.argv[1])['blocking']))" "$DISPOSITION") ||
        ! NEXT_FOLLOW_UPS=$(python3 -c "import json,sys; print(json.dumps(json.loads(sys.argv[1])['follow_ups']))" "$DISPOSITION") ||
        ! NEXT_ACTIONABLE=$(python3 -c 'import json,sys; v=json.loads(sys.argv[1])["actionable"]; assert isinstance(v, bool); print("true" if v else "false")' "$DISPOSITION"); then
@@ -499,6 +510,7 @@ fi
 if [ "$SKIP_LOOP" != true ]; then
   BLOCKING_ISSUES_JSON="$NEXT_BLOCKING"
   FOLLOW_UPS_JSON="$NEXT_FOLLOW_UPS"
+  if [ "$NEXT_BLOCKING" = "[]" ] && [ "$L0_CLEAR_PENDING" = true ]; then PENDING_ISSUES_JSON='[]'; fi
   ACTIONABLE="$NEXT_ACTIONABLE"
   SURVIVING_ISSUES_JSON="$BLOCKING_ISSUES_JSON"
   if [ "$BLOCKING_ISSUES_JSON" = "[]" ]; then
@@ -509,7 +521,7 @@ if [ "$SKIP_LOOP" != true ]; then
     SKIP_LOOP=true
   fi
 fi
-unset SCAN_SCOPE SCAN_VERIFIED_HEAD FULL_DIFF_CLEAN FULL_DIFF_VERIFIED
+unset SCAN_SCOPE SCAN_VERIFIED_HEAD FULL_DIFF_VERIFIED L0_CLEAR_PENDING
 ```
 
 Create a repair checkout only for actionable blockers. A follow-up-only review
@@ -581,10 +593,10 @@ exact, case-sensitive class covered by both records. Keep missing or other class
 `PENDING_ISSUES_JSON` and retain the full `SURVIVING_ISSUES_JSON` on abort. Only set
 `SCAN_SCOPE=full-diff` and `SCAN_VERIFIED_HEAD="$FIX_HEAD"` when the fresh L6 scan
 covers the entire `gh pr diff $PR_NUMBER` at `$FIX_HEAD` and rechecks pending blockers.
-Leave both unset for partial or unverified scans. Clearing the gate (`LANDED=1`,
-`clean` or `proportional-capped`) requires this verification even when
-`PENDING_ISSUES_JSON` is empty. Only a verified `NO ISSUES FOUND` can clear
-pending blockers. Keep unmatched blockers on hold for every other result.
+With zero blockers, this verified scan clears resolved pending blockers and lands
+as `clean` for `NO ISSUES FOUND` or `proportional-capped` if any follow-ups remain.
+Partial, unverified or stale-head scans and scans with blocking findings keep
+unmatched blockers on hold and never clear the gate.
 Honor L7's decision when researching the new repair.
 Do not replace the previous cycle's class evidence.
 
@@ -659,7 +671,7 @@ unset __ALLOWLIST_JSON
 Apply the recorded direction to the new research and fixer plan. Clear it before the next scan.
 
 ```bash
-unset PROGRESS_EVIDENCE "${JOINT_FIELDS[@]}" SCAN_SCOPE SCAN_VERIFIED_HEAD FULL_DIFF_CLEAN FULL_DIFF_VERIFIED
+unset PROGRESS_EVIDENCE "${JOINT_FIELDS[@]}" SCAN_SCOPE SCAN_VERIFIED_HEAD FULL_DIFF_VERIFIED L0_CLEAR_PENDING
 ```
 
 ### L3 — Call `mcp__ai-workflow-tools__implementation_agent`
@@ -789,11 +801,11 @@ or malformed scan leaves the previous blockers in place. Stop on a failed scan.
 Set `SCAN_SCOPE=full-diff` and `SCAN_VERIFIED_HEAD="$FIX_HEAD"` only if this fresh
 scan reviewed the entire `gh pr diff $PR_NUMBER` at `$FIX_HEAD` and rechecked all
 pending blockers. Leave both unset for narrowed, partial or unverified scans.
-Partial or unverified scans can never drop pending blockers or land as `clean`
-or `proportional-capped`. Even with empty `PENDING_ISSUES_JSON`, zero blockers
-without verified full-diff coverage must stop before recording the cycle.
-Only a verified `NO ISSUES FOUND` clears pending blockers. Otherwise reconcile
-fresh findings and keep every unmatched blocker on hold.
+A verified scan with zero blockers (`NO ISSUES FOUND` or follow-ups only)
+clears resolved pending blockers and lands as `clean` or, if follow-ups remain,
+`proportional-capped`. Partial, unverified or stale-head scans and scans with
+blocking findings keep unmatched blockers on hold and never clear the gate.
+Without verified coverage, stop a zero-blocker result before recording the cycle.
 
 ```bash
 verify_heads "$FIX_HEAD" || { abort_cycle "git-error"; break; }
@@ -858,14 +870,10 @@ if [ -z "${CHANGED_FILES_JSON//[[:space:]]/}" ] || [ "${CHANGED_FILES_JSON//[[:s
   abort_cycle "git-error"; break
 fi
 FULL_DIFF_VERIFIED=false
-FULL_DIFF_CLEAN=false
 if full_diff_verified_for "$FIX_HEAD"; then
   FULL_DIFF_VERIFIED=true
-  if [ "$CURRENT_ISSUES_JSON" = "[]" ]; then
-    FULL_DIFF_CLEAN=true
-  fi
 fi
-DISPOSITION=$(disposition_json "$CURRENT_ISSUES_JSON" "$CHANGED_FILES_JSON" "${PENDING_ISSUES_JSON-[]}" "${FOLLOW_UPS_JSON-[]}" "$FULL_DIFF_CLEAN") || { abort_cycle "tool-unavailable"; break; }
+DISPOSITION=$(disposition_json "$CURRENT_ISSUES_JSON" "$CHANGED_FILES_JSON" "${PENDING_ISSUES_JSON-[]}" "${FOLLOW_UPS_JSON-[]}" "$FULL_DIFF_VERIFIED") || { abort_cycle "tool-unavailable"; break; }
 NEXT_BLOCKING=$(python3 -c "import json,sys; print(json.dumps(json.loads(sys.argv[1])['blocking']))" "$DISPOSITION") || { abort_cycle "tool-unavailable"; break; }
 NEXT_FOLLOW_UPS=$(python3 -c "import json,sys; print(json.dumps(json.loads(sys.argv[1])['follow_ups']))" "$DISPOSITION") || { abort_cycle "tool-unavailable"; break; }
 if [ "$NEXT_BLOCKING" = "[]" ] && [ "$FULL_DIFF_VERIFIED" != true ]; then
@@ -873,11 +881,11 @@ if [ "$NEXT_BLOCKING" = "[]" ] && [ "$FULL_DIFF_VERIFIED" != true ]; then
 fi
 BLOCKING_ISSUES_JSON="$NEXT_BLOCKING"
 FOLLOW_UPS_JSON="$NEXT_FOLLOW_UPS"
-if [ "$FULL_DIFF_CLEAN" = true ]; then PENDING_ISSUES_JSON='[]'; fi
+if [ "$NEXT_BLOCKING" = "[]" ] && [ "$FULL_DIFF_VERIFIED" = true ]; then PENDING_ISSUES_JSON='[]'; fi
 LOOP_CYCLES=$CYCLE
 REVIEWED_HEAD=$FIX_HEAD
 SURVIVING_ISSUES_JSON="$BLOCKING_ISSUES_JSON"
-unset SCAN_SCOPE SCAN_VERIFIED_HEAD FULL_DIFF_CLEAN
+unset SCAN_SCOPE SCAN_VERIFIED_HEAD
 ```
 
 **A verified full-diff scan clears the gate with zero blocking findings.** When no blocking finding
