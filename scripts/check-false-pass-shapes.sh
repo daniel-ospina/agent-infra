@@ -380,22 +380,11 @@ function heredoc_at(line, p,   i, n, ch, name, after) {
     ch = substr(line, i, 1)
     if (ch == "\"" || ch == "\\" || ch == sq) i++
   }
-  # A separate descriptor starts another redirect (`<<SH 2>&1`). An adjacent
-  # digit is part of the delimiter word, including after a quoted fragment.
-  if (substr(line, i) ~ /^[ \t]+[0-9]+[<>]/) return name
-  while (i <= n && (substr(line, i, 1) == " " || substr(line, i, 1) == "\t")) i++
-  after = (i > n) ? "" : substr(line, i, 1)
-  # ⛔ A TRAILING COMMENT AFTER THE OPENER DOES NOT CANCEL IT (#2121 review round 4, P3). The `after`
-  # test rejected anything but a redirect/separator, so `cat <<BRIEF   # sticky note` was NOT recorded:
-  # its body was then walked as CODE, and a single apostrophe in prose opened the quote carry — turning
-  # a CORRECT file into a loud partial FAIL that named the wrong opener line. `#` is end-of-line here, on
-  # the SAME word-boundary rule strip_comment uses (so `<<A#B`, where `#` is part of the delimiter
-  # word, is still rejected rather than silently read as delimiter `A`).
-  if (after == "#" && (i == 1 || substr(line, i - 1, 1) ~ /[ \t;]/)) return name
-  # ⛔ A SECOND OPENER ON THE SAME LINE IS A REDIRECT, NOT A REJECTION (#2121 review round 4, P0).
-  # `cat <<A <<B` was rejected outright, so NEITHER body was recorded and both were walked as code.
-  # `<` is as much an operand boundary as `>` is.
-  if (after != "" && after != ">" && after != "<" && after != "|" && after != ";" && after != ")" && after != "&") return ""
+  # A delimiter ends at a word boundary. Later arguments and redirects
+  # (including 2>&1) belong to the command, while an adjacent suffix is
+  # part of the delimiter word and must never be silently truncated.
+  after = substr(line, i, 1)
+  if (after != "" && after !~ /[ \t<>|;)&]/) return ""
   return name
 }
 function command_words(prefix,   i, c, quote, words) {
@@ -408,23 +397,32 @@ function command_words(prefix,   i, c, quote, words) {
       if (c == quote) { quote = ""; continue }
       if (c ~ /[ \t<>]/) c = "_"
     } else if (c == sq || c == "\"") { quote = c; continue }
+    else if (c == ";" || c == ")" || (c == "#" && substr(prefix, i-1, 1) ~ /[ \t]/) ||
+             (c == "|" && substr(prefix, i-1, 1) != ">") ||
+             (c == "&" && substr(prefix, i-1, 1) !~ /[<>]/ && substr(prefix, i+1, 1) != ">")) break
     words = words c
   }
   return words
 }
-function shell_input(prefix,   args, n, k, stdin_script) {
+function shell_input(command,   args, n, k, stdin_script) {
   # Direct sh/bash invocations. A script filename or -c supplies the code
   # elsewhere, whereas -s allows positional arguments after the options.
-  # Keep quoted values together and remove earlier redirects with their
-  # targets before distinguishing options from a script filename.
-  sub(/[ \t][0-9]+$/, "", prefix)
-  prefix = command_words(prefix)
-  gsub(/(^[0-9]+|[ \t][0-9]+)?(&>>?|>[|]|[<>]+)[ \t]*[^ \t]+/, " ", prefix)
-  sub(/[ \t]+$/, "", prefix)
-  sub(/^[ \t(]*((!|env|command|if|then|elif|else|while|until|do|time|[A-Za-z_][A-Za-z0-9_]*=[^ \t]*)[ \t]+)*/, "", prefix)
-  if (!sub(/^(\/[^ \t]*\/)?(ba)?sh([ \t]+|$)/, "", prefix)) return 0
-  n = split(prefix, args, /[ \t]+/)
-  for (k = 1; k <= n; k++) {
+  # Redirects may precede or follow options. Keep the rest of the command.
+  command = command_words(command)
+  gsub(/(^[0-9]+|[ \t][0-9]+)?(&>>?|[<>]&|>[|]|<<-|[<>]+)[ \t]*[^ \t<>]+/, " ", command)
+  sub(/^[ \t(]+/, "", command); sub(/[ \t]+$/, "", command)
+  n = split(command, args, /[ \t]+/)
+  k = 1
+  while (k <= n && (args[k] ~ /^(time|!|command|if|then|elif|else|while|until|do)$/ ||
+                    args[k] ~ /^[A-Za-z_][A-Za-z0-9_]*=/)) k++
+  if (args[k] ~ /(^|\/)env$/) {
+    for (k++; k <= n; k++) {
+      if (args[k] ~ /^(-u|--unset|-C|--chdir)$/) { k++; continue }
+      if (args[k] !~ /^(-|[A-Za-z_][A-Za-z0-9_]*=)/) break
+    }
+  }
+  if (k > n || args[k] !~ /^(\/[^ \t]*\/)?(ba)?sh$/) return 0
+  for (k++; k <= n; k++) {
     if (args[k] == "-" || args[k] == "--") return stdin_script || k == n || args[k+1] ~ /^\/dev\/(stdin|fd\/0)$/
     if (args[k] == "--rcfile" || args[k] == "--init-file") { k++; continue }
     if (args[k] ~ /^--/) continue
@@ -774,7 +772,7 @@ function brace_delta(line,   i, n, c, d, qk, has_sh, start, cmd, prefix, last_cm
         if (substr(line, i + 2, 1) == "<") { i += 3; continue }
         HD_N++; HD_POSA[HD_N] = i; HD_SCRIPT[HD_N] = 0
         if (last_cmd != cmd) {
-          shell = shell_input(prefix)
+          shell = shell_input(substr(line, cmd))
           last_cmd = cmd; last_stdin = 0
         }
         if (shell && prefix !~ /[ \t][1-9][0-9]*$/) {

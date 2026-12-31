@@ -2628,6 +2628,32 @@ EOS
   ck $? "J9 bash $options still reads its script from the heredoc"
 done
 
+D="$(fixture j10)"
+cat > "$D/scripts/j10.sh" <<'EOS'
+#!/bin/bash
+out="$(env -i bash <<'SH' -s 2>&1
+verify() {
+  local result=$(read_config)
+}
+verify
+SH
+)"
+bash <<'DATA' -c 'cat'
+local ignored=$(broken)
+DATA
+out="$(bash <<'SCRIPT' 2>& 1
+verify() {
+  local result=$(read_config)
+}
+SCRIPT
+)"
+EOS
+bash -n "$D/scripts/j10.sh" || fail "J10 invalid fixture"
+out="$(run_check "$D")"; rc=$?
+[ "$rc" -eq 1 ] && grep -q '0 partial scan(s)' <<<"$out" && grep -q '2 finding(s)' <<<"$out" \
+  && grep -q 'j10.sh:4: discarded-status' <<<"$out" && grep -q 'j10.sh:14: discarded-status' <<<"$out"
+ck $? "J10 env options and arguments after a heredoc preserve the script source"
+
 # ── F. the real tree ────────────────────────────────────────────────────────hdr "F. the repo's own scan set is clean under the shipped baseline (this is what CI enforces)"
 
 out="$(bash "$CHECK" 2>&1)"; rc=$?
