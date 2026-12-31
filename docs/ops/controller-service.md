@@ -104,8 +104,8 @@ out **on a branch** — unmerged code a lane removes when it lands — and git a
 (`symbolic-ref -q HEAD` succeeds on a branch, fails on a detached HEAD). So a linked worktree **on a
 branch** is refused wherever it lives (`/tmp/wt-x`, `$HOME/wt-x`, `<repo>/.worktrees/x`); a **detached**
 one is admitted ONLY when it is the pin TREE this box records — the path in `$CELL_HOME/.harness-path`
-(override: `HARNESS_PIN_FILE`), or, when no record exists yet, under the bring-up's pin root
-`$CELL_HOME/harness` (override: `HARNESS_PIN_DIR`) — because detached is also the shape the fleet's
+(override: `HARNESS_PIN_FILE`) for a versioned snapshot. A legacy flat pin can use the declared root
+`$CELL_HOME/harness` (override: `HARNESS_PIN_DIR`). The checkout is checked because detached is also the shape the fleet's
 **drainer** gives a lane's
 scratch checkout (`ai-drainer.sh`: `git worktree add -f "$AI/wt-drainer-<name>" "$SEED_REF"`, removed with
 `worktree remove --force` when the lane ends), and that one lives under `$HOME`; **every** other detached

@@ -1270,8 +1270,7 @@ verify_unit() {
              "WantedBy=${WANTED_BY:-multi-user.target}"; do
         grep -qxF -- "$k" "$f" || { err "REFUSING: the rendered unit does not carry '$k'"; return 1; }
     done
-    # The ExecStart target must EXIST — see resolve_supervisor's note. Checked on the rendered text, not
-    # on $EXEC_SUPERVISOR, so a template that names a different path cannot pass this.
+    # The source must exist before installing the launcher and reloading the unit.
     [ -f "$SUPERVISOR" ] || { err "REFUSING: supervisor source $SUPERVISOR does not exist"; return 1; }
     return 0
 }

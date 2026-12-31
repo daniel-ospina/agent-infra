@@ -3765,18 +3765,20 @@ if [ -n "$PREFC_SHA" ] && git -C "$PREFC_REPO" worktree add --detach "$PREFC_DIR
     PREFC_PRUNE="$(SUP_EXTRA_ENV="HARNESS_REPO=$PREFC_REPO PIN_PROC_ROOT=$PREFC/neutral-proc" sup prefc prune --caches 2>&1)"
     [ ! -e "$PREFC_DIR" ] && ok '§P5: prune removed the previous pin' \
       || bad "§P5: prune fixture did not remove the previous pin: $PREFC_PRUNE"
-    [ "$(bash "$PREFC_EXEC" start 2>/dev/null)" = 'next supervisor: start' ] \
+    PREFC_LAUNCH=(env -u HARNESS_PIN_DIR HOME="$PREFC/home" CELL_HOME="$PREFC/home" ENV_FILE="$PREFC/home/keys.env")
+    [ "$(bnd "${PREFC_LAUNCH[@]}" bash "$PREFC_EXEC" start 2>/dev/null)" = 'next supervisor: start' ] \
       && ok '§P5: installed entrypoint starts the current supervisor after rotation and prune' \
       || bad '§P5: installed entrypoint could not start the new supervisor'
     rm -f "$PREFC/home/.harness-path"
     PREFC_START_RC=0
-    bash "$PREFC_EXEC" start >"$PREFC/launcher.log" 2>&1 || PREFC_START_RC=$?
-    [ "$PREFC_START_RC" -eq 127 ] && ok '§P5: a missing pin record fails without executing stale code' \
+    bnd "${PREFC_LAUNCH[@]}" bash "$PREFC_EXEC" start >"$PREFC/launcher.log" 2>&1 || PREFC_START_RC=$?
+    [ "$PREFC_START_RC" -eq 127 ] && grep -qF "controller pin: cannot read record $PREFC/home/.harness-path" "$PREFC/launcher.log" \
+      && ok '§P5: the launcher reports the missing record and exits 127' \
       || bad "§P5: missing record returned $PREFC_START_RC"
     printf '%s\n' "$PREFC_NEXT_DIR/scripts/orchestrator-harness" > "$PREFC/home/pin-override"
     printf 'HARNESS_PIN_FILE=%q\n' "$PREFC/home/pin-override" > "$PREFC/home/keys.env"
-    [ "$(ENV_FILE="$PREFC/home/keys.env" bash "$PREFC_EXEC" start 2>/dev/null)" = 'next supervisor: start' ] \
-      && ok '§P5: launcher and supervisor honor the same keys.env pin record' \
+    [ "$(bnd "${PREFC_LAUNCH[@]}" bash "$PREFC_EXEC" start 2>/dev/null)" = 'next supervisor: start' ] \
+      && ok '§P5: launcher honors the keys.env pin record override' \
       || bad '§P5: launcher ignored the keys.env pin record'
   else
     bad '§P5: could not create the replacement pin'
