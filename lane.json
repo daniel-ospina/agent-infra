@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/prd-daniel-ospina-tortoise-17964.log"
+    },
+    {
+      "kind": "branch",
+      "value": "feat/10464-measure-tiering-premise"
+    },
+    {
+      "kind": "sha",
+      "value": "c5452c2bfe7178f6a61bd3d5639636513a20ab95"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/prd-17964"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 44,
+  "ended_at": 1798755570,
+  "exit_code": 0,
+  "heartbeat_at": 1798755570,
+  "host": "pi-cell-5",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-5.kbg-prd-daniel-ospina-tortoise-17964-1798755526-p1582965-34cde09a",
+  "lease_until": 1798792170,
+  "pid": 1582965,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1798755526,
+  "state": "DONE",
+  "tag": "prd-daniel-ospina-tortoise-17964",
+  "worktree": "/home/cmux/tortoise/.worktrees/prd-17964"
+}
