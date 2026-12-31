@@ -207,6 +207,24 @@ _lc_refusal_exit() {
   _rc="$(printf '%s\n' "$_tail" | sed -n 's/.*\[singleton\] rc=\([0-9][0-9]*\).*/\1/p' | head -1)"
   _lc_err "'$S' controller REFUSED to start: this state dir already has a controller, or has a lock record that cannot be judged ([singleton] in $_LC_LOG names the holder and the reason) — propagating the loop's own refusal code so launchd and harness-up report a REFUSAL, not a crash"
   if [ "${_rc:-}" = "2" ]; then exit 74; fi
+  # KeepAlive would immediately create another pane while the same holder is alive.
+  # Watch the lock read-only and let launchd restart us once it can make progress.
+  local lock="$_LC_STATE/.orch.lock" state_lib pid epoch age_rc
+  state_lib="$(dirname "${BASH_SOURCE[0]}")/controller-state.sh"
+  if [ -r "$state_lib" ]; then
+    source "$state_lib"
+    pid="$(orc_lock_pid "$lock")"
+    epoch="$(orc_mtime "$lock")"
+    while [ -n "$pid" ] && [ "$pid" -gt 1 ] 2>/dev/null &&
+          kill -0 "$pid" 2>/dev/null &&
+          [ "$(orc_lock_pid "$lock")" = "$pid" ] &&
+          [ "$(orc_mtime "$lock")" = "$epoch" ]; do
+      age_rc=0
+      orc_began_after "$pid" "$epoch" || age_rc=$?
+      [ "$age_rc" = 1 ] || break
+      sleep 5
+    done
+  fi
   exit 75
 }
 

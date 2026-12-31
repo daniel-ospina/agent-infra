@@ -619,8 +619,19 @@ def _checkout_that_proves(slug: str, env: dict) -> tuple[str, str]:
     cwd was never needed. An unreadable cwd is reported in the notes, never swallowed.
     """
     notes = []
-    for src in ("REPO", "cwd"):
-        cand = (env.get("REPO") or "").strip() if src == "REPO" else _safe_cwd()
+    for src in ("REPO", "cwd", "launchd checkout"):
+        if src == "REPO":
+            cand = (env.get("REPO") or "").strip()
+        elif src == "cwd":
+            cand = _safe_cwd()
+        else:
+            home = env.get("HOME", "")
+            if env.get("PR_DOCTOR_LAUNCHD") != "1" or not os.path.isabs(home):
+                continue
+            name = slug.rsplit("/", 1)[-1]
+            if name in ("", ".", ".."):
+                continue
+            cand = os.path.join(home, name)
         if not cand:
             notes.append("REPO is not set" if src == "REPO" else
                          "cwd unreadable (OSError): the OS refused to report the process's cwd")
@@ -723,6 +734,8 @@ def resolve_repo(explicit: str | None = None, env: dict | None = None,
                     "%s was given as the checkout of %s but it is a checkout of %s -- refusing to "
                     "grade a repo the checkout does not prove" % (checkout_hint, slug, got))
             ck, why2 = _checkout_that_proves(slug, env)
+            if ck:
+                return slug, ck, src, ""
             return slug, ck, src, "%s does not prove a repo (%s)%s" % (
                 checkout_hint, why, ("; " + why2) if why2 else "")
         ck, why = _checkout_that_proves(slug, env)
@@ -754,6 +767,8 @@ def resolve_repo(explicit: str | None = None, env: dict | None = None,
                     "%s -- refusing to pick one (set OR to the checkout's repo, or REPO to a '%s' "
                     "checkout)" % (slug, repo_env, got, slug))
             ck, why2 = _checkout_that_proves(slug, env)
+            if ck:
+                return slug, ck, "OR", ""
             return slug, ck, "OR", "REPO=%s does not prove a repo (%s)%s" % (
                 repo_env, why, ("; " + why2) if why2 else "")
         ck, why = _checkout_that_proves(slug, env)

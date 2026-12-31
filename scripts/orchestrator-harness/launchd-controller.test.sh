@@ -403,6 +403,30 @@ if grep -q 'REFUSED to start' "$I_ERR"; then
 else
   bad "case I: no refusal line on stderr — the operator gets a crash framing"
 fi
+# A real holder keeps the supervisor alive after the refusing pane disappears.
+sleep 30 &
+holder_pid=$!
+printf '%s\n' "$holder_pid" > "$REFUSAL_O/.orch.lock"
+O="$REFUSAL_O" CONTROLLER_RESTART_FLOOR=0 bash "$TARGET" >"$TMP/held.out" 2>"$TMP/held.err" &
+held_pid=$!
+for ((attempt=0; attempt<150; attempt++)); do
+  grep -q 'REFUSED to start' "$TMP/held.err" && break
+  sleep 0.1
+done
+sleep 1
+if grep -q 'REFUSED to start' "$TMP/held.err" && kill -0 "$held_pid" 2>/dev/null; then
+  ok "case I held: the wrapper stays resident after the pane refuses"
+else
+  bad "case I held: the wrapper did not stay resident after the pane refused"
+fi
+kill "$holder_pid" 2>/dev/null || true
+wait "$holder_pid" 2>/dev/null || true
+wait "$held_pid"; held_rc=$?
+if [ "$held_rc" = 75 ] && [ "$(cat "$REFUSAL_O/.orch.lock")" = "$holder_pid" ]; then
+  ok "case I held: the wrapper exits 75 when the holder dies and leaves the lock for normal reclaim"
+else
+  bad "case I held: expected exit 75 and the original lock"
+fi
 # ⛔ NON-VACUITY CONTROL: the same path must still report a genuine early death as 69. Without this,
 # a wrapper that answered 75 for everything would pass the two checks above.
 DEAD_O="$TMP/o-dead"; mkdir -p "$DEAD_O/logs"

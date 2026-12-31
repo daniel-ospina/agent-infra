@@ -604,6 +604,17 @@ launchd-spawned `bash`/`git` cannot read a repo under `~/Documents`, so a `bash`
 fail closed every ten minutes while `launchctl list` showed it healthy. No usable
 interpreter is a refusal at install time.
 
+For a Mac checkout outside protected folders, set `HARNESS_APPLY_REPO` to its absolute
+path when running `scripts/install-harness-apply-timer.sh --install`. The installer
+records the checkout in the plist. Run the install from a terminal with access to the
+checkout and use the installer's `--status` after the first pass.
+
+If the pass records `rc=24 action=farm-drift`, follow the remedy in the status and
+inspect the named rows. On the Mac in #5013, the launcher reached the guard and found
+up to 41 stale or unsourced farm entries. Reconcile the farm using the documented
+`pi-bootstrap/setup.sh` remedy from a pin-consistent checkout, then verify a fresh
+pass grades it clean. A readable checkout alone cannot clear a farm-drift refusal.
+
 ## Declared limits
 
 ⛔ **An agent cannot execute the pass from a dirty checkout, by design.**

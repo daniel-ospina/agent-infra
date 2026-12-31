@@ -1417,12 +1417,9 @@ hu_row_exec() {
 #                     `launchd.out` (where a `echo` goes — not stderr).
 #   REFUSED-SINGLETON last exit = 75: `orch-loop.sh` REFUSED to start because this state dir already
 #                     has a controller (agent-infra#2095). ⛔ THIS IS THE STATE THE `EXITED-CLEAN` ROW
-#                     ABOVE USED TO COVER, and it must not fall through to DIED: the refusal is
-#                     correct and repeats on every ThrottleInterval for as long as the other
-#                     controller lives, so `DIED … every attempt is failing` would be a permanent
-#                     FALSE-RED on a healthy box — the mirror of the false-green the old silent
-#                     `exit 0` produced. `[singleton]` in `orch-loop.log` names the holder pid, the
-#                     state dir and the reason; an unreadable record fails CLOSED by design.
+#                     ABOVE USED TO COVER. The wrapper stays resident while it can verify the holder
+#                     and reports 75 when it exits. `[singleton]` in `orch-loop.log` names the holder
+#                     pid, the state dir and the reason.
 #   REFUSED-UNJUDGED last exit = 74: the loop could NOT JUDGE the lock record, so it refused rather
 #                     than displace a controller it cannot identify. ⛔ ITS REMEDY IS OPPOSITE
 #                     TO REFUSED-SINGLETON's: there, the holder is the authority and the lock must be
@@ -1506,10 +1503,8 @@ hp_launchd_dead_text() { # <label>
     # "already running (pid N)" and `exit 0` — the false PASS this row was written around — and a
     # reviewer measured that removing it left THIS row as the one shipped consumer whose branch logic
     # depended on the old code: exit 75 fell through to `DIED … every attempt is failing`, a
-    # FALSE-RED on a correct refusal that repeats every ThrottleInterval for as long as the other
-    # controller legitimately holds the state dir. The two states have opposite remedies, so they
-    # must not share a row: a refusal means "nothing to do here", DIED means "the loop is broken".
-    printf 'REFUSED-SINGLETON (last exit 75%s — orch-loop.sh REFUSED to start because this state dir already has a controller, which is the singleton working, not a crash. It keeps exiting 75 on every ThrottleInterval for as long as that controller lives. Confirm with: tail -3 %s/logs/orch-loop.log — a [singleton] line names the holder pid, the state dir and the reason. The holder is the authority, so do NOT remove %s/.orch.lock while it runs; if the [singleton] line names a pid that is not an orch-loop.sh of %s, read the reason it gives — an unreadable record fails CLOSED by design)' \
+    # A refusal and a startup crash have different remedies.
+    printf 'REFUSED-SINGLETON (last exit 75%s — orch-loop.sh refused to start because this state dir had a controller, which is the singleton working. The launchd wrapper waits while it can verify the live holder. Confirm with: tail -3 %s/logs/orch-loop.log — a [singleton] line names the holder pid, the state dir and the reason. Leave %s/.orch.lock in place while the holder runs. If the line names a pid that is not an orch-loop.sh of %s, read its reason)' \
       "$seen" "$state" "$state" "$O"
   elif [ "$lexit" = "74" ]; then
     # ⛔ UNJUDGED IS NOT HELD (fresh-context review of #3846). HELD means "nothing to do"; this means
