@@ -417,8 +417,6 @@ Return:
 
 ## Phase 5.5b — full-diamond-verify: Verify All 4 Phases (Micro only)
 
-**Purpose:** Micro tier runs all 4 diamond phases with 1 sub-agent each. A single verifier checks all phases at the end — catching the same failure modes as the Standard/Complex gates but with proportional cost.
-
 <!-- contract:micro-gate:start -->
 ### Gate Mechanics
 

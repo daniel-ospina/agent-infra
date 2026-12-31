@@ -130,9 +130,9 @@ Dispatch via Pi `task` per §Proportional Review Cycles. Provide the plan, issue
 Include `review-discipline` §Scoping and plan inventories in the prompt. Apply its discovery coverage rule. Keep covered illustrative omissions as separate `[P3]` notes outside `ISSUE:` blocks and the fix loop. Wrong executable instructions, public contracts and actual coverage gaps still block. Append this instruction to each assigned prompt for lenses #1–#4.
 
 > Grade structural flaws P0, important gaps P1 and improvements P2. If no issues or only [P3] notes remain, return `NO ISSUES FOUND` verbatim.
-<!-- contract:plan-verdicts:end -->
 
 Every reviewer reads whichever of `## Verified Research Context` and `## Prior State (Tortoise)` are present **before** judging — an absent section means none was available, not a finding. Treat them as strong but fallible: where a reviewer doubts a finding it verifies the claim itself rather than inheriting it.
+<!-- contract:plan-verdicts:end -->
 
 ---
 

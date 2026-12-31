@@ -326,7 +326,7 @@ const gateContracts = {
     "plan-dispatch": "a0915b9af99879e0219f37bab09b1f8ca43026615c016123bf0e3376d65a989e",
     "plan-flow": "bbcc65699d48bbc7d2ddabb200623c41ef69e7f3274b5df2a90fbde18acefce3",
     "plan-repairs": "c5a7073985c2099fc6a59a377ce2a44c77121df6b0a20d2e86a1ba4c8c9ca6e8",
-    "plan-verdicts": "db5350600aee7d0c2ab0de428c43804225fda41ded2da247bb64f492a83fc7ad",
+    "plan-verdicts": "a83cae848faca1d9f251826040fd7d7436428061dc1ad253702c52519241dd8c",
     "plan-lenses": "67f534df6d9f96f7692c81af73ad9de9290c15d881a67198196db7aa1ad40e4c",
     "advisory-verdict": "9afa00f8086ee3c3455706f1f4d31a22eb7792c4d1f1a9410c1244a519caf02f",
     "plan-confidence": "23ca1e30bc4fa65a0be38c2080c915f674dc143d96407f203ea21017a39098d0",
@@ -342,6 +342,10 @@ const gateContracts = {
     "inventories": "c758b8986ddf0893f85bfd30ff3330716edc5486f7ffabe980566bbd58c5d162",
     "reviewer-output": "3f1e3d60641175bc0ac17fdac03c84af387ef05c8ec1a65500e4c08ddf79c557",
     "dispatch-owners": "e03774146d30d7c3eda2781cf333ffe17944ac57fc744375374d472fe45eb978",
+  },
+  "proportional-gates": {
+    "proportional-dispatch": "6045f696e36f31002919a8ccc0d6851fdb3bc3fc03837bfb22883b268a5fa573",
+    "threat-limits": "804f75dca479d5903ebf83706b547efbdd341076b7efde77f46af6abdc8120e4",
   },
   "code-review": {
     "panel-dispatch": "f8da0b1244e41a4d32a991e163d4b390d4659a726662e119671609d567813d99",
@@ -404,7 +408,7 @@ for (const name of skills) {
   });
 }
 
-for (const name of [...skills, "proportional-gates"]) {
+for (const name of skills) {
   const markdown = skillText(name);
   test(name + " rejects conflicting instructions outside the contracts", () => {
     checkDirectives(markdown);
@@ -486,21 +490,6 @@ test("R3: the lens parser itself rejects High without #4", () => {
   throws(() => checkPlanLenses(changed), /required plan lenses/);
 });
 
-function checkProportionalDispatch(markdown: string) {
-  const rules = markdown.split("\n").filter(line => line.startsWith("**Proportional dispatch.**"));
-  deepEqual(rules, ["**Proportional dispatch.** The Reviewers column sets the code panel ceiling. " +
-    "Keep all eligible High-risk lenses within that ceiling and the independent infrastructure reviewer when required. " +
-    "Any parallel review needs distinct lenses or distinct model families. Never pad a panel with copies of the same brief on the same model."],
-    "proportional dispatch rule");
-}
-
-test("proportional-gates requires reviewer diversity across the whole panel", () => {
-  const source = skillText("proportional-gates");
-  checkProportionalDispatch(source);
-  throws(() => checkProportionalDispatch(source.replace("needs distinct lenses", "does not need distinct lenses")),
-    /proportional dispatch rule/);
-});
-
 // Mutate the live contract in its file, then rerun the same check. A stale
 // mutation target or a failure attributed to a different section fails the test.
 function rejectChanges(name: GateSkill, id: string, mutations: [string, string][]) {
@@ -574,6 +563,7 @@ rejectChanges("plan-review", "plan-dispatch", [
 ]);
 rejectChanges("plan-review", "plan-verdicts", [
   ["each verifier", "any one verifier"],
+  ["it verifies the claim itself", "it accepts the claim without checking"],
   ["A missing response blocks", "A missing response passes"],
   ["covered illustrative", "uncovered illustrative"],
   ["still block", "are [P3] notes"],
@@ -622,6 +612,14 @@ rejectChanges("review-discipline", "reviewer-output", [
   ["are NOT annotations", "are annotations"],
 ]);
 rejectChanges("review-discipline", "dispatch-owners", [["Require distinct lenses", "Do not require distinct lenses"]]);
+rejectChanges("proportional-gates", "proportional-dispatch", [
+  ["first pass as cycle 1", "first pass as cycle 0"],
+  ["needs distinct lenses", "does not need distinct lenses"],
+  ["without requiring one dispatch per question", "requiring one dispatch per question"],
+]);
+rejectChanges("proportional-gates", "threat-limits", [
+  ["Plan review retains its two-cycle cap", "Plan review retains its twenty-cycle cap"],
+]);
 rejectChanges("code-review", "panel-dispatch", [
   ["Require distinct lenses", "Do not require distinct lenses"],
   ["**A — Guidance & History**", "**A — Guidance & History** (always above Low)"],
