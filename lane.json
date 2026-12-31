@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/dmeer-1987-fix-r2.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/1894-linkedin-catchup-nav"
+    },
+    {
+      "kind": "sha",
+      "value": "8acb80dbab9afa5f2c0a25c7ae7b2b1e28493805"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/DMeer/.worktrees/dmeer-1894-li-catchup-nav"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 184,
+  "ended_at": 1798755968,
+  "exit_code": 0,
+  "heartbeat_at": 1798755968,
+  "host": "pi-cell-5",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "pi-cell-5.kprfix-dmeer-1987-fix-r2-1798755784-p1819134-66c02ab9",
+  "lease_until": 1798792568,
+  "pid": 1819134,
+  "reason": null,
+  "repo": "daniel-ospina/DMeer",
+  "schema": 1,
+  "started_at": 1798755784,
+  "state": "DONE",
+  "tag": "dmeer-1987-fix-r2",
+  "worktree": "/home/cmux/DMeer/.worktrees/dmeer-1894-li-catchup-nav"
+}
