@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/dmeer-1756-x-follower-stall.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/1756-x-follower-sequence-stall-v2"
+    },
+    {
+      "kind": "sha",
+      "value": "9da0240bd63d6ae1fff8c82bfdfa3d87b74faffd"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/DMeer/.worktrees/dmeer-1756-x-follower-stall"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 298,
+  "ended_at": 1798754784,
+  "exit_code": 0,
+  "heartbeat_at": 1798754784,
+  "host": "pi-cell-5",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-5.kbg-dmeer-1756-x-follower-stall-1798754486-p509083-908c9f33",
+  "lease_until": 1798791384,
+  "pid": 509083,
+  "reason": null,
+  "repo": "daniel-ospina/DMeer",
+  "schema": 1,
+  "started_at": 1798754486,
+  "state": "DONE",
+  "tag": "dmeer-1756-x-follower-stall",
+  "worktree": "/home/cmux/DMeer/.worktrees/dmeer-1756-x-follower-stall"
+}
