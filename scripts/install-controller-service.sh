@@ -55,7 +55,7 @@ fi
 #
 # Env seams (tests + unusual cells):
 #   ORCH_SUPERVISOR        the supervisor entry point the unit runs
-#                          (default: $HOME/.pi/agent/scripts/cloud-cell-supervisor.sh, else beside this)
+#                          (default: recorded pin, farmed copy, then beside this installer)
 #                          ⛔ REFUSED when it resolves into a lane worktree — a LINKED git worktree checked
 #                          out on a BRANCH, a DETACHED one that is not this box's recorded harness pin, or the
 #                          fleet's scratch shapes (`*/.worktrees/*`, `/tmp/wt-*`, …) — or under a temporary root
@@ -65,8 +65,7 @@ fi
 #                          it, so the fleet still believes the box has a dispatcher. The refusal names the
 #                          durable alternatives (the farm,
 #                          $AGENT_INFRA_PATH/scripts, the harness pin)
-#   ORCH_SUPERVISOR_PREFER a CALLER's preference (cloud-cell-bringup.sh names the layer checkout it just
-#                          installed). A non-durable one is SKIPPED with a loud note and the next candidate is
+#   ORCH_SUPERVISOR_PREFER a caller's preference. A non-durable path is skipped with a note and the next candidate is
 #                          used — a preference never silently becomes the boot entry point, and it never
 #                          withholds the unit a durable candidate can supply
 #   AGENT_INFRA_PATH       the checkout this box declares as its deployment surface — one of the roots the
@@ -74,11 +73,8 @@ fi
 #                          /tmp, so "under /tmp" alone cannot be the rule). ⛔ IT DOES NOT LAUNDER A WORKTREE:
 #                          a linked worktree is refused before any declaration is consulted, and it finds
 #                          templates too (see TEMPLATES_DIR below)
-#   HARNESS_PIN_FILE       the record naming THIS box's harness pin (default $CELL_HOME/.harness-path). Used
-#                          only to ADMIT a DETACHED linked worktree — the bring-up creates the pin with
-#                          `git worktree add --detach`, so the refusal cannot reject `linked worktree` as a
-#                          class. A detached worktree the record does not name is refused: the fleet's
-#                          drainer gives a LANE's scratch checkout that same shape under $HOME
+#   HARNESS_PIN_FILE       the record used to admit the detached deployment worktree and resolve it
+#                          at each service start (default $CELL_HOME/.harness-path).
 #   HARNESS_PIN_DIR        the pin ROOT accepted while no record exists yet (default $CELL_HOME/harness)
 #   ORCH_RESTART_SEC       the rendered RestartSec (default 15; a whole number of seconds, >= 1)
 #   ORCH_START_TIMEOUT_SEC the ORPHAN-handover ceiling (default 60; a whole number, and one that fits
@@ -317,20 +313,15 @@ pin_root_of_this_box() {
 # bring-up materialised this run is the one the record names), so "newest pin" is not guessed by glob order;
 # the `<root>/<sha>` scan is the fallback for a box whose record is absent or names only the root.
 pin_supervisor_of_this_box() {
-    local f p tree root t
-    f="${HARNESS_PIN_FILE:-$CELL_HOME/.harness-path}"
-    if [ -f "$f" ]; then
-        p="$(head -1 "$f" 2>/dev/null)"
-        while [ "${p%/}" != "$p" ]; do p="${p%/}"; done
-        case "$p" in
-            */scripts/orchestrator-harness)
-                tree="$(dirname "$(dirname "$p")")"
-                if [ -f "$tree/scripts/cloud-cell-supervisor.sh" ]; then
-                    printf '%s\n' "$tree/scripts/cloud-cell-supervisor.sh"
-                    return 0
-                fi ;;
-        esac
-    fi
+    local p="$1" root t
+    case "$p" in
+        /*/scripts/orchestrator-harness)
+            p="${p%/orchestrator-harness}/cloud-cell-supervisor.sh"
+            if [ -f "$p" ]; then
+                printf '%s\n' "$p"
+                return 0
+            fi ;;
+    esac
     root="$(pin_root_of_this_box)"
     [ -n "$root" ] || return 0
     # the flat-pin layout the guard also admits: the pin ROOT is itself the worktree
@@ -717,26 +708,31 @@ scratch_supervisor_reason() {
 }
 
 SUPERVISOR=""
+EXEC_SUPERVISOR=""
+PIN_RECORD=""
 resolve_supervisor() {
-    # ⛔ TWO KINDS OF CANDIDATE, AND THE DIFFERENCE IS WHO DECIDED (agent-infra#2697). `ORCH_SUPERVISOR`
-    # is the OPERATOR's requirement for this box — a non-durable one is REFUSED, never silently swapped for
-    # something else, because the operator named exactly what the unit should run. `ORCH_SUPERVISOR_PREFER`
-    # is a CALLER's preference: `cloud-cell-bringup.sh` names the layer checkout it has just installed, so
-    # the unit runs the layer's code rather than a possibly-stale farm (that call site's recorded reason).
-    # On a durable checkout the preference is honoured unchanged; on a LANE WORKTREE — the measured #2697
-    # shape — it is SKIPPED with a loud note instead of arming a unit at a path a lane reaps. What counts as
-    # durable still has exactly ONE owner (this guard), so the two call sites cannot drift apart.
-    local c r why hard i beside pin_sup
+    # An explicit operator requirement must pass the durability guard. Caller
+    # preferences can fall through to the recorded pin or another durable path.
+    local c r why hard i beside pin_sup record record_dir pin_entry="" record_parent="" pin_root tree
     local -a cands candk
     beside="$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd)/cloud-cell-supervisor.sh"
-    # ⛔ THE HARNESS PIN IS THE THIRD KIND OF CANDIDATE, AND IT IS THE ONE THE REFUSAL ALREADY RECOMMENDS
-    # (review-8 P1, MEASURED). Preference strength, like the layer: it is the box's own pinned revision, not an
-    # operator's named requirement, so an unusable pin is skipped loudly rather than aborting. It sits BEFORE
-    # the two farm candidates because a pin is this cell's revision and the farm is a possibly-stale copy of
-    # another box's; it sits AFTER the layer preference because the layer is the code this bring-up just
-    # installed. Placed after `beside` only in the `cands` literal sense — the ORDER of the loop is what
-    # decides, so index 2 is the pin and the two farm paths follow it.
-    pin_sup="$(pin_supervisor_of_this_box 2>/dev/null | head -1)"
+    record="${HARNESS_PIN_FILE:-$CELL_HOME/.harness-path}"
+    case "$record" in /*) ;; *) record="$PWD/$record" ;; esac
+    record_dir=""
+    if [ -f "$record" ]; then
+        record_dir="$(head -1 "$record" 2>/dev/null)" || record_dir=""
+    fi
+    while [ "${record_dir%/}" != "$record_dir" ]; do record_dir="${record_dir%/}"; done
+    case "$record_dir" in
+        /*/scripts/orchestrator-harness)
+            pin_entry="$(canon_file "${record_dir%/orchestrator-harness}/cloud-cell-supervisor.sh")"
+            tree="$(canon_dir "${record_dir%/scripts/orchestrator-harness}")"
+            if [[ "${tree##*/}" =~ ^[0-9a-f]{7,40}$ ]]; then
+                record_parent="${tree%/*}"
+            fi ;;
+    esac
+    # The recorded pin advances even when the farm and installer checkout stand still.
+    pin_sup="$(pin_supervisor_of_this_box "$record_dir" 2>/dev/null | head -1)"
     cands=( "${ORCH_SUPERVISOR:-}" "${ORCH_SUPERVISOR_PREFER:-}" "$pin_sup" \
             "$HOME/.pi/agent/scripts/cloud-cell-supervisor.sh" "$beside" )
     candk=( 1 0 0 0 0 )
@@ -843,7 +839,29 @@ resolve_supervisor() {
         err "  Durable roots this box declares: CELL_HOME=$CELL_HOME, HOME=$HOME${AGENT_INFRA_PATH:+, AGENT_INFRA_PATH=$AGENT_INFRA_PATH}"
         return 1
     }
-    supervisor_pin
+    EXEC_SUPERVISOR="$SUPERVISOR"
+    if [ "$pin_entry" = "$SUPERVISOR" ]; then
+        PIN_RECORD="$record"
+        EXEC_SUPERVISOR="$(canon_dir "$CELL_HOME")/.${UNIT_NAME}.pin-exec.sh"
+        case "$EXEC_SUPERVISOR" in
+            "$CANON_UNRESOLVED"*|*[[:space:]]*|*'"'*|*"'"*|*\\*|*%*|*'$'*)
+                err "REFUSING: systemd cannot carry pin launcher path '$EXEC_SUPERVISOR' in ExecStart."
+                return 1 ;;
+        esac
+    fi
+    # A versioned snapshot without a matching record has no way to follow rotation.
+    pin_root="$(canon_dir "${HARNESS_PIN_DIR:-$CELL_HOME/harness}")"
+    tree="${SUPERVISOR%/scripts/cloud-cell-supervisor.sh}"
+    if [ -z "$PIN_RECORD" ] && [[ "${tree##*/}" =~ ^[0-9a-f]{7,40}$ ]] &&
+       { [ "${tree%/*}" = "$pin_root" ] || [ "${tree%/*}" = "$record_parent" ]; }; then
+        err "REFUSING: $SUPERVISOR is a pin snapshot without a matching record at $record. Run cloud-cell-bringup.sh to converge the pin first."
+        return 1
+    fi
+    if [ -n "$PIN_RECORD" ]; then
+        SUPERVISOR_PIN=follow-current-pin
+    else
+        supervisor_pin
+    fi
 }
 
 # ⛔ RECORD THE REVISION THE UNIT WILL RUN, NOT JUST THE PATH (agent-infra#2697, third bullet). The other
@@ -1159,6 +1177,49 @@ choose_target() {
     return 1
 }
 
+# Stage in the destination directory so a concurrent start sees a complete launcher.
+install_pin_launcher() {
+    local stage
+    stage="$(mktemp "${EXEC_SUPERVISOR}.XXXXXX")" || return 1
+    if {
+        printf '#!/bin/bash\nexport HARNESS_PIN_FILE=%q\n' "$PIN_RECORD"
+        if [ -n "${HARNESS_PIN_DIR:-}" ]; then
+            printf 'export HARNESS_PIN_DIR=%q\n' "$HARNESS_PIN_DIR"
+        fi
+        cat <<'PIN_EXEC'
+# Evaluate the same override as the supervisor without changing its launch environment.
+record="$(
+    if [ -f "${ENV_FILE:-}" ]; then
+        /bin/bash -n "$ENV_FILE" || exit 1
+        set -a
+        . "$ENV_FILE" >/dev/null
+        set +a
+    fi
+    printf '%s' "${HARNESS_PIN_FILE:-$CELL_HOME/.harness-path}"
+)"
+if [ ! -f "$record" ] || ! pin="$(head -1 "$record")"; then
+    printf 'controller pin: cannot read record %s\n' "${record:-$HARNESS_PIN_FILE}" >&2
+    exit 127
+fi
+while [ "${pin%/}" != "$pin" ]; do pin="${pin%/}"; done
+case "$pin" in
+    /*/scripts/orchestrator-harness)
+        supervisor="${pin%/orchestrator-harness}/cloud-cell-supervisor.sh"
+        if [ -f "$supervisor" ] && [ -r "$supervisor" ]; then
+            printf 'controller pin: executing %s\n' "$supervisor" >&2
+            exec /bin/bash "$supervisor" "$@"
+        fi ;;
+esac
+printf 'controller pin: no readable supervisor at the path recorded in %s: %s\n' "$record" "$pin" >&2
+exit 127
+PIN_EXEC
+    } >"$stage" && chmod 0755 "$stage" && mv -fT "$stage" "$EXEC_SUPERVISOR"; then
+        return 0
+    fi
+    rm -f "$stage"
+    return 1
+}
+
 # render <template> <dest> — the ONE place placeholders are substituted. Both failure modes are caught:
 # an unresolved `{{…}}` token (a template line with no rule — the unit then carries a literal path that
 # never resolves) and an empty substitution (an `Environment=` with no value, which for SCOPE/ENV_FILE is
@@ -1170,7 +1231,7 @@ render() {
         -e "s|{{CELL_HOME}}|$(sed_esc "$CELL_HOME")|g" \
         -e "s|{{ENV_FILE}}|$(sed_esc "$ENV_FILE")|g" \
         -e "s|{{PATH}}|$(sed_esc "$PATH")|g" \
-        -e "s|{{SUPERVISOR}}|$(sed_esc "$SUPERVISOR")|g" \
+        -e "s|{{SUPERVISOR}}|$(sed_esc "$EXEC_SUPERVISOR")|g" \
         -e "s|{{SUPERVISOR_PIN}}|$(sed_esc "$SUPERVISOR_PIN")|g" \
         -e "s|{{RESTART_SEC}}|$RESTART_SEC|g" \
         -e "s|{{START_TIMEOUT_SEC}}|$START_TIMEOUT_SEC|g" \
@@ -1205,13 +1266,13 @@ verify_unit() {
              "Environment=ORCH_FOREGROUND=1" "Environment=O=$O" \
              "Environment=ORCH_SUPERVISOR_PIN=$SUPERVISOR_PIN" \
              "Environment=CONTROLLER_UNIT=$UNIT_NAME" \
-             "ExecStart=/bin/bash $SUPERVISOR start" "User=$(id -un)" \
+             "ExecStart=/bin/bash $EXEC_SUPERVISOR start" "User=$(id -un)" \
              "WantedBy=${WANTED_BY:-multi-user.target}"; do
         grep -qxF -- "$k" "$f" || { err "REFUSING: the rendered unit does not carry '$k'"; return 1; }
     done
     # The ExecStart target must EXIST — see resolve_supervisor's note. Checked on the rendered text, not
-    # on $SUPERVISOR, so a template that names a different path cannot pass this.
-    [ -f "$SUPERVISOR" ] || { err "REFUSING: ExecStart names $SUPERVISOR, which does not exist"; return 1; }
+    # on $EXEC_SUPERVISOR, so a template that names a different path cannot pass this.
+    [ -f "$SUPERVISOR" ] || { err "REFUSING: supervisor source $SUPERVISOR does not exist"; return 1; }
     return 0
 }
 
@@ -1610,6 +1671,10 @@ do_install() {
         *) [ "$TARGET" = "override" ] || { err "REFUSING: $UNIT_DIR is not a persistent unit scope"; rm -rf "$tmpd"; return 1; } ;;
     esac
 
+    if [ -n "$PIN_RECORD" ] && ! install_pin_launcher; then
+        err "could not install pin launcher at $EXEC_SUPERVISOR"
+        rm -rf "$tmpd"; return 1
+    fi
     mkdir -p "$UNIT_DIR" 2>/dev/null || { err "cannot create $UNIT_DIR"; rm -rf "$tmpd"; return 1; }
     # IDEMPOTENT: report whether the bytes moved, so a second install is visibly a no-op. The write is
     # staged-then-renamed so a live systemd never reads a half-written unit.
@@ -1883,7 +1948,7 @@ do_install() {
         log_line "            controller's tree inherits ORCH_FOREGROUND=1, and an unpinned start would re-parent the"
         log_line "            controller into that shell while the unit stays enabled.)"
     fi
-    log_line "  exec:    /bin/bash $SUPERVISOR start   (ORCH_FOREGROUND=1 — the controller is the unit's main process)"
+    log_line "  exec:    /bin/bash $EXEC_SUPERVISOR start   (ORCH_FOREGROUND=1 — the controller is the unit's main process)"
     log_line "  state:   $O   (env: $ENV_FILE)"
     log_line "  controller pid: $pid"
     local age

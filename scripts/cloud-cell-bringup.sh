@@ -2916,19 +2916,10 @@ check_controller_service() {
   # comment claimed one: the operational-layer step re-farms this installer from the layer earlier in the
   # same run, so both orders resolve byte-identical files and a sentinel arm stays green either way. An
   # arm that cannot fail is worse than no arm, because it advertises a guarantee it does not hold.
-  # The supervisor is resolved from the SAME checkout: the installer prefers $HOME/.pi/agent/scripts, and a
-  # stale copy there predating ORCH_FOREGROUND would hand the unit a launcher that exits 0.
-  local layer_sup="${LAYER_ROOT:+$LAYER_ROOT/scripts/cloud-cell-supervisor.sh}"
-  [ -n "$layer_sup" ] && [ -f "$layer_sup" ] || layer_sup=""
-  local -a cenv=(TEMPLATES_DIR="${LAYER_ROOT:+$LAYER_ROOT/templates/systemd}")
-  # ⛔ A PREFERENCE, NOT A REQUIREMENT (agent-infra#2697). This names the layer's own copy so the unit runs
-  # the code this bring-up just installed rather than a possibly-stale farm — but the layer may BE a lane
-  # worktree (`self_root` is one whenever a lane runs this script from its own checkout), and a unit whose
-  # ExecStart a lane reap removes burns its start limit inside a minute, converges to `failed`, and nothing
-  # pages — the measured #2697 defect. The INSTALLER owns the durability rule and skips a non-durable
-  # preference loudly, falling through to the farm. `ORCH_SUPERVISOR` there is a hard requirement and would
-  # have refused instead.
-  [ -n "$layer_sup" ] && cenv+=("ORCH_SUPERVISOR_PREFER=$layer_sup")
+  # check_harness_pin has already published the record. Let the installer select
+  # that pin instead of preferring the layer checkout, which pin rotation leaves behind.
+  local -a cenv=(TEMPLATES_DIR="${LAYER_ROOT:+$LAYER_ROOT/templates/systemd}"
+                 HARNESS_PIN_FILE="$HARNESS_PIN_FILE" HARNESS_PIN_DIR="$HARNESS_PIN_DIR")
   # ⛔ NAME THE LAYER ROOT TO THE INSTALLER, IF IT IS NOT ON THE PROFILE'S PATH (agent-infra#2697). The
   # installer REFUSES to render an ExecStart under a temporary root that no deployment root declares, and a
   # cell's checkout lives under /tmp (`/tmp/cell-ai`). $AGENT_INFRA_PATH is what pi-bootstrap writes into the

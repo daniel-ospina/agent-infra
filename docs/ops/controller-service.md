@@ -61,7 +61,7 @@ is not a launcher for a session:
 | `TimeoutStartSec=60`, `Environment=CONTROLLER_ORPHAN_TIMEOUT=60` | `ExecStart` runs the **whole** of `start`, and service mode **waits** for a controller that is already running. The bound is the process's, **not** `TimeoutStartSec`'s: this unit is `Type=simple`, whose start job completes the moment the main process is forked (`systemd.service(5)`), so that directive cannot bound the wait — an earlier revision claimed it did and the real bound was the supervisor's 3600 s default, with the unit reading `active (running)` throughout. `CONTROLLER_ORPHAN_TIMEOUT` is the wait for a session that outlived its loop; an orphan never exits, so this start can never succeed. It must therefore be short enough that `StartLimitBurst` of those attempts **fit inside** `StartLimitIntervalSec` — `3 × (60 + 15) = 225 s < 300 s` — because systemd refuses the start **after** the burst is exceeded: at the old 120 s default the three failures spanned 405 s, the oldest start aged out of the window before the fourth was refused, and the unit restarted forever while every surface read supervised (`ORCH_START_TIMEOUT_SEC` overrides both; the installer refuses any value that does not fit the arithmetic) |
 | `Environment=CONTROLLER_HANDOVER_TIMEOUT=3600` | the wait for a controller this state dir **owns** and that is still running — the **migration** case, where the box being upgraded is landing PRs right now. Long on purpose: a short bound would fail the upgrade instead of adopting the running controller (`ORCH_HANDOVER_TIMEOUT_SEC` overrides; a whole number ≥ 1) |
 | `StandardOutput/Error=journal` | `journalctl -u eldato-orchestrator.service` is the controller's log in service mode |
-| `Environment=ORCH_SUPERVISOR_PIN=<repo>@<sha>` | which revision the unit **boots**, rendered at install time (#2697). `merged ≠ running` was silent: a farmed copy can be days behind `main` and nothing on the box recorded it, so "which code is this cell executing" was answered by `git -C` guesses at a path the unit merely names. Read it from `systemctl show eldato-orchestrator -p Environment`, or from `--status`'s `supervisor_pin=` row. A supervisor outside any git work tree (a farmed copy) records `unknown@unknown` — this is an observation, never a gate. ⛔ **A hand-edited work tree records `<repo>@<sha>+dirty`**, and a `git status` that cannot be read records `unknown@unknown`: `HEAD` names the commit, never the bytes, so an unqualified `<sha>` for a locally-modified supervisor is a confident wrong answer to "which code is this unit executing" (the same rule the supervisor's own provenance stamp follows — *its commit does not describe its bytes*). ⛔ **It is what the NEXT start executes, not a claim about a live process**: `--install` re-renders the unit but deliberately does not restart a healthy controller, so after a checkout advances the two differ until the unit restarts |
+| `Environment=ORCH_SUPERVISOR_PIN` | A direct entrypoint records its install-time revision as `<repo>@<sha>`, with `+dirty` for a modified supervisor or `unknown@unknown` when provenance is unavailable. A pin-backed entrypoint records `follow-current-pin` and logs the resolved supervisor path at each start. Read the unit value with `--status` and the selected path with `journalctl -u eldato-orchestrator.service`. |
 
 ⛔ **The `ExecStart` PATH MUST OUTLIVE THE SHELL THAT RENDERED IT** (#2697). "The file exists at
 render time" is not a property systemd can rely on at boot. Measured on cell-1:
@@ -159,25 +159,19 @@ detached pin under `.worktrees/` (and says which shape matched). That list is th
 `scripts/install-repair-service.sh` uses — the suite extracts both `case` statements and compares them, so
 a second hand-kept copy cannot drift.
 
-Two callers, two strengths, one owner of the rule:
+An explicit `ORCH_SUPERVISOR` path must pass the installer's durability checks. A rejected
+`ORCH_SUPERVISOR_PREFER` candidate produces a diagnostic and allows the installer to try its defaults.
 
-| seam | when the named path is not durable |
-|---|---|
-| `ORCH_SUPERVISOR` (an operator's requirement) | **refused** — never silently swapped for something else |
-| `ORCH_SUPERVISOR_PREFER` (a caller's preference: `cloud-cell-bringup.sh` names the layer checkout it just installed, so the unit runs the layer's code rather than a possibly-stale farm) | **skipped, loudly**, and the next durable candidate is used; refused only when no durable candidate exists |
+Linux bring-up publishes the harness pin before installing the controller service. For the recorded
+pin, the installer writes a launcher under `CELL_HOME`, outside the snapshots reclaimed by `prune`.
+The launcher reads `HARNESS_PIN_FILE` at each start and replaces itself with the supervisor from that
+pin. A missing record or unreadable supervisor fails the start and leaves a diagnostic in the journal.
 
-Without the preference strength the bring-up would refuse on a lane layer — `self_root` is the lane's own
-checkout whenever a lane runs it — which is a real shape, and the reason the strength exists. The
-preference is a bodyguard, not a hole: a lane's **linked** worktree is refused by the git rule above
-before the preference is consulted, so what the bring-up loses is only the unmerged-code ExecStart it
-must not arm, and it falls through to the **harness pin** (`$CELL_HOME/harness/<pin-sha>`, the box's own
-pinned revision — `check_harness_pin` runs before `check_controller_service`, so it exists by then) and
-then to the farm. ⛔ The pin is graded at preference strength and is tried **before** the two farm paths
-because a pin is this cell's revision where the farm is a possibly-stale copy. `cloud-cell-supervisor.sh`
-itself IS farmed flat as of this landing (#1938), so on a fresh provisioned cell BOTH the pin and the farm can
-deliver it; the pin still wins, because a copy the cell chose beats a copy the installer last happened to
-write. ⚠️ On a box whose installer predates that entry the farm copy is absent and the pin remains the
-only durable candidate — which is why the pin is content-checked rather than assumed.
+To migrate an existing unit, run the updated installer with `--install` after converging the pin.
+Pass the cell's `HARNESS_PIN_FILE` and `HARNESS_PIN_DIR` when using custom paths. Bring-up supplies
+these values automatically.
+It reloads systemd, resets the failed start limit and starts an inactive unit. A healthy controller
+continues running until its next restart.
 
 ## Install targets
 
