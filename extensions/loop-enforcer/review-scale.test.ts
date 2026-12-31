@@ -616,7 +616,10 @@ async function twinEquivalence(): Promise<string[]> {
   const root = mkdtempSync(join(tmpdir(), "review-loop-"));
   const baseHead = "a".repeat(40);
   const fixHead = "b".repeat(40);
+  // setup-python may need its loader paths even when python3 is already on PATH.
+  const pythonKeys = ["LD_LIBRARY_PATH", "DYLD_LIBRARY_PATH", "PYTHONPATH", "PYTHONHOME", "VIRTUAL_ENV", "PYTHONUSERBASE"];
   const env = {
+    ...Object.fromEntries(pythonKeys.filter(key => process.env[key] !== undefined).map(key => [key, process.env[key]])),
     PATH: process.env.PATH, LC_ALL: "C.UTF-8", BAD_SEP: "a\u2028b", PR_NUMBER: "1", RISK_CLASS: "low", CLASS_BOUND: "0",
     SKIP_LOOP: "false", FIXER_ENABLED: "true", WORKTREE_CREATED: "false", WORKTREE_PATH: "fixture",
     HEAD_SHA: baseHead, FIX_HEAD: baseHead, REVIEWED_HEAD: baseHead, ALLOWLIST_JSON: JSON.stringify(CHANGED),
@@ -1283,6 +1286,53 @@ async function twinEquivalence(): Promise<string[]> {
     const unchecked = mutate(lateStop, beforeLanding, "false");
     const emptyScan = "NO ISSUES FOUND";
     const partialScope = 'SCAN_SCOPE=partial SCAN_VERIFIED_HEAD="$FIX_HEAD"';
+    const [reader, timer] = blockers;
+    const secondReader = { ...reader, location: "AGENTS.md:2", description: "second read failed" };
+    const dispatched = JSON.stringify([reader, secondReader]);
+    const inheritedDispatch = (initialize: string) => replay([initialize, 'echo "$DISPATCH_ISSUES_JSON"'].join("\n"),
+      { DISPATCH_ISSUES_JSON: dispatched });
+    paired("discard inherited dispatch", inheritedDispatch(init) === "[]",
+      inheritedDispatch(mutate(init, "DISPATCH_ISSUES_JSON='[]'", ":")) === dispatched);
+    const dispatchScan = (step: string, scope: string, raw: string, pending = [timer], sentRows = dispatched) => {
+      const [state, rows, heldRows, sentAfter, result] = replay([
+        init, helper, 'CYCLE=2 CYCLE_FILE_COUNT=1 PENDING_ISSUES_JSON="$HELD" DISPATCH_ISSUES_JSON="$SENT"',
+        scope, loop(step), 'echo "$LANDED/$EXIT_REASON/$CYCLE/$LOOP_CYCLES/${PRIOR_BLOCKERS_JSON+x}"',
+        'echo "$SURVIVING_ISSUES_JSON"', 'echo "$PENDING_ISSUES_JSON"', 'echo "$DISPATCH_ISSUES_JSON"', 'echo "${DISPOSITION-}"',
+      ].join("\n"), { FIX_HEAD: fixHead, HEAD_SHA: fixHead, LOOP_CYCLES: "1", PATTERN_SCAN_RAW: raw,
+        HELD: JSON.stringify(pending), SENT: sentRows }).split("\n");
+      return { state, rows: JSON.parse(rows), pending: JSON.parse(heldRows), sentAfter,
+        actionable: result ? JSON.parse(result).actionable : undefined };
+    };
+    const pendingOnly = mutate(readScan, '"$PRIOR_BLOCKERS_JSON"', '"${PENDING_ISSUES_JSON-[]}"');
+    const blockedScan = { state: "0//2/2/", sentAfter: "[]", actionable: false };
+    const freshReader = scopedScan(verified, readScan, "[]", issue).surviving[0];
+    for (const pending of [[timer], []]) {
+      const partial = (step: string) => dispatchScan(step, partialScope, issue, pending);
+      const expected = { ...blockedScan, rows: [freshReader, ...pending, secondReader], pending };
+      paired("partial scan retains dispatched sibling with " + pending.length + " pending",
+        isDeepStrictEqual(partial(readScan), expected),
+        isDeepStrictEqual(partial(pendingOnly).rows, [freshReader, ...pending]));
+    }
+    paired("partial clean scan retains dispatched blockers",
+      isDeepStrictEqual(dispatchScan(readScan, partialScope, emptyScan, []),
+        { ...blockedScan, rows: [reader, secondReader], pending: [] }),
+      dispatchScan(pendingOnly, partialScope, emptyScan, []).state === "0/tool-unavailable/1/1/");
+    const unverified = mutate(readScan, 'full_diff_verified_for "$FIX_HEAD"', "false");
+    paired("verified scan resolves omitted dispatched sibling",
+      isDeepStrictEqual(dispatchScan(readScan, verified, issue), { ...blockedScan, rows: [freshReader, timer], pending: [timer] }),
+      isDeepStrictEqual(dispatchScan(unverified, verified, issue).rows, [freshReader, timer, secondReader]));
+    for (const [raw, reason] of [[emptyScan, "clean"], [p3, "proportional-capped"]]) {
+      paired("verified scan clears both sets for " + reason,
+        isDeepStrictEqual(dispatchScan(readScan, verified, raw),
+          { ...blockedScan, state: "1/" + reason + "/2/2/", rows: [], pending: [] }),
+        dispatchScan(mutate(readScan, "DISPATCH_ISSUES_JSON='[]'", ":"), verified, raw).sentAfter === dispatched);
+    }
+    const ignoreDispatch = mutate(readScan, '"${DISPATCH_ISSUES_JSON-[]}"', '"[]"');
+    for (const invalid of ["{}", "[", "[null]", "[1]", '[{"value":NaN}]', '[{"value":Infinity}]']) {
+      const attempt = (step: string) => dispatchScan(step, partialScope, issue, [], invalid);
+      paired("invalid dispatched blockers " + invalid, attempt(readScan).state === "0/tool-unavailable/1/1/",
+        attempt(ignoreDispatch).state === "0//2/2/");
+    }
     for (const [name, scope] of [["partial", partialScope], ["absent", ""], ["stale", "SCAN_SCOPE=full-diff SCAN_VERIFIED_HEAD=" + baseHead]]) {
       const p3Held = scopedScan(scope, readScan, "[]", p3);
       const bypass = scopedScan(scope, mutate(readScan, 'full_diff_verified_for "$FIX_HEAD"', "true"), "[]", p3);
@@ -1499,8 +1549,9 @@ async function twinEquivalence(): Promise<string[]> {
       "import json,sys,yaml; print(json.dumps(yaml.safe_load(open(sys.argv[1]))))", status], { encoding: "utf8" }));
     const rejected = (step: string) => {
       writeFileSync(status, "null");
-      replay([init, proof, "CHECKPOINTS_JSON='[{\"cycle\":\"2\"}]'", 'DIAGNOSIS_REASON="$BAD_SEP"',
+      const output = replay(["exec 2>&1", init, proof, "CHECKPOINTS_JSON='[{\"cycle\":\"2\"}]'", 'DIAGNOSIS_REASON="$BAD_SEP"',
         loop(step), post].join("\n"), { N: "3" });
+      if (step === log && output.includes("warn:")) problems.push(output);
       return readStatus();
     };
     const prior = rejected(log);
@@ -1577,7 +1628,8 @@ async function twinEquivalence(): Promise<string[]> {
         readFileSync(status, "utf8") !== "invalid: [") problems.push("in-session transition read or wrote the audit file");
     const audit = (summary: string) => {
       writeFileSync(status, "invalid: [");
-      replay([transition, "EXIT_REASON=push-failed WORKTREE_CREATED=false", cleanup, summary].join("\n"), inputs);
+      const output = replay(["exec 2>&1", transition, "EXIT_REASON=push-failed WORKTREE_CREATED=false", cleanup, summary].join("\n"), inputs);
+      if (output.includes("warn:")) problems.push(output);
       return readStatus();
     };
     const saved = audit(post);
@@ -1618,7 +1670,7 @@ async function twinEquivalence(): Promise<string[]> {
       paired("rejected audit counter " + value, rejectedCount(cleanup, value) === inherited + "/0/0/0",
         rejectedCount(mutate(cleanup, "REPORT_CYCLES=0", "REPORT_CYCLES=1"), value) === inherited + "/1/1/1");
     }
-    const expectedControls = 299;
+    const expectedControls = 312;
     console.log(`  in-session mutation controls caught: ${controls}/${expectedControls} (24 Unicode whitespace cases, C.UTF-8)`);
     if (controls !== expectedControls) problems.push("in-session mutation control count changed");
   } finally {
