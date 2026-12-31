@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/Users/danielospina/orchestrator/logs/fix-17768.log"
+    },
+    {
+      "kind": "branch",
+      "value": "main"
+    },
+    {
+      "kind": "sha",
+      "value": "2257f836f66e326b60b1cfaeea88416bda48a9c5"
+    },
+    {
+      "kind": "worktree",
+      "value": "/Users/danielospina/Documents/GitHub/tortoise"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 650,
+  "ended_at": 1798678129,
+  "exit_code": 0,
+  "heartbeat_at": 1798678129,
+  "host": "Daniels-MacBook-Air-new",
+  "issue": null,
+  "kind": "fixer",
+  "lane_id": "Daniels-MacBook-Air-new.kfixer-17768-1798677479-p50693-1af9889e",
+  "lease_until": 1798714729,
+  "pid": 50693,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1798677479,
+  "state": "DONE",
+  "tag": "17768",
+  "worktree": "/Users/danielospina/Documents/GitHub/tortoise"
+}
