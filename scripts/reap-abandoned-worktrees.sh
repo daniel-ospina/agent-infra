@@ -586,13 +586,19 @@ head_state() {
 #   witness — a live cwd/exe/argv, an unreadable fresh census, or a tree that is no longer clean — is a
 #   PRESERVE.
 TOCTOU_WHY=""
+reprobe_unreadable() {
+    TOCTOU_WHY="$1"
+    SWEEP_RC=3
+    CENSUS_STATUS=unreadable
+}
+
 toctou_preserve() { # <worktree> -> 0 = still removable, 1 = PRESERVE (TOCTOU_WHY names it)
     local wt="$1" fresh rc out dirty_n
     TOCTOU_WHY=""
-    fresh="$(mktemp -d "${TMPDIR:-/tmp}/reap-aw-reprobe.XXXXXX" 2>/dev/null)" || { TOCTOU_WHY="re-probe-unavailable"; return 1; }
+    fresh="$(mktemp -d "${TMPDIR:-/tmp}/reap-aw-reprobe.XXXXXX" 2>/dev/null)" || { reprobe_unreadable re-probe-unavailable; return 1; }
     if ! lp_census "$fresh" >/dev/null 2>&1; then
         rm -rf "$fresh" 2>/dev/null
-        TOCTOU_WHY="re-probe-census-unreadable"
+        reprobe_unreadable re-probe-census-unreadable
         return 1
     fi
     # ⛔ THE CENSUS FILE, NOT THE DIRECTORY. `lp_census DIR` writes `DIR/live-paths.tsv`, and the two
@@ -610,7 +616,7 @@ toctou_preserve() { # <worktree> -> 0 = still removable, 1 = PRESERVE (TOCTOU_WH
             # it as CLEAN here would remove a tree whose state git cannot report — and the justification
             # "the dial already kept those at classification" reasons about the very snapshot this
             # re-probe exists because it is stale.
-            '') TOCTOU_WHY="re-probe-state-unreadable"; rm -rf "$fresh"; return 1 ;;
+            '') rm -rf "$fresh"; reprobe_unreadable re-probe-state-unreadable; return 1 ;;
             *) TOCTOU_WHY="became-dirty(dirty_n=$dirty_n)"; rm -rf "$fresh"; return 1 ;;
         esac
     fi
@@ -679,7 +685,7 @@ remove_one() { # <worktree-canonical-path> <repo> — 0 removed, 1 not removed (
 # describe, and it carries every guard they carry that DOES apply (age floor, live-pid census,
 # argv-named, pin, containment, toctou re-proof) plus the keep list.
 git_below() { # <dir> — is a git marker INSIDE the tree? Then a git arm owns it, not this one.
-    local x y
+    local d="$1" x y
     # ⛔ DEPTH 3, NOT ONE LEVEL (review of #3278, measured): a repo nested at `x/a/b/.git` was
     # classified gitless and removable by the one-level version.
     # ⛔ AND BY PURE PATH EXPANSION, NOT `find` (measured at 08:0xZ, the reason a scheduled pass exited
@@ -687,14 +693,16 @@ git_below() { # <dir> — is a git marker INSIDE the tree? Then a git arm owns i
     # per pass — the arm overran its class bound and the whole worktree class went RED. These globs
     # readdir exactly three levels and fork nothing.
     for x in "$d"/*/; do
-        [ -d "$x" ] || continue
         x="${x%/}"
+        [ -L "$x" ] && continue
+        [ -d "$x" ] || continue
         [ -e "$x/.git" ] && return 0
         # a BARE repo nested in the tree is the same object class as a nested `.git`: `HEAD` +
         # `objects/` + `refs/` ARE the repository (review of #3278 round 2).
         if [ -e "$x/HEAD" ] && [ -d "$x/objects" ] && [ -d "$x/refs" ]; then return 0; fi
         for y in "$x"/*/; do
             y="${y%/}"
+            [ -L "$y" ] && continue
             [ -e "$y/.git" ] && return 0
             if [ -e "$y/HEAD" ] && [ -d "$y/objects" ] && [ -d "$y/refs" ]; then return 0; fi
         done
@@ -753,19 +761,25 @@ owner_uid_of() {
 
 # Keep this probe with the deployed delegate. A failed glob cannot distinguish an empty
 # fd table from an inaccessible one, and line-oriented ls output loses unusual filenames.
-gitless_probe() { # tree | live | final, canonical path, [previous device:inode]
-    gb python3 -I - "$1" "$2" "${3:-}" "$AGED_MINUTES" "$LP_PROC_ROOT" <<'PY'
+gitless_probe() { # tree | live | final | repair, canonical path, [previous device:inode]
+    # Keep our own target out of argv during the post-chmod census.
+    AW_TARGET="$2" gb python3 -I - "$1" "${3:-}" "$AGED_MINUTES" "$LP_PROC_ROOT" \
+        "$LIVE_PATHS_LIB" "$CENSUSDIR" "$deadline" <<'PY'
 import os
 import re
 import stat
 import sys
 import time
 
-mode, root, previous, minutes, proc = sys.argv[1:]
+mode, previous, minutes, proc, library, census, deadline = sys.argv[1:]
+root = os.environ["AW_TARGET"]
+pinned = set()
+
+class Preserve(Exception):
+    pass
 
 def keep(reason):
-    print(reason)
-    sys.exit(0)
+    raise Preserve(reason)
 
 def inside(path):
     return path == root or path.startswith(root + "/")
@@ -775,7 +789,7 @@ def held(target):
 
 def check_tree():
     cutoff = time.time_ns() - int(minutes) * 60_000_000_000
-    readonly = False
+    readonly = []
     # Bind mounts can share the parent's device. Never descend into a mounted tree.
     try:
         with open(os.path.join(proc, "self", "mountinfo"), "rb") as mounts:
@@ -785,7 +799,10 @@ def check_tree():
     if not rows:
         keep("census-unreadable")
     for row in rows:
-        target = re.sub(rb"\\([0-7]{3})", lambda m: bytes([int(m[1], 8)]), row.split()[4])
+        fields = row.rstrip(b"\n").split(b" ")
+        if len(fields) < 10 or not fields[4] or fields[-4] != b"-":
+            keep("census-unreadable")
+        target = re.sub(rb"\\([0-7]{3})", lambda m: bytes([int(m[1], 8)]), fields[4])
         if inside(os.fsdecode(target)):
             keep("mount")
         if target == b"/proc" and b"hidepid=" in row and b"hidepid=0" not in row:
@@ -796,8 +813,8 @@ def check_tree():
         directory = os.lstat(path)
         if not stat.S_ISDIR(directory.st_mode):
             keep("tree-changed")
-        if not directory.st_mode & stat.S_IWUSR:
-            readonly = True
+        if not directory.st_mode & stat.S_IWUSR and (mode == "repair" or not readonly):
+            readonly.append((path, directory))
         names = set()
         with os.scandir(path) as entries:
             for entry in entries:
@@ -832,6 +849,8 @@ def check_process(pid):
         args.read()
     table = os.path.join(base, "fd")
     for fd in os.listdir(table):
+        if pid == str(os.getpid()) and fd in pinned:
+            continue
         try:
             target = os.readlink(os.path.join(table, fd))
         except FileNotFoundError:
@@ -844,6 +863,19 @@ def check_process(pid):
         if held(target):
             keep("live-fd")
 
+def check_exited_group(base, fields):
+    # An exited leader loses its /proc links while other threads can still
+    # hold files. Only a completely observed, entirely exited group is clear.
+    tasks = os.path.join(base, "task")
+    tids = os.listdir(tasks)
+    # stat field 20 counts threads, including the leader. Fields start at 3.
+    if len(fields) < 18 or fields[17] != str(len(tids)).encode() or os.path.basename(base) not in tids:
+        keep("census-unreadable")
+    for tid in tids:
+        with open(os.path.join(tasks, tid, "stat"), "rb") as status:
+            if not status.read().rpartition(b") ")[2].startswith(b"Z "):
+                keep("census-unreadable")
+
 def check_live():
     pids = [p for p in os.listdir(proc) if p.isdecimal()]
     if not pids:
@@ -854,10 +886,11 @@ def check_live():
         except FileNotFoundError:
             if pid not in os.listdir(proc):
                 continue
-            # Zombies have no cwd, executable or open files.
             with open(os.path.join(proc, pid, "stat"), "rb") as status:
-                if status.read().rpartition(b") ")[2].startswith(b"Z "):
-                    continue
+                fields = status.read().rpartition(b") ")[2].split()
+            if fields[:1] == [b"Z"]:
+                check_exited_group(os.path.join(proc, pid), fields)
+                continue
             raise
 
 def identity():
@@ -866,21 +899,77 @@ def identity():
         keep("tree-changed")
     return f"{info.st_dev}:{info.st_ino}"
 
+def verify_live():
+    try:
+        check_live()
+    except OSError:
+        keep("census-unreadable")
+
+def restore(fd, original):
+    info = os.fstat(fd)
+    if not os.path.samestat(info, original):
+        raise OSError("changed directory identity")
+    if info.st_nlink:
+        os.fchmod(fd, stat.S_IMODE(original.st_mode))
+
+def repair_and_remove(readonly):
+    import signal
+    import subprocess
+    from contextlib import ExitStack
+
+    # Keep the original directory open even if it moves. Only these exact
+    # descriptors in this process are exempt from the final holder check.
+    def interrupted(*_):
+        raise TimeoutError()
+    signal.signal(signal.SIGTERM, interrupted)
+    with ExitStack() as cleanup:
+        for path, original in readonly:
+            fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            cleanup.callback(os.close, fd)
+            if not os.path.samestat(os.fstat(fd), original):
+                keep("tree-changed")
+            pinned.add(str(fd))
+            cleanup.callback(restore, fd, original)
+            os.fchmod(fd, stat.S_IMODE(original.st_mode) | stat.S_IWUSR)
+
+        # Reuse the shared matching rules for aliases, relative and attached arguments.
+        witness = subprocess.run(["bash", "-c", """
+            . "$1" && lp_census "$2" || exit 3
+            if lp_path_named "$2/live-paths.tsv" "$AW_TARGET"; then exit 10; fi
+            exit 0
+        """, "reprobe", library, os.path.join(census, "prepared")], stdout=subprocess.DEVNULL)
+        if witness.returncode == 10:
+            keep("argv-named-during-pass")
+        if witness.returncode:
+            keep("census-unreadable")
+        if identity() != previous or check_tree():
+            keep("tree-changed")
+        verify_live()
+        if identity() != previous:
+            keep("tree-changed")
+        if time.time() >= int(deadline):
+            keep("budget")
+        if subprocess.call(["rm", "-rf", root], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL):
+            keep("remove-failed")
+
 try:
     token = identity()
     if previous and token != previous:
         keep("tree-changed")
     readonly = mode != "live" and check_tree()
     if mode != "tree":
-        try:
-            check_live()
-        except OSError:
-            keep("census-unreadable")
+        verify_live()
     if identity() != token:
         keep("tree-changed")
-    print(token + (":readonly" if readonly else ""))
+    if mode == "repair":
+        repair_and_remove(readonly)
+        print(token)
+    else:
+        print(token + (":readonly" if readonly else ""))
+except Preserve as reason:
+    print(reason)
 except OSError:
-    keep("tree-unreadable")
+    print("remove-failed" if pinned else "tree-unreadable")
 PY
 }
 
@@ -903,20 +992,24 @@ gitless_safe() {
 
 remove_gitless() { # 0 removed, 1 removal failed, 2 preserved on the final check
     REMOVE_HOW="rm-gitless"
-    while :; do
-        if ! gitless_safe final "$1" "$TREE_ID"; then
-            PROBE_WHY="toctou ($PROBE_WHY)"
+    if ! gitless_safe final "$1" "$TREE_ID"; then
+        PROBE_WHY="toctou ($PROBE_WHY)"
+        return 2
+    fi
+    if budget_spent "$deadline"; then PROBE_WHY=budget; return 2; fi
+    if [ "$TREE_READONLY" = 0 ]; then
+        gb rm -rf "$1" >/dev/null 2>&1 || return 1
+    else
+        REMOVE_HOW="rm-gitless(chmod)"
+        if ! gitless_safe repair "$1" "$TREE_ID"; then
+            case "$PROBE_WHY" in
+                remove-failed) return 1 ;;
+                budget) ;;
+                *) PROBE_WHY="toctou ($PROBE_WHY)" ;;
+            esac
             return 2
         fi
-        if budget_spent "$deadline"; then PROBE_WHY=budget; return 2; fi
-        [ "$TREE_READONLY" = 1 ] || break
-        [ "$REMOVE_HOW" = rm-gitless ] || return 1
-        # A partial rm refreshes parent mtimes and defeats a safe retry. Prepare only
-        # directories, never potentially hard-linked files, then prove idleness again.
-        gb find "$1" -type d ! -perm -200 -exec chmod u+w -- {} + >/dev/null 2>&1 || return 1
-        REMOVE_HOW="rm-gitless(chmod)"
-    done
-    gb rm -rf "$1" >/dev/null 2>&1 || return 1
+    fi
 }
 
 # ── the sweep ─────────────────────────────────────────────────────────────────────────────────

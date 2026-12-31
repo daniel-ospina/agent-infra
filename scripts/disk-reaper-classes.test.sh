@@ -652,6 +652,8 @@ FAILSTUB
     chmod +x "$base3/bin/git"
     out3="$(PATH="$base3/bin:$PATH" REAL_GIT="$REAL_GIT" REAP_AW_STATE_DIR="$base3/state" \
             REAP_AW_ROOTS="$root3" bash "$owner" --apply 2>&1)"
+    [ "$?" = 3 ] && grep -q 'SUMMARY .*census=unreadable' <<<"$out3"
+    case_check "$?" "unreadable git state at re-probe fails closed with exit 3"
     case_check "$([ -d "$wt3" ] && echo 0 || echo 1)" \
                "a tree whose state git cannot report AT RE-PROBE TIME is PRESERVED"
     case_check "$(grep -qF 'reason=toctou' <<<"$out3" && grep -qF 're-probe-state-unreadable' <<<"$out3" && echo 0 || echo 1)" \
@@ -1083,6 +1085,30 @@ case_r() { # <owner-script> <entry-point>
     return $((CASE_FAIL > 0))
 }
 
+case_second_census() {
+    local owner="$1" base root repo out rc
+    base="$(newbase second)"; root="$base/scratch"; repo="$(mk_repo "$base")"
+    mkdir -p "$root/old" "$base/tmp"
+    scratch_proc "$base" || return 1
+    age_path "$root/old" 400
+    printf '. "%s"\nlp_path_held() { LP_CENSUS_UNAVAILABLE=1; return 1; }\n' "$LIVE_LIB" >"$base/fail.sh"
+    printf '#!/bin/sh\nexit 0\n' >"$base/idle"; chmod +x "$base/idle"
+    out="$(TMPDIR="$base/tmp" DISK_REAPER_STATE_DIR="$base/state" REAP_AW_ROOTS="$root" REAP_DI_ROOTS="$base/no-dups" \
+           WORKTREE_REAPER="$base/idle" REAP_AW_LIVE_PATHS="$base/fail.sh" \
+           ABANDONED_WT_REAPER="$owner" REAP_AW_PROC_ROOT="$base/proc" \
+           bash "$REAPER" --apply --only worktree --repo "$repo" 2>&1)"; rc=$?
+    [ "$rc" = 3 ] && [ -d "$root/old" ] && grep -q 'reason=toctou (re-probe-census-unreadable' <<<"$out" &&
+        grep -q 'SUMMARY .*census=unreadable' <<<"$out" && grep -q '^verdict_worktree=fail-closed$' "$base/state/disk-reaper.status"
+    case_check "$?" "the wrapper preserves the tree and reports the failed second census (rc=$rc)"
+    return $((CASE_FAIL > 0))
+}
+
+expect_pass "S second census failure reaches the worktree verdict" case_second_census "$AW_OWNER"
+if apply_mutation "$AW_OWNER" "$T/mut-second/reap-abandoned-worktrees.sh" '/^reprobe_unreadable()/,/^}/s/CENSUS_STATUS=unreadable/:/'; then
+    expect_fail "S mutation: dropping the unreadable summary turns the wrapper case RED" case_second_census "$T/mut-second/reap-abandoned-worktrees.sh"
+else
+    bad "S mutation could not be applied"
+fi
 expect_pass "Q a foreign-owned scratch entry does not hold the worktree class red (#4907)" case_q "$AW_OWNER" "$REAPER"
 MUT_Q='s|^        if ! owned_by_pass "\$d"; then$|        if false; then|'
 if apply_mutation "$AW_OWNER" "$T/mut-q/reap-abandoned-worktrees.sh" "$MUT_Q"; then
