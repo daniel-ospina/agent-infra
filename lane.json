@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/dmeer-1937-test-flakiness.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/1937-1898-1904-test-determinism"
+    },
+    {
+      "kind": "sha",
+      "value": "4fb9b8147faa8534f4cb6dd20d404c34ee471985"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/DMeer/.worktrees/dmeer-1937-test-flakiness"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 373,
+  "ended_at": 1798754919,
+  "exit_code": 0,
+  "heartbeat_at": 1798754919,
+  "host": "pi-cell-5",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-5.kbg-dmeer-1937-test-flakiness-1798754546-p551104-cf191f4d",
+  "lease_until": 1798791519,
+  "pid": 551104,
+  "reason": null,
+  "repo": "daniel-ospina/DMeer",
+  "schema": 1,
+  "started_at": 1798754546,
+  "state": "DONE",
+  "tag": "dmeer-1937-test-flakiness",
+  "worktree": "/home/cmux/DMeer/.worktrees/dmeer-1937-test-flakiness"
+}
