@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/dmeer-1833-pr4-mobile-pwa.log"
+    },
+    {
+      "kind": "branch",
+      "value": "feat/1833-pr4-mobile-pwa"
+    },
+    {
+      "kind": "sha",
+      "value": "fc2998defb9d519c06402d061582b265458c05f2"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/DMeer/.worktrees/dmeer-1833-pr4-mobile-pwa"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 796,
+  "ended_at": 1798755268,
+  "exit_code": 0,
+  "heartbeat_at": 1798755268,
+  "host": "pi-cell-5",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-5.kbg-dmeer-1833-pr4-mobile-pwa-1798754472-p499565-ae4bb4c4",
+  "lease_until": 1798791868,
+  "pid": 499565,
+  "reason": null,
+  "repo": "daniel-ospina/DMeer",
+  "schema": 1,
+  "started_at": 1798754472,
+  "state": "DONE",
+  "tag": "dmeer-1833-pr4-mobile-pwa",
+  "worktree": "/home/cmux/DMeer/.worktrees/dmeer-1833-pr4-mobile-pwa"
+}
