@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/dmeer-1991-fix-r2.log"
+    },
+    {
+      "kind": "branch",
+      "value": "feat/1833-pr4-mobile-pwa"
+    },
+    {
+      "kind": "sha",
+      "value": "5dd7a76981d42d486e139b77c42ccac5ad408efd"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/DMeer/.worktrees/dmeer-1833-pr4-mobile-pwa"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 290,
+  "ended_at": 1798756208,
+  "exit_code": 0,
+  "heartbeat_at": 1798756208,
+  "host": "pi-cell-5",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "pi-cell-5.kprfix-dmeer-1991-fix-r2-1798755918-p1939710-76e17476",
+  "lease_until": 1798792808,
+  "pid": 1939710,
+  "reason": null,
+  "repo": "daniel-ospina/DMeer",
+  "schema": 1,
+  "started_at": 1798755918,
+  "state": "DONE",
+  "tag": "dmeer-1991-fix-r2",
+  "worktree": "/home/cmux/DMeer/.worktrees/dmeer-1833-pr4-mobile-pwa"
+}
