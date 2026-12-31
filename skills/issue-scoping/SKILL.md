@@ -912,6 +912,11 @@ Each review cycle dispatches FRESH `task` sub-agents.
 
 ## Phase 8 — Finalize
 
+Carry the declared risks, defect classes and acceptance tests into code review. Its
+`APPROACH_CHECK` applies with blockers from three completed fixes onward. A change
+of direction must stay within the recurring class and name a testable stop. This
+does not extend pre-code limits or delay an earlier progress check.
+
 > **Not dispatched by `task-workflow-standard` (agent-infra#2861).** That pipeline posts **its own** plan comment from `task-workflow-standard` §2b — marker `<!-- issue-scoping: merged scope+plan -->`, no `## Verification Gates` block (those gates are not dispatched there), no `### Adversarial Threat Surface`, and no `### Axis Research` (merged into the one `<!-- research: v1 -->` block). Posting this one as well creates a second scoping artifact and a cycle attestation for gates that did not run.
 
 ### Post Plan Comment

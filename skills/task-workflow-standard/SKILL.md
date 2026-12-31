@@ -123,6 +123,11 @@ Verdict is `NO ISSUES FOUND`, or issues tagged with the `R<n>` they violate. **R
 
 ### 4. BUILD
 
+Carry the contract into code review. With blockers after three completed fixes and
+on every later cycle, follow `code-review` for the fresh `APPROACH_CHECK` and
+class-level diagnosis. Keep any reframe within the recurring class and stop at its
+testable invariant. Earlier checkpoints and PLAN-VERIFY limits still apply.
+
 Write the code, following the plan and `executing-plans`. The leverage is the test that must fail without the change — write it first.
 
 ### 5. PROVE — gate: evidence at the **exact head**

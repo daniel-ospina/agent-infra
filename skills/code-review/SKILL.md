@@ -1312,7 +1312,7 @@ For each cycle:
    1. VERIFY FIRST — a finding is a CLAIM, not a fact: for EACH issue, open the primary source it CITES (the line range, the file, the `gh` output, the commit) and confirm the source actually says what the finding says it does. The finding's prose is not the source. If it does NOT hold: do NOT change the code — report it back as `FALSIFIED: <issue> — <what the source actually says>` and exclude it from FILES_WRITTEN. If it cites NOTHING that can be checked, report `UNVERIFIABLE: <issue>` and do not apply it. A `⚠️ CORRECTED` marker in the finding is not evidence — it records that text changed, not that the change was right. **A decline does not clear the gate**: the fresh scan decides, and you should decline rather than apply a finding you have just verified as false.
    2. Apply this cycle’s `research` findings to each verified defect. Use the skill again if the evidence does not cover the fix.
    3. Confirm the PR branch is checked out in your worktree — if not, STOP and report; do NOT `git checkout <branch>` in a hub (#626)
-   4. For each VERIFIED issue, make the minimal fix (using research findings)
+   4. Make the minimal verified repair in the approved direction. For a change of direction, stay within the named defect class and target. Stop at the stated invariant.
    5. Commit with message: fix(code-review): automated fixer cycle N — PR #<N>
    6. Push
    
@@ -1327,7 +1327,10 @@ For each cycle:
    this reason).
 
 2. **Re-review**: Run `--re-review` on the new commits. This dispatches FRESH reviewer
-   sub-agents via `task` — they see only the current code, not what was "just fixed."
+   sub-agents via `task`. Keep prior conclusions and proposed fixes out of their context.
+   From the third completed fix, include a compact history of defect classes and observed
+   outcomes. With blockers, require a separate `APPROACH_CHECK` per `review-discipline`
+   and `references/fixer-loop.md` L6. Use a distinct lens or model when available.
 
 3. **Stuckness detection (3-layer algorithm)**:
 
@@ -1443,10 +1446,15 @@ At the threshold and after each subsequent fix, authorize **one** further repair
 3. A fresh reviewer identifies remaining blocking wrong outcomes attributable to this diff.
    Missing or malformed evidence blocks continuation. Stalls, convergence, aborts and approval
    requirements take precedence at every cycle count.
-4. **From ten completed fixes onward**, reassess after every fix with blockers. Compare the last
-   result with earlier attempts and explain why the work continues. Record `DIAGNOSIS_CAUSE`,
-   `DIAGNOSIS_ACTION` (`continue`, `change-direction` or `stop`) and `DIAGNOSIS_REASON` in L7 for
-   this cycle. Name the next experiment for a changed direction. Never reuse a prior diagnosis.
+
+**Joint review from three completed fixes.** Apply checks 1–3 and this gate after every
+fix from three onward with blockers, even before a later class checkpoint. Compare prior
+repairs with a structural alternative using fresh class-level `research`. Record the class,
+primary source, alternative, cause, action and reason in L7 for the same cycle and class
+as the reviewer's `APPROACH_CHECK`. For `whack-a-mole-reframe`, block `continue` without
+an evidence-backed `APPROACH_REFUTATION`. Any `change-direction` must name one target
+and a testable stopping invariant within that class. Pass the record to the next fixer.
+Never reuse a diagnosis, waive a stall or ask for open-ended refactoring.
 
 A stop or missing proof leaves the review unresolved, including `no-loop-budget` when Low lacks
 continuation evidence. Preserve the exact exit reason and warning

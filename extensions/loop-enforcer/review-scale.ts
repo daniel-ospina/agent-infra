@@ -34,7 +34,7 @@
  *      surface and never blocks — the owner's measured pathology was three rounds of
  *      defects in a PR description's prose about its own process.
  *   3. **CHECKPOINT** — require proof of progress at the class or declared-threat
- *      threshold. From ten completed repairs, require a fresh diagnosis too. A
+ *      threshold or the third completed repair, whichever comes first. A
  *      missing prerequisite escalates the blocker. The evaluator never
  *      returns `land` with a blocking finding — that is the invariant this module
  *      exists to hold, and `review-scale.test.ts` drives it directly.
@@ -73,6 +73,7 @@ const CAP_BY_CLASS: Record<RiskClass, number> = { low: REVIEW_CYCLE_CAPS.skip, "
 
 /** The adversarial domain's bound (`#838`), which can only ever TIGHTEN a class's cap. */
 export const ADVERSARIAL_CAP = 2;
+export const APPROACH_CYCLE = 3;
 
 /**
  * The executable/protocol documents (`#4384`) — text a machine or an operator FOLLOWS, so a wrong
@@ -156,7 +157,25 @@ export interface RoundInput {
   /** Evidence from the completed fix and fresh scan. Required at each checkpoint. */
   research?: { cycle: number; source: string; direction: string; progress: string };
   filesChanged?: number;
-  diagnosis?: { cycle: number; cause: string; action: "continue" | "change-direction" | "stop"; reason: string };
+  approachCheck?: {
+    cycle: number;
+    verdict: "sound" | "whack-a-mole-reframe";
+    defectClass: string;
+    evidence: string;
+  };
+  diagnosis?: {
+    cycle: number;
+    defectClass: string;
+    cause: string;
+    source: string;
+    alternative: string;
+    action: "continue" | "change-direction" | "stop";
+    reason: string;
+    refutation?: string;
+    refutationEvidence?: string;
+    target?: string;
+    stoppingInvariant?: string;
+  };
 }
 
 export interface RoundDecision {
@@ -384,6 +403,25 @@ export function dispositionOf(finding: ReviewFinding, changedFiles: readonly str
   };
 }
 
+function hasText(value: unknown): boolean {
+  return typeof value === "string" && value.trim().length > 0;
+}
+
+function canRepairClass({ cyclesUsed, approachCheck, diagnosis }: RoundInput): boolean {
+  if (cyclesUsed < APPROACH_CYCLE) return true;
+  return approachCheck?.cycle === cyclesUsed && diagnosis?.cycle === cyclesUsed &&
+    (approachCheck.verdict === "sound" || approachCheck.verdict === "whack-a-mole-reframe") &&
+    hasText(approachCheck.evidence) && hasText(approachCheck.defectClass) &&
+    diagnosis.defectClass === approachCheck.defectClass &&
+    hasText(diagnosis.cause) && hasText(diagnosis.reason) &&
+    hasText(diagnosis.source) && hasText(diagnosis.alternative) &&
+    (diagnosis.action === "continue" || diagnosis.action === "change-direction") &&
+    (diagnosis.action === "change-direction"
+      ? hasText(diagnosis.target) && hasText(diagnosis.stoppingInvariant)
+      : approachCheck.verdict === "sound" ||
+        (hasText(diagnosis.refutation) && hasText(diagnosis.refutationEvidence)));
+}
+
 /**
  * Decide whether this round starts another round.
  *
@@ -415,14 +453,10 @@ export function decideRound(input: RoundInput): RoundDecision {
   }
 
   if (blocking.length > 0) {
-    if ((input.cyclesUsed ?? 0) >= cap) {
-      const { research, cyclesUsed, filesChanged, diagnosis } = input;
+    const { research, cyclesUsed, filesChanged } = input;
+    if (cyclesUsed >= APPROACH_CYCLE || cyclesUsed >= cap) {
       const known = Object.prototype.hasOwnProperty.call(CAP_BY_CLASS, input.riskClass?.trim().toLowerCase());
-      const hasText = (s: unknown) => typeof s === "string" && s.trim().length > 0;
-      const reassessed = cyclesUsed < 10 || (diagnosis?.cycle === cyclesUsed &&
-        (diagnosis.action === "continue" || diagnosis.action === "change-direction") &&
-        hasText(diagnosis.cause) && hasText(diagnosis.reason));
-      if (known && actionable && reassessed &&
+      if (known && actionable && canRepairClass(input) &&
           Number.isSafeInteger(cyclesUsed) && research?.cycle === cyclesUsed &&
           Number.isSafeInteger(filesChanged) && (filesChanged ?? 0) > 0 &&
           [research.source, research.direction, research.progress].every(hasText)) {
@@ -438,7 +472,7 @@ export function decideRound(input: RoundInput): RoundDecision {
         blocking,
         followUps,
         disclosure: null,
-        reason: `insufficient evidence to continue past the checkpoint (${input.cyclesUsed}/${cap}) and ${blocking.length} blocking finding(s) remain — escalate naming them; this exit is NOT a landing and is never reported as clean`,
+        reason: `repair blocked after cycle ${cyclesUsed}: check progress${cyclesUsed >= APPROACH_CYCLE ? ", APPROACH_CHECK and class diagnosis" : ""} for ${blocking.length} blocking finding(s) — NOT a landing`,
       };
     }
     return {

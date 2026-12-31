@@ -190,7 +190,13 @@ ISSUE_NUMBER_SAFE=${ISSUE_NUMBER:-$PR_NUMBER}
 FIXER_ISSUES_BEFORE=$(echo "$SURVIVING_ISSUES_JSON" | python3 -c "import sys,json; print(len(json.load(sys.stdin)))")
 CYCLE=0
 CHECKPOINTS_JSON='[]'
-unset DIAGNOSIS_CYCLE DIAGNOSIS_CAUSE DIAGNOSIS_ACTION DIAGNOSIS_REASON
+JOINT_FIELDS=(
+  APPROACH_CYCLE APPROACH_CHECK APPROACH_CLASS APPROACH_EVIDENCE
+  DIAGNOSIS_CYCLE DIAGNOSIS_CLASS DIAGNOSIS_CAUSE DIAGNOSIS_SOURCE DIAGNOSIS_ALTERNATIVE
+  DIAGNOSIS_ACTION DIAGNOSIS_REASON DIAGNOSIS_TARGET DIAGNOSIS_STOPPING_INVARIANT
+  APPROACH_REFUTATION APPROACH_REFUTATION_EVIDENCE
+)
+unset "${JOINT_FIELDS[@]}"
 FILES_CHANGED_PER_CYCLE_JSON='[]'
 ISSUES_PER_CYCLE_JSON='[]'
 # #1537 — the count that DRIVES the loop is the blocking one. Both are recorded: a
@@ -253,16 +259,35 @@ CYCLE=$((CYCLE + 1))
 # adversarial-bound: cap=2
 BOUND=$CLASS_BOUND
 if [ "${ADVERSARIAL_BOUND:-0}" = "1" ] && [ "$BOUND" -gt 2 ]; then BOUND=2; fi
-if [ "${ACTIONABLE:-}" != true ] || { [ $CYCLE -gt $BOUND ] && ! {
+joint_review_allows_repair() {
+  (( CYCLE <= 3 )) && return 0
+  [[ "${APPROACH_CYCLE:-}" = "$((CYCLE - 1))" && "${DIAGNOSIS_CYCLE:-}" = "$((CYCLE - 1))" &&
+     ( "${APPROACH_CHECK:-}" = sound || "${APPROACH_CHECK:-}" = whack-a-mole-reframe ) &&
+     "${DIAGNOSIS_CLASS:-}" = "${APPROACH_CLASS:-}" ]] || return 1
+  local fields=(
+    "${RESEARCH_SOURCE:-}" "${RESEARCH_DIRECTION:-}" "${PROGRESS_EVIDENCE:-}"
+    "${APPROACH_CLASS:-}" "${APPROACH_EVIDENCE:-}" "${DIAGNOSIS_CAUSE:-}" "${DIAGNOSIS_REASON:-}"
+    "${DIAGNOSIS_SOURCE:-}" "${DIAGNOSIS_ALTERNATIVE:-}"
+  )
+  case "${DIAGNOSIS_ACTION:-}" in
+    continue)
+      if [ "$APPROACH_CHECK" != sound ]; then
+        fields+=("${APPROACH_REFUTATION:-}" "${APPROACH_REFUTATION_EVIDENCE:-}")
+      fi ;;
+    change-direction)
+      fields+=("${DIAGNOSIS_TARGET:-}" "${DIAGNOSIS_STOPPING_INVARIANT:-}") ;;
+    *) return 1 ;;
+  esac
+  # Use the same Unicode whitespace definition as review-scale.ts, regardless of locale.
+  node -e 'process.exit(process.argv.slice(1).every(s => s.trim()) ? 0 : 1)' -- "${fields[@]}"
+}
+if [ "${ACTIONABLE:-}" != true ] || { (( CYCLE > BOUND || CYCLE > 3 )) && ! {
   [[ "$RISK_CLASS" =~ ^(low|low-medium|medium-high|high)$ &&
      ( "$CYCLE" = 1 ||
        ( "${RESEARCH_CYCLE:-}" = "$((CYCLE - 1))" && "${CYCLE_FILE_COUNT:-}" =~ ^[1-9][0-9]*$ &&
          "${RESEARCH_SOURCE:-}" =~ [^[:space:]] && "${RESEARCH_DIRECTION:-}" =~ [^[:space:]] &&
-         "${PROGRESS_EVIDENCE:-}" =~ [^[:space:]] ) ) &&
-     ( $CYCLE -le 10 ||
-       ( "${DIAGNOSIS_CYCLE:-}" = "$((CYCLE - 1))" &&
-         "${DIAGNOSIS_CAUSE:-}" =~ [^[:space:]] && "${DIAGNOSIS_REASON:-}" =~ [^[:space:]] &&
-         ( "${DIAGNOSIS_ACTION:-}" = continue || "${DIAGNOSIS_ACTION:-}" = change-direction ) ) ) ]]
+         "${PROGRESS_EVIDENCE:-}" =~ [^[:space:]] ) ) ]] &&
+  joint_review_allows_repair
 }; }; then
   CYCLE=$LOOP_CYCLES
   if [ "$BOUND" -eq 0 ]; then EXIT_REASON="no-loop-budget"
@@ -279,7 +304,9 @@ if [ "$PR_STATE" != "OPEN" ]; then EXIT_REASON="pr-closed"; break; fi
 **Before each fix**, invoke `research` on the remaining wrong outcome. Check recorded decisions first.
 Set `RESEARCH_SOURCE` to the primary reference and `RESEARCH_DIRECTION` to the decision it supports.
 Include that decision in the fixer brief. If research cannot supply both, stop before dispatch with `tool-unavailable`.
-From cycle ten, explicitly challenge the approach and check for a simpler repair.
+L1 increments before checking. Cycle 4 is the first dispatch requiring the joint proof
+from three completed fixes, even if the class checkpoint is later. Honor L7's decision
+when researching the new repair. Do not replace the previous cycle's class evidence.
 
 ```bash
 if ! [[ "${RESEARCH_SOURCE:-}" =~ [^[:space:]] && "${RESEARCH_DIRECTION:-}" =~ [^[:space:]] ]]; then
@@ -292,15 +319,16 @@ BEFORE_FIX=$(git -C "$WORKTREE_PATH" rev-parse HEAD) || { EXIT_REASON="git-error
 
 ### L2 — Build FIXER_PLAN_TEXT (via `os.environ` — avoids triple-quote injection from issue content)
 ```bash
-export RESEARCH_SOURCE RESEARCH_DIRECTION DIAGNOSIS_ACTION DIAGNOSIS_REASON
+export RESEARCH_SOURCE RESEARCH_DIRECTION "${JOINT_FIELDS[@]}"
 export __SURVIVING_JSON="$SURVIVING_ISSUES_JSON"
 export __ALLOWLIST_JSON="$ALLOWLIST_JSON"
-FIXER_PLAN_TEXT=$(PR_NUMBER="$PR_NUMBER" python3 - <<'PY_PLAN'
-import os, json
+FIXER_PLAN_TEXT=$(PR_NUMBER="$PR_NUMBER" python3 - "${JOINT_FIELDS[@]}" <<'PY_PLAN'
+import os, json, sys
 issues = json.loads(os.environ['__SURVIVING_JSON'])
 allowlist = json.loads(os.environ['__ALLOWLIST_JSON'])
 lines = ['Fix the following code-review issues in PR #' + os.environ['PR_NUMBER'] + ':', '',
-         os.environ.get('DIAGNOSIS_ACTION', ''), os.environ.get('DIAGNOSIS_REASON', ''),
+         *[f"{k}: {os.environ[k]}" for k in sys.argv[1:] if os.environ.get(k)],
+         "For change-direction, limit edits to the named class and target. Stop at the invariant.",
          os.environ['RESEARCH_SOURCE'], os.environ['RESEARCH_DIRECTION'], '',
          'VERIFY FIRST — a finding is a CLAIM, not a fact. For EACH issue, open',
          'the primary source it CITES (line range, file, gh output, commit) and',
@@ -327,7 +355,7 @@ unset __SURVIVING_JSON __ALLOWLIST_JSON
 Apply the recorded direction to the new research and fixer plan. Clear it before the next scan.
 
 ```bash
-unset DIAGNOSIS_CYCLE DIAGNOSIS_CAUSE DIAGNOSIS_ACTION DIAGNOSIS_REASON
+unset "${JOINT_FIELDS[@]}"
 ```
 
 ### L3 — Call `mcp__ai-workflow-tools__implementation_agent`
@@ -422,6 +450,21 @@ else:
 # absorbs it and still exits 0). `yaml.dump(None)` renders it as `null`.
 if [ "$ZERO_PROGRESS" = "true" ]; then DETECTOR_FIRED="zero-progress"; STALL_RECURRENCE=None; EXIT_REASON="zero-progress"; break; fi
 ```
+
+For the third and every later completed fix, have a fresh reviewer inspect the current
+diff and a compact prior defect-class summary (observations only). For remaining blockers
+collect a separate record, outside `PATTERN_SCAN_RAW`, with these single-line fields:
+
+```text
+APPROACH_CYCLE: <completed fix number>
+APPROACH_CHECK: sound | whack-a-mole-reframe
+APPROACH_CLASS: <defect class>
+APPROACH_EVIDENCE: <structural evidence from the code or a reproduction>
+```
+
+Copy those values verbatim into the corresponding variables. Never infer a missing
+verdict or resolve conflicting verdicts as sound. Include a distinct lens when available
+in the evidence. Keep the findings parser and clean verdict unchanged.
 
 Call `mcp__ai-workflow-tools__code_review_pattern_scan` with `gh pr diff $PR_NUMBER`. Store result as `PATTERN_SCAN_RAW`. Use a fresh result from this head only. Require
 `NO ISSUES FOUND` alone or one or more Step 4 `ISSUE:` blocks with single-line fields,
@@ -622,23 +665,32 @@ fi
 SURVIVING_ISSUES_JSON="$BLOCKING_ISSUES_JSON"
 ```
 
-At cycle 10 and every subsequent cycle with remaining blockers, review the original
-objective, evidence from prior fixes, repeated failures and current primary sources.
-Set `DIAGNOSIS_CYCLE=$CYCLE`, `DIAGNOSIS_CAUSE`, `DIAGNOSIS_ACTION` (`continue`,
-`change-direction` or `stop`) and `DIAGNOSIS_REASON`. Explain the next concrete repair
-or why to stop. If the failures recur, choose a different approach or stop. Never
-extend a review to polish commentary. Preserve independent stops at L6.
+After **three completed fixes and every later fix with blockers**, apply the joint gate
+in `review-scale.ts`. L6 supplies the reviewer's fields. The incorporating agent runs
+`research` on that same defect class, comparing prior repairs with a structural alternative.
+Set `DIAGNOSIS_CYCLE=$CYCLE`, `DIAGNOSIS_CLASS`, `DIAGNOSIS_CAUSE`, `DIAGNOSIS_SOURCE`
+(primary reference), `DIAGNOSIS_ALTERNATIVE`, `DIAGNOSIS_ACTION` and `DIAGNOSIS_REASON`.
+Keep this separate from the completed repair's research and verified progress.
+
+- `continue` names the next local repair. If the reviewer flagged rule accretion, supply
+  `APPROACH_REFUTATION` and `APPROACH_REFUTATION_EVIDENCE` (a source or reproduction
+  disproving the structural concern). A disagreement alone cannot authorize a patch.
+- `change-direction` requires `DIAGNOSIS_TARGET` within the named class and
+  `DIAGNOSIS_STOPPING_INVARIANT` with a falsifiable test. Authorize one experiment.
+  Stop at the invariant. Do not reverse a prior change or expand scope to chase polish.
+- `stop`, missing or stale evidence, unknown values and mismatched classes leave the
+  blockers unresolved. Log the decision and let L1 refuse dispatch. Preserve L6 stops.
 
 ```bash
 export CYCLE RESEARCH_SOURCE RESEARCH_DIRECTION PROGRESS_EVIDENCE
-export DIAGNOSIS_CYCLE DIAGNOSIS_CAUSE DIAGNOSIS_ACTION DIAGNOSIS_REASON
+export "${JOINT_FIELDS[@]}"
 CHECKPOINTS_JSON=$(CHECKPOINTS_JSON="$CHECKPOINTS_JSON" python3 -c '
-import json, os
+import json, os, sys
 history = json.loads(os.environ["CHECKPOINTS_JSON"])
-keys = "CYCLE RESEARCH_SOURCE RESEARCH_DIRECTION PROGRESS_EVIDENCE DIAGNOSIS_CYCLE DIAGNOSIS_CAUSE DIAGNOSIS_ACTION DIAGNOSIS_REASON"
-history.append({k.lower(): os.getenv(k) for k in keys.split()})
+keys = "CYCLE RESEARCH_SOURCE RESEARCH_DIRECTION PROGRESS_EVIDENCE"
+history.append({k.lower(): os.getenv(k) for k in keys.split() + sys.argv[1:]})
 print(json.dumps(history))
-') || { EXIT_REASON="tool-unavailable"; break; }
+' "${JOINT_FIELDS[@]}") || { EXIT_REASON="tool-unavailable"; break; }
 ```
 
 (Loop back to L1)

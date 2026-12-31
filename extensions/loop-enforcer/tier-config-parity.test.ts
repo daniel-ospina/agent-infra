@@ -55,12 +55,14 @@
  * Run: npx tsx extensions/loop-enforcer/tier-config-parity.test.ts
  */
 
+import { spawnSync } from "node:child_process";
 import { readFileSync, readdirSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { ok, equal, deepEqual } from "node:assert/strict";
 
 import { evaluateTermination, REVIEW_CYCLE_CAPS, STALL_THRESHOLD, TIER_CONFIG, type CycleData } from "./termination.ts";
+import { APPROACH_CYCLE, decideRound, type RoundInput } from "./review-scale.ts";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(HERE, "..", "..");
@@ -479,16 +481,35 @@ export const CANONICAL_L1_FENCE = [
   "# adversarial-bound: cap=2",
   "BOUND=$CLASS_BOUND",
   "if [ \"${ADVERSARIAL_BOUND:-0}\" = \"1\" ] && [ \"$BOUND\" -gt 2 ]; then BOUND=2; fi",
-  "if [ \"${ACTIONABLE:-}\" != true ] || { [ $CYCLE -gt $BOUND ] && ! {",
+  "joint_review_allows_repair() {",
+  `  (( CYCLE <= ${APPROACH_CYCLE} )) && return 0`,
+  "  [[ \"${APPROACH_CYCLE:-}\" = \"$((CYCLE - 1))\" && \"${DIAGNOSIS_CYCLE:-}\" = \"$((CYCLE - 1))\" &&",
+  "     ( \"${APPROACH_CHECK:-}\" = sound || \"${APPROACH_CHECK:-}\" = whack-a-mole-reframe ) &&",
+  "     \"${DIAGNOSIS_CLASS:-}\" = \"${APPROACH_CLASS:-}\" ]] || return 1",
+  "  local fields=(",
+  "    \"${RESEARCH_SOURCE:-}\" \"${RESEARCH_DIRECTION:-}\" \"${PROGRESS_EVIDENCE:-}\"",
+  "    \"${APPROACH_CLASS:-}\" \"${APPROACH_EVIDENCE:-}\" \"${DIAGNOSIS_CAUSE:-}\" \"${DIAGNOSIS_REASON:-}\"",
+  "    \"${DIAGNOSIS_SOURCE:-}\" \"${DIAGNOSIS_ALTERNATIVE:-}\"",
+  "  )",
+  "  case \"${DIAGNOSIS_ACTION:-}\" in",
+  "    continue)",
+  "      if [ \"$APPROACH_CHECK\" != sound ]; then",
+  "        fields+=(\"${APPROACH_REFUTATION:-}\" \"${APPROACH_REFUTATION_EVIDENCE:-}\")",
+  "      fi ;;",
+  "    change-direction)",
+  "      fields+=(\"${DIAGNOSIS_TARGET:-}\" \"${DIAGNOSIS_STOPPING_INVARIANT:-}\") ;;",
+  "    *) return 1 ;;",
+  "  esac",
+  "  # Use the same Unicode whitespace definition as review-scale.ts, regardless of locale.",
+  "  node -e 'process.exit(process.argv.slice(1).every(s => s.trim()) ? 0 : 1)' -- \"${fields[@]}\"",
+  "}",
+  `if [ "\${ACTIONABLE:-}" != true ] || { (( CYCLE > BOUND || CYCLE > ${APPROACH_CYCLE} )) && ! {`,
   "  [[ \"$RISK_CLASS\" =~ ^(low|low-medium|medium-high|high)$ &&",
   "     ( \"$CYCLE\" = 1 ||",
   "       ( \"${RESEARCH_CYCLE:-}\" = \"$((CYCLE - 1))\" && \"${CYCLE_FILE_COUNT:-}\" =~ ^[1-9][0-9]*$ &&",
   "         \"${RESEARCH_SOURCE:-}\" =~ [^[:space:]] && \"${RESEARCH_DIRECTION:-}\" =~ [^[:space:]] &&",
-  "         \"${PROGRESS_EVIDENCE:-}\" =~ [^[:space:]] ) ) &&",
-  "     ( $CYCLE -le 10 ||",
-  "       ( \"${DIAGNOSIS_CYCLE:-}\" = \"$((CYCLE - 1))\" &&",
-  "         \"${DIAGNOSIS_CAUSE:-}\" =~ [^[:space:]] && \"${DIAGNOSIS_REASON:-}\" =~ [^[:space:]] &&",
-  "         ( \"${DIAGNOSIS_ACTION:-}\" = continue || \"${DIAGNOSIS_ACTION:-}\" = change-direction ) ) ) ]]",
+  "         \"${PROGRESS_EVIDENCE:-}\" =~ [^[:space:]] ) ) ]] &&",
+  "  joint_review_allows_repair",
   "}; }; then",
   "  CYCLE=$LOOP_CYCLES",
   "  if [ \"$BOUND\" -eq 0 ]; then EXIT_REASON=\"no-loop-budget\"",
@@ -793,13 +814,77 @@ test("the approved L1 fence is present verbatim, exactly once", () => {
   deepEqual(l1FenceViolations(FENCE_SRC), [], `L1 fence drifted: ${l1FenceViolations(FENCE_SRC).join(" | ")}`);
 });
 
+test("the code reviewer scopes the cycle-three exception to a structured approach check", () => {
+  const discipline = readFileSync(join(REPO_ROOT, "skills/review-discipline/SKILL.md"), "utf8");
+  const scoped = (text: string) => {
+    const row = text.split("\n").find(line => line.startsWith("| **code**")) ?? "";
+    return row.includes("whether another architecture would be nicer (cycles 1–2)") &&
+      row.includes("At `cycle >= 3` with blockers") && row.includes("`APPROACH_CHECK`") &&
+      text.includes("APPROACH_CHECK: sound") && text.includes("APPROACH_CHECK: whack-a-mole-reframe");
+  };
+  ok(scoped(discipline));
+  ok(!scoped(discipline.replace("At `cycle >= 3` with blockers", "")));
+});
+
+// Execute only the trusted L1 test constant. The independent byte pin above
+// still rejects any change to the Markdown fence, including decoy blocks.
+test("the approved L1 gate agrees with decideRound before and after three repairs", () => {
+  const script = [
+    "set -eu", "gh() { echo OPEN; }", "while true; do", CANONICAL_L1_FENCE,
+    "exit 0", "done", 'test -n "$EXIT_REASON" && exit 42',
+  ].join("\n");
+  for (const [n, adversarial] of [[1, false], [2, false], [2, true], [3, false], [10, false]] as const) {
+    for (const patch of [
+      {}, { APPROACH_CHECK: "" }, { APPROACH_CYCLE: "1" }, { APPROACH_EVIDENCE: " " },
+      { APPROACH_EVIDENCE: "\u00a0" }, { DIAGNOSIS_SOURCE: "\u202f" }, { DIAGNOSIS_TARGET: "\ufeff" },
+      { DIAGNOSIS_ACTION: "continue", APPROACH_REFUTATION: "test", APPROACH_REFUTATION_EVIDENCE: "\u00a0" },
+      { DIAGNOSIS_CLASS: "other" }, { DIAGNOSIS_CYCLE: "1" }, { DIAGNOSIS_SOURCE: "" },
+      { DIAGNOSIS_ACTION: "stop" }, { DIAGNOSIS_STOPPING_INVARIANT: "" }, { DIAGNOSIS_TARGET: "" },
+      { PROGRESS_EVIDENCE: "" }, { DIAGNOSIS_ACTION: "continue" },
+      { DIAGNOSIS_ACTION: "continue", APPROACH_CHECK: "sound" },
+      { DIAGNOSIS_ACTION: "continue", APPROACH_REFUTATION: "already covered", APPROACH_REFUTATION_EVIDENCE: "test A" },
+    ]) {
+      const env = {
+        PATH: process.env.PATH, CYCLE: String(n), LOOP_CYCLES: String(n), PR_NUMBER: "1",
+        RISK_CLASS: "high", CLASS_BOUND: String(REVIEW_CYCLE_CAPS.high), ADVERSARIAL_BOUND: adversarial ? "1" : "0",
+        ACTIONABLE: "true", CYCLE_FILE_COUNT: "1", RESEARCH_CYCLE: String(n), RESEARCH_SOURCE: "spec",
+        RESEARCH_DIRECTION: "check status", PROGRESS_EVIDENCE: "test B passed",
+        APPROACH_CYCLE: String(n), APPROACH_CHECK: "whack-a-mole-reframe", APPROACH_CLASS: "partial reads",
+        APPROACH_EVIDENCE: "unchecked callers", DIAGNOSIS_CLASS: "partial reads", DIAGNOSIS_CYCLE: String(n),
+        DIAGNOSIS_CAUSE: "ignored errors", DIAGNOSIS_REASON: "handle errors centrally",
+        DIAGNOSIS_SOURCE: "contract", DIAGNOSIS_ALTERNATIVE: "tag results", DIAGNOSIS_ACTION: "change-direction",
+        DIAGNOSIS_TARGET: "reader", DIAGNOSIS_STOPPING_INVARIANT: "all callers propagate errors",
+        ...patch,
+      };
+      const { decision } = decideRound({
+        cyclesUsed: n, adversarial, riskClass: env.RISK_CLASS, filesChanged: 1, changedFiles: ["reader.ts"],
+        findings: [{ severity: "P1", file: "reader.ts", origin: "diff", outcome: "lost errors" }],
+        research: { cycle: n, source: env.RESEARCH_SOURCE, direction: env.RESEARCH_DIRECTION, progress: env.PROGRESS_EVIDENCE },
+        approachCheck: { cycle: Number(env.APPROACH_CYCLE), defectClass: env.APPROACH_CLASS,
+          verdict: env.APPROACH_CHECK as NonNullable<RoundInput["approachCheck"]>["verdict"], evidence: env.APPROACH_EVIDENCE },
+        diagnosis: { cycle: Number(env.DIAGNOSIS_CYCLE), defectClass: env.DIAGNOSIS_CLASS, source: env.DIAGNOSIS_SOURCE,
+          alternative: env.DIAGNOSIS_ALTERNATIVE, cause: env.DIAGNOSIS_CAUSE, reason: env.DIAGNOSIS_REASON,
+          action: env.DIAGNOSIS_ACTION as NonNullable<RoundInput["diagnosis"]>["action"], target: env.DIAGNOSIS_TARGET,
+          stoppingInvariant: env.DIAGNOSIS_STOPPING_INVARIANT, refutation: patch.APPROACH_REFUTATION,
+          refutationEvidence: patch.APPROACH_REFUTATION_EVIDENCE },
+      });
+      const result = spawnSync("bash", ["-c", script], { env, encoding: "utf8" });
+      equal(result.status, decision === "continue" ? 0 : 42, JSON.stringify({ n, adversarial, patch, decision, error: result.stderr }));
+    }
+  }
+});
+
 // #838 keeps this a text pin. review-scale.test.ts exercises the round decisions.
 for (const [name, original, replacement] of [
   ["missing increment", "CYCLE=$((CYCLE + 1))", "CYCLE=$CYCLE"],
   ["stale research", "$((CYCLE - 1))", "$((CYCLE - 2))"],
   ["unverified first fix", '"${ACTIONABLE:-}" != true', "1 = 0"],
+  ["late review", "CYCLE > 3", "CYCLE > 10"],
+  ["missing reviewer", '"${APPROACH_CYCLE:-}" = "$((CYCLE - 1))"', "1 = 1"],
+  ["missing refutation", '"${APPROACH_REFUTATION_EVIDENCE:-}"', "1 = 1"],
+  ["unbounded reframe", '"${DIAGNOSIS_STOPPING_INVARIANT:-}"', "1 = 1"],
   ["missing diagnosis", '"${DIAGNOSIS_CYCLE:-}" = "$((CYCLE - 1))"', "1 = 1"],
-  ["ignore stop", '"${DIAGNOSIS_ACTION:-}" = continue', "1 = 1"],
+  ["ignore stop", "*) return 1 ;;", "*) return 0 ;;"],
   ["missing progress", '"${PROGRESS_EVIDENCE:-}" =~ [^[:space:]]', "1 = 1"],
 ]) {
   test(`rejects checkpoint drift — ${name}`, () => {

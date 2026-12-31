@@ -253,25 +253,67 @@ export function runSuite(api: Api): CaseResult[] {
 
   {
     const research = { cycle: 10, source: "spec §4", direction: "check exit status", progress: "regression now passes" };
-    const diagnosis = { cycle: 10, cause: "partial reads are being retried as missing", action: "change-direction" as const,
-                        reason: "separate unknown from absent before the retry" };
-    const round = { riskClass: "high", cyclesUsed: 10, research, diagnosis, changedFiles: CHANGED, findings: [correctness], filesChanged: 1 };
-    for (const n of [9, 10, 11, 37]) {
-      const d = api.decideRound({ ...round, cyclesUsed: n, diagnosis: { ...diagnosis, cycle: n }, research: { ...research, cycle: n } });
-      expect(`checkpoint:continue-${n}`, d.decision === "continue", `real repair continues after ${n} cycles`);
+    const approachCheck = { cycle: 10, verdict: "sound" as const, defectClass: "partial reads",
+      evidence: "the reader distinguishes failure from absence in fixture A" };
+    const diagnosis = { cycle: 10, defectClass: "partial reads", cause: "failed reads reported as missing",
+      source: "reader contract §2", alternative: "use a tagged result", action: "continue" as const,
+      reason: "one caller still ignores the status" };
+    const round = { riskClass: "high", cyclesUsed: 10, research, diagnosis, approachCheck,
+      changedFiles: CHANGED, findings: [correctness], filesChanged: 1 };
+    const at = (cycle: number) => ({ ...round, cyclesUsed: cycle, research: { ...research, cycle },
+      approachCheck: { ...approachCheck, cycle }, diagnosis: { ...diagnosis, cycle } });
+    for (const n of [3, 4, 9, 10, 11, 37]) {
+      const input = at(n);
+      expect(`checkpoint:continue-${n}`, api.decideRound(input).decision === "continue", "current joint proof");
+      for (const key of ["diagnosis", "approachCheck", "research", "filesChanged"] as const) {
+        expect(`joint:${key}-${n}`, api.decideRound({ ...input, [key]: undefined }).decision === "escalate",
+          `require ${key} after ${n} completed repairs`);
+      }
+    }
+    for (const [key, value] of Object.entries({ cycle: 9, verdict: "maybe", defectClass: "other", evidence: "  " })) {
+      const d = api.decideRound({ ...round, approachCheck: { ...approachCheck, [key]: value } });
+      expect(`reviewer:${key}`, d.decision === "escalate", `reject invalid reviewer ${key}`);
+    }
+    expect("joint:blank-class", api.decideRound({ ...round,
+      approachCheck: { ...approachCheck, defectClass: " " }, diagnosis: { ...diagnosis, defectClass: " " },
+    }).decision === "escalate", "matching blanks cannot identify a defect class");
+    const flagged = { ...round, approachCheck: { ...approachCheck, verdict: "whack-a-mole-reframe" as const } };
+    const refuted = { ...diagnosis, refutation: "the dispatch already handles every read error",
+      refutationEvidence: "read matrix: 12 of 12 cases passed" };
+    const reframe = { ...diagnosis, action: "change-direction" as const, target: "reader result type",
+      stoppingInvariant: "all read errors propagate in the matrix" };
+    for (const [name, proof, expected] of [
+      ["patch", diagnosis, "escalate"],
+      ["unsupported", { ...refuted, refutationEvidence: " " }, "escalate"],
+      ["no-refutation", { ...refuted, refutation: "" }, "escalate"],
+      ["refuted", refuted, "continue"],
+      ["bounded", reframe, "continue"],
+      ["no-target", { ...reframe, target: "" }, "escalate"],
+      ["no-stop", { ...reframe, stoppingInvariant: " " }, "escalate"],
+      ["bad-action", { ...reframe, action: "retry" }, "escalate"],
+    ] as const) {
+      const d = api.decideRound({ ...flagged, diagnosis: proof as real.RoundInput["diagnosis"] });
+      expect(`joint:${name}`, d.decision === expected, `reframe requested: ${name}`);
+    }
+    expect("joint:sound-unbounded", api.decideRound({ ...round, diagnosis: { ...reframe, target: " " } }).decision === "escalate",
+      "even a voluntary change of direction must be bounded");
+    for (const n of [1, 2, 3, 11]) {
+      const input = { ...round, cyclesUsed: n, research: undefined, approachCheck: undefined, diagnosis: undefined };
+      expect(`joint:clean-${n}`, api.decideRound({ ...input, findings: [] }).decision === "land", "clean scans never need diagnosis");
+      if (n < 3) expect(`joint:early-${n}`, api.decideRound(input).decision === "continue", "no early High gate");
     }
     for (const [riskClass, n, adversarial] of [
       ["low", 1, false], ["low-medium", 3, false], ["medium-high", 5, false],
       ["high", 2, true], ["medium-high", 8, true], ["low-medium", 37, true],
     ] as const) {
-      const input = { ...round, riskClass, cyclesUsed: n, adversarial, research: { ...research, cycle: n },
-        diagnosis: n >= 10 ? { ...diagnosis, cycle: n, action: "continue" as const } : undefined };
+      const input = { ...at(n), riskClass, adversarial,
+        ...(n < 3 ? { diagnosis: undefined, approachCheck: undefined } : {}) };
       expect(`checkpoint:extend-${riskClass}-${n}`, api.decideRound(input).decision === "continue",
         "a substantiated repair can continue after the initial budget");
       expect(`checkpoint:require-${riskClass}-${n}`, api.decideRound({ ...input, research: undefined }).decision === "escalate",
         "a blocker alone cannot extend a review");
     }
-    for (const [key, value] of Object.entries({ cycle: 9, cause: " ", action: "stop", reason: "" })) {
+    for (const [key, value] of Object.entries({ cycle: 9, cause: " ", action: "stop", reason: "", defectClass: "other", source: " ", alternative: "" })) {
       const d = api.decideRound({ ...round, diagnosis: { ...diagnosis, [key]: value } });
       expect(`diagnosis:${key}`, d.decision === "escalate", `long reviews require current ${key}`);
     }
@@ -349,8 +391,8 @@ export function runSuite(api: Api): CaseResult[] {
   }
   {
     const d = api.decideRound({ riskClass: "high", cyclesUsed: 3, findings: [correctness], changedFiles: CHANGED });
-    expect("round:high-keeps-its-budget", d.decision === "continue",
-      "High keeps its 10-cycle budget — the same finding at cycle 3 does not escalate there");
+    expect("round:high-needs-joint-proof", d.decision === "escalate" && d.cap === 10,
+      "High keeps its class checkpoint but requires joint proof at three");
   }
   {
     const d = api.decideRound({ riskClass: "low-medium", cyclesUsed: 0, findings: [], changedFiles: CHANGED });
@@ -487,6 +529,32 @@ async function twinEquivalence(): Promise<string[]> {
   if (!plan.includes("primary-doc") || !plan.includes("chosen-direction")) problems.push("L2 lost research");
   const flat = "severity: P1\norigin: diff\nfile: AGENTS.md\noutcome: loses work\nlocation: AGENTS.md:1\ndescription: can't save";
   const issue = "ISSUE:\n  " + flat.replaceAll("\n", "\n  ");
+  // Keep reviewer evidence separate from the L6 finding parser. Replay the
+  // handoff through the checkpoint log and next brief, including its reset.
+  const init = shellBlock("## Initialize");
+  const log = shellBlock("Preserve L6 stops.");
+  const clear = shellBlock("Clear it before the next scan.");
+  const dispatch = (brief: string) => JSON.parse(replay([
+    init, "CYCLE=3", scan, 'SURVIVING_ISSUES_JSON="$CURRENT_ISSUES_JSON"',
+    'APPROACH_CYCLE=3 APPROACH_CHECK=whack-a-mole-reframe APPROACH_CLASS=reads APPROACH_EVIDENCE=partial',
+    'DIAGNOSIS_CYCLE=3 DIAGNOSIS_CLASS=reads DIAGNOSIS_SOURCE=contract DIAGNOSIS_ALTERNATIVE=tagged',
+    'DIAGNOSIS_CAUSE=ignored DIAGNOSIS_REASON=propagate DIAGNOSIS_ACTION=change-direction',
+    'DIAGNOSIS_TARGET=reader DIAGNOSIS_STOPPING_INVARIANT=error-matrix',
+    log, "CYCLE=4", brief, clear,
+    'python3 -c \'import json,sys; print(json.dumps(sys.argv[1:]))\' "$CHECKPOINTS_JSON" "$FIXER_PLAN_TEXT" "${APPROACH_CHECK:-}${DIAGNOSIS_TARGET:-}"',
+  ].join("\n"), {
+    PR_NUMBER: "1", RESEARCH_SOURCE: "primary-doc", RESEARCH_DIRECTION: "chosen-direction",
+    SURVIVING_ISSUES_JSON: initial ?? "[]", ALLOWLIST_JSON: JSON.stringify(CHANGED), PATTERN_SCAN_RAW: issue,
+  })) as string[];
+  const [history, nextBrief, stale] = dispatch(l2);
+  const checkpoint = JSON.parse(history)[0];
+  if (checkpoint.approach_check !== "whack-a-mole-reframe" || checkpoint.diagnosis_target !== "reader" ||
+      checkpoint.diagnosis_cycle !== "3" || stale) problems.push("L7 lost joint proof or L2 reused it");
+  const complete = (text: string) => ["loses work", "APPROACH_CHECK: whack-a-mole-reframe",
+    "DIAGNOSIS_TARGET: reader", "DIAGNOSIS_STOPPING_INVARIANT: error-matrix"].every(field => text.includes(field));
+  if (!complete(nextBrief) || complete(dispatch("unset DIAGNOSIS_TARGET\n" + l2)[1])) {
+    problems.push("L2 must deliver the bounded repair to the fixer");
+  }
   for (const [raw, count] of [
     [flat, 1], [issue, 1], [issue + "\n" + issue, 2], [flat + "\n" + flat, 2],
     ["NO ISSUES FOUND", 0], ["", -1], ["garbage", -1], ["ISSUE:", -1],
@@ -541,6 +609,41 @@ async function twinEquivalence(): Promise<string[]> {
   }
 
   const MUTANTS: Mutant[] = [
+    {
+      id: "M11", description: "defer joint review until the tier checkpoint",
+      from: "cyclesUsed >= APPROACH_CYCLE || cyclesUsed >= cap", to: "cyclesUsed >= cap",
+      mustFail: ["joint:approachCheck-3", "joint:diagnosis-9"],
+    },
+    {
+      id: "M12", description: "accept stale reviewer evidence",
+      from: "approachCheck?.cycle === cyclesUsed", to: "approachCheck != null",
+      mustFail: ["reviewer:cycle"],
+    },
+    {
+      id: "M13", description: "allow an unrefuted local patch",
+      from: "hasText(diagnosis.refutationEvidence)", to: "true",
+      mustFail: ["joint:unsupported"],
+    },
+    {
+      id: "M14", description: "authorize unbounded redesign",
+      from: "hasText(diagnosis.stoppingInvariant)", to: "true",
+      mustFail: ["joint:no-stop"],
+    },
+    {
+      id: "M15", description: "accept a different defect class",
+      from: "diagnosis.defectClass === approachCheck.defectClass", to: "true",
+      mustFail: ["diagnosis:defectClass", "reviewer:defectClass"],
+    },
+    {
+      id: "M16", description: "skip class research",
+      from: "hasText(diagnosis.alternative)", to: "true",
+      mustFail: ["diagnosis:alternative"],
+    },
+    {
+      id: "M17", description: "accept two unspecified defect classes",
+      from: "hasText(approachCheck.defectClass)", to: "true",
+      mustFail: ["joint:blank-class"],
+    },
     {
       id: "M9",
       description: "ignore the long-review decision",
@@ -659,7 +762,7 @@ async function twinEquivalence(): Promise<string[]> {
 
   // The suite's own floor: a silently-shrunk case list would let the mutants "pass" by
   // pinning nothing. Keep this in step with the case list above.
-  const EXPECTED_CASES = 76;
+  const EXPECTED_CASES = 125;
   let floorFailures = 0;
   if (base.length !== EXPECTED_CASES) {
     floorFailures++;
