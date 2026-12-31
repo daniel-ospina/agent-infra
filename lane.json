@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/prd-daniel-ospina-tortoise-17965.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/17953-write-lane-isolation"
+    },
+    {
+      "kind": "sha",
+      "value": "9853b262d4391263b2e1259caea0a14bc92c5c6e"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/prd-17965"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 3950,
+  "ended_at": 1798759919,
+  "exit_code": 0,
+  "heartbeat_at": 1798759919,
+  "host": "pi-cell-1",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-1.kbg-prd-daniel-ospina-tortoise-17965-1798755969-p1847884-85abd306",
+  "lease_until": 1798796519,
+  "pid": 1847884,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1798755969,
+  "state": "DONE",
+  "tag": "prd-daniel-ospina-tortoise-17965",
+  "worktree": "/home/cmux/tortoise/.worktrees/prd-17965"
+}
