@@ -1,3 +1,14 @@
+---
+title: Canonical changes, red triage and remediation spend
+type: engineering
+domain: operations
+doc_status: live
+subjects.team: organisation-design-team
+created: 2026-12-10
+aboutSubjects: organisation-design-team
+aboutObjects: agent-infra, issue-4336, issue-5108
+---
+
 # The spend governor (`#4336` Part C)
 
 `scripts/orchestrator-harness/spend-governor.sh` — a **pre-dispatch gate** for remediation spend.
@@ -29,7 +40,7 @@ must never dominate the runway *by construction*, not by anyone remembering to l
 
 It enforces **spend and attempt caps only**. It relaxes nothing: review stays mandatory (T3's
 attestation gate is `record-review.sh`, untouched), T4 stays an owner gate, T4b stays prohibited.
-The tier classifier is a different change.
+For CI failures, [classify the red before spending an attempt](#canonical-changes-and-red-triage).
 
 ## The crux: which meter this reads, measured
 
@@ -51,8 +62,8 @@ The tier classifier is a different change.
 > 0.0 %. The governor writes an integer `epoch` on every row it appends for exactly this reason:
 > window arithmetic never parses a timestamp.
 
-So the governor **reads the existing token meter** (the transcript, joined by a row's
-`transcriptPath`) and **appends its rows to the existing ledger** (`provider-failover.jsonl`,
+So the governor **reads the existing token meter** (the transcript supplied by the caller
+with `--transcript`) and **appends its rows to the existing ledger** (`provider-failover.jsonl`,
 `#783`'s one-file rule). No second sink, no second token store.
 
 The attribution gap is answered at decision time: a pre-dispatch gate is *told* `--pr` and `--class`,
@@ -61,25 +72,14 @@ forward from its own first row — and `report` prints the coverage denominator 
 a `NOTE` whenever a remediation dispatch has no resolvable token sum, so a thin window cannot read as
 a good one.
 
-### `dispatchClass`: **OUT of this change** — and the ceiling's limit said plainly
+### Dispatch attribution
 
-`#4336`'s decision (`7576841116`) puts **populating `dispatchClass` at the dispatch site IN SCOPE**.
-**This change does NOT do that.** It was not touched: no lane script, no `spawn-gate.sh`, and no
-dispatch path sets `TASK_DISPATCH_CLASS`, so every `dispatch-outcome` row still reads `"task"`.
-
-What this change does instead is take the class as a **declared argument at decision time**
-(`--class`), and print how it knows (`attribution=declared` on every line). A name/prefix heuristic
-is **not** implemented and must not be added as the primary classifier; if one is ever added it is a
-*logged* fallback for rows predating the field and the line must read `attribution=heuristic(<rule>)`, so
-the number can be discounted.
-
-⛔ **The consequence, stated so no reader infers a working fleet-wide number:** the 20 %-of-product
-ceiling is computed **only over dispatches that call this governor** (`settle --class product`), and
-today that population is whatever a lane explicitly records. **It is not computable over the
-dispatch population until `dispatchClass` is populated at the dispatch site** — a lane that never
-calls the governor is invisible, and its spend does not appear in either the numerator or the
-denominator. Every settle row with no usable class is **excluded from both and counted**
-(`unattributed=N`), and `report` prints a `NOTE` saying so.
+The governor takes a declared class at decision time and prints `attribution=declared`.
+The triage launcher exports `TASK_DISPATCH_CLASS=remediation` to the dispatcher.
+Never infer it from a branch or lane name. The 20% ceiling covers only work that
+calls the governor and reports spend. Both product and remediation callers must
+settle for the fraction to describe the fleet. Unattributed rows are excluded
+from both sums and counted separately.
 
 ## The two nested caps
 
@@ -154,34 +154,113 @@ bash scripts/orchestrator-harness/spend-governor.sh report
 **Tokens on remediation per landed PR.** If it is not falling over two weeks, the answer is to
 **throttle down, never to tune up.**
 
-## Using it (the call site)
+## Canonical changes and red triage
+
+These standalone commands run from a **trusted checkout** with Git 2.38+ and full history for
+both full commit IDs, Python 3.9+ with PyYAML, OpenSSH with SSH signature support,
+Bash and jq. Use the trusted base copy of the code and its sibling governor.
+Fetch the PR objects without checking out or executing the PR. Obtain repository,
+PR number, base and head from the controller. Recheck them before acting and
+discard stale results. Missing history, policy or required evidence stops work.
+
+### Permission before merge
+
+The workflow owner should require this command alongside pipeline compliance
+before merge. Supply the detached signature and operator-controlled allowed
+signers file only when requesting approval. Keep both the signer list and
+private key out of PR control. Never put the private key on the runner.
 
 ```bash
-if bash scripts/orchestrator-harness/spend-governor.sh decide \
-        --pr "$PR" --class remediation --quiet; then
-  dispatch                    # exit 0
-else
-  case $? in
-    3) label_pr_held  "$PR" ;;   # throttled
-    4) label_pr_denied "$PR" ;;  # frozen / breaker / cap / unreadable
-  esac
-fi
-# after the dispatch settles:
-bash scripts/orchestrator-harness/spend-governor.sh settle \
-     --dispatch-id "$DISPATCH_ID" --pr "$PR" --class remediation \
-     --outcome landed|failed|abandoned --transcript "$TRANSCRIPT" --quiet
-# ...or, when the dispatch never reached a model call (spawn-error / zero-output):
-bash scripts/orchestrator-harness/spend-governor.sh settle \
-     --dispatch-id "$DISPATCH_ID" --pr "$PR" --class remediation \
-     --outcome failed --no-model-call --quiet
+gate=scripts/orchestrator-harness/red-triage.py
+change=(--repo "$REPO" --pr "$PR" --base "$BASE" --head "$HEAD_SHA")
+python3 -I "$gate" gate "${change[@]}" --signers "$SIGNERS" --signature "$SIGNATURE"
 ```
 
-**Not yet wired into `spawn-gate.sh`.** Wiring it there needs the harness to pass `--pr` and
-`--class`, which no lane does today (measured: no script sets `TASK_DISPATCH_CLASS`, and PR identity
-is not in the child env). Env-gating it off by default would be a bypass — `AGENTS.md` names
-"disable it by ambient env" as the fail-open class — so the governor stays an explicit call until the
-harness declares the class at the dispatch site. And auto-rail is **not** re-enabled here: that is the
-owner's line, taken after this exists and after its first measurements.
+Exit 0 permits the change under this policy only. Exit 4 requires owner approval.
+Treat every other failure as a stop. The owner reviews the exact diff, then
+creates the marker locally with a dedicated key whose public half is listed as
+`owner ssh-ed25519 …` in the trusted signers file.
+
+```bash
+printf 'canonical-approval-v1 %s %s %s %s\n' "$REPO" "$PR" "$BASE" "$HEAD_SHA" > approval
+ssh-keygen -Y sign -f "$OWNER_KEY" -n canonical-paths approval
+# Supply approval.sig to the runner.
+```
+
+The base's [manifest](../../scripts/orchestrator-harness/canonical-paths.tsv)
+lists exact paths as a kind, a tab and a repository-relative name. Add a
+`contract` row for each public contract. The gate and manifest protect themselves.
+A rename counts as deletion plus addition. The gate checks changed paths for
+top-level `canonical: true` in YAML frontmatter at the merge base, current base
+and PR head. When branches diverge, it also compares the base to Git's merge
+result, including edits carried across upstream renames. Resolve conflicts and
+retry if Git cannot produce that tree. Removing a declaration or repairing
+malformed prior frontmatter needs approval. Ordinary comments,
+changelogs, decision records and prose are free unless explicitly designated.
+Every edit to a designated path requires permission, including comment edits.
+
+### Before a code fix
+
+The CI controller should call `triage` after filtering inherited failures and
+before booking a fixer in the CI-red and red-tree branches of `orch-loop.sh`
+and the CI repair path in `pr-sickness.sh`. These hooks and the required workflow
+are separate rollout work. Existing check status alone lacks the evidence below.
+Use trusted observations for one failure at one head, never defaults from PR text.
+
+| First applicable observation | Action | Exit |
+|---|---|---|
+| Same-head rerun differs | Quarantine the flake | 3 |
+| Assertion targets shape, text, line, format or prose | Recommend deleting the change detector | 3 |
+| Diff touches a canonical path | Stop for owner approval, even if the merge gate has a signature | 4 |
+| Scoped mutant survives | Recommend deleting the vacuous test | 3 |
+| Behavior assertion kills the mutant | Product defect, eligible for a fix | 0 |
+
+Only `--test-kind incidental` permits a deletion recommendation. Product tests,
+canonical anchors and unclassified tests are preserved. The command never
+deletes tests. Explain any deletion in review. Classify promised textual output
+as `behavior`. Stop collecting evidence at the first match. An absent or failed
+mutation run cannot stand in for a kill.
+
+```bash
+python3 -I "$gate" triage "${change[@]}" --rerun-head "$RERUN_SHA" \
+  --rerun consistent --assertion behavior --mutant killed \
+  -- "$TRUSTED_DISPATCHER" "$PR" "$HEAD_SHA"
+```
+
+Omit `--` and the command for classification alone. Only a product defect with
+a command runs `decide --class remediation`. A hold or denial still stops launch.
+The dispatcher inherits the class and must retain load, claim, review and other
+gates. It owns exactly one settlement per launch, including failures, as below.
+Do not call `decide` twice. A dispatcher's exit status propagates to the caller.
+Run `bash scripts/orchestrator-harness/red-triage.test.sh` to exercise both commands.
+
+## Governor calls and settlement
+
+For direct governor callers only, stop on every nonzero verdict. The triage
+launcher already performs this step for a product fix.
+
+```bash
+bash scripts/orchestrator-harness/spend-governor.sh decide \
+  --pr "$PR" --class remediation || exit "$?"
+TASK_DISPATCH_CLASS=remediation dispatch
+```
+
+In the dispatcher's completion callback, record one outcome (`landed`, `failed`
+or `abandoned`). Set `NO_MODEL_CALL=1` only when verified independently. Empty
+output alone proves nothing. An unavailable transcript records unmeasured spend.
+
+```bash
+meter=(--transcript "${TRANSCRIPT:-}")
+if [ "${NO_MODEL_CALL:-0}" = 1 ]; then
+  meter=(--no-model-call)
+fi
+bash scripts/orchestrator-harness/spend-governor.sh settle \
+  --dispatch-id "$DISPATCH_ID" --pr "$PR" --class remediation \
+  --outcome "$OUTCOME" "${meter[@]}" || exit "$?"
+```
+
+The generic `spawn-gate.sh` and auto-rail are unchanged. Keep existing
+review, ownership and budget requirements in force.
 
 ⛔ **What is lost if this ever fails open:** an unreadable or unmeasured input would read as
 *affordable*, so a remediation loop could spend the whole runway while the gate reported `allowed` —

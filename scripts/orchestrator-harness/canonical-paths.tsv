@@ -1,0 +1,12 @@
+# Kind and exact repository-relative path, separated by a tab.
+document	docs/ONTOLOGY.md
+document	docs/architecture/STORAGE-ARCHITECTURE.md
+roster	config/surface-manifest.yml
+roster	docs/product/canonical-mcp-tools.md
+roster	docs/product/mcp-sdk-surface.md
+roster	mcp-servers/orchestrator/server.py
+roster	mcp-servers/seo-intelligence/server.ts
+roster	scripts/skill-visibility-baseline.tsv
+contract	scripts/frontmatter-fixtures.mjs
+contract	docs/ops/session-lifecycle-contract.md
+contract	docs/ops/self-healing-contract.md
