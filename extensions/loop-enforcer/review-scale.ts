@@ -259,6 +259,11 @@ function hasTraversalHygieneFailure(rawPath: string): boolean {
   return raw.split("/").includes("..");
 }
 
+function isExplicitMalformedPath(file: unknown): boolean {
+  return file !== undefined &&
+    (file === null || typeof file !== "string" || !file.trim() || /^[./]+$/.test(file.trim()));
+}
+
 /**
  * Decide ONE finding's disposition. First matching rule wins; the order is the rule.
  *
@@ -289,6 +294,11 @@ export function dispositionOf(finding: ReviewFinding, changedFiles: readonly str
       verdict: "malformed-blocking",
       reason: "non-object finding (malformed — treated as blocking)",
     };
+  }
+  if ([finding.origin, finding.severity, finding.file, finding.outcome].some(
+    value => value !== undefined && value !== null && typeof value !== "string",
+  )) {
+    return { finding, verdict: "malformed-blocking", reason: "non-text decision field (malformed - treated as blocking)" };
   }
   const origin = (finding.origin ?? "").trim().toLowerCase() as FindingOrigin;
 
@@ -333,6 +343,13 @@ export function dispositionOf(finding: ReviewFinding, changedFiles: readonly str
         reason: `cites a path that escapes the tree or cannot be resolved ("${claimed}") — refused BEFORE attribution; treated as blocking`,
       };
     }
+    if (isExplicitMalformedPath(finding.file)) {
+      return {
+        finding,
+        verdict: "malformed-blocking",
+        reason: "blank, null, or dot/slash-only annotation path (malformed - treated as blocking)",
+      };
+    }
     if (!claimed) {
       return {
         finding,
@@ -350,6 +367,12 @@ export function dispositionOf(finding: ReviewFinding, changedFiles: readonly str
     }
     // An EXECUTABLE/PROTOCOL document is contract text: fall through to the ordinary fail-closed
     // diff attribution + outcome + severity rules. A wrong instruction there runs.
+  } else if (isExplicitMalformedPath(finding.file)) {
+    return {
+      finding,
+      verdict: "malformed-blocking",
+      reason: "blank, null, or dot/slash-only diff path (malformed - treated as blocking)",
+    };
   }
   if (!claimed) {
     return {

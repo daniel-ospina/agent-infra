@@ -80,6 +80,10 @@ const processProse: ReviewFinding = {
   description: "the PR description says the reviewer roster was 3 when the brief said 2",
 };
 
+const pathOrigins = ["diff", "annotation"] as const;
+const malformedPaths = [null, "", "   ", "\ufeff", ".", "./", "./.", "/", "/./", ".."];
+const workflowPaths = [".github/workflows/ci.yml", "./.github/workflows/ci.yml"];
+
 const approachRaw = "APPROACH_CYCLE: 3\nAPPROACH_CHECK: sound\nAPPROACH_CLASS: reader\nAPPROACH_EVIDENCE: fixture: A";
 const invalidRecords = {
   duplicate: approachRaw + "\nAPPROACH_CHECK: sound",
@@ -102,6 +106,27 @@ const invalidRecords = {
 export function runSuite(api: Api): CaseResult[] {
   const results: CaseResult[] = [];
   const expect = (id: string, cond: boolean, label: string) => results.push({ id, ok: cond, label });
+
+  const thirdRound = (finding: ReviewFinding) =>
+    api.decideRound({ riskClass: "high", cyclesUsed: 3, findings: [finding], changedFiles: CHANGED }).decision;
+  for (const origin of pathOrigins) {
+    for (const file of malformedPaths) {
+      const finding = { ...correctness, origin, file };
+      expect(`path:${origin}:${JSON.stringify(file)}`,
+        api.dispositionOf(finding, CHANGED).verdict === "malformed-blocking" && thirdRound(finding) === "escalate",
+        "explicit malformed paths block landing");
+    }
+    expect("path:omitted-" + origin, thirdRound({ ...correctness, origin, file: undefined }) === "land",
+      "an omitted file remains a follow-up");
+    for (const file of workflowPaths) {
+      expect(`path:${origin}:${file}`, api.dispositionOf({ ...correctness, origin, file }, CHANGED).verdict === "blocking",
+        "a changed workflow remains attributable");
+    }
+  }
+  for (const origin of ["process", "pre-existing"] as const) {
+    expect("path:null-" + origin, thirdRound({ ...correctness, origin, file: null }) === "land",
+      "origin-based deferral permits a null file");
+  }
 
   // ── The canonical-table mirror ────────────────────────────────────────────────────
   {
@@ -527,6 +552,14 @@ async function main(): Promise<void> {
 // this cannot be forged by editing the doc.
 
 const FIXTURES: ReviewFinding[] = [
+  ...pathOrigins.flatMap(origin => [
+    ...[...malformedPaths, undefined, ...workflowPaths, ".gitignore"].map(file => ({ ...correctness, origin, file })),
+    { ...correctness, origin, file: ["AGENTS.md"] } as unknown as ReviewFinding,
+    { ...correctness, origin, severity: "P3", outcome: { text: "lost" } } as unknown as ReviewFinding,
+  ]),
+  { ...correctness, origin: "pre-existing", file: null },
+  { ...correctness, origin: 1 } as unknown as ReviewFinding,
+  { ...correctness, severity: [] } as unknown as ReviewFinding,
   { severity: "P2", origin: "diff", file: "skills/code-review/SKILL.md", outcome: "none" },
   { severity: "P2", origin: "diff", file: "extensions/loop-enforcer/termination.ts", outcome: "silent wrong result" },
   { severity: "P1", origin: "process", file: null, outcome: "none" },
@@ -1222,8 +1255,8 @@ async function twinEquivalence(): Promise<string[]> {
       init, fn, reviewed, l0, 'echo "$LANDED/$ACTIONABLE/$PENDING_ISSUES_JSON"', 'echo "$EXIT_REASON"', 'echo "$FOLLOW_UPS_JSON"',
     ].join("\n"), { RE_REVIEW: "true", SURVIVING_ISSUES_JSON: JSON.stringify([row]), PENDING_ISSUES_JSON: held }).split("\n");
     const blocked = "0/false/" + held;
-    const diffGuard = "if 'file' in f and (f['file'] is None or not norm_cited):";
-    const annotationGuard = "if 'file' in f and (f['file'] is None or not norm_rawfile):";
+    const diffGuard = "if 'file' in f and (f['file'] is None or not cited or re.fullmatch(r'[./]+', cited)):";
+    const annotationGuard = "if 'file' in f and (f['file'] is None or not rawfile or re.fullmatch(r'[./]+', rawfile)):";
     const allowBlank = mutate(helper, diffGuard, "if False:");
     for (const [name, row, mutant] of [
       ["non-text file", { ...blockers[0], file: ["AGENTS.md"] }, coerceFields],
@@ -1243,6 +1276,20 @@ async function twinEquivalence(): Promise<string[]> {
         pathReview(row, mutant)[0] === "1/false/[]");
     }
     for (const [origin, guard] of [["diff", diffGuard], ["annotation", annotationGuard]]) {
+      const field = origin === "diff" ? "cited" : "rawfile";
+      const acceptDots = mutate(helper, ` or re.fullmatch(r'[./]+', ${field})`, "");
+      for (const file of [".", "./.", "/./"]) {
+        const finding = { ...blockers[0], origin, file };
+        const raw = issue.replace("origin: diff", "origin: " + origin).replace("file: AGENTS.md", "file: " + file);
+        const [landed, exit] = pathReview(finding, acceptDots);
+        paired(`L0 ${origin} ${file} keeps pending blockers`, pathReview(finding)[0] === blocked,
+          landed === "1/false/[]" && exit === "proportional-capped");
+        const scanResult = scopedScan(verified, readScan, "[]", raw);
+        paired(`L6 ${origin} ${file} keeps pending blockers`,
+          scanResult.status === "0/" && scanResult.actionable === false &&
+          isDeepStrictEqual(scanResult.pending, heldState.pending) && scanResult.surviving[0]?.disposition === "blocking",
+          scopedScan(verified, readScan, "[]", raw, init, acceptDots).status === "1/proportional-capped");
+      }
       const row = { ...blockers[0], origin, file: undefined };
       const [status, reason, followUps] = pathReview(row);
       paired("L0 omitted " + origin + " path remains a follow-up",
@@ -1670,7 +1717,7 @@ async function twinEquivalence(): Promise<string[]> {
       paired("rejected audit counter " + value, rejectedCount(cleanup, value) === inherited + "/0/0/0",
         rejectedCount(mutate(cleanup, "REPORT_CYCLES=0", "REPORT_CYCLES=1"), value) === inherited + "/1/1/1");
     }
-    const expectedControls = 312;
+    const expectedControls = 324;
     console.log(`  in-session mutation controls caught: ${controls}/${expectedControls} (24 Unicode whitespace cases, C.UTF-8)`);
     if (controls !== expectedControls) problems.push("in-session mutation control count changed");
   } finally {
@@ -1680,9 +1727,7 @@ async function twinEquivalence(): Promise<string[]> {
   // Identity is the four DECISION fields only: the twin echoes the whole finding back
   // plus its own `disposition`/`disposition_reason`, so a whole-object key never matches.
   const keyOf = (f: ReviewFinding) =>
-    f === null || typeof f !== "object"
-      ? JSON.stringify([null, null, null, null])
-      : JSON.stringify([f.severity ?? null, f.origin ?? null, f.file ?? null, f.outcome ?? null]);
+    JSON.stringify([f?.severity, f?.origin, f?.file !== undefined, f?.file, f?.outcome]);
   const twinBlocking = new Set((parsed.blocking ?? []).map(keyOf));
   const twinFollow = new Set((parsed.follow_ups ?? []).map(keyOf));
   for (const f of FIXTURES) {
@@ -1691,7 +1736,7 @@ async function twinEquivalence(): Promise<string[]> {
     const actual = twinBlocking.has(key) ? "blocking" : twinFollow.has(key) ? "follow_up" : "MISSING";
     if (actual !== expected) {
       problems.push(
-        `twin disagrees on ${JSON.stringify({ severity: f.severity, origin: f.origin, file: f.file, outcome: f.outcome })}: module says ${expected}, doc twin says ${actual}`,
+        `twin disagrees on ${JSON.stringify(f)}: module says ${expected}, doc twin says ${actual}`,
       );
     }
   }
@@ -1717,6 +1762,11 @@ async function twinEquivalence(): Promise<string[]> {
   }
 
   const MUTANTS: Mutant[] = [
+    {
+      id: "M37", description: "ignore explicit malformed paths",
+      from: "return file !== undefined &&", to: "return false &&",
+      mustFail: ["path:diff:null", "path:annotation:null"],
+    },
     {
       id: "M34", description: "reject only NEL among C1 controls",
       from: String.raw`\u0000-\u001f\u007f-\u009f`, to: String.raw`\u0000-\u001f\u007f\u0085`,
@@ -1958,7 +2008,7 @@ async function twinEquivalence(): Promise<string[]> {
 
   // The suite's own floor: a silently-shrunk case list would let the mutants "pass" by
   // pinning nothing. Keep this in step with the case list above.
-  const EXPECTED_CASES = 294;
+  const EXPECTED_CASES = 322;
   let floorFailures = 0;
   if (base.length !== EXPECTED_CASES) {
     floorFailures++;

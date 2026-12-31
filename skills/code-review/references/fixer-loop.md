@@ -120,37 +120,38 @@ for f in issues:
         rawfile = str(f.get('file') or '').strip(JS_SPACE)
         if traversal(rawfile):
             verdict, reason = 'blocking', 'cites a path that escapes the tree - refused before attribution (malformed - treated as blocking)'
+        elif 'file' in f and (f['file'] is None or not rawfile or re.fullmatch(r'[./]+', rawfile)):
+            verdict, reason = 'blocking', 'blank, null, or dot/slash-only annotation path (malformed - treated as blocking)'
+        elif not rawfile:
+            verdict, reason = 'follow_up', 'annotation finding cites no file - not attributable; file an issue'
+        elif not is_executable_doc(rawfile):
+            verdict, reason = 'follow_up', 'internal annotation - P3 by category; resolve by DELETION'
         else:
+            # An executable/protocol document is contract text: ordinary fail-closed rules apply.
             norm_rawfile = re.sub(r'^(\./)+', '', rawfile).lstrip('/')
-            if 'file' in f and (f['file'] is None or not norm_rawfile):
-                verdict, reason = 'blocking', 'blank or null annotation path (malformed - treated as blocking)'
-            elif not rawfile:
-                verdict, reason = 'follow_up', 'annotation finding cites no file - not attributable; file an issue'
-            elif not is_executable_doc(rawfile):
-                verdict, reason = 'follow_up', 'internal annotation - P3 by category; resolve by DELETION'
+            if not changed:
+                verdict, reason = 'blocking', 'the changed-file set is UNAVAILABLE - attribution cannot be checked (fail closed)'
+            elif norm_rawfile not in changed:
+                verdict, reason = 'follow_up', 'not attributable to this change - file an issue'
+            elif not outcome:
+                verdict, reason = 'blocking', 'no outcome declared (malformed - treated as blocking)'
+            elif outcome.lower() == 'none':
+                verdict, reason = 'follow_up', 'outcome: none - a suggestion, recorded'
+            elif str(f.get('severity') or '').strip(JS_SPACE).upper() == 'P3':
+                verdict, reason = 'follow_up', 'P3 - recorded, never blocking'
             else:
-                # An executable/protocol document is contract text: ordinary fail-closed rules apply.
-                if not changed:
-                    verdict, reason = 'blocking', 'the changed-file set is UNAVAILABLE - attribution cannot be checked (fail closed)'
-                elif norm_rawfile not in changed:
-                    verdict, reason = 'follow_up', 'not attributable to this change - file an issue'
-                elif not outcome:
-                    verdict, reason = 'blocking', 'no outcome declared (malformed - treated as blocking)'
-                elif outcome.lower() == 'none':
-                    verdict, reason = 'follow_up', 'outcome: none - a suggestion, recorded'
-                elif str(f.get('severity') or '').strip(JS_SPACE).upper() == 'P3':
-                    verdict, reason = 'follow_up', 'P3 - recorded, never blocking'
-                else:
-                    attributed = True
-                    reason = 'about this change and names a wrong outcome: ' + outcome
+                attributed = True
+                reason = 'about this change and names a wrong outcome: ' + outcome
     else:
         cited = str(f.get('file') or '').strip(JS_SPACE)
         norm_cited = re.sub(r'^(\./)+', '', cited).lstrip('/')
-        if 'file' in f and (f['file'] is None or not norm_cited):
-            verdict, reason = 'blocking', 'blank or null diff path (malformed - treated as blocking)'
+        if 'file' in f and (f['file'] is None or not cited or re.fullmatch(r'[./]+', cited)):
+            verdict, reason = 'blocking', 'blank, null, or dot/slash-only diff path (malformed - treated as blocking)'
+        elif not cited:
+            verdict, reason = 'follow_up', 'not attributable to this change - file an issue'
         elif not changed:
             verdict, reason = 'blocking', 'the changed-file set is UNAVAILABLE - attribution cannot be checked (fail closed)'
-        elif not cited or norm_cited not in changed:
+        elif norm_cited not in changed:
             verdict, reason = 'follow_up', 'not attributable to this change - file an issue'
         elif not outcome:
             verdict, reason = 'blocking', 'no outcome declared (malformed - treated as blocking)'
