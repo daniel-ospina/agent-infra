@@ -29,6 +29,13 @@ SURVIVING_ISSUES_JSON='[{"severity":"P1","origin":"diff","file":"skills/code-rev
 ## Pre-loop setup
 
 ```bash
+# Inherited exports would put large payloads back in every child's environment.
+export -n UNRECONCILED_SCAN_JSON SURVIVING_ISSUES_JSON PENDING_ISSUES_JSON DISPATCH_ISSUES_JSON \
+  PRIOR_UNRECONCILED_JSON UNRECONCILED_ALLOWLIST_JSON CHANGED_FILES_JSON \
+  DIFF_FILES PR_COMMIT_LINES NEXT_BLOCKING NEXT_FOLLOW_UPS CHECKPOINTS_JSON \
+  result init_out previous next_scan recovered_pending next_pending staged recovered rec_blocking rec_follow_ups \
+  FOLLOW_UPS_JSON BLOCKING_ISSUES_JSON CURRENT_ISSUES_JSON PATTERN_SCAN_RAW ALLOWLIST_JSON
+
 SKIP_LOOP=false
 EXIT_REASON=""
 WORKTREE_CREATED=false
@@ -97,6 +104,16 @@ def unique(rows):
         if row not in merged:
             merged.append(row)
     return merged
+
+def merge_pending(pending, dispatched, prefix):
+    # Only the authoritative suffix participates in partition deduplication.
+    # A staged row can be identical to an independently held blocker.
+    if not re.fullmatch(r"0|[1-9][0-9]*", prefix):
+        raise ValueError()
+    size = int(prefix)
+    if size > len(pending):
+        raise ValueError()
+    return pending[:size] + unique(pending[size:] + dispatched)
 '
 # The shell owns each input until a successful parse. The same decoder runs
 # after an interruption, including when the original parser failed to start.
@@ -170,9 +187,9 @@ disposition_json() { # <issues-json> <allowlist-json> [pending-json] [follow-ups
 # The public twin returns JSON. Loop callers receive all fields in one checked
 # record. json.dumps escapes tabs and newlines, including those in descriptions.
 review_findings() {
-  printf '%s\0' "$1" "$2" "$3" "${4-[]}" "${5-[]}" "${6-false}" "${7-true}" "${8-[]}" |
+  printf '%s\0' "$1" "$2" "$3" "${4-[]}" "${5-[]}" "${6-false}" "${7-true}" "${8-[]}" "${UNRECONCILED_PREFIX-0}" |
     python3 -S -c "$REVIEW_JSON_PY
-mode, raw_issues, scope, pending, history, clear, coverage, extra = inputs()
+mode, raw_issues, scope, pending, history, clear, coverage, extra, prefix = inputs()
 # Match String.trim(): Python's default strip leaves U+FEFF on a cited path.
 JS_SPACE = ('\t\n\v\f\r \xa0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006'
             '\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff')
@@ -352,7 +369,15 @@ def disposition(issues, changed, prior, history, clear_pending=False, coverage_v
         if idx not in matched_prior:
             blocking.append(old)
             actionable = False
-    return blocking, unique(follow_ups + history), actionable and bool(blocking)
+    if mode == 'json':
+        # The public twin returns a verdict per input. Only publication folds
+        # repeated suggestions into a single follow-up.
+        for old in history:
+            if old not in follow_ups:
+                follow_ups.append(old)
+    else:
+        follow_ups = unique(follow_ups + history)
+    return blocking, follow_ups, actionable and bool(blocking)
 
 try:
     prior = valid_findings(pending)
@@ -368,16 +393,21 @@ try:
     # Remove one exact staged row per raw finding. In particular, never use
     # citation matching to remove a different blocker before attribution.
     unpublished = valid_findings(extra, scan=True) if mode == 'initial' else issues if mode == 'recover' else []
-    if unpublished:
+    if unpublished and prefix != '0':
         placeholders, _, _ = disposition(unpublished, [], [], [])
+        size = int(prefix)
+        staged, held = prior[:size], prior[size:]
         for row in placeholders:
-            if row in prior:
-                prior.remove(row)
+            if row in staged:
+                staged.remove(row)
+        prior = staged + held
     if mode == 'initial' and unpublished:
         prior, deferred, _ = disposition(unpublished, allow, prior, deferred)
+    next_prefix = 0
     if mode == 'recover' and not allow:
         # Without scope, keep unrelated authoritative rows even on a citation match.
         blocking, follow_ups, actionable = disposition(issues, [], [], deferred or [], False, False)
+        next_prefix = len(blocking)
         blocking += prior
     else:
         blocking, follow_ups, actionable = disposition(issues, allow, prior, deferred or [],
@@ -385,8 +415,11 @@ try:
     if mode == 'json':
         print(json.dumps({'blocking': blocking, 'follow_ups': follow_ups, 'actionable': actionable}))
     else:
+        publication = 'verified' if allow and deferred is not None else 'retained'
+        if mode == 'recover':
+            publication += '\t' + str(next_prefix)
         print(json.dumps(blocking), json.dumps(follow_ups) if deferred is not None else 'invalid',
-              json.dumps(actionable), 'verified' if allow and deferred is not None else 'retained', sep='\t')
+              json.dumps(actionable), publication, sep='\t')
 except (ValueError, RecursionError):
     raise SystemExit(1)
 "
@@ -434,7 +467,8 @@ Only from L1 dispatch until L6.1 reconciliation do the two lists partition
 the live blockers. Recover both on interruption. L0 and L6.1 publish the
 reconciled set immediately, before any later step can stop the loop.
 An interrupted scan remains in `UNRECONCILED_SCAN_JSON` until publication
-against verified scope. Without scope, pending rows are provisional. On retry
+against verified scope. Carry `UNRECONCILED_PREFIX` alongside the scan. It counts
+the provisional rows prepended to pending when scope was unavailable. On retry
 L0 reclassifies the raw findings before applying the new scan's coverage.
 Keep `UNRECONCILED_INPUTS` across retries when a parser or inherited scan
 fails. Each entry contains a Step 6 JSON list (`J`) or raw L6 text (`P`).
@@ -454,9 +488,6 @@ to match review-scale.ts. L6 accepts the raw review record or all four individua
 fields. If both are present they must agree exactly.
 
 ```bash
-# Inherited exports would put large payloads back in every child's environment.
-export -n UNRECONCILED_SCAN_JSON SURVIVING_ISSUES_JSON PENDING_ISSUES_JSON DISPATCH_ISSUES_JSON \
-  FOLLOW_UPS_JSON BLOCKING_ISSUES_JSON CURRENT_ISSUES_JSON PATTERN_SCAN_RAW ALLOWLIST_JSON
 UNRECONCILED_INPUTS+=("J${SURVIVING_ISSUES_JSON-}")
 PRIOR_UNRECONCILED_JSON="${UNRECONCILED_SCAN_JSON-[]}"
 UNRECONCILED_ALLOWLIST_JSON='[]'
@@ -511,9 +542,9 @@ fi
 # Validate the scans independently of history, counters and partitions.
 if init_out=$(printf '%s\0' "$PRIOR_UNRECONCILED_JSON" \
     "${PENDING_ISSUES_JSON-[]}" "${DISPATCH_ISSUES_JSON-[]}" "${FOLLOW_UPS_JSON-[]}" \
-    "${PR_NUMBER-}" "${PR_COMMIT_LINES-}" "${CYCLE:-}" "${LOOP_CYCLES:-}" "${PRIOR_CYCLES:-}" "${UNRECONCILED_INPUTS[@]}" |
+    "${PR_NUMBER-}" "${PR_COMMIT_LINES-}" "${CYCLE:-}" "${LOOP_CYCLES:-}" "${PRIOR_CYCLES:-}" "${UNRECONCILED_PREFIX-0}" "${UNRECONCILED_INPUTS[@]}" |
   python3 -S -c "$REVIEW_JSON_PY$SCAN_INPUT_PY"'
-inherited, pending, dispatched, follow_ups, pr, headlines, cycle_val, loop_cycles_val, prior_cycles_val, *queue = inputs()
+inherited, pending, dispatched, follow_ups, pr, headlines, cycle_val, loop_cycles_val, prior_cycles_val, prefix, *queue = inputs()
 try:
     previous, scan, count, rejected = stage_inputs(inherited, queue)
 except ValueError:
@@ -526,7 +557,7 @@ try:
     pending = valid_findings(pending)
     dispatched = valid_findings(dispatched)
     valid_findings(follow_ups)
-    merged = unique(pending + dispatched)
+    merged = merge_pending(pending, dispatched, prefix)
     if any(value and not re.fullmatch(r"0|[1-9][0-9]*", value) for value in (cycle_val, loop_cycles_val, prior_cycles_val)):
         raise ValueError()
 
@@ -708,6 +739,7 @@ if [ "$SKIP_LOOP" != true ]; then
   UNRECONCILED_SCAN_JSON='[]'
   UNRECONCILED_ALLOWLIST_JSON='[]'
   PRIOR_UNRECONCILED_JSON='[]'
+  UNRECONCILED_PREFIX=0
   ACTIONABLE="$NEXT_ACTIONABLE"
   SURVIVING_ISSUES_JSON="$BLOCKING_ISSUES_JSON"
   if [ "$BLOCKING_ISSUES_JSON" = "[]" ]; then
@@ -1064,6 +1096,7 @@ DISPATCH_ISSUES_JSON='[]'
 UNRECONCILED_SCAN_JSON='[]'
 UNRECONCILED_ALLOWLIST_JSON='[]'
 PRIOR_UNRECONCILED_JSON='[]'
+UNRECONCILED_PREFIX=0
 if [ -n "${NEXT_FILES_CHANGED:-}" ]; then FILES_CHANGED_PER_CYCLE_JSON="$NEXT_FILES_CHANGED"; fi
 unset NEXT_FILES_CHANGED
 LOOP_CYCLES=$CYCLE
@@ -1208,11 +1241,11 @@ CHECKPOINTS_JSON=$NEXT_CHECKPOINTS
 ```bash
 # Recover the authoritative partitions independently of scan and follow-up validity.
 if [ "${LANDED:-0}" != 1 ]; then
-  if next_pending=$(printf '%s\0' "${PENDING_ISSUES_JSON-[]}" "${DISPATCH_ISSUES_JSON-[]}" |
+  if next_pending=$(printf '%s\0' "${PENDING_ISSUES_JSON-[]}" "${DISPATCH_ISSUES_JSON-[]}" "${UNRECONCILED_PREFIX-0}" |
       python3 -S -c "$REVIEW_JSON_PY"'
 try:
-    rows = [row for raw in inputs() for row in valid_findings(raw)]
-    print(json.dumps(unique(rows)))
+    pending, sent, prefix = inputs()
+    print(json.dumps(merge_pending(valid_findings(pending), valid_findings(sent), prefix)))
 except ValueError:
     raise SystemExit(1)
 ') && [[ "$next_pending" == \[*\] ]]; then
@@ -1234,9 +1267,10 @@ except ValueError:
     if [ "${UNRECONCILED_SCAN_JSON-[]}" != "[]" ] &&
        recovered=$(review_findings recover "$UNRECONCILED_SCAN_JSON" "${UNRECONCILED_ALLOWLIST_JSON-[]}" \
          "$PENDING_ISSUES_JSON" "${FOLLOW_UPS_JSON-[]}" false false) &&
-       IFS=$'\t' read -r rec_blocking rec_follow_ups rec_actionable publication <<< "$recovered" &&
-       [[ "$rec_blocking" == \[*\] && "$rec_actionable" == false ]]; then
+       IFS=$'\t' read -r rec_blocking rec_follow_ups rec_actionable publication rec_prefix <<< "$recovered" &&
+       [[ "$rec_blocking" == \[*\] && "$rec_actionable" == false && "$rec_prefix" =~ ^[0-9]+$ ]]; then
       PENDING_ISSUES_JSON="$rec_blocking"
+      UNRECONCILED_PREFIX="$rec_prefix"
       if [[ "$rec_follow_ups" == \[*\] ]]; then
         FOLLOW_UPS_JSON="$rec_follow_ups"
         if [ "$publication" = verified ]; then UNRECONCILED_SCAN_JSON='[]'; fi
@@ -1244,7 +1278,7 @@ except ValueError:
     fi
   fi
 fi
-unset UNRECONCILED_ALLOWLIST_JSON PRIOR_UNRECONCILED_JSON staged next_pending recovered rec_blocking rec_follow_ups rec_actionable publication
+unset UNRECONCILED_ALLOWLIST_JSON PRIOR_UNRECONCILED_JSON staged next_pending recovered rec_blocking rec_follow_ups rec_actionable publication rec_prefix
 if [ -n "${LOOP_CYCLES:-}" ]; then CYCLE="$LOOP_CYCLES"; fi
 # Rejected handoff values must never become Python source in either audit writer.
 REPORT_CYCLES="${LOOP_CYCLES:-0}"

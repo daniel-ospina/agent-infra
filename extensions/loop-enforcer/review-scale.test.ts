@@ -701,7 +701,10 @@ async function twinEquivalence(): Promise<string[]> {
   const flat = "severity: P1\norigin: diff\nfile: AGENTS.md\noutcome: loses work\nlocation: AGENTS.md:1\ndescription: can't save\ndefect_class: reader";
   const issue = "ISSUE:\n  " + flat.replaceAll("\n", "\n  ");
   const other = replaceExact(replaceExact(issue, "reader", "timer"), "can't save", "timer broken");
-  const init = prelude.slice(0, prelude.indexOf("disposition_json() {")) + shellBlock("## Initialize");
+  const setup = shellBlock("## Pre-loop setup");
+  const guard = setup.slice(0, setup.indexOf("SKIP_LOOP=false"));
+  const initialize = shellBlock("## Initialize");
+  const init = guard + prelude.slice(0, prelude.indexOf("disposition_json() {")) + initialize;
   const l0 = shellBlock("## L0 — Disposition");
   const research = shellBlock("**Before each fix**");
   const clear = shellBlock("Clear it before the next scan.");
@@ -744,7 +747,6 @@ async function twinEquivalence(): Promise<string[]> {
     });
   };
   try {
-    const setup = shellBlock("## Pre-loop setup");
     const reviewed = 'SCAN_SCOPE=full-diff SCAN_VERIFIED_HEAD="$REVIEWED_HEAD"';
     const start = async (step = l0, findings = env.SURVIVING_ISSUES_JSON) =>
       await replay([init, helper, step, 'echo "$LANDED/$SKIP_LOOP/$CYCLE/$EXIT_REASON/$ACTIONABLE"'].join("\n"),
@@ -2023,7 +2025,9 @@ async function twinEquivalence(): Promise<string[]> {
       const [pending, sent, state] = await finish(step, setup);
       return [JSON.parse(pending), JSON.parse(sent), state];
     };
-    const resurrect = mutate(cleanup, '"${DISPATCH_ISSUES_JSON-[]}" |', '"${DISPATCH_ISSUES_JSON-[]}" "${BLOCKING_ISSUES_JSON-[]}" |');
+    const resurrect = mutate(mutate(mutate(cleanup, '"${DISPATCH_ISSUES_JSON-[]}"',
+      '"${DISPATCH_ISSUES_JSON-[]}" "${BLOCKING_ISSUES_JSON-[]}"'), "pending, sent, prefix = inputs()",
+      "pending, sent, stale, prefix = inputs()"), "valid_findings(sent)", "valid_findings(sent) + valid_findings(stale)");
     const follow = (row: object, reason: string) => ({ ...row, disposition: "follow_up", disposition_reason: reason });
     group("unlanded handoff", async (paired) => {
       paired("unlanded cleanup ignores stale blocking rows",
@@ -2054,10 +2058,11 @@ async function twinEquivalence(): Promise<string[]> {
       init, 'if [ "$FULL" = true ]; then RE_REVIEW=true; ' + reviewed + "; fi", l0, snapshot,
     ].join("\n");
     const roundTrip = async (rows: readonly unknown[], {
-      first = historyFailure, step = l0, finish = cleanup, full = false, patch = {}, fn = helper,
+      first = historyFailure, step = l0, finish = cleanup, full = false, patch = {}, fn = helper, retryInit = init,
     }: { first?: string; step?: string; finish?: string; full?: boolean; patch?: Record<string, string>;
-         fn?: string } = {}) => {
-      const lines = (await replay([first, fn, step, finish, snapshot, retry].join("\n"), {
+         fn?: string; retryInit?: string } = {}) => {
+      const again = retryInit === init ? retry : mutate(retry, init, retryInit);
+      const lines = (await replay([first, fn, step, finish, snapshot, again].join("\n"), {
         RETRY_FILES: retryFiles, FULL: String(full), SURVIVING_ISSUES_JSON: JSON.stringify(rows), ...patch,
       })).split("\n");
       const state = (i: number) => ({
@@ -2091,7 +2096,7 @@ async function twinEquivalence(): Promise<string[]> {
       const repeated = { PENDING_ISSUES_JSON: JSON.stringify([freshReader]) };
       paired("repeated blocker reconciles once",
         isDeepStrictEqual((await roundTrip([reader], { patch: repeated })).after.pending, [freshReader]),
-        (await roundTrip([reader], { patch: repeated, fn: mutate(helper, "if row in prior:", "if False:") })).after.pending.length === 2);
+        (await roundTrip([reader], { patch: repeated, fn: mutate(helper, "if row in staged:", "if False:") })).after.pending.length === 2);
       const doc = { ...reader, origin: "annotation" };
       paired("executable annotation remains pending",
         isDeepStrictEqual((await roundTrip([doc])).after.pending, [{ ...freshReader, origin: "annotation" }]),
@@ -2120,11 +2125,22 @@ async function twinEquivalence(): Promise<string[]> {
       const ordinary = await roundTrip(mixed);
       paired("ordinary retry removes only unavailable placeholders",
         isDeepStrictEqual(ordinary.after, { exit: "/0", pending: [freshReader], follow: bothSaved, raw: [] }),
-        (await roundTrip(mixed, { fn: mutate(helper, "if row in prior:", "if False:") })).after.pending.length === 3);
+        (await roundTrip(mixed, { fn: mutate(helper, "if row in staged:", "if False:") })).after.pending.length === 3);
       const existing = { ...staged(suggestion), description: "different blocker" };
       const patch = { PENDING_ISSUES_JSON: JSON.stringify([existing]) };
       paired("unrelated pending citation survives", isDeepStrictEqual((await roundTrip([suggestion], { patch })).after.pending, [existing]),
-        (await roundTrip([suggestion], { patch, fn: mutate(helper, "prior.remove(row)", "prior.clear()") })).after.exit === "proportional-capped/1");
+        (await roundTrip([suggestion], { patch, fn: mutate(helper, "staged.remove(row)", "staged.clear(); held.clear()") })).after.exit === "proportional-capped/1");
+      const identical = { PENDING_ISSUES_JSON: JSON.stringify([staged(suggestion)]) };
+      const collision = await roundTrip([suggestion], { patch: identical });
+      const collapse = mutate(init, "pending[:size] + unique(pending[size:] + dispatched)", "unique(pending + dispatched)");
+      paired("consume only the staged copy of an identical pending row",
+        isDeepStrictEqual(collision.before.pending, [staged(suggestion), staged(suggestion)]) &&
+        isDeepStrictEqual(collision.after, { exit: "/0", pending: [staged(suggestion)], follow: [savedP3], raw: [] }),
+        (await roundTrip([suggestion], { patch: identical, retryInit: collapse })).after.exit === "proportional-capped/1");
+      const failedStage = mutate(cleanup, "false false) &&", "false false; exit 7) &&");
+      paired("a failed staging attempt owns no pending rows",
+        isDeepStrictEqual((await roundTrip([suggestion], { patch: identical, finish: failedStage })).after.pending, [staged(suggestion)]),
+        (await roundTrip([suggestion], { patch: identical, finish: failedStage + "\nUNRECONCILED_PREFIX=1" })).after.pending.length === 0);
       const multiple = { UNRECONCILED_SCAN_JSON: JSON.stringify(mixed) };
       const merged = await roundTrip([newRow], { first: init, patch: { ...multiple, ...movedHead } });
       paired("consecutive interruptions preserve both scans", isDeepStrictEqual(merged.before.raw, [...mixed, newRow]) &&
@@ -2261,6 +2277,28 @@ async function twinEquivalence(): Promise<string[]> {
         [1, 3, 5].every(i => isDeepStrictEqual(JSON.parse(largeResult[i]).map((row: typeof reader) =>
           [row.location, row.description.length]), [["new.ts:15", 66000], ["new.ts:16", 66000]])),
         (await run(mutate(cleanup, "recovered=$(review_findings", 'recovered=$(python3 -c "pass" "$UNRECONCILED_SCAN_JSON" && review_findings')))[1] === "[]");
+      const startup = (before: string, after: string) => replay([
+        "set -euo pipefail", 'export SURVIVING_ISSUES_JSON result=""', large, before, after, l0,
+        'if [[ $(export -p) == *" result="* ]]; then echo leaked; exit; fi',
+        cleanup, 'echo "$EXIT_REASON/$LANDED/${#PENDING_ISSUES_JSON}"',
+      ].join("\n"), { PR_DIFF_FILES: "new.ts" });
+      // Detect a leak portably even on systems without a per-string exec limit.
+      const late = mutate(setup, guard, 'if [[ $(export -p) == *" SURVIVING_ISSUES_JSON="* ]]; then echo leaked; exit; fi\n');
+      const started = await startup(setup, initialize);
+      paired("large exported scan is safe before the first setup command and through cleanup",
+        started.startsWith("/0/") && Number(started.split("/")[2]) > 132000,
+        await startup(late, guard + initialize) === "leaked");
+      paired("large disposition result stays local", started.startsWith("/0/"),
+        await startup(mutate(setup, "result init_out", "init_out"), initialize) === "leaked");
+      const inherited = (initialize: string) => replay([large,
+        'export PRIOR_UNRECONCILED_JSON="[]" UNRECONCILED_ALLOWLIST_JSON="[]"',
+        'UNRECONCILED_SCAN_JSON="$SURVIVING_ISSUES_JSON" SURVIVING_ISSUES_JSON="[]"',
+        initialize, helper, l0, 'echo "$EXIT_REASON/$LANDED"',
+        'export -p | grep -E " (PRIOR_UNRECONCILED_JSON|UNRECONCILED_ALLOWLIST_JSON)=" >/dev/null && echo leaked || :',
+      ].join("\n"), { ALLOWLIST_JSON: retryFiles });
+      const leak = mutate(init, "PRIOR_UNRECONCILED_JSON UNRECONCILED_ALLOWLIST_JSON CHANGED_FILES_JSON", "CHANGED_FILES_JSON");
+      paired("inherited exports cannot put large scans in child environments",
+        await inherited(init) === "/0", await inherited(leak) !== "/0");
       const failure = mutate(cleanup, 'false false) &&', 'false false; exit 7) &&');
       const verifiedAbort = mutate(l0, "result=$(review_findings", "result=$(false");
       const opts = { first: init, step: verifiedAbort, patch: { ALLOWLIST_JSON: retryFiles } };
@@ -2495,7 +2533,12 @@ async function twinEquivalence(): Promise<string[]> {
     const emptyScope = ["", "./", "/", "\ufeff"];
     paired("normalization cannot manufacture verified scope", parity(twin(FIXTURES, emptyScope), emptyScope),
       !parity(twin(FIXTURES, emptyScope, mutate(helper, "filter(bool, map(norm_path, allow))", "map(norm_path, allow)")), emptyScope));
-    const expectedControls = 478;
+    const duplicate = [processProse, processProse];
+    const suggestionCount = (fn: string) => JSON.parse(twin(duplicate, CHANGED, fn)).follow_ups.length;
+    paired("public twin returns one verdict per duplicate suggestion",
+      suggestionCount(helper) === duplicate.filter(f => real.dispositionOf(f, CHANGED).verdict === "follow_up").length,
+      suggestionCount(mutate(helper, "if mode == 'json':", "if False:")) === 1);
+    const expectedControls = 484;
     console.log(`  in-session mutation controls caught: ${controls}/${expectedControls} (24 Unicode whitespace cases, C.UTF-8)`);
     if (controls !== expectedControls) problems.push("in-session mutation control count changed");
   } finally {
