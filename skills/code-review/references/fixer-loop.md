@@ -210,7 +210,8 @@ Supply the fresh reviewer record here as `APPROACH_CHECK_RAW` or the four indivi
 review fields. If both are supplied, every supplied field must match exactly.
 A changed record needs fresh matching diagnosis fields before L1. L0 binds
 the proof to the live commit and the full set of surviving blockers. Supply
-new research, progress and joint proof when either changes.
+new research and verified progress when either changes, even within the
+initial budget. From cycle three also supply the joint proof.
 If a scan completed without an L7 checkpoint, supply the reviewed cycle's full
 research, verified progress, reviewer and diagnosis fields before Initialize.
 To correct rejected evidence, resubmit the full research and progress record for
@@ -530,6 +531,9 @@ if op == "load":
     # A legacy prefix must be writable as native history before the fixer can edit.
     if state.get("legacy_history") and not complete_history(state):
         stop = stop or "tool-unavailable"
+    # Reviewer input is optional before cycle three, but cannot be contradictory.
+    if n < 3 and phase not in pending and env.get("APPROACH_CHECK") == "invalid":
+        stop = stop or "tool-unavailable"
     emit("LEGACY_CHECKPOINTS_JSON", json.dumps(state.get("legacy_checkpoints", [])))
     if phase in pending:
         emit("SAVED_ISSUES_JSON", json.dumps(state["surviving_issues"]))
@@ -604,6 +608,12 @@ if op == "authorize":
         valid = all(safe(k, fresh[k], n) for k in keys if k in fresh)
         for k in keys:
             restored[k] = fresh.get(k) if valid else None
+    # Inside the initial budget L1 can dispatch without progress. Do not rebind
+    # an early checkpoint until the replacement proof is complete.
+    if current and not matches and n < 3:
+        if not state["cycle_file_count"] or not all((restored[k] or "").strip() for k in research):
+            emit("ACTIONABLE", "false")
+            raise SystemExit
     if matches or groups:
         restored["CYCLE_FILE_COUNT"] = str(state["cycle_file_count"])
     if groups:

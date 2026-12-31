@@ -879,6 +879,37 @@ async function twinEquivalence(): Promise<string[]> {
       }
     }
 
+    for (const n of [1, 2]) {
+      const metrics = Array(n).fill(1);
+      const early = { ...sound, cycles: n, loop_cycles: n, completed_cycles: n, issues_per_cycle: metrics,
+        blocking_per_cycle: metrics, files_changed_per_cycle: metrics,
+        checkpoints: [{ cycle: n, cycle_file_count: "1", research_cycle: String(n), research_source: "original",
+          research_direction: "repair", progress_evidence: "verified", head_sha: baseHead,
+          findings_digest: sound.checkpoints[0].findings_digest }] };
+      const progress = { RESEARCH_CYCLE: String(n), RESEARCH_SOURCE: "fresh", RESEARCH_DIRECTION: "repair",
+        PROGRESS_EVIDENCE: "verified" };
+      for (const mode of ["new", "resume"]) {
+        reset(early);
+        if (!dispatch("", mode)[0]) problems.push(mode + " refused unchanged early checkpoint " + n);
+        for (const patch of [{ HEAD_SHA: fixHead }, { SURVIVING_ISSUES_JSON: edited }]) {
+          reset(early);
+          const unguarded = mutate(init, "if current and not matches and n < 3:", "if False:");
+          paired(mode + " stale early checkpoint " + n,
+            !dispatch("", mode, patch)[0] && !dispatch("", mode, { ...patch, ...progress, PROGRESS_EVIDENCE: "" })[0] &&
+              !dispatch("", mode, patch)[0] && readStatus().cycles === n,
+            !!dispatch("", mode, patch, l2, unguarded)[0]);
+          if (!dispatch("", mode, { ...patch, ...progress })[0] || !dispatch("", mode, patch)[0]) {
+            problems.push(mode + " refused fresh early progress " + n);
+          }
+        }
+        reset(early);
+        const conflict = { ...fresh, APPROACH_CHECK: "sound" };
+        const ignored = mutate(init, 'env.get("APPROACH_CHECK") == "invalid"', "False");
+        paired(mode + " early conflict " + n, dispatch("", mode, conflict)[5] === "tool-unavailable",
+          !!dispatch("", mode, conflict, l2, ignored)[0]);
+      }
+    }
+
     for (const [detector, patch, predicate] of [
       ["honest-stuck", { blocking_per_cycle: [1, 1, 1] }, "len(blocking) >= 3"],
       ["fingerprint-stall", { fingerprint_recurrence_last_cycle: 1 }, "recurrence >= threshold"],
@@ -1128,8 +1159,8 @@ async function twinEquivalence(): Promise<string[]> {
           "push\nscan\ntool-unavailable") problems.push("push retry control survived");
     }
     reset();
-    console.log("  handoff regression controls caught: " + controls + "/38");
-    if (controls !== 38) problems.push("handoff control count changed");
+    console.log("  handoff regression controls caught: " + controls + "/50");
+    if (controls !== 50) problems.push("handoff control count changed");
     const firstAbort = { ...saved, cycle_phase: "idle", cycles: 0, loop_cycles: 0, completed_cycles: 0, checkpoints: [], exit_reason: "tool-unavailable",
       issues_per_cycle: [], blocking_per_cycle: [], files_changed_per_cycle: [], cycle_file_count: 0, prev_fingerprints: [] };
     for (const previous of [firstAbort, saved]) {
