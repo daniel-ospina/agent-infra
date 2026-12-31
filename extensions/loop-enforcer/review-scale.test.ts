@@ -1934,10 +1934,10 @@ async function twinEquivalence(): Promise<string[]> {
     const skipHandoff = mutate(cleanup, '[ "${LANDED:-0}" != 1 ]', "false");
     const historyFailure = mutate(init, "if ! read_fixer_history; then", "read_fixer_history() { return 1; }\n  if ! read_fixer_history; then");
     const beforeL0 = (finish: string, initialize = historyFailure, patch: Record<string, string> = {},
-      scope = "", retryStep = l0, classify = helper) => {
+      scope = "", retryStep = l0) => {
       const snapshot = 'echo "$EXIT_REASON/$LANDED"; echo "$PENDING_ISSUES_JSON"; echo "$FOLLOW_UPS_JSON"';
       const [failure, held, saved, retry, pending, deferred] = replay([
-        initialize, classify, l0, finish, 'test -z "${UNRECONCILED_SCAN_JSON+x}${UNRECONCILED_ALLOWLIST_JSON+x}${prior_valid+x}${recovered+x}${rec_blocking+x}${rec_follow_ups+x}"',
+        initialize, helper, l0, finish, 'test -z "${UNRECONCILED_SCAN_JSON+x}${UNRECONCILED_ALLOWLIST_JSON+x}${prior_valid+x}${recovered+x}${rec_blocking+x}${rec_follow_ups+x}"',
         snapshot, 'SKIP_LOOP=false RE_REVIEW=true SURVIVING_ISSUES_JSON="[]" LIVE_SHA="$HEAD_SHA"', init, scope, retryStep, snapshot,
       ].join("\n"), { SURVIVING_ISSUES_JSON: blocker, ...patch }).split("\n");
       return [failure, JSON.parse(held), JSON.parse(saved), retry, JSON.parse(pending), JSON.parse(deferred)];
@@ -1996,8 +1996,8 @@ async function twinEquivalence(): Promise<string[]> {
     const savedNone = follow(none, "outcome: none - a suggestion, recorded");
     const suggestions = { SURVIVING_ISSUES_JSON: JSON.stringify([suggestion, none]) };
     const bothSaved = [savedP3, savedNone];
-    const fullRetry = (finish: string, patch = {}, retry = l0, fn = helper) =>
-      beforeL0(finish, historyFailure, { ...suggestions, ...patch }, reviewed, retry, fn);
+    const fullRetry = (finish: string, patch = {}, retry = l0) =>
+      beforeL0(finish, historyFailure, { ...suggestions, ...patch }, reviewed, retry);
     paired("P3 and outcome none survive history failure",
       isDeepStrictEqual(fullRetry(cleanup), capped(bothSaved)), isDeepStrictEqual(fullRetry(dropFollowUps), emptyRetry));
     paired("empty full retry honors recovered follow-ups",
@@ -2009,10 +2009,11 @@ async function twinEquivalence(): Promise<string[]> {
     paired("preserve prior follow-ups",
       isDeepStrictEqual(fullRetry(cleanup, priorFollowUps), combined),
       isDeepStrictEqual(fullRetry(mutate(cleanup, '"${FOLLOW_UPS_JSON-[]}" false false', '"[]" false false'), priorFollowUps), capped(bothSaved)));
-    paired("deduplicate overlapping follow-ups",
-      isDeepStrictEqual(fullRetry(cleanup, priorFollowUps), combined),
-      isDeepStrictEqual(fullRetry(cleanup, priorFollowUps, l0, mutate(helper, "if old not in follow_ups:", "if True:")),
-        capped([...bothSaved, savedP3, savedAnnotation, savedNone])));
+    const repeated = { ...priorFollowUps, SURVIVING_ISSUES_JSON: JSON.stringify([suggestion, none, suggestion, none]) };
+    paired("deduplicate fresh and overlapping follow-ups before retry",
+      isDeepStrictEqual(fullRetry(cleanup, repeated), combined),
+      isDeepStrictEqual(fullRetry(mutate(cleanup, "if row not in unique:", "if True:"), repeated),
+        ["git-error/0", [], [...bothSaved, ...bothSaved, savedAnnotation], "proportional-capped/1", [], [...bothSaved, savedAnnotation]]));
     for (const [name, row, reason] of [
       ["null severity", { ...none, severity: null }, savedNone.disposition_reason],
       ["process suggestion", { ...none, origin: "process", file: null }, "about the change own process prose - resolve by DELETION"],

@@ -1151,7 +1151,17 @@ PY_VALIDATE
            disposition_json "$UNRECONCILED_SCAN_JSON" "${UNRECONCILED_ALLOWLIST_JSON-[]}" "$PENDING_ISSUES_JSON" "${FOLLOW_UPS_JSON-[]}" false false
          ) &&
          rec_blocking=$(python3 -c 'import json,sys; print(json.dumps(json.loads(sys.argv[1])["blocking"], allow_nan=False))' "$recovered") &&
-         rec_follow_ups=$(python3 -c 'import json,sys; print(json.dumps(json.loads(sys.argv[1])["follow_ups"], allow_nan=False))' "$recovered"); then
+         rec_follow_ups=$(python3 - "$recovered" <<'PY_FOLLOW_UPS'
+import json, sys
+
+# Repeated suggestions share one handoff entry. Keep blocker multiplicity intact.
+unique = []
+for row in json.loads(sys.argv[1])["follow_ups"]:
+    if row not in unique:
+        unique.append(row)
+print(json.dumps(unique, allow_nan=False))
+PY_FOLLOW_UPS
+         ); then
         PENDING_ISSUES_JSON="$rec_blocking"
         if [ "$prior_valid" = true ]; then FOLLOW_UPS_JSON="$rec_follow_ups"; fi
       fi
