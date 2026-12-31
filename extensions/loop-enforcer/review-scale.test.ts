@@ -529,6 +529,10 @@ export function runSuite(api: Api): CaseResult[] {
     expect("round:high-needs-joint-proof", d.decision === "escalate" && d.cap === 10,
       "High keeps its class checkpoint but requires joint proof at three");
   }
+  for (const cyclesUsed of [-1, NaN, 1.5, Infinity, Number.MAX_SAFE_INTEGER + 1, "1" as unknown as number]) {
+    const d = api.decideRound({ riskClass: "low", cyclesUsed, findings: [], changedFiles: CHANGED });
+    expect("round:invalid-cycles-" + cyclesUsed, d.decision === "escalate", "invalid cycle counts must escalate");
+  }
   {
     const d = api.decideRound({ riskClass: "low-medium", cyclesUsed: 0, findings: [], changedFiles: CHANGED });
     expect("round:zero-cycles-cannot-land", d.decision === "continue",
@@ -1918,7 +1922,7 @@ async function twinEquivalence(): Promise<string[]> {
       'echo "$PENDING_ISSUES_JSON"', 'echo "$DISPATCH_ISSUES_JSON"', 'echo "$LANDED/end"',
     ].join("\n"), { SENT: raw, HELD: resolvedTimer, CURRENT: JSON.stringify([secondReader, delta]),
       SURVIVING_ISSUES_JSON: blocker }).split("\n");
-    const union = 'PENDING_ISSUES_JSON="$HELD" DISPATCH_ISSUES_JSON="$SENT" BLOCKING_ISSUES_JSON="$CURRENT"';
+    const union = 'L0_RECONCILED=true PENDING_ISSUES_JSON="$HELD" DISPATCH_ISSUES_JSON="$SENT" BLOCKING_ISSUES_JSON="$CURRENT"';
     const handoffRows = (step: string, setup = union) => {
       const [pending, sent, state] = finish(step, setup);
       return [JSON.parse(pending), JSON.parse(sent), state];
@@ -1928,6 +1932,65 @@ async function twinEquivalence(): Promise<string[]> {
       isDeepStrictEqual(handoffRows(cleanup), [[timer, reader, secondReader], [], "0/end"]),
       isDeepStrictEqual(handoffRows(resurrect), [[timer, reader, secondReader, delta], [], "0/end"]));
     const skipHandoff = mutate(cleanup, '[ "${LANDED:-0}" != 1 ]', "false");
+    const historyFailure = mutate(init, "if ! read_fixer_history; then", "read_fixer_history() { return 1; }\n  if ! read_fixer_history; then");
+    const beforeL0 = (finish: string, initialize = historyFailure, patch: Record<string, string> = {}) => {
+      const [failure, held, retry, pending] = replay([
+        initialize, helper, l0, finish, 'test -z "${L0_RECONCILED+x}"',
+        'echo "$EXIT_REASON/$LANDED"', 'echo "$PENDING_ISSUES_JSON"',
+        'SKIP_LOOP=false RE_REVIEW=true SURVIVING_ISSUES_JSON="[]" LIVE_SHA="$HEAD_SHA"', init, l0,
+        'echo "$EXIT_REASON/$LANDED"', 'echo "$PENDING_ISSUES_JSON"',
+      ].join("\n"), { SURVIVING_ISSUES_JSON: blocker, ...patch }).split("\n");
+      return [failure, JSON.parse(held), retry, JSON.parse(pending)];
+    };
+    const retainedP1 = ["git-error/0", [reader], "/0", [reader]];
+    const lost = ["git-error/0", [], "tool-unavailable/0", []];
+    const omitIncoming = mutate(cleanup, 'unprocessed="${SURVIVING_ISSUES_JSON-[]}"', ":");
+    paired("history failure retains P1 across same-head empty delta",
+      isDeepStrictEqual(beforeL0(cleanup), retainedP1), isDeepStrictEqual(beforeL0(omitIncoming), lost));
+    const retryExisting = (finish: string) => replay([
+      historyFailure, helper, l0, finish, "SKIP_LOOP=false", init, l0,
+      'echo "$ACTIONABLE"', 'echo "$PENDING_ISSUES_JSON"',
+    ].join("\n"), { SURVIVING_ISSUES_JSON: blocker, PENDING_ISSUES_JSON: JSON.stringify([freshReader]) })
+      .split("\n").map(line => JSON.parse(line));
+    paired("pre-L0 recovery deduplicates a previously dispositioned P1",
+      isDeepStrictEqual(retryExisting(cleanup), [true, [freshReader]]),
+      isDeepStrictEqual(retryExisting(mutate(cleanup, "finding(row) not in seen", "row not in merged")),
+        [false, [freshReader, reader]]));
+    const movedHead = { LIVE_SHA: fixHead };
+    paired("failed L0 head verification retains P1",
+      isDeepStrictEqual(beforeL0(cleanup, init, movedHead), retainedP1),
+      isDeepStrictEqual(beforeL0(omitIncoming, init, movedHead), lost));
+    const inherited = { L0_RECONCILED: "true" };
+    paired("inherited reconciliation cannot suppress P1",
+      isDeepStrictEqual(beforeL0(cleanup, historyFailure, inherited), retainedP1),
+      isDeepStrictEqual(beforeL0(cleanup, mutate(historyFailure, "L0_RECONCILED=false", ":"), inherited), lost));
+    for (const [name, followUp, predicate] of [
+      ["P3", { ...reader, severity: "P3" }, "severity.upper() == 'P3'"],
+      ["outcome none", { ...reader, outcome: "none" }, "outcome.lower() == 'none'"],
+      ["null severity suggestion", { ...reader, severity: null, outcome: "none" }, "outcome.lower() == 'none'"],
+      ["process suggestion", { ...reader, origin: "process", file: null, outcome: "none" }, "outcome.lower() == 'none'"],
+    ] as const) {
+      const mixed = { SURVIVING_ISSUES_JSON: JSON.stringify([reader, followUp]) };
+      const both = [reader, followUp];
+      paired("pre-L0 excludes " + name,
+        isDeepStrictEqual(beforeL0(cleanup, historyFailure, mixed), retainedP1),
+        isDeepStrictEqual(beforeL0(mutate(cleanup, predicate, "False"), historyFailure, mixed),
+          ["git-error/0", both, "/0", both]));
+    }
+    const malformedP3 = { ...reader, severity: "P3", file: null };
+    const invalidRow = { SURVIVING_ISSUES_JSON: JSON.stringify([malformedP3]) };
+    paired("malformed P3 remains pending",
+      isDeepStrictEqual(beforeL0(cleanup, historyFailure, invalidRow), ["git-error/0", [malformedP3], "/0", [malformedP3]]),
+      isDeepStrictEqual(beforeL0(omitIncoming, historyFailure, invalidRow), lost));
+    const corruptScan = { SURVIVING_ISSUES_JSON: "[", PENDING_ISSUES_JSON: resolvedTimer, DISPATCH_ISSUES_JSON: blocker };
+    paired("corrupt scan still recovers both partitions",
+      isDeepStrictEqual(beforeL0(cleanup, historyFailure, corruptScan)[1], [timer, reader]),
+      isDeepStrictEqual(beforeL0(skipHandoff, historyFailure, corruptScan)[1], [timer]));
+    const nestedScan = { ...corruptScan, SURVIVING_ISSUES_JSON: "[".repeat(30000) };
+    paired("deeply nested corrupt scan still recovers both partitions",
+      isDeepStrictEqual(beforeL0(cleanup, historyFailure, nestedScan)[1], [timer, reader]),
+      isDeepStrictEqual(beforeL0(mutate(cleanup, "except (ValueError, RecursionError):", "except ValueError:"),
+        historyFailure, nestedScan)[1], [timer]));
     for (const mode of ["FIXER_ENABLED=false", "RE_REVIEW=true"]) {
       const exit = (step: string) => [mode, reviewed, step, 'test "$SKIP_LOOP" = true'].join("\n");
       paired("cleanup retains L0 blocker after " + mode,
@@ -1951,9 +2014,15 @@ async function twinEquivalence(): Promise<string[]> {
         FRESH: "[]" };
       for (const [stage, step] of [
         ["L0", "RE_REVIEW=true\n" + l0],
-        ["L6.1", ["CYCLE=2 CYCLE_FILE_COUNT=1", partialScope, loop(readScan)].join("\n")],
+        ["L6.1", ["L0_RECONCILED=true CYCLE=2 CYCLE_FILE_COUNT=1", partialScope, loop(readScan)].join("\n")],
       ]) {
-        const shift = (finish: string) => continued([step, 'BLOCKING_ISSUES_JSON="$OLD"', finish].join("\n"), patch);
+        const shift = (finish: string) => continued([step, 'BLOCKING_ISSUES_JSON="$OLD" SURVIVING_ISSUES_JSON="$OLD"', finish].join("\n"), patch);
+        if (stage === "L0") {
+          paired("post-L0 excludes superseded surviving citation " + old.location,
+            isDeepStrictEqual(shift(cleanup), ["exit/", "0/false", [moved], [moved]]),
+            isDeepStrictEqual(shift(mutate(cleanup, '[ "${L0_RECONCILED:-false}" != true ]', "true")),
+              ["exit/", "0/false", [moved, old], [moved, old]]));
+        }
         paired(stage + " keeps only " + moved.location + " across cleanup and delta",
           isDeepStrictEqual(shift(cleanup), ["exit/", "0/false", [moved], [moved]]),
           isDeepStrictEqual(shift(resurrect), ["exit/", "0/false", [moved, old], [moved, old]]));
@@ -2041,7 +2110,7 @@ async function twinEquivalence(): Promise<string[]> {
     const missingString = execFileSync("python3", ["-c", dropString, JSON.stringify(FIXTURES), JSON.stringify(CHANGED)],
       { encoding: "utf8" });
     paired("twin preserves each finding including the malformed string and null", parity(stdout), !parity(missingString));
-    const expectedControls = 403;
+    const expectedControls = 416;
     console.log(`  in-session mutation controls caught: ${controls}/${expectedControls} (24 Unicode whitespace cases, C.UTF-8)`);
     if (controls !== expectedControls) problems.push("in-session mutation control count changed");
   } finally {
@@ -2069,6 +2138,11 @@ async function twinEquivalence(): Promise<string[]> {
   }
 
   const MUTANTS: Mutant[] = [
+    {
+      id: "M40", description: "accept invalid cycle counts",
+      from: " || !Number.isSafeInteger(input.cyclesUsed) || input.cyclesUsed < 0", to: "",
+      mustFail: ["-1", "NaN", "1.5", "Infinity", "9007199254740992", "1"].map(n => "round:invalid-cycles-" + n),
+    },
     {
       id: "M39", description: "allow a change of direction without a target",
       from: "hasSingleLineText(diagnosis.target)", to: "true",
@@ -2325,7 +2399,7 @@ async function twinEquivalence(): Promise<string[]> {
 
   // The suite's own floor: a silently-shrunk case list would let the mutants "pass" by
   // pinning nothing. Keep this in step with the case list above.
-  const EXPECTED_CASES = 329;
+  const EXPECTED_CASES = 335;
   let floorFailures = 0;
   if (base.length !== EXPECTED_CASES) {
     floorFailures++;

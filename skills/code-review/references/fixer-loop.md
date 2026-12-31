@@ -299,6 +299,7 @@ to match review-scale.ts. L6 accepts the raw review record or all four individua
 fields. If both are present they must agree exactly.
 
 ```bash
+L0_RECONCILED=false
 REVIEW_FIELDS=(APPROACH_CYCLE APPROACH_CHECK APPROACH_CLASS APPROACH_EVIDENCE)
 JOINT_FIELDS=(
   "${REVIEW_FIELDS[@]}"
@@ -538,6 +539,7 @@ if [ "$SKIP_LOOP" != true ]; then
   FOLLOW_UPS_JSON="$NEXT_FOLLOW_UPS"
   PENDING_ISSUES_JSON="$BLOCKING_ISSUES_JSON"
   DISPATCH_ISSUES_JSON='[]'
+  L0_RECONCILED=true
   ACTIONABLE="$NEXT_ACTIONABLE"
   SURVIVING_ISSUES_JSON="$BLOCKING_ISSUES_JSON"
   if [ "$BLOCKING_ISSUES_JSON" = "[]" ]; then
@@ -1088,19 +1090,56 @@ CHECKPOINTS_JSON=$NEXT_CHECKPOINTS
 ```bash
 # Recover interrupted dispatches without reintroducing stale citations.
 if [ "${LANDED:-0}" != 1 ]; then
-  if next_pending=$(python3 - "${PENDING_ISSUES_JSON-[]}" "${DISPATCH_ISSUES_JSON-[]}" <<'PY_HANDOFF'
-import json, sys
+  unprocessed='[]'
+  if [ "${L0_RECONCILED:-false}" != true ]; then
+    unprocessed="${SURVIVING_ISSUES_JSON-[]}"
+  fi
+  if next_pending=$(python3 - "$unprocessed" "${PENDING_ISSUES_JSON-[]}" "${DISPATCH_ISSUES_JSON-[]}" <<'PY_HANDOFF'
+import json, re, sys
 
 def reject_constant(value):
-    raise SystemExit(1)
+    raise ValueError(value)
+
+def follow_up(row):
+    # Without verified coverage only explicit suggestions are safe to drop.
+    space = ('\t\n\v\f\r \xa0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006'
+             '\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff')
+    fields = [row.get(k) for k in ('origin', 'severity', 'file', 'outcome')]
+    if any(value is not None and not isinstance(value, str) for value in fields):
+        return False
+    origin, severity, path, outcome = ((value or '').strip(space) for value in fields)
+    if origin.lower() not in ('diff', 'annotation', 'process', 'pre-existing') or not outcome:
+        return False
+    if origin.lower() in ('diff', 'annotation') and 'file' in row and (
+            not path or re.fullmatch(r'[./]+', path) or path.startswith('~')
+            or '..' in path.split('/') or '//' in path or re.search(r'[\x00-\x1f\x7f]', path)):
+        return False
+    return severity.upper() == 'P3' or outcome.lower() == 'none'
 
 merged = []
-for raw in sys.argv[1:]:
+for raw in sys.argv[2:]:
     rows = json.loads(raw, parse_constant=reject_constant)
     if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
         raise SystemExit(1)
     for row in rows:
         if row not in merged:
+            merged.append(row)
+# A corrupt scan must not prevent recovery of the two authoritative partitions.
+try:
+    incoming = json.loads(sys.argv[1], parse_constant=reject_constant)
+    json.dumps(incoming, allow_nan=False)
+except (ValueError, RecursionError):
+    incoming = []
+def finding(row):
+    return {k: v for k, v in row.items() if k not in ('disposition', 'disposition_reason')}
+
+if isinstance(incoming, list):
+    seen = [finding(row) for row in merged]
+    for row in incoming:
+        if not isinstance(row, dict):
+            row = {'malformed_value': row, 'disposition': 'blocking'}
+        if not follow_up(row) and finding(row) not in seen:
+            seen.append(finding(row))
             merged.append(row)
 print(json.dumps(merged, allow_nan=False))
 PY_HANDOFF
@@ -1109,6 +1148,7 @@ PY_HANDOFF
     DISPATCH_ISSUES_JSON='[]'
   fi
 fi
+unset L0_RECONCILED unprocessed
 if [ -n "${LOOP_CYCLES:-}" ]; then CYCLE="$LOOP_CYCLES"; fi
 # Rejected handoff values must never become Python source in either audit writer.
 REPORT_CYCLES="${LOOP_CYCLES:-0}"
