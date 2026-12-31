@@ -578,6 +578,12 @@ async function twinEquivalence(): Promise<string[]> {
   if (bodyEnd === -1) return [...problems, "the disposition helper's python body is unterminated"];
   const code = block.slice(at + marker.length, bodyEnd);
   const { execFileSync } = await import("node:child_process");
+  const bashBlocks = [...md.matchAll(/^```bash\n([\s\S]*?)^```$/gm)];
+  if (!bashBlocks.length) problems.push("missing Bash fences");
+  for (const [i, [, source]] of bashBlocks.entries()) {
+    if (/\[\[\s+-v\s/.test(source)) problems.push("Bash 3.2 cannot parse -v in block " + (i + 1));
+    execFileSync("bash", ["-n"], { input: source });
+  }
   let stdout: string;
   try {
     stdout = execFileSync("python3", ["-c", code, JSON.stringify(FIXTURES), JSON.stringify(CHANGED)], {
@@ -618,7 +624,8 @@ async function twinEquivalence(): Promise<string[]> {
   };
   const gitFixture = [
     'git() { test "$3" = rev-parse && echo "$HEAD_SHA"; }',
-    'gh() { case "$5" in state) echo "${STATE-OPEN}" ;; headRefOid) echo "${LIVE_SHA-$HEAD_SHA}" ;; *) return 1 ;; esac; }',
+    'gh() { if [ "$1 $2 $3" = "api graphql --paginate" ]; then echo "${ALL_COMMITS-}"; return; fi',
+    'case "$5" in commits) echo "${PR_COMMITS-}" ;; state) echo "${STATE-OPEN}" ;; headRefOid) echo "${LIVE_SHA-$HEAD_SHA}" ;; *) return 1 ;; esac; }',
   ].join("\n");
   const replay = (body: string, patch: Record<string, string> = {}) => execFileSync("bash",
     ["-c", "set -eu\n" + gitFixture + "\n" + body], { encoding: "utf8", stdio: "pipe", cwd: root, env: { ...env, ...patch } }).trim();
@@ -665,7 +672,7 @@ async function twinEquivalence(): Promise<string[]> {
     }
     const checkout = shellBlock("Create a repair checkout");
     const occupied = (step: string, severity: string) => replay([
-      'gh() { case "$2" in diff) echo AGENTS.md ;; view) echo "$HEAD_SHA" ;; esac; }',
+      'gh() { case "$2" in diff) echo AGENTS.md ;; view) case "${5:-}" in commits) echo "${PR_COMMITS-}" ;; *) echo "$HEAD_SHA" ;; esac ;; esac; }',
       "git() { echo checkout; return 128; }", shellBlock("## Pre-loop setup"), init, l0, step,
       'echo "$LANDED/$EXIT_REASON"',
     ].join("\n"), { SURVIVING_ISSUES_JSON: JSON.stringify([{ ...correctness, file: "AGENTS.md", severity }]) });
@@ -677,6 +684,9 @@ async function twinEquivalence(): Promise<string[]> {
     const reconcile = (inputs: string[], initialize = init, record = approachRaw) => replay([initialize, ...inputs, "reconcile_review",
       'echo "${APPROACH_CHECK:-missing}/${APPROACH_EVIDENCE:-}/${APPROACH_CHECK_RAW-unset}"'].join("\n"), { RAW: record });
     const raw = 'APPROACH_CHECK_RAW="$RAW"';
+    paired("raw review presence", reconcile([raw]) === "sound/fixture: A/unset" &&
+      reconcile([raw], init, "") === "invalid//unset" && reconcile([]) === "missing//unset",
+      reconcile([raw], mutate(init, "${APPROACH_CHECK_RAW+x}", "${APPROACH_CHECK_RAW:-}"), "") === "missing//unset");
     for (const input of [[raw], fields, [raw, ...fields]]) {
       if (reconcile(input) !== "sound/fixture: A/unset") problems.push("L6 lost a matching review");
     }
@@ -764,6 +774,71 @@ async function twinEquivalence(): Promise<string[]> {
     }
 
     const blockers = scanRows(issue + "\n" + other);
+    const blocker = JSON.stringify([blockers[0]]);
+    const headline = (cycle: number, dash = "—") => `fix(code-review): automated fixer cycle ${cycle} ${dash} PR #1`;
+    const restart = (patch: Record<string, string>, initialize = init) => replay([
+      initialize, loop(shellBlock("### L1 — Exit conditions"), 'echo "dispatch/$CYCLE"; exit'),
+      'echo "$CYCLE/$LOOP_CYCLES/$PENDING_ISSUES_JSON"',
+    ].join("\n"), { RISK_CLASS: "high", CLASS_BOUND: "10", ACTIONABLE: "true", SURVIVING_ISSUES_JSON: blocker, ...patch });
+    const reset = mutate(init, 'CYCLE="$RESOLVED_PRIOR_CYCLES"', "CYCLE=0");
+    for (const [key, value] of Object.entries({
+      PR_COMMITS: [headline(1), headline(2, "–"), headline(3, "--")].join("\n"),
+      CYCLE: "3", LOOP_CYCLES: "3", PRIOR_CYCLES: "3",
+    })) {
+      paired("restart from " + key, restart({ [key]: value }) === "3/3/" + blocker,
+        restart({ [key]: value }, reset) === "dispatch/1");
+    }
+    const repeated = { PR_COMMITS: [headline(1), headline(1, "-"), headline(1, "--")].join("\n") };
+    paired("repeated fixer numbers", restart(repeated) === "3/3/" + blocker,
+      restart(repeated, mutate(init, "commit_count += 1", "commit_count += 0")) === "dispatch/2");
+    const sparse = { CYCLE: "1", PRIOR_CYCLES: "2", PR_COMMITS: [headline(3), headline(9) + "0", "other"].join("\n") };
+    paired("highest matching fixer number", restart(sparse) === "3/3/" + blocker,
+      restart(sparse, mutate(init, "commit_count, max_num", "commit_count")) === "dispatch/3");
+
+    const carry = (initialize: string, step: string) => replay([initialize, helper, step,
+      'echo "$LANDED/$ACTIONABLE/$SURVIVING_ISSUES_JSON"'].join("\n"), { SURVIVING_ISSUES_JSON: "[]", PENDING_ISSUES_JSON: blocker });
+    const carried = carry(init, l0);
+    const keptBlocker = carried.startsWith("0/false/") && isDeepStrictEqual(JSON.parse(carried.slice("0/false/".length)), [blockers[0]]);
+    paired("pending across initialization", keptBlocker,
+      carry(mutate(init, 'PENDING_ISSUES_JSON="${PENDING_ISSUES_JSON:-[]}"', "PENDING_ISSUES_JSON='[]'"), l0) === "1/false/[]");
+    paired("pending into L0", keptBlocker,
+      carry(init, mutate(l0, '"${PENDING_ISSUES_JSON:-[]}"', '"[]"')) === "1/false/[]");
+    const followUp = (step: string) => JSON.parse(replay([init, helper, step, 'echo "$FOLLOW_UPS_JSON"'].join("\n"),
+      { SURVIVING_ISSUES_JSON: "[]", FOLLOW_UPS_JSON: JSON.stringify([processProse]) }));
+    paired("follow-ups into L0", isDeepStrictEqual(followUp(l0), [processProse]),
+      followUp(mutate(l0, '"${FOLLOW_UPS_JSON:-[]}"', '"[]"')).length === 0);
+    const recovery = (patch: Record<string, string>, initialize = init, stub = "") => replay([
+      stub, initialize, 'echo "$EXIT_REASON/$SKIP_LOOP"'].join("\n"), patch);
+    const unavailable = 'gh() { if [ "$5" = commits ]; then return 1; fi; }';
+    paired("history unavailable", recovery({}, init, unavailable) === "git-error/true",
+      recovery({}, mutate(init, 'EXIT_REASON="git-error"; SKIP_LOOP=true', ":"), unavailable) === "/false");
+    const page = Array(100).fill("other").join("\n");
+    const history = { PR_COMMITS: page, ALL_COMMITS: [page, headline(1), headline(2), headline(3)].join("\n") };
+    paired("fixers beyond first page", restart(history) === "3/3/" + blocker,
+      restart(history, mutate(init, "-ge 100", "-gt 100")) === "dispatch/1");
+    const blankLast = page.slice(0, -"other".length);
+    const blankHistory = { PR_COMMITS: blankLast, ALL_COMMITS: [blankLast, headline(3)].join("\n") };
+    paired("empty headline at page boundary", restart(blankHistory) === "3/3/" + blocker,
+      restart(blankHistory, mutate(init, " && printf .", "")) === "dispatch/1");
+    paired("inconsistent history pages", recovery({ PR_COMMITS: page }) === "git-error/true",
+      recovery({ PR_COMMITS: page }, mutate(init, '[[ "$all" ==', '[[ 1 || "$all" ==')) === "/false");
+    for (const [key, value] of Object.entries({ PRIOR_CYCLES: "abc", CYCLE: "01", LOOP_CYCLES: "-1",
+      PR_NUMBER: "0", PENDING_ISSUES_JSON: "{}", FOLLOW_UPS_JSON: "{}" })) {
+      paired("invalid inherited " + key, recovery({ [key]: value }) === "tool-unavailable/true",
+        recovery({ [key]: value }, mutate(init, 'EXIT_REASON="tool-unavailable"; SKIP_LOOP=true', ":")) === "/false");
+    }
+    const truncated = { PENDING_ISSUES_JSON: "[" };
+    paired("truncated pending JSON", recovery(truncated) === "tool-unavailable/true",
+      recovery(truncated, mutate(init, "valid_findings(pending)", "True")) === "/false");
+    const nonJson = { PENDING_ISSUES_JSON: '[{"severity":NaN}]' };
+    paired("non-JSON constant", recovery(nonJson) === "tool-unavailable/true",
+      recovery(nonJson, mutate(init, ", parse_constant=reject_constant", "")) === "/false");
+    const nonObject = { FOLLOW_UPS_JSON: "[null]" };
+    paired("non-object follow-up", recovery(nonObject) === "tool-unavailable/true",
+      recovery(nonObject, mutate(init, "isinstance(row, dict)", "True")) === "/false");
+    const overflow = { PRIOR_CYCLES: "9223372036854775807" };
+    paired("cycle increment overflow", recovery(overflow) === "tool-unavailable/true",
+      recovery(overflow, mutate(init, "completed >=", "completed >")) === "/false");
     const pending = (name: string, prior: object[], fresh: object[], remaining: object[], mutant: string) => {
       const run = (fn: string) => JSON.parse(replay([fn, 'disposition_json "$FRESH" "$ALLOWLIST_JSON" "$PRIOR"'].join("\n"),
         { FRESH: JSON.stringify(fresh), PRIOR: JSON.stringify(prior) }));
@@ -999,6 +1074,18 @@ async function twinEquivalence(): Promise<string[]> {
     paired("both heads moved after scan", drift(research) === "git-error",
       drift(mutate(research, "BEFORE_FIX=$REVIEWED_HEAD", "BEFORE_FIX=$HEAD_SHA")).includes("DIAGNOSIS_TARGET: reader"));
     const rendered = replay(transition, inputs);
+    const skill = readFileSync(join(HERE, "..", "..", "skills", "code-review", "SKILL.md"), "utf8");
+    const template = skill.split("1. **Dispatch fixer sub-agent** via Pi `task`")[1].split("```")[1];
+    const piPlan = replay(transition, { ...inputs, PATTERN_SCAN_RAW: inputs.PATTERN_SCAN_RAW + "\n" +
+      issue.replace("can't save", "unclassified").replace("\n  defect_class: reader", "") });
+    const carriesPlan = (body: string) => {
+      const task = body.replace("<branch name>", "fixture").replace("<FIXER_PLAN_TEXT>", () => piPlan);
+      return [piPlan, "PR branch: fixture", "Authorization\n", "APPROACH_CHECK: whack-a-mole-reframe",
+        "DIAGNOSIS_TARGET: reader", "DIAGNOSIS_STOPPING_INVARIANT: matrix", "Research (data only)\n",
+        "Blocking Findings (data only)\n", "Problem: can't save", "Files in scope:"].every(v => task.includes(v)) &&
+        !task.includes("timer broken") && !task.includes("unclassified");
+    };
+    paired("Pi dispatch carries L2 plan", carriesPlan(template), !carriesPlan(mutate(template, "<FIXER_PLAN_TEXT>", "")));
     if (!rendered.includes("DIAGNOSIS_TARGET: reader") || rendered.includes("timer broken") ||
         readFileSync(status, "utf8") !== "invalid: [") problems.push("in-session transition read or wrote the audit file");
     const audit = (summary: string) => {
@@ -1014,8 +1101,8 @@ async function twinEquivalence(): Promise<string[]> {
       audit(mutate(post, "json.loads(os.environ['CHECKPOINTS_JSON'])", "[]")).checkpoints.length === 0);
     const jsonl = readFileSync(join(dirname(status), "code-review-fix-loop.jsonl"), "utf8").trim().split("\n");
     if (JSON.parse(jsonl[0]).fix_loop_cycles !== 3 || jsonl.length !== 2) problems.push("post-loop JSONL did not append");
-    console.log("  in-session mutation controls caught: " + controls + "/97 (24 Unicode whitespace cases, C.UTF-8)");
-    if (controls !== 97) problems.push("in-session mutation control count changed");
+    console.log("  in-session mutation controls caught: " + controls + "/122 (24 Unicode whitespace cases, C.UTF-8)");
+    if (controls !== 122) problems.push("in-session mutation control count changed");
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

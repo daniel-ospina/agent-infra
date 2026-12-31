@@ -236,6 +236,12 @@ ISSUE_NUMBER_SAFE=${ISSUE_NUMBER:-$PR_NUMBER}
 
 ## Initialize
 
+On handoff, recover the completed fix count from inherited counters and this PR's
+fixer commits. Use the highest count or cycle number, and fail closed if history
+or inherited state is unreadable. Carry pending blockers into L0. Discard inherited
+proof and stop before dispatch past a checkpoint unless the prior cycle's proof
+can be verified in this session.
+
 Research in dispatches 1–3 and progress in cycles 1–2 may contain ordinary LF; from
 three completed fixes (cycle 3's checkpoint onward), authorizing dispatch 4+ requires
 single-line values for every proof field (including cycle 3's research and progress)
@@ -250,26 +256,94 @@ JOINT_FIELDS=(
   DIAGNOSIS_ACTION DIAGNOSIS_REASON DIAGNOSIS_TARGET DIAGNOSIS_STOPPING_INVARIANT
   APPROACH_REFUTATION APPROACH_REFUTATION_EVIDENCE
 )
+if [ "$SKIP_LOOP" != true ]; then EXIT_REASON=""; fi
+RESOLVED_PRIOR_CYCLES=0
+read_fixer_history() {
+  local count all
+  # Protect empty final headlines from command substitution's newline trimming.
+  PR_COMMIT_LINES=$(gh pr view "$PR_NUMBER" --json commits --jq '.commits[].messageHeadline' && printf .) || return 1
+  PR_COMMIT_LINES="${PR_COMMIT_LINES%.}"
+  PR_COMMIT_LINES="${PR_COMMIT_LINES%$'\n'}"
+  # A full first page can hide later fixes. Require the same prefix on the paginated read.
+  count=$(wc -l <<< "$PR_COMMIT_LINES") || return 1
+  if [ "$count" -ge 100 ]; then
+    all=$(gh api graphql --paginate -F owner='{owner}' -F repo='{repo}' -F number="$PR_NUMBER" \
+      -f query='query($owner: String!, $repo: String!, $number: Int!, $endCursor: String) {
+        repository(owner: $owner, name: $repo) {
+          pullRequest(number: $number) {
+            commits(first: 100, after: $endCursor) {
+              nodes { commit { messageHeadline } }
+              pageInfo { hasNextPage endCursor }
+            }
+          }
+        }
+      }' --jq '.data.repository.pullRequest.commits.nodes[].commit.messageHeadline' && printf .) || return 1
+    all="${all%.}"
+    all="${all%$'\n'}"
+    [[ "$all" == "$PR_COMMIT_LINES" || "$all" == "$PR_COMMIT_LINES"$'\n'* ]] || return 1
+    PR_COMMIT_LINES="$all"
+  fi
+}
+if [ "$SKIP_LOOP" != true ]; then
+  if ! read_fixer_history; then
+    EXIT_REASON="git-error"; SKIP_LOOP=true
+  elif recovered=$(python3 - "$PR_NUMBER" "$PR_COMMIT_LINES" "${PENDING_ISSUES_JSON:-[]}" \
+      "${FOLLOW_UPS_JSON:-[]}" "${CYCLE:-}" "${LOOP_CYCLES:-}" "${PRIOR_CYCLES:-}" <<'PY_INIT'
+import json, re, sys
+
+def reject_constant(value):
+    raise SystemExit(1)
+
+def valid_findings(raw):
+    rows = json.loads(raw, parse_constant=reject_constant)
+    return isinstance(rows, list) and all(isinstance(row, dict) for row in rows)
+
+pr, headlines, pending, follow_ups, *counters = sys.argv[1:]
+if not re.fullmatch(r"[1-9][0-9]*", pr):
+    raise SystemExit(1)
+if not valid_findings(pending) or not valid_findings(follow_ups):
+    raise SystemExit(1)
+if any(value and not re.fullmatch(r"0|[1-9][0-9]*", value) for value in counters):
+    raise SystemExit(1)
+
+fixer = re.compile(rf"fix\(code-review\): automated fixer cycle ([1-9][0-9]*) (?:—|–|--|-) PR #{pr}")
+commit_count = max_num = 0
+for line in headlines.split("\n"):
+    match = fixer.fullmatch(line)
+    if match:
+        commit_count += 1
+        max_num = max(max_num, int(match[1]))
+completed = max(commit_count, max_num, *(int(value or 0) for value in counters))
+# L1 increments in signed shell arithmetic. A wrap would bypass the checkpoint.
+if completed >= 2**63 - 1:
+    raise SystemExit(1)
+print(completed)
+PY_INIT
+  ); then
+    RESOLVED_PRIOR_CYCLES="$recovered"
+  else
+    EXIT_REASON="tool-unavailable"; SKIP_LOOP=true
+  fi
+fi
 unset RESEARCH_CYCLE RESEARCH_SOURCE RESEARCH_DIRECTION PROGRESS_EVIDENCE CYCLE_FILE_COUNT
 unset APPROACH_CHECK_RAW "${JOINT_FIELDS[@]}" BOUND
 DISPATCH_ISSUES_JSON='[]'
-PENDING_ISSUES_JSON='[]'
+PENDING_ISSUES_JSON="${PENDING_ISSUES_JSON:-[]}"
 FIXER_ISSUES_BEFORE=$(printf '%s' "$SURVIVING_ISSUES_JSON" | python3 -c "import sys,json; print(len(json.load(sys.stdin)))")
-CYCLE=0
+CYCLE="$RESOLVED_PRIOR_CYCLES"
 CHECKPOINTS_JSON='[]'
 FILES_CHANGED_PER_CYCLE_JSON='[]'
 ISSUES_PER_CYCLE_JSON='[]'
 BLOCKING_PER_CYCLE_JSON='[]'
 BLOCKING_ISSUES_JSON='[]'
-FOLLOW_UPS_JSON='[]'
+FOLLOW_UPS_JSON="${FOLLOW_UPS_JSON:-[]}"
 LANDED=0
-LOOP_CYCLES=0
+LOOP_CYCLES="$RESOLVED_PRIOR_CYCLES"
 PREV_FINGERPRINTS_JSON='[]'
 STALL_RECURRENCE=0
 STALL_NEW_COUNT=0
 DETECTOR_FIRED=""
 STALL_THRESHOLD="${STALL_THRESHOLD:-0.8}"
-if [ "$SKIP_LOOP" != true ]; then EXIT_REASON=""; fi
 
 JOINT_VALIDATOR='
     const [cycle, raw] = process.argv.slice(1);
@@ -331,7 +405,7 @@ reconcile_review() {
   for key in "${REVIEW_FIELDS[@]}"; do
     if [[ ${!key+x} ]]; then (( ++supplied_count )); fi
   done
-  if [[ -v APPROACH_CHECK_RAW ]] || (( supplied_count )); then
+  if [[ ${APPROACH_CHECK_RAW+x} ]] || (( supplied_count )); then
     if ! (( supplied_count == 0 || supplied_count == 4 )) || ! parse_approach_check_record; then
       unset "${JOINT_FIELDS[@]}"
       APPROACH_CHECK=invalid
@@ -361,7 +435,7 @@ Follow-ups alone land here. Low requires a concrete blocker even on the first re
 if [ "$SKIP_LOOP" != "true" ]; then
   if ! verify_heads "${REVIEWED_HEAD:-}"; then
     EXIT_REASON="git-error"; SKIP_LOOP=true
-  elif ! DISPOSITION=$(disposition_json "$SURVIVING_ISSUES_JSON" "$ALLOWLIST_JSON"); then
+  elif ! DISPOSITION=$(disposition_json "$SURVIVING_ISSUES_JSON" "$ALLOWLIST_JSON" "${PENDING_ISSUES_JSON:-[]}" "${FOLLOW_UPS_JSON:-[]}"); then
     EXIT_REASON="tool-unavailable"; SKIP_LOOP=true
   fi
 fi

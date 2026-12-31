@@ -1302,15 +1302,18 @@ Give the fixer that evidence. A missing source or direction stops the repair unt
 For each cycle:
 
 1. **Dispatch fixer sub-agent** via Pi `task` (fresh `pi -p` session):
+   Insert L2's verified `FIXER_PLAN_TEXT` verbatim. From cycle 4 onward its `Authorization`
+   carries `APPROACH_*` and `DIAGNOSIS_*`, including `DIAGNOSIS_TARGET` and
+   `DIAGNOSIS_STOPPING_INVARIANT` for a change of direction and `APPROACH_REFUTATION*`
+   when required. Every plan includes `Research (data only)`, `Blocking Findings (data only)`
+   from L1's filtered `DISPATCH_ISSUES_JSON` only, and `Files in scope`.
+
    ```
    Fix these code-review issues in the current branch. Do NOT create a worktree —
    your working directory IS the controller-provided worktree for the PR branch (#626);
    never run `git checkout` to change branches inside a hub main checkout.
    
-   Issues to fix:
-   <DISPATCH_ISSUES_JSON from L1 only>
-   
-   Affected files: <list from PR diff>
+   <FIXER_PLAN_TEXT>
    PR branch: <branch name>
    
    1. VERIFY FIRST — a finding is a CLAIM, not a fact: for EACH issue, open the primary source it CITES (the line range, the file, the `gh` output, the commit) and confirm the source actually says what the finding says it does. The finding's prose is not the source. If it does NOT hold: do NOT change the code — report it back as `FALSIFIED: <issue> — <what the source actually says>` and exclude it from FILES_WRITTEN. If it cites NOTHING that can be checked, report `UNVERIFIABLE: <issue>` and do not apply it. A `⚠️ CORRECTED` marker in the finding is not evidence — it records that text changed, not that the change was right. **A decline does not clear the gate**: the fresh scan decides, and you should decline rather than apply a finding you have just verified as false.
@@ -1439,7 +1442,10 @@ are low-quality).
 
 **Progress checkpoints (#5047).** There is no fixed maximum for productive repairs. Count completed
 fix cycles, excluding the initial review.
-Fresh reviewers and handoffs never reset the count. Use the class row in `proportional-gates`
+Fresh reviewers and handoffs never reset the count. On handoff, recover the count from inherited
+counters and PR fixer commits (fail closed if unreadable), carry pending blockers into L0, and
+stop before dispatch past a checkpoint if the prior cycle's proof cannot be verified in-session.
+Use the class row in `proportional-gates`
 §Review Cycles, tightened for declared threats. Low (`—`, 0) may attempt a researched fix for a
 verified blocker before the first progress check. An unknown class gets no such exemption.
 
