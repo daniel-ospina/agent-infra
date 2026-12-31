@@ -1538,7 +1538,7 @@ async function twinEquivalence(): Promise<string[]> {
       'echo "$LANDED/$EXIT_REASON"', 'echo "$ALLOWLIST_JSON"', 'echo "$BLOCKING_ISSUES_JSON"', 'echo "$FOLLOW_UPS_JSON"',
     ].join("\n"), { PATTERN_SCAN_RAW: mutateAll(issue, "AGENTS.md", "new.ts"), PR_DIFF_FILES: "AGENTS.md\nnew.ts", ...patch }).split("\n");
     const [result, allowlist, blocking, followUps] = rescan(disposition);
-    const [landed, , remaining, deferred] = rescan(mutate(disposition, '"$CHANGED_FILES_JSON"', '"$ALLOWLIST_JSON"'));
+    const [landed, , remaining, deferred] = rescan(mutate(disposition, '"$CHANGED_FILES_JSON" "$PRIOR_BLOCKERS_JSON"', '"$ALLOWLIST_JSON" "$PRIOR_BLOCKERS_JSON"'));
     paired("L6.1 attributes new repair files",
       result === "0/" && JSON.parse(blocking)[0]?.file === "new.ts" && followUps === "[]",
       landed === "1/proportional-capped" && remaining === "[]" && JSON.parse(deferred)[0]?.file === "new.ts");
@@ -1592,7 +1592,7 @@ async function twinEquivalence(): Promise<string[]> {
     ].join("\n");
     const afterAbort = (rows: object[], scope = "", initialize = init, step = l0, finish = "") => {
       const [reason, sent, held, state, pending, surviving] = replay([
-        init, helper, proof, faultTools, loop(CANONICAL_L1_FENCE, "RESEARCH_SOURCE=spec RESEARCH_DIRECTION=repair",
+        init, helper, "UNRECONCILED_SCAN_JSON=[] UNRECONCILED_ALLOWLIST_JSON=[]", proof, faultTools, loop(CANONICAL_L1_FENCE, "RESEARCH_SOURCE=spec RESEARCH_DIRECTION=repair",
           research, l2, clear, faultAt(l3, "CYCLE_FILE_COUNT", false)),
         'echo "$EXIT_REASON"', 'echo "$DISPATCH_ISSUES_JSON"', 'echo "$PENDING_ISSUES_JSON"',
         finish, resume(initialize, scope, step),
@@ -1922,7 +1922,7 @@ async function twinEquivalence(): Promise<string[]> {
       'echo "$PENDING_ISSUES_JSON"', 'echo "$DISPATCH_ISSUES_JSON"', 'echo "$LANDED/end"',
     ].join("\n"), { SENT: raw, HELD: resolvedTimer, CURRENT: JSON.stringify([secondReader, delta]),
       SURVIVING_ISSUES_JSON: blocker }).split("\n");
-    const union = 'L0_RECONCILED=true PENDING_ISSUES_JSON="$HELD" DISPATCH_ISSUES_JSON="$SENT" BLOCKING_ISSUES_JSON="$CURRENT"';
+    const union = 'UNRECONCILED_SCAN_JSON=[] UNRECONCILED_ALLOWLIST_JSON=[] PENDING_ISSUES_JSON="$HELD" DISPATCH_ISSUES_JSON="$SENT" BLOCKING_ISSUES_JSON="$CURRENT"';
     const handoffRows = (step: string, setup = union) => {
       const [pending, sent, state] = finish(step, setup);
       return [JSON.parse(pending), JSON.parse(sent), state];
@@ -1933,18 +1933,19 @@ async function twinEquivalence(): Promise<string[]> {
       isDeepStrictEqual(handoffRows(resurrect), [[timer, reader, secondReader, delta], [], "0/end"]));
     const skipHandoff = mutate(cleanup, '[ "${LANDED:-0}" != 1 ]', "false");
     const historyFailure = mutate(init, "if ! read_fixer_history; then", "read_fixer_history() { return 1; }\n  if ! read_fixer_history; then");
-    const beforeL0 = (finish: string, initialize = historyFailure, patch: Record<string, string> = {}) => {
-      const [failure, held, retry, pending] = replay([
-        initialize, helper, l0, finish, 'test -z "${L0_RECONCILED+x}"',
-        'echo "$EXIT_REASON/$LANDED"', 'echo "$PENDING_ISSUES_JSON"',
-        'SKIP_LOOP=false RE_REVIEW=true SURVIVING_ISSUES_JSON="[]" LIVE_SHA="$HEAD_SHA"', init, l0,
-        'echo "$EXIT_REASON/$LANDED"', 'echo "$PENDING_ISSUES_JSON"',
+    const beforeL0 = (finish: string, initialize = historyFailure, patch: Record<string, string> = {},
+      scope = "", retryStep = l0, classify = helper) => {
+      const snapshot = 'echo "$EXIT_REASON/$LANDED"; echo "$PENDING_ISSUES_JSON"; echo "$FOLLOW_UPS_JSON"';
+      const [failure, held, saved, retry, pending, deferred] = replay([
+        initialize, classify, l0, finish, 'test -z "${UNRECONCILED_SCAN_JSON+x}${UNRECONCILED_ALLOWLIST_JSON+x}${prior_valid+x}${recovered+x}${rec_blocking+x}${rec_follow_ups+x}"',
+        snapshot, 'SKIP_LOOP=false RE_REVIEW=true SURVIVING_ISSUES_JSON="[]" LIVE_SHA="$HEAD_SHA"', init, scope, retryStep, snapshot,
       ].join("\n"), { SURVIVING_ISSUES_JSON: blocker, ...patch }).split("\n");
-      return [failure, JSON.parse(held), retry, JSON.parse(pending)];
+      return [failure, JSON.parse(held), JSON.parse(saved), retry, JSON.parse(pending), JSON.parse(deferred)];
     };
-    const retainedP1 = ["git-error/0", [reader], "/0", [reader]];
-    const lost = ["git-error/0", [], "tool-unavailable/0", []];
-    const omitIncoming = mutate(cleanup, 'unprocessed="${SURVIVING_ISSUES_JSON-[]}"', ":");
+    const pendingRetry = (rows: object[]) => ["git-error/0", rows, [], "/0", rows, []];
+    const retainedP1 = pendingRetry([freshReader]);
+    const lost = ["git-error/0", [], [], "tool-unavailable/0", [], []];
+    const omitIncoming = mutate(cleanup, 'if recovered=$(', 'if false && recovered=$(');
     paired("history failure retains P1 across same-head empty delta",
       isDeepStrictEqual(beforeL0(cleanup), retainedP1), isDeepStrictEqual(beforeL0(omitIncoming), lost));
     const retryExisting = (finish: string) => replay([
@@ -1954,56 +1955,152 @@ async function twinEquivalence(): Promise<string[]> {
       .split("\n").map(line => JSON.parse(line));
     paired("pre-L0 recovery deduplicates a previously dispositioned P1",
       isDeepStrictEqual(retryExisting(cleanup), [true, [freshReader]]),
-      isDeepStrictEqual(retryExisting(mutate(cleanup, "finding(row) not in seen", "row not in merged")),
+      isDeepStrictEqual(retryExisting(mutate(cleanup, 'PENDING_ISSUES_JSON="$rec_blocking"',
+        'PENDING_ISSUES_JSON="${rec_blocking%?},${SURVIVING_ISSUES_JSON#?}"')),
         [false, [freshReader, reader]]));
     const movedHead = { LIVE_SHA: fixHead };
     paired("failed L0 head verification retains P1",
       isDeepStrictEqual(beforeL0(cleanup, init, movedHead), retainedP1),
       isDeepStrictEqual(beforeL0(omitIncoming, init, movedHead), lost));
-    const inherited = { L0_RECONCILED: "true" };
+    const inherited = { UNRECONCILED_SCAN_JSON: "[]", UNRECONCILED_ALLOWLIST_JSON: '["other.ts"]' };
     paired("inherited reconciliation cannot suppress P1",
       isDeepStrictEqual(beforeL0(cleanup, historyFailure, inherited), retainedP1),
-      isDeepStrictEqual(beforeL0(cleanup, mutate(historyFailure, "L0_RECONCILED=false", ":"), inherited), lost));
-    for (const [name, followUp, predicate] of [
-      ["P3", { ...reader, severity: "P3" }, "severity.upper() == 'P3'"],
-      ["outcome none", { ...reader, outcome: "none" }, "outcome.lower() == 'none'"],
-      ["null severity suggestion", { ...reader, severity: null, outcome: "none" }, "outcome.lower() == 'none'"],
-      ["process suggestion", { ...reader, origin: "process", file: null, outcome: "none" }, "outcome.lower() == 'none'"],
-    ] as const) {
-      const mixed = { SURVIVING_ISSUES_JSON: JSON.stringify([reader, followUp]) };
-      const both = [reader, followUp];
-      paired("pre-L0 excludes " + name,
-        isDeepStrictEqual(beforeL0(cleanup, historyFailure, mixed), retainedP1),
-        isDeepStrictEqual(beforeL0(mutate(cleanup, predicate, "False"), historyFailure, mixed),
-          ["git-error/0", both, "/0", both]));
+      isDeepStrictEqual(beforeL0(cleanup, mutate(historyFailure, 'UNRECONCILED_SCAN_JSON="${SURVIVING_ISSUES_JSON-[]}"', ":"), inherited), lost));
+
+    const capped = (rows: object[]) => ["git-error/0", [], rows, "proportional-capped/1", [], rows];
+    const emptyRetry = ["git-error/0", [], [], "clean/1", [], []];
+    const dropFollowUps = mutate(cleanup, 'FOLLOW_UPS_JSON="$rec_follow_ups"', ":");
+    const codeAnnotation = { ...reader, origin: "annotation", file: "extensions/loop-enforcer/termination.ts" };
+    const follow = (row: object, reason: string) => ({ ...row, disposition: "follow_up", disposition_reason: reason });
+    const savedAnnotation = follow(codeAnnotation, "internal annotation - P3 by category; resolve by DELETION");
+    for (const [name, initialize, patch] of [["history", historyFailure, {}], ["head", init, movedHead]] as const) {
+      const scan = { ...patch, SURVIVING_ISSUES_JSON: JSON.stringify([codeAnnotation]) };
+      paired(name + " failure preserves internal annotation through full retry",
+        isDeepStrictEqual(beforeL0(cleanup, initialize, scan, reviewed), capped([savedAnnotation])),
+        isDeepStrictEqual(beforeL0(dropFollowUps, initialize, scan, reviewed), emptyRetry));
     }
-    const malformedP3 = { ...reader, severity: "P3", file: null };
-    const invalidRow = { SURVIVING_ISSUES_JSON: JSON.stringify([malformedP3]) };
-    paired("malformed P3 remains pending",
-      isDeepStrictEqual(beforeL0(cleanup, historyFailure, invalidRow), ["git-error/0", [malformedP3], "/0", [malformedP3]]),
-      isDeepStrictEqual(beforeL0(omitIncoming, historyFailure, invalidRow), lost));
-    const corruptScan = { SURVIVING_ISSUES_JSON: "[", PENDING_ISSUES_JSON: resolvedTimer, DISPATCH_ISSUES_JSON: blocker };
-    paired("corrupt scan still recovers both partitions",
-      isDeepStrictEqual(beforeL0(cleanup, historyFailure, corruptScan)[1], [timer, reader]),
-      isDeepStrictEqual(beforeL0(skipHandoff, historyFailure, corruptScan)[1], [timer]));
-    const nestedScan = { ...corruptScan, SURVIVING_ISSUES_JSON: "[".repeat(30000) };
-    paired("deeply nested corrupt scan still recovers both partitions",
-      isDeepStrictEqual(beforeL0(cleanup, historyFailure, nestedScan)[1], [timer, reader]),
-      isDeepStrictEqual(beforeL0(mutate(cleanup, "except (ValueError, RecursionError):", "except ValueError:"),
-        historyFailure, nestedScan)[1], [timer]));
+    paired("inherited scope cannot demote P1",
+      isDeepStrictEqual(beforeL0(cleanup, historyFailure, inherited), retainedP1),
+      isDeepStrictEqual(beforeL0(cleanup, mutate(historyFailure, 'UNRECONCILED_ALLOWLIST_JSON="${ALLOWLIST_JSON-[]}"', ":"), inherited),
+        ["git-error/0", [], [follow(reader, "not attributable to this change - file an issue")], "tool-unavailable/0", [],
+          [follow(reader, "not attributable to this change - file an issue")]]));
+    const doc = { ...freshReader, origin: "annotation" };
+    const docScan = { SURVIVING_ISSUES_JSON: JSON.stringify([{ ...reader, origin: "annotation" }]) };
+    paired("executable annotation remains pending",
+      isDeepStrictEqual(beforeL0(cleanup, historyFailure, docScan), pendingRetry([doc])),
+      isDeepStrictEqual(beforeL0(omitIncoming, historyFailure, docScan), lost));
+
+    const suggestion = { ...reader, severity: "P3" };
+    const none = { ...reader, outcome: "none" };
+    const savedP3 = follow(suggestion, "P3 - recorded, never blocking");
+    const savedNone = follow(none, "outcome: none - a suggestion, recorded");
+    const suggestions = { SURVIVING_ISSUES_JSON: JSON.stringify([suggestion, none]) };
+    const bothSaved = [savedP3, savedNone];
+    const fullRetry = (finish: string, patch = {}, retry = l0, fn = helper) =>
+      beforeL0(finish, historyFailure, { ...suggestions, ...patch }, reviewed, retry, fn);
+    paired("P3 and outcome none survive history failure",
+      isDeepStrictEqual(fullRetry(cleanup), capped(bothSaved)), isDeepStrictEqual(fullRetry(dropFollowUps), emptyRetry));
+    paired("empty full retry honors recovered follow-ups",
+      isDeepStrictEqual(fullRetry(cleanup), capped(bothSaved)),
+      isDeepStrictEqual(fullRetry(cleanup, {}, mutate(l0, '"${FOLLOW_UPS_JSON-[]}"', '"[]"')),
+        ["git-error/0", [], bothSaved, "clean/1", [], []]));
+    const priorFollowUps = { FOLLOW_UPS_JSON: JSON.stringify([savedP3, savedAnnotation, savedNone]) };
+    const combined = capped([...bothSaved, savedAnnotation]);
+    paired("preserve prior follow-ups",
+      isDeepStrictEqual(fullRetry(cleanup, priorFollowUps), combined),
+      isDeepStrictEqual(fullRetry(mutate(cleanup, '"${FOLLOW_UPS_JSON-[]}" false false', '"[]" false false'), priorFollowUps), capped(bothSaved)));
+    paired("deduplicate overlapping follow-ups",
+      isDeepStrictEqual(fullRetry(cleanup, priorFollowUps), combined),
+      isDeepStrictEqual(fullRetry(cleanup, priorFollowUps, l0, mutate(helper, "if old not in follow_ups:", "if True:")),
+        capped([...bothSaved, savedP3, savedAnnotation, savedNone])));
+    for (const [name, row, reason] of [
+      ["null severity", { ...none, severity: null }, savedNone.disposition_reason],
+      ["process suggestion", { ...none, origin: "process", file: null }, "about the change own process prose - resolve by DELETION"],
+      ["process", { ...reader, origin: "process" }, "about the change own process prose - resolve by DELETION"],
+      ["pre-existing", { ...reader, origin: "pre-existing" }, "pre-existing code the change does not touch - file an issue"],
+      ["out of diff", { ...reader, file: "outside.ts" }, "not attributable to this change - file an issue"],
+    ] as const) {
+      const scan = { SURVIVING_ISSUES_JSON: JSON.stringify([row]) };
+      paired("pre-L0 routes " + name, isDeepStrictEqual(fullRetry(cleanup, scan), capped([follow(row, reason)])),
+        isDeepStrictEqual(fullRetry(dropFollowUps, scan), emptyRetry));
+    }
+    for (const [name, row, reason, allow] of [
+      ["malformed P3", { ...suggestion, file: null }, "blank, null, or dot/slash-only diff path (malformed - treated as blocking)", env.ALLOWLIST_JSON],
+      ["empty allowlist", suggestion, "the changed-file set is UNAVAILABLE - attribution cannot be checked (fail closed)", "[]"],
+      ["non-object", 123, "non-object finding (malformed - treated as blocking)", env.ALLOWLIST_JSON],
+    ] as const) {
+      const scan = { SURVIVING_ISSUES_JSON: JSON.stringify([row]), ALLOWLIST_JSON: allow };
+      const finding = typeof row === "number" ? { malformed_value: row } : row;
+      paired(name + " remains pending",
+        isDeepStrictEqual(beforeL0(cleanup, historyFailure, scan), pendingRetry([{ ...finding, disposition: "blocking", disposition_reason: reason }])),
+        isDeepStrictEqual(beforeL0(omitIncoming, historyFailure, scan), lost));
+    }
+    for (const raw of ["", "{}", "[", "[null]"]) {
+      const invalidHistory = (finish: string) => replay([
+        init, helper, l0, finish, 'echo "$PENDING_ISSUES_JSON"', 'echo "saved/$FOLLOW_UPS_JSON"',
+        'SKIP_LOOP=false RE_REVIEW=true SURVIVING_ISSUES_JSON="[]"', init, reviewed, l0, 'echo "$EXIT_REASON/$LANDED"',
+      ].join("\n"), { SURVIVING_ISSUES_JSON: blocker, FOLLOW_UPS_JSON: raw }).split("\n");
+      const [pending, saved, retry] = invalidHistory(cleanup);
+      paired("invalid follow-up history keeps P1 and blocks retry " + raw,
+        isDeepStrictEqual(JSON.parse(pending), [freshReader]) && saved === "saved/" + raw && retry === "tool-unavailable/0",
+        invalidHistory(mutate(cleanup, 'if [ "$prior_valid" = true ]', "if true"))[2] === "clean/1");
+    }
+    for (const raw of ["[", '{"a":1}', "[NaN]", "[Infinity]", "[".repeat(30000)]) {
+      const corruptScan = { SURVIVING_ISSUES_JSON: raw, PENDING_ISSUES_JSON: resolvedTimer, DISPATCH_ISSUES_JSON: blocker };
+      paired("corrupt scan still recovers both partitions " + raw.slice(0, 12),
+        isDeepStrictEqual(beforeL0(cleanup, historyFailure, corruptScan), pendingRetry([timer, reader])),
+        isDeepStrictEqual(beforeL0(skipHandoff, historyFailure, corruptScan)[1], [timer]));
+    }
     for (const mode of ["FIXER_ENABLED=false", "RE_REVIEW=true"]) {
       const exit = (step: string) => [mode, reviewed, step, 'test "$SKIP_LOOP" = true'].join("\n");
       paired("cleanup retains L0 blocker after " + mode,
         isDeepStrictEqual(handoffRows(cleanup, exit(l0)), [[freshReader], [], "0/end"]),
         isDeepStrictEqual(handoffRows(cleanup, exit(keepPending(l0))), [[], [], "0/end"]));
     }
-    const landedSetup = 'LANDED=1 DISPATCH_ISSUES_JSON="$SENT"';
+    const landedSetup = 'LANDED=1 UNRECONCILED_SCAN_JSON=[] UNRECONCILED_ALLOWLIST_JSON=[] DISPATCH_ISSUES_JSON="$SENT"';
     paired("landed cleanup ignores stale rows", isDeepStrictEqual(handoffRows(cleanup, landedSetup), [[], [reader, secondReader], "1/end"]),
       isDeepStrictEqual(handoffRows(mutate(cleanup, '[ "${LANDED:-0}" != 1 ]', "true"), landedSetup),
         [[reader, secondReader], [], "1/end"]));
     paired("cleanup recovers L3 abort before initialization",
       isDeepStrictEqual(afterAbort([delta], "", dropDispatch, l0, cleanup), [...abortedDispatch, ...deltaState(timer, reader)]),
       isDeepStrictEqual(afterAbort([delta], "", dropDispatch, l0, skipHandoff), [...abortedDispatch, ...deltaState(timer)]));
+    const oldDispatch = { ...reader, file: "old.ts", location: "old.ts:10" };
+    const newFinding = { ...reader, file: "new.ts", location: "new.ts:15" };
+    const unverifiedNew = { ...newFinding, disposition: "blocking",
+      disposition_reason: "the changed-file set is UNAVAILABLE - attribution cannot be checked (fail closed)" };
+    const verifiedNew = { ...freshReader, ...newFinding };
+    const newIssue = mutateAll(mutate(issue, "AGENTS.md:1", "new.ts:15"), "AGENTS.md", "new.ts");
+    const interruptedScan = (parse: string, reconcile: string, patch: Record<string, string> = {}) => {
+      const [exit, held, sent, deferred] = replay([
+        init, helper, l0, 'DISPATCH_ISSUES_JSON="$PENDING_ISSUES_JSON" PENDING_ISSUES_JSON="[]" CYCLE=1', faultTools,
+        loop(parse, reconcile), cleanup, 'echo "$EXIT_REASON/$LANDED"', 'echo "$PENDING_ISSUES_JSON"',
+        'echo "$DISPATCH_ISSUES_JSON"', 'echo "$FOLLOW_UPS_JSON"',
+      ].join("\n"), { SURVIVING_ISSUES_JSON: JSON.stringify([oldDispatch]), ALLOWLIST_JSON: '["old.ts"]',
+        PATTERN_SCAN_RAW: newIssue, PR_DIFF_FILES: "old.ts\nnew.ts", ...patch }).split("\n");
+      return [exit, JSON.parse(held), JSON.parse(sent), JSON.parse(deferred)];
+    };
+    const heldOld = { ...freshReader, ...oldDispatch };
+    const interrupted = ["git-error/0", [unverifiedNew, heldOld], [], []];
+    const missingScan = mutate(scan, 'UNRECONCILED_SCAN_JSON="$CURRENT_ISSUES_JSON"', ":");
+    for (const [name, reconcile, patch] of [
+      ["failed diff", disposition, failedDiff], ["head before diff", beforeFetch, {}], ["head after diff", afterFetch, {}],
+    ] as const) {
+      paired("L6.1 " + name + " retains new.ts:15 and dispatched old.ts:10",
+        isDeepStrictEqual(interruptedScan(scan, reconcile, patch), interrupted),
+        isDeepStrictEqual(interruptedScan(missingScan, reconcile, patch), ["git-error/0", [heldOld], [], []]));
+    }
+    const staleScope = mutate(scan, "UNRECONCILED_ALLOWLIST_JSON='[]'", 'UNRECONCILED_ALLOWLIST_JSON="$ALLOWLIST_JSON"');
+    paired("interrupted L6 never attributes new files against pre-fix scope",
+      isDeepStrictEqual(interruptedScan(scan, disposition, failedDiff), interrupted),
+      isDeepStrictEqual(interruptedScan(staleScope, disposition, failedDiff),
+        ["git-error/0", [heldOld], [], [follow(newFinding, "not attributable to this change - file an issue")]]));
+    for (const [name, failure] of [["prior", faultAt(disposition, "PRIOR_BLOCKERS_JSON", false)],
+      ["classification", mutate(disposition, "DISPOSITION=$(disposition_json", "DISPOSITION=$(false")]]) {
+      paired("L6.1 " + name + " failure uses verified changed files",
+        isDeepStrictEqual(interruptedScan(scan, failure), ["tool-unavailable/0", [verifiedNew, heldOld], [], []]),
+        isDeepStrictEqual(interruptedScan(scan, mutate(failure, 'UNRECONCILED_ALLOWLIST_JSON="$CHANGED_FILES_JSON"', ":")),
+          ["tool-unavailable/0", [unverifiedNew, heldOld], [], []]));
+    }
     for (const [file, from, to] of [["src/a.ts", "10", "11"], ["AGENTS.md", "1", "51"]]) {
       const old = { ...freshReader, file, location: file + ":" + from };
       const moved = { ...old, location: file + ":" + to };
@@ -2014,15 +2111,17 @@ async function twinEquivalence(): Promise<string[]> {
         FRESH: "[]" };
       for (const [stage, step] of [
         ["L0", "RE_REVIEW=true\n" + l0],
-        ["L6.1", ["L0_RECONCILED=true CYCLE=2 CYCLE_FILE_COUNT=1", partialScope, loop(readScan)].join("\n")],
+        ["L6.1", ["UNRECONCILED_SCAN_JSON=[] UNRECONCILED_ALLOWLIST_JSON=[] CYCLE=2 CYCLE_FILE_COUNT=1", partialScope, loop(readScan)].join("\n")],
       ]) {
         const shift = (finish: string) => continued([step, 'BLOCKING_ISSUES_JSON="$OLD" SURVIVING_ISSUES_JSON="$OLD"', finish].join("\n"), patch);
-        if (stage === "L0") {
-          paired("post-L0 excludes superseded surviving citation " + old.location,
-            isDeepStrictEqual(shift(cleanup), ["exit/", "0/false", [moved], [moved]]),
-            isDeepStrictEqual(shift(mutate(cleanup, '[ "${L0_RECONCILED:-false}" != true ]', "true")),
-              ["exit/", "0/false", [moved, old], [moved, old]]));
-        }
+        const published = (body: string) => replay([init, helper, body,
+          'echo "$UNRECONCILED_SCAN_JSON/$UNRECONCILED_ALLOWLIST_JSON"'].join("\n"), patch);
+        paired(stage + " clears the reconciled scan " + old.location, published(step) === "[]/[]",
+          published(mutate(step, "UNRECONCILED_SCAN_JSON='[]'", ":")) !== "[]/[]");
+        paired(stage + " excludes superseded surviving citation " + old.location,
+          isDeepStrictEqual(shift(cleanup), ["exit/", "0/false", [moved], [moved]]),
+          isDeepStrictEqual(shift('UNRECONCILED_SCAN_JSON="$SURVIVING_ISSUES_JSON" UNRECONCILED_ALLOWLIST_JSON="$ALLOWLIST_JSON"\n' + cleanup),
+            ["exit/", "0/false", [old], [old]]));
         paired(stage + " keeps only " + moved.location + " across cleanup and delta",
           isDeepStrictEqual(shift(cleanup), ["exit/", "0/false", [moved], [moved]]),
           isDeepStrictEqual(shift(resurrect), ["exit/", "0/false", [moved, old], [moved, old]]));
@@ -2060,7 +2159,7 @@ async function twinEquivalence(): Promise<string[]> {
       isDeepStrictEqual(fileAudit(mutate(readScan, '  FILES_CHANGED_PER_CYCLE_JSON="$NEXT_FILES_CHANGED"', "  :"), {}, true),
         ["zero-progress", 1, [0]]));
     const report = (step: string, counters: string) => replay([
-      "set -euo pipefail", counters, unavailable, init, step, post,
+      "set -euo pipefail", counters, unavailable, init, helper, step, post,
       'echo "$EXIT_REASON/${CYCLE-unset}/${LOOP_CYCLES-unset}/$FIXER_ISSUES_AFTER"',
     ].join("\n"));
     paired("post-loop speculative counter", report(cleanup, "CYCLE=3 LOOP_CYCLES=2") === "git-error/2/2/1",
@@ -2079,7 +2178,7 @@ async function twinEquivalence(): Promise<string[]> {
     const rejectedCount = (step: string, value: string) => {
       writeFileSync(auditPath, "");
       writeFileSync(status, "null");
-      const state = replay(["set -euo pipefail", init, step, post, 'echo "$EXIT_REASON/$CYCLE/$LOOP_CYCLES"'].join("\n"),
+      const state = replay(["set -euo pipefail", init, helper, step, post, 'echo "$EXIT_REASON/$CYCLE/$LOOP_CYCLES"'].join("\n"),
         { CYCLE: "3", LOOP_CYCLES: value });
       const summary = readStatus();
       return [state, JSON.parse(readFileSync(auditPath, "utf8")).fix_loop_cycles, summary.cycles, summary.loop_cycles].join("/");
@@ -2110,7 +2209,7 @@ async function twinEquivalence(): Promise<string[]> {
     const missingString = execFileSync("python3", ["-c", dropString, JSON.stringify(FIXTURES), JSON.stringify(CHANGED)],
       { encoding: "utf8" });
     paired("twin preserves each finding including the malformed string and null", parity(stdout), !parity(missingString));
-    const expectedControls = 416;
+    const expectedControls = 446;
     console.log(`  in-session mutation controls caught: ${controls}/${expectedControls} (24 Unicode whitespace cases, C.UTF-8)`);
     if (controls !== expectedControls) problems.push("in-session mutation control count changed");
   } finally {

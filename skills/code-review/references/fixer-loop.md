@@ -285,6 +285,8 @@ unresolved blockers (`[]` when landed) and `DISPATCH_ISSUES_JSON` is `[]`.
 Only from L1 dispatch until L6.1 reconciliation do the two lists partition
 the live blockers. Recover both on interruption. L0 and L6.1 publish the
 reconciled set immediately, before any later step can stop the loop.
+Keep the latest scan until that publication. After a repair, only a fresh
+changed-file list verified at the fixed head can establish attribution.
 
 On handoff, recover the completed fix count from inherited counters and this PR's
 fixer commits. Use the highest count or cycle number, and fail closed if history
@@ -299,7 +301,8 @@ to match review-scale.ts. L6 accepts the raw review record or all four individua
 fields. If both are present they must agree exactly.
 
 ```bash
-L0_RECONCILED=false
+UNRECONCILED_SCAN_JSON="${SURVIVING_ISSUES_JSON-[]}"
+UNRECONCILED_ALLOWLIST_JSON="${ALLOWLIST_JSON-[]}"
 REVIEW_FIELDS=(APPROACH_CYCLE APPROACH_CHECK APPROACH_CLASS APPROACH_EVIDENCE)
 JOINT_FIELDS=(
   "${REVIEW_FIELDS[@]}"
@@ -539,7 +542,8 @@ if [ "$SKIP_LOOP" != true ]; then
   FOLLOW_UPS_JSON="$NEXT_FOLLOW_UPS"
   PENDING_ISSUES_JSON="$BLOCKING_ISSUES_JSON"
   DISPATCH_ISSUES_JSON='[]'
-  L0_RECONCILED=true
+  UNRECONCILED_SCAN_JSON='[]'
+  UNRECONCILED_ALLOWLIST_JSON='[]'
   ACTIONABLE="$NEXT_ACTIONABLE"
   SURVIVING_ISSUES_JSON="$BLOCKING_ISSUES_JSON"
   if [ "$BLOCKING_ISSUES_JSON" = "[]" ]; then
@@ -883,6 +887,8 @@ for block in blocks:
 print(json.dumps(issues))
 PY_SCAN
 ) || { abort_cycle "tool-unavailable"; break; }
+UNRECONCILED_SCAN_JSON="$CURRENT_ISSUES_JSON"
+UNRECONCILED_ALLOWLIST_JSON='[]'
 ```
 
 ### L6.1 — Finding disposition: what BLOCKS, what is a FOLLOW-UP (#1537)
@@ -909,6 +915,7 @@ verify_heads "$FIX_HEAD" || { abort_cycle "git-error"; break; }
 if [ -z "${CHANGED_FILES_JSON//[[:space:]]/}" ] || [ "${CHANGED_FILES_JSON//[[:space:]]/}" = "[]" ]; then
   abort_cycle "git-error"; break
 fi
+UNRECONCILED_ALLOWLIST_JSON="$CHANGED_FILES_JSON"
 FULL_DIFF_VERIFIED=false
 if full_diff_verified_for "$FIX_HEAD"; then
   FULL_DIFF_VERIFIED=true
@@ -939,6 +946,8 @@ BLOCKING_ISSUES_JSON="$NEXT_BLOCKING"
 FOLLOW_UPS_JSON="$NEXT_FOLLOW_UPS"
 PENDING_ISSUES_JSON="$BLOCKING_ISSUES_JSON"
 DISPATCH_ISSUES_JSON='[]'
+UNRECONCILED_SCAN_JSON='[]'
+UNRECONCILED_ALLOWLIST_JSON='[]'
 if [ -n "${NEXT_FILES_CHANGED:-}" ]; then FILES_CHANGED_PER_CYCLE_JSON="$NEXT_FILES_CHANGED"; fi
 unset NEXT_FILES_CHANGED
 LOOP_CYCLES=$CYCLE
@@ -1090,65 +1099,66 @@ CHECKPOINTS_JSON=$NEXT_CHECKPOINTS
 ```bash
 # Recover interrupted dispatches without reintroducing stale citations.
 if [ "${LANDED:-0}" != 1 ]; then
-  unprocessed='[]'
-  if [ "${L0_RECONCILED:-false}" != true ]; then
-    unprocessed="${SURVIVING_ISSUES_JSON-[]}"
-  fi
-  if next_pending=$(python3 - "$unprocessed" "${PENDING_ISSUES_JSON-[]}" "${DISPATCH_ISSUES_JSON-[]}" <<'PY_HANDOFF'
-import json, re, sys
+  if next_pending=$(python3 - "${PENDING_ISSUES_JSON-[]}" "${DISPATCH_ISSUES_JSON-[]}" <<'PY_HANDOFF'
+import json, sys
 
 def reject_constant(value):
-    raise ValueError(value)
-
-def follow_up(row):
-    # Without verified coverage only explicit suggestions are safe to drop.
-    space = ('\t\n\v\f\r \xa0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006'
-             '\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff')
-    fields = [row.get(k) for k in ('origin', 'severity', 'file', 'outcome')]
-    if any(value is not None and not isinstance(value, str) for value in fields):
-        return False
-    origin, severity, path, outcome = ((value or '').strip(space) for value in fields)
-    if origin.lower() not in ('diff', 'annotation', 'process', 'pre-existing') or not outcome:
-        return False
-    if origin.lower() in ('diff', 'annotation') and 'file' in row and (
-            not path or re.fullmatch(r'[./]+', path) or path.startswith('~')
-            or '..' in path.split('/') or '//' in path or re.search(r'[\x00-\x1f\x7f]', path)):
-        return False
-    return severity.upper() == 'P3' or outcome.lower() == 'none'
+    raise SystemExit(1)
 
 merged = []
-for raw in sys.argv[2:]:
+for raw in sys.argv[1:]:
     rows = json.loads(raw, parse_constant=reject_constant)
     if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
         raise SystemExit(1)
     for row in rows:
         if row not in merged:
             merged.append(row)
-# A corrupt scan must not prevent recovery of the two authoritative partitions.
-try:
-    incoming = json.loads(sys.argv[1], parse_constant=reject_constant)
-    json.dumps(incoming, allow_nan=False)
-except (ValueError, RecursionError):
-    incoming = []
-def finding(row):
-    return {k: v for k, v in row.items() if k not in ('disposition', 'disposition_reason')}
-
-if isinstance(incoming, list):
-    seen = [finding(row) for row in merged]
-    for row in incoming:
-        if not isinstance(row, dict):
-            row = {'malformed_value': row, 'disposition': 'blocking'}
-        if not follow_up(row) and finding(row) not in seen:
-            seen.append(finding(row))
-            merged.append(row)
 print(json.dumps(merged, allow_nan=False))
 PY_HANDOFF
   ); then
     PENDING_ISSUES_JSON="$next_pending"
     DISPATCH_ISSUES_JSON='[]'
+    # A corrupt scan must not prevent recovery of the authoritative partitions.
+    if [ -n "${UNRECONCILED_SCAN_JSON:-}" ] &&
+       [ "$UNRECONCILED_SCAN_JSON" != "[]" ] &&
+       prior_valid=$(python3 - "$UNRECONCILED_SCAN_JSON" "${FOLLOW_UPS_JSON-[]}" <<'PY_VALIDATE'
+import json, sys
+
+def reject_constant(value):
+    raise ValueError(value)
+
+def read_list(raw):
+    rows = json.loads(raw, parse_constant=reject_constant)
+    if not isinstance(rows, list):
+        raise ValueError()
+    json.dumps(rows, allow_nan=False)
+    return rows
+
+try:
+    read_list(sys.argv[1])
+except (ValueError, RecursionError):
+    raise SystemExit(1)
+try:
+    valid = all(isinstance(row, dict) for row in read_list(sys.argv[2]))
+except (ValueError, RecursionError):
+    valid = False
+print("true" if valid else "false")
+PY_VALIDATE
+       ); then
+      # Isolate invalid history for classification, but keep it invalid for the next Initialize.
+      if recovered=$(
+           if [ "$prior_valid" != true ]; then FOLLOW_UPS_JSON='[]'; fi
+           disposition_json "$UNRECONCILED_SCAN_JSON" "${UNRECONCILED_ALLOWLIST_JSON-[]}" "$PENDING_ISSUES_JSON" "${FOLLOW_UPS_JSON-[]}" false false
+         ) &&
+         rec_blocking=$(python3 -c 'import json,sys; print(json.dumps(json.loads(sys.argv[1])["blocking"], allow_nan=False))' "$recovered") &&
+         rec_follow_ups=$(python3 -c 'import json,sys; print(json.dumps(json.loads(sys.argv[1])["follow_ups"], allow_nan=False))' "$recovered"); then
+        PENDING_ISSUES_JSON="$rec_blocking"
+        if [ "$prior_valid" = true ]; then FOLLOW_UPS_JSON="$rec_follow_ups"; fi
+      fi
+    fi
   fi
 fi
-unset L0_RECONCILED unprocessed
+unset UNRECONCILED_SCAN_JSON UNRECONCILED_ALLOWLIST_JSON next_pending prior_valid recovered rec_blocking rec_follow_ups
 if [ -n "${LOOP_CYCLES:-}" ]; then CYCLE="$LOOP_CYCLES"; fi
 # Rejected handoff values must never become Python source in either audit writer.
 REPORT_CYCLES="${LOOP_CYCLES:-0}"
