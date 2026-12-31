@@ -4165,12 +4165,18 @@ def test_classify_one_active_repo_surface_policy_matrix(monkeypatch, tmp_path):
     assert seen_verdicts[-1] == "PARK_HUMAN_BASELINE"
     assert k == "running"
 
-    # Code-only + surface-guard=completed/cancelled + parity=True -> PARK_HUMAN_SURFACE_GUARD -> running.
+    # Cancellation waits for a usable result, while a genuine failure parks.
     monkeypatch.setattr(sp, "resolve_orch_dir", lambda: "")
-    monkeypatch.setattr(objective, "per_pr_checks", lambda head: _sg_cr("cancelled"))
-    k, _why, _cr = objective.classify_one(_pr_item(["tortoise/sdk.py"]))
-    assert seen_verdicts[-1] == "PARK_HUMAN_SURFACE_GUARD"
-    assert k == "running"
+    for conclusion, verdict in (
+        ("cancelled", "HOLD_MISSING_CHECK"),
+        ("failure", "PARK_HUMAN_SURFACE_GUARD"),
+    ):
+        monkeypatch.setattr(objective, "per_pr_checks", lambda head, c=conclusion: _sg_cr(c))
+        k, _why, _cr = objective.classify_one(_pr_item(["tortoise/sdk.py"]))
+        assert seen_verdicts[-1] == verdict
+        assert k != "call-rail"
+        if conclusion == "cancelled":
+            assert k == "rerun-checks"
 
     # Real _rest_pr() output carries baseRefName, so zero fetch_pr_meta (_surface_gh_text) calls fire.
     rest_item = objective._rest_pr(

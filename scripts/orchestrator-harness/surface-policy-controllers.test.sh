@@ -107,6 +107,9 @@ DIFF
           hold_missing)
             printf '{"total_count":0,"check_runs":[]}\n'
             exit 0 ;;
+          hold_cancelled)
+            printf '{"total_count":1,"check_runs":[{"id":103,"name":"surface-guard","status":"completed","conclusion":"cancelled","app":{"slug":"github-actions"},"check_suite":{"id":10}}]}\n'
+            exit 0 ;;
           hold_inflight)
             printf '{"total_count":1,"check_runs":[{"id":102,"name":"surface-guard","status":"in_progress","conclusion":null,"app":{"slug":"github-actions"},"check_suite":{"id":10}}]}\n'
             exit 0 ;;
@@ -484,6 +487,11 @@ eq "$(cat "$TMP/t4-park/parkorigin-91" 2>/dev/null)" "$SHA1 human" "T4c: PARK_HU
 run_ar_gate "daniel-ospina/tortoise" 92 hold_missing "$TMP/t4-hold" >/dev/null 2>&1; rc=$?
 [ "$rc" -ne 0 ] && ok "T4d: HOLD_MISSING_CHECK -> rc=$rc" || bad "T4d: HOLD_MISSING_CHECK allowed"
 [ ! -e "$TMP/t4-hold/parked-92" ] && ok "T4d: HOLD_MISSING_CHECK wrote NO parked-92" || bad "T4d: HOLD_MISSING_CHECK wrongly parked-92"
+
+out="$(run_ar_gate "daniel-ospina/tortoise" 95 hold_cancelled "$TMP/t4-cancelled" 2>&1)"; rc=$?
+[ "$rc" -ne 0 ] && ok "T4d: cancelled guard blocks merge" || bad "T4d: cancelled guard allowed merge"
+has "$out" "verdict=HOLD_MISSING_CHECK" "T4d: cancelled guard waits for a result"
+[ ! -e "$TMP/t4-cancelled/parked-95" ] && ok "T4d: cancelled guard wrote no human park" || bad "T4d: cancelled guard wrote a human park"
 
 run_ar_gate "daniel-ospina/agent-infra" 93 hold_missing "$TMP/t4-inact" >/dev/null 2>&1; rc=$?
 eq "$rc" "0" "T4e: inactive repo daniel-ospina/agent-infra -> rc=0"
