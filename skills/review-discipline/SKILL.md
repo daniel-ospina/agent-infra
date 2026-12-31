@@ -126,7 +126,7 @@ OUT-OF-SCOPE: <what> — suggested issue: <title>
 <!-- contract:dispatch-owners:start -->
 ## Boundaries
 
-- **Dispatch and limits.** `issue-scoping` §Tier Scaling owns the frontier verifier default for scoping and PLAN-VERIFY. `proportional-gates` §Review Cycles owns the code panel and tier budgets. Uncovered `R<n>` items still block.
+- **Dispatch and limits.** `issue-scoping` §Tier Scaling owns the frontier verifier default for scoping and PLAN-VERIFY. `proportional-gates` §Review Cycles owns the code panel and tier budgets. Require distinct lenses or distinct model families for parallel reviews under those rules. Uncovered `R<n>` items still block.
 - **It does not weaken the hard rules.** Attestation at the exact head, MCP/SDK surface approval, worktree isolation, and "never edit a PR body after recording a review" apply to every class — including `docs-marketing`.
 - **It does not select reviewers.** Apply the questions for every matching class, even when one verifier covers multiple blocks.
 <!-- contract:dispatch-owners:end -->

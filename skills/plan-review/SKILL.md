@@ -123,7 +123,9 @@ Follow Phase 4 for stall detection. Filing an issue does not authorize another r
 
 Dispatch via Pi `task` per §Proportional Review Cycles. Provide the plan, issue, epic and available research with every assigned lens below. Require an explicit verdict from each verifier. A missing response blocks.
 
-Include `review-discipline` §Scoping and plan inventories in the prompt. Apply its discovery coverage rule. Keep covered illustrative omissions as separate `[P3]` notes outside `ISSUE:` blocks and the fix loop. Require `NO ISSUES FOUND` when only notes remain. Wrong executable instructions, public contracts and actual coverage gaps still block.
+Include `review-discipline` §Scoping and plan inventories in the prompt. Apply its discovery coverage rule. Keep covered illustrative omissions as separate `[P3]` notes outside `ISSUE:` blocks and the fix loop. Wrong executable instructions, public contracts and actual coverage gaps still block. Append this instruction to each assigned prompt for lenses #1–#4.
+
+> Grade structural flaws P0, important gaps P1 and improvements P2. If no issues or only [P3] notes remain, return `NO ISSUES FOUND` verbatim.
 <!-- contract:plan-verdicts:end -->
 
 Every reviewer reads whichever of `## Verified Research Context` and `## Prior State (Tortoise)` are present **before** judging — an absent section means none was available, not a finding. Treat them as strong but fallible: where a reviewer doubts a finding it verifies the claim itself rather than inheriting it.
@@ -185,9 +187,6 @@ ISSUE:
   location: [Task N, Step M] or [Header section name]
   description: <what's wrong>
   suggestion: <what to fix>
-
-Severity: P0=structural flaw, P1=important gap, P2=improvement
-If no issues: NO ISSUES FOUND
 ```
 
 ---
@@ -238,9 +237,6 @@ ISSUE:
   location: [Task N, Step M] or [Header section name]
   description: <what's wrong>
   suggestion: <what to fix>
-
-P0=structural flaw, P1=important gap, P2=improvement
-If no issues: NO ISSUES FOUND
 ```
 
 ---
@@ -287,9 +283,6 @@ ISSUE:
   location: [Task N, Step M] or [Header section name]
   description: <what's wrong>
   suggestion: <what to fix>
-
-P0=structural flaw, P1=important gap, P2=improvement
-If no issues: NO ISSUES FOUND
 ```
 
 ---
@@ -325,12 +318,11 @@ ISSUE:
   location: Testing Strategy
   description: <failure mode + why existing tests miss it>
   suggestion: <test that would catch it>
-
-If no gaps: NO ISSUES FOUND
 ```
 
 ---
 
+<!-- contract:advisory-verdict:start -->
 **Reviewer #5 — Duplication & Whole-Architecture (#688) — CONDITIONAL, not proportional:**
 
 Use the dispatch conditions in §Proportional Review Cycles.
@@ -396,13 +388,10 @@ ISSUE:
   description: <what duplicates what, or what is incoherent>
   suggestion: <what to fix, and which mechanism prevents recurrence>
 
-A `keep separate` verdict with no stated reason is an OPEN finding.
-
 If clean: NO ISSUES FOUND — CLEAN
-If a source was unavailable: NO ISSUES FOUND — DEGRADED (<source> unavailable)
+If a source was unavailable: NO ISSUES FOUND — DEGRADED (<source>)
 ```
 
-<!-- contract:advisory-verdict:start -->
 **Reviewer #5 disposition.** Match the full token. Keep these findings out of Phase 2, the fixer and convergence accounting. They never trigger another review round. Only `NO ISSUES FOUND — CLEAN` permits a clean signature. Carry all other results to final verification and report any remaining caveats or issues as an escalation.
 
 | Result | Action |

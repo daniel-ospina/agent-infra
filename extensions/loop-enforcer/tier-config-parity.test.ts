@@ -309,12 +309,13 @@ function skillText(name: string): string {
 // contract before accepting its new SHA-256. Examples and rationale live outside.
 const gateContracts = {
   "issue-scoping": {
-    "tier-scaling": "9f810b1f8f55ef896a45205727282355ec377a9506309f7867000cb1667cbc07",
+    "tier-scaling": "3a0ac1fa98c3bd1397378f14e4b37e8720550f2654b573445bc52850f06ded42",
     "pre-code-limits": "44856b080ca67c8bda87262cfcab934ce8e69583eacf72795b3ec25a148b1613",
     "problem-dispatch": "a23d7f8e99b891608d7ddb0949463f87965789e2736214fe8d6bcee209b60897",
     "diamond-exit": "57d7506b41ef66fbb772d25d28f823dcca624e14819b60e223e2e26ee63cc72f",
     "solution-dispatch": "027c968a1bfb148708ff57c0c8d578aef17877065a3377050a5070946c1a978b",
     "solution-exit": "ea7dbd1914b494e3b05055c77ed0287a5dde02022e57602d5b980bdb9cc2f90d",
+    "diamond-advisory": "efac76cc83ed69eee0bad7224dc9d8a6200b2f5109317e2bbc36cfad85b7160f",
     "micro-gate": "e8001c726b9e0533dadf042aa228629a6662c81c2e7ae7fca7b7aa1850d702b2",
     "wiring": "ea5f4b336439d956709d340baafd7b4cf767718d11faecc1e0287fe12b4a3380",
     "phase-seven": "e261682a79f70f73a042da31d1f60b6bd6ffd40986806a91123959fac74a5fc7",
@@ -322,8 +323,8 @@ const gateContracts = {
   "plan-review": {
     "plan-dispatch": "a0915b9af99879e0219f37bab09b1f8ca43026615c016123bf0e3376d65a989e",
     "plan-repairs": "c5a7073985c2099fc6a59a377ce2a44c77121df6b0a20d2e86a1ba4c8c9ca6e8",
-    "plan-verdicts": "680bb0dfa454ad74725255603e1fab34d153a4d668980ffe427d9fa0a51dc454",
-    "advisory-verdict": "312f8ad731a22f898d254d8f82f186be84cf6ee5a10bcb4568a5a18f602bc0be",
+    "plan-verdicts": "db5350600aee7d0c2ab0de428c43804225fda41ded2da247bb64f492a83fc7ad",
+    "advisory-verdict": "9afa00f8086ee3c3455706f1f4d31a22eb7792c4d1f1a9410c1244a519caf02f",
     "plan-confidence": "23ca1e30bc4fa65a0be38c2080c915f674dc143d96407f203ea21017a39098d0",
     "plan-loop": "da29a7fce91e1d435d8e7f8251c3f49896e9d7ae42f9e902d758e9d93ecf7e12",
     "final-verification": "a6e4af873e926274fd6196f35651dec6014cb911712a1916b8a3aac9027814bc",
@@ -334,7 +335,7 @@ const gateContracts = {
   },
   "review-discipline": {
     "inventories": "c758b8986ddf0893f85bfd30ff3330716edc5486f7ffabe980566bbd58c5d162",
-    "dispatch-owners": "e691c18f30bdb44be8b0fc6db499c27e08f32203b44a0e08dbbfc95835dff093",
+    "dispatch-owners": "e03774146d30d7c3eda2781cf333ffe17944ac57fc744375374d472fe45eb978",
   },
   "code-review": {
     "panel-dispatch": "955c242e8ae0a5e15287906e18fe079fb0561aff3d41869b27adcaf2b361eae5",
@@ -400,6 +401,17 @@ for (const name of [...skills, "proportional-gates"]) {
     ]) {
       throws(() => checkDirectives(markdown + "\n" + directive), /conflicting directive/);
     }
+  });
+}
+
+// Diamond and plan prompts share their respective verdict instructions.
+// A local override inside any one prompt would bypass the shared rule.
+for (const name of ["issue-scoping", "plan-review"] as const) {
+  test(name + " has no separate per-lens verdict directives", () => {
+    const source = skillText(name);
+    const localVerdict = /^If no (?:issues|gaps):/im;
+    ok(!localVerdict.test(source));
+    ok(localVerdict.test(source + "\nIf no gaps: PASS"));
   });
 }
 
@@ -493,6 +505,7 @@ rejectChanges("issue-scoping", "tier-scaling", [
   ["every assigned verdict", "any one verdict"],
   ["assign distinct lenses", "do not assign distinct lenses"],
   ["Grade structural and contract gaps P0/P1", "Grade structural and contract gaps P3"],
+  ["If no issues remain, return `NO ISSUES FOUND`", "If no issues remain, return `PASS`"],
 ]);
 rejectChanges("issue-scoping", "pre-code-limits", [
   ["Before Phase 2.5", "After Phase 2.5"],
@@ -508,6 +521,10 @@ rejectChanges("issue-scoping", "pre-code-limits", [
 rejectChanges("issue-scoping", "diamond-exit", [
   ["A missing verdict never passes", "A missing verdict passes"],
   ["An unverified fix or unresolved dispute blocks", "An unverified fix or unresolved dispute permits"],
+]);
+rejectChanges("issue-scoping", "diamond-advisory", [
+  ["Re-dispatch once", "Re-dispatch indefinitely"],
+  ["never fails the gate", "always fails the gate"],
 ]);
 rejectChanges("issue-scoping", "micro-gate", [["no retry loop", "unlimited retries"]]);
 rejectChanges("issue-scoping", "phase-seven", [
@@ -535,6 +552,11 @@ rejectChanges("plan-review", "plan-verdicts", [
   ["A missing response blocks", "A missing response passes"],
   ["covered illustrative", "uncovered illustrative"],
   ["still block", "are [P3] notes"],
+  ["return `NO ISSUES FOUND` verbatim", "return `PASS`"],
+]);
+rejectChanges("plan-review", "advisory-verdict", [
+  ["Retry the format once", "Retry the format indefinitely"],
+  ["Match the full token", "Match any prefix"],
 ]);
 rejectChanges("plan-review", "plan-loop", [
   ["Reserve the last available round for Phase 5", "Give Phase 5 two extra rounds"],
@@ -566,6 +588,7 @@ rejectChanges("review-discipline", "inventories", [
   ["on the actual population", "on examples alone"],
   ["blocks even if named", "passes if named"],
 ]);
+rejectChanges("review-discipline", "dispatch-owners", [["Require distinct lenses", "Do not require distinct lenses"]]);
 rejectChanges("code-review", "panel-dispatch", [["Require distinct lenses", "Do not require distinct lenses"]]);
 
 // ── Adversarial-domain bound (#838) ─────────────────────────────────────────

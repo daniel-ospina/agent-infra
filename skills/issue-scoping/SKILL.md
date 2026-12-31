@@ -153,7 +153,9 @@ Phase 8: Finalize + post plan
 
 **Dispatch.** Default to one fresh frontier verifier per active pre-code gate, including merged PLAN-VERIFY. Give it every applicable question. If extra scrutiny is justified, record the reason and assign distinct lenses or distinct model families before dispatch. Check the combined coverage and require every assigned verdict. Fresh sessions alone do not distinguish parallel copies.
 
-Include `review-discipline` §Scoping and plan inventories in every verifier brief. Apply its discovery coverage rule to the invariant, bucket rules and programmatic check. Grade structural and contract gaps P0/P1 in the diamond gates.
+Include `review-discipline` §Scoping and plan inventories in every verifier brief. Apply its discovery coverage rule to the invariant, bucket rules and programmatic check. Grade structural and contract gaps P0/P1 in the diamond gates. Append this instruction to every diamond prompt.
+
+> If no issues remain, return `NO ISSUES FOUND` verbatim.
 
 > **Micro tier:** Run all four diamond phases with one sub-agent each before the single full-diamond check.
 
@@ -243,8 +245,6 @@ P1 = important gap (shallow divergence, evidence-free convergence, convenience o
 P2 = improvement (could be more thorough)
 P3 = nitpick (minor)
 P4 = suggestion (nice to have)
-
-If no issues: NO ISSUES FOUND
 ```
 
 <!-- contract:diamond-exit:start -->
@@ -343,8 +343,6 @@ P1 = important gap (cosmetic variations, convenience over quality, missing state
 P2 = improvement (could be more thorough)
 P3 = nitpick (minor)
 P4 = suggestion (nice to have)
-
-If no issues: NO ISSUES FOUND
 ```
 
 <!-- contract:solution-exit:start -->
@@ -353,6 +351,7 @@ If no issues: NO ISSUES FOUND
 Apply the problem-verify controller logic, including §Pre-code limits and half-budget research.
 <!-- contract:solution-exit:end -->
 
+<!-- contract:diamond-advisory:start -->
 ### Duplication & Architecture Reviewer (#688) — controller dispatch
 
 **The verifier(s) above do NOT run the duplication check and must not be told to dispatch reviewers.** They have no `task` tool and no `verdict:` field in their schema, so a nested dispatch would have no route back into the gate. After the verifier loop settles, the **controller** dispatches one more `task` sub-agent:
@@ -404,6 +403,7 @@ Return:
 | `ISSUES` with **no** verdict | Invalid result. Re-dispatch once; if it repeats, record `⚠️ reviewer returned unverdict findings` and proceed. |
 
 **This reviewer never enters the P0/P1 re-dispatch loop above and never fails the gate.** Its P0 is advisory severity, not blocking severity. Do not re-dispatch the solution verifiers because this reviewer found something.
+<!-- contract:diamond-advisory:end -->
 
 ---
 
@@ -443,7 +443,6 @@ CHECK ACROSS ALL PHASES:
 7. HYPOTHESIS RULE: If the issue body prescribes a solution ("the fix is X"), was it treated as a hypothesis to verify — not the settled plan?
 
 Severity: P0=structural, P1=important gap, P2=improvement, P3=nitpick, P4=suggestion.
-If no issues: NO ISSUES FOUND
 ```
 
 ---
