@@ -211,8 +211,8 @@ If a scan completed without an L7 checkpoint, supply the reviewed cycle's full
 research, verified progress, reviewer and diagnosis fields before Initialize.
 To correct rejected evidence, resubmit the full research and progress record for
 the same cycle. Use the scanned file count. Never infer progress from the scan alone.
-The old summary lacks proof of file changes. Preserve its history and verify fresh
-proof before continuing. After Initialize, set the verified `CYCLE_FILE_COUNT`,
+The old summary lacks proof of file changes. Keep its multiline checkpoints as
+history only. After Initialize, set the verified `CYCLE_FILE_COUNT`,
 `RESEARCH_CYCLE`, source, direction and progress for that completed cycle and
 supply both halves of the joint proof from cycle three. Research and progress may contain LF in cycles 1–2. From
 cycle three use single-line values for every field.
@@ -333,6 +333,10 @@ def atomic_write(file, state):
 def scoped(owner):
     return summary.with_name(f"cycle-status-pr-{owner}.yaml")
 
+def legacy_row(row):
+    # Historical rows outlive migration, even after new checkpoints are appended.
+    return isinstance(row["cycle"], str) and "cycle_file_count" not in row and "research_cycle" not in row
+
 def validate(state):
     n = state["cycles"]
     require(number(n) and number(state["loop_cycles"]) and state["loop_cycles"] <= n)
@@ -374,7 +378,7 @@ def validate(state):
         last = cycle
         for key in proof:
             v = row.get(key.lower())
-            require(v is None or safe(key, v, cycle))
+            require(v is None or isinstance(v, str) and (legacy_row(row) or safe(key, v, cycle)))
     if last and last == n:
         count = state["cycle_file_count"]
         recorded = state["checkpoints"][-1].get("cycle_file_count")
@@ -465,7 +469,7 @@ if op == "load":
         # Current proof can be corrected one complete group at a time. A missing
         # checkpoint starts empty, never with evidence from an earlier cycle.
         row = history[-1] if current else {"cycle": n}
-        restored = {k: row.get(k.lower()) for k in proof}
+        restored = dict.fromkeys(proof) if legacy_row(row) else {k: row.get(k.lower()) for k in proof}
         groups = []
         if env.get("RESEARCH_CYCLE") == str(n):
             groups.append(("RESEARCH_CYCLE", *research))

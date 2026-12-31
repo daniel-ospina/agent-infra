@@ -805,7 +805,8 @@ async function twinEquivalence(): Promise<string[]> {
     const legacy = {
       exit_reason: "cycle-cap", cycles: 3, issues_per_cycle: [4, 3, 2], blocking_per_cycle: [4, 3, 2],
       landed: false, loop_cycles: 3, checkpoints: [1, 2, 3].map(n => ({ cycle: String(n),
-        research_source: "spec", research_direction: "repair", progress_evidence: "verified",
+        research_source: n === 3 ? "spec\nAPPROACH_CHECK: sound" : "spec", research_direction: "repair",
+        progress_evidence: n === 3 ? "verified\nnext" : "verified",
         diagnosis_cycle: null, diagnosis_cause: null, diagnosis_action: null, diagnosis_reason: null })),
       follow_ups: [], risk_class: "high", cycle_cap: 10, files_changed_per_cycle: [1, 1, 1], pr_number: 1,
       detector_fired: "", fingerprint_recurrence_last_cycle: 0, ts: "2026-12-31T05:13:00+00:00",
@@ -826,6 +827,14 @@ async function twinEquivalence(): Promise<string[]> {
     }
     writeFileSync(latest, JSON.stringify(legacy));
     const loaded = 'echo "$SKIP_LOOP/${CYCLE:-x}/${LOOP_CYCLES:-x}/${CYCLE_FILE_COUNT:-x}"';
+    const historyOnly = loaded + '\nif [[ -n "${PROGRESS_EVIDENCE:-}${RESEARCH_SOURCE:-}${RESEARCH_DIRECTION:-}" ]]; then echo leaked; fi';
+    for (const mode of ["new", "resume"]) {
+      if (useDefault(1, historyOnly, init, mode) !== "false/3/3/0" ||
+          useDefault(1, historyOnly, mutate(init, "legacy_row(row) or safe(", "False or safe("), mode) === "false/3/3/0" ||
+          useDefault(1, historyOnly, mutate(init, "if legacy_row(row) else", "if False else"), mode) === "false/3/3/0") {
+        problems.push(mode + " legacy multiline checkpoint was lost or restored as proof, or control survived");
+      }
+    }
     if (useDefault(1, loaded) !== "false/3/3/0" || useDefault(1, loaded, init, "resume") !== "false/3/3/0" ||
         useDefault(1, loaded, mutate(init, 'if "surviving_issues" not in state', "if False")) === "false/3/3/0") {
       problems.push("legacy upgrade/default-count control failed");
