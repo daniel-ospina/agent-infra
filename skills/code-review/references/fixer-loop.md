@@ -33,16 +33,17 @@ SKIP_LOOP=false
 EXIT_REASON=""
 WORKTREE_CREATED=false
 
-ALLOWLIST_JSON=$(gh pr diff $PR_NUMBER --name-only | python3 -c "
+# A failed fetch can leave a partial list that would demote real blockers to follow-ups.
+ALLOWLIST_JSON='[]'
+if DIFF_FILES=$(gh pr diff "$PR_NUMBER" --name-only); then
+  ALLOWLIST_JSON=$(python3 -c "
 import sys, json
 print(json.dumps([l.rstrip() for l in sys.stdin if l.strip()]))
-")
-# #1537 -- the changed-file set is LOAD-BEARING: it is the attribution check for every
-# `origin: diff` finding. An empty or failed `gh pr diff` therefore makes every diff finding
-# "not attributable" -> a silent deferral of real blockers into follow-ups. Guard the INPUT
-# the way Step 0.0 guards its own changed-file list: an empty list is UNAVAILABLE, never
-# "no files changed", and the loop does not start on an unverifiable set.
-if [ -z "${ALLOWLIST_JSON//[[:space:]]/}" ] || [ "${ALLOWLIST_JSON//[[:space:]]/}" = "[]" ]; then
+" <<< "$DIFF_FILES") || ALLOWLIST_JSON='[]'
+else
+  EXIT_REASON="git-error"; SKIP_LOOP=true
+fi
+if [ "$SKIP_LOOP" != true ] && { [ -z "${ALLOWLIST_JSON//[[:space:]]/}" ] || [ "${ALLOWLIST_JSON//[[:space:]]/}" = "[]" ]; }; then
   echo "[code-review] the changed-file allowlist is EMPTY or the fetch failed -- UNAVAILABLE, not 'no files changed'. The attribution check cannot run, so no finding could be verified against this change." >&2
   EXIT_REASON="git-error"; SKIP_LOOP=true
 fi
@@ -280,15 +281,15 @@ read_fixer_history() {
       }' --jq '.data.repository.pullRequest.commits.nodes[].commit.messageHeadline' && printf .) || return 1
     all="${all%.}"
     all="${all%$'\n'}"
-    [[ "$all" == "$PR_COMMIT_LINES" || "$all" == "$PR_COMMIT_LINES"$'\n'* ]] || return 1
+    python3 -c 'import sys; a, b = sys.argv[1], sys.argv[2]; raise SystemExit(0 if b == a or b.startswith(a + "\n") else 1)' "$PR_COMMIT_LINES" "$all" || return 1
     PR_COMMIT_LINES="$all"
   fi
 }
 if [ "$SKIP_LOOP" != true ]; then
   if ! read_fixer_history; then
     EXIT_REASON="git-error"; SKIP_LOOP=true
-  elif recovered=$(python3 - "$PR_NUMBER" "$PR_COMMIT_LINES" "${PENDING_ISSUES_JSON:-[]}" \
-      "${FOLLOW_UPS_JSON:-[]}" "${CYCLE:-}" "${LOOP_CYCLES:-}" "${PRIOR_CYCLES:-}" <<'PY_INIT'
+  elif recovered=$(python3 - "$PR_NUMBER" "$PR_COMMIT_LINES" "${PENDING_ISSUES_JSON-[]}" \
+      "${FOLLOW_UPS_JSON-[]}" "${CYCLE:-}" "${LOOP_CYCLES:-}" "${PRIOR_CYCLES:-}" <<'PY_INIT'
 import json, re, sys
 
 def reject_constant(value):
@@ -328,7 +329,7 @@ fi
 unset RESEARCH_CYCLE RESEARCH_SOURCE RESEARCH_DIRECTION PROGRESS_EVIDENCE CYCLE_FILE_COUNT
 unset APPROACH_CHECK_RAW "${JOINT_FIELDS[@]}" BOUND
 DISPATCH_ISSUES_JSON='[]'
-PENDING_ISSUES_JSON="${PENDING_ISSUES_JSON:-[]}"
+PENDING_ISSUES_JSON="${PENDING_ISSUES_JSON-[]}"
 FIXER_ISSUES_BEFORE=$(printf '%s' "$SURVIVING_ISSUES_JSON" | python3 -c "import sys,json; print(len(json.load(sys.stdin)))")
 CYCLE="$RESOLVED_PRIOR_CYCLES"
 CHECKPOINTS_JSON='[]'
@@ -336,7 +337,7 @@ FILES_CHANGED_PER_CYCLE_JSON='[]'
 ISSUES_PER_CYCLE_JSON='[]'
 BLOCKING_PER_CYCLE_JSON='[]'
 BLOCKING_ISSUES_JSON='[]'
-FOLLOW_UPS_JSON="${FOLLOW_UPS_JSON:-[]}"
+FOLLOW_UPS_JSON="${FOLLOW_UPS_JSON-[]}"
 LANDED=0
 LOOP_CYCLES="$RESOLVED_PRIOR_CYCLES"
 PREV_FINGERPRINTS_JSON='[]'
@@ -435,7 +436,7 @@ Follow-ups alone land here. Low requires a concrete blocker even on the first re
 if [ "$SKIP_LOOP" != "true" ]; then
   if ! verify_heads "${REVIEWED_HEAD:-}"; then
     EXIT_REASON="git-error"; SKIP_LOOP=true
-  elif ! DISPOSITION=$(disposition_json "$SURVIVING_ISSUES_JSON" "$ALLOWLIST_JSON" "${PENDING_ISSUES_JSON:-[]}" "${FOLLOW_UPS_JSON:-[]}"); then
+  elif ! DISPOSITION=$(disposition_json "$SURVIVING_ISSUES_JSON" "$ALLOWLIST_JSON" "${PENDING_ISSUES_JSON-[]}" "${FOLLOW_UPS_JSON-[]}"); then
     EXIT_REASON="tool-unavailable"; SKIP_LOOP=true
   fi
 fi
@@ -556,7 +557,11 @@ def field(value):
         raise SystemExit(1)
     return value
 
-lines = ['Fix the following code-review issues in PR #' + field(env['PR_NUMBER']) + ':', '']
+lines = [
+    'Fix the following code-review issues in PR #' + field(env['PR_NUMBER']) + ':',
+    f'If you commit internally, use exact commit headline: fix(code-review): automated fixer cycle {field(env["CYCLE"])} — PR #{field(env["PR_NUMBER"])}',
+    '',
+]
 if int(env["CYCLE"]) > 3:
     lines += ["Authorization", *[f"{k}: {field(env[k])}" for k in sys.argv[1:] if env.get(k)],
               "For change-direction, limit edits to the named class and target. Stop at the invariant.", ""]
@@ -621,7 +626,8 @@ CYCLE_FILE_COUNT=$(echo "$FILES_WRITTEN_CSV" | tr ',' '\n' | \
 
 ### L4 — Detect changes and stage/commit
 
-`implementation_agent` may commit internally. Have it stage new files by name.
+`implementation_agent` may commit internally. Internally committed repairs must use
+the exact cycle and PR headline from L2 that L5 verifies. Have it stage new files by name.
 An untracked path in the repair checkout may be the other half of a rename.
 Stop for reconciliation before committing a partial repair.
 
@@ -664,7 +670,12 @@ fi
 ```bash
 if git -C "$WORKTREE_PATH" diff --quiet "$BEFORE_FIX" HEAD; then
   CYCLE_FILE_COUNT=0
-elif [ "$?" -ne 1 ]; then
+elif [ "$?" -eq 1 ]; then
+  COMMIT_HEADLINES=$(git -C "$WORKTREE_PATH" log --format=%s "${BEFORE_FIX}..HEAD") \
+    || { EXIT_REASON="git-error"; break; }
+  grep -Fx -- "fix(code-review): automated fixer cycle $CYCLE — PR #$PR_NUMBER" <<< "$COMMIT_HEADLINES" >/dev/null \
+    || { EXIT_REASON="git-error"; break; }
+else
   EXIT_REASON="git-error"; break
 fi
 FIX_HEAD=$(git -C "$WORKTREE_PATH" rev-parse HEAD) || { EXIT_REASON="git-error"; break; }

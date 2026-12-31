@@ -1163,7 +1163,9 @@ test("the code reviewer scopes the cycle-three exception to a structured approac
 // still rejects any change to the Markdown fence, including decoy blocks.
 test("the approved L1 gate agrees with decideRound before and after three repairs", () => {
   const script = [
-    "set -eu", "shopt -s nocasematch", "gh() { echo OPEN; }", CANONICAL_JOINT_VALIDATOR, "while true; do", CANONICAL_L1_FENCE,
+    "set -eu", "shopt -s nocasematch", "gh() { echo OPEN; }",
+    "JOINT_FIELDS=(APPROACH_CYCLE APPROACH_CHECK APPROACH_CLASS APPROACH_EVIDENCE DIAGNOSIS_CYCLE DIAGNOSIS_CLASS DIAGNOSIS_CAUSE DIAGNOSIS_SOURCE DIAGNOSIS_ALTERNATIVE DIAGNOSIS_ACTION DIAGNOSIS_REASON DIAGNOSIS_TARGET DIAGNOSIS_STOPPING_INVARIANT APPROACH_REFUTATION APPROACH_REFUTATION_EVIDENCE)",
+    CANONICAL_JOINT_VALIDATOR, "while true; do", CANONICAL_L1_FENCE,
     "exit 0", "done", 'test -n "$EXIT_REASON" && exit 42',
   ].join("\n");
   for (const [n, adversarial] of [[1, false], [2, false], [2, true], [3, false], [10, false]] as const) {
