@@ -103,12 +103,12 @@ Emit the contract as its **own `### Review Scope Contract` heading with a real `
 
 Escalate to `project-workflow` instead if this needs MECE decomposition into child issues, wiring, or E2E.
 
-**Supersession, stated once:** for this pipeline, `issue-scoping`'s `Phase 2.5 problem-verify`, `Phase 5.5 solution-verify`, and its `Phase 8` plan-comment shape (including its standalone `### Adversarial Threat Surface`) are **not** dispatched or emitted — PLAN-VERIFY below is the one round that covers both diamonds' questions, and §2b above is the artifact CI check (b) reads. Those phases remain live for `epic-workflow` / `project-workflow`, which consume `issue-scoping` directly.
-
 <!-- contract:plan-verify:start -->
 ### 3. PLAN-VERIFY — one verifier round
 
-Follow `issue-scoping` §Tier Scaling. Default to one fresh frontier verifier for both Standard and Complex tasks. Require distinct lenses or distinct model families for any additional dispatch in the round. Include every contract block’s questions and must-NOT-ask list from `review-discipline`. Require all assigned verdicts, with full coverage of Q1–Q3 across the round.
+**Supersession.** For this pipeline, PLAN-VERIFY covers both diamonds and replaces the separate problem, solution and Phase 7 review gates. Use §2b for the plan comment. The standalone gates and Phase 8 comment remain mandatory for epic and project workflows.
+
+Follow `issue-scoping` §Tier Scaling. Default to one fresh frontier verifier for both Standard and Complex tasks. Require distinct lenses or distinct model families for any additional dispatch in the round. Include every contract block’s questions and must-NOT-ask list from `review-discipline`. Require all assigned verdicts, with full coverage of Q1–Q3 across the round. Use fresh `task` sessions at the exact revision for every reviewer.
 
 For Q2 and Q3, include `review-discipline` §Scoping and plan inventories in the brief. Apply its discovery coverage rule and run the check with a negative control in PROVE.
 
@@ -165,10 +165,9 @@ The stages are **instructions**. What *binds* is CI, from the repo being merged 
 ## Key Principles
 
 - **Research is a gate on your own artifact, never a paragraph in a brief.** Wrong or missing research is our most expensive defect class; a *resolvable* citation with a falsifier is the cheapest way to catch it.
-- **Aim for one round per gate.** Use a fresh verifier for every re-check. Count each against the pre-code limit or toward the code-review checkpoint.
+- **Review rounds.** Follow §3 for PLAN-VERIFY and `code-review` for subsequent checkpoints.
 - **The scope contract is the acceptance criterion, not a cycle count.** A count truncates a review that is finding real defects and flatters one that is finding none.
 - **Proportional depth, not proportional correctness.** Depth scales with the tier; the declared surface is covered or it is not.
-- **Fresh context at the exact head** for every reviewer (`task`), because same-context re-review defends its own prior fixes.
 - **File extra issues; don't silently absorb** a defect outside the declared surface.
 
 ---

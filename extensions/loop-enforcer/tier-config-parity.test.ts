@@ -309,8 +309,9 @@ function skillText(name: string): string {
 // snapshots. Review the entire changed contract before accepting its SHA-256.
 const gateContracts = {
   "issue-scoping": {
-    "tier-scaling": "3a0ac1fa98c3bd1397378f14e4b37e8720550f2654b573445bc52850f06ded42",
-    "pre-code-limits": "44856b080ca67c8bda87262cfcab934ce8e69583eacf72795b3ec25a148b1613",
+    "phase-flow": "ac99c2d93bf8dfbb282adc1140b17d48b0467e5fc060cf000fab5bccba34ac2f",
+    "tier-scaling": "bc4e6cff24da779ddaa79a074b55c0c67f7399906ba9608deee1260718ed6223",
+    "pre-code-limits": "d33418faf641f1c14f6e3c8ac088277a7a295ae460604c633b702a43a775410f",
     "problem-dispatch": "16604d37f69b775965c20dd48f52b7b69ab1377a5b41eafd4e6d9d446dbc66c6",
     "diamond-exit": "57d7506b41ef66fbb772d25d28f823dcca624e14819b60e223e2e26ee63cc72f",
     "solution-dispatch": "be5e56bfff9b4dd4da031559437d46b5c8d1bd98df54ceaa5f2fc95e21f47de4",
@@ -321,7 +322,9 @@ const gateContracts = {
     "phase-seven": "e261682a79f70f73a042da31d1f60b6bd6ffd40986806a91123959fac74a5fc7",
   },
   "plan-review": {
+    "plan-entry": "407c69740aa67566a617b7eb705e39e837edd74f634c7f74be6ea8a7c2c0be0d",
     "plan-dispatch": "a0915b9af99879e0219f37bab09b1f8ca43026615c016123bf0e3376d65a989e",
+    "plan-flow": "bbcc65699d48bbc7d2ddabb200623c41ef69e7f3274b5df2a90fbde18acefce3",
     "plan-repairs": "c5a7073985c2099fc6a59a377ce2a44c77121df6b0a20d2e86a1ba4c8c9ca6e8",
     "plan-verdicts": "db5350600aee7d0c2ab0de428c43804225fda41ded2da247bb64f492a83fc7ad",
     "plan-lenses": "67f534df6d9f96f7692c81af73ad9de9290c15d881a67198196db7aa1ad40e4c",
@@ -333,7 +336,7 @@ const gateContracts = {
     "plan-exit": "fef69cf02587c3e99c9cf0bf735658f97afc1be3bb3f20b59021415511853f9c",
   },
   "task-workflow-standard": {
-    "plan-verify": "d8e40fe6a52bc59e9e740735763d8cdff6eb02916e542860326c05b04f3ce6be",
+    "plan-verify": "43e23ce539a92de5ee351238eeb6b871e2b8d2122a3535eb15045faa9d1a5772",
   },
   "review-discipline": {
     "inventories": "c758b8986ddf0893f85bfd30ff3330716edc5486f7ffabe980566bbd58c5d162",
@@ -377,6 +380,7 @@ const contradictions = [
   /(?<!do not )start a new review budget/i,
   /do not require distinct lenses/i,
   /max \d+ additional cycles|no cycle cap of their own/i,
+  /re-?checks? (?:do(?:es)? not (?:consume|count)|(?:are|is) (?:free|exempt))/i,
   /complex 2\b/i,
 ];
 function checkDirectives(markdown: string) {
@@ -406,6 +410,7 @@ for (const name of [...skills, "proportional-gates"]) {
       "not sent to fixer", "do NOT count as unresolved", "Any one assigned reviewer",
       "Start a new review budget", "Do not require distinct lenses", "Max 2 additional cycles",
       "no cycle cap of their own", "Complex 2",
+      "Rechecks do not consume the pre-code budget.", "Re-checks are exempt from the limit.",
     ]) {
       throws(() => checkDirectives(markdown + "\n" + directive), /conflicting directive/);
     }
@@ -508,6 +513,7 @@ function rejectChanges(name: GateSkill, id: string, mutations: [string, string][
   }
 }
 
+rejectChanges("issue-scoping", "phase-flow", [["1 verifier checks all 4 phases", "2 verifiers check all 4 phases"]]);
 rejectChanges("issue-scoping", "tier-scaling", [
   ["Skip | ✅ (1 verifier) | ✅ (1 verifier)", "Skip | ✅ (1 verifier) | ✅ (2 verifiers)"],
   ["every assigned verdict", "any one verdict"],
@@ -519,6 +525,7 @@ rejectChanges("issue-scoping", "pre-code-limits", [
   ["Before Phase 2.5", "After Phase 2.5"],
   ["blocks dispatch", "allows dispatch"],
   ["count rounds already spent", "start a fresh budget"],
+  ["Never silently drop a class", "Drop any unresolved class"],
   ["Standard 3 cycles", "Standard 20 cycles"],
   ["cycle 1", "cycle 0"],
   ["every fresh recheck once", "no fresh rechecks"],
@@ -555,6 +562,8 @@ for (const [name, id] of [["issue-scoping", "phase-seven"], ["plan-review", "pla
     ["Flag scores below 50", "Scores < 50 are not sent to fixer and do NOT count as unresolved. Flag them"],
   ]);
 }
+rejectChanges("plan-review", "plan-entry", [["this skill is NOT dispatched", "this skill is also dispatched"]]);
+rejectChanges("plan-review", "plan-flow", [["Final Verification (fresh context)", "Final Verification (optional)"]]);
 rejectChanges("plan-review", "plan-dispatch", [
   ["all required lenses", "any one lens"],
   ["assign distinct lenses", "do not assign distinct lenses"],
@@ -587,6 +596,8 @@ rejectChanges("plan-review", "final-verification", [
 ]);
 rejectChanges("plan-review", "plan-exit", [["Do not start a new review budget", "Start a new review budget"]]);
 rejectChanges("task-workflow-standard", "plan-verify", [
+  ["replaces the separate", "runs alongside the separate"],
+  ["Increment `<n>` for each", "Do not increment `<n>` for any"],
   ["Require distinct lenses", "Do not require distinct lenses"],
   ["all assigned verdicts", "any one verdict"],
   ["run the check", "optionally run the check"],

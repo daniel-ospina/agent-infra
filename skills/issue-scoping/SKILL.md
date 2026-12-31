@@ -17,13 +17,13 @@ allowed-tools: read write edit bash grep find web_search web_fetch todo_write ta
 
 > **Canonical:** `agent-infra/skills/issue-scoping/SKILL.md` — git-tracked source of truth. Pi reads via `~/.pi/agent/skills`; consumers hard-link into `operations/skills`.
 >
-> **v5.1.0 — Double Diamond with Integrated Verification Gates.** Each diamond now has a verification gate before proceeding, at the tier's verifier count (see Tier Scaling). Micro tier gets a single gate after both diamonds. See #7498.
+> **v5.1.0 — Double Diamond with Integrated Verification Gates.** See §Tier Scaling for dispatch and §Pre-code limits for round accounting (#7498).
 
 # Issue Scoping
 
 > **Ontology:** `tortoise/docs/ONTOLOGY.md` (v3.1, canonical) — fetch: `gh api repos/daniel-ospina/tortoise/contents/docs/ONTOLOGY.md --jq .content | base64 -d` (§5 = controlled vocabulary).
 
-> **Scope of this skill under `task-workflow-standard` (agent-infra#2861).** That pipeline consumes **§Tier Scaling** (verifier counts/depth) **and this skill's diamond outputs as PLAN fields** (confirmed problem, alternatives considered, the falsification check) — but its `Phase 2.5 problem-verify`, `Phase 5.5 solution-verify` and every `Gate Loop — MANDATORY` below are **not dispatched** there, because `task-workflow-standard`'s merged PLAN-VERIFY is the one pre-code round. They remain mandatory for `epic-workflow`/`project-workflow`, which consume this skill directly. Read the mandates below with that exception attached — paying them twice is the cost the redesign removed.
+> **Scope under `task-workflow-standard` (agent-infra#2861).** Follow its §3 PLAN-VERIFY for the merged gate. Supply §Tier Scaling and both diamonds’ PLAN fields (confirmed problem, alternatives considered and falsification check). See §Tier Scaling for standalone gates.
 
 Multi-phase planning for **existing** GitHub issues. Uses the **double diamond** design framework with integrated verification:
 1. **problem-diverge** — explore alternative problem definitions, root causes, dependencies
@@ -118,6 +118,7 @@ This prevents silent scope creep — the user knows what was found and can prior
 > Maintain `touched_paths` through the work; release on completion (C5).
 
 
+<!-- contract:phase-flow:start -->
 ```
 Phase 0: Tier classification + Skill-domain detection + Epic/component detection
 Phase 1: problem-diverge
@@ -133,9 +134,12 @@ Phase 6: Wiring Check
 Phase 7: Review Gates (lenses #1–#4 + bounded fix loop)
 Phase 8: Finalize + post plan
 ```
+<!-- contract:phase-flow:end -->
 
 <!-- contract:tier-scaling:start -->
 ### Tier Scaling
+
+Apply these gates directly in epic and project workflows. For the standalone task pipeline, use the merged dispatch in `task-workflow-standard` §3.
 
 | Phase | Micro | Standard | Complex |
 |-------|-------|----------|---------|
@@ -168,6 +172,8 @@ Include `review-discipline` §Scoping and plan inventories in every verifier bri
 ### Pre-code limits
 
 Before Phase 2.5, record the Phase 2 classification with the confirmed problem. For gate or enforcement work whose correctness depends on preventing a fail-open result, declare `### Adversarial Threat Surface` with in-scope classes, inputs, required behavior and exclusions. Otherwise record `(not adversarial)`. A missing classification blocks dispatch. Carry it through solution and plan review. If new evidence reveals a threat, tighten the bound immediately and count rounds already spent.
+
+**Phase 5 handoff.** Include this instruction in the solution-converge brief. Recheck the Phase 2 domain classification against the chosen approach. Preserve and refine the declared classes and exclusions. Never silently drop a class. Include the updated `### Adversarial Threat Surface` or `(not adversarial)` in the draft. For a declared surface, require threat-list coverage and apply `code-review`’s progress checkpoint by the second completed fix.
 
 **Per gate:** Micro 1 pass, Standard 3 cycles, Complex 10 cycles, declared threats 2 cycles (the tighter limit wins). Follow `proportional-gates` §Review Cycles. Count the initial round as cycle 1 and every fresh recheck once, regardless of panel size, changed framing or replacement reviewers. Apply this to problem-verify, solution-verify, full-diamond-verify and Phase 7. At a stall or the limit, escalate any unresolved blocker or missing clean verdict with the cycle log. Never pass on exhaustion or start a new budget for the same gate.
 <!-- contract:pre-code-limits:end -->
@@ -832,9 +838,7 @@ Do NOT evaluate on: diff size, number of files touched, implementation speed.
 
 1. PICK THE BEST APPROACH. Document why. Document rejected alternatives. When the choice is genuinely contested (2+ viable approaches, no clear winner), deliberate it on the graph instead of arguing in prose: options/criteria/findings → IMPL/NAND → `tortoise_check_confidence`, and report the ranking (`tortoise-decide`). If the graph is unreachable, argue it in prose and record the ranking with its reasoning — Tortoise is advisory, never blocking.
 2. DRAFT THE PLAN: problem statement, proposed solution, implementation plan, testing strategy, verification plan, acceptance criteria, runtime prerequisites, and `### Integration Docs` (deps + versions + API-surface findings, from Codebase Explorer DEPENDENCIES + Phase 1.5 findings — see §Phase 1.5 Sub-step C).
-3. Recheck the Phase 2 domain classification against the chosen approach. Preserve and refine the declared classes and exclusions under §Pre-code limits. Never silently drop a class.
-
-Output the complete plan draft with the updated `### Adversarial Threat Surface` or `(not adversarial)`. A declared surface requires threat-list coverage and moves the first code-review progress check to at most two completed fixes.
+3. Apply §Pre-code limits (Phase 5 handoff) to the chosen approach and complete plan draft.
 ```
 
 #### Agent B (Complex only):
@@ -941,7 +945,7 @@ gh issue comment $ISSUE_NUMBER --body "$(cat <<'PLANEOF'
 ### full-diamond-verify: N cycles, clean | N issues remain
 
 ## Plan
-<plan draft — must include `### Adversarial Threat Surface` (in-scope bypass classes + classes out of scope), or the single line `(not adversarial)`>
+<plan draft including the Phase 5 handoff from §Pre-code limits>
 
 ## Clarifications
 <from clarifying-questions Step 6a (Pass A), or "none — no questions qualified">
@@ -993,6 +997,5 @@ Pause for human approval if: confidence < 50, P0 issues remain after review, wir
 - **File extra issues, don't silently absorb.** Adjacent bugs, tech debt, and unrelated improvements discovered during scoping are filed as separate issues — never silently absorbed into scope.
 - **Rejected alternatives are documented.** Every approach not chosen has a rationale for when it WOULD have been better.
 - **Wiring gaps block completion.** Hard gate — all touch points must be covered.
-- **Review is fresh-context.** Every review cycle dispatches new `task` sub-agents.
 ---
 > Continue following the workflow as mandated by this skill. Do not skip steps.

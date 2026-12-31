@@ -43,6 +43,7 @@ steps:
 
 Automated review-fix cycle for implementation plans. Ensures plan quality before execution begins.
 
+<!-- contract:plan-entry:start -->
 ## When to Use
 
 > **`task-workflow-standard` (agent-infra#2861): this skill is NOT dispatched.** `PLAN-VERIFY` writes the `<!-- plan-review: cycles=…, status=…, version=… -->` marker this skill defines, and dispatching it again would be the second blocking pre-code round the redesign removed. It stays mandatory for the epic/project pipelines that `writing-plans` drives.
@@ -50,6 +51,7 @@ Automated review-fix cycle for implementation plans. Ensures plan quality before
 - Invoked automatically by `writing-plans` after saving a Standard or Complex plan doc
 - Can also be invoked manually: `plan-review docs/plans/<plan>.md`
 - **Skip for Micro tier** — micro plans are inline issue comments, not docs
+<!-- contract:plan-entry:end -->
 
 ## Arguments
 
@@ -86,6 +88,7 @@ Before starting the first cycle:
 6. **Research Resolution Gate (#2092):** if research brief exists, pre-read content once. Inject as `## Verified Research Context (author-provided)` header into every reviewer sub-agent prompt. If no brief exists, omit the section.
 7. **Tortoise — prior state and premises:** query the graph for what is already believed about the plan's subject (`tortoise_search_knowledge` for the topic, `tortoise_check_confidence` for what the graph already recalls and how prior decisions scored) and inject the result as `## Prior State (Tortoise)`. ADVISORY, never blocking: an empty or unreachable graph is not a finding, it means no priors (`how-to-use-tortoise`). When the plan rests on a genuinely contested design choice, deliberate it on the graph — options/criteria/findings → IMPL/NAND → `tortoise_check_confidence` — and review the ranking (`tortoise-decide`).
 
+<!-- contract:plan-flow:start -->
 ## Review Cycle
 
 ```
@@ -99,6 +102,7 @@ Phase 4: Cycle Status → [clean|issues|stalled]
     ↓
 Phase 5: Final Verification (fresh context)
 ```
+<!-- contract:plan-flow:end -->
 
 
 <!-- contract:plan-repairs:start -->
