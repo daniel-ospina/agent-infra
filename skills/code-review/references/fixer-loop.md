@@ -120,31 +120,37 @@ for f in issues:
         rawfile = str(f.get('file') or '').strip(JS_SPACE)
         if traversal(rawfile):
             verdict, reason = 'blocking', 'cites a path that escapes the tree - refused before attribution (malformed - treated as blocking)'
-        elif not rawfile:
-            verdict, reason = 'follow_up', 'annotation finding cites no file - not attributable; file an issue'
-        elif not is_executable_doc(rawfile):
-            verdict, reason = 'follow_up', 'internal annotation - P3 by category; resolve by DELETION'
         else:
-            # An executable/protocol document is contract text: ordinary fail-closed rules apply.
-            cited = rawfile
-            if not changed:
-                verdict, reason = 'blocking', 'the changed-file set is UNAVAILABLE - attribution cannot be checked (fail closed)'
-            elif re.sub(r'^(\./)+', '', cited).lstrip('/') not in changed:
-                verdict, reason = 'follow_up', 'not attributable to this change - file an issue'
-            elif not outcome:
-                verdict, reason = 'blocking', 'no outcome declared (malformed - treated as blocking)'
-            elif outcome.lower() == 'none':
-                verdict, reason = 'follow_up', 'outcome: none - a suggestion, recorded'
-            elif str(f.get('severity') or '').strip(JS_SPACE).upper() == 'P3':
-                verdict, reason = 'follow_up', 'P3 - recorded, never blocking'
+            norm_rawfile = re.sub(r'^(\./)+', '', rawfile).lstrip('/')
+            if 'file' in f and (f['file'] is None or not norm_rawfile):
+                verdict, reason = 'blocking', 'blank or null annotation path (malformed - treated as blocking)'
+            elif not rawfile:
+                verdict, reason = 'follow_up', 'annotation finding cites no file - not attributable; file an issue'
+            elif not is_executable_doc(rawfile):
+                verdict, reason = 'follow_up', 'internal annotation - P3 by category; resolve by DELETION'
             else:
-                attributed = True
-                reason = 'about this change and names a wrong outcome: ' + outcome
+                # An executable/protocol document is contract text: ordinary fail-closed rules apply.
+                if not changed:
+                    verdict, reason = 'blocking', 'the changed-file set is UNAVAILABLE - attribution cannot be checked (fail closed)'
+                elif norm_rawfile not in changed:
+                    verdict, reason = 'follow_up', 'not attributable to this change - file an issue'
+                elif not outcome:
+                    verdict, reason = 'blocking', 'no outcome declared (malformed - treated as blocking)'
+                elif outcome.lower() == 'none':
+                    verdict, reason = 'follow_up', 'outcome: none - a suggestion, recorded'
+                elif str(f.get('severity') or '').strip(JS_SPACE).upper() == 'P3':
+                    verdict, reason = 'follow_up', 'P3 - recorded, never blocking'
+                else:
+                    attributed = True
+                    reason = 'about this change and names a wrong outcome: ' + outcome
     else:
         cited = str(f.get('file') or '').strip(JS_SPACE)
-        if not changed:
+        norm_cited = re.sub(r'^(\./)+', '', cited).lstrip('/')
+        if 'file' in f and (f['file'] is None or not norm_cited):
+            verdict, reason = 'blocking', 'blank or null diff path (malformed - treated as blocking)'
+        elif not changed:
             verdict, reason = 'blocking', 'the changed-file set is UNAVAILABLE - attribution cannot be checked (fail closed)'
-        elif not cited or re.sub(r'^(\./)+', '', cited).lstrip('/') not in changed:
+        elif not cited or norm_cited not in changed:
             verdict, reason = 'follow_up', 'not attributable to this change - file an issue'
         elif not outcome:
             verdict, reason = 'blocking', 'no outcome declared (malformed - treated as blocking)'
@@ -173,15 +179,15 @@ def norm_path(raw):
 def pending_matches(old, cur, exact_loc=True):
     if not isinstance(old, dict):
         return False
-    if not isinstance(old.get('outcome'), str) or not old.get('outcome').strip():
+    if not isinstance(old.get('outcome'), str) or not old.get('outcome').strip(JS_SPACE):
         return False
-    if not str(old.get('origin') or '').strip() or not str(old.get('severity') or '').strip():
+    if not str(old.get('origin') or '').strip(JS_SPACE) or not str(old.get('severity') or '').strip(JS_SPACE):
         return False
     if (norm_path(old.get('file')) != norm_path(cur.get('file'))
-            or (exact_loc and str(old.get('location') or '').strip() != str(cur.get('location') or '').strip())
-            or old.get('outcome').strip() != str(cur.get('outcome') or '').strip()
-            or str(old.get('severity')).strip().upper() != str(cur.get('severity') or '').strip().upper()
-            or str(old.get('origin')).strip().lower() != str(cur.get('origin') or '').strip().lower()):
+            or (exact_loc and str(old.get('location') or '').strip(JS_SPACE) != str(cur.get('location') or '').strip(JS_SPACE))
+            or old.get('outcome').strip(JS_SPACE) != str(cur.get('outcome') or '').strip(JS_SPACE)
+            or str(old.get('severity')).strip(JS_SPACE).upper() != str(cur.get('severity') or '').strip(JS_SPACE).upper()
+            or str(old.get('origin')).strip(JS_SPACE).lower() != str(cur.get('origin') or '').strip(JS_SPACE).lower()):
         return False
     old_class = old.get('defect_class')
     cur_class = cur.get('defect_class')
@@ -216,7 +222,7 @@ def same_file_line_loc(row):
 def shifted_matches(old, cur):
     return (pending_matches(old, cur, exact_loc=False)
             and same_file_line_loc(old) and same_file_line_loc(cur)
-            and isinstance(old.get('description'), str) and bool(old['description'].strip())
+            and isinstance(old.get('description'), str) and bool(old['description'].strip(JS_SPACE))
             and old['description'] == cur.get('description'))
 
 # Exact matches can survive rewording. Count every unresolved tie before accepting a move.
@@ -811,6 +817,8 @@ Without verified coverage, stop a zero-blocker result before recording the cycle
 verify_heads "$FIX_HEAD" || { abort_cycle "git-error"; break; }
 CURRENT_ISSUES_JSON=$(PATTERN_SCAN_RAW="${PATTERN_SCAN_RAW:-}" python3 - <<'PY_SCAN'
 import os, json, re
+JS_SPACE = ('\t\n\v\f\r \xa0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006'
+            '\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff')
 text = os.environ["PATTERN_SCAN_RAW"].replace("\r\n", "\n")
 if re.search(r"[\x00-\x09\x0b-\x1f\x7f-\x9f\u2028\u2029]", text):
     raise SystemExit(1)
@@ -836,8 +844,10 @@ for block in blocks:
         if not sep or not re.fullmatch(r"[a-z_]+", key) or key in issue:
             raise SystemExit(1)
         # Preserve class identity for L1. Only the separator space is syntax.
-        issue[key] = value.removeprefix(" ") if key == "defect_class" else value.strip()
+        issue[key] = value.removeprefix(" ") if key == "defect_class" else value.strip(JS_SPACE)
     if not all(issue.get(k) for k in ("severity", "origin", "file", "outcome", "location", "description")):
+        raise SystemExit(1)
+    if "defect_class" in issue and not issue["defect_class"].strip(JS_SPACE):
         raise SystemExit(1)
     issues.append(issue)
 print(json.dumps(issues))

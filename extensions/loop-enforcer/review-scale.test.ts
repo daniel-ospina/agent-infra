@@ -1010,10 +1010,10 @@ async function twinEquivalence(): Promise<string[]> {
       mutate(helper, "same_file_line_loc(old) and same_file_line_loc(cur)", "True"));
     pending("reworded shift", [line], [{ ...movedLine, description: "changed" }], [line],
       mutate(helper, "old['description'] == cur.get('description')", "True"));
-    for (const description of ["", "  "]) {
+    for (const description of ["", "  ", "\ufeff"]) {
       const blank = { ...line, description };
       pending("blank shift " + description.length, [blank], [{ ...movedLine, description }], [blank],
-        mutate(helper, "bool(old['description'].strip())", "True"));
+        mutate(helper, "bool(old['description'].strip(JS_SPACE))", "True"));
     }
     const unclassified = { ...blockers[0], defect_class: undefined, location: "AGENTS.md:3", description: "unclassified" };
     const findings = JSON.stringify([...blockers, unclassified]);
@@ -1139,10 +1139,10 @@ async function twinEquivalence(): Promise<string[]> {
       const [status, proofState, surviving, pending, deferred, result] = replay([
         initialize, fn, "CYCLE=2 CYCLE_FILE_COUNT=1", 'PENDING_ISSUES_JSON="$HELD"', scope, loop(step),
         'echo "$LANDED/$EXIT_REASON"', scopeState, 'echo "$SURVIVING_ISSUES_JSON"', 'echo "$PENDING_ISSUES_JSON"',
-        'echo "$FOLLOW_UPS_JSON"', 'echo "$DISPOSITION"',
+        'echo "$FOLLOW_UPS_JSON"', 'echo "${DISPOSITION-}"',
       ].join("\n"), { FIX_HEAD: fixHead, HEAD_SHA: fixHead, PATTERN_SCAN_RAW: raw, HELD: held, FOLLOW_UPS_JSON: prior }).split("\n");
       return { status, proofState, surviving: JSON.parse(surviving), pending: JSON.parse(pending),
-        deferred: JSON.parse(deferred), actionable: JSON.parse(result).actionable };
+        deferred: JSON.parse(deferred), actionable: result ? JSON.parse(result).actionable : undefined };
     };
     const resolved = { status: "1/clean", proofState: "scope:", surviving: [], pending: [], deferred: [], actionable: false };
     const heldState = { ...resolved, status: "0/", surviving: JSON.parse(held), pending: JSON.parse(held) };
@@ -1215,22 +1215,61 @@ async function twinEquivalence(): Promise<string[]> {
     }
     const coerceFields = mutate(helper, "if any(f.get(k)", "if False and any(f.get(k)");
     const keepBom = mutate(helper, "\\ufeff", "");
+    const pathReview = (row: unknown, fn = helper) => replay([
+      init, fn, reviewed, l0, 'echo "$LANDED/$ACTIONABLE/$PENDING_ISSUES_JSON"', 'echo "$EXIT_REASON"', 'echo "$FOLLOW_UPS_JSON"',
+    ].join("\n"), { RE_REVIEW: "true", SURVIVING_ISSUES_JSON: JSON.stringify([row]), PENDING_ISSUES_JSON: held }).split("\n");
+    const blocked = "0/false/" + held;
+    const diffGuard = "if 'file' in f and (f['file'] is None or not norm_cited):";
+    const annotationGuard = "if 'file' in f and (f['file'] is None or not norm_rawfile):";
+    const allowBlank = mutate(helper, diffGuard, "if False:");
     for (const [name, row, mutant] of [
       ["non-text file", { ...blockers[0], file: ["AGENTS.md"] }, coerceFields],
       ["non-text outcome", { ...blockers[0], severity: "P3", outcome: { text: "lost" } }, coerceFields],
       ["blank outcome", { ...blockers[0], severity: "P3", outcome: "\ufeff" }, keepBom],
+      ["BOM-prefixed path", { ...blockers[0], file: "\ufeffAGENTS.md" }, keepBom],
+      ["BOM diff path", { ...blockers[0], file: "\ufeff" }, keepBom],
+      ["null diff path", { ...blockers[0], file: null }, allowBlank],
+      ["space diff path", { ...blockers[0], file: "   " }, allowBlank],
+      ["empty diff path", { ...blockers[0], file: "" }, allowBlank],
+      ["normalized empty diff path", { ...blockers[0], file: "./" }, allowBlank],
+      ["null annotation path", { ...blockers[0], origin: "annotation", file: null }, mutate(helper, annotationGuard, "if False:")],
+      ["BOM annotation path", { ...blockers[0], origin: "annotation", file: "\ufeff" }, keepBom],
     ] as const) {
-      const malformed = (fn: string) => replay([init, fn, reviewed, l0, 'echo "$LANDED/$ACTIONABLE/$PENDING_ISSUES_JSON"'].join("\n"),
-        { RE_REVIEW: "true", SURVIVING_ISSUES_JSON: JSON.stringify([row]), PENDING_ISSUES_JSON: held });
-      paired("L0 malformed " + name + " keeps pending blockers", malformed(helper) === "0/false/" + held,
-        malformed(mutant) === "1/false/[]");
+      const [status, , followUps] = pathReview(row);
+      paired("L0 " + name + " keeps pending blockers", status === blocked && followUps === "[]",
+        pathReview(row, mutant)[0] === "1/false/[]");
+    }
+    for (const [origin, guard] of [["diff", diffGuard], ["annotation", annotationGuard]]) {
+      const row = { ...blockers[0], origin, file: undefined };
+      const [status, reason, followUps] = pathReview(row);
+      paired("L0 omitted " + origin + " path remains a follow-up",
+        status === "1/false/[]" && reason === "proportional-capped" && JSON.parse(followUps)[0]?.disposition === "follow_up",
+        pathReview(row, mutate(helper, guard, "if not f.get('file'):"))[0] === blocked);
+    }
+
+    const scanWithoutBom = mutate(scan, "\\ufeff", "");
+    const withScan = (parser: string) => mutate(readScan, scan, parser);
+    for (const [field, original, value, mutant] of [
+      ["file", "AGENTS.md", "  ", mutate(scan, "else value.strip(JS_SPACE)", "else value")],
+      ["file", "AGENTS.md", "\ufeff", scanWithoutBom],
+      ["location", "AGENTS.md:1", "\ufeff", scanWithoutBom],
+      ["defect_class", "reader", "  ", mutate(scan, 'if "defect_class" in issue', 'if False')],
+      ["defect_class", "reader", "\ufeff", scanWithoutBom],
+    ]) {
+      const raw = issue.replace(field + ": " + original, field + ": " + value);
+      const rejected = scopedScan(verified, readScan, "[]", raw);
+      const accepted = scopedScan(verified, withScan(mutant), "[]", raw);
+      paired("L6 rejects " + field + " " + JSON.stringify(value),
+        rejected.status === "0/tool-unavailable" && rejected.actionable === undefined &&
+        isDeepStrictEqual(rejected.pending, heldState.pending) && isDeepStrictEqual(rejected.deferred, []),
+        accepted.status === "0/" && accepted.actionable === false);
     }
     const bomPath = issue.replace("file: AGENTS.md", "file: \ufeffAGENTS.md");
     const cited = scopedScan(verified, readScan, "[]", bomPath);
     paired("L6 trims the cited path before attribution", cited.status === "0/" && !cited.actionable &&
-      cited.surviving[0]?.disposition === "blocking" && isDeepStrictEqual(cited.pending, heldState.pending) &&
-      isDeepStrictEqual(cited.surviving.slice(1), heldState.surviving),
-      scopedScan(verified, readScan, "[]", bomPath, init, keepBom).status === "1/proportional-capped");
+      cited.surviving[0]?.file === "AGENTS.md" && cited.surviving[0]?.disposition === "blocking" &&
+      isDeepStrictEqual(cited.pending, heldState.pending) && isDeepStrictEqual(cited.surviving.slice(1), heldState.surviving),
+      scopedScan(verified, withScan(scanWithoutBom), "[]", bomPath, init, keepBom).status === "1/proportional-capped");
     const [deltaStatus, deltaProof, deltaBlocking, deltaSurviving] = review(blocker).split("\n");
     const deltaRows = JSON.parse(deltaSurviving);
     paired("L0 delta reports a P1 blocker", deltaStatus === "0//true" && deltaProof === "scope:" &&
@@ -1579,7 +1618,7 @@ async function twinEquivalence(): Promise<string[]> {
       paired("rejected audit counter " + value, rejectedCount(cleanup, value) === inherited + "/0/0/0",
         rejectedCount(mutate(cleanup, "REPORT_CYCLES=0", "REPORT_CYCLES=1"), value) === inherited + "/1/1/1");
     }
-    const expectedControls = 283;
+    const expectedControls = 299;
     console.log(`  in-session mutation controls caught: ${controls}/${expectedControls} (24 Unicode whitespace cases, C.UTF-8)`);
     if (controls !== expectedControls) problems.push("in-session mutation control count changed");
   } finally {
