@@ -67,6 +67,10 @@ Provide a code review for the given pull request.
 - `--re-review`: follow-up review after fix commits; see Smart Re-Review
 - `--standard-tier`: reduced 2-agent review (Guidance Compliance + Bug Scan — pass 1 only, the blind diff scan; the deep pass 2 is skipped)
 
+Before collecting the diff on any route, capture `REVIEWED_HEAD` with
+`gh pr view "$PR_NUMBER" --json headRefOid --jq '.headRefOid'`. Review that commit.
+Set `RE_REVIEW=true` only for `--re-review`. Keep the reviewed SHA through Step 10.
+
 **Routing:**
 - `--standard-tier` present → skip to **Standard-Tier Review**
 - `--re-review` present (without `--standard-tier`) → skip to **Smart Re-Review**
@@ -1261,11 +1265,9 @@ Return ONLY the number.
 ### Step 6 — Filter & Fix
 
 Filter out issues with score < 50. Serialize the fresh findings, using `[]` when none survive.
-Run Initialize and L0 before any verdict, even with an empty scan. Follow
-`references/fixer-loop.md` for handoff validation and disposition. In an active loop,
-return the scan to the controller for L6.1 reconciliation without starting a nested loop.
-Only a reconciled landing can proceed to a clean verdict. Report any pending blockers
-or failed load as unresolved.
+For a nested scan, return the result to the active controller for L6.1 disposition
+with pending blockers, even when the scan is empty. Otherwise run Initialize and L0
+in `references/fixer-loop.md`. Only a landing with no blockers can clear the gate.
 
 **Fixer configuration** — read `operations/ai-workflow-tools/config.json` (defaults if missing):
 - `fixer_enabled`: default `true`
@@ -1273,7 +1275,7 @@ or failed load as unresolved.
 - `stall_threshold`: default `0.8`
 
 If `fixer_enabled == false` or `--re-review` is active, skip repair dispatch after
-reconciliation and go to Step 7. Keep unresolved findings in the report.
+disposition and go to Step 7. Keep unresolved findings in the report.
 
 ### Gate Loop — MANDATORY (Fixer + Re-Review)
 
@@ -1457,9 +1459,8 @@ primary source, alternative, cause, action and reason in L7 for the same cycle a
 as the reviewer's `APPROACH_CHECK`. For `whack-a-mole-reframe`, block `continue` without
 an evidence-backed `APPROACH_REFUTATION`. Any `change-direction` must name one target
 and a testable stopping invariant within that class. Pass the record to the next fixer.
-Parse `APPROACH_CHECK_RAW` with the shared Initialize/L6 parser. Supply fresh
-reviewer fields before Initialize. A changed assessment invalidates the prior
-diagnosis, including any refutation or change of direction.
+At L6, reconcile `APPROACH_CHECK_RAW` with any individual reviewer fields.
+Require fresh evidence and a new diagnosis for each assessment.
 Only dispatch blockers whose `defect_class` exactly matches `APPROACH_CLASS`, including
 case. Retain missing and other classes as pending blockers through aborts and fresh
 reviews. Never file them as follow-ups just because they lack proof. Escalate if none
@@ -1471,8 +1472,7 @@ in `references/fixer-loop.md`, then investigate under Step 6.5. A checkpoint nev
 verdict or overrides CI. On a successful disposition with filed follow-ups, retain
 `[PROPORTIONAL] cycles=<N> cap=<B> blocking=0 follow-ups=<#issue,…|none>` in the PR body.
 
-**No repair runs when nothing blocks.** After L0 reconciles the Step 6 findings with
-saved blockers, if none is blocking, the round that already ran (Step 4) is the whole review, the
+**No repair runs when nothing blocks.** If L0 finds no Step 6 blocker, the round that already ran (Step 4) is the whole review, the
 follow-ups are filed, and the change lands with `[PROPORTIONAL] cycles=0 cap=<B> blocking=0 …` (`cycles` counts LOOP cycles:
 a pre-loop landing spends none, because Step 4's round is the one that decided it). That
 is the 9-cycle case fixed at its source: the first round decides, and a follow-up never buys a second.
@@ -1495,29 +1495,11 @@ by this rule: it bounds the **repeat**, not the review.
   the PR body, then record the verdict (Step 10). Report it as a **landing bounded by the disposition
   rule**, never as a `NO ISSUES FOUND` clean — the follow-ups exist and are named.
 
-**Cycle-status YAML**. Keep the resumable record at `CYCLE_STATUS_PATH`, defaulting to
-`operations/logs/cycle-status-pr-${PR_NUMBER}.yaml`. The latest exit also updates
-`operations/logs/cycle-status.yaml` for older readers. Consult that summary only if the
-PR file is absent. Both `new` and `resume` recover unfinished work. A missing explicit
-resume, a foreign unfinished custom file or invalid state stops without overwriting it.
-Recompute stalls before L0. Retry an interrupted push or scan on its recorded head
-before another repair, even on empty Step 4 results. Only a completed scan advances
-the count. Restore proof only from a native checkpoint for that count whose
-head and findings digest match the live head and reconciled blockers. Otherwise
-require fresh proof before dispatch, including after an interrupted early scan.
+**Cycle-status YAML**: Write `operations/logs/cycle-status.yaml` on loop exit:
 
 ```yaml
 exit_reason: <clean|fingerprint-stall|honest-stuck|zero-progress|cycle-cap|proportional-capped|no-loop-budget|tool-unavailable|pr-closed|git-error|push-failed|adversarial-capped|convergence>
-pr_number: <positive integer>
 cycles: <N>
-loop_cycles: <N>
-completed_cycles: <N>                    # same as loop_cycles
-cycle_phase: <idle|awaiting-push|awaiting-scan|checkpointed>
-stall_threshold: <number>
-landed: <boolean>
-prev_fingerprints: <json array>
-surviving_issues: <json array>          # unresolved blockers to recheck on handoff
-cycle_file_count: <N>
 issues_per_cycle: <json array>
 blocking_per_cycle: <json array>       # the count that actually drives the loop (#1537)
 follow_ups: <json array>               # {severity,file,outcome,reason} — filed, never chased
@@ -1528,25 +1510,6 @@ files_changed_per_cycle: <json array>
 detector_fired: <fingerprint-stall|honest-stuck|zero-progress|''>   # which layer fired, or empty
 fingerprint_recurrence_last_cycle: <0.0-1.0|null>   # the predicate's actual input; null on a zero-progress exit, which fires before the scan
 skill: code-review
-```
-
-Include all fields below only in `awaiting-push` and `awaiting-scan`.
-Omit them entirely in `idle` and `checkpointed`. The two issue lists together
-must account for every surviving blocker exactly once per occurrence. Preserve
-the original dispatch and append new Step 4 blockers to the pending list.
-Use `cycle_status save` to compute each list's canonical digest and persist
-the reconciled blockers before retrying the push or scan.
-
-```yaml
-attempt_base: <pre-fix commit>
-attempt_head: <fix commit>
-attempt_file_count: <N>
-dispatched_issues: <nonempty json array>
-pending_issues: <json array>
-dispatched_digest: <SHA-256 of canonical dispatched_issues>
-pending_digest: <SHA-256 of canonical pending_issues>
-research_source: <primary reference>
-research_direction: <repair decision>
 ```
 
 > Record `risk_class` and `cycle_cap` so a later reviewer can verify when progress checks began.
@@ -1778,7 +1741,9 @@ if [ -n "$RECORD_SH" ]; then
     # head, which the evidence check then refuses.
     EV_ID="$(gh api --paginate "repos/{owner}/{repo}/issues/<PR_NUMBER>/comments" --jq '.[-1].id' 2>/dev/null | tail -1 || true)"
   fi
-  if [ -z "$HEAD_SHA" ] || [ -z "$EV_ID" ]; then
+  if [ "$HEAD_SHA" != "${REVIEWED_HEAD:-}" ]; then
+    echo "The PR head changed or the reviewed SHA is missing. Review the current head before recording." >&2
+  elif [ -z "$HEAD_SHA" ] || [ -z "$EV_ID" ]; then
     echo "⚠️ record-review: no review artifact could be resolved (HEAD_SHA='${HEAD_SHA:-}', EV_ID='${EV_ID:-}') — NOT recording. Post the review comment, then name it: record-review.sh <PR> <head-sha> clean --evidence 'comment:<id>'" >&2
   else
     "$RECORD_SH" <PR_NUMBER> "$HEAD_SHA" clean --evidence "comment:$EV_ID"

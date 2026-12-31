@@ -1228,7 +1228,8 @@ for (const [name, original, replacement] of [
   ["ignore stop", 'e.DIAGNOSIS_ACTION !== "continue"', "false"],
   ["unassessed class", "issue.defect_class === e.APPROACH_CLASS", "true"],
   ["empty dispatch", "!dispatch.length", "false"],
-  ["missing progress", '"${PROGRESS_EVIDENCE:-}" =~ [^[:space:]]', "1 = 1"],
+  ["blank early proof", "!v.trim() || ", ""],
+  ["missing progress", '"${PROGRESS_EVIDENCE:-}"', '"progress"'],
 ]) {
   test(`rejects checkpoint drift — ${name}`, () => {
     const target = CANONICAL_JOINT_VALIDATOR.includes(original) ? CANONICAL_JOINT_VALIDATOR : CANONICAL_L1_BLOCK;
