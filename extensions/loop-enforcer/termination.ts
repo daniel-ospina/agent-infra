@@ -113,6 +113,8 @@ export const STALL_THRESHOLD = 0.8;
 
 /**
  * Proportional-gates tier mapping → loop V-levels, reviewer count and cap.
+ * `reviewers` sizes the code panel. Pre-code gates use the cycle bounds
+ * independently of their verifier count (issue-scoping §Tier Scaling).
  *
  * The risk row is selected by `reviewers` (Low 1 / Low-Medium 2 /
  * Medium-High 3 / High 4) and `maxCycles` MUST equal that row's Max Cycles.

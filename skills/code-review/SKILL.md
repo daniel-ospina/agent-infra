@@ -53,7 +53,7 @@ steps:
 >
 > **Unified v3.3.0** — agent-neutral. Consolidates Claude (v1.8.0) and Pi (v2.0.0) versions. Test coverage Step 0, **5 merged reviewers** (A Guidance & History, B Correctness & Security with the bug scan's two ordered passes, C Architecture & Data, D Surface & Config, E Infrastructure — conditional), convergence-gated fixer loop, `--standard-tier` flag, Supabase error logging, merge-dedup step. Uses agent-neutral sub-agent dispatch.
 >
-> **v3.3.0 (reviewer merge).** The 11 dispatch slots are merged into 5 reviewers **by concern** — every former lens is covered by exactly one merged reviewer, and the bug scan's two passes stay two passes in order. `RISK_CLASS` (from `proportional-gates` §Change Classification) now **caps the count of the A/B/C/D panel**, at the counts `proportional-gates` §Review Cycles owns (Low 1, Low-Medium 2, Medium-High 3, High 4 — read its table; it is the single owner). The panel is filled in priority order — **B** (Correctness & Security), then the first surface-matched reviewer, then **A** (Guidance & History), then the second — and truncated to the class's count. File surfaces (`UI_TOUCHED`/`ARCH_TOUCHED`/`DATA_TOUCHED`/`CONFIG_TOUCHED`) therefore select **which** reviewers fill the panel and which **sections** of C/D apply — never **how many** run. `INFRA_RISK` scales depth inside the single reviewer E, which is appended whenever it is set — **at every class, Low included** (infra files are never trivial, Step 0.8) — and is never counted against the panel cap. Low starts with B's two bug-scan passes in order and requires fresh review after any fix. `ISSUE:` block shape and `check_type` values are unchanged. Supersedes the reviewer-*count* clause of agent-infra #80 (owner directive 2026-09-30, *"let's merge reviewers"*); surface-first **detection** is preserved.
+> **v3.3.0 (reviewer merge).** The 11 dispatch slots are merged into 5 reviewers **by concern** — every former lens is covered by exactly one merged reviewer, and the bug scan's two passes stay two passes in order. Step 4 owns panel selection, priority and the independent infrastructure review. Low starts with B's two bug-scan passes in order and requires fresh review after any fix. `ISSUE:` block shape and `check_type` values are unchanged. Supersedes the reviewer-*count* clause of agent-infra #80 (owner directive 2026-09-30, *"let's merge reviewers"*); surface-first **detection** is preserved.
 
 # Code Review
 
@@ -684,12 +684,14 @@ evidence. Log one line per cycle with the source, decision and observed result. 
 research for that cycle’s fix and fresh scan. Shorten or remove repetitive internal commentary
 once. Never start a cycle solely to polish it. Keep wrong executable instructions in scope.
 
+<!-- contract:panel-dispatch:start -->
 **The risk class caps the count of the A/B/C/D panel. The file surface selects *which*
 reviewers fill it — it never decides how many run.** Read the count and the first checkpoint from
 `proportional-gates` §Review Cycles (the single owner of reviewer counts and first checkpoints — do
 not restate its cells here) and the class from §Change Classification (`RISK_CLASS`, resolved
 in Step 3.6).
 
+- **Require distinct lenses or distinct model families** for parallel reviewers. Preserve the assigned roles even when the models differ. The single frontier verifier default applies only before code review.
 - **Fill in priority order, then truncate.** **B** (Correctness & Security) first, then the
   first surface-matched reviewer, then **A** (Guidance & History), then the second
   surface-matched reviewer — truncated to the class's count. So a surface match can *displace*
@@ -707,24 +709,29 @@ in Step 3.6).
 - The **ratings** scale **depth inside** each merged reviewer. The class does not — it selects
   the panel and its size.
 
-Five merged reviewers, each covering the lenses that were previously separate agents
-(11 → 5; for a normal, non-infrastructure PR only the primary set fires):
+Apply the roles below to the reviewers selected by the dispatch logic.
 
-| Reviewer | Covers | Fires when |
-|----------|--------|------------|
-| **A — Guidance & History** | CLAUDE.md + code-comment compliance; git history/blame; previous PR comments | always (class above Low) |
-| **B — Correctness & Security** | bug scan — **two ordered passes** (blind diff scan, then deep caller/callee); security review | always (at the Low class it is the only panel member) |
-| **C — Architecture & Data** | `ARCH_TOUCHED` → integration + architectural soundness (+ contract completeness at `ARCH_RATING=high`); `DATA_TOUCHED` → schema correctness (+ ontology alignment at `ONTOLOGY_RATING=high`) | `ARCH_TOUCHED` or `DATA_TOUCHED`, **and** it wins a slot in the class's panel (priority fill above) |
-| **D — Surface & Config** | `UI_TOUCHED` → UX consistency/coverage (+ realism at `UX_RATING=high`); `CONFIG_TOUCHED` → config validation | `UI_TOUCHED` or `CONFIG_TOUCHED`, **and** it wins a slot in the class's panel (priority fill above) |
-| **E — Infrastructure** | skill infrastructure; ontology & templates; extension safety — `INFRA_RISK` low/medium/high scales **depth inside this one reviewer** | `INFRA_RISK` is set |
+| Reviewer | Covers |
+|----------|--------|
+| **A — Guidance & History** | CLAUDE.md + code-comment compliance; git history/blame; previous PR comments |
+| **B — Correctness & Security** | bug scan — **two ordered passes** (blind diff scan, then deep caller/callee); security review |
+| **C — Architecture & Data** | `ARCH_TOUCHED` → integration + architectural soundness (+ contract completeness at `ARCH_RATING=high`); `DATA_TOUCHED` → schema correctness (+ ontology alignment at `ONTOLOGY_RATING=high`) |
+| **D — Surface & Config** | `UI_TOUCHED` → UX consistency/coverage (+ realism at `UX_RATING=high`); `CONFIG_TOUCHED` → config validation |
+| **E — Infrastructure** | skill infrastructure; ontology & templates; extension safety — `INFRA_RISK` low/medium/high scales **depth inside this one reviewer** |
+
+Each selected reviewer runs in parallel via Pi `task`. Each receives the PR diff, CLAUDE.md
+paths, affected files, and research context (if any). Append this instruction to every selected
+reviewer's prompt, including each separately reported section of B and E.
+
+> Return an `ISSUE:` block for each reportable finding. If none remain in the assigned section,
+> return `NO ISSUES FOUND` verbatim. A clean section cannot clear findings in another section.
+<!-- contract:panel-dispatch:end -->
 
 Reviewer **C**'s and **D**'s sections are implemented by the catalog skills under
 `skills/reviewers/` — each section below names the catalog it dispatches to, and that catalog is
 the specification (these sections are routing glosses, not a second copy of the checks).
 
-Each selected reviewer runs in parallel via Pi `task`. Each receives the PR diff, CLAUDE.md
-paths, affected files, and research context (if any), and returns `ISSUE:` blocks or
-`NO ISSUES FOUND`. The `ISSUE:` block shape and every `check_type` value are unchanged **except
+The `ISSUE:` block shape and every `check_type` value are unchanged **except
 that every block ALSO carries the three disposition fields** established at Step 0.1 — `origin`,
 `file`, `outcome` (#1537). Say so in the brief: *"For every ISSUE you report, add `origin:`
 (`diff` if it is about a file this PR modifies, `process` if it is about this PR's description or
@@ -848,7 +855,7 @@ a false PASS for a worktree created under another root.
 
 ```
 
-**Reviewer A — Guidance & History** (always-on; absorbs the former Guidance Compliance and Git History + Previous PR Comments agents — both halves walk the same file history):
+**Reviewer A — Guidance & History**
 ```
 You cover two lenses over the PR changes: guidance compliance, and history/prior context.
 
@@ -949,7 +956,6 @@ ISSUE:
   location: <file path>:<line>
   description: <vulnerability, why exploitable, attacker-controlled input path>
   suggestion: <fix>
-If no high-confidence code-security findings: NO ISSUES FOUND
 
 *Part 2b — Public-repo confidentiality (public repos only; skip if the diff adds/modifies no docs, markdown, or product files):*
 ```
@@ -971,7 +977,6 @@ ISSUE:
   location: <file path>:<line>
   description: <what private content would be published and who/what it exposes>
   suggestion: Move to the private premise-labs repo (or, if intentionally public, remove any private marker and add `audience: public` frontmatter).
-If no confidentiality findings: NO ISSUES FOUND
 
 At `RISK_CLASS=low` run both bug-scan passes in order. Return this reviewer's findings and stop.
 
@@ -1022,8 +1027,6 @@ ISSUE:
   location: <file path>:<line>
   description: <what's wrong>
   suggestion: <what to fix>
-
-If no issues: NO ISSUES FOUND
 
 **Reviewer D — Surface & Config** (surface: `UI_TOUCHED` or `CONFIG_TOUCHED` — one dispatch; the flags select which sections apply, ratings scale depth inside them; absorbs the former UX and Config agents):
 
@@ -1085,8 +1088,6 @@ ISSUE:
   description: <what's wrong>
   suggestion: <what to fix>
 
-If no issues: NO ISSUES FOUND
-
 **Reviewer E — Infrastructure** (conditional: dispatched only when `INFRA_RISK` is set; ONE reviewer. `INFRA_RISK` low/medium/high scales **depth inside E** — it selects which of E1/E2/E3 apply, never a reviewer count. Absorbs the former Skill Infrastructure, Ontology & Templates, and Extension Safety agents):
 
 | `INFRA_RISK` | Sections that apply |
@@ -1139,8 +1140,6 @@ ISSUE:
   location: <file path>:<line>
   description: <what's wrong>
   suggestion: <what to fix>
-
-If no issues: NO ISSUES FOUND
 ```
 
 *Section E2 — Ontology & Templates* (`INFRA_RISK` = medium and above):
@@ -1183,8 +1182,6 @@ ISSUE:
   location: <file path>:<line>
   description: <what's wrong>
   suggestion: <what to fix>
-
-If no issues: NO ISSUES FOUND
 ```
 
 *Section E3 — Extension Safety* (`INFRA_RISK` = high only):
@@ -1223,8 +1220,6 @@ ISSUE:
   location: <file path>:<line>
   description: <what's wrong>
   suggestion: <what to fix>
-
-If no issues: NO ISSUES FOUND
 ```
 
 

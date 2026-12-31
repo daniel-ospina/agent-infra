@@ -81,8 +81,8 @@ and for this pipeline PLAN-VERIFY **is** the plan review (see §3).
 3. **Complexity + domains** — per `issue-scoping` §Tier Scaling.
 4. **Integration Surface Map** — from `test-design` (surfaces × test layer).
 5. **Research** — the pointer to the `<!-- research: v1 -->` comment, × the decisions it supports.
-6. **Wiring** — the `### Wiring` table: every call site / importer / consumer of each thing this
-   change touches, and what it does there. **Required**: `commit-workflow`'s pre-PR
+6. **Wiring** — the `### Wiring` table covers every affected caller, importer and consumer.
+   For a large family, one row can name its discovery predicate, bucket rules and check. **Required**: `commit-workflow`'s pre-PR
    (`--issue-only`) run of `check-pipeline-compliance.sh` accepts a plan doc only after a PR
    exists, so this section is the ONE plan evidence visible before it does (check (d)).
 7. **Implementation steps** — bite-sized, each with the test that proves it.
@@ -103,23 +103,29 @@ Emit the contract as its **own `### Review Scope Contract` heading with a real `
 
 Escalate to `project-workflow` instead if this needs MECE decomposition into child issues, wiring, or E2E.
 
-**Supersession, stated once:** for this pipeline, `issue-scoping`'s `Phase 2.5 problem-verify`, `Phase 5.5 solution-verify`, and its `Phase 8` plan-comment shape (including its standalone `### Adversarial Threat Surface`) are **not** dispatched or emitted — PLAN-VERIFY below is the one round that covers both diamonds' questions, and §2b above is the artifact CI check (b) reads. Those phases remain live for `epic-workflow` / `project-workflow`, which consume `issue-scoping` directly.
+<!-- contract:plan-verify:start -->
+### 3. PLAN-VERIFY — one verifier round
 
-### 3. PLAN-VERIFY — gate: **one** verifier round (verifier count from `issue-scoping` §Tier Scaling: standard 1, complex 2 — **this gate's count, not the code panel's**, which `proportional-gates` owns)
+**Supersession.** For this pipeline, PLAN-VERIFY covers both diamonds and replaces the separate problem, solution and Phase 7 review gates. Use §2b for the plan comment. The standalone gates and Phase 8 comment remain mandatory for epic and project workflows.
 
-One dispatch per verifier, one round. The verifier prompt asks exactly three things, **after** the class row is appended: look up the `Review Scope Contract`'s `Class:` in `review-discipline` and add that class's questions and its **must-NOT-ask** list to the prompt — the router's other consumer is `code-review` 0a, and PLAN-VERIFY is where a *design* class (`research-decision`, `protocol`) is asked its own questions rather than the code panel's:
+Follow `issue-scoping` §Tier Scaling. Default to one fresh frontier verifier for both Standard and Complex tasks. Require distinct lenses or distinct model families for any additional dispatch in the round. Include every contract block’s questions and must-NOT-ask list from `review-discipline`. Require all assigned verdicts, with full coverage of Q1–Q3 across the round. Use fresh `task` sessions at the exact revision for every reviewer.
+
+For Q2 and Q3, include `review-discipline` §Scoping and plan inventories in the brief. Apply its discovery coverage rule and run the check with a negative control in PROVE.
 
 - **Q1 — problem before solution:** is the confirmed problem pinned by evidence, and does the plan follow from it rather than from the issue's proposed fix?
-- **Q2 — research-to-validate:** extract the plan's **load-bearing factual claims** (a claim whose falsity changes the design). For each, open the cited locator **and quote the line**; report every uncited claim, every locator that does not resolve, and every citation that does not bear on the claim it is attached to. *This question exists because planning changes which research was needed* — the research was written before the plan named its claims.
+- **Q2 — research-to-validate:** extract the plan's **load-bearing factual claims** (a claim whose falsity changes the design). For each, open the cited locator **and quote the line**; report every uncited claim, every locator that does not resolve, and every citation that does not bear on the claim it is attached to.
 - **Q3 — contract coverage (plan-side half):** does each `R<n>` name a check that **could exist and be falsified** — specifically, would deleting the branch the check guards make it red? Is anything in the diff's blast radius missing from the surface? (Running it and pasting the red is PROVE's half; Q3 does not run it.)
 
-On close, write **one number, twice**: `<!-- plan-review: cycles=<n>, status=<clean|threat-surface-covered>, version=2.3.0 -->` into the plan doc — the **record**, in its owner's key (`skills/plan-review` defines the marker; `cycles=`, not a second vocabulary) — and `**Rounds:** <rounds> (verifiers: <count per round>, class: <class>)` into the plan comment as its **mirror**, because the comment is the artifact §13 of agent-infra#2861 greps. **`<n>` = verifier rounds spent at this gate, the initial round included**; a fix plus its fresh re-check is `2`. The field is a measurement, not a claim of virtue: write what was spent, and if the two disagree the doc's `cycles=` is right. `writing-plans/05` requires the signature before Execution Handoff.
+On clean close, write `<!-- plan-review: cycles=<n>, status=<clean|threat-surface-covered>, version=2.3.0 -->` in the plan doc before Execution Handoff. Mirror the same count as `**Rounds:** <rounds> (verifiers: <count per round>, class: <class>)` in the plan comment. The plan doc’s `cycles=` is authoritative.
 
-Verdict is `NO ISSUES FOUND`, or issues tagged with the `R<n>` they violate. **Residual rules:** an issue on the declared surface blocks and is fixed; anything outside it is `OUT-OF-SCOPE:` — recorded, filed, **not looped on** — **unless it is (a) caused by the change, (b) newly reachable or value-bearing because of it, or (c) purpose-defeating: those block whatever the declared surface says** (`review-discipline`). That exception is the one that matters: both P0s found in this design's own review were caused by its diff and outside its declared surface. After a fix, dispatch a fresh verifier against the full declared surface. Increment `<n>` for each PLAN-VERIFY re-check. A fresh verifier never resets the pre-code budget. Use the tier cap in `proportional-gates` §Review Cycles (standard is Low-Medium) with the 10-cycle fallback in `AGENTS.md` §Hard Cap. Escalate unresolved plan blockers at the bound or on a stall.
+Verdict is `NO ISSUES FOUND`, or issues tagged with the `R<n>` they violate. Log [P3] notes separately. They never trigger a fix or recheck. Apply `review-discipline` to residuals. Fix findings on the declared surface, purpose-defeating gaps and any issue the change causes, makes reachable or gives new value. File other `OUT-OF-SCOPE:` findings outside the loop.
 
-**Adversarial domain — declared threat surface (pre-code limit of 2 cycles).** When the plan declares a `Threat classes` sub-block (gate/enforcement code whose correctness is "an attacker cannot make it fail open"), that domain is bounded by the surface rather than by reviewer exhaustion: acceptance = every declared class covered by a test + green CI, residuals **filed from cycle 1, not chased**, and a fresh verifier returning **`THREAT SURFACE COVERED`** (no in-scope bypass reproduced) is this domain's clean exit, substituting for `NO ISSUES FOUND`. When the merge rests on threat-list coverage rather than a literal `NO ISSUES FOUND`, disclose it in the PR body (`[ADVERSARIAL-BOUND] cycles=<N> threats=<K> covered=<K> residuals=<#N,…|none>`). Statement of record: `AGENTS.md` §Hard Cap. <!-- adversarial-bound: cap=2 -->
+Apply `issue-scoping` §Pre-code limits to this single merged gate, including the first round. After a fix, dispatch a fresh verifier against the full declared surface within the remaining budget. Increment `<n>` for each PLAN-VERIFY re-check. A fresh verifier never resets the pre-code budget. Escalate unresolved plan blockers or missing verdicts at the bound or on a stall.
 
-> **Pre-code only.** Target one blocking round and allow up to two for a declared threat surface. During subsequent code review, the same declaration triggers a progress checkpoint by the second completed fix. See `code-review` for the continuation requirements.
+**Adversarial domain — declared threat surface (pre-code limit of 2 cycles).** When the plan declares in-scope threats in its `Threat classes` sub-block (excluding `(not adversarial)`), that domain is bounded by the surface rather than by reviewer exhaustion: acceptance = every declared class covered by a test + green CI, residuals **filed from cycle 1, not chased**, and a fresh verifier returning **`THREAT SURFACE COVERED`** (no in-scope bypass reproduced) is this domain's clean exit, substituting for `NO ISSUES FOUND`. When the merge rests on threat-list coverage rather than a literal `NO ISSUES FOUND`, disclose it in the PR body (`[ADVERSARIAL-BOUND] cycles=<N> threats=<K> covered=<K> residuals=<#N,…|none>`). Statement of record: `AGENTS.md` §Hard Cap. <!-- adversarial-bound: cap=2 -->
+
+> **Pre-code only.** See `code-review` for the subsequent progress checkpoints.
+<!-- contract:plan-verify:end -->
 
 ### 4. BUILD
 
@@ -164,10 +170,9 @@ The stages are **instructions**. What *binds* is CI, from the repo being merged 
 ## Key Principles
 
 - **Research is a gate on your own artifact, never a paragraph in a brief.** Wrong or missing research is our most expensive defect class; a *resolvable* citation with a falsifier is the cheapest way to catch it.
-- **Aim for one round per gate.** Use a fresh verifier for every re-check. Count each against the pre-code limit or toward the code-review checkpoint.
+- **Review rounds.** Follow §3 for PLAN-VERIFY and `code-review` for subsequent checkpoints.
 - **The scope contract is the acceptance criterion, not a cycle count.** A count truncates a review that is finding real defects and flatters one that is finding none.
 - **Proportional depth, not proportional correctness.** Depth scales with the tier; the declared surface is covered or it is not.
-- **Fresh context at the exact head** for every reviewer (`task`), because same-context re-review defends its own prior fixes.
 - **File extra issues; don't silently absorb** a defect outside the declared surface.
 
 ---
