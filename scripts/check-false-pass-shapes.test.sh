@@ -2654,6 +2654,26 @@ out="$(run_check "$D")"; rc=$?
   && grep -q 'j10.sh:4: discarded-status' <<<"$out" && grep -q 'j10.sh:14: discarded-status' <<<"$out"
 ck $? "J10 env options and arguments after a heredoc preserve the script source"
 
+D="$(fixture j11)"
+cat > "$D/scripts/j11.sh" <<'EOS'
+#!/bin/bash
+out="$(command -p bash <<'SH' 2>&1
+verify() {
+  local result=$(read_config)
+}
+verify
+SH
+)"
+command -v bash <<'DATA' 2>&1
+local ignored=$(broken)
+DATA
+EOS
+bash -n "$D/scripts/j11.sh" || fail "J11 invalid fixture"
+out="$(run_check "$D")"; rc=$?
+[ "$rc" -eq 1 ] && grep -q '0 partial scan(s)' <<<"$out" && grep -q '1 finding(s)' <<<"$out" \
+  && grep -q 'j11.sh:4: discarded-status' <<<"$out"
+ck $? "J11 command -p runs the shell while command -v only looks it up"
+
 # ── F. the real tree ────────────────────────────────────────────────────────hdr "F. the repo's own scan set is clean under the shipped baseline (this is what CI enforces)"
 
 out="$(bash "$CHECK" 2>&1)"; rc=$?

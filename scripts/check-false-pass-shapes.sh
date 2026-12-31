@@ -413,8 +413,21 @@ function shell_input(command,   args, n, k, stdin_script) {
   sub(/^[ \t(]+/, "", command); sub(/[ \t]+$/, "", command)
   n = split(command, args, /[ \t]+/)
   k = 1
-  while (k <= n && (args[k] ~ /^(time|!|command|if|then|elif|else|while|until|do)$/ ||
-                    args[k] ~ /^[A-Za-z_][A-Za-z0-9_]*=/)) k++
+  # Only execution forms of command consume a script. Lookup (-v/-V)
+  # leaves the shell name as an operand, never the interpreter.
+  while (k <= n) {
+    if (args[k] ~ /^(!|if|then|elif|else|while|until|do)$/ ||
+        args[k] ~ /^[A-Za-z_][A-Za-z0-9_]*=/) { k++; continue }
+    if (args[k] ~ /^(command|time|exec)$/) {
+      if (args[k++] == "exec") {
+        while (k <= n && args[k] ~ /^-[cl]+$/) k++
+        if (args[k] == "-a") k += 2
+      } else if (args[k] == "-p") k++
+      if (args[k] == "--") k++
+      continue
+    }
+    break
+  }
   if (args[k] ~ /(^|\/)env$/) {
     for (k++; k <= n; k++) {
       if (args[k] ~ /^(-u|--unset|-C|--chdir)$/) { k++; continue }
