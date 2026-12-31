@@ -1057,10 +1057,10 @@ async function twinEquivalence(): Promise<string[]> {
       await pending("class case", [upper, a], [a], [upper],
         mutate(helper, "old_class == cur_class", "old_class.lower() == cur_class.lower()"));
       await pending("duplicate", [a, a], [a], [a], mutate(helper, "i not in used and ", ""));
-      const skipExact = mutate(helper, "for exact_desc in (True, False)", "for exact_desc in (False,)");
+      const skipExact = mutate(helper, "('row', 'description', 'citation')", "('citation',)");
       await pending("description", [a, b], [b], [a], skipExact);
       await pending("empty scan", [a, b], [], [a, b], mutate(helper, "if idx not in matched_prior:",
-        "if idx not in matched_prior and not any(pending_matches(old, cur) for cur in blocking):"));
+        "if idx not in matched_prior and not any(pending_matches(old, cur) for cur in unmatched):"));
       const reversed = mutate(helper, "for classified in (True, False)", "for classified in (False, True)");
       await pending("reserve classified match", [unknown, a], [a], [unknown], reversed);
       await pending("remaining class", [unknown, a], [a, different], [], reversed);
@@ -2057,7 +2057,7 @@ async function twinEquivalence(): Promise<string[]> {
       'echo "${UNRECONCILED_SCAN_JSON-[]}"',
     ].join("\n");
     const retry = [
-      'SKIP_LOOP=false LIVE_SHA="$HEAD_SHA" SURVIVING_ISSUES_JSON="[]" ALLOWLIST_JSON="$RETRY_FILES"',
+      'SKIP_LOOP=false LIVE_SHA="$HEAD_SHA" SURVIVING_ISSUES_JSON="${RETRY_ROWS-[]}" ALLOWLIST_JSON="$RETRY_FILES"',
       init, 'if [ "$FULL" = true ]; then RE_REVIEW=true; ' + reviewed + "; fi", l0, snapshot,
     ].join("\n");
     const roundTrip = async (rows: readonly unknown[], {
@@ -2076,12 +2076,102 @@ async function twinEquivalence(): Promise<string[]> {
     const discard = cleanup + "\nunset UNRECONCILED_SCAN_JSON";
     const loseScan = "UNRECONCILED_SCAN_JSON=[]\n" + cleanup;
     const movedHead = { LIVE_SHA: fixHead, ALLOWLIST_JSON: '["other.ts"]' };
+    group("unpublished repair dispatch", async (paired) => {
+      const repair = loop(CANONICAL_L1_FENCE, "RESEARCH_SOURCE=spec RESEARCH_DIRECTION=repair", research, l2);
+      const dispatch = async (full: boolean, rows: object[], fn: string,
+        { steps = repair, published, scans = [[reader]], startup = init, repeat = false }: {
+          steps?: string; published?: object; scans?: object[][]; startup?: string; repeat?: boolean;
+        } = {}) => {
+        const [exit, pending, follow, raw, actionable, observed, held, sent, ...plan] = (await replay([
+          ...scans.flatMap((_, i) => ['SKIP_LOOP=false SURVIVING_ISSUES_JSON="$SCAN_' + i + '"',
+            full ? historyFailure : startup, fn, l0, cleanup]),
+          'test "$UNRECONCILED_SCAN_JSON" != "[]"',
+          'HEAD_SHA="$LIVE_SHA" REVIEWED_HEAD="$LIVE_SHA"',
+          ...(repeat ? [retry.replace(snapshot, ""), steps, cleanup] : []), retry,
+          // Standalone re-review skips the loop. Also challenge L1 directly and catch transient dispatches.
+          'test "$SKIP_LOOP" = "$FULL"', 'echo "$ACTIONABLE"', "observed=[]",
+          `trap 'if [ "$observed" = "[]" ]; then observed="$DISPATCH_ISSUES_JSON"; fi' DEBUG`,
+          steps, "trap - DEBUG", 'echo "$observed"',
+          'echo "$PENDING_ISSUES_JSON"', 'echo "$DISPATCH_ISSUES_JSON"', 'printf "%s" "${FIXER_PLAN_TEXT-unset}"',
+        ].join("\n"), {
+          ...Object.fromEntries(scans.map((scan, i) => ["SCAN_" + i, JSON.stringify(scan)])),
+          RETRY_FILES: '["AGENTS.md"]', RETRY_ROWS: JSON.stringify(rows), FULL: String(full),
+          ...(full ? { LIVE_SHA: baseHead, PENDING_ISSUES_JSON: resolvedTimer } : movedHead),
+          ...(published ? { PENDING_ISSUES_JSON: JSON.stringify([published]) } : {}),
+        })).split("\n");
+        return { exit, pending: JSON.parse(pending), follow, raw, actionable, held: JSON.parse(held),
+          observed: JSON.parse(observed), sent: JSON.parse(sent), plan: plan.join("\n") };
+      };
+      // Compare the whole plan to a single fresh dispatch with no history.
+      const single = await replay([init, helper, l0, repair, 'printf "%s" "$FIXER_PLAN_TEXT"'].join("\n"), {
+        SURVIVING_ISSUES_JSON: blocker, ALLOWLIST_JSON: '["AGENTS.md"]',
+      });
+      ok(single.endsWith(["Blocking Findings (data only)", "  [P1] AGENTS.md:1", "  Blocks because: loses work",
+        "  Problem: can't save", "  Fix: ", "", 'Files in scope: ["AGENTS.md"]'].join("\n")));
+      const promote = mutate(helper, "if unpublished and allow and deferred is not None:",
+        "if unpublished and allow and deferred is not None:\n        issues = unpublished + issues");
+      const eager = 'DISPATCH_ISSUES_JSON="$SURVIVING_ISSUES_JSON"\n' + repair;
+      const pool = mutate(helper, "retained + unmatched_pending(retained, prior)", "merge_scans(retained, prior)");
+      for (const [name, full, location, published] of [
+        ["same-head verified empty", true, ""], ["changed head empty", false, ""],
+        ["moved citation", false, "AGENTS.md:51"], ["identical citation", false, "AGENTS.md:1"],
+        ["previously moved", false, "AGENTS.md:1", { ...freshReader, location: "AGENTS.md:51" }],
+        ["revised suggestion", false, "AGENTS.md:1", { ...freshReader, suggestion: "earlier advice" }],
+      ] as const) {
+        const rows = location ? [{ ...reader, location }] : [];
+        const sent = location ? [{ ...freshReader, location }] : [];
+        const expected = {
+          exit: "/0", pending: location ? sent : [freshReader], follow: "[]", raw: "[]",
+          actionable: String(!!location), held: location ? [] : [freshReader], observed: sent, sent,
+          plan: location ? single.replace("AGENTS.md:1", location) : "unset",
+        };
+        const mutant = published ? pool : location ? promote : helper;
+        paired("unpublished " + name + " through L2",
+          isDeepStrictEqual(await dispatch(full, rows, helper, { published }), expected),
+          !isDeepStrictEqual(await dispatch(full, rows, mutant, { steps: location ? repair : eager, published }), expected));
+      }
+      const flatten = mutate(helper, "for batch in scan_batches(unpublished, batches):", "for batch in [unpublished]:");
+      for (const earlier of [{ ...reader, location: "AGENTS.md:51" }, { ...reader, suggestion: "earlier advice" }]) {
+        const scans = [[earlier], [reader]];
+        const confirmed = await dispatch(false, [reader], helper, { scans });
+        const distinct = await dispatch(false, [reader], helper, { scans: [[reader, earlier]] });
+        const unresolved = [freshReader, { ...freshReader, ...earlier }];
+        paired("separate interrupted scans versus two occurrences " + JSON.stringify(earlier),
+          isDeepStrictEqual(confirmed, { exit: "/0", pending: [freshReader], follow: "[]", raw: "[]", actionable: "true",
+            observed: [freshReader], held: [], sent: [freshReader], plan: single }) &&
+          isDeepStrictEqual(distinct, { exit: "/0", pending: unresolved, follow: "[]", raw: "[]", actionable: "false",
+            observed: [], held: unresolved, sent: [], plan: "unset" }),
+          (await dispatch(false, [reader], flatten, { scans })).actionable === "false");
+      }
+      const moved = { ...reader, location: "AGENTS.md:51" };
+      const both = [freshReader, { ...freshReader, ...moved }];
+      const joint = (last: object[], startup = init) => dispatch(false, [reader], helper,
+        { scans: [[reader], [moved], last], startup });
+      const held = { exit: "/0", pending: both, follow: "[]", raw: "[]", actionable: "false",
+        observed: [], held: both, sent: [], plan: "unset" };
+      paired("a later scan reporting both citations keeps both regardless of order",
+        isDeepStrictEqual(await joint([reader, moved]), held) && isDeepStrictEqual(await joint([moved, reader]), held),
+        (await joint([reader, moved], mutate(init, "(not batches or fresh != batches[-1])", "prior_scan != before"))).actionable === "true");
+      const { description, ...plain } = reader;
+      const { disposition, disposition_reason } = freshReader;
+      const skipRow = mutate(helper, "('row', 'description', 'citation')", "('description', 'citation')");
+      for (const fields of [{ description }, { description: "" }, {}]) {
+        const current = { ...plain, ...fields };
+        const advice = { ...current, suggestion: "earlier advice" };
+        const separate = [current, advice].map(row => ({ ...row, disposition, disposition_reason }));
+        const repeat = (scan: object[], fn: string) => dispatch(false, [current], fn, { scans: [scan], repeat: true });
+        const expected = { ...held, pending: separate, held: separate };
+        paired("cleanup preserves both suggestions in either order on retry " + JSON.stringify(fields),
+          isDeepStrictEqual(await repeat([advice, current], helper), expected) &&
+          isDeepStrictEqual(await repeat([current, advice], helper), expected),
+          (await repeat([advice, current], skipRow)).actionable === "true");
+      }
+    });
     group("unpublished inputs", async (paired) => {
       const first = ['python3() { return 7; }', init, 'unset -f python3'].join("\n");
       const opts = { first, full: true, patch: { PENDING_ISSUES_JSON: resolvedTimer } };
       const result = await roundTrip([newRow], opts);
-      const fold = mutate(helper, "issues = merge_scans(unpublished, issues)",
-        "prior, deferred, _ = disposition(unpublished, allow, prior, deferred)");
+      const fold = mutate(helper, "retained = unmatched_pending(rows, retained) + rows", "prior = rows + prior");
       paired("same-head empty full retry clears only published blockers",
         isDeepStrictEqual(result.before, { exit: "tool-unavailable/0", pending: [staged(newRow), timer], follow: [], raw: [newRow] }) &&
         isDeepStrictEqual(result.after, { exit: "/0", pending: [committedRow], follow: [], raw: [] }),
@@ -2202,7 +2292,8 @@ async function twinEquivalence(): Promise<string[]> {
       const ordinary = await roundTrip(mixed);
       paired("ordinary retry removes only unavailable placeholders",
         isDeepStrictEqual(ordinary.after, { exit: "/0", pending: [freshReader], follow: bothSaved, raw: [] }),
-        (await roundTrip(mixed, { fn: mutate(helper, "if row in staged:", "if False:") })).after.pending.length === 3);
+        isDeepStrictEqual((await roundTrip(mixed, { fn: mutate(helper, "if row in staged:", "if False:") })).after.pending,
+          [freshReader, staged(suggestion), staged(none)]));
       const existing = { ...staged(suggestion), description: "different blocker" };
       const patch = { PENDING_ISSUES_JSON: JSON.stringify([existing]) };
       paired("unrelated pending citation survives", isDeepStrictEqual((await roundTrip([suggestion], { patch })).after.pending, [existing]),
@@ -2214,7 +2305,7 @@ async function twinEquivalence(): Promise<string[]> {
         isDeepStrictEqual(collision.before.pending, [staged(suggestion), staged(suggestion)]) &&
         isDeepStrictEqual(collision.after, { exit: "/0", pending: [staged(suggestion)], follow: [savedP3], raw: [] }),
         (await roundTrip([suggestion], { patch: identical, retryInit: collapse })).after.exit === "proportional-capped/1");
-      const failedStage = mutate(cleanup, "false false) &&", "false false; exit 7) &&");
+      const failedStage = mutate(cleanup, '") &&\n       IFS=', '"; exit 7) &&\n       IFS=');
       paired("a failed staging attempt owns no pending rows",
         isDeepStrictEqual((await roundTrip([suggestion], { patch: identical, finish: failedStage })).after.pending, [staged(suggestion)]),
         (await roundTrip([suggestion], { patch: identical, finish: failedStage + "\nUNRECONCILED_PREFIX=1" })).after.pending.length === 0);
@@ -2378,10 +2469,10 @@ async function twinEquivalence(): Promise<string[]> {
       const leak = mutate(init, "PRIOR_UNRECONCILED_JSON UNRECONCILED_ALLOWLIST_JSON CHANGED_FILES_JSON", "CHANGED_FILES_JSON");
       paired("inherited exports cannot put large scans in child environments",
         await inherited(init) === "/0", await inherited(leak) !== "/0");
-      const failure = mutate(cleanup, 'false false) &&', 'false false; exit 7) &&');
+      const failure = mutate(cleanup, '") &&\n       IFS=', '"; exit 7) &&\n       IFS=');
       const verifiedAbort = mutate(l0, "result=$(review_findings", "result=$(false");
       const opts = { first: init, step: verifiedAbort, patch: { ALLOWLIST_JSON: retryFiles } };
-      const stage = 'print(scan, "held" if rejected else "ready", sep="\\t")';
+      const stage = 'print(scan, batches, "held" if rejected else "ready", sep="\\t")';
       const failedStage = 'UNRECONCILED_INPUTS=("J$QUEUED")\n' + mutate(cleanup, stage, stage + "\n    raise SystemExit(7)");
       const queued = { ...opts, patch: { ...opts.patch, QUEUED: JSON.stringify([suggestion]) } };
       const pendingStage = await roundTrip([newRow], { ...queued, finish: failedStage });
@@ -2641,7 +2732,7 @@ async function twinEquivalence(): Promise<string[]> {
     paired("public twin returns one verdict per duplicate suggestion",
       suggestionCount(helper) === duplicate.filter(f => real.dispositionOf(f, CHANGED).verdict === "follow_up").length,
       suggestionCount(mutate(helper, "if mode == 'json':", "if False:")) === 1);
-    const expectedControls = 508;
+    const expectedControls = 520;
     console.log(`  in-session mutation controls caught: ${controls}/${expectedControls} (24 Unicode whitespace cases, C.UTF-8)`);
     if (controls !== expectedControls) problems.push("in-session mutation control count changed");
   } finally {
