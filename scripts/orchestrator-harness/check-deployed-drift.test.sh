@@ -1024,6 +1024,8 @@ ck "§11b: …and the token is NOT payload-differs" \
    "$(qF 'harness=payload-differs' "$OUT" && echo 1 || echo 0)"
 ck "§11b: …and the remedy is PASTABLE — it names the real path, not a placeholder" \
    "$(qF "chmod +x '$MO/nonblocking-dispatch.sh'" "$OUT" && echo 0 || echo 1)"
+ck "§11b: …and the mode arm's redeploy command names the checkout's harness dir" \
+   "$(qF "bash '$MSRC/deploy-harness.sh' --src '$MSRC' --o '$MO'" "$OUT" && echo 0 || echo 1)"
 
 # ⛔ THE CONTROL PAIRED WITH §11b, one `chmod` apart on the SAME fixture: the check is not stuck red.
 chmod +x "$MO/nonblocking-dispatch.sh"
@@ -1502,6 +1504,63 @@ OUT="$(HOME="$EMPTYHOME" CELL_HOME="" HARNESS_PIN="" HARNESS_PIN_DIR="" HARNESS_
   bash "$DRIFT" --o "$O17" --repo "$STAMP17" --ref main --rel scripts/orchestrator-harness --no-fetch 2>&1)"; RC=$?
 ck "12t: a hand-edited shipped .py defeats the aggregate pin match (UNCOMMITTED EDIT)" \
    "$(if [ "$RC" -eq 1 ] && qF 'UNCOMMITTED EDIT' "$OUT" && ! qF 'STALE-RECORD' "$OUT"; then echo 0; else echo 1; fi)"
+
+# ── §13: the printed redeploy remedy must name a tree AT the ref, not a stale checkout (#5146) ──
+echo
+echo "── §13 the redeploy --src remedy never names a stale checkout (#5146) ──"
+R13="$TMP/r13"; O13="$TMP/o13"; PIN13ROOT="$TMP/pins13"; mkdir -p "$R13/scripts/orchestrator-harness" "$O13" "$PIN13ROOT"
+git init -q -b main "$R13" >/dev/null 2>&1
+printf '#!/usr/bin/env bash\necho v1\n' > "$R13/scripts/orchestrator-harness/a.sh"
+printf '#!/usr/bin/env bash\necho deploy\n' > "$R13/scripts/orchestrator-harness/deploy-harness.sh"
+( cd "$R13" && $G add -A && $G commit -q -m c1 ) >/dev/null 2>&1
+C13_1="$(git -C "$R13" rev-parse HEAD)"
+# A newer ref, materialised as a pin worktree, while the governed checkout stays at the old commit.
+git -C "$R13" worktree add -q -b tip "$TMP/r13tip" main >/dev/null 2>&1
+printf '#!/usr/bin/env bash\necho v2\n' > "$TMP/r13tip/scripts/orchestrator-harness/a.sh"
+( cd "$TMP/r13tip" && $G add -A && $G commit -q -m c2 ) >/dev/null 2>&1
+C13_2="$(git -C "$R13" rev-parse tip)"
+PIN13="$PIN13ROOT/${C13_2:0:12}"
+git -C "$R13" worktree add -q --detach "$PIN13" "$C13_2" >/dev/null 2>&1
+printf '%s\n' "$PIN13/scripts/orchestrator-harness" > "$TMP/pinfile13"
+cp "$R13/scripts/orchestrator-harness/a.sh" "$R13/scripts/orchestrator-harness/deploy-harness.sh" "$O13/"
+bash "$HERE/harness-provenance.sh" write --o "$O13" --src "$R13/scripts/orchestrator-harness" --ref tip --repo "$R13" >/dev/null 2>&1
+OUT="$(HOME="$EMPTYHOME" CELL_HOME="" HARNESS_PIN="" HARNESS_PIN_DIR="$PIN13ROOT" HARNESS_PIN_FILE="$TMP/pinfile13" \
+  bash "$DRIFT" --o "$O13" --repo "$R13" --ref tip --rel scripts/orchestrator-harness --no-fetch 2>&1)"; RC=$?
+ck "§13: stale checkout + stale \$O is red (the remedy path is exercised)" "$([ "$RC" -eq 1 ] && echo 0 || echo 1)"
+ck "§13: the redeploy --src names the PIN TREE at the ref" \
+   "$(qF "--src '$PIN13/scripts/orchestrator-harness'" "$OUT" && echo 0 || echo 1)"
+ck "§13: …and never the stale governed checkout" \
+   "$(qF "--src '$R13/scripts/orchestrator-harness'" "$OUT" && echo 1 || echo 0)"
+# A pin record naming the pin worktree ROOT (supported by this checker) must still yield the harness
+# directory, not `<root>/deploy-harness.sh` (which does not exist).
+printf '%s\n' "$PIN13" > "$TMP/pinfile13root"
+OUT="$(HOME="$EMPTYHOME" CELL_HOME="" HARNESS_PIN="" HARNESS_PIN_DIR="$PIN13ROOT" HARNESS_PIN_FILE="$TMP/pinfile13root" \
+  bash "$DRIFT" --o "$O13" --repo "$R13" --ref tip --rel scripts/orchestrator-harness --no-fetch 2>&1)"; RC=$?
+ck "§13d: a tree-root pin record is normalized to the harness dir for --src" \
+   "$([ "$RC" -eq 1 ] && qF "--src '$PIN13/scripts/orchestrator-harness'" "$OUT" && ! qF "--src '$PIN13' " "$OUT" && echo 0 || echo 1)"
+# The pin-root child scan finds the tree at the ref even when NO pin record names it.
+OUT="$(HOME="$EMPTYHOME" CELL_HOME="" HARNESS_PIN="" HARNESS_PIN_DIR="$PIN13ROOT" HARNESS_PIN_FILE="" \
+  bash "$DRIFT" --o "$O13" --repo "$R13" --ref tip --rel scripts/orchestrator-harness --no-fetch 2>&1)"; RC=$?
+ck "§13b: with no pin record, the remedy still finds the pin-root child AT the ref" \
+   "$([ "$RC" -eq 1 ] && qF "--src '$PIN13/scripts/orchestrator-harness'" "$OUT" && echo 0 || echo 1)"
+# A legacy FLAT pin root (HARNESS_PIN_DIR is the worktree root itself) at the ref must be found too.
+OUT="$(HOME="$EMPTYHOME" CELL_HOME="" HARNESS_PIN="" HARNESS_PIN_DIR="$PIN13" HARNESS_PIN_FILE="" \
+  bash "$DRIFT" --o "$O13" --repo "$R13" --ref tip --rel scripts/orchestrator-harness --no-fetch 2>&1)"; RC=$?
+ck "§13e: a flat pin root AT the ref is found for --src" \
+   "$([ "$RC" -eq 1 ] && qF "--src '$PIN13/scripts/orchestrator-harness'" "$OUT" && echo 0 || echo 1)"
+# The pin RECORD itself is a candidate even when its pin root is elsewhere (not scanned).
+OUT="$(HOME="$EMPTYHOME" CELL_HOME="" HARNESS_PIN="" HARNESS_PIN_DIR="$TMP/pins13empty" HARNESS_PIN_FILE="$TMP/pinfile13" \
+  bash "$DRIFT" --o "$O13" --repo "$R13" --ref tip --rel scripts/orchestrator-harness --no-fetch 2>&1)"; RC=$?
+ck "§13f: the pin RECORD names the ref-consistent tree even when no pin root holds it" \
+   "$([ "$RC" -eq 1 ] && qF "--src '$PIN13/scripts/orchestrator-harness'" "$OUT" && echo 0 || echo 1)"
+# With NO tree at the ref on the box, never print a command that would deploy the stale checkout.
+OUT="$(HOME="$EMPTYHOME" CELL_HOME="" HARNESS_PIN="" HARNESS_PIN_DIR="$TMP/pins13empty" HARNESS_PIN_FILE="" \
+  bash "$DRIFT" --o "$O13" --repo "$R13" --ref tip --rel scripts/orchestrator-harness --no-fetch 2>&1)"; RC=$?
+ck "§13c: stale checkout with no ref-consistent tree is still red" "$([ "$RC" -eq 1 ] && echo 0 || echo 1)"
+ck "§13c: …and prints NO stale-checkout --src command" \
+   "$(qF "--src '$R13/scripts/orchestrator-harness'" "$OUT" && echo 1 || echo 0)"
+ck "§13c: …and says no tree at the ref is on the box" \
+   "$(qF 'No tree on this box is AT tip' "$OUT" && echo 0 || echo 1)"
 
 # ⛔ MEMBERSHIP IS READ FROM WHAT THE RUNNER EXECUTES, NOT FROM ITS TEXT (#2838). This check used to
 # grep the runner's SOURCE for its own `run_shard` row — the text of a list that no longer exists:
