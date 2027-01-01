@@ -67,8 +67,10 @@
 #   scripts/ci-queue-hygiene.sh [--repo <owner/name>] [--apply] [--max N] [--grace S] [--json]
 #   scripts/ci-queue-hygiene.sh --self-test        # run the suite in scripts/ci-queue-hygiene.test.sh
 #
-# Exit: 0 = pass (including "nothing to do"); 1 = a cancel POST failed (some work WAS done — the log
-# names which); 2 = FAIL-CLOSED (a surface could not be read completely, or a numeric bound could not
+# Apply reports accepted requests as cancelled and verified completed/cancelled runs as released.
+# pending_release counts candidates whose original attempt could not be confirmed terminal.
+# Exit: 0 = pass (inspect pending_release for unresolved requests); 1 = a request failed or a
+# candidate could not be verified; 2 = FAIL-CLOSED (an inventory could not be read completely, or a numeric bound could not
 # be parsed, so nothing was cancelled and the pass is inconclusive, not clean); 64 = usage error
 # (argument shape: a flag with no value, or a `--repo` that is not owner/name).
 set -uo pipefail
@@ -247,9 +249,9 @@ if d.get("total_count", 0) > len(d["workflow_runs"]):
     sys.exit(2)                       # partial queue — distinguishable from a read error
 for r in d["workflow_runs"]:
     repo_full = ((r.get("head_repository") or {}) or {}).get("full_name") or "-"
-    print("%s\t%s\t%s\t%s\t%s\t%s" % (
+    print("%s\t%s\t%s\t%s\t%s\t%s\t%s" % (
         r.get("id") or "-", r.get("status") or "-", r.get("head_branch") or "-",
-        r.get("head_sha") or "-", r.get("created_at") or "-", repo_full))
+        r.get("head_sha") or "-", r.get("created_at") or "-", repo_full, r.get("run_attempt") or "-"))
 PY
   rc=$?
   case "$rc" in 0) return 0 ;; 2) return 2 ;; *) return 1 ;; esac
@@ -289,7 +291,7 @@ kept_unresolved=0; kept_foreign=0; kept_ambiguous=0; kept_unknown=0; skipped_inp
 : >"$work/cancel.tsv"
 : >"$work/decisions.tsv"
 
-while IFS=$'\t' read -r id status branch sha created repo_full; do
+while IFS=$'\t' read -r id status branch sha created repo_full attempt; do
   [ -n "${id:-}" ] || continue
   [ "$branch" = "-" ] && branch=""
   [ "$sha" = "-" ] && sha=""
@@ -364,7 +366,7 @@ except Exception:
   fi
   printf '%s\tCANCEL\tnot-the-open-pr-head(head %s, open PR head %s on %s, age %ss)\n' \
     "$id" "${sha:0:9}" "${pr_sha:0:9}" "$branch" "$age" >>"$work/decisions.tsv"
-  printf '%s\t%s\n' "$id" "$branch" >>"$work/cancel.tsv"
+  printf '%s\t%s\t%s\t%s\n' "$id" "$branch" "$attempt" "$sha" >>"$work/cancel.tsv"
   cancelled=$((cancelled+1))
 done <"$work/all.tsv"
 
@@ -382,7 +384,7 @@ log "audit: $accounted of $rows rows accounted for"
 
 if [ "$cancelled" -eq 0 ]; then
   log "nothing to cancel"
-  [ "$JSON" = 1 ] && printf '{"cancelled":0,"apply":%s}\n' "$([ "$APPLY" = 1 ] && echo true || echo false)"
+  [ "$JSON" = 1 ] && printf '{"cancelled":0,"released":0,"pending_release":0,"apply":%s}\n' "$([ "$APPLY" = 1 ] && echo true || echo false)"
   exit 0
 fi
 
@@ -392,17 +394,126 @@ if [ "$APPLY" -ne 1 ]; then
   exit 0
 fi
 
-ok=0; failed=0
-while IFS=$'\t' read -r id branch; do
-  [ -n "${id:-}" ] || continue
-  if "$GH_BIN" api -X POST "repos/$REPO/actions/runs/$id/cancel" >/dev/null 2>"$work/c.err"; then
-    ok=$((ok+1)); log "cancelled $id ($branch)"
-  else
-    failed=$((failed+1)); log "cancel FAILED $id ($branch): $(head -c 300 "$work/c.err")"
+read_run_state() {
+  "$GH_BIN" api "$1" 2>"$work/state.err" | python3 -c '
+import json, sys
+
+try:
+    run = json.load(sys.stdin)
+    status = run["status"]
+    attempt = run["run_attempt"]
+    conclusion = run.get("conclusion")
+    if status not in ("queued", "pending", "waiting", "requested", "in_progress", "completed"):
+        sys.exit(1)
+    if type(attempt) is not int or attempt < 1:
+        sys.exit(1)
+    if status == "completed" and (not isinstance(conclusion, str) or not conclusion.isidentifier()):
+        sys.exit(1)
+    print(status, attempt, "cancelled" if conclusion == "cancelled" else "-")
+except (ValueError, KeyError, TypeError):
+    sys.exit(1)
+'
+}
+
+still_superseded() {
+  local branch="$1" sha="$2"
+  # Request up to two rows so ambiguity (including same-owner forks) cannot authorize a write.
+  "$GH_BIN" api -X GET "repos/$REPO/pulls" -f state=open -f head="${REPO%/*}:$branch" -f per_page=2 \
+    2>"$work/pr-check.err" | python3 -c '
+import json, sys
+
+repo, branch, sha = sys.argv[1:]
+try:
+    rows = json.load(sys.stdin)
+    if not isinstance(rows, list) or len(rows) != 1:
+        sys.exit(1)
+    pr = rows[0]
+    head = pr["head"]
+    current_sha = head["sha"]
+    if (pr["state"] != "open" or head["repo"]["full_name"].lower() != repo.lower()
+            or head["ref"] != branch or not isinstance(current_sha, str)
+            or not current_sha or current_sha == sha):
+        sys.exit(1)
+except (ValueError, KeyError, AttributeError, TypeError):
+    sys.exit(1)
+' "$REPO" "$branch" "$sha"
+}
+
+ok=0; failed=0; released=0; pending_release=0
+while IFS=$'\t' read -r id branch attempt sha; do
+  endpoint="repos/$REPO/actions/runs/$id"
+  if ! state="$(read_run_state "$endpoint")"; then
+    failed=$((failed+1)); pending_release=$((pending_release+1))
+    log "pending_release $id ($branch): could not read run before cancel"
+    continue
   fi
+  read -r status observed_attempt conclusion <<<"$state"
+  if [ "$observed_attempt" != "$attempt" ]; then
+    failed=$((failed+1)); pending_release=$((pending_release+1))
+    log "pending_release $id ($branch): run attempt changed or was missing from inventory"
+    continue
+  fi
+
+  accepted=0; request_failed=0
+  case "$status" in
+    queued|pending|waiting|requested)
+      for action in cancel force-cancel; do
+        if ! still_superseded "$branch" "$sha"; then
+          request_failed=1
+          log "$action skipped $id ($branch): could not reconfirm supersession"
+          break
+        fi
+        if [ "$action" = force-cancel ]; then log "escalating $id ($branch): still $status after cancel"; fi
+        conflict=0
+        if "$GH_BIN" api -X POST "$endpoint/$action" >/dev/null 2>"$work/c.err"; then
+          accepted=1
+          # GitHub acknowledges these requests asynchronously.
+          sleep 2
+        elif grep -qF 'HTTP 409' "$work/c.err"; then
+          conflict=1
+          log "$action conflict $id ($branch): $(head -c 300 "$work/c.err")"
+        else
+          request_failed=1
+          log "$action FAILED $id ($branch): $(head -c 300 "$work/c.err")"
+        fi
+
+        state="$(read_run_state "$endpoint")" || state=
+        read -r status observed_attempt conclusion <<<"$state"
+        [ "$observed_attempt" = "$attempt" ] || break
+        case "$status" in
+          completed) break ;;
+          in_progress)
+            if [ "$accepted" -eq 1 ]; then log "started_after_cancel $id ($branch)"; fi
+            request_failed=$((request_failed+conflict))
+            break ;;
+        esac
+        if [ "$action" = force-cancel ]; then
+          request_failed=$((request_failed+conflict))
+        elif [ "$request_failed" -ne 0 ]; then
+          break
+        fi
+      done
+      ;;
+  esac
+
+  ok=$((ok+accepted))
+  if [ "$status" = completed ] && [ "$observed_attempt" = "$attempt" ]; then
+    if [ "$conclusion" = cancelled ]; then
+      released=$((released+1))
+      log "released $id ($branch): verified completed/cancelled"
+    else
+      log "completed $id ($branch): ended without cancellation"
+    fi
+  else
+    pending_release=$((pending_release+1))
+    log "pending_release $id ($branch): status=${status:-unverified} attempt=${observed_attempt:-unknown} expected_attempt=$attempt"
+    if [ "$observed_attempt" != "$attempt" ]; then request_failed=1; fi
+  fi
+  failed=$((failed+request_failed))
 done <"$work/cancel.tsv"
 
-log "result: cancelled=$ok failed=$failed"
-[ "$JSON" = 1 ] && printf '{"cancelled":%s,"failed":%s,"apply":true}\n' "$ok" "$failed"
+log "result: cancelled=$ok failed=$failed released=$released pending_release=$pending_release"
+[ "$JSON" = 1 ] && printf '{"cancelled":%s,"failed":%s,"released":%s,"pending_release":%s,"apply":true}\n' \
+  "$ok" "$failed" "$released" "$pending_release"
 [ "$failed" -eq 0 ] || exit 1
 exit 0
