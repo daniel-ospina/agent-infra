@@ -380,45 +380,156 @@ function heredoc_at(line, p,   i, n, ch, name, after) {
     ch = substr(line, i, 1)
     if (ch == "\"" || ch == "\\" || ch == sq) i++
   }
-  while (i <= n && (substr(line, i, 1) == " " || substr(line, i, 1) == "\t")) i++
-  after = (i > n) ? "" : substr(line, i, 1)
-  # ⛔ A TRAILING COMMENT AFTER THE OPENER DOES NOT CANCEL IT (#2121 review round 4, P3). The `after`
-  # test rejected anything but a redirect/separator, so `cat <<BRIEF   # sticky note` was NOT recorded:
-  # its body was then walked as CODE, and a single apostrophe in prose opened the quote carry — turning
-  # a CORRECT file into a loud partial FAIL that named the wrong opener line. `#` is end-of-line here, on
-  # the SAME word-boundary rule strip_comment uses (so `<<A#B`, where `#` is part of the delimiter
-  # word, is still rejected rather than silently read as delimiter `A`).
-  if (after == "#" && (i == 1 || substr(line, i - 1, 1) ~ /[ \t;]/)) return name
-  # ⛔ A SECOND OPENER ON THE SAME LINE IS A REDIRECT, NOT A REJECTION (#2121 review round 4, P0).
-  # `cat <<A <<B` was rejected outright, so NEITHER body was recorded and both were walked as code.
-  # `<` is as much an operand boundary as `>` is.
-  if (after != "" && after != ">" && after != "<" && after != "|" && after != ";" && after != ")" && after != "&") return ""
+  # A delimiter ends at a word boundary. Later arguments and redirects
+  # (including 2>&1) belong to the command, while an adjacent suffix is
+  # part of the delimiter word and must never be silently truncated.
+  after = substr(line, i, 1)
+  if (after != "" && after !~ /[ \t<>|;)&]/) return ""
   return name
 }
-function heredoc_push(dm, dash, q, ln) {
-  # ⛔ ONE LINE MAY OPEN MORE THAN ONE HEREDOC, AND THEIR BODIES ARRIVE IN ORDER (#2121 review
-  # round 4, P0). `cat <<A <<B` reads the body of A first and the body of B second, so a single `heredoc` slot
-  # made the second body unrecorded: it was walked as CODE, its prose moved the quote carry and the
-  # scan of the file desynchronised. The openers are therefore QUEUED in the order the walk met them,
-  # and the terminator of one promotes the next to the active slot.
-  if (heredoc == "" && HQN == 0) {
-    heredoc = dm; heredoc_dash = dash; heredoc_quoted = q; heredoc_line = ln
-    return
+function command_words(prefix,   i, c, quote, words, level, close_at, saved) {
+  # A substitution is part of one word. Its separators and quotes belong
+  # to a fresh context, even inside a double-quoted assignment.
+  level = 0
+  for (i = 1; i <= length(prefix); i++) {
+    c = substr(prefix, i, 1)
+    if (c == "\\" && quote != sq) { i++; c = "_" }
+    else if (quote != sq && quote != "$" sq && (c == "`" || substr(prefix, i, 2) == "$(")) {
+      if (c == "`" && level && close_at[level] == "`") {
+        quote = saved[level--]
+      } else {
+        if (!level) words = words "_"
+        saved[++level] = quote; quote = ""
+        close_at[level] = (c == "`" ? "`" : ")")
+        if (c == "$") i++
+      }
+      continue
+    } else if (quote) {
+      if (c == quote || (quote == "$" sq && c == sq)) { quote = ""; continue }
+      if (c ~ /[ \t<>]/) c = "_"
+    } else if (c == "$" && substr(prefix, i + 1, 1) == sq) { quote = "$" sq; i++; continue }
+    else if (c == sq || c == "\"") { quote = c; continue }
+    else if (level) {
+      if (c == "(") { saved[++level] = ""; close_at[level] = ")" }
+      else if (c == close_at[level]) quote = saved[level--]
+      continue
+    } else if (c == ";" || c == ")" || (c == "#" && substr(prefix, i-1, 1) ~ /[ \t]/) ||
+             (c == "|" && substr(prefix, i-1, 1) != ">") ||
+             (c == "&" && substr(prefix, i-1, 1) !~ /[<>]/ && substr(prefix, i+1, 1) != ">")) break
+    if (!level) words = words c
   }
-  HQN++; HQ_D[HQN] = dm; HQ_DASH[HQN] = dash; HQ_Q[HQN] = q; HQ_LINE[HQN] = ln
+  return words
+}
+function shell_input(command, prefix_only,   args, n, k, stdin_script) {
+  # Direct sh/bash invocations. A script filename or -c supplies the code
+  # elsewhere, whereas -s allows positional arguments after the options.
+  # Redirects may precede or follow options. Keep the rest of the command.
+  command = command_words(command)
+  sub(/^[ \t(]+/, "", command)
+  gsub(/(^[0-9]+|[ \t][0-9]+)?(&>>?|[<>]&|>[|]|<<-|[<>]+)[ \t]*[^ \t<>]+/, " ", command)
+  sub(/^[ \t]+/, "", command); sub(/[ \t]+$/, "", command)
+  n = split(command, args, /[ \t]+/)
+  k = 1
+  # Only execution forms of command consume a script. Lookup (-v/-V)
+  # leaves the shell name as an operand, never the interpreter.
+  while (k <= n) {
+    if (args[k] ~ /^(!|if|then|elif|else|while|until|do)$/ ||
+        args[k] ~ /^[A-Za-z_][A-Za-z0-9_]*=/) { k++; continue }
+    if (args[k] ~ /^(command|time|exec)$/) {
+      if (args[k++] == "exec") {
+        while (k <= n && args[k] ~ /^-[cl]+$/) k++
+        if (args[k] == "-a") k += 2
+      } else if (args[k] == "-p") k++
+      if (args[k] == "--") k++
+      continue
+    }
+    break
+  }
+  if (args[k] ~ /(^|\/)env$/) {
+    for (k++; k <= n; k++) {
+      if (args[k] ~ /^(-u|--unset|-C|--chdir)$/) { k++; continue }
+      if (args[k] !~ /^(-|[A-Za-z_][A-Za-z0-9_]*=)/) break
+    }
+  }
+  # A continuation at a word boundary can precede the command itself.
+  if (prefix_only) return k > n || (args[k] == "builtin" && k == n)
+  if (k > n || args[k] !~ /^(\/[^ \t]*\/)?(ba)?sh$/) return 0
+  for (k++; k <= n; k++) {
+    if (args[k] == "-" || args[k] == "--") return stdin_script || k == n || args[k+1] ~ /^\/dev\/(stdin|fd\/0)$/
+    if (args[k] == "--rcfile" || args[k] == "--init-file") { k++; continue }
+    if (args[k] ~ /^--/) continue
+    if (args[k] !~ /^[-+]/) return stdin_script || args[k] ~ /^\/dev\/(stdin|fd\/0)$/
+    if (args[k] ~ /c/) return 0
+    if (args[k] ~ /s/) stdin_script = 1
+    if (args[k] ~ /[oO]$/) k++
+  }
+  return 1
 }
 function heredoc_pop(   k) {
-  # The active heredoc terminated: the next queued one (if any) takes its place. Its body starts on
-  # the FOLLOWING line, which is exactly what the `next` in the caller does.
-  if (HQN > 0) {
-    heredoc = HQ_D[1]; heredoc_dash = HQ_DASH[1]; heredoc_quoted = HQ_Q[1]; heredoc_line = HQ_LINE[1]
-    for (k = 2; k <= HQN; k++) {
-      HQ_D[k - 1] = HQ_D[k]; HQ_DASH[k - 1] = HQ_DASH[k]
-      HQ_Q[k - 1] = HQ_Q[k]; HQ_LINE[k - 1] = HQ_LINE[k]
+  heredoc = ""
+  if (HQ_HEAD >= HQ_TAIL) return
+  k = ++HQ_HEAD
+  heredoc = HQ_D[k]; heredoc_dash = HQ_DASH[k]; heredoc_quoted = HQ_Q[k]
+  heredoc_line = HQ_LINE[k]; heredoc_script = HQ_SCRIPT[k]
+  heredoc_displaced = HQ_DISPLACED[k]
+}
+function redirect_width(line, pos) {
+  if (substr(line, pos, 3) == "<<<") return 3
+  return (substr(line, pos+1, 1) ~ /[<>]/ ? 2 : 1)
+}
+function redirect(line, cmd, pos, ln, sources, stdin_seen, bt,   prefix, fd, src, target, delim, tail) {
+  # Duplication copies the source at this instant. A saved descriptor can
+  # restore the script even after another redirect has replaced stdin.
+  prefix = substr(line, cmd, pos-cmd)
+  fd = (substr(line, pos, 1) == "<" ? 0 : 1)
+  if (match(prefix, /(^|[ \t(])[0-9]+$/)) {
+    fd = substr(prefix, RSTART)
+    sub(/^[ \t(]+/, "", fd)
+    fd += 0
+  }
+  src = 0
+  tail = bt ? peel_bt(substr(line, pos), bt) : substr(line, pos)
+  if (substr(tail, 1, 2) == "<<" && substr(tail, 3, 1) != "<") {
+    delim = heredoc_at(tail, 1)
+    if (delim != "") {
+      src = ++HQ_TAIL
+      HQ_D[src] = delim; HQ_DASH[src] = (substr(tail, 3, 1) == "-")
+      HQ_Q[src] = HEREDOC_Q; HQ_LINE[src] = ln; HQ_CMD[src] = cmd
     }
-    delete HQ_D[HQN]; delete HQ_DASH[HQN]; delete HQ_Q[HQN]; delete HQ_LINE[HQN]
-    HQN--
-  } else { heredoc = ""; heredoc_dash = 0; heredoc_quoted = 0 }
+  } else if (substr(tail, 2, 1) == "&") {
+    target = substr(tail, 3)
+    sub(/^[ \t]+/, "", target); sub(/[ \t<>&|;)].*/, "", target)
+    if (substr(target, 1, 2) == "$" sq) target = substr(target, 2)
+    gsub(sq, "", target); gsub(/["\\]/, "", target)
+    if (target ~ /^[0-9]+-?$/) {
+      src = sources[cmd,target+0]
+      if (target ~ /-$/) delete sources[cmd,target+0]
+    }
+  }
+  sources[cmd,fd] = src
+  if (fd == 0 && src) stdin_seen[src] = 1
+}
+function queue_heredocs(line, frame,   k, cmd, sources, stdin_seen, pos, after, shell, bt) {
+  # Only a newline in this frame commits its redirects. A substitution
+  # can still be followed by options or redirects in the outer command.
+  HQ_HEAD = HQ_TAIL = 0
+  bt = 0
+  for (k = 1; k <= frame; k++) if (QK[k] == "bt") bt++
+  for (k = 1; k <= HD_N[frame]; k++) {
+    # A continuation can split << or <<< across physical lines.
+    pos = HD_POSA[frame,k]
+    if (pos < after) continue
+    after = pos + redirect_width(line, pos)
+    redirect(line, HD_CMD[frame,k], pos, HD_LINE[frame,k], sources, stdin_seen, bt)
+  }
+  HD_N[frame] = 0
+  for (k = 1; k <= HQ_TAIL; k++) {
+    cmd = HQ_CMD[k]
+    if (!(cmd in shell)) shell[cmd] = shell_input(bt ? peel_bt(substr(line, cmd), bt) : substr(line, cmd))
+    HQ_SCRIPT[k] = (shell[cmd] && sources[cmd,0] == k) ? ++SCRIPT_COUNT : 0
+    HQ_DISPLACED[k] = shell[cmd] && stdin_seen[k] && sources[cmd,0] != k
+  }
+  heredoc_pop()
 }
 function has_listing_cmd(left,   t) {
   # A LISTING COMMAND, at a command position — not the substring `ls` inside `labels`/`signals`
@@ -482,7 +593,7 @@ function decl_masks_status(line,   nseg, si, s, seg, p, rest) {
       if (p > 0) s = substr(rest, p + 1)
     }
     # a bare arm label (`a)`, `*)`, `x|y)`) at the start of the statement
-    sub(/^[ \t]*[A-Za-z0-9_*?.$|\[\]-]+\)[ \t]*/, "", s)
+    sub(/^[ \t]*[][A-Za-z0-9_*?.$|-]+\)[ \t]*/, "", s)
     if (!match(s, /^[ \t]*(local|declare|typeset|export|readonly)[ \t]/)) continue
     # ⛔ THE DECLARATION ENDS AT THE FIRST `;` (#2121 review, P2). `local c; c="$(cmd)"` is the
     # DOCUMENTED CORRECT FIX (the declaration is split, so the assignment keeps its status) — without
@@ -495,7 +606,7 @@ function decl_masks_status(line,   nseg, si, s, seg, p, rest) {
     p = RSTART - 1
     if (p < 1) continue
     # the `=` must terminate an assignment word: an identifier char, or the `]` of an array subscript
-    if (substr(s, p, 1) ~ /[A-Za-z0-9_\]]/) return 1
+    if (substr(s, p, 1) ~ /[]A-Za-z0-9_]/) return 1
   }
   return 0
 }
@@ -540,7 +651,7 @@ function guarded_assignment(line,   i, n, j) {
   n = length(line)
   for (i = 2; i <= n; i++) {
     if (substr(line, i, 1) != "=") continue
-    if (substr(line, i - 1, 1) !~ /[A-Za-z0-9_\]]/) continue
+    if (substr(line, i - 1, 1) !~ /[]A-Za-z0-9_]/) continue
     j = skip_blanks(line, i + 1)
     if (substr(line, j, 1) == "\"") j++
     # `$((arith))` has no status to lose (same reasoning as is_cmd_subst): `n=$((a/b)) || return 1`
@@ -605,13 +716,28 @@ function push_ctx(k) {
   # WHOLE remainder — so later zero-iteration-loop-with-success-flag shapes were silently dropped and
   # the run still printed PASS. Measured: 12-line fixture reported nothing, the same file without the
   # nested quotes reported `empty-as-pass`.
+  if (k == "bt") BT_DEPTH++
   QN++
+  HD_N[QN] = 0; start[QN] = 0; inner[QN] = 0; QOPEN[QN] = 0
   QK[QN] = k; QD[QN] = 0; QS[QN] = 0; QP[QN] = 0; QA[QN] = 0; QH[QN] = 0; QR[QN] = 0; QL[QN] = 0
 }
 function pop_ctx() {
-  if (QN > 1) { QK[QN] = ""; QD[QN] = 0; QS[QN] = 0; QP[QN] = 0; QA[QN] = 0; QH[QN] = 0; QR[QN] = 0; QL[QN] = 0; QN-- }
+  if (QK[QN] == "bt") BT_DEPTH--
+  if (QN > 1) { start[QN] = 0; inner[QN] = 0; QOPEN[QN] = 0; QK[QN] = ""; QD[QN] = 0; QS[QN] = 0; QP[QN] = 0; QA[QN] = 0; QH[QN] = 0; QR[QN] = 0; QL[QN] = 0; QN-- }
 }
-function brace_delta(line,   i, n, c, d, qk, has_sh) {
+function join_child_line(line, pos, arm,   from, prefix) {
+  # A separator, control word or case label leaves the following command
+  # on its own source line. Combining distinct commands loses diagnostics.
+  if (QD[QN]) return 1
+  from = start[QN] ? start[QN] : 1
+  if (arm >= from) from = arm + 1
+  prefix = substr(line, from, pos-from)
+  if (prefix ~ /^[ \t]*[( \t]*$/) return 0
+  if (prefix ~ /[ \t]$/ || SCRIPT_LINE[sid, row+1] ~ /^[ \t]/)
+    return !shell_input(prefix, 1)
+  return 1
+}
+function brace_delta(line,   i, n, c, d, qk, has_sh, has_sep, offset, continued, k, ln, escapes, layer, arm, prev_qn, prev_qopen, was_quoted, s, qtail) {
   # Net brace depth change of one scanned line, OUTSIDE quotes, comments and `${…}` expansions.
   # Sets BR_END to the position of the LAST closing brace seen, which is where a function body
   # that ends on this line ends (the caller truncates there and still scans what precedes it).
@@ -625,8 +751,12 @@ function brace_delta(line,   i, n, c, d, qk, has_sh) {
   # pops it, so an inner quote can never desynchronise the outer one.
   # Braces are only counted in the OUTERMOST context: a `{ … }` inside a substitution belongs to that
   # subshell, so it is balanced where it appears and counting it buys nothing but drift.
-  d = 0; n = length(line); i = 1
-  BR_END = 0; BR_OPEN = 0; BR_HIDDEN = 0; HD_N = 0
+  # Keep physical positions for openers, even on a continued command.
+  ln = FNR
+  offset = length(HD_PREFIX)
+  line = HD_PREFIX line
+  d = 0; n = length(line); i = offset + 1
+  BR_END = 0; BR_OPEN = 0; BR_HIDDEN = 0
   # ⛔ `(( … ))` AND `[[ … ]]` ARE ENDED AT THE LINE BOUNDARY (#2121 review round 3, P1). Their state
   # is per CONTEXT but NOT carried across lines: neither can contain a brace, so ending them here costs
   # nothing on real code, while carrying a `((` whose `))` never arrives (it can sit inside a quoted
@@ -635,13 +765,10 @@ function brace_delta(line,   i, n, c, d, qk, has_sh) {
   # ending at the newline, which is declared in the header. (A multi-line `$(( … ))` is unaffected: it
   # is an arithmetic CONTEXT, tracked by QA[] and the context stack, not by these counters.)
   for (qk = 1; qk <= QN; qk++) { QH[qk] = 0; QR[qk] = 0 }
-  # ⛔ THE OPENER SEARCH IS THE ONLY REASON TO TRACK ARITHMETIC AND `[[ … ]]` HERE, SO IT RUNS ONLY ON A
-  # LINE THAT COULD HOLD AN OPENER (#2121 review round 3, P1). The block below consumes `(( … ))` and
-  # `[[ … ]]` characters so a `<<` inside them is never recorded; with no `<<` on the line there is
-  # nothing to record, and letting those parens fall through to the `$( )`-context paren counter is
-  # exactly what the scanner did before — balanced either way. One `index()` per line instead of a
-  # per-character test on every line of every file: measured 4.6 s of a 23 s scan-set run.
-  has_sh = (index(line, "<<") > 0)
+  if (!offset) { start[1] = 0; inner[1] = 0; QOPEN[1] = 0 }
+  prev_qn = QN; prev_qopen = QOPEN[QN]; was_quoted = (QD[QN] != 0 || QS[QN] != 0)
+  has_sh = (offset || index(line, "<<") || index(line, "$(") || index(line, "`") || substr(line, n, 1) == "\\")
+  has_sep = (!has_sh && (index(line, "\"") || index(line, sq)) && (index(line, ";") || index(line, "|") || index(line, "&") || index(line, "{")))
   while (i <= n) {
     c = substr(line, i, 1)
     # ⛔ ANSI-C QUOTING IS A SECOND SINGLE-QUOTE MODE, AND ITS ESCAPES COUNT (#2121 review round 3,
@@ -652,11 +779,48 @@ function brace_delta(line,   i, n, c, d, qk, has_sh) {
     # the real closing quote re-opened it), so every later line was read as quoted: no brace counted,
     # no function flushed, an `empty-as-pass` shape after it reported NOTHING, and the run printed PASS
     # with no partial note and exit 0. Both states live in QS[]: 1 = POSIX, 2 = ANSI-C.
-    if (QS[QN] == 2) { if (c == "\\") { i += 2; continue } if (c == sq) QS[QN] = 0; i++; continue }
-    if (QS[QN] == 1) { if (c == sq) QS[QN] = 0; i++; continue }
-    if (c == "\\") { i += 2; continue }
-    if (c == "\"" && QS[QN] == 0) { QD[QN] = !QD[QN]; if (QD[QN] && QL[QN] == 0) QL[QN] = FNR; i++; continue }
-    if (c == sq && QD[QN] == 0) { QS[QN] = ((i > 1 && substr(line, i - 1, 1) == "$") ? 2 : 1); QL[QN] = FNR; i++; continue }
+    if (QS[QN] == 2) { if (c == "\\") { i += 2; continue } if (c == sq) { QS[QN] = 0; QOPEN[QN] = 0 } i++; continue }
+    if (QS[QN] == 1) { if (c == sq) { QS[QN] = 0; QOPEN[QN] = 0 } i++; continue }
+    if (c == "\\") {
+      # Each enclosing backtick consumes one escape layer. An odd run
+      # quotes the tick for that layer and leaves half the run for the next.
+      if (BT_DEPTH && match(substr(line, i), /^\\+`/)) {
+        escapes = RLENGTH - 1; i += RLENGTH
+        for (layer = 0; escapes % 2; layer++) escapes = int(escapes / 2)
+        if (layer == BT_DEPTH) {
+          push_ctx("bt"); inner[QN] = i - 1; start[QN] = i
+        } else if (layer == BT_DEPTH - 1 && QK[QN] == "bt") pop_ctx()
+        continue
+      }
+      if (BT_DEPTH && match(substr(line, i), /^\\+\$\(/)) {
+        escapes = RLENGTH - 2; i += escapes
+        for (layer = 0; layer < BT_DEPTH; layer++) escapes = int(escapes / 2)
+        if (escapes % 2 == 0) continue
+        i++; continue
+      }
+      if (i == n) {
+        # The child parses the expanded script. Join here, where quotes
+        # and comments are known, before its declaration and line rules.
+        if (sid && row < SCRIPT_LEN[sid] && join_child_line(line, i, arm)) {
+          row++; ln = LAST_PHYSICAL = SCRIPT_SOURCE[sid, row]
+          line = substr(line, 1, n-1) SCRIPT_LINE[sid, row]
+          delete SCRIPT_SOURCE[sid, row]; delete SCRIPT_LINE[sid, row]
+          n = length(line); $0 = substr(line, offset + 1)
+          continue
+        }
+        continued = 1
+      }
+      i += 2; continue
+    }
+    if (c == "\"" && QS[QN] == 0) {
+      QD[QN] = !QD[QN]
+      if (QD[QN]) { QOPEN[QN] = i; if (QL[QN] == 0) QL[QN] = ln } else QOPEN[QN] = 0
+      i++; continue
+    }
+    if (c == sq && QD[QN] == 0) {
+      QS[QN] = ((i > 1 && substr(line, i - 1, 1) == "$") ? 2 : 1)
+      QOPEN[QN] = i; QL[QN] = ln; i++; continue
+    }
     # a TRAILING comment: `#` at a word boundary starts prose, and prose is not braces. A `#` inside
     # a `$( … )` that itself sits inside a double-quoted string IS a comment, which is why this tests
     # the quote state of the CURRENT context and not the outermost one.
@@ -671,10 +835,15 @@ function brace_delta(line,   i, n, c, d, qk, has_sh) {
     # tell them apart. QA[] marks the arithmetic form.
     if (c == "$" && substr(line, i + 1, 1) == "(") {
       push_ctx("sub")
+      if (has_sh) { inner[QN] = i + 1; start[QN] = i + 2 }
       if (substr(line, i + 2, 1) == "(") QA[QN] = 1
       i += 2; continue
     }
-    if (c == "`") { if (QK[QN] == "bt") pop_ctx(); else push_ctx("bt"); i++; continue }
+    if (c == "`") {
+      if (QK[QN] == "bt") pop_ctx()
+      else { push_ctx("bt"); inner[QN] = i; start[QN] = i + 1 }
+      i++; continue
+    }
     # ⛔ A `)` INSIDE A QUOTED REGION OF THE SUBSTITUTION IS LITERAL, AND A NESTED SUB-SHELL HAS ITS
     # OWN PARENS (#2121 review). The pop fired on any `)` while a substitution was open, so a
     # multi-line `x=$("$PY" -c "` … python source …`"")` — whose source is a double-quoted string
@@ -687,6 +856,13 @@ function brace_delta(line,   i, n, c, d, qk, has_sh) {
     # a `bash -n`-clean file. Both are tracked PER CONTEXT (they are global in bash, but a context is
     # where the carrying has to live), and inside a `$(( … ))` context the opener is refused outright
     # (QA[]). Neither can contain a brace, so their state never affects the brace count.
+    if (has_sep && QD[QN] == 0 && QS[QN] == 0) {
+      if (c == ";" || (c == "|" && substr(line, i - 1, 1) != ">") ||
+          (c == "&" && substr(line, i - 1, 1) !~ /[<>]/ && substr(line, i + 1, 1) != ">") ||
+          (c == "{" && substr(line, i + 1, 1) ~ /[ \t]/)) {
+        start[QN] = i + 1
+      }
+    }
     if (has_sh && QD[QN] == 0 && QS[QN] == 0) {
       if (QH[QN] > 0) {
         if (c == ")" && substr(line, i + 1, 1) == ")") { QH[QN]--; i += 2; continue }
@@ -702,7 +878,7 @@ function brace_delta(line,   i, n, c, d, qk, has_sh) {
       # `$(( … ))` context the second paren belongs to the expansion, which the `$( )`-context paren
       # counter below must see (it is what pops the context at `))`); consuming it here left the
       # substitution context open for the rest of the file.
-      if (QA[QN] == 0 && c == "(" && substr(line, i + 1, 1) == "(") { QH[QN] = 1; i += 2; continue }
+      if (QA[QN] == 0 && c == "(" && substr(line, i + 1, 1) == "(" && index(substr(line, i + 2), "))") > 0) { QH[QN] = 1; i += 2; continue }
       if (c == "[" && substr(line, i + 1, 1) == "[") { QR[QN] = 1; i += 2; continue }
       # ⛔ THE HEREDOC OPENER IS RECORDED HERE, by the walk that already knows what is code (#2121
       # review round 3, P1). The CURRENT context must be code — not inside a quote of this context,
@@ -716,9 +892,29 @@ function brace_delta(line,   i, n, c, d, qk, has_sh) {
       # `read -r e <<< "herestring"` was read as a heredoc whose delimiter was `herestring`, which never
       # terminated — a loud `unterminated-heredoc` FAIL on a `bash -n`-clean file. The token is skipped
       # as a unit, so there is no second position to misread.
-      if (QA[QN] == 0 && c == "<" && substr(line, i + 1, 1) == "<") {
-        if (substr(line, i + 2, 1) == "<") { i += 3; continue }
-        HD_N++; HD_POSA[HD_N] = i; i += 2; continue
+      if (c == ")" && QK[QN] != "sub") arm = i
+      # The | and & in >|, &>, >& and <& belong to a redirect.
+      if (c == ";" || (c == "|" && substr(line, i - 1, 1) != ">") ||
+          (c == "&" && substr(line, i - 1, 1) !~ /[<>]/ && substr(line, i + 1, 1) != ">")) {
+        # Only the continued command inherits the first row and its marker.
+        # Replay the rest at its own line, keeping pending redirects intact.
+        if (ln != FNR && QN == 1) {
+          SCRIPT_SOURCE[sid, row] = ln; SCRIPT_LINE[sid, row] = substr(line, i)
+          GUARD_SUFFIX = (SCRIPT_LINE[sid, row] ~ /^\|\|[ \t]*(return|exit|die|fail)([ \t;]|$)/)
+          row--
+          HD_PREFIX = substr(line, 1, i-1)
+          $0 = substr(line, offset + 1, i-offset-1)
+          return d
+        }
+        start[QN] = i + 1
+      }
+      if (c == "{" && substr(line, i + 1, 1) ~ /[ \t]/) start[QN] = i + 1
+      if (!QA[QN] && (c == "<" || c == ">") && substr(line, i+1, 1) != "(") {
+        k = ++HD_N[QN]
+        HD_CMD[QN,k] = start[QN] ? start[QN] : 1
+        HD_POSA[QN,k] = i; HD_LINE[QN,k] = ln
+        i += redirect_width(line, i)
+        continue
       }
     }
     if (c == "(" && QK[QN] == "sub" && QD[QN] == 0) { QP[QN]++; i++; continue }
@@ -770,9 +966,39 @@ function brace_delta(line,   i, n, c, d, qk, has_sh) {
         i++; continue
       }
       if (c == "{") { d++; BR_OPEN++; i++; continue }
-      if (c == "}") { d--; BR_END = i; i++; continue }
+      if (c == "}") { d--; BR_END = i - offset; i++; continue }
     } else if (c == "{") BR_HIDDEN = 1
     i++
+  }
+  if (continued) HD_PREFIX = substr(line, 1, n-1)
+  else if (QD[QN] != 0 || QS[QN] != 0) {
+    # Keep the opener line prefix constant across interior lines (O(1) memory)
+    # and defer heredoc queueing until the quote closes and an unquoted newline
+    # arrives in frame QN. Preserve any leading NAME= inside the opening quote
+    # (for env "A=a\nb" bash) plus "." so a multi-line quoted word never collapses
+    # to empty when the closing quote is alone on its line.
+    if (!(was_quoted && QN == prev_qn && QOPEN[QN] == prev_qopen)) {
+      qtail = match(substr(line, QOPEN[QN] + 1), /^[A-Za-z_][A-Za-z0-9_]*=/) ? substr(line, QOPEN[QN] + 1, RLENGTH) : ""
+      if (QN == 1 && !HD_N[1]) {
+        s = start[1] ? start[1] : 1
+        HD_PREFIX = substr(line, s, QOPEN[1] - s + 1) qtail "."
+        QOPEN[1] = QOPEN[1] - s + 1
+        start[1] = 1
+      } else {
+        HD_PREFIX = substr(line, 1, QOPEN[QN]) qtail "."
+      }
+    }
+  } else {
+    HD_PREFIX = ""
+    if (has_sh) {
+      if (HD_N[QN]) queue_heredocs(line, QN)
+      # Retain the enclosing command up to the substitution opener. Its
+      # contents are opaque to command_words, including any heredoc bodies.
+      if (QN > 1 && inner[QN]) {
+        HD_PREFIX = substr(line, 1, inner[QN])
+        start[QN] = inner[QN] + 1
+      }
+    }
   }
   return d
 }
@@ -1119,15 +1345,7 @@ function flush_fn() {
   split("", arrcap); split("", listcnt); split("", declared)
   depth = 0; end_fn = 0
 }
-BEGIN { prev_marker = 0; prev_marker_bad = 0; prev_marker_line = -1
-        fn = ""; fn_line = 0; fn_loop = ""; fn_loop_line = 0; fn_counter = ""; fn_flagret = ""
-        NESTED_N = 0
-        depth = 0; end_fn = 0; BR_END = 0
-        heredoc = ""; heredoc_dash = 0; heredoc_line = 0; heredoc_quoted = 0; sq = sprintf("%c", 39)
-        HQN = 0; HD_N = 0; PDEPTH = 0; PARAM_D = 0
-        QN = 1; QK[1] = "top"; QD[1] = 0; QS[1] = 0; QP[1] = 0; QA[1] = 0; QH[1] = 0; QR[1] = 0; QL[1] = 0; BR_HIDDEN = 0; in_hbody = 0
-        split("", fcaptured); split("", farrcap); split("", flistcnt)
-        split("", arrcap); split("", listcnt); split("", declared); PARTIAL_SCOPE = 0
+BEGIN { sq = sprintf("%c", 39)
         # ⛔ CHARACTER CLASSES AS TABLES, NOT REGEXES (#2121 review round 3, P1). The per-character
         # walk below runs on every code line, and `c ~ /[A-Za-z_]/` compiles nothing but still enters
         # the regex engine once per character. A lookup is O(1).
@@ -1136,14 +1354,36 @@ BEGIN { prev_marker = 0; prev_marker_bad = 0; prev_marker_line = -1
         for (ci = 97; ci <= 122; ci++) ALPHA[sprintf("%c", ci)] = 1
         for (ci in ALPHA) NUMCH[ci] = 1
         for (ci = 48; ci <= 57; ci++) NUMCH[sprintf("%c", ci)] = 1 }
-FNR == 1 { QN = 1; QK[1] = "top"; QD[1] = 0; QS[1] = 0; QP[1] = 0; QA[1] = 0; QH[1] = 0; QR[1] = 0; QL[1] = 0
-           # the heredoc queue and the walked-`${…}` carry belong to the FILE as well: a previous
-           # unterminated state must not leak into this one (each file is a fresh scan).
-           heredoc = ""; heredoc_dash = 0; heredoc_quoted = 0; HQN = 0; PDEPTH = 0; PARAM_D = 0
-           # the FILE-scope maps belong to the file, not to the function (see is_cap)
-           split("", fcaptured); split("", farrcap); split("", flistcnt)
-           split("", arrcap); split("", listcnt); split("", declared) }
-{
+function heredoc_unescape(line,   i, c, result, from) {
+  # Only these escapes lose their backslash in an expanding heredoc.
+  # Never evaluate a substitution or expand a variable from scanned text.
+  from = 1
+  for (i = 1; i < length(line); i++) {
+    if (substr(line, i, 1) != "\\") continue
+    c = substr(line, i+1, 1)
+    if (c == "$" || c == "`" || c == "\\") {
+      result = result substr(line, from, i-from) c
+      from = i + 2; i++
+    }
+  }
+  return result substr(line, from)
+}
+function peel_bt(text, depth,   layer) {
+  for (layer = 0; layer < depth && index(text, "\\"); layer++) text = heredoc_unescape(text)
+  return text
+}
+function start_script() {
+  # finish_script flushes function state. File captures, quotes and queued
+  # heredocs must also start fresh for each embedded script.
+  prev_marker = 0; PEND = 0; HD_JOIN = ""; HD_JOIN_LINE = 0
+  BT_DEPTH = 0; QN = 1; QK[1] = "top"; QD[1] = 0; QS[1] = 0; QP[1] = 0; QA[1] = 0; QH[1] = 0; QR[1] = 0; QL[1] = 0
+  heredoc = ""; HD_PREFIX = ""; PDEPTH = 0; PARAM_D = 0
+  split("", HD_N); split("", start); split("", inner); split("", QOPEN); HQ_HEAD = HQ_TAIL = 0
+  split("", fcaptured); split("", farrcap); split("", flistcnt)
+}
+FNR == 1 { start_script() }
+{ scan_line() }
+function scan_line(   source_line, script_row) {
   # ⛔ A QUOTED HEREDOC IS DATA, NOT CODE. A heredoc whose delimiter is quoted (EOS in single
   # quotes, double quotes, or backslash-escaped) suppresses expansion, so
   # its body is a FIXTURE, a template or a test case — never statements bash runs unless a caller
@@ -1152,6 +1392,7 @@ FNR == 1 { QN = 1; QK[1] = "top"; QD[1] = 0; QS[1] = 0; QP[1] = 0; QA[1] = 0; QH
   # is deleted from CI within a week. An UNQUOTED heredoc IS still scanned: its body is generated
   # bash. This is the same reasoning as "a comment is not code" and it is stated rather than
   # implied, because it is the one place a shape can hide from this check.
+  LAST_PHYSICAL = FNR; GUARD_SUFFIX = 0
   RAW = $0
   # ⛔ A CRLF LINE ENDING IS NOT PART OF THE LINE (#2121 review round 4, P1). On a CRLF checkout the
   # `\r` survived into every comparison: `local bad=0\r` failed the `=0` arm (which requires
@@ -1165,27 +1406,39 @@ FNR == 1 { QN = 1; QK[1] = "top"; QD[1] = 0; QS[1] = 0; QP[1] = 0; QA[1] = 0; QH
     # `<<-` strips leading TABS from the terminator, so the comparison must too — otherwise a
     # tab-indented terminator never matches and the heredoc swallows the rest of the file.
     t = $0
-    if (heredoc_dash) sub(/^[ \t]+/, "", t)
+    source_line = FNR
+    # Backticks remove their own escapes before heredoc quoting applies.
+    t = peel_bt(t, BT_DEPTH)
+    if (!heredoc_quoted) {
+      # Bash joins escaped newlines before testing the delimiter. An even
+      # run of backslashes ends in a literal backslash and keeps the newline.
+      if (HD_JOIN_LINE) { t = HD_JOIN t; source_line = HD_JOIN_LINE }
+      if (match(t, /\\+$/) && RLENGTH % 2) {
+        HD_JOIN = substr(t, 1, length(t)-1); HD_JOIN_LINE = source_line
+        if (heredoc_script || heredoc_displaced) return
+        # Templates retain their physical line checks while the delimiter
+        # comparison waits for the rest of the logical line.
+      } else { HD_JOIN = ""; HD_JOIN_LINE = 0 }
+    }
+    if (heredoc_dash) sub(/^\t+/, "", t)
     # ⛔ THE NEXT QUEUED HEREDOC TAKES OVER HERE (#2121 review round 4, P0): `cat <<A <<B` reads the
     # body of A and then the body of B, and both must be recognised as DATA.
-    if (t == heredoc) { heredoc_pop(); next }
-    # A QUOTED body is DATA (a fixture, a template, a test case) — skipped entirely.
-    if (heredoc_quoted) next
+    if (!HD_JOIN_LINE && t == heredoc) { heredoc_pop(); return }
+    # Quoting controls expansion, not whether a shell executes its stdin.
+    # Defer these lines so their functions cannot change the enclosing scope.
+    if (heredoc_script) {
+      script_row = ++SCRIPT_LEN[heredoc_script]
+      SCRIPT_SOURCE[heredoc_script, script_row] = source_line
+      SCRIPT_LINE[heredoc_script, script_row] = heredoc_quoted ? t : heredoc_unescape(t)
+      return
+    }
+    # Displaced shell stdin still needs a delimiter, but is never a script.
+    if (heredoc_quoted || heredoc_displaced) return
     # AN UNQUOTED body is generated bash: the LINE rules still run on it (a shape may genuinely live
     # there), but bash expands it like a double-quoted string and never re-parses quoting or braces,
     # so the carry and the brace depth stay where the opener left them.
     in_hbody = 1
   } else in_hbody = 0
-  # ⛔ A HEREDOC BODY LINE IS DATA, SO IT CANNOT OPEN A HEREDOC (#2121 review round 3, P1). The
-  # opener search used to run on EVERY line, including the body of an already-open heredoc — where a
-  # `<<` is text the compiled script prints, not a redirect. Two failures followed: a body line
-  # `printf` whose ARGUMENT carries a `<<` produced `unterminated-heredoc` on a
-  # `bash -n`-clean file (loud false red), and a body line could OVERWRITE the real delimiter, so the
-  # `HD_POSA` holds every position at which brace_delta met a `<<` at command position — never in a
-  # comment, a quote, a `$( … )`, a `${…}`, an arithmetic expansion or a `[[ … ]]` test. It is
-  # therefore only consulted while no heredoc is open, and the opener is recorded from the walk itself
-  # (brace_delta) — see heredoc_at.
-  HD_N = 0
   # ⛔ A COMMENT IS NOT CODE, and that is decided HERE — BEFORE the brace bookkeeping — so a comment
   # that merely QUOTES a brace (`# }`) can neither close a function nor open a block.
   # ⛔ BUT A `#` INSIDE AN OPEN QUOTE IS NOT A COMMENT (#2121 review round 4). The whole line used to be
@@ -1195,7 +1448,7 @@ FNR == 1 { QN = 1; QK[1] = "top"; QD[1] = 0; QS[1] = 0; QP[1] = 0; QA[1] = 0; QH
   # comment only when the CURRENT context has no quote open at its start (inside a `$( … )` a `#` line
   # IS a comment, which is why this reads the context rather than the outermost carry).
   is_comment = ($0 ~ /^[ \t]*#/ && QS[QN] == 0 && QD[QN] == 0)
-  if (!is_comment && !in_hbody) {
+  if ((!is_comment || HD_PREFIX != "") && !in_hbody) {
   opened = 0
   # ⛔ MEASURE THE LINE BEFORE ITS HEADER IS TAKEN OFF IT (#2121 review round 8, P0). This call moved
   # above both header branches: `function name() {` strips the header AND the opening brace, so
@@ -1250,8 +1503,8 @@ FNR == 1 { QN = 1; QK[1] = "top"; QD[1] = 0; QS[1] = 0; QP[1] = 0; QA[1] = 0; QH
     # printed; and a brace-less header under a carry never reached TOPPEND at all. Counting the hidden
     # brace lets the closer close the body, and the `index(...) > 0` test sends a genuinely brace-less
     # header to the pending recovery where the comment already said it belonged.
-    else if (BR_HIDDEN) { depth = 1; next }
-    else { TOPPEND = 1; next }
+    else if (BR_HIDDEN) { depth = 1; return }
+    else { TOPPEND = 1; return }
   }
   # ⛔ ANY FUNCTION HEADER MET INSIDE AN OPEN BODY IS A NESTED HELPER, NOT A NEW FUNCTION (#2121
   # review round 5, P1). The round-4 fix guarded only the INDENTED spelling, so a helper written at
@@ -1296,8 +1549,8 @@ FNR == 1 { QN = 1; QK[1] = "top"; QD[1] = 0; QS[1] = 0; QP[1] = 0; QA[1] = 0; QH
     # because depth returned to 0 and no partial note is printed. BR_OPEN > 0 implies the raw first
     # brace is the counted one (the walk stops at a comment and skips ${…}).
     if (BR_OPEN > 0 && index($0, "{") > 0) { $0 = substr($0, index($0, "{") + 1); opened = 1 }
-    else if (BR_HIDDEN) { next }   # a carry hid the brace: the body stays attributed (round 11)
-    else { TOPPEND = 1; next }
+    else if (BR_HIDDEN) { return }   # a carry hid the brace: the body stays attributed (round 11)
+    else { TOPPEND = 1; return }
   }
   # ⛔ AND A TOP-LEVEL HEADER WHOSE COUNTED BRACE NEVER ARRIVES MUST NOT BECOME A PHANTOM FUNCTION
   # (#2121 review round 10, P1). Taking `next` with `fn` already set left the header open with no
@@ -1335,24 +1588,6 @@ FNR == 1 { QN = 1; QK[1] = "top"; QD[1] = 0; QS[1] = 0; QP[1] = 0; QA[1] = 0; QH
     while (NESTED_N > 0 && depth <= NESTED[NESTED_N - 1]) NESTED_N--
   }
   }   # end of the non-comment function/brace bookkeeping
-  # ⛔ THE OPENER IS TAKEN FROM THE WALK, AFTER IT, ON THE RAW LINE (#2121 review round 3, P1).
-  # `HD_POSA` is where brace_delta met a `<<` at command position — never in a comment, a quote, a
-  # `$( … )`, a `${…}`, an arithmetic expansion or a `[[ … ]]` test. The delimiter token is read from
-  # `RAW`, the line as it arrived, because the bookkeeping above TRUNCATES `$0` at a header brace or at
-  # the closing brace of a one-line body, which would shift the position.
-  # ⛔ EVERY OPENER ON THE LINE, IN ORDER (#2121 review round 4, P0). Only the FIRST was recorded, so
-  # `cat <<A <<B` left the body of B unrecorded and it was walked as code. Each opener is queued; the
-  # terminator of one promotes the next (see heredoc_push/heredoc_pop).
-  # ⛔ THE OPENER LINE IS RECORDED, not inferred from FNR in the END block (#2121 review round 5,
-  # P2): FNR there is the LAST line of the file, so the row a human was asked to justify pointed at the
-  # bottom of the file instead of the heredoc that blinded the scan.
-  if (!is_comment && !in_hbody && HD_N > 0) {
-    for (hk = 1; hk <= HD_N; hk++) {
-      delim = heredoc_at(RAW, HD_POSA[hk])
-      if (delim == "") continue
-      heredoc_push(delim, (substr(RAW, HD_POSA[hk] + 2, 1) == "-"), HEREDOC_Q, FNR)
-    }
-  }
   # ⛔ A COMMENT IS NOT CODE, for the RULES and the bookkeeping too. Bookkeeping over comment text
   # let a comment containing `wc -l` silently DISABLE empty-as-pass for a whole function, while a
   # comment quoting a loop reported the comment line itself as the finding (round 2). A comment
@@ -1374,7 +1609,7 @@ FNR == 1 { QN = 1; QK[1] = "top"; QD[1] = 0; QS[1] = 0; QP[1] = 0; QA[1] = 0; QH
   # An INVALID marker exempts nothing — and is reported as its own finding.
   exempt = ((has_marker && !marker_bad) || (prev_marker && !prev_marker_bad && prev_marker_line == FNR - 1))
   if (has_marker && marker_bad)
-    printf "%s\t%d\t%s\t%s\n", FILENAME, FNR, "marker-without-justification", \
+    printf "%s\t%d\t%s\t%s\n", FILENAME, LAST_PHYSICAL, "marker-without-justification", \
       "`# verified:` carries no reason, so it does not exempt the code below and an exemption nobody can read is an exemption nobody reviewed"
 
   if (!exempt && !is_comment) {
@@ -1474,7 +1709,7 @@ FNR == 1 { QN = 1; QK[1] = "top"; QD[1] = 0; QS[1] = 0; QP[1] = 0; QA[1] = 0; QH
     # unguarded feeder. The documented correct fix is ASSIGN-and-check on the SAME line
     # (`out="$(cmd)" || return 1`), so the arm requires an ASSIGNED substitution on that line
     # (`guarded_assignment`) — a precondition that merely USES one does not count (round 5).
-    if (guard_on_captured(code) || (guarded_assignment(code) && code ~ /\|\|[ \t]*(return|exit|die|fail)([ \t;]|$)/))
+    if (guard_on_captured(code) || (guarded_assignment(code) && (GUARD_SUFFIX || code ~ /\|\|[ \t]*(return|exit|die|fail)([ \t;]|$)/)))
       fn_counter = 1
     # The counted-loop half is per VARIABLE (see counter_proof): record what this line assigns and
     # what it compares, and let the intersection decide at flush time.
@@ -1545,9 +1780,13 @@ FNR == 1 { QN = 1; QK[1] = "top"; QD[1] = 0; QS[1] = 0; QP[1] = 0; QA[1] = 0; QH
   # A function that ENDED on this line is flushed only AFTER the line rules have run on the
   # part of it that is still body (see the brace-depth block above).
   if (end_fn) flush_fn()
-  prev_marker = has_marker; prev_marker_bad = marker_bad; prev_marker_line = FNR
+  prev_marker = has_marker; prev_marker_bad = marker_bad; prev_marker_line = LAST_PHYSICAL
 }
-END {
+function finish_script(   frame) {
+      # EOF can interrupt a continued command or strand an outer queue
+      # before the substitution closes. Report the original opener.
+      for (frame = QN; heredoc == "" && frame > 0; frame--)
+        if (HD_N[frame]) queue_heredocs(HD_PREFIX, frame)
       # ⛔ AN OPEN QUOTE CARRY AT END OF FILE IS PROOF THAT THE WALK DESYNCHRONISED (#2121 review
       # round 4, P0). On a `bash -n`-clean file, ending inside a quote means some quote character was
       # never recognised: every line after it is read as quoted, no brace is counted, no function is
@@ -1590,6 +1829,22 @@ END {
         printf "%s\t%d\t%s\t%s\n", FILENAME, heredoc_line, "unterminated-heredoc", \
           (heredoc_quoted ? "a QUOTED heredoc opened and was never closed, so every line after it was SKIPPED as data — the scan of this file is PARTIAL and cannot be reported as clean" : "an UNQUOTED heredoc opened and was never closed, so every line after it was read as its body and its braces and quotes were not walked — the scan of this file is PARTIAL and cannot be reported as clean")
     }
+END {
+  finish_script()
+  # A script can itself feed another shell. Keep original source coordinates
+  # and run the same EOF checks for every body, including the last one.
+  for (sid = 1; sid <= SCRIPT_COUNT; sid++) {
+    start_script()
+    for (row = 1; row <= SCRIPT_LEN[sid]; row++) {
+      FNR = SCRIPT_SOURCE[sid, row]
+      delete SCRIPT_SOURCE[sid, row]
+      $0 = SCRIPT_LINE[sid, row]
+      delete SCRIPT_LINE[sid, row]
+      scan_line()
+    }
+    finish_script()
+  }
+}
 ' "$1"
 }
 
