@@ -656,36 +656,24 @@ stat_census() { # <flavour> <path>... → "<mtime_s> <blocks_512>" per operand, 
 # Keep exact installation roots, never a substring match on an arbitrary argument. A self-update
 # changes the bin symlink while workers can still run from the old (even deleted) directory.
 CENSUS_TEXT=""
-census_read() {
-    local rows kind root d match
-    # ax includes other accounts and non-terminal jobs. ww prevents truncation of the path.
-    # A restricted Linux procfs can make even a successful all-user ps incomplete.
-    if [[ "$OSTYPE" = linux* ]]; then
-        awk '$2 == "/proc" { seen=1; if ($4 ~ /(^|,)hidepid=([^0,]|0[^,])/) exit 1 }
-             END { if (!seen) exit 1 }' /proc/mounts || return 1
-    fi
-    rows="$(tb_timeout "$PS_TIMEOUT" "$PS_BIN" -axww -o pid=,command= 2>/dev/null |
-        awk '
-            NF < 2 || $1 !~ /^[0-9]+$/ { exit 1 }
-            {
-                exe = $2
-                if (exe ~ /(^|\/)dotnet$/) {
-                    for (i = 3; i <= NF; i++)
-                        if ($i ~ /(^|\/)Runner\.(Worker|Listener)\.dll$/) { exe = $i; break }
-                }
-                if (exe ~ /\/run\.sh$/) { sub(/\/run\.sh$/, "", exe); print "listener " exe; next }
-                if (exe !~ /(^|\/|\[)Runner\.(Worker|Listener)(\.dll)?\]?$/) next
-                kind = (exe ~ /Runner\.Worker/ ? "worker" : "listener")
-                sub(/\/Runner\.(Worker|Listener)(\.dll)?$/, "", exe)
-                if (!sub(/\/bin(\.[0-9][^\/]*)?$/, "", exe)) exe = "?"
-                print kind " " exe
-            }
-            END { if (!NR) exit 1; print "observed" }
-        ')" || return 1
-    [ -n "$rows" ] || return 1
-    CENSUS_TEXT=""
-    while read -r kind root; do
-        [ "$kind" != observed ] || continue
+# Map into a private stream. A short read, an invalid row or a missing trailer
+# must fail the pipeline before the caller replaces its last good observation.
+census_map() {
+    local row kind root d match observed=0
+    while IFS= read -r row; do
+        [ "$observed" = 0 ] || return 1
+        case "$row" in
+            observed) observed=1; continue ;;
+            "worker "*|"listener "*|"launcher "*) ;;
+            *) return 1 ;;
+        esac
+        kind="${row%% *}"
+        root="${row#* }"
+        [ -n "$root" ] || return 1
+        if [ "$kind" = launcher ]; then
+            is_install "$root" || [ -f "$root/runsvc.sh" ] || continue
+            kind=listener
+        fi
         match="?"
         for d in $INSTALL_DIRS; do
             if [ "$root" = "$d" ] || { [[ "$root" = /* ]] && [ "$root" -ef "$d" ]; }; then
@@ -693,9 +681,49 @@ census_read() {
                 break
             fi
         done
-        CENSUS_TEXT+="$kind $match"$'\n'
-    done <<<"$rows"
-    return 0
+        # A separate absolute path following an identifiable command (with
+        # or without flags) is an argument. A real alias above takes priority.
+        if [[ "$match" = "?" && "$root" = *[[:space:]]/* ]] &&
+            command -v -- "${root%%[[:space:]]*}" >/dev/null 2>&1; then
+            continue
+        fi
+        printf '%s %s\n' "$kind" "$match" || return 1
+    done
+    [ "$observed" = 1 ]
+}
+
+census_read() {
+    local rows
+    # ax includes other accounts and non-terminal jobs. ww prevents truncation of the path.
+    # A restricted Linux procfs can make even a successful all-user ps incomplete.
+    if [[ "$OSTYPE" = linux* ]]; then
+        awk '$2 == "/proc" { seen=1; if ($4 ~ /(^|,)hidepid=([^0,]|0[^,])/) exit 1 }
+             END { if (!seen) exit 1 }' /proc/mounts || return 1  # portability-ok: Linux-only hidepid check, macOS uses ps below
+    fi
+    rows="$(tb_timeout "$PS_TIMEOUT" "$PS_BIN" -axww -o pid=,command= 2>/dev/null |
+        awk '
+            NF < 2 || $1 !~ /^[0-9]+$/ { exit 1 }
+            {
+                # Strip the PID, then match through the binary suffix. Splitting
+                # on spaces loses aliases even when the physical slot is known.
+                exe = $0
+                sub(/^[[:space:]]*[0-9]+[[:space:]]+/, "", exe)
+                if ($2 ~ /(^|\/)dotnet$/) {
+                    sub(/^[^[:space:]]+[[:space:]]+(exec[[:space:]]+)?/, "", exe)
+                }
+                if (!match(exe, /(^|\/|\[)Runner\.(Worker|Listener)(\.dll)?\]?([[:space:]]|$)/)) {
+                    if (match(exe, /\/run\.sh([[:space:]]|$)/))
+                        print "launcher " substr(exe, 1, RSTART - 1)
+                    next
+                }
+                kind = (substr(exe, RSTART, RLENGTH) ~ /Runner\.Worker/ ? "worker" : "listener")
+                exe = substr(exe, 1, RSTART - 1)
+                if (!sub(/\/bin(\.[0-9][^\/]*)?$/, "", exe)) exe = "?"
+                print kind " " exe
+            }
+            END { if (!NR) exit 1; print "observed" }
+        ' | census_map)" || return 1
+    CENSUS_TEXT="$rows"
 }
 
 census_refresh() { census_read; }
@@ -823,6 +851,37 @@ cap_reached() {
     [ "$(( FREED_MB + UNSIZED_MB + pending ))" -gt "$MAX_MB" ]
 }
 
+still_idle() {
+    local path="$1" install="$2" _live
+    # Keep the pass-start evidence for later slots.
+    local CENSUS_TEXT="$CENSUS_TEXT"
+    # ⛔ RE-PROBE IMMEDIATELY BEFORE THE DESTRUCTIVE CALL, AGAINST A FRESH CENSUS. The classification
+    # above can be minutes old on a box whose `du` is slow, and a job that started in that window must
+    # not lose its cache. ⛔ THE REFRESH COMES FIRST AND ITS FAILURE IS FATAL TO THE REMOVAL: without
+    # it `install_live` would answer from the pass-start text and the `toctou` arm could never fire
+    # (#4169 review) — a documented gate that cannot act is worse than no gate.
+    if ! census_refresh; then
+        UNMEASURABLE=$((UNMEASURABLE + 1))
+        log_line "KEPT   $path reason=toctou-census-unreadable (the re-probe could not RE-READ the process table; NOT removed)"
+        return 1
+    fi
+    if [ "$install" = "-" ]; then
+        any_live_now; _live=$?
+    else
+        install_live "$install"; _live=$?
+    fi
+    case "$_live" in
+        1) ;;
+        0) SKIPPED_LIVE=$((SKIPPED_LIVE + 1))
+           log_line "SKIPPED-LIVE $path reason=toctou:${LIVE_REASON} (a job started during the pass)"
+           return 1 ;;
+        *) UNMEASURABLE=$((UNMEASURABLE + 1))
+           log_line "KEPT   $path reason=toctou:${LIVE_REASON} live=unknown"
+           return 1 ;;
+    esac
+    return 0
+}
+
 # reap_one <path> <size-mb|?-> <kind> <install|-> — the ONE destructive call, gated three ways.
 #   1. the cap (a pass may not become the load problem it exists to fix)
 #   2. a RE-PROBE against a FRESH process census, immediately before removal
@@ -830,9 +889,7 @@ cap_reached() {
 # `<install>` names the install whose liveness the re-probe re-asks; `-` is the SHARED cache root,
 # whose question is the population's (any install live), because that root is not one install's.
 reap_one() {
-    local path="$1" size="$2" kind="$3" install="$4" _live _pending _q _arc
-    # A per-candidate refresh must not replace the pass-start evidence for later slots.
-    local CENSUS_TEXT="$CENSUS_TEXT"
+    local path="$1" size="$2" kind="$3" install="$4" _pending _q _arc
     # ⛔ AN UNSIZED CANDIDATE CLAIMS THE WHOLE CAP (#4169 review, P3). `${size%%[!0-9]*}` collapsed
     # every `?` (a `du` that timed out on a 40–50 GB tree) to 0, so such a pass was uncapped: the cap
     # promised in the docs bounded nothing on exactly the population it was written for.
@@ -853,47 +910,21 @@ reap_one() {
         esac
         return 0
     fi
-    # ⛔ RE-PROBE IMMEDIATELY BEFORE THE DESTRUCTIVE CALL, AGAINST A FRESH CENSUS. The classification
-    # above can be minutes old on a box whose `du` is slow, and a job that started in that window must
-    # not lose its cache. ⛔ THE REFRESH COMES FIRST AND ITS FAILURE IS FATAL TO THE REMOVAL: without
-    # it `install_live` would answer from the pass-start text and the `toctou` arm could never fire
-    # (#4169 review) — a documented gate that cannot act is worse than no gate.
-    if ! census_refresh; then
-        UNMEASURABLE=$((UNMEASURABLE + 1))
-        log_line "KEPT   $path reason=toctou-census-unreadable (the re-probe could not RE-READ the process table; NOT removed)"
-        return 0
-    fi
-    if [ "$install" = "-" ]; then
-        any_live_now; _live=$?
-    else
-        install_live "$install"; _live=$?
-    fi
-    case "$_live" in
-        1) ;;
-        0) SKIPPED_LIVE=$((SKIPPED_LIVE + 1))
-           log_line "SKIPPED-LIVE $path reason=toctou:${LIVE_REASON} (a job started during the pass)"
-           return 0 ;;
-        *) UNMEASURABLE=$((UNMEASURABLE + 1))
-           log_line "KEPT   $path reason=toctou:${LIVE_REASON} live=unknown"
-           return 0 ;;
-    esac
+    still_idle "$path" "$install" || return 0
     if [ ! -e "$path" ] && [ ! -L "$path" ]; then
         GONE=$((GONE + 1))
         log_line "GONE   $path reason=vanished-at-removal (nothing removed by this class, and not an abstention)"
         return 0
     fi
-    if [ "$kind" = cache ]; then
-        if [ -L "$path" ] || [ ! -x "$path" ]; then
-            UNMEASURABLE=$((UNMEASURABLE + 1))
-            log_line "KEPT   $path reason=cache-unreadable"
-            return 0
-        fi
-        if [ -e "$path/uv" ] || [ -L "$path/uv" ]; then
-            KEPT=$((KEPT + 1))
-            log_line "KEPT   $path reason=uv-managed"
-            return 0
-        fi
+    local boundary="${path%/*}"
+    [ "$kind" = cache ] && boundary="$path"
+    # The subtree scan can itself take minutes. Check for jobs on both
+    # sides of it and finish with only the direct boundary checks.
+    if [ -d "$path" ]; then
+        defer_managed_cache "$path" && return 0
+        still_idle "$path" "$install" || return 0
     fi
+    defer_removal "$path" "$boundary" direct && return 0
     # ⛔ RENAME FIRST, THEN FREE (#4169 review, P2). The probe above is only correct up to this
     # syscall: without it the window was the whole recursive delete — minutes on a 21–50 GB tree —
     # and a job that started inside it read a half-deleted cache, which is the failing job this class
@@ -938,14 +969,14 @@ reap_one() {
 # than an unbounded walk of a tree nobody has measured.
 PRUNE_MAX_DEPTH=8
 
-# prune_walk <dir> <depth> — remove the OLDEST entries under <dir> until the prune has shed what it
+# prune_walk <dir> <depth> <cache-root> — remove the OLDEST entries under <dir> until the prune has shed what it
 # needs. Globals, because bash 3.2 has no by-reference locals:
 #   PW_NEED_KB    KiB the prune still has to shed   PW_FREED_KB  KiB it has shed
 #   PW_BUDGET_KB  KiB left of the per-pass cap when the prune started
 #   PW_UNITS      units removed   PW_STOP  "" | pass-cap | quarantine-failed | remove-failed-quarantined
 #   PW_SEQ/PW_TMP the per-directory listings (one bounded file per visited directory, cleaned up)
 prune_walk() {
-    local dir="$1" depth="$2" listing e m esize _arc
+    local dir="$1" depth="$2" cache_root="$3" listing e m esize _arc
     PW_SEQ=$((PW_SEQ + 1))
     listing="$PW_TMP/list.$PW_SEQ"
     if ! : >"$listing" 2>/dev/null; then PW_STOP="listing-failed"; return 0; fi
@@ -985,6 +1016,7 @@ prune_walk() {
             continue
         fi
         if [ "$esize" -le "$PW_NEED_KB" ] || [ "$depth" -ge "$PRUNE_MAX_DEPTH" ] || [ ! -d "$e" ]; then
+            if defer_removal "$e" "$cache_root"; then PW_STOP="cache-deferred"; break; fi
             CANDIDATES=$((CANDIDATES + 1))
             atomic_free "$e"
             _arc=$?
@@ -1002,8 +1034,10 @@ prune_walk() {
         fi
         # THE UNIT IS BIGGER THAN WHAT THE PRUNE STILL HAS TO SHED → DESCEND rather than delete it
         # whole: shedding 19 GB from a 39 GB install must not mean deleting a 30 GB `pip/` tree.
-        prune_walk "$e" "$((depth + 1))"
+        prune_walk "$e" "$((depth + 1))" "$cache_root"
         # ...and take the husk when the descent emptied it, so its own blocks are credited too.
+        [ -z "$PW_STOP" ] || break
+        if defer_removal "$e" "$cache_root"; then PW_STOP="cache-deferred"; break; fi
         rmdir -- "$e" 2>/dev/null || true
     done < <(sort -n -k1,1 "$listing" 2>/dev/null)
     rm -f -- "$listing" 2>/dev/null
@@ -1141,7 +1175,7 @@ live_cache_prune() {
     PW_BUDGET_KB=0
     [ "$MAX_MB" -gt 0 ] && PW_BUDGET_KB=$(( (MAX_MB - FREED_MB - UNSIZED_MB) * 1024 ))
     [ "$PW_BUDGET_KB" -lt 0 ] && PW_BUDGET_KB=0
-    prune_walk "$cache" 0
+    prune_walk "$cache" 0 "$cache"
     rm -rf -- "$PW_TMP" 2>/dev/null || true
     pruned_mb=$(( PW_FREED_KB / 1024 ))
     after_mb="$(du_mb "$cache")" || after_mb=""
@@ -1180,8 +1214,10 @@ live_cache_prune() {
 # tagged caches conservatively, including their parents. Only walk pressure candidates.
 cache_managed() {
     local path="$1" physical configured tags
+    [ ! -L "$path" ] || return 2
     [ -d "$path" ] || return 1
-    if [ "${path##*/}" = uv ] || [ -e "$path/CACHEDIR.TAG" ]; then
+    [ -r "$path" ] && [ -x "$path" ] || return 2
+    if [ "${path##*/}" = uv ] || [ -e "$path/CACHEDIR.TAG" ] || [ -L "$path/CACHEDIR.TAG" ]; then
         return 0
     fi
     if [ -n "${UV_CACHE_DIR:-}" ]; then
@@ -1198,7 +1234,8 @@ cache_managed() {
     # Shared entries are checked separately. A managed sibling cannot block all reclamation.
     [ "${2:-}" != shared ] || return 1
     if [ -e "$path/uv" ] || [ -L "$path/uv" ]; then return 0; fi
-    tags="$(tb_timeout "$DU_TIMEOUT" find "$path" -name CACHEDIR.TAG -print 2>/dev/null)" || return 2
+    [ "${2:-}" != direct ] || return 1
+    tags="$(tb_timeout "$DU_TIMEOUT" find "$path" \( -name CACHEDIR.TAG -o -type d -name uv \) -print 2>/dev/null)" || return 2
     [ -n "$tags" ]
 }
 
@@ -1211,6 +1248,44 @@ defer_managed_cache() {
         *) UNMEASURABLE=$((UNMEASURABLE + 1)); log_line "KEPT   $1 reason=cache-unreadable" ;;
     esac
     return 0
+}
+
+# Recheck the selected subtree and each enclosing cache boundary after slow
+# probes. A tag on a parent protects even a single file in a live prune.
+defer_removal() {
+    local path="$1" boundary="$2"
+    case "$path" in
+        "$boundary"|"$boundary"/*) ;;
+        *) UNMEASURABLE=$((UNMEASURABLE + 1)); log_line "KEPT   $path reason=outside-cache"; return 0 ;;
+    esac
+    defer_managed_cache "$path" "${3:-}" && return 0
+    while [ "$path" != "$boundary" ]; do
+        path="${path%/*}"
+        defer_managed_cache "$path" shared && return 0
+    done
+    return 1
+}
+
+# Leave overlapping trees to the population-wide sweep, even when an alias
+# places the shared root inside a different slot's local cache.
+defer_shared_overlap() {
+    local path="$1" physical shared root
+    [ -n "$SHARED_DIRS" ] && [ -d "$path" ] || return 1
+    physical="$(cd -P -- "$path" && pwd -P)" || physical=""
+    for shared in $SHARED_DIRS; do
+        root="$(cd -P -- "$shared" && pwd -P)" || root=""
+        if [ -z "$physical" ] || [ -z "$root" ]; then
+            UNMEASURABLE=$((UNMEASURABLE + 1))
+            log_line "KEPT   $path reason=shared-path-unreadable"
+            return 0
+        fi
+        if [[ "$physical/" = "${root%/}/"* || "$root/" = "${physical%/}/"* ]]; then
+            KEPT=$((KEPT + 1))
+            log_line "KEPT   $path reason=shared-overlap shared=$shared"
+            return 0
+        fi
+    done
+    return 1
 }
 
 is_install() { [ -f "$1/bin/Runner.Listener" ] || [ -L "$1/bin/Runner.Listener" ]; }
@@ -1239,6 +1314,8 @@ sweep_install() { # <install-dir>
     if [ -e "$cache" ] || [ -L "$cache" ]; then
         if [ -L "$cache" ]; then
             _press_state="symlinked"
+        elif defer_shared_overlap "$cache"; then
+            _press_state="shared-overlap"
         elif [ "$INSTALL_TRIGGER_FREE_MB" -gt 0 ]; then
             _press="$(free_mb_for_path "$d")" || _press=""
             case "$_press" in ''|*[!0-9]*) _press="" ;; esac
@@ -1249,6 +1326,7 @@ sweep_install() { # <install-dir>
             _press_state="gate-off"
         fi
         case "$_press_state" in
+            shared-overlap) _defer="shared-overlap" ;;
             symlinked)    _defer="symlink" ;;
             unanswerable) _defer="free-unmeasurable" ;;
             warm)         _defer="free-above-trigger" ;;
@@ -1281,6 +1359,9 @@ sweep_install() { # <install-dir>
     # flight, because there a live holder means work that cannot be re-downloaded.
     # A rename of the parent also removes uv's lock. Leave the entire cache to uv maintenance.
     if [ "$live" != 2 ] && [ -z "$_defer" ] && defer_managed_cache "$cache"; then
+        _defer=managed
+    fi
+    if [ "$live" != 2 ] && { [ "$_defer" = shared-overlap ] || [ "$_defer" = managed ]; }; then
         if [ "$live" = 0 ]; then
             SKIPPED_LIVE=$((SKIPPED_LIVE + 1))
         else
@@ -1392,6 +1473,8 @@ sweep_scratch() { # <install-dir>
             log_line "KEPT   $f reason=too-young (newer than ${SCRATCH_DAYS}d)"
             continue
         fi
+        defer_shared_overlap "$f" && continue
+        defer_removal "$f" "$d/_work/_temp" && continue
         sz="$(du_mb "$f")" || sz=""
         reap_one "$f" "${sz:-?}" scratch "$d"
     done
@@ -1729,11 +1812,8 @@ if [ -z "$INSTALL_DIRS" ]; then
     log_line "reap-runner-cache: no runner install matched $RC_GLOBS — a MEASURED empty population (this box runs no CI runner in those layouts)"
 fi
 
-for d in $INSTALL_DIRS; do
-    sweep_install "$d"
-done
-
-# The shared roots last: they need every install's liveness, which the loop above just established.
+# Discover shared roots before selecting local candidates. Sweep them only
+# after every installation has contributed its liveness reading.
 # ⛔ THE MATCHED PATHS ARE COLLECTED UNDER `set -f` AND SWEPT AFTER IT IS RESTORED. `set -f` exists to
 # split the GLOB LIST into patterns; leaving it on while the sweep runs disabled GLOBBING INSIDE
 # `sweep_shared`, so its `for e in "$root"/*` iterated the literal string `$root/*`, matched nothing,
@@ -1784,6 +1864,9 @@ for d in $INSTALL_DIRS; do
     add_shared_dir "$_p/_cache" derived
 done
 [ -n "$SHARED_DERIVED" ] && log_line "reap-runner-cache: shared_root=derived ($SHARED_DERIVED) — a discovered install's parent is \$RUNNER_ROOT and the pool's cache root is \$RUNNER_ROOT/_cache, so this candidate cannot disagree with the pool about the default"
+for d in $INSTALL_DIRS; do
+    sweep_install "$d"
+done
 for p in $SHARED_DIRS; do
     sweep_shared "$p"
 done

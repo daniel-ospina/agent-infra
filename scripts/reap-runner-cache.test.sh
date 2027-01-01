@@ -2284,6 +2284,7 @@ PS
     chmod +x "$base/ps-users"
     mk_ps "$base/ps" "$inst" idle
     printf '  7 %s/bin/Runner.Listener run\n  8 grep %s/bin/Runner.Worker\n' "$idle" "$idle" >>"$base/ps"
+    printf '  9 %s -F %s/bin/Runner.Worker\n  10 grep -F %s/bin/Runner.Worker\n' "$(command -v grep)" "$idle" "$idle" >>"$base/ps"
     for user in cmux ci-runner; do
         mk_cache "$inst" 2; mk_cache "$idle" 2
         printf '%s 91 %s/bin.2.338.2/Runner.Worker spawnclient 1 2\n' "$user" "$inst" >"$base/ps.users"
@@ -2430,6 +2431,178 @@ case_no_install() {
     return $((CASE_FAIL > 0))
 }
 expect_pass "no installs, no shared changes" case_no_install "$OWNER"
+
+case_spaced_worker() {
+    local owner="$1" base inst out rc cmd
+    base="$(mktemp -d "$T/spaced.XXXXXX")"
+    inst="$base/gh-runner-a"
+    mk_install "$inst"; mk_cache "$inst" 2
+    ln -s "$inst" "$base/runner link"
+    mkdir -p "$base/_cache/pip"
+    : >"$inst/_work/_temp/old"; age_path "$inst/_work/_temp/old" 10
+    : >"$inst/_diag/old.log"; age_path "$inst/_diag/old.log" 10
+    : >"$inst/_diag/new.log"
+    for cmd in "$base/runner link/bin.2.338.2/Runner.Worker" "dotnet $base/runner link/bin/Runner.Worker.dll"; do
+        mk_ps "$base/ps" "$inst" idle
+        printf ' 91 %s spawnclient 1 2 %s/run.sh\n' "$cmd" "$base" >>"$base/ps"
+        out="$(run_owner "$owner" "$base" "$base/ps" --apply --min-cache-mb 1)"; rc=$?
+        case_check "$([ "$rc" = 0 ] && grep -Fq 'live=yes reason=worker-running' <<<"$out" &&
+            [ -f "$inst/.cache/pip/blob" ] && [ -f "$inst/_work/_temp/old" ] &&
+            [ -f "$inst/_diag/old.log" ] && [ -d "$base/_cache/pip" ] && echo 0 || echo 1)" \
+            "spaced worker protects all sinks ($cmd)"
+    done
+    printf ' 91 %s/missing link/bin/Runner.Worker spawnclient\n' "$base" >"$base/ps"
+    out="$(run_owner "$owner" "$base" "$base/ps" --apply --min-cache-mb 1)"; rc=$?
+    case_check "$([ "$rc" = 3 ] && grep -Fq 'live=unknown' <<<"$out" && [ -f "$inst/.cache/pip/blob" ] && echo 0 || echo 1)" \
+        "an unresolved spaced alias is unknown"
+    return $((CASE_FAIL > 0))
+}
+
+case_census_input() {
+    local owner="$1" base inst out rc mode
+    base="$(mktemp -d "$T/input.XXXXXX")"
+    inst="$base/gh-runner-a"
+    mk_install "$inst"; mk_cache "$inst" 2; mkdir -p "$base/_cache/pip"
+    # Force the old here-string past the pipe threshold. Only the child is limited.
+    awk -v d="$inst" 'BEGIN {for (i=1; i<=1600; i++) print i, d "/bin/Runner.Listener"; print 1601, d "/bin/Runner.Worker"}' >"$base/ps"
+    out="$(trap '' XFSZ; ulimit -f 4 || exit 1
+        run_owner "$owner" "$base" "$base/ps" --apply --min-cache-mb 1)"; rc=$?
+    case_check "$([ "$rc" = 0 ] && grep -Fq 'live=yes reason=worker-running' <<<"$out" &&
+        [ -f "$inst/.cache/pip/blob" ] && [ -d "$base/_cache/pip" ] && echo 0 || echo 1)" \
+        "a file-size limit cannot erase the worker at the end of a large census"
+    # Simulate a filter that drops its trailer or fails after emitting a complete stream.
+    cat >"$base/awk" <<'STUB'
+#!/bin/sh
+case "$*" in
+    *observed*)
+        "$REAL_AWK" "$@" | if [ "$INPUT_FAULT" = truncated ]; then sed '/^observed$/d'; else cat; exit 1; fi ;;
+    *) exec "$REAL_AWK" "$@" ;;
+esac
+STUB
+    chmod +x "$base/awk"
+    for mode in truncated failed; do
+        mk_cache "$inst" 2; mkdir -p "$base/_cache/pip"
+        mk_ps "$base/ps" "$inst" idle
+        out="$(REAL_AWK="$(command -v awk)" PATH="$base:$PATH" INPUT_FAULT="$mode" \
+            run_owner "$owner" "$base" "$base/ps" --apply --min-cache-mb 1)"; rc=$?
+        case_check "$([ "$rc" = 3 ] && grep -Fq 'census=unreadable' <<<"$out" &&
+            [ -f "$inst/.cache/pip/blob" ] && [ -d "$base/_cache/pip" ] && echo 0 || echo 1)" \
+            "$mode census input cannot authorize deletion"
+    done
+    return $((CASE_FAIL > 0))
+}
+
+case_shared_overlap() {
+    local owner="$1" base busy idle other shared out rc suffix
+    for suffix in .cache .cache/pip; do
+        base="$(mktemp -d "$T/overlap.XXXXXX")"
+        busy="$base/gh-runner-a"; idle="$base/gh-runner-b"; other="$base/gh-runner-c"
+        mk_install "$busy"; mk_install "$idle"; mk_install "$other"
+        mk_cache "$idle" 2; mk_cache "$other" 2; mk_ps "$base/ps" "$busy" live
+        shared="$idle/$suffix"
+        out="$(RC_TEST_PS_TABLE="$base/ps" REAP_RC_PS_BIN="$PS_STUB" REAP_RC_GLOBS="$base/gh-runner-*" \
+            REAP_RC_SHARED_GLOBS="$shared" REAP_RC_STATE_DIR="$base/state" \
+            bash "$owner" --apply --min-cache-mb 1 2>&1)"; rc=$?
+        case_check "$([ "$rc" = 0 ] && grep -Fq "SKIPPED-LIVE $shared " <<<"$out" &&
+            [ -f "$idle/.cache/pip/blob" ] && [ ! -e "$other/.cache" ] && echo 0 || echo 1)" \
+            "busy consumer protects overlapping $suffix only"
+    done
+    return $((CASE_FAIL > 0))
+}
+
+case_late_tag() {
+    local owner="$1" base inst out rc mode tag blob
+    for mode in idle shared live; do
+        base="$(mktemp -d "$T/tag.XXXXXX")"
+        inst="$base/gh-runner-a"; mk_install "$inst"; mk_ps "$base/ps" "$inst" "$mode"
+        case "$mode" in
+            idle) mk_cache "$inst" 2; tag="$inst/.cache/pip"; blob="$tag/blob" ;;
+            shared) tag="$base/_cache"; mkdir -p "$tag/pip"; blob="$tag/pip/blob"; : >"$blob" ;;
+            live) mk_cache_entries "$inst" 3 1; tag="$inst/.cache"; blob="$tag/ent3/blob" ;;
+        esac
+        # Trigger after selection, on the fresh census or on sizing the oldest live unit.
+        cat >"$base/probe" <<'STUB'
+#!/bin/sh
+if [ "$1" = -sk ]; then
+    if [ "$2" = "$TAG_DIR/ent3" ]; then : >"$TAG_DIR/CACHEDIR.TAG"; fi
+    exec du "$@"
+fi
+if [ "$MODE" != live ] && [ -f "$RC_TEST_PS_TABLE.read" ]; then : >"$TAG_DIR/CACHEDIR.TAG"; fi
+: >"$RC_TEST_PS_TABLE.read"
+cat "$RC_TEST_PS_TABLE"
+STUB
+        chmod +x "$base/probe"
+        out="$(MODE="$mode" TAG_DIR="$tag" PS_STUB="$base/probe" REAP_RC_DU_BIN="$base/probe" \
+            REAP_RC_LIVE_CACHE_CAP_MB=1 run_owner "$owner" "$base" "$base/ps" --apply --min-cache-mb 1)"; rc=$?
+        case_check "$([ "$rc" = 0 ] && [ -f "$tag/CACHEDIR.TAG" ] && [ -f "$blob" ] &&
+            grep -Fq 'reason=uv-managed' <<<"$out" && grep -Fq 'reaped=0' <<<"$out" && echo 0 || echo 1)" \
+            "$mode keeps a cache tagged after selection"
+    done
+    return $((CASE_FAIL > 0))
+}
+
+case_scan_worker() {
+    local owner="$1" base inst out rc
+    base="$(mktemp -d "$T/scan.XXXXXX")"
+    inst="$base/gh-runner-a"; mk_install "$inst"; mk_cache "$inst" 2
+    mk_ps "$base/ps" "$inst" idle
+    cat >"$base/find" <<'STUB'
+#!/bin/sh
+if [ -f "$RC_TEST_PS_TABLE.scanned" ]; then
+    printf ' 91 %s/bin/Runner.Worker spawnclient\n' "$SLOT" >>"$RC_TEST_PS_TABLE"
+fi
+: >"$RC_TEST_PS_TABLE.scanned"
+exec "$REAL_FIND" "$@"
+STUB
+    chmod +x "$base/find"
+    out="$(REAL_FIND="$(command -v find)" PATH="$base:$PATH" SLOT="$inst" \
+        run_owner "$owner" "$base" "$base/ps" --apply --min-cache-mb 1)"; rc=$?
+    case_check "$([ "$rc" = 0 ] && [ -f "$inst/.cache/pip/blob" ] &&
+        grep -Fq 'reason=toctou:worker-running' <<<"$out" && echo 0 || echo 1)" \
+        "a worker arriving during the final recursive tag scan protects its cache"
+    return $((CASE_FAIL > 0))
+}
+
+case_scratch_uv() {
+    local owner="$1" base inst scratch out rc
+    base="$(mktemp -d "$T/scratch-uv.XXXXXX")"
+    inst="$base/gh-runner-a"; mk_install "$inst"; mk_ps "$base/ps" "$inst" idle
+    scratch="$inst/_work/_temp"
+    mkdir -p "$scratch/custom" "$scratch/parent/nested"
+    : >"$scratch/custom/CACHEDIR.TAG"; : >"$scratch/custom/.lock"
+    : >"$scratch/parent/nested/CACHEDIR.TAG"; : >"$scratch/plain"
+    age_path "$scratch/custom" 10; age_path "$scratch/parent" 10; age_path "$scratch/plain" 10
+    out="$(UV_CACHE_DIR="$scratch/custom" run_owner "$owner" "$base" "$base/ps" --apply)"; rc=$?
+    case_check "$([ "$rc" = 0 ] && [ -f "$scratch/custom/.lock" ] && [ -f "$scratch/custom/CACHEDIR.TAG" ] &&
+        [ -f "$scratch/parent/nested/CACHEDIR.TAG" ] && [ ! -e "$scratch/plain" ] && echo 0 || echo 1)" \
+        "scratch protects configured and nested managed caches while reclaiming ordinary entries"
+    mkdir -p "$scratch/configured/child"; : >"$scratch/configured/child/.lock"; age_path "$scratch/configured" 10
+    out="$(UV_CACHE_DIR="$scratch/configured/child" run_owner "$owner" "$base" "$base/ps" --apply)"; rc=$?
+    case_check "$([ "$rc" = 0 ] && [ -f "$scratch/configured/child/.lock" ] && echo 0 || echo 1)" \
+        "configured scratch descendant is protected without a tag"
+    return $((CASE_FAIL > 0))
+}
+
+case_unrelated_run() {
+    local owner="$1" base inst out rc
+    base="$(mktemp -d "$T/unrelated.XXXXXX")"
+    inst="$base/gh-runner-a"; mk_install "$inst"; mk_ps "$base/ps" "$inst" idle
+    mkdir -p "$base/_cache/pip"
+    printf '#!/bin/sh\nexit 0\n' >"$base/run.sh"; chmod +x "$base/run.sh"
+    printf ' 91 %s/run.sh\n' "$base" >>"$base/ps"
+    out="$(run_owner "$owner" "$base" "$base/ps" --apply)"; rc=$?
+    case_check "$([ "$rc" = 0 ] && [ ! -e "$base/_cache/pip" ] && grep -Fq 'kind=shared-cache' <<<"$out" && echo 0 || echo 1)" \
+        "unrelated run.sh does not block shared reclaim"
+    return $((CASE_FAIL > 0))
+}
+
+expect_pass "whitespace in worker aliases" case_spaced_worker "$OWNER"
+expect_pass "census ingestion and trailer" case_census_input "$OWNER"
+expect_pass "custom shared cache overlap" case_shared_overlap "$OWNER"
+expect_pass "managed cache revalidation" case_late_tag "$OWNER"
+expect_pass "worker during tag scan" case_scan_worker "$OWNER"
+expect_pass "managed scratch entries" case_scratch_uv "$OWNER"
+expect_pass "unrelated run.sh" case_unrelated_run "$OWNER"
 
 for mutation in version user population; do
     check=case_versioned
