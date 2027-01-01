@@ -4946,6 +4946,8 @@ run_agent() { # run_agent <seconds> <logfile> <promptfile> [label]
               _pf_remedy="This does NOT clear by waiting: there is no pi on this box's PATH — install/repair the harness on the box before re-dispatching." ;;
             codex-missing)
               _pf_remedy="This does NOT clear by waiting: there is no codex binary on this box (checked CODEX_BIN, PATH, /usr/local/bin/codex, nvm, ~/.local/bin/codex, /opt/homebrew/bin/codex) — install @openai/codex before re-dispatching." ;;
+            codex-rate-limited)
+              _pf_remedy="Wait for the Codex account reset (resets_at, Unix seconds) or use an account with available quota. For a manual hold, check with its operator." ;;
             misconfigured)
               _pf_remedy="This does NOT clear by waiting: the lane's model/provider PAIR is empty, so no box could run it — fix the dispatch, not the box." ;;
             stale-code)
