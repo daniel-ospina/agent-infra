@@ -80,6 +80,8 @@ immediately when it knows its key, closing the window before the first sync tick
 
 ## Checking completion (#5042)
 
+The [sidebar completion digest](t3-completion-digest.md) consumes verified proof after settlement.
+
 A terminal turn says the worker stopped. The receiver still uses JSON `status` for that
 accounting. A status poll does no review and returns `objectiveStatus=unverified`.
 

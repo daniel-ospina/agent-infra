@@ -16,6 +16,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "mcp-servers/orchestrator"))
@@ -551,7 +552,10 @@ def check(tid, reply=None, sources=None):
         if not once(path, json.dumps(snap["metadata"])) and json.loads(path.read_text()) != snap["metadata"]:
             raise Gap("Conflicting identities for the same T3 input projection")
     saved = {"message": message, "revision": revision, "objective": key, "head": snap["head"],
-             "goalIds": snap["goals"], "workflows": snap["workflows"]}
+             "goalIds": snap["goals"], "workflows": snap["workflows"],
+             "threadId": tid, "runId": snap["run"], "projectId": snap["project"],
+             "threadCreatedAt": snap["created"],
+             "verifiedAt": datetime.now(timezone.utc).isoformat()}
     if not once(proof, json.dumps(saved)):
         raise Gap("Outcome already issued. Do not repeat it")
     return {"status": "verified", "message": message}
