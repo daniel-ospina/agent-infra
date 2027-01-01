@@ -2087,6 +2087,31 @@ test("routing: scoped key is refused for an untrusted destination, with no HTTP 
   }
 });
 
+test("routing: a generic route does not apply the Agent Infra scoped-key untrusted-destination refusal", async () => {
+  const fixture = agentInfraFixture(
+    { write_graph: "g_write", read_graphs: ["g_read"] },
+    { name: "consumer-app" },
+  );
+  try {
+    const r = await run(
+      ["status"],
+      {
+        TORTOISE_BASE_URL: "http://192.0.2.1:9",
+        TORTOISE_API_KEY: "tt_workspace",
+        TORTOISE_AGENT_INFRA_API_KEY: "tt_scoped",
+        TORTOISE_TIMEOUT_MS: "250",
+      },
+      SCRIPT,
+      { cwd: fixture.nested },
+    );
+    assert.equal(r.code, EXIT_UNAVAILABLE, `generic route should attempt its workspace-key request: ${r.stderr}`);
+    assert.equal(r.payload.status, STATUS_UNAVAILABLE);
+    assert.doesNotMatch(r.payload.message, /untrusted destination/);
+  } finally {
+    fs.rmSync(fixture.root, { recursive: true, force: true });
+  }
+});
+
 test("routing: a valid generic .tortoise.json routes its own split read/write graphs for another consumer", async () => {
   const fixture = agentInfraFixture(
     { write_graph: "g_write", read_graphs: ["g_read"] },

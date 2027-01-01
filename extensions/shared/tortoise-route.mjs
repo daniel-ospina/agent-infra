@@ -436,7 +436,8 @@ export function isTrustedTortoiseEndpoint(url) {
   }
   const host = parsed.hostname.toLowerCase().replace(/\.$/, "");
   if (parsed.protocol === "https:" && host === "api.premiselabs.co" && (parsed.port === "" || parsed.port === "443")) {
-    return true;
+    const pathname = parsed.pathname.replace(/\/+$/, "") || "";
+    return pathname === "" || pathname === "/mcp";
   }
   if (parsed.protocol === "http:" || parsed.protocol === "https:") {
     return new Set(["127.0.0.1", "localhost", "::1", "[::1]"]).has(host);

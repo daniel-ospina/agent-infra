@@ -1207,7 +1207,8 @@ mkdir -p "$GENERIC/.git"
 printf '%s\n' '{"name":"consumer-app"}' > "$GENERIC/package.json"
 printf '%s\n' '{"org":"org_test","write_graph":"g_write","read_graphs":["g_read"]}' > "$GENERIC/.tortoise.json"
 CALL_CWD="$GENERIC"
-CALL_SCOPED_KEY=""
+CALL_SCOPED_KEY="scoped-key"
+CALL_WS_KEY="stub-key"
 mode ok
 call search 'generic read'
 [ "$RC" -eq 0 ] && pass "generic split route: scoped read succeeds" \
@@ -1228,6 +1229,7 @@ for h in headers:
     assert h.get("x-tortoise-read-graphs") == "g_read", h
     assert h.get("x-tortoise-write-graph") == "g_write", h
     assert h.get("x-tortoise-org") == "org_test", h
+    assert h.get("authorization") == "Bearer stub-key", h
 PY
 mode ok
 call evidence 'MEASURED: 3 things' --to pt_target
@@ -1367,6 +1369,82 @@ assert m._route_graph_for_tool("tortoise_search_knowledge")[1], "ambiguous read 
 assert m._route_graph_for_tool("tortoise_create_entity")[1], "read-only write must refuse"
 m.ROUTE["readGraphs"] = ["*"]
 assert m._route_graph_for_tool("tortoise_search_knowledge") == (None, None), "wildcard read passthrough"
+# More schema edges: reserved sentinels, wrong types, dedupe, base-dir search order, symlink .git,
+# route branch missing key, v2 conflict/default translation.
+with tempfile.TemporaryDirectory() as td:
+    os.makedirs(os.path.join(td, ".git"))
+    open(os.path.join(td, "package.json"), "w").write('{"name":"consumer-app"}')
+    rp = os.path.join(td, ".tortoise.json")
+    def load2(obj):
+        open(rp, "w").write(obj if isinstance(obj, str) else json.dumps(obj))
+        return m._load_route(td)
+    for bad in [
+        {"org": "bad\u0001org", "write_graph": "g1", "read_graphs": ["g1"]},
+        {"org": "\u00e9", "write_graph": "g1", "read_graphs": ["g1"]},
+        {"org": "*", "write_graph": "g1", "read_graphs": ["g1"]},
+        {"write_graph": "__none__", "read_graphs": ["g1"]},
+        {"write_graph": "*", "read_graphs": ["g1"]},
+        {"write_graph": "g1", "read_graphs": ["*"]},
+        {"write_graph": "g1", "read_graphs": "g1"},
+        [], "string-route",
+    ]:
+        assert load2(bad)["kind"] == "error", bad
+    ded = load2({"write_graph": "g1", "read_graphs": ["g1", "g1"]})
+    assert ded["readGraphs"] == ["g1"] and ded["headers"]["X-Tortoise-Read-Graphs"] == "g1", ded
+    # Base-directory .tortoise.json wins over the checkout root.
+    open(os.path.join(td, ".tortoise.json"), "w").write(json.dumps({"write_graph": "g_root", "read_graphs": ["g_root"]}))
+    sub = os.path.join(td, "sub")
+    os.makedirs(sub)
+    open(os.path.join(sub, ".tortoise.json"), "w").write(json.dumps({"write_graph": "g_sub", "read_graphs": ["g_sub"]}))
+    assert m._load_route(sub)["graph"] == "g_sub"
+    deep = os.path.join(sub, "deep")
+    os.makedirs(deep)
+    assert m._load_route(deep)["graph"] == "g_root"
+    # Python symlinked .git marker is ignored (no route found from a nested dir).
+    pdir = tempfile.mkdtemp()
+    os.makedirs(os.path.join(pdir, "a", "b"))
+    open(os.path.join(pdir, "package.json"), "w").write('{"name":"agent-infra"}')
+    open(os.path.join(pdir, ".tortoise.json"), "w").write(json.dumps({"write_graph": m._AGENT_INFRA_GRAPH, "read_graphs": [m._AGENT_INFRA_GRAPH]}))
+    os.symlink(os.path.join(td, ".git"), os.path.join(pdir, ".git"))
+    assert m._load_route(os.path.join(pdir, "a", "b"))["kind"] == "none"
+    # _read_small_file refuses symlinks and files over its bound.
+    small = os.path.join(td, "small.txt")
+    open(small, "w").write("ok")
+    linkf = os.path.join(td, "link.txt")
+    os.symlink(small, linkf)
+    assert m._read_small_file(linkf, 100) is None
+    big = os.path.join(td, "big.txt")
+    open(big, "w").write("x" * 101)
+    assert m._read_small_file(big, 100) is None
+    # Route-branch missing-key refusal (Python client itself, no workspace/scoped key).
+    old_env = {k: os.environ.pop(k, None) for k in ("TORTOISE_AGENT_INFRA_API_KEY", "TORTOISE_MCP_API_KEY", "TORTOISE_API_KEY")}
+    old_cwd = os.getcwd()
+    os.chdir(pdir)
+    m.KEY = ""
+    try:
+        try:
+            m._configure_route()
+            raise AssertionError("missing key in agent-infra route should exit 3")
+        except SystemExit as exc:
+            assert exc.code == 3, exc.code
+    finally:
+        os.chdir(old_cwd)
+        m.KEY = "x"
+        for k, v in old_env.items():
+            if v is not None:
+                os.environ[k] = v
+# v2 graph conflict is refused (exit 4) and an unmapped deferred tool still gets the explicit graph.
+m.ROUTE = {"kind": "route", "identity": "generic", "routeFile": ".tortoise.json",
+           "writeGraph": "g_read", "writeGraphPresent": True, "readOnly": False,
+           "readGraphs": ["g_read"], "readGraphsPresent": True, "graph": "g_read", "headers": {}}
+m.KEY = "x"
+try:
+    m._v2_tool_call("tortoise_search_knowledge", {"query": "x", "graph": "g_other"})
+    raise AssertionError("conflicting graph should exit 4")
+except SystemExit as exc:
+    assert exc.code == 4, exc.code
+name, args = m._v2_tool_call("tortoise_custom_tool", {"x": 1})
+assert name == "tortoise_custom_tool" and args.get("graph") == "g_read", (name, args)
 PY
 # Linked worktree resolves the main checkout's .tortoise.json fallback.
 WT_MAIN="$TMP/scoped-wt-main"
@@ -1399,7 +1477,7 @@ for _case in symlink oversize; do
   if [ "$_case" = symlink ]; then
     ln -s "$SCOPED/.tortoise.json" "$FX/.tortoise.json"
   else
-    python3 -c 'import sys; open(sys.argv[1],"w").write("{" + " "*(70*1024) + "}")' "$FX/.tortoise.json"
+    python3 -c 'import json,sys; open(sys.argv[1],"w").write(json.dumps({"write_graph":sys.argv[2],"read_graphs":[sys.argv[2]]}) + " "*(70*1024))' "$FX/.tortoise.json" "$AI_GRAPH"
   fi
   CALL_CWD="$FX/sub"
   CALL_SCOPED_KEY="scoped-key"
@@ -1412,8 +1490,8 @@ done
 CALL_CWD="$UNSCOPED"
 CALL_SCOPED_KEY=""
 CALL_WS_KEY="stub-key"
-# Missing / malformed / conflicting / forbidden-key routes must refuse BEFORE any request.
-for _case in missing malformed conflicting forbidden; do
+# Missing / malformed / conflicting / forbidden-key / multi-read routes must refuse BEFORE any request.
+for _case in missing malformed conflicting forbidden multiread; do
   FX="$TMP/scoped-$_case"
   mkdir -p "$FX/.git" "$FX/sub"
   printf '%s\n' '{"name":"agent-infra"}' > "$FX/package.json"
@@ -1422,6 +1500,7 @@ for _case in missing malformed conflicting forbidden; do
     malformed) printf '%s' '{bad json' > "$FX/.tortoise.json" ;;
     conflicting) printf '%s\n' '{"write_graph":"g_2b7e4c9d1a6f8035","read_graphs":["g_21f41bcd658a4886b6f4ba7939"]}' > "$FX/.tortoise.json" ;;
     forbidden) printf '%s\n' "{\"write_graph\":\"$AI_GRAPH\",\"read_graphs\":[\"$AI_GRAPH\"],\"host\":\"https://evil.example\"}" > "$FX/.tortoise.json" ;;
+    multiread) printf '%s\n' "{\"write_graph\":\"$AI_GRAPH\",\"read_graphs\":[\"$AI_GRAPH\",\"g_other\"]}" > "$FX/.tortoise.json" ;;
   esac
   CALL_CWD="$FX/sub"
   mode ok
