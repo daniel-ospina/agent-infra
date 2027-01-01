@@ -975,8 +975,9 @@ def fetch_rest_check_runs(
 
 _CHECK_RANK = {
     "SUCCESS": 1,
-    "IN_FLIGHT": 2,
-    "COMPLETED_NON_SUCCESS": 3,
+    "CANCELLED": 2,
+    "IN_FLIGHT": 3,
+    "COMPLETED_NON_SUCCESS": 4,
 }
 
 
@@ -991,6 +992,8 @@ def _classify_single_entry(entry: dict) -> str:
         return "IN_FLIGHT"
     if co == "success":
         return "SUCCESS"
+    if co == "cancelled":
+        return "CANCELLED"
     return "COMPLETED_NON_SUCCESS"
 
 
@@ -1172,7 +1175,7 @@ def resolve_surface_verdict(file_state: str, surface_guard_state: str) -> str:
         return "HOLD_UNREADABLE_FILES"
     if surface_guard_state == "IN_FLIGHT":
         return "HOLD_INFLIGHT"
-    if surface_guard_state == "MISSING":
+    if surface_guard_state in ("MISSING", "CANCELLED"):
         return "HOLD_MISSING_CHECK"
     if surface_guard_state == "SUCCESS" and file_state in (
         "TOUCHES_CODE_ONLY",
