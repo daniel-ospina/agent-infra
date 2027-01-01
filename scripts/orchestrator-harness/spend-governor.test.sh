@@ -920,6 +920,93 @@ arm_settle_token_bounds() {
 }
 
 # ─────────────────────────────────────────────────────────────────────────────
+# 23. jq ROW-CONSTRUCTION GUARD (#5140) — a failed `jq -cn` must not append a blank line.
+# `append_row "$(jq -cn ...)"` discards jq's exit status: a jq failure yields an empty string,
+# `printf '%s\n' "" >> ledger` appends a BLANK LINE, and the verb exits 0. Both unguarded sites
+# (`cmd_settle`, `cmd_reset_breaker`) must instead exit 2 with an explicit stderr error and append
+# 0 bytes / 0 blank lines.
+# ─────────────────────────────────────────────────────────────────────────────
+# A jq shim that fails ONLY row construction (`jq -cn`) so the governor's other jq reads keep
+# working. Echoes the shim directory; the caller prepends it to PATH and restores PATH itself.
+install_jq_cn_failing_shim() {
+  local d real
+  real="$(command -v jq)"
+  d="$(mktemp -d)"
+  cat > "$d/jq" <<SH
+#!/usr/bin/env bash
+for a in "\$@"; do
+  case "\$a" in -cn) printf 'jq: simulated row-construction failure\n' >&2; exit 5 ;; esac
+done
+exec "$real" "\$@"
+SH
+  chmod +x "$d/jq"
+  printf '%s' "$d"
+}
+
+arm_settle_jq_guard() {
+  fresh_dir
+  "$G" settle --dispatch-id seed --pr 1 --class product --outcome landed --tokens 1000000 --quiet
+  local f="$PI_CODING_AGENT_DIR/audit/provider-failover.jsonl"
+  local before_bytes before_lines
+  before_bytes="$(wc -c < "$f" | tr -d ' ')"
+  before_lines="$(wc -l < "$f" | tr -d ' ')"
+  local shim saved_path rc=0 errf
+  shim="$(install_jq_cn_failing_shim)"
+  errf="$PI_CODING_AGENT_DIR/settle-jq.err"
+  saved_path="$PATH"
+  PATH="$shim:$PATH"; export PATH
+  "$G" settle --dispatch-id jqfail --pr 50 --class remediation --outcome failed --tokens 1234 --quiet >/dev/null 2>"$errf" || rc=$?
+  PATH="$saved_path"; export PATH
+  rm -rf "$shim"
+  [ "$rc" -eq 2 ]
+  ck "settle-jq-guard: a failed jq -cn row build exits 2 (EXIT_USAGE)" $? "rc=$rc"
+  grep -q 'spend-governor: settle:' "$errf" && grep -q 'could NOT be built' "$errf"
+  ck "settle-jq-guard: explicit stderr error names settle and the failed row construction" $? "stderr=$(cat "$errf")"
+  local after_bytes after_lines
+  after_bytes="$(wc -c < "$f" | tr -d ' ')"
+  after_lines="$(wc -l < "$f" | tr -d ' ')"
+  [ "$after_bytes" -eq "$before_bytes" ] && [ "$after_lines" -eq "$before_lines" ]
+  ck "settle-jq-guard: appends 0 bytes and 0 lines to the ledger" $? "bytes $before_bytes->$after_bytes lines $before_lines->$after_lines"
+  [ "$(grep -c '^[[:space:]]*$' "$f")" -eq 0 ]
+  ck "settle-jq-guard: ledger keeps 0 blank lines" $?
+}
+
+arm_reset_breaker_jq_guard() {
+  fresh_dir
+  "$G" settle --dispatch-id seed --pr 1 --class product --outcome landed --tokens 1000000 --quiet
+  local i
+  for i in 1 2 3; do
+    "$G" settle --dispatch-id "rf$i" --pr "6$i" --class remediation --outcome failed --tokens 1000 --quiet
+  done
+  local f="$PI_CODING_AGENT_DIR/audit/provider-failover.jsonl"
+  local before_bytes before_lines
+  before_bytes="$(wc -c < "$f" | tr -d ' ')"
+  before_lines="$(wc -l < "$f" | tr -d ' ')"
+  local shim saved_path rc=0 errf
+  shim="$(install_jq_cn_failing_shim)"
+  errf="$PI_CODING_AGENT_DIR/reset-jq.err"
+  saved_path="$PATH"
+  PATH="$shim:$PATH"; export PATH
+  "$G" reset-breaker --by operator --reason 'simulated jq failure test' >/dev/null 2>"$errf" || rc=$?
+  PATH="$saved_path"; export PATH
+  rm -rf "$shim"
+  [ "$rc" -eq 2 ]
+  ck "reset-jq-guard: a failed jq -cn row build exits 2 (EXIT_USAGE)" $? "rc=$rc"
+  grep -q 'spend-governor: reset-breaker:' "$errf" && grep -q 'could NOT be built' "$errf"
+  ck "reset-jq-guard: explicit stderr error names reset-breaker and the failed row construction" $? "stderr=$(cat "$errf")"
+  local after_bytes after_lines
+  after_bytes="$(wc -c < "$f" | tr -d ' ')"
+  after_lines="$(wc -l < "$f" | tr -d ' ')"
+  [ "$after_bytes" -eq "$before_bytes" ] && [ "$after_lines" -eq "$before_lines" ]
+  ck "reset-jq-guard: appends 0 bytes and 0 lines to the ledger" $? "bytes $before_bytes->$after_bytes lines $before_lines->$after_lines"
+  [ "$(grep -c '^[[:space:]]*$' "$f")" -eq 0 ]
+  ck "reset-jq-guard: ledger keeps 0 blank lines" $?
+  local r; r="$(dec --pr 61 --class remediation --est-tokens 1)"
+  [ "${r%%|*}" -eq 4 ] && [ "$(field_of "$r" reason)" = "breaker-open" ]
+  ck "reset-jq-guard: breaker is STILL OPEN after the failed reset (exit 4, reason=breaker-open)" $? "got $r"
+}
+
+# ─────────────────────────────────────────────────────────────────────────────
 # THE MUTATION TABLE — each cap mutated, and the matching arm MUST go RED.
 #
 # ⛔ WHY THIS IS THE REAL TEST: a governor that allows everything passes every arm above if the
@@ -963,6 +1050,8 @@ est-tokens-bound|is_uint_bound "$est"|is_uint "$est"|arm_settle_token_bounds
 pct-leading-zero|case "$1" in 0) ;; [1-9]*) ;; *) return 1 ;; esac|:|arm_settle_token_bounds
 settle-token-bound|if [ "$tokens" != "null" ] && ! is_uint_bound "$tokens"; then|if [ "$tokens" != "null" ] && ! is_uint "$tokens"; then|arm_settle_token_bounds
 zero-normalize|if $s == 0 then 0 else|if false then 0 else|arm_settle_token_bounds
+settle-jq-row-guard|if [ "$settle_row_ok" -eq 0 ]; then|if false; then|arm_settle_jq_guard
+reset-jq-row-guard|if [ "$reset_row_ok" -eq 0 ]; then|if false; then|arm_reset_breaker_jq_guard
 '
 
 # A MODE mutation cannot be a text replacement, so it gets its own table. The claim it pins is the
@@ -1052,7 +1141,8 @@ for a in arm_allowed arm_held arm_frozen arm_breaker arm_unreadable arm_attempt_
          arm_ceiling_arithmetic arm_report arm_usage arm_ledger arm_reads_transcript_meter \
          arm_unmeasured arm_unattributed arm_append_failure arm_env_bypass arm_missing_ledger \
          arm_exec_bit arm_attempt_cap_class arm_invalid_ledger_rows arm_failed_settle_barrier \
-         arm_breaker_latch arm_settle_token_bounds; do
+         arm_breaker_latch arm_settle_token_bounds arm_settle_jq_guard \
+         arm_reset_breaker_jq_guard; do
   "$a"
 done
 
