@@ -586,5 +586,51 @@ ln -s "$TMP" "$RUNNER_ROOT/gh-runner-x64-99/_work"
 out=$(CI_RUNNER_POOL_TOOL=$(fake_pool 0) bash "$SUT" --count 99 --fallback auto 2>&1); rc=$?
 check "existing registration cannot hide indirect work ownership" 6 "$rc" "slot-owner" "$out"
 
+# Isolate ownership from the mode, type and symlink checks.
+slot="$RUNNER_ROOT/gh-runner-x64-97"
+mkdir -p "$slot/_work" "$TMP/stat-bin" && chmod 755 "$slot/_work" || exit 1
+[[ -d "$slot/_work" && ! -L "$slot/_work" && -r "$slot/_work" && -w "$slot/_work" && -x "$slot/_work" ]] || exit 1
+real_stat=$(command -v stat) || exit 1
+cat >"$TMP/stat-bin/stat" <<'STUB'
+#!/bin/sh
+if [ "$3" = "$RUNNER_ROOT/gh-runner-x64-97/_work" ]; then
+  case "$TEST_STAT" in
+    mismatch) echo "$((TEST_UID + 1))" ;;
+    failed) echo "$TEST_UID"; exit 1 ;;
+    malformed) echo unknown ;;
+    empty) exit 0 ;;
+  esac
+  exit 0
+fi
+exec "$REAL_STAT" "$@"
+STUB
+chmod +x "$TMP/stat-bin/stat" || exit 1
+: >"$TMP/calls.log"
+for expected in 8 6; do
+  if [ "$expected" = 6 ]; then : >"$slot/.runner"; fi
+  for probe in mismatch failed malformed empty; do
+    out=$(PATH="$TMP/stat-bin:$PATH" REAL_STAT="$real_stat" TEST_STAT="$probe" TEST_UID="$EUID" \
+      CI_RUNNER_POOL_TOOL=$(fake_pool 0) bash "$SUT" --count 97 --fallback auto 2>&1); rc=$?
+    check "owner probe $probe refuses slot with rc $expected" "$expected" "$rc" "slot-owner path=$slot/_work" "$out"
+  done
+done
+[ ! -s "$TMP/calls.log" ] || bad "owner probe refusal reached the pool"
+
+slot="$RUNNER_ROOT/gh-runner-x64-96"
+[ ! -e "$slot" ] && [ ! -L "$slot" ] || exit 1
+cat >"$TMP/fake-pool-indirect.sh" <<'STUB'
+#!/usr/bin/env bash
+set -e
+slot="$RUNNER_ROOT/gh-runner-x64-96"
+mkdir "$slot"
+: >"$slot/.runner"
+ln -s "$RUNNER_ROOT" "$slot/_work"
+exit 0
+STUB
+out=$(CI_RUNNER_POOL_TOOL="$TMP/fake-pool-indirect.sh" bash "$SUT" --count 96 --fallback auto 2>&1); rc=$?
+[ -f "$slot/.runner" ] && [ -L "$slot/_work" ] || bad "pool did not create the indirect slot"
+check "recheck ownership after successful pool registration" 6 "$rc" "slot-owner path=$slot/_work" "$out"
+[[ "$out" != *added=1* ]] || bad "unsafe registration reported as added"
+
 printf '\n%s\n' "install-ci-runner-x64: pass=$pass fail=$fail"
 [ "$fail" -eq 0 ] || exit 1

@@ -288,6 +288,7 @@ PS_SEQ_STUB="$T/ps-stub-seq"
 cat >"$PS_SEQ_STUB" <<'STUB'
 #!/bin/sh
 if [ "$*" = "-p 91 -o comm=" ]; then echo Runner.Worker; exit 0; fi
+if [ "$*" = "-p 92 -o comm=" ]; then echo /usr/bin/grep; exit 0; fi
 n=$(cat "$RC_TEST_PS_SEQ_N" 2>/dev/null || echo 0)
 n=$((n + 1))
 printf '%s' "$n" >"$RC_TEST_PS_SEQ_N"
@@ -2504,6 +2505,89 @@ case_spaced_worker() {
     return $((CASE_FAIL > 0))
 }
 
+case_dotnet() {
+    local owner="$1" mode phase base a b alias cmd pid out rc reason cap attempt
+    for mode in alias exec untracked real runtime roll listener mixed grep config normal; do
+        for phase in initial refresh; do
+            if [ "$mode" = real ]; then
+                [[ "$OSTYPE" = linux* && "$phase" = initial ]] || continue
+            fi
+            base="$(mktemp -d "$T/dotnet.XXXXXX")" || return 1
+            a="$base/gh-runner-a"; b="$base/gh-runner-b"
+            mk_install "$a"; mk_install "$b"; mk_cache "$a" 2; mk_cache "$b" 2
+            mkdir -p "$base/_cache/pip"
+            : >"$base/_cache/pip/blob"
+            : >"$a/_work/_temp/old"; age_path "$a/_work/_temp/old" 10
+            : >"$a/_diag/old.log"; age_path "$a/_diag/old.log" 10
+            : >"$a/_diag/new.log"
+            mk_ps "$base/idle" "$a" idle
+            case "$mode" in
+                alias|exec|untracked|real)
+                    alias="$base/dotnet $b"
+                    [ "$mode" != exec ] || alias="$base/dotnet exec $b"
+                    mkdir -p "${alias%/*}" || return 1
+                    if [ "$mode" = untracked ]; then
+                        mkdir "$alias" || return 1
+                    else
+                        ln -s "$a" "$alias" || return 1
+                    fi
+                    cmd="$alias/bin.2.338.2/Runner.Worker" ;;
+                runtime) cmd="dotnet exec --runtimeconfig Runner.Worker.runtimeconfig.json Runner.Worker.dll spawnclient 1 2" ;;
+                roll) cmd="dotnet --roll-forward Major Runner.Worker.dll" ;;
+                listener|mixed) cmd="dotnet --roll-forward Major Runner.Listener.dll" ;;
+                grep) cmd="grep Runner.Worker.dll file" ;;
+                config) cmd="dotnet exec --runtimeconfig Runner.Worker.runtimeconfig.json other.dll" ;;
+                normal) cmd="dotnet $b/bin/Runner.Worker.dll" ;;
+            esac
+            if [ "$mode" = real ]; then
+                # Capture only this child so unrelated host processes cannot mask a misattribution.
+                mkdir -p "$a/bin.2.338.2" && cp "$(command -v sleep)" "$cmd" || return 1
+                "$cmd" 2 & pid=$!
+                # The first snapshot may precede exec.
+                for attempt in 1 2 3 4 5; do
+                    ps -ww -p "$pid" -o pid=,command= >"$base/active" || return 1
+                    grep -Fq "$cmd 2" "$base/active" && break
+                done
+                wait "$pid" || return 1
+                grep -Fq "$cmd 2" "$base/active" || return 1
+            else
+                pid=91
+                [ "$mode" != grep ] || pid=92
+                printf '%s %s\n' "$pid" "$cmd" >"$base/active"
+            fi
+            cap=0
+            if [ "$mode" = mixed ]; then
+                printf '93 %s/bin/Runner.Worker spawnclient\n' "$a" >>"$base/active"
+                cap=1
+            fi
+            reason="live=unknown reason=unattributed-runner-process"
+            if [ "$phase" = refresh ]; then
+                printf '%s\n' "$base/idle" >"$base/seq"
+                reason="reason=toctou:unattributed-runner-process"
+            fi
+            printf '%s\n' "$base/active" >>"$base/seq"
+            out="$(REAP_RC_LIVE_CACHE_CAP_MB="$cap" RC_TEST_PS_SEQ="$base/seq" RC_TEST_PS_SEQ_N="$base/n" PS_STUB="$PS_SEQ_STUB" \
+                run_owner "$owner" "$base" "$base/idle" --apply --min-cache-mb 1)"; rc=$?
+            case "$mode" in
+                normal|grep|config)
+                    case_check "$([ "$rc" = 0 ] && grep -Fq "REAPED $a/.cache" <<<"$out" &&
+                        [ ! -e "$a/.cache" ] && [ ! -e "$a/_work/_temp/old" ] && [ ! -e "$a/_diag/old.log" ] &&
+                        echo 0 || echo 1)" "$mode $phase allows idle sibling cleanup"
+                    if [ "$mode" = normal ]; then
+                        case_check "$([ -f "$b/.cache/pip/blob" ] && grep -Fq 'worker-running' <<<"$out" &&
+                            echo 0 || echo 1)" "$phase attributes the DLL to its slot"
+                    fi ;;
+                *)
+                    case_check "$([ "$rc" = 3 ] && grep -Fq "$reason" <<<"$out" &&
+                        [ -f "$a/.cache/pip/blob" ] && [ -f "$a/_work/_temp/old" ] &&
+                        [ -f "$a/_diag/old.log" ] && [ -f "$base/_cache/pip/blob" ] &&
+                        echo 0 || echo 1)" "$mode $phase protects all sinks as unattributed (rc=$rc)" ;;
+            esac
+        done
+    done
+    return $((CASE_FAIL > 0))
+}
+
 case_census_input() {
     local owner="$1" base inst out rc mode
     base="$(mktemp -d "$T/input.XXXXXX")"
@@ -2525,6 +2609,16 @@ case "$*" in
         case "$INPUT_FAULT" in
             truncated) "$REAL_AWK" "$@" | sed '/^observed$/d' ;;
             failed) "$REAL_AWK" "$@"; exit 1 ;;
+            dual-short|dual-swapped|dual-empty|token-pid|token-kind)
+                cat >/dev/null || exit 1
+                case "$INPUT_FAULT" in
+                    dual-short) printf 'dual 91 worker\ndual-raw %s\n' "$SLOT" ;;
+                    dual-swapped) printf 'dual 91 worker\ndual-alt ?\ndual-raw ?\n' ;;
+                    dual-empty) printf 'dual 91 worker\ndual-raw ?\ndual-alt \n' ;;
+                    token-pid) printf 'token worker invalid\n' ;;
+                    token-kind) printf 'token unknown 91\n' ;;
+                esac
+                printf 'observed\n' ;;
             trailing|partial)
                 cat >/dev/null || exit 1
                 printf 'observed\nworker 91 %s' "$SLOT"
@@ -2534,7 +2628,7 @@ case "$*" in
 esac
 STUB
     chmod +x "$base/awk"
-    for mode in truncated failed trailing partial; do
+    for mode in truncated failed trailing partial dual-short dual-swapped dual-empty token-pid token-kind; do
         mk_cache "$inst" 2; mkdir -p "$base/_cache/pip"
         mk_ps "$base/ps" "$inst" idle
         out="$(REAL_AWK="$(command -v awk)" PATH="$base:$PATH" INPUT_FAULT="$mode" SLOT="$inst" \
@@ -2720,6 +2814,7 @@ case_unrelated_run() {
 }
 
 expect_pass "whitespace in worker aliases" case_spaced_worker "$OWNER"
+expect_pass "dotnet aliases and standalone DLL tokens" case_dotnet "$OWNER"
 expect_pass "census ingestion and trailer" case_census_input "$OWNER"
 expect_pass "custom shared cache overlap" case_shared_overlap "$OWNER"
 expect_pass "physical shared cache ancestors" case_shared_ancestors "$OWNER"

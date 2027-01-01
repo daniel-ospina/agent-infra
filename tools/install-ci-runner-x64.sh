@@ -315,11 +315,20 @@ if [[ "$OSTYPE" = linux* ]] && [ "$RUNNER_ROOT" -ef /opt ]; then
   done
 fi
 
+slot_owner_uid() {
+  case "$OSTYPE" in
+    darwin*) stat -f '%u' "$1" ;;
+    *) stat -c '%u' "$1" ;; # portability-ok: macOS uses BSD stat above
+  esac
+}
+
 check_slot_owner() {
-  local path
+  local path owner_uid
   for path in "$DIR" "$DIR/_work" "$DIR/.cache"; do
     [ -e "$path" ] || [ -L "$path" ] || continue
-    if [ -L "$path" ] || [ ! -d "$path" ] || [ ! -O "$path" ] || [ ! -r "$path" ] || [ ! -x "$path" ] || [ ! -w "$path" ]; then
+    if [ -L "$path" ] || [ ! -d "$path" ] || [ ! -r "$path" ] || [ ! -x "$path" ] || [ ! -w "$path" ] ||
+       ! owner_uid=$(slot_owner_uid "$path") || [ -z "$owner_uid" ] ||
+       [[ "$owner_uid" = *[!0-9]* ]] || [ "$owner_uid" != "$EUID" ]; then
       err "cannot-act why=slot-owner path=$path installer_uid=$EUID (no permissions changed, see docs/ops/disk-reaper.md)"
       [ -e "$DIR/.runner" ] || exit 8
       exit 6

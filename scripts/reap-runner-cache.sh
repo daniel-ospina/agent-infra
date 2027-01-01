@@ -656,14 +656,68 @@ stat_census() { # <flavour> <path>... → "<mtime_s> <blocks_512>" per operand, 
 # Keep exact installation roots, never a substring match on an arbitrary argument. A self-update
 # changes the bin symlink while workers can still run from the old (even deleted) directory.
 CENSUS_TEXT=""
+# Set the caller's match in place to avoid a subshell per process.
+match_install() {
+    local root="$1" d
+    match="?"
+    for d in $INSTALL_DIRS; do
+        if [ "$root" = "$d" ] || { [[ "$root" = /* ]] && [ "$root" -ef "$d" ]; }; then
+            match="$d"
+            break
+        fi
+    done
+}
+
+verified_grep() {
+    local comm
+    comm="$(tb_timeout "$PS_TIMEOUT" "$PS_BIN" -p "$1" -o comm= 2>/dev/null)" || return 1
+    case "$comm" in grep|*/grep) return 0 ;; *) return 1 ;; esac
+}
+
 # Map into a private stream. A short read, an invalid row or a missing trailer
 # must fail the pipeline before the caller replaces its last good observation.
 census_map() {
-    local row kind root d match pid comm observed=0
+    local row kind root match pid observed=0 root1 root2 m1 m2 exists1
     while IFS= read -r row; do
         [ "$observed" = 0 ] || return 1
         case "$row" in
             observed) observed=1; continue ;;
+            "dual "*)
+                pid="${row#dual }"
+                kind="${pid#* }"
+                pid="${pid%% *}"
+                case "$pid" in ''|*[!0-9]*) return 1 ;; esac
+                case "$kind" in worker|listener) ;; *) return 1 ;; esac
+                IFS= read -r root1 && [[ "$root1" = "dual-raw "?* ]] || return 1
+                IFS= read -r root2 && [[ "$root2" = "dual-alt "?* ]] || return 1
+                root1="${root1#dual-raw }"
+                root2="${root2#dual-alt }"
+                match_install "$root1"; m1="$match"
+                match_install "$root2"; m2="$match"
+                exists1=0
+                if [[ "$root1" = /* ]] && { [ -e "$root1" ] || [ -L "$root1" ]; }; then exists1=1; fi
+                # A literal executable path can start with "dotnet " and point
+                # at another slot. Only discard it if it has no physical witness.
+                if [ "$m1" != "?" ] && [ "$m2" != "$m1" ]; then
+                    match="?"
+                elif [ "$m1" = "?" ] && [ "$exists1" = 1 ]; then
+                    match="?"
+                elif [ "$m1" != "?" ]; then
+                    match="$m1"
+                else
+                    match="$m2"
+                fi
+                printf '%s %s\n' "$kind" "$match" || return 1
+                continue ;;
+            "token "*)
+                kind="${row#token }"
+                pid="${kind#* }"
+                kind="${kind%% *}"
+                case "$kind" in worker|listener) ;; *) return 1 ;; esac
+                case "$pid" in ''|*[!0-9]*) return 1 ;; esac
+                verified_grep "$pid" && continue
+                printf '%s ?\n' "$kind" || return 1
+                continue ;;
             "worker "*|"listener "*|"launcher "*) ;;
             *) return 1 ;;
         esac
@@ -677,19 +731,11 @@ census_map() {
             is_install "$root" || [ -f "$root/runsvc.sh" ] || continue
             kind=listener
         fi
-        match="?"
-        for d in $INSTALL_DIRS; do
-            if [ "$root" = "$d" ] || { [[ "$root" = /* ]] && [ "$root" -ef "$d" ]; }; then
-                match="$d"
-                break
-            fi
-        done
+        match_install "$root"
         # A plausible command prefix cannot disprove a worker. Require a
         # process observation before treating a grep argument as incidental.
         if [[ "$match" = "?" && "$root" = *[[:space:]]/* ]]; then
-            if comm="$(tb_timeout "$PS_TIMEOUT" "$PS_BIN" -p "$pid" -o comm= 2>/dev/null)"; then
-                case "$comm" in grep|*/grep) continue ;; esac
-            fi
+            verified_grep "$pid" && continue
         fi
         printf '%s %s\n' "$kind" "$match" || return 1
     done
@@ -707,37 +753,61 @@ census_read() {
     fi
     rows="$(tb_timeout "$PS_TIMEOUT" "$PS_BIN" -axww -o pid=,command= 2>/dev/null |
         awk '
+            function runner_worker_token(s) {
+                return s ~ /(^|\/|\[|[[:space:]])Runner\.Worker(\.dll)?\]?([[:space:]]|$)/
+            }
+            function runner_listener_token(s) {
+                return s ~ /(^|\/|\[|[[:space:]])Runner\.Listener(\.dll)?\]?([[:space:]]|$)/
+            }
             function runner_token(s) {
-                return s ~ /(^|\/|\[|[[:space:]])Runner\.(Worker|Listener)(\.dll)?\]?([[:space:]]|$)/
+                return runner_worker_token(s) || runner_listener_token(s)
+            }
+            function parse_primary(s, out,    root, rest) {
+                if (match(s, /(^|\/|\[)Runner\.Worker(\.dll)?\]?([[:space:]]|$)/))
+                    out["kind"] = "worker"
+                else if (match(s, /(^|\/|\[)Runner\.Listener(\.dll)?\]?([[:space:]]|$)/))
+                    out["kind"] = "listener"
+                else return 0
+                # A spaced alias can itself contain a runner name. Flattened
+                # argv cannot distinguish that from a second runner argument.
+                rest = substr(s, RSTART + RLENGTH)
+                root = substr(s, 1, RSTART - 1)
+                if (runner_token(root) || runner_token(rest)) {
+                    out["kind"] = "worker"
+                    root = "?"
+                } else if (!sub(/\/bin(\.[0-9][^\/]*)?$/, "", root)) root = "?"
+                out["root"] = root
+                return 1
             }
             NF < 2 || $1 !~ /^[0-9]+$/ { exit 1 }
             {
-                # Strip the PID, then match through the binary suffix. Splitting
-                # on spaces loses aliases even when the physical slot is known.
-                exe = $0
-                sub(/^[[:space:]]*[0-9]+[[:space:]]+/, "", exe)
+                raw = $0
+                sub(/^[[:space:]]*[0-9]+[[:space:]]+/, "", raw)
+                primary = parse_primary(raw, p1)
+                alternate = 0
                 if ($2 ~ /(^|\/)dotnet$/) {
-                    sub(/^[^[:space:]]+[[:space:]]+(exec[[:space:]]+)?/, "", exe)
+                    alt = raw
+                    sub(/^[^[:space:]]+[[:space:]]+(exec[[:space:]]+)?/, "", alt)
+                    alternate = parse_primary(alt, p2)
                 }
-                if (match(exe, /(^|\/|\[)Runner\.Worker(\.dll)?\]?([[:space:]]|$)/))
-                    kind = "worker"
-                else if (match(exe, /(^|\/|\[)Runner\.Listener(\.dll)?\]?([[:space:]]|$)/))
-                    kind = "listener"
+                if (primary && alternate) {
+                    kind = (p1["kind"] == "worker" || p2["kind"] == "worker") ? "worker" : "listener"
+                    print "dual " $1 " " kind
+                    print "dual-raw " p1["root"]
+                    print "dual-alt " p2["root"]
+                } else if (primary) print p1["kind"] " " $1 " " p1["root"]
+                else if (alternate) print p2["kind"] " " $1 " " p2["root"]
                 else {
-                    if (match(exe, /\/run\.sh([[:space:]]|$)/))
-                        print "launcher " $1 " " substr(exe, 1, RSTART - 1)
-                    next
+                    if (runner_worker_token(raw)) kind = "worker"
+                    else if (runner_listener_token(raw)) kind = "listener"
+                    else {
+                        if (match(raw, /\/run\.sh([[:space:]]|$)/))
+                            print "launcher " $1 " " substr(raw, 1, RSTART - 1)
+                        next
+                    }
+                    if (raw ~ /[[:space:]]/) print "token " kind " " $1
+                    else print kind " " $1 " ?"
                 }
-                # A spaced alias can itself contain a runner name. Flattened
-                # argv cannot distinguish that from a second runner argument.
-                rest = substr(exe, RSTART + RLENGTH)
-                exe = substr(exe, 1, RSTART - 1)
-                if (runner_token(exe) || runner_token(rest)) {
-                    print "worker " $1 " ?"
-                    next
-                }
-                if (!sub(/\/bin(\.[0-9][^\/]*)?$/, "", exe)) exe = "?"
-                print kind " " $1 " " exe
             }
             END { if (!NR) exit 1; print "observed" }
         ' | census_map)" || return 1
@@ -818,6 +888,8 @@ install_live() {
     local d="$1" newest
     LIVE_REASON=""
     if [ "$CENSUS" != "ok" ]; then LIVE_REASON="census-unreadable"; return 2; fi
+    # A known worker must not authorize a size-based prune over unresolved evidence.
+    if proc_has "worker ?" || proc_has "listener ?"; then LIVE_REASON="unattributed-runner-process"; return 2; fi
     # A JOB IN FLIGHT is the decisive witness: Actions spawns one `Runner.Worker` per job, so its
     # presence means the install's cache is being read right now.
     if proc_has "worker $d"; then
@@ -833,7 +905,6 @@ install_live() {
     # ⛔ AND IT ASKS A WITNESS THIS CLASS CANNOT PERTURB (`work_witness`): this very function is the
     # pre-removal re-probe, and re-deriving the freshness of the SINK'S OWN directory between two
     # removals made the class skip its own remaining candidates (#4169 review, P1).
-    if proc_has "worker ?"; then LIVE_REASON="unattributed-runner-process"; return 2; fi
     if ! newest="$(work_witness "$d")"; then LIVE_REASON="work-unreadable"; return 2; fi
     if [ "${newest:-0}" -gt 0 ] && [ "$(( $(now) - newest ))" -le "$JOB_WINDOW_S" ]; then
         LIVE_REASON="busy-work"; return 0
