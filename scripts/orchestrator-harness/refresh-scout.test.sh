@@ -5149,27 +5149,32 @@ mk_issue_json "$F/8" 8 "feat(child): unlabeled child of P0 epic by tasklist" "" 
 mk_issue_json "$F/20" 20 "fix(prose): stays own tier P2" "P2-moderate" $'> **Epic:** #10\n`**Epic:** #10`\n<!-- **Epic:** #10 -->\nrelated to #10' '{}'
 mk_issue_json "$F/21" 21 "fix(foreign): other repo Epic ref ignored" "P2-moderate" '**Epic:** other/repo#10' '{}'
 mk_issue_json "$F/22" 22 "fix(link): same-repo markdown Epic link" "P2-moderate" '**Epic:** [the epic](https://github.com/daniel-ospina/tortoise/issues/10)' '{}'
-mk_issue_json "$F/23" 23 "fix(foreign-link): foreign markdown Epic link ignored" "P2-moderate" '**Epic:** [other](https://github.com/other/repo/issues/10)' '{}'
+mk_issue_json "$F/23" 23 "fix(foreign-link): foreign markdown Epic link with #10 label ignored" "P2-moderate" '**Epic:** [#10](https://github.com/other/repo/issues/10)' '{}'
 mk_issue_json "$F/24" 24 "fix(url-dot): trailing-period Epic URL link" "P2-moderate" '**Epic:** https://github.com/daniel-ospina/tortoise/issues/10.' '{}'
 mk_issue_json "$F/25" 25 "fix(md-title): markdown Epic link with title" "P2-moderate" '**Epic:** [epic](https://github.com/daniel-ospina/tortoise/issues/10 "the epic")' '{}'
+mk_issue_json "$F/26" 26 "fix(md-angle): angle-bracket markdown Epic destination" "P2-moderate" '**Epic:** [epic](<https://github.com/daniel-ospina/tortoise/issues/10>)' '{}'
+mk_issue_json "$F/27" 27 "fix(url-quote): single-quoted bare Epic URL" "P2-moderate" "**Epic:** 'https://github.com/daniel-ospina/tortoise/issues/10'" '{}'
+mk_issue_json "$F/28" 28 "fix(url-bold): bold bare Epic URL" "P2-moderate" '**Epic:** **https://github.com/daniel-ospina/tortoise/issues/10**' '{}'
+mk_issue_json "$F/29" 29 "fix(word-hash): abc#10 is not a local ref" "P2-moderate" '**Epic:** abc#10' '{}'
 mk_issue_json "$F/30" 30 "fix(loose-task): checklist prose ref is not an edge" "P2-moderate" '' '{}'
 mk_issue_json "$F/31" 31 "fix(loose-bold): Partially-done label is not an edge" "P2-moderate" '' '{}'
+mk_issue_json "$F/33" 33 "fix(refstyle): reference-style link label is not a local ref" "P2-moderate" '**Epic:** [#10][foreign]' '{}'
 mk_issue_json "$F/70" 70 "bug(p0): standalone P0" "P0-blocker" '' '{}'
 mk_issue_json "$F/80" 80 "bug(p1): standalone P1" "P1-severe" '' '{}'
 mk_issue_json "$F/90" 90 "fix(p2): standalone P2" "P2-moderate" '' '{}'
-jq -s -c '.' "$F/10" "$F/11" "$F/5" "$F/6" "$F/7" "$F/8" "$F/20" "$F/21" "$F/22" "$F/23" "$F/24" "$F/25" "$F/30" "$F/31" "$F/70" "$F/80" "$F/90" > "$F/snap.json"
+jq -s -c '.' "$F/10" "$F/11" "$F/5" "$F/6" "$F/7" "$F/8" "$F/20" "$F/21" "$F/22" "$F/23" "$F/24" "$F/25" "$F/26" "$F/27" "$F/28" "$F/29" "$F/30" "$F/31" "$F/33" "$F/70" "$F/80" "$F/90" > "$F/snap.json"
 jq -s -c '.' "$F/10" "$F/70" > "$F/p0.json"
 jq -s -c '.' "$F/11" "$F/80" > "$F/p1.json"
-jq -s -c '.' "$F/5" "$F/20" "$F/21" "$F/22" "$F/23" "$F/24" "$F/25" "$F/30" "$F/31" "$F/90" > "$F/p2.json"
+jq -s -c '.' "$F/5" "$F/20" "$F/21" "$F/22" "$F/23" "$F/24" "$F/25" "$F/26" "$F/27" "$F/28" "$F/29" "$F/30" "$F/31" "$F/33" "$F/90" > "$F/p2.json"
 mk_gh_epic "$D" "$F/snap.json" "$F/p0.json" "$F/p1.json" "$F/p2.json"
-RF_LIMIT=20 rf "$D" refresh
+RF_LIMIT=25 rf "$D" refresh
 [ "$RC" -eq 0 ] && ok "epic-order: the pass succeeds (rc=0)" || bad "epic-order: rc=$RC — $OUT"
 POOL_SEQ="$(tr '\n' ' ' < "$D/o/.pool" 2>/dev/null)"
 CAND_SEQ="$(tr '\n' ' ' < "$D/o/candidates.txt" 2>/dev/null)"
-[ "$POOL_SEQ" = "5 6 8 22 24 25 70 7 80 20 21 23 30 31 90 " ] \
-  && ok "epic-order: effective-tier order is P0(5,6,8,22,24,25,70) -> P1(7,80) -> P2(20,21,23,30,31,90) — inherited children (incl. same-repo markdown link #22) rank AHEAD; prose/quoted/comment/foreign/link/loose-checklist refs did not boost" \
-  || bad "epic-order: pool order='$POOL_SEQ' (want '5 6 8 22 24 25 70 7 80 20 21 23 30 31 90 ') — $OUT"
-[ "$CAND_SEQ" = "5 6 8 22 24 25 70 7 80 20 21 23 30 31 90 " ] \
+[ "$POOL_SEQ" = "5 6 8 22 24 25 26 27 28 70 7 80 20 21 23 29 30 31 33 90 " ] \
+  && ok "epic-order: effective-tier order is P0(5,6,8,22,24,25,26,27,28,70) -> P1(7,80) -> P2(20,21,23,29,30,31,33,90) — inherited children (incl. markdown/angle/quoted/bold/trailing-dot links) rank AHEAD; foreign [#10](other), abc#10, reference-link, loose-checklist and Partially-done refs did not boost" \
+  || bad "epic-order: pool order='$POOL_SEQ' (want '5 6 8 22 24 25 26 27 28 70 7 80 20 21 23 29 30 31 33 90 ') — $OUT"
+[ "$CAND_SEQ" = "5 6 8 22 24 25 26 27 28 70 7 80 20 21 23 29 30 31 33 90 " ] \
   && ok "epic-order: candidates.txt carries the same strict P0->P1->P2 effective order" \
   || bad "epic-order: candidates.txt='$CAND_SEQ' (want the pool order)"
 if grep -qE '(-X|--method) (POST|PATCH|PUT|DELETE)|repos/[^ ]*/labels' "$D/bin/gh.argv" 2>/dev/null; then
@@ -5368,19 +5373,26 @@ jq -s -c '.' "$F/10" > "$F/p0.json"
 jq -s -c '.' "$F/5" "$F/9" > "$F/p2.json"
 echo '[]' > "$F/empty.json"
 mk_gh_epic "$D" "$F/snap1.json" "$F/p0.json" "$F/empty.json" "$F/p2.json"
-RF_LIMIT=12 rf "$D" refresh
+# Passes 1-2 settle checked.txt/candidates/pool-token; pass 3 (unchanged inputs) must actually SKIP.
+RF_LIMIT=12 rf "$D" refresh; OUT1="$OUT"; RC1=$RC
+RF_LIMIT=12 rf "$D" refresh; OUT2="$OUT"; RC2=$RC
 STATE1="$(head -1 "$D/o/state/emergency-class" 2>/dev/null || true)"
-# Second pass: #5 gains its Epic edge; the queue BYTES are unchanged (5 9) but the effective-P0 set
-# changes from empty to {5}, so the digest must change and the pass must NOT skip past the emergency writer.
+RF_LIMIT=12 rf "$D" refresh; OUT3="$OUT"; RC3=$RC
+# Pass 4: #5 gains its Epic edge. The queue BYTES and checked.txt are unchanged (5 9), so WITHOUT the
+# sidecar in POOL_DIGEST this pass would SKIP and leave state/emergency-class stale at OK p0=0.
 mk_issue_json "$F/5" 5 "fix(child): unlabeled effective-P0 child" "P2-moderate" '**Epic:** #10' '{}'
 jq -s -c '.' "$F/10" "$F/5" "$F/9" > "$F/snap2.json"
 mk_gh_epic "$D" "$F/snap2.json" "$F/p0.json" "$F/empty.json" "$F/p2.json"
 RF_LIMIT=12 rf "$D" refresh
 EM_P0="$(tr '\n' ' ' < "$D/o/candidates.emergency.txt" 2>/dev/null)"
 EM_STATE="$(head -1 "$D/o/state/emergency-class" 2>/dev/null || true)"
-[ "$RC" -eq 0 ] && [ "$STATE1" = "OK p0=0" ] && [ "$EM_P0" = "5 " ] && [ "$EM_STATE" = "OK p0=1" ] \
-  && ok "epic-emergency: inherited unlabeled effective-P0 #5 is in candidates.emergency.txt and state/emergency-class says OK p0=1 (not p0=0), even when .pool bytes are unchanged across passes" \
-  || bad "epic-emergency: rc=$RC state1='$STATE1' emergency='$EM_P0' class='$EM_STATE' (want 'OK p0=0', '5 ', 'OK p0=1') — $OUT"
+case "$OUT3" in
+  *"SKIPS the per-candidate pre-flight"*) SKIP3=1 ;;
+  *) SKIP3=0 ;;
+esac
+[ "$RC" -eq 0 ] && [ "$RC1" -eq 0 ] && [ "$RC2" -eq 0 ] && [ "$RC3" -eq 0 ] && [ "$STATE1" = "OK p0=0" ] && [ "$SKIP3" -eq 1 ] && [ "$EM_P0" = "5 " ] && [ "$EM_STATE" = "OK p0=1" ] \
+  && ok "epic-emergency: inherited unlabeled effective-P0 #5 reaches candidates.emergency.txt and state/emergency-class flips OK p0=0 -> OK p0=1 when the ONLY input change is the sidecar (pass 3 skipped)" \
+  || bad "epic-emergency: rc=$RC/$RC1/$RC2/$RC3 state1='$STATE1' skip3=$SKIP3 emergency='$EM_P0' class='$EM_STATE' (want OK p0=0, skip3=1, '5 ', OK p0=1) — $OUT"
 FE_SRC="$T/floor-emergency-src.sh"
 awk '/^floor_emergency\(\) \{/{f=1} f{print} f&&/^\}/{exit}' "$LOOP" > "$FE_SRC"
 if [ -s "$FE_SRC" ]; then

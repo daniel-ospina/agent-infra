@@ -4417,9 +4417,13 @@ def clean_body(body):
     return "\n".join(out)
 
 def github_issue_ref(url):
-    # Sentence punctuation and markdown link titles are not part of the URL: strip trailing
-    # punctuation before matching so `**Epic:** https://github.com/o/r/issues/10.` still links.
-    u = re.sub(r"[.,;:!?]+$", "", url.strip())
+    # Destination may be wrapped in angle brackets (markdown), quotes, or bold/emphasis markers, and
+    # may carry trailing sentence punctuation; none of those are part of the URL.
+    u = url.strip()
+    if u.startswith("<") and u.endswith(">"):
+        u = u[1:-1].strip()
+    u = u.strip("'\"`* \t")
+    u = re.sub(r"[.,;:!?]+$", "", u)
     m = re.match(r"^https?://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/issues/(\d+)(?:[/?#].*)?$", u, re.I)
     if not m:
         return None
@@ -4443,10 +4447,13 @@ def find_refs(text):
             refs.append((m.start(), r[0], r[1]))
         return " " * (m.end() - m.start())
     t = re.sub(r"https?://[^\s)>\]\"]+", blank_url, t)
-    for m in re.finditer(r"(?:(?<![\w/#])([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+))?#(\d+)\b", t):
-        qual = m.group(1)
-        same = (qual.lower() == repo_l) if qual else True
-        refs.append((m.start(), int(m.group(2)), same))
+    # Reference-style links (`[#10][foreign]`) have no inline URL to classify; consume the label so
+    # the visible `#10` is never re-parsed as a local ref.
+    t = re.sub(r"\[[^\]]*\]\[[^\]]*\]", lambda m: " " * len(m.group(0)), t)
+    for m in re.finditer(r"(?<![\w/#.&-])([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)#(\d+)\b", t):
+        refs.append((m.start(), int(m.group(2)), m.group(1).lower() == repo_l))
+    for m in re.finditer(r"(?<![\w/#.&-])#(\d+)\b", t):
+        refs.append((m.start(), int(m.group(1)), True))
     refs.sort(key=lambda x: x[0])
     return refs
 
