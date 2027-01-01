@@ -77,8 +77,7 @@ def _reading(result):
         windows.append((pct, reset))
     # If both windows bind, the later reset is when both can be available.
     pct, reset = max(windows, key=lambda w: (min(w[0], 100), w[1] or 0))
-    if pct < 100 and result.get("ordinaryUsageAllowed", True) is not True:
-        raise ValueError("recovery unconfirmed")
+    # This latch tracks window usage only. Account permission is separate.
     plan = snapshot.get("planType")
     return {"quota_ok": pct < 100, "used_pct": pct, "resets_at": reset,
             "plan_type": plan if isinstance(plan, str) else None}

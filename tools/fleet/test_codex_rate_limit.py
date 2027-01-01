@@ -119,22 +119,33 @@ class QuotaTest(unittest.TestCase):
                 self.assertEqual(before, self.state.read_bytes())
                 self.assert_reaped()
 
-    def test_invalid_or_unconfirmed_reading_cannot_clear(self):
+    def test_invalid_reading_cannot_clear(self):
         self.set_reading(100)
         self.cli("sync")
         for result in ({}, {"rateLimits": {}},
                        {"rateLimits": {"primary": {"usedPercent": "100"}}},
                        {"rateLimits": {"primary": {"usedPercent": True}}},
                        {"rateLimits": {"primary": {"usedPercent": -1}}},
-                       {"rateLimits": {"primary": {"usedPercent": 23, "resetsAt": "oops"}}},
-                       {"ordinaryUsageAllowed": None, "rateLimits": {"primary": {"usedPercent": 1}}},
-                       {"ordinaryUsageAllowed": False, "rateLimits": {"primary": {"usedPercent": 1}}}):
+                       {"rateLimits": {"primary": {"usedPercent": 23, "resetsAt": "oops"}}}):
             with self.subTest(result=result):
                 os.environ["RESULT"] = json.dumps(result)
                 response = self.cli("sync")
                 self.assertIsNone(response["quota_ok"])
                 self.assertTrue(response["active"])
                 self.assertFalse(response["blocked"])
+
+    def test_usage_threshold_controls_only_the_quota_hold(self):
+        for allowed in (True, False, None):
+            with self.subTest(ordinary_usage_allowed=allowed):
+                self.set_reading(100)
+                self.assertTrue(self.cli("sync")["active"])
+                os.environ["RESULT"] = json.dumps({
+                    "ordinaryUsageAllowed": allowed,
+                    "rateLimits": {"primary": {"usedPercent": 99}}})
+                result = self.cli("sync")
+                self.assertIs(result["quota_ok"], True)
+                self.assertFalse(result["active"])
+                self.assertFalse(result["blocked"])
 
     def test_binary_resolution_and_missing_override(self):
         self.assertEqual(quota.resolve_codex_bin(), str(self.binary))

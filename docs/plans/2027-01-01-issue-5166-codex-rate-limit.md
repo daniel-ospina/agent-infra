@@ -24,7 +24,7 @@ aboutObjects: agent-infra, issue-5166
 | Fleet sync | T3 eligibility | Verify nullable quota fields and authentication independently. |
 | Bootstrap fleet_tools | Cell installation | Test single-line registration and farm parity. |
 
-**Implementation steps** — Test the RPC and state machine, then wire both login paths and test with stub binaries. Inspect the two harness scripts for every login and exec call. Run setup parity and verify the farm list still parses. On unknown quota, keep existing behavior. For [newer responses](https://github.com/openai/codex/blob/main/codex-rs/app-server-protocol/schema/typescript/v2/GetAccountRateLimitsResponse.ts), explicit unavailable permission cannot establish recovery.
+**Implementation steps** — Test the RPC and state machine, then wire both login paths and test with stub binaries. Inspect the two harness scripts for every login and exec call. Run setup parity and verify the farm list still parses. On unknown quota, keep existing behavior. A valid reading below 100% clears the automatic quota hold. The [separate account permission field](https://github.com/openai/codex/blob/main/codex-rs/app-server-protocol/schema/typescript/v2/GetAccountRateLimitsResponse.ts) does not change the percentage threshold or establish call capability.
 
 **Rounds:** 1 (verifiers: 1, class: ops-infra)
 
