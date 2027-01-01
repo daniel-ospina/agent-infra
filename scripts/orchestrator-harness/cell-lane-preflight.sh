@@ -488,7 +488,7 @@ _pf_find_codex() {
 
 _pf_codex_login_ok() {
   local _c="$1" _pid="" _i=0 _rc=1
-  "$_c" login status >/dev/null 2>&1 </dev/null &
+  "$_c" login status >"$TMPD/login" 2>&1 </dev/null &
   _pid=$!
   while [ "$_i" -lt 5 ]; do
     kill -0 "$_pid" 2>/dev/null || break
@@ -569,6 +569,8 @@ KEY_AMBIENT=""
 if [ "$KEY_VAR_VALID" = "1" ]; then
   eval 'KEY_AMBIENT="${'"$KEY_VAR"':-}"'
 fi
+TMPD="$(mktemp -d "${TMPDIR:-/tmp}/cell-lane-preflight.XXXXXX" 2>/dev/null)" || die_usage "cannot mktemp"
+trap 'rm -rf "$TMPD"' EXIT
 KEY_SOURCE=env
 if [ -z "$KEY_AMBIENT" ]; then
   KEYS="${KEYS:-${LANE_PREFLIGHT_KEYS:-}}"
@@ -603,6 +605,10 @@ EOF
     export "$KEY_VAR=$PF_KEY"
   elif [ "${PROVIDER:-}" = "codex" ] && _pf_codex_login_ok "$CODEX_CMD"; then
     KEY_SOURCE="codex-login"
+    # Successful login status also covers locally stored API keys.
+    if grep -Eq '^API key configured|^Logged in using (an API key|API key|Amazon Bedrock)' "$TMPD/login"; then
+      KEY_SOURCE="codex-stored-key"
+    fi
   elif [ "${PROVIDER:-}" = "codex" ]; then
     emit "refused why=keys-unreadable" "path=${KEYS:-<none>} CODEX_API_KEY=unset codex_login=unauthenticated"
     exit 2
@@ -615,12 +621,36 @@ EOF
   fi
 fi
 
+# Only login-backed calls draw on the account windows. Unknown quota leaves
+# the existing bounded execution probe in charge of capability.
+if [ "$PROVIDER" = codex ] && [ "$KEY_SOURCE" = codex-login ] && [ "${LANE_PREFLIGHT_SKIP_CODEX_QUOTA:-}" != 1 ]; then
+  _pf_dir="$(dirname -- "${BASH_SOURCE[0]}")"
+  _pf_helper="$_pf_dir/../../tools/fleet/codex_rate_limit.py"
+  for _pf_home in "${CELL_HOME:-}" "${HOME:-}"; do
+    [ -f "$_pf_helper" ] && break
+    [ -n "$_pf_home" ] && _pf_helper="$_pf_home/.pi/agent/scripts/fleet/codex_rate_limit.py"
+  done
+  if [ -f "$_pf_helper" ] && _pf_quota="$(CODEX_BIN="$CODEX_CMD" python3 "$_pf_helper" sync 2>/dev/null)" &&
+     _pf_detail="$(python3 -c '
+import json, sys
+q = json.loads(sys.argv[1])
+if q.get("blocked") is not True:
+    sys.exit(1)
+manual = q.get("source") == "manual"
+reset = q.get("until") if manual else q.get("resets_at")
+plan = q.get("plan_type") or "unknown"
+print("used_pct=%s resets_at=%s plan=%s source=%s" % (
+    q.get("used_pct", "unknown"), reset or "unknown", "_".join(plan.split()),
+    "manual" if manual else "probe"))
+' "$_pf_quota" 2>/dev/null)"; then
+    emit "refused why=codex-rate-limited $_pf_detail"
+    exit 3
+  fi
+fi
+
 # ── one bounded attempt ──────────────────────────────────────────────────────────────────────────
 # The bound is OUR OWN killer: macOS ships no `timeout`, and this box may be the Mac, so a probe that
 # needs coreutils cannot run on the box that dispatches to the boxes that need probing.
-TMPD="$(mktemp -d "${TMPDIR:-/tmp}/cell-lane-preflight.XXXXXX" 2>/dev/null)" || die_usage "cannot mktemp"
-trap 'rm -rf "$TMPD"' EXIT
-
 # attempt <n> -> sets A_RC A_WALL_MS A_FIRST_MS A_KILLED A_TAIL A_BYTES
 attempt() {
   local n="$1" out="$TMPD/out.$1" start now i=0 first="" pid m_was=0
