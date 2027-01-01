@@ -1460,6 +1460,72 @@ assert_eq "$RC" 0 "G4342 clean review pass completed"
 assert_nodir "$CLEAN_REVIEW" "G4342 clean landed detached review reclaimed"
 assert_dir "$REVIEW" "G4342 held checkout survives"
 
+# Both forced classes return before the clean checkout rules. Exercise them
+# after a recovered timeout, with a separate pass per race or veto.
+for race in detached-commit late-file edited-file edited-tracked staged-only changed-lock open-detached open-init open-wip open-wip-sha; do
+    ENV="G4342-$race"; REPO="$(mk_repo "$ENV")"
+    add_origin "$REPO" "$ENV" || exit 1
+    WT="$(add_named_wt "$REPO" "$ENV-wt" feat/4342-tm)"
+    case "$race" in
+        detached-commit|open-detached) "$REAL_GIT" -C "$WT" checkout -q --detach || exit 1 ;;
+    esac
+    case "$race" in
+        detached-commit|changed-lock|open-detached|open-init)
+            printf 'initializing' >"$REPO/.git/worktrees/$ENV-wt/locked" || exit 1 ;;
+    esac
+    printf 'partial\n' >"$WT/base.txt" || exit 1
+    race_dir="$T/$ENV/race"
+    mkdir "$race_dir" || exit 1
+    for sample in 1 2; do printf '1 0 init\n' >"$race_dir/$sample"; done
+    open_rows=""
+    case "$race" in
+        open-detached|open-wip-sha)
+            open_rows="$(printf 'fork\t%s\tOPEN\t42' "$("$REAL_GIT" -C "$WT" rev-parse HEAD)")" ;;
+        open-init|open-wip)
+            open_rows="$(printf 'feat/4342-tm\t1111111111111111111111111111111111111111\tOPEN\t42')" ;;
+        *)
+            if [ "$race" = edited-file ]; then printf 'before\n' >"$WT/loose"; fi
+            cat >"$race_dir/2.hook" <<'SHIM'
+grep -qF "BACKUP ok $MOVING_WT " "$REAP_WT_LOG" || exit 1
+case "$RACE_KIND" in
+    detached-commit)
+        printf 'late commit\n' | "$REAL_GIT_BIN" -C "$MOVING_WT" commit -q --allow-empty -F - ;;
+    changed-lock) printf 'reserved' >"$("$REAL_GIT_BIN" -C "$MOVING_WT" rev-parse --git-dir)/locked" ;;
+    staged-only) "$REAL_GIT_BIN" -C "$MOVING_WT" add base.txt ;;
+    edited-tracked) printf 'during\n' >"$MOVING_WT/base.txt" ;;
+    *) printf 'during\n' >"$MOVING_WT/loose" ;;
+esac
+SHIM
+            ;;
+    esac
+    OUT="$(REAP_WT_NOW_EPOCH_OVERRIDE="$(($(date +%s) + 30 * 86400))" REAP_WT_MAIN_REF_OVERRIDE=refs/heads/main \
+        REAP_WT_REPO_SLUG=example/fixture FAKE_OPEN_TIMEOUT="$race_dir/timeout" FAKE_GH_PRS="$open_rows" \
+        FAKE_PS_SEQ_DIR="$race_dir" MOVING_WT="$WT" RACE_KIND="$race" \
+        run_reaper "$ENV" --apply --reap-abandoned-wip --repo "$REPO" 2>&1)"; RC=$?
+    assert_eq "$RC" 0 "$ENV recovered pass"
+    assert_file "$race_dir/timeout" "$ENV first lookup timed out"
+    assert_dir "$WT" "$ENV checkout survives"
+    assert_absent "$(cat "$T/$ENV/reap.log")" "REMOVED-FORCED" "$ENV never forced"
+    case "$race" in
+        open-*)
+            assert_contains "$(row_for "$OUT" "$WT")" "reason=open-pr" "$ENV recovered veto"
+            assert_absent "$OUT" "BACKUP verified" "$ENV veto before backup" ;;
+        changed-lock)
+            assert_contains "$OUT" "lock-changed" "$ENV stale lock rechecked"
+            assert_eq "$(cat "$REPO/.git/worktrees/$ENV-wt/locked")" reserved "$ENV new lock survives" ;;
+        detached-commit)
+            assert_contains "$OUT" "head-changed" "$ENV identity rechecked"
+            assert_eq "$("$REAL_GIT" -C "$WT" log -1 --format=%s)" "late commit" "$ENV commit survives" ;;
+        *)
+            assert_contains "$OUT" "backup-changed" "$ENV backup rechecked"
+            case "$race" in
+                staged-only) assert_eq "$("$REAL_GIT" -C "$WT" show :base.txt)" partial "$ENV staged content survives" ;;
+                edited-tracked) assert_eq "$(cat "$WT/base.txt")" during "$ENV tracked content survives" ;;
+                *) assert_eq "$(cat "$WT/loose")" during "$ENV untracked content survives" ;;
+            esac ;;
+    esac
+done
+
 ENV=G5122; REPO="$(mk_repo "$ENV")"
 WT_EPOCH="$(add_named_wt "$REPO" "$ENV-epoch" feat/epoch)"
 mkdir "$T/$ENV/ps" "$T/$ENV/scratch" || exit 1

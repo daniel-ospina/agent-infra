@@ -888,6 +888,10 @@ def check_task(base, pid):
             try:
                 os.lstat(os.path.join(table, fd))
             except FileNotFoundError:
+                # A missing table means the worker vanished. Retry the group
+                # so a replacement's private descriptors are checked too.
+                if not stat.S_ISDIR(os.stat(table).st_mode):
+                    raise ProcessLookupError("missing descriptor directory")
                 continue
             raise
         if held(target):

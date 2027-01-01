@@ -1286,9 +1286,15 @@ case_task_churn() {
         }
         /^def check_task\(base, pid\):/ {
             print
-            print "    if base.endswith(\"/task/13\"):"
+            print "    if base.endswith(\"/task/13\") and (mode == \"final\" or not os.path.exists(os.path.join(proc, \"twice\"))):"
             print "        os.rename(base, os.path.join(os.path.dirname(base), \"14\"))"
             next
+        }
+        /^            target = os.readlink\(os.path.join\(table, fd\)\)/ {
+            print "            if mode == \"final\" and base.endswith(\"/task/14\") and os.path.exists(os.path.join(proc, \"twice\")):"
+            print "                replacement = os.path.join(os.path.dirname(base), \"16\")"
+            print "                os.rename(base, replacement)"
+            print "                os.symlink(os.path.join(root, \"held\"), os.path.join(replacement, \"fd\", \"8\"))"
         }
         {print}
     ' "$1" >"$UNDER_TEST" || return 1
@@ -1304,6 +1310,14 @@ case_task_churn() {
     pass "$FB" --include-gitless --apply
     [ "$OUT_RC" = 0 ] && [ ! -d "$path" ] && [ -d "$pid/task/14" ] && grep -qF "REAPED $path " <<<"$OUT"
     case_check "$?" "a complete clean retry recovers from worker exit"
+    mkdir "$path" && mv "$pid/task/14" "$pid/task/13" || return 1
+    age_path "$path" 400
+    touch "$FB/proc/twice" && ln -s / "$pid/task/13/fd/7" || return 1
+    pass "$FB" --include-gitless --apply
+    [ "$OUT_RC" = 0 ] && [ -d "$path" ] && [ -L "$pid/task/16/fd/8" ] &&
+        grep -qF 'reason=toctou (live-fd)' <<<"$OUT"
+    case_check "$?" "successive worker exits during the final census expose the replacement fd"
+    rm "$FB/proc/twice" "$pid/task/16/fd/8" || return 1
     mkdir -p "$path" "$pid/new-worker/fd" || return 1
     age_path "$path" 400
     ln -s "$path" "$pid/new-worker/cwd" || return 1

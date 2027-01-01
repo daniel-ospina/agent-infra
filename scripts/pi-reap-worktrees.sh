@@ -3915,7 +3915,7 @@ claim_verdict() { # <issue> -> live | expired | absent | unknown
     printf '%s\n' "${v:-absent}"
 }
 
-# init_lock_age <path> -> the age in seconds of a lock whose reason is `initializing`, else ""
+# init_lock_age <path> [timeout] -> the age in seconds of a lock whose reason is `initializing`, else ""
 # git writes `<admin>/worktrees/<name>/locked` = `initializing` for the DURATION of `worktree add`
 # and removes it when the checkout completes. A surviving one is therefore positive evidence the
 # add never returned — the only datum that separates a partial materialisation (which cannot hold
@@ -3923,7 +3923,7 @@ claim_verdict() { # <issue> -> live | expired | absent | unknown
 # adds, all `locked` + `initializing`, all with a partial tree.
 init_lock_age() {
     local path="$1" gd f reason mtime
-    run_bounded "$REAP_WT_GIT_TIMEOUT" "$GIT_OUT" \
+    run_bounded "${2:-$REAP_WT_GIT_TIMEOUT}" "$GIT_OUT" \
         "$GIT_BIN" -C "$path" rev-parse --path-format=absolute --git-dir || return 0
     gd="$(head -1 "$GIT_OUT" 2>/dev/null)"
     [ -n "$gd" ] || return 0
@@ -3953,14 +3953,100 @@ init_lock_age() {
     printf '%s\n' "$((now - mtime))"
 }
 
-# backup_before_removal <path> <branch> <reason> — the ONLY way uncommitted work is ever destroyed.
+# Use the same exclusions during capture and revalidation. Sets the caller's nu.
+backup_file_list() {
+    local path="$1" out="$2" listf="$3" limit="$4" entry rc
+    # Untracked files — the half a patch cannot carry. Declared-ephemeral ROOT entries are excluded
+    # (they are reproducible from the manifests, and tarring a `.venv` is how a backup becomes 2 GB of
+    # noise).
+    #
+    # ⛔ AND IGNORED, NON-REGENERABLE DATA IS TAKEN TOO (agent-infra#2102 review §2). `--exclude-standard`
+    # MEANS "apply the ignore rules", so the previous call captured untracked-AND-NOT-IGNORED files
+    # only, and `git diff` cannot carry an untracked file at all — the comment that stood here
+    # ("everything else is taken, including ignored-but-not-ephemeral data") claimed the exact opposite
+    # of what the command does. The reachable cost was not cosmetic: `clean_gate` returns `dirty` as
+    # soon as ANY tracked/untracked entry exists and DISCARDS its ignored list in that case, so a lane
+    # worktree holding one modified tracked file plus a gitignored `.env` classified `dirty` →
+    # `remove abandoned-wip backup=required` → the backup verified on the diff → `worktree remove
+    # --force` (remove_one_forced) deleted the `.env`. The pass logged `BACKUP ok` over a destroyed
+    # file, on the one path whose stated purpose is "the ONLY way uncommitted work is ever destroyed".
+    # `--directory` keeps the enumeration BOUNDED and is what makes the filter correct: an ignored
+    # `.venv/` or `node_modules/` collapses to ONE entry, which `is_regenerable_ignored` then drops,
+    # instead of listing every file inside it (whose basename would not be recognised as regenerable).
+    run_bounded "$limit" "$out" "$GIT_BIN" -C "$path" \
+        ls-files -z --others --exclude-standard
+    rc=$?
+    if [ "$rc" != 0 ]; then log "BACKUP-FAIL $path ls-files rc=$rc"; return 1; fi
+    : >"$listf" || return 1
+    nu=0
+    while IFS= read -r -d '' entry; do
+        [ -n "$entry" ] || continue
+        case "${entry%/}" in
+            */*) : ;;                    # nested: always taken
+            *) is_ephemeral_name "${entry%/}" && continue ;;
+        esac
+        printf '%s\0' "$entry" >>"$listf" || return 1
+        nu=$((nu + 1))
+    done <"$out" || return 1
+    # The ignored half. An entry whose basename is a declared-regenerable artifact is skipped; anything
+    # else (a `.env`, an ignored `data/`, a `*.pem`) is operator data and MUST be captured, because the
+    # forced removal that follows this verified backup deletes the whole checkout.
+    run_bounded "$limit" "$out" "$GIT_BIN" -C "$path" \
+        ls-files -z --others --ignored --exclude-standard --directory
+    rc=$?
+    if [ "$rc" != 0 ]; then log "BACKUP-FAIL $path ls-files --ignored rc=$rc"; return 1; fi
+    while IFS= read -r -d '' entry; do
+        [ -n "$entry" ] || continue
+        is_regenerable_ignored "$entry" && continue
+        printf '%s\0' "$entry" >>"$listf" || return 1
+        nu=$((nu + 1))
+    done <"$out"
+}
+
+# Rebuild the payload after the holder census. Compare the tar stream without
+# gzip headers or a second archive on disk. Bound each read to keep the census fresh.
+backup_matches() {
+    local path="$1" prefix="$2" out="$3" listf="$4" nu
+    backup_file_list "$path" "$out" "$listf" 1 || return 1
+    if [ "$nu" -gt 0 ]; then
+        [ -s "$prefix.untracked.tar.gz" ] || return 1
+        # The portable watchdog disconnects stdin, so run both ends under one bound.
+        tb_timeout 1 "$PYTHON_BIN" -c '
+import gzip, subprocess, sys
+with gzip.open(sys.argv[1], "rb") as saved, subprocess.Popen(sys.argv[2:], stdout=subprocess.PIPE) as tar:
+    while True:
+        chunk = tar.stdout.read(65536)
+        if chunk != saved.read(65536):
+            sys.exit(1)
+        if not chunk:
+            break
+    sys.exit(tar.wait())
+' "$prefix.untracked.tar.gz" "${TAR_BIN:-tar}" -cf - -C "$path" --null -T "$listf" 2>/dev/null || return 1
+    elif [ -e "$prefix.untracked.tar.gz" ]; then
+        return 1
+    fi
+    run_bounded 1 "$out" "$GIT_BIN" -C "$path" diff --cached --binary --no-ext-diff --no-textconv "$MAIN_REF" -- &&
+        tb_timeout 1 cmp -s "$out" "$prefix.index.patch" &&
+        run_bounded 1 "$out" "$GIT_BIN" -C "$path" diff --binary --no-ext-diff --no-textconv "$MAIN_REF" -- &&
+        tb_timeout 1 cmp -s "$out" "$prefix.patch"
+}
+
+backup_recheck() (
+    local scratch
+    scratch="$(mktemp -d "${TMPDIR:-/tmp}/pi-reap-verify.XXXXXX")" || return 1
+    trap 'rm -f "$scratch/out" "$scratch/list"; rmdir "$scratch"' EXIT
+    backup_matches "$1" "$2" "$scratch/out" "$scratch/list"
+)
+
+# backup_before_removal <path> <branch> <sha> <reason> — the ONLY way uncommitted work is ever destroyed.
 # Writes into $REAP_WT_BACKUP_DIR/<UTC date>/:
 #   <slug>.patch          `git diff <MAIN_REF>` — the working tree (staged AND unstaged) vs main, so
 #                         a lane that never committed is fully captured. `format-patch` is also
 #                         written when commits are ahead, but for the 0-ahead residue class it is
 #                         EMPTY BY CONSTRUCTION — that is why the diff is the substantive half and
 #                         why "the patch is non-empty" is asserted against the diff, not the format.
-#   <slug>.untracked.tar.gz  every untracked, non-ignored file (a patch carries none of them).
+#   <slug>.index.patch    staged content can differ from both the worktree and main.
+#   <slug>.untracked.tar.gz  untracked and non-regenerable ignored files.
 #   <slug>.manifest       what was captured, from which sha, why — the operator's index.
 # Returns 0 only when the capture VERIFIES; anything else is 1 and the caller must not remove.
 backup_before_removal() { # <path> <branch> <sha> <reason>
@@ -3969,11 +4055,14 @@ backup_before_removal() { # <path> <branch> <sha> <reason>
     day="$("$DATE_BIN" -u +%Y-%m-%d 2>/dev/null)" || day="undated"
     dir="$REAP_WT_BACKUP_DIR/$day"
     mkdir -p "$dir" || { log "BACKUP-FAIL $path cannot create $dir"; return 1; }
+    # A retry or a second detached checkout must not overwrite an earlier backup.
+    if [ -e "$dir/$slug.patch" ] || [ -e "$dir/$slug.untracked.tar.gz" ]; then
+        dir="$(mktemp -d "$dir/$slug.XXXXXX")" || return 1
+    fi
     patch="$dir/$slug.patch"
     tarf="$dir/$slug.untracked.tar.gz"
     listf="$(mktemp "${TMPDIR:-/tmp}/pi-reap-bk-list.XXXXXX")" || return 1
     out="$(mktemp "${TMPDIR:-/tmp}/pi-reap-bk.XXXXXX")" || { rm -f "$listf"; return 1; }
-    rm -f "$patch" "$tarf"
 
     # How many commits does the branch hold that main does not? (For the residue class: none.)
     ahead=""
@@ -3991,76 +4080,40 @@ backup_before_removal() { # <path> <branch> <sha> <reason>
     # The working tree, tracked changes only.
     # `git diff` (no `--stdout` — that is a `format-patch` option; passing it here makes git exit 129
     # and, measured, turned every backup into BACKUP-FAIL, i.e. nothing was ever reaped).
-    run_bounded "$REAP_WT_REMOVE_TIMEOUT" "$out" "$GIT_BIN" -C "$path" diff "$MAIN_REF"
+    run_bounded "$REAP_WT_REMOVE_TIMEOUT" "$out" "$GIT_BIN" -C "$path" diff --binary --no-ext-diff --no-textconv "$MAIN_REF" --
     rc=$?
     if [ "$rc" != 0 ]; then log "BACKUP-FAIL $path git diff rc=$rc"; rm -f "$out" "$listf"; return 1; fi
     cp "$out" "$patch" || { rm -f "$out" "$listf"; return 1; }
 
-    # Untracked files — the half a patch cannot carry. Declared-ephemeral ROOT entries are excluded
-    # (they are reproducible from the manifests, and tarring a `.venv` is how a backup becomes 2 GB of
-    # noise).
-    #
-    # ⛔ AND IGNORED, NON-REGENERABLE DATA IS TAKEN TOO (agent-infra#2102 review §2). `--exclude-standard`
-    # MEANS "apply the ignore rules", so the previous call captured untracked-AND-NOT-IGNORED files
-    # only, and `git diff` above cannot carry an untracked file at all — the comment that stood here
-    # ("everything else is taken, including ignored-but-not-ephemeral data") claimed the exact opposite
-    # of what the command does. The reachable cost was not cosmetic: `clean_gate` returns `dirty` as
-    # soon as ANY tracked/untracked entry exists and DISCARDS its ignored list in that case, so a lane
-    # worktree holding one modified tracked file plus a gitignored `.env` classified `dirty` →
-    # `remove abandoned-wip backup=required` → the backup verified on the diff → `worktree remove
-    # --force` (remove_one_forced) deleted the `.env`. The pass logged `BACKUP ok` over a destroyed
-    # file, on the one path whose stated purpose is "the ONLY way uncommitted work is ever destroyed".
-    # `--directory` keeps the enumeration BOUNDED and is what makes the filter correct: an ignored
-    # `.venv/` or `node_modules/` collapses to ONE entry, which `is_regenerable_ignored` then drops,
-    # instead of listing every file inside it (whose basename would not be recognised as regenerable).
-    run_bounded "$REAP_WT_REMOVE_TIMEOUT" "$out" "$GIT_BIN" -C "$path" \
-        ls-files --others --exclude-standard
-    rc=$?
-    if [ "$rc" != 0 ]; then log "BACKUP-FAIL $path ls-files rc=$rc"; rm -f "$out" "$listf"; return 1; fi
-    : >"$listf"
-    nu=0
-    while IFS= read -r entry; do
-        [ -n "$entry" ] || continue
-        case "${entry%/}" in
-            */*) : ;;                    # nested: always taken
-            *) is_ephemeral_name "${entry%/}" && continue ;;
-        esac
-        printf '%s\n' "$entry" >>"$listf"
-        nu=$((nu + 1))
-    done <"$out"
-    # The ignored half. An entry whose basename is a declared-regenerable artifact is skipped; anything
-    # else (a `.env`, an ignored `data/`, a `*.pem`) is operator data and MUST be captured, because the
-    # forced removal that follows this verified backup deletes the whole checkout.
-    run_bounded "$REAP_WT_REMOVE_TIMEOUT" "$out" "$GIT_BIN" -C "$path" \
-        ls-files --others --ignored --exclude-standard --directory
-    rc=$?
-    if [ "$rc" != 0 ]; then log "BACKUP-FAIL $path ls-files --ignored rc=$rc"; rm -f "$out" "$listf"; return 1; fi
-    while IFS= read -r entry; do
-        [ -n "$entry" ] || continue
-        is_regenerable_ignored "$entry" && continue
-        printf '%s\n' "$entry" >>"$listf"
-        nu=$((nu + 1))
-    done <"$out"
+    if ! run_bounded "$REAP_WT_REMOVE_TIMEOUT" "$dir/$slug.index.patch" "$GIT_BIN" -C "$path" \
+            diff --cached --binary --no-ext-diff --no-textconv "$MAIN_REF" --; then
+        log "BACKUP-FAIL $path cannot capture index"
+        rm -f "$out" "$listf"; return 1
+    fi
+
+    if ! backup_file_list "$path" "$out" "$listf" "$REAP_WT_REMOVE_TIMEOUT"; then
+        rm -f "$out" "$listf"; return 1
+    fi
     if [ "$nu" -gt 0 ]; then
         if ! command -v "${TAR_BIN:-tar}" >/dev/null 2>&1; then
             log "BACKUP-FAIL $path ${nu} untracked/ignored file(s) and no tar to capture them"
             rm -f "$out" "$listf"; return 1
         fi
-        run_bounded "$REAP_WT_REMOVE_TIMEOUT" "$out" "${TAR_BIN:-tar}" -czf "$tarf" -C "$path" -T "$listf"
+        run_bounded "$REAP_WT_REMOVE_TIMEOUT" "$out" "${TAR_BIN:-tar}" -czf "$tarf" -C "$path" --null -T "$listf"
         rc=$?
         if [ "$rc" != 0 ]; then log "BACKUP-FAIL $path tar rc=$rc"; rm -f "$out" "$listf"; return 1; fi
     fi
 
     # ── VERIFICATION. Nothing is removed unless every component that SHOULD have content has it. ──
-    # A dirty TRACKED tree always produces a non-empty diff (a deletion is a hunk too), so an empty
-    # patch alongside tracked changes means the capture is broken.
+    # Tracked changes need a worktree or index patch, including staged-only edits.
     nt=0
     run_bounded "$REAP_WT_STATUS_TIMEOUT" "$out" "$GIT_BIN" -C "$path" status --porcelain --untracked-files=no
-    if [ $? = 0 ]; then
-        nt="$(grep -c . "$out" 2>/dev/null || true)"
-        case "${nt:-}" in ''|*[!0-9]*) nt=0 ;; esac
+    if [ $? != 0 ]; then
+        log "BACKUP-UNVERIFIED $path tracked status unavailable"
+        rm -f "$out" "$listf"; return 1
     fi
-    if [ "$nt" -gt 0 ] && [ ! -s "$patch" ]; then
+    nt="$(awk 'END { print NR }' "$out")" || { rm -f "$out" "$listf"; return 1; }
+    if [ "$nt" -gt 0 ] && [ ! -s "$patch" ] && [ ! -s "$dir/$slug.index.patch" ]; then
         log "BACKUP-UNVERIFIED $path $nt tracked change(s) but the patch is EMPTY"
         rm -f "$out" "$listf"; return 1
     fi
@@ -4091,7 +4144,7 @@ backup_before_removal() { # <path> <branch> <sha> <reason>
         printf 'created=%s\n' "$("$DATE_BIN" -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null)"
     } >"$dir/$slug.manifest" 2>/dev/null || true
     log "BACKUP ok $path -> $dir (tracked=$nt untracked=$nu ahead=$ahead)"
-    printf '%s\n' "$dir"
+    printf '%s\n' "$dir/$slug"
     rm -f "$out" "$listf"
     return 0
 }
@@ -4845,6 +4898,57 @@ holders_live() {
     return 1
 }
 
+# All removal classes share the cached veto and the per-head fallback.
+# Leave the PR fields in classify_one for its later history rules.
+open_pr_veto() {
+    local branch="$1" sha="$2"
+    local pr_open_row="" pr_ore=""
+    pr_state=""; pr_num=""; pr_oid=""; pr_key=""; pr_other=""
+    subj="head ${sha:0:12}"
+    [ "$branch" != "-" ] && subj="branch ${branch#refs/heads/}"
+    prnum_note=""
+
+    # ── Step B: the FAST OPEN-PR VETO (0 historical calls) ────────────────────────────────────────
+    # `pr_row_best … 1` restricts the match to OPEN rows: a CLOSED/MERGED row cached on the same branch
+    # name must not mask the fact that a PR on THIS head is open. Both keys are checked — `headRefName`
+    # and `headRefOid` — because a DETACHED checkout of an open PR's head has no branch name to match
+    # (G14e). Include any newer OPEN rows learned by earlier per-head reads.
+    if [ "$PR_APPLICABLE" = 1 ]; then
+        if ! pr_open_for_head "$branch" "$sha"; then
+            printf 'preserve\tpr-unverifiable\t\trule=P proof=row-store-unreadable\n'
+            return 0
+        fi
+        if [ -n "$pr_open_row" ]; then
+            pr_ore="${pr_open_row#*$'\t'}"
+            case "${pr_ore%%$'\t'*}" in
+                ''|*[!0-9]*) prnum_note="" ;;
+                *) prnum_note=" (#${pr_ore%%$'\t'*})" ;;
+            esac
+            printf 'preserve\topen-pr\t\trule=P proof=gh-state %s is an open PR head%s\n' "$subj" "$prnum_note"
+            return 0
+        fi
+    fi
+
+    # ── Step C: a TRUNCATED open snapshot is answered PER HEAD, before Rule 3 ─────────────────────
+    # Check individual heads before the ancestry shortcut whenever the initial list hit its limit.
+    if [ "$PR_APPLICABLE" = 1 ] && [ "$PR_OPEN_COMPLETE" != 1 ]; then
+        pr_lookup_for_head "$branch" "$sha"
+        case "$pr_state" in
+            "$PR_UNVERIFIED")
+                # ⛔ UNVERIFIABLE IS NOT ABSENCE. A head the gate could not answer is PRESERVED with the
+                # reason named: the aged rule must never see "could not ask" as "no PR", or a failed read
+                # becomes a deletion of unlanded work.
+                printf 'preserve\tpr-unverifiable\t\trule=6 proof=gh:per-head-unverifiable %s\n' \
+                    "${pr_why:-gh-unverifiable}"
+                return 0 ;;
+            OPEN)
+                printf 'preserve\topen-pr\t\trule=P proof=gh-state %s is an open PR head%s\n' "$subj" "$prnum_note"
+                return 0 ;;
+        esac
+    fi
+    return 1
+}
+
 classify_one() {
     local path="$1" sha="$2" branch="$3" flags="$4" now="$5"
     local canon detail crumb cverdict cpay eph="" exists=0 refs="" parent leaf proof_txt=""
@@ -5020,6 +5124,7 @@ classify_one() {
                 "${REAP_WT_STALE_INIT_SECONDS}s" withheld-by-abstention)"
         fi
         abstain_gate "$path" "$branch" "$refs" 0 "$_ia_st" && return 0
+        open_pr_veto "$branch" "$sha" && return 0
         printf 'remove\tinterrupted-add\t%s\trule=L lock=initializing age=%ss refs=%s claim=%s — an add that never returned; nothing was materialised into it\n' \
             "" "$init_age" "$refs" "$claim"
         return 0
@@ -5182,6 +5287,7 @@ classify_one() {
                 # the dirty tree cannot show. `landing-proved=1` — the `refs=merged` case above is an
                 # ancestry proof for THIS head, the same exemption rule 3 takes on the same datum.
                 abstain_gate "$path" "$branch" "$refs" 1 "$(stalled_tok abandoned-wip "$issue" "$(age_h_ceil "$now" "$wt_ts")h" "${REAP_WT_WIP_AGE_HOURS}h" withheld-by-abstention)" && return 0
+                open_pr_veto "$branch" "$sha" && return 0
                 printf 'remove\tabandoned-wip\t%s\trule=L refs=merged dirty=%s age=%sh claim=%s witness=worktree-record backup=required\n' \
                     "$cpay" "$(((now - wt_ts) / 3600))" "$claim"
                 return 0
@@ -5225,61 +5331,15 @@ classify_one() {
     # majority, and the class that needs NO network at all — was paid for by an $O(total PRs) read, and
     # on a repo past its bound the read failed before any verdict could be reached. Now:
     #   Step B  the complete `--state open` snapshot vetoes, from the cache, with 0 API calls;
-    #   Step C  `commits_survive` (local git) answers the survival question;
-    #   Step D  a TRUNCATED open snapshot is replaced by a per-head read HERE — before Rule 3 — so an
+    #   Step C  a TRUNCATED open snapshot is replaced by a per-head read HERE — before Rule 3 — so an
     #           ancestor can never route around an open-PR veto we could not see;
+    #   Step D  `commits_survive` (local git) answers the survival question;
     #   Step E  the age floor;
     #   Step F  Rule 3 (`refs=merged`) reclaims with 0 historical PR calls;
     #   Step G  ONLY a clean, non-ancestor candidate pays for history, and exactly once per head;
     #   Step H  the revocable-ref gate (it needs `pr_state`, so it runs after G).
-    local pr_open_row="" pr_ore=""
-    pr_state=""; pr_num=""; pr_oid=""; pr_key=""; pr_other=""
-    subj="head ${sha:0:12}"
-    [ "$branch" != "-" ] && subj="branch ${branch#refs/heads/}"
-    prnum_note=""
-
-    # ── Step B: the FAST OPEN-PR VETO (0 historical calls) ────────────────────────────────────────
-    # `pr_row_best … 1` restricts the match to OPEN rows: a CLOSED/MERGED row cached on the same branch
-    # name must not mask the fact that a PR on THIS head is open. Both keys are checked — `headRefName`
-    # and `headRefOid` — because a DETACHED checkout of an open PR's head has no branch name to match
-    # (G14e). Include any newer OPEN rows learned by earlier per-head reads.
-    if [ "$PR_APPLICABLE" = 1 ]; then
-        if ! pr_open_for_head "$branch" "$sha"; then
-            printf 'preserve\tpr-unverifiable\t\trule=P proof=row-store-unreadable\n'
-            return 0
-        fi
-        if [ -n "$pr_open_row" ]; then
-            pr_ore="${pr_open_row#*$'\t'}"
-            case "${pr_ore%%$'\t'*}" in
-                ''|*[!0-9]*) prnum_note="" ;;
-                *) prnum_note=" (#${pr_ore%%$'\t'*})" ;;
-            esac
-            printf 'preserve\topen-pr\t\trule=P proof=gh-state %s is an open PR head%s\n' "$subj" "$prnum_note"
-            return 0
-        fi
-    fi
-
-    # ── Step C: the local survival proof (no network) ─────────────────────────────────────────────
+    open_pr_veto "$branch" "$sha" && return 0
     refs="$(commits_survive "$sha" "$branch" 1)"
-
-    # ── Step D: a TRUNCATED open snapshot is answered PER HEAD, before Rule 3 ─────────────────────
-    # Check individual heads before the ancestry shortcut whenever the initial list hit its limit.
-    if [ "$PR_APPLICABLE" = 1 ] && [ "$PR_OPEN_COMPLETE" != 1 ]; then
-        pr_lookup_for_head "$branch" "$sha"
-        case "$pr_state" in
-            "$PR_UNVERIFIED")
-                # ⛔ UNVERIFIABLE IS NOT ABSENCE. A head the gate could not answer is PRESERVED with the
-                # reason named: the aged rule must never see "could not ask" as "no PR", or a failed read
-                # becomes a deletion of unlanded work.
-                printf 'preserve\tpr-unverifiable\t\trule=6 proof=gh:per-head-unverifiable %s\n' \
-                    "${pr_why:-gh-unverifiable}"
-                return 0 ;;
-            OPEN)
-                printf 'preserve\topen-pr\t\trule=P proof=gh-state %s is an open PR head%s\n' "$subj" "$prnum_note"
-                return 0 ;;
-        esac
-    fi
-
 
     # ── THE AGE FLOOR, computed ONCE before any removal rule can act.
     # Three inputs, in this order (#1095, #2354, #2721):
@@ -5585,7 +5645,7 @@ classify_one() {
 }
 
 # ── removal ────────────────────────────────────────────────────────────
-# holder_recheck <path> <sha> [branch] -> 0 when the deletion may proceed, 2 when it must be preserved.
+# holder_recheck <path> <sha> <branch> -> 0 when the deletion may proceed, 2 when it must be preserved.
 # Re-reads the ps and cwd tables (the pass's are ONE snapshot — re-running the rule over them could
 # never observe a change, so it would be an inert gate claiming a check it never ran) and re-applies
 # `holders_live`. Sets REMOVE_SKIP_VERDICT and logs on every preserve path.
@@ -5660,18 +5720,19 @@ holder_recheck() {
         log "REMOVE-SKIP $path it is NOW a ${PIN_VERDICT:-pin-tree} (${PIN_PROOF:-re-probed at removal}) — nothing removed, preserved"
         return 2
     fi
-    # A clean detached checkout can acquire an unreferenced commit during
-    # the census. Verify the exact HEAD and branch after the slow probes.
-    # Limit this local read to one second so a stall cannot age the census.
-    if [ -n "${3:-}" ]; then
-        local expected_ref="$3" identity
-        [ "$expected_ref" != "-" ] || expected_ref=HEAD
-        if ! identity="$(tb_timeout 1 "$GIT_BIN" -C "$path" rev-parse HEAD --symbolic-full-name HEAD 2>/dev/null)" ||
-                [ "$identity" != "$2"$'\n'"$expected_ref" ]; then
-            REMOVE_SKIP_VERDICT=head-changed
-            log "REMOVE-SKIP $path HEAD changed or unreadable since classification"
-            return 2
-        fi
+    head_recheck "$path" "$2" "$3"
+}
+
+# Verify the commit and symbolic ref after slow probes, including backup comparison.
+head_recheck() {
+    local path="$1" expected_ref="$3" identity
+    [ "$expected_ref" != "-" ] || expected_ref=HEAD
+    if [ -z "$expected_ref" ] ||
+            ! identity="$(tb_timeout 1 "$GIT_BIN" -C "$path" rev-parse HEAD --symbolic-full-name HEAD 2>/dev/null)" ||
+            [ "$identity" != "$2"$'\n'"$expected_ref" ]; then
+        REMOVE_SKIP_VERDICT=head-changed
+        log "REMOVE-SKIP $path HEAD changed or unreadable since classification"
+        return 2
     fi
     return 0
 }
@@ -5969,22 +6030,29 @@ remove_one() {
     return 1
 }
 
-# remove_one_forced <path> — the ONLY path in this script that passes `--force`, and it exists for
-# records whose tree is genuinely dirty after a VERIFIED backup (#2033: `abandoned-wip` and
-# `interrupted-add`). `git worktree remove --force` — not `rm -rf` followed by a prune — because it
-# deregisters the record and deletes the tree in one step: a mid-way failure leaves a REGISTERED
-# worktree (which the next pass re-classifies) rather than a directory that no record points at and
-# that nothing will ever reap. A clean record never comes here; remove_one (no --force) owns those.
-# A locked record is unlocked first: `worktree remove --force` alone refuses a locked worktree (git
-# asks for --force twice), and a lock whose reason is `initializing` is exactly the interrupted-add
-# case. `worktree unlock` is bounded like every other probe.
-remove_one_forced() {
-    local path="$1" out rc
+# Only stale initializing records require Git's second --force. A separate
+# unlock would open a write window after verification and undo new WIP locks.
+remove_one_forced() { # <path> <sha> <branch> <reason> <backup prefix>
+    local path="$1" out rc init_age
+    local -a force=(--force)
     out="$(mktemp "${TMPDIR:-/tmp}/pi-reap-rmf.XXXXXX")" || return 1
+    if ! backup_recheck "$path" "$5"; then
+        REMOVE_SKIP_VERDICT=backup-changed
+        log "REMOVE-SKIP $path backup coverage changed or unreadable"
+        rm -f "$out"; return 2
+    fi
+    if [ "$4" = interrupted-add ]; then
+        init_age="$(init_lock_age "$path" 1)"
+        if ! is_pos_int "$init_age" || [ "$init_age" -lt "$REAP_WT_STALE_INIT_SECONDS" ]; then
+            REMOVE_SKIP_VERDICT=lock-changed
+            log "REMOVE-SKIP $path stale initializing lock changed or unreadable"
+            rm -f "$out"; return 2
+        fi
+        force+=(--force)
+    fi
+    head_recheck "$path" "$2" "$3" || { rm -f "$out"; return 2; }
     run_bounded "$REAP_WT_REMOVE_TIMEOUT" "$out" \
-        "$GIT_BIN" -C "$REPO_CANON" worktree unlock "$path" || true
-    run_bounded "$REAP_WT_REMOVE_TIMEOUT" "$out" \
-        "$GIT_BIN" -C "$REPO_CANON" worktree remove --force "$path"
+        "$GIT_BIN" -C "$REPO_CANON" worktree remove "${force[@]}" "$path"
     rc=$?
     if [ "$rc" = 0 ]; then log "REMOVED-FORCED $path"; rm -f "$out"; return 0; fi
     if [ "$rc" = 124 ]; then
@@ -6774,7 +6842,7 @@ run() {
                             FAILED=$((FAILED + 1))
                             continue
                         fi
-                        log_line "         BACKUP verified -> $_bk"
+                        log_line "         BACKUP verified -> ${_bk%/*}"
                         # ⛔ #2541's HOLDER RULE IS RE-ASSERTED ON THE FORCED PATH TOO, and that is the
                         # merge's decision: `remove_one_forced` bypasses `remove_one` BY CONSTRUCTION
                         # (no clean gate, no ephemeral pre-delete, `--force`), so without this call the
@@ -6784,8 +6852,8 @@ run() {
                         # called AFTER the verified backup so a preserve here leaves the backup on
                         # disk rather than deleting work, and rc=2 is the file's existing "the
                         # checkout changed, it is PRESERVED" arm — never exit 4.
-                        if holder_recheck "$p" "$h"; then
-                            remove_one_forced "$p"; rc=$?
+                        if holder_recheck "$p" "$h" "$b"; then
+                            remove_one_forced "$p" "$h" "$b" "$reason" "$_bk"; rc=$?
                         else
                             rc=2
                         fi
