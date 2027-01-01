@@ -1884,9 +1884,37 @@ if [ "$problems" -gt 0 ]; then
       bad "  (a) identity: the box is recorded from ${HAS:0:12} — $RELATION $REF ($TIP_SHORT). A box deliberately BEHIND a known commit is a known state, not a defect; DIVERGED means it runs code main does not carry."
     fi
   fi
+  # ⛔ THE PRINTED REDEPLOY REMEDY MUST NAME A TREE AT $REF, NOT A STALE CHECKOUT (agent-infra#5146).
+  # `$REPO/$REL` is the source only when the checkout's HEAD is $TIP. On pi-cell-4 the checkout was
+  # 98 commits behind while the pin tree WAS at origin/main, so pasting the old remedy deployed older
+  # bytes than the box already ran — a command that cannot converge the box it is printed for. Prefer
+  # the current checkout, then a live pin tree that is AT $TIP (the dir record and the pin-root
+  # candidates), and fall back to the checkout only when no ref-consistent tree is on the box.
+  remedy_src_dir() {
+    local _head _pinp _p _h
+    _head="$(git -C "$REPO" rev-parse --verify --quiet 'HEAD^{commit}' 2>/dev/null || true)"
+    if [ -n "$_head" ] && [ "$_head" = "$TIP" ]; then
+      printf '%s' "$REPO/$REL"
+      return 0
+    fi
+    _pinp=""
+    if [ -n "${HARNESS_PIN_FILE:-}" ] && [ -f "$HARNESS_PIN_FILE" ]; then
+      _pinp="$(sed -n '1p' "$HARNESS_PIN_FILE" 2>/dev/null)"
+    fi
+    for _p in "$_pinp" ${PIN_HARNESS_SHA_CANDS[@]+"${PIN_HARNESS_SHA_CANDS[@]}"} ${ALL_PIN_CANDS[@]+"${ALL_PIN_CANDS[@]}"}; do
+      [ -n "$_p" ] && [ -d "$_p" ] || continue
+      _h="$(git -C "$_p" rev-parse --verify --quiet 'HEAD^{commit}' 2>/dev/null || true)"
+      if [ -n "$_h" ] && [ "$_h" = "$TIP" ]; then
+        printf '%s' "$_p"
+        return 0
+      fi
+    done
+    printf '%s' "$REPO/$REL"
+  }
+  REMEDY_SRC="$(remedy_src_dir)"
   if [ "$Q_BYTES" -eq 1 ]; then
     bad "  (b) checkout: \$O's bytes differ from the checkout at $REF — redeploy to adopt it:"
-    bad "      bash '$REPO/$REL/deploy-harness.sh' --src '$REPO/$REL' --o '$O'   &&   O='$O' bash '$REPO/$REL/install.sh'"
+    bad "      bash '$REMEDY_SRC/deploy-harness.sh' --src '$REMEDY_SRC' --o '$O'   &&   O='$O' bash '$REMEDY_SRC/install.sh'"
   fi
   if [ "$Q_MODE" -eq 1 ]; then
     # ⛔ NO BYTE ARM MAY CLAIM THIS ONE, AND THIS ARM MAY NOT CLAIM A REDEPLOY IS THE ONLY FIX. The
@@ -1900,7 +1928,7 @@ if [ "$problems" -gt 0 ]; then
       [ -n "$_mn" ] || continue
       bad "      chmod +x '$O/$_mn'"
     done < "$TMPD/mode-names"
-    bad "      …or redeploy, which writes the mode from git: bash '$REPO/$REL/deploy-harness.sh' --src '$REPO/$REL' --o '$O'"
+    bad "      …or redeploy, which writes the mode from git: bash '$REMEDY_SRC/deploy-harness.sh' --src '$REMEDY_SRC' --o '$O'"
   fi
   if [ "$UNREC_N" -gt 0 ]; then
     bad "  (a) record: $UNREC_N file(s) at \$O already hold $REF's bytes and the record predates them — an UNRECORDED (partial) deploy, not an edit. Nothing you wrote is discarded; a completed deploy records it."

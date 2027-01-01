@@ -31,6 +31,11 @@
 #           normally not needed by hand — it exists for a cell you want to fix without starting.
 #   prune   reclaim the regenerable disk the lanes leave behind and report the review scratch that
 #           accumulates under /tmp. --scratch[=DAYS] also deletes scratch checkouts older than DAYS.
+#           --pins-only reclaims ONLY superseded per-commit pin worktrees under $HARNESS_PIN_DIR and
+#           returns before any cache/venv/scratch sweep: the narrow leg `harness-apply-pass.sh` calls
+#           on the clock so `check-deployed-drift --surface` does not keep grading historical pins as
+#           if they were executing surfaces (agent-infra#5146). It honours the same held-process and
+#           ownership proofs as a full prune; a pin a live process holds is always PRESERVED.
 #           A full disk is what breaks a cell FIRST. --exclude-root=PATH (repeatable, absolute) skips
 #           the per-worktree cache sweep at PATH — the seam the doctor's hygiene role uses to leave a
 #           worktree a LIVE process is sitting in alone while still reclaiming the idle ones
@@ -2663,14 +2668,26 @@ seed_and_stamp() {
   local src f tmp n=0
   mkdir -p "$O/logs" "$O/state" || die "cannot create state dir $O"
   [ -d "$HARNESS" ] || die "no harness at $HARNESS to seed \$O from"
-  for src in "$HARNESS"/*.sh; do
+  # ⛔ THE SHIPPED SURFACE IS THE DECLARED SET, NOT `*.sh` ALONE (agent-infra#5146). Seeding only
+  # `*.sh` (plus a hand-curated list of helpers) left a box at the pin while $O missed every newly
+  # shipped `.py`/`.mjs` driver and kept every retired one — check-deployed-drift.sh compares the
+  # depth-1 set `*.sh, *.py, *.mjs, gh-app-token`, so the launcher's seed produced a copy its own
+  # drift instrument grades red. Copy the WHOLE declared depth-1 set (nested gh shims stay below),
+  # preserving the source mode with cp -p; the special seed_one blocks below keep their existing
+  # +x behaviour for the shim layers.
+  for src in "$HARNESS"/*; do
     [ -f "$src" ] || continue
-    f="$(basename "$src")"; tmp="$O/.seed-$f.$$"
+    f="${src##*/}"
+    case "$f" in
+      *.sh|*.py|*.mjs|gh-app-token) ;;
+      *) continue ;;
+    esac
+    tmp="$O/.seed-$f.$$"
     cp -p "$src" "$tmp" || die "cannot stage $f into $O — free space ($0 prune)"
     mv -f "$tmp" "$O/$f" || { rm -f "$tmp"; die "cannot install $f into $O"; }
     n=$((n + 1))
   done
-  [ "$n" -gt 0 ] || die "no *.sh scripts in $HARNESS — nothing to seed into $O"
+  [ "$n" -gt 0 ] || die "no shipped harness files in $HARNESS — nothing to seed into $O"
   # ── ONE stage-then-rename helper for the shim layers (#1988, #2039) ───────────────────────────
   # A `gh` shim may be EXECUTED at any moment by a live lane, so a plain `cp` (which truncates before
   # it writes) has a window in which a call reads a half-written shim — and a truncation at a
@@ -2751,12 +2768,49 @@ seed_and_stamp() {
   fi
   # ⛔ MIRROR, do not merely overlay. `orch-loop.sh`/`merge-one.sh` invoke workers BY NAME from $O, so a
   # script RENAMED upstream would leave its old copy live in $O and still invocable — the record would
-  # describe the harness while the cell ran a worker the harness no longer ships.
-  for f in "$O"/*.sh; do
+  # describe the harness while the cell ran a worker the harness no longer ships. Mirror the WHOLE
+  # declared depth-1 set, not `*.sh` alone (agent-infra#5146): a retired `.py`/`.mjs` or `gh-app-token`
+  # left behind is named by check-deployed-drift.sh as present-but-not-shipped forever.
+  for f in "$O"/*; do
     [ -f "$f" ] || continue
-    [ -f "$HARNESS/$(basename "$f")" ] || { rm -f "$f"; log_line "seed: removed stale $(basename "$f") — the harness no longer ships it"; }
+    case "${f##*/}" in
+      *.sh|*.py|*.mjs|gh-app-token) ;;
+      *) continue ;;
+    esac
+    [ -f "$HARNESS/${f##*/}" ] || { rm -f "$f"; log_line "seed: removed stale ${f##*/} — the harness no longer ships it"; }
   done
   stamp_write || die "cannot record the harness provenance at $STAMP"
+  # ⛔ AND THE PREFERRED RECORD, NOT ONLY THE LEGACY STAMP (agent-infra#5146). check-deployed-drift.sh
+  # prefers `$O/.harness-provenance` when present, so a box that once ran a full deploy kept reporting
+  # the OLD commit after `apply`/`start` re-seeded $O from a newer pin and updated only the stamp: the
+  # 2026-12-30 state on pi-cell-4 named 669b9be in .harness-provenance while the stamp and the pin
+  # named 2729a9de. Record the exact write set this seed produced (--skip every source file seed does
+  # not write) so BOTH records describe the bytes now in $O; `harness-provenance.sh write` also
+  # refreshes an existing legacy stamp atomically from the same facts.
+  if [ -f "$HARNESS/harness-provenance.sh" ]; then
+    local _rel _pv_out _pv_rc
+    local -a _skip_list=()
+    local -a _pv_args=()
+    while IFS= read -r _rel; do
+      [ -n "$_rel" ] || continue
+      case "$_rel" in
+        */*)
+          case "$_rel" in
+            gh-limit/gh|gh-rest/gh) ;;
+            *) _skip_list+=(--skip "$_rel") ;;
+          esac ;;
+        *.sh|*.py|*.mjs|gh-app-token) ;;
+        *) _skip_list+=(--skip "$_rel") ;;
+      esac
+    done < <(cd "$HARNESS" && find . -type f -print 2>/dev/null | sed 's|^\./||' | LC_ALL=C sort)
+    _pv_args=(write --o "$O" --src "$HARNESS")
+    [ -n "${HARNESS_REPO:-}" ] && _pv_args+=(--repo "$HARNESS_REPO")
+    [ -n "${HARNESS_REF:-}" ] && _pv_args+=(--ref "$HARNESS_REF")
+    _pv_out="$(bash "$HARNESS/harness-provenance.sh" "${_pv_args[@]}" ${_skip_list[@]+"${_skip_list[@]}"} 2>&1)"; _pv_rc=$?
+    if [ "$_pv_rc" -ne 0 ]; then
+      log_line "WARN: could not refresh $O/.harness-provenance from $HARNESS (rc=$_pv_rc) — the legacy stamp was rewritten, the per-file record may be stale: $(printf '%s' "$_pv_out" | tr '\n' ' ' | cut -c1-160)"
+    fi
+  fi
 }
 
 # ── ONE LANE MUST FIT, and the numbers are the DISPATCH gate's own (agent-infra#1852) ───────────
@@ -5932,21 +5986,25 @@ pin_held_by_process() {
 }
 
 cmd_prune() {
-  local caches_only=0 do_scratch=0 days="$SCRATCH_DAYS" a
+  local caches_only=0 do_scratch=0 pins_only=0 days="$SCRATCH_DAYS" a
   EXCLUDE_ROOTS=""
   for a in "$@"; do
     case "$a" in
       --caches) caches_only=1 ;;
+      --pins-only) pins_only=1 ;;
       --exclude-root=*) case "${a#*=}" in
                           /*) exclude_root_add "${a#*=}" ;;
                           *) die "prune: --exclude-root needs an ABSOLUTE path (got '${a#*=}'): a relative one would be resolved against whatever directory the caller happened to be in" ;;
                         esac ;;
       --scratch) do_scratch=1 ;;
       --scratch=*) do_scratch=1; days="${a#*=}" ;;
-      *) die "usage: $0 prune [--caches] [--exclude-root=PATH]… [--scratch[=DAYS]]" ;;
+      *) die "usage: $0 prune [--caches] [--pins-only] [--exclude-root=PATH]… [--scratch[=DAYS]]" ;;
     esac
   done
   case "$days" in ''|*[!0-9]*) die "prune: DAYS must be a number (got '$days')";; esac
+  if [ "$pins_only" = 1 ] && { [ "$caches_only" = 1 ] || [ "$do_scratch" = 1 ]; }; then
+    die "prune: --pins-only reclaims ONLY superseded pins and cannot be combined with --caches/--scratch — run them as separate passes"
+  fi
   local before after mb r root d active_pin d_real live_root pin_root skip
   # (0) Harness pins superseded by the current one. `apply` names each pin by its commit, so a main
   # advance leaves the previous pin behind; only the path $HARNESS_PIN_FILE names is kept. Without this
@@ -6041,6 +6099,10 @@ cmd_prune() {
         git -C "$HARNESS_REPO" worktree remove --force "$d" >/dev/null 2>&1 || rm_cache "$d"
       done
     fi
+  fi
+  if [ "$pins_only" = 1 ]; then
+    log_line "prune: --pins-only — superseded pin pass complete; caches, lane venvs and scratch were NOT touched"
+    return 0
   fi
   before="$(free_mb "$CELL_HOME")"
   tmux has-session -t "$SESSION" 2>/dev/null && log_line "warn: a controller is running — a pruned venv makes the lane using it re-resolve its deps"

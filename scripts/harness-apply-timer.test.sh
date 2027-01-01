@@ -4942,6 +4942,202 @@ OUT4672_MV="$(HOME="$T4672/home" CELL_HOME="$T4672/home" HARNESS_APPLY_MODE=sync
 assert_eq "$RC4672_MV" "23" "T4672: sync verb moving HEAD then failing exits 23"
 assert_contains "$OUT4672_MV" "after moving HEAD" "T4672: output reports HEAD movement instead of claiming not moved"
 
+# ── T5146: PIN-MODE CONVERGENCE OF THE EXECUTING SURFACES (#5146) ────────────────────────────────
+# MEASURED on pi-cell-4 (2026-12-30/31): the pin tree was at origin/main while the farm, the pi
+# extension farm, the governed checkout ($AGENT_INFRA_PATH) and $O all stayed on old commits. The
+# pin-path advance is --pin-only, so `rc=24 farm-drift` was permanent and its printed remedy (re-run
+# the farm) had no owner. These legs pin the fix: harness-apply-pass.sh converges every surface from
+# the PIN TREE, idempotently, preserving dirty work and refusing to clobber $O edits or live loops.
+# Hermetic: the pin tree's cell-install/supervisor/provenance/checker are small stubs inside the
+# fixture repo; no real installer or network runs.
+say_case "T5146 pin-mode convergence converges farm/checkout/\$O from the PIN TREE, idempotently"
+mk_c5146() { # <name> — builds a behind checkout + a full stub pin tree at origin/main; sets CLONE/PINROOT/WANT
+    local n="$1" seed d shortd
+    mk_origin "$n"; mk_clone "$n"; seed="$T/seed-$n"; d="$T/$n"
+    mkdir -p "$seed/pi-bootstrap" "$seed/scripts/orchestrator-harness" "$d/home/.pi/agent/state" "$d/home/harness" "$d/home/orchestrator"
+    cat > "$seed/pi-bootstrap/cell-install.sh" <<'CI5146'
+#!/usr/bin/env bash
+printf '%s cell_home=%s infra_root=%s\n' "$*" "${CELL_HOME:-}" "${INFRA_ROOT:-}" >> "${CELL_HOME:?}/conv-installer.log"
+case "${1:-}" in
+  --verify)
+    [ "${CI_VERIFY_RC:-0}" = 0 ] || exit "${CI_VERIFY_RC}"
+    [ -f "$CELL_HOME/.pi/agent/scripts/pr-doctor.py" ] && grep -qx 'pin bytes' "$CELL_HOME/.pi/agent/scripts/pr-doctor.py" \
+      && [ -f "$CELL_HOME/.pi/agent/extensions/shared/tortoise-route.mjs" ] && exit 0
+    exit 1 ;;
+  --install)
+    [ "${CI_INSTALL_RC:-0}" = 0 ] || exit "${CI_INSTALL_RC}"
+    mkdir -p "$CELL_HOME/.pi/agent/scripts" "$CELL_HOME/.pi/agent/extensions/shared"
+    printf 'pin bytes\n' > "$CELL_HOME/.pi/agent/scripts/pr-doctor.py"
+    printf 'export const route = 1\n' > "$CELL_HOME/.pi/agent/extensions/shared/tortoise-route.mjs"
+    exit 0 ;;
+  *) exit 2 ;;
+esac
+CI5146
+    cat > "$seed/scripts/cloud-cell-supervisor.sh" <<'SUP5146'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "${CELL_HOME:?}/conv-sup.log"
+case "${1:-}" in
+  apply)
+    if [ "${SUP_RUNNING:-0}" = 1 ]; then
+      echo "FATAL: a controller is RUNNING (pid 4242) — re-run with --force" >&2
+      exit 1
+    fi
+    H="$(sed -n '1p' "$HARNESS_PIN_FILE" 2>/dev/null)"
+    S="$(git -C "$H" rev-parse HEAD 2>/dev/null)"
+    mkdir -p "$O"
+    printf 'version=1\ncommit=%s\nsourceDirty=false\n' "$S" > "$O/.harness-provenance"
+    printf '{"commit": "%s"}\n' "$S" > "$O/.agent-infra-stamp.json"
+    exit 0 ;;
+  prune)
+    if [ -d "$HARNESS_PIN_DIR/oldpin" ]; then rm -rf "$HARNESS_PIN_DIR/oldpin"; echo "reclaiming superseded harness pin oldpin"; fi
+    exit 0 ;;
+  *) echo "unexpected supervisor verb: $*" >&2; exit 2 ;;
+esac
+SUP5146
+    cat > "$seed/scripts/orchestrator-harness/harness-provenance.sh" <<'PROV5146'
+#!/usr/bin/env bash
+case "${1:-}" in
+  check)
+    o=""
+    while [ $# -gt 0 ]; do case "$1" in --o) o="$2"; shift 2 ;; *) shift ;; esac; done
+    [ -f "$o/.hand-edit" ] && { echo "UNCOMMITTED-EDIT hand edit"; exit 1; }
+    exit 0 ;;
+  *) exit 0 ;;
+esac
+PROV5146
+    cat > "$seed/scripts/check-farm-drift.sh" <<'FC5146'
+#!/usr/bin/env bash
+printf 'check-farm-drift: ok — 0 stale (0 farm-declared; 0 outside the farm), 0 declared-but-absent, 0 unsourced, of 1 deployed file(s) (1 sourced, 1 matching) against origin/main (sync) in %s.\n' "$PWD/src"
+exit 0
+FC5146
+    chmod +x "$seed/pi-bootstrap/cell-install.sh" "$seed/scripts/cloud-cell-supervisor.sh" \
+             "$seed/scripts/orchestrator-harness/harness-provenance.sh" "$seed/scripts/check-farm-drift.sh"
+    git -C "$seed" add -A >/dev/null 2>&1
+    git -C "$seed" -c user.email=t@example.test -c user.name=t commit -q -m "cell convergence stubs" >/dev/null 2>&1
+    git -C "$seed" push -q origin main >/dev/null 2>&1
+    WANT="$(git -C "$T/o-$n" rev-parse main)"
+    git -C "$CLONE" fetch -q origin main >/dev/null 2>&1
+    shortd="${WANT:0:12}"
+    PINROOT="$d/home/harness/$shortd"
+    git -C "$CLONE" worktree add --detach "$PINROOT" "$WANT" >/dev/null 2>&1
+    printf '%s\n' "$WANT" > "$d/home/.pi/agent/state/HARNESS-PIN"
+    printf '%s\n' "$PINROOT/scripts/orchestrator-harness" > "$d/home/.harness-path"
+    mkdir -p "$d/home/harness/oldpin"     # a superseded pin child the prune leg should reclaim
+    printf 'version=1\ncommit=oldcommit\nsourceDirty=false\n' > "$d/home/orchestrator/.harness-provenance"
+    printf '{"commit": "oldcommit"}\n' > "$d/home/orchestrator/.agent-infra-stamp.json"
+    printf 'old orch loop\n' > "$d/home/orchestrator/orch-loop.sh"
+}
+
+mk_c5146 t5146
+REPO_P="$CLONE"; MODE_P=pin
+OUT="$(run_pass "$T/t5146" 2>&1)"; RC=$?
+assert_eq "$RC" "10" "T5146: pin-mode convergence that changed surfaces exits 10 (green)"
+assert_contains "$OUT" "converge: farm + extensions converged from $PINROOT" "T5146: farm/extensions converged FROM THE PIN TREE"
+assert_contains "$OUT" "converge: checkout $CLONE fast-forwarded" "T5146: the governed checkout fast-forwarded to the ref"
+assert_contains "$OUT" "converge: \$O seeded from the pin tree" "T5146: \$O was seeded from the pin tree"
+assert_contains "$OUT" "converge: reclaimed 1 superseded harness pin tree" "T5146: superseded pin child reclaimed for --surface"
+assert_eq "$(git -C "$CLONE" rev-parse HEAD)" "$WANT" "T5146: checkout HEAD is now origin/main"
+assert_contains "$(cat "$T/t5146/home/conv-installer.log" 2>/dev/null || true)" "--install cell_home=$T/t5146/home infra_root=$PINROOT" \
+    "T5146: cell-install ran with INFRA_ROOT=the PIN TREE, not the stale checkout"
+assert_absent "$(cat "$T/t5146/home/conv-installer.log" 2>/dev/null || true)" "infra_root=$CLONE" \
+    "T5146: …and never from the governed checkout"
+assert_contains "$(cat "$T/t5146/home/conv-sup.log" 2>/dev/null || true)" "apply" "T5146: supervisor apply ran to seed \$O"
+assert_contains "$(cat "$T/t5146/home/conv-sup.log" 2>/dev/null || true)" "prune --pins-only" "T5146: supervisor prune was called with --pins-only"
+assert_absent "$(cat "$T/t5146/home/conv-sup.log" 2>/dev/null || true)" "--pin-only" "T5146: the seeding apply did NOT pass --pin-only"
+assert_eq "$(sed -n 's/^commit=//p' "$T/t5146/home/orchestrator/.harness-provenance" 2>/dev/null)" "$WANT" "T5146: \$O's provenance now names the pin commit"
+if [ -d "$T/t5146/home/harness/oldpin" ]; then bad "T5146: superseded pin child was not reclaimed"; else ok "T5146: superseded pin child is gone"; fi
+REC5146="$(cat "$T/t5146/state/harness-apply.status" 2>/dev/null || true)"
+assert_contains "$REC5146" "action=converged" "T5146: the record names action=converged"
+assert_contains "$REC5146" "ok=1" "T5146: the record is green"
+assert_contains "$REC5146" "farm_n=0" "T5146: and the farm grade is clean AFTER convergence"
+# Second tick on the converged fixture: NO mutation, exit 0 (the cadence no-op must survive).
+OUT="$(run_pass "$T/t5146" 2>&1)"; RC=$?
+assert_eq "$RC" "0" "T5146b: a converged pin box is a no-op (exit 0)"
+assert_contains "$OUT" "converge: farm + extensions match the pin tree" "T5146b: verify read-back passes, so no install runs"
+assert_contains "$(cat "$T/t5146/state/harness-apply.status" 2>/dev/null || true)" "action=none" "T5146b: record stays action=none"
+assert_eq "$(grep -c -- '--install' "$T/t5146/home/conv-installer.log" 2>/dev/null | tr -d ' ')" "1" \
+    "T5146b: --install ran exactly once across both ticks (idempotent)"
+
+# Dirty checkout: preserved BY NAME before the fast-forward, then advanced.
+say_case "T5146c a dirty checkout is preserved before convergence fast-forwards it"
+mk_c5146 t5146c
+REPO_P="$CLONE"; MODE_P=pin
+printf 'hand edit must survive convergence\n' >> "$CLONE/B.txt"
+OUT="$(run_pass "$T/t5146c" 2>&1)"; RC=$?
+assert_eq "$RC" "10" "T5146c: dirty checkout still converges (exit 10)"
+assert_contains "$OUT" "preserved: B.txt ->" "T5146c: the tracked edit is preserved by name"
+assert_eq "$(git -C "$CLONE" rev-parse HEAD)" "$WANT" "T5146c: checkout advanced to origin/main after preservation"
+PDIR5146="$(sed -n 's/^preserved=//p' "$T/t5146c/state/harness-apply.status" 2>/dev/null | sed -n '1p')"
+assert_file "$PDIR5146/changes.patch" "T5146c: the preservation patch exists where the record names it"
+assert_contains "$(cat "$PDIR5146/changes.patch" 2>/dev/null || true)" "hand edit must survive convergence" \
+    "T5146c: the preserved patch carries the actual bytes"
+
+# $O with a hand edit is NOT overwritten: the provenance gate refuses the seed, and the pass says so.
+say_case "T5146d \$O uncommitted edits are never clobbered by the seed"
+mk_c5146 t5146d
+REPO_P="$CLONE"; MODE_P=pin
+mkdir -p "$T/t5146d/home/.pi/agent/scripts" "$T/t5146d/home/.pi/agent/extensions/shared"
+printf 'pin bytes\n' > "$T/t5146d/home/.pi/agent/scripts/pr-doctor.py"
+printf 'export const route = 1\n' > "$T/t5146d/home/.pi/agent/extensions/shared/tortoise-route.mjs"
+printf 'my hand edit\n' > "$T/t5146d/home/orchestrator/.hand-edit"
+OUT="$(run_pass "$T/t5146d" 2>&1)"; RC=$?
+assert_eq "$RC" "10" "T5146d: farm/checkout still converge while \$O is refused (exit 10)"
+assert_contains "$OUT" "NOT re-seeding \$O" "T5146d: the pass names the refusal to re-seed \$O"
+assert_file "$T/t5146d/home/orchestrator/.hand-edit" "T5146d: the hand edit is still there"
+assert_eq "$(sed -n 's/^commit=//p' "$T/t5146d/home/orchestrator/.harness-provenance" 2>/dev/null)" "oldcommit" \
+    "T5146d: \$O's old record still describes the untouched tree"
+assert_absent "$(cat "$T/t5146d/home/conv-sup.log" 2>/dev/null || true)" "apply" "T5146d: the seeder was never invoked over the edit"
+
+# Live controller: the seeding apply is refused by the supervisor, deferred, NOT red.
+say_case "T5146e a live controller defers the \$O seed without reddening the pass"
+mk_c5146 t5146e
+REPO_P="$CLONE"; MODE_P=pin
+mkdir -p "$T/t5146e/home/.pi/agent/scripts" "$T/t5146e/home/.pi/agent/extensions/shared"
+printf 'pin bytes\n' > "$T/t5146e/home/.pi/agent/scripts/pr-doctor.py"
+printf 'export const route = 1\n' > "$T/t5146e/home/.pi/agent/extensions/shared/tortoise-route.mjs"
+OUT="$(SUP_RUNNING=1 run_pass "$T/t5146e" 2>&1)"; RC=$?
+assert_eq "$RC" "10" "T5146e: a refused seed on a live cell is deferred, not a red pass"
+assert_contains "$OUT" "\$O seed DEFERRED — a controller is RUNNING" "T5146e: the deferral is named"
+assert_eq "$(sed -n 's/^commit=//p' "$T/t5146e/home/orchestrator/.harness-provenance" 2>/dev/null)" "oldcommit" \
+    "T5146e: \$O is untouched while a controller runs"
+
+# Untracked collision: checkout refuses to move, nothing is deleted, the pass is a NAMED red.
+say_case "T5146f an untracked collision blocks the checkout fast-forward as a named red"
+mk_c5146 t5146f
+git -C "$T/seed-t5146f" commit -q --allow-empty -m noop >/dev/null 2>&1
+printf 'from upstream\n' > "$T/seed-t5146f/UNTRACKED-collide.txt"
+git -C "$T/seed-t5146f" add UNTRACKED-collide.txt >/dev/null 2>&1
+git -C "$T/seed-t5146f" -c user.email=t@example.test -c user.name=t commit -q -m "add collider" >/dev/null 2>&1
+git -C "$T/seed-t5146f" push -q origin main >/dev/null 2>&1
+WANT2="$(git -C "$T/o-t5146f" rev-parse main)"
+# Move the pin tree to the new tip and create the colliding untracked path in the checkout.
+git -C "$CLONE" fetch -q origin main >/dev/null 2>&1
+PINROOT2="$T/t5146f/home/harness/${WANT2:0:12}"
+git -C "$CLONE" worktree add --detach "$PINROOT2" "$WANT2" >/dev/null 2>&1
+printf '%s\n' "$WANT2" > "$T/t5146f/home/.pi/agent/state/HARNESS-PIN"
+printf '%s\n' "$PINROOT2/scripts/orchestrator-harness" > "$T/t5146f/home/.harness-path"
+printf 'local untracked copy\n' > "$CLONE/UNTRACKED-collide.txt"
+BEFORE_F="$(git -C "$CLONE" rev-parse HEAD)"
+REPO_P="$CLONE"; MODE_P=pin
+OUT="$(run_pass "$T/t5146f" 2>&1)"; RC=$?
+assert_eq "$RC" "23" "T5146f: an untracked collision is a named convergence red (rc=23)"
+assert_contains "$OUT" "untracked path(s) collide" "T5146f: the refusal names the collision class"
+assert_contains "$(cat "$T/t5146f/state/harness-apply.status" 2>/dev/null || true)" "action=converge-failed" \
+    "T5146f: the record names action=converge-failed"
+assert_file "$CLONE/UNTRACKED-collide.txt" "T5146f: the untracked file was NOT deleted"
+assert_eq "$(git -C "$CLONE" rev-parse HEAD)" "$BEFORE_F" "T5146f: checkout HEAD was not moved by the refused fast-forward"
+
+# Installer failure is a named red, never a green tick with a stale farm.
+say_case "T5146g a failed pin-tree installer is a named converge-failed red"
+mk_c5146 t5146g
+REPO_P="$CLONE"; MODE_P=pin
+OUT="$(CI_INSTALL_RC=1 run_pass "$T/t5146g" 2>&1)"; RC=$?
+assert_eq "$RC" "23" "T5146g: installer failure exits 23"
+assert_contains "$(cat "$T/t5146g/state/harness-apply.status" 2>/dev/null || true)" "action=converge-failed" \
+    "T5146g: the record names converge-failed"
+assert_contains "$(cat "$T/t5146g/state/harness-apply.status" 2>/dev/null || true)" "remedy=" \
+    "T5146g: and carries a remedy field"
+
 echo
 echo "────────────────────────────────────────────────────────"
 echo "harness-apply: $PASS passed, $FAIL failed"

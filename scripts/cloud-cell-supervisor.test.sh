@@ -7290,6 +7290,81 @@ T12_RC=$?
   && ok "harness_apply refuses empty HARNESS_PIN_FILE before worktree creation (rc=$T12_RC)" \
   || bad "harness_apply mishandled empty HARNESS_PIN_FILE (rc=$T12_RC): $T12_OUT"
 
+# ── #5146: seed mirrors the declared depth-1 surface and refreshes .harness-provenance ────────────
+say_case "T5146 seed mirrors the declared depth-1 surface and refreshes .harness-provenance"
+S5146="$T/t5146-sup-repo"; O5146="$T/t5146-sup-o"; H5146="$T/t5146-sup-home"
+mkdir -p "$S5146/scripts/orchestrator-harness" "$S5146/retired" "$O5146" "$H5146" "$T/t5146-sup-pin"
+git init -q "$S5146" >/dev/null 2>&1
+if [ "$(git -C "$S5146" symbolic-ref --short HEAD 2>/dev/null || true)" != main ]; then git -C "$S5146" symbolic-ref HEAD refs/heads/main; fi
+git -C "$S5146" config user.email test@test.local; git -C "$S5146" config user.name test
+git -C "$S5146" config commit.gpgsign false
+cp "$HERE/orchestrator-harness/harness-provenance.sh" "$S5146/scripts/orchestrator-harness/harness-provenance.sh"
+chmod +x "$S5146/scripts/orchestrator-harness/harness-provenance.sh"
+printf '#!/bin/bash\necho new orch\n' > "$S5146/scripts/orchestrator-harness/orch-loop.sh"; chmod +x "$S5146/scripts/orchestrator-harness/orch-loop.sh"
+printf '#!/usr/bin/env python3\nprint("red")\n' > "$S5146/scripts/orchestrator-harness/red-triage.py"
+printf 'export const helper = 1\n' > "$S5146/scripts/orchestrator-harness/helper.mjs"
+printf '#!/bin/bash\nexit 0\n' > "$S5146/scripts/orchestrator-harness/gh-app-token"; chmod +x "$S5146/scripts/orchestrator-harness/gh-app-token"
+printf '#!/bin/bash\necho retired\n' > "$S5146/scripts/orchestrator-harness/retired-old.sh"
+printf 'doc\n' > "$S5146/scripts/orchestrator-harness/README.md"
+git -C "$S5146" add -A >/dev/null 2>&1
+git -C "$S5146" commit -q -m "seed surface" >/dev/null 2>&1
+SHA5146="$(git -C "$S5146" rev-parse HEAD)"
+printf 'old orch\n' > "$O5146/orch-loop.sh"
+printf 'retired python extra\n' > "$O5146/pr-doctor.py"
+printf 'local note\n' > "$O5146/notes.txt"
+: > "$T/t5146-sup-keys.env"
+A5146_OUT="$(PATH="$T/bin:$PATH" CELL_HOME="$H5146" ENV_FILE="$T/t5146-sup-keys.env" SESSION="t5146-sup-$$" \
+  O="$O5146" REPO="$AI" OR="daniel-ospina/agent-infra" SCOPE=own \
+  HARNESS="$S5146/scripts/orchestrator-harness" HARNESS_REPO="$S5146" HARNESS_REF=main HARNESS_FETCH=0 \
+  HARNESS_PIN_DIR="$T/t5146-sup-pin" HARNESS_PIN_FILE="$T/t5146-sup-path" \
+  bash "$SUP" apply 2>&1)"; A5146_RC=$?
+[ "$A5146_RC" -eq 0 ] && ok "T5146: plain apply seeds from the pin tree (rc=0)" || bad "T5146: apply failed rc=$A5146_RC: $A5146_OUT"
+[ -f "$O5146/red-triage.py" ] && ok "T5146: a NEW shipped .py driver is seeded into \$O" || bad "T5146: red-triage.py was not seeded"
+[ -f "$O5146/helper.mjs" ] && ok "T5146: a NEW shipped .mjs file is seeded into \$O" || bad "T5146: helper.mjs was not seeded"
+[ -f "$O5146/gh-app-token" ] && [ -x "$O5146/gh-app-token" ] && ok "T5146: extensionless gh-app-token is seeded executable" || bad "T5146: gh-app-token missing/non-exec"
+[ ! -e "$O5146/pr-doctor.py" ] && ok "T5146: a RETIRED .py extra is mirrored away from \$O" || bad "T5146: stale pr-doctor.py survived the seed"
+[ -f "$O5146/notes.txt" ] && ok "T5146: an undeclared local extra is KEPT (nothing local is deleted)" || bad "T5146: local notes.txt was deleted"
+[ -f "$O5146/.harness-provenance" ] && ok "T5146: .harness-provenance is written by the seed" || bad "T5146: .harness-provenance missing after seed"
+[ "$(sed -n 's/^commit=//p' "$O5146/.harness-provenance" 2>/dev/null | sed -n '1p')" = "$SHA5146" ] \
+  && ok "T5146: the provenance record names the seeded commit" \
+  || bad "T5146: provenance commit is '$(sed -n 's/^commit=//p' "$O5146/.harness-provenance" 2>/dev/null | sed -n '1p')', want $SHA5146"
+grep -q '  red-triage.py$' "$O5146/.harness-provenance" 2>/dev/null \
+  && ok "T5146: the provenance manifest names the newly seeded files" \
+  || bad "T5146: provenance manifest omits red-triage.py"
+[ "$(sed -n 's/.*"commit": *"\([^"]*\)".*/\1/p' "$O5146/.agent-infra-stamp.json" 2>/dev/null | sed -n '1p')" = "$SHA5146" ] \
+  && ok "T5146: the legacy stamp agrees with the provenance record" \
+  || bad "T5146: legacy stamp disagrees with provenance"
+A5146_DRIFT="$(HOME="$H5146" CELL_HOME="" HARNESS_PIN_FILE="" HARNESS_PIN="" HARNESS_PIN_DIR="" \
+  O="$O5146" bash "$HERE/orchestrator-harness/check-deployed-drift.sh" --o "$O5146" --repo "$S5146" \
+  --ref main --rel scripts/orchestrator-harness --no-fetch 2>&1)"; A5146_DRC=$?
+[ "$A5146_DRC" -eq 0 ] && case "$A5146_DRIFT" in *"harness=current"*) true ;; *) false ;; esac \
+  && ok "T5146: check-deployed-drift grades the seeded \$O clean (harness=current)" \
+  || bad "T5146: seeded \$O still drifted (rc=$A5146_DRC): $A5146_DRIFT"
+
+# ── #5146: prune --pins-only reclaims superseded pins and touches NO caches/venvs ────────────────
+say_case "T5146 prune --pins-only reclaims old pins and leaves caches/venvs untouched"
+printf 'v2\n' >> "$S5146/scripts/orchestrator-harness/README.md"
+git -C "$S5146" add -A >/dev/null 2>&1; git -C "$S5146" commit -q -m "second" >/dev/null 2>&1
+NEW5146="$(git -C "$S5146" rev-parse HEAD)"
+PR5146="$T/t5146-pr"; mkdir -p "$PR5146/root/${SHA5146:0:12}/scripts/orchestrator-harness" "$PR5146/root/${NEW5146:0:12}/scripts/orchestrator-harness"
+printf '%s\n' "$PR5146/root/${NEW5146:0:12}/scripts/orchestrator-harness" > "$PR5146/pinfile"
+mkdir -p "$S5146/node_modules" "$S5146/.venv"; printf 'keep me\n' > "$S5146/node_modules/sentinel"; printf 'keep venv\n' > "$S5146/.venv/sentinel"
+PR5146_OUT="$(CELL_HOME="$H5146" ENV_FILE="$T/t5146-sup-keys.env" SESSION="t5146-pr-$$" O="$O5146" REPO="$S5146" \
+  HARNESS="$S5146/scripts/orchestrator-harness" HARNESS_REPO="$S5146" HARNESS_REF=main HARNESS_FETCH=0 \
+  HARNESS_PIN_DIR="$PR5146/root" HARNESS_PIN_FILE="$PR5146/pinfile" \
+  bash "$SUP" prune --pins-only 2>&1)"; PR5146_RC=$?
+[ "$PR5146_RC" -eq 0 ] && ok "T5146: prune --pins-only exits 0" || bad "T5146: prune --pins-only failed rc=$PR5146_RC: $PR5146_OUT"
+[ ! -d "$PR5146/root/${SHA5146:0:12}" ] && ok "T5146: the superseded pin child was reclaimed" || bad "T5146: old pin child survived --pins-only"
+[ -d "$PR5146/root/${NEW5146:0:12}" ] && ok "T5146: the active pin child is PRESERVED" || bad "T5146: active pin child was reclaimed"
+[ -f "$S5146/node_modules/sentinel" ] && [ -f "$S5146/.venv/sentinel" ] \
+  && ok "T5146: --pins-only touched NO caches or lane venvs" || bad "T5146: --pins-only swept caches/venvs"
+case "$PR5146_OUT" in *"caches, lane venvs and scratch were NOT touched"*) ok "T5146: --pins-only says what it did not touch" ;; \
+  *) bad "T5146: --pins-only did not report its scope: $PR5146_OUT" ;; esac
+CELL_HOME="$H5146" ENV_FILE="$T/t5146-sup-keys.env" O="$O5146" REPO="$S5146" HARNESS="$S5146/scripts/orchestrator-harness" \
+  HARNESS_REPO="$S5146" HARNESS_PIN_DIR="$PR5146/root" HARNESS_PIN_FILE="$PR5146/pinfile" \
+  bash "$SUP" prune --pins-only --caches >/dev/null 2>&1; PR5146_BAD=$?
+[ "$PR5146_BAD" -ne 0 ] && ok "T5146: --pins-only refuses to combine with --caches" || bad "T5146: --pins-only accepted --caches"
+
 echo "── Summary ───────────────────────────────────────────────────────"
 echo "  PASS=$PASS FAIL=$FAIL"
 [ "$FAIL" -eq 0 ] || { echo "  ❌ FAILURES — fix and re-run"; exit 1; }
