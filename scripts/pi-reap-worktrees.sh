@@ -774,7 +774,7 @@ GIT_BIN="${GIT_BIN:-git}"
 GH_BIN="${GH_BIN:-gh}"
 PS_BIN="${PS_BIN:-/bin/ps}"
 # REAP_WT_PROC_ROOT — where the process table lives (`/proc`). A seam for the suites, and for an
-# exotic host that mounts proc elsewhere; it is read by `proc_start_epoch` ONLY.
+# exotic host that mounts proc elsewhere. Used for process age and forced removal.
 REAP_WT_PROC_ROOT="${REAP_WT_PROC_ROOT:-/proc}"
 LSOF_BIN="${LSOF_BIN:-lsof}"
 # Only the ephemeral pre-delete in remove_one uses this; the script's own
@@ -6057,8 +6057,144 @@ with os.fdopen(os.open(lock, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb")
 ' "$gd/locked" "$FORCED_LOCK_DIR/locked" "$(now_epoch)" "$REAP_WT_STALE_INIT_SECONDS" 2>/dev/null
 }
 
-# A writer with an open handle can follow the rename. Bracket the content
-# comparisons with metadata from both trees and the linked Git record.
+# An open descriptor follows the rename even if the writer stays idle through
+# both stamps. Only a complete, bounded observation can authorize removal.
+forced_handle_census() {
+    tb_timeout "$REAP_WT_CWD_TIMEOUT" "$PYTHON_BIN" -I -c '
+import os, re, subprocess, sys
+
+tree, admin, proc, lsof, ps = sys.argv[1:]
+roots = tuple(os.fsencode(os.path.realpath(p)) for p in (tree, admin))
+mapping = re.compile(rb"[0-9a-f]+-[0-9a-f]+ [r-][w-][x-][ps] [0-9a-f]+ "
+                     rb"[0-9a-f]+:[0-9a-f]+ +([0-9]+)(?: +(.*))?\n")
+
+def check(path):
+    for root in roots:
+        if path == root or path.startswith(root + b"/") or path == root + b" (deleted)":
+            print("held")
+            sys.exit(1)
+
+def scan_process(base):
+    with open(base + "/stat", "rb") as f:
+        fields = f.read().rpartition(b") ")[2].split()
+    if int(fields[6]) & 0x00200000:  # PF_KTHREAD
+        return
+    tasks = base + "/task"
+    tids = set(os.listdir(tasks))
+    if os.path.basename(base) not in tids or len(tids) != int(fields[17]):
+        raise ProcessLookupError()
+    if fields[0] == b"Z" and len(tids) == 1:
+        return
+    # Threads may have private working directories and descriptor tables.
+    for tid in tids:
+        task = tasks + "/" + tid
+        cwd = os.readlink(task + "/cwd")
+        if not os.path.isabs(cwd):
+            sys.exit(1)
+        check(os.fsencode(cwd))
+        for fd in os.listdir(task + "/fd"):
+            try:
+                check(os.fsencode(os.readlink(task + "/fd/" + fd)))
+            except FileNotFoundError:
+                if fd in os.listdir(task + "/fd"):
+                    raise
+    if set(os.listdir(tasks)) != tids:
+        raise ProcessLookupError()
+    with open(base + "/maps", "rb") as maps:
+        for row in maps:
+            match = mapping.fullmatch(row)
+            if not match:
+                sys.exit(1)
+            inode, path = match.groups(b"")
+            if path.startswith(b"/"):
+                check(path)
+                check(path.replace(b"\\012", b"\n"))
+            elif inode != b"0" or (path and not re.fullmatch(rb"\[.*\]", path)):
+                sys.exit(1)
+        if not maps.tell():
+            raise ProcessLookupError()
+
+def proc_pids():
+    pids = {p for p in os.listdir(proc) if p.isdecimal() and int(p) != os.getpid()}
+    if not pids:
+        sys.exit(1)
+    return pids
+
+def scan_proc():
+    with open(proc + "/self/mountinfo", "rb") as mounts:
+        options = [line.split() for line in mounts if b" - proc " in line]
+    if not options or any(opt.startswith(b"hidepid=") and opt != b"hidepid=0"
+                          for row in options for opt in row[-1].split(b",")):
+        sys.exit(1)
+    # A parent can exit after handing its descriptors to a new child.
+    # Revisit new groups and unstable thread lists, refusing sustained churn.
+    checked = set()
+    pids = proc_pids()
+    for attempt in range(3):
+        for pid in pids - checked:
+            try:
+                scan_process(proc + "/" + pid)
+                checked.add(pid)
+            except (FileNotFoundError, ProcessLookupError):
+                continue
+        pids = proc_pids()
+        if pids <= checked:
+            return
+    sys.exit(1)
+
+def scan_lsof():
+    # An unfiltered listing distinguishes a successful census from a failed
+    # path query. NUL fields preserve whitespace in file names.
+    run = subprocess.run([lsof, "-nP", "-F0pftn"], stdout=subprocess.PIPE,
+                         stderr=subprocess.PIPE, check=True)
+    if run.stderr or not run.stdout.endswith(b"\0\n"):
+        sys.exit(1)
+    pid = None
+    seen = set()
+    for record in run.stdout[:-2].split(b"\0\n"):
+        if record.startswith(b"p") and record[1:].isdigit():
+            pid = int(record[1:])
+            continue
+        fd, kind, name = record.split(b"\0")
+        if not pid or not fd.startswith(b"f") or not kind.startswith(b"t") or not name.startswith(b"n"):
+            sys.exit(1)
+        # Darwin reports some lookup failures in NAME, even on exit zero.
+        # Only known non-files may lack an absolute path.
+        if fd.lower() in (b"fnofd", b"ferr") or len(name) < 2:
+            sys.exit(1)
+        if not name.startswith(b"n/"):
+            if kind not in (b"tIPv4", b"tIPv6", b"tunix", b"tPIPE", b"tKQUEUE",
+                            b"tPSXSEM", b"tPSXSHM", b"tsystm", b"tsock", b"tFIFO"):
+                sys.exit(1)
+        elif pid != os.getpid():
+            check(name[1:])
+            if fd == b"fcwd":
+                seen.add(pid)
+    # Darwin lsof can silently omit processes on EPERM. Require a cwd
+    # record for every live process still present in an independent list.
+    with subprocess.Popen([ps, "-axo", "pid=,stat="], stdout=subprocess.PIPE,
+                          stderr=subprocess.PIPE) as listing:
+        rows, errors = listing.communicate()
+    if listing.returncode or errors or not rows.endswith(b"\n"):
+        sys.exit(1)
+    live = set()
+    for row in rows.splitlines():
+        number, state = row.split()
+        pid = int(number)
+        if pid not in (0, os.getpid(), listing.pid) and not state.startswith(b"Z"):
+            live.add(pid)
+    if not live or not live <= seen:
+        sys.exit(1)
+
+if sys.platform.startswith("linux"):
+    scan_proc()
+else:
+    scan_lsof()
+print("clear")
+' "$1" "$2" "$REAP_WT_PROC_ROOT" "$LSOF_BIN" "$PS_BIN" 2>/dev/null
+}
+
+# Bracket the content comparisons with metadata from both trees and the linked Git record.
 # Include directories to catch additions, and never follow symlinks.
 payload_stamp() {
     tb_timeout 1 "$PYTHON_BIN" -c '
@@ -6082,7 +6218,7 @@ print(digest.hexdigest())
 }
 
 remove_one_forced() { # <path> <sha> <branch> <reason> <backup prefix>
-    local path="$1" out rc isolated gd before after
+    local path="$1" out rc isolated gd before after census
     if ! backup_recheck "$path" "$5"; then
         REMOVE_SKIP_VERDICT=backup-changed
         log "REMOVE-SKIP $path backup coverage changed or unreadable"
@@ -6106,8 +6242,14 @@ remove_one_forced() { # <path> <sha> <branch> <reason> <backup prefix>
         REMOVE_SKIP_VERDICT=move-refused
         log "REMOVE-SKIP $path cannot isolate checkout at $isolated"
     elif ! gd="$(tb_timeout 1 "$GIT_BIN" -C "$isolated" rev-parse --path-format=absolute --git-dir)" ||
-            [ "${gd%/*}" != "$COMMON_DIR/worktrees" ] ||
-            ! before="$(payload_stamp "$isolated" "$5" "$gd")" || [ -z "$before" ] ||
+            [ "${gd%/*}" != "$COMMON_DIR/worktrees" ]; then
+        REMOVE_SKIP_VERDICT=backup-changed
+        log "REMOVE-SKIP $path cannot verify isolated worktree admin directory"
+    elif ! census="$(forced_handle_census "$isolated" "$gd")" || [ "$census" != clear ]; then
+        REMOVE_SKIP_VERDICT=live-refound
+        [ "$census" = held ] || census=unreadable
+        log "REMOVE-SKIP $path post-move handle census: $census"
+    elif ! before="$(payload_stamp "$isolated" "$5" "$gd")" || [ -z "$before" ] ||
             ! backup_recheck "$isolated" "$5"; then
         REMOVE_SKIP_VERDICT=backup-changed
         log "REMOVE-SKIP $path isolated checkout differs from backup or unreadable"

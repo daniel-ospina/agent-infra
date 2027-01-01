@@ -250,6 +250,16 @@ REAL_WC="$(command -v wc)"
 # than asserting against the shim twice.
 REAL_LSOF="$(command -v lsof 2>/dev/null)"
 
+# Restrict the forced-removal census to the test shell. Its descriptors and
+# mappings are real, while unrelated system processes may be unreadable.
+forced_proc="$T/proc"
+mkdir "$forced_proc" || exit 1
+if [ -d "/proc/$$/fd" ]; then
+    proc_root=/proc
+    ln -s "$proc_root/$$" "$forced_proc/$$" || exit 1
+    ln -s "$proc_root/self" "$forced_proc/self" || exit 1
+fi
+
 ep() { python3 -c 'import datetime,sys;print(int(datetime.datetime.fromisoformat(sys.argv[1]).timestamp()))' "$1"; }
 NOW="$(ep 2026-09-15T20:00:00+00:00)"
 OLD_DATE="2026-07-01T12:00:00+00:00"     # 76 days before NOW
@@ -274,6 +284,7 @@ if [ "${FAKE_DROP_ROWS:-}" = 1 ]; then : >"$REAP_WT_PR_ROWS_FILE"; fi
 # snapshot" are indistinguishable, and the re-probe would be an inert gate. Only the full enumeration
 # advances the sequence; any other ps call keeps the static behaviour below.
 case " $* " in
+  *" -axo pid=,stat= "*) printf '%s S\n' "$TEST_PID"; exit 0 ;;
   *" -o etimes="*) [ -n "${FAKE_ETIMES:-}" ] && { printf '%s\n' "$FAKE_ETIMES"; exit 0; }; exit 1 ;;
   *" -o etime="*)  [ -n "${FAKE_ETIME:-}" ]  && { printf '%s\n' "$FAKE_ETIME";  exit 0; }; exit 1 ;;
   *"-axo"*)
@@ -328,6 +339,15 @@ cat >"$T/bin/lsof" <<'SHIM'
 # pass-start read — that is the case where the witness set silently weakens and the removal would go
 # ahead on argv-only evidence. Only the cwd probe advances this sequence.
 case " $* " in
+  *"-F0pftn"*)
+    if [ "${RACE_KIND:-}" = unreadable ]; then
+        printf 'p%s\0\nfcwd\0tDIR\0n/\0\n' "$$"
+        exit 0
+    elif [ "${RACE_KIND:-}" = partial-map ]; then
+        printf 'p%s\0\nfcwd\0tDIR\0n/\0\nftxt\0tREG\0nregion info error: Operation not permitted\0\n' "$TEST_PID"
+        exit 0
+    fi
+    exec "$TEST_LSOF" -p "$TEST_PID" "$@" ;;
   *"-d cwd"*)
     if [ -n "${FAKE_LSOF_SEQ_DIR:-}" ]; then
         N=0; [ -f "$FAKE_LSOF_SEQ_DIR/.n" ] && N="$(cat "$FAKE_LSOF_SEQ_DIR/.n")"
@@ -959,6 +979,7 @@ run_reaper() {
     BOUNDED_LIB="$T/lib/bounded.sh" \
     PS_BIN="${PS_BIN_OVERRIDE:-$T/bin/ps}" \
     LSOF_BIN="${LSOF_BIN_OVERRIDE:-$T/bin/lsof}" \
+    TEST_LSOF="$REAL_LSOF" TEST_PID="$$" \
     RM_BIN="${RM_BIN_OVERRIDE:-rm}" \
     REAL_RM_BIN="$REAL_RM" \
     GH_BIN="${GH_BIN_OVERRIDE:-$T/bin/gh}" \
@@ -1537,7 +1558,8 @@ for suffix in .index ""; do
         printf 'initializing' >"$REPO/.git/worktrees/$ENV-wt/locked" || exit 1
     fi
     OUT="$(REAP_WT_NOW_EPOCH_OVERRIDE="$(($(date +%s) + 30 * 86400))" REAP_WT_MAIN_REF_OVERRIDE=refs/heads/main \
-        REAP_WT_BACKUP_DIR_OVERRIDE="$backups" run_reaper "$ENV" --apply --reap-abandoned-wip --repo "$REPO" 2>&1)"; RC=$?
+        REAP_WT_PROC_ROOT="$forced_proc" REAP_WT_BACKUP_DIR_OVERRIDE="$backups" \
+        run_reaper "$ENV" --apply --reap-abandoned-wip --repo "$REPO" 2>&1)"; RC=$?
     assert_eq "$RC" 0 "$ENV pass for feat/4342-tm$suffix"
     assert_nodir "$WT" "$ENV reaped feat/4342-tm$suffix"
     saved_dir="$(sed -n 's/^ *BACKUP verified -> //p' <<<"$OUT")"
@@ -1562,6 +1584,10 @@ set -eu
 if [ "$1" = -C ] && [ ! -e "$INJECTED" ] &&
         grep -qF "BACKUP ok $MOVING_WT " "$REAP_WT_LOG"; then
     case "$RACE_KIND:$3:${4:-}:$2" in
+        open-fd:worktree:move:*|admin-fd:worktree:move:*|unreadable:worktree:move:*|partial-map:worktree:move:*)
+            "$REAL_GIT_BIN" "$@"
+            [ "$5" = "$MOVING_WT" ] && [ -f "$6/base.txt" ] && : >"$INJECTED"
+            exit 0 ;;
         lock:diff:--cached:"$MOVING_WT") : >"$INJECTED.compared" ;;
         lock:rev-parse:HEAD:"$MOVING_WT")
             if [ -f "$INJECTED.compared" ]; then
@@ -1581,7 +1607,7 @@ exec "$REAL_GIT_BIN" "$@"
 SHIM
 chmod +x "$T/bin/git-during-verify" || exit 1
 for class in interrupted-add abandoned-wip; do
-    for race in loose .ignored lock isolated interrupt; do
+    for race in loose .ignored lock isolated interrupt open-fd admin-fd unreadable partial-map; do
         case "$class:$race" in abandoned-wip:lock|abandoned-wip:interrupt) continue ;; esac
         ENV="G4342-$class-$race"; REPO="$(mk_repo "$ENV")"
         WT="$(add_named_wt "$REPO" "$ENV-wt" feat/4342-tm)"
@@ -1590,9 +1616,32 @@ for class in interrupted-add abandoned-wip; do
         if [ "$class" = interrupted-add ]; then
             printf 'initializing' >"$REPO/.git/worktrees/$ENV-wt/locked" || exit 1
         fi
-        OUT="$(REAP_WT_NOW_EPOCH_OVERRIDE="$(($(date +%s) + 30 * 86400))" REAP_WT_MAIN_REF_OVERRIDE=refs/heads/main \
+        census="$forced_proc"
+        expected_census=""
+        case "$race" in
+            open-fd) expected_census=held; exec 9>>"$WT/base.txt" || exit 1 ;;
+            admin-fd) expected_census=held; exec 9<"$REPO/.git/worktrees/$ENV-wt/HEAD" || exit 1 ;;
+            unreadable) census="$T/$ENV/missing-proc"; expected_census=unreadable ;;
+            partial-map)
+                expected_census=unreadable
+                census="$T/$ENV/proc"
+                mkdir -p "$census/$$" || exit 1
+                ln -s "$forced_proc/self" "$census/self" || exit 1
+                for entry in stat task; do
+                    ln -s "$forced_proc/$$/$entry" "$census/$$/$entry" || exit 1
+                done
+                printf '1000-2000 rw-s 0000 08:01 7\n' >"$census/$$/maps" || exit 1 ;;
+        esac
+        OUT="$(REAP_WT_PROC_ROOT="$census" REAP_WT_NOW_EPOCH_OVERRIDE="$(($(date +%s) + 30 * 86400))" REAP_WT_MAIN_REF_OVERRIDE=refs/heads/main \
             GIT_BIN_OVERRIDE="$T/bin/git-during-verify" INJECTED="$T/$ENV/injected" MOVING_WT="$WT" RACE_KIND="$race" \
-            run_reaper "$ENV" --apply --reap-abandoned-wip --repo "$REPO" 2>&1)"; RC=$?
+            run_reaper "$ENV" --apply --reap-abandoned-wip --repo "$REPO" 9>&- 2>&1)"; RC=$?
+        # Only the parent holds the descriptor. Append after the reaper returns,
+        # too late for either payload stamp to detect the write.
+        if [ "$race" = open-fd ]; then
+            printf 'late append\n' >&9 || exit 1
+            assert_eq "$(cat "$WT/base.txt" 2>/dev/null)" $'partial\nlate append' "$ENV late append survives"
+        fi
+        exec 9>&-
         if [ "$race" = interrupt ]; then
             assert_eq "$RC" 143 "$ENV interrupted after move"
             assert_file "$T/$ENV/injected" "$ENV injection ran"
@@ -1605,14 +1654,17 @@ for class in interrupted-add abandoned-wip; do
         assert_file "$T/$ENV/injected" "$ENV injection ran"
         assert_dir "$WT" "$ENV checkout survives verification"
         assert_absent "$(cat "$T/$ENV/reap.log")" "REMOVED-FORCED" "$ENV never forced"
-        if [ "$race" = lock ]; then
+        if [ -n "$expected_census" ]; then
+            assert_contains "$OUT" "(live-refound)" "$ENV handle census veto"
+            assert_contains "$(cat "$T/$ENV/reap.log")" "REMOVE-SKIP $WT post-move handle census: $expected_census" "$ENV refusal logged"
+        elif [ "$race" = lock ]; then
             assert_eq "$(cat "$REPO/.git/worktrees/$ENV-wt/locked" 2>/dev/null)" reserved "$ENV replacement lock survives"
         else
             assert_contains "$OUT" "backup-changed" "$ENV discrepancy reported"
             assert_eq "$(cat "$WT/$race" 2>/dev/null)" "during verification" "$ENV new file survives"
-            if [ "$class" = interrupted-add ]; then
-                assert_eq "$(cat "$REPO/.git/worktrees/$ENV-wt/locked" 2>/dev/null)" initializing "$ENV stale marker restored"
-            fi
+        fi
+        if [ "$class" = interrupted-add ] && [ "$race" != lock ]; then
+            assert_eq "$(cat "$REPO/.git/worktrees/$ENV-wt/locked" 2>/dev/null)" initializing "$ENV stale marker restored"
         fi
     done
 done
@@ -4884,7 +4936,7 @@ WT="$(add_named_wt "$REPO" "$ENV-wip" feat/2606-tm)"
 printf 'edited\n' >"$WT/base.txt"
 printf 'SECRET=1\n' >"$WT/.env"            # IGNORED and non-regenerable: operator data
 rm -f "$T/$ENV/reap.log"
-OUT="$(REAP_WT_DRY_RUN_OVERRIDE=0 REAP_WT_BACKUP_DIR_OVERRIDE="$T/$ENV/backups" \
+OUT="$(REAP_WT_PROC_ROOT="$forced_proc" REAP_WT_DRY_RUN_OVERRIDE=0 REAP_WT_BACKUP_DIR_OVERRIDE="$T/$ENV/backups" \
     REAP_WT_NOW_EPOCH_OVERRIDE="$NOW_FUTURE" REAP_WT_MAIN_REF_OVERRIDE=refs/heads/main \
     run_reaper $ENV --apply --reap-abandoned-wip --repo "$REPO")"; RC=$?
 assert_eq "$RC" "0" "A28f the pass removes the abandoned WIP (its backup verified)"
@@ -4935,7 +4987,7 @@ printf 'initializing' >"$ADMIN/locked"         # git's own marker for an add tha
 # POSIX `touch -t` (not GNU-only `-d`): far enough in the past to clear any floor.
 touch -t 202001010000 "$ADMIN/locked"
 rm -f "$T/$ENV/reap.log"
-OUT="$(REAP_WT_DRY_RUN_OVERRIDE=0 REAP_WT_MAIN_REF_OVERRIDE=refs/heads/main \
+OUT="$(REAP_WT_PROC_ROOT="$forced_proc" REAP_WT_DRY_RUN_OVERRIDE=0 REAP_WT_MAIN_REF_OVERRIDE=refs/heads/main \
     run_reaper $ENV --apply --repo "$REPO")"; RC=$?
 assert_contains "$(row_for "$OUT" "$WT")" "reason=interrupted-add" \
     "A28h an old 'initializing' lock is the interrupted-add class (not worktree-locked)"
@@ -4991,7 +5043,7 @@ ENV=A29b; REPO="$(mk_repo $ENV)"
 WT="$(add_named_wt "$REPO" "$ENV-wip" feat/2942-tm)"
 printf 'edited\n' >"$WT/base.txt"
 rm -f "$T/$ENV/reap.log"
-OUT="$(REAP_WT_DRY_RUN_OVERRIDE=0 REAP_WT_NOW_EPOCH_OVERRIDE="$NOW_FUTURE" REAP_WT_MAIN_REF_OVERRIDE=refs/heads/main \
+OUT="$(REAP_WT_PROC_ROOT="$forced_proc" REAP_WT_DRY_RUN_OVERRIDE=0 REAP_WT_NOW_EPOCH_OVERRIDE="$NOW_FUTURE" REAP_WT_MAIN_REF_OVERRIDE=refs/heads/main \
     run_reaper $ENV --apply --reap-abandoned-wip --repo "$REPO")"; RC=$?
 assert_eq "$RC" "0" "A29b the armed pass over the same fixture exits 0"
 assert_contains "$(row_for "$OUT" "$WT")" "reason=abandoned-wip" \
