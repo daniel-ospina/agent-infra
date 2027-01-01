@@ -353,3 +353,11 @@ The operational target is a dedicated five-minute Mac launchd tick with bounded
 thread pages and message tails. Persist progress under the local agent state
 directory, separately from owner-question receipts and with a single writer. A
 failed or stale observation must remain eligible for reinspection.
+
+Run one read-only page with `python3 tools/fleet/attention_sweep.py`. It uses
+the existing T3 MCP and canonical receipt configuration, with up to 20 thread
+summaries and four messages per candidate. Pass `--cursor` with the returned
+`nextCursor` for a subsequent page and `--managed-thread` for each known managed
+thread ID. A partial page includes explicit unknown observations and returns
+exit 3. A batch outage or changed thread identity returns exit 3 without a
+cursor.
