@@ -42,6 +42,7 @@
 #
 #   class      owner (the single source of the delete rule)      what it reclaims
 #   ---------  -------------------------------------------------  --------------------------------
+#   tmp-scratch scripts/reap-tmp-scratch.sh   (#3043)            idle producer files and marked trees
 #   uv         scripts/pi-cache-reap.sh       (#1987)             machine-global uv/npm/pip caches,
 #                                                                 bounded BY SIZE (default 2048 MB
 #                                                                 per cache), prune-then-escalate
@@ -169,7 +170,7 @@
 #   --dry-run        explicit dry-run (wins over DISK_REAPER_DRY_RUN=0)
 #   --apply          armed pass
 #   --repo PATH      a repo whose worktrees the venv/worktree classes scan (repeatable)
-#   --only LIST      comma list of uv,venv,worktree,duplicate-install,runner-work,runner-cache,git-pack,docker,logs
+#   --only LIST      comma list of uv,venv,worktree,duplicate-install,runner-work,runner-cache,git-pack,docker,logs,tmp-scratch
 #                    (default: all of them)
 #   --size-trigger   SIZE-TRIGGERED pass (#4168): measure free space on the runner installs'
 #                    filesystem; above the threshold do NOTHING (exit 0, and say so with the reading),
@@ -258,6 +259,8 @@
 #                              it is in force (#4220 review, P3); set REAP_RC_LIVE_CACHE_CAP_MB to arm the
 #                              bound while keeping the pass uncapped.
 #   DISK_REAPER_CLASS_TIMEOUT  watchdog per class, secs  (default 1800)
+#   TMP_SCRATCH_REAPER         explicit class=tmp-scratch delegate path
+#   REAP_TMP_ROOT              scratch filesystem measured and swept (default /tmp)
 #   SYSTEM_LOGS_REAPER         explicit class=logs delegate path (default: reap-system-logs.sh beside
 #                              the canonical resolution; the class bounds journald and oversized syslog)
 #   REAP_LOGS_JOURNAL_MAX_MB   journal vault size bound handed to the logs owner (default 256)
@@ -336,7 +339,7 @@ LOCK_DIR="$STATE_DIR/disk-reaper.lock"
 LOCK_STALE_SECONDS="${DISK_REAPER_LOCK_STALE_SECONDS:-1800}"
 
 DRY_RUN="${DISK_REAPER_DRY_RUN:-1}"
-ONLY="${DISK_REAPER_ONLY:-uv,venv,worktree,duplicate-install,runner-work,runner-cache,git-pack,docker,logs}"
+ONLY="${DISK_REAPER_ONLY:-uv,venv,worktree,duplicate-install,runner-work,runner-cache,git-pack,docker,logs,tmp-scratch}"
 ONLY_GIVEN=0      # 1 when --only was passed, so an EMPTY list is a refusal and not the default
 WT_AGED_DAYS="${DISK_REAPER_WT_AGED_DAYS:-7}"
 VENV_MIN_AGE="${DISK_REAPER_VENV_MIN_AGE:-1800}"
@@ -667,6 +670,10 @@ LOGS_CENSUS=""
 RC_LOGS=0
 VERDICT_LOGS="not-run"
 NOTE_LOGS=""
+
+WANT_TS=0; RC_TS=0; VERDICT_TS=not-run; NOTE_TS=""
+DF_TS_OK=1; FREED_TS=0; WOULD_TS=0
+HAVE_TS_CAND=0; CAND_TS=0; REAPED_TS='?'; KEPT_TS='?'; FAILED_TS='?'; TS_UNMEAS='?'
 # The worktree class's SECOND arm (abandoned scratch worktrees). It reports into the worktree class's
 # own keys — it is the same sink — and these are its accumulators.
 AW_FREED=0; AW_RAW=0; AW_MEASURED=1; AW_OUT=""; AW_NOTE=""
@@ -753,22 +760,22 @@ done
 # silently drops a sink, and an empty list means "reap nothing, forever" while the timer says ok.
 # ⛔ VALIDATE UNCONDITIONALLY. The guard used to be `if [ -n "$ONLY" ]`, so `--only ""` skipped it
 # entirely: ZERO classes ran and the pass exited 0 with `ok=1 classes=`. (Only the ARGV form can be
-# empty: `ONLY="${DISK_REAPER_ONLY:-uv,venv,worktree,duplicate-install,runner-work,runner-cache,git-pack,docker,logs}"` substitutes the default for an empty env value.)
+# empty: `ONLY="${DISK_REAPER_ONLY:-uv,venv,worktree,duplicate-install,runner-work,runner-cache,git-pack,docker,logs,tmp-scratch}"` substitutes the default for an empty env value.)
 # ⛔ `git-pack` and `docker` ARE APPENDED AT THE END ON PURPOSE (#4451, #4165). They are the newest
 # classes: `uv` and the worktree arms free the most on a full box, and a failing delegate must never be
 # the reason they did not run. Appending also keeps the `only=uv,venv,worktree` PREFIX that
 # `disk-reaper.test.sh` T36 pins byte-for-byte.
-if [ -z "$ONLY" ]; then die "--only was given an empty list (valid: uv, venv, worktree, duplicate-install, runner-work, runner-cache, git-pack, docker, logs)"; fi
+if [ -z "$ONLY" ]; then die "--only was given an empty list (valid: uv, venv, worktree, duplicate-install, runner-work, runner-cache, git-pack, docker, logs, tmp-scratch)"; fi
 ONLY_CLASSES=""
 for c in $(printf '%s' "$ONLY" | tr ',' ' '); do
     case "$c" in
         logs|system-logs) c=logs ;;
-        uv|venv|worktree|duplicate-install|runner-work|runner-cache|git-pack|docker) ;;
-        *) die "unknown --only class '$c' (valid: uv, venv, worktree, duplicate-install, runner-work, runner-cache, git-pack, docker, logs)" ;;
+        uv|venv|worktree|duplicate-install|runner-work|runner-cache|git-pack|docker|tmp-scratch) ;;
+        *) die "unknown --only class '$c' (valid: uv, venv, worktree, duplicate-install, runner-work, runner-cache, git-pack, docker, logs, tmp-scratch)" ;;
     esac
     ONLY_CLASSES="${ONLY_CLASSES}${ONLY_CLASSES:+,}$c"
 done
-[ -n "$ONLY_CLASSES" ] || die "--only was given an empty list (valid: uv, venv, worktree, duplicate-install, runner-work, runner-cache, git-pack, docker, logs)"
+[ -n "$ONLY_CLASSES" ] || die "--only was given an empty list (valid: uv, venv, worktree, duplicate-install, runner-work, runner-cache, git-pack, docker, logs, tmp-scratch)"
 ONLY="$ONLY_CLASSES"
 # ⛔ THE SIZE-TRIGGERED PASS IS THE `runner-cache` CLASS AND NOTHING ELSE. Forcing the list here (rather
 # than documenting "pass --only too") means a unit that got the arguments wrong cannot turn a frequent
@@ -990,6 +997,9 @@ print_status() {
     log_line "deferred_git_pack=$(status_field deferred_git_pack)"
     log_line "failed_git_pack=$(status_field failed_git_pack)"
     log_line "note_git_pack=$(status_field note_git_pack)"
+    for key in verdict freed_mb would_free_mb candidates reaped kept failed unmeasurable note; do
+        log_line "${key}_tmp_scratch=$(status_field "${key}_tmp_scratch")"
+    done
     log_line "verdict_logs=$(status_field verdict_logs)"
     log_line "freed_mb_logs=$(status_field freed_mb_logs)"
     log_line "would_free_mb_logs=$(status_field would_free_mb_logs)"
@@ -1278,6 +1288,7 @@ RUNNER_WORK_REAPER_PATH="$(find_delegate "${RUNNER_WORK_REAPER:-}" reap-runner-w
 RUNNER_CACHE_REAPER_PATH="$(find_delegate "${RUNNER_CACHE_REAPER:-}" reap-runner-cache.sh)" || RUNNER_CACHE_REAPER_PATH=""
 GIT_PACK_REAPER_PATH="$(find_delegate "${GIT_PACK_REAPER:-}" reap-git-packs.sh)" || GIT_PACK_REAPER_PATH=""
 DOCKER_REAPER_PATH="$(find_delegate "${DOCKER_REAPER:-}" reap-docker.sh)" || DOCKER_REAPER_PATH=""
+TMP_SCRATCH_REAPER_PATH="$(find_delegate "${TMP_SCRATCH_REAPER:-}" reap-tmp-scratch.sh)" || TMP_SCRATCH_REAPER_PATH=""
 SYSTEM_LOGS_REAPER_PATH="$(find_delegate "${SYSTEM_LOGS_REAPER:-}" reap-system-logs.sh)" || SYSTEM_LOGS_REAPER_PATH=""
 # ── bounded probes ──────────────────────────────────────────────────────────────────────────────
 # Every subprocess that reads the filesystem runs under a watchdog: a reaper that HANGS the cell is
@@ -1687,13 +1698,22 @@ record_skip() {
     exit 6
 }
 
+# mkdir can succeed with the last inode or block. A pass without a token
+# could lose its lock to stale recovery while it is still deleting.
+finish_lock() {
+    LOCK_HELD=1
+    if ! printf 'pid=%s started=%s lstart=%s\n' "$$" "$(now)" "$(proc_lstart $$)" >"$LOCK_DIR/token"; then
+        log_line "disk-reaper: cannot write $LOCK_DIR/token (full or read-only?) — refusing to run without mutual exclusion"
+        exit 4
+    fi
+    reset_skip_streak
+}
+
 acquire_lock() {
     local owner owner_started owner_lstart now_lstart ABANDONED=0
     local waited=0 _live=0 lm age _n _streak _sfile _lock_uid _self_uid
     if mkdir "$LOCK_DIR" 2>/dev/null; then
-        printf 'pid=%s started=%s lstart=%s\n' "$$" "$(now)" "$(proc_lstart $$)" >"$LOCK_DIR/token" 2>/dev/null || true
-        reset_skip_streak
-        LOCK_HELD=1
+        finish_lock
         return 0
     fi
     # ⛔ PARSE THE NUMBER, NOT THE LINE. The token is `pid=<pid> started=<epoch> lstart=<ps text>`, and
@@ -1759,9 +1779,7 @@ acquire_lock() {
     # The holder released during the wait: take the lock rather than fall through to the stale age arm.
     if [ ! -d "$LOCK_DIR" ]; then
         mkdir "$LOCK_DIR" 2>/dev/null || { log_line "disk-reaper: cannot take the released lock $LOCK_DIR — refusing to run without mutual exclusion"; exit 4; }
-        printf 'pid=%s started=%s lstart=%s\n' "$$" "$(now)" "$(proc_lstart $$)" >"$LOCK_DIR/token" 2>/dev/null || true
-        reset_skip_streak
-        LOCK_HELD=1
+        finish_lock
         return 0
     fi
     if [ "${_hv:-1}" = 0 ]; then
@@ -1809,9 +1827,7 @@ acquire_lock() {
             exit 4
         fi
         mkdir "$LOCK_DIR" 2>/dev/null || { log_line "disk-reaper: cannot create the lock after removing the stale one — refusing to run without mutual exclusion"; exit 4; }
-        printf 'pid=%s started=%s lstart=%s\n' "$$" "$(now)" "$(proc_lstart $$)" >"$LOCK_DIR/token" 2>/dev/null || true
-        reset_skip_streak
-        LOCK_HELD=1
+        finish_lock
         return 0
     fi
     # ⛔ NAME WHAT WAS ACTUALLY PROVEN. In the recycled-pid case the arm above has just said the recorded
@@ -1858,8 +1874,8 @@ peer_lock_live() {
     owner="$(sed -n 's/^pid=\([0-9][0-9]*\).*/\1/p' "$d/token" 2>/dev/null | head -1)"
     owner_lstart="$(sed -n 's/.*lstart=//p' "$d/token" 2>/dev/null | head -1)"
     if [ -z "$owner" ]; then
-        # ⛔ A LOCK DIR WITH NO READABLE TOKEN IS STILL A LOCK, MIRRORING `acquire_lock`. The token write
-        # there is `|| true`, and this function exists for the state `state_dir_writable` documents — an
+        # A lock directory without a readable token still excludes us during acquisition,
+        # including older holders that ignored a failed write on a full disk. An
         # entry can be creatable while a data block is not — so on a full disk `mkdir` can succeed and
         # the token's write fail. Reading that as "free" let a fallback pass run beside that live
         # holder: the exact concurrent-reap hazard this gate closes. A tokenless lock younger than the
@@ -4190,6 +4206,67 @@ reap_docker() {
 }
 
 
+# Require exactly one complete, internally consistent ledger before attributing
+# any change in free space. A watchdog kill can follow partial removals.
+scratch_tally() {
+    local line pattern num='(0|[1-9][0-9]{0,14})'
+    line="$(printf '%s\n' "$CLASS_OUT" | grep '^reap-tmp-scratch: SUMMARY ')" || return 1
+    pattern="^reap-tmp-scratch: SUMMARY class=tmp-scratch mode=$MODE_TEXT census=ok candidates=$num reaped=$num kept=$num unmeasurable=0 failed=$num would_free_mb=$num$"
+    [[ "$line" =~ $pattern ]] || return 1
+    local candidates="${BASH_REMATCH[1]}" reaped="${BASH_REMATCH[2]}" kept="${BASH_REMATCH[3]}"
+    local failed="${BASH_REMATCH[4]}" would="${BASH_REMATCH[5]}"
+    if is_dry; then
+        [ "$reaped" = 0 ] && [ "$failed" = 0 ] || return 1
+        if [ "$candidates" = 0 ]; then [ "$CLASS_RC" = 0 ] && [ "$would" = 0 ] || return 1
+        else [ "$CLASS_RC" = 5 ] || return 1; fi
+    else
+        [ "$candidates" = "$((reaped + failed))" ] && [ "$would" = 0 ] || return 1
+        if [ "$failed" = 0 ]; then [ "$CLASS_RC" = 0 ] || return 1
+        else [ "$CLASS_RC" = 4 ] || return 1; fi
+    fi
+    HAVE_TS_CAND=1; CAND_TS="$candidates"; REAPED_TS="$reaped"; KEPT_TS="$kept"
+    WOULD_TS="$would"; FAILED_TS="$failed"; TS_UNMEAS=0
+}
+
+reap_tmp_scratch() {
+    local root="${REAP_TMP_ROOT-/tmp}" before after delta freed=unmeasured
+    local CLASS_TIMEOUT="$CLASS_TIMEOUT" budget="${REAP_TMP_TIMEOUT_SECONDS-1500}"
+    if [ -z "$TMP_SCRATCH_REAPER_PATH" ]; then
+        WANT_TS=0; RC_TS=3; VERDICT_TS=misconfigured; NOTE_TS="reap-tmp-scratch.sh not found"
+        MISCONFIG="${MISCONFIG}${MISCONFIG:+, }tmp-scratch-delegate-missing"
+        log_line "disk-reaper: class=tmp-scratch FAIL-CLOSED — $NOTE_TS"
+        return 3
+    fi
+    before="$(free_kb "$root")" || before=""
+    # Nested watchdogs create separate process groups. Keep the worker
+    # in this class's group and bound the whole delegate by the shorter limit.
+    case "$budget" in
+        ''|0*|*[!0-9]*|??????????*) budget=1500 ;; # the delegate refuses invalid input
+    esac
+    if [ "$CLASS_TIMEOUT" -eq 0 ] || [ "$CLASS_TIMEOUT" -gt "$budget" ]; then CLASS_TIMEOUT="$budget"; fi
+    run_class env REAP_TMP_WATCHDOG_SECONDS="$CLASS_TIMEOUT" bash "$TMP_SCRATCH_REAPER_PATH" "$(mode_flag)"
+    after="$(free_kb "$root")" || after=""
+    log_line "$CLASS_OUT"
+    if ! scratch_tally; then
+        RC_TS=3; DF_TS_OK=0
+        NOTE_TS="tmp-scratch returned no valid complete summary (delegate rc=$CLASS_RC)"
+    else
+        RC_TS="$(delegate_rc tmp-scratch "$CLASS_RC")"
+        [ "$RC_TS" != 4 ] || NOTE_TS="tmp-scratch failed to remove $FAILED_TS candidate(s)"
+        if [ -z "$before" ] || [ -z "$after" ]; then
+            DF_TS_OK=0
+        else
+            delta=$(( (after - before) / 1024 ))
+            if [ "$REAPED_TS" -gt 0 ] && [ "$delta" -gt 0 ]; then FREED_TS="$delta"; fi
+            freed="${FREED_TS}MB"
+            log_line "disk-reaper: class=tmp-scratch disk=$root df_raw=${delta}MB"
+        fi
+    fi
+    is_dry && freed=0MB
+    VERDICT_TS="$(class_verdict "$RC_TS")"
+    log_line "disk-reaper: class=tmp-scratch rc=$RC_TS verdict=$VERDICT_TS mode=$MODE_TEXT candidates=$(_tally_num "$HAVE_TS_CAND" "$CAND_TS") reaped=$REAPED_TS kept=$KEPT_TS failed=$FAILED_TS unmeasurable=$TS_UNMEAS freed_df=$freed would_free_mb=$(_tally_num "$HAVE_TS_CAND" "$WOULD_TS") $NOTE_TS"
+}
+
 reap_logs() {
     local out rc before after d freed=0 raw=0 MEASURED=1 _lg_tgt="" _lg_line="" _lg_census=""
     local _lg_cand="" _lg_reaped="" _lg_kept="" _lg_unmeas="" _lg_failed="" _lg_freed="" _lg_would="" _lg_why=""
@@ -4287,10 +4364,12 @@ check_peer_locks
     # operator reads after the fact, and "which filesystem held this pass's lock" decides whether its
     # `df` deltas can be credited to it (agent-infra#2443).
     [ -n "$STATE_DIR_PRIMARY_NOTE" ] && log_line "disk-reaper: ⚠ state dir fallback — configured $STATE_DIR_PRIMARY is unusable ($STATE_DIR_PRIMARY_NOTE); lock/log/scratch/record on $STATE_DIR, and the delegates were given it too"
-    log "delegates: cache=${CACHE_REAPER_PATH:-MISSING} venv=${VENV_REAPER_PATH:-MISSING} worktree=${WORKTREE_REAPER_PATH:-MISSING} abandoned=${ABANDONED_WT_REAPER_PATH:-MISSING} dup-install=${DUP_INSTALL_REAPER_PATH:-MISSING} runner-work=${RUNNER_WORK_REAPER_PATH:-MISSING} runner-cache=${RUNNER_CACHE_REAPER_PATH:-MISSING} git-pack=${GIT_PACK_REAPER_PATH:-MISSING} docker=${DOCKER_REAPER_PATH:-MISSING} logs=${SYSTEM_LOGS_REAPER_PATH:-MISSING}"
+    log "delegates: cache=${CACHE_REAPER_PATH:-MISSING} venv=${VENV_REAPER_PATH:-MISSING} worktree=${WORKTREE_REAPER_PATH:-MISSING} abandoned=${ABANDONED_WT_REAPER_PATH:-MISSING} dup-install=${DUP_INSTALL_REAPER_PATH:-MISSING} runner-work=${RUNNER_WORK_REAPER_PATH:-MISSING} runner-cache=${RUNNER_CACHE_REAPER_PATH:-MISSING} git-pack=${GIT_PACK_REAPER_PATH:-MISSING} docker=${DOCKER_REAPER_PATH:-MISSING} logs=${SYSTEM_LOGS_REAPER_PATH:-MISSING} tmp-scratch=${TMP_SCRATCH_REAPER_PATH:-MISSING}"
 } | tee -a "$LOG"
 
 # Heartbeat after each class: a pass that is making progress must never be aged out of its own lock.
+# Recover scratch headroom before the classes that may need to allocate disk space.
+want_class tmp-scratch && { WANT_TS=1; reap_tmp_scratch; heartbeat_lock; }
 want_class uv       && { WANT_UV=1;   reap_uv;       heartbeat_lock; }
 want_class venv     && { WANT_VENV=1; reap_venv;     heartbeat_lock; }
 want_class worktree && { WANT_WT=1;   reap_worktree; heartbeat_lock; }
@@ -4347,7 +4426,7 @@ verdict=0
 if [ -n "$MISCONFIG" ]; then
     verdict=3
 else
-    for rc in "$RC_UV" "$RC_VENV" "$RC_WT" "$RC_DUP" "$RC_RW" "$RC_RC" "$RC_DOCKER" "$RC_GP" "$RC_LOGS"; do
+    for rc in "$RC_UV" "$RC_VENV" "$RC_WT" "$RC_DUP" "$RC_RW" "$RC_RC" "$RC_DOCKER" "$RC_GP" "$RC_LOGS" "$RC_TS"; do
         # ⛔ 5 IN AN APPLY PASS RANKS WITH A FAIL-CLOSED CLASS (3). In a dry run, "over bound" is the
         # dry run doing its job; in an ARMED pass the same 5 means a class ended BELOW its owner's
         # stated floor and nothing was reclaimed — the condition the floor exists to surface, so it must
@@ -4356,12 +4435,12 @@ else
         verdict="$(worst_rc "$verdict" "$rc")"
     done
     if [ "$verdict" = 0 ] && is_dry \
-       && { [ "$CAND_UV" -gt 0 ] || [ "$CAND_VENV" -gt 0 ] || [ "$CAND_WT" -gt 0 ] || [ "$CAND_DUP" -gt 0 ] || [ "$CAND_RW" -gt 0 ] || [ "$CAND_RC" -gt 0 ] || [ "$CAND_DOCKER" -gt 0 ] || [ "$CAND_GP" -gt 0 ] || [ "$CAND_LOGS" -gt 0 ]; }; then
+       && { [ "$CAND_UV" -gt 0 ] || [ "$CAND_VENV" -gt 0 ] || [ "$CAND_WT" -gt 0 ] || [ "$CAND_DUP" -gt 0 ] || [ "$CAND_RW" -gt 0 ] || [ "$CAND_RC" -gt 0 ] || [ "$CAND_DOCKER" -gt 0 ] || [ "$CAND_GP" -gt 0 ] || [ "$CAND_LOGS" -gt 0 ] || [ "$CAND_TS" -gt 0 ]; }; then
         verdict=5
     fi
 fi
 
-TOTAL=$(( FREED_UV + FREED_VENV + FREED_WT + FREED_DUP + FREED_RW + FREED_RC + FREED_DOCKER + FREED_GP + FREED_LOGS ))
+TOTAL=$(( FREED_UV + FREED_VENV + FREED_WT + FREED_DUP + FREED_RW + FREED_RC + FREED_DOCKER + FREED_GP + FREED_LOGS + FREED_TS ))
 UNMEASURED=""; DF_UNM=""; LEDGER_UNM=""; SETUP_UNM=""
 _um() { UNMEASURED="${UNMEASURED}${UNMEASURED:+, }$1"; }
 _um_df() { _um "$1"; DF_UNM="${DF_UNM}${DF_UNM:+, }$1"; }
@@ -4409,11 +4488,15 @@ fi
 # REGISTERED arm could not be set up while its ABANDONED arm ran AND measured a reclaim; it then has a
 # real measurement (`WANT_WT=1`, a numeric `freed_mb_worktree`), so tainting the total with it would
 # report `unmeasured` on a pass whose every running class answered — the opposite misreport.
-for _cv in uv venv worktree duplicate-install runner-work runner-cache docker git-pack logs; do
+if [ "$DF_TS_OK" != 1 ]; then
+    if [ "$HAVE_TS_CAND" = 1 ]; then _um_df tmp-scratch
+    else _um tmp-scratch; LEDGER_UNM="${LEDGER_UNM}${LEDGER_UNM:+, }tmp-scratch"; fi
+fi
+for _cv in uv venv worktree duplicate-install runner-work runner-cache docker git-pack logs tmp-scratch; do
     case "$_cv" in
         uv) _ck=UV ;; venv) _ck=VENV ;; worktree) _ck=WT ;;
         duplicate-install) _ck=DUP ;; runner-work) _ck=RW ;; runner-cache) _ck=RC ;;
-        docker) _ck=DOCKER ;; git-pack) _ck=GP ;; logs) _ck=LOGS ;;
+        docker) _ck=DOCKER ;; git-pack) _ck=GP ;; logs) _ck=LOGS ;; tmp-scratch) _ck=TS ;;
     esac
     eval "_cver=\${VERDICT_$_ck:-not-run}; _cw=\${WANT_$_ck:-0}"
     # ⛔ AND ITS OWN REASON CHANNEL. `DF_UNM`/`LEDGER_UNM` are the two causes the pass-end line already
@@ -4431,7 +4514,7 @@ done
 # for the class line. One vocabulary: a class that was NOT SELECTED contributes nothing; a class that
 # ran with no tally makes the TOTAL unknown. Computed once, before either the line or the log uses it,
 # so the two surfaces cannot disagree again.
-CAND_TOTAL="$(( CAND_UV + CAND_VENV + CAND_WT + CAND_DUP + CAND_RW + CAND_RC + CAND_DOCKER + CAND_GP + CAND_LOGS ))"
+CAND_TOTAL="$(( CAND_UV + CAND_VENV + CAND_WT + CAND_DUP + CAND_RW + CAND_RC + CAND_DOCKER + CAND_GP + CAND_LOGS + CAND_TS ))"
 { [ "${WANT_VENV:-0}" != 1 ] || [ "${HAVE_VENV_CAND:-0}" = 1 ]; } || CAND_TOTAL="?"
 { [ "${WANT_WT:-0}" != 1 ] || [ "${HAVE_WT_CAND:-0}" = 1 ]; } || CAND_TOTAL="?"
 { [ "${WANT_RW:-0}" != 1 ] || [ "${HAVE_RW_CAND:-0}" = 1 ]; } || CAND_TOTAL="?"
@@ -4452,7 +4535,7 @@ CAND_TOTAL="$(( CAND_UV + CAND_VENV + CAND_WT + CAND_DUP + CAND_RW + CAND_RC + C
 #     back into the total — the very defect this loop exists to stop, one state over.
 # So "was selected" is `WANT=1` **or** `VERDICT=misconfigured`, and a selected class with no measurement
 # taints the sum. Polarity: deselected is silent, selected-but-unmeasured is `?`.
-for _cv in VENV WT UV DUP RW RC DOCKER GP LOGS; do
+for _cv in VENV WT UV DUP RW RC DOCKER GP LOGS TS; do
     eval "_cw=\${WANT_$_cv:-0}; _ch=\${HAVE_${_cv}_CAND:-0}; _cv_verdict=\${VERDICT_$_cv:-not-run}"
     { [ "$_cw" = 1 ] || [ "$_cv_verdict" = misconfigured ]; } || continue
     [ "$_ch" = 1 ] || CAND_TOTAL="?"
@@ -4481,14 +4564,14 @@ if ! is_dry && [ -n "$UNMEASURED" ]; then _total_unmeasured=1; fi
 # nothing", not "measured 0" — counting those printed `0MB` for a pass in which no class ran at all), and it
 # says `none` when that set is empty.
 _measured_total=0; _measured_n=0
-for _mc in VENV UV WT DUP RW RC DOCKER GP LOGS; do
+for _mc in VENV UV WT DUP RW RC DOCKER GP LOGS TS; do
     eval "_mok=\${DF_${_mc}_OK:-0}; _mfreed=\${FREED_${_mc}:-0}; _mw=\${WANT_${_mc}:-0}"
     case "$_mc" in
         UV) _mname=uv ;; VENV) _mname=venv ;; WT) _mname=worktree ;;
         DUP) _mname=duplicate-install ;; RW) _mname=runner-work ;; RC) _mname=runner-cache ;;
         DOCKER) _mname=docker ;;
         GP) _mname=git-pack ;;
-        LOGS) _mname=logs ;;
+        LOGS) _mname=logs ;; TS) _mname=tmp-scratch ;;
     esac
     if [ "$_mok" = 1 ] && [ "$_mw" = 1 ] && ! _is_unm "$_mname"; then
         _measured_total=$(( _measured_total + _mfreed )); _measured_n=$(( _measured_n + 1 ))
@@ -4503,13 +4586,15 @@ done
 _pc() { [ "${3:-1}" = 1 ] || { printf 'not-run'; return 0; }
         [ "${1:-0}" = 1 ] && printf '%sMB' "$2" || printf 'unmeasured'; }
 if is_dry; then
-    log_line "disk-reaper: pass end mode=dry-run verdict=$verdict freed_df=0MB would_free_du=$(( WOULD_UV + WOULD_VENV + WOULD_WT + WOULD_DUP + WOULD_RW + WOULD_RC + WOULD_DOCKER + WOULD_LOGS ))MB (git-pack=n/a: a pack directory is never du'd per pass) candidates=$CAND_TOTAL — NOTHING was removed"
+    _would_total="$(( WOULD_UV + WOULD_VENV + WOULD_WT + WOULD_DUP + WOULD_RW + WOULD_RC + WOULD_DOCKER + WOULD_LOGS + WOULD_TS ))MB"
+    [ "$CAND_TOTAL" != '?' ] || _would_total=unmeasured
+    log_line "disk-reaper: pass end mode=dry-run verdict=$verdict freed_df=0MB would_free_du=$_would_total (git-pack=n/a: a pack directory is never du'd per pass) candidates=$CAND_TOTAL — NOTHING was removed"
 else
     _unmwhy=""
     [ -n "$DF_UNM" ] && _unmwhy="df could not measure: $DF_UNM"
     [ -n "$LEDGER_UNM" ] && _unmwhy="${_unmwhy}${_unmwhy:+ — }owner never answered its ledger: $LEDGER_UNM"
     [ -n "$SETUP_UNM" ] && _unmwhy="${_unmwhy}${_unmwhy:+ — }could not be set up: $SETUP_UNM"
-    log_line "disk-reaper: pass end mode=apply verdict=$verdict $([ -n "$UNMEASURED" ] && printf 'freed_df=unmeasured (measured classes: %s)' "$( [ "$_measured_total" = none ] && printf 'none' || printf '%sMB' "$_measured_total" )" || printf 'freed_df=%sMB' "$TOTAL") (uv=$(_pc "${DF_UV_OK:-0}" "$FREED_UV" "$WANT_UV") venv=$(_pc "${DF_VENV_OK:-0}" "$FREED_VENV" "$WANT_VENV") worktree=$(_pc "${DF_WT_OK:-0}" "$FREED_WT" "$WANT_WT") duplicate-install=$(_pc "${DF_DUP_OK:-0}" "$FREED_DUP" "$WANT_DUP") runner-work=$(_pc "${DF_RW_OK:-0}" "$FREED_RW" "$WANT_RW") runner-cache=$(_pc "${DF_RC_OK:-0}" "$FREED_RC" "$WANT_RC") docker=$(_pc "${DF_DOCKER_OK:-0}" "$FREED_DOCKER" "$WANT_DOCKER") git-pack=$(_pc "${DF_GP_OK:-0}" "$FREED_GP" "$WANT_GP") logs=$(_pc "${DF_LOGS_OK:-0}" "$FREED_LOGS" "$WANT_LOGS"))${_unmwhy:+ — $_unmwhy (not a measured zero)}"
+    log_line "disk-reaper: pass end mode=apply verdict=$verdict $([ -n "$UNMEASURED" ] && printf 'freed_df=unmeasured (measured classes: %s)' "$( [ "$_measured_total" = none ] && printf 'none' || printf '%sMB' "$_measured_total" )" || printf 'freed_df=%sMB' "$TOTAL") (uv=$(_pc "${DF_UV_OK:-0}" "$FREED_UV" "$WANT_UV") venv=$(_pc "${DF_VENV_OK:-0}" "$FREED_VENV" "$WANT_VENV") worktree=$(_pc "${DF_WT_OK:-0}" "$FREED_WT" "$WANT_WT") duplicate-install=$(_pc "${DF_DUP_OK:-0}" "$FREED_DUP" "$WANT_DUP") runner-work=$(_pc "${DF_RW_OK:-0}" "$FREED_RW" "$WANT_RW") runner-cache=$(_pc "${DF_RC_OK:-0}" "$FREED_RC" "$WANT_RC") docker=$(_pc "${DF_DOCKER_OK:-0}" "$FREED_DOCKER" "$WANT_DOCKER") git-pack=$(_pc "${DF_GP_OK:-0}" "$FREED_GP" "$WANT_GP") logs=$(_pc "${DF_LOGS_OK:-0}" "$FREED_LOGS" "$WANT_LOGS") tmp-scratch=$(_pc "${DF_TS_OK:-0}" "$FREED_TS" "$WANT_TS")) candidates=$CAND_TOTAL${_unmwhy:+ — $_unmwhy (not a measured zero)}"
 fi
 
 # ── record it ───────────────────────────────────────────────────────────────────────────────────
@@ -4530,6 +4615,7 @@ DETAIL=""
 [ -n "$NOTE_RC" ] && DETAIL="${DETAIL}${DETAIL:+; }$NOTE_RC"
 [ -n "$NOTE_DOCKER" ] && DETAIL="${DETAIL}${DETAIL:+; }$NOTE_DOCKER"
 [ -n "$NOTE_GP" ] && DETAIL="${DETAIL}${DETAIL:+; }$NOTE_GP"
+[ -n "$NOTE_TS" ] && DETAIL="${DETAIL}${DETAIL:+; }$NOTE_TS"
 [ -n "$NOTE_LOGS" ] && DETAIL="${DETAIL}${DETAIL:+; }$NOTE_LOGS"
 [ -n "$MISCONFIG" ] && DETAIL="${DETAIL}${DETAIL:+; }cannot run: ${MISCONFIG}"
 [ -n "$LEDGER_UNM" ] && DETAIL="${DETAIL}${DETAIL:+; }owner never answered its ledger for: ${LEDGER_UNM} (not a measured zero)"
@@ -4733,6 +4819,16 @@ record_body() {
     printf 'verdict_runner_cache=%s\n' "$VERDICT_RC"
     printf 'verdict_docker=%s\n' "$VERDICT_DOCKER"
     printf 'verdict_git_pack=%s\n' "$VERDICT_GP"
+    printf 'verdict_tmp_scratch=%s\n' "$VERDICT_TS"
+    printf 'freed_mb_tmp_scratch=%s\n' "$(_rc "$DF_TS_OK" "$FREED_TS" "$WANT_TS")"
+    _ts_rec() { _class_rec "$VERDICT_TS" "$WANT_TS" "$HAVE_TS_CAND" "$1"; }
+    printf 'would_free_mb_tmp_scratch=%s\n' "$(_ts_rec "$WOULD_TS")"
+    printf 'candidates_tmp_scratch=%s\n' "$(_ts_rec "$CAND_TS")"
+    printf 'reaped_tmp_scratch=%s\n' "$(_ts_rec "$REAPED_TS")"
+    printf 'kept_tmp_scratch=%s\n' "$(_ts_rec "$KEPT_TS")"
+    printf 'failed_tmp_scratch=%s\n' "$(_ts_rec "$FAILED_TS")"
+    printf 'unmeasurable_tmp_scratch=%s\n' "$(_ts_rec "$TS_UNMEAS")"
+    printf 'note_tmp_scratch=%s\n' "$NOTE_TS"
     printf 'verdict_logs=%s\n' "$VERDICT_LOGS"
     # empty=no repo was skipped; otherwise `<repo>[<reason>], ...` — the subject the class verdict
     # never had (#2443).
@@ -4764,7 +4860,7 @@ record_body() {
     # in ONE class while reading healthy — so a four-class sum would have reported
     # `alert=under-reclaim` on the pass that just fixed the box. `FREED_RW` is the same unit (MB, a df
     # delta), and `TOTAL` above is the same sum, so the two surfaces cannot disagree.
-    _freed_total=$(( ${FREED_UV:-0} + ${FREED_VENV:-0} + ${FREED_WT:-0} + ${FREED_DUP:-0} + ${FREED_RW:-0} + ${FREED_RC:-0} + ${FREED_DOCKER:-0} + ${FREED_GP:-0} + ${FREED_LOGS:-0} ))
+    _freed_total=$(( ${FREED_UV:-0} + ${FREED_VENV:-0} + ${FREED_WT:-0} + ${FREED_DUP:-0} + ${FREED_RW:-0} + ${FREED_RC:-0} + ${FREED_DOCKER:-0} + ${FREED_GP:-0} + ${FREED_LOGS:-0} + ${FREED_TS:-0} ))
     # ⛔ THE SIXTH CLASS IS IN THE SUM (#4169 review, P3). `runner-cache` was missing here, so
     # `freed_mb_total=` — and the `alert=under-reclaim` derived from the same total — silently excluded
     # everything the newest class freed: a box whose ONLY reclamation was its runner caches read
@@ -4851,6 +4947,6 @@ write_record "$RECORD_DIR" 2>/dev/null \
 # record said `freed_mb_venv=unmeasured`. One pass, one vocabulary — `not-run`/`unmeasured`/`NMB`.
 _freed_log="$TOTAL"
 if [ "${_total_unmeasured:-0}" = 1 ]; then _freed_log="unmeasured"; fi
-log "==== pass end mode=$MODE_TEXT verdict=$verdict freed_mb=$_freed_log uv=$(_pc "${DF_UV_OK:-0}" "$FREED_UV" "$WANT_UV") venv=$(_pc "${DF_VENV_OK:-0}" "$FREED_VENV" "$WANT_VENV") worktree=$(_pc "${DF_WT_OK:-0}" "$FREED_WT" "$WANT_WT") duplicate_install=$(_pc "${DF_DUP_OK:-0}" "$FREED_DUP" "$WANT_DUP") runner_work=$(_pc "${DF_RW_OK:-0}" "$FREED_RW" "$WANT_RW") runner_cache=$(_pc "${DF_RC_OK:-0}" "$FREED_RC" "$WANT_RC") docker=$(_pc "${DF_DOCKER_OK:-0}" "$FREED_DOCKER" "$WANT_DOCKER") git_pack=$(_pc "${DF_GP_OK:-0}" "$FREED_GP" "$WANT_GP") logs=$(_pc "${DF_LOGS_OK:-0}" "$FREED_LOGS" "$WANT_LOGS") candidates=$CAND_TOTAL ===="
+log "==== pass end mode=$MODE_TEXT verdict=$verdict freed_mb=$_freed_log uv=$(_pc "${DF_UV_OK:-0}" "$FREED_UV" "$WANT_UV") venv=$(_pc "${DF_VENV_OK:-0}" "$FREED_VENV" "$WANT_VENV") worktree=$(_pc "${DF_WT_OK:-0}" "$FREED_WT" "$WANT_WT") duplicate_install=$(_pc "${DF_DUP_OK:-0}" "$FREED_DUP" "$WANT_DUP") runner_work=$(_pc "${DF_RW_OK:-0}" "$FREED_RW" "$WANT_RW") runner_cache=$(_pc "${DF_RC_OK:-0}" "$FREED_RC" "$WANT_RC") docker=$(_pc "${DF_DOCKER_OK:-0}" "$FREED_DOCKER" "$WANT_DOCKER") git_pack=$(_pc "${DF_GP_OK:-0}" "$FREED_GP" "$WANT_GP") logs=$(_pc "${DF_LOGS_OK:-0}" "$FREED_LOGS" "$WANT_LOGS") tmp-scratch=$(_pc "${DF_TS_OK:-0}" "$FREED_TS" "$WANT_TS") candidates=$CAND_TOTAL ===="
 
 exit "$verdict"

@@ -1,0 +1,408 @@
+#!/usr/bin/env bash
+# Real process references, isolated scratch root. No host cleanup.
+set -eu
+umask 077
+here="$(cd "$(dirname "$0")" && pwd -P)"
+base="$(mktemp -d "${TMPDIR:-/tmp}/scratch-test.XXXXXXXX")"
+trap 'rm -rf "$base"' EXIT
+export REAP_TMP_ROOT="$base/root"
+mkdir "$REAP_TMP_ROOT"
+python3 -IB - "$here" "$REAP_TMP_ROOT" <<'PY'
+import fcntl, mmap, os, pathlib, re, socket, subprocess, sys, time
+
+here, root = (pathlib.Path(x).resolve() for x in sys.argv[1:])
+owner = here / "reap-tmp-scratch.sh"
+old = time.time() - 172800
+
+def run(code, *args, **settings):
+    p = subprocess.run(["bash", str(owner), *args], text=True, stdout=subprocess.PIPE,
+                       stderr=subprocess.STDOUT, env=dict(os.environ, **settings))
+    print(p.stdout, end="")
+    assert p.returncode == code, (p.returncode, code)
+    assert p.stdout.count("SUMMARY class=tmp-scratch ") == 1
+    return p.stdout
+
+def age(path):
+    os.utime(path, (old, old), follow_symlinks=False)
+
+def tree(name):
+    d = root / name
+    d.mkdir()
+    (d / ".pi-tmp-scratch").touch()
+    (d / ".venv").mkdir()
+    (d / ".venv" / "data").touch()
+    return d
+
+producers = set(re.findall(r'/(pi-reap-pr[\w-]*)\.XXXXXX', (here / "pi-reap-worktrees.sh").read_text()))
+assert {"pi-reap-pr", "pi-reap-presv", "pi-reap-prrows"} <= producers
+drop = {"pi-bash-big.log", "uv-old.lock", "gh-rest-read.foo", "pi-reap-git.ABC.ct"}
+drop.update(n + ".sample" for n in producers if n != "pi-reap-presv")
+for name in drop | {"pi-reap-presv.sample", "pi-reap-presv.sample.tgz", "unrelated", "uv-open.lock",
+                    "pi-bash-map.log", "pi-bash-fresh.log", "pi-bash-lock.log"}:
+    (root / name).write_bytes(b"x")
+
+for name in ["pi-verify-old", "pi-test-ok", "vfy-live", "vfy-young", "vfy-git", "vfy-socket",
+             "vfy-fifo", "vfy-bare", "ssh-old", "tmux-1", "cmux1", "systemd-private-x",
+             ".ICE-unix", ".X11-unix", "cell-home", "pi-test-unmarked"]:
+    tree(name)
+drop.update(["pi-verify-old", "pi-test-ok"])
+(root / "pi-test-unmarked" / ".pi-tmp-scratch").unlink()
+(root / "vfy-git" / ".venv" / ".git").touch()
+for runtime in (".ICE-unix", ".X11-unix", "systemd-private-id", "ssh-x", "tmux-1", "cmux1"):
+    (tree("vfy-runtime-" + runtime) / ".venv" / runtime).mkdir()
+for n in ("HEAD", "refs", "objects"):
+    (root / "vfy-bare" / n).mkdir()
+(root / "pi-bash-link.log").symlink_to(root / "unrelated")
+os.mkfifo(root / "vfy-fifo" / "data")
+sock = socket.socket(socket.AF_UNIX)
+os.chdir(root / "vfy-socket")
+sock.bind("sock")
+os.chdir(root / "vfy-live" / ".venv")
+opened = (root / "uv-open.lock").open()
+locked = (root / "pi-bash-lock.log").open()
+fcntl.flock(locked, fcntl.LOCK_EX)
+# Close the backing descriptor, leaving only a mapping.
+import ctypes
+libc = ctypes.CDLL(None)
+libc.mmap.restype = ctypes.c_void_p
+with (root / "pi-bash-map.log").open() as backing:
+    mapping = libc.mmap(None, 1, mmap.PROT_READ, mmap.MAP_PRIVATE, backing.fileno(), 0)
+    assert mapping != ctypes.c_void_p(-1).value
+for path in root.rglob("*"):
+    age(path)
+(root / "vfy-young" / ".venv" / "data").touch()
+(root / "pi-bash-fresh.log").touch()
+initial = set(root.iterdir())
+output = run(5, "--dry-run")
+assert set(root.iterdir()) == initial and "reaped=0 " in output
+assert f"candidates={len(drop)} " in output
+run(3, "--apply", LP_CENSUS_UNAVAILABLE="1")
+run(3, "--apply", "--min-age", "0")
+run(3, "--dry-run", REAP_TMP_ROOT="")
+run(3, "--apply", TB_TIMEOUT_BIN="/no/such/timeout")
+fd = os.open(root, os.O_RDONLY)
+fcntl.flock(fd, fcntl.LOCK_EX)
+assert "lock" in run(3, "--apply")
+os.close(fd)
+assert set(root.iterdir()) == initial
+output = run(0, "--apply")
+assert f"reaped={len(drop)} " in output
+assert set(root.iterdir()) == initial - {root / n for n in drop}
+assert "candidates=0 " in run(0, "--dry-run")
+print("PASS scratch fixtures")
+PY
+
+# Exercise the actual entry point and its state fallback, with no writable primary.
+export DISK_REAPER_STATE_DIR="$base/unusable/state" DISK_REAPER_TMPFS_ROOT="$base/shm"
+export DISK_REAPER_STATE_DIR_FALLBACKS="$base/shm/fallback" TMP_SCRATCH_REAPER="$here/reap-tmp-scratch.sh"
+export REAP_TMP_ROOT="$base/integration"
+mkdir "$base/shm" "$REAP_TMP_ROOT"
+touch "$base/unusable"
+touch -t 200101010000 "$REAP_TMP_ROOT/uv-integration.lock"
+bash "$here/disk-reaper.sh" --only tmp-scratch --apply >"$base/out" || { cat "$base/out"; exit 1; }
+test ! -e "$REAP_TMP_ROOT/uv-integration.lock"
+grep -Fx 'reaped_tmp_scratch=1' "$base/shm/fallback/disk-reaper.status"
+# Use the real wrapper, delegate and both watchdog implementations. A
+# nested process group would hold the capture pipe open and finish late.
+(
+    mkdir -p "$base/slow/lib"
+    cp "$here/reap-tmp-scratch.sh" "$base/slow/"
+    cp "$here/lib/bounded.sh" "$base/slow/lib/"
+    cat >"$base/slow/lib/tmp_scratch.py" <<'PY'
+import os, pathlib, time
+root = pathlib.Path(os.environ["REAP_TMP_ROOT"])
+(root / "started").touch()
+time.sleep(3)
+(root / "finished").touch()
+PY
+    export TMP_SCRATCH_REAPER="$base/slow/reap-tmp-scratch.sh"
+    for limits in 1:8:0 8:1:1; do
+        IFS=: read -r DISK_REAPER_CLASS_TIMEOUT REAP_TMP_TIMEOUT_SECONDS TB_TIMEOUT_FORCE_INTERNAL <<<"$limits"
+        export DISK_REAPER_CLASS_TIMEOUT REAP_TMP_TIMEOUT_SECONDS TB_TIMEOUT_FORCE_INTERNAL
+        rc=0
+        bash "$here/disk-reaper.sh" --only tmp-scratch --dry-run >"$base/slow.log" 2>&1 || rc=$?
+        test "$rc" = 3 && test -e "$REAP_TMP_ROOT/started" || { cat "$base/slow.log"; exit 1; }
+        test ! -e "$REAP_TMP_ROOT/finished"
+        rm "$REAP_TMP_ROOT/started"
+    done
+)
+# The older, less restrictive gitless arm cannot reclaim a reserved name.
+mkdir -p "$base/legacy/pi-verify-evidence" "$base/legacy/vfy-unknown"
+touch -t 200101010000 "$base/legacy/"*
+REAP_AW_STATE_DIR="$base/state" REAP_AW_LOG="$base/log" HOME="$base" \
+    bash "$here/reap-abandoned-worktrees.sh" --root "$base/legacy" --include-gitless --apply >"$base/legacy.log"
+test -d "$base/legacy/pi-verify-evidence"
+test -d "$base/legacy/vfy-unknown"
+test "$(grep -c 'reason=reserved-scratch-or-runtime' "$base/legacy.log")" = 2
+
+# Inject observations at the probe boundary, never through an apply-time test switch.
+python3 -IB - "$here" "$base" <<'PY'
+import io, os, pathlib, sys, json
+from unittest.mock import patch
+here, base = map(pathlib.Path, sys.argv[1:])
+sys.path.insert(0, str(here / "lib"))
+import tmp_scratch as worker
+
+mounts = worker.linux_mounts([
+    b"1 0 8:1 / / rw - ext4 /dev/root rw\n",
+    b"2 1 0:2 / /proc rw - proc proc rw\n",
+    b"3 1 8:1 / /tmp/vfy-bind/a\\040b rw - ext4 /dev/root rw\n",
+    b"4 1 8:1 /tmp/vfy-source/sub /mnt/fixture rw - ext4 /dev/root rw\n",
+    b"5 1 8:2 /volume/tmp /scratch rw - ext4 /dev/extra rw\n",
+    b"6 1 8:2 /volume/tmp/pi-test-src/sub /mnt/second rw - ext4 /dev/extra rw\n",
+    b"7 1 0:4 net:[123] /tmp/vfy-namespace/net rw - nsfs nsfs rw\n",
+])
+assert worker.protected("/tmp/vfy-namespace", mounts)
+assert worker.protected("/tmp/vfy-bind", mounts)
+assert worker.protected("/tmp/vfy-source", mounts) and "/mnt/fixture" in mounts
+assert worker.protected("/scratch/pi-test-src", mounts) and "/mnt/second" in mounts
+assert not worker.protected("/tmp/pi-test-src", mounts)
+assert not worker.protected("/tmp/vfy-bin", mounts)
+for invalid in ([], [b"bad\n"], [b"1 0 0:2 / /proc rw - proc proc rw,hidepid=2\n"]):
+    try:
+        worker.linux_mounts(invalid)
+    except ValueError:
+        continue
+    raise AssertionError("bad mount census accepted")
+mac = b"p1\0\nfcwd\0n" + os.fsencode(os.getcwd()) + b"\0\nfrtd\0n/private/tmp/vfy-mac/data\0\n"
+assert worker.protected("/private/tmp/vfy-mac", worker.mac_paths(mac))
+for field in (b"fNOFD", b"ftxt\0nregion info error: Operation not permitted",
+              b"fcwd\0ncwd|rtd info error: Permission denied",
+              b"ftwd\0nthread info error: Permission denied", b"f3\0nno more information",
+              b"f4\0nvnode: Permission denied", b"f4\0nunknown file type: 20",
+              b"f5\0nFILEPORT info error: Permission denied"):
+    try:
+        worker.mac_paths(mac + b"p2\0\n" + field + b"\0\n")
+    except ValueError:
+        continue
+    raise AssertionError("incomplete lsof accepted")
+assert worker.mac_paths(mac + b"f4\0nvnode: FD unavailable\0\n") == worker.mac_paths(mac)
+with patch("subprocess.run") as probe:
+    probe.return_value.stderr = b"lsof: PID 2 information error: Permission denied\n"
+    probe.return_value.stdout = mac
+    try:
+        worker.privileged(["/usr/sbin/lsof"])
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("incomplete lsof with warnings accepted")
+
+# Only root holds the candidate. Isolate the Linux probe with a tiny proc tree.
+if sys.platform == "linux":
+    proc = base / "proc"
+    task = proc / str(os.getpid()) / "task" / str(os.getpid())
+    (task / "fd").mkdir(parents=True)
+    (task / "ns").mkdir()
+    (task / "ns" / "mnt").touch()
+    local = b"1 0 8:1 / / rw - ext4 /dev/root rw\n2 1 0:2 / /proc rw - proc proc rw\n"
+    (task / "mountinfo").write_bytes(local)
+    for p in (task, task.parent.parent):
+        (p / "stat").write_text("1 (process) S 1 1 1 1 1 0")
+    (task.parent.parent / "maps").touch()
+    (task / "maps").write_text("1000-2000 rw-p 00000000 00:00 0\n")
+    for n in ("root", "cwd", "exe"):
+        (task / n).touch()
+    output = io.StringIO()
+    with patch("sys.stdout", output):
+        exec(worker.PROC.replace("/proc", str(proc)), {})
+    assert list(worker.identity((task / "root").stat())) in json.loads(output.getvalue())[0]
+    # A second namespace can bind a tree even when the host has no such mount.
+    peer = proc / "99999998" / "task" / "99999998"
+    (peer / "fd").mkdir(parents=True)
+    (peer / "ns").mkdir()
+    (peer / "ns" / "mnt").touch()
+    for n in ("cwd", "exe", "root", "maps", "stat"):
+        os.link(task / n, peer / n)
+    os.link(peer / "stat", peer.parent.parent / "stat")
+    (peer / "mountinfo").write_bytes(local + b"3 1 8:1 /tmp/vfy-peer/sub /mnt/work rw - ext4 /dev/root rw\n")
+    with patch("sys.stdout", io.StringIO()) as output:
+        exec(worker.PROC.replace("/proc", str(proc)), {})
+    views = json.loads(output.getvalue())[1]
+    assert not worker.protected("/tmp/vfy-peer", worker.linux_mounts(io.BytesIO(local)))
+    assert worker.protected("/tmp/vfy-peer", worker.linux_mounts(io.BytesIO(local), views))
+    (peer / "mountinfo").write_bytes(b"")
+    with patch("time.sleep"):
+        try:
+            exec(worker.PROC.replace("/proc", str(proc)), {})
+        except ProcessLookupError:
+            pass
+        else:
+            raise AssertionError("empty peer mountinfo accepted")
+    (peer / "stat").unlink()
+    (peer / "stat").write_text("3 (peer) Z 1 1 1 1 1 0")
+    # The task can still be listed after its exe disappears. A confirmed
+    # exit on retry is safe, a persistently unreadable task is not.
+    exiting = task.parent / "99999999"
+    exiting.mkdir()
+    for n in ("root", "cwd"):
+        (exiting / n).touch()
+    (exiting / "stat").write_text("2 (worker) S 1 1 1 1 1 0")
+    with patch("time.sleep") as wait:
+        try:
+            exec(worker.PROC.replace("/proc", str(proc)), {})
+        except FileNotFoundError:
+            assert wait.call_count == 2
+        else:
+            raise AssertionError("persistent missing exe accepted")
+    def finish_exit(delay):
+        assert delay > 0
+        (exiting / "stat").write_text("2 (worker) Z 1 1 1 1 1 0")
+    with patch("sys.stdout", io.StringIO()), patch("time.sleep", side_effect=finish_exit) as wait:
+        exec(worker.PROC.replace("/proc", str(proc)), {})
+        assert wait.call_count == 1
+    # A zombie leader has an empty maps file even when its sibling
+    # still uses a file without holding a descriptor.
+    (task / "stat").write_text("1 (leader) Z 1 1 1 1 1 0")
+    (task / "maps").write_bytes(b"")
+    (exiting / "stat").write_text("2 (worker) S 1 1 1 1 1 0")
+    (exiting / "exe").touch()
+    (exiting / "fd").mkdir()
+    (exiting / "ns").mkdir()
+    (exiting / "ns" / "mnt").touch()
+    (exiting / "mountinfo").write_bytes(local)
+    (exiting / "maps").write_text("1000-2000 r--p 00000000 08:01 1234 /tmp/uv-held.lock\n")
+    with patch("sys.stdout", io.StringIO()) as output:
+        exec(worker.PROC.replace("/proc", str(proc)), {})
+    assert [os.makedev(8, 1), 1234] in json.loads(output.getvalue())[0]
+    (exiting / "maps").write_bytes(b"")
+    with patch("time.sleep"):
+        try:
+            exec(worker.PROC.replace("/proc", str(proc)), {})
+        except ProcessLookupError:
+            pass
+        else:
+            raise AssertionError("empty live maps accepted")
+
+for scenario in ("mount", "open", "replace", "young", "foreign", "nested"):
+    root = base / scenario
+    root.mkdir()
+    candidate = root / "pi-bash-old.log"
+    candidate.touch()
+    os.utime(candidate, (1, 1))
+    if scenario == "nested":
+        candidate.unlink()
+        candidate = root / "vfy-nested"
+        candidate.mkdir()
+        for name in (worker.MARKER, "evidence", "late"):
+            (candidate / name).touch()
+            os.utime(candidate / name, (1, 1))
+        os.utime(candidate, (1, 1))
+    opened = []
+    def checks():
+        yield set(), set()
+        if scenario == "open":
+            opened.append(candidate.open())
+            yield original()
+        elif scenario == "mount":
+            yield {str(candidate)}, set()
+        else:
+            if scenario == "nested":
+                (candidate / "late").touch()
+            elif scenario == "replace":
+                candidate.rename(root / "original")
+                candidate.touch()
+                os.utime(candidate, (1, 1))
+            else:
+                candidate.touch()
+            yield set(), set()
+    original = worker.census
+    observations = checks()
+    with patch.object(worker, "shared_paths", return_value=set()), \
+         patch.object(worker, "census", side_effect=observations), \
+         patch("os.geteuid", return_value=-1 if scenario == "foreign" else os.getuid()):
+        assert worker.sweep(str(root), "apply", "86400") == 0
+    assert candidate.exists()
+    if scenario == "nested":
+        assert (candidate / "evidence").is_file()
+    for f in opened:
+        f.close()
+# A controller can name a path without opening it. Resolving a link must
+# not erase the original path to the link itself.
+import subprocess
+for spelling in ("absolute", "relative", "alias", "long", "equals"):
+    root = base / spelling
+    root.mkdir()
+    named = root / "vfy-link"
+    named.mkdir()
+    link = named / ("dir=" if spelling == "equals" else "entry")
+    link.symlink_to(base / "outside")
+    arg = str(link) if spelling == "absolute" else "vfy-link/entry"
+    if spelling == "equals":
+        arg = "vfy-link/dir=/data"
+    if spelling == "alias":
+        (root / "alias").symlink_to(named)
+        arg = str(root / "alias" / "entry")
+    if spelling == "long":
+        arg = "./" * 530 + arg
+        if sys.platform != "linux":
+            continue  # The long-token filter is specific to the /proc arm.
+    with subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)", arg], cwd=root) as proc:
+        try:
+            paths = worker.shared_paths(str(root))
+            assert worker.protected(str(named), paths) and str(base / "outside") in paths
+        finally:
+            proc.terminate()
+
+with patch("subprocess.check_output", return_value=b"cwd\t12\t/\nrelbare\t13\tuv-hidden.lock\n"):
+    assert str(root / "uv-hidden.lock") in worker.shared_paths(str(root))
+
+# A regular file cannot hold this census. A pipe can.
+import resource, signal
+pid = os.fork()
+if pid == 0:
+    signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
+    resource.setrlimit(resource.RLIMIT_FSIZE, (1, 1))
+    try:
+        paths = worker.shared_paths(str(root))
+        os._exit(0 if os.getcwd() in paths else 1)
+    except Exception:
+        os._exit(1)
+assert os.waitpid(pid, 0)[1] == 0
+
+root = base / "late-argv"
+root.mkdir()
+candidate = root / "uv-late.lock"
+candidate.touch()
+os.utime(candidate, (1, 1))
+holder = []
+def read_paths(parent):
+    if not holder:
+        first = original_paths(parent)
+        holder.append(subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)", str(candidate)]))
+        return first
+    return original_paths(parent)
+
+original_paths = worker.shared_paths
+try:
+    with patch.object(worker, "shared_paths", side_effect=read_paths):
+        assert worker.sweep(str(root), "apply", "86400") == 0
+    assert holder and holder[0].poll() is None and candidate.is_file()
+finally:
+    for proc in holder:
+        proc.terminate()
+        proc.wait()
+print("PASS mount, holder, ownership and replacement controls")
+PY
+
+# Exercise the portable lsof/ps arm even on Linux.
+(
+    . "$here/lib/live-paths.sh"
+    fixture_lsof() { printf 'p123\nn/private/tmp\n'; }
+    fixture_ps() { printf '123 /usr/bin/wait-for uv-test.lock vfy-live/dir=/data\n'; }
+    LP_PROC_ROOT="$base/no-proc" LP_LSOF_PROBE=fixture_lsof LP_PS_PROBE=fixture_ps \
+        lp_census_rows --full-argv >"$base/rows"
+    grep -Fx $'relbare\t123\tuv-test.lock' "$base/rows"
+    grep -Fx $'relarg\t123\tvfy-live/dir=/data' "$base/rows"
+    grep -Fx $'arg\t123\t/data' "$base/rows"
+    empty_ps() { :; }
+    broken_ps() { fixture_ps; return 1; }
+    set -o pipefail
+    for probe in no-such-ps empty_ps broken_ps; do
+        if LP_PROC_ROOT="$base/no-proc" LP_LSOF_PROBE=fixture_lsof LP_PS_PROBE="$probe" \
+            lp_census_rows --full-argv >"$base/rows"; then
+            echo "FAIL incomplete argv probe accepted: $probe" >&2
+            exit 1
+        fi
+    done
+)
+echo "PASS scratch reaper"

@@ -1182,6 +1182,11 @@ sweep_root() { # <root>
             # being an anonymous `continue`.
             KEPT=$((KEPT + 1)); log_line "PRESERVED($d, main-checkout) .git is a DIRECTORY/link — a primary checkout is never a candidate"; continue
         else
+            # The general gitless arm must not bypass the scratch marker, age or live-map checks.
+            case "${d##*/}" in
+                pi-verify-*|pi-test-*|vfy-*|systemd-private-*|ssh-*|tmux-*|cmux*)
+                    KEPT=$((KEPT + 1)); log_line "KEPT   $d reason=reserved-scratch-or-runtime"; continue ;;
+            esac
             # ── NO `.git` AT ALL: the uncovered class (#3278) ─────────────────────────────────────
             if [ "$INCLUDE_GITLESS" != 1 ]; then
                 KEPT=$((KEPT + 1)); log_line "KEPT   $d reason=not-a-worktree (no .git; --include-gitless is off)"; continue

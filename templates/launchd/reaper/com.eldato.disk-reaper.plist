@@ -109,6 +109,8 @@
         <string>{{REAPER_DIR}}/reap-docker.sh</string>
         <!-- The OS log owner (#4361): bounds journald and trims oversized syslog files in place.
              Pinned in both scheduled artifacts for the same reason every other delegate is. -->
+        <key>TMP_SCRATCH_REAPER</key>
+        <string>{{REAPER_DIR}}/reap-tmp-scratch.sh</string>
         <key>SYSTEM_LOGS_REAPER</key>
         <string>{{REAPER_DIR}}/reap-system-logs.sh</string>
         <!-- ⛔ AND THIS ONE, THE THIRD TIME (#4194/#4205). `LANDED_WT_REAPER` is the THIRD arm of

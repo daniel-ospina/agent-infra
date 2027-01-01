@@ -96,31 +96,30 @@ _lp_emit_relarg() {
     local _pid="$1" _tok="$2"
     # ⛔ A token can contain TAB or NEWLINE (an argv argument holding a script, measured: the table came
     # back as 200 rows of Python source). The table is TSV, so a raw token corrupts the parse for every
-    # row after it — flatten the separators, and drop anything pathologically long (a path is not 4 KB).
+    # row after it. Flatten separators. The streaming caller also needs
+    # paths longer than the legacy file-backed census's row budget.
     _tok="${_tok//$'\t'/ }"; _tok="${_tok//$'\n'/ }"; _tok="${_tok//$'\r'/ }"
-    [ "${#_tok}" -le 1024 ] || return 0
+    [ "${_lp_stream_mode:-}" = --full-argv ] || [ "${#_tok}" -le 1024 ] || return 0
     case "$_tok" in
-        ''|-*) return 0 ;;
+        '') return 0 ;;
+        -*) [ "${_lp_stream_mode:-}" = --full-argv ] || return 0
+            printf 'relarg\t%s\t%s\n' "$_pid" "$_tok" ;;
         */*) printf 'relarg\t%s\t%s\n' "$_pid" "$_tok" ;;
         *)   printf 'relbare\t%s\t%s\n' "$_pid" "$_tok" ;;
     esac
     return 0
 }
 
-lp_census() { # <dir>
-    local dir="${1:-}" out probe proc="${LP_PROC_ROOT:-/proc}" rows pids
-    [ -n "$dir" ] || return 1
+# Stream to a pipe for callers reclaiming a full disk. A truncated TSV
+# can still contain a cwd row while omitting the only live holder.
+lp_census_rows() {
+    local probe proc="${LP_PROC_ROOT:-/proc}" _lp_stream_mode="${1:-}" _lp_ps_flags=-axo
     # ⛔ THE FAIL-CLOSED ARM NEEDS A SEAM A TEST CAN DRIVE ON EVERY HOST. Pointing /proc somewhere
     # missing is not enough: the macOS/container arm falls through to `lsof` and succeeds, so the
     # unreadable case would be untestable exactly where it matters (CI). This forces the SAME return
     # every arm produces when it cannot read the table — never a different code, never a different
     # message shape.
     if [ "${LP_CENSUS_UNAVAILABLE:-0}" = 1 ]; then LP_CENSUS_MECH="forced-unavailable"; return 1; fi
-    mkdir -p "$dir" 2>/dev/null || return 1
-    out="$dir/live-paths.tsv"
-    : >"$out" 2>/dev/null || return 1
-    LP_CENSUS_ROWS=0; LP_CENSUS_PIDS=0; LP_CENSUS_MECH=""
-
     if [ -d "$proc" ] && [ -e "$proc/self/cwd" ]; then
         # ── Linux: the kernel's own per-process links ──────────────────────────────────────────
         # ONE `ls` over the whole table (a per-pid probe is ~50ms x N and is what makes agents
@@ -159,7 +158,9 @@ lp_census() { # <dir>
                     case "$_tok" in
                         /*) printf 'arg\t%s\t%s\n' "$_pid" "$_tok" ;;
                         *=*) case "${_tok#*=}" in
-                                 /*) printf 'arg\t%s\t%s\n' "$_pid" "${_tok#*=}" ;;
+                                 /*) printf 'arg\t%s\t%s\n' "$_pid" "${_tok#*=}"
+                                     # '=' may be the last byte of a directory name.
+                                     _lp_emit_relarg "$_pid" "$_tok" ;;
                                  # ⛔ THE VALUE, NOT THE WHOLE TOKEN: `GIT_DIR=wt-x/.git` emitted whole
                                  # made the matcher join `cwd/GIT_DIR=wt-x/.git`, never matching — while
                                  # the ps arm emitted the value and DID match. The two arms disagreeing
@@ -182,7 +183,7 @@ lp_census() { # <dir>
                     esac
                 done <"$_f" 2>/dev/null
             done
-        } >>"$out" 2>/dev/null
+        } 2>/dev/null
     else
         # ── no /proc (macOS, and the CI runner's own container): lsof for cwd + ps for argv ────
         # Same contract, same TSV. `lsof` is the population probe the macOS arm of
@@ -198,22 +199,26 @@ lp_census() { # <dir>
                 /^p/ { pid = substr($0, 2); next }
                 /^n/ { p = substr($0, 2); sub(/ \(deleted\)$/, "", p)
                        if (pid ~ /^[0-9]+$/ && p ~ /^\//) printf "cwd\t%s\t%s\n", pid, p }'
-            # ⛔ NOT `|| return 0`. This block is inside a `{ … } >>"$out"` group, so a `return` here
+            # ⛔ NOT `|| return 0`. This block is inside the row-emitting group, so a `return` here
             # returned from the WHOLE census: the counters below never ran and BOTH fail-closed gates
             # (`rows -eq 0`, `no cwd/exe`) were skipped, so on a host with `lsof` but no `ps` (the CI
             # runner's own container — this arm's declared target) an EMPTY census returned 0 and the
             # owner read it as "nothing is live" and reaped against it. Measured: a linked worktree with
             # a live process cwd'd inside it was REAPED on that host shape.
             _lp_ps_probe="${LP_PS_PROBE:-ps}"
+            if [ "$_lp_stream_mode" = --full-argv ]; then
+                command -v "$_lp_ps_probe" >/dev/null 2>&1 || return 1
+                _lp_ps_flags=-wwaxo
+            fi
             if command -v "$_lp_ps_probe" >/dev/null 2>&1; then
-                "$_lp_ps_probe" -axo pid=,args= 2>/dev/null | awk '
+                "$_lp_ps_probe" "$_lp_ps_flags" pid=,args= 2>/dev/null | awk -v mode="$_lp_stream_mode" '
                     { pid = $1; if (pid !~ /^[0-9]+$/) next
                       for (i = 2; i <= NF; i++) {
+                        seen = 1
                         if ($i ~ /^\//) { printf "arg\t%s\t%s\n", pid, $i; continue }
                         # the ATTACHED spelling (`--repo=/abs`, `VAR=/abs`) — the /proc arm emits it,
                         # and leaving it out made the two arms disagree about what a holder "named"
                         n = split($i, kv, "=")
-                        if (n == 2 && kv[2] ~ /^\//) { printf "arg\t%s\t%s\n", pid, kv[2]; continue }
                         # ⛔ BOTH SPELLINGS for n >= 2 as well: emitting only the value made the two arms
                         # disagree again for `A=b=c/d` (the /proc arm emits the value, this arm emitted the
                         # whole token), which is the invariant this file exists to hold.
@@ -223,18 +228,31 @@ lp_census() { # <dir>
                             # the whole token while /proc emitted `b=c/wt-o` — still disagreeing, and
                             # this is the ONLY arm on macOS.
                             rest = $i; sub(/^[^=]*=/, "", rest)
-                            if (rest ~ /\//) printf "relarg\t%s\t%s\n", pid, rest
+                            if (rest ~ /^\//) printf "arg\t%s\t%s\n", pid, rest
+                            else if (rest ~ /\//) printf "relarg\t%s\t%s\n", pid, rest
                             else if (rest != "" && rest !~ /^-/) printf "relbare\t%s\t%s\n", pid, rest
                             if ($i ~ /\//) printf "relarg\t%s\t%s\n", pid, $i
-                        else if ($i != "" && $i !~ /^-/) printf "relbare\t%s\t%s\n", pid, $i
+                            else if ($i != "" && $i !~ /^-/) printf "relbare\t%s\t%s\n", pid, $i
                             continue
                         }
                         if ($i ~ /\//) printf "relarg\t%s\t%s\n", pid, $i
-                      } }'
+                        else if ($i != "" && $i !~ /^-/) printf "relbare\t%s\t%s\n", pid, $i
+                      } }
+                    END { if (mode == "--full-argv" && !seen) exit 1 }'
             fi
-        } >>"$out" 2>/dev/null
+        } 2>/dev/null
     fi
+}
 
+lp_census() { # <dir>
+    local dir="${1:-}" out rows pids
+    [ -n "$dir" ] || return 1
+    mkdir -p "$dir" 2>/dev/null || return 1
+    out="$dir/live-paths.tsv"
+    : >"$out" 2>/dev/null || return 1
+    LP_CENSUS_ROWS=0; LP_CENSUS_PIDS=0; LP_CENSUS_MECH=""
+
+    lp_census_rows >>"$out" || return 1
     rows="$(wc -l <"$out" 2>/dev/null | tr -d ' ')"
     lp_num "$rows" || rows=0
     pids="$(awk -F'\t' 'NF==3 {print $2}' "$out" 2>/dev/null | sort -u | wc -l | tr -d ' ')"

@@ -1032,7 +1032,7 @@ script:turn-end.py script:undelivered-answers.py script:venv-real-cost.py script
 script:wip-sweep.sh
 lib:beat-pair.sh lib:bounded.sh lib:box.sh lib:cell-dns-diag.sh lib:cell-home.sh lib:cmux-dispatch-path.sh
 lib:cmux-nudge-send.sh lib:cmux_payload.py lib:code-identity.py lib:diff-normalize.py lib:live-paths.sh
-lib:pid-identity.sh lib:systemd-unit-parse.sh lib:transcript-patterns.sh
+lib:pid-identity.sh lib:systemd-unit-parse.sh lib:tmp_scratch.py lib:transcript-patterns.sh
 state:lane-confirm.py state:lane-triage.py state:lane-verdict.py
 foreign:nonblocking-dispatch.sh foreign:orch-loop.sh
 other:fleet/owner_question_workspace.py other:landing/batch-land.py other:orchestrator-harness/brief-gate.sh

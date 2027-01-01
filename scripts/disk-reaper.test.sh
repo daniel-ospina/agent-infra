@@ -213,6 +213,14 @@ chmod +x "$T/scratch/logs-stub.sh"
 SYSTEM_LOGS_REAPER="$T/scratch/logs-stub.sh"
 export SYSTEM_LOGS_REAPER
 
+# Every default pass, including armed ones, must stay inside this fixture.
+export REAP_TMP_ROOT="$T/scratch/tmp-root" TMP_SCRATCH_REAPER="$T/scratch/tmp-stub.sh"
+mkdir -p "$REAP_TMP_ROOT"
+cat >"$TMP_SCRATCH_REAPER" <<'TMPSTUB'
+printf '%s\n' "$1" >>"$REAP_TMP_ROOT/calls"
+printf 'reap-tmp-scratch: SUMMARY class=tmp-scratch mode=%s census=ok candidates=0 reaped=0 kept=0 unmeasurable=0 failed=0 would_free_mb=0\n' "${1#--}"
+TMPSTUB
+
 export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t
 REAL_GIT="$(command -v git)"
 
@@ -393,6 +401,7 @@ dd if=/dev/zero of="$T/t1/cache-uv/entry-a/blob" bs=1M count=3 >/dev/null 2>&1
 dd if=/dev/zero of="$T/t1/cache-uv/entry-b/blob" bs=1M count=3 >/dev/null 2>&1
 CACHE_BEFORE="$(du -sm "$T/$ENVNAME/cache-uv" | awk '{print $1}')"
 OUT="$(CACHE_REAP_MAX_MB=1 CACHE_REAP_UV_DIR="$T/$ENVNAME/cache-uv" run_reaper --dry-run --repo "$REPO" --min-age 0 2>&1)"; RC=$?
+assert_contains "$OUT" "class=tmp-scratch rc=0 verdict=ok mode=dry-run" "T1 the hourly default reaches tmp-scratch"
 assert_eq "$RC" "5" "T1 dry-run with work found exits 5 (informative, not a failure)"
 assert_dir "$WT" "T1 dry-run removed NOTHING (worktree still present)"
 assert_dir "$WT/.venv" "T1 dry-run removed NOTHING (venv still present)"
@@ -1762,6 +1771,36 @@ assert_contains "$OUT" "refusing to start" "T46 ... and says the pass did not ru
 assert_absent "$OUT" "benign" "T46 ... and never calls it contention"
 assert_absent "$OUT" "class=venv" "T46 ... and no class line is printed for a pass that never started"
 
+# T46b: space can run out after the state probe, before mkdir or writing the token.
+mkdir -p "$T/full-bin"
+cat >"$T/full-bin/mkdir" <<'STUB'
+#!/bin/sh
+case "$1" in
+    */disk-reaper.lock)
+        if [ "$FAIL_AT" = mkdir ]; then
+            echo 'No space left on device' >&2
+            exit 1
+        fi
+        /bin/mkdir "$1" || exit 1
+        if [ -c /dev/full ]; then
+            ln -s /dev/full "$1/token"
+        else
+            /bin/mkdir "$1/token"
+        fi ;;
+    *) exec /bin/mkdir "$@" ;;
+esac
+STUB
+chmod +x "$T/full-bin/mkdir"
+for stage in mkdir token; do
+    ENVNAME="t46-$stage"
+    : >"$REAP_TMP_ROOT/calls"
+    OUT="$(PATH="$T/full-bin:$PATH" FAIL_AT="$stage" run_reaper --apply --only tmp-scratch 2>&1)"; RC=$?
+    assert_eq "$RC" 4 "T46b $stage failure is not benign contention"
+    assert_contains "$OUT" "refusing to run without mutual exclusion" "T46b $stage failure is visible"
+    assert_eq "$(wc -c <"$REAP_TMP_ROOT/calls" | tr -d ' ')" 0 "T46b no unlocked scratch pass after $stage failure"
+    assert_nodir "$T/$ENVNAME/state/disk-reaper.lock" "T46b $stage failure leaves no empty lock"
+done
+
 # ── T47: a class that could not be SET UP records `misconfigured` + `not-run`, not `refused` + 0 ──
 # `refused` is defined as "the delegate RAN and said no"; a missing delegate never ran, and recording
 # `freed_mb=<class>=0` claimed a measured zero for a class that did nothing.
@@ -3130,7 +3169,7 @@ assert_eq "$RC" "6" "T57f a live holder of the CONFIGURED dir's lock defers the 
 assert_absent "$OUT" "class=uv" "T57f ... and no class runs beside the live pass"
 assert_contains "$OUT" "must not run beside" "T57f ... naming the lock it refused to run beside"
 assert_absent "$(cat "$T/t55/fb-liveP/disk-reaper.status" 2>/dev/null)" "state_dir=" "T57f ... and a deferred pass writes no record (the previous one stands)"
-# (f2) THE SAME REFUSAL WHEN THE HOLDER COULD NOT WRITE ITS TOKEN. The token write is `|| true`, and on
+# (f2) THE SAME REFUSAL WHEN THE HOLDER COULD NOT WRITE ITS TOKEN. Older passes ignored write errors, and on
 # a full disk `mkdir` can succeed while the token's data write fails — the state `state_dir_writable`
 # documents. Reading a tokenless lock as "free" put the gate fail-OPEN on precisely the filesystem
 # condition it exists for, so a tokenless lock younger than the stale bound counts as LIVE (mirroring
