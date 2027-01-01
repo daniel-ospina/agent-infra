@@ -7,7 +7,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from completion_digest import assistant_text, refresh, render, LIMIT, RENDER_LIMIT, TITLE
+from completion_digest import assistant_text, refresh, render, END_POSITION, LIMIT, RENDER_LIMIT, TITLE
 
 BEGINNING = datetime.min.replace(tzinfo=timezone.utc)
 PROOF_TEXT = "Shipped the fix. Evidence at abc123 — src/fix.py:12"
@@ -48,10 +48,18 @@ class DigestTests(unittest.TestCase):
             "threadId": tid, "title": TITLE, "archived": False,
             "pendingRequestCount": 0, "activeRunId": None, "latestRunId": "r1"}
         message = self.published if tid == "digest" else PROOF_TEXT
-        return {"thread": thread, "items": [] if message is None else [
-            {"type": "assistant_message", "position": 2, "text": message, "status": "completed",
-             "textTruncated": False, "sourceThreadId": tid, "visibility": "local",
-             "runId": thread["latestRunId"]}]}
+        template = {"type": "assistant_message", "status": "completed", "textTruncated": False,
+                    "sourceThreadId": tid, "visibility": "local"}
+        items = [dict(template, position=n, runId="old", text="Older message") for n in range(15)]
+        if message is not None:
+            items.append(dict(template, position=18, runId=thread["latestRunId"], text=message))
+        limit = args.get("limit", 10)
+        if "beforePosition" in args:
+            items = [item for item in items if item["position"] < args["beforePosition"]][-limit:]
+        else:
+            items = items[:limit]
+        return {"thread": thread, "items": items}
+
 
     def sweep(self, trigger=None, cutoff=BEGINNING):
         return refresh(self.call, trigger or self.webhooks.append, self.state, "digest",
@@ -121,11 +129,10 @@ class DigestTests(unittest.TestCase):
 
     def test_readback_uses_latest_assistant_position(self):
         self.proof("newest", "a", 1)
-        result = self.call("t3_thread_read", {"threadId": "newest"})
-        verified, = result["items"]
-        result["items"].insert(0, dict(verified, position=1, runId="old", text="Old reply"))
+        result = self.call("t3_thread_read", {"threadId": "newest", "beforePosition": END_POSITION})
+        verified = result["items"][-1]
         self.assertEqual(assistant_text(result), PROOF_TEXT)
-        result["items"].append(dict(verified, position=3, text="Superseded"))
+        result["items"].append(dict(verified, position=19, text="Superseded"))
         self.assertEqual(assistant_text(result), "Superseded")
 
     def test_pending_snapshot_keeps_its_identity_across_new_sources(self):
@@ -140,6 +147,15 @@ class DigestTests(unittest.TestCase):
         self.sweep()
         self.assertNotEqual(self.webhooks[-1]["batch"], first["batch"])
         self.assertIn("Original second", self.delivered())
+
+    def test_pending_snapshot_preserves_reported_gaps(self):
+        self.proof("valid", "a", 1)
+        self.proof("changed", "b", 1)
+        self.threads["changed"]["latestRunId"] = "different"
+        self.assertEqual(self.sweep()["gaps"], 1)
+        self.assertEqual(self.sweep()["gaps"], 1)
+        self.published = self.delivered()
+        self.assertEqual(self.sweep(), {"status": "published", "gaps": 1})
 
     def test_changed_readback_can_restore_previous_content(self):
         self.proof("first", "a", 1)

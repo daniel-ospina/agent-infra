@@ -19,12 +19,15 @@ TITLE = "Done without you"
 LIMIT = 10
 READ_LIMIT = 12000
 RENDER_LIMIT = 9000
+END_POSITION = (1 << 53) - 1
 HEX = re.compile(r"[0-9a-f]{64}")
 THREAD_LINK = re.compile(r"\[[^\n]*\]\((t3-thread://[^\s()<>]+)\)")
 
 
 def read_thread(call, thread_id, environment=None):
-    args = {"threadId": thread_id, "view": "messages", "limit": 10, "maxCharsPerItem": READ_LIMIT}
+    # Outside MCP clients default to the oldest page without a before cursor.
+    args = {"threadId": thread_id, "view": "messages", "limit": 10,
+            "maxCharsPerItem": READ_LIMIT, "beforePosition": END_POSITION}
     if environment:
         args["environmentId"] = environment
     result = call("t3_thread_read", args)
@@ -171,7 +174,7 @@ def refresh(call, trigger, path, target, sources, since):
         fcntl.flock(lock, fcntl.LOCK_EX)
         state = read_state(path, target)
         pending = read_state(pending_path, target)
-        entries, gaps = ([], 0) if pending else collect(call, sources, target, since)
+        entries, gaps = ([], pending["gaps"]) if pending else collect(call, sources, target, since)
         if not entries and not state and not pending:
             return {"status": "empty", "gaps": gaps}
         result = read_thread(call, target)
@@ -195,7 +198,7 @@ def refresh(call, trigger, path, target, sources, since):
             generation = state.get("generation", 0) + 1
             pending = {"threadId": target, "generation": generation,
                        "batch": digest([target, generation, message]),
-                       "content": digest(message), "message": message,
+                       "content": digest(message), "message": message, "gaps": gaps,
                        "objectives": [row[1] for row in entries[:included]]}
             # Reserve one immutable payload before any potentially ambiguous POST.
             publish_state(pending_path, pending)
