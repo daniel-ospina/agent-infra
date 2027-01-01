@@ -4131,7 +4131,7 @@ touch "$O/checked.txt" "$O/candidates.txt" "$O/landed.txt"
 # which prints `windows=TRUNCATED(…)<tier>`. Same sentinel discipline as `.pool-read`: written from
 # the pipeline's own subshell, so the parent sees it; absent = no tier was truncated (or none ran).
 rm -f "$O/.pool-err" "$O/.pool-read" "$O/.pool-sat"
-rm -f "$O/.pool-epic" "$O/.pool-snapshot"
+rm -f "$O/.pool-epic" "$O/.pool-snapshot" "$O/.pool-effective0" "$O/.pool-effective0.$$"
 # ⛔ EPIC-MARKER PROBE (owner decision 2026-12-31, `1a2ce5a494a-5f646c65d2ff`, superseding the
 # 2026-11-22 P2 opt-in): the three tier windows ALSO record which labelled rows are EPICS, so the
 # expensive full open-issue snapshot below is paid only when a priority Epic exists (or a window was
@@ -4371,13 +4371,11 @@ for it in issues if isinstance(issues, list) else []:
 with open(eligible_path, "r", encoding="utf-8") as fh:
     eligible = sorted({int(x) for x in fh.read().split() if x.strip().isdigit()})
 
-# OWN_TIER is the three canonical pool-tier labels (what the tier windows query). An EPIC parent's
-# tier additionally honours the legacy short labels P0/P1/P2 (e.g. agent-infra#4336 epic(ci) carries
-# `P0`), since an Epic's priority is a dispatch-ordering fact even when its label spelling predates
-# the P0-blocker/P1-severe/P2-moderate vocabulary.
+# The three pool-tier labels are the ONLY priority tiers both the tier windows and this resolver
+# recognise: an Epic confers priority only when it carries one of them (so a legacy short `P0`/`P1`
+# label is not a pool tier here and cannot silently promise a boost the tier windows never trigger).
 OWN_TIER = {"p0-blocker": 0, "p1-severe": 1, "p2-moderate": 2}
 EPIC_TIER = dict(OWN_TIER)
-EPIC_TIER.update({"p0": 0, "p1": 1, "p2": 2})
 
 def label_names(it):
     out = []
@@ -4418,11 +4416,30 @@ def clean_body(body):
         out.append(re.sub(r"`[^`]*`", "", line))
     return "\n".join(out)
 
+def github_issue_ref(url):
+    m = re.match(r"^https?://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/issues/(\d+)(?:[/?#].*)?$", url.strip(), re.I)
+    if not m:
+        return None
+    return (int(m.group(2)), m.group(1).lower() == repo_l)
+
 def find_refs(text):
     refs = []
-    for m in re.finditer(r"https?://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/issues/(\d+)", text):
-        refs.append((m.start(), int(m.group(3)), m.group(1).lower() == repo_l))
-    t = re.sub(r"https?://\S+", lambda m: " " * len(m.group(0)), text)
+    # Markdown links are consumed WHOLE: a link's URL supplies the same/foreign verdict, the visible
+    # label is not re-parsed afterwards (so `[#10](https://github.com/other/repo/issues/10)` cannot
+    # leave a bare `#10` that looks local), and the ref position is the link start so a bullet that
+    # begins with `[#10](url)` still reads as starting with a ref.
+    def blank_md(m):
+        r = github_issue_ref(m.group(2))
+        if r:
+            refs.append((m.start(), r[0], r[1]))
+        return " " * (m.end() - m.start())
+    t = re.sub(r"\[([^\]]*)\]\(([^)]*)\)", blank_md, text)
+    def blank_url(m):
+        r = github_issue_ref(m.group(0))
+        if r:
+            refs.append((m.start(), r[0], r[1]))
+        return " " * (m.end() - m.start())
+    t = re.sub(r"https?://[^\s)>\]\"]+", blank_url, t)
     for m in re.finditer(r"(?:(?<![\w/#])([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+))?#(\d+)\b", t):
         qual = m.group(1)
         same = (qual.lower() == repo_l) if qual else True
@@ -4470,7 +4487,7 @@ for n, it in by_num.items():
 # 3. explicit child lists on the Epic's own body (declared epics only, so an ordinary issue's checklist
 #    can never boost another issue's tier)
 CHILD_LABEL = re.compile(
-    r"(gap|child|capstone|verification|blocker|workstream|task|ticket|deliverable|wave|phase|slice|milestone|part|item)",
+    r"\b(gaps?|child(?:ren)?|capstone|verification|blockers?|workstreams?|tasks?|tickets?|deliverables?|waves?|phases?|slices?|milestones?|parts?|items?)\b",
     re.I,
 )
 for p in sorted(declared_epics):
@@ -4484,9 +4501,9 @@ for p in sorted(declared_epics):
         item = re.sub(r"^[-*]\s+", "", st)
         tm = re.match(r"^\[[ xX]\]\s+(.*)$", item)
         if tm:
-            refs = [(num, same) for (_pos, num, same) in find_refs(tm.group(1)) if same]
-            if refs:
-                c = refs[0][0]
+            refs = [(pos, num, same) for (pos, num, same) in find_refs(tm.group(1)) if same]
+            if refs and refs[0][0] == 0:
+                c = refs[0][1]
                 if c in by_num and c != p:
                     edges[c].add(p)
             continue
@@ -4546,6 +4563,17 @@ PYEPIC
     echo "[refresh] ABORT: EPIC-INHERITANCE-SNAPSHOT FAILED — the effective-tier pool could not be installed into $O/.pool"
     refresh_cmd "install the Epic-aware effective-tier pool"
     refresh_fail persist "$EXIT_TRANSIENT" "EPIC-INHERITANCE-SNAPSHOT FAILED: the effective-tier pool could not be installed; refusing to rank from an uninstalled ranking" "epic_scan=FAILED"
+  fi
+  # Effective-tier-0 sidecar for the product floor's emergency class: an UNLABELED child that inherits
+  # P0 from a direct open Epic is an effective P0, so it must be visible to `write_emergency_queue`
+  # (which otherwise only reads the `P0-blocker` label). Written atomically and fail-closed.
+  if ! awk '$1 == 0 {print $2}' "$O/.epic-tiers" > "$O/.pool-effective0.$$" 2>>"$O/.epic-snapshot.err" \
+     || ! mv "$O/.pool-effective0.$$" "$O/.pool-effective0" 2>>"$O/.epic-snapshot.err"; then
+    rm -f "$O/.pool-effective0.$$" 2>/dev/null
+    queue_state_write "UNREADABLE"
+    echo "[refresh] ABORT: EPIC-INHERITANCE-SNAPSHOT FAILED — the effective-P0 emergency sidecar could not be installed"
+    refresh_cmd "install the Epic-aware effective-P0 sidecar"
+    refresh_fail persist "$EXIT_TRANSIENT" "EPIC-INHERITANCE-SNAPSHOT FAILED: the effective-P0 sidecar could not be installed; refusing to proceed with an incomplete emergency class" "epic_scan=FAILED"
   fi
   # The snapshot is a COMPLETE open-issue read, so a clipped tier window no longer describes the
   # ranking on disk. Keep `.pool-sat` (its writer lines are graded by refresh-quota.test.sh and it is
@@ -7086,7 +7114,7 @@ write_emergency_queue() { # <O> <OR> <PRODUCT_REPOS> -> writes candidates.emerge
     return 0
   fi
   # LOCAL, not a top-level constant: product-floor.test.sh extracts THIS FUNCTION BODY alone and drives it.
-  local EQ_LIMIT=100 EQ_PAGES=1 eq_need=0 eq_ok=0 eq_n=""
+  local EQ_LIMIT=100 EQ_PAGES=1 eq_need=0 eq_ok=0 eq_n="" eq_ef0=""
   # ⛔ THE POOL PREDICATE IS THE FILE-GLOBAL ONE DEFINITION (#10951), AND THIS BODY IS EXTRACTED ALONE —
   # so the dependency is declared HERE, where the extractor can see it: product-floor.test.sh prepends
   # the shipped `POOL_JQ=` line to the extracted text. An extractor that forgets fails with a NAMED
@@ -7119,10 +7147,24 @@ write_emergency_queue() { # <O> <OR> <PRODUCT_REPOS> -> writes candidates.emerge
         "$(printf '[refresh] WARN: the P0-blocker listing was TRUNCATED by its own window (--limit %s filled, more rows advertised) — the emergency class is UNKNOWN and the product floor STANDS DOWN this pass, because the rows the window never showed are exactly the ones that would preempt it.' "$EQ_LIMIT")"
       return 0
     fi
+    # ⛔ AN EPIC-INHERITED EFFECTIVE-P0 CHILD HAS NO `P0-blocker` LABEL (labels are never mutated), so the
+    # label listing alone would report p0=0 while a P0-ranked child sits in the backlog and the floor
+    # could displace it. Union the label listing with the snapshot's effective-tier-0 sidecar; a sidecar
+    # that exists but is not a readable regular file is UNKNOWN (fail closed, never "no P0").
+    if [ -e "$o/.pool-effective0" ] || [ -L "$o/.pool-effective0" ]; then
+      if [ ! -f "$o/.pool-effective0" ] || [ ! -r "$o/.pool-effective0" ]; then
+        weq_degrade "$o" \
+          'UNKNOWN-EFFECTIVE0-UNREADABLE the Epic-inherited effective-P0 sidecar exists but is not a readable regular file, so the emergency class is UNKNOWN' \
+          '[refresh] WARN: the Epic-inherited effective-P0 sidecar could NOT be read — the emergency class is UNKNOWN and the product floor STANDS DOWN this pass (an unreadable class must never be read as "no emergency").'
+        return 0
+      fi
+      eq_ef0="$o/.pool-effective0"
+    fi
     # Derived as a subset of `candidates.txt` and left in the BACKLOG's own (severity) order, so the first
     # emergency the dispatch side can see is the one that would have gone first anyway.
-    if RQ_EF="$o/.emergency-issues" awk '\
-        BEGIN { while ((getline l < ENVIRON["RQ_EF"]) > 0) p0[l] = 1 }\
+    if RQ_EF="$o/.emergency-issues" RQ_EF0="$eq_ef0" awk '\
+        BEGIN { while ((getline l < ENVIRON["RQ_EF"]) > 0) p0[l] = 1
+                if (ENVIRON["RQ_EF0"] != "") { while ((getline l < ENVIRON["RQ_EF0"]) > 0) p0[l] = 1 } }\
         ($0 in p0) { print }' "$o/candidates.txt" > "$o/.emergency.tmp" 2>/dev/null \
        && mv -f "$o/.emergency.tmp" "$o/candidates.emergency.txt" 2>/dev/null \
        && [ -f "$o/candidates.emergency.txt" ]; then
@@ -7137,7 +7179,7 @@ write_emergency_queue() { # <O> <OR> <PRODUCT_REPOS> -> writes candidates.emerge
           "$eq_n" "$(head -1 "$o/state/emergency-class" 2>/dev/null || printf '<none>')"
         return 0
       fi
-      printf '[refresh] emergency class: p0=%s — %s P0-blocker candidate(s) are in the backlog\n' "$eq_n" "$eq_n"
+      printf '[refresh] emergency class: p0=%s — %s effective-P0 candidate(s) (P0-blocker label or inherited from a direct open P0 Epic) are in the backlog\n' "$eq_n" "$eq_n"
       return 0
     fi
     weq_degrade "$o" \

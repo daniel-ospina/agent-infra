@@ -5105,9 +5105,10 @@ mk_issue_json() {  # <out> <number> <title> <labels-csv> <body> [extra-json]
   jq -cn --argjson n "$n" --arg t "$t" --arg l "$l" --arg b "$b" --argjson x "$x" \
     '{number:$n,title:$t,body:$b,labels:($l|split(",")|map(select(length>0)|{name:.})),assignees:[]} + $x' > "$out"
 }
-mk_gh_epic() {  # <dir> <snapshot-json-file> <p0-json-file> <p1-json-file> <p2-json-file> [core]
-  local d="$1" snap p0 p1 p2 core="${6:-4321}"
+mk_gh_epic() {  # <dir> <snapshot-json-file> <p0-json-file> <p1-json-file> <p2-json-file> [core] [closed-snapshot-json]
+  local d="$1" snap p0 p1 p2 core="${6:-4321}" closed="${7:-}"
   snap="$(cat "$2")"; p0="$(cat "$3")"; p1="$(cat "$4")"; p2="$(cat "$5")"
+  if [ -n "$closed" ]; then closed="$(cat "$closed")"; else closed="$snap"; fi
   cat > "$d/bin/gh.body" <<SH
 #!/bin/bash
 d="\$(cd "\$(dirname "\$0")/.." && pwd)"
@@ -5120,7 +5121,12 @@ case "\$1 \$2" in
   *"labels=P0-blocker"*) printf '%s\n' '$p0' ;;
   *"labels=P1-severe"*) printf '%s\n' '$p1' ;;
   *"labels=P2-moderate"*) printf '%s\n' '$p2' ;;
-  *"/issues?"*) printf '%s\n' '$snap' ;;
+  *"labels=harness"*) printf '[]\n' ;;
+  *"/issues?"*)
+    case "\$*" in
+      *"state=open"*) printf '%s\n' '$snap' ;;
+      *) printf '%s\n' '$closed' ;;
+    esac ;;
   *) printf '[]\n' ;;
 esac
 SH
@@ -5132,7 +5138,7 @@ SH
 mk_case epic-order
 mk_tool "$D/repo/.worktrees/dispatch-scout/tools/collision_preflight.py"
 F="$D/fx"; mkdir -p "$F"
-mk_issue_json "$F/10" 10 "epic(core): the P0 parent" "P0-blocker,epic" $'- [ ] #8\n- **Gap 1:** #6' \
+mk_issue_json "$F/10" 10 "epic(core): the P0 parent" "P0-blocker,epic" $'- [ ] #8\n- **Gap 1:** #6\n- [ ] coordinate with #30\n- **Partially done:** #31' \
   '{"parent_issue_url":null}'
 mk_issue_json "$F/11" 11 "epic(p1): the P1 parent" "P1-severe,epic" '- **Gap 2:** #7' '{}'
 mk_issue_json "$F/5" 5 "fix(child): P2 child of P0 epic by field" "P2-moderate" '**Epic:** #10' '{}'
@@ -5142,22 +5148,26 @@ mk_issue_json "$F/7" 7 "feat(child): unlabeled child of P1 epic by roadmap bulle
 mk_issue_json "$F/8" 8 "feat(child): unlabeled child of P0 epic by tasklist" "" "" '{}'
 mk_issue_json "$F/20" 20 "fix(prose): stays own tier P2" "P2-moderate" $'> **Epic:** #10\n`**Epic:** #10`\n<!-- **Epic:** #10 -->\nrelated to #10' '{}'
 mk_issue_json "$F/21" 21 "fix(foreign): other repo Epic ref ignored" "P2-moderate" '**Epic:** other/repo#10' '{}'
+mk_issue_json "$F/22" 22 "fix(link): same-repo markdown Epic link" "P2-moderate" '**Epic:** [the epic](https://github.com/daniel-ospina/tortoise/issues/10)' '{}'
+mk_issue_json "$F/23" 23 "fix(foreign-link): foreign markdown Epic link ignored" "P2-moderate" '**Epic:** [other](https://github.com/other/repo/issues/10)' '{}'
+mk_issue_json "$F/30" 30 "fix(loose-task): checklist prose ref is not an edge" "P2-moderate" '' '{}'
+mk_issue_json "$F/31" 31 "fix(loose-bold): Partially-done label is not an edge" "P2-moderate" '' '{}'
 mk_issue_json "$F/70" 70 "bug(p0): standalone P0" "P0-blocker" '' '{}'
 mk_issue_json "$F/80" 80 "bug(p1): standalone P1" "P1-severe" '' '{}'
 mk_issue_json "$F/90" 90 "fix(p2): standalone P2" "P2-moderate" '' '{}'
-jq -s -c '.' "$F/10" "$F/11" "$F/5" "$F/6" "$F/7" "$F/8" "$F/20" "$F/21" "$F/70" "$F/80" "$F/90" > "$F/snap.json"
+jq -s -c '.' "$F/10" "$F/11" "$F/5" "$F/6" "$F/7" "$F/8" "$F/20" "$F/21" "$F/22" "$F/23" "$F/30" "$F/31" "$F/70" "$F/80" "$F/90" > "$F/snap.json"
 jq -s -c '.' "$F/10" "$F/70" > "$F/p0.json"
 jq -s -c '.' "$F/11" "$F/80" > "$F/p1.json"
-jq -s -c '.' "$F/5" "$F/20" "$F/21" "$F/90" > "$F/p2.json"
+jq -s -c '.' "$F/5" "$F/20" "$F/21" "$F/22" "$F/23" "$F/30" "$F/31" "$F/90" > "$F/p2.json"
 mk_gh_epic "$D" "$F/snap.json" "$F/p0.json" "$F/p1.json" "$F/p2.json"
-RF_LIMIT=12 rf "$D" refresh
+RF_LIMIT=20 rf "$D" refresh
 [ "$RC" -eq 0 ] && ok "epic-order: the pass succeeds (rc=0)" || bad "epic-order: rc=$RC — $OUT"
 POOL_SEQ="$(tr '\n' ' ' < "$D/o/.pool" 2>/dev/null)"
 CAND_SEQ="$(tr '\n' ' ' < "$D/o/candidates.txt" 2>/dev/null)"
-[ "$POOL_SEQ" = "5 6 8 70 7 80 20 21 90 " ] \
-  && ok "epic-order: effective-tier order is P0(5,6,8,70) -> P1(7,80) -> P2(20,21,90) — inherited children rank AHEAD of standalone P1/P2; prose/quoted/comment/foreign refs did not boost" \
-  || bad "epic-order: pool order='$POOL_SEQ' (want '5 6 8 70 7 80 20 21 90 ') — $OUT"
-[ "$CAND_SEQ" = "5 6 8 70 7 80 20 21 90 " ] \
+[ "$POOL_SEQ" = "5 6 8 22 70 7 80 20 21 23 30 31 90 " ] \
+  && ok "epic-order: effective-tier order is P0(5,6,8,22,70) -> P1(7,80) -> P2(20,21,23,30,31,90) — inherited children (incl. same-repo markdown link #22) rank AHEAD; prose/quoted/comment/foreign/link/loose-checklist refs did not boost" \
+  || bad "epic-order: pool order='$POOL_SEQ' (want '5 6 8 22 70 7 80 20 21 23 30 31 90 ') — $OUT"
+[ "$CAND_SEQ" = "5 6 8 22 70 7 80 20 21 23 30 31 90 " ] \
   && ok "epic-order: candidates.txt carries the same strict P0->P1->P2 effective order" \
   || bad "epic-order: candidates.txt='$CAND_SEQ' (want the pool order)"
 if grep -qE '(-X|--method) (POST|PATCH|PUT|DELETE)|repos/[^ ]*/labels' "$D/bin/gh.argv" 2>/dev/null; then
@@ -5182,15 +5192,17 @@ mk_issue_json "$F/41" 41 "fix(child): P2 child of CLOSED P0 epic" "P2-moderate" 
 mk_issue_json "$F/42" 42 "feat(child): unlabeled child of CLOSED P0 epic" "" '**Epic:** #32' '{}'
 mk_issue_json "$F/43" 43 "feat(child): unlabeled native child of P1 epic" "" '' \
   '{"parent_issue_url":"https://api.github.com/repos/daniel-ospina/tortoise/issues/31"}'
+mk_issue_json "$F/32" 32 "epic(closed): CLOSED P0 epic" "P0-blocker,epic" '' '{"state":"closed"}'
 jq -s -c '.' "$F/30" "$F/31" "$F/40" "$F/41" "$F/42" "$F/43" > "$F/snap.json"
+jq -s -c '.' "$F/30" "$F/31" "$F/40" "$F/41" "$F/42" "$F/43" "$F/32" > "$F/closed.json"
 jq -s -c '.' "$F/30" > "$F/p0.json"
 jq -s -c '.' "$F/31" > "$F/p1.json"
 jq -s -c '.' "$F/40" "$F/41" > "$F/p2.json"
-mk_gh_epic "$D" "$F/snap.json" "$F/p0.json" "$F/p1.json" "$F/p2.json"
+mk_gh_epic "$D" "$F/snap.json" "$F/p0.json" "$F/p1.json" "$F/p2.json" 4321 "$F/closed.json"
 RF_LIMIT=12 rf "$D" refresh
 POOL_SEQ="$(tr '\n' ' ' < "$D/o/.pool" 2>/dev/null)"
 [ "$RC" -eq 0 ] && [ "$POOL_SEQ" = "40 43 41 " ] \
-  && ok "epic-multiparent: min(P0,P1)=P0 for #40 -> tier0; unlabeled #43 inherits P1 -> tier1; closed-Epic child #41 stays P2 and unlabeled #42 is absent" \
+  && ok "epic-multiparent: min(P0,P1)=P0 for #40 -> tier0; unlabeled #43 inherits P1 -> tier1; CLOSED P0 Epic (#32, present only in state=all) never boosts: #41 stays P2 and unlabeled #42 stays absent" \
   || bad "epic-multiparent: rc=$RC pool='$POOL_SEQ' (want '40 43 41 ') — $OUT"
 
 # C: exclusions hold on INHERITED candidates; queue-accelerator lifts only the container title; #4993
@@ -5311,12 +5323,8 @@ python3 - "$D/bin/gh.body" <<'PYFIX'
 import sys
 p=sys.argv[1]
 lines=open(p).read().splitlines()
-out=[]
-for ln in lines:
-    if ln.strip().startswith('*"/issues?"*)'):
-        out.append('  *"/issues?"*) echo "gh: API rate limit exceeded (HTTP 403)" >&2; exit 1 ;;')
-    else:
-        out.append(ln)
+guard='if [[ "$*" == *"/issues?"* && "$*" != *"labels="* ]]; then echo "gh: API rate limit exceeded (HTTP 403)" >&2; exit 1; fi'
+out=[lines[0], guard] + lines[1:]
 open(p,"w").write("\n".join(out)+"\n")
 PYFIX
 RF_LIMIT=12 rf "$D" refresh
@@ -5344,6 +5352,74 @@ snap_calls="$(grep -E '/issues\?' "$D/bin/gh.argv" 2>/dev/null | grep -vc 'label
 [ "$RC" -eq 0 ] && [ "${snap_calls:-0}" -eq 0 ] \
   && ok "epic-no-scan: no Epic and no clip -> zero open-issue snapshot requests (three cheap tier windows only)" \
   || bad "epic-no-scan: rc=$RC non-label issue calls=$snap_calls — an ordinary pass paid for a snapshot it did not need"
+
+# F: an unlabeled child that inherits P0 is an effective P0 for the product-floor EMERGENCY class too
+#    (the label-only P0-blocker listing would report p0=0 and let the floor displace it).
+mk_case epic-emergency
+mk_tool "$D/repo/.worktrees/dispatch-scout/tools/collision_preflight.py"
+F="$D/fx"; mkdir -p "$F"
+mk_issue_json "$F/10" 10 "epic(core): P0 parent" "P0-blocker,epic" '' '{}'
+mk_issue_json "$F/5" 5 "fix(child): unlabeled effective-P0 child" "" '**Epic:** #10' '{}'
+mk_issue_json "$F/9" 9 "fix(product): P2 product row" "P2-moderate" '' '{}'
+jq -s -c '.' "$F/10" "$F/5" "$F/9" > "$F/snap.json"
+jq -s -c '.' "$F/10" > "$F/p0.json"
+jq -s -c '.' "$F/9" > "$F/p2.json"
+echo '[]' > "$F/empty.json"
+mk_gh_epic "$D" "$F/snap.json" "$F/p0.json" "$F/empty.json" "$F/p2.json"
+RF_LIMIT=12 rf "$D" refresh
+EM_P0="$(tr '\n' ' ' < "$D/o/candidates.emergency.txt" 2>/dev/null)"
+EM_STATE="$(head -1 "$D/o/state/emergency-class" 2>/dev/null || true)"
+[ "$RC" -eq 0 ] && [ "$EM_P0" = "5 " ] && [ "$EM_STATE" = "OK p0=1" ] \
+  && ok "epic-emergency: inherited unlabeled effective-P0 #5 is in candidates.emergency.txt and state/emergency-class says OK p0=1 (not p0=0)" \
+  || bad "epic-emergency: rc=$RC emergency='$EM_P0' class='$EM_STATE' (want '5 ' and 'OK p0=1') — $OUT"
+FE_SRC="$T/floor-emergency-src.sh"
+awk '/^floor_emergency\(\) \{/{f=1} f{print} f&&/^\}/{exit}' "$LOOP" > "$FE_SRC"
+if [ -s "$FE_SRC" ]; then
+  # shellcheck disable=SC1090
+  . "$FE_SRC"
+  em_got="$(floor_emergency "$D/o" 1 2>/dev/null)"
+  [ "$em_got" = "p0(#5)" ] \
+    && ok "epic-emergency: floor_emergency stands the product floor down for the inherited effective-P0 child (p0(#5))" \
+    || bad "epic-emergency: floor_emergency='$em_got' (want 'p0(#5)') — a P2 product row could be lifted ahead of an inherited P0"
+else
+  bad "epic-emergency: could not extract floor_emergency from orch-loop.sh"
+fi
+
+# G: a CLIPPED tier window alone triggers the complete open-issue snapshot (no Epic marker in the tier
+#    window). Tier rows are 100 ordinary P0-blocker rows + rel=next (no epic marker), snapshot has the
+#    epic+child; only the snapshot ranking contains inherited child #5.
+mk_case epic-clip-trigger
+mk_tool "$D/repo/.worktrees/dispatch-scout/tools/collision_preflight.py"
+F="$D/fx"; mkdir -p "$F"
+mk_issue_json "$F/10" 10 "epic(core): P0 parent only in snapshot" "P0-blocker,epic" '' '{}'
+mk_issue_json "$F/5" 5 "fix(child): inherited from snapshot-only epic" "P2-moderate" '**Epic:** #10' '{}'
+mk_issue_json "$F/70" 70 "bug(p0): standalone P0" "P0-blocker" '' '{}'
+jq -s -c '.' "$F/10" "$F/5" "$F/70" > "$F/snap.json"
+jq -nc '[range(600;700) | {number:.,title:"ordinary p0 work",labels:[{name:"P0-blocker"}],assignees:[]}]' > "$F/p0_tier.json"
+echo '[]' > "$F/empty.json"
+mk_gh_epic "$D" "$F/snap.json" "$F/p0_tier.json" "$F/empty.json" "$F/empty.json"
+cat > "$D/bin/gh" <<'SH'
+#!/bin/bash
+d="$(cd "$(dirname "$0")" && pwd)"
+if [ "$1" = api ] && [ "$2" = -i ]; then
+  shift 2
+  case " $* " in *" /issues?"*|*"/issues?"*) case "$*" in *labels=*) ;; *) printf '%s\n' "$*" >> "$d/snapcalls" ;; esac ;; esac
+  out="$("$d/gh.body" api "$@" 2>/dev/null)"; rc=$?
+  [ "$rc" -eq 0 ] || exit "$rc"
+  printf 'HTTP/2.0 200 OK\r\ncontent-type: application/json\r\n'
+  case "$*" in *labels=P0-blocker*) printf 'link: <https://api.github.com/x?page=2>; rel="next"\r\n' ;; esac
+  printf '\r\n%s\n' "$out"
+  exit 0
+fi
+exec "$d/gh.body" "$@"
+SH
+chmod +x "$D/bin/gh"
+RF_LIMIT=12 rf "$D" refresh
+POOL_SEQ="$(tr '\n' ' ' < "$D/o/.pool" 2>/dev/null)"
+SNAP_CALLS="$( { wc -l < "$D/bin/snapcalls"; } 2>/dev/null | tr -d ' ' || true)"
+[ "$RC" -eq 0 ] && [ "$POOL_SEQ" = "5 70 " ] && [ "${SNAP_CALLS:-0}" -ge 1 ] \
+  && ok "epic-clip-trigger: clipped P0 tier window triggered the complete snapshot (calls=$SNAP_CALLS) and inherited #5 ranks in .pool (5 70)" \
+  || bad "epic-clip-trigger: rc=$RC pool='$POOL_SEQ' snapshot_calls=$SNAP_CALLS (want '5 70 ' and >=1) — $OUT"
 
 # E: product-floor interaction — floor_order (batch-of-one floor) preserves the inherited child in the
 #    backlog and can lead it; an unrelated product row still leads when the floor picks it. This pins
