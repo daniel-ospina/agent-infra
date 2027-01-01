@@ -27,7 +27,8 @@ The digest orders entries by verification time in UTC, newest first. It uses
 the existing thread title as the objective label and shows the verified outcome,
 evidence references, and the thread link with the verifier record ID. The objective key
 from the verifier deduplicates retries and repeated scans. The snapshot keeps
-the newest ten objectives and reports the older count. Earlier snapshots can be
+up to ten newest objectives, fits complete entries within 9,000 UTF-16
+code units, and reports the omitted count. Earlier snapshots can be
 found in the digest thread's history. The default window is the newest retained
 entries. T3 0.1.16 has no owner visit timestamp, so the operator can pass
 `--since` with the last visit's UTC timestamp when a visit-specific window is

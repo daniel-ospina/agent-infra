@@ -7,7 +7,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from completion_digest import assistant_text, refresh, render, LIMIT, TITLE
+from completion_digest import assistant_text, refresh, render, LIMIT, RENDER_LIMIT, TITLE
 
 BEGINNING = datetime.min.replace(tzinfo=timezone.utc)
 PROOF_TEXT = "Shipped the fix. Evidence at abc123 — src/fix.py:12"
@@ -78,8 +78,14 @@ class DigestTests(unittest.TestCase):
     def test_unverified_and_empty_do_not_trigger(self):
         self.assertEqual(self.sweep(), {"status": "empty", "gaps": 0})
         revision = self.proof("unverified", "a", 1)
-        (self.proofs / revision).unlink()
+        path = self.proofs / revision
+        proof = json.loads(path.read_text())
+        legacy = dict(proof)
+        del legacy["verifiedAt"]
+        path.write_text(json.dumps(legacy))
         self.assertEqual(self.sweep()["status"], "empty")
+        path.write_text(json.dumps(dict(proof, message="A finish claim without evidence")))
+        self.assertEqual(self.sweep(), {"status": "empty", "gaps": 1})
         self.assertFalse(self.state.exists())
         self.assertEqual(self.webhooks, [])
 
@@ -90,8 +96,8 @@ class DigestTests(unittest.TestCase):
         self.assertEqual(self.webhooks, [])
 
     def test_same_objective_and_cutoff(self):
-        self.proof("older", "a", 1)
-        self.proof("duplicate", "a", 2)
+        self.proof("older", "a", 2)
+        self.proof("duplicate", "a", 3)
         self.proof("before-visit", "b", 1)
         self.sweep(cutoff=datetime(2027, 1, 1, tzinfo=timezone.utc))
         self.assertIn("Original duplicate", self.delivered())
@@ -149,9 +155,22 @@ class DigestTests(unittest.TestCase):
     def test_render_limit(self):
         entries = [("time", "key", f"Objective {n}", PROOF_TEXT, "proof", "link")
                    for n in range(LIMIT + 1)]
-        text = render(entries)
+        text, included = render(entries)
         self.assertEqual(text.count("Independent verification"), LIMIT)
+        self.assertEqual(included, LIMIT)
         self.assertIn("1 older completions omitted.", text)
+
+    def test_render_limit_includes_markdown_escaping_and_utf16(self):
+        long_proof = ("*" * 240 + " Evidence at " + "[" * 350)
+        entries = [("time", "key", "😀" * 180, long_proof, "f" * 64, "t3-thread://v2/e/t")
+                   for _ in range(LIMIT)]
+        text, included = render(entries)
+        shown = text.count("[Verified thread]")
+        self.assertEqual(included, shown)
+        self.assertGreater(shown, 0)
+        self.assertLess(shown, LIMIT)
+        self.assertIn(f"{LIMIT - shown} older completions omitted.", text)
+        self.assertLessEqual(len(text.encode("utf-16-le")) // 2, RENDER_LIMIT)
 
     def test_retry_unconfirmed_payload_has_same_replay_key(self):
         self.proof("retry", "a", 1)

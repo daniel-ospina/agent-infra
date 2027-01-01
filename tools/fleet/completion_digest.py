@@ -17,12 +17,14 @@ from t3_completion import STATE, digest, questions
 
 TITLE = "Done without you"
 LIMIT = 10
+READ_LIMIT = 12000
+RENDER_LIMIT = 9000
 HEX = re.compile(r"[0-9a-f]{64}")
 THREAD_LINK = re.compile(r"\[[^\n]*\]\((t3-thread://[^\s()<>]+)\)")
 
 
 def read_thread(call, thread_id, environment=None):
-    args = {"threadId": thread_id, "view": "messages", "limit": 10, "maxCharsPerItem": 12000}
+    args = {"threadId": thread_id, "view": "messages", "limit": 10, "maxCharsPerItem": READ_LIMIT}
     if environment:
         args["environmentId"] = environment
     result = call("t3_thread_read", args)
@@ -119,16 +121,25 @@ def single_line(value, limit):
 def render(entries):
     lines = [f"# {TITLE}"]
     if not entries:
-        return f"# {TITLE}\n\nNo verified completions in this window."
+        return f"# {TITLE}\n\nNo verified completions in this window.", 0
+    included = 0
+    units = len(lines[0])
     for when, _, objective, message, revision, link in entries[:LIMIT]:
         outcome, evidence = message.rsplit(" Evidence at ", 1)
-        lines.extend(["", f"- **{single_line(objective, 180)}** · {when}",
-                      f"  {single_line(outcome, 240)}",
-                      f"  Independent verification at {single_line(evidence, 350)}",
-                      f"  [Verified thread]({link}) · proof `{revision}`"])
-    if len(entries) > LIMIT:
-        lines.extend(["", f"{len(entries) - LIMIT} older completions omitted."])
-    return "\n".join(lines)
+        entry = (f"\n\n- **{single_line(objective, 180)}** · {when}"
+                 f"\n  {single_line(outcome, 240)}"
+                 f"\n  Independent verification at {single_line(evidence, 350)}"
+                 f"\n  [Verified thread]({link}) · proof `{revision}`")
+        entry_units = len(entry.encode("utf-16-le")) // 2
+        # Keep complete entries and reserve space for the omitted-count footer.
+        if units + entry_units > RENDER_LIMIT - 100:
+            break
+        lines.append(entry)
+        units += entry_units
+        included += 1
+    if included < len(entries):
+        lines.append(f"\n\n{len(entries) - included} older completions omitted.")
+    return "".join(lines), included
 
 
 def publish_state(path, value):
@@ -178,14 +189,14 @@ def refresh(call, trigger, path, target, sources, since):
         if thread["activeRunId"] is not None:
             return {"status": "awaiting_readback", "gaps": gaps}
         if not pending:
-            message = render(entries)
+            message, included = render(entries)
             if digest(message) == state.get("content") and current == message:
                 return {"status": "unchanged", "gaps": gaps}
             generation = state.get("generation", 0) + 1
             pending = {"threadId": target, "generation": generation,
                        "batch": digest([target, generation, message]),
                        "content": digest(message), "message": message,
-                       "objectives": [row[1] for row in entries[:LIMIT]]}
+                       "objectives": [row[1] for row in entries[:included]]}
             # Reserve one immutable payload before any potentially ambiguous POST.
             publish_state(pending_path, pending)
         encoded = base64.b64encode(pending["message"].encode()).decode()
