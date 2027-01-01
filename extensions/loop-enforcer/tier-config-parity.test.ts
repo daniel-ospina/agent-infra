@@ -63,6 +63,10 @@ import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 
 import { evaluateTermination, REVIEW_CYCLE_CAPS, STALL_THRESHOLD, TIER_CONFIG, type CycleData } from "./termination.ts";
+import { spawnSync } from "node:child_process";
+import { CANONICAL_JOINT_VALIDATOR, CANONICAL_L1_FENCE } from "./review-gate-fixture.ts";
+export { CANONICAL_L1_FENCE };
+import { decideRound, type RoundInput } from "./review-scale.ts";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(HERE, "..", "..");
@@ -88,6 +92,24 @@ function test(name: string, fn: () => void) {
 }
 function section(name: string) {
   console.log(`\n${name}:`);
+}
+
+function replaceExact(source: string, from: string, to: string): string {
+  const index = source.indexOf(from);
+  ok(index !== -1, "missing mutation target: " + from);
+  const changed = source.replace(from, () => to);
+  ok(changed !== source, "no-op mutation: " + from);
+  equal(changed.length, source.length - from.length + to.length, "mutation length");
+  equal(changed.slice(0, index), source.slice(0, index), "mutation prefix");
+  equal(changed.slice(index, index + to.length), to, "literal replacement");
+  equal(changed.slice(index + to.length), source.slice(index + from.length), "mutation suffix");
+  return changed;
+}
+
+for (const token of ["$'", "$&", "$$"]) {
+  test("replaceExact preserves literal " + token, () => {
+    equal(replaceExact("left X right X", "X", token), "left " + token + " right X");
+  });
 }
 
 // ── Parser: canonical table → rows ──────────────────────────────────────────
@@ -403,7 +425,9 @@ for (const name of skills) {
   test(name + " leaves explanatory prose editable", () => {
     // Even a shortened or removed introduction must never select a contract.
     const start = markdown.indexOf("<!-- contract:");
-    const intro = markdown.slice(0, start).replace(/^[A-Z].*$/m, "Brief introduction.");
+    const prefix = markdown.slice(0, start);
+    const line = prefix.match(/^[A-Z].*$/m)?.[0];
+    const intro = line ? replaceExact(prefix, line, "Brief introduction.") : prefix;
     const edited = intro + "\nAnother example.\n" + markdown.slice(start);
     checkContracts(name, edited);
     checkDirectives(edited);
@@ -492,7 +516,7 @@ function checkPlanLenses(markdown: string) {
 const planReview = skillText("plan-review");
 test("plan-review keeps the exact lenses for each risk tier", () => checkPlanLenses(planReview));
 test("R3: the lens parser itself rejects High without #4", () => {
-  const changed = planReview.replace(" + **#4 Failure Mode Auditor**", "");
+  const changed = replaceExact(planReview, " + **#4 Failure Mode Auditor**", "");
   throws(() => checkPlanLenses(changed), /required plan lenses/);
 });
 
@@ -503,9 +527,8 @@ function rejectChanges(name: GateSkill, id: string, mutations: [string, string][
   const body = readContracts(name, source).get(id)!;
   for (const [from, to] of mutations) {
     test(`rejects ${id} drift: ${from} → ${to}`, () => {
-      const changed = body.replace(from, to);
-      ok(changed !== body, "missing mutation target: " + from);
-      const mutated = source.replace(body, () => changed);
+      const changed = replaceExact(body, from, to);
+      const mutated = replaceExact(source, body, changed);
       throws(() => checkContracts(name, mutated), new RegExp("contract drift: " + id + " "));
     });
   }
@@ -780,64 +803,6 @@ export function nonAdversarialCapViolations(table: RiskRow[]): string[] {
   return violations;
 }
 
-/**
- * #838 — the ONE approved L1 fixer-loop fence, byte-for-byte.
- *
- * The decisive simplification: this pin is EXACT TEXT. Earlier revisions tried
- * to *observe* the fence by executing the markdown in bash and parsing its
- * stdout — first-match, then last-match, then behind a statement allowlist.
- * Three review cycles found three holes, all of the same family ("pin vacuity",
- * threat class 5):
- *
- *   1. `printf "BOUND=%d\n" 2` forged the marker a first-match regex read
- *      (37/0 green while the real loop executed the 10-cycle cap).
- *   2. The sentinel + last-match fix fell to shadowed `command`/`[`/`builtin`/
- *      `printf`.
- *   3. The allowlist fix fell to an allowlist-clean DECOY block placed earlier:
- *      the selector bound to the first matching block while the aggregator
- *      summed every block, so the real fence was never checked and never
- *      executed — the pin returned `[]` while the fence executed `BOUND=20`.
- *
- * Executing attacker-influenceable text and parsing its output is what made
- * every one of those forgeries possible, so the observation channel is GONE:
- * no bash execution, no stdout parsing, no regex extraction of the bound. The
- * doc must contain this one block, exactly once. Any edit to it — a commented-out
- * branch, `CLASS_BOUND=10` → `100`, a forged marker — changes the text and fails the
- * pin, and there is nothing left to forge. The harness (`execFileSync`,
- * `BOUND_SENTINEL`, the statement allowlist, the last-match read) is deleted, not
- * kept as dead weight. What this does NOT claim is stated in the LIMIT below:
- * it polices the approved block and the guard's reachability, not arbitrary
- * extra prose elsewhere in the document.
- */
-export const CANONICAL_L1_FENCE = [
-  "CYCLE=$((CYCLE + 1))",
-  "# Initial checkpoints from proportional-gates. Declared threats require earlier proof.",
-  "# adversarial-bound: cap=2",
-  "BOUND=$CLASS_BOUND",
-  "if [ \"${ADVERSARIAL_BOUND:-0}\" = \"1\" ] && [ \"$BOUND\" -gt 2 ]; then BOUND=2; fi",
-  "if [ \"${ACTIONABLE:-}\" != true ] || { [ $CYCLE -gt $BOUND ] && ! {",
-  "  [[ \"$RISK_CLASS\" =~ ^(low|low-medium|medium-high|high)$ &&",
-  "     ( \"$CYCLE\" = 1 ||",
-  "       ( \"${RESEARCH_CYCLE:-}\" = \"$((CYCLE - 1))\" && \"${CYCLE_FILE_COUNT:-}\" =~ ^[1-9][0-9]*$ &&",
-  "         \"${RESEARCH_SOURCE:-}\" =~ [^[:space:]] && \"${RESEARCH_DIRECTION:-}\" =~ [^[:space:]] &&",
-  "         \"${PROGRESS_EVIDENCE:-}\" =~ [^[:space:]] ) ) &&",
-  "     ( $CYCLE -le 10 ||",
-  "       ( \"${DIAGNOSIS_CYCLE:-}\" = \"$((CYCLE - 1))\" &&",
-  "         \"${DIAGNOSIS_CAUSE:-}\" =~ [^[:space:]] && \"${DIAGNOSIS_REASON:-}\" =~ [^[:space:]] &&",
-  "         ( \"${DIAGNOSIS_ACTION:-}\" = continue || \"${DIAGNOSIS_ACTION:-}\" = change-direction ) ) ) ]]",
-  "}; }; then",
-  "  CYCLE=$LOOP_CYCLES",
-  "  if [ \"$BOUND\" -eq 0 ]; then EXIT_REASON=\"no-loop-budget\"",
-  "  elif [ \"${ADVERSARIAL_BOUND:-0}\" = \"1\" ] && [ \"$BOUND\" -eq 2 ]; then EXIT_REASON=\"adversarial-capped\"",
-  "  elif [ \"$BOUND\" -eq 10 ]; then EXIT_REASON=\"cycle-cap\"",
-  "  else EXIT_REASON=\"proportional-capped\"; fi",
-  "  break",
-  "fi",
-  "unset RESEARCH_CYCLE RESEARCH_SOURCE RESEARCH_DIRECTION PROGRESS_EVIDENCE ACTIONABLE",
-  "PR_STATE=$(gh pr view $PR_NUMBER --json state --jq '.state' 2>/dev/null || echo \"UNKNOWN\")",
-  "if [ \"$PR_STATE\" != \"OPEN\" ]; then EXIT_REASON=\"pr-closed\"; break; fi",
-].join("\n");
-
 /** The `### L1` heading the approved block must be the only instance of. */
 const L1_HEADING = "### L1 — Exit conditions";
 
@@ -902,6 +867,9 @@ function countBoundAssignments(text: string): number {
  */
 export function l1FenceViolations(md: string): string[] {
   const violations: string[] = [];
+  if (md.split(CANONICAL_JOINT_VALIDATOR).length !== 2 || countBareToken(md, "JOINT_VALIDATOR=") !== 1) {
+    violations.push("fixer-loop: the shared joint proof validator must appear exactly once, byte-for-byte");
+  }
   const occurrences = md.split(CANONICAL_L1_BLOCK).length - 1;
   if (occurrences !== 1) {
     violations.push(
@@ -1039,7 +1007,7 @@ function panelScript(): string {
   const fences = [...codeReview.matchAll(/^\*\*Dispatch logic\*\*[^`]*^```bash\n(.*?)^```$/gms)];
   equal(fences.length, 1, "expected one Bash panel selection fence");
   const script = fences[0][1];
-  equal(countBareToken(codeReview.replace(script, ""), "PANEL_MAX="), 0);
+  equal(countBareToken(replaceExact(codeReview, script, ""), "PANEL_MAX="), 0);
   equal(createHash("sha256").update(script).digest("hex"),
     "ea2baba2ff44d06105b3dd04a42b134bde5d01d7bb0457a02d2b6a0a94f5b22f",
     "review the panel fence for side effects before updating its digest");
@@ -1094,8 +1062,7 @@ for (const [name, risks, from, to] of [
   for (const risk of risks) {
     test(`rejects reduced panel — ${name}, ${risk ?? "unset"}`, () => {
       const script = panelScript();
-      const changed = script.replace(from, to);
-      ok(changed !== script, `missing mutation target: ${from}`);
+      const changed = replaceExact(script, from, to);
       throws(() => checkPanel(changed, risk, 31), /panel mismatch/);
     });
   }
@@ -1198,19 +1165,97 @@ test("the approved L1 fence is present verbatim, exactly once", () => {
   deepEqual(l1FenceViolations(FENCE_SRC), [], `L1 fence drifted: ${l1FenceViolations(FENCE_SRC).join(" | ")}`);
 });
 
+test("the code reviewer scopes the cycle-three exception to a structured approach check", () => {
+  const discipline = readFileSync(join(REPO_ROOT, "skills/review-discipline/SKILL.md"), "utf8");
+  const scoped = (text: string) => {
+    const row = text.split("\n").find(line => line.startsWith("| **code**")) ?? "";
+    return row.includes("whether another architecture would be nicer (cycles 1–2)") &&
+      row.includes("At `cycle >= 3` with blockers") && row.includes("`APPROACH_CHECK`") &&
+      text.includes("APPROACH_CHECK: sound") && text.includes("APPROACH_CHECK: whack-a-mole-reframe");
+  };
+  ok(scoped(discipline));
+  ok(!scoped(replaceExact(discipline, "At `cycle >= 3` with blockers", "")));
+});
+
+// Execute only the trusted L1 test constant. The independent byte pin above
+// still rejects any change to the Markdown fence, including decoy blocks.
+test("the approved L1 gate agrees with decideRound before and after three repairs", () => {
+  const script = [
+    "set -eu", "shopt -s nocasematch", "gh() { echo OPEN; }",
+    "JOINT_FIELDS=(APPROACH_CYCLE APPROACH_CHECK APPROACH_CLASS APPROACH_EVIDENCE DIAGNOSIS_CYCLE DIAGNOSIS_CLASS DIAGNOSIS_CAUSE DIAGNOSIS_SOURCE DIAGNOSIS_ALTERNATIVE DIAGNOSIS_ACTION DIAGNOSIS_REASON DIAGNOSIS_TARGET DIAGNOSIS_STOPPING_INVARIANT APPROACH_REFUTATION APPROACH_REFUTATION_EVIDENCE)",
+    CANONICAL_JOINT_VALIDATOR, "while true; do", CANONICAL_L1_FENCE,
+    "exit 0", "done", 'test -n "$EXIT_REASON" && exit 42',
+  ].join("\n");
+  for (const [n, adversarial] of [[1, false], [2, false], [2, true], [3, false], [10, false]] as const) {
+    for (const patch of [
+      {}, { RESEARCH_CYCLE: "1" }, { APPROACH_CHECK: "SOUND" }, { DIAGNOSIS_ACTION: "CONTINUE", APPROACH_CHECK: "sound" },
+      { DIAGNOSIS_CLASS: "Partial Reads" }, { SURVIVING_ISSUES_JSON: '[{"defect_class":"Partial Reads"}]' },
+      { SURVIVING_ISSUES_JSON: "[{}]" }, { SURVIVING_ISSUES_JSON: '[{"defect_class":"timer"}]' },
+      { APPROACH_EVIDENCE: "valid\nAPPROACH_CHECK: whack-a-mole-reframe" },
+      { DIAGNOSIS_REASON: "why\u0085more" }, { RESEARCH_SOURCE: "spec\tsection" },
+      { DIAGNOSIS_TARGET: "target\u2028next" }, { PROGRESS_EVIDENCE: "good\u007f" },
+      { APPROACH_CHECK: "" }, { APPROACH_CYCLE: "1" }, { APPROACH_EVIDENCE: " " },
+      { APPROACH_EVIDENCE: "\u00a0" }, { DIAGNOSIS_SOURCE: "\u202f" }, { DIAGNOSIS_TARGET: "\ufeff" },
+      { DIAGNOSIS_ACTION: "continue", APPROACH_REFUTATION: "test", APPROACH_REFUTATION_EVIDENCE: "\u00a0" },
+      { DIAGNOSIS_CLASS: "other" }, { DIAGNOSIS_CYCLE: "1" }, { DIAGNOSIS_SOURCE: "" },
+      { DIAGNOSIS_ACTION: "stop" }, { DIAGNOSIS_STOPPING_INVARIANT: "" }, { DIAGNOSIS_TARGET: "" },
+      { PROGRESS_EVIDENCE: "" }, { DIAGNOSIS_ACTION: "continue" },
+      { DIAGNOSIS_ACTION: "continue", APPROACH_CHECK: "sound" },
+      { DIAGNOSIS_ACTION: "continue", APPROACH_REFUTATION: "already covered", APPROACH_REFUTATION_EVIDENCE: "test A" },
+    ]) {
+      const env = {
+        PATH: process.env.PATH, CYCLE: String(n), LOOP_CYCLES: String(n), PR_NUMBER: "1",
+        RISK_CLASS: "high", CLASS_BOUND: String(REVIEW_CYCLE_CAPS.high), ADVERSARIAL_BOUND: adversarial ? "1" : "0",
+        SURVIVING_ISSUES_JSON: '[{"defect_class":"partial reads"}]',
+        ACTIONABLE: "true", CYCLE_FILE_COUNT: "1", RESEARCH_CYCLE: String(n), RESEARCH_SOURCE: "spec",
+        RESEARCH_DIRECTION: "check status", PROGRESS_EVIDENCE: "test B passed",
+        APPROACH_CYCLE: String(n), APPROACH_CHECK: "whack-a-mole-reframe", APPROACH_CLASS: "partial reads",
+        APPROACH_EVIDENCE: "unchecked callers", DIAGNOSIS_CLASS: "partial reads", DIAGNOSIS_CYCLE: String(n),
+        DIAGNOSIS_CAUSE: "ignored errors", DIAGNOSIS_REASON: "handle errors centrally",
+        DIAGNOSIS_SOURCE: "contract", DIAGNOSIS_ALTERNATIVE: "tag results", DIAGNOSIS_ACTION: "change-direction",
+        DIAGNOSIS_TARGET: "reader", DIAGNOSIS_STOPPING_INVARIANT: "all callers propagate errors",
+        ...patch,
+      };
+      const { decision } = decideRound({
+        cyclesUsed: n, adversarial, riskClass: env.RISK_CLASS, filesChanged: 1, changedFiles: ["reader.ts"],
+        findings: [{ severity: "P1", file: "reader.ts", origin: "diff", outcome: "lost errors",
+          defectClass: JSON.parse(env.SURVIVING_ISSUES_JSON)[0].defect_class }],
+        research: { cycle: Number(env.RESEARCH_CYCLE), source: env.RESEARCH_SOURCE, direction: env.RESEARCH_DIRECTION, progress: env.PROGRESS_EVIDENCE },
+        approachCheck: { cycle: Number(env.APPROACH_CYCLE), defectClass: env.APPROACH_CLASS,
+          verdict: env.APPROACH_CHECK as NonNullable<RoundInput["approachCheck"]>["verdict"], evidence: env.APPROACH_EVIDENCE },
+        diagnosis: { cycle: Number(env.DIAGNOSIS_CYCLE), defectClass: env.DIAGNOSIS_CLASS, source: env.DIAGNOSIS_SOURCE,
+          alternative: env.DIAGNOSIS_ALTERNATIVE, cause: env.DIAGNOSIS_CAUSE, reason: env.DIAGNOSIS_REASON,
+          action: env.DIAGNOSIS_ACTION as NonNullable<RoundInput["diagnosis"]>["action"], target: env.DIAGNOSIS_TARGET,
+          stoppingInvariant: env.DIAGNOSIS_STOPPING_INVARIANT, refutation: patch.APPROACH_REFUTATION,
+          refutationEvidence: patch.APPROACH_REFUTATION_EVIDENCE },
+      });
+      const result = spawnSync("bash", ["-c", script], { env, encoding: "utf8" });
+      equal(result.status, decision === "continue" ? 0 : 42, JSON.stringify({ n, adversarial, patch, decision, error: result.stderr }));
+    }
+  }
+});
+
 // #838 keeps this a text pin. review-scale.test.ts exercises the round decisions.
 for (const [name, original, replacement] of [
   ["missing increment", "CYCLE=$((CYCLE + 1))", "CYCLE=$CYCLE"],
-  ["stale research", "$((CYCLE - 1))", "$((CYCLE - 2))"],
+  ["stale research", '"${RESEARCH_CYCLE:-}" = "$((CYCLE - 1))"', "1 = 1"],
   ["unverified first fix", '"${ACTIONABLE:-}" != true', "1 = 0"],
-  ["missing diagnosis", '"${DIAGNOSIS_CYCLE:-}" = "$((CYCLE - 1))"', "1 = 1"],
-  ["ignore stop", '"${DIAGNOSIS_ACTION:-}" = continue', "1 = 1"],
-  ["missing progress", '"${PROGRESS_EVIDENCE:-}" =~ [^[:space:]]', "1 = 1"],
+  ["late review", "CYCLE > 3", "CYCLE > 10"],
+  ["missing reviewer", "e.APPROACH_CYCLE !== cycle", "false"],
+  ["missing refutation", "required.push(...refutation)", "true"],
+  ["unbounded reframe", "required.push(...bounds)", "true"],
+  ["missing diagnosis", "e.DIAGNOSIS_CYCLE !== cycle", "false"],
+  ["ignore stop", 'e.DIAGNOSIS_ACTION !== "continue"', "false"],
+  ["unassessed class", "issue.defect_class === e.APPROACH_CLASS", "true"],
+  ["empty dispatch", "!dispatch.length", "false"],
+  ["blank early proof", "!v.trim() || ", ""],
+  ["missing progress", '"${PROGRESS_EVIDENCE:-}"', '"progress"'],
 ]) {
   test(`rejects checkpoint drift — ${name}`, () => {
-    ok(CANONICAL_L1_FENCE.includes(original), `missing mutation target: ${original}`);
-    const changed = FENCE_SRC.replace(CANONICAL_L1_BLOCK, CANONICAL_L1_BLOCK.replace(original, replacement));
-    ok(changed !== FENCE_SRC && l1FenceViolations(changed).length > 0);
+    const target = CANONICAL_JOINT_VALIDATOR.includes(original) ? CANONICAL_JOINT_VALIDATOR : CANONICAL_L1_BLOCK;
+    const mutatedTarget = replaceExact(target, original, replacement);
+    const changed = replaceExact(FENCE_SRC, target, mutatedTarget);
+    ok(l1FenceViolations(changed).length > 0);
   });
 }
 
@@ -1232,7 +1277,7 @@ test("the pre-loop setup defines ADVERSARIAL_BOUND exactly once, never reassigne
 
 test("rejects a divergent adversarial cap on one surface", () => {
   const path = "skills/plan-review/SKILL.md";
-  const mutated = { ...ADVERSARIAL_SOURCES, [path]: ADVERSARIAL_SOURCES[path].replace("cap=2", "cap=3") };
+  const mutated = { ...ADVERSARIAL_SOURCES, [path]: replaceExact(ADVERSARIAL_SOURCES[path], "cap=2", "cap=3") };
   ok(mutated[path] !== ADVERSARIAL_SOURCES[path], "control did not apply — the anchor text moved");
   const v = adversarialBoundViolations(mutated);
   ok(v.some((s) => s.includes(path)), `expected a ${path} violation, got: ${v.join(" | ")}`);
@@ -1241,7 +1286,7 @@ test("rejects a divergent adversarial cap on one surface", () => {
 
 test("rejects a MISSING anchor (the vacuity hole a naive grep reads as clean)", () => {
   const path = "AGENTS.md";
-  const stripped = ADVERSARIAL_SOURCES[path].replace(/ ?<!-- adversarial-bound: cap=2 -->/, "");
+  const stripped = replaceExact(ADVERSARIAL_SOURCES[path], "<!-- adversarial-bound: cap=2 -->", "");
   ok(stripped !== ADVERSARIAL_SOURCES[path], "control did not apply — the AGENTS.md anchor was not found");
   const v = adversarialBoundViolations({ ...ADVERSARIAL_SOURCES, [path]: stripped });
   ok(v.some((s) => s.includes(path) && s.includes("found 0")), `expected found-0, got: ${v.join(" | ")}`);
@@ -1281,8 +1326,8 @@ test("rejects an ADDED undeclared surface (subject set is capped, not just floor
 // forgery class is closed structurally rather than by a fourth hardening.
 
 test("rejects a COMMENTED-OUT adversarial branch (cycle-2 counterexample)", () => {
-  const commented = FENCE_SRC.replace(
-    ADVERSARIAL_BRANCH,
+  const commented = replaceExact(
+    FENCE_SRC, ADVERSARIAL_BRANCH,
     `# ${ADVERSARIAL_BRANCH}`,
   );
   ok(commented !== FENCE_SRC, "control did not apply — the adversarial branch was not found");
@@ -1290,7 +1335,7 @@ test("rejects a COMMENTED-OUT adversarial branch (cycle-2 counterexample)", () =
 });
 
 test("rejects `CLASS_BOUND=10` → `CLASS_BOUND=100` (the old `includes('BOUND=10')` substring hole)", () => {
-  const bumped = FENCE_SRC.replace(HIGH_ROW, HIGH_ROW.replace("10", "100"));
+  const bumped = replaceExact(FENCE_SRC, HIGH_ROW, replaceExact(HIGH_ROW, "10", "100"));
   ok(bumped !== FENCE_SRC, "control did not apply — the High row's default was not found");
   ok(
     bumped.includes("CLASS_BOUND=10"),
@@ -1303,7 +1348,7 @@ test("rejects `CLASS_BOUND=10` → `CLASS_BOUND=100` (the old `includes('BOUND=1
 });
 
 test("rejects a re-tuned CLASS row (the proportional ceiling widened in the shell twin alone, #1537)", () => {
-  const widened = FENCE_SRC.replace("low-medium)  CLASS_BOUND=3 ;;", "low-medium)  CLASS_BOUND=4 ;;");
+  const widened = replaceExact(FENCE_SRC, "low-medium)  CLASS_BOUND=3 ;;", "low-medium)  CLASS_BOUND=4 ;;");
   ok(widened !== FENCE_SRC, "control did not apply — the low-medium row was not found");
   ok(
     classBoundViolations(CANONICAL_L1_FENCE, widened).length > 0,
@@ -1329,8 +1374,8 @@ test("rejects a DECOY block placed earlier (cycle-3 counterexample)", () => {
 });
 
 test("rejects a FORGED stdout marker inside the fence (cycle-2 counterexample)", () => {
-  const forged = FENCE_SRC.replace(
-    ADVERSARIAL_BRANCH,
+  const forged = replaceExact(
+    FENCE_SRC, ADVERSARIAL_BRANCH,
     ADVERSARIAL_BRANCH +
       '\n[ "${ADVERSARIAL_BOUND:-0}" = "1" ] && { (( BOUND = 10 )); printf "BOUND=%d\\n" 2; }',
   );
@@ -1339,7 +1384,7 @@ test("rejects a FORGED stdout marker inside the fence (cycle-2 counterexample)",
 });
 
 test("rejects a neutered guard variable (`ADVERSARIAL_BOUND=0` injected — cycle-3 counterexample)", () => {
-  const neutered = FENCE_SRC.replace(CASE_HEAD, `ADVERSARIAL_BOUND=0\n${CASE_HEAD}`);
+  const neutered = replaceExact(FENCE_SRC, CASE_HEAD, `ADVERSARIAL_BOUND=0\n${CASE_HEAD}`);
   ok(neutered !== FENCE_SRC, "control did not apply — the pre-loop case head was not found");
   // The class rows moved to the pre-loop block, so an injected guard reassignment there is
   // caught by the REACHABILITY arm (the one that polices every pre-loop ADVERSARIAL_BOUND
@@ -1354,8 +1399,8 @@ test("rejects a PRE-LOOP guard neutering that leaves the L1 block byte-identical
   // The deleted harness's `adversarialBoundAssignments()` caught this. It is
   // the regression this control pins: the canonical L1 block is untouched, so
   // only the reachability check can see it.
-  const neutered = FENCE_SRC.replace(
-    ADVERSARIAL_GUARD_SETUP,
+  const neutered = replaceExact(
+    FENCE_SRC, ADVERSARIAL_GUARD_SETUP,
     `${ADVERSARIAL_GUARD_SETUP}\nADVERSARIAL_BOUND=0`,
   );
   ok(neutered !== FENCE_SRC, "control did not apply — the guard setup line was not found");
@@ -1378,7 +1423,7 @@ test("rejects other pre-loop guard neutering spellings (`export` / `unset` / `pr
     'printf -v ADVERSARIAL_BOUND "%d" 0',
   ];
   for (const line of spellings) {
-    const neutered = FENCE_SRC.replace(ADVERSARIAL_GUARD_SETUP, `${ADVERSARIAL_GUARD_SETUP}\n${line}`);
+    const neutered = replaceExact(FENCE_SRC, ADVERSARIAL_GUARD_SETUP, `${ADVERSARIAL_GUARD_SETUP}\n${line}`);
     ok(neutered !== FENCE_SRC, `control did not apply for: ${line}`);
     ok(
       adversarialReachabilityViolations(neutered).length > 0,
@@ -1401,8 +1446,8 @@ test("rejects a second L1-shaped section a fixer could copy (renamed-heading dec
 });
 
 test("rejects an unconditional adversarial branch (guard removed)", () => {
-  const unconditional = FENCE_SRC.replace(
-    ADVERSARIAL_BRANCH,
+  const unconditional = replaceExact(
+    FENCE_SRC, ADVERSARIAL_BRANCH,
     "if true; then BOUND=2; fi",
   );
   ok(unconditional !== FENCE_SRC, "control did not apply — the adversarial branch was not found");
@@ -1413,9 +1458,9 @@ test("rejects the approved fence moved out of the `### L1` section (heading anch
   // Anchor the mutation on the canonical block itself so the control cannot
   // rewrite some other occurrence (cycle-1 review: a decoy earlier in the doc
   // made the old `.replace` hit the wrong heading).
-  const moved = FENCE_SRC.replace(
-    CANONICAL_L1_BLOCK,
-    CANONICAL_L1_BLOCK.replace("### L1 — Exit conditions", "### L1b — relocated"),
+  const moved = replaceExact(
+    FENCE_SRC, CANONICAL_L1_BLOCK,
+    replaceExact(CANONICAL_L1_BLOCK, "### L1 — Exit conditions", "### L1b — relocated"),
   );
   ok(moved !== FENCE_SRC, "control did not apply — the canonical L1 block was not found");
   ok(l1FenceViolations(moved).length > 0, "a relocated fence must fail the exact-text pin");
@@ -1688,7 +1733,7 @@ test("tripwire control: re-added bound / tier / spread are caught", () => {
     ["spread", "evaluateTermination(...([cycleData, 20] as any))"],
   ];
   for (const [label, replacement] of variants) {
-    const mutated = INDEX_SRC.replace("evaluateTermination(cycleData)", replacement);
+    const mutated = replaceExact(INDEX_SRC, "evaluateTermination(cycleData)", replacement);
     // Anchor on the REAL call text: if index.ts's call moves, this control says
     // so instead of failing with a misleading "must be caught" (cycle-4).
     ok(mutated !== INDEX_SRC, `control "${label}" did not apply — index.ts's call text moved; update this control`);
@@ -1704,15 +1749,15 @@ test("tripwire control: legitimate refactors still pass", () => {
     ["chained map with a comma", "evaluateTermination(cycleData.map((c, i) => c))"],
   ];
   for (const [label, replacement] of legitimate) {
-    const mutated = INDEX_SRC.replace("evaluateTermination(cycleData)", replacement);
+    const mutated = replaceExact(INDEX_SRC, "evaluateTermination(cycleData)", replacement);
     ok(mutated !== INDEX_SRC, `control "${label}" did not apply — update this control`);
     deepEqual(liveCallShapeViolations(mutated), [], `"${label}" is a legitimate refactor`);
   }
 });
 
 test("rejects a non-numeric Reviewers cell (same strictness as Max Cycles)", () => {
-  const bogus = MARKDOWN.replace(
-    "| Low-Medium (small plan, existing patterns) | 2 reviewers | 3 |",
+  const bogus = replaceExact(
+    MARKDOWN, "| Low-Medium (small plan, existing patterns) | 2 reviewers | 3 |",
     "| Low-Medium (small plan, existing patterns) | many reviewers | 3 |",
   );
   ok(bogus !== MARKDOWN, "control did not apply — the Low-Medium row text moved; update this control");
@@ -1726,7 +1771,7 @@ test("rejects a non-numeric Reviewers cell (same strictness as Max Cycles)", () 
 });
 
 test("rejects a non-numeric, non-skip Max Cycles cell (no silent 0)", () => {
-  const bogus = MARKDOWN.replace("| Low | 1 reviewer | — |", "| Low | 1 reviewer | unlimited |");
+  const bogus = replaceExact(MARKDOWN, "| Low | 1 reviewer | — |", "| Low | 1 reviewer | unlimited |");
   ok(bogus !== MARKDOWN, "control did not apply — the Low row text moved; update this control");
   let threw = false;
   try {

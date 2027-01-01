@@ -34,7 +34,7 @@
  *      surface and never blocks — the owner's measured pathology was three rounds of
  *      defects in a PR description's prose about its own process.
  *   3. **CHECKPOINT** — require proof of progress at the class or declared-threat
- *      threshold. From ten completed repairs, require a fresh diagnosis too. A
+ *      threshold or the third completed repair, whichever comes first. A
  *      missing prerequisite escalates the blocker. The evaluator never
  *      returns `land` with a blocking finding — that is the invariant this module
  *      exists to hold, and `review-scale.test.ts` drives it directly.
@@ -73,6 +73,7 @@ const CAP_BY_CLASS: Record<RiskClass, number> = { low: REVIEW_CYCLE_CAPS.skip, "
 
 /** The adversarial domain's bound (`#838`), which can only ever TIGHTEN a class's cap. */
 export const ADVERSARIAL_CAP = 2;
+export const APPROACH_CYCLE = 3;
 
 /**
  * The executable/protocol documents (`#4384`) — text a machine or an operator FOLLOWS, so a wrong
@@ -105,6 +106,7 @@ export type FindingOrigin = "diff" | "process" | "pre-existing" | "annotation" |
  * see `dispositionOf`.
  */
 export interface ReviewFinding {
+  defectClass?: string | null;
   severity?: string | null;
   origin?: string | null;
   /** The file the finding cites. Required for `origin: "diff"` to be checkable. */
@@ -156,7 +158,25 @@ export interface RoundInput {
   /** Evidence from the completed fix and fresh scan. Required at each checkpoint. */
   research?: { cycle: number; source: string; direction: string; progress: string };
   filesChanged?: number;
-  diagnosis?: { cycle: number; cause: string; action: "continue" | "change-direction" | "stop"; reason: string };
+  approachCheck?: {
+    cycle: number;
+    verdict: "sound" | "whack-a-mole-reframe";
+    defectClass: string;
+    evidence: string;
+  };
+  diagnosis?: {
+    cycle: number;
+    defectClass: string;
+    cause: string;
+    source: string;
+    alternative: string;
+    action: "continue" | "change-direction" | "stop";
+    reason: string;
+    refutation?: string;
+    refutationEvidence?: string;
+    target?: string;
+    stoppingInvariant?: string;
+  };
 }
 
 export interface RoundDecision {
@@ -165,6 +185,9 @@ export interface RoundDecision {
   capBasis: string;
   /** Findings that stop the landing; each names its wrong outcome. */
   blocking: Disposition[];
+  /** Only dispatched blockers may appear in the next repair brief. */
+  dispatchedBlocking: Disposition[];
+  pendingBlocking: Disposition[];
   /** Findings recorded and filed as owned issues; never another round. */
   followUps: Disposition[];
   /** One `[PROPORTIONAL]` line for the PR body when a landing rests on it. */
@@ -236,6 +259,11 @@ function hasTraversalHygieneFailure(rawPath: string): boolean {
   return raw.split("/").includes("..");
 }
 
+function isExplicitMalformedPath(file: unknown): boolean {
+  return file !== undefined &&
+    (file === null || typeof file !== "string" || !file.trim() || /^[./]+$/.test(file.trim()));
+}
+
 /**
  * Decide ONE finding's disposition. First matching rule wins; the order is the rule.
  *
@@ -266,6 +294,11 @@ export function dispositionOf(finding: ReviewFinding, changedFiles: readonly str
       verdict: "malformed-blocking",
       reason: "non-object finding (malformed — treated as blocking)",
     };
+  }
+  if ([finding.origin, finding.severity, finding.file, finding.outcome].some(
+    value => value !== undefined && value !== null && typeof value !== "string",
+  )) {
+    return { finding, verdict: "malformed-blocking", reason: "non-text decision field (malformed - treated as blocking)" };
   }
   const origin = (finding.origin ?? "").trim().toLowerCase() as FindingOrigin;
 
@@ -310,6 +343,13 @@ export function dispositionOf(finding: ReviewFinding, changedFiles: readonly str
         reason: `cites a path that escapes the tree or cannot be resolved ("${claimed}") — refused BEFORE attribution; treated as blocking`,
       };
     }
+    if (isExplicitMalformedPath(finding.file)) {
+      return {
+        finding,
+        verdict: "malformed-blocking",
+        reason: "blank, null, or dot/slash-only annotation path (malformed - treated as blocking)",
+      };
+    }
     if (!claimed) {
       return {
         finding,
@@ -327,6 +367,12 @@ export function dispositionOf(finding: ReviewFinding, changedFiles: readonly str
     }
     // An EXECUTABLE/PROTOCOL document is contract text: fall through to the ordinary fail-closed
     // diff attribution + outcome + severity rules. A wrong instruction there runs.
+  } else if (isExplicitMalformedPath(finding.file)) {
+    return {
+      finding,
+      verdict: "malformed-blocking",
+      reason: "blank, null, or dot/slash-only diff path (malformed - treated as blocking)",
+    };
   }
   if (!claimed) {
     return {
@@ -384,6 +430,51 @@ export function dispositionOf(finding: ReviewFinding, changedFiles: readonly str
   };
 }
 
+function hasText(value: unknown): boolean {
+  return typeof value === "string" && value.trim().length > 0 &&
+    !/[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u2028\u2029]/.test(value);
+}
+
+function hasSingleLineText(value: unknown): boolean {
+  return typeof value === "string" && value.trim().length > 0 && !/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/.test(value);
+}
+
+/** Parse the separate L6 reviewer record without normalizing the class or verdict. */
+export function parseApproachCheckRecord(raw: string): RoundInput["approachCheck"] | null {
+  const fields = new Map<string, string>();
+  for (const line of raw.split("\n")) {
+    const split = line.indexOf(": ");
+    const key = line.slice(0, split);
+    const value = line.slice(split + 2);
+    if (split < 0 || fields.has(key) || !hasSingleLineText(value)) return null;
+    fields.set(key, value);
+  }
+  const cycle = fields.get("APPROACH_CYCLE");
+  const verdict = fields.get("APPROACH_CHECK");
+  const defectClass = fields.get("APPROACH_CLASS");
+  const evidence = fields.get("APPROACH_EVIDENCE");
+  if (fields.size !== 4 || !cycle || !/^[1-9][0-9]*$/.test(cycle) || !Number.isSafeInteger(Number(cycle)) ||
+      (verdict !== "sound" && verdict !== "whack-a-mole-reframe") || !defectClass || !evidence) return null;
+  return { cycle: Number(cycle), verdict, defectClass, evidence };
+}
+
+function canRepairClass({ cyclesUsed, approachCheck, diagnosis }: RoundInput): boolean {
+  if (cyclesUsed < APPROACH_CYCLE) return true;
+  return approachCheck?.cycle === cyclesUsed && diagnosis?.cycle === cyclesUsed &&
+    (approachCheck.verdict === "sound" || approachCheck.verdict === "whack-a-mole-reframe") &&
+    hasSingleLineText(approachCheck.evidence) && hasSingleLineText(approachCheck.defectClass) &&
+    diagnosis.defectClass === approachCheck.defectClass &&
+    hasSingleLineText(diagnosis.cause) && hasSingleLineText(diagnosis.reason) &&
+    hasSingleLineText(diagnosis.source) && hasSingleLineText(diagnosis.alternative) &&
+    [diagnosis.refutation, diagnosis.refutationEvidence, diagnosis.target, diagnosis.stoppingInvariant]
+      .every(value => value === undefined || hasSingleLineText(value)) &&
+    (diagnosis.action === "continue" || diagnosis.action === "change-direction") &&
+    (diagnosis.action === "change-direction"
+      ? hasSingleLineText(diagnosis.target) && hasSingleLineText(diagnosis.stoppingInvariant)
+      : approachCheck.verdict === "sound" ||
+        (hasSingleLineText(diagnosis.refutation) && hasSingleLineText(diagnosis.refutationEvidence)));
+}
+
 /**
  * Decide whether this round starts another round.
  *
@@ -397,14 +488,16 @@ export function decideRound(input: RoundInput): RoundDecision {
   const blocking = graded.filter((d) => d.verdict !== "follow_up");
   const followUps = graded.filter((d) => d.verdict === "follow_up");
 
+  const held = { dispatchedBlocking: [], pendingBlocking: blocking };
+  const all = { dispatchedBlocking: blocking, pendingBlocking: [] };
   const actionable = blocking.every(d => d.verdict === "blocking" && typeof d.finding.outcome === "string");
   if (!actionable || !Number.isSafeInteger(input.cyclesUsed) || input.cyclesUsed < 0) {
-    return { decision: "escalate", cap, capBasis: basis, blocking, followUps, disclosure: null,
+    return { decision: "escalate", ...held, cap, capBasis: basis, blocking, followUps, disclosure: null,
       reason: "verify the cycle count and each blocking outcome before repair — NOT a landing" };
   }
   if ((input.cyclesUsed ?? 0) < 1) {
     return {
-      decision: "continue",
+      decision: "continue", ...all,
       cap,
       capBasis: basis,
       blocking,
@@ -415,34 +508,39 @@ export function decideRound(input: RoundInput): RoundDecision {
   }
 
   if (blocking.length > 0) {
-    if ((input.cyclesUsed ?? 0) >= cap) {
-      const { research, cyclesUsed, filesChanged, diagnosis } = input;
+    const { research, cyclesUsed, filesChanged } = input;
+    if (cyclesUsed >= APPROACH_CYCLE || cyclesUsed >= cap) {
       const known = Object.prototype.hasOwnProperty.call(CAP_BY_CLASS, input.riskClass?.trim().toLowerCase());
-      const hasText = (s: unknown) => typeof s === "string" && s.trim().length > 0;
-      const reassessed = cyclesUsed < 10 || (diagnosis?.cycle === cyclesUsed &&
-        (diagnosis.action === "continue" || diagnosis.action === "change-direction") &&
-        hasText(diagnosis.cause) && hasText(diagnosis.reason));
-      if (known && actionable && reassessed &&
+      const joint = cyclesUsed >= APPROACH_CYCLE;
+      const dispatchedBlocking: Disposition[] = [];
+      const pendingBlocking: Disposition[] = [];
+      for (const blocker of blocking) {
+        const name = blocker.finding.defectClass;
+        const matches = hasSingleLineText(name) && name === input.approachCheck?.defectClass;
+        if (!joint || matches) dispatchedBlocking.push(blocker);
+        else pendingBlocking.push(blocker);
+      }
+      if (known && actionable && canRepairClass(input) && dispatchedBlocking.length > 0 &&
           Number.isSafeInteger(cyclesUsed) && research?.cycle === cyclesUsed &&
           Number.isSafeInteger(filesChanged) && (filesChanged ?? 0) > 0 &&
-          [research.source, research.direction, research.progress].every(hasText)) {
+          [research.source, research.direction, research.progress].every(joint ? hasSingleLineText : hasText)) {
         return {
-          decision: "continue", cap, capBasis: basis, blocking, followUps, disclosure: null,
+          decision: "continue", dispatchedBlocking, pendingBlocking, cap, capBasis: basis, blocking, followUps, disclosure: null,
           reason: `Evidence verified after cycle ${cyclesUsed} — verify the next repair with a fresh review`,
         };
       }
       return {
-        decision: "escalate",
+        decision: "escalate", ...held,
         cap,
         capBasis: basis,
         blocking,
         followUps,
         disclosure: null,
-        reason: `insufficient evidence to continue past the checkpoint (${input.cyclesUsed}/${cap}) and ${blocking.length} blocking finding(s) remain — escalate naming them; this exit is NOT a landing and is never reported as clean`,
+        reason: `repair blocked after cycle ${cyclesUsed}: check progress${cyclesUsed >= APPROACH_CYCLE ? ", APPROACH_CHECK and class diagnosis" : ""} for ${blocking.length} blocking finding(s) — NOT a landing`,
       };
     }
     return {
-      decision: "continue",
+      decision: "continue", ...all,
       cap,
       capBasis: basis,
       blocking,
@@ -462,7 +560,7 @@ export function decideRound(input: RoundInput): RoundDecision {
   if (blocking.length === 0 && (input.cyclesUsed ?? 0) >= 1) {
     const refs = followUps.length > 0 ? `<#issue,…|none>` : "none";
     return {
-      decision: "land",
+      decision: "land", ...held,
       cap,
       capBasis: basis,
       blocking,
@@ -482,7 +580,7 @@ export function decideRound(input: RoundInput): RoundDecision {
   }
 
   return {
-    decision: "continue",
+    decision: "continue", ...all,
     cap,
     capBasis: basis,
     blocking,

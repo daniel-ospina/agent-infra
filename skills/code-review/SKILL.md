@@ -67,6 +67,10 @@ Provide a code review for the given pull request.
 - `--re-review`: follow-up review after fix commits; see Smart Re-Review
 - `--standard-tier`: reduced 2-agent review (Guidance Compliance + Bug Scan — pass 1 only, the blind diff scan; the deep pass 2 is skipped)
 
+Before collecting the diff on any route, capture `REVIEWED_HEAD` with
+`gh pr view "$PR_NUMBER" --json headRefOid --jq '.headRefOid'`. Review that commit.
+Set `RE_REVIEW=true` only for `--re-review`. Keep the reviewed SHA through Step 10.
+
 **Routing:**
 - `--standard-tier` present → skip to **Standard-Tier Review**
 - `--re-review` present (without `--standard-tier`) → skip to **Smart Re-Review**
@@ -739,6 +743,7 @@ this review's process, `pre-existing` if the code is not part of this change), `
 are citing, and `outcome:` the wrong outcome this can produce for a user, caller or gate — or
 `none` if you cannot name one."* A block without them is dispositioned `malformed-blocking`
 (`AGENTS.md` → Finding Verification: it must be verified against a primary source anyway).
+After three completed fixes, also include `defect_class: <class>` in each block.
 
 **Dispatch logic** (bash; run it as written — the panel cap must be the class's count and
 nothing else):
@@ -1259,14 +1264,23 @@ Return ONLY the number.
 
 ### Step 6 — Filter & Fix
 
-Filter out issues with score < 50. If none survive → go to Step 9 (Logging), then Step 10 (record the verdict), then stop.
+Filter out issues with score < 50. Serialize the fresh findings, using `[]` when none survive.
+For a nested scan, return the result to the active controller for L6.1 disposition
+with pending blockers, even when the scan is empty. Otherwise run Initialize and L0
+in `references/fixer-loop.md`. Only a landing with no blockers can clear the gate.
+For a standalone `--re-review` (`RE_REVIEW=true`), clearing the gate requires a
+fresh review of the full PR diff at `$REVIEWED_HEAD`. After `## Initialize` and
+before L0, set `SCAN_SCOPE=full-diff` and `SCAN_VERIFIED_HEAD="$REVIEWED_HEAD"`
+only if that review covered the full diff.
 
 **Fixer configuration** — read `operations/ai-workflow-tools/config.json` (defaults if missing):
 - `fixer_enabled`: default `true`
 - `max_fix_cycles`: **REMOVED** — use progress checkpoints and independent stop conditions
 - `stall_threshold`: default `0.8`
 
-If `fixer_enabled == false` OR `--re-review` is active → skip fixer loop, go to Step 7.
+If `fixer_enabled == false` or `--re-review` is active, skip repair dispatch after
+disposition. L0 records unresolved blockers in `PENDING_ISSUES_JSON`.
+Carry them through cleanup and Step 7, including when reporting directly from L0.
 
 ### Gate Loop — MANDATORY (Fixer + Re-Review)
 
@@ -1293,23 +1307,26 @@ Give the fixer that evidence. A missing source or direction stops the repair unt
 For each cycle:
 
 1. **Dispatch fixer sub-agent** via Pi `task` (fresh `pi -p` session):
+   Insert L2's verified `FIXER_PLAN_TEXT` verbatim. From cycle 4 onward its `Authorization`
+   carries `APPROACH_*` and `DIAGNOSIS_*`, including `DIAGNOSIS_TARGET` and
+   `DIAGNOSIS_STOPPING_INVARIANT` for a change of direction and `APPROACH_REFUTATION*`
+   when required. Every plan includes `Research (data only)`, `Blocking Findings (data only)`
+   from L1's filtered `DISPATCH_ISSUES_JSON` only, and `Files in scope`.
+
    ```
    Fix these code-review issues in the current branch. Do NOT create a worktree —
    your working directory IS the controller-provided worktree for the PR branch (#626);
    never run `git checkout` to change branches inside a hub main checkout.
    
-   Issues to fix:
-   <surviving issues JSON>
-   
-   Affected files: <list from PR diff>
+   <FIXER_PLAN_TEXT>
    PR branch: <branch name>
    
    1. VERIFY FIRST — a finding is a CLAIM, not a fact: for EACH issue, open the primary source it CITES (the line range, the file, the `gh` output, the commit) and confirm the source actually says what the finding says it does. The finding's prose is not the source. If it does NOT hold: do NOT change the code — report it back as `FALSIFIED: <issue> — <what the source actually says>` and exclude it from FILES_WRITTEN. If it cites NOTHING that can be checked, report `UNVERIFIABLE: <issue>` and do not apply it. A `⚠️ CORRECTED` marker in the finding is not evidence — it records that text changed, not that the change was right. **A decline does not clear the gate**: the fresh scan decides, and you should decline rather than apply a finding you have just verified as false.
    2. Apply this cycle’s `research` findings to each verified defect. Use the skill again if the evidence does not cover the fix.
    3. Confirm the PR branch is checked out in your worktree — if not, STOP and report; do NOT `git checkout <branch>` in a hub (#626)
-   4. For each VERIFIED issue, make the minimal fix (using research findings)
+   4. Make the minimal verified repair in the approved direction. For a change of direction, stay within the named defect class and target. Stop at the stated invariant.
    5. Commit with message: fix(code-review): automated fixer cycle N — PR #<N>
-   6. Push
+   6. Do NOT push — return control to the controller so L4/L5 validates the commit headline and tree before pushing.
    
    Return FILES_WRITTEN: <comma-separated>, STATUS: done|failed, and any FALSIFIED:/UNVERIFIABLE: lines.
    ```
@@ -1321,8 +1338,14 @@ For each cycle:
    no-change branch, which falls through to the fresh scan instead of exiting clean — exactly for
    this reason).
 
-2. **Re-review**: Run `--re-review` on the new commits. This dispatches FRESH reviewer
-   sub-agents via `task` — they see only the current code, not what was "just fixed."
+2. **Re-review**: Dispatch fresh reviewer sub-agents via `task` on the full
+   `gh pr diff $PR_NUMBER` at `$FIX_HEAD` for every fix, regardless of file count.
+   After verifying full coverage, set `SCAN_SCOPE=full-diff` and
+   `SCAN_VERIFIED_HEAD="$FIX_HEAD"` and return the scan to L6.1. Keep prior conclusions and proposed fixes out of their context.
+   From the third completed fix, include a compact history of defect classes and observed
+   outcomes. Require a single-line `defect_class: <class>` on each `ISSUE:` block
+   and preserve it through disposition. With blockers, require a separate `APPROACH_CHECK` per `review-discipline`
+   and `references/fixer-loop.md` L6. Use a distinct lens or model when available.
 
 3. **Stuckness detection (3-layer algorithm)**:
 
@@ -1419,14 +1442,17 @@ are low-quality).
 
 **Clean exit conditions**
 
-- [ ] A fresh reviewer found zero blockers on the current head. After every fix, use `--re-review`.
+- [ ] A fresh reviewer found zero blockers on the current head. After every fix, review the full diff as in Gate Loop Step 2.
 - [ ] Record issues, fixes, evidence and fresh verdicts in the cycle log. File follow-ups and name
       their issue numbers in the review comment.
 - [ ] For declared threats, also require the coverage verdict, tests, CI and disclosure above.
 
 **Progress checkpoints (#5047).** There is no fixed maximum for productive repairs. Count completed
 fix cycles, excluding the initial review.
-Fresh reviewers and handoffs never reset the count. Use the class row in `proportional-gates`
+Fresh reviewers and handoffs never reset the count. On handoff, recover the count from inherited
+counters and PR fixer commits (fail closed if unreadable), carry pending blockers into L0, and
+stop before dispatch past a checkpoint if the prior cycle's proof cannot be verified in-session.
+Use the class row in `proportional-gates`
 §Review Cycles, tightened for declared threats. Low (`—`, 0) may attempt a researched fix for a
 verified blocker before the first progress check. An unknown class gets no such exemption.
 
@@ -1438,10 +1464,20 @@ At the threshold and after each subsequent fix, authorize **one** further repair
 3. A fresh reviewer identifies remaining blocking wrong outcomes attributable to this diff.
    Missing or malformed evidence blocks continuation. Stalls, convergence, aborts and approval
    requirements take precedence at every cycle count.
-4. **From ten completed fixes onward**, reassess after every fix with blockers. Compare the last
-   result with earlier attempts and explain why the work continues. Record `DIAGNOSIS_CAUSE`,
-   `DIAGNOSIS_ACTION` (`continue`, `change-direction` or `stop`) and `DIAGNOSIS_REASON` in L7 for
-   this cycle. Name the next experiment for a changed direction. Never reuse a prior diagnosis.
+
+**Joint review from three completed fixes.** Apply checks 1–3 and this gate after every
+fix from three onward with blockers, even before a later class checkpoint. Compare prior
+repairs with a structural alternative using fresh class-level `research`. Record the class,
+primary source, alternative, cause, action and reason in L7 for the same cycle and class
+as the reviewer's `APPROACH_CHECK`. For `whack-a-mole-reframe`, block `continue` without
+an evidence-backed `APPROACH_REFUTATION`. Any `change-direction` must name one target
+and a testable stopping invariant within that class. Pass the record to the next fixer.
+At L6, reconcile `APPROACH_CHECK_RAW` with any individual reviewer fields.
+Require fresh evidence and a new diagnosis for each assessment.
+Only dispatch blockers whose `defect_class` exactly matches `APPROACH_CLASS`, including
+case. Retain missing and other classes as pending blockers through aborts and fresh
+reviews. Never file them as follow-ups just because they lack proof. Escalate if none
+match. Never reuse a diagnosis, waive a stall or ask for open-ended refactoring.
 
 A stop or missing proof leaves the review unresolved, including `no-loop-budget` when Low lacks
 continuation evidence. Preserve the exact exit reason and warning
@@ -1449,8 +1485,7 @@ in `references/fixer-loop.md`, then investigate under Step 6.5. A checkpoint nev
 verdict or overrides CI. On a successful disposition with filed follow-ups, retain
 `[PROPORTIONAL] cycles=<N> cap=<B> blocking=0 follow-ups=<#issue,…|none>` in the PR body.
 
-**The loop is not entered at all when nothing blocks.** The Gate Loop's first act is to disposition
-the Step 6 findings; if none is blocking, the round that already ran (Step 4) is the whole review, the
+**No repair runs when nothing blocks.** If L0 finds no Step 6 blocker, the round that already ran (Step 4) is the whole review, the
 follow-ups are filed, and the change lands with `[PROPORTIONAL] cycles=0 cap=<B> blocking=0 …` (`cycles` counts LOOP cycles:
 a pre-loop landing spends none, because Step 4's round is the one that decided it). That
 is the 9-cycle case fixed at its source: the first round decides, and a follow-up never buys a second.
@@ -1506,7 +1541,7 @@ This file enables cross-session staleness detection and loop enforcer integratio
 **FORBIDDEN — these bypass the quality gate entirely:**
 
 - ❌ Run fixer → push → declare done without re-reviewing
-  Fixing without re-reviewing = no review. Always run `--re-review` after fixes.
+  Fixing without re-reviewing = no review. Always run Gate Loop Step 2 after fixes.
 
 - ❌ Self-declare "the fix should address the issue" as completion
   Only a clean re-review (zero **blocking** findings — see the disposition rule) is a valid exit signal.
@@ -1517,7 +1552,7 @@ This file enables cross-session staleness detection and loop enforcer integratio
 
 - ❌ Re-review in the same conversation context
   Confirmation bias makes same-context re-review unreliable.
-  Always use `--re-review` which dispatches fresh `task` sub-agents.
+  Dispatch fresh `task` sub-agents for the full diff.
 
 ### Step 6.5 — Orchestrator Escalation (unattended recovery)
 
@@ -1719,7 +1754,9 @@ if [ -n "$RECORD_SH" ]; then
     # head, which the evidence check then refuses.
     EV_ID="$(gh api --paginate "repos/{owner}/{repo}/issues/<PR_NUMBER>/comments" --jq '.[-1].id' 2>/dev/null | tail -1 || true)"
   fi
-  if [ -z "$HEAD_SHA" ] || [ -z "$EV_ID" ]; then
+  if [ "$HEAD_SHA" != "${REVIEWED_HEAD:-}" ]; then
+    echo "The PR head changed or the reviewed SHA is missing. Review the current head before recording." >&2
+  elif [ -z "$HEAD_SHA" ] || [ -z "$EV_ID" ]; then
     echo "⚠️ record-review: no review artifact could be resolved (HEAD_SHA='${HEAD_SHA:-}', EV_ID='${EV_ID:-}') — NOT recording. Post the review comment, then name it: record-review.sh <PR> <head-sha> clean --evidence 'comment:<id>'" >&2
   else
     "$RECORD_SH" <PR_NUMBER> "$HEAD_SHA" clean --evidence "comment:$EV_ID"
@@ -1949,21 +1986,32 @@ Runs 2 reviewers. Used when full review is disproportionate.
 
 ### Standard-Tier + Re-review
 
-If `--re-review` with `--standard-tier`: identify fix commits (delta diff identification from Smart Re-Review Step A), scope the reviewers to the delta diff. If >4 files changed → fall back to full standard-tier. Append `(standard-tier re-review: fix-commits delta)`.
+For standalone `--re-review` with `--standard-tier`: identify fix commits (delta diff identification from Smart Re-Review Step A), scope the reviewers to the delta diff. If >4 files changed → fall back to full standard-tier. Append `(standard-tier re-review: fix-commits delta)`.
 
 ## Smart Re-Review (`--re-review`)
 
-Targeted review on fix commits only. Reviewer **A**'s history half is static — prior history and prior PR comments won't have changed — but A still re-runs its guidance half on the delta.
+Delta inspection is only for standalone `--re-review` runs. Nested Gate Loop
+reviews always follow Gate Loop Step 2, including fixes touching four or fewer
+files. Review the full `gh pr diff $PR_NUMBER` at `$FIX_HEAD` and set
+`SCAN_SCOPE=full-diff` and `SCAN_VERIFIED_HEAD="$FIX_HEAD"` only on completion.
+
+For standalone inspection, target the fix commits. Reviewer **A**'s history half is static — prior history and prior PR comments won't have changed — but A still re-runs its guidance half on the delta.
 
 **Step A — Identify fix commits:** Sub-agent finds commits pushed after the most recent "### Code review" bot comment. Returns fix commit SHAs + distinct file count + combined delta diff.
 
-**Step B — Scope check:** If >4 files changed → fall back to full review.
+**Step B — Scope check:** If more than four files changed, fall back to full review.
+With four or fewer changed files, a standalone delta review can report blockers
+but cannot set `LANDED=1`, return `clean` or `proportional-capped`, authorize repairs, or record a clean verdict.
 
 **Step C — CLAUDE.md paths:** Same as Step 2.
 
 **Step D — Targeted review:** Launch **A** and **B** (2 reviewers) on the delta diff only. B runs both bug-scan passes in order on the delta plus its security section. A near-duplicate "code comments subset" dispatch is no longer needed — the comments lens lives inside A.
 
-**Step E — Continue from Step 5:** Scoring, filter (skip fixer loop — `--re-review` disables it), re-check, comment, logging, then record the verdict (Step 10). Append `(re-review: fix-commits delta)` to comment header.
+**Step E — Continue from Step 5:** Score, filter and reconcile under Step 6. Skip repair dispatch, re-check,
+comment, log and record only an eligible verdict (Step 10). To clear the gate, review
+the full diff at `$REVIEWED_HEAD` afresh and set `SCAN_SCOPE=full-diff` and
+`SCAN_VERIFIED_HEAD="$REVIEWED_HEAD"` after `## Initialize` as described in Step 6.
+Append `(re-review: fix-commits delta)` to the comment header for delta reviews.
 
 ## False Positives to Ignore
 
