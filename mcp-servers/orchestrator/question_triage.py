@@ -1393,7 +1393,7 @@ def _git_fetch_snapshot(root: str, remote: str,
             else:
                 continue
             specs.append((ref, sha, path))
-        if not specs:
+        if not specs and not os.path.lexists(mirror):
             return {}, None
 
         def reset_mirror() -> Optional[str]:
@@ -1406,6 +1406,22 @@ def _git_fetch_snapshot(root: str, remote: str,
                     os.unlink(trash)
             except OSError as exc:
                 return "snapshot mirror reset failed: %s: %s" % (type(exc).__name__, exc)
+            return None
+
+        def init_mirror() -> Optional[str]:
+            rc, _out, err = run_bounded(["init", "--bare", "-q", mirror])
+            if rc != 0:
+                return "snapshot mirror init failed rc=%d: %s" % (
+                    rc, (err or b"").decode("utf-8", "replace").strip()[:240])
+            # Never let background gc/prune drop an object a concurrent snapshot reader
+            # may be cat-file'ing by SHA; explicit maintenance runs under this lock.
+            run_bounded(["config", "gc.auto", "0"], cwd=mirror)
+            run_bounded(["config", "gc.autoDetach", "false"], cwd=mirror)
+            try:
+                open(gc_stamp, "a").close()
+                os.utime(gc_stamp, None)
+            except OSError:
+                pass
             return None
 
         if os.path.lexists(mirror):
@@ -1431,19 +1447,9 @@ def _git_fetch_snapshot(root: str, remote: str,
                 else:
                     return None, "snapshot mirror check failed rc=%d: %s" % (rc, errtext)
         if not os.path.isdir(mirror):
-            rc, _out, err = run_bounded(["init", "--bare", "-q", mirror])
-            if rc != 0:
-                return None, "snapshot mirror init failed rc=%d: %s" % (
-                    rc, (err or b"").decode("utf-8", "replace").strip()[:240])
-            # Never let background gc/prune drop an object a concurrent snapshot reader
-            # may be cat-file'ing by SHA; explicit maintenance runs under this lock.
-            run_bounded(["config", "gc.auto", "0"], cwd=mirror)
-            run_bounded(["config", "gc.autoDetach", "false"], cwd=mirror)
-            try:
-                open(gc_stamp, "a").close()
-                os.utime(gc_stamp, None)
-            except OSError:
-                pass
+            ierr = init_mirror()
+            if ierr is not None:
+                return None, ierr
 
         prefix = "refs/oq-mirror/%s/" % key
 
@@ -1535,6 +1541,24 @@ def _git_fetch_snapshot(root: str, remote: str,
                 return {}, [], "malformed snapshot blob batch"
             return out, missing, None
 
+        def rebuild_and_read(items: List[Tuple[str, str, str]]) -> Tuple[Optional[Dict[str, bytes]], Optional[str]]:
+            if os.path.lexists(mirror):
+                rerr = reset_mirror()
+                if rerr is not None:
+                    return None, rerr
+            ierr = init_mirror()
+            if ierr is not None:
+                return None, ierr
+            ferr = fetch_refs(items)
+            if ferr is not None:
+                return None, ferr
+            healed, miss, rerr2 = read_blobs(items)
+            if rerr2 is not None:
+                return None, rerr2
+            if miss:
+                return None, "snapshot blob missing for ref %s" % miss[0]
+            return healed, None
+
         dests, derr = list_dests()
         if derr is not None:
             return None, derr
@@ -1562,8 +1586,15 @@ def _git_fetch_snapshot(root: str, remote: str,
             if cerr2 is not None:
                 return None, cerr2
             if still_missing:
-                return None, "snapshot blob missing for ref %s" % still_missing[0]
-            blobs.update(more)
+                # A corrupt loose object can survive a ref re-fetch; rebuild the mirror
+                # once under this lock, then stay fail-closed if the blob is truly absent
+                # from the advertised remote commit.
+                healed, herr = rebuild_and_read(specs)
+                if herr is not None:
+                    return None, herr
+                blobs = healed
+            else:
+                blobs.update(more)
         # Bound mirror disk growth with hourly maintenance under the same exclusive lock.
         try:
             last_gc = os.stat(gc_stamp).st_mtime
@@ -1571,13 +1602,15 @@ def _git_fetch_snapshot(root: str, remote: str,
             last_gc = 0.0
         if (time.time() - last_gc >= GIT_SNAPSHOT_GC_INTERVAL_S
                 and deadline - time.monotonic() > 0.5):
-            run_bounded(["gc", "--quiet", "--prune=now"], cwd=mirror,
-                        timeout_cap=GIT_SNAPSHOT_FETCH_TIMEOUT_S)
-            try:
-                open(gc_stamp, "a").close()
-                os.utime(gc_stamp, None)
-            except OSError:
-                pass
+            grc, _gout, _gerr = run_bounded(
+                ["gc", "--quiet", "--prune=now"], cwd=mirror,
+                timeout_cap=GIT_SNAPSHOT_FETCH_TIMEOUT_S)
+            if grc == 0:
+                try:
+                    open(gc_stamp, "a").close()
+                    os.utime(gc_stamp, None)
+                except OSError:
+                    pass
         return blobs, None
     finally:
         _release_git_snapshot_lock(lock_fd)

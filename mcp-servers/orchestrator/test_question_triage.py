@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import base64
 import fcntl
+import hashlib
 import importlib.util
 import json
 import math
@@ -5836,6 +5837,53 @@ def test_5163_warm_mirror_survives_revparse_timeout_and_prunes_obsolete_refs(
     monkeypatch.setattr(qt, "_run_git", spy_gc)
     assert store.scan()[1] == []
     assert gc_calls, "hourly maintenance should run under the mirror lock"
+    assert os.stat(stamp).st_mtime > 0, "successful gc records its stamp"
+
+    # A failed gc must not record success (which would suppress maintenance for an hour).
+    def failing_gc(args, **kw):
+        if args and args[0] == "gc":
+            return 1, b"", b"gc failed"
+        return real_git(args, **kw)
+
+    os.utime(stamp, (0, 0))
+    monkeypatch.setattr(qt, "_run_git", failing_gc)
+    assert store.scan()[1] == []
+    assert os.stat(stamp).st_mtime == 0.0
+
+    monkeypatch.setattr(qt, "_run_git", real_git)
+    # A remote with no matching refs still prunes the old mirror refs.
+    for ref in (qt.RECEIPT_REF_PREFIX + "r-5163-a", qt.TOMBSTONE_REF):
+        subprocess.run(["git", "--git-dir", remote, "update-ref", "-d", ref], check=True)
+    recs_empty, errors_empty = store.scan()
+    assert errors_empty == [] and recs_empty == []
+    refs_after = subprocess.check_output(
+        ["git", "--git-dir", mirror, "for-each-ref", "--format=%(refname)"],
+        text=True).splitlines()
+    assert [r for r in refs_after if r.startswith("refs/oq-mirror/")] == []
+
+
+def test_5163_corrupt_mirror_object_self_heals_within_budget(tmp_path, monkeypatch):
+    remote = _git_remote(tmp_path, "remote-5163-heal.git")
+    root = str(tmp_path / "cache-5163-heal")
+    store = qt.ReceiptStore(root=root, remote=remote, host="host-a")
+    _open_gate(store, "r-5163-heal", origin_thread_id="mcp:heal",
+               issue_ref="agent-infra#5163")
+    assert store.scan()[1] == []
+    key = qt._snapshot_remote_key(remote)
+    mirror = os.path.join(root, qt.GIT_SNAPSHOT_MIRROR_DIR, key + ".git")
+    ref = qt.RECEIPT_REF_PREFIX + "r-5163-heal"
+    dest = "refs/oq-mirror/%s/%s" % (key, hashlib.sha256(ref.encode()).hexdigest()[:16])
+    blob = subprocess.check_output(
+        ["git", "--git-dir", mirror, "rev-parse", dest + ":receipt.json"],
+        text=True).strip()
+    obj = os.path.join(mirror, "objects", blob[:2], blob[2:])
+    assert os.path.isfile(obj)
+    os.chmod(obj, 0o644)
+    with open(obj, "wb") as fh:
+        fh.write(b"corrupt-loose-object")
+    recs, errors = store.scan()
+    assert errors == [], errors
+    assert [r["receipt_id"] for r in recs] == ["r-5163-heal"]
 
 
 def test_5163_freshness_advertisement_is_taken_after_lock_wait(tmp_path):
