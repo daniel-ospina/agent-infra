@@ -5033,7 +5033,7 @@ repo_recent_land() { # [<window-min>] [<state-dir>]
   local at="" cwin="" cstat="" cnew="" cpr="" cnote="" k="" v=""
   local status="" note="" best="" bestpr="" page_min="" rows="0" per="100" page="1" rc="0"
   local raw="" err="" status_http="" errf="" num="" base="" merged="" upd=""
-  local winstart="" proven="0" complete="0" fac="" until=""
+  local winstart="" proven="0" complete="0" fac="" until="" saw_future="0"
   case "$w" in ''|*[!0-9]*) w=180 ;; *) w=$(( 10#$w )) ;; esac
   [ "$w" -ge 1 ] || w=180
   [ "$w" -le 1000000 ] || w=180
@@ -5129,11 +5129,16 @@ repo_recent_land() { # [<window-min>] [<state-dir>]
       case "${num:-}" in ''|*[!0-9]*) continue ;; esac
       rows=$(( rows + 1 ))
       if is_num "${upd:-}"; then
+        # A future updated_at is a clock anomaly too: it is neither evidence of a merge nor usable
+        # to prove absence, so record it and fail closed below instead of trusting the ordering.
+        if [ "$upd" -gt "$now" ]; then saw_future=1; fi
         if [ -z "$page_min" ] || [ "$upd" -lt "$page_min" ]; then page_min="$upd"; fi
       fi
       if [ "${base:-}" = "main" ] && is_num "${merged:-}"; then
         # A future merged_at is a clock step-back, not a land: refused, never clamped.
-        if [ "$merged" -le "$now" ] && { [ -z "$best" ] || [ "$merged" -gt "$best" ]; }; then
+        if [ "$merged" -gt "$now" ]; then
+          saw_future=1
+        elif [ -z "$best" ] || [ "$merged" -gt "$best" ]; then
           best="$merged"; bestpr="$num"
         fi
       fi
@@ -5152,6 +5157,11 @@ RMEOF
     fi
     page=$(( page + 1 ))
   done
+  if [ -z "$status" ] && [ "$saw_future" = "1" ]; then
+    # R2 fail-closed: a future timestamp poisons the proof — neither a land nor an absence is
+    # claimed from a response whose clock disagrees with this box.
+    status="unmeasured"; note="clock-future"
+  fi
   if [ -z "$status" ]; then
     if is_num "${best:-}" && [ "$best" -ge "$winstart" ]; then
       status="ok"; note="merged"

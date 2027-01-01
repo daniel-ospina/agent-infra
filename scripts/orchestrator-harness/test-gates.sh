@@ -2253,15 +2253,31 @@ PYEOF
     *) echo "  ❌ deferred probe did not name its deferral: $_o"; FAIL=$((FAIL+1)) ;;
   esac
   [ "$(_rcalls)" = "1" ] && { echo "  ok the deferred cycle issued NO second gh call"; PASS=$((PASS+1)); } || { echo "  ❌ the deferred cycle called gh again ($(_rcalls) total)"; FAIL=$((FAIL+1)); }
-  # (9) A FUTURE merged_at is refused, never clamped into a fresh land.
+  # (9) A FUTURE merged_at OR updated_at is refused and fails closed as UNMEASURED — neither a
+  # fabricated land nor a fabricated measured absence. Driven directly against the probe so a
+  # drain-side clamp cannot mask the refusal, and on the drain so the note reaches the operator.
   _rfix; rm -rf "$RD"; mkdir -p "$RD/state"; rm -f "$RD/state/repo-merge-defer-until"
   _fu=$(( $(date +%s) + 3600 ))
+  { _rstat; _rrow 18000 main "$_fu" "$_fu"; } > "$TMP/rghd/page"
+  _rp="$(REPO_MERGE_CACHE_S=0 _rprobe 180)"
+  case "$_rp" in
+    unmeasured*clock-future*) echo "  ok a future merged_at is refused and reported UNMEASURED (never a land or a measured absence)"; PASS=$((PASS+1)) ;;
+    *) echo "  ❌ future merged_at did not fail closed as unmeasured: $_rp"; FAIL=$((FAIL+1)) ;;
+  esac
+  _rfix; rm -rf "$RD/state/repo-merge-cache"
+  { _rstat; _rrow 18001 main '-' "$_fu"; } > "$TMP/rghd/page"
+  _rp="$(REPO_MERGE_CACHE_S=0 _rprobe 180)"
+  case "$_rp" in
+    unmeasured*clock-future*) echo "  ok a future updated_at alone also fails closed as UNMEASURED"; PASS=$((PASS+1)) ;;
+    *) echo "  ❌ future updated_at did not fail closed as unmeasured: $_rp"; FAIL=$((FAIL+1)) ;;
+  esac
+  _rfix; rm -rf "$RD"; mkdir -p "$RD/state"
   { _rstat; _rrow 18000 main "$_fu" "$_fu"; } > "$TMP/rghd/page"
   _o="$(REPO_MERGE_CACHE_S=0 _rdrain 200)"
   case "$_o" in
     *"drain alive"*) echo "  ❌ a future merged_at was treated as a fresh land: $_o"; FAIL=$((FAIL+1)) ;;
-    *"DRAIN STALLED"*) echo "  ok a future merged_at is refused, not clamped into a land"; PASS=$((PASS+1)) ;;
-    *) echo "  ❌ future merged_at produced no verdict: $_o"; FAIL=$((FAIL+1)) ;;
+    *"DRAIN STALLED"*"repo-wide merge check UNMEASURED (clock-future)"*) echo "  ok a future timestamp stays a fail-closed stall naming UNMEASURED (clock-future)"; PASS=$((PASS+1)) ;;
+    *) echo "  ❌ future timestamp produced no UNMEASURED verdict: $_o"; FAIL=$((FAIL+1)) ;;
   esac
   # (10) PAGINATION: page 1 (100 unmerged rows) cannot prove absence, so page 2 is read.
   _rfix; rm -rf "$RD"; mkdir -p "$RD/state"
@@ -2304,7 +2320,7 @@ with open(sys.argv[1], 'w') as f:
     f.write('HTTP/2.0 200 OK\nX-Ratelimit-Remaining: 4000\n\n')
     f.write("18998\tmain\t%d\t%d\n" % (now - 30 * 60, now - 30 * 60))
     for i in range(99):
-        f.write("%d\tmain\t-\t%d\n" % (20000 + i, now - 60))
+        f.write("%d\tmain\t-\t%d\n" % (20000 + i, now - 60 * 60))
 PYEOF
   _o="$(_rdrain 200)"
   case "$_o" in *"drain alive"*"repo-wide merge #18998"*) echo "  ok a merge newer than the page's oldest updated_at proves global newest"; PASS=$((PASS+1)) ;; *) echo "  ❌ global-newest proof missed the merge: $_o"; FAIL=$((FAIL+1)) ;; esac
