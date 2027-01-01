@@ -10,9 +10,11 @@ automatically.
 
 WHAT IT DOES
 ------------
-1. Reads the local T3 thread population with `t3 thread list --json` (plus
-   `t3 thread show <id> --json` only for a thread whose list row lacks the
-   `branch`/`archived` metadata — T3 0.1.16's list omits both).
+1. Reads the local T3 thread population with `t3 thread list --json`. For rows
+   missing `branch`/`archived` (T3 0.1.16's list omits both for every row), bulk
+   enrichment first reads T3's local read-only projection SQLite (exact
+   threadId/project/title/updatedAt validation per row), falling back to
+   `t3 thread show <id> --json` only for unvalidated/unenriched rows.
 2. Derives **explicit** issue/PR keys from structured metadata only:
      * `linkedPullRequest` / `pullRequests` -> `pr-<N>` (and `<N>-<sha12>` when a
        40-hex head sha is present, so the per-head repair gate sees it too)
@@ -71,7 +73,9 @@ Internal environment knobs (defaults keep every probe bounded below the 30 s
 controller refusal limit; invalid/empty values fall back to the default):
 `T3_CLAIM_SYNC_BUDGET_S` (25), `T3_CLAIM_LIST_TIMEOUT_S` (10),
 `T3_CLAIM_LIST_ATTEMPTS` (2), `T3_CLAIM_SHOW_TIMEOUT_S` (8),
-`T3_CLAIM_SHOW_WORKERS` (3), `T3_CLAIM_PR_LOOKUP_TIMEOUT_S` (10).
+`T3_CLAIM_SHOW_WORKERS` (8), `T3_CLAIM_PR_LOOKUP_TIMEOUT_S` (10),
+`T3_CLAIM_STATE_DB` (default `$T3CODE_HOME/userdata/statev2.sqlite`; empty disables
+projection enrichment).
 CLI flags, `--help`, the sync JSON payload and exit codes are unchanged.
 """
 
@@ -84,12 +88,14 @@ import json
 import math
 import os
 import re
+import sqlite3
 import subprocess
 import sys
 import tempfile
 import time
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Dict, Iterator, List, Optional, Tuple
+from urllib.parse import quote
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 DEFAULT_TTL = 1800
@@ -98,8 +104,9 @@ SYNC_BUDGET_S = 25.0
 LIST_TIMEOUT_S = 10.0
 LIST_ATTEMPTS = 2
 SHOW_TIMEOUT_S = 8.0
-SHOW_WORKERS = 3
+SHOW_WORKERS = 8
 PR_LOOKUP_TIMEOUT_S = 10.0
+PROJECTION_DB_BUSY_TIMEOUT_S = 0.25
 _OWNER_ID = r"(?=.{1,200}\Z)(?:[A-Za-z0-9._:-]|%[0-9A-Fa-f]{2})+"
 _OWNER_ID_RE = re.compile(r"^" + _OWNER_ID + r"\Z")
 _T3_OWNER_RE = re.compile(r"^(?P<host>[A-Za-z0-9._-]{1,128}):t3:(?P<id>" + _OWNER_ID + r")\Z")
@@ -578,6 +585,161 @@ def read_t3_show(t3_bin: str, thread_id: str, project: str,
     return thread, ""
 
 
+def resolve_t3_state_db(env: Optional[Dict[str, str]] = None) -> str:
+    """Path to T3's local projection SQLite (empty disables bulk enrichment)."""
+    env = os.environ if env is None else env
+    if "T3_CLAIM_STATE_DB" in env:
+        return str(env.get("T3_CLAIM_STATE_DB") or "").strip()
+    home = str(env.get("T3CODE_HOME") or "").strip()
+    if not home:
+        home = os.path.join(os.path.expanduser("~"), ".t3")
+    return os.path.join(home, "userdata", "statev2.sqlite")
+
+
+def _validated_projection_metadata(row: Dict[str, Any], tid: str,
+                                   db_project: Any, db_title: Any,
+                                   db_updated: Any, db_archived: Any,
+                                   payload_raw: Any) -> Optional[Dict[str, Any]]:
+    """Return show-equivalent metadata only when the DB projection matches the list row."""
+    if not isinstance(payload_raw, str) or not payload_raw.strip():
+        return None
+    try:
+        payload = json.loads(payload_raw, object_pairs_hook=_unique_fields,
+                             parse_constant=_invalid_constant)
+    except ValueError:
+        return None
+    if not isinstance(payload, dict):
+        return None
+    list_updated = row.get("updatedAt")
+    if not isinstance(db_updated, str) or not db_updated:
+        return None
+    if not isinstance(list_updated, str) or not list_updated or db_updated != list_updated:
+        return None
+    payload_updated = payload.get("updatedAt")
+    if payload_updated is not None and payload_updated != list_updated:
+        return None
+    list_title = row.get("title")
+    if not isinstance(list_title, str) or not list_title:
+        return None
+    if isinstance(db_title, str) and db_title != list_title:
+        return None
+    payload_title = payload.get("title")
+    if payload_title is not None and payload_title != list_title:
+        return None
+    list_project = row.get("projectId")
+    if isinstance(list_project, str) and list_project:
+        if db_project != list_project:
+            return None
+        payload_project = payload.get("projectId")
+        if payload_project is not None and payload_project != list_project:
+            return None
+    elif not isinstance(db_project, str) or not db_project:
+        return None
+    if payload.get("id") not in (None, tid) or payload.get("threadId") not in (None, tid):
+        return None
+    if "branch" not in payload:
+        return None
+    branch = payload.get("branch")
+    if branch is not None and not isinstance(branch, str):
+        return None
+    if isinstance(row.get("branch"), str) and row["branch"] != branch:
+        return None
+    if db_archived is not None and not isinstance(db_archived, str):
+        return None
+    payload_archived = payload.get("archivedAt")
+    if ("archivedAt" in payload and payload_archived is not None
+            and not isinstance(payload_archived, str)):
+        return None
+    if "archivedAt" in payload and bool(db_archived) != bool(payload_archived):
+        return None
+    archived = bool(db_archived) or bool(payload_archived)
+    if isinstance(row.get("archived"), bool) and row["archived"] != archived:
+        return None
+    worktree = payload.get("worktreePath")
+    if worktree is not None and not isinstance(worktree, str):
+        return None
+    meta = dict(payload)
+    meta["threadId"] = tid
+    meta["branch"] = branch
+    meta["archived"] = archived
+    if worktree is not None:
+        meta["worktreePath"] = worktree
+    if isinstance(row.get("settled"), bool):
+        # The list row's settled truth stays authoritative; only fill missing show fields.
+        meta.pop("settled", None)
+    else:
+        meta["settled"] = bool(payload.get("settledAt") or payload.get("settledOverride"))
+    return meta
+
+
+def load_t3_thread_metadata(rows: List[Dict[str, Any]], db_path: str,
+                            deadline: Optional[float] = None) -> Dict[str, Dict[str, Any]]:
+    """Bulk-enrich missing list metadata from T3's read-only projection SQLite.
+
+    Returns only rows proven to be the same state as the `thread list` snapshot
+    (exact threadId, project, title and updatedAt). Any missing DB, schema drift,
+    lock, timeout, malformed payload or per-row mismatch simply omits those rows
+    so the caller keeps the existing bounded `t3 thread show` fallback path.
+    """
+    if not db_path or not rows:
+        return {}
+    if deadline is not None and time.monotonic() >= deadline:
+        return {}
+    try:
+        if not os.path.isfile(db_path):
+            return {}
+    except OSError:
+        return {}
+    by_tid: Dict[str, Dict[str, Any]] = {}
+    for row in rows:
+        tid = row.get("threadId")
+        if isinstance(tid, str) and tid:
+            by_tid[tid] = row
+    if not by_tid:
+        return {}
+    timeout = PROJECTION_DB_BUSY_TIMEOUT_S
+    if deadline is not None:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return {}
+        timeout = min(timeout, max(0.05, remaining))
+    con = None
+    try:
+        uri = "file:%s?mode=ro" % quote(os.path.abspath(db_path))
+        con = sqlite3.connect(uri, uri=True, timeout=timeout)
+        con.execute("PRAGMA query_only = ON")
+        if deadline is not None:
+            con.set_progress_handler(
+                lambda: 1 if time.monotonic() >= deadline else 0, 2000)
+        out: Dict[str, Dict[str, Any]] = {}
+        tids = sorted(by_tid)
+        # One read transaction so every chunk observes the same committed snapshot.
+        con.execute("BEGIN")
+        for start in range(0, len(tids), 400):
+            chunk = tids[start:start + 400]
+            sql = ("SELECT thread_id, project_id, title, updated_at, archived_at, payload_json "
+                   "FROM orchestration_v2_projection_threads WHERE thread_id IN (%s)"
+                   % ",".join("?" * len(chunk)))
+            for db_tid, db_project, db_title, db_updated, db_archived, payload_raw in con.execute(sql, chunk):
+                row = by_tid.get(db_tid)
+                if row is None:
+                    continue
+                meta = _validated_projection_metadata(
+                    row, db_tid, db_project, db_title, db_updated, db_archived, payload_raw)
+                if meta is not None:
+                    out[db_tid] = meta
+        con.rollback()
+        return out
+    except Exception:  # noqa: BLE001 — enrichment is best-effort; show fallback stays fail-closed
+        return {}
+    finally:
+        if con is not None:
+            try:
+                con.close()
+            except Exception:  # noqa: BLE001
+                pass
+
+
 def _is_fence_refusal(result: str) -> bool:
     r = (result or "").lower()
     return ("fence mismatch" in r or "no longer ours" in r
@@ -795,6 +957,7 @@ def _sync_locked(args: argparse.Namespace, state_path: str) -> Tuple[int, Dict[s
     show_timeout = _env_float("T3_CLAIM_SHOW_TIMEOUT_S", SHOW_TIMEOUT_S)
     show_workers = _env_int("T3_CLAIM_SHOW_WORKERS", SHOW_WORKERS)
     pr_lookup_timeout = _env_float("T3_CLAIM_PR_LOOKUP_TIMEOUT_S", PR_LOOKUP_TIMEOUT_S)
+    state_db = resolve_t3_state_db()
     sync_deadline = time.monotonic() + sync_budget
     rows, err = read_t3_list(args.t3_bin, repo, timeout=list_timeout,
                              attempts=list_attempts, deadline=sync_deadline)
@@ -823,6 +986,16 @@ def _sync_locked(args: argparse.Namespace, state_path: str) -> Tuple[int, Dict[s
     pending_shows.sort(key=lambda item: (
         0 if not (rows[item[0]].get("settled") is True
                   or rows[item[0]].get("archived") is True) else 1, item[0]))
+    if pending_shows:
+        # Bulk-enrich from T3's local projection DB first; each row is accepted only when
+        # its exact projected state matches the list snapshot. Unmatched rows fall through
+        # to the bounded concurrent `t3 thread show` path below.
+        enriched = load_t3_thread_metadata(
+            [rows[idx] for idx, _tid in pending_shows], state_db, deadline=sync_deadline)
+        for tid, meta in enriched.items():
+            show_results[tid] = (meta, "")
+        if enriched:
+            pending_shows = [(idx, tid) for idx, tid in pending_shows if tid not in enriched]
     if pending_shows:
         def fetch_show(tid: str) -> Tuple[str, Optional[Dict[str, Any]], str]:
             try:
