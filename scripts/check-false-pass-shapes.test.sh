@@ -2900,6 +2900,294 @@ out="$(run_check "$D")"; rc=$?
   && grep -q 'worker.sh:3: discarded-status' <<<"$out" && grep -q 'worker.sh:7: discarded-status' <<<"$out"
 ck $? "J25 a split redirect and a multiline assignment each retain their shell command"
 
+# R2: require exact locations and reject extra diagnostics or partial scans.
+check_worker_lines() {
+  local label="$1" expected
+  shift
+  bash -n "$D/scripts/worker.sh" || fail "$label invalid fixture"
+  out="$(run_check "$D")"; rc=$?
+  [ "$rc" -eq 1 ] && grep -q " $# finding(s)" <<<"$out" && grep -q ' 0 partial scan(s)' <<<"$out" \
+    || { fail "$label unexpected verdict: $out"; return; }
+  for expected in "$@"; do
+    grep -Fq "worker.sh:$expected" <<<"$out" || { fail "$label missing $expected"; return; }
+  done
+  ck 0 "$label"
+}
+
+cat > "$D/scripts/worker.sh" <<'EOS'
+A="a\
+b" bash <<'SH' 2>&1
+verify() {
+  local result=$(false)
+}
+SH
+EOS
+check_worker_lines "J26 continued double-quoted assignment" '4: discarded-status'
+
+cat > "$D/scripts/worker.sh" <<'EOS'
+bash <<'SH' 2>"/dev/\
+null"
+verify() {
+  local result=$(false)
+}
+SH
+EOS
+check_worker_lines "J27 continued double-quoted redirect" '4: discarded-status'
+
+cat > "$D/scripts/worker.sh" <<'EOS'
+out=`echo \`bash <<'SH' 2>&1
+verify() {
+  local result=\\\$(false)
+}
+verify
+SH
+\``
+EOS
+check_worker_lines "J28 nested backticks remove both escape layers" '3: discarded-status'
+
+cat > "$D/scripts/worker.sh" <<'EOS'
+bash <<SH
+verify() {
+  local res\\
+ult=\$(false)
+  local next=\$(false)
+}
+SH
+EOS
+check_worker_lines "J29 child continuation keeps both source coordinates" '3: discarded-status' '5: discarded-status'
+
+cat > "$D/scripts/worker.sh" <<'EOS'
+bash <<'OUT' 2>&1
+cat <<IN
+: x\
+IN
+OUT
+EOS
+check_worker_lines "J30 a continued data line consumes the apparent delimiter" '2: unterminated-heredoc'
+
+for redirect in '</dev/null' '0<&-' '0<&9' '<<NEXT'; do
+  {
+    printf 'bash <<SH %s\n' "$redirect"
+    cat <<'EOS'
+verify() {
+  local result=$(printf value)
+}
+SH
+EOS
+    if [ "$redirect" = '<<NEXT' ]; then echo NEXT; fi
+  } > "$D/scripts/worker.sh"
+  bash -n "$D/scripts/worker.sh" || fail "J31 invalid fixture"
+  out="$(run_check "$D")"; rc=$?
+  [ "$rc" -eq 0 ] && grep -q ' 0 finding(s)' <<<"$out" && grep -q ' 0 partial scan(s)' <<<"$out"
+  ck $? "J31 displaced unquoted stdin stays inert after $redirect"
+done
+
+cat > "$D/scripts/worker.sh" <<'EOS'
+cat <<SH
+verify() {
+  local result=$(printf value)
+}
+SH
+EOS
+check_worker_lines "J32 unquoted cat templates still get declaration checks" '3: discarded-status'
+
+cat > "$D/scripts/worker.sh" <<'EOS'
+bash <<'OUT'
+bash <<SH </dev/null
+local ignored=$(printf value)
+: x\
+SH
+OUT
+EOS
+check_worker_lines "J33 displaced input still requires a real delimiter" '2: unterminated-heredoc'
+
+cat > "$D/scripts/worker.sh" <<'EOS'
+bash <<'SH'
+verify() {
+  local bad=0
+  for item in $(false); do :; done
+  local first=$(false); \
+  local second=$(false)
+  echo ok && \
+  return "$bad"
+}
+SH
+EOS
+check_worker_lines "J34 continued lists keep separate commands and their lines" \
+  '4: empty-as-pass' '5: discarded-status' '6: discarded-status'
+
+cat > "$D/scripts/worker.sh" <<'EOS'
+cat <<SH
+# verified: only the first declaration is exempt
+local first=$(false); \
+local second=$(false)
+SH
+f() { local after=$(false); }
+EOS
+check_worker_lines "J35 template joins preserve physical line checks" '4: discarded-status' '6: discarded-status'
+
+for prefix in 'if true; then' 'case x in "x")' 'time' 'time -p' 'time --' 'time -p --' '('; do
+  {
+    cat <<'EOS'
+bash <<'SH'
+verify() {
+  local bad=0
+  for item in $(false); do :; done
+EOS
+    printf '  %s %s\n' "$prefix" '\'
+    echo '    return "$bad"'
+    case "$prefix" in
+      if*) echo '  fi' ;;
+      case*) echo '  ;; esac' ;;
+      '(') echo '  )' ;;
+    esac
+    cat <<'EOS'
+}
+verify
+SH
+EOS
+  } > "$D/scripts/worker.sh"
+  check_worker_lines "J36 a continuation after $prefix keeps the return visible" '4: empty-as-pass'
+done
+
+for rest in '&&' 'arg &&' 'arg;'; do
+  {
+    cat <<'EOS'
+bash <<'SH'
+verify() {
+  # verified: only the first declaration is exempt
+  local first=$(false) \
+EOS
+    printf '    %s local second=$(false)\n' "$rest"
+    cat <<'EOS'
+}
+verify
+SH
+EOS
+  } > "$D/scripts/worker.sh"
+  check_worker_lines "J37 a continuation before $rest keeps separate exemptions" '5: discarded-status'
+done
+
+cat > "$D/scripts/worker.sh" <<'EOS'
+bash <<SH
+verify() {
+  local res\\
+ult=\$(false) && local next=\$(false)
+}
+SH
+EOS
+check_worker_lines "J38 both child declarations keep their own line" '3: discarded-status' '4: discarded-status'
+
+for prefix in 'A=x' '</dev/null' 'command'; do
+  {
+    echo "bash <<'SH'"
+    echo 'verify() {'
+    printf '  %s %s\n' "$prefix" '\'
+    cat <<'EOS'
+    local second=$(false)
+}
+SH
+EOS
+  } > "$D/scripts/worker.sh"
+  check_worker_lines "J39 a continued $prefix leaves the declaration visible" '4: discarded-status'
+done
+
+cat > "$D/scripts/worker.sh" <<'EOS'
+bash <<'SH'
+verify() {
+  local bad=0 out
+  out=\
+$(false) || return 1
+  for item in $out; do :; done
+  return "$bad"
+}
+verify
+SH
+EOS
+bash -n "$D/scripts/worker.sh" || fail "J40 invalid fixture"
+out="$(run_check "$D")"; rc=$?
+[ "$rc" -eq 0 ] && grep -q ' 0 finding(s)' <<<"$out" && grep -q ' 0 partial scan(s)' <<<"$out"
+ck $? "J40 a continued capture keeps its failure guard"
+
+cat > "$D/scripts/worker.sh" <<'EOS'
+bash <<'SH'
+verify() {
+  echo \
+    arg # verified: fixture declaration
+  local allowed=$(false)
+  echo \
+    arg # verified:
+  local second=$(false)
+}
+SH
+EOS
+check_worker_lines "J41 markers belong to their physical row" '7: marker-without-justification' '8: discarded-status'
+
+cat > "$D/scripts/worker.sh" <<'EOS'
+out=`A=\`echo hi\` bash <<'SH' 2>&1
+verify() {
+  local result=\$(false)
+}
+verify
+SH
+`
+EOS
+check_worker_lines "J42 nested backtick in assignment prefix retains the shell command" '3: discarded-status'
+
+cat > "$D/scripts/worker.sh" <<'EOS'
+out=`bash <<\\SH 2>&1
+verify() {
+  local result=\$(false)
+}
+verify
+SH
+`
+EOS
+check_worker_lines "J42 escaped delimiter inside backticks remains a quoted script" '3: discarded-status'
+
+cat > "$D/scripts/worker.sh" <<'EOS'
+out=`echo \$(bash <<'SH' 2>&1
+verify() {
+  local result=\$(false)
+}
+verify
+SH
+)`
+EOS
+check_worker_lines "J43 escaped command substitution inside backticks runs its script" '3: discarded-status'
+
+cat > "$D/scripts/worker.sh" <<'EOS'
+out=`echo \`echo \\\$(bash <<'SH' 2>&1
+verify() {
+  local result=\\\$(false)
+}
+verify
+SH
+)\``
+EOS
+check_worker_lines "J43 escaped command substitution inside nested backticks runs its script" '3: discarded-status'
+
+cat > "$D/scripts/worker.sh" <<'EOS'
+bash 3<<SH 0<&3- </dev/null
+verify() {
+  local result=$(printf value)
+}
+SH
+EOS
+bash -n "$D/scripts/worker.sh" || fail "J44 invalid fixture"
+out="$(run_check "$D")"; rc=$?
+[ "$rc" -eq 0 ] && grep -q ' 0 finding(s)' <<<"$out" && grep -q ' 0 partial scan(s)' <<<"$out"
+ck $? "J44 moved fd displaced from stdin stays inert"
+
+cat > "$D/scripts/worker.sh" <<'EOS'
+bash 3<<SH 0<&3-
+verify() {
+  local result=\$(false)
+}
+SH
+EOS
+check_worker_lines "J44 moved fd without displacement still executes its script" '3: discarded-status'
+
 # ── F. the real tree ────────────────────────────────────────────────────────hdr "F. the repo's own scan set is clean under the shipped baseline (this is what CI enforces)"
 
 out="$(bash "$CHECK" 2>&1)"; rc=$?
