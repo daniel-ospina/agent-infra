@@ -738,7 +738,7 @@ case_inspect_race() {
         printf '%s\n' "$err" >"$base/inspect.err"
         out="$(DK_IMG_MODE=1 RD_OWNER="$owner" run_owner "$base" --apply)"; rc=$?
         case_check "$([ "$rc" = 0 ] && grep -q 'census=ok .*unmeasurable=0 ' <<<"$out" && echo 0 || echo 1)" "complete scan after $err"
-        case_check "$([ "$(grep '^image rm ' "$base/calls")" = 'image rm unused:old' ] && echo 0 || echo 1)" "remove only unused image after $err"
+        case_check "$([ "$(grep '^image rm ' "$base/calls")" = 'image rm unused:old' ] && echo 0 || echo 1)" "protect the inspected survivor's image and remove only unused:old after $err"
     done
     case_check "$(called "$base" 'inspect --type=container --format' && echo 0 || echo 1)" "avoid generic inspect masking daemon errors"
     # Docker can report the same missing-container message for HTTP 403, 500 and 404.
@@ -782,6 +782,36 @@ case_inspect_race() {
         case_check "$(called "$base" 'inspect --type=container' && echo 0 || echo 1)" "reached inspect for $err"
         case_check "$([ "$rc" = 0 ] && grep -q 'census=partial .*unmeasurable=1 ' <<<"$out" && echo 0 || echo 1)" "partial census on $err"
         case_check "$(called "$base" 'image rm' && echo 1 || echo 0)" "zero removals on $err"
+    done
+    return $((CASE_FAIL > 0))
+}
+
+# The replacement starts after the image-reference listing. Even a non-forced
+# removal can untag app:active while app:other still names the same image.
+case_inspect_replacement() {
+    local owner="$1" base out rc gone replacement db app live scenario
+    gone="$(printf '%064d' 1)"
+    replacement="$(printf '%064d' 2)"
+    db="$(printf '%064d' 3)"
+    app="sha256:$(printf '%064d' 4)"
+    live="sha256:$(printf '%064d' 5)"
+    for scenario in alone with-survivor; do
+        base="$(mk_state "$T/replacement-$scenario")"
+        printf '%s\tapp:active\n%s\tapp:other\n' "$app" "$app" >"$base/images"
+        printf '%s\t\n' "$ANCIENT" >"$base/imeta.$app"
+        printf '%s\n' "$app" >"$base/cimg.$replacement"
+        printf '%s\n' "$gone" >"$base/ps-cids"
+        printf 'Error response from daemon: No such container: %s\n' "$gone" >"$base/inspect.err"
+        printf '%s\n' "$replacement" >"$base/recheck"
+        if [ "$scenario" = with-survivor ]; then
+            printf '%s\n' "$db" >>"$base/ps-cids"
+            printf '%s\n' "$live" >"$base/cimg.$db"
+            printf '%s\n' "$db" >>"$base/recheck"
+        fi
+        out="$(DK_IMG_MODE=1 RD_OWNER="$owner" run_owner "$base" --apply)"; rc=$?
+        case_check "$([ "$rc" = 0 ] && grep -q 'census=partial .*unmeasurable=1 ' <<<"$out" && echo 0 || echo 1)" "partial census on replacement ($scenario)"
+        case_check "$(grep -qF 'lists a newly observed container absent from the inspected census' <<<"$out" && echo 0 || echo 1)" "identify replacement ($scenario)"
+        case_check "$(called "$base" 'image rm' && echo 1 || echo 0)" "zero removals on replacement ($scenario)"
     done
     return $((CASE_FAIL > 0))
 }
@@ -916,6 +946,7 @@ expect_pass "J  a leading-zero / non-numeric / zero age floor is REFUSED at star
 expect_fail "J mutant: the leading-zero refusal removed (octal read as decimal)"          case_j "$MUT_J_SEAM"
 
 expect_pass "ARM4 classifies vanished containers and refuses incomplete scans" case_inspect_race "$OWNER"
+expect_pass "ARM4 protects multi-tag images when a replacement appears during recheck" case_inspect_replacement "$OWNER"
 expect_pass "K  Docker 29 null-label fallback reaps aged unused image and respects guards" case_k "$OWNER"
 expect_fail "K mutant: ci.persist check neutered (persisted image removed)"                case_k "$MUT_K_PERSIST"
 expect_fail "K mutant: container-reference check neutered (in-use image removed)"          case_k "$MUT_K_INUSE"
