@@ -626,7 +626,10 @@ fi
 if [ "$PROVIDER" = codex ] && [ "$KEY_SOURCE" = codex-login ] && [ "${LANE_PREFLIGHT_SKIP_CODEX_QUOTA:-}" != 1 ]; then
   _pf_dir="$(dirname -- "${BASH_SOURCE[0]}")"
   _pf_helper="$_pf_dir/../../tools/fleet/codex_rate_limit.py"
-  [ -f "$_pf_helper" ] || _pf_helper="${HOME:-}/.pi/agent/scripts/fleet/codex_rate_limit.py"
+  for _pf_home in "${CELL_HOME:-}" "${HOME:-}"; do
+    [ -f "$_pf_helper" ] && break
+    [ -n "$_pf_home" ] && _pf_helper="$_pf_home/.pi/agent/scripts/fleet/codex_rate_limit.py"
+  done
   if [ -f "$_pf_helper" ] && _pf_quota="$(CODEX_BIN="$CODEX_CMD" python3 "$_pf_helper" sync 2>/dev/null)" &&
      _pf_detail="$(python3 -c '
 import json, sys

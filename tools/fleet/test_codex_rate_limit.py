@@ -94,6 +94,20 @@ class QuotaTest(unittest.TestCase):
         self.assertTrue(reply["blocked"])
         self.assert_reaped()
 
+    def test_unknown_reset_keeps_exhaustion_until_healthy_reading(self):
+        for primary, secondary in ((None, 4102444800), (4102444800, None)):
+            with self.subTest(primary=primary, secondary=secondary):
+                os.environ["RESULT"] = json.dumps({"rateLimits": {
+                    "primary": {"usedPercent": 100, "resetsAt": primary},
+                    "secondary": {"usedPercent": 105, "resetsAt": secondary}}})
+                result = self.cli("sync")
+                self.assertTrue(result["blocked"])
+                self.assertIsNone(result["resets_at"])
+                self.assertIsNone(result["until"])
+                self.assertTrue(quota.update_latch(self.state, "status", now=4102444801)["active"])
+                self.set_reading(99)
+                self.assertFalse(self.cli("sync")["active"])
+
     def test_timeout_and_partial_line(self):
         for mode in ("hang", "partial"):
             with self.subTest(mode=mode):

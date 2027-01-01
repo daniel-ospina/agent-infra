@@ -511,7 +511,7 @@ ck "T25 --claim-key + --fallback-headless is refused rc=2 usage (rc=$fb_claim_rc
   "$([ "$fb_claim_rc" -eq 2 ] && [ "$(jsonf refused "$fb_claim")" = "usage" ] && echo 0 || echo 1)"
 
 # ── T26-T29: codex auth probe & T3_LANE_PROVIDER / T3_LANE_MODEL defaults (#5009) ──────────
-unset CODEX_RATE_LIMIT_LATCH_PATH
+unset CODEX_RATE_LIMIT_LATCH_PATH CELL_HOME
 cat > "$BIN/codex" <<'PY'
 #!/usr/bin/env python3
 import json, os, sys
@@ -596,6 +596,12 @@ cp "$ROOT/tools/fleet/codex_rate_limit.py" "$H_CODEX/.pi/agent/scripts/fleet/"
 farmed="$(quota_probe CX_PCT=100)"; farmed_rc=$?
 ck "T27f farm-only helper detects exhaustion" \
   "$([ "$farmed_rc" -eq 78 ] && [ "$(jsonf provider_quota_ok "$farmed")" = false ] && echo 0 || echo 1)"
+mkdir -p "$TMP/login"
+split="$(quota_probe CELL_HOME="$H_CODEX" HOME="$TMP/login" CX_PCT=100)"; split_rc=$?
+ck "T27g split-home helper detects exhaustion (rc=$split_rc)" \
+  "$([ "$split_rc" -eq 78 ] && [ "$(jsonf eligible "$split")" = false ] &&
+     [ "$(jsonf provider_quota_ok "$split")" = false ] &&
+     [ -s "$TMP/login/.pi/agent/state/codex-rate-limit-latch.json" ] && echo 0 || echo 1)"
 unset quota_launcher
 
 # T28: missing codex binary refuses probe with rc=78, eligible=false, provider_auth_ok=false

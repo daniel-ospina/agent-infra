@@ -75,8 +75,10 @@ def _reading(result):
         if reset is not None and (type(reset) is not int or reset < 0):
             raise ValueError("invalid reset")
         windows.append((pct, reset))
-    # If both windows bind, the later reset is when both can be available.
+    # A later reset only bounds recovery if every exhausted window has a known reset.
     pct, reset = max(windows, key=lambda w: (min(w[0], 100), w[1] or 0))
+    if any(used >= 100 and until is None for used, until in windows):
+        reset = None
     # This latch tracks window usage only. Account permission is separate.
     plan = snapshot.get("planType")
     return {"quota_ok": pct < 100, "used_pct": pct, "resets_at": reset,

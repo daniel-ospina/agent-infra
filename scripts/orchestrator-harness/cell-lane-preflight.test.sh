@@ -933,6 +933,15 @@ quota_out="$(quota_preflight CX_PCT=101)"; quota_rc=$?
 [ "$quota_rc" -eq 3 ] && [ -f "$A39/rpc" ] && [ ! -e "$A39/exec" ] \
   && ok "A39 exhausted OAuth avoids exec" || bad "A39 exhausted rc=$quota_rc: $quota_out"
 assert_has "A39 quota evidence" "LANE_CAPABILITY=refused why=codex-rate-limited used_pct=101 resets_at=4102444800 plan=pro" "$quota_out"
+cell_scripts="$A39/cell/.pi/agent/scripts"
+mkdir -p "$cell_scripts/fleet" "$A39/login"
+cp "$TARGET" "$cell_scripts/"
+cp "$HERE/../../tools/fleet/codex_rate_limit.py" "$cell_scripts/fleet/"
+split_out="$(TARGET="$cell_scripts/cell-lane-preflight.sh" quota_preflight \
+  CELL_HOME="$A39/cell" HOME="$A39/login" CX_PCT=100)"; split_rc=$?
+[ "$split_rc" -eq 3 ] && [[ "$split_out" == *why=codex-rate-limited* ]] && [ ! -e "$A39/exec" ] \
+  && [ -s "$A39/login/.pi/agent/state/codex-rate-limit-latch.json" ] \
+  && ok "A39 split-home helper refuses before exec" || bad "A39 split-home rc=$split_rc: $split_out"
 for mode in CX_PCT=broken CX_PCT=42; do
   quota_preflight "$mode" >/dev/null && [ -f "$A39/rpc" ] && [ -s "$A39/exec" ] \
     && ok "A39 $mode still executes" || bad "A39 $mode blocked execution"

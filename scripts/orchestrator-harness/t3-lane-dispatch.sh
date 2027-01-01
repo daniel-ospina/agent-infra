@@ -338,8 +338,11 @@ PY
     _codex_bin="$(_t3ld_find_codex 2>/dev/null || printf '')"
   fi
 
-  local _quota_helper="$_T3LD_HARNESS/../../tools/fleet/codex_rate_limit.py"
-  [ -f "$_quota_helper" ] || _quota_helper="${HOME:-}/.pi/agent/scripts/fleet/codex_rate_limit.py"
+  local _quota_home _quota_helper="$_T3LD_HARNESS/../../tools/fleet/codex_rate_limit.py"
+  for _quota_home in "${CELL_HOME:-}" "${HOME:-}"; do
+    [ -f "$_quota_helper" ] && break
+    [ -n "$_quota_home" ] && _quota_helper="$_quota_home/.pi/agent/scripts/fleet/codex_rate_limit.py"
+  done
   _out="$(python3 - "$_prov" "$_t3_home" "$_t3_ver" "$_allow_unconn" "$_status_file" "$_connect_file" "$_ts_status_file" "$_ts_serve_file" "$_codex_bin" "$_quota_helper" <<'PY'
 import json, os, subprocess, sys, urllib.parse
 
