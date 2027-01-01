@@ -383,6 +383,12 @@ export function scopeToolArguments(route, toolName, params) {
     };
   }
   const args = params && typeof params === "object" && !Array.isArray(params) ? { ...params } : {};
+  // The hosted v2 surface wraps deferred tools in tortoise_*_tool(name=…).
+  // Mirrors Tortoise mcp_bridge._inject_graph_argument: unwrap the inner name
+  // before applying GRAPH_ARGUMENT_EXCLUDED (workspace-surface tools take no graph).
+  if (DISPATCHER_TOOLS.has(toolName) && typeof args.name === "string" && GRAPH_ARGUMENT_EXCLUDED.has(args.name)) {
+    return { ok: true, arguments: params };
+  }
   if (DISPATCHER_TOOLS.has(toolName) && args.arguments && typeof args.arguments === "object" && !Array.isArray(args.arguments)) {
     const nested = args.arguments;
     if (Object.prototype.hasOwnProperty.call(nested, "graph") && nested.graph !== undefined && nested.graph !== null) {
@@ -425,7 +431,7 @@ export function isTrustedTortoiseEndpoint(url) {
     return true;
   }
   if (parsed.protocol === "http:" || parsed.protocol === "https:") {
-    return host === "127.0.0.1" || host === "localhost" || host === "::1";
+    return new Set(["127.0.0.1", "localhost", "::1", "[::1]"]).has(host);
   }
   return false;
 }

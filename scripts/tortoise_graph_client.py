@@ -278,7 +278,7 @@ def _trusted_endpoint(url):
     if u.scheme == "https" and host == "api.premiselabs.co" and (u.port in (None, 443)):
         return u.path.rstrip("/") in ("/mcp", "")
     if u.scheme in ("http", "https"):
-        return host in ("127.0.0.1", "localhost", "::1")
+        return host in ("127.0.0.1", "localhost", "::1", "[::1]")
     return False
 
 
@@ -312,7 +312,16 @@ def _configure_route():
             sys.exit(3)
 
 
-def _route_graph_for_tool(name):
+def _effective_tool_name(name, args):
+    # Mirrors Tortoise mcp_bridge._inject_graph_argument: v2 dispatchers wrap
+    # deferred tools in {name, arguments}; unwrap before excluded/tier checks.
+    if name in ("tortoise_read_tool", "tortoise_write_tool", "tortoise_admin_tool") \
+            and isinstance(args, dict) and isinstance(args.get("name"), str):
+        return args["name"]
+    return name
+
+
+def _route_graph_for_tool(name, args=None):
     """The project graph to inject for one tool call, respecting read/write tier.
 
     Mirrors extensions/shared/tortoise-route.mjs graphForToolCall / Tortoise
@@ -321,7 +330,8 @@ def _route_graph_for_tool(name):
     """
     if ROUTE.get("kind") != "route":
         return None, None
-    if not name or name in _GRAPH_ARGUMENT_EXCLUDED:
+    effective = _effective_tool_name(name, args)
+    if not effective or effective in _GRAPH_ARGUMENT_EXCLUDED:
         return None, None
     if name in _GRAPH_WRITE_TOOL_NAMES:
         if ROUTE.get("writeGraphPresent") and ROUTE.get("writeGraph") is not None:
@@ -344,11 +354,15 @@ def _v2_tool_call(name, args):
     the explicit repo graph for the call's read/write TIER. The UNSCOPED path
     keeps its byte-compatible legacy requests for existing consumer fixtures.
     """
-    graph, route_err = _route_graph_for_tool(name)
+    args = dict(args or {})
+    effective = _effective_tool_name(name, args)
+    if effective in _GRAPH_ARGUMENT_EXCLUDED:
+        # Workspace-surface excluded tool: keep the call as-is (no graph argument).
+        return name, args
+    graph, route_err = _route_graph_for_tool(name, args)
     if route_err:
         sys.stderr.write("GRAPH-UNROUTED: %s\n" % route_err)
         sys.exit(3)
-    args = dict(args or {})
     if "graph" in args and args.get("graph") not in (None, graph):
         sys.stderr.write("GRAPH-ROUTE-CONFLICT: arguments target %r but the repo route pins %r\n"
                          % (args.get("graph"), graph))

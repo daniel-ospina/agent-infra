@@ -1968,6 +1968,24 @@ await test("scopeToolArguments injects the repo graph on read and write calls an
   const excluded = scopeToolArguments(route, "list_workspace_sources", {});
   equal(excluded.ok, true);
   equal((excluded.arguments as Record<string, unknown>).graph, undefined);
+  // v2 dispatcher-wrapped excluded tools: unwrap the inner name before the
+  // exclusion check (no graph injected, no false refusal on read-only routes).
+  const excludedAdmin = scopeToolArguments(route, "tortoise_admin_tool", {
+    name: "configure_workspace_source",
+    arguments: { source: "github", action: "list" },
+  });
+  equal(excludedAdmin.ok, true);
+  deepEqual(excludedAdmin.arguments, {
+    name: "configure_workspace_source",
+    arguments: { source: "github", action: "list" },
+  });
+  const readOnlyRoute = resolveTortoiseRoute(agentInfraRepo({ write_graph: null, read_graphs: ["g_read"] }, "consumer-app").nested);
+  const excludedRead = scopeToolArguments(readOnlyRoute, "tortoise_read_tool", {
+    name: "list_workspace_sources",
+    arguments: {},
+  });
+  equal(excludedRead.ok, true, "excluded v2 tool is not falsely refused on a read-only route");
+  equal((excludedRead.arguments as Record<string, unknown>).graph, undefined);
 
   const noneRoute = { kind: "none" };
   const untouched = { query: "x" };
@@ -1995,6 +2013,14 @@ await test("prepareTortoiseConnectConfig adds narrowing headers, prefers the sco
   equal(workspace.ok, true);
   equal(workspace.config.headers.Authorization, "Bearer tt_workspace", "workspace key used with narrowing headers");
   equal(workspace.config.headers["X-Tortoise-Write-Graph"], AGENT_INFRA_GRAPH);
+
+  const ipv6Loopback = prepareTortoiseConnectConfig(
+    { ...cfg, url: "http://[::1]:8080/mcp/" },
+    route,
+    { TORTOISE_AGENT_INFRA_API_KEY: "tt_scoped" },
+  );
+  equal(ipv6Loopback.ok, true, "loopback IPv6 self-host is trusted for the scoped key");
+  equal(ipv6Loopback.config.headers.Authorization, "Bearer tt_scoped");
 
   const conflict = prepareTortoiseConnectConfig(
     { ...cfg, headers: { ...cfg.headers, "X-Tortoise-Write-Graph": "g_2b7e4c9d1a6f8035" } },
