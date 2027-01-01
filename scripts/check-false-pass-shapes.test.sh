@@ -3260,6 +3260,16 @@ EOS
 check_worker_lines "J45 ANSI-C quoted multiline assignment with escaped quote" '4: discarded-status'
 
 cat > "$D/scripts/worker.sh" <<'EOS'
+A=$'a
+$(' bash <<'SH' 2>&1
+verify() {
+  local result=$(false)
+}
+SH
+EOS
+check_worker_lines "J45 ANSI-C quoted multiline assignment with literal substitution opener" '4: discarded-status'
+
+cat > "$D/scripts/worker.sh" <<'EOS'
 env "A=a
 b" bash <<'SH' 2>&1
 verify() {
@@ -3288,6 +3298,16 @@ verify() {
 SH
 EOS
 check_worker_lines "J45 multiline double-quoted redirect before heredoc opener" '4: discarded-status'
+
+cat > "$D/scripts/worker.sh" <<'EOS'
+bash 2>"/tmp/a
+" <<'SH'
+verify() {
+  local result=$(false)
+}
+SH
+EOS
+check_worker_lines "J45 multiline double-quoted redirect with closing quote alone on next line" '4: discarded-status'
 
 cat > "$D/scripts/worker.sh" <<'EOS'
 A="a
@@ -3373,14 +3393,23 @@ EOS
 check_worker_lines "J47 nested spaced subshell leading numbered fd heredoc on bash" '3: discarded-status'
 
 cat > "$D/scripts/worker.sh" <<'EOS'
-((3<<'SH' bash 0<&3-
+((3<<'SH' bash 0<&3-) )
 verify() {
   local result=$(false)
 }
 SH
-) )
 EOS
 check_worker_lines "J47 nested adjacent subshell leading numbered fd heredoc on bash" '3: discarded-status'
+
+cat > "$D/scripts/worker.sh" <<'EOS'
+((3<<'SH' cat >/dev/null) )
+local ignored=$(false)
+SH
+EOS
+bash -n "$D/scripts/worker.sh" || fail "J47 nested adjacent cat fixture invalid"
+out="$(run_check "$D")"; rc=$?
+[ "$rc" -eq 0 ] && grep -q ' 0 finding(s)' <<<"$out" && grep -q ' 0 partial scan(s)' <<<"$out"
+ck $? "J47 nested adjacent subshell quoted heredoc stays inert"
 
 # ── F. the real tree ────────────────────────────────────────────────────────hdr "F. the repo's own scan set is clean under the shipped baseline (this is what CI enforces)"
 
