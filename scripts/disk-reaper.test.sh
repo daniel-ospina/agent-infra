@@ -2875,8 +2875,13 @@ cat >"$T/t55/bin/gh" <<'SHIM'
 # normally with no open PRs. This is the cell failure in one line — an installed, working tool whose
 # credentials are absent for THIS pass's HOME.
 case "$*" in
-    *t55-bad*) exit 4 ;;
-    *) : ;;
+    *t55-bad*)
+        if [ "${T55_BAD_CREDENTIALS:-}" = 1 ]; then
+            echo 'gh: Bad credentials (HTTP 401)' >&2
+            exit 1
+        fi
+        exit 4 ;;
+    *) echo "@end" ;;
 esac
 exit 0
 SHIM
@@ -2931,6 +2936,9 @@ assert_contains "$OUT" "skipped_worktree=$REPO_BAD[gh-not-authenticated(rc=4)]" 
     "T55 --print-status carries the skipped repo and its reason"
 assert_absent "$ST_T55" "cannot run: " \
     "T55 the class RAN, so it is never reported as \`cannot run\` (that field means could-not-be-set-up)"
+OUT="$(T55_BAD_CREDENTIALS=1 GH_BIN="$T/t55/bin/gh" run_reaper --apply --repo "$REPO_BAD" --aged-days 7 --only worktree 2>&1)"; RC=$?
+assert_eq "$RC" 3 "T55 gh exit 1 with HTTP 401 keeps the class fail-closed"
+assert_contains "$OUT" "skipped=$REPO_BAD reason=gh-not-authenticated(rc=4)" "T55 a 401 names the repo and auth remedy"
 # and the reason survives a repo path that CONTAINS A SPACE: the skip line carries the path, so a
 # parser anchored on `skipped=<first token>` would silently anonymise exactly the repos most likely to
 # live under a hand-made directory — turning a named skip back into the class-wide verdict.

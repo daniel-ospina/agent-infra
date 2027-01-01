@@ -26,7 +26,7 @@ only code that deletes:
 |---|---|---|
 | `uv` | `scripts/pi-cache-reap.sh` (#1987) | machine-global uv/npm/pip caches, bounded **by size** (`CACHE_REAP_MAX_MB`, default 2048 per cache), prune-then-escalate |
 | `venv` | `scripts/reap-lane-venvs.sh` (#1932 / #1949) | per-worktree `.venv`s whose lane is gone, proven by three liveness witnesses; fail-closed |
-| `worktree` | `scripts/pi-reap-worktrees.sh` (#1095) **+** `scripts/reap-abandoned-worktrees.sh` (#2542) | the first arm: clean, reachable, holder-free checkouts; merged heads are exempt from the 7-day floor. The second arm: abandoned LINKED worktree directories under a scratch root — age > 180 min **and** no live process's cwd/exe inside (see *The two classes that were missing* below) |
+| `worktree` | `scripts/pi-reap-worktrees.sh` (#1095) **+** `scripts/reap-abandoned-worktrees.sh` (#2542) | The first arm checks registered checkouts. The second checks abandoned linked worktrees and gitless scratch trees under a scratch root. Both scratch types have a 180-minute default age floor and require liveness checks. |
 | `duplicate-install` | `scripts/reap-duplicate-installs.sh` (#2542) | surplus copies of the same tool install (a runner family): only copies **proven idle** are removed, the newest is always kept, the last copy is never removed |
 | `runner-work` | `scripts/reap-runner-work.sh` (2026-10-28, #3043 is the sibling sink) | the CI runners' `_work` checkout dirs — **19 G** measured in six dirs on a box at 98%: an entry is removed only when **nothing in it (its own top dir included) has been written for longer than the mtime floor** (default 7200 s — the only empirically validated value;
 the shipped 3600 s was half of it — see the class note below), and the vendor's whole under-`_work` namespace is deliberately retained — `_temp`, `_actions`, `_tool`, `_update`, plus **any `_`-prefixed name the table has not seen** — from ONE declared table (`WORK_LAYOUT`), never a second literal list |
@@ -157,22 +157,28 @@ alarms (see **Exit codes** below).
 **The PR-state probe is the one refusal that is PER REPO** (#2443). It needs a credential store, and
 that store is per-`HOME` (`$HOME/.config/gh`, or `GH_TOKEN`); the installed unit renders
 `Environment=HOME={{HOME}}`, so the unit's own `HOME` decides whether the class can run at all. When
-the probe cannot answer, only the repo it could not answer FOR is skipped: its checkouts are left
-untouched (a checkout whose PR state is unknown is never removed) while the other repos in the same
-pass are still reclaimed. The skip is named twice — `skipped=<repo> reason=<why>` on the class output
-and `skipped_worktree=` in the pass record — and the class verdict stays **fail-closed (3)**: skipping
-a repo is not a pass. `reason=` says which thing failed, because the remedies differ:
+the initial open-PR query fails, the reaper skips that repo before removing anything.
+Other repos can still run. Look for `skipped=<repo> reason=<why>` on the class output
+and `skipped_worktree=` in the pass record. The class exits **3** even if other repos
+succeeded. A later failure during PR history checks can leave a partial result
+(`pr_merged=degraded`, also exit 3). Check `removed=`, `failed=`, and `late_preserved=` (or the log for ephemeral cleanup) before assuming nothing changed.
 
 | `reason=` | what it means |
 |---|---|
 | `gh-not-authenticated(rc=4)` | `gh` is installed and working but has no credentials for this pass's `HOME`. The remedy is the unit's `HOME` (or `GH_TOKEN`), **not** an install |
 | `gh-missing(rc=127)` | `gh` is not executable for the pass (`GH_BIN`) |
 | `gh-timeout(rc=124)` | `gh` did not answer within `REAP_WT_GH_TIMEOUT` |
-| `gh-error(rc=N)` | the query failed for another reason; the pass log carries `gh`'s own message |
+| `gh-open-pr-list-failed(rc=N)` | the open list query failed for another reason |
+| `gh-open-pr-list-unreadable` | the open list was malformed or incomplete, even though the command succeeded |
+| `gh-error(rc=N)` | repeated per-head lookups failed |
+| `origin-probe-unreadable` or `invalid-repo-slug` | check the origin URL and any `REAP_WT_REPO_SLUG` override |
 | `origin-probe-failed(rc=N)` | the repo's `origin` remote could not be read — a git problem, never an auth one |
 | `origin-probe-timeout(rc=124)` | the bounded `git remote get-url origin` did not answer in `REAP_WT_GIT_TIMEOUT` |
 | `git-missing(rc=127)` | `git` is not executable for the pass (`GIT_BIN`) |
-| `scratch-unwritable` | the probe could not create its one scratch file (the path is named in the line above it) |
+| `scratch-unwritable` | the probe could not create its scratch files. Check free space and permissions under `TMPDIR` |
+| `row-store-not-empty` | the supplied row file contains earlier data. Unset `REAP_WT_PR_ROWS_FILE` or use a fresh empty file |
+| `row-store-unwritable` | the probe could not save the open PRs for lookup |
+| `backoff` | a previous PR check failed and the repo's filesystem is still below the free-space floor |
 
 A token never contains a space, so a repo path or a `TMPDIR` with a space in it cannot split the line
 and turn a named skip back into an anonymous class-wide verdict.
@@ -385,12 +391,33 @@ whose age alone would have condemned them — `cell-wt-tmainred70` (226 m), `cel
 `cell-wt-trebase6` (823 m), `cell-wt-venvlink` (1,080 m), `wt-pinfix` (2,200 m) — each with a live
 process inside it. A reaper without that arm deletes live work, which is worse than a full disk.
 
-**What is a candidate, exactly** — a directory immediately under a scratch root (`--root`, default
+**Linked worktrees** are directories immediately under a scratch root (`--root`, default
 `/tmp`) whose `.git` is a **file**, i.e. a *linked* worktree. That one test is what keeps this from
 being a reaper for the machine: a primary checkout's `.git` is a *directory*, so `/tmp/cell-ai` (the
 hub) and `/tmp/cell-t3` (the cell's repo) cannot be reached by an age or liveness accident; depth 1
-means `/tmp/cell-home/...` (state, harness pins) is not swept; and a directory that is not a checkout
-at all is never touched.
+means `/tmp/cell-home/...` (state, harness pins) is not swept. The hourly wrapper also passes
+`--include-gitless` unless `DISK_REAPER_GITLESS=0`.
+
+**Gitless scratch** requires Python 3.7+ and readable Linux procfs. The directory and every
+descendant, including hidden entries, must be at least 180 minutes old by default. The walk
+does not follow symlinks. Mounts, virtualenv roots, nested Git repositories, runner installs and pooled
+`_work` trees are preserved. The delegate also protects the configured runner root, temp and
+workspace paths, even with a custom keep list.
+
+The delegate verifies `/proc/self/mountinfo` (failing closed on any `hidepid != 0` option on
+`/proc`), confirms its own probe PID appears and is verified in `/proc`, and requires readable
+`/proc/<pid>/cmdline` across all UIDs. Verified Linux kernel threads (`PF_KTHREAD`, empty
+`cmdline`, and parent `0` or `2`) are skipped and counted (`kthreads=`). For normal same-UID
+processes, the delegate checks `exe`, `cwd`, and open file descriptors across every thread
+(`task/<tid>`); an open file keeps the whole tree (`reason=live-fd`). Under an unprivileged
+caller such as the scheduled `User=cmux` timer, a `PermissionError` on `exe`/`cwd`/`fd`/`task`
+is skipped and declared only for other-UID processes (`other_uid=`) or same-UID processes that
+hold extra permitted capabilities or have root-owned non-dumpable procfs entries such as
+`systemd --user` and `(sd-pam)` (`privileged=`); those counts appear in the candidate/reaped
+record and `SUMMARY`. Callers running as `root` (`euid == 0`) never skip `PermissionError`.
+Before removal the delegate repeats the tree and process checks and verifies that the directory
+still has the same device and inode. These checks narrow the race window. They cannot prevent a
+process from entering after the last check.
 
 **The rest of the contract is kept verbatim (#2542 / #2594):**
 
@@ -411,9 +438,14 @@ at all is never touched.
   "cannot prove this pass owns it" is never a licence to delete;
 * when the process list cannot be read **at all**, the sweep is *skipped* and says so
   (`SKIP reason=census-unreadable`, exit 3) — "could not enumerate" is never read as "nothing is live".
-  A **partial** read (another uid's `/proc` entries are unreadable) is a real census and is reported
-  with its population size; refusing on a partial read would make the sweep inert on every real box,
-  which is the inert-enforcer shape this family exists to remove;
+  The linked arm accepts a partial census. The gitless arm keeps the tree and reports exit 3
+  for an incomplete process check (`census-unreadable`) or unavailable probe (`probe-unavailable`),
+  including missing probe self PID, any `hidepid != 0` option on `/proc`, unreadable
+  `/proc/self/mountinfo`, unreadable `cmdline` on any live PID, non-kthread missing `exe`, or any
+  same-UID permission/read error (and any `PermissionError` when running as `root`). Under
+  unprivileged `User=cmux`, verified kernel threads (`kthreads=`), unread other-UID processes
+  (`other_uid=`), and higher-capability or root-owned non-dumpable same-UID helpers
+  (`privileged=`) are declared in the pass output and `SUMMARY`.
 * the report is a **`df` delta** taken by the entry point, never a `du` sum.
 
 **The third dial, `--dirty keep|reap` (default `keep`).** A candidate whose `git status --porcelain`
@@ -786,7 +818,7 @@ floor alone is not proof of death. Filed as **#3043**, not implemented here.
 have an owner, so "nothing sweeps `/tmp`" is no longer true and this paragraph would otherwise be read as
 that claim: `scripts/reap-abandoned-worktrees.sh --include-gitless` (reached from the pass's abandoned
 arm, `DISK_REAPER_GITLESS=0` off-switch) sweeps a `/tmp/<name>` scratch tree with **no `.git` at all**,
-using the liveness witness the objection above asks for (a live-pid cwd/exe census, `reason=live-cwd`)
+using the cwd, executable and open descriptor checks described above
 plus a keep list (`REAP_AW_GITLESS_KEEP`, default `/tmp/actions-runner:/tmp/venv-shared*`).
 **#3278 changed WHEN #3272's count ceiling is charged, not its size.** The ceiling (`REAP_AW_GITLESS_MAX`,
 default 10 per root) is still the bound on destructive capacity, and it is now taken **after the age
@@ -1261,32 +1293,43 @@ row": with the remote unreadable the report says `main_proof=unavailable` while
 pass-level and the per-row `proof=` cites the actual command (`merge-base
 --is-ancestor <sha> <main>`).
 
-**Rule 4 is why this exists.** `git merge-base --is-ancestor` cannot see a squash
-merge: the branch head is not an ancestor of `main` even though the work landed. So a
-fully landed, clean, holder-free checkout was loggable only as `no upstream — cannot
-prove it is pushed` and kept indefinitely. Measured on cell-4: `/tmp/cell-wt-p9555b`
-was clean, its PR **#9862 was MERGED**, and removing it freed **6004 MB**. The read is
-ONE batched `gh pr list --state all --json headRefName,state,number,headRefOid` per
-pass — never one call per worktree (the fleet's `gh` budget is real) — and it now runs
-for **detached** records too, matched by `headRefOid`, because a detached head has no
-branch name to match and is exactly the class that sat unprovable.
+**Open PRs block removal, including under rule 3** (#4371, #4060). Each GitHub repo
+gets one `gh pr list --state open` query, bounded by `REAP_WT_GH_TIMEOUT` (default
+20 seconds per call). A match on either branch name or head SHA protects the checkout,
+including a detached HEAD. With a complete list, an ancestor of main needs no PR
+history lookup. For other clean candidates, the reaper looks up history by branch
+or commit and caches each answer for the pass. This lets rule 4 recognize squash
+merges that ancestry misses. A merged PR counts only when its `headRefOid` equals
+the checkout's HEAD, so reusing a branch name cannot prove that new work landed.
 
-⛔ **A branch NAME is not identity, and the limit is not a licence.** A merged PR is
-matched to this checkout by its `headRefOid`, which must equal this HEAD: after a
-branch lands, the next lane can check the same name out again and commit new work, and
-a name-only match would "prove" that unlanded work disposable (the revocable-ref waiver
-at rule P rests on the same equality — GitHub holds the **PR's** sha, not necessarily
-this one). And because `--state all` spends ONE limit on every state, a repo with a long
-merged history can exhaust it; gh then returns the newest N rows and silently drops the
-rest. An absent row is NOT "no PR" — inside the floor it is rule 6, past the floor the
-aged rule — so a row count AT `REAP_WT_PR_LIMIT` is a **refusal** (exit 3, nothing
-removed), never a KEEP: a live branch must not be reaped on a list that never
-contained it. The bound therefore has to exceed the largest repo's total PR
-count — **`REAP_WT_PR_LIMIT` defaults to 5000** because `daniel-ospina/tortoise`
-measured **3,987** PRs across all states on 2026-10-24, and a default below that
-would refuse every pass on the very repo with the most worktrees (a reaper that
-reaps nothing is the failure this change exists to remove). `gh` pages past 1000,
-so a bigger repo is a bigger number here, not a code change.
+If the open list reaches `REAP_WT_OPEN_PR_LIMIT` (default 500), the reaper keeps
+those open rows and supplements them by paging through the base repo’s open PRs
+under the same timeout. This covers fork heads that a commit lookup can miss.
+An unreadable, duplicate, or short paginated listing aborts the pass. The reaper
+also checks each clean candidate individually **before** rule 3.
+There is no need to tune a limit to the repo's total PR count. Remove legacy
+`REAP_WT_PR_LIMIT` overrides. The reaper still validates them but ignores their value.
+
+A failed or truncated lookup for an individual head preserves the checkout as
+`pr-unverifiable`. The defaults are 100 rows per head (`REAP_WT_PR_HEAD_LIMIT`)
+and 256 calls per pass (`REAP_WT_PR_HEAD_MAX_CALLS`). Reaching the row limit makes
+that answer unverifiable. Exhausting the call budget preserves candidates that still
+need a lookup. Three consecutive failures (`REAP_WT_PR_HEAD_MAX_FAILURES`) on
+either branch or commit lookups stop further history calls and force exit 3.
+An authentication failure or missing `gh` triggers this immediately.
+
+**Low disk space.** If a PR check aborts before touching the repo (no removal,
+failed removal, or pre-delete ephemeral cleanup) and free space is below
+`REAP_WT_DISK_FLOOR_MB`, the reaper tries to record a retry deadline in
+`$STATE_DIR/reap-backoff.<repo>.<cksum>`, keyed by the canonical repo path.
+A later pass skips only that repo until space recovers or the deadline expires.
+`REAP_WT_BACKOFF_SECONDS` defaults to 3600. Set it to 0 to ignore existing deadlines
+and stop creating them. If overriding `REAP_WT_BACKOFF_FILE`, use a distinct path per repo.
+
+At pass start, a log over `REAP_WT_LOG_MAX_BYTES` (default 4 MiB, 0 disables)
+is shortened in place, keeping the newest half of the configured limit. If the
+tail cannot be retained, the reaper can empty the log without allocating a second
+file on the full disk. Look for `LOG CAPPED(tail)` or `LOG CAPPED(zero)`.
 
 **Rule 7 is the freshness floor, and its witness is two-sided.** A lane dispatched
 minutes ago is detached at `main`, clean and holder-free for exactly the same reason an
@@ -1657,14 +1700,14 @@ at `CLASS_TIMEOUT`, so `df` ANSWERED and the class's own ledger did not; blaming
 operator to the mount for a cut-short ledger. `freed_mb_unmeasured=` stays a single list either way
 ("whose reclaim was not measured" has one answer); only the reason is split.
 
-⛔ **The worktree class is REPORTED, not just counted.** `pi-reap-worktrees.sh` ends every pass with
-ONE machine-readable line —
+**Worktree results.** `pi-reap-worktrees.sh` reports completed and degraded passes
+with one machine-readable line. Early refusals can exit before printing it.
 
 ```
 SUMMARY examined=<n> classified=<n> remove=<m> preserved=<k> deferred=<n> deferred_remove=<n>
         removed=<n> failed=<n> late_preserved=<n> prune_blocked=<0|1> reasons=<reason>:<n>,…
         main_proof=<auto|local|unavailable|auto-unfetched|ambiguous>
-        main_ref=<refs/heads/…|refs/remotes/…|?> pr_merged=<ok|na|unavailable>
+        main_ref=<refs/heads/…|refs/remotes/…|?> pr_merged=<ok|na|per-head|degraded|unavailable>
         stalled=<n> verdict=<dry-run|reclaimed|idle|reap-ineffective|unmeasured>
 ```
 
@@ -1793,10 +1836,14 @@ ANSWERED — its advertised default branch, or, when `--symref` itself did not a
 `refs/heads/main`/`refs/heads/master` that exists there; the branch that actually resolved is
 printed in `main_ref=`, so a guessed default is visible; `local` = the local ref chain, used when
 `auto` claimed no evidence, `unavailable`/`ambiguous`/`auto-unfetched` = no evidence claimed), and
-`pr_merged=` says whether the pass's batched
-`gh pr list` read was answerable at all (`ok` / `na` no GitHub origin / `unavailable`; the
-record reports `mixed` when two repos in one pass disagree). ⛔ **`main_proof=` and `pr_merged=`
-obey the SAME coverage rule as the counters**, because they are accumulated the same way (over the
+`pr_merged=` reports how the reaper checked PR state. A complete open list gives
+`ok`, a truncated list gives `per-head`, and `na` means no GitHub check applied.
+`unavailable` indicates a failed check. If the history checks stop after a removal,
+removal failure, or pre-delete ephemeral cleanup, the reaper reports `degraded`,
+skips pruning and exits 3 with the actual counts (without arming backoff). The
+record reports `mixed` when repos disagree.
+
+⛔ **`main_proof=` and `pr_merged=` obey the SAME coverage rule as the counters**, because they are accumulated the same way (over the
 repos that answered, with `mixed` as the disagreement sentinel): on a pass where only SOME of the
 scanned repos produced a `SUMMARY`, all of them read `?` — including on the class line, which used
 to print the raw last-answering value while the record printed `?`, so one pass published two
