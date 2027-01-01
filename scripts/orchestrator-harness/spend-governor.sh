@@ -625,8 +625,15 @@ cmd_settle() {
     # ⛔ A transcript PATH that does not resolve is NOT a genuine 0 — it is an unsuccessful read,
     # so it stays null (unmeasured). Only `--no-model-call` asserts that no model call ever ran.
     if [ -n "$inner" ] && [ -f "$inner" ]; then
-      tokens="$(jq -s '[.[] | select(.type=="message" and .message.usage!=null)
-                       | .message.usage.totalTokens] | add // null' "$inner" 2>/dev/null)"
+      tokens="$(jq -sr '
+        [.[] | select(.type=="message" and .message.usage!=null)
+             | .message.usage.totalTokens | select(. != null)] as $vals
+        | if ($vals | length) == 0 then "null"
+          elif ($vals | all(type == "number" and (. == .) and (. < infinite) and (. > -infinite) and . >= 0 and . == floor))
+               and (($vals | add) | (. == .) and (. < infinite) and (. > -infinite)) then
+            ($vals | add | tostring)
+          else "invalid-tokens" end
+      ' "$inner" 2>/dev/null)"
       [ "$tokens" = "null" ] && tokens=""
     fi
   fi
@@ -754,7 +761,7 @@ main() {
     settle)        cmd_settle "$@" ;;
     reset-breaker) cmd_reset_breaker "$@" ;;
     report)        cmd_report "$@" ;;
-    -h|--help|help) sed -n '2,120p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help|help) sed -n '2,152p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) die_usage "unknown verb '$verb' (decide|settle|reset-breaker|report)" ;;
   esac
 }

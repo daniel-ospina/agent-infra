@@ -572,6 +572,29 @@ arm_invalid_ledger_rows() {
 # An infinite transcript token sum exits 2 before recording anything; without a durable marker the
 # next decide reads zero spend and allows (exit 0), instead of holding (exit 3).
 # ─────────────────────────────────────────────────────────────────────────────
+_check_invalid_transcript() {
+  local label="$1" did="$2" pr="$3" payload="$4"
+  fresh_dir
+  "$G" settle --dispatch-id p1 --pr 1 --class product --outcome landed --tokens 1000000 --quiet
+  local tf="$PI_CODING_AGENT_DIR/invalid-$did.jsonl"
+  printf '%s\n' "$payload" > "$tf"
+  local irc
+  "$G" settle --dispatch-id "$did" --pr "$pr" --class remediation --outcome failed --transcript "$tf" >/dev/null 2>&1; irc=$?
+  [ "$irc" -eq 2 ]
+  ck "failed-settle ($label): settle exits 2" $? "rc=$irc"
+  local lf="$PI_CODING_AGENT_DIR/audit/provider-failover.jsonl"
+  jq -e --arg did "$did" \
+    'select(.event=="spend-governor-settle" and .dispatchId==$did) | (.tokens == null) and (.unresolved == true) and (.reason == "settle-failed")' \
+    "$lf" >/dev/null 2>&1
+  ck "failed-settle ($label): appends unresolved-spend row (tokens=null, unresolved=true, reason=settle-failed)" $?
+  local drp; drp="$(dec --pr "$((pr + 1))" --class product)"
+  [ "${drp%%|*}" -eq 3 ] && [ "$(verdict_of "$drp")" = "held" ] && [ "$(field_of "$drp" reason)" = "unmeasured-spend" ]
+  ck "failed-settle ($label): subsequent product decide holds (exit 3, reason=unmeasured-spend)" $? "got $drp"
+  local drr; drr="$(dec --pr "$((pr + 2))" --class remediation --est-tokens 1)"
+  [ "${drr%%|*}" -eq 3 ] && [ "$(verdict_of "$drr")" = "held" ] && [ "$(field_of "$drr" reason)" = "unmeasured-spend" ]
+  ck "failed-settle ($label): subsequent remediation decide holds (exit 3, reason=unmeasured-spend)" $? "got $drr"
+}
+
 arm_failed_settle_barrier() {
   fresh_dir
   "$G" settle --dispatch-id p1 --pr 1 --class product --outcome landed --tokens 1000000 --quiet
@@ -600,6 +623,20 @@ arm_failed_settle_barrier() {
   local r2; r2="$(dec --pr 224 --class remediation --est-tokens 1)"
   [ "${r2%%|*}" -eq 3 ] && [ "$(verdict_of "$r2")" = "held" ] && [ "$(field_of "$r2" reason)" = "unmeasured-spend" ]
   ck "failed-settle: barrier holds even with zero product basis (exit 3, not allowed)" $? "got $r2"
+
+  local nl=$'\n'
+  _check_invalid_transcript "single NaN" inv1 230 \
+    '{"type":"message","message":{"role":"assistant","usage":{"totalTokens":NaN}}}'
+  _check_invalid_transcript "mixed [100, NaN]" inv2 233 \
+    '{"type":"message","message":{"role":"assistant","usage":{"totalTokens":100}}}'"$nl"'{"type":"message","message":{"role":"assistant","usage":{"totalTokens":NaN}}}'
+  _check_invalid_transcript "overflowing [1e308, 1e308]" inv3 236 \
+    '{"type":"message","message":{"role":"assistant","usage":{"totalTokens":1e308}}}'"$nl"'{"type":"message","message":{"role":"assistant","usage":{"totalTokens":1e308}}}'
+  _check_invalid_transcript "cancelling [100, -100]" inv4 239 \
+    '{"type":"message","message":{"role":"assistant","usage":{"totalTokens":100}}}'"$nl"'{"type":"message","message":{"role":"assistant","usage":{"totalTokens":-100}}}'
+  _check_invalid_transcript "float [0.5, 0.5]" inv5 242 \
+    '{"type":"message","message":{"role":"assistant","usage":{"totalTokens":0.5}}}'"$nl"'{"type":"message","message":{"role":"assistant","usage":{"totalTokens":0.5}}}'
+  _check_invalid_transcript "mixed [100, oops]" inv6 245 \
+    '{"type":"message","message":{"role":"assistant","usage":{"totalTokens":100}}}'"$nl"'{"type":"message","message":{"role":"assistant","usage":{"totalTokens":"oops"}}}'
 }
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -682,6 +719,7 @@ invalid-row-type|if (type == "object") and all(..;|if true and all(..;|arm_inval
 invalid-row-finite|or ((. == .) and (. < infinite) and (. > -infinite))|or true|arm_invalid_ledger_rows
 unresolved-settle|append_unresolved_settle() {|append_unresolved_settle() { return 0;|arm_failed_settle_barrier
 breaker-product-latch|elif ($row.class // "") != "remediation" then .|elif ($row.class // "") != "remediation" then {fails: 0, open: false}|arm_breaker_latch
+settle-invalid-tokens|else "invalid-tokens" end|else "null" end|arm_failed_settle_barrier
 '
 
 # A MODE mutation cannot be a text replacement, so it gets its own table. The claim it pins is the
