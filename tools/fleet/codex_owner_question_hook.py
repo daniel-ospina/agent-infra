@@ -1112,9 +1112,6 @@ def setup_summary(codex_home: str, script_path: str) -> str:
         if row["registration"] in ("registered", "drifted"):
             status += ",trust-" + row["trust"]
         parts.append(f"{event}={status}")
-    ex = report.get("execution")
-    if isinstance(ex, dict) and ex.get("status"):
-        parts.append("execution=" + str(ex["status"]))
     return " ".join(parts)
 
 

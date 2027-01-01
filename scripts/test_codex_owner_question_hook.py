@@ -564,7 +564,9 @@ def test_5170_codex_hook_execution_telemetry_keeps_trust_honest(tmp_path, monkey
     # Execution observation NEVER forges Codex trust!
     assert chk1["all_trusted"] is False
     assert chk1["trusted"] == {"UserPromptSubmit": False, "Stop": False}
-    assert "execution=observed" in hook.setup_summary(str(codex_home), script)
+    assert hook.setup_summary(str(codex_home), script) == (
+        "UserPromptSubmit=registered,trust-absent Stop=registered,trust-absent"
+    )
 
     data = json.loads(raw)
     data["codex"]["script_sha256"] = "sha256:" + "0" * 64
