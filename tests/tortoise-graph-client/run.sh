@@ -50,6 +50,8 @@ UNSCOPED="$TMP/unscoped"
 mkdir -p "$UNSCOPED"
 CALL_CWD="$UNSCOPED"
 CALL_SCOPED_KEY=""
+CALL_WS_KEY="stub-key"
+CALL_API_URL=""
 SRV_PID=""
 cleanup() {
   [ -n "$SRV_PID" ] && kill "$SRV_PID" 2>/dev/null
@@ -90,7 +92,8 @@ fi
 
 mode() { printf '%s' "$1" > "$TMP/mode"; : > "$TMP/calls.jsonl"; : > "$TMP/headers.jsonl"; }
 call() {   # call <args…>; sets OUT/ERR/RC; runs from CALL_CWD (default: unscoped fixture)
-  OUT="$(cd "$CALL_CWD" && TORTOISE_API_URL="http://127.0.0.1:$PORT" TORTOISE_MCP_API_KEY="stub-key" \
+  OUT="$(cd "$CALL_CWD" && env -u TORTOISE_API_KEY \
+         TORTOISE_API_URL="${CALL_API_URL:-http://127.0.0.1:$PORT}" TORTOISE_MCP_API_KEY="$CALL_WS_KEY" \
          TORTOISE_AGENT_INFRA_API_KEY="$CALL_SCOPED_KEY" \
          bash "$WRAPPER" "$@" 2>"$TMP/err")"
   RC=$?
@@ -1186,7 +1189,7 @@ PY
 GENERIC="$TMP/generic-split"
 mkdir -p "$GENERIC/.git"
 printf '%s\n' '{"name":"consumer-app"}' > "$GENERIC/package.json"
-printf '%s\n' '{"write_graph":"g_write","read_graphs":["g_read"]}' > "$GENERIC/.tortoise.json"
+printf '%s\n' '{"org":"org_test","write_graph":"g_write","read_graphs":["g_read"]}' > "$GENERIC/.tortoise.json"
 CALL_CWD="$GENERIC"
 CALL_SCOPED_KEY=""
 mode ok
@@ -1208,6 +1211,7 @@ headers = [json.loads(l)["headers"] for l in open(sys.argv[2]) if l.strip()]
 for h in headers:
     assert h.get("x-tortoise-read-graphs") == "g_read", h
     assert h.get("x-tortoise-write-graph") == "g_write", h
+    assert h.get("x-tortoise-org") == "org_test", h
 PY
 mode ok
 call evidence 'MEASURED: 3 things' --to pt_target
@@ -1249,6 +1253,119 @@ calls = [json.loads(l) for l in open(sys.argv[1]) if l.strip()]
 tc = [c for c in calls if c.get("method") == "tools/call"]
 assert len(tc) == 1 and (tc[0].get("params") or {}).get("arguments", {}).get("graph") == "g_read", tc
 PY
+# Ambiguous/absent read_graphs must refuse reads before dispatch.
+for _case in ambiguous noread; do
+  FX="$TMP/generic-$_case"
+  mkdir -p "$FX/.git"
+  printf '%s\n' '{"name":"consumer-app"}' > "$FX/package.json"
+  if [ "$_case" = ambiguous ]; then
+    printf '%s\n' '{"write_graph":"g_w","read_graphs":["g1","g2"]}' > "$FX/.tortoise.json"
+  else
+    printf '%s\n' '{"write_graph":"g_w"}' > "$FX/.tortoise.json"
+  fi
+  CALL_CWD="$FX"
+  CALL_SCOPED_KEY=""
+  mode ok
+  call search 'x'
+  [ "$RC" -eq 3 ] && grep -q 'GRAPH-UNROUTED' <<<"$ERR" && [ ! -s "$TMP/calls.jsonl" ] \
+    && pass "generic $_case read route exits 3 GRAPH-UNROUTED with NO request" \
+    || fail "generic $_case read route exited $RC with '${ERR}' and $(grep -c . "$TMP/calls.jsonl" 2>/dev/null || echo 0) request(s)"
+done
+# Scoped-key-only environment must work (shell wrapper does not require a workspace key).
+CALL_CWD="$SCOPED/sub/deep"
+CALL_SCOPED_KEY="scoped-only"
+CALL_WS_KEY=""
+mode ok
+call search 'only scoped'
+[ "$RC" -eq 0 ] && pass "scoped-key-only agent-infra box succeeds (no workspace key required)" \
+  || fail "scoped-key-only box exited $RC (stderr: $ERR)"
+python3 - "$TMP/headers.jsonl" <<'PY' \
+  && pass "scoped-key-only request carries Bearer scoped-only + both narrowing headers" \
+  || fail "scoped-key-only request used wrong credential/headers"
+import json, sys
+for line in open(sys.argv[1]):
+    h = json.loads(line)["headers"]
+    assert h.get("authorization") == "Bearer scoped-only", h.get("authorization")
+    assert h.get("x-tortoise-write-graph") == "g_21f41bcd658a4886b6f4ba7939", h
+    assert h.get("x-tortoise-read-graphs") == "g_21f41bcd658a4886b6f4ba7939", h
+PY
+# Scoped key must never be sent to an untrusted destination (fail before request).
+CALL_API_URL="https://untrusted.example"
+mode ok
+call search 'x'
+[ "$RC" -eq 3 ] && grep -q 'GRAPH-UNROUTED' <<<"$ERR" && [ ! -s "$TMP/calls.jsonl" ] \
+  && pass "untrusted destination exits 3 GRAPH-UNROUTED and sends the scoped key nowhere" \
+  || fail "untrusted destination exited $RC with '${ERR}' and $(grep -c . "$TMP/calls.jsonl" 2>/dev/null || echo 0) request(s)"
+CALL_API_URL=""
+CALL_WS_KEY="stub-key"
+# Python route helper guards: IPv6 loopback trust + excluded v2 tools + tier gating.
+python3 - "$ROOT/scripts/tortoise_graph_client.py" <<'PY' \
+  && pass "Python route helpers: IPv6 loopback trusted, untrusted host refused, excluded v2 tools unchanged" \
+  || fail "Python route helper guards failed"
+import importlib.util, os, sys
+os.environ.setdefault("TORTOISE_GRAPH_EP", "http://127.0.0.1:1/mcp/")
+os.environ.setdefault("TORTOISE_GRAPH_KEY", "x")
+spec = importlib.util.spec_from_file_location("tgc_probe", sys.argv[1])
+m = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(m)
+assert m._trusted_endpoint("http://[::1]:8080/mcp/"), "IPv6 loopback must be trusted"
+assert m._trusted_endpoint("http://127.0.0.1:8080/mcp/")
+assert not m._trusted_endpoint("https://untrusted.example/mcp/"), "untrusted host must be refused"
+m.ROUTE = {"kind": "route", "identity": "generic", "routeFile": ".tortoise.json",
+           "writeGraph": None, "writeGraphPresent": True, "readOnly": True,
+           "readGraphs": ["g_read"], "readGraphsPresent": True, "graph": "g_read", "headers": {}}
+name, args = m._v2_tool_call("tortoise_admin_tool", {"name": "configure_workspace_source", "arguments": {"action": "list"}})
+assert name == "tortoise_admin_tool" and "graph" not in args, (name, args)
+name, args = m._v2_tool_call("tortoise_read_tool", {"name": "list_workspace_sources", "arguments": {}})
+assert name == "tortoise_read_tool" and "graph" not in args, (name, args)
+m.ROUTE["readGraphs"] = ["g1", "g2"]
+assert m._route_graph_for_tool("tortoise_search_knowledge")[1], "ambiguous read must refuse"
+assert m._route_graph_for_tool("tortoise_create_entity")[1], "read-only write must refuse"
+PY
+# Linked worktree resolves the main checkout's .tortoise.json fallback.
+WT_MAIN="$TMP/scoped-wt-main"
+WT="$TMP/scoped-wt"
+mkdir -p "$WT_MAIN/.git/worktrees/wt" "$WT/pkg/sub"
+printf '%s\n' '{"name":"agent-infra"}' > "$WT_MAIN/package.json"
+printf '%s\n' "{\"write_graph\":\"$AI_GRAPH\",\"read_graphs\":[\"$AI_GRAPH\"]}" > "$WT_MAIN/.tortoise.json"
+printf '%s\n' '../..' > "$WT_MAIN/.git/worktrees/wt/commondir"
+printf '%s\n' '{"name":"agent-infra"}' > "$WT/package.json"
+printf 'gitdir: %s/.git/worktrees/wt\n' "$WT_MAIN" > "$WT/.git"
+CALL_CWD="$WT/pkg/sub"
+CALL_SCOPED_KEY="scoped-key"
+mode ok
+call stats
+[ "$RC" -eq 0 ] && pass "Python linked-worktree caller resolves the main checkout's agent-infra route" \
+  || fail "linked-worktree route exited $RC (stderr: $ERR)"
+python3 - "$TMP/calls.jsonl" "$AI_GRAPH" <<'PY' \
+  && pass "linked-worktree scoped stats carries the Agent Infra graph" \
+  || fail "linked-worktree scoped stats did not carry the graph"
+import json, sys
+tc = [json.loads(l) for l in open(sys.argv[1]) if l.strip()]
+tc = [c for c in tc if c.get("method") == "tools/call"]
+assert len(tc) == 1 and (tc[0].get("params") or {}).get("arguments", {}).get("graph") == sys.argv[2], tc
+PY
+# Symlinked / oversized .tortoise.json refused before any request.
+for _case in symlink oversize; do
+  FX="$TMP/scoped-$_case"
+  mkdir -p "$FX/.git" "$FX/sub"
+  printf '%s\n' '{"name":"agent-infra"}' > "$FX/package.json"
+  if [ "$_case" = symlink ]; then
+    ln -s "$SCOPED/.tortoise.json" "$FX/.tortoise.json"
+  else
+    python3 -c 'import sys; open(sys.argv[1],"w").write("{" + " "*(70*1024) + "}")' "$FX/.tortoise.json"
+  fi
+  CALL_CWD="$FX/sub"
+  CALL_SCOPED_KEY="scoped-key"
+  mode ok
+  call search 'x'
+  [ "$RC" -eq 3 ] && grep -q 'GRAPH-UNROUTED' <<<"$ERR" && [ ! -s "$TMP/calls.jsonl" ] \
+    && pass "agent-infra $_case .tortoise.json exits 3 GRAPH-UNROUTED with NO request" \
+    || fail "agent-infra $_case route exited $RC with '${ERR}' and $(grep -c . "$TMP/calls.jsonl" 2>/dev/null || echo 0) request(s)"
+done
+CALL_CWD="$UNSCOPED"
+CALL_SCOPED_KEY=""
+CALL_WS_KEY="stub-key"
 # Missing / malformed / conflicting routes must refuse BEFORE any request.
 for _case in missing malformed conflicting; do
   FX="$TMP/scoped-$_case"

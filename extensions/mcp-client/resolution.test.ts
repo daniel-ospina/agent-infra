@@ -14,6 +14,7 @@ import {
   mkdtempSync,
   readFileSync,
   writeFileSync,
+  symlinkSync,
   rmSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -2003,12 +2004,37 @@ await test("scopeToolArguments injects the repo graph on read and write calls an
   });
   equal(excludedAmbiguous.ok, true, "excluded v2 tool is not refused on an ambiguous read route");
   equal((excludedAmbiguous.arguments as Record<string, unknown>).graph, undefined);
+  const ambiguousRead = scopeToolArguments(ambiguousRoute, "tortoise_search_knowledge", { query: "x" });
+  equal(ambiguousRead.ok, false, "ambiguous read route refuses read before dispatch");
+  ok(String(ambiguousRead.error).includes("no single read target"));
+  const noReadRoute = resolveTortoiseRoute(agentInfraRepo({ write_graph: "g1" }, "consumer-app").nested);
+  const absentRead = scopeToolArguments(noReadRoute, "tortoise_search_knowledge", { query: "x" });
+  equal(absentRead.ok, false, "absent read_graphs refuses read before dispatch");
+  ok(String(absentRead.error).includes("no single read target"));
 
   const noneRoute = { kind: "none" };
   const untouched = { query: "x" };
   const same = scopeToolArguments(noneRoute, "tortoise_search_knowledge", untouched);
   equal(same.ok, true);
   equal(same.arguments, untouched, "unrelated consumer arguments are untouched");
+});
+
+await test("org header is emitted and route-file hardening refuses symlink/oversize/invalid values", () => {
+  const { repo, nested } = agentInfraRepo({ org: "org_test", write_graph: "g1", read_graphs: ["g1"] }, "consumer-app");
+  const route = resolveTortoiseRoute(nested);
+  equal(route.kind, "route");
+  equal(route.headers["X-Tortoise-Org"], "org_test");
+  writeJson(repo, ".tortoise.json", { org: "bad,org", write_graph: "g1", read_graphs: ["g1"] });
+  equal(resolveTortoiseRoute(nested).kind, "error", "invalid org value fails closed");
+
+  const symlinked = agentInfraRepo(null);
+  const target = join(symlinked.repo, "route-target.json");
+  writeJson(symlinked.repo, "route-target.json", { write_graph: AGENT_INFRA_GRAPH, read_graphs: [AGENT_INFRA_GRAPH] });
+  symlinkSync(target, join(symlinked.repo, ".tortoise.json"));
+  equal(resolveTortoiseRoute(symlinked.nested).kind, "error", "symlinked .tortoise.json is refused");
+
+  const oversized = agentInfraRepo("{" + " ".repeat(70 * 1024) + "}", "consumer-app");
+  equal(resolveTortoiseRoute(oversized.nested).kind, "error", "oversized .tortoise.json is refused");
 });
 
 section("tortoise connect headers (#5127)");
@@ -2159,6 +2185,45 @@ await test("pi tool dispatch injects the route graph, refuses conflicts and brok
   equal(calls.length, 2, "a broken overlay refuses before dispatch");
   equal(brokenRes.details?.isError, true);
   ok(String(brokenRes.content?.[0]?.text).includes("Tortoise route refused"));
+});
+
+await test("connectServer guard refuses a broken route and a routed stdio entry before any transport is built", async () => {
+  const { repo, nested } = agentInfraRepo("{bad json");
+  const home = tempDir("mcp-tortoise-connect-home-");
+  mkdirSync(join(home, ".pi", "agent"), { recursive: true });
+  writeJson(join(home, ".pi", "agent"), ".mcp.json", { mcpServers: {} });
+  writeJson(repo, ".mcp.json", { mcpServers: {} });
+  const manager = new McpServerManager();
+  await withCapturedLogs(() =>
+    manager.connectAllLayers(
+      { base: join(home, ".pi", "agent", ".mcp.json"), repo: join(repo, ".mcp.json") },
+      nested,
+    ),
+  );
+  const httpCfg = {
+    type: "http",
+    url: "https://api.premiselabs.co/mcp/",
+    headers: { Authorization: "Bearer K" },
+    lazy: true,
+  };
+  const baseCall = (cfg: Record<string, unknown>) =>
+    (realConnectServer as (this: unknown, name: string, config: unknown, timeoutMs: number) => Promise<void>).call(
+      manager,
+      "tortoise",
+      cfg,
+      100,
+    );
+  await (async () => {
+    let err: unknown = null;
+    try { await baseCall(httpCfg); } catch (e) { err = e; }
+    ok(err instanceof Error && /Tortoise route refused/.test(err.message), `broken route refused before transport: ${String(err)}`);
+  })();
+  writeJson(repo, ".tortoise.json", { write_graph: AGENT_INFRA_GRAPH, read_graphs: [AGENT_INFRA_GRAPH] });
+  await (async () => {
+    let err: unknown = null;
+    try { await baseCall({ command: "/bin/true", args: [], lazy: true }); } catch (e) { err = e; }
+    ok(err instanceof Error && /hosted HTTP/.test(err.message), `routed stdio entry refused before transport: ${String(err)}`);
+  })();
 });
 
 // ── Cleanup + summary (LAST — after every fixture is created) ────────────
