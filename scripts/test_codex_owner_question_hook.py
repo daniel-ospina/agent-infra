@@ -535,3 +535,43 @@ def test_5016_standalone_readable_decision_blocked_once_and_controls_allowed(tmp
     }) == {}
 
 
+def test_5170_codex_hook_execution_telemetry_keeps_trust_honest(tmp_path, monkeypatch):
+    tel_file = tmp_path / "hook-telemetry.json"
+    monkeypatch.setenv("ORCH_HOOK_TELEMETRY_FILE", str(tel_file))
+    codex_home = tmp_path / "codex-home"
+    codex_home.mkdir()
+    script = os.path.abspath(hook.__file__)
+
+    hook.install_hooks(str(codex_home), script_path=script)
+    chk0, rc0 = hook.install_hooks(str(codex_home), script_path=script, check=True)
+    assert rc0 == 0
+    assert chk0["execution"]["status"] == "unobserved"
+    assert chk0["all_trusted"] is False
+    assert chk0["trusted"] == {"UserPromptSubmit": False, "Stop": False}
+
+    hook._record_hook_telemetry("codex", "stop", "allow", script_path=script)
+    hook._record_hook_telemetry("codex", "prompt", "inject", script_path=script)
+    assert stat.S_IMODE(tel_file.stat().st_mode) == 0o600
+    raw = tel_file.read_text()
+    assert "session" not in raw and "receipt" not in raw and "thread" not in raw
+
+    chk1, rc1 = hook.install_hooks(str(codex_home), script_path=script, check=True)
+    assert rc1 == 0
+    assert chk1["execution"]["status"] == "observed"
+    assert chk1["execution"]["matches_installed_sha256"] is True
+    assert chk1["execution"]["events"]["stop"]["count"] == 1
+    assert chk1["execution"]["events"]["prompt"]["count"] == 1
+    # Execution observation NEVER forges Codex trust!
+    assert chk1["all_trusted"] is False
+    assert chk1["trusted"] == {"UserPromptSubmit": False, "Stop": False}
+    assert "execution=observed" in hook.setup_summary(str(codex_home), script)
+
+    data = json.loads(raw)
+    data["codex"]["script_sha256"] = "sha256:" + "0" * 64
+    tel_file.write_text(json.dumps(data))
+    chk2, _ = hook.install_hooks(str(codex_home), script_path=script, check=True)
+    assert chk2["execution"]["status"] == "stale_binary"
+    assert chk2["execution"]["matches_installed_sha256"] is False
+
+
+

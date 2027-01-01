@@ -54,7 +54,9 @@ import importlib.util
 import json
 import os
 import re
+import stat
 import sys
+import urllib.parse
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
@@ -66,11 +68,18 @@ HOOK_MARKER = "antigravity_owner_question_hook.py"
 DEFAULT_HOOKS_REL = os.path.join(".gemini", "config", "hooks.json")
 DEFAULT_LOG_REL = os.path.join(".pi", "agent", "state", "antigravity-owner-question-hook.jsonl")
 DEFAULT_STATE_REL = os.path.join(".pi", "agent", "state", "antigravity-owner-question-hook-state.json")
+DEFAULT_TELEMETRY_REL = os.path.join(".pi", "agent", "state", "hook-telemetry.json")
 DEFAULT_MAX_LOG_BYTES = 512 * 1024
+MAX_SPILL_BYTES = 2 * 1024 * 1024
 MAX_BLOCKED_KEYS = 500
 
 _ISSUE_NUM_RE = re.compile(r"(?:^|[^A-Za-z0-9/])#(\d+)\b")
 _CMD_EXIT_ERR_RE = re.compile(r"\bCommand exited with code ([1-9]\d*)\b")
+_SPILL_FILE_URL_RE = re.compile(r"file://[^\s\"'<>)\]]+?\.system_generated/steps/\d+/output\.txt")
+_SPILL_PREFIX_RE = re.compile(
+    r"^(?:Created At|Completed At|Duration|Command exited with code \d+|Output):?[^\n]*\n",
+    re.I,
+)
 
 
 # ── module loading ───────────────────────────────────────────────────────────────────────────
@@ -248,6 +257,83 @@ def _save_json_dict(path: str, payload: Dict[str, Any]) -> None:
         _atomic_write_bytes(path, (json.dumps(payload, sort_keys=True) + "\n").encode("utf-8"))
     except OSError:
         pass
+
+
+def _telemetry_path() -> str:
+    return os.environ.get("ORCH_HOOK_TELEMETRY_FILE") or os.path.join(
+        _state_dir_home(), DEFAULT_TELEMETRY_REL)
+
+
+def _script_sha256(path: Optional[str] = None) -> str:
+    target = os.path.abspath(path or __file__)
+    try:
+        with open(target, "rb") as fh:
+            return "sha256:" + hashlib.sha256(fh.read()).hexdigest()
+    except OSError:
+        return ""
+
+
+def _record_hook_telemetry(provider: str, event: str, verdict: str, *,
+                           script_path: Optional[str] = None) -> None:
+    """Best-effort atomic 0600 heartbeat with non-sensitive execution metadata only."""
+    try:
+        path = _telemetry_path()
+        data = _load_json_dict(path)
+        entry = data.get(provider) if isinstance(data.get(provider), dict) else {}
+        events = entry.get("events") if isinstance(entry.get("events"), dict) else {}
+        ev = events.get(event) if isinstance(events.get(event), dict) else {}
+        now = _now_iso()
+        digest = _script_sha256(script_path)
+        count = ev.get("count")
+        ev = {
+            "last_fired_at": now,
+            "last_verdict": str(verdict or "unknown"),
+            "count": (count + 1) if type(count) is int and count >= 0 else 1,
+            "script_sha256": digest,
+        }
+        events[event] = ev
+        data[provider] = {
+            "last_fired_at": now,
+            "script_sha256": digest,
+            "events": events,
+        }
+        _atomic_write_bytes(path, (json.dumps(data, sort_keys=True) + "\n").encode("utf-8"))
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _read_hook_telemetry(provider: str, installed_script_path: str) -> Dict[str, Any]:
+    out: Dict[str, Any] = {
+        "status": "unobserved",
+        "last_fired_at": None,
+        "age_seconds": None,
+        "matches_installed_sha256": None,
+        "events": {},
+    }
+    data = _load_json_dict(_telemetry_path())
+    entry = data.get(provider)
+    if not isinstance(entry, dict):
+        return out
+    last_raw = entry.get("last_fired_at")
+    recorded_sha = str(entry.get("script_sha256") or "")
+    events = entry.get("events") if isinstance(entry.get("events"), dict) else {}
+    installed_sha = _script_sha256(installed_script_path)
+    matches = bool(installed_sha and recorded_sha and recorded_sha == installed_sha)
+    age_s: Optional[float] = None
+    if isinstance(last_raw, str) and last_raw.strip():
+        try:
+            dt = datetime.datetime.fromisoformat(last_raw.replace("Z", "+00:00"))
+            age_s = round(max(0.0, (datetime.datetime.now(datetime.timezone.utc) - dt).total_seconds()), 2)
+        except ValueError:
+            age_s = None
+    out.update({
+        "status": "observed" if matches else ("stale_binary" if last_raw else "unobserved"),
+        "last_fired_at": last_raw if isinstance(last_raw, str) else None,
+        "age_seconds": age_s,
+        "matches_installed_sha256": matches if (installed_sha and recorded_sha) else None,
+        "events": events,
+    })
+    return out
 
 
 _workspace = _load_py("antigravity_owner_question_workspace", os.path.join(HERE, "owner_question_workspace.py"))
@@ -438,6 +524,86 @@ def _is_capability_error_text(text: str) -> bool:
     ))
 
 
+def _strip_spill_prefixes(text: str) -> str:
+    cur = text or ""
+    for _ in range(8):
+        if cur.lstrip().startswith(("{", "[")):
+            break
+        m = _SPILL_PREFIX_RE.match(cur)
+        if not m:
+            break
+        cur = cur[m.end():]
+    return cur
+
+
+def _active_steps_dir(transcript_path: str) -> Optional[str]:
+    if not transcript_path:
+        return None
+    abs_tr = os.path.abspath(transcript_path)
+    logs_dir = os.path.dirname(abs_tr)
+    sys_gen_dir = os.path.dirname(logs_dir)
+    if os.path.basename(logs_dir) != "logs" or os.path.basename(sys_gen_dir) != ".system_generated":
+        return None
+    steps_dir = os.path.join(sys_gen_dir, "steps")
+    if os.path.islink(sys_gen_dir) or os.path.islink(steps_dir):
+        return None
+    return steps_dir
+
+
+def _resolve_spilled_output(raw_text: str, transcript_path: str) -> Optional[str]:
+    """Read a spilled `steps/<N>/output.txt` strictly inside the active conversation dir (#5094)."""
+    if not raw_text or ".system_generated/steps/" not in raw_text or "output.txt" not in raw_text:
+        return None
+    steps_dir = _active_steps_dir(transcript_path)
+    if not steps_dir or not os.path.isdir(steps_dir):
+        return None
+    real_steps = os.path.realpath(steps_dir)
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    for m in _SPILL_FILE_URL_RE.finditer(raw_text):
+        parsed = urllib.parse.urlparse(m.group(0))
+        if parsed.scheme != "file" or parsed.netloc not in ("", "localhost"):
+            continue
+        decoded = urllib.parse.unquote(parsed.path)
+        if "\x00" in decoded or ".." in decoded.split("/"):
+            continue
+        cand_norm = os.path.normpath(decoded)
+        if os.path.basename(cand_norm) != "output.txt":
+            continue
+        step_dir = os.path.dirname(cand_norm)
+        step_digits = os.path.basename(step_dir)
+        if not step_digits.isdigit():
+            continue
+        cand_steps = os.path.dirname(step_dir)
+        if os.path.islink(cand_steps) or os.path.islink(step_dir) or os.path.islink(cand_norm):
+            continue
+        expected_path = os.path.join(real_steps, step_digits, "output.txt")
+        if os.path.realpath(cand_norm) != expected_path:
+            continue
+        try:
+            fd = os.open(expected_path, flags)
+        except OSError:
+            continue
+        try:
+            st = os.fstat(fd)
+            if not stat.S_ISREG(st.st_mode) or st.st_size > MAX_SPILL_BYTES:
+                continue
+            with os.fdopen(fd, "rb") as fh:
+                fd = -1
+                data = fh.read(MAX_SPILL_BYTES + 1)
+            if len(data) > MAX_SPILL_BYTES:
+                continue
+            return _strip_spill_prefixes(data.decode("utf-8", errors="replace"))
+        except OSError:
+            continue
+        finally:
+            if fd != -1:
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+    return None
+
+
 def _load_full_line(transcript_path: str, line_index: int, cache: Dict[str, Optional[List[str]]]) -> Optional[Dict[str, Any]]:
     full_path = os.path.join(os.path.dirname(os.path.abspath(transcript_path)), "transcript_full.jsonl")
     if full_path not in cache:
@@ -582,12 +748,25 @@ def inspect_antigravity_turn(transcript_path: str) -> Tuple[str, Dict[str, Any]]
             low_name = name.lower()
             raw_out = ev.get("content")
             raw_str = raw_out if isinstance(raw_out, str) else json.dumps(raw_out, default=str)
+            payload = _extract_mcp_text_payload(raw_out)
+            low_raw = raw_str.lower()
+            if payload is None or (
+                ".system_generated/steps/" in raw_str
+                and "output.txt" in raw_str
+                and ("truncated due to being too long" in low_raw or "saved to:" in low_raw)
+            ):
+                spilled = _resolve_spilled_output(raw_str, transcript_path)
+                if spilled is not None:
+                    spilled_payload = _extract_mcp_text_payload(spilled)
+                    if spilled_payload is not None or payload is None:
+                        raw_out = spilled
+                        raw_str = spilled
+                        payload = spilled_payload
             is_err = (
                 str(ev.get("status") or "").upper() == "ERROR"
                 or bool(ev.get("is_error") or ev.get("isError"))
                 or bool(_CMD_EXIT_ERR_RE.search(raw_str))
             )
-            payload = _extract_mcp_text_payload(raw_out)
 
             if low_name.endswith("t3_thread_organize") or low_name.endswith("t3_thread_list"):
                 if is_err and _is_capability_error_text(raw_str):
@@ -1021,6 +1200,7 @@ def install_hooks(hooks_path: str, *, script_path: Optional[str] = None,
             "present": present,
             "drifted": present and not matches,
             "preserved_keys": other_keys,
+            "execution": _read_hook_telemetry("antigravity", target_script),
         }, (0 if matches else 1)
 
     if uninstall:
@@ -1092,12 +1272,19 @@ def main(argv: Optional[List[str]] = None) -> int:
     try:
         data = _read_stdin_json()
         if args.cmd == "session-start":
-            return _emit(handle_session_start(data))
+            out = handle_session_start(data)
+            _record_hook_telemetry("antigravity", "session_start", "inject" if out else "allow")
+            return _emit(out)
         if args.cmd == "pre-invocation":
-            return _emit(handle_pre_invocation(data))
+            out = handle_pre_invocation(data)
+            _record_hook_telemetry("antigravity", "pre_invocation", "inject" if out else "allow")
+            return _emit(out)
         if args.cmd == "stop":
-            return _emit(handle_stop(data))
+            out = handle_stop(data)
+            _record_hook_telemetry("antigravity", "stop", str(out.get("decision") or "allow"))
+            return _emit(out)
     except Exception as exc:  # noqa: BLE001
+        _record_hook_telemetry("antigravity", args.cmd.replace("-", "_"), "error")
         _append_log({"at": _now_iso(), "event": "error", "cmd": args.cmd,
                      "error": "%s: %s" % (type(exc).__name__, exc)})
         if args.cmd == "stop":

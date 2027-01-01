@@ -52,6 +52,7 @@ HOOK_MARKER = "codex_owner_question_hook.py"
 
 DEFAULT_LOG_REL = os.path.join(".pi", "agent", "state", "codex-owner-question-hook.jsonl")
 DEFAULT_STATE_REL = os.path.join(".pi", "agent", "state", "codex-owner-question-hook-state.json")
+DEFAULT_TELEMETRY_REL = os.path.join(".pi", "agent", "state", "hook-telemetry.json")
 DEFAULT_MAX_LOG_BYTES = 512 * 1024
 MAX_BLOCKED_TURNS = 500
 
@@ -146,6 +147,112 @@ def _default_log_path() -> str:
 
 def _default_state_path() -> str:
     return os.environ.get("ORCH_CODEX_HOOK_STATE") or os.path.join(_state_dir_home(), DEFAULT_STATE_REL)
+
+
+def _telemetry_path() -> str:
+    return os.environ.get("ORCH_HOOK_TELEMETRY_FILE") or os.path.join(
+        _state_dir_home(), DEFAULT_TELEMETRY_REL)
+
+
+def _script_sha256(path: Optional[str] = None) -> str:
+    target = os.path.abspath(path or __file__)
+    try:
+        with open(target, "rb") as fh:
+            return "sha256:" + hashlib.sha256(fh.read()).hexdigest()
+    except OSError:
+        return ""
+
+
+def _record_hook_telemetry(provider: str, event: str, verdict: str, *,
+                           script_path: Optional[str] = None) -> None:
+    """Best-effort atomic 0600 heartbeat with non-sensitive execution metadata only."""
+    try:
+        path = _telemetry_path()
+        data: Dict[str, Any] = {}
+        if os.path.exists(path):
+            try:
+                with open(path, "r", encoding="utf-8") as fh:
+                    parsed = json.load(fh)
+                if isinstance(parsed, dict):
+                    data = parsed
+            except Exception:  # noqa: BLE001
+                data = {}
+        entry = data.get(provider) if isinstance(data.get(provider), dict) else {}
+        events = entry.get("events") if isinstance(entry.get("events"), dict) else {}
+        ev = events.get(event) if isinstance(events.get(event), dict) else {}
+        now = _now_iso()
+        digest = _script_sha256(script_path)
+        count = ev.get("count")
+        events[event] = {
+            "last_fired_at": now,
+            "last_verdict": str(verdict or "unknown"),
+            "count": (count + 1) if type(count) is int and count >= 0 else 1,
+            "script_sha256": digest,
+        }
+        data[provider] = {
+            "last_fired_at": now,
+            "script_sha256": digest,
+            "events": events,
+        }
+        parent = os.path.dirname(os.path.abspath(path))
+        os.makedirs(parent, exist_ok=True)
+        tmp = "%s.tmp.%d.%s" % (path, os.getpid(), os.urandom(4).hex())
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                json.dump(data, fh, sort_keys=True)
+                fh.write("\n")
+                fh.flush()
+            os.replace(tmp, path)
+        finally:
+            if os.path.exists(tmp):
+                try:
+                    os.unlink(tmp)
+                except OSError:
+                    pass
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _read_hook_telemetry(provider: str, installed_script_path: str) -> Dict[str, Any]:
+    out: Dict[str, Any] = {
+        "status": "unobserved",
+        "last_fired_at": None,
+        "age_seconds": None,
+        "matches_installed_sha256": None,
+        "events": {},
+    }
+    path = _telemetry_path()
+    if not os.path.exists(path):
+        return out
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+    except Exception:  # noqa: BLE001
+        return out
+    entry = data.get(provider) if isinstance(data, dict) else None
+    if not isinstance(entry, dict):
+        return out
+    last_raw = entry.get("last_fired_at")
+    recorded_sha = str(entry.get("script_sha256") or "")
+    events = entry.get("events") if isinstance(entry.get("events"), dict) else {}
+    installed_sha = _script_sha256(installed_script_path)
+    matches = bool(installed_sha and recorded_sha and recorded_sha == installed_sha)
+    age_s: Optional[float] = None
+    if isinstance(last_raw, str) and last_raw.strip():
+        try:
+            dt = datetime.datetime.fromisoformat(last_raw.replace("Z", "+00:00"))
+            age_s = round(max(0.0, (datetime.datetime.now(datetime.timezone.utc) - dt).total_seconds()), 2)
+        except ValueError:
+            age_s = None
+    out.update({
+        "status": "observed" if matches else ("stale_binary" if last_raw else "unobserved"),
+        "last_fired_at": last_raw if isinstance(last_raw, str) else None,
+        "age_seconds": age_s,
+        "matches_installed_sha256": matches if (installed_sha and recorded_sha) else None,
+        "events": events,
+    })
+    return out
 
 
 def _append_log(record: Dict[str, Any], *, log_path: Optional[str] = None,
@@ -974,7 +1081,8 @@ def _registration(groups: Any, expected: Dict[str, Any]) -> Tuple[str, Optional[
 
 
 def _diagnose_hooks(path: Path, raw: Optional[Dict[str, Any]],
-                    expected: Dict[str, Dict[str, Any]]) -> Dict[str, Any]:
+                    expected: Dict[str, Dict[str, Any]],
+                    target_script: Optional[str] = None) -> Dict[str, Any]:
     hooks = raw.get("hooks", {}) if raw is not None else None
     config = _read_hook_file(path.with_name("config.toml"))
     events = {}
@@ -987,7 +1095,8 @@ def _diagnose_hooks(path: Path, raw: Optional[Dict[str, Any]],
             trust, disabled = _local_state(config, path, f"{_EVENT_SNAKE[event]}:{i}:{j}")
         events[event] = {"registration": registration, "trust": trust, "disabled": disabled}
     return {
-        "events": events, "execution": "unobserved",
+        "events": events,
+        "execution": _read_hook_telemetry("codex", target_script or __file__),
         "trusted": dict.fromkeys(events, False), "all_trusted": False,
         "trust_note": "Offline check cannot verify current trust. Inspect /hooks in Codex.",
     }
@@ -1003,6 +1112,9 @@ def setup_summary(codex_home: str, script_path: str) -> str:
         if row["registration"] in ("registered", "drifted"):
             status += ",trust-" + row["trust"]
         parts.append(f"{event}={status}")
+    ex = report.get("execution")
+    if isinstance(ex, dict) and ex.get("status"):
+        parts.append("execution=" + str(ex["status"]))
     return " ".join(parts)
 
 
@@ -1017,7 +1129,7 @@ def install_hooks(codex_home: str, *, script_path: Optional[str] = None,
     commands = {k: {"command": v["command"], "sha256": _command_hash(v["command"])}
                 for k, v in expected.items()}
     if check:
-        report = _diagnose_hooks(hooks_path, _read_hook_file(hooks_path), expected)
+        report = _diagnose_hooks(hooks_path, _read_hook_file(hooks_path), expected, target_script)
         states = {k: row["registration"] for k, row in report["events"].items()}
         ok = all(state == "registered" for state in states.values())
         return {
@@ -1068,7 +1180,7 @@ def install_hooks(codex_home: str, *, script_path: Optional[str] = None,
     _write_hooks_atomic(hooks_path, raw)
     return {
         "ok": True, "path": str(hooks_path), "installed": list(expected.keys()),
-        "entries": commands, **_diagnose_hooks(hooks_path, raw, expected),
+        "entries": commands, **_diagnose_hooks(hooks_path, raw, expected, target_script),
     }, 0
 
 
@@ -1107,7 +1219,10 @@ def main(argv: Optional[List[str]] = None) -> int:
     try:
         data = _read_stdin_json()
         out = handle_prompt(data) if args.cmd == "prompt" else handle_stop(data)
+        verdict = ("inject" if out else "allow") if args.cmd == "prompt" else str(out.get("decision") or "allow")
+        _record_hook_telemetry("codex", args.cmd, verdict)
     except Exception as exc:  # noqa: BLE001
+        _record_hook_telemetry("codex", args.cmd, "error")
         _append_log({"at": _now_iso(), "event": "error", "cmd": args.cmd,
                      "error": "%s: %s" % (type(exc).__name__, exc)})
         out = {}
