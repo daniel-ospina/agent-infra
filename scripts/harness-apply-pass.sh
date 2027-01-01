@@ -2547,9 +2547,10 @@ $_co_u2"
             if [ "$_co_failed" = 0 ] && [ -n "$_co_untracked" ] && [ -n "$_co_incoming" ]; then
                 while IFS= read -r _p; do
                     [ -n "$_p" ] || continue
-                    if printf '%s\n' "$_co_incoming" | grep -qxF -- "$_p"; then
-                        case " $_co_blockers " in *" $_p "*) ;; *) _co_blockers="$_co_blockers $_p" ;; esac
-                    fi
+                    case $'\n'"$_co_incoming"$'\n' in
+                        *$'\n'"$_p"$'\n'*)
+                            case " $_co_blockers " in *" $_p "*) ;; *) _co_blockers="$_co_blockers $_p" ;; esac ;;
+                    esac
                 done <<EOF_CO
 $_co_untracked
 EOF_CO
@@ -2624,7 +2625,7 @@ EOF_CO
                         converge_fail "the seeder exited 0 but \$O still records $(short "${_o_after:-none}") rather than $(short "$REF_SHA") — an exit code is not convergence" \
                             "inspect \$O/.harness-provenance and \$O/.agent-infra-stamp.json, then re-run"
                     fi
-                elif printf '%s\n' "$_o_seed_out" | grep -q 'controller is RUNNING'; then
+                elif case "$_o_seed_out" in *'controller is RUNNING'*) true ;; *) false ;; esac; then
                     log_line "converge: \$O seed DEFERRED — a controller is RUNNING (not signalled; the next start seeds \$O from the pin)"
                 else
                     converge_fail "seeding \$O from the pin tree failed (rc=$_o_seed_rc): $(printf '%s' "$_o_seed_out" | tr '\n' ' ' | cut -c1-120)" \

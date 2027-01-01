@@ -1927,7 +1927,7 @@ if [ "$problems" -gt 0 ]; then
     # never fall back to a stale checkout and print a command that would deploy older bytes.
     for _pr in ${_pinroots[@]+"${_pinroots[@]}"}; do
       [ -n "$_pr" ] && [ -d "$_pr" ] || continue
-      for _cand in "$_pr"/*; do
+      for _cand in "$_pr" "$_pr"/*; do
         _dh="$(remedy_harness_dir "$_cand" || true)"
         [ -n "$_dh" ] || continue
         _h="$(git -C "$_dh" rev-parse --verify --quiet 'HEAD^{commit}' 2>/dev/null || true)"

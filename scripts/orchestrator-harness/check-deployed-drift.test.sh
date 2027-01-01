@@ -1541,6 +1541,11 @@ OUT="$(HOME="$EMPTYHOME" CELL_HOME="" HARNESS_PIN="" HARNESS_PIN_DIR="$PIN13ROOT
   bash "$DRIFT" --o "$O13" --repo "$R13" --ref tip --rel scripts/orchestrator-harness --no-fetch 2>&1)"; RC=$?
 ck "§13b: with no pin record, the remedy still finds the pin-root child AT the ref" \
    "$([ "$RC" -eq 1 ] && qF "--src '$PIN13/scripts/orchestrator-harness'" "$OUT" && echo 0 || echo 1)"
+# A legacy FLAT pin root (HARNESS_PIN_DIR is the worktree root itself) at the ref must be found too.
+OUT="$(HOME="$EMPTYHOME" CELL_HOME="" HARNESS_PIN="" HARNESS_PIN_DIR="$PIN13" HARNESS_PIN_FILE="" \
+  bash "$DRIFT" --o "$O13" --repo "$R13" --ref tip --rel scripts/orchestrator-harness --no-fetch 2>&1)"; RC=$?
+ck "§13e: a flat pin root AT the ref is found for --src" \
+   "$([ "$RC" -eq 1 ] && qF "--src '$PIN13/scripts/orchestrator-harness'" "$OUT" && echo 0 || echo 1)"
 # With NO tree at the ref on the box, never print a command that would deploy the stale checkout.
 OUT="$(HOME="$EMPTYHOME" CELL_HOME="" HARNESS_PIN="" HARNESS_PIN_DIR="$TMP/pins13empty" HARNESS_PIN_FILE="" \
   bash "$DRIFT" --o "$O13" --repo "$R13" --ref tip --rel scripts/orchestrator-harness --no-fetch 2>&1)"; RC=$?
