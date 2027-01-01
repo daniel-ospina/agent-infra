@@ -607,6 +607,7 @@ ck "(R3.8) crd_dispatch_issues: pre-exec failure fails over to Cell 2, forwards 
       && grep -qx '101' "$O4/dispatched.txt" \
       && ! grep -qx '102' "$O4/dispatched.txt" \
       && grep -qx '103' "$O4/dispatched.txt" \
+      && [ -f "$O4/state/issueclaim-101" ] && [ -f "$O4/state/issueclaim-103" ] \
       && [ ! -f "$O4/state/issueclaim-102" ] && echo 0 || echo 1)"
 
 # Outcome 2: CRD_DM_RAN=1 + CRD_DM_EXIT in {3, 72, 78} -> terminal stop (NO failover to Cell 2), fenced release + drop Mac rows
@@ -658,6 +659,7 @@ for _mode in drop-mid-exec timeout-mid-exec; do
     export O="$O4" O_WORK="$O4" WT_DIR="$O4/state" LOG="$O4/orch.log"
     export CRD_CMUX_EXEC="$FAKE_EXEC_DM" EXEC_LOG="$DM_LOG4"
     export CRD_CELL_REPO_ROOT="$VIRT_ROOT" CRD_CELL_O="$VIRT_ROOT/orchestrator"
+    export CRD_RECEIPT_TIMEOUT=0 CRD_RECEIPT_CMD_TIMEOUT=1
     export CAP_CELL_FIRST=1 CRD_ACTIVE=1
     CAP_VM_MAP="$(printf 'c1 10.0.0.1 vm-dm-%s\nc2 10.0.0.2 vm-dm-ok\n' "$_mode")"
     CAP_ELIGIBLE_CELLS="$(printf '10.0.0.1 10 9000 cmux\n10.0.0.2 20 9000 cmux\n')"
@@ -669,9 +671,10 @@ for _mode in drop-mid-exec timeout-mid-exec; do
     crd_dispatch_issues "/Users/d/tortoise" "org/tortoise" 301 302
   )
   _got_rc4=$?
-  ck "(R3.10 $_mode) CRD_DM_RAN=1 with CRD_DM_EXIT absent stops with NO failover AND KEEPS claims + Mac dispatched.txt rows" \
+  ck "(R3.10 $_mode) CRD_DM_RAN=1 with CRD_DM_EXIT absent stops with NO failover (same-cell bounded probe only) AND KEEPS claims + Mac dispatched.txt rows" \
      "$([ "$_got_rc4" -ne 0 ] \
-        && [ "$(wc -l < "$DM_LOG4" | tr -d ' ')" -eq 2 ] \
+        && [ "$(grep -c "vm-dm-$_mode" "$DM_LOG4")" -eq 3 ] \
+        && ! grep -q 'vm-dm-ok' "$DM_LOG4" \
         && [ ! -s "$REL_LOG" ] \
         && grep -qx '301' "$O4/dispatched.txt" && grep -qx '302' "$O4/dispatched.txt" \
         && [ -f "$O4/state/issueclaim-301" ] && [ -f "$O4/state/issueclaim-302" ] && echo 0 || echo 1)"
@@ -1170,6 +1173,581 @@ ck "(S10.1) crd_remote_alive_table classifies Linux tmux ENOENT as dead (not unk
       && grep -qx 'review-17609	dead' <<<"$T10_ALIVE_OUT" && echo 0 || echo 1)"
 ck "(S10.2) crd_remote_close classifies Linux tmux ENOENT as proven closed" \
    "$([ "$T10_CLOSE_RC" -eq 0 ] && echo 0 || echo 1)"
+
+# ── §11 (#5124): remote attempt receipts, descriptor isolation, bounded recovery ───────────────
+echo
+echo "── §11 (#5124): remote attempt receipts, descriptor isolation, bounded recovery ──"
+
+setup_cut_cell() {
+  local vm="$1" repo_name="${2:-demo}"
+  local croot="$TMP/cells/$vm" repo="$TMP/cells/$vm/$repo_name" origin="$TMP/${vm}-origin.git" o="$TMP/cells/$vm/orchestrator"
+  setup_fake_cell "$vm" "$repo_name"
+  git init --bare -q "$origin"
+  (
+    cd "$repo" || exit 1
+    git init -q -b main
+    git config user.email test@example.invalid
+    git config user.name test
+    printf 'seed\n' > README.md
+    git add README.md
+    git commit -q -m seed
+    git remote add origin "$origin"
+    git push -q -u origin main
+    git fetch -q origin
+  )
+  cp "$T9_O/t3-lane-dispatch.sh" "$o/t3-lane-dispatch.sh"
+  cp "$T9_O/lane.sh" "$o/lane.sh"
+  cat > "$o/worker-terminal.sh" <<'EOF_CUTWT'
+wt_spawn() {
+  local name="$1" cwd="$2"; shift 2; local cmd="$*"
+  if [ -n "${WT_REMOTE_DISPATCH_FN:-}" ] && declare -f "$WT_REMOTE_DISPATCH_FN" >/dev/null 2>&1; then
+    "$WT_REMOTE_DISPATCH_FN" "$name" "$cwd" "$cmd"
+    return $?
+  fi
+  printf '%s\n' "$name" >> "$HOME/headless-spawns.log"
+  mkdir -p "$HOME/tmux-sessions"
+  : > "$HOME/tmux-sessions/$name.alive"
+  printf '%s\n' "$cmd" > "$HOME/tmux-sessions/$name.cmd"
+  return 0
+}
+EOF_CUTWT
+  cat > "$o/dispatch-merge.sh" <<'EOF_CUTDM'
+#!/usr/bin/env bash
+set -u
+REPO="$1"; OR="$2"; shift 2
+O="${O:-$HOME/orchestrator}"; mkdir -p "$O/logs" "$O/state"
+. "$O/worker-terminal.sh"
+wt_provision() {
+  local repo="$1" rel="$2" br="$3" base="$4"
+  git -C "$repo" worktree add -b "$br" "$repo/$rel" "$base" --quiet 2>/dev/null || \
+    git -C "$repo" worktree add "$repo/$rel" "$br" --quiet
+}
+: > "$O/.dispatched-ids"
+for N in "$@"; do
+  if [ -f "$HOME/pre-delay-$N" ]; then
+    : > "$HOME/prestarted-$N"
+    sleep "$(cat "$HOME/pre-delay-$N")"
+  fi
+  WT="tm-$N"; BR="feat/$N-tm"
+  if [ -f "$HOME/stub-nowt" ]; then
+    mkdir -p "$REPO/.worktrees/$WT"
+  else
+    git -C "$REPO" worktree add -b "$BR" "$REPO/.worktrees/$WT" origin/main --quiet
+  fi
+  WT_ABS="$REPO/.worktrees/$WT"
+  if [ ! -f "$HOME/fail-lane-$N" ] && wt_spawn "lane-$N" "$WT_ABS" "bash '$O/lane.sh' --repo-dir '$REPO' --repo '$OR' $N '$BR'"; then
+    echo "$N" >> "$O/.dispatched-ids"
+    if [ -f "$HOME/pollute-ids" ]; then echo 999 >> "$O/.dispatched-ids"; fi
+  fi
+  if [ -f "$HOME/progress-$N" ] && [ -n "${DM_RECEIPT_FILE:-}" ]; then
+    python3 - "$DM_RECEIPT_FILE" "$DM_RECEIPT_ATTEMPT" "$DM_RECEIPT_BATCH" "$OR" "$N" "$HOME/stale-$N" <<'PYCUT'
+import json, os, sys, tempfile, time
+path, attempt, batch_s, repo, n, stale_flag = sys.argv[1:7]
+batch = batch_s.split()
+idx = batch.index(n)
+if os.path.exists(stale_flag):
+    attempt = "stale-attempt"
+d = {"version": 1, "attempt": attempt, "repo": repo, "batch": batch,
+     "stage": "running", "dm_ran": 1, "started": batch[:idx + 1], "dropped": [],
+     "writer": "dispatch-merge", "updated_at": int(time.time())}
+fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path) or ".", prefix=".receipt.", suffix=".tmp")
+os.fchmod(fd, 0o600)
+with os.fdopen(fd, "w") as fh:
+    json.dump(d, fh)
+    fh.write("\n")
+os.replace(tmp, path)
+PYCUT
+    : > "$HOME/progressed-$N"
+  fi
+  if [ -f "$HOME/delay-$N" ]; then sleep "$(cat "$HOME/delay-$N")"; fi
+  wt_spawn "chain-$N" "$REPO" "CHAIN_CLAIM_COMMIT='x' bash '$O/chain-merge.sh' '$REPO' '$OR' $N '$BR'" || true
+done
+if [ -f "$HOME/exit-code" ]; then exit "$(cat "$HOME/exit-code")"; fi
+exit 0
+EOF_CUTDM
+  chmod +x "$o/dispatch-merge.sh"
+}
+
+FAKE_EXEC_CUT="$TMP/fake-cmux-exec-cut.sh"
+cat > "$FAKE_EXEC_CUT" <<'EOF_CUTEXEC'
+#!/usr/bin/env bash
+vm="$1"; shift
+[ "${1:-}" = "--" ] && shift
+[ -n "${EXEC_LOG:-}" ] && printf '%s\n' "$vm" >> "$EXEC_LOG"
+croot="$CELLS_ROOT/$vm"
+[ -n "${VIRT_ROOT:-}" ] && ln -sfn "$croot" "$VIRT_ROOT"
+[ -f "$croot/unreachable" ] && exit 255
+mode="${CUT_MODE:-none}"
+# The surface probe is the first exec on a fresh cell; do not cut its reply.
+if [ "${CUT_PROBE_SKIP:-1}" = "1" ] && [ ! -f "$croot/.cut-probe-done" ]; then
+  : > "$croot/.cut-probe-done"
+  HOME="$croot" PATH="$FAKE_BIN:$PATH" "$@"
+  exit $?
+fi
+if [ -f "$croot/.cut-done" ] || [ "$mode" = none ]; then
+  HOME="$croot" PATH="$FAKE_BIN:$PATH" "$@"
+  exit $?
+fi
+: > "$croot/.cut-done"
+out="$croot/.cut.out"; rm -f "$out"
+HOME="$croot" PATH="$FAKE_BIN:$PATH" "$@" > "$out" 2>&1 &
+pid=$!
+case "$mode" in
+  after_startup)
+    wait_file="${CUT_WAIT_FILE:-}"
+    i=0
+    while [ "$i" -lt 100 ]; do
+      if [ -n "$wait_file" ]; then
+        [ -f "$wait_file" ] && break
+      elif [ -f "$croot/t3-launch.log" ] && [ -s "$croot/t3-launch.log" ]; then
+        break
+      fi
+      i=$((i + 1)); sleep 0.05
+    done
+    printf 'CRD_DM_RAN=1\n'
+    exit 1 ;;
+  after_exit)
+    wait "$pid" || true
+    grep -E '^(CRD_DM_RAN=|CRD_DM_EXIT=)' "$out" 2>/dev/null || true
+    exit 0 ;;
+  after_result)
+    wait "$pid" || true
+    grep -v '^CRD_DM_DONE=1$' "$out" 2>/dev/null || true
+    exit 0 ;;
+  all)
+    wait "$pid" || true
+    exit 1 ;;
+  *)
+    wait "$pid" || true
+    exit 1 ;;
+esac
+EOF_CUTEXEC
+chmod +x "$FAKE_EXEC_CUT"
+
+export VIRT_ROOT_CUT="$TMP/virt-cut"
+
+# S11.1 drop after headed startup; delayed final receipt recovered on same cell, no fallback
+setup_cut_cell "vm-cut-a1"; setup_cut_cell "vm-cut-b1"
+printf '1\n' > "$TMP/cells/vm-cut-a1/delay-101"
+O11A="$TMP/mac11a"; mkdir -p "$O11A/state" "$O11A/logs"
+printf '101\n' > "$O11A/dispatched.txt"; printf 'CLAIM_COMMIT=c101\n' > "$O11A/state/issueclaim-101"
+C11A_LOG="$TMP/cut1.exec"; : > "$C11A_LOG"
+(
+  export O="$O11A" O_WORK="$O11A" WT_DIR="$O11A/state" LOG="$O11A/orch.log"
+  export CRD_CMUX_EXEC="$FAKE_EXEC_CUT" EXEC_LOG="$C11A_LOG" CUT_MODE=after_startup VIRT_ROOT="$VIRT_ROOT_CUT"
+  export CRD_CELL_REPO_ROOT="$VIRT_ROOT_CUT" CRD_CELL_O="$VIRT_ROOT_CUT/orchestrator"
+  export CRD_RECEIPT_TIMEOUT=6 CRD_RECEIPT_POLL=1 CRD_RECEIPT_CMD_TIMEOUT=3
+  export CAP_CELL_FIRST=1 CRD_ACTIVE=1
+  CAP_VM_MAP="$(printf 'a 10.0.0.1 vm-cut-a1\nb 10.0.0.2 vm-cut-b1\n')"
+  CAP_ELIGIBLE_CELLS="$(printf '10.0.0.1 10 9000 cmux\n10.0.0.2 20 9000 cmux\n')"
+  export CAP_VM_MAP CAP_ELIGIBLE_CELLS
+  crd_dispatch_issues "$TMP/cells/vm-cut-a1/demo" "org/demo" 101
+) > "$TMP/cut1.out" 2>&1; C11A_RC=$?
+ck "(S11.1) drop after headed startup recovers one launch's ID from same-cell receipt with no second cell or fallback" \
+   "$([ "$C11A_RC" -eq 0 ] \
+      && [ "$(cat "$O11A/.dispatched-ids" 2>/dev/null)" = "101" ] \
+      && grep -qx '101' "$O11A/dispatched.txt" && [ -f "$O11A/state/issueclaim-101" ] \
+      && [ "$(wc -l < "$TMP/cells/vm-cut-a1/t3-launch.log")" -eq 1 ] \
+      && [ ! -s "$TMP/cells/vm-cut-b1/t3-launch.log" ] \
+      && [ ! -s "$TMP/cells/vm-cut-b1/headless-spawns.log" ] \
+      && [ "$(grep -c 'vm-cut-a1' "$C11A_LOG")" -ge 3 ] \
+      && ! grep -q 'vm-cut-b1' "$C11A_LOG" && echo 0 || echo 1)"
+
+# S11.2 reply cut after CRD_DM_EXIT=0 (no IDs/result) still recovers via receipt
+setup_cut_cell "vm-cut-a2"; setup_cut_cell "vm-cut-b2"
+O11B="$TMP/mac11b"; mkdir -p "$O11B/state" "$O11B/logs"
+printf '102\n' > "$O11B/dispatched.txt"; printf 'CLAIM_COMMIT=c102\n' > "$O11B/state/issueclaim-102"
+C11B_LOG="$TMP/cut2.exec"; : > "$C11B_LOG"
+(
+  export O="$O11B" O_WORK="$O11B" WT_DIR="$O11B/state" LOG="$O11B/orch.log"
+  export CRD_CMUX_EXEC="$FAKE_EXEC_CUT" EXEC_LOG="$C11B_LOG" CUT_MODE=after_exit VIRT_ROOT="$VIRT_ROOT_CUT"
+  export CRD_CELL_REPO_ROOT="$VIRT_ROOT_CUT" CRD_CELL_O="$VIRT_ROOT_CUT/orchestrator"
+  export CRD_RECEIPT_TIMEOUT=0 CRD_RECEIPT_CMD_TIMEOUT=2
+  export CAP_CELL_FIRST=1 CRD_ACTIVE=1
+  CAP_VM_MAP="$(printf 'a 10.0.0.1 vm-cut-a2\nb 10.0.0.2 vm-cut-b2\n')"
+  CAP_ELIGIBLE_CELLS="$(printf '10.0.0.1 10 9000 cmux\n10.0.0.2 20 9000 cmux\n')"
+  export CAP_VM_MAP CAP_ELIGIBLE_CELLS
+  crd_dispatch_issues "$TMP/cells/vm-cut-a2/demo" "org/demo" 102
+) > "$TMP/cut2.out" 2>&1; C11B_RC=$?
+ck "(S11.2) partial reply through CRD_DM_EXIT=0 recovers IDs, one launch, no failover" \
+   "$([ "$C11B_RC" -eq 0 ] \
+      && [ "$(cat "$O11B/.dispatched-ids" 2>/dev/null)" = "102" ] \
+      && grep -qx '102' "$O11B/dispatched.txt" && [ -f "$O11B/state/issueclaim-102" ] \
+      && [ "$(wc -l < "$TMP/cells/vm-cut-a2/t3-launch.log")" -eq 1 ] \
+      && [ ! -s "$TMP/cells/vm-cut-b2/t3-launch.log" ] \
+      && ! grep -q 'vm-cut-b2' "$C11B_LOG" && echo 0 || echo 1)"
+
+# S11.3 reply cut before any output still recovers successfully started lane
+setup_cut_cell "vm-cut-a3"; setup_cut_cell "vm-cut-b3"
+O11C="$TMP/mac11c"; mkdir -p "$O11C/state" "$O11C/logs"
+printf '103\n' > "$O11C/dispatched.txt"; printf 'CLAIM_COMMIT=c103\n' > "$O11C/state/issueclaim-103"
+C11C_LOG="$TMP/cut3.exec"; : > "$C11C_LOG"
+(
+  export O="$O11C" O_WORK="$O11C" WT_DIR="$O11C/state" LOG="$O11C/orch.log"
+  export CRD_CMUX_EXEC="$FAKE_EXEC_CUT" EXEC_LOG="$C11C_LOG" CUT_MODE=all VIRT_ROOT="$VIRT_ROOT_CUT"
+  export CRD_CELL_REPO_ROOT="$VIRT_ROOT_CUT" CRD_CELL_O="$VIRT_ROOT_CUT/orchestrator"
+  export CRD_RECEIPT_TIMEOUT=0 CRD_RECEIPT_CMD_TIMEOUT=2
+  export CAP_CELL_FIRST=1 CRD_ACTIVE=1
+  CAP_VM_MAP="$(printf 'a 10.0.0.1 vm-cut-a3\nb 10.0.0.2 vm-cut-b3\n')"
+  CAP_ELIGIBLE_CELLS="$(printf '10.0.0.1 10 9000 cmux\n10.0.0.2 20 9000 cmux\n')"
+  export CAP_VM_MAP CAP_ELIGIBLE_CELLS
+  crd_dispatch_issues "$TMP/cells/vm-cut-a3/demo" "org/demo" 103
+) > "$TMP/cut3.out" 2>&1; C11C_RC=$?
+ck "(S11.3) blank reply after remote success recovers IDs, one launch, no failover/release" \
+   "$([ "$C11C_RC" -eq 0 ] \
+      && [ "$(cat "$O11C/.dispatched-ids" 2>/dev/null)" = "103" ] \
+      && grep -qx '103' "$O11C/dispatched.txt" && [ -f "$O11C/state/issueclaim-103" ] \
+      && [ "$(wc -l < "$TMP/cells/vm-cut-a3/t3-launch.log")" -eq 1 ] \
+      && [ ! -s "$TMP/cells/vm-cut-b3/t3-launch.log" ] && echo 0 || echo 1)"
+
+# S11.4 stdin-draining child cannot consume wrapper commands; temp script cleaned
+mkdir -p "$TMP/remote-tmp"
+C11_STDIN="$(cd "$TMP/cells/vm-cut-a1" && TMPDIR="$TMP/remote-tmp" CRD_CMUX_EXEC="$FAKE_EXEC_CUT" CRD_CELL_REPO_ROOT="$TMP/cells/vm-cut-a1" \
+  bash -c '. "$1"; _crd_exec_b64 5 vm-cut-a1 "$(printf "%s\\n" "printf STDIN_BEFORE=1" "bash -c \"cat >/dev/null 2>&1; exit 0\"" "echo STDIN_AFTER=1")"' _ "$CRD" 2>&1)"; C11_STDIN_RC=$?
+ck "(S11.4) a child reading stdin cannot consume the rest of the remote script; temp script is removed" \
+   "$([ "$C11_STDIN_RC" -eq 0 ] && qF 'STDIN_BEFORE=1' "$C11_STDIN" && qF 'STDIN_AFTER=1' "$C11_STDIN" \
+      && [ -z "$(ls -A "$TMP/remote-tmp" 2>/dev/null)" ] && echo 0 || echo 1)"
+
+# S11.5 non-final running receipt timeout preserves claims and records only proven starts
+setup_cut_cell "vm-cut-a5"; setup_cut_cell "vm-cut-b5"
+touch "$TMP/cells/vm-cut-a5/progress-104"; printf '2\n' > "$TMP/cells/vm-cut-a5/delay-104"
+O11E="$TMP/mac11e"; mkdir -p "$O11E/state" "$O11E/logs"
+printf '104\n' > "$O11E/dispatched.txt"; printf 'CLAIM_COMMIT=c104\n' > "$O11E/state/issueclaim-104"
+C11E_LOG="$TMP/cut5.exec"; : > "$C11E_LOG"
+(
+  export O="$O11E" O_WORK="$O11E" WT_DIR="$O11E/state" LOG="$O11E/orch.log"
+  export CRD_CMUX_EXEC="$FAKE_EXEC_CUT" EXEC_LOG="$C11E_LOG" CUT_MODE=after_startup VIRT_ROOT="$VIRT_ROOT_CUT"
+  export CUT_WAIT_FILE="$TMP/cells/vm-cut-a5/progressed-104"
+  export CRD_CELL_REPO_ROOT="$VIRT_ROOT_CUT" CRD_CELL_O="$VIRT_ROOT_CUT/orchestrator"
+  export CRD_RECEIPT_TIMEOUT=0 CRD_RECEIPT_CMD_TIMEOUT=2
+  export CAP_CELL_FIRST=1 CRD_ACTIVE=1
+  CAP_VM_MAP="$(printf 'a 10.0.0.1 vm-cut-a5\nb 10.0.0.2 vm-cut-b5\n')"
+  CAP_ELIGIBLE_CELLS="$(printf '10.0.0.1 10 9000 cmux\n10.0.0.2 20 9000 cmux\n')"
+  export CAP_VM_MAP CAP_ELIGIBLE_CELLS
+  crd_dispatch_issues "$TMP/cells/vm-cut-a5/demo" "org/demo" 104
+) > "$TMP/cut5.out" 2>&1; C11E_RC=$?
+ck "(S11.5) non-final running receipt timeout records proven started ID while keeping claims and refusing failover" \
+   "$([ "$C11E_RC" -ne 0 ] \
+      && [ "$(cat "$O11E/.dispatched-ids" 2>/dev/null)" = "104" ] \
+      && grep -qx '104' "$O11E/dispatched.txt" && [ -f "$O11E/state/issueclaim-104" ] \
+      && [ "$(wc -l < "$TMP/cells/vm-cut-a5/t3-launch.log")" -eq 1 ] \
+      && [ ! -s "$TMP/cells/vm-cut-b5/t3-launch.log" ] \
+      && ! grep -q 'vm-cut-b5' "$C11E_LOG" && echo 0 || echo 1)"
+# let the background remote wrapper finish before TMP cleanup
+for _i in $(seq 1 50); do
+  grep -q '"stage": "final"' "$TMP/cells/vm-cut-a5/orchestrator/state/crd-dispatch-receipts/"*.json 2>/dev/null && break
+  sleep 0.1
+done
+
+# S11.6 stale/mismatched receipt cannot authorize success or cleanup
+setup_cut_cell "vm-cut-a6"; setup_cut_cell "vm-cut-b6"
+touch "$TMP/cells/vm-cut-a6/progress-106" "$TMP/cells/vm-cut-a6/stale-106"; printf '1\n' > "$TMP/cells/vm-cut-a6/delay-106"
+O11F="$TMP/mac11f"; mkdir -p "$O11F/state" "$O11F/logs"
+printf '106\n' > "$O11F/dispatched.txt"; printf 'CLAIM_COMMIT=c106\n' > "$O11F/state/issueclaim-106"
+C11F_LOG="$TMP/cut6.exec"; : > "$C11F_LOG"
+(
+  export O="$O11F" O_WORK="$O11F" WT_DIR="$O11F/state" LOG="$O11F/orch.log"
+  export CRD_CMUX_EXEC="$FAKE_EXEC_CUT" EXEC_LOG="$C11F_LOG" CUT_MODE=after_startup VIRT_ROOT="$VIRT_ROOT_CUT"
+  export CUT_WAIT_FILE="$TMP/cells/vm-cut-a6/progressed-106"
+  export CRD_CELL_REPO_ROOT="$VIRT_ROOT_CUT" CRD_CELL_O="$VIRT_ROOT_CUT/orchestrator"
+  export CRD_RECEIPT_TIMEOUT=0 CRD_RECEIPT_CMD_TIMEOUT=2
+  export CAP_CELL_FIRST=1 CRD_ACTIVE=1
+  CAP_VM_MAP="$(printf 'a 10.0.0.1 vm-cut-a6\nb 10.0.0.2 vm-cut-b6\n')"
+  CAP_ELIGIBLE_CELLS="$(printf '10.0.0.1 10 9000 cmux\n10.0.0.2 20 9000 cmux\n')"
+  export CAP_VM_MAP CAP_ELIGIBLE_CELLS
+  crd_dispatch_issues "$TMP/cells/vm-cut-a6/demo" "org/demo" 106
+) > "$TMP/cut6.out" 2>&1; C11F_RC=$?
+ck "(S11.6) stale/mismatched receipt is rejected: no success, no release, no failover, claims kept" \
+   "$([ "$C11F_RC" -ne 0 ] \
+      && [ ! -e "$O11F/.dispatched-ids" ] \
+      && grep -qx '106' "$O11F/dispatched.txt" && [ -f "$O11F/state/issueclaim-106" ] \
+      && [ ! -s "$TMP/cells/vm-cut-b6/t3-launch.log" ] \
+      && ! grep -q 'vm-cut-b6' "$C11F_LOG" \
+      && grep -q 'no validated receipt' "$TMP/cut6.out" && echo 0 || echo 1)"
+for _i in $(seq 1 50); do
+  grep -q '"stage": "final"' "$TMP/cells/vm-cut-a6/orchestrator/state/crd-dispatch-receipts/"*.json 2>/dev/null && break
+  sleep 0.1
+done
+
+# S11.7 unreachable/blackholed probe deadline is bounded and ambiguous ownership is kept
+setup_cut_cell "vm-cut-a7"; setup_cut_cell "vm-cut-b7"
+touch "$TMP/cells/vm-cut-a7/unreachable"
+O11G="$TMP/mac11g"; mkdir -p "$O11G/state" "$O11G/logs"
+printf '107\n' > "$O11G/dispatched.txt"; printf 'CLAIM_COMMIT=c107\n' > "$O11G/state/issueclaim-107"
+C11G_LOG="$TMP/cut7.exec"; : > "$C11G_LOG"
+(
+  export O="$O11G" O_WORK="$O11G" WT_DIR="$O11G/state" LOG="$O11G/orch.log"
+  export CRD_CMUX_EXEC="$FAKE_EXEC_CUT" EXEC_LOG="$C11G_LOG" CUT_MODE=none VIRT_ROOT="$VIRT_ROOT_CUT"
+  export CRD_CELL_REPO_ROOT="$VIRT_ROOT_CUT" CRD_CELL_O="$VIRT_ROOT_CUT/orchestrator"
+  export CRD_RECEIPT_TIMEOUT=1 CRD_RECEIPT_POLL=1 CRD_RECEIPT_CMD_TIMEOUT=1
+  export CAP_CELL_FIRST=1 CRD_ACTIVE=1
+  CAP_VM_MAP="$(printf 'a 10.0.0.1 vm-cut-a7\nb 10.0.0.2 vm-cut-b7\n')"
+  CAP_ELIGIBLE_CELLS="$(printf '10.0.0.1 10 9000 cmux\n10.0.0.2 20 9000 cmux\n')"
+  export CAP_VM_MAP CAP_ELIGIBLE_CELLS
+  crd_dispatch_issues "$TMP/cells/vm-cut-a7/demo" "org/demo" 107
+) > "$TMP/cut7.out" 2>&1; C11G_RC=$?
+_C11G_N="$(grep -c 'vm-cut-a7' "$C11G_LOG" 2>/dev/null || true)"
+ck "(S11.7) unreachable receipt probes respect the deadline (bounded exits), keep claims, and do not fail over" \
+   "$([ "$C11G_RC" -ne 0 ] && [ "${_C11G_N:-0}" -ge 2 ] && [ "${_C11G_N:-0}" -le 4 ] \
+      && ! grep -q 'vm-cut-b7' "$C11G_LOG" \
+      && grep -qx '107' "$O11G/dispatched.txt" && [ -f "$O11G/state/issueclaim-107" ] \
+      && [ ! -e "$O11G/.dispatched-ids" ] && echo 0 || echo 1)"
+
+# S11.8 receipt validator rejects mismatched/malformed/contradictory records
+C11_VAL_TSV="$TMP/validators.tsv"
+python3 - "$C11_VAL_TSV" <<'PYVAL'
+import base64, json, sys
+p = sys.argv[1]
+base = {"version":1,"attempt":"att1","repo":"org/demo","batch":["101","102"],
+        "stage":"final","dm_ran":1,"dm_exit":0,"started":["101"],"dropped":["102"],
+        "writer":"wrapper","updated_at":1}
+def enc(o):
+    return base64.b64encode(json.dumps(o,separators=(",",":")).encode()).decode()
+cases = [
+    ("valid", enc(base)),
+    ("wrong-attempt", enc({**base,"attempt":"other"})),
+    ("wrong-repo", enc({**base,"repo":"org/other"})),
+    ("wrong-batch-order", enc({**base,"batch":["102","101"],"started":[],"dropped":[]})),
+    ("pre-exec-ran1", enc({**base,"stage":"pre-exec","dm_ran":1,"dm_exit":None,"started":[],"dropped":[]})),
+    ("final-ran0-started", enc({**base,"dm_ran":0,"dm_exit":97,"started":["101"],"dropped":[]})),
+    ("final-ran2", enc({**base,"dm_ran":2})),
+    ("terminal-with-started", enc({**base,"dm_exit":72})),
+    ("overlap-started-dropped", enc({**base,"started":["101"],"dropped":["101"]})),
+    ("unordered-started", enc({**base,"batch":["101","102","103"],"started":["103","101"],"dropped":[]})),
+    ("bad-writer", enc({**base,"writer":"other"})),
+    ("missing-exit", enc({k:v for k,v in base.items() if k!="dm_exit"})),
+    ("allowed-unknown-exit", enc({**base,"dm_exit":7})),
+]
+with open(p,"w") as fh:
+    for name, b64 in cases:
+        fh.write(name + "\t" + b64 + "\n")
+fh = open(p,"a")
+fh.write("corrupt-b64\t!!!notbase64\n")
+fh.write("corrupt-json\t" + base64.b64encode(b"{not json").decode() + "\n")
+fh.close()
+PYVAL
+while IFS=$'\t' read -r _vname _vb64 <&3; do
+  if [ "$_vname" = "valid" ]; then
+    _crd_parse_dispatch_result att1 org/demo "101 102" "$_vb64"; _vrc=$?
+    ck "(S11.8) validator accepts a valid final receipt" "$([ "$_vrc" -eq 0 ] && [ "$CRD_R_STAGE" = final ] && [ "$CRD_R_STARTED" = 101 ] && [ "$CRD_R_DROPPED" = 102 ] && echo 0 || echo 1)"
+  elif [ "$_vname" = "allowed-unknown-exit" ]; then
+    _crd_parse_dispatch_result att1 org/demo "101 102" "$_vb64"; _vrc=$?
+    ck "(S11.8) validator accepts an unknown final exit with valid started/dropped sets" "$([ "$_vrc" -eq 0 ] && [ "$CRD_R_EXIT" = 7 ] && [ "$CRD_R_STARTED" = 101 ] && echo 0 || echo 1)"
+  else
+    _crd_parse_dispatch_result att1 org/demo "101 102" "$_vb64"; _vrc=$?
+    ck "(S11.8) validator rejects $_vname" "$([ "$_vrc" -ne 0 ] && echo 0 || echo 1)"
+  fi
+done 3< "$C11_VAL_TSV"
+
+# S11.9 real dispatch-merge writes attempt progress immediately before each chain spawn
+RIG11="$TMP/dmrig11"; mkdir -p "$RIG11/o/logs" "$RIG11/o/state" "$RIG11/home" "$RIG11/repo"
+cp "$HERE/dispatch-merge.sh" "$RIG11/dispatch-merge.sh"
+cat > "$RIG11/repo-target.sh" <<'EOF_RTSTUB'
+repo_target_assert() { echo "[repo-target] stub ok"; return 0; }
+repo_target_branch_assert() { echo "[repo-target] stub branch ok"; return 0; }
+EOF_RTSTUB
+cat > "$RIG11/wt-lifecycle.sh" <<'EOF_WTSTUB'
+wt_provision() { WT_RESULT="created stub"; return 0; }
+wt_reap_if_empty() { WT_RESULT="reaped stub"; return 0; }
+EOF_WTSTUB
+cat > "$RIG11/o/worker-terminal.sh" <<'EOF_WTTERMSTUB'
+wt_launcher() { printf 'stub'; }
+wt_launcher_why() { printf 'stub'; }
+wt_alive() { return 1; }
+wt_close() { return 0; }
+wt_count() { printf '0'; }
+wt_spawn() {
+  local name="$1" cwd="$2"; shift 2
+  case "$name" in
+    lane-*)
+      [ -f "$HOME/fail-${name#lane-}" ] && return 1
+      printf '%s\n' "$name" >> "$HOME/spawn.log"
+      return 0 ;;
+    chain-*)
+      printf '%s\n' "$name" >> "$HOME/spawn.log"
+      if [ -n "${DM_RECEIPT_FILE:-}" ] && [ -f "$DM_RECEIPT_FILE" ]; then
+        cp "$DM_RECEIPT_FILE" "$HOME/progress-${name#chain-}.json"
+      fi
+      return 0 ;;
+  esac
+  return 0
+}
+EOF_WTTERMSTUB
+cat > "$RIG11/o/claims.sh" <<'EOF_CLSTUB'
+claim_issue_record_commit() { printf 'gen-stub'; return 0; }
+claim_issue_release_record() { return 0; }
+EOF_CLSTUB
+touch "$RIG11/home/fail-203"
+RIG11_REC="$TMP/dmrig11/receipt.json"
+(
+  cd "$RIG11" && HOME="$RIG11/home" O="$RIG11/o" O_WORK="$RIG11/o" \
+    DM_RECEIPT_FILE="$RIG11_REC" DM_RECEIPT_ATTEMPT=att-real1 DM_RECEIPT_BATCH="201 202 203" DM_STAGGER_SECONDS=0 \
+    bash "$RIG11/dispatch-merge.sh" "$RIG11/repo" "org/demo" 201 202 203
+) > "$RIG11/out" 2>&1; C11R_RC=$?
+C11R_FAST="$([ -f "$RIG11_REC" ] && python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d["stage"], d["dm_ran"], d["writer"], " ".join(d["started"]))' "$RIG11_REC" 2>/dev/null || true)"
+C11R_CHAIN201="$([ -f "$RIG11/home/progress-201.json" ] && python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d["stage"], d["dm_ran"], d["writer"], " ".join(d["started"]))' "$RIG11/home/progress-201.json" 2>/dev/null || true)"
+C11R_CHAIN202="$([ -f "$RIG11/home/progress-202.json" ] && python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d["stage"], d["dm_ran"], d["writer"], " ".join(d["started"]))' "$RIG11/home/progress-202.json" 2>/dev/null || true)"
+C11R_CHAIN203="$([ -f "$RIG11/home/progress-203.json" ] && python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d["stage"], d["dm_ran"], d["writer"], " ".join(d["started"]))' "$RIG11/home/progress-203.json" 2>/dev/null || true)"
+ck "(S11.9) real dispatch-merge persists running progress at each successful lane spawn before its chain spawn (failed lane excluded)" \
+   "$([ "$C11R_RC" -eq 0 ] \
+      && [ "$C11R_FAST" = "running 1 dispatch-merge 201 202" ] \
+      && [ "$C11R_CHAIN201" = "running 1 dispatch-merge 201" ] \
+      && [ "$C11R_CHAIN202" = "running 1 dispatch-merge 201 202" ] \
+      && [ "$C11R_CHAIN203" = "running 1 dispatch-merge 201 202" ] \
+      && [ "$(cat "$RIG11/o/.dispatched-ids" 2>/dev/null | tr '\n' ' ')" = "201 202 " ] \
+      && echo 0 || echo 1)"
+# S11.9b: a dispatch-merge with zero successful lane spawns still owns an empty progress receipt
+RIG11B="$TMP/dmrig11b"; cp -a "$RIG11" "$RIG11B"
+rm -f "$RIG11B/home/"* "$RIG11B/o/.dispatched-ids" "$RIG11B/receipt.json"
+mkdir -p "$RIG11B/home"; touch "$RIG11B/home/fail-204"
+RIG11B_REC="$RIG11B/receipt.json"
+(
+  cd "$RIG11B" && HOME="$RIG11B/home" O="$RIG11B/o" O_WORK="$RIG11B/o" \
+    DM_RECEIPT_FILE="$RIG11B_REC" DM_RECEIPT_ATTEMPT=att-real2 DM_RECEIPT_BATCH="204" DM_STAGGER_SECONDS=0 \
+    bash "$RIG11B/dispatch-merge.sh" "$RIG11B/repo" "org/demo" 204
+) > "$RIG11B/out" 2>&1; C11RB_RC=$?
+C11RB_STATE="$([ -f "$RIG11B_REC" ] && python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d["stage"], d["dm_ran"], d["writer"], len(d["started"]))' "$RIG11B_REC" 2>/dev/null || true)"
+ck "(S11.9b) real dispatch-merge with zero successful lane spawns writes dispatch-merge-owned empty progress" \
+   "$([ "$C11RB_RC" -eq 0 ] && [ "$C11RB_STATE" = "running 1 dispatch-merge 0" ] && echo 0 || echo 1)"
+
+# S11.10 concurrent attempts on one cell keep separate receipt files and IDs
+setup_cut_cell "vm-cut-a10"
+touch "$TMP/cells/vm-cut-a10/stub-nowt" "$TMP/cells/vm-cut-a10/progress-108" "$TMP/cells/vm-cut-a10/progress-109" "$TMP/cells/vm-cut-a10/pollute-ids"
+printf '1\n' > "$TMP/cells/vm-cut-a10/delay-108"; printf '1\n' > "$TMP/cells/vm-cut-a10/delay-109"
+O11H1="$TMP/mac11h1"; O11H2="$TMP/mac11h2"
+for _ho in "$O11H1" "$O11H2"; do mkdir -p "$_ho/state" "$_ho/logs"; done
+printf '108\n' > "$O11H1/dispatched.txt"; printf 'CLAIM_COMMIT=c108\n' > "$O11H1/state/issueclaim-108"
+printf '109\n' > "$O11H2/dispatched.txt"; printf 'CLAIM_COMMIT=c109\n' > "$O11H2/state/issueclaim-109"
+C11H_REPO="$TMP/cells/vm-cut-a10/demo"
+(
+  export O="$O11H1" O_WORK="$O11H1" WT_DIR="$O11H1/state" LOG="$O11H1/orch.log"
+  export CRD_SURFACE=headless CRD_CMUX_EXEC="$FAKE_EXEC_CUT" CUT_MODE=none
+  export CRD_CELL_REPO_ROOT="$TMP/cells/vm-cut-a10" CRD_CELL_O="$TMP/cells/vm-cut-a10/orchestrator"
+  export CRD_RECEIPT_TIMEOUT=2 CRD_RECEIPT_POLL=0 CRD_RECEIPT_CMD_TIMEOUT=2
+  export CAP_CELL_FIRST=1 CRD_ACTIVE=1 CAP_VM_MAP="c 10.0.0.1 vm-cut-a10" CAP_ELIGIBLE_CELLS="10.0.0.1 10 9000 cmux"
+  crd_dispatch_issues "$C11H_REPO" "org/demo" 108
+) > "$TMP/cut10a.out" 2>&1 & C11H_P1=$!
+(
+  export O="$O11H2" O_WORK="$O11H2" WT_DIR="$O11H2/state" LOG="$O11H2/orch.log"
+  export CRD_SURFACE=headless CRD_CMUX_EXEC="$FAKE_EXEC_CUT" CUT_MODE=none
+  export CRD_CELL_REPO_ROOT="$TMP/cells/vm-cut-a10" CRD_CELL_O="$TMP/cells/vm-cut-a10/orchestrator"
+  export CRD_RECEIPT_TIMEOUT=2 CRD_RECEIPT_POLL=0 CRD_RECEIPT_CMD_TIMEOUT=2
+  export CAP_CELL_FIRST=1 CRD_ACTIVE=1 CAP_VM_MAP="c 10.0.0.1 vm-cut-a10" CAP_ELIGIBLE_CELLS="10.0.0.1 10 9000 cmux"
+  crd_dispatch_issues "$C11H_REPO" "org/demo" 109
+) > "$TMP/cut10b.out" 2>&1 & C11H_P2=$!
+wait "$C11H_P1"; C11H_RC1=$?
+wait "$C11H_P2"; C11H_RC2=$?
+C11H_FILES="$(ls "$TMP/cells/vm-cut-a10/orchestrator/state/crd-dispatch-receipts/"*.json 2>/dev/null | wc -l | tr -d ' ')"
+C11H_UNIQ="$(python3 - "$TMP/cells/vm-cut-a10/orchestrator/state/crd-dispatch-receipts" <<'PYCONC'
+import glob, json, os, sys
+d = sys.argv[1]
+seen = {}
+for p in glob.glob(os.path.join(d, "*.json")):
+    o = json.load(open(p))
+    if o.get("stage") == "final" and o.get("dm_ran") == 1:
+        seen[o.get("attempt")] = " ".join(o.get("started", []))
+print(len(seen), " ".join(sorted(seen.values())))
+PYCONC
+)"
+ck "(S11.10) concurrent attempts on one cell keep distinct final receipts and each records only its own started ID" \
+   "$([ "$C11H_RC1" -eq 0 ] && [ "$C11H_RC2" -eq 0 ] \
+      && [ "$(cat "$O11H1/.dispatched-ids" 2>/dev/null)" = "108" ] \
+      && [ "$(cat "$O11H2/.dispatched-ids" 2>/dev/null)" = "109" ] \
+      && [ "$C11H_FILES" = "2" ] && [ "$C11H_UNIQ" = "2 108 109" ] \
+      && [ "$(grep -cx 'lane-108' "$TMP/cells/vm-cut-a10/headless-spawns.log")" -eq 1 ] \
+      && [ "$(grep -cx 'lane-109' "$TMP/cells/vm-cut-a10/headless-spawns.log")" -eq 1 ] \
+      && [ -f "$O11H1/state/issueclaim-108" ] && [ -f "$O11H2/state/issueclaim-109" ] && echo 0 || echo 1)"
+
+# S11.11 a result line without the final confirmation marker is re-read from the receipt
+setup_cut_cell "vm-cut-a11"
+O11K="$TMP/mac11k"; mkdir -p "$O11K/state" "$O11K/logs"
+printf '110\n' > "$O11K/dispatched.txt"; printf 'CLAIM_COMMIT=c110\n' > "$O11K/state/issueclaim-110"
+C11K_LOG="$TMP/cut11.exec"; : > "$C11K_LOG"
+(
+  export O="$O11K" O_WORK="$O11K" WT_DIR="$O11K/state" LOG="$O11K/orch.log"
+  export CRD_SURFACE=headless CRD_CMUX_EXEC="$FAKE_EXEC_CUT" EXEC_LOG="$C11K_LOG" CUT_MODE=after_result CUT_PROBE_SKIP=0 VIRT_ROOT="$VIRT_ROOT_CUT"
+  export CRD_CELL_REPO_ROOT="$VIRT_ROOT_CUT" CRD_CELL_O="$VIRT_ROOT_CUT/orchestrator"
+  export CRD_RECEIPT_TIMEOUT=0 CRD_RECEIPT_CMD_TIMEOUT=2
+  export CAP_CELL_FIRST=1 CRD_ACTIVE=1
+  CAP_VM_MAP="c 10.0.0.1 vm-cut-a11"; CAP_ELIGIBLE_CELLS="10.0.0.1 10 9000 cmux"
+  export CAP_VM_MAP CAP_ELIGIBLE_CELLS
+  crd_dispatch_issues "$TMP/cells/vm-cut-a11/demo" "org/demo" 110
+) > "$TMP/cut11.out" 2>&1; C11K_RC=$?
+ck "(S11.11) reply missing CRD_DM_DONE=1 is not trusted; controller re-reads final receipt and succeeds once" \
+   "$([ "$C11K_RC" -eq 0 ] && [ "$(cat "$O11K/.dispatched-ids" 2>/dev/null)" = "110" ] \
+      && [ "$(grep -c 'vm-cut-a11' "$C11K_LOG")" -eq 2 ] \
+      && [ "$(wc -l < "$TMP/cells/vm-cut-a11/headless-spawns.log")" -eq 2 ] && echo 0 || echo 1)"
+
+# S11.12 unknown final exit publishes proven starts, keeps claims/rows, returns nonzero
+setup_cut_cell "vm-cut-a12"; setup_cut_cell "vm-cut-b12"
+printf '7\n' > "$TMP/cells/vm-cut-a12/exit-code"
+O11L="$TMP/mac11l"; mkdir -p "$O11L/state" "$O11L/logs"
+printf '111\n' > "$O11L/dispatched.txt"; printf 'CLAIM_COMMIT=c111\n' > "$O11L/state/issueclaim-111"
+C11L_LOG="$TMP/cut12.exec"; : > "$C11L_LOG"
+(
+  export O="$O11L" O_WORK="$O11L" WT_DIR="$O11L/state" LOG="$O11L/orch.log"
+  export CRD_SURFACE=headless CRD_CMUX_EXEC="$FAKE_EXEC_CUT" EXEC_LOG="$C11L_LOG" CUT_MODE=none CUT_PROBE_SKIP=0 VIRT_ROOT="$VIRT_ROOT_CUT"
+  export CRD_CELL_REPO_ROOT="$VIRT_ROOT_CUT" CRD_CELL_O="$VIRT_ROOT_CUT/orchestrator"
+  export CRD_RECEIPT_TIMEOUT=0 CRD_RECEIPT_CMD_TIMEOUT=2
+  export CAP_CELL_FIRST=1 CRD_ACTIVE=1
+  CAP_VM_MAP="$(printf 'a 10.0.0.1 vm-cut-a12\nb 10.0.0.2 vm-cut-b12\n')"
+  CAP_ELIGIBLE_CELLS="$(printf '10.0.0.1 10 9000 cmux\n10.0.0.2 20 9000 cmux\n')"
+  export CAP_VM_MAP CAP_ELIGIBLE_CELLS
+  crd_dispatch_issues "$TMP/cells/vm-cut-a12/demo" "org/demo" 111
+) > "$TMP/cut12.out" 2>&1; C11L_RC=$?
+ck "(S11.12) unknown final exit publishes proven started ID, keeps claims/rows, and returns nonzero without failover" \
+   "$([ "$C11L_RC" -eq 7 ] && [ "$(cat "$O11L/.dispatched-ids" 2>/dev/null)" = "111" ] \
+      && grep -qx '111' "$O11L/dispatched.txt" && [ -f "$O11L/state/issueclaim-111" ] \
+      && [ "$(grep -cx 'lane-111' "$TMP/cells/vm-cut-a12/headless-spawns.log")" -eq 1 ] \
+      && [ ! -s "$TMP/cells/vm-cut-b12/headless-spawns.log" ] && echo 0 || echo 1)"
+
+# S11.13 proven-empty final exit 0 publishes an empty .dispatched-ids
+setup_cut_cell "vm-cut-a13"
+touch "$TMP/cells/vm-cut-a13/fail-lane-112"
+O11M="$TMP/mac11m"; mkdir -p "$O11M/state" "$O11M/logs"
+printf '112\n' > "$O11M/dispatched.txt"; printf 'CLAIM_COMMIT=c112\n' > "$O11M/state/issueclaim-112"
+C11M_LOG="$TMP/cut13.exec"; : > "$C11M_LOG"
+(
+  export O="$O11M" O_WORK="$O11M" WT_DIR="$O11M/state" LOG="$O11M/orch.log"
+  export CRD_SURFACE=headless CRD_CMUX_EXEC="$FAKE_EXEC_CUT" EXEC_LOG="$C11M_LOG" CUT_MODE=none CUT_PROBE_SKIP=0 VIRT_ROOT="$VIRT_ROOT_CUT"
+  export CRD_CELL_REPO_ROOT="$VIRT_ROOT_CUT" CRD_CELL_O="$VIRT_ROOT_CUT/orchestrator"
+  export CRD_RECEIPT_TIMEOUT=0 CRD_RECEIPT_CMD_TIMEOUT=2
+  export CAP_CELL_FIRST=1 CRD_ACTIVE=1
+  CAP_VM_MAP="c 10.0.0.1 vm-cut-a13"; CAP_ELIGIBLE_CELLS="10.0.0.1 10 9000 cmux"
+  export CAP_VM_MAP CAP_ELIGIBLE_CELLS
+  crd_dispatch_issues "$TMP/cells/vm-cut-a13/demo" "org/demo" 112
+) > "$TMP/cut13.out" 2>&1; C11M_RC=$?
+ck "(S11.13) proven-empty final exit 0 publishes an empty .dispatched-ids file" \
+   "$([ "$C11M_RC" -eq 0 ] && [ -f "$O11M/.dispatched-ids" ] && [ ! -s "$O11M/.dispatched-ids" ] \
+      && grep -qx '112' "$O11M/dispatched.txt" && [ -f "$O11M/state/issueclaim-112" ] && echo 0 || echo 1)"
+
+# S11.14 non-final running empty timeout never publishes a proven-empty .dispatched-ids
+setup_cut_cell "vm-cut-a14"; setup_cut_cell "vm-cut-b14"
+printf '2\n' > "$TMP/cells/vm-cut-a14/pre-delay-113"
+O11N="$TMP/mac11n"; mkdir -p "$O11N/state" "$O11N/logs"
+printf '113\n' > "$O11N/dispatched.txt"; printf 'CLAIM_COMMIT=c113\n' > "$O11N/state/issueclaim-113"
+C11N_LOG="$TMP/cut14.exec"; : > "$C11N_LOG"
+(
+  export O="$O11N" O_WORK="$O11N" WT_DIR="$O11N/state" LOG="$O11N/orch.log"
+  export CRD_SURFACE=headless CRD_CMUX_EXEC="$FAKE_EXEC_CUT" EXEC_LOG="$C11N_LOG" CUT_MODE=after_startup CUT_PROBE_SKIP=0 VIRT_ROOT="$VIRT_ROOT_CUT"
+  export CUT_WAIT_FILE="$TMP/cells/vm-cut-a14/prestarted-113"
+  export CRD_CELL_REPO_ROOT="$VIRT_ROOT_CUT" CRD_CELL_O="$VIRT_ROOT_CUT/orchestrator"
+  export CRD_RECEIPT_TIMEOUT=0 CRD_RECEIPT_CMD_TIMEOUT=2
+  export CAP_CELL_FIRST=1 CRD_ACTIVE=1
+  CAP_VM_MAP="$(printf 'a 10.0.0.1 vm-cut-a14\nb 10.0.0.2 vm-cut-b14\n')"
+  CAP_ELIGIBLE_CELLS="$(printf '10.0.0.1 10 9000 cmux\n10.0.0.2 20 9000 cmux\n')"
+  export CAP_VM_MAP CAP_ELIGIBLE_CELLS
+  crd_dispatch_issues "$TMP/cells/vm-cut-a14/demo" "org/demo" 113
+) > "$TMP/cut14.out" 2>&1; C11N_RC=$?
+ck "(S11.14) non-final running empty receipt timeout returns nonzero, publishes no .dispatched-ids, keeps claims/rows, no failover" \
+   "$([ "$C11N_RC" -ne 0 ] && [ ! -e "$O11N/.dispatched-ids" ] \
+      && grep -qx '113' "$O11N/dispatched.txt" && [ -f "$O11N/state/issueclaim-113" ] \
+      && [ ! -s "$TMP/cells/vm-cut-b14/headless-spawns.log" ] \
+      && ! grep -q 'vm-cut-b14' "$C11N_LOG" && echo 0 || echo 1)"
+for _i in $(seq 1 50); do
+  grep -q '"stage": "final"' "$TMP/cells/vm-cut-a14/orchestrator/state/crd-dispatch-receipts/"*.json 2>/dev/null && break
+  sleep 0.1
+done
 
 echo
 echo "───────────────────────────────────────────────────────────────────────────────"
