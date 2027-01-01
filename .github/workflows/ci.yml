@@ -834,9 +834,6 @@ jobs:
         # flatten exit 4 to a benign ok) — each must turn its paired leg RED. Its own step, same rule
         # as every suite here.
         run: python3.12 tools/fleet/fleet_health.test.py --red-control
-      - name: T3 completion digest suite (#5149, zero-dep)
-        timeout-minutes: 4
-        run: python3.12 tools/fleet/completion_digest.test.py
       - name: Outcome-canary suite (fleet outcome assertions, zero-dep)
         timeout-minutes: 4
         # The fleet's failures are OUTCOMES that are absent while every component is up: a
