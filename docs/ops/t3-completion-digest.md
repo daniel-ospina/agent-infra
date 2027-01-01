@@ -60,7 +60,8 @@ needed.
    offline webhook buffering disabled for this delivery path.
 2. Run the following command periodically from the Mac, for example from
    an operator-managed launchd timer. Configure a standalone local T3 MCP
-   connection via `T3_MCP_URL` and `T3_MCP_BEARER_TOKEN`.
+   connection via `T3_MCP_URL` and `T3_MCP_BEARER_TOKEN`. Standalone
+   connections use the default `https://app.t3.codes` hosted thread links.
 
    ```sh
    python3 "$AGENT_INFRA_PATH/tools/fleet/completion_digest.py" --thread "$T3_DIGEST_THREAD_ID"
@@ -92,8 +93,8 @@ A separate, atomic pending file reserves a single immutable snapshot and
 replay key before delivery. Webhook failures and unconfirmed replies leave the
 previous published receipt intact. The next sweep retries that generation
 before considering newer proofs. If the snapshot fails to render verbatim, inspect the task's Deliveries
-view and provider reply. The task's replay window can delay retrying that same
-snapshot. Missing evidence leaves the entry absent, and mismatched proof
+view and provider reply, then correct the task prompt or provider. The same
+snapshot is eligible to retry when T3's seven-day webhook replay window expires. Missing evidence leaves the entry absent, and mismatched proof
 increments the machine-readable gap count. Reads that fail report `unknown`.
 
 A passive refresh would require T3 to support updating a thread's content

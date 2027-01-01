@@ -27,7 +27,7 @@ THREAD_LINK = re.compile(r"\[[^\n]*\]\((t3-thread://[^\s()<>]+)\)")
 
 
 def read_thread(call, thread_id, environment=None):
-    # Outside MCP clients default to the oldest page without a before cursor.
+    # Use an explicit tail cursor across thread-scoped and standalone clients.
     args = {"threadId": thread_id, "view": "messages", "limit": 10,
             "maxCharsPerItem": READ_LIMIT, "beforePosition": END_POSITION}
     if environment:

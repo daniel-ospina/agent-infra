@@ -25,6 +25,8 @@ class DigestTests(unittest.TestCase):
         self.published = None
         self.calls = []
         self.webhooks = []
+        self.read_overrides = {}
+        self.replies = {}
 
     def proof(self, thread, key, date):
         self.threads[thread] = {"threadId": thread, "title": f"Original {thread}", "latestRunId": "r1",
@@ -44,10 +46,11 @@ class DigestTests(unittest.TestCase):
             return {"threads": list(self.threads.values()), "nextCursor": None}
         self.assertEqual(name, "t3_thread_read")
         tid = args["threadId"]
-        thread = self.threads[tid] if tid != "digest" else {
+        thread = self.threads.get(tid) or {
             "threadId": tid, "title": TITLE, "archived": False,
             "pendingRequestCount": 0, "activeRunId": None, "latestRunId": "r1"}
-        message = self.published if tid == "digest" else PROOF_TEXT
+        thread = dict(thread, **self.read_overrides.get(tid, {}))
+        message = self.replies.get(tid, self.published if tid == "digest" else PROOF_TEXT)
         template = {"type": "assistant_message", "status": "completed", "textTruncated": False,
                     "sourceThreadId": tid, "visibility": "local"}
         items = [dict(template, position=n, runId="old", text="Older message") for n in range(15)]
@@ -110,6 +113,38 @@ class DigestTests(unittest.TestCase):
         self.threads["changed"]["latestRunId"] = "human-followup"
         self.assertEqual(self.sweep(), {"status": "empty", "gaps": 1})
         self.assertEqual(self.webhooks, [])
+
+    def test_readback_must_match_verified_reply_and_settled_identity(self):
+        self.proof("settled", "a", 1)
+        for field, value in (("settled", False), ("archived", True), ("projectId", "other"),
+                             ("createdAt", "recreated"), ("latestRunId", "changed")):
+            with self.subTest(field=field):
+                self.read_overrides["settled"] = {field: value}
+                self.assertEqual(self.sweep(), {"status": "empty", "gaps": 1})
+        self.read_overrides.clear()
+        self.replies["settled"] = "An unverified replacement"
+        self.assertEqual(self.sweep(), {"status": "empty", "gaps": 1})
+        self.assertEqual(self.webhooks, [])
+
+    def test_target_never_contributes_to_its_own_digest(self):
+        self.proof("digest", "a", 1)
+        self.threads["digest"]["title"] = TITLE
+        self.published = PROOF_TEXT
+        self.assertEqual(self.sweep(), {"status": "empty", "gaps": 0})
+        self.assertEqual(self.webhooks, [])
+        self.assertTrue(all(name == "t3_thread_list" for name, _ in self.calls))
+
+    def test_delivery_refuses_non_dedicated_or_attention_seeking_target(self):
+        self.proof("settled", "a", 1)
+        for field, value in (("title", "Work lane"), ("archived", True), ("pinned", True),
+                             ("readOnly", True), ("pendingRequestCount", 1),
+                             ("waitingForInput", True), ("pendingQuestionRequestIds", ["question"])):
+            with self.subTest(field=field):
+                self.read_overrides["digest"] = {field: value}
+                with self.assertRaisesRegex(ValueError, "unavailable or has pending input"):
+                    self.sweep()
+        self.assertEqual(self.webhooks, [])
+        self.assertFalse(self.state.exists())
 
     def test_same_objective_and_cutoff(self):
         self.proof("older", "a", 2)
@@ -190,6 +225,8 @@ class DigestTests(unittest.TestCase):
                    for _ in range(LIMIT)]
         text, included = render(entries)
         shown = text.count("[Verified thread]")
+        self.assertIn(r"\*\*", text)
+        self.assertIn(r"\[\[", text)
         self.assertEqual(included, shown)
         self.assertGreater(shown, 0)
         self.assertLess(shown, LIMIT)
