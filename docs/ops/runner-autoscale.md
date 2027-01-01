@@ -36,6 +36,22 @@ tortoise queue at the same moment: 34 waiting runs, 1 in progress, no landing fo
 2.3x the ceiling is the same failure at the other end as an empty box: the box is thrashing
 between runners it cannot feed, and the queue waits anyway.
 
+## CodeQL memory sizing (#5021)
+
+The autoscaler reserves 24 GiB for each registered slot it can keep running, including idle
+listeners. The total slot count uses 80% of physical RAM, matching the default runner slice
+budget, with at least 2 GiB reserved for the host. The reservation leaves headroom above the
+measured 17.7–18.4 GB CodeQL peaks. Starts also need 24 GiB of current `MemAvailable` above
+the host reserve. On pi-cell-2 (32,096 MiB), the memory ceiling is one. Hosts below 30 GiB
+have no eligible slots under this admission rule, since any registered runner can receive CodeQL.
+
+Before arming, check the effective `MemoryMax` on the runner service and its parent slice.
+A later service drop-in can still impose the 8 GiB limit implicated in the Python database
+finalization OOM. Coordinate that limit with the installer that owns
+`10-restart-and-memory.conf`, then verify a representative Python CodeQL run completes
+finalization with the intended effective service and slice limits. A JVM maximum heap
+setting alone does not establish the memory used by the complete job.
+
 ## What the pass will and will not do
 
 The converger is **not** a killer. Per-runner classification is ordered so that nothing which may
