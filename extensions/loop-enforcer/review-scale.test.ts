@@ -1052,29 +1052,35 @@ async function twinEquivalence(): Promise<string[]> {
       const different = { ...b, defect_class: "timer" };
       await pending("severity", [a, p2], [p2], [a],
         mutate(helper, "or str(old.get('severity'))", "or False and str(old.get('severity'))"));
-      await pending("origin", [a, annotation], [annotation], [a],
+      await pending("origin", [a], [annotation], [a],
         mutate(helper, "or str(old.get('origin'))", "or False and str(old.get('origin'))"));
       await pending("class case", [upper, a], [a], [upper],
         mutate(helper, "old_class == cur_class", "old_class.lower() == cur_class.lower()"));
-      await pending("duplicate", [a, a], [a], [a], mutate(helper, "i not in used and ", ""));
-      const skipExact = mutate(helper, "('row', 'description', 'citation')", "('citation',)");
+      await pending("duplicate", [a, a], [a], [a],
+        mutate(helper, "add_edge(f_node[idx], sink, 0, 1)", "add_edge(f_node[idx], sink, 0, 2)"));
+      const skipExact = mutate(mutate(helper, "'row', 6", "'citation', 4"), "'description', 5", "'citation', 4");
       await pending("description", [a, b], [b], [a], skipExact);
+      await pending("non-identical description", [a, { ...b, suggestion: "old" }], [b], [a],
+        mutate(helper, "'description', 5", "'citation', 4"));
       await pending("empty scan", [a, b], [], [a, b], mutate(helper, "if idx not in matched_prior:",
         "if idx not in matched_prior and not any(pending_matches(old, cur) for cur in unmatched):"));
-      const reversed = mutate(helper, "for classified in (True, False)", "for classified in (False, True)");
+      const reversed = mutate(helper, "'description', 2", "'description', 7");
       await pending("reserve classified match", [unknown, a], [a], [unknown], reversed);
       await pending("remaining class", [unknown, a], [a, different], [], reversed);
       const ambiguous = { ...unknown, description: "prior" };
       await pending("ambiguous class", [ambiguous], [a, different], [ambiguous],
-        mutate(helper, "classified or (exact_desc", "True or (exact_desc"));
-      const ignoreClasses = mutate(helper, " and len({fresh[i].get('defect_class') for i in candidates}) == 1", "");
+        mutate(helper, "elif len(exact) > 1:\n                    exact_ambiguous = True",
+          "elif False:\n                    exact_ambiguous = True"));
+      const ignoreClasses = mutate(helper, " and len({fresh[f_idx].get('defect_class') for f_idx in descriptions}) > 1", " and False");
       await pending("ambiguous exact description", [unknown], [a, upper], [unknown], ignoreClasses);
       await pending("ambiguous exact description reversed", [unknown], [upper, a], [unknown], ignoreClasses);
       const upperB = { ...upper, description: "desc B" };
-      await pending("unique description", [unknown], [a, upperB], [], skipExact);
-      await pending("unique description reversed", [unknown], [upperB, a], [], skipExact);
+      const skipUnknownDesc = mutate(helper, "descriptions = [f_idx for f_idx in exact if exact_description(old, fresh[f_idx])]", "descriptions = []");
+      await pending("unique description", [unknown], [a, upperB], [], skipUnknownDesc);
+      await pending("unique description reversed", [unknown], [upperB, a], [], skipUnknownDesc);
       await pending("same-class exact duplicates", [unknown], [a, a], [],
-        mutate(helper, "classified or (exact_desc", "classified or (False"));
+        mutate(helper, "if len(descriptions) > 1 and len({fresh[f_idx].get('defect_class') for f_idx in descriptions}) > 1:",
+          "if len(descriptions) > 1:"));
       const empty = { ...unknown, description: "" };
       const emptyA = { ...a, description: "" };
       await pending("empty description", [empty], [emptyA, emptyA], [empty],
@@ -1094,22 +1100,90 @@ async function twinEquivalence(): Promise<string[]> {
         await pending("shift to " + to, [{ ...line, location: from }], [{ ...line, location: to }], [], exactOnly);
       }
       const untyped = { ...unknown, file: line.file, location: "a.ts:49" };
-      const firstWins = mutate(helper, "len(competing) == 1", "True");
+      const acceptUnforcedMove = mutate(helper, " and scc[p_node[p_idx]] != scc[f_node[f_idx]]", "");
       for (const priors of [[line, line], [untyped, line], [line, untyped]]) {
-        await pending("competing shifts " + priors.map(p => p.location), priors, [movedLine], priors, firstWins);
+        await pending("competing shifts " + priors.map(p => p.location), priors, [movedLine], priors, acceptUnforcedMove);
       }
       const otherLine = { ...line, location: "a.ts:52" };
-      await pending("two fresh shifts", [line], [movedLine, otherLine], [line], mutate(helper, "len(cands) == 1", "len(cands) >= 1"));
+      await pending("two fresh shifts", [line], [movedLine, otherLine], [line], acceptUnforcedMove);
       const atLine = { ...untyped, location: line.location };
-      const shiftedOnly = mutate(helper, "pending_matches(old, cur) or shifted_matches(old, cur)",
-        "not pending_matches(old, cur) and shifted_matches(old, cur)");
+      const ignoreExactMoveGuard = mutate(helper, "if not exact_ambiguous and len(exact) <= 1:", "if True:");
       for (const description of [line.description, "reworded"]) {
         const exact = { ...line, description };
         await pending("shift with exact ambiguity " + description, [atLine], [exact, { ...exact, defect_class: "writer" }, movedLine],
-          [atLine], shiftedOnly);
+          [atLine], ignoreExactMoveGuard);
       }
       await pending("exact match reserved", [line, movedLine], [movedLine], [line],
-        mutate(helper, "i not in used and (pending_matches", "(pending_matches"));
+        mutate(helper, "fresh_idx = [idx for idx in range(len(fresh)) if idx not in used]",
+          "fresh_idx = list(range(len(fresh)))"));
+      // R32 permutation and ambiguity invariants.
+      const dropForcedMoves = mutate(helper, "if forced_moves:", "if False:");
+      const r31Base = { ...blockers[0], file: "AGENTS.md", location: "AGENTS.md:1" };
+      const r31A = { ...r31Base, description: "desc A" };
+      const r31B = { ...r31Base, description: "desc B" };
+      const r31BRew = { ...r31Base, description: "desc B reworded" };
+      const r31A51 = { ...r31A, location: "AGENTS.md:51" };
+      for (const priors of [[r31A, r31B], [r31B, r31A]]) {
+        for (const fresh of [[r31BRew, r31A51], [r31A51, r31BRew]]) {
+          await pending(`forward move ${priors.map(r => r.description).join(",")} -> ${fresh.map(r => r.location).join(",")}`,
+            priors, fresh, [], dropForcedMoves);
+        }
+      }
+      const r31AOld = { ...r31Base, description: "desc A old" };
+      const r31ANew = { ...r31Base, description: "desc A new" };
+      const r31B51 = { ...r31B, location: "AGENTS.md:51" };
+      for (const priors of [[r31AOld, r31B51], [r31B51, r31AOld]]) {
+        for (const fresh of [[r31ANew, r31B], [r31B, r31ANew]]) {
+          await pending(`reverse move ${priors.map(r => r.location).join(",")} -> ${fresh.map(r => r.location).join(",")}`,
+            priors, fresh, [], dropForcedMoves);
+        }
+      }
+      const r31UB = { ...r31B };
+      delete r31UB.defect_class;
+      for (const priors of [[r31A, r31UB], [r31UB, r31A]]) {
+        for (const fresh of [[r31BRew, r31A51], [r31A51, r31BRew]]) {
+          await pending(`mixed forward move ${priors.map(r => r.defect_class ?? "none").join(",")} -> ${fresh.map(r => r.location).join(",")}`,
+            priors, fresh, [], dropForcedMoves);
+        }
+      }
+      const perms = <T>(items: T[]): T[][] =>
+        items.length <= 1 ? [items] : items.flatMap((item, i) =>
+          perms([...items.slice(0, i), ...items.slice(i + 1)]).map(rest => [item, ...rest]));
+      for (const [d1, d2] of [["desc A", "desc B"], ["desc Z", "desc B"]] as const) {
+        const p1 = { ...r31Base, description: d1 };
+        const p2 = { ...r31Base, description: d2 };
+        const p3 = { ...p1, location: "AGENTS.md:49" };
+        const f1 = { ...r31Base, description: "desc B rew" };
+        const f2 = { ...p1, location: "AGENTS.md:51" };
+        for (const priors of perms([p1, p2, p3])) {
+          for (const fresh of perms([f1, f2])) {
+            const exactWinner = d1 < d2 ? p1 : p2;
+            await pending(`competing shift exact tie ${d1}/${d2}`,
+              priors, fresh, priors.filter(row => row !== exactWinner), acceptUnforcedMove);
+          }
+        }
+      }
+      const s49 = { ...r31A, location: "AGENTS.md:49" };
+      const s50 = { ...r31A, location: "AGENTS.md:50" };
+      const s51 = { ...r31A, location: "AGENTS.md:51" };
+      const s52 = { ...r31A, location: "AGENTS.md:52" };
+      for (const priors of [[s49, s50], [s50, s49]]) {
+        for (const fresh of [[s51, s52], [s52, s51]]) {
+          await pending(`symmetric two-way shift ${priors.map(r => r.location).join(",")}`,
+            priors, fresh, priors, acceptUnforcedMove);
+        }
+      }
+      for (const priors of [[r31A, r31B], [r31B, r31A]]) {
+        await pending(`exact plus two fresh shifts ${priors.map(r => r.description).join(",")}`,
+          priors, [r31A, s51, s52], [r31B], acceptUnforcedMove);
+      }
+      const thirdClass = { ...b, defect_class: "writer", description: "desc C" };
+      await pending("unclassified multi-class remaining", [unknown, a], [a, different, thirdClass], [unknown],
+        mutate(helper, "elif len(exact) > 1:\n                    exact_ambiguous = True",
+          "elif False:\n                    exact_ambiguous = True"));
+      await pending("unclassified multi-class blocks move", [unknown, { ...a, description: "desc X" }],
+        [a, different, thirdClass, { ...a, file: a.file, location: "AGENTS.md:51" }], [unknown],
+        ignoreExactMoveGuard);
       await pending("shift across files", [line], [{ ...movedLine, file: "b.ts", location: "b.ts:51" }], [line],
         mutate(helper, "norm_path(old.get('file')) !=", "False and norm_path(old.get('file')) !="));
       const ignorePath = mutate(helper, "norm_path(match[1]) == norm_path(row.get('file'))", "True");
@@ -2154,7 +2228,7 @@ async function twinEquivalence(): Promise<string[]> {
         (await joint([reader, moved], mutate(init, "(not batches or fresh != batches[-1])", "prior_scan != before"))).actionable === "true");
       const { description, ...plain } = reader;
       const { disposition, disposition_reason } = freshReader;
-      const skipRow = mutate(helper, "('row', 'description', 'citation')", "('description', 'citation')");
+      const skipRow = mutate(helper, "edges.append((p_idx, f_idx, 'row', 6))", "edges.append((p_idx, f_idx, 'citation', 4))");
       for (const fields of [{ description }, { description: "" }, {}]) {
         const current = { ...plain, ...fields };
         const advice = { ...current, suggestion: "earlier advice" };
@@ -2165,6 +2239,53 @@ async function twinEquivalence(): Promise<string[]> {
           isDeepStrictEqual(await repeat([advice, current], helper), expected) &&
           isDeepStrictEqual(await repeat([current, advice], helper), expected),
           (await repeat([advice, current], skipRow)).actionable === "true");
+      }
+      const freshPlan = async (rows: object[]) => await replay(
+        [init, helper, l0, repair, 'printf "%s" "$FIXER_PLAN_TEXT"'].join("\n"),
+        { SURVIVING_ISSUES_JSON: JSON.stringify(rows), ALLOWLIST_JSON: '["AGENTS.md"]' },
+      );
+      const withDisp = (row: object) => ({ ...row, disposition, disposition_reason });
+      const dropForced = mutate(helper, "if forced_moves:", "if False:");
+      const acceptAmbig = mutate(helper, " and scc[p_node[p_idx]] != scc[f_node[f_idx]]", "");
+      const dispA = { ...reader, description: "desc A" };
+      const dispB = { ...reader, description: "desc B" };
+      const dispBRew = { ...reader, description: "desc B reworded" };
+      const dispA51 = { ...dispA, location: "AGENTS.md:51" };
+      for (const priors of [[dispA, dispB], [dispB, dispA]]) {
+        for (const fresh of [[dispBRew, dispA51], [dispA51, dispBRew]]) {
+          const sentRows = fresh.map(withDisp);
+          const expected = { exit: "/0", pending: sentRows, follow: "[]", raw: "[]", actionable: "true",
+            held: [], observed: sentRows, sent: sentRows, plan: await freshPlan(fresh) };
+          paired(`L2 forward move ${priors.map(r => r.description).join(",")} -> ${fresh.map(r => r.location).join(",")}`,
+            isDeepStrictEqual(await dispatch(false, fresh, helper, { scans: [priors] }), expected),
+            (await dispatch(false, fresh, dropForced, { scans: [priors] })).actionable === "false");
+        }
+      }
+      const dispAOld = { ...reader, description: "desc A old" };
+      const dispANew = { ...reader, description: "desc A new" };
+      const dispB51 = { ...dispB, location: "AGENTS.md:51" };
+      for (const priors of [[dispAOld, dispB51], [dispB51, dispAOld]]) {
+        for (const fresh of [[dispANew, dispB], [dispB, dispANew]]) {
+          const sentRows = fresh.map(withDisp);
+          const expected = { exit: "/0", pending: sentRows, follow: "[]", raw: "[]", actionable: "true",
+            held: [], observed: sentRows, sent: sentRows, plan: await freshPlan(fresh) };
+          paired(`L2 reverse move ${priors.map(r => r.location).join(",")} -> ${fresh.map(r => r.location).join(",")}`,
+            isDeepStrictEqual(await dispatch(false, fresh, helper, { scans: [priors] }), expected),
+            (await dispatch(false, fresh, dropForced, { scans: [priors] })).actionable === "false");
+        }
+      }
+      const amb49 = { ...dispA, location: "AGENTS.md:49" };
+      const amb50 = { ...dispA, location: "AGENTS.md:50" };
+      const amb51 = { ...dispA, location: "AGENTS.md:51" };
+      const amb52 = { ...dispA, location: "AGENTS.md:52" };
+      for (const priors of [[amb49, amb50], [amb50, amb49]]) {
+        const fresh = [amb51, amb52];
+        const expectedRows = [...fresh, ...priors].map(withDisp);
+        const expected = { exit: "/0", pending: expectedRows, follow: "[]", raw: "[]", actionable: "false",
+          observed: [], held: expectedRows, sent: [], plan: "unset" };
+        paired(`L2 ambiguous symmetric shift fails closed ${priors.map(r => r.location).join(",")}`,
+          isDeepStrictEqual(await dispatch(false, fresh, helper, { scans: [priors] }), expected),
+          (await dispatch(false, fresh, acceptAmbig, { scans: [priors] })).actionable === "true");
       }
     });
     group("unpublished inputs", async (paired) => {
@@ -2732,7 +2853,7 @@ async function twinEquivalence(): Promise<string[]> {
     paired("public twin returns one verdict per duplicate suggestion",
       suggestionCount(helper) === duplicate.filter(f => real.dispositionOf(f, CHANGED).verdict === "follow_up").length,
       suggestionCount(mutate(helper, "if mode == 'json':", "if False:")) === 1);
-    const expectedControls = 520;
+    const expectedControls = 575;
     console.log(`  in-session mutation controls caught: ${controls}/${expectedControls} (24 Unicode whitespace cases, C.UTF-8)`);
     if (controls !== expectedControls) problems.push("in-session mutation control count changed");
   } finally {

@@ -76,7 +76,7 @@ RISK_CLASS="${RISK_CLASS:-}"
 # A shell twin of `extensions/loop-enforcer/review-scale.ts::dispositionOf`; the equivalence is
 # pinned by review-scale.test.ts, which EXECUTES this function and compares verdicts.
 REVIEW_JSON_PY='
-import json, math, re, sys
+import heapq, json, math, re, sys
 
 def inputs():
     fields = sys.stdin.read().split(chr(0))
@@ -368,8 +368,8 @@ def disposition(issues, changed, prior, history, clear_pending=False, coverage_v
 
 def unmatched_pending(fresh, prior):
     # Match one-to-one before appending unmatched rows so they cannot
-    # satisfy other occurrences in the same scan.
-    used = set()
+    # satisfy other occurrences in the same scan. Matching is independent
+    # of the input order of both lists.
     def pending_matches(old, cur, exact_loc=True):
         if not isinstance(old, dict):
             return False
@@ -388,30 +388,7 @@ def unmatched_pending(fresh, prior):
         if (old_class is not None and not isinstance(old_class, str)) or (cur_class is not None and not isinstance(cur_class, str)):
             return False
         return not old_class or old_class == cur_class
-    indexed_prior = list(enumerate(prior))
-    matched_prior = set()
-    for classified in (True, False):
-        # Reserve identical rows first. Otherwise a different suggestion can
-        # consume their match and leave two equal rows for cleanup to collapse.
-        for match in ('row', 'description', 'citation'):
-            exact_desc = match == 'description'
-            for idx, old in indexed_prior:
-                if idx in matched_prior:
-                    continue
-                is_classified = isinstance(old, dict) and bool(old.get('defect_class'))
-                if is_classified != classified:
-                    continue
-                candidates = [i for i, cur in enumerate(fresh)
-                              if i not in used and pending_matches(old, cur)
-                              and (match != 'row' or old == cur)
-                              and (not exact_desc or (bool(old.get('description')) and old.get('description') == cur.get('description')))]
-                if match != 'row' and len(candidates) > 1 and not (
-                        classified or (exact_desc and len({fresh[i].get('defect_class') for i in candidates}) == 1)):
-                    continue
-                if candidates:
-                    used.add(candidates[0])
-                    matched_prior.add(idx)
-    # After exact matches, accept a moved citation only if both sides identify each other uniquely.
+
     def same_file_line_loc(row):
         loc = row.get('location')
         match = isinstance(loc, str) and re.fullmatch(r'^(.+?):(L?[1-9][0-9]*(?::[1-9][0-9]*)?(?:-L?[1-9][0-9]*(?::[1-9][0-9]*)?)?)$', loc)
@@ -423,19 +400,273 @@ def unmatched_pending(fresh, prior):
                 and isinstance(old.get('description'), str) and bool(old['description'].strip(JS_SPACE))
                 and old['description'] == cur.get('description'))
 
-    # Exact matches can survive rewording. Count every unresolved tie before accepting a move.
-    shifted = {idx: [i for i, cur in enumerate(fresh)
-                     if i not in used and (pending_matches(old, cur) or shifted_matches(old, cur))]
-               for idx, old in indexed_prior if idx not in matched_prior}
-    for idx, cands in shifted.items():
-        if len(cands) == 1:
-            cand = cands[0]
-            competing = [j for j, options in shifted.items() if cand in options]
-            if len(competing) == 1 and not pending_matches(prior[idx], fresh[cand]):
-                matched_prior.add(idx)
-                used.add(cand)
+    def exact_description(old, cur):
+        return bool(old.get('description')) and old.get('description') == cur.get('description')
+
+    def canonical_key(row):
+        try:
+            return json_text(row, sort_keys=True, separators=(',', ':'), ensure_ascii=False)
+        except (TypeError, ValueError):
+            return repr(row)
+
+    def allowed_edges(prior_idx, fresh_idx):
+        edges = []
+        for p_idx in prior_idx:
+            old = prior[p_idx]
+            if not isinstance(old, dict):
+                continue
+            exact = [f_idx for f_idx in fresh_idx if pending_matches(old, fresh[f_idx])]
+            moved = [f_idx for f_idx in fresh_idx
+                     if not pending_matches(old, fresh[f_idx])
+                     and shifted_matches(old, fresh[f_idx])]
+            if old.get('defect_class'):
+                for f_idx in exact:
+                    if old == fresh[f_idx]:
+                        edges.append((p_idx, f_idx, 'row', 6))
+                    elif exact_description(old, fresh[f_idx]):
+                        edges.append((p_idx, f_idx, 'description', 5))
+                    else:
+                        edges.append((p_idx, f_idx, 'citation', 4))
+                for f_idx in moved:
+                    edges.append((p_idx, f_idx, 'moved', 0))
+            else:
+                exact_rows = [f_idx for f_idx in exact if old == fresh[f_idx]]
+                descriptions = [f_idx for f_idx in exact if exact_description(old, fresh[f_idx])]
+                exact_ambiguous = False
+                if exact_rows:
+                    for f_idx in exact_rows:
+                        edges.append((p_idx, f_idx, 'row', 3))
+                elif descriptions:
+                    if len(descriptions) > 1 and len({fresh[f_idx].get('defect_class') for f_idx in descriptions}) > 1:
+                        exact_ambiguous = True
+                    else:
+                        for f_idx in descriptions:
+                            edges.append((p_idx, f_idx, 'description', 2))
+                elif len(exact) > 1:
+                    exact_ambiguous = True
+                else:
+                    for f_idx in exact:
+                        edges.append((p_idx, f_idx, 'citation', 1))
+                # Do not bypass exact ambiguity or jump to a shifted line before exact ties resolve.
+                if not exact_ambiguous and len(exact) <= 1:
+                    for f_idx in moved:
+                        edges.append((p_idx, f_idx, 'moved', 0))
+        return edges
+
+    def solve_flow(prior_idx, fresh_idx, edges, canonical=False):
+        if not prior_idx or not fresh_idx or not edges:
+            return [], {}, {}, {}, 0, [], []
+        n_p, n_f = len(prior_idx), len(fresh_idx)
+        source = 0
+        p_node = {idx: 1 + i for i, idx in enumerate(prior_idx)}
+        f_node = {idx: 1 + n_p + i for i, idx in enumerate(fresh_idx)}
+        sink = 1 + n_p + n_f
+        node_count = sink + 1
+        graph = [[] for _ in range(node_count)]
+
+        def add_edge(u, v, cost, cap=1):
+            graph[u].append([v, len(graph[v]), cap, cost])
+            graph[v].append([u, len(graph[u]) - 1, 0, -cost])
+            return graph[u][-1]
+
+        for idx in prior_idx:
+            add_edge(source, p_node[idx], 0, 1)
+        for idx in fresh_idx:
+            add_edge(f_node[idx], sink, 0, 1)
+        if canonical:
+            p_keys = {idx: canonical_key(prior[idx]) for idx in prior_idx}
+            f_keys = {idx: canonical_key(fresh[idx]) for idx in fresh_idx}
+            p_rank = {key: rank for rank, key in enumerate(sorted(set(p_keys.values())))}
+            f_rank = {key: rank for rank, key in enumerate(sorted(set(f_keys.values())))}
+            bf = n_f + 1
+            sf = bf ** len(f_rank)
+            bp = n_p + 1
+            sp = (bp ** len(p_rank)) * sf
+        refs = {}
+        pot = [0] * node_count
+        f_min = {}
+        for p_idx, f_idx, kind, priority in edges:
+            if canonical:
+                cost = -priority * sp + (bp ** p_rank[p_keys[p_idx]]) * sf + (bf ** f_rank[f_keys[f_idx]])
+            else:
+                cost = -priority
+            u, v = p_node[p_idx], f_node[f_idx]
+            refs[(p_idx, f_idx)] = (add_edge(u, v, cost, 1), kind, priority)
+            if v not in f_min or cost < f_min[v]:
+                f_min[v] = cost
+        for v, cost in f_min.items():
+            pot[v] = cost
+        if f_min:
+            pot[sink] = min(0, min(f_min.values()))
+        while True:
+            dist = [None] * node_count
+            parent = [None] * node_count
+            dist[source] = 0
+            heap = [(0, source)]
+            while heap:
+                d, u = heapq.heappop(heap)
+                if d != dist[u]:
+                    continue
+                pu = pot[u]
+                for ei, e in enumerate(graph[u]):
+                    if e[2] <= 0:
+                        continue
+                    v = e[0]
+                    nd = d + e[3] + pu - pot[v]
+                    if dist[v] is None or nd < dist[v]:
+                        dist[v] = nd
+                        parent[v] = (u, ei)
+                        heapq.heappush(heap, (nd, v))
+            if dist[sink] is None:
+                break
+            ds = dist[sink]
+            # Clamp unreachable/distant nodes to ds so every residual reduced cost stays >= 0.
+            for v in range(node_count):
+                dv = dist[v]
+                pot[v] += dv if (dv is not None and dv < ds) else ds
+            v = sink
+            while v != source:
+                u, ei = parent[v]
+                e = graph[u][ei]
+                e[2] -= 1
+                graph[v][e[1]][2] += 1
+                v = u
+        chosen = []
+        for (p_idx, f_idx), (edge, kind, priority) in refs.items():
+            if edge[2] == 0:
+                chosen.append((p_idx, f_idx, kind, priority))
+        return chosen, refs, p_node, f_node, node_count, graph, pot
+
+    def tarjan_scc(node_count, graph, pot):
+        index = 0
+        indices = [-1] * node_count
+        low = [0] * node_count
+        on_stack = [False] * node_count
+        stack = []
+        comp = [-1] * node_count
+        comp_id = 0
+        for start in range(node_count):
+            if indices[start] != -1:
+                continue
+            call = [(start, 0)]
+            while call:
+                u, ei = call[-1]
+                if ei == 0:
+                    indices[u] = low[u] = index
+                    index += 1
+                    stack.append(u)
+                    on_stack[u] = True
+                edges_u = graph[u]
+                pu = pot[u]
+                advanced = False
+                while ei < len(edges_u):
+                    e = edges_u[ei]
+                    ei += 1
+                    if e[2] <= 0 or e[3] + pu - pot[e[0]] != 0:
+                        continue
+                    v = e[0]
+                    if indices[v] == -1:
+                        call[-1] = (u, ei)
+                        call.append((v, 0))
+                        advanced = True
+                        break
+                    if on_stack[v] and indices[v] < low[u]:
+                        low[u] = indices[v]
+                if advanced:
+                    continue
+                call.pop()
+                if call:
+                    parent_u = call[-1][0]
+                    if low[u] < low[parent_u]:
+                        low[parent_u] = low[u]
+                if low[u] == indices[u]:
+                    while True:
+                        w = stack.pop()
+                        on_stack[w] = False
+                        comp[w] = comp_id
+                        if w == u:
+                            break
+                    comp_id += 1
+        return comp
+
+    matched_prior = set()
+    used = set()
+
+    # Loop A: commit only invariant forced moves and balanced optimal exact components.
+    while True:
+        prior_idx = [idx for idx in range(len(prior)) if idx not in matched_prior]
+        fresh_idx = [idx for idx in range(len(fresh)) if idx not in used]
+        if not prior_idx or not fresh_idx:
+            break
+        edges = allowed_edges(prior_idx, fresh_idx)
+        if not edges:
+            break
+        chosen, refs, p_node, f_node, node_count, graph, pot = solve_flow(prior_idx, fresh_idx, edges)
+        if not chosen:
+            break
+        scc = tarjan_scc(node_count, graph, pot)
+        forced_moves = [(p_idx, f_idx) for p_idx, f_idx, kind, _ in chosen
+                        if kind == 'moved' and scc[p_node[p_idx]] != scc[f_node[f_idx]]]
+        if forced_moves:
+            for p_idx, f_idx in forced_moves:
+                matched_prior.add(p_idx)
+                used.add(f_idx)
+            continue
+        exact_edges = [edge for edge in edges if edge[2] != 'moved']
+        if not exact_edges:
+            break
+        e_chosen, e_refs, e_p, e_f, e_n, e_g, e_pot = solve_flow(prior_idx, fresh_idx, exact_edges)
+        if not e_chosen:
+            break
+        e_scc = tarjan_scc(e_n, e_g, e_pot)
+        matched_p_set = {p_idx for p_idx, _, _, _ in e_chosen}
+        matched_f_set = {f_idx for _, f_idx, _, _ in e_chosen}
+        adj = {}
+        for (p_idx, f_idx), (edge, _, _) in e_refs.items():
+            u, v = e_p[p_idx], e_f[f_idx]
+            if edge[2] == 0 or (edge[3] + e_pot[u] - e_pot[v] == 0 and e_scc[u] == e_scc[v]):
+                adj.setdefault(('p', p_idx), []).append(('f', f_idx))
+                adj.setdefault(('f', f_idx), []).append(('p', p_idx))
+        visited = set()
+        committed = False
+        for node in adj:
+            if node in visited:
+                continue
+            stack = [node]
+            visited.add(node)
+            left, right = [], []
+            while stack:
+                cur = stack.pop()
+                (left if cur[0] == 'p' else right).append(cur[1])
+                for nxt in adj[cur]:
+                    if nxt not in visited:
+                        visited.add(nxt)
+                        stack.append(nxt)
+            if all(p in matched_p_set for p in left) and all(f in matched_f_set for f in right):
+                matched_prior.update(left)
+                used.update(right)
+                committed = True
+        if not committed:
+            break
+
+    # Loop B: finish exact-only matches canonically without enabling moved edges.
+    while True:
+        prior_idx = [idx for idx in range(len(prior)) if idx not in matched_prior]
+        fresh_idx = [idx for idx in range(len(fresh)) if idx not in used]
+        if not prior_idx or not fresh_idx:
+            break
+        exact_edges = [edge for edge in allowed_edges(prior_idx, fresh_idx) if edge[2] != 'moved']
+        if not exact_edges:
+            break
+        chosen, *_ = solve_flow(prior_idx, fresh_idx, exact_edges, canonical=True)
+        if not chosen:
+            break
+        for p_idx, f_idx, _, _ in chosen:
+            matched_prior.add(p_idx)
+            used.add(f_idx)
+
     unmatched = []
-    for idx, old in indexed_prior:
+    for idx, old in enumerate(prior):
         if idx not in matched_prior:
             unmatched.append(old)
     return unmatched
