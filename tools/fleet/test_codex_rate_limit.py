@@ -59,8 +59,8 @@ class QuotaTest(unittest.TestCase):
         self.addCleanup(env.stop)
         self.set_reading(42)
 
-    def set_reading(self, pct):
-        os.environ["RESULT"] = json.dumps({"rateLimits": {
+    def set_reading(self, pct, **fields):
+        os.environ["RESULT"] = json.dumps({**fields, "rateLimits": {
             "primary": {"usedPercent": pct, "resetsAt": 4102444800}, "planType": "pro"}})
 
     def cli(self, *args):
@@ -149,16 +149,53 @@ class QuotaTest(unittest.TestCase):
                 self.assertFalse(response["blocked"])
 
     def test_usage_threshold_controls_only_the_quota_hold(self):
-        for allowed in (True, False, None):
-            with self.subTest(ordinary_usage_allowed=allowed):
-                self.set_reading(100)
-                self.assertTrue(self.cli("sync")["active"])
-                os.environ["RESULT"] = json.dumps({
-                    "ordinaryUsageAllowed": allowed,
-                    "rateLimits": {"primary": {"usedPercent": 99}}})
+        for fields in ({}, {"ordinaryUsageAllowed": True}, {"ordinaryUsageAllowed": False}):
+            with self.subTest(fields=fields):
+                self.set_reading(100, **fields)
+                exhausted = self.cli("sync")
+                self.assertIs(exhausted["quota_ok"], False)
+                self.assertTrue(exhausted["active"])
+                self.assertTrue(exhausted["blocked"])
+                self.set_reading(99, **fields)
                 result = self.cli("sync")
                 self.assertIs(result["quota_ok"], True)
                 self.assertFalse(result["active"])
+                self.assertFalse(result["blocked"])
+                self.assertGreater(result["cleared"], exhausted["cleared"])
+
+    def test_null_permission_cannot_confirm_recovery(self):
+        self.set_reading(100, ordinaryUsageAllowed=None)
+        exhausted = self.cli("sync")
+        self.assertIs(exhausted["quota_ok"], False)
+        self.assertTrue(exhausted["active"])
+        self.assertTrue(exhausted["blocked"])
+        before = self.state.read_bytes()
+
+        self.set_reading(99, ordinaryUsageAllowed=None)
+        unknown = self.cli("sync")
+        self.assertIsNone(unknown["quota_ok"])
+        self.assertEqual(unknown["error"], "permission-unavailable")
+        self.assertTrue(unknown["active"])
+        self.assertFalse(unknown["blocked"])
+        self.assertEqual(unknown["cleared"], exhausted["cleared"])
+        self.assertEqual(self.state.read_bytes(), before)
+
+        self.set_reading(99, ordinaryUsageAllowed=True)
+        recovered = self.cli("sync")
+        self.assertIs(recovered["quota_ok"], True)
+        self.assertFalse(recovered["active"])
+        self.assertFalse(recovered["blocked"])
+        self.assertGreater(recovered["cleared"], unknown["cleared"])
+
+    def test_invalid_permission_cannot_clear(self):
+        self.set_reading(100)
+        self.assertTrue(self.cli("sync")["active"])
+        for value in ("yes", 1):
+            with self.subTest(value=value):
+                self.set_reading(99, ordinaryUsageAllowed=value)
+                result = self.cli("sync")
+                self.assertIsNone(result["quota_ok"])
+                self.assertTrue(result["active"])
                 self.assertFalse(result["blocked"])
 
     def test_binary_resolution_and_missing_override(self):

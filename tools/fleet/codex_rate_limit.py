@@ -79,10 +79,17 @@ def _reading(result):
     pct, reset = max(windows, key=lambda w: (min(w[0], 100), w[1] or 0))
     if any(used >= 100 and until is None for used, until in windows):
         reset = None
-    # This latch tracks window usage only. Account permission is separate.
+    has_permission = "ordinaryUsageAllowed" in result
+    permission = result.get("ordinaryUsageAllowed")
+    if has_permission and permission is not None and type(permission) is not bool:
+        raise ValueError("invalid permission")
     plan = snapshot.get("planType")
-    return {"quota_ok": pct < 100, "used_pct": pct, "resets_at": reset,
-            "plan_type": plan if isinstance(plan, str) else None}
+    reading = {"quota_ok": pct < 100, "used_pct": pct, "resets_at": reset,
+               "plan_type": plan if isinstance(plan, str) else None}
+    # Explicit null prevents inferring recovery. Legacy responses omit permission.
+    if pct < 100 and has_permission and permission is None:
+        reading.update(quota_ok=None, error="permission-unavailable")
+    return reading
 
 
 def probe_codex_rate_limits(timeout=2.0):
