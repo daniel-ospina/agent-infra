@@ -1091,6 +1091,9 @@ LATE_PRESERVE=0
 # Verdict of the removal-time re-check that caused a late PRESERVE (set by
 # remove_one; read by run() so the operator sees WHY, not just "changed").
 REMOVE_SKIP_VERDICT=""
+FORCED_PATH=""
+FORCED_HOLDING=""
+FORCED_LOCK_DIR=""
 DEFERRED=0
 BRANCH_DELETED=0
 BRANCH_KEPT=0
@@ -1187,7 +1190,7 @@ Usage:
                   ALSO reap the lane-residue class whose tree is DIRTY and whose branch is 0 commits
                   ahead (a lane that never committed; #2033). OFF by default, and even when given
                   the removal happens only after a VERIFIED backup under REAP_WT_BACKUP_DIR
-                  (default \$O/state/reaped-patches/<date>). Age floor: REAP_WT_WIP_AGE_HOURS (24).
+                  (default \$O/state/reaped-patches/<date>/<unique directory>). Age floor: REAP_WT_WIP_AGE_HOURS (24).
                   While it is OFF, a dirty 0-commits-ahead lane record PAST this floor is PRESERVEd
                   and named on the STALLED review list with why=opt-in-off (#2179) — never a silent block.
   --list          print worktrees and exit
@@ -4039,7 +4042,7 @@ backup_recheck() (
 )
 
 # backup_before_removal <path> <branch> <sha> <reason> — the ONLY way uncommitted work is ever destroyed.
-# Writes into $REAP_WT_BACKUP_DIR/<UTC date>/:
+# Writes into $REAP_WT_BACKUP_DIR/<UTC date>/<unique directory>/:
 #   <slug>.patch          `git diff <MAIN_REF>` — the working tree (staged AND unstaged) vs main, so
 #                         a lane that never committed is fully captured. `format-patch` is also
 #                         written when commits are ahead, but for the 0-ahead residue class it is
@@ -4055,10 +4058,8 @@ backup_before_removal() { # <path> <branch> <sha> <reason>
     day="$("$DATE_BIN" -u +%Y-%m-%d 2>/dev/null)" || day="undated"
     dir="$REAP_WT_BACKUP_DIR/$day"
     mkdir -p "$dir" || { log "BACKUP-FAIL $path cannot create $dir"; return 1; }
-    # A retry or a second detached checkout must not overwrite an earlier backup.
-    if [ -e "$dir/$slug.patch" ] || [ -e "$dir/$slug.untracked.tar.gz" ]; then
-        dir="$(mktemp -d "$dir/$slug.XXXXXX")" || return 1
-    fi
+    # Allocate the entire set atomically. One branch's .index.patch can be another's .patch.
+    dir="$(mktemp -d "$dir/$slug.XXXXXX")" || return 1
     patch="$dir/$slug.patch"
     tarf="$dir/$slug.untracked.tar.gz"
     listf="$(mktemp "${TMPDIR:-/tmp}/pi-reap-bk-list.XXXXXX")" || return 1
@@ -4142,7 +4143,7 @@ backup_before_removal() { # <path> <branch> <sha> <reason>
         printf 'branch=%s\nsha=%s\nreason=%s\ncommits_ahead=%s\ntracked_changes=%s\nuntracked_entries=%s\npatch=%s\ntarball=%s\n' \
             "$br" "$sha" "$why" "$ahead" "$nt" "$nu" "$patch" "$([ "$nu" -gt 0 ] && printf '%s' "$tarf" || printf 'none')"
         printf 'created=%s\n' "$("$DATE_BIN" -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null)"
-    } >"$dir/$slug.manifest" 2>/dev/null || true
+    } >"$dir/$slug.manifest" 2>/dev/null || { rm -f "$out" "$listf"; return 1; }
     log "BACKUP ok $path -> $dir (tracked=$nt untracked=$nu ahead=$ahead)"
     printf '%s\n' "$dir/$slug"
     rm -f "$out" "$listf"
@@ -6030,38 +6031,132 @@ remove_one() {
     return 1
 }
 
-# Only stale initializing records require Git's second --force. A separate
-# unlock would open a write window after verification and undo new WIP locks.
+# Git's unlock is unconditional. Take the marker by rename and verify the
+# inode we actually took. The caller puts it back on refusal without clobbering
+# any subsequent lock. Git can then veto both move and removal on a new lock.
+take_init_lock() {
+    local gd
+    gd="$(tb_timeout 1 "$GIT_BIN" -C "$1" rev-parse --path-format=absolute --git-dir)" || return 1
+    [ "${gd%/*}" = "$COMMON_DIR/worktrees" ] || return 1
+    FORCED_LOCK_DIR="$(mktemp -d "$gd/reap-lock.XXXXXX")" || return 1
+    tb_timeout 1 "$PYTHON_BIN" -c '
+import os, stat, sys
+lock, saved, now, floor = sys.argv[1:]
+with os.fdopen(os.open(lock, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as f:
+    before = os.fstat(f.fileno())
+    if (not stat.S_ISREG(before.st_mode) or int(now) - int(before.st_mtime) < int(floor)
+            or f.read(32) not in (b"initializing", b"initializing\n")):
+        sys.exit(1)
+    os.rename(lock, saved)
+    taken = os.lstat(saved)
+    if not os.path.samestat(before, taken) or before.st_mtime_ns != taken.st_mtime_ns:
+        sys.exit(1)
+    f.seek(0)
+    if f.read(32) not in (b"initializing", b"initializing\n"):
+        sys.exit(1)
+' "$gd/locked" "$FORCED_LOCK_DIR/locked" "$(now_epoch)" "$REAP_WT_STALE_INIT_SECONDS" 2>/dev/null
+}
+
+# A writer with an open handle can follow the rename. Bracket the content
+# comparisons with metadata from both trees and the linked Git record.
+# Include directories to catch additions, and never follow symlinks.
+payload_stamp() {
+    tb_timeout 1 "$PYTHON_BIN" -c '
+import hashlib, os, stat, sys
+digest = hashlib.sha256()
+def visit(path):
+    s = os.lstat(path)
+    digest.update(repr((path, s.st_dev, s.st_ino, s.st_mode, s.st_size,
+                        s.st_mtime_ns, s.st_ctime_ns)).encode())
+    if stat.S_ISDIR(s.st_mode):
+        for name in sorted(os.listdir(path)):
+            visit(os.path.join(path, name))
+
+tree, backup, admin = map(os.fsencode, sys.argv[1:])
+visit(tree)
+visit(backup)
+visit(os.path.join(admin, b"index"))
+visit(os.path.join(admin, b"HEAD"))
+print(digest.hexdigest())
+' "$1" "${2%/*}" "$3" 2>/dev/null
+}
+
 remove_one_forced() { # <path> <sha> <branch> <reason> <backup prefix>
-    local path="$1" out rc init_age
-    local -a force=(--force)
-    out="$(mktemp "${TMPDIR:-/tmp}/pi-reap-rmf.XXXXXX")" || return 1
+    local path="$1" out rc isolated gd before after
     if ! backup_recheck "$path" "$5"; then
         REMOVE_SKIP_VERDICT=backup-changed
         log "REMOVE-SKIP $path backup coverage changed or unreadable"
-        rm -f "$out"; return 2
+        return 2
     fi
-    if [ "$4" = interrupted-add ]; then
-        init_age="$(init_lock_age "$path" 1)"
-        if ! is_pos_int "$init_age" || [ "$init_age" -lt "$REAP_WT_STALE_INIT_SECONDS" ]; then
-            REMOVE_SKIP_VERDICT=lock-changed
-            log "REMOVE-SKIP $path stale initializing lock changed or unreadable"
-            rm -f "$out"; return 2
+    head_recheck "$path" "$2" "$3" || return 2
+
+    # Move the registered checkout into a private sibling before the final
+    # comparison. Writes through the old name can no longer reach the tree
+    # Git removes. Never target the original path for forced deletion.
+    FORCED_PATH="$path"
+    FORCED_HOLDING="$(mktemp -d "${path%/*}/.pi-reap.XXXXXX")" || return 1
+    isolated="$FORCED_HOLDING/checkout"
+    out="$FORCED_HOLDING/out"
+    rc=2
+    if [ "$4" = interrupted-add ] && ! take_init_lock "$path"; then
+        REMOVE_SKIP_VERDICT=lock-changed
+        log "REMOVE-SKIP $path stale initializing lock changed or unreadable"
+    elif ! run_bounded "$REAP_WT_REMOVE_TIMEOUT" "$out" \
+            "$GIT_BIN" -C "$REPO_CANON" worktree move "$path" "$isolated"; then
+        REMOVE_SKIP_VERDICT=move-refused
+        log "REMOVE-SKIP $path cannot isolate checkout at $isolated"
+    elif ! gd="$(tb_timeout 1 "$GIT_BIN" -C "$isolated" rev-parse --path-format=absolute --git-dir)" ||
+            [ "${gd%/*}" != "$COMMON_DIR/worktrees" ] ||
+            ! before="$(payload_stamp "$isolated" "$5" "$gd")" || [ -z "$before" ] ||
+            ! backup_recheck "$isolated" "$5"; then
+        REMOVE_SKIP_VERDICT=backup-changed
+        log "REMOVE-SKIP $path isolated checkout differs from backup or unreadable"
+    elif head_recheck "$isolated" "$2" "$3"; then
+        if ! after="$(payload_stamp "$isolated" "$5" "$gd")" || [ "$before" != "$after" ]; then
+            REMOVE_SKIP_VERDICT=backup-changed
+            log "REMOVE-SKIP $path payload changed during verification or unreadable"
+        elif run_bounded "$REAP_WT_REMOVE_TIMEOUT" "$out" \
+                "$GIT_BIN" -C "$REPO_CANON" worktree remove --force "$isolated"; then
+            log "REMOVED-FORCED $path"
+            rc=0
+        else
+            log "REMOVE-FAIL $path forced rc=$? at $isolated"
+            rc=1
         fi
-        force+=(--force)
     fi
-    head_recheck "$path" "$2" "$3" || { rm -f "$out"; return 2; }
-    run_bounded "$REAP_WT_REMOVE_TIMEOUT" "$out" \
-        "$GIT_BIN" -C "$REPO_CANON" worktree remove "${force[@]}" "$path"
-    rc=$?
-    if [ "$rc" = 0 ]; then log "REMOVED-FORCED $path"; rm -f "$out"; return 0; fi
-    if [ "$rc" = 124 ]; then
-        log "REMOVE-FAIL $path forced removal timed out after ${REAP_WT_REMOVE_TIMEOUT}s (admin record left intact)"
-    else
-        log "REMOVE-FAIL $path forced rc=$rc $(head -1 "$out" 2>/dev/null)"
+    forced_cleanup || rc=1
+    return "$rc"
+}
+
+# Also called by the pass EXIT trap if a signal interrupts verification.
+forced_cleanup() {
+    [ -n "$FORCED_HOLDING" ] || return 0
+    local path="$FORCED_PATH" holding="$FORCED_HOLDING" rc=0
+    local isolated="$holding/checkout" out="$holding/out"
+    if [ -d "$isolated" ]; then
+        if [ -e "$path" ] || [ -L "$path" ] || ! run_bounded "$REAP_WT_REMOVE_TIMEOUT" "$out" \
+                "$GIT_BIN" -C "$REPO_CANON" worktree move "$isolated" "$path"; then
+            log "REMOVE-FAIL $path could not restore checkout from $isolated"
+            rc=1
+        fi
+    fi
+    if [ -n "$FORCED_LOCK_DIR" ] && [ -d "$FORCED_LOCK_DIR" ]; then
+        if [ -e "$FORCED_LOCK_DIR/locked" ]; then
+            if ln "$FORCED_LOCK_DIR/locked" "${FORCED_LOCK_DIR%/*}/locked"; then
+                rm -f "$FORCED_LOCK_DIR/locked"
+            else
+                log "REMOVE-FAIL $path could not restore lock from $FORCED_LOCK_DIR"
+                rc=1
+            fi
+        fi
+        rmdir "$FORCED_LOCK_DIR" 2>/dev/null || log "Lock retained at $FORCED_LOCK_DIR"
     fi
     rm -f "$out"
-    return 1
+    rmdir "$holding" 2>/dev/null || log "Checkout retained at $holding"
+    FORCED_HOLDING=""
+    FORCED_LOCK_DIR=""
+    FORCED_PATH=""
+    return "$rc"
 }
 
 # ── report ─────────────────────────────────────────────────────────────
@@ -6307,7 +6402,7 @@ run() {
     #     scratch file the trap did not own, so every launchd-scheduled pass left one behind
     #     (agent-infra#2102 review, minor). Guarded because the pass may exit before the registry was
     #     ever loaded.
-    trap 'tb_watchdogs_reap; tb_bound_cleanup; pr_scratch_cleanup; rm -f "$PS_OUT" "$CWD_OUT" "$GIT_OUT" "$STASH_OUT" "$REMOTE_DEAD_FILE" "$REMOTE_ADV_FILE"; if [ -n "${CLAIM_MAP:-}" ]; then rm -f "$CLAIM_MAP"; fi; lock_release' EXIT
+    trap 'forced_cleanup; tb_watchdogs_reap; tb_bound_cleanup; pr_scratch_cleanup; rm -f "$PS_OUT" "$CWD_OUT" "$GIT_OUT" "$STASH_OUT" "$REMOTE_DEAD_FILE" "$REMOTE_ADV_FILE"; if [ -n "${CLAIM_MAP:-}" ]; then rm -f "$CLAIM_MAP"; fi; lock_release' EXIT
     if [ "$MODE" = unknown ]; then
         if [ "$REAP_WT_DRY_RUN" = "0" ]; then MODE=apply; else MODE=dry-run; fi
     fi

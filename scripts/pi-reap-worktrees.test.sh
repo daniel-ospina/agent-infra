@@ -1526,6 +1526,97 @@ SHIM
     esac
 done
 
+# A branch ending in .index used to share its patch with another branch's index.
+ENV=G4342-collision; REPO="$(mk_repo "$ENV")"
+backups="$T/$ENV/backups"
+for suffix in .index ""; do
+    WT="$(add_named_wt "$REPO" "$ENV-wt" "feat/4342-tm$suffix")"
+    printf 'edit %s\n' "$suffix" >"$WT/base.txt" || exit 1
+    "$REAL_GIT" -C "$WT" diff --binary main -- >"$T/$ENV/expected$suffix" || exit 1
+    if [ -n "$suffix" ]; then
+        printf 'initializing' >"$REPO/.git/worktrees/$ENV-wt/locked" || exit 1
+    fi
+    OUT="$(REAP_WT_NOW_EPOCH_OVERRIDE="$(($(date +%s) + 30 * 86400))" REAP_WT_MAIN_REF_OVERRIDE=refs/heads/main \
+        REAP_WT_BACKUP_DIR_OVERRIDE="$backups" run_reaper "$ENV" --apply --reap-abandoned-wip --repo "$REPO" 2>&1)"; RC=$?
+    assert_eq "$RC" 0 "$ENV pass for feat/4342-tm$suffix"
+    assert_nodir "$WT" "$ENV reaped feat/4342-tm$suffix"
+    saved_dir="$(sed -n 's/^ *BACKUP verified -> //p' <<<"$OUT")"
+    if [ -n "$suffix" ]; then first_dir="$saved_dir"; fi
+done
+assert_eq "${first_dir%/*}" "${saved_dir%/*}" "$ENV same backup date"
+for suffix in .index ""; do
+    dir="$saved_dir"
+    if [ -n "$suffix" ]; then dir="$first_dir"; fi
+    if [ -s "$T/$ENV/expected$suffix" ] && cmp -s "$T/$ENV/expected$suffix" "$dir/feat_4342-tm$suffix.patch"; then
+        ok "$ENV recovery patch intact for feat/4342-tm$suffix"
+    else
+        bad "$ENV recovery patch lost for feat/4342-tm$suffix"
+    fi
+    assert_file "$dir/feat_4342-tm$suffix.manifest" "$ENV manifest for feat/4342-tm$suffix"
+done
+
+# Inject after the backup and inside the verification command itself.
+cat >"$T/bin/git-during-verify" <<'SHIM'
+#!/usr/bin/env bash
+set -eu
+if [ "$1" = -C ] && [ ! -e "$INJECTED" ] &&
+        grep -qF "BACKUP ok $MOVING_WT " "$REAP_WT_LOG"; then
+    case "$RACE_KIND:$3:${4:-}:$2" in
+        lock:diff:--cached:"$MOVING_WT") : >"$INJECTED.compared" ;;
+        lock:rev-parse:HEAD:"$MOVING_WT")
+            if [ -f "$INJECTED.compared" ]; then
+                "$REAL_GIT_BIN" -C "$MOVING_WT" worktree unlock "$MOVING_WT"
+                "$REAL_GIT_BIN" -C "$MOVING_WT" worktree lock --reason reserved "$MOVING_WT"
+                : >"$INJECTED"
+            fi ;;
+        interrupt:rev-parse:HEAD:*/.pi-reap.*/checkout)
+            : >"$INJECTED"
+            kill -TERM "$REAP_WT_SELF_PID" ;;
+        loose:diff:--cached:"$MOVING_WT"|.ignored:diff:--cached:"$MOVING_WT"|isolated:rev-parse:HEAD:*/.pi-reap.*/checkout)
+            printf 'during verification\n' >"$2/$RACE_KIND"
+            : >"$INJECTED" ;;
+    esac
+fi
+exec "$REAL_GIT_BIN" "$@"
+SHIM
+chmod +x "$T/bin/git-during-verify" || exit 1
+for class in interrupted-add abandoned-wip; do
+    for race in loose .ignored lock isolated interrupt; do
+        case "$class:$race" in abandoned-wip:lock|abandoned-wip:interrupt) continue ;; esac
+        ENV="G4342-$class-$race"; REPO="$(mk_repo "$ENV")"
+        WT="$(add_named_wt "$REPO" "$ENV-wt" feat/4342-tm)"
+        printf '.ignored\n' >>"$REPO/.git/info/exclude" || exit 1
+        printf 'partial\n' >"$WT/base.txt" || exit 1
+        if [ "$class" = interrupted-add ]; then
+            printf 'initializing' >"$REPO/.git/worktrees/$ENV-wt/locked" || exit 1
+        fi
+        OUT="$(REAP_WT_NOW_EPOCH_OVERRIDE="$(($(date +%s) + 30 * 86400))" REAP_WT_MAIN_REF_OVERRIDE=refs/heads/main \
+            GIT_BIN_OVERRIDE="$T/bin/git-during-verify" INJECTED="$T/$ENV/injected" MOVING_WT="$WT" RACE_KIND="$race" \
+            run_reaper "$ENV" --apply --reap-abandoned-wip --repo "$REPO" 2>&1)"; RC=$?
+        if [ "$race" = interrupt ]; then
+            assert_eq "$RC" 143 "$ENV interrupted after move"
+            assert_file "$T/$ENV/injected" "$ENV injection ran"
+            assert_eq "$(cat "$WT/base.txt" 2>/dev/null)" partial "$ENV original checkout restored"
+            assert_eq "$(cat "$REPO/.git/worktrees/$ENV-wt/locked" 2>/dev/null)" initializing "$ENV stale marker restored"
+            continue
+        fi
+        assert_eq "$RC" 0 "$ENV safe skip"
+        assert_contains "$OUT" "reason=$class" "$ENV selected forced class"
+        assert_file "$T/$ENV/injected" "$ENV injection ran"
+        assert_dir "$WT" "$ENV checkout survives verification"
+        assert_absent "$(cat "$T/$ENV/reap.log")" "REMOVED-FORCED" "$ENV never forced"
+        if [ "$race" = lock ]; then
+            assert_eq "$(cat "$REPO/.git/worktrees/$ENV-wt/locked" 2>/dev/null)" reserved "$ENV replacement lock survives"
+        else
+            assert_contains "$OUT" "backup-changed" "$ENV discrepancy reported"
+            assert_eq "$(cat "$WT/$race" 2>/dev/null)" "during verification" "$ENV new file survives"
+            if [ "$class" = interrupted-add ]; then
+                assert_eq "$(cat "$REPO/.git/worktrees/$ENV-wt/locked" 2>/dev/null)" initializing "$ENV stale marker restored"
+            fi
+        fi
+    done
+done
+
 ENV=G5122; REPO="$(mk_repo "$ENV")"
 WT_EPOCH="$(add_named_wt "$REPO" "$ENV-epoch" feat/epoch)"
 mkdir "$T/$ENV/ps" "$T/$ENV/scratch" || exit 1
@@ -4798,7 +4889,7 @@ OUT="$(REAP_WT_DRY_RUN_OVERRIDE=0 REAP_WT_BACKUP_DIR_OVERRIDE="$T/$ENV/backups" 
     run_reaper $ENV --apply --reap-abandoned-wip --repo "$REPO")"; RC=$?
 assert_eq "$RC" "0" "A28f the pass removes the abandoned WIP (its backup verified)"
 assert_nodir "$WT" "A28f the checkout is gone"
-TARBALL="$(ls "$T/$ENV/backups"/*/*.untracked.tar.gz 2>/dev/null | head -1)"
+TARBALL="$(ls "$T/$ENV/backups"/*/*/*.untracked.tar.gz 2>/dev/null | head -1)"
 if [ -n "$TARBALL" ]; then
     ok "A28f a backup tarball was written"
     assert_contains "$(tar -tzf "$TARBALL" 2>/dev/null)" ".env" \
