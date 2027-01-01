@@ -82,11 +82,19 @@ def inspect_turn(snapshot, *, now, quiet_seconds, held, managed, verified=False)
         if timestamp(run["completedAt"]) + quiet_seconds > now:
             return "skip"
         last = max(snapshot["items"], key=lambda item: item["position"])
-        if (last["type"] != "assistant_message" or last["status"] not in FINAL_ITEM
-                or last["visibility"] != "local" or last["sourceThreadId"] != tid
+        if (last["status"] not in FINAL_ITEM or last["visibility"] != "local" or last["sourceThreadId"] != tid
                 or last["runId"] != latest or last["textTruncated"] is not False):
             return "unknown"
-        body = last["text"].strip()
+        kind = last["type"]
+        if kind == "user_message" and run["status"] != "completed" and last["status"] == "completed":
+            # The run ended before the assistant produced a message. The user's
+            # request is evidence of the run, not assistant decision prose.
+            body = ""
+        elif kind == "assistant_message":
+            text = last["text"]
+            body = "" if text is None else text.strip()
+        else:
+            return "unknown"
         if not body and run["status"] == "completed":
             return "unknown"
     except (KeyError, IndexError, TypeError, ValueError, AttributeError, OverflowError):

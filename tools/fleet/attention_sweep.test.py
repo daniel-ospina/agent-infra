@@ -170,6 +170,30 @@ class SweepTest(unittest.TestCase):
                 self.assertEqual(result["nextCursor"], 20)
                 self.assertEqual(result["observations"][0]["classification"], expected)
 
+    def test_stopped_turn_without_assistant_text_advances_cursor(self):
+        for kind, text in (("user_message", "Should I deploy?"), ("assistant_message", None)):
+            with self.subTest(kind=kind):
+                self.snapshot = fixture(status="interrupted")
+                self.snapshot["recentRuns"][0]["status"] = "interrupted"
+                self.snapshot["items"][0].update(type=kind, text=text)
+                self.summary = self.snapshot["thread"].copy()
+                result = self.sweep()
+                self.assertEqual(result["status"], "observed")
+                self.assertEqual(result["nextCursor"], 20)
+                self.assertEqual(result["observations"][0]["classification"], "unfinished_candidate")
+
+    def test_stopped_turn_with_unattributed_user_tail_withholds_cursor(self):
+        for field in ("runId", "sourceThreadId"):
+            with self.subTest(field=field):
+                self.snapshot = fixture(status="interrupted")
+                self.snapshot["recentRuns"][0]["status"] = "interrupted"
+                self.snapshot["items"][0].update(type="user_message")
+                self.snapshot["items"][0][field] = "other"
+                self.summary = self.snapshot["thread"].copy()
+                result = self.sweep()
+                self.assertEqual(result["status"], "partial")
+                self.assertIsNone(result["nextCursor"])
+
     def test_resumes_at_the_explicit_cursor(self):
         self.next_cursor = None
         self.assertIsNone(self.sweep(cursor=20)["nextCursor"])
