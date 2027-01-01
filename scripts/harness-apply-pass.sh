@@ -2583,23 +2583,21 @@ EOF_CO
         elif [ "$(o_recorded_commit)" = "$REF_SHA" ]; then
             log_line "converge: \$O already records $REF ($(short "$REF_SHA"))"
         else
-            _o_has_scripts="$(find "$O" -maxdepth 1 -name '*.sh' -print 2>/dev/null | sed -n '1p')"
             _o_seed_ok=0
-            if [ -z "$_o_has_scripts" ]; then
-                _o_seed_ok=1
-            elif [ -f "$CONV_PIN_HARNESS/harness-provenance.sh" ]; then
-                _o_prov_out="$(bash "$CONV_PIN_HARNESS/harness-provenance.sh" check --o "$O" --src "$CONV_PIN_HARNESS" 2>&1)"; _o_prov_rc=$?
-                case "$_o_prov_rc" in
-                    0) _o_seed_ok=1 ;;
-                    1) log_line "converge: NOT re-seeding \$O — it carries uncommitted edits the seed would overwrite; nothing was discarded:"
-                       printf '%s\n' "$_o_prov_out" | sed -n '1,12p' | while IFS= read -r _l; do log_line "converge:   $_l"; done ;;
-                    *) log_line "converge: NOT re-seeding \$O — cannot prove it carries no uncommitted edits (provenance check rc=$_o_prov_rc); nothing was discarded" ;;
-                esac
-            else
-                log_line "converge: NOT re-seeding \$O — the pin tree carries no harness-provenance.sh to prove \$O has no uncommitted edits"
-            fi
+            _o_check_out="$(CELL_HOME="$CELL_HOME" O="$O" HARNESS_PIN="$PIN_SHA_FILE" HARNESS_PIN_FILE="$PIN_PATH_FILE" HARNESS_PIN_DIR="$PIN_ROOT" HARNESS_REPO="$REPO" HARNESS_REF="$REF" HARNESS_FETCH=0 bash "$CONV_SUP" seed-check 2>&1)"; _o_check_rc=$?
+            case "$_o_check_rc" in
+                0) _o_seed_ok=1 ;;
+                1) log_line "converge: NOT re-seeding \$O — it carries uncommitted edits the seed would overwrite; nothing was discarded:"
+                   printf '%s\n' "$_o_check_out" | sed -n '1,12p' | while IFS= read -r _l; do log_line "converge:   $_l"; done
+                   converge_fail "\$O carries uncommitted edits a seed would overwrite (so \$O stays on $(short "$(o_recorded_commit)") rather than $(short "$REF_SHA"))" \
+                       "recover or land the edits in $O (see check-deployed-drift / harness-provenance.sh show), then re-run" ;;
+                *) log_line "converge: NOT re-seeding \$O — cannot prove it carries no uncommitted edits (seed-check rc=$_o_check_rc); nothing was discarded:"
+                   printf '%s\n' "$_o_check_out" | sed -n '1,12p' | while IFS= read -r _l; do log_line "converge:   $_l"; done
+                   converge_fail "cannot prove \$O carries no uncommitted edits (seed-check rc=$_o_check_rc), so \$O was not re-seeded" \
+                       "inspect $O/.harness-provenance and .agent-infra-stamp.json (or run the pin tree's cloud-cell-supervisor.sh seed-check), then re-run" ;;
+            esac
             if [ "$_o_seed_ok" = 1 ]; then
-                _o_seed_out="$(CELL_HOME="$CELL_HOME" HARNESS_PIN="$PIN_SHA_FILE" HARNESS_PIN_FILE="$PIN_PATH_FILE" HARNESS_PIN_DIR="$PIN_ROOT" HARNESS_REPO="$REPO" HARNESS_REF="$REF" HARNESS_FETCH=0 bash "$CONV_SUP" apply 2>&1)"; _o_seed_rc=$?
+                _o_seed_out="$(CELL_HOME="$CELL_HOME" O="$O" HARNESS_PIN="$PIN_SHA_FILE" HARNESS_PIN_FILE="$PIN_PATH_FILE" HARNESS_PIN_DIR="$PIN_ROOT" HARNESS_REPO="$REPO" HARNESS_REF="$REF" HARNESS_FETCH=0 bash "$CONV_SUP" apply 2>&1)"; _o_seed_rc=$?
                 if [ "$_o_seed_rc" -eq 0 ]; then
                     _o_after="$(o_recorded_commit)"
                     if [ "$_o_after" = "$REF_SHA" ]; then
@@ -2620,7 +2618,7 @@ EOF_CO
         # (4) reclaim superseded pin trees (held pins preserved) so --surface grades one pin, not history.
         if [ -f "$CONV_SUP" ] && [ -d "$PIN_ROOT" ]; then
             _pb="$(ls -1d "$PIN_ROOT"/*/ 2>/dev/null | wc -l | tr -d ' ')"
-            _pr_out="$(CELL_HOME="$CELL_HOME" HARNESS_PIN="$PIN_SHA_FILE" HARNESS_PIN_FILE="$PIN_PATH_FILE" HARNESS_PIN_DIR="$PIN_ROOT" HARNESS_REPO="$REPO" HARNESS_REF="$REF" HARNESS_FETCH=0 bash "$CONV_SUP" prune --pins-only 2>&1)"; _pr_rc=$?
+            _pr_out="$(CELL_HOME="$CELL_HOME" O="$O" HARNESS_PIN="$PIN_SHA_FILE" HARNESS_PIN_FILE="$PIN_PATH_FILE" HARNESS_PIN_DIR="$PIN_ROOT" HARNESS_REPO="$REPO" HARNESS_REF="$REF" HARNESS_FETCH=0 bash "$CONV_SUP" prune --pins-only 2>&1)"; _pr_rc=$?
             _pa="$(ls -1d "$PIN_ROOT"/*/ 2>/dev/null | wc -l | tr -d ' ')"
             if [ "$_pr_rc" -ne 0 ]; then
                 converge_fail "reclaiming superseded pin trees failed (rc=$_pr_rc): $(printf '%s' "$_pr_out" | tr '\n' ' ' | cut -c1-120)" \

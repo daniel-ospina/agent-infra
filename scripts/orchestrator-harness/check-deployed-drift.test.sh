@@ -1528,6 +1528,19 @@ ck "§13: the redeploy --src names the PIN TREE at the ref" \
    "$(qF "--src '$PIN13/scripts/orchestrator-harness'" "$OUT" && echo 0 || echo 1)"
 ck "§13: …and never the stale governed checkout" \
    "$(qF "--src '$R13/scripts/orchestrator-harness'" "$OUT" && echo 1 || echo 0)"
+# The pin-root child scan finds the tree at the ref even when NO pin record names it.
+OUT="$(HOME="$EMPTYHOME" CELL_HOME="" HARNESS_PIN="" HARNESS_PIN_DIR="$PIN13ROOT" HARNESS_PIN_FILE="" \
+  bash "$DRIFT" --o "$O13" --repo "$R13" --ref tip --rel scripts/orchestrator-harness --no-fetch 2>&1)"; RC=$?
+ck "§13b: with no pin record, the remedy still finds the pin-root child AT the ref" \
+   "$([ "$RC" -eq 1 ] && qF "--src '$PIN13/scripts/orchestrator-harness'" "$OUT" && echo 0 || echo 1)"
+# With NO tree at the ref on the box, never print a command that would deploy the stale checkout.
+OUT="$(HOME="$EMPTYHOME" CELL_HOME="" HARNESS_PIN="" HARNESS_PIN_DIR="$TMP/pins13empty" HARNESS_PIN_FILE="" \
+  bash "$DRIFT" --o "$O13" --repo "$R13" --ref tip --rel scripts/orchestrator-harness --no-fetch 2>&1)"; RC=$?
+ck "§13c: stale checkout with no ref-consistent tree is still red" "$([ "$RC" -eq 1 ] && echo 0 || echo 1)"
+ck "§13c: …and prints NO stale-checkout --src command" \
+   "$(qF "--src '$R13/scripts/orchestrator-harness'" "$OUT" && echo 1 || echo 0)"
+ck "§13c: …and says no tree at the ref is on the box" \
+   "$(qF 'No tree on this box is AT tip' "$OUT" && echo 0 || echo 1)"
 
 # ⛔ MEMBERSHIP IS READ FROM WHAT THE RUNNER EXECUTES, NOT FROM ITS TEXT (#2838). This check used to
 # grep the runner's SOURCE for its own `run_shard` row — the text of a list that no longer exists:

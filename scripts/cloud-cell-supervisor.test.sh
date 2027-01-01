@@ -7340,6 +7340,47 @@ A5146_DRIFT="$(HOME="$H5146" CELL_HOME="" HARNESS_PIN_FILE="" HARNESS_PIN="" HAR
 [ "$A5146_DRC" -eq 0 ] && case "$A5146_DRIFT" in *"harness=current"*) true ;; *) false ;; esac \
   && ok "T5146: check-deployed-drift grades the seeded \$O clean (harness=current)" \
   || bad "T5146: seeded \$O still drifted (rc=$A5146_DRC): $A5146_DRIFT"
+# seed-check: the same provenance gate the convergence leg calls (0 safe / 1 edit / 2 unknown).
+SC5146_RUN() { # <o-dir> -> SC5146_RC/SC5146_OUT
+  SC5146_OUT="$(PATH="$T/bin:$PATH" CELL_HOME="$H5146" ENV_FILE="$T/t5146-sup-keys.env" O="$1" REPO="$AI" \
+    OR="daniel-ospina/agent-infra" SCOPE=own HARNESS="$S5146/scripts/orchestrator-harness" \
+    HARNESS_REPO="$S5146" HARNESS_REF=main HARNESS_FETCH=0 \
+    HARNESS_PIN_DIR="$T/t5146-sup-pin" HARNESS_PIN_FILE="$T/t5146-sup-path" bash "$SUP" seed-check 2>&1)"; SC5146_RC=$?
+}
+SC5146_RUN "$O5146"
+[ "$SC5146_RC" -eq 0 ] && ok "T5146: seed-check on the seeded \$O is safe (rc=0)" || bad "T5146: seed-check refused a clean seeded \$O: $SC5146_OUT"
+# A non-write-set source file (README.md) changed upstream must NOT read as an edit and block the
+# seed — the check gets the SAME skip list the seed writes with.
+printf 'doc changed upstream\n' > "$S5146/scripts/orchestrator-harness/README.md"
+printf 'old readme in O\n' > "$O5146/README.md"
+SC5146_RUN "$O5146"
+[ "$SC5146_RC" -eq 0 ] && ok "T5146: seed-check skips non-write-set files (README.md changed upstream is not an edit)" \
+  || bad "T5146: seed-check flagged a README.md the seed never writes (rc=$SC5146_RC): $SC5146_OUT"
+printf '#!/usr/bin/env python3\nprint("hand edit")\n' >> "$O5146/red-triage.py"
+SC5146_RUN "$O5146"
+[ "$SC5146_RC" -eq 1 ] && case "$SC5146_OUT" in *UNCOMMITTED-EDIT*) true ;; *) false ;; esac \
+  && ok "T5146: seed-check flags a hand edit in \$O (rc=1)" || bad "T5146: seed-check missed a hand edit (rc=$SC5146_RC): $SC5146_OUT"
+cp "$S5146/scripts/orchestrator-harness/red-triage.py" "$O5146/red-triage.py"
+# Stamp-only $O (the pre-#5146 cell shape: apply wrote only the stamp, no .harness-provenance).
+O5146S="$T/t5146-sup-stamponly"; mkdir -p "$O5146S"
+for _f5146 in "$S5146/scripts/orchestrator-harness"/*; do
+  case "${_f5146##*/}" in *.sh|*.py|*.mjs|gh-app-token) cp "$_f5146" "$O5146S/" ;; esac
+done
+P5146S="$( ( cd "$O5146S" && for f in *.sh; do [ -f "$f" ] && sha256sum "$f"; done ) | sha256sum | awk '{print $1}' )"
+printf '{"commit":"%s","payloadSha256":"%s","agentInfraDirty":false}\n' "$SHA5146" "$P5146S" > "$O5146S/.agent-infra-stamp.json"
+SC5146_RUN "$O5146S"
+[ "$SC5146_RC" -eq 0 ] && case "$SC5146_OUT" in *"legacy stamp payload matches"*) true ;; *) false ;; esac \
+  && ok "T5146: seed-check accepts a stamp-only \$O whose payload matches the legacy stamp" \
+  || bad "T5146: seed-check refused a valid stamp-only \$O (rc=$SC5146_RC): $SC5146_OUT"
+printf '# tampered\n' >> "$O5146S/orch-loop.sh"
+SC5146_RUN "$O5146S"
+[ "$SC5146_RC" -eq 1 ] && ok "T5146: seed-check rejects a stamp-only \$O whose payload no longer matches" \
+  || bad "T5146: seed-check missed a stamp-only payload mismatch (rc=$SC5146_RC): $SC5146_OUT"
+# No record at all: cannot verify (rc=2), and a .py-only $O is NOT silently treated as empty.
+O5146N="$T/t5146-sup-norecord"; mkdir -p "$O5146N"; printf 'x\n' > "$O5146N/lone.py"
+SC5146_RUN "$O5146N"
+[ "$SC5146_RC" -eq 2 ] && ok "T5146: seed-check returns UNKNOWN (rc=2) for a record-less .py-only \$O" \
+  || bad "T5146: seed-check treated a record-less .py-only \$O as safe (rc=$SC5146_RC): $SC5146_OUT"
 
 # ── #5146: prune --pins-only reclaims superseded pins and touches NO caches/venvs ────────────────
 say_case "T5146 prune --pins-only reclaims old pins and leaves caches/venvs untouched"

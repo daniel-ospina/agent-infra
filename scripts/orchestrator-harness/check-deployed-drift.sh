@@ -1888,10 +1888,11 @@ if [ "$problems" -gt 0 ]; then
   # `$REPO/$REL` is the source only when the checkout's HEAD is $TIP. On pi-cell-4 the checkout was
   # 98 commits behind while the pin tree WAS at origin/main, so pasting the old remedy deployed older
   # bytes than the box already ran — a command that cannot converge the box it is printed for. Prefer
-  # the current checkout, then a live pin tree that is AT $TIP (the dir record and the pin-root
-  # candidates), and fall back to the checkout only when no ref-consistent tree is on the box.
+  # the current checkout, then a live pin tree that is AT $TIP (the dir record, the pin-root
+  # candidates, and every pin-root child); when NO tree at $TIP is on the box it refuses to print a
+  # stale-checkout --src command and tells the operator to refresh/materialise a tree at $REF first.
   remedy_src_dir() {
-    local _head _pinp _p _h
+    local _head _pinp _p _pr _cand _h
     _head="$(git -C "$REPO" rev-parse --verify --quiet 'HEAD^{commit}' 2>/dev/null || true)"
     if [ -n "$_head" ] && [ "$_head" = "$TIP" ]; then
       printf '%s' "$REPO/$REL"
@@ -1909,12 +1910,30 @@ if [ "$problems" -gt 0 ]; then
         return 0
       fi
     done
-    printf '%s' "$REPO/$REL"
+    # A pin worktree at $TIP may exist without a record naming it (the record was lost, or names an
+    # older pin). Enumerate every pin root we know about before giving up — never fall back to a
+    # stale checkout and print a command that would deploy older bytes than the box already carries.
+    for _pr in ${_pinroots[@]+"${_pinroots[@]}"}; do
+      [ -n "$_pr" ] && [ -d "$_pr" ] || continue
+      for _cand in "$_pr"/*/scripts/orchestrator-harness; do
+        [ -d "$_cand" ] || continue
+        _h="$(git -C "$_cand" rev-parse --verify --quiet 'HEAD^{commit}' 2>/dev/null || true)"
+        if [ -n "$_h" ] && [ "$_h" = "$TIP" ]; then
+          printf '%s' "$_cand"
+          return 0
+        fi
+      done
+    done
+    return 1
   }
-  REMEDY_SRC="$(remedy_src_dir)"
+  REMEDY_SRC="$(remedy_src_dir || true)"
   if [ "$Q_BYTES" -eq 1 ]; then
     bad "  (b) checkout: \$O's bytes differ from the checkout at $REF — redeploy to adopt it:"
-    bad "      bash '$REMEDY_SRC/deploy-harness.sh' --src '$REMEDY_SRC' --o '$O'   &&   O='$O' bash '$REMEDY_SRC/install.sh'"
+    if [ -n "$REMEDY_SRC" ]; then
+      bad "      bash '$REMEDY_SRC/deploy-harness.sh' --src '$REMEDY_SRC' --o '$O'   &&   O='$O' bash '$REMEDY_SRC/install.sh'"
+    else
+      bad "      No tree on this box is AT $REF ($TIP_SHORT): the checkout at $REPO is at $(git -C "$REPO" rev-parse --short HEAD 2>/dev/null || printf unknown). Refresh/materialise a tree at $REF first, then redeploy — a stale checkout must not be used as --src."
+    fi
   fi
   if [ "$Q_MODE" -eq 1 ]; then
     # ⛔ NO BYTE ARM MAY CLAIM THIS ONE, AND THIS ARM MAY NOT CLAIM A REDEPLOY IS THE ONLY FIX. The
@@ -1928,7 +1947,11 @@ if [ "$problems" -gt 0 ]; then
       [ -n "$_mn" ] || continue
       bad "      chmod +x '$O/$_mn'"
     done < "$TMPD/mode-names"
-    bad "      …or redeploy, which writes the mode from git: bash '$REMEDY_SRC/deploy-harness.sh' --src '$REMEDY_SRC' --o '$O'"
+    if [ -n "$REMEDY_SRC" ]; then
+      bad "      …or redeploy, which writes the mode from git: bash '$REMEDY_SRC/deploy-harness.sh' --src '$REMEDY_SRC' --o '$O'"
+    else
+      bad "      …or refresh/materialise a tree at $REF first, then redeploy (no tree at $REF is on this box; the checkout at $REPO is stale)"
+    fi
   fi
   if [ "$UNREC_N" -gt 0 ]; then
     bad "  (a) record: $UNREC_N file(s) at \$O already hold $REF's bytes and the record predates them — an UNRECORDED (partial) deploy, not an edit. Nothing you wrote is discarded; a completed deploy records it."

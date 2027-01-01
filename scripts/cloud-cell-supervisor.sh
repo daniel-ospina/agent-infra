@@ -2664,6 +2664,80 @@ harness_apply() {
 # the live script before rewriting it — so a spawn landing in that window runs a truncated worker.
 # That window is what would make `apply --force` unsafe on the live cell it is meant to repair. A
 # rename within one filesystem is atomic, so a spawn sees the old bytes or the new ones, never half.
+# seed_rel_written <relpath> — 0 when seed_and_stamp's write set includes this source file
+# (depth-1 *.sh/*.py/*.mjs/gh-app-token plus the two nested gh shims, and gh-limit.py only when
+# its paired shim exists — the gh-limit branch removes the helper when the pair is incomplete).
+seed_rel_written() {
+  local rel="$1"
+  case "$rel" in
+    */*)
+      case "$rel" in
+        gh-limit/gh) [ -f "$HARNESS/gh-limit/gh" ] && [ -f "$HARNESS/gh-limit.py" ] ;;
+        gh-rest/gh)  [ -f "$HARNESS/gh-rest/gh" ] ;;
+        *) return 1 ;;
+      esac ;;
+    *.sh|*.mjs|gh-app-token) return 0 ;;
+    *.py)
+      case "$rel" in
+        gh-limit.py) [ -f "$HARNESS/gh-limit/gh" ] && [ -f "$HARNESS/gh-limit.py" ] ;;
+        *) return 0 ;;
+      esac ;;
+    *) return 1 ;;
+  esac
+}
+
+# cmd_seed_check — may seed_and_stamp safely overwrite $O? (#5146)
+#   0 = safe (no declared files, provenance check clean, or legacy stamp payload matches)
+#   1 = $O carries an edit/unrecorded change a seed would overwrite
+#   2 = cannot verify (no usable record, or no harness-provenance.sh in the pin tree)
+# The provenance check receives the SAME skip list seed_and_stamp writes with: a file the seed
+# never writes (README.md, retired/*, fixtures/*) must never read as an edit and block the seed.
+cmd_seed_check() {
+  local _o_files _stamp _want _have _rel _pv_out _pv_rc
+  local -a _skip_list=()
+  local -a _pv_args=()
+  _o_files="$(find "$O" -maxdepth 1 -type f \( -name '*.sh' -o -name '*.py' -o -name '*.mjs' -o -name 'gh-app-token' \) -print 2>/dev/null | sed -n '1p')"
+  if [ -z "$_o_files" ]; then
+    log_line "seed-check: no declared harness files in $O — safe to seed"
+    return 0
+  fi
+  if [ -f "$O/.harness-provenance" ]; then
+    if [ ! -f "$HARNESS/harness-provenance.sh" ]; then
+      log_line "seed-check: UNKNOWN — no harness-provenance.sh in $HARNESS to check $O"
+      return 2
+    fi
+    while IFS= read -r _rel; do
+      [ -n "$_rel" ] || continue
+      seed_rel_written "$_rel" || _skip_list+=(--skip "$_rel")
+    done < <(cd "$HARNESS" && find . -type f -print 2>/dev/null | sed 's|^\./||' | LC_ALL=C sort)
+    _pv_args=(check --o "$O" --src "$HARNESS")
+    _pv_out="$(bash "$HARNESS/harness-provenance.sh" "${_pv_args[@]}" ${_skip_list[@]+"${_skip_list[@]}"} 2>&1)"; _pv_rc=$?
+    [ -n "$_pv_out" ] && printf '%s\n' "$_pv_out"
+    return "$_pv_rc"
+  fi
+  _stamp="$O/.agent-infra-stamp.json"
+  if [ -f "$_stamp" ]; then
+    _want="$(sed -n 's/.*"payloadSha256"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$_stamp" 2>/dev/null | sed -n '1p')"
+    if [ -z "$_want" ] || [ "$_want" = UNKNOWN ]; then
+      log_line "seed-check: UNKNOWN — legacy stamp at $_stamp carries no payload hash"
+      return 2
+    fi
+    _have="$(o_payload_hash)"
+    if [ -z "$_have" ]; then
+      log_line "seed-check: UNKNOWN — cannot hash $O/*.sh to verify the legacy stamp"
+      return 2
+    fi
+    if [ "$_want" != "$_have" ]; then
+      log_line "seed-check: UNCOMMITTED-EDIT or unrecorded change — legacy stamp payload ${_want:0:12} != live ${_have:0:12}"
+      return 1
+    fi
+    log_line "seed-check: legacy stamp payload matches $O/*.sh (no .harness-provenance record yet) — safe to seed"
+    return 0
+  fi
+  log_line "seed-check: UNKNOWN — $O carries no .harness-provenance and no .agent-infra-stamp.json, so no edit check is possible"
+  return 2
+}
+
 seed_and_stamp() {
   local src f tmp n=0
   mkdir -p "$O/logs" "$O/state" || die "cannot create state dir $O"
@@ -2793,22 +2867,18 @@ seed_and_stamp() {
     local -a _pv_args=()
     while IFS= read -r _rel; do
       [ -n "$_rel" ] || continue
-      case "$_rel" in
-        */*)
-          case "$_rel" in
-            gh-limit/gh|gh-rest/gh) ;;
-            *) _skip_list+=(--skip "$_rel") ;;
-          esac ;;
-        *.sh|*.py|*.mjs|gh-app-token) ;;
-        *) _skip_list+=(--skip "$_rel") ;;
-      esac
+      seed_rel_written "$_rel" || _skip_list+=(--skip "$_rel")
     done < <(cd "$HARNESS" && find . -type f -print 2>/dev/null | sed 's|^\./||' | LC_ALL=C sort)
     _pv_args=(write --o "$O" --src "$HARNESS")
     [ -n "${HARNESS_REPO:-}" ] && _pv_args+=(--repo "$HARNESS_REPO")
     [ -n "${HARNESS_REF:-}" ] && _pv_args+=(--ref "$HARNESS_REF")
     _pv_out="$(bash "$HARNESS/harness-provenance.sh" "${_pv_args[@]}" ${_skip_list[@]+"${_skip_list[@]}"} 2>&1)"; _pv_rc=$?
     if [ "$_pv_rc" -ne 0 ]; then
-      log_line "WARN: could not refresh $O/.harness-provenance from $HARNESS (rc=$_pv_rc) — the legacy stamp was rewritten, the per-file record may be stale: $(printf '%s' "$_pv_out" | tr '\n' ' ' | cut -c1-160)"
+      # ⛔ NOT A WARNING (review of #5146): check-deployed-drift PREFERS this record, so a stale
+      # .harness-provenance over a correctly seeded $O reports the old commit forever (and makes the
+      # convergence leg's o_recorded_commit keep failing). Die rather than leave two records that
+      # disagree about the same bytes.
+      die "the legacy stamp was recorded, but $O/.harness-provenance could NOT be written from $HARNESS (rc=$_pv_rc) — refusing to leave a stale preferred record: $(printf '%s' "$_pv_out" | tr '\n' ' ' | cut -c1-160)"
     fi
   fi
 }
@@ -6179,6 +6249,7 @@ case "${1:-status}" in
   start)   cmd_start ;;
   apply)   shift; cmd_apply "$@" ;;
   prune)   shift; cmd_prune "$@" ;;
+  seed-check) cmd_seed_check ;;
   stop)    shift; cmd_stop "$@" ;;
   status)  cmd_status ;;
   logs)    cmd_logs ;;
@@ -6186,5 +6257,5 @@ case "${1:-status}" in
   merge)   shift; cmd_merge "$@" ;;
   reap)    shift; cmd_reap "$@" ;;
   hygiene) shift; cmd_hygiene "$@" ;;
-  *) log_line "usage: $0 check|start|stop [--force]|status|capacity|logs|apply|prune|doctor|merge|reap|hygiene"; exit 2 ;;
+  *) log_line "usage: $0 check|start|stop [--force]|status|capacity|logs|apply|prune|doctor|merge|reap|hygiene|seed-check"; exit 2 ;;
 esac

@@ -4991,6 +4991,9 @@ case "${1:-}" in
   prune)
     if [ -d "$HARNESS_PIN_DIR/oldpin" ]; then rm -rf "$HARNESS_PIN_DIR/oldpin"; echo "reclaiming superseded harness pin oldpin"; fi
     exit 0 ;;
+  seed-check)
+    if [ -f "$O/.hand-edit" ]; then echo "UNCOMMITTED-EDIT hand edit"; exit 1; fi
+    exit 0 ;;
   *) echo "unexpected supervisor verb: $*" >&2; exit 2 ;;
 esac
 SUP5146
@@ -5081,8 +5084,10 @@ printf 'pin bytes\n' > "$T/t5146d/home/.pi/agent/scripts/pr-doctor.py"
 printf 'export const route = 1\n' > "$T/t5146d/home/.pi/agent/extensions/shared/tortoise-route.mjs"
 printf 'my hand edit\n' > "$T/t5146d/home/orchestrator/.hand-edit"
 OUT="$(run_pass "$T/t5146d" 2>&1)"; RC=$?
-assert_eq "$RC" "10" "T5146d: farm/checkout still converge while \$O is refused (exit 10)"
+assert_eq "$RC" "23" "T5146d: refusing to seed over \$O edits is a named converge-failed red"
 assert_contains "$OUT" "NOT re-seeding \$O" "T5146d: the pass names the refusal to re-seed \$O"
+assert_contains "$(cat "$T/t5146d/state/harness-apply.status" 2>/dev/null || true)" "action=converge-failed" \
+    "T5146d: the record names converge-failed rather than a green over stale \$O"
 assert_file "$T/t5146d/home/orchestrator/.hand-edit" "T5146d: the hand edit is still there"
 assert_eq "$(sed -n 's/^commit=//p' "$T/t5146d/home/orchestrator/.harness-provenance" 2>/dev/null)" "oldcommit" \
     "T5146d: \$O's old record still describes the untouched tree"
