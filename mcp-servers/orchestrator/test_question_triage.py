@@ -3719,7 +3719,7 @@ def test_4983_last_open_guard_cross_box_missing_origin_remote_errors_and_retry(t
     client_mal = _FakeT3Client(thread_id="mcp:mal", pinned=True)
     with monkeypatch.context() as mp:
         mp.setattr(qt, "_git_ls_remote",
-                   lambda remote, patterns: (None, "malformed ls-remote output"))
+                   lambda remote, patterns, **kw: (None, "malformed ls-remote output"))
         guard = store_mal.last_open_guard(store_mal.get("r-mal") or {
             "receipt_id": "r-mal", "origin_host": "host-a",
             "origin_thread_id": "mcp:mal"})
@@ -3988,28 +3988,31 @@ def test_4983_review_r2_concurrent_compaction_does_not_false_not_found(tmp_path,
     assert lk["found"] is True and lk["lookup_status"] == "archived"
     assert state["n"] >= 2
 
-    # Same race for lookup_find / status(issue_ref) / list-open snapshot.
+    # Same race for lookup_find / status(issue_ref) / list-open snapshot: compaction
+    # lands between the snapshot fetch and its complete final remote ref comparison,
+    # so the stale fetch must be rejected and retried.
     remote2 = _git_remote(tmp_path, "remote-race-find.git")
     store2 = _remote_store(tmp_path, remote2, host="host-a", root="cache-race-find")
     _open_gate(store2, "r-race-find", origin_thread_id="mcp:rf", issue_ref="agent-infra#78")
     assert store2.transition("r-race-find", "ANSWERED")["updated"] is True
-    real_read2 = store2._read_tombstones
+    real_ls_remote2 = qt._git_ls_remote
     state2 = {"n": 0}
 
-    def racing_read2():
-        out = real_read2()
-        state2["n"] += 1
-        if state2["n"] == 1:
-            other = qt.ReceiptStore(root=str(tmp_path / "compact-help2"), remote=remote2,
-                                    host="host-a")
+    def racing_ls_remote(remote_arg, patterns, **kw):
+        if len(patterns) == 3 and state2["n"] == 0:
+            state2["n"] += 1
+            other = qt.ReceiptStore(root=str(tmp_path / "compact-help2"),
+                                    remote=remote2, host="host-a")
             cmp = other.compact_terminal(30, now=time.time() + 100 * 86400)
             assert cmp["ok"] is True
-        return out
+        return real_ls_remote2(remote_arg, patterns, **kw)
 
-    monkeypatch.setattr(store2, "_read_tombstones", racing_read2)
+    monkeypatch.setattr(qt, "_git_ls_remote", racing_ls_remote)
     lf = store2.lookup_find(issue_ref="agent-infra#78")
     assert lf["found"] is True and lf["lookup_status"] == "archived"
     assert lf["receipt"]["receipt_id"] == "r-race-find"
+    assert state2["n"] == 1
+    monkeypatch.setattr(qt, "_git_ls_remote", real_ls_remote2)
 
 
 def test_4983_review_r2_save_terminal_does_not_write_stale_open_cache(tmp_path):
@@ -5400,3 +5403,140 @@ def test_5015_git_fetch_files_batch_timeout_fails_fast(tmp_path, monkeypatch):
     assert "timed out" in str(exc_info.value)
     # Must NOT fall back into 5 sequential per-ref timeout calls.
     assert len(fetch_calls) == 1, fetch_calls
+
+
+def test_5125_snapshot_uses_one_wildcard_fetch_and_one_final_ls_remote(tmp_path, monkeypatch):
+    remote = _git_remote(tmp_path, "remote-5125-ops.git")
+    store = _remote_store(tmp_path, remote, host="host-a", root="cache-5125-ops")
+    archived = _open_gate(store, "r-5125-arch", origin_thread_id="mcp:a5125",
+                          issue_ref="agent-infra#5125")
+    assert store.transition("r-5125-arch", "ANSWERED")["updated"] is True
+    cmp = store.compact_terminal(30, now=time.time() + 100 * 86400)
+    assert cmp["ok"] is True and "r-5125-arch" in cmp["compacted"]
+    open_rec = _open_gate(store, "r-5125-open", origin_thread_id="mcp:o5125",
+                          issue_ref="agent-infra#5126")
+    assert open_rec["persist_status"] == "persisted"
+
+    real = qt._run_git
+    ops = {"fetch": 0, "ls-remote": 0, "cat-file": 0}
+    def spy(args, **kw):
+        if args and args[0] in ops:
+            ops[args[0]] += 1
+        return real(args, **kw)
+    monkeypatch.setattr(qt, "_run_git", spy)
+    recs, errors = store.scan()
+    assert errors == [], errors
+    assert {r["receipt_id"] for r in recs} >= {"r-5125-arch", "r-5125-open"}
+    assert ops["fetch"] == 1 and ops["ls-remote"] == 1, ops
+    assert ops["cat-file"] == 1, ops
+    # Both the archived receipt and the active OPEN hold stay visible through list-open,
+    # and the CLI path itself stays at exactly one fetch + one final ls-remote.
+    listed = qt.list_open_receipts(store=store)
+    assert listed["exit_code"] == 10
+    assert [r["receipt_id"] for r in listed["receipts"]] == ["r-5125-open"]
+    assert ops["fetch"] == 2 and ops["ls-remote"] == 2, ops
+
+
+def test_5125_snapshot_movement_retries_then_accepts_complete_snapshot(tmp_path, monkeypatch):
+    remote = _git_remote(tmp_path, "remote-5125-race.git")
+    store = _remote_store(tmp_path, remote, host="host-a", root="cache-5125-race")
+    _open_gate(store, "r-5125-first", origin_thread_id="mcp:r1",
+               issue_ref="agent-infra#1")
+    real_ls = qt._git_ls_remote
+    state = {"raced": 0}
+    def racing(remote_arg, patterns, **kw):
+        if len(patterns) == 3 and state["raced"] == 0:
+            state["raced"] += 1
+            other = qt.ReceiptStore(root=str(tmp_path / "cache-5125-race-other"),
+                                    remote=remote, host="host-a")
+            _open_gate(other, "r-5125-second", origin_thread_id="mcp:r2",
+                       issue_ref="agent-infra#2")
+        return real_ls(remote_arg, patterns, **kw)
+    monkeypatch.setattr(qt, "_git_ls_remote", racing)
+    recs, errors = store.scan()
+    assert errors == [], errors
+    assert {r["receipt_id"] for r in recs} >= {"r-5125-first", "r-5125-second"}
+    assert state["raced"] == 1
+
+
+def test_5125_snapshot_movement_exhaustion_and_budget_fail_closed(tmp_path, monkeypatch):
+    remote = _git_remote(tmp_path, "remote-5125-fail.git")
+    store = _remote_store(tmp_path, remote, host="host-a", root="cache-5125-fail")
+    _open_gate(store, "r-5125-open", origin_thread_id="mcp:o", issue_ref="agent-infra#5125")
+    real_snapshot = qt._git_fetch_snapshot
+    calls = {"n": 0}
+    def always_moved(root, remote_arg, deadline):
+        calls["n"] += 1
+        return None, "moved"
+    monkeypatch.setattr(qt, "_git_fetch_snapshot", always_moved)
+    listed = qt.list_open_receipts(store=store)
+    assert calls["n"] == qt.GIT_SNAPSHOT_ATTEMPTS
+    assert listed["exit_code"] == 3
+    assert listed["authoritative"] is False and listed["lookup_status"] == "unmeasured"
+    assert "ref moved during read" in str(listed.get("errors"))
+    # A non-movement snapshot failure (fetch timeout/unreachable) is unmeasured too,
+    # never an empty canonical store.
+    monkeypatch.setattr(qt, "_git_fetch_snapshot",
+                        lambda root, remote_arg, deadline: (
+                            None, "TimeoutExpired: receipt snapshot time budget exhausted"))
+    failed = qt.list_open_receipts(store=store)
+    assert failed["exit_code"] == 3 and failed["authoritative"] is False
+    assert failed["lookup_status"] == "unmeasured"
+    assert "budget exhausted" in str(failed.get("errors"))
+    # A past deadline refuses before any remote read rather than accepting stale data
+    # or spawning git operations that could overrun the outer 30 s refusal.
+    assert 0 < qt.GIT_SNAPSHOT_BUDGET_S < 30
+    monkeypatch.setattr(qt, "_git_fetch_snapshot", real_snapshot)
+    calls_before = calls["n"]
+    git_calls = {"n": 0}
+    real_git = qt._run_git
+    def counted_git(args, **kw):
+        git_calls["n"] += 1
+        return real_git(args, **kw)
+    monkeypatch.setattr(qt, "_run_git", counted_git)
+    blobs, err = qt._git_fetch_snapshot(str(tmp_path / "cache-5125-budget"), remote,
+                                        time.monotonic() - 1)
+    assert blobs is None and "budget exhausted" in err
+    assert git_calls["n"] == 0, git_calls
+    assert calls["n"] == calls_before
+
+
+def test_5125_list_open_scan_bundle_dedups_local_reads_and_keeps_retry_visible(
+        tmp_path, monkeypatch):
+    remote = _git_remote(tmp_path, "remote-5125-bundle.git")
+    offline = qt.ReceiptStore(root=str(tmp_path / "cache-5125-bundle"),
+                              remote=str(tmp_path / "missing-5125.git"), host="host-a")
+    created = offline.create({
+        "receipt_id": "r-5125-off", "issue_ref": "agent-infra#5125",
+        "human_gate": True, "brief_submitted": True, "brief_text": "b",
+        "origin_thread_id": "mcp:off5",
+    })
+    assert created["persisted_remotely"] is False
+    scan_locals = {"n": 0}
+    retry_reads = {"n": 0}
+    real_local = offline._local_scan_raw
+    real_retry = offline._retry_entries
+    def counted_local():
+        scan_locals["n"] += 1
+        return real_local()
+    def counted_retry():
+        retry_reads["n"] += 1
+        return real_retry()
+    monkeypatch.setattr(offline, "_local_scan_raw", counted_local)
+    monkeypatch.setattr(offline, "_retry_entries", counted_retry)
+    listed = qt.list_open_receipts(store=offline)
+    assert listed["exit_code"] == 3 and listed["authoritative"] is False
+    assert "r-5125-off" in [r["receipt_id"] for r in listed["receipts"]]
+    assert listed.get("errors")
+    assert scan_locals["n"] == 1 and retry_reads["n"] == 1, (scan_locals, retry_reads)
+
+
+def test_5125_snapshot_corrupt_tombstone_fails_closed(tmp_path):
+    remote = _git_remote(tmp_path, "remote-5125-bad-tomb.git")
+    store = _remote_store(tmp_path, remote, host="host-a", root="cache-5125-bad-tomb")
+    _open_gate(store, "r-5125-keep", origin_thread_id="mcp:kt", issue_ref="agent-infra#5125")
+    _git_push_file(remote, qt.TOMBSTONE_REF, "tombstones.json", b"{not-valid-json")
+    listed = qt.list_open_receipts(store=store)
+    assert listed["exit_code"] == 3 and listed["authoritative"] is False
+    assert listed["lookup_status"] == "unmeasured"
+    assert "tombstones unreadable" in str(listed.get("errors"))
