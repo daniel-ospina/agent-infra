@@ -255,7 +255,7 @@ during setup. An unavailable check leaves setup free to continue.
   The offline `trusted` flags and `all_trusted` stay false. Inspect the current
   [Codex hook list](https://developers.openai.com/codex/hooks/#review-and-trust-hooks)
   with `/hooks` for the provider’s verdict.
-- **Execution** reports `observed` (matching installed SHA-256), `stale_binary`, or `unobserved` from the non-sensitive atomic `0600` heartbeat at `~/.pi/agent/state/hook-telemetry.json` (`ORCH_HOOK_TELEMETRY_FILE`), without modifying or asserting Codex trust.
+- **Execution** reports `observed` (matching installed SHA-256), `stale_binary`, or `unobserved` as a string (with full timestamp/event details under `execution_detail`) from the non-sensitive atomic `0600` heartbeat at `~/.pi/agent/state/hook-telemetry.json` (`ORCH_HOOK_TELEMETRY_FILE`), without modifying or asserting Codex trust.
 
 The reader treats malformed, nonregular and over-1-MiB inputs as unavailable.
 Reading an existing TOML file needs Python 3.11 or newer.

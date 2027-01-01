@@ -1191,6 +1191,7 @@ def install_hooks(hooks_path: str, *, script_path: Optional[str] = None,
         present = existing_entry is not None
         matches = (existing_entry == expected)
         other_keys = sorted(k for k in raw.keys() if k != HOOK_KEY)
+        exec_detail = _read_hook_telemetry("antigravity", target_script)
         return {
             "ok": matches,
             "path": hooks_path,
@@ -1200,7 +1201,8 @@ def install_hooks(hooks_path: str, *, script_path: Optional[str] = None,
             "present": present,
             "drifted": present and not matches,
             "preserved_keys": other_keys,
-            "execution": _read_hook_telemetry("antigravity", target_script),
+            "execution": exec_detail["status"],
+            "execution_detail": exec_detail,
         }, (0 if matches else 1)
 
     if uninstall:

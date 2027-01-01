@@ -1094,9 +1094,11 @@ def _diagnose_hooks(path: Path, raw: Optional[Dict[str, Any]],
             i, j = position
             trust, disabled = _local_state(config, path, f"{_EVENT_SNAKE[event]}:{i}:{j}")
         events[event] = {"registration": registration, "trust": trust, "disabled": disabled}
+    exec_detail = _read_hook_telemetry("codex", target_script or __file__)
     return {
         "events": events,
-        "execution": _read_hook_telemetry("codex", target_script or __file__),
+        "execution": exec_detail["status"],
+        "execution_detail": exec_detail,
         "trusted": dict.fromkeys(events, False), "all_trusted": False,
         "trust_note": "Offline check cannot verify current trust. Inspect /hooks in Codex.",
     }

@@ -545,7 +545,8 @@ def test_5170_codex_hook_execution_telemetry_keeps_trust_honest(tmp_path, monkey
     hook.install_hooks(str(codex_home), script_path=script)
     chk0, rc0 = hook.install_hooks(str(codex_home), script_path=script, check=True)
     assert rc0 == 0
-    assert chk0["execution"]["status"] == "unobserved"
+    assert chk0["execution"] == "unobserved"
+    assert chk0["execution_detail"]["status"] == "unobserved"
     assert chk0["all_trusted"] is False
     assert chk0["trusted"] == {"UserPromptSubmit": False, "Stop": False}
 
@@ -557,10 +558,10 @@ def test_5170_codex_hook_execution_telemetry_keeps_trust_honest(tmp_path, monkey
 
     chk1, rc1 = hook.install_hooks(str(codex_home), script_path=script, check=True)
     assert rc1 == 0
-    assert chk1["execution"]["status"] == "observed"
-    assert chk1["execution"]["matches_installed_sha256"] is True
-    assert chk1["execution"]["events"]["stop"]["count"] == 1
-    assert chk1["execution"]["events"]["prompt"]["count"] == 1
+    assert chk1["execution"] == "observed"
+    assert chk1["execution_detail"]["matches_installed_sha256"] is True
+    assert chk1["execution_detail"]["events"]["stop"]["count"] == 1
+    assert chk1["execution_detail"]["events"]["prompt"]["count"] == 1
     # Execution observation NEVER forges Codex trust!
     assert chk1["all_trusted"] is False
     assert chk1["trusted"] == {"UserPromptSubmit": False, "Stop": False}
@@ -572,8 +573,8 @@ def test_5170_codex_hook_execution_telemetry_keeps_trust_honest(tmp_path, monkey
     data["codex"]["script_sha256"] = "sha256:" + "0" * 64
     tel_file.write_text(json.dumps(data))
     chk2, _ = hook.install_hooks(str(codex_home), script_path=script, check=True)
-    assert chk2["execution"]["status"] == "stale_binary"
-    assert chk2["execution"]["matches_installed_sha256"] is False
+    assert chk2["execution"] == "stale_binary"
+    assert chk2["execution_detail"]["matches_installed_sha256"] is False
 
 
 

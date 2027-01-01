@@ -626,7 +626,8 @@ def test_5170_antigravity_hook_execution_telemetry(monkeypatch, tmp_path):
     script = os.path.abspath(hook.__file__)
 
     chk0, rc0 = hook.install_hooks(str(real_file), script_path=script, check=True)
-    assert rc0 == 1 and chk0["execution"]["status"] == "unobserved"
+    assert rc0 == 1 and chk0["execution"] == "unobserved"
+    assert chk0["execution_detail"]["status"] == "unobserved"
 
     hook.install_hooks(str(real_file), script_path=script)
     hook._record_hook_telemetry("antigravity", "stop", "allow", script_path=script)
@@ -634,14 +635,14 @@ def test_5170_antigravity_hook_execution_telemetry(monkeypatch, tmp_path):
     raw = tel_file.read_text()
     assert "conversation" not in raw and "receipt" not in raw
     chk1, rc1 = hook.install_hooks(str(real_file), script_path=script, check=True)
-    assert rc1 == 0 and chk1["execution"]["status"] == "observed"
-    assert chk1["execution"]["matches_installed_sha256"] is True
-    assert chk1["execution"]["events"]["stop"]["count"] == 1
+    assert rc1 == 0 and chk1["execution"] == "observed"
+    assert chk1["execution_detail"]["matches_installed_sha256"] is True
+    assert chk1["execution_detail"]["events"]["stop"]["count"] == 1
 
     # Stale binary sha reports stale_binary rather than observed.
     data = json.loads(raw)
     data["antigravity"]["script_sha256"] = "sha256:" + "0" * 64
     tel_file.write_text(json.dumps(data))
     chk2, _ = hook.install_hooks(str(real_file), script_path=script, check=True)
-    assert chk2["execution"]["status"] == "stale_binary"
-    assert chk2["execution"]["matches_installed_sha256"] is False
+    assert chk2["execution"] == "stale_binary"
+    assert chk2["execution_detail"]["matches_installed_sha256"] is False
