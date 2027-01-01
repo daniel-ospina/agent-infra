@@ -11,6 +11,12 @@ set -u
 REPO="${1:-}"; OR="${2:-}"; shift 2 2>/dev/null || true
 SELF="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
 O="${O:-$HOME/orchestrator}"; mkdir -p "$O/logs" "$O/state"
+# Optional caller-supplied attempt receipt (remote issue dispatch). Unset = standalone behavior.
+DM_RECEIPT_FILE="${DM_RECEIPT_FILE:-}"
+DM_RECEIPT_ATTEMPT="${DM_RECEIPT_ATTEMPT:-}"
+DM_RECEIPT_BATCH="${DM_RECEIPT_BATCH:-$*}"
+DM_STAGGER_SECONDS="${DM_STAGGER_SECONDS:-30}"
+case "$DM_STAGGER_SECONDS" in ''|*[!0-9]*) DM_STAGGER_SECONDS=30 ;; esac
 # ⛔ THE WORK ROOT (#2095, review of #3846, P1). The controller exports `O` = its STATE dir and `O_WORK`
 # = the harness root. `lane.sh` is the file this dispatcher HANDS TO A TMUX PANE: resolving it from `$O`
 # on a state-dir instance spawns a pane that dies 127 while `wt_spawn` still returns 0, so the dispatch
@@ -90,6 +96,55 @@ release_issue_claim_unspawned() { # <issue>
 #   branch, the `prfixup` shape) reaches it in the field. So the batch publishes what actually reached
 #   a spawn in `$O/.dispatched-ids`, and the controller recounts from that instead of from claims.
 SPAWNED_IDS=""
+# Optional per-attempt progress receipt: written immediately after each successful lane spawn,
+# before the chain is started and before the stagger sleep, so a lost transport can recover the
+# confirmed starts from a private attempt file rather than the shared `.dispatched-ids`.
+dm_receipt_write() { # <stage> <dm_ran> <dm_exit_or_empty>
+  [ -n "${DM_RECEIPT_FILE:-}" ] || return 0
+  local _stage="${1:-running}" _ran="${2:-1}" _ex="${3:-}" _started="${SPAWNED_IDS:-}"
+  if ! python3 - "$DM_RECEIPT_FILE" "$DM_RECEIPT_ATTEMPT" "$OR" "$DM_RECEIPT_BATCH" \
+    "$_stage" "$_ran" "$_ex" "$_started" <<'PYDM' 2>/dev/null
+import json, os, sys, tempfile, time
+path, attempt, repo, batch_s, stage, ran_s, exit_s, started_s = sys.argv[1:9]
+batch = batch_s.split()
+idx = {v: i for i, v in enumerate(batch)}
+started = []
+for v in started_s.split():
+    if v in idx and v not in started:
+        started.append(v)
+started.sort(key=lambda v: idx[v])
+d = {
+    "version": 1, "attempt": attempt, "repo": repo, "batch": batch,
+    "stage": stage, "dm_ran": int(ran_s), "started": started, "dropped": [],
+    "writer": "dispatch-merge", "updated_at": int(time.time()),
+}
+if exit_s != "":
+    d["dm_exit"] = int(exit_s)
+pod = os.path.dirname(path) or "."
+try:
+    if os.path.islink(path) or os.path.isdir(path):
+        raise OSError("receipt path is symlink or directory")
+    fd, tmp = tempfile.mkstemp(dir=pod, prefix=".receipt.", suffix=".tmp")
+    try:
+        os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(d, fh, sort_keys=True)
+            fh.write("\n")
+        os.replace(tmp, path)
+    finally:
+        if os.path.exists(tmp):
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+except OSError:
+    sys.exit(1)
+PYDM
+  then
+    echo "dispatch-merge: WARNING: could not update dispatch receipt $DM_RECEIPT_FILE" >&2
+  fi
+  return 0
+}
 # ⛔ AND THE IDS WHOSE **CHAIN** WAS STARTED, which is NOT `SPAWNED_IDS` (review round 3, P3).
 # `SPAWNED_IDS` only grows on a SUCCESSFUL lane spawn, while the chain is attempted regardless — and a
 # failed lane spawn with a LIVE chain is exactly the case this file's own comment forbids releasing
@@ -483,6 +538,7 @@ for N in "$@"; do
   _hd="${HARNESS_TOKEN:+ [harness=$HARNESS_TOKEN]}"
   if wt_spawn "lane-$N" "$WT_ABS" "bash '${_DM_WORK:-$O}/lane.sh' --repo-dir '$REPO_ABS' --repo '$OR' $N '$BR'"; then
     SPAWNED_IDS="$SPAWNED_IDS $N"
+    dm_receipt_write "running" 1 ""
     echo "#$N: lane-$N (implement+PR, launcher=$_lan)$_hd"
   else
     echo "#$N: lane-$N NOT spawned (launcher=$_lan)$_hd"
@@ -585,7 +641,7 @@ for N in "$@"; do
       reap_unused_worktree "$N" "the chain could not start, so no chain will ever look at it"
     fi
   fi
-  sleep 30   # stagger uv sync
+  if [ "$DM_STAGGER_SECONDS" -gt 0 ]; then sleep "$DM_STAGGER_SECONDS"; fi   # stagger uv sync
 done
 # ⛔ WHAT ACTUALLY REACHED A SPAWN, IN ONE FILE THE CONTROLLER READS (#2762 review, 2nd cycle, P1).
 # `K` in orch-loop.sh is incremented per CLAIM, so a batch whose every lane was refused per-issue was
