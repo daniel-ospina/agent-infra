@@ -1065,6 +1065,8 @@ RECEIPT_BLOB_PATH = "receipt.json"
 TOMBSTONE_BLOB_PATH = "tombstones.json"
 ARCHIVE_BLOB_PATH = "archive.jsonl"
 GIT_TIMEOUT_S = 20.0
+GIT_SNAPSHOT_BUDGET_S = 20.0
+GIT_SNAPSHOT_ATTEMPTS = 4
 GIT_FETCH_BATCH_SIZE = 250
 RETRY_MAX_ATTEMPTS = 5
 RECEIPT_METADATA_FIELDS = (
@@ -1154,8 +1156,9 @@ def _run_git(args: List[str], *, cwd: Optional[str] = None,
     return proc.returncode, proc.stdout or b"", proc.stderr or b""
 
 
-def _git_ls_remote(remote: str, patterns: List[str]) -> Tuple[Optional[Dict[str, str]], Optional[str]]:
-    rc, out, err = _run_git(["ls-remote", remote, *patterns])
+def _git_ls_remote(remote: str, patterns: List[str],
+                   timeout: float = GIT_TIMEOUT_S) -> Tuple[Optional[Dict[str, str]], Optional[str]]:
+    rc, out, err = _run_git(["ls-remote", remote, *patterns], timeout=timeout)
     if rc != 0:
         return None, "ls-remote failed rc=%d: %s" % (
             rc, err.decode("utf-8", "replace").strip()[:240])
@@ -1170,6 +1173,101 @@ def _git_ls_remote(remote: str, patterns: List[str]) -> Tuple[Optional[Dict[str,
             return None, "malformed ls-remote output: %r" % line[:160]
         mapping[parts[1].strip()] = parts[0].strip()
     return mapping, None
+
+
+def _git_snapshot_patterns() -> List[str]:
+    return [RECEIPT_REF_NS + "/*", "refs/owner-questions-meta/*", ARCHIVE_REF_NS + "/*"]
+
+
+def _git_fetch_snapshot(root: str, remote: str,
+                        deadline: float) -> Tuple[Optional[Dict[str, bytes]], Optional[str]]:
+    """Fetch all owner-question namespaces in one wildcard fetch, then prove freshness.
+
+    Returns (blobs_by_ref, None) only when a fresh complete remote listing equals the
+    fetched ref map; (None, "moved") asks the caller to retry; any other error string
+    keeps the caller fail-closed (`unmeasured`). The shared deadline bounds every
+    network and local operation so a loaded host cannot overrun the outer probe limit.
+    """
+    def run_bounded(args: List[str], cwd: str,
+                    input_bytes: Optional[bytes] = None) -> Tuple[int, bytes, bytes]:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return 127, b"", b"TimeoutExpired: receipt snapshot time budget exhausted"
+        return _run_git(args, cwd=cwd, input_bytes=input_bytes,
+                        timeout=min(GIT_TIMEOUT_S, remaining))
+
+    try:
+        os.makedirs(root, exist_ok=True)
+        tmp = tempfile.mkdtemp(prefix=".git-snap-", dir=root)
+    except OSError as exc:
+        return None, "snapshot scratch setup failed: %s: %s" % (type(exc).__name__, exc)
+    try:
+        try:
+            _git_init_bare(tmp)
+        except Exception as exc:  # noqa: BLE001
+            return None, "snapshot init failed: %s: %s" % (type(exc).__name__, exc)
+        refspecs = [
+            "+%s/*:refs/oq-snap/receipts/*" % RECEIPT_REF_NS,
+            "+refs/owner-questions-meta/*:refs/oq-snap/meta/*",
+            "+%s/*:refs/oq-snap/archive/*" % ARCHIVE_REF_NS,
+        ]
+        rc, _out, err = run_bounded(
+            ["fetch", "--no-tags", "--quiet", remote, *refspecs], tmp)
+        if rc != 0:
+            return None, "snapshot fetch failed rc=%d: %s" % (
+                rc, (err or b"").decode("utf-8", "replace").strip()[:240])
+        rc, ref_out, ref_err = run_bounded(
+            ["for-each-ref", "--format=%(refname) %(objectname)", "refs/oq-snap/"], tmp)
+        if rc != 0:
+            return None, "snapshot ref listing failed rc=%d: %s" % (
+                rc, (ref_err or b"").decode("utf-8", "replace").strip()[:240])
+        ref_map: Dict[str, str] = {}
+        chunk: List[Tuple[str, str, str, str]] = []
+        for line in ref_out.decode("ascii", "replace").splitlines():
+            if not line.strip():
+                continue
+            parts = line.split(" ", 1)
+            if len(parts) != 2:
+                return None, "malformed snapshot ref listing"
+            dest, sha = parts[0].strip(), parts[1].strip()
+            if dest.startswith("refs/oq-snap/receipts/"):
+                orig = RECEIPT_REF_PREFIX + dest[len("refs/oq-snap/receipts/"):]
+                blob_path = RECEIPT_BLOB_PATH
+            elif dest.startswith("refs/oq-snap/meta/"):
+                orig = "refs/owner-questions-meta/" + dest[len("refs/oq-snap/meta/"):]
+                blob_path = TOMBSTONE_BLOB_PATH
+            elif dest.startswith("refs/oq-snap/archive/"):
+                orig = ARCHIVE_REF_NS + "/" + dest[len("refs/oq-snap/archive/"):]
+                blob_path = ARCHIVE_BLOB_PATH
+            else:
+                continue
+            ref_map[orig] = sha
+            chunk.append((dest, orig, sha, blob_path))
+        blobs: Dict[str, bytes] = {}
+        if chunk:
+            query = "".join("%s:%s\n" % (sha, path)
+                            for _dest, _ref, sha, path in chunk).encode("utf-8")
+            rc, cat_out, cat_err = run_bounded(["cat-file", "--batch"], tmp,
+                                               input_bytes=query)
+            if rc != 0:
+                return None, "snapshot cat-file failed rc=%d: %s" % (
+                    rc, (cat_err or b"").decode("utf-8", "replace").strip()[:240])
+            parsed = _git_parse_batch_files(chunk, ref_out, cat_out)
+            if parsed is None:
+                return None, "malformed snapshot blob batch"
+            blobs = parsed
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return None, "TimeoutExpired: receipt snapshot time budget exhausted"
+        mapping, lerr = _git_ls_remote(
+            remote, _git_snapshot_patterns(), timeout=min(GIT_TIMEOUT_S, remaining))
+        if lerr is not None:
+            return None, lerr
+        if mapping != ref_map:
+            return None, "moved"
+        return blobs, None
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
 
 
 def _ref_moved(remote: str, ref: str, expected_sha: str) -> bool:
@@ -1816,31 +1914,33 @@ class ReceiptStore:
 
     def _canonical_snapshot(self) -> Tuple[List[Dict[str, Any]], Dict[str, Any], Optional[str]]:
         """Read canonical active receipts + archived receipts + tombstones, or an error string."""
+        deadline = time.monotonic() + GIT_SNAPSHOT_BUDGET_S
         last_err = "unmeasured"
-        for _attempt in range(4):
-            tombs, tsha, terr = self._read_tombstones()
-            if terr == "ref-moved":
-                continue
-            if terr is not None:
-                return [], {}, terr
-            tomb_map = dict((tombs or {}).get("tombstones") or {})
-            mapping, lerr = _git_ls_remote(self.remote, [RECEIPT_REF_PREFIX + "*"])
-            if lerr is not None:
-                return [], tomb_map, lerr
-            active_items = [(ref, sha) for ref, sha in mapping.items()
-                            if ref.startswith(RECEIPT_REF_PREFIX)]
-            specs = [(ref, sha, RECEIPT_BLOB_PATH) for ref, sha in active_items]
-            try:
-                files = _git_fetch_files(self.root, self.remote, specs)
-            except _RefMoved:
+        for _attempt in range(GIT_SNAPSHOT_ATTEMPTS):
+            blobs, serr = _git_fetch_snapshot(self.root, self.remote, deadline)
+            if serr == "moved":
                 last_err = "ref moved during read"
                 continue
-            except Exception as exc:  # noqa: BLE001
-                return [], tomb_map, "active refs unreadable: %s: %s" % (type(exc).__name__, exc)
-            receipts: Dict[str, Dict[str, Any]] = {}
-            for ref, _sha in active_items:
+            if serr is not None:
+                return [], {}, serr
+            assert blobs is not None
+            tomb_bytes = blobs.get(TOMBSTONE_REF)
+            if tomb_bytes is None:
+                tombs = _empty_tombstones()
+            else:
                 try:
-                    rec = _parse_receipt_bytes(files[ref])
+                    tombs = _validate_tombstones_obj(
+                        json.loads(tomb_bytes.decode("utf-8")))
+                except Exception as exc:  # noqa: BLE001
+                    return [], {}, "tombstones unreadable: %s: %s" % (
+                        type(exc).__name__, exc)
+            tomb_map: Dict[str, Any] = dict((tombs or {}).get("tombstones") or {})
+            receipts: Dict[str, Dict[str, Any]] = {}
+            for ref in blobs:
+                if not ref.startswith(RECEIPT_REF_PREFIX):
+                    continue
+                try:
+                    rec = _parse_receipt_bytes(blobs[ref])
                 except Exception as exc:  # noqa: BLE001
                     return [], tomb_map, "active receipt JSON error (%s): %s: %s" % (
                         ref, type(exc).__name__, exc)
@@ -1853,38 +1953,26 @@ class ReceiptStore:
                 receipts[rid] = rec
             months = sorted({str(e.get("archive_month") or "")
                              for e in tomb_map.values() if isinstance(e, dict)})
-            moved = False
             for month in months:
                 if not month:
                     return [], tomb_map, "tombstone missing archive_month"
-                arch, asha, aerr = self._read_archive(month)
-                if aerr == "ref-moved":
-                    moved = True
-                    break
-                if aerr is not None:
-                    return [], tomb_map, aerr
-                if not asha or arch is None:
+                aref = self._archive_ref(month)
+                adata = blobs.get(aref)
+                if adata is None:
                     return [], tomb_map, "tombstone archive %s missing" % month
+                try:
+                    arch = _parse_archive_bytes(adata)
+                except Exception as exc:  # noqa: BLE001
+                    return [], tomb_map, "archive unreadable: %s: %s" % (
+                        type(exc).__name__, exc)
                 for rid, rec in arch.items():
                     if not str(rec.get("receipt_id") or "").strip():
                         rec = dict(rec)
                         rec["receipt_id"] = rid
                     receipts.setdefault(rid, rec)
-            if moved:
-                last_err = "ref moved during archive read"
-                continue
             for tomb_rid in tomb_map:
                 if tomb_rid not in receipts:
                     return [], tomb_map, "tombstone archive missing receipt %s" % tomb_rid
-            tombs2, tsha2, terr2 = self._read_tombstones()
-            if terr2 == "ref-moved":
-                last_err = "tombstones moved during read"
-                continue
-            if terr2 is not None:
-                return [], tomb_map, terr2
-            if tsha2 != tsha:
-                last_err = "tombstones moved during read"
-                continue
             out = list(receipts.values())
             out.sort(key=lambda r: (str(r.get("updated_at") or ""),
                                     str(r.get("receipt_id") or "")), reverse=True)
@@ -2755,18 +2843,21 @@ class ReceiptStore:
 
     # ── scanning / listing / guard ────────────────────────────────────────────────────────────
 
-    def scan(self) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
-        """Return (receipts, errors). Local-only reads the cache; shared mode reads canonical refs."""
+    def _scan_bundle(self) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]],
+                                      List[Dict[str, Any]], List[Dict[str, Any]],
+                                      List[Dict[str, Any]], List[Dict[str, Any]],
+                                      Optional[str]]:
+        """One local+remote scan pass shared by scan() and list_open_receipts()."""
         if not self.remote:
-            return self._local_scan_raw()
-        recs, err = self._canonical_all()
+            recs, errs = self._local_scan_raw()
+            return recs, errs, [], [], recs, errs, None
+        canonical_recs, canonical_err = self._canonical_all()
         retry_entries, retry_errors = self._retry_entries()
-        _lrecs, local_errors = self._local_scan_raw()
-        errors: List[Dict[str, Any]] = list(retry_errors) + list(local_errors)
-        if err is not None:
-            cached, cerrs = self._local_scan_raw()
-            errors = [{"file": "remote", "error": err}] + list(cerrs)
-            combined = list(cached)
+        local_recs, local_errors = self._local_scan_raw()
+        if canonical_err is not None:
+            errors: List[Dict[str, Any]] = [{"file": "remote", "error": canonical_err}]
+            errors.extend(local_errors)
+            combined = list(local_recs)
             for ent in retry_entries:
                 rec = ent["receipt"]
                 rid = str(rec.get("receipt_id") or "")
@@ -2774,8 +2865,10 @@ class ReceiptStore:
                     combined.append(rec)
             combined.sort(key=lambda r: (str(r.get("updated_at") or ""),
                                          str(r.get("receipt_id") or "")), reverse=True)
-            return combined, errors
-        by_id = {str(r.get("receipt_id") or ""): r for r in recs}
+            return (combined, errors, retry_entries, retry_errors,
+                    local_recs, local_errors, canonical_err)
+        errors = list(retry_errors) + list(local_errors)
+        by_id = {str(r.get("receipt_id") or ""): r for r in canonical_recs}
         for ent in retry_entries:
             rec = ent["receipt"]
             rid = str(rec.get("receipt_id") or "")
@@ -2785,7 +2878,15 @@ class ReceiptStore:
         combined = list(by_id.values())
         combined.sort(key=lambda r: (str(r.get("updated_at") or ""),
                                      str(r.get("receipt_id") or "")), reverse=True)
-        return combined, errors
+        return (combined, errors, retry_entries, retry_errors,
+                local_recs, local_errors, None)
+
+    def scan(self) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+        """Return (receipts, errors). Local-only reads the cache; shared mode reads canonical refs."""
+        if not self.remote:
+            return self._local_scan_raw()
+        recs, errors, _re, _rerr, _lrecs, _lerrs, _cerr = self._scan_bundle()
+        return recs, errors
 
     def all(self) -> List[Dict[str, Any]]:
         return self.scan()[0]
@@ -7080,15 +7181,12 @@ def list_open_receipts(*, issue_ref: str = "", pr: str = "", repo: str = "",
                        store: Optional[ReceiptStore] = None) -> Dict[str, Any]:
     """List OPEN human holds for dispatch. Consumers must verify submission before delivery."""
     store = store or ReceiptStore()
-    recs, errors = store.scan()
-    retry_entries, retry_errors = ([], [])
+    recs, errors, retry_entries, retry_errors, lrecs, _lerrs, _cerr = store._scan_bundle()
     pending_local = False
     if store.remote:
-        retry_entries, retry_errors = store._retry_entries()
         errors = list(errors) + list(retry_errors)
-        _lrecs, _lerrs = store._local_scan_raw()
         known_ids = {str(r.get("receipt_id") or "") for r in recs}
-        for lrec in _lrecs:
+        for lrec in lrecs:
             rid = str(lrec.get("receipt_id") or "")
             if rid and rid not in known_ids:
                 recs.append(lrec)

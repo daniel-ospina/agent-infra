@@ -64,6 +64,15 @@ STATED HOST BOUNDARY
   tick, is unclaimed by construction. An interactive thread can close that window
   immediately with the MCP `claim.acquire` tool guided by AGENTS.md; the sync
   tick then adopts/renews the same `<host>:t3:<thread_id>` owner.
+
+BOUNDED PROBES
+--------------
+Internal environment knobs (defaults keep every probe bounded below the 30 s
+controller refusal limit; invalid/empty values fall back to the default):
+`T3_CLAIM_SYNC_BUDGET_S` (25), `T3_CLAIM_LIST_TIMEOUT_S` (10),
+`T3_CLAIM_LIST_ATTEMPTS` (2), `T3_CLAIM_SHOW_TIMEOUT_S` (8),
+`T3_CLAIM_SHOW_WORKERS` (3), `T3_CLAIM_PR_LOOKUP_TIMEOUT_S` (10).
+CLI flags, `--help`, the sync JSON payload and exit codes are unchanged.
 """
 
 from __future__ import annotations
@@ -78,11 +87,18 @@ import subprocess
 import sys
 import tempfile
 import time
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Dict, Iterator, List, Optional, Tuple
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 DEFAULT_TTL = 1800
 MAX_T3_TTL = 48000
+SYNC_BUDGET_S = 25.0
+LIST_TIMEOUT_S = 10.0
+LIST_ATTEMPTS = 2
+SHOW_TIMEOUT_S = 8.0
+SHOW_WORKERS = 3
+PR_LOOKUP_TIMEOUT_S = 10.0
 _OWNER_ID = r"(?=.{1,200}\Z)(?:[A-Za-z0-9._:-]|%[0-9A-Fa-f]{2})+"
 _OWNER_ID_RE = re.compile(r"^" + _OWNER_ID + r"\Z")
 _T3_OWNER_RE = re.compile(r"^(?P<host>[A-Za-z0-9._-]{1,128}):t3:(?P<id>" + _OWNER_ID + r")\Z")
@@ -96,6 +112,28 @@ _CLI_KEYS = frozenset(("rc", "ref", "owner", "commit", "until", "result"))
 
 def _now() -> int:
     return int(time.time())
+
+
+def _env_float(name: str, default: float) -> float:
+    raw = os.environ.get(name)
+    if raw is None or not str(raw).strip():
+        return default
+    try:
+        val = float(raw)
+    except (TypeError, ValueError):
+        return default
+    return val if val > 0 else default
+
+
+def _env_int(name: str, default: int) -> int:
+    raw = os.environ.get(name)
+    if raw is None or not str(raw).strip():
+        return default
+    try:
+        val = int(raw)
+    except (TypeError, ValueError):
+        return default
+    return val if val > 0 else default
 
 
 def _parse_kv(stdout: str) -> Optional[Dict[str, str]]:
@@ -397,7 +435,8 @@ def extract_keys(thread: Dict[str, Any], origin_slug: str = "") -> List[str]:
     return sorted(k for k in keys if _KEY_RE.match(k))
 
 
-def _resolve_pr_head_key(repo: str, pr_number: int) -> Tuple[Optional[str], bool]:
+def _resolve_pr_head_key(repo: str, pr_number: int,
+                         timeout: float = PR_LOOKUP_TIMEOUT_S) -> Tuple[Optional[str], bool]:
     """Resolve `<pr>-<sha12>` from the repo's GitHub PR head ref.
 
     Returns (key, reliable). reliable=False means the lookup itself failed
@@ -405,10 +444,12 @@ def _resolve_pr_head_key(repo: str, pr_number: int) -> Tuple[Optional[str], bool
     reliable=True with key=None means the ref was positively absent.
     """
     ref = "refs/pull/%d/head" % pr_number
+    if timeout <= 0:
+        return None, False
     try:
         proc = subprocess.run(["git", "-C", repo, "ls-remote", "origin", ref],
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-                              timeout=30, check=False)
+                              timeout=timeout, check=False)
     except (OSError, subprocess.TimeoutExpired):
         return None, False
     if proc.returncode != 0:
@@ -420,7 +461,9 @@ def _resolve_pr_head_key(repo: str, pr_number: int) -> Tuple[Optional[str], bool
     return None, True
 
 
-def augment_pr_head_keys(keys: List[str], repo: str) -> Tuple[List[str], set]:
+def augment_pr_head_keys(keys: List[str], repo: str,
+                         timeout: float = PR_LOOKUP_TIMEOUT_S,
+                         deadline: Optional[float] = None) -> Tuple[List[str], set]:
     out = set(keys)
     unknown = set()
     for key in list(keys):
@@ -431,7 +474,10 @@ def augment_pr_head_keys(keys: List[str], repo: str) -> Tuple[List[str], set]:
             continue
         if any(k.startswith("%d-" % num) for k in keys):
             continue
-        head_key, reliable = _resolve_pr_head_key(repo, num)
+        call_timeout = timeout
+        if deadline is not None:
+            call_timeout = max(0.0, min(timeout, deadline - time.monotonic()))
+        head_key, reliable = _resolve_pr_head_key(repo, num, timeout=call_timeout)
         if head_key:
             out.add(head_key)
         elif not reliable:
@@ -450,47 +496,68 @@ def _extract_thread_fields(payload: Any) -> Optional[Dict[str, Any]]:
 
 
 def read_t3_list(t3_bin: str, project: str,
-                 timeout: float = 30.0) -> Tuple[Optional[List[Dict[str, Any]]], str]:
+                 timeout: float = LIST_TIMEOUT_S, attempts: int = LIST_ATTEMPTS,
+                 deadline: Optional[float] = None
+                 ) -> Tuple[Optional[List[Dict[str, Any]]], str]:
     # `t3 thread list` defaults its project to the CURRENT DIRECTORY. The controller runs from $O
     # (or `/`), not the target checkout, so an unscoped call reads no project (rc=1) while a cwd
     # that happens to be another project would read the WRONG population and release its threads'
     # claims as disappeared. Run the CLI IN the invocation's target checkout.
-    try:
-        proc = subprocess.run([t3_bin, "thread", "list", "--json"], cwd=project,
-                              stdout=subprocess.PIPE,
-                              stderr=subprocess.PIPE, text=True, timeout=timeout, check=False)
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        return None, "t3 thread list failed: %s" % exc
-    if proc.returncode != 0:
-        return None, "t3 thread list rc=%d: %s" % (
-            proc.returncode, (proc.stderr or proc.stdout or "").strip()[:300])
-    rows = _parse_json_tolerant(proc.stdout or "")
-    if rows is None:
-        return None, "t3 thread list returned non-JSON"
-    if not isinstance(rows, list):
-        return None, "t3 thread list returned %s, expected a JSON list" % type(rows).__name__
-    out: List[Dict[str, Any]] = []
-    seen_ids = set()
-    for row in rows:
-        if not isinstance(row, dict):
-            return None, "t3 thread list carried a non-object row"
-        tid = row.get("threadId")
-        if not isinstance(tid, str) or not _OWNER_ID_RE.match(tid):
-            return None, "t3 thread list carried an invalid threadId"
-        if tid in seen_ids:
-            return None, "t3 thread list carried duplicate threadId %s" % tid
-        seen_ids.add(tid)
-        out.append(row)
-    return out, ""
+    last_err = "t3 thread list failed"
+    for _attempt in range(max(1, int(attempts or 1))):
+        call_timeout = timeout
+        if deadline is not None:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return None, last_err if last_err != "t3 thread list failed" else (
+                    "t3 thread list failed: time budget exhausted")
+            call_timeout = min(timeout, remaining)
+        try:
+            proc = subprocess.run([t3_bin, "thread", "list", "--json"], cwd=project,
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                  text=True, timeout=max(0.05, call_timeout), check=False)
+        except subprocess.TimeoutExpired:
+            last_err = "t3 thread list failed: timed out after %.1fs" % call_timeout
+            continue
+        except OSError as exc:
+            return None, "t3 thread list failed: %s" % exc
+        if proc.returncode != 0:
+            last_err = "t3 thread list rc=%d: %s" % (
+                proc.returncode, (proc.stderr or proc.stdout or "").strip()[:300])
+            continue
+        rows = _parse_json_tolerant(proc.stdout or "")
+        if rows is None:
+            return None, "t3 thread list returned non-JSON"
+        if not isinstance(rows, list):
+            return None, "t3 thread list returned %s, expected a JSON list" % type(rows).__name__
+        out: List[Dict[str, Any]] = []
+        seen_ids = set()
+        for row in rows:
+            if not isinstance(row, dict):
+                return None, "t3 thread list carried a non-object row"
+            tid = row.get("threadId")
+            if not isinstance(tid, str) or not _OWNER_ID_RE.match(tid):
+                return None, "t3 thread list carried an invalid threadId"
+            if tid in seen_ids:
+                return None, "t3 thread list carried duplicate threadId %s" % tid
+            seen_ids.add(tid)
+            out.append(row)
+        return out, ""
+    return None, last_err
 
 
 def read_t3_show(t3_bin: str, thread_id: str, project: str,
-                 timeout: float = 30.0) -> Tuple[Optional[Dict[str, Any]], str]:
+                 timeout: float = SHOW_TIMEOUT_S) -> Tuple[Optional[Dict[str, Any]], str]:
+    if timeout <= 0:
+        return None, "t3 thread show %s skipped: metadata budget exhausted" % thread_id
     try:
-        proc = subprocess.run([t3_bin, "thread", "show", thread_id, "--json"], cwd=project,
-                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-                              timeout=timeout, check=False)
-    except (OSError, subprocess.TimeoutExpired) as exc:
+        proc = subprocess.run(
+            [t3_bin, "thread", "show", thread_id, "--json", "--messages", "0"],
+            cwd=project, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+            timeout=max(0.05, timeout), check=False)
+    except subprocess.TimeoutExpired:
+        return None, "t3 thread show %s failed: timed out after %.1fs" % (thread_id, timeout)
+    except OSError as exc:
         return None, "t3 thread show %s failed: %s" % (thread_id, exc)
     if proc.returncode != 0:
         return None, "t3 thread show %s rc=%d: %s" % (
@@ -721,7 +788,15 @@ def _sync_locked(args: argparse.Namespace, state_path: str) -> Tuple[int, Dict[s
     if state is None:
         out["errors"].append(err)
         return 2, out
-    rows, err = read_t3_list(args.t3_bin, repo)
+    sync_budget = _env_float("T3_CLAIM_SYNC_BUDGET_S", SYNC_BUDGET_S)
+    list_timeout = _env_float("T3_CLAIM_LIST_TIMEOUT_S", LIST_TIMEOUT_S)
+    list_attempts = _env_int("T3_CLAIM_LIST_ATTEMPTS", LIST_ATTEMPTS)
+    show_timeout = _env_float("T3_CLAIM_SHOW_TIMEOUT_S", SHOW_TIMEOUT_S)
+    show_workers = _env_int("T3_CLAIM_SHOW_WORKERS", SHOW_WORKERS)
+    pr_lookup_timeout = _env_float("T3_CLAIM_PR_LOOKUP_TIMEOUT_S", PR_LOOKUP_TIMEOUT_S)
+    sync_deadline = time.monotonic() + sync_budget
+    rows, err = read_t3_list(args.t3_bin, repo, timeout=list_timeout,
+                             attempts=list_attempts, deadline=sync_deadline)
     if rows is None:
         out["errors"].append(err)
         return 2, out
@@ -731,6 +806,38 @@ def _sync_locked(args: argparse.Namespace, state_path: str) -> Tuple[int, Dict[s
     claims: Dict[str, Dict[str, Dict[str, Any]]] = state["claims"]
     seen = set()
     had_error = False
+
+    def _needs_show(row: Dict[str, Any]) -> bool:
+        settled = row.get("settled")
+        archived = row.get("archived")
+        return (not isinstance(row.get("branch"), str)
+                or (settled is not True and archived is not True
+                    and not isinstance(row.get("archived"), bool)))
+
+    show_results: Dict[str, Tuple[Optional[Dict[str, Any]], str]] = {}
+    pending_shows = [(idx, row["threadId"]) for idx, row in enumerate(rows)
+                     if _needs_show(row)]
+    # Live-looking rows first: if the metadata budget runs out, active threads get
+    # accurate metadata while inactive rows fall back to the existing show_failed path.
+    pending_shows.sort(key=lambda item: (
+        0 if not (rows[item[0]].get("settled") is True
+                  or rows[item[0]].get("archived") is True) else 1, item[0]))
+    if pending_shows:
+        def fetch_show(tid: str) -> Tuple[str, Optional[Dict[str, Any]], str]:
+            try:
+                remaining = sync_deadline - time.monotonic()
+                if remaining <= 0:
+                    return tid, None, "t3 thread show %s skipped: metadata budget exhausted" % tid
+                show, serr = read_t3_show(args.t3_bin, tid, repo,
+                                          timeout=min(show_timeout, remaining))
+                return tid, show, serr
+            except Exception as exc:  # noqa: BLE001
+                return tid, None, "t3 thread show %s failed: %s" % (tid, exc)
+
+        workers = max(1, min(show_workers, len(pending_shows)))
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            for tid, show, serr in pool.map(fetch_show, [t for _i, t in pending_shows]):
+                show_results[tid] = (show, serr)
 
     def release_one(tid: str, key: str, rec: Dict[str, Any]) -> bool:
         nonlocal had_error
@@ -891,12 +998,11 @@ def _sync_locked(args: argparse.Namespace, state_path: str) -> Tuple[int, Dict[s
         # needs branch or an active-looking row needs archiving state. A show
         # failure on a known-active row still renews stored claims (no drops/new
         # keys); on a known-inactive row it still releases stored claims.
-        needs_show = (not isinstance(merged.get("branch"), str)
-                      or (settled is not True and archived is not True
-                          and not isinstance(merged.get("archived"), bool)))
+        needs_show = _needs_show(row)
         show_failed = False
         if needs_show:
-            show, err = read_t3_show(args.t3_bin, tid, repo)
+            show, err = show_results.get(
+                tid, (None, "t3 thread show %s skipped: metadata budget exhausted" % tid))
             if show is None:
                 out["errors"].append(err)
                 had_error = True
@@ -941,7 +1047,9 @@ def _sync_locked(args: argparse.Namespace, state_path: str) -> Tuple[int, Dict[s
                 claims.pop(tid, None)
             continue
 
-        all_keys, unknown_prs = augment_pr_head_keys(extract_keys(merged, origin_slug), repo)
+        all_keys, unknown_prs = augment_pr_head_keys(
+            extract_keys(merged, origin_slug), repo,
+            timeout=pr_lookup_timeout, deadline=sync_deadline)
         if active and unknown_prs:
             # A failed PR-head lookup is not evidence the per-head key vanished:
             # retain stored per-head claims for that PR until it resolves again.
