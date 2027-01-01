@@ -4131,6 +4131,15 @@ touch "$O/checked.txt" "$O/candidates.txt" "$O/landed.txt"
 # which prints `windows=TRUNCATED(…)<tier>`. Same sentinel discipline as `.pool-read`: written from
 # the pipeline's own subshell, so the parent sees it; absent = no tier was truncated (or none ran).
 rm -f "$O/.pool-err" "$O/.pool-read" "$O/.pool-sat"
+rm -f "$O/.pool-epic" "$O/.pool-snapshot"
+# ⛔ EPIC-MARKER PROBE (owner decision 2026-12-31, `1a2ce5a494a-5f646c65d2ff`, superseding the
+# 2026-11-22 P2 opt-in): the three tier windows ALSO record which labelled rows are EPICS, so the
+# expensive full open-issue snapshot below is paid only when a priority Epic exists (or a window was
+# clipped). An Epic is an open issue carrying the `epic` label or an anchored `epic(` / `Epic:` title;
+# the same anchored kind rule the container filter uses, never a bare substring. The marker lines are
+# split out of each tier answer into `$O/.pool-epic` (see the awk below) and NEVER enter the pool
+# stream — a container stays excluded from dispatch by `$POOL_JQ`.
+EPIC_MARK_JQ='((((.labels//[])|map(.name|ascii_downcase))|index("epic"))!=null) or (((.title//"")|test("^\\s*epic\\s*(?:\\(|:)";"i")))'
 {
   # ⛔ EVERY TIER WINDOW IS ASKED OLDEST-FIRST (`--sort created --direction asc`), because the pool
   # ranks AGE-SECOND (oldest-first inside a tier) and a truncated window must lose the end the ranking
@@ -4139,24 +4148,25 @@ rm -f "$O/.pool-err" "$O/.pool-read" "$O/.pool-sat"
   # ⛔ THE FILTER STAYS THE SHARED `$POOL_JQ` (#10951). This rebase merged this change against main's
   # single-definition refactor, which had collapsed four drifted copies into one; spelling the jq out
   # again here would restore the drift it removed, so the epoch below is the ONLY addition.
+  # ⛔ P2 IS NO LONGER OPT-IN (owner decision 2026-12-31 `1a2ce5a494a-5f646c65d2ff`): unworked issues
+  # dispatch in strict P0 -> P1 -> P2 order when cells have headroom, so the 2026-11-22
+  # `queue-accelerator`-only gate on this tier is removed. `queue-accelerator` remains ONLY the
+  # title-arm override inside `$POOL_JQ` (it lifts apparatus/container titles, never assignments or
+  # `standing-constraint`). `pool-filter.test.sh` §8 pins each tier argument by equality.
   if rest_list issues --repo "$OR" --state open --limit 300 --label P0-blocker --sort created --direction asc \
-    --jq '.[]|'"$POOL_JQ"'|"0 \(.number)"' 2>>"$O/.pool-err"; then echo "P0-blocker" >> "$O/.pool-read"
+    --jq '.[]|((select('"$EPIC_MARK_JQ"')|"E \(.number)"),('"$POOL_JQ"'|"0 \(.number)"))' > "$O/.tier0.raw" 2>>"$O/.pool-err"; then echo "P0-blocker" >> "$O/.pool-read"
     [ "${REST_WINDOW_FILLED:-0}" = "1" ] && echo "P0-blocker" >> "$O/.pool-sat"
+    awk -v ep="$O/.pool-epic" '/^E /{print $2 > ep; next} {print}' "$O/.tier0.raw"
   else echo "P0-blocker" >> "$O/.pool-err"; fi
   if rest_list issues --repo "$OR" --state open --limit 200 --label P1-severe --sort created --direction asc \
-    --jq '.[]|'"$POOL_JQ"'|"1 \(.number)"' 2>>"$O/.pool-err"; then echo "P1-severe" >> "$O/.pool-read"
+    --jq '.[]|((select('"$EPIC_MARK_JQ"')|"E \(.number)"),('"$POOL_JQ"'|"1 \(.number)"))' > "$O/.tier1.raw" 2>>"$O/.pool-err"; then echo "P1-severe" >> "$O/.pool-read"
     [ "${REST_WINDOW_FILLED:-0}" = "1" ] && echo "P1-severe" >> "$O/.pool-sat"
+    awk -v ep="$O/.pool-epic" '/^E /{print $2 > ep; next} {print}' "$O/.tier1.raw"
   else echo "P1-severe" >> "$O/.pool-err"; fi
-  # ⛔ P2 IS OPT-IN (owner ruling, 2026-11-22): *"only P0/P1, with exceptions for massive bottleneck
-  # unblockers."* The `P2-moderate` TIER is now gated on the operator's `queue-accelerator` label, so a
-  # P2 row joins the pool only when a human has said it unblocks something — P0 and P1 are unaffected
-  # and still dispatch on severity alone. This is a TIER gate, not a pool-rule change, which is why it
-  # sits in this query and not in `$POOL_JQ`: the shared definition must stay tier-blind, or the same
-  # gate would silence P0/P1 containers-except-accelerators identically. `pool-filter.test.sh` §8 pins
-  # this exact argument by equality, so the gate cannot be quietly widened or removed.
   if rest_list issues --repo "$OR" --state open --limit 200 --label P2-moderate --sort created --direction asc \
-    --jq '.[]|select(((.labels//[])|map(.name|ascii_downcase))|index("queue-accelerator"))|'"$POOL_JQ"'|"2 \(.number)"' 2>>"$O/.pool-err"; then echo "P2-moderate" >> "$O/.pool-read"
+    --jq '.[]|((select('"$EPIC_MARK_JQ"')|"E \(.number)"),('"$POOL_JQ"'|"2 \(.number)"))' > "$O/.tier2.raw" 2>>"$O/.pool-err"; then echo "P2-moderate" >> "$O/.pool-read"
     [ "${REST_WINDOW_FILLED:-0}" = "1" ] && echo "P2-moderate" >> "$O/.pool-sat"
+    awk -v ep="$O/.pool-epic" '/^E /{print $2 > ep; next} {print}' "$O/.tier2.raw"
   else echo "P2-moderate" >> "$O/.pool-err"; fi
 # ⛔ ONE SORTED STREAM, ONE ARTIFACT. The rank map goes FIRST into the key (`-k1,1n`) and the
 # number is what is emitted, so the pool is priority-ordered, oldest-first inside a tier. (The fork's
@@ -4257,6 +4267,299 @@ if [ -n "$POOL_FAILED" ]; then
   refresh_fail list "$EXIT_TRANSIENT" "$_pool_why — see the listing error above" "pool=$POOL_STATE"
 fi
 rm -f "$O/.pool-err" "$O/.pool-read"
+
+# ── EPIC EFFECTIVE-PRIORITY INHERITANCE (owner decision 2026-12-31 `1a2ce5a494a-5f646c65d2ff`) ──
+# effective_tier = min(own_tier, every DIRECT OPEN parent-Epic tier), WITHOUT mutating any GitHub
+# label. A child with no priority label of its own inherits its open Epic parent's tier; multiple
+# parents take the highest priority (the minimum tier); a CLOSED Epic is absent from the open
+# snapshot and therefore never boosts. The 2026-11-22 P2 opt-in rule is superseded (OVERRIDES on
+# `1a2ce5a494a-5f646c65d2ff`): P2-moderate ranks naturally and `queue-accelerator` only lifts the
+# container-title exclusion inside `$POOL_JQ`.
+#
+# WHEN THE FULL OPEN-ISSUE SNAPSHOT IS PAID FOR: only when one of the three cheap tier windows saw
+# an Epic (its `E <number>` marker landed in `$O/.pool-epic`) OR a tier window was clipped
+# (`$O/.pool-sat` non-empty — the missing end could be an Epic's children). An ordinary pass with no
+# priority Epic and no clipping keeps today's three-window spend and behavior byte-for-byte.
+#
+# BOUNDS AND POLARITY: ONE complete open-issue listing, EPIC_SCAN_MAX_PAGES serial pages x 100 rows
+# (default 25 = 2,500 rows), REST only (no GraphQL, no per-Epic/per-child requests — #1939
+# secondary-rate-limit safety). A FAILED read, an OVER-CAP read (the provider still advertised a next
+# page at the page cap) or an UNAFFORDABLE read (core remaining below the reserve + the worst-case
+# page budget) REFUSES THE PASS explicitly: a partial snapshot must never rank the queue, because a
+# missed Epic child would silently sit behind a lower tier (the #8465 inversion through another door).
+#
+# EDGE SOURCES, all deterministic and same-repo only (PRs are already dropped by `rest_list`):
+#   1. native sub-issue link: the child's `parent_issue_url` names an open issue in `$OR`;
+#   2. anchored child field: a body line `**Epic:** #N` / `Epic: #N` / `Part of epic #N`;
+#   3. explicit child lists on an Epic's own body: task-list items (`- [ ] #N`) and structured
+#      roadmap bullets (a bullet whose item - after an optional child-ish bold label such as `Gap`,
+#      `Capstone Verification`, `Live Infra Blocker` - STARTS with a same-repo ref).
+# HTML comments (every brief carries a RESEARCH FIRST comment with `#2258`), fenced code, blockquotes
+# and inline code are stripped first, so quoted examples and prose mentions are never edges. Foreign
+# repo/other-repo refs are ignored. Self-edges are ignored.
+rm -f "$O/.pool-epic-src" "$O/.epic-snapshot.raw" "$O/.epic-snapshot.json" "$O/.epic-eligible" "$O/.epic-tiers"
+EPIC_SCAN_MAX_PAGES="${EPIC_SCAN_MAX_PAGES:-25}"
+case "$EPIC_SCAN_MAX_PAGES" in ''|*[!0-9]*|0) EPIC_SCAN_MAX_PAGES=25 ;; esac
+EPIC_SCAN_LIMIT=$(( EPIC_SCAN_MAX_PAGES * 100 ))
+if [ -s "$O/.pool-epic" ] || [ -s "$O/.pool-sat" ]; then
+  _epic_why=""
+  [ -s "$O/.pool-epic" ] && _epic_why="a priority Epic exists"
+  [ -s "$O/.pool-sat" ] && _epic_why="${_epic_why:+$_epic_why and }a tier window was clipped"
+  if [ "$CORE_PACING" -eq 1 ] && CORE_NOW="$(core_remaining)"; then
+    _epic_need=$(( CORE_RESERVE + EPIC_SCAN_MAX_PAGES ))
+    if [ "$CORE_NOW" -lt "$_epic_need" ]; then
+      queue_state_write "UNREADABLE"
+      echo "[refresh] ABORT: EPIC-INHERITANCE-SNAPSHOT BUDGET-SKIPPED — the open-issue snapshot (needed because $_epic_why) costs up to $EPIC_SCAN_MAX_PAGES REST page(s) and remaining=$CORE_NOW < reserve=$CORE_RESERVE + $EPIC_SCAN_MAX_PAGES = $_epic_need; refusing to rank from a partial snapshot"
+      refresh_cmd "core budget gate for the Epic-inheritance open-issue snapshot"
+      refresh_fail list "$EXIT_TRANSIENT" "EPIC-INHERITANCE-SNAPSHOT BUDGET-SKIPPED: remaining=$CORE_NOW needs=$_epic_need (reserve=$CORE_RESERVE + $EPIC_SCAN_MAX_PAGES pages); refusing to rank the queue from a partial snapshot" "epic_scan=BUDGET-SKIPPED"
+    fi
+  fi
+  refresh_stage list "rest_list issues --repo $OR --state open --limit $EPIC_SCAN_LIMIT (Epic-inheritance snapshot; $_epic_why)"
+  if ! rest_list issues --repo "$OR" --state open --limit "$EPIC_SCAN_LIMIT" --sort created --direction asc \
+       --jq '.[]' > "$O/.epic-snapshot.raw" 2>"$O/.epic-snapshot.err"; then
+    rm -f "$O/.epic-snapshot.raw"
+    queue_state_write "UNREADABLE"
+    echo "[refresh] ABORT: EPIC-INHERITANCE-SNAPSHOT FAILED — the complete open-issue read (needed because $_epic_why) did not answer; refusing to rank from a partial snapshot"
+    [ -s "$O/.epic-snapshot.err" ] && sed -n '1,3p' "$O/.epic-snapshot.err" | sed 's/^/[refresh]   /'
+    refresh_cmd "read the complete open-issue snapshot for Epic priority inheritance"
+    refresh_fail list "$EXIT_TRANSIENT" "EPIC-INHERITANCE-SNAPSHOT FAILED: the complete open-issue read (needed because $_epic_why) could not be read — see the listing error above; refusing to rank from a partial snapshot" "epic_scan=FAILED"
+  fi
+  if [ "${REST_WINDOW_FILLED:-0}" = "1" ]; then
+    rm -f "$O/.epic-snapshot.raw"
+    queue_state_write "UNREADABLE"
+    echo "[refresh] ABORT: EPIC-INHERITANCE-SNAPSHOT OVER CAP — the open-issue snapshot hit its ${EPIC_SCAN_MAX_PAGES}-page / ${EPIC_SCAN_LIMIT}-row cap with a next page still advertised; refusing to rank from a clipped snapshot (raise EPIC_SCAN_MAX_PAGES only with a budget review)"
+    refresh_cmd "bound the complete open-issue snapshot for Epic priority inheritance"
+    refresh_fail list "$EXIT_TRANSIENT" "EPIC-INHERITANCE-SNAPSHOT OVER CAP: >${EPIC_SCAN_LIMIT} open issues at a ${EPIC_SCAN_MAX_PAGES}-page cap — refusing to rank from a clipped snapshot" "epic_scan=OVER-CAP"
+  fi
+  if ! jq -s 'map(select(type == "object"))' "$O/.epic-snapshot.raw" > "$O/.epic-snapshot.json" 2>>"$O/.epic-snapshot.err"; then
+    rm -f "$O/.epic-snapshot.raw" "$O/.epic-snapshot.json"
+    queue_state_write "UNREADABLE"
+    echo "[refresh] ABORT: EPIC-INHERITANCE-SNAPSHOT FAILED — the open-issue snapshot did not parse as JSON; refusing to rank from a partial snapshot"
+    refresh_cmd "assemble the open-issue snapshot JSON"
+    refresh_fail list "$EXIT_TRANSIENT" "EPIC-INHERITANCE-SNAPSHOT FAILED: the complete open-issue snapshot did not parse as JSON; refusing to rank from a partial snapshot" "epic_scan=FAILED"
+  fi
+  if ! jq -r '.[]|('"$POOL_JQ"')|.number' "$O/.epic-snapshot.json" > "$O/.epic-eligible" 2>>"$O/.epic-snapshot.err"; then
+    queue_state_write "UNREADABLE"
+    echo "[refresh] ABORT: EPIC-INHERITANCE-SNAPSHOT FAILED — applying the shared pool-eligibility definition to the snapshot failed"
+    refresh_cmd "apply the shared pool-eligibility definition to the Epic-inheritance snapshot"
+    refresh_fail list "$EXIT_TRANSIENT" "EPIC-INHERITANCE-SNAPSHOT FAILED: applying the shared pool-eligibility definition to the snapshot failed; refusing to rank from an unverified snapshot" "epic_scan=FAILED"
+  fi
+  _epic_py_rc=0
+  python3 - "$O/.epic-snapshot.json" "$O/.epic-eligible" "$OR" > "$O/.epic-tiers" 2>"$O/.epic-snapshot.pyerr" <<'PYEPIC' || _epic_py_rc=$?
+import json, re, sys
+from collections import defaultdict
+
+snap_path, eligible_path, repo = sys.argv[1], sys.argv[2], sys.argv[3]
+repo_l = repo.strip().lower()
+try:
+    with open(snap_path, "r", encoding="utf-8") as fh:
+        issues = json.load(fh)
+except Exception as exc:
+    print("snapshot parse failed: %s" % exc, file=sys.stderr)
+    sys.exit(1)
+
+by_num = {}
+for it in issues if isinstance(issues, list) else []:
+    if not isinstance(it, dict):
+        continue
+    if "pull_request" in it:
+        continue
+    n = it.get("number")
+    if isinstance(n, int):
+        by_num[n] = it
+
+with open(eligible_path, "r", encoding="utf-8") as fh:
+    eligible = sorted({int(x) for x in fh.read().split() if x.strip().isdigit()})
+
+# OWN_TIER is the three canonical pool-tier labels (what the tier windows query). An EPIC parent's
+# tier additionally honours the legacy short labels P0/P1/P2 (e.g. agent-infra#4336 epic(ci) carries
+# `P0`), since an Epic's priority is a dispatch-ordering fact even when its label spelling predates
+# the P0-blocker/P1-severe/P2-moderate vocabulary.
+OWN_TIER = {"p0-blocker": 0, "p1-severe": 1, "p2-moderate": 2}
+EPIC_TIER = dict(OWN_TIER)
+EPIC_TIER.update({"p0": 0, "p1": 1, "p2": 2})
+
+def label_names(it):
+    out = []
+    for l in (it.get("labels") or []):
+        nm = l.get("name") if isinstance(l, dict) else l
+        if isinstance(nm, str):
+            out.append(nm.strip().lower())
+    return out
+
+def own_tier(it):
+    ts = [OWN_TIER[x] for x in label_names(it) if x in OWN_TIER]
+    return min(ts) if ts else None
+
+def epic_tier(it):
+    ts = [EPIC_TIER[x] for x in label_names(it) if x in EPIC_TIER]
+    return min(ts) if ts else None
+
+def is_epic_marked(it):
+    if "epic" in label_names(it):
+        return True
+    title = it.get("title") or ""
+    return re.match(r"^\s*epic\s*(?:\(|:)", title, re.I) is not None
+
+def clean_body(body):
+    if not isinstance(body, str):
+        return ""
+    s = re.sub(r"<!--.*?-->", "", body, flags=re.S)
+    out, in_fence = [], False
+    for line in s.splitlines():
+        st = line.lstrip()
+        if st.startswith("```") or st.startswith("~~~"):
+            in_fence = not in_fence
+            continue
+        if in_fence:
+            continue
+        if st.startswith(">"):
+            continue
+        out.append(re.sub(r"`[^`]*`", "", line))
+    return "\n".join(out)
+
+def find_refs(text):
+    refs = []
+    for m in re.finditer(r"https?://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/issues/(\d+)", text):
+        refs.append((m.start(), int(m.group(3)), m.group(1).lower() == repo_l))
+    t = re.sub(r"https?://\S+", lambda m: " " * len(m.group(0)), text)
+    for m in re.finditer(r"(?:(?<![\w/#])([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+))?#(\d+)\b", t):
+        qual = m.group(1)
+        same = (qual.lower() == repo_l) if qual else True
+        refs.append((m.start(), int(m.group(2)), same))
+    refs.sort(key=lambda x: x[0])
+    return refs
+
+edges = defaultdict(set)
+declared_epics = {n for n, it in by_num.items() if is_epic_marked(it)}
+
+# 1. native sub-issue parent link
+for n, it in by_num.items():
+    pu = it.get("parent_issue_url")
+    if isinstance(pu, str):
+        m = re.match(r"^https?://api\.github\.com/repos/([^/\s]+/[^/\s]+)/issues/(\d+)/?$", pu.strip())
+        if m and m.group(1).lower() == repo_l:
+            p = int(m.group(2))
+            if p in by_num and p != n:
+                edges[n].add(p)
+                declared_epics.add(p)
+
+# 2. anchored child-side Epic field
+EPIC_FIELD_BOLD = re.compile(r"^(?:[-*]\s+)?\*\*\s*(?:Parent\s+)?Epic\s*:?\s*\*\*\s*:?\s*(.*)$", re.I)
+EPIC_FIELD_PLAIN = re.compile(r"^(?:[-*]\s+)?(?:Parent\s+)?Epic\s*:\s*(.*)$", re.I)
+PART_OF_EPIC = re.compile(r"^(?:[-*]\s+)?Part\s+of\s+(?:the\s+)?epic\s+#(\d+)\b", re.I)
+for n, it in by_num.items():
+    for line in clean_body(it.get("body")).splitlines():
+        st = line.strip()
+        m = EPIC_FIELD_BOLD.match(st) or EPIC_FIELD_PLAIN.match(st)
+        if m:
+            refs = [(num, same) for (_pos, num, same) in find_refs(m.group(1)) if same]
+            if refs:
+                p = refs[0][0]
+                if p in by_num and p != n:
+                    edges[n].add(p)
+                    declared_epics.add(p)
+            continue
+        m = PART_OF_EPIC.match(st)
+        if m:
+            p = int(m.group(1))
+            if p in by_num and p != n:
+                edges[n].add(p)
+                declared_epics.add(p)
+
+# 3. explicit child lists on the Epic's own body (declared epics only, so an ordinary issue's checklist
+#    can never boost another issue's tier)
+CHILD_LABEL = re.compile(
+    r"(gap|child|capstone|verification|blocker|workstream|task|ticket|deliverable|wave|phase|slice|milestone|part|item)",
+    re.I,
+)
+for p in sorted(declared_epics):
+    pit = by_num.get(p)
+    if not pit:
+        continue
+    for line in clean_body(pit.get("body")).splitlines():
+        st = line.strip()
+        if not re.match(r"^[-*]\s+", st):
+            continue
+        item = re.sub(r"^[-*]\s+", "", st)
+        tm = re.match(r"^\[[ xX]\]\s+(.*)$", item)
+        if tm:
+            refs = [(num, same) for (_pos, num, same) in find_refs(tm.group(1)) if same]
+            if refs:
+                c = refs[0][0]
+                if c in by_num and c != p:
+                    edges[c].add(p)
+            continue
+        rest = item
+        lm = re.match(r"^\*\*([^*]+?)\*\*\s*:?\s*(.*)$", rest)
+        if lm:
+            if not CHILD_LABEL.search(lm.group(1)):
+                continue
+            rest = lm.group(2)
+        refs = find_refs(rest)
+        if refs and refs[0][0] == 0 and refs[0][2]:
+            c = refs[0][1]
+            if c in by_num and c != p:
+                edges[c].add(p)
+
+out = []
+inherited = []
+parent_links = 0
+for n in eligible:
+    it = by_num.get(n)
+    if not it:
+        continue
+    o = own_tier(it)
+    pts = []
+    for p in edges.get(n, ()):
+        pit = by_num.get(p)
+        if pit is None:
+            continue
+        t = epic_tier(pit)
+        if t is not None:
+            pts.append(t)
+    if pts:
+        parent_links += 1
+    cands = ([o] if o is not None else []) + pts
+    if not cands:
+        continue
+    eff = min(cands)
+    if o is None or (pts and min(pts) < o):
+        inherited.append(n)
+    out.append("%d %d" % (eff, n))
+
+sys.stdout.write("\n".join(out) + ("\n" if out else ""))
+sys.stderr.write("EPIC_STATS eligible=%d parents=%d inherited=%d\n" % (len(eligible), parent_links, len(inherited)))
+PYEPIC
+  if [ "$_epic_py_rc" -ne 0 ]; then
+    rm -f "$O/.epic-snapshot.raw" "$O/.epic-snapshot.json" "$O/.epic-eligible" "$O/.epic-tiers"
+    queue_state_write "UNREADABLE"
+    echo "[refresh] ABORT: EPIC-INHERITANCE-SNAPSHOT FAILED — resolving Epic -> child edges from the snapshot failed (rc=$_epic_py_rc)"
+    [ -s "$O/.epic-snapshot.pyerr" ] && sed -n '1,3p' "$O/.epic-snapshot.pyerr" | sed 's/^/[refresh]   /'
+    refresh_cmd "resolve Epic effective-priority inheritance from the open-issue snapshot"
+    refresh_fail list "$EXIT_TRANSIENT" "EPIC-INHERITANCE-SNAPSHOT FAILED: resolving Epic -> child edges failed (rc=$_epic_py_rc); refusing to rank from an unresolved snapshot" "epic_scan=FAILED"
+  fi
+  if ! { sort -k1,1n -k2,2n "$O/.epic-tiers" | awk '!seen[$2]++ {print $2}' > "$O/.pool.epic.$$"; } 2>>"$O/.epic-snapshot.err" \
+     || ! mv "$O/.pool.epic.$$" "$O/.pool" 2>>"$O/.epic-snapshot.err"; then
+    rm -f "$O/.pool.epic.$$" 2>/dev/null
+    queue_state_write "UNREADABLE"
+    echo "[refresh] ABORT: EPIC-INHERITANCE-SNAPSHOT FAILED — the effective-tier pool could not be installed into $O/.pool"
+    refresh_cmd "install the Epic-aware effective-tier pool"
+    refresh_fail persist "$EXIT_TRANSIENT" "EPIC-INHERITANCE-SNAPSHOT FAILED: the effective-tier pool could not be installed; refusing to rank from an uninstalled ranking" "epic_scan=FAILED"
+  fi
+  # The snapshot is a COMPLETE open-issue read, so a clipped tier window no longer describes the
+  # ranking on disk. Keep `.pool-sat` (its writer lines are graded by refresh-quota.test.sh and it is
+  # reset at entry next pass) but record that this pass's ranking came from the complete snapshot, so
+  # `queue_order_from_pool` does not report a clip the snapshot superseded.
+  printf 'complete\n' > "$O/.pool-snapshot" 2>/dev/null || true
+  _epic_stats="$(sed -n 's/^EPIC_STATS //p' "$O/.epic-snapshot.pyerr" 2>/dev/null | tail -1)"
+  echo "[refresh] epic-inheritance: complete open snapshot (needed because $_epic_why) — effective-tier ranking installed${_epic_stats:+ (${_epic_stats})}; parent tiers take min(own, direct open Epic tiers), no GitHub labels written"
+  rm -f "$O/.epic-snapshot.raw" "$O/.epic-snapshot.json" "$O/.epic-eligible" "$O/.epic-tiers" "$O/.epic-snapshot.err" "$O/.epic-snapshot.pyerr" 2>/dev/null
+else
+  rm -f "$O/.pool-epic" 2>/dev/null
+fi
+rm -f "$O/.tier0.raw" "$O/.tier1.raw" "$O/.tier2.raw" 2>/dev/null
+
 # Every tier was read, so EMPTY is now an admissible answer — and the ONLY one that may say "no work".
 POOL_ROWS="$(wc -l < "$O/.pool" 2>/dev/null | tr -d ' ')"
 case "${POOL_ROWS:-}" in
@@ -4861,6 +5164,11 @@ queue_order_from_pool() {
   # it reads as "no tier was clipped" — the normal case. Detecting it would need a second durable marker
   # (`-e` is false for a file that is gone), and the producer's writes are a PIPELINE SUBSHELL, so no
   # in-process flag survives either. That is a residual, not a claim: the docs say the same.
+  if [ -f "$o/.pool-snapshot" ] && [ -s "$o/.pool-snapshot" ]; then
+    # This pass installed its ranking from a COMPLETE open-issue snapshot, so any clipped tier window
+    # it records (.pool-sat) was superseded: the missing end is IN .pool, not behind a lower tier.
+    _sat=""; _sat_junk=0; _sat_notopen=0; _sat_unread=0
+  fi
   case "$_sat" in
     "") if [ "$_sat_notopen" -eq 1 ]; then
           _sat_said=" — the tier-window record EXISTS but is NOT A REGULAR FILE, so this pass did NOT open it (reading a FIFO or a device is unbounded) and measured no clip"

@@ -48,6 +48,7 @@ if [ "${ndef:-0}" -ne 1 ]; then
   exit 1
 fi
 SEL="$(grep -m1 '^POOL_JQ=' "$RC" | sed -e "s/^POOL_JQ='//" -e "s/'\$//")"
+EMJ="$(grep -m1 '^EPIC_MARK_JQ=' "$RC" | sed -e "s/^EPIC_MARK_JQ='//" -e "s/'\$//")"
 if [ -z "$SEL" ]; then echo "FAIL [definition] the POOL_JQ line extracted EMPTY"; exit 1; fi
 # The definition must COMPILE — a syntax error would turn every tier query into a listing failure
 # that the `.pool-err` arms would report as a GitHub outage.
@@ -300,8 +301,8 @@ pin_site() {
   if [ "$tail" = "$want_tail" ]; then ok=$((ok+1))
   else bad=$((bad+1)); echo "FAIL [call site] $label - something was added around the jq argument (tail is '$tail', expected '$want_tail')"; fi
   # …and the PINNED program must still RUN and emit the right shape (quoting, not just bytes).
-  out="$(printf '[%s,%s]' "$(iss 900050 'epic(x): a container')" "$(iss 900051 'fix(y): work' 'queue-accelerator')" \
-    | POOL_JQ="$SEL" pool_jq="$SEL" eval "jq -r $want" 2>&1)"
+  out="$(printf '[%s,%s]' "$(iss 900050 'epic(x): a container')" "$(iss 900051 'fix(y): work')" \
+    | POOL_JQ="$SEL" pool_jq="$SEL" EPIC_MARK_JQ="$EMJ" eval "jq -r $want" 2>&1)"
   if [ "$out" = "$want_out" ]; then ok=$((ok+1))
   else bad=$((bad+1)); echo "FAIL [call site] $label emitted '$out' - expected '$want_out'"; fi
 }
@@ -314,38 +315,26 @@ SPLICE_LOCAL="'\"\$pool_jq\"'"
 # #4282. An APPENDED arm only red the behavioural pin because it crashed jq on a string, which is not
 # the property anyone wants. Equality reds on any prepended arm, any appended arm and any re-spelt
 # splice, whatever the fixture says — the same shape §9(b) uses for the definition itself.
-A0="'.[]|${SPLICE_POOL}|\"0 \\(.number)\"'"
-A1="'.[]|${SPLICE_POOL}|\"1 \\(.number)\"'"
-# ⛔ THE P2 ARGUMENT IS NO LONGER THE BARE SPLICE — by the owner ruling of 2026-11-22 the P2 TIER is
-# opt-in, so its query is `select(queue-accelerator) | <shared definition>`. The pin is still EQUALITY
-# against the full argument, so a second arm (either side of the gate), a widened gate or a removed gate
-# still reds; only the blessed gate text is accepted, and it is spelled once here.
-P2_GATE="'.[]|select(((.labels//[])|map(.name|ascii_downcase))|index(\"queue-accelerator\"))|"
-P2_GATE="${P2_GATE}${SPLICE_POOL}"
-A2="${P2_GATE}|\"2 \\(.number)\"'"
+SPLICE_EMJ="'\"\$EPIC_MARK_JQ\"'"
+A0="'.[]|((select(${SPLICE_EMJ})|\"E \\(.number)\"),(${SPLICE_POOL}|\"0 \\(.number)\"))'"
+A1="'.[]|((select(${SPLICE_EMJ})|\"E \\(.number)\"),(${SPLICE_POOL}|\"1 \\(.number)\"))'"
+A2="'.[]|((select(${SPLICE_EMJ})|\"E \\(.number)\"),(${SPLICE_POOL}|\"2 \\(.number)\"))'"
 AF="'.[]|${SPLICE_LOCAL}|.number'"
-pin_site 'P0 tier' '|"0 \(.number)"' "$A0" '2>>"$O/.pool-err"; then echo "P0-blocker" >> "$O/.pool-read"' '0 900051'
-pin_site 'P1 tier' '|"1 \(.number)"' "$A1" '2>>"$O/.pool-err"; then echo "P1-severe" >> "$O/.pool-read"' '1 900051'
-pin_site 'P2 tier' '|"2 \(.number)"' "$A2" '2>>"$O/.pool-err"; then echo "P2-moderate" >> "$O/.pool-read"' '2 900051'
+pin_site 'P0 tier' '|"0 \(.number)"' "$A0" '> "$O/.tier0.raw" 2>>"$O/.pool-err"; then echo "P0-blocker" >> "$O/.pool-read"' 'E 900050
+0 900051'
+pin_site 'P1 tier' '|"1 \(.number)"' "$A1" '> "$O/.tier1.raw" 2>>"$O/.pool-err"; then echo "P1-severe" >> "$O/.pool-read"' 'E 900050
+1 900051'
+pin_site 'P2 tier' '|"2 \(.number)"' "$A2" '> "$O/.tier2.raw" 2>>"$O/.pool-err"; then echo "P2-moderate" >> "$O/.pool-read"' 'E 900050
+2 900051'
 pin_site 'emergency floor' '"$pool_jq"' "$AF" '> "$o/.emergency-issues" 2>/dev/null; then' '900051'
 
-# ⛔ THE P2 TIER GATE ITSELF, BOTH DIRECTIONS. The owner ruling makes `P2-moderate` opt-in: a P2 row
-# joins the pool ONLY when an operator labels it `queue-accelerator`. Driving the SHIPPED P2 argument
-# (the same `$A2` the equality pin above compares) proves the gate is live in both directions —
-# removing it would leak every P2 back into the pool, and over-applying it would hide a real
-# unblocker. A P2 row with no label must emit NOTHING; the same row with the label must emit its rank.
-p2_plain="$(printf '[%s]' "$(iss 900052 'fix(z): real work, nobody said it unblocks anything')" \
-  | POOL_JQ="$SEL" pool_jq="$SEL" eval "jq -r $A2" 2>&1)"
-p2_accel="$(printf '[%s]' "$(iss 900053 'fix(z): real work that unblocks the bottleneck' 'P2-moderate,queue-accelerator')" \
-  | POOL_JQ="$SEL" pool_jq="$SEL" eval "jq -r $A2" 2>&1)"
-if [ -z "$p2_plain" ] && [ "$p2_accel" = '2 900053' ]; then ok=$((ok+1))
-else bad=$((bad+1)); echo "FAIL [P2 opt-in] the tier gate is not P2-opt-in both ways - unlabelled emitted '$p2_plain' (want empty), labelled emitted '$p2_accel' (want '2 900053')"; fi
-# …and P0/P1 must stay UNGATED: the owner's exception costs a P2 row nothing until the label is used,
-# but a severity P0/P1 must still dispatch with no operator action at all.
-p0_plain="$(printf '[%s]' "$(iss 900054 'bug(z): a P0 needs nobody to bless it')" \
-  | POOL_JQ="$SEL" pool_jq="$SEL" eval "jq -r $A0" 2>&1)"
-if [ "$p0_plain" = '0 900054' ]; then ok=$((ok+1))
-else bad=$((bad+1)); echo "FAIL [P2 opt-in] the opt-in leaked into the P0 tier - an unlabelled P0 emitted '$p0_plain' (want '0 900054')"; fi
+# Every tier must rank ordinary work without operator intervention.
+for tier in 0 1 2; do
+  arg="A$tier"
+  got="$(printf '[%s]' "$(iss 900052 'fix(z): ordinary work')" | POOL_JQ="$SEL" EPIC_MARK_JQ="$EMJ" eval "jq -r ${!arg}" 2>&1)"
+  if [ "$got" = "$tier 900052" ]; then ok=$((ok+1))
+  else bad=$((bad+1)); echo "FAIL [P$tier] ordinary work emitted '$got', expected '$tier 900052'"; fi
+done
 
 # ── 9. THE DRIFT PINS — one definition, one binding, four call sites, no private copies ─────
 # (a) THE SPLICE CENSUS. `grep -c POOL_JQ` is satisfied by comments and by three of four sites, so it
@@ -353,8 +342,8 @@ else bad=$((bad+1)); echo "FAIL [P2 opt-in] the opt-in leaked into the P0 tier -
 # site's filter still passed. This counts the exact splice text instead, comments excluded.
 sites="$(printf '%s\n' "$NONCOMMENT" | grep -cF -- "'\"\$POOL_JQ\"'" 2>/dev/null || true)"
 local_sites="$(printf '%s\n' "$NONCOMMENT" | grep -cF -- "'\"\$pool_jq\"'" 2>/dev/null || true)"
-if [ "${sites:-0}" -eq 3 ] && [ "${local_sites:-0}" -eq 1 ]; then ok=$((ok+1))
-else bad=$((bad+1)); echo "FAIL [drift] call sites splicing the definition: ${sites:-0} file-global + ${local_sites:-0} local - expected 3 + 1 (P0, P1, P2 and the emergency floor)"; fi
+if [ "${sites:-0}" -eq 4 ] && [ "${local_sites:-0}" -eq 1 ]; then ok=$((ok+1))
+else bad=$((bad+1)); echo "FAIL [drift] call sites splicing the definition: ${sites:-0} file-global + ${local_sites:-0} local - expected 4 + 1 (P0, P1, P2, the snapshot eligibility filter and the emergency floor)"; fi
 
 # (a2) THE FOURTH SITE'S BINDING IS EVALUATED, NOT COUNTED (review cycle 4, P2). (a) pins the SPLICE
 # text, so the emergency floor's `local pool_jq=…` was evaluated by NOTHING: replacing it with a
@@ -397,8 +386,8 @@ else bad=$((bad+1)); echo "FAIL [drift] \`pool_jq\` is mentioned on ${pq_lines:-
 # The census counts the definition, the three tier splices and the floor's binding — a second
 # assignment, an `+=`, or any new mention reds wherever it sits and however it is spelled.
 pj_lines="$(printf '%s\n' "$NONCOMMENT" | grep -c 'POOL_JQ' 2>/dev/null || true)"
-if [ "${pj_lines:-0}" -eq 5 ]; then ok=$((ok+1))
-else bad=$((bad+1)); echo "FAIL [drift] \`POOL_JQ\` is mentioned on ${pj_lines:-0} non-comment line(s) - expected exactly 5 (the definition, the three tier splices, and the floor's binding); a second definition re-arms every call site at once"; fi
+if [ "${pj_lines:-0}" -eq 6 ]; then ok=$((ok+1))
+else bad=$((bad+1)); echo "FAIL [drift] \`POOL_JQ\` is mentioned on ${pj_lines:-0} non-comment line(s) - expected exactly 6 (the definition, the three tier splices, the snapshot eligibility filter and the floor's binding); a second definition re-arms every call site at once"; fi
 
 # (c) NO PRIVATE PREDICATE QUERY (review cycle 5, P2). The Review Scope Contract's R3 claims "zero
 # inline container regexes — pinned"; it was not. A FIFTH candidate query carrying the pre-fix rule adds
@@ -411,23 +400,16 @@ else bad=$((bad+1)); echo "FAIL [drift] \`POOL_JQ\` is mentioned on ${pj_lines:-
 # UNRELATED listing (`--jq '.[].number'` → `--jq '.[]|select(.number>0)|.number'` at :2534) and accused
 # it of a private pool rule. A container rule necessarily reads `.title` or `.labels`, so those are the
 # queries this census owns; a query that filters on neither is not in the pool path.
-# ⛔ AND A QUERY THAT SPLICES THE SHARED DEFINITION IS NOT PRIVATE — that is the census's stated rule
-# ("does not splice the shared definition") finally implemented as written. The P2 tier gate of
-# 2026-11-22 is exactly such a query (`select(queue-accelerator) | $POOL_JQ`), so the census SKIPS
-# spliced lines, and nothing else is exempt: a non-splicing `.title`/`.labels` query reds here whatever
-# it contains. The blessed gate is pinned twice elsewhere — §8 compares the shipped P2 argument to `$A2`
-# byte-for-byte, and the count below pins the accelerator filter to exactly the two blessed sites.
 # ⛔ FIXED-STRING, because the splice text contains a literal `$`: an ERE `$POOL_JQ` is an end-of-line
 # anchor that matches nothing, so a regex filter here silently exempts EVERYTHING (measured).
 privs="$(printf '%s\n' "$NONCOMMENT" | grep -E -- '--jq.*(select\(|test\()' | grep -E -- '\.title|\.labels' | grep -vF -e '$POOL_JQ' -e '$pool_jq' 2>/dev/null || true)"
 priv_count="$(printf '%s\n' "$privs" | grep -c . 2>/dev/null || true)"
 if [ "${priv_count:-0}" -eq 0 ]; then ok=$((ok+1))
 else bad=$((bad+1)); echo "FAIL [drift] ${priv_count:-0} \`--jq\` program(s) carry a select(/test( WITHOUT splicing the shared definition - a private pool rule is the drift this file removes"; printf '%s\n' "$privs" | sed 's/^/    /' | head -4; fi
-# …and the blessed exception is EXACTLY ONE, so the gate cannot be copied to a fifth site: the P2 tier
-# argument is pinned by name (§8), and this counts how many --jq programs carry the accelerator filter.
+# queue-accelerator is exclusively a title override.
 qa_sites="$(printf '%s\n' "$NONCOMMENT" | grep -cF -- 'index("queue-accelerator")' 2>/dev/null || true)"
-if [ "${qa_sites:-0}" -eq 2 ]; then ok=$((ok+1))
-else bad=$((bad+1)); echo "FAIL [drift] the queue-accelerator filter appears on ${qa_sites:-0} non-comment line(s) - expected exactly 2 (the shared definition's title-arm override and the P2 tier gate)"; fi
+if [ "${qa_sites:-0}" -eq 1 ]; then ok=$((ok+1))
+else bad=$((bad+1)); echo "FAIL [drift] the queue-accelerator filter appears on ${qa_sites:-0} non-comment line(s) - expected only the shared title override"; fi
 
 # (b) THE WHOLE PROGRAM IS PINNED, ONCE, BY WHOLE-TEXT EQUALITY (review cycle 4, P2). The three
 # per-arm pins that used to live here could each be defeated by an ARM APPENDED to the shared program:

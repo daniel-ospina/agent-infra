@@ -92,7 +92,7 @@ The banned shapes, enumerated from real findings:
 
 Symptom check — search for the root cause before filing.
 
-**Unless the symptom check above shows it is a symptom of an existing issue**, file each new or pre-existing product defect promptly. Add evidence to existing issues without duplicating them. File a retirement issue for a tool needing multiple manual repairs per use. Prioritize by customer impact. Dispatch P0/P1 by priority, P2 only with operator-set `queue-accelerator`. Never inflate priority or bypass assignments or standing constraints.
+**Unless the symptom check above shows it is a symptom of an existing issue**, file each new or pre-existing product defect promptly. Add evidence to existing issues without duplicating them. File a retirement issue for a tool needing multiple manual repairs per use. Prioritize by customer impact. Dispatch unworked issues in strict `P0 -> P1 -> P2` order when cloud cells have headroom; a child issue inherits its direct open parent Epic's tier for dispatch ordering (`effective_tier = min(own_tier, parent_epic_tier)`) without mutating GitHub labels; `queue-accelerator` only lifts container/apparatus title exclusions. Open non-draft PRs are reviewed, fixed and merged independently of P-label. **OVERRIDES:** supersedes the 2026-11-22 `P2-moderate` opt-in (`queue-accelerator`-only) rule — owner decision `1a2ce5a494a-5f646c65d2ff` (2026-12-31, `Agent Infra` graph `g_21f41bcd658a4886b6f4ba7939`, selected rule `1a2ce5c27dd-dc9a4b1e5397`). Never inflate priority or bypass assignments, standing constraints and owner gates.
 
 ## ⛔ HARD RULE: Skill Compliance
 
