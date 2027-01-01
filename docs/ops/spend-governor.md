@@ -101,6 +101,15 @@ low        => held    (remaining < the one-dispatch estimate)
 exhausted  => denied  (remaining <= 0; FREEZE until the window rolls)
 ```
 
+Settle `tokens` values and window sums are bounded to `2^53-1` so Bash's signed 64-bit arithmetic
+cannot wrap and jq sums stay exact; integer-valued number literals (e.g. `1.0`, `1e2`) normalize
+to integers. The ceiling multiply saturates at `9007199254740991` (`2^53-1`) when
+`product_tokens * pct` would exceed the safe numerator limit instead of wrapping negative.
+The decide arithmetic knobs `--ceiling-pct` and `--est-tokens` are bounded by that safe uint
+range and reject leading-zero forms, so those flags are usage errors (`exit 2`) instead of wrapped arithmetic or octal reads.
+An oversized or non-integer settle sum from `--tokens`/transcript is recorded through the
+unresolved-spend barrier below instead of writing a row the ledger reader would refuse.
+
 ⛔ Never "alert and continue" — that is what spends the runway.
 
 ## The breaker
@@ -139,8 +148,9 @@ it and its removal cost no coverage.
 | **unmeasured** — a known class with **no resolvable token sum** (a transcript that exists and will not parse, or none recorded) | `held unmeasured-spend`, counted `unmeasured=N` | `#4336 7576841116`: *"a transcript that exists but cannot be parsed is `held`, never `allowed`"*. Spend we could not measure cannot be shown to be affordable |
 | **no model call at all** (`settle --no-model-call`) | `tokens: 0` — a genuine zero | *"a row with no transcript and a no-model-call reason is a genuine 0, not a read failure"* — conflating it with *unmeasured* would hold the gate forever on spend that provably never happened |
 | **class-less settle row** (no usable attribution) | excluded from numerator **and** denominator, counted `unattributed=N` | `#4336 7576841116`: excluded **and counted**, never folded into product (which would let unclassified spend widen the ceiling) |
-| **invalid ledger row** (top-level non-object such as `null`/`NaN`/array/string/number, or any non-finite number) | `denied ledger-unreadable`, **for every class** | jq would normalize `NaN` to `null` and serialize `Infinity`, letting the aggregates read an empty stream as zero spend; a row that is not a finite JSON object is an unreadable ledger, never zero spend |
-| **failed settle** (`settle` exits 2 on a non-integer token sum, e.g. an infinite transcript sum) | appends an unresolved-spend marker (`event:spend-governor-settle`, `tokens:null`, `unresolved:true`, `reason:settle-failed`); the next `decide` returns `held unmeasured-spend` (exit 3) for every class | a failed settlement still means tokens were spent; without the append-only marker the next decision reads zero spend and allows. The marker is counted in the same rolling 24 h window and needs no separate unlatch |
+| **invalid ledger row** (top-level non-object such as `null`/`NaN`/array/string/number, any non-finite number, a `spend-governor-settle` row whose numeric `tokens` is not a non-negative safe integer — non-integral float (e.g. `1.5`), negative, `1e308`, or above `2^53-1` — or a window token sum above `2^53-1` (outside the exact-integer sum bound) | `denied ledger-unreadable`, **for every class** | jq would normalize `NaN` to `null` and serialize `Infinity`, letting the aggregates read an empty stream as zero spend; a non-uint/negative/overflowing token value would crash or wrap downstream Bash arithmetic or subtract spend. A row that is not a finite JSON object with valid tokens is an unreadable ledger, never zero spend |
+| **failed settle** (`settle` exits 2 on a non-integer or out-of-range token sum, e.g. an infinite transcript sum or `--tokens` above `2^53-1`) | appends an unresolved-spend marker (`event:spend-governor-settle`, `tokens:null`, `unresolved:true`, `reason:settle-failed`); the next `decide` returns `held unmeasured-spend` (exit 3) for every class | a failed settlement still means tokens were spent; without the append-only marker the next decision reads zero spend and allows. The marker is counted in the same rolling 24 h window and needs no separate unlatch |
+| **row construction fails** (`jq -cn` fails or emits nothing in `settle` or `reset-breaker`) | exits 2 (`EXIT_USAGE`) with an explicit stderr error and appends **0 bytes / 0 blank lines** | ✅ command substitution discards `jq`'s exit status, so `append_row "$(jq -cn ...)"` would append a blank ledger line and return `0` while reporting success — making the ledger permanently unreadable and the settle/reset UNRECORDED. Both verbs capture `jq -cn`'s exit status and require non-empty JSON before `append_row` (same fail-closed shape as `append_unresolved_settle`) |
 
 ⛔ **`unmeasured` is a count, never a token amount.** An earlier iteration added the *count* of
 unmeasured rows to the token total — one row charged as exactly one token. That is a units bug, it
@@ -279,8 +289,8 @@ bash scripts/orchestrator-harness/spend-governor.test.sh --mutations  # every ca
 
 The suite prints its own `passing / failing` line and the table prints `N red-as-required`, so those
 are the authority rather than a number copied here (a stale count in prose is how the mode defect
-below went unnoticed). At this writing: **103 assertions across 21 arms**, and **17 mutation rows —
-16 source mutations plus 1 mode mutation — all RED**.
+below went unnoticed). At this writing: **152 assertions across 24 arms**, and **29 mutation rows —
+28 source mutations plus 1 mode mutation — all RED**.
 
 ⛔ **The file must be tracked `100755`.** This suite EXECs `"$G"` (it does not run `bash "$G"`), so a
 `100644` tree object makes every arm die `rc=126 Permission denied` — measured: `0 passing / 39

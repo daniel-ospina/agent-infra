@@ -85,17 +85,25 @@
 # FAIL-CLOSED, ALWAYS — and "unreadable" is not "empty"
 # ============================================================================
 #   * An UNREADABLE window (missing file inside an existing agent dir, a permission error, CRLF,
-#     a parse failure, or a row that is not a finite JSON OBJECT — top-level `null`, `NaN`,
-#     `Infinity`, arrays/strings/numbers, nested non-finite values) => DENIED with
+#     a parse failure, a row that is not a finite JSON OBJECT — top-level `null`, `NaN`,
+#     `Infinity`, arrays/strings/numbers, nested non-finite values — a `spend-governor-settle` row
+#     whose numeric `tokens` is not a non-negative safe integer (non-integral float, negative,
+#     `1e308`, or above 2^53-1), or an unparseable / above 2^53-1 window token sum) => DENIED with
 #     `reason=ledger-unreadable`. A governor whose meter reads 0 when it cannot read is a FALSE PASS
 #     — the class this epic exists to remove. ⛔ A missing file inside an EXISTING `audit/` dir is
 #     unreadable, not empty: the writer creates the directory and the file together, so a surviving
 #     directory is the signature of a rotated or deleted ledger.
 #   * A FAILED SETTLE PRESERVES AN UNRESOLVED-SPEND BARRIER. A `settle` that rejects a non-integer
-#     token sum (e.g. an infinite transcript total) still exits 2, but first appends an append-only
-#     unknown-spend row (`event:spend-governor-settle`, `tokens:null`, `unresolved:true`). The next
-#     `decide` holds (`reason=unmeasured-spend`, exit 3) for EVERY class until the window rolls —
-#     never reading the failed settlement as zero spend and allowing.
+#     or out-of-range token sum (e.g. an infinite transcript total or `--tokens` above 2^53-1) still
+#     exits 2, but first appends an append-only unknown-spend row (`event:spend-governor-settle`,
+#     `tokens:null`, `unresolved:true`). The next `decide` holds (`reason=unmeasured-spend`, exit 3)
+#     for EVERY class until the window rolls — never reading the failed settlement as zero spend
+#     and allowing.
+#   * The decide knobs that feed arithmetic (`--ceiling-pct`, `--est-tokens`) are bounded to non-negative
+#     safe integers <= 2^53-1 and reject leading-zero forms (usage error, exit 2).
+#   * A ROW THAT `jq` COULD NOT BUILD IS NOT APPENDED (#5140). `settle` and `reset-breaker` capture
+#     `jq -cn`'s exit status and require non-empty JSON before `append_row`: a failed row build exits 2
+#     with an explicit stderr error and appends 0 bytes (never a blank ledger line + false exit 0).
 #   * A DECISION THAT CANNOT BE RECORDED IS REFUSED. If the audit append fails (an unwritable ledger
 #     is exactly the state a long unattended lane reaches) => DENIED `reason=append-failed`, NEVER
 #     `allowed`. A cap that cannot count an attempt must not grant one: otherwise the per-PR bound
@@ -171,6 +179,13 @@ readonly DEFAULT_CEILING_PCT=20
 # "is the remaining budget LOW for one more dispatch", never to gate on its own.
 readonly DEFAULT_EST_TOKENS=2795272
 readonly DEFAULT_WINDOW_HOURS=24
+# A spend-governor-settle row's numeric `tokens` must be a non-negative integer within jq's exact
+# integer range (IEEE-754 doubles are exact only to 2^53-1). This rejects float, negative,
+# scientific-notation-giant, and int64-overflow values at ledger read (fail closed), and keeps
+# ceiling arithmetic representable.
+readonly MAX_SAFE_UINT=9007199254740991
+# product_tokens * pct must stay inside signed 64-bit before the /100: MAX_SAFE_UINT * 100.
+readonly CEILING_NUMERATOR_LIMIT=900719925474099100
 
 say_err() { printf 'spend-governor: %s\n' "$*" >&2; }
 
@@ -224,6 +239,19 @@ iso_of() { if command -v box_epoch_to_iso >/dev/null 2>&1; then box_epoch_to_iso
 
 is_uint() { case "${1:-}" in ''|*[!0-9]*) return 1 ;; *) return 0 ;; esac; }
 
+# Non-negative integer that jq represents exactly (2^53-1) and Bash can compare without wrapping.
+is_uint_bound() {
+  is_uint "${1:-}" || return 1
+  case "$1" in 0) ;; [1-9]*) ;; *) return 1 ;; esac
+  [ "${#1}" -le 16 ] && [ "$1" -le "$MAX_SAFE_UINT" ]
+}
+
+# Window token sums feed int64 subtraction/comparison and must stay exact in jq's double arithmetic:
+# cap them at the same 2^53-1 exact-integer range as a settle row (plain decimal, never exponent).
+is_uint_sum_safe() {
+  is_uint_bound "${1:-}"
+}
+
 # ---------------------------------------------------------------------------
 # Ledger reading — FAIL CLOSED. Three distinct outcomes, never conflated:
 #   UNREADABLE   the file exists in an existing dir but cannot be parsed/opened
@@ -266,10 +294,16 @@ read_ledger() {
   # `NaN`, `Infinity`, array, string or number is not a ledger row; jq would otherwise normalize
   # `NaN` to `null` (and `Infinity` to a huge finite number) and the aggregates could read an
   # empty stream as zero spend — the exact fail-open this rejects. A nested non-finite value is
-  # rejected too, before serialization can lose it. The comparison form keeps this expression
-  # pipe-free so the mutation table can target each half without splitting its `|`-delimited row.
+  # rejected too, before serialization can lose it. A spend-governor-settle row with numeric
+  # `tokens` must also be a non-negative safe integer (>= 0, integral, <= MAX_SAFE_UINT): a float,
+  # negative, 1e308, or int64-overflow value would crash or wrap downstream Bash arithmetic.
+  # Guard clauses targeted by the mutation table avoid `|` and `'` so its `|`-delimited rows parse.
   local out
-  if ! out="$(jq -c 'if (type == "object") and all(..; (type != "number") or ((. == .) and (. < infinite) and (. > -infinite))) then . else error("invalid ledger row") end' "$f" 2>/dev/null)"; then
+  if ! out="$(jq -c -s --argjson max "$MAX_SAFE_UINT" '
+    def is_uint_safe: (. >= 0) and (. == floor) and (. <= $max);
+    if all(.[]; (type == "object") and all(..; (type != "number") or ((. == .) and (. < infinite) and (. > -infinite))) and (if .event == "spend-governor-settle" and ((.tokens|type) == "number") then (.tokens | is_uint_safe) else true end))
+    then .[] else error("invalid ledger row") end
+  ' "$f" 2>/dev/null)"; then
     LEDGER_STATE="UNREADABLE"; return 0
   fi
   LEDGER_STATE="OK"; LEDGER_ROWS="$out"; return 0
@@ -322,7 +356,8 @@ append_unresolved_settle() {
 # ---------------------------------------------------------------------------
 # Window arithmetic. Everything is a sum over rows we already write; nothing is a new instrument.
 # ---------------------------------------------------------------------------
-# Tokens attributed to a class inside the rolling window. Prints "<tokens> <rows>".
+# Tokens attributed to a class inside the rolling window. Prints "<tokens> <rows>" for valid reads,
+# or the non-numeric sentinel "jqerr 0" on a jq failure so the sum guard fails closed.
 # ⛔ ONLY numeric token sums are added. An earlier iteration added the COUNT of unmeasured rows to
 # the token total — a units bug (one row "cost" one token), caught by reading the arithmetic rather
 # than the verdict. Unmeasured rows are now their own counted quantity (`window_unmeasured`) and
@@ -335,9 +370,10 @@ window_tokens() {
       | select((.class // "") == $cls)
       | select((.epoch // 0) >= $since)
     ] as $rows
-    | ($rows | map(select((.tokens|type) == "number") | .tokens) | add // 0) as $num
+    | (($rows | map(select((.tokens|type) == "number") | .tokens) | add) // 0) as $s
+    | (if $s == 0 then 0 else ($s | floor) end) as $num
     | "\($num) \($rows|length)"
-  ' 2>/dev/null || printf '0 0'
+  ' 2>/dev/null || printf 'jqerr 0'
 }
 
 # Settle rows with a KNOWN class but NO numeric token sum — the meter could not be read. These HOLD
@@ -444,9 +480,9 @@ cmd_decide() {
   [ -n "$cls" ] || die_usage 'decide: --class is required'
   case "$cls" in remediation|product) ;; *) die_usage "decide: --class must be remediation or product (got '$cls')" ;; esac
   { is_uint "$max_attempts" && [ "$max_attempts" -ge 1 ]; } || die_usage 'decide: --max-attempts must be a positive integer'
-  is_uint "$pct" || die_usage 'decide: --ceiling-pct must be a non-negative integer'
+  is_uint_bound "$pct" || die_usage 'decide: --ceiling-pct must be a non-negative integer'
   [ -n "$est" ] || est="$DEFAULT_EST_TOKENS"
-  is_uint "$est" || die_usage 'decide: --est-tokens must be a non-negative integer'
+  is_uint_bound "$est" || die_usage 'decide: --est-tokens must be a non-negative integer'
 
   local now since
   now="$(now_epoch)"
@@ -455,10 +491,21 @@ cmd_decide() {
   read_ledger
 
   local verdict reason product_tokens remedial_tokens unattrib unmeasured unresolved ceiling remaining coverage attempts breaker attribution
+  local pt rt
   coverage="ledger-${LEDGER_STATE}"
   # The class is DECLARED by the caller, not inferred: a name/prefix heuristic is explicitly not an
   # acceptable primary classifier (#4336 7576841116), so the line always says how it knows.
   attribution="declared"
+  product_tokens=0; remedial_tokens=0
+
+  if [ "$LEDGER_STATE" != "UNREADABLE" ]; then
+    pt="$(window_tokens product "$since")";     product_tokens="${pt%% *}"
+    rt="$(window_tokens remediation "$since")"; remedial_tokens="${rt%% *}"
+    # A window token sum outside the exact-integer 2^53-1 bound (e.g. jq serialized a huge sum
+    # in scientific notation or the jqerr sentinel) cannot enter Bash arithmetic: fail closed.
+    if ! is_uint_sum_safe "$product_tokens"; then LEDGER_STATE="UNREADABLE"; product_tokens=0; fi
+    if ! is_uint_sum_safe "$remedial_tokens"; then LEDGER_STATE="UNREADABLE"; remedial_tokens=0; fi
+  fi
 
   # ── FAIL CLOSED on an unreadable ledger. Never `allowed`, for ANY class. ──────────────────
   if [ "$LEDGER_STATE" = "UNREADABLE" ]; then
@@ -466,16 +513,23 @@ cmd_decide() {
     product_tokens=0; remedial_tokens=0; unattrib=0; unmeasured=0; unresolved=0; ceiling=0; attempts=0; breaker="unknown"
     coverage="ledger-UNREADABLE"
   else
-    local pt rt
-    pt="$(window_tokens product "$since")";     product_tokens="${pt%% *}"
-    rt="$(window_tokens remediation "$since")"; remedial_tokens="${rt%% *}"
     # ⛔ These two are COUNTS, never token amounts. Folding either into the token total is the units
     # bug an earlier iteration carried (one unmeasured row charged as exactly one token).
     unmeasured="$(window_unmeasured "$since")"
     unresolved="$(window_unresolved "$since")"
     unattrib="$(window_unattributed "$since")"
     # `remedial_tokens` stays a TOKEN sum. Unmeasured spend is not guessed into it — it HOLDS.
-    ceiling=$(( product_tokens * pct / 100 ))
+    # ⛔ Guard the multiply before Bash evaluates it: signed 64-bit multiplication wraps silently,
+    # and a wrapped ceiling could lift or invert the remediation cap. When product_tokens * pct
+    # would exceed the safe numerator limit, saturate at MAX_SAFE_UINT (strictly <= true ceiling,
+    # so a decision made from it can never be more permissive than the exact arithmetic).
+    if [ "$pct" -eq 0 ] || [ "$product_tokens" -eq 0 ]; then
+      ceiling=0
+    elif [ "$product_tokens" -gt $(( CEILING_NUMERATOR_LIMIT / pct )) ]; then
+      ceiling="$MAX_SAFE_UINT"
+    else
+      ceiling=$(( product_tokens * pct / 100 ))
+    fi
     remaining=$(( ceiling - remedial_tokens ))
     attempts="$(attempts_for_pr "$pr")"
     breaker="$(breaker_state)"
@@ -638,27 +692,40 @@ cmd_settle() {
     fi
   fi
   [ -n "$tokens" ] || tokens="null"
-  if [ "$tokens" != "null" ] && ! is_uint "$tokens"; then
+  if [ "$tokens" != "null" ] && ! is_uint_bound "$tokens"; then
     # A settle that cannot accept its token sum must still record that spend is UNRESOLVED,
-    # or the next decide reads no row and allows. The usage exit stays 2.
+    # or the next decide reads no row and allows. The usage exit stays 2. The reader rejects
+    # tokens above MAX_SAFE_UINT, so the writer must route those to this barrier too rather
+    # than appending a row that makes the append-only ledger permanently unreadable.
     if ! append_unresolved_settle "$did" "$pr" "$cls" "$outcome" "$transcript"; then
-      say_err "settle: token sum is not an integer ('$tokens') and the unresolved-spend barrier could NOT be recorded"
+      say_err "settle: token sum is not a non-negative safe integer ('$tokens') and the unresolved-spend barrier could NOT be recorded"
       exit "$EXIT_USAGE"
     fi
-    say_err "settle: token sum is not an integer ('$tokens') — recorded an unresolved-spend barrier (tokens:null, unresolved:true)"
+    say_err "settle: token sum is not a non-negative safe integer ('$tokens') — recorded an unresolved-spend barrier (tokens:null, unresolved:true)"
     exit "$EXIT_USAGE"
   fi
 
-  local now
+  local now row row_rc=0 settle_row_ok=1
   now="$(now_epoch)"
-  append_row "$(jq -cn \
+  # ⛔ COMMAND SUBSTITUTION DISCARDS jq's EXIT STATUS (#5140): `append_row "$(jq -cn ...)"` would
+  # append a BLANK LINE and return 0 when jq failed (the ledger is then permanently unreadable and
+  # the settle reported success). Capture the status and the payload, and require BOTH a zero exit
+  # and non-empty JSON before `append_row` — the same fail-closed shape as append_unresolved_settle.
+  row="$(jq -cn \
       --arg ts "$(iso_of "$now")" --argjson epoch "$now" \
       --arg did "$did" --arg pr "$pr" --arg cls "$cls" --arg outcome "$outcome" \
       --argjson tokens "$( [ "$tokens" = "null" ] && printf 'null' || printf '%s' "$tokens" )" \
       --arg transcript "${transcript:-}" --argjson no_model_call "$no_model_call" \
       '{ts:$ts, epoch:$epoch, event:"spend-governor-settle", dispatchId:$did, pr:$pr,
         class:$cls, outcome:$outcome, tokens:$tokens, transcript:$transcript,
-        noModelCall: ($no_model_call == 1)}')" \
+        noModelCall: ($no_model_call == 1)}')" || row_rc=$?
+  if [ "$row_rc" -ne 0 ]; then settle_row_ok=0; fi
+  if [ -z "$row" ]; then settle_row_ok=0; fi
+  if [ "$settle_row_ok" -eq 0 ]; then
+    say_err "settle: the ledger row could NOT be built (jq exit status $row_rc, row ${row:+non-}empty) — this dispatch's spend is UNRECORDED"
+    exit "$EXIT_USAGE"
+  fi
+  append_row "$row" \
     || { say_err "settle: the ledger append failed — this dispatch's spend is UNRECORDED"; exit "$EXIT_USAGE"; }
 
   [ "$quiet" -eq 1 ] || printf 'settled pr=%s class=%s outcome=%s tokens=%s\n' "$pr" "$cls" "$outcome" "$tokens"
@@ -680,11 +747,20 @@ cmd_reset_breaker() {
   [ -n "$by" ]     || die_usage 'reset-breaker: --by is required (a reset is attributable to a human)'
   [ -n "$reason" ] || die_usage 'reset-breaker: --reason is required (state why the loop is safe to resume)'
 
-  local now
+  local now row row_rc=0 reset_row_ok=1
   now="$(now_epoch)"
-  append_row "$(jq -cn \
+  # ⛔ Same command-substitution trap as `cmd_settle` (#5140): a failed jq would append a blank
+  # line and exit 0 while the breaker stayed open and NO reset row was recorded.
+  row="$(jq -cn \
       --arg ts "$(iso_of "$now")" --argjson epoch "$now" --arg by "$by" --arg reason "$reason" \
-      '{ts:$ts, epoch:$epoch, event:"spend-governor-reset", by:$by, reason:$reason}')" \
+      '{ts:$ts, epoch:$epoch, event:"spend-governor-reset", by:$by, reason:$reason}')" || row_rc=$?
+  if [ "$row_rc" -ne 0 ]; then reset_row_ok=0; fi
+  if [ -z "$row" ]; then reset_row_ok=0; fi
+  if [ "$reset_row_ok" -eq 0 ]; then
+    say_err "reset-breaker: the ledger row could NOT be built (jq exit status $row_rc, row ${row:+non-}empty) — the breaker is STILL OPEN and no reset was recorded"
+    exit "$EXIT_USAGE"
+  fi
+  append_row "$row" \
     || { say_err 'reset-breaker: the ledger append failed — the breaker is STILL OPEN'; exit "$EXIT_USAGE"; }
 
   printf 'breaker-reset by=%s\n' "$by"
@@ -761,7 +837,7 @@ main() {
     settle)        cmd_settle "$@" ;;
     reset-breaker) cmd_reset_breaker "$@" ;;
     report)        cmd_report "$@" ;;
-    -h|--help|help) sed -n '2,152p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help|help) awk 'NR>1 && /^set -uo pipefail$/ { exit } NR>1 { sub(/^# ?/, ""); print }' "$0"; exit 0 ;;
     *) die_usage "unknown verb '$verb' (decide|settle|reset-breaker|report)" ;;
   esac
 }
