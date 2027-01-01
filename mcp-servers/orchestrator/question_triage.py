@@ -1079,6 +1079,8 @@ GIT_SNAPSHOT_LS_REMOTE_TIMEOUT_S = 4.0
 GIT_SNAPSHOT_FETCH_TIMEOUT_S = 8.0
 GIT_SNAPSHOT_MIRROR_DIR = ".git-snapshot-mirror"
 GIT_SNAPSHOT_LOCK_POLL_S = 0.05
+GIT_SNAPSHOT_GC_INTERVAL_S = 3600.0
+GIT_HTTP_AUTH_NEGATIVE_TTL_S = 30.0
 GIT_FETCH_BATCH_SIZE = 250
 RETRY_MAX_ATTEMPTS = 5
 RECEIPT_METADATA_FIELDS = (
@@ -1157,14 +1159,17 @@ def _canonical_json_bytes(obj: Any) -> bytes:
 _GIT_HTTP_AUTH_CACHE: Dict[str, Tuple[float, List[Tuple[str, str]]]] = {}
 
 
-def _git_http_auth_config(remote: str) -> List[Tuple[str, str]]:
+def _git_http_auth_config(remote: str,
+                          deadline: Optional[float] = None) -> List[Tuple[str, str]]:
     """Pre-emptive HTTP auth config for a private remote (falls back to git's helper).
 
     A private GitHub remote makes `git ls-remote` do a 401 handshake + credential-helper
     retry; on loaded boxes that retry path sometimes stalls 10-25s while a pre-authenticated
     request answers in ~0.3s. Credentials come from git's own credential helper and stay
     out of argv (via GIT_CONFIG_COUNT env); any error returns [] so git's normal auth path
-    still runs unchanged.
+    still runs unchanged. The helper lookup is bounded by the caller's deadline and
+    negative results are cached briefly so a hanging helper cannot overrun the budget on
+    every retry.
     """
     url = str(remote or "").strip()
     low = url.lower()
@@ -1172,8 +1177,12 @@ def _git_http_auth_config(remote: str) -> List[Tuple[str, str]]:
         return []
     now = time.monotonic()
     cached = _GIT_HTTP_AUTH_CACHE.get(url)
-    if cached is not None and now - cached[0] < 60.0:
-        return list(cached[1])
+    if cached is not None:
+        ttl = 60.0 if cached[1] else GIT_HTTP_AUTH_NEGATIVE_TTL_S
+        if now - cached[0] < ttl:
+            return list(cached[1])
+    if deadline is not None and deadline - now <= 0.05:
+        return []
     try:
         parts = urlsplit(url)
     except Exception:  # noqa: BLE001
@@ -1183,8 +1192,13 @@ def _git_http_auth_config(remote: str) -> List[Tuple[str, str]]:
         return []
     payload = ("protocol=%s\nhost=%s\npath=%s\n\n" % (
         parts.scheme, host, parts.path.lstrip("/"))).encode("utf-8")
-    rc, out, _err = _run_git(["credential", "fill"], input_bytes=payload, timeout=5.0)
+    fill_timeout = 5.0
+    if deadline is not None:
+        fill_timeout = min(fill_timeout, max(0.05, deadline - time.monotonic()))
+    rc, out, _err = _run_git(["credential", "fill"], input_bytes=payload,
+                             timeout=fill_timeout)
     if rc != 0:
+        _GIT_HTTP_AUTH_CACHE[url] = (time.monotonic(), [])
         return []
     fields: Dict[str, str] = {}
     for line in out.decode("utf-8", "replace").splitlines():
@@ -1196,11 +1210,12 @@ def _git_http_auth_config(remote: str) -> List[Tuple[str, str]]:
     username = fields.get("username") or ""
     password = fields.get("password") or ""
     if not password:
+        _GIT_HTTP_AUTH_CACHE[url] = (time.monotonic(), [])
         return []
     token = ("%s:%s" % (username, password)).encode("utf-8")
     header = "Authorization: Basic " + base64.b64encode(token).decode("ascii")
     items = [("http.extraHeader", header)]
-    _GIT_HTTP_AUTH_CACHE[url] = (now, items)
+    _GIT_HTTP_AUTH_CACHE[url] = (time.monotonic(), items)
     return list(items)
 
 
@@ -1230,9 +1245,17 @@ def _run_git(args: List[str], *, cwd: Optional[str] = None,
 
 
 def _git_ls_remote(remote: str, patterns: List[str],
-                   timeout: float = GIT_TIMEOUT_S) -> Tuple[Optional[Dict[str, str]], Optional[str]]:
+                   timeout: float = GIT_TIMEOUT_S,
+                   deadline: Optional[float] = None
+                   ) -> Tuple[Optional[Dict[str, str]], Optional[str]]:
+    auth_items = _git_http_auth_config(remote, deadline=deadline)
+    if deadline is not None:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return None, "ls-remote failed rc=127: TimeoutExpired: receipt snapshot time budget exhausted"
+        timeout = min(timeout, remaining)
     rc, out, err = _run_git(["ls-remote", remote, *patterns], timeout=timeout,
-                            config_items=_git_http_auth_config(remote))
+                            config_items=auth_items)
     if rc != 0:
         return None, "ls-remote failed rc=%d: %s" % (
             rc, err.decode("utf-8", "replace").strip()[:240])
@@ -1331,32 +1354,6 @@ def _git_fetch_snapshot(root: str, remote: str,
 
     if time.monotonic() >= deadline:
         return None, "TimeoutExpired: receipt snapshot time budget exhausted"
-    remaining = deadline - time.monotonic()
-    if remaining <= 0:
-        return None, "TimeoutExpired: receipt snapshot time budget exhausted"
-    try:
-        mapping, lerr = _git_ls_remote(
-            remote, _git_snapshot_patterns(),
-            timeout=min(GIT_SNAPSHOT_LS_REMOTE_TIMEOUT_S, remaining))
-    except Exception as exc:  # noqa: BLE001
-        return None, "ls-remote failed: %s: %s" % (type(exc).__name__, exc)
-    if lerr is not None:
-        return None, lerr
-    specs: List[Tuple[str, str, str]] = []
-    for ref in sorted(mapping):
-        sha = mapping[ref]
-        if ref.startswith(RECEIPT_REF_PREFIX):
-            path = RECEIPT_BLOB_PATH
-        elif ref.startswith("refs/owner-questions-meta/"):
-            path = TOMBSTONE_BLOB_PATH
-        elif ref.startswith(ARCHIVE_REF_NS + "/"):
-            path = ARCHIVE_BLOB_PATH
-        else:
-            continue
-        specs.append((ref, sha, path))
-    if not specs:
-        return {}, None
-
     mirror_root = os.path.join(root, GIT_SNAPSHOT_MIRROR_DIR)
     try:
         os.makedirs(mirror_root, exist_ok=True)
@@ -1365,32 +1362,88 @@ def _git_fetch_snapshot(root: str, remote: str,
     key = _snapshot_remote_key(remote)
     mirror = os.path.join(mirror_root, key + ".git")
     lock_path = os.path.join(mirror_root, key + ".lock")
+    gc_stamp = os.path.join(mirror_root, key + ".gc")
     lock_fd, lock_err = _acquire_git_snapshot_lock(lock_path, deadline)
     if lock_fd is None:
         return None, lock_err
     try:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return None, "TimeoutExpired: receipt snapshot time budget exhausted"
+        # Take the fresh advertisement INSIDE the mirror lock so no ref can move between
+        # the freshness proof and the content read of this snapshot.
+        try:
+            mapping, lerr = _git_ls_remote(
+                remote, _git_snapshot_patterns(),
+                timeout=min(GIT_SNAPSHOT_LS_REMOTE_TIMEOUT_S, remaining),
+                deadline=deadline)
+        except Exception as exc:  # noqa: BLE001
+            return None, "ls-remote failed: %s: %s" % (type(exc).__name__, exc)
+        if lerr is not None:
+            return None, lerr
+        specs: List[Tuple[str, str, str]] = []
+        for ref in sorted(mapping):
+            sha = mapping[ref]
+            if ref.startswith(RECEIPT_REF_PREFIX):
+                path = RECEIPT_BLOB_PATH
+            elif ref.startswith("refs/owner-questions-meta/"):
+                path = TOMBSTONE_BLOB_PATH
+            elif ref.startswith(ARCHIVE_REF_NS + "/"):
+                path = ARCHIVE_BLOB_PATH
+            else:
+                continue
+            specs.append((ref, sha, path))
+        if not specs:
+            return {}, None
+
+        def reset_mirror() -> Optional[str]:
+            trash = "%s.bad.%d.%s" % (mirror, os.getpid(), secrets.token_hex(4))
+            try:
+                os.replace(mirror, trash)
+                if os.path.isdir(trash) and not os.path.islink(trash):
+                    shutil.rmtree(trash, ignore_errors=True)
+                else:
+                    os.unlink(trash)
+            except OSError as exc:
+                return "snapshot mirror reset failed: %s: %s" % (type(exc).__name__, exc)
+            return None
+
         if os.path.lexists(mirror):
-            rc, out, _err = run_bounded(["rev-parse", "--is-bare-repository"], cwd=mirror)
-            if not (rc == 0 and out.strip() == b"true"):
-                trash = "%s.bad.%d.%s" % (mirror, os.getpid(), secrets.token_hex(4))
-                try:
-                    os.replace(mirror, trash)
-                    if os.path.isdir(trash) and not os.path.islink(trash):
-                        shutil.rmtree(trash, ignore_errors=True)
-                    else:
-                        os.unlink(trash)
-                except OSError as exc:
-                    return None, "snapshot mirror reset failed: %s: %s" % (
-                        type(exc).__name__, exc)
+            if not os.path.isdir(mirror) or os.path.islink(mirror):
+                rerr = reset_mirror()
+                if rerr is not None:
+                    return None, rerr
+            else:
+                rc, out, chk_err = run_bounded(
+                    ["rev-parse", "--is-bare-repository"], cwd=mirror)
+                errtext = (chk_err or b"").decode("utf-8", "replace").strip()[:240]
+                if rc == 0 and out.strip() == b"true":
+                    pass
+                elif rc == 127 or "TimeoutExpired" in errtext:
+                    # Never destroy a valid warm mirror because a check timed out or the
+                    # deadline expired; fail closed with the live mirror untouched.
+                    return None, "snapshot mirror check failed: %s" % (
+                        errtext or "TimeoutExpired: receipt snapshot time budget exhausted")
+                elif rc == 0 or "not a git repository" in errtext.lower():
+                    rerr = reset_mirror()
+                    if rerr is not None:
+                        return None, rerr
+                else:
+                    return None, "snapshot mirror check failed rc=%d: %s" % (rc, errtext)
         if not os.path.isdir(mirror):
             rc, _out, err = run_bounded(["init", "--bare", "-q", mirror])
             if rc != 0:
                 return None, "snapshot mirror init failed rc=%d: %s" % (
                     rc, (err or b"").decode("utf-8", "replace").strip()[:240])
             # Never let background gc/prune drop an object a concurrent snapshot reader
-            # may be cat-file'ing by SHA.
+            # may be cat-file'ing by SHA; explicit maintenance runs under this lock.
             run_bounded(["config", "gc.auto", "0"], cwd=mirror)
             run_bounded(["config", "gc.autoDetach", "false"], cwd=mirror)
+            try:
+                open(gc_stamp, "a").close()
+                os.utime(gc_stamp, None)
+            except OSError:
+                pass
 
         prefix = "refs/oq-mirror/%s/" % key
 
@@ -1423,7 +1476,7 @@ def _git_fetch_snapshot(root: str, remote: str,
                 args.append("+%s:%s" % (ref, dest_for(ref)))
             rc, _out, err = run_bounded(args, cwd=mirror,
                                         timeout_cap=GIT_SNAPSHOT_FETCH_TIMEOUT_S,
-                                        config_items=_git_http_auth_config(remote))
+                                        config_items=_git_http_auth_config(remote, deadline=deadline))
             if rc != 0:
                 errtext = (err or b"").decode("utf-8", "replace").strip()[:240]
                 low = errtext.lower()
@@ -1485,6 +1538,12 @@ def _git_fetch_snapshot(root: str, remote: str,
         dests, derr = list_dests()
         if derr is not None:
             return None, derr
+        expected_dests = {dest_for(item[0]) for item in specs}
+        stale_dests = [dest for dest in dests if dest not in expected_dests]
+        for dest in stale_dests:
+            run_bounded(["update-ref", "-d", dest], cwd=mirror)
+        if stale_dests:
+            dests = {name: sha for name, sha in dests.items() if name in expected_dests}
         missing_specs = [item for item in specs if dests.get(dest_for(item[0])) != item[1]]
         if missing_specs:
             ferr = fetch_refs(missing_specs)
@@ -1505,6 +1564,20 @@ def _git_fetch_snapshot(root: str, remote: str,
             if still_missing:
                 return None, "snapshot blob missing for ref %s" % still_missing[0]
             blobs.update(more)
+        # Bound mirror disk growth with hourly maintenance under the same exclusive lock.
+        try:
+            last_gc = os.stat(gc_stamp).st_mtime
+        except OSError:
+            last_gc = 0.0
+        if (time.time() - last_gc >= GIT_SNAPSHOT_GC_INTERVAL_S
+                and deadline - time.monotonic() > 0.5):
+            run_bounded(["gc", "--quiet", "--prune=now"], cwd=mirror,
+                        timeout_cap=GIT_SNAPSHOT_FETCH_TIMEOUT_S)
+            try:
+                open(gc_stamp, "a").close()
+                os.utime(gc_stamp, None)
+            except OSError:
+                pass
         return blobs, None
     finally:
         _release_git_snapshot_lock(lock_fd)

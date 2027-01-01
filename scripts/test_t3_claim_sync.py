@@ -1227,13 +1227,20 @@ def test_5163_sqlite_projection_mismatch_falls_back_to_show_only_for_that_row(tm
         "updatedAt": "2027-01-01T01:00:02.000Z", "branch": "fix/4997",
         "worktreePath": str(boxa), "archivedAt": "2027-01-01T01:00:02.000Z",
     }
+    conflict = {
+        "threadId": "mcp:conflict-5163", "projectId": project, "title": "conflict",
+        "updatedAt": "2027-01-01T01:00:03.000Z", "branch": "fix/4999",
+        "worktreePath": str(boxa),
+    }
     db = tmp_path / "t3home" / "userdata" / "statev2.sqlite"
-    _write_projection_db(db, [good, stale, badjson])
+    _write_projection_db(db, [good, stale, badjson, conflict])
     # Make the stale row fail freshness validation and the badjson row unparseable.
     stale_list = _list_row(stale, settled=False)
     stale_list["updatedAt"] = "2027-01-01T01:00:09.000Z"
+    conflict_list = _list_row(conflict, settled=False)
+    conflict_list["branch"] = "fix/4998"  # list-provided branch must not be overwritten
     rows = [_list_row(good, settled=False), stale_list,
-            _list_row(badjson, settled=False)]
+            _list_row(badjson, settled=False), conflict_list]
     con = sqlite3.connect(str(db))
     con.execute("UPDATE orchestration_v2_projection_threads SET payload_json='{not-json' "
                 "WHERE thread_id='mcp:badjson-5163'")
@@ -1246,6 +1253,9 @@ def test_5163_sqlite_projection_mismatch_falls_back_to_show_only_for_that_row(tm
         "mcp:badjson-5163": {"threadId": "mcp:badjson-5163", "settled": False,
                              "archived": False, "branch": "fix/4997",
                              "worktreePath": str(boxa)},
+        "mcp:conflict-5163": {"threadId": "mcp:conflict-5163", "settled": False,
+                               "archived": False, "branch": "fix/4998",
+                               "worktreePath": str(boxa)},
     }
     fx = _fixture(tmp_path, t3, rows, show_rows)
     log = tmp_path / "show.log"
@@ -1255,10 +1265,11 @@ def test_5163_sqlite_projection_mismatch_falls_back_to_show_only_for_that_row(tm
     assert rc == 0, (out, err)
     assert out["errors"] == [], out
     assert set(_refs(origin)) == {
-        "refs/claims/issue-4995", "refs/claims/issue-4996", "refs/claims/issue-4997"}
+        "refs/claims/issue-4995", "refs/claims/issue-4996", "refs/claims/issue-4997",
+        "refs/claims/issue-4998"}
     starts = sorted(ln.split()[1] for ln in log.read_text().splitlines()
                     if ln.startswith("start "))
-    assert starts == ["mcp:badjson-5163", "mcp:stale-5163"], starts
+    assert starts == ["mcp:badjson-5163", "mcp:conflict-5163", "mcp:stale-5163"], starts
 
 
 def test_5163_sqlite_db_unreadable_or_missing_falls_back_to_show(tmp_path):

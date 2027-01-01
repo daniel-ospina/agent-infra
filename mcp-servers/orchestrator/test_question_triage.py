@@ -5758,6 +5758,120 @@ def test_5163_http_auth_is_env_only_cache_and_falls_back(monkeypatch):
     qt._GIT_HTTP_AUTH_CACHE.clear()
 
 
+def test_5163_http_auth_lookup_is_deadline_bounded_and_negative_cached(monkeypatch):
+    qt._GIT_HTTP_AUTH_CACHE.clear()
+    seen = []
+
+    def fake_ok(args, **kw):
+        seen.append(kw.get("timeout"))
+        return 0, b"username=u\npassword=p\n\n", b""
+
+    monkeypatch.setattr(qt, "_run_git", fake_ok)
+    deadline = time.monotonic() + 0.25
+    cfg = qt._git_http_auth_config("https://github.com/o/private.git", deadline=deadline)
+    assert cfg and seen and seen[0] <= 0.3, (cfg, seen)
+    # Negative result is cached briefly so a hanging helper cannot add its timeout on
+    # every snapshot retry within the same budget.
+    qt._GIT_HTTP_AUTH_CACHE.clear()
+    failures = []
+
+    def fake_fail(args, **kw):
+        failures.append(kw.get("timeout"))
+        return 1, b"", b"helper failed"
+
+    monkeypatch.setattr(qt, "_run_git", fake_fail)
+    url = "https://github.com/o/private.git"
+    assert qt._git_http_auth_config(url, deadline=time.monotonic() + 1) == []
+    assert qt._git_http_auth_config(url, deadline=time.monotonic() + 1) == []
+    assert len(failures) == 1, failures
+    qt._GIT_HTTP_AUTH_CACHE.clear()
+
+
+def test_5163_warm_mirror_survives_revparse_timeout_and_prunes_obsolete_refs(
+        tmp_path, monkeypatch):
+    remote = _git_remote(tmp_path, "remote-5163-keep.git")
+    root = str(tmp_path / "cache-5163-keep")
+    store = qt.ReceiptStore(root=root, remote=remote, host="host-a")
+    _open_gate(store, "r-5163-a", origin_thread_id="mcp:ka", issue_ref="agent-infra#5163")
+    _open_gate(store, "r-5163-b", origin_thread_id="mcp:kb", issue_ref="agent-infra#5163")
+    assert store.scan()[1] == []
+    mirror = os.path.join(root, qt.GIT_SNAPSHOT_MIRROR_DIR,
+                          qt._snapshot_remote_key(remote) + ".git")
+
+    real_git = qt._run_git
+
+    def timeout_revparse(args, **kw):
+        if args and args[0] == "rev-parse":
+            return 127, b"", b"TimeoutExpired: Command timed out"
+        return real_git(args, **kw)
+
+    monkeypatch.setattr(qt, "_run_git", timeout_revparse)
+    blobs, err = qt._git_fetch_snapshot(root, remote, time.monotonic() + 2.0)
+    assert blobs is None and "mirror check failed" in err, err
+    assert os.path.isdir(mirror), "a rev-parse timeout must not destroy the warm mirror"
+
+    monkeypatch.setattr(qt, "_run_git", real_git)
+    # Removing a remote ref prunes its stale mirror ref; the next snapshot stays fresh.
+    subprocess.run(["git", "--git-dir", remote, "update-ref", "-d",
+                    qt.RECEIPT_REF_PREFIX + "r-5163-b"], check=True)
+    recs, errors = store.scan()
+    assert errors == [], errors
+    assert [r["receipt_id"] for r in recs] == ["r-5163-a"]
+    refs = subprocess.check_output(
+        ["git", "--git-dir", mirror, "for-each-ref", "--format=%(refname)"],
+        text=True).splitlines()
+    dests = [r for r in refs if r.startswith("refs/oq-mirror/")]
+    assert len(dests) == 2, dests  # receipt + tombstones, never the deleted receipt
+    # Old gc stamp triggers bounded maintenance under the lock.
+    gc_calls = []
+
+    def spy_gc(args, **kw):
+        if args and args[0] == "gc":
+            gc_calls.append(args)
+        return real_git(args, **kw)
+
+    stamp = os.path.join(root, qt.GIT_SNAPSHOT_MIRROR_DIR,
+                         qt._snapshot_remote_key(remote) + ".gc")
+    os.utime(stamp, (0, 0))
+    monkeypatch.setattr(qt, "_run_git", spy_gc)
+    assert store.scan()[1] == []
+    assert gc_calls, "hourly maintenance should run under the mirror lock"
+
+
+def test_5163_freshness_advertisement_is_taken_after_lock_wait(tmp_path):
+    remote = _git_remote(tmp_path, "remote-5163-wait.git")
+    root = str(tmp_path / "cache-5163-wait")
+    store = qt.ReceiptStore(root=root, remote=remote, host="host-a")
+    _open_gate(store, "r-5163-first", origin_thread_id="mcp:w1",
+               issue_ref="agent-infra#5163")
+    assert store.scan()[1] == []
+    mirror_root = os.path.join(root, qt.GIT_SNAPSHOT_MIRROR_DIR)
+    lock_path = os.path.join(mirror_root, qt._snapshot_remote_key(remote) + ".lock")
+    fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    result = {}
+
+    def waiter():
+        result["scan"] = qt.ReceiptStore(root=root, remote=remote, host="host-a").scan()
+
+    th = threading.Thread(target=waiter)
+    try:
+        th.start()
+        time.sleep(0.2)
+        other = qt.ReceiptStore(root=str(tmp_path / "cache-5163-wait-other"),
+                                remote=remote, host="host-b")
+        _open_gate(other, "r-5163-second", origin_thread_id="mcp:w2",
+                   issue_ref="agent-infra#5163")
+    finally:
+        fcntl.flock(fd, fcntl.LOCK_UN)
+        os.close(fd)
+    th.join(10)
+    assert not th.is_alive()
+    recs, errors = result["scan"]
+    assert errors == [], errors
+    assert {r["receipt_id"] for r in recs} == {"r-5163-first", "r-5163-second"}
+
+
 def test_5163_snapshot_warm_scale_many_refs_single_round_trip(tmp_path, monkeypatch):
     remote = _git_remote(tmp_path, "remote-5163-scale.git")
     root = str(tmp_path / "cache-5163-scale")

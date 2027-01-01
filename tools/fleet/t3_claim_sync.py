@@ -642,6 +642,8 @@ def _validated_projection_metadata(row: Dict[str, Any], tid: str,
     branch = payload.get("branch")
     if branch is not None and not isinstance(branch, str):
         return None
+    if isinstance(row.get("branch"), str) and row["branch"] != branch:
+        return None
     if db_archived is not None and not isinstance(db_archived, str):
         return None
     payload_archived = payload.get("archivedAt")
@@ -651,6 +653,8 @@ def _validated_projection_metadata(row: Dict[str, Any], tid: str,
     if "archivedAt" in payload and bool(db_archived) != bool(payload_archived):
         return None
     archived = bool(db_archived) or bool(payload_archived)
+    if isinstance(row.get("archived"), bool) and row["archived"] != archived:
+        return None
     worktree = payload.get("worktreePath")
     if worktree is not None and not isinstance(worktree, str):
         return None
@@ -709,6 +713,8 @@ def load_t3_thread_metadata(rows: List[Dict[str, Any]], db_path: str,
                 lambda: 1 if time.monotonic() >= deadline else 0, 2000)
         out: Dict[str, Dict[str, Any]] = {}
         tids = sorted(by_tid)
+        # One read transaction so every chunk observes the same committed snapshot.
+        con.execute("BEGIN")
         for start in range(0, len(tids), 400):
             chunk = tids[start:start + 400]
             sql = ("SELECT thread_id, project_id, title, updated_at, archived_at, payload_json "
@@ -722,6 +728,7 @@ def load_t3_thread_metadata(rows: List[Dict[str, Any]], db_path: str,
                     row, db_tid, db_project, db_title, db_updated, db_archived, payload_raw)
                 if meta is not None:
                     out[db_tid] = meta
+        con.rollback()
         return out
     except Exception:  # noqa: BLE001 — enrichment is best-effort; show fallback stays fail-closed
         return {}
