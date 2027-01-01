@@ -348,6 +348,11 @@ SHIM
 cat >"$T/bin/gh" <<'SHIM'
 #!/usr/bin/env bash
 [ -n "${FAKE_GH_ARGS_LOG:-}" ] && printf '%s\n' "$*" >>"$FAKE_GH_ARGS_LOG"
+if [ -n "${FAKE_OPEN_TIMEOUT:-}" ] && [ "$1" = pr ] && [ ! -e "$FAKE_OPEN_TIMEOUT" ]; then
+    : >"$FAKE_OPEN_TIMEOUT"
+    [ -z "${FAKE_PARTIAL:-}" ] || printf '%s\n' "$FAKE_PARTIAL"
+    exit 124
+fi
 [ -n "${FAKE_GH_FAIL:-}" ] && exit 1
 # FAKE_GH_EXIT carries an ARBITRARY exit code, so the auth arm (gh documents 4 as "requires
 # authentication") is testable — a real cell failure that `exit 1` cannot express.
@@ -1381,6 +1386,112 @@ verdict_path() {
 
 echo "── pi-reap-worktrees.test.sh ─────────────────────────────────────"
 echo "gate fixtures (each drives ONE gate to its fail path)"
+
+# A failed open snapshot must never give the offline landed arm authority over
+# detached checkouts. A fresh complete answer can unblock the registered arm.
+ENV=G4342; REPO="$(mk_repo "$ENV")"
+"$REAL_GIT" -C "$REPO" remote add origin https://github.com/example/fixture.git
+DRAIN="$REPO/.worktrees/drainer/finished"
+REVIEW="$REPO/.worktrees/review-mut-42"
+THREAD="$T/$ENV/.t3/worktrees/fixture/t3-finished"
+OPEN_THREAD="$T/$ENV/.t3/worktrees/fixture/t3-open"
+for wt in "$DRAIN" "$REVIEW"; do
+    "$REAL_GIT" -C "$REPO" worktree add -q --detach "$wt" HEAD || exit 1
+done
+"$REAL_GIT" -C "$REPO" worktree add -q -b t3/finished "$THREAD" HEAD || exit 1
+"$REAL_GIT" -C "$REPO" worktree add -q -b t3/open "$OPEN_THREAD" HEAD || exit 1
+OUT="$(FAKE_GH_ARGS_LOG="$T/$ENV/persistent.calls" FAKE_GH_EXIT=124 run_reaper "$ENV" --apply --repo "$REPO" 2>&1)"; RC=$?
+assert_eq "$RC" 3 "G4342 persistent timeout stays fail-closed"
+assert_eq "$(grep -c -- '--state open' "$T/$ENV/persistent.calls")" 2 "G4342 persistent open lookup count"
+assert_dir "$DRAIN" "G4342 timeout keeps detached checkout"
+assert_dir "$THREAD" "G4342 timeout keeps T3 checkout"
+OPEN_SHA="$("$REAL_GIT" -C "$REPO" rev-parse HEAD)"
+OUT="$(FAKE_GH_ARGS_LOG="$T/$ENV/partial.calls" FAKE_OPEN_TIMEOUT="$T/$ENV/partial" FAKE_PARTIAL="$(printf 'fork\t%s\tOPEN\t42' "$OPEN_SHA")" \
+    run_reaper "$ENV" --apply --repo "$REPO" 2>&1)"; RC=$?
+assert_eq "$RC" 3 "G4342 a timeout after an open row cannot discard that veto"
+assert_eq "$(grep -c -- '--state open' "$T/$ENV/partial.calls")" 1 "G4342 partial open lookup count"
+assert_dir "$DRAIN" "G4342 partial response keeps detached checkout"
+OUT="$(FAKE_GH_ARGS_LOG="$T/$ENV/recovered.calls" FAKE_OPEN_TIMEOUT="$T/$ENV/timeout" FAKE_GH_PRS="$(printf 'fork\t%s\tOPEN\t42' "$OPEN_SHA")" \
+    run_reaper "$ENV" --apply --repo "$REPO" 2>&1)"; RC=$?
+assert_eq "$RC" 0 "G4342 transient timeout recovers with a complete open snapshot"
+assert_eq "$(grep -c -- '--state open' "$T/$ENV/recovered.calls")" 2 "G4342 recovered open lookup count"
+assert_contains "$(row_for "$OUT" "$REVIEW")" "reason=open-pr" "G4342 retry honors detached open SHA"
+assert_dir "$REVIEW" "G4342 detached PR survives"
+printf 'work\n' >"$REVIEW/untracked"
+OUT="$(FAKE_OPEN_TIMEOUT="$T/$ENV/again" FAKE_GH_REFS=t3/open \
+    run_reaper "$ENV" --apply --repo "$REPO" 2>&1)"; RC=$?
+assert_eq "$RC" 0 "G4342 recovered pass can apply"
+assert_nodir "$DRAIN" "G4342 clean landed detached drainer reclaimed"
+assert_nodir "$THREAD" "G4342 clean landed T3 checkout reclaimed"
+assert_file "$REVIEW/untracked" "G4342 dirty review checkout survives"
+assert_dir "$OPEN_THREAD" "G4342 open branch survives"
+assert_branch "$REPO" t3/finished "G4342 T3 branch retained"
+
+# The holder recheck can see a different detached commit from the one classified.
+rm "$REVIEW/untracked" || exit 1
+mkdir "$T/$ENV/race" || exit 1
+printf '1 0 init\n' >"$T/$ENV/race/1"
+cp "$T/$ENV/race/1" "$T/$ENV/race/2"
+cp "$T/$ENV/race/1" "$T/$ENV/race/3"
+cat >"$T/$ENV/race/3.hook" <<'SHIM'
+"$REAL_GIT_BIN" -C "$MOVING_REVIEW" commit -qm private --allow-empty
+SHIM
+OUT="$(MOVING_REVIEW="$REVIEW" FAKE_PS_SEQ_DIR="$T/$ENV/race" FAKE_GH_REFS=t3/open \
+    run_reaper "$ENV" --apply --repo "$REPO" 2>&1)"
+assert_contains "$OUT" "head-changed" "G4342 changed detached head invalidates removal proof"
+assert_eq "$("$REAL_GIT" -C "$REVIEW" log -1 --format=%s)" private "G4342 new detached commit survives"
+
+ENV=G4342ref; REPO="$(mk_repo "$ENV")"
+REVIEW="$REPO/.worktrees/review-mut-43"
+"$REAL_GIT" -C "$REPO" worktree add -q --detach "$REVIEW" HEAD || exit 1
+mkdir "$T/$ENV/race" || exit 1
+for sample in 1 2 3; do printf '1 0 init\n' >"$T/$ENV/race/$sample"; done
+cat >"$T/$ENV/race/3.hook" <<'SHIM'
+"$REAL_GIT_BIN" -C "$MOVING_REVIEW" checkout -qb active
+SHIM
+OUT="$(MOVING_REVIEW="$REVIEW" FAKE_PS_SEQ_DIR="$T/$ENV/race" run_reaper "$ENV" --apply --repo "$REPO" 2>&1)"
+assert_contains "$OUT" "head-changed" "G4342 same-SHA branch change invalidates detached proof"
+assert_eq "$("$REAL_GIT" -C "$REVIEW" symbolic-ref HEAD)" refs/heads/active "G4342 new branch checkout survives"
+
+CLEAN_REVIEW="$REPO/.worktrees/review-mut-44"
+"$REAL_GIT" -C "$REPO" worktree add -q --detach "$CLEAN_REVIEW" HEAD || exit 1
+OUT="$(FAKE_PS_LIVE_PATH="$REVIEW" run_reaper "$ENV" --apply --repo "$REPO" 2>&1)"; RC=$?
+assert_eq "$RC" 0 "G4342 clean review pass completed"
+assert_nodir "$CLEAN_REVIEW" "G4342 clean landed detached review reclaimed"
+assert_dir "$REVIEW" "G4342 held checkout survives"
+
+ENV=G5122; REPO="$(mk_repo "$ENV")"
+WT_EPOCH="$(add_named_wt "$REPO" "$ENV-epoch" feat/epoch)"
+mkdir "$T/$ENV/ps" "$T/$ENV/scratch" || exit 1
+printf '1 0 init\n65000 1 /bin/bash -c cd %s\n' "$WT_EPOCH" >"$T/$ENV/ps/1"
+cat >"$T/$ENV/git-epoch" <<'SHIM'
+#!/usr/bin/env bash
+case " $* " in
+    *" log -1 --format=%ct "*)
+        : >"$TMPDIR/probed"
+        [ "$EPOCH_MODE" != error ] || exit 1 ;;
+esac
+exec "$REAL_GIT_BIN" "$@"
+SHIM
+chmod +x "$T/$ENV/git-epoch"
+for mode in normal error; do
+    rm -f "$T/$ENV/scratch/probed"
+    OUT="$(TMPDIR="$T/$ENV/scratch" EPOCH_MODE="$mode" GIT_BIN_OVERRIDE="$T/$ENV/git-epoch" \
+        FAKE_PS_SEQ_DIR="$T/$ENV/ps" REAP_WT_PROC_ROOT="$T/no-proc" FAKE_ETIMES=9000000 \
+        run_reaper "$ENV" --dry-run --repo "$REPO" 2>&1)"; RC=$?
+    assert_eq "$RC" 0 "G5122 $mode pass completed"
+    assert_file "$T/$ENV/scratch/probed" "G5122 $mode ran the epoch probe"
+    if [ "$mode" = error ]; then
+        assert_contains "$(row_for "$OUT" "$WT_EPOCH")" "reason=live-process" "G5122 failed probe preserves holder"
+    else
+        assert_contains "$(row_for "$OUT" "$WT_EPOCH")" "unref=stale-shell:" "G5122 dated the idle shell"
+    fi
+    if compgen -G "$T/$ENV/scratch/pi-reap-git.*" >/dev/null; then
+        bad "G5122 $mode leaked git scratch"
+    else
+        ok "G5122 $mode removed git scratch"
+    fi
+done
 
 # ── G1: main checkout is never a removal target ────────────────────────
 ENV=G1; REPO="$(mk_repo $ENV)"
@@ -4201,7 +4312,7 @@ assert_absent "$(cat "$T/$ENV/reap.log")" "PRESERVE-SKIP" "A21q …not a PRESERV
 # `holder_recheck` stays the LAST probe before the fork. Nothing else asserts it, and it is the reason
 # the block is safe to insert here at all, so it is pinned on the source itself.
 _pa_line="$(grep -n 'post-archive re-check not clean' "$REAPER" | head -1 | cut -d: -f1)"
-_hr_line="$(grep -n 'holder_recheck "\$path" "\$sha" ||' "$REAPER" | tail -1 | cut -d: -f1)"
+_hr_line="$(grep -n 'holder_recheck "\$path" "\$sha" "\$br" ||' "$REAPER" | tail -1 | cut -d: -f1)"
 _fork_line="$(grep -n 'worktree remove "\$path"' "$REAPER" | head -1 | cut -d: -f1)"
 if [ -n "$_pa_line" ] && [ -n "$_hr_line" ] && [ -n "$_fork_line" ] \
         && [ "$_pa_line" -lt "$_hr_line" ] && [ "$_hr_line" -lt "$_fork_line" ]; then
@@ -4230,7 +4341,7 @@ if [ -n "$_pa_line" ] && [ -n "$_hr_line" ] && [ -n "$_fork_line" ] \
     # signal. The finding was on `origin/main` (`scripts/pi-reap-worktrees.test.sh:3096`), untouched by
     # this branch, and it read as a red `sigpipe-grep` required check on every PR.
     if [ -z "$_between" ] \
-            && grep -qxE '[[:space:]]*holder_recheck "\$path" "\$sha" \|\| \{ rm -f "\$out"; return 2; \}[[:space:]]*' <<<"$_hr_code"; then
+            && grep -qxE '[[:space:]]*holder_recheck "\$path" "\$sha" "\$br" \|\| \{ rm -f "\$out"; return 2; \}[[:space:]]*' <<<"$_hr_code"; then
         ok "A21e the post-archive re-check runs BEFORE holder_recheck, which stays the LAST code line before the fork"
     else
         bad "A21e a probe sits between holder_recheck and the fork (between='$(printf '%s' "$_between" | head -2 | tr '\n' ' ')' line='$_hr_linetext'), so the last liveness read is no longer last"

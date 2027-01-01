@@ -2231,8 +2231,10 @@ has_child() {
 head_epoch_for() {
     local sha="${1:-}" v
     [ -n "$sha" ] || return 1
-    run_bounded "$REAP_WT_GIT_TIMEOUT" "$GIT_OUT.ct" "$GIT_BIN" -C "$REPO_CANON" log -1 --format=%ct "$sha" || return 1
-    v="$(head -1 "$GIT_OUT.ct" 2>/dev/null | tr -d ' \t')"
+    # Holder checks run serially and read PS_OUT/CWD_OUT. Reuse the pass-owned
+    # git buffer so a failed or interrupted probe leaves no untracked sidecar.
+    run_bounded "$REAP_WT_GIT_TIMEOUT" "$GIT_OUT" "$GIT_BIN" -C "$REPO_CANON" log -1 --format=%ct "$sha" || return 1
+    v="$(head -1 "$GIT_OUT" 2>/dev/null | tr -d ' \t')"
     is_pos_int "$v" || return 1
     printf '%s\n' "$v"
 }
@@ -2914,10 +2916,20 @@ pr_state_load() {
     fi
     [ -n "$PR_DEAD_FILE" ] && rm -f "$PR_DEAD_FILE"
     limit="$REAP_WT_OPEN_PR_LIMIT"
-    pr_gh_call "$PR_OPEN_OUT" pr list --repo "$slug" --state open --limit "$limit" \
-        --json headRefName,state,number,headRefOid \
-        --jq "$PR_LIST_JQ"
-    rc=$?
+    # A single stalled request otherwise strands every registered checkout.
+    # Never discard a partial snapshot that could already contain a veto.
+    local attempt
+    for attempt in 1 2; do
+        pr_gh_call "$PR_OPEN_OUT" pr list --repo "$slug" --state open --limit "$limit" \
+            --json headRefName,state,number,headRefOid \
+            --jq "$PR_LIST_JQ"
+        rc=$?
+        if [ "$attempt" = 1 ] && [ "$rc" = 124 ] && [ -f "$PR_OPEN_OUT" ] && [ ! -s "$PR_OPEN_OUT" ]; then
+            log "GH open-pr-list timed out without rows for $slug — retrying once"
+        else
+            break
+        fi
+    done
     if [ "$rc" != 0 ]; then
         case "$rc" in
             4)
@@ -5573,7 +5585,7 @@ classify_one() {
 }
 
 # ── removal ────────────────────────────────────────────────────────────
-# holder_recheck <path> -> 0 when the deletion may proceed, 2 when it must be preserved.
+# holder_recheck <path> <sha> [branch] -> 0 when the deletion may proceed, 2 when it must be preserved.
 # Re-reads the ps and cwd tables (the pass's are ONE snapshot — re-running the rule over them could
 # never observe a change, so it would be an inert gate claiming a check it never ran) and re-applies
 # `holders_live`. Sets REMOVE_SKIP_VERDICT and logs on every preserve path.
@@ -5648,6 +5660,19 @@ holder_recheck() {
         log "REMOVE-SKIP $path it is NOW a ${PIN_VERDICT:-pin-tree} (${PIN_PROOF:-re-probed at removal}) — nothing removed, preserved"
         return 2
     fi
+    # A clean detached checkout can acquire an unreferenced commit during
+    # the census. Verify the exact HEAD and branch after the slow probes.
+    # Limit this local read to one second so a stall cannot age the census.
+    if [ -n "${3:-}" ]; then
+        local expected_ref="$3" identity
+        [ "$expected_ref" != "-" ] || expected_ref=HEAD
+        if ! identity="$(tb_timeout 1 "$GIT_BIN" -C "$path" rev-parse HEAD --symbolic-full-name HEAD 2>/dev/null)" ||
+                [ "$identity" != "$2"$'\n'"$expected_ref" ]; then
+            REMOVE_SKIP_VERDICT=head-changed
+            log "REMOVE-SKIP $path HEAD changed or unreadable since classification"
+            return 2
+        fi
+    fi
     return 0
 }
 
@@ -5698,7 +5723,7 @@ remove_one() {
     # but the window that matters is the TAIL — two `git status` calls and the ephemeral deletions
     # (up to REAP_WT_REMOVE_TIMEOUT each) sit between here and `git worktree remove`, and a shell
     # demoted as idle can pick up a child inside it. That is exactly "started working again".
-    holder_recheck "$path" "$sha" || { rm -f "$out"; return 2; }
+    holder_recheck "$path" "$sha" "$br" || { rm -f "$out"; return 2; }
 
     # Re-check #1 — before ANY deletion. Without this, a checkout that grew an
     # ignored artifact since classification would lose its ephemerals to the
@@ -5930,7 +5955,7 @@ remove_one() {
         rm -f "$out"; return 2
     fi
     # ⛔ THIS ONE STAYS LAST — literally the last code line before the fork (cycle 4 P1).
-    holder_recheck "$path" "$sha" || { rm -f "$out"; return 2; }
+    holder_recheck "$path" "$sha" "$br" || { rm -f "$out"; return 2; }
 
     run_bounded "$REAP_WT_REMOVE_TIMEOUT" "$out" "$GIT_BIN" -C "$REPO_CANON" worktree remove "$path"
     rc=$?

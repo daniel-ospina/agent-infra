@@ -898,7 +898,7 @@ def group_tasks(base, fields):
     tids = os.listdir(tasks)
     # stat field 20 counts threads, including the leader. Fields start at 3.
     if len(fields) < 18 or fields[17] != str(len(tids)).encode() or os.path.basename(base) not in tids:
-        keep("census-unreadable")
+        raise ProcessLookupError("inconsistent task list")
     return [os.path.join(tasks, tid) for tid in tids]
 
 def process_stat(base):
@@ -974,17 +974,23 @@ def check_live():
     counts = {"kthreads": 0, "other_uid": 0, "privileged": 0}
     saw_self = False
     for pid in pids:
-        try:
-            if check_process(pid, counts) and pid == self_pid:
-                saw_self = True
-        except (FileNotFoundError, ProcessLookupError):
-            if pid not in os.listdir(proc):
-                continue
-            fields = process_stat(os.path.join(proc, pid))
-            if fields[:1] == [b"Z"]:
-                check_exited_group(os.path.join(proc, pid), fields)
-                continue
-            raise
+        # A worker can exit between listing task/ and reading its cwd or fd.
+        # Repeat the whole group so a replacement worker's holds are checked.
+        # A positive hold, permission error or persistent gap still vetoes.
+        for attempt in range(3):
+            try:
+                if check_process(pid, counts) and pid == self_pid:
+                    saw_self = True
+                break
+            except (FileNotFoundError, ProcessLookupError):
+                if pid not in os.listdir(proc):
+                    break
+                fields = process_stat(os.path.join(proc, pid))
+                if fields[:1] == [b"Z"]:
+                    check_exited_group(os.path.join(proc, pid), fields)
+                    break
+                if attempt == 2:
+                    raise
     if not saw_self:
         keep("census-unreadable")
     return counts

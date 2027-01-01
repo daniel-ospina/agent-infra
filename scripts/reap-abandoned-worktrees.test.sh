@@ -1270,6 +1270,50 @@ case_tasks() {
     return $((CASE_FAIL > 0))
 }
 
+# Make the worker vanish after enumeration but before its cwd read. A fresh
+# enumeration must see the replacement worker, including its private holds.
+case_task_churn() {
+    local path pid
+    newfixture churn || return 1
+    UNDER_TEST="$FB/reaper"
+    ln -s "$HERE/lib" "$FB/lib" || return 1
+    awk '
+        /^    tids = os.listdir\(tasks\)/ {
+            print "    pending = os.path.join(base, \"new-worker\")"
+            print "    if os.path.isdir(pending):"
+            print "        os.rename(pending, os.path.join(tasks, \"15\"))"
+            print "        os.replace(os.path.join(base, \"updated\"), os.path.join(base, \"stat\"))"
+        }
+        /^def check_task\(base, pid\):/ {
+            print
+            print "    if base.endswith(\"/task/13\"):"
+            print "        os.rename(base, os.path.join(os.path.dirname(base), \"14\"))"
+            next
+        }
+        {print}
+    ' "$1" >"$UNDER_TEST" || return 1
+    path="$FB/root/old"; pid="$FB/proc/11"
+    mkdir -p "$path" "$pid/task/13/fd" || return 1
+    age_path "$path" 400
+    sed 's/ 1$/ 2/' "$pid/stat" >"$FB/two" && mv "$FB/two" "$pid/stat" || return 1
+    ln -s / "$pid/task/13/cwd" && ln -s "$path/held" "$pid/task/13/fd/7" || return 1
+    pass "$FB" --include-gitless --apply
+    [ "$OUT_RC" = 0 ] && [ -d "$path" ] && [ -d "$pid/task/14" ] && grep -q 'reason=live-fd' <<<"$OUT"
+    case_check "$?" "a replacement worker's private fd still vetoes removal"
+    unlink "$pid/task/14/fd/7" && mv "$pid/task/14" "$pid/task/13" || return 1
+    pass "$FB" --include-gitless --apply
+    [ "$OUT_RC" = 0 ] && [ ! -d "$path" ] && [ -d "$pid/task/14" ] && grep -qF "REAPED $path " <<<"$OUT"
+    case_check "$?" "a complete clean retry recovers from worker exit"
+    mkdir -p "$path" "$pid/new-worker/fd" || return 1
+    age_path "$path" 400
+    ln -s "$path" "$pid/new-worker/cwd" || return 1
+    sed 's/ 2$/ 3/' "$pid/stat" >"$pid/updated" || return 1
+    pass "$FB" --include-gitless --apply
+    [ "$OUT_RC" = 0 ] && [ -d "$path" ] && [ -d "$pid/task/15" ] && grep -q 'reason=live-cwd' <<<"$OUT"
+    case_check "$?" "a thread-count mismatch requires a fresh scan including the new worker"
+    return $((CASE_FAIL > 0))
+}
+
 # pthread_exit ends only the leader. Keep the worker and its actual kernel fd
 # alive until the delegate has returned, with no tree path in the holder's argv.
 case_worker() {
@@ -1560,6 +1604,7 @@ expect_pass "Q census visibility" case_visibility "$OWNER"
 if [ "$(id -u)" != 0 ]; then
     expect_pass "Q unprivileged restrictions" case_restricted "$OWNER"
 fi
+expect_pass "Q worker churn" case_task_churn "$OWNER"
 expect_pass "Q incomplete and fully exited task groups" case_tasks "$OWNER"
 if [ -d /proc/self/task ]; then
     expect_pass "R an exited leader with a live worker holding a file" case_worker "$OWNER"

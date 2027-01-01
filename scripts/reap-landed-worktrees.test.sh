@@ -142,9 +142,10 @@ assert_contains "$OUT" "mode=dry-run" "B: no mode flag means dry-run"
 
 # ── C. --apply: the checkout goes, the BRANCH REF STAYS, the admin record goes ──────────────────
 C="$(newbase C)"; mkfixture "$C" || exit 1
+git -C "$R" tag fix/landed HEAD || exit 1
 run_sut "$C" --repo "$R" --apply
 assert_eq "$SUT_RC" 0 "C: an apply pass exits 0"
-assert_contains "$OUT" "REMOVED path=$R/.worktrees/landed" "C: the landed checkout is removed"
+assert_contains "$OUT" "REMOVED path=$R/.worktrees/landed branch=fix/landed " "C: the landed checkout is removed even with a same-name tag"
 assert_contains "$OUT" "removed=1" "C: the pass ledger says 1"
 [ -d "$R/.worktrees/landed" ] && bad "C: the directory survived --apply" || ok "C: the checkout directory is gone"
 git -C "$R" rev-parse --verify --quiet refs/heads/fix/landed >/dev/null \
@@ -156,6 +157,31 @@ git -C "$R" worktree list --porcelain | grep -qxF "worktree $R/.worktrees/landed
 [ -d "$R/.worktrees/ahead" ] && ok "C: the ahead tree is untouched by --apply" || bad "C: the ahead tree was removed"
 [ -d "$R/.worktrees/held" ] && ok "C: the held tree is untouched by --apply" || bad "C: the held tree was removed"
 [ -d "$R/.worktrees/notaworktree" ] && ok "C: the non-worktree directory is untouched" || bad "C: the plain directory was removed"
+
+# A detached review checkout at the same commit still needs the registered
+# reaper's PR veto, even if it detached after the first branch read.
+C2="$(newbase C2)"; mkfixture "$C2" || exit 1
+git -C "$R" worktree add -q --detach "$R/.worktrees/drainer/old" HEAD || exit 1
+git -C "$R" worktree add -q --detach "$R/.worktrees/review-mut-42" HEAD || exit 1
+cat >"$C2/move" <<'SHIM'
+#!/bin/sh
+case "$2:$3" in
+    */.worktrees/landed:status) git -C "$2" checkout -q --detach || exit 1 ;;
+esac
+exec git "$@"
+SHIM
+chmod +x "$C2/move"
+GIT_BIN="$C2/move" run_sut "$C2" --repo "$R" --apply
+assert_eq "$SUT_RC" 0 "C2: detaching during inspection is a preserve"
+assert_contains "$OUT" "detail=head-moved" "C2: same-SHA detach invalidates the landed decision"
+for name in drainer/old review-mut-42; do
+    assert_contains "$OUT" "reason=detached path=$R/.worktrees/$name head=$(git -C "$R" rev-parse --short=12 HEAD) owner=pi-reap-worktrees" \
+        "C2: $name requires the registered reaper's PR check"
+done
+for name in drainer/old review-mut-42 landed; do
+    [ -d "$R/.worktrees/$name" ] && [ "$(git -C "$R/.worktrees/$name" rev-parse --abbrev-ref HEAD)" = HEAD ] \
+        && ok "C2: $name left to the registered reaper" || bad "C2: missing detached $name"
+done
 
 # ── D. fail-closed: an unreadable census reaps NOTHING (even with --apply) ──────────────────────
 D="$(newbase D)"; mkfixture "$D" || exit 1
