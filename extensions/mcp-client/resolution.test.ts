@@ -1986,6 +1986,23 @@ await test("scopeToolArguments injects the repo graph on read and write calls an
   });
   equal(excludedRead.ok, true, "excluded v2 tool is not falsely refused on a read-only route");
   equal((excludedRead.arguments as Record<string, unknown>).graph, undefined);
+  for (const toolName of ["tortoise_admin_tool", "tortoise_write_tool"]) {
+    const excludedWorkspace = scopeToolArguments(readOnlyRoute, toolName, {
+      name: "configure_workspace_source",
+      arguments: { source: "github", action: "list" },
+    });
+    equal(excludedWorkspace.ok, true, `${toolName} excluded workspace tool is not refused on a read-only route`);
+    equal((excludedWorkspace.arguments as Record<string, unknown>).graph, undefined);
+  }
+  const ambiguousRoute = resolveTortoiseRoute(
+    agentInfraRepo({ write_graph: "g1", read_graphs: ["g1", "g2"] }, "consumer-app").nested,
+  );
+  const excludedAmbiguous = scopeToolArguments(ambiguousRoute, "tortoise_read_tool", {
+    name: "list_workspace_sources",
+    arguments: {},
+  });
+  equal(excludedAmbiguous.ok, true, "excluded v2 tool is not refused on an ambiguous read route");
+  equal((excludedAmbiguous.arguments as Record<string, unknown>).graph, undefined);
 
   const noneRoute = { kind: "none" };
   const untouched = { query: "x" };

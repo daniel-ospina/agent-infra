@@ -354,6 +354,20 @@ export function scopeToolArguments(route, toolName, params) {
   if (!route || route.kind === "none") return { ok: true, arguments: params };
   if (route.kind === "error") return { ok: false, error: `Tortoise route refused: ${route.reason}` };
   if (!toolName || GRAPH_ARGUMENT_EXCLUDED.has(toolName)) return { ok: true, arguments: params };
+  // The hosted v2 surface wraps deferred tools in tortoise_*_tool(name=…).
+  // Mirrors Tortoise mcp_bridge._inject_graph_argument: unwrap the inner name
+  // before tier resolution so excluded workspace-surface tools are never
+  // injected with a graph OR falsely refused on read-only/ambiguous routes.
+  if (
+    DISPATCHER_TOOLS.has(toolName) &&
+    params &&
+    typeof params === "object" &&
+    !Array.isArray(params) &&
+    typeof params.name === "string" &&
+    GRAPH_ARGUMENT_EXCLUDED.has(params.name)
+  ) {
+    return { ok: true, arguments: params };
+  }
   let expected;
   try {
     expected = graphForToolCall(route, toolName);
@@ -383,12 +397,6 @@ export function scopeToolArguments(route, toolName, params) {
     };
   }
   const args = params && typeof params === "object" && !Array.isArray(params) ? { ...params } : {};
-  // The hosted v2 surface wraps deferred tools in tortoise_*_tool(name=…).
-  // Mirrors Tortoise mcp_bridge._inject_graph_argument: unwrap the inner name
-  // before applying GRAPH_ARGUMENT_EXCLUDED (workspace-surface tools take no graph).
-  if (DISPATCHER_TOOLS.has(toolName) && typeof args.name === "string" && GRAPH_ARGUMENT_EXCLUDED.has(args.name)) {
-    return { ok: true, arguments: params };
-  }
   if (DISPATCHER_TOOLS.has(toolName) && args.arguments && typeof args.arguments === "object" && !Array.isArray(args.arguments)) {
     const nested = args.arguments;
     if (Object.prototype.hasOwnProperty.call(nested, "graph") && nested.graph !== undefined && nested.graph !== null) {
