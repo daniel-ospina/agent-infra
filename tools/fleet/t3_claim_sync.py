@@ -81,6 +81,7 @@ import argparse
 import contextlib
 import fcntl
 import json
+import math
 import os
 import re
 import subprocess
@@ -122,7 +123,7 @@ def _env_float(name: str, default: float) -> float:
         val = float(raw)
     except (TypeError, ValueError):
         return default
-    return val if val > 0 else default
+    return val if math.isfinite(val) and val > 0 else default
 
 
 def _env_int(name: str, default: int) -> int:

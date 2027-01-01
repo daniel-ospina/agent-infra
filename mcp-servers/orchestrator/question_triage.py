@@ -1196,14 +1196,19 @@ def _git_fetch_snapshot(root: str, remote: str,
         return _run_git(args, cwd=cwd, input_bytes=input_bytes,
                         timeout=min(GIT_TIMEOUT_S, remaining))
 
+    if time.monotonic() >= deadline:
+        return None, "TimeoutExpired: receipt snapshot time budget exhausted"
     try:
         os.makedirs(root, exist_ok=True)
         tmp = tempfile.mkdtemp(prefix=".git-snap-", dir=root)
     except OSError as exc:
         return None, "snapshot scratch setup failed: %s: %s" % (type(exc).__name__, exc)
     try:
+        remaining_init = deadline - time.monotonic()
+        if remaining_init <= 0:
+            return None, "TimeoutExpired: receipt snapshot time budget exhausted"
         try:
-            _git_init_bare(tmp)
+            _git_init_bare(tmp, timeout=min(GIT_TIMEOUT_S, remaining_init))
         except Exception as exc:  # noqa: BLE001
             return None, "snapshot init failed: %s: %s" % (type(exc).__name__, exc)
         refspecs = [
@@ -1277,9 +1282,9 @@ def _ref_moved(remote: str, ref: str, expected_sha: str) -> bool:
     return mapping.get(ref, "") != (expected_sha or "")
 
 
-def _git_init_bare(path: str) -> None:
+def _git_init_bare(path: str, timeout: float = GIT_TIMEOUT_S) -> None:
     os.makedirs(path, exist_ok=True)
-    rc, _out, err = _run_git(["init", "--bare", "-q", path])
+    rc, _out, err = _run_git(["init", "--bare", "-q", path], timeout=timeout)
     if rc != 0:
         raise _GitOpError("git init --bare failed: %s"
                           % err.decode("utf-8", "replace").strip()[:240])
@@ -1917,13 +1922,17 @@ class ReceiptStore:
         deadline = time.monotonic() + GIT_SNAPSHOT_BUDGET_S
         last_err = "unmeasured"
         for _attempt in range(GIT_SNAPSHOT_ATTEMPTS):
+            if time.monotonic() >= deadline:
+                last_err = "TimeoutExpired: receipt snapshot time budget exhausted"
+                break
             blobs, serr = _git_fetch_snapshot(self.root, self.remote, deadline)
             if serr == "moved":
                 last_err = "ref moved during read"
                 continue
             if serr is not None:
                 return [], {}, serr
-            assert blobs is not None
+            if blobs is None:
+                return [], {}, "snapshot returned no data"
             tomb_bytes = blobs.get(TOMBSTONE_REF)
             if tomb_bytes is None:
                 tombs = _empty_tombstones()
@@ -2850,7 +2859,7 @@ class ReceiptStore:
         """One local+remote scan pass shared by scan() and list_open_receipts()."""
         if not self.remote:
             recs, errs = self._local_scan_raw()
-            return recs, errs, [], [], recs, errs, None
+            return recs, errs, [], [], list(recs), list(errs), None
         canonical_recs, canonical_err = self._canonical_all()
         retry_entries, retry_errors = self._retry_entries()
         local_recs, local_errors = self._local_scan_raw()

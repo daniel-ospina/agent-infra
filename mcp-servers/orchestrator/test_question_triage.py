@@ -5429,10 +5429,12 @@ def test_5125_snapshot_uses_one_wildcard_fetch_and_one_final_ls_remote(tmp_path,
     assert {r["receipt_id"] for r in recs} >= {"r-5125-arch", "r-5125-open"}
     assert ops["fetch"] == 1 and ops["ls-remote"] == 1, ops
     assert ops["cat-file"] == 1, ops
-    # Both the archived receipt and the active OPEN hold stay visible through list-open.
+    # Both the archived receipt and the active OPEN hold stay visible through list-open,
+    # and the CLI path itself stays at exactly one fetch + one final ls-remote.
     listed = qt.list_open_receipts(store=store)
     assert listed["exit_code"] == 10
     assert [r["receipt_id"] for r in listed["receipts"]] == ["r-5125-open"]
+    assert ops["fetch"] == 2 and ops["ls-remote"] == 2, ops
 
 
 def test_5125_snapshot_movement_retries_then_accepts_complete_snapshot(tmp_path, monkeypatch):
@@ -5481,11 +5483,22 @@ def test_5125_snapshot_movement_exhaustion_and_budget_fail_closed(tmp_path, monk
     assert failed["exit_code"] == 3 and failed["authoritative"] is False
     assert failed["lookup_status"] == "unmeasured"
     assert "budget exhausted" in str(failed.get("errors"))
-    # A past deadline refuses before any remote read rather than accepting stale data.
+    # A past deadline refuses before any remote read rather than accepting stale data
+    # or spawning git operations that could overrun the outer 30 s refusal.
+    assert 0 < qt.GIT_SNAPSHOT_BUDGET_S < 30
     monkeypatch.setattr(qt, "_git_fetch_snapshot", real_snapshot)
+    calls_before = calls["n"]
+    git_calls = {"n": 0}
+    real_git = qt._run_git
+    def counted_git(args, **kw):
+        git_calls["n"] += 1
+        return real_git(args, **kw)
+    monkeypatch.setattr(qt, "_run_git", counted_git)
     blobs, err = qt._git_fetch_snapshot(str(tmp_path / "cache-5125-budget"), remote,
                                         time.monotonic() - 1)
     assert blobs is None and "budget exhausted" in err
+    assert git_calls["n"] == 0, git_calls
+    assert calls["n"] == calls_before
 
 
 def test_5125_list_open_scan_bundle_dedups_local_reads_and_keeps_retry_visible(
@@ -5516,3 +5529,14 @@ def test_5125_list_open_scan_bundle_dedups_local_reads_and_keeps_retry_visible(
     assert "r-5125-off" in [r["receipt_id"] for r in listed["receipts"]]
     assert listed.get("errors")
     assert scan_locals["n"] == 1 and retry_reads["n"] == 1, (scan_locals, retry_reads)
+
+
+def test_5125_snapshot_corrupt_tombstone_fails_closed(tmp_path):
+    remote = _git_remote(tmp_path, "remote-5125-bad-tomb.git")
+    store = _remote_store(tmp_path, remote, host="host-a", root="cache-5125-bad-tomb")
+    _open_gate(store, "r-5125-keep", origin_thread_id="mcp:kt", issue_ref="agent-infra#5125")
+    _git_push_file(remote, qt.TOMBSTONE_REF, "tombstones.json", b"{not-valid-json")
+    listed = qt.list_open_receipts(store=store)
+    assert listed["exit_code"] == 3 and listed["authoritative"] is False
+    assert listed["lookup_status"] == "unmeasured"
+    assert "tombstones unreadable" in str(listed.get("errors"))
