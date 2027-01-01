@@ -7290,6 +7290,183 @@ T12_RC=$?
   && ok "harness_apply refuses empty HARNESS_PIN_FILE before worktree creation (rc=$T12_RC)" \
   || bad "harness_apply mishandled empty HARNESS_PIN_FILE (rc=$T12_RC): $T12_OUT"
 
+# ── #5146: seed mirrors the declared depth-1 surface and refreshes .harness-provenance ────────────
+say_case "T5146 seed mirrors the declared depth-1 surface and refreshes .harness-provenance"
+S5146="$T/t5146-sup-repo"; O5146="$T/t5146-sup-o"; H5146="$T/t5146-sup-home"
+mkdir -p "$S5146/scripts/orchestrator-harness" "$S5146/retired" "$O5146" "$H5146" "$T/t5146-sup-pin"
+git init -q "$S5146" >/dev/null 2>&1
+if [ "$(git -C "$S5146" symbolic-ref --short HEAD 2>/dev/null || true)" != main ]; then git -C "$S5146" symbolic-ref HEAD refs/heads/main; fi
+git -C "$S5146" config user.email test@test.local; git -C "$S5146" config user.name test
+git -C "$S5146" config commit.gpgsign false
+cp "$HERE/orchestrator-harness/harness-provenance.sh" "$S5146/scripts/orchestrator-harness/harness-provenance.sh"
+chmod +x "$S5146/scripts/orchestrator-harness/harness-provenance.sh"
+printf '#!/bin/bash\necho new orch\n' > "$S5146/scripts/orchestrator-harness/orch-loop.sh"; chmod +x "$S5146/scripts/orchestrator-harness/orch-loop.sh"
+printf '#!/usr/bin/env python3\nprint("red")\n' > "$S5146/scripts/orchestrator-harness/red-triage.py"
+printf 'export const helper = 1\n' > "$S5146/scripts/orchestrator-harness/helper.mjs"
+printf '#!/bin/bash\nexit 0\n' > "$S5146/scripts/orchestrator-harness/gh-app-token"; chmod +x "$S5146/scripts/orchestrator-harness/gh-app-token"
+printf '#!/bin/bash\necho retired\n' > "$S5146/scripts/orchestrator-harness/retired-old.sh"
+printf 'doc\n' > "$S5146/scripts/orchestrator-harness/README.md"
+git -C "$S5146" add -A >/dev/null 2>&1
+git -C "$S5146" commit -q -m "seed surface" >/dev/null 2>&1
+SHA5146="$(git -C "$S5146" rev-parse HEAD)"
+printf 'old orch\n' > "$O5146/orch-loop.sh"
+printf 'retired python extra\n' > "$O5146/pr-doctor.py"
+printf 'local note\n' > "$O5146/notes.txt"
+: > "$T/t5146-sup-keys.env"
+A5146_OUT="$(PATH="$T/bin:$PATH" CELL_HOME="$H5146" ENV_FILE="$T/t5146-sup-keys.env" SESSION="t5146-sup-$$" \
+  O="$O5146" REPO="$AI" OR="daniel-ospina/agent-infra" SCOPE=own \
+  HARNESS="$S5146/scripts/orchestrator-harness" HARNESS_REPO="$S5146" HARNESS_REF=main HARNESS_FETCH=0 \
+  HARNESS_PIN_DIR="$T/t5146-sup-pin" HARNESS_PIN_FILE="$T/t5146-sup-path" \
+  bash "$SUP" apply 2>&1)"; A5146_RC=$?
+[ "$A5146_RC" -eq 0 ] && ok "T5146: plain apply seeds from the pin tree (rc=0)" || bad "T5146: apply failed rc=$A5146_RC: $A5146_OUT"
+[ -f "$O5146/red-triage.py" ] && ok "T5146: a NEW shipped .py driver is seeded into \$O" || bad "T5146: red-triage.py was not seeded"
+[ -f "$O5146/helper.mjs" ] && ok "T5146: a NEW shipped .mjs file is seeded into \$O" || bad "T5146: helper.mjs was not seeded"
+[ -f "$O5146/gh-app-token" ] && [ -x "$O5146/gh-app-token" ] && ok "T5146: extensionless gh-app-token is seeded executable" || bad "T5146: gh-app-token missing/non-exec"
+[ ! -e "$O5146/pr-doctor.py" ] && ok "T5146: a RETIRED .py extra is mirrored away from \$O" || bad "T5146: stale pr-doctor.py survived the seed"
+[ -f "$O5146/notes.txt" ] && ok "T5146: an undeclared local extra is KEPT (nothing local is deleted)" || bad "T5146: local notes.txt was deleted"
+[ -f "$O5146/.harness-provenance" ] && ok "T5146: .harness-provenance is written by the seed" || bad "T5146: .harness-provenance missing after seed"
+[ "$(sed -n 's/^commit=//p' "$O5146/.harness-provenance" 2>/dev/null | sed -n '1p')" = "$SHA5146" ] \
+  && ok "T5146: the provenance record names the seeded commit" \
+  || bad "T5146: provenance commit is '$(sed -n 's/^commit=//p' "$O5146/.harness-provenance" 2>/dev/null | sed -n '1p')', want $SHA5146"
+grep -q '  red-triage.py$' "$O5146/.harness-provenance" 2>/dev/null \
+  && ok "T5146: the provenance manifest names the newly seeded files" \
+  || bad "T5146: provenance manifest omits red-triage.py"
+[ "$(sed -n 's/.*"commit": *"\([^"]*\)".*/\1/p' "$O5146/.agent-infra-stamp.json" 2>/dev/null | sed -n '1p')" = "$SHA5146" ] \
+  && ok "T5146: the legacy stamp agrees with the provenance record" \
+  || bad "T5146: legacy stamp disagrees with provenance"
+A5146_DRIFT="$(HOME="$H5146" CELL_HOME="" HARNESS_PIN_FILE="" HARNESS_PIN="" HARNESS_PIN_DIR="" \
+  O="$O5146" bash "$HERE/orchestrator-harness/check-deployed-drift.sh" --o "$O5146" --repo "$S5146" \
+  --ref main --rel scripts/orchestrator-harness --no-fetch 2>&1)"; A5146_DRC=$?
+[ "$A5146_DRC" -eq 0 ] && case "$A5146_DRIFT" in *"harness=current"*) true ;; *) false ;; esac \
+  && ok "T5146: check-deployed-drift grades the seeded \$O clean (harness=current)" \
+  || bad "T5146: seeded \$O still drifted (rc=$A5146_DRC): $A5146_DRIFT"
+# seed-check: the same provenance gate the convergence leg calls (0 safe / 1 edit / 2 unknown).
+SC5146_RUN() { # <o-dir> -> SC5146_RC/SC5146_OUT
+  SC5146_OUT="$(PATH="$T/bin:$PATH" CELL_HOME="$H5146" ENV_FILE="$T/t5146-sup-keys.env" O="$1" REPO="$AI" \
+    OR="daniel-ospina/agent-infra" SCOPE=own HARNESS="$S5146/scripts/orchestrator-harness" \
+    HARNESS_REPO="$S5146" HARNESS_REF=main HARNESS_FETCH=0 \
+    HARNESS_PIN_DIR="$T/t5146-sup-pin" HARNESS_PIN_FILE="$T/t5146-sup-path" bash "$SUP" seed-check 2>&1)"; SC5146_RC=$?
+}
+SC5146_RUN "$O5146"
+[ "$SC5146_RC" -eq 0 ] && ok "T5146: seed-check on the seeded \$O is safe (rc=0)" || bad "T5146: seed-check refused a clean seeded \$O: $SC5146_OUT"
+# A non-write-set source file (README.md) changed upstream must NOT read as an edit and block the
+# seed — the check gets the SAME skip list the seed writes with.
+printf 'doc changed upstream\n' > "$S5146/scripts/orchestrator-harness/README.md"
+printf 'old readme in O\n' > "$O5146/README.md"
+SC5146_RUN "$O5146"
+[ "$SC5146_RC" -eq 0 ] && ok "T5146: seed-check skips non-write-set files (README.md changed upstream is not an edit)" \
+  || bad "T5146: seed-check flagged a README.md the seed never writes (rc=$SC5146_RC): $SC5146_OUT"
+printf '#!/usr/bin/env python3\nprint("hand edit")\n' >> "$O5146/red-triage.py"
+SC5146_RUN "$O5146"
+[ "$SC5146_RC" -eq 1 ] && case "$SC5146_OUT" in *UNCOMMITTED-EDIT*) true ;; *) false ;; esac \
+  && ok "T5146: seed-check flags a hand edit in \$O (rc=1)" || bad "T5146: seed-check missed a hand edit (rc=$SC5146_RC): $SC5146_OUT"
+cp "$S5146/scripts/orchestrator-harness/red-triage.py" "$O5146/red-triage.py"
+# Stamp-only $O (the pre-#5146 cell shape: apply wrote only the stamp, no .harness-provenance).
+O5146S="$T/t5146-sup-stamponly"; mkdir -p "$O5146S"
+for _f5146 in "$S5146/scripts/orchestrator-harness"/*; do
+  case "${_f5146##*/}" in *.sh|*.py|*.mjs|gh-app-token) cp "$_f5146" "$O5146S/" ;; esac
+done
+P5146S="$( ( cd "$O5146S" && for f in *.sh; do [ -f "$f" ] && sha256sum "$f"; done ) | sha256sum | awk '{print $1}' )"
+printf '{"commit":"%s","payloadSha256":"%s","agentInfraDirty":false}\n' "$SHA5146" "$P5146S" > "$O5146S/.agent-infra-stamp.json"
+SC5146_RUN "$O5146S"
+[ "$SC5146_RC" -eq 0 ] && case "$SC5146_OUT" in *"legacy stamp payload matches"*) true ;; *) false ;; esac \
+  && ok "T5146: seed-check accepts a stamp-only \$O whose payload matches the legacy stamp" \
+  || bad "T5146: seed-check refused a valid stamp-only \$O (rc=$SC5146_RC): $SC5146_OUT"
+printf '# tampered\n' >> "$O5146S/orch-loop.sh"
+SC5146_RUN "$O5146S"
+[ "$SC5146_RC" -eq 1 ] && ok "T5146: seed-check rejects a stamp-only \$O whose payload no longer matches" \
+  || bad "T5146: seed-check missed a stamp-only payload mismatch (rc=$SC5146_RC): $SC5146_OUT"
+# No record at all: cannot verify (rc=2), and a .py-only $O is NOT silently treated as empty.
+O5146N="$T/t5146-sup-norecord"; mkdir -p "$O5146N"; printf 'x\n' > "$O5146N/lone.py"
+SC5146_RUN "$O5146N"
+[ "$SC5146_RC" -eq 2 ] && ok "T5146: seed-check returns UNKNOWN (rc=2) for a record-less .py-only \$O" \
+  || bad "T5146: seed-check treated a record-less .py-only \$O as safe (rc=$SC5146_RC): $SC5146_OUT"
+# A record-less $O carrying only a nested declared shim is NOT empty either.
+O5146N2="$T/t5146-sup-norecord2"; mkdir -p "$O5146N2/gh-rest"; printf '#!/bin/bash\n' > "$O5146N2/gh-rest/gh"
+SC5146_RUN "$O5146N2"
+[ "$SC5146_RC" -eq 2 ] && ok "T5146: seed-check sees a nested-gh only \$O as non-empty (rc=2)" \
+  || bad "T5146: seed-check treated a nested-gh only \$O as empty (rc=$SC5146_RC): $SC5146_OUT"
+# Stamp-only: a tampered non-.sh declared file must be caught even though payloadSha256 covers *.sh.
+cp "$S5146/scripts/orchestrator-harness/orch-loop.sh" "$O5146S/orch-loop.sh"
+printf '# tampered py\n' >> "$O5146S/red-triage.py"
+SC5146_RUN "$O5146S"
+[ "$SC5146_RC" -eq 1 ] && ok "T5146: seed-check rejects a tampered stamp-only .py file (payload covers *.sh only)" \
+  || bad "T5146: seed-check missed a stamp-only .py edit (rc=$SC5146_RC): $SC5146_OUT"
+# Provenance-recorded retired file: safe deletion when its live hash matches the record; a hand edit
+# to that retired file makes seed-check refuse (the mirror loop would delete it).
+S5146R="$T/t5146-retire-repo"; O5146R="$T/t5146-retire-o"; R5146H="$T/t5146-retire-home"
+mkdir -p "$S5146R/scripts/orchestrator-harness" "$O5146R" "$R5146H"
+git init -q "$S5146R" >/dev/null 2>&1; git -C "$S5146R" symbolic-ref HEAD refs/heads/main
+git -C "$S5146R" config user.email test@test.local; git -C "$S5146R" config user.name test; git -C "$S5146R" config commit.gpgsign false
+cp "$HERE/orchestrator-harness/harness-provenance.sh" "$S5146R/scripts/orchestrator-harness/harness-provenance.sh"
+chmod +x "$S5146R/scripts/orchestrator-harness/harness-provenance.sh"
+printf '#!/bin/bash\necho loop\n' > "$S5146R/scripts/orchestrator-harness/orch-loop.sh"
+printf '#!/bin/bash\necho retired\n' > "$S5146R/scripts/orchestrator-harness/retired-tool.sh"
+git -C "$S5146R" add -A >/dev/null 2>&1; git -C "$S5146R" commit -q -m seed >/dev/null 2>&1
+R5146_SHA="$(git -C "$S5146R" rev-parse HEAD)"
+RET5146_OUT="$(PATH="$T/bin:$PATH" CELL_HOME="$R5146H" ENV_FILE="$T/t5146-sup-keys.env" SESSION="t5146-ret-$$" \
+  O="$O5146R" REPO="$AI" OR="daniel-ospina/agent-infra" SCOPE=own \
+  HARNESS="$S5146R/scripts/orchestrator-harness" HARNESS_REPO="$S5146R" HARNESS_REF=main HARNESS_FETCH=0 \
+  HARNESS_PIN_DIR="$T/t5146-ret-pin" HARNESS_PIN_FILE="$T/t5146-ret-path" bash "$SUP" apply 2>&1)"
+[ $? -eq 0 ] && ok "T5146: retire fixture seeded cleanly" || bad "T5146: retire fixture apply failed: $RET5146_OUT"
+rm -f "$S5146R/scripts/orchestrator-harness/retired-tool.sh"
+SC5146_RET_OUT="$(PATH="$T/bin:$PATH" CELL_HOME="$R5146H" ENV_FILE="$T/t5146-sup-keys.env" O="$O5146R" REPO="$AI" \
+  HARNESS="$S5146R/scripts/orchestrator-harness" HARNESS_REPO="$S5146R" HARNESS_REF=main HARNESS_FETCH=0 \
+  HARNESS_PIN_DIR="$T/t5146-ret-pin" HARNESS_PIN_FILE="$T/t5146-ret-path" bash "$SUP" seed-check 2>&1)"; SC5146_RET_RC=$?
+[ "$SC5146_RET_RC" -eq 0 ] && ok "T5146: seed-check allows deleting a recorded retired file (hash matches)" \
+  || bad "T5146: seed-check refused safe deletion of recorded retired file (rc=$SC5146_RET_RC): $SC5146_RET_OUT"
+printf '# hand edit on retired file\n' >> "$O5146R/retired-tool.sh"
+SC5146_RET_OUT="$(PATH="$T/bin:$PATH" CELL_HOME="$R5146H" ENV_FILE="$T/t5146-sup-keys.env" O="$O5146R" REPO="$AI" \
+  HARNESS="$S5146R/scripts/orchestrator-harness" HARNESS_REPO="$S5146R" HARNESS_REF=main HARNESS_FETCH=0 \
+  HARNESS_PIN_DIR="$T/t5146-ret-pin" HARNESS_PIN_FILE="$T/t5146-ret-path" bash "$SUP" seed-check 2>&1)"; SC5146_RET_RC=$?
+[ "$SC5146_RET_RC" -eq 1 ] && ok "T5146: seed-check refuses deleting a hand-edited retired file (rc=1)" \
+  || bad "T5146: seed-check allowed deleting a hand-edited retired file (rc=$SC5146_RET_RC): $SC5146_RET_OUT"
+# Provenance write failure must fail closed BEFORE the legacy stamp changes (ordering guard).
+S5146F="$T/t5146-provfail-repo"; O5146F="$T/t5146-provfail-o"; F5146H="$T/t5146-provfail-home"
+mkdir -p "$S5146F/scripts/orchestrator-harness" "$O5146F" "$F5146H"
+git init -q "$S5146F" >/dev/null 2>&1; git -C "$S5146F" symbolic-ref HEAD refs/heads/main
+git -C "$S5146F" config user.email test@test.local; git -C "$S5146F" config user.name test; git -C "$S5146F" config commit.gpgsign false
+printf '#!/usr/bin/env bash\nif [ "${1:-}" = write ]; then echo "simulated provenance write failure" >&2; exit 1; fi\nexit 0\n' > "$S5146F/scripts/orchestrator-harness/harness-provenance.sh"
+chmod +x "$S5146F/scripts/orchestrator-harness/harness-provenance.sh"
+printf '#!/bin/bash\necho loop\n' > "$S5146F/scripts/orchestrator-harness/orch-loop.sh"
+git -C "$S5146F" add -A >/dev/null 2>&1; git -C "$S5146F" commit -q -m seed >/dev/null 2>&1
+printf 'version=1\ncommit=oldcommit\n' > "$O5146F/.harness-provenance"
+printf '{"commit":"oldcommit","payloadSha256":"old"}\n' > "$O5146F/.agent-infra-stamp.json"
+PF5146_OUT="$(PATH="$T/bin:$PATH" CELL_HOME="$F5146H" ENV_FILE="$T/t5146-sup-keys.env" SESSION="t5146-pf-$$" \
+  O="$O5146F" REPO="$AI" OR="daniel-ospina/agent-infra" SCOPE=own \
+  HARNESS="$S5146F/scripts/orchestrator-harness" HARNESS_REPO="$S5146F" HARNESS_REF=main HARNESS_FETCH=0 \
+  HARNESS_PIN_DIR="$T/t5146-pf-pin" HARNESS_PIN_FILE="$T/t5146-pf-path" bash "$SUP" apply 2>&1)"; PF5146_RC=$?
+[ "$PF5146_RC" -ne 0 ] && case "$PF5146_OUT" in *"could NOT be written"*) true ;; *) false ;; esac \
+  && ok "T5146: a provenance write failure fails the apply loudly" \
+  || bad "T5146: provenance write failure did not fail apply (rc=$PF5146_RC): $PF5146_OUT"
+[ "$(sed -n 's/.*"commit": *"\([^"]*\)".*/\1/p' "$O5146F/.agent-infra-stamp.json" 2>/dev/null | sed -n '1p')" = oldcommit ] \
+  && ok "T5146: …and the stamp is NOT advanced before the preferred provenance record (ordering guard)" \
+  || bad "T5146: stamp changed despite provenance write failure"
+
+# ── #5146: prune --pins-only reclaims superseded pins and touches NO caches/venvs ────────────────
+say_case "T5146 prune --pins-only reclaims old pins and leaves caches/venvs untouched"
+printf 'v2\n' >> "$S5146/scripts/orchestrator-harness/README.md"
+git -C "$S5146" add -A >/dev/null 2>&1; git -C "$S5146" commit -q -m "second" >/dev/null 2>&1
+NEW5146="$(git -C "$S5146" rev-parse HEAD)"
+PR5146="$T/t5146-pr"; mkdir -p "$PR5146/root/${SHA5146:0:12}/scripts/orchestrator-harness" "$PR5146/root/${NEW5146:0:12}/scripts/orchestrator-harness"
+printf '%s\n' "$PR5146/root/${NEW5146:0:12}/scripts/orchestrator-harness" > "$PR5146/pinfile"
+mkdir -p "$S5146/node_modules" "$S5146/.venv"; printf 'keep me\n' > "$S5146/node_modules/sentinel"; printf 'keep venv\n' > "$S5146/.venv/sentinel"
+PR5146_OUT="$(CELL_HOME="$H5146" ENV_FILE="$T/t5146-sup-keys.env" SESSION="t5146-pr-$$" O="$O5146" REPO="$S5146" \
+  HARNESS="$S5146/scripts/orchestrator-harness" HARNESS_REPO="$S5146" HARNESS_REF=main HARNESS_FETCH=0 \
+  HARNESS_PIN_DIR="$PR5146/root" HARNESS_PIN_FILE="$PR5146/pinfile" \
+  bash "$SUP" prune --pins-only 2>&1)"; PR5146_RC=$?
+[ "$PR5146_RC" -eq 0 ] && ok "T5146: prune --pins-only exits 0" || bad "T5146: prune --pins-only failed rc=$PR5146_RC: $PR5146_OUT"
+[ ! -d "$PR5146/root/${SHA5146:0:12}" ] && ok "T5146: the superseded pin child was reclaimed" || bad "T5146: old pin child survived --pins-only"
+[ -d "$PR5146/root/${NEW5146:0:12}" ] && ok "T5146: the active pin child is PRESERVED" || bad "T5146: active pin child was reclaimed"
+[ -f "$S5146/node_modules/sentinel" ] && [ -f "$S5146/.venv/sentinel" ] \
+  && ok "T5146: --pins-only touched NO caches or lane venvs" || bad "T5146: --pins-only swept caches/venvs"
+case "$PR5146_OUT" in *"caches, lane venvs and scratch were NOT touched"*) ok "T5146: --pins-only says what it did not touch" ;; \
+  *) bad "T5146: --pins-only did not report its scope: $PR5146_OUT" ;; esac
+CELL_HOME="$H5146" ENV_FILE="$T/t5146-sup-keys.env" O="$O5146" REPO="$S5146" HARNESS="$S5146/scripts/orchestrator-harness" \
+  HARNESS_REPO="$S5146" HARNESS_PIN_DIR="$PR5146/root" HARNESS_PIN_FILE="$PR5146/pinfile" \
+  bash "$SUP" prune --pins-only --caches >/dev/null 2>&1; PR5146_BAD=$?
+[ "$PR5146_BAD" -ne 0 ] && ok "T5146: --pins-only refuses to combine with --caches" || bad "T5146: --pins-only accepted --caches"
+
 echo "── Summary ───────────────────────────────────────────────────────"
 echo "  PASS=$PASS FAIL=$FAIL"
 [ "$FAIL" -eq 0 ] || { echo "  ❌ FAILURES — fix and re-run"; exit 1; }

@@ -89,6 +89,9 @@
 #                     adding it here keeps the "ONE VOCABULARY" claim above true — `harness-refresh.sh`
 #                     already spends 25 (`behind`) and 26 (`REFUSED blocked`), and re-using either
 #                     for a different fact is the two-vocabularies defect this header rejects.
+#                     `action=converged` also exits 10 (the pin was current; executing surfaces were
+#                     converged from the pin tree — agent-infra#5146), and a convergence failure is
+#                     `action=converge-failed` at 23.
 #   25  behind        on the ref's line but older, and this box has no materialiser to advance it
 #   27  REFUSED split-home  this pass would write the pin under a home its own controller does not
 #                     read — the unit's `$HOME` disagrees with the derivation, so the box is
@@ -145,6 +148,9 @@
 #   HARNESS_APPLY_FARM_CHECKER  the instrument to run (default <repo>/scripts/check-farm-drift.sh,
 #                            then <this file's dir>/check-farm-drift.sh — and NEVER a copy that lives
 #                            inside the farm being graded, see PREDICATE 4)
+#   HARNESS_APPLY_CELL_INSTALL  the pin-tree cell installer the convergence leg runs (default
+#                            <pin-tree-root>/pi-bootstrap/cell-install.sh; the suite points it at a
+#                            stub so no real installer runs)
 #   HARNESS_APPLY_ALARM      1|0 — consume the farm red (#4237): file ONE issue per (box, pinned head),
 #                            suppress the retry while nothing has changed, and close it on the first
 #                            clean grade (default 1). `0` records `alarm=disarmed` and calls nothing.
@@ -2416,6 +2422,245 @@ if [ "$PASS_MODE" = pin ]; then
     fi
 fi
 
+# ── PREDICATE 3b: CONVERGE THE EXECUTING SURFACES FROM THE PIN TREE (agent-infra#5146) ────────
+# ⛔ THE PIN IS NOT THE ONLY THING A CELL RUNS. Measured on pi-cell-4 (2026-12-30/31): the pin tree
+# was at origin/main (`2729a9de`) and this pass kept it there, while FOUR surfaces the box actually
+# executes stayed stale because the pin-path advance is `--pin-only` and nothing on the clock owned
+# them: the script/extension farm (`~/.pi/agent/scripts`, `~/.pi/agent/extensions`), the governed
+# checkout (`$AGENT_INFRA_PATH`, detached and 98 commits behind — the tree the farm was originally
+# copied from), `$O` (seeded once from an old pin and never re-seeded), and superseded pin worktrees
+# that `check-deployed-drift --surface` keeps grading against the ref. The result was a PERMANENT
+# `rc=24 farm-drift` whose printed remedy ("re-run the farm from a pin-consistent checkout") had no
+# owner and, if run from `$AGENT_INFRA_PATH`, farmed the SAME stale bytes again.
+#
+# ⛔ ONE OWNER, ONE TREE. The pass now converges those surfaces from the PIN TREE itself — the tree
+# this box is pinned to and already trusts — using the existing verbs rather than new copy logic:
+#   * farm/scripts + extensions/shared + skills/config: the pin tree's `pi-bootstrap/cell-install.sh`
+#     (`--verify` first — a read-back — and `--install` only when it differs), which is already
+#     idempotent, atomic per file, preserves local extras/secrets, and merges config rather than
+#     replacing it. It is run with INFRA_ROOT=the pin tree, never the stale checkout.
+#   * `$AGENT_INFRA_PATH`/governed checkout: `preserve_dirty` BY NAME first (the existing path), then
+#     `git merge --ff-only $REF_SHA` — only from behind, never ahead/diverged (PREDICATE 1 already
+#     refused those), and NEVER when an untracked path collides with an incoming file.
+#   * `$O`: the pin tree's `cloud-cell-supervisor.sh apply` — the verb `start` already uses — which is
+#     atomic per file and refuses when a controller is RUNNING (so a live loop is never disturbed or
+#     version-skewed; the seed is deferred to the next start). It is only invoked when `$O`'s record
+#     names a different commit, and only after the provenance checker proves `$O` carries no
+#     uncommitted edit this seed would overwrite.
+#   * superseded pin trees: the pin tree's `cloud-cell-supervisor.sh prune --pins-only` — the existing
+#     held-process/ownership-proofed reclaim path, narrowed so it touches no caches or venvs. A pin
+#     held by a live process is PRESERVED; the rest are reclaimed so `--surface` stops grading
+#     historical commits as if they were executing harness dirs.
+# ⛔ It runs only in PIN mode against a complete pin tree on Linux that carries the cell installer;
+# other boxes keep their existing path (the Mac/sync path farms through sync.sh -> setup.sh). A
+# controller is never signalled (the pass has no signal primitive) and a failure is a NAMED red
+# (`action=converge-failed`, rc=23), never a green no-op over a surface that did not converge.
+CONVERGED=0
+CONVERGE_FAILED=""
+CONVERGE_REMEDY=""
+converge_fail() { # <message> <remedy>
+    if [ -z "$CONVERGE_FAILED" ]; then
+        CONVERGE_FAILED="$1"; CONVERGE_REMEDY="$2"
+    else
+        log_line "converge: ALSO failed — $1"
+    fi
+}
+o_recorded_commit() {
+    local c=""
+    if [ -f "$O/.harness-provenance" ]; then
+        c="$(sed -n 's/^commit=//p' "$O/.harness-provenance" 2>/dev/null | sed -n '1p')"
+    fi
+    if [ -z "$c" ] && [ -f "$O/.agent-infra-stamp.json" ]; then
+        c="$(sed -n 's/.*"commit"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$O/.agent-infra-stamp.json" 2>/dev/null | sed -n '1p')"
+    fi
+    printf '%s' "$c"
+}
+if [ "$PASS_MODE" = pin ] && [ "$REC_PIN_TREE" != "none" ] \
+   && [ -n "${PIN_TREE_SHA:-}" ] && [ "${PIN_TREE_SHA:-}" = "${REF_SHA:-}" ]; then
+    CONV_PLATFORM="${ELDATO_PLATFORM:-$(uname -s 2>/dev/null || printf unknown)}"
+    CONV_PIN_HARNESS="$(head -1 "$PIN_PATH_FILE" 2>/dev/null)"
+    CONV_PIN_ROOT=""
+    if [ -n "$CONV_PIN_HARNESS" ] && [ -d "$CONV_PIN_HARNESS" ]; then
+        CONV_PIN_ROOT="$(git -C "$CONV_PIN_HARNESS" rev-parse --show-toplevel 2>/dev/null || true)"
+    fi
+    CONV_INSTALLER="${HARNESS_APPLY_CELL_INSTALL:-${CONV_PIN_ROOT:+$CONV_PIN_ROOT/pi-bootstrap/cell-install.sh}}"
+    if [ "$CONV_PLATFORM" != Linux ]; then
+        log_line "converge: SKIPPED — platform=$CONV_PLATFORM (cell surface convergence is Linux-only; the sync path owns other boxes)"
+    elif [ -z "$CONV_PIN_ROOT" ] || [ ! -f "$CONV_INSTALLER" ]; then
+        log_line "converge: SKIPPED — the pin tree at $REC_PIN_TREE carries no pi-bootstrap/cell-install.sh, so it cannot be the convergence source; farm/checkout/\$O not converged"
+    else
+        # (1) farm scripts + extensions + shared + skills/config, from the PIN TREE.
+        CONV_ALT=""
+        _acct="$(getent passwd "$(id -un)" 2>/dev/null | awk -F: 'NR==1{print $6}' || true)"
+        if [ -n "$_acct" ] && [ -d "$_acct" ]; then
+            _acct_p="$(cd "$_acct" 2>/dev/null && pwd -P)"
+            _cell_p="$(cd "$CELL_HOME" 2>/dev/null && pwd -P)"
+            [ -n "$_acct_p" ] && [ "$_acct_p" != "$_cell_p" ] && CONV_ALT="$_acct_p"
+        fi
+        _ci_out=""; _ci_rc=0
+        if [ -n "$CONV_ALT" ]; then
+            _ci_out="$(CELL_HOME="$CELL_HOME" CELL_ALT_HOMES="$CONV_ALT" INFRA_ROOT="$CONV_PIN_ROOT" bash "$CONV_INSTALLER" --verify 2>&1)"; _ci_rc=$?
+        else
+            _ci_out="$(CELL_HOME="$CELL_HOME" INFRA_ROOT="$CONV_PIN_ROOT" bash "$CONV_INSTALLER" --verify 2>&1)"; _ci_rc=$?
+        fi
+        if [ "$_ci_rc" -eq 0 ]; then
+            log_line "converge: farm + extensions match the pin tree ($CONV_PIN_ROOT)"
+        else
+            log_line "converge: the operational layer is stale vs the pin tree (verify rc=$_ci_rc) — installing from $CONV_PIN_ROOT"
+            printf '%s\n' "$_ci_out" | sed -n '1,20p' | while IFS= read -r _l; do log_line "converge:   $_l"; done
+            _ci_out=""; _ci_rc=0
+            if [ -n "$CONV_ALT" ]; then
+                _ci_out="$(CELL_HOME="$CELL_HOME" CELL_ALT_HOMES="$CONV_ALT" INFRA_ROOT="$CONV_PIN_ROOT" bash "$CONV_INSTALLER" --install 2>&1)"; _ci_rc=$?
+            else
+                _ci_out="$(CELL_HOME="$CELL_HOME" INFRA_ROOT="$CONV_PIN_ROOT" bash "$CONV_INSTALLER" --install 2>&1)"; _ci_rc=$?
+            fi
+            printf '%s\n' "$_ci_out" | sed -n '1,40p' | while IFS= read -r _l; do log_line "converge:   $_l"; done
+            if [ "$_ci_rc" -eq 0 ]; then
+                log_line "converge: farm + extensions converged from $CONV_PIN_ROOT"
+                CONVERGED=1
+            else
+                converge_fail "the pin-tree cell installer exited $_ci_rc — the farm/extensions did not converge" \
+                    "run: CELL_HOME='$CELL_HOME' INFRA_ROOT='$CONV_PIN_ROOT' bash '$CONV_INSTALLER' --install (fix the failure it prints), then re-run"
+            fi
+        fi
+        # (2) the governed checkout ($AGENT_INFRA_PATH on a cell) fast-forwards to the ref.
+        _co_before="$(git -C "$REPO" rev-parse --verify --quiet 'HEAD^{commit}' 2>/dev/null || true)"
+        if [ -n "$_co_before" ] && [ "$_co_before" = "$REF_SHA" ]; then
+            log_line "converge: checkout $REPO already at $REF ($(short "$REF_SHA"))"
+        elif [ -z "$_co_before" ]; then
+            converge_fail "cannot read HEAD of $REPO (git read failed), so the governed checkout could not be verified or advanced" \
+                "inspect git in $REPO (git status / rev-parse) and fix the read failure, then re-run"
+        else
+            _co_failed=0
+            _co_untracked=""; _co_incoming=""
+            if ! _co_u1="$(git -C "$REPO" ls-files --others --exclude-standard 2>/dev/null)" \
+               || ! _co_u2="$(git -C "$REPO" ls-files --others --ignored --exclude-standard 2>/dev/null)" \
+               || ! _co_incoming="$(git -C "$REPO" diff --name-only --diff-filter=d "$_co_before" "$REF_SHA" 2>/dev/null)"; then
+                _co_failed=1
+                converge_fail "cannot read the working tree/diff of $REPO to check for untracked collisions before advancing (git ls-files/diff failed)" \
+                    "inspect git in $REPO and fix the read failure, then re-run"
+            else
+                _co_untracked="$_co_u1
+$_co_u2"
+            fi
+            _co_blockers=""
+            if [ "$_co_failed" = 0 ] && [ -n "$_co_untracked" ] && [ -n "$_co_incoming" ]; then
+                while IFS= read -r _p; do
+                    [ -n "$_p" ] || continue
+                    case $'\n'"$_co_incoming"$'\n' in
+                        *$'\n'"$_p"$'\n'*)
+                            case " $_co_blockers " in *" $_p "*) ;; *) _co_blockers="$_co_blockers $_p" ;; esac ;;
+                    esac
+                done <<EOF_CO
+$_co_untracked
+EOF_CO
+            fi
+            if [ "$_co_failed" = 0 ] && [ -n "$_co_blockers" ]; then
+                _co_failed=1
+                converge_fail "checkout $REPO cannot fast-forward to $(short "$REF_SHA") — untracked path(s) collide with incoming commit:$_co_blockers" \
+                    "move or remove the colliding untracked path(s) (they are never deleted here), then re-run"
+            fi
+            if [ "$_co_failed" = 0 ]; then
+                _co_tracked_dirty=""
+                if ! _co_tracked_dirty="$(git -C "$REPO" status --porcelain --untracked-files=no 2>/dev/null)"; then
+                    _co_failed=1
+                    converge_fail "cannot read git status of $REPO before advancing (git status failed)" \
+                        "inspect git in $REPO and fix the read failure, then re-run"
+                elif [ -n "$_co_tracked_dirty" ]; then
+                    if [ -z "${PRESERVED_DIR:-}" ]; then
+                        PRESERVED_DIR="$STATE_DIR/harness-apply-preserved/$(date -u +%Y%m%dT%H%M%SZ)-$$"
+                    fi
+                    if preserve_dirty "$PRESERVED_DIR"; then
+                        log_line "converge: checkout $REPO dirty work preserved under $PRESERVED_DIR before advancing"
+                    else
+                        _co_failed=1
+                        converge_fail "checkout $REPO carries uncommitted work that could not be preserved, so it was not advanced" \
+                            "recover the work from $PRESERVED_DIR (changes.patch + changes.index.patch), fix the cause, then re-run"
+                    fi
+                fi
+            fi
+            if [ "$_co_failed" = 0 ]; then
+                _co_ff_out="$(git -C "$REPO" merge --ff-only "$REF_SHA" 2>&1)"; _co_ff_rc=$?
+                _co_after="$(git -C "$REPO" rev-parse --verify --quiet 'HEAD^{commit}' 2>/dev/null || true)"
+                if [ "$_co_ff_rc" -eq 0 ] && [ "$_co_after" = "$REF_SHA" ]; then
+                    log_line "converge: checkout $REPO fast-forwarded $(short "$_co_before") -> $(short "$REF_SHA")"
+                    HEAD_SHA="$REF_SHA"
+                    CONVERGED=1
+                else
+                    converge_fail "checkout $REPO did not fast-forward to $(short "$REF_SHA") (merge rc=$_co_ff_rc; HEAD=$(short "${_co_after:-unknown}")): $(printf '%s' "$_co_ff_out" | tr '\n' ' ' | cut -c1-120)" \
+                        "inspect 'git -C $REPO status' and 'git -C $REPO log --oneline -3', fix the blocker, then re-run"
+                fi
+            fi
+        fi
+        # (3) $O — seed from the pin tree only when its record is not at the ref, provenance says no
+        # uncommitted edit, and the supervisor's controller guard admits the seed (no live controller).
+        CONV_SUP="$CONV_PIN_ROOT/scripts/cloud-cell-supervisor.sh"
+        if [ ! -f "$CONV_SUP" ]; then
+            converge_fail "the pin tree carries no scripts/cloud-cell-supervisor.sh — cannot seed \$O" \
+                "install from a complete pin tree (cloud-cell-supervisor.sh present), then re-run"
+        elif [ "$(o_recorded_commit)" = "$REF_SHA" ]; then
+            log_line "converge: \$O already records $REF ($(short "$REF_SHA"))"
+        else
+            _o_seed_ok=0
+            _o_check_out="$(CELL_HOME="$CELL_HOME" O="$O" HARNESS_PIN="$PIN_SHA_FILE" HARNESS_PIN_FILE="$PIN_PATH_FILE" HARNESS_PIN_DIR="$PIN_ROOT" HARNESS_REPO="$REPO" HARNESS_REF="$REF" HARNESS_FETCH=0 bash "$CONV_SUP" seed-check 2>&1)"; _o_check_rc=$?
+            case "$_o_check_rc" in
+                0) _o_seed_ok=1 ;;
+                1) log_line "converge: NOT re-seeding \$O — it carries uncommitted edits the seed would overwrite; nothing was discarded:"
+                   printf '%s\n' "$_o_check_out" | sed -n '1,12p' | while IFS= read -r _l; do log_line "converge:   $_l"; done
+                   converge_fail "\$O carries uncommitted edits a seed would overwrite (so \$O stays on $(short "$(o_recorded_commit)") rather than $(short "$REF_SHA"))" \
+                       "recover or land the edits in $O (see check-deployed-drift / harness-provenance.sh show), then re-run" ;;
+                *) log_line "converge: NOT re-seeding \$O — cannot prove it carries no uncommitted edits (seed-check rc=$_o_check_rc); nothing was discarded:"
+                   printf '%s\n' "$_o_check_out" | sed -n '1,12p' | while IFS= read -r _l; do log_line "converge:   $_l"; done
+                   converge_fail "cannot prove \$O carries no uncommitted edits (seed-check rc=$_o_check_rc), so \$O was not re-seeded" \
+                       "inspect $O/.harness-provenance and .agent-infra-stamp.json (or run the pin tree's cloud-cell-supervisor.sh seed-check), then re-run" ;;
+            esac
+            if [ "$_o_seed_ok" = 1 ]; then
+                _o_seed_out="$(CELL_HOME="$CELL_HOME" O="$O" HARNESS_PIN="$PIN_SHA_FILE" HARNESS_PIN_FILE="$PIN_PATH_FILE" HARNESS_PIN_DIR="$PIN_ROOT" HARNESS_REPO="$REPO" HARNESS_REF="$REF" HARNESS_FETCH=0 bash "$CONV_SUP" apply 2>&1)"; _o_seed_rc=$?
+                if [ "$_o_seed_rc" -eq 0 ]; then
+                    _o_after="$(o_recorded_commit)"
+                    if [ "$_o_after" = "$REF_SHA" ]; then
+                        log_line "converge: \$O seeded from the pin tree ($(short "$REF_SHA"))"
+                        CONVERGED=1
+                    else
+                        converge_fail "the seeder exited 0 but \$O still records $(short "${_o_after:-none}") rather than $(short "$REF_SHA") — an exit code is not convergence" \
+                            "inspect \$O/.harness-provenance and \$O/.agent-infra-stamp.json, then re-run"
+                    fi
+                elif case "$_o_seed_out" in *'controller is RUNNING'*) true ;; *) false ;; esac; then
+                    log_line "converge: \$O seed DEFERRED — a controller is RUNNING (not signalled; the next start seeds \$O from the pin)"
+                else
+                    converge_fail "seeding \$O from the pin tree failed (rc=$_o_seed_rc): $(printf '%s' "$_o_seed_out" | tr '\n' ' ' | cut -c1-120)" \
+                        "run: CELL_HOME='$CELL_HOME' bash '$CONV_SUP' apply (fix the refusal it prints), then re-run"
+                fi
+            fi
+        fi
+        # (4) reclaim superseded pin trees (held pins preserved) so --surface grades one pin, not history.
+        if [ -f "$CONV_SUP" ] && [ -d "$PIN_ROOT" ]; then
+            _pb="$(ls -1d "$PIN_ROOT"/*/ 2>/dev/null | wc -l | tr -d ' ')"
+            _pr_out="$(CELL_HOME="$CELL_HOME" O="$O" HARNESS_PIN="$PIN_SHA_FILE" HARNESS_PIN_FILE="$PIN_PATH_FILE" HARNESS_PIN_DIR="$PIN_ROOT" HARNESS_REPO="$REPO" HARNESS_REF="$REF" HARNESS_FETCH=0 bash "$CONV_SUP" prune --pins-only 2>&1)"; _pr_rc=$?
+            _pa="$(ls -1d "$PIN_ROOT"/*/ 2>/dev/null | wc -l | tr -d ' ')"
+            if [ "$_pr_rc" -ne 0 ]; then
+                converge_fail "reclaiming superseded pin trees failed (rc=$_pr_rc): $(printf '%s' "$_pr_out" | tr '\n' ' ' | cut -c1-120)" \
+                    "run: CELL_HOME='$CELL_HOME' bash '$CONV_SUP' prune --pins-only (fix the refusal it prints), then re-run"
+            elif [ "$_pb" != "$_pa" ]; then
+                log_line "converge: reclaimed $((_pb - _pa)) superseded harness pin tree(s) under $PIN_ROOT (held pins preserved)"
+                CONVERGED=1
+            fi
+        fi
+    fi
+elif [ "$PASS_MODE" = pin ]; then
+    log_line "converge: SKIPPED — no pin tree at $REF to converge from"
+fi
+# A convergence failure is its own named red, recorded before the farm grade so an operator sees the
+# reason instead of a generic farm red (or a green tick over a surface that did not converge).
+if [ -n "$CONVERGE_FAILED" ]; then
+    REC_ACTION=converge-failed
+    REC_REMEDY="$CONVERGE_REMEDY"
+    finish 0 23 "converge: $CONVERGE_FAILED"
+fi
+if [ "$CONVERGED" = 1 ] && [ "$REC_ACTION" = none ]; then
+    REC_ACTION=converged
+fi
+
 # ── PREDICATE 4: THE FARM — the directory this box EXECUTES, which no other leg looks at ──────
 # ⛔ WHY THIS PREDICATE EXISTS (tortoise#10114, MEASURED 2026-11-03 on a cloud cell). This pass keeps
 # `$O` — the harness shell scripts — at the ref, and `check-deployed-drift.sh` grades exactly that
@@ -3180,6 +3425,10 @@ case "$REC_ACTION" in
             finish 1 10 "pin-repaired: the PIN RECORD now names the tree this box runs"
         fi
         finish 1 10 "advanced: the harness moved onto $REF" ;;
+    converged)
+        # The pin was already at the ref; the executing surfaces (farm/extensions, checkout, $O, and/or
+        # superseded pin trees) were converged onto it. 10 is the green "moved" code the unit accepts.
+        finish 1 10 "converged: executing surfaces brought onto $REF (pin already current)" ;;
     none)
         # ⛔ CURRENT IS NOT ENOUGH ON ITS OWN. A pin that names the ref tip while the PATH record
         # points at an older tree is `restart-pending` at best and a lie at worst; say which.
