@@ -31,7 +31,7 @@
 set -uo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-Q="$HERE/cloud-cell-quiesce.sh"
+Q="${QUIESCE_UNDER_TEST:-$HERE/cloud-cell-quiesce.sh}"
 [ -f "$Q" ] || { echo "❌ missing $Q"; exit 1; }
 
 PASS=0; FAIL=0; SKIP=0
@@ -576,6 +576,60 @@ grep -q '^supervisor:start' "$D/events" \
 grep -q 'HAD already run' "$D/out" \
   && ok "H5 the abort states the archive's own verdict, so 'nothing was at risk' cannot be inferred from it" \
   || bad "H5 the abort does not say whether the archive ran: $(grep -m2 'FATAL\|archive' "$D/out")"
+
+# ⛔ I) THE SEED ANNOUNCEMENT IS THIS RUN'S COPY, NOT A LISTING OF $O (#2346). $O already holds the
+# previous seed, so an unfiltered count proves only that the directory is populated; the old `|| true`
+# also discarded a wholly failed copy. These arms pin: (I1) a populated $O does not inflate the count,
+# (I2) a failed cp fails closed with no `seeded` line, (I3) an unreadable/unverifiable copy fails closed.
+echo; echo "── I. the seed count is this run's verified copies, never a pre-existing listing ──"
+mk_world i1 || { echo "❌ fixture failed (i1)"; exit 1; }
+D="$T/i1"
+printf '#!/usr/bin/env bash\n# extra harness script\n' > "$D/repo/scripts/orchestrator-harness/extra.sh"
+for _n in 1 2 3 4 5; do printf '#!/usr/bin/env bash\n# stale target script %s\n' "$_n" > "$D/O/stale$_n.sh"; done
+echo alive > "$D/alive"
+run_quiesce i1 0; RC=$?
+grep -q "seeded $D/O with 2 scripts copied from $D/repo/scripts/orchestrator-harness" "$D/out" \
+  && ok "I1 the seed line reports the 2 scripts THIS run copied, not the 7 then present in \$O" \
+  || bad "I1 the seed count was not this run's copy: $(grep -m1 'seeded ' "$D/out")"
+grep -q 'with 7 scripts' "$D/out" \
+  && bad "I1b the pre-existing target listing (7 scripts) was still printed as this run's evidence" \
+  || ok "I1b …and the 5 pre-existing target scripts did not inflate the count"
+[ -f "$D/O/extra.sh" ] && cmp -s "$D/repo/scripts/orchestrator-harness/extra.sh" "$D/O/extra.sh" \
+  && ok "I1c the counted source script actually landed byte-identical in \$O" \
+  || bad "I1c the counted script did not land in \$O"
+
+mk_world i2 || { echo "❌ fixture failed (i2)"; exit 1; }
+D="$T/i2"
+for _n in 1 2 3 4 5; do printf '#!/usr/bin/env bash\n# stale target script %s\n' "$_n" > "$D/O/stale$_n.sh"; done
+printf '%s\n' '#!/usr/bin/env bash' 'exit 1' > "$D/bin/cp"; chmod +x "$D/bin/cp"
+echo alive > "$D/alive"
+run_quiesce i2 0; RC=$?
+[ "$RC" -ne 0 ] && ok "I2 a failed seed copy exits non-zero (rc=$RC) — the discarded || true is gone" \
+  || bad "I2 a failed seed copy exited 0"
+grep -q 'FATAL: seed failed' "$D/out" \
+  && ok "I2b the copy failure is LOUD and named" \
+  || bad "I2b no FATAL seed-failed line: $(tail -2 "$D/out")"
+grep -q 'seeded ' "$D/out" \
+  && bad "I2c a failed seed still announced 'seeded' over the pre-existing target: $(grep -m1 'seeded ' "$D/out")" \
+  || ok "I2c …and no 'seeded' line was printed over the populated target"
+[ ! -f "$D/O/claims.sh" ] \
+  && ok "I2d nothing was copied by the failing seed" \
+  || bad "I2d a file landed despite cp failing"
+
+mk_world i3 || { echo "❌ fixture failed (i3)"; exit 1; }
+D="$T/i3"
+printf '#!/usr/bin/env bash\n# extra harness script\n' > "$D/repo/scripts/orchestrator-harness/extra.sh"
+printf '%s\n' '#!/usr/bin/env bash' 'exit 2' > "$D/bin/cmp"; chmod +x "$D/bin/cmp"
+echo alive > "$D/alive"
+run_quiesce i3 0; RC=$?
+[ "$RC" -ne 0 ] && ok "I3 a read/verification failure exits non-zero (rc=$RC)" \
+  || bad "I3 an unverifiable seed exited 0"
+grep -q 'FATAL: seed verification failed' "$D/out" \
+  && ok "I3b the verification failure is LOUD and named" \
+  || bad "I3b no FATAL seed-verification line: $(tail -2 "$D/out")"
+grep -q 'seeded ' "$D/out" \
+  && bad "I3c an unverified seed still announced 'seeded': $(grep -m1 'seeded ' "$D/out")" \
+  || ok "I3c …and no 'seeded' line was printed"
 
 # ⛔ G) A REFUSAL IS NOT A PASS, PINNED BY RE-RUNNING THIS SUITE (#3588 review). The stub preflight above
 # refuses when $TMPDIR cannot hold executable stubs (a noexec /tmp). It used to `exit 0` there, so a shard

@@ -152,6 +152,18 @@ log_line "claims.sh present: $(wc -c < "$H/claims.sh" | tr -d ' ') bytes"
 mkdir -p "$O" || die "cannot create $O"
 cp -p "$H"/*.sh "$O"/ || die "seed failed"
 [ -f "$O/claims.sh" ] || die "claims.sh did NOT land in $O — the registry would be silently OFF"
+# ⛔ THE SEED ANNOUNCEMENT REPORTS THIS RUN'S COPY, NOT A LISTING OF $O (#2346). $O may already hold
+# files from an earlier deploy, so `ls "$O"/*.sh | wc -l` proved only that the directory was
+# populated. Verify every source script landed with matching bytes and count ONLY those copies; a
+# copy or read failure dies non-zero with no `seeded` line.
+SEEDED=0
+for _seed_src in "$H"/*.sh; do
+  [ -f "$_seed_src" ] || continue
+  _seed_name="${_seed_src##*/}"
+  cmp -s "$_seed_src" "$O/$_seed_name" || die "seed verification failed for $_seed_name in $O"
+  SEEDED=$((SEEDED + 1))
+done
+[ "$SEEDED" -gt 0 ] || die "seed copied zero scripts from $H to $O"
 # ── the gh-limit layer (#1988) ────────────────────────────────────────────────
 # Seeded with the same mirror rule as the *.sh files, because a cell without it spends the SHARED
 # account's quota unserialised: four boxes, one bucket. Not fatal — a cell that cannot find the
@@ -191,7 +203,7 @@ else
   fi
   log_line "WARN: this harness ships no gh-limit layer — gh calls on this cell will NOT be serialised (#1988)"
 fi
-log_line "seeded $O with $(ls "$O"/*.sh | wc -l | tr -d ' ') scripts (claims.sh present)"
+log_line "seeded $O with $SEEDED scripts copied from $H (claims.sh present)"
 # ── the gh REST adapter (#2039) ──────────────────────────────────────────────
 # ⛔ THE SAME PAIR THE LIMIT LAYER IS: an adapter without it is unbacked-off, and the LIMIT LAYER
 # WITHOUT THE ADAPTER is what this box had — the per-candidate pre-flight stays on GraphQL, so a
