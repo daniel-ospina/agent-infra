@@ -1,5 +1,10 @@
 """Synthetic T3 and receipt snapshots for #5148."""
 import unittest
+import json
+import io
+from contextlib import redirect_stdout, redirect_stderr
+from unittest.mock import patch, Mock
+import attention_sweep
 
 from attention_sweep import inspect_turn, sweep_page
 
@@ -10,7 +15,7 @@ RUN = "finished"
 
 def fixture(message="Should I merge the PR?", **overrides):
     thread = {
-        "threadId": TID, "latestRunId": RUN, "activeRunId": None,
+        "threadId": TID, "itemCount": 4, "latestRunId": RUN, "activeRunId": None,
         "updatedAt": "2025-01-01T00:00:00Z", "status": "completed",
         "createdBy": "user", "creationSource": "web",
         "parentThreadId": None, "relationshipToParent": None,
@@ -19,7 +24,7 @@ def fixture(message="Should I merge the PR?", **overrides):
     }
     thread.update(overrides)
     return {
-        "thread": thread,
+        "thread": thread, "nextPosition": 3, "hasMore": False,
         "recentRuns": [{"runId": RUN, "status": "completed",
                         "completedAt": "2025-01-01T00:00:00Z"}],
         "items": [{"type": "assistant_message", "status": "completed", "runId": RUN,
@@ -142,6 +147,7 @@ class SweepTest(unittest.TestCase):
         self.assertEqual(self.calls[0][1]["includeSubagents"], False)
         self.assertEqual(self.calls[0][1]["limit"], 20)
         self.assertEqual(self.calls[1][1]["limit"], 4)
+        self.assertEqual(self.calls[1][1]["beforePosition"], 4)
 
     def test_resumes_at_the_explicit_cursor(self):
         self.next_cursor = None
@@ -165,7 +171,7 @@ class SweepTest(unittest.TestCase):
             {"threadId": TID, "runId": RUN, "classification": "unknown"},
             {"threadId": "other", "runId": RUN, "classification": "missed_gate"},
         ])
-        self.assertEqual(result["nextCursor"], 20)
+        self.assertIsNone(result["nextCursor"])
         self.assertEqual(result["status"], "partial")
 
     def test_restart_reports_same_identity_without_writing(self):
@@ -185,7 +191,8 @@ class SweepTest(unittest.TestCase):
         result = self.sweep()
         self.assertEqual(result["status"], "partial")
         self.assertEqual(result["unattributedReceipts"], 1)
-        self.assertEqual(result["observations"][0]["classification"], "missed_gate")
+        self.assertEqual(result["observations"], [])
+        self.assertIsNone(result["nextCursor"])
 
     def test_incomplete_receipt_store_blocks_the_batch(self):
         self.receipts["authoritative"] = False
@@ -205,10 +212,103 @@ class SweepTest(unittest.TestCase):
         self.summary["updatedAt"] = None
         self.assertEqual(self.sweep(), {"status": "unknown", "reason": "t3-observation"})
 
+    def test_legacy_receipt_identities_hold_the_thread(self):
+        for key in ("origin_thread_id", "lane_id"):
+            with self.subTest(key=key):
+                self.receipts["receipts"] = [{"t3_thread_id": "", key: TID}]
+                self.assertEqual(self.sweep()["observations"], [])
+        self.assertTrue(all(name == "t3_thread_list" for name, _ in self.calls))
+
+    def test_list_watch_survives_empty_or_null_read_watch(self):
+        self.summary["pullRequests"] = [{"watching": True}]
+        for value in (None, []):
+            with self.subTest(value=value):
+                self.snapshot["thread"]["pullRequests"] = value
+                self.assertEqual(self.sweep()["observations"][0]["classification"], "waiting")
+
+    def test_incomplete_history_withholds_cursor_even_when_page_is_full(self):
+        final = self.snapshot["items"][0]
+        self.snapshot["hasMore"] = True
+        for length in (1, 4):
+            with self.subTest(length=length):
+                self.snapshot["items"] = [dict(final, position=pos) for pos in range(4 - length, 4)]
+                result = self.sweep()
+                self.assertEqual(result["status"], "partial")
+                self.assertIsNone(result["nextCursor"])
+
+    def test_bad_history_metadata_refuses_checkpoint(self):
+        for key, value in (("nextPosition", 0), ("hasMore", None), ("error", "failed")):
+            with self.subTest(key=key):
+                self.snapshot = fixture()
+                self.snapshot[key] = value
+                self.assertEqual(self.sweep()["status"], "unknown")
+
+    def test_changed_activity_refuses_checkpoint(self):
+        for key, value in (("itemCount", 5), ("status", "running"),
+                           ("updatedAt", "2025-01-01T00:00:01Z")):
+            with self.subTest(key=key):
+                self.snapshot = fixture()
+                self.snapshot["thread"][key] = value
+                self.assertEqual(self.sweep()["status"], "unknown")
+
+    def test_malformed_receipts_fail_before_t3_read(self):
+        for rows in ({}, [None], [{"t3_thread_id": 9}]):
+            with self.subTest(rows=rows):
+                self.receipts["receipts"] = rows
+                self.assertEqual(self.sweep()["reason"], "owner-receipts")
+        self.assertEqual(self.calls, [])
+
+    def test_invalid_or_regressing_cursor(self):
+        for cursor in (True, "21", 19, 20):
+            with self.subTest(cursor=cursor):
+                self.next_cursor = cursor
+                self.assertEqual(self.sweep(cursor=20)["status"], "unknown")
+
+    def test_duplicate_and_oversized_pages(self):
+        for count in (2, 21):
+            with self.subTest(count=count):
+                call = Mock(return_value={"threads": [self.summary] * count, "nextCursor": 20})
+                result = sweep_page(call, self.receipts, now=NOW, managed={TID})
+                self.assertEqual(result["status"], "unknown")
+                call.assert_called_once()
+
     def test_changed_run_between_list_and_read_does_not_advance_cursor(self):
         self.snapshot["thread"]["latestRunId"] = "newer-run"
         result = self.sweep()
         self.assertEqual(result, {"status": "unknown", "reason": "t3-observation"})
+
+
+class CliTest(unittest.TestCase):
+    def test_negative_cli_arguments_are_rejected(self):
+        for flag in ("--cursor", "--quiet-seconds"):
+            with self.subTest(flag=flag), patch("sys.argv", ["sweep", flag, "-1"]), redirect_stderr(io.StringIO()):
+                with self.assertRaises(SystemExit) as raised:
+                    attention_sweep.main()
+                self.assertEqual(raised.exception.code, 2)
+
+    def test_cli_uses_canonical_store_and_emits_exit_status(self):
+        qt = Mock()
+        config = {"ORCH_QUESTION_RECEIPT_REMOTE": "fake-remote",
+                  "OWNER_QUESTION_WATCH_T3_THREAD_ID": "inbox"}
+        client = qt.T3ThreadClient.return_value
+        client.context.return_value = {"mcp_configured": True}
+        with (patch.object(attention_sweep, "questions", return_value=qt),
+              patch.object(attention_sweep, "resolve_watch_config", return_value=config),
+              patch.object(attention_sweep, "parse_keys_env", return_value={}),
+              patch.object(attention_sweep, "resolve_host", return_value="fake-host"),
+              patch.dict("os.environ", {"ORCH_QUESTION_RECEIPT_DIR": "/fake/receipts"}),
+              patch("sys.argv", ["sweep", "--cursor", "20", "--quiet-seconds", "400"])):
+            for status, code in (("observed", 0), ("partial", 3), ("unknown", 3)):
+                with (self.subTest(status=status), redirect_stdout(io.StringIO()) as out,
+                      patch.object(attention_sweep, "sweep_page", return_value={"status": status}) as sweep):
+                    self.assertEqual(attention_sweep.main(), code)
+                    self.assertEqual(json.loads(out.getvalue()), {"status": status})
+                    self.assertEqual(sweep.call_args.kwargs["cursor"], 20)
+                    self.assertEqual(sweep.call_args.kwargs["quiet_seconds"], 400)
+                    self.assertEqual(sweep.call_args.kwargs["managed"], {"inbox"})
+                    qt.ReceiptStore.assert_called_with(root="/fake/receipts", remote="fake-remote",
+                                                       host="fake-host")
+                    qt.list_open_receipts.assert_called_with(store=qt.ReceiptStore.return_value)
 
 
 if __name__ == "__main__":

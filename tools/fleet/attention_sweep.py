@@ -120,12 +120,20 @@ def sweep_page(call, receipt_snapshot, *, now, managed, cursor=0, quiet_seconds=
         receipts = receipt_snapshot["receipts"]
         if not isinstance(receipts, list):
             raise ValueError
-        receipt_threads = [receipt["t3_thread_id"] for receipt in receipts]
-        if any(not isinstance(tid, str) for tid in receipt_threads):
-            raise ValueError
-        unattributed = receipt_threads.count("")
-        held = {tid for tid in receipt_threads if tid}
-    except (KeyError, TypeError, ValueError):
+        held = set()
+        unattributed = 0
+        for receipt in receipts:
+            candidates = [receipt.get(key, "") for key in
+                          ("t3_thread_id", "origin_thread_id", "lane_id")]
+            if any(not isinstance(tid, str) for tid in candidates):
+                raise ValueError
+            identities = {tid.strip() for tid in candidates if tid.strip()}
+            held.update(identities)
+            unattributed += not identities
+        if unattributed:
+            return {"status": "partial", "observations": [], "nextCursor": None,
+                    "unattributedReceipts": unattributed}
+    except (AttributeError, KeyError, TypeError, ValueError):
         return {"status": "unknown", "reason": "owner-receipts"}
 
     try:
@@ -134,7 +142,7 @@ def sweep_page(call, receipt_snapshot, *, now, managed, cursor=0, quiet_seconds=
             "limit": PAGE_SIZE, "cursor": cursor, "statuses": sorted(TERMINAL | {"idle"}),
         })
         rows, following = page["threads"], page["nextCursor"]
-        if (not isinstance(rows, list) or len(rows) > PAGE_SIZE
+        if (page.get("error") or not isinstance(rows, list) or len(rows) > PAGE_SIZE
                 or following is not None and (type(following) is not int
                                               or following <= cursor or not rows)):
             raise ValueError
@@ -153,17 +161,32 @@ def sweep_page(call, receipt_snapshot, *, now, managed, cursor=0, quiet_seconds=
                     or row.get("blockedOnThreadWait") or row.get("pendingBackgroundTasks")
                     or not row["latestRunId"] or timestamp(row["updatedAt"]) + quiet_seconds > now):
                 continue
+            count = row["itemCount"]
+            if type(count) is not int or count <= 0:
+                raise ValueError
             snapshot = call("t3_thread_read", {
                 "threadId": tid, "view": "messages", "limit": 4, "runLimit": 1,
-                "maxCharsPerItem": 8000,
+                "maxCharsPerItem": 8000, "beforePosition": count,
             })
             thread = snapshot["thread"]
-            if any(thread[k] != row[k] for k in ("threadId", "latestRunId", "updatedAt", "status")):
+            if any(thread[k] != row[k] for k in ("threadId", "latestRunId", "updatedAt", "status", "itemCount")):
                 raise ValueError
             # The list may carry PR watch details that the native read omits.
-            thread = {**row, **thread}
+            thread = {**row, **thread, "pullRequests": [
+                *(row.get("pullRequests") or []), *(thread.get("pullRequests") or []),
+            ]}
+            items = snapshot["items"]
+            positions = [item["position"] for item in items]
+            if (snapshot.get("error") or not 0 < len(positions) <= 4 or type(snapshot["hasMore"]) is not bool
+                    or type(snapshot["nextPosition"]) is not int
+                    or snapshot["nextPosition"] != positions[-1]
+                    or any(type(pos) is not int or not 0 <= pos < count for pos in positions)
+                    or positions != sorted(set(positions))):
+                raise ValueError
             category = inspect_turn({**snapshot, "thread": thread}, now=now,
                                     quiet_seconds=quiet_seconds, held=held, managed=managed)
+            if snapshot["hasMore"]:
+                category = "unknown"
             observations.append({
                 "threadId": tid, "runId": row["latestRunId"], "classification": category,
             })
@@ -171,7 +194,7 @@ def sweep_page(call, receipt_snapshot, *, now, managed, cursor=0, quiet_seconds=
         return {"status": "unknown", "reason": "t3-observation"}
     partial = unattributed or any(r["classification"] == "unknown" for r in observations)
     return {"status": "partial" if partial else "observed", "observations": observations,
-            "nextCursor": following, "unattributedReceipts": unattributed}
+            "nextCursor": None if partial else following, "unattributedReceipts": unattributed}
 
 
 def main():
