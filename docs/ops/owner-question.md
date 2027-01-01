@@ -347,3 +347,30 @@ local T3 instance (zero peer links, `#4952`).
 trivial, process, opaque, routine, product-strategy, deep-tech, and revisit categories. Tests:
 `mcp-servers/orchestrator/test_question_triage.py`; optional live harness:
 `mcp-servers/orchestrator/calibrate_question_triage.py`.
+
+## Mac watcher idempotency, webhook delivery & inbox migration (`#5083`/`#5084`/`#5169`)
+
+- **Read-only local T3 MCP token (`#5083`):** Issue with `--subject mcp-client --scope orchestration:read`
+  (least privilege; required for T3 `0.1.16` `/mcp` auth) and store `T3_MCP_URL` / `T3_MCP_BEARER_TOKEN`
+  in `~/.pi/agent/keys.env` (`0600`). `_KEYS_ENV_CONFIG_KEYS` intentionally omits those keys so
+  `_history_reader()` can read sparse history without granting organizer write access to `MacT3Notifier`.
+- **Origin delivery & duplicate prevention (`#5084`):**
+  - `_visible_origins` matches both canonical `format_brief` and `reminder_text` (normalized for
+    harmless line-ending, trailing-space, and blank-line differences; still rejects quotes/substrings).
+  - Reachable linked origins receive a bounded settling grace window (`ORIGIN_SETTLE_GRACE_S = 90s`,
+    overridable via `OWNER_QUESTION_WATCH_ORIGIN_SETTLE_S`); unlinked, unreachable, expired, or
+    missing-timestamp receipts surface immediately.
+  - Before retrying a `surface_error` (e.g., `rc=124` timeout-after-delivery), `_reconcile` checks the
+    target Mac inbox thread for an automated non-quoted message matching the receipt's `Ref:` and
+    canonical body; it promotes directly to `active` when found and fails closed when unreadable.
+- **Event-driven webhook delivery & migration drain (`#5169`):**
+  - `OWNER_QUESTION_WATCH_WEBHOOK_URL` (HTTPS or loopback HTTP only) sends JSON
+    `{event: "owner_question_fallback", receipt_id, replayKey, payload_b64}` to a T3 webhook
+    `schedule_task` bound to a dedicated quiet fallback thread.
+  - `OWNER_QUESTION_WATCH_LEGACY_INBOX_THREAD_IDS` (comma-separated) preserves retiring thread
+    cursors in `legacy_inbox_cursors` and keeps draining pending replies without posting new fallbacks
+    to legacy threads.
+- **Structured reply parsing (`#5169`):** `parse_structured_reply` maps unambiguous exact labels,
+  standalone letters (`A`, `B: note`, `Option A`), standalone numbers (`1`, `2`), and `Approve criteria`
+  to canonical option labels while passing prose (`"Actually wait"`, `"All cells"`) and out-of-range
+  values through verbatim. Multi-open disambiguation remains unchanged.
