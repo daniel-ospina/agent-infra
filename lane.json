@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/issue-17954.log"
+    },
+    {
+      "kind": "branch",
+      "value": "feat/17954-stateless-ha"
+    },
+    {
+      "kind": "sha",
+      "value": "c182697b2f62a47ef7cb72d3692e15ee6cc0771a"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/issue-17954"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 14961,
+  "ended_at": 1798775376,
+  "exit_code": 0,
+  "heartbeat_at": 1798775376,
+  "host": "pi-cell-1",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-1.kbg-issue-17954-1798760415-p1511326-2175d1ba",
+  "lease_until": 1798811976,
+  "pid": 1511326,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1798760415,
+  "state": "DONE",
+  "tag": "issue-17954",
+  "worktree": "/home/cmux/tortoise/.worktrees/issue-17954"
+}
