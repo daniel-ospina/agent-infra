@@ -170,7 +170,24 @@ _crd_exec_b64() {
   [ -n "$vid" ] || return 1
   pybin="$(_crd_py)" || return 1
   b64="$(printf '%s' "$script" | "$pybin" -c 'import base64,sys; sys.stdout.write(base64.b64encode(sys.stdin.buffer.read()).decode("ascii"))')" || return 1
-  local rdec="python3 -c 'import base64,sys; sys.stdout.buffer.write(base64.b64decode(sys.argv[1]))' '$b64' | bash"
+  # Run the decoded script from a mode-0600 temp file with stdin inherited from the caller's
+  # </dev/null. Piping script text into bash made each child inherit bash's script stdin, so a
+  # stdin-draining child could consume the rest of the wrapper. Signal handlers let finally clean
+  # the temp file on HUP/TERM.
+  local rdec="python3 -c 'import base64,os,signal,subprocess,sys,tempfile
+for _sig in (signal.SIGHUP, signal.SIGTERM):
+    signal.signal(_sig, lambda signum, frame: sys.exit(128 + signum))
+fd,path=tempfile.mkstemp(prefix=\"crd-exec-\")
+try:
+    os.fchmod(fd, 0o600)
+    with os.fdopen(fd, \"wb\") as fh:
+        fh.write(base64.b64decode(sys.argv[1]))
+    sys.exit(subprocess.call([\"bash\", path], stdin=subprocess.DEVNULL))
+finally:
+    try:
+        os.unlink(path)
+    except OSError:
+        pass' '$b64'"
   exec_spec="${CRD_CMUX_EXEC:-${CAP_CMUX_EXEC:-}}"
   if [ -n "$exec_spec" ]; then
     # shellcheck disable=SC2086
@@ -1143,6 +1160,208 @@ CRD_T3_HOOK
   printf '%s' "$script" | "$pybin" -c 'import base64,sys; sys.stdout.write(base64.b64encode(sys.stdin.buffer.read()).decode("ascii"))'
 }
 
+# _crd_parse_dispatch_result <attempt> <repo> <batch_str> <b64>
+# Validate a remote attempt receipt and expose CRD_R_STAGE / CRD_R_RAN / CRD_R_EXIT /
+# CRD_R_STARTED / CRD_R_DROPPED. Any inconsistent or malformed record fails closed (rc 1).
+_crd_parse_dispatch_result() {
+  local attempt="$1" repo="$2" batch="${3:-}" b64="${4:-}" pybin out rc
+  CRD_R_ERR=""; CRD_R_STAGE=""; CRD_R_RAN=""; CRD_R_EXIT=""; CRD_R_STARTED=""; CRD_R_DROPPED=""
+  pybin="$(_crd_py)" || { CRD_R_ERR="no-python"; return 1; }
+  out="$("$pybin" - "$attempt" "$repo" "$batch" "$b64" <<'PYVAL'
+import base64, json, re, sys
+attempt, repo, batch_s, b64 = sys.argv[1:5]
+expected = batch_s.split()
+def fail(msg):
+    print("err=" + msg)
+    sys.exit(1)
+try:
+    raw = base64.b64decode(b64.encode("ascii"), validate=True)
+    obj = json.loads(raw.decode("utf-8"))
+except Exception:
+    fail("bad-base64-or-json")
+if not isinstance(obj, dict):
+    fail("not-object")
+if obj.get("version") != 1:
+    fail("bad-version")
+a = obj.get("attempt")
+if (not isinstance(a, str) or a != attempt or not re.fullmatch(r"[A-Za-z0-9._-]+", a)
+        or ".." in a):
+    fail("bad-attempt")
+if obj.get("repo") != repo:
+    fail("bad-repo")
+batch = obj.get("batch")
+if not isinstance(batch, list) or any(not isinstance(v, str) for v in batch) or batch != expected:
+    fail("bad-batch")
+stage = obj.get("stage")
+if stage not in ("pre-exec", "running", "final"):
+    fail("bad-stage")
+ran = obj.get("dm_ran")
+if type(ran) is not int or ran not in (0, 1):
+    fail("bad-dm-ran")
+if obj.get("writer") not in ("wrapper", "dispatch-merge"):
+    fail("bad-writer")
+idx = {v: i for i, v in enumerate(batch)}
+def id_list(name):
+    v = obj.get(name, [])
+    if (not isinstance(v, list) or any(not isinstance(x, str) for x in v)
+            or len(v) != len(set(v)) or any(x not in idx for x in v)):
+        fail("bad-" + name)
+    if [idx[x] for x in v] != sorted(idx[x] for x in v):
+        fail("unordered-" + name)
+    return v
+started = id_list("started")
+dropped = id_list("dropped")
+if set(started) & set(dropped):
+    fail("overlap-started-dropped")
+if stage == "pre-exec":
+    if ran != 0 or started or dropped or "dm_exit" in obj:
+        fail("bad-pre-exec")
+elif stage == "running":
+    if ran != 1 or dropped or "dm_exit" in obj:
+        fail("bad-running")
+else:
+    ex = obj.get("dm_exit")
+    if type(ex) is not int or ex < 0 or ex > 255:
+        fail("bad-dm-exit")
+    if ran == 0:
+        if ex != 97 or started or dropped:
+            fail("bad-preexec-final")
+    else:
+        if ex in (3, 72, 78) and started:
+            fail("terminal-with-started")
+print("stage=" + stage)
+print("dm_ran=" + str(ran))
+print("dm_exit=" + (str(obj["dm_exit"]) if "dm_exit" in obj else ""))
+print("started=" + " ".join(started))
+print("dropped=" + " ".join(dropped))
+PYVAL
+  )"; rc=$?
+  if [ "$rc" -ne 0 ]; then
+    CRD_R_ERR="$(printf '%s\n' "$out" | sed -n 's/^err=//p' | tail -1)"
+    [ -n "$CRD_R_ERR" ] || CRD_R_ERR="validator-failed"
+    return 1
+  fi
+  CRD_R_STAGE="$(printf '%s\n' "$out" | sed -n 's/^stage=//p' | tail -1)"
+  CRD_R_RAN="$(printf '%s\n' "$out" | sed -n 's/^dm_ran=//p' | tail -1)"
+  CRD_R_EXIT="$(printf '%s\n' "$out" | sed -n 's/^dm_exit=//p' | tail -1)"
+  CRD_R_STARTED="$(printf '%s\n' "$out" | sed -n 's/^started=//p' | tail -1)"
+  CRD_R_DROPPED="$(printf '%s\n' "$out" | sed -n 's/^dropped=//p' | tail -1)"
+  return 0
+}
+
+_crd_publish_local_dispatched_ids() { # <local_o> <ids_str>
+  local local_o="$1" ids="${2:-}" tmp
+  mkdir -p "$local_o" 2>/dev/null || return 1
+  tmp="$local_o/.dispatched-ids.tmp.$$"
+  if [ -n "$ids" ]; then
+    # shellcheck disable=SC2086
+    printf '%s\n' $ids > "$tmp" 2>/dev/null || { rm -f "$tmp"; return 1; }
+  else
+    : > "$tmp" 2>/dev/null || { rm -f "$tmp"; return 1; }
+  fi
+  mv -f "$tmp" "$local_o/.dispatched-ids" 2>/dev/null || { rm -f "$tmp"; return 1; }
+  return 0
+}
+
+_crd_reconcile_dispatch_final() { # <local_o> <local_repo> <ids...> — valid final dm_ran=1
+  local local_o="$1" local_repo="$2" iss; shift 2
+  case "$CRD_R_EXIT" in
+    3|72|78)
+      _crd_release_local_claims "$local_o" "$local_repo" "$@"
+      _crd_drop_local_dispatched_rows "$local_o" "$@"
+      rm -f "$local_o/.dispatched-ids" 2>/dev/null || true
+      return "$CRD_R_EXIT" ;;
+    0|1)
+      _crd_publish_local_dispatched_ids "$local_o" "$CRD_R_STARTED" || true
+      if [ -n "$CRD_R_DROPPED" ]; then
+        # shellcheck disable=SC2086
+        _crd_drop_local_dispatched_rows "$local_o" $CRD_R_DROPPED
+        for iss in $CRD_R_DROPPED; do
+          rm -f "$local_o/state/issueclaim-$iss" 2>/dev/null || true
+        done
+      fi
+      return "$CRD_R_EXIT" ;;
+    *)
+      if [ -n "$CRD_R_STARTED" ]; then
+        _crd_publish_local_dispatched_ids "$local_o" "$CRD_R_STARTED" || true
+      fi
+      case "$CRD_R_EXIT" in ''|*[!0-9]*) return 1 ;; esac
+      [ "$CRD_R_EXIT" -ne 0 ] && return "$CRD_R_EXIT"
+      return 1 ;;
+  esac
+}
+
+_crd_receipt_query_script() { # <cell_o> <attempt>
+  local cell_o="$1" attempt="$2"
+  cat <<EOF_RQ
+CELL_O='$cell_o'
+ATTEMPT='$attempt'
+python3 - "\$CELL_O/state/crd-dispatch-receipts/\$ATTEMPT.json" <<'PYRQ'
+import base64, os, stat, sys
+p = sys.argv[1]
+try:
+    fd = os.open(p, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+    st = os.fstat(fd)
+    if not stat.S_ISREG(st.st_mode) or st.st_size > 262144:
+        os.close(fd)
+        print("CRD_RECEIPT_BAD=size-or-type")
+        sys.exit(0)
+    with os.fdopen(fd, "rb") as fh:
+        data = fh.read()
+except FileNotFoundError:
+    print("CRD_RECEIPT_ABSENT=1")
+    sys.exit(0)
+except OSError:
+    print("CRD_RECEIPT_BAD=read")
+    sys.exit(0)
+print("CRD_RECEIPT_B64=" + base64.b64encode(data).decode("ascii"))
+PYRQ
+exit 0
+EOF_RQ
+}
+
+# _crd_recover_attempt_receipt <vid> <cell_o> <attempt> <slug> <batch_str>
+# 0 = validated final globals set; 2 = timeout with latest valid non-final globals set;
+# 1 = no valid receipt. Bounded by CRD_RECEIPT_TIMEOUT/CRD_RECEIPT_POLL/CRD_RECEIPT_CMD_TIMEOUT.
+_crd_recover_attempt_receipt() {
+  local vid="$1" cell_o="$2" attempt="$3" slug="$4" batch="$5"
+  local timeout="${CRD_RECEIPT_TIMEOUT:-45}" poll="${CRD_RECEIPT_POLL:-2}" read_to="${CRD_RECEIPT_CMD_TIMEOUT:-10}"
+  local now deadline last_stage="" last_ran="" last_exit="" last_started="" last_dropped="" found=0 rq out b64 sleep_for rem
+  case "$timeout" in ''|*[!0-9]*) timeout=45 ;; esac
+  case "$poll" in ''|*[!0-9]*) poll=2 ;; esac
+  case "$read_to" in ''|*[!0-9]*) read_to=10 ;; esac
+  [ "$read_to" -ge 1 ] || read_to=1
+  rq="$(_crd_receipt_query_script "$cell_o" "$attempt")"
+  now="$(_crd_now 2>/dev/null || date +%s)"
+  case "$now" in ''|*[!0-9]*) now="$(date +%s)" ;; esac
+  deadline=$(( now + timeout ))
+  while :; do
+    out="$(_crd_exec_b64 "$read_to" "$vid" "$rq" 2>/dev/null || true)"
+    b64="$(printf '%s\n' "$out" | sed -n 's/^CRD_RECEIPT_B64=//p' | tail -1)"
+    if [ -n "$b64" ] && _crd_parse_dispatch_result "$attempt" "$slug" "$batch" "$b64"; then
+      if [ "$CRD_R_STAGE" = "final" ]; then
+        return 0
+      fi
+      found=1; last_stage="$CRD_R_STAGE"; last_ran="$CRD_R_RAN"
+      last_exit="$CRD_R_EXIT"; last_started="$CRD_R_STARTED"; last_dropped="$CRD_R_DROPPED"
+    fi
+    [ "$timeout" -le 0 ] && break
+    now="$(_crd_now 2>/dev/null || date +%s)"
+    case "$now" in ''|*[!0-9]*) now="$(date +%s)" ;; esac
+    [ "$now" -ge "$deadline" ] && break
+    [ "$poll" -le 0 ] && break
+    sleep_for="$poll"; rem=$(( deadline - now ))
+    [ "$sleep_for" -gt "$rem" ] && sleep_for="$rem"
+    [ "$sleep_for" -gt 0 ] && sleep "$sleep_for" || break
+  done
+  if [ "$found" -eq 1 ]; then
+    CRD_R_STAGE="$last_stage"; CRD_R_RAN="$last_ran"; CRD_R_EXIT="$last_exit"
+    CRD_R_STARTED="$last_started"; CRD_R_DROPPED="$last_dropped"
+    return 2
+  fi
+  return 1
+}
+
 # crd_dispatch_issues <local_repo> <slug> <issue_ids...>
 # Dispatches an issue batch to the highest-ranked eligible cloud cell via `dispatch-merge.sh`.
 # Enforces the 4-outcome sentinel contract (`CRD_DM_RAN=1`, `CRD_DM_EXIT=<rc>`):
@@ -1166,7 +1385,8 @@ crd_dispatch_issues() {
   local cell_root="${CRD_CELL_REPO_ROOT:-${CAP_CELL_REPO_ROOT:-/home/cmux}}"
   local cell_o="${CRD_CELL_O:-$cell_root/orchestrator}"
   local cell_repo pybin claims_b64 t3hook_b64 to_s ids_str="" iss _crd_surf_line _crd_surf_rc _crd_surf _crd_surf_reason
-  local bid lpc disk host vid label rscript out exec_rc dm_ran dm_exit ids_present ids_b64 dropped_ids
+  local attempt reply_final done_ok prev b64 rec_rc preexec_explicit
+  local bid lpc disk host vid label rscript out exec_rc
   local fb_fn="${CRD_ISSUE_LOCAL_FALLBACK_OK_FN:-${WT_LOCAL_FALLBACK_OK_FN:-}}"
 
   for iss in "$@"; do
@@ -1176,6 +1396,8 @@ crd_dispatch_issues() {
   [ -n "$ids_str" ] || return 0
 
   pybin="$(_crd_py)" || return 1
+  attempt="$("$pybin" -c 'import uuid; print(uuid.uuid4().hex)' 2>/dev/null || true)"
+  case "$attempt" in ''|*[!A-Za-z0-9._-]*|*..*) attempt="$(date +%s)-$$-${RANDOM:-0}" ;; esac
   t3hook_b64="$(_crd_t3_issue_hook_b64 "$pybin")" || t3hook_b64=""
   cell_repo="$(crd_cell_repo "$slug" "$local_repo")" || cell_repo=""
   to_s="${CRD_DISPATCH_TIMEOUT:-$(( 60 * $# + 60 ))}"
@@ -1215,12 +1437,61 @@ SURFACE='$_crd_surf'
 T3HOOK_B64='$t3hook_b64'
 CLAIMS_B64='$claims_b64'
 IDS='$ids_str'
+ATTEMPT='$attempt'
 
-[ -d "\$CELL_REPO" ] || { echo 'CRD_PREEXEC_ERR=no-cell-repo'; exit 97; }
-[ -f "\$CELL_O/dispatch-merge.sh" ] || { echo 'CRD_PREEXEC_ERR=no-dispatch-merge'; exit 97; }
-mkdir -p "\$CELL_O/state" "\$CELL_O/logs" 2>/dev/null || { echo 'CRD_PREEXEC_ERR=no-state-dir'; exit 97; }
+RECEIPT_DIR="\$CELL_O/state/crd-dispatch-receipts"
+RECEIPT_FILE="\$RECEIPT_DIR/\$ATTEMPT.json"
+DISPATCH_LOG="\$CELL_O/logs/dispatch-\$ATTEMPT.log"
 
-python3 - "\$CELL_O" "\$CLAIMS_B64" \$IDS <<'PYSEED' || { echo 'CRD_PREEXEC_ERR=seed-failed'; exit 97; }
+mkdir -p "\$RECEIPT_DIR" 2>/dev/null && chmod 700 "\$RECEIPT_DIR" 2>/dev/null || { echo 'CRD_PREEXEC_ERR=no-receipt-dir'; exit 97; }
+crd_receipt_write_simple() {
+  local _stage="\${1:-pre-exec}" _ran="\${2:-0}" _ex="\${3:-}" _err="\${4:-}"
+  python3 - "\$RECEIPT_FILE" "\$ATTEMPT" "\$SLUG" "\$IDS" "\$_stage" "\$_ran" "\$_ex" "\$_err" <<'PYW'
+import json, os, sys, tempfile, time
+path, attempt, repo, batch_s, stage, ran_s, exit_s, err = sys.argv[1:9]
+d = {
+    "version": 1, "attempt": attempt, "repo": repo, "batch": batch_s.split(),
+    "stage": stage, "dm_ran": int(ran_s), "started": [], "dropped": [],
+    "writer": "wrapper", "updated_at": int(time.time()),
+}
+if exit_s != "":
+    d["dm_exit"] = int(exit_s)
+if err != "":
+    d["error"] = err
+pod = os.path.dirname(path) or "."
+try:
+    if os.path.islink(path) or os.path.isdir(path):
+        raise OSError("receipt path is symlink or directory")
+    fd, tmp = tempfile.mkstemp(dir=pod, prefix=".receipt.", suffix=".tmp")
+    try:
+        os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(d, fh, sort_keys=True)
+            fh.write("\n")
+        os.replace(tmp, path)
+    finally:
+        if os.path.exists(tmp):
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+except OSError:
+    sys.exit(1)
+PYW
+}
+crd_receipt_pre_exec_refuse() {
+  local _tok="\${1:-preexec-refused}"
+  crd_receipt_write_simple final 0 97 "\$_tok" >/dev/null 2>&1 || true
+  echo "CRD_PREEXEC_ERR=\$_tok"
+  exit 97
+}
+crd_receipt_write_simple pre-exec 0 "" "" >/dev/null 2>&1 || { echo 'CRD_PREEXEC_ERR=receipt-init'; exit 97; }
+
+[ -d "\$CELL_REPO" ] || crd_receipt_pre_exec_refuse no-cell-repo
+[ -f "\$CELL_O/dispatch-merge.sh" ] || crd_receipt_pre_exec_refuse no-dispatch-merge
+mkdir -p "\$CELL_O/state" "\$CELL_O/logs" 2>/dev/null || crd_receipt_pre_exec_refuse no-state-dir
+
+python3 - "\$CELL_O" "\$CLAIMS_B64" \$IDS <<'PYSEED' || crd_receipt_pre_exec_refuse seed-failed
 import base64, json, os, sys
 cell_o, claims_b64 = sys.argv[1], sys.argv[2]
 ids = sys.argv[3:]
@@ -1252,8 +1523,8 @@ export WT_DIR="\$CELL_O/state"
 export WT_FORCE_TMUX=1
 export WT_LOCAL_FALLBACK_OK_FN=""
 if [ "\$SURFACE" = "t3" ]; then
-  [ -n "\$T3HOOK_B64" ] || { echo 'CRD_PREEXEC_ERR=t3-hook-missing'; exit 97; }
-  python3 - "\$CELL_O/state/.crd-t3-hook.sh" "\$T3HOOK_B64" <<'PYHOOK' || { echo 'CRD_PREEXEC_ERR=t3-hook'; exit 97; }
+  [ -n "\$T3HOOK_B64" ] || crd_receipt_pre_exec_refuse t3-hook-missing
+  python3 - "\$CELL_O/state/.crd-t3-hook.sh" "\$T3HOOK_B64" <<'PYHOOK' || crd_receipt_pre_exec_refuse t3-hook
 import base64, os, sys
 path, b64 = sys.argv[1], sys.argv[2]
 tmp = path + ".tmp.%d" % os.getpid()
@@ -1261,7 +1532,7 @@ with open(tmp, "wb") as fh:
     fh.write(base64.b64decode(b64))
 os.replace(tmp, path)
 PYHOOK
-  . "\$CELL_O/state/.crd-t3-hook.sh" || { echo 'CRD_PREEXEC_ERR=t3-hook-source'; exit 97; }
+  . "\$CELL_O/state/.crd-t3-hook.sh" || crd_receipt_pre_exec_refuse t3-hook-source
   export -f crd_issue_t3_spawn _crd_t3_fallback _crd_t3_provision
   export WT_REMOTE_DISPATCH_FN="crd_issue_t3_spawn"
   export CRD_T3_CELL_O="\$CELL_O" CRD_T3_CELL_REPO="\$CELL_REPO" CRD_T3_SLUG="\$SLUG"
@@ -1269,10 +1540,13 @@ else
   export WT_REMOTE_DISPATCH_FN=""
 fi
 
+crd_receipt_write_simple running 1 "" "" >/dev/null 2>&1 || crd_receipt_pre_exec_refuse receipt-running
 echo 'CRD_DM_RAN=1'
+export DM_RECEIPT_FILE="\$RECEIPT_FILE" DM_RECEIPT_ATTEMPT="\$ATTEMPT" DM_RECEIPT_BATCH="\$IDS"
 _dm_rc=0
 # shellcheck disable=SC2086
-bash "\$CELL_O/dispatch-merge.sh" "\$CELL_REPO" "\$SLUG" \$IDS 2>&1 || _dm_rc=\$?
+bash "\$CELL_O/dispatch-merge.sh" "\$CELL_REPO" "\$SLUG" \$IDS </dev/null >> "\$DISPATCH_LOG" 2>&1 || _dm_rc=\$?
+cat "\$DISPATCH_LOG" 2>/dev/null || true
 echo "CRD_DM_EXIT=\$_dm_rc"
 
 if [ -f "\$CELL_O/.dispatched-ids" ]; then
@@ -1296,54 +1570,137 @@ print(" ".join(i for i in ids if i not in present))
 PYDR
 )"
 echo "CRD_DM_DROPPED=\$_dropped"
+_frc=0
+python3 - "\$RECEIPT_FILE" "\$ATTEMPT" "\$SLUG" "\$IDS" "\$_dm_rc" "\$CELL_O/.dispatched-ids" "\$_dropped" <<'PYFINAL' || _frc=\$?
+import json, os, sys, tempfile, time
+path, attempt, repo, batch_s, rc_s, ids_file, dropped_s = sys.argv[1:8]
+batch = batch_s.split()
+idx = {v: i for i, v in enumerate(batch)}
+def clean(seq):
+    out = []
+    for v in seq:
+        if isinstance(v, str) and v in idx and v not in out:
+            out.append(v)
+    out.sort(key=lambda v: idx[v])
+    return out
+existing = None
+try:
+    with open(path, "r", encoding="utf-8") as fh:
+        existing = json.load(fh)
+except Exception:
+    existing = None
+started = []
+if (isinstance(existing, dict) and existing.get("attempt") == attempt and
+        existing.get("repo") == repo and existing.get("batch") == batch and
+        existing.get("writer") == "dispatch-merge"):
+    raw_started = existing.get("started", [])
+    if isinstance(raw_started, list):
+        started = clean(raw_started)
+else:
+    try:
+        with open(ids_file, "r", encoding="utf-8", errors="replace") as fh:
+            started = clean(fh.read().split())
+    except OSError:
+        started = []
+dropped = clean(dropped_s.split())
+d = {
+    "version": 1, "attempt": attempt, "repo": repo, "batch": batch,
+    "stage": "final", "dm_ran": 1, "dm_exit": int(rc_s),
+    "started": started, "dropped": dropped, "writer": "wrapper",
+    "updated_at": int(time.time()),
+}
+pod = os.path.dirname(path) or "."
+try:
+    if os.path.islink(path) or os.path.isdir(path):
+        raise OSError("receipt path is symlink or directory")
+    fd, tmp = tempfile.mkstemp(dir=pod, prefix=".receipt.", suffix=".tmp")
+    try:
+        os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(d, fh, sort_keys=True)
+            fh.write("\n")
+        os.replace(tmp, path)
+    finally:
+        if os.path.exists(tmp):
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+except OSError:
+    sys.exit(1)
+PYFINAL
+if [ "\$_frc" -eq 0 ] && [ -f "\$RECEIPT_FILE" ]; then
+  _rb64="\$(python3 -c 'import base64,sys; sys.stdout.write(base64.b64encode(open(sys.argv[1],"rb").read()).decode("ascii"))' "\$RECEIPT_FILE" 2>/dev/null || true)"
+  if [ -n "\$_rb64" ]; then
+    echo "CRD_DM_RESULT_B64=\$_rb64"
+    echo 'CRD_DM_DONE=1'
+  fi
+fi
 exit 0
 EOF_DM
       out="$(_crd_exec_b64 "$to_s" "$vid" "$rscript" 2>&1)"; exec_rc=$?
       # Relay non-sentinel diagnostic lines for the controller log.
-      printf '%s\n' "$out" | grep -vE '^(CRD_DM_RAN=|CRD_DM_EXIT=|CRD_DM_IDS_PRESENT=|CRD_DM_IDS_B64=|CRD_DM_DROPPED=)' || true
+      printf '%s\n' "$out" | grep -vE '^(CRD_DM_RAN=|CRD_DM_EXIT=|CRD_DM_IDS_PRESENT=|CRD_DM_IDS_B64=|CRD_DM_DROPPED=|CRD_DM_RESULT_B64=|CRD_DM_DONE=|CRD_RECEIPT_)' || true
 
-      dm_ran=0
-      grep -qx 'CRD_DM_RAN=1' <<<"$out" && dm_ran=1
-      dm_exit="$(sed -n 's/^CRD_DM_EXIT=//p' <<<"$out" | tail -1)"
-
-      # Outcome 1: CRD_DM_RAN absent -> remote dispatch-merge.sh never started; try next eligible cell.
-      if [ "$dm_ran" -ne 1 ]; then
-        _crd_warn "remote issue dispatch pre-exec/transport failed on $label ($vid, rc=$exec_rc) before dispatch-merge.sh started; trying next eligible cell"
-        continue
+      preexec_explicit=0
+      if ! printf '%s\n' "$out" | grep -qx 'CRD_DM_RAN=1' \
+         && printf '%s\n' "$out" | grep -q '^CRD_PREEXEC_ERR='; then
+        preexec_explicit=1
       fi
 
-      # Outcome 2: CRD_DM_RAN=1 with strictly pre-loop CRD_DM_EXIT in {3, 72, 78} -> terminal stop + release claims + drop rows.
-      case "$dm_exit" in
-        3|72|78)
-          _crd_release_local_claims "$local_o" "$local_repo" "$@"
-          _crd_drop_local_dispatched_rows "$local_o" "$@"
-          rm -f "$local_o/.dispatched-ids" 2>/dev/null || true
-          return "$dm_exit" ;;
-      esac
+      # A complete reply must end in the confirmation marker preceded by its base64 result.
+      reply_final=0
+      done_ok=0
+      b64=""
+      if [ "$(printf '%s\n' "$out" | sed '/^$/d' | tail -1)" = "CRD_DM_DONE=1" ]; then
+        done_ok=1
+        prev="$(printf '%s\n' "$out" | sed '/^$/d' | tail -2 | head -1)"
+        case "$prev" in CRD_DM_RESULT_B64=*) b64="${prev#CRD_DM_RESULT_B64=}" ;; esac
+      fi
+      if [ "$done_ok" -eq 1 ] && [ -n "$b64" ] \
+         && _crd_parse_dispatch_result "$attempt" "$slug" "$ids_str" "$b64" \
+         && [ "$CRD_R_STAGE" = "final" ]; then
+        reply_final=1
+      fi
+      if [ "$reply_final" -eq 1 ]; then
+        if [ "$CRD_R_RAN" = "0" ]; then
+          _crd_warn "remote issue dispatch on $label ($vid) positively refused before dispatch-merge started (error receipt); trying next eligible cell"
+          continue
+        fi
+        _crd_reconcile_dispatch_final "$local_o" "$local_repo" "$@"
+        return $?
+      fi
 
-      # Outcome 3: CRD_DM_RAN=1 with CRD_DM_EXIT in {0, 1} -> mirror ONLY remote-dropped IDs + sync .dispatched-ids.
-      case "$dm_exit" in
-        0|1)
-          ids_present=0
-          grep -qx 'CRD_DM_IDS_PRESENT=1' <<<"$out" && ids_present=1
-          if [ "$ids_present" -eq 1 ]; then
-            ids_b64="$(sed -n 's/^CRD_DM_IDS_B64=//p' <<<"$out" | tail -1)"
-            printf '%s' "$ids_b64" | "$pybin" -c 'import base64,sys; sys.stdout.buffer.write(base64.b64decode(sys.stdin.read()))' > "$local_o/.dispatched-ids" 2>/dev/null || true
-          fi
-          dropped_ids="$(sed -n 's/^CRD_DM_DROPPED=//p' <<<"$out" | tail -1)"
-          if [ -n "$dropped_ids" ]; then
-            # shellcheck disable=SC2086
-            _crd_drop_local_dispatched_rows "$local_o" $dropped_ids
-            for iss in $dropped_ids; do
-              rm -f "$local_o/state/issueclaim-$iss" 2>/dev/null || true
-            done
-          fi
-          return "$dm_exit" ;;
-      esac
-
-      # Outcome 4: CRD_DM_RAN=1 with CRD_DM_EXIT absent (timeout 124, transport drop 255, signal 137/143)
-      # or unknown exit -> STOP with NO failover/fallback AND KEEP all claims and Mac dispatched.txt rows.
-      _crd_warn "remote issue dispatch on $label ($vid) lost contact after dispatch-merge.sh started (exec_rc=$exec_rc, dm_exit=${dm_exit:-ABSENT}) — keeping claims and dispatched.txt rows to prevent duplicate lanes"
+      # Missing/partial/corrupt reply: query only this attempt on the same cell, bounded.
+      rec_rc=0
+      _crd_recover_attempt_receipt "$vid" "$cell_o" "$attempt" "$slug" "$ids_str" || rec_rc=$?
+      if [ "$rec_rc" -eq 0 ]; then
+        if [ "$CRD_R_RAN" = "0" ]; then
+          _crd_warn "remote issue dispatch on $label ($vid) positively refused before dispatch-merge started (recovered receipt); trying next eligible cell"
+          continue
+        fi
+        _crd_reconcile_dispatch_final "$local_o" "$local_repo" "$@"
+        return $?
+      fi
+      if [ "$rec_rc" -eq 2 ]; then
+        if [ "$CRD_R_STAGE" = "pre-exec" ] && [ "$preexec_explicit" -eq 1 ]; then
+          _crd_warn "remote issue dispatch pre-exec refused on $label ($vid, rc=$exec_rc): $(printf '%s\n' "$out" | sed -n 's/^CRD_PREEXEC_ERR=//p' | tail -1) — trying next eligible cell"
+          continue
+        fi
+        if [ "$CRD_R_STAGE" = "running" ] && [ -n "$CRD_R_STARTED" ]; then
+          _crd_publish_local_dispatched_ids "$local_o" "$CRD_R_STARTED" || true
+          _crd_warn "remote issue dispatch on $label ($vid) has only a non-final receipt (stage=$CRD_R_STAGE, started=$CRD_R_STARTED, exec_rc=$exec_rc) — recorded proven starts and keeping claims/dispatched.txt rows; no retry"
+        else
+          _crd_warn "remote issue dispatch on $label ($vid) has only a non-final receipt (stage=$CRD_R_STAGE, exec_rc=$exec_rc) — keeping claims and dispatched.txt rows to prevent duplicate lanes; no retry"
+        fi
+        [ "$exec_rc" -ne 0 ] && return "$exec_rc"
+        return 1
+      fi
+      if [ "$preexec_explicit" -eq 1 ]; then
+        _crd_warn "remote issue dispatch pre-exec refused on $label ($vid, rc=$exec_rc): $(printf '%s\n' "$out" | sed -n 's/^CRD_PREEXEC_ERR=//p' | tail -1) — trying next eligible cell"
+        continue
+      fi
+      _crd_warn "remote issue dispatch on $label ($vid) has no validated receipt (exec_rc=$exec_rc) — keeping claims and dispatched.txt rows to prevent duplicate lanes; no failover"
       [ "$exec_rc" -ne 0 ] && return "$exec_rc"
       return 1
     done <<EOF_DMCELLS
