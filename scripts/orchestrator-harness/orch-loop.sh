@@ -5092,6 +5092,9 @@ repo_recent_land() { # [<window-min>] [<state-dir>]
   if ! command -v gh >/dev/null 2>&1; then
     printf 'unmeasured\t-\t-\tno-gh\n'; return 0
   fi
+  if ! type gh_bounded >/dev/null 2>&1; then
+    printf 'unmeasured\t-\t-\tno-bound\n'; return 0
+  fi
   # ── BOUNDED READ ──────────────────────────────────────────────────────────────────────────────
   winstart=$(( now - w * 60 ))
   proven=0; complete=0; best=""; bestpr=""
@@ -5100,11 +5103,10 @@ repo_recent_land() { # [<window-min>] [<state-dir>]
   while [ "$page" -le "$maxp" ]; do
     errf="$d/.repo-merge-err.$$"
     raw=""; rc=0
-    if type gh_bounded >/dev/null 2>&1; then
-      if raw="$(gh_bounded api --include --jq "$jqf" "repos/$OR/pulls?state=closed&base=main&sort=updated&direction=desc&per_page=$per&page=$page" 2>"$errf")"; then rc=0; else rc=$?; fi
-    else
-      if raw="$(gh api --include --jq "$jqf" "repos/$OR/pulls?state=closed&base=main&sort=updated&direction=desc&per_page=$per&page=$page" 2>"$errf")"; then rc=0; else rc=$?; fi
-    fi
+    # ⛔ EVERY gh CALL IN THIS FILE IS BOUNDED (gh-bound.test.sh enforces it structurally): a raw
+    # `gh api` here would hang a cycle past the watchdog under a rate-limited gh-limit layer. When the
+    # bound helper is absent (a partial extraction), the probe fails closed instead of calling raw gh.
+    if raw="$(gh_bounded api --include --jq "$jqf" "repos/$OR/pulls?state=closed&base=main&sort=updated&direction=desc&per_page=$per&page=$page" 2>"$errf")"; then rc=0; else rc=$?; fi
     err="$(tr '\n' ' ' < "$errf" 2>/dev/null || true)"; rm -f "$errf" 2>/dev/null || true
     status_http="$(printf '%s\n' "${raw:-}" | rl_status)"
     if [ "$rc" -ne 0 ] || [ "${status_http:-}" != "200" ]; then
@@ -10163,7 +10165,7 @@ PY
             _whysrc=" (repo-wide merge check: newest completed merge into main is #${_rmpr}, ${_rmage}m ago — older than the ${_stallmin}m stall threshold; local land markers are THIS box's own merge-one successes only — a peer box landing these is invisible here" ;;
           *)
             case "${_rmnote:-unknown}" in
-              no-repo|no-gh|helper-absent)
+              no-repo|no-gh|no-bound|helper-absent)
                 _whysrc=" (repo-wide merge check unavailable (${_rmnote:-unknown}) — land markers are THIS box's own merge-one successes only — a peer box landing these is invisible here" ;;
               *)
                 _whysrc=" (repo-wide merge check UNMEASURED (${_rmnote:-unknown}) — land markers are THIS box's own merge-one successes only — a peer box landing these is invisible here" ;;
