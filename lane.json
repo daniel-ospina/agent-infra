@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/prd-daniel-ospina-tortoise-17976.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/17956-capacity-census"
+    },
+    {
+      "kind": "sha",
+      "value": "1a249a696630d0a5742f4409bf505c1e7a2b9748"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/prd-17976"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 3363,
+  "ended_at": 1798767953,
+  "exit_code": 0,
+  "heartbeat_at": 1798767953,
+  "host": "pi-cell-2",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-2.kbg-prd-daniel-ospina-tortoise-17976-1798764590-p916801-e7a47c17",
+  "lease_until": 1798804553,
+  "pid": 916801,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1798764590,
+  "state": "DONE",
+  "tag": "prd-daniel-ospina-tortoise-17976",
+  "worktree": "/home/cmux/tortoise/.worktrees/prd-17976"
+}
