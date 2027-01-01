@@ -67,6 +67,21 @@ bash scripts/orchestrator-harness/t3-lane-dispatch.sh --send lane-123 reply.txt 
 bash scripts/orchestrator-harness/t3-lane-dispatch.sh --list --json
 ```
 
+For Codex OAuth, the launcher also checks quota through `codex app-server --stdio`.
+The JSON fields `provider_quota_ok`, `codex_used_pct`, `codex_plan_type` and
+`codex_resets_at` are nullable. Unknown quota leaves the login check in charge.
+An exhausted window or active manual hold makes the lane ineligible (78).
+Cell preflight reports `why=codex-rate-limited` (3) before attempting a model call.
+`LANE_PREFLIGHT_SKIP_CODEX_QUOTA=1` skips this extra preflight check. API-key calls
+skip both OAuth quota checks.
+
+Run `python3 ~/.pi/agent/scripts/fleet/codex_rate_limit.py probe` to read usage
+without changing state. Use `sync` to reconcile it, `status` to inspect the hold,
+`latch --until EPOCH` for a manual hold, and `clear` to release it. Times are Unix
+seconds. To replay a historical failure use `latch --err-at EPOCH --last-ok EPOCH`.
+The per-user state defaults to `~/.pi/agent/state/codex-rate-limit-latch.json`.
+Use `CODEX_RATE_LIMIT_LATCH_PATH` or `--state` to isolate accounts sharing a home.
+
 Records are written atomically (`0600`) to `$O/bg/<name>.t3.json`, with a dispatch row appended to
 `$O/bg/dispatch-log.tsv` (`t3:<threadId>` in the pid column).
 
