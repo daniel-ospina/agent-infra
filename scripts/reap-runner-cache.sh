@@ -693,6 +693,7 @@ census_map() {
         fi
         printf '%s %s\n' "$kind" "$match" || return 1
     done
+    [ -z "$row" ] || return 1
     [ "$observed" = 1 ]
 }
 
@@ -706,6 +707,9 @@ census_read() {
     fi
     rows="$(tb_timeout "$PS_TIMEOUT" "$PS_BIN" -axww -o pid=,command= 2>/dev/null |
         awk '
+            function runner_token(s) {
+                return s ~ /(^|\/|\[|[[:space:]])Runner\.(Worker|Listener)(\.dll)?\]?([[:space:]]|$)/
+            }
             NF < 2 || $1 !~ /^[0-9]+$/ { exit 1 }
             {
                 # Strip the PID, then match through the binary suffix. Splitting
@@ -715,13 +719,23 @@ census_read() {
                 if ($2 ~ /(^|\/)dotnet$/) {
                     sub(/^[^[:space:]]+[[:space:]]+(exec[[:space:]]+)?/, "", exe)
                 }
-                if (!match(exe, /(^|\/|\[)Runner\.(Worker|Listener)(\.dll)?\]?([[:space:]]|$)/)) {
+                if (match(exe, /(^|\/|\[)Runner\.Worker(\.dll)?\]?([[:space:]]|$)/))
+                    kind = "worker"
+                else if (match(exe, /(^|\/|\[)Runner\.Listener(\.dll)?\]?([[:space:]]|$)/))
+                    kind = "listener"
+                else {
                     if (match(exe, /\/run\.sh([[:space:]]|$)/))
                         print "launcher " $1 " " substr(exe, 1, RSTART - 1)
                     next
                 }
-                kind = (substr(exe, RSTART, RLENGTH) ~ /Runner\.Worker/ ? "worker" : "listener")
+                # A spaced alias can itself contain a runner name. Flattened
+                # argv cannot distinguish that from a second runner argument.
+                rest = substr(exe, RSTART + RLENGTH)
                 exe = substr(exe, 1, RSTART - 1)
+                if (runner_token(exe) || runner_token(rest)) {
+                    print "worker " $1 " ?"
+                    next
+                }
                 if (!sub(/\/bin(\.[0-9][^\/]*)?$/, "", exe)) exe = "?"
                 print kind " " $1 " " exe
             }
@@ -927,6 +941,9 @@ reap_one() {
     defer_removal "$path" "$boundary" && return 0
     still_idle "$path" "$install" || return 0
     defer_removal "$path" "$boundary" direct && return 0
+    if [ "$kind" = shared-cache ]; then
+        defer_shared_root "$boundary" && return 0
+    fi
     # ⛔ RENAME FIRST, THEN FREE (#4169 review, P2). The probe above is only correct up to this
     # syscall: without it the window was the whole recursive delete — minutes on a 21–50 GB tree —
     # and a job that started inside it read a half-deleted cache, which is the failing job this class
@@ -1019,6 +1036,7 @@ prune_walk() {
         fi
         if [ "$esize" -le "$PW_NEED_KB" ] || [ "$depth" -ge "$PRUNE_MAX_DEPTH" ] || [ ! -d "$e" ]; then
             if defer_removal "$e" "$cache_root"; then PW_STOP="cache-deferred"; break; fi
+            if defer_removal "$e" "$cache_root" direct; then PW_STOP="cache-deferred"; break; fi
             CANDIDATES=$((CANDIDATES + 1))
             atomic_free "$e"
             _arc=$?
@@ -1264,6 +1282,22 @@ defer_removal() {
     while [ "$path" != "$boundary" ]; do
         path="${path%/*}"
         defer_managed_cache "$path" shared && return 0
+    done
+    return 1
+}
+
+# A shared glob can start below a managed cache, even through a parent alias.
+# Check only the physical chain, so a managed sibling stays independent.
+defer_shared_root() {
+    local physical
+    physical="$(cd -P -- "$1" && pwd -P)" || {
+        UNMEASURABLE=$((UNMEASURABLE + 1))
+        log_line "KEPT   $1 reason=shared-path-unreadable"
+        return 0
+    }
+    while [ -n "$physical" ]; do
+        defer_managed_cache "$physical" shared && return 0
+        physical="${physical%/*}"
     done
     return 1
 }
@@ -1714,7 +1748,7 @@ sweep_shared() {
             return 0
         fi
     fi
-    defer_managed_cache "$root" shared && return 0
+    defer_shared_root "$root" && return 0
     READINGS="${READINGS}${READINGS:+
 }INSTALL ${root} cache_mb=${sz:-?} live=no reason=shared-root-no-job-running"
     # ⛔ THE SHARED ROOT IS RECLAIMED IN PLACE, NOT DELETED. It is the `XDG_CACHE_HOME` a running
