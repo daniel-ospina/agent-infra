@@ -1459,7 +1459,7 @@ def rolling_inbox(tmp_path):
             result["thread"] = {"threadId": "inbox", "itemCount": items}
         return box.rc, json.dumps(result), "private-marker"
 
-    def reply(rid, text):
+    def reply(rid, text, *, format_structured=False):
         box.attempts.append((rid, text))
         return ({"status": "failed"}, 1) if box.fail else ({"status": "delivered"}, 0)
 
