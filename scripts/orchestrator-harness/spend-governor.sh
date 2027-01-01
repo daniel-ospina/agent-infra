@@ -101,6 +101,9 @@
 #     and allowing.
 #   * The decide knobs that feed arithmetic (`--ceiling-pct`, `--est-tokens`) are bounded to non-negative
 #     safe integers <= 2^53-1 and reject leading-zero forms (usage error, exit 2).
+#   * A ROW THAT `jq` COULD NOT BUILD IS NOT APPENDED (#5140). `settle` and `reset-breaker` capture
+#     `jq -cn`'s exit status and require non-empty JSON before `append_row`: a failed row build exits 2
+#     with an explicit stderr error and appends 0 bytes (never a blank ledger line + false exit 0).
 #   * A DECISION THAT CANNOT BE RECORDED IS REFUSED. If the audit append fails (an unwritable ledger
 #     is exactly the state a long unattended lane reaches) => DENIED `reason=append-failed`, NEVER
 #     `allowed`. A cap that cannot count an attempt must not grant one: otherwise the per-PR bound
@@ -702,16 +705,27 @@ cmd_settle() {
     exit "$EXIT_USAGE"
   fi
 
-  local now
+  local now row row_rc=0 settle_row_ok=1
   now="$(now_epoch)"
-  append_row "$(jq -cn \
+  # ⛔ COMMAND SUBSTITUTION DISCARDS jq's EXIT STATUS (#5140): `append_row "$(jq -cn ...)"` would
+  # append a BLANK LINE and return 0 when jq failed (the ledger is then permanently unreadable and
+  # the settle reported success). Capture the status and the payload, and require BOTH a zero exit
+  # and non-empty JSON before `append_row` — the same fail-closed shape as append_unresolved_settle.
+  row="$(jq -cn \
       --arg ts "$(iso_of "$now")" --argjson epoch "$now" \
       --arg did "$did" --arg pr "$pr" --arg cls "$cls" --arg outcome "$outcome" \
       --argjson tokens "$( [ "$tokens" = "null" ] && printf 'null' || printf '%s' "$tokens" )" \
       --arg transcript "${transcript:-}" --argjson no_model_call "$no_model_call" \
       '{ts:$ts, epoch:$epoch, event:"spend-governor-settle", dispatchId:$did, pr:$pr,
         class:$cls, outcome:$outcome, tokens:$tokens, transcript:$transcript,
-        noModelCall: ($no_model_call == 1)}')" \
+        noModelCall: ($no_model_call == 1)}')" || row_rc=$?
+  if [ "$row_rc" -ne 0 ]; then settle_row_ok=0; fi
+  if [ -z "$row" ]; then settle_row_ok=0; fi
+  if [ "$settle_row_ok" -eq 0 ]; then
+    say_err "settle: the ledger row could NOT be built (jq exit status $row_rc, row ${row:+non-}empty) — this dispatch's spend is UNRECORDED"
+    exit "$EXIT_USAGE"
+  fi
+  append_row "$row" \
     || { say_err "settle: the ledger append failed — this dispatch's spend is UNRECORDED"; exit "$EXIT_USAGE"; }
 
   [ "$quiet" -eq 1 ] || printf 'settled pr=%s class=%s outcome=%s tokens=%s\n' "$pr" "$cls" "$outcome" "$tokens"
@@ -733,11 +747,20 @@ cmd_reset_breaker() {
   [ -n "$by" ]     || die_usage 'reset-breaker: --by is required (a reset is attributable to a human)'
   [ -n "$reason" ] || die_usage 'reset-breaker: --reason is required (state why the loop is safe to resume)'
 
-  local now
+  local now row row_rc=0 reset_row_ok=1
   now="$(now_epoch)"
-  append_row "$(jq -cn \
+  # ⛔ Same command-substitution trap as `cmd_settle` (#5140): a failed jq would append a blank
+  # line and exit 0 while the breaker stayed open and NO reset row was recorded.
+  row="$(jq -cn \
       --arg ts "$(iso_of "$now")" --argjson epoch "$now" --arg by "$by" --arg reason "$reason" \
-      '{ts:$ts, epoch:$epoch, event:"spend-governor-reset", by:$by, reason:$reason}')" \
+      '{ts:$ts, epoch:$epoch, event:"spend-governor-reset", by:$by, reason:$reason}')" || row_rc=$?
+  if [ "$row_rc" -ne 0 ]; then reset_row_ok=0; fi
+  if [ -z "$row" ]; then reset_row_ok=0; fi
+  if [ "$reset_row_ok" -eq 0 ]; then
+    say_err "reset-breaker: the ledger row could NOT be built (jq exit status $row_rc, row ${row:+non-}empty) — the breaker is STILL OPEN and no reset was recorded"
+    exit "$EXIT_USAGE"
+  fi
+  append_row "$row" \
     || { say_err 'reset-breaker: the ledger append failed — the breaker is STILL OPEN'; exit "$EXIT_USAGE"; }
 
   printf 'breaker-reset by=%s\n' "$by"
