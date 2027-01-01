@@ -2271,8 +2271,15 @@ PYEOF
     unmeasured*clock-future*) echo "  ok a future updated_at alone also fails closed as UNMEASURED"; PASS=$((PASS+1)) ;;
     *) echo "  ❌ future updated_at did not fail closed as unmeasured: $_rp"; FAIL=$((FAIL+1)) ;;
   esac
+  _rfix; rm -rf "$RD/state/repo-merge-cache"
+  { _rstat; _rrow 18002 main "$_fu" "$(_ep 5)"; } > "$TMP/rghd/page"
+  _rp="$(REPO_MERGE_CACHE_S=0 _rprobe 180)"
+  case "$_rp" in
+    unmeasured*clock-future*) echo "  ok a future merged_at ALONE (past updated_at) isolates and refuses the merge timestamp"; PASS=$((PASS+1)) ;;
+    *) echo "  ❌ future merged_at alone was not refused: $_rp"; FAIL=$((FAIL+1)) ;;
+  esac
   _rfix; rm -rf "$RD"; mkdir -p "$RD/state"
-  { _rstat; _rrow 18000 main "$_fu" "$_fu"; } > "$TMP/rghd/page"
+  { _rstat; _rrow 18002 main "$_fu" "$(_ep 5)"; } > "$TMP/rghd/page"
   _o="$(REPO_MERGE_CACHE_S=0 _rdrain 200)"
   case "$_o" in
     *"drain alive"*) echo "  ❌ a future merged_at was treated as a fresh land: $_o"; FAIL=$((FAIL+1)) ;;
@@ -2350,6 +2357,17 @@ PYEOF
     echo "  ok the cycle status token self-heals when a repo-wide merge lands after the marker"; PASS=$((PASS+1))
   else
     echo "  ❌ status token did not self-heal on a repo-wide merge: token='$_tko' marker=$([ -e "$RD/state/drain-stall" ] && echo present || echo gone)"; FAIL=$((FAIL+1))
+  fi
+  # …while a FUTURE merged_at must NOT delete the marker (the token has no drain-side age clamp, so
+  # the probe's own refusal is the only guard here).
+  _rfix; rm -rf "$RD"; mkdir -p "$RD/state"
+  printf 'at=%s\npasses=3\nage=240\nunowned=9\nspawns=0\nacts=2\n' "$(( $(date +%s) - 600 ))" > "$RD/state/drain-stall"
+  { _rstat; _rrow 18002 main "$(( $(date +%s) + 3600 ))" "$(_ep 5)"; } > "$TMP/rghd/page"
+  _tko="$(_tkrd)"
+  if [ -n "$_tko" ] && [ -e "$RD/state/drain-stall" ]; then
+    echo "  ok a future merged_at does NOT self-heal the status token (marker kept)"; PASS=$((PASS+1))
+  else
+    echo "  ❌ a future merged_at deleted the drain-stall marker: token='$_tko' marker=$([ -e "$RD/state/drain-stall" ] && echo present || echo gone)"; FAIL=$((FAIL+1))
   fi
   # (16) `[cap] last_land` sees the repo-wide merge too, and still prefers a fresh local marker.
   _CAPB="$(sed -n '/^ *# \[cap-land:begin\]/,/^ *# \[cap-land:end\]/p' "$ORCH")"
