@@ -77,16 +77,25 @@
 #            --by <your-name> --reason '<why the loop is safe to resume>'
 #
 # The reset appends a `spend-governor-reset` row. Rows are APPEND-ONLY (#783): a reset never edits
-# history, it adds the fact that a human closed the breaker, with their name and reason.
+# history, it adds the fact that a human closed the breaker, with their name and reason. Once open,
+# the breaker stays latched across unrelated `product` settlements (and later remediation rows)
+# until that reset; product rows neither close it nor break the consecutive failure count.
 #
 # ============================================================================
 # FAIL-CLOSED, ALWAYS — and "unreadable" is not "empty"
 # ============================================================================
-#   * An UNREADABLE window (missing file inside an existing agent dir, a permission error, CRLF or
-#     a parse failure) => DENIED with `reason=ledger-unreadable`. A governor whose meter reads 0
-#     when it cannot read is a FALSE PASS — the class this epic exists to remove. ⛔ A missing file
-#     inside an EXISTING `audit/` dir is unreadable, not empty: the writer creates the directory and
-#     the file together, so a surviving directory is the signature of a rotated or deleted ledger.
+#   * An UNREADABLE window (missing file inside an existing agent dir, a permission error, CRLF,
+#     a parse failure, or a row that is not a finite JSON OBJECT — top-level `null`, `NaN`,
+#     `Infinity`, arrays/strings/numbers, nested non-finite values) => DENIED with
+#     `reason=ledger-unreadable`. A governor whose meter reads 0 when it cannot read is a FALSE PASS
+#     — the class this epic exists to remove. ⛔ A missing file inside an EXISTING `audit/` dir is
+#     unreadable, not empty: the writer creates the directory and the file together, so a surviving
+#     directory is the signature of a rotated or deleted ledger.
+#   * A FAILED SETTLE PRESERVES AN UNRESOLVED-SPEND BARRIER. A `settle` that rejects a non-integer
+#     token sum (e.g. an infinite transcript total) still exits 2, but first appends an append-only
+#     unknown-spend row (`event:spend-governor-settle`, `tokens:null`, `unresolved:true`). The next
+#     `decide` holds (`reason=unmeasured-spend`, exit 3) for EVERY class until the window rolls —
+#     never reading the failed settlement as zero spend and allowing.
 #   * A DECISION THAT CANNOT BE RECORDED IS REFUSED. If the audit append fails (an unwritable ledger
 #     is exactly the state a long unattended lane reaches) => DENIED `reason=append-failed`, NEVER
 #     `allowed`. A cap that cannot count an attempt must not grant one: otherwise the per-PR bound
@@ -253,8 +262,14 @@ read_ledger() {
   fi
   # A single malformed line must not be silently dropped (a dropped row is unmeasured spend).
   # `jq -c` over the whole file fails the read if ANY line fails to parse — fail closed.
+  # Every row must also be a JSON OBJECT containing only FINITE numbers. A top-level `null`,
+  # `NaN`, `Infinity`, array, string or number is not a ledger row; jq would otherwise normalize
+  # `NaN` to `null` (and `Infinity` to a huge finite number) and the aggregates could read an
+  # empty stream as zero spend — the exact fail-open this rejects. A nested non-finite value is
+  # rejected too, before serialization can lose it. The comparison form keeps this expression
+  # pipe-free so the mutation table can target each half without splitting its `|`-delimited row.
   local out
-  if ! out="$(jq -c . "$f" 2>/dev/null)"; then
+  if ! out="$(jq -c 'if (type == "object") and all(..; (type != "number") or ((. == .) and (. < infinite) and (. > -infinite))) then . else error("invalid ledger row") end' "$f" 2>/dev/null)"; then
     LEDGER_STATE="UNREADABLE"; return 0
   fi
   LEDGER_STATE="OK"; LEDGER_ROWS="$out"; return 0
@@ -283,6 +298,26 @@ append_row() {
 
 jstr() { jq -Rn --arg v "${1:-}" '$v'; }
 jnum() { if is_uint "${1:-}"; then printf '%s' "$1"; else printf 'null'; fi; }
+
+# Record a FAILED settle as an append-only unknown-spend row in the SAME ledger (#783 one-file
+# rule). A settle that rejects its token sum still means the dispatch spent tokens; returning 2
+# without recording anything leaves the next `decide` reading zero spend and allowing — fail open.
+# The row is a normal `spend-governor-settle` row with `tokens:null` (UNMEASURED) plus
+# `unresolved:true` and `reason:"settle-failed"`, so it is counted by `window_unmeasured` and
+# additionally holds every class via `window_unresolved`.
+append_unresolved_settle() {
+  local did="$1" pr="$2" cls="$3" outcome="$4" transcript="$5" now row
+  now="$(now_epoch)"
+  row="$(jq -cn \
+    --arg ts "$(iso_of "$now")" --argjson epoch "$now" \
+    --arg did "$did" --arg pr "$pr" --arg cls "$cls" --arg outcome "$outcome" \
+    --arg transcript "${transcript:-}" \
+    '{ts:$ts, epoch:$epoch, event:"spend-governor-settle", dispatchId:$did, pr:$pr,
+      class:$cls, outcome:$outcome, tokens:null, transcript:$transcript,
+      noModelCall:false, unresolved:true, reason:"settle-failed"}')" || return 1
+  [ -n "$row" ] || return 1
+  append_row "$row"
+}
 
 # ---------------------------------------------------------------------------
 # Window arithmetic. Everything is a sum over rows we already write; nothing is a new instrument.
@@ -317,6 +352,19 @@ window_unmeasured() {
           | select((.tokens|type) != "number")
           | select((.class // "") == "product" or (.class // "") == "remediation") ] | length
   ' 2>/dev/null || printf '0'
+}
+
+# Failed settlements recorded as unresolved-spend barriers. Counted within the same rolling window
+# so the next decision HOLDS (`reason=unmeasured-spend`, exit 3) for EVERY class until the window
+# rolls, instead of reading the failed settlement as zero spend. A jq failure here is treated as
+# one unresolved row rather than zero (fail closed).
+window_unresolved() {
+  local since_epoch="$1"
+  printf '%s\n' "$LEDGER_ROWS" | jq -rs --argjson since "$since_epoch" '
+    [ .[] | select(.event == "spend-governor-settle")
+          | select((.epoch // 0) >= $since)
+          | select(.unresolved == true) ] | length
+  ' 2>/dev/null || printf '1'
 }
 
 # Settle rows carrying NO usable class attribution. EXCLUDED from the numerator and the denominator,
@@ -365,9 +413,10 @@ breaker_state() {
         ( {fails: 0, open: false};
           if $row.event == "spend-governor-reset" then
             {fails: 0, open: false}
-          elif ($row.class // "") == "remediation"
-               and (($row.outcome // "") == "failed" or ($row.outcome // "") == "abandoned") then
-            (.fails + 1) as $f | {fails: $f, open: ($f >= 3)}
+          elif ($row.class // "") != "remediation" then .
+          elif (($row.outcome // "") == "failed" or ($row.outcome // "") == "abandoned") then
+            (.fails + 1) as $f | {fails: $f, open: (.open or ($f >= 3))}
+          elif .open then .
           else
             {fails: 0, open: false}
           end )
@@ -405,7 +454,7 @@ cmd_decide() {
 
   read_ledger
 
-  local verdict reason product_tokens remedial_tokens unattrib unmeasured ceiling remaining coverage attempts breaker attribution
+  local verdict reason product_tokens remedial_tokens unattrib unmeasured unresolved ceiling remaining coverage attempts breaker attribution
   coverage="ledger-${LEDGER_STATE}"
   # The class is DECLARED by the caller, not inferred: a name/prefix heuristic is explicitly not an
   # acceptable primary classifier (#4336 7576841116), so the line always says how it knows.
@@ -414,7 +463,7 @@ cmd_decide() {
   # ── FAIL CLOSED on an unreadable ledger. Never `allowed`, for ANY class. ──────────────────
   if [ "$LEDGER_STATE" = "UNREADABLE" ]; then
     verdict="denied"; reason="ledger-unreadable"; remaining="unknown"
-    product_tokens=0; remedial_tokens=0; unattrib=0; unmeasured=0; ceiling=0; attempts=0; breaker="unknown"
+    product_tokens=0; remedial_tokens=0; unattrib=0; unmeasured=0; unresolved=0; ceiling=0; attempts=0; breaker="unknown"
     coverage="ledger-UNREADABLE"
   else
     local pt rt
@@ -423,6 +472,7 @@ cmd_decide() {
     # ⛔ These two are COUNTS, never token amounts. Folding either into the token total is the units
     # bug an earlier iteration carried (one unmeasured row charged as exactly one token).
     unmeasured="$(window_unmeasured "$since")"
+    unresolved="$(window_unresolved "$since")"
     unattrib="$(window_unattributed "$since")"
     # `remedial_tokens` stays a TOKEN sum. Unmeasured spend is not guessed into it — it HOLDS.
     ceiling=$(( product_tokens * pct / 100 ))
@@ -432,6 +482,10 @@ cmd_decide() {
 
     if [ "$breaker" = "open" ]; then
       verdict="denied"; reason="breaker-open"
+    elif [ "$unresolved" -gt 0 ]; then
+      # A failed settle recorded unresolved spend. Hold EVERY class until the window rolls so
+      # the next dispatch can never read the failed settlement as zero spend and allow.
+      verdict="held"; reason="unmeasured-spend"
     elif [ "$cls" = "product" ]; then
       # Product work is not throttled by the remediation ceiling (the ceiling bounds REMEDIATION).
       # The attempt cap and the breaker still apply — those bound the loop, not the class.
@@ -578,7 +632,14 @@ cmd_settle() {
   fi
   [ -n "$tokens" ] || tokens="null"
   if [ "$tokens" != "null" ] && ! is_uint "$tokens"; then
-    die_usage "settle: token sum is not an integer ('$tokens')"
+    # A settle that cannot accept its token sum must still record that spend is UNRESOLVED,
+    # or the next decide reads no row and allows. The usage exit stays 2.
+    if ! append_unresolved_settle "$did" "$pr" "$cls" "$outcome" "$transcript"; then
+      say_err "settle: token sum is not an integer ('$tokens') and the unresolved-spend barrier could NOT be recorded"
+      exit "$EXIT_USAGE"
+    fi
+    say_err "settle: token sum is not an integer ('$tokens') — recorded an unresolved-spend barrier (tokens:null, unresolved:true)"
+    exit "$EXIT_USAGE"
   fi
 
   local now

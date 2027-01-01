@@ -531,6 +531,125 @@ arm_attempt_cap_class() {
 }
 
 # ─────────────────────────────────────────────────────────────────────────────
+# 19. INVALID LEDGER ROWS — non-object / non-finite rows must FAIL CLOSED, never allow.
+# Top-level `null` and `NaN` used to pass through `jq -c .` (which normalizes `NaN` to `null` and
+# serializes `Infinity`) and the aggregates read an empty stream as zero spend => exit 0 allowed.
+# ─────────────────────────────────────────────────────────────────────────────
+arm_invalid_ledger_rows() {
+  local bad r
+  for bad in 'null' 'NaN' 'Infinity' '[1,2]' '"text"' '42' 'true'; do
+    fresh_dir; mkdir -p "$PI_CODING_AGENT_DIR/audit"
+    printf '%s\n' "$bad" > "$PI_CODING_AGENT_DIR/audit/provider-failover.jsonl"
+    r="$(dec --pr 1100 --class remediation --est-tokens 1)"
+    [ "${r%%|*}" -eq 4 ] && [ "$(field_of "$r" reason)" = "ledger-unreadable" ]
+    ck "invalid-row: top-level $bad ledger row => denied ledger-unreadable (never allowed)" $? "got $r"
+  done
+  # A nested non-finite number is rejected too (before serialization can silently lose it).
+  local nf
+  for nf in 'NaN' 'Infinity' '-Infinity'; do
+    fresh_dir; mkdir -p "$PI_CODING_AGENT_DIR/audit"
+    printf '{"ts":"x","epoch":%s,"event":"spend-governor-settle","dispatchId":"nf","class":"remediation","outcome":"landed","tokens":%s}\n' \
+      "$(date -u +%s)" "$nf" > "$PI_CODING_AGENT_DIR/audit/provider-failover.jsonl"
+    r="$(dec --pr 1101 --class remediation --est-tokens 1)"
+    [ "${r%%|*}" -eq 4 ] && [ "$(field_of "$r" reason)" = "ledger-unreadable" ]
+    ck "invalid-row: non-finite token value $nf => denied ledger-unreadable" $? "got $r"
+  done
+  # No class escapes an invalid ledger row.
+  fresh_dir; mkdir -p "$PI_CODING_AGENT_DIR/audit"
+  printf 'null\n' > "$PI_CODING_AGENT_DIR/audit/provider-failover.jsonl"
+  r="$(dec --pr 1102 --class product)"
+  [ "${r%%|*}" -eq 4 ] && [ "$(field_of "$r" reason)" = "ledger-unreadable" ]
+  ck "invalid-row: product work is ALSO denied on an invalid row (no class escapes)" $? "got $r"
+  # A genuinely valid object ledger path is not broken by the stricter validation.
+  fresh_dir
+  r="$(dec --pr 1103 --class product)"
+  [ "${r%%|*}" -eq 0 ]
+  ck "invalid-row: a valid object ledger still allows product work" $? "got $r"
+}
+
+# ─────────────────────────────────────────────────────────────────────────────
+# 20. FAILED SETTLE — an unresolved-spend barrier must survive the failure.
+# An infinite transcript token sum exits 2 before recording anything; without a durable marker the
+# next decide reads zero spend and allows (exit 0), instead of holding (exit 3).
+# ─────────────────────────────────────────────────────────────────────────────
+arm_failed_settle_barrier() {
+  fresh_dir
+  "$G" settle --dispatch-id p1 --pr 1 --class product --outcome landed --tokens 1000000 --quiet
+  local t="$PI_CODING_AGENT_DIR/infinite-transcript.jsonl"
+  printf '{"type":"message","message":{"role":"assistant","usage":{"totalTokens":1e999}}}\n' > "$t"
+  local rc
+  "$G" settle --dispatch-id inf1 --pr 220 --class remediation --outcome failed --transcript "$t" >/dev/null 2>&1; rc=$?
+  [ "$rc" -eq 2 ]
+  ck "failed-settle: an infinite transcript token sum still exits 2" $? "rc=$rc"
+  local f="$PI_CODING_AGENT_DIR/audit/provider-failover.jsonl"
+  jq -e 'select(.event=="spend-governor-settle" and .dispatchId=="inf1") | (.tokens == null) and (.unresolved == true)' "$f" >/dev/null 2>&1
+  ck "failed-settle: records an append-only unresolved-spend barrier row (tokens=null, unresolved=true)" $?
+  local r; r="$(dec --pr 221 --class remediation --est-tokens 1)"
+  [ "${r%%|*}" -eq 3 ] && [ "$(verdict_of "$r")" = "held" ] && [ "$(field_of "$r" reason)" = "unmeasured-spend" ]
+  ck "failed-settle: the next remediation decide HOLDS exit 3 (never allowed)" $? "got $r"
+  local rp; rp="$(dec --pr 222 --class product)"
+  [ "${rp%%|*}" -eq 3 ] && [ "$(verdict_of "$rp")" = "held" ] && [ "$(field_of "$rp" reason)" = "unmeasured-spend" ]
+  ck "failed-settle: the barrier holds product work too (no class escapes unresolved spend)" $? "got $rp"
+
+  # Even with NO product basis the next remediation decide holds (not allowed).
+  fresh_dir
+  local t2="$PI_CODING_AGENT_DIR/infinite-transcript-2.jsonl"
+  printf '{"type":"message","message":{"role":"assistant","usage":{"totalTokens":1e999}}}\n' > "$t2"
+  "$G" settle --dispatch-id inf2 --pr 223 --class remediation --outcome failed --transcript "$t2" >/dev/null 2>&1; rc=$?
+  [ "$rc" -eq 2 ] || { ck "failed-settle: no-product-basis precondition exit 2" 1 "rc=$rc"; return; }
+  local r2; r2="$(dec --pr 224 --class remediation --est-tokens 1)"
+  [ "${r2%%|*}" -eq 3 ] && [ "$(verdict_of "$r2")" = "held" ] && [ "$(field_of "$r2" reason)" = "unmeasured-spend" ]
+  ck "failed-settle: barrier holds even with zero product basis (exit 3, not allowed)" $? "got $r2"
+}
+
+# ─────────────────────────────────────────────────────────────────────────────
+# 21. BREAKER LATCH — an open remediation breaker only closes by manual reset.
+# Unrelated product settlements used to fall into the reset branch and close it; product rows also
+# reset the consecutive failure count.
+# ─────────────────────────────────────────────────────────────────────────────
+arm_breaker_latch() {
+  fresh_dir
+  "$G" settle --dispatch-id p1 --pr 1 --class product --outcome landed --tokens 100000000 --quiet
+  local i
+  for i in 1 2 3; do
+    "$G" settle --dispatch-id "lf$i" --pr "3$i" --class remediation --outcome failed --tokens 1000 --quiet
+  done
+  local r; r="$(dec --pr 410 --class remediation)"
+  [ "${r%%|*}" -eq 4 ] && [ "$(field_of "$r" reason)" = "breaker-open" ] \
+    || { ck "breaker-latch: precondition (open after 3 remediation failures)" 1 "got $r"; return; }
+  # An unrelated PRODUCT settlement must not close an open breaker.
+  "$G" settle --dispatch-id pu1 --pr 2 --class product --outcome landed --tokens 123456 --quiet
+  local r2; r2="$(dec --pr 410 --class remediation --est-tokens 1)"
+  [ "${r2%%|*}" -eq 4 ] && [ "$(field_of "$r2" reason)" = "breaker-open" ]
+  ck "breaker-latch: open breaker stays latched across an unrelated product settlement" $? "got $r2"
+  # A product failure must not close it either.
+  "$G" settle --dispatch-id pu2 --pr 3 --class product --outcome failed --tokens 1000 --quiet
+  local r3; r3="$(dec --pr 410 --class remediation --est-tokens 1)"
+  [ "${r3%%|*}" -eq 4 ] && [ "$(field_of "$r3" reason)" = "breaker-open" ]
+  ck "breaker-latch: open breaker stays latched across a product failure too" $? "got $r3"
+  # A remediation landing while open does NOT auto-close it (manual reset only).
+  "$G" settle --dispatch-id rl --pr 4 --class remediation --outcome landed --tokens 1000 --quiet
+  local r4; r4="$(dec --pr 410 --class remediation --est-tokens 1)"
+  [ "${r4%%|*}" -eq 4 ] && [ "$(field_of "$r4" reason)" = "breaker-open" ]
+  ck "breaker-latch: open breaker stays latched across a remediation landing (manual reset only)" $? "got $r4"
+  # Manual reset is still the only close.
+  "$G" reset-breaker --by test-suite --reason 'breaker latch verified' >/dev/null
+  local post; post="$(dec --pr 410 --class remediation --est-tokens 1)"
+  [ "${post%%|*}" -eq 0 ] && [ "$(field_of "$post" breaker)" = "closed" ]
+  ck "breaker-latch: manual reset still closes the latched breaker" $? "got $post"
+  # Product settlements also do not reset the consecutive COUNT while closed.
+  fresh_dir
+  "$G" settle --dispatch-id p1 --pr 1 --class product --outcome landed --tokens 100000000 --quiet
+  "$G" settle --dispatch-id x1 --pr 2 --class remediation --outcome failed --tokens 1 --quiet
+  "$G" settle --dispatch-id pu --pr 3 --class product --outcome landed --tokens 1 --quiet
+  "$G" settle --dispatch-id x2 --pr 4 --class remediation --outcome failed --tokens 1 --quiet
+  "$G" settle --dispatch-id x3 --pr 5 --class remediation --outcome failed --tokens 1 --quiet
+  local ro; ro="$(dec --pr 411 --class remediation --est-tokens 1)"
+  [ "${ro%%|*}" -eq 4 ] && [ "$(field_of "$ro" reason)" = "breaker-open" ]
+  ck "breaker-latch: unrelated product settlement does not reset the consecutive failure count" $? "got $ro"
+}
+
+# ─────────────────────────────────────────────────────────────────────────────
 # THE MUTATION TABLE — each cap mutated, and the matching arm MUST go RED.
 #
 # ⛔ WHY THIS IS THE REAL TEST: a governor that allows everything passes every arm above if the
@@ -559,6 +678,10 @@ append-failure|verdict="denied"; reason="append-failed"|verdict="allowed"; reaso
 env-bypass|ledger_file() { printf|ledger_file() { local o="${SPEND_GOVERNOR_LEDGER:-}"; [ -n "$o" ] && { printf "%s" "$o"; return 0; }; printf|arm_env_bypass
 missing-ledger|LEDGER_STATE="UNREADABLE"; LEDGER_ROWS=""; return 0|LEDGER_STATE="EMPTY"; LEDGER_ROWS=""; return 0|arm_missing_ledger
 attempt-cap-class|select((.class // "") == "remediation")|select(true)|arm_attempt_cap_class
+invalid-row-type|if (type == "object") and all(..;|if true and all(..;|arm_invalid_ledger_rows
+invalid-row-finite|or ((. == .) and (. < infinite) and (. > -infinite))|or true|arm_invalid_ledger_rows
+unresolved-settle|append_unresolved_settle() {|append_unresolved_settle() { return 0;|arm_failed_settle_barrier
+breaker-product-latch|elif ($row.class // "") != "remediation" then .|elif ($row.class // "") != "remediation" then {fails: 0, open: false}|arm_breaker_latch
 '
 
 # A MODE mutation cannot be a text replacement, so it gets its own table. The claim it pins is the
@@ -647,7 +770,8 @@ echo "=== spend-governor.test.sh — the five verdicts, the two caps, and the fa
 for a in arm_allowed arm_held arm_frozen arm_breaker arm_unreadable arm_attempt_cap \
          arm_ceiling_arithmetic arm_report arm_usage arm_ledger arm_reads_transcript_meter \
          arm_unmeasured arm_unattributed arm_append_failure arm_env_bypass arm_missing_ledger \
-         arm_exec_bit arm_attempt_cap_class; do
+         arm_exec_bit arm_attempt_cap_class arm_invalid_ledger_rows arm_failed_settle_barrier \
+         arm_breaker_latch; do
   "$a"
 done
 
