@@ -5005,6 +5005,188 @@ $list
 MPEOF
   printf '%s\n' "$newest"
 }
+# ── REPO-WIDE MERGE OBSERVATION (agent-infra#4650 / #2917) ───────────────────────────────────────
+# `mp_recent_land` above answers "when did THIS BOX last land": `state/merged-<PR>.done` is written
+# ONLY by merge-one.sh, so a cloud T3 merge, an admin-merge.sh land, a peer box, or this controller's
+# own gate-authority merge leaves no marker here. A controller that is not the lander therefore read
+# "no PR merged" while the repo was landing (measured 2026-12-31: seven merges into main during a
+# 192m false stall on a MAX_LANES=0 controller; and 2026-11-21: six escalated passes and three
+# diagnosis lanes while #14075/#14081/#14088/#14091 merged). The drain question is about the REPO.
+#
+# `repo_recent_land` asks GitHub for closed PRs merged into `main`, reading `merged_at` — the completed
+# merge event itself, never a direct commit, a closure, or an armed auto-merge. It is bounded:
+#   * one cached probe (REPO_MERGE_CACHE_S, default 60s) shared by this box's several readers;
+#   * at most REPO_MERGE_MAX_PAGES pages of 100 (default 3), stopping as soon as the answer is PROVEN:
+#     - a merge found with merged_at >= the oldest updated_at scanned is the global newest (a merge
+#       updates updated_at at or after merged_at, and the listing is sorted updated_at desc);
+#     - absence is proven only when the oldest updated_at scanned is at/before the window start, or
+#       the listing ended. Hitting the page cap without proof is UNMEASURED, never "none";
+#   * future `merged_at` stamps are refused, never clamped (a clock step-back is not a land);
+#   * a failed/rate-limited read, a missing OR/gh, or an unparsable payload is UNMEASURED — never a
+#     fabricated land and never a fabricated absence. The caller keeps its fail-closed stall on that.
+# Output: "<status>\t<epoch>\t<pr>\t<note>" with status ok|none|unmeasured.
+#   ok         = a valid merge into main inside the window (epoch/pr are that merge);
+#   none       = the scan PROVED no merge inside the window (epoch/pr: newest older merge, if any);
+#   unmeasured = no claim in either direction.
+repo_recent_land() { # [<window-min>] [<state-dir>]
+  local w="${1:-180}" d="${2:-$O/state}" now="" ttl="" maxp="" cachef="" deferf="" sweepf=""
+  local at="" cwin="" cstat="" cnew="" cpr="" cnote="" k="" v=""
+  local status="" note="" best="" bestpr="" page_min="" rows="0" per="100" page="1" rc="0"
+  local raw="" err="" status_http="" errf="" num="" base="" merged="" upd=""
+  local winstart="" proven="0" complete="0" fac="" until="" saw_future="0"
+  case "$w" in ''|*[!0-9]*) w=180 ;; *) w=$(( 10#$w )) ;; esac
+  [ "$w" -ge 1 ] || w=180
+  [ "$w" -le 1000000 ] || w=180
+  now="$(date +%s)"
+  ttl="${REPO_MERGE_CACHE_S:-60}"
+  case "$ttl" in ''|*[!0-9]*) ttl=60 ;; *) ttl=$(( 10#$ttl )) ;; esac
+  [ "$ttl" -ge 0 ] || ttl=60
+  [ "$ttl" -le 3600 ] || ttl=60
+  maxp="${REPO_MERGE_MAX_PAGES:-3}"
+  case "$maxp" in ''|*[!0-9]*) maxp=3 ;; *) maxp=$(( 10#$maxp )) ;; esac
+  [ "$maxp" -ge 1 ] || maxp=1
+  [ "$maxp" -le 10 ] || maxp=10
+  cachef="$d/repo-merge-cache"
+  # ── CACHED ANSWER ─────────────────────────────────────────────────────────────────────────────
+  if [ -f "$cachef" ] && [ -r "$cachef" ]; then
+    while IFS='=' read -r k v; do
+      case "$k" in
+        at) at="$v" ;; window) cwin="$v" ;; status) cstat="$v" ;;
+        newest) cnew="$v" ;; pr) cpr="$v" ;; note) cnote="$v" ;;
+      esac
+    done < "$cachef"
+    if is_num "${at:-}" && [ "$now" -ge "$at" ] && [ $(( now - at )) -lt "$ttl" ]; then
+      case "$cstat" in
+        ok)
+          # An ok entry is only cached when the global newest merge was PROVEN, so it answers any
+          # window (the caller compares the epoch against its own threshold).
+          if is_num "${cnew:-}" && [ "$cnew" -le "$now" ]; then
+            printf 'ok\t%s\t%s\t%s\n' "$cnew" "${cpr:--}" "${cnote:-cached}"; return 0
+          fi ;;
+        none)
+          # Absence is proven only for the window it was scanned with; a WIDER window must refetch.
+          if is_num "${cwin:-}" && [ "$cwin" -ge "$w" ]; then
+            printf 'none\t%s\t%s\t%s\n' "${cnew:--}" "${cpr:--}" "${cnote:-cached}"; return 0
+          fi ;;
+        unmeasured)
+          if is_num "${cwin:-}" && [ "$cwin" -ge "$w" ]; then
+            printf 'unmeasured\t-\t-\t%s\n' "${cnote:-cached}"; return 0
+          fi ;;
+      esac
+    fi
+  fi
+  # ── RATE-LIMIT DEFERRAL ───────────────────────────────────────────────────────────────────────
+  # Same rule the sweep follows: a recorded refusal window is waited out, not hammered. Honouring the
+  # sweep's own deferral too keeps this probe from spending the shared core budget a rate-limited
+  # sweep just reported exhausted.
+  for deferf in "$d/repo-merge-defer-until" "$d/sweep-defer-until"; do
+    [ -f "$deferf" ] || continue
+    v="$(cat "$deferf" 2>/dev/null || true)"
+    if is_num "${v:-}" && [ "$v" -gt "$now" ]; then
+      printf 'unmeasured\t-\t-\tdeferred\n'; return 0
+    fi
+  done
+  if [ -z "${OR:-}" ]; then
+    printf 'unmeasured\t-\t-\tno-repo\n'; return 0
+  fi
+  if ! command -v gh >/dev/null 2>&1; then
+    printf 'unmeasured\t-\t-\tno-gh\n'; return 0
+  fi
+  if ! type gh_bounded >/dev/null 2>&1; then
+    printf 'unmeasured\t-\t-\tno-bound\n'; return 0
+  fi
+  # ── BOUNDED READ ──────────────────────────────────────────────────────────────────────────────
+  winstart=$(( now - w * 60 ))
+  proven=0; complete=0; best=""; bestpr=""
+  local jqf='.[] | [(.number|tostring), (.base.ref // "-"), ((.merged_at // "") | if . == "" then "-" else (fromdateiso8601|tostring) end), ((.updated_at // "") | if . == "" then "-" else (fromdateiso8601|tostring) end)] | @tsv'
+  page=1
+  while [ "$page" -le "$maxp" ]; do
+    errf="$d/.repo-merge-err.$$"
+    raw=""; rc=0
+    # ⛔ EVERY gh CALL IN THIS FILE IS BOUNDED (gh-bound.test.sh enforces it structurally): a raw
+    # `gh api` here would hang a cycle past the watchdog under a rate-limited gh-limit layer. When the
+    # bound helper is absent (a partial extraction), the probe fails closed instead of calling raw gh.
+    if raw="$(gh_bounded api --include --jq "$jqf" "repos/$OR/pulls?state=closed&base=main&sort=updated&direction=desc&per_page=$per&page=$page" 2>"$errf")"; then rc=0; else rc=$?; fi
+    err="$(tr '\n' ' ' < "$errf" 2>/dev/null || true)"; rm -f "$errf" 2>/dev/null || true
+    status_http="$(printf '%s\n' "${raw:-}" | rl_status)"
+    if [ "$rc" -ne 0 ] || [ "${status_http:-}" != "200" ]; then
+      fac="other"
+      if type sweep_fail_kind >/dev/null 2>&1; then fac="$(sweep_fail_kind "${raw:-}" "$err")"; fi
+      if [ "$fac" = "rate-limit" ]; then
+        if type sweep_defer_until >/dev/null 2>&1; then
+          until="$(sweep_defer_until "${raw:-}")"
+          is_num "${until:-}" && printf '%s\n' "$until" > "$d/repo-merge-defer-until" 2>/dev/null || true
+        fi
+        note="rate-limited"
+      elif [ "$rc" -eq 124 ]; then
+        note="timeout"
+      else
+        note="http-${status_http:-000}"
+      fi
+      status="unmeasured"
+      break
+    fi
+    rows=0; page_min=""
+    while IFS=$'\t' read -r num base merged upd; do
+      case "${num:-}" in ''|*[!0-9]*) continue ;; esac
+      rows=$(( rows + 1 ))
+      if is_num "${upd:-}"; then
+        # A future updated_at is a clock anomaly too: it is neither evidence of a merge nor usable
+        # to prove absence, so record it and fail closed below instead of trusting the ordering.
+        if [ "$upd" -gt "$now" ]; then saw_future=1; fi
+        if [ -z "$page_min" ] || [ "$upd" -lt "$page_min" ]; then page_min="$upd"; fi
+      fi
+      if [ "${base:-}" = "main" ] && is_num "${merged:-}"; then
+        # A future merged_at is a clock step-back, not a land: refused, never clamped.
+        if [ "$merged" -gt "$now" ]; then
+          saw_future=1
+        elif [ -z "$best" ] || [ "$merged" -gt "$best" ]; then
+          best="$merged"; bestpr="$num"
+        fi
+      fi
+    done <<RMEOF
+${raw:-}
+RMEOF
+    # END OF LISTING: fewer than a full page means no later page exists.
+    if [ "$rows" -lt "$per" ]; then complete=1; proven=1; break; fi
+    if is_num "${page_min:-}"; then
+      # A merge updates updated_at at or after merged_at, and the listing is updated_at desc, so any
+      # unseen PR has merged_at <= updated_at <= page_min. Once `best` reaches page_min, no later page
+      # can hold a newer merge: the global newest is proven.
+      if is_num "${best:-}" && [ "$best" -ge "$page_min" ]; then complete=1; proven=1; break; fi
+      # Every PR updated inside the window has been scanned, so absence in the window is proven.
+      if [ "$page_min" -le "$winstart" ]; then complete=1; proven=1; break; fi
+    fi
+    page=$(( page + 1 ))
+  done
+  if [ -z "$status" ] && [ "$saw_future" = "1" ]; then
+    # R2 fail-closed: a future timestamp poisons the proof — neither a land nor an absence is
+    # claimed from a response whose clock disagrees with this box.
+    status="unmeasured"; note="clock-future"
+  fi
+  if [ -z "$status" ]; then
+    if is_num "${best:-}" && [ "$best" -ge "$winstart" ]; then
+      status="ok"; note="merged"
+    elif [ "$complete" = "1" ]; then
+      status="none"; note="no-merge-in-window"
+    else
+      status="unmeasured"; note="page-cap"
+    fi
+  fi
+  # Cache only answers that are SAFE to reuse: a proven ok/none. An unproven `ok` (page cap hit but a
+  # merge was already seen) is returned to THIS caller and left uncached, so a later wider-window
+  # reader cannot mistake it for a proven global-newest. A failure IS cached for the TTL to avoid
+  # hammering, but only at the window that was attempted.
+  if [ "$status" = "none" ] || [ "$status" = "unmeasured" ] || { [ "$status" = "ok" ] && [ "$proven" = "1" ]; }; then
+    printf 'at=%s\nwindow=%s\nstatus=%s\nnewest=%s\npr=%s\nnote=%s\n' \
+      "$now" "$w" "$status" "${best:-}" "${bestpr:-}" "$note" > "$cachef" 2>/dev/null || true
+  fi
+  case "$status" in
+    ok)   printf 'ok\t%s\t%s\t%s\n' "$best" "${bestpr:--}" "$note" ;;
+    none) printf 'none\t%s\t%s\t%s\n' "${best:--}" "${bestpr:--}" "$note" ;;
+    *)    printf 'unmeasured\t-\t-\t%s\n' "${note:-unknown}" ;;
+  esac
+}
 # ── WHAT THIS PASS ACTUALLY STARTED (agent-infra#2590) ───────────────────────────────────────────
 # ⛔ `act` IS NOT `spawn` (MEASURED 2026-10-23). A disposition row is `act` for a spawned worker, for
 # `gh pr merge`, for `gh run rerun`, for a draft ready and for an auto-merge ARM — so `2 acted` was
@@ -5044,11 +5226,23 @@ spawns_since() { # spawns_since <since-epoch>  ->  "<n>\t<tag,tag,...>" (empty n
 # than the marker deletes it here — the writer does not have to remember to.
 drain_stall_token() {
   local f="$O/state/drain-stall" at passes spawns unowned lage m lbl agesrc _agefield
+  local _trm="" _trs="" _tre="" _trp="" _trn=""
   [ -f "$f" ] || return 0
   at="$(sed -n 's/^at=//p' "$f" 2>/dev/null | head -1)"
   if is_num "${at:-}"; then
     m="$(mp_recent_land 2>/dev/null || true)"
     if is_num "${m:-}" && [ "$m" -gt "$at" ]; then rm -f "$f" 2>/dev/null; return 0; fi
+    # A repo-wide completed merge on main after the marker's `at` ALSO ends the condition the marker
+    # names (#4650 / #2917): the merge may have been made by a cloud T3 thread, admin-merge.sh, a
+    # peer box, or a gate-authority arm, so this box wrote no local marker. Guarded so a harness that
+    # extracts only the token keeps its pre-existing behaviour.
+    if type repo_recent_land >/dev/null 2>&1; then
+      _trm="$(repo_recent_land "${MERGE_STALL_MIN:-180}" 2>/dev/null || true)"
+      IFS=$'\t' read -r _trs _tre _trp _trn <<<"${_trm:-}"
+      if [ "${_trs:-}" = "ok" ] && is_num "${_tre:-}" && [ "$_tre" -gt "$at" ]; then
+        rm -f "$f" 2>/dev/null; return 0
+      fi
+    fi
   fi
   passes="$(sed -n 's/^passes=//p' "$f" 2>/dev/null | head -1)"
   spawns="$(sed -n 's/^spawns=//p' "$f" 2>/dev/null | head -1)"
@@ -9140,7 +9334,31 @@ PY
   # on the first cycle and the PREVIOUS cycle's reading on every one after (a stale record presented
   # as current: exactly what this change removes). There is deliberately NO age here: `unowned_scan`
   # echoes the count alone and `mp_reason` takes four args, none of them an age (see its definition).
+  # [cap-land:begin] (extracted and DRIVEN by test-gates.sh — keep the marker)
   LAND_EPOCH="$(mp_recent_land)"
+  # ⛔ THE REPO-WIDE MERGE IS A LAND TOO (#4650 / #2917): when the local markers cannot show a land
+  # inside the gate's window, consult the same bounded repo observation the drain uses, so
+  # `[cap] last_land=` and the merge-priority reads see a cloud/peer/gate-authority merge. A fresh
+  # local marker is enough and costs no network call.
+  if type repo_recent_land >/dev/null 2>&1; then
+    _landw="${MERGE_PRIORITY_MAX_AGE_MIN:-180}"
+    case "$_landw" in ''|*[!0-9]*) _landw=180 ;; *) _landw=$(( 10#$_landw )) ;; esac
+    [ "$_landw" -ge 1 ] || _landw=180
+    [ "$_landw" -le 1000000 ] || _landw=180
+    _landnow="$(date +%s)"
+    _landask=1
+    if is_num "${LAND_EPOCH:-}" && [ "$LAND_EPOCH" -ge $(( _landnow - _landw * 60 )) ] && [ "$LAND_EPOCH" -le "$_landnow" ]; then
+      _landask=0
+    fi
+    if [ "$_landask" = "1" ]; then
+      _landrm="$(repo_recent_land "$(( _landw * 2 ))" 2>/dev/null || true)"
+      IFS=$'\t' read -r _landrs _landre _landrp _landrn <<<"${_landrm:-}"
+      if [ "${_landrs:-}" = "ok" ] && is_num "${_landre:-}" && [ "$_landre" -le "$_landnow" ]; then
+        if ! is_num "${LAND_EPOCH:-}" || [ "$_landre" -gt "$LAND_EPOCH" ]; then LAND_EPOCH="$_landre"; fi
+      fi
+    fi
+  fi
+  # [cap-land:end]
   # A window the ULTIMATE BOUND opened (see mp_reason(0)): while it is in the future the gate does not
   # arm, so a bound-driven release is a WINDOW of dispatch rather than the single pulse the next
   # cycle's re-arm would otherwise leave (review round 3, finding 7).
@@ -9808,6 +10026,33 @@ PY
       _lmsyn=1
       _lage=$_wbound
     fi
+    # ── LOCAL MARKERS ARE NOT THE WHOLE POPULATION (#4650 / #2917) ────────────────────────────────
+    # `state/merged-<PR>.done` is written ONLY by merge-one.sh: a cloud T3 merge, an admin-merge.sh
+    # land, a peer box, or this controller's own gate-authority arm leaves no marker here. When the
+    # local answer WOULD stall (empty, or older than MERGE_STALL_MIN, including a stale-but-present
+    # marker inside the 360m scan window — the 192m incident), ask GitHub for completed PR merges into
+    # main through the bounded cached probe. A fresh local marker is enough and costs no network call.
+    # Fail-closed honesty: an UNREADABLE probe fabricates neither a land nor an absence — the stall
+    # stands and the line says the repo-wide check was UNMEASURED.
+    _repostat="unmeasured"; _rmepoch="-"; _rmpr="-"; _rmnote="not-probed"; _rmage=""; _rmline=""
+    if [ "$_lmsyn" = "1" ] || { [ "$_lmsyn" = "0" ] && [ "$_lage" -ge "$_stallmin" ]; }; then
+      if type repo_recent_land >/dev/null 2>&1; then
+        _rmline="$(repo_recent_land "${_stallmin}" 2>/dev/null || true)"
+        IFS=$'\t' read -r _repostat _rmepoch _rmpr _rmnote <<<"${_rmline:-}"
+        _repostat="${_repostat:-unmeasured}"; _rmepoch="${_rmepoch:--}"
+        _rmpr="${_rmpr:--}"; _rmnote="${_rmnote:-unknown}"
+        if [ "$_repostat" = "ok" ] && is_num "${_rmepoch:-}"; then
+          _rmnow="$(date +%s)"
+          _rmage=$(( ( _rmnow - (10#${_rmepoch}) ) / 60 ))
+          # A future repo stamp is a clock anomaly, not a fresh land: keep it UNMEASURED.
+          if [ "$_rmage" -lt 0 ]; then _repostat="unmeasured"; _rmnote="clock-future"; _rmage=""; fi
+        fi
+      else
+        _rmnote="helper-absent"
+      fi
+    else
+      _repostat="skipped"
+    fi
       # ⛔ A FUTURE STAMP IS NOT A FRESH LAND (review cycle 3, P2). `find -mmin -N` passes a file
       # stamped in the future (a negative age is "less than N minutes ago"), so clamping it to 0 would
       # render a clock step-back as "drain alive" — and after the release valve was removed this line
@@ -9817,6 +10062,19 @@ PY
       # case instead: it is neither a stall nor an all-clear, and it says which it is.
       if [ "$_lmsyn" = "0" ] && [ "$_lage" -lt 0 ]; then
         echo "[dispatch] DRAIN STALL UNMEASURED — the newest land marker (state/merged-*.done) is stamped ${_lage#-}m in the FUTURE, so the drain's age cannot be read. This is neither a stall nor an all-clear; ${UPN_WORK:-?} un-owned remain and the issue path stays CLOSED (un-owned PRs first)." >> "$LOG"
+      elif [ "$_repostat" = "ok" ] && is_num "${_rmage:-}" && [ "$_rmage" -ge 0 ] && [ "$_rmage" -lt "$_stallmin" ]; then
+        # A READABLE completed merge into main inside the stall window clears the false stall. The
+        # local reading is named too, so an operator can see that this box did not land it.
+        if [ "$_lmsyn" = "1" ]; then
+          _localtxt="no local land marker inside the ${_wbound}m window"
+        else
+          _localtxt="this box's newest land marker is ${_lage}m old"
+        fi
+        echo "[dispatch] drain alive — repo-wide merge #${_rmpr} into main ${_rmage}m ago (local land markers cannot see cloud/gate-authority/peer merges; ${_localtxt}); ${UPN_WORK:-?} un-owned remain" >> "$LOG"
+        # A land clears the escalation and the inert streak: a marker/counter that outlives its
+        # condition is the stale-flag class this escalation exists to remove.
+        rm -f "$O/state/drain-stall" 2>/dev/null || true
+        [ "${PL_MOD:-0}" = "1" ] && pl_streak_reset "$O/state"
       elif [ "$_lmsyn" = "1" ] || [ "$_lage" -ge "$_stallmin" ]; then
         _stalled=1
         # ── THE STALL IS ALSO AN ESCALATION (agent-infra#2590) ───────────────────────────────
@@ -9898,7 +10156,21 @@ PY
         # ⛔ AND THE PASS'S OWN LEDGER IS QUOTED: when it spawned nothing, the dominant NAMED wait IS the
         # reason, and it is already computed above (`PRDISP_TOP`). A datum the line holds and does not
         # read is the "tool that cannot answer its own question" class.
-        _whysrc=" (land markers are THIS box's own merge-one successes only — a peer box landing these is invisible here"
+        case "${_repostat:-unmeasured}" in
+          none)
+            _whysrc=" (repo-wide merge check: no completed PR merge into main inside ${_stallmin}m, measured"
+            [ "${_rmpr:--}" != "-" ] && _whysrc="$_whysrc — newest older merge #${_rmpr}"
+            _whysrc="$_whysrc; local land markers are THIS box's own merge-one successes only — a peer box landing these is invisible here" ;;
+          ok)
+            _whysrc=" (repo-wide merge check: newest completed merge into main is #${_rmpr}, ${_rmage}m ago — older than the ${_stallmin}m stall threshold; local land markers are THIS box's own merge-one successes only — a peer box landing these is invisible here" ;;
+          *)
+            case "${_rmnote:-unknown}" in
+              no-repo|no-gh|no-bound|helper-absent)
+                _whysrc=" (repo-wide merge check unavailable (${_rmnote:-unknown}) — land markers are THIS box's own merge-one successes only — a peer box landing these is invisible here" ;;
+              *)
+                _whysrc=" (repo-wide merge check UNMEASURED (${_rmnote:-unknown}) — land markers are THIS box's own merge-one successes only — a peer box landing these is invisible here" ;;
+            esac ;;
+        esac
         # ⛔ THE EXAMINED ROWS' REASONS COME FIRST (agent-infra#2933). This line used the modal wait across
         # ALL rows, which is the deferred-majority masking defect again on the escalation line — the
         # escalation would have named "outside this cycle's sweep window" as the reason the box is stuck.
