@@ -12000,6 +12000,8 @@ def test_surface_policy_end_to_end_real_classify_one_and_clean_non_surface_work(
     assert rc == pr.EXIT_CLEAN, joined
     assert dispatched == [], joined
     assert "ASK-USER #40 (running)" in joined and "PARK_HUMAN_BASELINE" in joined, joined
+    assert "VERDICT=SURFACE-HUMAN surface-human=1" in joined, joined
+    assert "ESCALATE surface-policy parks: inspect protected changes or guard results at https://github.com/daniel-ospina/tortoise/pull/40 (PARK_HUMAN_BASELINE)" in joined, joined
     assert (park_dir / "parked-40").read_text().strip() == head_40
     assert (park_dir / "parkorigin-40").read_text().strip() == f"{head_40} human"
 

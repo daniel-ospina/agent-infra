@@ -6931,6 +6931,7 @@ def run_pass(args, rubric_note: str = "") -> int:
     classified = []
     skipped = {}
     surface_held_idx: set[int] = set()
+    surface_human_parks: dict[str, str] = {}
     causes = []          # WHY a read was blind, captured AT the failure, not after the loop
     # ⛔ THE SURFACE CAUSES GET THEIR OWN LIST (#2136 review round 3). Printable under the
     # "UNREADABLE checks" header they were indistinguishable from a check-run failure, so an
@@ -7112,6 +7113,7 @@ def run_pass(args, rubric_note: str = "") -> int:
                         % (_pr_num, k, _sp_verdict, _sp_guard, _sp_files))
                     skipped["surface"] = skipped.get("surface", 0) + 1
                     surface_held_idx.add(idx)
+                    surface_human_parks[str(_pr_num)] = _sp_verdict
                 continue
             if _unusable_bucket:
                 skipped[_unusable_bucket] = skipped.get(_unusable_bucket, 0) + 1
@@ -7963,6 +7965,10 @@ def run_pass(args, rubric_note: str = "") -> int:
         if blind_surface or blind_partial or blind_abandoned:
             parts.append("%d PR(s) HELD for an unusable changed-file list (%s)"
                          % (blind_surface + blind_partial + blind_abandoned, _surface_how(skipped)))
+        if surface_human_parks:
+            parts.append("ESCALATE surface-policy parks: inspect protected changes or guard results at %s"
+                         % ", ".join("https://github.com/%s/pull/%s (%s)" % (REPO, num, verdict)
+                                     for num, verdict in surface_human_parks.items()))
         # ⛔ "nothing to do" IS A CLAIM, and it may not stand beside a delivery failure: this line
         # read `dispatched 0 of 2 queued — nothing to do; 2 order(s) no worker accepted`, i.e. two
         # contradictory sentences in one verdict. It is the fallback ONLY when nothing else applies.
@@ -8084,9 +8090,15 @@ def run_pass(args, rubric_note: str = "") -> int:
             # ⛔ A PENDING-ONLY PASS IS NOT IDLE AND NOT SLOTS-FULL: it reserved capacity for N
             # unconfirmed spawns, wrote no confirmed row, and re-reads them next pass. rc 0, non-IDLE.
             code, verdict = EXIT_CLEAN, "PENDING"
+        elif not dispatched and surface_human_parks:
+            verdict = "SURFACE-HUMAN"
         elif not dispatched and (budgets["total"] == 0 or held):
             verdict = "SLOTS-FULL"
         head = "VERDICT=%s" % verdict
+        if surface_human_parks:
+            head += " surface-human=%d" % len(surface_human_parks)
+        if verdict == "SURFACE-HUMAN":
+            head += " next=inspect-surface-parks prs=%s" % ",".join(list(surface_human_parks)[:3])
         # ⛔ THE MACHINE FIELDS COME FIRST AND THE PROSE AFTER THEM (review P1, #2291): the reason is
         # read through a 110-char cut by the beat, so the token, the bound and the few figures a
         # reader acts on must all land inside it. Everything after the `;` is the human half.
