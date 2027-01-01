@@ -354,6 +354,7 @@ cat >"$T/bin/gh" <<'SHIM'
 [ -n "${FAKE_GH_EXIT:-}" ] && exit "$FAKE_GH_EXIT"
 # Simulate the completion marker emitted by the gh jq filter, including for an empty array.
 case "${FAKE_GH_BROKEN:-}" in
+    auth) echo 'gh: Bad credentials (HTTP 401)' >&2; exit 1 ;;
     empty) exit 0 ;;
     partial) printf 'other\t1111111111111111111111111111111111111111\tOPEN\t8\n'; exit 0 ;;
     malformed) printf 'bad\trow\n@end\n'; exit 0 ;;
@@ -364,9 +365,10 @@ trap 'if [ "$?" = 0 ]; then printf "@end\n"; fi' EXIT
 case "${1:-}:${2:-}" in
     api:repos/*/pulls\?state=open*)
         case " $* " in *" --paginate "*) ;; *) exit 1 ;; esac
-        printf '%s\n' "$FAKE_GH_PRS"
+        printf '%s\n' "${FAKE_GH_PAGED_PRS:-$FAKE_GH_PRS}"
         case "${FAKE_GH_NEXT_PAGE:-}" in
             error) exit 1 ;;
+            auth) echo 'HTTP 401: Bad credentials' >&2; exit 1 ;;
             "") ;;
             *) printf '@end\n%s\n' "$FAKE_GH_NEXT_PAGE" ;;
         esac
@@ -395,6 +397,18 @@ case " $* " in
         # FAKE_GH_COMMIT_RC makes the HEAD-SHA lookup FAIL, which is the arm that must PRESERVE
         # (#4380 review, P0): it is the one query a DETACHED head depends on.
         case "${FAKE_GH_SHA_BROKEN:-}" in
+            newer) printf '%s\n' "$FAKE_GH_COMMIT_PRS"; exit 0 ;;
+            auth) echo 'gh: Bad credentials (HTTP 401)' >&2; exit 1 ;;
+            wrong422) echo 'gh: No commit found for SHA: 1111111111111111111111111111111111111111 (HTTP 422)' >&2; exit 1 ;;
+            extra422) printf 'gh: No commit found for SHA (HTTP 422)\nother failure\n' >&2; exit 1 ;;
+            partial422) printf '{fork\t%040d\tOPEN\t9\n' 1; echo 'gh: No commit found for SHA (HTTP 422)' >&2; exit 1 ;;
+            json422|badjson422|trailing422)
+                sha="${2%/pulls}"; sha="${sha##*/}"
+                printf 'gh: No commit found for SHA: %s (HTTP 422)\n' "$(printf '%s' "$sha" | tr 'a-f' 'A-F')" >&2
+                [ "$FAKE_GH_SHA_BROKEN" != badjson422 ] || sha=1111111111111111111111111111111111111111
+                printf '{"message":"No commit found for SHA: %s","documentation_url":"https://docs.github.com/rest","status":"422"}\n' "$sha"
+                [ "$FAKE_GH_SHA_BROKEN" != trailing422 ] || echo '@end'
+                exit 1 ;;
             late422)
                 printf '%s\n@end\n' "$FAKE_GH_COMMIT_PRS"
                 printf 'gh: No commit found for SHA (HTTP 422)\n' >&2
@@ -902,7 +916,7 @@ run_reaper() {
     REAP_WT_SCRATCH_AGE_DAYS="${REAP_WT_SCRATCH_AGE_DAYS_OVERRIDE:-1}" \
     REAP_WT_SCRATCH_GLOB="${REAP_WT_SCRATCH_GLOB_OVERRIDE:-wt-*|cell-wt-*}" \
     REAP_WT_DISPOSABLE_AGE_MINUTES="${REAP_WT_DISPOSABLE_AGE_MINUTES_OVERRIDE:-0}" \
-    REAP_WT_MAX_DAYS=1000000 \
+    REAP_WT_MAX_DAYS="${REAP_WT_MAX_DAYS_OVERRIDE:-1000000}" \
     REAP_WT_MAIN_REF="${REAP_WT_MAIN_REF_OVERRIDE:-}" \
     TAR_BIN="${TAR_BIN_OVERRIDE:-tar}" \
     REAP_WT_BACKUP_DIR="${REAP_WT_BACKUP_DIR_OVERRIDE:-}" \
@@ -956,6 +970,7 @@ run_reaper() {
     FAKE_GH_HEAD_PRS="${FAKE_GH_HEAD_PRS-}" \
     FAKE_GH_HEAD_FAIL_REF="${REAP_WT_PR_HEAD_FAIL_REF_OVERRIDE:-}" \
     FAKE_GH_COMMIT_PRS="${FAKE_GH_COMMIT_PRS:-}" \
+    FAKE_GH_PAGED_PRS="${FAKE_GH_PAGED_PRS:-}" \
     FAKE_GH_NEXT_PAGE="${FAKE_GH_NEXT_PAGE:-}" \
     FAKE_DROP_ROWS="${FAKE_DROP_ROWS:-}" \
     FAKE_GH_BROKEN="${FAKE_GH_BROKEN:-}" \
@@ -2261,7 +2276,7 @@ assert_contains "$(row_for "$OUT" "$WT_REUSE")" "head=${REUSE_SHA:0:12}" \
 
 # ── G14g (#4371): A TRUNCATED OPEN SNAPSHOT IS ANSWERED PER HEAD — NEVER AN ABSENCE, NEVER AN ABORT.
 # The pass now reads ONE bounded `gh pr list --state open` instead of the repo's whole PR history. When
-# THAT is truncated the snapshot is DISCARDED WHOLE (an absence in it proves nothing) and every clean
+# THAT is truncated the snapshot can only prove presence, so every other clean
 # candidate — including an ancestor-of-main one, which Rule 3 would otherwise reclaim on local evidence
 # alone — is verified per head. A head the per-head path cannot answer is UNVERIFIABLE: PRESERVE, never
 # "no PR".
@@ -2291,8 +2306,8 @@ assert_eq "$RC" "0" \
     "G14g a TRUNCATED open snapshot no longer aborts the repo (it is a cache, not the gate)"
 assert_contains "$(cat "$T/$ENV/reap.log")" "GH open-pr-list TRUNCATED" \
     "G14g the truncation is still REPORTED (silence here would be the false-PASS class #4336)"
-assert_contains "$(cat "$T/$ENV/reap.log")" "bulk rows DISCARDED" \
-    "G14g the truncated rows are DISCARDED, never partially trusted"
+assert_contains "$(cat "$T/$ENV/reap.log")" "paging open heads" \
+    "G14g the pass supplements the capped list with paginated open heads"
 assert_contains "$(cat "$T/$ENV/reap.log")" "answered PER HEAD" \
     "G14g and the log says HOW the gate answered instead"
 # ⛔ THE FOOTER IS A LOG LINE, not stdout: assert it where it lands, or the assertion is vacuous.
@@ -2442,11 +2457,24 @@ assert_contains "$(grep -F '/commits/' "$T/$ENV/args")" "--paginate" "G14v commi
 OUT="$(FAKE_GH_PRS="$V_OPEN" REAP_WT_PR_ROWS_FILE_OVERRIDE="$T/$ENV/rows" FAKE_DROP_ROWS=1 \
     run_reaper "$ENV" --dry-run --repo "$REPO" 2>&1)"
 assert_contains "$(row_for "$OUT" "$WT_V")" "pr-unverifiable" "G14v losing the open row store never permits Rule 3"
-for failure in malformed truncated late422; do
+for failure in malformed truncated late422 wrong422 extra422 partial422 badjson422 trailing422; do
     OUT="$(FAKE_GH_PRS="$FAKE_GH_PRS_3" REAP_WT_OPEN_PR_LIMIT_OVERRIDE=3 FAKE_GH_HEAD_PRS="$V_HEAD" \
         FAKE_GH_COMMIT_PRS="$V_OPEN" REAP_WT_PR_HEAD_LIMIT_OVERRIDE=2 FAKE_GH_SHA_BROKEN="$failure" \
         run_reaper "$ENV" --dry-run --repo "$REPO" 2>&1)"
     assert_contains "$(row_for "$OUT" "$WT_V")" "pr-unverifiable" "G14v $failure SHA read preserves the ancestor"
+done
+
+OUT="$(FAKE_GH_PRS="$FAKE_GH_PRS_3" REAP_WT_OPEN_PR_LIMIT_OVERRIDE=3 FAKE_GH_SHA_BROKEN=json422 \
+    run_reaper "$ENV" --dry-run --repo "$REPO" 2>&1)"
+assert_contains "$(row_for "$OUT" "$WT_V")" "reason=reclaimable" "G14v matching JSON 422 verifies an empty commit answer"
+for endpoint in open page commit; do
+    broken=""; page=""; commit=""
+    case "$endpoint" in open) broken=auth ;; page) page=auth ;; commit) commit=auth ;; esac
+    OUT="$(FAKE_GH_PRS="$FAKE_GH_PRS_3" REAP_WT_OPEN_PR_LIMIT_OVERRIDE=3 FAKE_GH_BROKEN="$broken" \
+        FAKE_GH_NEXT_PAGE="$page" FAKE_GH_SHA_BROKEN="$commit" run_reaper "$ENV" --dry-run --repo "$REPO" 2>&1)"; RC=$?
+    assert_eq "$RC" 3 "G14v one HTTP 401 on $endpoint aborts without waiting for the breaker"
+    assert_contains "$OUT" "reason=gh-not-authenticated(rc=4)" "G14v $endpoint HTTP 401 names authentication"
+    assert_contains "$(footer "$ENV")" "GH=auth" "G14v $endpoint HTTP 401 reaches the auth footer"
 done
 
 # The base repository may have no commit association for a fork PR, even at its exact head.
@@ -2467,6 +2495,43 @@ printf 'feat/g14v-early\t%s\tMERGED\t7004\n' "$("$REAL_GIT" -C "$WT_EARLY" rev-p
 OUT="$(REAP_WT_PR_ROWS_FILE_OVERRIDE="$T/$ENV/stale" run_reaper "$ENV" --dry-run --repo "$REPO" 2>&1)"; RC=$?
 assert_eq "$RC" 3 "G14v rejects an old caller-supplied MERGED row before classification"
 assert_contains "$(cat "$T/$ENV/stale")" "7004" "G14v leaves caller evidence intact"
+
+# The commits endpoint can associate this commit with a PR whose head has advanced.
+for kind in ancestor aged; do
+    ENV=G14new-$kind; REPO="$(mk_repo "$ENV")"
+    "$REAL_GIT" -C "$REPO" remote add origin https://github.com/example/fixture.git
+    wt="$(add_named_wt "$REPO" "$ENV-wt" feat/newer)"
+    limit=3
+    if [ "$kind" = aged ]; then
+        commit_in_wt "$wt" "$OLD_DATE" old
+        limit=500
+    fi
+    OUT="$(FAKE_GH_PRS="$FAKE_GH_PRS_3" REAP_WT_OPEN_PR_LIMIT_OVERRIDE="$limit" \
+        run_reaper "$ENV" --dry-run --repo "$REPO" 2>&1)"
+    assert_contains "$(row_for "$OUT" "$wt")" "reason=reclaimable" "G14new $kind is removable without the newer PR"
+    OUT="$(FAKE_GH_PRS="$FAKE_GH_PRS_3" REAP_WT_OPEN_PR_LIMIT_OVERRIDE="$limit" FAKE_GH_SHA_BROKEN=newer \
+        FAKE_GH_COMMIT_PRS="$(printf 'feat/newer\t%040d\tOPEN\t7005' 2)" run_reaper "$ENV" --apply --repo "$REPO" 2>&1)"
+    assert_contains "$(row_for "$OUT" "$wt")" "reason=open-pr" "G14new commit lookup protects $kind by branch at newer tip"
+    assert_dir "$wt" "G14new $kind remains on disk"
+done
+
+ENV=G14fork; REPO="$(mk_repo "$ENV")"
+"$REAL_GIT" -C "$REPO" remote add origin https://github.com/example/fixture.git
+wt="$T/$ENV-detached"
+"$REAL_GIT" -C "$REPO" worktree add -q --detach "$wt" HEAD
+fork_sha="$("$REAL_GIT" -C "$wt" rev-parse HEAD)"
+fork_row="$(printf 'fork\t%s\tOPEN\t7006' "$fork_sha")"
+OUT="$(FAKE_GH_PRS="$(printf 'fork\t%s\tOPEN\t7006' "$(printf '%s' "$fork_sha" | tr 'a-f' 'A-F')")" \
+    run_reaper "$ENV" --dry-run --repo "$REPO" 2>&1)"
+assert_contains "$(row_for "$OUT" "$wt")" "reason=open-pr" "G14fork uppercase OID protects detached ancestor"
+OUT="$(FAKE_GH_PRS="$fork_row" REAP_WT_OPEN_PR_LIMIT_OVERRIDE=1 FAKE_GH_PAGED_PRS="$FAKE_GH_PRS_3" \
+    FAKE_GH_COMMIT_PRS="$FAKE_GH_PRS_3" run_reaper "$ENV" --dry-run --repo "$REPO" 2>&1)"
+assert_contains "$(row_for "$OUT" "$wt")" "reason=open-pr" "G14fork a replaced fork PR retains its original veto"
+OUT="$(FAKE_GH_PRS="$FAKE_GH_PRS_3" REAP_WT_OPEN_PR_LIMIT_OVERRIDE=3 FAKE_GH_NEXT_PAGE="$(printf 'other\t%040d\tOPEN\t2' 4)" \
+    run_reaper "$ENV" --apply --repo "$REPO" 2>&1)"; RC=$?
+assert_eq "$RC" 3 "G14fork duplicate PR numbers across pages fail closed even with enough distinct PRs"
+assert_contains "$OUT" "reason=gh-open-pr-list-unreadable" "G14fork duplicate PR numbers invalidate the listing"
+assert_dir "$wt" "G14fork inconsistent pagination cannot remove a detached ancestor"
 
 # G14w: successes on the branch endpoint cannot conceal a failing commit endpoint.
 ENV=G14w; REPO="$(mk_repo "$ENV")"
@@ -2500,6 +2565,27 @@ assert_contains "$OUT" "pr_merged=degraded" "G14w summary reports the partial pa
 assert_contains "$(footer "$ENV")" "GH=degraded" "G14w footer reports partial history"
 assert_absent "$OUT" "NOTHING in this repo" "G14w no false no-op report"
 assert_eq "$(find "$T/$ENV/state" -name 'reap-backoff*' | wc -l | tr -d ' ')" 0 "G14w partial reclamation does not arm backoff"
+
+# Rule 3 can delete an ephemeral, then preserve the checkout when the final check finds new work.
+WT_LATE="$(add_named_wt "$REPO" "$ENV-0-late" feat/g14w-late)"
+mkdir -p "$WT_LATE/.venv"
+echo python >"$WT_LATE/.venv/python"
+cat >"$T/bin/rm-then-dirty" <<'SHIM'
+#!/usr/bin/env bash
+"$REAL_RM_BIN" "$@" || exit 1
+case "$2" in */.venv) echo new >"${2%/.venv}/new-work" ;; esac
+SHIM
+chmod +x "$T/bin/rm-then-dirty"
+OUT="$(FAKE_GH_COMMIT_RC=1 REAP_WT_FREE_MB_OVERRIDE=0 REAP_WT_ROTATE=0 RM_BIN_OVERRIDE="$T/bin/rm-then-dirty" \
+    run_reaper "$ENV" --apply --repo "$REPO" 2>&1)"; RC=$?
+assert_eq "$RC" 3 "G14w late preserve followed by a dead endpoint exits 3"
+assert_nodir "$WT_LATE/.venv" "G14w pre-delete actually removed the ephemeral"
+assert_file "$WT_LATE/new-work" "G14w late work survives the final clean check"
+assert_contains "$(footer "$ENV")" "REMOVED=0 FAILED=0 LATE_PRESERVE=1" "G14w cleanup alone changed the repo"
+assert_contains "$(grep -F 'SUMMARY ' <<<"$OUT")" "pr_merged=degraded" "G14w cleanup before late preserve reaches the degraded summary"
+assert_absent "$OUT" "SKIPPED-REPO" "G14w a late preserve after cleanup is not a skipped repo"
+assert_absent "$OUT" "NOTHING in this repo" "G14w no false untouched report after cleanup"
+assert_eq "$(find "$T/$ENV/state" -name 'reap-backoff*' | wc -l | tr -d ' ')" 0 "G14w cleanup before late preserve never arms backoff"
 
 # ── G14n (#4371 R1): A FAIL-CLOSED PASS MUST NOT FILL THE DISK IT RECLAIMS ──
 # Measured on c4: pi-reap-worktrees.log 26.9 MB and growing, plus pi-reap-orphans.log 6.6 MB, on a box
@@ -2629,6 +2715,33 @@ FAKE_GH_FAIL=1 REAP_WT_FREE_MB_OVERRIDE=0 REAP_WT_BACKOFF_SECONDS_OVERRIDE=0 \
     run_reaper $ENV --dry-run --repo "$REPO" >/dev/null 2>&1
 assert_eq "$([ -f "$BO_O2" ] && echo armed || echo none)" "none" \
     "G14o REAP_WT_BACKOFF_SECONDS=0 writes NO stamp (arming is gated on a positive window)"
+OUT="$(FAKE_GH_FAIL=1 REAP_WT_FREE_MB_OVERRIDE=0 REAP_WT_NOW_EPOCH_OVERRIDE=9223372036854775806 \
+    run_reaper "$ENV" --dry-run --repo "$REPO" 2>&1)"; RC=$?
+assert_eq "$RC" 3 "G14o a near-overflow clock still reports the failed PR read"
+assert_nofile "$BO_O2" "G14o a wrapped deadline is never persisted"
+
+ENV=G14sum; REPO="$(mk_repo "$ENV" a/repo)"; REPO_B="$(mk_repo "$ENV" b/repo)"
+"$REAL_GIT" -C "$REPO" remote add origin https://github.com/example/fixture.git
+mkdir -p "$T/$ENV/bin"
+cat >"$T/$ENV/bin/cksum" <<'SHIM'
+#!/usr/bin/env bash
+cat >/dev/null
+case "$FAKE_SUM" in
+    failed) echo '0 10'; exit 1 ;;
+    malformed) echo 'bad 10' ;;
+    empty) exit 1 ;;
+esac
+SHIM
+chmod +x "$T/$ENV/bin/cksum"
+for mode in failed malformed empty; do
+    OUT="$(PATH="$T/$ENV/bin:$PATH" FAKE_SUM="$mode" FAKE_GH_FAIL=1 REAP_WT_FREE_MB_OVERRIDE=0 \
+        run_reaper "$ENV" --dry-run --repo "$REPO" 2>&1)"; RC=$?
+    assert_eq "$RC" 3 "G14sum $mode checksum keeps the PR failure visible"
+    assert_eq "$(find "$T/$ENV/state" -name 'reap-backoff*' | wc -l | tr -d ' ')" 0 "G14sum $mode checksum cannot arm a shared stamp"
+    OUT="$(PATH="$T/$ENV/bin:$PATH" FAKE_SUM="$mode" REAP_WT_FREE_MB_OVERRIDE=0 \
+        run_reaper "$ENV" --apply --repo "$REPO_B" 2>&1)"; RC=$?
+    assert_eq "$RC" 0 "G14sum $mode checksum never suppresses a same-basename sibling"
+done
 # ── G14p/G14q/G14r (#4380 review): EVERY FAILURE TO ANSWER MUST PRESERVE — ON THE REMOVAL SIDE ──────
 # The reaper REMOVES working trees. If a gate concludes "not merged" from something it could not
 # verify, it deletes work that exists nowhere else, so every one of these legs is a data-loss gate and
@@ -2782,6 +2895,9 @@ _knob_refused REAP_WT_PR_HEAD_MAX_CALLS_OVERRIDE 999999999
 _knob_refused REAP_WT_LOG_MAX_BYTES_OVERRIDE abc
 _knob_refused REAP_WT_LOG_MAX_BYTES_OVERRIDE 999999999999
 _knob_refused REAP_WT_BACKOFF_SECONDS_OVERRIDE -5
+_knob_refused REAP_WT_MAX_DAYS_OVERRIDE 999999999999999
+_knob_refused REAP_WT_BACKOFF_SECONDS_OVERRIDE 9223372036854775807
+_knob_refused REAP_WT_BACKOFF_SECONDS_OVERRIDE 2147483648
 # The legacy knob is validated the same way and then IGNORED (G14k proves it is never forwarded).
 _knob_refused REAP_WT_PR_LIMIT_OVERRIDE 0
 _knob_refused REAP_WT_PR_LIMIT_OVERRIDE 09

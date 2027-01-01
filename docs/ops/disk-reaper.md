@@ -161,7 +161,7 @@ the initial open-PR query fails, the reaper skips that repo before removing anyt
 Other repos can still run. Look for `skipped=<repo> reason=<why>` on the class output
 and `skipped_worktree=` in the pass record. The class exits **3** even if other repos
 succeeded. A later failure during PR history checks can leave a partial result
-(`pr_merged=degraded`, also exit 3). Check `removed=` before assuming nothing changed.
+(`pr_merged=degraded`, also exit 3). Check `removed=`, `failed=`, and `late_preserved=` (or the log for ephemeral cleanup) before assuming nothing changed.
 
 | `reason=` | what it means |
 |---|---|
@@ -1276,11 +1276,11 @@ or commit and caches each answer for the pass. This lets rule 4 recognize squash
 merges that ancestry misses. A merged PR counts only when its `headRefOid` equals
 the checkout's HEAD, so reusing a branch name cannot prove that new work landed.
 
-If the open list reaches `REAP_WT_OPEN_PR_LIMIT` (default 500), the reaper discards
-that result and pages through the base repo’s open PRs under the same timeout.
-This covers fork heads that a commit lookup can miss. An unreadable or inconsistent
-listing aborts the pass. The reaper also checks each clean candidate individually
-**before** rule 3.
+If the open list reaches `REAP_WT_OPEN_PR_LIMIT` (default 500), the reaper keeps
+those open rows and supplements them by paging through the base repo’s open PRs
+under the same timeout. This covers fork heads that a commit lookup can miss.
+An unreadable, duplicate, or short paginated listing aborts the pass. The reaper
+also checks each clean candidate individually **before** rule 3.
 There is no need to tune a limit to the repo's total PR count. Remove legacy
 `REAP_WT_PR_LIMIT` overrides. The reaper still validates them but ignores their value.
 
@@ -1292,8 +1292,9 @@ need a lookup. Three consecutive failures (`REAP_WT_PR_HEAD_MAX_FAILURES`) on
 either branch or commit lookups stop further history calls and force exit 3.
 An authentication failure or missing `gh` triggers this immediately.
 
-**Low disk space.** If a PR check aborts before any removal attempt and free space is
-below `REAP_WT_DISK_FLOOR_MB`, the reaper tries to record a retry deadline in
+**Low disk space.** If a PR check aborts before touching the repo (no removal,
+failed removal, or pre-delete ephemeral cleanup) and free space is below
+`REAP_WT_DISK_FLOOR_MB`, the reaper tries to record a retry deadline in
 `$STATE_DIR/reap-backoff.<repo>.<cksum>`, keyed by the canonical repo path.
 A later pass skips only that repo until space recovers or the deadline expires.
 `REAP_WT_BACKOFF_SECONDS` defaults to 3600. Set it to 0 to ignore existing deadlines
@@ -1810,10 +1811,11 @@ ANSWERED — its advertised default branch, or, when `--symref` itself did not a
 printed in `main_ref=`, so a guessed default is visible; `local` = the local ref chain, used when
 `auto` claimed no evidence, `unavailable`/`ambiguous`/`auto-unfetched` = no evidence claimed), and
 `pr_merged=` reports how the reaper checked PR state. A complete open list gives
-`ok`, a discarded list gives `per-head`, and `na` means no GitHub check applied.
-`unavailable` indicates a failed check. If the history checks stop after a removal
-attempt, the reaper reports `degraded`, skips pruning and exits 3 with the actual
-counts. The record reports `mixed` when repos disagree.
+`ok`, a truncated list gives `per-head`, and `na` means no GitHub check applied.
+`unavailable` indicates a failed check. If the history checks stop after a removal,
+removal failure, or pre-delete ephemeral cleanup, the reaper reports `degraded`,
+skips pruning and exits 3 with the actual counts (without arming backoff). The
+record reports `mixed` when repos disagree.
 
 ⛔ **`main_proof=` and `pr_merged=` obey the SAME coverage rule as the counters**, because they are accumulated the same way (over the
 repos that answered, with `mixed` as the disagreement sentinel): on a pass where only SOME of the

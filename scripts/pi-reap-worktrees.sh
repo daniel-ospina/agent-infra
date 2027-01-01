@@ -1086,6 +1086,7 @@ GIT_OUT=""
 CWD_DEGRADED=0
 REMOVED=0
 FAILED=0
+CLEANUP_TOUCHED=0
 LATE_PRESERVE=0
 # Verdict of the removal-time re-check that caused a late PRESERVE (set by
 # remove_one; read by run() so the operator sees WHY, not just "changed").
@@ -1441,7 +1442,8 @@ backoff_arm() {
     case "$free" in ''|*[!0-9]*) return 0 ;; esac
     [ "$free" -lt "$REAP_WT_DISK_FLOOR_MB" ] || return 0
     now="$(now_epoch)"; case "$now" in ''|*[!0-9]*) return 0 ;; esac
-    until=$((now + 10#${REAP_WT_BACKOFF_SECONDS:-0}))
+    until=$((10#$now + 10#${REAP_WT_BACKOFF_SECONDS:-0}))
+    [ "$until" -ge 0 ] && [ "$until" -ge "$now" ] || return 0
     printf '%s\nreason=%s\nfree_mb=%s\nfloor_mb=%s\n' "$until" "$reason" "$free" "$REAP_WT_DISK_FLOOR_MB" \
         >"$REAP_WT_BACKOFF_FILE.$$" 2>/dev/null \
         && mv -f "$REAP_WT_BACKOFF_FILE.$$" "$REAP_WT_BACKOFF_FILE" 2>/dev/null \
@@ -2775,6 +2777,26 @@ PR_COMMIT_JQ='if type == "array" then
          elif .merged_at then "MERGED" else "CLOSED" end), .number] | @tsv), "@end"
     else error("invalid PR list") end'
 
+# gh can report HTTP 401 with the generic API exit code instead of auth exit 4.
+pr_gh_call() {
+    local out="$1" rc
+    shift
+    : >"$out" 2>/dev/null && : >"$PR_HEAD_ERR" 2>/dev/null || return 125
+    tb_timeout "$REAP_WT_GH_TIMEOUT" "$GH_BIN" "$@" >"$out" 2>"$PR_HEAD_ERR"
+    rc=$?
+    if [ "$rc" = 1 ] && grep -Eq '(^|[ (])HTTP 401([ ):]|$)' "$PR_HEAD_ERR" 2>/dev/null; then
+        return 4
+    fi
+    return "$rc"
+}
+
+pr_open_auth_failure() {
+    GH_OK=0; GH_STATE="auth"
+    PR_SKIP_REASON="gh-not-authenticated(rc=4)"
+    PR_SKIP_REMEDY="gh is INSTALLED but NOT AUTHENTICATED for this pass's HOME (${HOME:-unset}): gh reads credentials from \$HOME/.config/gh or GH_TOKEN. Install the timer as the user that owns the lanes (the unit renders Environment=HOME=), or export GH_TOKEN/GITHUB_TOKEN. gh's own words: run 'gh auth login' for that HOME"
+    log "GH open-pr-list failed (rc=4) for $PR_SLUG — fail-closed (reason=$PR_SKIP_REASON)"
+}
+
 pr_state_load() {
     local slug="" rc url_rc nrows limit
     if [ -n "$REAP_WT_REPO_SLUG" ]; then
@@ -2892,8 +2914,7 @@ pr_state_load() {
     fi
     [ -n "$PR_DEAD_FILE" ] && rm -f "$PR_DEAD_FILE"
     limit="$REAP_WT_OPEN_PR_LIMIT"
-    run_bounded "$REAP_WT_GH_TIMEOUT" "$PR_OPEN_OUT" \
-        "$GH_BIN" pr list --repo "$slug" --state open --limit "$limit" \
+    pr_gh_call "$PR_OPEN_OUT" pr list --repo "$slug" --state open --limit "$limit" \
         --json headRefName,state,number,headRefOid \
         --jq "$PR_LIST_JQ"
     rc=$?
@@ -2906,10 +2927,7 @@ pr_state_load() {
                 # how a cell spent hours on a full disk with a working gh (#2443). These three are
                 # REPO-LEVEL: a per-head query cannot do better with the same credentials or binary,
                 # so the pass aborts before it classifies anything.
-                GH_OK=0; GH_STATE="auth"
-                PR_SKIP_REASON="gh-not-authenticated(rc=4)"
-                PR_SKIP_REMEDY="gh is INSTALLED but NOT AUTHENTICATED for this pass's HOME (${HOME:-unset}): gh reads credentials from \$HOME/.config/gh or GH_TOKEN. Install the timer as the user that owns the lanes (the unit renders Environment=HOME=), or export GH_TOKEN/GITHUB_TOKEN. gh's own words: run 'gh auth login' for that HOME"
-                log "GH open-pr-list failed (rc=$rc) for $slug — fail-closed (reason=$PR_SKIP_REASON)"
+                pr_open_auth_failure
                 return 1 ;;
             124)
                 GH_OK=0; GH_STATE="unavailable"
@@ -2941,18 +2959,22 @@ pr_state_load() {
     fi
     nrows="$(printf '%s\n' "$open_rows" | awk 'NF {n++} END {print n+0}')" || return 1
     if [ "$nrows" -ge "$((10#$limit))" ]; then
-        # The commit endpoint can omit open fork PRs. Rebuild the veto from the
-        # base repository's paginated listing before the per-head fallback.
-        log "GH open-pr-list TRUNCATED at limit=$limit for $slug (rows=$nrows) — bulk rows DISCARDED; paging open heads before history is answered PER HEAD"
-        if ! run_bounded "$REAP_WT_GH_TIMEOUT" "$PR_OPEN_OUT" "$GH_BIN" api \
-                "repos/$slug/pulls?state=open&per_page=100" --paginate --jq "$PR_COMMIT_JQ" ||
-                ! open_rows="$(pr_rows_normalize "$PR_OPEN_OUT" open)" ||
-                ! nrows="$(printf '%s\n' "$open_rows" | awk 'NF {n++} END {print n+0}')" ||
-                [ "$nrows" -lt "$limit" ]; then
-            GH_STATE="unavailable"; PR_SKIP_REASON="gh-open-pr-list-unreadable"
+        # A fork can change heads between reads and be absent from commit history.
+        # Both snapshots veto removal. Only the paginated one must stand on its own.
+        local paged_rows="" paged_count
+        log "GH open-pr-list TRUNCATED at limit=$limit for $slug (rows=$nrows) — paging open heads before history is answered PER HEAD"
+        pr_gh_call "$PR_OPEN_OUT" api "repos/$slug/pulls?state=open&per_page=100" --paginate --jq "$PR_COMMIT_JQ"
+        rc=$?
+        if [ "$rc" = 4 ]; then pr_open_auth_failure; return 1; fi
+        if [ "$rc" != 0 ] || ! paged_rows="$(pr_rows_normalize "$PR_OPEN_OUT" open)" ||
+                ! paged_count="$(printf '%s\n' "$paged_rows" | awk -F'\t' 'NF {if (seen[$4]++) exit 1; n++} END {print n+0}')" ||
+                [ "$paged_count" -lt "$((10#$limit))" ]; then
+            GH_OK=0; GH_STATE="unavailable"; PR_SKIP_REASON="gh-open-pr-list-unreadable"
             PR_SKIP_REMEDY="Cannot confirm all open heads after truncation. Check the paginated pulls response."
             return 1
         fi
+        open_rows="$open_rows"$'\n'"$paged_rows"
+        nrows=$((nrows + paged_count))
         GH_OK=1; GH_STATE="per-head"; PR_OPEN_COMPLETE=0
     else
         GH_OK=1; GH_STATE="ok"; PR_OPEN_COMPLETE=1
@@ -2983,7 +3005,7 @@ pr_rows_normalize() {
         mode == "open" && $3 != "OPEN" { exit 1 }
         $1 ~ /[[:space:][:cntrl:]~^:?*\[\\]|\.\.|@\{|(^|\/)[.\/]|\.lock(\/|$)|[.\/]$/ { exit 1 }
         $2 !~ /^[a-fA-F0-9]+$/ || length($2) != 40 { exit 1 }
-        { print }
+        { printf "%s\t%s\t%s\t%s\n", $1, tolower($2), $3, $4 }
         END { if (!complete) exit 1 }
     ' "$1"
 }
@@ -3013,10 +3035,11 @@ pr_row_best() {
     if [ "${3:-0}" = 1 ] && [ "$PR_OPEN_COUNT" = 0 ] && [ ! -f "$PR_ROWS_FILE" ] &&
             [ "$PR_ROWS_FILE_OWNED" = 0 ]; then return 0; fi
     [ -f "$PR_ROWS_FILE" ] || return 1
-    awk -F'\t' -v c="$1" -v v="$2" -v oo="${3:-0}" -v min_rows="$PR_OPEN_COUNT" '
-        $c == v && (oo == 0 || $3 == "OPEN") {
+    LC_ALL=C awk -F'\t' -v c="$1" -v v="$2" -v oo="${3:-0}" -v min_rows="$PR_OPEN_COUNT" '
+        BEGIN { if (c == 2) v = tolower(v) }
+        (c == 2 ? tolower($2) : $c) == v && (oo == 0 || $3 == "OPEN") {
             rank = ($3 == "OPEN") ? 3 : ($3 == "MERGED" ? 2 : ($3 == "CLOSED" ? 1 : 0))
-            if (rank > best) { best = rank; st = $3; num = $4; oid = $2 }
+            if (rank > best) { best = rank; st = $3; num = $4; oid = tolower($2) }
         }
         END { if (NR < min_rows) exit 1; if (best > 0) printf "%s\t%s\t%s\n", st, num, oid }' "$PR_ROWS_FILE"
 }
@@ -3128,6 +3151,42 @@ pr_head_failure() {
     return 1
 }
 
+# Only the missing-commit diagnostic for this request proves an empty answer.
+# Accept gh's compact error object without requiring a JSON tool on the host.
+pr_missing_commit() {
+    local sha="${1%/pulls}"
+    sha="${sha##*/}"
+    LC_ALL=C awk -v sha="$sha" '
+        function matches(msg, prefix) {
+            prefix = "No commit found for SHA"
+            return msg == prefix || (index(msg, prefix ": ") == 1 &&
+                tolower(substr(msg, length(prefix) + 3)) == tolower(sha))
+        }
+        BEGIN { if (length(sha) != 40 || sha !~ /^[[:xdigit:]]+$/) exit 1 }
+        FILENAME == ARGV[1] {
+            if (FNR != 1 || !sub(/^gh: /, "") || !sub(/ \(HTTP 422\)$/, "") || !matches($0)) exit 1
+            diagnostic = 1
+            next
+        }
+        {
+            if (FNR != 1 || /[[:cntrl:]]/ || !sub(/^ *\{ */, "") || !sub(/ *\} *$/, "")) exit 1
+            n = split($0, fields, / *, */)
+            for (i = 1; i <= n; i++) {
+                field = fields[i]
+                if (sub(/^"message" *: *"/, "", field)) {
+                    if (message++ || !sub(/"$/, "", field) || !matches(field)) exit 1
+                } else if (field ~ /^"status" *: *("422"|422)$/) {
+                    if (status++) exit 1
+                } else if (field ~ /^"documentation_url" *: *"https:\/\/[^"\\ ]+"$/) {
+                    if (url++) exit 1
+                } else exit 1
+            }
+            if (!message) exit 1
+        }
+        END { if (!diagnostic) exit 1 }
+    ' "$PR_HEAD_ERR" "$PR_HEAD_OUT"
+}
+
 # On success populate the caller's local rows. Both scratch paths belong to the parent.
 pr_head_call() {
     local kind="$1" rc nrows calls
@@ -3148,15 +3207,14 @@ pr_head_call() {
         return 1
     fi
     # `tb_timeout` (not `tb_run`): the stderr is the DIAGNOSIS on a 422, and `tb_run` discards it.
-    tb_timeout "$REAP_WT_GH_TIMEOUT" "$GH_BIN" "$@" >"$PR_HEAD_OUT" 2>"$PR_HEAD_ERR"
+    pr_gh_call "$PR_HEAD_OUT" "$@"
     rc=$?
     if [ "$rc" = 1 ]; then
         case "${1:-}:${2:-}" in
             api:repos/*/commits/*/pulls)
                 # gh may print the error JSON to stdout. Never reinterpret a
                 # partially paginated answer (TSV rows or trailers) as empty.
-                if grep -Eq '^gh: No commit found for SHA(: [[:xdigit:]]+)? \(HTTP 422\)$' "$PR_HEAD_ERR" &&
-                        awk 'NF && !/^\{/ {exit 1}' "$PR_HEAD_OUT"; then
+                if pr_missing_commit "$2"; then
                     printf 'ok:sha\n' >>"$PR_CALLS_FILE" 2>/dev/null || { pr_gate_dead 1; return 1; }
                     log "GH commit-sha not on remote (HTTP 422) — verified no PR for this head"
                     return 0
@@ -3216,10 +3274,22 @@ pr_head_rows() {
     return 0
 }
 
+# Either endpoint can add an OPEN row that matches only the other key.
+pr_open_for_head() {
+    local branch="$1" sha="$2" by_ref="" by_oid=""
+    if [ "$branch" != "-" ]; then
+        by_ref="$(pr_row_best 1 "${branch#refs/heads/}" 1)" || return 1
+    fi
+    if [ -n "$sha" ]; then
+        by_oid="$(pr_row_best 2 "$sha" 1)" || return 1
+    fi
+    pr_open_row="${by_ref:-$by_oid}"
+}
+
 # Populate classify_one's local PR fields directly. A here-string to unpack
 # these values needs scratch space on Bash 3, which can fail on a full disk.
 pr_lookup_for_head() {
-    local branch="$1" sha="$2" pr="" pr_rest=""
+    local branch="$1" sha="$2" pr="" pr_rest="" pr_open_row=""
     pr_why=""
     if [ "$branch" != "-" ]; then
         pr="$(pr_state_for_ref "${branch#refs/heads/}")" || pr="$PR_UNVERIFIED"
@@ -3244,6 +3314,11 @@ pr_lookup_for_head() {
             pr="$by_sha"
             pr_key="head-sha ${sha:0:12}"
         fi
+    fi
+    if ! pr_open_for_head "$branch" "$sha"; then
+        pr="$PR_UNVERIFIED"
+    elif [ -n "$pr_open_row" ]; then
+        pr="$pr_open_row"
     fi
     if [ -n "$pr" ]; then
         pr_state="${pr%%$'\t'*}"; pr_rest="${pr#*$'\t'}"
@@ -5157,17 +5232,9 @@ classify_one() {
     # and `headRefOid` — because a DETACHED checkout of an open PR's head has no branch name to match
     # (G14e). Include any newer OPEN rows learned by earlier per-head reads.
     if [ "$PR_APPLICABLE" = 1 ]; then
-        if [ "$branch" != "-" ]; then
-            pr_open_row="$(pr_row_best 1 "${branch#refs/heads/}" 1)" || {
-                printf 'preserve\tpr-unverifiable\t\trule=P proof=row-store-unreadable\n'
-                return 0
-            }
-        fi
-        if [ -z "$pr_open_row" ] && [ -n "$sha" ]; then
-            pr_open_row="$(pr_row_best 2 "$sha" 1)" || {
-                printf 'preserve\tpr-unverifiable\t\trule=P proof=row-store-unreadable\n'
-                return 0
-            }
+        if ! pr_open_for_head "$branch" "$sha"; then
+            printf 'preserve\tpr-unverifiable\t\trule=P proof=row-store-unreadable\n'
+            return 0
         fi
         if [ -n "$pr_open_row" ]; then
             pr_ore="${pr_open_row#*$'\t'}"
@@ -5667,6 +5734,7 @@ remove_one() {
             rm -f "$out"
             return 1
         fi
+        CLEANUP_TOUCHED=$((CLEANUP_TOUCHED + 1))
         log "EPHEMERAL removed ${entry%/} under $path"
     done
 
@@ -5974,8 +6042,10 @@ repo_state_path() { # <state-dir> <prefix> <repo-canon> -> path
     [ -n "$dir" ] || return 0
     base="$(basename "$canon" 2>/dev/null)"
     base="$(printf '%s' "$base" | tr -c 'A-Za-z0-9._-' '_')"
-    sum="$(printf '%s' "$canon" | cksum 2>/dev/null | awk '{ print $1 }')"
-    printf '%s/%s.%s.%s\n' "$dir" "$prefix" "${base:-repo}" "${sum:-0}"
+    sum="$(printf '%s' "$canon" | cksum 2>/dev/null)" || return 1
+    sum="${sum%%[[:space:]]*}"
+    case "$sum" in ''|*[!0-9]*) return 1 ;; esac
+    printf '%s/%s.%s.%s\n' "$dir" "$prefix" "${base:-repo}" "$sum"
 }
 reap_verdict_path() { # <state-dir> <repo-canon> -> path ("" when there is no state dir)
     repo_state_path "$1" "$REAP_VERDICT_FILE_NAME" "$2"
@@ -5983,7 +6053,7 @@ reap_verdict_path() { # <state-dir> <repo-canon> -> path ("" when there is no st
 
 reap_verdict() {
     local vfile
-    vfile="$(reap_verdict_path "$STATE_DIR" "$REPO_CANON")"
+    vfile="$(reap_verdict_path "$STATE_DIR" "$REPO_CANON")" || vfile=""
     PASS_VERDICT=""
     FREE_MB=""
     local RECORD_OK=1
@@ -6031,7 +6101,7 @@ reap_verdict() {
         log_line ""
         log_line "⛔ VERDICT: reap-ineffective — this armed pass examined ${WT_TOTAL} record(s), decided ${CLASSIFIED_C} that"
         log_line "   survive it, and removed NONE, while ${FREE_MB}MB is free on $REPO_CANON (< ${REAP_WT_DISK_FLOOR_MB}MB floor)."
-        log_line "   ⛔ No state dir was configured, so NO record was written; this line and SUMMARY are the ONLY statement."
+        log_line "   ⛔ No per-repo path was available, so NO record was written; this line and SUMMARY are the ONLY statement."
         return 0
     fi
     local tmp
@@ -6200,8 +6270,11 @@ run() {
         || { echo "bad REAP_WT_PR_HEAD_MAX_CALLS: $REAP_WT_PR_HEAD_MAX_CALLS (want 0..100000)" >&2; exit 2; }
     { is_strict_dec "$REAP_WT_LOG_MAX_BYTES" && awk -v v="$REAP_WT_LOG_MAX_BYTES" 'BEGIN{exit !(v >= 0 && v <= 134217728)}'; } \
         || { echo "bad REAP_WT_LOG_MAX_BYTES: $REAP_WT_LOG_MAX_BYTES (want 0..134217728 bytes; 0 disables the cap)" >&2; exit 2; }
-    { is_strict_dec "$REAP_WT_BACKOFF_SECONDS" && awk -v v="$REAP_WT_BACKOFF_SECONDS" -v d="$REAP_WT_MAX_DAYS" 'BEGIN{exit !(v >= 0 && v <= d * 86400)}'; } \
-        || { echo "bad REAP_WT_BACKOFF_SECONDS: $REAP_WT_BACKOFF_SECONDS (want 0..REAP_WT_MAX_DAYS*86400 seconds; 0 disables the back-off)" >&2; exit 2; }
+    # Bound the multiplier itself, and keep retry windows within signed 32-bit seconds.
+    awk -v d="$REAP_WT_MAX_DAYS" 'BEGIN{exit !(d <= 1000000)}' \
+        || { echo "bad REAP_WT_MAX_DAYS: $REAP_WT_MAX_DAYS (want 0..1000000 days)" >&2; exit 2; }
+    { is_strict_dec "$REAP_WT_BACKOFF_SECONDS" && awk -v v="$REAP_WT_BACKOFF_SECONDS" -v d="$REAP_WT_MAX_DAYS" 'BEGIN{exit !(v >= 0 && v <= 2147483647 && v <= d * 86400)}'; } \
+        || { echo "bad REAP_WT_BACKOFF_SECONDS: $REAP_WT_BACKOFF_SECONDS (want 0..min(2147483647, REAP_WT_MAX_DAYS*86400) seconds; 0 disables the back-off)" >&2; exit 2; }
     # An explicit free-space witness is a NUMBER or it is a refusal, for the same reason
     # REAP_WT_TREE_TS is: a typo must not silently drop the witness and turn the verdict's
     # disk-pressure test into a comparison against the empty string.
@@ -6377,7 +6450,7 @@ run() {
     # `<prefix>.<basename>.<cksum>` shape the verdict record already uses, so one repo's fail-closed
     # abort can neither silence a healthy sibling nor be cleared by it.
     if [ -z "${REAP_WT_BACKOFF_FILE:-}" ]; then
-        REAP_WT_BACKOFF_FILE="$(repo_state_path "$STATE_DIR" "reap-backoff" "$REPO_CANON")"
+        REAP_WT_BACKOFF_FILE="$(repo_state_path "$STATE_DIR" "reap-backoff" "$REPO_CANON")" || REAP_WT_BACKOFF_FILE=""
     fi
     # ⛔ THE LOG IS CAPPED BEFORE THE PASS WRITES ANYTHING (#4371): the file this pass grows lives on
     # the disk the pass exists to reclaim.
@@ -6822,11 +6895,11 @@ run() {
 
     # ── THE GATE THAT NEVER ANSWERED, OR DIED MID-PASS (#4371 / threat T7) ───────────────────────
     # Two cases, and they are NOT the same pass:
-    #   CASE 1 (`REMOVED == 0 && FAILED == 0`) — the PR surface answered nothing and nothing was
+    #   CASE 1 — the PR surface failed and no checkout or ephemeral was
     #     touched. The pass read no PR state for this repo, and a benign rc 0 would be the "reports OK
     #     while doing nothing" false PASS (#4336). Same exit code, same machine-readable skip line, no
     #     removals (every such record was preserved).
-    #   CASE 2 (`REMOVED > 0 || FAILED > 0`) — Rule 3 ALREADY ACTED, verified against the COMPLETE
+    #   CASE 2 — removal succeeded, failed, or deleted ephemerals before a late preserve, under the COMPLETE
     #     `--state open` snapshot, before the historical per-head surface hit its breaker (every
     #     unanswerable non-ancestor row was preserved as `pr-unverifiable`). Aborting here the way Case
     #     1 does would (a) lie "NOTHING in this repo was touched" about a pass that freed disk, (b) skip
@@ -6841,7 +6914,7 @@ run() {
         _pd_err="$(grep -c '^err:' "$PR_CALLS_FILE" 2>/dev/null || true)"
         PR_SKIP_REASON="${_pd_reason:-unknown}"
         PR_SKIP_REMEDY="${_pd_remedy:-}"
-        if [ "$REMOVED" -gt 0 ] || [ "$FAILED" -gt 0 ]; then
+        if [ "$REMOVED" -gt 0 ] || [ "$FAILED" -gt 0 ] || [ "$CLEANUP_TOUCHED" -gt 0 ]; then
             PR_DEGRADED=1
             GH_STATE="degraded"
             pr_merged_state_from_gh
@@ -6849,7 +6922,7 @@ run() {
             # a record it would sweep may be one this pass could not verify. Block it, and say so
             # through the SAME marker the classifier's own `prunable` preserve rows use.
             if [ "$PRUNE_WANTED" -gt 0 ]; then PRUNE_BLOCKED=1; fi
-            log "DEGRADED-PR-HISTORY for ${REPO_CANON:-$REPO} (reason=${PR_SKIP_REASON}) — ${_pd_err} per-head read(s) failed, ${_pd_ok} answered AFTER this pass had already removed ${REMOVED} checkout(s); every unanswerable head was preserved, the prune is blocked, and the pass exits 3 (fail-closed, never a false PASS)"
+            log "DEGRADED-PR-HISTORY for ${REPO_CANON:-$REPO} (reason=${PR_SKIP_REASON}) — ${_pd_err} per-head read(s) failed, ${_pd_ok} answered, removed=$REMOVED failed=$FAILED ephemerals=$CLEANUP_TOUCHED; every unanswerable head was preserved, the prune is blocked, and the pass exits 3 (fail-closed, never a false PASS)"
         else
             GH_STATE="${_pd_state:-unavailable}"
             pr_merged_state_from_gh
