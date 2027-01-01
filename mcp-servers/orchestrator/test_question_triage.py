@@ -5540,3 +5540,86 @@ def test_5125_snapshot_corrupt_tombstone_fails_closed(tmp_path):
     assert listed["exit_code"] == 3 and listed["authoritative"] is False
     assert listed["lookup_status"] == "unmeasured"
     assert "tombstones unreadable" in str(listed.get("errors"))
+
+
+def test_5164_evidence_and_semver_not_falsely_rejected_as_mixed_status():
+    brief = {
+        "title": "Enable log rotation?",
+        "gate_type": "decision",
+        "context": "Need to choose whether log rotation runs weekly or monthly for local state.",
+        "options": [
+            {"label": "Weekly", "description": "Rotate every 7 days", "analysis": "Smaller files."},
+            {"label": "Monthly", "description": "Rotate every 30 days", "analysis": "Longer history."},
+        ],
+        "research_and_contradiction_check": (
+            "17 of 17 smoke tests passed, 728 of 728 supplementary tests passed; "
+            "no prior decision applies."
+        ),
+        "recommendation": "Weekly because version 0.2.48 passed checksum checks and caps disk use.",
+        "why_human": "Retention window is an owner governance choice.",
+    }
+    rem = qt.reminder_text(brief, receipt_id="oq-5164")
+    assert qt.lint_reminder(rem, brief=brief, receipt_id="oq-5164") == []
+
+    # Semver standalone does not falsely match `\d+ passed`.
+    assert qt._STATUS_PROGRESS_LEAD.search("version 0.2.48 passed checksum checks") is None
+    assert qt._STATUS_PROGRESS_LEAD.search("released v1.2.3 passed smoke verification") is None
+
+    # Prepended status text outside the stored brief STILL fails!
+    prefixed = "12 passed. " + rem
+    codes_pre = {f["code"] for f in qt.lint_reminder(prefixed, brief=brief, receipt_id="oq-5164")}
+    assert "mixed_status_and_decision" in codes_pre
+
+    # Standalone unbriefed status+decision STILL fails!
+    codes_bare = {f["code"] for f in qt.lint_reminder("12 passed. Still waiting on your call to ship?")}
+    assert "mixed_status_and_decision" in codes_bare
+
+
+def test_5168_phone_first_layout_above_divider_and_breakdown_below():
+    brief = {
+        "title": "Pick alert cadence",
+        "gate_type": "decision",
+        "context": "Notifications arrive too often during active work.",
+        "options": [
+            {
+                "label": "Hourly",
+                "description": "Send at most one digest each hour with grouped open items.",
+                "analysis": "Balances timeliness with lower interruption.",
+            },
+            {
+                "label": "Daily",
+                "description": "Send one morning summary of all open items each day.",
+                "analysis": "Quietest inbox but higher wait time on urgent blockers.",
+            },
+        ],
+        "research_and_contradiction_check": "Checked last 30 days of logs: 14 of 18 alerts arrived in bursts.",
+        "recommendation": "Hourly because it cuts burst noise while keeping urgent waits short.",
+        "why_human": "Interruption tolerance is a personal owner preference.",
+        "tortoise_decision_id": "dec-5168",
+    }
+    formatted = qt.format_brief(brief, receipt_id="oq-5168")
+    top, sep, bottom = formatted.partition("\n---\n")
+    assert sep == "\n---\n"
+    assert "**Recommendation:**" in top
+    assert "**Quick options:**" in top
+    assert "**Reply:** Reply 'Hourly' or 'Daily'." in top
+    assert "## Breakdown" in bottom
+    assert "## Context" in bottom
+    assert "## Options" in bottom
+    assert "## Research and contradiction check" in bottom
+    assert "## Why human judgment remains" in bottom
+    assert "**Tortoise decision:** dec-5168" in bottom
+    assert "**Receipt:** oq-5168 (`OPEN`)" in bottom
+
+    rem = qt.reminder_text(brief, receipt_id="oq-5168")
+    r_top, r_sep, r_bottom = rem.partition("\n---\n")
+    assert r_sep == "\n---\n"
+    assert "Recommendation:" in r_top
+    assert "Reply 'Hourly' or 'Daily'." in r_top
+    assert "## Breakdown" in r_bottom
+    assert "Context:" in r_bottom
+    assert "Evidence:" in r_bottom
+    assert "Why your call:" in r_bottom
+    assert "(Receipt oq-5168)" in r_bottom
+    assert qt.lint_reminder(rem, brief=brief, receipt_id="oq-5168") == []
+
