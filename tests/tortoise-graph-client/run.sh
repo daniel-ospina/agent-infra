@@ -46,6 +46,12 @@ STUB="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/stub.py"
 # and must not redden a suite (measured, #4406 review cycle 7).
 LINKWIRE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/link_wire.py"
 TMP="$(mktemp -d "${TMPDIR:-/tmp}/graph-client-suite.XXXXXX")"
+UNSCOPED="$TMP/unscoped"
+mkdir -p "$UNSCOPED"
+CALL_CWD="$UNSCOPED"
+CALL_SCOPED_KEY=""
+CALL_WS_KEY="stub-key"
+CALL_API_URL=""
 SRV_PID=""
 cleanup() {
   [ -n "$SRV_PID" ] && kill "$SRV_PID" 2>/dev/null
@@ -84,9 +90,11 @@ else
   echo "FAILURES=$failures"; exit 1
 fi
 
-mode() { printf '%s' "$1" > "$TMP/mode"; : > "$TMP/calls.jsonl"; }
-call() {   # call <desc-out-var-prefix> <args…>; sets OUT/ERR/RC
-  OUT="$(TORTOISE_API_URL="http://127.0.0.1:$PORT" TORTOISE_MCP_API_KEY="stub-key" \
+mode() { printf '%s' "$1" > "$TMP/mode"; : > "$TMP/calls.jsonl"; : > "$TMP/headers.jsonl"; }
+call() {   # call <args…>; sets OUT/ERR/RC; runs from CALL_CWD (default: unscoped fixture)
+  OUT="$(cd "$CALL_CWD" && env -u TORTOISE_API_KEY \
+         TORTOISE_API_URL="${CALL_API_URL:-http://127.0.0.1:$PORT}" TORTOISE_MCP_API_KEY="$CALL_WS_KEY" \
+         TORTOISE_AGENT_INFRA_API_KEY="$CALL_SCOPED_KEY" \
          bash "$WRAPPER" "$@" 2>"$TMP/err")"
   RC=$?
   ERR="$(cat "$TMP/err")"
@@ -1083,6 +1091,436 @@ grep -q 'GRAPH-RETIRED-TOOL' <<<"$ERR" \
   || fail "…but never named the retirement (stderr: $ERR)"
 [ -z "$OUT" ] && pass "…and prints NOTHING on stdout" \
   || fail "…but printed a payload on stdout: $(printf '%s' "$OUT" | head -c 120)"
+
+echo "== repo-scoped graph routing (#5127): route from caller cwd, headers, explicit graph, fail closed"
+AI_GRAPH="g_21f41bcd658a4886b6f4ba7939"
+SCOPED="$TMP/scoped-ai"
+mkdir -p "$SCOPED/.git" "$SCOPED/sub/deep"
+printf '%s\n' '{"name":"agent-infra"}' > "$SCOPED/package.json"
+printf '%s\n' "{\"write_graph\":\"$AI_GRAPH\",\"read_graphs\":[\"$AI_GRAPH\"]}" > "$SCOPED/.tortoise.json"
+CALL_CWD="$SCOPED/sub/deep"
+CALL_SCOPED_KEY="scoped-key"
+mode ok
+call search 'scoped routing'
+[ "$RC" -eq 0 ] && pass "scoped read succeeds from a nested path in an agent-infra checkout" \
+  || fail "scoped read exited $RC (stderr: $ERR)"
+python3 - "$TMP/calls.jsonl" "$TMP/headers.jsonl" "$AI_GRAPH" <<'PY' \
+  && pass "scoped read uses the hosted v2 call with the explicit Agent Infra graph AND the scoped key + both narrowing headers" \
+  || fail "scoped read did not carry the v2 tool + explicit graph + narrowing headers + scoped key"
+import json, sys
+calls_path, headers_path, graph = sys.argv[1:4]
+calls = [json.loads(l) for l in open(calls_path) if l.strip()]
+toolcalls = [c for c in calls if c.get("method") == "tools/call"]
+assert len(toolcalls) == 1, toolcalls
+p = toolcalls[0].get("params") or {}
+assert p.get("name") == "tortoise_search", p.get("name")
+args = p.get("arguments") or {}
+assert args.get("graph") == graph, args
+assert args.get("query") == "scoped routing", args
+headers = [json.loads(l)["headers"] for l in open(headers_path) if l.strip()]
+assert headers, "no request headers recorded"
+for h in headers:
+    assert h.get("authorization") == "Bearer scoped-key", h.get("authorization")
+    assert h.get("x-tortoise-write-graph") == graph, h
+    assert h.get("x-tortoise-read-graphs") == graph, h
+PY
+mode ok
+call get pt_abc
+[ "$RC" -eq 0 ] && pass "scoped get succeeds via a valid hosted v2 tool" \
+  || fail "scoped get exited $RC (stderr: $ERR)"
+python3 - "$TMP/calls.jsonl" "$AI_GRAPH" <<'PY' \
+  && pass "scoped get maps to v2 tortoise_get(id_or_url) with explicit Agent Infra graph" \
+  || fail "scoped get did not map to v2 tortoise_get(id_or_url)"
+import json, sys
+tc = [json.loads(l) for l in open(sys.argv[1]) if l.strip()]
+tc = [c for c in tc if c.get("method") == "tools/call"]
+assert len(tc) == 1, tc
+p = tc[0].get("params") or {}
+assert p.get("name") == "tortoise_get", p.get("name")
+args = p.get("arguments") or {}
+assert args.get("id_or_url") == "pt_abc" and args.get("graph") == sys.argv[2], args
+PY
+mode ok
+call health
+[ "$RC" -eq 0 ] && pass "scoped health succeeds via a valid hosted v2 tool" \
+  || fail "scoped health exited $RC (stderr: $ERR)"
+python3 - "$TMP/calls.jsonl" "$AI_GRAPH" <<'PY' \
+  && pass "scoped health uses a valid v2 deferred call (check_connection, not invalid graph_overview section=health)" \
+  || fail "scoped health used an invalid v2 graph_overview section"
+import json, sys
+calls = [json.loads(l) for l in open(sys.argv[1]) if l.strip()]
+tc = [c for c in calls if c.get("method") == "tools/call"]
+assert len(tc) == 1, tc
+p = tc[0].get("params") or {}
+assert p.get("name") == "tortoise_read_tool", p.get("name")
+args = p.get("arguments") or {}
+assert args.get("name") == "check_connection", args
+assert args.get("graph") == sys.argv[2], args
+PY
+mode ok
+call stats
+[ "$RC" -eq 0 ] && pass "scoped stats succeeds via a valid hosted v2 tool" \
+  || fail "scoped stats exited $RC (stderr: $ERR)"
+python3 - "$TMP/calls.jsonl" "$AI_GRAPH" <<'PY' \
+  && pass "scoped stats uses graph_overview(section=summary), a valid v2 section (not invalid pointkinds)" \
+  || fail "scoped stats used an invalid v2 graph_overview section"
+import json, sys
+calls = [json.loads(l) for l in open(sys.argv[1]) if l.strip()]
+tc = [c for c in calls if c.get("method") == "tools/call"]
+assert len(tc) == 1, tc
+p = tc[0].get("params") or {}
+assert p.get("name") == "tortoise_read_tool", p.get("name")
+args = p.get("arguments") or {}
+assert args.get("name") == "graph_overview", args
+assert (args.get("arguments") or {}).get("section") == "summary", args
+assert args.get("graph") == sys.argv[2], args
+PY
+mode ok
+call evidence 'MEASURED: 7 things' --to pt_target
+[ "$RC" -eq 0 ] && pass "scoped write+link succeeds on both v2 write steps" \
+  || fail "scoped write+link exited $RC (stderr: $ERR)"
+python3 - "$TMP/calls.jsonl" "$TMP/headers.jsonl" "$AI_GRAPH" <<'PY' \
+  && pass "scoped write AND its link both send the explicit graph, v2 tier dispatchers and narrowing headers (no unscoped fallback)" \
+  || fail "scoped write/link missing explicit graph, v2 dispatcher, or narrowing headers"
+import json, sys
+calls_path, headers_path, graph = sys.argv[1:4]
+toolcalls = [json.loads(l) for l in open(calls_path) if l.strip()]
+toolcalls = [c for c in toolcalls if c.get("method") == "tools/call"]
+assert len(toolcalls) == 2, len(toolcalls)
+seen = {}
+for c in toolcalls:
+    p = c.get("params") or {}
+    name, args = p.get("name"), p.get("arguments") or {}
+    assert args.get("graph") == graph, (name, args)
+    seen[name] = args
+assert "tortoise_admin_tool" in seen and seen["tortoise_admin_tool"].get("name") == "create_entity", seen
+assert "tortoise_write_tool" in seen and seen["tortoise_write_tool"].get("name") == "link_entities", seen
+for hline in open(headers_path):
+    h = json.loads(hline)["headers"]
+    assert h.get("x-tortoise-write-graph") == graph, h
+    assert h.get("x-tortoise-read-graphs") == graph, h
+PY
+# Generic split read/write route: reads use the read graph for the explicit
+# argument, writes use the write graph (not one graph for every call).
+GENERIC="$TMP/generic-split"
+mkdir -p "$GENERIC/.git"
+printf '%s\n' '{"name":"consumer-app"}' > "$GENERIC/package.json"
+printf '%s\n' '{"org":"org_test","write_graph":"g_write","read_graphs":["g_read"]}' > "$GENERIC/.tortoise.json"
+CALL_CWD="$GENERIC"
+CALL_SCOPED_KEY="scoped-key"
+CALL_WS_KEY="stub-key"
+mode ok
+call search 'generic read'
+[ "$RC" -eq 0 ] && pass "generic split route: scoped read succeeds" \
+  || fail "generic split route read exited $RC (stderr: $ERR)"
+python3 - "$TMP/calls.jsonl" "$TMP/headers.jsonl" <<'PY' \
+  && pass "generic split route: read call sends graph=g_read and headers read=g_read / write=g_write" \
+  || fail "generic split route read used the wrong graph/header"
+import json, sys
+calls = [json.loads(l) for l in open(sys.argv[1]) if l.strip()]
+tc = [c for c in calls if c.get("method") == "tools/call"]
+assert len(tc) == 1, tc
+p = tc[0].get("params") or {}
+assert p.get("name") == "tortoise_search", p.get("name")
+args = p.get("arguments") or {}
+assert args.get("graph") == "g_read", args
+headers = [json.loads(l)["headers"] for l in open(sys.argv[2]) if l.strip()]
+for h in headers:
+    assert h.get("x-tortoise-read-graphs") == "g_read", h
+    assert h.get("x-tortoise-write-graph") == "g_write", h
+    assert h.get("x-tortoise-org") == "org_test", h
+    assert h.get("authorization") == "Bearer stub-key", h
+PY
+mode ok
+call evidence 'MEASURED: 3 things' --to pt_target
+[ "$RC" -eq 0 ] && pass "generic split route: scoped write+link succeeds" \
+  || fail "generic split route write exited $RC (stderr: $ERR)"
+python3 - "$TMP/calls.jsonl" <<'PY' \
+  && pass "generic split route: BOTH write steps send graph=g_write (never the read graph)" \
+  || fail "generic split route wrote with the wrong graph"
+import json, sys
+calls = [json.loads(l) for l in open(sys.argv[1]) if l.strip()]
+tc = [c for c in calls if c.get("method") == "tools/call"]
+assert len(tc) == 2, len(tc)
+for c in tc:
+    p = c.get("params") or {}
+    args = p.get("arguments") or {}
+    assert p.get("name") in ("tortoise_admin_tool", "tortoise_write_tool"), p.get("name")
+    assert args.get("graph") == "g_write", args
+PY
+# Read-only route must refuse writes locally before dispatch; reads still work.
+READONLY="$TMP/generic-readonly"
+mkdir -p "$READONLY/.git"
+printf '%s\n' '{"name":"consumer-app"}' > "$READONLY/package.json"
+printf '%s\n' '{"write_graph":null,"read_graphs":["g_read"]}' > "$READONLY/.tortoise.json"
+CALL_CWD="$READONLY"
+mode ok
+call evidence 'MEASURED: 2 things'
+[ "$RC" -eq 3 ] && grep -q 'GRAPH-UNROUTED' <<<"$ERR" && [ ! -s "$TMP/calls.jsonl" ] \
+  && pass "read-only route refuses a write verb BEFORE dispatch (exit 3, no request)" \
+  || fail "read-only route write exited $RC with '${ERR}' and $(grep -c . "$TMP/calls.jsonl" 2>/dev/null || echo 0) request(s)"
+mode ok
+call search 'read allowed'
+[ "$RC" -eq 0 ] && pass "read-only route still allows a read with graph=g_read" \
+  || fail "read-only route read exited $RC (stderr: $ERR)"
+python3 - "$TMP/calls.jsonl" "$TMP/headers.jsonl" <<'PY' \
+  && pass "read-only route read sends graph=g_read, X-Tortoise-Write-Graph=__none__ and X-Tortoise-Read-Graphs=g_read" \
+  || fail "read-only route read did not carry g_read / __none__ narrowing headers"
+import json, sys
+calls = [json.loads(l) for l in open(sys.argv[1]) if l.strip()]
+tc = [c for c in calls if c.get("method") == "tools/call"]
+assert len(tc) == 1 and (tc[0].get("params") or {}).get("arguments", {}).get("graph") == "g_read", tc
+for line in open(sys.argv[2]):
+    h = json.loads(line)["headers"]
+    assert h.get("x-tortoise-write-graph") == "__none__", h
+    assert h.get("x-tortoise-read-graphs") == "g_read", h
+PY
+# Ambiguous/absent read_graphs must refuse reads before dispatch.
+for _case in ambiguous noread; do
+  FX="$TMP/generic-$_case"
+  mkdir -p "$FX/.git"
+  printf '%s\n' '{"name":"consumer-app"}' > "$FX/package.json"
+  if [ "$_case" = ambiguous ]; then
+    printf '%s\n' '{"write_graph":"g_w","read_graphs":["g1","g2"]}' > "$FX/.tortoise.json"
+  else
+    printf '%s\n' '{"write_graph":"g_w"}' > "$FX/.tortoise.json"
+  fi
+  CALL_CWD="$FX"
+  CALL_SCOPED_KEY=""
+  mode ok
+  call search 'x'
+  [ "$RC" -eq 3 ] && grep -q 'GRAPH-UNROUTED' <<<"$ERR" && [ ! -s "$TMP/calls.jsonl" ] \
+    && pass "generic $_case read route exits 3 GRAPH-UNROUTED with NO request" \
+    || fail "generic $_case read route exited $RC with '${ERR}' and $(grep -c . "$TMP/calls.jsonl" 2>/dev/null || echo 0) request(s)"
+done
+# Scoped-key-only environment must work (shell wrapper does not require a workspace key).
+CALL_CWD="$SCOPED/sub/deep"
+CALL_SCOPED_KEY="scoped-only"
+CALL_WS_KEY=""
+mode ok
+call search 'only scoped'
+[ "$RC" -eq 0 ] && pass "scoped-key-only agent-infra box succeeds (no workspace key required)" \
+  || fail "scoped-key-only box exited $RC (stderr: $ERR)"
+python3 - "$TMP/headers.jsonl" <<'PY' \
+  && pass "scoped-key-only request carries Bearer scoped-only + both narrowing headers" \
+  || fail "scoped-key-only request used wrong credential/headers"
+import json, sys
+for line in open(sys.argv[1]):
+    h = json.loads(line)["headers"]
+    assert h.get("authorization") == "Bearer scoped-only", h.get("authorization")
+    assert h.get("x-tortoise-write-graph") == "g_21f41bcd658a4886b6f4ba7939", h
+    assert h.get("x-tortoise-read-graphs") == "g_21f41bcd658a4886b6f4ba7939", h
+PY
+# Scoped key must never be sent to an untrusted destination (fail before request).
+CALL_API_URL="https://untrusted.example"
+mode ok
+call search 'x'
+[ "$RC" -eq 3 ] && grep -q 'GRAPH-UNROUTED' <<<"$ERR" && [ ! -s "$TMP/calls.jsonl" ] \
+  && pass "untrusted destination exits 3 GRAPH-UNROUTED and sends the scoped key nowhere" \
+  || fail "untrusted destination exited $RC with '${ERR}' and $(grep -c . "$TMP/calls.jsonl" 2>/dev/null || echo 0) request(s)"
+CALL_API_URL=""
+CALL_WS_KEY="stub-key"
+# Python route helper guards: IPv6 loopback trust + excluded v2 tools + tier gating.
+python3 - "$ROOT/scripts/tortoise_graph_client.py" <<'PY' \
+  && pass "Python route helpers: IPv6 loopback trusted, untrusted host refused, excluded v2 tools unchanged" \
+  || fail "Python route helper guards failed"
+import importlib.util, json, os, sys
+os.environ.setdefault("TORTOISE_GRAPH_EP", "http://127.0.0.1:1/mcp/")
+os.environ.setdefault("TORTOISE_GRAPH_KEY", "x")
+spec = importlib.util.spec_from_file_location("tgc_probe", sys.argv[1])
+m = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(m)
+assert m._trusted_endpoint("http://[::1]:8080/mcp/"), "IPv6 loopback must be trusted"
+assert m._trusted_endpoint("http://127.0.0.1:8080/mcp/")
+assert not m._trusted_endpoint("https://untrusted.example/mcp/"), "untrusted host must be refused"
+assert not m._trusted_endpoint("https://api.premiselabs.co:8443/mcp/"), "hosted non-default port must be untrusted"
+assert not m._trusted_endpoint("http://api.premiselabs.co/mcp/"), "hosted cleartext must be untrusted"
+assert not m._trusted_endpoint("https://api.premiselabs.co/other"), "hosted non-MCP path must be untrusted"
+assert m._trusted_endpoint("https://api.premiselabs.co/mcp/"), "hosted canonical endpoint trusted"
+assert m._trusted_endpoint("https://api.premiselabs.co./mcp/"), "hosted trailing-dot endpoint trusted"
+assert not m._trusted_endpoint("https://api.premiselabs.co:abc/mcp/"), "malformed port must fail closed, not crash"
+assert not m._trusted_endpoint("https://api.premiselabs.co:99999/mcp/"), "out-of-range port must fail closed"
+import tempfile
+with tempfile.TemporaryDirectory() as td:
+    os.makedirs(os.path.join(td, ".git"))
+    open(os.path.join(td, "package.json"), "w").write('{"name":"consumer-app"}')
+    rp = os.path.join(td, ".tortoise.json")
+    def load(obj):
+        open(rp, "w").write(obj if isinstance(obj, str) else json.dumps(obj))
+        return m._load_route(td)
+    assert load({"org": "o", "write_graph": None, "read_graphs": []})["headers"] == {
+        "X-Tortoise-Org": "o", "X-Tortoise-Write-Graph": "__none__", "X-Tortoise-Read-Graphs": "__none__"}
+    wild = load({"write_graph": "g1", "read_graphs": ["g1", "g2"]})
+    assert wild["headers"]["X-Tortoise-Read-Graphs"] == "g1,g2", wild
+    star = load({"write_graph": "g1", "read_graphs": "*"})
+    assert star["headers"]["X-Tortoise-Read-Graphs"] == "*"
+    assert load({"org": "bad,org", "write_graph": "g1", "read_graphs": ["g1"]})["kind"] == "error"
+    assert load({"write_graph": "bad,graph", "read_graphs": ["g1"]})["kind"] == "error"
+    assert load({"write_graph": "g\u0001", "read_graphs": ["g1"]})["kind"] == "error"
+    assert load({"write_graph": "g1", "read_graphs": ["bad,entry"]})["kind"] == "error"
+    assert load({"write_graph": "\u00e9", "read_graphs": ["g1"]})["kind"] == "error"
+m.ROUTE = {"kind": "route", "identity": "generic", "routeFile": ".tortoise.json",
+           "writeGraph": None, "writeGraphPresent": True, "readOnly": True,
+           "readGraphs": ["g_read"], "readGraphsPresent": True, "graph": "g_read", "headers": {}}
+name, args = m._v2_tool_call("tortoise_admin_tool", {"name": "configure_workspace_source", "arguments": {"action": "list"}})
+assert name == "tortoise_admin_tool" and "graph" not in args, (name, args)
+name, args = m._v2_tool_call("tortoise_read_tool", {"name": "list_workspace_sources", "arguments": {}})
+assert name == "tortoise_read_tool" and "graph" not in args, (name, args)
+m.ROUTE["readGraphs"] = ["g1", "g2"]
+assert m._route_graph_for_tool("tortoise_search_knowledge")[1], "ambiguous read must refuse"
+assert m._route_graph_for_tool("tortoise_create_entity")[1], "read-only write must refuse"
+m.ROUTE["readGraphs"] = ["*"]
+assert m._route_graph_for_tool("tortoise_search_knowledge") == (None, None), "wildcard read passthrough"
+# More schema edges: reserved sentinels, wrong types, dedupe, base-dir search order, symlink .git,
+# route branch missing key, v2 conflict/default translation.
+with tempfile.TemporaryDirectory() as td:
+    os.makedirs(os.path.join(td, ".git"))
+    open(os.path.join(td, "package.json"), "w").write('{"name":"consumer-app"}')
+    rp = os.path.join(td, ".tortoise.json")
+    def load2(obj):
+        open(rp, "w").write(obj if isinstance(obj, str) else json.dumps(obj))
+        return m._load_route(td)
+    for bad in [
+        {"org": "bad\u0001org", "write_graph": "g1", "read_graphs": ["g1"]},
+        {"org": "\u00e9", "write_graph": "g1", "read_graphs": ["g1"]},
+        {"org": "*", "write_graph": "g1", "read_graphs": ["g1"]},
+        {"write_graph": "__none__", "read_graphs": ["g1"]},
+        {"write_graph": "*", "read_graphs": ["g1"]},
+        {"write_graph": "g1", "read_graphs": ["*"]},
+        {"write_graph": "g1", "read_graphs": "g1"},
+        [], "string-route",
+    ]:
+        assert load2(bad)["kind"] == "error", bad
+    ded = load2({"write_graph": "g1", "read_graphs": ["g1", "g1"]})
+    assert ded["readGraphs"] == ["g1"] and ded["headers"]["X-Tortoise-Read-Graphs"] == "g1", ded
+    # Base-directory .tortoise.json wins over the checkout root.
+    open(os.path.join(td, ".tortoise.json"), "w").write(json.dumps({"write_graph": "g_root", "read_graphs": ["g_root"]}))
+    sub = os.path.join(td, "sub")
+    os.makedirs(sub)
+    open(os.path.join(sub, ".tortoise.json"), "w").write(json.dumps({"write_graph": "g_sub", "read_graphs": ["g_sub"]}))
+    assert m._load_route(sub)["graph"] == "g_sub"
+    deep = os.path.join(sub, "deep")
+    os.makedirs(deep)
+    assert m._load_route(deep)["graph"] == "g_root"
+    # Python symlinked .git marker is ignored (no route found from a nested dir).
+    pdir = tempfile.mkdtemp()
+    os.makedirs(os.path.join(pdir, "a", "b"))
+    open(os.path.join(pdir, "package.json"), "w").write('{"name":"agent-infra"}')
+    open(os.path.join(pdir, ".tortoise.json"), "w").write(json.dumps({"write_graph": m._AGENT_INFRA_GRAPH, "read_graphs": [m._AGENT_INFRA_GRAPH]}))
+    os.symlink(os.path.join(td, ".git"), os.path.join(pdir, ".git"))
+    assert m._load_route(os.path.join(pdir, "a", "b"))["kind"] == "none"
+    # _read_small_file refuses symlinks and files over its bound.
+    small = os.path.join(td, "small.txt")
+    open(small, "w").write("ok")
+    linkf = os.path.join(td, "link.txt")
+    os.symlink(small, linkf)
+    assert m._read_small_file(linkf, 100) is None
+    big = os.path.join(td, "big.txt")
+    open(big, "w").write("x" * 101)
+    assert m._read_small_file(big, 100) is None
+    # Route-branch missing-key refusal (Python client itself, no workspace/scoped key).
+    old_env = {k: os.environ.pop(k, None) for k in ("TORTOISE_AGENT_INFRA_API_KEY", "TORTOISE_MCP_API_KEY", "TORTOISE_API_KEY")}
+    old_cwd = os.getcwd()
+    os.chdir(pdir)
+    m.KEY = ""
+    try:
+        try:
+            m._configure_route()
+            raise AssertionError("missing key in agent-infra route should exit 3")
+        except SystemExit as exc:
+            assert exc.code == 3, exc.code
+    finally:
+        os.chdir(old_cwd)
+        m.KEY = "x"
+        for k, v in old_env.items():
+            if v is not None:
+                os.environ[k] = v
+# v2 graph conflict is refused (exit 4) and an unmapped deferred tool still gets the explicit graph.
+m.ROUTE = {"kind": "route", "identity": "generic", "routeFile": ".tortoise.json",
+           "writeGraph": "g_read", "writeGraphPresent": True, "readOnly": False,
+           "readGraphs": ["g_read"], "readGraphsPresent": True, "graph": "g_read", "headers": {}}
+m.KEY = "x"
+try:
+    m._v2_tool_call("tortoise_search_knowledge", {"query": "x", "graph": "g_other"})
+    raise AssertionError("conflicting graph should exit 4")
+except SystemExit as exc:
+    assert exc.code == 4, exc.code
+name, args = m._v2_tool_call("tortoise_custom_tool", {"x": 1})
+assert name == "tortoise_custom_tool" and args.get("graph") == "g_read", (name, args)
+PY
+# Linked worktree resolves the main checkout's .tortoise.json fallback.
+WT_MAIN="$TMP/scoped-wt-main"
+WT="$TMP/scoped-wt"
+mkdir -p "$WT_MAIN/.git/worktrees/wt" "$WT/pkg/sub"
+printf '%s\n' '{"name":"agent-infra"}' > "$WT_MAIN/package.json"
+printf '%s\n' "{\"write_graph\":\"$AI_GRAPH\",\"read_graphs\":[\"$AI_GRAPH\"]}" > "$WT_MAIN/.tortoise.json"
+printf '%s\n' '../..' > "$WT_MAIN/.git/worktrees/wt/commondir"
+printf '%s\n' '{"name":"agent-infra"}' > "$WT/package.json"
+printf 'gitdir: %s/.git/worktrees/wt\n' "$WT_MAIN" > "$WT/.git"
+CALL_CWD="$WT/pkg/sub"
+CALL_SCOPED_KEY="scoped-key"
+mode ok
+call stats
+[ "$RC" -eq 0 ] && pass "Python linked-worktree caller resolves the main checkout's agent-infra route" \
+  || fail "linked-worktree route exited $RC (stderr: $ERR)"
+python3 - "$TMP/calls.jsonl" "$AI_GRAPH" <<'PY' \
+  && pass "linked-worktree scoped stats carries the Agent Infra graph" \
+  || fail "linked-worktree scoped stats did not carry the graph"
+import json, sys
+tc = [json.loads(l) for l in open(sys.argv[1]) if l.strip()]
+tc = [c for c in tc if c.get("method") == "tools/call"]
+assert len(tc) == 1 and (tc[0].get("params") or {}).get("arguments", {}).get("graph") == sys.argv[2], tc
+PY
+# Symlinked / oversized .tortoise.json refused before any request.
+for _case in symlink oversize; do
+  FX="$TMP/scoped-$_case"
+  mkdir -p "$FX/.git" "$FX/sub"
+  printf '%s\n' '{"name":"agent-infra"}' > "$FX/package.json"
+  if [ "$_case" = symlink ]; then
+    ln -s "$SCOPED/.tortoise.json" "$FX/.tortoise.json"
+  else
+    python3 -c 'import json,sys; open(sys.argv[1],"w").write(json.dumps({"write_graph":sys.argv[2],"read_graphs":[sys.argv[2]]}) + " "*(70*1024))' "$FX/.tortoise.json" "$AI_GRAPH"
+  fi
+  CALL_CWD="$FX/sub"
+  CALL_SCOPED_KEY="scoped-key"
+  mode ok
+  call search 'x'
+  [ "$RC" -eq 3 ] && grep -q 'GRAPH-UNROUTED' <<<"$ERR" && [ ! -s "$TMP/calls.jsonl" ] \
+    && pass "agent-infra $_case .tortoise.json exits 3 GRAPH-UNROUTED with NO request" \
+    || fail "agent-infra $_case route exited $RC with '${ERR}' and $(grep -c . "$TMP/calls.jsonl" 2>/dev/null || echo 0) request(s)"
+done
+CALL_CWD="$UNSCOPED"
+CALL_SCOPED_KEY=""
+CALL_WS_KEY="stub-key"
+# Missing / malformed / conflicting / forbidden-key / multi-read routes must refuse BEFORE any request.
+for _case in missing malformed conflicting forbidden multiread; do
+  FX="$TMP/scoped-$_case"
+  mkdir -p "$FX/.git" "$FX/sub"
+  printf '%s\n' '{"name":"agent-infra"}' > "$FX/package.json"
+  case "$_case" in
+    missing) : ;;
+    malformed) printf '%s' '{bad json' > "$FX/.tortoise.json" ;;
+    conflicting) printf '%s\n' '{"write_graph":"g_2b7e4c9d1a6f8035","read_graphs":["g_21f41bcd658a4886b6f4ba7939"]}' > "$FX/.tortoise.json" ;;
+    forbidden) printf '%s\n' "{\"write_graph\":\"$AI_GRAPH\",\"read_graphs\":[\"$AI_GRAPH\"],\"host\":\"https://evil.example\"}" > "$FX/.tortoise.json" ;;
+    multiread) printf '%s\n' "{\"write_graph\":\"$AI_GRAPH\",\"read_graphs\":[\"$AI_GRAPH\",\"g_other\"]}" > "$FX/.tortoise.json" ;;
+  esac
+  CALL_CWD="$FX/sub"
+  mode ok
+  call search 'x'
+  [ "$RC" -eq 3 ] && grep -q 'GRAPH-UNROUTED' <<<"$ERR" && [ ! -s "$TMP/calls.jsonl" ] \
+    && pass "agent-infra $_case route exits 3 GRAPH-UNROUTED and sends NO request" \
+    || fail "agent-infra $_case route exited $RC with '${ERR}' and $(grep -c . "$TMP/calls.jsonl" 2>/dev/null || echo 0) recorded request(s) — must refuse before any call"
+done
+# A refusal is a single failed call — no retry without the graph and no retry with another credential.
+CALL_CWD="$SCOPED/sub/deep"
+mode deny
+call get pt_abc
+_n="$(grep -c '"method": "tools/call"' "$TMP/calls.jsonl" 2>/dev/null || echo 0)"
+[ "$RC" -eq 3 ] && grep -q 'GRAPH-UNREACHABLE(HTTP 403)' <<<"$ERR" && [ "$_n" -eq 1 ] \
+  && pass "a refused scoped call exits 3 after ONE request — no retry without graph, no credential/graph fallback" \
+  || fail "a refused scoped call exited $RC with $_n tools/call request(s) (want 3, one request): ${ERR}"
+CALL_CWD="$UNSCOPED"
+CALL_SCOPED_KEY=""
 
 echo
 if [ "$failures" -eq 0 ]; then

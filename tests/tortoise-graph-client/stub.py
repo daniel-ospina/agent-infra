@@ -170,7 +170,31 @@ def reply_for(body):
     else:                                                    # "ok"
         called = (body.get("params") or {}).get("name", "")
         args = (body.get("params") or {}).get("arguments") or {}
-        if called == "tortoise_create_entity" and args.get("type") == "event":
+        # MCP v2 scoped path (#5127): the hosted endpoint advertises the 8 core
+        # tools; deferred handlers ride through read_tool/write_tool/admin_tool.
+        if called in ("tortoise_read_tool", "tortoise_write_tool", "tortoise_admin_tool"):
+            target = args.get("name", "")
+            targs = args.get("arguments") or {}
+            if target == "graph_overview":
+                # Mirror the live v2 deferred schema: only these sections are valid.
+                sec = targs.get("section", "summary")
+                if sec not in ("summary", "graphs", "taxonomy", "choices", "structure_check"):
+                    result = {"content": [{"type": "text", "text": "graph_overview: invalid section %r" % sec}], "isError": True}
+                    return {"jsonrpc": "2.0", "id": rid, "result": result}
+                text = json.dumps({"status": "ok", "section": sec})
+            elif target == "check_connection":
+                text = json.dumps({"ok": True, "graphs": []})
+            elif target == "create_entity":
+                text = OK_CREATED_EVENT if targs.get("type") == "event" else OK_CREATED_POINT
+            elif target == "link_entities":
+                text = OK_LINK
+            else:
+                text = OK_POINT
+        elif called == "tortoise_search":
+            text = OK_SEARCH
+        elif called == "tortoise_get":
+            text = OK_POINT
+        elif called == "tortoise_create_entity" and args.get("type") == "event":
             text = OK_CREATED_EVENT
         elif called == "tortoise_get_entity" and args.get("type") == "event":
             text = OK_EVENT
@@ -189,6 +213,24 @@ class Handler(BaseHTTPRequestHandler):
         body = json.loads(self.rfile.read(n) or b"{}")
         with open(os.path.join(CTL, "calls.jsonl"), "a") as fh:
             fh.write(json.dumps(body) + "\n")
+        with open(os.path.join(CTL, "headers.jsonl"), "a") as fh:
+            fh.write(json.dumps({
+                "method": body.get("method"),
+                "path": self.path,
+                "headers": {k.lower(): v for k, v in self.headers.items()},
+            }) + "\n")
+        try:
+            mode = open(os.path.join(CTL, "mode")).read().strip()
+        except FileNotFoundError:
+            mode = "ok"
+        if mode == "deny":
+            payload = json.dumps({"detail": "credential refused / bound to another graph"}).encode()
+            self.send_response(403)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+            return
         payload = json.dumps(reply_for(body)).encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
