@@ -1891,8 +1891,19 @@ if [ "$problems" -gt 0 ]; then
   # the current checkout, then a live pin tree that is AT $TIP (the dir record, the pin-root
   # candidates, and every pin-root child); when NO tree at $TIP is on the box it refuses to print a
   # stale-checkout --src command and tells the operator to refresh/materialise a tree at $REF first.
+  # Normalize a pin candidate (the harness dir itself, or the pin worktree ROOT that contains it) to
+  # the harness directory holding deploy-harness.sh, so the printed --src is always a runnable path.
+  remedy_harness_dir() {
+    local _cand="$1"
+    [ -n "$_cand" ] && [ -d "$_cand" ] || return 1
+    while [ "${#_cand}" -gt 1 ] && [ "${_cand%/}" != "$_cand" ]; do _cand="${_cand%/}"; done
+    if [ -f "$_cand/deploy-harness.sh" ]; then printf '%s' "$_cand"; return 0; fi
+    if [ -f "$_cand/scripts/orchestrator-harness/deploy-harness.sh" ]; then printf '%s' "$_cand/scripts/orchestrator-harness"; return 0; fi
+    if [ -n "${REL:-}" ] && [ -f "$_cand/$REL/deploy-harness.sh" ]; then printf '%s' "$_cand/$REL"; return 0; fi
+    return 1
+  }
   remedy_src_dir() {
-    local _head _pinp _p _pr _cand _h
+    local _head _pinp _p _pr _cand _dh _h
     _head="$(git -C "$REPO" rev-parse --verify --quiet 'HEAD^{commit}' 2>/dev/null || true)"
     if [ -n "$_head" ] && [ "$_head" = "$TIP" ]; then
       printf '%s' "$REPO/$REL"
@@ -1903,23 +1914,25 @@ if [ "$problems" -gt 0 ]; then
       _pinp="$(sed -n '1p' "$HARNESS_PIN_FILE" 2>/dev/null)"
     fi
     for _p in "$_pinp" ${PIN_HARNESS_SHA_CANDS[@]+"${PIN_HARNESS_SHA_CANDS[@]}"} ${ALL_PIN_CANDS[@]+"${ALL_PIN_CANDS[@]}"}; do
-      [ -n "$_p" ] && [ -d "$_p" ] || continue
-      _h="$(git -C "$_p" rev-parse --verify --quiet 'HEAD^{commit}' 2>/dev/null || true)"
+      _dh="$(remedy_harness_dir "$_p" || true)"
+      [ -n "$_dh" ] || continue
+      _h="$(git -C "$_dh" rev-parse --verify --quiet 'HEAD^{commit}' 2>/dev/null || true)"
       if [ -n "$_h" ] && [ "$_h" = "$TIP" ]; then
-        printf '%s' "$_p"
+        printf '%s' "$_dh"
         return 0
       fi
     done
     # A pin worktree at $TIP may exist without a record naming it (the record was lost, or names an
-    # older pin). Enumerate every pin root we know about before giving up — never fall back to a
-    # stale checkout and print a command that would deploy older bytes than the box already carries.
+    # older pin). Enumerate every pin root we know about (flat or nested children) before giving up —
+    # never fall back to a stale checkout and print a command that would deploy older bytes.
     for _pr in ${_pinroots[@]+"${_pinroots[@]}"}; do
       [ -n "$_pr" ] && [ -d "$_pr" ] || continue
-      for _cand in "$_pr"/*/scripts/orchestrator-harness; do
-        [ -d "$_cand" ] || continue
-        _h="$(git -C "$_cand" rev-parse --verify --quiet 'HEAD^{commit}' 2>/dev/null || true)"
+      for _cand in "$_pr"/*; do
+        _dh="$(remedy_harness_dir "$_cand" || true)"
+        [ -n "$_dh" ] || continue
+        _h="$(git -C "$_dh" rev-parse --verify --quiet 'HEAD^{commit}' 2>/dev/null || true)"
         if [ -n "$_h" ] && [ "$_h" = "$TIP" ]; then
-          printf '%s' "$_cand"
+          printf '%s' "$_dh"
           return 0
         fi
       done

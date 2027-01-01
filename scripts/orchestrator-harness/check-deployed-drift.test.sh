@@ -1509,6 +1509,7 @@ echo "── §13 the redeploy --src remedy never names a stale checkout (#5146)
 R13="$TMP/r13"; O13="$TMP/o13"; PIN13ROOT="$TMP/pins13"; mkdir -p "$R13/scripts/orchestrator-harness" "$O13" "$PIN13ROOT"
 git init -q -b main "$R13" >/dev/null 2>&1
 printf '#!/usr/bin/env bash\necho v1\n' > "$R13/scripts/orchestrator-harness/a.sh"
+printf '#!/usr/bin/env bash\necho deploy\n' > "$R13/scripts/orchestrator-harness/deploy-harness.sh"
 ( cd "$R13" && $G add -A && $G commit -q -m c1 ) >/dev/null 2>&1
 C13_1="$(git -C "$R13" rev-parse HEAD)"
 # A newer ref, materialised as a pin worktree, while the governed checkout stays at the old commit.
@@ -1519,7 +1520,7 @@ C13_2="$(git -C "$R13" rev-parse tip)"
 PIN13="$PIN13ROOT/${C13_2:0:12}"
 git -C "$R13" worktree add -q --detach "$PIN13" "$C13_2" >/dev/null 2>&1
 printf '%s\n' "$PIN13/scripts/orchestrator-harness" > "$TMP/pinfile13"
-cp "$R13/scripts/orchestrator-harness/a.sh" "$O13/a.sh"
+cp "$R13/scripts/orchestrator-harness/a.sh" "$R13/scripts/orchestrator-harness/deploy-harness.sh" "$O13/"
 bash "$HERE/harness-provenance.sh" write --o "$O13" --src "$R13/scripts/orchestrator-harness" --ref tip --repo "$R13" >/dev/null 2>&1
 OUT="$(HOME="$EMPTYHOME" CELL_HOME="" HARNESS_PIN="" HARNESS_PIN_DIR="$PIN13ROOT" HARNESS_PIN_FILE="$TMP/pinfile13" \
   bash "$DRIFT" --o "$O13" --repo "$R13" --ref tip --rel scripts/orchestrator-harness --no-fetch 2>&1)"; RC=$?
@@ -1528,6 +1529,13 @@ ck "§13: the redeploy --src names the PIN TREE at the ref" \
    "$(qF "--src '$PIN13/scripts/orchestrator-harness'" "$OUT" && echo 0 || echo 1)"
 ck "§13: …and never the stale governed checkout" \
    "$(qF "--src '$R13/scripts/orchestrator-harness'" "$OUT" && echo 1 || echo 0)"
+# A pin record naming the pin worktree ROOT (supported by this checker) must still yield the harness
+# directory, not `<root>/deploy-harness.sh` (which does not exist).
+printf '%s\n' "$PIN13" > "$TMP/pinfile13root"
+OUT="$(HOME="$EMPTYHOME" CELL_HOME="" HARNESS_PIN="" HARNESS_PIN_DIR="$PIN13ROOT" HARNESS_PIN_FILE="$TMP/pinfile13root" \
+  bash "$DRIFT" --o "$O13" --repo "$R13" --ref tip --rel scripts/orchestrator-harness --no-fetch 2>&1)"; RC=$?
+ck "§13d: a tree-root pin record is normalized to the harness dir for --src" \
+   "$([ "$RC" -eq 1 ] && qF "--src '$PIN13/scripts/orchestrator-harness'" "$OUT" && ! qF "--src '$PIN13' " "$OUT" && echo 0 || echo 1)"
 # The pin-root child scan finds the tree at the ref even when NO pin record names it.
 OUT="$(HOME="$EMPTYHOME" CELL_HOME="" HARNESS_PIN="" HARNESS_PIN_DIR="$PIN13ROOT" HARNESS_PIN_FILE="" \
   bash "$DRIFT" --o "$O13" --repo "$R13" --ref tip --rel scripts/orchestrator-harness --no-fetch 2>&1)"; RC=$?

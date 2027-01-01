@@ -7381,6 +7381,48 @@ O5146N="$T/t5146-sup-norecord"; mkdir -p "$O5146N"; printf 'x\n' > "$O5146N/lone
 SC5146_RUN "$O5146N"
 [ "$SC5146_RC" -eq 2 ] && ok "T5146: seed-check returns UNKNOWN (rc=2) for a record-less .py-only \$O" \
   || bad "T5146: seed-check treated a record-less .py-only \$O as safe (rc=$SC5146_RC): $SC5146_OUT"
+# A record-less $O carrying only a nested declared shim is NOT empty either.
+O5146N2="$T/t5146-sup-norecord2"; mkdir -p "$O5146N2/gh-rest"; printf '#!/bin/bash\n' > "$O5146N2/gh-rest/gh"
+SC5146_RUN "$O5146N2"
+[ "$SC5146_RC" -eq 2 ] && ok "T5146: seed-check sees a nested-gh only \$O as non-empty (rc=2)" \
+  || bad "T5146: seed-check treated a nested-gh only \$O as empty (rc=$SC5146_RC): $SC5146_OUT"
+# Stamp-only: a tampered non-.sh declared file must be caught even though payloadSha256 covers *.sh.
+cp "$S5146/scripts/orchestrator-harness/orch-loop.sh" "$O5146S/orch-loop.sh"
+printf '# tampered py\n' >> "$O5146S/red-triage.py"
+SC5146_RUN "$O5146S"
+[ "$SC5146_RC" -eq 1 ] && ok "T5146: seed-check rejects a tampered stamp-only .py file (payload covers *.sh only)" \
+  || bad "T5146: seed-check missed a stamp-only .py edit (rc=$SC5146_RC): $SC5146_OUT"
+# Provenance-recorded retired file: safe deletion when its live hash matches the record; a hand edit
+# to that retired file makes seed-check refuse (the mirror loop would delete it).
+S5146R="$T/t5146-retire-repo"; O5146R="$T/t5146-retire-o"; R5146H="$T/t5146-retire-home"
+mkdir -p "$S5146R/scripts/orchestrator-harness" "$O5146R" "$R5146H"
+git init -q "$S5146R" >/dev/null 2>&1; git -C "$S5146R" symbolic-ref HEAD refs/heads/main
+git -C "$S5146R" config user.email test@test.local; git -C "$S5146R" config user.name test; git -C "$S5146R" config commit.gpgsign false
+cp "$HERE/orchestrator-harness/harness-provenance.sh" "$S5146R/scripts/orchestrator-harness/harness-provenance.sh"
+chmod +x "$S5146R/scripts/orchestrator-harness/harness-provenance.sh"
+printf '#!/bin/bash\necho loop\n' > "$S5146R/scripts/orchestrator-harness/orch-loop.sh"
+printf '#!/bin/bash\necho retired\n' > "$S5146R/scripts/orchestrator-harness/retired-tool.sh"
+git -C "$S5146R" add -A >/dev/null 2>&1; git -C "$S5146R" commit -q -m seed >/dev/null 2>&1
+R5146_SHA="$(git -C "$S5146R" rev-parse HEAD)"
+RET5146_OUT="$(PATH="$T/bin:$PATH" CELL_HOME="$R5146H" ENV_FILE="$T/t5146-sup-keys.env" SESSION="t5146-ret-$$" \
+  O="$O5146R" REPO="$AI" OR="daniel-ospina/agent-infra" SCOPE=own \
+  HARNESS="$S5146R/scripts/orchestrator-harness" HARNESS_REPO="$S5146R" HARNESS_REF=main HARNESS_FETCH=0 \
+  HARNESS_PIN_DIR="$T/t5146-ret-pin" HARNESS_PIN_FILE="$T/t5146-ret-path" bash "$SUP" apply 2>&1)"
+[ $? -eq 0 ] && ok "T5146: retire fixture seeded cleanly" || bad "T5146: retire fixture apply failed: $RET5146_OUT"
+rm -f "$S5146R/scripts/orchestrator-harness/retired-tool.sh"
+SC5146_RUN_O="$O5146R"; SC5146_HARNESS_S="$S5146R/scripts/orchestrator-harness"
+SC5146_RET_OUT="$(PATH="$T/bin:$PATH" CELL_HOME="$R5146H" ENV_FILE="$T/t5146-sup-keys.env" O="$O5146R" REPO="$AI" \
+  HARNESS="$S5146R/scripts/orchestrator-harness" HARNESS_REPO="$S5146R" HARNESS_REF=main HARNESS_FETCH=0 \
+  HARNESS_PIN_DIR="$T/t5146-ret-pin" HARNESS_PIN_FILE="$T/t5146-ret-path" bash "$SUP" seed-check 2>&1)"; SC5146_RET_RC=$?
+[ "$SC5146_RET_RC" -eq 0 ] && ok "T5146: seed-check allows deleting a recorded retired file (hash matches)" \
+  || bad "T5146: seed-check refused safe deletion of recorded retired file (rc=$SC5146_RET_RC): $SC5146_RET_OUT"
+printf '# hand edit on retired file\n' >> "$O5146R/retired-tool.sh"
+SC5146_RET_OUT="$(PATH="$T/bin:$PATH" CELL_HOME="$R5146H" ENV_FILE="$T/t5146-sup-keys.env" O="$O5146R" REPO="$AI" \
+  HARNESS="$S5146R/scripts/orchestrator-harness" HARNESS_REPO="$S5146R" HARNESS_REF=main HARNESS_FETCH=0 \
+  HARNESS_PIN_DIR="$T/t5146-ret-pin" HARNESS_PIN_FILE="$T/t5146-ret-path" bash "$SUP" seed-check 2>&1)"; SC5146_RET_RC=$?
+[ "$SC5146_RET_RC" -eq 1 ] && ok "T5146: seed-check refuses deleting a hand-edited retired file (rc=1)" \
+  || bad "T5146: seed-check allowed deleting a hand-edited retired file (rc=$SC5146_RET_RC): $SC5146_RET_OUT"
+unset SC5146_RUN_O SC5146_HARNESS_S
 
 # ── #5146: prune --pins-only reclaims superseded pins and touches NO caches/venvs ────────────────
 say_case "T5146 prune --pins-only reclaims old pins and leaves caches/venvs untouched"

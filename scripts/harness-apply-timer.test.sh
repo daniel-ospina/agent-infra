@@ -5132,6 +5132,30 @@ assert_contains "$(cat "$T/t5146f/state/harness-apply.status" 2>/dev/null || tru
 assert_file "$CLONE/UNTRACKED-collide.txt" "T5146f: the untracked file was NOT deleted"
 assert_eq "$(git -C "$CLONE" rev-parse HEAD)" "$BEFORE_F" "T5146f: checkout HEAD was not moved by the refused fast-forward"
 
+# Ignored local files are NOT invisible to the collision check: git merge overwrites ignored files, so a
+# colliding ignored path must refuse the advance and keep the bytes.
+say_case "T5146h a colliding GITIGNORED local file blocks the fast-forward and is preserved"
+mk_c5146 t5146h
+printf 'secret.env\n' > "$CLONE/.gitignore"
+printf 'local ignored secret\n' > "$CLONE/secret.env"
+printf 'from upstream\n' > "$T/seed-t5146h/secret.env"
+git -C "$T/seed-t5146h" add -f secret.env >/dev/null 2>&1
+git -C "$T/seed-t5146h" -c user.email=t@example.test -c user.name=t commit -q -m "add ignored collider" >/dev/null 2>&1
+git -C "$T/seed-t5146h" push -q origin main >/dev/null 2>&1
+WANT3="$(git -C "$T/o-t5146h" rev-parse main)"
+git -C "$CLONE" fetch -q origin main >/dev/null 2>&1
+PINROOT3="$T/t5146h/home/harness/${WANT3:0:12}"
+git -C "$CLONE" worktree add --detach "$PINROOT3" "$WANT3" >/dev/null 2>&1
+printf '%s\n' "$WANT3" > "$T/t5146h/home/.pi/agent/state/HARNESS-PIN"
+printf '%s\n' "$PINROOT3/scripts/orchestrator-harness" > "$T/t5146h/home/.harness-path"
+BEFORE_H="$(git -C "$CLONE" rev-parse HEAD)"
+REPO_P="$CLONE"; MODE_P=pin
+OUT="$(run_pass "$T/t5146h" 2>&1)"; RC=$?
+assert_eq "$RC" "23" "T5146h: an ignored-file collision is a named convergence red (rc=23)"
+assert_contains "$OUT" "secret.env" "T5146h: the refusal names the colliding ignored path"
+assert_eq "$(cat "$CLONE/secret.env")" "local ignored secret" "T5146h: the ignored local file was NOT overwritten"
+assert_eq "$(git -C "$CLONE" rev-parse HEAD)" "$BEFORE_H" "T5146h: checkout HEAD was not moved"
+
 # Installer failure is a named red, never a green tick with a stale farm.
 say_case "T5146g a failed pin-tree installer is a named converge-failed red"
 mk_c5146 t5146g

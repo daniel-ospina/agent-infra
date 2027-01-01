@@ -2669,6 +2669,7 @@ harness_apply() {
 # its paired shim exists — the gh-limit branch removes the helper when the pair is incomplete).
 seed_rel_written() {
   local rel="$1"
+  [ -f "$HARNESS/$rel" ] || return 1
   case "$rel" in
     */*)
       case "$rel" in
@@ -2686,6 +2687,31 @@ seed_rel_written() {
   esac
 }
 
+# seed_o_declared_files — every declared file currently in $O that seed_and_stamp touches
+# (the depth-1 declared set plus the nested gh shims).
+seed_o_declared_files() {
+  local _f _b
+  for _f in "$O"/*; do
+    [ -f "$_f" ] || continue
+    _b="${_f##*/}"
+    case "$_b" in *.sh|*.py|*.mjs|gh-app-token) printf '%s\n' "$_b" ;; esac
+  done
+  [ -f "$O/gh-limit/gh" ] && printf 'gh-limit/gh\n'
+  [ -f "$O/gh-rest/gh" ] && printf 'gh-rest/gh\n'
+  return 0
+}
+
+# seed_prov_hash <record> <rel> — the hash a provenance manifest records for rel (empty if absent).
+seed_prov_hash() {
+  awk -v p="$2" '$2 == p { print $1; exit }' "$1" 2>/dev/null
+}
+
+# seed_live_sha <rel> — sha256 of $O/<rel>, or empty when unreadable.
+seed_live_sha() {
+  [ -f "$O/$1" ] || return 1
+  $SHA_CMD "$O/$1" 2>/dev/null | awk '{ print $1 }'
+}
+
 # cmd_seed_check — may seed_and_stamp safely overwrite $O? (#5146)
 #   0 = safe (no declared files, provenance check clean, or legacy stamp payload matches)
 #   1 = $O carries an edit/unrecorded change a seed would overwrite
@@ -2693,10 +2719,11 @@ seed_rel_written() {
 # The provenance check receives the SAME skip list seed_and_stamp writes with: a file the seed
 # never writes (README.md, retired/*, fixtures/*) must never read as an edit and block the seed.
 cmd_seed_check() {
-  local _o_files _stamp _want _have _rel _pv_out _pv_rc
+  local _o_files _stamp _want _have _rel _pv_out _pv_rc _rec_hash _live_hash
+  local _commit _gitrepo _prefix _csha _wantblob _haveblob
   local -a _skip_list=()
   local -a _pv_args=()
-  _o_files="$(find "$O" -maxdepth 1 -type f \( -name '*.sh' -o -name '*.py' -o -name '*.mjs' -o -name 'gh-app-token' \) -print 2>/dev/null | sed -n '1p')"
+  _o_files="$(seed_o_declared_files | sed -n '1p')"
   if [ -z "$_o_files" ]; then
     log_line "seed-check: no declared harness files in $O — safe to seed"
     return 0
@@ -2713,7 +2740,25 @@ cmd_seed_check() {
     _pv_args=(check --o "$O" --src "$HARNESS")
     _pv_out="$(bash "$HARNESS/harness-provenance.sh" "${_pv_args[@]}" ${_skip_list[@]+"${_skip_list[@]}"} 2>&1)"; _pv_rc=$?
     [ -n "$_pv_out" ] && printf '%s\n' "$_pv_out"
-    return "$_pv_rc"
+    if [ "$_pv_rc" -ne 0 ]; then return "$_pv_rc"; fi
+    # ⛔ THE MIRROR LOOP DELETES DECLARED FILES THE PIN TREE NO LONGER SHIPS. `check --src` narrows to
+    # the CURRENT source's files, so a retired/hand-placed declared file in $O is invisible to it and
+    # would be removed without proof. Require every such file to be recorded with its live hash.
+    while IFS= read -r _rel; do
+      [ -n "$_rel" ] || continue
+      seed_rel_written "$_rel" && continue
+      _rec_hash="$(seed_prov_hash "$O/.harness-provenance" "$_rel")"
+      _live_hash="$(seed_live_sha "$_rel" || true)"
+      if [ -z "$_rec_hash" ]; then
+        log_line "seed-check: UNCOMMITTED-EDIT $_rel — declared file absent from the pin tree and from the provenance record; the seed would delete it"
+        return 1
+      fi
+      if [ "$_rec_hash" != "$_live_hash" ]; then
+        log_line "seed-check: UNCOMMITTED-EDIT $_rel — declared file absent from the pin tree and changed since the record (recorded ${_rec_hash:0:12}, live ${_live_hash:0:12}); the seed would delete it"
+        return 1
+      fi
+    done < <(seed_o_declared_files)
+    return 0
   fi
   _stamp="$O/.agent-infra-stamp.json"
   if [ -f "$_stamp" ]; then
@@ -2731,7 +2776,33 @@ cmd_seed_check() {
       log_line "seed-check: UNCOMMITTED-EDIT or unrecorded change — legacy stamp payload ${_want:0:12} != live ${_have:0:12}"
       return 1
     fi
-    log_line "seed-check: legacy stamp payload matches $O/*.sh (no .harness-provenance record yet) — safe to seed"
+    # The legacy stamp's fold covers only *.sh (the writers' contract). Every other declared file the
+    # seed would overwrite or delete must be byte-identical to the pin tree OR to the stamp's recorded
+    # commit; otherwise it is an edit/unrecorded byte the seed would destroy.
+    _commit="$(sed -n 's/.*"commit"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$_stamp" 2>/dev/null | sed -n '1p')"
+    _gitrepo="$(git -C "$HARNESS" rev-parse --show-toplevel 2>/dev/null || true)"
+    _prefix="$(git -C "$HARNESS" rev-parse --show-prefix 2>/dev/null || true)"
+    _csha=""
+    if [ -n "$_gitrepo" ] && [ -n "$_commit" ] && [ "$_commit" != UNKNOWN ]; then
+      _csha="$(git -C "$_gitrepo" rev-parse --verify --quiet "${_commit}^{commit}" 2>/dev/null || true)"
+    fi
+    while IFS= read -r _rel; do
+      [ -n "$_rel" ] || continue
+      case "$_rel" in *.sh) continue ;; esac
+      if seed_rel_written "$_rel" && cmp -s "$HARNESS/$_rel" "$O/$_rel"; then continue; fi
+      if [ -n "$_csha" ]; then
+        _wantblob="$(git -C "$_gitrepo" rev-parse --verify --quiet "${_csha}:${_prefix}${_rel}" 2>/dev/null || true)"
+        _haveblob="$(git -C "$_gitrepo" hash-object -- "$O/$_rel" 2>/dev/null || true)"
+        if [ -n "$_wantblob" ] && [ "$_wantblob" = "$_haveblob" ]; then continue; fi
+        if [ -n "$_wantblob" ]; then
+          log_line "seed-check: UNCOMMITTED-EDIT $_rel — differs from both the pin tree and the stamp's recorded commit ${_csha:0:12}"
+          return 1
+        fi
+      fi
+      log_line "seed-check: UNKNOWN — cannot prove $_rel is the stamp's recorded bytes (stamp commit '${_commit:-<absent>}' does not resolve in $HARNESS); refusing to overwrite/delete it"
+      return 2
+    done < <(seed_o_declared_files)
+    log_line "seed-check: legacy stamp payload matches $O/*.sh and other declared files are the pin tree's or the recorded commit's — safe to seed"
     return 0
   fi
   log_line "seed-check: UNKNOWN — $O carries no .harness-provenance and no .agent-infra-stamp.json, so no edit check is possible"
@@ -2853,14 +2924,12 @@ seed_and_stamp() {
     esac
     [ -f "$HARNESS/${f##*/}" ] || { rm -f "$f"; log_line "seed: removed stale ${f##*/} — the harness no longer ships it"; }
   done
-  stamp_write || die "cannot record the harness provenance at $STAMP"
-  # ⛔ AND THE PREFERRED RECORD, NOT ONLY THE LEGACY STAMP (agent-infra#5146). check-deployed-drift.sh
-  # prefers `$O/.harness-provenance` when present, so a box that once ran a full deploy kept reporting
-  # the OLD commit after `apply`/`start` re-seeded $O from a newer pin and updated only the stamp: the
-  # 2026-12-30 state on pi-cell-4 named 669b9be in .harness-provenance while the stamp and the pin
-  # named 2729a9de. Record the exact write set this seed produced (--skip every source file seed does
-  # not write) so BOTH records describe the bytes now in $O; `harness-provenance.sh write` also
-  # refreshes an existing legacy stamp atomically from the same facts.
+  # ⛔ WRITE THE PREFERRED RECORD FIRST, NOT THE LEGACY STAMP FIRST (review of #5146). recording the
+  # stamp first and dying on a provenance failure left the stamp naming the NEW commit while the
+  # preferred .harness-provenance still named the OLD one — two records disagreeing about the same
+  # bytes, the exact state this leg exists to prevent. `harness-provenance.sh write` also refreshes an
+  # EXISTING legacy stamp atomically from the same facts, so a failure here leaves BOTH records on
+  # the old commit; stamp_write then creates/refreshes the stamp on fresh boxes from the same facts.
   if [ -f "$HARNESS/harness-provenance.sh" ]; then
     local _rel _pv_out _pv_rc
     local -a _skip_list=()
@@ -2878,9 +2947,10 @@ seed_and_stamp() {
       # .harness-provenance over a correctly seeded $O reports the old commit forever (and makes the
       # convergence leg's o_recorded_commit keep failing). Die rather than leave two records that
       # disagree about the same bytes.
-      die "the legacy stamp was recorded, but $O/.harness-provenance could NOT be written from $HARNESS (rc=$_pv_rc) — refusing to leave a stale preferred record: $(printf '%s' "$_pv_out" | tr '\n' ' ' | cut -c1-160)"
+      die "$O/.harness-provenance could NOT be written from $HARNESS (rc=$_pv_rc) — refusing to leave a stale preferred record: $(printf '%s' "$_pv_out" | tr '\n' ' ' | cut -c1-160)"
     fi
   fi
+  stamp_write || die "cannot record the harness provenance at $STAMP"
 }
 
 # ── ONE LANE MUST FIT, and the numbers are the DISPATCH gate's own (agent-infra#1852) ───────────

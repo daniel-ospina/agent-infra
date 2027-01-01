@@ -2528,27 +2528,44 @@ if [ "$PASS_MODE" = pin ] && [ "$REC_PIN_TREE" != "none" ] \
         if [ -n "$_co_before" ] && [ "$_co_before" = "$REF_SHA" ]; then
             log_line "converge: checkout $REPO already at $REF ($(short "$REF_SHA"))"
         elif [ -z "$_co_before" ]; then
-            log_line "converge: WARN — cannot read HEAD of $REPO; checkout not advanced"
+            converge_fail "cannot read HEAD of $REPO (git read failed), so the governed checkout could not be verified or advanced" \
+                "inspect git in $REPO (git status / rev-parse) and fix the read failure, then re-run"
         else
-            _co_untracked="$(git -C "$REPO" ls-files --others --exclude-standard 2>/dev/null || true)"
-            _co_incoming="$(git -C "$REPO" diff --name-only --diff-filter=d "$_co_before" "$REF_SHA" 2>/dev/null || true)"
+            _co_failed=0
+            _co_untracked=""; _co_incoming=""
+            if ! _co_u1="$(git -C "$REPO" ls-files --others --exclude-standard 2>/dev/null)" \
+               || ! _co_u2="$(git -C "$REPO" ls-files --others --ignored --exclude-standard 2>/dev/null)" \
+               || ! _co_incoming="$(git -C "$REPO" diff --name-only --diff-filter=d "$_co_before" "$REF_SHA" 2>/dev/null)"; then
+                _co_failed=1
+                converge_fail "cannot read the working tree/diff of $REPO to check for untracked collisions before advancing (git ls-files/diff failed)" \
+                    "inspect git in $REPO and fix the read failure, then re-run"
+            else
+                _co_untracked="$_co_u1
+$_co_u2"
+            fi
             _co_blockers=""
-            if [ -n "$_co_untracked" ] && [ -n "$_co_incoming" ]; then
+            if [ "$_co_failed" = 0 ] && [ -n "$_co_untracked" ] && [ -n "$_co_incoming" ]; then
                 while IFS= read -r _p; do
                     [ -n "$_p" ] || continue
-                    if printf '%s\n' "$_co_incoming" | grep -qxF -- "$_p"; then _co_blockers="$_co_blockers $_p"; fi
+                    if printf '%s\n' "$_co_incoming" | grep -qxF -- "$_p"; then
+                        case " $_co_blockers " in *" $_p "*) ;; *) _co_blockers="$_co_blockers $_p" ;; esac
+                    fi
                 done <<EOF_CO
 $_co_untracked
 EOF_CO
             fi
-            _co_failed=0
-            if [ -n "$_co_blockers" ]; then
+            if [ "$_co_failed" = 0 ] && [ -n "$_co_blockers" ]; then
                 _co_failed=1
                 converge_fail "checkout $REPO cannot fast-forward to $(short "$REF_SHA") — untracked path(s) collide with incoming commit:$_co_blockers" \
                     "move or remove the colliding untracked path(s) (they are never deleted here), then re-run"
-            else
-                _co_tracked_dirty="$(git -C "$REPO" status --porcelain --untracked-files=no 2>/dev/null || true)"
-                if [ -n "$_co_tracked_dirty" ]; then
+            fi
+            if [ "$_co_failed" = 0 ]; then
+                _co_tracked_dirty=""
+                if ! _co_tracked_dirty="$(git -C "$REPO" status --porcelain --untracked-files=no 2>/dev/null)"; then
+                    _co_failed=1
+                    converge_fail "cannot read git status of $REPO before advancing (git status failed)" \
+                        "inspect git in $REPO and fix the read failure, then re-run"
+                elif [ -n "$_co_tracked_dirty" ]; then
                     if [ -z "${PRESERVED_DIR:-}" ]; then
                         PRESERVED_DIR="$STATE_DIR/harness-apply-preserved/$(date -u +%Y%m%dT%H%M%SZ)-$$"
                     fi
@@ -2560,17 +2577,17 @@ EOF_CO
                             "recover the work from $PRESERVED_DIR (changes.patch + changes.index.patch), fix the cause, then re-run"
                     fi
                 fi
-                if [ "$_co_failed" = 0 ]; then
-                    _co_ff_out="$(git -C "$REPO" merge --ff-only "$REF_SHA" 2>&1)"; _co_ff_rc=$?
-                    _co_after="$(git -C "$REPO" rev-parse --verify --quiet 'HEAD^{commit}' 2>/dev/null || true)"
-                    if [ "$_co_ff_rc" -eq 0 ] && [ "$_co_after" = "$REF_SHA" ]; then
-                        log_line "converge: checkout $REPO fast-forwarded $(short "$_co_before") -> $(short "$REF_SHA")"
-                        HEAD_SHA="$REF_SHA"
-                        CONVERGED=1
-                    else
-                        converge_fail "checkout $REPO did not fast-forward to $(short "$REF_SHA") (merge rc=$_co_ff_rc; HEAD=$(short "${_co_after:-unknown}")): $(printf '%s' "$_co_ff_out" | tr '\n' ' ' | cut -c1-120)" \
-                            "inspect 'git -C $REPO status' and 'git -C $REPO log --oneline -3', fix the blocker, then re-run"
-                    fi
+            fi
+            if [ "$_co_failed" = 0 ]; then
+                _co_ff_out="$(git -C "$REPO" merge --ff-only "$REF_SHA" 2>&1)"; _co_ff_rc=$?
+                _co_after="$(git -C "$REPO" rev-parse --verify --quiet 'HEAD^{commit}' 2>/dev/null || true)"
+                if [ "$_co_ff_rc" -eq 0 ] && [ "$_co_after" = "$REF_SHA" ]; then
+                    log_line "converge: checkout $REPO fast-forwarded $(short "$_co_before") -> $(short "$REF_SHA")"
+                    HEAD_SHA="$REF_SHA"
+                    CONVERGED=1
+                else
+                    converge_fail "checkout $REPO did not fast-forward to $(short "$REF_SHA") (merge rc=$_co_ff_rc; HEAD=$(short "${_co_after:-unknown}")): $(printf '%s' "$_co_ff_out" | tr '\n' ' ' | cut -c1-120)" \
+                        "inspect 'git -C $REPO status' and 'git -C $REPO log --oneline -3', fix the blocker, then re-run"
                 fi
             fi
         fi
