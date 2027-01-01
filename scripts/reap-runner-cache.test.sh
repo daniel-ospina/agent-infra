@@ -166,7 +166,7 @@ trap cleanup EXIT
 
 # ⛔ THE BOX'S OWN HARNESS ENV MUST NOT LEAK IN: a present-but-wrong `DISK_REAPER_*` would make a case
 # fail for the box's reason rather than the code's.
-unset DISK_REAPER_ONLY DISK_REAPER_REPOS DISK_REAPER_RUNNER_CACHE_GLOBS \
+unset UV_CACHE_DIR DISK_REAPER_ONLY DISK_REAPER_REPOS DISK_REAPER_RUNNER_CACHE_GLOBS \
       DISK_REAPER_RUNNER_CACHE_SHARED_GLOBS DISK_REAPER_RUNNER_CACHE_MIN_MB \
       DISK_REAPER_RUNNER_CACHE_TRIGGER_FREE_MB DISK_REAPER_RUNNER_CACHE_PASS_CAP_MB \
       REAP_RC_GLOBS REAP_RC_SHARED_GLOBS REAP_RC_MIN_CACHE_MB REAP_RC_PS_BIN \
@@ -2384,6 +2384,36 @@ case_uv() {
     return $((CASE_FAIL > 0))
 }
 
+case_alias() {
+    local owner="$1" base inst out rc path
+    base="$(mktemp -d "$T/alias.XXXXXX")"
+    inst="$base/gh-runner-a"
+    mk_install "$inst"; mk_cache "$inst" 2
+    ln -s "$inst" "$base/gh-runner-alias"
+    for path in "$inst" "$base/gh-runner-alias"; do
+        printf ' 42 %s/bin.2.338.2/Runner.Worker\n' "$path" >"$base/ps"
+        out="$(run_owner "$owner" "$base" "$base/ps" --apply --min-cache-mb 1)"; rc=$?
+        case_check "$([ "$rc" = 0 ] && [ -f "$inst/.cache/pip/blob" ] && grep -Fq 'live=yes reason=worker-running' <<<"$out" && grep -Fq 'installs=1' <<<"$out" && echo 0 || echo 1)" "one protected physical slot for worker path $path"
+    done
+    return $((CASE_FAIL > 0))
+}
+case_custom_uv() {
+    local owner="$1" base inst out rc mode
+    for mode in live idle; do
+        base="$(mktemp -d "$T/custom.XXXXXX")"
+        inst="$base/gh-runner-a"
+        mk_install "$inst"; mk_cache "$inst" 2
+        mkdir -p "$base/_cache/custom" "$inst/.cache/python/wheels"
+        : >"$inst/.cache/python/wheels/CACHEDIR.TAG"
+        : >"$base/_cache/custom/lock"
+        mk_ps "$base/ps" "$inst" "$mode"
+        out="$(UV_CACHE_DIR="$base/_cache/custom" REAP_RC_LIVE_CACHE_CAP_MB=1 run_owner "$owner" "$base" "$base/ps" --apply --min-cache-mb 1)"; rc=$?
+        case_check "$([ "$rc" = 0 ] && [ -f "$base/_cache/custom/lock" ] && [ -f "$inst/.cache/pip/blob" ] && [ -f "$inst/.cache/python/wheels/CACHEDIR.TAG" ] && grep -Fq 'reason=uv-managed' <<<"$out" && echo 0 || echo 1)" "$mode protects a configured shared path and nested managed cache"
+    done
+    return $((CASE_FAIL > 0))
+}
+expect_pass "aliases never bypass live detection" case_alias "$OWNER"
+expect_pass "custom uv cache boundaries" case_custom_uv "$OWNER"
 expect_pass "versioned workers across accounts" case_versioned "$OWNER"
 expect_pass "unknown at census and recheck" case_unknown "$OWNER"
 expect_pass "defer uv on live, idle and shared paths" case_uv "$OWNER"

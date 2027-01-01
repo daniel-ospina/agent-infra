@@ -291,8 +291,23 @@ DIR=$RUNNER_ROOT/$NAME
 # The pool creates files as the caller. A different reaper account cannot inspect private
 # workdirs. Refuse drift before registration, including the already-registered and racing paths.
 if [[ "$OSTYPE" = linux* ]] && [ "$RUNNER_ROOT" -ef /opt ]; then
+  manager=""
   for unit in eldato-disk-reaper.service eldato-disk-reaper-cache.service; do
-    account=$(systemctl show "$unit" --property=User --value 2>/dev/null) || account=""
+    scope=system
+    state=$(systemctl show "$unit" --property=LoadState --value 2>/dev/null) || state=unknown
+    # The supported per-user installer omits User=. Only a proven absence in the system
+    # manager permits this path. Both schedules must belong to the same manager.
+    if [ "$state" = not-found ]; then
+      scope=user
+      state=$(systemctl --user show "$unit" --property=LoadState --value 2>/dev/null) || state=unknown
+    fi
+    if [ "$state" != loaded ] || [ "${manager:-$scope}" != "$scope" ] ||
+       ! account=$(systemctl "--$scope" show "$unit" --property=User --value 2>/dev/null); then
+      err "cannot-act why=reaper-owner unit=$unit scope=$scope state=$state (unverified or mixed managers)"
+      exit 6
+    fi
+    manager=$scope
+    if [ "$scope" = user ] && [ -z "$account" ]; then continue; fi
     if [ -z "$account" ] || ! expected_uid=$(id -u "$account" 2>/dev/null) || [ "$expected_uid" != "$EUID" ]; then
       err "cannot-act why=reaper-owner unit=$unit expected=${account:-unknown} installer_uid=$EUID (verify deployment and drain before owner remediation, see docs/ops/disk-reaper.md)"
       exit 6
@@ -306,6 +321,7 @@ check_slot_owner() {
     [ -e "$path" ] || [ -L "$path" ] || continue
     if [ -L "$path" ] || [ ! -d "$path" ] || [ ! -O "$path" ] || [ ! -r "$path" ] || [ ! -x "$path" ] || [ ! -w "$path" ]; then
       err "cannot-act why=slot-owner path=$path installer_uid=$EUID (no permissions changed, see docs/ops/disk-reaper.md)"
+      [ -e "$DIR/.runner" ] || exit 8
       exit 6
     fi
   done

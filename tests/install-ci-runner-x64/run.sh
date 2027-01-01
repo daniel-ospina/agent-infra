@@ -527,6 +527,17 @@ mkdir -p "$TMP/bin"
 cat >"$TMP/bin/systemctl" <<'STUB'
 #!/bin/sh
 case "$*" in
+  *--user*LoadState*) echo loaded; exit 0 ;;
+  *--user*User*) echo; exit 0 ;;
+  *LoadState*)
+    case "$TEST_SCOPE:$*" in
+      user:*|mixed:*cache.service*) echo not-found ;;
+      unknown:*) exit 1 ;;
+      *) echo loaded ;;
+    esac
+    exit 0 ;;
+esac
+case "$*" in
   *eldato-disk-reaper-cache.service*) printf '%s\n' "$TEST_CACHE_USER" ;;
   *eldato-disk-reaper.service*) printf '%s\n' "$TEST_HOURLY_USER" ;;
   *) exit 1 ;;
@@ -542,7 +553,7 @@ esac
 STUB
 chmod +x "$TMP/bin/systemctl" "$TMP/bin/id"
 managed_add() {
-  PATH="$TMP/bin:$PATH" TEST_UID="$EUID" TEST_CACHE_USER="$1" TEST_HOURLY_USER="${2:-service-user}" \
+  PATH="$TMP/bin:$PATH" TEST_SCOPE="${3:-system}" TEST_UID="$EUID" TEST_CACHE_USER="$1" TEST_HOURLY_USER="${2:-service-user}" \
     RUNNER_ROOT=/opt RUNNER_AUTOSCALE_RUNNER_ROOT=/opt \
     RUNNER_AUTOSCALE_BASE="/opt/gh-runner-fixture-$$" CI_RUNNER_POOL_TOOL=$(fake_pool 0) \
     bash "$SUT" --count 1 --fallback auto --dry-run 2>&1
@@ -557,7 +568,17 @@ check "unknown service user refuses add" 6 "$rc" "reaper-owner" "$out"
 if [ -s "$TMP/calls.log" ]; then bad "unsafe add reached pool"; else ok "no pool changes on mismatch"; fi
 out=$(managed_add service-user); rc=$?
 check "matching service accounts allow dry run" 0 "$rc" "would-provision" "$out"
+out=$(managed_add "" "" user); rc=$?
+check "both user units run as the caller" 0 "$rc" "would-provision" "$out"
+for scope in mixed unknown; do
+  out=$(managed_add service-user service-user "$scope"); rc=$?
+  check "$scope manager evidence refuses an add" 6 "$rc" "reaper-owner" "$out"
+done
 fi
+
+: >"$RUNNER_ROOT/gh-runner-x64-98"
+out=$(CI_RUNNER_POOL_TOOL=$(fake_pool 0) bash "$SUT" --count 98 --fallback auto 2>&1); rc=$?
+check "a stale file skips only this index" 8 "$rc" "slot-owner" "$out"
 
 mkdir -p "$RUNNER_ROOT/gh-runner-x64-99"
 : >"$RUNNER_ROOT/gh-runner-x64-99/.runner"

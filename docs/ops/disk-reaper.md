@@ -953,6 +953,9 @@ the busier the box, the less it reclaimed.
 
 **uv exception (#5046).** Defer an install cache containing `uv` and the shared `uv` entry
 (`reason=uv-managed`) even under pressure. Removing their parent also removes the lock.
+The guard respects `UV_CACHE_DIR` and conservatively defers trees containing `CACHEDIR.TAG`,
+which can also protect other tagged caches. Untagged overrides visible only inside a job
+must be inventoried and excluded before arming. A failed marker scan defers removal.
 Use [uv-managed maintenance](https://docs.astral.sh/uv/concepts/cache/#cache-safety)
 as the owning account only after verifying the effective cache path and coordinating writers.
 Do not count these deferred bytes as recovered.
@@ -1015,16 +1018,26 @@ recursively change ownership of a runner tree. Do not assume an installation is 
    `git merge-base --is-ancestor "$merge_sha" origin/main`,
    `git merge-base --is-ancestor "$merge_sha" HEAD` and
    `bash scripts/reap-runner-cache.test.sh` to succeed. Refuse missing, dirty or unverified
-   sources. Deploy through [harness apply](harness-apply.md) in report-only mode first.
+   sources. Suspend automatic [harness apply](harness-apply.md) and cleanup schedules,
+   wait for outstanding passes and prevent other activations during the canary.
+   Normal harness activation arms cleanup. Its preview does not install a report-only job.
+   Stage the reviewed farm without activating schedules. If deployment cannot be isolated,
+   stop here. As the service user run
+   `bash scripts/install-disk-reaper-timer.sh --install --report-only` from the reviewed
+   checkout. This starts both Linux timers or the hourly launchd job in dry-run mode.
    As the scheduled user run `bash scripts/disk-reaper-deployed-check.sh --source "$PWD"`.
    Require exit 0 without restamping. Compare the actual loaded delegate and entry point
    byte for byte against this release. A checkout, stamp or matching filename alone is insufficient.
 2. **Prove activation on each target.** For both `eldato-disk-reaper` and
    `eldato-disk-reaper-cache`, inspect `systemctl show` on the service for `LoadState`,
    `User`, `ExecStart`, the effective `RUNNER_CACHE_REAPER` path and any overrides. Keep
-   other environment values private. Require both timers active, the expected non-root
-   account, and fresh journal entries from each schedule since deployment. On macOS check
-   the loaded hourly launchd job and its last run instead. There is no separate pressure
+   other environment values private. Require loaded arguments to include `--dry-run`
+   and exclude `--apply`. Require both timers active, the expected non-root
+   account, and fresh journal entries from each schedule since deployment. If both system
+   services report `LoadState=not-found`, check both services and timers with
+   `systemctl --user` as the service account. User units inherit that manager's identity.
+   Refuse missing, mixed or ambiguous managers. On macOS check
+   the loaded hourly launchd job, its dry-run arguments and its last run. There is no separate pressure
    timer there. Inventory each runner VM separately. No installs means no cutover.
 3. **Prove behavior.** Compare an independently observed busy slot with a scheduled
    report-only pass during the same job. As the service user use
@@ -1034,7 +1047,8 @@ recursively change ownership of a runner tree. Do not assume an installation is 
    and no whole-cache, scratch or diagnostic removal is proposed. Check the status timestamp
    and log as the service account. If pressure did not fire, wait for a qualifying observation.
    A hidden process, an idle or unknown result for a busy slot, an old log or an unobserved
-   schedule blocks conversion. Repeat these checks after a second apply and restart.
+   schedule blocks conversion. Repeat the isolated deployment, explicit report-only install
+   and loaded-mode checks after reapply and restart. Keep automatic activation suspended.
 4. **Drain one slot.** Require approval for the target identity and its trust boundary.
    On the affected Linux host inventory `/opt/gh-runner-c4-x64` and its `-2` and `-3`
    siblings individually. If the unit, registration, work and cache already agree with the
@@ -1055,7 +1069,8 @@ recursively change ownership of a runner tree. Do not assume an installation is 
    before restoring cleanup. Confirm idle measurement and actual service-user log writes.
    Verify a disposable idle cache can be reclaimed under pressure. Record `df -Pk` before
    and after separately from `du`, job duration, downloads, slot count and 24-hour growth.
-   Resume scheduling one slot at a time. On failure drain the new slot, disable it and
+   Only after the canary passes, restore the approved schedule mode and automatic activation.
+   Resume assignments one slot at a time. On failure drain the new slot, disable it and
    restore the saved configuration and original registration before resuming assignments.
    Leave #4944 open until all slots, job continuity and both service records are verified.
 

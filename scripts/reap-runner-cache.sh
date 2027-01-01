@@ -657,7 +657,7 @@ stat_census() { # <flavour> <path>... → "<mtime_s> <blocks_512>" per operand, 
 # changes the bin symlink while workers can still run from the old (even deleted) directory.
 CENSUS_TEXT=""
 census_read() {
-    local rows
+    local rows kind root d match
     # ax includes other accounts and non-terminal jobs. ww prevents truncation of the path.
     # A restricted Linux procfs can make even a successful all-user ps incomplete.
     if [[ "$OSTYPE" = linux* ]]; then
@@ -665,9 +665,7 @@ census_read() {
              END { if (!seen) exit 1 }' /proc/mounts || return 1
     fi
     rows="$(tb_timeout "$PS_TIMEOUT" "$PS_BIN" -axww -o pid=,command= 2>/dev/null |
-        RC_INSTALLS="$INSTALL_DIRS" awk '
-            BEGIN { n = split(ENVIRON["RC_INSTALLS"], dirs, "\n")
-                    for (i = 1; i <= n; i++) known[dirs[i]] = 1 }
+        awk '
             NF < 2 || $1 !~ /^[0-9]+$/ { exit 1 }
             {
                 exe = $2
@@ -679,13 +677,25 @@ census_read() {
                 if (exe !~ /(^|\/|\[)Runner\.(Worker|Listener)(\.dll)?\]?$/) next
                 kind = (exe ~ /Runner\.Worker/ ? "worker" : "listener")
                 sub(/\/Runner\.(Worker|Listener)(\.dll)?$/, "", exe)
-                if (!sub(/\/bin(\.[0-9][^\/]*)?$/, "", exe) || !(exe in known)) exe = "?"
+                if (!sub(/\/bin(\.[0-9][^\/]*)?$/, "", exe)) exe = "?"
                 print kind " " exe
             }
             END { if (!NR) exit 1; print "observed" }
         ')" || return 1
     [ -n "$rows" ] || return 1
-    CENSUS_TEXT="$rows"
+    CENSUS_TEXT=""
+    while read -r kind root; do
+        [ "$kind" != observed ] || continue
+        match="?"
+        for d in $INSTALL_DIRS; do
+            if [ "$root" = "$d" ] || { [[ "$root" = /* ]] && [ "$root" -ef "$d" ]; }; then
+                match="$d"
+                break
+            fi
+        done
+        CENSUS_TEXT+="$kind $match"$'\n'
+    done <<<"$rows"
+    return 0
 }
 
 census_refresh() { census_read; }
@@ -1166,6 +1176,43 @@ live_cache_prune() {
 # ⛔ THE MARKER DECIDES, NOT THE GLOB. A glob one component short already swept a runner INSTALL tree
 # in a sibling class (`REAPED …/gh-runner-x//bin`), so a directory is an install only when it carries
 # the listener binary. That also makes the wide defaults above safe.
+# A job can override the uv directory without exporting that setting to the timer. Defer
+# tagged caches conservatively, including their parents. Only walk pressure candidates.
+cache_managed() {
+    local path="$1" physical configured tags
+    [ -d "$path" ] || return 1
+    if [ "${path##*/}" = uv ] || [ -e "$path/CACHEDIR.TAG" ]; then
+        return 0
+    fi
+    if [ -n "${UV_CACHE_DIR:-}" ]; then
+        physical="$(cd -P -- "$path" && pwd -P)" || return 2
+        configured="${UV_CACHE_DIR%/}"
+        if [ -d "$UV_CACHE_DIR" ]; then
+            configured="$(cd -P -- "$UV_CACHE_DIR" && pwd -P)" || return 2
+        fi
+        case "$physical/" in "$configured/"*) return 0 ;; esac
+        if [ "${2:-}" != shared ]; then
+            case "$configured/" in "$physical/"*) return 0 ;; esac
+        fi
+    fi
+    # Shared entries are checked separately. A managed sibling cannot block all reclamation.
+    [ "${2:-}" != shared ] || return 1
+    if [ -e "$path/uv" ] || [ -L "$path/uv" ]; then return 0; fi
+    tags="$(tb_timeout "$DU_TIMEOUT" find "$path" -name CACHEDIR.TAG -print 2>/dev/null)" || return 2
+    [ -n "$tags" ]
+}
+
+defer_managed_cache() {
+    local rc
+    cache_managed "$@"; rc=$?
+    case "$rc" in
+        1) return 1 ;;
+        0) KEPT=$((KEPT + 1)); log_line "KEPT   $1 reason=uv-managed" ;;
+        *) UNMEASURABLE=$((UNMEASURABLE + 1)); log_line "KEPT   $1 reason=cache-unreadable" ;;
+    esac
+    return 0
+}
+
 is_install() { [ -f "$1/bin/Runner.Listener" ] || [ -L "$1/bin/Runner.Listener" ]; }
 
 SEEN_INSTALLS=" "
@@ -1233,14 +1280,7 @@ sweep_install() { # <install-dir>
     # sink under this install — `_work/_temp`, `_diag` — is still skipped WHOLE while a job is in
     # flight, because there a live holder means work that cannot be re-downloaded.
     # A rename of the parent also removes uv's lock. Leave the entire cache to uv maintenance.
-    if [ "$live" != 2 ] && [ -d "$cache" ] && [ ! -L "$cache" ] && [ ! -x "$cache" ]; then
-        UNMEASURABLE=$((UNMEASURABLE + 1))
-        log_line "KEPT   $cache reason=cache-unreadable"
-        return 0
-    fi
-    if [ "$live" != 2 ] && [ ! -L "$cache" ] && { [ -e "$cache/uv" ] || [ -L "$cache/uv" ]; }; then
-        KEPT=$((KEPT + 1))
-        log_line "KEPT   $cache reason=uv-managed"
+    if [ "$live" != 2 ] && [ -z "$_defer" ] && defer_managed_cache "$cache"; then
         if [ "$live" = 0 ]; then
             SKIPPED_LIVE=$((SKIPPED_LIVE + 1))
         else
@@ -1551,11 +1591,6 @@ sweep_shared() {
         fi
         return 0
     fi
-    if [ "${root##*/}" = uv ]; then
-        KEPT=$((KEPT + 1))
-        log_line "KEPT   $root reason=uv-managed"
-        return 0
-    fi
     if [ "$ANY_UNKNOWN" = 1 ] || proc_has "listener ?" || proc_has "worker ?"; then
         UNMEASURABLE=$((UNMEASURABLE + 1))
         log_line "KEPT   $root reason=unknown-shared-consumer live=unknown"
@@ -1594,6 +1629,7 @@ sweep_shared() {
             return 0
         fi
     fi
+    defer_managed_cache "$root" shared && return 0
     READINGS="${READINGS}${READINGS:+
 }INSTALL ${root} cache_mb=${sz:-?} live=no reason=shared-root-no-job-running"
     # ⛔ THE SHARED ROOT IS RECLAIMED IN PLACE, NOT DELETED. It is the `XDG_CACHE_HOME` a running
@@ -1603,11 +1639,7 @@ sweep_shared() {
     for e in "$root"/*; do
         [ -e "$e" ] || [ -L "$e" ] || continue
         [ -L "$e" ] && { KEPT=$((KEPT + 1)); log_line "KEPT   $e reason=symlink (never followed in a delete path)"; continue; }
-        if [ "$e" = "$root/uv" ]; then
-            KEPT=$((KEPT + 1))
-            log_line "KEPT   $e reason=uv-managed"
-            continue
-        fi
+        defer_managed_cache "$e" && continue
         sz2="$(du_mb "$e")" || sz2=""
         reap_one "$e" "${sz2:-?}" shared-cache "-"
     done
@@ -1621,7 +1653,7 @@ sweep_shared() {
 # records. `set -f` around the split gives one word per PATTERN.
 INSTALL_DIRS=""
 discover() {
-    local g p _had_f=0
+    local g p other _had_f=0
     case $- in *f*) _had_f=1 ;; esac
     set -f
     for g in $RC_GLOBS; do
@@ -1633,6 +1665,10 @@ discover() {
             [ -d "$p" ] || continue
             is_install "$p" || continue
             case "$SEEN_INSTALLS" in *" $p "*) continue ;; esac
+            # Two glob spellings of one slot must never receive independent verdicts.
+            for other in $INSTALL_DIRS; do
+                [ "$p" -ef "$other" ] && continue 2
+            done
             SEEN_INSTALLS="$SEEN_INSTALLS$p "
             INSTALL_DIRS="${INSTALL_DIRS}${INSTALL_DIRS:+
 }$p"
