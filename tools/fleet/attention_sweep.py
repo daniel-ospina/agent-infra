@@ -20,7 +20,9 @@ from owner_question_watch import (
 
 PAGE_SIZE = 20
 QUIET_SECONDS = 300
-TERMINAL = {"completed", "interrupted", "failed", "cancelled"}
+STOPPED_SHORT = {"interrupted", "failed"}
+FINAL_ITEM = {"completed", "cancelled"} | STOPPED_SHORT
+TERMINAL = FINAL_ITEM | {"rolled_back"}
 APPROVAL = re.compile(r"^(?:please (?:approve|authorize)|i need your approval)\b", re.I)
 REPLY_INSTRUCTIONS = re.compile(r"^(?:please )?reply (?:with|yes\b|no\b)", re.I)
 EXTERNAL_WAIT = re.compile(
@@ -80,12 +82,12 @@ def inspect_turn(snapshot, *, now, quiet_seconds, held, managed, verified=False)
         if timestamp(run["completedAt"]) + quiet_seconds > now:
             return "skip"
         last = max(snapshot["items"], key=lambda item: item["position"])
-        if (last["type"] != "assistant_message" or last["status"] != "completed"
+        if (last["type"] != "assistant_message" or last["status"] not in FINAL_ITEM
                 or last["visibility"] != "local" or last["sourceThreadId"] != tid
                 or last["runId"] != latest or last["textTruncated"] is not False):
             return "unknown"
         body = last["text"].strip()
-        if not body:
+        if not body and run["status"] == "completed":
             return "unknown"
     except (KeyError, IndexError, TypeError, ValueError, AttributeError, OverflowError):
         return "unknown"
@@ -97,8 +99,10 @@ def inspect_turn(snapshot, *, now, quiet_seconds, held, managed, verified=False)
     paragraphs = [p.strip() for p in re.split(r"\n\s*\n", qt._strip_reported_prose(body)) if p.strip()]
     while paragraphs and REPLY_INSTRUCTIONS.match(paragraphs[-1]):
         paragraphs.pop()
+    # A cancellation or rollback alone does not imply work should resume.
+    fallback = "unfinished_candidate" if run["status"] in STOPPED_SHORT else "ambiguous"
     if not paragraphs:
-        return "ambiguous"
+        return fallback
     if any(EXTERNAL_WAIT.match(paragraph) for paragraph in paragraphs):
         return "waiting"
     tail = paragraphs[-1]
@@ -109,7 +113,7 @@ def inspect_turn(snapshot, *, now, quiet_seconds, held, managed, verified=False)
         return "missed_gate"
     if UNFINISHED.match(tail):
         return "unfinished_candidate"
-    return "ambiguous"
+    return fallback
 
 
 def sweep_page(call, receipt_snapshot, *, now, managed, cursor=0, quiet_seconds=QUIET_SECONDS):

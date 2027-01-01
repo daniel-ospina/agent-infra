@@ -149,6 +149,27 @@ class SweepTest(unittest.TestCase):
         self.assertEqual(self.calls[1][1]["limit"], 4)
         self.assertEqual(self.calls[1][1]["beforePosition"], 4)
 
+    def test_unsuccessful_terminal_turns_do_not_stall_the_page(self):
+        for status, item_status, expected in (
+            ("interrupted", "interrupted", "unfinished_candidate"),
+            ("failed", "failed", "unfinished_candidate"),
+            ("cancelled", "cancelled", "ambiguous"),
+            ("rolled_back", "cancelled", "ambiguous"),
+        ):
+            with self.subTest(status=status):
+                self.snapshot = fixture("I was working on the task.", status=status)
+                self.snapshot["recentRuns"][0]["status"] = status
+                self.snapshot["items"][0]["status"] = item_status
+                self.summary = self.snapshot["thread"].copy()
+                self.calls.clear()
+
+                result = self.sweep()
+
+                self.assertIn(status, self.calls[0][1]["statuses"])
+                self.assertEqual(result["status"], "observed")
+                self.assertEqual(result["nextCursor"], 20)
+                self.assertEqual(result["observations"][0]["classification"], expected)
+
     def test_resumes_at_the_explicit_cursor(self):
         self.next_cursor = None
         self.assertIsNone(self.sweep(cursor=20)["nextCursor"])
