@@ -154,6 +154,14 @@ def test_submission_ahead_of_shared_routing(lane, monkeypatch):
         completion.decisions(TID)
     row.update(state="ANSWERED", t3_thread_id=TID)
     assert completion.decisions(TID) == [("oq-test", "ANSWERED", None)]
+    row.pop("t3_thread_id")
+    row["origin_thread_id"] = "parent"
+    Path("gates/oq-test.json").write_text(json.dumps(dict(
+        row, origin_thread_id="", state="OPEN", t3_thread_id=TID, brief_submitted=True,
+    )))
+    Path("gates/peer.json").write_text(json.dumps(dict(row, receipt_id="peer", state="OPEN")))
+    with pytest.raises(completion.Gap, match="peer"):
+        completion.decisions(TID)
 
 
 def test_pending_or_unknown(lane):
@@ -489,9 +497,34 @@ def test_managed_terminal_status_revalidates_without_consuming(lane, copied):
     Path("gates/g.json").write_text(gate("OPEN"))
     assert status()["objectiveStatus"] == "unverified"
     Path("gates/g.json").unlink()
+    # A peer can still belong to this origin after losing its former surface.
+    Path("gates/bridge.json").write_text(json.dumps({
+        "receipt_id": "bridge", "t3_thread_id": TID,
+        "origin_thread_id": "parent", "state": "ANSWERED",
+    }))
+    for rid in ("first", "second"):
+        Path(f"gates/{rid}.json").write_text(json.dumps({
+            "receipt_id": rid, "origin_thread_id": "parent", "state": "OPEN",
+        }))
+    assert status()["objectiveStatus"] == "unverified"
+    Path("gates/first.json").unlink()
+    assert status()["objectiveStatus"] == "unverified"
+    Path("gates/second.json").unlink()
+    Path("gates/bridge.json").unlink()
     for _ in range(2):
         result = status()
         assert result["objectiveStatus"] == "verified" and "reply" not in result
+        assert result["reconciliationGap"] == "Conditional T3 action unavailable"
+    Path("t3").write_text("#!/bin/sh\nexit 1\n")
+    probe = subprocess.run(["bash", str(launcher), "--status", "example", "--json"],
+                           check=True, text=True, capture_output=True, timeout=15)
+    assert json.loads(probe.stdout)["reconciliationGap"] == "T3 thread status unavailable"
+    Path("t3").write_text('#!/bin/sh\ncat "$HOME/show"\n')
+    assert status()["status"] == "completed"
+    lane["error"] = "service unavailable"
+    assert status()["status"] == "unknown"
+    del lane["error"]
+    status()
     assert len(Path("argv").read_text().splitlines()) == 1
     assert not call("wait", data=dict(threadId=TID, status="completed", runId="r2", reply=proof))[0]
 

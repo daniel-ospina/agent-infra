@@ -2293,7 +2293,7 @@ try:
         d = {}
 except Exception:
     d = {}
-for k in ("status", "threadId", "link", "worktreePath", "waitingForInput"):
+for k in ("status", "threadId", "link", "worktreePath", "waitingForInput", "reconciliationGap"):
     v = d.get(k)
     if isinstance(v, bool):
         sys.stdout.buffer.write((b"1" if v else b"0") + b"\0")
@@ -2306,6 +2306,7 @@ PY
     IFS= read -r -d '' T3V_LINK <&4 || true
     IFS= read -r -d '' T3V_WT <&4 || true
     IFS= read -r -d '' T3V_WAIT <&4 || true
+    IFS= read -r -d '' T3V_GAP <&4 || true
     exec 4<&-
     if [ -n "$T3V_TID" ] && [ "$T3V_TID" != "$V_TID" ]; then
       _emit s:outcome "inconclusive" s:surface "t3" bool:thread_id_mismatch 1 \
@@ -2315,7 +2316,10 @@ PY
             s:detail "flat t3 record belongs to a different thread id"
       exec 3>&-; exit 0
     fi
-    [ -n "$T3V_TID" ] || T3V_TID="$V_TID"
+    if [ -z "$T3V_TID" ]; then
+      T3V_TID="$V_TID"
+      T3V_GAP=""
+    fi
     [ -n "$T3V_LINK" ] || T3V_LINK="$V_TLINK"
     [ -n "$T3V_WT" ] || T3V_WT="$V_WT"
     [ -n "$T3V_WAIT" ] || T3V_WAIT="0"
@@ -2331,7 +2335,7 @@ PY
         _emit s:outcome "run-terminal" s:surface "t3" s:dispatch_id "$DISPATCH_ID" s:name "$NAME" \
               s:worktree "$T3V_WT" raw:nb_rc "$_v_nbrc_out" s:worker_rc "0" s:detach_backend "t3" \
               s:thread_id "$T3V_TID" s:thread_link "$T3V_LINK" \
-              bool:waiting_for_input "$T3V_WAIT" s:t3_status "$T3V_ST" \
+              bool:waiting_for_input "$T3V_WAIT" s:t3_status "$T3V_ST" s:reconciliation_gap "$T3V_GAP" \
               bool:pid_alive 0 bool:detach_alive 0 bool:agent_started 1 bool:agent_ran 1 \
               bool:manifest_found 1 s:started_at "$V_STARTED"
         ;;
@@ -2339,7 +2343,7 @@ PY
         _emit s:outcome "run-terminal" s:surface "t3" s:dispatch_id "$DISPATCH_ID" s:name "$NAME" \
               s:worktree "$T3V_WT" raw:nb_rc "$_v_nbrc_out" s:worker_rc "1" s:detach_backend "t3" \
               s:thread_id "$T3V_TID" s:thread_link "$T3V_LINK" \
-              bool:waiting_for_input "$T3V_WAIT" s:t3_status "$T3V_ST" \
+              bool:waiting_for_input "$T3V_WAIT" s:t3_status "$T3V_ST" s:reconciliation_gap "$T3V_GAP" \
               bool:pid_alive 0 bool:detach_alive 0 bool:agent_started 1 bool:agent_ran 1 \
               bool:manifest_found 1 s:started_at "$V_STARTED"
         ;;
@@ -2348,6 +2352,7 @@ PY
               s:worktree "$T3V_WT" raw:nb_rc "$_v_nbrc_out" s:detach_backend "t3" \
               s:thread_id "$T3V_TID" s:thread_link "$T3V_LINK" \
               bool:waiting_for_input "$T3V_WAIT" s:t3_status "${T3V_ST:-unknown}" \
+              s:reconciliation_gap "${T3V_GAP:-T3 thread status unavailable}" \
               bool:manifest_found 1 s:started_at "$V_STARTED"
         ;;
     esac

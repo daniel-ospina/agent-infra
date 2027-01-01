@@ -8,6 +8,7 @@ worker text or reviewer-supplied commands. Files are private to this T3 host.
 from __future__ import annotations
 
 import argparse
+from collections import defaultdict
 import hashlib
 import json
 import os
@@ -72,23 +73,46 @@ def decisions(tid):
     retries, errors = store._retry_entries()
     if error or errors:
         raise Gap("Cannot verify owner receipt store and pending writes")
+    historical = []
     if store.remote:
         local, errors = store._local_scan_raw()
         if errors:
             raise Gap("Cannot verify local owner receipts")
         # Submission writes locally before queuing a retry. An older routing
         # snapshot cannot supersede that write, but a canonical terminal state can.
-        terminal = {r.get("receipt_id") for r in rows if questions._is_terminal_state(r.get("state"))}
-        rows += [r for r in local if not r.get("receipt_id") or r["receipt_id"] not in terminal]
-    resolved = []
-    for row in rows + [e["receipt"] for e in retries]:
+        terminal = {r["receipt_id"] for r in rows if r.get("receipt_id")
+                    and questions._is_terminal_state(r.get("state"))}
+        historical = [r for r in local if r.get("receipt_id") in terminal]
+        rows += [r for r in local if r.get("receipt_id") not in terminal]
+    current = rows + [e["receipt"] for e in retries]
+    observed = []
+    aliases = defaultdict(set)
+    for row, superseded in [(r, False) for r in current] + [(r, True) for r in historical]:
         ids = (row.get("origin_thread_id"), row.get("t3_thread_id"), row.get("lane_id"),
                (row.get("t3_surface") or {}).get("thread_id"))
         ids = tuple(str(value or "").strip() for value in ids)
         if routing_only(row, ids):
             continue
-        if tid not in ids:
-            if not any(ids) and not questions._is_terminal_state(row.get("state")):
+        surfaces = {("surface", value) for value in ids if value}
+        nodes = set(surfaces)
+        if row.get("receipt_id"):
+            nodes.add(("receipt", row["receipt_id"]))
+        observed.append((row, surfaces, nodes, superseded))
+        for node in nodes:
+            aliases[node].update(nodes)
+    # Receipt identity connects versions that retained different surface IDs.
+    related = set()
+    pending = {("surface", tid)}
+    while pending:
+        node = pending.pop()
+        related.add(node)
+        pending.update(aliases[node] - related)
+    resolved = []
+    for row, surfaces, nodes, superseded in observed:
+        if superseded:
+            continue
+        if not related.intersection(nodes):
+            if not surfaces and not questions._is_terminal_state(row.get("state")):
                 raise Gap("Unscoped owner receipt requires reconciliation")
             continue
         rid = row.get("receipt_id")
@@ -574,7 +598,11 @@ def managed_status(record, show):
         return False
     revision = proof_id(snap)
     proof = json.loads((STATE / revision).read_text())
-    return proof["revision"] == revision and proof["message"] == last["text"]
+    if proof["revision"] != revision or proof["message"] != last["text"]:
+        return False
+    return scope(tid, terminal=thread) == {
+        k: v for k, v in snap.items() if k not in ("goals", "workflows")
+    }
 
 
 def stop(tid, data):

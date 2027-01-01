@@ -81,7 +81,15 @@ immediately when it knows its key, closing the window before the first sync tick
 ## Checking completion (#5042)
 
 A terminal turn says the worker stopped. The receiver still uses JSON `status` for that
-accounting. A status poll does no review and returns `objectiveStatus=unverified`.
+accounting. A status poll can revalidate an existing proof without issuing or relaying
+a verdict. It reports `objectiveStatus=unverified` when proof is missing or stale.
+
+Terminal status on the current client reports `reconciliation_gap` in the receiver.
+T3 needs a conditional action that checks the managed thread revision and its blockers
+as part of applying the transition. The existing send command can answer a pending
+question, and organize has no expected revision. Polling leaves the lane untouched.
+Owner receipt checks follow origin and surface aliases across receipt versions, so
+losing a former thread ID does not clear a pending peer.
 
 Before claiming completion, a worker runs `python3 "$AGENT_INFRA_PATH/scripts/t3_completion.py" check`
 from the repository. This invokes one ephemeral, read-only Codex review of the T3 user inputs
