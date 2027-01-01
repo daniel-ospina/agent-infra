@@ -3026,6 +3026,14 @@ f() { local after=$(false); }
 EOS
 check_worker_lines "J35 template joins preserve physical line checks" '4: discarded-status' '6: discarded-status'
 
+cat > "$D/scripts/worker.sh" <<'EOS'
+cat <<SH
+local first=$(false) \
+local second=$(false)
+SH
+EOS
+check_worker_lines "J35 continued template line reports its own un-exempted defect" '2: discarded-status' '3: discarded-status'
+
 for prefix in 'if true; then' 'case x in "x")' 'time' 'time -p' 'time --' 'time -p --' '('; do
   {
     cat <<'EOS'
@@ -3078,7 +3086,7 @@ SH
 EOS
 check_worker_lines "J38 both child declarations keep their own line" '3: discarded-status' '4: discarded-status'
 
-for prefix in 'A=x' '</dev/null' 'command'; do
+for prefix in 'A=x' '</dev/null' 'command' 'builtin'; do
   {
     echo "bash <<'SH'"
     echo 'verify() {'
@@ -3187,6 +3195,192 @@ verify() {
 SH
 EOS
 check_worker_lines "J44 moved fd without displacement still executes its script" '3: discarded-status'
+
+cat > "$D/scripts/worker.sh" <<'EOS'
+bash 3<<DATA <<'SCRIPT'
+local template=$(false)
+DATA
+verify() {
+  local result=$(false)
+}
+SCRIPT
+EOS
+check_worker_lines "J44 non-stdin unquoted heredoc on bash keeps template checks alongside stdin script" \
+  '2: discarded-status' '5: discarded-status'
+
+# R3: open-quote multi-line command prefixes, deferred heredoc queueing, and subshell leading redirects.
+cat > "$D/scripts/worker.sh" <<'EOS'
+A="a
+b" bash <<'SH' 2>&1
+verify() {
+  local result=$(false)
+}
+SH
+EOS
+check_worker_lines "J45 double-quoted multiline assignment prefix" '4: discarded-status'
+
+cat > "$D/scripts/worker.sh" <<'EOS'
+A='a
+b' bash <<'SH' 2>&1
+verify() {
+  local result=$(false)
+}
+SH
+EOS
+check_worker_lines "J45 single-quoted multiline assignment prefix" '4: discarded-status'
+
+cat > "$D/scripts/worker.sh" <<'EOS'
+A=$'a
+b' bash <<'SH' 2>&1
+verify() {
+  local result=$(false)
+}
+SH
+EOS
+check_worker_lines "J45 ANSI-C quoted multiline assignment prefix" '4: discarded-status'
+
+cat > "$D/scripts/worker.sh" <<'EOS'
+A="a
+\"b" bash <<'SH' 2>&1
+verify() {
+  local result=$(false)
+}
+SH
+EOS
+check_worker_lines "J45 double-quoted multiline assignment with escaped quote" '4: discarded-status'
+
+cat > "$D/scripts/worker.sh" <<'EOS'
+A=$'a
+\'b' bash <<'SH' 2>&1
+verify() {
+  local result=$(false)
+}
+SH
+EOS
+check_worker_lines "J45 ANSI-C quoted multiline assignment with escaped quote" '4: discarded-status'
+
+cat > "$D/scripts/worker.sh" <<'EOS'
+env "A=a
+b" bash <<'SH' 2>&1
+verify() {
+  local result=$(false)
+}
+SH
+EOS
+check_worker_lines "J45 env double-quoted multiline assignment prefix" '4: discarded-status'
+
+cat > "$D/scripts/worker.sh" <<'EOS'
+echo hi; A="a
+b" bash <<'SH' 2>&1
+verify() {
+  local result=$(false)
+}
+SH
+EOS
+check_worker_lines "J45 command separator before double-quoted multiline assignment prefix" '4: discarded-status'
+
+cat > "$D/scripts/worker.sh" <<'EOS'
+bash 2>"/tmp/a
+b" <<'SH'
+verify() {
+  local result=$(false)
+}
+SH
+EOS
+check_worker_lines "J45 multiline double-quoted redirect before heredoc opener" '4: discarded-status'
+
+cat > "$D/scripts/worker.sh" <<'EOS'
+A="a
+middle line
+b" bash <<'SH' 2>&1
+verify() {
+  local result=$(false)
+}
+SH
+EOS
+check_worker_lines "J45 multiline assignment with interior line" '5: discarded-status'
+
+cat > "$D/scripts/worker.sh" <<'EOS'
+cat <<'SH' - "a
+b"
+local ignored=$(false)
+SH
+EOS
+bash -n "$D/scripts/worker.sh" || fail "J46 cat clean fixture invalid"
+out="$(run_check "$D")"; rc=$?
+[ "$rc" -eq 0 ] && grep -q ' 0 finding(s)' <<<"$out" && grep -q ' 0 partial scan(s)' <<<"$out"
+ck $? "J46 quoted heredoc followed by multiline quoted argument stays clean"
+
+cat > "$D/scripts/worker.sh" <<'EOS'
+cat <<'SH' - "a
+b"
+local ignored=$(false)
+SH
+f() {
+  local real=$(false)
+}
+EOS
+check_worker_lines "J46 quoted heredoc followed by multiline quoted argument keeps trailing function" '6: discarded-status'
+
+cat > "$D/scripts/worker.sh" <<'EOS'
+bash <<'SH' 2>"/tmp/a
+b"
+verify() {
+  local result=$(false)
+}
+SH
+EOS
+check_worker_lines "J46 bash heredoc followed by multiline quoted redirect" '4: discarded-status'
+
+cat > "$D/scripts/worker.sh" <<'EOS'
+bash -s <<'SH' "a
+b"
+verify() {
+  local result=$(false)
+}
+SH
+EOS
+check_worker_lines "J46 bash -s heredoc followed by multiline quoted argument" '4: discarded-status'
+
+cat > "$D/scripts/worker.sh" <<'EOS'
+(3<<'SH' bash 0<&3-
+verify() {
+  local result=$(false)
+}
+SH
+)
+EOS
+check_worker_lines "J47 subshell leading numbered fd heredoc on bash" '3: discarded-status'
+
+cat > "$D/scripts/worker.sh" <<'EOS'
+(2>&1 bash <<'SH'
+verify() {
+  local result=$(false)
+}
+SH
+)
+EOS
+check_worker_lines "J47 subshell leading redirect before bash heredoc" '3: discarded-status'
+
+cat > "$D/scripts/worker.sh" <<'EOS'
+( (3<<'SH' bash 0<&3-
+verify() {
+  local result=$(false)
+}
+SH
+) )
+EOS
+check_worker_lines "J47 nested spaced subshell leading numbered fd heredoc on bash" '3: discarded-status'
+
+cat > "$D/scripts/worker.sh" <<'EOS'
+((3<<'SH' bash 0<&3-
+verify() {
+  local result=$(false)
+}
+SH
+) )
+EOS
+check_worker_lines "J47 nested adjacent subshell leading numbered fd heredoc on bash" '3: discarded-status'
 
 # ── F. the real tree ────────────────────────────────────────────────────────hdr "F. the repo's own scan set is clean under the shipped baseline (this is what CI enforces)"
 

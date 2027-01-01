@@ -394,7 +394,7 @@ function command_words(prefix,   i, c, quote, words, level, close_at, saved) {
   for (i = 1; i <= length(prefix); i++) {
     c = substr(prefix, i, 1)
     if (c == "\\" && quote != sq) { i++; c = "_" }
-    else if (quote != sq && (c == "`" || substr(prefix, i, 2) == "$(")) {
+    else if (quote != sq && quote != "$" sq && (c == "`" || substr(prefix, i, 2) == "$(")) {
       if (c == "`" && level && close_at[level] == "`") {
         quote = saved[level--]
       } else {
@@ -405,9 +405,10 @@ function command_words(prefix,   i, c, quote, words, level, close_at, saved) {
       }
       continue
     } else if (quote) {
-      if (c == quote) { quote = ""; continue }
+      if (c == quote || (quote == "$" sq && c == sq)) { quote = ""; continue }
       if (c ~ /[ \t<>]/) c = "_"
-    } else if (c == sq || c == "\"") { quote = c; continue }
+    } else if (c == "$" && substr(prefix, i + 1, 1) == sq) { quote = "$" sq; i++; continue }
+    else if (c == sq || c == "\"") { quote = c; continue }
     else if (level) {
       if (c == "(") { saved[++level] = ""; close_at[level] = ")" }
       else if (c == close_at[level]) quote = saved[level--]
@@ -424,8 +425,9 @@ function shell_input(command, prefix_only,   args, n, k, stdin_script) {
   # elsewhere, whereas -s allows positional arguments after the options.
   # Redirects may precede or follow options. Keep the rest of the command.
   command = command_words(command)
+  sub(/^[ \t(]+/, "", command)
   gsub(/(^[0-9]+|[ \t][0-9]+)?(&>>?|[<>]&|>[|]|<<-|[<>]+)[ \t]*[^ \t<>]+/, " ", command)
-  sub(/^[ \t(]+/, "", command); sub(/[ \t]+$/, "", command)
+  sub(/^[ \t]+/, "", command); sub(/[ \t]+$/, "", command)
   n = split(command, args, /[ \t]+/)
   k = 1
   # Only execution forms of command consume a script. Lookup (-v/-V)
@@ -480,7 +482,11 @@ function redirect(line, cmd, pos, ln, sources, stdin_seen, bt,   prefix, fd, src
   # restore the script even after another redirect has replaced stdin.
   prefix = substr(line, cmd, pos-cmd)
   fd = (substr(line, pos, 1) == "<" ? 0 : 1)
-  if (match(prefix, /(^|[ \t])[0-9]+$/)) fd = substr(prefix, RSTART) + 0
+  if (match(prefix, /(^|[ \t(])[0-9]+$/)) {
+    fd = substr(prefix, RSTART)
+    sub(/^[ \t(]+/, "", fd)
+    fd += 0
+  }
   src = 0
   tail = bt ? peel_bt(substr(line, pos), bt) : substr(line, pos)
   if (substr(tail, 1, 2) == "<<" && substr(tail, 3, 1) != "<") {
@@ -712,12 +718,12 @@ function push_ctx(k) {
   # nested quotes reported `empty-as-pass`.
   if (k == "bt") BT_DEPTH++
   QN++
-  HD_N[QN] = 0
+  HD_N[QN] = 0; start[QN] = 0; inner[QN] = 0; QOPEN[QN] = 0
   QK[QN] = k; QD[QN] = 0; QS[QN] = 0; QP[QN] = 0; QA[QN] = 0; QH[QN] = 0; QR[QN] = 0; QL[QN] = 0
 }
 function pop_ctx() {
   if (QK[QN] == "bt") BT_DEPTH--
-  if (QN > 1) { QK[QN] = ""; QD[QN] = 0; QS[QN] = 0; QP[QN] = 0; QA[QN] = 0; QH[QN] = 0; QR[QN] = 0; QL[QN] = 0; QN-- }
+  if (QN > 1) { start[QN] = 0; inner[QN] = 0; QOPEN[QN] = 0; QK[QN] = ""; QD[QN] = 0; QS[QN] = 0; QP[QN] = 0; QA[QN] = 0; QH[QN] = 0; QR[QN] = 0; QL[QN] = 0; QN-- }
 }
 function join_child_line(line, pos, arm,   from, prefix) {
   # A separator, control word or case label leaves the following command
@@ -731,7 +737,7 @@ function join_child_line(line, pos, arm,   from, prefix) {
     return !shell_input(prefix, 1)
   return 1
 }
-function brace_delta(line,   i, n, c, d, qk, has_sh, offset, continued, k, ln, escapes, layer, arm) {
+function brace_delta(line,   i, n, c, d, qk, has_sh, has_sep, offset, continued, k, ln, escapes, layer, arm, prev_qn, prev_qopen, was_quoted, s, qtail) {
   # Net brace depth change of one scanned line, OUTSIDE quotes, comments and `${…}` expansions.
   # Sets BR_END to the position of the LAST closing brace seen, which is where a function body
   # that ends on this line ends (the caller truncates there and still scans what precedes it).
@@ -759,8 +765,10 @@ function brace_delta(line,   i, n, c, d, qk, has_sh, offset, continued, k, ln, e
   # ending at the newline, which is declared in the header. (A multi-line `$(( … ))` is unaffected: it
   # is an arithmetic CONTEXT, tracked by QA[] and the context stack, not by these counters.)
   for (qk = 1; qk <= QN; qk++) { QH[qk] = 0; QR[qk] = 0 }
+  if (!offset) { start[1] = 0; inner[1] = 0; QOPEN[1] = 0 }
+  prev_qn = QN; prev_qopen = QOPEN[QN]; was_quoted = (QD[QN] != 0 || QS[QN] != 0)
   has_sh = (offset || index(line, "<<") || index(line, "$(") || index(line, "`") || substr(line, n, 1) == "\\")
-  if (has_sh && !offset) { split("", start); split("", inner) }
+  has_sep = (!has_sh && (index(line, "\"") || index(line, sq)) && (index(line, ";") || index(line, "|") || index(line, "&") || index(line, "{")))
   while (i <= n) {
     c = substr(line, i, 1)
     # ⛔ ANSI-C QUOTING IS A SECOND SINGLE-QUOTE MODE, AND ITS ESCAPES COUNT (#2121 review round 3,
@@ -771,8 +779,8 @@ function brace_delta(line,   i, n, c, d, qk, has_sh, offset, continued, k, ln, e
     # the real closing quote re-opened it), so every later line was read as quoted: no brace counted,
     # no function flushed, an `empty-as-pass` shape after it reported NOTHING, and the run printed PASS
     # with no partial note and exit 0. Both states live in QS[]: 1 = POSIX, 2 = ANSI-C.
-    if (QS[QN] == 2) { if (c == "\\") { i += 2; continue } if (c == sq) QS[QN] = 0; i++; continue }
-    if (QS[QN] == 1) { if (c == sq) QS[QN] = 0; i++; continue }
+    if (QS[QN] == 2) { if (c == "\\") { i += 2; continue } if (c == sq) { QS[QN] = 0; QOPEN[QN] = 0 } i++; continue }
+    if (QS[QN] == 1) { if (c == sq) { QS[QN] = 0; QOPEN[QN] = 0 } i++; continue }
     if (c == "\\") {
       # Each enclosing backtick consumes one escape layer. An odd run
       # quotes the tick for that layer and leaves half the run for the next.
@@ -804,8 +812,15 @@ function brace_delta(line,   i, n, c, d, qk, has_sh, offset, continued, k, ln, e
       }
       i += 2; continue
     }
-    if (c == "\"" && QS[QN] == 0) { QD[QN] = !QD[QN]; if (QD[QN] && QL[QN] == 0) QL[QN] = ln; i++; continue }
-    if (c == sq && QD[QN] == 0) { QS[QN] = ((i > 1 && substr(line, i - 1, 1) == "$") ? 2 : 1); QL[QN] = ln; i++; continue }
+    if (c == "\"" && QS[QN] == 0) {
+      QD[QN] = !QD[QN]
+      if (QD[QN]) { QOPEN[QN] = i; if (QL[QN] == 0) QL[QN] = ln } else QOPEN[QN] = 0
+      i++; continue
+    }
+    if (c == sq && QD[QN] == 0) {
+      QS[QN] = ((i > 1 && substr(line, i - 1, 1) == "$") ? 2 : 1)
+      QOPEN[QN] = i; QL[QN] = ln; i++; continue
+    }
     # a TRAILING comment: `#` at a word boundary starts prose, and prose is not braces. A `#` inside
     # a `$( … )` that itself sits inside a double-quoted string IS a comment, which is why this tests
     # the quote state of the CURRENT context and not the outermost one.
@@ -841,6 +856,13 @@ function brace_delta(line,   i, n, c, d, qk, has_sh, offset, continued, k, ln, e
     # a `bash -n`-clean file. Both are tracked PER CONTEXT (they are global in bash, but a context is
     # where the carrying has to live), and inside a `$(( … ))` context the opener is refused outright
     # (QA[]). Neither can contain a brace, so their state never affects the brace count.
+    if (has_sep && QD[QN] == 0 && QS[QN] == 0) {
+      if (c == ";" || (c == "|" && substr(line, i - 1, 1) != ">") ||
+          (c == "&" && substr(line, i - 1, 1) !~ /[<>]/ && substr(line, i + 1, 1) != ">") ||
+          (c == "{" && substr(line, i + 1, 1) ~ /[ \t]/)) {
+        start[QN] = i + 1
+      }
+    }
     if (has_sh && QD[QN] == 0 && QS[QN] == 0) {
       if (QH[QN] > 0) {
         if (c == ")" && substr(line, i + 1, 1) == ")") { QH[QN]--; i += 2; continue }
@@ -856,7 +878,7 @@ function brace_delta(line,   i, n, c, d, qk, has_sh, offset, continued, k, ln, e
       # `$(( … ))` context the second paren belongs to the expansion, which the `$( )`-context paren
       # counter below must see (it is what pops the context at `))`); consuming it here left the
       # substitution context open for the rest of the file.
-      if (QA[QN] == 0 && c == "(" && substr(line, i + 1, 1) == "(") { QH[QN] = 1; i += 2; continue }
+      if (QA[QN] == 0 && c == "(" && substr(line, i + 1, 1) == "(" && index(substr(line, i + 2), "))") > 0) { QH[QN] = 1; i += 2; continue }
       if (c == "[" && substr(line, i + 1, 1) == "[") { QR[QN] = 1; i += 2; continue }
       # ⛔ THE HEREDOC OPENER IS RECORDED HERE, by the walk that already knows what is code (#2121
       # review round 3, P1). The CURRENT context must be code — not inside a quote of this context,
@@ -948,15 +970,34 @@ function brace_delta(line,   i, n, c, d, qk, has_sh, offset, continued, k, ln, e
     } else if (c == "{") BR_HIDDEN = 1
     i++
   }
-  HD_PREFIX = ""
   if (continued) HD_PREFIX = substr(line, 1, n-1)
-  else if (has_sh) {
-    if (HD_N[QN]) queue_heredocs(line, QN)
-    # Retain the enclosing command up to the substitution opener. Its
-    # contents are opaque to command_words, including any heredoc bodies.
-    if (QN > 1 && inner[QN]) {
-      HD_PREFIX = substr(line, 1, inner[QN])
-      start[QN] = inner[QN] + 1
+  else if (QD[QN] != 0 || QS[QN] != 0) {
+    # Keep the opener line prefix constant across interior lines (O(1) memory)
+    # and defer heredoc queueing until the quote closes and an unquoted newline
+    # arrives in frame QN. Preserve any leading NAME= inside the opening quote
+    # (for env "A=a\nb" bash) plus "." so a multi-line quoted word never collapses
+    # to empty when the closing quote is alone on its line.
+    if (!(was_quoted && QN == prev_qn && QOPEN[QN] == prev_qopen)) {
+      qtail = match(substr(line, QOPEN[QN] + 1), /^[A-Za-z_][A-Za-z0-9_]*=/) ? substr(line, QOPEN[QN] + 1, RLENGTH) : ""
+      if (QN == 1 && !HD_N[1]) {
+        s = start[1] ? start[1] : 1
+        HD_PREFIX = substr(line, s, QOPEN[1] - s + 1) qtail "."
+        QOPEN[1] = QOPEN[1] - s + 1
+        start[1] = 1
+      } else {
+        HD_PREFIX = substr(line, 1, QOPEN[QN]) qtail "."
+      }
+    }
+  } else {
+    HD_PREFIX = ""
+    if (has_sh) {
+      if (HD_N[QN]) queue_heredocs(line, QN)
+      # Retain the enclosing command up to the substitution opener. Its
+      # contents are opaque to command_words, including any heredoc bodies.
+      if (QN > 1 && inner[QN]) {
+        HD_PREFIX = substr(line, 1, inner[QN])
+        start[QN] = inner[QN] + 1
+      }
     }
   }
   return d
@@ -1337,7 +1378,7 @@ function start_script() {
   prev_marker = 0; PEND = 0; HD_JOIN = ""; HD_JOIN_LINE = 0
   BT_DEPTH = 0; QN = 1; QK[1] = "top"; QD[1] = 0; QS[1] = 0; QP[1] = 0; QA[1] = 0; QH[1] = 0; QR[1] = 0; QL[1] = 0
   heredoc = ""; HD_PREFIX = ""; PDEPTH = 0; PARAM_D = 0
-  split("", HD_N); HQ_HEAD = HQ_TAIL = 0
+  split("", HD_N); split("", start); split("", inner); split("", QOPEN); HQ_HEAD = HQ_TAIL = 0
   split("", fcaptured); split("", farrcap); split("", flistcnt)
 }
 FNR == 1 { start_script() }
