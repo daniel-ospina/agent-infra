@@ -1327,9 +1327,9 @@ _crd_recover_attempt_receipt() {
   local vid="$1" cell_o="$2" attempt="$3" slug="$4" batch="$5"
   local timeout="${CRD_RECEIPT_TIMEOUT:-45}" poll="${CRD_RECEIPT_POLL:-2}" read_to="${CRD_RECEIPT_CMD_TIMEOUT:-10}"
   local now deadline last_stage="" last_ran="" last_exit="" last_started="" last_dropped="" found=0 rq out b64 sleep_for rem
-  case "$timeout" in ''|*[!0-9]*) timeout=45 ;; esac
-  case "$poll" in ''|*[!0-9]*) poll=2 ;; esac
-  case "$read_to" in ''|*[!0-9]*) read_to=10 ;; esac
+  case "$timeout" in ''|*[!0-9]*) timeout=45 ;; *) if [ "${#timeout}" -le 9 ]; then timeout=$(( 10#$timeout )); else timeout=45; fi ;; esac
+  case "$poll" in ''|*[!0-9]*) poll=2 ;; *) if [ "${#poll}" -le 9 ]; then poll=$(( 10#$poll )); else poll=2; fi ;; esac
+  case "$read_to" in ''|*[!0-9]*) read_to=10 ;; *) if [ "${#read_to}" -le 9 ]; then read_to=$(( 10#$read_to )); else read_to=10; fi ;; esac
   [ "$read_to" -ge 1 ] || read_to=1
   rq="$(_crd_receipt_query_script "$cell_o" "$attempt")"
   now="$(_crd_now 2>/dev/null || date +%s)"
@@ -1364,20 +1364,20 @@ _crd_recover_attempt_receipt() {
 
 # crd_dispatch_issues <local_repo> <slug> <issue_ids...>
 # Dispatches an issue batch to the highest-ranked eligible cloud cell via `dispatch-merge.sh`.
-# Enforces the 4-outcome sentinel contract (`CRD_DM_RAN=1`, `CRD_DM_EXIT=<rc>`):
-#   1. `CRD_DM_RAN` absent (pre-exec / transport failure before dispatch-merge.sh started):
-#      fail over to next eligible cell; if all fail, fall back to local dispatch-merge.sh ONLY when
-#      the local fallback predicate returns 0, else release claims + drop Mac dispatched.txt rows + rc 1.
-#   2. `CRD_DM_RAN=1` and `CRD_DM_EXIT` in {3, 72, 78}:
-#      STOP (no failover/fallback), run idempotent fenced claim_issue_release_record on Mac for every
-#      batch ID, drop batch IDs from Mac dispatched.txt, return exact 3/72/78.
-#   3. `CRD_DM_RAN=1` and `CRD_DM_EXIT` in {0, 1}:
-#      STOP (no failover/fallback), sync .dispatched-ids, mirror ONLY batch IDs remote actually
-#      dropped from remote dispatched.txt onto Mac dispatched.txt + clean their Mac issueclaim-$ISS,
-#      return exact 0/1.
-#   4. `CRD_DM_RAN=1` and `CRD_DM_EXIT` absent (timeout 124 / transport drop 255 / signal 137/143):
-#      STOP (no failover/fallback) AND KEEP all claims and Mac dispatched.txt rows (fail-safe: never
-#      duplicate a potentially live remote lane).
+# Decisions use a validated per-attempt receipt, not raw sentinel lines:
+#   1. Validated final receipt with `dm_ran=0`, `dm_exit=97`, empty `started`/`dropped` (or an explicit
+#      pre-exec error reply with no `CRD_DM_RAN=1`): positive pre-start refusal -> try next eligible
+#      cell; if all refuse, fall back to local dispatch-merge.sh ONLY when the fallback predicate
+#      returns 0, else release claims + drop Mac dispatched.txt rows + rc 1.
+#   2. Validated final receipt with `dm_ran=1` and exit in {3, 72, 78}: STOP, run idempotent fenced
+#      claim_issue_release_record on Mac for every batch ID, drop batch rows, return exact 3/72/78.
+#   3. Validated final receipt with `dm_ran=1` and exit in {0, 1}: STOP, publish validated `started`
+#      into .dispatched-ids (including a proven empty final), mirror ONLY validated `dropped` rows and
+#      clean their Mac issueclaim-$ISS, return exact 0/1.
+#   4. Missing/partial/corrupt reply: query the same cell by attempt ID within a bounded deadline.
+#      Non-final progress with proven starts publishes those IDs only; ambiguity, unknown exits and
+#      non-final empty states keep claims and dispatched.txt rows and never fail over (safe direction:
+#      never duplicate a potentially live remote lane).
 crd_dispatch_issues() {
   local local_repo="${1:-}" slug="${2:-}"; shift 2 2>/dev/null || return 1
   [ "$#" -gt 0 ] || return 0
@@ -1643,8 +1643,8 @@ EOF_DM
       printf '%s\n' "$out" | grep -vE '^(CRD_DM_RAN=|CRD_DM_EXIT=|CRD_DM_IDS_PRESENT=|CRD_DM_IDS_B64=|CRD_DM_DROPPED=|CRD_DM_RESULT_B64=|CRD_DM_DONE=|CRD_RECEIPT_)' || true
 
       preexec_explicit=0
-      if ! printf '%s\n' "$out" | grep -qx 'CRD_DM_RAN=1' \
-         && printf '%s\n' "$out" | grep -q '^CRD_PREEXEC_ERR='; then
+      if ! grep -qx 'CRD_DM_RAN=1' <<<"$out" \
+         && grep -q '^CRD_PREEXEC_ERR=' <<<"$out"; then
         preexec_explicit=1
       fi
 
