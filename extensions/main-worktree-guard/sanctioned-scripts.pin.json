@@ -27,7 +27,7 @@
     "scripts/lib/code-identity.py": "53d072e353ec1579e63cf2a4dbad96ce5bece3a16b166005f459a2fb561d2a1a",
     "scripts/lib/diff-normalize.py": "3174fd1155b2ec2a31656457da1e3a5657da6949476768030c540887c630261c",
     "scripts/lib/worktree-trust.sh": "a22d70ceb4625c2efc5d900522b7f45bd142f93a07f15196f667dd8fc753e863",
-    "scripts/orchestrator-harness/surface_policy.py": "9af790db232b48eedc3ef054df6921c5e65e41f28fef3a157d74f97da402a6c8",
+    "scripts/orchestrator-harness/surface_policy.py": "6e8636ae0df444d20b29cdfa54f3d871820c4a15610e943e52015ba3649657b7",
     "scripts/record-review.sh": "3e5d72ddabc10af3fc9f8073a1ca77da7c0d002cdb7b807cb5c968a63ea45448",
     "scripts/scratch-worktree.sh": "45c8672e2ea2c84a288f89e211577c515cbfeb11c7eb018e875aa0ca97f19db5",
     "scripts/verify-admin-merge-evidence.sh": "7b3d1c23d9013bc7cb2a7d007ade846bebf28d6be5fbf34d2b6e49b7c8cbfc40"
