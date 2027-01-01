@@ -134,6 +134,59 @@ _lp_full_argv() {
 import json, os, sys, time
 
 proc = sys.argv[1]
+
+def status(path):
+    with open(path + "/stat", "rb") as f:
+        fields = f.read().rpartition(b") ")[2].split()
+    return fields[0], int(fields[6])
+
+def inspect(base, pid):
+    state, flags = status(base)
+    if flags & 0x200000:  # PF_KTHREAD
+        return None
+    tasks = base + "/task"
+    try:
+        tids = os.listdir(tasks)
+    except FileNotFoundError:
+        # Older synthetic trees provide only the process directory.
+        if proc == "/proc" or "task" in os.listdir(base):
+            raise
+        tasks, tids = None, [pid]
+    if pid not in tids:
+        raise ProcessLookupError("missing leader")
+
+    threads = []
+    exe = None
+    for tid in sorted(tids, key=lambda t: t != pid):
+        task = tasks + "/" + tid if tasks else base
+        try:
+            if (status(task)[0] if tasks else state) == b"Z":
+                continue
+            cwd = os.readlink(task + "/cwd")
+            try:
+                root = os.readlink(task + "/root")
+            except FileNotFoundError:
+                if proc == "/proc":
+                    raise
+                root = "/"
+            try:
+                target = os.readlink(task + "/exe")
+            except FileNotFoundError:
+                target = os.readlink(base + "/exe")
+        except (FileNotFoundError, ProcessLookupError):
+            if tasks and tid not in os.listdir(tasks):
+                continue
+            raise
+        # Threads share an executable. Retry a snapshot spanning exec.
+        if exe is not None and target != exe:
+            raise ProcessLookupError("executable changed")
+        exe = target
+        threads.append((tid, cwd, root))
+    if threads:
+        # A zombie leader has no filesystem links. Use a live sibling.
+        _, cwd, root = threads[0]
+        return cwd, exe, root, threads
+
 rows = {}
 for pid in os.listdir(proc):
     if not pid.isdigit():
@@ -144,13 +197,9 @@ for pid in os.listdir(proc):
         if delay:
             time.sleep(delay)
         try:
-            with open(base + "/stat", "rb") as status:
-                fields = status.read().rpartition(b") ")[2].split()
-            if int(fields[6]) & 0x200000:  # PF_KTHREAD
-                break
-            if fields[0] == b"Z" and os.listdir(base + "/task") == [pid]:
-                break
-            rows[pid] = [os.readlink(base + "/cwd"), os.readlink(base + "/exe")]
+            row = inspect(base, pid)
+            if row:
+                rows[pid] = row
             break
         except (FileNotFoundError, ProcessLookupError):
             if pid not in os.listdir(proc):

@@ -6,6 +6,56 @@ here="$(cd "$(dirname "$0")" && pwd -P)"
 base="$(mktemp -d "${TMPDIR:-/tmp}/scratch-test.XXXXXXXX")"
 trap 'rm -rf "$base"' EXIT
 base="$(cd "$base" && pwd -P)"
+python3 -IB - "$here" "$base" <<'PY'
+import os, pathlib, subprocess, sys
+
+if sys.platform != "linux":
+    sys.exit(0)
+here, base = map(pathlib.Path, sys.argv[1:])
+leader, worker = base / "leader", base / "worker"
+leader.mkdir()
+worker.mkdir()
+(leader / "alias").symlink_to("/proc/thread-self/cwd")
+program = """
+import ctypes, os, threading
+
+def hold():
+    if ctypes.CDLL(None, use_errno=True).unshare(0x00000200):  # CLONE_FS
+        raise OSError(ctypes.get_errno(), "unshare")
+    os.chdir(os.environ["WORKER_DIR"])
+    print(threading.get_native_id(), flush=True)
+    threading.Event().wait()
+
+thread = threading.Thread(target=hold)
+thread.start()
+thread.join()
+"""
+held, idle = worker / "uv-held.lock", worker / "uv-idle.lock"
+failures = []
+for arg in (held.name, "/proc/thread-self/cwd/" + held.name, "alias/" + held.name):
+    for file in (held, idle):
+        file.touch()
+        os.utime(file, (1, 1))
+    with subprocess.Popen([sys.executable, "-c", program, arg], cwd=leader,
+                          env=dict(os.environ, WORKER_DIR=str(worker)), stdout=subprocess.PIPE) as holder:
+        try:
+            tid = int(holder.stdout.readline())
+            proc = pathlib.Path("/proc") / str(holder.pid)
+            task = proc / "task" / str(tid)
+            assert os.readlink(proc / "cwd") == str(leader)
+            assert os.readlink(task / "cwd") == str(worker)
+            result = subprocess.run(["bash", str(here / "reap-tmp-scratch.sh"), "--apply", "--root", str(worker)],
+                                    capture_output=True, text=True)
+            assert holder.poll() is None and os.readlink(task / "cwd") == str(worker)
+            if result.returncode or not held.is_file() or idle.exists():
+                failures.append((arg, result.returncode, result.stdout, result.stderr))
+            else:
+                print("PASS worker cwd", arg)
+        finally:
+            holder.terminate()
+assert not failures, failures
+PY
+
 # A second readable process must never mask a missing argv-only holder.
 python3 -IB - "$here" "$base" <<'PY'
 import itertools, os, pathlib, subprocess, sys
@@ -62,8 +112,11 @@ for sep, inside in itertools.product((" ", "\t", "\n", "-"), (False, True)):
         # The holder disappears between the argv read and the link walk.
         missing = proc / "99999999"
         cmdline.parent.rename(missing)
-        (missing / "cmdline").write_bytes(b"wait\0/proc/self/cwd/uv-rel.lock\0")
+        (missing / "cmdline").write_bytes(b"wait\0/proc/self/cwd/uv-rel.lock\0/proc/99999999/cwd/uv-abs.lock\0")
+        check("captured holder cwd", linux, 0)
+        (missing / "cwd").unlink()
         check("missing holder cwd", linux, 3)
+        (missing / "cwd").symlink_to(cwd)
         missing.rename(cmdline.parent)
         cmdline.write_bytes(raw)
     with subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)", *args], cwd=cwd) as holder:
@@ -100,6 +153,46 @@ if os.geteuid():
     cmdline.write_bytes(raw)
     cmdline.chmod(0)
     check("unreadable cmdline", linux, 3)
+    cmdline.chmod(0o600)
+
+if sys.platform == "linux":
+    folder = cmdline.parent
+    tasks = folder / "task"
+    leader, worker = tasks / "22", tasks / "23"
+    for task, directory in ((leader, base), (worker, root)):
+        task.mkdir(parents=True)
+        (task / "stat").write_text(f"{task.name} (thread) S 1 1 1 1 1 0")
+        (task / "cwd").symlink_to(directory)
+    (folder / "cwd").unlink()
+    (folder / "cwd").symlink_to(base)
+    (worker / "root").symlink_to(root)
+    cmdline.write_bytes(b"wait\0--file=uv-rel.lock\0/proc/thread-self/root/uv-abs.lock\0")
+    check("distinct thread cwd and root", linux, 0)
+    (worker / "cwd").unlink()
+    check("missing live task cwd", linux, 3)
+    (worker / "cwd").symlink_to(root)
+    if os.geteuid():
+        tasks.chmod(0)
+        try:
+            check("unreadable task directory", linux, 3)
+        finally:
+            tasks.chmod(0o700)
+    tasks.rename(folder / "saved")
+    tasks.symlink_to("absent")
+    check("broken task directory", linux, 3)
+    tasks.unlink()
+    (folder / "saved").rename(tasks)
+
+    for path in (folder, leader):
+        (path / "stat").write_text("22 (leader) Z 1 1 1 1 1 0")
+        (path / "cwd").unlink()
+    (folder / "exe").rename(worker / "exe")
+    check("zombie leader with live worker", linux, 0)
+    cmdline.rename(worker / "cmdline")
+    cmdline.touch()
+    check("worker supplies shared argv", linux, 0)
+    (worker / "cmdline").write_bytes(b"wait\0partial")
+    check("partial live worker cmdline", linux, 3)
 PY
 
 export REAP_TMP_ROOT="$base/root"

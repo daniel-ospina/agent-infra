@@ -326,7 +326,20 @@ def portable_processes(data):
         except ProcessLookupError:
             continue
         raise ValueError("unreconciled process table")
-    return {pid: (cwd[pid], None) for pid in population & cwd.keys()}
+    return {pid: (cwd[pid], None, "/", [(pid, cwd[pid], "/")]) for pid in population & cwd.keys()}
+
+
+def read_cmdline(base):
+    with open(base + "/cmdline", "rb") as f:
+        data = f.read()
+    if not data.endswith(b"\0"):
+        raise ValueError("incomplete cmdline")
+    return os.fsdecode(data[:-1]).split("\0")
+
+
+def zombie(path):
+    with open(path + "/stat", "rb") as f:
+        return f.read().rpartition(b") ")[2].startswith(b"Z ")
 
 
 def process_args():
@@ -346,54 +359,77 @@ def process_args():
                 raise ValueError("incomplete kernel argv census")
             for pid, args in argv.items():
                 if args is not None:
-                    yield pid, population[pid][0], None, args
+                    yield pid, *population[pid], args
             return
         proc = "/proc"
     else:
         population = json.loads(rows)
         proc = os.environ.get("LP_PROC_ROOT") or "/proc"
-    for pid, (cwd, exe) in population.items():
+    for pid, record in population.items():
         base = os.path.join(proc, pid)
-        for attempt in range(3):
+        for delay in (0, 0.02, 0.1, 0.25):
+            if delay:
+                time.sleep(delay)
             try:
-                with open(base + "/cmdline", "rb") as f:
-                    data = f.read()
-                if not data.endswith(b"\0"):
-                    raise ValueError("incomplete cmdline")
+                try:
+                    args = read_cmdline(base)
+                except (FileNotFoundError, ProcessLookupError, ValueError):
+                    # A zombie leader loses its cmdline before its siblings.
+                    if not zombie(base):
+                        raise
+                    tasks = base + "/task/"
+                    tids = os.listdir(tasks)
+                    if pid not in tids:
+                        raise ProcessLookupError("missing leader")
+                    live = [tid for tid in tids if not zombie(tasks + tid)]
+                    if not live:
+                        break
+                    args = read_cmdline(tasks + live[0])
             except (FileNotFoundError, ProcessLookupError, ValueError):
                 if pid not in os.listdir(proc):
                     break
-                # A process can lose its argv before it becomes a zombie.
-                # A zombie leader alone does not prove its threads exited.
-                try:
-                    with open(base + "/stat", "rb") as f:
-                        zombie = f.read().rpartition(b") ")[2].startswith(b"Z ")
-                    if zombie and os.listdir(base + "/task") == [pid]:
-                        break
-                except (FileNotFoundError, ProcessLookupError):
-                    if pid not in os.listdir(proc):
-                        break
-                if attempt == 2:
-                    raise
-                time.sleep(0.02)
                 continue
-            yield pid, cwd, exe, os.fsdecode(data[:-1]).split("\0")
+            yield pid, *record, args
             break
+        else:
+            raise ValueError("unresolved process arguments")
 
 
 def shared_paths(root):
     paths = set()
 
-    def remember(value, aliases):
-        # Naming a link uses both the link itself and the target. On macOS
-        # keep the spelling inside the physical /private/tmp tree as well.
-        if not value.startswith("/"):
-            return
-        # Preserve each named component, including an alias followed by
-        # another symlink that would resolve outside a disposable tree.
+    captured = {}
+    processes = []
+
+    def capture(directory, cwd, exe, fs_root):
+        if not cwd.startswith("/") or not fs_root.startswith("/") or (exe is not None and not exe.startswith("/")):
+            raise ValueError("invalid process link")
+        if sys.platform == "linux":
+            captured[directory + "/cwd"] = cwd
+            captured[directory + "/root"] = fs_root
+            captured[directory + "/exe"] = exe
+
+    # An argument can name another PID explicitly. Collect its privileged
+    # links before walking any argument, regardless of enumeration order.
+    for pid, cwd, exe, fs_root, threads, argv in process_args():
+        if not threads or not argv:
+            raise ValueError("incomplete process record")
+        process = f"/proc/{pid}"
+        capture(process, cwd, exe, fs_root)
+        directories = {cwd}
+        tasks = []
+        for tid, directory, task_root in threads:
+            task = f"{process}/task/{tid}"
+            capture(task, directory, exe, task_root)
+            directories.add(directory)
+            tasks.append(task)
+        processes.append((process, tasks, directories, exe, argv))
+
+    def remember(value, thread=None, links=0):
+        # Preserve every component, including an alias followed by another
+        # symlink that would resolve outside a disposable tree.
         prefix = "/"
         parts = value.split("/")[::-1]
-        links = 0
         while parts:
             part = parts.pop()
             if part in ("", "."):
@@ -404,37 +440,54 @@ def shared_paths(root):
             parent = prefix
             prefix = os.path.join(parent, part)
             paths.add(prefix)
-            # A symlink target can introduce self just as an argument can.
-            # Reading either magic link here would select the reaper.
-            if prefix in aliases:
-                prefix = aliases[prefix]
-                paths.add(prefix)
-                continue
-            # islink suppresses lookup errors. Required holder links must
-            # instead fail the census if the kernel cannot supply a target.
-            required = part in ("cwd", "exe", "root") and parent in aliases.values()
-            if required or os.path.islink(prefix):
-                links += 1
-                if links > 40:
-                    break
+            if sys.platform == "linux" and prefix == "/proc/self":
+                target = process
+            elif sys.platform == "linux" and prefix == "/proc/thread-self":
+                # Bind once per branch, even if a later symlink introduces
+                # thread-self again. Each branch has its own hop budget.
+                if thread is None:
+                    if links < 40:
+                        suffix = "/".join(reversed(parts))
+                        for task in tasks:
+                            remember(task + "/" + suffix, task, links + 1)
+                    return
+                target = thread
+            elif prefix in captured:
+                target = captured[prefix]
+                if target is None:
+                    raise ValueError("missing process link")
+            else:
+                if sys.platform == "linux" and prefix.startswith("/proc/"):
+                    # islink would suppress permission errors on other
+                    # process links, such as a file descriptor.
+                    try:
+                        if not stat.S_ISLNK(os.lstat(prefix).st_mode):
+                            continue
+                    except (FileNotFoundError, NotADirectoryError):
+                        continue
+                elif not os.path.islink(prefix):
+                    continue
                 target = os.readlink(prefix)
-                prefix = "/" if target.startswith("/") else os.path.dirname(prefix)
-                parts.extend(target.split("/")[::-1])
+            links += 1
+            if links > 40:
+                break
+            prefix = "/" if target.startswith("/") else parent
+            parts.extend(target.split("/")[::-1])
 
-    for pid, cwd, exe, argv in process_args():
-        if not cwd.startswith("/") or not argv or (exe is not None and not exe.startswith("/")):
-            raise ValueError("incomplete process record")
-        aliases = {}
-        if sys.platform == "linux":
-            aliases = {"/proc/self": f"/proc/{pid}", "/proc/thread-self": f"/proc/{pid}/task/{pid}"}
-        remember(cwd, aliases)
+    for process, tasks, directories, exe, argv in processes:
+        for directory in directories:
+            remember(directory)
         if exe:
-            remember(exe, aliases)
+            remember(exe)
         for token in argv:
-            # The first '=' can introduce a value or be part of a path.
-            remember(os.path.join(cwd, token), aliases)
-            if "=" in token:
-                remember(os.path.join(cwd, token.partition("=")[2]), aliases)
+            # The first "=" can introduce a value or be part of a path.
+            _, separator, value = token.partition("=")
+            for spelling in (token, value) if separator else (token,):
+                if spelling.startswith("/"):
+                    remember(spelling)
+                else:
+                    for directory in directories:
+                        remember(os.path.join(directory, spelling))
     if not paths:
         raise ValueError("empty shared census")
     return paths
