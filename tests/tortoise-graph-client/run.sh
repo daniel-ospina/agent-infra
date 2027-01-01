@@ -1338,6 +1338,8 @@ assert not m._trusted_endpoint("http://api.premiselabs.co/mcp/"), "hosted cleart
 assert not m._trusted_endpoint("https://api.premiselabs.co/other"), "hosted non-MCP path must be untrusted"
 assert m._trusted_endpoint("https://api.premiselabs.co/mcp/"), "hosted canonical endpoint trusted"
 assert m._trusted_endpoint("https://api.premiselabs.co./mcp/"), "hosted trailing-dot endpoint trusted"
+assert not m._trusted_endpoint("https://api.premiselabs.co:abc/mcp/"), "malformed port must fail closed, not crash"
+assert not m._trusted_endpoint("https://api.premiselabs.co:99999/mcp/"), "out-of-range port must fail closed"
 import tempfile
 with tempfile.TemporaryDirectory() as td:
     os.makedirs(os.path.join(td, ".git"))

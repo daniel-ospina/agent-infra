@@ -272,12 +272,15 @@ def _trusted_endpoint(url):
     from urllib.parse import urlparse
     try:
         u = urlparse(url)
+        host = (u.hostname or "").lower().rstrip(".")
+        port = u.port  # may raise ValueError on a malformed/out-of-range port
+        scheme = u.scheme
+        path = u.path
     except ValueError:
         return False
-    host = (u.hostname or "").lower().rstrip(".")
-    if u.scheme == "https" and host == "api.premiselabs.co" and (u.port in (None, 443)):
-        return u.path.rstrip("/") in ("/mcp", "")
-    if u.scheme in ("http", "https"):
+    if scheme == "https" and host == "api.premiselabs.co" and port in (None, 443):
+        return path.rstrip("/") in ("/mcp", "")
+    if scheme in ("http", "https"):
         return host in ("127.0.0.1", "localhost", "::1", "[::1]")
     return False
 

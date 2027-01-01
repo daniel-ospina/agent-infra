@@ -457,6 +457,11 @@ export function prepareTortoiseConnectConfig(config, route, env = process.env) {
     return { ok: false, error: "Tortoise route refused: tortoise entry is not an object" };
   }
   if (typeof config.url !== "string" || !config.url.trim()) {
+    if (route.identity !== "agent-infra") {
+      // Generic consumer repos with a local stdio tortoise server self-route via
+      // Tortoise's own client; only agent-infra must fail closed on a non-HTTP entry.
+      return { ok: true, config };
+    }
     return {
       ok: false,
       error:

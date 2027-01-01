@@ -91,7 +91,8 @@ lane targets the dedicated `Agent Infra` graph (`g_21f41bcd658a4886b6f4ba7939`),
 default. A missing/malformed/conflicting route fails closed before any request. Hosts that ignore
 repo config (or a graph-bound credential minted for another graph) need the repo-scoped
 `TORTOISE_AGENT_INFRA_API_KEY` (graph-bound to that graph) provisioned in Tortoise permission
-management and exported from `~/keys.env`; until then report the refusal (`GRAPH-UNROUTED` /
+management and exported from `~/keys.env` (keeping the workspace key there too for cell bring-up
+and non-agent-infra consumers); until then report the refusal (`GRAPH-UNROUTED` /
 known credential-bound refusal). Never work around it by switching graphs, removing the graph
 argument, or retrying without narrowing.
 

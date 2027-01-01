@@ -2104,7 +2104,12 @@ export class McpServerManager {
     if (tortoiseRoute && tortoiseRoute.kind === "error") {
       throw new Error(`Tortoise route refused: ${tortoiseRoute.reason}`);
     }
-    if (tortoiseRoute && tortoiseRoute.kind === "route" && !config.url) {
+    if (
+      tortoiseRoute &&
+      tortoiseRoute.kind === "route" &&
+      tortoiseRoute.identity === "agent-infra" &&
+      !config.url
+    ) {
       const prepared = prepareTortoiseConnectConfig(config, tortoiseRoute, process.env);
       throw new Error(prepared.ok ? "Tortoise route refused: routed checkout requires the hosted HTTP tortoise MCP entry" : prepared.error);
     }

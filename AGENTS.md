@@ -172,6 +172,9 @@ Harness memory for this repo belongs in the dedicated **`Agent Infra`** graph
 - Provisioning step (owner/dashboard action): mint a read/write API key bound only
   to `g_21f41bcd658a4886b6f4ba7939` in Tortoise permission management and add
   `export TORTOISE_AGENT_INFRA_API_KEY="tt_…"` to `~/keys.env`, then restart the lane.
+  Keep the workspace key (`TORTOISE_MCP_API_KEY` / `TORTOISE_API_KEY`) provisioned in
+  the same file too — cell bring-up/verification and non-agent-infra consumers still
+  rely on it; the scoped Agent Infra key is additional, not a replacement.
 - Other consumer repos (`tortoise`, `DMeer`, …) carry their own `.tortoise.json` or
   none; `templates/.mcp.base.json` stays unpinned so their behavior is unchanged.
 

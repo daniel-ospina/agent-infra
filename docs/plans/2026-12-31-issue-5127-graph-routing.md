@@ -67,4 +67,4 @@ Exercise guards with negative controls, existing consumer suites and a scoped, r
 **Out of scope** — rewriting shared rules.
 **Acceptance:** The shared section stays intact and instructions never direct an unscoped fallback.
 
-**Provisioning:** In Tortoise permission management mint a read/write API key bound only to Agent Infra (`g_21f41bcd658a4886b6f4ba7939`), set `TORTOISE_AGENT_INFRA_API_KEY` in the cell's mode-0600 `~/keys.env`, then restart the lane.
+**Provisioning:** In Tortoise permission management mint a read/write API key bound only to Agent Infra (`g_21f41bcd658a4886b6f4ba7939`), set `TORTOISE_AGENT_INFRA_API_KEY` in the cell's mode-0600 `~/keys.env`, and keep the workspace key (`TORTOISE_MCP_API_KEY`/`TORTOISE_API_KEY`) provisioned there too for cell bring-up/verification and non-agent-infra consumers; then restart the lane.

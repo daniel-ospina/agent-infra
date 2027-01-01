@@ -2181,6 +2181,9 @@ await test("prepareTortoiseConnectConfig adds narrowing headers, prefers the sco
   const genericScoped = prepareTortoiseConnectConfig(cfg, genericRoute, { TORTOISE_AGENT_INFRA_API_KEY: "tt_scoped" });
   equal(genericScoped.ok, true);
   equal(genericScoped.config.headers.Authorization, "Bearer tt_workspace", "generic route ignores the Agent Infra scoped key");
+  const genericStdio = prepareTortoiseConnectConfig({ command: "python3", args: ["-m", "tortoise.mcp_server"] }, genericRoute, {});
+  equal(genericStdio.ok, true, "generic route allows a local stdio tortoise entry (self-routing consumer)");
+  equal((genericStdio.config as Record<string, unknown>).command, "python3");
   const lowerConflict = prepareTortoiseConnectConfig(
     { ...cfg, headers: { ...cfg.headers, "x-tortoise-write-graph": "g_other" } },
     route,
@@ -2303,12 +2306,12 @@ await test("connectServer guard refuses a broken route and a routed stdio entry 
     headers: { Authorization: "Bearer K" },
     lazy: true,
   };
-  const baseCall = (cfg: Record<string, unknown>) =>
+  const baseCall = (cfg: Record<string, unknown>, timeoutMs = 100) =>
     (realConnectServer as (this: unknown, name: string, config: unknown, timeoutMs: number) => Promise<void>).call(
       manager,
       "tortoise",
       cfg,
-      100,
+      timeoutMs,
     );
   await (async () => {
     let err: unknown = null;
@@ -2325,6 +2328,15 @@ await test("connectServer guard refuses a broken route and a routed stdio entry 
     let err: unknown = null;
     try { await baseCall({ command: "/bin/true", args: [], lazy: true }); } catch (e) { err = e; }
     ok(err instanceof Error && /hosted HTTP/.test(err.message), `routed stdio entry refused before transport: ${String(err)}`);
+  })();
+  // A generic consumer repo's local stdio tortoise entry must NOT be refused by the
+  // agent-infra hosted-HTTP guard (it self-routes via Tortoise's own client).
+  writeJson(repo, "package.json", { name: "consumer-app" });
+  writeJson(repo, ".tortoise.json", { write_graph: "g_local", read_graphs: ["g_local"] });
+  await (async () => {
+    let err: unknown = null;
+    try { await baseCall({ command: "/nonexistent-mcp-tortoise-5127", args: [], lazy: true }, 500); } catch (e) { err = e; }
+    ok(err instanceof Error && !/Tortoise route refused/.test(err.message), `generic stdio entry allowed past the route guard: ${String(err)}`);
   })();
 });
 
