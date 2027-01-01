@@ -4417,7 +4417,10 @@ def clean_body(body):
     return "\n".join(out)
 
 def github_issue_ref(url):
-    m = re.match(r"^https?://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/issues/(\d+)(?:[/?#].*)?$", url.strip(), re.I)
+    # Sentence punctuation and markdown link titles are not part of the URL: strip trailing
+    # punctuation before matching so `**Epic:** https://github.com/o/r/issues/10.` still links.
+    u = re.sub(r"[.,;:!?]+$", "", url.strip())
+    m = re.match(r"^https?://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/issues/(\d+)(?:[/?#].*)?$", u, re.I)
     if not m:
         return None
     return (int(m.group(2)), m.group(1).lower() == repo_l)
@@ -4433,7 +4436,7 @@ def find_refs(text):
         if r:
             refs.append((m.start(), r[0], r[1]))
         return " " * (m.end() - m.start())
-    t = re.sub(r"\[([^\]]*)\]\(([^)]*)\)", blank_md, text)
+    t = re.sub(r"\[([^\]]*)\]\(\s*([^)\s]+)(?:\s+[\"'][^)]*)?\s*\)", blank_md, text)
     def blank_url(m):
         r = github_issue_ref(m.group(0))
         if r:
@@ -4873,7 +4876,8 @@ POOL_DIGEST="$(
   { cat "$O/.pool" 2>/dev/null; printf '\036'
     cat "$O/checked.txt" 2>/dev/null; printf '\036'
     cat "$O/dispatched.txt" 2>/dev/null; printf '\036'
-    cat "$O/landed.txt" 2>/dev/null; } | pool_digest 2>/dev/null
+    cat "$O/landed.txt" 2>/dev/null; printf '\036'
+    cat "$O/.pool-effective0" 2>/dev/null; } | pool_digest 2>/dev/null
 )"
 case "${POOL_DIGEST:-}" in
   ''|*[!0-9a-fA-F]*) POOL_DIGEST="" ;;   # unreadable digest => never "unchanged"
