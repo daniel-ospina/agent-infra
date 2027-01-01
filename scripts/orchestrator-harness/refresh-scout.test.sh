@@ -5101,7 +5101,8 @@ esac
 # Epic tiers)` WITHOUT mutating any GitHub label. These cases drive the SHIPPED refresh end-to-end.
 echo; echo "── epic priority inheritance: strict P0->P1->P2 with min(own, open Epic tiers) ──"
 mk_issue_json() {  # <out> <number> <title> <labels-csv> <body> [extra-json]
-  local out="$1" n="$2" t="$3" l="${4:-}" b="${5:-}" x="${6:-{\}}"
+  local out="$1" n="$2" t="$3" l="${4:-}" b="${5:-}" x="${6:-}"
+  [ -n "$x" ] || x='{}'
   jq -cn --argjson n "$n" --arg t "$t" --arg l "$l" --arg b "$b" --argjson x "$x" \
     '{number:$n,title:$t,body:$b,labels:($l|split(",")|map(select(length>0)|{name:.})),assignees:[]} + $x' > "$out"
 }
@@ -5435,9 +5436,10 @@ fi
 exec "$d/gh.body" "$@"
 SH
 chmod +x "$D/bin/gh"
+: > "$D/bin/snapcalls"
 RF_LIMIT=12 rf "$D" refresh
 POOL_SEQ="$(tr '\n' ' ' < "$D/o/.pool" 2>/dev/null)"
-SNAP_CALLS="$( { wc -l < "$D/bin/snapcalls"; } 2>/dev/null | tr -d ' ' || true)"
+SNAP_CALLS="$(wc -l < "$D/bin/snapcalls" 2>/dev/null | tr -d ' ' || true)"
 [ "$RC" -eq 0 ] && [ "$POOL_SEQ" = "5 70 " ] && [ "${SNAP_CALLS:-0}" -ge 1 ] \
   && ok "epic-clip-trigger: clipped P0 tier window triggered the complete snapshot (calls=$SNAP_CALLS) and inherited #5 ranks in .pool (5 70)" \
   || bad "epic-clip-trigger: rc=$RC pool='$POOL_SEQ' snapshot_calls=$SNAP_CALLS (want '5 70 ' and >=1) — $OUT"
