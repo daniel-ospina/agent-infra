@@ -125,13 +125,21 @@ case "${1:-}" in
     exit 0 ;;
   inspect)   # inspect --format <fmt> <id...>
     if [ -n "${DK_IMG_MODE:-}" ]; then
-      shift 2
+      if [ "$2" = --type=container ]; then shift; fi
+      fmt=$3
+      shift 3
       for _arg in "$@"; do
-        if [ -f "$DK_STATE/cimg.$_arg" ]; then cat "$DK_STATE/cimg.$_arg";
+        if [ -f "$DK_STATE/cimg.$_arg" ]; then
+          [ "$fmt" = '{{.ID}} {{.Image}}' ] && printf '%s ' "$_arg"
+          cat "$DK_STATE/cimg.$_arg"
         elif [ -f "$DK_STATE/imeta.$_arg" ]; then cat "$DK_STATE/imeta.$_arg";
         elif [ -f "$DK_STATE/created.$_arg" ]; then cat "$DK_STATE/created.$_arg";
         fi
       done
+      if [ -f "$DK_STATE/inspect.err" ] && [ "${1:-}" = cid-db ]; then
+        cat "$DK_STATE/inspect.err" >&2
+        exit "${DK_INSPECT_RC:-1}"
+      fi
     else
       cat "$DK_STATE/created.${4:-}" 2>/dev/null
     fi
@@ -561,10 +569,12 @@ case_k() { # <owner-script>
     printf 'sha256:img4\tbad-ts:latest\n' >>"$base/images"
     printf '0001-01-01T00:00:00Z\t\n' >"$base/imeta.sha256:img4"
     # (5) aged unlabelled image referenced by a container -> MUST BE KEPT
-    printf 'sha256:img5\tactive-db:16\n' >>"$base/images"
-    printf '%s\t\n' "$ANCIENT" >"$base/imeta.sha256:img5"
+    local live
+    live="sha256:$(printf '%064d' 5)"
+    printf '%s\tactive-db:16\n' "$live" >>"$base/images"
+    printf '%s\t\n' "$ANCIENT" >"$base/imeta.$live"
     printf 'cid-db\n' >"$base/ps-cids"
-    printf 'sha256:img5\n' >"$base/cimg.cid-db"
+    printf '%s\n' "$live" >"$base/cimg.cid-db"
     printf 'active-db:16\n' >"$base/ps-images"
 
     # Dry run surfaces only img1 without calling `image rm`
@@ -675,6 +685,48 @@ case_k() { # <owner-script>
     case_check "$([ "$rc" = 0 ] && echo 0 || echo 1)" "K(tag-only) exits 0 (rc=$rc)"
     case_check "$(grep -qF 'REAPED image:tortoise-selfhost:smoke-123' <<<"$out" && echo 0 || echo 1)" "K(tag-only) logs REAPED"
     case_check "$(grep -qF 'reclaimed_any=0' <<<"$out" && echo 0 || echo 1)" "K(tag-only) leaves reclaimed_any=0 without Deleted:"
+    return $((CASE_FAIL > 0))
+}
+
+# The live tag changed, so only the inspect result can protect the old image.
+case_inspect_race() {
+    local owner="$1" base out rc err live status
+    base="$(mk_state "$T/inspect-race")"
+    live="sha256:$(printf '%064d' 5)"
+    printf 'cid-db\ncid-gone\n' >"$base/ps-cids"
+    printf 'db:moved\n' >"$base/ps-images"
+    printf '%s\n' "$live" >"$base/cimg.cid-db"
+    printf '%s\tdb:old\nsha256:unused\tunused:old\n' "$live" >"$base/images"
+    printf '%s\t\n' "$ANCIENT" >"$base/imeta.$live"
+    printf '%s\t\n' "$ANCIENT" >"$base/imeta.sha256:unused"
+    for err in 'Error: No such object: cid-gone' 'error: no such object: cid-gone' \
+               'Error response from daemon: No such container: cid-gone'; do
+        : >"$base/calls"
+        printf '%s\n' "$err" >"$base/inspect.err"
+        out="$(DK_IMG_MODE=1 RD_OWNER="$owner" run_owner "$base" --apply)"; rc=$?
+        case_check "$([ "$rc" = 0 ] && grep -q 'census=ok .*unmeasurable=0 ' <<<"$out" && echo 0 || echo 1)" "complete scan after $err"
+        case_check "$([ "$(grep '^image rm ' "$base/calls")" = 'image rm unused:old' ] && echo 0 || echo 1)" "remove only unused image after $err"
+    done
+    case_check "$(called "$base" 'inspect --type=container --format' && echo 0 || echo 1)" "avoid generic inspect masking daemon errors"
+    for err in 'Error response from daemon: not supported' 'permission denied' 'Error: No such object: unrelated' \
+               $'Error: No such object: cid-gone\nError response from daemon: unavailable' \
+               'Error: No such object: cid-db' 'timeout' 'missing result' 'bad digest' 'silent failure' 'false success'; do
+        : >"$base/calls"
+        status=1
+        printf '%s\n' "$live" >"$base/cimg.cid-db"
+        printf 'cid-db\ncid-gone\n' >"$base/ps-cids"
+        case "$err" in
+            timeout) status=124; printf 'Error: No such object: cid-gone\n' >"$base/inspect.err" ;;
+            'bad digest') printf 'sha256:bad\n' >"$base/cimg.cid-db"; printf 'Error: No such object: cid-gone\n' >"$base/inspect.err" ;;
+            'silent failure') printf 'cid-db\n' >"$base/ps-cids"; : >"$base/inspect.err" ;;
+            'false success') status=0; printf 'Error: No such object: cid-gone\n' >"$base/inspect.err" ;;
+            'missing result') status=0; : >"$base/inspect.err" ;;
+            *) printf '%s\n' "$err" >"$base/inspect.err" ;;
+        esac
+        out="$(DK_IMG_MODE=1 DK_INSPECT_RC="$status" RD_OWNER="$owner" run_owner "$base" --apply)"; rc=$?
+        case_check "$([ "$rc" = 0 ] && grep -q 'census=partial .*unmeasurable=1 ' <<<"$out" && echo 0 || echo 1)" "partial census on $err"
+        case_check "$(called "$base" 'image rm' && echo 1 || echo 0)" "zero removals on $err"
+    done
     return $((CASE_FAIL > 0))
 }
 
@@ -807,6 +859,7 @@ expect_fail "I mutant: the buildx-state predicate widened (falkordb_data removed
 expect_pass "J  a leading-zero / non-numeric / zero age floor is REFUSED at startup"      case_j "$OWNER"
 expect_fail "J mutant: the leading-zero refusal removed (octal read as decimal)"          case_j "$MUT_J_SEAM"
 
+expect_pass "ARM4 classifies vanished containers and refuses incomplete scans" case_inspect_race "$OWNER"
 expect_pass "K  Docker 29 null-label fallback reaps aged unused image and respects guards" case_k "$OWNER"
 expect_fail "K mutant: ci.persist check neutered (persisted image removed)"                case_k "$MUT_K_PERSIST"
 expect_fail "K mutant: container-reference check neutered (in-use image removed)"          case_k "$MUT_K_INUSE"

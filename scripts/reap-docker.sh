@@ -820,6 +820,38 @@ _image_in_use() {
     return 1
 }
 
+# Docker flushes successful rows even on exit 1, then reports each missing object.
+# Account for each requested ID once, without multiplying the timeout by the fleet size.
+_arm4_container_images() {
+    local rows rc=0
+    # Generic inspect can turn "not supported" into "no such object".
+    rows="$(dk inspect --type=container --format '{{.ID}} {{.Image}}' "$@" 2>&1)" || rc=$?
+    [ "$rc" -le 1 ] || return 1
+    awk -v rc="$rc" '
+        BEGIN {
+            for (i = 1; i < ARGC; i++) pending[ARGV[i]] = 1
+            remaining = ARGC - 1
+            ARGC = 1
+        }
+        /^$/ { next } # Docker prints a blank line when all objects disappeared.
+        {
+            id = $NF
+            if (NF == 2 && $2 ~ /^sha256:[0-9a-f]+$/ && length($2) == 71) {
+                id = $1
+                print $2
+            } else if ($0 == "Error: No such object: " id ||
+                       $0 == "error: no such object: " id ||
+                       $0 == "Error response from daemon: No such container: " id) {
+                missing = 1
+            } else exit 1
+            if (!(id in pending)) exit 1
+            delete pending[id]
+            remaining--
+        }
+        END { if (remaining != 0 || rc != missing + 0) exit 1 }
+    ' "$@" <<<"$rows"
+}
+
 # arm4_reap_aged_unused_images <dry|apply> — Docker 29 (io.containerd.snapshotter.v1) returns 0B from
 # `docker image prune -af --filter label!=ci.persist=true` whenever Config.Labels is null (which is true
 # for CI smoke and base images). This enumerates images explicitly, excludes every image referenced by
@@ -854,7 +886,7 @@ arm4_reap_aged_unused_images() {
         [ -n "$_cid" ] && _cid_arr+=("$_cid")
     done <<<"$used_cids"
     if [ "${#_cid_arr[@]}" -gt 0 ]; then
-        used_img_ids="$(dk inspect --format '{{.Image}}' "${_cid_arr[@]}" 2>/dev/null)" || {
+        used_img_ids="$(_arm4_container_images "${_cid_arr[@]}")" || {
             UNMEASURABLE=$((UNMEASURABLE + 1))
             log_line "reap-docker: ⚠️  ARM4 explicit image scan SKIPPED — 'docker inspect' on containers failed; refusing to delete images"
             return 0
