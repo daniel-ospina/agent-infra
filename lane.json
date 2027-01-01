@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/logs/merge-17976.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/17956-capacity-census"
+    },
+    {
+      "kind": "sha",
+      "value": "6c9e3a6082b52bc7160ba2a2df0901a17c9976a5"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/issue-17956"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 2400,
+  "duration_s": 226,
+  "ended_at": 1798762981,
+  "exit_code": 0,
+  "heartbeat_at": 1798762981,
+  "host": "pi-cell-1",
+  "issue": null,
+  "kind": "reviewer",
+  "lane_id": "pi-cell-1.kreviewer-17976-1798762755-p876438-0f0af813",
+  "lease_until": 1798765381,
+  "pid": 876438,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1798762755,
+  "state": "DONE",
+  "tag": "17976",
+  "worktree": "/home/cmux/tortoise/.worktrees/issue-17956"
+}
