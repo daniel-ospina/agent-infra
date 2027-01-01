@@ -506,6 +506,12 @@ arm_exec_bit() {
   # And the suite really does exec it: a child process must run the file directly.
   "$GOV" --help >/dev/null 2>&1
   ck "exec-bit: the file can be executed directly (not only via 'bash <f>')" $?
+  local help_out
+  help_out="$("$GOV" --help 2>/dev/null)"
+  case "$help_out" in
+    *spend-governor.test.sh*) ck "exec-bit: --help includes the TESTS line (header range not truncated)" 0 ;;
+    *) ck "exec-bit: --help includes the TESTS line (header range not truncated)" 1 "got ${help_out##*$'\n'}" ;;
+  esac
 }
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -554,6 +560,20 @@ arm_invalid_ledger_rows() {
     [ "${r%%|*}" -eq 4 ] && [ "$(field_of "$r" reason)" = "ledger-unreadable" ]
     ck "invalid-row: non-finite token value $nf => denied ledger-unreadable" $? "got $r"
   done
+  # Non-finite values OUTSIDE settle `tokens` stay rejected by the finite-number guard (so removing
+  # that guard alone still reddens this arm).
+  fresh_dir; mkdir -p "$PI_CODING_AGENT_DIR/audit"
+  printf '{"ts":"x","epoch":%s,"event":"dispatch-outcome","extra":NaN}\n' "$(date -u +%s)" \
+    > "$PI_CODING_AGENT_DIR/audit/provider-failover.jsonl"
+  r="$(dec --pr 1101 --class product)"
+  [ "${r%%|*}" -eq 4 ] && [ "$(field_of "$r" reason)" = "ledger-unreadable" ]
+  ck "invalid-row: non-finite number in a non-settle field => denied ledger-unreadable" $? "got $r"
+  fresh_dir; mkdir -p "$PI_CODING_AGENT_DIR/audit"
+  printf '{"ts":"x","epoch":%s,"event":"dispatch-outcome","extra":Infinity}\n' "$(date -u +%s)" \
+    > "$PI_CODING_AGENT_DIR/audit/provider-failover.jsonl"
+  r="$(dec --pr 1101 --class remediation --est-tokens 1)"
+  [ "${r%%|*}" -eq 4 ] && [ "$(field_of "$r" reason)" = "ledger-unreadable" ]
+  ck "invalid-row: Infinity in a non-settle field => denied ledger-unreadable" $? "got $r"
   # No class escapes an invalid ledger row.
   fresh_dir; mkdir -p "$PI_CODING_AGENT_DIR/audit"
   printf 'null\n' > "$PI_CODING_AGENT_DIR/audit/provider-failover.jsonl"
@@ -687,6 +707,219 @@ arm_breaker_latch() {
 }
 
 # ─────────────────────────────────────────────────────────────────────────────
+# 22. SETTLE TOKEN BOUNDS — a spend-governor-settle row with non-uint / overflow tokens is an
+# unreadable ledger (exit 4 denied ledger-unreadable), never a Bash arithmetic crash or a
+# negative-spend subtraction; the ceiling multiply saturates instead of wrapping.
+# ─────────────────────────────────────────────────────────────────────────────
+arm_settle_token_bounds() {
+  local bad cls r now f i rc tf
+  # Floats, scientific-notation giants, negatives, int64 overflow and >2^53-1 values are rejected
+  # for BOTH classes (no class escapes), never rc=1 or allowed.
+  for bad in '1.5' '1e308' '-500' '9223372036854775807' '9007199254740992' '10000000000000000' '100000000000000000000'; do
+    for cls in product remediation; do
+      fresh_dir; mkdir -p "$PI_CODING_AGENT_DIR/audit"
+      now="$(date -u +%s)"
+      f="$PI_CODING_AGENT_DIR/audit/provider-failover.jsonl"
+      if [ "$cls" = "product" ]; then
+        printf '{"ts":"x","epoch":%s,"event":"spend-governor-settle","dispatchId":"bad","class":"product","outcome":"landed","tokens":%s}\n{"ts":"x","epoch":%s,"event":"spend-governor-settle","dispatchId":"ok","class":"remediation","outcome":"landed","tokens":1000}\n' \
+          "$now" "$bad" "$now" > "$f"
+        r="$(dec --pr 1200 --class remediation --est-tokens 1)"
+      else
+        printf '{"ts":"x","epoch":%s,"event":"spend-governor-settle","dispatchId":"bad","class":"remediation","outcome":"landed","tokens":%s}\n{"ts":"x","epoch":%s,"event":"spend-governor-settle","dispatchId":"ok","class":"product","outcome":"landed","tokens":1000000}\n' \
+          "$now" "$bad" "$now" > "$f"
+        r="$(dec --pr 1200 --class product)"
+      fi
+      [ "${r%%|*}" -eq 4 ] && [ "$(verdict_of "$r")" = "denied" ] && [ "$(field_of "$r" reason)" = "ledger-unreadable" ]
+      ck "settle-bounds: $cls tokens=$bad => denied ledger-unreadable" $? "got $r"
+    done
+  done
+
+  # The per-row max bound is validated at LEDGER READ for every row, even one outside the rolling
+  # window: an old-epoch >2^53-1 row must still be ledger-unreadable (the window sum guard never
+  # sees it), so removing the per-row bound reddens this case.
+  fresh_dir; mkdir -p "$PI_CODING_AGENT_DIR/audit"
+  now="$(date -u +%s)"
+  f="$PI_CODING_AGENT_DIR/audit/provider-failover.jsonl"
+  printf '{"ts":"x","epoch":%s,"event":"spend-governor-settle","dispatchId":"p","class":"product","outcome":"landed","tokens":1000000}\n{"ts":"x","epoch":1,"event":"spend-governor-settle","dispatchId":"old","class":"remediation","outcome":"landed","tokens":9007199254740992}\n' \
+    "$now" > "$f"
+  r="$(dec --pr 1216 --class product)"
+  [ "${r%%|*}" -eq 4 ] && [ "$(field_of "$r" reason)" = "ledger-unreadable" ]
+  ck "settle-bounds: old-epoch oversized settle row is still ledger-unreadable (read-time row bound)" $? "got $r"
+
+  # Per-row non-negative is load-bearing even when sums cancel: +500000 and -500000 sum to a
+  # valid integer, so a sum-only guard would allow the negative row to subtract spend.
+  fresh_dir; mkdir -p "$PI_CODING_AGENT_DIR/audit"
+  now="$(date -u +%s)"
+  f="$PI_CODING_AGENT_DIR/audit/provider-failover.jsonl"
+  printf '{"ts":"x","epoch":%s,"event":"spend-governor-settle","dispatchId":"p","class":"product","outcome":"landed","tokens":1000000}\n{"ts":"x","epoch":%s,"event":"spend-governor-settle","dispatchId":"a","class":"remediation","outcome":"landed","tokens":500000}\n{"ts":"x","epoch":%s,"event":"spend-governor-settle","dispatchId":"b","class":"remediation","outcome":"landed","tokens":-500000}\n' \
+    "$now" "$now" "$now" > "$f"
+  r="$(dec --pr 1201 --class remediation --est-tokens 1)"
+  [ "${r%%|*}" -eq 4 ] && [ "$(field_of "$r" reason)" = "ledger-unreadable" ]
+  ck "settle-bounds: cancelling negative remediation row (+500000/-500000) => denied ledger-unreadable" $? "got $r"
+
+  # Per-row integrality is load-bearing even when fractions sum to an integer: 0.5 + 0.5 = 1.
+  fresh_dir; mkdir -p "$PI_CODING_AGENT_DIR/audit"
+  now="$(date -u +%s)"
+  f="$PI_CODING_AGENT_DIR/audit/provider-failover.jsonl"
+  printf '{"ts":"x","epoch":%s,"event":"spend-governor-settle","dispatchId":"p","class":"product","outcome":"landed","tokens":1000000}\n{"ts":"x","epoch":%s,"event":"spend-governor-settle","dispatchId":"a","class":"remediation","outcome":"landed","tokens":0.5}\n{"ts":"x","epoch":%s,"event":"spend-governor-settle","dispatchId":"b","class":"remediation","outcome":"landed","tokens":0.5}\n' \
+    "$now" "$now" "$now" > "$f"
+  r="$(dec --pr 1202 --class remediation --est-tokens 1)"
+  [ "${r%%|*}" -eq 4 ] && [ "$(field_of "$r" reason)" = "ledger-unreadable" ]
+  ck "settle-bounds: fractional rows summing to an integer (0.5+0.5) => denied ledger-unreadable" $? "got $r"
+
+  # A window token sum above 2^53-1 (where jq also loses exact integers / switches to exponent
+  # notation) is refused as ledger-unreadable; product and remediation sums are both guarded.
+  # Two individually valid max-ish rows whose sum is exactly 1e16 (jq prints "1e+16" exponent form).
+  fresh_dir; mkdir -p "$PI_CODING_AGENT_DIR/audit"
+  now="$(date -u +%s)"
+  f="$PI_CODING_AGENT_DIR/audit/provider-failover.jsonl"
+  printf '{"ts":"x","epoch":%s,"event":"spend-governor-settle","dispatchId":"a","class":"product","outcome":"landed","tokens":5000000000000000}\n{"ts":"x","epoch":%s,"event":"spend-governor-settle","dispatchId":"b","class":"product","outcome":"landed","tokens":5000000000000000}\n' \
+    "$now" "$now" > "$f"
+  r="$(dec --pr 1202 --class product)"
+  [ "${r%%|*}" -eq 4 ] && [ "$(field_of "$r" reason)" = "ledger-unreadable" ]
+  ck "settle-bounds: product window sum of exactly 1e16 => denied ledger-unreadable" $? "got $r"
+
+  fresh_dir; mkdir -p "$PI_CODING_AGENT_DIR/audit"
+  now="$(date -u +%s)"
+  f="$PI_CODING_AGENT_DIR/audit/provider-failover.jsonl"
+  : > "$f"; i=0
+  while [ "$i" -lt 112 ]; do
+    printf '{"ts":"x","epoch":%s,"event":"spend-governor-settle","dispatchId":"s%s","class":"product","outcome":"landed","tokens":9007199254740991}\n' "$now" "$i" >> "$f"
+    i=$((i + 1))
+  done
+  r="$(dec --pr 1203 --class product)"
+  [ "${r%%|*}" -eq 4 ] && [ "$(field_of "$r" reason)" = "ledger-unreadable" ]
+  ck "settle-bounds: product window sum above 2^53-1 => denied ledger-unreadable" $? "got $r"
+
+  fresh_dir; mkdir -p "$PI_CODING_AGENT_DIR/audit"
+  now="$(date -u +%s)"
+  f="$PI_CODING_AGENT_DIR/audit/provider-failover.jsonl"
+  printf '{"ts":"x","epoch":%s,"event":"spend-governor-settle","dispatchId":"p","class":"product","outcome":"landed","tokens":1000000}\n' "$now" > "$f"
+  i=0
+  while [ "$i" -lt 112 ]; do
+    printf '{"ts":"x","epoch":%s,"event":"spend-governor-settle","dispatchId":"r%s","class":"remediation","outcome":"landed","tokens":9007199254740991}\n' "$now" "$i" >> "$f"
+    i=$((i + 1))
+  done
+  r="$(dec --pr 1204 --class remediation --est-tokens 1)"
+  [ "${r%%|*}" -eq 4 ] && [ "$(field_of "$r" reason)" = "ledger-unreadable" ]
+  ck "settle-bounds: remediation window sum above 2^53-1 => denied ledger-unreadable" $? "got $r"
+
+  # A settle row with tokens:null stays unmeasured (held), NOT unreadable.
+  fresh_dir; mkdir -p "$PI_CODING_AGENT_DIR/audit"
+  now="$(date -u +%s)"
+  f="$PI_CODING_AGENT_DIR/audit/provider-failover.jsonl"
+  printf '{"ts":"x","epoch":%s,"event":"spend-governor-settle","dispatchId":"p","class":"product","outcome":"landed","tokens":1000000}\n{"ts":"x","epoch":%s,"event":"spend-governor-settle","dispatchId":"u","class":"remediation","outcome":"landed","tokens":null}\n' \
+    "$now" "$now" > "$f"
+  r="$(dec --pr 1205 --class remediation --est-tokens 1)"
+  [ "${r%%|*}" -eq 3 ] && [ "$(field_of "$r" reason)" = "unmeasured-spend" ]
+  ck "settle-bounds: tokens:null remains unmeasured (held), not ledger-unreadable" $? "got $r"
+
+  # Non-settle ledger rows keep their numeric compatibility (float / 1e308 / negative tokens fields
+  # on unrelated events are ignored by the settle-row validator).
+  fresh_dir; mkdir -p "$PI_CODING_AGENT_DIR/audit"
+  now="$(date -u +%s)"
+  f="$PI_CODING_AGENT_DIR/audit/provider-failover.jsonl"
+  jq -cn --argjson e "$now" '{ts:"x",epoch:$e,event:"dispatch-outcome",tokens:1.5}' >> "$f"
+  jq -cn --argjson e "$now" '{ts:"x",epoch:$e,event:"dispatch-outcome",tokens:1e308}' >> "$f"
+  jq -cn --argjson e "$now" '{ts:"x",epoch:$e,event:"dispatch-outcome",tokens:-500}' >> "$f"
+  "$G" settle --dispatch-id p1 --pr 1 --class product --outcome landed --tokens 1000000 --quiet
+  r="$(dec --pr 1206 --class product)"
+  [ "${r%%|*}" -eq 0 ] && [ "$(field_of "$r" reason)" = "product-work" ]
+  ck "settle-bounds: non-settle rows with arbitrary numeric tokens do not make the ledger unreadable" $? "got $r"
+
+  # Ceiling multiplication overflow saturates at MAX_SAFE_UINT (a distinct value from the product
+  # input) instead of wrapping negative; exact arithmetic would be 5e17.
+  fresh_dir
+  "$G" settle --dispatch-id p1 --pr 1 --class product --outcome landed --tokens 5000000000000000 --quiet
+  r="$(dec --pr 1207 --class remediation --est-tokens 1 --ceiling-pct 10000)"
+  [ "${r%%|*}" -eq 0 ] && [ "$(field_of "$r" ceiling)" = "9007199254740991" ] && [ "$(field_of "$r" remaining)" = "9007199254740991" ]
+  ck "settle-bounds: overflowing ceiling multiplication saturates (never wraps negative)" $? "got $r"
+
+  # Non-overflowing boundary arithmetic stays exact just under the sentinel (ceiling != sentinel).
+  fresh_dir
+  "$G" settle --dispatch-id p1 --pr 1 --class product --outcome landed --tokens 9007199254740990 --quiet
+  r="$(dec --pr 1208 --class remediation --est-tokens 1 --ceiling-pct 100)"
+  [ "${r%%|*}" -eq 0 ] && [ "$(field_of "$r" ceiling)" = "9007199254740990" ]
+  ck "settle-bounds: exact boundary ceiling (max-1 tokens at 100%) is computed without saturation" $? "got $r"
+
+  # The documented INCLUSIVE limit 2^53-1 itself is accepted by both writer and reader.
+  fresh_dir
+  "$G" settle --dispatch-id p1 --pr 1 --class product --outcome landed --tokens 9007199254740991 --quiet
+  r="$(dec --pr 1214 --class remediation --est-tokens 1 --ceiling-pct 100)"
+  [ "${r%%|*}" -eq 0 ] && [ "$(field_of "$r" ceiling)" = "9007199254740991" ] && [ "$(field_of "$r" remaining)" = "9007199254740991" ]
+  ck "settle-bounds: inclusive 2^53-1 limit is accepted by writer and reader" $? "got $r"
+
+  # A hand-written tokens:-0 settle row is numerically zero and must normalize to 0, not poison the
+  # ledger via the new sum guard (window_tokens uses the conditional floor normalization so jq
+  # prints "0", not "-0").
+  fresh_dir; mkdir -p "$PI_CODING_AGENT_DIR/audit"
+  now="$(date -u +%s)"
+  f="$PI_CODING_AGENT_DIR/audit/provider-failover.jsonl"
+  printf '{"ts":"x","epoch":%s,"event":"spend-governor-settle","dispatchId":"p","class":"product","outcome":"landed","tokens":1000000}\n{"ts":"x","epoch":%s,"event":"spend-governor-settle","dispatchId":"z","class":"remediation","outcome":"landed","tokens":-0}\n' \
+    "$now" "$now" > "$f"
+  r="$(dec --pr 1213 --class remediation --est-tokens 1)"
+  [ "${r%%|*}" -eq 0 ] && [ "$(field_of "$r" remaining)" = "200000" ]
+  ck "settle-bounds: tokens:-0 normalizes to zero (not ledger-unreadable)" $? "got $r"
+
+  # Integer-valued number literals (1.0, 1e2) are accepted by the reader and normalized to plain
+  # integers by floor, so the window sum guard agrees with the reader instead of poisoning it.
+  fresh_dir; mkdir -p "$PI_CODING_AGENT_DIR/audit"
+  now="$(date -u +%s)"
+  f="$PI_CODING_AGENT_DIR/audit/provider-failover.jsonl"
+  printf '{"ts":"x","epoch":%s,"event":"spend-governor-settle","dispatchId":"p","class":"product","outcome":"landed","tokens":1000000}\n{"ts":"x","epoch":%s,"event":"spend-governor-settle","dispatchId":"a","class":"remediation","outcome":"landed","tokens":1.0}\n{"ts":"x","epoch":%s,"event":"spend-governor-settle","dispatchId":"b","class":"remediation","outcome":"landed","tokens":1e2}\n' \
+    "$now" "$now" "$now" > "$f"
+  r="$(dec --pr 1215 --class remediation --est-tokens 1)"
+  [ "${r%%|*}" -eq 0 ] && [ "$(field_of "$r" remediation)" = "101" ]
+  ck "settle-bounds: integer-valued literals (1.0, 1e2) normalize to 101 (not ledger-unreadable)" $? "got $r"
+
+  # The WRITER must not create a row the READER refuses: an oversized --tokens or transcript sum
+  # routes through the unresolved-spend barrier (exit 2, tokens:null, unresolved:true) and the next
+  # decide HOLDS (exit 3 unmeasured-spend), never a permanent ledger-unreadable state.
+  fresh_dir
+  rc=0
+  "$G" settle --dispatch-id over1 --pr 1300 --class product --outcome landed --tokens 9007199254740992 >/dev/null 2>&1; rc=$?
+  [ "$rc" -eq 2 ]
+  ck "settle-bounds: settle --tokens above 2^53-1 exits 2" $? "rc=$rc"
+  f="$PI_CODING_AGENT_DIR/audit/provider-failover.jsonl"
+  jq -e 'select(.dispatchId=="over1") | (.tokens == null) and (.unresolved == true) and (.reason == "settle-failed")' "$f" >/dev/null 2>&1
+  ck "settle-bounds: oversized --tokens records the unresolved-spend barrier row" $?
+  r="$(dec --pr 1301 --class product)"
+  [ "${r%%|*}" -eq 3 ] && [ "$(field_of "$r" reason)" = "unmeasured-spend" ]
+  ck "settle-bounds: after oversized --tokens, decide holds unmeasured-spend (not ledger-unreadable)" $? "got $r"
+
+  fresh_dir
+  tf="$PI_CODING_AGENT_DIR/overflow-transcript.jsonl"
+  printf '{"type":"message","message":{"role":"assistant","usage":{"totalTokens":10000000000000000}}}\n' > "$tf"
+  rc=0
+  "$G" settle --dispatch-id over2 --pr 1302 --class product --outcome landed --transcript "$tf" >/dev/null 2>&1; rc=$?
+  [ "$rc" -eq 2 ]
+  ck "settle-bounds: transcript token sum above 2^53-1 exits 2" $? "rc=$rc"
+  f="$PI_CODING_AGENT_DIR/audit/provider-failover.jsonl"
+  jq -e 'select(.dispatchId=="over2") | (.tokens == null) and (.unresolved == true) and (.reason == "settle-failed")' "$f" >/dev/null 2>&1
+  ck "settle-bounds: oversized transcript sum records the unresolved-spend barrier row" $?
+  r="$(dec --pr 1303 --class product)"
+  [ "${r%%|*}" -eq 3 ] && [ "$(field_of "$r" reason)" = "unmeasured-spend" ]
+  ck "settle-bounds: after oversized transcript sum, decide holds unmeasured-spend" $? "got $r"
+
+  # An out-of-range --ceiling-pct or --est-tokens is a usage error (exit 2), never a wrapped
+  # comparison/ceiling/allow. Leading-zero decimals are rejected (Bash $(( )) reads them as octal).
+  fresh_dir
+  "$G" settle --dispatch-id p1 --pr 1 --class product --outcome landed --tokens 1000000 --quiet
+  "$G" decide --pr 1209 --class remediation --ceiling-pct 100000000000000000000 >/dev/null 2>&1; rc=$?
+  [ "$rc" -eq 2 ]
+  ck "settle-bounds: --ceiling-pct beyond safe uint range is exit 2 (usage error)" $? "rc=$rc"
+  "$G" decide --pr 1210 --class remediation --est-tokens 9223372036854775808 >/dev/null 2>&1; rc=$?
+  [ "$rc" -eq 2 ]
+  ck "settle-bounds: --est-tokens beyond safe uint range is exit 2 (usage error)" $? "rc=$rc"
+  "$G" decide --pr 1211 --class remediation --ceiling-pct 08 >/dev/null 2>&1; rc=$?
+  [ "$rc" -eq 2 ]
+  ck "settle-bounds: leading-zero --ceiling-pct 08 is exit 2 (never octal/crash)" $? "rc=$rc"
+  "$G" decide --pr 1212 --class remediation --ceiling-pct 020 >/dev/null 2>&1; rc=$?
+  [ "$rc" -eq 2 ]
+  ck "settle-bounds: leading-zero --ceiling-pct 020 is exit 2 (never octal 16%)" $? "rc=$rc"
+}
+
+# ─────────────────────────────────────────────────────────────────────────────
 # THE MUTATION TABLE — each cap mutated, and the matching arm MUST go RED.
 #
 # ⛔ WHY THIS IS THE REAL TEST: a governor that allows everything passes every arm above if the
@@ -715,11 +948,21 @@ append-failure|verdict="denied"; reason="append-failed"|verdict="allowed"; reaso
 env-bypass|ledger_file() { printf|ledger_file() { local o="${SPEND_GOVERNOR_LEDGER:-}"; [ -n "$o" ] && { printf "%s" "$o"; return 0; }; printf|arm_env_bypass
 missing-ledger|LEDGER_STATE="UNREADABLE"; LEDGER_ROWS=""; return 0|LEDGER_STATE="EMPTY"; LEDGER_ROWS=""; return 0|arm_missing_ledger
 attempt-cap-class|select((.class // "") == "remediation")|select(true)|arm_attempt_cap_class
-invalid-row-type|if (type == "object") and all(..;|if true and all(..;|arm_invalid_ledger_rows
+invalid-row-type|all(.[]; (type == "object") and all(..;|all(.[]; true and all(..;|arm_invalid_ledger_rows
 invalid-row-finite|or ((. == .) and (. < infinite) and (. > -infinite))|or true|arm_invalid_ledger_rows
 unresolved-settle|append_unresolved_settle() {|append_unresolved_settle() { return 0;|arm_failed_settle_barrier
 breaker-product-latch|elif ($row.class // "") != "remediation" then .|elif ($row.class // "") != "remediation" then {fails: 0, open: false}|arm_breaker_latch
 settle-invalid-tokens|else "invalid-tokens" end|else "null" end|arm_failed_settle_barrier
+settle-tokens-nonneg|def is_uint_safe: (. >= 0) and|def is_uint_safe: true and|arm_settle_token_bounds
+settle-tokens-integer|def is_uint_safe: (. >= 0) and (. == floor) and|def is_uint_safe: (. >= 0) and true and|arm_settle_token_bounds
+settle-tokens-max|def is_uint_safe: (. >= 0) and (. == floor) and (. <= $max);|def is_uint_safe: (. >= 0) and (. == floor);|arm_settle_token_bounds
+settle-tokens-sum-product|if ! is_uint_sum_safe "$product_tokens"; then LEDGER_STATE="UNREADABLE"; product_tokens=0; fi|if false; then :; fi|arm_settle_token_bounds
+settle-tokens-sum-remediation|if ! is_uint_sum_safe "$remedial_tokens"; then LEDGER_STATE="UNREADABLE"; remedial_tokens=0; fi|if false; then :; fi|arm_settle_token_bounds
+ceiling-overflow|elif [ "$product_tokens" -gt $(( CEILING_NUMERATOR_LIMIT / pct )) ]; then|elif false; then|arm_settle_token_bounds
+est-tokens-bound|is_uint_bound "$est"|is_uint "$est"|arm_settle_token_bounds
+pct-leading-zero|case "$1" in 0) ;; [1-9]*) ;; *) return 1 ;; esac|:|arm_settle_token_bounds
+settle-token-bound|if [ "$tokens" != "null" ] && ! is_uint_bound "$tokens"; then|if [ "$tokens" != "null" ] && ! is_uint "$tokens"; then|arm_settle_token_bounds
+zero-normalize|if $s == 0 then 0 else|if false then 0 else|arm_settle_token_bounds
 '
 
 # A MODE mutation cannot be a text replacement, so it gets its own table. The claim it pins is the
@@ -809,7 +1052,7 @@ for a in arm_allowed arm_held arm_frozen arm_breaker arm_unreadable arm_attempt_
          arm_ceiling_arithmetic arm_report arm_usage arm_ledger arm_reads_transcript_meter \
          arm_unmeasured arm_unattributed arm_append_failure arm_env_bypass arm_missing_ledger \
          arm_exec_bit arm_attempt_cap_class arm_invalid_ledger_rows arm_failed_settle_barrier \
-         arm_breaker_latch; do
+         arm_breaker_latch arm_settle_token_bounds; do
   "$a"
 done
 
