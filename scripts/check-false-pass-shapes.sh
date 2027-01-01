@@ -426,7 +426,11 @@ function shell_input(command, prefix_only,   args, n, k, stdin_script) {
   # Redirects may precede or follow options. Keep the rest of the command.
   command = command_words(command)
   sub(/^[ \t(]+/, "", command)
-  gsub(/(^[0-9]+|[ \t][0-9]+)?(&>>?|[<>]&|>[|]|<<-|[<>]+)[ \t]*[^ \t<>]+/, " ", command)
+  # Two passes, not one optional `(^[0-9]+|[ \t][0-9]+)?` group: mawk mis-reports the match
+  # extent of a leading-fd redirect after an earlier redirect on the same command, leaving
+  # a stray digit as argv[0] and masking input handed to a shell (#5107).
+  gsub(/(^|[ \t])[0-9]*(&>>?|[<>]&|>[|]|<<-|[<>]+)[ \t]*[^ \t<>]+/, " ", command)
+  gsub(/(&>>?|[<>]&|>[|]|<<-|[<>]+)[ \t]*[^ \t<>]+/, " ", command)
   sub(/^[ \t]+/, "", command); sub(/[ \t]+$/, "", command)
   n = split(command, args, /[ \t]+/)
   k = 1

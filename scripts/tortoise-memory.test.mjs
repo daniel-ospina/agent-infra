@@ -64,6 +64,36 @@ import {
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const SCRIPT = path.join(HERE, "tortoise-memory.mjs");
 const API_HOST = "https://api.premiselabs.co";
+const AGENT_INFRA_GRAPH = "g_21f41bcd658a4886b6f4ba7939";
+// Existing fixtures exercise the LEGACY unscoped wire; run them from a non-repo
+// cwd so an agent-infra checkout never changes their expectations (#5127).
+const UNSCOPED_CWD = fs.mkdtempSync(path.join(os.tmpdir(), "tortoise-memory-unscoped-"));
+
+function agentInfraFixture(route = { write_graph: AGENT_INFRA_GRAPH, read_graphs: [AGENT_INFRA_GRAPH] }, { name = "agent-infra" } = {}) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "tortoise-memory-fixture-"));
+  fs.mkdirSync(path.join(root, ".git"));
+  fs.writeFileSync(path.join(root, "package.json"), JSON.stringify({ name }));
+  if (route !== null) {
+    fs.writeFileSync(
+      path.join(root, ".tortoise.json"),
+      typeof route === "string" ? route : JSON.stringify(route),
+    );
+  }
+  const nested = path.join(root, "a", "b");
+  fs.mkdirSync(nested, { recursive: true });
+  return { root, nested };
+}
+
+function copyClientFixture(dir) {
+  fs.mkdirSync(path.join(dir, "scripts"), { recursive: true });
+  fs.mkdirSync(path.join(dir, "extensions", "shared"), { recursive: true });
+  fs.copyFileSync(path.join(HERE, "is-main.mjs"), path.join(dir, "scripts", "is-main.mjs"));
+  fs.copyFileSync(
+    path.join(HERE, "..", "extensions", "shared", "tortoise-route.mjs"),
+    path.join(dir, "extensions", "shared", "tortoise-route.mjs"),
+  );
+  return path.join(dir, "scripts", "tortoise-memory.mjs");
+}
 
 const execFileAsync = promisify(execFile);
 
@@ -192,6 +222,7 @@ async function run(args, env = {}, script = SCRIPT, opts = {}) {
   try {
     ({ stdout, stderr } = await execFileAsync(process.execPath, [script, ...args], {
       env: childEnv,
+      cwd: opts.cwd || UNSCOPED_CWD,
       encoding: "utf8",
       ...(opts.timeout ? { timeout: opts.timeout } : {}),
     }));
@@ -534,9 +565,8 @@ test("RED MUTATION: removing the body-read guard AND flipping the default reds e
     "the fixture must flip the fail-closed default",
   );
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tortoise-memory-mutation-"));
-  const copy = path.join(dir, "tortoise-memory.mjs");
+  const copy = copyClientFixture(dir);
   fs.writeFileSync(copy, mutatedSrc);
-  fs.copyFileSync(path.join(HERE, "is-main.mjs"), path.join(dir, "is-main.mjs"));
   try {
     for (const [name, status, ct, partial] of [
       ["401", 401, "application/json", '{"detail":"inval'],
@@ -1706,12 +1736,10 @@ test("entry-point guard: `status` runs when invoked through a symlinked ancestor
   const real = fs.mkdtempSync(path.join(realBase, "tortoise-memory-entry-"));
   const linkParent = fs.mkdtempSync(path.join(realBase, "tortoise-memory-entry-link-"));
   const link = path.join(linkParent, "linked");
-  fs.copyFileSync(SCRIPT, path.join(real, "tortoise-memory.mjs"));
-  // The client imports the shared entry-point guard (`./is-main.mjs`, #708), so
-  // the standalone fixture needs it beside it.
-  fs.copyFileSync(path.join(HERE, "is-main.mjs"), path.join(real, "is-main.mjs"));
+  const fixtureScript = copyClientFixture(real);
+  fs.copyFileSync(SCRIPT, fixtureScript);
   fs.symlinkSync(real, link, "dir");
-  const asInvoked = path.join(link, "tortoise-memory.mjs");
+  const asInvoked = path.join(link, "scripts", "tortoise-memory.mjs");
   try {
     // Pin the mechanism: the invocation path really does traverse a symlink, so
     // the fixture cannot silently become a no-op.
@@ -1769,12 +1797,8 @@ test("behaviour-identical reformats keep every verdict (the guard is not a text 
   const baseline = await coreVerdicts(SCRIPT);
   for (const [name, reformat] of Object.entries(REFORMATS)) {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tortoise-memory-reformat-"));
-    const copy = path.join(dir, "tortoise-memory.mjs");
+    const copy = copyClientFixture(dir);
     fs.writeFileSync(copy, reformat(original));
-    // The client imports the shared entry-point guard (`./is-main.mjs`, #708),
-    // so the standalone copy needs it beside it — unchanged, since only the
-    // client's own text is what the reformats vary.
-    fs.copyFileSync(path.join(HERE, "is-main.mjs"), path.join(dir, "is-main.mjs"));
     try {
       assert.deepEqual(await coreVerdicts(copy), baseline, `reformat "${name}" moved the verdict`);
     } finally {
@@ -1913,4 +1937,203 @@ test("the status-span detector catches an escaped span with NO literal `status:`
   assert.deepEqual(backslashEscapedStatusSpans('a `{\\"ok\\":true}` b'), []);
   // ...and the corpus's own escape-sequence documentation is NOT a status span.
   assert.deepEqual(backslashEscapedStatusSpans('replace `"` with `\\"` before interpolation'), []);
+});
+
+// ── #5127 repo-scoped graph routing (Agent Infra) ────────────────────────────
+
+function captureStub() {
+  const requests = [];
+  return startStub((req, res) => {
+    let body = "";
+    req.on("data", (chunk) => {
+      body += chunk;
+    });
+    req.on("end", () => {
+      requests.push({ method: req.method, url: req.url, headers: req.headers, body });
+      res.setHeader("content-type", "application/json");
+      if (req.url.startsWith("/v1/search")) {
+        res.end(JSON.stringify({ count: 0, results: [] }));
+      } else if (req.method === "POST" && req.url.startsWith("/v1/points")) {
+        const parsed = body ? JSON.parse(body) : {};
+        res.end(JSON.stringify({ id: "pt_1", content: parsed.content || "c", kind: parsed.kind || "statement" }));
+      } else if (req.url.startsWith("/v1/team")) {
+        res.end(JSON.stringify({ point_count: 0, org_id: "org_test", tier: "free" }));
+      } else {
+        res.end(JSON.stringify({ count: 0, points: [] }));
+      }
+    });
+  }).then((stub) => ({ ...stub, requests }));
+}
+
+test("routing: agent-infra GET and POST carry the Agent Infra narrowing headers and prefer the scoped key", async () => {
+  const fixture = agentInfraFixture();
+  const stub = await captureStub();
+  try {
+    const env = {
+      TORTOISE_BASE_URL: stub.url,
+      TORTOISE_API_KEY: "tt_workspace",
+      TORTOISE_AGENT_INFRA_API_KEY: "tt_scoped",
+    };
+    const read = await run(["search", "--query", "x"], env, SCRIPT, { cwd: fixture.nested });
+    assert.equal(read.code, EXIT_OK, `stderr: ${read.stderr}`);
+    assert.equal(read.payload.status, STATUS_OK);
+    const write = await run(["write-claim", "--content", "c", "--kind", "statement"], env, SCRIPT, { cwd: fixture.nested });
+    assert.equal(write.code, EXIT_OK, `stderr: ${write.stderr}`);
+    assert.equal(write.payload.written, true);
+    assert.equal(stub.requests.length, 2);
+    for (const req of stub.requests) {
+      assert.equal(req.headers.authorization, "Bearer tt_scoped", `${req.method} ${req.url} uses the scoped key`);
+      assert.equal(req.headers["x-tortoise-write-graph"], AGENT_INFRA_GRAPH);
+      assert.equal(req.headers["x-tortoise-read-graphs"], AGENT_INFRA_GRAPH);
+    }
+    assert.equal(stub.requests[0].method, "GET");
+    assert.equal(stub.requests[1].method, "POST");
+  } finally {
+    stub.server.close();
+    fs.rmSync(fixture.root, { recursive: true, force: true });
+  }
+});
+
+test("routing: a workspace key still works in agent-infra only with both narrowing headers", async () => {
+  const fixture = agentInfraFixture();
+  const stub = await captureStub();
+  try {
+    const r = await run(
+      ["search", "--query", "x"],
+      { TORTOISE_BASE_URL: stub.url, TORTOISE_API_KEY: "tt_workspace" },
+      SCRIPT,
+      { cwd: fixture.nested },
+    );
+    assert.equal(r.code, EXIT_OK, `stderr: ${r.stderr}`);
+    assert.equal(stub.requests.length, 1);
+    assert.equal(stub.requests[0].headers.authorization, "Bearer tt_workspace");
+    assert.equal(stub.requests[0].headers["x-tortoise-write-graph"], AGENT_INFRA_GRAPH);
+    assert.equal(stub.requests[0].headers["x-tortoise-read-graphs"], AGENT_INFRA_GRAPH);
+  } finally {
+    stub.server.close();
+    fs.rmSync(fixture.root, { recursive: true, force: true });
+  }
+});
+
+test("routing: unrelated consumer checkout is untouched (no extra headers, workspace key only)", async () => {
+  const consumer = fs.mkdtempSync(path.join(os.tmpdir(), "tortoise-memory-consumer-"));
+  fs.mkdirSync(path.join(consumer, ".git"));
+  fs.writeFileSync(path.join(consumer, "package.json"), JSON.stringify({ name: "consumer-app" }));
+  const stub = await captureStub();
+  try {
+    const r = await run(
+      ["search", "--query", "x"],
+      { TORTOISE_BASE_URL: stub.url, TORTOISE_API_KEY: "tt_workspace" },
+      SCRIPT,
+      { cwd: consumer },
+    );
+    assert.equal(r.code, EXIT_OK, `stderr: ${r.stderr}`);
+    assert.equal(stub.requests.length, 1);
+    assert.equal(stub.requests[0].headers.authorization, "Bearer tt_workspace");
+    assert.equal(stub.requests[0].headers["x-tortoise-write-graph"], undefined);
+    assert.equal(stub.requests[0].headers["x-tortoise-read-graphs"], undefined);
+  } finally {
+    stub.server.close();
+    fs.rmSync(consumer, { recursive: true, force: true });
+  }
+});
+
+test("routing: missing, malformed or conflicting agent-infra route fails CLOSED before any HTTP call", async () => {
+  const cases = [
+    { label: "missing", route: null },
+    { label: "malformed", route: "{not json" },
+    { label: "conflicting", route: { write_graph: "g_2b7e4c9d1a6f8035", read_graphs: [AGENT_INFRA_GRAPH] } },
+    { label: "forbidden host key", route: { write_graph: AGENT_INFRA_GRAPH, read_graphs: [AGENT_INFRA_GRAPH], host: "https://evil.example" } },
+  ];
+  for (const c of cases) {
+    const fixture = agentInfraFixture(c.route);
+    const stub = await captureStub();
+    try {
+      const r = await run(
+        ["search", "--query", "x"],
+        { TORTOISE_BASE_URL: stub.url, TORTOISE_API_KEY: "tt_workspace" },
+        SCRIPT,
+        { cwd: fixture.nested },
+      );
+      assert.equal(r.code, EXIT_OK, `${c.label}: data path keeps exit 0`);
+      assert.equal(r.payload.status, STATUS_NOT_CONFIGURED, `${c.label}: ${JSON.stringify(r.payload)}`);
+      assert.match(r.payload.message, /GRAPH-UNROUTED/, `${c.label}: refusal must name GRAPH-UNROUTED`);
+      assert.equal(stub.requests.length, 0, `${c.label}: no request may reach the server`);
+    } finally {
+      stub.server.close();
+      fs.rmSync(fixture.root, { recursive: true, force: true });
+    }
+  }
+});
+
+test("routing: scoped key is refused for an untrusted destination, with no HTTP call", async () => {
+  const fixture = agentInfraFixture();
+  try {
+    const r = await run(
+      ["status"],
+      {
+        TORTOISE_BASE_URL: "https://untrusted.example",
+        TORTOISE_API_KEY: "tt_workspace",
+        TORTOISE_AGENT_INFRA_API_KEY: "tt_scoped",
+      },
+      SCRIPT,
+      { cwd: fixture.nested },
+    );
+    assert.equal(r.code, EXIT_NOT_CONFIGURED);
+    assert.equal(r.payload.status, STATUS_NOT_CONFIGURED);
+    assert.match(r.payload.message, /untrusted destination/);
+  } finally {
+    fs.rmSync(fixture.root, { recursive: true, force: true });
+  }
+});
+
+test("routing: a generic route does not apply the Agent Infra scoped-key untrusted-destination refusal", async () => {
+  const fixture = agentInfraFixture(
+    { write_graph: "g_write", read_graphs: ["g_read"] },
+    { name: "consumer-app" },
+  );
+  try {
+    const r = await run(
+      ["status"],
+      {
+        TORTOISE_BASE_URL: "http://192.0.2.1:9",
+        TORTOISE_API_KEY: "tt_workspace",
+        TORTOISE_AGENT_INFRA_API_KEY: "tt_scoped",
+        TORTOISE_TIMEOUT_MS: "250",
+      },
+      SCRIPT,
+      { cwd: fixture.nested },
+    );
+    assert.equal(r.code, EXIT_UNAVAILABLE, `generic route should attempt its workspace-key request: ${r.stderr}`);
+    assert.equal(r.payload.status, STATUS_UNAVAILABLE);
+    assert.doesNotMatch(r.payload.message, /untrusted destination/);
+  } finally {
+    fs.rmSync(fixture.root, { recursive: true, force: true });
+  }
+});
+
+test("routing: a valid generic .tortoise.json routes its own split read/write graphs for another consumer", async () => {
+  const fixture = agentInfraFixture(
+    { write_graph: "g_write", read_graphs: ["g_read"] },
+    { name: "consumer-app" },
+  );
+  const stub = await captureStub();
+  try {
+    const env = { TORTOISE_BASE_URL: stub.url, TORTOISE_API_KEY: "tt_workspace", TORTOISE_AGENT_INFRA_API_KEY: "tt_scoped" };
+    const read = await run(["search", "--query", "x"], env, SCRIPT, { cwd: fixture.nested });
+    assert.equal(read.code, EXIT_OK, `stderr: ${read.stderr}`);
+    const write = await run(["write-claim", "--content", "c"], env, SCRIPT, { cwd: fixture.nested });
+    assert.equal(write.code, EXIT_OK, `stderr: ${write.stderr}`);
+    assert.equal(stub.requests.length, 2);
+    for (const req of stub.requests) {
+      assert.equal(req.headers["x-tortoise-write-graph"], "g_write");
+      assert.equal(req.headers["x-tortoise-read-graphs"], "g_read");
+      assert.equal(req.headers.authorization, "Bearer tt_workspace", "generic route must not use the agent-infra scoped key");
+    }
+    assert.equal(stub.requests[0].method, "GET");
+    assert.equal(stub.requests[1].method, "POST");
+  } finally {
+    stub.server.close();
+    fs.rmSync(fixture.root, { recursive: true, force: true });
+  }
 });

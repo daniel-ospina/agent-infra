@@ -81,13 +81,21 @@ set -uo pipefail
 # a box carrying only the alias needs the one-line alias to use the MCP at all, and reading the
 # standard name first keeps the two paths in step (agent-infra#3374).
 KEY="${TORTOISE_MCP_API_KEY:-${TORTOISE_API_KEY:-}}"
+SCOPED_KEY="${TORTOISE_AGENT_INFRA_API_KEY:-}"
 URL="${TORTOISE_API_URL:-https://api.premiselabs.co}"
 EP="${URL%/}/mcp/"
 
-if [ -z "$KEY" ]; then
-    echo "GRAPH-UNREACHABLE(NO-KEY): neither TORTOISE_MCP_API_KEY nor TORTOISE_API_KEY is in this process's environment." >&2
-    echo "  remedy: put the hosted key in ~/keys.env (mode 600) as TORTOISE_MCP_API_KEY — the launcher" >&2
-    echo "          sources it — and alias it if the box carries only the LEGACY name:" >&2
+# Repo-scoped routing (#5127): a checkout's .tortoise.json pins its graph; an
+# agent-infra checkout prefers TORTOISE_AGENT_INFRA_API_KEY (graph-bound to the
+# Agent Infra graph) when set, otherwise the workspace key with narrowing
+# headers + explicit graph. The Python client resolves the route from the CALLER
+# cwd (never from this farmed script's location) and fails CLOSED before any
+# request when the route is missing/malformed/conflicting.
+if [ -z "$KEY" ] && [ -z "$SCOPED_KEY" ]; then
+    echo "GRAPH-UNREACHABLE(NO-KEY): none of TORTOISE_AGENT_INFRA_API_KEY, TORTOISE_MCP_API_KEY or TORTOISE_API_KEY is in this process's environment." >&2
+    echo "  remedy: put the hosted key in ~/keys.env (mode 600) as TORTOISE_MCP_API_KEY (the launcher" >&2
+    echo "          sources it) and, for agent-infra, provision the Agent Infra graph-bound key as" >&2
+    echo "          TORTOISE_AGENT_INFRA_API_KEY; alias a legacy-only box with:" >&2
     echo "          export TORTOISE_MCP_API_KEY=\"\$TORTOISE_API_KEY\" (#5153)." >&2
     echo "  Do NOT silently fall back to another graph." >&2
     exit 3

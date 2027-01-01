@@ -84,6 +84,18 @@ $G evidence 'MEASURED: <number> — source: <run id | file:line>' --to <point-id
 $G decision 'DECIDED: <the direction> because <evidence>' [--to <option-id>]
 ```
 
+**Repo-scoped graph routing (#5127).** A checkout's `.tortoise.json` pins its graph. Managed
+clients (`tortoise-graph.sh`, `tortoise-memory.mjs`, pi's `mcp-client`) resolve it from the caller
+checkout and send the graph narrowing headers and explicit `graph` argument — so an `agent-infra`
+lane targets the dedicated `Agent Infra` graph (`g_21f41bcd658a4886b6f4ba7939`), not the workspace
+default. A missing/malformed/conflicting route fails closed before any request. Hosts that ignore
+repo config (or a graph-bound credential minted for another graph) need the repo-scoped
+`TORTOISE_AGENT_INFRA_API_KEY` (graph-bound to that graph) provisioned in Tortoise permission
+management and exported from `~/keys.env` (keeping the workspace key there too for cell bring-up
+and non-agent-infra consumers); until then report the refusal (`GRAPH-UNROUTED` /
+known credential-bound refusal). Never work around it by switching graphs, removing the graph
+argument, or retrying without narrowing.
+
 ⛔ **`decision --to` MEANS "THE OPTION IT CHOSE" — and a selection CONCLUDES the decision** (#4406).
 The target is the OPTION, written `(option)-[:selectedIn]->(decision)`, and the server stamps
 `endedAt` on the decision as it records the selection. So: pass `--to` when you have CHOSEN, and omit
