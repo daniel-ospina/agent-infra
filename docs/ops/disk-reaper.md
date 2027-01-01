@@ -6,7 +6,7 @@ doc_status: live
 subjects.team: organisation-design-team
 created: 2026-10-18
 aboutSubjects: organisation-design-team
-aboutObjects: agent-infra, issue-2032, issue-4168, issue-4216, issue-4451, issue-4361, disk-reclaim, uv-cache, runner-cache, git-object-store, lane-venvs, worktrees, systemd
+aboutObjects: agent-infra, issue-2032, issue-4168, issue-4216, issue-4451, issue-4361, issue-5046, issue-4944, disk-reclaim, uv-cache, runner-cache, git-object-store, lane-venvs, worktrees, systemd
 ---
 
 # Disk reaper (#2032)
@@ -30,7 +30,7 @@ only code that deletes:
 | `duplicate-install` | `scripts/reap-duplicate-installs.sh` (#2542) | surplus copies of the same tool install (a runner family): only copies **proven idle** are removed, the newest is always kept, the last copy is never removed |
 | `runner-work` | `scripts/reap-runner-work.sh` (2026-10-28, #3043 is the sibling sink) | the CI runners' `_work` checkout dirs — **19 G** measured in six dirs on a box at 98%: an entry is removed only when **nothing in it (its own top dir included) has been written for longer than the mtime floor** (default 7200 s — the only empirically validated value;
 the shipped 3600 s was half of it — see the class note below), and the vendor's whole under-`_work` namespace is deliberately retained — `_temp`, `_actions`, `_tool`, `_update`, plus **any `_`-prefixed name the table has not seen** — from ONE declared table (`WORK_LAYOUT`), never a second literal list |
-| `runner-cache` | `scripts/reap-runner-cache.sh` (#4168) | the CI runners' per-install **package cache** (`/opt/gh-runner-*/.cache` — **50.1 GB** in one install, ≈**445 GB** across five boxes) plus aged `_work/_temp` and `_diag/*.log`. ⛔ The **cache** is bounded by SIZE, not by liveness: a live install's `.cache` is pruned to `REAP_RC_LIVE_CACHE_CAP_MB` (default = the per-pass cap), oldest entries first, so a busy box (every install with a big cache has a running job) still reclaims — measured 71 GB skipped at 417 MB free before #4216. Every **work** sink (`_work/_temp`, `_diag`) is still skipped whole under a live holder (⛔ though `skipped_live=` does NOT count that install when its `.cache` was pruned — see the record paragraph); an unreadable process census removes nothing and fails closed. Size-bounded (`REAP_RC_MIN_CACHE_MB`, default 256 MB), pressure-gated on its OWN filesystem (`REAP_RC_INSTALL_TRIGGER_FREE_MB`, default 40 GB), age-bounded (`REAP_RC_SCRATCH_DAYS`/`REAP_RC_LOG_DAYS`, default 7 d), and the shared per-box root (`$RUNNER_ROOT/_cache`, reached from the LAYOUT — a discovered install's parent — as well as from `REAP_RC_SHARED_GLOBS`) is pressure-gated by the same dial (`REAP_RC_SHARED_TRIGGER_FREE_MB`, default 40 GB) |
+| `runner-cache` | `scripts/reap-runner-cache.sh` (#4168) | the CI runners' per-install **package cache** (`/opt/gh-runner-*/.cache` — **50.1 GB** in one install, ≈**445 GB** across five boxes) plus aged `_work/_temp` and `_diag/*.log`. ⛔ The **cache** is bounded by SIZE, not by liveness: a live install's eligible `.cache` (excluding uv-managed trees) is pruned to `REAP_RC_LIVE_CACHE_CAP_MB` (default = the per-pass cap), oldest entries first, so a busy box (every install with a big cache has a running job) still reclaims — measured 71 GB skipped at 417 MB free before #4216. Every **work** sink (`_work/_temp`, `_diag`) is still skipped whole under a live holder (⛔ though `skipped_live=` does NOT count that install when its `.cache` was pruned — see the record paragraph); an unreadable process census removes nothing and fails closed. Size-bounded (`REAP_RC_MIN_CACHE_MB`, default 256 MB), pressure-gated on its OWN filesystem (`REAP_RC_INSTALL_TRIGGER_FREE_MB`, default 40 GB), age-bounded (`REAP_RC_SCRATCH_DAYS`/`REAP_RC_LOG_DAYS`, default 7 d), and the shared per-box root (`$RUNNER_ROOT/_cache`, reached from the LAYOUT — a discovered install's parent — as well as from `REAP_RC_SHARED_GLOBS`) is pressure-gated by the same dial (`REAP_RC_SHARED_TRIGGER_FREE_MB`, default 40 GB) |
 | `git-pack` | `scripts/reap-git-packs.sh` (#4451) | the checkouts' **`.git/objects/pack`** — **58 GB / 22,147 packs** on pi-cell-5 (22,145 of them `.promisor`), 37 GB on pi-cell-3, 34 GB on pi-cell-1, against 1.7–1.8 GB on the two healthy cells, because those checkouts carry `gc.auto=0` and nothing scheduled ever consolidates the object store. Two phases: **aged orphaned scratch** (`tmp_pack_*` / `tmp_idx_*` / `tmp_rev_*` under `objects/pack`, `tmp_obj_*` under `objects`, older than `REAP_GP_TMP_MIN_AGE_MINUTES`, default 120 — a FRESH one is a live writer's file) and **a cruft-safe repack** (`git repack -d --cruft --cruft-expiration=2.weeks.ago`) gated on `REAP_GP_MAX_PACKS`/`REAP_GP_MAX_PACK_MB` **and** on `REAP_GP_MIN_FREE_MB` free space. ⛔ It NEVER runs `git gc`, `git worktree prune` or `git reflog expire` (measured: `git gc` fails `rc=128` on pi-cell-3 on a stale 0-byte `refs/heads/p1-10360b.lock`, and it prunes worktrees itself), it NEVER un-partializes a `blob:none` clone (`.promisor` packs are consolidated locally, no network), and an unreadable process census removes nothing and fails closed |
 | `docker` | `scripts/reap-docker.sh` (#4165) | Docker's leaked **BuildKit builder** footprint: aged `buildx_buildkit_builder-*` containers (`REAP_DOCKER_BUILDX_MIN_AGE_SECONDS`, default `14400`), dangling `buildx_buildkit_*_state` named volumes (`REAP_DOCKER_VOLUME_MIN_AGE_SECONDS`, default `14400`), anonymous unused volumes on Docker ≥ 23.0 (`REAP_DOCKER_VOLUMES=1` default ON; `--no-volumes` / `REAP_DOCKER_VOLUMES=0` disarms), aged unused images (`REAP_DOCKER_IMAGE_MIN_AGE_HOURS`, default `48`, preserving `label=ci.persist=true`), and aged BuildKit build cache (`REAP_DOCKER_CACHE_MIN_AGE_HOURS`, default `48`). ⛔ Strictly disjoint from `scripts/orchestrator-harness/lane-container-reap.sh` (`fdb-lane-*`, `*-pg`, `*-fdb`, `falkordb*`, `tortoise-ci-*`) and never runs `docker volume prune --all` (which deletes stopped-service named volumes) |
 | `logs` | `scripts/reap-system-logs.sh` (#4361) | the cell's own OS logs: bounds `/var/log/journal` (`journalctl --rotate` + `--vacuum-size=<REAP_LOGS_JOURNAL_MAX_MB>M`, default 256 MB) and truncates oversized syslog-type files IN PLACE (`/var/log/syslog`, `messages`, `kern.log`, `auth.log`, `daemon.log`; `REAP_LOGS_SYSLOG_MAX_MB`, default 256 MB; never `rm`, never follows a symlink). Measured 2026-12-19 on pi-cell-4: 12.6G syslog + 4.1G journal on a 0-byte box; reclaims only above threshold, requires root or `sudo -n`, and reports a named failure when privilege is denied |
@@ -899,14 +899,10 @@ one-token error this seam invites is naming the installs' parent (`$RUNNER_ROOT`
 design**. A refused root removes nothing, publishes `census=refused` and exits 3. `refused=<n>` is
 printed on the class line, so the refusal is a count, not an inference.
 
-⛔ **AND ITS LIVENESS GATE IS NEVER VACUOUS.** The shared root's "is any install live?" question is asked
-of the DISCOVERED installs — so on a box where the globs matched **no** install it used to be answered
-"not live" having read nothing, and the root every install on that box shares was emptied on the
-authority of a question nobody asked. With an empty population the witness is the **process census**
-instead: a `Runner.Listener`/`Runner.Worker` that no discovered install accounts for means an install
-lives OUTSIDE the globs and may be reading that root right now, so liveness is UNKNOWN, nothing under it
-is touched, and the pass fails closed (`KEPT … reason=unattributed-runner-process`, rc 3). A census
-carrying no runner process at all is a real proof that nothing can be using it.
+The shared root requires at least one known installation and an idle result for every
+consumer at selection and immediately before removal. An unattributed runner, unreadable
+work evidence or an incomplete process table defers removal with exit 3. A host without
+runners keeps the shared root (`reason=no-runner-install`).
 
 ⛔ **THE INSTALL ARM IS PRESSURE-GATED ON ITS OWN FILESYSTEM, AND THAT IS NOT REDUNDANT WITH THE SIZE
 TRIGGER.** `--size-trigger` fires when ANY filesystem the glob PREFIXES resolve to is low, and those
@@ -955,14 +951,20 @@ real `--size-trigger --apply` pass on `pi-cell-3` reported `reaped=0 skipped_liv
 cache behind two running jobs at **417 MB free**, so the class was correct and inert at the same time —
 the busier the box, the less it reclaimed.
 
-**The cache bound.** A live install's `.cache` is pruned to `REAP_RC_LIVE_CACHE_CAP_MB` (defaults to
+**uv exception (#5046).** Defer an install cache containing `uv` and the shared `uv` entry
+(`reason=uv-managed`) even under pressure. Removing their parent also removes the lock.
+Use [uv-managed maintenance](https://docs.astral.sh/uv/concepts/cache/#cache-safety)
+as the owning account only after verifying the effective cache path and coordinating writers.
+Do not count these deferred bytes as recovered.
+
+**The cache bound.** An eligible live install's `.cache` is pruned to `REAP_RC_LIVE_CACHE_CAP_MB` (defaults to
 the per-pass cap, i.e. `DISK_REAPER_RUNNER_CACHE_PASS_CAP_MB` / `--max-mb`; `0` disables the prune and
 restores the skip-whole behaviour — ⛔ and because `0` as a *bound* means "free NOTHING", a seam that is
 **SET but EMPTY** is a REFUSAL (rc 3), not a silent `0`: an `Environment=REAP_RC_LIVE_CACHE_CAP_MB=`
 rendered with no value would otherwise ship the fix inert while the journal blamed an explicit `=0`),
 **oldest entries first, and only as far as the excess requires**:
 a unit that fits under the remaining excess goes whole, a unit larger than the excess is descended into
-(so a 39 GB `uv/` is not deleted whole to shed 19 GB), and a unit that cannot be subdivided goes whole
+(so a 39 GB `pip/` is not deleted whole to shed 19 GB), and a unit that cannot be subdivided goes whole
 and overshoots. The **directory and its newest entries always stay**, so a job can never find a missing
 cache, and every removal is still a rename-then-free, so the path a running job resolves stops existing
 in one syscall. The prune is charged against the per-pass cap (`reason=pass-cap`, `capped=1`, the next
@@ -978,7 +980,9 @@ the delete plan. The per-install row is
 **Which installs have a job in flight** is still decided by the process table, the only witness that
 can answer it (and it decides the work sinks, and the shared root):
 
-* `bin/Runner.Worker` in the install's process list → **a job is running** (`reason=worker-running`);
+* A native or DLL worker under `bin` or `bin.<version>` means **a job is running**
+  (`reason=worker-running`). The wide all-user process census includes old versions that
+  survive an update. Missing work evidence never overrides an observed worker.
 * content under `_work` **written by a job** within `REAP_RC_JOB_WINDOW_S` (default 900 s) → a job is
   running or has just started (`reason=busy-work`) — the conservative direction, bounded by that knob,
   and ⛔ **asked FIRST and independently of argv**: it used to sit behind a literal
@@ -999,6 +1003,65 @@ liveness is UNKNOWN: nothing is removed and the pass exits 3 (`census=unreadable
 fail-closed answer `reap-lane-venvs.sh` gives when its probe is missing. The probe is **re-asked
 immediately before every removal** (`reason=toctou:…`), because classification can be minutes old on a
 box whose `du` is slow.
+
+#### Separate operator cutover after #5046 (Refs #4944)
+
+**Stop before changing ownership unless every check below passes.** This procedure is for a
+separately authorized maintenance window. Never grant the reaper sudo, relax `0700`, or
+recursively change ownership of a runner tree. Do not assume an installation is disposable.
+
+1. **Prove provenance.** Record the merged #5046 PR and its merge commit from the main branch.
+   From a clean checkout of that reviewed release, fetch main and require
+   `git merge-base --is-ancestor "$merge_sha" origin/main`,
+   `git merge-base --is-ancestor "$merge_sha" HEAD` and
+   `bash scripts/reap-runner-cache.test.sh` to succeed. Refuse missing, dirty or unverified
+   sources. Deploy through [harness apply](harness-apply.md) in report-only mode first.
+   As the scheduled user run `bash scripts/disk-reaper-deployed-check.sh --source "$PWD"`.
+   Require exit 0 without restamping. Compare the actual loaded delegate and entry point
+   byte for byte against this release. A checkout, stamp or matching filename alone is insufficient.
+2. **Prove activation on each target.** For both `eldato-disk-reaper` and
+   `eldato-disk-reaper-cache`, inspect `systemctl show` on the service for `LoadState`,
+   `User`, `ExecStart`, the effective `RUNNER_CACHE_REAPER` path and any overrides. Keep
+   other environment values private. Require both timers active, the expected non-root
+   account, and fresh journal entries from each schedule since deployment. On macOS check
+   the loaded hourly launchd job and its last run instead. There is no separate pressure
+   timer there. Inventory each runner VM separately. No installs means no cutover.
+3. **Prove behavior.** Compare an independently observed busy slot with a scheduled
+   report-only pass during the same job. As the service user use
+   `ps -axww -o pid=,command=` locally to check the exact versioned worker path and PID.
+   Require `INSTALL <slot> … live=yes reason=worker-running` for every known active slot,
+   including a worker owned by the other account. Confirm the shared root stays protected
+   and no whole-cache, scratch or diagnostic removal is proposed. Check the status timestamp
+   and log as the service account. If pressure did not fire, wait for a qualifying observation.
+   A hidden process, an idle or unknown result for a busy slot, an old log or an unobserved
+   schedule blocks conversion. Repeat these checks after a second apply and restart.
+4. **Drain one slot.** Require approval for the target identity and its trust boundary.
+   On the affected Linux host inventory `/opt/gh-runner-c4-x64` and its `-2` and `-3`
+   siblings individually. If the unit, registration, work and cache already agree with the
+   reaper identity, verify the slot and skip conversion. Otherwise suspend autoscaling and
+   new assignments for that slot, wait for the job to finish, then stop its listener.
+   Pause both cleanup timers and wait for in-flight passes. Verify no remaining worker or
+   writer and check the loaded paths and hashes again. A process sample cannot prevent a new
+   dispatch. If exclusion or isolation cannot be guaranteed, leave the slot unchanged.
+5. **Reprovision under the approved account.** Save the previous unit and registration
+   securely. Retain the drained tree intact outside discovery and keep the old unit disabled.
+   Use the normal runner registration procedure for the same slot under the verified reaper
+   account with a private home and workdir. For pool-managed slots run
+   `tools/install-ci-runner-x64.sh --count "$slot_index" --fallback auto` as that account
+   with the verified root and base. For service-managed slots use the service installer with
+   that user and group. Never run both managers on one slot. If a partial migration exists,
+   reconcile it before retrying. Never register a duplicate or transfer credentials between users.
+6. **Verify or roll back.** Check the new listener, run a canary job and repeat the busy check
+   before restoring cleanup. Confirm idle measurement and actual service-user log writes.
+   Verify a disposable idle cache can be reclaimed under pressure. Record `df -Pk` before
+   and after separately from `du`, job duration, downloads, slot count and 24-hour growth.
+   Resume scheduling one slot at a time. On failure drain the new slot, disable it and
+   restore the saved configuration and original registration before resuming assignments.
+   Leave #4944 open until all slots, job continuity and both service records are verified.
+
+The fast pass creates a fresh private `disk-reaper-cache.log` in its writable state directory
+under the pass lock. This replaces a stale root-owned regular file without opening it for write.
+Symlinks and nonregular destinations are refused. A custom log location remains operator-managed.
 
 **The record.** `freed_mb_runner_cache=`, `would_free_mb_runner_cache=`, `candidates_runner_cache=`,
 `reaped_runner_cache=`, **`skipped_live_runner_cache=`** (a **path the class declined to
@@ -2119,11 +2182,12 @@ because a doc that lists 5 of 20 outcomes tells a reader the rest are untested.
 | N | the listener's **CURRENT** `_diag` log is KEPT (`reason=newest-log`: held open, so unlinking it frees nothing) while an OLDER aged log in the same install IS reaped | the newest-log keep → `if false; then` |
 | O | the `_work` freshness witness is **argv-independent**: a fresh `_work` keeps the cache with a listener argv the literal match does not recognise (`reason=skipped-live:busy-work`) | the witness assignment → `newest=0` |
 | P | the pool's cache root is reached from the **LAYOUT**: an install at `$RUNNER_ROOT/gh-runner-x64` makes `$RUNNER_ROOT/_cache` a candidate with **no** shared-glob match and a **wrong** `RUNNER_ROOT` in the environment (`shared_root=derived (…)`), and the pool's OWN `CACHE_ROOT=` expression is read and asserted to resolve to that same directory | the derived candidate (`add_shared_dir "$_p/_cache" derived`) → `:` |
-| Q | with **zero installs discovered**, a runner process no install accounts for keeps the SHARED root (`reason=unattributed-runner-process`, rc 3) — the liveness gate is not vacuous | the population witness (`if proc_has "Runner.Listener" …`) → `if false; then` |
+| Q | with **zero installs discovered**, a runner process no install accounts for keeps the SHARED root (`reason=unattributed-runner-process`, rc 3) — the liveness gate is not vacuous | the unmatched-process witness → `if false; then` |
 | R | the shared root is **pressure-gated**: kept with 200 GB free (`reason=shared-free-above-trigger`), reaped below the trigger, and KEPT with rc 3 when `df` cannot answer (`reason=free-unmeasurable`) — against a `df` stub, both directions | `if [ "$SHARED_TRIGGER_FREE_MB" -gt 0 ]; then` → `if false; then` |
 | S | the class never **poisons the witness it proves idleness with**: TWO aged `_work/_temp` entries and TWO aged `_diag` logs in one install are ALL reclaimed in ONE pass, because the freshness witness skips the sink's own mtime (`rm` inside `_temp` used to make the class skip its own remaining candidates, and the poisoned mtime outlived the pass) | the `_work/_temp` skip in the witness removed (`if [ "$f" = "$d/_temp" ]` → `if false`) |
 | T | the per-install `.cache` is **pressure-gated on ITS OWN filesystem**: kept with 200 GB free (`reason=install-free-above-trigger`), reaped below the trigger, and KEPT with rc 3 when `df` cannot answer (`reason=install-free-unmeasurable`) — a trigger fired by a small `/tmp` must not flush a warm cache on the runners' big volume | the install-arm gate removed (`elif [ "$INSTALL_TRIGGER_FREE_MB" -gt 0 ] && …` → `elif false; then`) |
-| U | with **ZERO installs discovered** the shared root's PER-ENTRY re-probe still asks the **freshly re-read census**: a `Runner.Worker` that appears mid-pass (and that no discovered install accounts for) keeps the entry (`reason=toctou:unattributed-runner-process`). The Q gate closes that shape at the pass-start position only — `any_live_now` answered "not live" having read nothing once the population was empty | the empty-population witness in `any_live_now` made unreachable (`if [ -n "$INSTALL_DIRS" ]` → `if true`) |
+| U | A worker outside the known installation list appears mid-pass and protects the shared root | ignore the refreshed population verdict |
+| #5046 | Current and deleted versioned workers protect their slots across service users. A host with no runners keeps shared data. | remove version matching, all-user selection or the empty-population guard |
 | V | the removal is a **RENAME then a delete** (`how=rm-quarantined`): the probe has to be correct only up to one syscall, not for the whole 21–50 GB free, and no `.reaping.` name survives a successful free | `mv_path` neutered → the path never leaves, the entry is `ERR … reason=quarantine-failed` and the cache survives |
 | W | an **UNSIZED** candidate claims the whole cap: a `du` that times out (`mb=?`) caps the pass after one admission, `capped=1`, and `freed_mb` stays a measured number | the `?` → `MAX_MB` claim removed (both caches reaped against a 1 MB cap) |
 | X | a **symlinked** `.cache` is a POLICY keep (`reason=symlinked-cache`) and the pass exits 0 — it used to be counted `unmeasurable`, which forces rc 3, so the operator's own layout reddened the hourly reaper forever | the symlink policy arm → `if false; then` (the link becomes a reap candidate) |

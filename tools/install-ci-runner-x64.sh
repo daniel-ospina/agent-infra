@@ -288,6 +288,30 @@ fi
 if [ "$COUNT" -eq 1 ]; then NAME=$BASE_NAME; else NAME=$BASE_NAME-$COUNT; fi
 DIR=$RUNNER_ROOT/$NAME
 
+# The pool creates files as the caller. A different reaper account cannot inspect private
+# workdirs. Refuse drift before registration, including the already-registered and racing paths.
+if [[ "$OSTYPE" = linux* ]] && [ "$RUNNER_ROOT" -ef /opt ]; then
+  for unit in eldato-disk-reaper.service eldato-disk-reaper-cache.service; do
+    account=$(systemctl show "$unit" --property=User --value 2>/dev/null) || account=""
+    if [ -z "$account" ] || ! expected_uid=$(id -u "$account" 2>/dev/null) || [ "$expected_uid" != "$EUID" ]; then
+      err "cannot-act why=reaper-owner unit=$unit expected=${account:-unknown} installer_uid=$EUID (verify deployment and drain before owner remediation, see docs/ops/disk-reaper.md)"
+      exit 6
+    fi
+  done
+fi
+
+check_slot_owner() {
+  local path
+  for path in "$DIR" "$DIR/_work" "$DIR/.cache"; do
+    [ -e "$path" ] || [ -L "$path" ] || continue
+    if [ -L "$path" ] || [ ! -d "$path" ] || [ ! -O "$path" ] || [ ! -r "$path" ] || [ ! -x "$path" ] || [ ! -w "$path" ]; then
+      err "cannot-act why=slot-owner path=$path installer_uid=$EUID (no permissions changed, see docs/ops/disk-reaper.md)"
+      exit 6
+    fi
+  done
+}
+check_slot_owner
+
 # The caller's OWN occupancy predicate is `(<slot>/.runner).exists()`, so it is `-e` here too (a
 # symlinked install counts as present to the caller). Skipping is a SUCCESS: the slot the caller asked
 # for is already there, and adding a second install over it is the #9639 over-fill.
@@ -307,6 +331,7 @@ args=(add --name "$NAME")
 DIR_EXISTED_BEFORE=0
 if [ -e "$DIR" ] || [ -L "$DIR" ]; then DIR_EXISTED_BEFORE=1; fi
 out=$(bash "$POOL_TOOL" "${args[@]}" 2>&1); rc=$?
+check_slot_owner
 case "$rc" in
   0) ;;
   2|3) # The pool tool declined and changed nothing. ⛔ THE CODE, NOT THE PROSE, SAYS WHICH KIND:

@@ -521,5 +521,49 @@ out=$(RUNNER_AUTOSCALE_REPO=o/same RUNNER_POOL_REPO=o/same CI_RUNNER_POOL_TOOL=$
       env -u RUNNER_ROOT RUNNER_AUTOSCALE_RUNNER_ROOT="$TMP/r22d" bash "$SUT" --count 1 --fallback auto 2>&1); rc=$?
 check "…while two AGREEING repos are not a false block" 0 "$rc" "" "$out"
 
+# A managed add must agree with BOTH loaded reaper accounts before invoking the pool.
+if [[ "$OSTYPE" = linux* ]]; then
+mkdir -p "$TMP/bin"
+cat >"$TMP/bin/systemctl" <<'STUB'
+#!/bin/sh
+case "$*" in
+  *eldato-disk-reaper-cache.service*) printf '%s\n' "$TEST_CACHE_USER" ;;
+  *eldato-disk-reaper.service*) printf '%s\n' "$TEST_HOURLY_USER" ;;
+  *) exit 1 ;;
+esac
+STUB
+cat >"$TMP/bin/id" <<'STUB'
+#!/bin/sh
+case "$*" in
+  "-u other-service-user") echo "$((TEST_UID + 1))" ;;
+  "-u service-user") echo "$TEST_UID" ;;
+  *) exit 1 ;;
+esac
+STUB
+chmod +x "$TMP/bin/systemctl" "$TMP/bin/id"
+managed_add() {
+  PATH="$TMP/bin:$PATH" TEST_UID="$EUID" TEST_CACHE_USER="$1" TEST_HOURLY_USER="${2:-service-user}" \
+    RUNNER_ROOT=/opt RUNNER_AUTOSCALE_RUNNER_ROOT=/opt \
+    RUNNER_AUTOSCALE_BASE="/opt/gh-runner-fixture-$$" CI_RUNNER_POOL_TOOL=$(fake_pool 0) \
+    bash "$SUT" --count 1 --fallback auto --dry-run 2>&1
+}
+: >"$TMP/calls.log"
+out=$(managed_add other-service-user); rc=$?
+check "different cache service account refuses add" 6 "$rc" "reaper-owner" "$out"
+out=$(managed_add service-user other-service-user); rc=$?
+check "different hourly service account refuses add" 6 "$rc" "reaper-owner" "$out"
+out=$(managed_add ""); rc=$?
+check "unknown service user refuses add" 6 "$rc" "reaper-owner" "$out"
+if [ -s "$TMP/calls.log" ]; then bad "unsafe add reached pool"; else ok "no pool changes on mismatch"; fi
+out=$(managed_add service-user); rc=$?
+check "matching service accounts allow dry run" 0 "$rc" "would-provision" "$out"
+fi
+
+mkdir -p "$RUNNER_ROOT/gh-runner-x64-99"
+: >"$RUNNER_ROOT/gh-runner-x64-99/.runner"
+ln -s "$TMP" "$RUNNER_ROOT/gh-runner-x64-99/_work"
+out=$(CI_RUNNER_POOL_TOOL=$(fake_pool 0) bash "$SUT" --count 99 --fallback auto 2>&1); rc=$?
+check "existing registration cannot hide indirect work ownership" 6 "$rc" "slot-owner" "$out"
+
 printf '\n%s\n' "install-ci-runner-x64: pass=$pass fail=$fail"
 [ "$fail" -eq 0 ] || exit 1

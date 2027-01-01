@@ -116,7 +116,7 @@
 #      the one population the bound exists for.
 #      Mutant: the live unanswerable-probe arm -> unreachable (falls through to `live-cache-unmeasurable`).
 #   CACHE-DESCEND  A unit BIGGER than what is left to shed is DESCENDED into, so shedding 6 MB from a
-#      10 MB cache does not delete a whole `uv/` tree; the children go, the unit survives.
+#      10 MB cache does not delete a whole `pip/` tree; the children go, the unit survives.
 #      Mutants: the descent branch -> always whole-delete; `PRUNE_MAX_DEPTH=0`.
 #   CACHE-BUDGET  A unit is admitted up to the REMAINING per-pass budget, never up to the install's whole
 #      excess: install A spends part of the cap, and B's 18 MB unit (bigger than the 14 MB left, smaller
@@ -217,11 +217,11 @@ mk_install() {
 }
 # mk_cache <install> <mb> — `mb` MiB of real bytes under <install>/.cache (0 = an empty cache dir).
 mk_cache() {
-    mkdir -p "$1/.cache/uv"
+    mkdir -p "$1/.cache/pip"
     if [ "${2:-0}" -gt 0 ]; then
-        dd if=/dev/zero of="$1/.cache/uv/blob" bs=1M count="$2" >/dev/null 2>&1
+        dd if=/dev/zero of="$1/.cache/pip/blob" bs=1M count="$2" >/dev/null 2>&1
     else
-        : >"$1/.cache/uv/blob"
+        : >"$1/.cache/pip/blob"
     fi
 }
 # mk_cache_entries <install> <n> <mb-each> — <n> top-level cache entries of <mb> MiB each, with entry i
@@ -270,7 +270,7 @@ mk_ps() {
     [ "$3" = live ] && printf '  4243 %s/bin/Runner.Worker spawnclient 42 43\n' "$2" >>"$1"
     return 0
 }
-# ps_stub — ONE stub that `cat`s the table named by $RC_TEST_PS_TABLE, so the owner's `ps -axo
+# ps_stub — ONE stub that `cat`s the table named by $RC_TEST_PS_TABLE, so the owner's `ps -axww -o
 # pid=,command=` call is answered by a fixture and never by the box.
 PS_STUB="$T/ps-stub"
 cat >"$PS_STUB" <<'STUB'
@@ -467,7 +467,7 @@ case_f() { # <owner-script>
     # started while the pass was classifying. ⛔ The difference between the two tables is the ONLY thing
     # that can keep the cache, so a frozen census MUST reap it and this case must redden.
     mk_ps "$base/ps-idle" "$inst" idle
-    mk_ps "$base/ps-live" "$inst" live
+    printf ' 4243 %s/bin.2.338.2/Runner.Worker spawnclient 1 2\n' "$inst" >"$base/ps-live"
     printf '%s\n%s\n' "$base/ps-idle" "$base/ps-live" >"$base/seq"
     rm -f "$base/n"
     out="$(RC_TEST_PS_SEQ="$base/seq" RC_TEST_PS_SEQ_N="$base/n" REAP_RC_PS_BIN="$PS_SEQ_STUB" \
@@ -490,9 +490,9 @@ case_g() { # <owner-script>
     inst="$base/gh-runner-g"; shared="$base/shared/_cache"
     mk_install "$inst"; mk_cache "$inst" 0        # below the size bound: this install is not a candidate
     idle_work "$inst"
-    mkdir -p "$shared/uv"; dd if=/dev/zero of="$shared/uv/blob" bs=1M count=2 >/dev/null 2>&1
+    mkdir -p "$shared/pip"; dd if=/dev/zero of="$shared/pip/blob" bs=1M count=2 >/dev/null 2>&1
     mk_ps "$base/ps-idle" "$inst" idle
-    mk_ps "$base/ps-live" "$inst" live
+    printf ' 4243 %s/bin.2.338.2/Runner.Worker spawnclient 1 2\n' "$inst" >"$base/ps-live"
     printf '%s\n%s\n' "$base/ps-idle" "$base/ps-live" >"$base/seq"
     rm -f "$base/n"
     out="$(RC_TEST_PS_SEQ="$base/seq" RC_TEST_PS_SEQ_N="$base/n" REAP_RC_PS_BIN="$PS_SEQ_STUB" \
@@ -501,7 +501,7 @@ case_g() { # <owner-script>
            bash "$owner" --apply 2>&1)"; rc=$?
     [ -n "${DRC_DEBUG:-}" ] && printf '%s\n' "$out" >&2
     case_check "$([ "$rc" = 0 ] && echo 0 || echo 1)" "the pass exits 0 (rc=$rc)"
-    case_check "$([ -d "$shared/uv" ] && echo 0 || echo 1)" \
+    case_check "$([ -d "$shared/pip" ] && echo 0 || echo 1)" \
                "a SHARED-root entry is NOT emptied when an install starts a job mid-pass"
     case_check "$(grep -qF 'reason=toctou:worker-running' <<<"$out" && echo 0 || echo 1)" \
                "and the skip NAMES the re-probe (no row covered the shared root before this case)"
@@ -606,8 +606,8 @@ case_j() { # <owner-script>
 case_k() { # <owner-script>
     local owner="$1" base out rc
     base="$(mktemp -d "$T/k.XXXXXX")"
-    mkdir -p "$base/gh-runner-broken/bin" "$base/gh-runner-broken/.cache/uv"
-    dd if=/dev/zero of="$base/gh-runner-broken/.cache/uv/blob" bs=1M count=2 >/dev/null 2>&1
+    mkdir -p "$base/gh-runner-broken/bin" "$base/gh-runner-broken/.cache/pip"
+    dd if=/dev/zero of="$base/gh-runner-broken/.cache/pip/blob" bs=1M count=2 >/dev/null 2>&1
     mk_ps "$base/ps" "$base/gh-runner-broken" idle
     out="$(RC_TEST_PS_TABLE="$base/ps" REAP_RC_PS_BIN="$PS_STUB" \
            REAP_RC_GLOBS="$base/gh-runner-*" REAP_RC_EXPLICIT=1 \
@@ -625,7 +625,7 @@ case_k() { # <owner-script>
                "and names the marker the directory is missing"
     case_check "$(grep -qF 'NONE carries the install marker' <<<"$out" && grep -qF 'REAP_RC_GLOBS' <<<"$out" && echo 0 || echo 1)" \
                "pointing at the seam, not at the box"
-    case_check "$([ -d "$base/gh-runner-broken/.cache/uv" ] && echo 0 || echo 1)" "nothing was removed"
+    case_check "$([ -d "$base/gh-runner-broken/.cache/pip" ] && echo 0 || echo 1)" "nothing was removed"
     return $((CASE_FAIL > 0))
 }
 
@@ -699,7 +699,7 @@ case_m() { # <owner-script>
     base="$(mktemp -d "$T/m.XXXXXX")"
     inst="$base/gh-runner-m"; shared="$base/shared/_cache"
     mk_install "$inst"; mk_cache "$inst" 0; idle_work "$inst"
-    mkdir -p "$shared/uv"; dd if=/dev/zero of="$shared/uv/blob" bs=1M count=3 >/dev/null 2>&1
+    mkdir -p "$shared/pip"; dd if=/dev/zero of="$shared/pip/blob" bs=1M count=3 >/dev/null 2>&1
     mk_ps "$base/ps" "$inst" idle
     out="$(RC_TEST_PS_TABLE="$base/ps" REAP_RC_PS_BIN="$PS_STUB" \
            REAP_RC_GLOBS="$base/gh-runner-*" REAP_RC_EXPLICIT=1 \
@@ -788,7 +788,7 @@ case_p() { # <owner-script>
     root="$base/opt"
     inst="$root/gh-runner-x64"; shared="$root/_cache"
     mk_install "$inst"; mk_cache "$inst" 0; idle_work "$inst"
-    mkdir -p "$shared/uv"; dd if=/dev/zero of="$shared/uv/blob" bs=1M count=3 >/dev/null 2>&1
+    mkdir -p "$shared/pip"; dd if=/dev/zero of="$shared/pip/blob" bs=1M count=3 >/dev/null 2>&1
     mk_ps "$base/ps" "$inst" idle
     # ⛔ NO `REAP_RC_SHARED_GLOBS` OVERRIDE and NO `RUNNER_ROOT`: only the derivation can find `$shared`.
     out="$(cd "$base" && RC_TEST_PS_TABLE="$base/ps" REAP_RC_PS_BIN="$PS_STUB" \
@@ -799,7 +799,7 @@ case_p() { # <owner-script>
            bash "$owner" --apply 2>&1)"; rc=$?
     [ -n "${DRC_DEBUG:-}" ] && printf '%s\n' "$out" >&2
     case_check "$([ "$rc" = 0 ] && echo 0 || echo 1)" "the pass exits 0 (rc=$rc)"
-    case_check "$([ ! -e "$shared/uv" ] && echo 0 || echo 1)" \
+    case_check "$([ ! -e "$shared/pip" ] && echo 0 || echo 1)" \
                "the pool's cache root beside the installs IS swept with no RUNNER_ROOT and no shared-glob override"
     case_check "$(grep -qF "shared_root=derived (" <<<"$out" && grep -qF "$shared" <<<"$out" && echo 0 || echo 1)" \
                "and the pass NAMES the derived candidate it reached (shared_root=derived …)"
@@ -823,7 +823,7 @@ case_q() { # <owner-script>
     local owner="$1" base shared out rc
     base="$(mktemp -d "$T/q.XXXXXX")"
     shared="$base/shared/_cache"
-    mkdir -p "$shared/uv"; dd if=/dev/zero of="$shared/uv/blob" bs=1M count=2 >/dev/null 2>&1
+    mkdir -p "$shared/pip"; dd if=/dev/zero of="$shared/pip/blob" bs=1M count=2 >/dev/null 2>&1
     # A runner process for an install that this pass's glob does NOT match (it lives elsewhere).
     printf '  4242 %s/elsewhere/gh-runner-z/bin/Runner.Listener run\n' "$base" >"$base/ps"
     printf '  4243 %s/elsewhere/gh-runner-z/bin/Runner.Worker spawnclient 1 2\n' "$base" >>"$base/ps"
@@ -835,7 +835,7 @@ case_q() { # <owner-script>
            REAP_RC_STATE_DIR="$base/state" \
            bash "$owner" --apply 2>&1)"; rc=$?
     [ -n "${DRC_DEBUG:-}" ] && printf '%s\n' "$out" >&2
-    case_check "$([ -d "$shared/uv" ] && echo 0 || echo 1)" \
+    case_check "$([ -d "$shared/pip" ] && echo 0 || echo 1)" \
                "with ZERO installs discovered and a runner process nobody accounts for, the SHARED root is UNTOUCHED"
     case_check "$(grep -qF "KEPT   $shared reason=unattributed-runner-process" <<<"$out" && echo 0 || echo 1)" \
                "and it is KEPT BY NAME (reason=unattributed-runner-process), not silently"
@@ -854,7 +854,7 @@ case_r() { # <owner-script>
     local owner="$1" base shared out rc df_stub
     base="$(mktemp -d "$T/r.XXXXXX")"
     shared="$base/shared/_cache"
-    mk_ps "$base/ps" "$shared" idle
+    mk_ps "$base/ps" "$base/gh-runner-r" idle
     df_stub="$base/df-stub"
     cat >"$df_stub" <<'STUB'
 #!/bin/sh
@@ -867,8 +867,8 @@ STUB
     chmod +x "$df_stub"
     mk_install "$base/gh-runner-r"; mk_cache "$base/gh-runner-r" 0; idle_work "$base/gh-runner-r"
     run_df() { # <free-mb> <mode> — one fresh fixture + one pass, prints the owner output
-        rm -rf "$shared"; mkdir -p "$shared/uv"
-        dd if=/dev/zero of="$shared/uv/blob" bs=1M count=2 >/dev/null 2>&1
+        rm -rf "$shared"; mkdir -p "$shared/pip"
+        dd if=/dev/zero of="$shared/pip/blob" bs=1M count=2 >/dev/null 2>&1
         RC_TEST_DF_FREE_MB="$1" RC_TEST_DF_MODE="$2" REAP_RC_DF_BIN="$df_stub" \
         RC_TEST_PS_TABLE="$base/ps" REAP_RC_PS_BIN="$PS_STUB" \
         REAP_RC_GLOBS="$base/gh-runner-*" REAP_RC_EXPLICIT=1 \
@@ -880,19 +880,19 @@ STUB
     out="$(run_df 200000 ok)"; rc=$?
     [ -n "${DRC_DEBUG:-}" ] && printf 'R1 rc=%s\n%s\n' "$rc" "$out" >&2
     case_check "$([ "$rc" = 0 ] && echo 0 || echo 1)" "above the trigger the pass exits 0 (rc=$rc)"
-    case_check "$([ -d "$shared/uv" ] && echo 0 || echo 1)" \
+    case_check "$([ -d "$shared/pip" ] && echo 0 || echo 1)" \
                "a WARM shared cache on a box with 200 GB free is KEPT (the hourly pass is not a cache evictor)"
     case_check "$(grep -qF 'reason=shared-free-above-trigger' <<<"$out" && echo 0 || echo 1)" \
                "and the keep NAMES the reading and the threshold (reason=shared-free-above-trigger)"
     # (2) BELOW the trigger: the frequent pass's case, reaped.
     out="$(run_df 1000 ok)"; rc=$?
     [ -n "${DRC_DEBUG:-}" ] && printf 'R2 rc=%s\n%s\n' "$rc" "$out" >&2
-    case_check "$([ ! -e "$shared/uv" ] && echo 0 || echo 1)" \
+    case_check "$([ ! -e "$shared/pip" ] && echo 0 || echo 1)" \
                "BELOW the trigger the shared root IS reaped (the pressure gate is not an inert enforcer)"
     # (3) THE PROBE CANNOT ANSWER: keep it and fail closed — never "unknown" read as "safe to delete".
     out="$(run_df 1000 fail)"; rc=$?
     [ -n "${DRC_DEBUG:-}" ] && printf 'R3 rc=%s\n%s\n' "$rc" "$out" >&2
-    case_check "$([ -d "$shared/uv" ] && echo 0 || echo 1)" \
+    case_check "$([ -d "$shared/pip" ] && echo 0 || echo 1)" \
                'a df that cannot answer KEEPS the root (an unanswerable gate is not a delete permission)'
     case_check "$(grep -qF 'reason=free-unmeasurable' <<<"$out" && echo 0 || echo 1)" \
                "and it is named (reason=free-unmeasurable)"
@@ -976,7 +976,7 @@ STUB
     out="$(run_t 200000 ok)"; rc=$?
     [ -n "${DRC_DEBUG:-}" ] && printf 'T1 rc=%s\n%s\n' "$rc" "$out" >&2
     case_check "$([ "$rc" = 0 ] && echo 0 || echo 1)" "above the trigger the pass exits 0 (rc=$rc)"
-    case_check "$([ -e "$inst/.cache/uv/blob" ] && echo 0 || echo 1)" \
+    case_check "$([ -e "$inst/.cache/pip/blob" ] && echo 0 || echo 1)" \
                'a WARM per-install cache on a filesystem with 200 GB free is KEPT (the trigger firing is not a delete licence)'
     case_check "$(grep -qF 'reason=install-free-above-trigger' <<<"$out" && echo 0 || echo 1)" \
                'and the keep NAMES its own filesystem reading (reason=install-free-above-trigger)'
@@ -988,7 +988,7 @@ STUB
     # (3) THE PROBE CANNOT ANSWER: keep it and fail closed.
     out="$(run_t 1000 fail)"; rc=$?
     [ -n "${DRC_DEBUG:-}" ] && printf 'T3 rc=%s\n%s\n' "$rc" "$out" >&2
-    case_check "$([ -e "$inst/.cache/uv/blob" ] && echo 0 || echo 1)" \
+    case_check "$([ -e "$inst/.cache/pip/blob" ] && echo 0 || echo 1)" \
                'a df that cannot answer KEEPS the install cache (an unanswerable gate is not a delete permission)'
     case_check "$(grep -qF 'reason=install-free-unmeasurable' <<<"$out" && echo 0 || echo 1)" \
                'and it is named (reason=install-free-unmeasurable)'
@@ -996,21 +996,13 @@ STUB
     return $((CASE_FAIL > 0))
 }
 
-# ── U: the shared root's PER-ENTRY re-probe is not vacuous with an EMPTY population (#4169 review, P3) ──
-# ⛔ THE DEFECT THIS PINS: `any_live_now` walks `$INSTALL_DIRS`, so with ZERO installs discovered it
-# iterated nothing and answered "not live" WITHOUT READING ANYTHING — discarding the fresh census
-# `census_refresh` had just paid for. The Q gate closes that shape only at the PASS-START position;
-# `reap_one`'s shared-arm re-probe runs minutes later, and a runner process that appeared in that
-# window was invisible. The fixture is exactly that sequence: the pass-start census carries NO runner
-# process (so Q's gate correctly treats the pre-loop state as proven idle), and the SECOND census —
-# read immediately before the removal — carries an unattributable `Runner.Worker`. The entry must be
-# KEPT, and named `toctou:unattributed-runner-process`.
-# Mutant: the empty-population census witness in `any_live_now` -> unreachable (MUT_U).
+# ── U: a shared re-probe accounts for workers outside the installation list (#4169 review, P3) ──
+# An unattributed worker appears after an idle, known installation was checked.
 case_u() { # <owner-script>
     local owner="$1" base shared out rc df_stub
     base="$(mktemp -d "$T/u.XXXXXX")"
     shared="$base/shared/_cache"
-    mkdir -p "$shared/uv"; dd if=/dev/zero of="$shared/uv/blob" bs=1M count=2 >/dev/null 2>&1
+    mkdir -p "$shared/pip"; dd if=/dev/zero of="$shared/pip/blob" bs=1M count=2 >/dev/null 2>&1
     # TWO census answers: (1) no runner process at all — a real proof of idleness for the Q gate;
     # (2) a Runner.Worker for an install this pass's globs do NOT match, appearing mid-pass.
     printf '  1 /usr/bin/init\n' >"$base/ps1"
@@ -1023,9 +1015,7 @@ printf 'Filesystem 1024-blocks Used Available Capacity Mounted on\n'
 printf 'fixture %s 0 %s 0%% /\n' 999999 "$(( ${RC_TEST_DF_FREE_MB:-1000} * 1024 ))"
 STUB
     chmod +x "$df_stub"
-    # Zero installs WITHOUT the explicit-seam refusal (`REAP_RC_EXPLICIT=0` = "these globs are the
-    # defaults, a measured-empty box is not a refusal"), and the root BELOW the pressure gate so the
-    # only thing that can keep it is the liveness re-probe.
+    mk_install "$base/gh-runner-known"
     out="$(RC_TEST_DF_FREE_MB=1000 REAP_RC_DF_BIN="$df_stub" \
            RC_TEST_PS_SEQ="$base/ps-seq" RC_TEST_PS_SEQ_N="$base/ps-n" REAP_RC_PS_BIN="$PS_SEQ_STUB" \
            REAP_RC_GLOBS="$base/gh-runner-*" REAP_RC_EXPLICIT=0 \
@@ -1033,12 +1023,12 @@ STUB
            REAP_RC_STATE_DIR="$base/state" \
            bash "$owner" --apply 2>&1)"; rc=$?
     [ -n "${DRC_DEBUG:-}" ] && printf 'U rc=%s\n%s\n' "$rc" "$out" >&2
-    case_check "$([ -d "$shared/uv" ] && echo 0 || echo 1)" \
-               "a job that appears MID-PASS keeps the shared root even with ZERO installs discovered"
+    case_check "$([ -d "$shared/pip" ] && echo 0 || echo 1)" \
+               "a new unattributed worker protects a shared root alongside known installs"
     case_check "$(grep -qF 'reason=toctou:unattributed-runner-process' <<<"$out" && echo 0 || echo 1)" \
                "and the keep NAMES the fresh census witness (reason=toctou:unattributed-runner-process)"
-    case_check "$(grep -qF 'installs=0' <<<"$out" && echo 0 || echo 1)" \
-               "and the pass really had an EMPTY population — the re-probe, not the Q gate, is what kept it"
+    case_check "$(grep -qF 'installs=1' <<<"$out" && echo 0 || echo 1)" \
+               "and the pass really had a known install alongside the unassigned worker"
     return $((CASE_FAIL > 0))
 }
 
@@ -1114,7 +1104,7 @@ case_x() { # <owner-script>
     base="$(mktemp -d "$T/x.XXXXXX")"
     inst="$base/gh-runner-x"; target="$base/big-disk-cache"
     mk_install "$inst"; idle_work "$inst"
-    mkdir -p "$target/uv"; dd if=/dev/zero of="$target/uv/blob" bs=1M count=2 >/dev/null 2>&1
+    mkdir -p "$target/pip"; dd if=/dev/zero of="$target/pip/blob" bs=1M count=2 >/dev/null 2>&1
     ln -s "$target" "$inst/.cache"
     mk_ps "$base/ps" "$inst" idle
     out="$(run_owner "$owner" "$base" "$base/ps" --apply --min-cache-mb 1)"; rc=$?
@@ -1122,7 +1112,7 @@ case_x() { # <owner-script>
     case_check "$([ "$rc" = 0 ] && echo 0 || echo 1)" \
                "a symlinked cache does NOT fail the pass closed (rc=$rc, want 0 — it used to force 3)"
     case_check "$([ -L "$inst/.cache" ] && echo 0 || echo 1)" "the operator's LINK is untouched"
-    case_check "$([ -f "$target/uv/blob" ] && echo 0 || echo 1)" "and so is the tree it points at (never followed in a delete path)"
+    case_check "$([ -f "$target/pip/blob" ] && echo 0 || echo 1)" "and so is the tree it points at (never followed in a delete path)"
     case_check "$(grep -qF "KEPT   $inst/.cache reason=symlinked-cache" <<<"$out" && echo 0 || echo 1)" \
                "and it is KEPT BY NAME as the policy decision it is (reason=symlinked-cache)"
     case_check "$(grep -qE 'unmeasurable=0' <<<"$out" && echo 0 || echo 1)" \
@@ -1165,7 +1155,7 @@ STUB
     : >"$warm_log"; : >"$cold_log"
     out="$(run_y 200000 "$warm_log")"; rc=$?
     [ -n "${DRC_DEBUG:-}" ] && printf 'Y1 rc=%s\n%s\n' "$rc" "$out" >&2
-    case_check "$([ -e "$inst/.cache/uv/blob" ] && echo 0 || echo 1)" "a WARM cache is kept"
+    case_check "$([ -e "$inst/.cache/pip/blob" ] && echo 0 || echo 1)" "a WARM cache is kept"
     case_check "$([ ! -s "$warm_log" ] && echo 0 || echo 1)" \
                "and it is NOT du-measured at all (the gate keeps it without needing its size)"
     case_check "$(grep -qF "INSTALL $inst cache_mb=not-measured(free-above-trigger)" <<<"$out" && echo 0 || echo 1)" \
@@ -1461,8 +1451,8 @@ STUB
 }
 
 # ── CACHE-DESCEND: a unit BIGGER than what is left to shed is entered, not deleted whole ────────
-# ⛔ THE DESCENT ARM IS WHAT KEEPS A 30 GB `uv/` TREE ALIVE (#4220 review, P3). Shedding 6 MB from a
-# 10 MB cache must not mean deleting the whole `uv/` tree: a unit larger than the remaining need is
+# ⛔ THE DESCENT ARM IS WHAT KEEPS A 30 GB `pip/` TREE ALIVE (#4220 review, P3). Shedding 6 MB from a
+# 10 MB cache must not mean deleting the whole `pip/` tree: a unit larger than the remaining need is
 # DESCENDED into and its oldest children go instead. Before this case every fixture unit was ~2 MB
 # against a 4 MB excess, so whole-delete was always taken and BOTH the descent branch and
 # `PRUNE_MAX_DEPTH` could be neutered with nothing reddening — the one new behaviour with no pinned
@@ -1473,16 +1463,16 @@ case_cache_descend() { # <owner-script>
     local owner="$1" base inst out rc line entries after i
     base="$(mktemp -d "$T/xd.XXXXXX")"
     inst="$base/gh-runner-deep"
-    mk_install "$inst"; mkdir -p "$inst/.cache/uv"
+    mk_install "$inst"; mkdir -p "$inst/.cache/pip"
     # ONE 10 MB unit made of five 2 MB children: a cache of 10 MB against a 4 MB bound is a 6 MB excess,
-    # so `uv` (10 MB) is bigger than the need and only the descent can shed it.
+    # so `pip` (10 MB) is bigger than the need and only the descent can shed it.
     for i in 1 2 3 4 5; do
-        mkdir -p "$inst/.cache/uv/c$i"
-        dd if=/dev/zero of="$inst/.cache/uv/c$i/blob" bs=1M count=2 >/dev/null 2>&1
-        age_path "$inst/.cache/uv/c$i" "$i"
-        age_path "$inst/.cache/uv/c$i/blob" "$i"
+        mkdir -p "$inst/.cache/pip/c$i"
+        dd if=/dev/zero of="$inst/.cache/pip/c$i/blob" bs=1M count=2 >/dev/null 2>&1
+        age_path "$inst/.cache/pip/c$i" "$i"
+        age_path "$inst/.cache/pip/c$i/blob" "$i"
     done
-    age_path "$inst/.cache/uv" 1
+    age_path "$inst/.cache/pip" 1
     idle_work "$inst"; mk_ps "$base/ps" "$inst" live
     out="$(REAP_RC_LIVE_CACHE_CAP_MB=4 RC_TEST_PS_TABLE="$base/ps" REAP_RC_PS_BIN="$PS_STUB" \
            REAP_RC_GLOBS="$base/gh-runner-*" REAP_RC_EXPLICIT=1 \
@@ -1493,8 +1483,8 @@ case_cache_descend() { # <owner-script>
     line="$(grep -F "PRUNED $inst/.cache" <<<"$out")"
     after="$(kv "$line" cache_mb_after)"; entries="$(kv "$line" entries)"
     case_check "$([ "$rc" = 0 ] && echo 0 || echo 1)" "the pass exits 0 (rc=$rc)"
-    case_check "$([ -d "$inst/.cache/uv" ] && echo 0 || echo 1)" \
-               "the unit LARGER than the need is DESCENDED into, not deleted whole (.cache/uv survives)"
+    case_check "$([ -d "$inst/.cache/pip" ] && echo 0 || echo 1)" \
+               "the unit LARGER than the need is DESCENDED into, not deleted whole (.cache/pip survives)"
     case_check "$([ "${entries:-0}" -ge 2 ] && echo 0 || echo 1)" \
                "several CHILDREN went instead of one parent (entries=${entries:-?} ≥ 2)"
     case_check "$([ -n "$after" ] && [ "$after" -le 4 ] && echo 0 || echo 1)" \
@@ -1508,7 +1498,7 @@ case_cache_descend() { # <owner-script>
 # ⛔ ONE TICK MUST NOT FREE ~30.6 GB AGAINST A 20 GB CAP (#4220 review, P1). The walk's target used to be
 # the install's whole excess (`PW_NEED_KB=$excess_kb`) while the per-pass cap was only a PRE-CHECK per
 # unit, so a unit as large as the EXCESS was admitted whole even when the budget had 1818 MB left: on this
-# PR's own measured population install A shed 18662 MB, and install B then deleted a whole 12000 MB `uv/`
+# PR's own measured population install A shed 18662 MB, and install B then deleted a whole 12000 MB `pip/`
 # entry with 1818 MB of budget — while the SAME pass's dry run previewed `REAP 1818MB`, and the
 # whole-cache path (`cap_reached`) refuses exactly that candidate. The two modes must select the same
 # candidates. Fixture: install A (4 entries × 2 MB against a 3 MB bound) sheds ~6 MB of a 20 MB cap;
@@ -1692,14 +1682,14 @@ apply_mutation "$OWNER" "$MUT_N" 's/^            if \[ -n "\$newest_log" \] && \
     || { printf '  ❌ mutation N could not be applied (the newest-log keep moved)\n'; mut_ok=0; }
 # ⛔ O — the ARGV-INDEPENDENT `_work` witness is deleted (the pre-fix shape: only a literal listener
 # argv could make a job visible).
-apply_mutation "$OWNER" "$MUT_O" 's/^    newest="\$(work_witness "\$d")"$/    newest=0/' \
+apply_mutation "$OWNER" "$MUT_O" 's/^    if ! newest="\$(work_witness "\$d")"; then .*$/    newest=0/' \
     || { printf '  ❌ mutation O could not be applied (the argv-independent _work witness moved)\n'; mut_ok=0; }
 # ⛔ P — the DERIVED shared root (the layout is the one source; the env-derived default was falsified by
 # the units' own environments).
 apply_mutation "$OWNER" "$MUT_P" 's/^    add_shared_dir "\$_p\/_cache" derived$/    :/' \
     || { printf '  ❌ mutation P could not be applied (the derived shared candidate moved)\n'; mut_ok=0; }
 # ⛔ Q — the population witness: without it an EMPTY install population answers "not live" vacuously.
-apply_mutation "$OWNER" "$MUT_Q" 's/^        if proc_has "Runner.Listener" || proc_has "Runner.Worker"; then$/        if false; then/' \
+apply_mutation "$OWNER" "$MUT_Q" 's/^        if proc_has "listener ?" || proc_has "worker ?"; then$/        if false; then/' \
     || { printf '  ❌ mutation Q could not be applied (the population witness moved)\n'; mut_ok=0; }
 # ⛔ R — the free-space gate on the shared root (a warm cache is not a leak).
 apply_mutation "$OWNER" "$MUT_R" 's/^    if \[ "\$SHARED_TRIGGER_FREE_MB" -gt 0 \]; then$/    if false; then/' \
@@ -1717,11 +1707,9 @@ apply_mutation "$OWNER" "$MUT_T" 's/^        elif \[ "\$INSTALL_TRIGGER_FREE_MB"
 # `false` here reaps it and reddens the case.
 apply_mutation "$OWNER" "$MUT_B2" 's/^        if \[ "\$fm" -gt "\$cutoff_s" \]; then$/        if false; then/' \
     || { printf '  ❌ mutation B2 could not be applied (the _work/_temp age gate moved)\n'; mut_ok=0; }
-# ⛔ U — the empty-population witness in `any_live_now`. The mutant makes the non-empty branch
-# unconditional, so with ZERO installs the loop runs zero times and the function answers "not live"
-# WITHOUT consulting the census it was just handed — the pre-fix defect, exactly.
-apply_mutation "$OWNER" "$MUT_U" 's/^    if \[ -n "\$INSTALL_DIRS" \]; then$/    if true; then/' \
-    || { printf '  ❌ mutation U could not be applied (the empty-population witness in any_live_now moved)\n'; mut_ok=0; }
+# The shared refresh must propagate an unknown result from an individual install.
+apply_mutation "$OWNER" "$MUT_U" 's/any_live_now; _live=$?/any_live_now; _live=1/' \
+    || { printf '  ❌ mutation U could not be applied\n'; mut_ok=0; }
 # ⛔ B3 — the SECOND age gate (`_diag` logs). The suite shipped a mutant for the scratch bound (`B2`) and
 # none for the log bound, so DELETING the log gate was invisible: the row that named it was kept by the
 # newest-log arm instead (#4169 review, P2). `case_b` now asserts an OLDER young log beside a newer one,
@@ -1791,7 +1779,7 @@ apply_mutation "$OWNER" "$MUT_CW" 's/^if \[ "\$LIVE_CACHE_CAP_SET" = 0 \] && \[ 
 apply_mutation "$OWNER" "$MUT_CN" 's/^    if \[ "\$press" = "unanswerable" \]; then$/    if false; then/' \
     || { printf '  ❌ mutation CN could not be applied (the unanswerable-probe arm in live_cache_prune moved)\n'; mut_ok=0; }
 # ⛔ CD — THE DESCENT ARM FORCED TO WHOLE-DELETE (#4220 review, P3). The branch exists so that shedding
-# 6 MB from a 10 MB cache does not delete a whole `uv/` tree; every fixture unit used to be small enough
+# 6 MB from a 10 MB cache does not delete a whole `pip/` tree; every fixture unit used to be small enough
 # that the whole-delete branch was always taken, so this could be neutered with nothing reddening.
 apply_mutation "$OWNER" "$MUT_CD" 's/^        if \[ "\$esize" -le "\$PW_NEED_KB" \] || \[ "\$depth" -ge "\$PRUNE_MAX_DEPTH" \] || \[ ! -d "\$e" \]; then$/        if true; then/' \
     || { printf '  ❌ mutation CD could not be applied (the descent branch moved)\n'; mut_ok=0; }
@@ -1841,7 +1829,7 @@ expect_pass "Q zero installs + an unattributable runner process keeps the shared
 expect_pass "R the shared root is pressure-gated: kept when warm, reaped when low, kept when unanswerable" case_r "$OWNER"
 expect_pass "S aged scratch and logs are ALL reclaimed in one pass (the class cannot poison its own witness)" case_s "$OWNER"
 expect_pass "T the install cache is pressure-gated on its own filesystem: warm kept, low reaped, unanswerable kept" case_t "$OWNER"
-expect_pass "U with ZERO installs the per-entry re-probe still asks the FRESH census (no vacuous liveness)" case_u "$OWNER"
+expect_pass "U a late, unattributed worker protects a known population" case_u "$OWNER"
 expect_pass "V the removal is a RENAME then a delete (how=rm-quarantined, no leftover)" case_v "$OWNER"
 expect_pass "W an UNSIZED candidate claims the whole per-pass cap" case_w "$OWNER"
 expect_pass "X a symlinked .cache is a POLICY keep, not an abstention (rc 0, link untouched)" case_x "$OWNER"
@@ -1884,7 +1872,7 @@ expect_fail "R mutant: the shared free-space gate removed"               case_r 
 expect_fail "S mutant: the witness reads the sink's own mtime again"      case_s "$MUT_S"
 expect_fail "T mutant: the install free-space gate removed"               case_t "$MUT_T"
 expect_fail "B2 mutant: the _work/_temp age gate removed"                 case_b "$MUT_B2"
-expect_fail "U mutant: the empty-population witness in any_live_now is unreachable" case_u "$MUT_U"
+expect_fail "U mutant: the refreshed population verdict is discarded" case_u "$MUT_U"
 expect_fail "B3 mutant: the _diag age gate removed"                        case_b "$MUT_B3"
 expect_fail "V mutant: the rename that makes the path vanish is neutered"  case_v "$MUT_V"
 expect_fail "W mutant: an unsized candidate claims nothing of the cap"     case_w "$MUT_W"
@@ -2097,7 +2085,8 @@ case_zd() { # <owner-script>
     idle_work "$inst"
     mk_ps "$base/ps" "$inst" idle
     : >"$base/du.log"
-    out="$(RC_TEST_DU_LOG="$base/du.log" REAP_RC_DU_BIN="$DU_COUNT_STUB" \
+    out="$(RC_TEST_PS_TABLE="$base/ps" REAP_RC_PS_BIN="$PS_STUB" \
+           RC_TEST_DU_LOG="$base/du.log" REAP_RC_DU_BIN="$DU_COUNT_STUB" \
            REAP_RC_STAT_BIN="$STAT_NAN_STUB" \
            REAP_RC_GLOBS="$base/gh-runner-*" REAP_RC_EXPLICIT=1 \
            REAP_RC_SHARED_GLOBS="$base/no-shared" REAP_RC_STATE_DIR="$base/state" \
@@ -2256,6 +2245,175 @@ case_zy() { # <owner-script>
     return $((CASE_FAIL > 0))
 }
 expect_pass "ZY >25 young _diag logs cap per-file output at 20 with exact KEPT count" case_zy "$OWNER"
+
+# A new destructive caller needs an explicit classification and a corresponding fixture.
+check_removal_sites() {
+    local sites
+    sites="$(awk '/^[[:space:]]*(reap_one|atomic_free)[[:space:]]/ { $1=$1; print }' "$1" | LC_ALL=C sort)" || return 1
+    [ "$sites" = 'atomic_free "$e"
+atomic_free "$path"
+reap_one "$cache" "${sz2:-?}" cache "$d"
+reap_one "$e" "${sz2:-?}" shared-cache "-"
+reap_one "$f" "${sz:-?}" diag "$d"
+reap_one "$f" "${sz:-?}" scratch "$d"' ]
+}
+expect_pass "all removal sites classified" check_removal_sites "$OWNER"
+{ cat "$OWNER" && printf '    atomic_free "$extra"\n'; } >"$T/unclassified.sh" || exit 1
+expect_fail "unclassified removal is detected" check_removal_sites "$T/unclassified.sh"
+
+# Model ps selection, including a different user's worker. Omitting 'a' hides that row.
+case_versioned() {
+    local owner="$1" base inst idle out rc user
+    base="$(mktemp -d "$T/versioned.XXXXXX")"
+    inst="$base/gh-runner-a.1"; idle="$base/gh-runner-a.1-2"
+    mk_install "$inst"; mk_install "$idle"
+    mv "$inst/bin" "$inst/bin.2.338.2"
+    ln -s bin.2.338.2 "$inst/bin"
+    printf 'job\n' >"$inst/_work/_temp/old"; age_path "$inst/_work/_temp/old" 10
+    printf 'log\n' >"$inst/_diag/old.log"; age_path "$inst/_diag/old.log" 10
+    : >"$inst/_diag/new.log"
+    mkdir -p "$base/_cache/pip"
+    cat >"$base/ps-users" <<'PS'
+#!/bin/sh
+cat "$RC_TEST_PS_TABLE"
+case " $* " in
+    *" -axww "*) cat "$RC_TEST_PS_TABLE.workers" ;;
+    *) grep '^cmux ' "$RC_TEST_PS_TABLE.users" | cut -d' ' -f2- ;;
+esac
+PS
+    chmod +x "$base/ps-users"
+    mk_ps "$base/ps" "$inst" idle
+    printf '  7 %s/bin/Runner.Listener run\n  8 grep %s/bin/Runner.Worker\n' "$idle" "$idle" >>"$base/ps"
+    for user in cmux ci-runner; do
+        mk_cache "$inst" 2; mk_cache "$idle" 2
+        printf '%s 91 %s/bin.2.338.2/Runner.Worker spawnclient 1 2\n' "$user" "$inst" >"$base/ps.users"
+        cut -d' ' -f2- "$base/ps.users" >"$base/ps.workers"
+        out="$(PS_STUB="$base/ps-users" run_owner "$owner" "$base" "$base/ps" --apply --min-cache-mb 1)"; rc=$?
+        case_check "$([ "$rc" = 0 ] && grep -Fq "INSTALL $inst cache_mb=2 live=yes reason=worker-running" <<<"$out" && echo 0 || echo 1)" "$user versioned worker wins over stale work and listener"
+        case_check "$([ -f "$inst/.cache/pip/blob" ] && [ -f "$inst/_work/_temp/old" ] && [ -f "$inst/_diag/old.log" ] && [ -f "$inst/_diag/new.log" ] && [ -d "$base/_cache/pip" ] && echo 0 || echo 1)" "$user keeps cache, scratch, diagnostics and shared entries"
+        case_check "$([ ! -e "$idle/.cache" ] && echo 0 || echo 1)" "idle sibling still reclaims under pressure despite unrelated grep"
+    done
+    printf ' 93 %s/bin.2.330.0/Runner.Worker (deleted)\n' "$inst" >"$base/old"
+    out="$(run_owner "$owner" "$base" "$base/old" --apply --min-cache-mb 1)"; rc=$?
+    case_check "$([ "$rc" = 0 ] && [ -f "$inst/.cache/pip/blob" ] && grep -Fq 'live=yes reason=worker-running' <<<"$out" && echo 0 || echo 1)" "deleted worker remains live after update"
+    printf '%s\n%s\n' "$base/ps" "$base/old" >"$base/seq"
+    out="$(RC_TEST_PS_SEQ="$base/seq" RC_TEST_PS_SEQ_N="$base/n" PS_STUB="$PS_SEQ_STUB" run_owner "$owner" "$base" "$base/ps" --apply --min-cache-mb 1)"; rc=$?
+    case_check "$([ "$rc" = 0 ] && [ -f "$inst/.cache/pip/blob" ] && grep -Fq 'reason=toctou:worker-running' <<<"$out" && echo 0 || echo 1)" "deleted worker protects the slot on refresh"
+    printf ' 92 dotnet %s/bin.2.330.0/Runner.Worker.dll (deleted)\n' "$inst" >>"$base/ps"
+    out="$(run_owner "$owner" "$base" "$base/ps" --apply --min-cache-mb 1)"; rc=$?
+    case_check "$([ "$rc" = 0 ] && [ -f "$inst/.cache/pip/blob" ] && grep -Fq 'live=yes reason=worker-running' <<<"$out" && echo 0 || echo 1)" "old deleted DLL survives a second pass after bin moves"
+    return $((CASE_FAIL > 0))
+}
+
+case_unknown() {
+    local owner="$1" base inst out rc mode
+    for mode in work malformed unassigned late; do
+        base="$(mktemp -d "$T/unknown.XXXXXX")"
+        inst="$base/gh-runner-a"
+        mk_install "$inst"; mk_cache "$inst" 2; mkdir -p "$base/_cache/pip"
+        : >"$inst/_diag/new.log"
+        : >"$inst/_diag/old.log"; age_path "$inst/_diag/old.log" 10
+        : >"$inst/_work/_temp/old"; age_path "$inst/_work/_temp/old" 10
+        mk_ps "$base/ps" "$inst" idle
+        case "$mode" in
+            work) chmod 000 "$inst/_work"; if [ -r "$inst/_work" ]; then chmod 700 "$inst/_work"; mv "$inst/_work" "$inst/hidden"; ln -s missing "$inst/_work"; fi ;;
+            malformed) printf 'not a process\n' >"$base/ps" ;;
+            unassigned) printf ' 42 /outside/bin.2.338.2/Runner.Worker\n' >>"$base/ps" ;;
+            late) printf ' 42 ./Runner.Worker spawnclient\n' >"$base/late" ;;
+        esac
+        printf '%s\n%s\n' "$base/ps" "$base/late" >"$base/seq"
+        [ "$mode" = late ] || cp "$base/ps" "$base/late"
+        out="$(RC_TEST_PS_SEQ="$base/seq" RC_TEST_PS_SEQ_N="$base/n" PS_STUB="$PS_SEQ_STUB" run_owner "$owner" "$base" "$base/ps" --apply --min-cache-mb 1)"; rc=$?
+        if [ "$mode" = work ] && [ ! -L "$inst/_work" ]; then chmod 700 "$inst/_work"; fi
+        case_check "$([ -f "$inst/_diag/old.log" ] && [ -f "$inst/_diag/new.log" ] && { [ -f "$inst/_work/_temp/old" ] || [ -f "$inst/hidden/_temp/old" ]; } && echo 0 || echo 1)" "$mode keeps scratch and diagnostics"
+        case_check "$([ "$rc" = 3 ] && [ -f "$inst/.cache/pip/blob" ] && [ -d "$base/_cache/pip" ] && grep -Eq 'live=unknown|reason=toctou:unattributed-runner-process' <<<"$out" && echo 0 || echo 1)" "$mode evidence defers both removal paths with a diagnostic"
+    done
+    return $((CASE_FAIL > 0))
+}
+
+# Break work visibility or ps only after an idle reading.
+case_late_unknown() {
+    local owner="$1" base inst out rc mode reason
+    for mode in work malformed; do
+        base="$(mktemp -d "$T/late.XXXXXX")"
+        inst="$base/gh-runner-a"
+        mk_install "$inst"; mk_cache "$inst" 2; mkdir -p "$base/_cache/pip"
+        mk_ps "$base/ps" "$inst" idle
+        cat >"$base/ps-change" <<'PS'
+#!/bin/sh
+base=$(dirname "$0")
+if [ -e "$base/read" ]; then
+    if [ "$CHANGE" = malformed ]; then echo invalid; exit 0; fi
+    if [ -d "$base/gh-runner-a/_work" ]; then
+        mv "$base/gh-runner-a/_work" "$base/hidden" || exit 1
+        ln -s missing "$base/gh-runner-a/_work" || exit 1
+    fi
+fi
+: >"$base/read"
+cat "$RC_TEST_PS_TABLE"
+PS
+        chmod +x "$base/ps-change"
+        out="$(CHANGE="$mode" PS_STUB="$base/ps-change" run_owner "$owner" "$base" "$base/ps" --apply --min-cache-mb 1)"; rc=$?
+        reason=toctou:work-unreadable
+        [ "$mode" = malformed ] && reason=toctou-census-unreadable
+        case_check "$([ "$rc" = 3 ] && grep -Fq 'live=no reason=idle-listener' <<<"$out" && echo 0 || echo 1)" "$mode changes from idle to unknown"
+        case_check "$([ -f "$inst/.cache/pip/blob" ] && grep -Fq "$inst/.cache reason=$reason" <<<"$out" && echo 0 || echo 1)" "$mode refresh protects the installation"
+        case_check "$([ -d "$base/_cache/pip" ] && grep -Fq "$base/_cache/pip reason=$reason" <<<"$out" && echo 0 || echo 1)" "$mode refresh protects the shared entry"
+    done
+    return $((CASE_FAIL > 0))
+}
+expect_pass "late loss of evidence keeps local and shared data" case_late_unknown "$OWNER"
+if apply_mutation "$OWNER" "$T/lost-unknown.sh" 's/\[ "$rc" = 1 \] || return "$rc"/[ "$rc" != 0 ] || return 0/'; then
+    expect_fail "mutant loses a shared consumer with unknown work" case_late_unknown "$T/lost-unknown.sh"
+else
+    bad "stale shared-consumer mutation"
+fi
+
+case_uv() {
+    local owner="$1" base inst out rc mode
+    for mode in idle live; do
+        base="$(mktemp -d "$T/uv.XXXXXX")"
+        inst="$base/gh-runner-a"
+        mk_install "$inst"; mk_cache "$inst" 3
+        mv "$inst/.cache/pip" "$inst/.cache/uv"
+        mkdir -p "$base/_cache/uv"; : >"$base/_cache/uv/lock"
+        mk_ps "$base/ps" "$inst" "$mode"
+        out="$(REAP_RC_LIVE_CACHE_CAP_MB=1 run_owner "$owner" "$base" "$base/ps" --apply --min-cache-mb 1)"; rc=$?
+        case_check "$([ "$rc" = 0 ] && [ -f "$inst/.cache/uv/blob" ] && [ -f "$base/_cache/uv/lock" ] && grep -Fq 'reason=uv-managed' <<<"$out" && echo 0 || echo 1)" "$mode uv trees require managed maintenance"
+    done
+    return $((CASE_FAIL > 0))
+}
+
+expect_pass "versioned workers across accounts" case_versioned "$OWNER"
+expect_pass "unknown at census and recheck" case_unknown "$OWNER"
+expect_pass "defer uv on live, idle and shared paths" case_uv "$OWNER"
+case_no_install() {
+    local owner="$1" base out rc
+    base="$(mktemp -d "$T/empty.XXXXXX")"
+    mkdir -p "$base/_cache/pip"
+    printf ' 1 /sbin/init\n' >"$base/ps"
+    out="$(RC_TEST_PS_TABLE="$base/ps" REAP_RC_PS_BIN="$PS_STUB" \
+        REAP_RC_GLOBS="$base/no-install" REAP_RC_EXPLICIT=0 \
+        REAP_RC_SHARED_GLOBS="$base/_cache" REAP_RC_STATE_DIR="$base/state" \
+        bash "$owner" --apply 2>&1)"; rc=$?
+    case_check "$([ "$rc" = 0 ] && [ -d "$base/_cache/pip" ] && grep -Fq 'reason=no-runner-install' <<<"$out" && echo 0 || echo 1)" "shared data stays on a host without runners"
+    return $((CASE_FAIL > 0))
+}
+expect_pass "no installs, no shared changes" case_no_install "$OWNER"
+
+for mutation in version user population; do
+    check=case_versioned
+    case "$mutation" in
+        version) expr='s@bin(.*)?[$]@bin$@' ;;
+        user) expr='s/"$PS_BIN" -axww/"$PS_BIN" -xww/' ;;
+        population) expr='s/if \[ "$INSTALLS" -eq 0 \]; then/if false; then/'; check=case_no_install ;;
+    esac
+    if apply_mutation "$OWNER" "$T/$mutation.sh" "$expr"; then
+        expect_fail "mutant $mutation removes a required guard" "$check" "$T/$mutation.sh"
+    else
+        bad "stale $mutation mutation"
+    fi
+done
 
 printf '\n──────────────────────────────\n'
 printf 'passed: %s   failed: %s\n' "$PASS" "$FAIL"

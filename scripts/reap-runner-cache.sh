@@ -83,7 +83,9 @@
 # below — which install has a job in flight — is still what decides the work sinks, and the process
 # table is the only witness that can answer it:
 #
-#   * `bin/Runner.Worker` in an install's process list  → a JOB IS RUNNING. Skip.
+#   * A worker in bin or bin.<version>, under any account, protects the slot across updates.
+#   * Unknown worker attribution or unreadable work evidence vetoes whole removal.
+#   * uv owns its cache and lock. Defer the containing directory on both cache paths.
 #   * CONTENT UNDER `_work` WRITTEN WITHIN REAP_RC_JOB_WINDOW_S (default 900 s) → a job is running or
 #     has just started. Skip. ⛔ THIS WITNESS IS ASKED FIRST AND IS ARGV-INDEPENDENT: it used to be
 #     gated BEHIND a literal `$d/bin/Runner.Listener` / `$d/run.sh` argv match, so an install whose
@@ -152,7 +154,7 @@
 #     no new unit env. `0` disables the bound and restores the pre-#4216 skip-whole behaviour.
 #   * OLDEST ENTRIES FIRST, by mtime, and only as far as the excess requires: a unit that fits under
 #     the remaining excess is deleted whole; a unit LARGER than the excess is descended into (the
-#     middle of a 39 GB `uv/` must not be deleted whole to shed 19 GB); a unit that cannot be
+#     middle of a 39 GB `pip/` must not be deleted whole to shed 19 GB); a unit that cannot be
 #     subdivided (a single file) is deleted whole and overshoots — the directory itself remains.
 #   * THE PASS CAP STILL BOUNDS THE RUN. Reclaim from pruning is charged to the same per-pass budget
 #     as every other removal, so a prune stops at `--max-mb` and reports `capped=1 remaining=<n>` for
@@ -651,67 +653,58 @@ stat_census() { # <flavour> <path>... → "<mtime_s> <blocks_512>" per operand, 
 # ── the process census: ONE read for the pass, and a FRESH one before every removal ─────────────
 # A per-install `ps` would be N walks of the same table on a 12-runner box; and a census that cannot
 # answer is not "idle" (see the header), so it is captured once and its failure is sticky.
-# ⛔ `census_read` ASSIGNS NOTHING UNLESS IT SUCCEEDS. A failed read that blanked `CENSUS_TEXT` would
-# leave `proc_has` searching "" — answering "no Runner.Worker found" — which is the DELETE direction,
-# the same fail-open the numeric seams above refuse. The caller decides what a failure MEANS:
-# pass-start sets `CENSUS=unreadable` (the sticky, fail-closed verdict), a re-probe KEEPS the candidate.
+# Keep exact installation roots, never a substring match on an arbitrary argument. A self-update
+# changes the bin symlink while workers can still run from the old (even deleted) directory.
 CENSUS_TEXT=""
 census_read() {
-    # ⛔ `-axo` (not `-eo`): the runner's argv is what identifies the install, and a BSD `ps` without
-    # `-x` omits every process not owned by this session — the listeners on a system unit included.
-    local _t
-    _t="$(tb_timeout "$PS_TIMEOUT" "$PS_BIN" -axo pid=,command= 2>/dev/null)" || return 1
-    [ -n "$_t" ] || return 1
-    CENSUS_TEXT="$_t"
-    return 0
+    local rows
+    # ax includes other accounts and non-terminal jobs. ww prevents truncation of the path.
+    # A restricted Linux procfs can make even a successful all-user ps incomplete.
+    if [[ "$OSTYPE" = linux* ]]; then
+        awk '$2 == "/proc" { seen=1; if ($4 ~ /(^|,)hidepid=([^0,]|0[^,])/) exit 1 }
+             END { if (!seen) exit 1 }' /proc/mounts || return 1
+    fi
+    rows="$(tb_timeout "$PS_TIMEOUT" "$PS_BIN" -axww -o pid=,command= 2>/dev/null |
+        RC_INSTALLS="$INSTALL_DIRS" awk '
+            BEGIN { n = split(ENVIRON["RC_INSTALLS"], dirs, "\n")
+                    for (i = 1; i <= n; i++) known[dirs[i]] = 1 }
+            NF < 2 || $1 !~ /^[0-9]+$/ { exit 1 }
+            {
+                exe = $2
+                if (exe ~ /(^|\/)dotnet$/) {
+                    for (i = 3; i <= NF; i++)
+                        if ($i ~ /(^|\/)Runner\.(Worker|Listener)\.dll$/) { exe = $i; break }
+                }
+                if (exe ~ /\/run\.sh$/) { sub(/\/run\.sh$/, "", exe); print "listener " exe; next }
+                if (exe !~ /(^|\/|\[)Runner\.(Worker|Listener)(\.dll)?\]?$/) next
+                kind = (exe ~ /Runner\.Worker/ ? "worker" : "listener")
+                sub(/\/Runner\.(Worker|Listener)(\.dll)?$/, "", exe)
+                if (!sub(/\/bin(\.[0-9][^\/]*)?$/, "", exe) || !(exe in known)) exe = "?"
+                print kind " " exe
+            }
+            END { if (!NR) exit 1; print "observed" }
+        ')" || return 1
+    [ -n "$rows" ] || return 1
+    CENSUS_TEXT="$rows"
 }
 
-# census_refresh — the TOCTOU probe: RE-READ the table, immediately before a removal.
-# ⛔ This is what makes the header's promise true. Classification runs, then `du` on a 50 GB cache can
-# take minutes; a census read ONCE cannot see a job that started in that window, so a "re-probe" that
-# consults the frozen text (or only the `_work` mtime witness) proves nothing about the process table.
-# One `ps` per removal is the cost, and it is deliberately paid: a `ps` is milliseconds against a `du`
-# that already takes seconds, and the alternative is deleting a live job's cache.
 census_refresh() { census_read; }
 
-# any_live_now — the SHARED root's re-probe question, against the CURRENT (just refreshed) census:
-# is ANY install running a job right now? The shared root is every install's `XDG_CACHE_HOME`, so a
-# single live install anywhere on the box makes it unsafe.
-# ⛔ AND AN EMPTY POPULATION IS NOT AN ANSWER (#4169 review, P3). `for d in $INSTALL_DIRS` with no
-# disclosed install iterates ZERO times and the function then answers "not live" — having read
-# NOTHING — while the caller has just paid for a fresh `census_refresh`. The pass-start Q gate refuses
-# that shape at the PRE-loop position (an unattributed runner process keeps the root), but the
-# per-entry re-probe in `reap_one` reaches this function minutes later, so the same question has to be
-# asked of the SAME fresh census here: with no population, a runner process the pass cannot attribute
-# to any discovered install means liveness is UNKNOWN and the entry is KEPT. A zero-install pass over
-# a box with no runner process at all still answers IDLE — that is a census result, not an absence.
+proc_has() { [[ $'\n'"$CENSUS_TEXT"$'\n' == *$'\n'"$1"$'\n'* ]]; }
+
+# Only 1 authorizes removal. Even one consumer we cannot account for protects the shared root.
 any_live_now() {
     local d rc
-    if [ -n "$INSTALL_DIRS" ]; then
-        for d in $INSTALL_DIRS; do
-            install_live "$d"; rc=$?
-            if [ "$rc" = 0 ]; then return 0; fi
-        done
-        return 1
-    fi
-    if proc_has "Runner.Listener" || proc_has "Runner.Worker"; then
+    for d in $INSTALL_DIRS; do
+        install_live "$d"; rc=$?
+        [ "$rc" = 1 ] || return "$rc"
+    done
+    if proc_has "listener ?" || proc_has "worker ?"; then
         LIVE_REASON="unattributed-runner-process"
-        return 0
+        return 2
     fi
     return 1
 }
-
-# proc_has <token> — 0 when some process's command line mentions <token>.
-# The table is one process per line, so a plain fixed-string search per token is exact enough: an
-# install path is unique on the box, and a false POSITIVE here only KEEPS a cache (the safe direction).
-# ⛔ NOT `printf … | grep -q` (#841/#861). This file runs under `pipefail`, so a builtin writer that
-# takes SIGPIPE when `grep -q` exits early makes the PIPELINE non-zero — and the direction that matters
-# here is the FALSE NEGATIVE: "no Runner.Worker found" is what authorises deleting a live job's cache.
-# A here-string is a temp file, so there is no second process to signal.
-# newest_mtime_under — DELETED by the #4169 review's P1 fix. It read the mtime of `_work/_temp` itself,
-# i.e. of a directory this class deletes into, so `rm` of one scratch entry made the next one look like a
-# running job. The witness is `work_witness_newest` below, which asks what a JOB WROTE.
-proc_has() { grep -F -q -- "$1" <<<"$CENSUS_TEXT"; }
 
 # work_witness_newest <work-dir> — the newest mtime a JOB WROTE under `_work`, never the mtime of the
 # directory this class deletes into (#4169 review, P1). ⛔ IT REPLACES `newest_mtime_under "$d/_work"`
@@ -738,18 +731,19 @@ proc_has() { grep -F -q -- "$1" <<<"$CENSUS_TEXT"; }
 # gate) already protects on a healthy box.
 work_witness_newest() {
     local d="$1" f c m best=0
-    [ -d "$d" ] || { printf '0'; return 0; }
+    [ -d "$d" ] && [ -r "$d" ] && [ -x "$d" ] && [ ! -L "$d" ] || return 1
     for f in "$d"/*; do
         [ -e "$f" ] || [ -L "$f" ] || continue
         if [ "$f" = "$d/_temp" ]; then
+            [ -d "$f" ] && [ -r "$f" ] && [ -x "$f" ] && [ ! -L "$f" ] || return 1
             for c in "$f"/*; do
                 [ -e "$c" ] || [ -L "$c" ] || continue
-                m="$(mtime_of "$c")" || continue
+                m="$(mtime_of "$c")" || return 1
                 [ "$m" -gt "$best" ] && best="$m"
             done
             continue
         fi
-        m="$(mtime_of "$f")" || continue
+        m="$(mtime_of "$f")" || return 1
         [ "$m" -gt "$best" ] && best="$m"
     done
     printf '%s' "$best"
@@ -770,7 +764,7 @@ install_live() {
     if [ "$CENSUS" != "ok" ]; then LIVE_REASON="census-unreadable"; return 2; fi
     # A JOB IN FLIGHT is the decisive witness: Actions spawns one `Runner.Worker` per job, so its
     # presence means the install's cache is being read right now.
-    if proc_has "$d/bin/Runner.Worker" || proc_has "$d/bin/Runner.Worker.dll"; then
+    if proc_has "worker $d"; then
         LIVE_REASON="worker-running"; return 0
     fi
     # ⛔ THE `_work` WITNESS IS ARGV-INDEPENDENT AND IS ASKED FIRST (#4169 review). It was gated BEHIND
@@ -783,11 +777,12 @@ install_live() {
     # ⛔ AND IT ASKS A WITNESS THIS CLASS CANNOT PERTURB (`work_witness`): this very function is the
     # pre-removal re-probe, and re-deriving the freshness of the SINK'S OWN directory between two
     # removals made the class skip its own remaining candidates (#4169 review, P1).
-    newest="$(work_witness "$d")"
+    if proc_has "worker ?"; then LIVE_REASON="unattributed-runner-process"; return 2; fi
+    if ! newest="$(work_witness "$d")"; then LIVE_REASON="work-unreadable"; return 2; fi
     if [ "${newest:-0}" -gt 0 ] && [ "$(( $(now) - newest ))" -le "$JOB_WINDOW_S" ]; then
         LIVE_REASON="busy-work"; return 0
     fi
-    if proc_has "$d/bin/Runner.Listener" || proc_has "$d/run.sh"; then
+    if proc_has "listener $d"; then
         # A listener with nothing fresh under `_work` is BETWEEN jobs: the cache is idle, and the next
         # job re-downloads what it needs. Reap.
         LIVE_REASON="idle-listener"; return 1
@@ -826,6 +821,8 @@ cap_reached() {
 # whose question is the population's (any install live), because that root is not one install's.
 reap_one() {
     local path="$1" size="$2" kind="$3" install="$4" _live _pending _q _arc
+    # A per-candidate refresh must not replace the pass-start evidence for later slots.
+    local CENSUS_TEXT="$CENSUS_TEXT"
     # ⛔ AN UNSIZED CANDIDATE CLAIMS THE WHOLE CAP (#4169 review, P3). `${size%%[!0-9]*}` collapsed
     # every `?` (a `du` that timed out on a 40–50 GB tree) to 0, so such a pass was uncapped: the cap
     # promised in the docs bounded nothing on exactly the population it was written for.
@@ -857,28 +854,35 @@ reap_one() {
         return 0
     fi
     if [ "$install" = "-" ]; then
-        # The SHARED root: the question is the POPULATION's, not one install's.
-        if any_live_now; then
-            SKIPPED_LIVE=$((SKIPPED_LIVE + 1))
-            log_line "SKIPPED-LIVE $path reason=toctou:${LIVE_REASON:-an-install-has-a-job-running} (an install started a job during the pass; re-probed immediately before removal, NOT removed)"
-            return 0
-        fi
-    elif [ -n "$install" ]; then
+        any_live_now; _live=$?
+    else
         install_live "$install"; _live=$?
-        case "$_live" in
-            0) SKIPPED_LIVE=$((SKIPPED_LIVE + 1))
-               log_line "SKIPPED-LIVE $path reason=toctou:${LIVE_REASON} (a job started during the pass; re-probed immediately before removal, NOT removed)"
-               return 0 ;;
-            # ⛔ NO `2` ARM HERE ON PURPOSE. `install_live` answers 2 only for an unreadable census, and
-            # that case was just refused by the refresh above (and, at pass start, by `sweep_install`
-            # before it ever reaches this call) — so a `2` arm here is unreachable dead code that reads
-            # as a gate. The live arm and the refresh-failure arm are the two that can happen.
-        esac
     fi
+    case "$_live" in
+        1) ;;
+        0) SKIPPED_LIVE=$((SKIPPED_LIVE + 1))
+           log_line "SKIPPED-LIVE $path reason=toctou:${LIVE_REASON} (a job started during the pass)"
+           return 0 ;;
+        *) UNMEASURABLE=$((UNMEASURABLE + 1))
+           log_line "KEPT   $path reason=toctou:${LIVE_REASON} live=unknown"
+           return 0 ;;
+    esac
     if [ ! -e "$path" ] && [ ! -L "$path" ]; then
         GONE=$((GONE + 1))
         log_line "GONE   $path reason=vanished-at-removal (nothing removed by this class, and not an abstention)"
         return 0
+    fi
+    if [ "$kind" = cache ]; then
+        if [ -L "$path" ] || [ ! -x "$path" ]; then
+            UNMEASURABLE=$((UNMEASURABLE + 1))
+            log_line "KEPT   $path reason=cache-unreadable"
+            return 0
+        fi
+        if [ -e "$path/uv" ] || [ -L "$path/uv" ]; then
+            KEPT=$((KEPT + 1))
+            log_line "KEPT   $path reason=uv-managed"
+            return 0
+        fi
     fi
     # ⛔ RENAME FIRST, THEN FREE (#4169 review, P2). The probe above is only correct up to this
     # syscall: without it the window was the whole recursive delete — minutes on a 21–50 GB tree —
@@ -919,7 +923,7 @@ reap_one() {
 #     become the load problem the cap exists to prevent.
 
 # PRUNE_MAX_DEPTH — how far the descent may go before a unit is deleted whole. A cache is shallow
-# (`uv/archive-v0/<hash>`, `go-build/ab/<hash>`, `pip/http-v2/<a>/<b>`), so 8 is far past any real
+# (`go-build/ab/<hash>`, `pip/http-v2/<a>/<b>`), so 8 is far past any real
 # layout; past it, deleting the unit whole is the disclosed OVERSHOOT (bounded by one subtree) rather
 # than an unbounded walk of a tree nobody has measured.
 PRUNE_MAX_DEPTH=8
@@ -936,6 +940,7 @@ prune_walk() {
     listing="$PW_TMP/list.$PW_SEQ"
     if ! : >"$listing" 2>/dev/null; then PW_STOP="listing-failed"; return 0; fi
     for e in "$dir"/*; do
+        [ "$e" != "$dir/uv" ] || continue
         [ -e "$e" ] || [ -L "$e" ] || continue
         if [ -L "$e" ]; then
             KEPT=$((KEPT + 1))
@@ -986,7 +991,7 @@ prune_walk() {
             continue
         fi
         # THE UNIT IS BIGGER THAN WHAT THE PRUNE STILL HAS TO SHED → DESCEND rather than delete it
-        # whole: shedding 19 GB from a 39 GB install must not mean deleting a 30 GB `uv/` tree.
+        # whole: shedding 19 GB from a 39 GB install must not mean deleting a 30 GB `pip/` tree.
         prune_walk "$e" "$((depth + 1))"
         # ...and take the husk when the descent emptied it, so its own blocks are credited too.
         rmdir -- "$e" 2>/dev/null || true
@@ -1215,6 +1220,7 @@ sweep_install() { # <install-dir>
     # pass over the population: two reads of the same answer is how the shared root's gate and the
     # per-install verdict drift apart.
     [ "$live" = 0 ] && ANY_LIVE=1
+    [ "$live" = 2 ] && ANY_UNKNOWN=1
     reading="INSTALL ${d} cache_mb=$( [ -n "$_defer" ] && printf 'not-measured(%s)' "$_defer" || printf '%s' "${sz:-?}" ) live=$( [ "$live" = 0 ] && printf yes || { [ "$live" = 2 ] && printf unknown || printf no; } ) reason=${LIVE_REASON}"
     READINGS="${READINGS}${READINGS:+
 }${reading}"
@@ -1226,15 +1232,31 @@ sweep_install() { # <install-dir>
     # oldest entries down to the bound and leaves the directory and its newest entries). Every other
     # sink under this install — `_work/_temp`, `_diag` — is still skipped WHOLE while a job is in
     # flight, because there a live holder means work that cannot be re-downloaded.
+    # A rename of the parent also removes uv's lock. Leave the entire cache to uv maintenance.
+    if [ "$live" != 2 ] && [ -d "$cache" ] && [ ! -L "$cache" ] && [ ! -x "$cache" ]; then
+        UNMEASURABLE=$((UNMEASURABLE + 1))
+        log_line "KEPT   $cache reason=cache-unreadable"
+        return 0
+    fi
+    if [ "$live" != 2 ] && [ ! -L "$cache" ] && { [ -e "$cache/uv" ] || [ -L "$cache/uv" ]; }; then
+        KEPT=$((KEPT + 1))
+        log_line "KEPT   $cache reason=uv-managed"
+        if [ "$live" = 0 ]; then
+            SKIPPED_LIVE=$((SKIPPED_LIVE + 1))
+        else
+            SCRATCH_PENDING="${SCRATCH_PENDING}${d}
+"
+        fi
+        return 0
+    fi
     if [ "$live" = 0 ]; then
         live_cache_prune "$d" "$cache" "${sz:-}" "${_press_state:-none}" "$LIVE_REASON"
         return 0
     fi
     if [ "$live" = 2 ]; then
-        # The census could not answer. Nothing under this install may be removed, and the pass is not
-        # allowed to call that "nothing to do" — `CENSUS` is already `unreadable` and the exit is 3.
+        # An unreadable workdir can invalidate one slot even when ps succeeded.
         UNMEASURABLE=$((UNMEASURABLE + 1))
-        log_line "KEPT   $d reason=census-unreadable (liveness UNKNOWN, so neither its cache nor its scratch may be removed)"
+        log_line "KEPT   $d reason=$LIVE_REASON (liveness UNKNOWN, so neither its cache nor its scratch may be removed)"
         return 0
     fi
 
@@ -1469,6 +1491,7 @@ sweep_scratch() { # <install-dir>
 # may only be reaped when NO install has a job in flight. Reaped only after the install sweep, so the
 # answer it needs (`ANY_LIVE`) is already known.
 ANY_LIVE=0
+ANY_UNKNOWN=0
 sweep_shared() {
     local root="$1" sz e sz2 is_inst free_mb
     [ -d "$root" ] || return 0
@@ -1518,19 +1541,25 @@ sweep_shared() {
     # number contradicting itself in a PR whose heading is "the numbers are printed, not implied".
     sz="$(du_mb "$root")" || sz=""
     case "$sz" in ''|*[!0-9]*) ;; *) CACHE_TOTAL_MB=$((CACHE_TOTAL_MB + sz)) ;; esac   # shared-root reading joins the class total
-    # ⛔ THE LIVENESS GATE MUST NOT BE VACUOUS (#4169 review, BLOCKING). `any_live_now` walks
-    # `$INSTALL_DIRS`, so with NO install discovered it answers "not live" WITHOUT READING ANYTHING —
-    # and this arm then emptied the root every install on the box shares, on the word of a question it
-    # never asked. When the population is empty the witness is the CENSUS instead: a runner process the
-    # pass cannot attribute to any discovered install means an install lives OUTSIDE the globs and may be
-    # reading this root right now, so liveness is UNKNOWN and nothing is removed. A census carrying no
-    # runner process at all is a real proof (not an absence of evidence) that nothing can be using it.
     if [ "$INSTALLS" -eq 0 ]; then
-        if proc_has "Runner.Listener" || proc_has "Runner.Worker"; then
+        if proc_has "listener ?" || proc_has "worker ?"; then
             UNMEASURABLE=$((UNMEASURABLE + 1))
-            log_line "KEPT   $root reason=unattributed-runner-process (no install matched this pass's globs, but the process census carries a Runner.Listener/Runner.Worker that no discovered install accounts for — an install OUTSIDE those globs may be using this SHARED root, so its liveness is UNKNOWN and nothing under it was touched)"
-            return 0
+            log_line "KEPT   $root reason=unattributed-runner-process live=unknown"
+        else
+            KEPT=$((KEPT + 1))
+            log_line "KEPT   $root reason=no-runner-install"
         fi
+        return 0
+    fi
+    if [ "${root##*/}" = uv ]; then
+        KEPT=$((KEPT + 1))
+        log_line "KEPT   $root reason=uv-managed"
+        return 0
+    fi
+    if [ "$ANY_UNKNOWN" = 1 ] || proc_has "listener ?" || proc_has "worker ?"; then
+        UNMEASURABLE=$((UNMEASURABLE + 1))
+        log_line "KEPT   $root reason=unknown-shared-consumer live=unknown"
+        return 0
     fi
     # ⛔ PRESSURE-GATED, NOT AGE-GATED (#4169 review, P3). This root has no size bound of its own, so an
     # unconditional sweep on the HOURLY pass empties a warm machine-wide cache on a box with hundreds of
@@ -1574,6 +1603,11 @@ sweep_shared() {
     for e in "$root"/*; do
         [ -e "$e" ] || [ -L "$e" ] || continue
         [ -L "$e" ] && { KEPT=$((KEPT + 1)); log_line "KEPT   $e reason=symlink (never followed in a delete path)"; continue; }
+        if [ "$e" = "$root/uv" ]; then
+            KEPT=$((KEPT + 1))
+            log_line "KEPT   $e reason=uv-managed"
+            continue
+        fi
         sz2="$(du_mb "$e")" || sz2=""
         reap_one "$e" "${sz2:-?}" shared-cache "-"
     done
@@ -1635,9 +1669,9 @@ mkdir -p "$STATE_DIR" "$(dirname "$LOG_FILE")" 2>/dev/null || true
 
 log_line "reap-runner-cache: mode=$( is_dry && printf dry-run || printf apply ) install_globs='$RC_GLOBS' shared_globs='$SHARED_GLOBS' min_cache_mb=${MIN_CACHE_MB} scratch_days=${SCRATCH_DAYS} log_days=${LOG_DAYS} job_window=${JOB_WINDOW_S}s max_mb=${MAX_MB} live_cache_cap_mb=${LIVE_CACHE_CAP_MB} install_trigger_free_mb=${INSTALL_TRIGGER_FREE_MB} shared_trigger_free_mb=${SHARED_TRIGGER_FREE_MB}"
 
-census_read || { CENSUS="unreadable"; log_line "reap-runner-cache: ⛔ CENSUS UNREADABLE — '$PS_BIN -axo pid=,command=' did not answer, so no install's liveness can be proved. NOTHING will be removed and this pass is FAIL-CLOSED (a cache deleted under a live job fails the job)."; }
-
 discover
+census_read || { CENSUS="unreadable"; log_line "reap-runner-cache: ⛔ CENSUS UNREADABLE — '$PS_BIN -axww -o pid=,command=' did not answer, so no install's liveness can be proved. NOTHING will be removed and this pass is FAIL-CLOSED (a cache deleted under a live job fails the job)."; }
+
 if [ -z "$INSTALL_DIRS" ]; then
     if [ "$RC_EXPLICIT" = 1 ]; then
         # ⛔ "MATCHED NO INSTALL" IS THE REFUSAL, NOT "MATCHED NO DIRECTORY" (#4169 review, BLOCKING).
