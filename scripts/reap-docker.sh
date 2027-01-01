@@ -872,10 +872,16 @@ arm4_reap_aged_unused_images() {
     fi
     [ -n "$img_listing" ] || return 0
 
-    used_cids="$(dk ps -a --no-trunc --format '{{.ID}}' 2>/dev/null)"; _pcrc=$?
+    # Validate before command substitution strips blank rows. A prefix cannot
+    # match the full ID in the missing-container recheck.
+    used_cids="$(dk ps -a --no-trunc --format '{{.ID}}' 2>/dev/null | LC_ALL=C awk '
+        length($0) != 64 || /[^0-9a-f]/ || seen[$0]++ { invalid = 1 }
+        { print }
+        END { if (invalid) exit 1 }
+    ')"; _pcrc=$?
     if [ "$_pcrc" -ne 0 ]; then
         UNMEASURABLE=$((UNMEASURABLE + 1))
-        log_line "reap-docker: ⚠️  ARM4 explicit image scan SKIPPED — 'docker ps -a' IDs unreadable (rc=${_pcrc}); refusing to delete images"
+        log_line "reap-docker: ⚠️  ARM4 explicit image scan SKIPPED — 'docker ps -a' IDs unreadable, malformed or duplicate (rc=${_pcrc}); refusing to delete images"
         return 0
     fi
     used_img_refs="$(dk ps -a --no-trunc --format '{{.Image}}' 2>/dev/null)"; _prrc=$?
