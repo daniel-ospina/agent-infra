@@ -5,6 +5,7 @@ umask 077
 here="$(cd "$(dirname "$0")" && pwd -P)"
 base="$(mktemp -d "${TMPDIR:-/tmp}/scratch-test.XXXXXXXX")"
 trap 'rm -rf "$base"' EXIT
+base="$(cd "$base" && pwd -P)"
 # A second readable process must never mask a missing argv-only holder.
 python3 -IB - "$here" "$base" <<'PY'
 import itertools, os, pathlib, subprocess, sys
@@ -57,6 +58,14 @@ for sep, inside in itertools.product((" ", "\t", "\n", "-"), (False, True)):
     raw = b"wait\0" + b"\0".join(map(os.fsencode, args)) + b"\0"
     cmdline.write_bytes(raw)
     check("proc " + repr(root.name), linux, 0)
+    if sys.platform == "linux" and sep == "-" and inside:
+        # The holder disappears between the argv read and the link walk.
+        missing = proc / "99999999"
+        cmdline.parent.rename(missing)
+        (missing / "cmdline").write_bytes(b"wait\0/proc/self/cwd/uv-rel.lock\0")
+        check("missing holder cwd", linux, 3)
+        missing.rename(cmdline.parent)
+        cmdline.write_bytes(raw)
     with subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)", *args], cwd=cwd) as holder:
         try:
             pids = [os.getpid(), holder.pid]
@@ -69,6 +78,7 @@ for sep, inside in itertools.product((" ", "\t", "\n", "-"), (False, True)):
             check("portable " + repr(root.name), portable, 0)
             if sep == "-" and inside:
                 for label, data in (("missing pid", first), ("partial row", first + second[:-1]),
+                                    ("unterminated extra pid", first + second + b"  99999999"),
                                     ("malformed row", first + b"?\n"), ("empty ps", b"")):
                     ps.write_bytes(data)
                     check(label, portable, 3)
@@ -101,9 +111,9 @@ here, root = (pathlib.Path(x).resolve() for x in sys.argv[1:])
 owner = here / "reap-tmp-scratch.sh"
 old = time.time() - 172800
 
-def run(code, *args, **settings):
+def run(code, *args, cwd=None, **settings):
     p = subprocess.run(["bash", str(owner), *args], text=True, stdout=subprocess.PIPE,
-                       stderr=subprocess.STDOUT, env=dict(os.environ, **settings))
+                       stderr=subprocess.STDOUT, cwd=cwd, env=dict(os.environ, **settings))
     print(p.stdout, end="")
     assert p.returncode == code, (p.returncode, code)
     assert p.stdout.count("SUMMARY class=tmp-scratch ") == 1
@@ -111,6 +121,44 @@ def run(code, *args, **settings):
 
 def age(path):
     os.utime(path, (old, old), follow_symlinks=False)
+
+base = root.parent / "roots"
+outside = base / "outside"
+(outside / "child" / "sub").mkdir(parents=True)
+(base / "intended").mkdir()
+(base / "alias").symlink_to(outside)
+(base / "intended" / "alias").symlink_to(outside / "child")
+for spelling, target in (("alias", outside), ("alias/.", outside), ("intended/alias/..", outside),
+                         ("intended/alias/sub", outside / "child" / "sub"), ("outside/child/..", outside)):
+    candidate = target / "uv-outside.lock"
+    candidate.touch()
+    age(candidate)
+    for path in (str(base) + "/" + spelling, spelling):
+        output = run(3, "--apply", "--root", path, cwd=base)
+        assert "census=unreadable candidates=? reaped=?" in output and candidate.is_file(), path
+        assert "REMOVED " not in output
+output = run(0, "--apply", "--root", "outside/./child/sub", cwd=base)
+assert "reaped=1 " in output and not (outside / "child" / "sub" / "uv-outside.lock").exists()
+print("PASS scratch root components")
+
+if sys.platform == "linux":
+    (root / "alias").symlink_to("/proc/self/cwd")
+    held, idle = root / "uv-held.lock", root / "uv-idle.lock"
+    for prefix in ("/proc/self/cwd", "/proc/thread-self/cwd", "alias"):
+        for file in (held, idle):
+            file.touch()
+            age(file)
+        arg = prefix + "/" + held.name
+        with subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)", arg], cwd=root) as holder:
+            try:
+                output = run(0, "--apply")
+                assert holder.poll() is None and held.is_file() and not idle.exists(), arg
+                assert "candidates=1 reaped=1 kept=1 " in output, arg
+            finally:
+                holder.terminate()
+        print("PASS holder", arg)
+    held.unlink()
+    (root / "alias").unlink()
 
 def tree(name):
     d = root / name

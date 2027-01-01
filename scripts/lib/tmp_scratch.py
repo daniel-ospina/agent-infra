@@ -346,7 +346,7 @@ def process_args():
                 raise ValueError("incomplete kernel argv census")
             for pid, args in argv.items():
                 if args is not None:
-                    yield population[pid][0], None, args
+                    yield pid, population[pid][0], None, args
             return
         proc = "/proc"
     else:
@@ -377,14 +377,14 @@ def process_args():
                     raise
                 time.sleep(0.02)
                 continue
-            yield cwd, exe, os.fsdecode(data[:-1]).split("\0")
+            yield pid, cwd, exe, os.fsdecode(data[:-1]).split("\0")
             break
 
 
 def shared_paths(root):
     paths = set()
 
-    def remember(value):
+    def remember(value, aliases):
         # Naming a link uses both the link itself and the target. On macOS
         # keep the spelling inside the physical /private/tmp tree as well.
         if not value.startswith("/"):
@@ -401,9 +401,19 @@ def shared_paths(root):
             if part == "..":
                 prefix = os.path.dirname(prefix)
                 continue
-            prefix = os.path.join(prefix, part)
+            parent = prefix
+            prefix = os.path.join(parent, part)
             paths.add(prefix)
-            if os.path.islink(prefix):
+            # A symlink target can introduce self just as an argument can.
+            # Reading either magic link here would select the reaper.
+            if prefix in aliases:
+                prefix = aliases[prefix]
+                paths.add(prefix)
+                continue
+            # islink suppresses lookup errors. Required holder links must
+            # instead fail the census if the kernel cannot supply a target.
+            required = part in ("cwd", "exe", "root") and parent in aliases.values()
+            if required or os.path.islink(prefix):
                 links += 1
                 if links > 40:
                     break
@@ -411,17 +421,20 @@ def shared_paths(root):
                 prefix = "/" if target.startswith("/") else os.path.dirname(prefix)
                 parts.extend(target.split("/")[::-1])
 
-    for cwd, exe, argv in process_args():
+    for pid, cwd, exe, argv in process_args():
         if not cwd.startswith("/") or not argv or (exe is not None and not exe.startswith("/")):
             raise ValueError("incomplete process record")
-        remember(cwd)
+        aliases = {}
+        if sys.platform == "linux":
+            aliases = {"/proc/self": f"/proc/{pid}", "/proc/thread-self": f"/proc/{pid}/task/{pid}"}
+        remember(cwd, aliases)
         if exe:
-            remember(exe)
+            remember(exe, aliases)
         for token in argv:
             # The first '=' can introduce a value or be part of a path.
-            remember(os.path.join(cwd, token))
+            remember(os.path.join(cwd, token), aliases)
             if "=" in token:
-                remember(os.path.join(cwd, token.partition("=")[2]))
+                remember(os.path.join(cwd, token.partition("=")[2]), aliases)
     if not paths:
         raise ValueError("empty shared census")
     return paths
@@ -514,18 +527,41 @@ def walk_checked(parent, name, node, delete):
         os.unlink(name, dir_fd=parent)
 
 
+@contextlib.contextmanager
+def open_root(root):
+    if not root or ".." in root.split("/"):
+        raise ValueError("unsafe root")
+    absolute = os.path.isabs(root)
+    fd = os.open("/" if absolute else ".", DIRECTORY)
+    try:
+        path = "/" if absolute else os.getcwd()
+        if sys.platform == "darwin" and root == "/tmp":
+            if os.readlink("tmp", dir_fd=fd) != "private/tmp":
+                raise ValueError("unexpected tmp alias")
+            root = "/private/tmp"
+        # O_NOFOLLOW protects only the last component of each open.
+        for part in root.split("/"):
+            if part in ("", "."):
+                continue
+            child = os.open(part, DIRECTORY, dir_fd=fd)
+            os.close(fd)
+            fd = child
+            path = os.path.join(path, part)
+        if path == "/":
+            raise ValueError("unsafe root")
+        yield path, fd
+    finally:
+        os.close(fd)
+
+
 def sweep(root, mode, seconds):
     if mode not in ("dry-run", "apply") or int(seconds) <= 0:
         raise ValueError("invalid mode or age")
-    if not os.path.isabs(root) or (os.path.islink(root.rstrip("/")) and
-                                   not (sys.platform == "darwin" and root == "/tmp")):
-        raise ValueError("unsafe root")
-    if root == "/tmp" and sys.platform == "darwin" and os.path.realpath(root) != "/private/tmp":
-        raise ValueError("unexpected tmp alias")
-    root = os.path.realpath(root)
-    if root == "/":
-        raise ValueError("unsafe root")
-    fd = os.open(root, DIRECTORY)
+    with open_root(root) as (path, fd):
+        return sweep_directory(path, fd, mode, seconds)
+
+
+def sweep_directory(root, fd, mode, seconds):
     try:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except OSError as e:
@@ -556,8 +592,9 @@ def sweep(root, mode, seconds):
             final_paths, final_ids = census()
             if protected(path, final_paths) or live(node, final_ids):
                 raise Keep("late-holder")
-            if not os.path.samestat(os.stat(root), os.fstat(fd)):
-                raise ValueError("root changed")
+            with open_root(root) as (_, current):
+                if not os.path.samestat(os.fstat(current), os.fstat(fd)):
+                    raise ValueError("root changed")
             walk_checked(fd, name, node, False)
         except Keep as e:
             kept += 1
