@@ -922,13 +922,11 @@ reap_one() {
     fi
     local boundary="${path%/*}"
     [ "$kind" = cache ] && boundary="$path"
-    # A worker may start during the recursive check, or a managed
-    # descendant may appear during the worker refresh.
-    if [ -d "$path" ]; then
-        defer_managed_cache "$path" && return 0
-        still_idle "$path" "$install" || return 0
-    fi
+    # The subtree scan can take minutes. Refresh liveness afterwards,
+    # then check only direct markers and ancestors before the rename.
     defer_removal "$path" "$boundary" && return 0
+    still_idle "$path" "$install" || return 0
+    defer_removal "$path" "$boundary" direct && return 0
     # ⛔ RENAME FIRST, THEN FREE (#4169 review, P2). The probe above is only correct up to this
     # syscall: without it the window was the whole recursive delete — minutes on a 21–50 GB tree —
     # and a job that started inside it read a half-deleted cache, which is the failing job this class
@@ -1238,6 +1236,7 @@ cache_managed() {
     # Shared entries are checked separately. A managed sibling cannot block all reclamation.
     [ "${2:-}" != shared ] || return 1
     if [ -e "$path/uv" ] || [ -L "$path/uv" ]; then return 0; fi
+    [ "${2:-}" != direct ] || return 1
     tags="$(tb_timeout "$DU_TIMEOUT" find "$path" \( -name CACHEDIR.TAG -o -type d -name uv \) -print 2>/dev/null)" || return 2
     [ -n "$tags" ]
 }
@@ -1261,7 +1260,7 @@ defer_removal() {
         "$boundary"|"$boundary"/*) ;;
         *) UNMEASURABLE=$((UNMEASURABLE + 1)); log_line "KEPT   $path reason=outside-cache"; return 0 ;;
     esac
-    defer_managed_cache "$path" && return 0
+    defer_managed_cache "$path" "${3:-}" && return 0
     while [ "$path" != "$boundary" ]; do
         path="${path%/*}"
         defer_managed_cache "$path" shared && return 0

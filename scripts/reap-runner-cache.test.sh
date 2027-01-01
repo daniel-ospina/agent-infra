@@ -2438,7 +2438,7 @@ case_no_install() {
 expect_pass "no installs, no shared changes" case_no_install "$OWNER"
 
 case_final_edges() {
-    local owner="$1" base inst out rc
+    local owner="$1" base inst out rc read_at tag
     base="$(mktemp -d "$T/edges.XXXXXX")"
     inst="$base/gh-runner-a"; mk_install "$inst"; mk_cache "$inst" 2
     printf '#!/bin/sh\nexit 0\n' >"$base/tool"; chmod +x "$base/tool"
@@ -2446,19 +2446,28 @@ case_final_edges() {
     out="$(run_owner "$owner" "$base" "$base/ps" --apply --min-cache-mb 1)"; rc=$?
     case_check "$([ "$rc" = 3 ] && grep -Fq 'live=unknown' <<<"$out" && [ -f "$inst/.cache/pip/blob" ] && echo 0 || echo 1)" \
         "an executable prefix cannot disprove an ambiguous worker alias (rc=$rc)"
-    mk_cache "$inst" 2; mk_ps "$base/ps" "$inst" idle
     cat >"$base/last-ps" <<'STUB'
 #!/bin/sh
 echo x >>"$RC_TEST_PS_TABLE.read"
-if [ "$(wc -l <"$RC_TEST_PS_TABLE.read")" -ge 3 ]; then
-    : >"$SLOT/.cache/pip/CACHEDIR.TAG"
+if [ "$(wc -l <"$RC_TEST_PS_TABLE.read")" -eq "$READ_AT" ]; then
+    : >"$TAG"
 fi
 cat "$RC_TEST_PS_TABLE"
 STUB
     chmod +x "$base/last-ps"
-    out="$(SLOT="$inst" PS_STUB="$base/last-ps" run_owner "$owner" "$base" "$base/ps" --apply --min-cache-mb 1)"; rc=$?
-    case_check "$([ "$rc" = 0 ] && [ -f "$inst/.cache/pip/CACHEDIR.TAG" ] && [ -f "$inst/.cache/pip/blob" ] && echo 0 || echo 1)" \
-        "a descendant tagged during the last census is kept (rc=$rc)"
+    # Read 1 selects the candidate. Reads 2 and 3 bracket the recursive scan.
+    for read_at in 2 3; do
+        inst="$base/slot-$read_at/gh-runner-a"; mk_install "$inst"; mk_cache "$inst" 2
+        mk_ps "$base/ps" "$inst" idle
+        : >"$base/ps.read"
+        tag="$inst/.cache/CACHEDIR.TAG"
+        [ "$read_at" = 2 ] && tag="$inst/.cache/pip/CACHEDIR.TAG"
+        out="$(READ_AT="$read_at" TAG="$tag" PS_STUB="$base/last-ps" \
+            run_owner "$owner" "${inst%/*}" "$base/ps" --apply --min-cache-mb 1)"; rc=$?
+        case_check "$([ "$rc" = 0 ] && [ -f "$tag" ] && [ -f "$inst/.cache/pip/blob" ] &&
+            grep -Fq 'reason=uv-managed' <<<"$out" && echo 0 || echo 1)" \
+            "a tag at ${tag#"$inst"/} during census $read_at protects the cache (rc=$rc)"
+    done
     return $((CASE_FAIL > 0))
 }
 expect_pass "final boundaries" case_final_edges "$OWNER"
@@ -2573,24 +2582,33 @@ STUB
 }
 
 case_scan_worker() {
-    local owner="$1" base inst out rc
+    local owner="$1" after="$2" base inst out rc
     base="$(mktemp -d "$T/scan.XXXXXX")"
     inst="$base/gh-runner-a"; mk_install "$inst"; mk_cache "$inst" 2
     mk_ps "$base/ps" "$inst" idle
+    mk_ps "$base/idle" "$inst" idle
+    printf '%s\n' "$base/ps" >"$base/seq"
     cat >"$base/find" <<'STUB'
 #!/bin/sh
-if [ -f "$RC_TEST_PS_TABLE.scanned" ]; then
+if [ "$1" = "$SLOT/.cache" ] && [ "$(cat "$RC_TEST_PS_SEQ_N")" -ge "$AFTER" ]; then
     printf ' 91 %s/bin/Runner.Worker spawnclient\n' "$SLOT" >>"$RC_TEST_PS_TABLE"
 fi
-: >"$RC_TEST_PS_TABLE.scanned"
 exec "$REAL_FIND" "$@"
 STUB
     chmod +x "$base/find"
-    out="$(REAL_FIND="$(command -v find)" PATH="$base:$PATH" SLOT="$inst" \
+    out="$(REAL_FIND="$(command -v find)" PATH="$base:$PATH" SLOT="$inst" AFTER="$after" \
+        PS_STUB="$PS_SEQ_STUB" RC_TEST_PS_SEQ="$base/seq" RC_TEST_PS_SEQ_N="$base/reads" \
         run_owner "$owner" "$base" "$base/ps" --apply --min-cache-mb 1)"; rc=$?
-    case_check "$([ "$rc" = 0 ] && [ -f "$inst/.cache/pip/blob" ] &&
-        grep -Fq 'reason=toctou:worker-running' <<<"$out" && echo 0 || echo 1)" \
-        "a worker arriving during the final recursive tag scan protects its cache"
+    if [ "$after" = 2 ]; then
+        case_check "$([ "$rc" = 0 ] && [ -f "$inst/.cache/pip/blob" ] &&
+            grep -Fq 'reason=toctou:worker-running' <<<"$out" && grep -Fq 'reaped=0' <<<"$out" && echo 0 || echo 1)" \
+            "a worker starting during the recursive scan in reap_one keeps its cache"
+    else
+        # A second walk would start a worker after the last chance to observe it.
+        case_check "$([ "$rc" = 0 ] && [ "$(cat "$base/reads")" = 3 ] &&
+            cmp -s "$base/idle" "$base/ps" && [ ! -e "$inst/.cache" ] && grep -Fq 'reaped=1' <<<"$out" && echo 0 || echo 1)" \
+            "an idle cache is reclaimed without another recursive scan after the final census"
+    fi
     return $((CASE_FAIL > 0))
 }
 
@@ -2631,7 +2649,8 @@ expect_pass "whitespace in worker aliases" case_spaced_worker "$OWNER"
 expect_pass "census ingestion and trailer" case_census_input "$OWNER"
 expect_pass "custom shared cache overlap" case_shared_overlap "$OWNER"
 expect_pass "managed cache revalidation" case_late_tag "$OWNER"
-expect_pass "worker during tag scan" case_scan_worker "$OWNER"
+expect_pass "worker during tag scan" case_scan_worker "$OWNER" 2
+expect_pass "no worker race after the final census" case_scan_worker "$OWNER" 3
 expect_pass "managed scratch entries" case_scratch_uv "$OWNER"
 expect_pass "unrelated run.sh" case_unrelated_run "$OWNER"
 
