@@ -74,6 +74,20 @@ Repair the original dependency. Never silently switch backends, disable checks o
 
 When choosing between two approaches, prefer the one that produces the better outcome. Favor lean designs. For infrastructure, category A covers silent loss, false passes, bypasses, inert or no-op enforcement. File and fix these. For category B (friction or bureaucracy) state the user consequence. Skip time-only costs and keep other B findings as notes. Resolve blockers on active work.
 
+## ⛔ FALSE-PASS INVARIANT — No verdict without an observation
+
+**No verdict without an observation, in the same execution.** A success, an empty set, or an "all fine" may be printed only on the strength of a fact this run read. If the read failed, was empty for an unchecked reason, or produced something unparseable, the only permitted output is `UNKNOWN` (and, on a destructive path, a refusal). A missing observation must never read as success.
+
+The banned shapes, enumerated from real findings:
+1. **Discarded status** — a command's exit status or capture is not read, and a later branch assumes success.
+2. **Empty-as-pass** — a parser or loop whose zero-iteration case returns success over empty or missing input.
+3. **Pre-existing as evidence** — a count of files or rows that existed before this run is printed as proof that this run did something.
+4. **Aggregate laundering** — a per-item refusal is absorbed into a whole-pass verdict, so a partial result reports as total success or total failure.
+5. **Silent truncation** — a bounded listing hides its truncation instead of reporting the result as partial.
+6. **Idle-equals-dead** — a liveness signal cannot distinguish "finished with nothing" from "died mid-work".
+
+`scripts/check-false-pass-shapes.sh` mechanically enforces the three lexically detectable shapes (discarded-status, empty-as-pass, pre-existing-as-evidence), and its suite runs in CI via `scripts/run-bash-shards.sh`; the semantic shapes remain a review responsibility. New findings must cite this invariant, and a genuine exception carries an auditable `# verified: <reason>` marker next to the construct — a bare or unexplained marker is itself a finding.
+
 ## File Pre-Existing Bugs
 
 Symptom check — search for the root cause before filing.
