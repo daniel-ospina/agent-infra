@@ -86,7 +86,7 @@ from both sums and counted separately.
 Tokens are the unit. Wall-clock is never the unit — *"minutes are recoverable, tokens end the runway."*
 
 **(a) Attempts per PR — `--max-attempts`, default 3, per-PR lifetime.**
-`lane-merge.sh` already holds a 3 FIX-round cap for one PR's merge loop. This widens that discipline
+`lane-merge.sh` already holds a 10 FIX-round cap (`LANE_MERGE_MAX_ROUNDS`, default 10) for one PR's merge loop. This widens that discipline
 to the whole loop: after 3 allowed **remediation** dispatches for one PR, the PR is broken and further
 dispatches are `denied pr-attempt-cap`. Not windowed — a count that reset every 24 h would be a loop
 that restarts itself daily. ⛔ It counts remediation allowances **only**: product allowances are not
@@ -106,8 +106,10 @@ exhausted  => denied  (remaining <= 0; FREEZE until the window rolls)
 ## The breaker
 
 **3 consecutive remediation failures ⇒ OPEN ⇒ every remediation dispatch denied.** No auto-recovery
-exists and none may be added: an auto-closing breaker is a loop that never ends. The manual reset is
-the only way it closes:
+exists and none may be added: an auto-closing breaker is a loop that never ends. Once open, the
+breaker stays latched across unrelated `product` settlements (and across later remediation rows)
+until the manual reset. Product settlements neither close an open breaker nor break the consecutive
+remediation-failure count. The manual reset is the only way it closes:
 
 ```bash
 bash scripts/orchestrator-harness/spend-governor.sh reset-breaker \
@@ -137,6 +139,8 @@ it and its removal cost no coverage.
 | **unmeasured** — a known class with **no resolvable token sum** (a transcript that exists and will not parse, or none recorded) | `held unmeasured-spend`, counted `unmeasured=N` | `#4336 7576841116`: *"a transcript that exists but cannot be parsed is `held`, never `allowed`"*. Spend we could not measure cannot be shown to be affordable |
 | **no model call at all** (`settle --no-model-call`) | `tokens: 0` — a genuine zero | *"a row with no transcript and a no-model-call reason is a genuine 0, not a read failure"* — conflating it with *unmeasured* would hold the gate forever on spend that provably never happened |
 | **class-less settle row** (no usable attribution) | excluded from numerator **and** denominator, counted `unattributed=N` | `#4336 7576841116`: excluded **and counted**, never folded into product (which would let unclassified spend widen the ceiling) |
+| **invalid ledger row** (top-level non-object such as `null`/`NaN`/array/string/number, or any non-finite number) | `denied ledger-unreadable`, **for every class** | jq would normalize `NaN` to `null` and serialize `Infinity`, letting the aggregates read an empty stream as zero spend; a row that is not a finite JSON object is an unreadable ledger, never zero spend |
+| **failed settle** (`settle` exits 2 on a non-integer token sum, e.g. an infinite transcript sum) | appends an unresolved-spend marker (`event:spend-governor-settle`, `tokens:null`, `unresolved:true`, `reason:settle-failed`); the next `decide` returns `held unmeasured-spend` (exit 3) for every class | a failed settlement still means tokens were spent; without the append-only marker the next decision reads zero spend and allows. The marker is counted in the same rolling 24 h window and needs no separate unlatch |
 
 ⛔ **`unmeasured` is a count, never a token amount.** An earlier iteration added the *count* of
 unmeasured rows to the token total — one row charged as exactly one token. That is a units bug, it
@@ -275,8 +279,8 @@ bash scripts/orchestrator-harness/spend-governor.test.sh --mutations  # every ca
 
 The suite prints its own `passing / failing` line and the table prints `N red-as-required`, so those
 are the authority rather than a number copied here (a stale count in prose is how the mode defect
-below went unnoticed). At this writing: **57 assertions across 18 arms**, and **12 mutation rows —
-11 source mutations plus 1 mode mutation — all RED**.
+below went unnoticed). At this writing: **103 assertions across 21 arms**, and **17 mutation rows —
+16 source mutations plus 1 mode mutation — all RED**.
 
 ⛔ **The file must be tracked `100755`.** This suite EXECs `"$G"` (it does not run `bash "$G"`), so a
 `100644` tree object makes every arm die `rc=126 Permission denied` — measured: `0 passing / 39
