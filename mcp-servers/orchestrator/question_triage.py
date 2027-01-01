@@ -28,6 +28,9 @@ tortoise#10183). Stage 3 (`status`) reads or transitions durable receipts
 
 from __future__ import annotations
 
+import base64
+import fcntl
+import hashlib
 import http.client
 import json
 import math
@@ -44,6 +47,7 @@ import time
 import urllib.error
 import urllib.request
 from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
+from urllib.parse import urlsplit
 
 # ── vendor contract ────────────────────────────────────────────────────────────────────────────
 JEV_URL = "https://api.typesafe.ai/v1/systemone"
@@ -1065,8 +1069,16 @@ RECEIPT_BLOB_PATH = "receipt.json"
 TOMBSTONE_BLOB_PATH = "tombstones.json"
 ARCHIVE_BLOB_PATH = "archive.jsonl"
 GIT_TIMEOUT_S = 20.0
-GIT_SNAPSHOT_BUDGET_S = 20.0
-GIT_SNAPSHOT_ATTEMPTS = 4
+# A live ls-remote can stall for 10-20s on one connection while a fresh process answers
+# in ~1s. Bound each network attempt to a short slice and retry inside the overall
+# budget (still below refresh-candidates.sh's 30s outer probe), failing closed if every
+# fresh advertisement attempt fails.
+GIT_SNAPSHOT_BUDGET_S = 24.0
+GIT_SNAPSHOT_ATTEMPTS = 8
+GIT_SNAPSHOT_LS_REMOTE_TIMEOUT_S = 4.0
+GIT_SNAPSHOT_FETCH_TIMEOUT_S = 8.0
+GIT_SNAPSHOT_MIRROR_DIR = ".git-snapshot-mirror"
+GIT_SNAPSHOT_LOCK_POLL_S = 0.05
 GIT_FETCH_BATCH_SIZE = 250
 RETRY_MAX_ATTEMPTS = 5
 RECEIPT_METADATA_FIELDS = (
@@ -1142,11 +1154,72 @@ def _canonical_json_bytes(obj: Any) -> bytes:
                       separators=(",", ":")).encode("utf-8")
 
 
+_GIT_HTTP_AUTH_CACHE: Dict[str, Tuple[float, List[Tuple[str, str]]]] = {}
+
+
+def _git_http_auth_config(remote: str) -> List[Tuple[str, str]]:
+    """Pre-emptive HTTP auth config for a private remote (falls back to git's helper).
+
+    A private GitHub remote makes `git ls-remote` do a 401 handshake + credential-helper
+    retry; on loaded boxes that retry path sometimes stalls 10-25s while a pre-authenticated
+    request answers in ~0.3s. Credentials come from git's own credential helper and stay
+    out of argv (via GIT_CONFIG_COUNT env); any error returns [] so git's normal auth path
+    still runs unchanged.
+    """
+    url = str(remote or "").strip()
+    low = url.lower()
+    if not (low.startswith("https://") or low.startswith("http://")):
+        return []
+    now = time.monotonic()
+    cached = _GIT_HTTP_AUTH_CACHE.get(url)
+    if cached is not None and now - cached[0] < 60.0:
+        return list(cached[1])
+    try:
+        parts = urlsplit(url)
+    except Exception:  # noqa: BLE001
+        return []
+    host = parts.hostname or ""
+    if not host:
+        return []
+    payload = ("protocol=%s\nhost=%s\npath=%s\n\n" % (
+        parts.scheme, host, parts.path.lstrip("/"))).encode("utf-8")
+    rc, out, _err = _run_git(["credential", "fill"], input_bytes=payload, timeout=5.0)
+    if rc != 0:
+        return []
+    fields: Dict[str, str] = {}
+    for line in out.decode("utf-8", "replace").splitlines():
+        if not line.strip():
+            break
+        key, sep, val = line.partition("=")
+        if sep:
+            fields[key] = val
+    username = fields.get("username") or ""
+    password = fields.get("password") or ""
+    if not password:
+        return []
+    token = ("%s:%s" % (username, password)).encode("utf-8")
+    header = "Authorization: Basic " + base64.b64encode(token).decode("ascii")
+    items = [("http.extraHeader", header)]
+    _GIT_HTTP_AUTH_CACHE[url] = (now, items)
+    return list(items)
+
+
 def _run_git(args: List[str], *, cwd: Optional[str] = None,
              input_bytes: Optional[bytes] = None,
-             timeout: float = GIT_TIMEOUT_S) -> Tuple[int, bytes, bytes]:
+             timeout: float = GIT_TIMEOUT_S,
+             config_items: Optional[List[Tuple[str, str]]] = None
+             ) -> Tuple[int, bytes, bytes]:
     env = os.environ.copy()
     env.setdefault("GIT_TERMINAL_PROMPT", "0")
+    if config_items:
+        try:
+            base = int(env.get("GIT_CONFIG_COUNT") or "0")
+        except ValueError:
+            base = 0
+        for i, (key, value) in enumerate(config_items):
+            env["GIT_CONFIG_KEY_%d" % (base + i)] = key
+            env["GIT_CONFIG_VALUE_%d" % (base + i)] = value
+        env["GIT_CONFIG_COUNT"] = str(base + len(config_items))
     try:
         proc = subprocess.run(["git", *args], cwd=cwd, input=input_bytes,
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE,
@@ -1158,7 +1231,8 @@ def _run_git(args: List[str], *, cwd: Optional[str] = None,
 
 def _git_ls_remote(remote: str, patterns: List[str],
                    timeout: float = GIT_TIMEOUT_S) -> Tuple[Optional[Dict[str, str]], Optional[str]]:
-    rc, out, err = _run_git(["ls-remote", remote, *patterns], timeout=timeout)
+    rc, out, err = _run_git(["ls-remote", remote, *patterns], timeout=timeout,
+                            config_items=_git_http_auth_config(remote))
     if rc != 0:
         return None, "ls-remote failed rc=%d: %s" % (
             rc, err.decode("utf-8", "replace").strip()[:240])
@@ -1179,100 +1253,261 @@ def _git_snapshot_patterns() -> List[str]:
     return [RECEIPT_REF_NS + "/*", "refs/owner-questions-meta/*", ARCHIVE_REF_NS + "/*"]
 
 
+def _snapshot_remote_key(remote: str) -> str:
+    return hashlib.sha256(str(remote or "").encode("utf-8")).hexdigest()[:16]
+
+
+def _acquire_git_snapshot_lock(lock_path: str,
+                               deadline: float) -> Tuple[Optional[int], Optional[str]]:
+    """Take the per-remote mirror lock, waiting only while the snapshot deadline allows."""
+    try:
+        fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+    except OSError as exc:
+        return None, "snapshot mirror lock failed: %s: %s" % (type(exc).__name__, exc)
+    while True:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return fd, None
+        except BlockingIOError:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+                return None, "TimeoutExpired: receipt snapshot time budget exhausted (mirror lock busy)"
+            time.sleep(min(GIT_SNAPSHOT_LOCK_POLL_S, remaining))
+        except OSError as exc:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+            return None, "snapshot mirror lock failed: %s: %s" % (type(exc).__name__, exc)
+
+
+def _release_git_snapshot_lock(fd: Optional[int]) -> None:
+    if fd is None:
+        return
+    try:
+        fcntl.flock(fd, fcntl.LOCK_UN)
+    except OSError:
+        pass
+    try:
+        os.close(fd)
+    except OSError:
+        pass
+
+
+def _is_transient_snapshot_error(err: str) -> bool:
+    low = (err or "").lower()
+    return ("timeoutexpired" in low or "timed out" in low
+            or "time budget exhausted" in low)
+
+
 def _git_fetch_snapshot(root: str, remote: str,
                         deadline: float) -> Tuple[Optional[Dict[str, bytes]], Optional[str]]:
-    """Fetch all owner-question namespaces in one wildcard fetch, then prove freshness.
+    """Read a fresh owner-question snapshot through one reusable local bare mirror.
 
-    Returns (blobs_by_ref, None) only when a fresh complete remote listing equals the
-    fetched ref map; (None, "moved") asks the caller to retry; any other error string
-    keeps the caller fail-closed (`unmeasured`). The shared deadline bounds every
-    network and local operation so a loaded host cannot overrun the outer probe limit.
+    Freshness is always proved by a fresh `ls-remote` at the start of THIS call: the
+    resulting ref->sha advertisement is the snapshot, and blobs are read by that exact
+    SHA from the mirror's object store. Warm/unchanged stores therefore cost one
+    network round trip (`ls-remote` + local `cat-file`) and zero fetch; new refs fetch
+    only the advertised refs and are verified to resolve to the exact advertised SHA.
+    Any ls-remote failure/timeout fails closed (`unmeasured`) without reading cached
+    data. Returns (blobs_by_ref, None), (None, "moved") for a race retry, or an error
+    string; every network/local operation is bounded by the shared deadline.
     """
-    def run_bounded(args: List[str], cwd: str,
-                    input_bytes: Optional[bytes] = None) -> Tuple[int, bytes, bytes]:
+    def run_bounded(args: List[str], cwd: Optional[str] = None,
+                    input_bytes: Optional[bytes] = None,
+                    timeout_cap: float = GIT_TIMEOUT_S,
+                    config_items: Optional[List[Tuple[str, str]]] = None
+                    ) -> Tuple[int, bytes, bytes]:
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             return 127, b"", b"TimeoutExpired: receipt snapshot time budget exhausted"
         return _run_git(args, cwd=cwd, input_bytes=input_bytes,
-                        timeout=min(GIT_TIMEOUT_S, remaining))
+                        timeout=min(timeout_cap, remaining),
+                        config_items=config_items)
 
     if time.monotonic() >= deadline:
         return None, "TimeoutExpired: receipt snapshot time budget exhausted"
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        return None, "TimeoutExpired: receipt snapshot time budget exhausted"
     try:
-        os.makedirs(root, exist_ok=True)
-        tmp = tempfile.mkdtemp(prefix=".git-snap-", dir=root)
+        mapping, lerr = _git_ls_remote(
+            remote, _git_snapshot_patterns(),
+            timeout=min(GIT_SNAPSHOT_LS_REMOTE_TIMEOUT_S, remaining))
+    except Exception as exc:  # noqa: BLE001
+        return None, "ls-remote failed: %s: %s" % (type(exc).__name__, exc)
+    if lerr is not None:
+        return None, lerr
+    specs: List[Tuple[str, str, str]] = []
+    for ref in sorted(mapping):
+        sha = mapping[ref]
+        if ref.startswith(RECEIPT_REF_PREFIX):
+            path = RECEIPT_BLOB_PATH
+        elif ref.startswith("refs/owner-questions-meta/"):
+            path = TOMBSTONE_BLOB_PATH
+        elif ref.startswith(ARCHIVE_REF_NS + "/"):
+            path = ARCHIVE_BLOB_PATH
+        else:
+            continue
+        specs.append((ref, sha, path))
+    if not specs:
+        return {}, None
+
+    mirror_root = os.path.join(root, GIT_SNAPSHOT_MIRROR_DIR)
+    try:
+        os.makedirs(mirror_root, exist_ok=True)
     except OSError as exc:
-        return None, "snapshot scratch setup failed: %s: %s" % (type(exc).__name__, exc)
+        return None, "snapshot mirror setup failed: %s: %s" % (type(exc).__name__, exc)
+    key = _snapshot_remote_key(remote)
+    mirror = os.path.join(mirror_root, key + ".git")
+    lock_path = os.path.join(mirror_root, key + ".lock")
+    lock_fd, lock_err = _acquire_git_snapshot_lock(lock_path, deadline)
+    if lock_fd is None:
+        return None, lock_err
     try:
-        remaining_init = deadline - time.monotonic()
-        if remaining_init <= 0:
-            return None, "TimeoutExpired: receipt snapshot time budget exhausted"
-        try:
-            _git_init_bare(tmp, timeout=min(GIT_TIMEOUT_S, remaining_init))
-        except Exception as exc:  # noqa: BLE001
-            return None, "snapshot init failed: %s: %s" % (type(exc).__name__, exc)
-        refspecs = [
-            "+%s/*:refs/oq-snap/receipts/*" % RECEIPT_REF_NS,
-            "+refs/owner-questions-meta/*:refs/oq-snap/meta/*",
-            "+%s/*:refs/oq-snap/archive/*" % ARCHIVE_REF_NS,
-        ]
-        rc, _out, err = run_bounded(
-            ["fetch", "--no-tags", "--quiet", remote, *refspecs], tmp)
-        if rc != 0:
-            return None, "snapshot fetch failed rc=%d: %s" % (
-                rc, (err or b"").decode("utf-8", "replace").strip()[:240])
-        rc, ref_out, ref_err = run_bounded(
-            ["for-each-ref", "--format=%(refname) %(objectname)", "refs/oq-snap/"], tmp)
-        if rc != 0:
-            return None, "snapshot ref listing failed rc=%d: %s" % (
-                rc, (ref_err or b"").decode("utf-8", "replace").strip()[:240])
-        ref_map: Dict[str, str] = {}
-        chunk: List[Tuple[str, str, str, str]] = []
-        for line in ref_out.decode("ascii", "replace").splitlines():
-            if not line.strip():
-                continue
-            parts = line.split(" ", 1)
-            if len(parts) != 2:
-                return None, "malformed snapshot ref listing"
-            dest, sha = parts[0].strip(), parts[1].strip()
-            if dest.startswith("refs/oq-snap/receipts/"):
-                orig = RECEIPT_REF_PREFIX + dest[len("refs/oq-snap/receipts/"):]
-                blob_path = RECEIPT_BLOB_PATH
-            elif dest.startswith("refs/oq-snap/meta/"):
-                orig = "refs/owner-questions-meta/" + dest[len("refs/oq-snap/meta/"):]
-                blob_path = TOMBSTONE_BLOB_PATH
-            elif dest.startswith("refs/oq-snap/archive/"):
-                orig = ARCHIVE_REF_NS + "/" + dest[len("refs/oq-snap/archive/"):]
-                blob_path = ARCHIVE_BLOB_PATH
-            else:
-                continue
-            ref_map[orig] = sha
-            chunk.append((dest, orig, sha, blob_path))
-        blobs: Dict[str, bytes] = {}
-        if chunk:
+        if os.path.lexists(mirror):
+            rc, out, _err = run_bounded(["rev-parse", "--is-bare-repository"], cwd=mirror)
+            if not (rc == 0 and out.strip() == b"true"):
+                trash = "%s.bad.%d.%s" % (mirror, os.getpid(), secrets.token_hex(4))
+                try:
+                    os.replace(mirror, trash)
+                    if os.path.isdir(trash) and not os.path.islink(trash):
+                        shutil.rmtree(trash, ignore_errors=True)
+                    else:
+                        os.unlink(trash)
+                except OSError as exc:
+                    return None, "snapshot mirror reset failed: %s: %s" % (
+                        type(exc).__name__, exc)
+        if not os.path.isdir(mirror):
+            rc, _out, err = run_bounded(["init", "--bare", "-q", mirror])
+            if rc != 0:
+                return None, "snapshot mirror init failed rc=%d: %s" % (
+                    rc, (err or b"").decode("utf-8", "replace").strip()[:240])
+            # Never let background gc/prune drop an object a concurrent snapshot reader
+            # may be cat-file'ing by SHA.
+            run_bounded(["config", "gc.auto", "0"], cwd=mirror)
+            run_bounded(["config", "gc.autoDetach", "false"], cwd=mirror)
+
+        prefix = "refs/oq-mirror/%s/" % key
+
+        def dest_for(ref: str) -> str:
+            return prefix + hashlib.sha256(ref.encode("utf-8")).hexdigest()[:16]
+
+        def list_dests() -> Tuple[Optional[Dict[str, str]], Optional[str]]:
+            rc, ref_out, ref_err = run_bounded(
+                ["for-each-ref", "--format=%(refname) %(objectname)", prefix], cwd=mirror)
+            if rc != 0:
+                return None, "snapshot mirror ref listing failed rc=%d: %s" % (
+                    rc, (ref_err or b"").decode("utf-8", "replace").strip()[:240])
+            dests: Dict[str, str] = {}
+            for line in ref_out.decode("ascii", "replace").splitlines():
+                if not line.strip():
+                    continue
+                parts = line.split(" ", 1)
+                if len(parts) != 2:
+                    return None, "malformed snapshot mirror ref listing"
+                dests[parts[0].strip()] = parts[1].strip()
+            return dests, None
+
+        def fetch_refs(items: List[Tuple[str, str, str]]) -> Optional[str]:
+            # Deleting the destination first makes a retry fetch missing objects even when
+            # a prior ref already named this SHA (an object can be absent after corruption).
+            for ref, _sha, _path in items:
+                run_bounded(["update-ref", "-d", dest_for(ref)], cwd=mirror)
+            args = ["fetch", "--no-tags", "--quiet", remote]
+            for ref, _sha, _path in sorted(items, key=lambda item: item[0]):
+                args.append("+%s:%s" % (ref, dest_for(ref)))
+            rc, _out, err = run_bounded(args, cwd=mirror,
+                                        timeout_cap=GIT_SNAPSHOT_FETCH_TIMEOUT_S,
+                                        config_items=_git_http_auth_config(remote))
+            if rc != 0:
+                errtext = (err or b"").decode("utf-8", "replace").strip()[:240]
+                low = errtext.lower()
+                if ("couldn't find remote ref" in low or "no such remote ref" in low
+                        or "remote ref does not exist" in low):
+                    return "moved"
+                return "snapshot fetch failed rc=%d: %s" % (rc, errtext)
+            dests, derr = list_dests()
+            if derr is not None:
+                return derr
+            for ref, sha, _path in items:
+                if dests.get(dest_for(ref)) != sha:
+                    return "moved"
+            return None
+
+        def read_blobs(items: List[Tuple[str, str, str]]) -> Tuple[Dict[str, bytes], List[str], Optional[str]]:
+            if not items:
+                return {}, [], None
             query = "".join("%s:%s\n" % (sha, path)
-                            for _dest, _ref, sha, path in chunk).encode("utf-8")
-            rc, cat_out, cat_err = run_bounded(["cat-file", "--batch"], tmp,
+                            for _ref, sha, path in items).encode("utf-8")
+            rc, cat_out, cat_err = run_bounded(["cat-file", "--batch"], cwd=mirror,
                                                input_bytes=query)
             if rc != 0:
-                return None, "snapshot cat-file failed rc=%d: %s" % (
+                return {}, [], "snapshot cat-file failed rc=%d: %s" % (
                     rc, (cat_err or b"").decode("utf-8", "replace").strip()[:240])
-            parsed = _git_parse_batch_files(chunk, ref_out, cat_out)
-            if parsed is None:
-                return None, "malformed snapshot blob batch"
-            blobs = parsed
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            return None, "TimeoutExpired: receipt snapshot time budget exhausted"
-        mapping, lerr = _git_ls_remote(
-            remote, _git_snapshot_patterns(), timeout=min(GIT_TIMEOUT_S, remaining))
-        if lerr is not None:
-            return None, lerr
-        if mapping != ref_map:
-            return None, "moved"
+            out: Dict[str, bytes] = {}
+            missing: List[str] = []
+            pos = 0
+            total = len(cat_out)
+            for ref, sha, path in items:
+                spec = "%s:%s" % (sha, path)
+                nl = cat_out.find(b"\n", pos)
+                if nl == -1:
+                    return {}, [], "malformed snapshot blob batch"
+                header = cat_out[pos:nl].decode("utf-8", "replace")
+                pos = nl + 1
+                if header == spec + " missing":
+                    missing.append(ref)
+                    continue
+                fields = header.split(" ")
+                if (len(fields) != 3 or fields[1] != "blob"
+                        or not re.fullmatch(r"[0-9a-fA-F]{40,64}", fields[0])):
+                    return {}, [], "malformed snapshot blob batch"
+                try:
+                    size = int(fields[2])
+                except ValueError:
+                    return {}, [], "malformed snapshot blob batch"
+                if size < 0 or pos + size > total:
+                    return {}, [], "malformed snapshot blob batch"
+                out[ref] = cat_out[pos:pos + size]
+                pos += size
+                if pos >= total or cat_out[pos:pos + 1] != b"\n":
+                    return {}, [], "malformed snapshot blob batch"
+                pos += 1
+            if pos != total:
+                return {}, [], "malformed snapshot blob batch"
+            return out, missing, None
+
+        dests, derr = list_dests()
+        if derr is not None:
+            return None, derr
+        missing_specs = [item for item in specs if dests.get(dest_for(item[0])) != item[1]]
+        if missing_specs:
+            ferr = fetch_refs(missing_specs)
+            if ferr is not None:
+                return None, ferr
+        blobs, missing_refs, cerr = read_blobs(specs)
+        if cerr is not None:
+            return None, cerr
+        if missing_refs:
+            missing_set = set(missing_refs)
+            repair = [item for item in specs if item[0] in missing_set]
+            ferr = fetch_refs(repair)
+            if ferr is not None:
+                return None, ferr
+            more, still_missing, cerr2 = read_blobs(repair)
+            if cerr2 is not None:
+                return None, cerr2
+            if still_missing:
+                return None, "snapshot blob missing for ref %s" % still_missing[0]
+            blobs.update(more)
         return blobs, None
     finally:
-        shutil.rmtree(tmp, ignore_errors=True)
+        _release_git_snapshot_lock(lock_fd)
 
 
 def _ref_moved(remote: str, ref: str, expected_sha: str) -> bool:
@@ -1930,6 +2165,13 @@ class ReceiptStore:
                 last_err = "ref moved during read"
                 continue
             if serr is not None:
+                last_err = serr
+                # One bounded retry for a transient timeout inside the outer budget: a
+                # single slow ls-remote must not fail the whole pass while time remains.
+                if (_is_transient_snapshot_error(serr)
+                        and _attempt + 1 < GIT_SNAPSHOT_ATTEMPTS
+                        and deadline - time.monotonic() > 0.25):
+                    continue
                 return [], {}, serr
             if blobs is None:
                 return [], {}, "snapshot returned no data"

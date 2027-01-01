@@ -10,6 +10,8 @@ jargon linter, brief format, and durable receipt state machine.
 
 from __future__ import annotations
 
+import base64
+import fcntl
 import importlib.util
 import json
 import math
@@ -5427,14 +5429,16 @@ def test_5125_snapshot_uses_one_wildcard_fetch_and_one_final_ls_remote(tmp_path,
     recs, errors = store.scan()
     assert errors == [], errors
     assert {r["receipt_id"] for r in recs} >= {"r-5125-arch", "r-5125-open"}
+    # Cold call: one fresh ls-remote, one fetch of the advertised refs, one batched read.
     assert ops["fetch"] == 1 and ops["ls-remote"] == 1, ops
     assert ops["cat-file"] == 1, ops
-    # Both the archived receipt and the active OPEN hold stay visible through list-open,
-    # and the CLI path itself stays at exactly one fetch + one final ls-remote.
+    # Warm call: still proves freshness with a fresh ls-remote (single network round trip),
+    # but reuses the mirror's objects with ZERO fetch.
     listed = qt.list_open_receipts(store=store)
     assert listed["exit_code"] == 10
     assert [r["receipt_id"] for r in listed["receipts"]] == ["r-5125-open"]
-    assert ops["fetch"] == 2 and ops["ls-remote"] == 2, ops
+    assert ops["fetch"] == 1 and ops["ls-remote"] == 2, ops
+    assert ops["cat-file"] == 2, ops
 
 
 def test_5125_snapshot_movement_retries_then_accepts_complete_snapshot(tmp_path, monkeypatch):
@@ -5540,3 +5544,264 @@ def test_5125_snapshot_corrupt_tombstone_fails_closed(tmp_path):
     assert listed["exit_code"] == 3 and listed["authoritative"] is False
     assert listed["lookup_status"] == "unmeasured"
     assert "tombstones unreadable" in str(listed.get("errors"))
+
+
+def test_5163_warm_mirror_never_serves_stale_data_when_ls_remote_fails(tmp_path, monkeypatch):
+    remote = _git_remote(tmp_path, "remote-5163-fresh.git")
+    store = _remote_store(tmp_path, remote, host="host-a", root="cache-5163-fresh")
+    _open_gate(store, "r-5163-open", origin_thread_id="mcp:o5163",
+               issue_ref="agent-infra#5163")
+    warm = store.scan()
+    assert warm[1] == [] and [r["receipt_id"] for r in warm[0]] == ["r-5163-open"]
+    # Add a new receipt so a stale served snapshot would visibly miss it.
+    other = qt.ReceiptStore(root=str(tmp_path / "cache-5163-other"), remote=remote, host="host-b")
+    _open_gate(other, "r-5163-new", origin_thread_id="mcp:n5163",
+               issue_ref="agent-infra#5164")
+
+    calls = {"cat-file": 0, "fetch": 0}
+    real_git = qt._run_git
+    def spy(args, **kw):
+        if args and args[0] in calls:
+            calls[args[0]] += 1
+        return real_git(args, **kw)
+    monkeypatch.setattr(qt, "_run_git", spy)
+
+    for error in ("ls-remote failed rc=128: offline",
+                  "ls-remote failed rc=127: TimeoutExpired: Command timed out"):
+        monkeypatch.setattr(qt, "_git_ls_remote",
+                            lambda remote_arg, patterns, **kw: (None, error))
+        listed = qt.list_open_receipts(store=store)
+        assert listed["exit_code"] == 3, listed
+        assert listed["authoritative"] is False and listed["found"] is None
+        assert listed["lookup_status"] == "unmeasured", listed
+        assert error in str(listed.get("errors")), listed
+    # A failed freshness proof must return BEFORE touching the mirror's cached objects.
+    assert calls == {"cat-file": 0, "fetch": 0}, calls
+
+
+def test_5163_snapshot_exact_sha_verification_retries_moved_and_fails_closed(
+        tmp_path, monkeypatch):
+    remote = _git_remote(tmp_path, "remote-5163-move.git")
+    store = _remote_store(tmp_path, remote, host="host-a", root="cache-5163-move")
+    rec = _open_gate(store, "r-5163-move", origin_thread_id="mcp:m5163",
+                     issue_ref="agent-infra#5163")
+    real_ls = qt._git_ls_remote
+    state = {"lied": 0, "stale_map": None}
+
+    def racing_after_ls(remote_arg, patterns, **kw):
+        mapping, err = real_ls(remote_arg, patterns, **kw)
+        if err is None and len(patterns) == 3 and state["lied"] == 0:
+            state["lied"] += 1
+            state["stale_map"] = dict(mapping)
+            # Move the receipt ref AND tombstone ref AFTER the advertisement, before fetch.
+            changed = dict(rec, brief_text="moved-after-ls-remote")
+            _git_push_file(remote, qt.RECEIPT_REF_PREFIX + "r-5163-move", "receipt.json",
+                           json.dumps(changed, sort_keys=True))
+            _git_push_file(remote, qt.TOMBSTONE_REF, "tombstones.json",
+                           json.dumps({"epoch": 2, "last_op": "raced", "tombstones": {}}))
+            return state["stale_map"], None
+        return mapping, err
+
+    monkeypatch.setattr(qt, "_git_ls_remote", racing_after_ls)
+    recs, errors = store.scan()
+    assert errors == [], errors
+    assert state["lied"] == 1
+    moved = next(r for r in recs if r["receipt_id"] == "r-5163-move")
+    assert moved["brief_text"] == "moved-after-ls-remote"
+
+    # If the remote keeps moving so no fetch matches any fresh advertisement, the loop
+    # exhausts GIT_SNAPSHOT_ATTEMPTS and fails closed instead of returning partial data.
+    monkeypatch.setattr(qt, "_git_ls_remote",
+                        lambda remote_arg, patterns, **kw: (dict(state["stale_map"]), None))
+    exhausted = qt.list_open_receipts(store=store)
+    assert exhausted["exit_code"] == 3
+    assert exhausted["authoritative"] is False
+    assert exhausted["lookup_status"] == "unmeasured"
+    assert "ref moved during read" in str(exhausted.get("errors"))
+
+
+def test_5163_snapshot_timeout_retries_within_budget_then_succeeds(tmp_path, monkeypatch):
+    remote = _git_remote(tmp_path, "remote-5163-retry.git")
+    store = _remote_store(tmp_path, remote, host="host-a", root="cache-5163-retry")
+    _open_gate(store, "r-5163-retry", origin_thread_id="mcp:t5163",
+               issue_ref="agent-infra#5163")
+    real_ls = qt._git_ls_remote
+    calls = {"n": 0}
+
+    def once_timeout(remote_arg, patterns, **kw):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            return None, "ls-remote failed rc=127: TimeoutExpired: Command timed out after 20.0 seconds"
+        return real_ls(remote_arg, patterns, **kw)
+
+    monkeypatch.setattr(qt, "_git_ls_remote", once_timeout)
+    recs, errors = store.scan()
+    assert errors == [], errors
+    assert calls["n"] == 2
+    assert [r["receipt_id"] for r in recs] == ["r-5163-retry"]
+
+
+def test_5163_snapshot_mirror_concurrent_reads_and_lock_wait_fail_closed(
+        tmp_path, monkeypatch):
+    remote = _git_remote(tmp_path, "remote-5163-conc.git")
+    root = str(tmp_path / "cache-5163-conc")
+    seed = qt.ReceiptStore(root=str(tmp_path / "cache-5163-conc-seed"),
+                           remote=remote, host="host-a")
+    _open_gate(seed, "r-5163-conc", origin_thread_id="mcp:c5163",
+               issue_ref="agent-infra#5163")
+    fetch_lock = threading.Lock()
+    fetch_count = {"n": 0}
+    real_git = qt._run_git
+
+    def counting_git(args, **kw):
+        if args and args[0] == "fetch":
+            with fetch_lock:
+                fetch_count["n"] += 1
+        return real_git(args, **kw)
+
+    monkeypatch.setattr(qt, "_run_git", counting_git)
+    results = []
+    errors = []
+
+    def run_one():
+        try:
+            st = qt.ReceiptStore(root=root, remote=remote, host="host-a")
+            recs, errs = st.scan()
+            results.append([r["receipt_id"] for r in recs])
+            errors.extend(errs)
+        except Exception as exc:  # noqa: BLE001
+            errors.append(str(exc))
+
+    threads = [threading.Thread(target=run_one) for _ in range(6)]
+    for th in threads:
+        th.start()
+    for th in threads:
+        th.join(20)
+    assert errors == [], errors
+    assert all(rows == ["r-5163-conc"] for rows in results), results
+    assert len(results) == 6 and fetch_count["n"] == 1, (results, fetch_count)
+
+    # A held mirror lock past the caller's deadline fails closed (never an unlocked read).
+    mirror_root = os.path.join(root, qt.GIT_SNAPSHOT_MIRROR_DIR)
+    key = qt._snapshot_remote_key(remote)
+    lock_path = os.path.join(mirror_root, key + ".lock")
+    fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        blobs, err = qt._git_fetch_snapshot(root, remote, time.monotonic() + 0.25)
+        assert blobs is None, blobs
+        assert "mirror lock busy" in err or "budget exhausted" in err, err
+    finally:
+        fcntl.flock(fd, fcntl.LOCK_UN)
+        os.close(fd)
+
+
+def test_5163_snapshot_corrupt_mirror_recovers_and_missing_blob_fails_closed(tmp_path):
+    remote = _git_remote(tmp_path, "remote-5163-corrupt.git")
+    root = str(tmp_path / "cache-5163-corrupt")
+    store = qt.ReceiptStore(root=root, remote=remote, host="host-a")
+    _open_gate(store, "r-5163-corrupt", origin_thread_id="mcp:x5163",
+               issue_ref="agent-infra#5163")
+    assert store.scan()[1] == []
+    mirror = os.path.join(root, qt.GIT_SNAPSHOT_MIRROR_DIR,
+                          qt._snapshot_remote_key(remote) + ".git")
+    # Replace the mirror with a garbage file: the next call resets and refetches it.
+    import shutil
+    shutil.rmtree(mirror)
+    with open(mirror, "w", encoding="utf-8") as fh:
+        fh.write("not a git repository")
+    recs, errors = store.scan()
+    assert errors == [], errors
+    assert [r["receipt_id"] for r in recs] == ["r-5163-corrupt"]
+    # A remote ref whose commit lacks the expected blob path fails closed (never cached/pass).
+    remote2 = _git_remote(tmp_path, "remote-5163-noblob.git")
+    store2 = qt.ReceiptStore(root=str(tmp_path / "cache-5163-noblob"),
+                             remote=remote2, host="host-a")
+    _git_push_file(remote2, qt.RECEIPT_REF_PREFIX + "r-5163-noblob", "other.txt", b"{}")
+    listed = qt.list_open_receipts(store=store2)
+    assert listed["exit_code"] == 3 and listed["authoritative"] is False
+    assert "snapshot blob missing" in str(listed.get("errors"))
+
+
+def test_5163_http_auth_is_env_only_cache_and_falls_back(monkeypatch):
+    real_run = qt._run_git
+    qt._GIT_HTTP_AUTH_CACHE.clear()
+    calls = []
+
+    def fake_cred(args, **kw):
+        calls.append(args)
+        if args[:2] == ["credential", "fill"]:
+            return 0, b"protocol=https\nhost=github.com\nusername=u\npassword=p\n\n", b""
+        return 1, b"", b""
+
+    monkeypatch.setattr(qt, "_run_git", fake_cred)
+    cfg = qt._git_http_auth_config("https://github.com/o/private.git")
+    expected = "Authorization: Basic " + base64.b64encode(b"u:p").decode("ascii")
+    assert cfg == [("http.extraHeader", expected)], cfg
+    # Cached within the TTL: no second credential-helper round trip.
+    assert qt._git_http_auth_config("https://github.com/o/private.git") == cfg
+    assert len(calls) == 1, calls
+    # Any credential failure falls back to git's own auth path (no header).
+    qt._GIT_HTTP_AUTH_CACHE.clear()
+    monkeypatch.setattr(qt, "_run_git", lambda args, **kw: (1, b"", b"denied"))
+    assert qt._git_http_auth_config("https://github.com/o/private.git") == []
+    # Local/SSH remotes never invoke the credential helper.
+    qt._GIT_HTTP_AUTH_CACHE.clear()
+    calls.clear()
+    monkeypatch.setattr(qt, "_run_git", fake_cred)
+    assert qt._git_http_auth_config("/tmp/local.git") == []
+    assert calls == [], calls
+    # Config items are applied through GIT_CONFIG_COUNT env, never prepended to argv.
+    rc, out, err = real_run(["config", "--get", "http.extraHeader"],
+                            config_items=[("http.extraHeader", "marker-only")])
+    assert rc == 0 and out.strip() == b"marker-only", (rc, out, err)
+    qt._GIT_HTTP_AUTH_CACHE.clear()
+
+
+def test_5163_snapshot_warm_scale_many_refs_single_round_trip(tmp_path, monkeypatch):
+    remote = _git_remote(tmp_path, "remote-5163-scale.git")
+    root = str(tmp_path / "cache-5163-scale")
+    count = 120
+    with tempfile.TemporaryDirectory() as td:
+        subprocess.run(["git", "init", "--bare", "-q", td], check=True)
+        updates = []
+        for i in range(count):
+            data = json.dumps({
+                "receipt_id": "r-scale-%03d" % i, "state": "OPEN", "repo": "agent-infra",
+                "issue_ref": "agent-infra#%d" % (6000 + i), "human_gate": True,
+                "brief_submitted": True, "brief_text": "b",
+                "origin_host": "host-a", "origin_thread_id": "mcp:s%03d" % i,
+                "updated_at": "2027-01-01T00:00:%02dZ" % (i % 60),
+            }, sort_keys=True).encode("utf-8")
+            sha = _git_commit_tree_file(td, "receipt.json", data, "seed")
+            updates.append((qt.RECEIPT_REF_PREFIX + "r-scale-%03d" % i, sha, ""))
+        tomb = json.dumps({"epoch": 1, "last_op": "seed", "tombstones": {}}).encode()
+        tsha = _git_commit_tree_file(td, "tombstones.json", tomb, "seed-tomb")
+        updates.append((qt.TOMBSTONE_REF, tsha, ""))
+        args = ["git", "-C", td, "push", "--quiet", "--atomic", remote]
+        args.extend("%s:%s" % (sha, ref) for ref, sha, _old in updates)
+        subprocess.run(args, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    store = qt.ReceiptStore(root=root, remote=remote, host="host-a")
+    real_git = qt._run_git
+    ops = {"fetch": 0, "ls-remote": 0, "cat-file": 0}
+
+    def spy(args, **kw):
+        if args and args[0] in ops:
+            ops[args[0]] += 1
+        return real_git(args, **kw)
+
+    monkeypatch.setattr(qt, "_run_git", spy)
+    t0 = time.monotonic()
+    recs, errors = store.scan()
+    elapsed = time.monotonic() - t0
+    assert errors == [], errors
+    assert len(recs) == count
+    assert ops["fetch"] == 1 and ops["ls-remote"] == 1 and ops["cat-file"] == 1, ops
+    ops.update(fetch=0, **{"ls-remote": 0, "cat-file": 0})
+    t1 = time.monotonic()
+    listed = qt.list_open_receipts(store=store)
+    warm_elapsed = time.monotonic() - t1
+    assert listed["exit_code"] == 10 and listed["count"] == count
+    assert ops == {"fetch": 0, "ls-remote": 1, "cat-file": 1}, ops
+    assert elapsed < qt.GIT_SNAPSHOT_BUDGET_S and warm_elapsed < qt.GIT_SNAPSHOT_BUDGET_S, (
+        elapsed, warm_elapsed)
