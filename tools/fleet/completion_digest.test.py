@@ -83,6 +83,14 @@ class DigestTests(unittest.TestCase):
         self.assertEqual({name for name, _ in self.calls}, {"t3_thread_list", "t3_thread_read"})
         self.assertEqual(self.calls[0][1]["environmentId"], "linked-cell")
 
+    def test_outside_client_hosted_thread_link(self):
+        self.proof("hosted", "a", 1)
+        url = "https://app.t3.codes/threads/environment/hosted"
+        self.threads["hosted"]["link"] = url
+        self.sweep()
+        self.assertIn(f"[Verified thread]({url})", self.delivered())
+        self.assertTrue(self.delivered().startswith("# Verified completions\n"))
+
     def test_unverified_and_empty_do_not_trigger(self):
         self.assertEqual(self.sweep(), {"status": "empty", "gaps": 0})
         revision = self.proof("unverified", "a", 1)

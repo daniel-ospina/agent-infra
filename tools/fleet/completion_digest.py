@@ -16,11 +16,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
 from t3_completion import STATE, digest, questions
 
 TITLE = "Done without you"
+HEADING = "# Verified completions"
 LIMIT = 10
 READ_LIMIT = 12000
 RENDER_LIMIT = 9000
 END_POSITION = (1 << 53) - 1
 HEX = re.compile(r"[0-9a-f]{64}")
+HOSTED_LINK = re.compile(r"https://app\.t3\.codes/threads/[^/\s()<>]+/[^/\s()<>]+")
 THREAD_LINK = re.compile(r"\[[^\n]*\]\((t3-thread://[^\s()<>]+)\)")
 
 
@@ -104,12 +106,14 @@ def collect(call, sources, target, since):
                     or assistant_text(result) != proof["message"]):
                 gaps += 1
                 continue
-            link = THREAD_LINK.fullmatch(thread.get("link") or "")
-            if link is None or not row["title"].strip():
+            raw_link = thread.get("link") or ""
+            native = THREAD_LINK.fullmatch(raw_link)
+            link = native[1] if native else raw_link if HOSTED_LINK.fullmatch(raw_link) else ""
+            if not link or not row["title"].strip():
                 gaps += 1
                 continue
             entry = (verified.isoformat(), proof["objective"], row["title"],
-                     proof["message"], path.name, link[1])
+                     proof["message"], path.name, link)
             if entry > entries.get(proof["objective"], ()):
                 entries[proof["objective"]] = entry
     return sorted(entries.values(), reverse=True), gaps
@@ -122,9 +126,9 @@ def single_line(value, limit):
 
 
 def render(entries):
-    lines = [f"# {TITLE}"]
+    lines = [HEADING]
     if not entries:
-        return f"# {TITLE}\n\nNo verified completions in this window.", 0
+        return f"{HEADING}\n\nNo verified completions in this window.", 0
     included = 0
     units = len(lines[0])
     for when, _, objective, message, revision, link in entries[:LIMIT]:
