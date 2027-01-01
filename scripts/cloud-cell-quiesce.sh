@@ -300,9 +300,31 @@ step "kill sweep clean: 0 orch-loop, $(tmux ls 2>/dev/null | wc -l | tr -d ' ') 
 # 4. Re-seed the runtime from the harness (the source of truth) and restart ONE.
 [ -d "$REPO" ] || { step "FATAL: no clone at $REPO"; exit 1; }
 [ -f "$HARNESS/claims.sh" ] || { step "FATAL: no claims.sh in $HARNESS"; exit 1; }
-mkdir -p "$O"
-cp "$HARNESS"/*.sh "$O"/ 2>/dev/null || true
-step "seeded $O with $(ls "$O"/*.sh 2>/dev/null | wc -l | tr -d ' ') scripts (claims.sh: $([ -f "$O/claims.sh" ] && echo yes || echo NO))"
+mkdir -p "$O" || { step "FATAL: cannot create $O"; exit 1; }
+# ⛔ THE SEED ANNOUNCEMENT REPORTS THIS RUN'S COPY, NOT A LISTING OF $O (#2346). $O already holds
+# the previous seed, so `ls "$O"/*.sh | wc -l` proved only that the directory was populated — even
+# after a wholly failed copy whose status `|| true` discarded. Check the copy's status, verify every
+# source script landed with matching bytes, and count ONLY those verified copies; a copy or read
+# failure exits non-zero with no `seeded` line.
+if ! cp "$HARNESS"/*.sh "$O"/ 2>/dev/null; then
+  step "FATAL: seed failed: could not copy $HARNESS/*.sh -> $O"
+  exit 1
+fi
+SEEDED=0
+for _seed_src in "$HARNESS"/*.sh; do
+  [ -f "$_seed_src" ] || continue
+  _seed_name="${_seed_src##*/}"
+  if ! cmp -s "$_seed_src" "$O/$_seed_name"; then
+    step "FATAL: seed verification failed for $_seed_name in $O"
+    exit 1
+  fi
+  SEEDED=$((SEEDED + 1))
+done
+if [ "$SEEDED" -eq 0 ]; then
+  step "FATAL: seed copied zero scripts from $HARNESS to $O"
+  exit 1
+fi
+step "seeded $O with $SEEDED scripts copied from $HARNESS (claims.sh: $([ -f "$O/claims.sh" ] && echo yes || echo NO))"
 
 # 5. Start exactly one controller.
 step "starting controller: OR=$OR REPO=$REPO SCOPE=$SCOPE MAX_LANES=$MAX_LANES"
