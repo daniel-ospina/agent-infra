@@ -16,6 +16,7 @@ import importlib.util
 import json
 import os
 import shutil
+import sqlite3
 import subprocess
 import sys
 import time
@@ -85,6 +86,8 @@ def _base_env(host, state_dir):
         env.pop(k, None)
     env["CLAIM_OWNER_HOST"] = host
     env["CLAIM_STATE_DIR"] = str(state_dir)
+    # Keep hermetic tests independent of any ambient ~/.t3 projection DB.
+    env["T3_CLAIM_STATE_DB"] = ""
     return env
 
 
@@ -1127,6 +1130,172 @@ def test_5125_show_budget_exhaustion_renews_active_and_releases_inactive(tmp_pat
     saved = json.loads(state.read_text())["claims"]
     assert set(saved) == {THREAD_ID}, saved
     assert set(saved[THREAD_ID]) == {"issue-4995"}
+
+
+def _write_projection_db(db_path, records):
+    db_path = Path(db_path)
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    con = sqlite3.connect(str(db_path))
+    con.execute(
+        "CREATE TABLE orchestration_v2_projection_threads ("
+        "thread_id TEXT PRIMARY KEY, project_id TEXT NOT NULL, title TEXT NOT NULL, "
+        "updated_at TEXT NOT NULL, archived_at TEXT, payload_json TEXT NOT NULL)")
+    for rec in records:
+        payload = {
+            "id": rec["threadId"], "projectId": rec["projectId"],
+            "title": rec["title"], "updatedAt": rec["updatedAt"],
+            "branch": rec.get("branch"), "archivedAt": rec.get("archivedAt"),
+            "worktreePath": rec.get("worktreePath"),
+            "settledAt": rec.get("settledAt"), "settledOverride": rec.get("settledOverride"),
+        }
+        con.execute(
+            "INSERT INTO orchestration_v2_projection_threads "
+            "(thread_id, project_id, title, updated_at, archived_at, payload_json) "
+            "VALUES (?,?,?,?,?,?)",
+            (rec["threadId"], rec["projectId"], rec["title"], rec["updatedAt"],
+             rec.get("archivedAt"), json.dumps(payload)))
+    con.commit()
+    con.close()
+
+
+def _list_row(rec, *, settled=False):
+    # T3 0.1.16 thread list omits branch/archived for every row.
+    return {"threadId": rec["threadId"], "projectId": rec["projectId"],
+            "title": rec["title"], "updatedAt": rec["updatedAt"],
+            "settled": settled}
+
+
+def test_5163_sqlite_projection_enrichment_avoids_all_shows_at_scale(tmp_path):
+    origin, _head, boxa, _boxb = _fleet(tmp_path)
+    t3 = _write_fake_t3(tmp_path)
+    project = "proj-5163"
+    records = []
+    list_rows = []
+    active = {
+        "threadId": "mcp:active-5163", "projectId": project, "title": "active thread",
+        "updatedAt": "2027-01-01T00:00:00.000Z", "branch": "fix/4995",
+        "worktreePath": str(boxa),
+    }
+    records.append(active)
+    list_rows.append(_list_row(active, settled=False))
+    for i in range(119):
+        rec = {
+            "threadId": "mcp:done-%03d" % i, "projectId": project,
+            "title": "settled thread %d" % i,
+            "updatedAt": "2027-01-01T00:%02d:%02d.000Z" % (i // 60, i % 60),
+            "branch": "chore/noop", "worktreePath": None,
+            "settledAt": "2027-01-01T00:%02d:%02d.000Z" % (i // 60, i % 60),
+            "settledOverride": "settled",
+        }
+        records.append(rec)
+        list_rows.append(_list_row(rec, settled=True))
+    db = tmp_path / "t3home" / "userdata" / "statev2.sqlite"
+    _write_projection_db(db, records)
+    fx = _fixture(tmp_path, t3, list_rows, show_rc=2, show_err="show must not be called")
+    log = tmp_path / "show.log"
+    state = tmp_path / "state.json"
+    t0 = time.monotonic()
+    rc, out, err = _sync(boxa, state, t3, fx, extra_env={
+        "T3_CLAIM_STATE_DB": str(db), "T3_CLAIM_SYNC_BUDGET_S": "15",
+        "T3_CLAIM_SHOW_WORKERS": "3", "FAKE_T3_LOG": str(log)})
+    elapsed = time.monotonic() - t0
+    assert rc == 0, (out, err)
+    assert out["errors"] == [], out
+    assert out["threads_seen"] == 120 and out["active_threads"] == 1
+    assert out["acquired"] and out["acquired"][0]["key"] == "issue-4995"
+    assert set(_refs(origin)) == {"refs/claims/issue-4995"}
+    assert not log.exists() or log.read_text() == "", log.read_text() if log.exists() else ""
+    assert elapsed < 10.0, elapsed
+
+
+def test_5163_sqlite_projection_mismatch_falls_back_to_show_only_for_that_row(tmp_path):
+    origin, _head, boxa, _boxb = _fleet(tmp_path)
+    t3 = _write_fake_t3(tmp_path)
+    project = "proj-5163"
+    good = {
+        "threadId": "mcp:good-5163", "projectId": project, "title": "good",
+        "updatedAt": "2027-01-01T01:00:00.000Z", "branch": "fix/4995",
+        "worktreePath": str(boxa),
+    }
+    stale = {
+        "threadId": "mcp:stale-5163", "projectId": project, "title": "stale",
+        "updatedAt": "2027-01-01T01:00:01.000Z", "branch": "fix/4996",
+        "worktreePath": str(boxa),
+    }
+    badjson = {
+        "threadId": "mcp:badjson-5163", "projectId": project, "title": "badjson",
+        "updatedAt": "2027-01-01T01:00:02.000Z", "branch": "fix/4997",
+        "worktreePath": str(boxa), "archivedAt": "2027-01-01T01:00:02.000Z",
+    }
+    conflict = {
+        "threadId": "mcp:conflict-5163", "projectId": project, "title": "conflict",
+        "updatedAt": "2027-01-01T01:00:03.000Z", "branch": "fix/4999",
+        "worktreePath": str(boxa),
+    }
+    db = tmp_path / "t3home" / "userdata" / "statev2.sqlite"
+    _write_projection_db(db, [good, stale, badjson, conflict])
+    # Make the stale row fail freshness validation and the badjson row unparseable.
+    stale_list = _list_row(stale, settled=False)
+    stale_list["updatedAt"] = "2027-01-01T01:00:09.000Z"
+    conflict_list = _list_row(conflict, settled=False)
+    conflict_list["branch"] = "fix/4998"  # list-provided branch must not be overwritten
+    rows = [_list_row(good, settled=False), stale_list,
+            _list_row(badjson, settled=False), conflict_list]
+    con = sqlite3.connect(str(db))
+    con.execute("UPDATE orchestration_v2_projection_threads SET payload_json='{not-json' "
+                "WHERE thread_id='mcp:badjson-5163'")
+    con.commit()
+    con.close()
+    show_rows = {
+        "mcp:stale-5163": {"threadId": "mcp:stale-5163", "settled": False,
+                           "archived": False, "branch": "fix/4996",
+                           "worktreePath": str(boxa)},
+        "mcp:badjson-5163": {"threadId": "mcp:badjson-5163", "settled": False,
+                             "archived": False, "branch": "fix/4997",
+                             "worktreePath": str(boxa)},
+        "mcp:conflict-5163": {"threadId": "mcp:conflict-5163", "settled": False,
+                               "archived": False, "branch": "fix/4998",
+                               "worktreePath": str(boxa)},
+    }
+    fx = _fixture(tmp_path, t3, rows, show_rows)
+    log = tmp_path / "show.log"
+    state = tmp_path / "state.json"
+    rc, out, err = _sync(boxa, state, t3, fx, extra_env={
+        "T3_CLAIM_STATE_DB": str(db), "FAKE_T3_LOG": str(log)})
+    assert rc == 0, (out, err)
+    assert out["errors"] == [], out
+    assert set(_refs(origin)) == {
+        "refs/claims/issue-4995", "refs/claims/issue-4996", "refs/claims/issue-4997",
+        "refs/claims/issue-4998"}
+    starts = sorted(ln.split()[1] for ln in log.read_text().splitlines()
+                    if ln.startswith("start "))
+    assert starts == ["mcp:badjson-5163", "mcp:conflict-5163", "mcp:stale-5163"], starts
+
+
+def test_5163_sqlite_db_unreadable_or_missing_falls_back_to_show(tmp_path):
+    origin, _head, boxa, _boxb = _fleet(tmp_path)
+    t3 = _write_fake_t3(tmp_path)
+    row = {"threadId": "mcp:fallback-5163", "settled": False,
+           "title": "fallback", "updatedAt": "2027-01-01T02:00:00.000Z",
+           "projectId": "proj-5163"}
+    show_rows = {"mcp:fallback-5163": {
+        "threadId": "mcp:fallback-5163", "settled": False, "archived": False,
+        "branch": "fix/4995", "worktreePath": str(boxa)}}
+    for db_factory in (lambda p: p, lambda p: p.write_text("garbage")):
+        db = tmp_path / ("bad-db-%d" % len(list(tmp_path.glob("bad-db-*"))))
+        db_factory(db)
+        fx = _fixture(tmp_path, t3, [row], show_rows)
+        log = tmp_path / "show.log"
+        if log.exists():
+            log.unlink()
+        state = tmp_path / "state.json"
+        rc, out, err = _sync(boxa, state, t3, fx, extra_env={
+            "T3_CLAIM_STATE_DB": str(db), "FAKE_T3_LOG": str(log)})
+        assert rc == 0, (out, err)
+        assert out["errors"] == [], out
+        assert set(_refs(origin)) == {"refs/claims/issue-4995"}
+        starts = [ln for ln in log.read_text().splitlines() if ln.startswith("start ")]
+        assert len(starts) == 1, starts
 
 
 def test_5125_list_timeout_full_sync_fails_closed(tmp_path):
