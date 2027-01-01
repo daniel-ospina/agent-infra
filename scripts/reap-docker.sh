@@ -842,6 +842,7 @@ _arm4_container_images() {
             } else if ($0 == "Error: No such object: " id ||
                        $0 == "error: no such object: " id ||
                        $0 == "Error response from daemon: No such container: " id) {
+                print "missing " id
                 missing = 1
             } else exit 1
             if (!(id in pending)) exit 1
@@ -861,6 +862,7 @@ _arm4_container_images() {
 arm4_reap_aged_unused_images() {
     local mode="$1" img_listing _irc=0 used_cids _pcrc=0 used_img_refs _prrc=0 used_img_ids=""
     local _cid _cid_arr=() seen_ids="" img_id repo_tag refs ref meta ts persist epoch age min_age_s
+    local inspected row missing_ids=() recheck_rc recheck_error=""
     local disp_ref rm_out _rmrc=0 img_removed=0
     img_listing="$(dk images --no-trunc --format '{{.ID}}	{{.Repository}}:{{.Tag}}' 2>/dev/null)"; _irc=$?
     if [ "$_irc" -ne 0 ]; then
@@ -886,11 +888,44 @@ arm4_reap_aged_unused_images() {
         [ -n "$_cid" ] && _cid_arr+=("$_cid")
     done <<<"$used_cids"
     if [ "${#_cid_arr[@]}" -gt 0 ]; then
-        used_img_ids="$(_arm4_container_images "${_cid_arr[@]}")" || {
+        inspected="$(_arm4_container_images "${_cid_arr[@]}")" || {
             UNMEASURABLE=$((UNMEASURABLE + 1))
             log_line "reap-docker: ⚠️  ARM4 explicit image scan SKIPPED — 'docker inspect' on containers failed; refusing to delete images"
             return 0
         }
+        while IFS= read -r row; do
+            case "$row" in
+                "missing "*) missing_ids+=("${row#missing }") ;;
+                *) used_img_ids="$used_img_ids$row"$'\n' ;;
+            esac
+        done <<<"$inspected"
+    fi
+
+    # A daemon error can look identical to a missing container. Check the whole
+    # batch once. Stream rows so a blank line cannot become an empty listing.
+    if [ "${#missing_ids[@]}" -gt 0 ]; then
+        dk ps -a --no-trunc --format '{{.ID}}' 2>/dev/null | awk '
+            BEGIN {
+                for (i = 1; i < ARGC; i++) missing[ARGV[i]] = 1
+                ARGC = 1
+            }
+            length($0) != 64 || /[^0-9a-f]/ || seen[$0]++ { invalid = 1 }
+            $0 in missing { listed = 1 }
+            END { if (listed) exit 42; if (invalid) exit 1 }
+        ' "${missing_ids[@]}"
+        recheck_rc=("${PIPESTATUS[@]}")
+        if [ "${recheck_rc[0]}" -ne 0 ]; then
+            recheck_error="failed (rc=${recheck_rc[0]})"
+        elif [ "${recheck_rc[1]}" -eq 42 ]; then
+            recheck_error="still lists a container reported missing by inspect"
+        elif [ "${recheck_rc[1]}" -ne 0 ]; then
+            recheck_error="returned malformed or unreadable container IDs"
+        fi
+        if [ -n "$recheck_error" ]; then
+            UNMEASURABLE=$((UNMEASURABLE + 1))
+            log_line "reap-docker: ⚠️  ARM4 explicit image scan SKIPPED — 'docker ps -a' recheck ${recheck_error}; refusing to delete images"
+            return 0
+        fi
     fi
 
     min_age_s=$((REAP_DOCKER_IMAGE_MIN_AGE_HOURS * 3600))

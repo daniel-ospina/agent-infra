@@ -118,14 +118,20 @@ case "${1:-}" in
   ps)
     [ -n "${DK_PS_FAIL:-}" ] && exit 1
     case "$*" in
-      *"--no-trunc --format {{.ID}}"*) cat "$DK_STATE/ps-cids" 2>/dev/null ;;
+      *"--no-trunc --format {{.ID}}"*)
+        if [ -f "$DK_STATE/recheck" ] && [ "$(grep -Fxc -- "$*" "$DK_CALLS")" -gt 1 ]; then
+          cat "$DK_STATE/recheck" || exit 1
+          exit "${DK_RECHECK_RC:-0}"
+        fi
+        cat "$DK_STATE/ps-cids" 2>/dev/null ;;
       *"--no-trunc --format {{.Image}}"*) cat "$DK_STATE/ps-images" 2>/dev/null ;;
       *) cat "$DK_STATE/ps-a" 2>/dev/null ;;
     esac
     exit 0 ;;
   inspect)   # inspect --format <fmt> <id...>
     if [ -n "${DK_IMG_MODE:-}" ]; then
-      if [ "$2" = --type=container ]; then shift; fi
+      kind=$2
+      if [ "$kind" = --type=container ]; then shift; fi
       fmt=$3
       shift 3
       for _arg in "$@"; do
@@ -136,7 +142,7 @@ case "${1:-}" in
         elif [ -f "$DK_STATE/created.$_arg" ]; then cat "$DK_STATE/created.$_arg";
         fi
       done
-      if [ -f "$DK_STATE/inspect.err" ] && [ "${1:-}" = cid-db ]; then
+      if [ -f "$DK_STATE/inspect.err" ] && [ "$kind" = --type=container ]; then
         cat "$DK_STATE/inspect.err" >&2
         exit "${DK_INSPECT_RC:-1}"
       fi
@@ -690,17 +696,21 @@ case_k() { # <owner-script>
 
 # The live tag changed, so only the inspect result can protect the old image.
 case_inspect_race() {
-    local owner="$1" base out rc err live status
+    local owner="$1" base out rc err live status db gone other
     base="$(mk_state "$T/inspect-race")"
     live="sha256:$(printf '%064d' 5)"
-    printf 'cid-db\ncid-gone\n' >"$base/ps-cids"
+    db="$(printf '%064d' 1)"
+    gone="$(printf '%064d' 2)"
+    other="$(printf '%064d' 3)"
+    printf '%s\n' "$db" >"$base/recheck"
+    printf '%s\n' "$db" "$gone" >"$base/ps-cids"
     printf 'db:moved\n' >"$base/ps-images"
-    printf '%s\n' "$live" >"$base/cimg.cid-db"
+    printf '%s\n' "$live" >"$base/cimg.$db"
     printf '%s\tdb:old\nsha256:unused\tunused:old\n' "$live" >"$base/images"
     printf '%s\t\n' "$ANCIENT" >"$base/imeta.$live"
     printf '%s\t\n' "$ANCIENT" >"$base/imeta.sha256:unused"
-    for err in 'Error: No such object: cid-gone' 'error: no such object: cid-gone' \
-               'Error response from daemon: No such container: cid-gone'; do
+    for err in "Error: No such object: $gone" "error: no such object: $gone" \
+               "Error response from daemon: No such container: $gone"; do
         : >"$base/calls"
         printf '%s\n' "$err" >"$base/inspect.err"
         out="$(DK_IMG_MODE=1 RD_OWNER="$owner" run_owner "$base" --apply)"; rc=$?
@@ -708,6 +718,28 @@ case_inspect_race() {
         case_check "$([ "$(grep '^image rm ' "$base/calls")" = 'image rm unused:old' ] && echo 0 || echo 1)" "remove only unused image after $err"
     done
     case_check "$(called "$base" 'inspect --type=container --format' && echo 0 || echo 1)" "avoid generic inspect masking daemon errors"
+    # Docker can report the same missing-container message for HTTP 403, 500 and 404.
+    printf '%s\n' "$db" "$other" "$gone" >"$base/ps-cids"
+    printf 'Error response from daemon: No such container: %s\n' "$other" "$gone" >"$base/inspect.err"
+    for err in still-listed failed malformed blank; do
+        : >"$base/calls"
+        status=0
+        case "$err" in
+            still-listed) printf '%s\n' "$db" "$gone" >"$base/recheck" ;;
+            failed) status=1; : >"$base/recheck" ;;
+            malformed) printf '%s\ninvalid\n' "$db" >"$base/recheck" ;;
+            blank) printf '\n' >"$base/recheck" ;;
+        esac
+        out="$(DK_IMG_MODE=1 DK_RECHECK_RC="$status" RD_OWNER="$owner" run_owner "$base" --apply)"; rc=$?
+        case_check "$([ "$rc" = 0 ] && grep -q 'census=partial .*unmeasurable=1 ' <<<"$out" && echo 0 || echo 1)" "partial census on $err recheck"
+        case_check "$(called "$base" 'image rm' && echo 1 || echo 0)" "zero removals on $err recheck"
+        case_check "$([ "$(grep -Fxc 'ps -a --no-trunc --format {{.ID}}' "$base/calls")" = 2 ] && echo 0 || echo 1)" "one recheck for two missing IDs ($err)"
+    done
+    : >"$base/calls"
+    : >"$base/recheck"
+    printf '%s\n' "$other" "$gone" >"$base/ps-cids"
+    out="$(DK_IMG_MODE=1 RD_OWNER="$owner" run_owner "$base" --apply)"; rc=$?
+    case_check "$([ "$rc" = 0 ] && grep -q 'census=ok .*unmeasurable=0 ' <<<"$out" && called "$base" 'image rm unused:old' && echo 0 || echo 1)" "successful empty recheck confirms all containers gone"
     for err in 'Error response from daemon: not supported' 'permission denied' 'Error: No such object: unrelated' \
                $'Error: No such object: cid-gone\nError response from daemon: unavailable' \
                'Error: No such object: cid-db' 'timeout' 'missing result' 'bad digest' 'silent failure' 'false success'; do
