@@ -5,6 +5,93 @@ umask 077
 here="$(cd "$(dirname "$0")" && pwd -P)"
 base="$(mktemp -d "${TMPDIR:-/tmp}/scratch-test.XXXXXXXX")"
 trap 'rm -rf "$base"' EXIT
+# A second readable process must never mask a missing argv-only holder.
+python3 -IB - "$here" "$base" <<'PY'
+import itertools, os, pathlib, subprocess, sys
+
+here, base = map(pathlib.Path, sys.argv[1:])
+proc = base / "argv" / "proc"
+proc.mkdir(parents=True)
+(proc / "self").symlink_to("11")
+for pid in ("11", "22"):
+    folder = proc / pid
+    folder.mkdir()
+    (folder / "cwd").symlink_to(base)
+    (folder / "exe").symlink_to(sys.executable)
+    (folder / "stat").write_text(f"{pid} (fixture) S 1 1 1 1 1 0")
+    (folder / "cmdline").write_bytes(b"wait\0")
+cmdline = proc / "22" / "cmdline"
+for tool in ("lsof", "ps"):
+    probe = base / tool
+    probe.write_text('#!/bin/sh\ncat "$0.data"\n')
+    probe.chmod(0o700)
+linux = dict(LP_PROC_ROOT=str(proc))
+portable = dict(LP_PROC_ROOT=str(base / "no-proc"), LP_LSOF_PROBE=str(base / "lsof"),
+                LP_PS_PROBE=str(base / "ps"))
+
+def check(label, env, expected):
+    result = subprocess.run(["bash", str(here / "reap-tmp-scratch.sh"), "--apply", "--root", str(root)],
+                            env=dict(os.environ, **env), capture_output=True, text=True)
+    assert result.returncode == expected, (label, result.returncode, result.stdout, result.stderr)
+    if expected == 3:
+        assert "census=unreadable candidates=? reaped=? kept=? unmeasurable=? failed=? would_free_mb=?" in result.stdout
+    else:
+        assert "census=ok candidates=0 reaped=0 kept=2" in result.stdout, (label, result.stdout)
+    assert "REMOVED " not in result.stdout and absolute.is_file() and relative.is_file(), label
+    print("PASS argv", label)
+
+def lsof_name(directory):
+    return os.fsencode(directory).replace(b"\\", b"\\\\").replace(b"\t", b"\\t").replace(b"\n", b"\\n")
+
+for sep, inside in itertools.product((" ", "\t", "\n", "-"), (False, True)):
+    root = base / ("parent" + sep + ("cwd" if inside else "dir"))
+    root.mkdir()
+    absolute, relative = root / "uv-abs.lock", root / "uv-rel.lock"
+    for file in (absolute, relative):
+        file.touch()
+        os.utime(file, (1, 1))
+    cwd = root if inside else base
+    (proc / "22" / "cwd").unlink()
+    (proc / "22" / "cwd").symlink_to(cwd)
+    args = [str(absolute), str(relative.relative_to(cwd))]
+    raw = b"wait\0" + b"\0".join(map(os.fsencode, args)) + b"\0"
+    cmdline.write_bytes(raw)
+    check("proc " + repr(root.name), linux, 0)
+    with subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)", *args], cwd=cwd) as holder:
+        try:
+            pids = [os.getpid(), holder.pid]
+            (base / "lsof.data").write_bytes(b"".join(
+                b"p%d\0\nn" % pid + lsof_name(path) + b"\0\n" for pid, path in zip(pids, (os.getcwd(), cwd))))
+            ps = base / "ps.data"
+            first = b"  %d\n" % pids[0]
+            second = b"  %d\n" % holder.pid
+            ps.write_bytes(first + second)
+            check("portable " + repr(root.name), portable, 0)
+            if sep == "-" and inside:
+                for label, data in (("missing pid", first), ("partial row", first + second[:-1]),
+                                    ("malformed row", first + b"?\n"), ("empty ps", b"")):
+                    ps.write_bytes(data)
+                    check(label, portable, 3)
+                ps.write_bytes(first + second)
+                check("missing ps", dict(portable, LP_PS_PROBE=str(base / "absent")), 3)
+                (base / "ps").write_text('#!/bin/sh\ncat "$0.data"\nexit 1\n')
+                check("failed ps", portable, 3)
+            assert holder.poll() is None
+        finally:
+            holder.terminate()
+
+cmdline.unlink()
+check("missing cmdline", linux, 3)
+cmdline.write_bytes(raw[:-1])
+check("partial cmdline", linux, 3)
+cmdline.write_bytes(b"")
+check("empty cmdline", linux, 3)
+if os.geteuid():
+    cmdline.write_bytes(raw)
+    cmdline.chmod(0)
+    check("unreadable cmdline", linux, 3)
+PY
+
 export REAP_TMP_ROOT="$base/root"
 mkdir "$REAP_TMP_ROOT"
 python3 -IB - "$here" "$REAP_TMP_ROOT" <<'PY'
@@ -187,6 +274,38 @@ with patch("subprocess.run") as probe:
     else:
         raise AssertionError("incomplete lsof with warnings accepted")
 
+assert worker.lsof_path(rb"/a\\t/b\x20c") == "/a\\t/b c"
+for ambiguous in (b"/a^A", rb"/a\q", b"/a\\"):
+    try:
+        worker.lsof_path(ambiguous)
+    except ValueError:
+        continue
+    raise AssertionError("ambiguous lsof path accepted")
+
+# Exercise Darwin framing on either host. Bytes after argc are private.
+def darwin_args(data):
+    def sysctl(mib, count, buf, size, *unused):
+        assert list(mib) == [1, 49, 23] and count == 3
+        buf.raw = data
+        size._obj.value = len(data)
+        return 0
+    with patch("ctypes.CDLL") as library, patch("sys.argv", ["probe", "23"]), patch("sys.stdout", io.StringIO()) as output:
+        library.return_value.sysctl.side_effect = sysctl
+        exec(worker.DARWIN_ARGV, {})
+        return json.loads(output.getvalue())["23"]
+
+assert darwin_args((2).to_bytes(4, sys.byteorder) + b"/bin/ls\0\0uv-live.lock\0NOT_AN_ARGUMENT=1\0") == ["", "uv-live.lock"]
+prefix = (3).to_bytes(4, sys.byteorder) + b"/bin/tool".ljust(16, b"\0") + b"tool\0"
+for sep in (b" ", b"\t", b"\n"):
+    path = b"parent" + sep + b"dir/uv-live.lock"
+    data = prefix + b"/" + path + b"\0" + path
+    assert darwin_args(data + b"\0NOT_AN_ARGUMENT=1\0") == ["tool", os.fsdecode(b"/" + path), os.fsdecode(path)]
+    try:
+        darwin_args(data)
+    except ValueError:
+        continue
+    raise AssertionError("truncated kernel argument accepted")
+
 # Only root holds the candidate. Isolate the Linux probe with a tiny proc tree.
 if sys.platform == "linux":
     proc = base / "proc"
@@ -343,9 +462,6 @@ for spelling in ("absolute", "relative", "alias", "long", "equals"):
         finally:
             proc.terminate()
 
-with patch("subprocess.check_output", return_value=b"cwd\t12\t/\nrelbare\t13\tuv-hidden.lock\n"):
-    assert str(root / "uv-hidden.lock") in worker.shared_paths(str(root))
-
 # A regular file cannot hold this census. A pipe can.
 import resource, signal
 pid = os.fork()
@@ -384,25 +500,4 @@ finally:
 print("PASS mount, holder, ownership and replacement controls")
 PY
 
-# Exercise the portable lsof/ps arm even on Linux.
-(
-    . "$here/lib/live-paths.sh"
-    fixture_lsof() { printf 'p123\nn/private/tmp\n'; }
-    fixture_ps() { printf '123 /usr/bin/wait-for uv-test.lock vfy-live/dir=/data\n'; }
-    LP_PROC_ROOT="$base/no-proc" LP_LSOF_PROBE=fixture_lsof LP_PS_PROBE=fixture_ps \
-        lp_census_rows --full-argv >"$base/rows"
-    grep -Fx $'relbare\t123\tuv-test.lock' "$base/rows"
-    grep -Fx $'relarg\t123\tvfy-live/dir=/data' "$base/rows"
-    grep -Fx $'arg\t123\t/data' "$base/rows"
-    empty_ps() { :; }
-    broken_ps() { fixture_ps; return 1; }
-    set -o pipefail
-    for probe in no-such-ps empty_ps broken_ps; do
-        if LP_PROC_ROOT="$base/no-proc" LP_LSOF_PROBE=fixture_lsof LP_PS_PROBE="$probe" \
-            lp_census_rows --full-argv >"$base/rows"; then
-            echo "FAIL incomplete argv probe accepted: $probe" >&2
-            exit 1
-        fi
-    done
-)
 echo "PASS scratch reaper"

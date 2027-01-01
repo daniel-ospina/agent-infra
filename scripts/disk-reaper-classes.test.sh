@@ -1145,7 +1145,8 @@ DF
     chmod +x "$base/df"
     export DISK_REAPER_STATE_DIR="$base/state" TMP_SCRATCH_REAPER="$base/owner" DF_BIN="$base/df"
     out="$(bash "$pass" --apply --only tmp-scratch 2>&1)"; rc=$?
-    [ "$rc" = 0 ] && grep -q '^freed_mb_total=6$' "$record" && grep -q '^freed_mb_tmp_scratch=6$' "$record" &&
+    [ "$rc" = 0 ] && grep -q '^freed_mb=6$' "$record" &&
+        grep -q '^freed_mb_total=6$' "$record" && grep -q '^freed_mb_tmp_scratch=6$' "$record" &&
         grep -q '^reaped_tmp_scratch=1$' "$record" && grep -q '^candidates_tmp_scratch=1$' "$record"
     case_check "$?" "scratch removal credits the observed 6MB delta on its own filesystem (rc=$rc)"
     out="$(bash "$pass" --dry-run --only tmp-scratch 2>&1)"; rc=$?
@@ -1182,6 +1183,11 @@ STUB
     return $((CASE_FAIL > 0))
 }
 expect_pass "scratch accounting" case_scratch "$REAPER"
+if apply_mutation "$REAPER" "$T/mut-headline/pass.sh" '/freed_mb=%s.*TOTAL/s/"$TOTAL"/0/'; then
+    expect_fail "losing only the headline scratch credit breaks accounting" case_scratch "$T/mut-headline/pass.sh"
+else
+    bad "headline scratch mutation could not be applied"
+fi
 if apply_mutation "$REAPER" "$T/mut-tmp/pass.sh" '/^want_class tmp-scratch /d'; then
     expect_fail "removing the scratch arm breaks its contract" case_scratch "$T/mut-tmp/pass.sh"
 else

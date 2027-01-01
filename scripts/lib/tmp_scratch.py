@@ -194,6 +194,24 @@ def linux_mounts(rows, peer_views=()):
     return mounts
 
 
+def lsof_path(name):
+    # Darwin lsof safestrprt escapes NAME even with -F0. Caret notation
+    # cannot distinguish a control byte from two printable characters.
+    if re.search(rb"\^[@-_?]", name):
+        raise ValueError("ambiguous lsof name")
+    escapes = {b"\\": b"\\", b"t": b"\t", b"n": b"\n", b"r": b"\r", b"b": b"\b", b"f": b"\f"}
+
+    def decode(match):
+        code = match[1]
+        if len(code) == 3:
+            return bytes([int(code[1:], 16)])
+        if code not in escapes:
+            raise ValueError("unknown lsof escape")
+        return escapes[code]
+
+    return os.fsdecode(re.sub(rb"\\(x[0-9a-fA-F]{2}|.|$)", decode, name))
+
+
 def mac_paths(output):
     paths = set()
     for field in output.split(b"\0"):
@@ -201,7 +219,7 @@ def mac_paths(output):
         if field.startswith((b"fNOFD", b"ferr")):
             raise ValueError("incomplete lsof")
         if field.startswith(b"n/"):
-            paths.add(os.fsdecode(field[1:]))
+            paths.add(lsof_path(field[1:]))
         elif field.startswith(b"n"):
             # Darwin lsof also puts inspection failures in NAME on an
             # otherwise ordinary txt, cwd or numbered fd record.
@@ -244,12 +262,127 @@ def census():
     return paths, set()
 
 
-def shared_paths(root):
+# ps flattens arguments. Cross-check its PID list with lsof, then read
+# exactly argc strings from the kernel, excluding the environment.
+DARWIN_ARGV = r"""
+import ctypes, json, os, sys
+libc = ctypes.CDLL(None, use_errno=True)
+buf = ctypes.create_string_buffer(os.sysconf("SC_ARG_MAX"))
+result = {}
+for pid in sys.argv[1:]:
+    mib = (ctypes.c_int * 3)(1, 49, int(pid))  # CTL_KERN, KERN_PROCARGS2
+    size = ctypes.c_size_t(len(buf))
+    if libc.sysctl(mib, 3, buf, ctypes.byref(size), None, 0):
+        try:
+            os.kill(int(pid), 0)
+        except ProcessLookupError:
+            result[pid] = None
+            continue
+        raise OSError(ctypes.get_errno(), "cannot read process arguments")
+    data = buf.raw[:size.value]
+    count = int.from_bytes(data[:4], sys.byteorder, signed=True)
+    # XNU exec_extract_strings pads the executable to an 8-byte boundary
+    # on 64-bit macOS. Further NULs belong to argv, even an empty argv[0].
+    strings = data[4:]
+    end = strings.index(b"\0") + 1
+    start = (end + 7) & ~7
+    if count <= 0 or end == 1 or any(strings[end:start]) or size.value >= len(buf):
+        raise ValueError("invalid kernel argv layout")
+    args = strings[start:].split(b"\0", count)
+    if len(args) != count + 1:
+        raise ValueError("incomplete kernel argv")
+    result[pid] = [os.fsdecode(a) for a in args[:count]]
+print(json.dumps(result))
+"""
+
+
+def portable_processes(data):
+    fields, separator, table = data.partition(b"\0\0")
+    if not separator or not fields.endswith(b"\0\n") or not table.endswith(b"\n"):
+        raise ValueError("incomplete process table")
+    cwd = {}
+    pid = None
+    for field in fields[:-2].split(b"\0\n"):
+        if field.startswith(b"p") and field[1:].isdigit() and pid is None:
+            pid = field[1:].decode("ascii")
+        elif field.startswith(b"n/") and pid is not None and pid not in cwd:
+            cwd[pid] = lsof_path(field[1:])
+            pid = None
+        else:
+            raise ValueError("invalid cwd record")
+    if pid is not None or not cwd:
+        raise ValueError("missing cwd record")
+    population = set()
+    for row in table[:-1].decode("ascii").split("\n"):
+        pid = row.strip(" \t")
+        if not pid.isdigit() or pid in population:
+            raise ValueError("invalid ps record")
+        population.add(pid)
+    population.discard("0")  # kernel_task
+    cwd.pop("0", None)
+    for pid in population ^ cwd.keys():
+        try:
+            os.kill(int(pid), 0)
+        except ProcessLookupError:
+            continue
+        raise ValueError("unreconciled process table")
+    return {pid: (cwd[pid], None) for pid in population & cwd.keys()}
+
+
+def process_args():
     SCRIPT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     library = os.path.join(SCRIPT_DIR, "lib", "live-paths.sh")
-    rows = subprocess.check_output(["bash", "-o", "pipefail", "-c",
-                                    '. "$1" && lp_census_rows --full-argv', "census", library])
-    paths, cwd, relative = set(), {}, []
+    probe = subprocess.run(["bash", "-o", "pipefail", "-c",
+                            '. "$1" && lp_census_rows --full-argv', "census", library],
+                           check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    if probe.stderr:
+        raise ValueError("incomplete live-paths probe")
+    rows = probe.stdout
+    if rows.startswith(b"portable\0"):
+        population = portable_processes(rows[len(b"portable\0"):])
+        if sys.platform == "darwin":
+            argv = json.loads(privileged(["/usr/bin/python3", "-ISB", "-c", DARWIN_ARGV, *population]))
+            if argv.keys() != population.keys():
+                raise ValueError("incomplete kernel argv census")
+            for pid, args in argv.items():
+                if args is not None:
+                    yield population[pid][0], None, args
+            return
+        proc = "/proc"
+    else:
+        population = json.loads(rows)
+        proc = os.environ.get("LP_PROC_ROOT") or "/proc"
+    for pid, (cwd, exe) in population.items():
+        base = os.path.join(proc, pid)
+        for attempt in range(3):
+            try:
+                with open(base + "/cmdline", "rb") as f:
+                    data = f.read()
+                if not data.endswith(b"\0"):
+                    raise ValueError("incomplete cmdline")
+            except (FileNotFoundError, ProcessLookupError, ValueError):
+                if pid not in os.listdir(proc):
+                    break
+                # A process can lose its argv before it becomes a zombie.
+                # A zombie leader alone does not prove its threads exited.
+                try:
+                    with open(base + "/stat", "rb") as f:
+                        zombie = f.read().rpartition(b") ")[2].startswith(b"Z ")
+                    if zombie and os.listdir(base + "/task") == [pid]:
+                        break
+                except (FileNotFoundError, ProcessLookupError):
+                    if pid not in os.listdir(proc):
+                        break
+                if attempt == 2:
+                    raise
+                time.sleep(0.02)
+                continue
+            yield cwd, exe, os.fsdecode(data[:-1]).split("\0")
+            break
+
+
+def shared_paths(root):
+    paths = set()
 
     def remember(value):
         # Naming a link uses both the link itself and the target. On macOS
@@ -278,26 +411,18 @@ def shared_paths(root):
                 prefix = "/" if target.startswith("/") else os.path.dirname(prefix)
                 parts.extend(target.split("/")[::-1])
 
-    for row in os.fsdecode(rows).split("\n"):
-        fields = row.rstrip("\n").split("\t", 2)
-        if len(fields) != 3:
-            continue
-        kind, pid, value = fields
-        if kind == "cwd":
-            cwd[pid] = value
-        if kind in ("arg", "cwd", "exe"):
-            remember(value)
-        elif kind in ("relarg", "relbare"):
-            relative.append((pid, value))
-    for pid, value in relative:
-        if pid in cwd:
-            remember(os.path.join(cwd[pid], value))
-        else:
-            # An inaccessible cwd cannot disprove a relative argv reference.
-            for component in value.split("/"):
-                if TREE.fullmatch(component) or FILE.fullmatch(component):
-                    paths.add(os.path.join(root, component))
-    if not cwd or not paths:
+    for cwd, exe, argv in process_args():
+        if not cwd.startswith("/") or not argv or (exe is not None and not exe.startswith("/")):
+            raise ValueError("incomplete process record")
+        remember(cwd)
+        if exe:
+            remember(exe)
+        for token in argv:
+            # The first '=' can introduce a value or be part of a path.
+            remember(os.path.join(cwd, token))
+            if "=" in token:
+                remember(os.path.join(cwd, token.partition("=")[2]))
+    if not paths:
         raise ValueError("empty shared census")
     return paths
 

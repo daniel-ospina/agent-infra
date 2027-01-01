@@ -96,30 +96,83 @@ _lp_emit_relarg() {
     local _pid="$1" _tok="$2"
     # ⛔ A token can contain TAB or NEWLINE (an argv argument holding a script, measured: the table came
     # back as 200 rows of Python source). The table is TSV, so a raw token corrupts the parse for every
-    # row after it. Flatten separators. The streaming caller also needs
-    # paths longer than the legacy file-backed census's row budget.
+    # row after it — flatten the separators, and drop anything pathologically long (a path is not 4 KB).
     _tok="${_tok//$'\t'/ }"; _tok="${_tok//$'\n'/ }"; _tok="${_tok//$'\r'/ }"
-    [ "${_lp_stream_mode:-}" = --full-argv ] || [ "${#_tok}" -le 1024 ] || return 0
+    [ "${#_tok}" -le 1024 ] || return 0
     case "$_tok" in
-        '') return 0 ;;
-        -*) [ "${_lp_stream_mode:-}" = --full-argv ] || return 0
-            printf 'relarg\t%s\t%s\n' "$_pid" "$_tok" ;;
+        ''|-*) return 0 ;;
         */*) printf 'relarg\t%s\t%s\n' "$_pid" "$_tok" ;;
         *)   printf 'relbare\t%s\t%s\n' "$_pid" "$_tok" ;;
     esac
     return 0
 }
 
-# Stream to a pipe for callers reclaiming a full disk. A truncated TSV
-# can still contain a cwd row while omitting the only live holder.
+# Scratch uses a pipe even on a full disk. Keep the file-backed TSV API
+# separate: neither ls -l nor TSV can represent arbitrary link targets.
+_lp_full_argv() {
+    local proc="$1"
+    if [ ! -d "$proc" ]; then
+        # Preserve lsof's NUL fields and ps's final newline. ps is a PID
+        # census only: its spaces cannot distinguish argv from embedded text.
+        printf 'portable\0' || return 1
+        if [ -z "${LP_LSOF_PROBE:-}" ] && [ "$EUID" != 0 ] && [ -x /usr/sbin/lsof ]; then
+            /usr/bin/sudo -n /usr/sbin/lsof -nP -a -d cwd -F0pn || return 1
+        else
+            "${LP_LSOF_PROBE:-lsof}" -nP -a -d cwd -F0pn || return 1
+        fi
+        printf '\0\0' || return 1
+        "${LP_PS_PROBE:-ps}" -axo pid= || return 1
+        return 0
+    fi
+    local -a reader
+    reader=(python3 -ISB)
+    # Only the fixed system proc tree needs cross-user link visibility.
+    if [ "$proc" = /proc ] && [ "$EUID" != 0 ]; then
+        reader=(/usr/bin/sudo -n /usr/bin/python3 -ISB)
+    fi
+    "${reader[@]}" -c '
+import json, os, sys, time
+
+proc = sys.argv[1]
+rows = {}
+for pid in os.listdir(proc):
+    if not pid.isdigit():
+        continue
+    base = os.path.join(proc, pid)
+    # An exiting task can lose exe before the PID disappears.
+    for delay in (0, 0.02, 0.1, 0.25):
+        if delay:
+            time.sleep(delay)
+        try:
+            with open(base + "/stat", "rb") as status:
+                fields = status.read().rpartition(b") ")[2].split()
+            if int(fields[6]) & 0x200000:  # PF_KTHREAD
+                break
+            if fields[0] == b"Z" and os.listdir(base + "/task") == [pid]:
+                break
+            rows[pid] = [os.readlink(base + "/cwd"), os.readlink(base + "/exe")]
+            break
+        except (FileNotFoundError, ProcessLookupError):
+            if pid not in os.listdir(proc):
+                break
+    else:
+        raise ValueError("unresolved process links")
+print(json.dumps(rows))
+' "$proc"
+}
+
 lp_census_rows() {
-    local probe proc="${LP_PROC_ROOT:-/proc}" _lp_stream_mode="${1:-}" _lp_ps_flags=-axo
+    local probe proc="${LP_PROC_ROOT:-/proc}"
     # ⛔ THE FAIL-CLOSED ARM NEEDS A SEAM A TEST CAN DRIVE ON EVERY HOST. Pointing /proc somewhere
     # missing is not enough: the macOS/container arm falls through to `lsof` and succeeds, so the
     # unreadable case would be untestable exactly where it matters (CI). This forces the SAME return
     # every arm produces when it cannot read the table — never a different code, never a different
     # message shape.
     if [ "${LP_CENSUS_UNAVAILABLE:-0}" = 1 ]; then LP_CENSUS_MECH="forced-unavailable"; return 1; fi
+    if [ "${1:-}" = --full-argv ]; then
+        _lp_full_argv "$proc" || return 1
+        return 0
+    fi
     if [ -d "$proc" ] && [ -e "$proc/self/cwd" ]; then
         # ── Linux: the kernel's own per-process links ──────────────────────────────────────────
         # ONE `ls` over the whole table (a per-pid probe is ~50ms x N and is what makes agents
@@ -206,15 +259,10 @@ lp_census_rows() {
             # owner read it as "nothing is live" and reaped against it. Measured: a linked worktree with
             # a live process cwd'd inside it was REAPED on that host shape.
             _lp_ps_probe="${LP_PS_PROBE:-ps}"
-            if [ "$_lp_stream_mode" = --full-argv ]; then
-                command -v "$_lp_ps_probe" >/dev/null 2>&1 || return 1
-                _lp_ps_flags=-wwaxo
-            fi
             if command -v "$_lp_ps_probe" >/dev/null 2>&1; then
-                "$_lp_ps_probe" "$_lp_ps_flags" pid=,args= 2>/dev/null | awk -v mode="$_lp_stream_mode" '
+                "$_lp_ps_probe" -axo pid=,args= 2>/dev/null | awk '
                     { pid = $1; if (pid !~ /^[0-9]+$/) next
                       for (i = 2; i <= NF; i++) {
-                        seen = 1
                         if ($i ~ /^\//) { printf "arg\t%s\t%s\n", pid, $i; continue }
                         # the ATTACHED spelling (`--repo=/abs`, `VAR=/abs`) — the /proc arm emits it,
                         # and leaving it out made the two arms disagree about what a holder "named"
@@ -237,8 +285,7 @@ lp_census_rows() {
                         }
                         if ($i ~ /\//) printf "relarg\t%s\t%s\n", pid, $i
                         else if ($i != "" && $i !~ /^-/) printf "relbare\t%s\t%s\n", pid, $i
-                      } }
-                    END { if (mode == "--full-argv" && !seen) exit 1 }'
+                      } }'
             fi
         } 2>/dev/null
     fi
