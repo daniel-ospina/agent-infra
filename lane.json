@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/prd-daniel-ospina-tortoise-18044.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/18042-sense-making-decision-partial-cache"
+    },
+    {
+      "kind": "sha",
+      "value": "57a457c9f76b5946ae8133264901b9a7dc34ed6b"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/prd-18044"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 4949,
+  "ended_at": 1798839239,
+  "exit_code": 0,
+  "heartbeat_at": 1798839239,
+  "host": "pi-cell-2",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "pi-cell-2.kprfix-prd-daniel-ospina-tortoise-18044-1798834290-p2297391-ba541fbd",
+  "lease_until": 1798875839,
+  "pid": 2297391,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1798834290,
+  "state": "DONE",
+  "tag": "prd-daniel-ospina-tortoise-18044",
+  "worktree": "/home/cmux/tortoise/.worktrees/prd-18044"
+}
