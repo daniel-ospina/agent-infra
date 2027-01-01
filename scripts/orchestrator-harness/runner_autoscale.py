@@ -4099,6 +4099,7 @@ def converge(
         if dry_run:
             if not repair_fits(c["dir"]):
                 continue
+            starting.add(c["dir"])
             record["would_repair"].append(f"would repair {c['name']} ({c['state']})")
             continue
         if c["state"] == "DEAD":

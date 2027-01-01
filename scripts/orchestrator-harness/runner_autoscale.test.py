@@ -7501,6 +7501,16 @@ def t80_codeql_memory_ceiling():
             rc, out = cli(box, "--all-repos", "--json")
             check(rc == 0 and json.loads(out)["repos"][0]["verdict"] == "over-ceiling", out)
             check(not box.calls("systemctl-calls.log"), out)
+
+            box.alive([])
+            box.pool([("live", "offline", False, []), ("extra", "offline", False, [])])
+            for repo_args in (("--all-repos",), ("--repo", "daniel-ospina/tortoise")):
+                rc, out = cli(box, *repo_args, "--dry-run", "--json")
+                result = json.loads(out)
+                record = result["repos"][0] if "repos" in result else result
+                check(rc == 0 and record["ceiling"] == 1, out)
+                check(len(record["would_repair"]) == 1 and not record["plan"], out)
+                check(not box.calls("systemctl-calls.log"), out)
         finally:
             box.destroy()
 
