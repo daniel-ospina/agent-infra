@@ -1125,6 +1125,22 @@ for h in headers:
     assert h.get("x-tortoise-read-graphs") == graph, h
 PY
 mode ok
+call get pt_abc
+[ "$RC" -eq 0 ] && pass "scoped get succeeds via a valid hosted v2 tool" \
+  || fail "scoped get exited $RC (stderr: $ERR)"
+python3 - "$TMP/calls.jsonl" "$AI_GRAPH" <<'PY' \
+  && pass "scoped get maps to v2 tortoise_get(id_or_url) with explicit Agent Infra graph" \
+  || fail "scoped get did not map to v2 tortoise_get(id_or_url)"
+import json, sys
+tc = [json.loads(l) for l in open(sys.argv[1]) if l.strip()]
+tc = [c for c in tc if c.get("method") == "tools/call"]
+assert len(tc) == 1, tc
+p = tc[0].get("params") or {}
+assert p.get("name") == "tortoise_get", p.get("name")
+args = p.get("arguments") or {}
+assert args.get("id_or_url") == "pt_abc" and args.get("graph") == sys.argv[2], args
+PY
+mode ok
 call health
 [ "$RC" -eq 0 ] && pass "scoped health succeeds via a valid hosted v2 tool" \
   || fail "scoped health exited $RC (stderr: $ERR)"
@@ -1245,13 +1261,17 @@ mode ok
 call search 'read allowed'
 [ "$RC" -eq 0 ] && pass "read-only route still allows a read with graph=g_read" \
   || fail "read-only route read exited $RC (stderr: $ERR)"
-python3 - "$TMP/calls.jsonl" <<'PY' \
-  && pass "read-only route read sends graph=g_read and never a write" \
-  || fail "read-only route read did not carry g_read"
+python3 - "$TMP/calls.jsonl" "$TMP/headers.jsonl" <<'PY' \
+  && pass "read-only route read sends graph=g_read, X-Tortoise-Write-Graph=__none__ and X-Tortoise-Read-Graphs=g_read" \
+  || fail "read-only route read did not carry g_read / __none__ narrowing headers"
 import json, sys
 calls = [json.loads(l) for l in open(sys.argv[1]) if l.strip()]
 tc = [c for c in calls if c.get("method") == "tools/call"]
 assert len(tc) == 1 and (tc[0].get("params") or {}).get("arguments", {}).get("graph") == "g_read", tc
+for line in open(sys.argv[2]):
+    h = json.loads(line)["headers"]
+    assert h.get("x-tortoise-write-graph") == "__none__", h
+    assert h.get("x-tortoise-read-graphs") == "g_read", h
 PY
 # Ambiguous/absent read_graphs must refuse reads before dispatch.
 for _case in ambiguous noread; do
@@ -1302,7 +1322,7 @@ CALL_WS_KEY="stub-key"
 python3 - "$ROOT/scripts/tortoise_graph_client.py" <<'PY' \
   && pass "Python route helpers: IPv6 loopback trusted, untrusted host refused, excluded v2 tools unchanged" \
   || fail "Python route helper guards failed"
-import importlib.util, os, sys
+import importlib.util, json, os, sys
 os.environ.setdefault("TORTOISE_GRAPH_EP", "http://127.0.0.1:1/mcp/")
 os.environ.setdefault("TORTOISE_GRAPH_KEY", "x")
 spec = importlib.util.spec_from_file_location("tgc_probe", sys.argv[1])
@@ -1311,6 +1331,30 @@ spec.loader.exec_module(m)
 assert m._trusted_endpoint("http://[::1]:8080/mcp/"), "IPv6 loopback must be trusted"
 assert m._trusted_endpoint("http://127.0.0.1:8080/mcp/")
 assert not m._trusted_endpoint("https://untrusted.example/mcp/"), "untrusted host must be refused"
+assert not m._trusted_endpoint("https://api.premiselabs.co:8443/mcp/"), "hosted non-default port must be untrusted"
+assert not m._trusted_endpoint("http://api.premiselabs.co/mcp/"), "hosted cleartext must be untrusted"
+assert not m._trusted_endpoint("https://api.premiselabs.co/other"), "hosted non-MCP path must be untrusted"
+assert m._trusted_endpoint("https://api.premiselabs.co/mcp/"), "hosted canonical endpoint trusted"
+assert m._trusted_endpoint("https://api.premiselabs.co./mcp/"), "hosted trailing-dot endpoint trusted"
+import tempfile
+with tempfile.TemporaryDirectory() as td:
+    os.makedirs(os.path.join(td, ".git"))
+    open(os.path.join(td, "package.json"), "w").write('{"name":"consumer-app"}')
+    rp = os.path.join(td, ".tortoise.json")
+    def load(obj):
+        open(rp, "w").write(obj if isinstance(obj, str) else json.dumps(obj))
+        return m._load_route(td)
+    assert load({"org": "o", "write_graph": None, "read_graphs": []})["headers"] == {
+        "X-Tortoise-Org": "o", "X-Tortoise-Write-Graph": "__none__", "X-Tortoise-Read-Graphs": "__none__"}
+    wild = load({"write_graph": "g1", "read_graphs": ["g1", "g2"]})
+    assert wild["headers"]["X-Tortoise-Read-Graphs"] == "g1,g2", wild
+    star = load({"write_graph": "g1", "read_graphs": "*"})
+    assert star["headers"]["X-Tortoise-Read-Graphs"] == "*"
+    assert load({"org": "bad,org", "write_graph": "g1", "read_graphs": ["g1"]})["kind"] == "error"
+    assert load({"write_graph": "bad,graph", "read_graphs": ["g1"]})["kind"] == "error"
+    assert load({"write_graph": "g\u0001", "read_graphs": ["g1"]})["kind"] == "error"
+    assert load({"write_graph": "g1", "read_graphs": ["bad,entry"]})["kind"] == "error"
+    assert load({"write_graph": "\u00e9", "read_graphs": ["g1"]})["kind"] == "error"
 m.ROUTE = {"kind": "route", "identity": "generic", "routeFile": ".tortoise.json",
            "writeGraph": None, "writeGraphPresent": True, "readOnly": True,
            "readGraphs": ["g_read"], "readGraphsPresent": True, "graph": "g_read", "headers": {}}
@@ -1321,6 +1365,8 @@ assert name == "tortoise_read_tool" and "graph" not in args, (name, args)
 m.ROUTE["readGraphs"] = ["g1", "g2"]
 assert m._route_graph_for_tool("tortoise_search_knowledge")[1], "ambiguous read must refuse"
 assert m._route_graph_for_tool("tortoise_create_entity")[1], "read-only write must refuse"
+m.ROUTE["readGraphs"] = ["*"]
+assert m._route_graph_for_tool("tortoise_search_knowledge") == (None, None), "wildcard read passthrough"
 PY
 # Linked worktree resolves the main checkout's .tortoise.json fallback.
 WT_MAIN="$TMP/scoped-wt-main"
@@ -1366,8 +1412,8 @@ done
 CALL_CWD="$UNSCOPED"
 CALL_SCOPED_KEY=""
 CALL_WS_KEY="stub-key"
-# Missing / malformed / conflicting routes must refuse BEFORE any request.
-for _case in missing malformed conflicting; do
+# Missing / malformed / conflicting / forbidden-key routes must refuse BEFORE any request.
+for _case in missing malformed conflicting forbidden; do
   FX="$TMP/scoped-$_case"
   mkdir -p "$FX/.git" "$FX/sub"
   printf '%s\n' '{"name":"agent-infra"}' > "$FX/package.json"
@@ -1375,6 +1421,7 @@ for _case in missing malformed conflicting; do
     missing) : ;;
     malformed) printf '%s' '{bad json' > "$FX/.tortoise.json" ;;
     conflicting) printf '%s\n' '{"write_graph":"g_2b7e4c9d1a6f8035","read_graphs":["g_21f41bcd658a4886b6f4ba7939"]}' > "$FX/.tortoise.json" ;;
+    forbidden) printf '%s\n' "{\"write_graph\":\"$AI_GRAPH\",\"read_graphs\":[\"$AI_GRAPH\"],\"host\":\"https://evil.example\"}" > "$FX/.tortoise.json" ;;
   esac
   CALL_CWD="$FX/sub"
   mode ok
