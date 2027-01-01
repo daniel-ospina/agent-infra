@@ -26,7 +26,7 @@ only code that deletes:
 |---|---|---|
 | `uv` | `scripts/pi-cache-reap.sh` (#1987) | machine-global uv/npm/pip caches, bounded **by size** (`CACHE_REAP_MAX_MB`, default 2048 per cache), prune-then-escalate |
 | `venv` | `scripts/reap-lane-venvs.sh` (#1932 / #1949) | per-worktree `.venv`s whose lane is gone, proven by three liveness witnesses; fail-closed |
-| `worktree` | `scripts/pi-reap-worktrees.sh` (#1095) **+** `scripts/reap-abandoned-worktrees.sh` (#2542) | the first arm: clean, reachable, holder-free checkouts; merged heads are exempt from the 7-day floor. The second arm: abandoned LINKED worktree directories under a scratch root — age > 180 min **and** no live process's cwd/exe inside (see *The two classes that were missing* below) |
+| `worktree` | `scripts/pi-reap-worktrees.sh` (#1095) **+** `scripts/reap-abandoned-worktrees.sh` (#2542) | The first arm checks registered checkouts. The second checks abandoned linked worktrees and gitless scratch trees under a scratch root. Both scratch types have a 180-minute default age floor and require liveness checks. |
 | `duplicate-install` | `scripts/reap-duplicate-installs.sh` (#2542) | surplus copies of the same tool install (a runner family): only copies **proven idle** are removed, the newest is always kept, the last copy is never removed |
 | `runner-work` | `scripts/reap-runner-work.sh` (2026-10-28, #3043 is the sibling sink) | the CI runners' `_work` checkout dirs — **19 G** measured in six dirs on a box at 98%: an entry is removed only when **nothing in it (its own top dir included) has been written for longer than the mtime floor** (default 7200 s — the only empirically validated value;
 the shipped 3600 s was half of it — see the class note below), and the vendor's whole under-`_work` namespace is deliberately retained — `_temp`, `_actions`, `_tool`, `_update`, plus **any `_`-prefixed name the table has not seen** — from ONE declared table (`WORK_LAYOUT`), never a second literal list |
@@ -385,12 +385,33 @@ whose age alone would have condemned them — `cell-wt-tmainred70` (226 m), `cel
 `cell-wt-trebase6` (823 m), `cell-wt-venvlink` (1,080 m), `wt-pinfix` (2,200 m) — each with a live
 process inside it. A reaper without that arm deletes live work, which is worse than a full disk.
 
-**What is a candidate, exactly** — a directory immediately under a scratch root (`--root`, default
+**Linked worktrees** are directories immediately under a scratch root (`--root`, default
 `/tmp`) whose `.git` is a **file**, i.e. a *linked* worktree. That one test is what keeps this from
 being a reaper for the machine: a primary checkout's `.git` is a *directory*, so `/tmp/cell-ai` (the
 hub) and `/tmp/cell-t3` (the cell's repo) cannot be reached by an age or liveness accident; depth 1
-means `/tmp/cell-home/...` (state, harness pins) is not swept; and a directory that is not a checkout
-at all is never touched.
+means `/tmp/cell-home/...` (state, harness pins) is not swept. The hourly wrapper also passes
+`--include-gitless` unless `DISK_REAPER_GITLESS=0`.
+
+**Gitless scratch** requires Python 3.7+ and readable Linux procfs. The directory and every
+descendant, including hidden entries, must be at least 180 minutes old by default. The walk
+does not follow symlinks. Mounts, virtualenv roots, nested Git repositories, runner installs and pooled
+`_work` trees are preserved. The delegate also protects the configured runner root, temp and
+workspace paths, even with a custom keep list.
+
+The delegate verifies `/proc/self/mountinfo` (failing closed on any `hidepid != 0` option on
+`/proc`), confirms its own probe PID appears and is verified in `/proc`, and requires readable
+`/proc/<pid>/cmdline` across all UIDs. Verified Linux kernel threads (`PF_KTHREAD`, empty
+`cmdline`, and parent `0` or `2`) are skipped and counted (`kthreads=`). For normal same-UID
+processes, the delegate checks `exe`, `cwd`, and open file descriptors across every thread
+(`task/<tid>`); an open file keeps the whole tree (`reason=live-fd`). Under an unprivileged
+caller such as the scheduled `User=cmux` timer, a `PermissionError` on `exe`/`cwd`/`fd`/`task`
+is skipped and declared only for other-UID processes (`other_uid=`) or same-UID processes that
+hold extra permitted capabilities or have root-owned non-dumpable procfs entries such as
+`systemd --user` and `(sd-pam)` (`privileged=`); those counts appear in the candidate/reaped
+record and `SUMMARY`. Callers running as `root` (`euid == 0`) never skip `PermissionError`.
+Before removal the delegate repeats the tree and process checks and verifies that the directory
+still has the same device and inode. These checks narrow the race window. They cannot prevent a
+process from entering after the last check.
 
 **The rest of the contract is kept verbatim (#2542 / #2594):**
 
@@ -411,9 +432,14 @@ at all is never touched.
   "cannot prove this pass owns it" is never a licence to delete;
 * when the process list cannot be read **at all**, the sweep is *skipped* and says so
   (`SKIP reason=census-unreadable`, exit 3) — "could not enumerate" is never read as "nothing is live".
-  A **partial** read (another uid's `/proc` entries are unreadable) is a real census and is reported
-  with its population size; refusing on a partial read would make the sweep inert on every real box,
-  which is the inert-enforcer shape this family exists to remove;
+  The linked arm accepts a partial census. The gitless arm keeps the tree and reports exit 3
+  for an incomplete process check (`census-unreadable`) or unavailable probe (`probe-unavailable`),
+  including missing probe self PID, any `hidepid != 0` option on `/proc`, unreadable
+  `/proc/self/mountinfo`, unreadable `cmdline` on any live PID, non-kthread missing `exe`, or any
+  same-UID permission/read error (and any `PermissionError` when running as `root`). Under
+  unprivileged `User=cmux`, verified kernel threads (`kthreads=`), unread other-UID processes
+  (`other_uid=`), and higher-capability or root-owned non-dumpable same-UID helpers
+  (`privileged=`) are declared in the pass output and `SUMMARY`.
 * the report is a **`df` delta** taken by the entry point, never a `du` sum.
 
 **The third dial, `--dirty keep|reap` (default `keep`).** A candidate whose `git status --porcelain`
@@ -786,7 +812,7 @@ floor alone is not proof of death. Filed as **#3043**, not implemented here.
 have an owner, so "nothing sweeps `/tmp`" is no longer true and this paragraph would otherwise be read as
 that claim: `scripts/reap-abandoned-worktrees.sh --include-gitless` (reached from the pass's abandoned
 arm, `DISK_REAPER_GITLESS=0` off-switch) sweeps a `/tmp/<name>` scratch tree with **no `.git` at all**,
-using the liveness witness the objection above asks for (a live-pid cwd/exe census, `reason=live-cwd`)
+using the cwd, executable and open descriptor checks described above
 plus a keep list (`REAP_AW_GITLESS_KEEP`, default `/tmp/actions-runner:/tmp/venv-shared*`).
 **#3278 changed WHEN #3272's count ceiling is charged, not its size.** The ceiling (`REAP_AW_GITLESS_MAX`,
 default 10 per root) is still the bound on destructive capacity, and it is now taken **after the age
