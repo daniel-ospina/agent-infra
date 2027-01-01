@@ -7410,7 +7410,6 @@ RET5146_OUT="$(PATH="$T/bin:$PATH" CELL_HOME="$R5146H" ENV_FILE="$T/t5146-sup-ke
   HARNESS_PIN_DIR="$T/t5146-ret-pin" HARNESS_PIN_FILE="$T/t5146-ret-path" bash "$SUP" apply 2>&1)"
 [ $? -eq 0 ] && ok "T5146: retire fixture seeded cleanly" || bad "T5146: retire fixture apply failed: $RET5146_OUT"
 rm -f "$S5146R/scripts/orchestrator-harness/retired-tool.sh"
-SC5146_RUN_O="$O5146R"; SC5146_HARNESS_S="$S5146R/scripts/orchestrator-harness"
 SC5146_RET_OUT="$(PATH="$T/bin:$PATH" CELL_HOME="$R5146H" ENV_FILE="$T/t5146-sup-keys.env" O="$O5146R" REPO="$AI" \
   HARNESS="$S5146R/scripts/orchestrator-harness" HARNESS_REPO="$S5146R" HARNESS_REF=main HARNESS_FETCH=0 \
   HARNESS_PIN_DIR="$T/t5146-ret-pin" HARNESS_PIN_FILE="$T/t5146-ret-path" bash "$SUP" seed-check 2>&1)"; SC5146_RET_RC=$?
@@ -7422,7 +7421,27 @@ SC5146_RET_OUT="$(PATH="$T/bin:$PATH" CELL_HOME="$R5146H" ENV_FILE="$T/t5146-sup
   HARNESS_PIN_DIR="$T/t5146-ret-pin" HARNESS_PIN_FILE="$T/t5146-ret-path" bash "$SUP" seed-check 2>&1)"; SC5146_RET_RC=$?
 [ "$SC5146_RET_RC" -eq 1 ] && ok "T5146: seed-check refuses deleting a hand-edited retired file (rc=1)" \
   || bad "T5146: seed-check allowed deleting a hand-edited retired file (rc=$SC5146_RET_RC): $SC5146_RET_OUT"
-unset SC5146_RUN_O SC5146_HARNESS_S
+# Provenance write failure must fail closed BEFORE the legacy stamp changes (ordering guard).
+S5146F="$T/t5146-provfail-repo"; O5146F="$T/t5146-provfail-o"; F5146H="$T/t5146-provfail-home"
+mkdir -p "$S5146F/scripts/orchestrator-harness" "$O5146F" "$F5146H"
+git init -q "$S5146F" >/dev/null 2>&1; git -C "$S5146F" symbolic-ref HEAD refs/heads/main
+git -C "$S5146F" config user.email test@test.local; git -C "$S5146F" config user.name test; git -C "$S5146F" config commit.gpgsign false
+printf '#!/usr/bin/env bash\nif [ "${1:-}" = write ]; then echo "simulated provenance write failure" >&2; exit 1; fi\nexit 0\n' > "$S5146F/scripts/orchestrator-harness/harness-provenance.sh"
+chmod +x "$S5146F/scripts/orchestrator-harness/harness-provenance.sh"
+printf '#!/bin/bash\necho loop\n' > "$S5146F/scripts/orchestrator-harness/orch-loop.sh"
+git -C "$S5146F" add -A >/dev/null 2>&1; git -C "$S5146F" commit -q -m seed >/dev/null 2>&1
+printf 'version=1\ncommit=oldcommit\n' > "$O5146F/.harness-provenance"
+printf '{"commit":"oldcommit","payloadSha256":"old"}\n' > "$O5146F/.agent-infra-stamp.json"
+PF5146_OUT="$(PATH="$T/bin:$PATH" CELL_HOME="$F5146H" ENV_FILE="$T/t5146-sup-keys.env" SESSION="t5146-pf-$$" \
+  O="$O5146F" REPO="$AI" OR="daniel-ospina/agent-infra" SCOPE=own \
+  HARNESS="$S5146F/scripts/orchestrator-harness" HARNESS_REPO="$S5146F" HARNESS_REF=main HARNESS_FETCH=0 \
+  HARNESS_PIN_DIR="$T/t5146-pf-pin" HARNESS_PIN_FILE="$T/t5146-pf-path" bash "$SUP" apply 2>&1)"; PF5146_RC=$?
+[ "$PF5146_RC" -ne 0 ] && case "$PF5146_OUT" in *"could NOT be written"*) true ;; *) false ;; esac \
+  && ok "T5146: a provenance write failure fails the apply loudly" \
+  || bad "T5146: provenance write failure did not fail apply (rc=$PF5146_RC): $PF5146_OUT"
+[ "$(sed -n 's/.*"commit": *"\([^"]*\)".*/\1/p' "$O5146F/.agent-infra-stamp.json" 2>/dev/null | sed -n '1p')" = oldcommit ] \
+  && ok "T5146: …and the stamp is NOT advanced before the preferred provenance record (ordering guard)" \
+  || bad "T5146: stamp changed despite provenance write failure"
 
 # ── #5146: prune --pins-only reclaims superseded pins and touches NO caches/venvs ────────────────
 say_case "T5146 prune --pins-only reclaims old pins and leaves caches/venvs untouched"

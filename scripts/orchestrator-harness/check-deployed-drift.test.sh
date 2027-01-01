@@ -1024,6 +1024,8 @@ ck "§11b: …and the token is NOT payload-differs" \
    "$(qF 'harness=payload-differs' "$OUT" && echo 1 || echo 0)"
 ck "§11b: …and the remedy is PASTABLE — it names the real path, not a placeholder" \
    "$(qF "chmod +x '$MO/nonblocking-dispatch.sh'" "$OUT" && echo 0 || echo 1)"
+ck "§11b: …and the mode arm's redeploy command names the checkout's harness dir" \
+   "$(qF "bash '$MSRC/deploy-harness.sh' --src '$MSRC' --o '$MO'" "$OUT" && echo 0 || echo 1)"
 
 # ⛔ THE CONTROL PAIRED WITH §11b, one `chmod` apart on the SAME fixture: the check is not stuck red.
 chmod +x "$MO/nonblocking-dispatch.sh"
@@ -1545,6 +1547,11 @@ ck "§13b: with no pin record, the remedy still finds the pin-root child AT the 
 OUT="$(HOME="$EMPTYHOME" CELL_HOME="" HARNESS_PIN="" HARNESS_PIN_DIR="$PIN13" HARNESS_PIN_FILE="" \
   bash "$DRIFT" --o "$O13" --repo "$R13" --ref tip --rel scripts/orchestrator-harness --no-fetch 2>&1)"; RC=$?
 ck "§13e: a flat pin root AT the ref is found for --src" \
+   "$([ "$RC" -eq 1 ] && qF "--src '$PIN13/scripts/orchestrator-harness'" "$OUT" && echo 0 || echo 1)"
+# The pin RECORD itself is a candidate even when its pin root is elsewhere (not scanned).
+OUT="$(HOME="$EMPTYHOME" CELL_HOME="" HARNESS_PIN="" HARNESS_PIN_DIR="$TMP/pins13empty" HARNESS_PIN_FILE="$TMP/pinfile13" \
+  bash "$DRIFT" --o "$O13" --repo "$R13" --ref tip --rel scripts/orchestrator-harness --no-fetch 2>&1)"; RC=$?
+ck "§13f: the pin RECORD names the ref-consistent tree even when no pin root holds it" \
    "$([ "$RC" -eq 1 ] && qF "--src '$PIN13/scripts/orchestrator-harness'" "$OUT" && echo 0 || echo 1)"
 # With NO tree at the ref on the box, never print a command that would deploy the stale checkout.
 OUT="$(HOME="$EMPTYHOME" CELL_HOME="" HARNESS_PIN="" HARNESS_PIN_DIR="$TMP/pins13empty" HARNESS_PIN_FILE="" \

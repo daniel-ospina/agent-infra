@@ -5164,8 +5164,8 @@ OUT="$(CI_INSTALL_RC=1 run_pass "$T/t5146g" 2>&1)"; RC=$?
 assert_eq "$RC" "23" "T5146g: installer failure exits 23"
 assert_contains "$(cat "$T/t5146g/state/harness-apply.status" 2>/dev/null || true)" "action=converge-failed" \
     "T5146g: the record names converge-failed"
-assert_contains "$(cat "$T/t5146g/state/harness-apply.status" 2>/dev/null || true)" "remedy=" \
-    "T5146g: and carries a remedy field"
+assert_contains "$(cat "$T/t5146g/state/harness-apply.status" 2>/dev/null || true)" "remedy=run:" \
+    "T5146g: and carries a non-none remedy field"
 
 echo
 echo "────────────────────────────────────────────────────────"
