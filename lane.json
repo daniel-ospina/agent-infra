@@ -1,0 +1,21 @@
+{
+  "artifacts": [],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 605,
+  "exit_code": null,
+  "heartbeat_at": 1798762433,
+  "host": "pi-cell-4",
+  "issue": 105,
+  "kind": "lane",
+  "lane_id": "pi-cell-4.klane-105-1798762433-p84154-912f8a23",
+  "lease_until": 1798763038,
+  "pid": 84154,
+  "reason": null,
+  "repo": null,
+  "schema": 1,
+  "started_at": 1798762433,
+  "state": "RUNNING",
+  "tag": "105",
+  "worktree": "/tmp/tmp.VAF0yOqNbx/lbwt"
+}
