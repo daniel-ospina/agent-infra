@@ -354,7 +354,17 @@ def _v2_tool_call(name, args):
                          % (args.get("graph"), graph))
         sys.exit(4)
     if name == "tortoise_graph_overview":
-        out = {"name": "graph_overview", "arguments": args}
+        section = args.get("section")
+        if section == "health":
+            # v2 graph_overview accepts summary|graphs|taxonomy|choices|structure_check
+            # only (#5127 review); check_connection is the v2 credential/graph probe.
+            out = {"name": "check_connection", "arguments": {}}
+        elif section == "pointkinds":
+            # v2 graph_overview has no pointkinds section; summary carries the
+            # folded pointkinds counts (closest valid v2 stats signal).
+            out = {"name": "graph_overview", "arguments": {"section": "summary"}}
+        else:
+            out = {"name": "graph_overview", "arguments": args}
         if graph is not None:
             out["graph"] = graph
         return "tortoise_read_tool", out

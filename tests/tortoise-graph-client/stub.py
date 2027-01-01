@@ -176,7 +176,14 @@ def reply_for(body):
             target = args.get("name", "")
             targs = args.get("arguments") or {}
             if target == "graph_overview":
-                text = json.dumps([{"kind": "statement", "count": 1}]) if targs.get("section") == "pointkinds" else json.dumps({"status": "ok", "section": targs.get("section", "health")})
+                # Mirror the live v2 deferred schema: only these sections are valid.
+                sec = targs.get("section", "summary")
+                if sec not in ("summary", "graphs", "taxonomy", "choices", "structure_check"):
+                    result = {"content": [{"type": "text", "text": "graph_overview: invalid section %r" % sec}], "isError": True}
+                    return {"jsonrpc": "2.0", "id": rid, "result": result}
+                text = json.dumps({"status": "ok", "section": sec})
+            elif target == "check_connection":
+                text = json.dumps({"ok": True, "graphs": []})
             elif target == "create_entity":
                 text = OK_CREATED_EVENT if targs.get("type") == "event" else OK_CREATED_POINT
             elif target == "link_entities":

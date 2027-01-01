@@ -1122,6 +1122,41 @@ for h in headers:
     assert h.get("x-tortoise-read-graphs") == graph, h
 PY
 mode ok
+call health
+[ "$RC" -eq 0 ] && pass "scoped health succeeds via a valid hosted v2 tool" \
+  || fail "scoped health exited $RC (stderr: $ERR)"
+python3 - "$TMP/calls.jsonl" "$AI_GRAPH" <<'PY' \
+  && pass "scoped health uses a valid v2 deferred call (check_connection, not invalid graph_overview section=health)" \
+  || fail "scoped health used an invalid v2 graph_overview section"
+import json, sys
+calls = [json.loads(l) for l in open(sys.argv[1]) if l.strip()]
+tc = [c for c in calls if c.get("method") == "tools/call"]
+assert len(tc) == 1, tc
+p = tc[0].get("params") or {}
+assert p.get("name") == "tortoise_read_tool", p.get("name")
+args = p.get("arguments") or {}
+assert args.get("name") == "check_connection", args
+assert args.get("graph") == sys.argv[2], args
+PY
+mode ok
+call stats
+[ "$RC" -eq 0 ] && pass "scoped stats succeeds via a valid hosted v2 tool" \
+  || fail "scoped stats exited $RC (stderr: $ERR)"
+python3 - "$TMP/calls.jsonl" "$AI_GRAPH" <<'PY' \
+  && pass "scoped stats uses graph_overview(section=summary), a valid v2 section (not invalid pointkinds)" \
+  || fail "scoped stats used an invalid v2 graph_overview section"
+import json, sys
+calls = [json.loads(l) for l in open(sys.argv[1]) if l.strip()]
+tc = [c for c in calls if c.get("method") == "tools/call"]
+assert len(tc) == 1, tc
+p = tc[0].get("params") or {}
+assert p.get("name") == "tortoise_read_tool", p.get("name")
+args = p.get("arguments") or {}
+assert args.get("name") == "graph_overview", args
+assert (args.get("arguments") or {}).get("section") == "summary", args
+assert args.get("graph") == sys.argv[2], args
+PY
+mode ok
 call evidence 'MEASURED: 7 things' --to pt_target
 [ "$RC" -eq 0 ] && pass "scoped write+link succeeds on both v2 write steps" \
   || fail "scoped write+link exited $RC (stderr: $ERR)"
