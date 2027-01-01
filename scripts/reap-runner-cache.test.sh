@@ -2275,6 +2275,9 @@ case_versioned() {
     mkdir -p "$base/_cache/pip"
     cat >"$base/ps-users" <<'PS'
 #!/bin/sh
+case "$*" in
+    "-p 8 -o comm="|"-p 9 -o comm="|"-p 10 -o comm=") echo grep; exit 0 ;;
+esac
 cat "$RC_TEST_PS_TABLE"
 case " $* " in
     *" -axww "*) cat "$RC_TEST_PS_TABLE.workers" ;;
@@ -2294,6 +2297,8 @@ PS
         case_check "$([ -f "$inst/.cache/pip/blob" ] && [ -f "$inst/_work/_temp/old" ] && [ -f "$inst/_diag/old.log" ] && [ -f "$inst/_diag/new.log" ] && [ -d "$base/_cache/pip" ] && echo 0 || echo 1)" "$user keeps cache, scratch, diagnostics and shared entries"
         case_check "$([ ! -e "$idle/.cache" ] && echo 0 || echo 1)" "idle sibling still reclaims under pressure despite unrelated grep"
     done
+    # Later probes use the ordinary listener-only table.
+    mk_ps "$base/ps" "$inst" idle
     printf ' 93 %s/bin.2.330.0/Runner.Worker (deleted)\n' "$inst" >"$base/old"
     out="$(run_owner "$owner" "$base" "$base/old" --apply --min-cache-mb 1)"; rc=$?
     case_check "$([ "$rc" = 0 ] && [ -f "$inst/.cache/pip/blob" ] && grep -Fq 'live=yes reason=worker-running' <<<"$out" && echo 0 || echo 1)" "deleted worker remains live after update"
@@ -2431,6 +2436,32 @@ case_no_install() {
     return $((CASE_FAIL > 0))
 }
 expect_pass "no installs, no shared changes" case_no_install "$OWNER"
+
+case_final_edges() {
+    local owner="$1" base inst out rc
+    base="$(mktemp -d "$T/edges.XXXXXX")"
+    inst="$base/gh-runner-a"; mk_install "$inst"; mk_cache "$inst" 2
+    printf '#!/bin/sh\nexit 0\n' >"$base/tool"; chmod +x "$base/tool"
+    printf ' 91 %s/tool /alias/bin.2.338.2/Runner.Worker spawnclient 1 2\n' "$base" >"$base/ps"
+    out="$(run_owner "$owner" "$base" "$base/ps" --apply --min-cache-mb 1)"; rc=$?
+    case_check "$([ "$rc" = 3 ] && grep -Fq 'live=unknown' <<<"$out" && [ -f "$inst/.cache/pip/blob" ] && echo 0 || echo 1)" \
+        "an executable prefix cannot disprove an ambiguous worker alias (rc=$rc)"
+    mk_cache "$inst" 2; mk_ps "$base/ps" "$inst" idle
+    cat >"$base/last-ps" <<'STUB'
+#!/bin/sh
+echo x >>"$RC_TEST_PS_TABLE.read"
+if [ "$(wc -l <"$RC_TEST_PS_TABLE.read")" -ge 3 ]; then
+    : >"$SLOT/.cache/pip/CACHEDIR.TAG"
+fi
+cat "$RC_TEST_PS_TABLE"
+STUB
+    chmod +x "$base/last-ps"
+    out="$(SLOT="$inst" PS_STUB="$base/last-ps" run_owner "$owner" "$base" "$base/ps" --apply --min-cache-mb 1)"; rc=$?
+    case_check "$([ "$rc" = 0 ] && [ -f "$inst/.cache/pip/CACHEDIR.TAG" ] && [ -f "$inst/.cache/pip/blob" ] && echo 0 || echo 1)" \
+        "a descendant tagged during the last census is kept (rc=$rc)"
+    return $((CASE_FAIL > 0))
+}
+expect_pass "final boundaries" case_final_edges "$OWNER"
 
 case_spaced_worker() {
     local owner="$1" base inst out rc cmd

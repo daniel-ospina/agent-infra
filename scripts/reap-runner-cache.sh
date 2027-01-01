@@ -659,7 +659,7 @@ CENSUS_TEXT=""
 # Map into a private stream. A short read, an invalid row or a missing trailer
 # must fail the pipeline before the caller replaces its last good observation.
 census_map() {
-    local row kind root d match observed=0
+    local row kind root d match pid comm observed=0
     while IFS= read -r row; do
         [ "$observed" = 0 ] || return 1
         case "$row" in
@@ -668,7 +668,10 @@ census_map() {
             *) return 1 ;;
         esac
         kind="${row%% *}"
-        root="${row#* }"
+        pid="${row#* }"
+        root="${pid#* }"
+        pid="${pid%% *}"
+        case "$pid" in ''|*[!0-9]*) return 1 ;; esac
         [ -n "$root" ] || return 1
         if [ "$kind" = launcher ]; then
             is_install "$root" || [ -f "$root/runsvc.sh" ] || continue
@@ -681,11 +684,12 @@ census_map() {
                 break
             fi
         done
-        # A separate absolute path following an identifiable command (with
-        # or without flags) is an argument. A real alias above takes priority.
-        if [[ "$match" = "?" && "$root" = *[[:space:]]/* ]] &&
-            command -v -- "${root%%[[:space:]]*}" >/dev/null 2>&1; then
-            continue
+        # A plausible command prefix cannot disprove a worker. Require a
+        # process observation before treating a grep argument as incidental.
+        if [[ "$match" = "?" && "$root" = *[[:space:]]/* ]]; then
+            if comm="$(tb_timeout "$PS_TIMEOUT" "$PS_BIN" -p "$pid" -o comm= 2>/dev/null)"; then
+                case "$comm" in grep|*/grep) continue ;; esac
+            fi
         fi
         printf '%s %s\n' "$kind" "$match" || return 1
     done
@@ -713,13 +717,13 @@ census_read() {
                 }
                 if (!match(exe, /(^|\/|\[)Runner\.(Worker|Listener)(\.dll)?\]?([[:space:]]|$)/)) {
                     if (match(exe, /\/run\.sh([[:space:]]|$)/))
-                        print "launcher " substr(exe, 1, RSTART - 1)
+                        print "launcher " $1 " " substr(exe, 1, RSTART - 1)
                     next
                 }
                 kind = (substr(exe, RSTART, RLENGTH) ~ /Runner\.Worker/ ? "worker" : "listener")
                 exe = substr(exe, 1, RSTART - 1)
                 if (!sub(/\/bin(\.[0-9][^\/]*)?$/, "", exe)) exe = "?"
-                print kind " " exe
+                print kind " " $1 " " exe
             }
             END { if (!NR) exit 1; print "observed" }
         ' | census_map)" || return 1
@@ -918,13 +922,13 @@ reap_one() {
     fi
     local boundary="${path%/*}"
     [ "$kind" = cache ] && boundary="$path"
-    # The subtree scan can itself take minutes. Check for jobs on both
-    # sides of it and finish with only the direct boundary checks.
+    # A worker may start during the recursive check, or a managed
+    # descendant may appear during the worker refresh.
     if [ -d "$path" ]; then
         defer_managed_cache "$path" && return 0
         still_idle "$path" "$install" || return 0
     fi
-    defer_removal "$path" "$boundary" direct && return 0
+    defer_removal "$path" "$boundary" && return 0
     # ⛔ RENAME FIRST, THEN FREE (#4169 review, P2). The probe above is only correct up to this
     # syscall: without it the window was the whole recursive delete — minutes on a 21–50 GB tree —
     # and a job that started inside it read a half-deleted cache, which is the failing job this class
@@ -1234,7 +1238,6 @@ cache_managed() {
     # Shared entries are checked separately. A managed sibling cannot block all reclamation.
     [ "${2:-}" != shared ] || return 1
     if [ -e "$path/uv" ] || [ -L "$path/uv" ]; then return 0; fi
-    [ "${2:-}" != direct ] || return 1
     tags="$(tb_timeout "$DU_TIMEOUT" find "$path" \( -name CACHEDIR.TAG -o -type d -name uv \) -print 2>/dev/null)" || return 2
     [ -n "$tags" ]
 }
@@ -1258,7 +1261,7 @@ defer_removal() {
         "$boundary"|"$boundary"/*) ;;
         *) UNMEASURABLE=$((UNMEASURABLE + 1)); log_line "KEPT   $path reason=outside-cache"; return 0 ;;
     esac
-    defer_managed_cache "$path" "${3:-}" && return 0
+    defer_managed_cache "$path" && return 0
     while [ "$path" != "$boundary" ]; do
         path="${path%/*}"
         defer_managed_cache "$path" shared && return 0
