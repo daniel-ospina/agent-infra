@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/prd-daniel-ospina-tortoise-18021.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/17745-cpu-saturation"
+    },
+    {
+      "kind": "sha",
+      "value": "fa26d7d38ca911623a65111b72a8e9b2159053f9"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/prd-18021"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 1184,
+  "ended_at": 1798811400,
+  "exit_code": 0,
+  "heartbeat_at": 1798811400,
+  "host": "pi-cell-3",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-3.kbg-prd-daniel-ospina-tortoise-18021-1798810216-p270309-2fac0835",
+  "lease_until": 1798848000,
+  "pid": 270309,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1798810216,
+  "state": "DONE",
+  "tag": "prd-daniel-ospina-tortoise-18021",
+  "worktree": "/home/cmux/tortoise/.worktrees/prd-18021"
+}
