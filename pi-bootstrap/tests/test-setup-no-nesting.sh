@@ -360,6 +360,7 @@ check_fleet_srcs_farmed() {
 # entry nor a move to the flat array reads as delivered.
 check_red_triage_farmed() {
   local label="$1"
+  local before="$FAILURES"
   local src="$ROOT/scripts/orchestrator-harness/red-triage.py"
   local dest="$DEST/scripts/orchestrator-harness/red-triage.py"
   local gov_src="$ROOT/scripts/orchestrator-harness/spend-governor.sh"
@@ -386,7 +387,9 @@ check_red_triage_farmed() {
   [ -f "$box_dest" ] || { fail "$label: spend-governor.sh dependency lib/box.sh missing at \$DEST/scripts/lib/box.sh — its ../lib/box.sh sibling is broken on a farm-only box (#5135)"; return; }
   diff -q "$box_src" "$box_dest" >/dev/null 2>&1 \
     || fail "$label: farmed lib/box.sh differs from its repo copy (stale copy!)"
-  echo "ok: $label red-triage.py is farm-delivered NESTED with spend-governor.sh beside it and lib/box.sh at ../lib (#5135)"
+  if [ "$FAILURES" -eq "$before" ]; then
+    echo "ok: $label red-triage.py is farm-delivered NESTED with spend-governor.sh beside it and lib/box.sh at ../lib (#5135)"
+  fi
 }
 
 # ---------------------------------------------------------------------------------------------
