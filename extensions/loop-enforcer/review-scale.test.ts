@@ -1146,6 +1146,42 @@ async function twinEquivalence(): Promise<string[]> {
             priors, fresh, [], dropForcedMoves);
         }
       }
+      // Required reverse fixture: prior A@:51 + B@:1 vs fresh A@:1 + B_reworded@:1.
+      const r31A51Prior = { ...r31A, location: "AGENTS.md:51" };
+      const r31ANewLoc = { ...r31A };
+      for (const priors of [[r31A51Prior, r31B], [r31B, r31A51Prior]]) {
+        for (const fresh of [[r31ANewLoc, r31BRew], [r31BRew, r31ANewLoc]]) {
+          await pending(`required reverse move ${priors.map(r => r.location).join(",")} -> ${fresh.map(r => r.location).join(",")}`,
+            priors, fresh, [], dropForcedMoves);
+        }
+      }
+      // Unclassified + classified forced elimination in both orders.
+      const forcedBase = { ...r31Base, description: "shared description" };
+      const forcedU = { ...forcedBase };
+      delete forcedU.defect_class;
+      const forcedC1 = { ...forcedBase, description: "desc C1", defect_class: "reader" };
+      const forcedF1 = { ...forcedBase, defect_class: "reader" };
+      const forcedF2 = { ...forcedBase, defect_class: "timer" };
+      const staleFresh = mutateAll(helper,
+        "fresh_idx = [idx for idx in range(len(fresh)) if idx not in used]",
+        "fresh_idx = list(range(len(fresh)))");
+      for (const priors of [[forcedU, forcedC1], [forcedC1, forcedU]]) {
+        for (const fresh of [[forcedF1, forcedF2], [forcedF2, forcedF1]]) {
+          await pending(`forced elimination ${priors.map(r => r.defect_class ?? "none").join(",")}`,
+            priors, fresh, [], staleFresh);
+        }
+      }
+      // Genuine ambiguity negative controls.
+      for (const fresh of [[forcedF1, forcedF2], [forcedF2, forcedF1]]) {
+        await pending(`unclassified distinct classes stay ambiguous ${fresh.map(r => r.defect_class).join(",")}`,
+          [forcedU], fresh, [forcedU], ignoreClasses);
+      }
+      await pending("duplicate prior competing for one moved target", [r31A, r31A], [{ ...r31A, location: "AGENTS.md:51" }],
+        [r31A, r31A], acceptUnforcedMove);
+      for (const priors of [[r31A, r31B], [r31B, r31A]]) {
+        await pending(`one moved target leaves other prior ${priors.map(r => r.description).join(",")}`,
+          priors, [{ ...r31A, location: "AGENTS.md:51" }], [r31B], dropForcedMoves);
+      }
       const perms = <T>(items: T[]): T[][] =>
         items.length <= 1 ? [items] : items.flatMap((item, i) =>
           perms([...items.slice(0, i), ...items.slice(i + 1)]).map(rest => [item, ...rest]));
@@ -2274,6 +2310,16 @@ async function twinEquivalence(): Promise<string[]> {
             (await dispatch(false, fresh, dropForced, { scans: [priors] })).actionable === "false");
         }
       }
+      for (const priors of [[dispA51, dispB], [dispB, dispA51]]) {
+        for (const fresh of [[dispA, dispBRew], [dispBRew, dispA]]) {
+          const sentRows = fresh.map(withDisp);
+          const expected = { exit: "/0", pending: sentRows, follow: "[]", raw: "[]", actionable: "true",
+            held: [], observed: sentRows, sent: sentRows, plan: await freshPlan(fresh) };
+          paired(`L2 required reverse move ${priors.map(r => r.location).join(",")} -> ${fresh.map(r => r.location).join(",")}`,
+            isDeepStrictEqual(await dispatch(false, fresh, helper, { scans: [priors] }), expected),
+            (await dispatch(false, fresh, dropForced, { scans: [priors] })).actionable === "false");
+        }
+      }
       const amb49 = { ...dispA, location: "AGENTS.md:49" };
       const amb50 = { ...dispA, location: "AGENTS.md:50" };
       const amb51 = { ...dispA, location: "AGENTS.md:51" };
@@ -2853,7 +2899,7 @@ async function twinEquivalence(): Promise<string[]> {
     paired("public twin returns one verdict per duplicate suggestion",
       suggestionCount(helper) === duplicate.filter(f => real.dispositionOf(f, CHANGED).verdict === "follow_up").length,
       suggestionCount(mutate(helper, "if mode == 'json':", "if False:")) === 1);
-    const expectedControls = 575;
+    const expectedControls = 592;
     console.log(`  in-session mutation controls caught: ${controls}/${expectedControls} (24 Unicode whitespace cases, C.UTF-8)`);
     if (controls !== expectedControls) problems.push("in-session mutation control count changed");
   } finally {
