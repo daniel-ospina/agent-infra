@@ -4166,14 +4166,39 @@ backup_before_removal() { # <path> <branch> <sha> <reason>
         rm -f "$out" "$listf"; return 1
     fi
     {
-        printf 'branch=%s\nsha=%s\nreason=%s\ncommits_ahead=%s\ntracked_changes=%s\nuntracked_entries=%s\npatch=%s\ntarball=%s\n' \
-            "$br" "$sha" "$why" "$ahead" "$nt" "$nu" "$patch" "$([ "$nu" -gt 0 ] && printf '%s' "$tarf" || printf 'none')"
+        printf 'branch=%s\nsha=%s\nreason=%s\ncommits_ahead=%s\ntracked_changes=%s\nuntracked_entries=%s\npatch=%s\nindex_patch=%s\ntarball=%s\n' \
+            "$br" "$sha" "$why" "$ahead" "$nt" "$nu" "$patch" "$dir/$slug.index.patch" "$([ "$nu" -gt 0 ] && printf '%s' "$tarf" || printf 'none')"
         printf 'created=%s\n' "$("$DATE_BIN" -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null)"
     } >"$dir/$slug.manifest" 2>/dev/null || { rm -f "$out" "$listf"; return 1; }
-    log "BACKUP ok $path -> $dir (tracked=$nt untracked=$nu ahead=$ahead)"
+    log "BACKUP captured $path (tracked=$nt untracked=$nu ahead=$ahead)"
     printf '%s\n' "$dir/$slug"
     rm -f "$out" "$listf"
     return 0
+}
+
+# Discard only this capture. Never follow a replaced date or private directory,
+# recurse into unexpected entries, or remove the shared date bucket.
+discard_unstampable_backup() {
+    tb_timeout "$REAP_WT_REMOVE_TIMEOUT" "$PYTHON_BIN" -I -c '
+import os, re, sys
+root, prefix = sys.argv[1:]
+directory, slug = os.path.split(prefix)
+bucket, private = os.path.split(directory)
+day = os.path.basename(bucket)
+if (prefix != root + "/" + day + "/" + private + "/" + slug
+        or not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}|undated", day)
+        or not slug or not re.fullmatch(re.escape(slug) + r"\..{6}", private)):
+    sys.exit(1)
+flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+day_fd = os.open(day, flags, dir_fd=os.open(root, os.O_RDONLY | os.O_DIRECTORY))
+fd = os.open(private, flags, dir_fd=day_fd)
+for suffix in (".patch", ".index.patch", ".commits.patch", ".untracked.tar.gz", ".manifest"):
+    try:
+        os.unlink(slug + suffix, dir_fd=fd)
+    except FileNotFoundError:
+        pass
+os.rmdir(private, dir_fd=day_fd)
+' "$REAP_WT_BACKUP_DIR" "$1" 2>/dev/null
 }
 
 # delete_lane_branch <branch-ref> <expected-oid> — remove the BRANCH half of a lane-residue record.
@@ -6233,7 +6258,7 @@ print("clear")
 }
 
 # A second store through an already dirty shared mapping can leave stat unchanged.
-# Count file and symlink bytes across both trees and the linked Git record.
+# Count file and symlink bytes across the tree, optional backup and linked Git record.
 payload_stamp() {
     tb_timeout 1 "$PYTHON_BIN" -I -c '
 import hashlib, os, stat, sys
@@ -6290,7 +6315,8 @@ def visit(path):
 
 tree, backup, admin = map(os.fsencode, sys.argv[1:4])
 visit(tree)
-visit(backup)
+if backup:
+    visit(backup)
 visit(os.path.join(admin, b"index"))
 visit(os.path.join(admin, b"HEAD"))
 print(digest.hexdigest())
@@ -7090,7 +7116,7 @@ run() {
     log_line "      bash ${SELF_DIR:+$SELF_DIR/}worktree-disk-probe.sh --help   (#1851)"
     log_line ""
 
-    local elapsed=0 crumb verdict reason detail rc _bk _need_bk _bd _bdrc REMOTE_HOLDS_ROW=0
+    local elapsed=0 crumb verdict reason detail rc _bk _gd _need_bk _bd _bdrc REMOTE_HOLDS_ROW=0
     # The budget clock starts HERE, not at `now`: see the BOUNDEDNESS note in
     # the header. `now` stays the single ageing reference for the whole pass.
     START_EPOCH="$(now_epoch)"
@@ -7161,26 +7187,32 @@ run() {
                     _bk=""; _need_bk=0
                     case "$reason" in abandoned-wip|interrupted-add) _need_bk=1 ;; esac
                     if [ "$_need_bk" = 1 ]; then
-                        if ! _bk="$(backup_before_removal "$p" "$b" "$h" "$reason")"; then
+                        if ! _gd="$(tb_timeout 1 "$GIT_BIN" -C "$p" rev-parse --path-format=absolute --git-dir)" ||
+                                [ "${_gd%/*}" != "$COMMON_DIR/worktrees" ] ||
+                                ! payload_stamp "$p" "" "$_gd" >/dev/null; then
+                            REMOVE_SKIP_VERDICT=backup-changed
+                            log "REMOVE-SKIP $p payload exceeds stamp limit or unreadable"
+                            rc=2
+                        elif ! _bk="$(backup_before_removal "$p" "$b" "$h" "$reason")"; then
                             log_line "         PRESERVED — the backup did NOT verify, so nothing was removed (reason=$reason; see $REAP_WT_LOG)"
                             log "BACKUP-UNVERIFIED-KEEP $p reason=$reason"
                             FAILED=$((FAILED + 1))
                             continue
-                        fi
-                        log_line "         BACKUP verified -> ${_bk%/*}"
-                        # ⛔ #2541's HOLDER RULE IS RE-ASSERTED ON THE FORCED PATH TOO, and that is the
-                        # merge's decision: `remove_one_forced` bypasses `remove_one` BY CONSTRUCTION
-                        # (no clean gate, no ephemeral pre-delete, `--force`), so without this call the
-                        # two lane-residue classes would have been the ONLY removal path in the file
-                        # with no re-check between classification and the fork — the exact window
-                        # holder_recheck exists to close (a demoted shell that got a child). It is
-                        # called AFTER the verified backup so a preserve here leaves the backup on
-                        # disk rather than deleting work, and rc=2 is the file's existing "the
-                        # checkout changed, it is PRESERVED" arm — never exit 4.
-                        if holder_recheck "$p" "$h" "$b"; then
-                            remove_one_forced "$p" "$h" "$b" "$reason" "$_bk"; rc=$?
-                        else
+                        elif ! payload_stamp "$p" "$_bk" "$_gd" >/dev/null; then
+                            discard_unstampable_backup "$_bk" || log "BACKUP-CLEANUP-FAIL $p ${_bk%/*}"
+                            REMOVE_SKIP_VERDICT=backup-changed
+                            log "REMOVE-SKIP $p payload and backup exceed stamp limit or unreadable"
                             rc=2
+                        else
+                            log "BACKUP ok $p -> ${_bk%/*}"
+                            log_line "         BACKUP verified -> ${_bk%/*}"
+                            # Forced removal bypasses remove_one. Recheck holders here too,
+                            # retaining the verified backup if a new holder appeared.
+                            if holder_recheck "$p" "$h" "$b"; then
+                                remove_one_forced "$p" "$h" "$b" "$reason" "$_bk"; rc=$?
+                            else
+                                rc=2
+                            fi
                         fi
                     else
                         # ⛔ A `remote-holds` ROW IS RE-PROVED AT THIS INSTANT (#3371 review, P1): its

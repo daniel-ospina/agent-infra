@@ -1662,6 +1662,47 @@ for phase in capture recheck stage-zero; do
 done
 
 for class in interrupted-add abandoned-wip; do
+    # A scheduled retry must not accumulate archives for a checkout it cannot stamp.
+    for phase in over-limit combined-limit; do
+        ENV="G4342-$class-$phase"; REPO="$(mk_repo "$ENV")"
+        WT="$(add_named_wt "$REPO" "$ENV-wt" feat/4342-tm)"
+        backups="$T/$ENV/backups"
+        printf '.venv/\n' >>"$REPO/.git/info/exclude" || exit 1
+        mkdir "$WT/.venv" || exit 1
+        printf 'untracked\n' >"$WT/loose" || exit 1
+        # The tracked text alone fits 4 KiB, but its diff adds a second copy.
+        printf '%03000d\n' 0 >"$WT/base.txt" || exit 1
+        if [ "$phase" = over-limit ]; then
+            printf '%05000d\n' 0 >"$WT/.venv/cache" || exit 1
+        fi
+        if [ "$class" = interrupted-add ]; then
+            printf 'initializing' >"$REPO/.git/worktrees/$ENV-wt/locked" || exit 1
+        fi
+        for pass in 1 2 3; do
+            pass_log="$T/$ENV/reap-$pass.log"
+            OUT="$(REAP_WT_PROC_ROOT="$forced_proc" REAP_WT_NOW_EPOCH_OVERRIDE="$(($(date +%s) + 30 * 86400))" REAP_WT_MAIN_REF_OVERRIDE=refs/heads/main \
+                REAP_WT_PAYLOAD_STAMP_MAX_BYTES_OVERRIDE=4096 REAP_WT_BACKUP_DIR_OVERRIDE="$backups" REAP_WT_LOG_OVERRIDE="$pass_log" \
+                run_reaper "$ENV" --apply --reap-abandoned-wip --repo "$REPO" 2>&1)"; RC=$?
+            pass_report="$(cat "$pass_log")" || exit 1
+            assert_eq "$RC" 0 "$ENV pass $pass safe skip"
+            assert_contains "$OUT" "reason=$class" "$ENV pass $pass selected forced class"
+            assert_contains "$OUT" "backup-changed" "$ENV pass $pass stamp refused"
+            assert_absent "$OUT" "BACKUP verified" "$ENV pass $pass no recovery advertised"
+            assert_absent "$pass_report" "BACKUP ok" "$ENV pass $pass no discarded backup logged as usable"
+            assert_file "$WT/loose" "$ENV pass $pass checkout preserved"
+            if [ "$phase" = over-limit ]; then
+                assert_contains "$pass_report" "REMOVE-SKIP $WT payload exceeds stamp limit or unreadable" "$ENV pass $pass preflight limit"
+                assert_file "$WT/.venv/cache" "$ENV pass $pass ignored payload preserved"
+                assert_nodir "$backups" "$ENV pass $pass no backup directory created"
+            else
+                # Only the shared date bucket may remain, even after repeated passes.
+                retained="$(cd "$backups" && find . ! -type d -o -path './*/*')" || exit 1
+                assert_eq "$retained" "" "$ENV pass $pass no retained backup"
+                assert_contains "$pass_report" "REMOVE-SKIP $WT payload and backup exceed stamp limit or unreadable" "$ENV pass $pass combined limit"
+            fi
+        done
+    done
+
     # A real staged edit warrants a backup even when the other edit is invisible to diff.
     for phase in capture-assume-unchanged capture-skip-worktree recheck-assume-unchanged recheck-skip-worktree bound-exceeded control; do
         ENV="G4342-$class-$phase"; REPO="$(mk_repo "$ENV")"
@@ -1685,7 +1726,7 @@ for class in interrupted-add abandoned-wip; do
             bound-exceeded) cap=4 ;;
         esac
         OUT="$(REAP_WT_PROC_ROOT="$forced_proc" REAP_WT_NOW_EPOCH_OVERRIDE="$(($(date +%s) + 30 * 86400))" REAP_WT_MAIN_REF_OVERRIDE=refs/heads/main \
-            REAP_WT_PAYLOAD_STAMP_MAX_BYTES_OVERRIDE="$cap" GIT_BIN_OVERRIDE="$T/bin/git-during-verify" \
+            REAP_WT_PAYLOAD_STAMP_MAX_BYTES_OVERRIDE="$cap" REAP_WT_BACKUP_DIR_OVERRIDE="$T/$ENV/backups" GIT_BIN_OVERRIDE="$T/bin/git-during-verify" \
             INJECTED="$injected" MOVING_WT="$WT" RACE_KIND="$race" \
             run_reaper "$ENV" --apply --reap-abandoned-wip --repo "$REPO" 2>&1)"; RC=$?
         assert_contains "$OUT" "reason=$class" "$ENV selected forced class"
@@ -1693,6 +1734,24 @@ for class in interrupted-add abandoned-wip; do
             control)
                 assert_eq "$RC" 0 "$ENV ordinary staged backup"
                 assert_nodir "$WT" "$ENV reclaimed"
+                manifest="$(find "$T/$ENV/backups" -type f -name '*.manifest' -print)" || exit 1
+                assert_file "$manifest" "$ENV recovery manifest"
+                patch_path="$(sed -n 's/^patch=//p' "$manifest")" || exit 1
+                index_patch_path="$(sed -n 's/^index_patch=//p' "$manifest")" || exit 1
+                if [ -f "$patch_path" ] && [ ! -s "$patch_path" ] && [ -s "$index_patch_path" ]; then
+                    ok "$ENV manifest names empty worktree patch and nonempty index patch"
+                else
+                    bad "$ENV manifest names empty worktree patch and nonempty index patch"
+                fi
+                recovery="$T/$ENV/recovery"
+                "$REAL_GIT" -C "$REPO" worktree add -q --detach "$recovery" HEAD || exit 1
+                if "$REAL_GIT" -C "$recovery" apply --index "$index_patch_path" &&
+                        "$REAL_GIT" -C "$recovery" show :base.txt >"$T/$ENV/recovered" &&
+                        printf 'staged\n' | cmp -s - "$T/$ENV/recovered"; then
+                    ok "$ENV manifest recovers exact staged bytes"
+                else
+                    bad "$ENV manifest recovers exact staged bytes"
+                fi
                 continue ;;
             capture-*)
                 assert_eq "$RC" 4 "$ENV backup failed"
@@ -1835,7 +1894,9 @@ with open(path, "r+b") as f, mmap.mmap(f.fileno(), 0, flags=mmap.MAP_SHARED,
         elif [ "$race" = late-head ]; then
             assert_eq "$("$REAL_GIT" -C "$WT" rev-parse HEAD 2>/dev/null)" "$tip" "$ENV moved tip survives"
         elif [ "$race" = late-mmap ]; then
-            assert_eq "$(cat "$WT/base.txt" 2>/dev/null)" changed "$ENV mapped write survives"
+            cmp_rc=0
+            printf 'changed\n' | cmp -s - "$WT/base.txt" || cmp_rc=$?
+            assert_eq "$cmp_rc" 0 "$ENV mapped write exact bytes survive"
         elif [ "$race" = late-write ]; then
             assert_eq "$(cat "$WT/base.txt" 2>/dev/null)" $'partial\nunique-after-stamp' "$ENV completed write survives"
         elif [ "$race" = late-admin ]; then
