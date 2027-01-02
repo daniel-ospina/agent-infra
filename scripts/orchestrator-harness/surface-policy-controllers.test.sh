@@ -57,6 +57,7 @@ case "$1" in
           *"headRefOid,baseRefName,baseRefOid,changedFiles"*)
             printf '{"headRefOid":"%s","baseRefName":"main","baseRefOid":"%s","changedFiles":1}\n' "$SHA" "$BASE_OID"
             exit 0 ;;
+          *" --json body "*) printf 'Refs #123\n'; exit 0 ;;
           *"baseRefName"*)
             printf 'main\n'
             exit 0 ;;
@@ -267,12 +268,9 @@ ph_blk="$(awk '/^        PARK_HUMAN_\*\)/{f=1} f{print; if (/;;$/) exit}' "$ORCH
 has "$ph_blk" '|| _da_rc=$?' "T2i: PARK_HUMAN_* safe-captures _da_rc"
 has "$ph_blk" '--origin human' "T2i: PARK_HUMAN_* writes human park"
 
-# GREEN / PENDING fail-closed and never unpinned --auto when _sp_active=1
+# GREEN keeps the surface-policy gate.
 green_blk="$(sed -n '/^      GREEN)$/,/^      PENDING:\*)$/p' "$ORCH" | sed '$d')"
-pending_blk="$(sed -n '/^      PENDING:\*)$/,/^      FAILED:\*)$/p' "$ORCH" | sed '$d')"
 has "$green_blk" 'if [ "${SURF_VERDICT:-}" != "PASS" ]; then' "T2j-green: GREEN arm checks SURF_VERDICT != PASS"
-has "$pending_blk" 'if [ "${SURF_VERDICT:-}" != "PASS" ]; then' "T2j-pending: PENDING arm checks SURF_VERDICT != PASS"
-has "$pending_blk" 'elif [ "${_sp_active:-0}" = "0" ]; then' "T2k: PENDING unpinned --auto restricted to _sp_active=0"
 
 # [P2] #1: sweep gate initializes SURF_VERDICT="" and fails closed when _SP_PY is missing
 sweep_blk="$(sed -n '/OPTION A+ SURFACE POLICY GATE (#4747)/,/is-active --repo/p' "$ORCH")"
@@ -280,27 +278,37 @@ has "$sweep_blk" 'SURF_VERDICT=""' "T2l: sweep gate initializes SURF_VERDICT emp
 has "$sweep_blk" 'SURFACE-POLICY-MISSING' "T2l: sweep gate logs SURFACE-POLICY-MISSING when _SP_PY absent"
 has "$sweep_blk" 'continue' "T2l: sweep gate fails closed with continue when _SP_PY absent"
 
-# [P2] #2: drive extracted PENDING arm with baseRefName retargeted (main -> release) -> zero --auto
+# A previously armed PENDING PR must be disarmed before it can be readied.
 sed -n '/^      PENDING:\*)$/,/^      FAILED:\*)$/p' "$ORCH" | sed '$d' | sed '$s/ ;;$//' | sed '1d' > "$TMP/t2m_pending.sh"
 : > "$TMP/t2m.spy"; : > "$TMP/t2m.log"
-( PR=1770; OR="daniel-ospina/tortoise"; MERGE_AUTHORITY="gate"; V="PENDING:ci"; HEAD_N="$SHA1"
-  _sp_active=1; SURF_VERDICT="PASS"; BASE_BR="main"; LOG="$TMP/t2m.log"; O="$TMP/t2-O"
+(
+  PR=1770; OR="daniel-ospina/tortoise"; MERGE_AUTHORITY="gate"; V="PENDING:ci"; HEAD_N="$SHA1"
+  SURF_VERDICT=PASS; _sp_active=0
+  LOG="$TMP/t2m.log"; O="$TMP/t2-O"
   stg_lvl_start() { :; }
   disp() { :; }
   gh_bounded() {
     printf 'GH %s\n' "$*" >> "$TMP/t2m.spy"
     case " $* " in
-      *"baseRefName"*) printf 'release\n'; return 0 ;;
+      *" --json autoMergeRequest "*)
+        if grep -q -- '--disable-auto$' "$TMP/t2m.spy"; then printf 'off\n'; else printf 'on\n'; fi ;;
     esac
     return 0
   }
-  . "$TMP/t2m_pending.sh" ) >/dev/null 2>&1
-if grep -q -- '--auto' "$TMP/t2m.spy"; then
-  bad "T2m: PENDING armed --auto despite baseRefName retarget (main -> release): $(tr '\n' ';' < "$TMP/t2m.spy")"
+  . <(sed -n '/^closure_disable_auto() {/,/^}/p' "$ORCH")
+  . "$TMP/t2m_pending.sh"
+) >/dev/null 2>&1
+if grep -Eq -- ' --auto( |$)|enablePullRequestAutoMerge' "$TMP/t2m.spy"; then
+  bad "T2m: PENDING armed an unattended merge"
 else
-  ok "T2m: PENDING blocks --auto when live baseRefName changed (main -> release)"
+  ok "T2m: PENDING never arms an unattended merge"
 fi
-has "$(cat "$TMP/t2m.log")" "PENDING auto-merge blocked: baseRefName changed" "T2m: PENDING logs baseRefName retarget refusal"
+if awk '/--disable-auto$/ {disabled=NR} /--json autoMergeRequest/ {observed=NR} /pr ready/ {ready=NR}
+        END {exit !(disabled && observed > disabled && ready > observed)}' "$TMP/t2m.spy"; then
+  ok "T2m: PENDING confirms auto-merge is disabled before readying the PR"
+else
+  bad "T2m: PENDING did not confirm cancellation before readying the PR"
+fi
 
 # [P2]/[P3] #4811 R3: matches-guard crash (rc=1) and 0-byte empty (rc=0, no token) fail closed in CI_RED loop
 sed -n '/^        _redifs="\$IFS"; IFS=/,/^        set +f; IFS="\$_redifs"/p' "$ORCH" > "$TMP/t2n_cired.sh"
@@ -334,6 +342,7 @@ if [ -s "$TMP/t2o_green.sh" ] && /bin/bash -n "$TMP/t2o_green.sh" 2>/dev/null; t
     _sp_active=1; SURF_VERDICT="PASS"; BASE_BR="main"; LOG="$TMP/t2o.log"; O="$TMP/t2o-O"
     stg_lvl_start() { :; }
     disp() { :; }
+    closure_merge_scope() { printf 'nonclosing\n'; }
     gh_bounded() {
       printf 'GH %s\n' "$*" >> "$TMP/t2o.spy"
       case " $* " in
@@ -594,7 +603,7 @@ run_am_gate_sym() {
   PATH="$TMP/bin:$PATH" FAKE_SCENARIO="$scen" FAKE_SHA="$SHA1" GH_SPY="$TMP/am.spy" DISARM_FLAG="$TMP/am.dflag" \
   PARK_STATE_DIR="$sd" \
   /bin/bash -c '
-    GH="$1"; RAIL_REPO="daniel-ospina/tortoise"; PR="$2"; head="$3"; base_ref="main"; TMP_EV="$4"
+    GH="$1"; PYTHON_BIN=python3; RAIL_REPO="daniel-ospina/tortoise"; PR="$2"; head="$3"; base_ref="main"; TMP_EV="$4"
     say_err() { printf "%s\n" "$*" >&2; }
     . "$5"
   ' "$TMP/sym/admin-merge.sh" "$TMP/bin/gh" "$pr" "$SHA1" "$TMP/ev.md" "$TMP/am_gate.sh"

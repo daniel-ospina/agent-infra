@@ -192,6 +192,15 @@ jobs:
           fi
           bash scripts/check-pipeline-compliance.sh
 
+      - name: Validate Closure Proof Table
+        if: inputs.skip != true
+        env:
+          GH_REPO: ${{ inputs.repo || github.repository }}
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ inputs.pr-number || github.event.pull_request.number }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: python3 scripts/lib/closure-proof.py check --pr-body-proof --repo "$GH_REPO" --pr "$PR_NUMBER" --head "$PR_HEAD"
+
       - name: Run the gate's fixture suite
         # #991 — the parser/fixture suite was executed by NOTHING. The env var is
         # set nowhere outside the script itself (grep: only the script's own

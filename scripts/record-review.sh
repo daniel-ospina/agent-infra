@@ -8780,6 +8780,39 @@ if { [ "$VERDICT" = "clean" ] || [ "$VERDICT" = "not-clean" ]; } && [ -z "$CARRY
   echo "✅ tortoise#7391 review evidence verified: $EVIDENCE" >&2
 fi
 
+# Closure proof is checked before a full clean record can be written. clean-micro
+# and clean-low certify the micro/low PROCESS (a label or content shape), not a
+# Closure Proof Table, so they must stay recordable without one.
+CLOSURE_DIGEST=""
+if [ "$VERDICT" = clean ] && [ -n "$REPO" ]; then
+  CLOSURE_PROOF="${DIFF_NORMALIZER%/*}/closure-proof.py"
+  if [ ! -f "$CLOSURE_PROOF" ] && [ -n "${AGENT_INFRA_PATH:-}" ]; then
+    CLOSURE_PROOF="$AGENT_INFRA_PATH/scripts/lib/closure-proof.py"
+  fi
+  CLOSURE_BODY="$(command gh api "repos/$REPO/pulls/$PR" --jq '.body // ""')" || {
+    echo "Closure proof UNVERIFIED: unable to read the PR description." >&2
+    exit 3
+  }
+  CLOSURE_ARTIFACT=""
+  if [ "$VERDICT" = clean ] && [ -n "${EVIDENCE_VERIFIED:-}" ] && [ -z "$CARRY_ARM" ]; then
+    CLOSURE_ARTIFACT="${EVIDENCE_BODY:-}"
+  fi
+  CLOSURE_DIGEST="$(python3 "$CLOSURE_PROOF" check --read-graph --print-digest \
+    --repo "$REPO" --pr "$PR" --head "$SHA" \
+    --body-file /dev/fd/3 --tsv 3<<<"$CLOSURE_BODY" <<<"$CLOSURE_ARTIFACT")" || exit 3
+  if [ -n "$CLOSURE_DIGEST" ]; then
+    if ! [[ "$CLOSURE_DIGEST" =~ ^[a-f0-9]{64}$ ]]; then
+      echo "Closure proof UNVERIFIED: invalid validated table digest" >&2
+      exit 3
+    fi
+    CLOSURE_REF="$(evidence_ref_split "$EVIDENCE_VERIFIED")" || exit 3
+    case "${CLOSURE_REF%%$'\t'*}" in
+      comment|review|review-comment) EVIDENCE_VERIFIED="${CLOSURE_REF//$'\t'/:}" ;;
+      *) echo "Closure proof UNVERIFIED: a fresh GitHub review artifact is required." >&2; exit 3 ;;
+    esac
+  fi
+fi
+
 # ── Clean-micro tier guard (#513) ──────────────────────────────────────────
 # clean-micro certifies the MICRO process: the linked same-repo issue must
 # carry the complexity:micro label at record time. Standard/complex/complexity
@@ -9257,6 +9290,9 @@ if [ -n "$EVIDENCE_VERIFIED" ]; then
   EVIDENCE_FIELD="\"evidence\":\"$EVIDENCE_VERIFIED\","
 elif [ -n "$CARRY_EVIDENCE" ]; then
   EVIDENCE_FIELD="\"evidence\":\"$CARRY_EVIDENCE\","
+fi
+if [ -n "$CLOSURE_DIGEST" ]; then
+  EVIDENCE_FIELD="$EVIDENCE_FIELD\"closure_proof_sha256\":\"$CLOSURE_DIGEST\","
 fi
 # ── #3400 — THE FINDING COUNT, and why it is a FIELD and not prose ─────────
 # The gate has to be able to say WHAT is open. "verdict is not clean" is a state;

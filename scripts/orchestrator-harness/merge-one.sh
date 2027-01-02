@@ -1086,6 +1086,24 @@ review_clean_at_head() {
   return 1
 }
 
+# Recheck issue scope immediately before either harness merge path. A target
+# edit or a new diagnosis comment does not change the Git head or re-arm CI.
+closure_proof_for_merge() {
+  local proof="$SELF/../lib/closure-proof.py" body record
+  if [ ! -f "$proof" ]; then proof="$HOME/.pi/agent/scripts/lib/closure-proof.py"; fi
+  if [ ! -f "$proof" ] && [ -n "${AGENT_INFRA_PATH:-}" ]; then
+    proof="$AGENT_INFRA_PATH/scripts/lib/closure-proof.py"
+  fi
+  if [ ! -f "$proof" ]; then
+    echo "[merge $PR] REFUSED: closure proof validator unavailable." >> "$L.log"
+    return 1
+  fi
+  body="$(gh pr view "$PR" --repo "$OR" --json body --jq '.body // ""')" || return 1
+  record="$(review_record_file_for_pr)" || record=""
+  python3 "$proof" check --pr-body-proof --body-file /dev/fd/3 --record "$record" \
+    --repo "$OR" --pr "$PR" --head "$HEAD" 3<<<"$body" >> "$L.log" 2>&1
+}
+
 # rail_attempt — hand this PR to the repo's OWN rail, with a retry budget keyed on the HEAD.
 #
 # A rail refusal is head-specific (it blocks on THIS tree), so a later push re-arms it; the SAME
@@ -1104,6 +1122,15 @@ review_clean_at_head() {
 # pre-refactor code exited on exactly these paths. A `return` would let a caller fall through to
 # the review path AFTER the rail was invoked, paying for a review of a head that already merged.
 rail_attempt() {
+  local closure_rc=0
+  closure_proof_for_merge || closure_rc=$?
+  if [ "$closure_rc" -eq 5 ] && [ "${1:-}" = allow-review ]; then
+    return 5
+  fi
+  if [ "$closure_rc" -ne 0 ]; then
+    echo "[merge $PR] REFUSED: closure proof did not validate. See $L.log." >&2
+    exit 4
+  fi
   RAIL_TRIES="${RAIL_TRIES:-3}"
   if ! is_limit "$RAIL_TRIES"; then
     echo "[merge $PR] RAIL_TRIES='$RAIL_TRIES' is not an integer in range — using 3" >> "$L.log"
@@ -1330,7 +1357,8 @@ if [ "$MERGE_AUTHORITY" = "rail" ]; then
     exit 7
   fi
   if record_at_head; then
-    rail_attempt
+    rail_attempt allow-review
+    CLOSURE_REVIEW_REQUIRED=1
   fi
   # NO EVIDENCE AT THIS HEAD (agent-infra#1825): fall through to the review path below, which posts
   # the review comment, records the verdict at this head and re-triggers `pipeline-compliance` via
@@ -2112,6 +2140,22 @@ case "$CC_RC:$CC_TOKEN" in
     echo "[merge $PR] check-carry rc=$CC_RC (${CC_TOKEN:-<none>}) — a fresh review is owed (nothing here may skip one)" >> "$L.log" ;;
 esac
 
+# A same-head issue edit can leave the code record current and the closure
+# review stale. When the PR body proof is ready, review the new scope.
+if [ "${CLOSURE_REVIEW_REQUIRED:-0}" -eq 1 ]; then
+  CC_OWED=0
+elif [ "$CC_OWED" -eq 1 ]; then
+  CLOSURE_RECHECK_RC=0
+  closure_proof_for_merge || CLOSURE_RECHECK_RC=$?
+  if [ "$CLOSURE_RECHECK_RC" -eq 5 ]; then
+    CLOSURE_REVIEW_REQUIRED=1
+    CC_OWED=0
+  elif [ "$CLOSURE_RECHECK_RC" -ne 0 ]; then
+    echo "[merge $PR] REFUSED: closure proof did not validate. See $L.log." >&2
+    exit 4
+  fi
+fi
+
 # ── 1) fresh-context review, POSTED as a PR comment (the audit artifact) ──────
 # ⛔ agent-infra-SPECIFIC, and NOT in the tortoise original: the NO-SEARCH bound inside this prompt.
 # The reviewer's cwd is the MAIN checkout, which has no `.venv`, so a prompt that only says "run
@@ -2136,6 +2180,13 @@ TEST EXECUTION IS NOT AVAILABLE TO YOU. Your cwd is the main checkout and it has
   ⛔ Do not run \`uv sync\`, and do not create a virtualenv.
 If a point can only be settled by EXECUTING code, report it as \`UNVERIFIED\` and name the exact command that would settle it — the fixer runs tests, not you. Reasoning from the source is expected and is sufficient for everything else.
 Bound every command: explicit paths, \`-maxdepth\`, and never run the whole suite.
+
+## REQUIRED for PRs using a closing keyword
+Read the Closure Proof Table contract in the installed code-review skill.
+Run the shared closure-proof.py inventory for this PR at head $HEAD, review all
+issue comments and perform the read-only Tortoise WorkItem and Goal walk. Use
+existing test run and operational evidence. Include your own Closure Proof
+Table in your review comment. Missing proof or an open gap blocks CLEAN.
 
 ## REQUIRED: post your review as a PR comment (this is the merge-gate audit artifact)
 Write your review to a file, then:
@@ -2229,7 +2280,7 @@ verdict_class() {
 # below this line can end the process without a verdict — the cap kill, a TERM from the reaper, an
 # `exit` on a path this file has not foreseen — and `review_abandoned_record` (EXIT trap) is what
 # turns each of those into a COUNTED failed attempt with its reason instead of a log that just stops.
-if [ "${CC_OWED:-0}" != "1" ] && _cc_live_marker_skip; then
+if [ "${CC_OWED:-0}" != "1" ] && [ "${CLOSURE_REVIEW_REQUIRED:-0}" -ne 1 ] && _cc_live_marker_skip; then
   CC_OWED=1
 fi
 if [ "${CC_OWED:-0}" = "1" ]; then
@@ -3703,6 +3754,9 @@ else:
     if [ "$gate_verdict" = "PR_MERGED" ]; then
       echo "[merge $PR] MERGED $(date) (already merged externally during gate wait)" >> "$L.log"
       touch "$O/state/merged-$PR.done"
+    elif ! closure_proof_for_merge; then
+      echo "[merge $PR] REFUSED: closure proof did not validate. See $L.log." >&2
+      exit 4
     elif gh pr merge "$PR" --repo "$OR" --squash --match-head-commit "$HEAD" >> "$L.log" 2>&1; then
       echo "[merge $PR] MERGED $(date)" >> "$L.log"
       touch "$O/state/merged-$PR.done"

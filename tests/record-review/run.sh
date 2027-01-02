@@ -2115,6 +2115,14 @@ FIX_PATCH_FAIL=1 rec_micro "$(printf 'modified\tdocs/ops/x.md\t')"
   && pass "(30x-c) …and the signed marker is KEPT in the pending file for a later --flush-pending" \
   || fail "(30x-c) no durable pending marker — the evidence would be unrecoverable"
 rm -rf "$T30H/.pi/agent/reviews"
+# ISSUE #5029 P1: a micro-tier PR that says `Closes #N` has no Closure Proof Table
+# (the micro tier never runs the review skill), so the closure gate must not fire
+# on clean-micro/clean-low. Before the fix this exited 3 and wrote NO record.
+FIX_BODY='Closes #123' rec_micro "$(printf 'modified\tdocs/ops/x.md\t')"
+[ "$REC_RC" -eq 0 ] && [ -f "$T30_REC" ] \
+  && pass "(30x-closure) a clean-micro closing PR is recordable without a Closure Proof Table (rc=0, record EXISTS)" \
+  || fail "(30x-closure) clean-micro with a Closes #123 body was refused (rc=$REC_RC, record: $([ -f "$T30_REC" ] && echo present || echo absent))"
+rm -rf "$T30H/.pi/agent/reviews"
 
 # THE REVIEW'S P1.2, as a fixture: a rail diff that ALSO carries one row of an
 # exotic status. Reading the cap's paths through the clean-low attestation's
@@ -2634,6 +2642,8 @@ INNERPY
   else
     delta_write_record 7108 "$D_REVIEWED" clean-micro
     FIX_DELTA_HEAD="$D_MERGED"; : > "$TMP/failhead.n"
+    mkdir -p "$TMP/lib"
+    cp "$ROOT/scripts/lib/closure-proof.py" "$TMP/lib/closure-proof.py"
     delta_run_with "$TMP/nodelta-postcond.sh" "$TMP/dbin-failhead" 7108 "$TMP/out32g2"; OUT32G2="$(cat "$TMP/out32g2")"; DRC_G2="$DR_RC"
     [ "$DRC_G2" -ne 3 ] \
       && ! grep -q 'no carry arm ran' <<<"$OUT32G2" \
@@ -2959,7 +2969,10 @@ fi
 # `"delta_range":"30219358085b…0d.."` with an empty base, kind and digest beside a
 # `mint:"delta"` — a signed artifact claiming a reviewed range from the one verb whose
 # contract is that no reviewer ran.
-MIN_ASSERTIONS=225
+# #5029 P1: 225 -> 226 for (30x-closure) — a clean-micro PR whose body says
+# `Closes #N` must stay recordable (the closure proof gate is full-clean only).
+# MEASURED 226 on this tree.
+MIN_ASSERTIONS=226
 # #2628: 214 -> 219. The ``pulls`` read stopped discarding its HTTP status, so
 # the print-tier seam gained the (30xvii-c)/(30xvii-d) pair: a 404 on the PR read
 # is now `unclassified` (the API REFUSED this PR → positive evidence) and a

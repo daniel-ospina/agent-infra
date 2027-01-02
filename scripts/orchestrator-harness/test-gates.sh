@@ -379,6 +379,10 @@ if [ "$#" -eq 9 ] && [ "$*" = "pr view 1764 --repo daniel-ospina/agent-infra --j
   echo OPEN
   exit 0
 fi
+if [ "$#" -eq 9 ] && [ "$*" = 'pr view 1764 --repo daniel-ospina/agent-infra --json body --jq .body // ""' ]; then
+  echo 'Maintenance without issue closure'
+  exit 0
+fi
 printf '%s\n' "$*" >> "${GH_SPY:?gh-spy invoked without GH_SPY}"
 exit 1
 GHSPY
@@ -421,7 +425,9 @@ fi
 # which took over the retry/park/invoke block — are part of the driven region. Starting at the
 # `if [ "$MERGE_AUTHORITY" = "rail" ]` line would leave both undefined, every drive would fall
 # through the evidence test with a `command not found`, and the rail would never be invoked.
-{ grep -m1 '^is_num() {' "$MERGE"; grep -m1 '^is_limit() {' "$MERGE"
+{ printf 'SELF=%q\n' "$(cd "$(dirname "$MERGE")" && pwd)"
+  printf '%s\n' 'BR=fix/1764' 'lane_report_gate() { return 6; }'
+  grep -m1 '^is_num() {' "$MERGE"; grep -m1 '^is_limit() {' "$MERGE"
   awk '/^record_at_head\(\) \{/{f=1} f&&/^# ── 1\) fresh-context review/{f=0} f' "$MERGE"; } > "$TMP/railbranch.sh"
 # #1825 — the merge-store fixture. Rail mode only HANDS OFF to the rail when the head already
 # carries a head-bound record; otherwise it mints the evidence first. So every drive that expects
@@ -440,7 +446,7 @@ SEED_HOME="$TMP/seedhome"; mkdir -p "$SEED_HOME"
 if [ -s "$TMP/railbranch.sh" ] && grep -q 'refusing to fall back to a raw gh pr merge' "$TMP/railbranch.sh"; then
   mkdir -p "$TMP/railrepo" "$TMP/railO/state"
   ( MERGE_AUTHORITY=rail; REPO="$TMP/railrepo"; PR=1764; OR=daniel-ospina/agent-infra; \
-    L="$TMP/railO/merge.log"; O="$TMP/railO"; HEAD=deadbeef; RAIL_TRIES=3; \
+    L="$TMP/railO/merge.log"; O="$TMP/railO"; HEAD=deadbeefdeadbeefdeadbeefdeadbeefdeadbeef; RAIL_TRIES=3; \
     . "$TMP/railbranch.sh" ) >/dev/null 2>&1; mrc=$?
   [ "$mrc" = "6" ] && { echo "  ✅ a missing rail EXITS 6 (refusal) with no gh pr merge fallback"; PASS=$((PASS+1)); } \
     || { echo "  ❌ a missing rail exited $mrc, not 6 — the guard is inert or absent"; FAIL=$((FAIL+1)); }
@@ -473,16 +479,16 @@ fi
 mkdir -p "$TMP/railrepo/scripts" "$TMP/railO/state"
 printf '#!/bin/bash\nexit 1\n' > "$TMP/railrepo/scripts/admin-merge.sh"   # a rail that REFUSES
 chmod +x "$TMP/railrepo/scripts/admin-merge.sh"
-seed_record "$SEED_HOME" 1764 bbbb2222
-printf '%s %s\n' bbbb2222 3 > "$TMP/railO/state/railcount-1764"
-printf '%s\n' aaaa1111  > "$TMP/railO/state/parked-1764"                  # a STALE park, older head
+seed_record "$SEED_HOME" 1764 bbbb2222bbbb2222bbbb2222bbbb2222bbbb2222
+printf '%s %s\n' bbbb2222bbbb2222bbbb2222bbbb2222bbbb2222 3 > "$TMP/railO/state/railcount-1764"
+printf '%s\n' aaaa1111aaaa1111aaaa1111aaaa1111aaaa1111  > "$TMP/railO/state/parked-1764"                  # a STALE park, older head
 ( HOME="$SEED_HOME"; MERGE_AUTHORITY=rail; REPO="$TMP/railrepo"; PR=1764; OR=daniel-ospina/agent-infra; \
-  L="$TMP/railO/merge.log"; O="$TMP/railO"; HEAD=bbbb2222; \
+  L="$TMP/railO/merge.log"; O="$TMP/railO"; HEAD=bbbb2222bbbb2222bbbb2222bbbb2222bbbb2222; \
   . "$TMP/railbranch.sh" ) >/dev/null 2>&1; prc=$?
 _parked="$(cat "$TMP/railO/state/parked-1764" 2>/dev/null)"
-[ "$prc" = "0" ] && [ "$_parked" = "bbbb2222" ] \
+[ "$prc" = "0" ] && [ "$_parked" = "bbbb2222bbbb2222bbbb2222bbbb2222bbbb2222" ] \
   && { echo "  ✅ the rail park is REFRESHED on a head change (a stale older-head park cannot block it)"; PASS=$((PASS+1)); } \
-  || { echo "  ❌ rail park not refreshed: rc=$prc parked=[$_parked] (expected bbbb2222 — the stale aaaa1111 park survived the cap, so the spawn loop reopens)"; FAIL=$((FAIL+1)); }
+  || { echo "  ❌ rail park not refreshed: rc=$prc parked=[$_parked] (expected bbbb2222bbbb2222bbbb2222bbbb2222bbbb2222 — the stale aaaa1111aaaa1111aaaa1111aaaa1111aaaa1111 park survived the cap, so the spawn loop reopens)"; FAIL=$((FAIL+1)); }
 
 # (g2) the rail is ACTUALLY INVOKED with RAIL_TRIES UNSET — the exact line (and only line) the
 # round-5 P1 made unreachable: the worker died `unbound variable` at the cap comparison, so
@@ -499,9 +505,9 @@ printf '%s\n' "\$PWD" "\$*" > "$TMP/railO/rail-argv.txt"
 exit 0
 RAILSTUB
 chmod +x "$TMP/railrepo/scripts/admin-merge.sh"
-seed_record "$SEED_HOME" 1764 cccc3333
+seed_record "$SEED_HOME" 1764 cccc3333cccc3333cccc3333cccc3333cccc3333
 ( HOME="$SEED_HOME"; MERGE_AUTHORITY=rail; REPO="$TMP/railrepo"; PR=1764; OR=daniel-ospina/agent-infra; \
-  L="$TMP/railO/merge.log"; O="$TMP/railO"; HEAD=cccc3333; \
+  L="$TMP/railO/merge.log"; O="$TMP/railO"; HEAD=cccc3333cccc3333cccc3333cccc3333cccc3333; \
   . "$TMP/railbranch.sh" ) >/dev/null 2>&1; src2=$?
 [ "$src2" = "0" ] && [ -f "$TMP/railO/state/merged-1764.done" ] \
   && { echo "  ✅ the rail IS invoked with RAIL_TRIES unset (the merge is recorded — rail mode is reachable)"; PASS=$((PASS+1)); } \
@@ -517,10 +523,10 @@ esac
 # same head, the merge marker must be ABSENT. A mutant that swallows the rail's exit status
 # (`} || true; then`) stayed green without this.
 rm -f "$TMP/railO/state/merged-1764.done" "$TMP/railO/state/railcount-1764"
-seed_record "$SEED_HOME" 1764 dddd4444
+seed_record "$SEED_HOME" 1764 dddd4444dddd4444dddd4444dddd4444dddd4444
 printf '#!/bin/bash\nexit 1\n' > "$TMP/railrepo/scripts/admin-merge.sh"; chmod +x "$TMP/railrepo/scripts/admin-merge.sh"
 ( HOME="$SEED_HOME"; MERGE_AUTHORITY=rail; REPO="$TMP/railrepo"; PR=1764; OR=daniel-ospina/agent-infra; \
-  L="$TMP/railO/merge.log"; O="$TMP/railO"; HEAD=dddd4444; \
+  L="$TMP/railO/merge.log"; O="$TMP/railO"; HEAD=dddd4444dddd4444dddd4444dddd4444dddd4444; \
   . "$TMP/railbranch.sh" ) >/dev/null 2>&1
 [ ! -f "$TMP/railO/state/merged-1764.done" ] \
   && { echo "  ✅ a REFUSING rail records no merge (the success signal is falsifiable, not write-only)"; PASS=$((PASS+1)); } \
@@ -568,7 +574,7 @@ rm -f "$TMP/railO/rail-argv.txt" "$TMP/railO/state/merged-1764.done" "$TMP/railO
       "$TMP/railO/state/parked-1764" "$TMP/railO/state/parkreason-1764"
 NOEV_HOME="$TMP/noevhome"; mkdir -p "$NOEV_HOME"
 ( HOME="$NOEV_HOME"; MERGE_AUTHORITY=rail; REPO="$TMP/railrepo"; PR=1764; OR=daniel-ospina/agent-infra; \
-  L="$TMP/railO/merge.log"; O="$TMP/railO"; HEAD=1111eeee; \
+  L="$TMP/railO/merge.log"; O="$TMP/railO"; HEAD=1111eeee1111eeee1111eeee1111eeee1111eeee; \
   . "$TMP/railbranch.sh" ) >/dev/null 2>&1; noevrc=$?
 if [ "$noevrc" = "3" ] && [ ! -f "$TMP/railO/rail-argv.txt" ] && [ ! -f "$TMP/railO/state/merged-1764.done" ]; then
   echo "  ✅ #1825: rail mode with NO head-bound record does NOT run the rail — it falls through to mint the evidence (parks at the missing recorder, exit 3)"
@@ -581,9 +587,9 @@ fi
 # this pair a `record_at_head` that always returned 1 would satisfy the assertion above while
 # breaking rail mode entirely (no agent-infra PR could ever drain — the #1764 deadlock).
 rm -f "$TMP/railO/rail-argv.txt" "$TMP/railO/state/merged-1764.done" "$TMP/railO/state/railcount-1764"
-seed_record "$SEED_HOME" 1764 bbbb2222
+seed_record "$SEED_HOME" 1764 bbbb2222bbbb2222bbbb2222bbbb2222bbbb2222
 ( HOME="$SEED_HOME"; MERGE_AUTHORITY=rail; REPO="$TMP/railrepo"; PR=1764; OR=daniel-ospina/agent-infra; \
-  L="$TMP/railO/merge.log"; O="$TMP/railO"; HEAD=bbbb2222; \
+  L="$TMP/railO/merge.log"; O="$TMP/railO"; HEAD=bbbb2222bbbb2222bbbb2222bbbb2222bbbb2222; \
   . "$TMP/railbranch.sh" ) >/dev/null 2>&1; evrc=$?
 [ "$evrc" = "0" ] && [ -f "$TMP/railO/rail-argv.txt" ] && [ -f "$TMP/railO/state/merged-1764.done" ] \
   && { echo "  ✅ #1825 control: with a head-bound record present, rail mode DOES run the rail (the fast path is intact)"; PASS=$((PASS+1)); } \
@@ -599,11 +605,11 @@ exit 0
 RAILSTUB
 chmod +x "$TMP/railrepo/scripts/admin-merge.sh"
 rm -f "$TMP/railO/state/merged-1764.done" "$TMP/railO/rail-argv.txt"
-seed_record "$SEED_HOME" 1764 eeee5555
-printf '%s %s\n' aaaa1111 3 > "$TMP/railO/state/railcount-1764"    # an OLDER head, already AT the cap
-printf '%s\n' aaaa1111 > "$TMP/railO/state/parked-1764"
+seed_record "$SEED_HOME" 1764 eeee5555eeee5555eeee5555eeee5555eeee5555
+printf '%s %s\n' aaaa1111aaaa1111aaaa1111aaaa1111aaaa1111 3 > "$TMP/railO/state/railcount-1764"    # an OLDER head, already AT the cap
+printf '%s\n' aaaa1111aaaa1111aaaa1111aaaa1111aaaa1111 > "$TMP/railO/state/parked-1764"
 ( HOME="$SEED_HOME"; MERGE_AUTHORITY=rail; REPO="$TMP/railrepo"; PR=1764; OR=daniel-ospina/agent-infra; \
-  L="$TMP/railO/merge.log"; O="$TMP/railO"; HEAD=eeee5555; \
+  L="$TMP/railO/merge.log"; O="$TMP/railO"; HEAD=eeee5555eeee5555eeee5555eeee5555eeee5555; \
   . "$TMP/railbranch.sh" ) >/dev/null 2>&1; nhrc=$?
 [ "$nhrc" = "0" ] && [ -f "$TMP/railO/state/merged-1764.done" ] \
   && { echo "  ✅ a NEW head RE-ARMS the head-keyed budget (a stale count cannot park a head the rail never saw)"; PASS=$((PASS+1)); } \
@@ -613,20 +619,20 @@ printf '%s\n' aaaa1111 > "$TMP/railO/state/parked-1764"
 # cap: `[ 3 -ge 99999999999999999999 ]` errors FALSE on bash 3.2 (the shipped /bin/bash), so
 # without the coercion the park never lands and the rail is re-run every cycle — the API burn the
 # cap exists to close.
-seed_record "$SEED_HOME" 1764 aaaa1111
-printf '%s %s\n' aaaa1111 3 > "$TMP/railO/state/railcount-1764"
+seed_record "$SEED_HOME" 1764 aaaa1111aaaa1111aaaa1111aaaa1111aaaa1111
+printf '%s %s\n' aaaa1111aaaa1111aaaa1111aaaa1111aaaa1111 3 > "$TMP/railO/state/railcount-1764"
 printf '%s\n' zzzz9999 > "$TMP/railO/state/parked-1764"
 ( HOME="$SEED_HOME"; MERGE_AUTHORITY=rail; REPO="$TMP/railrepo"; PR=1764; OR=daniel-ospina/agent-infra; RAIL_TRIES=99999999999999999999; \
-  L="$TMP/railO/merge.log"; O="$TMP/railO"; HEAD=aaaa1111; \
+  L="$TMP/railO/merge.log"; O="$TMP/railO"; HEAD=aaaa1111aaaa1111aaaa1111aaaa1111aaaa1111; \
   . "$TMP/railbranch.sh" ) >/dev/null 2>&1
-[ "$(cat "$TMP/railO/state/parked-1764" 2>/dev/null)" = "aaaa1111" ] \
+[ "$(cat "$TMP/railO/state/parked-1764" 2>/dev/null)" = "aaaa1111aaaa1111aaaa1111aaaa1111aaaa1111" ] \
   && { echo "  ✅ a 20-digit RAIL_TRIES is coerced back into range (the cap still trips — bash 3.2 errors that compare FALSE)"; PASS=$((PASS+1)); } \
-  || { echo "  ❌ a 20-digit RAIL_TRIES disabled the cap: parked=[$(cat "$TMP/railO/state/parked-1764" 2>/dev/null)] (want aaaa1111) — the rail is re-run every cycle"; FAIL=$((FAIL+1)); }
+  || { echo "  ❌ a 20-digit RAIL_TRIES disabled the cap: parked=[$(cat "$TMP/railO/state/parked-1764" 2>/dev/null)] (want aaaa1111aaaa1111aaaa1111aaaa1111aaaa1111) — the rail is re-run every cycle"; FAIL=$((FAIL+1)); }
 # …and a CORRUPT count is re-sanitised rather than propagated into the arithmetic.
-printf '%s %s\n' aaaa1111 99999999999999999999 > "$TMP/railO/state/railcount-1764"
+printf '%s %s\n' aaaa1111aaaa1111aaaa1111aaaa1111aaaa1111 99999999999999999999 > "$TMP/railO/state/railcount-1764"
 rm -f "$TMP/railO/state/parked-1764"
 ( HOME="$SEED_HOME"; MERGE_AUTHORITY=rail; REPO="$TMP/railrepo"; PR=1764; OR=daniel-ospina/agent-infra; \
-  L="$TMP/railO/merge.log"; O="$TMP/railO"; HEAD=aaaa1111; \
+  L="$TMP/railO/merge.log"; O="$TMP/railO"; HEAD=aaaa1111aaaa1111aaaa1111aaaa1111aaaa1111; \
   . "$TMP/railbranch.sh" ) >/dev/null 2>&1
 _cnt2="$(awk '{print $2}' "$TMP/railO/state/railcount-1764" 2>/dev/null)"
 case "${_cnt2:-}" in ''|*[!0-9]*|??????????*) echo "  ❌ a corrupt count was propagated into the arithmetic (railcount now [$_cnt2])"; FAIL=$((FAIL+1)) ;;
@@ -634,7 +640,7 @@ case "${_cnt2:-}" in ''|*[!0-9]*|??????????*) echo "  ❌ a corrupt count was pr
 
 PATH="$_rail_path"
 [ -f "$GH_SPY" ] && [ ! -s "$GH_SPY" ] \
-  && { echo "  ✅ the rail drives issued no gh call beyond the read-only PR state lookup"; PASS=$((PASS+1)); } \
+  && { echo "  ✅ the rail drives issued only their read-only PR state and body requests"; PASS=$((PASS+1)); } \
   || { echo "  ❌ unexpected gh call on rail path: [$(tr '\n' ';' < "$GH_SPY")]"; FAIL=$((FAIL+1)); }
 unset GH_SPY
 
@@ -652,18 +658,34 @@ sed -n '/^      GREEN)$/,/^      PENDING:\*)$/p' "$ORCH" | sed '$d' | sed '$s/ ;
 grep -E '^shq\(\) \{' "$ORCH" > "$TMP/shq.sh"
 # shellcheck disable=SC1090
 [ -s "$TMP/shq.sh" ] && . "$TMP/shq.sh"
+# shellcheck disable=SC1090
+. <(ex closure_merge_scope; ex closure_disable_auto)
 if [ -s "$TMP/greenarm.sh" ] && grep -q 'MERGE_AUTHORITY.*rail' "$TMP/greenarm.sh" && bash -n "$TMP/greenarm.sh" 2>/dev/null; then
   drive_green() { # drive_green <authority> <req> [<gate-name>] [<surf-verdict>] -> writes $TMP/g.spy / g.tspy / LOG
     # `: >`, never `rm -f` (review P2, round 2): an ABSENT file made `! grep -q new-session`
     # pass vacuously in the gate drive — the tmux mock never ran, so there was no file to read.
     : > "$TMP/g.spy"; : > "$TMP/g.tspy"; : > "$TMP/g.log"
-    ( PR=1765; OR=daniel-ospina/agent-infra; REPO="$TMP/grepo"; BR=fix/x; HEAD_N=deadbeef
+    ( PR=1765; OR=daniel-ospina/agent-infra; REPO="$TMP/grepo"; BR=fix/x; HEAD_N=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
       MR=3; MERGE_AUTHORITY="$1"; REQ="$2"; REVIEW_GATE="${3:-ai-review-gate}"
       if [ $# -ge 4 ]; then SURF_VERDICT="$4"; else SURF_VERDICT="PASS"; fi
+      PR_BODY_FIXTURE="${5:-}"; PR_BODY_CHANGED="${6:-}"
+      AGENT_INFRA_PATH="$(dirname "$(dirname "$HERE")")"
       SPAWN_CWD="$REPO"   # the loop sets it at startup; the driver supplies what the loop supplies
       LOG="$TMP/g.log"; O="$TMP/gO"; mkdir -p "$O/state"
       sess() { return 1; }; claim_live() { return 1; }; can_spawn() { return 0; }
-      gh()   { echo "GH $*" >> "$TMP/g.spy"; return 0; }
+      gh() {
+        echo "GH $*" >> "$TMP/g.spy"
+        case "$*" in
+          *'--json body '*)
+            if [ -n "$PR_BODY_CHANGED" ] && [ "$(rg -c -- '--json body ' "$TMP/g.spy")" -gt 1 ]; then
+              printf '%s\n' "$PR_BODY_CHANGED"
+            else
+              printf '%s\n' "$PR_BODY_FIXTURE"
+            fi ;;
+          *'--json autoMergeRequest '*) printf 'off\n' ;;
+        esac
+        return 0
+      }
       # ⛔ THE SHIPPED ARMS CALL `gh_bounded`, NOT `gh` (agent-infra#2028). A TRANSPARENT PASS-THROUGH on
       # purpose: the bound itself is graded by `gh-bound.test.sh` against the real block, and repeating it
       # here would make this suite depend on `scripts/lib/bounded.sh` on the runner. The name is pinned —
@@ -733,6 +755,18 @@ if [ -s "$TMP/greenarm.sh" ] && grep -q 'MERGE_AUTHORITY.*rail' "$TMP/greenarm.s
     echo "  ✅ GREEN+gate: the squash merge path is UNCHANGED (no worker detour)"; PASS=$((PASS+1))
   else
     echo "  ❌ GREEN+gate: tspy=[$(tr '\n' ';' < "$TMP/g.tspy")] spy=[$(tr '\n' ';' < "$TMP/g.spy")] — gate authority must merge directly as before"; FAIL=$((FAIL+1))
+  fi
+  drive_green gate 'pipeline-compliance' ai-review-gate PASS 'Closes #123'
+  if grep -q 'wt-merge-1765' "$TMP/g.tspy" && ! grep -q -- '--squash' "$TMP/g.spy"; then
+    echo "  ✅ GREEN+gate closing PR goes through the landing worker"; PASS=$((PASS+1))
+  else
+    echo "  ❌ GREEN+gate closing PR bypassed the landing worker"; FAIL=$((FAIL+1))
+  fi
+  drive_green gate 'pipeline-compliance' ai-review-gate PASS 'Refs #123' 'Closes #123'
+  if grep -q -- '--squash' "$TMP/g.spy" || [ "$(rg -c -- '--json body ' "$TMP/g.spy")" != 2 ]; then
+    echo "  ❌ GREEN+gate merged after closure scope changed"; FAIL=$((FAIL+1))
+  else
+    echo "  ✅ GREEN+gate stops when closure scope changes before merge"; PASS=$((PASS+1))
   fi
   drive_green gate 'pipeline-compliance' '' ''
   if ! grep -q -- '--squash' "$TMP/g.spy" && grep -q 'GREEN merge blocked by surface-policy' "$TMP/g.log"; then
@@ -1038,7 +1072,11 @@ if [ -s "$TMP/pendingarm.sh" ] && bash -n "$TMP/pendingarm.sh" 2>/dev/null; then
     : > "$TMP/g.spy"; : > "$TMP/g.log"
     ( PR=1767; OR=daniel-ospina/agent-infra; MERGE_AUTHORITY="$1"; LOG="$TMP/g.log"; O="$TMP/gO"
       if [ $# -ge 2 ]; then SURF_VERDICT="$2"; else SURF_VERDICT="PASS"; fi
-      gh()   { echo "GH $*" >> "$TMP/g.spy"; return 0; }
+      gh() {
+        echo "GH $*" >> "$TMP/g.spy"
+        case "$*" in *'--json autoMergeRequest '*) printf 'off\n' ;; esac
+        return 0
+      }
       gh_bounded() { gh "$@"; }   # the shipped arms read/merge through the bound (agent-infra#2028)
       # shellcheck disable=SC1090
       . "$TMP/pendingarm.sh" ) >/dev/null 2>&1
@@ -1050,22 +1088,10 @@ if [ -s "$TMP/pendingarm.sh" ] && bash -n "$TMP/pendingarm.sh" 2>/dev/null; then
     echo "  ❌ PENDING+rail: spy=[$(tr '\n' ';' < "$TMP/g.spy")] log=[$(tr '\n' ';' < "$TMP/g.log")] — arming --auto on a rail repo bypasses the rail"; FAIL=$((FAIL+1))
   fi
   _drive_pending gate
-  if grep -q -- '--auto' "$TMP/g.spy"; then
-    echo "  ✅ PENDING+gate: --auto IS armed (tortoise's behaviour unchanged)"; PASS=$((PASS+1))
+  if ! grep -Eq -- ' --auto( |$)|enablePullRequestAutoMerge' "$TMP/g.spy" && grep -q 'landing-time closure check' "$TMP/g.log"; then
+    echo "  ✅ PENDING+gate waits for the landing-time closure check"; PASS=$((PASS+1))
   else
-    echo "  ❌ PENDING+gate: spy=[$(tr '\n' ';' < "$TMP/g.spy")] — gate repos must arm --auto exactly as before"; FAIL=$((FAIL+1))
-  fi
-  _drive_pending gate ''
-  if ! grep -q -- '--auto' "$TMP/g.spy" && grep -q 'PENDING auto-merge blocked by surface-policy' "$TMP/g.log"; then
-    echo "  ✅ PENDING+gate (SURF_VERDICT empty): --auto is blocked fail-closed"; PASS=$((PASS+1))
-  else
-    echo "  ❌ PENDING+gate (SURF_VERDICT empty): spy=[$(tr '\n' ';' < "$TMP/g.spy")] log=[$(tr '\n' ';' < "$TMP/g.log")] — empty SURF_VERDICT must block --auto"; FAIL=$((FAIL+1))
-  fi
-  _drive_pending gate 'HOLD_MISSING_CHECK'
-  if ! grep -q -- '--auto' "$TMP/g.spy" && grep -q 'PENDING auto-merge blocked by surface-policy' "$TMP/g.log"; then
-    echo "  ✅ PENDING+gate (HOLD_MISSING_CHECK): --auto is blocked fail-closed"; PASS=$((PASS+1))
-  else
-    echo "  ❌ PENDING+gate (HOLD_MISSING_CHECK): spy=[$(tr '\n' ';' < "$TMP/g.spy")] log=[$(tr '\n' ';' < "$TMP/g.log")] — HOLD_MISSING_CHECK must block --auto"; FAIL=$((FAIL+1))
+    echo "  ❌ PENDING+gate can arm an unattended merge"; FAIL=$((FAIL+1))
   fi
 else
   echo "  ❌ could not extract a valid PENDING arm from orch-loop.sh"; FAIL=$((FAIL+1))
