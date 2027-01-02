@@ -991,6 +991,79 @@ cellcheck 0
 # makes it durable.
 say_case "check refuses a box that cannot answer a prompt (empty provider store, agent-infra#2024)"
 AUTH="$F/home/.pi/agent/auth.json"
+say_case "check reads the Codex OAuth store for native Codex lanes (#5187)"
+CODEX_AUTH="$F/home/.codex/auth.json"
+mkdir -p "$(dirname "$CODEX_AUTH")"
+cat > "$F/bin/codex" <<'SH'
+#!/usr/bin/env bash
+[[ "$*" == 'login status' && "$CODEX_HOME" == "${CODEX_FIXTURE_HOME:-$HOME/.codex}" ]] || exit 2
+case "${CODEX_FIXTURE_STATUS:-chatgpt}" in
+  chatgpt) printf 'Logged in using ChatGPT\n' >&2 ;;
+  api-key) printf 'API key configured\n' >&2 ;;
+  rejected) printf 'Logged in using ChatGPT\n' >&2; exit 1 ;;
+esac
+SH
+chmod +x "$F/bin/codex"
+printf 'PI_LANE_PROVIDER=codex\nPI_LANE_MODEL=gpt-6.2-sol\n' > "$F/keys.env"
+printf '%s\n' '{"auth_mode":"chatgpt","OPENAI_API_KEY":null,"tokens":{"id_token":"header.e30.signature","access_token":"fixture-access","refresh_token":"fixture-refresh"},"last_refresh":"2026-01-01T00:00:00Z"}' > "$CODEX_AUTH"
+CODEX_BIN="$F/bin/codex" cellcheck 0
+if [ "$CC_RC" -eq 0 ] && [[ "$CC_OUT" == *"Codex reports a ChatGPT login"* && "$CC_OUT" == *"Codex model catalog"* && "$CC_OUT" != *"fixture-access"* ]]; then
+  ok "check accepts a Codex login and reports the native catalog without exposing tokens"
+else
+  bad "check did not accept and report the Codex login (rc=$CC_RC): $CC_OUT"
+fi
+
+for status in api-key rejected; do
+  CODEX_BIN="$F/bin/codex" CODEX_FIXTURE_STATUS="$status" cellcheck 0
+  [ "$CC_RC" -ne 0 ] && [[ "$CC_OUT" == *"$CODEX_AUTH"* && "$CC_OUT" != *"CELL CAN RUN A CONTROLLER"* ]] \
+    && ok "check requires successful OAuth status from Codex ($status)" \
+    || bad "check accepted Codex status $status: $CC_OUT"
+done
+
+printf 'CODEX_HOME=%q\n' "$F/custom-codex" >> "$F/keys.env"
+CODEX_BIN="$F/bin/codex" CODEX_FIXTURE_HOME="$F/custom-codex" cellcheck 0
+[ "$CC_RC" -ne 0 ] && [[ "$CC_OUT" == *"$F/custom-codex/auth.json"* ]] \
+  && ok "check refuses a missing override even with a valid default login" \
+  || bad "check accepted the default login when CODEX_HOME points elsewhere: $CC_OUT"
+mkdir -p "$F/custom-codex"
+cp "$CODEX_AUTH" "$F/custom-codex/auth.json"
+CODEX_BIN="$F/bin/codex" CODEX_FIXTURE_HOME="$F/custom-codex" cellcheck 0
+[ "$CC_RC" -eq 0 ] && [[ "$CC_OUT" == *"$F/custom-codex/auth.json"* ]] \
+  && ok "check validates the login in the configured CODEX_HOME" \
+  || bad "check rejected the login in the configured CODEX_HOME: $CC_OUT"
+printf 'PI_LANE_PROVIDER=codex\nPI_LANE_MODEL=gpt-6.2-sol\n' > "$F/keys.env"
+
+for invalid in '' 'not json' '{}' '[]' '{"tokens":[]}' \
+    '{"tokens":{"id_token":"header.e30.signature","access_token":" ","refresh_token":"fixture"}}' \
+    '{"tokens":{"id_token":"header.e30.signature","access_token":"fixture"}}'; do
+  printf '%s' "$invalid" > "$CODEX_AUTH"
+  CODEX_BIN="$F/bin/codex" cellcheck 0
+  if [ "$CC_RC" -ne 0 ] && [[ "$CC_OUT" == *"CANNOT ANSWER A PROMPT"* && "$CC_OUT" == *"$CODEX_AUTH"* && "$CC_OUT" != *"CELL CAN RUN A CONTROLLER"* ]]; then
+    ok "check refuses an invalid Codex store without fallback"
+  else
+    bad "check did not refuse the invalid Codex store (rc=$CC_RC): $CC_OUT"
+  fi
+done
+rm -f "$CODEX_AUTH"
+rm -f "$F/bin/codex"
+cellcheck 0
+[ "$CC_RC" -ne 0 ] && [[ "$CC_OUT" == *"$CODEX_AUTH"* ]] \
+  && ok "check refuses a missing Codex login without fallback" \
+  || bad "check did not explain the missing Codex login: $CC_OUT"
+printf 'CODEX_API_KEY=fixture-key\n' >> "$F/keys.env"
+cellcheck 0
+[ "$CC_RC" -eq 0 ] && [[ "$CC_OUT" == *"the key comes from"* ]] \
+  && ok "check still accepts a delivered Codex API key" \
+  || bad "check rejected the delivered Codex API key: $CC_OUT"
+printf '%s\n' '{"codex":{"type":"api_key","key":"fixture-key"}}' > "$AUTH"
+printf 'PI_LANE_PROVIDER=codex\nPI_LANE_MODEL=gpt-6.2-sol\n' > "$F/keys.env"
+cellcheck 0
+[ "$CC_RC" -eq 0 ] && [[ "$CC_OUT" == *"provider store holds a usable 'codex' credential"* ]] \
+  && ok "check still accepts the existing Pi-store fallback" \
+  || bad "check rejected the existing Pi-store fallback: $CC_OUT"
+rm -f "$F/keys.env"
+seed_provider_store "$F/home"
+
 # (a) The seeded fixture store: a POSITIVE assertion, so the arms below cannot be satisfied by an
 # absence (the idiom this suite already uses: never two absences).
 cellcheck 0
