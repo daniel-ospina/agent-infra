@@ -945,6 +945,7 @@ run_reaper() {
     REAP_WT_MAIN_REF="${REAP_WT_MAIN_REF_OVERRIDE:-}" \
     TAR_BIN="${TAR_BIN_OVERRIDE:-tar}" \
     REAP_WT_BACKUP_DIR="${REAP_WT_BACKUP_DIR_OVERRIDE:-}" \
+    REAP_WT_PAYLOAD_STAMP_MAX_BYTES="${REAP_WT_PAYLOAD_STAMP_MAX_BYTES_OVERRIDE-134217728}" \
     REAP_WT_PRESERVE="${REAP_WT_PRESERVE_OVERRIDE:-1}" \
     REAP_WT_PRESERVE_DIR="${REAP_WT_PRESERVE_DIR_OVERRIDE:-$T/$envname/preserve}" \
     REAP_WT_PRESERVE_FALLBACKS="${REAP_WT_PRESERVE_FALLBACKS_OVERRIDE-}" \
@@ -1587,6 +1588,10 @@ fi
 if [ "$1" = -C ] && [ ! -e "$INJECTED" ] &&
         grep -qF "BACKUP ok $MOVING_WT " "$REAP_WT_LOG"; then
     case "$RACE_KIND:$3:${4:-}:$2" in
+        assume-unchanged:ls-files:*:"$MOVING_WT"|skip-worktree:ls-files:*:"$MOVING_WT")
+            "$REAL_GIT_BIN" -C "$2" update-index "--$RACE_KIND" local.txt
+            printf 'hidden\n' >"$2/local.txt"
+            : >"$INJECTED" ;;
         unmerged:ls-files:*:"$MOVING_WT")
             "$REAL_GIT_BIN" -C "$2" update-index --index-info <"$INJECTED.stages"
             : >"$INJECTED" ;;
@@ -1657,7 +1662,56 @@ for phase in capture recheck stage-zero; do
 done
 
 for class in interrupted-add abandoned-wip; do
-    for race in loose .ignored lock isolated interrupt open-fd admin-fd late-file late-admin late-transfer late-reuse late-write unreadable partial-map; do
+    # A real staged edit warrants a backup even when the other edit is invisible to diff.
+    for phase in capture-assume-unchanged capture-skip-worktree recheck-assume-unchanged recheck-skip-worktree bound-exceeded control; do
+        ENV="G4342-$class-$phase"; REPO="$(mk_repo "$ENV")"
+        "$REAL_GIT" -C "$REPO" config diff.autoRefreshIndex false || exit 1
+        printf 'original\n' >"$REPO/local.txt" || exit 1
+        "$REAL_GIT" -C "$REPO" add local.txt || exit 1
+        "$REAL_GIT" -C "$REPO" commit -qm local || exit 1
+        WT="$(add_named_wt "$REPO" "$ENV-wt" feat/4342-tm)"
+        printf 'staged\n' >"$WT/base.txt" || exit 1
+        "$REAL_GIT" -C "$WT" add base.txt || exit 1
+        "$REAL_GIT" -C "$WT" show HEAD:base.txt >"$WT/base.txt" || exit 1
+        if [ "$class" = interrupted-add ]; then
+            printf 'initializing' >"$REPO/.git/worktrees/$ENV-wt/locked" || exit 1
+        fi
+        race=none; cap=134217728; injected="$T/$ENV/injected"
+        case "$phase" in
+            capture-*)
+                "$REAL_GIT" -C "$WT" update-index "--${phase#capture-}" local.txt || exit 1
+                printf 'hidden\n' >"$WT/local.txt" || exit 1 ;;
+            recheck-*) race="${phase#recheck-}" ;;
+            bound-exceeded) cap=4 ;;
+        esac
+        OUT="$(REAP_WT_PROC_ROOT="$forced_proc" REAP_WT_NOW_EPOCH_OVERRIDE="$(($(date +%s) + 30 * 86400))" REAP_WT_MAIN_REF_OVERRIDE=refs/heads/main \
+            REAP_WT_PAYLOAD_STAMP_MAX_BYTES_OVERRIDE="$cap" GIT_BIN_OVERRIDE="$T/bin/git-during-verify" \
+            INJECTED="$injected" MOVING_WT="$WT" RACE_KIND="$race" \
+            run_reaper "$ENV" --apply --reap-abandoned-wip --repo "$REPO" 2>&1)"; RC=$?
+        assert_contains "$OUT" "reason=$class" "$ENV selected forced class"
+        case "$phase" in
+            control)
+                assert_eq "$RC" 0 "$ENV ordinary staged backup"
+                assert_nodir "$WT" "$ENV reclaimed"
+                continue ;;
+            capture-*)
+                assert_eq "$RC" 4 "$ENV backup failed"
+                assert_contains "$(cat "$T/$ENV/reap.log")" "BACKUP-FAIL $WT concealed index entries cannot be backed up" "$ENV refusal logged" ;;
+            recheck-*)
+                assert_file "$injected" "$ENV flag set after capture"
+                assert_eq "$RC" 0 "$ENV safe skip"
+                assert_contains "$OUT" "backup-changed" "$ENV flag rechecked" ;;
+            bound-exceeded)
+                assert_eq "$RC" 0 "$ENV safe skip"
+                assert_contains "$OUT" "backup-changed" "$ENV stamp refused"
+                assert_eq "$(cat "$WT/local.txt" 2>/dev/null)" original "$ENV checkout preserved"
+                continue ;;
+        esac
+        assert_eq "$(cat "$WT/local.txt" 2>/dev/null)" hidden "$ENV concealed edit preserved"
+        assert_eq "$("$REAL_GIT" -C "$WT" show :base.txt 2>/dev/null)" staged "$ENV index preserved"
+    done
+
+    for race in loose .ignored lock isolated interrupt open-fd admin-fd late-file late-admin late-transfer late-reuse late-swap late-write late-mmap late-head unreadable partial-map; do
         case "$class:$race" in abandoned-wip:lock|abandoned-wip:interrupt) continue ;; esac
         ENV="G4342-$class-$race"; REPO="$(mk_repo "$ENV")"
         WT="$(add_named_wt "$REPO" "$ENV-wt" feat/4342-tm)"
@@ -1671,17 +1725,25 @@ for class in interrupted-add abandoned-wip; do
         expected_census=""
         census_phase=post-move
         case "$race" in
-            late-transfer|late-reuse|late-write)
+            late-transfer|late-reuse|late-swap|late-write|late-mmap|late-head)
                 [ -d "$forced_proc/$$/fd" ] || continue
                 expected_census=held; census_phase=pre-remove
-                [ "$race" != late-write ] || expected_census=""
+                case "$race" in late-write|late-mmap|late-head) expected_census="" ;; esac
                 # Consume the ready marker so a retry sees the new table without pausing again.
                 race_reaper="$T/$ENV/reaper"
                 awk '
+                    /^print\("clear"\)/ {
+                        print "marker = os.environ[\"INJECTED\"]"
+                        print "if os.environ[\"RACE_KIND\"] == \"late-mmap\" and not os.path.exists(marker):"
+                        print "    import time"
+                        print "    with open(marker + \".tmp\", \"w\") as f: print(tree, file=f)"
+                        print "    os.rename(marker + \".tmp\", marker + \".ready\")"
+                        print "    while not os.path.exists(marker): time.sleep(0.01)"
+                    }
                     {print}
-                    /for fd in fds_before:/ {
+                    /for fd in sorted\(fds_before\):/ {
                         print "            ready = os.environ[\"INJECTED\"] + \".ready\""
-                        print "            if fd == \"9\" and os.path.exists(ready):"
+                        print "            if fd == \"9\" and os.path.exists(ready) and (os.environ[\"RACE_KIND\"] != \"late-swap\" or \"8\" in targets):"
                         print "                import time"
                         print "                os.rename(ready, proc + \"/transfer\")"
                         print "                while os.path.exists(proc + \"/transfer\"):"
@@ -1704,27 +1766,51 @@ for class in interrupted-add abandoned-wip; do
         esac
         REAPER="$race_reaper" REAP_WT_PROC_ROOT="$census" REAP_WT_NOW_EPOCH_OVERRIDE="$(($(date +%s) + 30 * 86400))" REAP_WT_MAIN_REF_OVERRIDE=refs/heads/main \
             GIT_BIN_OVERRIDE="$T/bin/git-during-verify" INJECTED="$T/$ENV/injected" MOVING_WT="$WT" RACE_KIND="$race" \
-            run_reaper "$ENV" --apply --reap-abandoned-wip --repo "$REPO" 9>&- >"$T/$ENV/output" 2>&1 &
+            run_reaper "$ENV" --apply --reap-abandoned-wip --repo "$REPO" 8>&- 9>&- >"$T/$ENV/output" 2>&1 &
         reaper_pid=$!
         if [ "$census_phase" = pre-remove ]; then
             while [ ! -f "$T/$ENV/injected.ready" ] && kill -0 "$reaper_pid" 2>/dev/null; do sleep 0.01; done
             read -r isolated <"$T/$ENV/injected.ready" || exit 1
-            if [ "$race" != late-admin ]; then
+            if [ "$race" = late-head ] || [ "$race" = late-mmap ]; then
+                exec 9>/dev/null || exit 1
+            elif [ "$race" != late-admin ]; then
+                if [ "$race" = late-swap ]; then exec 8>/dev/null || exit 1; fi
                 exec 9>>"$isolated/base.txt" || exit 1
                 restored="$WT/base.txt"
             else
                 restored="$REPO/.git/worktrees/$ENV-wt/index.lock"
                 exec 9>>"$restored" || exit 1
             fi
-            : >"$T/$ENV/injected"
+            if [ "$race" = late-mmap ]; then
+                # Dirty the page before the first stamp. The second store need not update stat.
+                python3 -I -c '
+import mmap, os, sys, time
+path, marker, transfer = sys.argv[1:]
+with open(path, "r+b") as f, mmap.mmap(f.fileno(), 0, flags=mmap.MAP_SHARED,
+                                      prot=mmap.PROT_READ | mmap.PROT_WRITE) as page:
+    page[:] = b"partial\n"
+    open(marker, "w").close()
+    deadline = time.monotonic() + 15
+    while not os.path.exists(transfer):
+        if time.monotonic() >= deadline:
+            sys.exit("final census did not pause")
+        time.sleep(0.01)
+    page[:] = b"changed\n"
+' "$isolated/base.txt" "$T/$ENV/injected" "$census/transfer" || exit 1
+            else
+                : >"$T/$ENV/injected"
+            fi
             case "$race" in
-                late-transfer|late-reuse|late-write)
+                late-transfer|late-reuse|late-swap|late-write|late-mmap|late-head)
                     while [ ! -f "$census/transfer" ] && kill -0 "$reaper_pid" 2>/dev/null; do sleep 0.01; done
                     case "$race" in
                         late-transfer) exec 8>&9 9>&- || exit 1 ;;
-                        late-reuse)
+                        late-reuse|late-swap)
                             exec 8>&9 9>/dev/null || exit 1
                             assert_eq "$(readlink "$census/$$/fd/8")" "$isolated/base.txt" "$ENV fd 8 holds isolated file" ;;
+                        late-head)
+                            tip="$("$REAL_GIT" -C "$REPO" commit-tree 'HEAD^{tree}' -p HEAD -m advance)" || exit 1
+                            "$REAL_GIT" -C "$REPO" update-ref refs/heads/feat/4342-tm "$tip" HEAD || exit 1 ;;
                         late-write)
                             printf 'unique-after-stamp\n' >&9 || exit 1
                             exec 9>&-
@@ -1742,7 +1828,15 @@ for class in interrupted-add abandoned-wip; do
         OUT="$(cat "$T/$ENV/output")"
         # Only the parent holds the descriptor. Append after the reaper returns,
         # too late for any payload stamp to detect the write.
-        if [ "$race" = late-write ]; then
+        if [ "$race" = late-swap ]; then
+            printf 'late append\n' >&8 || exit 1
+            exec 8>&-
+            assert_eq "$(cat "$WT/base.txt" 2>/dev/null)" $'partial\nlate append' "$ENV fd 8 append survives"
+        elif [ "$race" = late-head ]; then
+            assert_eq "$("$REAL_GIT" -C "$WT" rev-parse HEAD 2>/dev/null)" "$tip" "$ENV moved tip survives"
+        elif [ "$race" = late-mmap ]; then
+            assert_eq "$(cat "$WT/base.txt" 2>/dev/null)" changed "$ENV mapped write survives"
+        elif [ "$race" = late-write ]; then
             assert_eq "$(cat "$WT/base.txt" 2>/dev/null)" $'partial\nunique-after-stamp' "$ENV completed write survives"
         elif [ "$race" = late-admin ]; then
             printf 'late append\n' >&9 || exit 1
@@ -1769,8 +1863,8 @@ for class in interrupted-add abandoned-wip; do
             assert_contains "$(cat "$T/$ENV/reap.log")" "REMOVE-SKIP $WT $census_phase handle census: $expected_census" "$ENV refusal logged"
         elif [ "$race" = lock ]; then
             assert_eq "$(cat "$REPO/.git/worktrees/$ENV-wt/locked" 2>/dev/null)" reserved "$ENV replacement lock survives"
-        elif [ "$race" = late-write ]; then
-            assert_contains "$OUT" "backup-changed" "$ENV completed write veto"
+        elif [ "$race" = late-write ] || [ "$race" = late-mmap ] || [ "$race" = late-head ]; then
+            assert_contains "$OUT" "backup-changed" "$ENV final comparison veto"
             assert_contains "$(cat "$T/$ENV/reap.log")" "REMOVE-SKIP $WT payload changed during final census or unreadable" "$ENV refusal logged"
         else
             assert_contains "$OUT" "backup-changed" "$ENV discrepancy reported"

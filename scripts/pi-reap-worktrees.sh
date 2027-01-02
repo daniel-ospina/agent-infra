@@ -742,6 +742,7 @@
 #   REAP_WT_MAIN_REF REAP_WT_NOW_EPOCH
 #   REAP_WT_LIST_TIMEOUT REAP_WT_STATUS_TIMEOUT REAP_WT_PS_TIMEOUT
 #   REAP_WT_CWD_TIMEOUT REAP_WT_GH_TIMEOUT REAP_WT_REMOVE_TIMEOUT
+#   REAP_WT_PAYLOAD_STAMP_MAX_BYTES (positive total per forced-removal stamp, default 128 MiB)
 #   REAP_WT_GIT_TIMEOUT REAP_WT_DF_TIMEOUT
 #   REAP_WT_BUDGET_SECONDS REAP_WT_ROTATE REAP_WT_STATE_DIR REAP_WT_LOCK_STALE_SECONDS
 #   REAP_WT_REPO_SLUG REAP_WT_OPEN_PR_LIMIT (REAP_WT_PR_LIMIT is DEPRECATED: validated, then
@@ -4006,6 +4007,19 @@ backup_file_list() {
     done <"$out"
 }
 
+# A normal diff can omit local edits under assume-unchanged or skip-worktree.
+backup_index_visible() {
+    local path="$1" out="$2" limit="$3"
+    run_bounded "$limit" "$out" "$GIT_BIN" -C "$path" ls-files -v -z || return 1
+    tb_timeout "$limit" "$PYTHON_BIN" -I -c '
+import sys
+with open(sys.argv[1], "rb") as f:
+    records = f.read().split(b"\0")
+if records.pop() or any(not row.startswith(b"H ") for row in records):
+    sys.exit(1)
+' "$out" 2>/dev/null
+}
+
 # Rebuild the payload after the holder census. Compare the tar stream without
 # gzip headers or a second archive on disk. Bound each read to keep the census fresh.
 backup_matches() {
@@ -4030,6 +4044,7 @@ with gzip.open(sys.argv[1], "rb") as saved, subprocess.Popen(sys.argv[2:], stdou
     fi
     run_bounded 1 "$out" "$GIT_BIN" -C "$path" ls-files --unmerged -z || return 1
     [ ! -s "$out" ] || return 1
+    backup_index_visible "$path" "$out" 1 || return 1
     run_bounded 1 "$out" "$GIT_BIN" -C "$path" diff --cached --binary --no-ext-diff --no-textconv "$MAIN_REF" -- &&
         tb_timeout 1 cmp -s "$out" "$prefix.index.patch" &&
         run_bounded 1 "$out" "$GIT_BIN" -C "$path" diff --binary --no-ext-diff --no-textconv "$MAIN_REF" -- &&
@@ -4091,6 +4106,10 @@ backup_before_removal() { # <path> <branch> <sha> <reason>
     # A cached diff cannot reconstruct the individual stages of a conflict.
     if ! run_bounded "$REAP_WT_REMOVE_TIMEOUT" "$out" "$GIT_BIN" -C "$path" ls-files --unmerged -z || [ -s "$out" ]; then
         log "BACKUP-FAIL $path unmerged index entries cannot be backed up"
+        rm -f "$out" "$listf"; return 1
+    fi
+    if ! backup_index_visible "$path" "$out" "$REAP_WT_REMOVE_TIMEOUT"; then
+        log "BACKUP-FAIL $path concealed index entries cannot be backed up"
         rm -f "$out" "$listf"; return 1
     fi
     if ! run_bounded "$REAP_WT_REMOVE_TIMEOUT" "$dir/$slug.index.patch" "$GIT_BIN" -C "$path" \
@@ -6102,7 +6121,7 @@ def scan_process(base):
         table = task + "/fd"
         fds_before = set(os.listdir(table))
         targets = {}
-        for fd in fds_before:
+        for fd in sorted(fds_before):
             target = os.readlink(table + "/" + fd)
             check(os.fsencode(target))
             targets[fd] = target
@@ -6213,27 +6232,69 @@ print("clear")
 ' "$1" "$2" "$REAP_WT_PROC_ROOT" "$LSOF_BIN" "$PS_BIN" 2>/dev/null
 }
 
-# Bracket the content comparisons with metadata from both trees and the linked Git record.
-# Include directories to catch additions, and never follow symlinks.
+# A second store through an already dirty shared mapping can leave stat unchanged.
+# Count file and symlink bytes across both trees and the linked Git record.
 payload_stamp() {
-    tb_timeout 1 "$PYTHON_BIN" -c '
+    tb_timeout 1 "$PYTHON_BIN" -I -c '
 import hashlib, os, stat, sys
+limit = sys.argv[4]
+if not limit.isascii() or not limit.isdecimal() or int(limit) <= 0:
+    sys.exit(1)
+remaining = int(limit)
 digest = hashlib.sha256()
+
+def metadata(s):
+    return (s.st_dev, s.st_ino, s.st_mode, s.st_size, s.st_mtime_ns, s.st_ctime_ns)
+
+def consume(data):
+    global remaining
+    remaining -= len(data)
+    if remaining < 0:
+        sys.exit(1)
+    digest.update(data)
+
 def visit(path):
     s = os.lstat(path)
-    digest.update(repr((path, s.st_dev, s.st_ino, s.st_mode, s.st_size,
-                        s.st_mtime_ns, s.st_ctime_ns)).encode())
+    digest.update(repr((path, metadata(s))).encode())
     if stat.S_ISDIR(s.st_mode):
-        for name in sorted(os.listdir(path)):
+        names = sorted(os.listdir(path))
+        digest.update(b"D:%d:" % len(names))
+        for name in names:
             visit(os.path.join(path, name))
+    elif stat.S_ISLNK(s.st_mode):
+        target = os.readlink(path)
+        digest.update(b"L:%d:" % len(target))
+        consume(target)
+    elif stat.S_ISREG(s.st_mode):
+        if s.st_size > remaining:
+            sys.exit(1)
+        digest.update(b"F:%d:" % s.st_size)
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | getattr(os, "O_NOFOLLOW", 0))
+        try:
+            st_open = os.fstat(fd)
+            if not stat.S_ISREG(st_open.st_mode) or not os.path.samestat(s, st_open):
+                sys.exit(1)
+            total = 0
+            while True:
+                chunk = os.read(fd, 65536)
+                if not chunk:
+                    break
+                total += len(chunk)
+                consume(chunk)
+            if total != s.st_size or metadata(os.fstat(fd)) != metadata(s):
+                sys.exit(1)
+        finally:
+            os.close(fd)
+    else:
+        sys.exit(1)
 
-tree, backup, admin = map(os.fsencode, sys.argv[1:])
+tree, backup, admin = map(os.fsencode, sys.argv[1:4])
 visit(tree)
 visit(backup)
 visit(os.path.join(admin, b"index"))
 visit(os.path.join(admin, b"HEAD"))
 print(digest.hexdigest())
-' "$1" "${2%/*}" "$3" 2>/dev/null
+' "$1" "${2%/*}" "$3" "${REAP_WT_PAYLOAD_STAMP_MAX_BYTES-134217728}" 2>/dev/null
 }
 
 remove_one_forced() { # <path> <sha> <branch> <reason> <backup prefix>
