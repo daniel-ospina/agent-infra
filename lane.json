@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/prd-daniel-ospina-tortoise-18144.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/15804-spool-drain-runbook-symbol-cites"
+    },
+    {
+      "kind": "sha",
+      "value": "89025806670f498af8a8b8a42ab64c6ca421062f"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/prd-18144"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 101,
+  "ended_at": 1798885578,
+  "exit_code": 0,
+  "heartbeat_at": 1798885578,
+  "host": "pi-cell-1",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "pi-cell-1.kprfix-prd-daniel-ospina-tortoise-18144-1798885477-p917490-8aac9d41",
+  "lease_until": 1798922178,
+  "pid": 917490,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1798885477,
+  "state": "DONE",
+  "tag": "prd-daniel-ospina-tortoise-18144",
+  "worktree": "/home/cmux/tortoise/.worktrees/prd-18144"
+}
