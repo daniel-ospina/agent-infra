@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/prd-daniel-ospina-tortoise-18162.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/17862-vector-backfill-source-id-key"
+    },
+    {
+      "kind": "sha",
+      "value": "2675ae3293f03f81ce70e7261554bba238e87d5f"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/prd-18162"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 36600,
+  "duration_s": 208,
+  "ended_at": 1798889248,
+  "exit_code": 0,
+  "heartbeat_at": 1798889248,
+  "host": "pi-cell-3",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "pi-cell-3.kprfix-prd-daniel-ospina-tortoise-18162-1798889040-p3376416-777d8973",
+  "lease_until": 1798925848,
+  "pid": 3376416,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1798889040,
+  "state": "DONE",
+  "tag": "prd-daniel-ospina-tortoise-18162",
+  "worktree": "/home/cmux/tortoise/.worktrees/prd-18162"
+}
