@@ -3361,11 +3361,73 @@ sup_env_file_carries() {
   [ -n "$(printf '%s' "$v" | tr -d '[:space:]')" ]
 }
 
+# Use Codex's login parser for schema compatibility. It reports a loaded
+# ChatGPT record even with blank tokens, so check token presence separately.
+sup_codex_oauth_present() {
+  [ -f "$1" ] || return 1
+  python3 - "$1" 2>/dev/null <<'PYEOF_CODEX'
+import json
+import os
+from pathlib import Path
+import shutil
+import signal
+import subprocess
+import sys
+
+path = Path(sys.argv[1])
+try:
+    with path.open(encoding="utf-8") as auth_file:
+        auth = json.load(auth_file)
+    tokens = auth.get("tokens") if isinstance(auth, dict) else None
+    if not isinstance(tokens, dict) or any(
+        not isinstance(tokens.get(field), str) or not tokens[field].strip()
+        for field in ("id_token", "access_token", "refresh_token")
+    ):
+        sys.exit(1)
+    candidates = (
+        "codex", "/usr/local/bin/codex",
+        "/usr/local/nvm/versions/node/v24.21.0/bin/codex",
+        str(Path.home() / ".local/bin/codex"), "/opt/homebrew/bin/codex",
+    )
+    if "CODEX_BIN" in os.environ:
+        candidates = (os.environ["CODEX_BIN"],)
+    binary = next((found for item in candidates if item and (found := shutil.which(item))), None)
+    if binary is None:
+        sys.exit(1)
+    # Honor Codex's store settings so this check sees the login a lane sees.
+    with subprocess.Popen(
+        [binary, "login", "status"],
+        env=dict(os.environ, CODEX_HOME=str(path.parent)),
+        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+        start_new_session=True,
+    ) as status:
+        try:
+            output, _ = status.communicate(timeout=5)
+        except subprocess.TimeoutExpired:
+            try:
+                os.killpg(status.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            sys.exit(1)
+        sys.exit(0 if status.returncode == 0 and b"Logged in using ChatGPT" in output.splitlines() else 1)
+except (OSError, ValueError, RecursionError):
+    sys.exit(1)
+PYEOF_CODEX
+}
+
 # check_provider_store <provider> — the gate. Refuses a box with NO usable stored credential and NO
 # delivered one; otherwise states which source the credential comes from (silence is how the measured
 # box read healthy for hours).
 check_provider_store() {
-  local prov="${1:-deepseek}" auth st var
+  local prov="${1:-deepseek}" auth st var codex_auth
+  if [ "$prov" = codex ]; then
+    codex_auth="${CODEX_HOME:-$CELL_HOME/.codex}/auth.json"
+    if sup_codex_oauth_present "$codex_auth"; then
+      log_line "ok: Codex reports a ChatGPT login and OAuth token fields are present in $codex_auth (live authentication is checked by lane preflight)"
+      return 0
+    fi
+    log_line "      no usable Codex OAuth record in $codex_auth (missing, unreadable, or invalid)"
+  fi
   auth="$CELL_HOME/.pi/agent/auth.json"
   st="$(sup_store_state "$auth" "$prov")"
   sup_store_warn_other_invalid "$auth" "$prov"
@@ -3397,6 +3459,9 @@ check_provider_store() {
     log_line "      To make it durable (a launch that sources nothing still answers): re-run the bring-up,"
     log_line "      which materialises the store from \$ENV_FILE: HOME=\$HOME CELL_HOME=\$CELL_HOME bash cloud-cell-bringup.sh --check"
     return 0
+  fi
+  if [ "$prov" = codex ]; then
+    die "this box CANNOT ANSWER A PROMPT: no usable Codex OAuth record in $codex_auth, no usable 'codex' credential in $auth ($st), and $ENV_FILE carries no CODEX_API_KEY. Sign in as the cell user with codex login or supply CODEX_API_KEY in $ENV_FILE."
   fi
   die "this box CANNOT ANSWER A PROMPT, so 'check' must not certify it: the provider credential store at $auth has no usable '$prov' credential ($st), and $ENV_FILE carries no ${var:-provider key} to repair it from. A lane reads the STORE first and then the environment, so with neither it exits with 'No API key found for $prov' — a ~300-byte log and no process, which a launch verifier reads as a successful launch (agent-infra#2024). FIX: put ${var:-the provider key}=<the key> in $ENV_FILE and re-run the bring-up (it materialises the store from the box's own keys.env — never from the repo or a template), then re-run this check. An ambient export is NOT a substitute: tmux serves a worker the SERVER's environment, so a key that lives only in your shell does not reach the lane."
 }
@@ -3497,7 +3562,9 @@ cmd_check() {
     fi
   fi
   models_json="$CELL_HOME/.pi/agent/models.json"
-  if ! command -v jq >/dev/null 2>&1; then
+  if [ "$lane_provider" = codex ]; then
+    log_line "      lane model: $lane_provider/$lane_model — NOT VERIFIED (resolved by the Codex model catalog at launch; channel: $lane_chan)"
+  elif ! command -v jq >/dev/null 2>&1; then
     log_line "      lane model: $lane_provider/$lane_model — NOT VERIFIED (jq missing, so $models_json cannot be read; channel: $lane_chan)"
   elif [ ! -f "$models_json" ]; then
     log_line "      lane model: $lane_provider/$lane_model — NOT VERIFIED (no $models_json on this box; channel: $lane_chan)"
