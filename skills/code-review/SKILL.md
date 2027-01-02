@@ -2075,8 +2075,9 @@ review. Use lowercase `owner/repo#number` and the inventory item IDs.
   truncated reads are `UNVERIFIED`. A known blocker is `UNRESOLVED`. The
   review runner and recorder repeat the read-only root lookup through the
   cell's configured Tortoise graph. List the IDs observed in each connected
-  category, including selected options for governing decisions. The reviewer
-  judges the relationships and dispositions in its response.
+  category, including selected options for governing decisions and connected
+  Points under `graph-gaps`. The reviewer judges the relationships and
+  dispositions in its response.
 
 Keep known gaps open with `Refs #N` and a linked follow-up issue. A repository
 owner can approve a genuinely unmeasurable item by posting a top-level line on

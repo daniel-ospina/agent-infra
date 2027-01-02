@@ -205,10 +205,11 @@ def graph_read_errors(key, rows, comments, pr_url, head):
                     categories.append("children")
             if node_id in decisions or (relationship == "selectedin" and decisions & endpoints):
                 categories.append("decisions")
-            gap = (str(node.get("pointKind", "")).casefold().rsplit(":", 1)[-1] in {"gap", "nand"}
+            point_kind = str(node.get("pointKind") or "").casefold().rsplit(":", 1)[-1]
+            gap = (point_kind in {"gap", "nand"}
                    or relationship in {"nand", "mutuallyexclusive", "refutes"})
             dependency = relationship == "dependson" and node["_from"] in {workitem_id, goal_id}
-            if gap or relationship in {"coherence", "dependson"}:
+            if point_kind or gap or relationship in {"coherence", "dependson"}:
                 categories.append("gaps")
             for category in categories:
                 observed[category].add(node_id)

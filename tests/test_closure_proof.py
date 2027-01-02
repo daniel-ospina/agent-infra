@@ -281,3 +281,16 @@ def test_landing_refuses_a_blocked_child_even_if_listed(monkeypatch, tmp_path):
     with pytest.raises(ValueError, match="graph-children UNRESOLVED"):
         check_graph(monkeypatch, tmp_path, payload, landing=True,
                     graph_ids={"graph-children": "child-123456789"})
+
+
+def test_landing_requires_disposition_for_new_connected_statement(monkeypatch, tmp_path):
+    payload = graph_payload()
+    payload["goal"]["walk"]["connected"]["points"] = [{
+        "id": "statement-123456789", "pointKind": "core:statement", "status": "live",
+        "_from": "123456789-goal", "_to": "statement-123456789", "_relationship": "related",
+        "content": "The production drain metrics were recalculated.",
+    }]
+    with pytest.raises(ValueError, match="graph-gaps UNVERIFIED"):
+        check_graph(monkeypatch, tmp_path, payload, landing=True)
+    assert check_graph(monkeypatch, tmp_path, payload, landing=True,
+                       graph_ids={"graph-gaps": "statement-123456789"}) == 0

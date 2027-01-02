@@ -1238,7 +1238,8 @@ siblings, children, governing decisions, and unresolved NAND/gap Points. Add
 graph-workitem, graph-goal, graph-siblings, graph-children, graph-decisions,
 and graph-gaps rows (scope graph). Report query source as source=<query reference>
 and list every observed ID in its category as id=<ID>, including a governing
-decision's selected options. Give each entity's disposition, or observed=none
+decision's selected options and connected Points under graph-gaps. Give each
+entity's disposition, or observed=none
 for a measured empty category. If a root entity lookup is waived, retain its
 independently established ID and still verify both connected walks. Report
 known blockers as UNRESOLVED and any unreachable, empty root, degraded,
